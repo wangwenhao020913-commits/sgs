@@ -155,6 +155,145 @@ function cardTagsNode(card) {
   return box;
 }
 
+/** 舞台题名的**换行单元**：一个 token 是不可拆的（真名 / 牌名 / 技能名 / 动作名）。
+ *
+ * 服务端把题名切成 `{text, cls}` 分段，**分词规则住前端**：连词「对」与它后面的目标
+ * 粘成一个 token（用户 2026-11-26："颜良文丑 / 对曹操"两行），其余一段一个 token。
+ */
+const STAGE_CAPTION_JOINERS = new Set(["对"]);
+
+/** 每行放得下几个汉字（舞台卡面 88 单位、题名 **16** 设计单位 ⇒ 5）。
+ *
+ * 用户 2026-11-26 两次调大字号：12 → 14 → **16**（"每行 5 字"）。容量跟着字号走，
+ * 不然"放大"只是把同一行挤爆。
+ *
+ * 只是**换行启发**：Latin / 数字按半个汉字计；拆不到两行也不裁（用户裁定：绝不省略号，
+ * 放不下的那一截溢出去）。
+ */
+const STAGE_CAPTION_LINE_UNITS = 5;
+
+/** 分段 → token 数组：**一个 token = 一段或几段不可拆的文本**（`[[{text, cls}, …], …]`）。
+ *
+ * 连词「对」与它后面的目标合成一个 token（用户 2026-11-26："颜良文丑 / 对曹操"），但两段
+ * **各留自己的类名**——「对」是动作（加粗墨色）、目标真名是金色（用户裁定「真名都用金色」）。
+ * 把两段并成一段会连带把目标的颜色也改成动作色（上一版就是这个 bug）。
+ */
+function stageCaptionTokens(segments) {
+  const tokens = [];
+  let joinNext = false;
+  for (const segment of segments || []) {
+    if (!segment || !segment.text) continue;
+    const piece = { text: String(segment.text), cls: segment.cls || "act" };
+    if (joinNext && tokens.length) {
+      tokens[tokens.length - 1].push(piece);
+    } else {
+      tokens.push([piece]);
+    }
+    joinNext = STAGE_CAPTION_JOINERS.has(piece.text) && piece.cls === "act";
+  }
+  return tokens;
+}
+
+/** token 的纯文本。 */
+function stageCaptionTokenText(token) {
+  return (token || []).map((piece) => piece.text).join("");
+}
+
+/** token 的**视觉宽度**（汉字 1、半角 0.5）——只用于挑换行位置，不参与任何规则判断。 */
+function stageCaptionWidth(text) {
+  let width = 0;
+  for (const char of String(text)) {
+    width += /[\u0000-\u00ff]/.test(char) ? 0.5 : 1;
+  }
+  return width;
+}
+
+/** 题名 → 最多 **2 行**的 token 数组（`[[token, …], …]`）。
+ *
+ * 一行装得下就一行；否则在**最接近对半**的 token 边界断开（不拆 token）。两行仍装不下
+ * 也不裁：那一行会溢出卡面（用户 2026-11-26 裁定，`decisions.md` R2-Q3）。
+ */
+function stageCaptionLines(segments) {
+  const tokens = stageCaptionTokens(segments);
+  if (!tokens.length) return [];
+  const total = tokens.reduce((sum, token) => sum + stageCaptionWidth(stageCaptionTokenText(token)), 0);
+  if (total <= STAGE_CAPTION_LINE_UNITS) return [tokens];
+  let best = 1;
+  let bestGap = Infinity;
+  let head = stageCaptionWidth(stageCaptionTokenText(tokens[0]));
+  for (let index = 1; index < tokens.length; index += 1) {
+    const gap = Math.abs(head - total / 2);
+    // 平手时取**更靠后**的断点：「曹操五谷丰登 / 亮出」比「曹操 / 五谷丰登亮出」好读。
+    if (gap <= bestGap) {
+      bestGap = gap;
+      best = index;
+    }
+    head += stageCaptionWidth(stageCaptionTokenText(tokens[index]));
+  }
+  return [tokens.slice(0, best), tokens.slice(best)];
+}
+
+/** 题名的 DOM：`div.stage-caption` → 每行一个 `div.cap-line` → 每 token 一个 `span`。 */
+function stageCaptionNode(segments) {
+  const lines = stageCaptionLines(segments);
+  if (!lines.length) return null;
+  const box = document.createElement("div");
+  box.className = "stage-caption";
+  for (const line of lines) {
+    const row = document.createElement("div");
+    row.className = "cap-line";
+    for (const token of line) {
+      // 一个 token 一个不可拆的横向单元；里面的每一段各带自己的类名（分色不串）。
+      const wrap = document.createElement("span");
+      wrap.className = "cap-token";
+      for (const piece of token) {
+        const span = document.createElement("span");
+        span.className = `cap cap-${piece.cls}`;
+        span.textContent = piece.text;
+        wrap.appendChild(span);
+      }
+      row.appendChild(wrap);
+    }
+    box.appendChild(row);
+  }
+  box.setAttribute(
+    "data-caption",
+    lines.map((line) => line.map(stageCaptionTokenText).join("")).join("/"),
+  );
+  return box;
+}
+
+/** 有**插图**的牌型（`static/cards/<type>.png`，用户素材：基本牌 + 锦囊牌 19 种）。
+ *
+ * 服务端只下发 `card.type`（稳定 id），插图的文件名就是它 —— 前端不建"中文牌名 → 文件"
+ * 的第二份映射。清单与磁盘逐条对齐由 `tests/test_web_static.py` 机械核（漏一个文件 = 红）。
+ * 装备牌 / 虚拟牌没有插图 ⇒ 不画，也不发请求（fail-closed，不靠 404 兜）。
+ */
+const CARD_ART_TYPES = new Set([
+  "slash", "fire_slash", "thunder_slash", "dodge", "peach", "wine",
+  "duel", "barbarian_invasion", "arrow_barrage", "ex_nihilo", "peach_garden",
+  "harvest", "dismantlement", "snatch", "indulgence", "supply_shortage",
+  "lightning", "iron_chain", "fire_attack",
+]);
+
+/** 牌面插图：80×100 设计单位，压在牌名**下方**（用户 2026-11-26）。
+ *
+ * 加载失败（素材缺失 / 断网）时把节点摘掉——牌面回到原来的纯文字形态，不留破图。
+ */
+function cardArtNode(card) {
+  const type = card && card.type;
+  if (!type || !CARD_ART_TYPES.has(String(type))) return null;
+  const art = document.createElement("img");
+  art.className = "card-art";
+  art.src = `cards/${type}.png`;
+  art.alt = "";
+  art.setAttribute("draggable", "false");
+  art.addEventListener("error", () => {
+    if (art.parentNode) art.parentNode.removeChild(art);
+  });
+  return art;
+}
+
 /** 一张**完整卡面**（88×124）的节点；手牌 / 处理区 / 中央舞台共用。
  *
  * ``opts.selected`` 选中态（`.sel`，焦点牌）、``opts.picked`` 已选态（`.picked`，弃牌 /
@@ -182,16 +321,25 @@ function cardFaceNode(card, opts = {}) {
   node.setAttribute("data-card-id", String(card.card_id));
   node.setAttribute("data-kind", kind);
 
+  const art = cardArtNode(card);
+  if (art) {
+    node.classList.add("has-art");
+    node.appendChild(art);
+  }
   const presentation = CARD_KIND_PRESENTATION[kind];
   const corner = presentation ? presentation.corner : "";
   if (corner) {
+    // 「虚 / 转」角标**统一在左下角**（用户 2026-11-26 裁定）、字号与舞台题名同号 ——
+    // 右上角整个让给牌名，不再按牌名宽度判落位。
     const badge = document.createElement("span");
     badge.className = "corner";
     badge.textContent = corner;
     badge.setAttribute("title", kind === "virtual" ? "虚拟牌" : "转化牌");
     node.appendChild(badge);
   }
-  if (kind === "transformed") {
+  // 转化牌的红 / 黑 / 无**颜色点**（U1-07）：只在**没有花色**时画——有花色时左右两个
+  // 颜色标记说的是同一件事，多一个点纯属噪声（用户 2026-11-26 裁定：有花色就不画点）。
+  if (kind === "transformed" && !card.suit) {
     node.classList.add("has-mark");
     const mark = document.createElement("span");
     mark.className = colorMarkClass(card);
@@ -220,9 +368,14 @@ function cardFaceNode(card, opts = {}) {
   type.textContent = opts.bottomLine !== undefined ? opts.bottomLine : cardTypeLine(card);
   if (opts.zoneLabel) type.setAttribute("data-zone-label", opts.zoneLabel);
   node.appendChild(name);
-  const tags = cardTagsNode(card);
+  // `opts.tags === false`：舞台卡**不画**牌面标签（那是"手牌能被哪个技能用"的提示，
+  // 已结算的牌没有意义），那一带让给题名（stage-caption 用户裁定 R2-Q2 A）。
+  const tags = opts.tags === false ? null : cardTagsNode(card);
   if (tags) node.appendChild(tags);
   node.appendChild(type);
+  // 舞台题名（stage-caption 票 03）：分段数组由服务端给，前端只排版（换行 / 分色）。
+  const caption = opts.caption && opts.caption.length ? stageCaptionNode(opts.caption) : null;
+  if (caption) node.appendChild(caption);
   // 悬停全文（U1-04b / U1-07）：只读服务端下发的 description 与来源牌；前端不存文案。
   // ``opts.note``（票 12）：一行**这一步为什么点不动**的说明（源牌级置灰），与牌面全文
   // 分开拼、不覆盖它——两条信息都要在悬停里（用户要"灰得看得见理由"）。

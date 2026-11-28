@@ -195,8 +195,10 @@ def test_stage_panel_uses_the_u3_design_units() -> None:
     assert abs(center_y - 391.5) < 0.5, f"67.6% × 579.2 应 ≈ 391.5，实际 {center_y:.1f}"
 
     row = _css_rule(".stage-center .processing")
-    assert re.search(r"max-height:\s*calc\(253 \* var\(--dsu\)\)", row), (
-        f"舞台行必须限两行卡面（253 = 124×2 + 5），实际：{row}"
+    # stage-caption 票 04：题名要两行 + 横向溢出，行间距 5 → 12 ⇒ 两行封顶 124×2 + 12 = 260
+    # （一行仍 6 张：6×88 + 5×12 = 588 ≤ 620 可用宽）。
+    assert re.search(r"max-height:\s*calc\(260 \* var\(--dsu\)\)", row), (
+        f"舞台行必须限两行卡面（260 = 124×2 + 12），实际：{row}"
     )
     assert re.search(r"overflow-y:\s*auto", row), "超过两行必须纵向滚动，不折叠"
     assert re.search(r"align-content:\s*flex-start", row), "行从顶部排（滚动而不是把行压扁）"
@@ -2163,9 +2165,15 @@ def test_the_card_face_name_fits_four_characters_without_an_ellipsis() -> None:
     spacing = re.search(r"letter-spacing:\s*([\d.]+)em", rule)
     assert size is not None, f"`.cname` 的字号必须走设计单位：{rule}"
     assert spacing is not None, f"`.cname` 的字距必须是 em 值：{rule}"
-    inset = re.findall(r"left:\s*([\d.]+)px;\s*right:\s*([\d.]+)px", rule)
+    # stage-caption 票 04：内缩改成设计单位（`calc(N * var(--dsu))`）——牌名上移到顶部 40 区后
+    # 要给左边缘的花色 / 点数与右上角的虚转角标让位；1600 壳宽下 1dsu = 1px，判据口径不变。
+    inset = re.findall(
+        r"left:\s*(?:calc\()?([\d.]+)(?: \* var\(--dsu\)\))?;\s*right:\s*"
+        r"(?:calc\()?([\d.]+)(?: \* var\(--dsu\)\))?",
+        rule,
+    )
     border = re.search(r"border:\s*([\d.]+)px", face_rule)
-    assert inset, f"`.cname` 的 left/right 必须是 px 值（内宽判据只认这一种形态）：{rule}"
+    assert inset, f"`.cname` 的 left/right 必须是数值内缩（px 或设计单位）：{rule}"
     assert border is not None, f"`.card.face` 的边框必须写具体 px（内宽要减掉它）：{face_rule}"
     font = float(size.group(1))
     em = float(spacing.group(1))
@@ -10200,9 +10208,15 @@ def test_the_lobby_right_column_shows_a_portrait_and_an_author_footer() -> None:
         path.read_text(encoding="utf-8").count('createElement("img")')
         for path in sorted(STATIC_DIR.glob("*.js"))
     )
-    assert img_creations == 1 and core_js.count('createElement("img")') == 1, (
-        f"全前端只有立绘渲染口造图（首页 1 张 / 对局 ≤8 张，都走同一个盒子）：{img_creations} 处"
+    # stage-caption 票 05（用户 2026-11-26）：牌面插图是**第二个**造图口
+    # （`card-view.js:cardArtNode`，`static/cards/<type>.png`）。立绘仍只有 `core.js` 那一处；
+    # 本条继续守"没有第三个口"——尤其是**将池列表**不许逐个造图（上面那条单独的断言）。
+    card_view_js = (STATIC_DIR / "card-view.js").read_text(encoding="utf-8")
+    assert img_creations == 2, (
+        f"全前端只有两个造图口（立绘 1 + 牌面插图 1）：实际 {img_creations} 处"
     )
+    assert core_js.count('createElement("img")') == 1, "立绘渲染口必须仍只有一处"
+    assert card_view_js.count('createElement("img")') == 1, "牌面插图口必须只有一处"
     load_index = _function_source(core_js, "loadPortraitIndex")
     assert 'api("/api/portraits")' in load_index, f"拉的是立绘索引端点：{load_index}"
     assert "catch (error)" in load_index and "heroes = {}" in load_index, (
@@ -13235,3 +13249,35 @@ def test_the_selected_state_is_cleared_on_submit_reject_and_never_on_disabled_or
     # 换面 / 起播时上一问的"提交中…"不跨问。
     assert 'options.classList.remove("is-submitting");' in pending
     assert ".options.is-submitting::after {" in style
+
+
+def test_the_card_art_manifest_matches_the_files_on_disk() -> None:
+    """牌面插图的清单**不许有死文件**（stage-caption 票 05，用户素材）。
+
+    插图是用户素材（同 `pic/portraits/` 的姿态）：公开仓 / CI 可能一份都没有。故判据是
+    **单向**的——"有文件却没声明"判红（永远画不出来）；"声明了但还没放图"不判红（用户会陆续
+    放进来，流程写在 `static/cards/README.md`）。
+
+    每张图是**用户自己合成好的一整张 88×124**（卡框 + 插图都在里面）：前端只负责把它贴满
+    牌面，不拆"图 + 框"两层、不缩进窗口。
+    """
+    art_dir = STATIC_DIR / "cards"
+    assert art_dir.is_dir(), "static/cards/ 必须存在（牌面插图）"
+    assert (art_dir / "README.md").is_file(), "目录约定必须写在 static/cards/README.md"
+    source = (STATIC_DIR / "card-view.js").read_text(encoding="utf-8")
+    block = source[source.index("const CARD_ART_TYPES"):]
+    declared = set(re.findall(r'"([a-z_]+)"', block[: block.index("]);")]))
+    on_disk = {path.stem for path in art_dir.glob("*.png")}
+    stray = on_disk - declared
+    assert not stray, f"有文件却没声明（永远画不出来）：{sorted(stray)}"
+
+    import struct
+
+    for path in sorted(art_dir.glob("*.png")):
+        head = path.read_bytes()[:24]
+        assert head[:8] == b"\x89PNG\r\n\x1a\n", f"{path.name} 必须是 PNG"
+        width, height = struct.unpack(">II", head[16:24])
+        assert (width, height) == (88, 124), f"{path.name} 必须是 88×124，实际 {width}×{height}"
+    assert 'url("cards/frame.png")' not in (STATIC_DIR / "style.css").read_text(encoding="utf-8"), (
+        "不再有独立卡框：卡框已经合成在每张牌面插图里"
+    )

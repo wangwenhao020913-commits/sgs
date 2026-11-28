@@ -18,13 +18,6 @@ const DISCARD_REASONS = new Set(["DISCARD", "REFORGE", "LOSE"]);
  *  那一条（D6）；当前能从处理区走进去的只有手牌（牌堆方向留作同一判据）。 */
 const HIDDEN_ZONES = new Set(["hand", "deck"]);
 
-/** 区域名 → 舞台底行的中文（D10）。只用来源区域；牌堆 / 弃牌堆没有座位，不写底行。 */
-const STAGE_ZONE_LABELS = {
-  hand: "手牌",
-  equip: "装备",
-  judge: "判定",
-};
-
 /** 舞台停留（D9 / U4-03）：`0.5 × (N+1)` 秒，N = **产生该舞台项的那条记录**的牌数。
  *
  * N 只由产生它的记录决定（记在 `item.stage.batch`）：换组 / 跨 `commit` 都不重算，
@@ -249,17 +242,12 @@ function nextStageDeadline(items, now) {
   return next;
 }
 
-/** 舞台牌底行 = `座位号·武将名·区域`（D10）；无座位（牌堆 / 弃牌堆）或无名时省掉缺项。 */
-function stageZoneLabel(item, heroNameOf) {
-  const from = item && item.stage && item.stage.fromZone;
-  if (!from || from.seat === null || from.seat === undefined) return "";
-  const zone = STAGE_ZONE_LABELS[from.zone];
-  if (!zone) return "";
-  const hero = typeof heroNameOf === "function" ? heroNameOf(from.seat) : "";
-  return hero ? `${from.seat}·${hero}·${zone}` : `${from.seat}·${zone}`;
-}
-
-/** 舞台三组的说明文本（`#t-context` 与回放页 `#r-effect` 共用，最多 2 行由 CSS 裁）。 */
+/** 舞台三组的说明文本（`#t-context` 与回放页 `#r-effect` 共用，最多 2 行由 CSS 裁）。
+ *
+ * stage-caption 票 03（用户 2026-11-26 裁定 Q6 B）：**只写张数**——"谁、用什么、对谁、
+ * 做了什么"整个让给牌面上的题名。今天这一行还会写牌名与「（2号位 对 3号位 使用）」，
+ * 与题名说同一件事却是**另一套人名口径**（座位号 vs 真名），两处迟早对不上。
+ */
 function describeStageGroups(effectCards, revealCards, now) {
   const items = stageCardItems(effectCards, revealCards, now);
   const processing = items.filter(
@@ -267,7 +255,11 @@ function describeStageGroups(effectCards, revealCards, now) {
   );
   const showcase = items.filter((item) => item.stage.lane === "showcase");
   const discard = items.filter((item) => item.stage.lane === "discard");
-  return [describeEffect(processing), describeReveals(showcase), describeDiscards(discard)]
+  return [
+    processing.length ? `处理中 ${processing.length} 张` : "",
+    showcase.length ? `展示 ${showcase.length} 张` : "",
+    discard.length ? `弃牌 ${discard.length} 张` : "",
+  ]
     .filter(Boolean)
     .join(" / ");
 }
@@ -1738,43 +1730,6 @@ function mergeEffectCards(cards) {
     }));
   }
   return out;
-}
-
-/** 效果区（处理中组）的说明文本：有牌才有一行，牌全走了就**立即清空**（用户裁定）。 */
-function describeEffect(cards) {
-  if (!cards || !cards.length) return "";
-  const parts = cards.map((card) => {
-    const who = (card.source === null || card.source === undefined)
-      ? ""
-      : `（${useText(card)}）`;
-    return `【${cardName(card)}】${who}`;
-  });
-  return `处理中：${parts.join("、")}`;
-}
-
-/** 展示组的说明（D3 的三段之一）：只写牌名——来源在卡面底行，不重复。 */
-function describeReveals(cards) {
-  if (!cards || !cards.length) return "";
-  return `展示：${cards.map((card) => `【${cardName(card)}】`).join("、")}`;
-}
-
-/** 弃牌组的说明（D3 的三段之一）：只写牌名——来源在卡面底行，不重复。 */
-function describeDiscards(cards) {
-  if (!cards || !cards.length) return "";
-  return `弃牌：${cards.map((card) => `【${cardName(card)}】`).join("、")}`;
-}
-
-/** 处理区里某张牌的"谁对谁"：逐目标结算时写**当前**目标；否则写全部（去重使用者本人）。 */
-function useText(card) {
-  const source = card.source;
-  const current = card.currentTarget;
-  if (current !== null && current !== undefined && current !== source) {
-    return `${source}号位 对 ${current}号位 使用`;
-  }
-  const others = (card.targets || []).filter((seat) => seat !== source);
-  return others.length
-    ? `${source}号位 对 ${others.map((seat) => `${seat}号位`).join("、")} 使用`
-    : `${source}号位 使用`;
 }
 
 /** 提交这份视图：装快照 / 游标，重画牌桌与询问（回放播完后的落点）。 */

@@ -625,17 +625,31 @@ function nodeHasClass(node, name) {
   return String(node.className || "").split(/\s+/).includes(name);
 }
 
-/** 一张舞台卡面：复用 88×124 卡面（`cardFaceNode`），底行改写成来源，左侧色条由 CSS 给。 */
+/** 一张舞台卡面：复用 88×124 卡面（`cardFaceNode`），**题名**写在牌面上，左侧色条由 CSS 给。
+ *
+ * stage-caption 票 03（用户 2026-11-26 裁定）：底行的来源区（`0·貂蝉·手牌`）**退役**——
+ * 牌在台上时要读的是"谁、用什么、对谁、做了什么"，而来源区连牌堆来源都写不出（空串）。
+ * 题名是服务端下发的**分段数组**（`item.caption`），前端只排版：分色、换行（不拆词）、
+ * 最多两行、绝不省略号。缺席（老录像 / 静态 jsonl）就不画，不编。
+ */
 function stageCardNode(item, heroNameOf) {
-  const label = stageZoneLabel(item, heroNameOf);
   const node = cardFaceNode(item, {
     static: true,
-    bottomLine: label,
-    zoneLabel: label || undefined,
+    tags: false,
+    // 底行（槽名 / 属性 / 范围）在舞台牌上**不画**：来源区退役后那一格没有内容，
+    // 留着会把"武器 · 范围 2"这类手牌信息写到已结算的牌上。
+    bottomLine: "",
+    caption: item.caption || null,
   });
   node.classList.add("stage-card");
   node.setAttribute("data-stage-key", String(item.card_id));
   return node;
+}
+
+/** 题名的稳定指纹（分段文本 + 类名）：与它比"这一拍要不要重画"（D3 的同一口径）。 */
+function stageCaptionFingerprint(caption) {
+  const segments = Array.isArray(caption) ? caption : [];
+  return segments.map((segment) => `${segment.cls}:${segment.text}`).join("|");
 }
 
 /** 淡出动画的**续播锚点**：把 CSS `animation` 直接推到 `now − fadeAt` 的位置。
@@ -670,13 +684,19 @@ function updateStageCardNode(node, item, now, heroNameOf) {
   node.classList.toggle("fading", lane === "fading");
   syncStageCardFade(node, item, now);
   node.classList.toggle("revealed-card", stage.lane === "showcase");
-  const label = stageZoneLabel(item, heroNameOf);
-  // 真 DOM 的 `node.children` 是 HTMLCollection（无 `.find`）；`Array.from` 对数组同样成立。
-  const line = Array.from(node.children || []).find((child) => nodeHasClass(child, "ctype"));
-  if (line) {
-    if (line.textContent !== label) line.textContent = label;
-    if (label) line.setAttribute("data-zone-label", label);
-    else line.removeAttribute("data-zone-label");
+  // 题名只改**变了**的那一格（与底行同一条纪律：不整块重建卡面）。
+  const caption = item.caption || null;
+  const fingerprint = stageCaptionFingerprint(caption);
+  const box = Array.from(node.children || []).find(
+    (child) => nodeHasClass(child, "stage-caption"),
+  );
+  if (box ? box.getAttribute("data-caption-key") !== fingerprint : !!fingerprint) {
+    if (box) node.removeChild(box);
+    const next = caption && caption.length ? stageCaptionNode(caption) : null;
+    if (next) {
+      next.setAttribute("data-caption-key", fingerprint);
+      node.appendChild(next);
+    }
   }
   const seat = item.revealedBy !== undefined ? item.revealedBy : item.revealSeat;
   if (stage.lane === "showcase" && seat !== undefined && seat !== null) {

@@ -3513,10 +3513,12 @@ ui.state.view = synthView({
 });
 ui.renderTable();
 ui.renderPending(ui.state.view);
-check("㉿P3 描述文本跟效果区（不再写『本窗口：…』查询上下文）",
-  $("t-context").textContent.includes("处理中")
-    && $("t-context").textContent.includes("五谷丰登")
-    && !$("t-context").textContent.includes("本窗口"),
+// stage-caption 票 04（用户 2026-11-26 裁定 Q6 B）：说明行只写张数——「谁对谁」搬到牌面题名，
+// 牌名也不再在说明行重复一遍。这里继续守住"不残留『本窗口：…』查询上下文"这条原意。
+check("㉿P3 说明行只写张数（不再写『本窗口：…』查询上下文，也不重复牌名）",
+  /处理中 \d+ 张/.test($("t-context").textContent)
+    && !$("t-context").textContent.includes("本窗口")
+    && !$("t-context").textContent.includes("五谷丰登"),
   `描述="${$("t-context").textContent}"`);
 
 // ③ 遗计的"交给谁"：座位可点，点座位 = 选中那条 seat:N 候选。
@@ -5735,9 +5737,9 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.stepPlayback(true);
   check("㉿E4 播到「牌进处理区」⇒ 效果区里看得见这张【杀】",
     $("t-processing").text().includes("杀"), `处理区="${$("t-processing").text().trim()}"`);
-  check("㉿E4b 描述文本同一步就跟上效果区（不再残留上一条）",
-    $("t-context").textContent.includes("处理中") && $("t-context").textContent.includes("杀")
-      && $("t-context").textContent.includes("0号位"),
+  check("㉿E4b 说明行同一步就跟上效果区（处理中 1 张，不再残留上一条的人名）",
+    /处理中 1 张/.test($("t-context").textContent)
+      && !$("t-context").textContent.includes("号位"),
     `描述="${$("t-context").textContent}"`);
   ui.stepPlayback(true);
   // U3-01：离区不再瞬删——牌留在舞台上淡出（`.fading`），描述文本立即清空。
@@ -5851,18 +5853,21 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ]);
   ui.stepPlayback(true);
   ui.stepPlayback(true);
-  check("㉿F1 决斗刚进处理区：只写使用者，不套上一次的目标",
-    $("t-context").textContent === "处理中：【决斗】（4号位 使用）",
-    `描述="${$("t-context").textContent}"`);
+  // stage-caption 票 04：「谁对谁」不再写进说明行，回归意图改成直接钉**舞台项自己**的
+  // `targets` / `currentTarget`（题名的目标段就是服务端按同一份事实生成的）。
+  const stageItemOf = (name) => (ui.state.effectCards || [])
+    .find((entry) => entry.name === name) || null;
+  check("㉿F1 决斗刚进处理区：还没认领目标（不套上一次南蛮的 7 个）",
+    stageItemOf("决斗") !== null && stageItemOf("决斗").targets === null,
+    `targets=${JSON.stringify((stageItemOf("决斗") || {}).targets)}`);
   ui.stepPlayback(true);
-  check("㉿F2 决斗指定目标后：写它自己的目标（不是上一次南蛮的 7 个）",
-    $("t-context").textContent.includes("4号位 对 5号位 使用")
-      && !$("t-context").textContent.includes("6号位"),
-    `描述="${$("t-context").textContent}"`);
+  check("㉿F2 决斗指定目标后：认领它自己的目标（不是上一次南蛮的 7 个）",
+    JSON.stringify(stageItemOf("决斗").targets) === "[5]",
+    `targets=${JSON.stringify(stageItemOf("决斗").targets)}`);
   ui.stepPlayback(true);
-  check("㉿F3 逐目标结算窗口里也写得出目标",
-    $("t-context").textContent.includes("4号位 对 5号位 使用"),
-    `描述="${$("t-context").textContent}"`);
+  check("㉿F3 逐目标结算窗口里也认得出当前目标",
+    stageItemOf("决斗").currentTarget === 5,
+    `current=${stageItemOf("决斗").currentTarget}`);
 
   // ② 杀：进处理区时没有可套的目标（上一次是别人用的），指定目标后才显示。
   play([
@@ -5870,13 +5875,13 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     tr(912, "USE_DESIGNATE_TARGET", 5, [6]),
   ]);
   ui.stepPlayback(true);
-  check("㉿F4a 杀刚进处理区：只有使用者",
-    $("t-context").textContent === "处理中：【杀】（5号位 使用）",
-    `描述="${$("t-context").textContent}"`);
+  check("㉿F4a 杀刚进处理区：还没认领目标",
+    stageItemOf("杀") !== null && stageItemOf("杀").targets === null,
+    `targets=${JSON.stringify((stageItemOf("杀") || {}).targets)}`);
   ui.stepPlayback(true);
   check("㉿F4b 杀指定目标后：补上目标（图 2 的 bug）",
-    $("t-context").textContent.includes("5号位 对 6号位 使用"),
-    `描述="${$("t-context").textContent}"`);
+    JSON.stringify(stageItemOf("杀").targets) === "[6]",
+    `targets=${JSON.stringify(stageItemOf("杀").targets)}`);
 
   // ③ 南蛮入侵：逐目标生效，轮到谁就写谁。
   play([
@@ -5890,15 +5895,14 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.stepPlayback(true);
   ui.stepPlayback(true);
   ui.stepPlayback(true);
-  check("㉿F5 南蛮逐目标：轮到 4 号位就写 4 号位",
-    $("t-context").textContent.includes("3号位 对 4号位 使用"),
-    `描述="${$("t-context").textContent}"`);
+  check("㉿F5 南蛮逐目标：轮到 4 号位就记 4 号位",
+    stageItemOf("南蛮入侵").currentTarget === 4,
+    `current=${stageItemOf("南蛮入侵").currentTarget}`);
   ui.stepPlayback(true);
   ui.stepPlayback(true);
-  check("㉿F6 南蛮换到 5 号位时描述跟着换（不再看不见轮到谁）",
-    $("t-context").textContent.includes("3号位 对 5号位 使用")
-      && !$("t-context").textContent.includes("4号位"),
-    `描述="${$("t-context").textContent}"`);
+  check("㉿F6 南蛮换到 5 号位时当前目标跟着换",
+    stageItemOf("南蛮入侵").currentTarget === 5,
+    `current=${stageItemOf("南蛮入侵").currentTarget}`);
 }
 
 /* ============ 报障 2 / 4（真局）：从真实服务端扫出刘备 / 赵云的局面再验一次 ============ */
@@ -9933,11 +9937,13 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && /\.self \.mini-slot \.slot-k\s*\{[^}]*font-size:\s*calc\(12 \* var\(--dsu\)\)/s.test(css)
       && !/grid-auto-rows:\s*calc\(60 \* var\(--dsu\)\)/.test(css),
     `name=${/\.self \.hero-name\s*\{[^}]*calc\(20/s.test(css)} hp=${/\.self \.hp-num\s*\{[^}]*calc\(13/s.test(css)} side=${/\.self \.side-block\s*\{[^}]*padding:\s*8px/s.test(css)} slot=${/\.self \.mini-slot\s*\{[^}]*font-size:\s*calc\(13/s.test(css)} label=${/\.self \.mini-slot \.slot-k\s*\{[^}]*calc\(12/s.test(css)}`);
-  check("U1-02c3 CSS：处理区 / 舞台卡面与手牌同一套 88×124 + 字号 14/11/20/9（0.63 版覆盖已删，只有一套卡面规则）",
+  // stage-caption 票 04（用户 2026-11-26 裁定 R3-Q2 B「全卡面统一」）：牌名搬进顶部 40 设计单位、
+  // 字号 20 → 16；花色 / 点数 / 虚转角标挤到边缘（14/11 → 10/9）。
+  check("U1-02c3 CSS：处理区 / 舞台卡面与手牌同一套 88×124 + 字号 10/9/16/9（0.63 版覆盖已删，只有一套卡面规则）",
     /\.card\.face\s*\{[^}]*width:\s*calc\(88 \* var\(--dsu\)\);\s*height:\s*calc\(124 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(14 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(11 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(20 \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(10 \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(9 \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(16 \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.ctype\s*\{[^}]*font-size:\s*calc\(9 \* var\(--dsu\)\)/s.test(css)
       && !/\.stage-center \.processing \.card/.test(css)
       && !/calc\(56 \* var\(--dsu\)\)/.test(css)
@@ -9950,7 +9956,7 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   // 360 上限 ⇒ 顶边 391.5 − 180 = 211.5 > 顶排座位下沿 204（= 马蹄内边距 16 + 座位高 188）；
   // 底边 571.5 ≤ 579.2。64.47%（按 608 算的老数）在新环区上给出 193.3，会压进顶排 10.7 dsu。
   // 40% 宽 = 640 设计单位，横跨 480–1120，两臂座位占 16…279 / 1321…1584，不压侧座；
-  // 舞台行限两行卡面（253 = 124×2 + 5）纵向滚动、说明最多 2 行。
+  // 舞台行限两行卡面（260 = 124×2 + 12，stage-caption 票 04 把间距 5 → 12）纵向滚动、说明最多 2 行。
   const stageRule = css.match(/\.stage-center\s*\{[^}]*\}/s);
   const stageMax = stageRule && /max-height:\s*calc\((\d+) \* var\(--dsu\)\)/.exec(stageRule[0]);
   const stageTop = stageRule && /top:\s*(\d+(?:\.\d+)?)%/.exec(stageRule[0]);
@@ -9959,15 +9965,15 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   const topSeatBottom = 16 + 188;                        // 顶排座位下沿（票 04 的环区坐标）
   const panelTop = ringCenterY - Number(stageMax ? stageMax[1] : 0) / 2;
   const panelBottom = ringCenterY + Number(stageMax ? stageMax[1] : 0) / 2;
-  check("U1-02c4 CSS：舞台宽 40%、面板封顶 360、中心在 67.6%（顶边 211.5 > 顶排下沿 204、底边 571.5 ≤ 579.2），舞台行两行卡面（253）纵向滚动、说明最多 2 行",
+  check("U1-02c4 CSS：舞台宽 40%、面板封顶 360、中心在 67.6%（顶边 211.5 > 顶排下沿 204、底边 571.5 ≤ 579.2），舞台行两行卡面（260）纵向滚动、说明最多 2 行",
     !!stageMax && Math.abs(ringCenterY - 391.5) < 0.5 && panelTop > topSeatBottom
       && panelBottom <= stageHeight + 1e-6
       && /\.stage-center\s*\{[^}]*width:\s*40%/s.test(css)
       && /\.stage-center\s*\{[^}]*overflow:\s*hidden/s.test(css)
-      && /\.stage-center \.processing\s*\{[^}]*flex:\s*0 0 auto[^}]*max-height:\s*calc\(253 \* var\(--dsu\)\)[^}]*overflow-y:\s*auto/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*flex:\s*0 0 auto[^}]*max-height:\s*calc\(260 \* var\(--dsu\)\)[^}]*overflow-y:\s*auto/s.test(css)
       && /\.stage-center \.processing\s*\{[^}]*align-content:\s*flex-start/s.test(css)
       && /\.stage-center \.context\s*\{[^}]*-webkit-line-clamp:\s*2/s.test(css),
-    `centerY=${ringCenterY.toFixed(1)} panelTop=${panelTop.toFixed(1)} panelBottom=${panelBottom.toFixed(1)} topSeatBottom=${topSeatBottom} max=${stageMax ? stageMax[1] : "无"} width=${/\.stage-center\s*\{[^}]*width:\s*40%/s.test(css)} row=${/max-height:\s*calc\(253 \* var\(--dsu\)\)/.test(css)} scroll=${/\.stage-center \.processing\s*\{[^}]*overflow-y:\s*auto/s.test(css)}`);
+    `centerY=${ringCenterY.toFixed(1)} panelTop=${panelTop.toFixed(1)} panelBottom=${panelBottom.toFixed(1)} topSeatBottom=${topSeatBottom} max=${stageMax ? stageMax[1] : "无"} width=${/\.stage-center\s*\{[^}]*width:\s*40%/s.test(css)} row=${/max-height:\s*calc\(260 \* var\(--dsu\)\)/.test(css)} scroll=${/\.stage-center \.processing\s*\{[^}]*overflow-y:\s*auto/s.test(css)}`);
   check("U1-02d CSS：可指定 = 5px 绿外圈、已选 = 4px 绿内圈、悬停浅绿、行动中 = 金框，当前 + 合法有绿角点",
     /\.seat\.targetable:not\(\.tsel\)\s*\{[^}]*0 0 0 5px var\(--ok\)/s.test(css)
       && /\.seat\.tsel::before\s*\{[^}]*inset 0 0 0 4px var\(--ok\)/s.test(css)
@@ -13260,9 +13266,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `title="${virtualFace.getAttribute("title")}"`);
 
   const singleFace = faceOf(-10);
-  check("U1-07c 单源转化：右上「转」、左上红色 + 继承花色 / 点数、中间产物「杀」",
+  // 用户 2026-11-26：**有花色就不画颜色点**（左右两个颜色标记说的是同一件事）。
+  check("U1-07c 单源转化：右上「转」、继承花色 / 点数、中间产物「杀」，**不画颜色点**",
     byClass(singleFace, "corner")[0].textContent === "转"
-      && hasClass(byClass(singleFace, "color-mark")[0], "red")
+      && byClass(singleFace, "color-mark").length === 0
       && byClass(singleFace, "suit")[0].textContent === "♥"
       && byClass(singleFace, "rank")[0].textContent === "10"
       && byClass(singleFace, "cname")[0].textContent === "杀"
@@ -13270,7 +13277,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `text="${singleFace.text()}"`);
 
   const multiFace = faceOf(-11);
-  check("U1-07d 多源转化：只显示颜色（无色虚线），花色 / 点数为空、角标仍是「转」",
+  check("U1-07d 多源转化：没有花色 ⇒ 才画颜色点（无色虚线），花色 / 点数为空、角标仍是「转」",
     byClass(multiFace, "corner")[0].textContent === "转"
       && hasClass(byClass(multiFace, "color-mark")[0], "none")
       && byClass(multiFace, "suit").length === 0
@@ -17687,8 +17694,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     Array.from($("t-processing").children).some((node) => node.classList.contains("revealed-card")
       && node.getAttribute("data-card-id") === "5"
       && node.getAttribute("data-stage-lane") === "showcase")
-      && $("t-context").textContent.includes("展示")
-      && $("t-context").textContent.includes("闪电"),
+      && /展示 \d+ 张/.test($("t-context").textContent)
+      && $("t-processing").text().includes("闪电"),
     `processing=${$("t-processing").text() } context="${$("t-context").textContent}"`);
 
   const beforeDiscardClick = calls.length;
@@ -19469,11 +19476,26 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     const line = node ? byClass(node, "ctype")[0] : null;
     return line ? line.textContent : "";
   };
-  /** 底行节点上的 `data-zone-label`（D10 的机械读法；无来源时不存在）。 */
+  /** 底行节点上的 `data-zone-label`：stage-caption 票 04 起**恒不存在**（来源区退役）。 */
   const labelOf = (id) => {
     const node = stageNode(id);
     const line = node ? byClass(node, "ctype")[0] : null;
     return line ? attr(line, "data-zone-label") : undefined;
+  };
+  /** 题名的机械读法：`/` 分隔的每行文本（无题名 = 空串）。 */
+  const captionOf = (id) => {
+    const node = stageNode(id);
+    const box = node ? byClass(node, "stage-caption")[0] : null;
+    return box ? attr(box, "data-caption") || "" : "";
+  };
+  /** 题名的分段类名（逐 token 的 `cls`），用来核"技能 / 动作金色、牌名黑"那套口径。 */
+  const captionClassesOf = (id) => {
+    const node = stageNode(id);
+    const box = node ? byClass(node, "stage-caption")[0] : null;
+    if (!box) return [];
+    return byClass(box, "cap").map(
+      (span) => String(span.className || "").split(/\s+/).filter((one) => one.startsWith("cap-") && one !== "cap-line")[0] || "",
+    );
   };
   const fading = (id) => Boolean(stageNode(id) && stageNode(id).classList.contains("fading"));
   const card = (id, name, extra = {}) => ({
@@ -19509,6 +19531,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const C = card(103, "八卦阵", { slot: "armor" });
   const J = card(104, "闪电");
   const D = card(105, "桃");
+  // stage-caption 票 04：题名是服务端贴到**牌面对象**上的分段数组（`card.caption`）。
+  A.caption = [{ text: "曹操", cls: "hero" }, { text: "对", cls: "act" }, { text: "关羽", cls: "hero" }];
+  J.caption = [
+    { text: "刘焉", cls: "hero" }, { text: "乐不思蜀", cls: "card" }, { text: "判定", cls: "act" },
+  ];
   const records = [
     move(101, 10, A, at("hand", 0), TO_PROCESSING, "USE"),
     move(102, 11, B, at("hand", 1), TO_DISCARD, "DISCARD"),
@@ -19535,50 +19562,65 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const step = () => ui.stepPlayback(true);
 
   step();
-  check("U3-01a 处理中的牌：data-stage-lane=processing、底行 座位·武将·区域",
+  // stage-caption 票 04（用户 2026-11-26 裁定 Q3A）：底行的来源区**退役**——`data-zone-label`
+  // 与 `0·郭嘉·手牌` 都不再出现；牌面改由服务端下发的分段题名承担"谁对谁做了什么"。
+  check("U3-01a 处理中的牌：data-stage-lane=processing、底行已空、题名两段（曹操对关羽）",
     laneOf(101) === "processing"
-      && labelOf(101) === "0·郭嘉·手牌"
-      && lineOf(101) === "0·郭嘉·手牌"
+      && labelOf(101) === undefined
+      && lineOf(101) === ""
+      && captionOf(101) === "曹操对关羽"
       && $("t-context").textContent.includes("处理中"),
-    `lane=${laneOf(101)} label=${labelOf(101)} context="${$("t-context").textContent}"`);
+    `lane=${laneOf(101)} label=${labelOf(101)} ctype="${lineOf(101)}" caption="${captionOf(101)}" context="${$("t-context").textContent}"`);
 
   step();
-  check("U3-01b 手牌弃置进弃牌组：data-stage-lane=discard、底行 1·周瑜·手牌",
+  check("U3-01b 手牌弃置进弃牌组：data-stage-lane=discard、底行已空、无题名不画空壳",
     laneOf(102) === "discard"
-      && labelOf(102) === "1·周瑜·手牌"
+      && labelOf(102) === undefined
+      && captionOf(102) === ""
       && $("t-context").textContent.includes("弃牌"),
-    `lane=${laneOf(102)} label=${labelOf(102)} context="${$("t-context").textContent}"`);
+    `lane=${laneOf(102)} label=${labelOf(102)} caption="${captionOf(102)}" context="${$("t-context").textContent}"`);
 
   step();
-  check("U3-01c 装备替换弃置：底行 2·貂蝉·装备（LOSE 也算弃牌）",
+  check("U3-01c 装备替换弃置：仍进弃牌组（LOSE 也算弃牌），舞台牌不画槽名底行",
     laneOf(103) === "discard"
-      && labelOf(103) === "2·貂蝉·装备"
-      && lineOf(103) === "2·貂蝉·装备",
-    `lane=${laneOf(103)} label=${labelOf(103)}`);
+      && labelOf(103) === undefined
+      && lineOf(103) === "",
+    `lane=${laneOf(103)} label=${labelOf(103)} ctype="${lineOf(103)}"`);
 
   step();
   step();
-  check("U3-01d 牌堆来源的判定牌：仍在处理中组、底行不写座位（无 undefined / null）",
+  check("U3-01d 牌堆来源的判定牌：仍在处理中组、底行空、题名按词换行（刘焉乐不思蜀 / 判定）",
     laneOf(104) === "processing"
-      && !labelOf(104)
+      && labelOf(104) === undefined
       && lineOf(104) === ""
+      && captionOf(104) === "刘焉乐不思蜀/判定"
       && !/undefined|null/.test(stageNode(104).text())
       && fading(104),
-    `lane=${laneOf(104)} label=${labelOf(104)} text="${stageNode(104) ? stageNode(104).text() : "(缺)"}"`);
+    `lane=${laneOf(104)} label=${labelOf(104)} caption="${captionOf(104)}" text="${stageNode(104) ? stageNode(104).text() : "(缺)"}"`);
 
   step();
   check("U3-01e card_reveal 进展示组：data-stage-lane=showcase、保留 revealed-card 与亮出者",
     laneOf(105) === "showcase"
       && stageNode(105).classList.contains("revealed-card")
       && attr(stageNode(105), "data-reveal-seat") === "1"
-      && labelOf(105) === "1·周瑜·手牌"
+      && labelOf(105) === undefined
       && $("t-context").textContent.includes("展示"),
     `lane=${laneOf(105)} seat=${attr(stageNode(105), "data-reveal-seat")} context="${$("t-context").textContent}"`);
 
   step();
-  check("U3-01f 三组在同一说明里拼接（处理中：… / 展示：… / 弃牌：…）",
-    ["处理中：", "展示：", "弃牌：", " / "].every((part) => $("t-context").textContent.includes(part)),
+  // Q6 B：说明行**只写张数**，"谁对谁"整个让给牌面题名（两套人名口径不许并存）。
+  check("U3-01f 三组说明行只写张数（处理中 N 张 / 展示 N 张 / 弃牌 N 张）",
+    /处理中 \d+ 张/.test($("t-context").textContent)
+      && /展示 \d+ 张/.test($("t-context").textContent)
+      && /弃牌 \d+ 张/.test($("t-context").textContent)
+      && !/【/.test($("t-context").textContent),
     `context="${$("t-context").textContent}"`);
+  // 换行只在 **token** 之间挑（「对」与目标粘成一个 token），但两段**各留自己的类名**——
+  // 目标真名与主体同为金色，动作「对」是加粗墨色（用户 2026-11-26：「真名都用金色」）。
+  check("U3-01f2 题名分段带类名（真名 hero / 动作 act / 起因牌名 card），且分色只在 CSS 里",
+    captionClassesOf(101).join(",") === "cap-hero,cap-act,cap-hero"
+      && captionClassesOf(104).join(",") === "cap-hero,cap-card,cap-act",
+    `caption101=${captionClassesOf(101).join(",")} caption104=${captionClassesOf(104).join(",")}`);
   ui.flushPlayback();
 
   // ---- 寿命规则（D5）：有帧的展示 / 弃牌挂到 pop；无帧的固定 1s + 1s；兜底 30s ----
@@ -19630,8 +19672,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.state.effectCards = ui.applyEffectDelta(
     move(251, 42, card(251, "闪电"), at("judge", 1), TO_DISCARD, "LOSE"), []);
   ui.renderProcessing(Date.now());
-  check("U3-01c2 判定区来源的弃牌：底行 1·周瑜·判定（非牌堆来源）",
-    laneOf(251) === "discard" && labelOf(251) === "1·周瑜·判定",
+  check("U3-01c2 判定区来源的弃牌：仍进弃牌组（非牌堆来源），底行已空",
+    laneOf(251) === "discard" && labelOf(251) === undefined,
     `lane=${laneOf(251)} label=${labelOf(251)}`);
 
   // 无帧（frame_id = 0）：停留 1s + 淡出 1s = 2s（弃牌阶段等）。
@@ -19792,8 +19834,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && replayLane(105) === "showcase"
       && replayDwell
       && !replayNodes.some((node) => node.classList.contains("fading"))
-      && $("r-effect").textContent.includes("弃牌：")
-      && $("r-effect").textContent.includes("展示："),
+      && /弃牌 \d+ 张/.test($("r-effect").textContent)
+      && /展示 \d+ 张/.test($("r-effect").textContent),
     `lanes=${replayNodes.map((node) => `${attr(node, "data-card-id")}:${attr(node, "data-stage-lane")}`).join(",")}`
       + ` fadeAt=${replayFadeAt} dwell=${replayDwell} effect="${$("r-effect").textContent}"`);
   check("U3-01u 回放页不出现目标线 / 技能名 / 白光（04 的范围裁定）",
@@ -19860,10 +19902,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   } catch (error) {
     updateError = error;
   }
-  check("U3-01v 舞台卡复用更新：旧写法在垫片上抛 TypeError；现行路径在 HTMLCollection 形状上更新底行",
+  // stage-caption 票 04：刷新路径改的是**题名**（来源底行退役），底行一个字都不再被写。
+  check("U3-01v 舞台卡复用更新：旧写法在垫片上抛 TypeError；现行路径在 HTMLCollection 形状上不抛错、底行不动",
     oldStyleError instanceof TypeError && !updateError
-      && reusedLine.getAttribute("data-zone-label") === "1·周瑜·手牌"
-      && reusedLine.textContent === "1·周瑜·手牌",
+      && reusedLine.getAttribute("data-zone-label") === undefined
+      && reusedLine.textContent === "旧底行",
     `old=${oldStyleError ? oldStyleError.message : "(none)"} threw=${updateError ? updateError.message : "(none)"} label=${reusedLine.getAttribute("data-zone-label")} text="${reusedLine.textContent}"`);
 
   // 老烟测的类数组夹具继续保留：修复靠 Array.from，既要吃真 HTMLCollection（迭代器），
@@ -19901,10 +19944,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   } catch (error) {
     fakeError = error;
   }
-  check("U3-01v 类数组 children（无 .find / 无迭代器）也更新底行：不抛错、data-zone-label / 文本更新",
+  // stage-caption 票 04：更新路径改的是**题名**（来源底行退役），类数组 children 仍不许抛错。
+  check("U3-01v 类数组 children（无 .find / 无迭代器）走刷新路径：不抛错、底行保持空",
     !fakeError
-      && fakeLine.getAttribute("data-zone-label") === "2·周瑜·装备"
-      && fakeLine.textContent === "2·周瑜·装备",
+      && fakeLine.getAttribute("data-zone-label") === undefined
+      && fakeLine.textContent === "旧底行",
     `threw=${fakeError ? fakeError.message : "(none)"} label=${fakeLine.getAttribute("data-zone-label")} text="${fakeLine.textContent}"`);
   ui.state.replay = null;
   ui.renderReplay();
@@ -20013,7 +20057,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const entering = itemOf(211);
   const enteredAt = entering && entering.stage.enteredAt;
   const wasProcessing = laneOf(211) === "processing"
-    && lineOf(211) === "0·周瑜·手牌" && Boolean(entering);
+    && lineOf(211) === "" && Boolean(entering);
   ui.stepPlayback(true);
   const transferred = itemOf(211);
   check("U3-02a 处理区 → 手牌 + SKILL 帧 ⇒ 同一条舞台项转进展示组（不重新落位 / 不两份）",
@@ -20025,12 +20069,12 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && (ui.state.revealedCards || []).length === 0,
     `wasProcessing=${wasProcessing} lane=${laneOf(211)} same=${transferred === entering}`
       + ` entered=${enteredAt} nodes=${nodesOf(211).length}`);
-  check("U3-02b 转组沿用首次入台的来源：底行仍是 0·周瑜·手牌，说明文本只剩「展示」",
-    lineOf(211) === "0·周瑜·手牌"
-      && labelOf(211) === "0·周瑜·手牌"
-      && $("t-context").textContent.includes("展示：")
-      && !$("t-context").textContent.includes("处理中："),
-    `line="${lineOf(211)}" label="${labelOf(211)}" context="${$("t-context").textContent}"`);
+  check("U3-02b 转组后底行仍空、说明文本只剩「展示 N 张」（处理中不再占段）",
+    lineOf(211) === ""
+      && labelOf(211) === undefined
+      && /展示 \d+ 张/.test($("t-context").textContent)
+      && !/处理中/.test($("t-context").textContent),
+    `line="${lineOf(211)}" label=${labelOf(211)} context="${$("t-context").textContent}"`);
 
   ui.renderProcessing(enteredAt + 5000);
   check("U3-02c 转组后活到 SKILL 帧 pop：5 秒后仍可见、尚未淡出",
@@ -21126,6 +21170,12 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   };
   const stageLine = (id) => (stageLineNode(id) ? stageLineNode(id).textContent : "");
   const labelOf = (id) => attr(stageLineNode(id), "data-zone-label");
+  /** 题名的机械读法（`/` 分隔每行）；没有题名 = 空串。 */
+  const captionOf = (id) => {
+    const node = stageNode(id);
+    const box = node ? walk(node).find((child) => hasClass(child, "stage-caption")) : null;
+    return box ? attr(box, "data-caption") || "" : "";
+  };
   const seatPlayer = (seat, heroName) => ({
     seat, hp: 4, hp_max: 4, hand_count: 2, alive: true, equip: [], judge: [],
     identity: null, hero_name: heroName,
@@ -21199,10 +21249,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && Boolean(ui.state.playback),
     `committed=${committedAlive} live=${liveAlive} lines=${linesToDead}`);
 
-  ui.stepPlayback(true);  // 处理中的牌：底行的武将名走**渲染视图**
-  check("U3-R3 播放期间舞台底行仍按渲染视图取武将名（live 路径照常渲染）",
-    Boolean(ui.state.playback) && stageLine(511) === "1·周瑜·手牌"
-      && labelOf(511) === "1·周瑜·手牌",
+  ui.stepPlayback(true);  // 处理中的牌：题名同样走**渲染视图**
+  check("U3-R3 播放期间舞台卡照常渲染（底行空、题名随牌面下发）",
+    Boolean(ui.state.playback) && stageLine(511) === ""
+      && labelOf(511) === undefined,
     `playback=${Boolean(ui.state.playback)} line="${stageLine(511)}" label=${labelOf(511)}`);
   ui.flushPlayback();
 
@@ -21212,7 +21262,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     move(10, stageCard, { zone: "hand", seat: 1 }, { zone: "processing", seat: null }),
     ui.state.effectCards);
   ui.renderProcessing();
-  const recordedLabel = labelOf(511);
   const recordedItem = (ui.state.effectCards || []).find(
     (entry) => String(entry.card_id) === "511");
   // 让这一项离开列表（兜底 30s 到点，只拨 fadeAt、不等真实时间），下一次 commit 只从快照补出来。
@@ -21220,17 +21269,22 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const unseenCard = card(512, "无中生有");
   const zoneRefresh = baseView("u3-review-zone");
   zoneRefresh.cursor = 11;
+  // stage-caption 票 04：题名由服务端随快照下发（`snapshot.processing[].caption`）。
+  stageCard.caption = [
+    { text: "周瑜", cls: "hero" }, { text: "对", cls: "act" }, { text: "貂蝉", cls: "hero" },
+  ];
   zoneRefresh.snapshot.processing = [stageCard, unseenCard];
   ui.applyViewRaw(zoneRefresh);
-  check("U3-R4 快照补出来的处理中项从列表记的 fromZone 补底行（1·周瑜·手牌）；没见过的牌不编来源",
-    recordedLabel === "1·周瑜·手牌"
-      && stageNode(511) !== undefined
+  // stage-caption 票 04：**题名**由服务端随快照下发（`snapshot.processing[].caption`），前端不编；
+  // 快照里没有题名的牌就留空（不画空壳、不写"未知"）。
+  check("U3-R4 快照补出来的处理中项照画服务端给的题名；没有题名的不编",
+    stageNode(511) !== undefined
       && attr(stageNode(511), "data-stage-lane") === "processing"
-      && labelOf(511) === "1·周瑜·手牌"
-      && stageLine(511) === "1·周瑜·手牌"
-      && !labelOf(512) && stageLine(512) === "",
-    `recorded="${recordedLabel}" after="${stageLine(511)}" label=${labelOf(511)}`
-      + ` unseen=${labelOf(512)}`);
+      && captionOf(511) === "周瑜对貂蝉"
+      && labelOf(511) === undefined
+      && stageLine(511) === ""
+      && captionOf(512) === "",
+    `caption511="${captionOf(511)}" caption512="${captionOf(512)}" line="${stageLine(511)}"`);
 
   // ---- ③ stageLane 纯函数：直接喂 now 断三段（不经过 renderProcessing，D15） ----
   ui.state.animScale = 1;
@@ -33541,26 +33595,32 @@ $("script-confirm-backdrop").hidden = true;
   // （自己 / 对手都是关羽），空转不可能通过。
   renderHeroes("关羽", "关羽");
   const createdTags = [];
+  const createdImgNodes = [];
   const realCreateElement = documentShim.createElement;
   documentShim.createElement = (tag) => {
     createdTags.push(String(tag).toLowerCase());
-    return realCreateElement(tag);
+    const node = realCreateElement(tag);
+    if (String(tag).toLowerCase() === "img") createdImgNodes.push(node);
+    return node;
   };
   try {
     ui.renderTable();
   } finally {
     documentShim.createElement = realCreateElement;
   }
-  // `createdTags` 非空 = 这一层包装**真的**看着整桌重绘（否则"零 img"会是一条空转断言）。
-  const createdImgs = createdTags.filter((tag) => tag === "img");
+  // 只数**立绘**那种 img（`/art/`）：牌面插图（`cards/<type>.png`）是 stage-caption 票 05 引入的
+  // 第二类 img，不属于本条守的"/art/ 请求"。
+  const createdImgs = createdImgNodes.filter(
+    (node) => String(node.src || "").includes("/art/"));
   const artOnTable = walk($("t-seats")).concat(walk($("t-self-hero")))
     .filter((node) => String(node.tagName || "").toUpperCase() === "IMG"
       && String(node.src || "").startsWith("/art/"));
-  check("HP3-15 牌桌整桌重绘期间一张 img 都没造 ⇒ 牌桌侧零 /art/ 请求（首页 / 详情仍会发，那是它们的）",
+  check("HP3-15 牌桌整桌重绘期间一张**立绘** img 都没造 ⇒ 牌桌侧零 /art/ 请求（首页 / 详情仍会发，那是它们的）",
     createdTags.length > 0 && createdImgs.length === 0 && artOnTable.length === 0
       && Boolean((ui.state.portraits || {})["关羽"]),
     `重绘期间造节点=${createdTags.length}（其中 img=${createdImgs.length}）`
-      + ` 桌面上指向 /art/ 的节点=${artOnTable.length} 索引=${portraitPath}`);
+      + ` 桌面上指向 /art/ 的节点=${artOnTable.length} 索引=${portraitPath}`
+      + ` 造出的 img 总数=${createdImgNodes.length}`);
 
   ui.state.portraits = {};
   ui.state.view = null;

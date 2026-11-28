@@ -96,6 +96,7 @@ from .display import (
     decorate_pending,
     decorate_snapshot,
     hero_card_display,
+    hero_in_tables,
     hidden_guohuo_payload,
     option_details,
     suit_labels,
@@ -130,6 +131,8 @@ __all__ = [
     "option_seats",
     "option_source",
     "pending_payload",
+    "STAGE_CAPTION_CLASSES",
+    "decorate_records_captions",
     "processing_entry_faces",
     "window_has_processing_legs",
     "query_context",
@@ -138,6 +141,8 @@ __all__ = [
     "serialize_record",
     "setup_snapshot",
     "skill_events_after",
+    "snapshot_processing_captions",
+    "stage_caption",
     "virtual_index",
     "visible_record",
     "visible_snapshot",
@@ -687,6 +692,359 @@ def _visible_card_ids(payload: Mapping[str, Any]) -> set[int]:
     return ids
 
 
+STAGE_CAPTION_CLASSES: Final[tuple[str, ...]] = (
+    "hero",
+    "skill",
+    "card",
+    "card-fire",
+    "card-thunder",
+    "act",
+)
+"""舞台题名的**分段类名闭集**（stage-caption 票 02；跨线契约）。
+
+与 ``narrative.NARRATIVE_SEGMENT_CLASSES`` 同姿态但**不是**同一张表：题名是牌面排版，
+叙事是事件流排版，两处配色各自演进。新增一段 = 前端 ``.stage-caption .caption-<cls>``
+与 ``tests/support/ui_smoke.mjs`` 的 ``captionClasses`` 同批改。
+"""
+
+_CAPTION_TARGET_MAX = 1
+"""题名只在**恰好一个**目标时写出「对 X」（用户 2026-11-26 裁定：0 或多目标写「使用」）。"""
+
+
+def _caption_zone(ref: Any) -> tuple[str | None, int | None]:
+    """记录里的区域坐标 →（区名, 座位）；缺字段 / 形状异常一律 ``(None, None)``。"""
+    if not isinstance(ref, Mapping):
+        return None, None
+    zone = ref.get("zone")
+    seat = ref.get("seat")
+    return (str(zone) if zone is not None else None, None if seat is None else int(seat))
+
+
+def _seat_true_name(state: Any, heroes: Any, seat: int | None) -> str:
+    """座位 → 武将**真名**（用户 2026-11-26 裁定 Q2 B）。
+
+    真名住在 ``Hero.true_name``（``data/models.py:268``），**不从显示名剥前缀**：显示名
+    「界貂蝉」剥出来的「貂蝉」有 4 名只有界版的武将没有可剥的"界"（spec §Further Notes 6）。
+    取不到（无武将模式 / 老录像缺名册）⇒ ``座位N``，与叙事现有的退化写法一致。
+    """
+    if seat is None:
+        return ""
+    if state is not None:
+        try:
+            hero_id = state.player(int(seat)).hero
+        except Exception:  # noqa: BLE001 - 座位越界按"无武将"处理，不编名字
+            hero_id = None
+        hero = hero_in_tables(heroes, hero_id)
+        if hero is not None and hero.true_name:
+            return hero.true_name
+    return f"座位{int(seat)}"
+
+
+def _cause_card_segment(card: Any) -> tuple[str, str] | None:
+    """起因是**牌**时的（文本, 类名）：牌名走 ``display_name``，属性色沿用火 / 雷红蓝。"""
+    if card is None:
+        return None
+    display = card_display(card)
+    name = display.get("display_name") or display.get("name") or ""
+    if not name:
+        return None
+    attribute = display.get("attribute")
+    if attribute == "火焰":
+        return (str(name), "card-fire")
+    if attribute == "雷电":
+        return (str(name), "card-thunder")
+    return (str(name), "card")
+
+
+def _cause_skill_segment(state: Any, skill_id: str | None) -> tuple[str, str] | None:
+    """起因是**技能**时的（文本, 类名）——中文名走 ``_skill_display_name``，前端不建表。"""
+    if not skill_id:
+        return None
+    name = _skill_display_name(state, skill_id) or skill_id
+    return (str(name), "skill")
+
+
+def stage_caption(
+    record: Mapping[str, Any] | None,
+    cause: Any = None,
+    *,
+    state: Any = None,
+    heroes: Any = None,
+) -> list[dict[str, str]] | None:
+    """一条牌移动 / 亮牌 → **舞台题名**分段数组（stage-caption 票 02 的唯一生成器）。
+
+    判据表见 ``.scratch/stage-caption/decisions.md`` §二（封闭集，13 行）。**只读事实**：
+    记录里的 ``reason`` / ``from_zone`` / ``to_zone`` / ``owner`` / ``seat``，加上引擎侧
+    ``StageCause``（技能实例 / 起因牌 / 目标 / 承载帧 kind——记录流里都没有这几样）。
+
+    返回 ``[{text, cls}, …]``（``cls ∈ STAGE_CAPTION_CLASSES``），``None`` = 这一条**不出题名**
+    （进手牌 / 装备区 / 判定区 / 武将牌上的移动，以及使用 / 判定牌落弃牌堆那一类"只淡出"）。
+    """
+    if not isinstance(record, Mapping):
+        return None
+    frame_kind = getattr(cause, "frame_kind", None)
+    skill_id = getattr(cause, "skill_id", None)
+    cause_card = getattr(cause, "card", None)
+    targets = tuple(getattr(cause, "targets", ()) or ())
+    delta_type = record.get("delta_type")
+
+    if delta_type == "card_reveal":
+        return _assemble_caption(
+            state=state,
+            heroes=heroes,
+            subject=record.get("seat"),
+            verb="展示",
+            skill_id=skill_id,
+            cause_card=cause_card,
+        )
+    if delta_type != "card_move":
+        return None
+
+    reason = record.get("reason")
+    from_zone, from_seat = _caption_zone(record.get("from_zone"))
+    to_zone, _ = _caption_zone(record.get("to_zone"))
+    owner = record.get("owner")
+    owner = None if owner is None else int(owner)
+
+    if to_zone == "processing":
+        if reason == "USE":
+            if frame_kind == "PLAY":
+                return _assemble_caption(
+                    state=state, heroes=heroes, subject=owner, verb="打出"
+                )
+            single = (
+                targets[:_CAPTION_TARGET_MAX]
+                if len(targets) <= _CAPTION_TARGET_MAX
+                else ()
+            )
+            target = single[0] if single and single[0] != owner else None
+            return _assemble_caption(
+                state=state,
+                heroes=heroes,
+                subject=owner,
+                verb="使用",
+                skill_id=skill_id,
+                target=target,
+            )
+        if reason == "JUDGE":
+            return _assemble_caption(
+                state=state,
+                heroes=heroes,
+                subject=owner,
+                verb="改判" if frame_kind == "REJUDGE" else "判定",
+                skill_id=skill_id,
+                cause_card=None if frame_kind == "REJUDGE" else cause_card,
+            )
+        if reason == "PUT":
+            return _assemble_caption(
+                state=state,
+                heroes=heroes,
+                subject=owner,
+                verb="亮出",
+                skill_id=skill_id,
+                cause_card=cause_card,
+            )
+        if reason == "LOSE":
+            if from_zone == "judge":
+                # 延时锦囊从判定区进处理区 = **它自己要判定**（`_move_judge_card_to_processing`）：
+                # 主体是判定区的座位（被判定者；`owner` 这里是 `None`——判定区的牌不为任何人拥有）。
+                # 题名只写「曹操判定」：**起因牌那一段属于判定牌**（下一张从牌堆亮出来的那张，
+                # 用户 2026-11-26 逐字："延时类锦囊牌……改为『曹操判定』"）。
+                return _assemble_caption(
+                    state=state,
+                    heroes=heroes,
+                    subject=from_seat,
+                    verb="判定",
+                )
+            # 扣置（背面）：用户 2026-11-26 裁定的回退案——`于吉蛊惑`（真名 + 技能名，无动词）。
+            if skill_id:
+                return _assemble_caption(
+                    state=state, heroes=heroes, subject=owner, verb=None, skill_id=skill_id
+                )
+            return _assemble_caption(
+                state=state, heroes=heroes, subject=owner, verb="扣置"
+            )
+        if reason == "PINDIAN":
+            return _assemble_caption(
+                state=state, heroes=heroes, subject=owner, verb="拼点"
+            )
+        return None
+
+    if to_zone != "discard":
+        return None
+
+    if reason == "REFORGE":
+        return _assemble_caption(
+            state=state, heroes=heroes, subject=owner, verb="重铸"
+        )
+    if reason in ("DISCARD", "LOSE"):
+        if from_seat is not None and owner is not None and from_seat != owner:
+            # 拆 / 顺 / 拿走：牌从**别人的**区域离开 ⇒ 被弃置（叙事同一口径）。
+            return _assemble_caption(
+                state=state, heroes=heroes, subject=from_seat, verb="被弃置"
+            )
+        if owner is None:
+            return _assemble_caption(
+                state=state,
+                heroes=heroes,
+                subject=None,
+                verb="置入弃牌堆",
+                skill_id=skill_id,
+            )
+        # LOSE 且来源区就是本人 ⇒ 装备顶替 / 死亡清场一类：**不是**弃置（GLOSSARY「弃牌」）。
+        verb = "失去装备" if reason == "LOSE" else "弃置"
+        return _assemble_caption(
+            state=state,
+            heroes=heroes,
+            subject=owner,
+            verb=verb,
+            skill_id=skill_id if reason == "DISCARD" else None,
+        )
+    if reason == "PUT":
+        return _assemble_caption(
+            state=state,
+            heroes=heroes,
+            subject=None,
+            verb="置入弃牌堆",
+            skill_id=skill_id,
+        )
+    return None
+
+
+def _assemble_caption(
+    *,
+    state: Any,
+    heroes: Any,
+    subject: int | None,
+    verb: str | None,
+    skill_id: str | None = None,
+    cause_card: Any = None,
+    target: int | None = None,
+) -> list[dict[str, str]] | None:
+    """按（主体, 起因, 动作, 对目标）拼分段；**起因技能优先于起因牌**（用户 2026-11-26 裁定）。
+
+    段与段之间不加空白：渲染与换行都是前端的事（中文题名靠字号与标点分词，不靠空格）。
+    """
+    segments: list[dict[str, str]] = []
+    if subject is not None:
+        name = _seat_true_name(state, heroes, subject)
+        if name:
+            segments.append({"text": name, "cls": "hero"})
+    cause_segment = _cause_skill_segment(state, skill_id) or _cause_card_segment(cause_card)
+    if cause_segment is not None:
+        segments.append({"text": cause_segment[0], "cls": cause_segment[1]})
+    if verb:
+        target_name = (
+            _seat_true_name(state, heroes, target) if target is not None else ""
+        )
+        if target is not None and target_name:
+            segments.append({"text": "对", "cls": "act"})
+            segments.append({"text": target_name, "cls": "hero"})
+        else:
+            segments.append({"text": verb, "cls": "act"})
+    elif target is not None:
+        target_name = _seat_true_name(state, heroes, target)
+        if target_name:
+            segments.append({"text": "对", "cls": "act"})
+            segments.append({"text": target_name, "cls": "hero"})
+    return segments or None
+
+
+def decorate_records_captions(
+    records: list[dict[str, Any]],
+    causes: Iterable[Any],
+    *,
+    state: Any = None,
+    heroes: Any = None,
+) -> None:
+    """给网页 ``records`` 里**牌面已下发**的牌补 ``caption``（stage-caption 票 02）。
+
+    与 :func:`decorate_records_card_tags` 同姿态：只改网页载荷，不改牌的位置 / 数量，也不
+    改记录类型；引擎记录流一个字节都不动。``caption`` **缺席** = 这一条不出题名（前端不编）。
+    """
+    by_seq = {int(getattr(cause, "seq", -1)): cause for cause in causes}
+    for record in records:
+        if not isinstance(record, dict) or record.get("kind") != "delta":
+            continue
+        delta_type = record.get("delta_type")
+        if delta_type not in ("card_move", "card_reveal"):
+            continue
+        cause = by_seq.get(int(record.get("seq") or -1))
+        caption = stage_caption(record, cause, state=state, heroes=heroes)
+        if not caption:
+            continue
+        if delta_type == "card_move":
+            for card in record.get("cards") or []:
+                if isinstance(card, dict):
+                    card["caption"] = caption
+        else:
+            card = record.get("card")
+            if isinstance(card, dict):
+                card["caption"] = caption
+
+
+def snapshot_processing_captions(
+    cards: Iterable[dict[str, Any]],
+    causes_of: Any,
+    *,
+    state: Any = None,
+    heroes: Any = None,
+) -> None:
+    """给 ``snapshot.processing`` 的牌补 ``caption``（stage-caption 票 02 的快照路径）。
+
+    刷新 / 断线重连后补出来的牌**没有产生它的那条记录**：按牌号回头问引擎
+    （``Engine.stage_cause_of``），题名因此不丢。产物牌（转化 / 虚拟）按它的来源牌号回查——
+    判据是 ``virtual_sources``，不是牌名。
+    """
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        ids = [card.get("card_id")]
+        ids.extend(card.get("virtual_sources") or ())
+        cause = None
+        for card_id in ids:
+            if card_id is None:
+                continue
+            cause = causes_of(int(card_id))
+            if cause is not None:
+                break
+        if cause is None:
+            continue
+        # 快照项没有"产生它的那条记录"：用**移动本身**的形状 + 起因戳直接拼题名。
+        caption = _snapshot_caption(cause, state=state, heroes=heroes)
+        if caption:
+            card["caption"] = caption
+
+
+def _snapshot_caption(
+    cause: Any, *, state: Any = None, heroes: Any = None
+) -> list[dict[str, str]] | None:
+    """快照补项的题名：把**起因戳合成一条最小记录**，走与增量路径**同一个**生成器。
+
+    刷新 / 重连后补出来的牌没有产生它的那条记录，但起因戳里已经带着移动的样貌
+    （``reason`` / 出入区 / 主体 / 承载帧 kind）——因此不需要第二份动词表：合成
+    ``{delta_type, reason, from_zone, to_zone, owner, seat}`` 喂给 :func:`stage_caption` 即可。
+    单源是这一条能成立的唯一理由（两份表迟早会漂）。
+    """
+    if cause is None:
+        return None
+    from_zone = getattr(cause, "from_zone", None)
+    to_zone = getattr(cause, "to_zone", None)
+    owner = getattr(cause, "owner", None)
+    if from_zone is None and to_zone is None:
+        # `card_reveal`：起因戳只有主体（记录里的 `seat`）。
+        record: dict[str, Any] = {"delta_type": "card_reveal", "seat": owner}
+    else:
+        record = {
+            "delta_type": "card_move",
+            "reason": getattr(cause, "reason", None),
+            "from_zone": {"zone": from_zone, "seat": getattr(cause, "from_seat", None)},
+            "to_zone": {"zone": to_zone},
+            "owner": owner,
+        }
+    return stage_caption(record, cause, state=state, heroes=heroes)
+
+
 def decorate_records_card_tags(
     records: list[dict[str, Any]], state: Any, viewer: int | None
 ) -> None:
@@ -827,6 +1185,14 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
     # 顶层带 `available` / `ui.convert_sources`，读的是**查看者当前询问与手牌**。
     # skill-display 票 01：登记表标签**每帧算一次**（`resolve_instances` 只解析一次），
     # 再逐座位下发——不在座位环里重复解析，也不让每条标签各读一遍存活实例。
+    # stage-caption 票 02：舞台题名的**快照路径**——刷新 / 断线重连后由
+    # `snapshot.processing` 补出来的牌没有产生它的那条记录，按牌号回问引擎。
+    snapshot_processing_captions(
+        payload.get("processing") or (),
+        session.engine.stage_cause_of,
+        state=state,
+        heroes=load_hero_tables(session.pack.pack_id),
+    )
     badge_tags = _badge_tags(state)
     for player_payload, player in zip(payload["players"], view.players, strict=True):
         player_payload["skills"] = seat_skill_display(session, player.seat)

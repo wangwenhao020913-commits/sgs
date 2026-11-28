@@ -729,6 +729,80 @@ class CardUseEvent:
     """``True`` = 转化 / 纯虚拟产物（同一条语音，但事实要分辨得出来）。"""
 
 
+@dataclass(frozen=True, slots=True)
+class StageCause:
+    """一条**牌移动**的起因（stage-caption 票 01）：题名里"谁用什么对谁做了什么"的那几段。
+
+    与 :class:`SkillActivation` / :class:`DamageEvent` / :class:`CardUseEvent` 同一姿态：
+    **不是**记录流的一条记录，而是引擎侧只增缓冲（:attr:`Engine.stage_causes`）里的一条。
+    理由：记录流里一次搬牌只有 ``card_move``（``cards / from_zone / to_zone / reason``），
+    **没有技能身份**——帧记录只带 ``frame_kind``，技能 id 住帧私有 ``data``
+    （``journal.py:400`` 明写不记）；判定起因（那张【乐不思蜀】/【洛神】）同样只在帧里。
+    三样都无法从记录流 join 出来：``SkillActivation.seq`` 是发布锚点、不是因果边。
+
+    它**只服务表现层**：规则层一个读者都没有，也不消耗随机数 ⇒ 既有金录像逐字节不变。
+    """
+
+    seq: int
+    """锚点 = 这条 ``card_move`` / ``card_reveal`` 记录自己的 ``seq``（前端回放到它时出题名）。"""
+
+    skill_id: str | None
+    """**技能实例 id**（起因是技能时；``None`` = 起因是牌或引擎级事实）。"""
+
+    card: CardRef | None
+    """当前**正在结算的牌**（起因是牌时：五谷丰登亮出 / 乐不思蜀判定 / 火攻展示）。"""
+
+    targets: tuple[int, ...]
+    """这次结算声明的目标（题名「使用·单目标」那一档要它；多目标 / 零目标拼成「使用」）。"""
+
+    reason: str | None
+    """移动原因（``USE`` / ``DISCARD`` / ``LOSE`` / ``PUT`` / ``JUDGE`` / ``REFORGE`` /
+    ``PINDIAN``；``card_reveal`` 为 ``None``）。快照路径靠它回答"这是哪种动作"。"""
+
+    from_zone: str | None
+    """来源区名（快照路径要判"拆别人的牌"与"装备顶替"这两档）。"""
+
+    from_seat: int | None
+    """来源区的座位（``None`` = 牌堆 / 弃牌堆这类共享区）。"""
+
+    to_zone: str | None
+    """去向区名（``processing`` / ``discard`` 才出题名）。"""
+
+    owner: int | None
+    """这次移动的**主体座位**（记录里的 ``owner``；亮牌取 ``card_reveal.seat``）。
+
+    题名的第一段就是它；快照路径（没有那条记录）全靠这份戳回答"这是谁的牌在动"。
+    """
+
+    frame_kind: str | None
+    """承载这次移动的**结算帧 kind**（``USE`` / ``PLAY`` / ``JUDGE`` / ``REJUDGE`` / ``SKILL`` …）。
+
+    使用与打出在记录面上**同形**（都是 ``reason=USE``，``MoveReason`` 没有 ``PLAY``），
+    唯一的分辨判据是这个帧 kind；它只随 ``FrameRecord(push)`` 下发，而那条记录可能早于
+    本批游标 ⇒ 把判据在落账时一并戳下来，前端 / 投影就不必回头扫记录流。
+    """
+
+
+def _zone_name(ref: Any) -> str | None:
+    """区域坐标 → 区名（``ZoneRef`` 或已序列化 dict 两种形状都吃）。"""
+    if ref is None:
+        return None
+    zone = getattr(ref, "zone", None)
+    if zone is None and isinstance(ref, dict):
+        zone = ref.get("zone")
+    return None if zone is None else str(getattr(zone, "value", zone))
+
+
+def _zone_seat(ref: Any) -> int | None:
+    """区域坐标 → 座位（共享区为 ``None``）。"""
+    if ref is None:
+        return None
+    seat = getattr(ref, "seat", None)
+    if seat is None and isinstance(ref, dict):
+        seat = ref.get("seat")
+    return None if seat is None else int(seat)
+
+
 def _card_from_hand(state: GameState, source: int, card: CardRef) -> bool:
     """这张使用 / 打出的牌此刻是不是**手牌**（M6 票 16 的界【涯角】判据）。
 
@@ -1068,6 +1142,20 @@ class Engine:
         故"一次伤害事件 ⇒ 恰好一条"（护甲全吸收的也照记，``amount`` 仍是全额）。
         与 :attr:`_skill_activations` 同一姿态：不耗随机数、不改状态、不进记录 ⇒
         47 条金录像逐字节不变。
+        """
+        self._stage_causes: list[StageCause] = []
+        """**牌移动起因**的只增缓冲（stage-caption 票 01；表现层专用，不进记录流）。
+
+        唯一追加点 = :meth:`emit_delta`（只认 ``card_move`` / ``card_reveal``），起因取
+        :meth:`_active_cause`、"正在结算的牌"取最内层帧的 ``card``。与 :attr:`_card_events`
+        同一姿态：不耗随机数、不改状态、不进记录 ⇒ 47 条金录像逐字节不变。
+        """
+        self._stage_cause_by_card: dict[int, StageCause] = {}
+        """``card_id → 最后一次进处理区的起因``（**快照路径**的读口）。
+
+        增量通道走 :attr:`_stage_causes`；刷新 / 重连后由 ``snapshot.processing`` 补出来的
+        牌没有产生它的那条记录，只能按牌号回头问 :meth:`stage_cause_of`。基数 = 实体牌数
+        （≤108）⇒ 与局长无关。
         """
         self._card_events: list[CardUseEvent] = []
         """**卡牌使用 / 打出事实**的只增缓冲（chain-death-voices 票 03；表现层专用）。
@@ -1422,6 +1510,155 @@ class Engine:
         )
 
     @property
+    def stage_causes(self) -> tuple[StageCause, ...]:
+        """**牌移动起因**的派生面（stage-caption 票 01）：只增缓冲的只读视图。
+
+        与 :attr:`card_events` 同一姿态：不进 ``records``、不消耗随机数 ⇒ 47 条金录像逐字节
+        不变；只喂静态 jsonl 录像的读取方拿不到它 ⇒ 题名降级成"主体 + 动作"。
+        """
+        return tuple(self._stage_causes)
+
+    def stage_cause_of(self, card_id: int) -> StageCause | None:
+        """这张牌**最后一次进处理区**时的起因（stage-caption 票 01 的快照读口）。
+
+        :attr:`stage_causes` 是增量通道（前端按 ``seq`` 释放）；刷新 / 断线重连后由
+        ``snapshot.processing`` 补出来的牌**没有产生它的那条记录**，只能按牌号回头问一次。
+        键 = 实体牌 id；转化牌来源牌与被搬的牌 id 都登记，故快照里画产物也查得到。
+        """
+        return self._stage_cause_by_card.get(int(card_id))
+
+    def note_stage_cause(self, record: Any, cause: Cause | None) -> None:
+        """给一条 ``card_move`` / ``card_reveal`` 盖上**起因戳**（stage-caption 票 01）。
+
+        形状 = 谁（``cause.owner`` 由投影从记录读）、哪条技能（``cause.skill_id``）、
+        哪张牌正在结算（:meth:`_resolving_card`）、打给谁（最内层帧的 ``targets``）。
+        三者一起才够拼出「曹操乐不思蜀判定」「祢衡狂才亮出」这类题名——**记录流里都没有**。
+
+        ``skill_id`` 为空 = 起因是**牌**（五谷丰登亮出 / 乐不思蜀判定）或引擎级事实
+        （玩家自己的使用 / 打出），由投影按"当前结算的牌"补齐。
+
+        只 ``append``：不写状态、不发记录、不取随机数。
+        """
+        reason = getattr(record, "reason", None)
+        # 判定牌那一档的"起因牌"只认**延时锦囊**：``stage_cause_card`` 由判定阶段的
+        # RESOLVE 帧自己声明（【乐不思蜀】/【兵粮寸断】/【闪电】）。不这么做的话，
+        # 【八卦阵】那种"被一张【杀】触发的判定"会把【杀】误当成起因（「曹操杀判定」）。
+        card = self._stage_cause_card(record, reason)
+        entry = StageCause(
+            seq=int(getattr(record, "seq", 0) or 0),
+            skill_id=self._judge_frame_skill(record, cause),
+            card=card,
+            targets=self._resolving_targets(),
+            reason=None if reason is None else str(getattr(reason, "value", reason)),
+            from_zone=_zone_name(getattr(record, "from_zone", None)),
+            from_seat=_zone_seat(getattr(record, "from_zone", None)),
+            to_zone=_zone_name(getattr(record, "to_zone", None)),
+            owner=self._stage_cause_owner(record),
+            frame_kind=self._carrying_frame_kind(getattr(record, "frame_id", 0)),
+        )
+        self._stage_causes.append(entry)
+        to_zone = getattr(record, "to_zone", None)
+        if getattr(to_zone, "zone", None) is not Zone.PROCESSING:
+            return
+        for moved in getattr(record, "cards", ()):  # card_move：一批牌共用一个起因
+            self._stage_cause_by_card[int(getattr(moved, "card_id", 0))] = entry
+
+    def _resolving_card(self, *, kind: str = "any") -> CardRef | None:
+        """当前**正在结算的那张牌**（"起因是牌而不是技能"那一档的答案）。
+
+        ``kind="any"``：最内层带 ``card`` 的帧——USE / RESOLVE / PLAY 的私有载荷里都有
+        一份，覆盖【五谷丰登】亮出 / 【火攻】展示 / 【蛊惑】扣置这些"一张牌在结算"的场景。
+
+        ``kind="judge"``：**只认** ``stage_cause_card``（判定阶段的 RESOLVE 帧在压栈时
+        自己声明的那张延时锦囊）。判定帧的 ``card`` 是**从父帧继承**的（:meth:`open_skill_judgment`
+        照抄父帧的 ``card``），父帧可能是触发这次判定的那张【杀】（【八卦阵】/【铁骑】）
+        ——照抄口径会写出「曹操杀判定」这种错报。
+        """
+        for frame in reversed(self.stack.frames):
+            if kind == "judge":
+                marker = frame.data.get("stage_cause_card")
+                if isinstance(marker, CardRef):
+                    return marker
+                continue
+            card = frame.data.get("card")
+            if isinstance(card, CardRef):
+                return card
+        return None
+
+    def _stage_cause_owner(self, record: Any) -> int | None:
+        """这次移动的**主体**：``card_move.owner``（使用 / 判定 / 弃置的归属）；
+        ``card_reveal`` 没有 ``owner``，主体 = 亮牌的那名角色（``seat``）。"""
+        owner = getattr(record, "owner", None)
+        if owner is None:
+            owner = getattr(record, "seat", None)
+        return None if owner is None else int(owner)
+
+    def _stage_cause_card(self, record: Any, reason: Any) -> CardRef | None:
+        """这次移动的**起因牌**（题名里"用什么"那一段）。
+
+        三种形态，按判据的可靠性排序：
+
+        - **延时锦囊进处理区**（``LOSE`` 从判定区到处理区，:meth:`_phase_judge` 那条腿）：牌
+          **自己**就是起因——它是来判定自己的。转化延时锦囊（【谦逊】把一张手牌当【乐不思蜀】）
+          要用 ``state.virtual_judge`` 的产物，否则题名会写成源实体牌的牌名；
+        - **判定牌**（``reason=JUDGE``）：只认 ``stage_cause_card``——判定帧的 ``card`` 是从父帧
+          继承的，父帧可能是触发这次判定的那张牌（【八卦阵】/【铁骑】）；
+        - 其余（亮出 / 展示 / 扣置）：最内层带 ``card`` 的帧（【五谷丰登】/【火攻】/【蛊惑】）。
+        """
+        if (
+            reason is MoveReason.LOSE
+            and _zone_name(getattr(record, "from_zone", None)) == "judge"
+            and _zone_name(getattr(record, "to_zone", None)) == "processing"
+        ):
+            cards = getattr(record, "cards", ())
+            if cards:
+                return self.state.virtual_judge.get(
+                    int(cards[0].card_id), cards[0]
+                )
+            return None
+        if reason is MoveReason.JUDGE:
+            return self._resolving_card(kind="judge")
+        return self._resolving_card()
+
+    def _judge_frame_skill(self, record: Any, cause: Cause | None) -> str | None:
+        """判定「是谁开的」：判定帧自己声明的 ``skill_id`` 优先，其次才归因作用域。
+
+        判定帧带 ``skill_id`` = :meth:`open_skill_judgment` 的入参，也就是"这条判定是谁
+        开的"（【八卦阵】/【八阵】/【刚烈】/【雷击】…）。归因作用域在**被别的技能驱动**时
+        会指到外层那条技能上（用户 2026-11-26 实机：八卦阵的判定写成「曹操莺舞判定」——
+        莺舞只是那张【杀】的来处）。故判定这一档必须先读帧。
+        """
+        if getattr(record, "reason", None) is not MoveReason.JUDGE:
+            return None if cause is None else cause.skill_id
+        for frame in reversed(self.stack.frames):
+            skill_id = frame.data.get("skill_id")
+            if isinstance(skill_id, str) and skill_id:
+                return skill_id
+        return None if cause is None else cause.skill_id
+
+    def _carrying_frame_kind(self, frame_id: Any) -> str | None:
+        """��条移动**记在哪个帧上**（``frame_id`` 命中栈上那一帧的 kind；找不到取栈顶）。
+
+        ``emit_frame_delta`` 允许把 delta 挂到指定的帧（``frame_id=frame.frame_id``），故先
+        按 id 找；找不到（帧已出栈 / 引擎级事件）退栈顶——使用 / 打出两条链都在自己的帧里搬牌。
+        """
+        frames = self.stack.frames
+        if not frames:
+            return None
+        for frame in reversed(frames):
+            if int(getattr(frame, "frame_id", -1)) == int(frame_id or 0):
+                return frame.kind.value
+        return frames[-1].kind.value
+
+    def _resolving_targets(self) -> tuple[int, ...]:
+        """最内层帧声明的目标（题名「使用·单目标」那一档要它；没有就是空元组）。"""
+        for frame in reversed(self.stack.frames):
+            targets = frame.data.get("targets")
+            if targets is not None:
+                return tuple(int(one) for one in targets)
+        return ()
+
+    @property
     def card_events(self) -> tuple[CardUseEvent, ...]:
         """**卡牌使用 / 打出事实**的派生面（chain-death-voices 票 03）：只增缓冲的只读视图。
 
@@ -1739,6 +1976,10 @@ class Engine:
         record = wrap_delta(delta, seq=self._next_seq(), frame_id=frame_id, depth=depth)
         self._emit(record)
         self._note_public_delta(record, cause)
+        # stage-caption 票 01：牌移动 / 亮牌另外盖一条**题名起因**戳——记录流里没有技能身份，
+        # 也没有"正在结算的那张牌"（帧私有）。只进引擎侧缓冲，不进记录。
+        if getattr(delta, "delta_type", None) in ("card_move", "card_reveal"):
+            self.note_stage_cause(record, cause)
 
     def _emit_frame(self, op: str, frame: Frame) -> None:
         self._emit(
@@ -8218,6 +8459,10 @@ class Engine:
                 "source": None,
                 "targets": (seat,),
                 "use_timing": Timing.PHASE_JUDGE,
+                # stage-caption 票 01：这次判定的**起因牌**（帧私有、不进记录流）。
+                # 判定牌自己的 `card_move` 靠它写出「曹操乐不思蜀判定」——判定帧的
+                # `card` 是**从父帧继承**的，父帧不一定是这张延时锦囊。
+                "stage_cause_card": judged_card,
             },
             timing=Timing.PHASE_JUDGE,
         )

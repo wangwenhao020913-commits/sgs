@@ -93,6 +93,7 @@ from sgs.data import (  # noqa: E402
     hero_by_id,
     hero_skill_names,
     load_content_pack,
+    load_hero_tables,
 )
 from sgs.engine import IllegalActionError  # noqa: E402
 from sgs.script import ScriptError  # noqa: E402
@@ -110,6 +111,7 @@ from sgs_web.projection import (  # noqa: E402
     concealed_guohuo_cards,
     damage_events_after,
     decorate_records_card_tags,
+    decorate_records_captions,
     issued_manifest,
     live_tag_deltas_after,
     life_loss_events_after,
@@ -117,6 +119,7 @@ from sgs_web.projection import (  # noqa: E402
     processing_entry_faces,
     session_harvest_state,
     skill_events_after,
+    snapshot_processing_captions,
     visible_record,
     visible_snapshot,
     window_has_processing_legs,
@@ -719,9 +722,30 @@ class GameRegistry:
             is not None
         ]
         snapshot = visible_snapshot(session)
+        # stage-caption 票 02：询问自带的公开亮牌（火攻弃牌步的 `pending.reveal.card`）也贴
+        # 题名——它与舞台展示组用**同一个**渲染器，不贴就会出现"同一个动作两处字不一样"。
+        pending = pending_payload(session)
+        reveal = (pending or {}).get("reveal") or {}
+        reveal_card = reveal.get("card")
+        if isinstance(reveal_card, dict):
+            snapshot_processing_captions(
+                (reveal_card,),
+                session.engine.stage_cause_of,
+                state=session.engine.state,
+                heroes=load_hero_tables(session.pack.pack_id),
+            )
         # 标签 delta 仍不进人类记录流（`visible_record` 裁掉）；这张牌的**可见**增删
         # 另走展示通道，前端据此逐事件更新 live view，不必等下一次询问。
         decorate_records_card_tags(records, session.engine.state, session.human_seat)
+        # stage-caption 票 02：舞台题名——与 `tags` 同一姿态贴到**网页载荷**的牌上。
+        # 事实来源是引擎侧只增缓冲 `Engine.stage_causes`（票 01：技能实例 / 起因牌 /
+        # 目标 / 承载帧 kind，记录流里都没有这几样）。键 = 记录自己的 `seq`。
+        decorate_records_captions(
+            records,
+            session.engine.stage_causes,
+            state=session.engine.state,
+            heroes=load_hero_tables(session.pack.pack_id),
+        )
         payload: dict[str, Any] = {
             "session_id": session.session_id,
             "seed": session.seed,
@@ -736,7 +760,7 @@ class GameRegistry:
             "log_seq": session.log_seq,
             "snapshot": snapshot,
             "skills": build_skills(session, session.human_seat),
-            "pending": pending_payload(session),
+            "pending": pending,
             # table-ux-overhaul 票 18（服务端 D 方案）：五谷结算的**视图级**派生状态，与
             # `pending.harvest` 同一份派生（`projection.session_harvest_state`，共用
             # `Session.harvest_cache`）。它让亮牌面**不依赖"这一次询问是不是亮牌步"**——
