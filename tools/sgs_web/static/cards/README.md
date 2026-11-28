@@ -1,7 +1,7 @@
 # 牌面插图（用户素材）
 
 **每种牌名一张整图**，尺寸固定 **88×124**（= 卡面设计单位），卡框与插图由你**自己合成在同一张
-图里** —— 前端只负责把这它贴满牌面，**不拆**"图 + 框"两层，也不缩进窗口。
+图里** —— 前端只负责把它贴满牌面，**不拆**"图 + 框"两层，也不缩进窗口。
 
 ## 放一张图要做的两件事
 
@@ -14,6 +14,8 @@
 （公开仓 / CI 没有素材也能绿）。
 
 ## 牌名 ↔ 牌型 id ↔ 文件名
+
+### 基本牌 / 锦囊牌
 
 | 牌名 | `card.type` | 文件 |
 |---|---|---|
@@ -36,10 +38,42 @@
 | 闪电 | `lightning` | `lightning.png` |
 | 铁索连环 | `iron_chain` | `iron_chain.png` |
 | 火攻 | `fire_attack` | `fire_attack.png` |
-| 无懈可击 | `nullify` | `nullify.png`（**待放**） |
-| 借刀杀人 | `borrowed_sword` | `borrowed_sword.png`（**待放**） |
+| 无懈可击 | `nullify` | `nullify.png` |
+| 借刀杀人 | `borrowed_sword` | `borrowed_sword.png` |
 
-装备牌与虚拟牌没有插图入口（清单里没有 id ⇒ 不发请求、也不留空框）。
+### 装备牌（武器 / 防具 / 坐骑）
 
-素材来源：用户 2026-11-26 提供的 `D:/素材`（基本牌 / 锦囊牌插图 + `卡牌框.png`）。
-本目录现有的 19 张是**临时合成件**（卡框 + 插图按 88×124 拼好），你调好正式图后直接覆盖同名文件即可。
+| 牌名 | `card.type` | 文件 |
+|---|---|---|
+| 诸葛连弩 | `crossbow` | `crossbow.png` |
+| 青釭剑 | `qinggang_sword` | `qinggang_sword.png` |
+| 雌雄双股剑 | `double_sword` | `double_sword.png` |
+| 青龙偃月刀 | `green_dragon_blade` | `green_dragon_blade.png` |
+| 丈八蛇矛 | `serpent_spear` | `serpent_spear.png` |
+| 贯石斧 | `axe` | `axe.png` |
+| 方天画戟 | `halberd` | `halberd.png` |
+| 麒麟弓 | `qilin_bow` | `qilin_bow.png` |
+| 寒冰剑 | `ice_sword` | `ice_sword.png` |
+| 朱雀羽扇 | `vermilion_feather_fan` | `vermilion_feather_fan.png` |
+| 八卦阵 | `eight_diagrams` | `eight_diagrams.png` |
+| 仁王盾 | `renwang_shield` | `renwang_shield.png` |
+| 藤甲 | `vine_armor` | `vine_armor.png` |
+| 绝影 | `jueying` | `jueying.png` |
+| 的卢 | `dilu` | `dilu.png` |
+| 爪黄飞电 | `zhuahuang_feidian` | `zhuahuang_feidian.png` |
+| 赤兔 | `chitu` | `chitu.png` |
+| 大宛 | `dawan` | `dawan.png` |
+| 紫骍 | `zixing` | `zixing.png` |
+| 骅骝 | `hualiu` | `hualiu.png` |
+
+**缺图**：【白银狮子】`silver_lion`、【古锭刀】`ancient_scimitar`（素材里没有 ⇒ 清单里也没声明，
+不画、不发请求）。虚拟 / 转化牌沿用产物的 `type`，命中清单就画同一张牌名图。
+
+## 素材来源与合成口径
+
+- 用户 2026-11-28 提供的 `D:/素材/<牌名>+框.png`（**41 种**），每张是"卡框 + 插图"合成好的
+  整图，原图 **352×496**（88×124 的 4 倍）。
+- 入库时统一缩放到 **88×124**（LANCZOS），原图留在素材目录、不随仓走。
+- 素材里的**写法差异**：`青钢剑` = 项目牌名 `青釭剑`（`qinggang_sword`）；`八卦阵＋框` 用的是
+  全角加号，与 `+框` 同一个意思。加新图时先照 `src/sgs/data/files/standard.json` 的
+  `card_types[].name` 对一遍牌名。

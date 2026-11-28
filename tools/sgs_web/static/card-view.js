@@ -263,17 +263,22 @@ function stageCaptionNode(segments) {
   return box;
 }
 
-/** 有**插图**的牌型（`static/cards/<type>.png`，用户素材：基本牌 + 锦囊牌 19 种）。
+/** 有**插图**的牌型（`static/cards/<type>.png`，用户素材：基本牌 + 锦囊牌 + 装备牌 41 种）。
  *
  * 服务端只下发 `card.type`（稳定 id），插图的文件名就是它 —— 前端不建"中文牌名 → 文件"
  * 的第二份映射。清单与磁盘逐条对齐由 `tests/test_web_static.py` 机械核（漏一个文件 = 红）。
- * 装备牌 / 虚拟牌没有插图 ⇒ 不画，也不发请求（fail-closed，不靠 404 兜）。
+ * 虚拟 / 转化牌沿用产物的 `type`（同一张牌名图）。**没进清单的牌型不画、也不发请求**
+ * （fail-closed，不靠 404 兜）——目前只有【白银狮子】【古锭刀】还没有素材。
  */
 const CARD_ART_TYPES = new Set([
   "slash", "fire_slash", "thunder_slash", "dodge", "peach", "wine",
   "duel", "barbarian_invasion", "arrow_barrage", "ex_nihilo", "peach_garden",
   "harvest", "dismantlement", "snatch", "indulgence", "supply_shortage",
-  "lightning", "iron_chain", "fire_attack",
+  "lightning", "iron_chain", "fire_attack", "nullify", "borrowed_sword",
+  "crossbow", "qinggang_sword", "double_sword", "green_dragon_blade",
+  "serpent_spear", "axe", "halberd", "qilin_bow", "ice_sword",
+  "eight_diagrams", "renwang_shield", "jueying", "dilu", "zhuahuang_feidian",
+  "chitu", "dawan", "zixing", "vine_armor", "vermilion_feather_fan", "hualiu",
 ]);
 
 /** 牌面插图：80×100 设计单位，压在牌名**下方**（用户 2026-11-26）。
