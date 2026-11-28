@@ -373,8 +373,9 @@ function cardFaceNode(card, opts = {}) {
   type.textContent = opts.bottomLine !== undefined ? opts.bottomLine : cardTypeLine(card);
   if (opts.zoneLabel) type.setAttribute("data-zone-label", opts.zoneLabel);
   node.appendChild(name);
-  // `opts.tags === false`：舞台卡**不画**牌面标签（那是"手牌能被哪个技能用"的提示，
-  // 已结算的牌没有意义），那一带让给题名（stage-caption 用户裁定 R2-Q2 A）。
+  // `opts.tags === false`：调用方可以显式关掉牌面标签。**今天没有调用点**——舞台卡自
+  // bug-batch 票 01 起也画 `card.tags`（定乱牌在展示组上要看见「定乱」），底行仍由
+  // `opts.bottomLine` 让空；标签只读服务端字段，这里不按技能名 / 牌名做分支。
   const tags = opts.tags === false ? null : cardTagsNode(card);
   if (tags) node.appendChild(tags);
   node.appendChild(type);

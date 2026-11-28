@@ -1018,8 +1018,11 @@ function applyView(body) {
   for (const event of body.life_loss_events || []) state.lifeLossEvents.push(event);
   // U1-07：快照的处理区已经是**产物**（服务端把转化来源组换成了虚拟牌），回放期间也要
   // 按同一份映射把"来源牌进处理区"渲染成产物，否则用户会先看到两张源牌再被快照纠正。
-  state.processingProducts = processingProductMap(
+  // bug-batch 票 01 §要做什么 3：映射还要收**同批 action 记录**——转化响应牌的产物在
+  // `card_move` 进区时快照里还没有（USE 路径的产物时机在离场之后），只认快照就永远换不过来。
+  state.processingProducts = batchProductMap(
     body.snapshot ? body.snapshot.processing : [],
+    incoming,
   );
   if (!incoming.length) {
     // 纯刷新没有回放：技能发动的演出按响应立即触发（不等一个不存在的记录步）。
@@ -1416,6 +1419,92 @@ function processingProductMap(cards) {
   return map;
 }
 
+/** 一条记录的 `action.card`（这次**使用 / 打出**的牌）；不是应答 / 没有牌面 ⇒ `null`。
+ *
+ * 只读服务端已下发的形态：`visible_record` 对**查看者自己的**应答整条展开，故这一格在
+ * 回放里读得到（别人的应答被裁成 `{kind, answers_seq}`，这里自然读不到——不猜）。
+ */
+function actionCardOf(record) {
+  if (!record || record.kind !== "action") return null;
+  const action = record.action;
+  const card = action && action.card;
+  return card && typeof card === "object" ? card : null;
+}
+
+/** 这张 `action.card` 是不是**纯虚拟牌**（【八卦阵】判红视为使用的那张【闪】）。
+ *
+ * 判据 = "虚拟牌（`card_id < 0`，`CardRef` 的**唯一**判据）∧ 没有来源实体牌"。
+ * 只看 `virtual_sources` 空是不够的：普通实体牌来源也是空；只看负 id 也不够——转化牌
+ * （【龙胆】把【杀】当【闪】）同样负 id 但**有**来源，它的舞台项由 `card_move` 那条路
+ * 按产物建（见 `processingProductMap` 的 action 补充）。
+ */
+function isPureVirtualUsedCard(card) {
+  if (!card) return false;
+  if (Array.isArray(card.virtual_sources) && card.virtual_sources.length) return false;
+  if (card.kind === "virtual") return true;
+  return Number(card.card_id) < 0;
+}
+
+/** 同批 `action` 记录里的**虚拟产物 → 来源组**（bug-batch 票 01 §要做什么 3）。
+ *
+ * 报障：舞台项在 `card_move` 进处理区时按**来源实体牌**建，而带产物的 `timing` 记录
+ * （USE 路径的 `RESOLVE_AFTER_END`）在**离场之后**才到 ⇒ 旧实现（只认 timing 记录的
+ * `applyConvertedProduct`）永远换不过来。快照里也还没有这张产物（本批还没提交），
+ * 故同批 action 记录是**唯一**在进区那一刻就有的真源。键沿用 `sourceGroupKey`。
+ */
+function actionProductMap(records) {
+  const map = {};
+  for (const record of records || []) {
+    const card = actionCardOf(record);
+    const sources = card && card.virtual_sources;
+    if (!sources || !sources.length) continue;
+    map[sourceGroupKey(sources)] = card;
+  }
+  return map;
+}
+
+/** 这一批的产物映射 = 同批 `action` 记录（批次内先到）+ 快照（已提交的权威终态）。
+ *
+ * 快照优先：它带完整卡面契约（`display_name` / `description` / 来源牌面），action 那一格
+ * 是裸 `CardRef`——同一来源组两边都有时用快照那一份，不让批次内的粗糙副本盖掉它。
+ */
+function batchProductMap(snapshotProcessing, records) {
+  return {
+    ...actionProductMap(records),
+    ...processingProductMap(snapshotProcessing),
+  };
+}
+
+/** 纯虚拟牌的一次使用 / 打出 → 一条处理中舞台项（bug-batch 票 01 §要做什么 2）。
+ *
+ * 上游没有 `card_move`（纯虚拟牌不落任何区域），故只能从**同批 action 记录**里合成：
+ * `lane: "processing"`、`frameId` = 记录帧号（应答记录没有承载帧 ⇒ 0），寿命照既有
+ * :func:`stageLane`（处理中项等离区 / 承载帧 pop；没有帧的那条由下一次 `commitView` 的
+ * `mergeEffectCards` 判"已离场"起淡出）。
+ *
+ * **去重与 `card_move` 同一口径**：同一 `card_id` 已在台上 ⇒ 就地落回处理中组、不叠第二条。
+ * 牌面只读记录里那格（前端不补牌名 / 花色 / 颜色）。
+ */
+function applyActionVirtualCard(record, effectCards, now) {
+  const card = actionCardOf(record);
+  if (!isPureVirtualUsedCard(card)) return;
+  const held = effectCards || [];
+  const frameId = stageFrameOf(record);
+  const existing = held.find((item) => String(item.card_id) === String(card.card_id));
+  if (existing && existing.stage) {
+    existing.stage.lane = "processing";
+    existing.stage.frameId = frameId;
+    existing.stage.enteredAt = now;
+    existing.stage.fadeAt = null;
+    return;
+  }
+  held.push(stageItem(card, {
+    lane: "processing",
+    frameId,
+    enteredAt: now,
+  }));
+}
+
 /** 这一批 `card_move` 是否正好是一组转化来源：是则返回它的产物，否则 `null`。 */
 function processingProductFor(cards, products = state.processingProducts) {
   if (!products) return null;
@@ -1513,6 +1602,14 @@ function applyEffectDelta(
   // 来源表跟着牌组走（D2 / D10）：入台移动与"从快照补项"可能隔着一次 commit。
   stageFromZones.set(held, fromZones);
   if (!record) return held;
+  if (record.kind === "action") {
+    // bug-batch 票 01 §要做什么 2：**纯虚拟牌**（【八卦阵】判红视为使用的那张【闪】）没有
+    // 来源实体牌 ⇒ 上游一条 `card_move` 都没有 ⇒ 舞台上一个像素都不出现。它唯一的记录面
+    // 就是这条应答：`action.card`（负 id + 空 `virtual_sources`）。**只在前端合成**一条
+    // 处理中舞台项，与 `card_move` 那条路同一个列表、同一去重；不新增记录、不改记录流。
+    applyActionVirtualCard(record, held, now);
+    return held;
+  }
   if (record.kind === "timing") {
     applyUseTiming(record, held);
     applyConvertedProduct(record, held);

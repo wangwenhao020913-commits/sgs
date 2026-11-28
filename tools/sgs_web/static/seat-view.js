@@ -344,7 +344,7 @@ function showSlotCardPreview(card, event) {
 function miniSlotNode(options) {
   const { zone, slot, sealKey, card, interactive, ctx, distanceBonus = 0 } = options;
   const judge = zone === "judge";
-  // 票 26：坐骑槽不画牌名，只画花色点数 + 归到这一侧的净距离读数。
+  // 票 26：坐骑槽不画牌名，只画花色点数 + 归到这一侧的本侧读数。
   const mount = slot === "horse_offense" || slot === "horse_defense";
   const node = document.createElement(interactive && card ? "button" : "div");
   if (node.tagName === "BUTTON") node.type = "button";
@@ -624,7 +624,8 @@ function sideBlockRows(player, ctx) {
   // 封印闭集只读服务端下发的 `players[].sealed_zones`（lukang-mobile 票 03 起是**槽 id**：
   // 判定 `judge_1..3` + 装备 `weapon` / `armor` / `horse_offense` / `horse_defense`）。
   const sealedZones = new Set((player && player.sealed_zones) || []);
-  // 票 03：判定 3 格 = 第一行；装备 4 格 = 第二、三行各 2 格（武 / 防、+1 / −1）。
+  // 票 03 / bug-batch 票 01：判定 3 格 = 第一行；装备 4 格 = 第二、三行各 2 格。
+  // **行序与 `EQUIP_SLOTS` 一致**：第二行 = 武器 / 防具，第三行 = **攻马（−1）在左、防马（+1）在右**。
   // 行高由 flex 均分（`.slot-row { flex: 1 1 0 }`，装备区容器再吃两行），块放大后不许
   // 退回旧的定宽定高。
   const judge = document.createElement("div");

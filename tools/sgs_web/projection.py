@@ -585,21 +585,57 @@ def _decorate_snapshot_card_tags(
                 _decorate_card_tags(card, state, viewer)
 
 
+def _decorate_judge_product(
+    card: Any, virtual: Mapping[int, Any], lookup: Mapping[int, Any]
+) -> None:
+    """一张**在判定区里代表转化牌**的实体牌 → 产物面（快照 / 记录两条路共用这一份）。
+
+    判定区只装实体牌，产物在 ``state.virtual_judge`` 里（写方只有两处：
+    :meth:`~sgs.engine.Engine.move_used_card_to_judge_zone` 的"转化延时锦囊落判定区"，
+    与【谦逊】判定区 → 判定区的搬牌后重记）。写三组键：
+
+    - 牌面改成**产物**的：``name`` / ``display_name`` / ``suit`` / ``rank`` / ``color``
+      （花色 / 点数由 :func:`~sgs.skills.virtual.transformed_card` 继承来源牌，规则 §16.3，
+      这里不另算）；
+    - ``converted: True``：前端据此画「转」角标（``card-view.js:cardKind``）；
+    - ``source``：**源实体牌的完整牌面**（悬停画它），无源牌 ⇒ ``None``。
+
+    **没有映射就一个键都不加**：没有转化牌的判定区载荷逐字节不变（[G1]）。``card_id``
+    不变——选面、牌标签、动画都按它认牌。
+    """
+    if not isinstance(card, dict) or card.get("card_id") is None:
+        return
+    product = virtual.get(int(card["card_id"]))
+    if product is None:
+        return
+    face = product.model_dump(mode="json")
+    card.update(
+        {
+            "name": face["name"],
+            "display_name": card_display(product)["display_name"],
+            "suit": face["suit"],
+            "rank": face["rank"],
+            "color": face["color"],
+            "converted": True,
+        }
+    )
+    sources = tuple(getattr(product, "virtual_sources", ()) or ())
+    source = lookup.get(int(sources[0])) if sources else None
+    card["source"] = (
+        card_payload(source, lookup=lookup) if source is not None else None
+    )
+
+
 def _decorate_judge_products(
     payload: dict[str, Any], state: Any, lookup: Mapping[int, Any]
 ) -> None:
     """判定区里的**转化牌按产物显示**（qunying 票 02 §2.2）。
 
     引擎里 :attr:`~sgs.state.GameState.virtual_judge` 只记"判定区那张实体牌 → 产物"的映射
-    （唯一写方是 :meth:`~sgs.engine.Engine._to_judge`）；产物自己的 ``virtual_sources`` 才是
-    **来源实体牌 id**（纯虚拟产物为空）。故真源就是这个映射：
-
-    - 牌面改成**产物**的：``name`` / ``display_name`` / ``suit`` / ``rank`` / ``color``
-      ——判定槽的缩略图（`seat-view.js:miniSlotNode` 的 `cardName` / `slot-suit`）读的就是
-      这几格；花色 / 点数由 :func:`~sgs.skills.virtual.transformed_card` 继承来源牌（规则
-      §16.3），这里不另算；
-    - ``converted: True``：前端据此画「转」角标（`card-view.js:cardKind`）；
-    - ``source``：**源实体牌的完整牌面**（悬停画它），无源牌 ⇒ ``None``（界面写「无」）。
+     （写方见 :func:`_decorate_judge_product`）；产物自己的 ``virtual_sources`` 才是
+     **来源实体牌 id**（纯虚拟产物为空）。故真源就是这个映射，键的构造在
+     :func:`_decorate_judge_product`（**记录**那条路读的是同一份，不复制逻辑）：
+    牌面 / ``converted`` / ``source`` 三组，``card_id`` 不变。
 
     **只改网页载荷**（同 ``hero_tags`` / ``hand_limit`` 的口径：整份快照每帧从状态现算，
     不缓存、不新增 delta / 刷新通道）：不进 ``PlayerView`` / ``PlayerPublic``，``legal_actions``
@@ -615,27 +651,7 @@ def _decorate_judge_products(
         return
     for player in payload.get("players") or []:
         for card in player.get("judge") or []:
-            if not isinstance(card, dict) or card.get("card_id") is None:
-                continue
-            product = virtual.get(int(card["card_id"]))
-            if product is None:
-                continue
-            face = product.model_dump(mode="json")
-            card.update(
-                {
-                    "name": face["name"],
-                    "display_name": card_display(product)["display_name"],
-                    "suit": face["suit"],
-                    "rank": face["rank"],
-                    "color": face["color"],
-                    "converted": True,
-                }
-            )
-            sources = tuple(getattr(product, "virtual_sources", ()) or ())
-            source = lookup.get(int(sources[0])) if sources else None
-            card["source"] = (
-                card_payload(source, lookup=lookup) if source is not None else None
-            )
+            _decorate_judge_product(card, virtual, lookup)
 
 
 def _decorate_pending_card_tags(
@@ -1048,12 +1064,22 @@ def _snapshot_caption(
 def decorate_records_card_tags(
     records: list[dict[str, Any]], state: Any, viewer: int | None
 ) -> None:
-    """给人类 ``records`` 里**已下发牌面**的牌补标签（只改网页载荷）。
+    """给人类 ``records`` 里**已下发牌面**的牌补标签 + **判定区产物面**（只改网页载荷）。
 
     ``tag_add`` / ``tag_remove`` 本身仍被 :func:`visible_record` 裁掉；但一次
     ``card_move`` 可能把带标签的牌搬进手牌 / 弃牌堆，前端逐事件追加这份牌面时
     需要标签跟着牌走。这里只补 ``tags``，不改牌的位置 / 数量，也不改记录类型。
+
+    **判定区产物**（bug-batch 票 01 / R9 / ADR-032）：同一趟里也给 ``card_move`` /
+    ``card_reveal`` 中**在判定区里代表转化牌**的实体牌补 ``converted`` / 产物牌面 /
+    ``source``——构造与快照的 :func:`_decorate_judge_products` **同一份**
+    （:func:`_decorate_judge_product`，不复制逻辑）。此前只有快照补，回放期读的是记录流派生
+    的 live view ⇒ 判定槽画源实体牌、没有「转」。真源仍是 ``state.virtual_judge``：映射已被
+    清掉的牌（批末已离开判定区）这里补不到，下一次 ``commitView`` 的快照会收敛；**放置那一
+    批的回放期因此是正确的**（映射随那次移动一起写下）。
     """
+    virtual = getattr(state, "virtual_judge", None) or {}
+    lookup = _card_lookup(state) if virtual else {}
     for record in records:
         if not isinstance(record, dict) or record.get("kind") != "delta":
             continue
@@ -1061,8 +1087,11 @@ def decorate_records_card_tags(
         if delta_type == "card_move":
             for card in record.get("cards") or []:
                 _decorate_card_tags(card, state, viewer)
+                _decorate_judge_product(card, virtual, lookup)
         elif delta_type == "card_reveal":
-            _decorate_card_tags(record.get("card"), state, viewer)
+            card = record.get("card")
+            _decorate_card_tags(card, state, viewer)
+            _decorate_judge_product(card, virtual, lookup)
 
 
 def _live_record_value(record: Any, name: str, default: Any = None) -> Any:
@@ -1137,6 +1166,54 @@ def _seat_distance_bonuses(state: Any) -> dict[int, DistanceBonus]:
     座位卡读数的唯一真源就在这里——``display.seat_display`` 只是把它抄进网页载荷。
     """
     return {player.seat: distance_bonus(state, player.seat) for player in state.players}
+
+
+def distance_fact_inputs(state: Any) -> tuple[Any, ...]:
+    """距离读数的**廉价脏签名**：可能改变 ``DISTANCE`` 管道结果的状态位（bug-batch 票 01 / R10）。
+
+    只回答"距离输入**可能**变了"——它不是 `distance()`、也不是 `distance_bonus()`：整桌现算
+    这两样 ≈0.3 ms，这里只是逐座位读几格状态（≈10 µs 量级），`Session.sample_display` 在
+    ``cadence="change"`` 那一档用它决定**要不要**现算。
+
+    覆盖面 = 今天全部 ``ModifierPoint.DISTANCE`` 回调读到的状态位。``distance_bonus`` 的两趟
+    查询各把一个座位槽换成 ``DISTANCE_NO_TARGET``，故回调只读 ``ctx.owner`` / 座位自己的事实：
+
+    - **装备区**（坐骑 `chitu` / `jueying` 一类，``_mount_distance``）——换马 / 拿马；
+    - **体力值**（界【义从】②的 ``hp <= 2`` 阈值）；
+    - **遗物栏**（PvE 的「距离 −1」，``_distance_shortened``）；
+    - **本回合用过的牌花色序**（【奔袭】①的 X = 本回合已用牌数，读 ``turn_card_suits``）；
+    - 两条本回合计数位（【奇谋】``qimou_distance_x`` / 界【奔袭】``jie_benxi_x``）；
+    - **存活**（座位环 / 距离下限的前提）；
+    - **解析出来的实例集合**（获得 / 失去技能、化身换技、牌标签载体带进来的修饰器）。
+
+    新增一条 ``DISTANCE`` 回调读到**别的**状态位时，把它加进这里，否则那条读数会漏刷一次
+    （`tests/test_web.py::test_the_distance_bonus_fact_lands_on_the_record_that_changed_it`
+    钉的是换马这一条；`tests/test_web.py` 的 `test_every_distance_modifier_only_indexes_its_own_owner`
+    是同一组回调的静态闸门）。
+    """
+    return (
+        tuple(
+            (
+                player.seat,
+                bool(player.alive),
+                int(player.hp),
+                tuple(int(card_id) for card_id in player.equip),
+                tuple(player.relics),
+                tuple(player.turn_card_suits),
+                int(player.qimou_distance_x),
+                int(player.jie_benxi_x),
+            )
+            for player in state.players
+        ),
+        tuple(
+            (int(instance.owner), str(instance.skill_id))
+            for instance in resolve_instances(state)
+        ),
+    )
+
+
+_DISTANCE_FACT_KEY: Final[str] = "distance_bonus"
+"""按变化采样的那一条显示事实（脏签名只在 `Session.sample_display` 里比对）。"""
 
 
 def visible_snapshot(session: Session) -> dict[str, Any]:
@@ -2086,7 +2163,17 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
     }
     out: list[dict[str, Any]] = []
     asked_here = pending is not None and int(getattr(pending, "actor", -1)) == seat
-    for instance in resolve_instances(state, include_suppressed=True):
+    instances = resolve_instances(state, include_suppressed=True)
+    # **我本人**有的技能 id（含失效的实例：它还在武将牌上，只是被挡住）。跨座位准入用它把
+    # "候选由谁解释"定下来（bug-batch 票 01 / R12）：候选生成口给"需要牌"的提供者追加
+    # ``ActivateSkill`` 时要求 ``ctx.owner == ctx.subject``（`ProviderWindows.offers`），
+    # 故"我有一条同 id 的实例"⇒ 这条候选已被**我的**实例解释，别人的同 id 实例不是它的
+    # 来源（两张【八卦阵】分属两人时旧的 `skill_id in offered` 判断会把别人那条也列出来）。
+    own_ids = {instance.skill_id for instance in instances if instance.owner == seat}
+    # 清单按 `(owner, skill_id)` 去重（R12）：跨座位的同 id 实例因此不会被折叠掉、也不会
+    # 重复出现；条目带 `owner`，界面 / 之后的读取方按它认"这是谁的实例"。
+    seen: set[tuple[int, str]] = set()
+    for instance in instances:
         if instance.source.kind in (
             SkillSourceKind.MARKER,
             SkillSourceKind.CARD_TAG,
@@ -2101,7 +2188,10 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
         definition = instance.definition
         # 跨座位授予（feng-zhangjiao 票 01：张角【黄天】——别的座位的技能、此刻发给我）。
         # 两条准入，缺一不列，**其余别人的技能一条都不列**（否则每个座位都会看到全场技能）：
-        #   ① 这一问是问我、且候选里真有这条技能 ⇒ 列出来（可点亮）；
+        #   ① 这一问是问我、且候选里真有**我的**实例 ⇒ 列出来（可点亮）。"有我的实例"是
+        #      R12 补上的那一半（bug-batch 票 01）：候选已被我本人那条解释时，别人的同 id
+        #      实例不是它的来源（两张【八卦阵】分属两人 ⇒ 旧判断会多出一个同 id 按钮）；
+        #      反之我一条都没有 ⇒ 这条候选只可能来自跨座位授予（【黄天】），照列；
         #   ② **主公技授予同势力座位**：同势力的座位**恒列**（`available` 照旧读候选，
         #      没有可交的牌 ⇒ 画灰）。用户实机报障（2026-11-02 验收）：手里没有
         #      【闪】/【闪电】时这条技能整条消失，玩家看不出"技能在、只是我这会儿没牌可交"。
@@ -2112,8 +2202,21 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
             and state.player(seat).kingdom is not None
             and state.player(seat).kingdom is state.player(instance.owner).kingdom
         )
-        if cross_seat and not (lord_grant or (asked_here and instance.skill_id in offered)):
+        if cross_seat and not (
+            lord_grant
+            or (
+                asked_here
+                and instance.skill_id in offered
+                and instance.skill_id not in own_ids
+            )
+        ):
             continue
+        # R12：清单按 `(owner, skill_id)` 去重（`resolve_instances` 已按同一对字段去重，这里
+        # 是**清单**自己的一道兜底：将来换解析入口也不会把同一条画成两个按钮）。
+        mark = (int(instance.owner), str(instance.skill_id))
+        if mark in seen:
+            continue
+        seen.add(mark)
         suppressed = (not cross_seat) and instance.skill_id not in resolved_ids
         name, skill_type, star = names.get(
             instance.skill_id,
@@ -2147,6 +2250,9 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
             ui["convert_sources"] = []
         entry.update(
             {
+                # R12：**这是谁的实例**（本人 / 跨座位授予的别人实例）。去重键的另一半，
+                # 界面按它认"点的是谁的技能"；它不是隐藏信息（技能在武将面 / 装备区公开）。
+                "owner": int(instance.owner),
                 "available": False if suppressed else definition.skill_id in offered,
                 # W4-2：这条技能是否已翻到预发动。界面据此**只**走清单入口（不再把骨架
                 # 候选画成"发动技能 XXX"选项）；它是声明上的开关，不是第二条合法性判据。
@@ -2163,7 +2269,15 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
         out.append(entry)
     # U1-06：按钮区顺序 = 武将技能在前、装备技能在后；同组内沿用原来的
     # （锁定 / 被动靠后、id 稳定）键，故既有读取口不会因排序改动而漂。
-    out.sort(key=lambda item: (item["carrier"] != "HERO", item["locked"], item["skill_id"]))
+    # R12：清单现在可能同时有"别人的同 id 实例"（跨座位授予）⇒ `owner` 进排序键，顺序仍全序。
+    out.sort(
+        key=lambda item: (
+            item["carrier"] != "HERO",
+            item["locked"],
+            item["skill_id"],
+            item["owner"],
+        )
+    )
     return out
 
 
@@ -4879,12 +4993,16 @@ class PayloadKey:
     why: str
     build: Callable[..., Any] | None = None
     cadence: str = "step"
-    """采样节奏（只对 ``fact`` 有意义的键）：
+    """采样节奏（只对 ``fact`` 有意义的键）——三档，**包含关系** ``step ⊆ change ⊆ view``：
 
     - ``step``：**每一步**采一次（`Session.drive` 的 `stop_when` 每 `_step` 一次）——批内就
       更新，成本必须便宜；
+    - ``change``：也是每步一次，但采之前先用**廉价脏签名**问一句"输入可能变了吗"，变了才现算
+      （bug-batch 票 01 的 `distance_bonus`：整桌距离表 ≈0.3 ms，不能白付 × 批长）；
+      脏签名由键自己给（今天只有 :func:`distance_fact_inputs`，`Session.sample_display`
+      比对前后两份）；
     - ``view``：只在**每次响应**（`view()` / 驱动收尾）采一次——给"算一次要几百微秒、
-      又不值得为它每步付钱"的键（今天只有 `distance_bonus`）。批内允许按批粒度刷新。
+      又判断不出输入变没变"的键。批内允许按批粒度刷新。
     """
 
 
@@ -5085,8 +5203,9 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             ("fact",),
             "坐骑槽的双向距离增减：投影现算，不是 `PlayerPublic` 字段",
             build=_distance_bonus_fact,
-            # 整桌现算 ≈0.3 ms：每步都付不值当，按**响应**节奏刷（批内允许按批粒度）。
-            cadence="view",
+            # 整桌现算 ≈0.3 ms：每步都付不值当，先用廉价脏签名（`distance_fact_inputs`）
+            # 判"输入可能变了吗"，变了才现算（bug-batch 票 01 / R10）。
+            cadence="change",
         ),
         ("player", "hero_name"): PayloadKey(
             "player",
@@ -5117,8 +5236,17 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
 门禁用**真载荷**逐键核（``tests/test_web.py``），漏登记直接红。"""
 
 
+CADENCE_ORDER: Final[Mapping[str, int]] = MappingProxyType(
+    {"step": 0, "change": 1, "view": 2}
+)
+"""采样档的**包含关系**：`step ⊆ change ⊆ view`（`display_fact_values` 的过滤判据）。
+
+一次采样采"档位 ≤ 本次档"的全部键，故前进一档只会**多**采、不会少采。
+"""
+
+
 def display_fact_values(
-    session: Session, *, cadence: str = "view"
+    session: Session, *, cadence: str = "view", recompute_distance: bool = True
 ) -> list[tuple[str, int | None, str, Any]]:
     """一次**显示事实**采样：``[(level, seat, key, value), …]``（ui-live-refresh 票 02）。
 
@@ -5126,8 +5254,16 @@ def display_fact_values(
     座位。只读、不写状态、不进记录流。**与载荷同一个构造器**：``tests/test_web.py`` 核
     "采样值 == 载荷值"，两张真源不许漂开。
 
-    ``cadence`` = 这一次采的是哪一档：``"step"`` 只采 ``cadence="step"`` 的键（驱动每步一次，
-    必须便宜）；``"view"`` 采全部（每次响应一次）。
+    ``cadence`` = 这一次采的是哪一档（:data:`CADENCE_ORDER` 的包含关系）：
+
+    - ``"step"``：只采 ``cadence="step"`` 的键（驱动每步一次，必须便宜）；
+    - ``"change"``：采 ``step`` + ``change`` 两档。``change`` 档的键由调用方先做**廉价脏
+      签名**判断，判"没变"时传 ``recompute_distance=False`` 跳过它（bug-batch 票 01 / R10）；
+    - ``"view"``：采全部（每次响应一次）。
+
+    ``recompute_distance`` 只作用于 :data:`_DISTANCE_FACT_KEY`（今天唯一的 `change` 键）：
+    ``False`` = 调用方刚比过脏签名、这一拍**不必**整桌现算，那条事实整份不出现在结果里
+    （值没变 ⇒ `Session.sample_display` 也不会追加，所以"少一条"与"值相同"是同一件事）。
 
     **成本纪律（ui-live-refresh 修复 1）**：这一步在 `Engine.run` 的循环里，每 `_step` 一次
     ——一笔 300 步的批会被它乘 300 倍。故本函数只做"共享中间量算一次、键逐个取"：
@@ -5139,6 +5275,9 @@ def display_fact_values(
 
     实测（5 人局中局，单步）：修复前 3.94 ms → 修复后 ≈0.1–0.15 ms。
     """
+    if cadence not in CADENCE_ORDER:  # pragma: no cover - 闭集，防调用方写错档名
+        raise ValueError(f"未知的采样档 {cadence!r}（可选 {sorted(CADENCE_ORDER)}）")
+    limit = CADENCE_ORDER[cadence]
     state = session.engine.state
     seats = range(len(state.players))
     wanted = [
@@ -5146,13 +5285,15 @@ def display_fact_values(
         for (level, key), spec in PAYLOAD_KEYS.items()
         if spec.build is not None
         and "fact" in spec.channels
-        and (cadence == "view" or spec.cadence == "step")
+        and CADENCE_ORDER[spec.cadence] <= limit
     ]
+    if not recompute_distance:
+        wanted = [entry for entry in wanted if entry[1] != _DISTANCE_FACT_KEY]
     shared: dict[str, Any] = {}
     keys = {key for _level, key, _spec in wanted}
     if "hero_tags" in keys:
         shared["badges"] = _badge_tags(state)
-    if "distance_bonus" in keys:
+    if _DISTANCE_FACT_KEY in keys:
         shared["bonuses"] = _seat_distance_bonuses(state)
     out: list[tuple[str, int | None, str, Any]] = []
     for level, key, spec in wanted:

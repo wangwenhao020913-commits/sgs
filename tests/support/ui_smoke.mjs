@@ -2570,6 +2570,26 @@ if (partial) {
     ui.resetSelection();
   }
 
+  // bug-batch 票 01 / R12：清单按 `(owner, skill_id)` 在服务端去重，**界面再兜一层同 id**
+  // 只画一次——两张【八卦阵】分属两人时，按钮区不许出现两个一模一样的「八卦阵」。
+  {
+    ui.renderSkills({ ...realSkillsView, skills: [
+      {
+        skill_id: "equip.eight_diagrams", name: "八卦阵", skill_type: "NORMAL",
+        locked: true, carrier: "EQUIPMENT", owner: 0, available: true,
+      },
+      {
+        skill_id: "equip.eight_diagrams", name: "八卦阵", skill_type: "NORMAL",
+        locked: true, carrier: "EQUIPMENT", owner: 1, available: false,
+      },
+    ] });
+    const baguaButtons = Array.from($("t-skills").children)
+      .filter((c) => c.getAttribute && c.getAttribute("data-skill-id") === "equip.eight_diagrams");
+    check("㉿4h 同一 skill_id 只画一个按钮（跨座位同 id 实例的兜底去重）",
+      baguaButtons.length === 1,
+      `按钮 ${baguaButtons.length} 个`);
+  }
+
   ui.renderSkills(realSkillsView);
 
   await openSession(await post("/api/sessions", {
@@ -3847,6 +3867,66 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && byClass(bothDefense, "slot-suit").length === 1
       && byClass(bothDefense, "slot-v").length === 0,
     `攻马=${JSON.stringify(bothAttackNumbers.map((n) => n.text()))} 防马=${JSON.stringify(bothDefenseNumbers.map((n) => n.text()))}`);
+
+  /* ---- bug-batch 票 01 / R10：**批内换马 ⇒ 读数立刻变**（不等 commit） ----
+   *
+   * 显示事实（`display_facts`）挂在**产生它的那条记录**上、在回放的同一步生效；旧实现把
+   * `distance_bonus` 挂在批尾，整批回放期间读数停在上一份快照值（报障"延迟"）。这里摆一条
+   * "换马"的 `card_move` + 挂在同一 `seq` 上的距离事实，走真回放（`applyViewRaw` +
+   * `stepPlayback`）断**回放中**的座位卡读数，不是断 commit 之后。
+   */
+  {
+    const swapped = { ...synthCard(33, "紫骍"), type: "chitu", slot: "horse_offense" };
+    const steady = { ...bonusView, session_id: "ui-db5", cursor: 9, log_seq: 0, narrative: [], pending: null };
+    steady.snapshot = {
+      ...bonusView.snapshot,
+      self_hand: [],
+      players: bonusView.snapshot.players.map((player, index) => (
+        index === 0
+          ? { ...player, equip: [], distance_bonus: { attack: 0, defense: 0 } }
+          : player
+      )),
+      processing: [],
+    };
+    ui.state.view = steady;
+    ui.state.effectCards = [];
+    ui.state.revealedCards = [];
+    ui.resetSelection();
+    ui.renderTable();
+    const beforeText = (() => {
+      const slot = slotOf(zoneOfSeat(0, "equip"), "horse_offense");
+      return byClass(slot, "distance-bonus").map((node) => node.text()).join(",");
+    })();
+    ui.applyViewRaw({
+      ...steady,
+      cursor: 10,
+      display_seq: 1,
+      records: [{
+        kind: "delta", delta_type: "card_move", seq: 10, depth: 1,
+        cards: [swapped],
+        from_zone: { zone: "hand", seat: 0 }, to_zone: { zone: "equip", seat: 0 },
+        reason: "PUT", owner: 0,
+      }],
+      display_facts: [{
+        seq: 10, scope: "player", seat: 0, key: "distance_bonus",
+        value: { attack: -1, defense: 0 },
+      }],
+    });
+    ui.stepPlayback(true);
+    const duringSlot = slotOf(zoneOfSeat(0, "equip"), "horse_offense");
+    const duringText = byClass(duringSlot, "distance-bonus").map((node) => node.text()).join(",");
+    check("㉿DB5 批内换马：距离事实挂在那条记录上 ⇒ 回放期读数立刻变（不等 commit）",
+      ui.state.playback !== null && beforeText === "" && duringText === "−1"
+        && byClass(duringSlot, "slot-suit").length === 1,
+      `回放中=${ui.state.playback !== null} 换马前="${beforeText}" 回放中="${duringText}"`);
+    ui.flushPlayback();
+  }
+
+  bonusView.snapshot.players[0].equip = [horse(31, "赤兔", "horse_offense", "chitu")];
+  bonusView.snapshot.players[0].distance_bonus = { attack: -2, defense: 0 };
+  ui.state.view = bonusView;
+  ui.resetSelection();
+  ui.renderTable();
 }
 
 // ③ 布局壳（U1-01）：中央舞台 / 底部面板 / 顶栏。用 index.html 的结构断言——
@@ -19172,6 +19252,41 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       `tags=${JSON.stringify(manyChips.map((n) => n.textContent))}`);
     check("M5-08d-c3 没有 tags 的卡面不画标签块",
       byClass(faces[0], "card-tags").length === 0);
+  }
+
+  /* ---- bug-batch 票 01 / R11：**舞台卡**也画 `card.tags`（定乱牌在展示组上要有 chip） ----
+   *
+   * 旧实现 `table.js:stageCardNode` 硬编码 `tags: false` ⇒ 服务端早已下发的标签在舞台上
+   * 一个都看不见。定乱把标记过的两张牌**展示**出来 ⇒ 它们走展示组（`state.revealedCards`）。
+   * 这里把一条"展示组舞台项"摆进 state（形状 = 记录流 `card_reveal` 产出的那一份），走
+   * **真的** `renderProcessing` → `stageCardNode` 画进 `#t-processing`，断 DOM 上的 chip。
+   */
+  {
+    const tagged = card(950, "indulgence", "乐不思蜀", {
+      tags: [{ skill_id: "hero.feng_yujin.dingluan", label: "定乱" }],
+    });
+    const now = Date.now();
+    ui.state.effectCards = [];
+    ui.state.revealedCards = [{
+      ...tagged,
+      stage: { lane: "showcase", frameId: 0, batch: 1, enteredAt: now, fadeAt: null },
+      revealedBy: 1,
+    }];
+    ui.state.playback = null;
+    if (ui.state.view) ui.state.view = { ...ui.state.view, pending: null };
+    ui.renderProcessing(now);
+    const stageNode = Array.from($("t-processing").children)
+      .find((node) => hasClass(node, "stage-card"));
+    const stageChips = stageNode ? byClass(stageNode, "card-tag") : [];
+    check("㉿TAG-01 定乱牌在展示组上画出服务端下发的「定乱」chip（舞台卡不再 tags:false）",
+      !!stageNode
+        && stageNode.getAttribute("data-stage-lane") === "showcase"
+        && stageChips.map((node) => node.textContent).join(",") === "定乱",
+      stageNode
+        ? `lane=${stageNode.getAttribute("data-stage-lane")} chips=${JSON.stringify(stageChips.map((n) => n.textContent))}`
+        : "没有舞台卡");
+    ui.state.revealedCards = [];
+    ui.renderProcessing(now);
   }
 
   /* ---- 横置：投影字段 ⇒ 铁索画布（`chainFxSync` 把常态贴图画进去）；自己的常驻块也有；
