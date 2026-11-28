@@ -504,13 +504,18 @@ class TwoRowArrange:
       （:meth:`Engine.ask_arrange` 的 ``ArrangeCards`` 合法性检查）。
       ``reorder=False``：界面上**只能上下交换、行内不可调序**（用户 2026-11-04 Q4：
       手牌顺序与星顺序都没有影响）。
+
+    ``watched=True`` 是**第三个来源档**（bug-batch 2026q4 票 02；首个载体 = 诸葛瞻【罪论】）：
+    牌由**观看牌堆顶**得来，由 :func:`_flow_step_arrange` 调 ``Engine.peek_deck(count)``
+    取（弃牌堆洗混补足 = R3；两堆合计仍不足 ⇒ 判 ``both_decks_empty`` 平局，照【涉猎】）。
+    这一档不能再给 ``cards``（牌不是规格自己算的），声明冲突在构造时就抛错。
     """
 
     count: ArrangeCount
     top: ArrangeCount
-    cards: Callable[[GameState, Any], tuple[CardRef, ...]]
     top_label: str
     bottom_label: str
+    cards: Callable[[GameState, Any], tuple[CardRef, ...]] | None = None
     enumerate_candidates: bool = False
     reorder: bool = False
     starts_on_top: bool = False
@@ -519,6 +524,18 @@ class TwoRowArrange:
     缺省 `False` = 按 ``top`` / ``bottom`` 先把两行铺开（【七星】的姿态：上行本来就是「星」）。
     罪论要的是"上排三张、下排 X 个空槽、必须自己把 X 张移下去"，故声明 ``True``。
     """
+
+    watched: bool = False
+    """牌由**观看牌堆顶**得来（``count`` 张，走 ``peek_deck``）；``cards`` 必须为空。"""
+
+    def __post_init__(self) -> None:
+        """来源档二选一：``watched`` 与 ``cards`` 不能同时声明、也不能都不声明。"""
+        if self.watched and self.cards is not None:
+            raise ValueError(
+                "TwoRowArrange: watched=True 时牌由 peek_deck 提供，不要再给 cards"
+            )
+        if not self.watched and self.cards is None:
+            raise ValueError("TwoRowArrange: 不给 cards 就必须声明 watched=True")
 
     def count_of(self, state: GameState, frame: Any) -> int:
         """本次面内张数（可调用档在这里求值）。"""
@@ -531,7 +548,12 @@ class TwoRowArrange:
         return int(value(state, frame) if callable(value) else value)
 
     def cards_of(self, state: GameState, frame: Any) -> tuple[CardRef, ...]:
-        """这一面要摆的牌（**顺序即两行的初始顺序**：先上排、后下排）。"""
+        """这一面要摆的牌（**顺序即两行的初始顺序**：先上排、后下排）。
+
+        只给 ``watched=False`` 的档用；``watched=True`` 的牌由执行器走 ``peek_deck``。
+        """
+        if self.cards is None:  # pragma: no cover - ``__post_init__`` 已经挡住
+            raise ValueError("TwoRowArrange: watched=True 的牌由 peek_deck 提供，没有 cards")
         return tuple(self.cards(state, frame))
 
     def split_point(self, count: int) -> int | None:
@@ -1660,15 +1682,28 @@ def _flow_step_arrange(
     cache = frame.data.setdefault(ARRANGE_CARDS_KEY, {})
     spec = step.spec
     if isinstance(spec, TwoRowArrange):
-        # 两行交换（huo-shenzhugeliang 票 02）：牌由规格自己回答，不碰牌堆。
+        # 两行交换（huo-shenzhugeliang 票 02 / bug-batch 2026q4 票 02）：牌有两个来源档——
+        # ``cards`` 自己回答（七星：星 + 手牌，不碰牌堆），或 ``watched=True`` 观看牌堆顶
+        # （罪论：``peek_deck`` 在牌堆不够时把弃牌堆洗混补足，见 R3）。
         if ask_owner not in cache:
             # 首跑：牌面与上排张数**一起**定格；声明一致性（count == 牌面张数、top 在面内）
             # 也只在这里核一次——重入时牌堆可能已经变了（见 ``TWO_ROW_TOP_KEY``）。
-            cards = tuple(spec.cards_of(host.state, frame))
+            count = spec.count_of(host.state, frame)
+            if spec.watched:
+                cards = tuple(host.peek_deck(frame, count))
+            else:
+                cards = tuple(spec.cards_of(host.state, frame))
+            cache[ask_owner] = cards
+            if spec.watched and len(cards) < count:
+                # R3：牌堆 + 弃牌堆合计都不够 ⇒ 平局（照【涉猎】：``phase_body._shelie_effect``
+                # 的 ``check_game_end(both_decks_empty)`` + ``finish``）。不发明知张数不足的
+                # 排列询问，``effect`` 也不跑。
+                host.check_game_end(draw_reason="both_decks_empty")
+                host.finish()
+                return "cancel", None
             top = spec.top_of(host.state, frame)
             if spec.count_of(host.state, frame) != len(cards) or not 0 <= top <= len(cards):
                 raise ValueError("TwoRowArrange 的张数 / 上排张数与实际牌面不符（声明写错了）")
-            cache[ask_owner] = cards
             frame.data.setdefault(TWO_ROW_TOP_KEY, {})[ask_owner] = top
         cards = cache[ask_owner]
         if not cards:

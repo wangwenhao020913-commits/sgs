@@ -631,33 +631,28 @@ _ZUILUN_STAGE = "zuilun_stage"
 _ZUILUN_DONE = "zuilun_done"
 
 
-def _deck_top_three(state: GameState, frame: Any) -> int:
-    del frame
-    return min(3, len(state.deck))
+ZUILUN_PEEK = 3
+"""「观看牌堆顶的三张牌」的固定张数（R3：张数不随牌堆现况缩水——不够就洗弃牌堆补足）。"""
 
 
 def _zuilun_top(state: GameState, frame: Any) -> int:
     """上排（放回牌堆顶）张数 = 3 − X；X 在**发动时**现算（用户裁定：每次取值按当下重算）。"""
     owner = int(frame.data["skill_owner"])
-    return max(0, _deck_top_three(state, frame) - zuilun_x(state, owner))
-
-
-def _zuilun_face(state: GameState, frame: Any) -> tuple[Any, ...]:
-    """这一次摆的三张 = 牌堆顶三张（询问把它们授予观看者）。"""
-    del frame
-    return state.refs(tuple(state.deck[:3]))
+    return max(0, ZUILUN_PEEK - zuilun_x(state, owner))
 
 
 ZUILUN_ARRANGE = TwoRowArrange(
-    count=_deck_top_three,
+    count=ZUILUN_PEEK,
     top=_zuilun_top,
-    cards=_zuilun_face,
     top_label="牌堆顶",
     bottom_label="获得",
     reorder=True,
     starts_on_top=True,
+    # bug-batch 2026q4 票 02（R3）：牌由**观看**得来 —— 执行器调 ``Engine.peek_deck``
+    # （弃牌堆洗混补足、只落一条 ``deck_shuffle``）；两堆合计不足 3 张 ⇒ 判平局。
+    watched=True,
 )
-"""【罪论】的两行排列规格（用户 2026-11-05 签的形态）。
+"""【罪论】的两行排列规格（用户 2026-11-05 签的形态 + 票 02 的 R3 补足口径）。
 
 上排 = 放回牌堆顶的那叠（**3 − X** 张，按序放回）；下排 = 获得的那叠（**X** 张）；
 ``reorder=True`` = 行内与跨行都能自由置换（用户："弹窗内所有卡牌可以自由上下左右交换"）；
@@ -667,6 +662,10 @@ ZUILUN_ARRANGE = TwoRowArrange(
 > 视觉差异：现有排列弹窗画"两叠牌"、不画**空槽位**，故下行在 X 张就位前是空的
 > （顶行仍显示全部 3 张）；"必须把下行填满"由固定切分（``split`` 恒 = 3 − X）在提交校验里
 > 保证——少一张 / 多一张都会被拒。X = 0 时窗口照出（上行 3 张、下行 0 张，可直接提交）。
+>
+> R3（`A/glossary_zone.txt:15`）：牌堆不足 3 张而弃牌堆非空 ⇒ 洗混弃牌堆补足（牌堆 2 + 弃牌
+> 堆 1 时第三张来自弃牌堆）；牌堆 + 弃牌堆合计仍不足 ⇒ 平局。旧实现裸切 ``state.deck[:3]``
+> 绕开了 ``Engine.peek_deck`` 的补足，是本批唯一 ❌ 的观看站点。
 """
 
 

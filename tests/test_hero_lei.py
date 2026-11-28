@@ -20,8 +20,11 @@
 
 from __future__ import annotations
 
+import ast
+import importlib
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 import pytest
 
@@ -40,6 +43,7 @@ from sgs.effects import (
 )
 from sgs.engine import Engine, IllegalActionError
 from sgs.resolution import Frame
+from sgs.skills.flow import DeckTopArrange, TwoRowArrange
 from sgs.state import (
     ActivateSkill,
     ArrangeCards,
@@ -1367,6 +1371,281 @@ def test_zuilun_gains_x_cards_and_puts_the_rest_back_on_top():
     assert 63 in hand and 64 in hand, "下排两张进了手牌"
     assert 62 not in hand, "上排那张留在牌堆顶"
     assert engine.state.deck[0] == 62, "上排按序放回牌堆顶"
+
+
+def _zhugezhan_short_deck_engine(*, deck, discard=()):
+    """诸葛瞻（座位 0）出牌阶段开局、**牌堆刻意很短**：摸牌阶段会先摸走 2 张。
+
+    故 ``deck`` 要给到"摸牌之后还剩几张"。弃牌堆给出来时，观看三张必须靠重洗补齐。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugezhan", hp=3, hp_max=8, hand=(1,)),
+            SeatSpec(hand=(10, 11)),
+        ],
+        deck=deck,
+        discard=discard,
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    return Engine.from_state(state, seed=7), state
+
+
+def _shuffles(engine):
+    return [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "deck_shuffle"
+    ]
+
+
+def test_zuilun_peeks_three_by_reshuffling_the_discard_pile():
+    """R3：牌堆剩 2 张、弃牌堆 1 张 ⇒ 摆三张（其一来自弃牌堆），本批落一条 ``deck_shuffle``。
+
+    罪论旧实现裸切 ``state.deck[:3]``（只有 2 张、也不重洗）；新实现走
+    ``TwoRowArrange(watched=True)`` ⇒ ``Engine.peek_deck(3)``，补齐语义与观星 / 涉猎同口径。
+    """
+    engine, state = _zhugezhan_short_deck_engine(deck=(60, 61, 62, 63), discard=(64,))
+    # 本回合造成过伤害 ⇒ 选项 1 满足；未弃置 + 手牌（3）不少于对手（2）⇒ X = 2、上排 1 张。
+    state.player(0).damage_dealt_this_turn = True
+    player = _ZuilunResponder(split=1)
+    other = _ZuilunResponder(activate=False)
+    run_queries(
+        engine,
+        [player, other],
+        lambda e: player.arrange is not None and 64 in e.state.player(0).hand,
+    )
+
+    assert player.arrange is not None, "罪论发了一次排列询问"
+    revealed = [card.card_id for card in player.arrange.revealed]
+    assert revealed == [62, 63, 64], f"摸牌阶段之后：牌堆顶 2 张 + 弃牌堆重洗补的第 3 张（实得 {revealed}）"
+    assert [record.delta_type for record in _shuffles(engine)] == ["deck_shuffle"], (
+        "补齐落**一条**既有的 deck_shuffle delta"
+    )
+    assert state.discard == [], "弃牌堆被洗进牌堆"
+    hand = engine.state.player(0).hand
+    assert 63 in hand and 64 in hand, "下排两张进了手牌（含来自弃牌堆的那一张）"
+    assert engine.state.deck[0] == 62, "上排那张按序放回牌堆顶"
+
+
+def test_zuilun_ends_in_a_draw_when_both_decks_are_short():
+    """R3：两堆合计不足 3 张 ⇒ ``both_decks_empty`` 平局（照【涉猎】），不发排列询问。
+
+    牌堆 4 张开局、摸牌阶段摸走 2 张 ⇒ 罪论这一刻牌堆只剩 2 张、弃牌堆 0 张 ⇒ 合计 2 < 3。
+    """
+    engine, _state = _zhugezhan_short_deck_engine(deck=(60, 61, 62, 63))
+    player = _ZuilunResponder(split=1)
+    other = _ZuilunResponder(activate=False)
+    run_queries(engine, [player, other], lambda e: e.finished)
+
+    assert player.queries, "平局发生在罪论的观看里（技能照常被问过发动）"
+    assert player.arrange is None, "两堆合计不足 ⇒ 一张牌也摆不出来，不发排列询问"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert tail.kind == "game_end"
+    assert tail.result == "draw" and tail.reason == "both_decks_empty"
+
+
+# ---------------------------------------------------------------------------
+# R3 的**同类站点审计**（票 02 第 10 条）：所有「观看 / 亮出牌堆顶 N 张」的站点要么走
+# 补足（``peek_deck`` / ``draw_open`` 共用 ``draw_from_deck`` 的重洗），要么明判平局；
+# **狂才是 R3 的显式例外**（「牌堆顶第 N 张」要的是真实深度，不补也不判平局）。
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DECK_TOP_ARRANGE = "deck-top-arrange"
+WATCHED_ARRANGE = "watched-arrange"
+PEEK = "peek_deck"
+REVEAL_DRAW = "draw_open+draw"
+REVEAL_NO_DRAW = "draw_open"
+EXCEPTION = "exception"
+
+
+class _WatchSite(NamedTuple):
+    """一条站点登记：``owner`` 是**真正读牌堆**的那个函数（或排列规格对象的名字）。"""
+
+    label: str
+    path: str
+    owner: str
+    mechanism: str
+    note: str
+
+
+WATCH_THE_TOP_SITES = (
+    _WatchSite(
+        "观星",
+        "src/sgs/skills/arrange.py",
+        "GUANXING_ARRANGE",
+        DECK_TOP_ARRANGE,
+        "DeckTopArrange 经 _flow_step_arrange 的 peek_deck 档：弃牌堆洗混补足",
+    ),
+    _WatchSite(
+        "七星",
+        "src/sgs/skills/shen_zhugeliang.py",
+        "_qixing_start",
+        PEEK,
+        "游戏开始扣置七张 = peek_deck(7)（弃牌堆重洗补足；启动时牌堆恒够）",
+    ),
+    _WatchSite(
+        "标准遗计",
+        "src/sgs/skills/damage_after.py",
+        "_yiji",
+        PEEK,
+        "观看牌堆顶 2 张 = peek_deck(YIJI_COUNT)",
+    ),
+    _WatchSite(
+        "从讨",
+        "src/sgs/skills/use_after.py",
+        "_congtao",
+        PEEK,
+        "观看牌堆顶 = peek_deck(CONGTAO_COUNT)",
+    ),
+    _WatchSite(
+        "涯角",
+        "src/sgs/skills/use_after.py",
+        "_yajiao",
+        PEEK,
+        "亮出牌堆顶 1 张 = peek_deck(1)",
+    ),
+    _WatchSite(
+        "司敌",
+        "src/sgs/skills/hero_zone.py",
+        "_sidi_place",
+        PEEK,
+        "牌堆顶一张置于武将牌上 = peek_deck(1)",
+    ),
+    _WatchSite(
+        "界裸衣",
+        "src/sgs/skills/phase_body.py",
+        "_jie_luoyi_effect",
+        PEEK,
+        "亮出牌堆顶 3 张 = peek_deck(JIE_LUOYI_REVEAL)",
+    ),
+    _WatchSite(
+        "涉猎",
+        "src/sgs/skills/phase_body.py",
+        "_shelie_effect",
+        REVEAL_DRAW,
+        "draw_open(5)；牌不够 ⇒ check_game_end(both_decks_empty) + finish",
+    ),
+    _WatchSite(
+        "五谷",
+        "src/sgs/effects/ops.py",
+        "reveal_harvest",
+        REVEAL_NO_DRAW,
+        "draw_open(X)；牌不够 ⇒ 标记 use_terminated（一手牌面：执行动作未完整执行，不判平局）",
+    ),
+    _WatchSite(
+        "罪论",
+        "src/sgs/skills/hero_lei.py",
+        "ZUILUN_ARRANGE",
+        WATCHED_ARRANGE,
+        "TwoRowArrange(watched=True) 经 _flow_step_arrange 的 peek_deck；两堆不足 ⇒ 平局",
+    ),
+    _WatchSite(
+        "狂才",
+        "src/sgs/skills/hero_qunying.py",
+        "_kuangcai_declarations",
+        EXCEPTION,
+        "R3 的显式例外：只数 len(state.deck)（真实深度），不补也不判平局",
+    ),
+)
+
+
+def _site_source(path: str, owner: str) -> str:
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == owner:
+                return ast.get_source_segment(text, node) or ""
+    raise AssertionError(f"{path} 里没有 {owner}")
+
+
+def _site_object(path: str, owner: str):
+    parts = PurePosixPath(path).with_suffix("").parts
+    module = ".".join(parts[1:])  # 去掉 "src/"
+    return getattr(importlib.import_module(module), owner)
+
+
+def _raw_deck_prefix_slices(text: str, *, where: str) -> list[str]:
+    """技能层直接切 ``state.deck[...]`` 前缀的站点（= 没走 peek_deck 的观看，本审计的猎物）。"""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.Subscript) or not isinstance(node.slice, ast.Slice):
+            continue
+        value = node.value
+        if isinstance(value, ast.Attribute) and value.attr == "deck":
+            found.append(f"{where}:{node.lineno}")
+    return found
+
+
+def _skill_layer_raw_deck_slices() -> list[str]:
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "src" / "sgs" / "skills").rglob("*.py")):
+        offenders += _raw_deck_prefix_slices(
+            path.read_text(encoding="utf-8"),
+            where=path.relative_to(REPO_ROOT).as_posix(),
+        )
+    return offenders
+
+
+def test_every_watch_the_top_site_refills_or_declares_a_draw():
+    """站点表驱动：每个「观看 / 亮出牌堆顶」站点都**补足**或**明判平局**，狂才除外。"""
+    problems: list[str] = []
+    executor = _site_source("src/sgs/skills/flow.py", "_flow_step_arrange")
+    for site in WATCH_THE_TOP_SITES:
+        if site.mechanism == DECK_TOP_ARRANGE:
+            spec = _site_object(site.path, site.owner)
+            if not isinstance(spec, DeckTopArrange):
+                problems.append(f"{site.label}: {site.owner} 不是 DeckTopArrange")
+            if ".peek_deck(" not in executor:
+                problems.append(f"{site.label}: Arrange 步没有走 peek_deck")
+        elif site.mechanism == WATCHED_ARRANGE:
+            spec = _site_object(site.path, site.owner)
+            if not isinstance(spec, TwoRowArrange) or not getattr(spec, "watched", False):
+                problems.append(f"{site.label}: 不是 TwoRowArrange(watched=True)")
+            if ".peek_deck(" not in executor:
+                problems.append(f"{site.label}: Arrange 步没有走 peek_deck")
+            if "both_decks_empty" not in executor:
+                problems.append(f"{site.label}: 两堆不足没有判平局")
+        elif site.mechanism == PEEK:
+            if ".peek_deck(" not in _site_source(site.path, site.owner):
+                problems.append(f"{site.label}: 没走 peek_deck（补足语义）")
+        elif site.mechanism == REVEAL_DRAW:
+            source = _site_source(site.path, site.owner)
+            if ".draw_open(" not in source:
+                problems.append(f"{site.label}: 没走 draw_open（补足语义）")
+            if "both_decks_empty" not in source:
+                problems.append(f"{site.label}: 短牌没有判平局")
+        elif site.mechanism == REVEAL_NO_DRAW:
+            if ".draw_open(" not in _site_source(site.path, site.owner):
+                problems.append(f"{site.label}: 没走 draw_open（补足语义）")
+        elif site.mechanism == EXCEPTION:
+            source = _site_source(site.path, site.owner)
+            if ".peek_deck(" in source or ".draw_open(" in source:
+                problems.append(f"{site.label}: 例外站点不该走补足")
+            if "R3" not in source:
+                problems.append(f"{site.label}: 例外没有在注释里指回 R3")
+        else:  # pragma: no cover - 表写错
+            problems.append(f"{site.label}: 未知机制 {site.mechanism!r}")
+    assert problems == [], "\n".join(problems)
+    assert [s.label for s in WATCH_THE_TOP_SITES if s.mechanism == EXCEPTION] == ["狂才"], (
+        "R3 只有狂才一个例外（spec §1 R3）"
+    )
+    assert [s.label for s in WATCH_THE_TOP_SITES if s.mechanism == REVEAL_DRAW] == ["涉猎"]
+    # 机械闸：技能层不许再出现 `state.deck[:N]` 这种"绕开 peek_deck 的观看"（罪论旧实现即此形）。
+    assert _skill_layer_raw_deck_slices() == []
+
+
+def test_the_watch_site_audit_helper_flags_a_raw_deck_prefix_slice():
+    """合成探针：审计真的会咬——裸切牌堆前缀被报出，走 peek_deck 的同一段不报。"""
+    raw = "def f(state):\n    return tuple(state.deck[:3])\n"
+    assert _raw_deck_prefix_slices(raw, where="probe.py") == ["probe.py:2"]
+    peek = "def f(host, frame):\n    return host.peek_deck(frame, 3)\n"
+    assert _raw_deck_prefix_slices(peek, where="probe.py") == []
 
 
 def test_zuilun_declining_leaves_the_deck_and_hand_untouched():

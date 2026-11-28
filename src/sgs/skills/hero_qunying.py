@@ -365,6 +365,11 @@ def _kuangcai_declarations(
 
     只数 ``state.deck``（不洗弃牌堆）：`peek_deck` 在张数不足时会把弃牌堆洗进来，
     那是**摸牌**的语义，不是"牌堆顶第 13 张"的语义 ⇒ 这一问必须在搬任何牌之前按原始牌堆判。
+
+    **这是 R3（`A/glossary_zone.txt:15` 的「观看 / 亮出牌堆顶不足 ⇒ 补足；两堆不足 ⇒ 平局」）
+    的显式例外**（`.scratch/bug-batch-2026q4/spec.md` §1 R3 / §6）：狂才要的是"牌堆顶第 N 张"
+    这个**真实深度**，不是"操作 N 张牌"；不洗弃牌堆补足，也不因深度不够判平局——张数不够的
+    那几项**不进闭集**即可。
     """
     del frame, owner, answers
     depth = len(state.deck)

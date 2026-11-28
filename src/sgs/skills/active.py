@@ -6765,7 +6765,7 @@ _DIMENG_PICKED_KEY = "dimeng_picked"
 """帧私有：选出的弃置牌（搬牌挂起后重入不重选）。"""
 
 _DIMENG_COST_KEY = "dimeng_cost_done"
-"""帧私有：弃置段收尾（含 X = 0 / 没有可弃的牌两条"整段不出现"出口）。"""
+"""帧私有：弃置段收尾（X = 0 时代价整段不出现；X > 0 必付）。"""
 
 _DIMENG_MOVED_KEY = "dimeng_moved"
 """帧私有：已经完成的搬牌步数（失去 ×2 + 获得 ×2，逐次内联 ``MOVE_AFTER`` 可挂起）。"""
@@ -6784,12 +6784,36 @@ def _dimeng_others(state: GameState, owner: int) -> tuple[int, ...]:
     )
 
 
+def _dimeng_card_count(state: GameState, owner: int) -> int:
+    """鲁肃的**牌数** = 手牌 + 装备区（用户 2026-11-29 的裁定口径）。"""
+    player = state.player(owner)
+    return len(player.hand) + len(player.equip)
+
+
+def _dimeng_pair_affordable(
+    state: GameState, owner: int, first: int, second: int
+) -> bool:
+    """这一对角色**付得起**吗：``|两人手牌数之差| ≤ 鲁肃的牌数``。
+
+    R1（用户 2026-11-29 裁定）：牌面的「弃置 X 张」是**代价**、不是效果，故付不起的这一对
+    **不可选**——三条候选回调共用这一条判据（候选 / 第一名池 / 第二名池，三处都必须收口）。
+    """
+    gap = abs(len(state.player(first).hand) - len(state.player(second).hand))
+    return gap <= _dimeng_card_count(state, owner)
+
+
 def _dimeng_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     """候选：一条骨架（与【离间】/【制衡】同姿态）；门 = 本人 / 出牌阶段 / 本阶段未用 +
-    场上**至少两名**其他存活角色（凑不出两人 ⇒ 候选阶段就不产出，零副作用）。"""
+    场上**至少两名**其他存活角色 + **至少存在一对付得起**（R1：不存在这样一对 ⇒ 候选阶段
+    就不产出，零副作用）。"""
     if not _can_offer(state, ctx):
         return current
-    if len(_dimeng_others(state, ctx.subject)) < 2:
+    others = _dimeng_others(state, ctx.subject)
+    if not any(
+        _dimeng_pair_affordable(state, ctx.subject, first, second)
+        for index, first in enumerate(others)
+        for second in others[index + 1 :]
+    ):
         return current
     return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
 
@@ -6797,15 +6821,23 @@ def _dimeng_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
 def _dimeng_first_pool(
     state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
 ) -> tuple[int, ...]:
-    """第 1 步的池：两名其他角色里的第一名（存活、不含自己）。"""
+    """第 1 步的池：两名其他角色里的第一名（存活、不含自己、**存在付得起的第二人**）。"""
     del frame, chosen
-    return _dimeng_others(state, owner)
+    others = _dimeng_others(state, owner)
+    return tuple(
+        seat
+        for seat in others
+        if any(
+            other != seat and _dimeng_pair_affordable(state, owner, seat, other)
+            for other in others
+        )
+    )
 
 
 def _dimeng_second_pool(
     state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
 ) -> tuple[int, ...]:
-    """第 2 步的池：排掉第 1 步选中的那位（两名必须不同）。
+    """第 2 步的池：排掉第 1 步选中的那位（两名必须不同），且**这一对付得起**。
 
     池依赖前序答案 ⇒ 从 :func:`~sgs.skills.flow._with_answers` 挂上的
     ``frame.data["preactivation_answers"]`` 读（清单渲染与校验器共用的唯一通道）。
@@ -6818,11 +6850,20 @@ def _dimeng_second_pool(
     if not first:
         return ()
     taken = int(first[0])
-    return tuple(seat for seat in _dimeng_others(state, owner) if seat != taken)
+    return tuple(
+        seat
+        for seat in _dimeng_others(state, owner)
+        if seat != taken and _dimeng_pair_affordable(state, owner, taken, seat)
+    )
 
 
 def _dimeng_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
-    """提交点：定格 X 与手牌快照 → 弃置 X 张（付不起则弃光）→ 两次失去 → 两次获得。"""
+    """提交点：定格 X 与手牌快照 → 弃置 X 张（**代价**，必付）→ 两次失去 → 两次获得。
+
+    付不起不可发动（R1）：候选三条回调已经挡住 ``|手牌差| > 鲁肃牌数`` 的对；真走到这里
+    还付不起，只能说明候选池与效果的口径被改岔了 ⇒ **抛错**（R2：禁止静默退化成"弃光"或
+    "一张不弃也交换"）。
+    """
     state = host.state
     owner = int(frame.data["source"])
 
@@ -6843,45 +6884,53 @@ def _dimeng_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         frame.data[_DIMENG_X_KEY] = abs(len(hands[a]) - len(hands[b]))
     x = int(frame.data[_DIMENG_X_KEY])
 
-    # ---- 段 1：弃置 X 张（X = 0 / 没有可弃的牌 ⇒ 整段不出现）-----------------------
+    # ---- 段 1：弃置 X 张（代价；X = 0 ⇒ 整段不出现）-----------------------------------
     if not frame.data.get(_DIMENG_COST_KEY):
-        player = state.player(owner)
-        available = len(player.hand) + len(player.equip)
-        if x > 0 and available > 0:
-            take = min(x, available)
-            picked = frame.data.get(_DIMENG_PICKED_KEY)
-            if picked is None:
-                chosen = host.ask_selection(
-                    frame,
-                    owner=_ASK_DIMENG_DISCARD,
-                    key="dimeng:cost",
-                    actor=owner,
-                    timing=Timing.PHASE_PLAY_IDLE,
-                    spec=SelectionSpec(
-                        zones=(Zone.HAND, Zone.EQUIP),
-                        total=(take, take),
-                        optional=False,
-                    ),
-                    # 应答的是**自己** ⇒ 牌面直选（不铺左下角面板）。
-                    build_face=lambda: host.selection_face(
-                        owner, (Zone.HAND, Zone.EQUIP), reveal_hand=True
-                    ),
+        picked = frame.data.get(_DIMENG_PICKED_KEY)
+        if picked is None and x > 0:
+            # **可付性只在"还没付"的第一次核**：代价已经选定 / 已经搬走之后，重入时
+            # ``available`` 必然变小（付出去的那几张不在了）——那不是"付不起"，是"付过了"。
+            # 真实形态：只有装备区一枚【白银狮子】、X = 1 时弃掉它，「失去装备后」的回复
+            # 体力钩子会让本段挂起，续跑重入到这里（全量门禁 seed=141 撞到）。
+            available = _dimeng_card_count(state, owner)
+            if available < x:
+                raise ValueError(
+                    "【缔盟】的代价付不起："
+                    f"X = {x} > 鲁肃的牌数 {available}"
+                    "（候选期（_dimeng_offers / _dimeng_first_pool / _dimeng_second_pool）"
+                    "本应已经挡住这一对）"
                 )
-                if host.suspended(chosen):
-                    return "stay"
-                picked = tuple(chosen or ())
-                frame.data[_DIMENG_PICKED_KEY] = picked
-            if picked:
-                control = _move_by_source(
-                    host,
-                    frame,
-                    tuple(picked),
-                    to_zone=ZoneRef(Zone.DISCARD),
-                    owner=owner,
-                    key="dimeng:cost",
-                )
-                if control == "stay":
-                    return "stay"
+            chosen = host.ask_selection(
+                frame,
+                owner=_ASK_DIMENG_DISCARD,
+                key="dimeng:cost",
+                actor=owner,
+                timing=Timing.PHASE_PLAY_IDLE,
+                spec=SelectionSpec(
+                    zones=(Zone.HAND, Zone.EQUIP),
+                    total=(x, x),
+                    optional=False,
+                ),
+                # 应答的是**自己** ⇒ 牌面直选（不铺左下角面板）。
+                build_face=lambda: host.selection_face(
+                    owner, (Zone.HAND, Zone.EQUIP), reveal_hand=True
+                ),
+            )
+            if host.suspended(chosen):
+                return "stay"
+            picked = tuple(chosen or ())
+            frame.data[_DIMENG_PICKED_KEY] = picked
+        if picked:
+            control = _move_by_source(
+                host,
+                frame,
+                tuple(picked),
+                to_zone=ZoneRef(Zone.DISCARD),
+                owner=owner,
+                key="dimeng:cost",
+            )
+            if control == "stay":
+                return "stay"
         frame.data[_DIMENG_COST_KEY] = True
 
     if frame.data.get(_DIMENG_DONE_KEY):
