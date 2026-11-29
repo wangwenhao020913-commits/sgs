@@ -50,7 +50,7 @@ from sgs.skills import CATALOG
 from sgs.state import CardRef, EndPhase, HeroCardRef, Pass, PlayerPublic, Query, SelectCards
 
 from .descriptions import card_description, skill_description
-from .timeout import fallback_action, yiji_give_self_choice
+from .timeout import fallback_action
 
 __all__ = [
     "CARD_ATTRIBUTES",
@@ -589,16 +589,15 @@ def option_details(
 def prompt_display(query: Query) -> dict[str, Any]:
     """提示条契约：询问文本 + 服务端超时默认动作 + 给人看的默认动作说明。
 
-    默认动作的真源仍是 :func:`sgs_web.timeout.fallback_action`（遗计给牌特判 →
-    ``Pass`` → ``EndPhase`` → ``legal_actions[0]``）；这里只把它序列化成前端可直接显示的
+    默认动作的真源仍是 :func:`sgs_web.timeout.fallback_action`（``Pass`` → ``EndPhase`` →
+    ``legal_actions[0]``）；这里只把它序列化成前端可直接显示的
     形状，不自己重新选。没有候选是引擎不该出现的状态：与 ``fallback_action`` 一致直接抛，
     **不**编一个 ``None`` 默认动作把契约打成半截；调用方（``decorate_pending``）对损坏报文
     显式下发 ``prompt_display = None``。
 
-    **【遗计】的文案特判**（U2-12 / spec D2「超时 = 剩下的交给自己」）：只在默认动作**真的**
-    是那条 ``seat:{actor}`` 时才说"交给自己"——判据与代答共用
-    :func:`~sgs_web.timeout.yiji_give_self_choice`，不按技能名猜，也不改任何规则。选牌步
-    同理：亮牌面的默认动作是第一张亮牌，文案就说第一张亮牌（仍是纯展示）。
+    **旧【遗计】"交给谁"文案特判已退役**（bug-batch 2026q4 票 03）：界【遗计】迁到预发动后
+    没有"超时把剩下的牌交给自己"这一问（见 :mod:`sgs_web.timeout` 的模块注释）。选牌步
+    仍按亮牌说"第一张亮牌"（纯展示）。
 
     **【观星】排列的文案特判**（U2-07 / spec D9.3）：排列到时限不是服务端取第一项，而是
     **前端自动提交当前排列**（`answer.js:maybeAutoSubmitArrange`，本仓「前端不代答」的唯一
@@ -606,10 +605,7 @@ def prompt_display(query: Query) -> dict[str, Any]:
     候选里的第一条，契约本身不改。
     """
     default = fallback_action(query)
-    give_self = yiji_give_self_choice(query)
-    if give_self is not None:
-        label = "超时将把剩下的牌交给自己"
-    elif str(getattr(query, "kind", "")) == "ARRANGE":
+    if str(getattr(query, "kind", "")) == "ARRANGE":
         label = "超时将按当前排列提交"
     elif (
         isinstance(default, SelectCards)

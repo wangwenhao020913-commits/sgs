@@ -131,6 +131,10 @@ def test_the_client_builders_round_trip_through_the_server_action_parser() -> No
     ``two_step_preactivation`` 是票 04 §3 加的那条：两步清单（选牌 → 选项）拼出的
     ``ActivateSkill(picks, choices)``——`picks` 是实体牌 id、`choices` 是**选项文本**
     （不是座位），与借刀那条（``UseCard`` + ``designations``）是两种不同的复合动作。
+
+    ``jie_yiji_distribution_preactivation`` 是 bug-batch 2026q4 票 03 加的那条：界【遗计】
+    的四步**分配**清单（两轮各「选牌 → 选人」）拼出的同一种复合动作——`picks` 按选择
+    顺序、`choices` = 模式文本 ++ `seat:N`（与引擎校验器按步序摊回的那份逐字一致）。
     """
     payload = _probe_payload()
     actions = _actions_by_name(payload)
@@ -138,6 +142,7 @@ def test_the_client_builders_round_trip_through_the_server_action_parser() -> No
         "borrowed_sword_preactivation",
         "two_step_preactivation",
         "seat_order_preactivation",
+        "jie_yiji_distribution_preactivation",
         "use_card",
         "play_card",
         "watch_two_rows",
@@ -655,7 +660,90 @@ def test_the_probe_prints_only_the_contract_payload() -> None:
     """探针 stdout 只有一份 JSON 对象（前端脚本加载期不得打印 / 泄漏上下文）。"""
     payload = _probe_payload()
     assert set(payload) == {"cases", "decorated"}, sorted(payload)
-    assert isinstance(payload["cases"], list) and len(payload["cases"]) == 12
+    assert isinstance(payload["cases"], list) and len(payload["cases"]) == 13
+
+
+# ---------------------------------------------------------------------------
+# bug-batch 2026q4 票 03：界【遗计】的复合动作回环（四步分配清单）
+# ---------------------------------------------------------------------------
+
+JIE_YIJI = "hero.jie_guojia.yiji"
+"""界郭嘉【遗计】：预发动 = 选项 + 两轮「选牌 → 选人」。"""
+
+
+def test_a_four_step_jie_yiji_distribution_manifest_round_trips() -> None:
+    """前端按四步分配清单拼出的 ``ActivateSkill`` 被 ``parse_action`` 收下，形状逐格可读。
+
+    这条钉的是**跨语言的那一份**：``picks`` = 两轮选中的实体牌 id（选择顺序），
+    ``choices`` = 模式文本（``other``）++ 两个 ``seat:N``。引擎的校验器按**同一份步序**
+    摊回 ``give1 / seat1 / give2 / seat2``（见 ``flow._assign_activation``），故界面上
+    "两张分两轮给两人"与"第一轮一次选两张给一人"（``choices`` 只有模式 + 一个座位）
+    是两条可区分的复合动作。
+    """
+    action = _actions_by_name(_probe_payload())["jie_yiji_distribution_preactivation"]
+
+    assert action["kind"] == "ActivateSkill"
+    assert action["skill_id"] == JIE_YIJI
+    assert action["picks"] == [52, 54], "两轮的牌按选择顺序并进 picks"
+    assert action["choices"] == ["other", "seat:0", "seat:2"], (
+        "模式文本在前，随后是每一轮的收件座位（1:1）"
+    )
+    assert set(action) == {"kind", "skill_id", "picks", "choices", "answers_seq"}, (
+        f"复合动作的载荷只有这五格（展示字段一个都不许上行）：{sorted(action)}"
+    )
+
+    parsed = parse_action(action)
+    assert parsed.skill_id == JIE_YIJI
+    assert parsed.picks == (52, 54)
+    assert parsed.choices == ("other", "seat:0", "seat:2")
+    assert parsed.answers_seq == 120
+
+
+def test_an_out_of_bounds_jie_yiji_picks_payload_is_rejected() -> None:
+    """越界 / 装饰过的载荷被拒：复合动作不是绕过步骤声明的夹带通道。
+
+    两半：
+
+    - **越界**（3 张牌 + 3 个 ``choices``）：``parse_action`` 只做结构解析，放行的是**形状**；
+      引擎的 :func:`~sgs.skills.validate_activation` 才是规则裁判——界【遗计】的两轮至多
+      两张，第三张必然"多余"。
+    - **装饰过**：多带一个展示字段就被 ``parse_action`` 拒（``extra="forbid"``），与借刀
+      那条反例同一条纪律。
+    """
+    from types import SimpleNamespace
+
+    from pydantic import ValidationError
+
+    from sgs.skills import validate_activation
+
+    payload = _actions_by_name(_probe_payload())["jie_yiji_distribution_preactivation"]
+    over = {**payload, "picks": [52, 54, 52], "choices": ["other", "seat:0", "seat:2", "seat:2"]}
+    parsed = parse_action(over)
+    assert parsed.picks == (52, 54, 52), "结构解析不判张数（判据在引擎的步骤校验器）"
+
+    pack = load_content_pack(deck_profile="standard_108")
+    hand = tuple(cards_of_type(pack, "peach")[:3])
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(), SeatSpec(hero="jie_guojia", hand=hand), SeatSpec()],
+        deck=deck_excluding(pack, *hand),
+    )
+    reason = validate_activation(
+        state,
+        1,
+        JIE_YIJI,
+        parsed.picks,
+        parsed.choices,
+        timing=Timing.DAMAGE_AFTER_TAKE,
+        frame=SimpleNamespace(data={}),
+    )
+    assert isinstance(reason, str) and reason, (
+        "第三张 / 第四个座位没有任何一步接得住 ⇒ 引擎拒收（首个失败原因非空）"
+    )
+
+    decorated = {**payload, "display_name": "遗计"}
+    with pytest.raises(ValidationError):
+        parse_action(decorated)
 
 
 # ---------------------------------------------------------------------------

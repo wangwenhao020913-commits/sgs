@@ -4855,6 +4855,30 @@ def _coverage_jie_qingjian():
     return state, query, None
 
 
+def _coverage_jie_yiji():
+    """bug-batch 2026q4 票 03：界郭嘉【遗计】的预发动清单（选项 + 两轮「选牌 → 选人」）。
+
+    受伤前手里放三张【闪】（出牌阶段用不出去，AI 不会先走别的路径）；预发动在 effect
+    之前选牌，故牌必须先在手。第一个选项步"留给自己 / 交给别人"在
+    :data:`_OPTION_VALUES` 里没有登记 ⇒ AI 取清单首项 ``self``：只摸两张、不白送手牌
+    （与 ``SKILL_VALUES`` 里"分配是至多"的取向一致）；``self`` 之后后面四步是空行 ⇒
+    复合动作只带 ``choices=("self",)``。给牌那两条形状由 ``test_hero_damage_after.py``
+    的引擎锚覆盖（复合动作的 picks / choices 编码）。
+    """
+    dodges = tuple(_ids("dodge")[:3])
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec(hero="jie_guojia", hand=dodges), SeatSpec()],
+        deck=_deck_excluding(*dodges),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(skill_owner=1)
+    query = _passive_preactivation_query(
+        state, 1, "hero.jie_guojia.yiji", timing=Timing.DAMAGE_AFTER_TAKE, frame=frame
+    )
+    return state, query, frame
+
+
 def _coverage_double_sword():
     weapon = _ids("double_sword")[0]
     slash = _ids("slash")[0]
@@ -4928,6 +4952,8 @@ _COVERAGE_CASES = {
     "hero.yuji_mobile.guohuo": _coverage_guohuo,
     # M6 票 23 报障：界夏侯惇【清俭】补翻预发动（首步选**自己**的手牌 / 装备 ⇒ 清单恒渲得出）。
     "hero.jie_xiahoudun.qingjian": _coverage_jie_qingjian,
+    # bug-batch 2026q4 票 03：界郭嘉【遗计】翻预发动（选项 + 两轮「选牌 → 选人」）。
+    "hero.jie_guojia.yiji": _coverage_jie_yiji,
     # lei-batch 票 02：张绣【雄乱】（A 族限定技，已翻预发动）/【从谏】（触发技，已翻预发动）。
     "hero.zhangxiu.xiongluan": _coverage_xiongluan,
     "hero.zhangxiu.congjian": _coverage_congjian,

@@ -1369,19 +1369,21 @@ def test_fallback_action_prefers_pass_when_the_query_offers_it() -> None:
     pytest.skip("本局没走到带 Pass 的询问（不变量由构造局面单测覆盖）")
 
 
-def test_the_yiji_timeout_gives_the_remaining_cards_to_the_owner() -> None:
-    """U2-12 / D9.1：遗计两步的超时落点。
+def test_the_yiji_give_step_falls_back_to_the_first_candidate_after_the_special_case_retired() -> None:
+    """bug-batch 2026q4 票 03：``yiji:give:`` 的"交给自己"特判**已退役**，兜底回到通用口径。
 
-    - **选牌步**：本轮删掉了 ``Pass``，候选按面内位置枚举 ⇒ 兜底落到第一条 = 第一张亮牌；
-    - **"交给谁"步**：``skill_id`` 前缀 ``yiji:give:``，兜底是 ``seat:{actor}``（把剩下的牌
-      交给自己）。候选第一条通常是 ``seat:0``、不一定是持有者，故必须特判；
-    - 两步都是**纯函数**（同一询问两次调用同一答案），且都不再提供 ``Pass``。
+    superseded-by: ``tests/test_hero_damage_after.py::test_jie_yiji_keeps_the_cards_when_the_owner_picks_self``
+    （旧名 ``test_the_yiji_timeout_gives_the_remaining_cards_to_the_owner`` 不再存在；
+    界【遗计】的"留给自己"改由预发动清单的第一个选项步表达，不再有 ``yiji:give:`` 特判）。
 
-    这是**真会话**：真引擎走到【遗计】的选牌步，再把选牌答案送回去拿到真的给牌询问。
+    标准【遗计】的"交给谁"步 ``skill_id`` 仍是 ``yiji:give:<点号>:<轮号>``，但接入层不再按
+    它猜落点：超时代答 = 通用顺序（``Pass`` → ``EndPhase`` → ``legal_actions[0]``）⇒ 这条
+    座位询问落到**候选第一条**；倒计时文案同步回到"超时将自动选择第一项"。界【遗计】的
+    "交给谁"在预发动清单里（不是这条合成键），故新形状根本没有这一问。
+
+    两步都是**纯函数**（同一询问两次调用同一答案），且都不提供 ``Pass``。
     """
-    from sgs.state import SelectOption
     from sgs_web.display import prompt_display
-    from sgs_web.timeout import yiji_give_self_choice
 
     session = _yiji_real_session()
     pick = session.pending
@@ -1406,24 +1408,19 @@ def test_the_yiji_timeout_gives_the_remaining_cards_to_the_owner() -> None:
         session.engine._step()  # noqa: SLF001 - 与 `_advance_to_the_yiji_card_step` 同一手法
     give = session.engine.pending
     assert give is not None and give.kind == "SELECT_OPTION"
-    assert str(give.skill_id).startswith("yiji:give:"), "这一步就是『交给谁』"
+    assert str(give.skill_id).startswith("yiji:give:"), "前置：这一步仍是那座『交给谁』询问"
     assert give.actor == 1, "前置：持有者 / 应答者是座位 1（不是第一个座位）"
-    assert give.legal_actions[0].choice != f"seat:{give.actor}", (
-        "候选第一条不是自己——证明下面的落点来自特判，不是『取第一条』"
-    )
     assert not any(action.kind == "Pass" for action in give.legal_actions), (
         "『交给谁』也不可放弃"
     )
+
     target = fallback_action(give)
-    assert isinstance(target, SelectOption) and target.choice == f"seat:{give.actor}", (
-        f"超时把剩下的牌交给自己：{target}"
+    assert target == give.legal_actions[0], (
+        "特判退役后按通用顺序落到候选第一条（不再按 seat:{actor} 猜）"
     )
     assert fallback_action(give) == target, "兜底必须是纯函数"
-    assert yiji_give_self_choice(give) == target, (
-        "代答与倒计时文案共用同一条谓词（评审 Standards：display.py 不再重算它）"
-    )
-    assert prompt_display(give)["default_label"] == "超时将把剩下的牌交给自己", (
-        "提示条文案要说清超时的落点（D2）"
+    assert prompt_display(give)["default_label"] == "超时将自动选择第一项", (
+        "文案与代答同源（display 不再有自己的特判分支）"
     )
 
 
@@ -18521,3 +18518,123 @@ def test_an_answer_waits_for_the_in_flight_increment(
             ),
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# bug-batch 2026q4 票 03：界【遗计】的预发动清单（五步 + 第二轮按需出场）
+# ---------------------------------------------------------------------------
+
+JIE_YIJI = "hero.jie_guojia.yiji"
+"""界郭嘉【遗计】：预发动清单 = 选项 + 两轮「选牌 → 选人」。"""
+
+
+def _jie_yiji_activation():
+    """真局面：座位 1 的界郭嘉受伤 ⇒ 停在「是否发动【遗计】」；返回 ``(engine, 受伤前手牌)``。"""
+    from support import SeatSpec, build_state, cards_of_type, deck_excluding
+
+    pack = load_content_pack(deck_profile="standard_108")
+    hand = (
+        cards_of_type(pack, "peach")[0],
+        cards_of_type(pack, "dodge")[0],
+        cards_of_type(pack, "peach")[1],
+    )
+    slash = cards_of_type(pack, "slash")[0]
+    top = (cards_of_type(pack, "dodge")[1], cards_of_type(pack, "peach")[2])
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hp=3, hp_max=3, hero="jie_guojia", hand=hand),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=(*top, *deck_excluding(pack, slash, *hand, *top)),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "card": state.card(slash),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": state.card(slash),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    for _ in range(2000):
+        pending = engine.pending
+        if pending is not None and getattr(pending, "skill_id", None) == JIE_YIJI:
+            return engine, hand
+        assert not engine.finished, "伤害帧走完了却没问界【遗计】"
+        engine._step()  # noqa: SLF001 - 与 `_ask_session` 的推进器同一手法
+    raise AssertionError("步数上限内没走到界【遗计】的「是否发动」")
+
+
+def test_the_jie_yiji_manifest_hides_the_second_round_after_two_cards() -> None:
+    """清单：选项 + 两轮「选牌 → 选人」；**两张一次给一人**时第二轮两步不存在。
+
+    判据按**已答前缀**（帧私有 ``preactivation_answers``）现算 —— 与预览 / 校验器 /
+    执行器读同一份 ``flow_steps``。清单在「是否发动」那一问里下发时还没有前缀，故玩家
+    先看到五步；第一轮选了两张之后，第二轮的两步从这一份清单里消失（不是画成空步）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import preactivation_for
+
+    engine, hand = _jie_yiji_activation()
+    query = engine.pending
+
+    payload = pending_payload(query, human_seat=1)
+    steps = payload["preactivation"]
+    assert [step["name"] for step in steps] == [
+        "give_mode",
+        "give1",
+        "seat1",
+        "give2",
+        "seat2",
+    ], "清单五步：选项 + 第一轮（选牌 / 选人）+ 第二轮（选牌 / 选人）"
+    assert [step["kind"] for step in steps] == [
+        "option",
+        "card",
+        "seat",
+        "card",
+        "seat",
+    ], "每步的类型显式下发（读取方 = `preactivation.js:preactivationStepKind`）"
+    assert steps[1]["wording"] == "选择 1~2 张手牌交给其他角色"
+    assert steps[3]["wording"] == "第二轮（可跳过）：再选 1 张手牌", (
+        "第 4 步的『第二轮（可跳过）』文案由 `SkillDef.step_requirements` 下发"
+    )
+
+    def rendered(answers: dict) -> list[str]:
+        return [
+            step.name
+            for step in preactivation_for(
+                engine.state,
+                1,
+                JIE_YIJI,
+                timing=Timing.DAMAGE_AFTER_TAKE,
+                frame=SimpleNamespace(data={"preactivation_answers": answers}),
+            )
+        ]
+
+    assert rendered({"give_mode": "other", "give1": tuple(hand[:2])}) == [
+        "give_mode",
+        "give1",
+        "seat1",
+    ], "第一轮一次选了两张 ⇒ 第二轮（give2 / seat2）不在这一份清单里"
+    assert rendered({"give_mode": "self"}) == ["give_mode"], (
+        "选「留给自己」⇒ 后面四步都不出场（没有可分配的牌）"
+    )
+    assert rendered({"give_mode": "other", "give1": (hand[0],)}) == [
+        "give_mode",
+        "give1",
+        "seat1",
+        "give2",
+        "seat2",
+    ], "第一轮只选 1 张 ⇒ 第二轮在清单里"

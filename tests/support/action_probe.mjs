@@ -302,6 +302,68 @@ const guohuoPa = {
 const composite = ui.buildPreativationAction(guohuoPending, guohuoPa);
 if (!composite) throw new Error("buildPreativationAction 没拼出复合 ActivateSkill（两步清单夹具失效）");
 
+/* bug-batch 2026q4 票 03：界郭嘉【遗计】的预发动清单 —— 选项 + 两轮「选牌 → 选人」。
+ *
+ * 断言对象是跨语言的那条 ``ActivateSkill(picks, choices)``：``picks`` = 两轮选中的实体牌
+ * id（按选择顺序），``choices`` = 模式文本 ++ ``seat:N``（与引擎校验器按步序摊回的那份
+ * 逐字一致）。「交给别人 / 留给自己」的选项步（``give_mode``）由服务端放在清单第一步，
+ * 前端同样并进 ``choices`` 的首项（票面的"四步清单"指四步**分配**；五个 flow 步以票面
+ * 「要做什么 3」为准）。载荷是真实 ``Step`` 的形状（``kind`` / ``pool[].when`` / ``wording``）；
+ * ``answers`` 是玩家两轮各点 1 张牌 + 1 个座位的本地态。 */
+const jieYijiSteps = [
+  {
+    name: "give1", kind: "card", zones: ["hand"], min: 1, max: 2, order: 1,
+    pool: [{ when: ["other"], options: ["52", "54"] }],
+    wording: "选择 1~2 张手牌交给其他角色",
+  },
+  {
+    name: "seat1", kind: "seat", zones: [], min: 1, max: 1, order: 2,
+    pool: [{ when: ["other", "52"], options: ["seat:0", "seat:2"] }],
+    wording: "选择一名其他角色收下这些牌",
+  },
+  {
+    name: "give2", kind: "card", zones: ["hand"], min: 0, max: 1, order: 3,
+    pool: [{ when: ["other", "52", "seat:0"], options: ["54"] }],
+    wording: "第二轮（可跳过）：再选 1 张手牌",
+  },
+  {
+    name: "seat2", kind: "seat", zones: [], min: 0, max: 1, order: 4,
+    pool: [{ when: ["other", "52", "seat:0", "54"], options: ["seat:0", "seat:2"] }],
+    wording: "第二轮（可跳过）：选择收牌角色（可与上一轮相同）",
+  },
+];
+const jieYijiPending = {
+  kind: "SKILL_ACTIVATION", actor: 1, seq: 120,
+  skill_id: "hero.jie_guojia.yiji",
+  legal_actions: [],
+  preactivation: jieYijiSteps,
+};
+const jieYijiPa = {
+  skillId: "hero.jie_guojia.yiji",
+  name: "遗计",
+  composite: true,
+  steps: [
+    {
+      name: "give_mode", kind: "option", zones: [], min: 1, max: 1, order: 0,
+      pool: [{ when: [], options: ["self", "other"] }],
+      wording: "选择：将摸到的牌交给其他角色 / 留给自己",
+    },
+    ...jieYijiSteps,
+  ],
+  answers: [
+    { values: ["other"], texts: ["other"] },
+    { values: [52], texts: ["52"] },
+    { values: [0], texts: ["seat:0"] },
+    { values: [54], texts: ["54"] },
+    { values: [2], texts: ["seat:2"] },
+  ],
+  cursor: 5,
+};
+const jieYijiComposite = ui.buildPreativationAction(jieYijiPending, jieYijiPa);
+if (!jieYijiComposite) {
+  throw new Error("buildPreativationAction 没拼出界【遗计】的复合 ActivateSkill（四步分配夹具失效）");
+}
+
 /* 预发动座位步的**点击顺序**（huo-mobile-batch 票 06 / 验收报障 ③）：
  * 庞统移动版【连环】把一张♣手牌转化成【铁索连环】；产物声明了
  * `preserve_target_order` ⇒ 两种点击顺序在服务端是**两条不同候选**，界面必须把点击
@@ -676,6 +738,8 @@ process.stdout.write(
       { name: "borrowed_sword_preactivation", action: borrowed },
       { name: "two_step_preactivation", action: composite },
       { name: "seat_order_preactivation", action: clickOrdered },
+      // bug-batch 2026q4 票 03：界【遗计】四步分配清单（两轮各「选牌 → 选人」）。
+      { name: "jie_yiji_distribution_preactivation", action: jieYijiComposite },
       { name: "use_card", action: use },
       { name: "play_card", action: play },
       { name: "watch_two_rows", action: watch },

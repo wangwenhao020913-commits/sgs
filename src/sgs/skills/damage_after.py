@@ -89,6 +89,7 @@ from .catalog import (
 from .flow import (
     FlowAnswers,
     PickCards,
+    PickOption,
     PickSeats,
     SkillFlow,
     option_seat,
@@ -109,7 +110,10 @@ __all__ = [
     "JIE_YAOWU",
     "JIE_YIJI",
     "JIE_YIJI_DRAW",
+    "JIE_YIJI_FLOW",
     "JIE_YIJI_GIVE_LIMIT",
+    "JIE_YIJI_OTHER",
+    "JIE_YIJI_SELF",
     "WANGXI",
     "DAMAGE_POINT_KEY",
     "DAMAGE_RECORDED_KEY",
@@ -256,6 +260,13 @@ class DamageAfterSkill(HeroSkillDecl):
     【耀武】是 B 族第一条**锁定技**（§十九 L2218–L2219）：没有"是否发动"询问，派发环
     按 ``locked`` 直接跑回调。此前 B 族全是"你可以"（非锁定），故这个字段由本票引入，
     不改变任何既有技能的声明形状。"""
+
+    preactivated: bool = False
+    """是否已翻到**预发动**（bug-batch 2026q4 票 03 的加法；缺省 ``False``）。
+
+    被动入口的「是否发动」询问因此随附 ``preactivation`` 清单（``preactivated_skill_ids``
+    读 ``SkillDef.preactivated``）；首个载体 = 界郭嘉【遗计】。不改变任何既有技能的声明
+    形状（既有 B 族一字不改）。"""
 
 
 def _jianxiong_condition(host: Any, frame: Any) -> bool:
@@ -622,17 +633,35 @@ JIE_YIJI_DRAW = 2
 JIE_YIJI_GIVE_LIMIT = 2
 """「至多两名其他角色共计至多两张手牌」的两个上限（角色数 = 牌数 = 2）。
 
-逐张给、每张各选一名其他角色 ⇒ 两个上限同时成立：最多两轮，每轮至多一名角色。
+预发动清单把它拆成**两轮**（第一轮 1–2 张 + 一人；第一轮只选了 1 张时第二轮再 1 张 +
+一人），故两个上限同时成立：最多两轮、每轮一名角色。
 """
 
 JIE_YIJI_DRAWN_KEY = "jie_yiji_drawn"
 """帧私有槽名前缀：本点伤害里界【遗计】的"摸两张"已经做过（槽名再带点号）。"""
 
 JIE_YIJI_GIVEN_KEY = "jie_yiji_given"
-"""帧私有槽名前缀：本点伤害里界【遗计】已经交出的 ``(牌 id, 收牌座位)``（槽名再带点号）。"""
+"""帧私有槽名前缀：本点伤害里界【遗计】**已经搬走**的牌 id（槽名再带点号）。
 
-_ASK_JIE_YIJI_PICK = "hero.jie_guojia.yiji.pick"
-"""手写询问位置（票 22）：界【遗计】从**自己手牌**里挑要交出去的牌。"""
+effect 逐张 ``PUT``，每搬一张先记这里再搬：``move_in_frame`` 返回 ``"stay"`` 的含义是
+"牌已经搬完、只是『失去牌后』的钩子挂起了"，故续跑既不重搬、也不会把其中一张再发一遍。
+"""
+
+JIE_YIJI_OTHER = "other"
+JIE_YIJI_SELF = "self"
+"""界【遗计】第一步（``give_mode``）的两个选项文本：交给别人 / 留给自己。
+
+``self`` ⇒ 本次结束、**零分配**（只摸那两张）；``other`` ⇒ 后面四步才出场（``when``）。
+顺序按票面「self（留给自己）/ other（交给别人）」：AI 在这一步没有特征权重时取首项
+⇒ 保持"受伤时机不白送手牌"的既有取向（:data:`JIE_YIJI_FLOW` 的注释）。
+"""
+
+JIE_YIJI_MODE_KEY = "give_mode"
+JIE_YIJI_FIRST_CARDS_KEY = "give1"
+JIE_YIJI_FIRST_SEAT_KEY = "seat1"
+JIE_YIJI_SECOND_CARDS_KEY = "give2"
+JIE_YIJI_SECOND_SEAT_KEY = "seat2"
+"""界【遗计】五步的答案键（与 ``Step.name`` 同名，前端按它取文案）。"""
 
 
 def _jie_yiji_other_seats(state: GameState, owner: int) -> tuple[int, ...]:
@@ -640,20 +669,65 @@ def _jie_yiji_other_seats(state: GameState, owner: int) -> tuple[int, ...]:
     return tuple(player.seat for player in state.players if player.alive and player.seat != owner)
 
 
-def _jie_yiji(host: Any, frame: Any) -> Any:
-    """界郭嘉【遗计】：受到 1 点伤害后摸两张，然后可不分配（§十九 L2058–L2060）。
+def _jie_yiji_receiver_pool(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """两步座位步共用的池：每次都是"其他存活角色"（**允许与上一轮相同**）。"""
+    del frame, chosen
+    return _jie_yiji_other_seats(state, owner)
+
+
+def _jie_yiji_give_other(state: GameState, frame: Any, owner: int, answers: FlowAnswers) -> bool:
+    """``when``：只有第一步选了「交给别人」，选牌 / 选人四步才出场。"""
+    del state, frame, owner
+    return answers.get(JIE_YIJI_MODE_KEY) == JIE_YIJI_OTHER
+
+
+def _jie_yiji_second_round(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> bool:
+    """``when``：第一轮**只选了 1 张**才重复 ④⑤（选 2 张 = 一次给同一人，没有第二轮）。"""
+    del state, frame, owner
+    return (
+        answers.get(JIE_YIJI_MODE_KEY) == JIE_YIJI_OTHER
+        and len(answers.get(JIE_YIJI_FIRST_CARDS_KEY) or ()) == 1
+    )
+
+
+def _jie_yiji_second_seat(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> bool:
+    """``when``：第二轮真的选了一张牌，才问它交给谁（``give2`` 为空 ⇒ 没有这一步）。"""
+    del state, frame, owner
+    return (
+        answers.get(JIE_YIJI_MODE_KEY) == JIE_YIJI_OTHER
+        and len(answers.get(JIE_YIJI_FIRST_CARDS_KEY) or ()) == 1
+        and len(answers.get(JIE_YIJI_SECOND_CARDS_KEY) or ()) == 1
+    )
+
+
+def _jie_yiji_first_cards(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[int, ...]:
+    """第二轮的选牌面**排除第一轮已选的牌**（"第二张不得与第一张相同"）。"""
+    del state, frame, owner
+    return tuple(int(card_id) for card_id in (answers.get(JIE_YIJI_FIRST_CARDS_KEY) or ()))
+
+
+def _jie_yiji_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """界郭嘉【遗计】的提交点：先摸两张，再按"每轮的牌 → 每轮的收件人"逐张 ``PUT``。
 
     与标准【遗计】是**两种**效果：标准版看牌堆顶两张、交给任意角色（含自己）；界版先
     **摸两张**，再从**自己的手牌**里选至多两张交给至多两名**其他**角色。逐点触发
     （"受到 1 点伤害后"）与标准版同一条 :func:`_yiji_condition`。
 
-    分配走**既有的给牌路径**（票面验收）：``SELECT_CARDS`` 挑牌 → ``SELECT_OPTION``
-    选人 → :meth:`~sgs.engine.Engine.move_in_frame`（``PUT`` 进收牌人手牌），与标准
-    【遗计】的"交给谁"同一条；不新造私有 Action。
+    **预发动期零副作用**（票面「要做什么 5」）：选牌 / 选人只是清单里的答案，搬牌全在
+    这里。摸牌也算 side effect，故它也在 effect 里、且在分配之前——玩家因此从**受伤前**
+    的手牌里选（票面的复现配方要求"手牌 ≥3"正是这个原因）。
 
-    逐轮推进：每轮一张，最多 :data:`JIE_YIJI_GIVE_LIMIT` 轮；选牌步 ``optional=True``
-    是"至多"的出口（答 ``Pass`` = 不再交）。进度落帧私有键（带点号），故挂起 → 应答 →
-    续跑既不重摸、也不重问已答过的轮次。
+    编码（R8）：``give1`` / ``give2`` 是两轮各自选中的牌，``seat1`` / ``seat2`` 是对应的
+    收件人；第一轮允许一次选 2 张（两张都进 ``seat1``）。逐张 ``PUT`` 让记录流里"一次
+    提交 = 两条 ``card_move``"可读，且挂起续跑只从**帧内游标**继续（不重搬已搬过的）。
     """
     owner = frame.data["skill_owner"]
     point = damage_point_index(frame)
@@ -662,57 +736,99 @@ def _jie_yiji(host: Any, frame: Any) -> Any:
     if not frame.data.get(drawn_key):
         frame.data[drawn_key] = True
         # 摸牌也算「获得牌」（票 24 的 Q1）：摸出来的两张可能触发别人的【清俭】并挂起
-        # （票 25 的嵌套挂起）。挂起时**原样上抛**，否则后面的选牌 / 选人询问会覆盖那条
-        # 待答询问，答复随后错配给另一个问句。
+        # （票 25 的嵌套挂起）。挂起时**原样上抛**，否则 effect 的分配会被当成已经跑完。
         if host.draw_for_hand(frame, owner, JIE_YIJI_DRAW) == "stay":
             return "stay"
-    given: tuple[tuple[int, int], ...] = tuple(frame.data.get(given_key, ()))
-    if len(given) >= JIE_YIJI_GIVE_LIMIT:
+    if answers.get(JIE_YIJI_MODE_KEY) != JIE_YIJI_OTHER:
         return None
-    others = _jie_yiji_other_seats(host.state, owner)
-    if not others:
-        return None
-    round_index = len(given)
-    picked = host.ask_selection(
-        frame,
-        owner=_ASK_JIE_YIJI_PICK,
-        key=f"jie_yiji:pick:{point}:{round_index}",
-        actor=owner,
-        timing=Timing.DAMAGE_AFTER_TAKE,
-        # "至多两张"：每轮一张、最多两轮；这一轮不交就答 ``Pass``。
-        spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 1), optional=True),
-        # 选的是**自己的**手牌 ⇒ 可见槽（票 19 §3 的口径）。
-        build_face=lambda: host.selection_face(owner, (Zone.HAND,), reveal_hand=True),
-    )
-    if host.suspended(picked):
-        return "stay"
-    if not picked:
-        return None
-    choice = host.ask_option(
-        frame,
-        owner,
-        Timing.DAMAGE_AFTER_TAKE,
-        # 点号 + 轮号进询问名：``ask_option`` 的答案缓存键是 ``(skill_id, actor)``，同名会
-        # 把第 2 轮读成第 1 轮的答案（标准【遗计】的既有口径）。短 id 仍是 ``yiji``，
-        # 界面按"给谁"这一步取文案。
-        skill_id=f"yiji:give:{point}:{round_index}",
-        options=tuple(f"seat:{seat}" for seat in others),
-    )
-    if host.suspended(choice):
-        return "stay"
-    receiver = int(choice.choice.split(":", 1)[1])
-    control = host.move_in_frame(
-        frame,
-        host.state.refs(picked),
-        to_zone=ZoneRef(Zone.HAND, receiver),
-        reason=MoveReason.PUT,
-        owner=receiver,
-        actor=owner,
-    )
-    if control == "stay":
-        return "stay"
-    frame.data[given_key] = given + ((picked[0], receiver),)
-    return _jie_yiji(host, frame)
+    rounds: list[tuple[tuple[int, ...], int]] = []
+    first = tuple(int(card_id) for card_id in (answers.get(JIE_YIJI_FIRST_CARDS_KEY) or ()))
+    first_seat = tuple(answers.get(JIE_YIJI_FIRST_SEAT_KEY) or ())
+    if first and first_seat:
+        rounds.append((first, int(first_seat[0])))
+    second = tuple(int(card_id) for card_id in (answers.get(JIE_YIJI_SECOND_CARDS_KEY) or ()))
+    second_seat = tuple(answers.get(JIE_YIJI_SECOND_SEAT_KEY) or ())
+    if second and second_seat:
+        rounds.append((second, int(second_seat[0])))
+    pairs = [(card_id, seat) for cards, seat in rounds for card_id in cards]
+    moved: tuple[int, ...] = tuple(int(card_id) for card_id in (frame.data.get(given_key) or ()))
+    for index in range(len(moved), len(pairs)):
+        card_id, receiver = pairs[index]
+        # 进度**先落、再搬牌**（与标准【遗计】同一条重入纪律）：``move_in_frame`` 返回
+        # ``"stay"`` 时牌已经搬完，只是钩子挂起；此时游标若没记，续跑就会再搬一遍。
+        frame.data[given_key] = moved + (card_id,)
+        moved = frame.data[given_key]
+        control = host.move_in_frame(
+            frame,
+            host.state.refs((card_id,)),
+            to_zone=ZoneRef(Zone.HAND, receiver),
+            reason=MoveReason.PUT,
+            owner=receiver,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    return None
+
+
+JIE_YIJI_FLOW = SkillFlow(
+    name="jie_yiji",
+    steps=(
+        # s1 选项：交给别人 / 留给自己（``optional=False``：发动之后必须二选一）。
+        PickOption(
+            options=(JIE_YIJI_SELF, JIE_YIJI_OTHER),
+            optional=False,
+            key=JIE_YIJI_MODE_KEY,
+        ),
+        # s2 第一轮选牌：1–2 张自己的手牌（可见槽，票 19 §3 的口径）。
+        PickCards(
+            zones=(Zone.HAND,),
+            lo=1,
+            hi=JIE_YIJI_GIVE_LIMIT,
+            key=JIE_YIJI_FIRST_CARDS_KEY,
+            reveal_hand=True,
+            when=_jie_yiji_give_other,
+        ),
+        # s3 第一轮选人：一名其他存活角色（不可放弃——这轮已经选了牌）。
+        PickSeats(
+            lo=1,
+            hi=1,
+            pool=_jie_yiji_receiver_pool,
+            optional=False,
+            key=JIE_YIJI_FIRST_SEAT_KEY,
+            when=_jie_yiji_give_other,
+        ),
+        # s4 第二轮选牌：第一轮只选了 1 张才出场；**排除第一轮那张**。
+        PickCards(
+            zones=(Zone.HAND,),
+            lo=0,
+            hi=1,
+            key=JIE_YIJI_SECOND_CARDS_KEY,
+            reveal_hand=True,
+            exclude_cards=_jie_yiji_first_cards,
+            when=_jie_yiji_second_round,
+        ),
+        # s5 第二轮选人：第二轮选了 1 张才出场；**可与 s3 相同**（同一人两张分两次给）。
+        PickSeats(
+            lo=0,
+            hi=1,
+            pool=_jie_yiji_receiver_pool,
+            key=JIE_YIJI_SECOND_SEAT_KEY,
+            when=_jie_yiji_second_seat,
+        ),
+    ),
+    effect=_jie_yiji_effect,
+)
+"""界【遗计】的预发动流水线（bug-batch 2026q4 票 03 / spec R7 + R8）。
+
+五步 = 票面「要做什么 3」：``s1`` 选项 + 两轮「选牌 → 选人」。第一轮只选 1 张时第二轮
+才存在（``when``）；两步座位池都是"其他存活角色"，故同一人两张可以分两次给。
+
+**提交编码**（R8）：复合动作 ``ActivateSkill`` 的 ``picks`` = 第一轮牌 ++ 第二轮牌，
+``choices`` = 模式（``self`` / ``other``）++ 第一轮座位 ++ 第二轮座位。第一轮一次选 2 张
+时只有 1 个座位（两张都给它）——这也是"两张一次给一人"与"分两次给一人"在**报文层**的
+唯一差别；两者效果等价（用户 2026-11-29 签 Q11）。
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -2290,19 +2406,26 @@ DAMAGE_AFTER_SKILLS: tuple[DamageAfterSkill, ...] = (
         _jie_ganglie,
         requirement="受伤后判定：红色对伤害来源造成 1 点伤害，黑色弃置伤害来源的一张牌",
     ),
-    # 界郭嘉【遗计】（M6 票 15）：整句重写——逐点触发，摸两张后从**手牌**里分配。
-    # 触发条件与标准版同源（受伤的是持有者），故共用 :func:`_yiji_condition`。
+    # 界郭嘉【遗计】（M6 票 15；bug-batch 2026q4 票 03 迁预发动）：整句重写——逐点触发，
+    # 摸两张后从**手牌**里分配给其他角色。触发条件与标准版同源（受伤的是持有者），故共用
+    # :func:`_yiji_condition`。**预发动**：选项（交给别人 / 留给自己）+ 两轮「选牌 → 选人」
+    # 在「是否发动」询问里一次填完，牌在 effect 里才搬（票面「要做什么 1 / 3 / 5」）。
     DamageAfterSkill(
         "jie_guojia",
         "yiji",
         True,
         _yiji_condition,
-        _jie_yiji,
+        None,
+        JIE_YIJI_FLOW,
         requirement="受到 1 点伤害后摸两张牌，然后可以将至多两张手牌分配给其他角色",
         step_requirements={
-            "card": "选择要交给其他角色的手牌（至多两张）",
-            "give": "选择将这张牌交给哪名其他角色",
+            "give_mode": "选择：将摸到的牌交给其他角色 / 留给自己",
+            "give1": "选择 1~2 张手牌交给其他角色",
+            "seat1": "选择一名其他角色收下这些牌",
+            "give2": "第二轮（可跳过）：再选 1 张手牌",
+            "seat2": "第二轮（可跳过）：选择收牌角色（可与上一轮相同）",
         },
+        preactivated=True,
     ),
     # 界李典【忘隙】（M6 票 15）：**双向**触发——造成 / 受到 1 点伤害后各一次（两处
     # "1 点"都是逐点，故 ``per_point=True`` 在两侧都成立）。两侧的"我是谁"判据相反，
@@ -2453,6 +2576,7 @@ def damage_after_skill_definitions() -> tuple[SkillDef, ...]:
             step_requirements=(
                 skill.step_requirements or _STEP_REQUIREMENTS.get(skill.short_id)
             ),
+            preactivated=skill.preactivated,
         )
         for skill in DAMAGE_AFTER_SKILLS
     )

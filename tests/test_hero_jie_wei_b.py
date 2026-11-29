@@ -271,33 +271,56 @@ def _select_first_then(*, seats, picks=1):
 
 
 def test_jie_yiji_draws_two_then_distributes_hand_cards_to_other_characters():
-    """正例：受伤 1 点 ⇒ 摸两张，然后把手牌交给**两名不同的其他角色**。"""
-    top = (_cards("peach")[0], _cards("peach")[1])
-    state_seats = [
-        SeatSpec(hp=4),
-        SeatSpec(hp=3, hp_max=3, hero="jie_guojia"),
-        SeatSpec(hp=4),
-    ]
+    """正例（逐步询问路径）：受伤 1 点 ⇒ 摸两张，两轮各交一张给一名其他角色。
+
+    bug-batch 2026q4 票 03 起界【遗计】是**预发动**：选项 / 两轮「选牌 → 选人」都在
+    「是否发动」那一问里填（复合动作见 ``test_hero_damage_after.py`` 的四条新锚）。
+    本测试钉**逐步询问**那条路：答裸 ``ActivateSkill`` ⇒ 先答选项 ``other``，再两轮
+    各选 1 张、各点一名其他角色；两张牌在 effect 里才搬（预发动期零副作用）。
+    """
+    hand = (_cards("peach")[0], _cards("dodge")[0])
+    top = (_cards("peach")[1], _cards("peach")[2])
+    seats = iter((0, 2))
+
+    def handler(q):
+        if q.kind == "SELECT_OPTION":
+            options = [a for a in q.legal_actions if isinstance(a, SelectOption)]
+            texts = {a.choice for a in options}
+            if "other" in texts:
+                return next(a for a in options if a.choice == "other")
+            seat = next(seats)
+            return next(a for a in options if a.choice == f"seat:{seat}")
+        if q.kind == "SELECT_CARDS":
+            return next(
+                a
+                for a in q.legal_actions
+                if isinstance(a, SelectCards) and len(a.picks) == 1
+            )
+        return _activate(q, JIE_YIJI)
+
     engine, _players = _damage_engine(
-        seats=state_seats,
+        seats=[
+            SeatSpec(hp=4),
+            SeatSpec(hp=3, hp_max=3, hero="jie_guojia", hand=hand),
+            SeatSpec(hp=4),
+        ],
         source=0,
         target=1,
-        deck=(*top, *deck_excluding(PACK, *top)),
-        players=[
-            Scripted(),
-            Scripted(_select_first_then(seats=(0, 2))),
-            Scripted(),
-        ],
+        deck=(*top, *deck_excluding(PACK, *top, *hand)),
+        players=[Scripted(), Scripted(handler), Scripted()],
     )
 
     assert _kind_queries(engine, JIE_YIJI), "受伤后必须问界【遗计】"
     selects = _queries_of_kind(engine, "SELECT_CARDS")
     options = _queries_of_kind(engine, "SELECT_OPTION")
-    assert selects and options, "分配走既有的选牌 + 选人询问（不新造私有 Action）"
+    assert len(selects) == 2 and len(options) == 3, (
+        "逐步询问：选项（交给别人 / 留给自己）+ 两轮「选牌 → 选人」= 1 + 2 + 2 问"
+        f"（实得 SELECT_CARDS {len(selects)} / SELECT_OPTION {len(options)}）"
+    )
     assert sum(len(query.slots) for query in selects) >= 2, "选牌面铺的是持有者的手牌"
 
     owner_hand = engine.state.player(1).hand
-    assert len(owner_hand) == 0, "摸两张、两张都交出去"
+    assert owner_hand == list(top), "摸两张、受伤前那两张都交出去"
     assert len(engine.state.player(0).hand) == 1, "一名其他角色各得一张"
     assert len(engine.state.player(2).hand) == 1, "至多两名其他角色"
 

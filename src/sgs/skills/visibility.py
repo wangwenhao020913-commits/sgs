@@ -119,6 +119,17 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "victim": StepVisibility.PUBLIC,
     },
     "hero.jie_gongsunzan.qiaomeng": {"card": StepVisibility.HIDDEN},
+    "hero.jie_guojia.yiji": {
+        # bug-batch 2026q4 票 03：预发动清单 = 选项 + 两轮「选牌 → 选人」。
+        # 「交给别人 / 留给自己」是**公开**的发动形态（复合动作的 ``choices`` 首项，
+        # 且分配结果本来就是公开的牌移动）；手牌交给别人时牌面仍在隐藏区（与标准
+        # 【遗计】的"手牌交到别人手里"同一条口径）；收件人公开。
+        "give_mode": StepVisibility.PUBLIC,
+        "give1": StepVisibility.HIDDEN,
+        "seat1": StepVisibility.PUBLIC,
+        "give2": StepVisibility.HIDDEN,
+        "seat2": StepVisibility.PUBLIC,
+    },
     "hero.jie_guanyu.yijue": {
         "card": StepVisibility.PUBLIC,
         "cost": StepVisibility.PUBLIC,

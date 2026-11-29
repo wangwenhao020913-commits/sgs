@@ -3950,10 +3950,18 @@ def _fill_activation(
     for step in sorted(steps, key=lambda item: item.order):
         row = _pool_row_for(step, tuple(prior))
         if row is None:
+            # 服务器把这一步整格退化了（没有候选索引），或这个前缀下它根本不存在且连
+            # 空行都没下发。**可选步**（``min == 0``）可以跳过；必选步填不出来 ⇒ 不交
+            # 半成品（既有口径）。
+            if step.min == 0:
+                break
             return None
+        if getattr(row, "max", None) == 0:
+            # 这一行 = 这一步在这个前缀下**不需要答案**：``when`` 条件步的空行
+            # （bug-batch 2026q4 票 03；例：界【遗计】选了"留给自己"，后面四步都是空行），
+            # 或服务端已说"这一行最多选 0 个"（目标由牌名决定）。两种情况都不填。
+            continue
         options = tuple(row.options)
-        if not options:
-            return None
         # 置灰项（票 04 §3）**不是候选**：它们在闭集里只为"列出来给玩家看"，服务端照样
         # 拒收。AI 填表必须按同一份口径收窄——否则它会把一个"此刻用不了"的名字写进复合
         # 动作，被引擎拒成非法应答（`test_all_ai_games.py` 的"零非法应答"当场红）。
@@ -3961,7 +3969,14 @@ def _fill_activation(
         if blocked:
             options = tuple(text for text in options if text not in blocked)
             if not options:
+                if step.min == 0:
+                    break
                 return None
+        if not options:
+            # 没有候选（既不是条件步的空行、也不是 max=0 的一行）⇒ 这一步填不出来。
+            if step.min == 0:
+                break
+            return None
         if all(text.startswith(_SEAT_PREFIX) for text in options):
             if (str(skill_id), str(step.name)) in _HAND_REQUIRED_SEAT_STEPS:
                 # 只用**公开**的手牌数筛：空手目标会在展示 / 选牌步整步取消，AI 反复选它
