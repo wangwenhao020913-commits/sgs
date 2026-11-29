@@ -277,6 +277,168 @@ def test_the_target_chooses_which_cards_to_discard():
     assert len(engine.state.player(1).hand) == 3, "目标弃到与郝昭相同"
 
 
+class _CardLeavesWhileChoosing(PassPlayer):
+    """目标座位：在【镇骨】的选牌询问**悬停期间**把被选中的一张牌移出它的手牌。
+
+    fuzz 种子 ``16798918628767915848`` 的真实形态（bug-batch 2026q4 票 13）：选牌询问
+    让出控制权后，引擎先续跑别的 ``MOVE_AFTER``，被选中的那张牌在那期间离开了手牌；
+    随后引擎把**这次询问早已给出的答案**原样交回（帧内缓存，票 30），于是"要弃的牌"
+    里混进了一张已经不在手牌里的牌。
+    """
+
+    def __init__(self, engine, *, picked: tuple[int, ...], leaving: tuple[int, ...]) -> None:
+        self._engine = engine
+        self._picked = tuple(picked)
+        self._leaving = tuple(leaving)
+        self.selections: list = []
+
+    def respond(self, query):
+        if query.kind != "SELECT_CARDS":
+            return super().respond(query)
+        self.selections.append(query)
+        hand = [slot.card.card_id for slot in query.slots if slot.card is not None]
+        wanted = tuple(sorted(hand.index(card_id) for card_id in self._picked))
+        action = next(
+            action
+            for action in query.legal_actions
+            if isinstance(action, SelectCards) and action.picks == wanted
+        )
+        for card_id in self._leaving:
+            # 询问悬停期间局面继续推进：这张牌不再属于目标的手牌（弃置者仍是目标自己）。
+            self._engine.move_in_frame(
+                None,
+                self._engine.state.refs((card_id,)),
+                to_zone=ZoneRef(Zone.DISCARD),
+                reason=MoveReason.DISCARD,
+                owner=1,
+                actor=1,
+            )
+        return action
+
+
+def test_a_discard_selection_that_went_stale_while_suspended_still_moves_once():
+    """票 13（既有缺陷）：选牌答案在挂起期间过期 ⇒ 重入不得把两种来源区一起搬。
+
+    改前：``_zhengku_settle`` 拿缓存答案 ``(10, 11, 12)`` 一次搬三张，而 12 已在弃牌堆、
+    10 / 11 还在目标手牌 ⇒ ``ValueError: 一次 move_card 只能有一个来源区域``。
+    改后：按活状态复核，只搬仍在目标手牌里的 10 / 11（各在弃牌堆出现一次，无同区幻影
+    delta），目标手牌照旧弃到与郝昭相同。
+    """
+    engine, _ = _engine(
+        _state(owner_hand=(), target_hand=(10, 11, 12, 13, 14)),
+        activate=True,
+    )
+    target = _CardLeavesWhileChoosing(engine, picked=(10, 11, 12), leaving=(12,))
+    _run_turns(engine, [Scripted(activate=True, seat_choice="seat:1"), target], turns=1)
+
+    assert [query.spec.total for query in target.selections] == [(3, 3)], (
+        "选牌询问真的发生过（目标 5 张、郝昭 2 张 ⇒ 选 3 张）"
+    )
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_move"
+    ]
+    for card_id in (10, 11, 12):
+        entries = [
+            record
+            for record in moves
+            if any(card.card_id == card_id for card in record.cards)
+        ]
+        assert len(entries) == 1, f"牌 {card_id} 只搬一次，实得：{entries}"
+        assert entries[0].to_zone.zone is Zone.DISCARD, f"牌 {card_id} 的去向是弃牌堆"
+    assert not [
+        record for record in moves if record.from_zone == record.to_zone
+    ], "重入不得留下 discard → discard 之类的幻影 delta"
+    assert sorted(engine.state.player(1).hand) == [13, 14], "目标弃到与郝昭相同（2 张）"
+    assert _marker_counts(engine) == [(1, 2), (1, 1)], "这次结算正常收尾（只减 1）"
+
+
+class _ReturnOneWhileSuspended(PassPlayer):
+    """目标座位：在【伤逝】的"是否发动"悬停期间，把**刚弃掉的一张**放回目标手牌。
+
+    挂起期间局面会继续推进（引擎先续跑 ``MOVE_AFTER`` 的其它钩子），故"这一批已经搬过"
+    不能靠"牌还在弃牌堆"来认——这正是 :data:`sgs.skills.hero_lei._ZHENGKU_MOVED` 在
+    搬牌**之前**落位的理由（样板 = 界【遗计】的逐张游标）。
+    """
+
+    def __init__(self, engine, *, picked: tuple[int, ...], returned: int) -> None:
+        self._engine = engine
+        self._picked = tuple(picked)
+        self._returned = returned
+        self.asks: list = []
+
+    def respond(self, query):
+        if query.kind == "SELECT_CARDS":
+            hand = [slot.card.card_id for slot in query.slots if slot.card is not None]
+            wanted = tuple(sorted(hand.index(card_id) for card_id in self._picked))
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectCards) and action.picks == wanted
+            )
+        if query.kind != "SKILL_ACTIVATION":
+            return super().respond(query)
+        self.asks.append(query)
+        self._engine.move_in_frame(
+            None,
+            self._engine.state.refs((self._returned,)),
+            to_zone=ZoneRef(Zone.HAND, 1),
+            reason=MoveReason.PUT,
+            owner=1,
+            actor=1,
+        )
+        return next(
+            action for action in query.legal_actions if isinstance(action, Pass)
+        )
+
+
+def test_the_discarded_cards_are_not_moved_again_when_the_loss_hook_suspends():
+    """票 13（既有缺陷）：失去牌后的钩子挂起、期间有一张牌离开弃牌堆 ⇒ 重入不得再搬。
+
+    改前：重入时 ``move_in_frame`` 的 ``_MOVE_DONE`` 判据要求"每张牌都在弃牌堆"，被放回
+    手牌的那张让判据认不出"这批已经搬过"，于是重搬一遍 ⇒ 多来源区崩溃（带过滤时则是
+    同一张牌被弃两次）。改后：``_ZHENGKU_MOVED`` 在搬牌**之前**落位，重入直接跳过搬牌。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=HERO, hp=4, hp_max=4, hand=()),
+            SeatSpec(hero="zhangchunhua_mobile", hp=1, hp_max=4, hand=(10, 11, 12, 13)),
+        ],
+        deck=tuple(card_id for card_id in range(60, 108) if card_id not in {10, 11, 12, 13}),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    target = _ReturnOneWhileSuspended(engine, picked=(10, 11), returned=10)
+    _run_turns(engine, [Scripted(activate=True, seat_choice="seat:1"), target], turns=1)
+
+    assert [str(query.skill_id) for query in target.asks] == [
+        "hero.zhangchunhua_mobile.shangshi"
+    ], "失去手牌后的【伤逝】真的问过一次（挂起点）"
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_move"
+    ]
+    for card_id in (10, 11):
+        discarded = [
+            record
+            for record in moves
+            if record.to_zone.zone is Zone.DISCARD
+            and any(card.card_id == card_id for card in record.cards)
+        ]
+        assert len(discarded) == 1, f"牌 {card_id} 只为【镇骨】弃一次，实得：{discarded}"
+    assert not [record for record in moves if record.from_zone == record.to_zone], (
+        "重入不得留下 discard → discard 之类的幻影 delta"
+    )
+    assert sorted(engine.state.player(1).hand) == [10, 12, 13], (
+        "被放回的那张不重弃（仍是 10），目标手牌 = 剩下两张 + 放回的一张"
+    )
+    assert _marker_counts(engine) == [(1, 2), (1, 1)], "这次结算正常收尾（只减 1）"
+
+
 def test_draw_cap_is_a_final_hand_size_of_five():
     """上限口径（Q2 = A）：「至多摸至五张」= 手牌**终值** ≤ 5。"""
     # 郝昭 5 张、体力上限 8（弃牌阶段不掷牌）→ 摸牌 +2 = 7 张；目标 1 张 ⇒ 只摸到 5。

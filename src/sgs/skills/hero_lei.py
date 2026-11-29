@@ -59,6 +59,7 @@ from sgs.effects import (
     ModifierPoint,
     behavior_for,
     is_slash,
+    locate,
     place_on_deck,
 )
 from sgs.state import (
@@ -128,6 +129,9 @@ _ZHENGKU_DREW = "zhengku_drew"
 
 _ZHENGKU_PICKED = "zhengku_picked"
 """帧私有：弃置支路选出的牌（重入不重问）。"""
+
+_ZHENGKU_MOVED = "zhengku_moved"
+"""帧私有：弃置支路的这批牌**已经搬过**（重入不重搬；见 :func:`_zhengku_settle`）。"""
 
 _ZHENGKU_SETTLED = "zhengku_settled"
 """帧私有：本帧的这次结算已经收尾（重入直接返回 ``None``）。"""
@@ -245,7 +249,9 @@ def _zhengku_settle(host: Any, frame: Any) -> Any:
     （目标的回合末）结算完清空。
 
     重入纪律（G7）：摸牌 / 弃牌都会内联派发"失去牌后 / 获得牌后"钩子而挂起，故每个
-    已付事实都落帧私有游标——重入既不重摸、也不重问、更不重搬。
+    已付事实都落帧私有游标——重入既不重摸、也不重问、更不重搬。弃牌段的"已搬"游标
+    （:data:`_ZHENGKU_MOVED`）必须**在搬牌之前**写：``move_in_frame`` 返回 ``"stay"``
+    的含义是"牌已经搬完、只是钩子挂起了"，写在后面就等于没写（样板 = 界【遗计】effect）。
     """
     owner = int(frame.data["skill_owner"])
     turn = int(frame.data["source"])
@@ -289,17 +295,33 @@ def _zhengku_settle(host: Any, frame: Any) -> Any:
                 return "stay"
             picked = tuple(int(card_id) for card_id in answer)
             frame.data[_ZHENGKU_PICKED] = picked
-        if picked:
-            control = host.move_in_frame(
-                frame,
-                state.refs(picked),
-                to_zone=ZoneRef(Zone.DISCARD),
-                reason=MoveReason.DISCARD,
-                owner=target,
-                actor=target,
+        if picked and not frame.data.get(_ZHENGKU_MOVED):
+            # 进度**先落、再搬牌**（bug-batch 2026q4 票 13；与界【遗计】effect 同一条重入
+            # 纪律）：``move_in_frame`` 返回 ``"stay"`` 时牌已经搬完、只是"失去牌后"的钩子
+            # 挂起了，故游标若写在搬牌之后，续跑就会再搬一遍。
+            frame.data[_ZHENGKU_MOVED] = True
+            # **过期答案只搬还在手牌里的那些**：选牌询问会挂起，而挂起期间引擎会先续跑别的
+            # ``MOVE_AFTER``，被选中的牌可能已经离开目标手牌（fuzz 种子 16798918628767915848
+            # 实测：一张已被当【杀】用掉）。引擎按帧内缓存原样返回那次的答案，故这里按**活
+            # 状态**复核一次（fail-closed，样板 = 界【潜袭】的"复核 + 搬牌"）：只搬此刻仍在
+            # 目标手牌里的牌——它同时保证 ``move_in_frame`` 的"单一来源区"前提；已经不在手牌
+            # 的那张不搬（它已经不在这副手牌里，无从再弃）。
+            cards = tuple(
+                card_id
+                for card_id in picked
+                if locate(state, card_id) == ZoneRef(Zone.HAND, target)
             )
-            if control == "stay":
-                return "stay"
+            if cards:
+                control = host.move_in_frame(
+                    frame,
+                    state.refs(cards),
+                    to_zone=ZoneRef(Zone.DISCARD),
+                    reason=MoveReason.DISCARD,
+                    owner=target,
+                    actor=target,
+                )
+                if control == "stay":
+                    return "stay"
     # 标记记账：我的回合末只减 1（还欠目标侧那一次）；目标的回合末清空。
     if turn == owner:
         host.remove_marker(
