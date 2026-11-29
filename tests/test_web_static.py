@@ -12958,6 +12958,69 @@ def test_the_skill_search_predicate_lives_once_and_both_views_call_it() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 价值表稀有度特效（用户 2026-11-30 裁定 C 档：整卡炫彩 + 常驻左→右扫光）
+#
+# 本节只钉**结构与成本纪律**（视觉归实机验收）：
+# 1. 结构：只有传说格挂整卡炫彩层（`sv-prism` / `sv-prism-spin` / `sv-prism-veil` /
+#    `sv-sheen` / `sv-ring`），史诗只挂 `sv-halo`；遗物不挂。
+# 2. 闸门：`scriptValuesMountFx` 用 `IntersectionObserver` 只给进入列表视口的格子加
+#    `.is-live`；没有 IO 时一次性点亮，交给 reduced-motion / `.off` 兜底。
+# 3. 成本：三段动画只碰 `transform` / `opacity`，没有 `background-position` / `filter`。
+# 4. 收口：`.off` / 页面隐藏 / 锁定 / `prefers-reduced-motion` 全部停。
+# ---------------------------------------------------------------------------
+
+
+def test_the_values_rarity_fx_is_visibility_gated_and_only_moves_transform() -> None:
+    """传说整卡炫彩的三重护栏：可见才动、只动合成属性、该停的四处都停。"""
+    source = _VALUES_JS.read_text(encoding="utf-8")
+    assert 'row.rarity === "legendary"' in source
+    assert 'row.rarity === "epic"' in source
+    assert 'kind !== "relic"' in source, "遗物没有稀有度，不许挂特效层"
+    for class_name in (
+        "sv-halo", "sv-prism", "sv-prism-spin", "sv-prism-veil", "sv-sheen", "sv-ring",
+    ):
+        assert f'"{class_name}"' in source, f"script-values.js 没建 {class_name}"
+    assert "IntersectionObserver" in source, "动效要有可见性闸门"
+    assert "SCRIPT_VALUES_FX_OBSERVER" in source
+    assert 'classList.add("is-live")' in source, "没有 IO 时要一次性点亮（不丢静态材质）"
+
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    legendary = _css_rule(".script-values-cell.sv-rarity-legendary")
+    assert re.search(r"linear-gradient\(\s*90deg", legendary), "传说卡面要左→右的横向渐变"
+    assert "border-left-color: transparent" in legendary, "传说左边框要让位给整卡炫彩"
+    assert "90deg" in _css_rule(".script-values-cell.sv-rarity-rare")
+    assert "90deg" in _css_rule(".script-values-cell.sv-rarity-epic")
+    ring = _css_rule(".script-values-cell .sv-ring")
+    assert re.search(r"border:\s*calc\(2 \* var\(--dsu\)\) solid transparent", ring), (
+        "传说的 2px 虹膜环"
+    )
+
+    for name, prop in (
+        ("sv-prism-spin", "transform"),
+        ("sv-sheen-pass", "transform"),
+        ("sv-halo-breathe", "opacity"),
+    ):
+        body = _keyframes(name)
+        assert prop in body, f"{name} 只该动 {prop}"
+        for banned in ("background-position", "filter", "left:", "top:"):
+            assert banned not in body, f"{name} 不许碰 {banned}"
+
+    for gate in (
+        ".script-values-cell.is-live .sv-prism-spin",
+        ".script-values-cell.is-live .sv-sheen",
+        ".script-values-cell.is-live.sv-rarity-epic .sv-halo",
+    ):
+        assert gate in style, f"动效缺可见性闸门：{gate}"
+    for stop in (
+        ".script-values-cell.off .sv-prism-spin",
+        "#view-script-values[hidden] .sv-prism-spin",
+        "#view-script-values.locked .sv-prism-spin",
+        "@media (prefers-reduced-motion: reduce)",
+    ):
+        assert stop in style, f"停效缺一条：{stop}"
+
+
+# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # ui-one-screen 票 07：编辑器两栏定幅 + 右栏三页签（spec §5 A10）

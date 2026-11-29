@@ -35,6 +35,9 @@ const SCRIPT_VALUES_LOCKED_TEXT = "存档存在 ⇒ 价值表只读；解锁 = �
  */
 const SCRIPT_VALUES_SLOT_BUTTONS = 5;
 
+/** 价值表特效格的可见性观察器（重铺时先 disconnect；没有 IntersectionObserver 时一次性点亮）。 */
+let SCRIPT_VALUES_FX_OBSERVER = null;
+
 /* ---------------------------------------------------------------- 状态 */
 
 /** 价值表视图的本地态（`state.script.values` 的唯一初始化点；全是显示态）。 */
@@ -120,6 +123,17 @@ function scriptValuesCell(row, kind) {
   cell.setAttribute("data-kind", kind);
   cell.setAttribute("data-enabled", row.enabled ? "true" : "false");
   cell.setAttribute("data-rarity", kind === "relic" ? "" : String(row.rarity || ""));
+  // 特效层只挂在史诗 / 传说格；遗物没有稀有度，不挂。
+  const legendary = kind !== "relic" && row.rarity === "legendary";
+  const epic = kind !== "relic" && row.rarity === "epic";
+  if (epic || legendary) {
+    cell.classList.add("sv-anim");
+    cell.appendChild(scriptValuesFxLayer("sv-halo"));
+  }
+  if (legendary) {
+    cell.appendChild(scriptValuesLegendaryFx());
+    cell.appendChild(scriptValuesFxLayer("sv-ring"));
+  }
   cell.appendChild(scriptValuesLine("span", "script-values-name", row.name || row.id));
   if (row.owner) {
     cell.appendChild(scriptValuesLine("span", "script-values-owner", row.owner));
@@ -129,6 +143,23 @@ function scriptValuesCell(row, kind) {
     cell.appendChild(scriptValuesLine("span", "script-values-price", `${row.price} 铜钱`));
   }
   return cell;
+}
+
+/** 纯装饰层（`aria-hidden`）：不承载文本、不接事件。 */
+function scriptValuesFxLayer(className) {
+  const node = document.createElement("span");
+  node.className = className;
+  node.setAttribute("aria-hidden", "true");
+  return node;
+}
+
+/** 传说格的整卡炫彩层：旋转 conic + 纸面 + 常驻左→右扫光（成本最高的一档，取用户裁定）。 */
+function scriptValuesLegendaryFx() {
+  const prism = scriptValuesFxLayer("sv-prism");
+  prism.appendChild(scriptValuesFxLayer("sv-prism-spin"));
+  prism.appendChild(scriptValuesFxLayer("sv-prism-veil"));
+  prism.appendChild(scriptValuesFxLayer("sv-sheen"));
+  return prism;
 }
 
 /** 空态 / 无匹配的一句话（不铺空格子）。 */
@@ -452,11 +483,47 @@ function scriptValuesRenderTop(sv) {
   }
 }
 
+/** 重铺后把可见性闸门装回去：只有进入列表视口的史诗 / 传说格才跑动效。
+ *
+ *  价值表每次检索 / 切槽都整块重铺，所以这里先 `disconnect()` 旧的，再按新的 `.sv-anim`
+ *  重新 observe。没有 `IntersectionObserver` 的浏览器一次性点亮全部，交给
+ *  `prefers-reduced-motion` 与 `.off` 兜底（不会因为缺观察器就丢掉静态材质）。
+ */
+function scriptValuesMountFx() {
+  if (SCRIPT_VALUES_FX_OBSERVER) {
+    SCRIPT_VALUES_FX_OBSERVER.disconnect();
+    SCRIPT_VALUES_FX_OBSERVER = null;
+  }
+  const grid = $("script-values-grid");
+  if (!grid) return null;
+  const animated = [];
+  for (let index = 0; index < grid.children.length; index += 1) {
+    const cell = grid.children[index];
+    if (cell && cell.classList && cell.classList.contains("sv-anim")) animated.push(cell);
+  }
+  if (typeof IntersectionObserver !== "function") {
+    for (const cell of animated) cell.classList.add("is-live");
+    return null;
+  }
+  const list = $("script-values-list");
+  SCRIPT_VALUES_FX_OBSERVER = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      entry.target.classList.toggle("is-live", entry.isIntersecting);
+    }
+  }, { root: list || null, rootMargin: "120px 0px", threshold: 0 });
+  for (const cell of animated) SCRIPT_VALUES_FX_OBSERVER.observe(cell);
+  return null;
+}
+
 /** 列表区（内滚）：格子网格 + 遗物段；只重铺这里，顶部固定区不动。 */
 function scriptValuesRenderList(sv) {
   const grid = $("script-values-grid");
   const relics = $("script-values-relics");
   if (!grid || !relics) return;
+  if (SCRIPT_VALUES_FX_OBSERVER) {
+    SCRIPT_VALUES_FX_OBSERVER.disconnect();
+    SCRIPT_VALUES_FX_OBSERVER = null;
+  }
   grid.innerHTML = "";
   relics.innerHTML = "";
   if (!sv.payload) {
@@ -469,6 +536,7 @@ function scriptValuesRenderList(sv) {
   const shownRelics = scriptValuesFilteredRelics(sv);
   if (!shownRelics.length) relics.appendChild(scriptValuesMessage("没有匹配的遗物。"));
   for (const row of shownRelics) relics.appendChild(scriptValuesCell(row, "relic"));
+  scriptValuesMountFx();
 }
 
 function scriptValuesRender() {
