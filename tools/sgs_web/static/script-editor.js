@@ -350,22 +350,26 @@ function scriptEditorSkillSearch(target) {
   return ed.skillSearch[target];
 }
 
-/** 检索匹配：中文名子串 / 拥有者子串 / id 子串，大小写不敏感（空串 = 不列）。 */
+/** 检索匹配：中文名子串 / 拥有者子串 / id 子串，大小写不敏感（空串 = 不列）。
+ *
+ *  判据本身住 `core.js:skillRowMatchesQuery`（与价值表的筛选**同一份**）；这里只补选择器
+ *  的两条策略：空串 / 目录未取到 ⇒ 零结果；目录里 `kind:"relic"` 的行**跳过**（价值表进页
+ *  会把 6 条遗物按同一形状填进 `state.script.catalog`，选择器只列技能）。
+ */
 function scriptEditorSkillMatches(query) {
   const needle = String(query || "").trim().toLowerCase();
   const catalog = scriptEditorSkillCatalog();
   if (!needle || !catalog) return [];
   const rows = [];
   for (const row of Object.values(catalog)) {
-    const fields = [row.name, row.owner, row.id]
-      .map((value) => String(value || "").toLowerCase());
-    if (fields.some((text) => text.includes(needle))) rows.push(row);
+    if (row.kind === "relic") continue;
+    if (skillRowMatchesQuery(row, needle)) rows.push(row);
   }
   return rows;
 }
 
-/** 当前草稿里的技能数组（模板 = initial_skills；池 = skills，允许重复）。 */
-function scriptEditorSkillArray(kind, draft) {
+/** 把草稿里的技能数组**就地**规范成字符串并返回（模板 = initial_skills；池 = skills，允许重复）。 */
+function scriptEditorDraftSkillIds(kind, draft) {
   const holder = draft || {};
   const key = kind === "templates" ? "initial_skills" : "skills";
   holder[key] = (holder[key] || []).map(String);
@@ -378,7 +382,7 @@ function scriptEditorSkillAdd(kind, target, skillId) {
   const ed = scriptEditorState();
   if (!ed.draft || !id) return false;
   ed.draft = scriptEditorCollect(kind, ed.draft);
-  const skills = scriptEditorSkillArray(kind, ed.draft);
+  const skills = scriptEditorDraftSkillIds(kind, ed.draft);
   if (kind === "templates") {
     if (skills.length >= SCRIPT_EDITOR_INITIAL_SKILL_LIMIT) return false;
     if (skills.includes(id)) return false;
@@ -397,7 +401,7 @@ function scriptEditorSkillRemove(kind, target, index) {
   const ed = scriptEditorState();
   if (!ed.draft) return false;
   ed.draft = scriptEditorCollect(kind, ed.draft);
-  const skills = scriptEditorSkillArray(kind, ed.draft);
+  const skills = scriptEditorDraftSkillIds(kind, ed.draft);
   if (!Number.isInteger(index) || index < 0 || index >= skills.length) return false;
   skills.splice(index, 1);
   scriptEditorSkillListRender(kind, target);
@@ -405,7 +409,12 @@ function scriptEditorSkillRemove(kind, target, index) {
   return true;
 }
 
-/** 已加技能列表：模板行 = 「中文名 · 拥有者」；池行额外在行尾写 `×N`（N = 同一 id 的条目数）。 */
+/** 已加技能列表：模板行 = 「中文名 · 拥有者」；池行额外在行尾写 `×N`（N = 同一 id 的条目数）。
+ *
+ *  每一行带 `data-field-path`（`scriptEditorFieldPath(kind, draft.id, "<key>/<index>")`）：
+ *  校验面板的 `/templates/N/initial_skills/i`（条数 / 重复 / 未知 id）与
+ *  `/skill_pools/N/skills/i` 落到**这一行**，而不是整块表单。
+ */
 function scriptEditorSkillListRender(kind, target, container) {
   const box = container || $("script-editor-skill-list");
   if (!box) return null;
@@ -419,6 +428,7 @@ function scriptEditorSkillListRender(kind, target, container) {
   for (const [index, skillId] of skills.entries()) {
     const row = scriptEditorEl("div", "script-editor-skill-row");
     row.setAttribute("data-skill", skillId);
+    row.setAttribute("data-field-path", scriptEditorFieldPath(kind, draft.id, `${key}/${index}`));
     row.appendChild(scriptEditorEl("span", "script-editor-skill-label",
       scriptEditorSkillLabel(skillId)));
     if (kind === "skill_pools" && counts[skillId] > 1) {

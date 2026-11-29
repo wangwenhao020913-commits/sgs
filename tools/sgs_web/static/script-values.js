@@ -27,7 +27,12 @@ const SCRIPT_VALUES_RARITY_ORDER = ["common", "rare", "epic", "legendary"];
 /** 锁表横幅那句话（与票面逐字一致；`index.html` 的静态文本只是无脚本兜底）。 */
 const SCRIPT_VALUES_LOCKED_TEXT = "存档存在 ⇒ 价值表只读；解锁 = 结束本轮或放弃存档。";
 
-/** 槽位按钮 / 顶部固定区的槽位个数由服务端 `slot_count` 决定；静态壳按这个上限铺。 */
+/** 槽位按钮的**静态个数**（`index.html` 按这个上限铺满一排）。
+ *
+ *  **槽数由服务端 `payload.slot_count` 决定**：渲染时把 `index >= slot_count` 的按钮
+ *  隐藏；服务端给的槽数比静态壳少时，`script-values-hint` 里明说"服务端 N 个 / 壳 5 个"。
+ *  顶栏是静态节点，只改 `hidden` / 文字，不重铺（票 02 的静态节点纪律）。
+ */
 const SCRIPT_VALUES_SLOT_BUTTONS = 5;
 
 /* ---------------------------------------------------------------- 状态 */
@@ -61,12 +66,14 @@ function scriptValuesRowOf(payload, skillId) {
 
 /* ---------------------------------------------------------------- 筛选 */
 
-/** 检索串命中：技能名 / 拥有者 / id 子串（遗物只有名字 / id）。 */
+/** 检索串命中：技能名 / 拥有者 / id 子串（遗物只有名字 / id）。
+ *
+ *  判据住 `core.js:skillRowMatchesQuery`（与编辑器技能选择器**同一份**）；这里只补
+ *  价值表的筛选策略——空串 = 全部（遗物只有名字 / id，判据本身不区分段）。
+ */
 function scriptValuesMatches(row, needle) {
   if (!needle) return true;
-  return [row.name, row.owner, row.id]
-    .map((value) => String(value === undefined || value === null ? "" : value).toLowerCase())
-    .some((text) => text.includes(needle));
+  return skillRowMatchesQuery(row, needle);
 }
 
 /** 这次筛出来的**技能**行（势力按**拥有者**取并集；一颗不选 = 全部）。 */
@@ -334,10 +341,22 @@ async function scriptValuesUnlock() {
 
 /* ---------------------------------------------------------------- 渲染 */
 
+/** 服务端声明的槽位个数（`payload.slot_count`）；缺失 / 非整数 ⇒ 按静态壳的上限。
+ *
+ *  这一个是**唯一的读数口**：顶部槽位键按它隐藏 / 显示，槽数差异提示也按它判，
+ *  不把 5 再抄进第二处判据。
+ */
+function scriptValuesSlotCount(payload) {
+  const count = payload ? Number(payload.slot_count) : NaN;
+  return Number.isInteger(count) && count >= 0 ? count : SCRIPT_VALUES_SLOT_BUTTONS;
+}
+
 /** 顶部固定区（静态节点，永不重铺）：只改文字 / class / aria-pressed。 */
 function scriptValuesRenderTop(sv) {
   const payload = sv.payload;
   const locked = Boolean(payload && payload.locked);
+  const slotCount = scriptValuesSlotCount(payload);
+  const slotsMismatch = Boolean(payload) && slotCount !== SCRIPT_VALUES_SLOT_BUTTONS;
   const view = $("view-script-values");
   if (view) view.classList.toggle("locked", locked);
 
@@ -359,17 +378,21 @@ function scriptValuesRenderTop(sv) {
     button.disabled = sv.busy;
   }
 
-  // 五个槽位键：★ = active（服务端 `payload.active`），高亮 = 正在编辑（`sv.slot`）。
+  // 槽位键：静态壳铺 `SCRIPT_VALUES_SLOT_BUTTONS` 颗，**实际槽数只认服务端 `slot_count`**
+  // ——多出的按钮隐藏（不删节点、不重铺顶栏）。★ = active（`payload.active`），
+  // 高亮 = 正在编辑（`sv.slot`）。
   for (let index = 0; index < SCRIPT_VALUES_SLOT_BUTTONS; index += 1) {
     const button = $(`script-values-slot-${index}`);
     if (!button) continue;
+    const shown = index < slotCount;
+    button.hidden = !shown;
     const summary = ((payload && payload.slots) || [])
       .find((slot) => slot.index === index) || {};
     const active = summary.active === true;
     button.textContent = active ? `槽位 ${index + 1} ★` : `槽位 ${index + 1}`;
-    button.classList.toggle("on", index === sv.slot);
+    button.classList.toggle("on", shown && index === sv.slot);
     button.classList.toggle("active-slot", active);
-    button.setAttribute("aria-pressed", index === sv.slot ? "true" : "false");
+    button.setAttribute("aria-pressed", shown && index === sv.slot ? "true" : "false");
     button.setAttribute("data-differences", String(summary.differences || 0));
     button.disabled = sv.busy;
   }
@@ -413,7 +436,15 @@ function scriptValuesRenderTop(sv) {
   }
 
   const hint = $("script-values-hint");
-  if (hint) hint.textContent = sv.hint || "";
+  if (hint) {
+    const notes = [];
+    if (sv.hint) notes.push(sv.hint);
+    // 槽数对不上时在这里明说（服务端新 / 旧、静态壳固定 5 颗，两边都要说清）。
+    if (slotsMismatch) {
+      notes.push(`服务端提供 ${slotCount} 个槽位，界面壳固定 ${SCRIPT_VALUES_SLOT_BUTTONS} 个。`);
+    }
+    hint.textContent = notes.join(" ");
+  }
   const error = $("script-values-error");
   if (error) {
     error.hidden = !sv.error;

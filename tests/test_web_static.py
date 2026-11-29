@@ -12675,6 +12675,13 @@ def test_the_skill_tip_reads_the_board_catalog_first_then_the_editor_catalog() -
         "两级目录的次序：先读棋盘体目录，再读编辑器目录（棋盘 / 牌桌仍以棋盘体为准）"
     )
     assert "desc" in source and "raw.desc" in source, "正文仍只认目录行的 `desc`（服务端裁过）"
+    data = _function_source(source, "skillTipData")
+    assert 'raw.kind === "relic"' in data and 'raw.kind === "skill"' in data, (
+        "类别优先取目录行自己的 `kind`（价值表的遗物只有第二目录来源带这个字段）"
+    )
+    assert data.index('raw.kind === "relic"') < data.index("SCRIPT_ITEM_KIND_LABELS[kind]"), (
+        "先判目录行的 kind，再翻中文类别表"
+    )
     assert "state.view" not in source and ".description" not in source, (
         "浮层不许读快照里那条未裁的描述（第二来源也只是目录行）"
     )
@@ -12725,6 +12732,16 @@ def test_the_editor_skill_picker_is_the_only_skill_write_path() -> None:
     assert 'data-skill-target' in source, "两处选择器的检索态按 kind + 目标区分"
     assert 'row.owner' in source and 'row.id' in source, (
         "检索匹配的字段：中文名 / 拥有者 / id（同名靠拥有者区分）"
+    )
+    assert 'row.kind === "relic"' in _function_source(source, "scriptEditorSkillMatches"), (
+        "选择器要跳过价值表填进来的遗物行（`kind:\"relic\"`）"
+    )
+    assert "function scriptEditorDraftSkillIds(" in source, (
+        "「就地规范化并返回草稿技能数组」的函数名要说出这一点"
+    )
+    assert "scriptEditorSkillArray" not in source, "旧名字（看不出会就地写回）必须改掉"
+    assert len(re.findall(r"scriptEditorDraftSkillIds\(kind, ed\.draft\)", source)) == 2, (
+        "加入 / 删除两条路径都走同一个规范化口"
     )
     assert 'data-skill' in source and 'SkillLabel' in source, (
         "已加行保留 `data-skill`（浮层宿主），文案 = 中文名 · 拥有者"
@@ -12894,6 +12911,50 @@ def test_the_values_view_reads_prices_and_weights_from_the_server() -> None:
     assert ".prices" in source, "价要读服务端回包的 `prices`（或行上的 `price`）"
     assert ".weights" in source, "抽取权重要读服务端回包的 `weights`"
     assert "row.price" in source, "格子上的售价印服务端现算的 `row.price`"
+
+
+def test_the_values_view_reads_the_slot_count_from_the_server() -> None:
+    """槽数由服务端 `payload.slot_count` 决定（静态壳仍铺 5 颗，渲染隐藏多出的并说明差异）。
+
+    行为（改成 3 ⇒ 3/4 隐藏 + 提示行说明）归烟测 `VT-01c`；这里只钉读法存在。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for index in range(5):
+        assert f'id="script-values-slot-{index}"' in html, (
+            "静态壳仍按 SCRIPT_VALUES_SLOT_BUTTONS 铺 5 颗槽位键（顶栏不重铺）"
+        )
+    assert 'id="script-values-hint"' in html, "槽数不一致的说明要写进既有的提示行"
+
+    source = _strip_js_comments(_VALUES_JS.read_text(encoding="utf-8"))
+    assert "payload.slot_count" in source, (
+        "渲染必须真的读服务端回包的 `slot_count`（不是只写在注释里）"
+    )
+    assert source.index("payload.slot_count") < source.index("function scriptValuesRenderTop("), (
+        "读数口在渲染路径上（`scriptValuesSlotCount` 先读，渲染再用）"
+    )
+    assert "服务端提供" in source and "界面壳固定" in source, (
+        "槽数对不上时提示行要明说「服务端 N 个 / 壳 5 个」"
+    )
+
+
+def test_the_skill_search_predicate_lives_once_and_both_views_call_it() -> None:
+    """「技能名 / 拥有者 / id 子串，大小写不敏感」只有一份实现：`core.js:skillRowMatchesQuery`。
+
+    价值表的筛选（空串 = 全部）与编辑器选择器（空串 / 无目录 = 零结果）各自只补策略，
+    不再各写一份字段形状。
+    """
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    shared = _function_source(core, "skillRowMatchesQuery")
+    for needle in ("row.name", "row.owner", "row.id", "toLowerCase", "includes"):
+        assert needle in shared, f"共享检索判据缺字段 / 操作：{needle}"
+
+    values = _function_source(
+        (STATIC_DIR / "script-values.js").read_text(encoding="utf-8"), "scriptValuesMatches")
+    editor = _function_source(
+        (STATIC_DIR / "script-editor.js").read_text(encoding="utf-8"), "scriptEditorSkillMatches")
+    for body in (values, editor):
+        assert "skillRowMatchesQuery(" in body, "两处都要调共享判据"
+        assert "row.owner" not in body, "字段形状不许在调用方再抄一份"
 
 
 # ---------------------------------------------------------------------------

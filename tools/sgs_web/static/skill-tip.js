@@ -146,8 +146,12 @@ function skillTipCatalogRow(skillId) {
 
 /** 浮层要的四段：名字 / 类别 / 一行元信息（稀有度 · 价，目录行才有）/ 正文。
  *
- * 名字 / 类别 / 稀有度 / 单价全走整备面那一份目录读口（`scriptItemRow` / `scriptPriceText`），
- * 不写第二份中文表；正文只有目录行的 `desc` 一处来源（服务端裁过的全文）。
+ * 名字 / 稀有度 / 单价走整备面那一份目录读口（`scriptItemRow` / `scriptPriceText`），
+ * 不写第二份中文表；**类别优先取目录行自己的 `kind`**（`skill` / `relic` 两个已知值）——
+ * 价值表把 6 条遗物按同一形状填进第二目录来源，而 `scriptItemRow` 读的是棋盘体目录，
+ * 那里没有这 6 条时只能退回 "skill"（浮层会把遗物印成「技能」）。目录行没有已知 `kind`
+ * （`GET /api/skill-catalog` 的武将行）才退回 `scriptItemRow`。正文只有目录行的 `desc`
+ * 一处来源（服务端裁过的全文）。
  * **两级目录都拿不到行 ⇒ 返回 `null`**（调用方不弹这一层，连名字都不印——那个名字只会是
  * 裸 id）；目录行在、只是没有 `desc` ⇒ 名字照印，正文不印。
  */
@@ -156,6 +160,8 @@ function skillTipData(skillId) {
   const raw = skillTipCatalogRow(id);
   if (!raw) return null;
   const row = scriptItemRow(id);
+  // 目录行自己的 `kind` 只有两个合法值；其它（缺失 / 未知）不参与判类别，退回整备面读口。
+  const kind = raw.kind === "relic" || raw.kind === "skill" ? raw.kind : row.kind;
   const meta = [];
   if (raw.rarity) meta.push(SKILL_TIP_RARITY_LABELS[raw.rarity] || String(raw.rarity));
   if (scriptPriceText(row)) meta.push(scriptPriceText(row));
@@ -165,7 +171,7 @@ function skillTipData(skillId) {
   return {
     id,
     name: String(name),
-    kind: SCRIPT_ITEM_KIND_LABELS[row.kind] || "",
+    kind: SCRIPT_ITEM_KIND_LABELS[kind] || "",
     meta: meta.join(" · "),
     desc: String(raw.desc || ""),
   };

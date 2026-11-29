@@ -156,6 +156,21 @@ function skillStarLabel(skill) {
   return skill && skill.star ? "☆" : "";
 }
 
+/** 技能目录行的检索判据（M7 票 01 / 02 **共用这一份**）：技能名 / 拥有者 / id 子串，
+ *  大小写不敏感（中文名与 id 用同一条规则，不另写第二份）。
+ *
+ *  `needle` 原样收（内部 `trim` + `toLowerCase`），**空串 = 不命中**——「空串 = 全部」是
+ *  价值表的筛选策略、「空串不列」是技能选择器结果列表的策略，两条策略各自住在调用方；
+ *  这里只回答"这一行命不命中这次检索"。
+ */
+function skillRowMatchesQuery(row, needle) {
+  const text = String(needle === undefined || needle === null ? "" : needle).trim().toLowerCase();
+  if (!text) return false;
+  return [row.name, row.owner, row.id]
+    .map((value) => String(value === undefined || value === null ? "" : value).toLowerCase())
+    .some((value) => value.includes(text));
+}
+
 /** 武将 id → 中文名：目录（`GET /api/heroes`，标准 + 界版的启用并集）是服务端唯一的
  *  名单来源（M6 票 19）。服务端已把 `hero_name` 翻好；这里只服务**旧载荷 / 合成视图**
  *  （没有 `hero_name`）与回放页的座位名——缺目录 / 未知 id 时退回 id，**不编名字**。 */

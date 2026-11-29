@@ -32892,6 +32892,29 @@ check("SPC-03 加满 4 条 ⇒ 结果行全置灰 + 提示（initial_skills 上�
     + ` 灰=${edFullResults.filter((node) => node.disabled).length}`
     + ` 提示="${edFullHint[0] && edFullHint[0].textContent}"`);
 
+// SPC-09：已加技能行带 `data-field-path`，校验 loc 精确落到**那一行**（不再退到整块表单）。
+const spc09Template = vm.runInContext(`(() => {
+  const ed = scriptEditorState();
+  const loc = scriptEditorFieldPath("templates", ed.draft.id, "initial_skills/1");
+  const anchor = scriptEditorFindLocAnchor(loc);
+  const rows = scriptEditorWalk(document.getElementById("script-editor-form"), [])
+    .filter((node) => node.classList.contains("script-editor-skill-row"));
+  return {
+    loc,
+    rows: rows.length,
+    index: anchor ? rows.indexOf(anchor.field) : -1,
+    path: anchor ? anchor.field.getAttribute("data-field-path") : null,
+    pane: anchor ? anchor.pane : null,
+  };
+})()`, context);
+check("SPC-09 初始技能行带 data-field-path：`/templates/N/initial_skills/1` 的锚点 = 第二行（不再落到整块表单）",
+  spc09Template.rows >= 2 && spc09Template.index === 1
+  && String(spc09Template.loc).endsWith("/initial_skills/1")
+  && spc09Template.path === spc09Template.loc
+  && spc09Template.pane === "detail",
+  `loc=${spc09Template.loc} 行=${spc09Template.rows} 命中下标=${spc09Template.index}`
+    + ` path=${spc09Template.path} pane=${spc09Template.pane}`);
+
 // SPC-04：技能池允许重复（同一 id 加两次 = 两行 + ×2），保存是一条 PUT、库里两条同 id。
 await edOpenKind("skill_pools");
 await scriptClick(edRow("pool.empty"));
@@ -32903,6 +32926,25 @@ await scriptClick(edSkillResult("hero.liubei.rende"));
 const edSkillPoolRows = edSkillRows();
 const edSkillPoolDup = edSkillPoolRows.filter((node) => node.getAttribute("data-skill") === "hero.liubei.rende");
 const edSkillPoolTexts = edSkillPoolDup.map((node) => String(node.textContent));
+const spc09bPool = vm.runInContext(`(() => {
+  const ed = scriptEditorState();
+  const loc = scriptEditorFieldPath("skill_pools", ed.draft.id, "skills/1");
+  const anchor = scriptEditorFindLocAnchor(loc);
+  const rows = scriptEditorWalk(document.getElementById("script-editor-form"), [])
+    .filter((node) => node.classList.contains("script-editor-skill-row"));
+  return {
+    loc,
+    rows: rows.length,
+    index: anchor ? rows.indexOf(anchor.field) : -1,
+    path: anchor ? anchor.field.getAttribute("data-field-path") : null,
+  };
+})()`, context);
+check("SPC-09b 技能池行同样带 data-field-path：`/skill_pools/N/skills/1` 的锚点 = 第二行",
+  spc09bPool.rows === 2 && spc09bPool.index === 1
+  && String(spc09bPool.loc).endsWith("/skills/1")
+  && spc09bPool.path === spc09bPool.loc,
+  `loc=${spc09bPool.loc} 行=${spc09bPool.rows} 命中下标=${spc09bPool.index}`
+    + ` path=${spc09bPool.path}`);
 await edClick("btn-script-editor-save");
 const edSkillPoolPuts = calls.slice(edSkillPoolMark).filter(
   (call) => call.method === "PUT" && call.path.endsWith("/skill_pools/pool.empty"));
@@ -32977,6 +33019,28 @@ check("SPC-07 右键结果行 / 已加行 ⇒ 什么都不发生（零 handler�
   && edSkillRows().length === 2,
   `结果 handler=${edRightOnResult} 行 handler=${edRightOnRow}`
     + ` 请求=${calls.slice(edRightMark).length}`);
+
+// SPC-08：价值表填进第二目录来源的遗物行（`kind:"relic"`）不许进技能选择器结果。
+const edCatalogBackup = ui.state.script.catalog;
+ui.state.script.catalog = {
+  "hero.guanyu.wusheng": edCatalogRow("hero.guanyu.wusheng"),
+  "relic.extra_draw": {
+    id: "relic.extra_draw", name: "额外摸牌", owner: "遗物", desc: "遗物描述（烟测）", kind: "relic",
+  },
+};
+const edRelicDirect = vm.runInContext('scriptEditorSkillMatches("relic.extra_draw").map((row) => row.id)',
+  context);
+const edRelicSkillIds = vm.runInContext('scriptEditorSkillMatches("武圣").map((row) => row.id)',
+  context);
+edSkillSearch("relic.extra_draw");
+const edRelicResultIds = edSkillResults().map((node) => node.getAttribute("data-skill"));
+ui.state.script.catalog = edCatalogBackup;
+check("SPC-08 目录里混进 kind:\"relic\" 的行：检索只命中遗物时零结果、不渲染遗物 id（真实技能行仍可检索）",
+  edRelicDirect.length === 0 && edRelicResultIds.length === 0
+  && !edRelicResultIds.includes("relic.extra_draw")
+  && edRelicSkillIds.length === 1 && edRelicSkillIds[0] === "hero.guanyu.wusheng",
+  `直接匹配=${JSON.stringify(edRelicDirect)} 结果行=${JSON.stringify(edRelicResultIds)}`
+    + ` 技能匹配=${JSON.stringify(edRelicSkillIds)}`);
 
 // 收尾：把 SPC-04 写进 pool.empty 的两条重复技能删掉（池回到空，后续零错误断言不受影响）。
 while (edSkillRows().length) {
@@ -35880,6 +35944,49 @@ check("VT-01 入口 → 一条 GET /api/script-values → 225 格技能 + 6 格�
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
     + ` 技能格=${svCells().length} 遗物格=${svRelicCells().length}`
     + ` active=${svActive} ★=${svStarText(svStarSlots)}`);
+
+// ---- VT-01c：槽数只认服务端 `slot_count`（静态壳 5 颗，多余按钮隐藏 + 提示行说明） ----
+const svSlotVisibleCount = () => [0, 1, 2, 3, 4].filter(
+  (index) => svSlot(index).hidden !== true).length;
+const svSlotCount = svPayload().slot_count;
+const svSlotCountOkay = svSlotCount === 5 && svSlotVisibleCount() === 5;
+svPayload().slot_count = 3;
+vm.runInContext("scriptValuesRender()", context);
+const svThreeShown = [0, 1, 2].every((index) => svSlot(index).hidden !== true);
+const svThreeHidden = [3, 4].every((index) => svSlot(index).hidden === true);
+const svMismatchHint = String($("script-values-hint").textContent);
+svPayload().slot_count = 5;
+vm.runInContext("scriptValuesRender()", context);
+const svSlotRestored = svSlotVisibleCount() === 5;
+check("VT-01c 槽数读服务端 `slot_count`：= 5 ⇒ 五颗全可见；临时改成 3 ⇒ 3/4 隐藏、提示行写「服务端 3 个 / 壳 5 个」",
+  svSlotCountOkay && svThreeShown && svThreeHidden
+  && svMismatchHint.includes("服务端提供 3 个槽位")
+  && svMismatchHint.includes("界面壳固定 5 个")
+  && svSlotRestored,
+  `slot_count=${svSlotCount} 3/4隐藏=${svThreeHidden} 恢复=${svSlotRestored}`
+    + ` 提示="${svMismatchHint}"`);
+
+// ---- VT-08：浮层类别 —— 遗物格「遗物」、技能格「技能」（类别读目录行自己的 kind） ----
+const svTipKind = () => (byClass($("skilltip"), "tt-kind")[0] || {}).textContent;
+const svTipDesc = () => (byClass($("skilltip"), "tt-desc")[0] || {}).textContent;
+const svRelicFirst = (svPayload().relics || [])[0];
+const svRelicFirstCell = svRelicCell(svRelicFirst.id);
+fireDocument("mouseover", { target: svRelicFirstCell });
+const svRelicTipShown = $("skilltip").hidden === false;
+const svRelicTipKind = String(svTipKind() || "");
+const svRelicTipDesc = String(svTipDesc() || "");
+fireDocument("mouseout", { target: svRelicFirstCell, relatedTarget: null });
+const svSkillFirst = (svPayload().rows || [])[0];
+const svSkillFirstCell = svCell(svSkillFirst.id);
+fireDocument("mouseover", { target: svSkillFirstCell });
+const svSkillTipKind = String(svTipKind() || "");
+fireDocument("mouseout", { target: svSkillFirstCell, relatedTarget: null });
+check("VT-08 浮层类别读目录行自己的 kind：遗物格 →「遗物」且正文 = 载荷 desc；技能格 →「技能」",
+  svRelicTipShown && svRelicTipKind === "遗物"
+  && svRelicTipDesc === String(svRelicFirst.desc)
+  && svSkillTipKind === "技能",
+  `遗物格=${svRelicTipKind} 正文匹配=${svRelicTipDesc === svRelicFirst.desc}`
+    + ` 技能格=${svSkillTipKind}`);
 
 // ---- VT-01b：新静态节点只用垫片认识的标签（白名单） ----
 {
