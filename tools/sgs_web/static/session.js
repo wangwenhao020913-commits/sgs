@@ -936,6 +936,12 @@ function applyLiveDelta(record, view = state.liveView) {
  * 事件先收尾——否则旧记录会漏进新一局的轮次计数与事件流。
  */
 function startSessionView(body) {
+  // 票 05（R14③）：换局先中止在飞的旧请求；旧会话的回包不许落到新牌桌上（守卫在 `poll` 里
+  // 再兜一层——abort 是"别让它回来"，守卫是"回来了也不认"）。
+  abortInFlightView();
+  // 票 05（R14④）：离开牌桌的时长属于**上一局**；新局的询问从它自己的面板起算。
+  tableLeftAt = null;
+  resumePauseMs = 0;
   state.sessionId = body.session_id;
   state.cursor = -1;
   state.logSeq = 0;
@@ -1838,6 +1844,10 @@ function commitView(body) {
   if (sessionChanged) {
     state.pendingClock.seq = null;
     state.pendingClock.receivedAt = 0;
+    // 票 05（R13）：arm 的"同一问只补一次"按询问序号记账，而序号跨局会重复——换会话必须
+    // 作废，否则新局的第一个询问可能被当成"已经 arm 过"而永远不重打起点。
+    pendingArmedSeq = null;
+    pendingArmSeq = null;
     // U2-07：自动提交的去重键是询问序号；换会话后序号会重复，必须作废。
     state.arrangeAutoSeq = null;
     // qunying 票 11：自动展开的去重键同理（同一局的刷新则保留——玩家取消掉的清单不重开）。
@@ -1911,6 +1921,11 @@ function commitView(body) {
     return;
   }
   renderPending(body);
+  // 票 05（R13 / R14）：**面板刚上屏** ⇒ 让服务端把这一问的倒计时起点重打到此刻；
+  // 这一批里要是有到点代答过的询问，在提示区把"已代为…"那句话显式告知玩家
+  // （`renderPending` 头部会清 `#t-choice`，故必须写在它之后）。
+  armPendingClock(body);
+  announcePendingTimeouts(body.session_log);
 }
 
 /** 选择态快照 / 恢复（U2-03）：右端动作点击前先留一份，提交被拒时还回点击前那一面。
@@ -1966,8 +1981,134 @@ async function refresh(force = false) {
     if (sessionId !== state.sessionId) return;
     applyView(body);
   } catch (error) {
+    // 票 05（R14③）：换局时被 abort 的旧请求不是失败——不提示。
+    if (isAbortError(error)) return;
     showPageNotice(`取增量失败：${error.message}`);
   }
+}
+
+/* ------------------------------------ 询问时钟：面板可见 / 离开暂停（票 05） */
+
+/** 在飞的取增量请求的中止器（R14③）：换局时 abort，旧回包不再落地。 */
+let viewAbort = null;
+
+/** 取增量共用的 `AbortSignal`（没有就建一个；同一"代"的请求共享同一条信号）。 */
+function viewAbortSignal() {
+  if (!viewAbort) viewAbort = new AbortController();
+  return viewAbort.signal;
+}
+
+/** 中止**当前这一代**在飞的取增量，并为新会话换一代控制器（换局时调一次）。 */
+function abortInFlightView() {
+  if (viewAbort) viewAbort.abort();
+  viewAbort = new AbortController();
+}
+
+/** 这条错误是不是我们自己 abort 的（不是失败：不提示、不计数）。 */
+function isAbortError(error) {
+  return !!error && (error.name === "AbortError" || error.code === 20);
+}
+
+/** 已经 arm 过的询问序号（同一问只补一次 `arm=`；幂等的另一半在服务端）。 */
+let pendingArmedSeq = null;
+/** 下一次取增量要带的 `arm=`（面板刚上屏、还没通知服务端的那一问）。 */
+let pendingArmSeq = null;
+
+/** 牌桌此刻**看得见**吗（R14①）：当前页是牌桌 + 标签页没被切走。
+ *
+ *  `#view-table` 不在 DOM 里时按"看得见"处理（探针垫片 / 老页面）——与修前行为一致，
+ *  真实页面永远有这一格。
+ */
+function tableIsVisible() {
+  const table = typeof $ === "function" ? $("view-table") : null;
+  if (table && table.hidden) return false;
+  return !(typeof document !== "undefined" && document && document.hidden);
+}
+
+/** 离开牌桌的起始时刻（`null` = 没在"离开"状态）。 */
+let tableLeftAt = null;
+/** 回来之后**下一次**取增量要上报的离开时长（毫秒）；`fetchView` 发出即清。 */
+let resumePauseMs = 0;
+
+/** 把"离开牌桌"的时长结算进本地锚点（R14④ / Q15=A）：离开前剩多少，回来还是多少。
+ *
+ *  结算一次即清 `tableLeftAt`（幂等）：本地倒计时锚点后推同样多的量，
+ *  `resumePauseMs` 攒给下一次取增量（服务端把 `pending_since` 后推同样的量）。
+ *  返回这次结算掉的毫秒数（0 = 没在离开状态 / 牌桌仍不可见）。
+ */
+function settleTablePause() {
+  if (tableLeftAt === null || !tableIsVisible()) return 0;
+  const pausedMs = Math.max(0, Date.now() - tableLeftAt);
+  tableLeftAt = null;
+  if (!state.sessionId || pausedMs <= 0) return 0;
+  resumePauseMs += pausedMs;
+  if (state.pendingClock && state.pendingClock.receivedAt) {
+    state.pendingClock.receivedAt += pausedMs;
+  }
+  return pausedMs;
+}
+
+/** 牌桌可见性变了（`core.js:show()` 切页 / `visibilitychange`）：
+ *  离开记起点；回来结算冻结，并立刻把倒计时重画成"还剩离开前那几秒"。
+ */
+function noteTableVisibility() {
+  if (!state.sessionId) return;
+  if (!tableIsVisible()) {
+    if (tableLeftAt === null) tableLeftAt = Date.now();
+    return;
+  }
+  if (settleTablePause() > 0 && !state.playback) renderCountdown(state.view);
+  // 离开期间到达的询问没有"上屏"过（arm 被可见性挡住）⇒ 回桌这一刻补一次：
+  // 服务端按询问序号幂等，已 arm 过的那一问零动作。
+  armPendingClock(state.view);
+}
+
+/** 面板刚上屏（`commitView` 末尾）：让服务端把这一问的起点重打到此刻（R13）。
+ *
+ *  这是"时限 = 玩家看得见的时间"的客户端那一半：本地锚点由 `syncPendingClock` 在上屏
+ *  那一刻写，服务端的 `pending_since` 由这一趟 `arm=<pending_seq>` 重打——两边偏差只剩
+ *  一次往返（≤ 2s）。同一询问只补一次；回包**不用于渲染**，正常轮询会取到它之后的状态。
+ */
+function armPendingClock(view) {
+  const pending = view && view.pending;
+  if (!pending || !state.sessionId) return;
+  // 没有时限就没有"倒计时起点"可重打（`timeout_seconds = null` 的局由服务端关掉超时）。
+  if (!(Number(view.timeout_seconds) > 0)) return;
+  // 面板只有在牌桌**看得见**时才算"上屏"；离开期间到达的询问由回桌那一刻补 arm。
+  if (!tableIsVisible()) return;
+  if (!view.session_id || String(view.session_id) !== String(state.sessionId)) return;
+  if (typeof isOwnPending === "function" && !isOwnPending(pending, view)) return;
+  const seq = pending.seq;
+  if (seq === null || seq === undefined) return;
+  if (pendingArmedSeq === seq) return;
+  pendingArmedSeq = seq;
+  pendingArmSeq = seq;
+  const armedSession = state.sessionId;
+  fetchView().catch(() => {
+    // 换局了：这一条 arm 属于上一局，不能带回新局的请求里。
+    if (state.sessionId !== armedSession) return;
+    // 失败静默：把这一问的 arm 放回去（下一拍轮询会带着它再试；服务端按 seq 幂等）。
+    pendingArmedSeq = null;
+    pendingArmSeq = seq;
+  });
+}
+
+/** 侧车日志里的**超时代答**条目 → 提示区那句话（R13）。
+ *
+ *  文案与判定都在服务端（`display.timeout_notice`）；这里只把 `detail.text` 原样写到
+ *  `#t-choice`（与"提交被拒 / 已过期"同一个寿命口）。只在 `commitView` 末尾调——
+ *  `renderPending` 头部的 `resetAskSurface` 会清掉那一格。
+ */
+function announcePendingTimeouts(entries) {
+  if (!Array.isArray(entries) || !entries.length) return;
+  let text = "";
+  for (const entry of entries) {
+    if (!entry || entry.kind !== "timeout") continue;
+    const detail = entry.detail || {};
+    text = detail.text || "已代为应答";
+  }
+  if (!text) return;
+  if (typeof setAskChoice === "function") setAskChoice(text, ASK_CHOICE_VERDICT_TTL_MS);
 }
 
 /* ------------------------------------------------ 静默轮询（U3-05 / D12） */
@@ -1983,11 +2124,26 @@ let pollFailures = 0;
  *
  * 三个游标各管一条通道：`after` = 记录流、`logs` = 侧车日志、`display` = 显示事实的
  * **投递计数**（ui-live-refresh 票 02；见 `state.displaySeq` 的注释）。
+ *
+ * 票 05 的两个**一次性**参数（发出即清，只上报一次）：
+ *  - `paused_ms` = 离开牌桌的时长（R14④，回来后的第一次取增量带；服务端后推起点）；
+ *  - `arm` = 面板刚上屏的那一问（R13，客户端把服务端起点重打到此刻；服务端按 seq 幂等）。
+ * 请求带 `AbortSignal`（R14③）：换局时 `startSessionView` abort 这一代在飞的请求。
  */
 async function fetchView() {
+  settleTablePause();
   const display = Number(state.displaySeq) || 0;
-  return api(`/api/sessions/${state.sessionId}?after=${state.cursor}&logs=${state.logSeq}`
-    + `&display=${display}`);
+  const paused = Math.max(0, Math.round(resumePauseMs));
+  resumePauseMs = 0;
+  const arm = pendingArmSeq;
+  pendingArmSeq = null;
+  return api(
+    `/api/sessions/${state.sessionId}?after=${state.cursor}&logs=${state.logSeq}`
+    + `&display=${display}`
+    + (paused > 0 ? `&paused_ms=${paused}` : "")
+    + (arm !== null && arm !== undefined ? `&arm=${arm}` : ""),
+    { signal: viewAbortSignal() },
+  );
 }
 
 /** 这份响应有没有**新事实**：游标与当前询问序号都没变 ⇒ 只回倒计时锚点（D12）。
@@ -2149,8 +2305,14 @@ function applyIdleHarvest(body) {
  */
 async function poll() {
   if (!state.sessionId || state.playback || state.submitBusy) return;
+  // 票 05（R14①）：**离开牌桌 = 不推进**。服务端只在请求里推进 / 判定超时，故牌桌页不可见
+  // 或标签页被切走时一个请求都不发（回来后的第一次取增量再补 `paused_ms`，冻结倒计时）。
+  if (!tableIsVisible()) return;
   try {
     const body = await fetchView();
+    // 票 05（R14②）：回包要**属于当前这一局**。换局后旧会话的回包（abort 没赶上 / 浏览器
+    // 不支持）会带着上一局的整批记录——就地丢弃，连空转分支（`applyIdle*`）也不许走。
+    if (!body || body.session_id !== state.sessionId) return;
     pollFailures = 0;
     if (pollIsIdle(body)) {
       // 票 18：空转期的**视图级五谷状态**（`view.harvest`）变了 ⇒ 重画亮牌节点（不清选择）。
@@ -2167,6 +2329,8 @@ async function poll() {
     }
     applyView(body);
   } catch (error) {
+    // 票 05（R14③）：换局时被 abort 的旧请求不是失败。
+    if (isAbortError(error)) return;
     pollFailures += 1;
     if (pollFailures === POLL_NOTICE_AFTER) {
       showPageNotice(`取增量失败：${error.message}`);

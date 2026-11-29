@@ -565,6 +565,8 @@ const documentListeners = {};
 const windowListeners = {};
 const documentShim = {
   getElementById: (id) => byId.get(id) || (byId.set(id, el("div", id)), byId.get(id)),
+  // bug-batch 票 05：`document.hidden` 是"离开牌桌"的两种形态之一（真浏览器一定是布尔值）。
+  hidden: false,
   // damage-fx 票 05：`<canvas>` 走上面那个带 2D 上下文的子类（其余标签仍是普通元素）。
   createElement: (tag) => (String(tag).toLowerCase() === "canvas" ? new CanvasEl() : new El(tag)),
   // 模态的 ESC 关闭挂在 document 的 keydown 上；垫片记下来交给用例显式触发。
@@ -594,6 +596,8 @@ const realFetch = globalThis.fetch;
 let staleAnswerStatus = null;   // 下一次 `/answer` 直接回这个状态码（409）
 let nextGetPending = null;      // 下一次 `GET /api/sessions` 把 `pending` 换成这一份
 let nextGetPendingSticky = false; // true = 这份注入一直有效到显式清掉（409 刷新窗口用）
+/* bug-batch 票 05：下一次 `GET /api/sessions` 回包的 `session_id` 换成这个（旧局回包）。 */
+let nextGetSessionId = null;
 /* table-ux-overhaul 票 10：空转轮询的**快照指纹**用例要"服务端只重算投影、不记新记录"的
  * 那一类响应——用一次性的整份 body 改写注入（`(body) => {…}`），用完即清，姿态同
  * `nextGetPending`。用例只动 `body.snapshot`（游标 / 询问序号保持原样 = 空转）。 */
@@ -697,6 +701,16 @@ globalThis.fetch = async (path, options) => {
       return { ok: false, status, text: async () => text, json: async () => JSON.parse(text) };
     }
     const response = await realFetch(`${BASE}${path}`, options);
+    /* bug-batch 票 05：**旧会话的回包**注入——把下一份 GET 回包的 `session_id` 换成上一局。
+     * `poll()` 的会话号守卫必须就地丢弃它（换局后在飞的旧回包会把旧局整批记录当新局回放）。 */
+    if (nextGetSessionId && !(options && options.method && options.method !== "GET")) {
+      const staleId = nextGetSessionId;
+      nextGetSessionId = null;
+      const body = await response.json();
+      body.session_id = staleId;
+      const text = JSON.stringify(body);
+      return { ok: response.ok, status: response.status, text: async () => text, json: async () => JSON.parse(text) };
+    }
     if (nextGetSnapshot && !(options && options.method && options.method !== "GET")) {
       const patch = nextGetSnapshot;
       if (!nextGetSnapshotSticky) nextGetSnapshot = null;
@@ -815,6 +829,9 @@ const context = vm.createContext({
   fetch: globalThis.fetch,
   performance: { timeOrigin: Date.now(), now: () => shimClock },
   console, Date, JSON, Object, Array, Number, String, Math, encodeURIComponent,
+  // bug-batch 票 05：换局时前端要 `new AbortController()` 中止在飞的旧请求（R14③）。
+  // 真浏览器一定有（同 `window.addEventListener` / `focus()` 那两条理由），垫片没理由缺。
+  AbortController: globalThis.AbortController,
   // damage-fx 票 05：4 点档的劈屏要 `new Path2D()`（真浏览器一样有）。
   Path2D: class Path2D {
     moveTo() {} lineTo() {} closePath() {}
@@ -35509,6 +35526,85 @@ await clickAndWait($("btn-lobby-pool"));
   ui.state.playback = null;
   ui.state.liveView = null;
   ui.resetSelection();
+}
+
+/* ------------------------------------------------- ㉿CLK 询问时钟 / 离开暂停（票 05）
+ *
+ * R13：面板上屏才起表（`GET …&arm=`）；R14：离开牌桌 = 暂停（轮询闸 / 会话号守卫 /
+ * 本地锚点冻结 / 回来第一次 GET 带 `paused_ms`）。走**真 HTTP**，只读 `calls`（线上请求
+ * 事实）与 `state`（本地锚点），服务端行为不 mock。
+ */
+{
+  const clkSession = await post("/api/sessions", {
+    player_count: 4, ai: "random", human_seat: 0, timeout_seconds: 60, seed: 20261014,
+  });
+  await openSession(clkSession);
+  ui.show("table");
+  const pollNow = () => vm.runInContext("poll()", context);
+  const sessionGetsSince = (mark) => calls.slice(mark).filter(
+    (call) => call.body === null && call.path.startsWith("/api/sessions/"));
+  // 先把任何历史"离开"结算掉（前面用例切过页）；这一拍只用于把 paused_ms 清空。
+  await pollNow();
+  check("㉿CLK-00 前置：牌桌可见 / 停在人类询问上 / 询问带时限",
+    $("view-table").hidden === false && documentShim.hidden === false
+      && Boolean(ui.state.view && ui.state.view.pending)
+      && Number(ui.state.view.timeout_seconds) > 0,
+    `tableHidden=${$("view-table").hidden} tabHidden=${documentShim.hidden}`
+      + ` pending=${ui.state.view && ui.state.view.pending ? ui.state.view.pending.kind : "(无)"}`);
+
+  // ---- ㉿CLK-01 轮询闸：牌桌不可见 / 标签页隐藏时一个请求都不发 ----
+  $("view-table").hidden = true;
+  const hiddenMark = calls.length;
+  await pollNow();
+  const hiddenGets = sessionGetsSince(hiddenMark);
+  $("view-table").hidden = false;
+  documentShim.hidden = true;
+  const tabMark = calls.length;
+  await pollNow();
+  const tabGets = sessionGetsSince(tabMark);
+  documentShim.hidden = false;
+  check("㉿CLK-01 离开牌桌（切页 / 切标签页）期间不发取增量请求",
+    hiddenGets.length === 0 && tabGets.length === 0,
+    `页面隐藏 ${hiddenGets.length} 个 / 标签页隐藏 ${tabGets.length} 个`);
+
+  // ---- ㉿CLK-02 离开/回桌：倒计时冻结 + 回来第一次 GET 带 paused_ms（只带一次） ----
+  ui.show("table");
+  const clockBefore = ui.state.pendingClock.receivedAt;
+  ui.show("lobby");
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  ui.show("table");
+  const clockAfter = ui.state.pendingClock.receivedAt;
+  const resumeMark = calls.length;
+  await pollNow();
+  const resumeGets = sessionGetsSince(resumeMark);
+  const pausedMatch = resumeGets.length
+    ? /[?&]paused_ms=(\d+)/.exec(resumeGets[0].path) : null;
+  const nextMark = calls.length;
+  await pollNow();
+  const nextGets = sessionGetsSince(nextMark);
+  check("㉿CLK-02 离开牌桌 = 冻结：本地锚点后推离开时长，回来第一次 GET 带 paused_ms 且只带一次",
+    Boolean(pausedMatch) && Number(pausedMatch[1]) >= 100
+      && clockAfter >= clockBefore + 100
+      && nextGets.length === 1 && !nextGets[0].path.includes("paused_ms"),
+    `paused_ms=${pausedMatch ? pausedMatch[1] : "(无)"}`
+      + ` anchor=${clockBefore}→${clockAfter}`
+      + ` 下一拍带=${nextGets.map((call) => call.path.includes("paused_ms")).join(",")}`);
+
+  // ---- ㉿CLK-03 换局后旧会话的回包被丢弃（会话号守卫） ----
+  const viewBeforeStale = ui.state.view;
+  const cursorBeforeStale = ui.state.cursor;
+  nextGetSessionId = "s-previous";
+  const staleMark = calls.length;
+  await pollNow();
+  const staleGets = sessionGetsSince(staleMark);
+  check("㉿CLK-03 旧 session_id 的回包就地丢弃：不换视图、不写游标、不起回放",
+    staleGets.length === 1
+      && ui.state.view === viewBeforeStale
+      && ui.state.view.session_id === clkSession.session_id
+      && ui.state.cursor === cursorBeforeStale
+      && ui.state.playback === null,
+    `gets=${staleGets.length} sameView=${ui.state.view === viewBeforeStale}`
+      + ` session=${ui.state.view && ui.state.view.session_id} cursor=${ui.state.cursor}`);
 }
 
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

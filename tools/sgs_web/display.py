@@ -72,6 +72,7 @@ __all__ = [
     "prompt_display",
     "seat_display",
     "suit_labels",
+    "timeout_notice",
 ]
 
 CARD_KINDS: tuple[str, ...] = ("normal", "virtual", "transformed")
@@ -624,6 +625,21 @@ def prompt_display(query: Query) -> dict[str, Any]:
         "default_action": default.model_dump(mode="json"),
         "default_label": label,
     }
+
+
+def timeout_notice(default_label: str) -> str:
+    """**超时代答的告知文案**（bug-batch 票 05 / R13）：``default_label`` → "已代为…"。
+
+    输入就是 :func:`prompt_display` 的 ``default_label``——文案只有一份，这里只换首段：
+    "超时将自动结束出牌阶段" → "已代为结束出牌阶段"、"超时将自动放弃" → "已代为放弃"、
+    "超时将按当前排列提交" → "已代为按当前排列提交"。认不出的形状原样退回（不猜、不拼
+    第二份动词表）；空值给一句通用的"已代为应答"（服务端超时永远有一个确定性动作）。
+    """
+    text = str(default_label or "").strip()
+    for prefix in ("超时将自动", "超时将"):
+        if text.startswith(prefix):
+            return f"已代为{text[len(prefix):]}"
+    return text or "已代为应答"
 
 
 def _extend_card_dict(

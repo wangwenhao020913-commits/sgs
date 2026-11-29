@@ -553,4 +553,8 @@ function show(view) {
   } else {
     closeModalForView();
   }
+  // bug-batch 票 05（R14）：牌桌可见性变了——离开 = 暂停（轮询闸 + 倒计时冻结），回来 =
+  // 结算离开时长并把剩余秒数还原。判据与实现住在 `session.js:noteTableVisibility`
+  // （本文件先于它加载，故按名字取、只在切页这一刻调）。
+  if (typeof noteTableVisibility === "function") noteTableVisibility();
 }

@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -1789,6 +1790,437 @@ def test_an_idle_poll_is_silent_until_the_deadline_answers_for_you() -> None:
     after = registry.view(session, after=first["cursor"], logs_after=first["log_seq"])
     assert after["cursor"] > first["cursor"], "代答产生了新记录 ⇒ 前端走整条提交路径"
     assert after["pending"] is None or after["pending"]["seq"] != first["pending"]["seq"]
+
+
+# ---------------------------------------------------------------------------
+# 4b. 询问时限 = 玩家看得见的时间；离开牌桌 = 暂停（bug-batch 票 05 / R13 R14）
+# ---------------------------------------------------------------------------
+
+_LONG_BATCH_SESSION = {
+    "player_count": 4,
+    "ai": "random",
+    "seed": 20261014,
+    "timeout_seconds": 10.0,
+}
+"""长批夹具：4 人 / random / 种子 20261014 的开局批 = 176 条记录（≥ 60），
+停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。"""
+
+
+def _long_batch_session(registry) -> tuple[object, dict]:
+    """建一局**长批**并取到"面板该出现的这一刻"的那份视图（``_settle`` 的同一条真路径）。"""
+    session = registry.create(dict(_LONG_BATCH_SESSION))
+    first = _settle(registry, session)
+    assert first["pending"] is not None, "前置：开局批之后要停在人类询问上"
+    assert len(first["records"]) >= 60, (
+        f"前置失效：开局批只有 {len(first['records'])} 条记录（本票要构造 ≥ 60 条的长批）"
+    )
+    return session, first
+
+
+_CLOCK_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* bug-batch 票 05：**时钟起点**与**离开牌桌暂停**的前端只读探针（跑真的 `session.js`）。
+ *
+ * 与 `_PLAYBACK_PROBE` 同姿态：从 `tools/sgs_web/static/` 读真文件，垫片只补
+ * `state` / `document` / `$` / `api` / `AbortController` / 可控时钟。四段读数：
+ *
+ *  ① `stale` / `abort`——换局之后一份**旧 `session_id`** 的回包回来：`applyView` 必须一次
+ *     都不跑（`applied === 0`）、`state.view` 原样；换局时 `startSessionView` 还要 `abort()`
+ *     在飞的旧请求（`aborts >= 1`）。
+ *  ② `pause`——离开牌桌 90 秒再回来：本地倒计时锚点后推同样的量（剩余秒数冻结），而回来
+ *     那一次的取增量带 `paused_ms=90000`（只带一次）。
+ *  ③ `announce`——侧车 `timeout` 条目的 `text` 被原样写进提示区（读取方只渲染，不另拼）。
+ *  ④ `arm`——面板上屏后补一次 `arm=<pending seq>`（同一问只一次）。
+ *
+ * 缺函数时**不抛**：探针头部按名字取口，红落在断言上（不是加载期 ReferenceError）。
+ * 但被直接调的入口（`poll` / `startSessionView` / `noteTableVisibility` / `armPendingClock`）
+ * 如果不存在，本探针会直接失败——那也是"功能没写"的同一条红。
+ */
+const STATIC = "tools/sgs_web/static";
+
+let clock = 1_700_000_000_000;
+class FakeDate extends Date {
+  static now() { return clock; }
+}
+
+const nodes = {
+  "view-table": { hidden: false, innerHTML: "" },
+  "t-log": { innerHTML: "" },
+};
+const documentShim = {
+  hidden: false,
+  getElementById: (id) => nodes[id] || null,
+  addEventListener() {},
+};
+const state = {
+  sessionId: null, cursor: -1, logSeq: 0, displaySeq: 0,
+  view: null, liveView: null, playback: null, submitBusy: false,
+  pendingClock: { seq: null, receivedAt: 0 },
+  effectCards: [], revealedCards: [], narrative: [], logRecords: [],
+};
+
+const requests = [];
+let apiImpl = async () => ({});
+const context = vm.createContext({
+  state,
+  document: documentShim,
+  $: (id) => nodes[id] || null,
+  window: { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0 },
+  Date: FakeDate,
+  JSON, Object, Array, Number, String, Math, console,
+  AbortController: class {
+    constructor() { this.signal = {}; this.aborted = false; }
+    abort() {
+      this.aborted = true;
+      if (Array.isArray(context.__aborts)) context.__aborts.push(this);
+    }
+  },
+  api: (url, options) => {
+    requests.push({ url, signal: options ? options.signal : undefined });
+    return apiImpl(url, options);
+  },
+  setAskChoice: (text) => { context.__asked.push(String(text)); },
+  showPageNotice: () => {},
+  // pending.js 里那个常量（真页面里所有经典脚本共享全局词法环境；探针只补这一个名字）。
+  ASK_CHOICE_VERDICT_TTL_MS: 8000,
+});
+context.__aborts = [];
+context.__asked = [];
+context.globalThis = context;
+vm.runInContext(
+  readFileSync(`${STATIC}/session.js`, "utf8"),
+  context,
+  { filename: "session.js" },
+);
+vm.runInContext(`
+  globalThis.__probe = {
+    poll: typeof poll === "function" ? poll : null,
+    fetchView: typeof fetchView === "function" ? fetchView : null,
+    startSessionView: typeof startSessionView === "function" ? startSessionView : null,
+    noteTableVisibility: typeof noteTableVisibility === "function" ? noteTableVisibility : null,
+    tableIsVisible: typeof tableIsVisible === "function" ? tableIsVisible : null,
+    announcePendingTimeouts:
+      typeof announcePendingTimeouts === "function" ? announcePendingTimeouts : null,
+  };
+  globalThis.__applied = 0;
+  /* 回放 / 重绘 / 倒计时全部换空实现：本探针只读"哪条路被走到"与"时钟锚点在哪"。
+   * 于是旧回包若漏过守卫，applyView 会被**记账**而不是先撞进 DOM 垫片抛错。 */
+  globalThis.applyView = () => { globalThis.__applied += 1; };
+  globalThis.renderCountdown = () => false;
+  globalThis.renderTable = () => {};
+  globalThis.renderPending = () => {};
+  globalThis.show = () => {};
+  globalThis.flushPlayback = () => {};
+`, context);
+
+const run = (code) => vm.runInContext(code, context);
+const result = {};
+
+/* ① 旧局回包：会话号守卫必须就地丢弃。 */
+apiImpl = async () => ({
+  session_id: "s-old",
+  cursor: 99,
+  log_seq: 7,
+  timeout_seconds: 60,
+  snapshot: { players: [] },
+  pending: { seq: 4, actor: 0, kind: "PLAY_PHASE" },
+  records: [{ seq: 90, kind: "delta", delta_type: "hp_change", seat: 1, before: 4, after: 3 }],
+});
+result.stale = await run(`(async () => {
+  state.sessionId = "s-new";
+  state.cursor = 3;
+  state.logSeq = 2;
+  state.displaySeq = 0;
+  state.playback = null;
+  state.submitBusy = false;
+  state.view = {
+    session_id: "s-new", cursor: 3, pending: null, snapshot: { players: [] },
+  };
+  globalThis.__applied = 0;
+  const before = state.view;
+  await poll();
+  return {
+    applied: globalThis.__applied,
+    viewSame: state.view === before,
+    cursor: state.cursor,
+    logSeq: state.logSeq,
+    playback: state.playback,
+  };
+})()`);
+
+/* ①b 换局：在飞的旧请求要被 abort 掉。 */
+apiImpl = async () => ({
+  session_id: "s-old", cursor: 5, log_seq: 3, snapshot: { players: [] }, records: [],
+});
+await run("fetchView().catch(() => {})");
+result.abort = await run(`(() => {
+  const before = globalThis.__aborts.length;
+  startSessionView({
+    session_id: "s-newer", cursor: -1, log_seq: 0, records: [], snapshot: { players: [] },
+  });
+  return {
+    aborted: globalThis.__aborts.length - before,
+    sessionId: state.sessionId,
+    applied: globalThis.__applied,
+  };
+})()`);
+
+/* ② 离开牌桌 90 秒再回来：本地锚点后推 / 第一次 GET 带 paused_ms（只带一次）。 */
+const pauseView = {
+  session_id: "s-pause",
+  human_seat: 0,
+  timeout_seconds: 60,
+  pending: { seq: 7, actor: 0, kind: "PLAY_PHASE" },
+  snapshot: { players: [] },
+};
+apiImpl = async () => ({
+  session_id: "s-pause", cursor: 3, log_seq: 2, timeout_seconds: 60,
+  pending: { seq: 7, actor: 0, kind: "PLAY_PHASE" }, snapshot: { players: [] }, records: [],
+});
+result.pause = {};
+result.pause.remainBefore = run(`(() => {
+  state.sessionId = "s-pause";
+  state.view = ${JSON.stringify(pauseView)};
+  state.cursor = 3;
+  state.logSeq = 2;
+  state.displaySeq = 0;
+  state.playback = null;
+  state.submitBusy = false;
+  state.pendingClock = { seq: 7, receivedAt: Date.now() };
+  document.getElementById("view-table").hidden = true;
+  noteTableVisibility();
+  return 60 - (Date.now() - state.pendingClock.receivedAt) / 1000;
+})()`);
+clock += 90000;
+/* 清空请求账：从"回桌"这一刻起数——`noteTableVisibility` 补发的 arm 就是回来后
+ * **第一次**取增量（它同时带 `paused_ms` 与 `arm`）。 */
+requests.length = 0;
+const resumed = run(`(() => {
+  document.getElementById("view-table").hidden = false;
+  noteTableVisibility();
+  return {
+    remainAfter: 60 - (Date.now() - state.pendingClock.receivedAt) / 1000,
+    receivedAt: state.pendingClock.receivedAt,
+  };
+})()`);
+result.pause.remainAfter = resumed.remainAfter;
+result.pause.receivedAt = resumed.receivedAt;
+const firstCount = requests.length;
+result.pause.firstUrl = firstCount ? requests[0].url : null;
+await run("fetchView().catch(() => {})");
+result.pause.secondUrl = requests.length > firstCount ? requests[firstCount].url : null;
+
+/* ③ 代答告知的**读取方**：侧车日志的 timeout 条目 → 提示区那句话（真 session.js）。 */
+result.announce = run(`(() => {
+  globalThis.__asked.length = 0;
+  announcePendingTimeouts([
+    { kind: "refresh", detail: {} },
+    { kind: "timeout", detail: { text: "已代为结束出牌阶段" } },
+  ]);
+  return globalThis.__asked.slice();
+})()`);
+
+/* ④ arm：面板上屏（`commitView` 末尾）补一次带 `arm=<pending seq>` 的 GET。 */
+requests.length = 0;
+run(`(() => {
+  state.sessionId = "s-pause";
+  state.view = {
+    session_id: "s-pause",
+    human_seat: 0,
+    timeout_seconds: 60,
+    pending: { seq: 8, actor: 0, kind: "PLAY_PHASE" },
+    snapshot: { players: [] },
+  };
+  state.pendingClock = { seq: 8, receivedAt: Date.now() };
+  document.getElementById("view-table").hidden = false;
+  armPendingClock(state.view);
+})()`);
+result.arm = requests.map((request) => request.url);
+
+process.stdout.write(JSON.stringify(result));
+"""
+
+
+def _run_clock_probe() -> dict[str, object]:
+    """把**真的** `session.js` 跑起来：旧局回包守卫 / 换局中止 / 离开牌桌冻结（票 05）。
+
+    与 `_run_playback_probe` 同姿态（临时文件 + node），缺点清单也同一条：探针源码住本文件，
+    因为这一条要的垫片（可控时钟 + 记录型 `api` + `AbortController`）别的探针没有。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "clock_probe.mjs"
+        probe.write_text(_CLOCK_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"时钟探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_query_clock_starts_when_the_panel_is_shown() -> None:
+    """R13：时限从**面板出现在玩家眼前**起算，不是从服务端生成响应那一刻。
+
+    长批（176 条记录 ≈ 整批回放时长）之后，玩家拿到询问时服务端的戳已经旧得超过时限；
+    客户端在面板上屏后补一次 ``GET …&arm=<pending_seq>``，服务端把这一问的起点重打到
+    ``monotonic()``（**同一询问只打一次**，否则每次轮询都在重置倒计时）。验收：面板出现后
+    仍有 ≥ 8 秒可操作、且不误代答（改前：这一份 GET 进来就先被 ``expire_if_due`` 代答）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    session, first = _long_batch_session(registry)
+    pending_seq = first["pending"]["seq"]
+    assert session.pending_since is not None
+
+    # 客户端回放这一批要 100ms/条：面板出现时服务端已经扣掉了**整批**时长。
+    session.pending_since -= 10.5
+    path = (
+        f"/api/sessions/{session.session_id}?after={first['cursor']}"
+        f"&logs={first['log_seq']}&arm={pending_seq}"
+    )
+    status, armed = _get_with_the_real_handler(registry, path, quiet=True)
+    assert status == 200
+    assert armed["pending"]["seq"] == pending_seq, "arm 不许换掉当前询问"
+    assert session.timeouts == 0, "面板刚上屏，不许代答（改前：长批一出现就过期）"
+    remaining = session.timeout_seconds - (time.monotonic() - session.pending_since)
+    assert remaining >= 8.0, f"面板出现后至少还要有 8 秒可操作，实际剩 {remaining:.2f}s"
+
+    # 幂等：同一询问的第二次 arm 不许把起点再往后推。
+    stamped = session.pending_since
+    _get_with_the_real_handler(registry, path, quiet=True)
+    assert session.pending_since == stamped, "同一 pending_seq 只 arm 一次"
+    assert session.timeouts == 0
+
+    # 客户端那一半（真 `session.js`）：面板上屏后补一次 `arm=<pending seq>`，一次询问一次。
+    arm_urls = _run_clock_probe()["arm"]
+    assert len(arm_urls) == 1 and "arm=8" in arm_urls[0], (
+        f"面板上屏要补一次 arm（同一问只一次），实际 {arm_urls}"
+    )
+
+
+def test_a_stale_poll_from_the_previous_session_is_dropped() -> None:
+    """R14②③：换局之后**旧会话的回包**不许落到新牌桌上（"嗖的一下过完上一局"）。
+
+    判据跑真的 `session.js`：换局（`startSessionView`）先 ``abort()`` 在飞的旧请求；
+    万一旧回包还是回来了（浏览器不支持 abort / 回包已在路上），轮询的**会话号守卫**就地
+    丢弃——`applyView` 一次都不跑、`state.view` / 游标原样、不进回放。
+    """
+    probe = _run_clock_probe()
+    stale = probe["stale"]
+    assert stale["applied"] == 0, (
+        f"旧会话的回包不许进 applyView（会发生整批回放），实际调了 {stale['applied']} 次"
+    )
+    assert stale["viewSame"] is True, "旧回包不许换掉 state.view"
+    assert stale["cursor"] == 3 and stale["logSeq"] == 2, (
+        f"旧回包的游标更不许写进新局（cursor={stale['cursor']} log={stale['logSeq']}）"
+    )
+    assert stale["playback"] is None, "旧回包不许起回放"
+    abort = probe["abort"]
+    assert abort["aborted"] >= 1, "换局要 abort 在飞的旧请求（AbortController）"
+    assert abort["sessionId"] == "s-newer"
+
+
+def test_leaving_the_table_pauses_the_clock_and_resuming_keeps_the_remaining_time() -> None:
+    """R14④ / Q15=A：离开牌桌 = 冻结——离开前剩多少，回来还是多少。
+
+    两条判据一起钉：
+    - **服务端**：``GET …&paused_ms=90000`` 把 ``pending_since`` 往后推同样的量（接入层
+      唯一改动），且这次校正必须发生在 ``advance_clock`` 的超时判定**之前**——离开 90 秒
+      之后原始时钟早已过期（这里把戳拨到 95 秒前），先代答再校正就等于没校正；
+    - **客户端**（真 `session.js`）：回来时把本地倒计时锚点后推同样的量（剩余秒数冻结），
+      并让**下一次**取增量带 ``paused_ms``（只带一次）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    session, first = _long_batch_session(registry)
+    pending_seq = first["pending"]["seq"]
+    assert session.pending_since is not None
+
+    # 离开前已经想过 5 秒（10 秒时限）；离开 90 秒 ⇒ 服务端看到的原始时钟是 95 秒前。
+    session.pending_since -= 95.0
+    path = (
+        f"/api/sessions/{session.session_id}?after={first['cursor']}"
+        f"&logs={first['log_seq']}&paused_ms=90000"
+    )
+    status, resumed = _get_with_the_real_handler(registry, path, quiet=True)
+    assert status == 200
+    assert resumed["pending"]["seq"] == pending_seq, "离开再回来，这一问必须还在"
+    assert session.timeouts == 0, "离开牌桌的 90 秒不算思考时间"
+    remaining = session.timeout_seconds - (time.monotonic() - session.pending_since)
+    assert 4.5 <= remaining <= 5.2, f"回来时的剩余秒数要与离开前一致（≈5s），实际 {remaining:.2f}s"
+
+    pause = _run_clock_probe()["pause"]
+    assert abs(pause["remainBefore"] - pause["remainAfter"]) < 0.01, (
+        f"客户端锚点要冻结：离开前 {pause['remainBefore']:.3f}s → 回来后 "
+        f"{pause['remainAfter']:.3f}s"
+    )
+    assert pause["firstUrl"] is not None and "paused_ms=90000" in pause["firstUrl"], (
+        f"回桌后的**第一次**取增量要上报离开时长：{pause['firstUrl']}"
+    )
+    assert pause["secondUrl"] is not None and "paused_ms" not in pause["secondUrl"], (
+        f"paused_ms 只上报一次，后续请求不许再带：{pause['secondUrl']}"
+    )
+
+
+def test_the_timeout_answer_is_announced_to_the_player() -> None:
+    """R13 的"代答必须显式告知"：侧车日志的 ``timeout`` 条目带上给玩家看的那句话。
+
+    文案**只有一份**：``prompt_display.default_label``（"超时将自动…"）→
+    ``timeout_notice`` 换首段（"已代为…"）。前端只渲染下发值，不自己拼第二份动词表。
+    代答本身仍不进记录流（ADR-012；``test_a_timeout_touches_the_session_log_but_not_the_journal``
+    是那一半的既有锚）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    session, first = _long_batch_session(registry)
+    pending = session.pending
+    assert pending is not None
+    expected_label = prompt_display(pending)["default_label"]
+    assert expected_label == "超时将自动结束出牌阶段", (
+        f"前置：长批夹具的第一问是出牌阶段、兜底是 EndPhase；实际 {expected_label!r}"
+    )
+
+    assert session.pending_since is not None
+    session.pending_since -= 11.0
+    status, body = _get_with_the_real_handler(
+        registry,
+        f"/api/sessions/{session.session_id}?after={first['cursor']}&logs={first['log_seq']}",
+        quiet=True,
+    )
+    assert status == 200
+    assert session.timeouts == 1, "到时限的那一次取增量必须代答"
+    entries = [entry for entry in body["session_log"] if entry["kind"] == "timeout"]
+    assert entries, "代答事实必须随视图下发（侧车日志通道）"
+    detail = entries[-1]["detail"]
+    assert detail["label"] == expected_label, "label 必须来自 prompt_display（文案单源）"
+    assert detail["text"] == "已代为结束出牌阶段", (
+        f"视图里要带出给玩家看的那句话，实际 {detail.get('text')!r}"
+    )
+    assert detail["answered"] == "EndPhase", "兜底仍是 EndPhase（Q13 不改）"
+
+    # **读取方**：前端把 detail.text 原样写到提示区（不自己拼第二份动词表）。
+    announce = _run_clock_probe()["announce"]
+    assert announce == ["已代为结束出牌阶段"], (
+        f"前端要把服务端下发的 text 原样告知玩家，实际 {announce!r}"
+    )
 
 
 # ---------------------------------------------------------------------------
