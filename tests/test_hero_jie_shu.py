@@ -455,6 +455,60 @@ def test_jie_guanxing_does_not_offer_the_second_look_when_a_card_stays_on_top():
     assert len(_guanxing_queries(engine)) == 1, "只有准备阶段那一次观星"
 
 
+def test_jie_guanxing_ends_in_a_draw_when_both_decks_are_short():
+    """R3（票 09）：界观星同口径——两堆合计不足 X ⇒ 平局；不发排列询问。
+
+    4 人存活 ⇒ X = 5（``JIE_GUANXING_FULL``）；牌堆 2 张、弃牌堆 0 张 ⇒ 合计 2 < 5。
+    旧实现只判"两堆皆空" ⇒ 静默取消、不判平局。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_zhugeliang"), *[SeatSpec() for _ in range(3)]],
+        deck=(60, 61),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [_Scripted(_activate_guanxing) for _ in range(4)]
+
+    run_until(engine, players, lambda e: e.finished)
+
+    assert _guanxing_queries(engine), "技能照常被问过发动"
+    assert _queries_of_kind(engine, "ARRANGE") == [], "两堆不足 ⇒ 一张都摆不出来，不发排列询问"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert tail.kind == "game_end"
+    assert (tail.result, tail.reason) == ("draw", "both_decks_empty")
+
+
+XUNXUN = "hero.jie_lidian.xunxun"
+
+
+def test_xunxun_ends_in_a_draw_when_both_decks_are_short():
+    """R3（票 09）：恂恂看四张——两堆合计不足 4 张 ⇒ 平局（与观星同口径）。
+
+    牌堆 2 张、弃牌堆 0 张 ⇒ 合计 2 < 4。旧实现只判"两堆皆空"（``if not cards``）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_lidian"), SeatSpec()],
+        deck=(60, 61),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [_Scripted() for _ in range(2)]
+
+    run_until(engine, players, lambda e: e.finished)
+
+    assert [q for q in _queries_of_kind(engine, "SKILL_ACTIVATION") if q.skill_id == XUNXUN], (
+        "技能照常被问过发动"
+    )
+    assert _queries_of_kind(engine, "ARRANGE") == [], "两堆不足 ⇒ 不发排列询问"
+    assert engine.finished
+    ends = [record for record in engine.records if record.kind == "game_end"]
+    assert len(ends) == 1, "平局只判一次（重入不重复判）"
+    assert (ends[0].result, ends[0].reason) == ("draw", "both_decks_empty")
+
+
 def test_jie_guanxing_declining_the_prepare_look_offers_no_second_look():
     """反例（不发动）：准备阶段放弃观星 ⇒ 结束阶段也不会冒出来。"""
     state = _guanxing_state(seats=4)

@@ -1479,7 +1479,14 @@ WATCH_THE_TOP_SITES = (
         "src/sgs/skills/arrange.py",
         "GUANXING_ARRANGE",
         DECK_TOP_ARRANGE,
-        "DeckTopArrange 经 _flow_step_arrange 的 peek_deck 档：弃牌堆洗混补足",
+        "DeckTopArrange 经 _flow_step_arrange 的 peek_deck 档：弃牌堆洗混补足 + 两堆不足平局",
+    ),
+    _WatchSite(
+        "界观星",
+        "src/sgs/skills/arrange.py",
+        "JIE_GUANXING_ARRANGE",
+        DECK_TOP_ARRANGE,
+        "DeckTopArrange 同一条执行器：存活 < 4 看 3 张、否则 5 张；两堆不足平局",
     ),
     _WatchSite(
         "七星",
@@ -1522,6 +1529,14 @@ WATCH_THE_TOP_SITES = (
         "_jie_luoyi_effect",
         PEEK,
         "亮出牌堆顶 3 张 = peek_deck(JIE_LUOYI_REVEAL)",
+    ),
+    _WatchSite(
+        "恂恂",
+        "src/sgs/skills/phase_body.py",
+        "XUNXUN_ARRANGE",
+        DECK_TOP_ARRANGE,
+        "DeckTopArrange(count=4, FixedSplit(2, 2)) 经 _flow_step_arrange 的 peek_deck 档："
+        "洗混补足 + 两堆不足平局（票 09 补登的站点）",
     ),
     _WatchSite(
         "涉猎",
@@ -1603,6 +1618,8 @@ def test_every_watch_the_top_site_refills_or_declares_a_draw():
                 problems.append(f"{site.label}: {site.owner} 不是 DeckTopArrange")
             if ".peek_deck(" not in executor:
                 problems.append(f"{site.label}: Arrange 步没有走 peek_deck")
+            if "both_decks_empty" not in executor:
+                problems.append(f"{site.label}: 两堆不足没有判平局")
         elif site.mechanism == WATCHED_ARRANGE:
             spec = _site_object(site.path, site.owner)
             if not isinstance(spec, TwoRowArrange) or not getattr(spec, "watched", False):
@@ -1632,10 +1649,19 @@ def test_every_watch_the_top_site_refills_or_declares_a_draw():
         else:  # pragma: no cover - 表写错
             problems.append(f"{site.label}: 未知机制 {site.mechanism!r}")
     assert problems == [], "\n".join(problems)
+    # 票 09：`_flow_step_arrange` 的两个来源档（``TwoRowArrange(watched=True)`` 与
+    # ``DeckTopArrange``）都要在两堆合计不足时判平局 —— 只查 ``both_decks_empty`` 在不在
+    # 函数里会让"只有一个分支判平局"蒙混过关（票 02 之后、票 09 之前正是那一档）。
+    assert executor.count('draw_reason="both_decks_empty"') >= 2, (
+        "Arrange 步的两个来源档都要在两堆不足时判平局（DeckTopArrange / watched）"
+    )
     assert [s.label for s in WATCH_THE_TOP_SITES if s.mechanism == EXCEPTION] == ["狂才"], (
         "R3 只有狂才一个例外（spec §1 R3）"
     )
     assert [s.label for s in WATCH_THE_TOP_SITES if s.mechanism == REVEAL_DRAW] == ["涉猎"]
+    assert [
+        s.label for s in WATCH_THE_TOP_SITES if s.mechanism == DECK_TOP_ARRANGE
+    ] == ["观星", "界观星", "恂恂"], "票 09：DeckTopArrange 的三个站点都登记在表里"
     # 机械闸：技能层不许再出现 `state.deck[:N]` 这种"绕开 peek_deck 的观看"（罪论旧实现即此形）。
     assert _skill_layer_raw_deck_slices() == []
 

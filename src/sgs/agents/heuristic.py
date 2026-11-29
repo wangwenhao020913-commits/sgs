@@ -2713,8 +2713,36 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "kuangcai:third_type": 1.0,
         "kuangcai:fourth_suit": 1.0,
         "kuangcai:thirteenth_rank": 1.0,
+        # 界郭嘉【遗计】的第一步（bug-batch 2026q4 票 09；R7 的四步分配）：留给自己 /
+        # 交给别人。依据 = 界遗计的**发动本身就是先摸两张再分配**——把 1–2 张交给队友
+        # 不花额外资源（自己这两张是刚摸来的），队友多两张可用的牌通常净赚；「留给自己」
+        # 只是"不分配"、收益为 0。故 ``other`` 正分、``self`` 0 分。给出去那两张的成本
+        # 已由选牌步的 ``-牌价`` 承担（:func:`_step_card_score`），这里只表达"发动分配
+        # 比不发动好"；票 03 的行为回归（选项步平手 ⇒ 恒取首项 ``self``）由此修好。
+        "self": 0.0,
+        "other": 1.2,
     }
 )
+
+
+_HAND_REQUIRED_OPTIONS: frozenset[str] = frozenset(
+    {
+        # 界【遗计】的「交给别人」（``damage_after.JIE_YIJI_OTHER`` = ``"other"``）在
+        # **0 手牌**时没有任何合法后续：第一步之后是 s2 的选牌步（``lo = 1``、只铺自己的
+        # 手牌），一张都选不出来 ⇒ 整条流水线取消，连"摸两张"都不发生。故这一步按负分
+        # 处理、回落到「留给自己」（``self``）—— 既不抛错，也不会产出被校验器拒收的载荷。
+        "other",
+    }
+)
+"""没有手牌就不该选的**非座位**选项 id（票 09）：空 ``hand_count`` 时按
+:data:`_NO_HAND_OPTION_PENALTY` 计分。"""
+
+_NO_HAND_OPTION_PENALTY = -1.0
+"""「必须先有手牌」的选项在 0 手牌时的分值（票 09）。
+
+**负分而不是 0**：0 分会与「留给自己」的 0 分平手，平手由 ``"ai"`` 子流随机破 ⇒
+AI 有一半机会选到一条填不出后续的选项（界【遗计】会因此整条取消、连摸两张都不发生）。
+"""
 
 
 def _enemy_identities(mine: str) -> frozenset[str]:
@@ -3449,22 +3477,37 @@ def _score_select_option(query: Query, action: Action) -> float:
         return _score_seat_option(query, action.choice)
     registered = _OPTION_VALUES.get(action.choice)
     if registered is not None:
-        return _item_score("登记过的选项", registered)
+        return _item_score("登记过的选项", _option_value(query, action.choice))
     if query.hero_card is not None:
         return _score_hero_card_option(query, action.choice)
     return _item_score("未登记选项（保守 0 分）", 0.0)
+
+
+def _option_value(query: Query, choice: str) -> float:
+    """一个**非座位**选项 id 的分值（:data:`_OPTION_VALUES` + 手牌前提；票 09）。
+
+    唯一口径的第二个维度：登记值之外还要看**这一刻填不填得出后续**。今天只有一条
+    （:data:`_HAND_REQUIRED_OPTIONS` 的界【遗计】「交给别人」）：0 手牌时它没有合法
+    后续（见该表的说明），按 :data:`_NO_HAND_OPTION_PENALTY` 记负分 ⇒ 回落到
+    「留给自己」。手牌张数是**公开信息**（``view.players[].hand_count``），不读牌面，
+    故这条判据不越过本模块的可见性硬约束。
+    """
+    value = _OPTION_VALUES.get(choice, 0.0)
+    if choice in _HAND_REQUIRED_OPTIONS and _me(query.view).hand_count <= 0:
+        return _NO_HAND_OPTION_PENALTY
+    return value
 
 
 def _option_choice_value(query: Query, choice: str) -> float:
     """多选面里**单个选项**的分值（``_score_select_options`` 与自建集合共用的唯一口径）。
 
     座位选项（``seat:N``）走 :func:`_score_seat_option` 的敌我估值——【秉壹】这类"令若干
-    角色各摸一张"的座位多选面因此知道该帮谁；其余选项查 :data:`_OPTION_VALUES`（技能票
-    自己登记；没登记 = 0 分，保守方向）。
+    角色各摸一张"的座位多选面因此知道该帮谁；其余选项走 :func:`_option_value`
+    （登记表 + 手牌前提；没登记 = 0 分，保守方向）。
     """
     if choice.startswith(_SEAT_PREFIX):
         return _score_seat_option(query, choice)
-    return _OPTION_VALUES.get(choice, 0.0)
+    return _option_value(query, choice)
 
 
 def _score_select_options(query: Query, action: Action) -> float:
@@ -3628,18 +3671,26 @@ def _model_card_picks(
     step,
     short: str,
     view: PlayerView,
+    *,
+    fill_to_max: bool = False,
 ) -> tuple[int, ...] | None:
     """按 :func:`_step_card_score` 的口径选出本步的实体 id（**同一个**打分模型）。
 
     打分器对一组 picks 的分数 = 各张单张分值之和（【仁德】另给 ≥2 张的回复奖励），
     故"最优子集"= 按单张分值降序取前 ``count`` 张，再在 ``min..max`` 内取总和最高的
     ``count``；同分取更小的 ``count``（多加一张零分牌不改变模型的选择）。
+
+    ``fill_to_max``（票 09）：跳过"取总和最高的 ``count``"这一档，按 ``upper`` 填满。
+    只给声明过的分配步用（:data:`_FILL_TO_MAX_CARD_STEPS`）——那里的张数不是"顺手多给
+    一点"的可选代价，而是玩家已经声明过的分配。
     """
     lower = max(0, step.min)
     upper = len(entries) if step.max is None else min(step.max, len(entries))
     if len(entries) < lower or upper < lower:
         return None
     ordered = sorted(entries, key=lambda item: (-item[1], item[0]))
+    if fill_to_max:
+        return tuple(card_id for card_id, _value in ordered[:upper])
     give = short in _GIVE_STEPS
     best_score = 0.0
     best_count = lower
@@ -3659,6 +3710,8 @@ def _pick_card_ids(
     cards: Mapping[int, tuple[CardRef, int]],
     view: PlayerView,
     short: str,
+    *,
+    fill_to_max: bool = False,
 ) -> tuple[int, ...] | None:
     """把**模型选出的实体 id** 映回清单的选项文本（``None`` = 填不出来）。
 
@@ -3678,7 +3731,7 @@ def _pick_card_ids(
         )
     if not entries:
         return None
-    return _model_card_picks(entries, step, short, view)
+    return _model_card_picks(entries, step, short, view, fill_to_max=fill_to_max)
 
 
 def _pick_options(
@@ -3740,7 +3793,7 @@ def _pick_options(
                     conversion=conversion,
                 )
                 if text.startswith(_SEAT_PREFIX)
-                else _OPTION_VALUES.get(text, 0.0)
+                else _option_value(query, text)
             )
             if best is None or score > best_score:
                 best, best_score = text, score
@@ -4004,7 +4057,14 @@ def _fill_activation(
             choices.extend(chosen)
             prior.extend(chosen)
         elif all(text.isdigit() for text in options):
-            picked = _pick_card_ids(step, options, cards, query.view, short)
+            picked = _pick_card_ids(
+                step,
+                options,
+                cards,
+                query.view,
+                short,
+                fill_to_max=(str(skill_id), str(step.name)) in _FILL_TO_MAX_CARD_STEPS,
+            )
             if picked is None:
                 return None
             if conversion and len(picked) > 1:
@@ -5091,6 +5151,21 @@ _HAND_REQUIRED_SEAT_STEPS: frozenset[tuple[str, str]] = frozenset(
 一个空手目标：展示步空面 ⇒ 取消 ⇒ 不落「阶段已用」位 ⇒ 同一个出牌阶段里反复发动同一
 个空操作（32 种子混合池扫里真出现过）。故 AI 用**公开**的手牌数避开空手目标。
 """
+
+
+_FILL_TO_MAX_CARD_STEPS: frozenset[tuple[str, str]] = frozenset(
+    {
+        # 界郭嘉【遗计】（bug-batch 2026q4 票 09）：选项步选了「交给别人」之后，这一轮的
+        # 意图就是**把牌交出去**。而这两步的 ``lo < hi``（1–2 张 / 0–1 张）配上逐张成本
+        # 模型（:func:`_step_card_score` 给自己的手牌记 ``-牌价``）时，AI 会取最小张数
+        # ⇒ 只交一张，"两张给一人"这条 R8 编码永远走不到。把它们按上限填：这里的张数
+        # **不是**"顺手多给一点"的可选代价，而是玩家已经声明过的分配。
+        ("hero.jie_guojia.yiji", "give1"),
+        ("hero.jie_guojia.yiji", "give2"),
+    }
+)
+"""``(技能 id, 步骤键)`` → 清单填表时**按上限填满**的选牌步（只影响预发动填表，不改
+``_score_select_cards`` 的选牌口径）。"""
 
 
 def _huangtian_lord_seat(view: PlayerView) -> int | None:

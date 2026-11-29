@@ -5984,6 +5984,81 @@ def test_the_ai_activates_jie_yiji_and_draws_two():
     assert len(engine.state.player(1).hand) == 2, "摸两张（分配步放弃）"
 
 
+def test_the_jie_yiji_ai_can_give_cards_away():
+    """票 09：有手牌时 AI 走 ``other``，把 s2–s5 填成合法的两张分配（两种形状都合法）。
+
+    ``_OPTION_VALUES`` 给 ``self`` / ``other`` 登记分差之后，选项步不再因平手取清单首项
+    ``self``（票 03 的行为回归是"界郭嘉 AI 零分配"）。判据两半：
+
+    1. **AI 真走给牌**：mode = ``other``、两张互不相同的**自己**手牌，且复合动作过
+       :func:`validate_activation`（= 服务端 ``_assign_activation`` 的同一份校验）；
+    2. **两种编码都合法**：同一组 picks 配 1 个座位（"两张一次给一人"，R8 的
+       ``choices`` 只带一个 ``seat``）与配 2 个座位（"一人一张"）都过同一个校验器。
+       AI 把分配步按上限填（``_FILL_TO_MAX_CARD_STEPS``，票 09）⇒ 交出的形状是
+       "两张一次给一人"；"一人一张"是同一份校验器接受的另一种 R8 编码（引擎锚在
+       ``test_hero_damage_after.py``）。
+    """
+    state, query, frame = _coverage_jie_yiji()
+    action = HeuristicPlayer(_stream(11, 1)).respond(query)
+
+    assert isinstance(action, ActivateSkill), "预发动清单填出的必须是复合动作"
+    assert action.skill_id == JIE_YIJI
+    assert action.choices[0] == "other", "AI 必须走「交给别人」（登记了正分）"
+    hand = set(state.player(1).hand)
+    assert len(action.picks) == 2 and len(set(action.picks)) == 2, "两张互不相同的手牌"
+    assert set(action.picks) <= hand
+
+    def accepted(choices: tuple[str, ...]) -> str | None:
+        return validate_activation(
+            state,
+            1,
+            JIE_YIJI,
+            action.picks,
+            choices,
+            timing=Timing.DAMAGE_AFTER_TAKE,
+            frame=frame,
+        )
+
+    assert accepted(action.choices) is None, "AI 填出的复合动作要被校验器接受"
+    two_submit = ("other", "seat:0")
+    one_each = ("other", "seat:0", "seat:2")
+    assert action.choices in (two_submit, one_each), (
+        f"AI 的 choices 必须是两种合法编码之一，实得 {action.choices!r}"
+    )
+    for shape in (two_submit, one_each):
+        assert accepted(shape) is None, f"{shape!r} 是 R8 的合法编码，校验器必须接受"
+
+
+def test_the_jie_yiji_ai_with_no_cards_keeps_them():
+    """票 09：0 手牌时安全回落到 ``self``（不抛错、不产出会被校验器拒收的载荷）。
+
+    界【遗计】的分配要先选 1–2 张**自己的**手牌（s2 的 ``lo = 1``）：0 手牌时「交给别人」
+    没有任何合法后续（选了它整条流水线会在 s2 取消，连"摸两张"都不发生）。故
+    ``_HAND_REQUIRED_OPTIONS`` 把这一步在 0 手牌时记成负分 ⇒ AI 选 ``self``：摸两张、
+    一张也不交。
+    """
+    slash = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(_ids("peach")[0],)), SeatSpec(hero="jie_guojia")],
+        deck=_deck_excluding(slash),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=11)
+    players = [HeuristicPlayer(_stream(11)) for _ in range(2)]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        _damage_frame(state, slash, source=0, target=1),
+        timing=Timing.DAMAGE_DEAL,
+    )
+
+    run_queries(engine, players, lambda e: ran_timing(e, Timing.DAMAGE_END))
+
+    assert _activated(engine, JIE_YIJI), "0 手牌也照常发动（摸两张是 effect 的一部分）"
+    assert len(engine.state.player(1).hand) == 2, "摸两张、一张也不交"
+    assert len(engine.state.player(0).hand) == 1, "没有牌交给别人"
+
+
 def test_the_ai_activates_xunxun_and_arranges_the_top_four():
     """界李典【恂恂】：摸牌阶段开始时，AI 答发动 + 排列 ⇒ 照常摸两张。"""
     state = build_state(

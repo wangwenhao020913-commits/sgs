@@ -1739,9 +1739,14 @@ def _flow_step_arrange(
     看牌走 :meth:`Engine.peek_deck`（授予可见性，不搬牌）；重入时读帧私有缓存
     （:data:`ARRANGE_CARDS_KEY`），故重洗副作用与 ``deck_shuffle`` delta **只发生一次**。
 
-    两堆皆空 ⇒ ``"cancel"``：不发零张的排列询问、``effect`` 不跑（迁移前
-    ``arrange.guanxing_handler`` 的空牌短路）。切分固定时由 ``spec.split_point`` 给出唯一
-    合法的置顶张数，候选生成据此收口（``effects/actions.py::_arrange``）。
+    两堆合计不足 ``count`` 张 ⇒ **平局**（R3，bug-batch 2026q4 票 09）：``peek_deck``
+    已经把弃牌堆洗混补足了，它返回的张数仍小于声明 ⇒ 牌堆 + 弃牌堆都不够 —— 照【罪论】
+    （``TwoRowArrange(watched=True)``）与【涉猎】走
+    ``check_game_end(draw_reason="both_decks_empty")`` + ``finish``，不发明知张数不足的
+    排列询问、``effect`` 不跑。判定只在**首跑段**里做（``finish`` 之后本来也不会重入）；
+    ``count == 0`` 的"这次一张都不需要排"仍只取消、不判平局。
+    切分固定时由 ``spec.split_point`` 给出唯一合法的置顶张数，候选生成据此收口
+    （``effects/actions.py::_arrange``）。
     """
     actor = _flow_actor(step, host.state, frame, owner, answers)
     cache = frame.data.setdefault(ARRANGE_CARDS_KEY, {})
@@ -1789,7 +1794,15 @@ def _flow_step_arrange(
         count = spec.count
         if callable(count):
             count = count(host.state, frame)
-        cache[ask_owner] = host.peek_deck(frame, int(count))
+        count = int(count)
+        cards = tuple(host.peek_deck(frame, count))
+        cache[ask_owner] = cards
+        if len(cards) < count:
+            # R3（票 09）：与 ``TwoRowArrange(watched=True)`` 同一条口径 —— 观星 / 界观星 /
+            # 恂恂都走这里；``count == 0`` 时不会进这一档（0 < 0 不成立，后面按"没牌"取消）。
+            host.check_game_end(draw_reason="both_decks_empty")
+            host.finish()
+            return "cancel", None
     cards = cache[ask_owner]
     if not cards:
         return "cancel", None
