@@ -34,7 +34,10 @@ from pathlib import Path
 from typing import Any, Final, NoReturn
 
 from sgs.data import (
+    RARITY_PRICES,
+    RARITY_WEIGHTS,
     RELIC_PRICE,
+    SKILL_VALUE_PRESET_SLOTS,
     EnemyDraw,
     Event,
     Mode,
@@ -44,7 +47,9 @@ from sgs.data import (
     RuleConfig,
     Script,
     ScriptLibrary,
+    SkillValuePresets,
     SkillValueTable,
+    diff_skill_values,
     hero_by_id,
     hero_skill_name,
     load_builtin_script_library,
@@ -52,6 +57,7 @@ from sgs.data import (
     load_skill_value_presets,
     load_skill_values,
     merge_skill_values,
+    save_skill_value_preset,
     script_digest,
     skill_value,
 )
@@ -84,6 +90,7 @@ from sgs.script import (
 from .descriptions import display_skill_description
 from .display import catalog_skill_name
 from .session import Session
+from .skill_catalog import skill_catalog
 
 __all__ = [
     "SCRIPT_LIBRARY_FILENAME",
@@ -103,12 +110,6 @@ SCRIPT_LIBRARY_FILENAME: Final = "script-library.json"
 
 SKILL_VALUE_PRESETS_FILENAME: Final = "skill-value-presets.json"
 """价值表本地预设的文件名（票 15 交出来的名字；锁表口径由本模块执行）。"""
-
-_ACTIVE_VALUE_SLOT: Final = 0
-"""生效的价值表预设槽位（票 15 的 ``SkillValuePresets`` 没有 ``active`` 字段）。
-
-**明说读法**：5 个槽位里只把第 0 槽当成「当前预设」（票 20 / 22 若加槽位选择面，改这一格
-即可；存档里冻结的是**合并后的整张表**，所以放宽这一格不影响既有存档）。"""
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +158,19 @@ def _dump_requirement(requirement: Requirement) -> dict[str, Any]:
         "flags": list(requirement.flags),
         "not_flags": list(requirement.not_flags),
     }
+
+
+def _value_slot(value: object) -> int:
+    """价值表槽号：0..4 的整数（含 bool / 字符串一律拒，HTTP 层映射 400）。"""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 0 <= value < SKILL_VALUE_PRESET_SLOTS
+    ):
+        raise ValueError(
+            f"价值表槽位必须是 0..{SKILL_VALUE_PRESET_SLOTS - 1} 的整数：{value!r}"
+        )
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -458,13 +472,146 @@ class ScriptRuns:
     def _checked_revision(self, save: ScriptSave, body: Mapping[str, Any]) -> None:
         self._require_revision(save, _expected_revision(body))
 
-    # -- 价值表（锁表 / 生效表） --------------------------------------------
+    # -- 价值表（锁表 / 生效表 / 编辑面） ------------------------------------
 
-    def value_table(self) -> SkillValueTable:
-        """本地生效表 = 随包默认表 + 当前本地预设（第 0 槽；见模块常量）。"""
+    def _value_state(
+        self, slot: int | None = None
+    ) -> tuple[SkillValueTable, SkillValuePresets, int]:
+        """默认表 + 预设 + **这一屏要编辑 / 生效的槽号**（``None`` = ``presets.active``）。"""
         base = load_skill_values()
         presets = load_skill_value_presets(self.presets_path, base=base)
-        return merge_skill_values(base, presets.slots[_ACTIVE_VALUE_SLOT])
+        index = presets.active if slot is None else _value_slot(slot)
+        return base, presets, index
+
+    def value_table(self) -> SkillValueTable:
+        """本地生效表 = 随包默认表 + **``presets.active`` 那一槽**的差异（M7 票 02）。
+
+        ``active`` 是 ``skill-value-presets.json`` 的结构字段（缺省 0，老文件照读成 0）；
+        运行期与 ``GET /api/script-values`` / ``POST …/preset`` 读的都是它，不再有第二个
+        "第 0 槽"的写死常量。
+        """
+        base = load_skill_values()
+        presets = load_skill_value_presets(self.presets_path, base=base)
+        return merge_skill_values(base, presets.slots[presets.active])
+
+    def _value_payload(self, slot: int | None = None) -> dict[str, Any]:
+        """``GET /api/script-values`` 的整份载荷（POST 回包也走它，形状只有一份）。
+
+        行 / 遗物的名字与描述走**票 01 的目录拼装模块**（``skill_catalog``，武将技能段与
+        ``/api/skill-catalog`` 同源；遗物走同一个 ``_skill_label`` + 展示口）。
+        ``price`` 由 ``skill_price`` / ``RELIC_PRICE`` 现算，``prices`` / ``weights`` 读
+        代码常数——前端不乘价、不抄第二份权重。
+        """
+        base, presets, index = self._value_state(slot)
+        table = merge_skill_values(base, presets.slots[index])
+        catalog = {
+            row["id"]: row for row in skill_catalog() if row.get("carrier") == "hero"
+        }
+        rows: list[dict[str, Any]] = []
+        for skill_id, value in table.skills.items():
+            row = catalog.get(skill_id)
+            rows.append(
+                {
+                    "id": skill_id,
+                    "name": row["name"] if row is not None else _skill_label(skill_id),
+                    "owner": (row or {}).get("owner") or "",
+                    "kingdom": (row or {}).get("kingdom"),
+                    "desc": (
+                        row["desc"]
+                        if row is not None
+                        else display_skill_description(skill_id)
+                    ),
+                    "enabled": value.enabled,
+                    "rarity": value.rarity.value,
+                    "price": skill_price(table, skill_id),
+                }
+            )
+        relics = [
+            {
+                "id": relic_id,
+                "name": _skill_label(relic_id),
+                "desc": display_skill_description(relic_id),
+                "enabled": enabled,
+                "price": RELIC_PRICE,
+            }
+            for relic_id, enabled in table.relics.items()
+        ]
+        return {
+            "slot_count": SKILL_VALUE_PRESET_SLOTS,
+            "active": presets.active,
+            "locked": self.save_exists(),
+            "slots": [
+                {
+                    "index": at,
+                    "differences": len(preset.skills) + len(preset.relics),
+                    "active": at == presets.active,
+                }
+                for at, preset in enumerate(presets.slots)
+            ],
+            "rows": rows,
+            "relics": relics,
+            "prices": {
+                rarity.value: price for rarity, price in RARITY_PRICES.items()
+            },
+            "weights": {
+                rarity.value: weight for rarity, weight in RARITY_WEIGHTS.items()
+            },
+        }
+
+    def values_payload(self, *, slot: int | None = None) -> dict[str, Any]:
+        """``GET /api/script-values[?slot=k]``：缺省 ``slot = active``；越界由 ``_value_slot`` 拒。"""
+        with self._lock:
+            return self._value_payload(slot)
+
+    def save_values_preset(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """``POST /api/script-values/preset``：全量生效表 → 差异 → 原子写 + 置 active。
+
+        ``table`` 是**全量生效表**（不是差异）：服务端用 :func:`diff_skill_values` 求差异，
+        校验（未知 id / 非法稀有度 / 越界槽）不过 ⇒ ``ValueError``（HTTP 400）且不落盘。
+        存档存在 ⇒ **409**（体里带 ``value_table_locked: true``），文件一个字节都不动。
+        无 ``revision``：与将池预设同姿态（单写者进程、本地便利状态），锁表是唯一冲突语义。
+        """
+        with self._lock:
+            if self.save_exists():
+                payload = self._value_payload()
+                payload["error"] = (
+                    "存档存在 ⇒ 价值表只读：解锁 = 结束本轮或放弃存档"
+                )
+                payload["value_table_locked"] = True
+                raise ScriptHttpError(409, payload)
+            if not isinstance(body, Mapping):
+                raise ValueError(f"价值表保存请求必须是对象：{body!r}")
+            slot = _value_slot(body.get("slot"))
+            raw_table = body.get("table")
+            if not isinstance(raw_table, Mapping):
+                raise ValueError(f"table 必须是对象：{raw_table!r}")
+            base = load_skill_values()
+            table = SkillValueTable.model_validate(
+                {
+                    "schema_version": base.schema_version,
+                    "skills": raw_table.get("skills"),
+                    "relics": raw_table.get("relics"),
+                }
+            )
+            for label, submitted, known in (
+                ("技能", set(table.skills), set(base.skills)),
+                ("遗物", set(table.relics), set(base.relics)),
+            ):
+                unknown = sorted(submitted - known)
+                if unknown:
+                    raise ValueError(f"table 里有价值表不认识的{label} id：{unknown}")
+                missing = sorted(known - submitted)
+                if missing:
+                    raise ValueError(f"table 缺少价值表里的{label}：{missing}")
+            preset = diff_skill_values(base, table)
+            save_skill_value_preset(
+                path=self.presets_path,
+                slot=slot,
+                preset=preset,
+                base=base,
+                active=slot,
+            )
+            return self._value_payload()
 
     # -- 剧本库 -------------------------------------------------------------
 

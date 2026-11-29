@@ -22,8 +22,9 @@
 1. **``<节点>`` = 进度键** ``"<layer_id>/<node_id>"``（与 ``pending.node_id`` 同形）：
    节点 id 是层内编号，两层各有 ``n1`` 是常态，用进度键才让子流在整轮里唯一。
 2. **模板随机技能只抽一次**：``random.count`` 先抽个数，再在同一
-   ``script.enemy:<节点>:<座位>`` 上无放回抽技能；``<座位>`` 是 **PveConfig 的绝对座位号**
-   （0 号恒为主角）。
+   ``script.enemy:<节点>:<座位>`` 上**按条目加权无放回**抽技能（池里的重复 id = 权重），
+   抽出的结果按 id 去重、并排除该座位自己的初始技能；``<座位>`` 是 **PveConfig 的绝对
+   座位号**（0 号恒为主角）。
 3. **大节曲线只缩放敌方**：``Layer.default_scaling`` 没有 ``side`` 字段，而它的用途是
    "越往后越强"（票 03 §3）⇒ 落到敌方；房间写了 ``global_skills`` 就**覆盖**它（不是
    相加），与票 03 §3 的"继承与覆盖"一致。
@@ -44,6 +45,8 @@ from sgs.data import (
     GlobalSkillRef,
     Identity,
     Layer,
+    MAX_TEMPLATE_INITIAL_SKILLS,
+    MAX_TEMPLATE_SKILLS,
     Node,
     PveConfig,
     PveSeat,
@@ -99,8 +102,12 @@ __all__ = [
     "resolve_scaling",
 ]
 
-MAX_SKILL_GRANTS_PER_SEAT: Final = 4
-"""每座位的技能授予上限（票 09 的校验矩阵）：模板技能超过它就编不出 header。"""
+MAX_SKILL_GRANTS_PER_SEAT: Final = MAX_TEMPLATE_SKILLS
+"""每个 **AI 座位**（AI 队友 / 敌人）的技能上限（票 09 的矩阵 + 票 03 D7）：6。
+
+= 4 条初始 + 最多 2 条随机；主角是另一档（4 条出战槽，见
+``sgs.data.scripts.MAX_TEMPLATE_INITIAL_SKILLS``）。编译期超过它就编不出 header。
+"""
 
 _MAX_SEAT_BONUS: Final = 9
 """座位三档加成的上界（与 ``sgs.data.PveSeat`` 的校验矩阵同一把尺）。"""
@@ -276,21 +283,36 @@ def _template_skills(
     """一个 AI 座位的技能：模板 ``initial_skills`` + 随机池里抽到的。
 
     个数与内容都从这一座位自己的 ``script.enemy:<节点>:<座位>`` 取：同座重放同结果，
-    加一个座位也不会平移别人的抽签位置。
+    加一个座位也不会平移别人的抽签位置。抽法是**按条目加权无放回 + 按 id 去重**
+    （票 03 D8）：
+
+    1. 候选 = 池条目里**不属于该模板初始技能**的那些——池里的重复 id 全部保留，
+       于是重复 = 更重的权重；
+    2. ``count = randint(low, high)``（**位置不变**），随后在候选上按条目无放回抽；
+    3. 抽出的结果按**首次出现**去重（同座不重复），再加在初始技能后面。
+
+    池不重复、且与初始技能不重叠时，候选逐字等于 ``pool.skills`` ⇒ 抽签序列与旧实现
+    逐字相同（内置剧本全部如此，故金录像 / PvE 基线不动）。结果条数可能 < ``count``
+    （候选里不同 id 不够），不补抽。
     """
     stream = enemy_stream(seed, node_key, seat)
     low, high = template.random.count
     count = stream.randint(low, high)
     pool = lookup.skill_pool_of(library, template.random.pool)
-    drawn = uniform_sample(pool=pool.skills, count=count, source=stream)
-    skills = tuple(template.initial_skills) + drawn
+    initial = tuple(template.initial_skills)
+    excluded = set(initial)
+    candidates = tuple(entry for entry in pool.skills if entry not in excluded)
+    drawn = uniform_sample(pool=candidates, count=count, source=stream)
+    skills = initial + tuple(dict.fromkeys(drawn))
     if len(skills) > MAX_SKILL_GRANTS_PER_SEAT:
         raise ScriptError(
             rule_id="script.compile.too_many_skills",
             loc=template.id,
             reason=(
                 f"模板 {template.id!r} 的初始技能 + 随机技能 = {len(skills)} 条，"
-                f"超过每座位上限 {MAX_SKILL_GRANTS_PER_SEAT}（票 09 的校验矩阵）"
+                f"超过 AI 座位上限 {MAX_SKILL_GRANTS_PER_SEAT}"
+                f" / 主角 {MAX_TEMPLATE_INITIAL_SKILLS}"
+                "（票 09 的校验矩阵：4 条初始 + 最多 2 条随机）"
             ),
         )
     return skills

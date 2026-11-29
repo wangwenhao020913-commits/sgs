@@ -156,6 +156,21 @@ function skillStarLabel(skill) {
   return skill && skill.star ? "☆" : "";
 }
 
+/** 技能目录行的检索判据（M7 票 01 / 02 **共用这一份**）：技能名 / 拥有者 / id 子串，
+ *  大小写不敏感（中文名与 id 用同一条规则，不另写第二份）。
+ *
+ *  `needle` 原样收（内部 `trim` + `toLowerCase`），**空串 = 不命中**——「空串 = 全部」是
+ *  价值表的筛选策略、「空串不列」是技能选择器结果列表的策略，两条策略各自住在调用方；
+ *  这里只回答"这一行命不命中这次检索"。
+ */
+function skillRowMatchesQuery(row, needle) {
+  const text = String(needle === undefined || needle === null ? "" : needle).trim().toLowerCase();
+  if (!text) return false;
+  return [row.name, row.owner, row.id]
+    .map((value) => String(value === undefined || value === null ? "" : value).toLowerCase())
+    .some((value) => value.includes(text));
+}
+
 /** 武将 id → 中文名：目录（`GET /api/heroes`，标准 + 界版的启用并集）是服务端唯一的
  *  名单来源（M6 票 19）。服务端已把 `hero_name` 翻好；这里只服务**旧载荷 / 合成视图**
  *  （没有 `hero_name`）与回放页的座位名——缺目录 / 未知 id 时退回 id，**不编名字**。 */
@@ -327,6 +342,9 @@ const state = {
     pickerOpen: false,
     busy: false,
     confirm: null,     // 打开中的确认框种类：null / "overwrite" / "exit" / "pick" / "relic" / "result"
+    // M7 票 01：`GET /api/skill-catalog` 的 `{id → 目录行}`（编辑器 / 价值表进页各填一次；浮层的
+    // **第二目录来源**，棋盘 / 牌桌仍以棋盘体目录为准）。null = 还没取到 / 取失败（选择器禁用）。
+    catalog: null,
     // M7 票 22（`script-loadout.js` 是唯一读写方）：整备面的选中格 / 拖拽起点 / 商店购物车
     // 与打开中的结算流程（都是**显示态**，没有一格是规则判据）。
     loadout: null,
@@ -337,6 +355,10 @@ const state = {
     // dump）/ revision / 校验面板的 `errors` / 当前表与选中项 / 表单草稿 / 拖拽起点。
     // 全部是**显示态**，没有一格是规则判据；`library` 只来自服务端回包，前端不镜像第二份。
     editor: null,
+    // M7 票 02（`script-values.js` 是唯一读写方）：技能价值表视图的本地态——
+    // `{payload, slot, search, kings, busy, hint, error}`。`payload` 是服务端载荷原样，
+    // 筛选 / 正在编辑的槽都是显示态，**不落盘**（写盘只有「保存到槽位」那一条 POST）。
+    values: null,
   },
   logRecords: [],
   lastQuerySeat: null, // 事件流里"上一条询问的 actor"（action 记录靠它归属）
@@ -460,11 +482,11 @@ function fillPortraitBox(box, name, boxClass) {
  */
 const NAV_BUTTONS = {
   lobby: ["nav-lobby", "lobby-nav-lobby", "replay-nav-lobby", "script-board-nav-lobby",
-    "script-editor-nav-lobby"],
+    "script-editor-nav-lobby", "script-values-nav-lobby"],
   table: ["nav-table", "lobby-nav-table", "replay-nav-table", "script-board-nav-table",
-    "script-editor-nav-table"],
+    "script-editor-nav-table", "script-values-nav-table"],
   replay: ["nav-replay", "lobby-nav-replay", "replay-nav-replay", "script-board-nav-replay",
-    "script-editor-nav-replay"],
+    "script-editor-nav-replay", "script-values-nav-replay"],
   "script-board": [
     "script-board-nav-lobby",
     "script-board-nav-table",
@@ -476,10 +498,18 @@ const NAV_BUTTONS = {
     "script-editor-nav-table",
     "script-editor-nav-replay",
   ],
+  // M7 票 02：技能价值表页的顶栏三键（与编辑器页同形）。
+  "script-values": [
+    "script-values-nav-lobby",
+    "script-values-nav-table",
+    "script-values-nav-replay",
+  ],
 };
 
 /** 全部页面名（`show()` 的遍历次序 = 视图在 `index.html` 里的次序）。 */
-const VIEW_NAMES = ["lobby", "table", "replay", "script-board", "script-editor"];
+const VIEW_NAMES = [
+  "lobby", "table", "replay", "script-board", "script-editor", "script-values",
+];
 
 /** 「牌桌」能否点：只认有没有会话（建局成功后 `state.sessionId` 非空；刷新即丢，不落盘）。
  *

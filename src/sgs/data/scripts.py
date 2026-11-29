@@ -54,6 +54,8 @@ from .rule_config import PveVictory, PveVictoryKind
 
 __all__ = [
     "KNOWN_SCRIPT_SCHEMA_VERSIONS",
+    "MAX_TEMPLATE_INITIAL_SKILLS",
+    "MAX_TEMPLATE_SKILLS",
     "SCRIPT_LIBRARY_FILENAME",
     "SCRIPT_SCHEMA_VERSION",
     "Battle",
@@ -105,6 +107,17 @@ KNOWN_SCRIPT_SCHEMA_VERSIONS: frozenset[int] = frozenset({SCRIPT_SCHEMA_VERSION}
 
 SCRIPT_LIBRARY_FILENAME: Final = "scripts.huangjin.json"
 """内置剧本库的文件名（住 ``sgs/data/files/`` 单层目录：随包、不用改 ``pyproject.toml``）。"""
+
+MAX_TEMPLATE_SKILLS: Final = 6
+"""一个模板（= 一个 AI 座位）的技能预算（票 03 D7）：4 条初始 + 最多 2 条随机。
+
+与 :data:`MAX_TEMPLATE_INITIAL_SKILLS` 一起**只住这里**：库校验、``PveConfig`` 的授予矩阵
+与 ``script.compile`` 的上限都 import 它们，不在三处各写一个 6。主角是另一档——它的上限
+就是 :data:`MAX_TEMPLATE_INITIAL_SKILLS`（4 条出战槽），非主角（AI 队友 / 敌人）才是本值。
+"""
+
+MAX_TEMPLATE_INITIAL_SKILLS: Final = 4
+"""一个模板的初始技能条数上限（票 03 D7：0~4）；主角的出战槽同为 4 条。"""
 
 Id = Annotated[str, Field(min_length=1)]
 """引用用的稳定 id：非空字符串（空 id 会让"被谁引用"失去意义）。"""
@@ -265,7 +278,11 @@ class RoomClear(_Frozen):
 
 
 class SkillPool(_Frozen):
-    """技能池（票 03 §1）：``skills`` 是 ``CATALOG`` 里的技能 id，可混正规与副本 NPC 技能。"""
+    """技能池（票 03 §1）：``skills`` 是 ``CATALOG`` 里的技能 id，可混正规与副本 NPC 技能。
+
+    同一 id **可以重复出现**（票 03 D8）：重复条目 = 更重的权重。抽取按条目加权无放回，
+    结果再按 id 去重，故"重复 = 更容易刷到、抽出来仍不重复"。
+    """
 
     id: Id
     name: str
@@ -273,9 +290,11 @@ class SkillPool(_Frozen):
 
 
 class RandomSkills(_Frozen):
-    """模板的随机技能抽取（票 03 §1）：从 ``pool`` 无放回抽 ``count`` 条。
+    """模板的随机技能抽取（票 03 §1）：从 ``pool`` 按条目无放回抽 ``count`` 条。
 
-    ``count = [0, 0]`` = **固定对手**（"固定对手就是随机池为空的模板"，票 03 §1）。
+    重复条目 = 权重（票 03 D8）：候选先去掉该模板自己的初始技能，再按条目抽，最后按
+    id 去重（同座不重复）。``count = [0, 0]`` = **固定对手**（"固定对手就是随机池为空的
+    模板"，票 03 §1）。
     """
 
     pool: Id
@@ -283,7 +302,11 @@ class RandomSkills(_Frozen):
 
 
 class Template(_Frozen):
-    """敌人模板（票 03 §1）：敌人不是武将表记录，而是「模板 + 抽到的技能 + 属性加成」。"""
+    """敌人模板（票 03 §1）：敌人不是武将表记录，而是「模板 + 抽到的技能 + 属性加成」。
+
+    技能预算（票 03 D7）：``initial_skills`` 0~4 条，``len(initial_skills) + random.count.max
+    ≤`` :data:`MAX_TEMPLATE_SKILLS`（6 = 4 条初始 + 最多 2 条随机）。
+    """
 
     id: Id
     name: str
@@ -1216,7 +1239,16 @@ def _room_errors(
 def _template_errors(
     file: str, position: int, template: Template, entities: _Entities
 ) -> list[LoadError]:
-    """模板：体力、随机抽取的池与次数、初始技能（∈ ``CATALOG``）。"""
+    """模板：体力、初始技能（0~4、∈ ``CATALOG``、不重复）、随机抽取的池与次数。
+
+    两条**技能预算**判据（票 03 D7）也在这里一次报完，故旧用户库在编辑器保存时就标红，
+    不再等进房间才炸（``script.compile.too_many_skills``）：
+
+    - 初始技能 0 ~ :data:`MAX_TEMPLATE_INITIAL_SKILLS` 条；
+    - ``len(initial_skills) + count.max ≤`` :data:`MAX_TEMPLATE_SKILLS`；
+    - ``count.max`` 的名额按**不同 id 数**（池 − 该模板初始技能）——重复条目只加权、
+      不增名额（票 03 D8）。
+    """
     base = f"/templates/{position}"
     errors: list[LoadError] = []
     if template.hp > template.hp_max:
@@ -1251,16 +1283,46 @@ def _template_errors(
                 rule_id="script_library.random_count",
             )
         )
-    elif pool is not None and high > len(pool.skills):
+    else:
+        if pool is not None:
+            available = len(set(pool.skills) - set(template.initial_skills))
+            if high > available:
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/random/count",
+                        expected=(
+                            f"不超过技能池里的**不同**技能数（{available} 条："
+                            "不同 id 且排除该模板的初始技能）"
+                        ),
+                        got=f"[{low}, {high}]",
+                        rule_id="script_library.random_count_exceeds_pool",
+                    )
+                )
+        if len(template.initial_skills) + high > MAX_TEMPLATE_SKILLS:
+            errors.append(
+                LoadError(
+                    file=file,
+                    loc=f"{base}/random/count",
+                    expected=(
+                        f"len(initial_skills) + count.max ≤ {MAX_TEMPLATE_SKILLS}"
+                        "（4 条初始 + 最多 2 条随机）"
+                    ),
+                    got=f"{len(template.initial_skills)} + {high}",
+                    rule_id="script_library.template_skill_budget",
+                )
+            )
+    if len(template.initial_skills) > MAX_TEMPLATE_INITIAL_SKILLS:
         errors.append(
             LoadError(
                 file=file,
-                loc=f"{base}/random/count",
-                expected=f"不超过技能池里的技能数（{len(pool.skills)} 条）",
-                got=f"[{low}, {high}]",
-                rule_id="script_library.random_count_exceeds_pool",
+                loc=f"{base}/initial_skills",
+                expected=f"0 ~ {MAX_TEMPLATE_INITIAL_SKILLS} 条初始技能",
+                got=f"{len(template.initial_skills)} 条",
+                rule_id="script_library.initial_skills_count",
             )
         )
+    seen: dict[str, int] = {}
     for index, skill_id in enumerate(template.initial_skills):
         if skill_id not in entities.catalog:
             errors.append(
@@ -1272,20 +1334,32 @@ def _template_errors(
                     rule_id="script_library.unknown_skill",
                 )
             )
+        elif skill_id in seen:
+            errors.append(
+                LoadError(
+                    file=file,
+                    loc=f"{base}/initial_skills/{index}",
+                    expected="同一模板里不重复的初始技能 id（重复的随机技能另有去重口径）",
+                    got=skill_id,
+                    rule_id="script_library.duplicate_reference",
+                )
+            )
+        else:
+            seen[skill_id] = index
     return errors
 
 
 def _skill_pool_errors(
     file: str, position: int, pool: SkillPool, entities: _Entities
 ) -> list[LoadError]:
-    """技能池：``skills`` 都要在 ``CATALOG`` 里，且同池不重复（无放回抽的前提）。
+    """技能池：``skills`` 都要在 ``CATALOG`` 里。
 
-    每个引用点**恰好一条** ``LoadError``，未知 id 优先（票 35 与 :func:`_event_pool_errors`
-    统一成这一口径：两张池表对同一份坏数据条数相同）。
+    **同池重复 id 合法**（票 03 D8）：重复条目 = 该技能更重的权重（按条目加权无放回抽，
+    抽出的结果再按 id 去重）。每个引用点**恰好一条** ``LoadError``（未知 id 优先，票 35
+    与 :func:`_event_pool_errors` 的统一口径）。
     """
     base = f"/skill_pools/{position}"
     errors: list[LoadError] = []
-    seen: dict[str, int] = {}
     for index, skill_id in enumerate(pool.skills):
         if skill_id not in entities.catalog:
             errors.append(
@@ -1297,18 +1371,6 @@ def _skill_pool_errors(
                     rule_id="script_library.unknown_skill",
                 )
             )
-        elif skill_id in seen:
-            errors.append(
-                LoadError(
-                    file=file,
-                    loc=f"{base}/skills/{index}",
-                    expected="同一技能池里不重复的技能 id",
-                    got=skill_id,
-                    rule_id="script_library.duplicate_reference",
-                )
-            )
-        else:
-            seen[skill_id] = index
     return errors
 
 

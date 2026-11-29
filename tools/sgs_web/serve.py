@@ -14,6 +14,7 @@
 ``POST``         ``/api/sessions/<id>/answer``       提交应答；推进到下一个挂起或终局
 ``POST``         ``/api/sessions/<id>/preview``      预发动清单一步的**只读**预览（票 11）
 ``GET``          ``/api/heroes``                     开局页将池（启用并集、按真名分组的版本）
+``GET``          ``/api/skill-catalog``              编辑器技能目录（225 武将技能 + 4 NPC，票 01）
 ``GET``          ``/api/portraits``                  武将立绘索引：显示名称 → 立绘相对路径 + 作者
 ``GET``          ``/api/hero-presets``               将池存档（5 个常驻槽位 + 活动槽位）
 ``POST``         ``/api/hero-presets``               保存某个槽位并置为活动（覆盖该槽位）
@@ -23,6 +24,8 @@
 ``GET``          ``/api/script-save``                剧本存档三态摘要（M7 票 19）
 ``POST``         ``/api/script-save/restore``        从 ``.bak`` 恢复主档（坏档修复）
 ``DELETE``       ``/api/script-save``                放弃存档（删两份 + 解锁价值表）
+``GET``          ``/api/script-values[?slot=k]``     技能价值表编辑面：槽摘要 + 生效表 + 价 / 权重
+``POST``         ``/api/script-values/preset``       保存全量生效表的差异并把该槽置为 active
 ``POST``         ``/api/script-roster``              剧本清单 + 各自的 3 名初始角色候选
 ``POST``         ``/api/script-runs``                建档 S₀（撞旧档要带 ``expected_revision``）
 ``POST``         ``/api/script-runs/<id>/resume``    继续：读档回棋盘
@@ -132,6 +135,7 @@ from sgs_web.script_runs import (  # noqa: E402
     ScriptHttpError,
     ScriptRuns,
 )
+from sgs_web.skill_catalog import skill_catalog  # noqa: E402
 from sgs_web.session import (  # noqa: E402
     DEFAULT_TIMEOUT_SECONDS,
     RecordWindow,
@@ -299,6 +303,20 @@ def _pick_slots(raw: object, slot_count: int) -> tuple[int, ...]:
             raise ValueError(f"选牌预览的 picks 有重复的槽位：{index}")
         slots.append(index)
     return tuple(sorted(slots))
+
+
+def _value_slot_query(raw: object) -> int | None:
+    """``GET /api/script-values?slot=k`` 的槽号：缺省 = ``None``（服务端回 active）。
+
+    非整数 ⇒ ``ValueError``（HTTP 400）；越界由 :func:`sgs_web.script_runs._value_slot`
+    在接入层拒（同样 400）。空串按"没给"处理（``parse_qs`` 缺省本来就会丢掉它）。
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"技能价值表槽位必须是整数：{raw!r}") from error
 
 
 def _known_hero_ids() -> set[str]:
@@ -1188,6 +1206,10 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/heroes":
                 self._send_json(200, {"heroes": hero_catalog()})
                 return
+            if parsed.path == "/api/skill-catalog":
+                # M7 票 01：只读、无参数、无副作用（拼装全在 `sgs_web.skill_catalog`）。
+                self._send_json(200, {"skills": skill_catalog()})
+                return
             if parsed.path == "/api/portraits":
                 # hero-portraits 票 01：**不缓存**（`portrait_index` 每次现扫）——用户手编
                 # `作者.txt` 后刷新即生效。立绘本体的长缓存走 `/art/` 的 max-age。
@@ -1201,6 +1223,15 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/script-save":
                 self._send_json(200, self.registry.script.save_payload())
+                return
+            if parsed.path == "/api/script-values":
+                # M7 票 02：只读；缺省 slot = active，越界 / 非整数 ⇒ 400（`_script` 映射）。
+                raw_slot = query.get("slot", [None])[0]
+                self._script(
+                    lambda: self.registry.script.values_payload(
+                        slot=_value_slot_query(raw_slot)
+                    )
+                )
                 return
             if parsed.path == "/api/script-library" or parsed.path.startswith(
                 "/api/script-library/"
@@ -1269,6 +1300,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/script-roster":
                 self._script(lambda: self.registry.script.roster(body))
+                return
+            if parsed.path == "/api/script-values/preset":
+                # M7 票 02：全量生效表 → 差异 → 原子写 + active = slot；存档存在 ⇒ 409。
+                self._script(lambda: self.registry.script.save_values_preset(body))
                 return
             if parsed.path == "/api/script-library" or parsed.path.startswith(
                 "/api/script-library/"

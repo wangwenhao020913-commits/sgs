@@ -609,6 +609,9 @@ let nextGetSnapshotSticky = false;
 /* U3-05 / D12：静默轮询的失败注入——接下来的 N 次 `GET /api/sessions/…` 直接失败。
  * 用来钉「失败静默，连续 3 次才提示」；注入用完即清。 */
 let failNextGets = 0;
+/* M7 票 01：技能目录（`GET /api/skill-catalog`）的失败注入——接下来的 N 次直接失败。
+ * 用来钉「目录取不到 ⇒ 选择器禁用 + 提示、不退回裸 id 输入」；注入用完即清。 */
+let failNextCatalog = 0;
 /* table-ux-overhaul 票 11：步骤预览（`POST …/preview`）的**一次性回包注入**。
  * 合成载荷的 seq 在真服务端上必然 409，故预览用例自己注入那一刻的回包；
  * `nextPreview = {...}` → 200 + 该 body，`failNextPreviews = N` → 接下来 N 次直接失败
@@ -673,6 +676,10 @@ globalThis.fetch = async (path, options) => {
     if (failNextGets > 0 && !(options && options.method) && path.startsWith("/api/sessions/")) {
       failNextGets -= 1;
       throw new Error("注入的取增量失败");
+    }
+    if (failNextCatalog > 0 && path === "/api/skill-catalog") {
+      failNextCatalog -= 1;
+      throw new Error("注入的技能目录读取失败");
     }
     if (path.includes("/preview")) {
       // 预览注入在**打真服务端之前**：合成载荷没有真实会话，打过去只会拿到 409。
@@ -32814,31 +32821,234 @@ check("M7-25n 模板编辑：initial_skills（增删）与 random{pool,count} �
   `skills=${edSkillRows().length} pool=${$("script-editor-field-random-pool").value}`);
 
 const edSkillMark = calls.length;
-edSet("script-editor-field-skill", "hero.liubei.rende");
-await edClick("btn-script-editor-skill-add");
-check("M7-25o initial_skills 可增：添加按钮把技能 id 放进清单（此刻零请求）",
+// ---- 技能选择器（票 01）：中文名检索 + 左键加入 + 悬浮描述 ----
+const edInput = (id, value) => {
+  const node = $(id);
+  if (!node) return null;
+  node.value = String(value);
+  (node.listeners.input || []).forEach((fn) => fn({ target: node }));
+  return node;
+};
+const edSkillSearch = (value) => edInput("script-editor-skill-search", value);
+const edSkillResults = () => byClass($("script-editor-form"), "script-editor-skill-result");
+const edSkillResult = (id) => edSkillResults()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const edSkillRow = (id) => edSkillRows()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const edCatalogPayload = await get("/api/skill-catalog");
+const edCatalogRow = (id) => edCatalogPayload.skills.find((row) => row.id === id) || {};
+const edDescriptionTable = JSON.parse(
+  readFileSync("tools/sgs_web/descriptions.json", "utf8"),
+);
+const edCatalogGets = calls.filter(
+  (call) => call.method === "GET" && call.path === "/api/skill-catalog");
+
+// SPC-01：进页一条目录请求 + 「武圣」命中两条同名的不同拥有者。
+edSkillSearch("武圣");
+const edWusheng = edSkillResults();
+check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
+  edCatalogGets.length === 1
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 229
+  && edWusheng.length === 2
+  && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
+    ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
+  && String(edWusheng[0].textContent).includes("关羽")
+  && String(edWusheng[1].textContent).includes("界关羽"),
+  `GET=${edCatalogGets.length} 目录=${Object.keys(ui.state.script.catalog || {}).length}`
+    + ` 结果=${edWusheng.map((node) => node.textContent).join(" | ")}`);
+
+// SPC-02：左键直接加入（零请求），行文案 = 中文名 · 拥有者、data-skill = id；同 id 再点不加。
+const edRendeRow = edCatalogRow("hero.guanyu.wusheng");
+await scriptClick(edSkillResult("hero.guanyu.wusheng"));
+const edAddedRow = edSkillRow("hero.guanyu.wusheng");
+const edSameResult = edSkillResult("hero.guanyu.wusheng");
+const edSameDisabled = Boolean(edSameResult) && edSameResult.disabled === true;
+const edFocusBack = documentShim.activeElement === $("script-editor-skill-search");
+const edQueryKept = $("script-editor-skill-search").value === "武圣";
+await scriptClick(edSameResult);
+check("SPC-02 左键一条 ⇒ 零请求进 initial_skills，行文案是中文名 / data-skill 是 id；再点同一行 ⇒ 不加（置灰）",
   edSkillRows().length === 1 && calls.slice(edSkillMark).length === 0
-  && edSkillRows()[0].getAttribute("data-skill") === "hero.liubei.rende",
-  `行=${edSkillRows().length}`);
-await edClick("btn-script-editor-save");
-const edSkillPuts = calls.slice(edSkillMark).filter(
-  (call) => call.method === "PUT" && call.path.endsWith("/templates/tpl.grunt"));
-const edGrunt = (edLibrary().templates || []).find((item) => item.id === "tpl.grunt") || {};
-check("M7-25p initial_skills 增删落库：一条 PUT，服务端库里出现这条技能",
-  edSkillPuts.length === 1
-  && JSON.stringify((edSkillPuts[0].body.entity || {}).initial_skills)
-    === JSON.stringify(["hero.liubei.rende"])
-  && JSON.stringify(edGrunt.initial_skills) === JSON.stringify(["hero.liubei.rende"]),
-  `PUT=${edSkillPuts.length} skills=${JSON.stringify(edGrunt.initial_skills)}`);
+  && !!edAddedRow && edAddedRow.getAttribute("data-skill") === "hero.guanyu.wusheng"
+  && String(edAddedRow.textContent).includes(edRendeRow.name)
+  && String(edAddedRow.textContent).includes(edRendeRow.owner)
+  && edSameDisabled && edFocusBack && edQueryKept,
+  `行=${edSkillRows().length} 文案="${edAddedRow && edAddedRow.textContent}"`
+    + ` 置灰=${edSameDisabled} 焦点=${edFocusBack} 查询=${edQueryKept}`);
 
-await scriptClick(byClass($("script-editor-form"), "script-editor-skill-remove")[0]);
-await edClick("btn-script-editor-save");
-check("M7-25q initial_skills 可删：删掉那一行再保存，服务端库里回到空清单",
-  edSkillRows().length === 0
-  && JSON.stringify(((edLibrary().templates || []).find((item) => item.id === "tpl.grunt") || {}).initial_skills)
-    === JSON.stringify([]),
-  `skills=${JSON.stringify(((edLibrary().templates || []).find((item) => item.id === "tpl.grunt") || {}).initial_skills)}`);
+// SPC-03：加满 4 条 ⇒ 结果行全置灰 + 「已满」提示。
+await scriptClick(edSkillResult("hero.jie_guanyu.wusheng"));
+edSkillSearch("仁德");
+await scriptClick(edSkillResult("hero.liubei.rende"));
+edSkillSearch("咆哮");
+await scriptClick(edSkillResult("hero.zhangfei.paoxiao"));
+edSkillSearch("武圣");
+const edFullResults = edSkillResults();
+const edFullHint = byClass($("script-editor-form"), "script-editor-skill-full");
+check("SPC-03 加满 4 条 ⇒ 结果行全置灰 + 提示（initial_skills 上限 4）",
+  edSkillRows().length === 4 && edFullResults.length === 2
+  && edFullResults.every((node) => node.disabled === true)
+  && edFullHint.length === 1 && String(edFullHint[0].textContent).includes("4"),
+  `行=${edSkillRows().length} 结果=${edFullResults.length}`
+    + ` 灰=${edFullResults.filter((node) => node.disabled).length}`
+    + ` 提示="${edFullHint[0] && edFullHint[0].textContent}"`);
 
+// SPC-09：已加技能行带 `data-field-path`，校验 loc 精确落到**那一行**（不再退到整块表单）。
+const spc09Template = vm.runInContext(`(() => {
+  const ed = scriptEditorState();
+  const loc = scriptEditorFieldPath("templates", ed.draft.id, "initial_skills/1");
+  const anchor = scriptEditorFindLocAnchor(loc);
+  const rows = scriptEditorWalk(document.getElementById("script-editor-form"), [])
+    .filter((node) => node.classList.contains("script-editor-skill-row"));
+  return {
+    loc,
+    rows: rows.length,
+    index: anchor ? rows.indexOf(anchor.field) : -1,
+    path: anchor ? anchor.field.getAttribute("data-field-path") : null,
+    pane: anchor ? anchor.pane : null,
+  };
+})()`, context);
+check("SPC-09 初始技能行带 data-field-path：`/templates/N/initial_skills/1` 的锚点 = 第二行（不再落到整块表单）",
+  spc09Template.rows >= 2 && spc09Template.index === 1
+  && String(spc09Template.loc).endsWith("/initial_skills/1")
+  && spc09Template.path === spc09Template.loc
+  && spc09Template.pane === "detail",
+  `loc=${spc09Template.loc} 行=${spc09Template.rows} 命中下标=${spc09Template.index}`
+    + ` path=${spc09Template.path} pane=${spc09Template.pane}`);
+
+// SPC-04：技能池允许重复（同一 id 加两次 = 两行 + ×2），保存是一条 PUT、库里两条同 id。
+await edOpenKind("skill_pools");
+await scriptClick(edRow("pool.empty"));
+await edClick("btn-script-editor-edit");
+edSkillSearch("仁德");
+const edSkillPoolMark = calls.length;
+await scriptClick(edSkillResult("hero.liubei.rende"));
+await scriptClick(edSkillResult("hero.liubei.rende"));
+const edSkillPoolRows = edSkillRows();
+const edSkillPoolDup = edSkillPoolRows.filter((node) => node.getAttribute("data-skill") === "hero.liubei.rende");
+const edSkillPoolTexts = edSkillPoolDup.map((node) => String(node.textContent));
+const spc09bPool = vm.runInContext(`(() => {
+  const ed = scriptEditorState();
+  const loc = scriptEditorFieldPath("skill_pools", ed.draft.id, "skills/1");
+  const anchor = scriptEditorFindLocAnchor(loc);
+  const rows = scriptEditorWalk(document.getElementById("script-editor-form"), [])
+    .filter((node) => node.classList.contains("script-editor-skill-row"));
+  return {
+    loc,
+    rows: rows.length,
+    index: anchor ? rows.indexOf(anchor.field) : -1,
+    path: anchor ? anchor.field.getAttribute("data-field-path") : null,
+  };
+})()`, context);
+check("SPC-09b 技能池行同样带 data-field-path：`/skill_pools/N/skills/1` 的锚点 = 第二行",
+  spc09bPool.rows === 2 && spc09bPool.index === 1
+  && String(spc09bPool.loc).endsWith("/skills/1")
+  && spc09bPool.path === spc09bPool.loc,
+  `loc=${spc09bPool.loc} 行=${spc09bPool.rows} 命中下标=${spc09bPool.index}`
+    + ` path=${spc09bPool.path}`);
+await edClick("btn-script-editor-save");
+const edSkillPoolPuts = calls.slice(edSkillPoolMark).filter(
+  (call) => call.method === "PUT" && call.path.endsWith("/skill_pools/pool.empty"));
+const edSkillEmptyPool = (edLibrary().skill_pools || []).find((item) => item.id === "pool.empty") || {};
+check("SPC-04 技能池：同一 id 加两次 ⇒ 两行 + ×2；保存是一条 PUT，skills 里两条同 id",
+  edSkillPoolDup.length === 2 && edSkillPoolRows.length === 2
+  && edSkillPoolTexts.every((text) => text.includes("×2"))
+  && edSkillPoolPuts.length === 1
+  && JSON.stringify((edSkillPoolPuts[0].body.entity || {}).skills)
+    === JSON.stringify(["hero.liubei.rende", "hero.liubei.rende"])
+  && JSON.stringify(edSkillEmptyPool.skills)
+    === JSON.stringify(["hero.liubei.rende", "hero.liubei.rende"]),
+  `行=${edSkillPoolRows.length} 文案=${JSON.stringify(edSkillPoolTexts)}`
+    + ` PUT=${edSkillPoolPuts.length} skills=${JSON.stringify(edSkillEmptyPool.skills)}`);
+
+// SPC-05：悬浮编辑器行 ⇒ 浮层显示，正文 = 服务端裁过的 desc（原文里的「本仓」注记不出现）。
+edSkillSearch("武圣");
+const edTipHost = edSkillResult("hero.jie_guanyu.wusheng");
+const edTipRow = edCatalogRow("hero.jie_guanyu.wusheng");
+fireDocument("mouseover", { target: edTipHost });
+const edTipDesc = byClass($("skilltip"), "tt-desc")[0];
+const edTipText = edTipDesc ? String(edTipDesc.textContent) : "";
+const edRawTipText = String(((edDescriptionTable.skills || {})[edTipRow.id]) || "");
+check("SPC-05 悬浮编辑器行 ⇒ #skilltip 显示，正文 = 服务端下发的 desc（取样技能原文带「本仓」，浮层不含）",
+  $("skilltip").hidden === false && !!edTipDesc
+  && edRawTipText.includes("本仓")
+  && edTipText === edTipRow.desc && !edTipText.includes("本仓"),
+  `显示=${$("skilltip").hidden === false} 原文带注记=${edRawTipText.includes("本仓")}`
+    + ` 正文="${edTipText}"`);
+fireDocument("mouseout", { target: edTipHost, relatedTarget: null });
+
+// SPC-06：目录取不到（注入失败）⇒ 选择器禁用 + 一句提示，没有裸 id 输入口。
+failNextCatalog = 1;
+await scriptCall("scriptEditorShow");
+await edOpenKind("templates");
+await scriptClick(edRow("tpl.grunt"));
+await edClick("btn-script-editor-edit");
+const edFailInput = $("script-editor-skill-search");
+const edFailHint = byClass($("script-editor-form"), "script-editor-skill-unavailable");
+const edFailRawInputs = walkTree($("script-editor-form")).filter(
+  (node) => node.id === "script-editor-field-skill" || node.id === "btn-script-editor-skill-add");
+check("SPC-06 目录取不到（mock 失败）⇒ 选择器禁用 + 提示、零 id 输入口",
+  failNextCatalog === 0 && ui.state.script.catalog === null
+  && !!edFailInput && edFailInput.disabled === true
+  && edFailHint.length === 1 && String(edFailHint[0].textContent).includes("禁用")
+  && edFailRawInputs.length === 0,
+  `目录=${ui.state.script.catalog} 禁用=${edFailInput && edFailInput.disabled}`
+    + ` 提示="${edFailHint[0] && edFailHint[0].textContent}"`);
+
+// SPC-07：右键结果行 / 已加行 ⇒ 什么都不发生（与价值表的右键循环稀有度相反）。
+await scriptCall("scriptEditorShow");
+await edOpenKind("skill_pools");
+await scriptClick(edRow("pool.empty"));
+await edClick("btn-script-editor-edit");
+edSkillSearch("武圣");
+const edRightResult = edSkillResult("hero.jie_guanyu.wusheng");
+const edRightRow = edSkillRows()[0] || null;
+const edRightMark = calls.length;
+const edRightBefore = JSON.stringify(ed().draft && ed().draft.skills);
+const edFireContext = (node) => {
+  if (!node) return -1;
+  const handlers = node.listeners.contextmenu || [];
+  handlers.forEach((fn) => fn({ preventDefault() {} }));
+  return handlers.length;
+};
+const edRightOnResult = edFireContext(edRightResult);
+const edRightOnRow = edFireContext(edRightRow);
+check("SPC-07 右键结果行 / 已加行 ⇒ 什么都不发生（零 handler、零请求、草稿不变）",
+  edRightOnResult === 0 && edRightOnRow === 0
+  && calls.slice(edRightMark).length === 0
+  && JSON.stringify(ed().draft && ed().draft.skills) === edRightBefore
+  && edSkillRows().length === 2,
+  `结果 handler=${edRightOnResult} 行 handler=${edRightOnRow}`
+    + ` 请求=${calls.slice(edRightMark).length}`);
+
+// SPC-08：价值表填进第二目录来源的遗物行（`kind:"relic"`）不许进技能选择器结果。
+const edCatalogBackup = ui.state.script.catalog;
+ui.state.script.catalog = {
+  "hero.guanyu.wusheng": edCatalogRow("hero.guanyu.wusheng"),
+  "relic.extra_draw": {
+    id: "relic.extra_draw", name: "额外摸牌", owner: "遗物", desc: "遗物描述（烟测）", kind: "relic",
+  },
+};
+const edRelicDirect = vm.runInContext('scriptEditorSkillMatches("relic.extra_draw").map((row) => row.id)',
+  context);
+const edRelicSkillIds = vm.runInContext('scriptEditorSkillMatches("武圣").map((row) => row.id)',
+  context);
+edSkillSearch("relic.extra_draw");
+const edRelicResultIds = edSkillResults().map((node) => node.getAttribute("data-skill"));
+ui.state.script.catalog = edCatalogBackup;
+check("SPC-08 目录里混进 kind:\"relic\" 的行：检索只命中遗物时零结果、不渲染遗物 id（真实技能行仍可检索）",
+  edRelicDirect.length === 0 && edRelicResultIds.length === 0
+  && !edRelicResultIds.includes("relic.extra_draw")
+  && edRelicSkillIds.length === 1 && edRelicSkillIds[0] === "hero.guanyu.wusheng",
+  `直接匹配=${JSON.stringify(edRelicDirect)} 结果行=${JSON.stringify(edRelicResultIds)}`
+    + ` 技能匹配=${JSON.stringify(edRelicSkillIds)}`);
+
+// 收尾：把 SPC-04 写进 pool.empty 的两条重复技能删掉（池回到空，后续零错误断言不受影响）。
+while (edSkillRows().length) {
+  await scriptClick(byClass($("script-editor-form"), "script-editor-skill-remove")[0]);
+}
+await edClick("btn-script-editor-save");
+
+await edOpenKind("templates");
 await scriptClick(edRow("tpl.brute"));
 await edClick("btn-script-editor-edit");
 check("M7-25r 「固定对手 = count [0, 0]」在界面上说得出来（提示语含 count = [0, 0]）",
@@ -34426,17 +34636,19 @@ await clickAndWait($("btn-lobby-pool"));
         .join(" ")
       + ` 行文案=${JSON.stringify(tipSettleText)}`);
 
-  // ---- UI1-33 没有目录行的宿主不弹浮层（票 08：编辑器页那种只有 `data-skill` 的行）----
+  // ---- UI1-33 两级目录（票 01 改口径）：棋盘体目录优先，编辑器目录是第二来源 ----
   const tipBareHost = slotOf(0);
   const tipBareRealId = tipBareHost.getAttribute("data-skill");
   tipBareHost.setAttribute("data-skill", "hero.nobody.nothere");
   hoverSkill(tipBareHost);
   const tipBareHidden = tipHidden() && tipPart("tt-name") === "" && tipPart("tt-desc") === "";
-  // 连棋盘体都没有（编辑器页：`data-skill` 在、目录不在）⇒ 同样不弹，且不抛错。
-  tipBareHost.setAttribute("data-skill", tipBareRealId);
+  // 两级目录都没有（棋盘体没有 + 编辑器目录没加载）⇒ 同样不弹，且不抛错。
   const tipBoardBackup = ui.state.script.board;
+  const tipCatalogBackup = ui.state.script.catalog;
   ui.state.script.board = null;
-  const tipNoBoardLeak = (() => {
+  ui.state.script.catalog = null;
+  tipBareHost.setAttribute("data-skill", tipBareRealId);
+  const tipNoCatalogLeak = (() => {
     try {
       hoverSkill(tipBareHost);
       return tipHidden() && tipPart("tt-desc") === "";
@@ -34444,14 +34656,36 @@ await clickAndWait($("btn-lobby-pool"));
       return `抛错：${error && error.message}`;
     }
   })();
+  // 棋盘体目录命中 ⇒ 照旧弹（棋盘 / 牌桌行为不变）。
   ui.state.script.board = tipBoardBackup;
+  ui.state.script.catalog = tipCatalogBackup;
   hoverSkill(tipBareHost);
   const tipBareControlShown = tipShown()
     && tipPart("tt-desc") === String((tipBoardBackup.catalog[tipBareRealId] || {}).desc || "");
+  // 编辑器目录已加载（棋盘体没有）⇒ 编辑器行也要弹，正文 = 服务端裁过的 desc。
+  const tipEditorRow = edCatalogPayload.skills.find((row) => row.desc) || {};
+  ui.state.script.board = null;
+  ui.state.script.catalog = { [tipEditorRow.id]: tipEditorRow };
+  tipBareHost.setAttribute("data-skill", tipEditorRow.id);
+  hoverSkill(tipBareHost);
+  const tipEditorShown = tipShown()
+    && tipPart("tt-desc") === String(tipEditorRow.desc || "")
+    && !tipPart("tt-desc").includes("本仓");
+  // 两级都有同一 id 时，正文仍取棋盘体目录那一份（棋盘 / 牌桌优先）。
+  ui.state.script.board = {
+    catalog: { [tipEditorRow.id]: { ...tipEditorRow, desc: "棋盘体目录的正文" } },
+  };
+  hoverSkill(tipBareHost);
+  const tipBoardWins = tipPart("tt-desc") === "棋盘体目录的正文";
+  ui.state.script.board = tipBoardBackup;
+  ui.state.script.catalog = tipCatalogBackup;
+  tipBareHost.setAttribute("data-skill", tipBareRealId);
   leaveSkill(tipBareHost);
-  check("UI1-33 没有目录行的宿主不弹浮层（id 不在目录 / 目录整个没有都一样），有目录行的照旧弹",
-    tipBareHidden && tipNoBoardLeak === true && tipBareControlShown,
-    `无目录行=${tipBareHidden} 无棋盘体=${tipNoBoardLeak} 有目录行=${tipBareControlShown}`);
+  check("UI1-33 两级目录：都没有 ⇒ 不弹；棋盘体命中 ⇒ 照旧弹；编辑器目录已加载 ⇒ 编辑器行也弹且正文 = 裁过的 desc",
+    tipBareHidden && tipNoCatalogLeak === true && tipBareControlShown
+    && tipEditorShown && tipBoardWins,
+    `无目录=${tipBareHidden} 两级都没有=${tipNoCatalogLeak} 棋盘体=${tipBareControlShown}`
+      + ` 编辑器=${tipEditorShown} 棋盘优先=${tipBoardWins}`);
 
   // ---- UI1-32：收起（离开宿主 / 关窗）----
   leaveSkill(tipPickHost);
@@ -35649,5 +35883,362 @@ await clickAndWait($("btn-lobby-pool"));
     `gets=${staleGets.length} sameView=${ui.state.view === viewBeforeStale}`
       + ` session=${ui.state.view && ui.state.view.session_id} cursor=${ui.state.cursor}`);
 }
+
+
+/* ============ M7 票 02：技能价值表编辑面（VT-01…VT-07）============
+ *
+ * 判据分七半（票面验收逐条）：
+ *  VT-01 入口 → 一条 GET → 225 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
+ *  VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求；
+ *  VT-03 右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求；
+ *  VT-04 搜索「关羽」⇒ 只剩关羽的技能；势力复选 ⇒ 并集；「全关」/「全开」；
+ *  VT-05 切槽 ⇒ 一条 `GET ?slot=k`，格子回到该槽的值（本地未保存的改动丢弃）；
+ *  VT-06 「保存到槽位 k」⇒ 一条 POST（body 是全量表）、文件只落差异、回包后 ★ 移到 k；
+ *  VT-07 锁表态：只读 + 横幅 + 放弃键 ⇒ 一条 DELETE，回来后可编辑（再保存一条 POST）。
+ *
+ * 全部走真入口 / 真点击 / 真端点；`runs/` 里先没有存档（价值表可编辑），最后用真建档
+ * 造出锁表态，再用「放弃存档并解锁」删掉它——收尾把本地预设也删掉，回到干净状态。
+ */
+const sv = () => (ui.state.script || {}).values || {};
+const svPayload = () => sv().payload || null;
+const svCells = () => byClass($("script-values-grid"), "script-values-cell");
+const svCell = (id) => svCells()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const svRelicCells = () => byClass($("script-values-relics"), "script-values-cell");
+const svRelicCell = (id) => svRelicCells()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const svSlot = (index) => $(`script-values-slot-${index}`);
+const svKingdom = (kingdom) => $(`script-values-kingdom-${kingdom}`);
+const svRow = (id) => (svPayload().rows || []).find((row) => row.id === id) || null;
+const svRelicRow = (id) => (svPayload().relics || []).find((row) => row.id === id) || null;
+const svInput = (value) => {
+  const node = $("script-values-search");
+  node.value = String(value);
+  (node.listeners.input || []).forEach((fn) => fn({ target: node }));
+  return node;
+};
+const svClickCell = async (cell) => scriptClick(cell);
+const svContextCell = (cell) => fireOn(cell, "contextmenu");
+const svStarText = (slots) => slots.map((index) => String(svSlot(index).textContent)).join(" | ") || "无";
+const svGETs = (from) => calls.slice(from).filter(
+  (call) => call.method === "GET" && call.path.startsWith("/api/script-values"));
+const svPOSTs = (from) => calls.slice(from).filter(
+  (call) => call.method === "POST" && call.path === "/api/script-values/preset");
+
+// ---- VT-01：入口 → 一条 GET → 225 格 + 6 遗物格、★ 在 active 槽 ----
+const svMark = calls.length;
+await scriptClick($("btn-script-values"));
+const svLoadGets = svGETs(svMark);
+const svFirstPayload = svPayload() || {};
+const svActive = Number(svFirstPayload.active);
+const svStarSlots = [0, 1, 2, 3, 4].filter(
+  (index) => String(svSlot(index).textContent).includes("★"));
+check("VT-01 入口 → 一条 GET /api/script-values → 225 格技能 + 6 格遗物、★ 在 active 槽",
+  $("view-script-values").hidden === false
+  && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
+  && (svFirstPayload.rows || []).length === 225
+  && (svFirstPayload.relics || []).length === 6
+  && svCells().length === 225 && svRelicCells().length === 6
+  && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
+  && svSlot(svActive).classList.contains("on"),
+  `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
+    + ` 技能格=${svCells().length} 遗物格=${svRelicCells().length}`
+    + ` active=${svActive} ★=${svStarText(svStarSlots)}`);
+
+// ---- VT-01c：槽数只认服务端 `slot_count`（静态壳 5 颗，多余按钮隐藏 + 提示行说明） ----
+const svSlotVisibleCount = () => [0, 1, 2, 3, 4].filter(
+  (index) => svSlot(index).hidden !== true).length;
+const svSlotCount = svPayload().slot_count;
+const svSlotCountOkay = svSlotCount === 5 && svSlotVisibleCount() === 5;
+svPayload().slot_count = 3;
+vm.runInContext("scriptValuesRender()", context);
+const svThreeShown = [0, 1, 2].every((index) => svSlot(index).hidden !== true);
+const svThreeHidden = [3, 4].every((index) => svSlot(index).hidden === true);
+const svMismatchHint = String($("script-values-hint").textContent);
+svPayload().slot_count = 5;
+vm.runInContext("scriptValuesRender()", context);
+const svSlotRestored = svSlotVisibleCount() === 5;
+check("VT-01c 槽数读服务端 `slot_count`：= 5 ⇒ 五颗全可见；临时改成 3 ⇒ 3/4 隐藏、提示行写「服务端 3 个 / 壳 5 个」",
+  svSlotCountOkay && svThreeShown && svThreeHidden
+  && svMismatchHint.includes("服务端提供 3 个槽位")
+  && svMismatchHint.includes("界面壳固定 5 个")
+  && svSlotRestored,
+  `slot_count=${svSlotCount} 3/4隐藏=${svThreeHidden} 恢复=${svSlotRestored}`
+    + ` 提示="${svMismatchHint}"`);
+
+// ---- VT-08：浮层类别 —— 遗物格「遗物」、技能格「技能」（类别读目录行自己的 kind） ----
+const svTipKind = () => (byClass($("skilltip"), "tt-kind")[0] || {}).textContent;
+const svTipDesc = () => (byClass($("skilltip"), "tt-desc")[0] || {}).textContent;
+const svRelicFirst = (svPayload().relics || [])[0];
+const svRelicFirstCell = svRelicCell(svRelicFirst.id);
+fireDocument("mouseover", { target: svRelicFirstCell });
+const svRelicTipShown = $("skilltip").hidden === false;
+const svRelicTipKind = String(svTipKind() || "");
+const svRelicTipDesc = String(svTipDesc() || "");
+fireDocument("mouseout", { target: svRelicFirstCell, relatedTarget: null });
+const svSkillFirst = (svPayload().rows || [])[0];
+const svSkillFirstCell = svCell(svSkillFirst.id);
+fireDocument("mouseover", { target: svSkillFirstCell });
+const svSkillTipKind = String(svTipKind() || "");
+fireDocument("mouseout", { target: svSkillFirstCell, relatedTarget: null });
+check("VT-08 浮层类别读目录行自己的 kind：遗物格 →「遗物」且正文 = 载荷 desc；技能格 →「技能」",
+  svRelicTipShown && svRelicTipKind === "遗物"
+  && svRelicTipDesc === String(svRelicFirst.desc)
+  && svSkillTipKind === "技能",
+  `遗物格=${svRelicTipKind} 正文匹配=${svRelicTipDesc === svRelicFirst.desc}`
+    + ` 技能格=${svSkillTipKind}`);
+
+// ---- VT-01b：新静态节点只用垫片认识的标签（白名单） ----
+{
+  const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
+    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img"]);
+  const start = html.indexOf('id="view-script-values"');
+  const stop = html.indexOf('id="lobby-window-stash"');
+  const section = html.slice(start, stop).replace(/<!--[\s\S]*?-->/g, "");
+  const seenTags = [...section.matchAll(/<([a-zA-Z][\w-]*)/g)]
+    .map((match) => match[1].toLowerCase());
+  check("VT-01b 价值表视图的静态节点只用垫片认识的标签（不引入新标签、不用图）",
+    start > 0 && stop > start && seenTags.length > 0
+    && seenTags.every((tag) => allowedTags.has(tag))
+    && !section.includes("<img"),
+    `标签=${[...new Set(seenTags)].join(",")}`);
+}
+
+// VT-01 期间顶部固定区的节点必须还是同一批（搜索框 / 槽位键不重铺）。
+const svSearchNode = $("script-values-search");
+const svSlot2Node = svSlot(2);
+
+// ---- VT-02：左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求 ----
+const svToggleId = svPayload().rows[0].id;
+const svZeroMark = calls.length;
+await svClickCell(svCell(svToggleId));
+const svOffCell = svCell(svToggleId);
+const svOffRow = svRow(svToggleId);
+const svOffOkay = svOffCell.classList.contains("off")
+  && svOffCell.getAttribute("data-enabled") === "false"
+  && svOffRow.enabled === false && calls.length === svZeroMark;
+await svClickCell(svOffCell);
+const svOnCell = svCell(svToggleId);
+const svToggleBack = !svOnCell.classList.contains("off")
+  && svOnCell.getAttribute("data-enabled") === "true"
+  && svRow(svToggleId).enabled === true && calls.length === svZeroMark;
+check("VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求",
+  svOffOkay && svToggleBack,
+  `禁用=${svOffOkay} 恢复=${svToggleBack} 请求=${calls.length === svZeroMark}`);
+
+// ---- VT-03：右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求 ----
+const svCycleId = svPayload().rows[0].id;
+const svCycleSeen = [];
+let svCycleOkay = calls.length === svZeroMark;
+for (const expected of ["rare", "epic", "legendary", "common"]) {
+  const event = svContextCell(svCell(svCycleId));
+  const rowNow = svRow(svCycleId);
+  const cellNow = svCell(svCycleId);
+  const price = (svPayload().prices || {})[expected];
+  const okay = event.prevented
+    && rowNow.rarity === expected
+    && cellNow.classList.contains(`sv-rarity-${expected}`)
+    && String(cellNow.textContent).includes(`${price} 铜钱`);
+  if (!okay) svCycleOkay = false;
+  svCycleSeen.push(`${expected}:${okay ? "ok" : "bad"}`);
+}
+check("VT-03 右键一格 ⇒ 普通→稀有→史诗→传说→普通（类名 / 售价跟着变、contextmenu 被挡）；零请求",
+  svCycleOkay,
+  `${svCycleSeen.join(" ")} 请求=${calls.length === svZeroMark}`);
+
+// ---- VT-04：搜索 / 势力并集 / 全关 / 全开；顶部固定区不重铺 ----
+const svSearchNodeStill = $("script-values-search") === svSearchNode;
+svInput("关羽");
+const svGuanyu = svPayload().rows.filter((row) => String(row.owner).includes("关羽"));
+const svGuanyuCells = svCells();
+const svSearchOkay = svGuanyuCells.length === svGuanyu.length
+  && setEquals(svGuanyuCells.map((cell) => cell.getAttribute("data-skill")),
+    svGuanyu.map((row) => row.id));
+await scriptClick(svKingdom("wei"));
+const svWeiIds = svPayload().rows
+  .filter((row) => String(row.owner).includes("关羽") && row.kingdom === "wei")
+  .map((row) => row.id);
+const svWeiCells = svCells();
+const svWeiOkay = svKingdom("wei").getAttribute("aria-pressed") === "true"
+  && setEquals(svWeiCells.map((cell) => cell.getAttribute("data-skill")), svWeiIds);
+await scriptClick(svKingdom("shu"));
+const svUnionIds = svPayload().rows
+  .filter((row) => String(row.owner).includes("关羽")
+    && (row.kingdom === "wei" || row.kingdom === "shu"))
+  .map((row) => row.id);
+const svUnionCells = svCells();
+const svUnionOkay = svKingdom("shu").getAttribute("aria-pressed") === "true"
+  && setEquals(svUnionCells.map((cell) => cell.getAttribute("data-skill")), svUnionIds);
+const svFilteredIds = svUnionIds;
+await scriptClick($("btn-script-values-toggle"));
+const svAllOff = svCells();
+const svAllOffOkay = svAllOff.length === svFilteredIds.length
+  && svAllOff.every((cell) => cell.classList.contains("off"))
+  && String($("btn-script-values-toggle").textContent).startsWith("全开（这次筛出的")
+  && Number(String($("script-values-count").textContent).match(/已禁 (\d+)/)[1])
+    === svFilteredIds.length;
+await scriptClick($("btn-script-values-toggle"));
+const svAllOn = svCells();
+const svAllOnOkay = svAllOn.length === svFilteredIds.length
+  && svAllOn.every((cell) => !cell.classList.contains("off"))
+  && String($("btn-script-values-toggle").textContent).startsWith("全关（这次筛出的");
+check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；「全关 / 全开」作用于筛出的技能",
+  svSearchOkay && svWeiOkay && svUnionOkay && svAllOffOkay && svAllOnOkay
+  && svSearchNodeStill,
+  `搜索=${svGuanyuCells.length}/${svGuanyu.length} 魏=${svWeiCells.length}/${svWeiIds.length}`
+    + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
+    + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
+
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 225 格全部回来。
+svInput("");
+await scriptClick(svKingdom("wei"));
+await scriptClick(svKingdom("shu"));
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 225 格技能全部回来（筛选态不落盘）",
+  svCells().length === 225
+  && svKingdom("wei").getAttribute("aria-pressed") === "false"
+  && svKingdom("shu").getAttribute("aria-pressed") === "false",
+  `格=${svCells().length}`);
+
+// ---- VT-05：切槽 = 一条 `GET ?slot=k`，格子回到该槽的值 ----
+const svSlotRow = svPayload().rows[0].id;
+await svClickCell(svCell(svSlotRow));            // 第 0 槽里的本地改动（未保存）
+const svDirtyOff = svRow(svSlotRow).enabled === false;
+const svSwitchMark = calls.length;
+await scriptClick(svSlot(1));
+const svSwitchGets = svGETs(svSwitchMark);
+const svSlot1Okay = svSwitchGets.length === 1
+  && svSwitchGets[0].path === "/api/script-values?slot=1"
+  && sv().slot === 1 && svSlot(1).classList.contains("on")
+  && svRow(svSlotRow).enabled === true;
+const svSwitchBackMark = calls.length;
+await scriptClick(svSlot(0));
+const svSwitchBackGets = svGETs(svSwitchBackMark);
+const svSlot0Okay = svSwitchBackGets.length === 1
+  && svSwitchBackGets[0].path === "/api/script-values?slot=0"
+  && sv().slot === 0 && svSlot(0).classList.contains("on")
+  && svRow(svSlotRow).enabled === true;
+check("VT-05 切槽 ⇒ 一条 `GET ?slot=k`，格子回到该槽的值（本地未保存的改动丢弃）",
+  svDirtyOff && svSlot1Okay && svSlot0Okay
+  && !svSlot2Node.classList.contains("on"),
+  `GET=${JSON.stringify([...svSwitchGets, ...svSwitchBackGets].map((call) => call.path))}`
+    + ` slot=${sv().slot} 第0格=${svRow(svSlotRow).enabled}`);
+
+// ---- VT-06：保存到槽位 2 ⇒ 一条 POST（全量生效表）、文件只落差异、★ 移到 2 ----
+await scriptClick(svSlot(2));
+const svSaveRowA = svPayload().rows[0].id;
+const svSaveRowB = svPayload().rows[1].id;
+await svClickCell(svCell(svSaveRowA));           // 禁用
+svContextCell(svCell(svSaveRowB));               // 稀有度 +1 档 = rare
+const svSaveMark = calls.length;
+const svBeforeSavePayload = svPayload();
+await scriptClick($("btn-script-values-save"));
+const svSavePosts = svPOSTs(svSaveMark);
+const svPostedTable = (svSavePosts[0] || {}).body || {};
+const svPostedSkills = svPostedTable.table.skills || {};
+const svSaveFile = `${RUNS_DIR}/skill-value-presets.json`;
+const svSavedFile = existsSync(svSaveFile)
+  ? JSON.parse(readFileSync(svSaveFile, "utf8"))
+  : {};
+const svSavedSlot = (svSavedFile.slots || [])[2] || {};
+const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
+const svSaveOkay = svSavePosts.length === 1
+  && svPostedTable.slot === 2
+  && Object.keys(svPostedSkills).length === 225
+  && Object.keys(svPostedTable.table.relics || {}).length === 6
+  && svPostedSkills[svSaveRowA].enabled === false
+  && svPostedSkills[svSaveRowB].rarity === "rare"
+  && svSavedFile.active === 2
+  && setEquals(svSavedSkillIds, [svSaveRowA, svSaveRowB])
+  && (svSavedSlot.skills[svSaveRowA] || {}).enabled === false
+  && (svSavedSlot.skills[svSaveRowB] || {}).rarity === "rare"
+  && svPayload().active === 2 && sv().slot === 2
+  && String(svSlot(2).textContent).includes("★")
+  && !String(svSlot(0).textContent).includes("★");
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 225 + 6 的全量表）；文件只落差异；★ 移到 2",
+  svSaveOkay,
+  `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
+    + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`
+    + ` 文件=${JSON.stringify(svSavedSlot.skills || {})} active=${svSavedFile.active}`);
+
+// ---- VT-07：锁表态（真建档）⇒ 只读 + 横幅 + 放弃键 ⇒ 一条 DELETE，回来后可编辑 ----
+await scriptCall("scriptOpenPicker");
+const svLockScript = (ui.state.script.scripts || [])[0];
+scriptCall("scriptChooseScript", svLockScript.id);
+scriptCall("scriptChooseHero", svLockScript.roster_candidates[0]);
+ui.state.script.overwrite = false;
+await scriptCall("scriptCreateRun");
+const svLockMark = calls.length;
+await scriptClick($("btn-script-values"));
+const svLockGets = svGETs(svLockMark);
+const svLocked = Boolean(svPayload() && svPayload().locked);
+const svLockedBanner = $("script-values-banner").hidden === false
+  && String($("script-values-banner-text").textContent).includes("只读");
+const svLockedCellId = svPayload().rows[0].id;
+const svLockedBefore = svRow(svLockedCellId).enabled;
+const svLockedMark = calls.length;
+await svClickCell(svCell(svLockedCellId));
+const svLockedReadOnly = svRow(svLockedCellId).enabled === svLockedBefore
+  && calls.length === svLockedMark;
+check("VT-07a 存档存在 ⇒ 价值表只读：横幅 + 保存键置灰；左键点格子零动作、零请求",
+  svLockGets.length === 1 && svLocked && svLockedBanner
+  && $("btn-script-values-save").disabled === true
+  && $("btn-script-values-unlock").disabled === false
+  && svLockedReadOnly,
+  `GET=${JSON.stringify(svLockGets.map((call) => call.path))} locked=${svLocked}`
+    + ` 横幅=${svLockedBanner} 只读=${svLockedReadOnly}`);
+
+// 「放弃存档并解锁」：先一条 GET /api/script-save（ok 一态 DELETE 要带 revision），
+// 确认框与开局页那颗同义；「取消」什么都不发生。
+const svUnlockMark = calls.length;
+await scriptClick($("btn-script-values-unlock"));
+const svUnlockSaveGets = calls.slice(svUnlockMark).filter(
+  (call) => call.method === "GET" && call.path === "/api/script-save");
+const svConfirmLabels = Array.from($("script-confirm-actions").children)
+  .map((node) => String(node.textContent).trim());
+const svCancelMark = calls.length;
+await scriptClick(scriptConfirmAction("取消"));
+const svCancelOkay = calls.length === svCancelMark && $("script-confirm").hidden === true
+  && svPayload().locked === true;
+check("VT-07b 放弃键先取存档（GET /api/script-save），确认框有「确认 / 取消」；取消 = 零请求、仍只读",
+  svUnlockSaveGets.length === 1
+  && ["确认", "取消"].every((label) => svConfirmLabels.includes(label))
+  && svCancelOkay,
+  `saveGET=${svUnlockSaveGets.length} 按钮=${svConfirmLabels.join("/")} 取消=${svCancelOkay}`);
+
+const svDeleteMark = calls.length;
+await scriptClick($("btn-script-values-unlock"));
+await scriptClick(scriptConfirmAction("确认"));
+const svDeleteCalls = calls.slice(svDeleteMark).filter(
+  (call) => call.method === "DELETE" && call.path.startsWith("/api/script-save"));
+const svAfterUnlockGets = calls.slice(svDeleteMark).filter(
+  (call) => call.method === "GET" && call.path.startsWith("/api/script-values"));
+check("VT-07c 确认放弃 ⇒ 一条 DELETE /api/script-save?expected_revision=N，随后重取载荷：可编辑",
+  svDeleteCalls.length === 1
+  && svDeleteCalls[0].path.includes("expected_revision=")
+  && svAfterUnlockGets.length === 1
+  && svPayload().locked === false
+  && $("script-values-banner").hidden === true
+  && $("btn-script-values-save").disabled === false
+  && !existsSync(SCRIPT_SAVE_FILE),
+  `DELETE=${JSON.stringify(svDeleteCalls.map((call) => call.path))}`
+    + ` GET=${svAfterUnlockGets.length} locked=${svPayload().locked}`);
+
+// 解锁后**再保存一条 POST**：只读态真的解开了（不是只把横幅藏掉）。
+const svFinalRow = svPayload().rows.find((row) => row.enabled).id;
+await svClickCell(svCell(svFinalRow));
+const svFinalMark = calls.length;
+await scriptClick($("btn-script-values-save"));
+const svFinalPosts = svPOSTs(svFinalMark);
+check("VT-07d 解锁后可编辑：再点一格 + 保存 = 一条 POST（只读态真的解开）",
+  svFinalPosts.length === 1
+  && svFinalPosts[0].body.table.skills[svFinalRow].enabled === false
+  && svPayload().locked === false,
+  `POST=${svFinalPosts.length} 行=${JSON.stringify(svFinalPosts[0] && svFinalPosts[0].body.slot)}`);
+
+// 收尾：删掉本地预设（下一次跑从干净状态开始；烟测的 runs 目录本来也是临时的）。
+if (existsSync(svSaveFile)) unlinkSync(svSaveFile);
+check("VT-07e 收尾干净：无存档、本地预设已删",
+  !existsSync(SCRIPT_SAVE_FILE) && !existsSync(svSaveFile),
+  `save=${existsSync(SCRIPT_SAVE_FILE)} presets=${existsSync(svSaveFile)}`);
 
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

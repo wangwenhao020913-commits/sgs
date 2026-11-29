@@ -700,6 +700,71 @@
   </div>
 </main>
 
+<!-- M7 票 02：技能价值表编辑面（spec §1 D1–D4 / §3.2）。位置纪律：在编辑器视图**之后**，
+     绝不插在牌桌视图与回放视图之间（那两处 main 的 id 是烟测字符串切片的锚点，故这里连
+     注释里都不写它们）。判据全在 `GET /api/script-values` 的回包上：
+       · 顶部固定区（**静态节点，永不重铺**）= 检索框 + 五颗势力复选键（标签由
+         `lobby.js:KINGDOM_LABELS` 填，静态 markup 里一个汉字都不写）+ 全开 / 全关键 +
+         读数 + 五个槽位键 + 保存键。槽位键的 ★ = active、高亮 = 正在编辑。
+       · 列表区（内滚）= 225 格技能网格 + 6 条遗物（遗物只有启用 / 禁用）。
+       · 只读态（`payload.locked`）：横幅 + 「放弃存档并解锁」（删档确认与开局页那颗同义）。
+     价格 / 权重只在图例与格子里**展示**（数字全来自服务端 `prices` / `weights`），
+     前端不乘价、不写第二份常数。新静态节点只用垫片认识的标签（VT-01 的标签白名单）。 -->
+<main id="view-script-values" class="view page-view design-canvas" hidden>
+  <div id="script-values-topbar" class="topbar page-topbar">
+    <div class="topbar-left">
+      <span id="script-values-crumb" class="tag">技能价值表</span>
+      <span id="script-values-source" class="dim">一张表两用：商店价 = 满包折价；价与权重只展示、不可编辑。</span>
+    </div>
+    <div class="topbar-center"></div>
+    <div class="topbar-right">
+      <button id="script-values-nav-lobby" class="tab" type="button">开局</button>
+      <button id="script-values-nav-table" class="tab" type="button" disabled>牌桌</button>
+      <button id="script-values-nav-replay" class="tab" type="button">回放</button>
+    </div>
+  </div>
+  <div class="page-body script-values-body">
+    <div id="script-values-banner" class="script-values-banner" hidden>
+      <span id="script-values-banner-text" class="dim">存档存在 ⇒ 价值表只读；解锁 = 结束本轮或放弃存档。</span>
+      <button id="btn-script-values-unlock" type="button">放弃存档并解锁</button>
+    </div>
+    <div id="script-values-top" class="script-values-top">
+      <div class="row script-values-line">
+        <input id="script-values-search" class="script-values-search" type="search"
+               autocomplete="off" spellcheck="false"
+               placeholder="搜索技能名 / 拥有者 / id（如「武圣」「关羽」）">
+        <div id="script-values-kings" class="script-values-kings" role="group" aria-label="势力筛选">
+          <button id="script-values-kingdom-wei" type="button" class="kbtn" data-kingdom="wei" aria-pressed="false"></button>
+          <button id="script-values-kingdom-shu" type="button" class="kbtn" data-kingdom="shu" aria-pressed="false"></button>
+          <button id="script-values-kingdom-wu" type="button" class="kbtn" data-kingdom="wu" aria-pressed="false"></button>
+          <button id="script-values-kingdom-qun" type="button" class="kbtn" data-kingdom="qun" aria-pressed="false"></button>
+          <button id="script-values-kingdom-shen" type="button" class="kbtn" data-kingdom="shen" aria-pressed="false"></button>
+        </div>
+        <button id="btn-script-values-toggle" type="button" class="allbtn">全关</button>
+        <span id="script-values-count" class="script-values-count dim"></span>
+      </div>
+      <div class="row script-values-line">
+        <div id="script-values-slots" class="script-values-slots" role="group" aria-label="价值表的五个槽位">
+          <button id="script-values-slot-0" type="button" class="slotbtn" data-slot="0">槽位 1</button>
+          <button id="script-values-slot-1" type="button" class="slotbtn" data-slot="1">槽位 2</button>
+          <button id="script-values-slot-2" type="button" class="slotbtn" data-slot="2">槽位 3</button>
+          <button id="script-values-slot-3" type="button" class="slotbtn" data-slot="3">槽位 4</button>
+          <button id="script-values-slot-4" type="button" class="slotbtn" data-slot="4">槽位 5</button>
+        </div>
+        <button id="btn-script-values-save" type="button">保存到槽位 1</button>
+        <span id="script-values-hint" class="dim"></span>
+      </div>
+      <p id="script-values-error" class="script-reason" hidden></p>
+      <p id="script-values-legend" class="dim"></p>
+    </div>
+    <div id="script-values-list" class="script-values-list">
+      <div id="script-values-grid" class="script-values-grid" aria-label="技能价值表"></div>
+      <h3 id="script-values-relics-title" class="script-values-relics-title">遗物：只有启用 / 禁用</h3>
+      <div id="script-values-relics" class="script-values-relics" aria-label="遗物价值表"></div>
+    </div>
+  </div>
+</main>
+
 <!-- 开局页三块面板的**寄存格**（ui-one-screen 票 03 / spec A5）：窗**没开**时它们住在这里，
      工具行三键一点就把对应的那一块搬进下面那扇唯一的窗（`lobby.js:openLobbyWindow`）。
      位置纪律：仍在**所有 `<main>` 之外**（与窗壳同一个姿势，不会随哪个 view 的显隐被藏掉），
@@ -722,9 +787,11 @@
       <span id="script-hint" class="dim"></span>
     </div>
     <!-- M7 票 25：剧本编辑器的入口（新视图在回放页之后；本键只切页，读库由编辑器自己发）。
-         入口放在剧本面板里而不是导航三键里：编辑器是作者面，不是第四种玩家页面。 -->
+         入口放在剧本面板里而不是导航三键里：编辑器是作者面，不是第四种玩家页面。
+         M7 票 02：技能价值表就在它旁边——同样是作者面，同样只切页，取数由价值表视图自己发。 -->
     <div class="row">
       <button id="btn-script-editor" type="button" class="ghost">剧本编辑器</button>
+      <button id="btn-script-values" type="button" class="ghost">技能价值表</button>
       <span class="dim">编辑剧本库（新建 / 改库 / 校验；与棋盘共用同一份节点图渲染器）</span>
     </div>
     <!-- 摘要行（`ok` 才有）：剧本名 · 大节 `layer_index+1`/总数 · 已结算节点数 · 铜钱 · saved_at。
@@ -916,6 +983,10 @@
      校验面板）。节点图调 `script-board.js` 那一份共用渲染器（`mode: "editor"`，不画状态色）；
      删除确认复用 `script-lobby.js` 的唯一模态壳。`wireScriptEditor()` 在 main.js 里接线。 -->
 <script src="script-editor.js"></script>
+<!-- M7 票 02：技能价值表编辑面（GET/POST /api/script-values… + 5 槽 active + 新视图）。
+     接在编辑器之后（同一张票族；浮层的第二目录来源 `state.script.catalog` 也由这份按进页
+     载荷填）。`wireScriptValues()` 在 main.js 的 wire() 里接线。 -->
+<script src="script-values.js"></script>
 <!-- ui-one-screen 票 06：技能详情浮层（一层全局 DOM + `document` 上那一组三条委托监听）。
      排在整备面之后：它读同一份目录行（`catalog[id].desc`，票 01 的服务端裁切结果）与
      整备面的类别 / 价格显示口（`SCRIPT_ITEM_KIND_LABELS` / `scriptPriceText`），不抄第二份。

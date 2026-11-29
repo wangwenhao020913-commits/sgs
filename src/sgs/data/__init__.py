@@ -132,6 +132,8 @@ from .rule_config import (
 )
 from .scripts import (
     KNOWN_SCRIPT_SCHEMA_VERSIONS,
+    MAX_TEMPLATE_INITIAL_SKILLS,
+    MAX_TEMPLATE_SKILLS,
     SCRIPT_LIBRARY_FILENAME,
     SCRIPT_SCHEMA_VERSION,
     Battle,
@@ -283,7 +285,11 @@ __all__ = (
     "validate_rule_config",
     "validate_skill_values",
     # M7 票 14：剧本库（数据面）。库头版本 / 文件名 / 实体 / 三段门的纯校验器与两个加载路。
+    # M7 票 03：模板技能预算的两张常量（主角 4 / AI 座位 6）随剧本库同层导出，
+    # ``PveConfig`` 与 ``script.compile`` 都只经本公开面取它们。
     "KNOWN_SCRIPT_SCHEMA_VERSIONS",
+    "MAX_TEMPLATE_INITIAL_SKILLS",
+    "MAX_TEMPLATE_SKILLS",
     "SCRIPT_LIBRARY_FILENAME",
     "SCRIPT_SCHEMA_VERSION",
     "Battle",

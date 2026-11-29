@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -65,10 +65,11 @@ _ROUND_BASED: frozenset[PveVictoryKind] = frozenset(
 _PVE_SIDES: frozenset[Identity] = frozenset({Identity.ALLY, Identity.ENEMY})
 """PvE 的阵营**值域**：身份局的四值在这里没有位置（票 01 §1「只许 ALLY / ENEMY」）。"""
 
-_MAX_GRANTS_PER_SEAT: Mapping[str, int] = {"skill": 4, "relic": 6}
-"""每座位的授予上限（M7 票 09；票 02 §10.5）：技能 = 4 条出战槽、遗物 = 6 件遗物栏。
+_MAX_RELIC_GRANTS_PER_SEAT: Final = 6
+"""每座位的**遗物**上限（M7 票 09 / 票 02 §10.5）：6 件遗物栏。
 
-**逐座位**算，不是全场总量：两座各 4 条出战技能是合法的（8 条）。
+技能的上限另有一对常量（按座位角色分岔，票 03 D7）：它们只住 ``sgs.data.scripts``，
+见 :func:`_max_skill_grants_per_seat`。遗物与技能都是**逐座位**算，不是全场总量。
 """
 
 _MAX_SEAT_HP = 99
@@ -98,6 +99,18 @@ def _catalog_skill_ids() -> frozenset[str]:
     return frozenset(CATALOG)
 
 
+def _max_skill_grants_per_seat(*, seat: int, principal: int) -> int:
+    """一个座位能拿几条**技能**授予：主角 4（出战槽）、非主角 6（票 03 D7）。
+
+    **延迟 import** 同理：``sgs.data.scripts`` 反向依赖本模块（``PveVictory`` / 座位角色
+    门），模块级 import 会成环；两张常量仍只住 ``scripts.py`` 一处，库校验与
+    ``script.compile`` 也 import 它们。
+    """
+    from .scripts import MAX_TEMPLATE_INITIAL_SKILLS, MAX_TEMPLATE_SKILLS
+
+    return MAX_TEMPLATE_INITIAL_SKILLS if seat == principal else MAX_TEMPLATE_SKILLS
+
+
 class PveVictory(BaseModel):
     """逐场胜负条件：条件本身 + 它的参数（``rounds``）。
 
@@ -117,8 +130,8 @@ class SkillGrant(BaseModel):
     """战斗开局授予的一项技能 / 遗物（位置由票 01 §9 钉在 header 里）。
 
     字段形状照票 03 §3 / 票 09：``{seat, kind, id}``。**校验矩阵已落地**（M7 票 09，
-    见 :meth:`PveConfig._grants_fit_the_growth_limits`）：每座技能 ≤4、遗物 ≤6、
-    ``id`` 在 ``CATALOG`` 里、无重复、遗物只授主角、座位在表内。
+    见 :meth:`PveConfig._grants_fit_the_growth_limits`）：主角技能 ≤4 / 非主角技能 ≤6、
+    遗物每座 ≤6、``id`` 在 ``CATALOG`` 里、无重复、遗物只授主角、座位在表内。
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -329,7 +342,8 @@ class PveConfig(BaseModel):
         1. ``seat`` 落在 ``[0, len(identities))``——越界座位会在 ``build_initial`` 变成越界写；
         2. ``id`` 在 ``CATALOG`` 里（**两档来源同一条判据**：``kind`` 只说这条 id 走哪根
            载体，不改变"它必须是已登记的技能 / 遗物"这个要求）；
-        3. 每座位的技能 ≤ 4、遗物 ≤ 6（逐座位，不是全场总量）；
+        3. 每座位的技能：主角 ≤ 4、非主角（AI 队友 / 敌人）≤ 6；遗物每座 ≤ 6（逐座位，
+           不是全场总量；技能上限按**座位角色**分岔，票 03 D7）；
         4. 同一座位的同一 ``id`` 只许出现一次（跨 ``kind`` 也算重复：同一条效果不能既算
            出战技能又算遗物）；
         5. 遗物**只授给主角座位**——遗物栏属于玩家本人，AI 队友 / 敌人不拿遗物；
@@ -360,13 +374,20 @@ class PveConfig(BaseModel):
         for grant in self.grants:
             key = (grant.seat, grant.kind)
             counts[key] = counts.get(key, 0) + 1
-            limit = _MAX_GRANTS_PER_SEAT[grant.kind]
+            if grant.kind == "relic":
+                limit = _MAX_RELIC_GRANTS_PER_SEAT
+                label, unit = "遗物", "件"
+                scope = f"每座遗物栏 {_MAX_RELIC_GRANTS_PER_SEAT} 件"
+            else:
+                limit = _max_skill_grants_per_seat(
+                    seat=grant.seat, principal=self.principal
+                )
+                label, unit = "技能", "条"
+                scope = "主角 4 / AI 座位 6（4 条初始 + 最多 2 条随机）"
             if counts[key] > limit:
-                label = "技能" if grant.kind == "skill" else "遗物"
                 raise ValueError(
-                    f"座位 {grant.seat} 的{label}授予最多 {limit} "
-                    f"{'条' if grant.kind == 'skill' else '件'}（实得 {counts[key]}）："
-                    f"逐座位上限，不是全场总量"
+                    f"座位 {grant.seat} 的{label}授予最多 {limit} {unit}"
+                    f"（实得 {counts[key]}）：{scope}，逐座位上限，不是全场总量"
                 )
         seen: set[tuple[int, str]] = set()
         for grant in self.grants:

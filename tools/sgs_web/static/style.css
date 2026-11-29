@@ -2967,6 +2967,31 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-refs { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .script-editor-edge-label { font-weight: 600; }
 .script-editor-edge-cond { color: #7b7266; }
+/* 技能选择器（票 01）：两处表单共用的检索框 + 结果列表；列表内滚、最多一屏。 */
+.script-editor-skill-picker { align-items: flex-start; }
+.script-editor-skill-picker-body {
+  display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0;
+}
+.script-editor-skill-search { width: 100%; }
+.script-editor-skill-search:disabled { opacity: .45; cursor: not-allowed; }
+.script-editor-skill-results {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: calc(160 * var(--dsu)); overflow-y: auto;
+}
+.script-editor-skill-result {
+  text-align: left; font: inherit; font-size: 12px; padding: 3px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--card); cursor: pointer;
+}
+.script-editor-skill-result:hover:not(.dis) {
+  border-color: var(--accent); background: var(--accent-soft);
+}
+.script-editor-skill-result.dis { opacity: .42; cursor: not-allowed; }
+.script-editor-skill-owner { color: #5b544b; }
+.script-editor-skill-id { color: #7b7266; }
+.script-editor-skill-count { margin-left: auto; color: #8a6a1f; font-weight: 600; }
+.script-editor-skill-hint { margin: 2px 0; font-size: 12px; color: #7b7266; }
+.script-editor-skill-unavailable { color: #b3261e; }
+.script-editor-skill-full { color: #8a6a1f; }
 .script-editor-tree { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
 .script-editor-tree-layer {
   text-align: left; font-size: 13px; padding: 4px 8px; border-radius: 8px;
@@ -2976,3 +3001,265 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-reference { font-size: 12px; padding: 3px 0; border-top: 1px dashed var(--line); color: #8d3a3a; }
 .script-editor-reference:first-child { border-top: none; }
 .script-editor-random-hint { font-size: 12px; color: #8a6a1f; }
+
+/* ==========================================================================
+ * M7 票 02：技能价值表编辑面（spec §1 D3 / A2）
+ *
+ * 与将池预设同形：顶部是**固定区**（静态节点，永不重铺，检索串 / 复选态不因重绘丢），
+ * 列表是**唯一内滚区**。格子按稀有度上色、被禁变灰；价与权重只展示（数字来自服务端）。
+ * ------------------------------------------------------------------------- */
+.script-values-body {
+  display: flex; flex-direction: column; gap: calc(10 * var(--dsu)); min-height: 0;
+}
+/* 只读横幅（存档存在）：一眼看得见，且**不**吃下面的置灰。 */
+.script-values-banner {
+  flex: 0 0 auto; display: flex; align-items: center; gap: calc(10 * var(--dsu));
+  padding: calc(8 * var(--dsu)) calc(12 * var(--dsu));
+  border: 1px solid var(--accent); border-radius: calc(8 * var(--dsu));
+  background: var(--accent-soft);
+}
+.script-values-banner .dim { color: var(--ink); }
+/* 固定筛选区：不参与伸缩、不自己滚（与 `.pool-panel .pool-fixed` 同一条纪律）。 */
+.script-values-top {
+  flex: 0 0 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
+  padding-bottom: calc(8 * var(--dsu)); border-bottom: 1px solid var(--line);
+}
+.script-values-line {
+  display: flex; align-items: center; gap: calc(8 * var(--dsu));
+  flex-wrap: nowrap; min-width: 0; margin-top: 0;
+}
+/* 检索框：静态节点，`input` 事件只重绘列表与读数（不重铺它自己）。 */
+.script-values-search {
+  font: inherit; font-size: var(--f12); height: calc(30 * var(--dsu));
+  width: calc(300 * var(--dsu)); flex: 0 1 calc(300 * var(--dsu)); min-width: 0;
+  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
+  padding: 0 calc(10 * var(--dsu)); background: #fff;
+}
+.script-values-kings { display: flex; align-items: center; gap: calc(6 * var(--dsu)); flex: 0 0 auto; }
+/* 势力复选：选中态用既有墨色（与将池筛选同一套观感），不新增颜色表。 */
+.script-values-kings .kbtn {
+  font: inherit; font-size: var(--f12); padding: calc(2 * var(--dsu)) calc(12 * var(--dsu));
+  border: 1px solid var(--line); border-radius: calc(7 * var(--dsu));
+  background: #fff; color: var(--dim); cursor: pointer;
+}
+.script-values-kings .kbtn[aria-pressed="true"] {
+  background: var(--ink); border-color: var(--ink); color: #fff;
+}
+.script-values-line .allbtn { margin-left: auto; flex: 0 0 auto; }
+.script-values-count {
+  font-size: var(--f11); color: var(--dim);
+  flex: 0 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+/* 五个槽位键：高亮 = 正在编辑；★ = 生效槽（服务端 `payload.active`）。 */
+.script-values-slots { display: flex; align-items: center; gap: calc(6 * var(--dsu)); flex: 0 0 auto; }
+.script-values-slots .slotbtn {
+  font: inherit; font-size: var(--f12); padding: calc(2 * var(--dsu)) calc(10 * var(--dsu));
+  border: 1px solid var(--line); border-radius: calc(7 * var(--dsu));
+  background: #fff; color: var(--dim); cursor: pointer;
+}
+.script-values-slots .slotbtn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+.script-values-slots .slotbtn.active-slot { font-weight: 700; }
+.script-values-list {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
+  padding-top: calc(6 * var(--dsu));
+}
+.script-values-grid, .script-values-relics {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(150 * var(--dsu)), 1fr));
+  gap: calc(6 * var(--dsu));
+}
+/* 一格 = 技能名 + 灰字拥有者 + 售价；`data-skill` 是浮层宿主。 */
+.script-values-cell {
+  position: relative; isolation: isolate;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: calc(6 * var(--dsu)) calc(8 * var(--dsu));
+  border: 1px solid var(--line); border-left-width: calc(4 * var(--dsu));
+  border-radius: calc(8 * var(--dsu)); background: var(--card); color: var(--ink);
+  text-align: left; font: inherit; font-size: var(--f12); min-width: 0; cursor: pointer;
+}
+.script-values-cell .script-values-name { font-weight: 600; }
+.script-values-cell .script-values-owner { font-size: var(--f11); color: var(--dim); }
+.script-values-cell .script-values-price { font-size: var(--f11); color: #7b7266; }
+/* 文本压在特效层上面（层都在 0 / 1 / 2px 的绝对定位里，见下方 `sv-*` 规则）。 */
+.script-values-cell .script-values-name,
+.script-values-cell .script-values-owner,
+.script-values-cell .script-values-price { position: relative; z-index: 3; }
+/* 稀有度材质：左→右的色相渐变（静态部分只画一次；动效见 `sv-*` 规则）。 */
+.script-values-cell.sv-rarity-common { border-left-color: #8a8a8a; }
+.script-values-cell.sv-rarity-rare {
+  border-left-color: #2f6fbf;
+  background-image: linear-gradient(
+    90deg,
+    rgba(47, 111, 191, .34) 0%,
+    rgba(47, 111, 191, .18) 38%,
+    rgba(47, 111, 191, .05) 72%,
+    rgba(47, 111, 191, 0) 100%
+  );
+}
+.script-values-cell.sv-rarity-epic {
+  border-left-color: #8a4fbf;
+  background-image: linear-gradient(
+    90deg,
+    rgba(138, 79, 191, .42) 0%,
+    rgba(138, 79, 191, .22) 38%,
+    rgba(138, 79, 191, .07) 72%,
+    rgba(138, 79, 191, 0) 100%
+  );
+  box-shadow: inset 0 0 0 1px rgba(138, 79, 191, .26);
+}
+.script-values-cell.sv-rarity-legendary {
+  border-left-color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    rgba(232, 110, 118, .52) 0%,
+    rgba(242, 187, 86, .44) 18%,
+    rgba(126, 211, 168, .34) 38%,
+    rgba(112, 170, 232, .28) 58%,
+    rgba(178, 138, 226, .20) 78%,
+    rgba(255, 253, 248, 0) 100%
+  );
+}
+.script-values-cell.sv-rarity-legendary .script-values-price { color: #8f5f14; font-weight: 700; }
+/* 悬停只加一层静态光晕（指针离开即消失，不增加常驻层）。 */
+.script-values-cell.sv-rarity-rare:hover {
+  box-shadow: 0 0 calc(12 * var(--dsu)) rgba(47, 111, 191, .28);
+}
+.script-values-cell.sv-rarity-epic:hover {
+  box-shadow:
+    inset 0 0 0 1px rgba(138, 79, 191, .42),
+    0 0 calc(14 * var(--dsu)) rgba(138, 79, 191, .34);
+}
+/* 被禁 = 变灰（右键循环稀有度仍可用，但灰是这一格的当前事实）。 */
+.script-values-cell.off { opacity: .45; filter: grayscale(1); }
+.script-values-cell.sv-relic { border-left-color: var(--line); }
+
+/* --------------------------------------------------------------------------
+ * 传说 C 档：整卡炫彩 + 常驻左→右扫光；史诗：呼吸光晕。
+ *
+ * 用户 2026-11-30 裁定取 C 档（成本最高的一档），但保留三条护栏：
+ *  - 只有 `script-values.js:scriptValuesMountFx` 判为可见的格子才有 `.is-live`；
+ *  - 动画只碰 `transform` / `opacity`（`background-position` / `filter` 一概不碰）；
+ *  - `.off` / 页面隐藏 / 锁定 / `prefers-reduced-motion` 全部停。
+ * 静态材质（左→右渐变、2px 环、纸面）照常画，停的只是动效。
+ * ----------------------------------------------------------------------- */
+.script-values-grid {
+  /* 环用的横向虹膜；conic 是整卡旋转的炫彩。两份定义都只写在这里。 */
+  --sv-foil: linear-gradient(
+    90deg,
+    #ef6f73 0%, #f2c14e 20%, #7ed3a4 40%, #5aa9e6 62%, #9b7be0 82%, #ef6f73 100%
+  );
+  --sv-conic: conic-gradient(
+    from 210deg at 50% 50%,
+    #ef6f73, #f2c14e, #7ed3a4, #5aa9e6, #9b7be0, #ef6f73
+  );
+}
+.script-values-cell .sv-halo {
+  position: absolute; inset: -1px; border-radius: calc(9 * var(--dsu));
+  pointer-events: none; z-index: 0; opacity: .62;
+  box-shadow:
+    0 0 0 1px var(--sv-halo-ring),
+    0 0 calc(16 * var(--dsu)) calc(2 * var(--dsu)) var(--sv-halo-glow);
+}
+.script-values-cell.sv-rarity-epic {
+  --sv-halo-ring: rgba(138, 79, 191, .34);
+  --sv-halo-glow: rgba(138, 79, 191, .38);
+}
+.script-values-cell.sv-rarity-legendary {
+  --sv-halo-ring: rgba(239, 111, 115, .55);
+  --sv-halo-glow: rgba(90, 169, 230, .45);
+}
+/* 传说：2px 虹膜环已经在最外沿，光晕只留柔光，不再叠一道硬 1px 红边。 */
+.script-values-cell.sv-rarity-legendary .sv-halo {
+  opacity: .75;
+  box-shadow: 0 0 calc(18 * var(--dsu)) calc(3 * var(--dsu)) var(--sv-halo-glow);
+}
+/* 整卡炫彩：一个裁切层（`sv-prism`）里放 旋转 conic / 纸面 / 扫光。 */
+.script-values-cell .sv-prism {
+  position: absolute; inset: calc(-1 * var(--dsu)); left: calc(-4 * var(--dsu));
+  border-radius: calc(9 * var(--dsu));
+  overflow: hidden; pointer-events: none; z-index: 1;
+}
+.script-values-cell .sv-prism-spin {
+  position: absolute; left: 50%; top: 50%; width: 260%; height: auto;
+  aspect-ratio: 1; border-radius: 50%;
+  background-image: var(--sv-conic);
+  transform: translate(-50%, -50%) rotate(0deg);
+}
+.script-values-cell .sv-prism-veil {
+  position: absolute; inset: calc(1 * var(--dsu));
+  border-radius: calc(8 * var(--dsu));
+  background: rgba(255, 253, 248, .70);
+}
+.script-values-cell .sv-sheen {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 55%;
+  background: linear-gradient(
+    115deg,
+    rgba(255, 255, 255, 0) 30%,
+    rgba(255, 255, 255, .38) 50%,
+    rgba(255, 255, 255, 0) 70%
+  );
+  transform: translateX(-180%) skewX(-14deg);
+}
+/* 2px 全边虹膜环：静态一条；`mask` 只留边框那一圈。 */
+.script-values-cell .sv-ring {
+  position: absolute; inset: calc(-1 * var(--dsu)); left: calc(-4 * var(--dsu));
+  border-radius: calc(9 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid transparent;
+  background: var(--sv-foil) border-box;
+  -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none; z-index: 4;
+}
+/* 动效：只有可见格（`.is-live`）。 */
+.script-values-cell.is-live .sv-prism-spin {
+  animation: sv-prism-spin 16s linear infinite;
+}
+.script-values-cell.is-live .sv-sheen {
+  animation: sv-sheen-pass 8.5s ease-in-out infinite;
+}
+.script-values-cell.is-live.sv-rarity-epic .sv-halo {
+  animation: sv-halo-breathe 4.6s ease-in-out infinite;
+}
+/* 同批格子错开相位（按格子在网格里的位置分组，不写 inline style）。 */
+.script-values-cell:nth-child(3n+2) .sv-prism-spin { animation-delay: -5.3s; }
+.script-values-cell:nth-child(3n) .sv-prism-spin { animation-delay: -10.7s; }
+.script-values-cell:nth-child(3n+2) .sv-sheen { animation-delay: -2.8s; }
+.script-values-cell:nth-child(3n) .sv-sheen { animation-delay: -5.6s; }
+.script-values-cell:nth-child(3n+2) .sv-halo { animation-delay: -1.6s; }
+.script-values-cell:nth-child(3n) .sv-halo { animation-delay: -3.1s; }
+@keyframes sv-prism-spin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes sv-sheen-pass {
+  0%, 46% { transform: translateX(-180%) skewX(-14deg); }
+  72%, 100% { transform: translateX(340%) skewX(-14deg); }
+}
+@keyframes sv-halo-breathe {
+  0%, 100% { opacity: .40; }
+  50% { opacity: .95; }
+}
+/* 停：被禁 / 页面隐藏 / 锁定（含只读横幅那一态）。 */
+.script-values-cell.off .sv-prism-spin,
+.script-values-cell.off .sv-sheen,
+.script-values-cell.off .sv-halo { animation: none; }
+#view-script-values[hidden] .sv-prism-spin,
+#view-script-values[hidden] .sv-sheen,
+#view-script-values[hidden] .sv-halo { animation: none; }
+#view-script-values.locked .sv-prism-spin,
+#view-script-values.locked .sv-sheen,
+#view-script-values.locked .sv-halo { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .script-values-cell .sv-prism-spin,
+  .script-values-cell .sv-sheen,
+  .script-values-cell .sv-halo { animation: none !important; }
+}
+.script-values-relics-title { margin: calc(6 * var(--dsu)) 0 0; }
+.script-values-empty { margin: 0; font-size: var(--f11); color: var(--dim); }
+/* 只读态：整块置灰（横幅与放弃键除外）。 */
+#view-script-values.locked .script-values-top,
+#view-script-values.locked .script-values-list { opacity: .55; filter: grayscale(.8); }

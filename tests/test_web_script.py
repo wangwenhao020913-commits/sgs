@@ -33,8 +33,11 @@ def _bootstrap() -> None:
 _bootstrap()
 
 from sgs.data import (  # noqa: E402
+    RELIC_PRICE,
+    SKILL_VALUE_PRESET_SLOTS,
     Battle,
     Grid,
+    Kingdom,
     Layer,
     Node,
     PveVictory,
@@ -1308,3 +1311,257 @@ def test_a_frozen_value_table_wins_over_the_local_preset(registry, runs_dir: Pat
     assert reopened["run_id"] == f"{SEED + 1}-1"
     restocked = entered(registry, reopened["run_id"], "shop", reopened["revision"])[1]
     assert restocked["pending"]["spec"]["stock"]["skills"], "本地预设恢复 ⇒ 商店有货"
+
+
+# ---------------------------------------------------------------------------
+# 技能目录端点（M7 票 01）：HTTP 形状 / 只读 / 未知路径照旧 404
+# ---------------------------------------------------------------------------
+
+
+def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: Path) -> None:
+    """`GET /api/skill-catalog` = 200 + `{"skills": [...]}`，且一个字节都不写盘。
+
+    目录内容（229 条 / 集合 / desc）归 ``tests/test_web_skill_catalog.py``；这里只钉
+    **HTTP 形状**与"新增这一条路由没有把未知路径吞掉"：未知的剧本资源仍走 404。
+    """
+    before = sorted(path.name for path in runs_dir.iterdir())
+
+    status, body = call(registry, "GET", "/api/skill-catalog")
+    assert status == 200
+    assert list(body) == ["skills"], f"回包形状只有 skills 一个键：{sorted(body)}"
+    assert isinstance(body["skills"], list) and len(body["skills"]) == 229
+    assert all(isinstance(row, dict) and row.get("id") for row in body["skills"])
+    assert sorted(path.name for path in runs_dir.iterdir()) == before, "GET 不许写盘"
+    assert not list(runs_dir.rglob("*.tmp")), "GET 不许留下临时文件"
+
+    assert call(registry, "GET", "/api/script-library/no-such-table")[0] == 404, (
+        "新增技能目录路由之后，未知路径仍必须是 404（不许变成兜底）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# I. 技能价值表编辑面（M7 票 02）：GET /api/script-values + POST …/preset
+#    GET 的形状 / 槽位切换 / POST 只落差异 + active / 锁表 409 / 非法载荷 400。
+# ---------------------------------------------------------------------------
+
+
+def _value_table_body(payload: dict) -> dict:
+    """GET 载荷 → POST 认的**全量生效表**（skills 逐条 enabled/rarity + relics 逐条 enabled）。"""
+    return {
+        "skills": {
+            row["id"]: {"enabled": row["enabled"], "rarity": row["rarity"]}
+            for row in payload["rows"]
+        },
+        "relics": {row["id"]: row["enabled"] for row in payload["relics"]},
+    }
+
+
+def _presets_path(runs_dir: Path) -> Path:
+    return runs_dir / "skill-value-presets.json"
+
+
+def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
+    registry, runs_dir: Path
+) -> None:
+    """GET 形状：5 槽摘要 + 225 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
+    status, body = call(registry, "GET", "/api/script-values")
+
+    assert status == 200
+    assert body["slot_count"] == SKILL_VALUE_PRESET_SLOTS == 5
+    assert body["active"] == 0
+    assert body["locked"] is False
+    assert [slot["index"] for slot in body["slots"]] == [0, 1, 2, 3, 4]
+    assert [slot["differences"] for slot in body["slots"]] == [0] * 5
+    assert [slot["active"] for slot in body["slots"]] == [True, False, False, False, False]
+
+    base = load_skill_values()
+    table = registry.script.value_table()
+    assert len(body["rows"]) == 225
+    assert {row["id"] for row in body["rows"]} == set(base.skills), (
+        "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
+    )
+    for row in body["rows"]:
+        assert row["name"] and row["owner"] and row["desc"], f"行缺少服务端拼装字段：{row}"
+        assert "本仓" not in row["desc"], "desc 必须是服务端裁过的（不含「本仓」注记）"
+        assert row["kingdom"] in {kingdom.value for kingdom in Kingdom}
+        assert row["enabled"] is True and row["rarity"] == "common"
+        assert row["price"] == skill_price(table, row["id"]), (
+            f"{row['id']} 的价必须由服务端的 skill_price 现算：{row}"
+        )
+
+    assert len(body["relics"]) == 6
+    assert {row["id"] for row in body["relics"]} == set(base.relics)
+    for row in body["relics"]:
+        assert row["name"] and row["desc"] and "本仓" not in row["desc"]
+        assert row["enabled"] is True
+        assert row["price"] == RELIC_PRICE
+
+    assert body["prices"] == {"common": 3, "rare": 6, "epic": 15, "legendary": 30}
+    assert body["weights"] == {"common": 60, "rare": 25, "epic": 12, "legendary": 3}
+    assert not _presets_path(runs_dir).exists(), "GET 不许写盘"
+
+
+def test_switching_value_slots_reads_that_slots_merged_table(
+    registry, runs_dir: Path
+) -> None:
+    """`?slot=k` 读第 k 槽的合并表；缺省 = active；别的槽仍是默认表。"""
+    base = load_skill_values()
+    ids = sorted(base.skills)
+    save_skill_value_preset(
+        slot=3,
+        preset=SkillValuePreset(
+            skills={
+                ids[0]: SkillValueOverride(enabled=False),
+                ids[1]: SkillValueOverride(rarity=Rarity.LEGENDARY),
+            }
+        ),
+        path=_presets_path(runs_dir),
+        base=base,
+        active=3,
+    )
+
+    status, body = call(registry, "GET", "/api/script-values?slot=3")
+
+    assert status == 200
+    assert body["active"] == 3
+    assert body["slots"][3] == {"index": 3, "differences": 2, "active": True}
+    rows = {row["id"]: row for row in body["rows"]}
+    assert rows[ids[0]]["enabled"] is False
+    assert rows[ids[1]]["rarity"] == "legendary"
+    assert rows[ids[1]]["price"] == 30, "价由稀有度现算（传说 30）"
+
+    default = call(registry, "GET", "/api/script-values")[1]
+    assert default["active"] == 3, "缺省 slot = active"
+    assert {row["id"]: row for row in default["rows"]}[ids[0]]["enabled"] is False
+
+    other = call(registry, "GET", "/api/script-values?slot=0")[1]
+    assert {row["id"]: row for row in other["rows"]}[ids[0]]["enabled"] is True, (
+        "第 0 槽没有差异 ⇒ 合并结果 = 默认表"
+    )
+
+
+def test_an_out_of_range_or_non_integer_slot_is_a_400(registry) -> None:
+    for query in ("?slot=-1", "?slot=5", "?slot=abc", "?slot=1.0"):
+        status, body = call(registry, "GET", f"/api/script-values{query}")
+        assert status == 400, f"{query} 应回 400：{body}"
+
+
+def test_posting_a_preset_saves_only_the_differences_and_moves_active(
+    registry, runs_dir: Path
+) -> None:
+    """POST：全量生效表进 → 只落差异 + active = 槽；回包与 GET 同形；新一轮按它冻结。"""
+    before = call(registry, "GET", "/api/script-values")[1]
+    base = load_skill_values()
+    ids = sorted(base.skills)
+    relic_id = sorted(base.relics)[0]
+    table = _value_table_body(before)
+    table["skills"][ids[0]] = {"enabled": False, "rarity": "common"}
+    table["skills"][ids[1]]["rarity"] = "legendary"
+    table["relics"][relic_id] = False
+
+    status, body = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 2, "table": table}
+    )
+
+    assert status == 200, body
+    assert set(body) == set(before), "回包与 GET 同形"
+    assert body["active"] == 2
+    assert body["slots"][2] == {"index": 2, "differences": 3, "active": True}
+    rows = {row["id"]: row for row in body["rows"]}
+    assert rows[ids[0]]["enabled"] is False
+    assert rows[ids[1]]["rarity"] == "legendary"
+    assert {row["id"]: row for row in body["relics"]}[relic_id]["enabled"] is False
+
+    raw = json.loads(_presets_path(runs_dir).read_text(encoding="utf-8"))
+    assert raw["active"] == 2
+    assert raw["slots"][2]["skills"] == {
+        ids[0]: {"enabled": False},
+        ids[1]: {"rarity": "legendary"},
+    }, "文件里只许出现差异（没有与默认表相同的条目）"
+    assert raw["slots"][2]["relics"] == {relic_id: False}
+
+    effective = registry.script.value_table()
+    assert effective.skills[ids[0]].enabled is False
+    assert effective.skills[ids[1]].rarity is Rarity.LEGENDARY
+    assert effective.relics[relic_id] is False
+
+    created = _from_create(registry)
+    saved = json.loads(save_path(runs_dir).read_text(encoding="utf-8"))
+    assert saved["value_table"]["skills"][ids[1]]["rarity"] == "legendary", (
+        "新开一轮的 value_table() 跟着 active 槽走"
+    )
+    assert created["run_id"]
+
+
+def test_a_frozen_value_table_refuses_posts_without_touching_the_file(
+    registry, runs_dir: Path
+) -> None:
+    """存档存在 ⇒ POST 409 + `value_table_locked`；GET 照旧可读；删档后 POST 恢复。"""
+    created = _from_create(registry)
+    status, before = call(registry, "GET", "/api/script-values")
+    assert status == 200 and before["locked"] is True
+    assert not _presets_path(runs_dir).exists()
+
+    table = _value_table_body(before)
+    first = sorted(table["skills"])[0]
+    table["skills"][first]["enabled"] = False
+
+    status, conflict = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 1, "table": table}
+    )
+
+    assert status == 409, conflict
+    assert conflict["value_table_locked"] is True
+    assert not _presets_path(runs_dir).exists(), "锁表时一个字节都不许写"
+
+    assert call(
+        registry, "DELETE", f"/api/script-save?expected_revision={created['revision']}"
+    )[0] == 200
+    assert call(registry, "GET", "/api/script-values")[1]["locked"] is False
+
+    status, saved = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 1, "table": table}
+    )
+    assert status == 200, saved
+    assert saved["active"] == 1
+    assert _presets_path(runs_dir).exists()
+
+
+def test_unknown_ids_and_illegal_rarities_are_400_and_nothing_is_written(
+    registry, runs_dir: Path
+) -> None:
+    """载荷校验（未知 id / 非法稀有度 / 越界槽）一律 400，且不落盘。"""
+    good = _value_table_body(call(registry, "GET", "/api/script-values")[1])
+    presets = _presets_path(runs_dir)
+
+    unknown_skill = json.loads(json.dumps(good))
+    unknown_skill["skills"]["hero.nobody.no_such_skill"] = {
+        "enabled": False,
+        "rarity": "common",
+    }
+    status, body = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 0, "table": unknown_skill}
+    )
+    assert status == 400 and "hero.nobody.no_such_skill" in body["error"]
+
+    unknown_relic = json.loads(json.dumps(good))
+    unknown_relic["relics"]["relic.no_such_relic"] = True
+    status, _ = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 0, "table": unknown_relic}
+    )
+    assert status == 400
+
+    bad_rarity = json.loads(json.dumps(good))
+    first = next(iter(bad_rarity["skills"]))
+    bad_rarity["skills"][first]["rarity"] = "mythic"
+    status, _ = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 0, "table": bad_rarity}
+    )
+    assert status == 400
+
+    status, _ = call(
+        registry, "POST", "/api/script-values/preset", {"slot": 7, "table": good}
+    )
+    assert status == 400
+
+    assert not presets.exists(), "被拒的保存不得留下文件"

@@ -539,6 +539,8 @@ WUSHENG = "hero.guanyu.wusheng"
 JIJIU = "hero.huatuo.jijiu"
 LONGDAN = "hero.zhaoyun.longdan"
 MASHU = "hero.machao.mashu"
+GUOSE = "hero.daqiao.guose"
+QIXI = "hero.ganning.qixi"
 """真实 catalog id：内容期之前没有 `relic.*` 条目，故遗物位也拿真实技能 id 当值。"""
 
 
@@ -581,6 +583,26 @@ def test_opening_grants_land_on_the_seats_and_carry_the_right_source():
     }
     assert sources[(0, WUSHENG)] is SkillSourceKind.GRANTED
     assert sources[(0, MASHU)] is SkillSourceKind.RELIC, "遗物是第七种来源"
+
+
+def test_an_ai_seat_can_carry_six_skills_into_the_opening():
+    """非主角座位 6 条技能（票 03 D7）能开一局：``build_initial`` 不炸、6 条都进状态。
+
+    6 = 4 条初始 + 最多 2 条随机，是敌人模板的预算；主角仍是 4 条出战槽。
+    """
+    six = (WUSHENG, LONGDAN, MASHU, JIJIU, GUOSE, QIXI)
+    engine = Engine.new_game(
+        seed=20261119,
+        rule_config=_rule(
+            (ALLY, ENEMY),
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+            grants=tuple(_grant(1, "skill", skill_id) for skill_id in six),
+        ),
+        pack=PACK,
+    )
+
+    assert engine.state.player(1).granted_skills == list(six)
+    assert len(engine.state.player(1).granted_skills) == 6
 
 
 def test_opening_grants_add_no_delta_at_all():
