@@ -35820,4 +35820,318 @@ await clickAndWait($("btn-lobby-pool"));
       + ` session=${ui.state.view && ui.state.view.session_id} cursor=${ui.state.cursor}`);
 }
 
+
+/* ============ M7 票 02：技能价值表编辑面（VT-01…VT-07）============
+ *
+ * 判据分七半（票面验收逐条）：
+ *  VT-01 入口 → 一条 GET → 225 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
+ *  VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求；
+ *  VT-03 右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求；
+ *  VT-04 搜索「关羽」⇒ 只剩关羽的技能；势力复选 ⇒ 并集；「全关」/「全开」；
+ *  VT-05 切槽 ⇒ 一条 `GET ?slot=k`，格子回到该槽的值（本地未保存的改动丢弃）；
+ *  VT-06 「保存到槽位 k」⇒ 一条 POST（body 是全量表）、文件只落差异、回包后 ★ 移到 k；
+ *  VT-07 锁表态：只读 + 横幅 + 放弃键 ⇒ 一条 DELETE，回来后可编辑（再保存一条 POST）。
+ *
+ * 全部走真入口 / 真点击 / 真端点；`runs/` 里先没有存档（价值表可编辑），最后用真建档
+ * 造出锁表态，再用「放弃存档并解锁」删掉它——收尾把本地预设也删掉，回到干净状态。
+ */
+const sv = () => (ui.state.script || {}).values || {};
+const svPayload = () => sv().payload || null;
+const svCells = () => byClass($("script-values-grid"), "script-values-cell");
+const svCell = (id) => svCells()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const svRelicCells = () => byClass($("script-values-relics"), "script-values-cell");
+const svRelicCell = (id) => svRelicCells()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const svSlot = (index) => $(`script-values-slot-${index}`);
+const svKingdom = (kingdom) => $(`script-values-kingdom-${kingdom}`);
+const svRow = (id) => (svPayload().rows || []).find((row) => row.id === id) || null;
+const svRelicRow = (id) => (svPayload().relics || []).find((row) => row.id === id) || null;
+const svInput = (value) => {
+  const node = $("script-values-search");
+  node.value = String(value);
+  (node.listeners.input || []).forEach((fn) => fn({ target: node }));
+  return node;
+};
+const svClickCell = async (cell) => scriptClick(cell);
+const svContextCell = (cell) => fireOn(cell, "contextmenu");
+const svStarText = (slots) => slots.map((index) => String(svSlot(index).textContent)).join(" | ") || "无";
+const svGETs = (from) => calls.slice(from).filter(
+  (call) => call.method === "GET" && call.path.startsWith("/api/script-values"));
+const svPOSTs = (from) => calls.slice(from).filter(
+  (call) => call.method === "POST" && call.path === "/api/script-values/preset");
+
+// ---- VT-01：入口 → 一条 GET → 225 格 + 6 遗物格、★ 在 active 槽 ----
+const svMark = calls.length;
+await scriptClick($("btn-script-values"));
+const svLoadGets = svGETs(svMark);
+const svFirstPayload = svPayload() || {};
+const svActive = Number(svFirstPayload.active);
+const svStarSlots = [0, 1, 2, 3, 4].filter(
+  (index) => String(svSlot(index).textContent).includes("★"));
+check("VT-01 入口 → 一条 GET /api/script-values → 225 格技能 + 6 格遗物、★ 在 active 槽",
+  $("view-script-values").hidden === false
+  && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
+  && (svFirstPayload.rows || []).length === 225
+  && (svFirstPayload.relics || []).length === 6
+  && svCells().length === 225 && svRelicCells().length === 6
+  && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
+  && svSlot(svActive).classList.contains("on"),
+  `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
+    + ` 技能格=${svCells().length} 遗物格=${svRelicCells().length}`
+    + ` active=${svActive} ★=${svStarText(svStarSlots)}`);
+
+// ---- VT-01b：新静态节点只用垫片认识的标签（白名单） ----
+{
+  const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
+    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img"]);
+  const start = html.indexOf('id="view-script-values"');
+  const stop = html.indexOf('id="lobby-window-stash"');
+  const section = html.slice(start, stop).replace(/<!--[\s\S]*?-->/g, "");
+  const seenTags = [...section.matchAll(/<([a-zA-Z][\w-]*)/g)]
+    .map((match) => match[1].toLowerCase());
+  check("VT-01b 价值表视图的静态节点只用垫片认识的标签（不引入新标签、不用图）",
+    start > 0 && stop > start && seenTags.length > 0
+    && seenTags.every((tag) => allowedTags.has(tag))
+    && !section.includes("<img"),
+    `标签=${[...new Set(seenTags)].join(",")}`);
+}
+
+// VT-01 期间顶部固定区的节点必须还是同一批（搜索框 / 槽位键不重铺）。
+const svSearchNode = $("script-values-search");
+const svSlot2Node = svSlot(2);
+
+// ---- VT-02：左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求 ----
+const svToggleId = svPayload().rows[0].id;
+const svZeroMark = calls.length;
+await svClickCell(svCell(svToggleId));
+const svOffCell = svCell(svToggleId);
+const svOffRow = svRow(svToggleId);
+const svOffOkay = svOffCell.classList.contains("off")
+  && svOffCell.getAttribute("data-enabled") === "false"
+  && svOffRow.enabled === false && calls.length === svZeroMark;
+await svClickCell(svOffCell);
+const svOnCell = svCell(svToggleId);
+const svToggleBack = !svOnCell.classList.contains("off")
+  && svOnCell.getAttribute("data-enabled") === "true"
+  && svRow(svToggleId).enabled === true && calls.length === svZeroMark;
+check("VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求",
+  svOffOkay && svToggleBack,
+  `禁用=${svOffOkay} 恢复=${svToggleBack} 请求=${calls.length === svZeroMark}`);
+
+// ---- VT-03：右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求 ----
+const svCycleId = svPayload().rows[0].id;
+const svCycleSeen = [];
+let svCycleOkay = calls.length === svZeroMark;
+for (const expected of ["rare", "epic", "legendary", "common"]) {
+  const event = svContextCell(svCell(svCycleId));
+  const rowNow = svRow(svCycleId);
+  const cellNow = svCell(svCycleId);
+  const price = (svPayload().prices || {})[expected];
+  const okay = event.prevented
+    && rowNow.rarity === expected
+    && cellNow.classList.contains(`sv-rarity-${expected}`)
+    && String(cellNow.textContent).includes(`${price} 铜钱`);
+  if (!okay) svCycleOkay = false;
+  svCycleSeen.push(`${expected}:${okay ? "ok" : "bad"}`);
+}
+check("VT-03 右键一格 ⇒ 普通→稀有→史诗→传说→普通（类名 / 售价跟着变、contextmenu 被挡）；零请求",
+  svCycleOkay,
+  `${svCycleSeen.join(" ")} 请求=${calls.length === svZeroMark}`);
+
+// ---- VT-04：搜索 / 势力并集 / 全关 / 全开；顶部固定区不重铺 ----
+const svSearchNodeStill = $("script-values-search") === svSearchNode;
+svInput("关羽");
+const svGuanyu = svPayload().rows.filter((row) => String(row.owner).includes("关羽"));
+const svGuanyuCells = svCells();
+const svSearchOkay = svGuanyuCells.length === svGuanyu.length
+  && setEquals(svGuanyuCells.map((cell) => cell.getAttribute("data-skill")),
+    svGuanyu.map((row) => row.id));
+await scriptClick(svKingdom("wei"));
+const svWeiIds = svPayload().rows
+  .filter((row) => String(row.owner).includes("关羽") && row.kingdom === "wei")
+  .map((row) => row.id);
+const svWeiCells = svCells();
+const svWeiOkay = svKingdom("wei").getAttribute("aria-pressed") === "true"
+  && setEquals(svWeiCells.map((cell) => cell.getAttribute("data-skill")), svWeiIds);
+await scriptClick(svKingdom("shu"));
+const svUnionIds = svPayload().rows
+  .filter((row) => String(row.owner).includes("关羽")
+    && (row.kingdom === "wei" || row.kingdom === "shu"))
+  .map((row) => row.id);
+const svUnionCells = svCells();
+const svUnionOkay = svKingdom("shu").getAttribute("aria-pressed") === "true"
+  && setEquals(svUnionCells.map((cell) => cell.getAttribute("data-skill")), svUnionIds);
+const svFilteredIds = svUnionIds;
+await scriptClick($("btn-script-values-toggle"));
+const svAllOff = svCells();
+const svAllOffOkay = svAllOff.length === svFilteredIds.length
+  && svAllOff.every((cell) => cell.classList.contains("off"))
+  && String($("btn-script-values-toggle").textContent).startsWith("全开（这次筛出的")
+  && Number(String($("script-values-count").textContent).match(/已禁 (\d+)/)[1])
+    === svFilteredIds.length;
+await scriptClick($("btn-script-values-toggle"));
+const svAllOn = svCells();
+const svAllOnOkay = svAllOn.length === svFilteredIds.length
+  && svAllOn.every((cell) => !cell.classList.contains("off"))
+  && String($("btn-script-values-toggle").textContent).startsWith("全关（这次筛出的");
+check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；「全关 / 全开」作用于筛出的技能",
+  svSearchOkay && svWeiOkay && svUnionOkay && svAllOffOkay && svAllOnOkay
+  && svSearchNodeStill,
+  `搜索=${svGuanyuCells.length}/${svGuanyu.length} 魏=${svWeiCells.length}/${svWeiIds.length}`
+    + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
+    + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
+
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 225 格全部回来。
+svInput("");
+await scriptClick(svKingdom("wei"));
+await scriptClick(svKingdom("shu"));
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 225 格技能全部回来（筛选态不落盘）",
+  svCells().length === 225
+  && svKingdom("wei").getAttribute("aria-pressed") === "false"
+  && svKingdom("shu").getAttribute("aria-pressed") === "false",
+  `格=${svCells().length}`);
+
+// ---- VT-05：切槽 = 一条 `GET ?slot=k`，格子回到该槽的值 ----
+const svSlotRow = svPayload().rows[0].id;
+await svClickCell(svCell(svSlotRow));            // 第 0 槽里的本地改动（未保存）
+const svDirtyOff = svRow(svSlotRow).enabled === false;
+const svSwitchMark = calls.length;
+await scriptClick(svSlot(1));
+const svSwitchGets = svGETs(svSwitchMark);
+const svSlot1Okay = svSwitchGets.length === 1
+  && svSwitchGets[0].path === "/api/script-values?slot=1"
+  && sv().slot === 1 && svSlot(1).classList.contains("on")
+  && svRow(svSlotRow).enabled === true;
+const svSwitchBackMark = calls.length;
+await scriptClick(svSlot(0));
+const svSwitchBackGets = svGETs(svSwitchBackMark);
+const svSlot0Okay = svSwitchBackGets.length === 1
+  && svSwitchBackGets[0].path === "/api/script-values?slot=0"
+  && sv().slot === 0 && svSlot(0).classList.contains("on")
+  && svRow(svSlotRow).enabled === true;
+check("VT-05 切槽 ⇒ 一条 `GET ?slot=k`，格子回到该槽的值（本地未保存的改动丢弃）",
+  svDirtyOff && svSlot1Okay && svSlot0Okay
+  && !svSlot2Node.classList.contains("on"),
+  `GET=${JSON.stringify([...svSwitchGets, ...svSwitchBackGets].map((call) => call.path))}`
+    + ` slot=${sv().slot} 第0格=${svRow(svSlotRow).enabled}`);
+
+// ---- VT-06：保存到槽位 2 ⇒ 一条 POST（全量生效表）、文件只落差异、★ 移到 2 ----
+await scriptClick(svSlot(2));
+const svSaveRowA = svPayload().rows[0].id;
+const svSaveRowB = svPayload().rows[1].id;
+await svClickCell(svCell(svSaveRowA));           // 禁用
+svContextCell(svCell(svSaveRowB));               // 稀有度 +1 档 = rare
+const svSaveMark = calls.length;
+const svBeforeSavePayload = svPayload();
+await scriptClick($("btn-script-values-save"));
+const svSavePosts = svPOSTs(svSaveMark);
+const svPostedTable = (svSavePosts[0] || {}).body || {};
+const svPostedSkills = svPostedTable.table.skills || {};
+const svSaveFile = `${RUNS_DIR}/skill-value-presets.json`;
+const svSavedFile = existsSync(svSaveFile)
+  ? JSON.parse(readFileSync(svSaveFile, "utf8"))
+  : {};
+const svSavedSlot = (svSavedFile.slots || [])[2] || {};
+const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
+const svSaveOkay = svSavePosts.length === 1
+  && svPostedTable.slot === 2
+  && Object.keys(svPostedSkills).length === 225
+  && Object.keys(svPostedTable.table.relics || {}).length === 6
+  && svPostedSkills[svSaveRowA].enabled === false
+  && svPostedSkills[svSaveRowB].rarity === "rare"
+  && svSavedFile.active === 2
+  && setEquals(svSavedSkillIds, [svSaveRowA, svSaveRowB])
+  && (svSavedSlot.skills[svSaveRowA] || {}).enabled === false
+  && (svSavedSlot.skills[svSaveRowB] || {}).rarity === "rare"
+  && svPayload().active === 2 && sv().slot === 2
+  && String(svSlot(2).textContent).includes("★")
+  && !String(svSlot(0).textContent).includes("★");
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 225 + 6 的全量表）；文件只落差异；★ 移到 2",
+  svSaveOkay,
+  `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
+    + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`
+    + ` 文件=${JSON.stringify(svSavedSlot.skills || {})} active=${svSavedFile.active}`);
+
+// ---- VT-07：锁表态（真建档）⇒ 只读 + 横幅 + 放弃键 ⇒ 一条 DELETE，回来后可编辑 ----
+await scriptCall("scriptOpenPicker");
+const svLockScript = (ui.state.script.scripts || [])[0];
+scriptCall("scriptChooseScript", svLockScript.id);
+scriptCall("scriptChooseHero", svLockScript.roster_candidates[0]);
+ui.state.script.overwrite = false;
+await scriptCall("scriptCreateRun");
+const svLockMark = calls.length;
+await scriptClick($("btn-script-values"));
+const svLockGets = svGETs(svLockMark);
+const svLocked = Boolean(svPayload() && svPayload().locked);
+const svLockedBanner = $("script-values-banner").hidden === false
+  && String($("script-values-banner-text").textContent).includes("只读");
+const svLockedCellId = svPayload().rows[0].id;
+const svLockedBefore = svRow(svLockedCellId).enabled;
+const svLockedMark = calls.length;
+await svClickCell(svCell(svLockedCellId));
+const svLockedReadOnly = svRow(svLockedCellId).enabled === svLockedBefore
+  && calls.length === svLockedMark;
+check("VT-07a 存档存在 ⇒ 价值表只读：横幅 + 保存键置灰；左键点格子零动作、零请求",
+  svLockGets.length === 1 && svLocked && svLockedBanner
+  && $("btn-script-values-save").disabled === true
+  && $("btn-script-values-unlock").disabled === false
+  && svLockedReadOnly,
+  `GET=${JSON.stringify(svLockGets.map((call) => call.path))} locked=${svLocked}`
+    + ` 横幅=${svLockedBanner} 只读=${svLockedReadOnly}`);
+
+// 「放弃存档并解锁」：先一条 GET /api/script-save（ok 一态 DELETE 要带 revision），
+// 确认框与开局页那颗同义；「取消」什么都不发生。
+const svUnlockMark = calls.length;
+await scriptClick($("btn-script-values-unlock"));
+const svUnlockSaveGets = calls.slice(svUnlockMark).filter(
+  (call) => call.method === "GET" && call.path === "/api/script-save");
+const svConfirmLabels = Array.from($("script-confirm-actions").children)
+  .map((node) => String(node.textContent).trim());
+const svCancelMark = calls.length;
+await scriptClick(scriptConfirmAction("取消"));
+const svCancelOkay = calls.length === svCancelMark && $("script-confirm").hidden === true
+  && svPayload().locked === true;
+check("VT-07b 放弃键先取存档（GET /api/script-save），确认框有「确认 / 取消」；取消 = 零请求、仍只读",
+  svUnlockSaveGets.length === 1
+  && ["确认", "取消"].every((label) => svConfirmLabels.includes(label))
+  && svCancelOkay,
+  `saveGET=${svUnlockSaveGets.length} 按钮=${svConfirmLabels.join("/")} 取消=${svCancelOkay}`);
+
+const svDeleteMark = calls.length;
+await scriptClick($("btn-script-values-unlock"));
+await scriptClick(scriptConfirmAction("确认"));
+const svDeleteCalls = calls.slice(svDeleteMark).filter(
+  (call) => call.method === "DELETE" && call.path.startsWith("/api/script-save"));
+const svAfterUnlockGets = calls.slice(svDeleteMark).filter(
+  (call) => call.method === "GET" && call.path.startsWith("/api/script-values"));
+check("VT-07c 确认放弃 ⇒ 一条 DELETE /api/script-save?expected_revision=N，随后重取载荷：可编辑",
+  svDeleteCalls.length === 1
+  && svDeleteCalls[0].path.includes("expected_revision=")
+  && svAfterUnlockGets.length === 1
+  && svPayload().locked === false
+  && $("script-values-banner").hidden === true
+  && $("btn-script-values-save").disabled === false
+  && !existsSync(SCRIPT_SAVE_FILE),
+  `DELETE=${JSON.stringify(svDeleteCalls.map((call) => call.path))}`
+    + ` GET=${svAfterUnlockGets.length} locked=${svPayload().locked}`);
+
+// 解锁后**再保存一条 POST**：只读态真的解开了（不是只把横幅藏掉）。
+const svFinalRow = svPayload().rows.find((row) => row.enabled).id;
+await svClickCell(svCell(svFinalRow));
+const svFinalMark = calls.length;
+await scriptClick($("btn-script-values-save"));
+const svFinalPosts = svPOSTs(svFinalMark);
+check("VT-07d 解锁后可编辑：再点一格 + 保存 = 一条 POST（只读态真的解开）",
+  svFinalPosts.length === 1
+  && svFinalPosts[0].body.table.skills[svFinalRow].enabled === false
+  && svPayload().locked === false,
+  `POST=${svFinalPosts.length} 行=${JSON.stringify(svFinalPosts[0] && svFinalPosts[0].body.slot)}`);
+
+// 收尾：删掉本地预设（下一次跑从干净状态开始；烟测的 runs 目录本来也是临时的）。
+if (existsSync(svSaveFile)) unlinkSync(svSaveFile);
+check("VT-07e 收尾干净：无存档、本地预设已删",
+  !existsSync(SCRIPT_SAVE_FILE) && !existsSync(svSaveFile),
+  `save=${existsSync(SCRIPT_SAVE_FILE)} presets=${existsSync(svSaveFile)}`);
+
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

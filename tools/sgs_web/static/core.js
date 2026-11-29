@@ -340,6 +340,10 @@ const state = {
     // dump）/ revision / 校验面板的 `errors` / 当前表与选中项 / 表单草稿 / 拖拽起点。
     // 全部是**显示态**，没有一格是规则判据；`library` 只来自服务端回包，前端不镜像第二份。
     editor: null,
+    // M7 票 02（`script-values.js` 是唯一读写方）：技能价值表视图的本地态——
+    // `{payload, slot, search, kings, busy, hint, error}`。`payload` 是服务端载荷原样，
+    // 筛选 / 正在编辑的槽都是显示态，**不落盘**（写盘只有「保存到槽位」那一条 POST）。
+    values: null,
   },
   logRecords: [],
   lastQuerySeat: null, // 事件流里"上一条询问的 actor"（action 记录靠它归属）
@@ -463,11 +467,11 @@ function fillPortraitBox(box, name, boxClass) {
  */
 const NAV_BUTTONS = {
   lobby: ["nav-lobby", "lobby-nav-lobby", "replay-nav-lobby", "script-board-nav-lobby",
-    "script-editor-nav-lobby"],
+    "script-editor-nav-lobby", "script-values-nav-lobby"],
   table: ["nav-table", "lobby-nav-table", "replay-nav-table", "script-board-nav-table",
-    "script-editor-nav-table"],
+    "script-editor-nav-table", "script-values-nav-table"],
   replay: ["nav-replay", "lobby-nav-replay", "replay-nav-replay", "script-board-nav-replay",
-    "script-editor-nav-replay"],
+    "script-editor-nav-replay", "script-values-nav-replay"],
   "script-board": [
     "script-board-nav-lobby",
     "script-board-nav-table",
@@ -479,10 +483,18 @@ const NAV_BUTTONS = {
     "script-editor-nav-table",
     "script-editor-nav-replay",
   ],
+  // M7 票 02：技能价值表页的顶栏三键（与编辑器页同形）。
+  "script-values": [
+    "script-values-nav-lobby",
+    "script-values-nav-table",
+    "script-values-nav-replay",
+  ],
 };
 
 /** 全部页面名（`show()` 的遍历次序 = 视图在 `index.html` 里的次序）。 */
-const VIEW_NAMES = ["lobby", "table", "replay", "script-board", "script-editor"];
+const VIEW_NAMES = [
+  "lobby", "table", "replay", "script-board", "script-editor", "script-values",
+];
 
 /** 「牌桌」能否点：只认有没有会话（建局成功后 `state.sessionId` 非空；刷新即丢，不落盘）。
  *

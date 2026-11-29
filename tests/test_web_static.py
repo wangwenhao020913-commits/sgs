@@ -11680,6 +11680,9 @@ _SCROLL_CONTAINERS = {
     ".script-editor-skill-results": (
         "编辑器技能选择器的结果列表：内联在表单里、最多 30 条，超出在列表内滚（票 01）"
     ),
+    ".script-values-list": (
+        "技能价值表的格子列表：顶部筛选区固定，225 格技能 + 6 条遗物只在这块里滚（票 02）"
+    ),
 }
 """滚动区登记表（spec A4）：`style.css` 里每个 `overflow-y: auto` 都必须在这里登记。
 
@@ -11706,8 +11709,13 @@ def test_the_scroll_containers_are_registered() -> None:
         )
 
 
-_CANVAS_VIEW_IDS = ("view-lobby", "view-script-board", "view-script-editor")
-"""三个 page view 吃设计画布（spec A1）；牌桌页与回放页不在其中（R8）。"""
+_CANVAS_VIEW_IDS = (
+    "view-lobby",
+    "view-script-board",
+    "view-script-editor",
+    "view-script-values",
+)
+"""四个 page view 吃设计画布（spec A1）；牌桌页与回放页不在其中（R8）。"""
 
 _VH_VW_GEOMETRY = re.compile(r"\b(?:vh|vw)\b")
 """几何属性里不许出现的视口单位（`line-height` 不在此列）。"""
@@ -11983,7 +11991,8 @@ def test_the_pve_display_slots_live_inside_the_identity_table() -> None:
         "replay",
         "script-board",
         "script-editor",
-    ], "三视图 + 棋盘 + 编辑器（票 25），**没有**第二个战斗页（D27：不新增战斗 view）"
+        "script-values",
+    ], "六页：三视图 + 棋盘 + 编辑器 + 价值表，**没有**第二个战斗页（D27：不新增战斗 view）"
 
     seat_view = (STATIC_DIR / "seat-view.js").read_text(encoding="utf-8")
     assert seat_view.count("function pveGlobalText(") == 1, "标签文案只许有一份实现"
@@ -12105,8 +12114,10 @@ def test_the_script_editor_view_sits_after_the_replay_view() -> None:
     view_names = re.search(r"const VIEW_NAMES = \[(.*?)\]", core, re.S)
     assert view_names is not None, "找不到 VIEW_NAMES"
     names = [name.strip().strip('"') for name in view_names.group(1).split(",") if name.strip()]
-    assert names == ["lobby", "table", "replay", "script-board", "script-editor"], (
-        "五页：三视图 + 棋盘 + 编辑器（`show()` 的遍历面必须与 index.html 的视图次序一致）"
+    assert names == [
+        "lobby", "table", "replay", "script-board", "script-editor", "script-values",
+    ], (
+        "六页：三视图 + 棋盘 + 编辑器 + 技能价值表（`show()` 的遍历面必须与 index.html 的视图次序一致）"
     )
     nav = re.search(r"const NAV_BUTTONS = \{(.*?)\n\};", core, re.S)
     assert nav is not None, "找不到 NAV_BUTTONS"
@@ -12723,6 +12734,169 @@ def test_the_editor_skill_picker_is_the_only_skill_write_path() -> None:
     assert ".focus()" in source, "加完一条后焦点回检索框"
 
 
+# ---------------------------------------------------------------------------
+# M7 票 02：技能价值表编辑面（视图 / 入口 / 状态 / 价与权重纪律）
+#
+# 端点与数据面在 `tests/test_web_script.py` / `tests/test_script_growth.py`；本节只钉静态
+# 结构：位置与脚本清单、`VIEW_NAMES` 六页、入口键在剧本面板、状态只有一个读写方、
+# 前端**没有第二份价 / 权重常数**（数字全来自服务端 `prices` / `weights`）。
+# ---------------------------------------------------------------------------
+
+_VALUES_JS = STATIC_DIR / "script-values.js"
+"""价值表视图的唯一实现文件（spec §4 的脚本表：`script-values.js`）。"""
+
+
+def test_the_script_values_view_sits_after_the_script_editor_view() -> None:
+    """位置纪律：价值表视图在编辑器视图**之后**，且绝不插在牌桌与回放之间。
+
+    另钉：`VIEW_NAMES` 六页（`show()` 的遍历面）、脚本清单接在编辑器之后且 `main.js` 仍最后、
+    入口键在开局页「剧本」面板里紧挨「剧本编辑器」。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    table_start = html.index('id="view-table"')
+    replay_start = html.index('id="view-replay"')
+    board_start = html.index('id="view-script-board"')
+    editor_start = html.index('id="view-script-editor"')
+    values_start = html.index('id="view-script-values"')
+
+    assert replay_start < board_start < editor_start < values_start, (
+        "价值表视图必须排在编辑器视图之后（位置纪律）"
+    )
+    between = html[table_start:replay_start]
+    assert "script-values" not in between, (
+        "价值表的节点不许插在牌桌视图与回放视图之间（两处字符串切片断言的锚点在那里）"
+    )
+
+    for needle in (
+        'id="script-values-search"',
+        'id="script-values-kings"',
+        'id="btn-script-values-toggle"',
+        'id="script-values-count"',
+        'id="script-values-slots"',
+        'id="btn-script-values-save"',
+        'id="script-values-grid"',
+        'id="script-values-relics"',
+        'id="script-values-legend"',
+        'id="script-values-banner"',
+        'id="btn-script-values-unlock"',
+        'id="btn-script-values"',
+        'id="script-values-nav-lobby"',
+        'id="script-values-nav-table"',
+        'id="script-values-nav-replay"',
+    ):
+        assert needle in html, f"价值表视图缺挂载点：{needle}"
+    for kingdom in ("wei", "shu", "wu", "qun", "shen"):
+        assert f'id="script-values-kingdom-{kingdom}"' in html, (
+            f"五颗势力复选键缺一颗：{kingdom}"
+        )
+    for index in range(5):
+        assert f'id="script-values-slot-{index}"' in html, "五个槽位键缺一颗"
+
+    # 入口键在剧本面板里、紧挨「剧本编辑器」（作者面那两颗，不占导航三键）。
+    panel_start = html.index('id="script-panel"')
+    panel_end = html.index('id="hero-pool-panel"')
+    entry = html.index('id="btn-script-values"')
+    editor_entry = html.index('id="btn-script-editor"')
+    assert panel_start < editor_entry < entry < panel_end, "入口键要在剧本面板里"
+    assert "</div>" not in html[editor_entry:entry], (
+        "「技能价值表」与「剧本编辑器」要在同一行（旁边），不另起一行"
+    )
+
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    view_names = re.search(r"const VIEW_NAMES = \[(.*?)\]", core, re.S)
+    assert view_names is not None, "找不到 VIEW_NAMES"
+    names = [name.strip().strip('"') for name in view_names.group(1).split(",") if name.strip()]
+    assert names == [
+        "lobby", "table", "replay", "script-board", "script-editor", "script-values",
+    ], f"六页（三视图 + 棋盘 + 编辑器 + 价值表）：{names}"
+    nav = re.search(r"const NAV_BUTTONS = \{(.*?)\n\};", core, re.S)
+    assert nav is not None, "找不到 NAV_BUTTONS"
+    assert '"script-values": [' in nav.group(0), "价值表页要有自己的导航三键（顶栏同一组）"
+
+    srcs = _script_srcs()
+    assert "script-values.js" in srcs, f"价值表的脚本不在清单里：{srcs}"
+    assert srcs.index("script-values.js") > srcs.index("script-editor.js"), (
+        "价值表脚本接在编辑器之后（同一张票族；目录写入方登记只许这两份）"
+    )
+    assert srcs[-1] == "main.js", "wireScriptValues() 在 main.js 的 wire() 里调，清单仍是 main.js 最后"
+
+    assert _VALUES_JS.exists(), "票 02 的价值表必须是单独一份脚本"
+    source = _VALUES_JS.read_text(encoding="utf-8")
+    assert _LEADING_COMMENT.sub("", source, count=1).startswith('"use strict";'), (
+        "新脚本必须是经典严格脚本（首条语句 `\"use strict\";`）"
+    )
+    assert not re.search(r"^\s*(?:import|export)\b", source, re.M), (
+        "不得使用 ESM：本仓只允许按 index.html 顺序加载的普通脚本"
+    )
+    for needle in (
+        "function scriptValuesShow(",
+        "function wireScriptValues(",
+        "function scriptValuesLoad(",
+        "function scriptValuesSave(",
+        "function scriptValuesToggle(",
+        "function scriptValuesCycle(",
+        "GET /api/script-values",
+        "/api/script-values/preset",
+        "contextmenu",
+    ):
+        assert needle in source, f"script-values.js 缺件：{needle}"
+
+
+def test_the_values_view_state_is_owned_by_one_file_and_never_drifts_to_disk() -> None:
+    """`state.script.values` 住 `core.js` 初值、唯一读写方 = `script-values.js`；筛选态不落盘。"""
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    start = core.index("script: {")
+    block = core[start : core.index("values: null", start) + len("values: null")]
+    assert re.search(r"values:\s*null", block), (
+        "`core.js` 的 `state.script` 初值必须有 `values: null`"
+    )
+
+    source = _VALUES_JS.read_text(encoding="utf-8")
+    assert "state.script.values" in source, "视图状态住 `state.script.values`"
+    for key in ("payload", "slot", "search", "kings", "busy", "hint", "error"):
+        assert re.search(rf"\b{key}:", source), f"状态字段缺 `{key}`"
+    assert "localStorage" not in source, "筛选态 / 编辑态不落盘"
+
+
+def test_the_values_view_fills_the_second_catalog_source_with_the_trimmed_desc() -> None:
+    """浮层第二目录来源：进页把 `rows + relics` 按 id 填进 `state.script.catalog`，`desc` 原样。
+
+    前端零正则、零截断：`desc` 是服务端 `descriptions.py` 裁过的结果（票 01 立的纪律）。
+    """
+    source = _VALUES_JS.read_text(encoding="utf-8")
+    assert "state.script.catalog = catalog" in source, (
+        "取到载荷后要填 `state.script.catalog`（浮层的第二目录来源）"
+    )
+    assert "desc: row.desc" in source, "目录行的正文 = 服务端裁过的 `desc`，前端不重拼"
+    for banned in ("本仓", "slice(", "substr", "substring(", "replace(", "match(", "RegExp"):
+        assert banned not in source, (
+            f"价值表前端不许裁 / 拼描述：`{banned}` 出现在 script-values.js 里"
+        )
+
+
+def test_the_values_view_reads_prices_and_weights_from_the_server() -> None:
+    """价 / 权重**只展示**：前端没有第二份常数，也不做乘法（数字来自服务端回包）。"""
+    source = _VALUES_JS.read_text(encoding="utf-8")
+
+    for forbidden in (
+        "RARITY_PRICES",
+        "RARITY_WEIGHTS",
+        "RELIC_PRICE",
+        "3, 6, 15, 30",
+        "60, 25, 12, 3",
+        "common: 3",
+        "legendary: 30",
+    ):
+        assert forbidden not in source, (
+            f"前端不许抄第二份价 / 权重常数：出现 `{forbidden}`"
+        )
+    assert not re.search(r"\bprice\s*\*", source), "前端不许按稀有度乘价"
+    assert ".prices" in source, "价要读服务端回包的 `prices`（或行上的 `price`）"
+    assert ".weights" in source, "抽取权重要读服务端回包的 `weights`"
+    assert "row.price" in source, "格子上的售价印服务端现算的 `row.price`"
+
+
+# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # ui-one-screen 票 07：编辑器两栏定幅 + 右栏三页签（spec §5 A10）
@@ -13115,9 +13289,10 @@ def test_the_ui_smoke_shim_knows_the_image_tag() -> None:
 
     1. 静态节点正则认 `img`（`index.html` 的 `<img id=...>` 才会被建出来）；
     2. `El` 有 `src`（可写）/ `alt` / `complete` / `naturalWidth` / `naturalHeight` 读数件；
-    3. 三处标签白名单（M7-20e / M7-21b / M7-25b）与正则一致——白名单是「新加的静态节点只用
-       垫片认识的标签」的登记。M7-21b / M7-25b 各自还有 `!section.includes("<img")`：棋盘 /
-       编辑器**不许用图**是它们自己的判据，白名单只说明垫片认不认得；
+    3. 四处标签白名单（M7-20e / M7-21b / M7-25b / VT-01b）与正则一致——白名单是「新加的静态
+       节点只用垫片认识的标签」的登记。M7-21b / M7-25b / VT-01b 各自还有
+       `!section.includes("<img")`：棋盘 / 编辑器 / 价值表**不许用图**是它们自己的判据，
+       白名单只说明垫片认不认得；
     4. `SGS_SMOKE_IMG` 读数按 `/art/` 前缀判「这是不是立绘」。
 
     行为面（`createElement("img")` 的读数三档、静态节点的 `$()` 可达性）由烟测自检
@@ -13140,8 +13315,8 @@ def test_the_ui_smoke_shim_knows_the_image_tag() -> None:
         )
 
     whitelists = re.findall(r"const allowedTags = new Set\(\[(.*?)\]\)", text, re.S)
-    assert len(whitelists) == 3, (
-        f"标签白名单应为 3 处（M7-20e / M7-21b / M7-25b），实际 {len(whitelists)} 处"
+    assert len(whitelists) == 4, (
+        f"标签白名单应为 4 处（M7-20e / M7-21b / M7-25b / VT-01b），实际 {len(whitelists)} 处"
     )
     for index, body in enumerate(whitelists, start=1):
         declared = {name.strip().strip('"') for name in body.split(",") if name.strip()}

@@ -41,7 +41,15 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    model_validator,
+)
 
 from .errors import DataLoadError, LoadError
 from .loader import _parse_json, _structural_errors, _version_error
@@ -214,12 +222,18 @@ class SkillValuePreset(BaseModel):
 
 
 class SkillValuePresets(BaseModel):
-    """预设文件（``skill-value-presets.json``）：版本 + **恰好 5 个槽位**。"""
+    """预设文件（``skill-value-presets.json``）：版本 + **恰好 5 个槽位** + 生效槽位。
+
+    ``active`` 是"哪一槽生效"的唯一落点（M7 票 02）：缺省 0 ⇒ 老文件照读成第 0 槽，
+    ``schema_version`` 不升。它是**结构字段**：越界（含负数 / 布尔）由模型当场拒绝，
+    读取方不再自己钳。
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: int
     slots: tuple[SkillValuePreset, ...]
+    active: StrictInt = Field(default=0, ge=0, lt=SKILL_VALUE_PRESET_SLOTS)
 
     @model_validator(mode="after")
     def _exactly_five_slots(self) -> "SkillValuePresets":
@@ -493,10 +507,11 @@ def _default_table(base: SkillValueTable | None) -> SkillValueTable:
 
 
 def _empty_presets() -> SkillValuePresets:
-    """5 个空槽（每次新建，避免调用方共享同一份可变列表）。"""
+    """5 个空槽 + 生效槽 0（每次新建，避免调用方共享同一份可变列表）。"""
     return SkillValuePresets(
         schema_version=SKILL_VALUE_PRESETS_SCHEMA_VERSION,
         slots=tuple(SkillValuePreset() for _ in range(SKILL_VALUE_PRESET_SLOTS)),
+        active=0,
     )
 
 
@@ -582,6 +597,7 @@ def load_skill_value_presets(
     return SkillValuePresets(
         schema_version=SKILL_VALUE_PRESETS_SCHEMA_VERSION,
         slots=tuple(_clean_preset(base_table, slot) for slot in presets.slots),
+        active=presets.active,
     )
 
 
@@ -591,11 +607,15 @@ def save_skill_value_preset(
     preset: SkillValuePreset,
     path: Path,
     base: SkillValueTable | None = None,
+    active: int | None = None,
 ) -> SkillValuePresets:
     """保存一个槽位（**覆盖**该槽位，不动别的槽位）；返回保存后的全部槽位。
 
-    写入口 fail-closed：槽位越界 / 未知 id / 冗余条目 ⇒ ``ValueError`` 且**不落盘**
-    （半份预设比没有更难查）。落盘先 ``.tmp`` 再 ``os.replace``。
+    写入口 fail-closed：槽位越界 / 未知 id / 冗余条目 / ``active`` 越界 ⇒ ``ValueError``
+    且**不落盘**（半份预设比没有更难查）。落盘先 ``.tmp`` 再 ``os.replace``。
+
+    ``active``（M7 票 02）：``None`` = 沿用已落盘的生效槽；给了就**同一次写盘**把它置为该值
+    ——「保存到槽位 k」= 写差异 + 生效槽 k，只算一遍、只写一次。
     """
     if (
         isinstance(slot, bool)
@@ -605,6 +625,14 @@ def save_skill_value_preset(
         raise ValueError(
             f"预设槽位必须是 0..{SKILL_VALUE_PRESET_SLOTS - 1} 的整数：{slot!r}"
         )
+    if active is not None and (
+        isinstance(active, bool)
+        or not isinstance(active, int)
+        or not 0 <= active < SKILL_VALUE_PRESET_SLOTS
+    ):
+        raise ValueError(
+            f"生效槽位必须是 0..{SKILL_VALUE_PRESET_SLOTS - 1} 的整数：{active!r}"
+        )
     base_table = _default_table(base)
     _require_known_overrides(base_table, preset)
     _require_real_differences(base_table, preset)
@@ -612,10 +640,13 @@ def save_skill_value_preset(
     slots = list(current.slots)
     slots[slot] = preset
     updated = SkillValuePresets(
-        schema_version=SKILL_VALUE_PRESETS_SCHEMA_VERSION, slots=tuple(slots)
+        schema_version=SKILL_VALUE_PRESETS_SCHEMA_VERSION,
+        slots=tuple(slots),
+        active=current.active if active is None else active,
     )
     payload = {
         "schema_version": SKILL_VALUE_PRESETS_SCHEMA_VERSION,
+        "active": updated.active,
         "slots": [_slot_payload(item) for item in updated.slots],
     }
     text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"

@@ -24,6 +24,8 @@
 ``GET``          ``/api/script-save``                剧本存档三态摘要（M7 票 19）
 ``POST``         ``/api/script-save/restore``        从 ``.bak`` 恢复主档（坏档修复）
 ``DELETE``       ``/api/script-save``                放弃存档（删两份 + 解锁价值表）
+``GET``          ``/api/script-values[?slot=k]``     技能价值表编辑面：槽摘要 + 生效表 + 价 / 权重
+``POST``         ``/api/script-values/preset``       保存全量生效表的差异并把该槽置为 active
 ``POST``         ``/api/script-roster``              剧本清单 + 各自的 3 名初始角色候选
 ``POST``         ``/api/script-runs``                建档 S₀（撞旧档要带 ``expected_revision``）
 ``POST``         ``/api/script-runs/<id>/resume``    继续：读档回棋盘
@@ -301,6 +303,20 @@ def _pick_slots(raw: object, slot_count: int) -> tuple[int, ...]:
             raise ValueError(f"选牌预览的 picks 有重复的槽位：{index}")
         slots.append(index)
     return tuple(sorted(slots))
+
+
+def _value_slot_query(raw: object) -> int | None:
+    """``GET /api/script-values?slot=k`` 的槽号：缺省 = ``None``（服务端回 active）。
+
+    非整数 ⇒ ``ValueError``（HTTP 400）；越界由 :func:`sgs_web.script_runs._value_slot`
+    在接入层拒（同样 400）。空串按"没给"处理（``parse_qs`` 缺省本来就会丢掉它）。
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"技能价值表槽位必须是整数：{raw!r}") from error
 
 
 def _known_hero_ids() -> set[str]:
@@ -1208,6 +1224,15 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/script-save":
                 self._send_json(200, self.registry.script.save_payload())
                 return
+            if parsed.path == "/api/script-values":
+                # M7 票 02：只读；缺省 slot = active，越界 / 非整数 ⇒ 400（`_script` 映射）。
+                raw_slot = query.get("slot", [None])[0]
+                self._script(
+                    lambda: self.registry.script.values_payload(
+                        slot=_value_slot_query(raw_slot)
+                    )
+                )
+                return
             if parsed.path == "/api/script-library" or parsed.path.startswith(
                 "/api/script-library/"
             ):
@@ -1275,6 +1300,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/script-roster":
                 self._script(lambda: self.registry.script.roster(body))
+                return
+            if parsed.path == "/api/script-values/preset":
+                # M7 票 02：全量生效表 → 差异 → 原子写 + active = slot；存档存在 ⇒ 409。
+                self._script(lambda: self.registry.script.save_values_preset(body))
                 return
             if parsed.path == "/api/script-library" or parsed.path.startswith(
                 "/api/script-library/"

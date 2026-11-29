@@ -3001,3 +3001,96 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-reference { font-size: 12px; padding: 3px 0; border-top: 1px dashed var(--line); color: #8d3a3a; }
 .script-editor-reference:first-child { border-top: none; }
 .script-editor-random-hint { font-size: 12px; color: #8a6a1f; }
+
+/* ==========================================================================
+ * M7 票 02：技能价值表编辑面（spec §1 D3 / A2）
+ *
+ * 与将池预设同形：顶部是**固定区**（静态节点，永不重铺，检索串 / 复选态不因重绘丢），
+ * 列表是**唯一内滚区**。格子按稀有度上色、被禁变灰；价与权重只展示（数字来自服务端）。
+ * ------------------------------------------------------------------------- */
+.script-values-body {
+  display: flex; flex-direction: column; gap: calc(10 * var(--dsu)); min-height: 0;
+}
+/* 只读横幅（存档存在）：一眼看得见，且**不**吃下面的置灰。 */
+.script-values-banner {
+  flex: 0 0 auto; display: flex; align-items: center; gap: calc(10 * var(--dsu));
+  padding: calc(8 * var(--dsu)) calc(12 * var(--dsu));
+  border: 1px solid var(--accent); border-radius: calc(8 * var(--dsu));
+  background: var(--accent-soft);
+}
+.script-values-banner .dim { color: var(--ink); }
+/* 固定筛选区：不参与伸缩、不自己滚（与 `.pool-panel .pool-fixed` 同一条纪律）。 */
+.script-values-top {
+  flex: 0 0 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
+  padding-bottom: calc(8 * var(--dsu)); border-bottom: 1px solid var(--line);
+}
+.script-values-line {
+  display: flex; align-items: center; gap: calc(8 * var(--dsu));
+  flex-wrap: nowrap; min-width: 0; margin-top: 0;
+}
+/* 检索框：静态节点，`input` 事件只重绘列表与读数（不重铺它自己）。 */
+.script-values-search {
+  font: inherit; font-size: var(--f12); height: calc(30 * var(--dsu));
+  width: calc(300 * var(--dsu)); flex: 0 1 calc(300 * var(--dsu)); min-width: 0;
+  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
+  padding: 0 calc(10 * var(--dsu)); background: #fff;
+}
+.script-values-kings { display: flex; align-items: center; gap: calc(6 * var(--dsu)); flex: 0 0 auto; }
+/* 势力复选：选中态用既有墨色（与将池筛选同一套观感），不新增颜色表。 */
+.script-values-kings .kbtn {
+  font: inherit; font-size: var(--f12); padding: calc(2 * var(--dsu)) calc(12 * var(--dsu));
+  border: 1px solid var(--line); border-radius: calc(7 * var(--dsu));
+  background: #fff; color: var(--dim); cursor: pointer;
+}
+.script-values-kings .kbtn[aria-pressed="true"] {
+  background: var(--ink); border-color: var(--ink); color: #fff;
+}
+.script-values-line .allbtn { margin-left: auto; flex: 0 0 auto; }
+.script-values-count {
+  font-size: var(--f11); color: var(--dim);
+  flex: 0 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+/* 五个槽位键：高亮 = 正在编辑；★ = 生效槽（服务端 `payload.active`）。 */
+.script-values-slots { display: flex; align-items: center; gap: calc(6 * var(--dsu)); flex: 0 0 auto; }
+.script-values-slots .slotbtn {
+  font: inherit; font-size: var(--f12); padding: calc(2 * var(--dsu)) calc(10 * var(--dsu));
+  border: 1px solid var(--line); border-radius: calc(7 * var(--dsu));
+  background: #fff; color: var(--dim); cursor: pointer;
+}
+.script-values-slots .slotbtn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+.script-values-slots .slotbtn.active-slot { font-weight: 700; }
+.script-values-list {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
+  padding-top: calc(6 * var(--dsu));
+}
+.script-values-grid, .script-values-relics {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(150 * var(--dsu)), 1fr));
+  gap: calc(6 * var(--dsu));
+}
+/* 一格 = 技能名 + 灰字拥有者 + 售价；`data-skill` 是浮层宿主。 */
+.script-values-cell {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: calc(6 * var(--dsu)) calc(8 * var(--dsu));
+  border: 1px solid var(--line); border-left-width: calc(4 * var(--dsu));
+  border-radius: calc(8 * var(--dsu)); background: var(--card); color: var(--ink);
+  text-align: left; font: inherit; font-size: var(--f12); min-width: 0; cursor: pointer;
+}
+.script-values-cell .script-values-name { font-weight: 600; }
+.script-values-cell .script-values-owner { font-size: var(--f11); color: var(--dim); }
+.script-values-cell .script-values-price { font-size: var(--f11); color: #7b7266; }
+/* 稀有度四色（只改左边框：与「被禁变灰」不抢同一个视觉通道）。 */
+.script-values-cell.sv-rarity-common { border-left-color: #8a8a8a; }
+.script-values-cell.sv-rarity-rare { border-left-color: #2f6fbf; }
+.script-values-cell.sv-rarity-epic { border-left-color: #8a4fbf; }
+.script-values-cell.sv-rarity-legendary { border-left-color: #c8862a; }
+/* 被禁 = 变灰（右键循环稀有度仍可用，但灰是这一格的当前事实）。 */
+.script-values-cell.off { opacity: .45; filter: grayscale(1); }
+.script-values-cell.sv-relic { border-left-color: var(--line); }
+.script-values-relics-title { margin: calc(6 * var(--dsu)) 0 0; }
+.script-values-empty { margin: 0; font-size: var(--f11); color: var(--dim); }
+/* 只读态：整块置灰（横幅与放弃键除外）。 */
+#view-script-values.locked .script-values-top,
+#view-script-values.locked .script-values-list { opacity: .55; filter: grayscale(.8); }

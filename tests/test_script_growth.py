@@ -16,10 +16,16 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+for _entry in (REPO_ROOT / "tools", REPO_ROOT / "src"):
+    if str(_entry) not in sys.path:
+        sys.path.insert(0, str(_entry))
 
 from sgs.data import (
     RELIC_PRICE,
@@ -40,6 +46,7 @@ from sgs.data import (
     SkillValue,
     SkillValueOverride,
     SkillValuePreset,
+    SkillValuePresets,
     SkillValueTable,
     diff_skill_values,
     hero_skill_ids,
@@ -53,6 +60,7 @@ from sgs.data import (
     validate_skill_values,
 )
 from sgs.skills import CATALOG
+from sgs_web.script_runs import ScriptRuns
 
 DATA_FILE = (
     Path(__file__).resolve().parent.parent / "src" / "sgs" / "data" / "files" / "skill-values.json"
@@ -414,8 +422,106 @@ def test_the_presets_start_as_five_empty_slots_without_a_file(tmp_path: Path) ->
 
     assert SKILL_VALUE_PRESET_SLOTS == 5
     assert presets.schema_version == SKILL_VALUE_PRESETS_SCHEMA_VERSION
+    assert presets.active == 0, "缺省生效槽 = 第 0 槽（老文件没有 active 也照读成 0）"
     assert [slot.is_empty() for slot in presets.slots] == [True] * 5
     assert not path.exists(), "读预设不得写文件"
+
+
+def test_an_active_slot_outside_the_five_slots_is_a_structural_error() -> None:
+    """``active`` 是**结构字段**：越界（含负数）由模型当场拒，不留给读取方去钳。"""
+    slots = tuple(SkillValuePreset() for _ in range(SKILL_VALUE_PRESET_SLOTS))
+
+    for active in (-1, SKILL_VALUE_PRESET_SLOTS, 99):
+        with pytest.raises(ValidationError):
+            SkillValuePresets(
+                schema_version=SKILL_VALUE_PRESETS_SCHEMA_VERSION,
+                slots=slots,
+                active=active,
+            )
+
+
+def test_an_old_presets_file_without_active_reads_as_slot_zero(tmp_path: Path) -> None:
+    """``schema_version`` **不升**：老文件没有 ``active`` ⇒ 照读成 0（不是"坏档重来"）。"""
+    path = _presets_file(tmp_path)
+    path.write_text(
+        json.dumps(
+            {"schema_version": SKILL_VALUE_PRESETS_SCHEMA_VERSION, "slots": [{}] * 5}
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_skill_value_presets(path)
+
+    assert loaded.active == 0
+    assert all(slot.is_empty() for slot in loaded.slots)
+
+
+def test_saving_a_slot_can_move_the_active_slot_and_round_trips(tmp_path: Path) -> None:
+    """保存槽位可以**同时**把 active 置为该槽（一条写盘，不是两处各算一遍）。"""
+    base = load_skill_values()
+    ids = sorted(base.skills)
+    preset = SkillValuePreset(skills={ids[0]: SkillValueOverride(enabled=False)})
+    path = _presets_file(tmp_path)
+
+    saved = save_skill_value_preset(path=path, slot=3, preset=preset, base=base, active=3)
+
+    assert saved.active == 3
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["active"] == 3
+    loaded = load_skill_value_presets(path, base=base)
+    assert loaded.active == 3
+    assert loaded.slots[3] == preset
+
+
+def test_saving_without_an_active_keeps_the_current_one(tmp_path: Path) -> None:
+    """不给 ``active`` 的老写法（数据层其它调用点）不把生效槽冲回 0。"""
+    base = load_skill_values()
+    ids = sorted(base.skills)
+    path = _presets_file(tmp_path)
+    save_skill_value_preset(
+        path=path,
+        slot=2,
+        preset=SkillValuePreset(skills={ids[0]: SkillValueOverride(rarity=Rarity.RARE)}),
+        base=base,
+        active=2,
+    )
+
+    save_skill_value_preset(
+        path=path,
+        slot=4,
+        preset=SkillValuePreset(skills={ids[1]: SkillValueOverride(rarity=Rarity.EPIC)}),
+        base=base,
+    )
+
+    loaded = load_skill_value_presets(path, base=base)
+    assert loaded.active == 2, "没显式给 active ⇒ 沿用已落盘的那一槽"
+    assert loaded.slots[2].skills == {ids[0]: SkillValueOverride(rarity=Rarity.RARE)}
+    assert loaded.slots[4].skills == {ids[1]: SkillValueOverride(rarity=Rarity.EPIC)}
+
+
+def test_the_value_table_reads_the_active_slot_not_the_first_one(tmp_path: Path) -> None:
+    """``value_table()`` 按 ``presets.active`` 取槽：合成预设钉住"第 0 槽以外也生效"。"""
+    base = load_skill_values()
+    ids = sorted(base.skills)
+    save_skill_value_preset(
+        path=_presets_file(tmp_path),
+        slot=3,
+        preset=SkillValuePreset(
+            skills={
+                ids[0]: SkillValueOverride(enabled=False),
+                ids[1]: SkillValueOverride(rarity=Rarity.LEGENDARY),
+            }
+        ),
+        base=base,
+        active=3,
+    )
+
+    table = ScriptRuns(runs_dir=tmp_path, sessions=None).value_table()
+
+    assert table.skills[ids[0]].enabled is False
+    assert table.skills[ids[1]].rarity == Rarity.LEGENDARY
+    assert table.skills[ids[2]] == base.skills[ids[2]], "没覆盖到的行一字不动"
+    assert set(table.skills) == set(base.skills)
 
 
 def test_a_saved_slot_stores_only_the_differences(tmp_path: Path) -> None:
@@ -438,6 +544,7 @@ def test_a_saved_slot_stores_only_the_differences(tmp_path: Path) -> None:
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw == {
         "schema_version": SKILL_VALUE_PRESETS_SCHEMA_VERSION,
+        "active": 0,
         "slots": [
             {"skills": {}, "relics": {}}
             if i != 2

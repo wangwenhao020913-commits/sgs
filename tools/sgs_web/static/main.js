@@ -100,6 +100,9 @@ function wire() {
   // M7 票 25：剧本编辑器（实体列表 / 网格拖放 / 画边 / 校验面板）。首屏**不**读库
   // （作者面按「剧本编辑器」入口现读）；这里只挂静态键与三个导航键。
   wireScriptEditor();
+  // M7 票 02：技能价值表编辑面。首屏**不**取数（按「技能价值表」入口现取）；
+  // 这里挂入口键、顶部固定区（搜索 / 势力复选 / 槽位 / 保存）与列表委托。
+  wireScriptValues();
   $("lobby-form").addEventListener("submit", startGame);
   $("btn-pool-save").addEventListener("click", saveHeroPool);
   // U2-01（D7）：三页顶栏共用同一组导航（顺序 / 高亮 / 禁用都归 core.js:show()）；
