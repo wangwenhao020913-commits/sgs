@@ -1441,6 +1441,27 @@ class Engine:
             )
         )
 
+    def announce_skill(
+        self, seat: int, skill_id: str, targets: Sequence[int] = ()
+    ) -> None:
+        """handler 自己公告一次**可见效果**（bug-batch-2026q4 票 06 / spec §1 R5-③）。
+
+        语义 = "这一次效果真的发生了"，不是"候选被选中了"：由 handler 在**每个可见效果**
+        发生的时刻调用，**调几次就公告几次**（Q10 = 飘多次；例：【勤政】X 命中 3 / 5 / 8
+        三档 ⇒ 每取到一档牌公告一次）。与 :meth:`note_skill_activation` 同一条缓冲
+        （:attr:`skill_activations`）：不进记录流、不进帧私有数据、不消耗随机数 ⇒ 47 条
+        金录像逐字节不变。
+
+        强制段**默认静默**（:attr:`~sgs.skills.catalog.Hook.announce` 缺省 ``False``）；
+        这条入口是"声明面写不出来、只能由 handler 按效果现数"的那一类公告口——与"声明
+        这一次要不要公告"的 ``Hook.announce`` 是两条互补的路，不是替代关系。
+
+        参数按位置给（与牌面 / 帧无关的三元组），方便 handler 直接写成
+        ``host.announce_skill(owner, QINZHENG)``。引擎之外的测试替身没有这条入口时，
+        调用方用 ``getattr`` 兜底（与 :func:`~sgs.skills.catalog._note_activation` 同姿态）。
+        """
+        self.note_skill_activation(seat=seat, skill_id=skill_id, targets=targets)
+
     @property
     def damage_events(self) -> tuple[DamageEvent, ...]:
         """**伤害事实**的派生面（damage-fx 票 01）：只增缓冲的只读视图。

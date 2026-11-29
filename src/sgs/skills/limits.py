@@ -55,7 +55,15 @@ from sgs.resolution import Frame, invalidate_event_frame
 from sgs.state import GameState, MoveReason, SlotKind, Zone, ZoneRef
 from sgs.timing import Timing
 
-from .catalog import ActivationPlan, Hook, Seam, SeamKind, SkillDef, SkillInstance
+from .catalog import (
+    MATCH_OWNER_KEY,
+    ActivationPlan,
+    Hook,
+    Seam,
+    SeamKind,
+    SkillDef,
+    SkillInstance,
+)
 from .flow import FlowAnswers, PickCards, SkillFlow
 from .move_after import move_event
 
@@ -132,6 +140,30 @@ def _paoxiao_bonus_damage(state: GameState, ctx: ModifierContext, current: Any) 
     if not is_slash(behavior_for(ctx.card)):
         return current
     return current + PAOXIAO_BONUS
+
+
+def _paoxiao_consume_condition(host: Any, frame: Frame) -> bool:
+    """``DAMAGE_AFTER_TAKE`` 钩子的触发条件（bug-batch-2026q4 票 06 / R5-③）。
+
+    判据 = **这次伤害的来源就是本实例持有者** ∧ **渠道牌是【杀】族**——与给加伤的
+    :func:`_paoxiao_bonus_damage`、消费的 :func:`_paoxiao_consume_bonus` 同源。
+
+    旧实现把这三段自校写在 handler 里、``condition`` 缺省（``None``）⇒ 派发环在**任何
+    角色受到伤害**时都建一个候选：锁定技候选跑完就写一条发动事实，实机表现是"谁的【杀】
+    都闪一次咆哮"（用户 2026-11-29 报障）。条件在候选生成口挡掉别人 / 非【杀】的伤害，
+    handler 里的自校保留（同一判据两处读，防"候选被别处直接构造"）。
+
+    不读 ``skill_owner``：那是**回调执行期**才写的帧私有坐标，条件求值时还没有它；持有者
+    走 :data:`~sgs.skills.catalog.MATCH_OWNER_KEY`（条件求值前由匹配口写入）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    if owner is None or source is None or int(source) != int(owner):
+        return False
+    if frame.data.get("amount", 0) <= 0:
+        return False
+    card = frame.data.get("channel")
+    return card is not None and is_slash(behavior_for(card))
 
 
 def _paoxiao_consume_bonus(host: Any, frame: Frame) -> Any:
@@ -346,7 +378,16 @@ def limits_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
-            hooks=(Hook(Timing.DAMAGE_AFTER_TAKE, handler=_paoxiao_consume_bonus),),
+            # ② 的消费钩子补 condition 自校（bug-batch 票 06 / R5）：旧实现没有条件 ⇒
+            # **任何角色**受到伤害都建候选、都公告一次（"谁的【杀】都闪咆哮"）。本票只做
+            # 自校；"自己的【杀】"公告留给票 07 的 `announce` 谓词，**不**在这里加播。
+            hooks=(
+                Hook(
+                    Timing.DAMAGE_AFTER_TAKE,
+                    handler=_paoxiao_consume_bonus,
+                    condition=_paoxiao_consume_condition,
+                ),
+            ),
             seams=(Seam(SeamKind.SLASH_CANCELED, handler=_paoxiao_mark_bonus),),
             modifiers=(
                 Modifier(ModifierPoint.COUNT_LIMIT, _paoxiao_count_limit),

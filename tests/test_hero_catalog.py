@@ -2821,6 +2821,17 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME, amount=1),
             _HookFrame(targets=(ME,), recovered_amount=1),
         ),
+        # bug-batch-2026q4 票 06：界张飞【咆哮】② 的 `DAMAGE_AFTER_TAKE` 消费钩子补了
+        # 条件自校（来源 = 持有者 ∧ 渠道牌是【杀】族；旧实现没有 `condition` ⇒ 任何角色
+        # 受到伤害都建候选、都写一条发动事实）。正面对照 = 自己的【杀】造成 1 点伤害；
+        # 把持有者换成座位 2 后 `source` 对不上 ⇒ 条件翻假。
+        "hero.jie_zhangfei.paoxiao": (
+            _HookFrame(
+                source=ME,
+                amount=1,
+                channel=state.card(_PROBE_CHANNEL_SLASH),
+            ),
+        ),
     }
 
 

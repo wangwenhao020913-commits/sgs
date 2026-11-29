@@ -784,10 +784,14 @@ _FUYIN = SkillDef(
     carrier=CarrierKind.HERO,
     skill_type=SkillType.NORMAL,
     hooks=(
+        # 锁定技的强制段默认静默（bug-batch 票 06 / R5-③），但父荫的这次效果是**可见的**
+        # （这张【杀】/【决斗】对它无效）：显式声明公告，保持 lei 票 06 的表现（锁定技的
+        # 发动也要演出），不是本票新加的"加播"。
         Hook(
             Timing.USE_AFTER_BECOME_TARGET,
             handler=fuyin_effect,
             condition=fuyin_condition,
+            announce=True,
         ),
     ),
     requirement=(

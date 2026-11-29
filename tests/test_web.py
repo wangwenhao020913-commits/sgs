@@ -17404,7 +17404,9 @@ def test_an_unknown_locked_skill_gets_the_effect_without_any_table(monkeypatch) 
         skill_id=synthetic,
         locked=True,
         carrier=CarrierKind.HERO,
-        hooks=(Hook(Timing.PHASE_DRAW, handler=_noop),),
+        # 强制段默认静默（bug-batch 票 06 / R5-③）⇒ 本用例要观察"锁定技也产 skill_events"
+        # 就得显式声明公告；判据（不靠技能白名单）不变。
+        hooks=(Hook(Timing.PHASE_DRAW, handler=_noop, announce=True),),
     )
     monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
 

@@ -391,3 +391,89 @@ def test_check_count_keeps_no_target_dimension_distinct_from_an_empty_target_set
     assert exempt_seen == [(), (1,)], (
         "COUNT_EXEMPT 只在给了目标维度时派发：None 不进链，() 与 (1,) 进链"
     )
+
+
+# ---------------------------------------------------------------------------
+# 界张飞【咆哮】：公告 = 效果级（bug-batch-2026q4 票 06 / spec §1 R5）
+# ---------------------------------------------------------------------------
+
+
+def test_jie_paoxiao_stays_silent_on_other_seats_damage():
+    """别人造成伤害 ⇒ 不公告；自己造成【杀】伤害 ⇒ 也还不公告（07 才加"自己的杀"）。
+
+    票 06 / R5-③：``DAMAGE_AFTER_TAKE`` 上的旧钩子**没有 ``condition``** ⇒ 任何角色受到
+    伤害都建候选、都写一条发动事实（实机报障：谁的【杀】都闪一次咆哮）。本票只补自校
+    （来源 = 持有者 ∧ 渠道牌是【杀】族），**不**给它加播——公告留给票 07 的
+    ``announce`` 谓词。判据落在两条公共事实上：条件回调真的挡住别人的伤害（对照组 = 自己
+    的【杀】仍消费掉 +1 标记 ⇒ 钩子确实跑过），且引擎发动缓冲里没有咆哮。
+    """
+    from sgs.skills import CATALOG
+    from sgs.skills.limits import JIE_PAOXIAO
+    from support import run_queries
+
+    # ---- ① 别人（座位 1）用【杀】打座位 0：旧钩子会闪，新条件连候选都不建 ----
+    first, second = _cards("slash")[:2]
+    other = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_zhangfei", hp=4, hp_max=4),
+            SeatSpec(hero="zhangfei", hand=(first, second)),
+        ],
+        deck=_deck_excluding(first, second),
+        turn_seat=1,
+    )
+    other_engine = Engine.from_state(other, seed=31)
+    run_until(
+        other_engine,
+        [PassPlayer(), _SlashSpam()],
+        lambda e: e.state.player(0).hp < 4,
+    )
+    assert [e.skill_id for e in other_engine.skill_activations if e.skill_id == JIE_PAOXIAO] == [], (
+        "别人造成伤害：DAMAGE_AFTER_TAKE 的 condition 自校不成立 ⇒ 不建候选、不公告"
+    )
+
+    # ---- ② 自己（座位 0）用【杀】造成伤害：钩子跑过（消费 +1 标记），但本票不公告 ----
+    slash = _cards("slash")[0]
+    own = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_zhangfei", hand=(slash,)), SeatSpec(hp=4, hp_max=4)],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    own_engine = Engine.from_state(own, seed=32)
+    # 先走到自己的出牌阶段（回合起点的清理会把"置过而没用掉"的标记抹掉，故标记要在
+    # TURN_START 之后才置），再置 +1 标记、出一张【杀】。
+    run_queries(
+        own_engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "PLAY_PHASE"
+        and e.pending.actor == 0,
+    )
+    own_engine.set_paoxiao_bonus(0, True)
+    spam = _SlashSpam()
+    run_queries(
+        own_engine,
+        [spam, PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "PLAY_PHASE"
+        and e.pending.actor == 0
+        and bool(spam.used),
+    )
+    assert own_engine.state.player(1).hp == 2, "前提：自己的【杀】命中，且 +1 真的加上"
+    assert own_engine.state.player(0).paoxiao_bonus is False, (
+        "钩子真的跑过（+1 标记被消费）——否则『静默』证明不了什么"
+    )
+    assert [e.skill_id for e in own_engine.skill_activations if e.skill_id == JIE_PAOXIAO] == [], (
+        "自己造成【杀】伤害也还不公告：07 才给它挂 announce 谓词"
+    )
+
+    hook = next(
+        hook
+        for hook in CATALOG[JIE_PAOXIAO].hooks
+        if hook.timing is Timing.DAMAGE_AFTER_TAKE
+    )
+    assert hook.condition is not None, (
+        "旧钩子没有 condition ⇒ 任何伤害都建候选；本票补自校（来源是我 ∧ 渠道牌是【杀】族）"
+    )
+    assert hook.announce is False, "本票不给咆哮加播（07 的『自己的杀』公告不在这一票）"

@@ -20558,8 +20558,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     kind: "action", seq, accepted: true, reason: null,
     action: { kind: "UseCard", answers_seq: seq - 1 },
   });
-  const skillEvent = (seq, seat, name, targets = []) => ({
-    seq, seat, skill_id: "hero.zhouyu.fanjian", name, targets,
+  // `skillId` 可换：不同技能的事件必须带不同的 `skill_id`——bug-batch 票 06 起前端对
+  // 同 `(skill_id, seat)` 的 120ms 重复事件做去重，合成载荷若把两条不同技能挤进同一个 id，
+  // 就会被那条**有意为之**的去重吞掉（U3-04d 的载荷因此显式给第二条款式换一个 id）。
+  const skillEvent = (seq, seat, name, targets = [], skillId = "hero.zhouyu.fanjian") => ({
+    seq, seat, skill_id: skillId, name, targets,
   });
   const designate = (seq, actor, targets) => ({
     kind: "timing", timing: "USE_DESIGNATE_TARGET", seq, frame_id: 5, depth: 1,
@@ -20663,7 +20666,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // 盖在牌心上的，叠两张就是糊成一团，故裁定改为"同一武将块只留在播的那一张"。
   loadSkillBatch(
     [query(1, 1), skillAction(2), query(3, 1), skillAction(4)],
-    [skillEvent(2, 1, "反间", []), skillEvent(4, 1, "制衡", [])],
+    [
+      skillEvent(2, 1, "反间", []),
+      skillEvent(4, 1, "制衡", [], "hero.sunquan.zhiheng"),
+    ],
   );
   step(4);
   const stacked = floats();
@@ -20784,6 +20790,43 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `inks=${floats().map((item) => attr(item, "data-skill-ink-name")).join(",")}`
       + ` sweep=${convertSweep}`
       + ` lines=${lineNodes().map((item) => `${attr(item, "data-line-from")}->${attr(item, "data-line-to")}`).join(",")}`);
+
+  /* ---- bug-batch-2026q4 票 06 / R5-⑤：同 (skill, seat) 120ms 内的重复事件合并 ---- */
+  // 站住时钟：`fireSkillEventsThrough` 的窗口按墙钟算（`stageNow()` = `Date.now()`）。
+  const realDateNow = Date.now;
+  let fxClock = 1_000_000;
+  Date.now = () => fxClock;
+  try {
+    const repeatEvent = (seq, targets) => ({
+      seq, seat: 1, skill_id: "hero.zhouyu.fanjian", name: "反间", targets,
+    });
+    const mergedSession = loadSkillBatch(
+      [query(1, 1), skillAction(2), query(3, 1), skillAction(4)],
+      [repeatEvent(2, [0]), repeatEvent(4, [2])],
+    );
+    step(4);  // 两条事件的 seq 都到了（同一面墙钟内）
+    check("㉿FX-01a 同 (skill, seat) 120ms 内的两条事件只演第一条（第二条不画线）",
+      lineNodes().length === 1
+        && attr(lineNodes()[0], "data-line-to") === "0",
+      `lines=${lineNodes().map((item) => attr(item, "data-line-to")).join(",")}`
+        + ` pending=${(ui.state.skillEvents || []).length}`);
+    check("㉿FX-01b 合并的是**重复**、不是排队：第二条事件已消费，不会在窗口后补演",
+      (ui.state.skillEvents || []).length === 0,
+      `pending=${(ui.state.skillEvents || []).length}`);
+    // 窗口外（121ms ≥ 120ms）同键事件照常演：去重不是节流。
+    fxClock += 121;
+    ui.applyViewRaw({
+      ...baseView(mergedSession), cursor: 4, log_seq: 0, records: [],
+      skill_events: [repeatEvent(5, [2])], finished: false,
+    });
+    check("㉿FX-01c 同键事件在 120ms 窗口外照常演（第二条线画到 2）",
+      lineNodes().length === 2
+        && attr(lineNodes()[1], "data-line-to") === "2"
+        && attr(lineNodes()[1], "data-line-from") === "1",
+      `lines=${lineNodes().map((item) => `${attr(item, "data-line-from")}->${attr(item, "data-line-to")}`).join(",")}`);
+  } finally {
+    Date.now = realDateNow;
+  }
 
   ui.state.effectCards = [];
   ui.state.revealedCards = [];

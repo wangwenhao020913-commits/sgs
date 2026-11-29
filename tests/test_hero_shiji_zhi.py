@@ -1346,3 +1346,62 @@ def test_qinzheng_declares_the_card_text_verbatim_and_stays_locked():
     assert all(hook.flow is None for hook in definition.hooks), (
         "锁定技的效果直接跑回调（`shapes.md` §2 第 1 行的锁定技变体注），不造 SkillFlow"
     )
+
+
+# ---------------------------------------------------------------------------
+# 骆统【勤政】：公告 = 每成功取到一档牌公告一次（bug-batch-2026q4 票 06 / R5-④ / Q10）
+# ---------------------------------------------------------------------------
+
+
+def _qinzheng_announcements(engine: Engine) -> list[Any]:
+    """引擎发动缓冲里【勤政】的公告（表现层专用；``skill_events_after`` 读同一条缓冲）。"""
+    return [event for event in engine.skill_activations if event.skill_id == QINZHENG]
+
+
+def test_qinzheng_announces_only_on_the_tier_hits():
+    """X=4 ⇒ 一档都不命中 ⇒ 不公告；X=3 ⇒ 命中 3 的倍数这一档 ⇒ 公告 1 次。
+
+    票 06 / R5-④：公告的判据是"**可见效果**发生了"——每成功从牌堆取到一档牌才公告一次
+    （handler 调 ``host.announce_skill``），不是"候选跑过了"（旧实现是每张牌都闪）。
+    """
+    skip = _equipment_cards(2)
+    dodge = cards_of_type(PACK, "dodge")[0]
+
+    missed, missed_state = _luotong_engine((skip[0],), deck=(dodge,))
+    missed_state.player(0).used_or_played_ever = 3
+    _use(missed, missed_state, skip[0])
+    assert missed_state.player(0).used_or_played_ever == 4, "前提：X=4，不是 3/5/8 的倍数"
+    assert _gained_from_deck(missed) == (), "前提：这一档没发生"
+    assert _qinzheng_announcements(missed) == [], "X=4：没有可见效果 ⇒ 不公告"
+
+    hit, hit_state = _luotong_engine((skip[1],), deck=(dodge,))
+    hit_state.player(0).used_or_played_ever = 2
+    _use(hit, hit_state, skip[1])
+    assert hit_state.player(0).used_or_played_ever == 3, "前提：X=3，命中 3 的倍数"
+    assert _gained_from_deck(hit) == (dodge,), "前提：真的取到了一档牌"
+    assert len(_qinzheng_announcements(hit)) == 1, "X=3：一次可见效果 ⇒ 公告 1 次"
+
+
+def test_qinzheng_announces_once_per_tier():
+    """X=120 ⇒ 3 / 5 / 8 三档各取到一张 ⇒ 公告 **3 次**（Q10 = 飘多次，不是节流）。"""
+    used = _equipment_cards(1)
+    dodge = cards_of_type(PACK, "dodge")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+    ex_nihilo = cards_of_type(PACK, "ex_nihilo")[0]
+    engine, state = _luotong_engine(tuple(used), deck=(dodge, peach, ex_nihilo))
+    state.player(0).used_or_played_ever = 119
+
+    _use(engine, state, used[0])
+
+    assert state.player(0).used_or_played_ever == 120, "前提：3 / 5 / 8 三档全命中"
+    assert _gained_from_deck(engine) == (dodge, peach, ex_nihilo), "前提：三档各取到一张"
+    announcements = _qinzheng_announcements(engine)
+    assert len(announcements) == 3, "三次可见效果 ⇒ 三次公告（调几次写几条，不合并、不节流）"
+    assert {event.seat for event in announcements} == {0}, "公告落在持有者座位上"
+
+    # 两条触发钩子都是**簿记段**（只负责记账 / 取牌，没有可发动的形态）⇒ 恒静默；
+    # 公告只由 handler 按"成功取到一档"现数。
+    marked = {hook.timing for hook in CATALOG[QINZHENG].hooks if hook.bookkeeping}
+    assert marked == {Timing.USE_ON_USE, Timing.PLAY_ON_PLAY}, (
+        f"两条钩子必须声明 bookkeeping=True（实际 {sorted(t.value for t in marked)}）"
+    )

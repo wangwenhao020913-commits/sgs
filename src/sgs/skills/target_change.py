@@ -776,6 +776,10 @@ def target_change_skill_definitions() -> tuple[SkillDef, ...]:
         # 2026-11-18 签）：出牌阶段开始时的单步流水线（弃任意张）+ 三条修饰器（距离 −X /
         # 目标数 +X / 组合级资格 = 额外目标必须距离 1，框架票 05 的首个消费者）+ 三条强制段
         # （消费加成 / 记"造成过伤害" / 结算后摸五张）。非锁定：① 牌面写「可以」。
+        #
+        # 三条强制段是**同一次发动**的记账片段（bug-batch-2026q4 票 06 / R5）：标
+        # `bookkeeping=True` ⇒ 按链序静默跑、不进任何面、**永不公告**。改前每条跑完都写
+        # 一条发动事实，一张【杀】最多闪 4 次（实机报障）。
         SkillDef(
             skill_id=JIE_BENXI,
             locked=False,
@@ -791,16 +795,19 @@ def target_change_skill_definitions() -> tuple[SkillDef, ...]:
                     Timing.USE_ON_USE,
                     handler=_jie_benxi_consume,
                     forced=True,
+                    bookkeeping=True,
                 ),
                 Hook(
                     Timing.DAMAGE_AFTER_DEAL,
                     handler=_jie_benxi_note_damage,
                     forced=True,
+                    bookkeeping=True,
                 ),
                 Hook(
                     Timing.RESOLVE_AFTER_END,
                     handler=_jie_benxi_done,
                     forced=True,
+                    bookkeeping=True,
                 ),
             ),
             modifiers=(

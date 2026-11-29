@@ -381,11 +381,15 @@ def yujin_skill_definitions() -> tuple[SkillDef, ...]:
             locked=False,
             carrier=CarrierKind.CARD_TAG,
             hooks=(
+                # 强制段默认静默（bug-batch 票 06 / R5-③），但"【定乱】牌进弃牌堆 ⇒ 拥有者
+                # 摸 1 张"是**可见效果**（标签自身效果真的发动了）：显式声明公告，保持
+                # lei 票 06 的表现（标签效果也要演出），不是本票新加的"加播"。
                 Hook(
                     Timing.MOVE_AFTER,
                     condition=_mark_condition,
                     handler=_mark_draw,
                     forced=True,
+                    announce=True,
                 ),
             ),
         ),

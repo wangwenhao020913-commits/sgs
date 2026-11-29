@@ -4224,3 +4224,58 @@ def test_jie_benxi_and_wuyi_benxi_are_distinct_declarations():
     assert jie.skill_id != standard.skill_id
     assert jie.locked is False and standard.locked is True
     assert jie.requirement != standard.requirement
+
+
+def test_jie_benxi_announces_once_per_activation():
+    """界吴懿【奔袭】使用一张【杀】⇒ 只公告一次（出牌阶段开始那次）。
+
+    票 06 / R5：公告的判据是"效果真的发生了"，不是"候选跑过了"。奔袭的三条 ``forced``
+    段（消费加成 / 记"造成过伤害" / 结算后摸五张）是**同一次发动**的记账片段，标了
+    ``bookkeeping=True`` ⇒ 跑完不写发动事实。
+
+    判据落在两条公共事实的合流上（``skill_events_after`` 同源）：
+    - 记录流里**恰好一条**已接受的 ``ActivateSkill``（出牌阶段开始那一次，询问型激活的
+      公告通道照旧）；
+    - 引擎发动缓冲（``Engine.skill_activations``，表现层专用）里**没有**奔袭。
+    改前：消费 / 记伤害 / 收尾三段各写一条 ⇒ 一张【杀】最闪 4 次。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    mine = (slash,) + _hand_of(basic=1, trick=1, equipment=2, skip=(slash,))
+    state = _benxi_state(mine=mine)
+    engine = Engine.from_state(state, seed=48)
+    script = _BenxiScript(discard=1, use_card=slash, use_targets=(1,))
+    _run_benxi(engine, script, lambda e: e.state.player(0).jie_benxi_armed)
+    assert script.activations == 1, "出牌阶段开始问一次、发动一次（询问型激活的公告不变）"
+    before = len(engine.state.player(0).hand)
+    _run_benxi(engine, script, lambda e: len(e.state.player(0).hand) >= before + 4)
+
+    # 前提：三段强制段真的都跑过（消费 / 记伤害 / 收尾摸五张），否则本用例没测到东西。
+    player = engine.state.player(0)
+    assert player.jie_benxi_card != 0, "消费加成段跑过"
+    assert player.jie_benxi_dealt is True, "记『造成过伤害』段跑过"
+    assert len(player.hand) >= before + 4, "收尾摸五张段跑过"
+
+    accepted = [
+        record.action
+        for record in engine.records
+        if getattr(record, "kind", None) == "action"
+        and getattr(record, "accepted", False)
+        and isinstance(record.action, ActivateSkill)
+        and record.action.skill_id == JIE_BENXI
+    ]
+    assert len(accepted) == 1, "奔袭只经过一次激活应答（出牌阶段开始）"
+    assert [event.skill_id for event in engine.skill_activations if event.skill_id == JIE_BENXI] == [], (
+        "三条记账段静默：默认不公告，簿记段更是恒静默（改前这里有三条）"
+    )
+    from sgs.skills import CATALOG
+
+    marked = {
+        hook.timing
+        for hook in CATALOG[JIE_BENXI].hooks
+        if getattr(hook, "bookkeeping", False)
+    }
+    assert marked == {
+        Timing.USE_ON_USE,
+        Timing.DAMAGE_AFTER_DEAL,
+        Timing.RESOLVE_AFTER_END,
+    }, f"三条记账段必须声明 bookkeeping=True（实际 {sorted(t.value for t in marked)}）"
