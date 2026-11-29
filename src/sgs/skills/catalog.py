@@ -2668,21 +2668,35 @@ def _face_allows_pass(face: tuple[ActivationCandidate, ...]) -> bool:
     return all(_locked_like(candidate) for candidate in face)
 
 
+def _candidate_has_prelude(candidate: ActivationCandidate) -> bool:
+    """这一候选里有流程声明 :attr:`~sgs.skills.flow.SkillFlow.prelude` 吗（票 12）。
+
+    判据只认"这条候选的某项带一条有 ``prelude`` 的 flow"——今天唯一的消费者是界郭嘉
+    【遗计】的摸两张。派发环据此把这一面拆成**两问**：第一问只问"是否发动"（清单不下发），
+    接受之后才跑 ``prelude``、再用带清单的第二问收复合动作。没有 ``prelude`` 的候选
+    （既有 145 条技能）在这个判据下恒为假 ⇒ 它们仍然只有一问、载荷逐字节不变。
+    """
+    return any(
+        getattr(getattr(item, "flow", None), "prelude", None) is not None
+        for item in candidate.items
+    )
+
+
 def _run_preludes(host: Any, frame: Frame, candidate: ActivationCandidate, key: str) -> Control:
     """跑这个候选里各条流程的**发动时回调**（:attr:`~sgs.skills.flow.SkillFlow.prelude`）。
 
     bug-batch 2026q4 票 10：界郭嘉【遗计】的「你可以摸两张牌，然后你可以交给…」要求摸牌
-    发生在**清单的牌池之前** —— 清单随「是否发动」询问一起下发，故本回调由派发环在
-    ``host.ask_skill_activation`` **之前**调用（这是"派发环在 ``run_flow`` 之前调一次"的
-    同一个位置：询问与执行都在这之后）。没有 ``prelude`` 的流程（既有 145 条技能）在这里
-    一个字节都不经过。
+    发生在**清单的牌池之前** —— 清单随「是否发动」询问一起下发，故摸牌必须先发生。
+    **票 12 起调用点后移**：它只在"这一候选**被接受**之后"跑（不在询问前），因为拒绝发动
+    必须零摸牌；带摸牌后清单的**第二问**随后由派发环发出。没有 ``prelude`` 的流程
+    （既有 145 条技能）在这里一个字节都不经过。
 
     ``candidate.items`` 里的每一条钩子 / 接缝各自带 flow，故逐条问一次；回到手写
     回调（``flow is None``）时不经过本函数。执行侧（强制段 / 复合动作）在
     :func:`_run_item` 里再调一次，由回执自己的帧私有守卫保证**只发生一次**。
 
     ``"stay"`` = 这一段里挂起了（摸牌会内联派发"获得牌后"的钩子）：原样上抛，调用方
-    不得继续问「是否发动」。技能归属的书写 / 还原与 :func:`_run_items` 同一条口径
+    不得继续问第二问。技能归属的书写 / 还原与 :func:`_run_items` 同一条口径
     （挂起时留着，续跑时按同一把 ``key`` 重新进入）。
     """
     for item in candidate.items:
@@ -2909,14 +2923,20 @@ def _dispatch(
                     # 座位（§4.16 逐角色）。
                     state["pass_phase"] = "start"
                     continue
-                # 发动时回调（bug-batch 2026q4 票 10）：**在询问之前**跑 —— 询问随附的
-                # 预发动清单由 `host.ask_skill_activation` 现渲，界【遗计】的摸两张必须先进
-                # 手牌，清单的选牌池才是摸牌后的那一份。逐候选（一张面可以有多条技能），
-                # 挂起 ⇒ 先让出控制权，不问题。
-                for candidate in optional:
-                    control = _run_preludes(host, frame, candidate, key)
-                    if control == "stay":
-                        return control
+                # 发动时回调（bug-batch 2026q4 票 10 / 票 12）：**不在询问之前**跑。
+                # 带 ``prelude`` 的候选（界【遗计】的摸两张）拆成**两问**：第一问只问
+                # 「是否发动」（清单不下发）；接受之后才跑 prelude 摸两张，再用带清单的
+                # 第二问收复合动作 —— 拒绝发动因此是**零摸牌**，而清单的牌池仍是摸牌后的
+                # 那一份。没有 ``prelude`` 的候选（既有 145 条技能）照旧一问 ⇒ 载荷逐字节
+                # 不变（``skip_preactivation`` 只在有两段式候选时才给，其余调用形状同前）。
+                two_stage = tuple(
+                    candidate for candidate in optional if _candidate_has_prelude(candidate)
+                )
+                staged_kwargs: dict[str, Any] = {}
+                if two_stage:
+                    staged_kwargs["skip_preactivation"] = tuple(
+                        candidate.skill_id for candidate in two_stage
+                    )
                 active = host.ask_skill_activation(
                     frame,
                     optional,
@@ -2928,9 +2948,44 @@ def _dispatch(
                     floor=state["pass_floor"],
                     used=state["pass_used"],
                     allow_pass=allow_pass,
+                    **staged_kwargs,
                 )
                 if host.suspended(active):
                     return "stay"
+                if two_stage and isinstance(active, ActivateSkill):
+                    staged = next(
+                        (
+                            candidate
+                            for candidate in optional
+                            if candidate.skill_id == active.skill_id
+                        ),
+                        None,
+                    )
+                    if staged is not None and _candidate_has_prelude(staged):
+                        # **接受之后**才摸两张：prelude 可能挂起（摸牌内联派发"获得牌后"
+                        # 的钩子），故先让出控制权、续跑时凭帧私有守卫不重摸。
+                        control = _run_preludes(host, frame, staged, key)
+                        if control == "stay":
+                            return control
+                        # 第二问：面收窄成**这一条**候选、清单此刻才下发（牌池 = 摸牌后的
+                        # 手牌）。答案缓存键必须与第一问不同 —— 第一问的应答已经按
+                        # ``("activate", timing, key, depth, seat, round)`` 存下，同键会把
+                        # 第二问短路成那条裸 ``ActivateSkill``（清单永远收不到答案）。
+                        # 稳定后缀只换"派发键"这一段，帧私有、不进记录流。
+                        active = host.ask_skill_activation(
+                            frame,
+                            (staged,),
+                            timing,
+                            key=f"{key}:manifest",
+                            depth=scope[2],
+                            seat=seat,
+                            round=state["pass_round"],
+                            floor=state["pass_floor"],
+                            used=state["pass_used"],
+                            allow_pass=allow_pass,
+                        )
+                        if host.suspended(active):
+                            return "stay"
                 if not isinstance(active, ActivateSkill):
                     # ``Pass`` = **本档不发动**（票 04 §2 / Q1）：本座位的这张面上只有当前
                     # 最小档，Pass 因此是"这一档我不发动"，下面按两种情形分流——

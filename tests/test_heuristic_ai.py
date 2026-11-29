@@ -4859,8 +4859,9 @@ def _coverage_jie_yiji():
     """bug-batch 2026q4 票 03：界郭嘉【遗计】的预发动清单（选项 + 两轮「选牌 → 选人」）。
 
     受伤前手里放三张【闪】（出牌阶段用不出去，AI 不会先走别的路径）。**真引擎里摸两张
-    已在清单之前**（票 10 的 ``SkillFlow.prelude``），故清单的选牌池是"受伤前手牌 ++ 摸到
-    的两张"；本场景构造的是**声明层**的清单（不跑 prelude），只钉填表形状与校验口径。
+    在"接受之后、清单之前"**（票 10 的 ``SkillFlow.prelude`` + 票 12 的两段式询问），故清单
+    的选牌池是"受伤前手牌 ++ 摸到的两张"；本场景构造的是**声明层**的清单（不跑 prelude），
+    只钉填表形状与校验口径。
     ``other`` 有登记正分（票 09）⇒ AI 填「交给别人」，再把分配步按上限填满。
     """
     dodges = tuple(_ids("dodge")[:3])
@@ -5960,11 +5961,12 @@ def test_the_ai_activates_jie_tiandu_and_takes_the_judge_card():
 
 
 def test_the_ai_activates_jie_yiji_and_draws_two():
-    """界郭嘉【遗计】：受到 1 点伤害后，AI 答发动 ⇒ **先摸两张**（票 10：摸牌在清单之前）。
+    """界郭嘉【遗计】：受到 1 点伤害后，AI 答发动 ⇒ **先摸两张**（票 10 / 票 12）。
 
-    摸牌由 ``SkillFlow.prelude`` 在「是否发动」询问之前完成（清单的选牌池要看到它们）；
-    AI 随后按清单把这两张交给座位 0（``other`` 的登记分差，票 09）。本锚钉"发动 + 两条
-    摸牌"，分配形状由 ``test_the_jie_yiji_ai_can_give_cards_away`` 覆盖。
+    「是否发动」是**两问**（票 12）：第一问只问发动（无清单），接受之后 ``SkillFlow.prelude``
+    才摸两张，第二问带清单 —— AI 两问都答得出来，随后按清单把这两张交给座位 0（``other``
+    的登记分差，票 09）。本锚钉"发动 + 两条摸牌"，分配形状由
+    ``test_the_jie_yiji_ai_can_give_cards_away`` 覆盖。
     """
     slash = _ids("slash")[0]
     state = build_state(
@@ -6003,9 +6005,9 @@ def test_the_jie_yiji_ai_can_give_cards_away():
     """票 09：AI 走 ``other``，把 s2–s5 填成合法的两张分配（两种形状都合法）。
 
     ``_OPTION_VALUES`` 给 ``self`` / ``other`` 登记分差之后，选项步不再因平手取清单首项
-    ``self``（票 03 的行为回归是"界郭嘉 AI 零分配"）。票 10 起这张清单挂在**摸牌之后**
-    （``SkillFlow.prelude`` 先摸两张），故候选池含刚摸到的牌；本锚在声明层构造清单，
-    钉的是填表与校验口径。判据两半：
+    ``self``（票 03 的行为回归是"界郭嘉 AI 零分配"）。票 10 / 票 12 起这张清单挂在
+    **摸牌之后**（两段式询问的第二问，``SkillFlow.prelude`` 已在接受之后摸了两张），故
+    候选池含刚摸到的牌；本锚在声明层构造清单，钉的是填表与校验口径。判据两半：
 
     1. **AI 真走给牌**：mode = ``other``、两张互不相同的**自己**手牌，且复合动作过
        :func:`validate_activation`（= 服务端 ``_assign_activation`` 的同一份校验）；
@@ -6050,9 +6052,10 @@ def test_the_jie_yiji_ai_with_no_cards_still_gives_after_the_draw():
     """票 10：0 手牌也发动；摸两张之后「交给别人」照样填得出（判据 = 摸牌后的手牌数）。
 
     旧名 ``test_the_jie_yiji_ai_with_no_cards_keeps_them`` 不存在（superseded-by 本测试）：
-    旧读法里 0 手牌时「交给别人」没有合法后续，故 AI 回落到 ``self``；票 10 起摸牌在
-    **清单之前**（``SkillFlow.prelude``），选项步看到的手牌恒 ≥2，故那一步不再是死路
-    ——``_HAND_REQUIRED_OPTIONS`` 的判据因此读的是**摸牌后**的手牌数（``hand_count``）。
+    旧读法里 0 手牌时「交给别人」没有合法后续，故 AI 回落到 ``self``；票 10 / 票 12 起摸牌
+    在**清单之前、但只在接受之后**（两段式第二问，``SkillFlow.prelude``），选项步看到的手牌
+    恒 ≥2，故那一步不再是死路——``_HAND_REQUIRED_OPTIONS`` 的判据因此读的是**摸牌后**的
+    手牌数（``hand_count``）。
     """
     slash = _ids("slash")[0]
     state = build_state(

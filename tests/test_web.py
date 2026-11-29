@@ -18962,8 +18962,12 @@ JIE_YIJI = "hero.jie_guojia.yiji"
 """界郭嘉【遗计】：预发动清单 = 选项 + 两轮「选牌 → 选人」。"""
 
 
-def _jie_yiji_activation():
-    """真局面：座位 1 的界郭嘉受伤 ⇒ 停在「是否发动【遗计】」；返回 ``(engine, 受伤前手牌)``。"""
+def _jie_yiji_first_ask():
+    """真局面：座位 1 的界郭嘉受伤 ⇒ 停在**第一问**「是否发动【遗计】」。
+
+    bug-batch 2026q4 票 12 起这一问的清单是**空的**（摸两张发生在接受之后）；返回
+    ``(engine, 受伤前手牌)``。
+    """
     from support import SeatSpec, build_state, cards_of_type, deck_excluding
 
     pack = load_content_pack(deck_profile="standard_108")
@@ -19008,6 +19012,69 @@ def _jie_yiji_activation():
         assert not engine.finished, "伤害帧走完了却没问界【遗计】"
         engine._step()  # noqa: SLF001 - 与 `_ask_session` 的推进器同一手法
     raise AssertionError("步数上限内没走到界【遗计】的「是否发动」")
+
+
+def _jie_yiji_second_ask(engine):
+    """在第一问上答「发动」，推进到**带清单的第二问**（票 12 的两段式）。"""
+    activate = next(
+        action
+        for action in engine.pending.legal_actions
+        if isinstance(action, ActivateSkill) and action.skill_id == JIE_YIJI
+    )
+    engine.submit(activate)
+    for _ in range(2000):
+        pending = engine.pending
+        if pending is not None and getattr(pending, "skill_id", None) == JIE_YIJI:
+            return pending
+        assert not engine.finished, "接受之后伤害帧走完了却没问第二问"
+        engine._step()  # noqa: SLF001 - 与 `_ask_session` 的推进器同一手法
+    raise AssertionError("步数上限内没走到界【遗计】的第二问")
+
+
+def _jie_yiji_activation():
+    """真局面 ⇒ 停在**带清单的第二问**（接受第一问之后）；返回 ``(engine, 受伤前手牌)``。"""
+    engine, hand = _jie_yiji_first_ask()
+    _jie_yiji_second_ask(engine)
+    return engine, hand
+
+
+def test_the_jie_yiji_activation_is_asked_twice_and_only_the_second_has_the_manifest() -> None:
+    """票 12：两段式 —— 第一问只问「是否发动」、接受之后第二问才带清单。
+
+    第一问的清单必须为空（摸两张还没发生，牌池铺不出新摸的牌），故界面按
+    ``default_choice = "activate"`` 把它画成"提交 = 发动 / 放弃"（否则这一问只剩「放弃」，
+    玩家根本发不动）。第二问带摸牌后的四步清单，且**不带** ``default_choice`` —— 提交必须是
+    填完清单的复合动作。
+    """
+    engine, hand = _jie_yiji_first_ask()
+    first = pending_payload(engine.pending, human_seat=1)
+
+    assert first["kind"] == "SKILL_ACTIVATION"
+    assert first["preactivation"] == [], "第一问不带清单"
+    assert first["activation_preactivations"] == {}, "逐候选清单同样是空的"
+    assert first["default_choice"] == "activate", (
+        "第一问要按界【渐营】① 的形态默认 = 发动 —— 否则被动入口只剩「放弃」"
+    )
+    assert [action["kind"] for action in first["legal_actions"]] == [
+        "ActivateSkill",
+        "Pass",
+    ], "默认值是**界面**事实：服务端候选一字不改"
+    assert engine.state.player(1).hand == list(hand), "第一问时还没摸牌"
+
+    second_query = _jie_yiji_second_ask(engine)
+    second = pending_payload(second_query, human_seat=1)
+
+    assert [step["name"] for step in second["preactivation"]] == [
+        "give_mode",
+        "give1",
+        "seat1",
+        "give2",
+        "seat2",
+    ], "第二问带摸牌后的四步清单"
+    assert "default_choice" not in second, (
+        "第二问有清单 ⇒ 走预发动入口；带 default_choice 会让「提交」送出没有 picks 的裸激活"
+    )
+    assert len(engine.state.player(1).hand) == len(hand) + 2, "第二问时已经摸了两张"
 
 
 def test_the_jie_yiji_manifest_hides_the_second_round_after_two_cards() -> None:

@@ -1872,12 +1872,47 @@ def _jie_yiji_hand() -> tuple[int, int, int]:
     return (_cards("slash")[1], _cards("peach")[1], _cards("dodge")[1])
 
 
-def _jie_yiji_ready(*, seats_after: int = 1, hand: tuple[int, ...] | None = None):
+def _jie_yiji_bare_activation(query) -> ActivateSkill:
+    """这一问里那条**裸**「是否发动」候选（无 picks / choices；两段式的第一问用它）。"""
+    return next(
+        action
+        for action in query.legal_actions
+        if isinstance(action, ActivateSkill) and action.skill_id == JIE_YIJI
+    )
+
+
+def _jie_yiji_second_ask(engine, players):
+    """在第一问上答「发动」，推进到**带清单的第二问**（bug-batch 票 12 的两段式）。
+
+    判据 = 同一个 ``skill_id`` 的下一问**带清单**（``preactivation`` 非空）：第一问只问
+    「是否发动」、清单要等 prelude 摸两张之后才铺得出来。
+    """
+    query = engine.pending
+    assert query is not None and getattr(query, "skill_id", None) == JIE_YIJI
+    assert not (getattr(query, "preactivation", ()) or ()), "第一问不带清单"
+    engine.submit(_jie_yiji_bare_activation(query))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and getattr(e.pending, "skill_id", None) == JIE_YIJI
+        and bool(getattr(e.pending, "preactivation", ())),
+    )
+    assert engine.pending is not None, "接受之后必须有带清单的第二问"
+    return engine.pending
+
+
+def _jie_yiji_ready(
+    *, seats_after: int = 1, hand: tuple[int, ...] | None = None, accept: bool = True
+):
     """压一个 1 点伤害、推进到界【遗计】的「是否发动」询问。
 
-    返回 ``(engine, players, 摸到的两张)``。**询问现已在摸牌之后**（bug-batch 票 10 的
-    ``prelude``）：到达这一问时，持有者的手牌 = 受伤前手牌 ++ 牌堆顶两张，清单的选牌池
-    也铺的是这一份。``hand`` 给 0 / 1 张的局面（票面「可发动性」两条锚）。
+    返回 ``(engine, players, 摸到的两张)``。bug-batch 票 12 起「是否发动」是**两问**：
+    第一问不带清单（拒绝 ⇒ **零摸牌**），接受之后才摸两张。``accept=True``（缺省）⇒ 在
+    第一问上答「发动」、停在**带清单的第二问**：到达这一问时，持有者的手牌 = 受伤前
+    手牌 ++ 牌堆顶两张，清单的选牌池也铺的是这一份（票 03 / 票 10 的锚读的都是它）。
+    ``accept=False`` ⇒ 停在**第一问**（票 12 的两条新锚：拒绝零摸牌 / 只有接受才摸牌）。
+    ``hand`` 给 0 / 1 张的局面（票面「可发动性」两条锚）。
     """
     if hand is None:
         hand = _jie_yiji_hand()
@@ -1908,6 +1943,8 @@ def _jie_yiji_ready(*, seats_after: int = 1, hand: tuple[int, ...] | None = None
         and getattr(e.pending, "skill_id", None) == JIE_YIJI,
     )
     assert engine.pending is not None, "受伤后必须停在界【遗计】的「是否发动」"
+    if accept:
+        _jie_yiji_second_ask(engine, players)
     return engine, players, top
 
 
@@ -2171,10 +2208,12 @@ def test_jie_yiji_keeps_the_two_drawn_cards_when_the_owner_picks_self():
 
 
 def test_jie_yiji_cancelling_after_the_draw_keeps_the_drawn_cards():
-    """取消（``Pass`` 放弃这次发动）：零 PUT，但摸到的两张**留在手里**。
+    """取消**已接受之后**的分配（``Pass`` 落在第二问）：零 PUT，但摸到的两张留在手里。
 
-    摸牌由 ``prelude`` 在「是否发动」询问之前完成（它是清单牌池的前提），故取消只保证
-    **零 PUT**，不回退摸牌 —— 票面「要做什么 3」：不再宣称零副作用。
+    票 12 的两段式：「是否发动」是第一问（拒绝 ⇒ 零摸牌，见
+    :func:`test_jie_yiji_declining_the_activation_draws_nothing`）；本测试停在**带清单的
+    第二问**上放弃 ⇒ 摸牌已由 ``prelude`` 在"接受之后"发生，故只保证**零 PUT**，不回退
+    摸牌 —— 票面「要做什么 3」：不再宣称零副作用。
 
     旧名 ``test_jie_yiji_cancelling_the_preactivation_leaves_no_side_effect`` 不存在
     （superseded-by 本测试：它断言的"不摸牌"正是票 10 否掉的旧读法）。
@@ -2184,6 +2223,7 @@ def test_jie_yiji_cancelling_after_the_draw_keeps_the_drawn_cards():
     query = engine.pending
     deck_after_draw = list(engine.state.deck)
 
+    assert query.preactivation, "本测试放弃的是**接受之后**的清单那一问"
     engine.submit(Pass(answers_seq=query.seq))
     _finish_damage(engine, players)
 
@@ -2191,3 +2231,87 @@ def test_jie_yiji_cancelling_after_the_draw_keeps_the_drawn_cards():
     assert engine.state.player(1).hand == [*hand, *top], "摸到的两张留在手里"
     assert list(engine.state.deck) == deck_after_draw, "取消不再摸第二次，牌堆不动"
     assert _total_cards(engine.state) == len(PACK.deck.cards)
+
+
+def test_jie_yiji_declining_the_activation_draws_nothing():
+    """拒绝发动 ⇒ **零摸牌**：手牌 / 牌堆不变、``card_move`` 零条、后续也不再问。
+
+    票 12 修的正是票 10 的次生缺陷：摸两张原先跑在「是否发动」询问**之前**，于是选
+    「不发动」会白摸两张（牌面「你可以摸两张牌」的「可以」覆盖整条技能）。
+    """
+    hand = _jie_yiji_hand()
+    engine, players, _top = _jie_yiji_ready(accept=False)
+    query = engine.pending
+    deck_before = list(engine.state.deck)
+
+    assert getattr(query, "skill_id", None) == JIE_YIJI, "第一问仍是「是否发动」"
+    assert not (getattr(query, "preactivation", ()) or ()), "第一问不带清单"
+    assert engine.state.player(1).hand == list(hand), "询问期间手牌还没多出两张"
+    assert list(engine.state.deck) == deck_before, "询问期间牌堆也不动"
+
+    engine.submit(Pass(answers_seq=query.seq))
+    _finish_damage(engine, players)
+
+    assert engine.state.player(1).hand == list(hand), "拒绝发动 ⇒ 手牌不变"
+    assert list(engine.state.deck) == deck_before, "拒绝发动 ⇒ 牌堆不变"
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_move"
+    ]
+    assert moves == [], f"拒绝发动 ⇒ 一条 card_move 都没有（实得 {len(moves)} 条）"
+    asks = [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and getattr(record.query, "skill_id", None) == JIE_YIJI
+    ]
+    assert len(asks) == 1, "拒绝之后不再问（第二问只在接受之后才发）"
+    assert _put_moves(engine) == [], "拒绝发动 ⇒ 零 PUT"
+    assert _total_cards(engine.state) == len(PACK.deck.cards), "牌守恒仍成立"
+
+
+def test_jie_yiji_draws_only_after_the_activation_is_accepted():
+    """摸两张只在**接受之后**：第一问时手牌不变、记录序里 DRAW 晚于已接受的应答。
+
+    两段式（票 12）：第一问只问「是否发动」（无清单）⇒ 答裸 ``ActivateSkill`` ⇒ prelude
+    摸两张 ⇒ 第二问才带摸牌后的四步清单。判据两半：状态（第一问不多牌、第二问多牌）与
+    记录序（DRAW 出现在那条**已接受**的 ``ActivateSkill`` 之后）。
+    """
+    hand = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready(accept=False)
+    first = engine.pending
+    deck_before = list(engine.state.deck)
+
+    assert not (getattr(first, "preactivation", ()) or ()), "第一问不带清单"
+    assert engine.state.player(1).hand == list(hand), "第一问时还没摸"
+    assert engine.state.deck[:2] == list(top), "牌堆顶两张尚未被摸走"
+
+    engine.submit(_jie_yiji_bare_activation(first))
+    second = _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and getattr(e.pending, "skill_id", None) == JIE_YIJI
+        and bool(getattr(e.pending, "preactivation", ())),
+    ).pending
+
+    assert engine.state.player(1).hand == [*hand, *top], "接受之后才多出两张"
+    assert list(engine.state.deck) == deck_before[2:], "牌堆顶两张已被摸走"
+    assert second is not None and second.preactivation, "第二问带清单"
+    assert [step.name for step in second.preactivation][:3] == [
+        "give_mode",
+        "give1",
+        "seat1",
+    ], "清单是摸牌后的四步（选项 + 第一轮 + 第二轮）"
+
+    draws = _card_moves(engine, MoveReason.DRAW)
+    assert [card_id for _index, card_id in draws] == list(top), "接受的正是牌堆顶两张"
+    accepted = [
+        index
+        for index, record in enumerate(engine.records)
+        if record.kind == "action" and record.accepted
+    ]
+    assert accepted, "第一问的「发动」必须先落一条已接受的动作"
+    assert min(index for index, _card_id in draws) > min(accepted), (
+        "记录序：DRAW 在**接受**之后（改前它在第一问之前）"
+    )

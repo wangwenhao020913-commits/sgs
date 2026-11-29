@@ -177,6 +177,21 @@ _DEFAULT_ACTIVATE_SKILLS: frozenset[str] = frozenset(
 那一条，界面不另造 Action——"默认"只是**选中**哪条候选，不是第二种提交形状。
 """
 
+_TWO_STAGE_ACTIVATION_SKILLS: frozenset[str] = frozenset(
+    {hero_skill_id("jie_guojia", "yiji")}
+)
+"""**两段式**「是否发动」的技能：第一问没有清单，故那一问要按"提交 = 发动"画。
+
+bug-batch 2026q4 票 12：界郭嘉【遗计】的摸两张从"询问之前"挪到"接受之后"，于是它的
+「是否发动」被拆成两问 —— **第一问不带清单**（清单的牌池要等摸牌发生后才铺得出），
+**第二问才带**四步分配清单。第一问若什么都不带，界面按 `preactivation.js:preactivatedSkill`
+会把它认成"清单为空的被动入口"（只能放弃）⇒ 玩家点不到"发动"。故这一问按
+:data:`_DEFAULT_ACTIVATE_SKILLS` 的界【渐营】① 同一形态下发 ``default_choice``。
+
+**只对没有清单的那一问生效**：第二问带清单，照旧走预发动入口（提交 = 填完清单的复合动作，
+不是那条裸 ``ActivateSkill``）——否则「提交」会送出一条没有 picks / choices 的激活应答。
+"""
+
 
 def _card_lookup(state: Any) -> dict[int, Any]:
     """``card_id → CardRef``：展示层解析转化牌来源牌的唯一查找表。"""
@@ -4143,9 +4158,16 @@ def pending_payload(
     # :data:`_DEFAULT_ACTIVATE_SKILLS` 登记表下发；前端 ``answer.js:buildAction`` 在玩家
     # 没选任何候选时据此返回候选里那条 ``ActivateSkill``。**只有登记过的技能才带这个键**
     # ——其余「是否发动」（苦肉 / 洛神 / …）载荷逐字节不变（键的缺席就是那个保证）。
-    if (
-        str(getattr(query, "kind", "")) == "SKILL_ACTIVATION"
-        and str(getattr(query, "skill_id", "")) in _DEFAULT_ACTIVATE_SKILLS
+    # **两段式**（bug-batch 2026q4 票 12）的第一问同理，但只限**没有清单**的那一问：
+    # 第二问带清单，须走预发动入口（提交 = 复合动作）。
+    skill_id_now = str(getattr(query, "skill_id", ""))
+    has_manifest = bool(
+        getattr(query, "preactivation", ())
+        or getattr(query, "activation_preactivations", None)
+    )
+    if str(getattr(query, "kind", "")) == "SKILL_ACTIVATION" and (
+        skill_id_now in _DEFAULT_ACTIVATE_SKILLS
+        or (skill_id_now in _TWO_STAGE_ACTIVATION_SKILLS and not has_manifest)
     ):
         payload["default_choice"] = "activate"
     if foreign:

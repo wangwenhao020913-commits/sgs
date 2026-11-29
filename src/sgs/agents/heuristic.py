@@ -2720,7 +2720,8 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 已由选牌步的 ``-牌价`` 承担（:func:`_step_card_score`），这里只表达"发动分配
         # 比不发动好"；票 03 的行为回归（选项步平手 ⇒ 恒取首项 ``self``）由此修好。
         # **票 10**：摸两张在清单之前（`SkillFlow.prelude`），故选项步读到的
-        # ``hand_count`` 已经是摸牌后的张数（发动后恒 ≥2）。
+        # ``hand_count`` 已经是摸牌后的张数（发动后恒 ≥2）。**票 12**：摸两张挪到
+        # **接受之后**（两段式询问的第一问答"发动"、第二问才带清单），结论不变。
         "self": 0.0,
         "other": 1.2,
     }
@@ -2733,6 +2734,8 @@ _HAND_REQUIRED_OPTIONS: frozenset[str] = frozenset(
         # **手牌**才填得出后续（s2 的选牌步 ``lo = 1``、只铺自己的手牌）。
         # **票 10**：摸两张在清单之前（`SkillFlow.prelude`），所以这里读到的 ``hand_count``
         # 是**摸牌之后**的（发动后恒 ≥2）——判据从"发动前有没有牌"改成"摸牌后有没有牌"。
+        # **票 12**：摸牌改在**接受之后**（两段式询问），此处判据仍是第二问（带清单）的
+        # ``hand_count`` ⇒ 一字不变。
         # 保留这条兜底：牌堆不足等极端局面下清单可能真的空，负分仍让它回落到 ``self``
         # （不抛错、也不产出会被校验器拒收的载荷）。
         "other",
@@ -5684,7 +5687,8 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
     "hero.jie_guojia.tiandu": (_constant(2.0), "获得此判定牌：与标准【天妒】同一条收益"),
     "hero.jie_guojia.yiji": (
         _constant(4.5),
-        "受伤后先摸两张、再按清单分配（票 10：摸牌在清单之前；分配走 other 的正分）",
+        "受伤后先摸两张、再按清单分配（票 10：摸牌在清单之前；票 12：摸牌只在"
+        "**接受发动之后** ⇒ 第一问只问「是否发动」、第二问才填清单；分配走 other 的正分）",
     ),
     "hero.jie_lidian.xunxun": (
         _constant(2.5),

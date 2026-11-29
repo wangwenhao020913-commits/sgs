@@ -117,7 +117,9 @@ UNADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/active.py", "guohuo_provider", 1),
     ("src/sgs/skills/awakening.py", "_qinxue_effect", 1),
     ("src/sgs/skills/awakening.py", "_tianyi_effect", 1),
-    ("src/sgs/skills/catalog.py", "_dispatch", 1),
+    # 票 12：两段式询问让派发环多了一处 `ask_skill_activation`（第二问，带清单的那一次）。
+    # 仍沿用既有读法（`Cancelled` 落进"不是 ActivateSkill"的分支）⇒ 未适配 1 → 2。
+    ("src/sgs/skills/catalog.py", "_dispatch", 2),
     ("src/sgs/skills/catalog.py", "_double_sword", 2),
     ("src/sgs/skills/catalog.py", "_ice_sword", 1),
     ("src/sgs/skills/damage_after.py", "_ganglie", 2),

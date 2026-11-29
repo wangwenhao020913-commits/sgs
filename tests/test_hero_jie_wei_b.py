@@ -367,7 +367,11 @@ def test_jie_yiji_is_not_offered_to_the_unhurt_owner():
 
 
 def test_jie_yiji_triggers_once_per_damage_point():
-    """逐点："受到 1 点伤害后" ⇒ 受到 2 点伤害问两次、各摸两张。"""
+    """逐点："受到 1 点伤害后" ⇒ 受到 2 点伤害问两次、各摸两张。
+
+    bug-batch 2026q4 票 12：每次触发是**两问**（先问是否发动 → 接受后带清单再问一次），
+    故"每点问一次"按**第一问**（清单为空的那一问）数；带清单的第二问只在接受之后才出现。
+    """
 
     def activate_then_pass(q):
         if q.kind == "SKILL_ACTIVATION" and q.skill_id == JIE_YIJI:
@@ -387,7 +391,17 @@ def test_jie_yiji_triggers_once_per_damage_point():
         players=[Scripted(), Scripted(activate_then_pass)],
     )
 
-    assert len(_kind_queries(engine, JIE_YIJI)) == 2, "2 点伤害 ⇒ 两次「是否发动」"
+    queries = _kind_queries(engine, JIE_YIJI)
+    first_asks = [
+        query
+        for query in queries
+        if not (
+            getattr(query, "preactivation", ())
+            or getattr(query, "activation_preactivations", None)
+        )
+    ]
+    assert len(first_asks) == 2, "2 点伤害 ⇒ 每点一次「是否发动」（两段式的第一问）"
+    assert len(queries) == 4, "票 12 两段式：每点接受之后还有带清单的第二问"
     assert len(engine.state.player(1).hand) == 4, "每点各摸两张（分配放弃）"
 
 

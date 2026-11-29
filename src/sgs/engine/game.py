@@ -4075,6 +4075,7 @@ class Engine:
         floor: int = 0,
         used: tuple[str, ...] = (),
         allow_pass: bool | None = None,
+        skip_preactivation: tuple[str, ...] = (),
     ) -> Any:
         """发一次 ``SKILL_ACTIVATION`` 询问：**本轮的全部候选**各一条裸 ``ActivateSkill``。
 
@@ -4099,6 +4100,11 @@ class Engine:
         是技能持有者（主公）。同一派发里全部候选的应答者相同——``plan.actor`` 只读帧 /
         声明，不读实例，故取第一条即可。``preactivation`` 清单按应答者取（清单是"这一问
         交给谁"的一部分，不是持有者的属性）。
+
+        ``skip_preactivation``（bug-batch 2026q4 票 12）的 ``skill_id`` **这一次不发清单**：
+        两段式询问的**第一问**只问"是否发动"，清单要等接受之后（``SkillFlow.prelude``
+        的副作用已发生，牌池才含新摸的牌）才随第二问下发。缺省空元组 ⇒ 既有询问一字不变
+        （清单照旧随这一问下发）；只有派发环认出的"带 ``prelude`` 的候选"才会被跳过。
         """
         first = candidates[0]
         actor = first.actor
@@ -4131,6 +4137,7 @@ class Engine:
             skill_id: steps
             for skill_id in skill_ids
             if skill_id in preactivated
+            if skill_id not in skip_preactivation
             if (
                 steps := preactivation_for(
                     self.state, actor, skill_id, timing=timing, frame=frame
