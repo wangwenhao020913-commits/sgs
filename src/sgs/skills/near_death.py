@@ -5,11 +5,17 @@ r"""濒死窗口的武将技能（huo-mobile-batch 票 02）：庞统移动版�
 > 涅槃　限定技，当你处于濒死状态时，你可以弃置你区域里所有的牌，复原武将牌，摸三张牌，
 > 将体力值回复至3点。
 
-**时机 = ``Timing.NEAR_DEATH_ENTER``**：它是 NEAR_DEATH 帧的第一步（``_emit_near_death``
-在求桃窗口 ``NEAR_DEATH_AT`` 之前派发），故本技能在**任何人**的回合里都能触发，且四段效果
-全部在求桃窗口之前结算完——体力回到 3 ⇒ ``near_death_ask`` 的 ``hp >= 1`` 早退、一问【桃】
-都不发，死亡入口 ``near_death_after`` 也不压 DEATH 帧。这是引擎步骤表的结构事实，不是
-本模块的约定（票 02 §2.5 的「顺序为什么重要」）。
+**时机 = ``Timing.NEAR_DEATH_AT``**（bug-batch-2026q4 票 04）：官方 `第四章-游戏流程.md`
+把濒死拆成四个时机，「处于濒死状态时」= **求桃窗口内、轮到濒死者本人响应时、先于【桃】/
+【酒】**，且**整个濒死流程只有第一次轮到其响应时**才能发动（`:765` / `:767` 的涅槃算例
+逐字："第一次轮到其进行响应，首先其选择是否发动〖涅槃〗…然后其选择是否对自己使用【桃】
+或【酒】"）。`_emit_near_death` 于是在 ``near_death_ask`` 里**逐应答者**派发：只有
+``asker == 濒死者`` 的那一轮、在它的 ``PEACH`` 询问**之前**问一次；派发走
+``emit_record=False``，沿用开窗那一条 ``NEAR_DEATH_AT`` 记录（E1：金录像零变更）。
+帧私有"已派发"位跨"新濒死回退"开出的新窗保留 ⇒ 整流程只问一次。
+
+效果重入时 ``near_death_ask`` 的早退规则（体力回到 1 以上即 ``return None``）接手：
+体力回到 3 ⇒ 一问【桃】都不发，死亡入口 ``near_death_after`` 也不压 DEATH 帧。
 
 四段效果（按牌面顺序，全部**不发询问**——"所有"没有选择面）：
 
@@ -139,7 +145,8 @@ def near_death_skill_definitions() -> tuple[SkillDef, ...]:
     """濒死窗口技能的 :class:`SkillDef`（本模块当前只有【涅槃】一条）。
 
     ``locked=False``（"你可以" ⇒ 要问）、``skill_type = LIMITED``（整局一次）、
-    ``carrier = HERO``。钩子挂 ``NEAR_DEATH_ENTER`` + ``flow`` + 持有者自校条件。
+    ``carrier = HERO``。钩子挂 ``NEAR_DEATH_AT``（求桃窗口内、轮到本人响应时、先于
+    【桃】/【酒】；票 04）+ ``flow`` + 持有者自校条件。
     """
     return (
         SkillDef(
@@ -149,7 +156,7 @@ def near_death_skill_definitions() -> tuple[SkillDef, ...]:
             skill_type=SkillType.LIMITED,
             hooks=(
                 Hook(
-                    Timing.NEAR_DEATH_ENTER,
+                    Timing.NEAR_DEATH_AT,
                     flow=NEIPAN_FLOW,
                     condition=_niepan_condition,
                 ),

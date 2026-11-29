@@ -38,6 +38,9 @@ PACK = load_content_pack(deck_profile="basic_53")
 SLASH = cards_of_type(PACK, "slash")
 PEACH = cards_of_type(PACK, "peach")
 DODGE = cards_of_type(PACK, "dodge")
+PANGTONG = "pangtong_mobile"
+"""「处于濒死状态时」的唯一载体（票 04：庞统移动版【涅槃】）。"""
+NEIPAN = "hero.pangtong_mobile.niepan"
 
 #: 座位 0 手里那张【杀】、座位 1 手里那两张【桃】之外**全部**都在牌堆里：
 #: 牌堆为空会让摸牌阶段立刻以"两堆皆空"结束，够不到被测的那条链。
@@ -75,6 +78,10 @@ class _ScriptedPlayer:
                 if peach is not None:
                     return peach
             return _find(query, Pass)
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            # 本文件的用例只关心**询问出现在哪一刻**（票 04）：默认放弃「处于濒死状态时」
+            # 的技能，让求桃窗口照常往下走。
+            return _find(query, Pass) or query.legal_actions[0]
         return query.legal_actions[0]
 
 
@@ -183,11 +190,22 @@ DAMAGE_AFTERMATH_TIMINGS = (
 )
 
 
-def test_the_near_death_frame_dispatches_the_official_three_timings_in_order():
+# superseded-by: test_the_per_responder_dispatch_adds_no_timing_record
+# 旧 `test_the_near_death_frame_dispatches_the_official_three_timings_in_order`（票 21 的
+# 「三时机各一条」）在新口径下重写（bug-batch-2026q4 票 04）：「处于濒死状态时」不再在
+# 开窗时派发技能，而是**每个应答者**的求桃询问之前派发一次（`emit_record=False`）⇒
+# `NEAR_DEATH_AT` 的记录仍**恰每窗口一条**，与应答者条数无关。旧名字不再存在，覆盖由
+# 本函数 + `test_the_per_responder_dispatch_adds_no_timing_record` 接手。
+def test_the_near_death_frame_keeps_one_at_record_per_window() -> None:
     engine = _run(hp_b=1, rescue_seat=None)
     near_death = _frame_ids(engine.records)[4]
 
-    assert _timings(engine.records, frame_id=near_death) == list(NEAR_DEATH_TIMINGS)
+    assert _timings(engine.records, frame_id=near_death) == list(NEAR_DEATH_TIMINGS), (
+        "进入 / 处于濒死状态时 / 濒死结算结束后 各恰一条（此局 2 名应答者、1 个窗口）"
+    )
+    assert len(_queries(engine.records, "PEACH")) == 2, (
+        "两名应答者各自被问一次【桃】，但 NEAR_DEATH_AT 记录不随应答者增长"
+    )
 
 
 def test_a_character_never_enters_near_death_while_staying_above_zero():
@@ -333,6 +351,139 @@ def test_the_ask_order_starts_from_the_current_turn_seat_not_the_dying_character
     )
     assert all(query.dying == 0 for query in _queries(engine.records, "PEACH"))
     assert engine.state.player(0).hp == 1
+
+
+# ---------------------------------------------------------------------------
+# 「处于濒死状态时」= 求桃窗口内、轮到本人响应时、先于【桃】/【酒】（票 04）
+# ---------------------------------------------------------------------------
+
+
+def _near_death_frame_id(records):
+    """本文件的一次濒死局面里唯一的 ``NEAR_DEATH`` 帧 id。"""
+    return next(
+        record.frame_id
+        for record in _of(records, "frame")
+        if record.op == "push" and record.frame_kind is FrameKind.NEAR_DEATH
+    )
+
+
+def _skill_queries(records, skill_id):
+    return [
+        record
+        for record in _of(records, "query")
+        if record.query.kind == QueryKind.SKILL_ACTIVATION
+        and getattr(record.query, "skill_id", None) == skill_id
+    ]
+
+
+def test_the_dying_hero_is_asked_before_peach_only_on_its_first_turn():
+    """三人局、濒死者 = 座位 1 ⇒ 次序 = 座位 0 的【桃】→ 涅槃 → 座位 1 自己的【桃】。
+
+    官方 `第四章-游戏流程.md:765/767`：「处于濒死状态时」的技能在**第一次轮到其进行响应
+    时**、先于【桃】/【酒】。故前一个座位的【桃】先发；涅槃询问只出现**一次**（不是每个
+    应答者都问），且位于濒死者自己的【桃】之前。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4, hand=(SLASH[0],)),
+            SeatSpec(hero=PANGTONG, hp=1, hp_max=3),
+            SeatSpec(),
+        ],
+        deck=DECK,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(engine, [_ScriptedPlayer(seat) for seat in range(3)], turns=1)
+
+    peach = [
+        record for record in _of(engine.records, "query") if record.query.kind == "PEACH"
+    ]
+    skills = _skill_queries(engine.records, NEIPAN)
+    assert [record.query.actor for record in peach] == [0, 1, 2], (
+        "应答区间 = 当前回合角色起逆时针、每人一次"
+    )
+    assert len(skills) == 1, "只有轮到濒死者本人的那一次才问技能，整窗只问一次"
+    assert skills[0].query.timing is Timing.NEAR_DEATH_AT, "派发时机 = 处于濒死状态时"
+    assert peach[0].seq < skills[0].seq < peach[1].seq, (
+        "先别人的【桃】，轮到本人时先技能、后本人的【桃】"
+    )
+
+
+def test_a_dying_skill_does_not_fire_before_other_seats_peach():
+    """座位 0 先被问【桃】；它救起 ⇒ 庞统没有轮到响应，涅槃连问都不问。
+
+    「处于濒死状态时」在**求桃窗口内**派发，不是开窗时/进帧时 —— 否则别人的【桃】还没
+    问，庞统的涅槃就先烧掉了（票 04 报障的形态）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4, hand=(SLASH[0], PEACH[0])),
+            SeatSpec(hero=PANGTONG, hp=1, hp_max=3),
+        ],
+        deck=DECK,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(
+        engine,
+        [_ScriptedPlayer(0, rescue=True, slash_budget=1), _ScriptedPlayer(1)],
+        turns=1,
+    )
+
+    assert [query.actor for query in _queries(engine.records, "PEACH")] == [0]
+    assert engine.state.player(1).hp == 1, "座位 0 的【桃】把庞统救回 1 点"
+    assert not _skill_queries(engine.records, NEIPAN), (
+        "别人的【桃】在前：庞统根本没轮到响应，涅槃不该在求桃窗口之前被问"
+    )
+
+
+def test_the_per_responder_dispatch_adds_no_timing_record():
+    """E1：逐应答者派发**不落记录**——带载体 / 不带载体的同一局面，``timing`` 序列相等。
+
+    「处于濒死状态时」的派发走 ``emit_record=False``，沿用开窗那一条 ``NEAR_DEATH_AT``
+    记录；否则每局濒死都会多出一条记录、打翻 47 条金录像。两条断言缺一不可：
+    ① 序列相等（没有新增记录）；② 派发**真的发生过**（否则本测试空转）。
+    """
+    def _engine(*, hero):
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hp=4, hand=(SLASH[0],)),
+                SeatSpec(hero=hero, hp=1, hp_max=3),
+            ],
+            deck=DECK,
+            turn_seat=0,
+        )
+        engine = Engine.from_state(state, seed=1)
+        run_turns(engine, [_ScriptedPlayer(seat) for seat in range(2)], turns=1)
+        return engine
+
+    baseline = _engine(hero=None)
+    carrier = _engine(hero=PANGTONG)
+
+    assert _timings(carrier.records) == _timings(baseline.records), (
+        "逐应答者派发不许新增 timing 记录（E1）"
+    )
+    frame_id = _near_death_frame_id(carrier.records)
+    at_records = [
+        record
+        for record in _of(carrier.records, "timing")
+        if record.frame_id == frame_id
+        and record.timing.value == Timing.NEAR_DEATH_AT.value
+    ]
+    assert len(at_records) == 1, "开窗那一条 NEAR_DEATH_AT 记录不多不少"
+
+    peach = [
+        record for record in _of(carrier.records, "query") if record.query.kind == "PEACH"
+    ]
+    skills = _skill_queries(carrier.records, NEIPAN)
+    assert [record.query.actor for record in peach] == [0, 1]
+    assert len(skills) == 1, "派发真的发生过（本测试不空转）"
+    assert at_records[0].seq < skills[0].seq < peach[1].seq, (
+        "派发在窗口内、濒死者自己的【桃】之前"
+    )
 
 
 def test_passing_is_always_a_legal_peach_answer_and_candidates_are_sorted_by_card_id():

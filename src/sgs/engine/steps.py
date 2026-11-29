@@ -14,9 +14,12 @@
   体力降到 0 及以下就在那里插入 **NEAR_DEATH** 子帧（票 21）；救回则照常走完"扣减体力后"。
 - **NEAR_DEATH 帧**（票 21 / 票 31）：L12 三个时机；"处于濒死状态时"按官方顺序逐个求桃
   （当前回合角色起、逆时针、一人一次），有人出桃则压入 **RECOVER** 子帧、在其中把
-  体力恢复 1 点，然后回到被中断的结算。**新濒死回退**（票 20 / 票 31）＝同一帧的
-  时机级回退：某次响应**严格回复过体力但仍 < 1** ⇒ ``Goto`` 跳回"处于濒死状态时"
-  开出一个新窗口，新区间 = 旧应答者区间的**后缀**（起点 = 刚响应完的座位）；``ENTER`` /
+  体力恢复 1 点，然后回到被中断的结算。**"处于濒死状态时"的技能**（票 04）在**每个应答者**
+  的求桃询问之前、只对"濒死者本人"派发（``emit_record=False`` 复用开窗那一条记录）；
+  这一派发**不新增记录** ⇒ ``NEAR_DEATH_AT`` 的条数仍 = 窗口数。**新濒死回退**（票 20 /
+  票 31）＝同一帧的时机级回退：某次响应**严格回复过体力但仍 < 1** ⇒ ``Goto`` 跳回
+  "处于濒死状态时"开出一个新窗口，新区间 = 旧应答者区间的**后缀**（起点 = 刚响应完的
+  座位）；帧私有的"已派发"位跨窗口保留 ⇒ 同一角色整流程只问一次。``ENTER`` /
   ``AFTER`` 全程各恰一次，终局清栈形状零变化。无人救时在"濒死结算结束后"压入
   **DEATH** 子帧（票 22）——死亡结算作为原子单元跑完，濒死帧与整条伤害链留给终局清栈。
 - **DEATH 帧**（票 22 / 票 25）：L13 裁剪后的死亡段，**按模式分叉**。无身份局四段
@@ -120,7 +123,14 @@ class FrameHost(StepHost, Protocol):
     state: GameState
 
     def emit_frame_timing(
-        self, frame: Frame, timing: Timing, *, actor: int | None = None, cards: Sequence[CardRef] = ()
+        self,
+        frame: Frame,
+        timing: Timing,
+        *,
+        actor: int | None = None,
+        cards: Sequence[CardRef] = (),
+        emit_record: bool = True,
+        dispatch: bool = True,
     ) -> None: ...
 
     def current_target(self, frame: Frame) -> int: ...
@@ -398,6 +408,7 @@ def _emit(
     targets: tuple[int, ...] | None = None,
     event: Any = None,
     emit_record: bool = True,
+    dispatch: bool = True,
 ) -> Control:
     """以 ``frame`` 为主体 dispatch 一个时机；``targets`` 缺省取帧的目标列表。
 
@@ -406,6 +417,10 @@ def _emit(
 
     ``event`` 是**帧私有时机载荷**（票 07 的 ``MOVE_AFTER`` 用它带移动事件）；
     ``emit_record=False`` 表示这一轮只派发、不再落记录（票 05 的逐点触发）。
+
+    ``dispatch=False`` 与它正交（票 04）：这一轮只落记录、**不派发任何钩子**——濒死窗口的
+    开窗记录用它，技能派发搬到逐应答者的求桃询问之前（``emit_record=False``），
+    两边各占一半，记录与派发因此互不重复。
 
     返回 ``Control``（票 19 §8 / 票 30）：装备钩子可以在这里暂停去提问，步骤函数必须
     把返回值**原样透传**——``"stay"`` = 本次时机没派完，重入时从这里接着跑。
@@ -418,6 +433,7 @@ def _emit(
         targets=targets,
         event=event,
         emit_record=emit_record,
+        dispatch=dispatch,
     )
 
 
@@ -1735,6 +1751,14 @@ def _emit_near_death(host: FrameHost, frame: Frame, timing: Timing) -> Control:
     return _emit(host, frame, timing, actor=frame.data["target"])
 
 
+_NEAR_DEATH_AT_DISPATCHED = "near_death_at_dispatched"
+"""帧私有（票 04）：本帧里**已经派发过**"处于濒死状态时"的座位（元组，防 set 进状态面）。
+
+跨"新濒死回退"开出的新窗保留（同一个 ``NEAR_DEATH`` 帧）⇒ 官方"只有在**第一次轮到其进行
+响应时**才能发动"（`第四章-游戏流程.md:765`）由它兑现；不进记录流、不进任何快照。
+"""
+
+
 def near_death_enter(host: FrameHost, frame: Frame) -> Control:
     return _emit_near_death(host, frame, Timing.NEAR_DEATH_ENTER)
 
@@ -1742,14 +1766,17 @@ def near_death_enter(host: FrameHost, frame: Frame) -> Control:
 def near_death_at(host: FrameHost, frame: Frame) -> Control:
     """"处于濒死状态时"：打开求桃窗口（首窗，或回退后开出的新窗），定下应答者区间。
 
+    本步只**落那一条** ``NEAR_DEATH_AT`` 记录（``dispatch=False``）：技能的派发搬到
+    :func:`near_death_ask`，在**每个应答者**的求桃询问之前、只对"濒死者本人"派发一次
+    （票 04）。故记录条数 = 窗口数、与应答者条数无关（E1：47 条金录像零变更）。
+
     区间在窗口打开时**定格**（``askers`` 进帧私有载荷）而不是每轮重算。首窗按官方
     "当前回合角色起逆时针"；**回退窗**（票 20 / 票 31）取旧元组的**后缀**——``window_start``
     由 :func:`near_death_ask` 在判定回退时写入（= 刚响应完的座位），故"先前已问过的人
     不再问"与"终点不变"都是结构事实，且 ``turn_seat`` 为死者时也不会重算错。
     """
-    control = _emit_near_death(host, frame, Timing.NEAR_DEATH_AT)
-    if control is not None:
-        return control
+    # 只落记录、不派发（票 04）：这一条 ``NEAR_DEATH_AT`` 就是本窗口的**唯一**一条。
+    _emit(host, frame, Timing.NEAR_DEATH_AT, actor=frame.data["target"], dispatch=False)
     prior = frame.data.get("askers")
     start = frame.data.get("window_start")
     if start is None or prior is None:
@@ -1781,13 +1808,29 @@ def near_death_ask(host: FrameHost, frame: Frame) -> Control:
     （``glossary_flow.txt:67``）逐字写着于吉可以在濒死结算里【蛊惑】用【桃】——这扇窗口是
     这条技能的**必需**窗口。
 
+    **「处于濒死状态时」的技能（票 04）**：轮到**濒死者本人**响应时，在它的 ``PEACH`` 询问
+    之前派发一次（先技能、后【桃】/【酒】；官方 `第四章-游戏流程.md:767` 的涅槃算例）。
+    派发走 ``emit_record=False``——沿用 :func:`near_death_at` 开窗那一条 ``NEAR_DEATH_AT``
+    记录，**不新增**任何时机记录（E1）。钩子挂起（提问 / 压子帧）时先不置"已派发"位，
+    重入时同一派发从答案缓存续跑；跑完才记进帧私有的 :data:`_NEAR_DEATH_AT_DISPATCHED`
+    ⇒ 同一座位整流程至多一次，回退开出的新窗也不重问。
+
     重入次序：提供者会跨多次重入（扣置搬牌内联「失去牌后」、逐座位质疑、扣体力压子帧），
     故每轮先 :meth:`advance_provider` 接着上次的地方走，只有"当前没有在展开的提供者"时
     才发新询问。
     """
     target = frame.data["target"]
     pending = frame.data.pop("pending_response", None)
-    if host.state.player(target).hp >= 1:
+    # "先技能"的挂起状态用**进度**读出来（不新增第二个帧私有位）：派发在 ``ask_query``
+    # 之前，挂起时 ``next`` 不动 ⇒ "当前 asker 是濒死者、且它还没跑完派发"就是"有一趟
+    # 在飞的派发"。这一刻即使体力已被子帧拉回 1 以上，也必须重入那趟派发让它收尾
+    # （限定技的"已用"位在派发跑完时落），故早退条件要看它。
+    awaiting_dispatch = (
+        frame.data["next"] < len(frame.data["askers"])
+        and frame.data["askers"][frame.data["next"]] == target
+        and target not in frame.data.get(_NEAR_DEATH_AT_DISPATCHED, ())
+    )
+    if host.state.player(target).hp >= 1 and not awaiting_dispatch:
         return None
     if pending is not None:
         idx, hp_before = pending
@@ -1804,6 +1847,24 @@ def near_death_ask(host: FrameHost, frame: Frame) -> Control:
         if control is not None:
             return control
         if satisfied is None:
+            dispatched = frame.data.get(_NEAR_DEATH_AT_DISPATCHED, ())
+            if asker == target and asker not in dispatched:
+                # 先技能：只对"轮到响应"的濒死者本人派发，且不落记录（E1）。
+                control = _emit(
+                    host,
+                    frame,
+                    Timing.NEAR_DEATH_AT,
+                    actor=target,
+                    emit_record=False,
+                )
+                if control is not None:
+                    # 挂起：重入时同一派发从答案缓存续跑，故此刻**不**置"已派发"位。
+                    return control
+                frame.data[_NEAR_DEATH_AT_DISPATCHED] = (*dispatched, asker)
+                if host.state.player(target).hp >= 1:
+                    # 技能（【涅槃】）把体力拉回 1 以上 ⇒ 立即脱离濒死：后面的应答者与
+                    # 自己那一次【桃】询问整段省掉（既有早退规则的新位置）。
+                    return None
             payload = PeachContext(floor=need_card_floor(frame, asker))
             if not host.should_ask_query(
                 QueryKind.PEACH,

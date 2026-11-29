@@ -2442,6 +2442,7 @@ class Engine:
         targets: tuple[int, ...] | None = None,
         event: Any = None,
         emit_record: bool = True,
+        dispatch: bool = True,
     ) -> Control:
         """以 ``frame`` 为主体 dispatch 一个时机；``source`` 随帧继承，并派发技能钩子。
 
@@ -2460,6 +2461,10 @@ class Engine:
 
         ``emit_record=False`` 表示**这一轮只派发、不再落记录**（票 05 的逐点触发：一次伤害
         事件只有一条 ``DAMAGE_AFTER_TAKE`` 记录，第 2 轮起由派发侧显式关掉记录）。
+
+        ``dispatch=False`` 与它正交（票 04）：只落记录、**一个钩子都不派发**——濒死窗口的
+        开窗记录用它（``near_death_at``），逐应答者的技能派发走 ``emit_record=False``，
+        两者各占一半 ⇒ 记录条数不变、派发时机落到应答者身上。
         """
         if isinstance(event, MoveEvent):
             # 只有"失去牌后"的载荷需要落进帧私有槽（钩子经 ``move_event`` 读它）。
@@ -2483,6 +2488,10 @@ class Engine:
                 ),
                 cards=tuple(cards),
             )
+        if not dispatch:
+            # 只落记录、不派发（票 04）：没有"这一个时机实例"要续跑，故不碰
+            # ``_pending_timing``——它属于真正派发的那一趟。
+            return None
         if timing is Timing.DAMAGE_AFTER_TAKE and has_tag(frame, Tag.PREVENTED):
             # **伤害被减为 0 ⇒ B 族一次都不触发**（票 05 §验收 2）：时机记录照落一条
             # （M2 的【寒冰剑】路径就是这样，改它会动既有基准），但一个钩子都不派发——

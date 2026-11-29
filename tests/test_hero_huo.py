@@ -1258,13 +1258,45 @@ def test_niepan_recovery_is_capped_by_the_hp_max() -> None:
     assert engine.state.player(0).hp == 2
 
 
-def test_niepan_ends_the_dying_state_before_the_peach_window() -> None:
-    """四段全在求桃窗口之前结算完 ⇒ 一问【桃】都不发（别人的桃原封不动）。"""
+# superseded-by: test_niepan_is_offered_inside_the_peach_window
+# 旧 `test_niepan_ends_the_dying_state_before_the_peach_window`（huo-mobile-batch 票 02：
+# 「四段全在求桃窗口之前结算完 ⇒ 一问【桃】都不发」）已被 bug-batch-2026q4 票 04 取代：
+# 「当**你**处于濒死状态时」= 求桃窗口内、轮到本人响应时、先于【桃】/【酒】。旧名字不再
+# 存在；覆盖由本函数接手（「发动后体力回到 3 ⇒ 后续桃询问不再发」那半边逐字保留）。
+def test_niepan_is_offered_inside_the_peach_window() -> None:
+    """涅槃询问挂在求桃窗口的 `NEAR_DEATH_AT` 上，不是帧首的 `NEAR_DEATH_ENTER`。
+
+    票 04 的验收面 = **先技能后桃**：庞统是首个应答者 ⇒ 开窗后先问涅槃；发动后体力回到
+    3 点 ⇒ `near_death_ask` 的既有早退规则让后续【桃】询问一条都不发。
+    """
     engine = _niepan_engine()
     _advance(engine, _niepan_query)
+
+    query = engine.pending
+    assert query is not None and query.kind == QueryKind.SKILL_ACTIVATION
+    assert query.skill_id == NEIPAN
+    assert query.timing is Timing.NEAR_DEATH_AT, (
+        "「当你处于濒死状态时」= 求桃窗口内的时机（票 04），不是进入濒死时"
+    )
+    at_records = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing.value == Timing.NEAR_DEATH_AT.value
+    ]
+    assert len(at_records) == 1, "开窗那条 NEAR_DEATH_AT 记录不多不少"
+    ask_record = next(
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and getattr(record.query, "skill_id", None) == NEIPAN
+    )
+    assert at_records[0].seq < ask_record.seq, "询问落在开窗之后（窗口内）"
+
     engine.submit(_pick(engine.pending, lambda action: isinstance(action, ActivateSkill)))
     _advance(engine, lambda e: e.finished or not e.stack)
 
+    assert engine.state.player(0).hp == 3
     assert not [
         record
         for record in engine.records

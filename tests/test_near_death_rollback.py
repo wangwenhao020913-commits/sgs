@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from sgs.data import ContentPack, Suit, load_content_pack
 from sgs.engine import Engine
-from sgs.state import EndPhase, FrameKind, Pass, Phase, Query, UseCard
+from sgs.state import EndPhase, FrameKind, Pass, Phase, Query, QueryKind, UseCard
 from sgs.timing import Timing
 
 from support import SeatSpec, build_state, cards_of_type, run_turns
@@ -32,6 +32,9 @@ STANDARD = "standard_108"
 PACK = load_content_pack(deck_profile=STANDARD)
 PEACH = cards_of_type(PACK, "peach")
 LIGHTNING = cards_of_type(PACK, "lightning")
+PANGTONG = "pangtong_mobile"
+"""「处于濒死状态时」的唯一载体（票 04：庞统移动版【涅槃】）。"""
+NEIPAN = "hero.pangtong_mobile.niepan"
 
 
 def _spade_in_lightning_range(pack: ContentPack) -> int:
@@ -60,6 +63,9 @@ class _PeachPlanPlayer:
                     self.peaches -= 1
                     return peach
             return _find(query, Pass)
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            # 本文件关心"技能问了几次 / 问在哪一窗"（票 04）：默认放弃，让回退照常发生。
+            return _find(query, Pass) or query.legal_actions[0]
         if query.kind == "PLAY_PHASE":
             end = _find_or_none(query, EndPhase)
             if end is not None:
@@ -84,13 +90,17 @@ def _find_or_none(query: Query, action_type, *, type_id: str | None = None):
     return None
 
 
-def _lightning_engine(*, hp: int, peaches: dict[int, int], players: int = 8) -> Engine:
+def _lightning_engine(
+    *, hp: int, peaches: dict[int, int], players: int = 8, hero: str | None = None
+) -> Engine:
     """座位 0 判定区一张【闪电】、牌堆顶一张 ♠2~9；各座位按 ``peaches`` 备桃。
 
     ``peaches[seat]`` = 该座位在整个濒死结算里的出桃预算（每次被问都用一张，直到用完）。
+    ``hero`` = 座位 0（濒死者）的武将；票 04 的载体用例传庞统。
     """
     seats = [
         SeatSpec(
+            hero=hero,
             hp=hp,
             hp_max=4,
             judge=(LIGHTNING[0],),
@@ -216,9 +226,16 @@ def test_a_peach_that_leaves_hp_below_one_rolls_back_to_the_same_start():
     frame_id = _near_death_frame_id(engine.records)
     timings = _timings(engine.records, frame_id=frame_id)
 
+    # superseded-by: test_a_dying_skill_is_asked_once_across_rollback_windows
+    # 票 04 起「处于濒死状态时」的派发是**逐应答者**的（`emit_record=False`）⇒ 这三条仍是
+    # 「记录数 = 窗口数」的判据（`NEAR_DEATH_AT` 不随应答者增长）；旧口径（"AT 是开窗时的
+    # 派发点"）已由本文件新增的 `test_a_dying_skill_is_asked_once_across_rollback_windows`
+    # 与 `tests/test_near_death.py::test_the_per_responder_dispatch_adds_no_timing_record` 接手。
     assert timings.count(Timing.NEAR_DEATH_ENTER.value) == 1, "进入濒死全程恰一次"
     assert timings.count(Timing.NEAR_DEATH_AFTER.value) == 1, "结束濒死全程恰一次"
-    assert timings.count(Timing.NEAR_DEATH_AT.value) == 2, "体力仍 < 1 ⇒ 时机重发、开第二窗"
+    assert timings.count(Timing.NEAR_DEATH_AT.value) == 2, (
+        "体力仍 < 1 ⇒ 开第二窗；逐应答者派发不落记录 ⇒ 记录数 = 窗口数"
+    )
 
     windows = _window_actors(engine.records, frame_id=frame_id)
     assert windows == [[0], [0]], "起点 = 刚响应完的座位（此处即首窗起点）"
@@ -230,6 +247,57 @@ def test_a_peach_that_leaves_hp_below_one_rolls_back_to_the_same_start():
         "3 点雷电伤害后由两张【桃】逐点回满 1"
     )
     assert Timing.NEAR_DEATH_AT.value in timings, "被救回 ⇒ 不进入死亡结算"
+
+
+# ---------------------------------------------------------------------------
+# 票 04：「处于濒死状态时」= 求桃窗口内、轮到本人、整流程一次（跨回退窗也不重问）
+# ---------------------------------------------------------------------------
+
+
+def _skill_queries(records, skill_id: str) -> list:
+    return [
+        record
+        for record in records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and getattr(record.query, "skill_id", None) == skill_id
+    ]
+
+
+def _at_records(records, *, frame_id: int) -> list:
+    return [
+        record
+        for record in records
+        if record.kind == "timing"
+        and record.frame_id == frame_id
+        and record.timing.value == Timing.NEAR_DEATH_AT.value
+    ]
+
+
+def test_a_dying_skill_is_asked_once_across_rollback_windows():
+    """hp 2 → 闪电 −1；座位 0 两张桃 ⇒ 2 个窗口，涅槃只在**首窗**、轮到他本人时问一次。
+
+    回退开出的新窗沿用同一个 ``NEAR_DEATH`` 帧 ⇒ 帧私有位记住"这个座位已经派发过"
+    （票 04 的帧级去重），第 2 窗里同一名应答者再次轮到响应时**不再问**。
+    """
+    engine = _lightning_engine(hp=2, peaches={0: 2}, hero=PANGTONG)
+    frame_id = _near_death_frame_id(engine.records)
+    timings = _timings(engine.records, frame_id=frame_id)
+    ats = _at_records(engine.records, frame_id=frame_id)
+    skills = _skill_queries(engine.records, NEIPAN)
+
+    assert timings.count(Timing.NEAR_DEATH_AT.value) == 2, "两张桃逐点回满 ⇒ 两个窗口"
+    assert len(skills) == 1, "整流程一次：回退开出的新窗不重问"
+    assert len(ats) == 2
+    assert ats[0].seq < skills[0].seq < ats[1].seq, (
+        "涅槃询问落在**首窗内**（开窗记录之后、回退记录之前），不是进帧时"
+    )
+    first_peach = next(
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == "PEACH"
+    )
+    assert skills[0].seq < first_peach.seq, "轮到濒死者本人响应时先技能、后【桃】"
 
 
 # ---------------------------------------------------------------------------
