@@ -2009,7 +2009,9 @@ def _yajiao_queries(engine):
     ]
 
 
-def _yajiao_state(*, reveal_type: str, extra_hand: tuple[int, ...] = ()):
+def _yajiao_state(
+    *, reveal_type: str, extra_hand: tuple[int, ...] = (), deck: tuple[int, ...] | None = None
+):
     barbarian = _ids(PACK, "barbarian_invasion")[0]
     slash = _ids(PACK, "slash")[0]
     reveal = _ids(PACK, reveal_type)[0]
@@ -2018,7 +2020,7 @@ def _yajiao_state(*, reveal_type: str, extra_hand: tuple[int, ...] = ()):
         for card_id in (*_ids(PACK, "dodge")[:2], *_ids(PACK, "peach")[:2])
         if card_id not in (barbarian, slash, reveal)
     )[:2]
-    deck = (fillers[0], fillers[1], reveal) + tuple(
+    full_deck = (fillers[0], fillers[1], reveal) + tuple(
         card_id
         for card_id in range(len(PACK.deck.cards))
         if card_id not in {barbarian, slash, reveal, *fillers, *extra_hand}
@@ -2029,7 +2031,8 @@ def _yajiao_state(*, reveal_type: str, extra_hand: tuple[int, ...] = ()):
             SeatSpec(hand=(slash, *extra_hand), hero="jie_zhaoyun"),
             SeatSpec(hand=(barbarian,)),
         ],
-        deck=deck,
+        # ``deck`` 用来造"涯角亮牌时两堆皆空"的局面（票 11）；缺省 = 全牌堆。
+        deck=full_deck if deck is None else deck,
         turn_seat=1,
         # 无身份局的先手座位读 ``rule_config.first_seat``（``Engine._first_seat``）：
         # 本场景要"座位 1 的回合、座位 0 在回合外"，故两处都写 1。
@@ -2224,6 +2227,64 @@ def test_yajiao_does_not_trigger_for_a_card_played_from_the_equipment_zone():
     )
 
     assert _yajiao_queries(engine) == []
+
+
+def test_yajiao_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：涯角亮一张而两堆皆空 ⇒ ``both_decks_empty`` 平局。
+
+    旧实现 ``if not revealed: return`` 静默不亮、游戏继续；用户 2026-11-29 裁定
+    「所有情况下的短牌必须判平局」⇒ 平局后不再亮牌 / 不再发分叉询问。
+    """
+    _reveal, state = _yajiao_state(reveal_type="dodge", deck=(60, 61))
+    engine = Engine.from_state(state, seed=7)
+
+    run_until(engine, _yajiao_players(), lambda e: e.finished)
+
+    assert _yajiao_queries(engine), "技能照常被问过发动"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == QueryKind.SELECT_OPTION
+    ], "平局后不再发分叉 / 交牌询问"
+
+
+def test_sidi_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：司敌①放牌而两堆皆空 ⇒ ``both_decks_empty`` 平局（票面点名本文件）。
+
+    ① 的条件侧先挡住"两堆皆空"的候选，故这里直调效果本体：入口兜底也不漏判，
+    平局后不落「司敌」区。
+    """
+    from sgs.resolution import Frame
+    from sgs.skills.hero_zone import _sidi_place
+    from sgs.state import FrameKind
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="caozhen_mobile"), SeatSpec()],
+        deck=(),
+        discard=(),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    frame = Frame(FrameKind.RESOLVE, data={"skill_owner": 0})
+
+    _sidi_place(engine, frame)
+
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert not state.player(0).hero_cards, "平局后不落「司敌」区"
 
 
 def test_the_standard_zhaoyun_has_no_yajiao():

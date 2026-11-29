@@ -1383,6 +1383,38 @@ def test_a_lost_skill_discards_a_zone_that_would_never_return() -> None:
     assert {0, 1} <= set(state.discard)
 
 
+def test_qixing_ends_in_a_draw_when_both_decks_are_short() -> None:
+    """票 11 / R3：七星扣置七张而两堆合计不足 ⇒ ``both_decks_empty`` 平局。
+
+    旧实现``peek_deck(7)``只拿得到 6 张也照样扣、游戏继续（静默少扣）。用户 2026-11-29
+    收口裁定「所有情况下的短牌必须判平局」⇒ 平局后不扣星、也不发替换询问。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shen_zhugeliang"), SeatSpec()],
+        deck=tuple(range(6)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    run_until(engine, [PassPlayer(), PassPlayer()], lambda e: e.finished)
+
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert state.hero_zone(0, hero_card_zone_key(0, QIXING)) == (), "平局后不扣星"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == QueryKind.ARRANGE
+    ], "平局后不再发替换询问"
+
+
 def test_suppression_does_not_touch_the_hero_card_zone() -> None:
     """**失效 ≠ 失去**：失效不动区里的牌（与营的"被无效不影响"同一条分界）。"""
     state = _zone_state()

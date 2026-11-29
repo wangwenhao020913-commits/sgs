@@ -1615,15 +1615,19 @@ def _xushu_awakened_state(
     hand: tuple[int, ...] = (),
     target_hand: tuple[int, ...] = (),
     gender: Gender | None = Gender.MALE,
+    deck: tuple[int, ...] | None = None,
 ):
-    """座位 0 = 已觉醒的界徐庶（直接 ``grant_skill``，觉醒本身另有专门用例）。"""
+    """座位 0 = 已觉醒的界徐庶（直接 ``grant_skill``，觉醒本身另有专门用例）。
+
+    ``deck`` 用来造"荐言亮牌时两堆合计不足"的局面（票 11）；缺省 = 全牌堆。
+    """
     state = build_state(
         pack=PACK,
         seats=[
             SeatSpec(hp=3, hand=hand, hero="jie_xushu"),
             SeatSpec(hand=target_hand, gender=gender),
         ],
-        deck=deck_excluding(PACK, *hand, *target_hand),
+        deck=deck if deck is not None else deck_excluding(PACK, *hand, *target_hand),
         turn_seat=0,
         rule_config=RuleConfig(player_count=2),
     )
@@ -1715,6 +1719,37 @@ def test_jianyan_reveals_until_a_match_and_discards_the_rest():
     assert engine.state.discard == list(revealed_before), (
         "命中之前的亮牌全部置入弃牌堆（牌堆序确定，可逐张核对）"
     )
+
+
+def test_jianyan_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：荐言亮完两堆仍无匹配 ⇒ ``both_decks_empty`` 平局。
+
+    摸牌阶段把仅有的两张摸走后，荐言逐张 ``need_open_cards(1)`` 立刻短牌；旧实现返回
+    ``None``、把（空的）亮牌弃掉后游戏继续。用户 2026-11-29 裁定「所有情况下的短牌必须
+    判平局」⇒ 平局后不再发选人询问、不再搬牌。
+    """
+    engine = _xushu_awakened_state(deck=(60, 61))
+    run_until(
+        engine,
+        [_jianyan_player(choice="basic", recipient=1), PassPlayer()],
+        lambda e: e.finished,
+    )
+
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    seat_queries = [
+        record.query
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SELECT_OPTION
+        and str(getattr(record.query, "skill_id", "")) == "jianyan:seat"
+    ]
+    assert seat_queries == [], "平局后不再问受赠者"
 
 
 def test_jianyan_may_give_the_card_to_a_male_including_itself():

@@ -922,18 +922,19 @@ def resolve_arrow_barrage(host: Any, frame: Frame) -> Any:
 def reveal_harvest(host: Any, frame: Frame) -> None:
     """【五谷丰登】**指定目标后**：亮出牌堆顶 X 张（X = 目标数）到处理区。
 
-    亮牌在 B5 而非 C 段（`A/card_scroll.txt:189`）。牌堆 + 弃牌堆仍不足 X 张 ⇒
-    **执行动作未完整执行**：标记 ``harvest_incomplete``，`use_after_designate_target`
-    据此终止这次使用结算（**不判平局**，`A/card_scroll.txt:194`）。
+    亮牌在 B5 而非 C 段（`A/card_scroll.txt:189`）。牌堆 + 弃牌堆合计仍不足 X 张 ⇒
+    **平局**（用户 2026-11-29 收口裁定「所有情况下的短牌必须判平局」；R3）：走
+    :meth:`~sgs.engine.Engine.need_open_cards` 的 ``both_decks_empty`` + ``finish``，
+    不再标记 ``use_terminated``（游戏已结束，这次使用不再继续结算）。
     """
     targets = tuple(frame.data.get("targets", ()))
     if not targets:
         frame.data["use_terminated"] = True
         return
-    revealed = host.draw_open(frame, len(targets), owner=frame.data.get("source"))
+    revealed = host.need_open_cards(frame, len(targets), owner=frame.data.get("source"))
+    if revealed is None:
+        return
     frame.data["revealed"] = tuple(card.card_id for card in revealed)
-    if len(revealed) < len(targets):
-        frame.data["use_terminated"] = True
 
 
 def pick_harvest(host: Any, frame: Frame) -> Any:

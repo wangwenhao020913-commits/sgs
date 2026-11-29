@@ -3348,13 +3348,15 @@ def _jianyan_reveal(
 ) -> tuple[tuple[int, ...], int | None]:
     """逐张亮出牌堆顶的牌（进处理区）直到符合 ``choice``；返回（亮出的 id, 命中的 id）。
 
-    牌堆与弃牌堆都亮完仍没有符合的牌 ⇒ 返回 ``None``（其余照常置入弃牌堆）。``draw_open``
-    沿用摸牌的洗牌 / 短摸口径，但**不判平局**（亮牌不是摸牌）。
+    牌堆与弃牌堆都亮完仍没有符合的牌 ⇒ 返回 ``None``（其余照常置入弃牌堆）。
+    最后一张之后两堆皆空时 :meth:`~sgs.engine.Engine.need_open_cards` 会判
+    ``both_decks_empty`` 平局并终止（R3 / 用户 2026-11-29 裁定「所有情况下的短牌必须判
+    平局」）；调用方据 ``host.finished`` 收口，平局后不再搬牌、不再发询问。
     """
     revealed: list[int] = []
     while True:
-        drawn = host.draw_open(frame, 1, owner=owner)
-        if not drawn:
+        drawn = host.need_open_cards(frame, 1, owner=owner)
+        if drawn is None:
             return tuple(revealed), None
         card = drawn[0]
         revealed.append(card.card_id)
@@ -3387,6 +3389,10 @@ def _jianyan_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         revealed, matched = _jianyan_reveal(host, frame, str(answers["type"]), owner)
         frame.data[_JIANYAN_REVEALED] = revealed
         frame.data[_JIANYAN_MATCH] = matched
+        if host.finished:
+            # 两堆亮完仍无匹配 ⇒ ``need_open_cards`` 已判 both_decks_empty 平局并清栈；
+            # 平局后不再把那批亮牌置入弃牌堆、不再发选人询问（R3）。
+            return None
     revealed = tuple(frame.data[_JIANYAN_REVEALED])
     matched = frame.data[_JIANYAN_MATCH]
     if matched is None:

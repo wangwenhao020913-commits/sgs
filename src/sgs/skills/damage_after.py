@@ -534,7 +534,12 @@ def _yiji(host: Any, frame: Any) -> Any:
     seen_key, given_key = _yiji_keys(point)
     seen: tuple[CardRef, ...] | None = frame.data.get(seen_key)
     if seen is None:
-        seen = host.peek_deck(frame, YIJI_COUNT)
+        watched = host.need_deck_cards(frame, YIJI_COUNT)
+        if watched is None:
+            # 两堆合计不足两张 ⇒ ``both_decks_empty`` 平局并终止（R3 / 用户 2026-11-29
+            # 裁定）；不落帧私有、不再选牌 / 给牌。
+            return None
+        seen = watched
         frame.data[seen_key] = seen
         frame.data[given_key] = ()
     if not seen:

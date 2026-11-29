@@ -2858,17 +2858,50 @@ class Engine:
         answers[answer_key] = action
         return action
 
+    def _end_in_a_draw_when_the_deck_runs_short(self) -> None:
+        """R3 的唯一平局出口：牌堆 + 弃牌堆合计仍不够「操作 N 张」⇒ ``both_decks_empty``。
+
+        一手 `A/glossary_zone.txt:15`（合计 < X ⇒ 平局）＋用户 2026-11-29 收口裁定
+        「所有情况下的短牌必须判平局」（`.scratch/bug-batch-2026q4/spec.md` §1 R3）。
+        观看 / 亮牌两族共用这一条：先 :meth:`check_game_end` 置平局，再 :meth:`finish`
+        清栈收尾；调用方拿到 ``None`` 后必须**立刻返回**（不搬牌、不再发询问）。
+        """
+        self.check_game_end(draw_reason="both_decks_empty")
+        self.finish()
+
     def peek_deck(self, frame: Frame, n: int) -> tuple[CardRef, ...]:
         """**观看牌堆顶** ``n`` 张：返回牌面、**不移动**它们（票 10 §①）。
 
         与摸牌同一套规则（沿用 ``shuffle`` 子流、牌堆不够时把弃牌堆重洗补足、只记一条
         既有的 ``deck_shuffle``），但不落 ``card_move``——被观看的牌仍在牌堆顶，
         授予只发生在**这一次询问**的 ``revealed`` 里（"逐次授予"）。
+
+        **不判平局**：短牌由调用方经 :meth:`need_deck_cards` 收口（R3 / 票 11）；
+        狂才的「牌堆顶第 N 张」直接调本方法（它的例外见
+        ``hero_qunying._kuangcai_effect``）。
         """
         drawn = draw_from_deck(self.state, n, self._shuffle)
         if drawn.shuffle is not None:
             self.emit_frame_delta(frame, drawn.shuffle)
         return drawn.cards
+
+    def need_deck_cards(self, frame: Frame, n: int) -> tuple[CardRef, ...] | None:
+        """**观看**牌堆顶 ``n`` 张；两堆合计不足 ⇒ 平局并终止，返回 ``None``（R3）。
+
+        这是「观看牌堆顶」站点的**唯一**判定入口（票 11）：七星 / 标准遗计 / 从讨 /
+        涯角 / 司敌 / 界裸衣 / 罪论 / 观星 / 界观星 / 恂恂都经它——先走 :meth:`peek_deck`
+        的洗牌补足，补完张数仍 ``< n`` 就是两堆都空了，由
+        :meth:`_end_in_a_draw_when_the_deck_runs_short` 判 ``both_decks_empty``。
+        技能层因此不再各写一遍 ``check_game_end``，也不会在平局后继续搬牌 / 发询问。
+
+        **狂才是显式例外**：它要的是「牌堆顶第 N 张」的**真实深度**，不是"操作 N 张牌"，
+        故不走本入口（见 ``hero_qunying._kuangcai_effect`` 的 fail-closed 与注释）。
+        """
+        cards = self.peek_deck(frame, n)
+        if len(cards) < n:
+            self._end_in_a_draw_when_the_deck_runs_short()
+            return None
+        return cards
 
     def start_use(
         self,
@@ -3378,10 +3411,11 @@ class Engine:
         return True
 
     def draw_open(self, frame: Frame, n: int, *, owner: int | None) -> tuple[CardRef, ...]:
-        """亮出牌堆顶 ``n`` 张到处理区（【五谷丰登】的执行动作）。
+        """亮出牌堆顶 ``n`` 张到处理区（【五谷丰登】/【荐言】的执行动作）。
 
-        **不判平局**：牌不够是"执行动作未完整执行"，由调用方终止这次使用结算
-        （`A/card_scroll.txt:194`）；重洗仍沿用 ``shuffle`` 子流。
+        与摸牌同一套洗牌口径（沿用 ``shuffle`` 子流、两堆不足时 :func:`draw_from_deck`
+        会把弃牌堆洗混补足、只记一条既有的 ``deck_shuffle``）。**本方法不判平局**：
+        短牌由调用方经 :meth:`need_open_cards` 收口（R3 / 用户 2026-11-29 裁定）。
         """
         drawn = draw_from_deck(self.state, n, self._shuffle)
         if drawn.shuffle is not None:
@@ -3396,6 +3430,23 @@ class Engine:
                 actor=owner,
             )
         return drawn.cards
+
+    def need_open_cards(
+        self, frame: Frame, n: int, *, owner: int | None
+    ) -> tuple[CardRef, ...] | None:
+        """**亮出**牌堆顶 ``n`` 张到处理区；两堆合计不足 ⇒ 平局并终止，返回 ``None``（R3）。
+
+        与 :meth:`need_deck_cards` 同一条判定（共用
+        :meth:`_end_in_a_draw_when_the_deck_runs_short`），差别只在"观"与"亮"：本入口
+        把牌搬进处理区（公开事实），平局后 ``finish`` 的收尾会把它们一并置入弃牌堆。
+        【五谷丰登】/【荐言】的短牌由此判 ``both_decks_empty``，调用方拿到 ``None`` 后
+        不再取牌 / 不再发询问。
+        """
+        cards = self.draw_open(frame, n, owner=owner)
+        if len(cards) < n:
+            self._end_in_a_draw_when_the_deck_runs_short()
+            return None
+        return cards
 
     def take_named_card_from_deck(
         self,
@@ -8579,6 +8630,10 @@ class Engine:
         control = self._dispatch_phase_body(Timing.PHASE_DRAW, "phase_draw")
         if control == "stay":
             return "stay"
+        if self.finished:
+            # 阶段体钩子（界【裸衣】/【恂恂】）在短牌时已判 ``both_decks_empty`` 并清栈：
+            # 终局记录必须是流里最后一条 ⇒ 不再跑基础摸牌（票 11 / R3「平局后不搬牌」）。
+            return None
         if self._turn_data.get("phase_draw_drawn"):
             # 钩子在同一阶段体里提过问：重入时只补完基础摸牌、不重摸。
             # 短摸的平局判定若因挂起被推迟到这里，补做一次（只做一次）。

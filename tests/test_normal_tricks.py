@@ -1553,23 +1553,34 @@ def test_harvest_skips_a_target_that_died_before_its_pick(pack):
     assert engine.state.processing[0] not in taken, "留下的那张不该被别的座位取走"
 
 
-def test_harvest_terminates_the_use_when_the_reveal_cannot_complete(pack):
+def test_wugu_ends_in_a_draw_when_both_decks_are_short(pack):
+    """R3（票 11 / 用户 2026-11-29 裁定）：五谷亮牌不足 X ⇒ 平局，不再静默终止使用。
+
+    摸牌阶段先取 2 张，牌堆只剩 1 张、弃牌堆 0 张 ⇒ 亮 3 张时两堆合计 1 < 3。
+    旧实现标记 ``use_terminated`` 继续把这次使用走完（游戏继续）；现在由
+    ``Engine.need_open_cards`` 判 ``both_decks_empty`` + ``finish``。
+
+    平局后**不再发询问**（没有选牌面）、**不再搬牌**（处理区由终局收尾清空，已亮的
+    那一张进弃牌堆），记录流最后一条就是 ``game_end``。
+    """
     harvest = cards_of_type(pack, "harvest")[0]
     other = [i for i in range(len(pack.deck.cards)) if i != harvest]
     engine, _ = _run_trick(
         pack,
         play="harvest",
         seats=[SeatSpec(hand=(harvest,)), SeatSpec(), SeatSpec()],
-        # 摸牌阶段先取 2 张，只剩 1 张 < X = 3 ⇒ 执行动作未完整执行。
         deck=tuple(other[:3]),
         turn_seat=0,
     )
 
-    assert not _timings(engine, Timing.RESOLVE_START), "终止使用结算、不进入逐目标结算"
-    assert not _queries(engine, QueryKind.SELECT_CARDS), "不构造选牌询问"
-    assert _timings(engine, Timing.RESOLVE_AFTER_END), "仍走'使用结算结束后'"
-    assert not [r for r in engine.records if r.kind == "game_end"], "执行动作未完成不判平局"
-    assert engine.state.processing == [], "已亮出的牌进弃牌堆"
+    assert engine.finished, "五谷短牌立刻平局"
+    tail = engine.records[-1]
+    assert tail.kind == "game_end"
+    assert (tail.result, tail.reason) == ("draw", "both_decks_empty")
+    assert not _queries(engine, QueryKind.SELECT_CARDS), "平局后不再构造选牌询问"
+    assert not _timings(engine, Timing.RESOLVE_START), "不进入逐目标结算"
+    assert engine.state.processing == [], "终局收尾把已亮的牌清出处理区"
+    assert other[2] in engine.state.discard, "短牌时已亮出的那一张置入弃牌堆"
 
 
 def test_a_hidden_selection_face_is_reproducible_for_the_same_seed(pack):

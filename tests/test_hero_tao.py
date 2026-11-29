@@ -280,21 +280,30 @@ def test_congtao_declining_changes_nothing():
     assert len(engine.state.player(1).hand) == 2, "只有自己摸牌阶段的那两张（没有收到赠牌）" 
 
 
-def test_congtao_single_viewed_card_skips_the_choice():
-    """牌堆只剩一张（弃牌堆空）⇒ 观看一张、交给使用者，**没有"另一张"** ⇒ 不问去处。"""
+def test_congtao_short_deck_ends_in_a_draw():
+    """票 11 / 用户 2026-11-29 裁定：观看两张而牌堆只剩一张 ⇒ 判平局。
+
+    旧实现（票 01）只观看一张、交给使用者、不问去处；收口裁定「所有情况下的短牌必须判
+    平局」⇒ 现在走 ``Engine.need_deck_cards`` 的 ``both_decks_empty`` + ``finish``。
+    """
     # 先手是座位 0（身份局按主公/无身份按 first_seat）：它摸两张、座位 1 再摸两张，
-    # 第三张才是【从讨】观看时牌堆里唯一的一张。
+    # 第三张才是【从讨】观看时牌堆里唯一的一张（< 需要的两张）。
     five = (_cards("slash")[3], _cards("slash")[4], _cards("slash")[5], _cards("slash")[6], DODGE)
     engine = _congtao_engine(deck=five)
-    only = five[4]
     driver = _CongtaoDriver()
 
-    run_queries(engine, [driver, driver, PASS], lambda e: _hit(e, 2))
+    run_queries(engine, [driver, driver, PASS], lambda e: e.finished)
 
-    assert len(driver.activations) == 1
-    assert [len(q.revealed) for q in driver.picks] == [1]
-    assert only in engine.state.player(1).hand
-    assert driver.leftovers == [], "只有一张亮牌 ⇒ 去处那一步不出现"
+    assert len(driver.activations) == 1, "技能照常被问过发动"
+    assert driver.picks == [], "短牌平局后不再选牌"
+    assert driver.leftovers == [], "短牌平局后不再问另一张的去处"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -108,10 +108,10 @@
 | # | 问题 | 本仓的默认处理 | 去哪看 |
 |---|---|---|---|
 | Z1 | 需要"操作牌堆 X 张"而牌堆不够？ | 弃牌堆非空 ⇒ 洗混后**置于牌堆底**补足，只落**一条**既有 `deck_shuffle` delta；不另造"补牌"原语 | `GLOSSARY.md`「牌堆不足」；`tests/test_hero_lei.py::test_zuilun_peeks_three_by_reshuffling_the_discard_pile` |
-| Z2 | 牌堆 + 弃牌堆合计仍不足？ | `check_game_end(both_decks_empty)` + `finish` ⇒ **平局**；一张也不摆、不发询问 | `src/sgs/skills/flow.py:_flow_step_arrange`；`tests/test_hero_lei.py::test_zuilun_ends_in_a_draw_when_both_decks_are_short` |
-| Z3 | 它和"短摸"是一回事吗？ | 不是：短摸 = 两堆都空了还要**摸**（平局）；牌堆不足 = "操作 N 张"不够（先补足）。两条判据别互相套用 | `GLOSSARY.md`「牌堆不足」；`tests/test_deck_shuffle.py::test_a_short_draw_means_both_zones_are_empty_and_ends_in_a_draw` |
+| Z2 | 牌堆 + 弃牌堆合计仍不足？ | **平局**：观看族走 `Engine.need_deck_cards`、亮出族走 `Engine.need_open_cards`（内部同一出口 `check_game_end(both_decks_empty)` + `finish`）；一张也不摆、不发询问。**五谷 / 荐言也不例外**（用户 2026-11-29 收口修订「所有情况下的短牌必须判平局」；旧读法「执行动作未完整执行、不判平局」已 superseded） | `src/sgs/engine/game.py:need_deck_cards` / `:need_open_cards`；`tests/test_hero_lei.py::test_zuilun_ends_in_a_draw_when_both_decks_are_short`、`::test_every_deck_short_site_ends_in_a_draw`；`tests/test_normal_tricks.py::test_wugu_ends_in_a_draw_when_both_decks_are_short` |
+| Z3 | 它和"短摸"是一回事吗？ | 不是同一类**起因**：短摸 = 两堆都空了还要**摸**；牌堆不足 = "操作 N 张"不够（先补足）。两条判据别互相套用；但**结果同是 `both_decks_empty` 平局**（用户 2026-11-29：「所有情况下的短牌必须判平局」） | `GLOSSARY.md`「牌堆不足」；`tests/test_deck_shuffle.py::test_a_short_draw_means_both_zones_are_empty_and_ends_in_a_draw` |
 | Z4 | 有例外吗？ | 有且只有【狂才】：要的是「牌堆顶第 N 张」的**真实深度**，张数不够的选项不进闭集，不补、也不判平局，注释指回 R3 | `src/sgs/skills/hero_qunying.py:_kuangcai_declarations`；`tests/test_hero_qunying.py::test_kuangcai_offers_only_the_declarations_the_deck_can_answer` |
-| Z5 | 新站点怎么防漏？ | 站点表驱动：每个「观看 / 亮出牌堆顶」站点都必须**补足**或**明判平局**（狂才登记为例外），技能层不许裸切 `state.deck[:N]` | `tests/test_hero_lei.py::test_every_watch_the_top_site_refills_or_declares_a_draw` |
+| Z5 | 新站点怎么防漏？ | 站点表驱动：每个「观看 / 亮出牌堆顶」站点都必须走 `need_deck_cards` / `need_open_cards`（狂才登记为例外），技能层不许裸切 `state.deck[:N]`、也不许自己写 `check_game_end(both_decks_empty)`（【涉猎】的既有落点除外） | `tests/test_hero_lei.py::test_every_watch_the_top_site_refills_or_declares_a_draw`、`::test_every_deck_short_site_ends_in_a_draw` |
 | Z6 | 看了几张、摆到一半挂起怎么办？ | 首跑定格进帧私有（与 `ARRANGE_CARDS_KEY` / `TWO_ROW_TOP_KEY` 同纪律）⇒ 重入读缓存、**不再 peek**（不重洗、不多落 `deck_shuffle`） | `src/sgs/skills/flow.py:TwoRowArrange`；`tests/test_hero_arrange.py::test_the_peek_deck_happens_once_across_the_arrange_suspension` |
 
 ### 2.9 分配类（预发动清单 + 复合 `ActivateSkill`）

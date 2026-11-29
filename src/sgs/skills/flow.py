@@ -555,7 +555,7 @@ class TwoRowArrange:
       手牌顺序与星顺序都没有影响）。
 
     ``watched=True`` 是**第三个来源档**（bug-batch 2026q4 票 02；首个载体 = 诸葛瞻【罪论】）：
-    牌由**观看牌堆顶**得来，由 :func:`_flow_step_arrange` 调 ``Engine.peek_deck(count)``
+    牌由**观看牌堆顶**得来，由 :func:`_flow_step_arrange` 调 ``Engine.need_deck_cards(count)``
     取（弃牌堆洗混补足 = R3；两堆合计仍不足 ⇒ 判 ``both_decks_empty`` 平局，照【涉猎】）。
     这一档不能再给 ``cards``（牌不是规格自己算的），声明冲突在构造时就抛错。
     """
@@ -1776,16 +1776,14 @@ def _flow_step_arrange(
 ) -> tuple[str, object]:
     """跑一步排列：看牌（**首跑**）→ ``ARRANGE`` 询问 → ``ArrangeCards`` 原样回传。
 
-    看牌走 :meth:`Engine.peek_deck`（授予可见性，不搬牌）；重入时读帧私有缓存
+    看牌走 :meth:`Engine.need_deck_cards`（授予可见性、不搬牌；两堆合计仍不足 ⇒
+    ``both_decks_empty`` 平局并终止，R3 / 用户 2026-11-29 裁定），重入时读帧私有缓存
     （:data:`ARRANGE_CARDS_KEY`），故重洗副作用与 ``deck_shuffle`` delta **只发生一次**。
 
-    两堆合计不足 ``count`` 张 ⇒ **平局**（R3，bug-batch 2026q4 票 09）：``peek_deck``
-    已经把弃牌堆洗混补足了，它返回的张数仍小于声明 ⇒ 牌堆 + 弃牌堆都不够 —— 照【罪论】
-    （``TwoRowArrange(watched=True)``）与【涉猎】走
-    ``check_game_end(draw_reason="both_decks_empty")`` + ``finish``，不发明知张数不足的
-    排列询问、``effect`` 不跑。判定只在**首跑段**里做（``finish`` 之后本来也不会重入）；
-    ``count == 0`` 的"这次一张都不需要排"仍只取消、不判平局。
-    切分固定时由 ``spec.split_point`` 给出唯一合法的置顶张数，候选生成据此收口
+    平局走 :meth:`Engine.need_deck_cards` 的**唯一**判据（票 11 起不再由本执行器自己写
+    ``check_game_end``）：不发明知张数不足的排列询问、``effect`` 不跑；判定只在**首跑段**
+    里做（``finish`` 之后本来也不会重入）。``count == 0`` 的"这次一张都不需要排"仍只取消、
+    不判平局。切分固定时由 ``spec.split_point`` 给出唯一合法的置顶张数，候选生成据此收口
     （``effects/actions.py::_arrange``）。
     """
     actor = _flow_actor(step, host.state, frame, owner, answers)
@@ -1794,23 +1792,19 @@ def _flow_step_arrange(
     if isinstance(spec, TwoRowArrange):
         # 两行交换（huo-shenzhugeliang 票 02 / bug-batch 2026q4 票 02）：牌有两个来源档——
         # ``cards`` 自己回答（七星：星 + 手牌，不碰牌堆），或 ``watched=True`` 观看牌堆顶
-        # （罪论：``peek_deck`` 在牌堆不够时把弃牌堆洗混补足，见 R3）。
+        # （罪论：``need_deck_cards`` 在牌堆不够时把弃牌堆洗混补足，见 R3）。
         if ask_owner not in cache:
             # 首跑：牌面与上排张数**一起**定格；声明一致性（count == 牌面张数、top 在面内）
             # 也只在这里核一次——重入时牌堆可能已经变了（见 ``TWO_ROW_TOP_KEY``）。
             count = spec.count_of(host.state, frame)
             if spec.watched:
-                cards = tuple(host.peek_deck(frame, count))
+                watched = host.need_deck_cards(frame, count)
+                if watched is None:
+                    return "cancel", None
+                cards = tuple(watched)
             else:
                 cards = tuple(spec.cards_of(host.state, frame))
             cache[ask_owner] = cards
-            if spec.watched and len(cards) < count:
-                # R3：牌堆 + 弃牌堆合计都不够 ⇒ 平局（照【涉猎】：``phase_body._shelie_effect``
-                # 的 ``check_game_end(both_decks_empty)`` + ``finish``）。不发明知张数不足的
-                # 排列询问，``effect`` 也不跑。
-                host.check_game_end(draw_reason="both_decks_empty")
-                host.finish()
-                return "cancel", None
             top = spec.top_of(host.state, frame)
             if spec.count_of(host.state, frame) != len(cards) or not 0 <= top <= len(cards):
                 raise ValueError("TwoRowArrange 的张数 / 上排张数与实际牌面不符（声明写错了）")
@@ -1835,14 +1829,12 @@ def _flow_step_arrange(
         if callable(count):
             count = count(host.state, frame)
         count = int(count)
-        cards = tuple(host.peek_deck(frame, count))
-        cache[ask_owner] = cards
-        if len(cards) < count:
-            # R3（票 09）：与 ``TwoRowArrange(watched=True)`` 同一条口径 —— 观星 / 界观星 /
-            # 恂恂都走这里；``count == 0`` 时不会进这一档（0 < 0 不成立，后面按"没牌"取消）。
-            host.check_game_end(draw_reason="both_decks_empty")
-            host.finish()
+        cards = host.need_deck_cards(frame, count)
+        if cards is None:
+            # R3（票 11）：与 ``TwoRowArrange(watched=True)`` 同一条入口 —— 观星 / 界观星 /
+            # 恂恂都走这里；``count == 0`` 时入口返回空、不会判平局（后面按"没牌"取消）。
             return "cancel", None
+        cache[ask_owner] = tuple(cards)
     cards = cache[ask_owner]
     if not cards:
         return "cancel", None

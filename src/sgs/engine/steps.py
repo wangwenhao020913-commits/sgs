@@ -505,8 +505,9 @@ def use_after_designate_target(host: FrameHost, frame: Frame) -> Control:
     """"指定目标后"：目标已定、不再改变（`A/flow_use.txt:39`）。
 
     票 27 在这里跑本牌的 ``timing_ops``（【五谷丰登】的"亮出 X 张"）；票 30 在这里派发
-    装备钩子（【雌雄双股剑】）。若那次动作没完整执行（牌不够），**终止这次使用结算**、
-    直奔"使用结算结束后"（不判平局）。
+    装备钩子（【雌雄双股剑】）。亮牌短牌（两堆合计不足 X）由票 11 的
+    ``Engine.need_open_cards`` 判 ``both_decks_empty`` 平局并清栈——**不再**走
+    ``use_terminated``（游戏已结束）；``use_terminated`` 只剩"这张牌没有目标"的早退。
 
     时机记录的幂等由 ``emit_frame_timing`` 的帧内键保证（钩子可能提问暂停），故这里
     不再自设 "emitted" 守卫——否则重入会跳过派发、钩子永远接不上。

@@ -471,8 +471,9 @@ def _yajiao(host: Any, frame: Frame) -> Control:
     state = host.state
     owner = frame.data["skill_owner"]
     if _YAJIAO_REVEALED_KEY not in frame.data:
-        revealed = host.peek_deck(frame, 1)
-        if not revealed:
+        revealed = host.need_deck_cards(frame, 1)
+        if revealed is None:
+            # 两堆皆空 ⇒ ``both_decks_empty`` 平局并终止（R3）；不再亮牌 / 分叉询问。
             return None
         frame.data[_YAJIAO_REVEALED_KEY] = revealed[0].card_id
         # "亮出"= 公开事实（与【火攻】/界【裸衣】同一个记录面），牌本身仍留在牌堆顶。
@@ -701,7 +702,11 @@ def _congtao(host: Any, frame: Frame) -> Control:
         return None
     seen: tuple[CardRef, ...] | None = frame.data.get(seen_key)
     if seen is None:
-        seen = host.peek_deck(frame, CONGTAO_COUNT)
+        watched = host.need_deck_cards(frame, CONGTAO_COUNT)
+        if watched is None:
+            # 两堆合计不足两张 ⇒ ``both_decks_empty`` 平局并终止（R3）；不再选牌 / 给牌。
+            return None
+        seen = watched
         frame.data[seen_key] = seen
     if not seen:
         return None

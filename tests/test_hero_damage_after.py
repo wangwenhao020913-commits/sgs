@@ -730,6 +730,34 @@ def test_yiji_sees_the_top_two_cards_and_gives_them_away_without_leaking_them():
     assert _total_cards(engine.state) == len(PACK.deck.cards), "牌守恒仍成立"
 
 
+def test_yiji_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：遗计观看两张而两堆合计只有一张 ⇒ ``both_decks_empty`` 平局。
+
+    旧实现 ``if not seen`` 只挡住"一张都没有"；只有一张时静默少给一张、游戏继续。
+    用户 2026-11-29 收口裁定「所有情况下的短牌必须判平局」。
+    """
+    slash = _cards("slash")[0]
+    spare = next(i for i in range(len(PACK.deck.cards)) if i != slash)
+    engine, _players = _damage_engine(
+        target=SeatSpec(hero="guojia"), deck=(spare,)
+    )
+
+    assert _activation_count(engine, YIJI) == 1, "技能照常被问过发动"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == "SELECT_CARDS"
+    ], "平局后不再发选牌询问"
+    assert engine.state.player(1).hand == [], "平局后不再交牌"
+
+
 def test_yiji_pick_step_has_no_pass_and_both_cards_must_be_given_away():
     """U2-12 / D9.1：选牌步**不可放弃**——候选面里没有 ``Pass``，两张都必然分配。
 

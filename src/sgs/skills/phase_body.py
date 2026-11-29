@@ -927,11 +927,16 @@ def _jie_luoyi_effect(host: Any, frame: Frame, answers: Any) -> Any:
     手牌 / 装备，而是规则性置入弃牌堆；这样事件流不会把它记成一次弃置动作。
 
     **退化档**：没有合格牌 ⇒ 不提问，直接按不获得结算（三张置入弃牌堆 + 正常摸两张）。
+
+    两堆合计不足三张 ⇒ ``both_decks_empty`` 平局并终止（R3 / 用户 2026-11-29 裁定）：
+    由 :meth:`~sgs.engine.Engine.need_deck_cards` 收口，平局后不亮牌、不发「是否获得」。
     """
     owner = frame.data["skill_owner"]
     state = host.state
     if _LUOYI_REVEALED_KEY not in frame.data:
-        revealed = host.peek_deck(frame, JIE_LUOYI_REVEAL)
+        revealed = host.need_deck_cards(frame, JIE_LUOYI_REVEAL)
+        if revealed is None:
+            return None
         frame.data[_LUOYI_REVEALED_KEY] = tuple(card.card_id for card in revealed)
         # 阶段体帧缺省 frame_id = 0，而 0 号展示项只停留 1s：这次亮牌后面还要问
         # 「是否获得」，必须绑到一条真实的承载帧上，问完由阶段体收尾 pop。

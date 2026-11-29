@@ -423,6 +423,9 @@ def _kuangcai_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if _KUANGCAI_REVEALED not in frame.data:
         if len(state.deck) < depth:
             # 两次询问之间牌堆变短（理论上不可达：这两问之间没有任何搬牌）⇒ fail-closed。
+            # **这是 R3 的显式例外**（spec §1 R3 / bug-batch 2026q4 票 11）：狂才要的是
+            # 「牌堆顶第 N 张」的**真实深度**，不是"操作 N 张牌" ⇒ 不洗弃牌堆补足、也不判
+            # 平局（``need_deck_cards`` 不适用于本站点）。
             return None
         peeked = host.peek_deck(frame, depth)
         frame.data[_KUANGCAI_REVEALED] = tuple(int(card.card_id) for card in peeked)
