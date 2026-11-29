@@ -2719,6 +2719,8 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 只是"不分配"、收益为 0。故 ``other`` 正分、``self`` 0 分。给出去那两张的成本
         # 已由选牌步的 ``-牌价`` 承担（:func:`_step_card_score`），这里只表达"发动分配
         # 比不发动好"；票 03 的行为回归（选项步平手 ⇒ 恒取首项 ``self``）由此修好。
+        # **票 10**：摸两张在清单之前（`SkillFlow.prelude`），故选项步读到的
+        # ``hand_count`` 已经是摸牌后的张数（发动后恒 ≥2）。
         "self": 0.0,
         "other": 1.2,
     }
@@ -2727,10 +2729,12 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
 
 _HAND_REQUIRED_OPTIONS: frozenset[str] = frozenset(
     {
-        # 界【遗计】的「交给别人」（``damage_after.JIE_YIJI_OTHER`` = ``"other"``）在
-        # **0 手牌**时没有任何合法后续：第一步之后是 s2 的选牌步（``lo = 1``、只铺自己的
-        # 手牌），一张都选不出来 ⇒ 整条流水线取消，连"摸两张"都不发生。故这一步按负分
-        # 处理、回落到「留给自己」（``self``）—— 既不抛错，也不会产出被校验器拒收的载荷。
+        # 界【遗计】的「交给别人」（``damage_after.JIE_YIJI_OTHER`` = ``"other"``）要有
+        # **手牌**才填得出后续（s2 的选牌步 ``lo = 1``、只铺自己的手牌）。
+        # **票 10**：摸两张在清单之前（`SkillFlow.prelude`），所以这里读到的 ``hand_count``
+        # 是**摸牌之后**的（发动后恒 ≥2）——判据从"发动前有没有牌"改成"摸牌后有没有牌"。
+        # 保留这条兜底：牌堆不足等极端局面下清单可能真的空，负分仍让它回落到 ``self``
+        # （不抛错、也不产出会被校验器拒收的载荷）。
         "other",
     }
 )
@@ -2741,7 +2745,9 @@ _NO_HAND_OPTION_PENALTY = -1.0
 """「必须先有手牌」的选项在 0 手牌时的分值（票 09）。
 
 **负分而不是 0**：0 分会与「留给自己」的 0 分平手，平手由 ``"ai"`` 子流随机破 ⇒
-AI 有一半机会选到一条填不出后续的选项（界【遗计】会因此整条取消、连摸两张都不发生）。
+AI 有一半机会选到一条填不出后续的选项（界【遗计】那条会因此整条取消：摸到的两张虽然已在
+手里，但一次分配也发不出去）。票 10 起摸牌在清单之前，选项步看到的手牌恒 ≥2，这条兜底
+只在极端局面（清单渲不出来）生效。
 """
 
 
@@ -5160,6 +5166,7 @@ _FILL_TO_MAX_CARD_STEPS: frozenset[tuple[str, str]] = frozenset(
         # 模型（:func:`_step_card_score` 给自己的手牌记 ``-牌价``）时，AI 会取最小张数
         # ⇒ 只交一张，"两张给一人"这条 R8 编码永远走不到。把它们按上限填：这里的张数
         # **不是**"顺手多给一点"的可选代价，而是玩家已经声明过的分配。
+        # 票 10 起清单在**摸牌之后**下发，池里因此也含刚摸到的两张（填表不看摸牌时机）。
         ("hero.jie_guojia.yiji", "give1"),
         ("hero.jie_guojia.yiji", "give2"),
     }
@@ -5677,7 +5684,7 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
     "hero.jie_guojia.tiandu": (_constant(2.0), "获得此判定牌：与标准【天妒】同一条收益"),
     "hero.jie_guojia.yiji": (
         _constant(4.5),
-        "受伤后摸两张（分配是「至多」，AI 不在受伤时机白送手牌，见 Answer）",
+        "受伤后先摸两张、再按清单分配（票 10：摸牌在清单之前；分配走 other 的正分）",
     ),
     "hero.jie_lidian.xunxun": (
         _constant(2.5),

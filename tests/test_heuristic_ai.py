@@ -4858,12 +4858,10 @@ def _coverage_jie_qingjian():
 def _coverage_jie_yiji():
     """bug-batch 2026q4 票 03：界郭嘉【遗计】的预发动清单（选项 + 两轮「选牌 → 选人」）。
 
-    受伤前手里放三张【闪】（出牌阶段用不出去，AI 不会先走别的路径）；预发动在 effect
-    之前选牌，故牌必须先在手。第一个选项步"留给自己 / 交给别人"在
-    :data:`_OPTION_VALUES` 里没有登记 ⇒ AI 取清单首项 ``self``：只摸两张、不白送手牌
-    （与 ``SKILL_VALUES`` 里"分配是至多"的取向一致）；``self`` 之后后面四步是空行 ⇒
-    复合动作只带 ``choices=("self",)``。给牌那两条形状由 ``test_hero_damage_after.py``
-    的引擎锚覆盖（复合动作的 picks / choices 编码）。
+    受伤前手里放三张【闪】（出牌阶段用不出去，AI 不会先走别的路径）。**真引擎里摸两张
+    已在清单之前**（票 10 的 ``SkillFlow.prelude``），故清单的选牌池是"受伤前手牌 ++ 摸到
+    的两张"；本场景构造的是**声明层**的清单（不跑 prelude），只钉填表形状与校验口径。
+    ``other`` 有登记正分（票 09）⇒ AI 填「交给别人」，再把分配步按上限填满。
     """
     dodges = tuple(_ids("dodge")[:3])
     state = build_state(
@@ -5962,7 +5960,12 @@ def test_the_ai_activates_jie_tiandu_and_takes_the_judge_card():
 
 
 def test_the_ai_activates_jie_yiji_and_draws_two():
-    """界郭嘉【遗计】：受到 1 点伤害后，AI 答发动 ⇒ 摸两张（分配是可选步，AI 放弃）。"""
+    """界郭嘉【遗计】：受到 1 点伤害后，AI 答发动 ⇒ **先摸两张**（票 10：摸牌在清单之前）。
+
+    摸牌由 ``SkillFlow.prelude`` 在「是否发动」询问之前完成（清单的选牌池要看到它们）；
+    AI 随后按清单把这两张交给座位 0（``other`` 的登记分差，票 09）。本锚钉"发动 + 两条
+    摸牌"，分配形状由 ``test_the_jie_yiji_ai_can_give_cards_away`` 覆盖。
+    """
     slash = _ids("slash")[0]
     state = build_state(
         pack=PACK,
@@ -5981,14 +5984,28 @@ def test_the_ai_activates_jie_yiji_and_draws_two():
     run_queries(engine, players, lambda e: ran_timing(e, Timing.DAMAGE_END))
 
     assert _activated(engine, JIE_YIJI), "AI 必须真的发动界【遗计】"
-    assert len(engine.state.player(1).hand) == 2, "摸两张（分配步放弃）"
+    drawn = [
+        card.card_id
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DRAW
+        and record.to_zone.seat == 1
+        for card in record.cards
+    ]
+    assert len(drawn) == 2, "摸两张（在清单的牌池之前）"
+    assert set(drawn) <= set(engine.state.player(0).hand), (
+        "AI 随后把刚摸的两张交给座位 0（票 09 的 other 分差）；分配形状另有锚"
+    )
 
 
 def test_the_jie_yiji_ai_can_give_cards_away():
-    """票 09：有手牌时 AI 走 ``other``，把 s2–s5 填成合法的两张分配（两种形状都合法）。
+    """票 09：AI 走 ``other``，把 s2–s5 填成合法的两张分配（两种形状都合法）。
 
     ``_OPTION_VALUES`` 给 ``self`` / ``other`` 登记分差之后，选项步不再因平手取清单首项
-    ``self``（票 03 的行为回归是"界郭嘉 AI 零分配"）。判据两半：
+    ``self``（票 03 的行为回归是"界郭嘉 AI 零分配"）。票 10 起这张清单挂在**摸牌之后**
+    （``SkillFlow.prelude`` 先摸两张），故候选池含刚摸到的牌；本锚在声明层构造清单，
+    钉的是填表与校验口径。判据两半：
 
     1. **AI 真走给牌**：mode = ``other``、两张互不相同的**自己**手牌，且复合动作过
        :func:`validate_activation`（= 服务端 ``_assign_activation`` 的同一份校验）；
@@ -6029,13 +6046,13 @@ def test_the_jie_yiji_ai_can_give_cards_away():
         assert accepted(shape) is None, f"{shape!r} 是 R8 的合法编码，校验器必须接受"
 
 
-def test_the_jie_yiji_ai_with_no_cards_keeps_them():
-    """票 09：0 手牌时安全回落到 ``self``（不抛错、不产出会被校验器拒收的载荷）。
+def test_the_jie_yiji_ai_with_no_cards_still_gives_after_the_draw():
+    """票 10：0 手牌也发动；摸两张之后「交给别人」照样填得出（判据 = 摸牌后的手牌数）。
 
-    界【遗计】的分配要先选 1–2 张**自己的**手牌（s2 的 ``lo = 1``）：0 手牌时「交给别人」
-    没有任何合法后续（选了它整条流水线会在 s2 取消，连"摸两张"都不发生）。故
-    ``_HAND_REQUIRED_OPTIONS`` 把这一步在 0 手牌时记成负分 ⇒ AI 选 ``self``：摸两张、
-    一张也不交。
+    旧名 ``test_the_jie_yiji_ai_with_no_cards_keeps_them`` 不存在（superseded-by 本测试）：
+    旧读法里 0 手牌时「交给别人」没有合法后续，故 AI 回落到 ``self``；票 10 起摸牌在
+    **清单之前**（``SkillFlow.prelude``），选项步看到的手牌恒 ≥2，故那一步不再是死路
+    ——``_HAND_REQUIRED_OPTIONS`` 的判据因此读的是**摸牌后**的手牌数（``hand_count``）。
     """
     slash = _ids("slash")[0]
     state = build_state(
@@ -6054,9 +6071,9 @@ def test_the_jie_yiji_ai_with_no_cards_keeps_them():
 
     run_queries(engine, players, lambda e: ran_timing(e, Timing.DAMAGE_END))
 
-    assert _activated(engine, JIE_YIJI), "0 手牌也照常发动（摸两张是 effect 的一部分）"
-    assert len(engine.state.player(1).hand) == 2, "摸两张、一张也不交"
-    assert len(engine.state.player(0).hand) == 1, "没有牌交给别人"
+    assert _activated(engine, JIE_YIJI), "0 手牌也照常发动（摸牌在清单之前）"
+    assert engine.state.player(1).hand == [], "摸到的两张按「交给别人」交出去了"
+    assert len(engine.state.player(0).hand) == 3, "座位 0 原有 1 张 + 收到的 2 张"
 
 
 def test_the_ai_activates_xunxun_and_arranges_the_top_four():

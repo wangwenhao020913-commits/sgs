@@ -638,7 +638,10 @@ JIE_YIJI_GIVE_LIMIT = 2
 """
 
 JIE_YIJI_DRAWN_KEY = "jie_yiji_drawn"
-"""帧私有槽名前缀：本点伤害里界【遗计】的"摸两张"已经做过（槽名再带点号）。"""
+"""帧私有槽名前缀：本点伤害里界【遗计】的"摸两张"已经做过（槽名再带点号）。
+
+写在 :func:`_jie_yiji_prelude` 里（票 10 起摸牌在步骤之前），续跑不重摸。
+"""
 
 JIE_YIJI_GIVEN_KEY = "jie_yiji_given"
 """帧私有槽名前缀：本点伤害里界【遗计】**已经搬走**的牌 id（槽名再带点号）。
@@ -714,16 +717,42 @@ def _jie_yiji_first_cards(
     return tuple(int(card_id) for card_id in (answers.get(JIE_YIJI_FIRST_CARDS_KEY) or ()))
 
 
+def _jie_yiji_prelude(host: Any, frame: Any) -> Any:
+    """界【遗计】的**发动时回调**：先摸两张（bug-batch 2026q4 票 10）。
+
+    用户窗口裁定 B：「先摸两张，然后选是否交给别人」。摸牌因此必须在**清单的牌池计算
+    之前** —— 清单随「是否发动」询问一起下发，新摸的两张要能被选、0 张手牌时清单才非空。
+    派发环在询问之前调这一步（:func:`sgs.skills.catalog._run_preludes`），执行侧在
+    ``run_flow`` 之前再调一次（:func:`sgs.skills.catalog._run_item`），由本函数的
+    帧私有守卫保证**只摸一次**。
+
+    **取消 / 选「留给自己」不回退它**：这两步只保证"零 PUT"，摸到的两张留在手里
+    （票面「要做什么 3」）。挂起（摸牌内联派发"获得牌后"的钩子，如【清俭】）原样上抛，
+    续跑时 ``jie_yiji_drawn:<点>`` 已落 ⇒ 不重摸。
+    """
+    owner = frame.data["skill_owner"]
+    point = damage_point_index(frame)
+    drawn_key = f"{JIE_YIJI_DRAWN_KEY}:{point}"
+    if frame.data.get(drawn_key):
+        return None
+    # 先落位、再摸牌：``draw_for_hand`` 返回 ``"stay"`` 的含义是"牌已经搬完、只是『获得
+    # 牌后』的钩子挂起了"，故续跑既不重摸、也不会把其中一张再摸一遍。
+    frame.data[drawn_key] = True
+    if host.draw_for_hand(frame, owner, JIE_YIJI_DRAW) == "stay":
+        return "stay"
+    return None
+
+
 def _jie_yiji_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
-    """界郭嘉【遗计】的提交点：先摸两张，再按"每轮的牌 → 每轮的收件人"逐张 ``PUT``。
+    """界郭嘉【遗计】的提交点：按"每轮的牌 → 每轮的收件人"逐张 ``PUT``。
 
     与标准【遗计】是**两种**效果：标准版看牌堆顶两张、交给任意角色（含自己）；界版先
     **摸两张**，再从**自己的手牌**里选至多两张交给至多两名**其他**角色。逐点触发
     （"受到 1 点伤害后"）与标准版同一条 :func:`_yiji_condition`。
 
-    **预发动期零副作用**（票面「要做什么 5」）：选牌 / 选人只是清单里的答案，搬牌全在
-    这里。摸牌也算 side effect，故它也在 effect 里、且在分配之前——玩家因此从**受伤前**
-    的手牌里选（票面的复现配方要求"手牌 ≥3"正是这个原因）。
+    **摸牌不在这里**（bug-batch 2026q4 票 10）：两张由 :func:`_jie_yiji_prelude` 在步骤
+    **之前**摸掉，故步骤里能选到新摸的牌、0 张手牌也能发动。本函数只做分配——取消 /
+    选「留给自己」因此是**零 PUT**（不是零副作用：摸到的两张已进手牌）。
 
     编码（R8）：``give1`` / ``give2`` 是两轮各自选中的牌，``seat1`` / ``seat2`` 是对应的
     收件人；第一轮允许一次选 2 张（两张都进 ``seat1``）。逐张 ``PUT`` 让记录流里"一次
@@ -731,14 +760,7 @@ def _jie_yiji_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     """
     owner = frame.data["skill_owner"]
     point = damage_point_index(frame)
-    drawn_key = f"{JIE_YIJI_DRAWN_KEY}:{point}"
     given_key = f"{JIE_YIJI_GIVEN_KEY}:{point}"
-    if not frame.data.get(drawn_key):
-        frame.data[drawn_key] = True
-        # 摸牌也算「获得牌」（票 24 的 Q1）：摸出来的两张可能触发别人的【清俭】并挂起
-        # （票 25 的嵌套挂起）。挂起时**原样上抛**，否则 effect 的分配会被当成已经跑完。
-        if host.draw_for_hand(frame, owner, JIE_YIJI_DRAW) == "stay":
-            return "stay"
     if answers.get(JIE_YIJI_MODE_KEY) != JIE_YIJI_OTHER:
         return None
     rounds: list[tuple[tuple[int, ...], int]] = []
@@ -818,11 +840,18 @@ JIE_YIJI_FLOW = SkillFlow(
         ),
     ),
     effect=_jie_yiji_effect,
+    # 发动时回调（bug-batch 2026q4 票 10）：摸两张在**清单的牌池之前**（派发环在
+    # 「是否发动」询问之前调一次），故清单铺得出刚摸的两张、0 张手牌也发得动。
+    prelude=_jie_yiji_prelude,
 )
-"""界【遗计】的预发动流水线（bug-batch 2026q4 票 03 / spec R7 + R8）。
+"""界【遗计】的预发动流水线（bug-batch 2026q4 票 03 / spec R7 + R8；票 10 改摸牌时机）。
 
 五步 = 票面「要做什么 3」：``s1`` 选项 + 两轮「选牌 → 选人」。第一轮只选 1 张时第二轮
 才存在（``when``）；两步座位池都是"其他存活角色"，故同一人两张可以分两次给。
+
+**摸牌在步骤之前**（票 10 / 用户裁定 B）：``prelude`` 先摸两张（帧私有点号守卫，只摸
+一次），于是清单里的选牌步铺的是**摸牌后**的手牌 —— 新摸的两张可被选中，0 张手牌时清单
+也非空。取消 / 选「留给自己」⇒ **零 PUT、保留摸到的两张**（不再宣称零副作用）。
 
 **提交编码**（R8）：复合动作 ``ActivateSkill`` 的 ``picks`` = 第一轮牌 ++ 第二轮牌，
 ``choices`` = 模式（``self`` / ``other``）++ 第一轮座位 ++ 第二轮座位。第一轮一次选 2 张
@@ -2406,10 +2435,11 @@ DAMAGE_AFTER_SKILLS: tuple[DamageAfterSkill, ...] = (
         _jie_ganglie,
         requirement="受伤后判定：红色对伤害来源造成 1 点伤害，黑色弃置伤害来源的一张牌",
     ),
-    # 界郭嘉【遗计】（M6 票 15；bug-batch 2026q4 票 03 迁预发动）：整句重写——逐点触发，
-    # 摸两张后从**手牌**里分配给其他角色。触发条件与标准版同源（受伤的是持有者），故共用
+    # 界郭嘉【遗计】（M6 票 15；bug-batch 2026q4 票 03 迁预发动 / 票 10 改摸牌时机）：
+    # 整句重写——逐点触发，**先摸两张**（`SkillFlow.prelude`，在清单的牌池之前），再从
+    # **手牌**里分配给其他角色。触发条件与标准版同源（受伤的是持有者），故共用
     # :func:`_yiji_condition`。**预发动**：选项（交给别人 / 留给自己）+ 两轮「选牌 → 选人」
-    # 在「是否发动」询问里一次填完，牌在 effect 里才搬（票面「要做什么 1 / 3 / 5」）。
+    # 在「是否发动」询问里一次填完，搬牌在 effect 里才做（票面「要做什么 1 / 3」）。
     DamageAfterSkill(
         "jie_guojia",
         "yiji",

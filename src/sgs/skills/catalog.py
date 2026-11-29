@@ -2668,6 +2668,36 @@ def _face_allows_pass(face: tuple[ActivationCandidate, ...]) -> bool:
     return all(_locked_like(candidate) for candidate in face)
 
 
+def _run_preludes(host: Any, frame: Frame, candidate: ActivationCandidate, key: str) -> Control:
+    """跑这个候选里各条流程的**发动时回调**（:attr:`~sgs.skills.flow.SkillFlow.prelude`）。
+
+    bug-batch 2026q4 票 10：界郭嘉【遗计】的「你可以摸两张牌，然后你可以交给…」要求摸牌
+    发生在**清单的牌池之前** —— 清单随「是否发动」询问一起下发，故本回调由派发环在
+    ``host.ask_skill_activation`` **之前**调用（这是"派发环在 ``run_flow`` 之前调一次"的
+    同一个位置：询问与执行都在这之后）。没有 ``prelude`` 的流程（既有 145 条技能）在这里
+    一个字节都不经过。
+
+    ``candidate.items`` 里的每一条钩子 / 接缝各自带 flow，故逐条问一次；回到手写
+    回调（``flow is None``）时不经过本函数。执行侧（强制段 / 复合动作）在
+    :func:`_run_item` 里再调一次，由回执自己的帧私有守卫保证**只发生一次**。
+
+    ``"stay"`` = 这一段里挂起了（摸牌会内联派发"获得牌后"的钩子）：原样上抛，调用方
+    不得继续问「是否发动」。技能归属的书写 / 还原与 :func:`_run_items` 同一条口径
+    （挂起时留着，续跑时按同一把 ``key`` 重新进入）。
+    """
+    for item in candidate.items:
+        flow = getattr(item, "flow", None)
+        prelude = getattr(flow, "prelude", None) if flow is not None else None
+        if prelude is None:
+            continue
+        frame.data[MATCH_OWNER_KEY] = candidate.instance.owner
+        _enter_skill_keys(frame, candidate.instance, key)
+        control = prelude(host, frame)
+        if control == "stay":
+            return "stay"
+        _leave_skill_keys(frame, key)
+    return None
+
 
 def _seat_ring(host: Any, extra_instances: tuple[SkillInstance, ...]) -> tuple[int, ...]:
     """本趟 pass 的**座位环**：存活环 + 死亡结算窗口里的死者（票 01 §4-1）。
@@ -2879,6 +2909,14 @@ def _dispatch(
                     # 座位（§4.16 逐角色）。
                     state["pass_phase"] = "start"
                     continue
+                # 发动时回调（bug-batch 2026q4 票 10）：**在询问之前**跑 —— 询问随附的
+                # 预发动清单由 `host.ask_skill_activation` 现渲，界【遗计】的摸两张必须先进
+                # 手牌，清单的选牌池才是摸牌后的那一份。逐候选（一张面可以有多条技能），
+                # 挂起 ⇒ 先让出控制权，不问题。
+                for candidate in optional:
+                    control = _run_preludes(host, frame, candidate, key)
+                    if control == "stay":
+                        return control
                 active = host.ask_skill_activation(
                     frame,
                     optional,
@@ -3046,6 +3084,13 @@ def _run_item(host: Any, frame: Frame, item: Any, instance: SkillInstance, timin
         enter(cause_for_hook(instance, item))
     try:
         if item.flow is not None:
+            # 发动时回调（bug-batch 2026q4 票 10）：派发环在询问**之前**已经调过一次
+            # （清单的牌池要看到它），这里是执行侧的同一次调用 —— 强制段 / 复合动作路径
+            # 不经过那一次，且续跑会重新走到这里。回调自己的帧私有守卫保证只发生一次。
+            if item.flow.prelude is not None:
+                control = item.flow.prelude(host, frame)
+                if control == "stay":
+                    return control
             # 被动侧的持有者**显式**传：帧里的 ``source`` 是伤害来源（【反馈】）/ 使用者
             # （【流离】），不是技能持有者。``owner=None``（未指定）时执行器才读 ``source``。
             # 共享技（feng-yujin 票 02）：效果里的"你" = **被问的那个座位**（``ASK_SEAT_KEY``），
