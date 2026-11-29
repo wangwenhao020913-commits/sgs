@@ -2967,6 +2967,31 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-refs { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .script-editor-edge-label { font-weight: 600; }
 .script-editor-edge-cond { color: #7b7266; }
+/* 技能选择器（票 01）：两处表单共用的检索框 + 结果列表；列表内滚、最多一屏。 */
+.script-editor-skill-picker { align-items: flex-start; }
+.script-editor-skill-picker-body {
+  display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0;
+}
+.script-editor-skill-search { width: 100%; }
+.script-editor-skill-search:disabled { opacity: .45; cursor: not-allowed; }
+.script-editor-skill-results {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: calc(160 * var(--dsu)); overflow-y: auto;
+}
+.script-editor-skill-result {
+  text-align: left; font: inherit; font-size: 12px; padding: 3px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--card); cursor: pointer;
+}
+.script-editor-skill-result:hover:not(.dis) {
+  border-color: var(--accent); background: var(--accent-soft);
+}
+.script-editor-skill-result.dis { opacity: .42; cursor: not-allowed; }
+.script-editor-skill-owner { color: #5b544b; }
+.script-editor-skill-id { color: #7b7266; }
+.script-editor-skill-count { margin-left: auto; color: #8a6a1f; font-weight: 600; }
+.script-editor-skill-hint { margin: 2px 0; font-size: 12px; color: #7b7266; }
+.script-editor-skill-unavailable { color: #b3261e; }
+.script-editor-skill-full { color: #8a6a1f; }
 .script-editor-tree { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
 .script-editor-tree-layer {
   text-align: left; font-size: 13px; padding: 4px 8px; border-radius: 8px;

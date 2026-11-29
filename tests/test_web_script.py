@@ -1308,3 +1308,29 @@ def test_a_frozen_value_table_wins_over_the_local_preset(registry, runs_dir: Pat
     assert reopened["run_id"] == f"{SEED + 1}-1"
     restocked = entered(registry, reopened["run_id"], "shop", reopened["revision"])[1]
     assert restocked["pending"]["spec"]["stock"]["skills"], "本地预设恢复 ⇒ 商店有货"
+
+
+# ---------------------------------------------------------------------------
+# 技能目录端点（M7 票 01）：HTTP 形状 / 只读 / 未知路径照旧 404
+# ---------------------------------------------------------------------------
+
+
+def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: Path) -> None:
+    """`GET /api/skill-catalog` = 200 + `{"skills": [...]}`，且一个字节都不写盘。
+
+    目录内容（229 条 / 集合 / desc）归 ``tests/test_web_skill_catalog.py``；这里只钉
+    **HTTP 形状**与"新增这一条路由没有把未知路径吞掉"：未知的剧本资源仍走 404。
+    """
+    before = sorted(path.name for path in runs_dir.iterdir())
+
+    status, body = call(registry, "GET", "/api/skill-catalog")
+    assert status == 200
+    assert list(body) == ["skills"], f"回包形状只有 skills 一个键：{sorted(body)}"
+    assert isinstance(body["skills"], list) and len(body["skills"]) == 229
+    assert all(isinstance(row, dict) and row.get("id") for row in body["skills"])
+    assert sorted(path.name for path in runs_dir.iterdir()) == before, "GET 不许写盘"
+    assert not list(runs_dir.rglob("*.tmp")), "GET 不许留下临时文件"
+
+    assert call(registry, "GET", "/api/script-library/no-such-table")[0] == 404, (
+        "新增技能目录路由之后，未知路径仍必须是 404（不许变成兜底）"
+    )

@@ -609,6 +609,9 @@ let nextGetSnapshotSticky = false;
 /* U3-05 / D12：静默轮询的失败注入——接下来的 N 次 `GET /api/sessions/…` 直接失败。
  * 用来钉「失败静默，连续 3 次才提示」；注入用完即清。 */
 let failNextGets = 0;
+/* M7 票 01：技能目录（`GET /api/skill-catalog`）的失败注入——接下来的 N 次直接失败。
+ * 用来钉「目录取不到 ⇒ 选择器禁用 + 提示、不退回裸 id 输入」；注入用完即清。 */
+let failNextCatalog = 0;
 /* table-ux-overhaul 票 11：步骤预览（`POST …/preview`）的**一次性回包注入**。
  * 合成载荷的 seq 在真服务端上必然 409，故预览用例自己注入那一刻的回包；
  * `nextPreview = {...}` → 200 + 该 body，`failNextPreviews = N` → 接下来 N 次直接失败
@@ -673,6 +676,10 @@ globalThis.fetch = async (path, options) => {
     if (failNextGets > 0 && !(options && options.method) && path.startsWith("/api/sessions/")) {
       failNextGets -= 1;
       throw new Error("注入的取增量失败");
+    }
+    if (failNextCatalog > 0 && path === "/api/skill-catalog") {
+      failNextCatalog -= 1;
+      throw new Error("注入的技能目录读取失败");
     }
     if (path.includes("/preview")) {
       // 预览注入在**打真服务端之前**：合成载荷没有真实会话，打过去只会拿到 409。
@@ -32814,31 +32821,170 @@ check("M7-25n 模板编辑：initial_skills（增删）与 random{pool,count} �
   `skills=${edSkillRows().length} pool=${$("script-editor-field-random-pool").value}`);
 
 const edSkillMark = calls.length;
-edSet("script-editor-field-skill", "hero.liubei.rende");
-await edClick("btn-script-editor-skill-add");
-check("M7-25o initial_skills 可增：添加按钮把技能 id 放进清单（此刻零请求）",
+// ---- 技能选择器（票 01）：中文名检索 + 左键加入 + 悬浮描述 ----
+const edInput = (id, value) => {
+  const node = $(id);
+  if (!node) return null;
+  node.value = String(value);
+  (node.listeners.input || []).forEach((fn) => fn({ target: node }));
+  return node;
+};
+const edSkillSearch = (value) => edInput("script-editor-skill-search", value);
+const edSkillResults = () => byClass($("script-editor-form"), "script-editor-skill-result");
+const edSkillResult = (id) => edSkillResults()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const edSkillRow = (id) => edSkillRows()
+  .find((node) => node.getAttribute("data-skill") === id) || null;
+const edCatalogPayload = await get("/api/skill-catalog");
+const edCatalogRow = (id) => edCatalogPayload.skills.find((row) => row.id === id) || {};
+const edDescriptionTable = JSON.parse(
+  readFileSync("tools/sgs_web/descriptions.json", "utf8"),
+);
+const edCatalogGets = calls.filter(
+  (call) => call.method === "GET" && call.path === "/api/skill-catalog");
+
+// SPC-01：进页一条目录请求 + 「武圣」命中两条同名的不同拥有者。
+edSkillSearch("武圣");
+const edWusheng = edSkillResults();
+check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
+  edCatalogGets.length === 1
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 229
+  && edWusheng.length === 2
+  && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
+    ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
+  && String(edWusheng[0].textContent).includes("关羽")
+  && String(edWusheng[1].textContent).includes("界关羽"),
+  `GET=${edCatalogGets.length} 目录=${Object.keys(ui.state.script.catalog || {}).length}`
+    + ` 结果=${edWusheng.map((node) => node.textContent).join(" | ")}`);
+
+// SPC-02：左键直接加入（零请求），行文案 = 中文名 · 拥有者、data-skill = id；同 id 再点不加。
+const edRendeRow = edCatalogRow("hero.guanyu.wusheng");
+await scriptClick(edSkillResult("hero.guanyu.wusheng"));
+const edAddedRow = edSkillRow("hero.guanyu.wusheng");
+const edSameResult = edSkillResult("hero.guanyu.wusheng");
+const edSameDisabled = Boolean(edSameResult) && edSameResult.disabled === true;
+const edFocusBack = documentShim.activeElement === $("script-editor-skill-search");
+const edQueryKept = $("script-editor-skill-search").value === "武圣";
+await scriptClick(edSameResult);
+check("SPC-02 左键一条 ⇒ 零请求进 initial_skills，行文案是中文名 / data-skill 是 id；再点同一行 ⇒ 不加（置灰）",
   edSkillRows().length === 1 && calls.slice(edSkillMark).length === 0
-  && edSkillRows()[0].getAttribute("data-skill") === "hero.liubei.rende",
-  `行=${edSkillRows().length}`);
-await edClick("btn-script-editor-save");
-const edSkillPuts = calls.slice(edSkillMark).filter(
-  (call) => call.method === "PUT" && call.path.endsWith("/templates/tpl.grunt"));
-const edGrunt = (edLibrary().templates || []).find((item) => item.id === "tpl.grunt") || {};
-check("M7-25p initial_skills 增删落库：一条 PUT，服务端库里出现这条技能",
-  edSkillPuts.length === 1
-  && JSON.stringify((edSkillPuts[0].body.entity || {}).initial_skills)
-    === JSON.stringify(["hero.liubei.rende"])
-  && JSON.stringify(edGrunt.initial_skills) === JSON.stringify(["hero.liubei.rende"]),
-  `PUT=${edSkillPuts.length} skills=${JSON.stringify(edGrunt.initial_skills)}`);
+  && !!edAddedRow && edAddedRow.getAttribute("data-skill") === "hero.guanyu.wusheng"
+  && String(edAddedRow.textContent).includes(edRendeRow.name)
+  && String(edAddedRow.textContent).includes(edRendeRow.owner)
+  && edSameDisabled && edFocusBack && edQueryKept,
+  `行=${edSkillRows().length} 文案="${edAddedRow && edAddedRow.textContent}"`
+    + ` 置灰=${edSameDisabled} 焦点=${edFocusBack} 查询=${edQueryKept}`);
 
-await scriptClick(byClass($("script-editor-form"), "script-editor-skill-remove")[0]);
-await edClick("btn-script-editor-save");
-check("M7-25q initial_skills 可删：删掉那一行再保存，服务端库里回到空清单",
-  edSkillRows().length === 0
-  && JSON.stringify(((edLibrary().templates || []).find((item) => item.id === "tpl.grunt") || {}).initial_skills)
-    === JSON.stringify([]),
-  `skills=${JSON.stringify(((edLibrary().templates || []).find((item) => item.id === "tpl.grunt") || {}).initial_skills)}`);
+// SPC-03：加满 4 条 ⇒ 结果行全置灰 + 「已满」提示。
+await scriptClick(edSkillResult("hero.jie_guanyu.wusheng"));
+edSkillSearch("仁德");
+await scriptClick(edSkillResult("hero.liubei.rende"));
+edSkillSearch("咆哮");
+await scriptClick(edSkillResult("hero.zhangfei.paoxiao"));
+edSkillSearch("武圣");
+const edFullResults = edSkillResults();
+const edFullHint = byClass($("script-editor-form"), "script-editor-skill-full");
+check("SPC-03 加满 4 条 ⇒ 结果行全置灰 + 提示（initial_skills 上限 4）",
+  edSkillRows().length === 4 && edFullResults.length === 2
+  && edFullResults.every((node) => node.disabled === true)
+  && edFullHint.length === 1 && String(edFullHint[0].textContent).includes("4"),
+  `行=${edSkillRows().length} 结果=${edFullResults.length}`
+    + ` 灰=${edFullResults.filter((node) => node.disabled).length}`
+    + ` 提示="${edFullHint[0] && edFullHint[0].textContent}"`);
 
+// SPC-04：技能池允许重复（同一 id 加两次 = 两行 + ×2），保存是一条 PUT、库里两条同 id。
+await edOpenKind("skill_pools");
+await scriptClick(edRow("pool.empty"));
+await edClick("btn-script-editor-edit");
+edSkillSearch("仁德");
+const edSkillPoolMark = calls.length;
+await scriptClick(edSkillResult("hero.liubei.rende"));
+await scriptClick(edSkillResult("hero.liubei.rende"));
+const edSkillPoolRows = edSkillRows();
+const edSkillPoolDup = edSkillPoolRows.filter((node) => node.getAttribute("data-skill") === "hero.liubei.rende");
+const edSkillPoolTexts = edSkillPoolDup.map((node) => String(node.textContent));
+await edClick("btn-script-editor-save");
+const edSkillPoolPuts = calls.slice(edSkillPoolMark).filter(
+  (call) => call.method === "PUT" && call.path.endsWith("/skill_pools/pool.empty"));
+const edSkillEmptyPool = (edLibrary().skill_pools || []).find((item) => item.id === "pool.empty") || {};
+check("SPC-04 技能池：同一 id 加两次 ⇒ 两行 + ×2；保存是一条 PUT，skills 里两条同 id",
+  edSkillPoolDup.length === 2 && edSkillPoolRows.length === 2
+  && edSkillPoolTexts.every((text) => text.includes("×2"))
+  && edSkillPoolPuts.length === 1
+  && JSON.stringify((edSkillPoolPuts[0].body.entity || {}).skills)
+    === JSON.stringify(["hero.liubei.rende", "hero.liubei.rende"])
+  && JSON.stringify(edSkillEmptyPool.skills)
+    === JSON.stringify(["hero.liubei.rende", "hero.liubei.rende"]),
+  `行=${edSkillPoolRows.length} 文案=${JSON.stringify(edSkillPoolTexts)}`
+    + ` PUT=${edSkillPoolPuts.length} skills=${JSON.stringify(edSkillEmptyPool.skills)}`);
+
+// SPC-05：悬浮编辑器行 ⇒ 浮层显示，正文 = 服务端裁过的 desc（原文里的「本仓」注记不出现）。
+edSkillSearch("武圣");
+const edTipHost = edSkillResult("hero.jie_guanyu.wusheng");
+const edTipRow = edCatalogRow("hero.jie_guanyu.wusheng");
+fireDocument("mouseover", { target: edTipHost });
+const edTipDesc = byClass($("skilltip"), "tt-desc")[0];
+const edTipText = edTipDesc ? String(edTipDesc.textContent) : "";
+const edRawTipText = String(((edDescriptionTable.skills || {})[edTipRow.id]) || "");
+check("SPC-05 悬浮编辑器行 ⇒ #skilltip 显示，正文 = 服务端下发的 desc（取样技能原文带「本仓」，浮层不含）",
+  $("skilltip").hidden === false && !!edTipDesc
+  && edRawTipText.includes("本仓")
+  && edTipText === edTipRow.desc && !edTipText.includes("本仓"),
+  `显示=${$("skilltip").hidden === false} 原文带注记=${edRawTipText.includes("本仓")}`
+    + ` 正文="${edTipText}"`);
+fireDocument("mouseout", { target: edTipHost, relatedTarget: null });
+
+// SPC-06：目录取不到（注入失败）⇒ 选择器禁用 + 一句提示，没有裸 id 输入口。
+failNextCatalog = 1;
+await scriptCall("scriptEditorShow");
+await edOpenKind("templates");
+await scriptClick(edRow("tpl.grunt"));
+await edClick("btn-script-editor-edit");
+const edFailInput = $("script-editor-skill-search");
+const edFailHint = byClass($("script-editor-form"), "script-editor-skill-unavailable");
+const edFailRawInputs = walkTree($("script-editor-form")).filter(
+  (node) => node.id === "script-editor-field-skill" || node.id === "btn-script-editor-skill-add");
+check("SPC-06 目录取不到（mock 失败）⇒ 选择器禁用 + 提示、零 id 输入口",
+  failNextCatalog === 0 && ui.state.script.catalog === null
+  && !!edFailInput && edFailInput.disabled === true
+  && edFailHint.length === 1 && String(edFailHint[0].textContent).includes("禁用")
+  && edFailRawInputs.length === 0,
+  `目录=${ui.state.script.catalog} 禁用=${edFailInput && edFailInput.disabled}`
+    + ` 提示="${edFailHint[0] && edFailHint[0].textContent}"`);
+
+// SPC-07：右键结果行 / 已加行 ⇒ 什么都不发生（与价值表的右键循环稀有度相反）。
+await scriptCall("scriptEditorShow");
+await edOpenKind("skill_pools");
+await scriptClick(edRow("pool.empty"));
+await edClick("btn-script-editor-edit");
+edSkillSearch("武圣");
+const edRightResult = edSkillResult("hero.jie_guanyu.wusheng");
+const edRightRow = edSkillRows()[0] || null;
+const edRightMark = calls.length;
+const edRightBefore = JSON.stringify(ed().draft && ed().draft.skills);
+const edFireContext = (node) => {
+  if (!node) return -1;
+  const handlers = node.listeners.contextmenu || [];
+  handlers.forEach((fn) => fn({ preventDefault() {} }));
+  return handlers.length;
+};
+const edRightOnResult = edFireContext(edRightResult);
+const edRightOnRow = edFireContext(edRightRow);
+check("SPC-07 右键结果行 / 已加行 ⇒ 什么都不发生（零 handler、零请求、草稿不变）",
+  edRightOnResult === 0 && edRightOnRow === 0
+  && calls.slice(edRightMark).length === 0
+  && JSON.stringify(ed().draft && ed().draft.skills) === edRightBefore
+  && edSkillRows().length === 2,
+  `结果 handler=${edRightOnResult} 行 handler=${edRightOnRow}`
+    + ` 请求=${calls.slice(edRightMark).length}`);
+
+// 收尾：把 SPC-04 写进 pool.empty 的两条重复技能删掉（池回到空，后续零错误断言不受影响）。
+while (edSkillRows().length) {
+  await scriptClick(byClass($("script-editor-form"), "script-editor-skill-remove")[0]);
+}
+await edClick("btn-script-editor-save");
+
+await edOpenKind("templates");
 await scriptClick(edRow("tpl.brute"));
 await edClick("btn-script-editor-edit");
 check("M7-25r 「固定对手 = count [0, 0]」在界面上说得出来（提示语含 count = [0, 0]）",
@@ -34426,17 +34572,19 @@ await clickAndWait($("btn-lobby-pool"));
         .join(" ")
       + ` 行文案=${JSON.stringify(tipSettleText)}`);
 
-  // ---- UI1-33 没有目录行的宿主不弹浮层（票 08：编辑器页那种只有 `data-skill` 的行）----
+  // ---- UI1-33 两级目录（票 01 改口径）：棋盘体目录优先，编辑器目录是第二来源 ----
   const tipBareHost = slotOf(0);
   const tipBareRealId = tipBareHost.getAttribute("data-skill");
   tipBareHost.setAttribute("data-skill", "hero.nobody.nothere");
   hoverSkill(tipBareHost);
   const tipBareHidden = tipHidden() && tipPart("tt-name") === "" && tipPart("tt-desc") === "";
-  // 连棋盘体都没有（编辑器页：`data-skill` 在、目录不在）⇒ 同样不弹，且不抛错。
-  tipBareHost.setAttribute("data-skill", tipBareRealId);
+  // 两级目录都没有（棋盘体没有 + 编辑器目录没加载）⇒ 同样不弹，且不抛错。
   const tipBoardBackup = ui.state.script.board;
+  const tipCatalogBackup = ui.state.script.catalog;
   ui.state.script.board = null;
-  const tipNoBoardLeak = (() => {
+  ui.state.script.catalog = null;
+  tipBareHost.setAttribute("data-skill", tipBareRealId);
+  const tipNoCatalogLeak = (() => {
     try {
       hoverSkill(tipBareHost);
       return tipHidden() && tipPart("tt-desc") === "";
@@ -34444,14 +34592,36 @@ await clickAndWait($("btn-lobby-pool"));
       return `抛错：${error && error.message}`;
     }
   })();
+  // 棋盘体目录命中 ⇒ 照旧弹（棋盘 / 牌桌行为不变）。
   ui.state.script.board = tipBoardBackup;
+  ui.state.script.catalog = tipCatalogBackup;
   hoverSkill(tipBareHost);
   const tipBareControlShown = tipShown()
     && tipPart("tt-desc") === String((tipBoardBackup.catalog[tipBareRealId] || {}).desc || "");
+  // 编辑器目录已加载（棋盘体没有）⇒ 编辑器行也要弹，正文 = 服务端裁过的 desc。
+  const tipEditorRow = edCatalogPayload.skills.find((row) => row.desc) || {};
+  ui.state.script.board = null;
+  ui.state.script.catalog = { [tipEditorRow.id]: tipEditorRow };
+  tipBareHost.setAttribute("data-skill", tipEditorRow.id);
+  hoverSkill(tipBareHost);
+  const tipEditorShown = tipShown()
+    && tipPart("tt-desc") === String(tipEditorRow.desc || "")
+    && !tipPart("tt-desc").includes("本仓");
+  // 两级都有同一 id 时，正文仍取棋盘体目录那一份（棋盘 / 牌桌优先）。
+  ui.state.script.board = {
+    catalog: { [tipEditorRow.id]: { ...tipEditorRow, desc: "棋盘体目录的正文" } },
+  };
+  hoverSkill(tipBareHost);
+  const tipBoardWins = tipPart("tt-desc") === "棋盘体目录的正文";
+  ui.state.script.board = tipBoardBackup;
+  ui.state.script.catalog = tipCatalogBackup;
+  tipBareHost.setAttribute("data-skill", tipBareRealId);
   leaveSkill(tipBareHost);
-  check("UI1-33 没有目录行的宿主不弹浮层（id 不在目录 / 目录整个没有都一样），有目录行的照旧弹",
-    tipBareHidden && tipNoBoardLeak === true && tipBareControlShown,
-    `无目录行=${tipBareHidden} 无棋盘体=${tipNoBoardLeak} 有目录行=${tipBareControlShown}`);
+  check("UI1-33 两级目录：都没有 ⇒ 不弹；棋盘体命中 ⇒ 照旧弹；编辑器目录已加载 ⇒ 编辑器行也弹且正文 = 裁过的 desc",
+    tipBareHidden && tipNoCatalogLeak === true && tipBareControlShown
+    && tipEditorShown && tipBoardWins,
+    `无目录=${tipBareHidden} 两级都没有=${tipNoCatalogLeak} 棋盘体=${tipBareControlShown}`
+      + ` 编辑器=${tipEditorShown} 棋盘优先=${tipBoardWins}`);
 
   // ---- UI1-32：收起（离开宿主 / 关窗）----
   leaveSkill(tipPickHost);

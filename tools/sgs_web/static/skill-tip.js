@@ -6,11 +6,11 @@
  *
  * 三条纪律（评审会按它们读代码）：
  *
- * 1. **正文只来自目录行**（§8 R7）：正文只认棋盘体目录行（`catalog[id]`）的 `desc`——票 01
- *    加的字段，服务端 `descriptions.py` 裁过。拿不到目录行 ⇒ **这一层不弹**（票 08 拍板的
- *    读法：名字 / 正文都不印，绝不退回任何未裁的文案；编辑器页那些只有 `data-skill`、没有
- *    目录行的行因此也不再弹「裸 id」）。本文件**零正则、零截断、零第二份文案**——
- *    裁切规则只有 `descriptions.py` 一份实现。
+ * 1. **正文只来自目录行**（§8 R7）：目录行有两个来源——棋盘体目录（`state.script.board.catalog`，
+ *    棋盘 / 牌桌用）与编辑器技能目录（`state.script.catalog`，编辑器 / 价值表进页时填，票 01）。
+ *    正文只认这两处目录行的 `desc`——服务端 `descriptions.py` 裁过。两处都拿不到 ⇒ **这一层
+ *    不弹**（名字 / 正文都不印，绝不退回任何未裁的文案）。本文件**零正则、零截断、零第二份
+ *    文案**——裁切规则只有 `descriptions.py` 一份实现。
  * 2. **一层、不吃鼠标**：`#skilltip` 是静态节点（住在所有 `<main>` 之外），
  *    `pointer-events: none`；宿主侧只有属性，没有任何逐节点监听。
  * 3. **翻转判据是纯函数**（`skillTipPlace`）：它只吃数字（设计单位），DOM 读取留在调用方。
@@ -129,22 +129,27 @@ function skillTipFrame(host) {
 
 /* ---------------------------------------------------------------- 载荷 */
 
-/** 目录行（棋盘体 `catalog[id]`）：`desc` 就是票 01 服务端裁过的那段全文。
+/** 目录行（两级目录：棋盘体 `board.catalog[id]` 优先 → 编辑器 `state.script.catalog[id]`）。
  *
- * **这是正文的唯一来源**：没有目录行 ⇒ 一条描述都拿不到（快照里那份是未裁的，不读）。
+ * `desc` 就是服务端裁过的那段全文。**这是正文的唯一来源**：两处目录都没有行 ⇒ 一条描述
+ * 都拿不到（快照里那份是未裁的，不读）。棋盘 / 牌桌行为不变：它们的棋盘体目录先命中。
  */
 function skillTipCatalogRow(skillId) {
-  const board = state && state.script ? state.script.board : null;
-  const catalog = (board && board.catalog) || null;
-  return (catalog && catalog[skillId]) || null;
+  const script = state && state.script ? state.script : null;
+  const board = script ? script.board : null;
+  const boardCatalog = (board && board.catalog) || null;
+  const boardRow = (boardCatalog && boardCatalog[skillId]) || null;
+  if (boardRow) return boardRow;
+  const editorCatalog = (script && script.catalog) || null;
+  return (editorCatalog && editorCatalog[skillId]) || null;
 }
 
 /** 浮层要的四段：名字 / 类别 / 一行元信息（稀有度 · 价，目录行才有）/ 正文。
  *
  * 名字 / 类别 / 稀有度 / 单价全走整备面那一份目录读口（`scriptItemRow` / `scriptPriceText`），
  * 不写第二份中文表；正文只有目录行的 `desc` 一处来源（服务端裁过的全文）。
- * **拿不到目录行 ⇒ 返回 `null`**（调用方不弹这一层，连名字都不印——那个名字只会是裸 id）；
- * 目录行在、只是没有 `desc` ⇒ 名字照印，正文不印。
+ * **两级目录都拿不到行 ⇒ 返回 `null`**（调用方不弹这一层，连名字都不印——那个名字只会是
+ * 裸 id）；目录行在、只是没有 `desc` ⇒ 名字照印，正文不印。
  */
 function skillTipData(skillId) {
   const id = String(skillId || "");
@@ -154,9 +159,12 @@ function skillTipData(skillId) {
   const meta = [];
   if (raw.rarity) meta.push(SKILL_TIP_RARITY_LABELS[raw.rarity] || String(raw.rarity));
   if (scriptPriceText(row)) meta.push(scriptPriceText(row));
+  // 名字仍走整备面那一份读口；编辑器目录行只在棋盘体目录没有该 id 时命中——那时
+  // `scriptItemRow` 只能退回裸 id，故用目录行自己的 `name` 补上（仍是同一份载荷）。
+  const name = row.name && row.name !== id ? row.name : (raw.name || id);
   return {
     id,
-    name: String(row.name || id),
+    name: String(name),
     kind: SCRIPT_ITEM_KIND_LABELS[row.kind] || "",
     meta: meta.join(" · "),
     desc: String(raw.desc || ""),

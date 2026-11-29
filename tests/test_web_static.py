@@ -11677,6 +11677,9 @@ _SCROLL_CONTAINERS = {
         "编辑器右栏的页签正文：三块 pane 一次只显示一块，各自吃右栏剩余高度并内滚；"
         "页签头与五个动作键不动（票 07 / spec A10）"
     ),
+    ".script-editor-skill-results": (
+        "编辑器技能选择器的结果列表：内联在表单里、最多 30 条，超出在列表内滚（票 01）"
+    ),
 }
 """滚动区登记表（spec A4）：`style.css` 里每个 `overflow-y: auto` 都必须在这里登记。
 
@@ -12625,6 +12628,100 @@ def test_the_skill_tip_flips_at_the_shell_and_the_window_edge() -> None:
     assert probe["window"]["x"] != probe["sameInShell"]["x"], (
         "同一光标在窗里翻、在壳里不翻——两条 bounds 必须真的分开"
     )
+
+
+# ---------------------------------------------------------------------------
+# M7 票 01：技能目录（`GET /api/skill-catalog`）与浮层的第二目录来源
+#
+# 判据分三层：
+# 1. **正文只有一处来源**：`skill-tip.js` 只读目录行的 `desc`（先棋盘体、后编辑器目录），
+#    前端零正则 / 零截断 / 不出现「本仓」；
+# 2. **第二来源只由编辑器 / 价值表写**：`state.script.catalog` 的赋值只许出现在
+#    `script-editor.js`（本票）与 `script-values.js`（票 02）；`skill-tip.js` 只读不写；
+# 3. **编辑器不再有裸 id 输入口**：两处表单共用 `scriptEditorSkillPicker`，0~4 / 上限 30 条
+#    / `data-skill` 都住同一个选择器（不造第二条写入路径）。
+# ---------------------------------------------------------------------------
+
+_CATALOG_WRITE = re.compile(
+    r"state\.script\.catalog(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])?\s*="
+)
+"""写 `state.script.catalog` 的赋值（含 `state.script.catalog[id] = …` 的逐条写）。"""
+
+_CATALOG_WRITERS = {"script-editor.js", "script-values.js"}
+"""允许写第二目录来源的两份脚本（票 01 编辑器 / 票 02 价值表）。"""
+
+
+def test_the_skill_tip_reads_the_board_catalog_first_then_the_editor_catalog() -> None:
+    """浮层的两级目录：棋盘体目录优先，编辑器目录（`state.script.catalog`）作第二来源。"""
+    source = _skill_tip_source()
+    row = _function_source(source, "skillTipCatalogRow")
+
+    assert "board.catalog" in row, "第一级来源 = 棋盘体目录（棋盘 / 牌桌行为不变）"
+    assert "state.script" in row and "script.catalog" in row, (
+        "第二级来源 = 编辑器技能目录 `state.script.catalog`（票 01 立的字段）"
+    )
+    assert row.index("board.catalog") < row.index("script.catalog"), (
+        "两级目录的次序：先读棋盘体目录，再读编辑器目录（棋盘 / 牌桌仍以棋盘体为准）"
+    )
+    assert "desc" in source and "raw.desc" in source, "正文仍只认目录行的 `desc`（服务端裁过）"
+    assert "state.view" not in source and ".description" not in source, (
+        "浮层不许读快照里那条未裁的描述（第二来源也只是目录行）"
+    )
+    for banned in ("本仓", "slice(", "substr", "substring(", "replace(", "match(", "RegExp", "trim("):
+        assert banned not in source, (
+            f"前端不许裁 / 拼描述：`{banned}` 出现在 skill-tip.js 里"
+        )
+
+
+def test_only_the_editor_and_the_value_table_write_the_second_catalog_source() -> None:
+    """`state.script.catalog` 的写入方只有编辑器与价值表；`skill-tip.js` 只读。"""
+    writers = {
+        path.name
+        for path in STATIC_DIR.glob("*.js")
+        if _CATALOG_WRITE.search(path.read_text(encoding="utf-8"))
+    }
+    assert writers <= _CATALOG_WRITERS, (
+        f"`state.script.catalog` 只许编辑器 / 价值表写，实得 {sorted(writers)}"
+    )
+    assert "script-editor.js" in writers, "编辑器进页要填 `state.script.catalog`（本票）"
+    assert "skill-tip.js" not in writers, "浮层只读目录（不写第二目录来源）"
+
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    start = core.index("script: {")
+    block = core[start : core.index("editor: null,", start)]
+    assert re.search(r"catalog:\s*null", block), (
+        "`core.js` 的 `state.script` 初值必须有 `catalog: null`（未取到 / 取失败）"
+    )
+
+    editor = _EDITOR_JS.read_text(encoding="utf-8")
+    assert 'api("/api/skill-catalog")' in editor, "编辑器进页要取一次 `GET /api/skill-catalog`"
+    assert "state.script.catalog = catalog" in editor, "取到后填进 `state.script.catalog`"
+
+
+def test_the_editor_skill_picker_is_the_only_skill_write_path() -> None:
+    """两处表单共用一套「中文名检索 + 左键加入」：没有裸 id 输入框 / 添加按钮。"""
+    source = _EDITOR_JS.read_text(encoding="utf-8")
+
+    assert "SCRIPT_EDITOR_INITIAL_SKILL_LIMIT = 4" in source, "初始技能上限 4 条（客户端挡板）"
+    assert "SCRIPT_EDITOR_SKILL_RESULT_LIMIT = 30" in source, "结果列表一次最多 30 条"
+    for gone in ("script-editor-field-skill", "btn-script-editor-skill-add"):
+        assert gone not in source, f"旧的裸 id 输入口必须删掉（不造第二条写入路径）：{gone}"
+    assert len(re.findall(r'scriptEditorSkillPicker\(\s*\n?\s*"', source)) == 2, (
+        "模板 initial_skills 与技能池 skills 两处共用同一个选择器"
+    )
+    assert 'scriptEditorSkillList("templates"' in source, "模板的已加行走同一份列表渲染"
+    assert 'scriptEditorSkillList("skill_pools"' in source, "技能池的已加行走同一份列表渲染"
+    assert 'data-skill-target' in source, "两处选择器的检索态按 kind + 目标区分"
+    assert 'row.owner' in source and 'row.id' in source, (
+        "检索匹配的字段：中文名 / 拥有者 / id（同名靠拥有者区分）"
+    )
+    assert 'data-skill' in source and 'SkillLabel' in source, (
+        "已加行保留 `data-skill`（浮层宿主），文案 = 中文名 · 拥有者"
+    )
+    assert "×" in source and "skill-count" in source, "技能池行尾写 ×N（允许重复）"
+    assert "scriptEditorSkillResultsRender(" in source, "结果列表是独立重铺口（不重铺整页）"
+    assert ".focus()" in source, "加完一条后焦点回检索框"
+
 
 
 # ---------------------------------------------------------------------------

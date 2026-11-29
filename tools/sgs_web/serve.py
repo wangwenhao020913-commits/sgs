@@ -14,6 +14,7 @@
 ``POST``         ``/api/sessions/<id>/answer``       提交应答；推进到下一个挂起或终局
 ``POST``         ``/api/sessions/<id>/preview``      预发动清单一步的**只读**预览（票 11）
 ``GET``          ``/api/heroes``                     开局页将池（启用并集、按真名分组的版本）
+``GET``          ``/api/skill-catalog``              编辑器技能目录（225 武将技能 + 4 NPC，票 01）
 ``GET``          ``/api/portraits``                  武将立绘索引：显示名称 → 立绘相对路径 + 作者
 ``GET``          ``/api/hero-presets``               将池存档（5 个常驻槽位 + 活动槽位）
 ``POST``         ``/api/hero-presets``               保存某个槽位并置为活动（覆盖该槽位）
@@ -132,6 +133,7 @@ from sgs_web.script_runs import (  # noqa: E402
     ScriptHttpError,
     ScriptRuns,
 )
+from sgs_web.skill_catalog import skill_catalog  # noqa: E402
 from sgs_web.session import (  # noqa: E402
     DEFAULT_TIMEOUT_SECONDS,
     RecordWindow,
@@ -1187,6 +1189,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/heroes":
                 self._send_json(200, {"heroes": hero_catalog()})
+                return
+            if parsed.path == "/api/skill-catalog":
+                # M7 票 01：只读、无参数、无副作用（拼装全在 `sgs_web.skill_catalog`）。
+                self._send_json(200, {"skills": skill_catalog()})
                 return
             if parsed.path == "/api/portraits":
                 # hero-portraits 票 01：**不缓存**（`portrait_index` 每次现扫）——用户手编

@@ -327,6 +327,9 @@ const state = {
     pickerOpen: false,
     busy: false,
     confirm: null,     // 打开中的确认框种类：null / "overwrite" / "exit" / "pick" / "relic" / "result"
+    // M7 票 01：`GET /api/skill-catalog` 的 `{id → 目录行}`（编辑器 / 价值表进页各填一次；浮层的
+    // **第二目录来源**，棋盘 / 牌桌仍以棋盘体目录为准）。null = 还没取到 / 取失败（选择器禁用）。
+    catalog: null,
     // M7 票 22（`script-loadout.js` 是唯一读写方）：整备面的选中格 / 拖拽起点 / 商店购物车
     // 与打开中的结算流程（都是**显示态**，没有一格是规则判据）。
     loadout: null,

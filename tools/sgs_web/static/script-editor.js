@@ -92,6 +92,12 @@ const SCRIPT_EDITOR_VICTORIES = [
 /** 副本全局技能的三档属性区间（`Scale` 的字段表）。 */
 const SCRIPT_EDITOR_SCALE_FIELDS = ["hp", "draw", "slash"];
 
+/** 敌人模板 `initial_skills` 的客户端上限（0~4；库校验的红字由票 03 出，这里只挡"加不进去"）。 */
+const SCRIPT_EDITOR_INITIAL_SKILL_LIMIT = 4;
+
+/** 技能选择器一次最多列出多少条结果（再多就提示"再输几个字"，不一次刷 229 条）。 */
+const SCRIPT_EDITOR_SKILL_RESULT_LIMIT = 30;
+
 /* ---------------------------------------------------------------- 状态 */
 
 /** 编辑器本地态（`state.script.editor` 的唯一初始化点；全是显示态，没有规则判据）。 */
@@ -116,6 +122,10 @@ function scriptEditorState() {
       tab: "detail",
       hint: "",
       error: "",
+      // M7 票 01：两处技能选择器各一份检索态（键 = `<kind>:<target>`：模板 initial_skills /
+      // 技能池 skills）。`rows` 是服务端目录行的原样引用，前端不另算名字 / 描述。
+      skillSearch: {},
+      catalogError: "",  // 技能目录读取失败时的提示（fail-soft：选择器禁用，不退回裸 id 输入）
     };
   }
   return state.script.editor;
@@ -263,14 +273,18 @@ function sListHasKind(kind) {
 /** 读一次整库（`GET /api/script-library`）：编辑器一次拿全，写完之后不必再 GET。 */
 async function scriptEditorLoad() {
   const ed = scriptEditorState();
+  // M7 票 01：技能目录与整库**并列**取（目录失败 fail-soft，不挡编辑器打开）。
+  const catalogPending = scriptEditorSkillCatalogLoad();
   let body = null;
   try {
     body = await api("/api/script-library");
   } catch (error) {
+    await catalogPending;
     ed.error = `读库失败：${error.message}`;
     scriptEditorRender();
     return null;
   }
+  await catalogPending;
   ed.error = "";
   ed.hint = "";
   scriptEditorAdopt(body);
@@ -283,6 +297,238 @@ async function scriptEditorLoad() {
 /** 重新读库（顶栏「重读库」）：坏库照开（D30 的编辑器宽松档）。 */
 async function scriptEditorReload() {
   return scriptEditorLoad();
+}
+
+/* ------------------------------------------------------ 技能目录 / 选择器 */
+
+/** 取一次 `GET /api/skill-catalog`，铺成 `{id → 目录行}` 填进 `state.script.catalog`。
+ *
+ * fail-soft：失败时 `state.script.catalog = null` + 一句提示，选择器禁用（**不退回裸 id
+ * 输入**——不造第二条写入路径）。不缓存跨会话：编辑器每次打开 / 重读库都重取一次。
+ */
+async function scriptEditorSkillCatalogLoad() {
+  const ed = scriptEditorState();
+  try {
+    const body = await api("/api/skill-catalog");
+    if (!body || !Array.isArray(body.skills)) throw new Error("技能目录回包缺 skills");
+    const catalog = {};
+    for (const row of body.skills) {
+      if (row && row.id) catalog[row.id] = row;
+    }
+    state.script.catalog = catalog;
+    ed.catalogError = "";
+    return catalog;
+  } catch (error) {
+    state.script.catalog = null;
+    ed.catalogError = `技能目录读取失败：${error && error.message ? error.message : "未知错误"}`;
+    return null;
+  }
+}
+
+/** 目录读口：`state.script.catalog`（`{id → 目录行}`）或 `null`（未取到 / 取失败）。 */
+function scriptEditorSkillCatalog() {
+  return state.script.catalog || null;
+}
+
+/** 一条技能在目录里的行（没有 ⇒ `null`，调用方退回 id / 不弹浮层）。 */
+function scriptEditorSkillRow(skillId) {
+  const catalog = scriptEditorSkillCatalog();
+  return (catalog && catalog[skillId]) || null;
+}
+
+/** 已加行的显示文案：「中文名 · 拥有者」；目录里没有这条（旧库 / 目录失败）⇒ 原样印 id。 */
+function scriptEditorSkillLabel(skillId) {
+  const row = scriptEditorSkillRow(skillId);
+  return row ? `${row.name} · ${row.owner}` : String(skillId);
+}
+
+/** 两处选择器各一份检索态：键 = `<kind>:<target>`（模板 initial_skills / 技能池 skills）。 */
+function scriptEditorSkillSearch(target) {
+  const ed = scriptEditorState();
+  if (!ed.skillSearch) ed.skillSearch = {};
+  if (!ed.skillSearch[target]) ed.skillSearch[target] = { query: "", rows: [] };
+  return ed.skillSearch[target];
+}
+
+/** 检索匹配：中文名子串 / 拥有者子串 / id 子串，大小写不敏感（空串 = 不列）。 */
+function scriptEditorSkillMatches(query) {
+  const needle = String(query || "").trim().toLowerCase();
+  const catalog = scriptEditorSkillCatalog();
+  if (!needle || !catalog) return [];
+  const rows = [];
+  for (const row of Object.values(catalog)) {
+    const fields = [row.name, row.owner, row.id]
+      .map((value) => String(value || "").toLowerCase());
+    if (fields.some((text) => text.includes(needle))) rows.push(row);
+  }
+  return rows;
+}
+
+/** 当前草稿里的技能数组（模板 = initial_skills；池 = skills，允许重复）。 */
+function scriptEditorSkillArray(kind, draft) {
+  const holder = draft || {};
+  const key = kind === "templates" ? "initial_skills" : "skills";
+  holder[key] = (holder[key] || []).map(String);
+  return holder[key];
+}
+
+/** 左键一条结果 = 加入：模板 0~4 / 去重；池允许重复（同一 id 每条各占一行）。 */
+function scriptEditorSkillAdd(kind, target, skillId) {
+  const id = String(skillId || "");
+  const ed = scriptEditorState();
+  if (!ed.draft || !id) return false;
+  ed.draft = scriptEditorCollect(kind, ed.draft);
+  const skills = scriptEditorSkillArray(kind, ed.draft);
+  if (kind === "templates") {
+    if (skills.length >= SCRIPT_EDITOR_INITIAL_SKILL_LIMIT) return false;
+    if (skills.includes(id)) return false;
+  }
+  skills.push(id);
+  scriptEditorSkillListRender(kind, target);
+  scriptEditorSkillResultsRender(kind, target);
+  // 加完一条：检索串原样留着、焦点回检索框（只重铺列表与结果，不重铺整页 ⇒ 不打断输入法）。
+  const input = $("script-editor-skill-search");
+  if (input) input.focus();
+  return true;
+}
+
+/** 删一条 = 只删这一条（池里同 id 的重复条目也只少一个）；列表 / 结果就地重铺。 */
+function scriptEditorSkillRemove(kind, target, index) {
+  const ed = scriptEditorState();
+  if (!ed.draft) return false;
+  ed.draft = scriptEditorCollect(kind, ed.draft);
+  const skills = scriptEditorSkillArray(kind, ed.draft);
+  if (!Number.isInteger(index) || index < 0 || index >= skills.length) return false;
+  skills.splice(index, 1);
+  scriptEditorSkillListRender(kind, target);
+  scriptEditorSkillResultsRender(kind, target);
+  return true;
+}
+
+/** 已加技能列表：模板行 = 「中文名 · 拥有者」；池行额外在行尾写 `×N`（N = 同一 id 的条目数）。 */
+function scriptEditorSkillListRender(kind, target, container) {
+  const box = container || $("script-editor-skill-list");
+  if (!box) return null;
+  const ed = scriptEditorState();
+  const draft = ed.draft || {};
+  const key = kind === "templates" ? "initial_skills" : "skills";
+  const skills = (draft[key] || []).map(String);
+  const counts = {};
+  for (const skillId of skills) counts[skillId] = (counts[skillId] || 0) + 1;
+  box.innerHTML = "";
+  for (const [index, skillId] of skills.entries()) {
+    const row = scriptEditorEl("div", "script-editor-skill-row");
+    row.setAttribute("data-skill", skillId);
+    row.appendChild(scriptEditorEl("span", "script-editor-skill-label",
+      scriptEditorSkillLabel(skillId)));
+    if (kind === "skill_pools" && counts[skillId] > 1) {
+      row.appendChild(scriptEditorEl("span", "script-editor-skill-count", `×${counts[skillId]}`));
+    }
+    const remove = scriptEditorButton("", "删", "ghost");
+    remove.className = "ghost script-editor-skill-remove";
+    remove.addEventListener("click", () => scriptEditorSkillRemove(kind, target, index));
+    row.appendChild(remove);
+    box.appendChild(row);
+  }
+  return null;
+}
+
+/** 检索结果列表：空串不列；最多 `SCRIPT_EDITOR_SKILL_RESULT_LIMIT` 条 +「还有 N 条」。 */
+function scriptEditorSkillResultsRender(kind, target, container) {
+  const box = container || $("script-editor-skill-results");
+  if (!box) return null;
+  const ed = scriptEditorState();
+  const search = scriptEditorSkillSearch(target);
+  const catalog = scriptEditorSkillCatalog();
+  box.innerHTML = "";
+  if (!catalog) {
+    box.appendChild(scriptEditorEl("p",
+      "script-editor-skill-hint script-editor-skill-unavailable",
+      `${ed.catalogError || "技能目录未加载"}（选择器已禁用，刷新后重试）。`));
+    return null;
+  }
+  const query = String(search.query || "").trim();
+  if (!query) {
+    box.appendChild(scriptEditorEl("p", "script-editor-skill-hint",
+      "输入技能名 / 拥有者 / id 检索（空串不列）。"));
+    return null;
+  }
+  if (!search.rows.length) search.rows = scriptEditorSkillMatches(query);
+  if (!search.rows.length) {
+    box.appendChild(scriptEditorEl("p", "script-editor-skill-hint",
+      `没有匹配「${query}」的技能。`));
+    return null;
+  }
+  const draft = ed.draft || {};
+  const key = kind === "templates" ? "initial_skills" : "skills";
+  const added = (draft[key] || []).map(String);
+  const full = kind === "templates" && added.length >= SCRIPT_EDITOR_INITIAL_SKILL_LIMIT;
+  if (full) {
+    box.appendChild(scriptEditorEl("p",
+      "script-editor-skill-hint script-editor-skill-full",
+      `initial_skills 最多 ${SCRIPT_EDITOR_INITIAL_SKILL_LIMIT} 条（已满：删一条再加）。`));
+  }
+  const shown = search.rows.slice(0, SCRIPT_EDITOR_SKILL_RESULT_LIMIT);
+  for (const row of shown) {
+    const button = scriptEditorEl("button", "script-editor-skill-result");
+    button.type = "button";
+    button.setAttribute("data-skill", String(row.id));
+    // 同名 55 个中文名：结果行必须带拥有者（灰字 id 只用于进一步区分，不能只显示名字）。
+    button.appendChild(scriptEditorEl("span", "script-editor-skill-name",
+      String(row.name || row.id)));
+    button.appendChild(scriptEditorEl("span", "script-editor-skill-owner",
+      ` · ${row.owner || ""}`));
+    button.appendChild(scriptEditorEl("span", "script-editor-skill-id", ` ${row.id}`));
+    if (full || (kind === "templates" && added.includes(String(row.id)))) {
+      button.disabled = true;
+      button.classList.add("dis");
+    }
+    button.addEventListener("click", () => scriptEditorSkillAdd(kind, target, String(row.id)));
+    box.appendChild(button);
+  }
+  if (search.rows.length > shown.length) {
+    box.appendChild(scriptEditorEl("p", "script-editor-skill-hint",
+      `还有 ${search.rows.length - shown.length} 条，再输几个字。`));
+  }
+  return null;
+}
+
+/** 两处共用的检索框 + 结果列表（`data-skill-target` 标明是哪一处表单的选择器）。 */
+function scriptEditorSkillPicker(kind, target, label) {
+  const wrap = scriptEditorEl("div", "script-editor-field script-editor-skill-picker");
+  wrap.setAttribute("data-skill-target", target);
+  wrap.appendChild(scriptEditorEl("span", "dim", label));
+  const body = scriptEditorEl("div", "script-editor-skill-picker-body");
+  const search = scriptEditorSkillSearch(target);
+  const input = scriptEditorInput("script-editor-skill-search", search.query || "", {});
+  input.type = "search";
+  input.className = "script-editor-skill-search";
+  input.setAttribute("data-skill-target", target);
+  input.setAttribute("placeholder", "技能名 / 拥有者 / id（至少一个字）");
+  input.disabled = !scriptEditorSkillCatalog();
+  input.addEventListener("input", () => {
+    const live = scriptEditorSkillSearch(target);
+    live.query = String(input.value || "");
+    live.rows = scriptEditorSkillMatches(live.query);
+    scriptEditorSkillResultsRender(kind, target);
+  });
+  body.appendChild(input);
+  const results = scriptEditorEl("div", "script-editor-skill-results");
+  results.id = "script-editor-skill-results";
+  results.setAttribute("data-skill-target", target);
+  body.appendChild(results);
+  wrap.appendChild(body);
+  scriptEditorSkillResultsRender(kind, target, results);
+  return wrap;
+}
+
+/** 已加技能列表的容器（id / `data-skill-target` 让回调能就地重铺，不借用整页重绘）。 */
+function scriptEditorSkillList(kind, target) {
+  const box = scriptEditorEl("div", "script-editor-skills");
+  box.id = "script-editor-skill-list";
+  box.setAttribute("data-skill-target", target);
+  scriptEditorSkillListRender(kind, target, box);
+  return box;
 }
 
 /* -------------------------------------------------------------- 渲染 */
@@ -751,30 +997,13 @@ function scriptEditorFillForm(body, kind, draft) {
   if (kind === "skill_pools") {
     body.appendChild(scriptEditorField("名称", scriptEditorInput(
       "script-editor-field-name", draft.name, { path: path("name") })));
-    const box = scriptEditorEl("div", "script-editor-skills");
-    for (const [index, skill] of (draft.skills || []).entries()) {
-      const row = scriptEditorEl("div", "script-editor-skill-row");
-      row.setAttribute("data-skill", String(skill));
-      row.appendChild(scriptEditorEl("code", "", skill));
-      const remove = scriptEditorButton("", "删", "ghost");
-      remove.addEventListener("click", () => {
-        ed.draft = scriptEditorCollect(kind, ed.draft);
-        (ed.draft.skills || []).splice(index, 1);
-        scriptEditorRender();
-      });
-      row.appendChild(remove);
-      box.appendChild(row);
-    }
-    body.appendChild(box);
-    const skillInput = scriptEditorInput("script-editor-field-skill", "", {});
-    const addButton = scriptEditorButton("btn-script-editor-skill-add", "添加技能", "ghost");
-    addButton.addEventListener("click", () => {
-      ed.draft = scriptEditorCollect(kind, ed.draft);
-      const value = scriptEditorValue("script-editor-field-skill").trim();
-      if (value) (ed.draft.skills || []).push(value);
-      scriptEditorRender();
-    });
-    body.appendChild(scriptEditorRow(skillInput, addButton));
+    // M7 票 01：技能池与模板共用同一套「中文名检索 + 左键加入」；这里允许重复
+    // （同一 id 每条各占一行、行尾 ×N），删一条只删一条。
+    body.appendChild(scriptEditorField(
+      "skills（可重复；同一 id 每条各占一行，行尾 ×N）",
+      scriptEditorSkillList("skill_pools", "skill_pools:skills")));
+    body.appendChild(scriptEditorSkillPicker(
+      "skill_pools", "skill_pools:skills", "加一条技能（检索中文名 / 拥有者 / id）"));
     return;
   }
   if (kind === "events") {
@@ -1095,10 +1324,9 @@ function scriptEditorFillBattleForm(body, draft) {
   body.appendChild(scriptEditorRow(addGlobal));
 }
 
-/* -- 敌人模板表单：initial_skills（增删）与 random{pool,count} 并列 ------------- */
+/* -- 敌人模板表单：initial_skills（0~4）与 random{pool,count} 并列 ------------- */
 
 function scriptEditorFillTemplateForm(body, draft) {
-  const ed = scriptEditorState();
   const path = (suffix) => scriptEditorFieldPath("templates", draft.id, suffix);
   body.appendChild(scriptEditorField("名称", scriptEditorInput(
     "script-editor-field-name", draft.name, { path: path("name") })));
@@ -1109,34 +1337,12 @@ function scriptEditorFillTemplateForm(body, draft) {
   body.appendChild(scriptEditorField("体力上限", scriptEditorInput(
     "script-editor-field-hp_max", draft.hp_max, { number: true, min: 1, path: path("hp_max") })));
 
-  const skills = scriptEditorEl("div", "script-editor-skills");
-  for (const [index, skill] of (draft.initial_skills || []).entries()) {
-    const row = scriptEditorEl("div", "script-editor-skill-row");
-    row.setAttribute("data-skill", String(skill));
-    row.appendChild(scriptEditorEl("code", "", skill));
-    const remove = scriptEditorButton("", "删", "ghost");
-    remove.className = "ghost script-editor-skill-remove";
-    remove.addEventListener("click", () => {
-      ed.draft = scriptEditorCollect("templates", ed.draft);
-      (ed.draft.initial_skills || []).splice(index, 1);
-      scriptEditorRender();
-    });
-    row.appendChild(remove);
-    skills.appendChild(row);
-  }
-  body.appendChild(scriptEditorField("initial_skills（可增删；固定技能，不进随机抽取）", skills));
-  const skillInput = scriptEditorInput("script-editor-field-skill", "", {
-    path: path("initial_skills"),
-  });
-  body.appendChild(scriptEditorField("加一条初始技能（技能 id）", skillInput));
-  const addSkill = scriptEditorButton("btn-script-editor-skill-add", "添加", "ghost");
-  addSkill.addEventListener("click", () => {
-    ed.draft = scriptEditorCollect("templates", ed.draft);
-    const value = scriptEditorValue("script-editor-field-skill").trim();
-    if (value) (ed.draft.initial_skills || []).push(value);
-    scriptEditorRender();
-  });
-  body.appendChild(scriptEditorRow(addSkill));
+  // M7 票 01：初始技能 = 0~4 条、去重；已加的行走「中文名 · 拥有者」，`data-skill` 留给浮层。
+  body.appendChild(scriptEditorField(
+    "initial_skills（0~4 条；固定技能，不进随机抽取）",
+    scriptEditorSkillList("templates", "templates:initial_skills")));
+  body.appendChild(scriptEditorSkillPicker(
+    "templates", "templates:initial_skills", "加一条初始技能（检索中文名 / 拥有者 / id）"));
 
   // random{pool, count} 与 initial_skills 并列展示（票 05 UI-5）。
   const random = draft.random || { pool: "", count: [0, 0] };
@@ -2200,11 +2406,13 @@ function scriptEditorFindNode(loc) {
 
 /* -------------------------------------------------------------- 接线 */
 
-/** 编辑器入口（开局页剧本面板）→ 读库 / 切页；本函数不自动读库（首屏仍是开局页）。 */
+/** 编辑器入口（开局页剧本面板）→ 读库 / 切页；重进也重取一次技能目录（不缓存跨会话）。 */
 async function scriptEditorShow() {
   show("view-script-editor");
   const ed = scriptEditorState();
   if (!ed.library) return scriptEditorLoad();
+  // 已有整库（例如从别的页切回来）：整库不重取，技能目录仍按票面「重进再取」重新取一次。
+  await scriptEditorSkillCatalogLoad();
   scriptEditorRender();
   return ed.library;
 }
