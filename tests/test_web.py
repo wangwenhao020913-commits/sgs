@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -1369,19 +1370,21 @@ def test_fallback_action_prefers_pass_when_the_query_offers_it() -> None:
     pytest.skip("本局没走到带 Pass 的询问（不变量由构造局面单测覆盖）")
 
 
-def test_the_yiji_timeout_gives_the_remaining_cards_to_the_owner() -> None:
-    """U2-12 / D9.1：遗计两步的超时落点。
+def test_the_yiji_give_step_falls_back_to_the_first_candidate_after_the_special_case_retired() -> None:
+    """bug-batch 2026q4 票 03：``yiji:give:`` 的"交给自己"特判**已退役**，兜底回到通用口径。
 
-    - **选牌步**：本轮删掉了 ``Pass``，候选按面内位置枚举 ⇒ 兜底落到第一条 = 第一张亮牌；
-    - **"交给谁"步**：``skill_id`` 前缀 ``yiji:give:``，兜底是 ``seat:{actor}``（把剩下的牌
-      交给自己）。候选第一条通常是 ``seat:0``、不一定是持有者，故必须特判；
-    - 两步都是**纯函数**（同一询问两次调用同一答案），且都不再提供 ``Pass``。
+    superseded-by: ``tests/test_hero_damage_after.py::test_jie_yiji_keeps_the_cards_when_the_owner_picks_self``
+    （旧名 ``test_the_yiji_timeout_gives_the_remaining_cards_to_the_owner`` 不再存在；
+    界【遗计】的"留给自己"改由预发动清单的第一个选项步表达，不再有 ``yiji:give:`` 特判）。
 
-    这是**真会话**：真引擎走到【遗计】的选牌步，再把选牌答案送回去拿到真的给牌询问。
+    标准【遗计】的"交给谁"步 ``skill_id`` 仍是 ``yiji:give:<点号>:<轮号>``，但接入层不再按
+    它猜落点：超时代答 = 通用顺序（``Pass`` → ``EndPhase`` → ``legal_actions[0]``）⇒ 这条
+    座位询问落到**候选第一条**；倒计时文案同步回到"超时将自动选择第一项"。界【遗计】的
+    "交给谁"在预发动清单里（不是这条合成键），故新形状根本没有这一问。
+
+    两步都是**纯函数**（同一询问两次调用同一答案），且都不提供 ``Pass``。
     """
-    from sgs.state import SelectOption
     from sgs_web.display import prompt_display
-    from sgs_web.timeout import yiji_give_self_choice
 
     session = _yiji_real_session()
     pick = session.pending
@@ -1406,24 +1409,19 @@ def test_the_yiji_timeout_gives_the_remaining_cards_to_the_owner() -> None:
         session.engine._step()  # noqa: SLF001 - 与 `_advance_to_the_yiji_card_step` 同一手法
     give = session.engine.pending
     assert give is not None and give.kind == "SELECT_OPTION"
-    assert str(give.skill_id).startswith("yiji:give:"), "这一步就是『交给谁』"
+    assert str(give.skill_id).startswith("yiji:give:"), "前置：这一步仍是那座『交给谁』询问"
     assert give.actor == 1, "前置：持有者 / 应答者是座位 1（不是第一个座位）"
-    assert give.legal_actions[0].choice != f"seat:{give.actor}", (
-        "候选第一条不是自己——证明下面的落点来自特判，不是『取第一条』"
-    )
     assert not any(action.kind == "Pass" for action in give.legal_actions), (
         "『交给谁』也不可放弃"
     )
+
     target = fallback_action(give)
-    assert isinstance(target, SelectOption) and target.choice == f"seat:{give.actor}", (
-        f"超时把剩下的牌交给自己：{target}"
+    assert target == give.legal_actions[0], (
+        "特判退役后按通用顺序落到候选第一条（不再按 seat:{actor} 猜）"
     )
     assert fallback_action(give) == target, "兜底必须是纯函数"
-    assert yiji_give_self_choice(give) == target, (
-        "代答与倒计时文案共用同一条谓词（评审 Standards：display.py 不再重算它）"
-    )
-    assert prompt_display(give)["default_label"] == "超时将把剩下的牌交给自己", (
-        "提示条文案要说清超时的落点（D2）"
+    assert prompt_display(give)["default_label"] == "超时将自动选择第一项", (
+        "文案与代答同源（display 不再有自己的特判分支）"
     )
 
 
@@ -1792,6 +1790,437 @@ def test_an_idle_poll_is_silent_until_the_deadline_answers_for_you() -> None:
     after = registry.view(session, after=first["cursor"], logs_after=first["log_seq"])
     assert after["cursor"] > first["cursor"], "代答产生了新记录 ⇒ 前端走整条提交路径"
     assert after["pending"] is None or after["pending"]["seq"] != first["pending"]["seq"]
+
+
+# ---------------------------------------------------------------------------
+# 4b. 询问时限 = 玩家看得见的时间；离开牌桌 = 暂停（bug-batch 票 05 / R13 R14）
+# ---------------------------------------------------------------------------
+
+_LONG_BATCH_SESSION = {
+    "player_count": 4,
+    "ai": "random",
+    "seed": 20261014,
+    "timeout_seconds": 10.0,
+}
+"""长批夹具：4 人 / random / 种子 20261014 的开局批 = 176 条记录（≥ 60），
+停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。"""
+
+
+def _long_batch_session(registry) -> tuple[object, dict]:
+    """建一局**长批**并取到"面板该出现的这一刻"的那份视图（``_settle`` 的同一条真路径）。"""
+    session = registry.create(dict(_LONG_BATCH_SESSION))
+    first = _settle(registry, session)
+    assert first["pending"] is not None, "前置：开局批之后要停在人类询问上"
+    assert len(first["records"]) >= 60, (
+        f"前置失效：开局批只有 {len(first['records'])} 条记录（本票要构造 ≥ 60 条的长批）"
+    )
+    return session, first
+
+
+_CLOCK_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* bug-batch 票 05：**时钟起点**与**离开牌桌暂停**的前端只读探针（跑真的 `session.js`）。
+ *
+ * 与 `_PLAYBACK_PROBE` 同姿态：从 `tools/sgs_web/static/` 读真文件，垫片只补
+ * `state` / `document` / `$` / `api` / `AbortController` / 可控时钟。四段读数：
+ *
+ *  ① `stale` / `abort`——换局之后一份**旧 `session_id`** 的回包回来：`applyView` 必须一次
+ *     都不跑（`applied === 0`）、`state.view` 原样；换局时 `startSessionView` 还要 `abort()`
+ *     在飞的旧请求（`aborts >= 1`）。
+ *  ② `pause`——离开牌桌 90 秒再回来：本地倒计时锚点后推同样的量（剩余秒数冻结），而回来
+ *     那一次的取增量带 `paused_ms=90000`（只带一次）。
+ *  ③ `announce`——侧车 `timeout` 条目的 `text` 被原样写进提示区（读取方只渲染，不另拼）。
+ *  ④ `arm`——面板上屏后补一次 `arm=<pending seq>`（同一问只一次）。
+ *
+ * 缺函数时**不抛**：探针头部按名字取口，红落在断言上（不是加载期 ReferenceError）。
+ * 但被直接调的入口（`poll` / `startSessionView` / `noteTableVisibility` / `armPendingClock`）
+ * 如果不存在，本探针会直接失败——那也是"功能没写"的同一条红。
+ */
+const STATIC = "tools/sgs_web/static";
+
+let clock = 1_700_000_000_000;
+class FakeDate extends Date {
+  static now() { return clock; }
+}
+
+const nodes = {
+  "view-table": { hidden: false, innerHTML: "" },
+  "t-log": { innerHTML: "" },
+};
+const documentShim = {
+  hidden: false,
+  getElementById: (id) => nodes[id] || null,
+  addEventListener() {},
+};
+const state = {
+  sessionId: null, cursor: -1, logSeq: 0, displaySeq: 0,
+  view: null, liveView: null, playback: null, submitBusy: false,
+  pendingClock: { seq: null, receivedAt: 0 },
+  effectCards: [], revealedCards: [], narrative: [], logRecords: [],
+};
+
+const requests = [];
+let apiImpl = async () => ({});
+const context = vm.createContext({
+  state,
+  document: documentShim,
+  $: (id) => nodes[id] || null,
+  window: { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0 },
+  Date: FakeDate,
+  JSON, Object, Array, Number, String, Math, console,
+  AbortController: class {
+    constructor() { this.signal = {}; this.aborted = false; }
+    abort() {
+      this.aborted = true;
+      if (Array.isArray(context.__aborts)) context.__aborts.push(this);
+    }
+  },
+  api: (url, options) => {
+    requests.push({ url, signal: options ? options.signal : undefined });
+    return apiImpl(url, options);
+  },
+  setAskChoice: (text) => { context.__asked.push(String(text)); },
+  showPageNotice: () => {},
+  // pending.js 里那个常量（真页面里所有经典脚本共享全局词法环境；探针只补这一个名字）。
+  ASK_CHOICE_VERDICT_TTL_MS: 8000,
+});
+context.__aborts = [];
+context.__asked = [];
+context.globalThis = context;
+vm.runInContext(
+  readFileSync(`${STATIC}/session.js`, "utf8"),
+  context,
+  { filename: "session.js" },
+);
+vm.runInContext(`
+  globalThis.__probe = {
+    poll: typeof poll === "function" ? poll : null,
+    fetchView: typeof fetchView === "function" ? fetchView : null,
+    startSessionView: typeof startSessionView === "function" ? startSessionView : null,
+    noteTableVisibility: typeof noteTableVisibility === "function" ? noteTableVisibility : null,
+    tableIsVisible: typeof tableIsVisible === "function" ? tableIsVisible : null,
+    announcePendingTimeouts:
+      typeof announcePendingTimeouts === "function" ? announcePendingTimeouts : null,
+  };
+  globalThis.__applied = 0;
+  /* 回放 / 重绘 / 倒计时全部换空实现：本探针只读"哪条路被走到"与"时钟锚点在哪"。
+   * 于是旧回包若漏过守卫，applyView 会被**记账**而不是先撞进 DOM 垫片抛错。 */
+  globalThis.applyView = () => { globalThis.__applied += 1; };
+  globalThis.renderCountdown = () => false;
+  globalThis.renderTable = () => {};
+  globalThis.renderPending = () => {};
+  globalThis.show = () => {};
+  globalThis.flushPlayback = () => {};
+`, context);
+
+const run = (code) => vm.runInContext(code, context);
+const result = {};
+
+/* ① 旧局回包：会话号守卫必须就地丢弃。 */
+apiImpl = async () => ({
+  session_id: "s-old",
+  cursor: 99,
+  log_seq: 7,
+  timeout_seconds: 60,
+  snapshot: { players: [] },
+  pending: { seq: 4, actor: 0, kind: "PLAY_PHASE" },
+  records: [{ seq: 90, kind: "delta", delta_type: "hp_change", seat: 1, before: 4, after: 3 }],
+});
+result.stale = await run(`(async () => {
+  state.sessionId = "s-new";
+  state.cursor = 3;
+  state.logSeq = 2;
+  state.displaySeq = 0;
+  state.playback = null;
+  state.submitBusy = false;
+  state.view = {
+    session_id: "s-new", cursor: 3, pending: null, snapshot: { players: [] },
+  };
+  globalThis.__applied = 0;
+  const before = state.view;
+  await poll();
+  return {
+    applied: globalThis.__applied,
+    viewSame: state.view === before,
+    cursor: state.cursor,
+    logSeq: state.logSeq,
+    playback: state.playback,
+  };
+})()`);
+
+/* ①b 换局：在飞的旧请求要被 abort 掉。 */
+apiImpl = async () => ({
+  session_id: "s-old", cursor: 5, log_seq: 3, snapshot: { players: [] }, records: [],
+});
+await run("fetchView().catch(() => {})");
+result.abort = await run(`(() => {
+  const before = globalThis.__aborts.length;
+  startSessionView({
+    session_id: "s-newer", cursor: -1, log_seq: 0, records: [], snapshot: { players: [] },
+  });
+  return {
+    aborted: globalThis.__aborts.length - before,
+    sessionId: state.sessionId,
+    applied: globalThis.__applied,
+  };
+})()`);
+
+/* ② 离开牌桌 90 秒再回来：本地锚点后推 / 第一次 GET 带 paused_ms（只带一次）。 */
+const pauseView = {
+  session_id: "s-pause",
+  human_seat: 0,
+  timeout_seconds: 60,
+  pending: { seq: 7, actor: 0, kind: "PLAY_PHASE" },
+  snapshot: { players: [] },
+};
+apiImpl = async () => ({
+  session_id: "s-pause", cursor: 3, log_seq: 2, timeout_seconds: 60,
+  pending: { seq: 7, actor: 0, kind: "PLAY_PHASE" }, snapshot: { players: [] }, records: [],
+});
+result.pause = {};
+result.pause.remainBefore = run(`(() => {
+  state.sessionId = "s-pause";
+  state.view = ${JSON.stringify(pauseView)};
+  state.cursor = 3;
+  state.logSeq = 2;
+  state.displaySeq = 0;
+  state.playback = null;
+  state.submitBusy = false;
+  state.pendingClock = { seq: 7, receivedAt: Date.now() };
+  document.getElementById("view-table").hidden = true;
+  noteTableVisibility();
+  return 60 - (Date.now() - state.pendingClock.receivedAt) / 1000;
+})()`);
+clock += 90000;
+/* 清空请求账：从"回桌"这一刻起数——`noteTableVisibility` 补发的 arm 就是回来后
+ * **第一次**取增量（它同时带 `paused_ms` 与 `arm`）。 */
+requests.length = 0;
+const resumed = run(`(() => {
+  document.getElementById("view-table").hidden = false;
+  noteTableVisibility();
+  return {
+    remainAfter: 60 - (Date.now() - state.pendingClock.receivedAt) / 1000,
+    receivedAt: state.pendingClock.receivedAt,
+  };
+})()`);
+result.pause.remainAfter = resumed.remainAfter;
+result.pause.receivedAt = resumed.receivedAt;
+const firstCount = requests.length;
+result.pause.firstUrl = firstCount ? requests[0].url : null;
+await run("fetchView().catch(() => {})");
+result.pause.secondUrl = requests.length > firstCount ? requests[firstCount].url : null;
+
+/* ③ 代答告知的**读取方**：侧车日志的 timeout 条目 → 提示区那句话（真 session.js）。 */
+result.announce = run(`(() => {
+  globalThis.__asked.length = 0;
+  announcePendingTimeouts([
+    { kind: "refresh", detail: {} },
+    { kind: "timeout", detail: { text: "已代为结束出牌阶段" } },
+  ]);
+  return globalThis.__asked.slice();
+})()`);
+
+/* ④ arm：面板上屏（`commitView` 末尾）补一次带 `arm=<pending seq>` 的 GET。 */
+requests.length = 0;
+run(`(() => {
+  state.sessionId = "s-pause";
+  state.view = {
+    session_id: "s-pause",
+    human_seat: 0,
+    timeout_seconds: 60,
+    pending: { seq: 8, actor: 0, kind: "PLAY_PHASE" },
+    snapshot: { players: [] },
+  };
+  state.pendingClock = { seq: 8, receivedAt: Date.now() };
+  document.getElementById("view-table").hidden = false;
+  armPendingClock(state.view);
+})()`);
+result.arm = requests.map((request) => request.url);
+
+process.stdout.write(JSON.stringify(result));
+"""
+
+
+def _run_clock_probe() -> dict[str, object]:
+    """把**真的** `session.js` 跑起来：旧局回包守卫 / 换局中止 / 离开牌桌冻结（票 05）。
+
+    与 `_run_playback_probe` 同姿态（临时文件 + node），缺点清单也同一条：探针源码住本文件，
+    因为这一条要的垫片（可控时钟 + 记录型 `api` + `AbortController`）别的探针没有。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "clock_probe.mjs"
+        probe.write_text(_CLOCK_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"时钟探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_query_clock_starts_when_the_panel_is_shown() -> None:
+    """R13：时限从**面板出现在玩家眼前**起算，不是从服务端生成响应那一刻。
+
+    长批（176 条记录 ≈ 整批回放时长）之后，玩家拿到询问时服务端的戳已经旧得超过时限；
+    客户端在面板上屏后补一次 ``GET …&arm=<pending_seq>``，服务端把这一问的起点重打到
+    ``monotonic()``（**同一询问只打一次**，否则每次轮询都在重置倒计时）。验收：面板出现后
+    仍有 ≥ 8 秒可操作、且不误代答（改前：这一份 GET 进来就先被 ``expire_if_due`` 代答）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    session, first = _long_batch_session(registry)
+    pending_seq = first["pending"]["seq"]
+    assert session.pending_since is not None
+
+    # 客户端回放这一批要 100ms/条：面板出现时服务端已经扣掉了**整批**时长。
+    session.pending_since -= 10.5
+    path = (
+        f"/api/sessions/{session.session_id}?after={first['cursor']}"
+        f"&logs={first['log_seq']}&arm={pending_seq}"
+    )
+    status, armed = _get_with_the_real_handler(registry, path, quiet=True)
+    assert status == 200
+    assert armed["pending"]["seq"] == pending_seq, "arm 不许换掉当前询问"
+    assert session.timeouts == 0, "面板刚上屏，不许代答（改前：长批一出现就过期）"
+    remaining = session.timeout_seconds - (time.monotonic() - session.pending_since)
+    assert remaining >= 8.0, f"面板出现后至少还要有 8 秒可操作，实际剩 {remaining:.2f}s"
+
+    # 幂等：同一询问的第二次 arm 不许把起点再往后推。
+    stamped = session.pending_since
+    _get_with_the_real_handler(registry, path, quiet=True)
+    assert session.pending_since == stamped, "同一 pending_seq 只 arm 一次"
+    assert session.timeouts == 0
+
+    # 客户端那一半（真 `session.js`）：面板上屏后补一次 `arm=<pending seq>`，一次询问一次。
+    arm_urls = _run_clock_probe()["arm"]
+    assert len(arm_urls) == 1 and "arm=8" in arm_urls[0], (
+        f"面板上屏要补一次 arm（同一问只一次），实际 {arm_urls}"
+    )
+
+
+def test_a_stale_poll_from_the_previous_session_is_dropped() -> None:
+    """R14②③：换局之后**旧会话的回包**不许落到新牌桌上（"嗖的一下过完上一局"）。
+
+    判据跑真的 `session.js`：换局（`startSessionView`）先 ``abort()`` 在飞的旧请求；
+    万一旧回包还是回来了（浏览器不支持 abort / 回包已在路上），轮询的**会话号守卫**就地
+    丢弃——`applyView` 一次都不跑、`state.view` / 游标原样、不进回放。
+    """
+    probe = _run_clock_probe()
+    stale = probe["stale"]
+    assert stale["applied"] == 0, (
+        f"旧会话的回包不许进 applyView（会发生整批回放），实际调了 {stale['applied']} 次"
+    )
+    assert stale["viewSame"] is True, "旧回包不许换掉 state.view"
+    assert stale["cursor"] == 3 and stale["logSeq"] == 2, (
+        f"旧回包的游标更不许写进新局（cursor={stale['cursor']} log={stale['logSeq']}）"
+    )
+    assert stale["playback"] is None, "旧回包不许起回放"
+    abort = probe["abort"]
+    assert abort["aborted"] >= 1, "换局要 abort 在飞的旧请求（AbortController）"
+    assert abort["sessionId"] == "s-newer"
+
+
+def test_leaving_the_table_pauses_the_clock_and_resuming_keeps_the_remaining_time() -> None:
+    """R14④ / Q15=A：离开牌桌 = 冻结——离开前剩多少，回来还是多少。
+
+    两条判据一起钉：
+    - **服务端**：``GET …&paused_ms=90000`` 把 ``pending_since`` 往后推同样的量（接入层
+      唯一改动），且这次校正必须发生在 ``advance_clock`` 的超时判定**之前**——离开 90 秒
+      之后原始时钟早已过期（这里把戳拨到 95 秒前），先代答再校正就等于没校正；
+    - **客户端**（真 `session.js`）：回来时把本地倒计时锚点后推同样的量（剩余秒数冻结），
+      并让**下一次**取增量带 ``paused_ms``（只带一次）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    session, first = _long_batch_session(registry)
+    pending_seq = first["pending"]["seq"]
+    assert session.pending_since is not None
+
+    # 离开前已经想过 5 秒（10 秒时限）；离开 90 秒 ⇒ 服务端看到的原始时钟是 95 秒前。
+    session.pending_since -= 95.0
+    path = (
+        f"/api/sessions/{session.session_id}?after={first['cursor']}"
+        f"&logs={first['log_seq']}&paused_ms=90000"
+    )
+    status, resumed = _get_with_the_real_handler(registry, path, quiet=True)
+    assert status == 200
+    assert resumed["pending"]["seq"] == pending_seq, "离开再回来，这一问必须还在"
+    assert session.timeouts == 0, "离开牌桌的 90 秒不算思考时间"
+    remaining = session.timeout_seconds - (time.monotonic() - session.pending_since)
+    assert 4.5 <= remaining <= 5.2, f"回来时的剩余秒数要与离开前一致（≈5s），实际 {remaining:.2f}s"
+
+    pause = _run_clock_probe()["pause"]
+    assert abs(pause["remainBefore"] - pause["remainAfter"]) < 0.01, (
+        f"客户端锚点要冻结：离开前 {pause['remainBefore']:.3f}s → 回来后 "
+        f"{pause['remainAfter']:.3f}s"
+    )
+    assert pause["firstUrl"] is not None and "paused_ms=90000" in pause["firstUrl"], (
+        f"回桌后的**第一次**取增量要上报离开时长：{pause['firstUrl']}"
+    )
+    assert pause["secondUrl"] is not None and "paused_ms" not in pause["secondUrl"], (
+        f"paused_ms 只上报一次，后续请求不许再带：{pause['secondUrl']}"
+    )
+
+
+def test_the_timeout_answer_is_announced_to_the_player() -> None:
+    """R13 的"代答必须显式告知"：侧车日志的 ``timeout`` 条目带上给玩家看的那句话。
+
+    文案**只有一份**：``prompt_display.default_label``（"超时将自动…"）→
+    ``timeout_notice`` 换首段（"已代为…"）。前端只渲染下发值，不自己拼第二份动词表。
+    代答本身仍不进记录流（ADR-012；``test_a_timeout_touches_the_session_log_but_not_the_journal``
+    是那一半的既有锚）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    session, first = _long_batch_session(registry)
+    pending = session.pending
+    assert pending is not None
+    expected_label = prompt_display(pending)["default_label"]
+    assert expected_label == "超时将自动结束出牌阶段", (
+        f"前置：长批夹具的第一问是出牌阶段、兜底是 EndPhase；实际 {expected_label!r}"
+    )
+
+    assert session.pending_since is not None
+    session.pending_since -= 11.0
+    status, body = _get_with_the_real_handler(
+        registry,
+        f"/api/sessions/{session.session_id}?after={first['cursor']}&logs={first['log_seq']}",
+        quiet=True,
+    )
+    assert status == 200
+    assert session.timeouts == 1, "到时限的那一次取增量必须代答"
+    entries = [entry for entry in body["session_log"] if entry["kind"] == "timeout"]
+    assert entries, "代答事实必须随视图下发（侧车日志通道）"
+    detail = entries[-1]["detail"]
+    assert detail["label"] == expected_label, "label 必须来自 prompt_display（文案单源）"
+    assert detail["text"] == "已代为结束出牌阶段", (
+        f"视图里要带出给玩家看的那句话，实际 {detail.get('text')!r}"
+    )
+    assert detail["answered"] == "EndPhase", "兜底仍是 EndPhase（Q13 不改）"
+
+    # **读取方**：前端把 detail.text 原样写到提示区（不自己拼第二份动词表）。
+    announce = _run_clock_probe()["announce"]
+    assert announce == ["已代为结束出牌阶段"], (
+        f"前端要把服务端下发的 text 原样告知玩家，实际 {announce!r}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -4103,6 +4532,11 @@ def test_the_marker_own_effect_is_not_listed_as_a_skill() -> None:
 
 
 def test_every_skill_entry_carries_type_lock_and_availability() -> None:
+    """可操作清单的**键集合**（界面按它摆按钮）。
+
+    ``owner``（bug-batch 票 01 / R12）是那次收口新加的一格：清单按 `(owner, skill_id)`
+    去重，条目必须说清"这是谁的实例"（跨座位授予的【黄天】与本人技能同列）。
+    """
     session = Session(seed=7, ai="heuristic", timeout_seconds=None, player_count=8)
     for entry in build_skills(session, session.human_seat):
         assert set(entry) == {
@@ -4111,6 +4545,8 @@ def test_every_skill_entry_carries_type_lock_and_availability() -> None:
             "skill_type",
             "locked",
             "carrier",
+            # R12：实例持有者（去重键的另一半）
+            "owner",
             # M6 票 19 / 用户报障：☆ 标记 + 三态（失效保留在按钮清单，失去不列）
             "star",
             "state",
@@ -4119,6 +4555,7 @@ def test_every_skill_entry_carries_type_lock_and_availability() -> None:
             "description",
             "ui",
         }
+        assert entry["owner"] == session.human_seat, "本人实例的 owner 就是座位号"
         assert entry["description"], "U1-04b：每条技能都要带服务端下发的全文"
         assert isinstance(entry["locked"], bool)
         assert isinstance(entry["available"], bool)
@@ -8465,6 +8902,384 @@ def _run_live_delta_probe(payload: dict[str, object]) -> dict[str, object]:
     return json.loads(result.stdout)
 
 
+_PLAYBACK_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* bug-batch 票 01：回放期**判定区牌面**与**舞台项**的只读探针。
+ *
+ * 与 `live_delta_probe.mjs` 同姿态：从 `tools/sgs_web/static/` 读**真文件**，垫片只补
+ * `state` / `document` / `$`。本探针起**两份**用到的东西：
+ *   - 判定区：`cloneLiveView` + `applyLiveDelta`（`stepPlayback` 的同一条派生口）；
+ *   - 舞台：`batchProductMap`（`applyView` 的同一条产物映射口）+ `applyEffectDelta`
+ *     （`stepPlayback` 里那一行）。
+ * 缺函数时**不抛**（`typeof` 取 undefined），红必须落在断言上。
+ */
+const STATIC = "tools/sgs_web/static";
+const state = {
+  effectCards: [], revealedCards: [], processingProducts: {},
+  view: null, liveView: null,
+};
+const documentShim = {
+  getElementById: () => null,
+  documentElement: { setAttribute() {} },
+  createElement: () => ({
+    style: {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    appendChild() {},
+    setAttribute() {},
+  }),
+};
+const context = vm.createContext({ state, document: documentShim, $: () => null, console });
+context.globalThis = context;
+for (const name of ["session.js", "card-view.js"]) {
+  vm.runInContext(readFileSync(`${STATIC}/${name}`, "utf8"), context, { filename: name });
+}
+vm.runInContext(
+  `globalThis.__probe = {
+     cloneLiveView: typeof cloneLiveView === "function" ? cloneLiveView : null,
+     applyLiveDelta: typeof applyLiveDelta === "function" ? applyLiveDelta : null,
+     processingProductMap: typeof processingProductMap === "function" ? processingProductMap : null,
+     batchProductMap: typeof batchProductMap === "function" ? batchProductMap : null,
+     applyEffectDelta: typeof applyEffectDelta === "function" ? applyEffectDelta : null,
+     stageLane: typeof stageLane === "function" ? stageLane : null,
+     cardKind: typeof cardKind === "function" ? cardKind : null,
+   };`,
+  context,
+);
+const probe = context.__probe;
+
+const input = JSON.parse(readFileSync(0, "utf8"));
+const now = Number(input.now) || 1_700_000_000_000;
+
+const judgeOf = (view) => Object.fromEntries(
+  ((view && view.snapshot && view.snapshot.players) || []).map((player) => [
+    String(player.seat),
+    (player.judge || []).map((card) => ({
+      card_id: card.card_id,
+      name: card.name,
+      display_name: card.display_name,
+      converted: Boolean(card.converted),
+      suit: card.suit,
+      rank: card.rank,
+      source: card.source ? card.source.card_id : null,
+    })),
+  ]),
+);
+
+function itemOf(item) {
+  return {
+    card_id: item.card_id,
+    name: item.name,
+    display_name: item.display_name,
+    kind: probe.cardKind ? probe.cardKind(item) : null,
+    virtual_sources: (item.virtual_sources || []).map(String),
+    lane: item.stage ? item.stage.lane : null,
+    frameId: item.stage ? item.stage.frameId : null,
+    visible: probe.stageLane ? probe.stageLane(item, now) === "visible" : null,
+  };
+}
+
+const frames = [];
+if (input.base) {
+  if (typeof probe.cloneLiveView !== "function") throw new Error("session.js 没有 cloneLiveView");
+  state.view = input.base;
+  state.liveView = probe.cloneLiveView(input.base);
+  frames.push({ index: -1, seq: null, judge: judgeOf(state.liveView) });
+  for (const [index, record] of (input.records || []).entries()) {
+    if (typeof probe.applyLiveDelta === "function") {
+      probe.applyLiveDelta(record, state.liveView);
+    }
+    frames.push({ index, seq: record && record.seq, judge: judgeOf(state.liveView) });
+  }
+}
+
+const stage = {};
+if (input.stage) {
+  const records = input.records || [];
+  /* `applyView` 的产物映射口：快照 + **同批 action 记录**（票 01 §要做什么 3）。
+   * 新口不在（旧实现）⇒ 退回只有快照那一份：红就落在"舞台画的是源牌"。 */
+  const products = typeof probe.batchProductMap === "function"
+    ? probe.batchProductMap(input.snapshotProcessing || [], records)
+    : (typeof probe.processingProductMap === "function"
+      ? probe.processingProductMap(input.snapshotProcessing || [])
+      : {});
+  let cards = [];
+  const stageFrames = [];
+  for (const record of records) {
+    cards = typeof probe.applyEffectDelta === "function"
+      ? probe.applyEffectDelta(record, cards, products, now)
+      : [];
+    stageFrames.push({ seq: record && record.seq, items: cards.map(itemOf) });
+  }
+  stage.products = Object.keys(products).sort();
+  stage.frames = stageFrames;
+  stage.items = cards.map(itemOf);
+}
+
+process.stdout.write(JSON.stringify({ frames, stage }));
+"""
+
+
+def _run_playback_probe(payload: dict[str, object]) -> dict[str, object]:
+    """把记录 / 快照喂给**真的** `session.js`：回放期判定区牌面 + 舞台项（bug-batch 票 01）。
+
+    探针源码住本文件（`_PLAYBACK_PROBE`）：它同时要跑 `applyLiveDelta` 与
+    `applyEffectDelta` 两个口，而 `tests/support/live_delta_probe.mjs` 只服务前者。
+    与 `_DAMAGE_FX_PROBE` 同姿态——从 `static/` 读真文件、垫片只补 `state` / `document` / `$`，
+    故红落在断言上（缺函数 = 读数缺席，不是加载期异常）。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "playback_probe.mjs"
+        probe.write_text(_PLAYBACK_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"回放（判定区 / 舞台）探针失败（exit {result.returncode}）：\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def _judge_product_engine() -> tuple[object, object, object, object, object]:
+    """一个**真引擎** + 一张进判定区的转化牌（【国色】式）+ **搬牌前**的网页快照。
+
+    返回 ``(engine, pack, base_snapshot, source_id, product)``：``base_snapshot`` 是
+    ``visible_snapshot`` 在**这次移动之前**的那一份（判定区空），回放从它起算；来源实体牌
+    已按引擎的搬牌口搬进座位 1 的判定区（`reason = PUT`），映射按
+    ``Engine.move_used_card_to_judge_zone`` 的同一条口径写进 ``state.virtual_judge``（那是
+    这条映射**唯一**的写方，它只多做了一次 ``move_in_frame``）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import transformed_card
+    from sgs.state import MoveReason
+
+    pack = _context_pack()
+    # 国色：方块牌当【乐不思蜀】。来源牌取方块【杀】——它在人类手牌里，判定区公开。
+    source_id = next(
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card.suit == "diamond" and card.type == "slash"
+    )
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hand=(source_id,)), SeatSpec()],
+        deck=deck_excluding(pack, source_id),
+        turn_seat=1,
+    )
+    engine = Engine.from_state(state, seed=1)
+    base_snapshot = visible_snapshot(
+        SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+    )
+    product = transformed_card(state, (source_id,), "indulgence")
+    engine.move_in_frame(
+        None,
+        (state.card(source_id),),
+        to_zone=ZoneRef(Zone.JUDGE, 1),
+        reason=MoveReason.PUT,
+        owner=0,
+    )
+    state.virtual_judge[source_id] = product
+    return engine, pack, base_snapshot, source_id, product
+
+
+def test_a_judge_zone_product_is_displayed_during_record_playback() -> None:
+    """判定区的**产物面**随那条记录下发（bug-batch 票 01 §要做什么 1 / R9）。
+
+    报障：`converted` 只在 `_decorate_judge_products` 里补，而它唯一的调用点是快照 ⇒
+    回放期判定槽画的是**源实体牌**、没有「转」。修法 = 同一个装饰 pass 也装饰记录。
+
+    三件事一起断：① 记录里的那张牌带 `converted` + 产物牌面 + 源牌；② 真的 `session.js`
+    把这条记录写进 live view 的判定区（回放期就读到产物）；③ 没有转化牌时逐字节不变由
+    既有快照断言兜住（本用例不重复覆盖）。
+    """
+    from sgs_web.projection import decorate_records_card_tags
+
+    engine, _pack, base_snapshot, source_id, product = _judge_product_engine()
+    state = engine.state
+    record = visible_record(engine.records[-1], viewer=0)
+    records = [record]
+    decorate_records_card_tags(records, state, 0)
+
+    moved = record["cards"][0]
+    assert moved["converted"] is True, f"判定区的转化牌要带 converted：{moved}"
+    assert moved["name"] == "乐不思蜀", f"牌名要换成产物：{moved}"
+    assert moved["display_name"] == "乐不思蜀", f"展示名要是产物：{moved}"
+    assert moved["suit"] == product.suit and moved["rank"] == product.rank, (
+        f"花色点数继承来源牌（§16.3）：{moved}"
+    )
+    assert moved["color"] == product.color
+    assert moved["card_id"] == source_id, "身份键仍是那张实体牌"
+    assert moved["kind"] == "normal", "kind 仍描述实体牌；显示种类由 converted 回答"
+    assert moved["source"] is not None and moved["source"]["card_id"] == source_id, (
+        f"悬停要画源实体牌：{moved}"
+    )
+
+    out = _run_playback_probe(
+        {
+            "base": {
+                "session_id": "judge-product",
+                "human_seat": 0,
+                "cursor": len(engine.records) - 1,
+                "pending": None,
+                "skills": [],
+                "snapshot": base_snapshot,
+            },
+            "records": records,
+        }
+    )
+    judged = out["frames"][-1]["judge"]["1"]
+    assert [entry["card_id"] for entry in judged] == [source_id]
+    assert judged[0]["converted"] is True, (
+        f"回放期判定区的这张牌要按产物显示（报障：没有「转」）：{judged}"
+    )
+    assert judged[0]["name"] == "乐不思蜀", f"回放期牌名要换成产物：{judged}"
+    assert judged[0]["source"] == source_id, f"悬停读源牌：{judged}"
+
+
+def test_a_pure_virtual_card_reaches_the_stage_during_playback() -> None:
+    """纯虚拟牌（【八卦阵】判红视为使用【闪】）在舞台上也要有一条项（票 01 §要做什么 2）。
+
+    报障：纯虚拟牌没有来源实体牌 ⇒ 上游没有 `card_move` ⇒ 舞台上一个像素都没有。记录流里
+    唯一能看到它的是**同批 action 记录**的 `action.card`（负 id + 空的 `virtual_sources`）。
+    前端据此合成一条 `lane="processing"` 的舞台项——**不新增记录**（R9 的纪律）。
+
+    断言走真 `session.js`：`applyEffectDelta` 是 `stepPlayback` 的那一行，产物映射是
+    `applyView` 的那一份。
+    """
+    from sgs.engine import ActionRecord
+    from sgs.skills import virtual_dodge
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(), SeatSpec()],
+        deck=deck_excluding(pack),
+        turn_seat=0,
+    )
+    dodge = virtual_dodge(state)
+    assert dodge.virtual_sources == () and dodge.card_id < 0, "前提：这是纯虚拟牌"
+    record = ActionRecord(
+        seq=10, accepted=True, action=UseCard(card=dodge, targets=(), answers_seq=9)
+    )
+    payload = visible_record(record, viewer=0, query_actors={9: 0})
+    assert payload["action"]["card"]["virtual_sources"] == [], (
+        f"自己的应答整条展开，虚拟牌带空来源：{payload['action']['card']}"
+    )
+
+    out = _run_playback_probe({"stage": True, "records": [payload]})
+    stage = out["stage"]
+    assert stage["products"] == [], "纯虚拟牌没有来源组，不进产物映射"
+    items = stage["frames"][-1]["items"]
+    shown = [item for item in items if item["lane"] == "processing"]
+    assert [item["card_id"] for item in shown] == [dodge.card_id], (
+        f"回放期舞台的处理组里要有这张虚拟【闪】：{items}"
+    )
+    assert shown[0]["name"] == "闪", f"画的是这张虚拟牌本身：{shown[0]}"
+    assert shown[0]["visible"] is True, "合成项按既有 stageLane 活着（processing 寿命）"
+
+    # 与 `state.effectCards` 同一去重：同一条 action 再来一次不叠第二条（同 card_id 只一条）。
+    again = _run_playback_probe({"stage": True, "records": [payload, payload]})
+    repeated = [item for item in again["stage"]["items"] if item["lane"] == "processing"]
+    assert [item["card_id"] for item in repeated] == [dodge.card_id], (
+        f"同一张虚拟牌不许合成两条舞台项：{again['stage']['items']}"
+    )
+
+
+def test_a_transformed_response_card_shows_its_product_on_the_stage() -> None:
+    """转化响应牌（【龙胆】把【杀】当【闪】）在舞台上演产物、带「转」（票 01 §要做什么 3）。
+
+    报障：舞台项在 `card_move` 进处理区时按**来源实体牌**建，而带产物的 `timing` 记录
+    （`RESOLVE_AFTER_END`）在**离场之后**才到 ⇒ `applyConvertedProduct` 要求"还在处理中组"，
+    于是台上一直是那张原牌。修法 = `processingProductMap` 也收**同批 action 记录**的
+    `虚拟产物 → 来源组`，进处理区那一步就画产物。
+
+    断言读真 `session.js` 的舞台列表：进处理区之后那张舞台项的 `card_id` 是**产物**、
+    `kind = transformed`（前端据此画「转」），来源组的键进产物映射；离场后的那条 timing
+    记录（产物时机晚于离场）不改变它。
+    """
+    from sgs.engine import ActionRecord
+    from sgs.skills import transformed_card
+    from sgs.state import MoveReason
+
+    pack = _context_pack()
+    slash = cards_of_type(pack, "slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hand=(slash,)), SeatSpec()],
+        deck=deck_excluding(pack, slash),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    product = transformed_card(state, (slash,), "dodge")
+    action = ActionRecord(
+        seq=10, accepted=True, action=UseCard(card=product, targets=(), answers_seq=9)
+    )
+    records = [visible_record(action, viewer=0, query_actors={9: 0})]
+    # 真搬牌口：来源【杀】手牌 → 处理区（USE），随后离场进弃牌堆。
+    engine.move_in_frame(
+        None, (state.card(slash),), to_zone=ZoneRef(Zone.PROCESSING),
+        reason=MoveReason.USE, owner=0,
+    )
+    records.append(visible_record(engine.records[-1], viewer=0))
+    engine.move_in_frame(
+        None, (state.card(slash),), to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.USE, owner=0,
+    )
+    records.append(visible_record(engine.records[-1], viewer=0))
+    # 产物时机：`RESOLVE_AFTER_END` 在离场之后（含产物牌面的那条 timing 记录）。
+    records.append(
+        {
+            "kind": "timing",
+            "timing": "RESOLVE_AFTER_END",
+            "seq": int(records[-1]["seq"]) + 1,
+            "frame_id": 0,
+            "actor": 0,
+            "targets": [],
+            "cards": [product.model_dump(mode="json")],
+        }
+    )
+
+    out = _run_playback_probe({"stage": True, "records": records})
+    stage = out["stage"]
+    assert stage["products"] == [str(slash)], (
+        f"同批 action 记录要把 `来源组 → 产物` 收进映射：{stage['products']}"
+    )
+
+    into_processing = stage["frames"][1]["items"]
+    assert [item["card_id"] for item in into_processing] == [product.card_id], (
+        f"进处理区那一步就该画产物（不是来源牌）：{into_processing}"
+    )
+    assert into_processing[0]["kind"] == "transformed", (
+        f"产物带来源 ⇒ 前端画「转」：{into_processing[0]}"
+    )
+    assert into_processing[0]["virtual_sources"] == [str(slash)]
+    assert into_processing[0]["lane"] == "processing" and into_processing[0]["visible"] is True
+
+    after_leaving = stage["frames"][2]["items"]
+    assert [item["card_id"] for item in after_leaving] == [product.card_id], (
+        f"离场只让它淡出，不换回源牌：{after_leaving}"
+    )
+    assert after_leaving[0]["visible"] is False, "离场后按既有 stageLane 进入淡出"
+    assert not any(item["card_id"] == slash for item in stage["items"]), (
+        f"来源实体牌不该自己再占一条舞台项：{stage['items']}"
+    )
+
+
 def _qianxun_zones_engine() -> tuple[object, object]:
     """一个**真引擎**：座位 0 = 人类界陆逊（手牌 3 张，其中 2 张待放上武将牌）。
 
@@ -9082,14 +9897,25 @@ def test_the_step_cadence_keeps_the_expensive_display_facts_out() -> None:
     一个 300 步的批会把每次操作多花掉 300 倍。实测把 `build_skills`（≈3.3 ms/次）与
     整桌距离表（≈0.3 ms/次）留在这一档，一次操作从 15 ms 变成 1.7 s。
 
-    判据：`cadence="step"` 不包含 `distance_bonus`（整桌现算）；`cadence="view"` 包含它。
-    新增一个"整桌现算"的显示字段时，把它声明成 `cadence="view"`，否则这条会红。
+    三档（bug-batch 票 01 §要做什么 5 把中间那一档加进来）：
+
+    - `cadence="step"`：只采**便宜**的键——**不含** `distance_bonus`（整桌现算）；
+    - `cadence="change"`：每步采一次，但整桌距离表只在**廉价脏签名变了**时现算
+      （`distance_bonus` 的 `cadence`）——`display_fact_values` 本身不含这条判断，
+      它由 `Session.sample_display` 的 `recompute_distance` 回答；
+    - `cadence="view"`：每次响应采全部。三档是**包含关系**（step ⊆ change ⊆ view）。
+
+    新增一个"整桌现算"的显示字段时，把它声明成 `change` / `view`，否则这条会红。
     """
     from sgs_web.projection import PAYLOAD_KEYS, display_fact_values
 
     step_keys = {key for _level, _seat, key, _value in display_fact_values(
         Session(seed=7, ai="random", timeout_seconds=None, rule_config=RuleConfig(player_count=4)),
         cadence="step",
+    )}
+    change_keys = {key for _level, _seat, key, _value in display_fact_values(
+        Session(seed=7, ai="random", timeout_seconds=None, rule_config=RuleConfig(player_count=4)),
+        cadence="change",
     )}
     view_keys = {key for _level, _seat, key, _value in display_fact_values(
         Session(seed=7, ai="random", timeout_seconds=None, rule_config=RuleConfig(player_count=4)),
@@ -9098,13 +9924,93 @@ def test_the_step_cadence_keeps_the_expensive_display_facts_out() -> None:
     assert "distance_bonus" not in step_keys, (
         "整桌现算的距离表不许进每步采样（乘批长度后会把一次操作拖成秒级）"
     )
-    assert "distance_bonus" in view_keys, "按响应节奏的那一档仍要采它"
-    assert step_keys < view_keys or step_keys == view_keys, (
-        f"两档是包含关系：step={sorted(step_keys)} view={sorted(view_keys)}"
+    assert "distance_bonus" in change_keys, (
+        "按变化采样的那一档要在脏签名变了之后现算距离表（R10：批内换马立刻刷新）"
     )
+    assert "distance_bonus" in view_keys, "按响应节奏的那一档仍要采它"
+    assert step_keys <= change_keys <= view_keys, (
+        "三档是包含关系："
+        f"step={sorted(step_keys)} change={sorted(change_keys)} view={sorted(view_keys)}"
+    )
+    assert step_keys < view_keys, f"两档不是同一档：step={sorted(step_keys)}"
     for (level, key), spec in PAYLOAD_KEYS.items():
         if "fact" in spec.channels:
-            assert spec.cadence in ("step", "view"), f"{level}.{key} 的采样节奏非法"
+            assert spec.cadence in ("step", "change", "view"), (
+                f"{level}.{key} 的采样节奏非法"
+            )
+
+
+def test_the_distance_bonus_fact_lands_on_the_record_that_changed_it() -> None:
+    """距离读数**按变化采样**：批内换马 ⇒ 事实落在换马那条记录上（bug-batch 票 01 / R10）。
+
+    报障：坐骑读数"延迟"——`distance_bonus` 挂在 `cadence="view"`（批尾），批内拿到 / 换掉
+    一张马要等下一次响应才变。修法 = 新档 `cadence="change"`：每步采一次，但先用**廉价脏
+    签名**判断"距离输入可能变了"，变了才整桌现算。**不许**塞进 `cadence="step"`（成本红线，
+    上一条用例钉住）。
+
+    判据（票面）：批内换马后，`display_facts` 里 `player.distance_bonus` 的 `seq` **落在换马
+    那条记录**上，而不是批尾。采样点 = `Session.drive` 每步一次的同一个口
+    （`Session.sample_display`），搬牌走引擎唯一搬牌口 `move_in_frame`。
+    """
+    from sgs.effects import locate
+    from sgs.state import MoveReason
+
+    session = Session(
+        seed=12, ai="random", timeout_seconds=None, track_display=True,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = session.engine
+    state = engine.state
+    seat = 1
+    horse = next(
+        card_id
+        for card_id, card in enumerate(session.pack.deck.cards)
+        if card.type == "chitu" and locate(state, card_id).zone is Zone.DECK
+    )
+    before = len(session.display_facts)
+    # 驱动里每步先采 `step` 档：它**不**采距离（老实现里距离只在批尾采，正是报障的形状）。
+    session.sample_display(cadence="step")
+    assert not [
+        fact for fact in session.display_facts[before:] if fact["key"] == "distance_bonus"
+    ], "距离表不许进每步的便宜档"
+
+    engine.move_in_frame(
+        None,
+        (state.card(horse),),
+        to_zone=ZoneRef(Zone.EQUIP, seat),
+        reason=MoveReason.PUT,
+        owner=seat,
+    )
+    moved_seq = engine.records[-1].seq
+    # 换马那一步之后的那一拍（驱动里 `stop_when` 的同一次采样）。
+    session.sample_display(cadence="change")
+
+    facts = [
+        fact for fact in session.display_facts[before:]
+        if fact["key"] == "distance_bonus" and fact["seat"] == seat
+    ]
+    assert facts, "批内换马后距离读数要随这一批下发（不是等下一次响应）"
+    assert facts[-1]["seq"] == moved_seq, (
+        f"事实的 seq 要落在换马那条记录上（报障：批尾）：{facts[-1]} vs {moved_seq}"
+    )
+    assert facts[-1]["value"] == {"attack": -1, "defense": 0}, (
+        f"值 = 投影现算的那份（攻马 −1）：{facts[-1]}"
+    )
+
+    # 批尾再走几条记录（驱动的 `view` 档那一拍）：同一份值不重复下发，事实也不许被挪到批尾。
+    engine.add_marker(
+        None, seat, name="探针", source_seat=seat, source_skill_id="hero.probe.marker"
+    )
+    tail_seq = engine.records[-1].seq
+    session.sample_display(cadence="view")
+    moved_facts = [
+        fact for fact in session.display_facts[before:]
+        if fact["key"] == "distance_bonus" and fact["seat"] == seat
+    ]
+    assert tail_seq > moved_seq, "前提：批尾确实又走了记录"
+    assert [fact["seq"] for fact in moved_facts] == [moved_seq], (
+        f"同值不重复下发，事实停在换马那条记录上：{moved_facts}"
+    )
 
 
 def test_a_hp_max_change_is_applied_to_the_live_view_ceiling() -> None:
@@ -15693,6 +16599,50 @@ def test_the_seat_payload_carries_the_global_distance_bonus(monkeypatch) -> None
     ], "只对某一座位的修饰器不进全局读数（哨兵 target 让逐目标回调不命中）"
 
 
+def test_a_two_way_relic_distance_modifier_is_counted_once() -> None:
+    """PvE 遗物「距离 −1」是**双向**修饰器，读数只计一次（bug-batch 票 01 §要做什么 7 / R15）。
+
+    报障（用户 2026-11-29 "否掉、没问题"的反面）：牌面只有一句「距离 −1」，规则层两个方向
+    都减 1（`tests/test_relic_skills.py::test_the_distance_relic_shortens_distance_in_both_directions`
+    钉住，本票**不动**它）。但 `distance_bonus` 的两趟只读查询各计一次 ⇒ 座位卡显示
+    ``attack=-2``（实际每向 −1）。
+
+    修法在**显示侧**：两趟查询各带一个可辨识的 ctx 标记，遗物回调在客体侧那一趟闭嘴
+    （主体侧那一趟已经把它计进读数）。**结算语义不变**——`distance()` 不带那个标记。
+    读数走真实产出路径（`visible_snapshot` → `display.seat_display`）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.effects import distance
+    from sgs.skills.relics import RELIC_DISTANCE
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec() for _ in range(5)],
+        deck=deck_excluding(pack),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=5),
+    )
+    state.player(0).relics = [RELIC_DISTANCE]
+    engine = Engine.from_state(state, seed=1)
+    snapshot = visible_snapshot(
+        SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+    )
+    bonuses = [player["distance_bonus"] for player in snapshot["players"]]
+    assert bonuses[0] == {"attack": -1, "defense": 0}, (
+        f"双向修饰器只计一次：攻马槽 −1、防马槽 0（报障：显示成 −2）：{bonuses[0]}"
+    )
+    assert bonuses[1:] == [{"attack": 0, "defense": 0}] * 4, (
+        f"别的座位不受这条遗物影响：{bonuses[1:]}"
+    )
+
+    # 结算语义**不动**：五座里座位 0 与 3 的座位距离是 2，两向都 −1 ⇒ 1。
+    assert (distance(engine.state, 0, 3), distance(engine.state, 3, 0)) == (1, 1), (
+        "R15：规则层两个方向照旧各减 1（本票只改显示）"
+    )
+
+
 def test_every_distance_modifier_only_indexes_its_own_owner() -> None:
     """``distance_bonus`` 两侧都可能把座位槽换成哨兵：DISTANCE 回调只许索引 ``ctx.owner``。
 
@@ -16454,7 +17404,9 @@ def test_an_unknown_locked_skill_gets_the_effect_without_any_table(monkeypatch) 
         skill_id=synthetic,
         locked=True,
         carrier=CarrierKind.HERO,
-        hooks=(Hook(Timing.PHASE_DRAW, handler=_noop),),
+        # 强制段默认静默（bug-batch 票 06 / R5-③）⇒ 本用例要观察"锁定技也产 skill_events"
+        # 就得显式声明公告；判据（不靠技能白名单）不变。
+        hooks=(Hook(Timing.PHASE_DRAW, handler=_noop, announce=True),),
     )
     monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
 
@@ -16863,6 +17815,76 @@ def test_the_skill_list_includes_a_cross_seat_granted_skill() -> None:
         assert "hero.zhangjiao_mobile.huangtian" not in ids, (
             f"座位 {other_seat} 不该看到别人的技能"
         )
+
+
+def test_the_skill_list_never_lists_another_seats_instance_twice() -> None:
+    """跨座位准入只认**本人实例**：两张【八卦阵】分属两人时，我的清单里 `skill_id` 两两不同。
+
+    报障（bug 6 / R12）：`build_skills` 的跨座位分支只比 `skill_id`——候选里出现
+    `equip.eight_diagrams`（来自**我**的防具）时，它也把**别人**那条同 id 装备技列进我的
+    技能清单 ⇒ 两个一模一样的「八卦阵」按钮（`test_web.py` 旧覆盖用字典把重复折叠了，所以
+    门禁没抓到）。
+
+    修法：跨座位实例只在"这一问问我 **且** 候选里有**我的**实例"时才列（我本人有同 id 实例
+    ⇒ 候选已被它解释，别人的同 id 实例不是候选的来源），并按 `(owner, skill_id)` 去重、条目
+    带 `owner`。锚来自**真候选生成口**（`legal_actions_for` 的 DODGE 面），不是手拼候选。
+    """
+    from types import SimpleNamespace
+
+    from sgs.effects import legal_actions_for
+    from sgs.state import DodgeContext, DodgeQuery
+
+    pack = _context_pack()
+    baguas = cards_of_type(pack, "eight_diagrams")
+    assert len(baguas) >= 2, "前提：标准 108 里两张【八卦阵】"
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(equip=(baguas[0],)),
+            SeatSpec(equip=(baguas[1],)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, *baguas[:2]),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    actions = legal_actions_for(
+        state, 0, QueryKind.DODGE, answers_seq=1, payload=DodgeContext()
+    )
+    assert any(getattr(action, "skill_id", None) == "equip.eight_diagrams" for action in actions), (
+        "前提：我是【闪】应答者，候选里真有我那条【八卦阵】"
+    )
+    query = DodgeQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.RESOLVE_BEFORE_EFFECT,
+        prompt="【八卦阵】？",
+        legal_actions=actions,
+        view=project(state, 0),
+    )
+    session = SimpleNamespace(engine=Engine.from_state(state, seed=1), pending=query)
+
+    mine = build_skills(session, 0)
+    ids = [entry["skill_id"] for entry in mine]
+    assert len(ids) == len(set(ids)), f"我的技能清单里 skill_id 必须两两不同：{ids}"
+    bagua = [entry for entry in mine if entry["skill_id"] == "equip.eight_diagrams"]
+    assert len(bagua) == 1, f"两张【八卦阵】里只该留我这一条：{ids}"
+    assert bagua[0]["owner"] == 0, "留下的必须是**我**的实例（别人的同 id 实例不许进来）"
+    assert bagua[0]["available"] is True, "候选里有我的实例 ⇒ 可点"
+    assert all("owner" in entry for entry in mine), (
+        f"清单按 (owner, skill_id) 去重 ⇒ 每条都要带 owner：{ids}"
+    )
+
+    # 反过来：座位 1 不是这一问的应答者 ⇒ 只列他自己的实例，也看不到我的那条。
+    # （`build_skills` 在生产里只对 `human_seat` 调；这里读座位 1 只为核"跨座位那条不进别人清单"。）
+    theirs = build_skills(session, 1)
+    their_ids = [entry["skill_id"] for entry in theirs]
+    assert len(their_ids) == len(set(their_ids)), their_ids
+    their_bagua = [entry for entry in theirs if entry["skill_id"] == "equip.eight_diagrams"]
+    assert [entry["owner"] for entry in their_bagua] == [1], (
+        f"座位 1 只该看到自己那条【八卦阵】：{their_bagua}"
+    )
 
 
 def test_the_lord_skill_grant_is_listed_but_greyed_without_a_qualifying_card() -> None:
@@ -17930,3 +18952,190 @@ def test_an_answer_waits_for_the_in_flight_increment(
             ),
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# bug-batch 2026q4 票 03：界【遗计】的预发动清单（五步 + 第二轮按需出场）
+# ---------------------------------------------------------------------------
+
+JIE_YIJI = "hero.jie_guojia.yiji"
+"""界郭嘉【遗计】：预发动清单 = 选项 + 两轮「选牌 → 选人」。"""
+
+
+def _jie_yiji_first_ask():
+    """真局面：座位 1 的界郭嘉受伤 ⇒ 停在**第一问**「是否发动【遗计】」。
+
+    bug-batch 2026q4 票 12 起这一问的清单是**空的**（摸两张发生在接受之后）；返回
+    ``(engine, 受伤前手牌)``。
+    """
+    from support import SeatSpec, build_state, cards_of_type, deck_excluding
+
+    pack = load_content_pack(deck_profile="standard_108")
+    hand = (
+        cards_of_type(pack, "peach")[0],
+        cards_of_type(pack, "dodge")[0],
+        cards_of_type(pack, "peach")[1],
+    )
+    slash = cards_of_type(pack, "slash")[0]
+    top = (cards_of_type(pack, "dodge")[1], cards_of_type(pack, "peach")[2])
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hp=3, hp_max=3, hero="jie_guojia", hand=hand),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=(*top, *deck_excluding(pack, slash, *hand, *top)),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "card": state.card(slash),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": state.card(slash),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    for _ in range(2000):
+        pending = engine.pending
+        if pending is not None and getattr(pending, "skill_id", None) == JIE_YIJI:
+            return engine, hand
+        assert not engine.finished, "伤害帧走完了却没问界【遗计】"
+        engine._step()  # noqa: SLF001 - 与 `_ask_session` 的推进器同一手法
+    raise AssertionError("步数上限内没走到界【遗计】的「是否发动」")
+
+
+def _jie_yiji_second_ask(engine):
+    """在第一问上答「发动」，推进到**带清单的第二问**（票 12 的两段式）。"""
+    activate = next(
+        action
+        for action in engine.pending.legal_actions
+        if isinstance(action, ActivateSkill) and action.skill_id == JIE_YIJI
+    )
+    engine.submit(activate)
+    for _ in range(2000):
+        pending = engine.pending
+        if pending is not None and getattr(pending, "skill_id", None) == JIE_YIJI:
+            return pending
+        assert not engine.finished, "接受之后伤害帧走完了却没问第二问"
+        engine._step()  # noqa: SLF001 - 与 `_ask_session` 的推进器同一手法
+    raise AssertionError("步数上限内没走到界【遗计】的第二问")
+
+
+def _jie_yiji_activation():
+    """真局面 ⇒ 停在**带清单的第二问**（接受第一问之后）；返回 ``(engine, 受伤前手牌)``。"""
+    engine, hand = _jie_yiji_first_ask()
+    _jie_yiji_second_ask(engine)
+    return engine, hand
+
+
+def test_the_jie_yiji_activation_is_asked_twice_and_only_the_second_has_the_manifest() -> None:
+    """票 12：两段式 —— 第一问只问「是否发动」、接受之后第二问才带清单。
+
+    第一问的清单必须为空（摸两张还没发生，牌池铺不出新摸的牌），故界面按
+    ``default_choice = "activate"`` 把它画成"提交 = 发动 / 放弃"（否则这一问只剩「放弃」，
+    玩家根本发不动）。第二问带摸牌后的四步清单，且**不带** ``default_choice`` —— 提交必须是
+    填完清单的复合动作。
+    """
+    engine, hand = _jie_yiji_first_ask()
+    first = pending_payload(engine.pending, human_seat=1)
+
+    assert first["kind"] == "SKILL_ACTIVATION"
+    assert first["preactivation"] == [], "第一问不带清单"
+    assert first["activation_preactivations"] == {}, "逐候选清单同样是空的"
+    assert first["default_choice"] == "activate", (
+        "第一问要按界【渐营】① 的形态默认 = 发动 —— 否则被动入口只剩「放弃」"
+    )
+    assert [action["kind"] for action in first["legal_actions"]] == [
+        "ActivateSkill",
+        "Pass",
+    ], "默认值是**界面**事实：服务端候选一字不改"
+    assert engine.state.player(1).hand == list(hand), "第一问时还没摸牌"
+
+    second_query = _jie_yiji_second_ask(engine)
+    second = pending_payload(second_query, human_seat=1)
+
+    assert [step["name"] for step in second["preactivation"]] == [
+        "give_mode",
+        "give1",
+        "seat1",
+        "give2",
+        "seat2",
+    ], "第二问带摸牌后的四步清单"
+    assert "default_choice" not in second, (
+        "第二问有清单 ⇒ 走预发动入口；带 default_choice 会让「提交」送出没有 picks 的裸激活"
+    )
+    assert len(engine.state.player(1).hand) == len(hand) + 2, "第二问时已经摸了两张"
+
+
+def test_the_jie_yiji_manifest_hides_the_second_round_after_two_cards() -> None:
+    """清单：选项 + 两轮「选牌 → 选人」；**两张一次给一人**时第二轮两步不存在。
+
+    判据按**已答前缀**（帧私有 ``preactivation_answers``）现算 —— 与预览 / 校验器 /
+    执行器读同一份 ``flow_steps``。清单在「是否发动」那一问里下发时还没有前缀，故玩家
+    先看到五步；第一轮选了两张之后，第二轮的两步从这一份清单里消失（不是画成空步）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import preactivation_for
+
+    engine, hand = _jie_yiji_activation()
+    query = engine.pending
+
+    payload = pending_payload(query, human_seat=1)
+    steps = payload["preactivation"]
+    assert [step["name"] for step in steps] == [
+        "give_mode",
+        "give1",
+        "seat1",
+        "give2",
+        "seat2",
+    ], "清单五步：选项 + 第一轮（选牌 / 选人）+ 第二轮（选牌 / 选人）"
+    assert [step["kind"] for step in steps] == [
+        "option",
+        "card",
+        "seat",
+        "card",
+        "seat",
+    ], "每步的类型显式下发（读取方 = `preactivation.js:preactivationStepKind`）"
+    assert steps[1]["wording"] == "选择 1~2 张手牌交给其他角色"
+    assert steps[3]["wording"] == "第二轮（可跳过）：再选 1 张手牌", (
+        "第 4 步的『第二轮（可跳过）』文案由 `SkillDef.step_requirements` 下发"
+    )
+
+    def rendered(answers: dict) -> list[str]:
+        return [
+            step.name
+            for step in preactivation_for(
+                engine.state,
+                1,
+                JIE_YIJI,
+                timing=Timing.DAMAGE_AFTER_TAKE,
+                frame=SimpleNamespace(data={"preactivation_answers": answers}),
+            )
+        ]
+
+    assert rendered({"give_mode": "other", "give1": tuple(hand[:2])}) == [
+        "give_mode",
+        "give1",
+        "seat1",
+    ], "第一轮一次选了两张 ⇒ 第二轮（give2 / seat2）不在这一份清单里"
+    assert rendered({"give_mode": "self"}) == ["give_mode"], (
+        "选「留给自己」⇒ 后面四步都不出场（没有可分配的牌）"
+    )
+    assert rendered({"give_mode": "other", "give1": (hand[0],)}) == [
+        "give_mode",
+        "give1",
+        "seat1",
+        "give2",
+        "seat2",
+    ], "第一轮只选 1 张 ⇒ 第二轮在清单里"

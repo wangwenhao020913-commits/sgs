@@ -2488,7 +2488,9 @@ def test_a_forced_skill_with_no_legal_target_is_not_run_and_records_nothing(
         skill_id=synthetic,
         locked=True,
         carrier=CarrierKind.HERO,
-        hooks=(Hook(Timing.PHASE_DRAW, flow=flow),),
+        # 强制段默认静默（bug-batch 票 06 / R5-③）⇒ 对照组要观察"它真的跑过"就得显式
+        # 声明公告；这是本用例的**观察口**，不改变被测判据（必选目标步的门控）。
+        hooks=(Hook(Timing.PHASE_DRAW, flow=flow, announce=True),),
     )
     monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
 
@@ -2531,4 +2533,163 @@ def test_a_forced_skill_with_no_legal_target_is_not_run_and_records_nothing(
     assert synthetic not in _announced(gated), "必选而无合法目标时不得空跑这条强制技能"
     assert dump_journal(gated.records) == dump_journal(control.records), (
         "行为等价：跳过的是空转，不是任何一条记录（记录流必须逐字节不变）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 技能公告 = 效果级，不是候选级（bug-batch-2026q4 票 06 / spec §1 R5）
+# ---------------------------------------------------------------------------
+
+
+def test_a_bookkeeping_hook_never_announces(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`Hook.bookkeeping=True` 的簿记段跑完**绝不**写发动事实（R5-②）。
+
+    判据落在公共面：同一形状的强制钩子声明 ``bookkeeping`` 之后，引擎的发动缓冲
+    （:attr:`Engine.skill_activations`，不进记录流）不新增。对照组 = **同一条钩子**去掉
+    ``bookkeeping`` 而显式声明 ``announce=True``（R5-③ 的"要公告必须声明"）⇒ 恰好一条，
+    证明这条用例观察得到公告、不是恒空。
+
+    票 06 之前 ``bookkeeping`` 只对**面**生效：派发环仍以 ``announce=True`` 跑它，于是
+    【凤魄】清理段 / 界吴懿三条记账段这种"只记账"的段每跑一次就闪一次（实机报障）。
+    """
+    from types import MappingProxyType
+
+    from sgs.skills import CarrierKind, Hook, SkillDef
+
+    bookkeeping_id = "test.announce06.bookkeeping"
+    control_id = "test.announce06.control"
+    calls: dict[str, int] = {bookkeeping_id: 0, control_id: 0}
+
+    def _definition(skill_id: str, *, bookkeeping: bool) -> SkillDef:
+        def _effect(host, frame, *, skill_id=skill_id):  # noqa: ANN001 - handler 协议
+            del host, frame
+            calls[skill_id] += 1
+            return None
+
+        return SkillDef(
+            skill_id=skill_id,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            hooks=(
+                Hook(
+                    Timing.PHASE_DRAW,
+                    handler=_effect,
+                    forced=True,
+                    bookkeeping=bookkeeping,
+                    announce=True,
+                ),
+            ),
+        )
+
+    definitions = dict(catalog_module.CATALOG)
+    definitions[bookkeeping_id] = _definition(bookkeeping_id, bookkeeping=True)
+    definitions[control_id] = _definition(control_id, bookkeeping=False)
+    monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
+
+    def _run(skill_id: str) -> Engine:
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec()],
+            deck=tuple(range(60, 108)),
+            turn_seat=0,
+            phase=Phase.DRAW,
+        )
+        state.player(0).granted_skills.append(skill_id)
+        engine = Engine.from_state(state, seed=5)
+        run_until(
+            engine,
+            [PassPlayer(), PassPlayer()],
+            lambda e: ran_timing(e, Timing.PHASE_DRAW),
+        )
+        return engine
+
+    bookkeeping = _run(bookkeeping_id)
+    assert calls[bookkeeping_id] >= 1, "簿记段必须真的跑过（否则本用例没测到东西）"
+    assert [e.skill_id for e in bookkeeping.skill_activations] == [], (
+        "簿记段不是一次可见效果：bookkeeping=True ⇒ 一条发动事实都不写"
+    )
+
+    control = _run(control_id)
+    assert calls[control_id] >= 1, "对照组必须真的跑过"
+    assert [e.skill_id for e in control.skill_activations] == [control_id], (
+        "同形状但显式 announce=True 的强制段仍要公告一次（对照组证明观察得到公告）"
+    )
+
+
+def test_a_forced_announce_only_hook_is_dispatched_once_and_announced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """票 06 给票 07 的 API 约定：``forced=True`` + 空 handler + ``announce`` 谓词。
+
+    07 会给纯修饰器技能挂"只公告"的钩子（【咆哮】的自有【杀】、【义从】的体力跨 2），
+    它们**不做任何事**、只要求"这一帧被派发一次并公告一次"。这条钉住三件事：
+
+    1. 谓词形状就是 ``(state, frame) -> bool``，在候选生成时对该帧求值；
+    2. 谓词为真 ⇒ handler 恰好跑一次、发动缓冲恰好一条（不重复、不静默）；
+    3. 谓词为假 ⇒ handler 照跑（空操作），但**不公告**——公告与派发解耦。
+    """
+    from types import MappingProxyType
+
+    from sgs.skills import CarrierKind, Hook, SkillDef
+
+    announced_id = "test.announce06.announce_only_true"
+    silent_id = "test.announce06.announce_only_false"
+    runs: dict[str, int] = {announced_id: 0, silent_id: 0}
+
+    def _definition(skill_id: str, flag: bool) -> SkillDef:
+        def _noop(host, frame, *, skill_id=skill_id):  # noqa: ANN001 - handler 协议
+            del host, frame
+            runs[skill_id] += 1
+            return None
+
+        def _announce(state, frame, *, flag=flag):  # noqa: ANN001 - 只读谓词
+            del state, frame
+            return flag
+
+        return SkillDef(
+            skill_id=skill_id,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            hooks=(
+                Hook(
+                    Timing.PHASE_DRAW,
+                    handler=_noop,
+                    forced=True,
+                    announce=_announce,
+                ),
+            ),
+        )
+
+    definitions = dict(catalog_module.CATALOG)
+    definitions[announced_id] = _definition(announced_id, True)
+    definitions[silent_id] = _definition(silent_id, False)
+    monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
+
+    def _run(skill_id: str) -> Engine:
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec()],
+            deck=tuple(range(60, 108)),
+            turn_seat=0,
+            phase=Phase.DRAW,
+        )
+        state.player(0).granted_skills.append(skill_id)
+        engine = Engine.from_state(state, seed=6)
+        run_until(
+            engine,
+            [PassPlayer(), PassPlayer()],
+            lambda e: ran_timing(e, Timing.PHASE_DRAW),
+        )
+        return engine
+
+    announced = _run(announced_id)
+    assert runs[announced_id] == 1, "只公告的强制钩子必须真的被派发一次（空 handler 也算）"
+    assert [e.skill_id for e in announced.skill_activations] == [announced_id], (
+        "谓词为真 ⇒ 恰好一条公告（不多不少）"
+    )
+
+    silent = _run(silent_id)
+    assert runs[silent_id] == 1, "谓词为假时钩子照跑（只公告的钩子也是强制段）"
+    assert [e.skill_id for e in silent.skill_activations] == [], (
+        "谓词为假 ⇒ 不公告：公告与派发解耦，07 的『自己的杀』才能只在自己那一帧飘"
     )

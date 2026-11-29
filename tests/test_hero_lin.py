@@ -33,6 +33,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sgs.data import (
     Category,
     Color,
@@ -5635,7 +5637,8 @@ def test_mutation_weimu_by_card_name_list_leaks_black_delayed_tricks(monkeypatch
 #           令他们交换手牌。
 #
 # 签字要点：好施的**座位问在摸牌之后**（票面 Q2 = A′）；并列最少时由鲁肃自选
-# （《官方规则集》技能要素条的算例逐字）；缔盟 X = 0 合法、可用牌数 < X 则**弃光**、
+# （《官方规则集》技能要素条的算例逐字）；缔盟 X = 0 合法、**付不起不可发动**
+# （R1：`|两人手牌差| > 鲁肃的牌数` 的对不进候选——"弃置 X 张"是代价不是效果）、
 # 交换**经处理区**且两次「失去」记 ``LOSE``（扣置，不亮牌面）。
 # ===========================================================================
 
@@ -5985,29 +5988,125 @@ def test_dimeng_zero_difference_discards_nothing_and_swaps():
     assert len(state.player(0).hand) == len(mine) + 2, "一张都不弃（只有摸牌阶段那 2 张）"
 
 
-def test_dimeng_short_discard_takes_every_card():
-    """可用牌数 m < X ⇒ **全部弃置**（《官方规则集》「弃置」条逐字）。"""
-    # 鲁肃手上无牌 ⇒ 摸牌阶段摸 2 张；对面 3 张 vs 0 张 ⇒ X = 3 > m = 2 ⇒ 弃光这 2 张。
-    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0], _cards("dodge")[0])
-    seats = [
-        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=()),
-        SeatSpec(hand=hand_a),
-        SeatSpec(),
-    ]
-    state = build_state(
+# superseded-by: test_dimeng_cannot_offer_a_pair_whose_gap_exceeds_the_lu_su_card_count
+#
+# 旧锚 `test_dimeng_short_discard_takes_every_card`（m < X ⇒ 全部弃置）随 R1 退役：
+# 弃置从**效果**改成**代价**，「付不起」不再进候选、也就走不到"弃光"那一段。
+
+
+def _dimeng_play_state(*, hand, others):
+    """出牌阶段开局的局面（`legal_actions_for` 直接读它：phase = PLAY、人数与手牌即给定值）。
+
+    注意：交给引擎跑时**仍从回合开始**跑（摸牌阶段会再摸 2 张）；只做候选面断言时直接读这份
+    state 即可，那 2 张不会进来。
+    """
+    seats = _lusu_seats(hand=hand, others=others)
+    used = tuple(card for spec in seats for card in spec.hand)
+    return build_state(
         pack=PACK,
         seats=seats,
-        deck=deck_excluding(PACK, *hand_a),
+        deck=deck_excluding(PACK, *used),
         turn_seat=0,
         phase=Phase.PLAY,
     )
+
+
+def test_dimeng_cannot_offer_a_pair_whose_gap_exceeds_the_lu_su_card_count():
+    """付不起不可发动（R1）：鲁肃 1 张牌、两名目标手牌差 2 ⇒ 缔盟**不产出候选**。"""
+    state = _dimeng_play_state(
+        hand=(_cards("slash")[0],),
+        others=((_cards("ex_nihilo")[0], _cards("duel")[0]), ()),
+    )
+    actions = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    assert not [
+        action
+        for action in actions
+        if isinstance(action, ActivateSkill) and action.skill_id == DIMENG
+    ], "|2 − 0| = 2 > 鲁肃的 1 张牌 ⇒ 这一对不可选，技能整条不进清单"
+
+
+def test_dimeng_still_discards_the_exact_gap_when_affordable():
+    """付得起照付（R1）：差 2 且鲁肃 2 张 ⇒ 弃**恰好** 2 张、交换成立。
+
+    「付得起」这条路在 R1 前后**行为相同**（旧实现只在 m < X 时退化）——本条是代价改口径的
+    **不回归锚**：去掉 `min` 兜底之后，恰好付得起（available == X）时仍然只弃 X 张。
+    """
+    mine = (_cards("slash")[0], _cards("dodge")[0])
+    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0])
+    state = _dimeng_play_state(hand=mine, others=(hand_a, ()))
     engine, owner = _run_dimeng(state)
 
-    assert len(owner.card_questions) == 1, "付不起 X ⇒ 仍然问「弃哪几张」，但规格已收窄成 m 张"
-    assert owner.card_questions[0].spec.total == (2, 2), "m < X ⇒ 收窄到全部可弃的牌"
-    assert state.player(0).hand == [], "2 张全弃光"
-    assert state.player(2).hand == list(hand_a)
-    assert state.player(2).hand == list(hand_a)
+    assert owner.card_questions, "付得起 ⇒ 照常问「弃哪两张」"
+    assert owner.card_questions[0].spec.total == (2, 2), "弃取恰好 X = 2 张"
+    # 引擎从回合开始跑（摸牌阶段 +2 张 ⇒ 4 张手牌）：弃掉恰好 2 张、剩 2 张。
+    assert len(state.player(0).hand) == 2, "恰好弃 2 张（不多不少），作为交换的代价"
+    assert state.player(1).hand == []
+    assert state.player(2).hand == list(hand_a), "交换照常成立"
+    assert state.processing == []
+    discarded = [
+        record
+        for record in _moves(engine, MoveReason.DISCARD)
+        if record.to_zone.zone is Zone.DISCARD
+    ]
+    assert [len(record.cards) for record in discarded] == [2], "代价 = 一次恰好 2 张的弃置"
+
+
+def test_dimeng_with_no_cards_never_swaps_without_paying():
+    """m = 0 且 X > 0：不可发动（R1）；若结构损坏被走到 `_dimeng_effect`，**抛错**（R2）。"""
+    from types import SimpleNamespace
+
+    from sgs.skills.active import _dimeng_effect
+
+    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0])
+    state = _dimeng_play_state(hand=(), others=(hand_a, ()))
+
+    actions = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    assert not [
+        action
+        for action in actions
+        if isinstance(action, ActivateSkill) and action.skill_id == DIMENG
+    ], "鲁肃一张牌都没有 ⇒ X = 2 > 0 的这一对不可选，不存在「一张不弃也交换」的候选"
+
+    frame = SimpleNamespace(
+        data={
+            "source": 0,
+            "dimeng_pair": (1, 2),
+            "dimeng_hands": {1: tuple(hand_a), 2: ()},
+            "dimeng_x": 2,
+        }
+    )
+    with pytest.raises(ValueError):
+        _dimeng_effect(SimpleNamespace(state=state), frame, {})
+
+
+def test_dimeng_reentry_after_the_cost_is_paid_does_not_recheck_affordability():
+    """代价**付过之后**重入不再判"付不起"：付出去的牌不在了，那是"付过了"不是"付不起"。
+
+    真实形态（全量门禁 `standard_ex_160` seed 141 撞到）：鲁肃只剩装备区的一枚【白银狮子】、
+    X = 1 ⇒ 弃掉它时「失去装备后」的回复体力钩子把本段挂起；续跑重入时 ``available`` 已经是
+    0（那 1 张作为代价进了弃牌堆）——旧判据会在重入时误抛。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills.active import _DIMENG_PICKED_KEY, _dimeng_effect
+
+    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0])
+    state = _dimeng_play_state(hand=(), others=(hand_a, ()))
+    paid = _cards("peach")[0]
+    frame = SimpleNamespace(
+        data={
+            "source": 0,
+            "dimeng_pair": (1, 2),
+            "dimeng_hands": {1: tuple(hand_a), 2: ()},
+            "dimeng_x": 2,
+            # 代价已经选定并搬走（重入时帧私有键还在），鲁肃此刻 0 张牌。
+            _DIMENG_PICKED_KEY: (paid,),
+        }
+    )
+    host = SimpleNamespace(
+        state=state, move_in_frame=lambda *args, **kwargs: None, suspended=lambda answer: False
+    )
+    assert _dimeng_effect(host, frame, {}) is None, "重入照常把交换走完，不误抛"
 
 
 def test_dimeng_swap_goes_through_the_processing_zone():

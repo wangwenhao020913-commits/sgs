@@ -471,8 +471,9 @@ def _yajiao(host: Any, frame: Frame) -> Control:
     state = host.state
     owner = frame.data["skill_owner"]
     if _YAJIAO_REVEALED_KEY not in frame.data:
-        revealed = host.peek_deck(frame, 1)
-        if not revealed:
+        revealed = host.need_deck_cards(frame, 1)
+        if revealed is None:
+            # 两堆皆空 ⇒ ``both_decks_empty`` 平局并终止（R3）；不再亮牌 / 分叉询问。
             return None
         frame.data[_YAJIAO_REVEALED_KEY] = revealed[0].card_id
         # "亮出"= 公开事实（与【火攻】/界【裸衣】同一个记录面），牌本身仍留在牌堆顶。
@@ -701,7 +702,11 @@ def _congtao(host: Any, frame: Frame) -> Control:
         return None
     seen: tuple[CardRef, ...] | None = frame.data.get(seen_key)
     if seen is None:
-        seen = host.peek_deck(frame, CONGTAO_COUNT)
+        watched = host.need_deck_cards(frame, CONGTAO_COUNT)
+        if watched is None:
+            # 两堆合计不足两张 ⇒ ``both_decks_empty`` 平局并终止（R3）；不再选牌 / 给牌。
+            return None
+        seen = watched
         frame.data[seen_key] = seen
     if not seen:
         return None
@@ -1125,6 +1130,12 @@ def _qinzheng(host: Any, frame: Frame) -> Any:
     ``take_named_card_from_deck`` 的返回值只给牌面事实（挂起由 ``_flush_pending_move``
     接管）。故**这一档取完就让出**：``return "stay"``，剩下的档留到续跑里做，子帧先结算。
     游标在取牌**之前**落，续跑读它跳过已经结算过的档（否则同一帧会重取）。
+
+    **公告**（bug-batch 票 06 / R5-④ / Q10）：每**成功取到**一档牌就调一次
+    :meth:`~sgs.engine.Engine.announce_skill` ⇒ X=120（3 / 5 / 8 三档全命中）时公告 3 次。
+    判据是"可见效果发生了"，不是"这条锁定技被派发过"：X=4 一档都不命中 ⇒ 一次都不公告。
+    定位在 ``take_named_card_from_deck`` **之后**且只在返回值非 ``None`` 时（Q3 的"该档不
+    发生"没有可见效果）；游标已先落，重入跳过这一档 ⇒ 不会重复公告。
     """
     owner = int(frame.data["skill_owner"])
     tiers = _qinzheng_tiers(host.state)
@@ -1139,7 +1150,15 @@ def _qinzheng(host: Any, frame: Frame) -> Any:
             continue
         settled.append(index)
         frame.data[_QINZHENG_SETTLED_KEY] = tuple(settled)
-        host.take_named_card_from_deck(frame, names=tiers[index].names, to_seat=owner)
+        taken = host.take_named_card_from_deck(
+            frame, names=tiers[index].names, to_seat=owner
+        )
+        if taken is not None:
+            # 表现层专用、不进记录流（与引擎的发动缓冲同一姿态）；测试替身没有这条入口
+            # 时静默跳过（判据仍由记录流 / 状态钉住）。
+            announce = getattr(host, "announce_skill", None)
+            if announce is not None:
+                announce(owner, QINZHENG)
         if len(settled) < len(hit):
             return "stay"
     return None
@@ -1266,8 +1285,24 @@ def use_after_skill_definitions() -> tuple[SkillDef, ...]:
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
             hooks=(
-                Hook(Timing.USE_ON_USE, condition=_qinzheng_condition, handler=_qinzheng),
-                Hook(Timing.PLAY_ON_PLAY, condition=_qinzheng_condition, handler=_qinzheng),
+                # 两条触发钩子都是**簿记段**（bug-batch 票 06 / R5）：它们只负责"按 X 取牌"
+                # 这件事本身，没有可发动的形态 ⇒ 标 `bookkeeping=True`（候选级静默，也不
+                # 撑起任何顺序面）。**公告**由 handler 按"成功取到一档"调 `announce_skill`
+                # 现数（Q10 = 飘多次），不由候选级公告代替。
+                Hook(
+                    Timing.USE_ON_USE,
+                    condition=_qinzheng_condition,
+                    handler=_qinzheng,
+                    forced=True,
+                    bookkeeping=True,
+                ),
+                Hook(
+                    Timing.PLAY_ON_PLAY,
+                    condition=_qinzheng_condition,
+                    handler=_qinzheng,
+                    forced=True,
+                    bookkeeping=True,
+                ),
             ),
             requirement=(
                 "锁定技，当你使用或打出一张牌时，根据X的值（X为你本局游戏使用或打出"

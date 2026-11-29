@@ -58,6 +58,16 @@ const hpFlashes = new Map();
 /** 白光（D9）：`seat → {until, timer}`；武将块在 commit 时会被重建，重绘后按它补类。 */
 const skillSweeps = new Map();
 
+/** 技能公告的**同窗合并**窗（bug-batch-2026q4 票 06 / R5-⑤）。
+ *
+ * 同 `(skill_id, seat)` 的事件在这么长的窗口内只演第一条（去重，**不是**节流：窗口外
+ * 照常一条一条演，也不改变"该不该公告"的语义——那是服务端 / 引擎的判据）。用户
+ * 2026-11-29 裁定 Q10 = 一次可见效果飘一次、前端只做同动画窗口的重复合并。 */
+const SKILL_EVENT_MERGE_MS = 120;
+
+/** `(skill_id, seat) → 上一次演出的墙钟`（见 :data:`SKILL_EVENT_MERGE_MS`）。 */
+const skillEventPlayedAt = new Map();
+
 /** 造一个 SVG 节点；烟测垫片没有 `createElementNS`，退回普通 `createElement`（断言只看属性）。 */
 function svgNode(tag) {
   return document.createElementNS
@@ -395,8 +405,12 @@ function playSkillEvent(event, now = stageNow()) {
  * `state.skillEvents` 是随视图下发的**待触发**队列：回放走到某条记录的 `seq` 才演出，
  * 于是技能名 / 白光 / 线在发动那一步出现，而不是响应一到就全部同时出现（D15）。
  * `seq = Infinity` = 没有回放（纯刷新）或回放收尾：立即触发。
+ *
+ * **同窗合并**（票 06 / R5-⑤）：同一 `(skill_id, seat)` 在 :data:`SKILL_EVENT_MERGE_MS`
+ * 内只演第一条。它是**去重**，不是节流——窗口外照常演，也不改变"该不该公告"的语义。
+ * `now` 可注入（烟测用 `㉿FX-01` 把墙钟停在窗口内外两侧）。
  */
-function fireSkillEventsThrough(seq = Infinity) {
+function fireSkillEventsThrough(seq = Infinity, now = stageNow()) {
   const events = state.skillEvents || [];
   if (!events.length) return;
   const threshold = seq === null || seq === undefined ? Infinity : Number(seq);
@@ -409,7 +423,26 @@ function fireSkillEventsThrough(seq = Infinity) {
   }
   if (!due.length) return;
   state.skillEvents = kept;
-  for (const event of due) playSkillEvent(event);
+  const at = Number(now) || 0;
+  for (const event of due) {
+    const key = skillEventMergeKey(event);
+    if (key !== null) {
+      const previous = skillEventPlayedAt.get(key);
+      if (previous !== undefined && at - previous < SKILL_EVENT_MERGE_MS) continue;
+      skillEventPlayedAt.set(key, at);
+    }
+    playSkillEvent(event, at);
+  }
+}
+
+/** 同窗合并的键：`skill_id` + 座位（缺 `skill_id` 时退回中文名，两者都没有就键为 `null`）。 */
+function skillEventMergeKey(event) {
+  if (!event) return null;
+  const seat = Number(event.seat);
+  if (!Number.isFinite(seat)) return null;
+  const skill = String(event.skill_id || event.name || "").trim();
+  if (!skill) return null;
+  return `${skill}\u0000${seat}`;
 }
 
 /** 座位 / 武将块在 commit 时会被重建：按仍在播的状态补类（0.5s / 0.4s 不被一次重绘截断）。
@@ -460,6 +493,8 @@ function clearTransientEffects() {
   skillSweeps.clear();
   // 换会话后上一批的待触发事件不属于新局（换会话的清空同时写在 applyView 里，这里兜底）。
   state.skillEvents = [];
+  // 同窗合并的记账也属于上一局：不清会让新局第一秒内的同键公告被误吞掉。
+  skillEventPlayedAt.clear();
   // damage-fx 票 09：伤害队列与覆盖层不在这里收——`session.js:commitView` 在本函数之后显式
   // 调 `damage-fx.js` 的 `clearDamageFx()` 并清 `state.damageEvents`（本文件不再认识那一层）。
   for (const seatNode of seatNodes()) {

@@ -429,11 +429,32 @@ class Hook:
 
     ``True`` 的语义 = "这条钩子只是技能自己的**记账**（标记到期清扫一类），规则上没有可选的
     发动形态，先后也无意义"：候选的**全部**匹配项都是簿记段时，派发环（:func:`_dispatch`）
-    把它们按链序跑完（与既有强制段同一条路：不问、``announce=True``），再摆可选面。
+    把它们按链序静默跑完（不问、**不公告**），再摆可选面。
     :attr:`ActivationCandidate.bookkeeping` 是这条判据的**唯一读取方**。
 
     形状由本类自己把关：簿记段必须是 ``forced`` 的 **handler**（``flow is None``）——
     有流水线的段有"发动形态"，不该被声明成簿记；非强制的段本来就会被问。
+    """
+
+    announce: bool | Callable[[GameState, Frame], bool] = False
+    """这一条钩子跑完要不要记一条**技能公告**（bug-batch-2026q4 票 06 / spec §1 R5-③）。
+
+    ``False``（缺省）= 静默。强制段（``locked`` / 觉醒 / :attr:`forced`）**默认不公告**：
+    公告的判据是"可见效果真的发生了"，不是"候选跑过了"——handler 早退、簿记段、以及
+    "这一条只是修饰器"都不该飘字。要公告必须**显式声明**：
+
+    - ``True``：这条钩子每跑完一次公告一次；
+    - 谓词 ``(state, frame) -> bool``：按这一帧的公共事实现算（例如【义从】的"体力跨过 2"，
+      07 的载体）。求值点在候选生成时（:func:`_candidate_announces`），此时 ``frame`` 就是
+      派发这一条钩子的帧；谓词只许**只读**，不写状态、不落记录。
+
+    :attr:`ActivationCandidate.announce` = 匹配项里**任一条**这一位求值为真；派发环的强制段
+    据此决定要不要 :func:`_note_activation`。**簿记段恒静默**（:attr:`bookkeeping` 优先）。
+    经过"是否发动"询问的那一支**不读**这一位：它的公告由记录流里已接受的 ``ActivateSkill``
+    派生（既有通道，一次）。
+
+    handler 自己产生的**可见效果**（一次取牌 / 一段结算）不走这里，走
+    :meth:`~sgs.engine.Engine.announce_skill`（调几次公告几次，Q10 = 飘多次）。
     """
 
     def __post_init__(self) -> None:
@@ -914,12 +935,17 @@ class ActivationCandidate:
     **混合实例**仍上一次脸；那些强制项在 ``Pass`` 之后照跑（见 :func:`_mandatory_entries`）。
     ``bookkeeping=True``（票 17）= 全部匹配项都是**簿记段**：这类候选只按链序静默跑，
     **绝不拼进任何面**（见 :attr:`bookkeeping` / :attr:`Hook.bookkeeping`）。
+
+    ``announce``（票 06 / R5-③）= 这一批匹配项里**任一条**钩子声明了"要公告"
+    （:attr:`Hook.announce` 求值为真）。强制段**默认静默**：派发环把这一位原样交给
+    :func:`_run_candidate`，它只决定要不要写一条发动事实（:func:`_note_activation`）。
     """
 
     instance: SkillInstance
     plan: ActivationPlan
     items: tuple[Any, ...]
     forced: bool
+    announce: bool = False
 
     @property
     def skill_id(self) -> str:
@@ -2370,6 +2396,27 @@ def terminate_activation_pass(frame: Frame, *, timing: Timing, key: str) -> None
     ] = True
 
 
+def _candidate_announces(
+    items: tuple[Any, ...], state: GameState, frame: Frame
+) -> bool:
+    """这批匹配项里**任一条**钩子声明了"这次要公告"（票 06 / R5-③）。
+
+    取值 = :attr:`Hook.announce`：``True`` / ``False``，或 ``(state, frame) -> bool`` 谓词。
+    谓词在这一刻（候选生成、条件刚判过）求值一次，读的正是派发这一条钩子的帧；它只许
+    **只读**——不写状态、不落记录（公告本身由引擎的发动缓冲承担，不进记录流）。
+
+    帧内接缝（:class:`Seam`）没有这一位 ⇒ ``getattr`` 缺省 ``False``（接缝没有"候选级"公告）。
+    """
+    for item in items:
+        declared = getattr(item, "announce", False)
+        if callable(declared):
+            if declared(state, frame):
+                return True
+        elif declared:
+            return True
+    return False
+
+
 def _activation_candidates(
     host: Any,
     frame: Frame,
@@ -2439,7 +2486,11 @@ def _activation_candidates(
         )
         found.append(
             ActivationCandidate(
-                instance=instance, plan=plan, items=tuple(items), forced=forced
+                instance=instance,
+                plan=plan,
+                items=tuple(items),
+                forced=forced,
+                announce=_candidate_announces(tuple(items), host.state, frame),
             )
         )
     return tuple(found)
@@ -2507,11 +2558,15 @@ def _run_candidate(
     ``announce``（lei 票 06）= 这条候选**不是**由激活应答选中的（派发环的强制段 /
     ``Pass`` 之后补跑的强制段）：跑完记一条发动事实，供接入层的技能特效通道读。
     挂起重入时只在**跑完的那一次**记一条（``"stay"`` 直接返回，不记）。
+
+    票 06 / R5 收口后 ``announce`` 由调用方传 :attr:`ActivationCandidate.announce`
+    （强制段**默认静默**，要公告由 :attr:`Hook.announce` 显式声明）；**簿记段**在这里再兜
+    一道：`Hook.bookkeeping` 的段跑完**永不**公告（``bookkeeping`` 的"静默"对演出同样生效）。
     """
     control = _run_items(host, frame, candidate, candidate.items, timing, key)
     if control == "stay":
         return control
-    if announce:
+    if announce and not candidate.bookkeeping:
         _note_activation(host, candidate)
     if control is not None:
         return control
@@ -2571,7 +2626,19 @@ def _mandatory_entries(
             item for item in candidate.items if bool(getattr(item, "forced", False))
         )
         if forced_items:
-            entries.append((replace(candidate, items=forced_items), True))
+            # 只跑强制项的那一支：公告面按**这一批**重算（可选项的 `announce` 不该带进来）。
+            entries.append(
+                (
+                    replace(
+                        candidate,
+                        items=forced_items,
+                        announce=_candidate_announces(
+                            forced_items, host.state, frame
+                        ),
+                    ),
+                    True,
+                )
+            )
     return tuple(entries)
 
 
@@ -2600,6 +2667,50 @@ def _face_allows_pass(face: tuple[ActivationCandidate, ...]) -> bool:
         return True
     return all(_locked_like(candidate) for candidate in face)
 
+
+def _candidate_has_prelude(candidate: ActivationCandidate) -> bool:
+    """这一候选里有流程声明 :attr:`~sgs.skills.flow.SkillFlow.prelude` 吗（票 12）。
+
+    判据只认"这条候选的某项带一条有 ``prelude`` 的 flow"——今天唯一的消费者是界郭嘉
+    【遗计】的摸两张。派发环据此把这一面拆成**两问**：第一问只问"是否发动"（清单不下发），
+    接受之后才跑 ``prelude``、再用带清单的第二问收复合动作。没有 ``prelude`` 的候选
+    （既有 145 条技能）在这个判据下恒为假 ⇒ 它们仍然只有一问、载荷逐字节不变。
+    """
+    return any(
+        getattr(getattr(item, "flow", None), "prelude", None) is not None
+        for item in candidate.items
+    )
+
+
+def _run_preludes(host: Any, frame: Frame, candidate: ActivationCandidate, key: str) -> Control:
+    """跑这个候选里各条流程的**发动时回调**（:attr:`~sgs.skills.flow.SkillFlow.prelude`）。
+
+    bug-batch 2026q4 票 10：界郭嘉【遗计】的「你可以摸两张牌，然后你可以交给…」要求摸牌
+    发生在**清单的牌池之前** —— 清单随「是否发动」询问一起下发，故摸牌必须先发生。
+    **票 12 起调用点后移**：它只在"这一候选**被接受**之后"跑（不在询问前），因为拒绝发动
+    必须零摸牌；带摸牌后清单的**第二问**随后由派发环发出。没有 ``prelude`` 的流程
+    （既有 145 条技能）在这里一个字节都不经过。
+
+    ``candidate.items`` 里的每一条钩子 / 接缝各自带 flow，故逐条问一次；回到手写
+    回调（``flow is None``）时不经过本函数。执行侧（强制段 / 复合动作）在
+    :func:`_run_item` 里再调一次，由回执自己的帧私有守卫保证**只发生一次**。
+
+    ``"stay"`` = 这一段里挂起了（摸牌会内联派发"获得牌后"的钩子）：原样上抛，调用方
+    不得继续问第二问。技能归属的书写 / 还原与 :func:`_run_items` 同一条口径
+    （挂起时留着，续跑时按同一把 ``key`` 重新进入）。
+    """
+    for item in candidate.items:
+        flow = getattr(item, "flow", None)
+        prelude = getattr(flow, "prelude", None) if flow is not None else None
+        if prelude is None:
+            continue
+        frame.data[MATCH_OWNER_KEY] = candidate.instance.owner
+        _enter_skill_keys(frame, candidate.instance, key)
+        control = prelude(host, frame)
+        if control == "stay":
+            return "stay"
+        _leave_skill_keys(frame, key)
+    return None
 
 
 def _seat_ring(host: Any, extra_instances: tuple[SkillInstance, ...]) -> tuple[int, ...]:
@@ -2698,7 +2809,7 @@ def _dispatch(
                 #
                 # **簿记段不进面**（table-ux-overhaul 票 17）：`Hook.bookkeeping` 的强制
                 # 纯回调（标记到期清扫一类）在这一档先按链序静默跑完（与"强制段先于可选项"
-                # 同姿态，`announce=True` 同一路），然后才轮到任何面。它们既不撑起"先结哪
+                # 同姿态；票 06 起**不公告**），然后才轮到任何面。它们既不撑起"先结哪
                 # 一条"，也不跟可选项拼面——否则玩家会在**准备阶段**被问"是否发动大雾/狂风"，
                 # 而那两条规则上只在结束阶段发动。
                 tier = min(candidate.tier for candidate in candidates)
@@ -2731,8 +2842,9 @@ def _dispatch(
                     if not candidate.forced and candidate.tier == tier
                 )
                 if bookkeeping:
-                    # 簿记段：按链序静默跑完（`announce=True`，与既有强制段同一条路），
-                    # 再回 ``ask`` 重估可选项 —— 票 17 §4 的"簿记段先跑、面后问"。
+                    # 簿记段：按链序静默跑完（不问、**不公告**），再回 ``ask`` 重估可选项
+                    # —— 票 17 §4 的"簿记段先跑、面后问"；票 06 起 `bookkeeping` 对演出
+                    # 同样生效（`_run_candidate` 里再兜一道）。
                     state["pass_forced"] = bookkeeping
                     state["pass_forced_at"] = 0
                     state["pass_optional"] = None
@@ -2765,10 +2877,11 @@ def _dispatch(
                 forced = state["pass_forced"]
                 while state["pass_forced_at"] < len(forced):
                     candidate = forced[state["pass_forced_at"]]
-                    # 强制段（锁定技 / 觉醒技 / Hook.forced）不问发动 ⇒ 跑完记一条发动事实
-                    # （lei 票 06：这类技能在记录流里没有 ActivateSkill 应答）。
+                    # 强制段（锁定技 / 觉醒技 / Hook.forced）不问发动 ⇒ 跑完**按声明**记一条
+                    # 发动事实（票 06 / R5-③：默认静默，`Hook.announce` 显式声明才公告；
+                    # 簿记段在 `_run_candidate` 里再兜一道永不公告）。
                     control = _run_candidate(
-                        host, frame, candidate, timing, key, announce=True
+                        host, frame, candidate, timing, key, announce=candidate.announce
                     )
                     if control == "stay":
                         return control
@@ -2810,6 +2923,20 @@ def _dispatch(
                     # 座位（§4.16 逐角色）。
                     state["pass_phase"] = "start"
                     continue
+                # 发动时回调（bug-batch 2026q4 票 10 / 票 12）：**不在询问之前**跑。
+                # 带 ``prelude`` 的候选（界【遗计】的摸两张）拆成**两问**：第一问只问
+                # 「是否发动」（清单不下发）；接受之后才跑 prelude 摸两张，再用带清单的
+                # 第二问收复合动作 —— 拒绝发动因此是**零摸牌**，而清单的牌池仍是摸牌后的
+                # 那一份。没有 ``prelude`` 的候选（既有 145 条技能）照旧一问 ⇒ 载荷逐字节
+                # 不变（``skip_preactivation`` 只在有两段式候选时才给，其余调用形状同前）。
+                two_stage = tuple(
+                    candidate for candidate in optional if _candidate_has_prelude(candidate)
+                )
+                staged_kwargs: dict[str, Any] = {}
+                if two_stage:
+                    staged_kwargs["skip_preactivation"] = tuple(
+                        candidate.skill_id for candidate in two_stage
+                    )
                 active = host.ask_skill_activation(
                     frame,
                     optional,
@@ -2821,9 +2948,44 @@ def _dispatch(
                     floor=state["pass_floor"],
                     used=state["pass_used"],
                     allow_pass=allow_pass,
+                    **staged_kwargs,
                 )
                 if host.suspended(active):
                     return "stay"
+                if two_stage and isinstance(active, ActivateSkill):
+                    staged = next(
+                        (
+                            candidate
+                            for candidate in optional
+                            if candidate.skill_id == active.skill_id
+                        ),
+                        None,
+                    )
+                    if staged is not None and _candidate_has_prelude(staged):
+                        # **接受之后**才摸两张：prelude 可能挂起（摸牌内联派发"获得牌后"
+                        # 的钩子），故先让出控制权、续跑时凭帧私有守卫不重摸。
+                        control = _run_preludes(host, frame, staged, key)
+                        if control == "stay":
+                            return control
+                        # 第二问：面收窄成**这一条**候选、清单此刻才下发（牌池 = 摸牌后的
+                        # 手牌）。答案缓存键必须与第一问不同 —— 第一问的应答已经按
+                        # ``("activate", timing, key, depth, seat, round)`` 存下，同键会把
+                        # 第二问短路成那条裸 ``ActivateSkill``（清单永远收不到答案）。
+                        # 稳定后缀只换"派发键"这一段，帧私有、不进记录流。
+                        active = host.ask_skill_activation(
+                            frame,
+                            (staged,),
+                            timing,
+                            key=f"{key}:manifest",
+                            depth=scope[2],
+                            seat=seat,
+                            round=state["pass_round"],
+                            floor=state["pass_floor"],
+                            used=state["pass_used"],
+                            allow_pass=allow_pass,
+                        )
+                        if host.suspended(active):
+                            return "stay"
                 if not isinstance(active, ActivateSkill):
                     # ``Pass`` = **本档不发动**（票 04 §2 / Q1）：本座位的这张面上只有当前
                     # 最小档，Pass 因此是"这一档我不发动"，下面按两种情形分流——
@@ -2905,19 +3067,21 @@ def _dispatch(
                 continue
             if state["pass_phase"] == "mandatory":
                 # ``Pass`` 之后：把还没跑的强制段按链序跑完（票 01 §4-5 的复核读法）。
-                # 这一相里跑的全部是**没有经过激活应答**的强制段 ⇒ 都记一条发动事实
-                # （lei 票 06；混合实例的强制项走 ``_run_items``，故在这里补记）。
+                # 这一相里跑的全部是**没有经过激活应答**的强制段；公告按声明
+                # （票 06 / R5-③；混合实例的强制项走 ``_run_items``，故在这里补记）。
                 mandatory = state["pass_mandatory"]
                 while state["pass_mandatory_at"] < len(mandatory):
                     candidate, forced_only = mandatory[state["pass_mandatory_at"]]
                     control = (
                         _run_items(host, frame, candidate, candidate.items, timing, key)
                         if forced_only
-                        else _run_candidate(host, frame, candidate, timing, key, announce=True)
+                        else _run_candidate(
+                            host, frame, candidate, timing, key, announce=candidate.announce
+                        )
                     )
                     if control == "stay":
                         return control
-                    if forced_only:
+                    if forced_only and candidate.announce and not candidate.bookkeeping:
                         _note_activation(host, candidate)
                     if control is not None:
                         _close_pass(frame, scope)
@@ -2975,6 +3139,13 @@ def _run_item(host: Any, frame: Frame, item: Any, instance: SkillInstance, timin
         enter(cause_for_hook(instance, item))
     try:
         if item.flow is not None:
+            # 发动时回调（bug-batch 2026q4 票 10）：派发环在询问**之前**已经调过一次
+            # （清单的牌池要看到它），这里是执行侧的同一次调用 —— 强制段 / 复合动作路径
+            # 不经过那一次，且续跑会重新走到这里。回调自己的帧私有守卫保证只发生一次。
+            if item.flow.prelude is not None:
+                control = item.flow.prelude(host, frame)
+                if control == "stay":
+                    return control
             # 被动侧的持有者**显式**传：帧里的 ``source`` 是伤害来源（【反馈】）/ 使用者
             # （【流离】），不是技能持有者。``owner=None``（未指定）时执行器才读 ``source``。
             # 共享技（feng-yujin 票 02）：效果里的"你" = **被问的那个座位**（``ASK_SEAT_KEY``），

@@ -248,11 +248,28 @@ class DistanceBonus:
 
     两侧**不互相抵消**（2026-11-17 第二次实机报障后的口径）：主体侧 −1 + 客体侧 +1 时，
     攻马槽显示 −1 **且**防马槽显示 +1；单一净数会把 +1 吃掉（"实体加一马没有显示 +1"）。
-    每个槽的值 = 归到该符号一侧的全部修饰器之和（今天的修饰器：主体侧全为负、客体侧全为正）。
+    每个槽的值 = 归到该符号一侧的全部修饰器之和。**双向修饰器只计一次**（bug-batch 票 01）：
+    它的两向是同一个效果（PvE 遗物「距离 −1」），两趟查询各计一次会显示成 −2。
     """
 
     attack: int = 0
     defense: int = 0
+
+
+DISTANCE_SIDE_KEY: Final[str] = "distance_side"
+"""``distance_bonus`` 两趟只读查询的 ``ModifierContext.flags`` 标记（bug-batch 票 01 / R15）。
+
+取值 :data:`DISTANCE_SIDE_SUBJECT` / :data:`DISTANCE_SIDE_OBJECT`：``flags`` 是
+"同一次查询里的临时便签"（与【青釭剑】的 ``ignore_armor`` 同一种用法），**只在这两趟查询里
+出现**——结算用的 :func:`distance` 不带它，故规则层的两个方向各 −1 一字不动。双向修饰器的
+回调（首个读者 = PvE 遗物）据此只回一侧，否则"距离 −1"会被两趟各计一次、显示成 −2。
+"""
+
+DISTANCE_SIDE_SUBJECT: Final[str] = "subject"
+"""``distance_bonus`` 的**主体侧**查询（``seat`` 到别人）。"""
+
+DISTANCE_SIDE_OBJECT: Final[str] = "object"
+"""``distance_bonus`` 的**客体侧**查询（别人到 ``seat``）。"""
 
 
 def distance_bonus(state: GameState, seat: int) -> DistanceBonus:
@@ -265,6 +282,9 @@ def distance_bonus(state: GameState, seat: int) -> DistanceBonus:
       ``ctx.owner == ctx.target`` 的修饰器（防御马只在这一侧 ⇒ 只算主体侧会让它永不显示）；
     - **逐目标**（"只对某一角色"）不参与：两次查询各把一个座位槽换成
       :data:`DISTANCE_NO_TARGET`，按那一个具体角色取值的回调不会命中；
+    - **双向修饰器只计一次**（bug-batch 票 01）：两趟查询各带 :data:`DISTANCE_SIDE_KEY`
+      标记，同一个效果两向都成立的修饰器（PvE 遗物「距离 −1」）在客体侧那一趟闭嘴
+      ——主体侧那一趟已经把它计进读数了；
     - 返回值按**符号**分槽：负的加起来进 :attr:`DistanceBonus.attack`，正的加起来进
       :attr:`DistanceBonus.defense`；某一侧为 0 时该槽不画。
 
@@ -277,7 +297,12 @@ def distance_bonus(state: GameState, seat: int) -> DistanceBonus:
         apply_modifiers(
             ModifierPoint.DISTANCE,
             state,
-            ModifierContext(subject=seat, target=DISTANCE_NO_TARGET, role=ctx_role),
+            ModifierContext(
+                subject=seat,
+                target=DISTANCE_NO_TARGET,
+                role=ctx_role,
+                flags={DISTANCE_SIDE_KEY: DISTANCE_SIDE_SUBJECT},
+            ),
             0,
         )
     )
@@ -285,7 +310,12 @@ def distance_bonus(state: GameState, seat: int) -> DistanceBonus:
         apply_modifiers(
             ModifierPoint.DISTANCE,
             state,
-            ModifierContext(subject=DISTANCE_NO_TARGET, target=seat, role=ctx_role),
+            ModifierContext(
+                subject=DISTANCE_NO_TARGET,
+                target=seat,
+                role=ctx_role,
+                flags={DISTANCE_SIDE_KEY: DISTANCE_SIDE_OBJECT},
+            ),
             0,
         )
     )

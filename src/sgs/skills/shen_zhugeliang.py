@@ -266,13 +266,18 @@ QIXING_SWAP_FLOW = SkillFlow(
 
 
 def _qixing_start(host: Any, frame: Frame) -> Any:
-    """【七星】① 的强制段：扣置牌堆顶七张，然后立刻问一次替换（放弃 = 原样提交）。"""
+    """【七星】① 的强制段：扣置牌堆顶七张，然后立刻问一次替换（放弃 = 原样提交）。
+
+    两堆合计不足七张 ⇒ ``both_decks_empty`` 平局并终止（R3 / 用户 2026-11-29 裁定），
+    由 :meth:`~sgs.engine.Engine.need_deck_cards` 收口；平局后不扣置、不发替换询问。
+    """
     seat = int(frame.data["skill_owner"])
     if not frame.data.get("qixing_peeked"):
         frame.data["qixing_peeked"] = True
-        frame.data["qixing_cards"] = tuple(
-            card.card_id for card in host.peek_deck(frame, QIXING_STARS)
-        )
+        cards = host.need_deck_cards(frame, QIXING_STARS)
+        if cards is None:
+            return None
+        frame.data["qixing_cards"] = tuple(card.card_id for card in cards)
     if not frame.data.get("qixing_placed"):
         control = host.place_on_hero_card(
             frame,

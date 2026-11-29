@@ -1153,7 +1153,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 /* 装备区仍是一个 `data-zone="equip"` 容器（`anim.js` 按它在里面逐槽找具体槽位），
    吃两行的高度，里面两行 `.slot-row` 各 `flex: 1`。 */
 .equip-rows { display: flex; flex-direction: column; gap: 4px; flex: 2 1 0; min-height: 0; }
-/* 票 26：净距离读数复用坐骑槽（负 → 攻马 / 正 → 防马），不占新列、不改槽尺寸。
+/* 票 26：本侧读数复用坐骑槽（负 → 攻马 / 正 → 防马），不占新列、不改槽尺寸。
    坐骑槽不画牌名，故槽内有空间：花色点数一行 + 读数一枚小胶囊。 */
 .mini-slot .distance-bonus {
   display: inline-block; max-width: 100%;

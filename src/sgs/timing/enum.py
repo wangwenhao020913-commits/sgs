@@ -147,6 +147,10 @@ class Timing(str, Enum):
     MAXLIFE_INCREASE_AFTER = ("MAXLIFE_INCREASE_AFTER", 11, 4)
 
     # ---- L12 濒死事件 --------------------------------------------------------
+    # 官方四个时机：进入濒死时 / 进入濒死**后** / 处于濒死状态时 / 结束后。本仓立三个枚举位；
+    # 「进入濒死后」今天**零载体**，按 ADR-010 **不立枚举位**（首个载体出现时另立票）。
+    # 票 04 起「处于濒死状态时」= **求桃窗口内、轮到濒死者本人响应时、先于【桃】/【酒】**
+    # （派发点 = ``engine.steps.near_death_ask``；开窗记录由 ``near_death_at`` 落，不派发）。
     NEAR_DEATH_ENTER = ("NEAR_DEATH_ENTER", 12, 1)
     NEAR_DEATH_AT = ("NEAR_DEATH_AT", 12, 2)
     NEAR_DEATH_AFTER = ("NEAR_DEATH_AFTER", 12, 3)

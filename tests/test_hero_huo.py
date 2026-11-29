@@ -1258,13 +1258,45 @@ def test_niepan_recovery_is_capped_by_the_hp_max() -> None:
     assert engine.state.player(0).hp == 2
 
 
-def test_niepan_ends_the_dying_state_before_the_peach_window() -> None:
-    """四段全在求桃窗口之前结算完 ⇒ 一问【桃】都不发（别人的桃原封不动）。"""
+# superseded-by: test_niepan_is_offered_inside_the_peach_window
+# 旧 `test_niepan_ends_the_dying_state_before_the_peach_window`（huo-mobile-batch 票 02：
+# 「四段全在求桃窗口之前结算完 ⇒ 一问【桃】都不发」）已被 bug-batch-2026q4 票 04 取代：
+# 「当**你**处于濒死状态时」= 求桃窗口内、轮到本人响应时、先于【桃】/【酒】。旧名字不再
+# 存在；覆盖由本函数接手（「发动后体力回到 3 ⇒ 后续桃询问不再发」那半边逐字保留）。
+def test_niepan_is_offered_inside_the_peach_window() -> None:
+    """涅槃询问挂在求桃窗口的 `NEAR_DEATH_AT` 上，不是帧首的 `NEAR_DEATH_ENTER`。
+
+    票 04 的验收面 = **先技能后桃**：庞统是首个应答者 ⇒ 开窗后先问涅槃；发动后体力回到
+    3 点 ⇒ `near_death_ask` 的既有早退规则让后续【桃】询问一条都不发。
+    """
     engine = _niepan_engine()
     _advance(engine, _niepan_query)
+
+    query = engine.pending
+    assert query is not None and query.kind == QueryKind.SKILL_ACTIVATION
+    assert query.skill_id == NEIPAN
+    assert query.timing is Timing.NEAR_DEATH_AT, (
+        "「当你处于濒死状态时」= 求桃窗口内的时机（票 04），不是进入濒死时"
+    )
+    at_records = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing.value == Timing.NEAR_DEATH_AT.value
+    ]
+    assert len(at_records) == 1, "开窗那条 NEAR_DEATH_AT 记录不多不少"
+    ask_record = next(
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and getattr(record.query, "skill_id", None) == NEIPAN
+    )
+    assert at_records[0].seq < ask_record.seq, "询问落在开窗之后（窗口内）"
+
     engine.submit(_pick(engine.pending, lambda action: isinstance(action, ActivateSkill)))
     _advance(engine, lambda e: e.finished or not e.stack)
 
+    assert engine.state.player(0).hp == 3
     assert not [
         record
         for record in engine.records
@@ -2719,22 +2751,85 @@ def test_qixing_asks_again_at_the_end_of_the_draw_phase():
     assert "SKILL_ACTIVATION" in kinds, "② 是可选段（牌面写「可以」）"
 
 
+def test_qixing_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：七星扣置七张而两堆合计不足 ⇒ ``both_decks_empty`` 平局。
+
+    牌堆 6 张、弃牌堆 0 张 ⇒ 开局强制段立刻短牌。旧实现静默少扣、游戏继续。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=SHEN, hp=3), SeatSpec()],
+        deck=tuple(range(6)),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    run_queries(engine, [PassPlayer(), PassPlayer()], lambda e: e.finished)
+
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert _star_ids(engine) == (), "平局后不扣星"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == "ARRANGE"
+    ], "平局后不发替换询问"
+
+
+def test_congtao_ends_in_a_draw_when_both_decks_are_short():
+    """票 11：从讨短牌判平局（票面点名本文件收录该站点的单点锚）。"""
+    from test_hero_tao import (
+        PASS,
+        SLASH,
+        _CongtaoDriver,
+        _congtao_engine,
+        _deck_excluding,
+    )
+
+    engine = _congtao_engine(deck=_deck_excluding(SLASH)[:5])
+    driver = _CongtaoDriver()
+
+    run_queries(engine, [driver, driver, PASS], lambda e: e.finished)
+
+    assert len(driver.activations) == 1, "技能照常被问过发动"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert driver.picks == [] and driver.leftovers == [], "平局后不再选牌 / 问去处"
+
+
 # --- 狂风：标记无自身效果，+X 由技能监听 --------------------------------
 
 
 def _kuangfeng_state(*, nature_marks: int = 1):
-    """座位 0 = 神诸葛亮（有 2 张星），座位 1 = 承受方；牌堆用标准 108。"""
+    """座位 0 = 神诸葛亮（有 2 张星），座位 1 = 承受方；牌堆用标准 108。
+
+    票 11：牌堆**不能再留空**——【七星】开局扣置七张，两堆不足七张现在会判
+    ``both_decks_empty`` 平局（旧实现静默少扣）。注入的两张「星」排除在牌堆外，
+    避免同一张牌同时落进两个区。
+    """
     from sgs.state import HeroCardZone
 
+    stars = tuple(cards_of_type(PACK, "peach")[:2])
     state = build_state(
         pack=PACK,
         seats=[SeatSpec(hero=SHEN, hp=3), SeatSpec(hp=4), SeatSpec(hp=4)],
+        deck=deck_excluding(PACK, *stars),
         turn_seat=0,
     )
     state.player(0).hero_cards[star_zone_key(0)] = HeroCardZone(
         skill_id=QIXING_SKILL,
         owner=0,
-        cards=list(cards_of_type(PACK, "peach")[:2]),
+        cards=list(stars),
     )
     return state
 

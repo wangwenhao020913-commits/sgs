@@ -24,6 +24,7 @@ from sgs.data import Suit, load_content_pack
 from sgs.engine import Engine
 from sgs.resolution import Tag, add_tag
 from sgs.state import (
+    ActivateSkill,
     EndPhase,
     FrameKind,
     MoveReason,
@@ -727,6 +728,34 @@ def test_yiji_sees_the_top_two_cards_and_gives_them_away_without_leaking_them():
     assert engine.state.player(1).hand == [top[0], top[1]], "两张都进了郭嘉手里（结算后揭晓）"
     assert engine.state.deck == list(deck[2:]), "被观看的牌离开牌堆顶，其余顺序不变"
     assert _total_cards(engine.state) == len(PACK.deck.cards), "牌守恒仍成立"
+
+
+def test_yiji_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：遗计观看两张而两堆合计只有一张 ⇒ ``both_decks_empty`` 平局。
+
+    旧实现 ``if not seen`` 只挡住"一张都没有"；只有一张时静默少给一张、游戏继续。
+    用户 2026-11-29 收口裁定「所有情况下的短牌必须判平局」。
+    """
+    slash = _cards("slash")[0]
+    spare = next(i for i in range(len(PACK.deck.cards)) if i != slash)
+    engine, _players = _damage_engine(
+        target=SeatSpec(hero="guojia"), deck=(spare,)
+    )
+
+    assert _activation_count(engine, YIJI) == 1, "技能照常被问过发动"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == "SELECT_CARDS"
+    ], "平局后不再发选牌询问"
+    assert engine.state.player(1).hand == [], "平局后不再交牌"
 
 
 def test_yiji_pick_step_has_no_pass_and_both_cards_must_be_given_away():
@@ -1851,3 +1880,466 @@ def test_yiji_does_not_move_the_same_cards_again_when_the_receiver_relocates_one
     assert survivor in engine.state.player(0).hand, "另一张留在收牌人手里（没被再搬一次）"
     assert _total_cards(engine.state) == len(PACK.deck.cards), "牌守恒仍成立"
     assert engine.state.deck == list(deck[2:]), "两张亮牌没有回到牌堆"
+
+
+# ---------------------------------------------------------------------------
+# ⑦ 界郭嘉【遗计】= 预发动分配（bug-batch 2026q4 票 03 / spec R7 + R8）
+#
+# 复合动作的编码（R8）：``picks`` = 第一轮选牌 ++ 第二轮选牌；``choices`` = 模式
+# （``other`` / ``self``）++ 每一轮的收牌座位。故"两张一次给一人"与"分两轮给一人"在
+# **界面上**是两条路（选 2 张 + 1 人 / 各选 1 张 + 各点 1 人），结果等价。
+# ---------------------------------------------------------------------------
+
+JIE_YIJI = "hero.jie_guojia.yiji"
+JIE_YIJI_OTHER = "other"
+JIE_YIJI_SELF = "self"
+
+
+def _jie_yiji_hand() -> tuple[int, int, int]:
+    """界郭嘉受伤**之前**的手牌（三张；摸牌由 prelude 在清单之前做）。"""
+    return (_cards("slash")[1], _cards("peach")[1], _cards("dodge")[1])
+
+
+def _jie_yiji_bare_activation(query) -> ActivateSkill:
+    """这一问里那条**裸**「是否发动」候选（无 picks / choices；两段式的第一问用它）。"""
+    return next(
+        action
+        for action in query.legal_actions
+        if isinstance(action, ActivateSkill) and action.skill_id == JIE_YIJI
+    )
+
+
+def _jie_yiji_second_ask(engine, players):
+    """在第一问上答「发动」，推进到**带清单的第二问**（bug-batch 票 12 的两段式）。
+
+    判据 = 同一个 ``skill_id`` 的下一问**带清单**（``preactivation`` 非空）：第一问只问
+    「是否发动」、清单要等 prelude 摸两张之后才铺得出来。
+    """
+    query = engine.pending
+    assert query is not None and getattr(query, "skill_id", None) == JIE_YIJI
+    assert not (getattr(query, "preactivation", ()) or ()), "第一问不带清单"
+    engine.submit(_jie_yiji_bare_activation(query))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and getattr(e.pending, "skill_id", None) == JIE_YIJI
+        and bool(getattr(e.pending, "preactivation", ())),
+    )
+    assert engine.pending is not None, "接受之后必须有带清单的第二问"
+    return engine.pending
+
+
+def _jie_yiji_ready(
+    *, seats_after: int = 1, hand: tuple[int, ...] | None = None, accept: bool = True
+):
+    """压一个 1 点伤害、推进到界【遗计】的「是否发动」询问。
+
+    返回 ``(engine, players, 摸到的两张)``。bug-batch 票 12 起「是否发动」是**两问**：
+    第一问不带清单（拒绝 ⇒ **零摸牌**），接受之后才摸两张。``accept=True``（缺省）⇒ 在
+    第一问上答「发动」、停在**带清单的第二问**：到达这一问时，持有者的手牌 = 受伤前
+    手牌 ++ 牌堆顶两张，清单的选牌池也铺的是这一份（票 03 / 票 10 的锚读的都是它）。
+    ``accept=False`` ⇒ 停在**第一问**（票 12 的两条新锚：拒绝零摸牌 / 只有接受才摸牌）。
+    ``hand`` 给 0 / 1 张的局面（票面「可发动性」两条锚）。
+    """
+    if hand is None:
+        hand = _jie_yiji_hand()
+    slash = _cards("slash")[0]
+    top = (_cards("peach")[0], _cards("dodge")[0])
+    specs = [
+        SeatSpec(),
+        SeatSpec(hp=3, hp_max=3, hero="jie_guojia", hand=hand),
+        *[SeatSpec() for _ in range(seats_after)],
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=(*top, *_deck_excluding(slash, *hand, *top)),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [Scripted() for _ in specs]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        _damage_frame(state, slash, amount=1, source=0),
+        timing=Timing.DAMAGE_DEAL,
+    )
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and getattr(e.pending, "skill_id", None) == JIE_YIJI,
+    )
+    assert engine.pending is not None, "受伤后必须停在界【遗计】的「是否发动」"
+    if accept:
+        _jie_yiji_second_ask(engine, players)
+    return engine, players, top
+
+
+def _jie_yiji_action(query, *, picks=(), choices=()) -> ActivateSkill:
+    """按清单拼一次复合动作（``answers_seq`` 取当前询问）。"""
+    return ActivateSkill(
+        skill_id=JIE_YIJI,
+        picks=tuple(picks),
+        choices=tuple(choices),
+        answers_seq=query.seq,
+    )
+
+
+def _finish_damage(engine, players) -> None:
+    _advance(
+        engine,
+        players,
+        lambda e: any(
+            record.kind == "timing" and record.timing is Timing.DAMAGE_END
+            for record in e.records
+        ),
+    )
+
+
+def _put_moves(engine) -> list[tuple[tuple[int, ...], int | None]]:
+    """记录流里**交给别人**的搬牌：``(牌 id, 收件座位)`` 按发生次序。"""
+    out: list[tuple[tuple[int, ...], int | None]] = []
+    for record in engine.records:
+        if record.kind != "delta" or record.delta_type != "card_move":
+            continue
+        if record.reason is not MoveReason.PUT:
+            continue
+        out.append(
+            (
+                tuple(card.card_id for card in record.cards),
+                record.to_zone.seat,
+            )
+        )
+    return out
+
+
+def _card_moves(engine, reason: MoveReason) -> list[tuple[int, int]]:
+    """记录流里指定原因的搬牌：``(记录序号, 牌 id)``（每张牌一项，按发生次序）。
+
+    顺序锚（票面「要做什么 6」第一条）读的是**记录序**，不是批内快照：摸两张必须出现在
+    任何 ``PUT`` 之前。
+    """
+    return [
+        (index, card.card_id)
+        for index, record in enumerate(engine.records)
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is reason
+        for card in record.cards
+    ]
+
+
+def _jie_yiji_card_options(query, step_name: str) -> set[int]:
+    """界【遗计】清单里某一步铺出的**手牌候选**（``StepPool.options`` 的并集）。
+
+    读的是询问自带的清单 —— 也就是玩家真正看到的那一份。摸牌若仍在清单之后，这里会少
+    掉牌堆顶那两张（票 10 的报障形态）。
+    """
+    for step in query.preactivation:
+        if step.name == step_name:
+            return {int(card_id) for row in step.pool for card_id in row.options}
+    raise AssertionError(f"清单里没有 {step_name!r} 这一步")
+
+
+def test_jie_yiji_draws_before_the_distribution_steps():
+    """顺序锚：两条摸牌（``DRAW``）出现在**任何** ``PUT`` 之前。
+
+    票面「要做什么 1」：摸两张在清单的牌池之前 —— 询问下发时两张已经在手，分配步才铺得
+    出它们。按**记录序**断言（摸牌 → 询问 → 应答 → 逐张 PUT）。
+    """
+    h1, _h2, _h3 = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready()
+    query = engine.pending
+
+    engine.submit(
+        _jie_yiji_action(query, picks=(h1,), choices=(JIE_YIJI_OTHER, "seat:0"))
+    )
+    _finish_damage(engine, players)
+
+    draws = _card_moves(engine, MoveReason.DRAW)
+    puts = _card_moves(engine, MoveReason.PUT)
+    assert [card_id for _index, card_id in draws] == list(top), "先摸牌堆顶两张"
+    assert len(puts) == 1, "只交了一张"
+    assert max(index for index, _card_id in draws) < min(
+        index for index, _card_id in puts
+    ), f"两条摸牌必须先于任何 PUT（记录序：draws={draws} puts={puts}）"
+
+
+def test_jie_yiji_can_give_a_card_that_was_just_drawn():
+    """新摸的牌可被选中：受伤前只有 1 张手牌，把**刚摸到的那张**交出去。
+
+    构造：手牌 = 1 张；牌堆顶两张 = ``top``。询问下发时手牌已是 3 张，清单的 ``give1``
+    池里既有原来那张、也有 ``top`` 两张 —— 选 ``top[0]`` 提交，PUT 的就是它。
+    """
+    only = _jie_yiji_hand()[0]
+    engine, players, top = _jie_yiji_ready(hand=(only,))
+    query = engine.pending
+
+    assert engine.state.player(1).hand == [only, *top], "摸牌已在询问之前发生"
+    options = _jie_yiji_card_options(query, "give1")
+    assert options == {only, *top}, f"选牌池必须是摸牌后的整手牌：{options}"
+
+    engine.submit(
+        _jie_yiji_action(query, picks=(top[0],), choices=(JIE_YIJI_OTHER, "seat:0"))
+    )
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [((top[0],), 0)], "交出去的正是刚摸到的那张"
+    assert engine.state.player(0).hand == [top[0]]
+    assert engine.state.player(1).hand == [only, top[1]], "原来那张与另一张新牌留在手里"
+    assert _total_cards(engine.state) == len(PACK.deck.cards)
+
+
+def test_jie_yiji_is_offered_with_one_hand_card_and_can_give_one():
+    """可发动性（1 张手牌）：清单非空，且可以**只交 1 张**（原来的那张）。"""
+    only = _jie_yiji_hand()[0]
+    engine, players, top = _jie_yiji_ready(hand=(only,))
+    query = engine.pending
+
+    assert query is not None and query.skill_id == JIE_YIJI, "1 张手牌也必须问「是否发动」"
+    assert {step.name for step in query.preactivation} >= {
+        "give_mode",
+        "give1",
+        "seat1",
+    }, "清单必须有选项步与第一轮选牌 / 选人"
+    assert len(_jie_yiji_card_options(query, "give1")) == 3, "1 + 刚摸的 2"
+
+    engine.submit(
+        _jie_yiji_action(query, picks=(only,), choices=(JIE_YIJI_OTHER, "seat:0"))
+    )
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [((only,), 0)], "只交 1 张是合法的一次分配"
+    assert engine.state.player(1).hand == list(top), "摸到的两张留在手里"
+
+
+def test_jie_yiji_is_offered_with_no_hand_cards():
+    """可发动性（0 张手牌）：照常问「是否发动」，摸两张后能交 1~2 张。"""
+    engine, players, top = _jie_yiji_ready(hand=())
+    query = engine.pending
+
+    assert query is not None and query.skill_id == JIE_YIJI, "0 张手牌也发得动"
+    assert _jie_yiji_card_options(query, "give1") == set(top), (
+        "摸两张发生在清单的牌池之前，故 0 张手牌时清单也非空"
+    )
+    assert {"give2", "seat2"} <= {step.name for step in query.preactivation}
+
+    engine.submit(
+        _jie_yiji_action(
+            query, picks=top, choices=(JIE_YIJI_OTHER, "seat:0")
+        )
+    )
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [((top[0],), 0), ((top[1],), 0)], "两张都交给同一人"
+    assert engine.state.player(1).hand == [], "两张都交出去了"
+    assert _total_cards(engine.state) == len(PACK.deck.cards)
+
+
+def test_jie_yiji_gives_two_cards_to_one_seat_in_one_submit():
+    """两张给一人：选 2 张 + 1 人 ⇒ **一次** ``ActivateSkill`` 两条 ``card_move`` 到同一人。"""
+    h1, h2, h3 = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready()
+    query = engine.pending
+
+    engine.submit(
+        _jie_yiji_action(
+            query, picks=(h1, h2), choices=(JIE_YIJI_OTHER, "seat:0")
+        )
+    )
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [((h1,), 0), ((h2,), 0)], (
+        "一次提交里两张牌各一条 PUT，收件人都是座位 0"
+    )
+    assert set(engine.state.player(0).hand) == {h1, h2}
+    assert engine.state.player(1).hand == [h3, *top], "只摸两张，没交出去的留在手里"
+    assert _total_cards(engine.state) == len(PACK.deck.cards), "牌守恒仍成立"
+
+
+def test_jie_yiji_distributes_one_card_to_two_seats_in_two_rounds():
+    """两人各一张（分两轮）：第一轮 1 张 + A；第二轮 1 张 + B。"""
+    h1, h2, h3 = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready(seats_after=2)
+    query = engine.pending
+
+    assert [step.name for step in query.preactivation][:3] == [
+        "give_mode",
+        "give1",
+        "seat1",
+    ], "清单第一步是「交给别人 / 留给自己」的选项步"
+    assert {"give2", "seat2"} <= {step.name for step in query.preactivation}, (
+        "第二轮的两步要在清单里（玩家据此再选一张 + 再点一人）"
+    )
+
+    engine.submit(
+        _jie_yiji_action(
+            query,
+            picks=(h1, h2),
+            choices=(JIE_YIJI_OTHER, "seat:0", "seat:2"),
+        )
+    )
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [((h1,), 0), ((h2,), 2)], (
+        "两张分两轮：各 1 张，收件人按 choices 的座位次序配对"
+    )
+    assert engine.state.player(0).hand == [h1]
+    assert engine.state.player(2).hand == [h2]
+    assert engine.state.player(1).hand == [h3, *top]
+
+
+def test_jie_yiji_can_give_two_cards_to_the_same_seat_in_two_rounds():
+    """同一人分两次：两轮都给 A ⇒ A 收到 2 张，且清单里第二轮步骤确实出现过。"""
+    h1, h2, h3 = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready()
+    query = engine.pending
+    manifest = [step.name for step in query.preactivation]
+    assert manifest == ["give_mode", "give1", "seat1", "give2", "seat2"], (
+        "清单快照：第二轮（``give2`` / ``seat2``）在玩家选牌之前就在清单里——"
+        f"『两轮给同一人』因此是**界面上真的走了第二轮**，不只是结果等价：{manifest}"
+    )
+
+    engine.submit(
+        _jie_yiji_action(
+            query,
+            # 两轮各 1 张、座位都点 A：choices 里两个相同的 seat（R8 的"分两次给同一人"）。
+            picks=(h1, h2),
+            choices=(JIE_YIJI_OTHER, "seat:0", "seat:0"),
+        )
+    )
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [((h1,), 0), ((h2,), 0)]
+    assert set(engine.state.player(0).hand) == {h1, h2}
+    assert engine.state.player(1).hand == [h3, *top]
+
+
+def test_jie_yiji_keeps_the_two_drawn_cards_when_the_owner_picks_self():
+    """留给自己：摸两张已在询问之前发生 ⇒ 零 PUT，但**保留**摸到的两张。
+
+    旧名 ``test_jie_yiji_keeps_the_cards_when_the_owner_picks_self`` 不存在（superseded-by
+    本测试：票 10 起摸牌在清单之前，故 ``self`` 不再等于"什么都没发生"）。
+    """
+    h1, h2, h3 = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready()
+    query = engine.pending
+
+    engine.submit(_jie_yiji_action(query, choices=(JIE_YIJI_SELF,)))
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [], "选「留给自己」⇒ 一张都不交出去"
+    assert engine.state.player(1).hand == [h1, h2, h3, *top], "两张摸进自己手里"
+    assert engine.state.player(0).hand == []
+    assert _total_cards(engine.state) == len(PACK.deck.cards)
+
+
+def test_jie_yiji_cancelling_after_the_draw_keeps_the_drawn_cards():
+    """取消**已接受之后**的分配（``Pass`` 落在第二问）：零 PUT，但摸到的两张留在手里。
+
+    票 12 的两段式：「是否发动」是第一问（拒绝 ⇒ 零摸牌，见
+    :func:`test_jie_yiji_declining_the_activation_draws_nothing`）；本测试停在**带清单的
+    第二问**上放弃 ⇒ 摸牌已由 ``prelude`` 在"接受之后"发生，故只保证**零 PUT**，不回退
+    摸牌 —— 票面「要做什么 3」：不再宣称零副作用。
+
+    旧名 ``test_jie_yiji_cancelling_the_preactivation_leaves_no_side_effect`` 不存在
+    （superseded-by 本测试：它断言的"不摸牌"正是票 10 否掉的旧读法）。
+    """
+    hand = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready()
+    query = engine.pending
+    deck_after_draw = list(engine.state.deck)
+
+    assert query.preactivation, "本测试放弃的是**接受之后**的清单那一问"
+    engine.submit(Pass(answers_seq=query.seq))
+    _finish_damage(engine, players)
+
+    assert _put_moves(engine) == [], "放弃发动 ⇒ 一条 PUT 都没有"
+    assert engine.state.player(1).hand == [*hand, *top], "摸到的两张留在手里"
+    assert list(engine.state.deck) == deck_after_draw, "取消不再摸第二次，牌堆不动"
+    assert _total_cards(engine.state) == len(PACK.deck.cards)
+
+
+def test_jie_yiji_declining_the_activation_draws_nothing():
+    """拒绝发动 ⇒ **零摸牌**：手牌 / 牌堆不变、``card_move`` 零条、后续也不再问。
+
+    票 12 修的正是票 10 的次生缺陷：摸两张原先跑在「是否发动」询问**之前**，于是选
+    「不发动」会白摸两张（牌面「你可以摸两张牌」的「可以」覆盖整条技能）。
+    """
+    hand = _jie_yiji_hand()
+    engine, players, _top = _jie_yiji_ready(accept=False)
+    query = engine.pending
+    deck_before = list(engine.state.deck)
+
+    assert getattr(query, "skill_id", None) == JIE_YIJI, "第一问仍是「是否发动」"
+    assert not (getattr(query, "preactivation", ()) or ()), "第一问不带清单"
+    assert engine.state.player(1).hand == list(hand), "询问期间手牌还没多出两张"
+    assert list(engine.state.deck) == deck_before, "询问期间牌堆也不动"
+
+    engine.submit(Pass(answers_seq=query.seq))
+    _finish_damage(engine, players)
+
+    assert engine.state.player(1).hand == list(hand), "拒绝发动 ⇒ 手牌不变"
+    assert list(engine.state.deck) == deck_before, "拒绝发动 ⇒ 牌堆不变"
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_move"
+    ]
+    assert moves == [], f"拒绝发动 ⇒ 一条 card_move 都没有（实得 {len(moves)} 条）"
+    asks = [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and getattr(record.query, "skill_id", None) == JIE_YIJI
+    ]
+    assert len(asks) == 1, "拒绝之后不再问（第二问只在接受之后才发）"
+    assert _put_moves(engine) == [], "拒绝发动 ⇒ 零 PUT"
+    assert _total_cards(engine.state) == len(PACK.deck.cards), "牌守恒仍成立"
+
+
+def test_jie_yiji_draws_only_after_the_activation_is_accepted():
+    """摸两张只在**接受之后**：第一问时手牌不变、记录序里 DRAW 晚于已接受的应答。
+
+    两段式（票 12）：第一问只问「是否发动」（无清单）⇒ 答裸 ``ActivateSkill`` ⇒ prelude
+    摸两张 ⇒ 第二问才带摸牌后的四步清单。判据两半：状态（第一问不多牌、第二问多牌）与
+    记录序（DRAW 出现在那条**已接受**的 ``ActivateSkill`` 之后）。
+    """
+    hand = _jie_yiji_hand()
+    engine, players, top = _jie_yiji_ready(accept=False)
+    first = engine.pending
+    deck_before = list(engine.state.deck)
+
+    assert not (getattr(first, "preactivation", ()) or ()), "第一问不带清单"
+    assert engine.state.player(1).hand == list(hand), "第一问时还没摸"
+    assert engine.state.deck[:2] == list(top), "牌堆顶两张尚未被摸走"
+
+    engine.submit(_jie_yiji_bare_activation(first))
+    second = _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and getattr(e.pending, "skill_id", None) == JIE_YIJI
+        and bool(getattr(e.pending, "preactivation", ())),
+    ).pending
+
+    assert engine.state.player(1).hand == [*hand, *top], "接受之后才多出两张"
+    assert list(engine.state.deck) == deck_before[2:], "牌堆顶两张已被摸走"
+    assert second is not None and second.preactivation, "第二问带清单"
+    assert [step.name for step in second.preactivation][:3] == [
+        "give_mode",
+        "give1",
+        "seat1",
+    ], "清单是摸牌后的四步（选项 + 第一轮 + 第二轮）"
+
+    draws = _card_moves(engine, MoveReason.DRAW)
+    assert [card_id for _index, card_id in draws] == list(top), "接受的正是牌堆顶两张"
+    accepted = [
+        index
+        for index, record in enumerate(engine.records)
+        if record.kind == "action" and record.accepted
+    ]
+    assert accepted, "第一问的「发动」必须先落一条已接受的动作"
+    assert min(index for index, _card_id in draws) > min(accepted), (
+        "记录序：DRAW 在**接受**之后（改前它在第一问之前）"
+    )

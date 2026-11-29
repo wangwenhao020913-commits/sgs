@@ -47,8 +47,9 @@ from sgs.state import (
     SelectOptions,
     UseCard,
 )
+from sgs.timing import Timing
 
-from support import SeatSpec, build_state, cards_of_type, deck_excluding, run_queries
+from support import SeatSpec, build_state, cards_of_type, deck_excluding, ran_timing, run_queries
 
 PACK = load_content_pack(deck_profile="standard_108")
 
@@ -1254,3 +1255,99 @@ def test_yicong_is_locked_and_does_not_ask_activation():
 
     assert CATALOG[YICONG].locked is True
     assert CATALOG[QIAOMENG].locked is False, "趫猛是「你可以」的非锁定技"
+
+
+# ---------------------------------------------------------------------------
+# 【义从】公告：体力值跨过 2（bug-batch-2026q4 票 07 / R6）
+#
+# 两条**只公告**钩子（空 handler + ``forced=True`` + ``announce`` 谓词）分别挂在
+# ``LIFE_DECREASE_AFTER`` / ``RECOVER_AFTER``：效果改变的那一刻（体力从 >2 降到 ≤2、
+# 或反过来）飘一次；同一侧内的变化不飘。修饰器本身一字不改。
+# ---------------------------------------------------------------------------
+
+_YICONG_SLASH = _cards("slash")[0]
+
+
+def _yicong_engine(hp: int):
+    """座位 0 = 界公孙瓒（体力 ``hp``）、座位 1 = 空座位；处理区放一张【杀】作渠道牌。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_gongsunzan", hp=hp, hp_max=4, kingdom=QUN),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, _YICONG_SLASH),
+        processing=(_YICONG_SLASH,),
+    )
+    return Engine.from_state(state, seed=61), state
+
+
+def _yicong_takes_one_damage(hp: int):
+    """人为压一条与引擎同形的 1 点伤害帧（目标 = 界面上的界公孙瓒）。"""
+    engine, state = _yicong_engine(hp)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": state.card(_YICONG_SLASH),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": state.card(_YICONG_SLASH),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    return engine
+
+
+def _yicong_recovers_one(hp: int):
+    """人为压一条 1 点回复帧（目标 = 界面上的界公孙瓒）。"""
+    engine, _ = _yicong_engine(hp)
+    engine.push_frame(
+        FrameKind.RECOVER,
+        {"targets": (0,), "amount": 1, "source": 1},
+        timing=Timing.RECOVER_VALUE,
+    )
+    return engine
+
+
+def _yicong_announcements(engine) -> list[str]:
+    """发动缓冲里的【义从】条目（公告不进记录流，只能在这里观察到）。"""
+    return [e.skill_id for e in engine.skill_activations if e.skill_id == YICONG]
+
+
+def test_yicong_announces_when_the_hp_crosses_two():
+    """降：3 血吃 1 点 ⇒ 公告 1 次（跨到 2）；升：2 血回复 1 点 ⇒ 公告 1 次（跨到 3）。"""
+    damaged = _yicong_takes_one_damage(3)
+    run_queries(
+        damaged,
+        [Scripted(), Scripted()],
+        lambda e: ran_timing(e, Timing.DAMAGE_END),
+    )
+    assert damaged.state.player(0).hp == 2, "前提：体力真的从 3 降到 2"
+    assert _yicong_announcements(damaged) == [YICONG], "降侧跨过 2 ⇒ 公告一次"
+
+    healed = _yicong_recovers_one(2)
+    run_queries(
+        healed,
+        [Scripted(), Scripted()],
+        lambda e: ran_timing(e, Timing.RECOVER_AFTER),
+    )
+    assert healed.state.player(0).hp == 3, "前提：体力真的从 2 回到 3"
+    assert _yicong_announcements(healed) == [YICONG], "升侧跨过 2 ⇒ 公告一次"
+
+
+def test_yicong_stays_silent_when_the_hp_stays_on_the_same_side_of_two():
+    """没跨 2 ⇒ 0 次：4 血吃 1 点（→3）与 2 血吃 1 点（→1）都在同一侧。"""
+    high = _yicong_takes_one_damage(4)
+    run_queries(high, [Scripted(), Scripted()], lambda e: ran_timing(e, Timing.DAMAGE_END))
+    assert high.state.player(0).hp == 3
+    assert _yicong_announcements(high) == [], "4 → 3 没跨 2：效果一直是「未触发」"
+
+    low = _yicong_takes_one_damage(2)
+    run_queries(low, [Scripted(), Scripted()], lambda e: ran_timing(e, Timing.DAMAGE_END))
+    assert low.state.player(0).hp == 1
+    assert _yicong_announcements(low) == [], "2 → 1 已在 ≤2 一侧：效果没有改变"

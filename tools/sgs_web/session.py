@@ -276,6 +276,10 @@ class Session:
         # 否则旧询问的时限会顺延到新询问上（报障 1：提交后新询问被当场代答）。
         self.pending_since: float | None = None
         self._pending_seq: int | None = None
+        # **已经 arm 过的那一问**（bug-batch 票 05 / R13）：客户端在面板上屏后补一次
+        # ``arm=<pending_seq>``，服务端把起点重打到那一刻。按询问身份幂等——同一问只重打
+        # 一次（否则每次轮询都在重置倒计时，超时永远不到点）；换了询问自然重新起算。
+        self._armed_seq: int | None = None
         self.timeouts = 0
         self.abandoned = False
         """**被接入层放弃**的会话（M7 票 19 的 ``suspend``）：剧本模式的「离开牌桌」。
@@ -308,6 +312,10 @@ class Session:
         # **不进记录流**、不进侧车，金录像逐字节不变。
         self.display_facts: list[dict[str, Any]] = []
         self._display_state: dict[tuple[str, int | None, str], Any] = {}
+        # **按变化采样的脏签名基线**（bug-batch 票 01 / R10）：`distance_bonus` 的输入签名
+        # （`projection.distance_fact_inputs`）上一次采样时的值。每步采一次，只有它变了才整桌
+        # 现算距离表。`None` = 还没采过（第一拍必现算）。
+        self._distance_seen: tuple[Any, ...] | None = None
 
         content = pack if pack is not None else load_content_pack()
         self.pack = content
@@ -408,9 +416,44 @@ class Session:
         if pending is None:
             self.pending_since = None
             self._pending_seq = None
+            self._armed_seq = None
         elif self._pending_seq != pending.seq:
             self.pending_since = now
             self._pending_seq = pending.seq
+            # 新询问 = 还没 arm 过；旧询问的 arm 记账不能顺延到它头上。
+            self._armed_seq = None
+
+    def arm_pending(self, now: float, seq: int | None) -> bool:
+        """把**当前询问**的倒计时起点重打到"面板刚上屏"的那一刻（票 05 / R13）。
+
+        ``seq`` 是客户端上屏的那一问；对不上当前挂起（已经答完 / 换了询问）⇒ 零动作。
+        同一询问**只重打一次**（``_armed_seq``）：幂等是硬约束——每次轮询都重打的话，
+        倒计时永远不会到点。返回是否真的重打了。
+        """
+        pending = self.pending
+        if seq is None or pending is None or pending.seq != seq:
+            return False
+        self.touch(now)
+        if self._armed_seq == seq:
+            return False
+        self.pending_since = now
+        self._armed_seq = seq
+        return True
+
+    def pause_pending(self, now: float, seconds: float) -> bool:
+        """离开牌桌**离开多久，倒计时就后推多久**（票 05 / R14 / Q15=A）。
+
+        ``pending_since`` 往后推 = 已用时间不增长 ⇒ 回来时剩余秒数与离开前一致（冻结）。
+        这只碰接入层的时钟戳：不进记录流、不动引擎、不改超时兜底本身。没有挂起询问 /
+        非正时长 ⇒ 零动作（无询问可暂停）。
+        """
+        self.touch(now)
+        if self.pending is None or self.pending_since is None:
+            return False
+        if not (seconds > 0):
+            return False
+        self.pending_since += seconds
+        return True
 
     def touch(self, now: float) -> None:
         """记一次接入层访问时刻（会话回收的唯一输入；时钟由调用方给）。"""
@@ -471,8 +514,8 @@ class Session:
     def sample_display(self, *, cadence: str = "view") -> None:
         """采一次**显示事实**（ui-live-refresh 票 02）：变了才追加一条，只增不减。
 
-        ``cadence`` 见 :func:`projection.display_fact_values`：驱动里每步用 ``"step"``
-        （只采便宜的键），每次响应用 ``"view"``（含 `distance_bonus` 这类整桌现算的）。
+        ``cadence`` 见 :func:`projection.display_fact_values`：驱动里每步用 ``"change"``
+        （便宜键 + 按变化采样的距离表），每次响应用 ``"view"``（全部）。
 
         采样面 = ``projection.PAYLOAD_KEYS`` 里声明了 ``fact`` 的键（装备区废除 / 状态标签 /
         手牌上限 / 距离增减 / 技能外观组件 / 遗物栏）。每条事实的形状是
@@ -485,17 +528,33 @@ class Session:
         - ``value`` = 载荷里的那一格**原样的值**（与 :func:`projection.visible_snapshot` /
           ``build_skills`` 同一批构造器）。
 
-        成本 ≈ 0.2 ms / 次（4 人局），每次 `_step` 一次；只读、不进记录流、不进侧车。
+        ``"change"`` 档的**脏签名**（bug-batch 票 01 / R10）：每步仍采一次，但整桌距离表
+        （≈0.3 ms）只在 :func:`projection.distance_fact_inputs` 变了之后才现算——"距离输入
+        可能变了"由那份只读签名回答，没变就整份跳过（值本来也没变，追不追加是同一件事）。
+        ``change`` / ``view`` 两档都会刷新基线（``view`` 档反正整份现算），故 ``view`` 拍之后
+        的第一次 ``change`` 不会白算一遍；``step`` 档不采距离，也就**不动**基线。
+
+        成本 ≈ 0.2 ms / 次（4 人局）＋ 脏签名 ≈10 µs / 步；只读、不进记录流、不进侧车。
         """
         if not self.track_display:
             return
         # 延迟导入：`projection` 在模块级反向依赖本模块（`Session` 的类型注解）。
-        from sgs_web.projection import display_fact_values
+        from sgs_web.projection import display_fact_values, distance_fact_inputs
 
+        recompute_distance = True
+        if cadence == "change":
+            inputs = distance_fact_inputs(self.engine.state)
+            recompute_distance = inputs != self._distance_seen
+            self._distance_seen = inputs
+        elif cadence == "view":
+            # `view` 档整份采：距离表照算，顺手把脏签名的基线挪到这一刻。
+            self._distance_seen = distance_fact_inputs(self.engine.state)
         records = self.engine.records
         seq = int(getattr(records[-1], "seq", 0) or 0) if records else 0
         try:
-            values = display_fact_values(self, cadence=cadence)
+            values = display_fact_values(
+                self, cadence=cadence, recompute_distance=recompute_distance
+            )
         except Exception as error:  # noqa: BLE001 - 显示事实是**刷新优化**，不许毁掉一局
             # 采样跑在 `Engine.run` 的 `stop_when` 里（每步一次）：这里抛出来会把驱动中断在
             # 一步中间，结算栈随即被破坏（实机踩到过：一条状态标签的构造器抛错，之后每个
@@ -560,7 +619,9 @@ class Session:
             # 问一次这段判据，故这里顺手采一次（只读、不改引擎状态、不影响停点）。不采的话
             # 没有 delta 的显示字段（装备区废除 / 状态标签 / 化身库）只能在 `commitView`
             # 刷新——一批 = 一个 AI 回合，用户看到的就是"要等到下一次询问"。
-            self.sample_display(cadence="step")
+            # bug-batch 票 01 / R10：这一档是 `change`——距离读数在**输入变化的那一步**就变，
+            # 但整桌现算只在脏签名变了之后付（不许塞进 `step`：成本乘批长）。
+            self.sample_display(cadence="change")
             return paused
 
         try:
@@ -647,6 +708,11 @@ class Session:
         """到点就代答一次，返回是否真的代答了（``choose`` 由 :mod:`sgs_web.timeout` 提供）。
 
         时钟**当参数传进来**：本模块不 import ``time``，超时判定因此可被注入测试。
+
+        代答是**接入层事实**（ADR-012：不进记录流）；这里把"给玩家看的那句话"一并写进
+        侧车日志（票 05 / R13）：``label`` = 提示条上的默认动作说明（
+        :func:`sgs_web.display.prompt_display`），``text`` = "已代为…"（
+        :func:`sgs_web.display.timeout_notice`）。前端只在提示区渲染 ``text``。
         """
         pending = self.pending
         if pending is None or self.timeout_seconds is None or self.pending_since is None:
@@ -656,11 +722,23 @@ class Session:
         action = choose(pending)
         self.engine.submit(action)
         self.timeouts += 1
+        # 延迟导入（与 `setup_snapshot` 同一条理由：display 会反向读询问模型，模块级导入
+        # 让本模块的导入顺序受接入层初始化次序影响，这里只在到点这一条冷路径上付一次）。
+        from sgs_web.display import prompt_display, timeout_notice
+
+        label = prompt_display(pending)["default_label"]
         self.log(
-            now, "timeout", seq=pending.seq, query_kind=pending.kind, answered=action.kind
+            now,
+            "timeout",
+            seq=pending.seq,
+            query_kind=pending.kind,
+            answered=action.kind,
+            label=label,
+            text=timeout_notice(label),
         )
         self.pending_since = None
         self._pending_seq = None
+        self._armed_seq = None
         self.drive()
         return True
 

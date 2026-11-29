@@ -41,7 +41,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.effects import CarrierKind, Modifier, ModifierContext, ModifierPoint
+from sgs.effects import (
+    DISTANCE_SIDE_KEY,
+    DISTANCE_SIDE_OBJECT,
+    CarrierKind,
+    Modifier,
+    ModifierContext,
+    ModifierPoint,
+)
 from sgs.timing import Timing
 
 from .catalog import Hook, SkillDef
@@ -182,9 +189,19 @@ def _distance_shortened(state: Any, ctx: ModifierContext, current: Any) -> Any:
     （`tests/test_relic_skills.py`）。下限 1 由 :func:`~sgs.effects.distance` 在管道之后夹住。
     ``ctx`` 在 ``distance_bonus`` 的只读汇总里会把某一侧换成 :data:`~sgs.effects.DISTANCE_NO_TARGET`
     （``-1``，不是座位）——这里只做**相等比较**、不索引座位，故哨兵天然不命中。
+
+    **读数侧只计一次**（bug-batch 票 01 §要做什么 7 / R15）：``distance_bonus`` 的两趟查询带
+    :data:`~sgs.effects.DISTANCE_SIDE_KEY` 标记，而这条修饰器**两向都成立**——主体侧那一趟
+    已经把它计进攻马槽，客体侧那一趟再计一次就会显示成 ``attack=-2``（实际每向 −1）。
+    故客体侧那一趟直接不回答。结算路径（:func:`~sgs.effects.distance`）**不带**这个标记
+    ⇒ 规则层两个方向照旧各 −1，本票只改显示。
     """
     del state
-    if ctx.owner == ctx.subject or ctx.owner == ctx.target:
+    if ctx.owner == ctx.subject:
+        return current - 1
+    if ctx.owner == ctx.target:
+        if ctx.flags.get(DISTANCE_SIDE_KEY) == DISTANCE_SIDE_OBJECT:
+            return current
         return current - 1
     return current
 

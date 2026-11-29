@@ -55,7 +55,15 @@ from sgs.resolution import Frame, invalidate_event_frame
 from sgs.state import GameState, MoveReason, SlotKind, Zone, ZoneRef
 from sgs.timing import Timing
 
-from .catalog import ActivationPlan, Hook, Seam, SeamKind, SkillDef, SkillInstance
+from .catalog import (
+    MATCH_OWNER_KEY,
+    ActivationPlan,
+    Hook,
+    Seam,
+    SeamKind,
+    SkillDef,
+    SkillInstance,
+)
 from .flow import FlowAnswers, PickCards, SkillFlow
 from .move_after import move_event
 
@@ -134,6 +142,30 @@ def _paoxiao_bonus_damage(state: GameState, ctx: ModifierContext, current: Any) 
     return current + PAOXIAO_BONUS
 
 
+def _paoxiao_consume_condition(host: Any, frame: Frame) -> bool:
+    """``DAMAGE_AFTER_TAKE`` 钩子的触发条件（bug-batch-2026q4 票 06 / R5-③）。
+
+    判据 = **这次伤害的来源就是本实例持有者** ∧ **渠道牌是【杀】族**——与给加伤的
+    :func:`_paoxiao_bonus_damage`、消费的 :func:`_paoxiao_consume_bonus` 同源。
+
+    旧实现把这三段自校写在 handler 里、``condition`` 缺省（``None``）⇒ 派发环在**任何
+    角色受到伤害**时都建一个候选：锁定技候选跑完就写一条发动事实，实机表现是"谁的【杀】
+    都闪一次咆哮"（用户 2026-11-29 报障）。条件在候选生成口挡掉别人 / 非【杀】的伤害，
+    handler 里的自校保留（同一判据两处读，防"候选被别处直接构造"）。
+
+    不读 ``skill_owner``：那是**回调执行期**才写的帧私有坐标，条件求值时还没有它；持有者
+    走 :data:`~sgs.skills.catalog.MATCH_OWNER_KEY`（条件求值前由匹配口写入）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    if owner is None or source is None or int(source) != int(owner):
+        return False
+    if frame.data.get("amount", 0) <= 0:
+        return False
+    card = frame.data.get("channel")
+    return card is not None and is_slash(behavior_for(card))
+
+
 def _paoxiao_consume_bonus(host: Any, frame: Frame) -> Any:
     """``DAMAGE_AFTER_TAKE`` 钩子：这次伤害真的发生了 ⇒ 消费掉【咆哮】②的标记。
 
@@ -151,6 +183,27 @@ def _paoxiao_consume_bonus(host: Any, frame: Frame) -> Any:
         return None
     host.set_paoxiao_bonus(source, False)
     return None
+
+
+def _paoxiao_announces_own_slash(host: Any, frame: Frame) -> bool:
+    """``USE_ON_USE`` 的公告谓词（bug-batch-2026q4 票 07 / R6）：**自己使用【杀】族**时播。
+
+    界张飞【咆哮】是纯修饰器（只有 ``COUNT_LIMIT`` / ``DAMAGE_BASE_AMOUNT`` 两条回调），
+    牌面没有"发动"一问。用户 2026-11-29 的口径是"每次张飞出杀飘字咆哮"⇒ 公告挂在
+    **使用帧**上，由一条**只公告**的钩子承担（空 handler + ``forced=True`` +
+    ``announce=True``），不改 ``modifiers``。
+
+    条件 = 使用者是持有者（:data:`MATCH_OWNER_KEY`）∧ 渠道牌是【杀】**族**
+    （:func:`~sgs.effects.is_slash` + :func:`~sgs.effects.behavior_for`）——不认牌名，
+    火 / 雷 / 转化 / 虚拟【杀】同族。``host`` 不用：谓词只读帧（公告由派发环落缓冲）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    if owner is None or source is None or int(source) != int(owner):
+        return False
+    card = frame.data.get("card")
+    return card is not None and is_slash(behavior_for(card))
 
 
 def _qicai_distance_limit(state: GameState, ctx: ModifierContext, current: Any) -> Any:
@@ -346,7 +399,25 @@ def limits_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
-            hooks=(Hook(Timing.DAMAGE_AFTER_TAKE, handler=_paoxiao_consume_bonus),),
+            # ② 的消费钩子补 condition 自校（bug-batch 票 06 / R5）：旧实现没有条件 ⇒
+            # **任何角色**受到伤害都建候选、都公告一次（"谁的【杀】都闪咆哮"）。本票只做
+            # 自校；"自己的【杀】"公告挂在票 07 的 `USE_ON_USE` 钩子上（见下一条），
+            # 这条消费钩子**不**加播 ⇒ 同一张【杀】只公告一次（使用帧那一次）。
+            hooks=(
+                Hook(
+                    Timing.USE_ON_USE,
+                    # 只公告钩子（票 07 / R6）：空 handler，效果 = `announce` 这一个声明。
+                    handler=lambda host, frame: None,
+                    condition=_paoxiao_announces_own_slash,
+                    forced=True,
+                    announce=True,
+                ),
+                Hook(
+                    Timing.DAMAGE_AFTER_TAKE,
+                    handler=_paoxiao_consume_bonus,
+                    condition=_paoxiao_consume_condition,
+                ),
+            ),
             seams=(Seam(SeamKind.SLASH_CANCELED, handler=_paoxiao_mark_bonus),),
             modifiers=(
                 Modifier(ModifierPoint.COUNT_LIMIT, _paoxiao_count_limit),

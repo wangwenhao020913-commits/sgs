@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "c918d4102b1cb0a138b1122c3b4abae76788555f988d195111ec0775c3bb6b81"
+FRAME_DIGEST = "cba8b23eea890e83e40e84b3e8a1295d56f434a9bc443a4d0a80805eb0039092"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -75,6 +75,11 @@ FRAME_DIGEST = "c918d4102b1cb0a138b1122c3b4abae76788555f988d195111ec0775c3bb6b81
 B 族项名 ``b|目标装备价值`` 由 §3.4 的"新 `Score.add` 项名自动扩键空间"覆盖（锚 1.0，不必回
 补表）；这是**行为改动**，不是特征层漏项——``test_the_breakdown_is_the_existing_breakdown_item_for_item``
 仍逐项对得上。
+
+**bug-batch 2026q4 票 03 的重录**：界郭嘉【遗计】迁到预发动后，AI 从「逐步问、选牌步
+``Pass``」变成「清单复合动作」（首选 ``self`` ⇒ 只摸两张、零分配），候选集合因此变了
+（``c918d410…`` → ``cba8b23e…``）。这是**行为改动**（技能接入形状变了），不是提取层
+项名 / 次序漂移——逐项对得上的那条断言仍然绿。
 """
 
 

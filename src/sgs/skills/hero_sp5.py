@@ -872,10 +872,14 @@ _FENGPO_DEF = SkillDef(
             flow=FENGPO_FLOW,
         ),
         # 本次使用结束：清掉"此牌 +X"的记账（被【闪】抵消 / 伤害被防止时也清）。
+        # 这是**簿记段**（bug-batch-2026q4 票 06 / R5）：只记账、没有可发动的形态 ⇒ 标
+        # `bookkeeping=True`，按链序静默跑且**永不公告**。改前它在结算收尾再公告一次，
+        # 被【闪】抵消后表现为"凤魄复飘"（实机报障）。
         Hook(
             Timing.RESOLVE_AFTER_END,
             handler=_fengpo_cleanup,
             forced=True,
+            bookkeeping=True,
             condition=_fengpo_cleanup_condition,
         ),
     ),

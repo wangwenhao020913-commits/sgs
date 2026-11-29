@@ -2047,8 +2047,18 @@ def _xinhan_probe_state() -> GameState:
     return state
 
 
-def _probe_state_for(skill_id: str) -> GameState:
-    """逐技能的正面对照局面（默认同一份；条件里有额外状态前提的单独给）。"""
+def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
+    """逐技能的正面对照局面（默认同一份；条件里有额外状态前提的单独给）。
+
+    ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
+    相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
+    """
+    if skill_id == "hero.jie_gongsunzan.yicong":
+        # bug-batch-2026q4 票 07：钩子顺序 = LIFE_DECREASE_AFTER（降侧）/ RECOVER_AFTER（升侧），
+        # 正面对照分别用"这一帧刚降到 2"与"这一帧刚回到 3"的一端。
+        state = _probe_state()
+        state.player(ME).hp = 2 if index == 0 else 3
+        return state
     if skill_id == "hero.feng_guanyu.danqi":
         return _danqi_probe_state()
     if skill_id == "hero.feng_guanyu.yiyun":
@@ -2821,6 +2831,31 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME, amount=1),
             _HookFrame(targets=(ME,), recovered_amount=1),
         ),
+        # bug-batch-2026q4 票 06：界张飞【咆哮】② 的 `DAMAGE_AFTER_TAKE` 消费钩子补了
+        # 条件自校（来源 = 持有者 ∧ 渠道牌是【杀】族；旧实现没有 `condition` ⇒ 任何角色
+        # 受到伤害都建候选、都写一条发动事实）。正面对照 = 自己的【杀】造成 1 点伤害；
+        # 把持有者换成座位 2 后 `source` 对不上 ⇒ 条件翻假。
+        #
+        # 票 07 / R6 再加一条 `USE_ON_USE` 只公告钩子（自己使用【杀】族 ⇒ 播一次）；
+        # 钩子顺序 = USE_ON_USE / DAMAGE_AFTER_TAKE，故探针第一帧是**使用帧**。
+        "hero.jie_zhangfei.paoxiao": (
+            _HookFrame(
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+            ),
+            _HookFrame(
+                source=ME,
+                amount=1,
+                channel=state.card(_PROBE_CHANNEL_SLASH),
+            ),
+        ),
+        # bug-batch-2026q4 票 07 / R6：界公孙瓒【义从】的两条只公告钩子（体力跨过 2）。
+        # 钩子顺序 = LIFE_DECREASE_AFTER（降侧）/ RECOVER_AFTER（升侧）；两帧的"我"都是
+        # 受事件的座位，正面局面见 :func:`_probe_state_for` 的体力一侧。
+        "hero.jie_gongsunzan.yicong": (
+            _HookFrame(target=ME, amount=1),
+            _HookFrame(targets=(ME,), recovered_amount=1),
+        ),
     }
 
 
@@ -2946,8 +2981,8 @@ def test_every_conditional_hook_goes_false_when_the_owner_is_someone_else() -> N
             f"{skill_id} 的带条件钩子 {len(hooks)} 条，探针给了 {len(frames)} 帧"
             "（每条带条件钩子都要有一段正 / 反断言）"
         )
-        host = _HookHost(_probe_state_for(skill_id))
-        for hook, frame in zip(hooks, frames):
+        for index, (hook, frame) in enumerate(zip(hooks, frames)):
+            host = _HookHost(_probe_state_for(skill_id, index))
             condition = hook.condition
 
             frame.data[MATCH_OWNER_KEY] = ME
@@ -3032,6 +3067,9 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.jie_huangyueying.jizhi": "零步技能",
     # M6 票 08：界【清俭】= 触发技能（MOVE_AFTER 钩子 + 两步流水线）
     "hero.jie_xiahoudun.qingjian": "触发技能",
+    # bug-batch 2026q4 票 03：界【遗计】从手写多轮改成**预发动流水线**（伤害后钩子 +
+    # 选项 / 两轮「选牌 → 选人」）⇒ 落「触发技能」格（钩子 + 非零步流水线）。
+    "hero.jie_guojia.yiji": "触发技能",
     # M6 票 14：界【反馈】共用【反馈】的一步流水线；界【突袭】是阶段体 + 座位步
     "hero.jie_simayi.fankui": "触发技能",
     "hero.jie_zhangliao.tuxi": "触发技能",
@@ -3128,9 +3166,9 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.jie_gongsunzan.yicong": "锁定技",
     "hero.jie_huatuo.jijiu": "转化技",
     # 多轮技能 12（手写帧内游标循环；flow_for is None；M6 票 01 的【刚烈】= 判定 → 选项 → 选牌，
-    # 票 02 的【洛神】= 可重复判定循环；票 15 的界【遗计】= 摸两张 → 逐张选择收牌人）
+    # 票 02 的【洛神】= 可重复判定循环；票 15 的界【遗计】曾在此格，bug-batch 2026q4 票 03
+    # 起迁成预发动流水线 ⇒ 移入「触发技能」格）
     "hero.guojia.yiji": "多轮技能",
-    "hero.jie_guojia.yiji": "多轮技能",
     "hero.xiahoudun.ganglie": "多轮技能",
     # M6 票 08：界【刚烈】是判定 → 红 / 黑分叉的手写多轮（与标准版整句重写）
     "hero.jie_xiahoudun.ganglie": "多轮技能",
@@ -3529,7 +3567,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-guanyu 票 01：锋·关羽【单骑】（别人的准备阶段钩子 + 选项步）⇒ 38 → 39。
     # qunying 票 05：群英包·「锋势」祢衡【舌剑】（A 族流水线 + 两条强制钩子）⇒ 39 → 40；
     # 【狂才】（结束阶段钩子 + 两步选项流水线）⇒ 40 → 41。
-    "触发技能": 41,
+    # bug-batch 2026q4 票 03：界【遗计】（受伤后钩子 + 五步预发动流水线）⇒ 41 → 42。
+    "触发技能": 42,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -3575,7 +3614,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2011-xusheng-chunhua 票 01：徐盛【破军】的**归还段**（标记载体的手写
     # TURN_END 强制钩子、无流水线）⇒ 20 → 21；票 03：界徐盛版的归还段 ⇒ 21 → 22。
     # mou-gong-tong 票 01：谋刘赪【掠影】【莺舞】（手写段机、无流水线）⇒ 22 → 24。
-    "多轮技能": 24,
+    # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移入「触发技能」格）⇒ 24 → 23。
+    "多轮技能": 23,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -3918,7 +3958,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
 
     multi_round = _shape_members("多轮技能")
     # yijiang-2011-xusheng-chunhua 票 01：徐盛【破军】的归还段（标记载体、手写钩子）⇒ 21。
-    assert len(multi_round) == 24
+    # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移出本格）⇒ 24 → 23。
+    assert len(multi_round) == 23
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -4058,8 +4099,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # mou-gong-tong 票 01：谋刘赪【掠影】【莺舞】（手写段机、无流水线）⇒ 外 112 → 114。
     # qunying 票 05：群英包·「锋势」祢衡【舌剑】（A 族一步流水线）/【狂才】（两步选项流水线）
     # ⇒ 内 144 → 146（外 115 不变）。
-    assert len(inside) == 146
-    assert len(outside) == 115
+    # bug-batch 2026q4 票 03：界【遗计】从手写多轮迁成预发动流水线 ⇒ 内 146 → 147、
+    # 外 115 → 114（同一技能只是从「多轮技能」格移到「触发技能」格）。
+    assert len(inside) == 147
+    assert len(outside) == 114
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

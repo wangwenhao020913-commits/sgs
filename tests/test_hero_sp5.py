@@ -49,6 +49,7 @@ from sgs.state import (
     ActivateSkill,
     EndPhase,
     Pass,
+    PlayCard,
     SelectCards,
     SelectOption,
     UseCard,
@@ -1177,3 +1178,71 @@ def test_tunjiang_is_not_offered_after_designating_another_seat():
     )
     assert engine.state.player(0).designated_other_this_turn is True
     assert script.queries == 0, "指定过其他角色 ⇒ 屯江不发动"
+
+
+class _DodgeAtSeatOne:
+    """座位 1 的脚本：能打出那张【闪】就打出，其余一律放弃。"""
+
+    def __init__(self, dodge: int) -> None:
+        self.dodge = int(dodge)
+
+    def respond(self, query):
+        if query.kind == "DODGE" and getattr(query, "actor", None) == 1:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and int(action.card.card_id) == self.dodge:
+                    return action
+        return PassPlayer().respond(query)
+
+
+def test_fengpo_announces_once_even_when_the_slash_is_dodged():
+    """【凤魄】发动 → 选加伤 → 被【闪】抵消 ⇒ 只公告一次（结算收尾的清理段静默）。
+
+    票 06 / R5-②：`RESOLVE_AFTER_END` 上的清理段是 ``forced=True`` 的**簿记段**
+    （只清"此牌 +X"的记账，牌面没有可发动的形态）⇒ 标 ``bookkeeping=True``，
+    **永不公告**。改前它每结算收尾一次就再闪一次（实机报障：被【闪】抵消后再飘）。
+    判据落在"公告"的两条公共事实上：记录流里恰好一条已接受的 ``ActivateSkill``、
+    引擎发动缓冲里没有凤魄。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    seats = [
+        SeatSpec(hero=MAYUNLU, hand=(slash,), hp=4, hp_max=4),
+        SeatSpec(hand=(dodge,)),
+    ]
+    state = _state(seats, deck=deck_excluding(PACK, slash, dodge))
+    engine = Engine.from_state(state, seed=21)
+    script = _FengpoScript(state.card(slash), 1, FENGPO_DAMAGE)
+    players = [script, _DodgeAtSeatOne(dodge)]
+    run_queries(
+        engine,
+        players,
+        lambda e: (
+            e.pending is not None
+            and e.pending.kind == "PLAY_PHASE"
+            and e.pending.actor == 0
+            and script.used
+            and e.state.player(0).fengpo_bonus is None
+        ),
+    )
+
+    assert script.activation_queries == 1, "只问一次『是否发动』"
+    assert script.option_queries == 1, "选加伤那一项"
+    assert engine.state.player(1).hp == 4, "前提：这张【杀】被【闪】抵消，没造成伤害"
+
+    accepted = [
+        record.action
+        for record in engine.records
+        if getattr(record, "kind", None) == "action"
+        and getattr(record, "accepted", False)
+        and isinstance(record.action, ActivateSkill)
+        and record.action.skill_id == FENGPO
+    ]
+    assert len(accepted) == 1, "询问型激活的公告仍是一次（不变）"
+    assert [event.skill_id for event in engine.skill_activations if event.skill_id == FENGPO] == [], (
+        "结算收尾的清理段静默（改前它会再写一条发动事实 = 再闪一次）"
+    )
+
+    cleanup = [hook for hook in CATALOG[FENGPO].hooks if hook.timing is Timing.RESOLVE_AFTER_END]
+    assert len(cleanup) == 1 and cleanup[0].bookkeeping and cleanup[0].forced, (
+        "清理段必须是 forced + bookkeeping（簿记段的静默由声明承担，不靠形状猜）"
+    )

@@ -223,6 +223,32 @@ def test_sidi_is_not_offered_when_both_decks_are_empty():
     assert _sidi_place_condition(host, frame) is False, "没有牌可放 ⇒ 候选阶段就不产出"
 
 
+def test_sidi_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：司敌①放牌而两堆皆空 ⇒ ``both_decks_empty`` 平局。
+
+    条件侧已经挡住"两堆皆空"的候选（上一条），故这里**直调效果本体**证明入口兜底也不漏判；
+    旧实现 ``if not cards: return`` 静默不落区、游戏继续。
+    """
+    from sgs.skills.hero_zone import _sidi_place
+
+    state = _state()
+    state.deck.clear()
+    state.discard.clear()
+    engine = Engine(state, seed=1)
+    frame = _place_frame(state, source=0, card_id=DODGE[0])
+
+    _sidi_place(engine, frame)
+
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert not state.player(0).hero_cards, "平局后不落「司敌」区"
+
+
 # ---------------------------------------------------------------------------
 # ② 别的角色的出牌阶段开始时：移去一张（玩家自选）→ 其本阶段【杀】上限 −1
 # ---------------------------------------------------------------------------

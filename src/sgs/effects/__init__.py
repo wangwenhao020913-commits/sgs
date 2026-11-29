@@ -11,6 +11,9 @@
 
 from .actions import (
     DISTANCE_NO_TARGET,
+    DISTANCE_SIDE_KEY,
+    DISTANCE_SIDE_OBJECT,
+    DISTANCE_SIDE_SUBJECT,
     DistanceBonus,
     EFFECTIVENESS,
     NEED_CARD_FLOOR_KEY,
@@ -127,6 +130,9 @@ from .primitives import (
 __all__ = (
     "CARD_BEHAVIORS",
     "DISTANCE_NO_TARGET",
+    "DISTANCE_SIDE_KEY",
+    "DISTANCE_SIDE_OBJECT",
+    "DISTANCE_SIDE_SUBJECT",
     "Demand",
     "DistanceBonus",
     "DODGE_RESPONSE_CARD",

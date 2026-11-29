@@ -859,6 +859,40 @@ def test_jie_luoyi_without_a_qualified_card_skips_the_question_and_discards_the_
     assert len(revealed) == 3, "亮出三张是公开事实（三条 card_reveal）"
 
 
+def test_jie_luoyi_ends_in_a_draw_when_both_decks_are_short():
+    """票 11 / R3：亮出三张而两堆合计只有两张 ⇒ ``both_decks_empty`` 平局。
+
+    旧实现 ``peek_deck(3)`` 只拿到两张也照亮、照问；用户 2026-11-29 裁定
+    「所有情况下的短牌必须判平局」⇒ 平局后不亮牌、不发「是否获得」，也不跑基础摸牌
+    （终局记录必须是流里最后一条）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_xuchu"), SeatSpec()],
+        deck=(60, 61),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    player = _LuoyiPlayer()
+
+    _run(engine, [player, Scripted()], lambda e: e.finished)
+
+    assert player.queries, "技能照常被问过发动"
+    assert player.options == [], "平局后不再问「是否获得」"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert (tail.kind, tail.result, tail.reason) == (
+        "game_end",
+        "draw",
+        "both_decks_empty",
+    )
+    assert not [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_reveal"
+    ], "平局后不亮牌"
+
+
 def test_jie_luoyi_reveals_wait_for_the_gain_question_to_be_answered():
     """亮出的三张必须挂在**承载这次询问的帧**上，问完才 `pop`。
 

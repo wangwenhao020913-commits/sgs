@@ -76,6 +76,7 @@ __all__ = [
     "FlowBranch",
     "FlowCancel",
     "FlowEffect",
+    "FlowPrelude",
     "FlowStep",
     "PickCards",
     "PickOption",
@@ -124,6 +125,19 @@ def option_seat(action: Any) -> int:
     return int(action.choice.removeprefix(SEAT_PREFIX))
 
 
+WhenPredicate = Callable[[GameState, Any, int, "FlowAnswers"], bool]
+"""步骤的**参加谓词**（bug-batch 2026q4 票 03；缺省 ``None`` = 恒参加）。
+
+``(state, frame, owner, 已收集的答案) -> bool``：``False`` = 这一步**在这一次里不存在**——
+不是"取消整条流水线"（取消仍只由叶子步骤的三态表达），而是"这一份清单 / 这一次逐步询问
+里没有它"，答案里也不要求它。首个载体 = 界郭嘉【遗计】（选项步决定后面四步要不要出场，
+第一轮选了两张则第二轮不存在）。
+
+**唯一求值点是 :func:`flow_steps`**：执行器 / 清单候选 / 复合动作校验器 / 步骤预览都读
+它返回的那一份序列，不在别处再判一次 ``when``——否则"清单没有这一步、校验器却要求它"
+这类漂移不会被任何测试抓住。
+"""
+
 FlowAnswers = Mapping[str, object]
 """流水线收集到的答案：键 = 步骤键。
 
@@ -163,6 +177,27 @@ SeatBound = int | Callable[[GameState, Any, int, FlowAnswers], int]
 
 FlowEffect = Callable[[Any, Any, FlowAnswers], Any]
 """流水线效果：``(host, frame, answers) -> Control``；只在**所有步骤提交后**跑一次。"""
+
+FlowPrelude = Callable[[Any, Any], Any]
+"""**发动时**、步骤之前的回调：``(host, frame) -> Control``（bug-batch 2026q4 票 10）。
+
+它服务的唯一形状是"**副作用在清单的牌池之前**"：界郭嘉【遗计】的「你可以摸两张牌，然后
+你可以交给…」——两张牌必须先摸进手牌，清单的选牌步才铺得出它们（0 张手牌时也才发得动）。
+
+**调用点**（`catalog._run_preludes` / `_run_item`，两处都只碰 ``flow.prelude is not None``
+的流程，既有 145 条技能一字不变）：
+
+- 派发环在**这一候选被接受之后**、发带清单的「是否发动」询问**之前**调一次（bug-batch
+  票 12：拒绝发动 = 零摸牌，故它不跑在询问前；接受之后它才发生，清单的牌池因此仍是
+  摸牌后的那一份 —— 派发环把带 ``prelude`` 的候选拆成"先问是否发动 → 跑本回调 → 再问
+  带清单"两问）；
+- 执行器在 `run_flow` 之前再调一次（强制段 / 复合动作路径），由回调自己的**帧私有守卫**
+  保证只发生一次；`"stay"` 表示这一段里挂起了，调用方必须原样上抛。
+
+**它必须幂等**（与 ``on_commit`` 同一条纪律）：询问挂起 / effect 挂起后的续跑都会重新走到
+调用点，回调要在帧私有数据里记下"已经跑过"。它**不是**第二个 ``effect``：不许在这里发
+询问（挂起是可以的：摸牌会内联派发"获得牌后"的钩子），也不许读 ``answers``（步骤还没问）。
+"""
 
 FlowCancel = Callable[[Any, Any], None]
 """步骤集合**取消**时的收尾：``(host, frame) -> None``（qunying 票 10 的加法）。
@@ -284,6 +319,13 @@ class PickCards:
     可调用档收 ``(state, frame, owner, answers)``：区键与应答者 / 前序答案有关时用它。
     """
 
+    when: WhenPredicate | None = None
+    """这一步**参不参加**这一次（:data:`WhenPredicate`；缺省 ``None`` = 恒参加）。
+
+    ``False`` ⇒ 这一份清单里没有它、复合动作不要求它的答案、执行器跳过它、预览越过它。
+    唯一求值点 = :func:`flow_steps`（四处读者同源）；首个载体是界【遗计】的第二轮。
+    """
+
     def __post_init__(self) -> None:
         """``seats``（跨座位公开区）与 ``hero_zone``（武将牌上的牌）互斥：两种面不能叠。"""
         if self.seats is not None and self.hero_zone is not None:
@@ -323,6 +365,8 @@ class PickProvide:
     key: str = "card"
     cache_key: str | Callable[[Any], str] | None = None
     actor: ActorRef = None
+    when: WhenPredicate | None = None
+    """这一步**参不参加**这一次（:data:`WhenPredicate`；缺省 ``None`` = 恒参加）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +399,8 @@ class PickSeats:
     optional: bool = True
     key: str = "seat"
     actor: ActorRef = None
+    when: WhenPredicate | None = None
+    """这一步**参不参加**这一次（:data:`WhenPredicate`；缺省 ``None`` = 恒参加）。"""
 
 
 OptionChoices = (
@@ -406,6 +452,9 @@ class PickOption:
     ``legal_actions`` 剔除）——首个消费者 =【谦逊】效果② 的目的地（用户第二轮裁定
     「不能指定为合法目标，**直接置灰**」）。
     """
+
+    when: WhenPredicate | None = None
+    """这一步**参不参加**这一次（:data:`WhenPredicate`；缺省 ``None`` = 恒参加）。"""
 
 
 ArrangeCount = int | Callable[[GameState, Frame], int]
@@ -504,13 +553,18 @@ class TwoRowArrange:
       （:meth:`Engine.ask_arrange` 的 ``ArrangeCards`` 合法性检查）。
       ``reorder=False``：界面上**只能上下交换、行内不可调序**（用户 2026-11-04 Q4：
       手牌顺序与星顺序都没有影响）。
+
+    ``watched=True`` 是**第三个来源档**（bug-batch 2026q4 票 02；首个载体 = 诸葛瞻【罪论】）：
+    牌由**观看牌堆顶**得来，由 :func:`_flow_step_arrange` 调 ``Engine.need_deck_cards(count)``
+    取（弃牌堆洗混补足 = R3；两堆合计仍不足 ⇒ 判 ``both_decks_empty`` 平局，照【涉猎】）。
+    这一档不能再给 ``cards``（牌不是规格自己算的），声明冲突在构造时就抛错。
     """
 
     count: ArrangeCount
     top: ArrangeCount
-    cards: Callable[[GameState, Any], tuple[CardRef, ...]]
     top_label: str
     bottom_label: str
+    cards: Callable[[GameState, Any], tuple[CardRef, ...]] | None = None
     enumerate_candidates: bool = False
     reorder: bool = False
     starts_on_top: bool = False
@@ -519,6 +573,18 @@ class TwoRowArrange:
     缺省 `False` = 按 ``top`` / ``bottom`` 先把两行铺开（【七星】的姿态：上行本来就是「星」）。
     罪论要的是"上排三张、下排 X 个空槽、必须自己把 X 张移下去"，故声明 ``True``。
     """
+
+    watched: bool = False
+    """牌由**观看牌堆顶**得来（``count`` 张，走 ``peek_deck``）；``cards`` 必须为空。"""
+
+    def __post_init__(self) -> None:
+        """来源档二选一：``watched`` 与 ``cards`` 不能同时声明、也不能都不声明。"""
+        if self.watched and self.cards is not None:
+            raise ValueError(
+                "TwoRowArrange: watched=True 时牌由 peek_deck 提供，不要再给 cards"
+            )
+        if not self.watched and self.cards is None:
+            raise ValueError("TwoRowArrange: 不给 cards 就必须声明 watched=True")
 
     def count_of(self, state: GameState, frame: Any) -> int:
         """本次面内张数（可调用档在这里求值）。"""
@@ -531,7 +597,12 @@ class TwoRowArrange:
         return int(value(state, frame) if callable(value) else value)
 
     def cards_of(self, state: GameState, frame: Any) -> tuple[CardRef, ...]:
-        """这一面要摆的牌（**顺序即两行的初始顺序**：先上排、后下排）。"""
+        """这一面要摆的牌（**顺序即两行的初始顺序**：先上排、后下排）。
+
+        只给 ``watched=False`` 的档用；``watched=True`` 的牌由执行器走 ``peek_deck``。
+        """
+        if self.cards is None:  # pragma: no cover - ``__post_init__`` 已经挡住
+            raise ValueError("TwoRowArrange: watched=True 的牌由 peek_deck 提供，没有 cards")
         return tuple(self.cards(state, frame))
 
     def split_point(self, count: int) -> int | None:
@@ -649,6 +720,11 @@ class SkillFlow:
       续跑是**重新进入同一个 op** ⇒ ``on_commit`` 会被**重复调用**。当前唯一消费者
       ``active._mark_phase`` 落的是幂等 OR 位，故安全；后来者若在这里做"只能发生一次"的
       副作用，必须自带帧私有守卫（`CODING_STANDARDS.md` §3「会挂起的操作必须幂等」）。
+    - **``prelude`` 是唯一的"步骤之前"出口**（bug-batch 票 10）：它跑在**清单的牌池之前**
+      （票 12 起：这一候选**被接受之后**、带清单的那一问之前调一次），因此它产生的副作用
+      **不随取消回退** —— 界【遗计】的「取消 / 留给自己 ⇒ 零 PUT、保留摸到的两张」正是
+      这一档；而「拒绝发动」在那之前就结束了，**零摸牌**。不声明 ``prelude`` 的流程
+      （既有 145 条）"取消 = 零副作用"一字不变。
 
     **边界：本语言没有"循环 / 每轮提交"步骤**（票 16）。任一步答 ``Pass`` 都只意味着
     *取消整条流水线*（零副作用），没有"停循环但不回滚已提交轮"这第二档出口；逐轮提交由
@@ -679,6 +755,19 @@ class SkillFlow:
     发动）。一个**事件**的流水线如果需要"取消只作废这个事件、不回退它之前已经结算的事件"
     （首个消费者 =【谦逊】的效果事件：代价已由上一个事件付清），把收尾写在这里。收尾只许
     写簿记位（关闭窗口 / 记消耗），**不**搬牌、**不**发询问、**不**记效果位。
+    """
+
+    prelude: FlowPrelude | None = None
+    """**发动时**、步骤之前的一段副作用（bug-batch 2026q4 票 10；缺省 ``None`` = 无）。
+
+    首个（也是今天唯一的）消费者 = 界郭嘉【遗计】的「摸两张牌」：摸牌必须在**清单的牌池
+    计算之前**发生（新摸的两张要能被选、0 张手牌时清单才非空），故派发环在这一候选**被
+    接受之后**、发带清单的那一问**之前**调它一次（票 12 的两段式询问）；取消 / 选
+    「留给自己」**不回退**它（保留摸到的两张，只保证零 PUT），而拒绝发动根本走不到这里。
+
+    与 :attr:`effect` / :attr:`on_cancel` 的分工：本字段只服务"先发生、再问"的那一段；
+    逐张搬牌仍在 :attr:`effect` 里（步骤提交之后）。两处都**必须幂等**——续跑会重复走到
+    调用点，见 :data:`FlowPrelude`。
     """
 
     def __post_init__(self) -> None:
@@ -743,13 +832,26 @@ class SkillFlow:
                         )
 
 
-def flow_steps(flow: SkillFlow) -> tuple[FlowStep, ...]:
-    """这条流水线的**全部叶子步骤**（分支子步按**声明**展开，不按答案）。
+def flow_steps(
+    flow: SkillFlow,
+    state: GameState | None = None,
+    frame: Any = None,
+    owner: int | None = None,
+    answers: FlowAnswers | None = None,
+) -> tuple[FlowStep, ...]:
+    """这条流水线的**叶子步骤**（分支子步按**声明**展开，不按答案）。
 
     与执行器 / 清单不同：这里不读前序答案，故「两步分支都可能出现的步骤」都会出现。
     用途是**声明期的机械核对**——ai-view 票 05 的可见性表必须覆盖每个步骤键，而覆盖
     不能靠跑一局碰运气。``FlowBranch`` 自己的 ``key`` 是"按哪一步的答案分叉"，不是
     一个可被作答的步骤，故不返回。
+
+    **语境档**（bug-batch 2026q4 票 03）：给出 ``state`` / ``owner`` 时，``when`` 谓词也在
+    这里求值——``False`` 的步骤**不返回**（"这一份清单里没有它"）。四个读者（执行器
+    :func:`run_flow`、清单候选 :func:`manifest`（经 :func:`_card_options` 等池回调）、
+    复合动作校验器 :func:`_assign_activation`、预览 :func:`preview_step`）都只读这个
+    返回序列，故"清单没有这一步、校验器却要求它"不可能发生。缺 ``state`` / ``owner``
+    （声明期工具、可见性表）时 ``when`` 不可判 ⇒ 返回全部叶子，与旧行为逐字相同。
     """
     leaves: list[FlowStep] = []
     for step in flow.steps:
@@ -758,7 +860,32 @@ def flow_steps(flow: SkillFlow) -> tuple[FlowStep, ...]:
                 leaves.extend(substeps)
             continue
         leaves.append(step)
-    return tuple(leaves)
+    if state is None or owner is None:
+        return tuple(leaves)
+    given = dict(answers or {})
+    base = frame if frame is not None else _ActivationFrame()
+    framed = _with_answers(base, given)
+    out: list[FlowStep] = []
+    for step in leaves:
+        when = getattr(step, "when", None)
+        if when is not None and not when(state, framed, owner, given):
+            continue
+        out.append(step)
+    return tuple(out)
+
+
+def _active_step_keys(
+    flow: SkillFlow, state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> frozenset[str]:
+    """``answers`` 此刻**参加**的步骤键（唯一求值点 :func:`flow_steps` 的薄读取口）。
+
+    执行器 / 校验器 / 预览只拿它做成员判定——``when`` 的求值仍然只在 :func:`flow_steps`
+    一处，这里不重判。``FlowBranch`` 是组合子、不是可作答的叶子，故不在集合里（执行器按
+    既有的展开路径处理它）。
+    """
+    return frozenset(
+        step.key for step in flow_steps(flow, state, frame, owner, answers)
+    )
 
 
 def _resolve_actor(
@@ -1649,26 +1776,38 @@ def _flow_step_arrange(
 ) -> tuple[str, object]:
     """跑一步排列：看牌（**首跑**）→ ``ARRANGE`` 询问 → ``ArrangeCards`` 原样回传。
 
-    看牌走 :meth:`Engine.peek_deck`（授予可见性，不搬牌）；重入时读帧私有缓存
+    看牌走 :meth:`Engine.need_deck_cards`（授予可见性、不搬牌；两堆合计仍不足 ⇒
+    ``both_decks_empty`` 平局并终止，R3 / 用户 2026-11-29 裁定），重入时读帧私有缓存
     （:data:`ARRANGE_CARDS_KEY`），故重洗副作用与 ``deck_shuffle`` delta **只发生一次**。
 
-    两堆皆空 ⇒ ``"cancel"``：不发零张的排列询问、``effect`` 不跑（迁移前
-    ``arrange.guanxing_handler`` 的空牌短路）。切分固定时由 ``spec.split_point`` 给出唯一
-    合法的置顶张数，候选生成据此收口（``effects/actions.py::_arrange``）。
+    平局走 :meth:`Engine.need_deck_cards` 的**唯一**判据（票 11 起不再由本执行器自己写
+    ``check_game_end``）：不发明知张数不足的排列询问、``effect`` 不跑；判定只在**首跑段**
+    里做（``finish`` 之后本来也不会重入）。``count == 0`` 的"这次一张都不需要排"仍只取消、
+    不判平局。切分固定时由 ``spec.split_point`` 给出唯一合法的置顶张数，候选生成据此收口
+    （``effects/actions.py::_arrange``）。
     """
     actor = _flow_actor(step, host.state, frame, owner, answers)
     cache = frame.data.setdefault(ARRANGE_CARDS_KEY, {})
     spec = step.spec
     if isinstance(spec, TwoRowArrange):
-        # 两行交换（huo-shenzhugeliang 票 02）：牌由规格自己回答，不碰牌堆。
+        # 两行交换（huo-shenzhugeliang 票 02 / bug-batch 2026q4 票 02）：牌有两个来源档——
+        # ``cards`` 自己回答（七星：星 + 手牌，不碰牌堆），或 ``watched=True`` 观看牌堆顶
+        # （罪论：``need_deck_cards`` 在牌堆不够时把弃牌堆洗混补足，见 R3）。
         if ask_owner not in cache:
             # 首跑：牌面与上排张数**一起**定格；声明一致性（count == 牌面张数、top 在面内）
             # 也只在这里核一次——重入时牌堆可能已经变了（见 ``TWO_ROW_TOP_KEY``）。
-            cards = tuple(spec.cards_of(host.state, frame))
+            count = spec.count_of(host.state, frame)
+            if spec.watched:
+                watched = host.need_deck_cards(frame, count)
+                if watched is None:
+                    return "cancel", None
+                cards = tuple(watched)
+            else:
+                cards = tuple(spec.cards_of(host.state, frame))
+            cache[ask_owner] = cards
             top = spec.top_of(host.state, frame)
             if spec.count_of(host.state, frame) != len(cards) or not 0 <= top <= len(cards):
                 raise ValueError("TwoRowArrange 的张数 / 上排张数与实际牌面不符（声明写错了）")
-            cache[ask_owner] = cards
             frame.data.setdefault(TWO_ROW_TOP_KEY, {})[ask_owner] = top
         cards = cache[ask_owner]
         if not cards:
@@ -1689,7 +1828,13 @@ def _flow_step_arrange(
         count = spec.count
         if callable(count):
             count = count(host.state, frame)
-        cache[ask_owner] = host.peek_deck(frame, int(count))
+        count = int(count)
+        cards = host.need_deck_cards(frame, count)
+        if cards is None:
+            # R3（票 11）：与 ``TwoRowArrange(watched=True)`` 同一条入口 —— 观星 / 界观星 /
+            # 恂恂都走这里；``count == 0`` 时入口返回空、不会判平局（后面按"没牌"取消）。
+            return "cancel", None
+        cache[ask_owner] = tuple(cards)
     cards = cache[ask_owner]
     if not cards:
         return "cancel", None
@@ -1979,20 +2124,6 @@ def _prior_contexts(
     return [dict(zip(keys, combo)) for combo in product(*per_step)]
 
 
-def _when_texts(
-    domains: list[tuple[FlowStep, tuple[object, ...]]], combo: Mapping[str, object]
-) -> tuple[str, ...]:
-    """一个前序组合 → ``StepPool.when``（按步骤顺序摊平；多选答案摊成一串）。"""
-    texts: list[str] = []
-    for step, _values in domains:
-        value = combo[step.key]
-        if isinstance(value, tuple):
-            texts.extend(_answer_text(step, item) for item in value)
-        else:
-            texts.append(_answer_text(step, value))
-    return tuple(texts)
-
-
 def _pool_rows(
     rows: list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]],
     *,
@@ -2161,20 +2292,74 @@ def manifest(
 
     steps: list[Step] = []
     domains: list[tuple[FlowStep, tuple[object, ...]]] = []
+    given: FlowAnswers = dict(
+        (getattr(base, "data", {}) or {}).get("preactivation_answers") or {}
+    )
+    """**已经答过的前缀**（bug-batch 2026q4 票 03）：帧私有 ``preactivation_answers``。
+
+    清单在"玩家已经选了几步"的语境下再渲染时（续跑 / 快照 / 测试），``when`` 必须按这份
+    前缀判：例如界【遗计】第一轮已经选了两张 ⇒ 第二轮的两步**不在这一份清单里**。没有
+    这份前缀时（查询刚发出）按前序组合枚举，两步都还在。
+    """
 
     def probe_answers() -> FlowAnswers:
-        return {
-            step.key: _answer_shape(step, values[0])
-            for step, values in domains
-            if values
-        }
+        out: dict[str, object] = {}
+        for step, values in domains:
+            if step.key in given:
+                out[step.key] = given[step.key]
+            elif values:
+                out[step.key] = _answer_shape(step, values[0])
+        return out
 
     def answer_map(combo: Mapping[str, object]) -> FlowAnswers:
-        return {
-            step.key: _answer_shape(step, combo[step.key])
-            for step, _values in domains
-            if step.key in combo
-        }
+        out: dict[str, object] = {}
+        for step, _values in domains:
+            if step.key in given:
+                out[step.key] = given[step.key]
+            elif step.key in combo:
+                out[step.key] = _answer_shape(step, combo[step.key])
+        return out
+
+    def combo_matches(combo: Mapping[str, object]) -> bool:
+        """这个前序组合与**已答前缀**一致吗（``when`` 按前缀判时只留一致的组合）。"""
+        for step, _values in domains:
+            if step.key in given and step.key in combo:
+                if _answer_shape(step, combo[step.key]) != given[step.key]:
+                    return False
+        return True
+
+    def participates(step: FlowStep, combo: Mapping[str, object]) -> bool:
+        """这一步在这个前序组合下参加吗（唯一求值点 = :func:`flow_steps`）。"""
+        answers = answer_map(combo)
+        return step.key in _active_step_keys(
+            flow, state, _with_answers(base, answers), owner, answers
+        )
+
+    def active_when_texts(combo: Mapping[str, object]) -> tuple[str, ...]:
+        """这个组合下**真正答过的前缀**（``StepPool.when`` 的键；按步骤顺序摊平）。
+
+        与"把所有前序答案摊平"的旧写法差别只有一处：遇到第一个**不参加**的步骤就停——
+        后面的步骤既然不存在，玩家就不会有它们的答案（客户端的前缀里也没有）。这服务的
+        正是 ``when`` 条件步的空行（界【遗计】选了"留给自己"之后，后面四步的行键都是
+        ``("self",)``，而不是带着根本没答过的牌 id）。
+        """
+        texts: list[str] = []
+        answers: dict[str, object] = {}
+        mapping = answer_map(combo)
+        for prior, _values in domains:
+            if prior.key not in _active_step_keys(
+                flow, state, _with_answers(base, answers), owner, answers
+            ):
+                break
+            if prior.key not in mapping:
+                continue
+            value = mapping[prior.key]
+            answers[prior.key] = value
+            if isinstance(value, tuple):
+                texts.extend(_answer_text(prior, item) for item in value)
+            else:
+                texts.append(_answer_text(prior, value))
+        return tuple(texts)
 
     # 待渲染的步骤（qunying 票 03b）：``(步骤, 分支门, 该段的前序域, 清单 order)``。
     # 顶层步共享同一个前序域 list；``FlowBranch`` 的每个分支**复制**一份自己的域（分支子步
@@ -2216,6 +2401,9 @@ def manifest(
         if _flow_actor(step, state, _with_answers(base, answers), owner, answers) != owner:
             break
         combos = _prior_contexts(domains)
+        if given:
+            # 已答前缀只留与它一致的前序组合：``when`` 因此按"玩家真的选了什么"判。
+            combos = [combo for combo in combos if combo_matches(combo)]
         if gate is not None:
             # 前序组合里的代表值是**单值元组**（选项步恒 1 个答案）⇒ 按"在不在这一格里"判。
             combos = [
@@ -2225,15 +2413,32 @@ def manifest(
                 # 这个分支此刻不可选（选项不在前序步的闭集里 / 已被用过）⇒ 子步一步都不出现。
                 # 与"该行没有候选"不同：那是这条分支存在但此刻填不出答案，由下面的各块裁决。
                 continue
+        # ``when``（bug-batch 2026q4 票 03）：这一步在所有前序组合下都不参加 ⇒ **这一份
+        # 清单里根本没有它**（不加行、不进前序域）。只有一部分组合参加 ⇒ 不参加的那些组合
+        # 给一条**空行**（``options=()``、座位步 ``max=0``）：读侧据此知道"这一步在这个前缀
+        # 下不存在"（AI 填表据此跳过它；预览 / 执行器 / 校验器另走 ``flow_steps``），而
+        # 清单本身仍要把这一步列出来——玩家先看到五步，选了"留给自己"之后后面四步才逐行
+        # 落空。整步都不参加时连行都没有（"这一份清单里没有它"的强形态）。
+        live_flags = [participates(step, combo) for combo in combos]
+        if not any(live_flags):
+            continue
+        conditional = not all(live_flags)
         multi_prior = any(
             _step_max(prior) is None or (_step_max(prior) or 0) > 1
             for prior, _ in domains
         )
-        rows: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        rows: list[
+            tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], int | None]
+        ] = []
         values: list[object] = []
 
         if isinstance(step, PickCards):
-            for combo in combos:
+            for combo, live in zip(combos, live_flags, strict=True):
+                when = active_when_texts(combo) if combo else ()
+                if not live:
+                    # 这一步在这个前缀下不参加（``when``）：空行 + ``max=0`` = "没有要选的"。
+                    rows.append((when, (), (), 0))
+                    continue
                 answers = answer_map(combo)
                 framed = _with_answers(base, answers)
                 face = _resolve_face(step.face, state, framed, owner, answers)
@@ -2252,20 +2457,19 @@ def manifest(
                 )
                 if not hidden and len(options) < step.lo:
                     return ()
-                when = _when_texts(domains, combo) if combo else ()
-                rows.append((when, tuple(str(card_id) for card_id in options), ()))
+                rows.append((when, tuple(str(card_id) for card_id in options), (), None))
                 values.extend(options)
             # 前序是多选步时，``when`` 只能按**单个**选项取键；若池确实随它变，
             # 逐选项行就与"选中的那几张"对不上 ⇒ 退化成一行空候选（校验器仍按真池裁决）。
-            if multi_prior:
+            if multi_prior and not conditional:
                 if (
                     not rows
-                    or len({(options, disabled) for _when, options, disabled in rows}) > 1
+                    or len({(options, disabled) for _when, options, disabled, _m in rows}) > 1
                 ):
                     return ()
-                if gate is None:
-                    rows = [((), rows[0][1], rows[0][2])]
-            widths = [len(options) for _when, options, _disabled in rows]
+                if gate is None and not conditional:
+                    rows = [((), rows[0][1], rows[0][2], rows[0][3])]
+            widths = [len(options) for _when, options, _disabled, _m in rows]
             maximum = (
                 min(step.hi, max(widths, default=0))
                 if step.hi is not None
@@ -2282,7 +2486,9 @@ def manifest(
                     zones=step.zones,
                     min=step.lo,
                     max=maximum,
-                    pool=_pool_rows(rows, collapse=gate is None),
+                    pool=_seat_pool_rows(
+                        rows, collapse=gate is None and not conditional
+                    ),
                     order=order,
                     wording=wording(step),
                 )
@@ -2297,7 +2503,11 @@ def manifest(
                 tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], int | None]
             ] = []
             bounds: list[tuple[int, int]] = []
-            for combo in combos:
+            for combo, live in zip(combos, live_flags, strict=True):
+                when = active_when_texts(combo) if combo else ()
+                if not live:
+                    seat_rows.append((when, (), (), 0))
+                    continue
                 answers = answer_map(combo)
                 framed = _with_answers(base, answers)
                 pool = tuple(
@@ -2310,7 +2520,6 @@ def manifest(
                     bounds.append((lo, hi))
                 if not pool and not domains:
                     return ()
-                when = _when_texts(domains, combo) if combo else ()
                 seat_rows.append(
                     (
                         when,
@@ -2320,7 +2529,7 @@ def manifest(
                     )
                 )
                 values.extend(pool)
-            if multi_prior:
+            if multi_prior and not conditional:
                 shapes = {
                     (options, disabled, row_max)
                     for _when, options, disabled, row_max in seat_rows
@@ -2329,7 +2538,7 @@ def manifest(
                     seat_rows = []
                 elif len(shapes) > 1:
                     seat_rows = []
-                elif gate is None:
+                elif gate is None and not conditional:
                     seat_rows = [((), seat_rows[0][1], seat_rows[0][2], seat_rows[0][3])]
             if dynamic:
                 required = max((lo for lo, _hi in bounds), default=0)
@@ -2343,7 +2552,7 @@ def manifest(
                         kind="seat",
                         min=required,
                         max=max((hi for _lo, hi in bounds), default=0),
-                        pool=_seat_pool_rows(seat_rows, collapse=gate is None),
+                        pool=_seat_pool_rows(seat_rows, collapse=gate is None and not conditional),
                         order=order,
                         wording=wording(step),
                     )
@@ -2360,9 +2569,8 @@ def manifest(
                     kind="seat",
                     min=step.lo,
                     max=step.hi,
-                    pool=_pool_rows(
-                        [(when, options, disabled) for when, options, disabled, _m in seat_rows],
-                        collapse=gate is None,
+                    pool=_seat_pool_rows(
+                        seat_rows, collapse=gate is None and not conditional
                     ),
                     order=order,
                     wording=wording(step),
@@ -2374,18 +2582,21 @@ def manifest(
             # 可调用档按**前序答案**现算（票 23）：同一技能的选项集可能随第一步选中的人变
             # （【结姻】的目标装备区有没有空槽）。逐组合各算一次，行键沿用 ``when``。
             option_rows: list[
-                tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+                tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], int | None]
             ] = []
             option_values: list[object] = []
-            for combo in combos:
+            for combo, live in zip(combos, live_flags, strict=True):
+                when = active_when_texts(combo) if combo else ()
+                if not live:
+                    option_rows.append((when, (), (), 0))
+                    continue
                 answers = answer_map(combo)
                 framed = _with_answers(base, answers)
                 choices = _resolve_options(step.options, state, framed, owner, answers)
                 if not choices:
                     return ()
                 disabled = _resolve_options(step.disabled, state, framed, owner, answers)
-                when = _when_texts(domains, combo) if combo else ()
-                option_rows.append((when, choices, disabled))
+                option_rows.append((when, choices, disabled, None))
                 # 只有**能选**的那几项才是后续步骤的前序答案（票 18）：置灰项在闭集里
                 # 只为"列出来给玩家看"，`_assign_activation` 拒收它们 ⇒ 以它们为前序的
                 # 组合永远提交不了。把它们喂进 `_prior_contexts` 会让后续步骤的行数白涨
@@ -2394,21 +2605,25 @@ def manifest(
                 option_values.extend(
                     choice for choice in choices if choice not in disabled
                 )
-            if multi_prior:
+            if multi_prior and not conditional:
                 shapes = {
-                    (choices, disabled) for _when, choices, disabled in option_rows
+                    (choices, disabled) for _when, choices, disabled, _m in option_rows
                 }
                 if not option_rows or len(shapes) > 1:
                     return ()
-                if gate is None:
-                    option_rows = [((), option_rows[0][1], option_rows[0][2])]
+                if gate is None and not conditional:
+                    option_rows = [
+                        ((), option_rows[0][1], option_rows[0][2], option_rows[0][3])
+                    ]
             steps.append(
                 Step(
                     name=step.key,
                     kind="option",
                     min=1,
                     max=1,
-                    pool=_pool_rows(option_rows, collapse=gate is None),
+                    pool=_seat_pool_rows(
+                        option_rows, collapse=gate is None and not conditional
+                    ),
                     order=order,
                     wording=wording(step),
                 )
@@ -2416,24 +2631,27 @@ def manifest(
             domains.append((step, tuple(dict.fromkeys(option_values))))
 
         elif isinstance(step, PickProvide):
-            for combo in combos:
+            for combo, live in zip(combos, live_flags, strict=True):
+                when = active_when_texts(combo) if combo else ()
+                if not live:
+                    rows.append((when, (), (), 0))
+                    continue
                 answers = answer_map(combo)
                 framed = _with_answers(base, answers)
                 actor = _flow_actor(step, state, framed, owner, answers)
                 options = _provide_options(state, actor, step)
                 if len(options) < step.lo:
                     return ()
-                when = _when_texts(domains, combo) if combo else ()
-                rows.append((when, tuple(str(card_id) for card_id in options), ()))
+                rows.append((when, tuple(str(card_id) for card_id in options), (), None))
                 values.extend(options)
-            if multi_prior:
+            if multi_prior and not conditional:
                 if (
                     not rows
-                    or len({(options, disabled) for _when, options, disabled in rows}) > 1
+                    or len({(options, disabled) for _when, options, disabled, _m in rows}) > 1
                 ):
                     return ()
-                if gate is None:
-                    rows = [((), rows[0][1], rows[0][2])]
+                if gate is None and not conditional:
+                    rows = [((), rows[0][1], rows[0][2], rows[0][3])]
             steps.append(
                 Step(
                     name=step.key,
@@ -2443,11 +2661,13 @@ def manifest(
                     max=min(
                         step.hi,
                         max(
-                            (len(options) for _when, options, _disabled in rows),
+                            (len(options) for _when, options, _disabled, _m in rows),
                             default=0,
                         ),
                     ),
-                    pool=_pool_rows(rows, collapse=gate is None),
+                    pool=_seat_pool_rows(
+                        rows, collapse=gate is None and not conditional
+                    ),
                     order=order,
                     wording=wording(step),
                 )
@@ -2645,9 +2865,17 @@ def preview_step(
     membership = _branch_membership(flow)
 
     def active(step: FlowStep) -> bool:
-        """这一步在**当前已选答案**下存不存在（顶层步恒存在）。"""
+        """这一步在**当前已选答案**下存不存在（分支门 + ``when`` 条件步）。
+
+        ``when`` 的求值只走 :func:`flow_steps`（与清单 / 校验器 / 执行器同源）；分支门是
+        既有的 ``FlowBranch`` 展开规则。两边都"不存在"= 光标越过它、答案里也不要求它。
+        """
         gate = membership.get(step.key)
-        return gate is None or recorded.get(gate[0]) == gate[1]
+        if gate is not None and recorded.get(gate[0]) != gate[1]:
+            return False
+        return step.key in _active_step_keys(
+            flow, state, _with_answers(base, recorded), owner, recorded
+        )
 
     recorded: dict[str, object] = {}
     cursor = len(steps)
@@ -2795,7 +3023,11 @@ def preview_step(
 
 
 def _picks_for_step(
-    steps: Sequence[FlowStep], index: int, step: PickCards | PickProvide, remaining: int
+    steps: Sequence[FlowStep],
+    index: int,
+    step: PickCards | PickProvide,
+    remaining: int,
+    limit: int | None = None,
 ) -> int:
     """这一步从 ``picks`` 里吃掉几张。
 
@@ -2804,16 +3036,68 @@ def _picks_for_step(
     只把 ``actor is None``（本人应答）的后续选牌步计入预留；当前 A 族没有多选牌步的流程，
     这条是为声明形状兜底，不改变既有行为。
 
+    ``limit``（bug-batch 2026q4 票 03）：**可选的**硬上限，只由
+    :func:`_activation_take_attempts` 的切分搜索传入。它服务"这一步取满会让后面那条
+    **条件步**无处安置"的形状（界【遗计】第二轮）：固定档的贪心切分因此有一个确定的
+    备选，而不是靠"多给一张 / 少给一张"碰运气。
+
     ``steps`` 是**展开后**的待跑序列（qunying 票 03b）：分支子步与顶层步同序，故"后面的
     选牌步"按同一份序列数，分支里的选牌步不会被漏掉。
     """
     if step.hi is not None:
-        return min(step.hi, remaining)
+        take = min(step.hi, remaining)
+        return take if limit is None else min(take, limit)
+    if limit is not None:
+        remaining = min(remaining, limit)
     reserved = 0
     for later in steps[index + 1 :]:
         if isinstance(later, (PickCards, PickProvide)) and later.actor is None:
             reserved += later.hi if later.hi is not None else later.lo
     return max(0, remaining - reserved)
+
+
+def _activation_take_attempts(
+    flow: SkillFlow, picks: tuple[int, ...]
+) -> list[dict[str, int]]:
+    """复合动作的**切分尝试**（bug-batch 2026q4 票 03）：第一份 = 既有的贪心切分。
+
+    一条流水线里可以有两个及以上"可选张数"的选牌步（界【遗计】第一轮 1–2 张、第二轮
+    0–1 张）。复合动作的 ``picks`` 是**一条扁平序列**，"两张一次给一人"与"两轮各给一张"
+    因此不能只看 ``picks`` 的长度：前者把两张都塞进第一个选牌步，后者要各留一张——
+    由**后面的条件步**（``when``）决定。这里的做法 = 先按既有规则走一遍；只有它**失败**
+    时才换一份切分（第一个选牌步少取一张、把牌留给后面那一步）。既有流水线没有这种
+    形状 ⇒ 第一份就成功，行为逐字节不变。
+
+    第一份永远是无附加约束的那一份（= 改造前的行为）；其余按"从多到少"枚举，上限
+    :data:`_TAKE_ATTEMPT_CAP` 份，避免声明写坏时把提交路径变成指数搜索。
+    """
+    greedy: dict[str, int] = {}
+    candidates = [
+        step
+        for step in flow_steps(flow)
+        if isinstance(step, PickCards) and step.hi is not None and step.hi > step.lo
+    ]
+    if len(picks) < 2 or not candidates or len(candidates) > 3:
+        return [greedy]
+    attempts: list[dict[str, int]] = [greedy]
+    ranges = [
+        range(min(step.hi, len(picks)), step.lo - 1, -1) for step in candidates
+    ]
+    for combo in product(*ranges):
+        overrides = {
+            step.key: take
+            for step, take in zip(candidates, combo, strict=True)
+            if take != min(step.hi, len(picks))
+        }
+        if overrides:
+            attempts.append(overrides)
+        if len(attempts) >= _TAKE_ATTEMPT_CAP:
+            break
+    return attempts
+
+
+_TAKE_ATTEMPT_CAP = 16
+"""复合动作切分搜索的上限（含贪心那一份）。"""
 
 
 def _assign_activation(
@@ -2826,7 +3110,43 @@ def _assign_activation(
     frame: Any,
     check: bool,
 ) -> tuple[FlowAnswers, str | None]:
-    """把复合动作摊回**逐步答案**；``check`` = 逐步校验（首个失败原因）。
+    """把复合动作摊回**逐步答案**（先按既有贪心切分，失败才换一份，见 :func:`_activation_take_attempts`）。
+
+    返回**第一份成功**的摊回结果；全部失败 ⇒ 返回第一份的首个失败原因（与改造前一致：
+    既有形状只有一份尝试）。
+    """
+    first_answers: FlowAnswers = {}
+    first_error: str | None = None
+    for takes in _activation_take_attempts(flow, picks):
+        answers, error = _assign_walk(
+            flow,
+            state,
+            owner,
+            picks,
+            choices,
+            frame=frame,
+            check=check,
+            takes=takes,
+        )
+        if error is None:
+            return answers, None
+        if first_error is None:
+            first_answers, first_error = answers, error
+    return first_answers, first_error
+
+
+def _assign_walk(
+    flow: SkillFlow,
+    state: GameState,
+    owner: int,
+    picks: tuple[int, ...],
+    choices: tuple[str, ...],
+    *,
+    frame: Any,
+    check: bool,
+    takes: Mapping[str, int],
+) -> tuple[FlowAnswers, str | None]:
+    """``_assign_activation`` 的单次摊回（``takes`` = 选牌步的硬上限，见 :func:`_picks_for_step`）。
 
     唯一的拆分规则（清单与校验器共用）：``picks`` 按顺序喂给选牌 / 提供步，
     ``choices`` 按顺序喂给选座位 / 选项步；遇到第一步的 ``actor`` 不是 ``owner`` 就停
@@ -2834,6 +3154,9 @@ def _assign_activation(
     （答案是 ``ArrangeCards``，不是 picks / choices）——也停在这里；含 ``Arrange`` 的
     流水线不下发清单（:func:`manifest` 返回 ``()``），故正常路径走不到它。
     多余的载荷一律判错——否则复合动作会成为绕过步骤声明的夹带通道。
+
+    ``when`` 说"这一步不参加"时**直接跳过**（不消费 picks / choices，也不要求答案），与
+    清单 / 预览 / 执行器读同一份 :func:`flow_steps`。
     """
     base = frame if frame is not None else _ActivationFrame()
     answers: dict[str, object] = {}
@@ -2858,6 +3181,9 @@ def _assign_activation(
             return ()
         if isinstance(step, Arrange):
             break
+        if step.key not in _active_step_keys(flow, state, base, owner, answers):
+            # 条件步：这一份复合动作里没有它的答案，也不要求它。
+            continue
         framed = _with_answers(base, answers)
         actor = _flow_actor(step, state, framed, owner, answers)
         if actor != owner:
@@ -2867,7 +3193,9 @@ def _assign_activation(
             remaining = len(picks) - pick_index
             if check and remaining < step.lo:
                 return answers, f"步骤 {step.key} 至少需要 {step.lo} 张牌，复合动作只给了 {remaining} 张"
-            take = _picks_for_step(line, position - 1, step, remaining)
+            take = _picks_for_step(
+                line, position - 1, step, remaining, takes.get(step.key)
+            )
             chunk = tuple(int(card_id) for card_id in picks[pick_index : pick_index + take])
             pick_index += take
             if check:
@@ -2940,7 +3268,9 @@ def _assign_activation(
             remaining = len(picks) - pick_index
             if check and remaining < step.lo:
                 return answers, f"步骤 {step.key} 至少需要 {step.lo} 张牌"
-            take = _picks_for_step(line, position - 1, step, remaining)
+            take = _picks_for_step(
+                line, position - 1, step, remaining, takes.get(step.key)
+            )
             chunk = tuple(int(card_id) for card_id in picks[pick_index : pick_index + take])
             pick_index += take
             refs = _provide_refs(state, actor, step)
@@ -3134,6 +3464,13 @@ def run_flow(
         # 清单渲染器与执行器共用的通道：池 / 面回调若依赖前序答案，从这里读同一份
         # （预填的复合动作与逐步询问两条路都写它，故声明只写一次）。
         frame.data["preactivation_answers"] = dict(answers)
+        if not isinstance(step, FlowBranch) and step.key not in _active_step_keys(
+            flow, host.state, frame, seat, answers
+        ):
+            # 条件步（``when``，bug-batch 2026q4 票 03）：这一趟里不存在 ⇒ 不问、不写答案。
+            # 与清单 / 校验器 / 预览读同一份 :func:`flow_steps`。
+            position += 1
+            continue
         if step.key in prefilled:
             answers[step.key] = prefilled.pop(step.key)
             position += 1

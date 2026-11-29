@@ -86,6 +86,48 @@
 | P2 | 可见性（公开 / 只自己 / 随牌面）——要在数据里显式声明三项 |
 | P3 | 这些牌算不算手牌 / 手牌上限 / 场上的牌（本仓：都不算） |
 
+### 2.7 濒死类（`NEAR_DEATH_*` 时机）
+
+四时机由官方定死；本仓今天只有两个时机有载体。这一组回答"轮到谁问、问几次、记几条"。
+
+| # | 问题 | 本仓的默认处理 | 去哪看 |
+|---|---|---|---|
+| D1 | 四个濒死时机分别指什么？ | 「进入濒死时」= 求桃窗口**之前**、一次濒死只一次（`NEAR_DEATH_ENTER`）；「处于濒死状态时」= 窗口**内**、轮到某个角色响应时（`NEAR_DEATH_AT`）；「进入濒死后」与「结束后」今天零载体 ⇒ 按 ADR-010 **不立**枚举位 | `shapes.md` 的 `NEAR_DEATH_ENTER` / `NEAR_DEATH_AT` 行；`06` §5「程序化约定与偏离一手」的「濒死时机」行 |
+| D2 | 「处于濒死状态时」在窗口的哪一刻问？ | 求桃窗口内、**轮到濒死者本人响应时、先于该轮【桃】/【酒】**；非转化技能提前，转化类（【急救】一类）仍走求桃窗口的提供者、**不提前** | `src/sgs/engine/steps.py:near_death_ask`；`tests/test_near_death.py::test_the_dying_hero_is_asked_before_peach_only_on_its_first_turn`、`::test_a_dying_skill_does_not_fire_before_other_seats_peach` |
+| D3 | 整个濒死流程里能问几次？ | **一次**：帧私有"已派发"位跨"新濒死回退"开出的新窗保留 ⇒ 回退窗里同一应答者不再重问 | `tests/test_near_death_rollback.py::test_a_dying_skill_is_asked_once_across_rollback_windows` |
+| D4 | 逐应答者派发会不会多落时机记录（E1）？ | 不会：派发走 `emit_record=False`，沿用开窗那**一条** `NEAR_DEATH_AT` 记录 ⇒ 记录条数 = 窗口数，47 条金录像零变更 | `src/sgs/engine/steps.py:near_death_at`；`tests/test_near_death.py::test_the_per_responder_dispatch_adds_no_timing_record` |
+| D5 | 别人的濒死、或「进入濒死后」呢？ | 零载体：不新造枚举位、不猜顺序；首个载体出现时**另立票**（登记为"待首个载体"） | `shapes.md` 的 `NEAR_DEATH_AT` 行；`06` §5「程序化约定与偏离一手」的「濒死时机」行 |
+| D6 | 限定技的"整局已用"位会不会在挂起续跑里漏落？ | 不会：已用位在**派发点**落（效果之前），效果里再挂起（摸牌短摸 / 回复子帧）续跑既不重问也不漏落 | `src/sgs/skills/catalog.py:_mark_used_once`；`tests/test_hero_huo.py::test_niepan_is_a_limited_skill_that_is_never_offered_twice` |
+| D7 | 应答者没有【桃】/ 答了非法动作？ | 候选 = 【桃】/【酒】+ `Pass`：没有救命牌照样发问、只剩 `Pass`；非法应答拒收且**不动状态** | `tests/test_near_death.py::test_a_responder_without_peach_is_still_asked_and_may_only_pass`、`::test_an_illegal_peach_answer_is_rejected_without_touching_the_state` |
+
+### 2.8 牌堆不足类（`peek_deck` / `draw_open` / `TwoRowArrange`）
+
+「需要操作牌堆 X 张」与「摸牌」是两个问题：前者先补足，后者不够即平局。这一组回答"不够时
+补什么、记几条、什么算例外"。
+
+| # | 问题 | 本仓的默认处理 | 去哪看 |
+|---|---|---|---|
+| Z1 | 需要"操作牌堆 X 张"而牌堆不够？ | 弃牌堆非空 ⇒ 洗混后**置于牌堆底**补足，只落**一条**既有 `deck_shuffle` delta；不另造"补牌"原语 | `GLOSSARY.md`「牌堆不足」；`tests/test_hero_lei.py::test_zuilun_peeks_three_by_reshuffling_the_discard_pile` |
+| Z2 | 牌堆 + 弃牌堆合计仍不足？ | **平局**：观看族走 `Engine.need_deck_cards`、亮出族走 `Engine.need_open_cards`（内部同一出口 `check_game_end(both_decks_empty)` + `finish`）；一张也不摆、不发询问。**五谷 / 荐言也不例外**（用户 2026-11-29 收口修订「所有情况下的短牌必须判平局」；旧读法「执行动作未完整执行、不判平局」已 superseded） | `src/sgs/engine/game.py:need_deck_cards` / `:need_open_cards`；`tests/test_hero_lei.py::test_zuilun_ends_in_a_draw_when_both_decks_are_short`、`::test_every_deck_short_site_ends_in_a_draw`；`tests/test_normal_tricks.py::test_wugu_ends_in_a_draw_when_both_decks_are_short` |
+| Z3 | 它和"短摸"是一回事吗？ | 不是同一类**起因**：短摸 = 两堆都空了还要**摸**；牌堆不足 = "操作 N 张"不够（先补足）。两条判据别互相套用；但**结果同是 `both_decks_empty` 平局**（用户 2026-11-29：「所有情况下的短牌必须判平局」） | `GLOSSARY.md`「牌堆不足」；`tests/test_deck_shuffle.py::test_a_short_draw_means_both_zones_are_empty_and_ends_in_a_draw` |
+| Z4 | 有例外吗？ | 有且只有【狂才】：要的是「牌堆顶第 N 张」的**真实深度**，张数不够的选项不进闭集，不补、也不判平局，注释指回 R3 | `src/sgs/skills/hero_qunying.py:_kuangcai_declarations`；`tests/test_hero_qunying.py::test_kuangcai_offers_only_the_declarations_the_deck_can_answer` |
+| Z5 | 新站点怎么防漏？ | 站点表驱动：每个「观看 / 亮出牌堆顶」站点都必须走 `need_deck_cards` / `need_open_cards`（狂才登记为例外），技能层不许裸切 `state.deck[:N]`、也不许自己写 `check_game_end(both_decks_empty)`（【涉猎】的既有落点除外） | `tests/test_hero_lei.py::test_every_watch_the_top_site_refills_or_declares_a_draw`、`::test_every_deck_short_site_ends_in_a_draw` |
+| Z6 | 看了几张、摆到一半挂起怎么办？ | 首跑定格进帧私有（与 `ARRANGE_CARDS_KEY` / `TWO_ROW_TOP_KEY` 同纪律）⇒ 重入读缓存、**不再 peek**（不重洗、不多落 `deck_shuffle`） | `src/sgs/skills/flow.py:TwoRowArrange`；`tests/test_hero_arrange.py::test_the_peek_deck_happens_once_across_the_arrange_suspension` |
+
+### 2.9 分配类（预发动清单 + 复合 `ActivateSkill`）
+
+"若干张牌各给若干角色"是**分配**，不是计数式分配。这一组回答"牌和座位怎么配、预发动期能不能
+落副作用、跳过与越界怎么判"。
+
+| # | 问题 | 本仓的默认处理 | 去哪看 |
+|---|---|---|---|
+| F1 | 牌和座位怎么对应？ | **按轮配对**：那一轮选中的每张牌都去那一轮选的人（一轮选 2 张 ⇒ 两张同去；分两轮各 1 张 ⇒ 第 i 张对座位后缀第 i 个）。同一人两张 = 两个相同 `seat`，或一轮 2 张给一人 | `src/sgs/skills/flow.py:_assign_activation`；`tests/test_action_contract.py::test_a_four_step_jie_yiji_distribution_manifest_round_trips` |
+| F2 | "一次给一人"与"分两轮给一人"有区别吗？ | 结果等价（同一人拿到两张），但**报文可区分**：一次提交 = 一次选 2 张；两轮 = 两轮各选 1 张、`choices` 里两个 `seat:0`，界面真的走了第二轮 | `tests/test_hero_damage_after.py::test_jie_yiji_gives_two_cards_to_one_seat_in_one_submit`、`::test_jie_yiji_can_give_two_cards_to_the_same_seat_in_two_rounds` |
+| F3 | 发动时 / 预发动期能落副作用吗？ | 分两档（bug-batch 票 10 / 票 12）：**摸牌**这类"清单牌池依赖它"的副作用走 `SkillFlow.prelude`，在**接受发动之后**、带清单的那一问**之前**发生（票 12 的两段式：第一问只问是否发动 ⇒ **拒绝 = 零摸牌**；接受之后才摸两张，第二问的清单才铺得出它们），接受之后取消 / 选「留给自己」只保证**零 PUT**、不回退它（摸到的牌留着）；**搬牌**仍全在 `effect`，选牌 / 选人只是清单答案。没有 `prelude` 的流程仍是"取消 = 零副作用" | `src/sgs/skills/damage_after.py:_jie_yiji_prelude` / `_jie_yiji_effect`；`src/sgs/skills/catalog.py:_run_preludes` / `_candidate_has_prelude`；`tests/test_hero_damage_after.py::test_jie_yiji_declining_the_activation_draws_nothing`、`::test_jie_yiji_draws_only_after_the_activation_is_accepted`、`::test_jie_yiji_cancelling_after_the_draw_keeps_the_drawn_cards`、`::test_jie_yiji_keeps_the_two_drawn_cards_when_the_owner_picks_self` |
+| F4 | 效果里搬牌挂起，续跑会重搬吗？ | 不会：帧内游标**先落进度、再搬牌**（与标准【遗计】同一条重入纪律）⇒ 重入从下一张继续，已搬过的不重搬 | `src/sgs/skills/damage_after.py:_jie_yiji_effect`；`tests/test_hero_damage_after.py::test_yiji_does_not_move_the_same_cards_again_when_the_receiver_relocates_one` |
+| F5 | `when` 跳过的步骤会出现在哪？ | 三处同源（清单候选 / 校验器 / 预览都只读 `flow_steps`）：跳过的步骤**不出现**——不是画成空步，也不是提升为取消；剩下的步骤照常走 | `src/sgs/skills/flow.py:flow_steps`；`tests/test_web.py::test_the_jie_yiji_manifest_hides_the_second_round_after_two_cards` |
+| F6 | 载荷能多带牌 / 夹带展示字段吗？ | 不能：`parse_action` 只判形状（`extra="forbid"`），引擎 `validate_activation` 判规则（越界张数 / 未参加步骤的载荷一律拒收） | `tests/test_action_contract.py::test_an_out_of_bounds_jie_yiji_picks_payload_is_rejected` |
+
 ## 3. 写进票面的形式
 
 每条命中的边界写成一行：

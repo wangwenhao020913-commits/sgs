@@ -20,8 +20,11 @@
 
 from __future__ import annotations
 
+import ast
+import importlib
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 import pytest
 
@@ -40,6 +43,7 @@ from sgs.effects import (
 )
 from sgs.engine import Engine, IllegalActionError
 from sgs.resolution import Frame
+from sgs.skills.flow import DeckTopArrange, TwoRowArrange
 from sgs.state import (
     ActivateSkill,
     ArrangeCards,
@@ -271,6 +275,168 @@ def test_the_target_chooses_which_cards_to_discard():
     assert len(players[1].selections) >= 1, "选牌询问发给了目标（座位 1）"
     assert players[0].selections == [], "郝昭没有被问（不代选）"
     assert len(engine.state.player(1).hand) == 3, "目标弃到与郝昭相同"
+
+
+class _CardLeavesWhileChoosing(PassPlayer):
+    """目标座位：在【镇骨】的选牌询问**悬停期间**把被选中的一张牌移出它的手牌。
+
+    fuzz 种子 ``16798918628767915848`` 的真实形态（bug-batch 2026q4 票 13）：选牌询问
+    让出控制权后，引擎先续跑别的 ``MOVE_AFTER``，被选中的那张牌在那期间离开了手牌；
+    随后引擎把**这次询问早已给出的答案**原样交回（帧内缓存，票 30），于是"要弃的牌"
+    里混进了一张已经不在手牌里的牌。
+    """
+
+    def __init__(self, engine, *, picked: tuple[int, ...], leaving: tuple[int, ...]) -> None:
+        self._engine = engine
+        self._picked = tuple(picked)
+        self._leaving = tuple(leaving)
+        self.selections: list = []
+
+    def respond(self, query):
+        if query.kind != "SELECT_CARDS":
+            return super().respond(query)
+        self.selections.append(query)
+        hand = [slot.card.card_id for slot in query.slots if slot.card is not None]
+        wanted = tuple(sorted(hand.index(card_id) for card_id in self._picked))
+        action = next(
+            action
+            for action in query.legal_actions
+            if isinstance(action, SelectCards) and action.picks == wanted
+        )
+        for card_id in self._leaving:
+            # 询问悬停期间局面继续推进：这张牌不再属于目标的手牌（弃置者仍是目标自己）。
+            self._engine.move_in_frame(
+                None,
+                self._engine.state.refs((card_id,)),
+                to_zone=ZoneRef(Zone.DISCARD),
+                reason=MoveReason.DISCARD,
+                owner=1,
+                actor=1,
+            )
+        return action
+
+
+def test_a_discard_selection_that_went_stale_while_suspended_still_moves_once():
+    """票 13（既有缺陷）：选牌答案在挂起期间过期 ⇒ 重入不得把两种来源区一起搬。
+
+    改前：``_zhengku_settle`` 拿缓存答案 ``(10, 11, 12)`` 一次搬三张，而 12 已在弃牌堆、
+    10 / 11 还在目标手牌 ⇒ ``ValueError: 一次 move_card 只能有一个来源区域``。
+    改后：按活状态复核，只搬仍在目标手牌里的 10 / 11（各在弃牌堆出现一次，无同区幻影
+    delta），目标手牌照旧弃到与郝昭相同。
+    """
+    engine, _ = _engine(
+        _state(owner_hand=(), target_hand=(10, 11, 12, 13, 14)),
+        activate=True,
+    )
+    target = _CardLeavesWhileChoosing(engine, picked=(10, 11, 12), leaving=(12,))
+    _run_turns(engine, [Scripted(activate=True, seat_choice="seat:1"), target], turns=1)
+
+    assert [query.spec.total for query in target.selections] == [(3, 3)], (
+        "选牌询问真的发生过（目标 5 张、郝昭 2 张 ⇒ 选 3 张）"
+    )
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_move"
+    ]
+    for card_id in (10, 11, 12):
+        entries = [
+            record
+            for record in moves
+            if any(card.card_id == card_id for card in record.cards)
+        ]
+        assert len(entries) == 1, f"牌 {card_id} 只搬一次，实得：{entries}"
+        assert entries[0].to_zone.zone is Zone.DISCARD, f"牌 {card_id} 的去向是弃牌堆"
+    assert not [
+        record for record in moves if record.from_zone == record.to_zone
+    ], "重入不得留下 discard → discard 之类的幻影 delta"
+    assert sorted(engine.state.player(1).hand) == [13, 14], "目标弃到与郝昭相同（2 张）"
+    assert _marker_counts(engine) == [(1, 2), (1, 1)], "这次结算正常收尾（只减 1）"
+
+
+class _ReturnOneWhileSuspended(PassPlayer):
+    """目标座位：在【伤逝】的"是否发动"悬停期间，把**刚弃掉的一张**放回目标手牌。
+
+    挂起期间局面会继续推进（引擎先续跑 ``MOVE_AFTER`` 的其它钩子），故"这一批已经搬过"
+    不能靠"牌还在弃牌堆"来认——这正是 :data:`sgs.skills.hero_lei._ZHENGKU_MOVED` 在
+    搬牌**之前**落位的理由（样板 = 界【遗计】的逐张游标）。
+    """
+
+    def __init__(self, engine, *, picked: tuple[int, ...], returned: int) -> None:
+        self._engine = engine
+        self._picked = tuple(picked)
+        self._returned = returned
+        self.asks: list = []
+
+    def respond(self, query):
+        if query.kind == "SELECT_CARDS":
+            hand = [slot.card.card_id for slot in query.slots if slot.card is not None]
+            wanted = tuple(sorted(hand.index(card_id) for card_id in self._picked))
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectCards) and action.picks == wanted
+            )
+        if query.kind != "SKILL_ACTIVATION":
+            return super().respond(query)
+        self.asks.append(query)
+        self._engine.move_in_frame(
+            None,
+            self._engine.state.refs((self._returned,)),
+            to_zone=ZoneRef(Zone.HAND, 1),
+            reason=MoveReason.PUT,
+            owner=1,
+            actor=1,
+        )
+        return next(
+            action for action in query.legal_actions if isinstance(action, Pass)
+        )
+
+
+def test_the_discarded_cards_are_not_moved_again_when_the_loss_hook_suspends():
+    """票 13（既有缺陷）：失去牌后的钩子挂起、期间有一张牌离开弃牌堆 ⇒ 重入不得再搬。
+
+    改前：重入时 ``move_in_frame`` 的 ``_MOVE_DONE`` 判据要求"每张牌都在弃牌堆"，被放回
+    手牌的那张让判据认不出"这批已经搬过"，于是重搬一遍 ⇒ 多来源区崩溃（带过滤时则是
+    同一张牌被弃两次）。改后：``_ZHENGKU_MOVED`` 在搬牌**之前**落位，重入直接跳过搬牌。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=HERO, hp=4, hp_max=4, hand=()),
+            SeatSpec(hero="zhangchunhua_mobile", hp=1, hp_max=4, hand=(10, 11, 12, 13)),
+        ],
+        deck=tuple(card_id for card_id in range(60, 108) if card_id not in {10, 11, 12, 13}),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    target = _ReturnOneWhileSuspended(engine, picked=(10, 11), returned=10)
+    _run_turns(engine, [Scripted(activate=True, seat_choice="seat:1"), target], turns=1)
+
+    assert [str(query.skill_id) for query in target.asks] == [
+        "hero.zhangchunhua_mobile.shangshi"
+    ], "失去手牌后的【伤逝】真的问过一次（挂起点）"
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_move"
+    ]
+    for card_id in (10, 11):
+        discarded = [
+            record
+            for record in moves
+            if record.to_zone.zone is Zone.DISCARD
+            and any(card.card_id == card_id for card in record.cards)
+        ]
+        assert len(discarded) == 1, f"牌 {card_id} 只为【镇骨】弃一次，实得：{discarded}"
+    assert not [record for record in moves if record.from_zone == record.to_zone], (
+        "重入不得留下 discard → discard 之类的幻影 delta"
+    )
+    assert sorted(engine.state.player(1).hand) == [10, 12, 13], (
+        "被放回的那张不重弃（仍是 10），目标手牌 = 剩下两张 + 放回的一张"
+    )
+    assert _marker_counts(engine) == [(1, 2), (1, 1)], "这次结算正常收尾（只减 1）"
 
 
 def test_draw_cap_is_a_final_hand_size_of_five():
@@ -1367,6 +1533,612 @@ def test_zuilun_gains_x_cards_and_puts_the_rest_back_on_top():
     assert 63 in hand and 64 in hand, "下排两张进了手牌"
     assert 62 not in hand, "上排那张留在牌堆顶"
     assert engine.state.deck[0] == 62, "上排按序放回牌堆顶"
+
+
+def _zhugezhan_short_deck_engine(*, deck, discard=()):
+    """诸葛瞻（座位 0）出牌阶段开局、**牌堆刻意很短**：摸牌阶段会先摸走 2 张。
+
+    故 ``deck`` 要给到"摸牌之后还剩几张"。弃牌堆给出来时，观看三张必须靠重洗补齐。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugezhan", hp=3, hp_max=8, hand=(1,)),
+            SeatSpec(hand=(10, 11)),
+        ],
+        deck=deck,
+        discard=discard,
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    return Engine.from_state(state, seed=7), state
+
+
+def _shuffles(engine):
+    return [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "deck_shuffle"
+    ]
+
+
+def test_zuilun_peeks_three_by_reshuffling_the_discard_pile():
+    """R3：牌堆剩 2 张、弃牌堆 1 张 ⇒ 摆三张（其一来自弃牌堆），本批落一条 ``deck_shuffle``。
+
+    罪论旧实现裸切 ``state.deck[:3]``（只有 2 张、也不重洗）；新实现走
+    ``TwoRowArrange(watched=True)`` ⇒ ``Engine.peek_deck(3)``，补齐语义与观星 / 涉猎同口径。
+    """
+    engine, state = _zhugezhan_short_deck_engine(deck=(60, 61, 62, 63), discard=(64,))
+    # 本回合造成过伤害 ⇒ 选项 1 满足；未弃置 + 手牌（3）不少于对手（2）⇒ X = 2、上排 1 张。
+    state.player(0).damage_dealt_this_turn = True
+    player = _ZuilunResponder(split=1)
+    other = _ZuilunResponder(activate=False)
+    run_queries(
+        engine,
+        [player, other],
+        lambda e: player.arrange is not None and 64 in e.state.player(0).hand,
+    )
+
+    assert player.arrange is not None, "罪论发了一次排列询问"
+    revealed = [card.card_id for card in player.arrange.revealed]
+    assert revealed == [62, 63, 64], f"摸牌阶段之后：牌堆顶 2 张 + 弃牌堆重洗补的第 3 张（实得 {revealed}）"
+    assert [record.delta_type for record in _shuffles(engine)] == ["deck_shuffle"], (
+        "补齐落**一条**既有的 deck_shuffle delta"
+    )
+    assert state.discard == [], "弃牌堆被洗进牌堆"
+    hand = engine.state.player(0).hand
+    assert 63 in hand and 64 in hand, "下排两张进了手牌（含来自弃牌堆的那一张）"
+    assert engine.state.deck[0] == 62, "上排那张按序放回牌堆顶"
+
+
+def test_zuilun_ends_in_a_draw_when_both_decks_are_short():
+    """R3：两堆合计不足 3 张 ⇒ ``both_decks_empty`` 平局（照【涉猎】），不发排列询问。
+
+    牌堆 4 张开局、摸牌阶段摸走 2 张 ⇒ 罪论这一刻牌堆只剩 2 张、弃牌堆 0 张 ⇒ 合计 2 < 3。
+    """
+    engine, _state = _zhugezhan_short_deck_engine(deck=(60, 61, 62, 63))
+    player = _ZuilunResponder(split=1)
+    other = _ZuilunResponder(activate=False)
+    run_queries(engine, [player, other], lambda e: e.finished)
+
+    assert player.queries, "平局发生在罪论的观看里（技能照常被问过发动）"
+    assert player.arrange is None, "两堆合计不足 ⇒ 一张牌也摆不出来，不发排列询问"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert tail.kind == "game_end"
+    assert tail.result == "draw" and tail.reason == "both_decks_empty"
+
+
+# ---------------------------------------------------------------------------
+# R3 的**同类站点审计**（票 02 第 10 条）：所有「观看 / 亮出牌堆顶 N 张」的站点要么走
+# 补足（``peek_deck`` / ``draw_open`` 共用 ``draw_from_deck`` 的重洗），要么明判平局；
+# **狂才是 R3 的显式例外**（「牌堆顶第 N 张」要的是真实深度，不补也不判平局）。
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DECK_TOP_ARRANGE = "deck-top-arrange"
+WATCHED_ARRANGE = "watched-arrange"
+WATCH_ENTRY = "need_deck_cards"
+REVEAL_ENTRY = "need_open_cards"
+REVEAL_LEGACY = "draw_open+draw"
+EXCEPTION = "exception"
+
+
+class _WatchSite(NamedTuple):
+    """一条站点登记：``owner`` 是**真正读牌堆**的那个函数（或排列规格对象的名字）。"""
+
+    label: str
+    path: str
+    owner: str
+    mechanism: str
+    note: str
+
+
+WATCH_THE_TOP_SITES = (
+    _WatchSite(
+        "观星",
+        "src/sgs/skills/arrange.py",
+        "GUANXING_ARRANGE",
+        DECK_TOP_ARRANGE,
+        "DeckTopArrange 经 _flow_step_arrange 的 need_deck_cards 档：弃牌堆洗混补足 + 两堆不足平局",
+    ),
+    _WatchSite(
+        "界观星",
+        "src/sgs/skills/arrange.py",
+        "JIE_GUANXING_ARRANGE",
+        DECK_TOP_ARRANGE,
+        "DeckTopArrange 同一条执行器：存活 < 4 看 3 张、否则 5 张；两堆不足平局",
+    ),
+    _WatchSite(
+        "七星",
+        "src/sgs/skills/shen_zhugeliang.py",
+        "_qixing_start",
+        WATCH_ENTRY,
+        "游戏开始扣置七张 = need_deck_cards(7)；两堆不足 ⇒ 平局（票 11 前是静默少扣）",
+    ),
+    _WatchSite(
+        "标准遗计",
+        "src/sgs/skills/damage_after.py",
+        "_yiji",
+        WATCH_ENTRY,
+        "观看牌堆顶 2 张 = need_deck_cards(YIJI_COUNT)；两堆不足 ⇒ 平局",
+    ),
+    _WatchSite(
+        "从讨",
+        "src/sgs/skills/use_after.py",
+        "_congtao",
+        WATCH_ENTRY,
+        "观看牌堆顶 = need_deck_cards(CONGTAO_COUNT)；两堆不足 ⇒ 平局",
+    ),
+    _WatchSite(
+        "涯角",
+        "src/sgs/skills/use_after.py",
+        "_yajiao",
+        WATCH_ENTRY,
+        "亮出牌堆顶 1 张 = need_deck_cards(1)；两堆皆空 ⇒ 平局",
+    ),
+    _WatchSite(
+        "司敌",
+        "src/sgs/skills/hero_zone.py",
+        "_sidi_place",
+        WATCH_ENTRY,
+        "牌堆顶一张置于武将牌上 = need_deck_cards(1)；两堆皆空 ⇒ 平局",
+    ),
+    _WatchSite(
+        "界裸衣",
+        "src/sgs/skills/phase_body.py",
+        "_jie_luoyi_effect",
+        WATCH_ENTRY,
+        "亮出牌堆顶 3 张 = need_deck_cards(JIE_LUOYI_REVEAL)；两堆不足 ⇒ 平局",
+    ),
+    _WatchSite(
+        "恂恂",
+        "src/sgs/skills/phase_body.py",
+        "XUNXUN_ARRANGE",
+        DECK_TOP_ARRANGE,
+        "DeckTopArrange(count=4, FixedSplit(2, 2)) 经 _flow_step_arrange 的 need_deck_cards 档："
+        "洗混补足 + 两堆不足平局（票 09 补登的站点）",
+    ),
+    _WatchSite(
+        "涉猎",
+        "src/sgs/skills/phase_body.py",
+        "_shelie_effect",
+        REVEAL_LEGACY,
+        "draw_open(5)；牌不够 ⇒ check_game_end(both_decks_empty) + finish（票 02/09 已判平局，票 11 不动）",
+    ),
+    _WatchSite(
+        "五谷",
+        "src/sgs/effects/ops.py",
+        "reveal_harvest",
+        REVEAL_ENTRY,
+        "need_open_cards(X)；两堆不足 ⇒ 平局（用户 2026-11-29 修订：旧读法「不判平局」已 superseded）",
+    ),
+    _WatchSite(
+        "荐言",
+        "src/sgs/skills/active.py",
+        "_jianyan_reveal",
+        REVEAL_ENTRY,
+        "逐张 need_open_cards(1)；两堆亮完仍无匹配 ⇒ 平局（用户 2026-11-29 裁定）",
+    ),
+    _WatchSite(
+        "罪论",
+        "src/sgs/skills/hero_lei.py",
+        "ZUILUN_ARRANGE",
+        WATCHED_ARRANGE,
+        "TwoRowArrange(watched=True) 经 _flow_step_arrange 的 need_deck_cards；两堆不足 ⇒ 平局",
+    ),
+    _WatchSite(
+        "狂才",
+        "src/sgs/skills/hero_qunying.py",
+        "_kuangcai_effect",
+        EXCEPTION,
+        "R3 的显式例外：只数 len(state.deck)（真实深度），不补也不判平局",
+    ),
+)
+
+
+def _site_source(path: str, owner: str) -> str:
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == owner:
+                return ast.get_source_segment(text, node) or ""
+    raise AssertionError(f"{path} 里没有 {owner}")
+
+
+def _site_object(path: str, owner: str):
+    parts = PurePosixPath(path).with_suffix("").parts
+    module = ".".join(parts[1:])  # 去掉 "src/"
+    return getattr(importlib.import_module(module), owner)
+
+
+def _raw_deck_prefix_slices(text: str, *, where: str) -> list[str]:
+    """技能层直接切 ``state.deck[...]`` 前缀的站点（= 没走 peek_deck 的观看，本审计的猎物）。"""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.Subscript) or not isinstance(node.slice, ast.Slice):
+            continue
+        value = node.value
+        if isinstance(value, ast.Attribute) and value.attr == "deck":
+            found.append(f"{where}:{node.lineno}")
+    return found
+
+
+def _skill_layer_raw_deck_slices() -> list[str]:
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "src" / "sgs" / "skills").rglob("*.py")):
+        offenders += _raw_deck_prefix_slices(
+            path.read_text(encoding="utf-8"),
+            where=path.relative_to(REPO_ROOT).as_posix(),
+        )
+    return offenders
+
+
+def _skill_layer_draw_declarations() -> list[str]:
+    """技能 / 效果层自己写 ``check_game_end(both_decks_empty)`` 的文件（票 11 后只该剩涉猎）。"""
+    needle = 'check_game_end(draw_reason="both_decks_empty")'
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "src" / "sgs").rglob("*.py")):
+        if path.name == "game.py" and path.parent.name == "engine":
+            continue  # 唯一入口自己
+        if needle in path.read_text(encoding="utf-8"):
+            offenders.append(path.relative_to(REPO_ROOT).as_posix())
+    return offenders
+
+
+def test_every_watch_the_top_site_refills_or_declares_a_draw():
+    """站点表驱动：每个「观看 / 亮出牌堆顶」站点都**补足**或**明判平局**，狂才除外。
+
+    票 11 起判定收敛到 :meth:`Engine.need_deck_cards` / :meth:`Engine.need_open_cards`：
+    站点自己不再写 ``check_game_end``（只有【涉猎】保留票 02/09 的既有落点）。
+    """
+    problems: list[str] = []
+    executor = _site_source("src/sgs/skills/flow.py", "_flow_step_arrange")
+    entry = _site_source("src/sgs/engine/game.py", "need_deck_cards")
+    reveal_entry = _site_source("src/sgs/engine/game.py", "need_open_cards")
+    short = _site_source(
+        "src/sgs/engine/game.py", "_end_in_a_draw_when_the_deck_runs_short"
+    )
+    if "both_decks_empty" not in short or ".finish(" not in short:
+        problems.append("Engine 的短牌平局出口没有 both_decks_empty + finish")
+    for name, source in (("need_deck_cards", entry), ("need_open_cards", reveal_entry)):
+        if "_end_in_a_draw_when_the_deck_runs_short(" not in source:
+            problems.append(f"Engine.{name}: 短牌没有走统一平局出口")
+    for site in WATCH_THE_TOP_SITES:
+        if site.mechanism == DECK_TOP_ARRANGE:
+            spec = _site_object(site.path, site.owner)
+            if not isinstance(spec, DeckTopArrange):
+                problems.append(f"{site.label}: {site.owner} 不是 DeckTopArrange")
+            if ".need_deck_cards(" not in executor:
+                problems.append(f"{site.label}: Arrange 步没有走 need_deck_cards")
+        elif site.mechanism == WATCHED_ARRANGE:
+            spec = _site_object(site.path, site.owner)
+            if not isinstance(spec, TwoRowArrange) or not getattr(spec, "watched", False):
+                problems.append(f"{site.label}: 不是 TwoRowArrange(watched=True)")
+            if ".need_deck_cards(" not in executor:
+                problems.append(f"{site.label}: Arrange 步没有走 need_deck_cards")
+        elif site.mechanism == WATCH_ENTRY:
+            if ".need_deck_cards(" not in _site_source(site.path, site.owner):
+                problems.append(f"{site.label}: 没走 Engine.need_deck_cards（补足 + 平局入口）")
+        elif site.mechanism == REVEAL_ENTRY:
+            if ".need_open_cards(" not in _site_source(site.path, site.owner):
+                problems.append(f"{site.label}: 没走 Engine.need_open_cards（补足 + 平局入口）")
+        elif site.mechanism == REVEAL_LEGACY:
+            source = _site_source(site.path, site.owner)
+            if ".draw_open(" not in source:
+                problems.append(f"{site.label}: 没走 draw_open（补足语义）")
+            if "both_decks_empty" not in source:
+                problems.append(f"{site.label}: 短牌没有判平局")
+        elif site.mechanism == EXCEPTION:
+            source = _site_source(site.path, site.owner)
+            if ".peek_deck(" not in source:
+                problems.append(f"{site.label}: 例外站点仍应直接 peek_deck（不补）")
+            if any(
+                token in source
+                for token in (".need_deck_cards(", ".need_open_cards(", ".draw_open(")
+            ):
+                problems.append(f"{site.label}: 例外站点不该走新判定入口")
+            if "R3" not in source:
+                problems.append(f"{site.label}: 例外没有在注释里指回 R3")
+        else:  # pragma: no cover - 表写错
+            problems.append(f"{site.label}: 未知机制 {site.mechanism!r}")
+    assert problems == [], "\n".join(problems)
+    # 票 11：`_flow_step_arrange` 的两个来源档（``TwoRowArrange(watched=True)`` 与
+    # ``DeckTopArrange``）都走同一个入口；站点 / 执行器不再各自写平局判定。
+    assert executor.count(".need_deck_cards(") >= 2, (
+        "Arrange 步的两个来源档都要走 need_deck_cards（DeckTopArrange / watched）"
+    )
+    assert 'draw_reason="both_decks_empty"' not in executor, (
+        "票 11：平局判定收敛到 Engine.need_deck_cards，执行器不再自己写"
+    )
+    assert [s.label for s in WATCH_THE_TOP_SITES if s.mechanism == EXCEPTION] == ["狂才"], (
+        "R3 只有狂才一个例外（spec §1 R3）"
+    )
+    assert [s.label for s in WATCH_THE_TOP_SITES if s.mechanism == REVEAL_LEGACY] == ["涉猎"]
+    assert [
+        s.label for s in WATCH_THE_TOP_SITES if s.mechanism == REVEAL_ENTRY
+    ] == ["五谷", "荐言"], "五谷 / 荐言都走 need_open_cards（票 11 / 用户 2026-11-29 修订）"
+    assert [
+        s.label for s in WATCH_THE_TOP_SITES if s.mechanism == DECK_TOP_ARRANGE
+    ] == ["观星", "界观星", "恂恂"], "票 09：DeckTopArrange 的三个站点都登记在表里"
+    # 机械闸：技能层不许再出现 `state.deck[:N]` 这种"绕开 peek_deck 的观看"（罪论旧实现即此形）。
+    assert _skill_layer_raw_deck_slices() == []
+    # 机械闸：除了【涉猎】的既有落点，技能 / 效果层不许再自己判 both_decks_empty。
+    assert _skill_layer_draw_declarations() == ["src/sgs/skills/phase_body.py"], (
+        "票 11：观看 / 亮牌的平局统一走 Engine.need_deck_cards / need_open_cards"
+    )
+
+
+def test_the_watch_site_audit_helper_flags_a_raw_deck_prefix_slice():
+    """合成探针：审计真的会咬——裸切牌堆前缀被报出，走 peek_deck 的同一段不报。"""
+    raw = "def f(state):\n    return tuple(state.deck[:3])\n"
+    assert _raw_deck_prefix_slices(raw, where="probe.py") == ["probe.py:2"]
+    peek = "def f(host, frame):\n    return host.peek_deck(frame, 3)\n"
+    assert _raw_deck_prefix_slices(peek, where="probe.py") == []
+
+
+# ---------------------------------------------------------------------------
+# 票 11 / 用户 2026-11-29 裁定「所有情况下的短牌必须判平局」：**行为**表驱动。
+#
+# 每个 ``_probe_*`` 造一个「牌堆 + 弃牌堆 < 需要张数」的局面、跑到终局，返回
+# ``(engine, 站点是否真的被走到)``；场景驱动脚本全部借用各站点自己的测试模块，
+# 不在这里另抄一份玩家。狂才在表末单独断言（R3 的显式例外）。
+# ---------------------------------------------------------------------------
+
+
+def _probe_wugu():
+    from test_normal_tricks import _run_trick
+
+    harvest = cards_of_type(PACK, "harvest")[0]
+    other = [i for i in range(len(PACK.deck.cards)) if i != harvest]
+    engine, _ = _run_trick(
+        PACK,
+        play="harvest",
+        seats=[SeatSpec(hand=(harvest,)), SeatSpec(), SeatSpec()],
+        deck=tuple(other[:3]),
+        turn_seat=0,
+    )
+    revealed = any(
+        record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.from_zone.zone is Zone.DECK
+        and record.to_zone.zone is Zone.PROCESSING
+        for record in engine.records
+    )
+    return engine, revealed
+
+
+def _probe_jianyan():
+    from test_hero_jie import _jianyan_player, _xushu_awakened_state
+
+    engine = _xushu_awakened_state(deck=(60, 61))
+    run_queries(
+        engine,
+        [_jianyan_player(choice="basic", recipient=1), PassPlayer()],
+        lambda e: e.finished,
+    )
+    reached = any(
+        record.kind == "query"
+        and record.query.kind == QueryKind.SELECT_OPTION
+        and str(getattr(record.query, "skill_id", "")) == "jianyan:type"
+        for record in engine.records
+    )
+    return engine, reached
+
+
+def _probe_qixing():
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shen_zhugeliang"), SeatSpec()],
+        deck=tuple(range(6)),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    run_queries(engine, [PassPlayer(), PassPlayer()], lambda e: e.finished)
+    return engine, ran_timing(engine, Timing.GAME_START)
+
+
+def _probe_yiji():
+    from test_hero_damage_after import YIJI, _damage_engine
+
+    slash = cards_of_type(PACK, "slash")[0]
+    spare = next(i for i in range(len(PACK.deck.cards)) if i != slash)
+    engine, _players = _damage_engine(
+        target=SeatSpec(hero="guojia"), deck=(spare,)
+    )
+    reached = any(
+        record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and str(record.query.skill_id) == YIJI
+        for record in engine.records
+    )
+    return engine, reached
+
+
+def _probe_congtao():
+    from test_hero_tao import PASS, SLASH, _CongtaoDriver, _congtao_engine, _deck_excluding
+
+    # 首回合是座位 0（刘备）先过：seat0 / seat1 各摸走 2 张，留 1 张让【从讨】的条件
+    # （牌堆或弃牌堆非空）成立 ⇒ 观看两张时只剩这一张 ⇒ 短牌。
+    engine = _congtao_engine(deck=_deck_excluding(SLASH)[:5])
+    driver = _CongtaoDriver()
+    run_queries(engine, [driver, driver, PASS], lambda e: e.finished)
+    return engine, bool(driver.activations)
+
+
+def _probe_yajiao():
+    from test_hero_jie_shu import _yajiao_players, _yajiao_queries, _yajiao_state
+
+    _reveal, state = _yajiao_state(reveal_type="dodge", deck=(60, 61))
+    engine = Engine.from_state(state, seed=7)
+    run_queries(engine, _yajiao_players(), lambda e: e.finished)
+    return engine, bool(_yajiao_queries(engine))
+
+
+def _probe_sidi():
+    from sgs.skills.hero_zone import _sidi_place
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="caozhen_mobile"), SeatSpec()],
+        deck=(),
+        discard=(),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    frame = Frame(FrameKind.RESOLVE, data={"skill_owner": 0})
+    _sidi_place(engine, frame)
+    # ① 的条件侧已挡住"两堆皆空"的候选；这里直调效果本体，证明入口兜底也不漏判。
+    return engine, True
+
+
+def _probe_jie_luoyi():
+    from test_hero_jie_wei import JIE_LUOYI, Scripted as _WeiScripted, _LuoyiPlayer, _run
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_xuchu"), SeatSpec()],
+        deck=(60, 61),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    player = _LuoyiPlayer()
+    _run(engine, [player, _WeiScripted()], lambda e: e.finished)
+    reached = any(str(getattr(q, "skill_id", "")) == JIE_LUOYI for q in player.queries)
+    return engine, reached
+
+
+def _probe_guanxing():
+    from test_hero_arrange import DECK, GuanxingPlayer, ZHUGELIANG, _prepare_engine, _run
+
+    engine = _prepare_engine(hero=ZHUGELIANG, seats=2, deck=(DECK[0],))
+    player = GuanxingPlayer(order=(0, 1), split=1)
+    _run(engine, [player, player], lambda e: e.finished)
+    return engine, player.activation_query is not None
+
+
+def _probe_jie_guanxing():
+    from test_hero_jie_shu import (
+        _Scripted as _ShuScripted,
+        _activate_guanxing,
+        _guanxing_queries,
+    )
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_zhugeliang"), *[SeatSpec() for _ in range(3)]],
+        deck=(60, 61),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [_ShuScripted(_activate_guanxing) for _ in range(4)]
+    run_queries(engine, players, lambda e: e.finished)
+    return engine, bool(_guanxing_queries(engine))
+
+
+def _probe_xunxun():
+    from test_hero_jie_shu import XUNXUN, _Scripted as _ShuScripted, _queries_of_kind
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_lidian"), SeatSpec()],
+        deck=(60, 61),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [_ShuScripted() for _ in range(2)]
+    run_queries(engine, players, lambda e: e.finished)
+    reached = any(
+        q.skill_id == XUNXUN for q in _queries_of_kind(engine, "SKILL_ACTIVATION")
+    )
+    return engine, reached
+
+
+def _probe_shelie():
+    from test_hero_feng import PACK as FENG_PACK, SHEN_LVMENG, _SheliePlayer, _first_suit
+
+    top = (
+        _first_suit("heart"),
+        _first_suit("diamond"),
+        _first_suit("club"),
+        _first_suit("spade"),
+    )
+    state = build_state(
+        pack=FENG_PACK,
+        seats=[SeatSpec(hero=SHEN_LVMENG, hand=()), SeatSpec()],
+        deck=top,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    player = _SheliePlayer()
+    run_queries(engine, [player, PassPlayer()], lambda e: e.finished)
+    return engine, bool(player.activations)
+
+
+def _probe_zuilun():
+    engine, _state = _zhugezhan_short_deck_engine(deck=(60, 61, 62, 63))
+    player = _ZuilunResponder(split=1)
+    other = _ZuilunResponder(activate=False)
+    run_queries(engine, [player, other], lambda e: e.finished)
+    return engine, bool(player.queries)
+
+
+DECK_SHORT_SITE_PROBES = (
+    ("五谷", _probe_wugu),
+    ("荐言", _probe_jianyan),
+    ("七星", _probe_qixing),
+    ("标准遗计", _probe_yiji),
+    ("从讨", _probe_congtao),
+    ("涯角", _probe_yajiao),
+    ("司敌", _probe_sidi),
+    ("界裸衣", _probe_jie_luoyi),
+    ("罪论", _probe_zuilun),
+    ("观星", _probe_guanxing),
+    ("界观星", _probe_jie_guanxing),
+    ("恂恂", _probe_xunxun),
+    ("涉猎", _probe_shelie),
+)
+
+
+def test_every_deck_short_site_ends_in_a_draw():
+    """行为表驱动（票 11）：每个「观看 / 亮出牌堆顶」站点短牌都判 ``both_decks_empty``。
+
+    每行构造「牌堆 + 弃牌堆 < 需要张数」，断言：站点确实被走到（不是场景没造对）、
+    终局是 ``draw / both_decks_empty``、平局后没有挂着询问。末段钉住狂才的**显式例外**
+    （真实深度不够 ⇒ 不补、不判平局、该声明项不进闭集）。
+    """
+    problems: list[str] = []
+    for label, probe in DECK_SHORT_SITE_PROBES:
+        engine, reached = probe()
+        if not reached:
+            problems.append(f"{label}: 站点没有被走到（场景没造对）")
+        if not engine.finished:
+            problems.append(f"{label}: 短牌没有结束游戏（未判平局）")
+            continue
+        tail = engine.records[-1]
+        if tail.kind != "game_end" or (tail.result, tail.reason) != (
+            "draw",
+            "both_decks_empty",
+        ):
+            problems.append(f"{label}: 终局不是 both_decks_empty 平局（实得 {tail!r}）")
+        if engine.pending is not None:
+            problems.append(f"{label}: 平局后仍挂着询问")
+    assert problems == [], "\n".join(problems)
+
+    # ---- 狂才：R3 的显式例外 ------------------------------------------------
+    from sgs.skills.hero_qunying import _kuangcai_plan
+    from test_hero_qunying import _kuangcai_state
+
+    state, first, second, _third = _kuangcai_state()
+    state.deck = [first, second]
+    frame = Frame(FrameKind.RESOLVE, data={"source": 0, "targets": (), "card": None})
+    instance = type("_Instance", (), {"owner": 0})()
+    assert _kuangcai_plan(state, frame, instance).available is False, (
+        "狂才：牌堆不足 3 张 ⇒ 「第三张的类别」不进闭集"
+    )
+    assert state.deck == [first, second], "狂才不洗弃牌堆补足（真实深度）"
 
 
 def test_zuilun_declining_leaves_the_deck_and_hand_untouched():

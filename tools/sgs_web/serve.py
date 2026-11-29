@@ -66,6 +66,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
@@ -662,6 +663,27 @@ class GameRegistry:
         while session.expire_if_due(time.monotonic(), fallback_action):
             pass
 
+    def arm_clock(self, session: Session, seq: int | None) -> bool:
+        """把**面板刚上屏**的那一问的倒计时起点重打到此刻（票 05 / R13）。
+
+        客户端在第一次提交一份含新询问的视图之后补 ``GET …&arm=<pending_seq>``；``seq``
+        对不上当前挂起 ⇒ 零动作，同一询问只重打一次（幂等，见
+        :meth:`Session.arm_pending`）。返回是否真的重打了。
+        """
+        if seq is None:
+            return False
+        return session.arm_pending(time.monotonic(), seq)
+
+    def pause_clock(self, session: Session, paused_ms: float | None) -> bool:
+        """离开牌桌的时长按同样多的量**后推**倒计时起点（票 05 / R14 / Q15=A）。
+
+        ``paused_ms`` 是客户端报的离开时长（毫秒）；只碰接入层的时钟戳，不进记录流。
+        没有挂起询问 / 零时长 ⇒ 零动作。返回是否真的后推了。
+        """
+        if paused_ms is None:
+            return False
+        return session.pause_pending(time.monotonic(), paused_ms / 1000.0)
+
     def view(
         self, session: Session, *, after: int, logs_after: int, display_after: int = 0
     ) -> dict[str, Any]:
@@ -1121,6 +1143,29 @@ class _Handler(BaseHTTPRequestHandler):
         """显示事实的**投递计数**游标（`display_seq`；缺省 0 = 还没投递过任何一条）。"""
         return int(query.get("display", ["0"])[0])
 
+    def _arm_seq(self, query: dict[str, list[str]]) -> int | None:
+        """`arm=<pending_seq>`（票 05 / R13）：缺省 `None` = 这一趟不重打起点。
+
+        非整数 ⇒ `ValueError`（HTTP 400，与 `after` 同一条口径）：宁可让坏客户端报错，
+        也不静默把一次重打戳吞掉（那正是"面板一出现就被代答"的来源）。
+        """
+        raw = query.get("arm", [None])[0]
+        return None if raw is None else int(raw)
+
+    def _paused_ms(self, query: dict[str, list[str]]) -> float | None:
+        """`paused_ms=<毫秒>`（票 05 / R14）：缺省 `None` = 没有离开过牌桌。
+
+        只认**非负有限**值（负数 / `nan` / `inf` 都是坏报文 ⇒ 400）；上限不设限——客户端
+        诚实上报是这条通道的已知边界（spec §6），服务端不替它编一个"合理上限"。
+        """
+        raw = query.get("paused_ms", [None])[0]
+        if raw is None:
+            return None
+        value = float(raw)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"paused_ms 必须是非负有限毫秒数：{raw!r}")
+        return value
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - 基类签名
         """把访问日志压到一行（结构化侧车日志在会话里，不在这里）。
 
@@ -1178,7 +1223,17 @@ class _Handler(BaseHTTPRequestHandler):
                 # 超时代答 → 落盘 → 出视图都在 `request_scope` 里；响应体在锁外发。
                 with self.registry.request_scope():
                     session = self.registry.get(parsed.path[len("/api/sessions/") :])
-                    self.registry.advance_clock(session)
+                    # 询问时限的两个接入层校正（bug-batch 票 05）：都必须在
+                    # `advance_clock` 的**超时判定之前**——先代答再校正就等于没校正。
+                    # 两个参数先全部校验完（坏报文 ⇒ 400 时一个字节都没改），再按
+                    # 先补离开时长（冻结）、后按"面板已上屏"重打起点（后者更新）的顺序落。
+                    paused_ms = self._paused_ms(query)
+                    arm_seq = self._arm_seq(query)
+                    self.registry.pause_clock(session, paused_ms)
+                    self.registry.arm_clock(session, arm_seq)
+                    # 带 `arm` 的这一趟**不驱动引擎**：它回答的是"这一问已上屏"，推进一步
+                    # 没有意义（真客户端这时本来就停在那一问上；状态不同步时更不该白跑一批）。
+                    self.registry.advance_clock(session, drive=arm_seq is None)
                     self.registry.save_if_finished(session)
                     payload = self.registry.view(
                         session,

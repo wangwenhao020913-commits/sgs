@@ -365,6 +365,11 @@ def _kuangcai_declarations(
 
     只数 ``state.deck``（不洗弃牌堆）：`peek_deck` 在张数不足时会把弃牌堆洗进来，
     那是**摸牌**的语义，不是"牌堆顶第 13 张"的语义 ⇒ 这一问必须在搬任何牌之前按原始牌堆判。
+
+    **这是 R3（`A/glossary_zone.txt:15` 的「观看 / 亮出牌堆顶不足 ⇒ 补足；两堆不足 ⇒ 平局」）
+    的显式例外**（`.scratch/bug-batch-2026q4/spec.md` §1 R3 / §6）：狂才要的是"牌堆顶第 N 张"
+    这个**真实深度**，不是"操作 N 张牌"；不洗弃牌堆补足，也不因深度不够判平局——张数不够的
+    那几项**不进闭集**即可。
     """
     del frame, owner, answers
     depth = len(state.deck)
@@ -418,6 +423,9 @@ def _kuangcai_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if _KUANGCAI_REVEALED not in frame.data:
         if len(state.deck) < depth:
             # 两次询问之间牌堆变短（理论上不可达：这两问之间没有任何搬牌）⇒ fail-closed。
+            # **这是 R3 的显式例外**（spec §1 R3 / bug-batch 2026q4 票 11）：狂才要的是
+            # 「牌堆顶第 N 张」的**真实深度**，不是"操作 N 张牌" ⇒ 不洗弃牌堆补足、也不判
+            # 平局（``need_deck_cards`` 不适用于本站点）。
             return None
         peeked = host.peek_deck(frame, depth)
         frame.data[_KUANGCAI_REVEALED] = tuple(int(card.card_id) for card in peeked)

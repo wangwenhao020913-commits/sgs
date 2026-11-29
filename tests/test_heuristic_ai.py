@@ -4855,6 +4855,29 @@ def _coverage_jie_qingjian():
     return state, query, None
 
 
+def _coverage_jie_yiji():
+    """bug-batch 2026q4 票 03：界郭嘉【遗计】的预发动清单（选项 + 两轮「选牌 → 选人」）。
+
+    受伤前手里放三张【闪】（出牌阶段用不出去，AI 不会先走别的路径）。**真引擎里摸两张
+    在"接受之后、清单之前"**（票 10 的 ``SkillFlow.prelude`` + 票 12 的两段式询问），故清单
+    的选牌池是"受伤前手牌 ++ 摸到的两张"；本场景构造的是**声明层**的清单（不跑 prelude），
+    只钉填表形状与校验口径。
+    ``other`` 有登记正分（票 09）⇒ AI 填「交给别人」，再把分配步按上限填满。
+    """
+    dodges = tuple(_ids("dodge")[:3])
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec(hero="jie_guojia", hand=dodges), SeatSpec()],
+        deck=_deck_excluding(*dodges),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(skill_owner=1)
+    query = _passive_preactivation_query(
+        state, 1, "hero.jie_guojia.yiji", timing=Timing.DAMAGE_AFTER_TAKE, frame=frame
+    )
+    return state, query, frame
+
+
 def _coverage_double_sword():
     weapon = _ids("double_sword")[0]
     slash = _ids("slash")[0]
@@ -4928,6 +4951,8 @@ _COVERAGE_CASES = {
     "hero.yuji_mobile.guohuo": _coverage_guohuo,
     # M6 票 23 报障：界夏侯惇【清俭】补翻预发动（首步选**自己**的手牌 / 装备 ⇒ 清单恒渲得出）。
     "hero.jie_xiahoudun.qingjian": _coverage_jie_qingjian,
+    # bug-batch 2026q4 票 03：界郭嘉【遗计】翻预发动（选项 + 两轮「选牌 → 选人」）。
+    "hero.jie_guojia.yiji": _coverage_jie_yiji,
     # lei-batch 票 02：张绣【雄乱】（A 族限定技，已翻预发动）/【从谏】（触发技，已翻预发动）。
     "hero.zhangxiu.xiongluan": _coverage_xiongluan,
     "hero.zhangxiu.congjian": _coverage_congjian,
@@ -5936,7 +5961,13 @@ def test_the_ai_activates_jie_tiandu_and_takes_the_judge_card():
 
 
 def test_the_ai_activates_jie_yiji_and_draws_two():
-    """界郭嘉【遗计】：受到 1 点伤害后，AI 答发动 ⇒ 摸两张（分配是可选步，AI 放弃）。"""
+    """界郭嘉【遗计】：受到 1 点伤害后，AI 答发动 ⇒ **先摸两张**（票 10 / 票 12）。
+
+    「是否发动」是**两问**（票 12）：第一问只问发动（无清单），接受之后 ``SkillFlow.prelude``
+    才摸两张，第二问带清单 —— AI 两问都答得出来，随后按清单把这两张交给座位 0（``other``
+    的登记分差，票 09）。本锚钉"发动 + 两条摸牌"，分配形状由
+    ``test_the_jie_yiji_ai_can_give_cards_away`` 覆盖。
+    """
     slash = _ids("slash")[0]
     state = build_state(
         pack=PACK,
@@ -5955,7 +5986,97 @@ def test_the_ai_activates_jie_yiji_and_draws_two():
     run_queries(engine, players, lambda e: ran_timing(e, Timing.DAMAGE_END))
 
     assert _activated(engine, JIE_YIJI), "AI 必须真的发动界【遗计】"
-    assert len(engine.state.player(1).hand) == 2, "摸两张（分配步放弃）"
+    drawn = [
+        card.card_id
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DRAW
+        and record.to_zone.seat == 1
+        for card in record.cards
+    ]
+    assert len(drawn) == 2, "摸两张（在清单的牌池之前）"
+    assert set(drawn) <= set(engine.state.player(0).hand), (
+        "AI 随后把刚摸的两张交给座位 0（票 09 的 other 分差）；分配形状另有锚"
+    )
+
+
+def test_the_jie_yiji_ai_can_give_cards_away():
+    """票 09：AI 走 ``other``，把 s2–s5 填成合法的两张分配（两种形状都合法）。
+
+    ``_OPTION_VALUES`` 给 ``self`` / ``other`` 登记分差之后，选项步不再因平手取清单首项
+    ``self``（票 03 的行为回归是"界郭嘉 AI 零分配"）。票 10 / 票 12 起这张清单挂在
+    **摸牌之后**（两段式询问的第二问，``SkillFlow.prelude`` 已在接受之后摸了两张），故
+    候选池含刚摸到的牌；本锚在声明层构造清单，钉的是填表与校验口径。判据两半：
+
+    1. **AI 真走给牌**：mode = ``other``、两张互不相同的**自己**手牌，且复合动作过
+       :func:`validate_activation`（= 服务端 ``_assign_activation`` 的同一份校验）；
+    2. **两种编码都合法**：同一组 picks 配 1 个座位（"两张一次给一人"，R8 的
+       ``choices`` 只带一个 ``seat``）与配 2 个座位（"一人一张"）都过同一个校验器。
+       AI 把分配步按上限填（``_FILL_TO_MAX_CARD_STEPS``，票 09）⇒ 交出的形状是
+       "两张一次给一人"；"一人一张"是同一份校验器接受的另一种 R8 编码（引擎锚在
+       ``test_hero_damage_after.py``）。
+    """
+    state, query, frame = _coverage_jie_yiji()
+    action = HeuristicPlayer(_stream(11, 1)).respond(query)
+
+    assert isinstance(action, ActivateSkill), "预发动清单填出的必须是复合动作"
+    assert action.skill_id == JIE_YIJI
+    assert action.choices[0] == "other", "AI 必须走「交给别人」（登记了正分）"
+    hand = set(state.player(1).hand)
+    assert len(action.picks) == 2 and len(set(action.picks)) == 2, "两张互不相同的手牌"
+    assert set(action.picks) <= hand
+
+    def accepted(choices: tuple[str, ...]) -> str | None:
+        return validate_activation(
+            state,
+            1,
+            JIE_YIJI,
+            action.picks,
+            choices,
+            timing=Timing.DAMAGE_AFTER_TAKE,
+            frame=frame,
+        )
+
+    assert accepted(action.choices) is None, "AI 填出的复合动作要被校验器接受"
+    two_submit = ("other", "seat:0")
+    one_each = ("other", "seat:0", "seat:2")
+    assert action.choices in (two_submit, one_each), (
+        f"AI 的 choices 必须是两种合法编码之一，实得 {action.choices!r}"
+    )
+    for shape in (two_submit, one_each):
+        assert accepted(shape) is None, f"{shape!r} 是 R8 的合法编码，校验器必须接受"
+
+
+def test_the_jie_yiji_ai_with_no_cards_still_gives_after_the_draw():
+    """票 10：0 手牌也发动；摸两张之后「交给别人」照样填得出（判据 = 摸牌后的手牌数）。
+
+    旧名 ``test_the_jie_yiji_ai_with_no_cards_keeps_them`` 不存在（superseded-by 本测试）：
+    旧读法里 0 手牌时「交给别人」没有合法后续，故 AI 回落到 ``self``；票 10 / 票 12 起摸牌
+    在**清单之前、但只在接受之后**（两段式第二问，``SkillFlow.prelude``），选项步看到的手牌
+    恒 ≥2，故那一步不再是死路——``_HAND_REQUIRED_OPTIONS`` 的判据因此读的是**摸牌后**的
+    手牌数（``hand_count``）。
+    """
+    slash = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(_ids("peach")[0],)), SeatSpec(hero="jie_guojia")],
+        deck=_deck_excluding(slash),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=11)
+    players = [HeuristicPlayer(_stream(11)) for _ in range(2)]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        _damage_frame(state, slash, source=0, target=1),
+        timing=Timing.DAMAGE_DEAL,
+    )
+
+    run_queries(engine, players, lambda e: ran_timing(e, Timing.DAMAGE_END))
+
+    assert _activated(engine, JIE_YIJI), "0 手牌也照常发动（摸牌在清单之前）"
+    assert engine.state.player(1).hand == [], "摸到的两张按「交给别人」交出去了"
+    assert len(engine.state.player(0).hand) == 3, "座位 0 原有 1 张 + 收到的 2 张"
 
 
 def test_the_ai_activates_xunxun_and_arranges_the_top_four():

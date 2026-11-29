@@ -28,6 +28,7 @@ from sgs.effects import (
 from sgs.engine import Engine
 from sgs.skills import catalog as catalog_module
 from sgs.skills.catalog import SkillDef
+from sgs.skills.limits import JIE_PAOXIAO
 from sgs.state import EndPhase, Pass, Phase, QueryKind, UseCard
 from sgs.timing import Timing
 
@@ -391,3 +392,191 @@ def test_check_count_keeps_no_target_dimension_distinct_from_an_empty_target_set
     assert exempt_seen == [(), (1,)], (
         "COUNT_EXEMPT 只在给了目标维度时派发：None 不进链，() 与 (1,) 进链"
     )
+
+
+# ---------------------------------------------------------------------------
+# 界张飞【咆哮】：公告 = 效果级（bug-batch-2026q4 票 06 / spec §1 R5）
+# ---------------------------------------------------------------------------
+
+
+def test_jie_paoxiao_stays_silent_on_other_seats_damage():
+    """别人造成伤害 ⇒ 不公告；自己造成【杀】伤害 ⇒ 只由使用帧公告一条（07 的载体）。
+
+    票 06 / R5-③：``DAMAGE_AFTER_TAKE`` 上的旧钩子**没有 ``condition``** ⇒ 任何角色受到
+    伤害都建候选、都写一条发动事实（实机报障：谁的【杀】都闪一次咆哮）。本票只补自校
+    （来源 = 持有者 ∧ 渠道牌是【杀】族），**不**给它加播。票 07 / R6 把自己的【杀】公告
+    挂到**使用**帧（``USE_ON_USE`` + ``announce=True``）上，故本用例也钉住"同一件事只公告
+    一次"：伤害结算不在这条 ``DAMAGE_AFTER_TAKE`` 钩子上再叠一条。
+    """
+    from sgs.skills import CATALOG
+    from support import run_queries
+
+    # ---- ① 别人（座位 1）用【杀】打座位 0：旧钩子会闪，新条件连候选都不建 ----
+    first, second = _cards("slash")[:2]
+    other = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_zhangfei", hp=4, hp_max=4),
+            SeatSpec(hero="zhangfei", hand=(first, second)),
+        ],
+        deck=_deck_excluding(first, second),
+        turn_seat=1,
+    )
+    other_engine = Engine.from_state(other, seed=31)
+    run_until(
+        other_engine,
+        [PassPlayer(), _SlashSpam()],
+        lambda e: e.state.player(0).hp < 4,
+    )
+    assert [e.skill_id for e in other_engine.skill_activations if e.skill_id == JIE_PAOXIAO] == [], (
+        "别人造成伤害：DAMAGE_AFTER_TAKE 的 condition 自校不成立 ⇒ 不建候选、不公告"
+    )
+
+    # ---- ② 自己（座位 0）用【杀】造成伤害：使用帧公告一条，伤害帧不叠 ----
+    slash = _cards("slash")[0]
+    own = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_zhangfei", hand=(slash,)), SeatSpec(hp=4, hp_max=4)],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    own_engine = Engine.from_state(own, seed=32)
+    # 先走到自己的出牌阶段（回合起点的清理会把"置过而没用掉"的标记抹掉，故标记要在
+    # TURN_START 之后才置），再置 +1 标记、出一张【杀】。
+    run_queries(
+        own_engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "PLAY_PHASE"
+        and e.pending.actor == 0,
+    )
+    own_engine.set_paoxiao_bonus(0, True)
+    spam = _SlashSpam()
+    run_queries(
+        own_engine,
+        [spam, PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "PLAY_PHASE"
+        and e.pending.actor == 0
+        and bool(spam.used),
+    )
+    assert own_engine.state.player(1).hp == 2, "前提：自己的【杀】命中，且 +1 真的加上"
+    assert own_engine.state.player(0).paoxiao_bonus is False, (
+        "钩子真的跑过（+1 标记被消费）——否则『静默』证明不了什么"
+    )
+    announced = [e.skill_id for e in own_engine.skill_activations if e.skill_id == JIE_PAOXIAO]
+    assert announced == [JIE_PAOXIAO], (
+        "自己的【杀】**使用**时公告一条（07 的 `USE_ON_USE` 载体）；"
+        "06 修过的 `DAMAGE_AFTER_TAKE` 消费钩子仍然静默 ⇒ 同一件事只公告一次"
+    )
+
+    hook = next(
+        hook
+        for hook in CATALOG[JIE_PAOXIAO].hooks
+        if hook.timing is Timing.DAMAGE_AFTER_TAKE
+    )
+    assert hook.condition is not None, (
+        "旧钩子没有 condition ⇒ 任何伤害都建候选；本票补自校（来源是我 ∧ 渠道牌是【杀】族）"
+    )
+    assert hook.announce is False, (
+        "自己的【杀】公告挂在 `USE_ON_USE` 那条只公告钩子上；这条消费钩子不得再加播"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 界张飞【咆哮】：公告 = 自己每次使用【杀】时（bug-batch-2026q4 票 07 / R6）
+# ---------------------------------------------------------------------------
+
+
+class _UseAnyCard:
+    """出牌阶段使用指定的那张牌（``card_id``），否则结束阶段；响应一律放弃。
+
+    不取"候选里的第一个 ``UseCard``"：出牌阶段之前还有一个摸牌阶段，那两张牌混在同一条
+    候选里——本类只认调用方点名的那一张，断言才不会被摸牌阶段带偏。
+    """
+
+    def __init__(self, card_id: int) -> None:
+        self.card_id = card_id
+        self.used: list[int] = []
+
+    def respond(self, query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and action.card.card_id == self.card_id:
+                    self.used.append(action.card.card_id)
+                    return action
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def _paoxiao_announcements(engine) -> list[str]:
+    """发动缓冲里属于界张飞【咆哮】的那些条目（公告不进记录流，只在这里看得到）。"""
+    return [e.skill_id for e in engine.skill_activations if e.skill_id == JIE_PAOXIAO]
+
+
+def test_jie_paoxiao_announces_only_on_its_own_slash():
+    """票 07 / R6：自己使用【杀】⇒ 公告 1 次；别人用【杀】/ 自己用锦囊 ⇒ 0 次。
+
+    判据走**牌族**（``is_slash(behavior_for(card))``）而不是牌名白名单：公告钩子挂在
+    ``USE_ON_USE`` 上，条件自校"使用者 = 持有者"；与 06 修过的 ``DAMAGE_AFTER_TAKE``
+    条件钩子**不是**同一条通道（那条没有 ``announce``）⇒ 同一张【杀】只公告一次。
+    """
+    # ---- ① 自己的【杀】⇒ 恰好一次 ----
+    slash = _cards("slash")[0]
+    own = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_zhangfei", hand=(slash,)),
+            SeatSpec(hp=4, hp_max=4),
+        ],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(own, seed=41)
+    player = _SlashSpam()
+    run_until(engine, [player, PassPlayer()], lambda e: e.state.player(1).hp == 3)
+
+    assert player.used == [slash], "前提：自己的【杀】真的用出去并命中"
+    assert _paoxiao_announcements(engine) == [JIE_PAOXIAO], (
+        "自己使用【杀】⇒ 恰好一条公告（使用帧播；伤害帧的 DAMAGE_AFTER_TAKE 不叠）"
+    )
+
+    # ---- ② 别人的【杀】⇒ 0 次 ----
+    first, second = _cards("slash")[:2]
+    other = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_zhangfei", hp=4, hp_max=4),
+            SeatSpec(hero="zhangfei", hand=(first, second)),
+        ],
+        deck=_deck_excluding(first, second),
+        turn_seat=1,
+    )
+    other_engine = Engine.from_state(other, seed=42)
+    run_until(
+        other_engine,
+        [PassPlayer(), _SlashSpam()],
+        lambda e: e.state.player(0).hp < 4,
+    )
+    assert _paoxiao_announcements(other_engine) == [], "别人的【杀】不是我的效果，不公告"
+
+    # ---- ③ 自己的锦囊 ⇒ 0 次（判族不认牌名） ----
+    trick = _cards("ex_nihilo")[0]
+    trick_state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_zhangfei", hand=(trick,)),
+            SeatSpec(hp=4, hp_max=4),
+        ],
+        deck=_deck_excluding(trick),
+        turn_seat=0,
+    )
+    trick_engine = Engine.from_state(trick_state, seed=43)
+    user = _UseAnyCard(trick)
+    run_until(trick_engine, [user, PassPlayer()], lambda e: bool(user.used))
+
+    assert user.used == [trick], "前提：自己的锦囊真的用出去"
+    assert _paoxiao_announcements(trick_engine) == [], "锦囊不是【杀】族，不公告"

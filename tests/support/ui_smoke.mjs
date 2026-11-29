@@ -565,6 +565,8 @@ const documentListeners = {};
 const windowListeners = {};
 const documentShim = {
   getElementById: (id) => byId.get(id) || (byId.set(id, el("div", id)), byId.get(id)),
+  // bug-batch 票 05：`document.hidden` 是"离开牌桌"的两种形态之一（真浏览器一定是布尔值）。
+  hidden: false,
   // damage-fx 票 05：`<canvas>` 走上面那个带 2D 上下文的子类（其余标签仍是普通元素）。
   createElement: (tag) => (String(tag).toLowerCase() === "canvas" ? new CanvasEl() : new El(tag)),
   // 模态的 ESC 关闭挂在 document 的 keydown 上；垫片记下来交给用例显式触发。
@@ -594,6 +596,8 @@ const realFetch = globalThis.fetch;
 let staleAnswerStatus = null;   // 下一次 `/answer` 直接回这个状态码（409）
 let nextGetPending = null;      // 下一次 `GET /api/sessions` 把 `pending` 换成这一份
 let nextGetPendingSticky = false; // true = 这份注入一直有效到显式清掉（409 刷新窗口用）
+/* bug-batch 票 05：下一次 `GET /api/sessions` 回包的 `session_id` 换成这个（旧局回包）。 */
+let nextGetSessionId = null;
 /* table-ux-overhaul 票 10：空转轮询的**快照指纹**用例要"服务端只重算投影、不记新记录"的
  * 那一类响应——用一次性的整份 body 改写注入（`(body) => {…}`），用完即清，姿态同
  * `nextGetPending`。用例只动 `body.snapshot`（游标 / 询问序号保持原样 = 空转）。 */
@@ -697,6 +701,16 @@ globalThis.fetch = async (path, options) => {
       return { ok: false, status, text: async () => text, json: async () => JSON.parse(text) };
     }
     const response = await realFetch(`${BASE}${path}`, options);
+    /* bug-batch 票 05：**旧会话的回包**注入——把下一份 GET 回包的 `session_id` 换成上一局。
+     * `poll()` 的会话号守卫必须就地丢弃它（换局后在飞的旧回包会把旧局整批记录当新局回放）。 */
+    if (nextGetSessionId && !(options && options.method && options.method !== "GET")) {
+      const staleId = nextGetSessionId;
+      nextGetSessionId = null;
+      const body = await response.json();
+      body.session_id = staleId;
+      const text = JSON.stringify(body);
+      return { ok: response.ok, status: response.status, text: async () => text, json: async () => JSON.parse(text) };
+    }
     if (nextGetSnapshot && !(options && options.method && options.method !== "GET")) {
       const patch = nextGetSnapshot;
       if (!nextGetSnapshotSticky) nextGetSnapshot = null;
@@ -815,6 +829,9 @@ const context = vm.createContext({
   fetch: globalThis.fetch,
   performance: { timeOrigin: Date.now(), now: () => shimClock },
   console, Date, JSON, Object, Array, Number, String, Math, encodeURIComponent,
+  // bug-batch 票 05：换局时前端要 `new AbortController()` 中止在飞的旧请求（R14③）。
+  // 真浏览器一定有（同 `window.addEventListener` / `focus()` 那两条理由），垫片没理由缺。
+  AbortController: globalThis.AbortController,
   // damage-fx 票 05：4 点档的劈屏要 `new Path2D()`（真浏览器一样有）。
   Path2D: class Path2D {
     moveTo() {} lineTo() {} closePath() {}
@@ -2570,6 +2587,26 @@ if (partial) {
     ui.resetSelection();
   }
 
+  // bug-batch 票 01 / R12：清单按 `(owner, skill_id)` 在服务端去重，**界面再兜一层同 id**
+  // 只画一次——两张【八卦阵】分属两人时，按钮区不许出现两个一模一样的「八卦阵」。
+  {
+    ui.renderSkills({ ...realSkillsView, skills: [
+      {
+        skill_id: "equip.eight_diagrams", name: "八卦阵", skill_type: "NORMAL",
+        locked: true, carrier: "EQUIPMENT", owner: 0, available: true,
+      },
+      {
+        skill_id: "equip.eight_diagrams", name: "八卦阵", skill_type: "NORMAL",
+        locked: true, carrier: "EQUIPMENT", owner: 1, available: false,
+      },
+    ] });
+    const baguaButtons = Array.from($("t-skills").children)
+      .filter((c) => c.getAttribute && c.getAttribute("data-skill-id") === "equip.eight_diagrams");
+    check("㉿4h 同一 skill_id 只画一个按钮（跨座位同 id 实例的兜底去重）",
+      baguaButtons.length === 1,
+      `按钮 ${baguaButtons.length} 个`);
+  }
+
   ui.renderSkills(realSkillsView);
 
   await openSession(await post("/api/sessions", {
@@ -3847,6 +3884,66 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && byClass(bothDefense, "slot-suit").length === 1
       && byClass(bothDefense, "slot-v").length === 0,
     `攻马=${JSON.stringify(bothAttackNumbers.map((n) => n.text()))} 防马=${JSON.stringify(bothDefenseNumbers.map((n) => n.text()))}`);
+
+  /* ---- bug-batch 票 01 / R10：**批内换马 ⇒ 读数立刻变**（不等 commit） ----
+   *
+   * 显示事实（`display_facts`）挂在**产生它的那条记录**上、在回放的同一步生效；旧实现把
+   * `distance_bonus` 挂在批尾，整批回放期间读数停在上一份快照值（报障"延迟"）。这里摆一条
+   * "换马"的 `card_move` + 挂在同一 `seq` 上的距离事实，走真回放（`applyViewRaw` +
+   * `stepPlayback`）断**回放中**的座位卡读数，不是断 commit 之后。
+   */
+  {
+    const swapped = { ...synthCard(33, "紫骍"), type: "chitu", slot: "horse_offense" };
+    const steady = { ...bonusView, session_id: "ui-db5", cursor: 9, log_seq: 0, narrative: [], pending: null };
+    steady.snapshot = {
+      ...bonusView.snapshot,
+      self_hand: [],
+      players: bonusView.snapshot.players.map((player, index) => (
+        index === 0
+          ? { ...player, equip: [], distance_bonus: { attack: 0, defense: 0 } }
+          : player
+      )),
+      processing: [],
+    };
+    ui.state.view = steady;
+    ui.state.effectCards = [];
+    ui.state.revealedCards = [];
+    ui.resetSelection();
+    ui.renderTable();
+    const beforeText = (() => {
+      const slot = slotOf(zoneOfSeat(0, "equip"), "horse_offense");
+      return byClass(slot, "distance-bonus").map((node) => node.text()).join(",");
+    })();
+    ui.applyViewRaw({
+      ...steady,
+      cursor: 10,
+      display_seq: 1,
+      records: [{
+        kind: "delta", delta_type: "card_move", seq: 10, depth: 1,
+        cards: [swapped],
+        from_zone: { zone: "hand", seat: 0 }, to_zone: { zone: "equip", seat: 0 },
+        reason: "PUT", owner: 0,
+      }],
+      display_facts: [{
+        seq: 10, scope: "player", seat: 0, key: "distance_bonus",
+        value: { attack: -1, defense: 0 },
+      }],
+    });
+    ui.stepPlayback(true);
+    const duringSlot = slotOf(zoneOfSeat(0, "equip"), "horse_offense");
+    const duringText = byClass(duringSlot, "distance-bonus").map((node) => node.text()).join(",");
+    check("㉿DB5 批内换马：距离事实挂在那条记录上 ⇒ 回放期读数立刻变（不等 commit）",
+      ui.state.playback !== null && beforeText === "" && duringText === "−1"
+        && byClass(duringSlot, "slot-suit").length === 1,
+      `回放中=${ui.state.playback !== null} 换马前="${beforeText}" 回放中="${duringText}"`);
+    ui.flushPlayback();
+  }
+
+  bonusView.snapshot.players[0].equip = [horse(31, "赤兔", "horse_offense", "chitu")];
+  bonusView.snapshot.players[0].distance_bonus = { attack: -2, defense: 0 };
+  ui.state.view = bonusView;
+  ui.resetSelection();
+  ui.renderTable();
 }
 
 // ③ 布局壳（U1-01）：中央舞台 / 底部面板 / 顶栏。用 index.html 的结构断言——
@@ -19174,6 +19271,41 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       byClass(faces[0], "card-tags").length === 0);
   }
 
+  /* ---- bug-batch 票 01 / R11：**舞台卡**也画 `card.tags`（定乱牌在展示组上要有 chip） ----
+   *
+   * 旧实现 `table.js:stageCardNode` 硬编码 `tags: false` ⇒ 服务端早已下发的标签在舞台上
+   * 一个都看不见。定乱把标记过的两张牌**展示**出来 ⇒ 它们走展示组（`state.revealedCards`）。
+   * 这里把一条"展示组舞台项"摆进 state（形状 = 记录流 `card_reveal` 产出的那一份），走
+   * **真的** `renderProcessing` → `stageCardNode` 画进 `#t-processing`，断 DOM 上的 chip。
+   */
+  {
+    const tagged = card(950, "indulgence", "乐不思蜀", {
+      tags: [{ skill_id: "hero.feng_yujin.dingluan", label: "定乱" }],
+    });
+    const now = Date.now();
+    ui.state.effectCards = [];
+    ui.state.revealedCards = [{
+      ...tagged,
+      stage: { lane: "showcase", frameId: 0, batch: 1, enteredAt: now, fadeAt: null },
+      revealedBy: 1,
+    }];
+    ui.state.playback = null;
+    if (ui.state.view) ui.state.view = { ...ui.state.view, pending: null };
+    ui.renderProcessing(now);
+    const stageNode = Array.from($("t-processing").children)
+      .find((node) => hasClass(node, "stage-card"));
+    const stageChips = stageNode ? byClass(stageNode, "card-tag") : [];
+    check("㉿TAG-01 定乱牌在展示组上画出服务端下发的「定乱」chip（舞台卡不再 tags:false）",
+      !!stageNode
+        && stageNode.getAttribute("data-stage-lane") === "showcase"
+        && stageChips.map((node) => node.textContent).join(",") === "定乱",
+      stageNode
+        ? `lane=${stageNode.getAttribute("data-stage-lane")} chips=${JSON.stringify(stageChips.map((n) => n.textContent))}`
+        : "没有舞台卡");
+    ui.state.revealedCards = [];
+    ui.renderProcessing(now);
+  }
+
   /* ---- 横置：投影字段 ⇒ 铁索画布（`chainFxSync` 把常态贴图画进去）；自己的常驻块也有；
           重置后连画布一起消失（chain-death-voices 票 01：虚线已被整体替换） ---- */
   const chainHtml = readFileSync("tools/sgs_web/static/index.html", "utf8");
@@ -20426,8 +20558,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     kind: "action", seq, accepted: true, reason: null,
     action: { kind: "UseCard", answers_seq: seq - 1 },
   });
-  const skillEvent = (seq, seat, name, targets = []) => ({
-    seq, seat, skill_id: "hero.zhouyu.fanjian", name, targets,
+  // `skillId` 可换：不同技能的事件必须带不同的 `skill_id`——bug-batch 票 06 起前端对
+  // 同 `(skill_id, seat)` 的 120ms 重复事件做去重，合成载荷若把两条不同技能挤进同一个 id，
+  // 就会被那条**有意为之**的去重吞掉（U3-04d 的载荷因此显式给第二条款式换一个 id）。
+  const skillEvent = (seq, seat, name, targets = [], skillId = "hero.zhouyu.fanjian") => ({
+    seq, seat, skill_id: skillId, name, targets,
   });
   const designate = (seq, actor, targets) => ({
     kind: "timing", timing: "USE_DESIGNATE_TARGET", seq, frame_id: 5, depth: 1,
@@ -20531,7 +20666,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // 盖在牌心上的，叠两张就是糊成一团，故裁定改为"同一武将块只留在播的那一张"。
   loadSkillBatch(
     [query(1, 1), skillAction(2), query(3, 1), skillAction(4)],
-    [skillEvent(2, 1, "反间", []), skillEvent(4, 1, "制衡", [])],
+    [
+      skillEvent(2, 1, "反间", []),
+      skillEvent(4, 1, "制衡", [], "hero.sunquan.zhiheng"),
+    ],
   );
   step(4);
   const stacked = floats();
@@ -20652,6 +20790,43 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `inks=${floats().map((item) => attr(item, "data-skill-ink-name")).join(",")}`
       + ` sweep=${convertSweep}`
       + ` lines=${lineNodes().map((item) => `${attr(item, "data-line-from")}->${attr(item, "data-line-to")}`).join(",")}`);
+
+  /* ---- bug-batch-2026q4 票 06 / R5-⑤：同 (skill, seat) 120ms 内的重复事件合并 ---- */
+  // 站住时钟：`fireSkillEventsThrough` 的窗口按墙钟算（`stageNow()` = `Date.now()`）。
+  const realDateNow = Date.now;
+  let fxClock = 1_000_000;
+  Date.now = () => fxClock;
+  try {
+    const repeatEvent = (seq, targets) => ({
+      seq, seat: 1, skill_id: "hero.zhouyu.fanjian", name: "反间", targets,
+    });
+    const mergedSession = loadSkillBatch(
+      [query(1, 1), skillAction(2), query(3, 1), skillAction(4)],
+      [repeatEvent(2, [0]), repeatEvent(4, [2])],
+    );
+    step(4);  // 两条事件的 seq 都到了（同一面墙钟内）
+    check("㉿FX-01a 同 (skill, seat) 120ms 内的两条事件只演第一条（第二条不画线）",
+      lineNodes().length === 1
+        && attr(lineNodes()[0], "data-line-to") === "0",
+      `lines=${lineNodes().map((item) => attr(item, "data-line-to")).join(",")}`
+        + ` pending=${(ui.state.skillEvents || []).length}`);
+    check("㉿FX-01b 合并的是**重复**、不是排队：第二条事件已消费，不会在窗口后补演",
+      (ui.state.skillEvents || []).length === 0,
+      `pending=${(ui.state.skillEvents || []).length}`);
+    // 窗口外（121ms ≥ 120ms）同键事件照常演：去重不是节流。
+    fxClock += 121;
+    ui.applyViewRaw({
+      ...baseView(mergedSession), cursor: 4, log_seq: 0, records: [],
+      skill_events: [repeatEvent(5, [2])], finished: false,
+    });
+    check("㉿FX-01c 同键事件在 120ms 窗口外照常演（第二条线画到 2）",
+      lineNodes().length === 2
+        && attr(lineNodes()[1], "data-line-to") === "2"
+        && attr(lineNodes()[1], "data-line-from") === "1",
+      `lines=${lineNodes().map((item) => `${attr(item, "data-line-from")}->${attr(item, "data-line-to")}`).join(",")}`);
+  } finally {
+    Date.now = realDateNow;
+  }
 
   ui.state.effectCards = [];
   ui.state.revealedCards = [];
@@ -35394,6 +35569,85 @@ await clickAndWait($("btn-lobby-pool"));
   ui.state.playback = null;
   ui.state.liveView = null;
   ui.resetSelection();
+}
+
+/* ------------------------------------------------- ㉿CLK 询问时钟 / 离开暂停（票 05）
+ *
+ * R13：面板上屏才起表（`GET …&arm=`）；R14：离开牌桌 = 暂停（轮询闸 / 会话号守卫 /
+ * 本地锚点冻结 / 回来第一次 GET 带 `paused_ms`）。走**真 HTTP**，只读 `calls`（线上请求
+ * 事实）与 `state`（本地锚点），服务端行为不 mock。
+ */
+{
+  const clkSession = await post("/api/sessions", {
+    player_count: 4, ai: "random", human_seat: 0, timeout_seconds: 60, seed: 20261014,
+  });
+  await openSession(clkSession);
+  ui.show("table");
+  const pollNow = () => vm.runInContext("poll()", context);
+  const sessionGetsSince = (mark) => calls.slice(mark).filter(
+    (call) => call.body === null && call.path.startsWith("/api/sessions/"));
+  // 先把任何历史"离开"结算掉（前面用例切过页）；这一拍只用于把 paused_ms 清空。
+  await pollNow();
+  check("㉿CLK-00 前置：牌桌可见 / 停在人类询问上 / 询问带时限",
+    $("view-table").hidden === false && documentShim.hidden === false
+      && Boolean(ui.state.view && ui.state.view.pending)
+      && Number(ui.state.view.timeout_seconds) > 0,
+    `tableHidden=${$("view-table").hidden} tabHidden=${documentShim.hidden}`
+      + ` pending=${ui.state.view && ui.state.view.pending ? ui.state.view.pending.kind : "(无)"}`);
+
+  // ---- ㉿CLK-01 轮询闸：牌桌不可见 / 标签页隐藏时一个请求都不发 ----
+  $("view-table").hidden = true;
+  const hiddenMark = calls.length;
+  await pollNow();
+  const hiddenGets = sessionGetsSince(hiddenMark);
+  $("view-table").hidden = false;
+  documentShim.hidden = true;
+  const tabMark = calls.length;
+  await pollNow();
+  const tabGets = sessionGetsSince(tabMark);
+  documentShim.hidden = false;
+  check("㉿CLK-01 离开牌桌（切页 / 切标签页）期间不发取增量请求",
+    hiddenGets.length === 0 && tabGets.length === 0,
+    `页面隐藏 ${hiddenGets.length} 个 / 标签页隐藏 ${tabGets.length} 个`);
+
+  // ---- ㉿CLK-02 离开/回桌：倒计时冻结 + 回来第一次 GET 带 paused_ms（只带一次） ----
+  ui.show("table");
+  const clockBefore = ui.state.pendingClock.receivedAt;
+  ui.show("lobby");
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  ui.show("table");
+  const clockAfter = ui.state.pendingClock.receivedAt;
+  const resumeMark = calls.length;
+  await pollNow();
+  const resumeGets = sessionGetsSince(resumeMark);
+  const pausedMatch = resumeGets.length
+    ? /[?&]paused_ms=(\d+)/.exec(resumeGets[0].path) : null;
+  const nextMark = calls.length;
+  await pollNow();
+  const nextGets = sessionGetsSince(nextMark);
+  check("㉿CLK-02 离开牌桌 = 冻结：本地锚点后推离开时长，回来第一次 GET 带 paused_ms 且只带一次",
+    Boolean(pausedMatch) && Number(pausedMatch[1]) >= 100
+      && clockAfter >= clockBefore + 100
+      && nextGets.length === 1 && !nextGets[0].path.includes("paused_ms"),
+    `paused_ms=${pausedMatch ? pausedMatch[1] : "(无)"}`
+      + ` anchor=${clockBefore}→${clockAfter}`
+      + ` 下一拍带=${nextGets.map((call) => call.path.includes("paused_ms")).join(",")}`);
+
+  // ---- ㉿CLK-03 换局后旧会话的回包被丢弃（会话号守卫） ----
+  const viewBeforeStale = ui.state.view;
+  const cursorBeforeStale = ui.state.cursor;
+  nextGetSessionId = "s-previous";
+  const staleMark = calls.length;
+  await pollNow();
+  const staleGets = sessionGetsSince(staleMark);
+  check("㉿CLK-03 旧 session_id 的回包就地丢弃：不换视图、不写游标、不起回放",
+    staleGets.length === 1
+      && ui.state.view === viewBeforeStale
+      && ui.state.view.session_id === clkSession.session_id
+      && ui.state.cursor === cursorBeforeStale
+      && ui.state.playback === null,
+    `gets=${staleGets.length} sameView=${ui.state.view === viewBeforeStale}`
+      + ` session=${ui.state.view && ui.state.view.session_id} cursor=${ui.state.cursor}`);
 }
 
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

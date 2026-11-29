@@ -272,6 +272,159 @@ def test_stage_card_fade_is_a_one_second_keyframe_animation_matching_the_js_cons
     )
 
 
+_STAGE_CARD_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* bug-batch 票 01 §要做什么 4：**舞台卡画不画牌面标签**（R11）。
+ *
+ * 只起一个够 `cardFaceNode` 用的最小 DOM 垫片（牌面是纯节点树：createElement /
+ * className / classList / setAttribute / appendChild），脚本从 `static/` 读**真文件**，
+ * 按 `index.html` 的同一份顺序加载 `core.js` → `card-view.js` → `table.js`。
+ */
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    className: "",
+    textContent: "",
+    style: {},
+    attrs: {},
+    children: [],
+    classList: {
+      add(...names) {
+        for (const name of names) {
+          if (!el.classList.contains(name)) el.className = `${el.className} ${name}`.trim();
+        }
+      },
+      remove(...names) {
+        el.className = el.className.split(/\s+/)
+          .filter((name) => name && !names.includes(name)).join(" ");
+      },
+      contains(name) { return String(el.className || "").split(/\s+/).includes(name); },
+      toggle(name, on) {
+        if (on) el.classList.add(name);
+        else el.classList.remove(name);
+      },
+    },
+    appendChild(child) { el.children.push(child); child.parentNode = el; return child; },
+    removeChild(child) { el.children = el.children.filter((item) => item !== child); },
+    setAttribute(name, value) { el.attrs[name] = String(value); },
+    getAttribute(name) { return el.attrs[name]; },
+    removeAttribute(name) { delete el.attrs[name]; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  return el;
+}
+
+const context = vm.createContext({
+  console,
+  document: {
+    getElementById: () => null,
+    createElement: makeEl,
+    documentElement: { setAttribute() {} },
+  },
+  location: { search: "" },
+});
+context.globalThis = context;
+context.window = context;
+for (const name of ["core.js", "card-view.js", "table.js"]) {
+  vm.runInContext(readFileSync(`tools/sgs_web/static/${name}`, "utf8"), context, {
+    filename: name,
+  });
+}
+
+/* 服务端**已下发**的定乱牌（`serve.py` 的 `card.tags`：`{skill_id, label}`）进展示组。 */
+const card = {
+  card_id: 950,
+  type: "indulgence",
+  name: "乐不思蜀",
+  display_name: "乐不思蜀",
+  kind: "normal",
+  attribute: "普通",
+  description: "【乐不思蜀】的全文描述",
+  tags: [{ skill_id: "hero.feng_yujin.dingluan", label: "定乱" }],
+};
+const item = {
+  ...card,
+  stage: { lane: "showcase", frameId: 0, enteredAt: 1, fadeAt: null, batch: 1 },
+};
+const node = vm.runInContext(
+  `(() => {
+     globalThis.__item = ${JSON.stringify(item)};
+     return stageCardNode(__item, () => "周瑜");
+   })()`,
+  context,
+  { filename: "stage_card_probe.js" },
+);
+const walk = (root, out = []) => {
+  for (const child of root.children || []) {
+    out.push(child);
+    walk(child, out);
+  }
+  return out;
+};
+const nodes = walk(node);
+process.stdout.write(JSON.stringify({
+  className: String(node.className || ""),
+  tagBoxes: nodes.filter((child) => child.classList.contains("card-tags")).length,
+  chips: nodes.filter((child) => child.classList.contains("card-tag"))
+    .map((child) => child.textContent),
+  chipSkillIds: nodes.filter((child) => child.classList.contains("card-tag"))
+    .map((child) => child.getAttribute("data-skill-id")),
+  bottomLine: (nodes.find((child) => child.classList.contains("ctype")) || {}).textContent,
+  hasZoneLabel: nodes.some((child) => child.getAttribute("data-zone-label") !== undefined),
+}));
+"""
+
+
+def _stage_card_probe() -> dict:
+    """跑真 `core.js` + `card-view.js` + `table.js` 画一张带 `card.tags` 的舞台卡。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "stage_card_probe.mjs"
+        probe.write_text(_STAGE_CARD_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"舞台卡探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_stage_card_draws_its_tags() -> None:
+    """舞台卡也要画服务端下发的 ``card.tags`` chip（bug-batch 票 01 §要做什么 4 / R11）。
+
+    报障：服务端早就给 ``card["tags"]``（``serve.py``），断点在渲染——``table.js`` 的
+    ``stageCardNode`` 硬编码 ``tags: false`` ⇒ 定乱牌在**展示组**上看不见「定乱」。
+    修法只去掉这一格：``bottomLine: ""`` 的既有口径保留，也**不**恢复"手牌可用性"那类角标
+    （标签只来自服务端，前端不按技能名 / 牌名做分支）。
+
+    行为断言走真脚本（真 ``cardFaceNode`` 打出的节点树），不是对源码做 grep。
+    """
+    shown = _stage_card_probe()
+    assert shown["tagBoxes"] == 1, f"舞台卡要画出牌面标签块：{shown}"
+    assert shown["chips"] == ["定乱"], f"定乱牌在展示组上要有「定乱」chip：{shown}"
+    assert shown["chipSkillIds"] == ["hero.feng_yujin.dingluan"], (
+        f"chip 的 data-skill-id 取服务端 tags：{shown}"
+    )
+    assert "stage-card" in str(shown["className"]).split(), (
+        f"这条仍是舞台卡（类名不变）：{shown}"
+    )
+    assert shown["bottomLine"] == "", (
+        f"底行仍不画（手牌信息不上舞台）：{shown}"
+    )
+    assert shown["hasZoneLabel"] is False, f"来源区已退役，不该有 data-zone-label：{shown}"
+
+
 def test_stage_title_is_renamed_from_processing_area() -> None:
     """小标题「处理区」改为「舞台」（D3）；三组同流，故不再只写处理区。"""
     html = INDEX_HTML.read_text(encoding="utf-8")
@@ -2059,7 +2212,7 @@ def test_mini_slot_labels_are_drawn_only_on_empty_slots() -> None:
         "槽名只能有这一个挂载点（多一处就会在满槽上画出来）"
     )
     empty_branch = body.find("if (!card) {")
-    assert empty_branch >= 0, "空槽分支必须存在（票 26 起它还要给坐骑槽补净距离读数）"
+    assert empty_branch >= 0, "空槽分支必须存在（票 26 起它还要给坐骑槽补本侧读数）"
     assert body.find("node.appendChild(label)") < empty_branch, (
         "空槽仍要画出槽名（判定 / 武器 / 防具 / 攻马 / 防马）"
     )
@@ -2067,7 +2220,7 @@ def test_mini_slot_labels_are_drawn_only_on_empty_slots() -> None:
         "坐骑槽的判据必须只按这两个槽名（票 26 的牌名例外）"
     )
     assert "if (!mount) {" in body, (
-        "坐骑槽不画牌名（票 26：坐骑槽只画花色点数 + 净距离读数）"
+        "坐骑槽不画牌名（票 26：坐骑槽只画花色点数 + 本侧读数）"
     )
     assert 'label.textContent = judge ? "判定" : EQUIP_SLOT_LABELS[slot] || "空"' in body, (
         "槽名的文字必须来自「判定」/ 装备槽标签（不新建一份映射）"

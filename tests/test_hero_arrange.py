@@ -272,6 +272,25 @@ def test_guanxing_x_is_capped_at_five_when_eight_characters_are_alive():
     assert engine.state.deck == [DECK[4], DECK[3], DECK[2], DECK[1], DECK[0], *DECK[5:]]
 
 
+def test_guanxing_ends_in_a_draw_when_both_decks_are_short():
+    """R3（票 09）：牌堆 + 弃牌堆合计不足 X ⇒ ``both_decks_empty`` 平局，不发排列询问。
+
+    2 人存活 ⇒ X = 2；牌堆 1 张、弃牌堆 0 张 ⇒ 合计 1 < 2。旧实现只判"两堆皆空"
+    （``if not cards``）⇒ 这一局静默取消、连平局都不判 —— 正是票 09 补的那个口子。
+    """
+    engine = _prepare_engine(hero=ZHUGELIANG, seats=2, deck=(DECK[0],))
+    player = GuanxingPlayer(order=(0, 1), split=1)
+
+    _run(engine, [player, player], lambda e: e.finished)
+
+    assert player.activation_query is not None, "技能照常被问过发动"
+    assert player.arrange_query is None, "一张都排不出来 ⇒ 不发排列询问"
+    assert engine.finished
+    tail = engine.records[-1]
+    assert tail.kind == "game_end"
+    assert (tail.result, tail.reason) == ("draw", "both_decks_empty")
+
+
 def test_declining_guanxing_leaves_the_deck_untouched_and_asks_no_arrangement():
     engine = _prepare_engine(hero=ZHUGELIANG, seats=2)
     player = GuanxingPlayer(activate=False)

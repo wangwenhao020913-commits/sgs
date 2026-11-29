@@ -1441,6 +1441,27 @@ class Engine:
             )
         )
 
+    def announce_skill(
+        self, seat: int, skill_id: str, targets: Sequence[int] = ()
+    ) -> None:
+        """handler 自己公告一次**可见效果**（bug-batch-2026q4 票 06 / spec §1 R5-③）。
+
+        语义 = "这一次效果真的发生了"，不是"候选被选中了"：由 handler 在**每个可见效果**
+        发生的时刻调用，**调几次就公告几次**（Q10 = 飘多次；例：【勤政】X 命中 3 / 5 / 8
+        三档 ⇒ 每取到一档牌公告一次）。与 :meth:`note_skill_activation` 同一条缓冲
+        （:attr:`skill_activations`）：不进记录流、不进帧私有数据、不消耗随机数 ⇒ 47 条
+        金录像逐字节不变。
+
+        强制段**默认静默**（:attr:`~sgs.skills.catalog.Hook.announce` 缺省 ``False``）；
+        这条入口是"声明面写不出来、只能由 handler 按效果现数"的那一类公告口——与"声明
+        这一次要不要公告"的 ``Hook.announce`` 是两条互补的路，不是替代关系。
+
+        参数按位置给（与牌面 / 帧无关的三元组），方便 handler 直接写成
+        ``host.announce_skill(owner, QINZHENG)``。引擎之外的测试替身没有这条入口时，
+        调用方用 ``getattr`` 兜底（与 :func:`~sgs.skills.catalog._note_activation` 同姿态）。
+        """
+        self.note_skill_activation(seat=seat, skill_id=skill_id, targets=targets)
+
     @property
     def damage_events(self) -> tuple[DamageEvent, ...]:
         """**伤害事实**的派生面（damage-fx 票 01）：只增缓冲的只读视图。
@@ -2442,6 +2463,7 @@ class Engine:
         targets: tuple[int, ...] | None = None,
         event: Any = None,
         emit_record: bool = True,
+        dispatch: bool = True,
     ) -> Control:
         """以 ``frame`` 为主体 dispatch 一个时机；``source`` 随帧继承，并派发技能钩子。
 
@@ -2460,6 +2482,10 @@ class Engine:
 
         ``emit_record=False`` 表示**这一轮只派发、不再落记录**（票 05 的逐点触发：一次伤害
         事件只有一条 ``DAMAGE_AFTER_TAKE`` 记录，第 2 轮起由派发侧显式关掉记录）。
+
+        ``dispatch=False`` 与它正交（票 04）：只落记录、**一个钩子都不派发**——濒死窗口的
+        开窗记录用它（``near_death_at``），逐应答者的技能派发走 ``emit_record=False``，
+        两者各占一半 ⇒ 记录条数不变、派发时机落到应答者身上。
         """
         if isinstance(event, MoveEvent):
             # 只有"失去牌后"的载荷需要落进帧私有槽（钩子经 ``move_event`` 读它）。
@@ -2483,6 +2509,10 @@ class Engine:
                 ),
                 cards=tuple(cards),
             )
+        if not dispatch:
+            # 只落记录、不派发（票 04）：没有"这一个时机实例"要续跑，故不碰
+            # ``_pending_timing``——它属于真正派发的那一趟。
+            return None
         if timing is Timing.DAMAGE_AFTER_TAKE and has_tag(frame, Tag.PREVENTED):
             # **伤害被减为 0 ⇒ B 族一次都不触发**（票 05 §验收 2）：时机记录照落一条
             # （M2 的【寒冰剑】路径就是这样，改它会动既有基准），但一个钩子都不派发——
@@ -2828,17 +2858,50 @@ class Engine:
         answers[answer_key] = action
         return action
 
+    def _end_in_a_draw_when_the_deck_runs_short(self) -> None:
+        """R3 的唯一平局出口：牌堆 + 弃牌堆合计仍不够「操作 N 张」⇒ ``both_decks_empty``。
+
+        一手 `A/glossary_zone.txt:15`（合计 < X ⇒ 平局）＋用户 2026-11-29 收口裁定
+        「所有情况下的短牌必须判平局」（`.scratch/bug-batch-2026q4/spec.md` §1 R3）。
+        观看 / 亮牌两族共用这一条：先 :meth:`check_game_end` 置平局，再 :meth:`finish`
+        清栈收尾；调用方拿到 ``None`` 后必须**立刻返回**（不搬牌、不再发询问）。
+        """
+        self.check_game_end(draw_reason="both_decks_empty")
+        self.finish()
+
     def peek_deck(self, frame: Frame, n: int) -> tuple[CardRef, ...]:
         """**观看牌堆顶** ``n`` 张：返回牌面、**不移动**它们（票 10 §①）。
 
         与摸牌同一套规则（沿用 ``shuffle`` 子流、牌堆不够时把弃牌堆重洗补足、只记一条
         既有的 ``deck_shuffle``），但不落 ``card_move``——被观看的牌仍在牌堆顶，
         授予只发生在**这一次询问**的 ``revealed`` 里（"逐次授予"）。
+
+        **不判平局**：短牌由调用方经 :meth:`need_deck_cards` 收口（R3 / 票 11）；
+        狂才的「牌堆顶第 N 张」直接调本方法（它的例外见
+        ``hero_qunying._kuangcai_effect``）。
         """
         drawn = draw_from_deck(self.state, n, self._shuffle)
         if drawn.shuffle is not None:
             self.emit_frame_delta(frame, drawn.shuffle)
         return drawn.cards
+
+    def need_deck_cards(self, frame: Frame, n: int) -> tuple[CardRef, ...] | None:
+        """**观看**牌堆顶 ``n`` 张；两堆合计不足 ⇒ 平局并终止，返回 ``None``（R3）。
+
+        这是「观看牌堆顶」站点的**唯一**判定入口（票 11）：七星 / 标准遗计 / 从讨 /
+        涯角 / 司敌 / 界裸衣 / 罪论 / 观星 / 界观星 / 恂恂都经它——先走 :meth:`peek_deck`
+        的洗牌补足，补完张数仍 ``< n`` 就是两堆都空了，由
+        :meth:`_end_in_a_draw_when_the_deck_runs_short` 判 ``both_decks_empty``。
+        技能层因此不再各写一遍 ``check_game_end``，也不会在平局后继续搬牌 / 发询问。
+
+        **狂才是显式例外**：它要的是「牌堆顶第 N 张」的**真实深度**，不是"操作 N 张牌"，
+        故不走本入口（见 ``hero_qunying._kuangcai_effect`` 的 fail-closed 与注释）。
+        """
+        cards = self.peek_deck(frame, n)
+        if len(cards) < n:
+            self._end_in_a_draw_when_the_deck_runs_short()
+            return None
+        return cards
 
     def start_use(
         self,
@@ -3348,10 +3411,11 @@ class Engine:
         return True
 
     def draw_open(self, frame: Frame, n: int, *, owner: int | None) -> tuple[CardRef, ...]:
-        """亮出牌堆顶 ``n`` 张到处理区（【五谷丰登】的执行动作）。
+        """亮出牌堆顶 ``n`` 张到处理区（【五谷丰登】/【荐言】的执行动作）。
 
-        **不判平局**：牌不够是"执行动作未完整执行"，由调用方终止这次使用结算
-        （`A/card_scroll.txt:194`）；重洗仍沿用 ``shuffle`` 子流。
+        与摸牌同一套洗牌口径（沿用 ``shuffle`` 子流、两堆不足时 :func:`draw_from_deck`
+        会把弃牌堆洗混补足、只记一条既有的 ``deck_shuffle``）。**本方法不判平局**：
+        短牌由调用方经 :meth:`need_open_cards` 收口（R3 / 用户 2026-11-29 裁定）。
         """
         drawn = draw_from_deck(self.state, n, self._shuffle)
         if drawn.shuffle is not None:
@@ -3366,6 +3430,23 @@ class Engine:
                 actor=owner,
             )
         return drawn.cards
+
+    def need_open_cards(
+        self, frame: Frame, n: int, *, owner: int | None
+    ) -> tuple[CardRef, ...] | None:
+        """**亮出**牌堆顶 ``n`` 张到处理区；两堆合计不足 ⇒ 平局并终止，返回 ``None``（R3）。
+
+        与 :meth:`need_deck_cards` 同一条判定（共用
+        :meth:`_end_in_a_draw_when_the_deck_runs_short`），差别只在"观"与"亮"：本入口
+        把牌搬进处理区（公开事实），平局后 ``finish`` 的收尾会把它们一并置入弃牌堆。
+        【五谷丰登】/【荐言】的短牌由此判 ``both_decks_empty``，调用方拿到 ``None`` 后
+        不再取牌 / 不再发询问。
+        """
+        cards = self.draw_open(frame, n, owner=owner)
+        if len(cards) < n:
+            self._end_in_a_draw_when_the_deck_runs_short()
+            return None
+        return cards
 
     def take_named_card_from_deck(
         self,
@@ -4045,6 +4126,7 @@ class Engine:
         floor: int = 0,
         used: tuple[str, ...] = (),
         allow_pass: bool | None = None,
+        skip_preactivation: tuple[str, ...] = (),
     ) -> Any:
         """发一次 ``SKILL_ACTIVATION`` 询问：**本轮的全部候选**各一条裸 ``ActivateSkill``。
 
@@ -4069,6 +4151,11 @@ class Engine:
         是技能持有者（主公）。同一派发里全部候选的应答者相同——``plan.actor`` 只读帧 /
         声明，不读实例，故取第一条即可。``preactivation`` 清单按应答者取（清单是"这一问
         交给谁"的一部分，不是持有者的属性）。
+
+        ``skip_preactivation``（bug-batch 2026q4 票 12）的 ``skill_id`` **这一次不发清单**：
+        两段式询问的**第一问**只问"是否发动"，清单要等接受之后（``SkillFlow.prelude``
+        的副作用已发生，牌池才含新摸的牌）才随第二问下发。缺省空元组 ⇒ 既有询问一字不变
+        （清单照旧随这一问下发）；只有派发环认出的"带 ``prelude`` 的候选"才会被跳过。
         """
         first = candidates[0]
         actor = first.actor
@@ -4101,6 +4188,7 @@ class Engine:
             skill_id: steps
             for skill_id in skill_ids
             if skill_id in preactivated
+            if skill_id not in skip_preactivation
             if (
                 steps := preactivation_for(
                     self.state, actor, skill_id, timing=timing, frame=frame
@@ -8542,6 +8630,10 @@ class Engine:
         control = self._dispatch_phase_body(Timing.PHASE_DRAW, "phase_draw")
         if control == "stay":
             return "stay"
+        if self.finished:
+            # 阶段体钩子（界【裸衣】/【恂恂】）在短牌时已判 ``both_decks_empty`` 并清栈：
+            # 终局记录必须是流里最后一条 ⇒ 不再跑基础摸牌（票 11 / R3「平局后不搬牌」）。
+            return None
         if self._turn_data.get("phase_draw_drawn"):
             # 钩子在同一阶段体里提过问：重入时只补完基础摸牌、不重摸。
             # 短摸的平局判定若因挂起被推迟到这里，补做一次（只做一次）。

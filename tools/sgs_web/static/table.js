@@ -631,11 +631,14 @@ function nodeHasClass(node, name) {
  * 牌在台上时要读的是"谁、用什么、对谁、做了什么"，而来源区连牌堆来源都写不出（空串）。
  * 题名是服务端下发的**分段数组**（`item.caption`），前端只排版：分色、换行（不拆词）、
  * 最多两行、绝不省略号。缺席（老录像 / 静态 jsonl）就不画，不编。
+ *
+ * **牌面标签照画**（bug-batch 票 01 / R11）：旧实现给 `cardFaceNode` 传了 `tags: false`
+ * ⇒ 服务端早就下发的 `card.tags`（定乱牌上的「定乱」）在展示组上看不见。标签只来自那个
+ * 字段，前端不按技能名 / 牌名做分支；底行仍由下面那格换成空串（舞台牌不写手牌信息）。
  */
 function stageCardNode(item, heroNameOf) {
   const node = cardFaceNode(item, {
     static: true,
-    tags: false,
     // 底行（槽名 / 属性 / 范围）在舞台牌上**不画**：来源区退役后那一格没有内容，
     // 留着会把"武器 · 范围 2"这类手牌信息写到已结算的牌上。
     bottomLine: "",
@@ -938,7 +941,15 @@ function renderSkills(view) {
     return;
   }
   const pending = view.pending;
+  // bug-batch 票 01 / R12：清单在服务端已按 `(owner, skill_id)` 去重（两张【八卦阵】分属
+  // 两人时只留**我**那条），这里再兜一层**同 id 只画一次**——同一 `skill_id` 出现两个按钮
+  // 在界面上是两个一模一样、点谁都不知道是谁的（用户实机报障）。跨座位的同 id 实例由服务端
+  // 收口；这一层是"服务端漏了也不出双按钮"的最后一道。
+  const rendered = new Set();
   for (const skill of skills) {
+    if (!skill || !skill.skill_id) continue;
+    if (rendered.has(skill.skill_id)) continue;
+    rendered.add(skill.skill_id);
     const offer = skillOffer(pending, skill);
     const { convertCards, preactivated, manifest, usable, passive, clickable } = offer;
     const button = document.createElement("button");

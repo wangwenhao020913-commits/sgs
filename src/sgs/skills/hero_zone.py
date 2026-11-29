@@ -313,13 +313,15 @@ def _sidi_place(host: Any, frame: Any) -> Any:
     """① 的效果：牌堆顶一张 → 自己的武将牌上（称为「司敌」牌）。
 
     帧内游标先落再搬：搬牌会内联派发"失去牌后"一类钩子，重入时不能再搬第二张。
+    两堆皆空 ⇒ ``both_decks_empty`` 平局并终止（R3 / 用户 2026-11-29 裁定）；条件侧
+    已经挡住"没有牌可放"的候选，这里仍走唯一入口兜底，平局后不落区。
     """
     if frame.data.get(_SIDI_PLACED):
         return None
     owner = int(frame.data.get("skill_owner", frame.data.get(MATCH_OWNER_KEY)))
     skill_id = str(frame.data.get(RUNNING_SKILL_KEY) or SIDI)
-    cards = host.peek_deck(frame, 1)
-    if not cards:
+    cards = host.need_deck_cards(frame, 1)
+    if cards is None:
         return None
     frame.data[_SIDI_PLACED] = True
     return host.place_on_hero_card(
