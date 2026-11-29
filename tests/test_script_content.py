@@ -475,6 +475,36 @@ def test_every_band_has_two_templates_and_both_enemy_sources_are_used() -> None:
     )
 
 
+def test_the_captain_two_template_draws_the_same_skill_as_before() -> None:
+    """``tpl.captain.two`` 的抽签结果逐字不变（票 03 D8 的基线护栏）。
+
+    它是内置库里**唯一**「无初始技能 + ``random.count`` 上限 > 0」的模板（其余模板要么
+    固定对手、要么带初始技能，池里也都只有同一条 ``npc.swift``）。新抽法是「候选 =
+    池 − 初始 → 按条目无放回 → 按 id 去重」，而它的池只有一条、初始为空 ⇒ 候选与旧
+    实现逐字相同，``SEED`` 下 ``l2/vanguard`` 的按档抽正好抽到它，结果仍是
+    ``("npc.swift",)``。
+    """
+    library = _library()
+    script = _script(library)
+    layer = script.layers[1]
+    node = next(node for node in layer.nodes if node.id == "vanguard")
+    room = _index(library.rooms)[node.room]
+
+    compiled = compile_battle(
+        room=room, node=node, layer=layer, library=library, run=_run(library, layer_index=1)
+    )
+
+    assert compiled.enemy_templates == ("tpl.captain.two",), (
+        "前置：这个固定种子下 band2 的按档抽抽到的是它"
+    )
+    enemy_skills = [
+        grant.id
+        for grant in compiled.pve.grants
+        if grant.kind == "skill" and grant.seat == 1
+    ]
+    assert enemy_skills == ["npc.swift"], "抽签结果逐字不变"
+
+
 def test_every_battle_room_compiles_into_a_legal_pve_header() -> None:
     """每个战斗房都能在真实快照 + 固定 seed 下编出 2~5 座的 header（不会被加成越界挡住）。"""
     library = _library()

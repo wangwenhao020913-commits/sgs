@@ -323,8 +323,10 @@ def test_extra_keys_inside_the_pve_section_are_rejected():
 # `pve.grants`：开局授予的整张校验矩阵（M7 票 09；票 02 §10.5 / 票 03 §3）
 #
 # 形状 = `{seat, kind: "skill" | "relic", id}`，**位置不变**（票 01 已钉：必须在 header 里，
-# 否则录像重建不出同一局）。矩阵逐条 fail-closed：>4 技能 / >6 遗物 / 未知 id / 重复 /
-# 遗物授给非主角座位。授予越界座位同批拒掉——它会在 `build_initial` 里变成越界写。
+# 否则录像重建不出同一局）。矩阵逐条 fail-closed：主角 >4 / 非主角 >6 技能 / >6 遗物 /
+# 未知 id / 重复 / 遗物授给非主角座位。授予越界座位同批拒掉——它会在 `build_initial`
+# 里变成越界写。技能上限按**座位角色**分岔（票 03 D7）：主角 4（出战槽）、AI 队友 /
+# 敌人 6（4 条初始 + 最多 2 条随机）。
 # ---------------------------------------------------------------------------
 
 WUSHENG = "hero.guanyu.wusheng"
@@ -372,8 +374,11 @@ def test_grants_of_both_kinds_are_accepted_and_land_in_the_dump():
     )
 
 
-def test_more_than_four_skill_grants_on_one_seat_are_rejected():
-    """每座**技能**授予 ≤ 4（4 条出战槽）：第 5 条拒。上限是逐座位的，不是全场的。"""
+def test_more_than_four_skill_grants_on_the_principal_seat_are_rejected():
+    """**主角**（principal）每座技能授予 ≤ 4（4 条出战槽）：第 5 条拒（票 03 D7）。
+
+    非主角（AI 队友 / 敌人）的上限是 6，见下一条；两条都仍是**逐座位**的，不是全场总量。
+    """
     with pytest.raises(DataLoadError) as caught:
         _grants(
             _grant(0, "skill", WUSHENG),
@@ -383,11 +388,26 @@ def test_more_than_four_skill_grants_on_one_seat_are_rejected():
             _grant(0, "skill", JIJIU),
         )
 
-    assert "4" in str(caught.value), "拒绝必须点名「每座技能 ≤ 4」这条上限"
+    message = str(caught.value)
+    assert "主角 4" in message, "拒绝必须点名「主角 4」这条上限"
+    assert "6" in message, "同一句话也说清 AI 座位的 6（两个口径只在座位角色上分岔）"
+
+
+def test_six_skill_grants_on_a_non_principal_seat_are_accepted_and_seven_are_rejected():
+    """非主角（AI 队友 / 敌人）每座技能 ≤ 6：6 条收（4 初始 + 最多 2 随机），第 7 条拒。"""
+    six = (WUSHENG, LONGDAN, MASHU, JIANXIONG, JIJIU, GUOSE)
+
+    accepted = _config(grants=tuple(_grant(1, "skill", grant_id) for grant_id in six))
+    assert len(accepted.pve.grants) == 6
+
+    with pytest.raises(DataLoadError) as caught:
+        _grants(*(_grant(1, "skill", grant_id) for grant_id in (*six, QIXI)))
+    message = str(caught.value)
+    assert "座位 1" in message and "6" in message, "拒绝必须点名座位与 AI 座位的上限 6"
 
 
 def test_four_skill_grants_on_two_seats_are_each_under_the_cap():
-    """上限逐座位算：两座各 4 条＝8 条也合法（全场条数不是判据）。"""
+    """上限逐座位算：两座各 4 条＝8 条也合法（主角 4 / AI 6 都是逐座上限）。"""
     config = _config(
         grants=tuple(
             _grant(seat, "skill", grant_id)

@@ -29,7 +29,12 @@ def _base() -> dict[str, Any]:
             {
                 "id": "pool.mix",
                 "name": "混合池",
-                "skills": ["hero.jie_guanyu.wusheng"],
+                # 两条**不同** id：票 03 起 ``count.max`` 按「不同 id 数（再减去该模板初始
+                # 技能）」封顶，且池内重复 = 权重（合法）——底座先满足前者。
+                "skills": [
+                    "hero.jie_guanyu.wusheng",
+                    "hero.zhaoyun.longdan",
+                ],
             }
         ],
         "events": [
@@ -606,7 +611,7 @@ def test_a_slay_boss_victory_needs_exactly_one_boss_seat() -> None:
 
 
 def test_a_template_random_count_is_legal() -> None:
-    """模板 ``random.count``：``0 <= min <= max`` 且不超过池里的技能数（票 03 §1）。"""
+    """模板 ``random.count``：``0 <= min <= max`` 且不超过池里的**不同 id** 数（票 03 §1）。"""
     inverted = _base()
     inverted["templates"][0]["random"]["count"] = [2, 1]
     assert [(e.loc, e.rule_id) for e in _errors(inverted)] == [
@@ -626,11 +631,140 @@ def test_a_template_random_count_is_legal() -> None:
     assert [(e.loc, e.rule_id) for e in exceeds_errors] == [
         ("/templates/0/random/count", "script_library.random_count_exceeds_pool")
     ]
-    assert "1" in exceeds_errors[0].expected, "报出池子实际有几条技能"
+    assert "1" in exceeds_errors[0].expected, (
+        "报出可用技能数（池里 2 个不同 id，减去该模板的初始技能 1 条 = 1）"
+    )
 
     fixed_opponent = _base()
     fixed_opponent["templates"][0]["random"]["count"] = [0, 0]
     assert _errors(fixed_opponent) == (), "`[0,0]` = 固定对手（票 03 §1 的关键 collapse）"
+
+
+def test_a_template_random_count_caps_at_the_distinct_pool_ids() -> None:
+    """``count.max ≤ len(set(池) − set(该模板初始))``：重复条目只加权、不增名额（票 03 D7）。"""
+    library = _base()
+    library["templates"][0]["initial_skills"] = []
+    library["skill_pools"][0]["skills"] = [
+        "hero.zhaoyun.longdan",
+        "hero.zhaoyun.longdan",
+        "hero.machao.mashu",
+    ]
+    library["templates"][0]["random"]["count"] = [0, 3]
+    errors = _errors(library)
+
+    assert [(e.loc, e.rule_id) for e in errors] == [
+        ("/templates/0/random/count", "script_library.random_count_exceeds_pool")
+    ]
+    assert "2" in errors[0].expected, "报不同 id 数（3 条池里只有 2 个 id）"
+
+    library["templates"][0]["random"]["count"] = [0, 2]
+    assert _errors(library) == (), "不同 id 有 2 个 ⇒ 抽 2 条合法"
+
+
+def test_a_template_initial_skill_count_is_zero_to_four() -> None:
+    """模板初始技能 0~4 条（票 03 D7）：第 5 条在库校验就标红，不再等进房间才炸。"""
+    legal = _base()
+    legal["templates"][0]["initial_skills"] = [
+        "hero.machao.mashu",
+        "hero.caocao.jianxiong",
+        "hero.huatuo.jijiu",
+        "hero.daqiao.guose",
+    ]
+    assert _errors(legal) == (), "4 条初始 + 1 条随机仍在 6 条预算内"
+
+    over = _base()
+    over["templates"][0]["initial_skills"] = [
+        "hero.jie_guanyu.wusheng",
+        "hero.zhaoyun.longdan",
+        "hero.machao.mashu",
+        "hero.caocao.jianxiong",
+        "hero.huatuo.jijiu",
+    ]
+    over["templates"][0]["random"]["count"] = [0, 0]
+    assert [(e.loc, e.rule_id) for e in _errors(over)] == [
+        ("/templates/0/initial_skills", "script_library.initial_skills_count")
+    ]
+
+
+def test_a_template_initial_skill_cannot_repeat_the_same_id() -> None:
+    """同一模板的初始技能不重复（票 03 D7）：``loc`` 指向**第二条**。"""
+    library = _base()
+    library["templates"][0]["initial_skills"] = [
+        "hero.jie_guanyu.wusheng",
+        "hero.jie_guanyu.wusheng",
+    ]
+    library["templates"][0]["random"]["count"] = [0, 0]
+
+    assert [(e.loc, e.rule_id) for e in _errors(library)] == [
+        ("/templates/0/initial_skills/1", "script_library.duplicate_reference")
+    ]
+
+
+def test_a_template_skill_budget_is_initial_plus_random_at_most_six() -> None:
+    """``len(initial) + count.max ≤ 6``（票 03 D7）：7 红、6 绿。
+
+    6 本身合法（4 初始 + 2 随机 = 6，正是这个预算的用途）；7 才是越界。票面的
+    「初始 1 + ``[0,5]`` 红」与「初始 4 + ``[0,2]`` 绿」两个总数都等于 6、彼此互斥，
+    故按 spec §3.3 的 ``≤ 6`` 落判据：红的那一档是 ``initial + max = 7``（spec §4 A4）。
+    """
+    library = _base()
+    template = library["templates"][0]
+    template["initial_skills"] = [
+        "hero.caocao.jianxiong",
+        "hero.huatuo.jijiu",
+        "hero.daqiao.guose",
+        "hero.ganning.qixi",
+    ]
+    library["skill_pools"][0]["skills"] = [
+        "hero.jie_guanyu.wusheng",
+        "hero.zhaoyun.longdan",
+        "hero.machao.mashu",
+    ]
+    template["random"]["count"] = [0, 2]
+    assert _errors(library) == (), "4 + 2 = 6 在预算上界之内"
+
+    template["random"]["count"] = [0, 3]
+    assert [(e.loc, e.rule_id) for e in _errors(library)] == [
+        ("/templates/0/random/count", "script_library.template_skill_budget")
+    ]
+
+    one_initial = _base()
+    one_initial["templates"][0]["initial_skills"] = ["hero.ganning.qixi"]
+    one_initial["skill_pools"][0]["skills"] = [
+        "hero.jie_guanyu.wusheng",
+        "hero.zhaoyun.longdan",
+        "hero.machao.mashu",
+        "hero.caocao.jianxiong",
+        "hero.huatuo.jijiu",
+        "hero.daqiao.guose",
+    ]
+    one_initial["templates"][0]["random"]["count"] = [0, 6]
+    assert [(e.loc, e.rule_id) for e in _errors(one_initial)] == [
+        ("/templates/0/random/count", "script_library.template_skill_budget")
+    ]
+
+
+def test_the_template_budget_rules_report_everything_in_one_pass() -> None:
+    """初始超限 + 预算超限 + 初始重复 id 一次报完（fail-closed 的聚合口径）。"""
+    library = _base()
+    library["templates"][0]["initial_skills"] = [
+        "hero.jie_guanyu.wusheng",
+        "hero.jie_guanyu.wusheng",
+        "hero.zhaoyun.longdan",
+        "hero.machao.mashu",
+        "hero.caocao.jianxiong",
+    ]
+    library["skill_pools"][0]["skills"] = [
+        "hero.daqiao.guose",
+        "hero.ganning.qixi",
+    ]
+    library["templates"][0]["random"]["count"] = [0, 2]
+
+    assert [(e.loc, e.rule_id) for e in _errors(library)] == [
+        ("/templates/0/random/count", "script_library.template_skill_budget"),
+        ("/templates/0/initial_skills", "script_library.initial_skills_count"),
+        ("/templates/0/initial_skills/1", "script_library.duplicate_reference"),
+    ]
 
 
 def test_a_template_must_be_well_formed_and_name_existing_things() -> None:
@@ -655,18 +789,19 @@ def test_a_template_must_be_well_formed_and_name_existing_things() -> None:
 
 
 def test_skill_and_event_pools_only_name_registered_things_once() -> None:
-    """池 → 技能 id（∈ ``CATALOG``）与事件池 → 事件：都要存在且不重复。"""
+    """池 → 技能 id（∈ ``CATALOG``）与事件池 → 事件：技能池**允许重复**（票 03 D8：
+    重复 = 权重），事件池仍不重复。"""
     unknown_skill = _base()
     unknown_skill["skill_pools"][0]["skills"].append("hero.nobody.skill")
     assert [(e.loc, e.rule_id) for e in _errors(unknown_skill)] == [
-        ("/skill_pools/0/skills/1", "script_library.unknown_skill")
+        ("/skill_pools/0/skills/2", "script_library.unknown_skill")
     ]
 
     duplicate_skill = _base()
     duplicate_skill["skill_pools"][0]["skills"].append("hero.jie_guanyu.wusheng")
-    assert [(e.loc, e.rule_id) for e in _errors(duplicate_skill)] == [
-        ("/skill_pools/0/skills/1", "script_library.duplicate_reference")
-    ]
+    assert _errors(duplicate_skill) == (), (
+        "池内重复 id 合法：重复条目只加权、不增名额，抽出来仍按 id 去重（票 03 D8）"
+    )
 
     unknown_event = _base()
     unknown_event["event_pools"][0]["events"].append("ev.nowhere")
@@ -684,11 +819,9 @@ def test_skill_and_event_pools_only_name_registered_things_once() -> None:
 def test_each_bad_pool_reference_reports_exactly_one_error_on_both_tables() -> None:
     """两张池表**同一口径**：每个引用点恰好一条 ``LoadError``（票 35 的漂移修复）。
 
-    写坏形状 = 池里写两次同一个**未知** id。逐条的判据是"引用点越界（引用了不存在的东西）"：
-    ``duplicate_reference`` 只在目标存在时才有意义，故第二个引用点也只报 ``unknown_*``。
-    修复前 ``_event_pool_errors`` 用两个独立 ``if``，第二处会同时报 unknown + duplicate
-    （2 条），而 ``_skill_pool_errors`` 的 if/elif/else 只报 1 条——同一份坏数据两张表
-    条数不同。现在两边都是 if/elif/else：逐条对齐、``loc`` 各自指向自己的引用方。
+    写坏形状 = 池里写两次同一个**未知** id。逐条的判据仍是"引用点越界（引用了不存在的
+    东西）"：未知 id 在两个池上都逐条报 ``unknown_*``。技能池自票 03 起允许重复 id
+    （= 权重），故它这一侧**不再**有 ``duplicate_reference``；事件池的重复判据仍在。
     """
     library = _base()
     library["skill_pools"][0]["skills"] = ["hero.nobody.skill", "hero.nobody.skill"]
@@ -701,7 +834,7 @@ def test_each_bad_pool_reference_reports_exactly_one_error_on_both_tables() -> N
     assert skill_errors == [
         ("/skill_pools/0/skills/0", "script_library.unknown_skill"),
         ("/skill_pools/0/skills/1", "script_library.unknown_skill"),
-    ]
+    ], "同一条未知技能引用两次只各报一条 unknown_skill（池内重复本身合法）"
     assert event_errors == [
         ("/event_pools/0/events/0", "script_library.unknown_event"),
         ("/event_pools/0/events/1", "script_library.unknown_event"),

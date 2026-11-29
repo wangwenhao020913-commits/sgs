@@ -25,9 +25,11 @@ from sgs.data import (
     Identity,
     PveSeat,
     PveVictoryKind,
+    RandomSkills,
     Rarity,
     RoomKind,
     Scale,
+    ScriptLibrary,
     SkillGrant,
 )
 from sgs.engine import RandomSource
@@ -35,6 +37,7 @@ from sgs.script import (
     SCRIPT_SUBSTREAMS,
     Backpack,
     BattleSpec,
+    CompiledBattle,
     DeadEndError,
     EventSpec,
     RunState,
@@ -93,15 +96,57 @@ def _draws(source: RandomSource, count: int = 5) -> list[int]:
     return [source.randbelow(1000) for _ in range(count)]
 
 
-def _compile(room_id: str = "room.story", *, node_id: str = "entry", **overrides):
+def _compile(
+    room_id: str = "room.story",
+    *,
+    node_id: str = "entry",
+    lib: ScriptLibrary | None = None,
+    **overrides,
+):
     """按房间 id + 节点 id 编译一场（房间与节点都取自手搓的库）。"""
-    lib = library()
+    lib = library() if lib is None else lib
     layer = probe_layer()
     room = next(room for room in lib.rooms if room.id == room_id)
     node = next(node for node in layer.nodes if node.id == node_id)
     return compile_battle(
         room=room, node=node, layer=layer, library=lib, run=run_state(**overrides)
     )
+
+
+def _edited_library(
+    *,
+    templates: dict[str, dict] | None = None,
+    pools: dict[str, tuple[str, ...]] | None = None,
+) -> ScriptLibrary:
+    """在共用夹具上改写模板 / 技能池（模型不可变，用 ``model_copy`` 造另一份快照）。"""
+    base = library()
+    edited_templates = tuple(
+        template.model_copy(update=templates[template.id])
+        if templates and template.id in templates
+        else template
+        for template in base.templates
+    )
+    edited_pools = tuple(
+        pool.model_copy(update={"skills": pools[pool.id]})
+        if pools and pool.id in pools
+        else pool
+        for pool in base.skill_pools
+    )
+    return base.model_copy(
+        update={"templates": edited_templates, "skill_pools": edited_pools}
+    )
+
+
+def _skills_by_seat(compiled: CompiledBattle) -> dict[int, tuple[str, ...]]:
+    """``座位 → 经 grants 拿到的技能 id``（遗物不算；座位序同 header）。"""
+    return {
+        seat: tuple(
+            grant.id
+            for grant in compiled.pve.grants
+            if grant.seat == seat and grant.kind == "skill"
+        )
+        for seat in range(len(compiled.pve.identities))
+    }
 
 
 def _enter(node_id: str, **overrides) -> RunState:
@@ -351,6 +396,131 @@ def test_the_template_random_skill_count_covers_both_ends_of_its_range() -> None
     assert counts == {1, 2}
 
 
+# ---------------------------------------------------------------------------
+# 三、AI 座位技能预算 6 + 池内重复 = 权重（M7 票 03；spec D7 / D8）
+# ---------------------------------------------------------------------------
+
+
+def test_the_template_skill_draw_is_byte_identical_for_a_pool_without_duplicates() -> None:
+    """池无重复、也不与初始重叠 ⇒ 抽签序列逐字不变（内置剧本与本夹具都是这形状）。
+
+    ``SEED`` 下小怪座位抽到的就是这一条（旧实现在同一 seed 的读数）：新实现只把候选
+    换成「池 − 初始」，而候选逐字等于 ``pool.skills`` ⇒ 同一串 ``randbelow`` 抽到同一条。
+    """
+    assert _skills_by_seat(_compile())[2] == (SKILL_B,)
+
+
+def test_four_initial_skills_plus_one_random_compile() -> None:
+    """4 初始 + ``count=[1,1]`` ⇒ 5 条 ≤ 6：编得过（票 03 D7 的直接收益）。"""
+    lib = _edited_library(
+        templates={
+            "tpl.grunt": {
+                "initial_skills": (SKILL_E, SKILL_F, SKILL_G, SKILL_H),
+                "random": RandomSkills(pool="pool.grunts", count=(1, 1)),
+            }
+        }
+    )
+    skills = _skills_by_seat(_compile(lib=lib))[2]
+
+    assert skills[:4] == (SKILL_E, SKILL_F, SKILL_G, SKILL_H)
+    assert len(skills) == 5, "4 条初始 + 1 条随机"
+    assert set(skills[4:]) <= {SKILL_A, SKILL_B, SKILL_D}, "只从自己的池里抽"
+
+
+def test_four_initial_skills_plus_two_random_reach_the_six_skill_ceiling() -> None:
+    """4 初始 + 抽到 2 条 = 6 条：上限之内，``PveConfig`` 照收。"""
+    lib = _edited_library(
+        templates={
+            "tpl.grunt": {
+                "initial_skills": (SKILL_E, SKILL_F, SKILL_G, SKILL_H),
+                "random": RandomSkills(pool="pool.grunts", count=(2, 2)),
+            }
+        }
+    )
+    skills = _skills_by_seat(_compile(lib=lib))[2]
+
+    assert len(skills) == 6
+    assert len(set(skills)) == 6, "同座位不重复"
+    assert skills[:4] == (SKILL_E, SKILL_F, SKILL_G, SKILL_H)
+
+
+def test_a_pool_may_repeat_an_id_but_the_drawn_skills_stay_distinct() -> None:
+    """池 ``[A, A, B]``：重复条目只加权；抽出的结果按 id 去重、且不含该座位的初始技能。
+
+    这里池 ``[A, A, B]``、初始 ``[B]``，``count=[2,2]``：候选只剩两条 A（B 属初始技能），
+    抽到后按首次出现去重成一条 ⇒ 结果 ``(B, A)``，条数 2 < 初始 1 + count 2（不补抽）。
+    """
+    lib = _edited_library(
+        pools={"pool.grunts": (SKILL_A, SKILL_A, SKILL_B)},
+        templates={
+            "tpl.grunt": {
+                "initial_skills": (SKILL_B,),
+                "random": RandomSkills(pool="pool.grunts", count=(2, 2)),
+            }
+        },
+    )
+    skills = _skills_by_seat(_compile(lib=lib))[2]
+
+    assert skills == (SKILL_B, SKILL_A)
+    assert len(set(skills)) == len(skills)
+
+
+def test_a_pool_with_a_repeated_id_weights_the_draw_toward_it() -> None:
+    """池 ``[A, A, B]`` 的权重方向：固定 seed 序列里 A 的出现次数 > B（不断单次）。
+
+    ``count=[1,1]``，候选 = 池（初始为空）⇒ 按条目无放回 ⇒ A 占 2/3。
+    """
+    lib = _edited_library(
+        pools={"pool.grunts": (SKILL_A, SKILL_A, SKILL_B)},
+        templates={
+            "tpl.grunt": {"random": RandomSkills(pool="pool.grunts", count=(1, 1))}
+        },
+    )
+    drawn = [
+        _skills_by_seat(_compile(lib=lib, seed=seed))[2][0] for seed in range(120)
+    ]
+
+    assert set(drawn) == {SKILL_A, SKILL_B}
+    assert drawn.count(SKILL_A) > drawn.count(SKILL_B), "重复条目 = 更重的权重"
+
+
+def test_two_enemy_seats_may_be_granted_the_same_skill() -> None:
+    """不同敌人各走自己的子流，**可以**拿到同一条：``PveConfig`` 只拒同座位重复。"""
+    lib = _edited_library(
+        pools={"pool.grunts": (SKILL_A,)},
+        templates={
+            "tpl.grunt": {"random": RandomSkills(pool="pool.grunts", count=(1, 1))},
+            "tpl.brute": {
+                "initial_skills": (),
+                "random": RandomSkills(pool="pool.grunts", count=(1, 1)),
+            },
+        },
+    )
+    skills = _skills_by_seat(_compile(lib=lib))
+
+    assert skills[2] == (SKILL_A,)
+    assert skills[3] == (SKILL_A,), "两个敌方座位（2 / 3）拿到同一条也合法"
+
+
+def test_a_template_over_six_skills_still_raises_too_many_skills() -> None:
+    """``initial + random > 6`` 仍报 ``too_many_skills``（文案带 6 与主角口径）。"""
+    lib = _edited_library(
+        templates={
+            "tpl.grunt": {
+                "initial_skills": (SKILL_E, SKILL_F, SKILL_G, SKILL_H),
+                "random": RandomSkills(pool="pool.grunts", count=(3, 3)),
+            }
+        }
+    )
+
+    with pytest.raises(ScriptError) as caught:
+        _compile(lib=lib)
+
+    assert caught.value.rule_id == "script.compile.too_many_skills"
+    reason = caught.value.reason
+    assert "6" in reason and "AI 座位上限 6" in reason and "主角 4" in reason
+
+
 def test_the_battle_seed_is_the_first_draw_of_the_battle_stream() -> None:
     """``script.battle:<节点>`` 的第一个数就是这一场的种子（之后才是缩放）。"""
     expected = RandomSource(SEED).substream(f"script.battle:{NODE_KEY}").randbelow(1 << 64)
@@ -413,14 +583,12 @@ def test_compiling_a_battle_room_for_a_run_inside_one_is_refused() -> None:
 
 
 def test_the_compiled_header_passes_the_growth_limits() -> None:
-    """编译出来的 header 一律过得去 ``PveConfig`` 的校验矩阵（票 09）：每座技能 ≤4。"""
+    """编译出来的 header 一律过得去 ``PveConfig`` 的校验矩阵（票 09 / 票 03 D7）：
+    主角每座技能 ≤4、AI 座位 ≤6。"""
     compiled = _compile(backpack=backpack(SKILL_A, SKILL_B, SKILL_C, SKILL_D))
 
-    for seat in range(len(compiled.pve.identities)):
-        skills = [
-            grant for grant in compiled.pve.grants if grant.seat == seat and grant.kind == "skill"
-        ]
-        assert len(skills) <= 4, seat
+    for seat, skills in _skills_by_seat(compiled).items():
+        assert len(skills) <= (4 if seat == 0 else 6), seat
     assert isinstance(compiled.pve.seats[0], PveSeat)
 
 
