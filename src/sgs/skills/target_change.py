@@ -61,10 +61,23 @@ from sgs.effects import (
     targets_within_attack_range,
 )
 from sgs.resolution import Control, Frame, Tag, add_tag
-from sgs.state import GameState, MoveReason, Zone, ZoneRef
+from sgs.state import (
+    LIFE_DECREASE_HP_LOSS_KEY,
+    GameState,
+    MoveReason,
+    Zone,
+    ZoneRef,
+)
 from sgs.timing import Timing
 
-from .catalog import MATCH_OWNER_KEY, Hook, SkillDef, _move_by_source
+from .catalog import (
+    DAMAGE_POINT_KEY,
+    MATCH_OWNER_KEY,
+    RECOVERED_AMOUNT_KEY,
+    Hook,
+    SkillDef,
+    _move_by_source,
+)
 from .flow import FlowAnswers, PickCards, PickSeats, SkillFlow
 
 __all__ = [
@@ -154,6 +167,65 @@ def _yicong_distance(state: GameState, ctx: ModifierContext, current: Any) -> An
     if ctx.owner == ctx.target and state.player(ctx.owner).hp <= 2:
         return current + 1
     return current
+
+
+# ---------------------------------------------------------------------------
+# 界公孙瓒【义从】公告：体力值**跨过** 2（bug-batch-2026q4 票 07 / R6）
+#
+# 用户 2026-11-29：「义从在体力值降低 / 上升导致技能效果改变时飘字」。② 的效果闸门是
+# "当前体力值 ≤ 2"（``_yicong_distance``），故"效果改变的那一刻"= 体力从 >2 降到 ≤2，
+# 或反过来。两条**只公告**钩子（空 handler + ``forced=True`` + ``announce=True``）分别
+# 挂在 ``LIFE_DECREASE_AFTER`` / ``RECOVER_AFTER``；两条修饰器一字不改、不在状态里加新位：
+# 前后值由帧里的实际变化量与**当前**体力推。
+# ---------------------------------------------------------------------------
+
+_YICONG_HP_THRESHOLD = 2
+"""【义从】② 的阈值：体力值不大于它时，效果从"不触发"翻成"触发"（反之亦然）。"""
+
+
+def _yicong_crossed_threshold(before: int, after: int) -> bool:
+    """体力**跨过** 2：前值 > 2 且后值 ≤ 2，或前值 ≤ 2 且后值 > 2。
+
+    "停在同一侧"不算：3 → 2 算一次；4 → 3（一直 >2）与 2 → 1（一直 ≤2）都不算。
+    """
+    return before > _YICONG_HP_THRESHOLD >= after or after > _YICONG_HP_THRESHOLD >= before
+
+
+def _yicong_life_decrease_condition(host: Any, frame: Frame) -> bool:
+    """``LIFE_DECREASE_AFTER`` 的公告谓词：**我**是这次失去体力的座位，且体力跨过 2。
+
+    ``LIFE_DECREASE_AFTER`` 按失去的点数**逐点**派发，故前后值按"本轮这一点"算：帧私有
+    ``DAMAGE_POINT_KEY`` = 已派发到第几点，``LIFE_DECREASE_HP_LOSS_KEY`` = 这一帧体力
+    **真的**降了几点（护甲全吸收 ⇒ 0；伤害的 ``amount`` 是全额，不等于体力差）。这样
+    一次失去体力事件**只有跨过阈值的那一轮**成立 ⇒ 一次事件最多一条公告；两个键都缺省时
+    退回帧上的 ``amount``（合成帧 / 老形状）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    target = frame.data.get("target")
+    if owner is None or target is None or int(target) != int(owner):
+        return False
+    after = host.state.player(int(target)).hp
+    loss = int(frame.data.get(LIFE_DECREASE_HP_LOSS_KEY, frame.data.get("amount", 0)))
+    point = int(frame.data.get(DAMAGE_POINT_KEY, 0))
+    return _yicong_crossed_threshold(
+        after + max(0, loss - point),
+        after + max(0, loss - point - 1),
+    )
+
+
+def _yicong_recover_condition(host: Any, frame: Frame) -> bool:
+    """``RECOVER_AFTER`` 的公告谓词：**我**是这次回复体力的座位，且体力跨过 2。
+
+    回复量读帧私有 ``RECOVERED_AMOUNT_KEY``（被体力上限夹过的**实际**回复量；满体力时
+    0）——"跨过"按真实体力差算，请求量在夹取后会高估。缺省退回帧上的 ``amount``。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    targets = tuple(frame.data.get("targets") or ())
+    if owner is None or not targets or int(targets[0]) != int(owner):
+        return False
+    after = host.state.player(int(targets[0])).hp
+    gained = int(frame.data.get(RECOVERED_AMOUNT_KEY, frame.data.get("amount", 0)))
+    return _yicong_crossed_threshold(after - gained, after)
 
 
 # ---------------------------------------------------------------------------
@@ -734,11 +806,30 @@ def target_change_skill_definitions() -> tuple[SkillDef, ...]:
         # 界大乔【流离】（M6 票 17）：牌面与标准版逐字相同 ⇒ 同一条钩子 / 流水线。
         _liuli_definition(JIE_LIULI),
         # 界公孙瓒【义从】（M6 票 18）：①主体侧 -1；②客体侧在体力 ≤ 2 时 +1。
+        # bug-batch 票 07 / R6 加两条**只公告**钩子（不改 modifiers、不新增时机枚举位）：
+        # 体力跨过 2 的那一刻飘一次（升 / 降都算），其余时候静默。
         SkillDef(
             skill_id=JIE_YICONG,
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
+            hooks=(
+                Hook(
+                    Timing.LIFE_DECREASE_AFTER,
+                    # 只公告钩子：空 handler，效果 = `announce` 这一个声明。
+                    handler=lambda host, frame: None,
+                    condition=_yicong_life_decrease_condition,
+                    forced=True,
+                    announce=True,
+                ),
+                Hook(
+                    Timing.RECOVER_AFTER,
+                    handler=lambda host, frame: None,
+                    condition=_yicong_recover_condition,
+                    forced=True,
+                    announce=True,
+                ),
+            ),
             modifiers=(Modifier(ModifierPoint.DISTANCE, _yicong_distance),),
             requirement="①你计算与其他角色的距离 -1；②若你的体力值不大于 2，其他角色计算与你的距离 +1",
         ),

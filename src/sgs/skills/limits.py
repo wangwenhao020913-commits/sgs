@@ -185,6 +185,27 @@ def _paoxiao_consume_bonus(host: Any, frame: Frame) -> Any:
     return None
 
 
+def _paoxiao_announces_own_slash(host: Any, frame: Frame) -> bool:
+    """``USE_ON_USE`` 的公告谓词（bug-batch-2026q4 票 07 / R6）：**自己使用【杀】族**时播。
+
+    界张飞【咆哮】是纯修饰器（只有 ``COUNT_LIMIT`` / ``DAMAGE_BASE_AMOUNT`` 两条回调），
+    牌面没有"发动"一问。用户 2026-11-29 的口径是"每次张飞出杀飘字咆哮"⇒ 公告挂在
+    **使用帧**上，由一条**只公告**的钩子承担（空 handler + ``forced=True`` +
+    ``announce=True``），不改 ``modifiers``。
+
+    条件 = 使用者是持有者（:data:`MATCH_OWNER_KEY`）∧ 渠道牌是【杀】**族**
+    （:func:`~sgs.effects.is_slash` + :func:`~sgs.effects.behavior_for`）——不认牌名，
+    火 / 雷 / 转化 / 虚拟【杀】同族。``host`` 不用：谓词只读帧（公告由派发环落缓冲）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    if owner is None or source is None or int(source) != int(owner):
+        return False
+    card = frame.data.get("card")
+    return card is not None and is_slash(behavior_for(card))
+
+
 def _qicai_distance_limit(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     """``DISTANCE_LIMIT`` 回调：**锦囊牌的距离上限不存在**（``None`` = 豁免距离条件）。
 
@@ -380,8 +401,17 @@ def limits_skill_definitions() -> tuple[SkillDef, ...]:
             skill_type=SkillType.NORMAL,
             # ② 的消费钩子补 condition 自校（bug-batch 票 06 / R5）：旧实现没有条件 ⇒
             # **任何角色**受到伤害都建候选、都公告一次（"谁的【杀】都闪咆哮"）。本票只做
-            # 自校；"自己的【杀】"公告留给票 07 的 `announce` 谓词，**不**在这里加播。
+            # 自校；"自己的【杀】"公告挂在票 07 的 `USE_ON_USE` 钩子上（见下一条），
+            # 这条消费钩子**不**加播 ⇒ 同一张【杀】只公告一次（使用帧那一次）。
             hooks=(
+                Hook(
+                    Timing.USE_ON_USE,
+                    # 只公告钩子（票 07 / R6）：空 handler，效果 = `announce` 这一个声明。
+                    handler=lambda host, frame: None,
+                    condition=_paoxiao_announces_own_slash,
+                    forced=True,
+                    announce=True,
+                ),
                 Hook(
                     Timing.DAMAGE_AFTER_TAKE,
                     handler=_paoxiao_consume_bonus,

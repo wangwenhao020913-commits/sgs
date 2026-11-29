@@ -2047,8 +2047,18 @@ def _xinhan_probe_state() -> GameState:
     return state
 
 
-def _probe_state_for(skill_id: str) -> GameState:
-    """逐技能的正面对照局面（默认同一份；条件里有额外状态前提的单独给）。"""
+def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
+    """逐技能的正面对照局面（默认同一份；条件里有额外状态前提的单独给）。
+
+    ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
+    相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
+    """
+    if skill_id == "hero.jie_gongsunzan.yicong":
+        # bug-batch-2026q4 票 07：钩子顺序 = LIFE_DECREASE_AFTER（降侧）/ RECOVER_AFTER（升侧），
+        # 正面对照分别用"这一帧刚降到 2"与"这一帧刚回到 3"的一端。
+        state = _probe_state()
+        state.player(ME).hp = 2 if index == 0 else 3
+        return state
     if skill_id == "hero.feng_guanyu.danqi":
         return _danqi_probe_state()
     if skill_id == "hero.feng_guanyu.yiyun":
@@ -2825,12 +2835,26 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # 条件自校（来源 = 持有者 ∧ 渠道牌是【杀】族；旧实现没有 `condition` ⇒ 任何角色
         # 受到伤害都建候选、都写一条发动事实）。正面对照 = 自己的【杀】造成 1 点伤害；
         # 把持有者换成座位 2 后 `source` 对不上 ⇒ 条件翻假。
+        #
+        # 票 07 / R6 再加一条 `USE_ON_USE` 只公告钩子（自己使用【杀】族 ⇒ 播一次）；
+        # 钩子顺序 = USE_ON_USE / DAMAGE_AFTER_TAKE，故探针第一帧是**使用帧**。
         "hero.jie_zhangfei.paoxiao": (
+            _HookFrame(
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+            ),
             _HookFrame(
                 source=ME,
                 amount=1,
                 channel=state.card(_PROBE_CHANNEL_SLASH),
             ),
+        ),
+        # bug-batch-2026q4 票 07 / R6：界公孙瓒【义从】的两条只公告钩子（体力跨过 2）。
+        # 钩子顺序 = LIFE_DECREASE_AFTER（降侧）/ RECOVER_AFTER（升侧）；两帧的"我"都是
+        # 受事件的座位，正面局面见 :func:`_probe_state_for` 的体力一侧。
+        "hero.jie_gongsunzan.yicong": (
+            _HookFrame(target=ME, amount=1),
+            _HookFrame(targets=(ME,), recovered_amount=1),
         ),
     }
 
@@ -2957,8 +2981,8 @@ def test_every_conditional_hook_goes_false_when_the_owner_is_someone_else() -> N
             f"{skill_id} 的带条件钩子 {len(hooks)} 条，探针给了 {len(frames)} 帧"
             "（每条带条件钩子都要有一段正 / 反断言）"
         )
-        host = _HookHost(_probe_state_for(skill_id))
-        for hook, frame in zip(hooks, frames):
+        for index, (hook, frame) in enumerate(zip(hooks, frames)):
+            host = _HookHost(_probe_state_for(skill_id, index))
             condition = hook.condition
 
             frame.data[MATCH_OWNER_KEY] = ME
