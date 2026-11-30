@@ -2643,6 +2643,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
   box-shadow: 0 18px 48px rgba(0, 0, 0, .18);
 }
 .pw[data-size="S"] { width: calc(480 * var(--dsu)); height: calc(300 * var(--dsu)); }
+/* P = 选择技能的候选窗（M7 打磨批后续；用户 2026-12-01：比 M 小、装 3 张上下排的卡）。 */
+.pw[data-size="P"] { width: calc(480 * var(--dsu)); height: calc(380 * var(--dsu)); }
 .pw[data-size="M"] { width: calc(800 * var(--dsu)); height: calc(560 * var(--dsu)); }
 .pw[data-size="L"] { width: calc(1180 * var(--dsu)); height: calc(700 * var(--dsu)); }
 .pw-head {
@@ -2764,19 +2766,20 @@ button.avatar-skill:hover { border-color: var(--accent); }
   height: calc(22 * var(--dsu)); font-size: var(--f12); color: var(--dim);
 }
 .design-canvas .hud-coins { font-size: var(--f17); font-weight: 700; color: var(--accent); }
-/* 出战 4 槽：2×2 固定栅格（空槽也画一格，标「出战 N」），格高写死。 */
+/* 出战 4 槽（用户 2026-12-01 第三轮）：**一行一个技能**、每行是一张技能价值表同形的卡
+ * （`skill-card.js:skillCardPaint`；格子数固定、行高写死，数量只改格里的字）。
+ * 卡面形状 / 字号 / 内边距全在 `.skill-card` 上，这里只留"一行一个"的几何与空槽样式。 */
 .design-canvas .hud-equip {
-  flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr;
-  grid-auto-rows: calc(58 * var(--dsu)); gap: calc(8 * var(--dsu));
+  flex: 0 0 auto; display: grid; grid-template-columns: 1fr;
+  grid-auto-rows: calc(72 * var(--dsu)); gap: calc(8 * var(--dsu));
 }
 .design-canvas .hud-equip-cell {
-  display: flex; flex-direction: column; justify-content: space-between; overflow: hidden;
+  display: flex; flex-direction: column; justify-content: center; overflow: hidden;
   border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
   background: var(--card); padding: calc(6 * var(--dsu));
   font-size: var(--f12);
 }
 .design-canvas .hud-equip-cell[data-empty="1"] { border-style: dashed; color: #9a9188; }
-.design-canvas .hud-etag { font-size: var(--f11); font-weight: 700; color: var(--accent); }
 /* 遗物 6 格：3×2 固定栅格（空也画一格），行高写死。 */
 .design-canvas .hud-relics {
   flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2860,10 +2863,15 @@ button.avatar-skill:hover { border-color: var(--accent); }
  * ------------------------------------------------------------------------- */
 .script-loadout .row { margin-top: 6px; }
 .script-coins { font-weight: 600; color: #8a6a1f; }
-/* 24 格 = 8 列 × 3 行；出战槽常亮强调色边框是"上哪几格"的静态标记。 */
+/* 24 格 = 8 列 × 3 行；出战槽常亮强调色边框是"上哪几格"的静态标记。
+ * M7 打磨批后续：有技能的一格 = 一张技能卡（`.skill-card`，价值表同一份卡面）；这里只留
+ * 「背包格」自己的几何与三态（出战 / 空格 / 选中）。
+ * 背包详情页开在 **L 窗**（1180×700）：8 列下每格 ~136dsu 宽、行高 84dsu——与技能价值表的
+ * 格子同一档大小（用户 2026-12-01：背包详情页放大）。 */
 .script-loadout-grid {
   display: grid; grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 8px; margin-top: 8px;
+  grid-auto-rows: calc(84 * var(--dsu));
 }
 .script-slot {
   display: flex; flex-direction: column; gap: 3px; align-items: flex-start;
@@ -2872,7 +2880,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-slot[data-equipped="1"] { border-color: var(--accent); }
 .script-slot[data-empty="1"] { border-style: dashed; color: #9a9188; cursor: default; }
-.script-slot.on { box-shadow: 0 0 0 2px var(--accent-soft); }
+/* 选中环要压过稀有度材质那一层 `inset` 阴影（它们同特异性，靠这一级容器前缀取胜）。 */
+.script-loadout-grid .script-slot.on { box-shadow: 0 0 0 2px var(--accent-soft); }
 .script-slot-badge { font-size: 10px; font-weight: 600; color: var(--accent); }
 .script-slot-name { font-size: 12px; line-height: 1.25; word-break: break-word; }
 .script-loadout-relics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
@@ -2898,7 +2907,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
 
 /* 结算弹窗的正文槽（票 20 的壳只有一个正文段落；三选一 / 遗物 / 结果需要一个列表槽）。
  * ui-one-screen 票 02 起它就是面板窗的 `.pw-body`：高度由窗的 `data-size` 档位管，
- * 超出由它自己滚（不再写一条 46vh / `[hidden]` 的补丁——全局 `[hidden]` 是唯一真源）。 */
+ * 超出由它自己滚（不再写一条 46vh / `[hidden]` 的补丁——全局 `[hidden]` 是唯一真源）。
+ * M7 打磨批后续：三选一 / 二选一 / 一选一的候选项也是**技能卡**（`.skill-card`）——
+ * 这里只剩"卡片宽度 + 行距 + 按下的手型"这三条宿主形状（并排布局见下面 `data-layout="pick"`）。 */
 .script-pick {
   display: flex; gap: 8px; align-items: baseline; width: 100%; margin-top: 6px;
   padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px;
@@ -2906,6 +2917,20 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-pick[disabled] { cursor: default; opacity: .55; }
 .script-pick-price { font-size: 12px; color: #8a6a1f; }
+/* 选择技能的弹窗（用户 2026-12-01 第三轮）：**固定 P 档**（480×380，比 M 800×560 小一圈；
+ * 档位不随候选张数变）。候选**上下排**、一个技能一行：每张卡就是技能价值表那一格
+ * （`.skill-card` 的同一份形状 / 字号 / 内边距，宽度撑满正文槽、高度由两行文字给）。
+ *
+ * 3 张正好装下（正文槽 252dsu，3 张 ≈ 216 + 两条 8dsu 间距），**不用滚轮**；1 选 1 = 同一张卡
+ * 在正文槽里居中放；**多于 3 张**才在候选列表里滚（`max-height` = 正文槽高）。 */
+.pw-body[data-layout="pick"] {
+  display: flex; flex-direction: column; justify-content: center;
+}
+.script-pick-list {
+  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
+  max-height: calc(252 * var(--dsu)); overflow-y: auto;
+}
+.script-pick-list > .script-pick { width: 100%; margin-top: 0; }
 /* Boss「失去 4 条出战技能」= **自动落**，不是选项：这块没有按钮、不接点击。 */
 .script-lose {
   margin-top: 6px; padding: 8px 10px; border-radius: 10px; font-size: 12px;
@@ -3044,6 +3069,40 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-skill-hint { margin: 2px 0; font-size: 12px; color: #7b7266; }
 .script-editor-skill-unavailable { color: #b3261e; }
 .script-editor-skill-full { color: #8a6a1f; }
+/* 初始角色选择器（M7 打磨批后续）：与技能选择器同一个形状——已选槽位一行一条（行尾「删」），
+ * 下面一个检索框 + 结果列表（列表内滚、最多一屏）。 */
+.script-editor-hero-picker { align-items: flex-start; }
+.script-editor-hero-picker-body {
+  display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0;
+}
+.script-editor-hero-search { width: 100%; }
+.script-editor-hero-search:disabled { opacity: .45; cursor: not-allowed; }
+.script-editor-hero-list, .script-editor-hero-results {
+  display: flex; flex-direction: column; gap: 2px;
+}
+.script-editor-hero-results {
+  max-height: calc(160 * var(--dsu)); overflow-y: auto;
+}
+.script-editor-hero-row {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline;
+  padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); font-size: 12px;
+}
+.script-editor-hero-name { font-weight: 600; }
+.script-editor-hero-id { color: #7b7266; }
+.script-editor-hero-remove { margin-left: auto; }
+.script-editor-hero-result {
+  text-align: left; font: inherit; font-size: 12px; padding: 3px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--card); cursor: pointer;
+}
+.script-editor-hero-result:hover:not(.dis) {
+  border-color: var(--accent); background: var(--accent-soft);
+}
+.script-editor-hero-result.dis { opacity: .42; cursor: not-allowed; }
+.script-editor-hero-result .script-editor-hero-owner { color: #5b544b; }
+.script-editor-hero-hint { margin: 2px 0; font-size: 12px; color: #7b7266; }
+.script-editor-hero-unavailable { color: #b3261e; }
+.script-editor-hero-full { color: #8a6a1f; }
 .script-editor-tree { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
 .script-editor-tree-layer {
   text-align: left; font-size: 13px; padding: 4px 8px; border-radius: 8px;
@@ -3122,8 +3181,20 @@ button.avatar-skill:hover { border-color: var(--accent); }
   display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(150 * var(--dsu)), 1fr));
   gap: calc(6 * var(--dsu));
 }
-/* 一格 = 技能名 + 灰字拥有者 + 售价；`data-skill` 是浮层宿主。 */
-.script-values-cell {
+/* 技能卡（`skill-card.js:skillCardPaint` 是唯一绘制处）：价值表 225 格 / 三选一候选行 /
+ * 背包 24 格都长这一张——名字 + 灰字拥有者 + 售价三行，稀有度材质在 `.sv-rarity-*` 上。
+ * 宿主只决定自己的几何（价值表格子的最小宽、背包格的最小高、候选行的整行宽），
+ * 卡面本身不认宿主。`--sv-foil` / `--sv-conic` 两份定义只写在这里（不再挂网格容器上：
+ * 卡面已经能出现在窗里 / 弹窗里 / 网格里三处）。 */
+.skill-card {
+  --sv-foil: linear-gradient(
+    90deg,
+    #ef6f73 0%, #f2c14e 20%, #7ed3a4 40%, #5aa9e6 62%, #9b7be0 82%, #ef6f73 100%
+  );
+  --sv-conic: conic-gradient(
+    from 210deg at 50% 50%,
+    #ef6f73, #f2c14e, #7ed3a4, #5aa9e6, #9b7be0, #ef6f73
+  );
   position: relative; isolation: isolate;
   display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
   padding: calc(6 * var(--dsu)) calc(8 * var(--dsu));
@@ -3131,16 +3202,21 @@ button.avatar-skill:hover { border-color: var(--accent); }
   border-radius: calc(8 * var(--dsu)); background: var(--card); color: var(--ink);
   text-align: left; font: inherit; font-size: var(--f12); min-width: 0; cursor: pointer;
 }
-.script-values-cell .script-values-name { font-weight: 600; }
-.script-values-cell .script-values-owner { font-size: var(--f11); color: var(--dim); }
-.script-values-cell .script-values-price { font-size: var(--f11); color: #7b7266; }
-/* 文本压在特效层上面（层都在 0 / 1 / 2px 的绝对定位里，见下方 `sv-*` 规则）。 */
-.script-values-cell .script-values-name,
-.script-values-cell .script-values-owner,
-.script-values-cell .script-values-price { position: relative; z-index: 3; }
+/* 价值表格子只补"网格里的定尺"：卡面形状全在 `.skill-card` 上（上方那条）。 */
+.script-values-cell { min-width: 0; }
+.skill-card .skill-card-name { font-weight: 600; }
+.skill-card .skill-card-owner { font-size: var(--f11); color: var(--dim); }
+.skill-card .skill-card-price { font-size: var(--f11); color: #7b7266; }
+/* 文本压在特效层上面（层都在 0 / 1 / 2px 的绝对定位里，见下方 `sv-*` 规则）。
+ * 背包的「出战」徽标与三选一的满包折价原话同样是卡面上的文字，一起抬到层上面。 */
+.skill-card .skill-card-name,
+.skill-card .skill-card-owner,
+.skill-card .skill-card-price,
+.skill-card .script-slot-badge,
+.skill-card .script-pick-price { position: relative; z-index: 3; }
 /* 稀有度材质：左→右的色相渐变（静态部分只画一次；动效见 `sv-*` 规则）。 */
-.script-values-cell.sv-rarity-common { border-left-color: #8a8a8a; }
-.script-values-cell.sv-rarity-rare {
+.skill-card.sv-rarity-common { border-left-color: #8a8a8a; }
+.skill-card.sv-rarity-rare {
   border-left-color: #2f6fbf;
   background-image: linear-gradient(
     90deg,
@@ -3150,7 +3226,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
     rgba(47, 111, 191, 0) 100%
   );
 }
-.script-values-cell.sv-rarity-epic {
+.skill-card.sv-rarity-epic {
   border-left-color: #8a4fbf;
   background-image: linear-gradient(
     90deg,
@@ -3161,7 +3237,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
   );
   box-shadow: inset 0 0 0 1px rgba(138, 79, 191, .26);
 }
-.script-values-cell.sv-rarity-legendary {
+.skill-card.sv-rarity-legendary {
   border-left-color: transparent;
   background-image: linear-gradient(
     90deg,
@@ -3173,78 +3249,68 @@ button.avatar-skill:hover { border-color: var(--accent); }
     rgba(255, 253, 248, 0) 100%
   );
 }
-.script-values-cell.sv-rarity-legendary .script-values-price { color: #8f5f14; font-weight: 700; }
+.skill-card.sv-rarity-legendary .skill-card-price { color: #8f5f14; font-weight: 700; }
 /* 悬停只加一层静态光晕（指针离开即消失，不增加常驻层）。 */
-.script-values-cell.sv-rarity-rare:hover {
+.skill-card.sv-rarity-rare:hover {
   box-shadow: 0 0 calc(12 * var(--dsu)) rgba(47, 111, 191, .28);
 }
-.script-values-cell.sv-rarity-epic:hover {
+.skill-card.sv-rarity-epic:hover {
   box-shadow:
     inset 0 0 0 1px rgba(138, 79, 191, .42),
     0 0 calc(14 * var(--dsu)) rgba(138, 79, 191, .34);
 }
 /* 被禁 = 变灰（右键循环稀有度仍可用，但灰是这一格的当前事实）。 */
-.script-values-cell.off { opacity: .45; filter: grayscale(1); }
-.script-values-cell.sv-relic { border-left-color: var(--line); }
+.skill-card.off { opacity: .45; filter: grayscale(1); }
+.skill-card.sv-relic { border-left-color: var(--line); }
 
 /* --------------------------------------------------------------------------
  * 传说 C 档：整卡炫彩 + 常驻左→右扫光；史诗：呼吸光晕。
  *
  * 用户 2026-11-30 裁定取 C 档（成本最高的一档），但保留三条护栏：
- *  - 只有 `script-values.js:scriptValuesMountFx` 判为可见的格子才有 `.is-live`；
+ *  - 只有 `skill-card.js:skillCardMountFx` 判为可见的格子才有 `.is-live`（三处宿主共用
+ *    这一份闸门：价值表、三选一候选行、背包 24 格）；
  *  - 动画只碰 `transform` / `opacity`（`background-position` / `filter` 一概不碰）；
  *  - `.off` / 页面隐藏 / 锁定 / `prefers-reduced-motion` 全部停。
  * 静态材质（左→右渐变、2px 环、纸面）照常画，停的只是动效。
  * ----------------------------------------------------------------------- */
-.script-values-grid {
-  /* 环用的横向虹膜；conic 是整卡旋转的炫彩。两份定义都只写在这里。 */
-  --sv-foil: linear-gradient(
-    90deg,
-    #ef6f73 0%, #f2c14e 20%, #7ed3a4 40%, #5aa9e6 62%, #9b7be0 82%, #ef6f73 100%
-  );
-  --sv-conic: conic-gradient(
-    from 210deg at 50% 50%,
-    #ef6f73, #f2c14e, #7ed3a4, #5aa9e6, #9b7be0, #ef6f73
-  );
-}
-.script-values-cell .sv-halo {
+.skill-card .sv-halo {
   position: absolute; inset: -1px; border-radius: calc(9 * var(--dsu));
   pointer-events: none; z-index: 0; opacity: .62;
   box-shadow:
     0 0 0 1px var(--sv-halo-ring),
     0 0 calc(16 * var(--dsu)) calc(2 * var(--dsu)) var(--sv-halo-glow);
 }
-.script-values-cell.sv-rarity-epic {
+.skill-card.sv-rarity-epic {
   --sv-halo-ring: rgba(138, 79, 191, .34);
   --sv-halo-glow: rgba(138, 79, 191, .38);
 }
-.script-values-cell.sv-rarity-legendary {
+.skill-card.sv-rarity-legendary {
   --sv-halo-ring: rgba(239, 111, 115, .55);
   --sv-halo-glow: rgba(90, 169, 230, .45);
 }
 /* 传说：2px 虹膜环已经在最外沿，光晕只留柔光，不再叠一道硬 1px 红边。 */
-.script-values-cell.sv-rarity-legendary .sv-halo {
+.skill-card.sv-rarity-legendary .sv-halo {
   opacity: .75;
   box-shadow: 0 0 calc(18 * var(--dsu)) calc(3 * var(--dsu)) var(--sv-halo-glow);
 }
 /* 整卡炫彩：一个裁切层（`sv-prism`）里放 旋转 conic / 纸面 / 扫光。 */
-.script-values-cell .sv-prism {
+.skill-card .sv-prism {
   position: absolute; inset: calc(-1 * var(--dsu)); left: calc(-4 * var(--dsu));
   border-radius: calc(9 * var(--dsu));
   overflow: hidden; pointer-events: none; z-index: 1;
 }
-.script-values-cell .sv-prism-spin {
+.skill-card .sv-prism-spin {
   position: absolute; left: 50%; top: 50%; width: 260%; height: auto;
   aspect-ratio: 1; border-radius: 50%;
   background-image: var(--sv-conic);
   transform: translate(-50%, -50%) rotate(0deg);
 }
-.script-values-cell .sv-prism-veil {
+.skill-card .sv-prism-veil {
   position: absolute; inset: calc(1 * var(--dsu));
   border-radius: calc(8 * var(--dsu));
   background: rgba(255, 253, 248, .70);
 }
-.script-values-cell .sv-sheen {
+.skill-card .sv-sheen {
   position: absolute; top: 0; bottom: 0; left: 0; width: 55%;
   background: linear-gradient(
     115deg,
@@ -3255,7 +3321,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
   transform: translateX(-180%) skewX(-14deg);
 }
 /* 2px 全边虹膜环：静态一条；`mask` 只留边框那一圈。 */
-.script-values-cell .sv-ring {
+.skill-card .sv-ring {
   position: absolute; inset: calc(-1 * var(--dsu)); left: calc(-4 * var(--dsu));
   border-radius: calc(9 * var(--dsu));
   border: calc(2 * var(--dsu)) solid transparent;
@@ -3267,22 +3333,22 @@ button.avatar-skill:hover { border-color: var(--accent); }
   pointer-events: none; z-index: 4;
 }
 /* 动效：只有可见格（`.is-live`）。 */
-.script-values-cell.is-live .sv-prism-spin {
+.skill-card.is-live .sv-prism-spin {
   animation: sv-prism-spin 16s linear infinite;
 }
-.script-values-cell.is-live .sv-sheen {
+.skill-card.is-live .sv-sheen {
   animation: sv-sheen-pass 8.5s ease-in-out infinite;
 }
-.script-values-cell.is-live.sv-rarity-epic .sv-halo {
+.skill-card.is-live.sv-rarity-epic .sv-halo {
   animation: sv-halo-breathe 4.6s ease-in-out infinite;
 }
 /* 同批格子错开相位（按格子在网格里的位置分组，不写 inline style）。 */
-.script-values-cell:nth-child(3n+2) .sv-prism-spin { animation-delay: -5.3s; }
-.script-values-cell:nth-child(3n) .sv-prism-spin { animation-delay: -10.7s; }
-.script-values-cell:nth-child(3n+2) .sv-sheen { animation-delay: -2.8s; }
-.script-values-cell:nth-child(3n) .sv-sheen { animation-delay: -5.6s; }
-.script-values-cell:nth-child(3n+2) .sv-halo { animation-delay: -1.6s; }
-.script-values-cell:nth-child(3n) .sv-halo { animation-delay: -3.1s; }
+.skill-card:nth-child(3n+2) .sv-prism-spin { animation-delay: -5.3s; }
+.skill-card:nth-child(3n) .sv-prism-spin { animation-delay: -10.7s; }
+.skill-card:nth-child(3n+2) .sv-sheen { animation-delay: -2.8s; }
+.skill-card:nth-child(3n) .sv-sheen { animation-delay: -5.6s; }
+.skill-card:nth-child(3n+2) .sv-halo { animation-delay: -1.6s; }
+.skill-card:nth-child(3n) .sv-halo { animation-delay: -3.1s; }
 @keyframes sv-prism-spin {
   from { transform: translate(-50%, -50%) rotate(0deg); }
   to { transform: translate(-50%, -50%) rotate(360deg); }
@@ -3295,20 +3361,28 @@ button.avatar-skill:hover { border-color: var(--accent); }
   0%, 100% { opacity: .40; }
   50% { opacity: .95; }
 }
-/* 停：被禁 / 页面隐藏 / 锁定（含只读横幅那一态）。 */
-.script-values-cell.off .sv-prism-spin,
-.script-values-cell.off .sv-sheen,
-.script-values-cell.off .sv-halo { animation: none; }
+/* 停：被禁 / 宿主隐藏 / 价值表锁定（含只读横幅那一态）。
+ * 卡面现在有三处宿主（价值表页 / 面板窗 / 棋盘页的寄存格），隐藏时一律停——动效的
+ * 唯一闸门仍是 `.is-live`，这几条是把"宿主自己不可见"的几种情形也钉死。 */
+.skill-card.off .sv-prism-spin,
+.skill-card.off .sv-sheen,
+.skill-card.off .sv-halo { animation: none; }
 #view-script-values[hidden] .sv-prism-spin,
 #view-script-values[hidden] .sv-sheen,
-#view-script-values[hidden] .sv-halo { animation: none; }
+#view-script-values[hidden] .sv-halo,
+#script-confirm[hidden] .sv-prism-spin,
+#script-confirm[hidden] .sv-sheen,
+#script-confirm[hidden] .sv-halo,
+#board-window-stash[hidden] .sv-prism-spin,
+#board-window-stash[hidden] .sv-sheen,
+#board-window-stash[hidden] .sv-halo { animation: none; }
 #view-script-values.locked .sv-prism-spin,
 #view-script-values.locked .sv-sheen,
 #view-script-values.locked .sv-halo { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .script-values-cell .sv-prism-spin,
-  .script-values-cell .sv-sheen,
-  .script-values-cell .sv-halo { animation: none !important; }
+  .skill-card .sv-prism-spin,
+  .skill-card .sv-sheen,
+  .skill-card .sv-halo { animation: none !important; }
 }
 .script-values-relics-title { margin: calc(6 * var(--dsu)) 0 0; }
 .script-values-empty { margin: 0; font-size: var(--f11); color: var(--dim); }

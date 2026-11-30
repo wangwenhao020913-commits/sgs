@@ -171,6 +171,23 @@ function skillRowMatchesQuery(row, needle) {
     .some((value) => value.includes(text));
 }
 
+/** 武将目录行的检索判据（M7 打磨批后续）：**中文名 / 真名 / id** 子串，大小写不敏感。
+ *
+ *  与 :func:`skillRowMatchesQuery` 同姿态：`needle` 原样收（`trim` + `toLowerCase`）、
+ *  **空串 = 不命中**（"空串不列"是编辑器结果列表的策略，住在调用方）。真名进检索是为了
+ *  同一个中文名的标准 / 界两版能一起筛出来（「关羽」同时命中「关羽」与「界关羽」）。
+ *
+ *  **开局页将池的筛选不走这一份**：那是 `lobby.js:poolVisibleRows`，口径是"只查版本显示名、
+ *  不查真名、不查 id"（ui-one-screen 票 04 / spec §8 R3）；两者不是同一件事，别合并。
+ */
+function heroRowMatchesQuery(row, needle) {
+  const text = String(needle === undefined || needle === null ? "" : needle).trim().toLowerCase();
+  if (!text) return false;
+  return [row.name, row.true_name, row.id]
+    .map((value) => String(value === undefined || value === null ? "" : value).toLowerCase())
+    .some((value) => value.includes(text));
+}
+
 /** 武将 id → 中文名：目录（`GET /api/heroes`，标准 + 界版的启用并集）是服务端唯一的
  *  名单来源（M6 票 19）。服务端已把 `hero_name` 翻好；这里只服务**旧载荷 / 合成视图**
  *  （没有 `hero_name`）与回放页的座位名——缺目录 / 未知 id 时退回 id，**不编名字**。 */

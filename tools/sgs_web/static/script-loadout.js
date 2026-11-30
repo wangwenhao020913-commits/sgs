@@ -143,7 +143,11 @@ function scriptLoadoutCatalog() {
   return (board && board.catalog) || {};
 }
 
-/** 一件东西的显示行；服务端没给（表外 / 老载荷）⇒ 原样印 id、价格留空（**不编价格**）。 */
+/** 一件东西的显示行；服务端没给（表外 / 老载荷）⇒ 原样印 id、价格留空（**不编价格**）。
+ *
+ *  `owner` 是技能拥有者（服务端 `catalog[id].owner`；遗物 / 表外 ⇒ 空串）：卡面三行
+ *  「名字 / 灰字拥有者 / 售价」与技能价值表同一份（`skill-card.js:skillCardPaint`）。
+ */
 function scriptItemRow(itemId, catalog) {
   const rows = catalog || scriptLoadoutCatalog();
   const raw = (itemId && rows[itemId]) || null;
@@ -151,6 +155,7 @@ function scriptItemRow(itemId, catalog) {
     return {
       id: String(itemId || ""),
       name: String(itemId || ""),
+      owner: "",
       kind: "skill",
       rarity: null,
       price: null,
@@ -159,6 +164,7 @@ function scriptItemRow(itemId, catalog) {
   return {
     id: String(itemId),
     name: String(raw.name || itemId),
+    owner: String(raw.owner || ""),
     kind: raw.kind === "relic" ? "relic" : "skill",
     rarity: raw.rarity || null,
     price: Number.isInteger(raw.price) ? raw.price : null,
@@ -262,6 +268,10 @@ function scriptLoadoutHint(text) {
  *
  * 票 06：`data-skill` = 技能详情浮层的宿主挂点（**只加属性**，标签 / id 不动；浮层在
  * `document` 上委托，不给这一格挂 `mouseenter` / `mouseleave`）。
+ *
+ * M7 打磨批后续：格子的**内容**按技能价值表的卡面画（`skill-card.js:skillCardPaint`）——
+ * 稀有度材质 / 史诗光晕 / 传说整卡炫彩 + 名字 / 灰字拥有者 / 售价。空格的形状一条不动
+ * （`data-empty` + 一个 `.script-slot-name`「空」，烟测 `M7-22a` 读的就是它）。
  */
 function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected) {
   const slot = document.createElement("button");
@@ -269,14 +279,19 @@ function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected) {
   slot.className = "script-slot";
   slot.setAttribute("data-slot", String(index));
   slot.setAttribute("data-equipped", equipped ? "1" : "0");
-  if (skillId) slot.setAttribute("data-skill-id", String(skillId));
-  if (skillId) slot.setAttribute("data-skill", String(skillId));
-  if (!skillId) slot.setAttribute("data-empty", "1");
   if (selected) slot.classList.add("on");
-  const badge = scriptNode("span", "script-slot-badge", equipped ? "出战" : "");
-  const name = scriptNode("span", "script-slot-name", skillId ? scriptItemRow(skillId).name : "空");
-  slot.appendChild(badge);
-  slot.appendChild(name);
+  // 「出战」徽标在最前（卡面的三行文字在它后面；特效层是绝对定位，不吃版式）。
+  slot.appendChild(scriptNode("span", "script-slot-badge", equipped ? "出战" : ""));
+  if (skillId) {
+    slot.setAttribute("data-skill-id", String(skillId));
+    slot.setAttribute("data-skill", String(skillId));
+    // 背包格只要名字 / 拥有者（用户 2026-12-01：最下面那行铜钱数删掉——背包里的技能不再卖，
+    // 印价只会误导；价留在候选行 / 价值表里）。
+    skillCardPaint(slot, scriptItemRow(skillId), { kind: "skill", price: false });
+  } else {
+    slot.setAttribute("data-empty", "1");
+    slot.appendChild(scriptNode("span", "script-slot-name", "空"));
+  }
   if (editable) {
     slot.setAttribute("draggable", "true");
     slot.addEventListener("click", () => scriptLoadoutClickSlot(index));
@@ -300,6 +315,7 @@ function scriptLoadoutRender() {
   const editable = scriptLoadoutEditable();
   if (!run) {
     if (grid) {
+      skillCardUnmountFx(grid);
       grid.innerHTML = "";
     }
     if (relicsBox) relicsBox.innerHTML = "";
@@ -331,6 +347,8 @@ function scriptLoadoutRender() {
   if (relicCount) relicCount.textContent = `遗物 ${relics.length}/${SCRIPT_RELIC_SLOTS}`;
 
   if (grid) {
+    // 卡面的可见性闸门：重铺 24 格之后把观察器换一份（旧格子的观察器先收掉）。
+    skillCardUnmountFx(grid);
     grid.innerHTML = "";
     for (let index = 0; index < SCRIPT_BACKPACK_SLOTS; index += 1) {
       grid.appendChild(scriptLoadoutSlotNode(
@@ -341,6 +359,7 @@ function scriptLoadoutRender() {
         loot.selected === index,
       ));
     }
+    skillCardMountFx(grid, null);
   }
   if (relicsBox) {
     relicsBox.innerHTML = "";
@@ -889,6 +908,11 @@ function scriptSettlePickDialog(flow) {
     body.push(scriptNode("div", "script-face-note",
       "这一轮没有候选（池空：服务端按规则折成铜钱，金额在结算结果里给出）。"));
   }
+  // 候选**上下排**（用户 2026-12-01 第三轮：一个小窗、一个技能一行、每张卡就是价值表那一格；
+  // 3 张不滚、1 选 1 居中、多于 3 张在候选列表里滚）。张数只写进 `data-count`，
+  // **不**按张数换窗的档位。
+  const cards = scriptNode("div", "script-pick-list");
+  cards.setAttribute("data-count", String(candidates.length));
   for (const skillId of candidates) {
     const row = scriptItemRow(skillId, flow.catalog);
     const button = scriptDataButton("script-pick", {
@@ -897,9 +921,10 @@ function scriptSettlePickDialog(flow) {
       "data-skill": skillId,
       "data-price": row.price === null ? "" : row.price,
     }, "");
-    button.appendChild(scriptNode("span", "script-face-item", row.name));
-    button.appendChild(scriptNode("span", "script-face-note",
-      SCRIPT_ITEM_KIND_LABELS[row.kind] || ""));
+    // M7 打磨批后续：候选行按技能价值表的卡面画（稀有度材质 / 特效层 + 名字 / 灰字拥有者 /
+    // 售价三行，与价值表同一份 `skillCardPaint`）。满包时售价那一行让位给下面的折价原话
+    // （同一个数只印一次），其余形状不变。
+    skillCardPaint(button, row, { kind: row.kind, price: !full });
     if (full) {
       // 满包：这一选会被折成铜钱。数字**只**印服务端给的价——前端不乘稀有度。
       button.appendChild(scriptNode("span", "script-pick-price", row.price === null
@@ -908,8 +933,9 @@ function scriptSettlePickDialog(flow) {
       button.setAttribute("data-full", "1");
     }
     button.addEventListener("click", () => scriptSettleChoose(skillId));
-    body.push(button);
+    cards.appendChild(button);
   }
+  if (candidates.length) body.push(cards);
   const actions = [];
   if (!candidates.length) {
     actions.push({
@@ -929,6 +955,9 @@ function scriptSettlePickDialog(flow) {
   const buttons = scriptConfirm({
     kind: "pick",
     dialog: "pick",
+    // 固定 P 档（480×380）：3 张上下排的卡正好装下、不用滚；**不按候选张数**调档。
+    size: "P",
+    layout: "pick",
     title: `三选一（第 ${flow.round + 1}/${flow.rounds.length} 轮）`,
     text: full
       ? "背包已满：选中的技能会按服务端价格折成铜钱（也可以放弃）。"
@@ -942,6 +971,8 @@ function scriptSettlePickDialog(flow) {
     dialog.setAttribute("data-round", String(flow.round));
     dialog.setAttribute("data-rounds", String(flow.rounds.length));
   }
+  // 卡面的可见性闸门：候选是刚铺的（在 `.script-pick-row` 里），换一份观察器。
+  if (candidates.length) skillCardMountFx(cards, null);
   return buttons;
 }
 
@@ -1265,19 +1296,27 @@ function scriptHudActions() {
   return bag;
 }
 
-/** HUD 的一格出战槽：`data-slot` = 第几格（0–3），`data-skill` = 票 06 浮层的宿主。 */
+/** HUD 的一格出战槽：`data-slot` = 第几格（0–3），`data-skill` = 票 06 浮层的宿主。
+ *
+ * M7 打磨批后续（用户 2026-12-01 第三轮）：出战槽**一行一个技能**，每行画成技能价值表那一格
+ * （`skillCardPaint` 的同一份形状 / 大小）。原来那行「出战 N」小标签撤掉——它不属于价值表的
+ * 卡面形状；槽号仍写进 `data-tag` / `title`（悬停可读，烟测也按 `data-slot` 读）。
+ * 背包里的技能不印价（同一条用户口径），故 `price: false`。
+ */
 function scriptHudEquipCell(index, skillId) {
   const cell = scriptNode("div", "hud-equip-cell", "");
   cell.setAttribute("data-slot", String(index));
   cell.setAttribute("data-tag", `出战 ${index + 1}`);
   if (skillId) {
+    const row = scriptItemRow(skillId);
     cell.setAttribute("data-skill", String(skillId));
     cell.setAttribute("data-skill-id", String(skillId));
+    cell.setAttribute("title", `出战 ${index + 1}：${row.name}`);
+    skillCardPaint(cell, row, { kind: "skill", price: false });
   } else {
     cell.setAttribute("data-empty", "1");
+    cell.appendChild(scriptNode("span", "hud-equip-empty", "空"));
   }
-  cell.appendChild(scriptNode("span", "hud-etag", `出战 ${index + 1}`));
-  cell.appendChild(scriptNode("span", "hud-en", skillId ? scriptItemRow(skillId).name : "空"));
   return cell;
 }
 
@@ -1308,7 +1347,10 @@ function scriptHudRender() {
     for (const node of [coins, backpack, relicCount]) {
       if (node) node.textContent = "";
     }
-    if (equippedBox) equippedBox.innerHTML = "";
+    if (equippedBox) {
+      skillCardUnmountFx(equippedBox);
+      equippedBox.innerHTML = "";
+    }
     if (relicsBox) relicsBox.innerHTML = "";
     scriptHudActions();
     return null;
@@ -1320,12 +1362,15 @@ function scriptHudRender() {
   if (backpack) backpack.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
   if (relicCount) relicCount.textContent = `${relics.length}/${SCRIPT_RELIC_SLOTS}`;
   if (equippedBox) {
+    // 卡面的可见性闸门：重铺 4 行之后换一份观察器（史诗 / 传说的光晕与炫彩只给可见行）。
+    skillCardUnmountFx(equippedBox);
     equippedBox.innerHTML = "";
     for (let index = 0; index < SCRIPT_EQUIPPED_SLOTS; index += 1) {
       const slotIndex = Number(equipped[index]);
       const skillId = Number.isInteger(slotIndex) ? slots[slotIndex] : null;
       equippedBox.appendChild(scriptHudEquipCell(index, skillId || null));
     }
+    skillCardMountFx(equippedBox, null);
   }
   if (relicsBox) {
     relicsBox.innerHTML = "";

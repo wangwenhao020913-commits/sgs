@@ -612,6 +612,9 @@ let failNextGets = 0;
 /* M7 票 01：技能目录（`GET /api/skill-catalog`）的失败注入——接下来的 N 次直接失败。
  * 用来钉「目录取不到 ⇒ 选择器禁用 + 提示、不退回裸 id 输入」；注入用完即清。 */
 let failNextCatalog = 0;
+/* M7 打磨批后续：武将目录（`GET /api/hero-catalog`）的失败注入，同一姿态——用来钉
+ * 「初始角色的目录取不到 ⇒ 选择器禁用 + 提示、不退回手打武将 id」。 */
+let failNextHeroCatalog = 0;
 /* table-ux-overhaul 票 11：步骤预览（`POST …/preview`）的**一次性回包注入**。
  * 合成载荷的 seq 在真服务端上必然 409，故预览用例自己注入那一刻的回包；
  * `nextPreview = {...}` → 200 + 该 body，`failNextPreviews = N` → 接下来 N 次直接失败
@@ -680,6 +683,10 @@ globalThis.fetch = async (path, options) => {
     if (failNextCatalog > 0 && path === "/api/skill-catalog") {
       failNextCatalog -= 1;
       throw new Error("注入的技能目录读取失败");
+    }
+    if (failNextHeroCatalog > 0 && path === "/api/hero-catalog") {
+      failNextHeroCatalog -= 1;
+      throw new Error("注入的武将目录读取失败");
     }
     if (path.includes("/preview")) {
       // 预览注入在**打真服务端之前**：合成载荷没有真实会话，打过去只会拿到 409。
@@ -31622,8 +31629,13 @@ const slotOf = (index) => loadoutSlots()
 const loadoutRelics = () => byClass($("script-loadout-relics"), "script-relic");
 const slotName = (index) => {
   const node = slotOf(index);
-  const names = node ? byClass(node, "script-slot-name") : [];
-  return names.length ? names[0].textContent : "";
+  if (!node) return "";
+  // M7 打磨批后续：有技能的一格画成技能卡（名字在 `skill-card-name`）；空格仍是
+  // `.script-slot-name`「空」。
+  const names = byClass(node, "skill-card-name");
+  if (names.length) return names[0].textContent;
+  const blanks = byClass(node, "script-slot-name");
+  return blanks.length ? blanks[0].textContent : "";
 };
 const slotBadge = (index) => {
   const node = slotOf(index);
@@ -31638,10 +31650,14 @@ const faceStock = (itemId) => faceRows()
 const faceActions = () => Array.from($("script-face-actions").children);
 const faceGo = () => faceActions()[0] || null;
 const pickRows = () => byClass($("script-confirm-body"), "script-pick");
+/** 候选列表（用户 2026-12-01 第三轮：多个技能上下排、张数只写进 `data-count`）。 */
+const pickRowBox = () => byClass($("script-confirm-body"), "script-pick-list")[0] || null;
 const resultRows = () => byClass($("script-confirm-body"), "script-event-row");
 const resultRow = (kind) => resultRows()
   .find((row) => row.getAttribute("data-event") === kind) || null;
 const dialog = () => $("script-confirm");
+/** 面板窗的档位（S / M / L）：`data-size` 是字面尺寸的唯一读法。 */
+const dialogSize = () => $("script-confirm-window").getAttribute("data-size");
 const confirmButtons = () => Array.from($("script-confirm-actions").children);
 const settleCalls = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path.endsWith("/settle"));
@@ -31732,6 +31748,80 @@ check("M7-22b 24 格里的名字读服务端目录（「仁德」不是 id）；
   && named.catalog["hero.liubei.rende"].name === "仁德"
   && $("script-loadout-backpack").textContent.includes("背包 2/24"),
   `slot0="${slotName(0)}" price=${named.catalog["hero.liubei.rende"].price}`);
+
+// ---- ①b 背包里的技能格 = 技能卡（M7 打磨批后续：与技能价值表同一套卡面）----
+// 稀有度 / 名字 / 拥有者 / 售价都读服务端目录行；前端只决定"长什么样"。目录行是服务端
+// 现算的（默认价值表全普通），这里直接改目录行的稀有度再走真实重画口，看卡面跟不跟。
+const backpackBoard = ui.state.script.board;
+const backpackCatalog = backpackBoard.catalog["hero.liubei.rende"];
+const slotCardCommon = slotOf(0).classList.contains("sv-rarity-common")
+  && !slotOf(0).classList.contains("sv-anim")
+  && byClass(slotOf(0), "sv-halo").length === 0;
+backpackCatalog.rarity = "epic";
+vm.runInContext("scriptLoadoutRender()", context);
+const slotEpic = slotOf(0);
+const slotEpicName = byClass(slotEpic, "skill-card-name");
+const slotEpicOwner = byClass(slotEpic, "skill-card-owner");
+// 背包格**不印价**（用户 2026-12-01：最下面那行铜钱数删掉）——卡上只剩名字 / 拥有者。
+const slotEpicPrice = byClass(slotEpic, "skill-card-price");
+const slotEpicOk = slotEpic.classList.contains("sv-rarity-epic")
+  && slotEpic.classList.contains("sv-anim")
+  && byClass(slotEpic, "sv-halo").length === 1
+  && byClass(slotEpic, "sv-prism").length === 0
+  && slotEpicName.length === 1 && slotEpicName[0].textContent === "仁德"
+  && slotEpicOwner.length === 1 && slotEpicOwner[0].textContent === "刘备"
+  && slotEpicPrice.length === 0
+  && slotEpic.classList.contains("is-live")  // 垫片没有 IntersectionObserver ⇒ 一次性点亮
+  && slotOf(1).classList.contains("sv-rarity-common");
+backpackCatalog.rarity = "legendary";
+vm.runInContext("scriptLoadoutRender()", context);
+const slotLegendary = slotOf(0);
+const slotLegendaryOk = slotLegendary.classList.contains("sv-rarity-legendary")
+  && byClass(slotLegendary, "sv-prism").length === 1
+  && byClass(slotLegendary, "sv-prism-spin").length === 1
+  && byClass(slotLegendary, "sv-ring").length === 1
+  && byClass(slotLegendary, "sv-halo").length === 1;
+// 空格形状不变：不是技能卡、没有稀有度类、名字仍是「空」。
+const slotEmptyCard = slotOf(5);
+const slotEmptyCardOk = slotEmptyCard.getAttribute("data-empty") === "1"
+  && slotName(5) === "空"
+  && !slotEmptyCard.classList.contains("skill-card");
+backpackCatalog.rarity = "common";
+vm.runInContext("scriptLoadoutRender()", context);
+check("SC-01 背包 24 格画成技能卡：稀有度材质 / 史诗光晕 / 传说整卡炫彩跟着服务端目录走，"
+  + "卡片不印铜钱数，空格形状不变",
+  slotCardCommon && slotEpicOk && slotLegendaryOk && slotEmptyCardOk,
+  `普通=${slotCardCommon} 史诗=${slotEpicOk} 传说=${slotLegendaryOk} 空格=${slotEmptyCardOk}`
+    + ` 名="${slotEpicName[0] && slotEpicName[0].textContent}"`
+    + ` 拥有者="${slotEpicOwner[0] && slotEpicOwner[0].textContent}"`
+    + ` 价行=${slotEpicPrice.length}`);
+
+// HUD 出战槽（用户 2026-12-01 第三轮）：**一行一个技能**，每行画成价值表那一格（不印价）。
+const hudEquipBox = $("script-hud-equipped");
+const hudEquipCells = byClass(hudEquipBox, "hud-equip-cell");
+const hudCard = hudEquipCells[0] || null;
+const hudCardName = hudCard ? byClass(hudCard, "skill-card-name") : [];
+const hudCardOwner = hudCard ? byClass(hudCard, "skill-card-owner") : [];
+const hudEmpty = hudEquipCells[2] || null;
+check("SC-05 HUD 出战槽：一行一个技能（4 行）、每行是价值表卡面（名字 / 拥有者、不印价），空格仍是虚线",
+  hudEquipCells.length === 4
+  && !!hudCard
+  && hudCard.getAttribute("data-slot") === "0"
+  && hudCard.getAttribute("data-tag") === "出战 1"
+  && hudCard.getAttribute("data-skill") === "hero.liubei.rende"
+  && hudCard.classList.contains("skill-card")
+  && hudCard.classList.contains("sv-rarity-common")
+  && hudCardName.length === 1 && hudCardName[0].textContent === "仁德"
+  && hudCardOwner.length === 1 && hudCardOwner[0].textContent === "刘备"
+  && byClass(hudCard, "skill-card-price").length === 0
+  && byClass(hudCard, "hud-etag").length === 0
+  && !!hudEmpty && hudEmpty.getAttribute("data-empty") === "1"
+  && !hudEmpty.classList.contains("skill-card")
+  && String(hudEmpty.textContent) === "空",
+  `行=${hudEquipCells.length} 名="${hudCardName[0] && hudCardName[0].textContent}"`
+    + ` 拥有者="${hudCardOwner[0] && hudCardOwner[0].textContent}"`
+    + ` 价行=${hudCard ? byClass(hudCard, "skill-card-price").length : "—"}`
+    + ` 空="${hudEmpty && hudEmpty.textContent}"`);
 
 // ---- ② 交换 / 移动 / 丢弃（各一条 PUT）----
 const revisionBefore = ui.state.script.board.revision;
@@ -32010,6 +32100,50 @@ check("M7-22u 单轮三选一：弹窗写「第 1/1 轮」、候选数 = `spec.r
   `rounds=${dialog().getAttribute("data-rounds")} 候选=${pickRows().length}`);
 ui.scriptCloseConfirm();
 
+// 三选一候选行也是技能卡（M7 打磨批后续：与技能价值表同一套卡面）。稀有度 / 名字 / 拥有者
+// 都读服务端目录行；满包时售价那一行让位给折价原话（同一个数只印一次）。
+const pickBoard = ui.state.script.board;
+pickBoard.catalog[battleSpec.rewards[0][0]].rarity = "legendary";
+pickBoard.catalog[battleSpec.rewards[0][1]].rarity = "epic";
+scriptMark = calls.length;
+await clickAndWait(faceGo());
+const pickCards = pickRows();
+const pickLegend = pickCards[0];
+const pickEpic = pickCards[1];
+const pickCommon = pickCards[2];
+const pickLegendName = byClass(pickLegend, "skill-card-name");
+const pickLegendOwner = byClass(pickLegend, "skill-card-owner");
+const pickEpicPrice = byClass(pickEpic, "script-pick-price");
+check("SC-02 三选一：固定 P 窗 + 候选上下排（3 张不滚）、每张是价值表卡面；名字 / 拥有者 / 折价读服务端目录",
+  dialogSize() === "P"
+  && $("script-confirm-body").getAttribute("data-layout") === "pick"
+  && !!pickRowBox() && pickRowBox().getAttribute("data-count") === "3"
+  && pickRowBox().children.length === 3
+  && pickCards.length === 3
+  && pickLegend.classList.contains("sv-rarity-legendary")
+  && byClass(pickLegend, "sv-prism").length === 1
+  && byClass(pickLegend, "sv-ring").length === 1
+  && byClass(pickLegend, "sv-halo").length === 1
+  && pickEpic.classList.contains("sv-rarity-epic")
+  && byClass(pickEpic, "sv-halo").length === 1 && byClass(pickEpic, "sv-prism").length === 0
+  && pickCommon.classList.contains("sv-rarity-common")
+  && !pickCommon.classList.contains("sv-anim")
+  && pickLegendName.length === 1 && pickLegendName[0].textContent === "仁德"
+  && pickLegendOwner.length === 1 && pickLegendOwner[0].textContent === "刘备"
+  && pickEpicPrice.length === 1 && pickEpicPrice[0].textContent.includes("折 3 铜钱")
+  && pickLegend.getAttribute("data-skill") === battleSpec.rewards[0][0]
+  && settleCalls(scriptMark).length === 0,
+  `档=${dialogSize()} 布局=${$("script-confirm-body").getAttribute("data-layout")}`
+    + ` 行张数=${pickRowBox() && pickRowBox().getAttribute("data-count")}`
+    + ` 候选=${pickCards.length} 传说=${pickLegend.classList.contains("sv-rarity-legendary")}`
+    + ` 史诗=${pickEpic.classList.contains("sv-rarity-epic")}`
+    + ` 名="${pickLegendName[0] && pickLegendName[0].textContent}"`
+    + ` 拥有者="${pickLegendOwner[0] && pickLegendOwner[0].textContent}"`
+    + ` 折价="${pickEpicPrice[0] && pickEpicPrice[0].textContent}"`);
+pickBoard.catalog[battleSpec.rewards[0][0]].rarity = "common";
+pickBoard.catalog[battleSpec.rewards[0][1]].rarity = "common";
+ui.scriptCloseConfirm();
+
 // 多轮：两轮候选，选完第一轮**连续弹**第二轮。
 pendingClone(battleSpec, { nodeId: "b1", room: { name: "麦田" } });
 scriptMark = calls.length;
@@ -32088,6 +32222,60 @@ check("M7-22z Boss 结算的遗物那一段也走**弹窗**（无货 = 按服务
   && !$("script-confirm-body").textContent.includes("10 铜钱")
   && confirmButtons()[0].textContent.includes("按规则折铜钱"),
   `dialog=${dialog().getAttribute("data-dialog")} 正文="${$("script-confirm-text").textContent}"`);
+ui.scriptCloseConfirm();
+ui.state.script.board = null;
+ui.scriptBoardSync();
+
+// ---- ⑦b 一选一 / 二选一：同一张卡面，背包没满时印服务端价（不折价、不出现折价原话）----
+await discardScriptSave();
+await loadoutRun(2204);
+const lightSlots = new Array(24).fill(null);
+lightSlots[0] = "hero.liubei.rende";
+lightSlots[1] = "hero.guanyu.wusheng";
+await putBackpack(lightSlots);
+pendingClone(
+  Object.assign({}, battleSpec, { rewards: [["hero.liubei.rende"]] }),
+  { nodeId: "b1", room: { name: "麦田" } },
+);
+scriptMark = calls.length;
+await clickAndWait(faceGo());
+const onePickCards = pickRows();
+const onePickPrice = onePickCards.length
+  ? byClass(onePickCards[0], "skill-card-price") : [];
+check("SC-03 一选一：仍是 P 窗，候选列表只放一张卡（居中，`data-count=1`），售价印服务端目录价",
+  dialogSize() === "P"
+  && $("script-confirm-body").getAttribute("data-layout") === "pick"
+  && !!pickRowBox() && pickRowBox().getAttribute("data-count") === "1"
+  && pickRowBox().children.length === 1
+  && onePickCards.length === 1
+  && onePickCards[0].classList.contains("skill-card")
+  && onePickCards[0].classList.contains("sv-rarity-common")
+  && byClass(onePickCards[0], "script-pick-price").length === 0
+  && onePickPrice.length === 1 && onePickPrice[0].textContent === "3 铜钱"
+  && settleCalls(scriptMark).length === 0,
+  `档=${dialogSize()} 行张数=${pickRowBox() && pickRowBox().getAttribute("data-count")}`
+    + ` 候选=${onePickCards.length} 价="${onePickPrice[0] && onePickPrice[0].textContent}"`
+    + ` 折价行=${onePickCards.length ? byClass(onePickCards[0], "script-pick-price").length : "—"}`);
+ui.scriptCloseConfirm();
+pendingClone(
+  Object.assign({}, battleSpec, { rewards: [["hero.liubei.rende", "hero.guanyu.wusheng"]] }),
+  { nodeId: "b1", room: { name: "麦田" } },
+);
+await clickAndWait(faceGo());
+const twoPickCards = pickRows();
+const twoPickNames = twoPickCards.map(
+  (row) => String((byClass(row, "skill-card-name")[0] || {}).textContent || ""));
+check("SC-04 二选一：上下两张卡（`data-count=2`），各自带名字与服务端价",
+  dialogSize() === "P"
+  && pickRowBox().getAttribute("data-count") === "2"
+  && pickRowBox().children.length === 2
+  && twoPickCards.length === 2
+  && twoPickCards.every((row) => row.classList.contains("skill-card")
+    && byClass(row, "skill-card-price").length === 1
+    && byClass(row, "skill-card-price")[0].textContent === "3 铜钱")
+  && twoPickNames.join("、") === "仁德、武圣",
+  `档=${dialogSize()} 行张数=${pickRowBox().getAttribute("data-count")}`
+    + ` 候选=${twoPickCards.length} 名字=${JSON.stringify(twoPickNames)}`);
 ui.scriptCloseConfirm();
 ui.state.script.board = null;
 ui.scriptBoardSync();
@@ -32896,6 +33084,143 @@ check("SPC-08 目录里混进 kind:\"relic\" 的行：检索只命中遗物时�
   && edRelicSkillIds.length === 1 && edRelicSkillIds[0] === "hero.guanyu.wusheng",
   `直接匹配=${JSON.stringify(edRelicDirect)} 结果行=${JSON.stringify(edRelicResultIds)}`
     + ` 技能匹配=${JSON.stringify(edRelicSkillIds)}`);
+
+// ---- 初始角色选择器（M7 打磨批后续）-----------------------------------------
+// 与敌人模板 `initial_skills` 同一套交互：中文名 / 真名 / id 检索、左键加入、行尾删。
+// 目录 = `GET /api/hero-catalog`（**跨全部武将表、不看 enabled**）：脚手架剧本的 roster
+// 里就有未启用的 `nengren`（能人志士），用 `/api/heroes`（启用并集）点不到它。
+const edHeroMark = calls.length;
+await scriptCall("scriptEditorShow");
+const edHeroGets = calls.slice(edHeroMark).filter(
+  (call) => call.method === "GET" && call.path === "/api/hero-catalog");
+const edHeroCatalog = (ui.state.script.editor || {}).heroes || null;
+await edOpenKind("scripts");
+await scriptClick(edRow("editorprobe"));
+await edClick("btn-script-editor-edit");
+const edHeroRows = () => byClass($("script-editor-form"), "script-editor-hero-row");
+const edHeroResults = () => byClass($("script-editor-form"), "script-editor-hero-result");
+const edHeroResult = (id) => edHeroResults()
+  .find((node) => node.getAttribute("data-hero-id") === id) || null;
+const edHeroSearch = (value) => edInput("script-editor-hero-search", value);
+const edRosterIds = () => (ui.state.script.editor.draft || {}).roster || [];
+const edRawHeroInputs = walkTree($("script-editor-form")).filter(
+  (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（122 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 122
+  && edHeroRows().length === 3 && edRawHeroInputs.length === 0
+  && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
+  && String(edHeroRows()[0].textContent).includes("能人志士")
+  && String(edHeroRows()[0].textContent).includes("未启用")
+  && String(edHeroRows()[1].textContent).includes("界刘备")
+  && edHeroRows().every((row) => !!row.getAttribute("data-field-path")),
+  `GET=${edHeroGets.length} 目录=${Object.keys(edHeroCatalog || {}).length}`
+    + ` 槽=${JSON.stringify(edRosterIds())} 手打输入=${edRawHeroInputs.length}`
+    + ` 首行="${edHeroRows()[0] && edHeroRows()[0].textContent}"`);
+
+// RSP-02：检索三键（中文名 / 真名 / id），同一个中文名的多个版本一起筛出来。
+edHeroSearch("关羽");
+const edGuanyuIds = edHeroResults().map((node) => node.getAttribute("data-hero-id"));
+edHeroSearch("jie_guanyu");
+const edByIdIds = edHeroResults().map((node) => node.getAttribute("data-hero-id"));
+edHeroSearch("能人");
+const edNengren = edHeroResults();
+check("RSP-02 检索「关羽」⇒ 四个版本一起出来；检索 id / 未启用武将也能命中（目录跨全部武将表）",
+  setEquals(edGuanyuIds, ["guanyu", "jie_guanyu", "shen_guanyu_mobile", "feng_guanyu"])
+  && setEquals(edByIdIds, ["jie_guanyu"])
+  && edNengren.length === 1
+  && edNengren[0].getAttribute("data-hero-id") === "nengren"
+  && String(edNengren[0].textContent).includes("未启用"),
+  `关羽=${JSON.stringify(edGuanyuIds)} id=${JSON.stringify(edByIdIds)}`
+    + ` 能人=${edNengren.map((node) => node.getAttribute("data-hero-id")).join(",")}`);
+
+// RSP-03：删一名 ⇒ 还差一名；左键一条 ⇒ 零请求进第一个空槽、焦点回检索框；满 3 名 ⇒ 结果全置灰。
+const edHeroAddMark = calls.length;
+await scriptClick(byClass(edHeroRows()[1], "script-editor-hero-remove")[0]);
+const edRosterAfterRemove = edRosterIds().slice();
+const edMissingHint = String(byClass($("script-editor-form"), "script-editor-hero-hint")[0]
+  .textContent);
+edHeroSearch("刘备");
+await scriptClick(edHeroResult("liubei"));
+const edHeroAddRows = edHeroResults();
+const edHeroFocusBack = documentShim.activeElement === $("script-editor-hero-search");
+const edHeroFullHint = byClass($("script-editor-form"), "script-editor-hero-full");
+check("RSP-03 删一名 ⇒ 「还差 1 名」；左键一条 ⇒ 零请求进第一个空槽、焦点回检索框；加满 ⇒ 结果全置灰",
+  JSON.stringify(edRosterAfterRemove) === JSON.stringify(["nengren", "jie_guanyu"])
+  && edMissingHint.includes("还差 1 名")
+  && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_guanyu", "liubei"])
+  && calls.slice(edHeroAddMark).length === 0
+  && edHeroFocusBack
+  && edHeroAddRows.length > 0 && edHeroAddRows.every((node) => node.disabled === true)
+  && edHeroFullHint.length === 1 && String(edHeroFullHint[0].textContent).includes("已满"),
+  `删后=${JSON.stringify(edRosterAfterRemove)} 提示="${edMissingHint}"`
+    + ` 加后=${JSON.stringify(edRosterIds())} 请求=${calls.slice(edHeroAddMark).length}`
+    + ` 焦点=${edHeroFocusBack} 灰=${edHeroAddRows.filter((node) => node.disabled).length}`
+    + `/${edHeroAddRows.length}`);
+
+// RSP-04：保存 = 一条 PUT，`roster` 就是界面上的三名（顺序 = 选择顺序）；校验 loc 仍锚到那一行。
+const edScriptIndex = (ed().library.scripts || [])
+  .findIndex((script) => script.id === "editorprobe");
+const edHeroSaveMark = calls.length;
+await edClick("btn-script-editor-save");
+const edHeroPuts = calls.slice(edHeroSaveMark).filter(
+  (call) => call.method === "PUT" && call.path.endsWith("/scripts/editorprobe"));
+const edSavedScript = (ed().library.scripts || [])
+  .find((script) => script.id === "editorprobe") || {};
+const edRosterAnchor = vm.runInContext(`(() => {
+  const anchor = scriptEditorFindLocAnchor("/scripts/${edScriptIndex}/roster/1");
+  const rows = scriptEditorWalk(document.getElementById("script-editor-form"), [])
+    .filter((node) => node.classList.contains("script-editor-hero-row"));
+  return {
+    found: !!anchor,
+    index: anchor ? rows.indexOf(anchor.field) : -1,
+    path: anchor ? anchor.field.getAttribute("data-field-path") : null,
+  };
+})()`, context);
+check("RSP-04 保存 = 一条 PUT，roster 就是界面上的三名；校验 loc `/scripts/N/roster/1` 锚到第二行",
+  edHeroPuts.length === 1
+  && JSON.stringify((edHeroPuts[0].body.entity || {}).roster)
+    === JSON.stringify(["nengren", "jie_guanyu", "liubei"])
+  && JSON.stringify(edSavedScript.roster) === JSON.stringify(["nengren", "jie_guanyu", "liubei"])
+  && edRosterAnchor.found && edRosterAnchor.index === 1
+  && edRosterAnchor.path === `/scripts/${edScriptIndex}/roster/1`,
+  `PUT=${edHeroPuts.length} 落库=${JSON.stringify(edSavedScript.roster)}`
+    + ` 锚点=行${edRosterAnchor.index} path=${edRosterAnchor.path}`);
+
+// 复原：清到只剩能人志士，再按原位把界刘备 / 界关羽逐个加回（后续用例读的是同一份库）。
+while (edHeroRows().length > 1) {
+  await scriptClick(byClass(edHeroRows()[edHeroRows().length - 1], "script-editor-hero-remove")[0]);
+}
+edHeroSearch("界刘备");
+await scriptClick(edHeroResult("jie_liubei"));
+edHeroSearch("界关羽");
+await scriptClick(edHeroResult("jie_guanyu"));
+await edClick("btn-script-editor-save");
+const edRestoredScript = (ed().library.scripts || [])
+  .find((script) => script.id === "editorprobe") || {};
+check("RSP-04b 复原：roster 回到脚手架原样（删两名再加两名、一条 PUT，顺序也回去）",
+  JSON.stringify(edRestoredScript.roster)
+    === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"]),
+  `落库=${JSON.stringify(edRestoredScript.roster)}`);
+
+// RSP-05：目录取不到（注入失败）⇒ 选择器禁用 + 一句提示，没有手打 id 的退路。
+failNextHeroCatalog = 1;
+await scriptCall("scriptEditorShow");
+await edOpenKind("scripts");
+await scriptClick(edRow("editorprobe"));
+await edClick("btn-script-editor-edit");
+const edHeroFailInput = $("script-editor-hero-search");
+const edHeroFailHint = byClass($("script-editor-form"), "script-editor-hero-unavailable");
+const edHeroFailRaw = walkTree($("script-editor-form")).filter(
+  (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
+check("RSP-05 武将目录取不到（mock 失败）⇒ 选择器禁用 + 提示、零手打 id 输入口",
+  failNextHeroCatalog === 0 && ui.state.script.editor.heroes === null
+  && !!edHeroFailInput && edHeroFailInput.disabled === true
+  && edHeroFailHint.length === 1 && String(edHeroFailHint[0].textContent).includes("禁用")
+  && edHeroFailRaw.length === 0,
+  `目录=${ui.state.script.editor.heroes} 禁用=${edHeroFailInput && edHeroFailInput.disabled}`
+    + ` 提示="${edHeroFailHint[0] && edHeroFailHint[0].textContent}"`);
+// 目录回来（重进 = 重取一次），后面的用例回到正常态。
+await scriptCall("scriptEditorShow");
 
 // 收尾：把 SPC-04 写进 pool.empty 的两条重复技能删掉（池回到空，后续零错误断言不受影响）。
 while (edSkillRows().length) {
@@ -34229,9 +34554,10 @@ await clickAndWait($("btn-lobby-pool"));
     && byClass($("script-hud-actions"), "hud-bag").length === 1;
   // 节点之外：点「背包」= 整备面搬进同一扇 M 窗（24 格一起进去）；关窗后回寄存格。
   await clickAndWait(byClass($("script-hud-actions"), "hud-bag")[0]);
+  // 2026-12-01 第三轮：整备面改 L 档（背包详情页放大）；节点面仍是 M。
   const bagWindow = $("script-confirm").hidden === false
     && $("script-confirm").getAttribute("data-dialog") === "loadout"
-    && $("script-confirm-window").getAttribute("data-size") === "M"
+    && $("script-confirm-window").getAttribute("data-size") === "L"
     && subtreeContains($("script-confirm-body"), $("script-loadout"))
     && loadoutSlots().length === 24;
   await clickAndWait($("script-confirm-close"));

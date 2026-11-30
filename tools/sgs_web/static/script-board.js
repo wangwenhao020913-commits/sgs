@@ -943,7 +943,8 @@ function scriptBoardWindowOpen(kind, spec) {
   if (!node) return null;
   restashBoardWindows(true);
   return panelOpen({
-    size: "M",
+    // 缺省 M（节点面）；整备面要 L（用户 2026-12-01：背包详情页放大，24 格每格更接近价值表格子）。
+    size: (spec && spec.size) || "M",
     title: spec.title || "",
     hint: spec.hint || "",
     body: [node],
@@ -984,6 +985,8 @@ function scriptBoardLoadoutWindowOpen() {
   // 开窗前重画一次：它可能刚从寄存格回来（上一次开窗被覆盖时被摘掉过）。
   if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
   return scriptBoardWindowOpen("loadout", {
+    // L 档（1180×700）：24 格（3×8）每格 ~136dsu 宽，接近技能价值表的格子（用户 2026-12-01）。
+    size: "L",
     title: "背包",
     hint: "24 格（3×8）：拖动或点两格 = 交换 / 移动；丢弃不返还铜钱",
   });

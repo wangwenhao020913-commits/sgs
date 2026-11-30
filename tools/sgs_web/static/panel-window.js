@@ -19,18 +19,26 @@
  */
 "use strict";
 
-/** 面板窗三档（CSS 的 `.pw[data-size]` 是同一份字面尺寸的唯一真源）。 */
-const PANEL_WINDOW_SIZES = ["S", "M", "L"];
+/** 面板窗的登记档位（CSS 的 `.pw[data-size]` 是同一份字面尺寸的唯一真源）。
+ *
+ *  S / M / L 是 ui-one-screen 票 02 的三档；**P** 是 M7 打磨批后续新增的第四档：
+ *  选择技能的候选窗（480×380）——比 S 高一点、正好装下 3 张上下排的价值表卡面，
+ *  比 M 小一圈（用户 2026-12-01：选卡界面缩小、多个技能上下排）。
+ */
+const PANEL_WINDOW_SIZES = ["S", "P", "M", "L"];
 
 /** 打开（或**覆盖**唯一那扇）面板窗；返回动作按钮数组。
  *
  * 返回数组而不是 promise：`scriptConfirm` 的调用方与烟测的 `clickAndWait` 靠这个箭头
  * 返回 `run()` 的 promise 来决定要不要等这一拍。
  *
- * - `size` ∈ `"S" | "M" | "L"`（默认 `S`：确认框就是 S 档的一扇窗，spec R2）；
+ * - `size` ∈ `"S" | "P" | "M" | "L"`（默认 `S`：确认框就是 S 档的一扇窗，spec R2）；
+ *   `P` = 选择技能的候选窗（M7 打磨批后续：480×380，装 3 张上下排的卡）；
  * - `body` 是节点数组或文本（文本落成一个 `<p>`）；
  * - `actions` 是 `{label, primary, ghost, run}[]`；
  * - `layout: "split"` 写进 `.pw-body` 的 `data-layout`（固定区 + 只有列表滚，spec §3.2）；
+ *   另一个登记值是 `layout: "pick"`——选择技能的候选行（并排的卡 / 单张居中 / 多于三张
+ *   在候选行里滚，见 `script-loadout.js:scriptSettlePickDialog`）；
  * - `dialog` 写进定位器的 `data-dialog`（烟测据此区分是哪一种面）；
  * - `dismissible` 决定**画不画关闭键**（票 10 / review 修复 C）：缺省 = 可关（开局页三扇窗、
  *   棋盘那两块面都直连本口、不传参）。**强制选择面**（三选一 / 遗物 / 结算结果）必须显式传
