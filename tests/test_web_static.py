@@ -2277,14 +2277,15 @@ def test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand() ->
     )
     card_pickable = _css_rule(".card.face.is-pickable")
     assert re.search(r"border-color:\s*var\(--accent\)", card_pickable), card_pickable
-    # 2026-11-30 实机验收第一轮：环改成 `inset box-shadow` 之后**被卡图盖住了**（`.card-art` 是
-    # 绝对定位的 `<img>`，z 序在元素自身的背景 / 内阴影之上；装备 / 判定槽的 outset 环因此还
-    # 在、卡面的不见了）。判据改成"环必须是 outline 且贴内缘"：outline 画在所有子孙之后。
-    assert re.search(r"outline:\s*\d+px solid var\(--accent\)", card_pickable), (
-        f"可点卡面的环必须画在卡图之上（outline），不能是 inset box-shadow：{card_pickable}"
+    # 2026-11-30 实机验收两轮：环**必须是 outset**（`0 0 0 Npx`）——
+    # ① `inset` 阴影画在子孙之下，被绝对定位的 `.card-art` 整圈盖掉（"卡牌高亮框不见了"）；
+    # ② `outline` + 负 offset 虽画在子孙之上，但贴在卡图那圈深色画框上，2px 细线在实机上读不出来。
+    # 卡图恰好贴满盒子，outset 环的内沿 = 卡图外沿 ⇒ 既清楚又不留空。
+    assert re.search(r"box-shadow:\s*0 0 0 \d+px var\(--accent\)", card_pickable), (
+        f"可点卡面的环必须是 outset 阴影（0 0 0 Npx --accent）：{card_pickable}"
     )
-    assert re.search(r"outline-offset:\s*-\d+px", card_pickable), (
-        f"环要贴卡图内缘（outline-offset 负值），不留空：{card_pickable}"
+    assert "inset" not in card_pickable, (
+        f"环不能用 inset（会被卡图盖住）：{card_pickable}"
     )
     assert re.search(r"box-shadow:[^;]*rgba", card_pickable), (
         f"可点卡面还要有外晕（不能只改底色）：{card_pickable}"

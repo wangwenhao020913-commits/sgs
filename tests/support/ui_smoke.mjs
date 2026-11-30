@@ -10049,13 +10049,13 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   // 字号 20 → 16；花色 / 点数 / 虚转角标挤到边缘（14/11 → 10/9）。
   // 用户 2026-11-30：卡面 88 → 114（+30%），尺寸 / 字号收进 `:root` 变量（改一处就整体放大）；
   // 点数加粗（12 号不加粗时糊成一团）。舞台不再是面板（见 U1-02c4）。
-  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 12 加粗 / 牌名 21 / 底行 12），全套卡面共用一套",
+  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 14 加粗（800）/ 牌名 21 / 底行 12），全套卡面共用一套",
     /--card-w:\s*114;/.test(css) && /--card-h:\s*161;/.test(css)
-      && /--card-suit-fs:\s*14;/.test(css) && /--card-rank-fs:\s*12;/.test(css)
+      && /--card-suit-fs:\s*14;/.test(css) && /--card-rank-fs:\s*14;/.test(css)
       && /--card-name-fs:\s*21;/.test(css) && /--card-ctype-fs:\s*12;/.test(css)
       && /\.card\.face\s*\{[^}]*width:\s*calc\(var\(--card-w\) \* var\(--dsu\)\);\s*height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(var\(--card-suit-fs\) \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(var\(--card-rank-fs\) \* var\(--dsu\)\)[^}]*font-weight:\s*700/s.test(css)
+      && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(var\(--card-rank-fs\) \* var\(--dsu\)\)[^}]*font-weight:\s*800/s.test(css)
       && /\.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(var\(--card-name-fs\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.ctype\s*\{[^}]*font-size:\s*calc\(var\(--card-ctype-fs\) \* var\(--dsu\)\)/s.test(css)
       && !/\.stage-center \.processing \.card/.test(css)

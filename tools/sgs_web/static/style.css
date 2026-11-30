@@ -445,7 +445,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 :root {
   --card-w: 114; --card-h: 161;
   --card-pad: 4; --card-rank-top: 19;
-  --card-suit-fs: 14; --card-rank-fs: 12; --card-name-fs: 21; --card-ctype-fs: 12;
+  --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 21; --card-ctype-fs: 12;
   --card-ctype-bottom: 11; --card-tag-fs: 11; --card-tag-top: 39;
   --card-corner: 26; --card-mark: 10; --card-mark-left: 8;
 }
@@ -480,7 +480,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .card.face .rank {
   position: absolute; left: calc(var(--card-pad) * var(--dsu)); top: calc(var(--card-rank-top) * var(--dsu));
   /* 用户 2026-11-30：点数**加粗**、颜色从 `--dim` 灰提深一档 —— 12 号不加粗时糊成一团。 */
-  font-size: calc(var(--card-rank-fs) * var(--dsu)); color: #5c5044; font-weight: 700;
+  font-size: calc(var(--card-rank-fs) * var(--dsu)); color: #4a3f34; font-weight: 800;
   font-variant-numeric: tabular-nums; line-height: 1;
   text-shadow: 0 0 2px #fffdf7, 0 0 3px #fffdf7, 0 0 3px #fffdf7;
 }
@@ -593,29 +593,27 @@ button:disabled { opacity: .4; cursor: not-allowed; }
  * 同时也让能选择的卡牌绘制高亮（尤其是场上的可选择的卡牌，不做个高亮很容易忽视）」）。
  * 与 `.dis` 的置灰互补：同一个 `usable`（手牌 = `cardFace().selectable`）的两个结论，互斥。
  * 描边 + 外晕；`.sel` / `.picked` 住在**后面**，选中 / 已选照旧压过它（同特异度、后者胜）。 */
-/* 环必须画在**卡图之上**：卡图是绝对定位的 `<img class="card-art">`（z 序在元素自身的
- * 背景 / `inset` 阴影之上），`inset box-shadow` 会被它整个盖住 —— 2026-11-30 实机验收第一轮
- * 的"卡牌高亮框不见了、装备 / 判定槽的还在"就是这个：槽位用的是 outset 阴影，卡面改 inset
- * 之后正好被插图埋掉。`outline` 画在所有子孙之后，`outline-offset: -2px` 让它贴卡图内缘。 */
+/* 环画在**盒子外侧**（`0 0 0 Npx` 的 outset 阴影）：卡图恰好贴满 88×124 的盒子，所以环的
+ * 内沿就是卡图外沿——没有空隙，也**不会**被插图盖住。
+ * 2026-11-30 实机验收两轮踩过的坑，别再往回改：
+ *   ① `inset` 阴影画在背景之上、**子孙之下** ⇒ 绝对定位的 `<img class="card-art">` 会把整圈
+ *      埋掉（卡面上的高亮"消失"，而 `.mini-slot` 的 outset 环照旧在）；
+ *   ② `outline` + 负 offset 虽然画在子孙之后，但它贴着卡图那圈深色画框 ⇒ 2px 细线在实机上
+ *      读不出来（用户："还是没有红框绿框"）。外 2px 才是既清楚又不留空的那一档。 */
 .card.face.is-pickable {
   border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  box-shadow: 0 0 8px rgba(156, 43, 27, .30);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 10px rgba(156, 43, 27, .35);
 }
 .card.face.sel {
   border-color: var(--accent);
-  outline: 3px solid var(--accent);
-  outline-offset: -3px;
-  box-shadow: 0 0 10px rgba(156, 43, 27, .28);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 4px var(--accent),
+    0 0 12px rgba(156, 43, 27, .30);
   transform: translateY(-6px);
 }
 /* 已选（弃牌 / 提供 B / 预发动选中的牌）：绿框 + 右上勾，与焦点牌的红色区分开。 */
 .card.face.picked {
   border-color: var(--ok);
-  outline: 3px solid var(--ok);
-  outline-offset: -3px;
-  box-shadow: 0 0 10px rgba(29, 107, 58, .22);
+  box-shadow: 0 0 0 3px var(--ok), 0 0 10px rgba(29, 107, 58, .28);
   transform: translateY(-6px);
 }
 .card.face.picked::after {
