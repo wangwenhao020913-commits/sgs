@@ -593,22 +593,29 @@ button:disabled { opacity: .4; cursor: not-allowed; }
  * 同时也让能选择的卡牌绘制高亮（尤其是场上的可选择的卡牌，不做个高亮很容易忽视）」）。
  * 与 `.dis` 的置灰互补：同一个 `usable`（手牌 = `cardFace().selectable`）的两个结论，互斥。
  * 描边 + 外晕；`.sel` / `.picked` 住在**后面**，选中 / 已选照旧压过它（同特异度、后者胜）。 */
+/* 环必须画在**卡图之上**：卡图是绝对定位的 `<img class="card-art">`（z 序在元素自身的
+ * 背景 / `inset` 阴影之上），`inset box-shadow` 会被它整个盖住 —— 2026-11-30 实机验收第一轮
+ * 的"卡牌高亮框不见了、装备 / 判定槽的还在"就是这个：槽位用的是 outset 阴影，卡面改 inset
+ * 之后正好被插图埋掉。`outline` 画在所有子孙之后，`outline-offset: -2px` 让它贴卡图内缘。 */
 .card.face.is-pickable {
   border-color: var(--accent);
-  /* 用户 2026-11-30：环要**贴卡图内缘**（画在盒子外侧时，环与卡图之间会留出一圈空）。 */
-  box-shadow: inset 0 0 0 2px var(--accent), 0 0 8px rgba(156, 43, 27, .30);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: 0 0 8px rgba(156, 43, 27, .30);
 }
 .card.face.sel {
   border-color: var(--accent);
-  box-shadow: inset 0 0 0 2px var(--accent-soft), inset 0 0 0 4px var(--accent),
-    0 0 10px rgba(156, 43, 27, .28);
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+  box-shadow: 0 0 10px rgba(156, 43, 27, .28);
   transform: translateY(-6px);
 }
 /* 已选（弃牌 / 提供 B / 预发动选中的牌）：绿框 + 右上勾，与焦点牌的红色区分开。 */
 .card.face.picked {
   border-color: var(--ok);
-  box-shadow: inset 0 0 0 2px rgba(29, 107, 58, .25), inset 0 0 0 4px var(--ok),
-    0 0 10px rgba(29, 107, 58, .22);
+  outline: 3px solid var(--ok);
+  outline-offset: -3px;
+  box-shadow: 0 0 10px rgba(29, 107, 58, .22);
   transform: translateY(-6px);
 }
 .card.face.picked::after {
