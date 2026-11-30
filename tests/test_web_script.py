@@ -595,6 +595,10 @@ def test_the_board_carries_a_name_and_a_server_price_for_every_row_it_shows(
     assert row["desc"] and "本仓" not in row["desc"], (
         "展示文案也是服务端给的（ui-one-screen 票 01：裁好的，前端零正则）"
     )
+    assert row["owner"] == hero.name, (
+        "拥有者也是服务端下发的：整备面 / 三选一的卡面与技能价值表画同一套 UI"
+        "（名字 + 灰字拥有者 + 售价），拥有者的唯一来源是武将表"
+    )
     assert board["catalog"][script_mode.SKILL_B]["price"] == skill_price(
         base, script_mode.SKILL_B
     )
@@ -630,6 +634,7 @@ def test_a_relic_catalog_row_names_the_relic_from_its_skill_definition() -> None
         "price": RELIC_PRICE,
     }
     assert row["desc"], "遗物行同样带展示文案（ui-one-screen 票 01；文案不许留空）"
+    assert row["owner"] == "", "遗物没有拥有者（卡面因此不画那一行；空串不是编一个名字）"
     assert _catalog_item(table, "relic.hand_limit")["name"] == "手牌上限 +2"
 
 

@@ -195,12 +195,31 @@ def _skill_label(skill_id: str) -> str:
     return catalog_skill_name(head) or skill_id
 
 
+def _skill_owner(skill_id: str) -> str:
+    """技能 id → 拥有者（武将中文名）；遗物 / NPC / 合成键 ⇒ 空串（**不编拥有者**）。
+
+    与 :func:`_skill_label` 同一个读法（只看冒号前那一段、按 ``hero.<id>.<skill>`` 反查武将表）。
+    整备面与三选一的卡面按价值表的同一套 UI 画（名字 / 拥有者 / 售价），拥有者的唯一来源是
+    武将表——前端不抄第二份映射。
+    """
+    head = skill_id.split(":", 1)[0]
+    pieces = head.split(".")
+    if len(pieces) >= 3 and pieces[0] == "hero":
+        hero = hero_by_id(pieces[1])
+        if hero is not None:
+            return hero.name
+    return ""
+
+
 def _catalog_item(table: SkillValueTable, item_id: str) -> dict[str, Any] | None:
-    """一件东西的目录行：``{name, kind, rarity, price, desc}``；表外（不许卖也不许抽）⇒ ``None``。
+    """一件东西的目录行：``{name, owner, kind, rarity, price, desc}``；表外（不许卖也不许抽）⇒ ``None``。
 
     **价只读表**：技能价由 :func:`sgs.script.skill_price` 从**稀有度**现算（票 02 §4
     「一张表两用」），遗物固定 :data:`sgs.data.RELIC_PRICE`。前端不按稀有度自己乘价
     ——``RARITY_PRICES`` 在本仓只有一份真源（票 22 的备注）。
+
+    ``owner`` 是技能拥有者（武将中文名；遗物 / 表外 ⇒ 空串）：整备面 / 三选一的卡面与
+    技能价值表格子画同一套 UI（名字 + 灰字拥有者 + 售价），三处读同一个目录行。
 
     ``desc`` 是**给人看的**展示文案（ui-one-screen 票 01）：全文取自
     ``descriptions.json``，按注记裁切的那一步只住在
@@ -211,6 +230,7 @@ def _catalog_item(table: SkillValueTable, item_id: str) -> dict[str, Any] | None
         value = skill_value(table, item_id)
         return {
             "name": _skill_label(item_id),
+            "owner": _skill_owner(item_id),
             "kind": "skill",
             "rarity": value.rarity.value,
             "price": skill_price(table, item_id),
@@ -219,6 +239,7 @@ def _catalog_item(table: SkillValueTable, item_id: str) -> dict[str, Any] | None
     if item_id in table.relics:
         return {
             "name": _skill_label(item_id),
+            "owner": "",
             "kind": "relic",
             "rarity": None,
             "price": RELIC_PRICE,
@@ -831,12 +852,13 @@ class ScriptRuns:
         run: RunState,
         room: Mapping[str, Any] | None,
     ) -> dict[str, dict[str, Any]]:
-        """本屏"一件东西"的目录行：``{name, kind, rarity, price}``。
+        """本屏"一件东西"的目录行：``{name, owner, kind, rarity, price, desc}``。
 
         只收**这一屏真的会显示的那些 id**（不下发整张价值表）：背包 24 格、遗物栏、
         ``pending.spec``（三选一候选 / Boss 遗物 / 商店库存 / 揭晓内层）、待结算房间的
         事件后果。价读**档内**冻结价值表（票 04 §6 的锁表口径在这一层生效），表外 id
-        不造行（前端退回原样 id，不编造价格）。
+        不造行（前端退回原样 id，不编造价格）。``owner``（M7 打磨批后续）= 技能拥有者，
+        整备面 / 三选一的技能卡与价值表画同一套 UI 时要它。
         """
         ids: list[str] = [slot for slot in run.backpack.slots if slot is not None]
         ids.extend(run.relics)

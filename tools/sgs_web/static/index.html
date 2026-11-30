@@ -969,6 +969,10 @@
 <!-- table-ux-overhaul 票 07：提示区文案模板（`prompts.json` 与 `anim.ini` 同姿态，
      页面启动即异步载入；缺键逐级回退到服务端 wording → 前端通用文案）。 -->
 <script src="prompts.js"></script>
+<!-- M7 打磨批后续：技能卡面（稀有度材质 / 史诗光晕 / 传说整卡炫彩 + 可见性闸门）。
+     三处共用这一份绘制：价值表 225 格、三选一候选行、背包 24 格。只读 `document` 与目录行，
+     没有请求、没有第二份价表；排在所有调用方（script-loadout / script-values）之前。 -->
+<script src="skill-card.js"></script>
 <script src="lobby.js"></script>
 <!-- M7 票 20：剧本模式的开局页（三态入口 + 摘要行 + 坏档修复 + 两个确认框）。
      与 `lobby.js` 同属开局页，故紧挨它；只读 core.js 的 `$` / `api` / `post` / `state`，

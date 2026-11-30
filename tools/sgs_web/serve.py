@@ -15,6 +15,7 @@
 ``POST``         ``/api/sessions/<id>/preview``      预发动清单一步的**只读**预览（票 11）
 ``GET``          ``/api/heroes``                     开局页将池（启用并集、按真名分组的版本）
 ``GET``          ``/api/skill-catalog``              编辑器技能目录（225 武将技能 + 4 NPC，票 01）
+``GET``          ``/api/hero-catalog``               编辑器武将目录（122 名，跨全部武将表、**不看** enabled）
 ``GET``          ``/api/portraits``                  武将立绘索引：显示名称 → 立绘相对路径 + 作者
 ``GET``          ``/api/hero-presets``               将池存档（5 个常驻槽位 + 活动槽位）
 ``POST``         ``/api/hero-presets``               保存某个槽位并置为活动（覆盖该槽位）
@@ -102,6 +103,7 @@ from sgs.data import (  # noqa: E402
 from sgs.engine import IllegalActionError  # noqa: E402
 from sgs.script import ScriptError  # noqa: E402
 from sgs_web.descriptions import display_skill_description  # noqa: E402
+from sgs_web.hero_catalog import hero_catalog_rows  # noqa: E402
 from sgs_web.narrative import NarrativeCursor  # noqa: E402
 from sgs_web.portraits import (  # noqa: E402
     image_mime,
@@ -1209,6 +1211,12 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/skill-catalog":
                 # M7 票 01：只读、无参数、无副作用（拼装全在 `sgs_web.skill_catalog`）。
                 self._send_json(200, {"skills": skill_catalog()})
+                return
+            if parsed.path == "/api/hero-catalog":
+                # M7 打磨后续：编辑器「初始角色」选择器的武将目录。与 `/api/heroes` 的差别只有
+                # 一处——**不看** `enabled`（剧本 roster 校验就是跨全部武将表），拼装全在
+                # `sgs_web.hero_catalog`。
+                self._send_json(200, {"heroes": hero_catalog_rows()})
                 return
             if parsed.path == "/api/portraits":
                 # hero-portraits 票 01：**不缓存**（`portrait_index` 每次现扫）——用户手编

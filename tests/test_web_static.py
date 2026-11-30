@@ -11324,8 +11324,9 @@ def test_the_backpack_edit_entry_points_do_not_exist_inside_a_node() -> None:
     assert "discard.hidden = !editable" in render, "节点内「丢弃」整键收起（入口不存在）"
 
 
-_PANEL_WINDOW_SIZES = {"S": (480, 300), "M": (800, 560), "L": (1180, 700)}
-"""面板窗三档的字面尺寸（dsu）：S 480×300 / M 800×560 / L 1180×700（spec §2.2 / A2）。"""
+_PANEL_WINDOW_SIZES = {"S": (480, 300), "P": (480, 380), "M": (800, 560), "L": (1180, 700)}
+"""面板窗的登记档位（字面 dsu）：S / M / L 是 ui-one-screen 票 02 的三档（spec §2.2 / A2）；
+P 480×380 是 M7 打磨批后续新增的第四档 = 选择技能的候选窗（3 张上下排的价值表卡面）。"""
 
 
 def test_the_settle_dialogs_share_the_ticket_20_modal_shell() -> None:
@@ -11541,9 +11542,12 @@ def test_the_hero_detail_window_is_the_only_widened_modal() -> None:
             f"{other} 不许被本票的详情窗几何污染：{_css_rule(other)}"
         )
 
-    # 4. 面板窗三档一个字不动。
-    assert _PANEL_WINDOW_SIZES == {"S": (480, 300), "M": (800, 560), "L": (1180, 700)}, (
-        "`_PANEL_WINDOW_SIZES` 是本票的**禁改项**（票面判据）：详情窗不走这三档"
+    # 4. 面板窗 S / M / L 三档一个字不动（P 是 M7 打磨批后续新增的第四档：选择技能的候选窗）。
+    assert {size: _PANEL_WINDOW_SIZES[size] for size in ("S", "M", "L")} == {
+        "S": (480, 300), "M": (800, 560), "L": (1180, 700),
+    }, "`_PANEL_WINDOW_SIZES` 的 S / M / L 是本票的**禁改项**（票面判据）：详情窗不走这三档"
+    assert _PANEL_WINDOW_SIZES.get("P") == (480, 380), (
+        "P 档 = 选择技能的候选窗（M7 打磨批后续：480×380，装 3 张上下排的卡）"
     )
     for size in _PANEL_WINDOW_SIZES:
         body = _css_rule(f'.pw[data-size="{size}"]')
@@ -11761,8 +11765,16 @@ _SCROLL_CONTAINERS = {
     ".script-editor-skill-results": (
         "编辑器技能选择器的结果列表：内联在表单里、最多 30 条，超出在列表内滚（票 01）"
     ),
+    ".script-editor-hero-results": (
+        "编辑器「初始角色」武将选择器的结果列表：与技能选择器同形、最多 30 条，超出在列表内滚"
+        "（M7 打磨批后续）"
+    ),
     ".script-values-list": (
         "技能价值表的格子列表：顶部筛选区固定，225 格技能 + 6 条遗物只在这块里滚（票 02）"
+    ),
+    ".script-pick-list": (
+        "选择技能的候选列表：固定 P 窗下一列放 3 张卡（不滚），多于 3 张才在这条列表里滚"
+        "（M7 打磨后续；候选张数只改 `data-count`，不改窗的档位）"
     ),
 }
 """滚动区登记表（spec A4）：`style.css` 里每个 `overflow-y: auto` 都必须在这里登记。
@@ -13038,40 +13050,144 @@ def test_the_skill_search_predicate_lives_once_and_both_views_call_it() -> None:
         assert "row.owner" not in body, "字段形状不许在调用方再抄一份"
 
 
+def test_the_hero_search_predicate_lives_once_and_the_editor_picker_calls_it() -> None:
+    """「武将名 / 真名 / id 子串」只有一份实现：`core.js:heroRowMatchesQuery`。
+
+    M7 打磨批后续：剧本编辑器的「初始角色」选择器与敌人模板的技能选择器同形——中文名 /
+    真名 / id 检索、左键加入。开局页将池的筛选**不走这一份**（它的口径是只查版本显示名，
+    `lobby.js:poolVisibleRows`），两条判据不许合并。
+    """
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    shared = _function_source(core, "heroRowMatchesQuery")
+    for needle in ("row.name", "row.true_name", "row.id", "toLowerCase", "includes"):
+        assert needle in shared, f"共享检索判据缺字段 / 操作：{needle}"
+
+    editor = (STATIC_DIR / "script-editor.js").read_text(encoding="utf-8")
+    matches = _function_source(editor, "scriptEditorHeroMatches")
+    assert "heroRowMatchesQuery(" in matches, "选择器要调共享判据"
+    assert "row.true_name" not in matches, "字段形状不许在调用方再抄一份"
+
+    lobby = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    assert "heroRowMatchesQuery" not in lobby, (
+        "开局页将池的筛选口径不同（只查版本显示名），不许改调这一份"
+    )
+
+
 # ---------------------------------------------------------------------------
-# 价值表稀有度特效（用户 2026-11-30 裁定 C 档：整卡炫彩 + 常驻左→右扫光）
+# 技能卡面（M7 打磨批后续：价值表 / 三选一 / 背包共用一份绘制）
 #
-# 本节只钉**结构与成本纪律**（视觉归实机验收）：
-# 1. 结构：只有传说格挂整卡炫彩层（`sv-prism` / `sv-prism-spin` / `sv-prism-veil` /
-#    `sv-sheen` / `sv-ring`），史诗只挂 `sv-halo`；遗物不挂。
-# 2. 闸门：`scriptValuesMountFx` 用 `IntersectionObserver` 只给进入列表视口的格子加
-#    `.is-live`；没有 IO 时一次性点亮，交给 reduced-motion / `.off` 兜底。
-# 3. 成本：三段动画只碰 `transform` / `opacity`，没有 `background-position` / `filter`。
-# 4. 收口：`.off` / 页面隐藏 / 锁定 / `prefers-reduced-motion` 全部停。
+# 用户口径：「三选一 / 二选一 / 一选一的技能奖励与背包里的技能，按技能价值表的 UI 画」。
+# 本节钉三件事：
+# 1. **唯一绘制处**：特效层 / 稀有度类只有 `skill-card.js` 建，三处宿主都调 `skillCardPaint`
+#    （静态目录里再出现第二份 `sv-prism` 的造法就判红）；
+# 2. **闸门与成本**：`skillCardMountFx` 用 `IntersectionObserver` 只给可见格加 `.is-live`；
+#    三段动画只碰 `transform` / `opacity`；
+# 3. **收口**：`.off` / 宿主隐藏 / 价值表锁定 / `prefers-reduced-motion` 全部停。
 # ---------------------------------------------------------------------------
 
+_SKILL_CARD_JS = STATIC_DIR / "skill-card.js"
+"""技能卡面的唯一实现文件（价值表 225 格 / 三选一候选行 / 背包 24 格共用）。"""
 
-def test_the_values_rarity_fx_is_visibility_gated_and_only_moves_transform() -> None:
-    """传说整卡炫彩的三重护栏：可见才动、只动合成属性、该停的四处都停。"""
-    source = _VALUES_JS.read_text(encoding="utf-8")
-    assert 'row.rarity === "legendary"' in source
-    assert 'row.rarity === "epic"' in source
-    assert 'kind !== "relic"' in source, "遗物没有稀有度，不许挂特效层"
+
+def test_the_editor_roster_is_a_search_picker_not_a_bare_id_input() -> None:
+    """M7 打磨批后续：剧本「初始角色」与敌人模板 `initial_skills` 同一套检索选择器。
+
+    - 目录 = `GET /api/hero-catalog`（**跨全部武将表、不看 enabled**；内置剧本「讨伐黄巾军」
+      的 roster 里就有未启用的 `nengren`，用 `/api/heroes`（启用并集）会点不到它）；
+    - 左键一条 = 加入第一个空槽（最多 3 名、不重复），每行行尾「删」；**没有**手打武将 id 的
+      输入框（不造第二条写入路径）；
+    - 保存时 roster 从**草稿**读（DOM 里没有可读的输入框），`data-field-path` 仍住每一行上
+      （校验面板 `/scripts/N/roster/<i>` 落到那一位）。
+    """
+    editor = (STATIC_DIR / "script-editor.js").read_text(encoding="utf-8")
+    assert 'api("/api/hero-catalog")' in editor, "编辑器要取一次 `GET /api/hero-catalog`"
+    assert "script-editor-field-roster-" not in editor, "手打武将 id 的输入框已退役"
+    for name in (
+        "scriptEditorHeroCatalogLoad",
+        "scriptEditorHeroMatches",
+        "scriptEditorRosterAdd",
+        "scriptEditorRosterRemove",
+        "scriptEditorRosterSection",
+        "scriptEditorRosterListRender",
+        "scriptEditorHeroResultsRender",
+        "scriptEditorHeroPicker",
+    ):
+        assert f"function {name}(" in editor, f"初始角色选择器缺 {name}"
+
+    add = _function_source(editor, "scriptEditorRosterAdd")
+    assert "SCRIPT_EDITOR_ROSTER_SLOTS" in add and "includes(id)" in add, (
+        "加入要挡「已满 3 名」与「同一 id 重复」"
+    )
+    collect = _function_source(editor, "scriptEditorCollect")
+    assert "scriptEditorRosterIds(draft)" in collect, (
+        "保存时 roster 从草稿读（DOM 里没有输入框，改读 DOM 会把 roster 清空）"
+    )
+    assert "heroCatalogError" in editor, "目录取不到 ⇒ 选择器禁用 + 提示（不退回手打 id）"
+    assert 'button.setAttribute("data-hero-id"' in editor, "结果行带 data-hero-id（烟测按它点）"
+    assert 'row.setAttribute("data-field-path"' in editor, (
+        "已选行带 data-field-path：校验 loc 要落回那一位"
+    )
+    # 开局页将池的筛选是另一套口径，别把这份检索判据夹带过去。
+    lobby = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    assert "api/hero-catalog" not in lobby
+
+
+def test_the_skill_card_is_painted_in_one_place_and_all_three_hosts_call_it() -> None:
+    """卡面只有一份实现：`skill-card.js`；三处宿主各自只补自己的 `data-*` 与点击。"""
+    srcs = _script_srcs()
+    assert "skill-card.js" in srcs, f"技能卡面脚本不在 index.html 清单里：{srcs}"
+    assert srcs.index("skill-card.js") < srcs.index("script-loadout.js"), (
+        "卡面脚本要排在两个调用方（script-loadout / script-values）之前"
+    )
+    assert srcs.index("skill-card.js") < srcs.index("script-values.js")
+
+    card = _SKILL_CARD_JS.read_text(encoding="utf-8")
     for class_name in (
         "sv-halo", "sv-prism", "sv-prism-spin", "sv-prism-veil", "sv-sheen", "sv-ring",
     ):
-        assert f'"{class_name}"' in source, f"script-values.js 没建 {class_name}"
+        assert f'"{class_name}"' in card, f"skill-card.js 没建 {class_name}"
+    assert 'rarity === "legendary"' in card
+    assert 'rarity === "epic"' in card
+    assert 'opts.kind === "relic"' in card, "遗物没有稀有度，不许挂特效层"
+    assert "source.enabled === false" in card, "被禁的格（价值表 `.off`）由卡面判"
+
+    # 三处宿主都调同一份绘制 / 同一份可见性闸门，静态目录里不许出现第二份造法。
+    hosts = {
+        "script-values.js": ("skillCardPaint(cell, row", "skillCardMountFx(grid"),
+        "script-loadout.js": ("skillCardPaint(slot", "skillCardMountFx(grid"),
+    }
+    for name, needles in hosts.items():
+        text = (STATIC_DIR / name).read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in text, f"{name} 没走共用卡面：缺 `{needle}`"
+        for banned in ('"sv-prism"', '"sv-halo"', "IntersectionObserver"):
+            assert banned not in text, f"{name} 又写了一份卡面 / 闸门实现：`{banned}`"
+
+    loadout = (STATIC_DIR / "script-loadout.js").read_text(encoding="utf-8")
+    assert "skillCardPaint(button, row" in loadout, "三选一候选行也要走共用卡面"
+    assert "skillCardMountFx(cards" in loadout, (
+        "三选一弹窗里的候选行也要装可见性闸门（装在 `.script-pick-row` 上）"
+    )
+
+
+def test_the_skill_card_rarity_fx_is_visibility_gated_and_only_moves_transform() -> None:
+    """传说整卡炫彩的三重护栏：可见才动、只动合成属性、该停的四处都停。
+
+    M7 打磨批后续把绘制从 `script-values.js` 抽进 `skill-card.js`（三处宿主共用），
+    判据随之钉在那一份上；不变量一条没变。
+    """
+    source = _SKILL_CARD_JS.read_text(encoding="utf-8")
     assert "IntersectionObserver" in source, "动效要有可见性闸门"
-    assert "SCRIPT_VALUES_FX_OBSERVER" in source
+    assert "SKILL_CARD_FX_OBSERVERS" in source
     assert 'classList.add("is-live")' in source, "没有 IO 时要一次性点亮（不丢静态材质）"
 
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    legendary = _css_rule(".script-values-cell.sv-rarity-legendary")
+    legendary = _css_rule(".skill-card.sv-rarity-legendary")
     assert re.search(r"linear-gradient\(\s*90deg", legendary), "传说卡面要左→右的横向渐变"
     assert "border-left-color: transparent" in legendary, "传说左边框要让位给整卡炫彩"
-    assert "90deg" in _css_rule(".script-values-cell.sv-rarity-rare")
-    assert "90deg" in _css_rule(".script-values-cell.sv-rarity-epic")
-    ring = _css_rule(".script-values-cell .sv-ring")
+    assert "90deg" in _css_rule(".skill-card.sv-rarity-rare")
+    assert "90deg" in _css_rule(".skill-card.sv-rarity-epic")
+    ring = _css_rule(".skill-card .sv-ring")
     assert re.search(r"border:\s*calc\(2 \* var\(--dsu\)\) solid transparent", ring), (
         "传说的 2px 虹膜环"
     )
@@ -13087,18 +13203,70 @@ def test_the_values_rarity_fx_is_visibility_gated_and_only_moves_transform() -> 
             assert banned not in body, f"{name} 不许碰 {banned}"
 
     for gate in (
-        ".script-values-cell.is-live .sv-prism-spin",
-        ".script-values-cell.is-live .sv-sheen",
-        ".script-values-cell.is-live.sv-rarity-epic .sv-halo",
+        ".skill-card.is-live .sv-prism-spin",
+        ".skill-card.is-live .sv-sheen",
+        ".skill-card.is-live.sv-rarity-epic .sv-halo",
     ):
         assert gate in style, f"动效缺可见性闸门：{gate}"
     for stop in (
-        ".script-values-cell.off .sv-prism-spin",
+        ".skill-card.off .sv-prism-spin",
         "#view-script-values[hidden] .sv-prism-spin",
         "#view-script-values.locked .sv-prism-spin",
+        "#script-confirm[hidden] .sv-prism-spin",
+        "#board-window-stash[hidden] .sv-prism-spin",
         "@media (prefers-reduced-motion: reduce)",
     ):
         assert stop in style, f"停效缺一条：{stop}"
+
+
+def test_the_pick_dialog_fits_three_cards_and_the_backpack_hides_the_price() -> None:
+    """用户 2026-12-01 两轮裁定（M7 打磨后续）：
+
+    ① 背包格 / HUD 出战槽不印「N 铜钱」——背包里的技能不再卖，价只留在价值表与候选行里；
+    ② 选择技能的弹窗：**固定 P 档**（480×380；**不按候选张数**调档）+ 候选**上下排**，一个
+       技能一行；每张卡的形状 / 大小 = 技能价值表那一格（宽度撑满、高度由两行文字给）；
+       3 张正好装下（不用滚轮）、1 选 1 居中、多于 3 张才在候选列表里滚。
+    """
+    source = (STATIC_DIR / "script-loadout.js").read_text(encoding="utf-8")
+    slot = _function_source(source, "scriptLoadoutSlotNode")
+    assert "price: false" in slot, "背包格不印价（`skillCardPaint(…, {price: false})`）"
+    hud_cell = _function_source(source, "scriptHudEquipCell")
+    assert "skillCardPaint(cell, row" in hud_cell and "price: false" in hud_cell, (
+        "HUD 出战槽一行一个技能、画成价值表那一格（不印价）"
+    )
+    assert "hud-etag" not in hud_cell, "「出战 N」小标签撤掉（它不属于价值表的卡面形状）"
+    hud_render = _function_source(source, "scriptHudRender")
+    assert "skillCardMountFx(equippedBox" in hud_render, "HUD 的 4 行也要装可见性闸门"
+
+    pick = _function_source(source, "scriptSettlePickDialog")
+    assert 'size: "P"' in pick, "选择技能的弹窗固定 P 档（480×380，比 M 小）"
+    assert pick.count('size: "P"') == 1 and not re.search(r"size:\s*candidates", pick), (
+        "档位不随候选张数变（固定一处字面 P）"
+    )
+    assert 'layout: "pick"' in pick, "候选面要带自己的 `data-layout`（选卡布局的唯一开关）"
+    assert 'script-pick-list' in pick and 'data-count' in pick, (
+        "候选包一层 `.script-pick-list`，张数只写进 `data-count`"
+    )
+    assert "skillCardMountFx(cards" in pick, "可见性闸门装在候选列表上（卡片是它的直接子节点）"
+
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    size_p = _css_rule('.pw[data-size="P"]')
+    assert re.search(r"width:\s*calc\(480 \* var\(--dsu\)\)", size_p), f"P 档宽 480dsu：{size_p}"
+    assert re.search(r"height:\s*calc\(380 \* var\(--dsu\)\)", size_p), f"P 档高 380dsu：{size_p}"
+    body = _css_rule('.pw-body[data-layout="pick"]')
+    assert "display: flex" in body and "flex-direction: column" in body
+    assert "justify-content: center" in body, "单张候选在正文槽里居中"
+    box = _css_rule(".script-pick-list")
+    assert re.search(r"flex-direction:\s*column", box), "多个技能上下排（一个技能一行）"
+    assert re.search(r"max-height:\s*calc\(252 \* var\(--dsu\)\)", box), (
+        "候选列表只留 3 张卡的高度：3 张不滚、多于 3 张才在列表里滚"
+    )
+    assert re.search(r"overflow-y:\s*auto", box), "多于 3 张才在这个列表里滚"
+    card = _css_rule(".script-pick-list > .script-pick")
+    assert re.search(r"width:\s*100%", card), "卡宽撑满正文槽（与价值表格子同形，不写死 px）"
+    assert "min-height" not in card and "flex:" not in card, (
+        f"卡的大小交给价值表那一份卡面（不许在选卡宿主上另写死尺寸）：{card}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -13142,6 +13310,26 @@ def _descendants(node: dict) -> list[dict]:
 def _by_class(node: dict, name: str) -> list[dict]:
     return [one for one in _descendants(node) if name in (one["attrs"].get("class") or "").split()]
 
+
+
+def test_the_backpack_panel_opens_bigger_and_the_hud_equip_rows_stack() -> None:
+    """用户 2026-12-01 第三轮：背包详情页放大（L 档）；HUD 出战槽一行一个（卡面同价值表）。
+
+    - `scriptBoardWindowOpen` 缺省 M（节点面），整备面显式传 `size: "L"`；
+    - `.hud-equip` 是**单列**栅格（一行一个技能）、行高写死；每格画成价值表那一格。
+    """
+    board = (STATIC_DIR / "script-board.js").read_text(encoding="utf-8")
+    opener = _function_source(board, "scriptBoardWindowOpen")
+    assert 'size: (spec && spec.size) || "M"' in opener, "窗口档位可由调用方指定（缺省 M）"
+    loadout = _function_source(board, "scriptBoardLoadoutWindowOpen")
+    assert 'size: "L"' in loadout, "背包详情页 L 档（1180×700，24 格每格更接近价值表格子）"
+
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    equip = _css_rule(".design-canvas .hud-equip")
+    assert re.search(r"grid-template-columns:\s*1fr;", equip), (
+        f"HUD 出战槽必须一行一个（单列栅格）：{equip}"
+    )
+    assert re.search(r"grid-auto-rows:\s*calc\(", equip), "行高写死（HUD 固定几何）"
 
 def test_the_editor_right_column_is_three_tabs() -> None:
     """spec §5 A10 / 票面「目标形状」：两栏定幅 + 右栏三页签（一次只显示一块、各自内滚）。

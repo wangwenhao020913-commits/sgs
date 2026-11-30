@@ -98,6 +98,12 @@ const SCRIPT_EDITOR_INITIAL_SKILL_LIMIT = 4;
 /** 技能选择器一次最多列出多少条结果（再多就提示"再输几个字"，不一次刷 229 条）。 */
 const SCRIPT_EDITOR_SKILL_RESULT_LIMIT = 30;
 
+/** 剧本「初始角色」的槽数（库校验：`roster` 恰好 3 名、不重复——开局 3 选 1）。 */
+const SCRIPT_EDITOR_ROSTER_SLOTS = 3;
+
+/** 武将选择器一次最多列出多少条结果（与技能选择器同一个上限口径）。 */
+const SCRIPT_EDITOR_HERO_RESULT_LIMIT = 30;
+
 /* ---------------------------------------------------------------- 状态 */
 
 /** 编辑器本地态（`state.script.editor` 的唯一初始化点；全是显示态，没有规则判据）。 */
@@ -126,6 +132,12 @@ function scriptEditorState() {
       // 技能池 skills）。`rows` 是服务端目录行的原样引用，前端不另算名字 / 描述。
       skillSearch: {},
       catalogError: "",  // 技能目录读取失败时的提示（fail-soft：选择器禁用，不退回裸 id 输入）
+      // M7 打磨批后续：武将目录（`GET /api/hero-catalog`，跨全部武将表、**不看** enabled）与
+      // 「初始角色」选择器的一份检索态。同样是 fail-soft：目录取不到 ⇒ 选择器禁用，不退回
+      // 手打武将 id（不造第二条写入路径）。
+      heroes: null,
+      heroSearch: { query: "", rows: [] },
+      heroCatalogError: "",
     };
   }
   return state.script.editor;
@@ -274,17 +286,21 @@ function sListHasKind(kind) {
 async function scriptEditorLoad() {
   const ed = scriptEditorState();
   // M7 票 01：技能目录与整库**并列**取（目录失败 fail-soft，不挡编辑器打开）。
+  // M7 打磨批后续：武将目录（初始角色选择器）与技能目录同一姿态，也并列取。
   const catalogPending = scriptEditorSkillCatalogLoad();
+  const heroPending = scriptEditorHeroCatalogLoad();
   let body = null;
   try {
     body = await api("/api/script-library");
   } catch (error) {
     await catalogPending;
+    await heroPending;
     ed.error = `读库失败：${error.message}`;
     scriptEditorRender();
     return null;
   }
   await catalogPending;
+  await heroPending;
   ed.error = "";
   ed.hint = "";
   scriptEditorAdopt(body);
@@ -328,6 +344,57 @@ async function scriptEditorSkillCatalogLoad() {
 /** 目录读口：`state.script.catalog`（`{id → 目录行}`）或 `null`（未取到 / 取失败）。 */
 function scriptEditorSkillCatalog() {
   return state.script.catalog || null;
+}
+
+/** 取一次 `GET /api/hero-catalog`（武将目录：**跨全部武将表、不看 enabled**）。
+ *
+ * 与技能目录并列、同样 fail-soft：失败时 `ed.heroes = null` + 一句提示，初始角色选择器
+ * 禁用（**不退回手打武将 id**——剧本 `roster` 的写入路径只有选择器这一条）。不缓存跨会话：
+ * 编辑器每次打开 / 重读库都重取一次。
+ */
+async function scriptEditorHeroCatalogLoad() {
+  const ed = scriptEditorState();
+  try {
+    const body = await api("/api/hero-catalog");
+    if (!body || !Array.isArray(body.heroes)) throw new Error("武将目录回包缺 heroes");
+    const catalog = {};
+    for (const row of body.heroes) {
+      if (row && row.id) catalog[row.id] = row;
+    }
+    ed.heroes = catalog;
+    ed.heroCatalogError = "";
+    return catalog;
+  } catch (error) {
+    ed.heroes = null;
+    ed.heroCatalogError = `武将目录读取失败：${error && error.message ? error.message : "未知错误"}`;
+    return null;
+  }
+}
+
+/** 目录读口：`ed.heroes`（`{id → 目录行}`）或 `null`（未取到 / 取失败）。 */
+function scriptEditorHeroCatalog() {
+  return scriptEditorState().heroes || null;
+}
+
+/** 一名武将在目录里的行（没有 ⇒ `null`：旧库 / 目录失败时退回 id，不编名字）。 */
+function scriptEditorHeroRow(heroId) {
+  const catalog = scriptEditorHeroCatalog();
+  return (catalog && catalog[heroId]) || null;
+}
+
+/** 已加一行的显示文案：`关羽 · 蜀`；界版补一句「真名 关羽」，未启用补一句「未启用」。
+ *
+ *  名字 / 真名 / 势力 / 启用都是服务端目录行的原样值；目录里没有这条 ⇒ 原样印 id
+ *  （旧库仍能打开，校验面板会红「武将表里不存在」）。
+ */
+function scriptEditorHeroLabel(heroId) {
+  const row = scriptEditorHeroRow(heroId);
+  if (!row) return String(heroId);
+  const bits = [String(row.name || heroId)];
+  if (row.kingdom && KINGDOM_LABELS[row.kingdom]) bits.push(kingdomLabel(row.kingdom));
+  if (row.true_name && row.true_name !== row.name) bits.push(`真名 ${row.true_name}`);
+  if (row.enabled === false) bits.push("未启用");
+  return bits.join(" · ");
 }
 
 /** 一条技能在目录里的行（没有 ⇒ `null`，调用方退回 id / 不弹浮层）。 */
@@ -538,6 +605,195 @@ function scriptEditorSkillList(kind, target) {
   box.id = "script-editor-skill-list";
   box.setAttribute("data-skill-target", target);
   scriptEditorSkillListRender(kind, target, box);
+  return box;
+}
+
+/* --------------------------------------------- 初始角色选择器（武将目录） */
+
+/** 草稿里的 `roster` **就地**规范成字符串数组并返回（空串丢掉；顺序 = 选择顺序）。 */
+function scriptEditorRosterIds(draft) {
+  const holder = draft || {};
+  holder.roster = (holder.roster || []).map(String).filter(Boolean);
+  return holder.roster;
+}
+
+/** 检索匹配：中文名 / 真名 / id 子串，大小写不敏感（空串 / 目录未取到 ⇒ 零结果）。
+ *
+ *  判据住 `core.js:heroRowMatchesQuery`（唯一一份）；这里只补选择器策略：空串不列。
+ */
+function scriptEditorHeroMatches(query) {
+  const needle = String(query || "").trim().toLowerCase();
+  const catalog = scriptEditorHeroCatalog();
+  if (!needle || !catalog) return [];
+  const rows = [];
+  for (const row of Object.values(catalog)) {
+    if (heroRowMatchesQuery(row, needle)) rows.push(row);
+  }
+  return rows;
+}
+
+/** 左键一条结果 = 加入**第一个空槽**（恰好 3 名、不重复；满了 / 已在 roster 里 ⇒ 不加）。 */
+function scriptEditorRosterAdd(heroId) {
+  const id = String(heroId || "");
+  const ed = scriptEditorState();
+  if (!ed.draft || !id) return false;
+  ed.draft = scriptEditorCollect("scripts", ed.draft);
+  const roster = scriptEditorRosterIds(ed.draft);
+  if (roster.length >= SCRIPT_EDITOR_ROSTER_SLOTS || roster.includes(id)) return false;
+  roster.push(id);
+  scriptEditorRosterListRender();
+  scriptEditorHeroResultsRender();
+  // 加完一名：检索串原样留着、焦点回检索框（只重铺槽位与结果，不重铺整页 ⇒ 不打断输入法）。
+  const input = $("script-editor-hero-search");
+  if (input) input.focus();
+  return true;
+}
+
+/** 删一名 = 只删这一位（后面的槽位顺次前移；列表 / 结果就地重铺）。 */
+function scriptEditorRosterRemove(index) {
+  const ed = scriptEditorState();
+  if (!ed.draft) return false;
+  ed.draft = scriptEditorCollect("scripts", ed.draft);
+  const roster = scriptEditorRosterIds(ed.draft);
+  if (!Number.isInteger(index) || index < 0 || index >= roster.length) return false;
+  roster.splice(index, 1);
+  scriptEditorRosterListRender();
+  scriptEditorHeroResultsRender();
+  return true;
+}
+
+/** 已选槽位列表：每一行带 `data-hero-id` 与 `data-field-path`（`…/roster/<下标>`）。
+ *
+ *  校验面板的 `/scripts/N/roster/<i>`（条数 / 重复 / 未知 id）落到**这一行**，而不是整块表单
+ *  ——与 `initial_skills` 的行锚点同姿态。空槽提示说的是"还差几名"，不是校验红字（红字归
+ *  服务端 `errors`）。
+ */
+function scriptEditorRosterListRender(container) {
+  const box = container || $("script-editor-roster-list");
+  if (!box) return null;
+  const ed = scriptEditorState();
+  const draft = ed.draft || {};
+  const roster = (draft.roster || []).map(String);
+  box.innerHTML = "";
+  for (const [index, heroId] of roster.entries()) {
+    const row = scriptEditorEl("div", "script-editor-hero-row");
+    row.setAttribute("data-hero-id", String(heroId));
+    row.setAttribute("data-field-path",
+      scriptEditorFieldPath("scripts", draft.id, `roster/${index}`));
+    row.appendChild(scriptEditorEl("span", "script-editor-hero-name",
+      scriptEditorHeroLabel(heroId)));
+    row.appendChild(scriptEditorEl("span", "script-editor-hero-id", ` ${heroId}`));
+    const remove = scriptEditorButton("", "删", "ghost");
+    remove.className = "ghost script-editor-hero-remove";
+    remove.addEventListener("click", () => scriptEditorRosterRemove(index));
+    row.appendChild(remove);
+    box.appendChild(row);
+  }
+  const missing = SCRIPT_EDITOR_ROSTER_SLOTS - roster.length;
+  if (missing > 0) {
+    box.appendChild(scriptEditorEl("p", "script-editor-hero-hint",
+      `还差 ${missing} 名：开局 3 选 1，必须恰好 ${SCRIPT_EDITOR_ROSTER_SLOTS} 名、不重复。`));
+  }
+  return null;
+}
+
+/** 检索结果列表：空串不列；最多 `SCRIPT_EDITOR_HERO_RESULT_LIMIT` 条 +「还有 N 条」。 */
+function scriptEditorHeroResultsRender(container) {
+  const box = container || $("script-editor-hero-results");
+  if (!box) return null;
+  const ed = scriptEditorState();
+  const search = ed.heroSearch || { query: "", rows: [] };
+  const catalog = scriptEditorHeroCatalog();
+  box.innerHTML = "";
+  if (!catalog) {
+    box.appendChild(scriptEditorEl("p",
+      "script-editor-hero-hint script-editor-hero-unavailable",
+      `${ed.heroCatalogError || "武将目录未加载"}（选择器已禁用，刷新后重试）。`));
+    return null;
+  }
+  const query = String(search.query || "").trim();
+  if (!query) {
+    box.appendChild(scriptEditorEl("p", "script-editor-hero-hint",
+      "输入武将名 / 真名 / id 检索（空串不列）。"));
+    return null;
+  }
+  if (!search.rows.length) search.rows = scriptEditorHeroMatches(query);
+  if (!search.rows.length) {
+    box.appendChild(scriptEditorEl("p", "script-editor-hero-hint",
+      `没有匹配「${query}」的武将。`));
+    return null;
+  }
+  const roster = ((ed.draft || {}).roster || []).map(String);
+  const full = roster.length >= SCRIPT_EDITOR_ROSTER_SLOTS;
+  if (full) {
+    box.appendChild(scriptEditorEl("p", "script-editor-hero-hint script-editor-hero-full",
+      `初始角色已满 ${SCRIPT_EDITOR_ROSTER_SLOTS} 名（删一名再加）。`));
+  }
+  const shown = search.rows.slice(0, SCRIPT_EDITOR_HERO_RESULT_LIMIT);
+  for (const row of shown) {
+    const button = scriptEditorEl("button", "script-editor-hero-result");
+    button.type = "button";
+    button.setAttribute("data-hero-id", String(row.id));
+    // 同名（标准 / 界两版同中文名）靠真名 + id 区分，不能只显示名字。
+    button.appendChild(scriptEditorEl("span", "script-editor-hero-name",
+      String(row.name || row.id)));
+    const bits = [];
+    if (row.kingdom && KINGDOM_LABELS[row.kingdom]) bits.push(kingdomLabel(row.kingdom));
+    if (row.true_name && row.true_name !== row.name) bits.push(`真名 ${row.true_name}`);
+    if (row.enabled === false) bits.push("未启用");
+    button.appendChild(scriptEditorEl("span", "script-editor-hero-owner", ` · ${bits.join(" · ")}`));
+    button.appendChild(scriptEditorEl("span", "script-editor-hero-id", ` ${row.id}`));
+    if (full || roster.includes(String(row.id))) {
+      button.disabled = true;
+      button.classList.add("dis");
+    }
+    button.addEventListener("click", () => scriptEditorRosterAdd(String(row.id)));
+    box.appendChild(button);
+  }
+  if (search.rows.length > shown.length) {
+    box.appendChild(scriptEditorEl("p", "script-editor-hero-hint",
+      `还有 ${search.rows.length - shown.length} 条，再输几个字。`));
+  }
+  return null;
+}
+
+/** 检索框 + 结果列表（与技能选择器同一个形状：左键一条直接加入）。 */
+function scriptEditorHeroPicker() {
+  const wrap = scriptEditorEl("div", "script-editor-field script-editor-hero-picker");
+  wrap.appendChild(scriptEditorEl("span", "dim", "加一名初始角色（检索中文名 / 真名 / id）"));
+  const body = scriptEditorEl("div", "script-editor-hero-picker-body");
+  const search = scriptEditorState().heroSearch || { query: "", rows: [] };
+  const input = scriptEditorInput("script-editor-hero-search", search.query || "", {});
+  input.type = "search";
+  input.className = "script-editor-hero-search";
+  input.setAttribute("placeholder", "武将名 / 真名 / id（至少一个字）");
+  input.disabled = !scriptEditorHeroCatalog();
+  input.addEventListener("input", () => {
+    const ed = scriptEditorState();
+    ed.heroSearch = ed.heroSearch || { query: "", rows: [] };
+    ed.heroSearch.query = String(input.value || "");
+    ed.heroSearch.rows = scriptEditorHeroMatches(ed.heroSearch.query);
+    scriptEditorHeroResultsRender();
+  });
+  body.appendChild(input);
+  const results = scriptEditorEl("div", "script-editor-hero-results");
+  results.id = "script-editor-hero-results";
+  body.appendChild(results);
+  wrap.appendChild(body);
+  scriptEditorHeroResultsRender(results);
+  return wrap;
+}
+
+/** 剧本表单的「初始角色」一节：3 个已选槽位 + 检索选择器（跨全部武将表、不看 enabled）。 */
+function scriptEditorRosterSection() {
+  const box = scriptEditorEl("div", "script-editor-field script-editor-roster");
+  box.appendChild(scriptEditorEl("span", "dim",
+    `初始角色（恰好 ${SCRIPT_EDITOR_ROSTER_SLOTS} 名、不重复；跨全部武将表，未启用的武将也能点名）`));
+  const list = scriptEditorEl("div", "script-editor-hero-list");
+  list.id = "script-editor-roster-list";
+  box.appendChild(list);
+  scriptEditorRosterListRender(list);
+  box.appendChild(scriptEditorHeroPicker());
   return box;
 }
 
@@ -969,13 +1225,10 @@ function scriptEditorFillForm(body, kind, draft) {
   if (kind === "scripts") {
     body.appendChild(scriptEditorField("名称", scriptEditorInput(
       "script-editor-field-name", draft.name, { path: path("name") })));
-    for (let index = 0; index < 3; index += 1) {
-      body.appendChild(scriptEditorField(
-        `初始角色 ${index + 1}（武将 id）`,
-        scriptEditorInput(`script-editor-field-roster-${index}`,
-          (draft.roster || [])[index] || "", { path: path(`roster/${index}`) }),
-      ));
-    }
+    // M7 打磨批后续：初始角色从"手打武将 id"改成与敌人模板 initial_skills 同一套检索选择器
+    // （中文名 / 真名 / id，左键加入、行尾删）。三个固定槽位的 `data-field-path` 仍住
+    // `scriptEditorRosterListRender` 的行上，校验面板 `/roster/<i>` 照旧落到那一位。
+    body.appendChild(scriptEditorRosterSection());
     body.appendChild(scriptEditorField("备注", scriptEditorInput(
       "script-editor-field-comment", draft.comment, { path: path("comment") })));
     return;
@@ -2060,9 +2313,10 @@ function scriptEditorCollect(kind, base) {
   if (kind === "scripts") {
     draft.name = value("script-editor-field-name");
     draft.comment = value("script-editor-field-comment");
-    draft.roster = [0, 1, 2]
-      .map((index) => value(`script-editor-field-roster-${index}`).trim())
-      .filter(Boolean);
+    // 初始角色由选择器直接改草稿（`scriptEditorRosterAdd` / `Remove`），DOM 里没有可读的
+    // id 输入框——这里只做形状规范（字符串、去空）。**不要**改成读 DOM，否则保存会把
+    // roster 清空。
+    draft.roster = scriptEditorRosterIds(draft);
     if (ed.mode === "new") draft.id = value("script-editor-field-id").trim();
     return draft;
   }
@@ -2416,13 +2670,13 @@ function scriptEditorFindNode(loc) {
 
 /* -------------------------------------------------------------- 接线 */
 
-/** 编辑器入口（开局页剧本面板）→ 读库 / 切页；重进也重取一次技能目录（不缓存跨会话）。 */
+/** 编辑器入口（开局页剧本面板）→ 读库 / 切页；重进也重取一次技能 / 武将目录（不缓存跨会话）。 */
 async function scriptEditorShow() {
   show("view-script-editor");
   const ed = scriptEditorState();
   if (!ed.library) return scriptEditorLoad();
-  // 已有整库（例如从别的页切回来）：整库不重取，技能目录仍按票面「重进再取」重新取一次。
-  await scriptEditorSkillCatalogLoad();
+  // 已有整库（例如从别的页切回来）：整库不重取，两份目录仍按票面「重进再取」重新取一次。
+  await Promise.all([scriptEditorSkillCatalogLoad(), scriptEditorHeroCatalogLoad()]);
   scriptEditorRender();
   return ed.library;
 }
