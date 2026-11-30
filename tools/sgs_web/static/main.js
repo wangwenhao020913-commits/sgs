@@ -140,6 +140,12 @@ function wire() {
   // U1-03：提示条右端的两个"到此为止"动作（结束出牌 / 放弃），词表由服务端候选决定。
   $("btn-end-phase").addEventListener("click", () => submitRightAction(RIGHT_ACTION_KINDS.endPhase));
   $("btn-pass").addEventListener("click", () => submitRightAction(RIGHT_ACTION_KINDS.pass));
+  // 用户 2026-11-30：手牌两侧翻页键（浮层，不占位）——溢出手牌时才出现，一次 3 张牌距、
+  // 1s 匀减速（`table.js:scrollHand`）。滚动事件只用来重算"到头置灰"。
+  $("t-hand-prev").addEventListener("click", () => scrollHand(-1));
+  $("t-hand-next").addEventListener("click", () => scrollHand(1));
+  $("t-hand").addEventListener("scroll", syncHandNav);
+  window.addEventListener("resize", syncHandNav);
   wireModal();
   // U1-06：牌桌右键——外壳屏蔽浏览器菜单，武将块开详情（装备 / 判定 / 手牌只悬停）。
   wireHeroDetail();

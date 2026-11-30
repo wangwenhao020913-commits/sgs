@@ -440,12 +440,23 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .card.dis { opacity: .38; cursor: not-allowed; }
 .card.static { cursor: default; }
 
-/* ---------- 卡面（U1-02）：88×124，左上花色 + 点数、顶部中间牌名、底部类型 / 属性 / 范围 ----------
+/* 卡面尺寸与字号的**唯一参数表**（用户 2026-11-30：+30% = 114×161，花色 14 / 点数 12）。
+ * 卡面是设计单位里的一处固定尺寸：改这一列数就整体放大，别在各条规则里再写第二份。 */
+:root {
+  --card-w: 114; --card-h: 161;
+  --card-pad: 4; --card-rank-top: 19;
+  --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 21; --card-ctype-fs: 12;
+  --card-ctype-bottom: 11; --card-tag-fs: 11; --card-tag-top: 39;
+  --card-corner: 26; --card-mark: 10; --card-mark-left: 8;
+}
+/* ---------- 卡面（U1-02）：114×161（设计单位变量在 `:root`），左上花色 + 点数、顶部中间牌名、
+ * 底部类型 / 属性 / 范围 ----------
  * 只有 `cardFaceNode` 造出来的节点带 `.face`；选择面 / 回放槽位的旧 `.card` 仍是紧凑
  * 芯片。**排列（观星）自票 07 起也用这一套 88×124**，不再有自己的一张小牌面。 */
 .card.face {
   position: relative;
-  flex: 0 0 calc(88 * var(--dsu)); width: calc(88 * var(--dsu)); height: calc(124 * var(--dsu));
+  flex: 0 0 calc(var(--card-w) * var(--dsu));
+  width: calc(var(--card-w) * var(--dsu)); height: calc(var(--card-h) * var(--dsu));
   padding: 0;
   border: 1px solid #bfae92;
   /* 用户 2026-11-26：**取消圆角**，牌面改成矩形。 */
@@ -459,36 +470,40 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   /* 用户 2026-11-26：**牌名与花色点数并排在首行**——花色点数竖排在左侧窄列
    * （花色 y3–13、点数 y14–23），牌名从 x15 起左对齐；角标放得下就同行右上角，
    * 放不下由 JS 加 `.corner-below` 挪到左下角（见 `card-view.js:cornerFitsOnNameRow`）。 */
-  position: absolute; left: calc(3 * var(--dsu)); top: calc(3 * var(--dsu));
-  font-size: calc(10 * var(--dsu)); font-weight: 700; line-height: 1;
+  position: absolute; left: calc(var(--card-pad) * var(--dsu)); top: calc(var(--card-pad) * var(--dsu));
+  font-size: calc(var(--card-suit-fs) * var(--dsu)); font-weight: 700; line-height: 1;
   /* 牌名绝对居中，四字牌名会挨到这一列：白色描边让两边都读得清。 */
   text-shadow: 0 0 2px #fffdf7, 0 0 2px #fffdf7;
 }
 .card.face .suit.red { color: var(--accent); }
 .card.face .suit.black { color: var(--ink); }
 .card.face .rank {
-  position: absolute; left: calc(3 * var(--dsu)); top: calc(14 * var(--dsu));
-  font-size: calc(9 * var(--dsu)); color: var(--dim);
+  position: absolute; left: calc(var(--card-pad) * var(--dsu)); top: calc(var(--card-rank-top) * var(--dsu));
+  /* 用户 2026-11-30：点数**加粗**、颜色从 `--dim` 灰提深一档 —— 12 号不加粗时糊成一团。 */
+  font-size: calc(var(--card-rank-fs) * var(--dsu)); color: #4a3f34; font-weight: 800;
   font-variant-numeric: tabular-nums; line-height: 1;
-  text-shadow: 0 0 2px #fffdf7, 0 0 2px #fffdf7;
+  text-shadow: 0 0 2px #fffdf7, 0 0 3px #fffdf7, 0 0 3px #fffdf7;
 }
 .card.face .cname {
   /* 用户 2026-11-26：牌名**绝对居中**——不扣花色 / 点数占的那一列，直接铺满卡面宽度居中。 */
   position: absolute; left: 0; right: 0;
-  top: calc(3 * var(--dsu));
+  top: calc(var(--card-pad) * var(--dsu));
   /* U4-06b / U4-07（spec D13）：手牌与舞台共用 88 设计单位宽的卡面。可读内宽 =
    * 88 − 左右边框各 1 − 左右内缩各 1 = 84；20 号 + .01em 的四字牌名 = 80.8 ≤ 84，
    * 1258 壳宽（`--dsu` ≈ .79）也放得下。U4-06b 的 2px 内缩让内宽只剩 82，实机在
    * 1258 壳宽仍出省略号——U4-07 实机验收时改回 1px / .01em。 */
-  text-align: center; font-size: calc(16 * var(--dsu)); font-weight: 700;
+  text-align: center; font-size: calc(var(--card-name-fs) * var(--dsu)); font-weight: 700;
   letter-spacing: .01em; line-height: 1.15;
   /* 绝对居中的四字牌名会压到左上角的花色 / 点数：给牌名一层纸白描边，重叠处读得清。 */
   text-shadow: 0 0 2px #fffdf7, 0 0 3px #fffdf7, 0 0 4px #fffdf7;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* 五字牌名（雌雄双股剑 / 青龙偃月刀）：满幅居中会压住左上角的花色点数，缩到 .72 号。
+ * 判据住 `card-view.js:cardFaceNode`（按牌名字数挂类），这里只给字号。 */
+.card.face .cname.cname-long { font-size: calc(var(--card-name-fs) * .72 * var(--dsu)); }
 .card.face .ctype {
-  position: absolute; left: 2px; right: 2px; bottom: calc(8 * var(--dsu));
-  text-align: center; font-size: calc(9 * var(--dsu)); line-height: 1.3; color: var(--dim);
+  position: absolute; left: 2px; right: 2px; bottom: calc(var(--card-ctype-bottom) * var(--dsu));
+  text-align: center; font-size: calc(var(--card-ctype-fs) * var(--dsu)); line-height: 1.3; color: var(--dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* 牌面标签（票 11）：来源技能名只读服务端 `card.tags`；卡面中心 2 列网格，
@@ -497,7 +512,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .card.face .card-tags {
   position: absolute; left: calc(5 * var(--dsu)); right: calc(5 * var(--dsu));
   /* 首行只剩花色点数 + 牌名（~y24），标签带从 y28 起；底行（槽名 / 属性 / 范围）仍在 y104+。 */
-  top: calc(28 * var(--dsu));
+  top: calc(var(--card-tag-top) * var(--dsu));
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: calc(2 * var(--dsu)); justify-items: center; align-content: start;
   pointer-events: none;
@@ -505,7 +520,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .card.face .card-tag {
   max-width: 100%; padding: 0 calc(3 * var(--dsu)); border-radius: 999px;
   border: 1px solid rgba(156, 43, 27, .35); background: var(--accent-soft);
-  color: var(--accent); font-size: calc(8 * var(--dsu)); line-height: 1.5;
+  color: var(--accent); font-size: calc(var(--card-tag-fs) * var(--dsu)); line-height: 1.5;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .card.face .card-tag-more { border-style: dashed; background: transparent; }
@@ -524,7 +539,7 @@ button:disabled { opacity: .4; cursor: not-allowed; }
  * 绘制顺序在前 ⇒ 牌名 / 花色点数 / 角标 / 题名都压在图上。 */
 .card.face .card-art {
   position: absolute; inset: 0;
-  width: calc(88 * var(--dsu)); height: calc(124 * var(--dsu));
+  width: calc(var(--card-w) * var(--dsu)); height: calc(var(--card-h) * var(--dsu));
   object-fit: fill; pointer-events: none;
   border-radius: 0;
 }
@@ -542,9 +557,9 @@ button:disabled { opacity: .4; cursor: not-allowed; }
    * 右上角整个让给牌名，不再按牌名宽度判落位。 */
   position: absolute; right: auto; top: auto;
   left: calc(2 * var(--dsu)); bottom: calc(2 * var(--dsu));
-  min-width: calc(20 * var(--dsu)); height: calc(20 * var(--dsu));
+  min-width: calc(var(--card-corner) * var(--dsu)); height: calc(var(--card-corner) * var(--dsu));
   display: grid; place-items: center;
-  font-size: calc(16 * var(--dsu)); font-weight: 700; line-height: 1;
+  font-size: calc(var(--card-corner) * .8 * var(--dsu)); font-weight: 700; line-height: 1;
   border-radius: calc(3 * var(--dsu));
   box-shadow: 0 0 0 calc(1 * var(--dsu)) rgba(255, 253, 247, .9);
   color: #fff; background: var(--ink);
@@ -552,8 +567,8 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .card.face.kind-virtual .corner { background: var(--accent); }
 .card.face.picked .corner { display: none; }
 .card.face .color-mark {
-  position: absolute; left: calc(6 * var(--dsu)); top: calc(6 * var(--dsu));
-  width: calc(8 * var(--dsu)); height: calc(8 * var(--dsu)); border-radius: 50%;
+  position: absolute; left: calc(var(--card-mark-left) * var(--dsu)); top: calc(var(--card-mark-left) * var(--dsu));
+  width: calc(var(--card-mark) * var(--dsu)); height: calc(var(--card-mark) * var(--dsu)); border-radius: 50%;
 }
 .card.face .color-mark.red { background: var(--accent); }
 .card.face .color-mark.black { background: var(--ink); }
@@ -578,19 +593,27 @@ button:disabled { opacity: .4; cursor: not-allowed; }
  * 同时也让能选择的卡牌绘制高亮（尤其是场上的可选择的卡牌，不做个高亮很容易忽视）」）。
  * 与 `.dis` 的置灰互补：同一个 `usable`（手牌 = `cardFace().selectable`）的两个结论，互斥。
  * 描边 + 外晕；`.sel` / `.picked` 住在**后面**，选中 / 已选照旧压过它（同特异度、后者胜）。 */
+/* 环画在**盒子外侧**（`0 0 0 Npx` 的 outset 阴影）：卡图恰好贴满 88×124 的盒子，所以环的
+ * 内沿就是卡图外沿——没有空隙，也**不会**被插图盖住。
+ * 2026-11-30 实机验收两轮踩过的坑，别再往回改：
+ *   ① `inset` 阴影画在背景之上、**子孙之下** ⇒ 绝对定位的 `<img class="card-art">` 会把整圈
+ *      埋掉（卡面上的高亮"消失"，而 `.mini-slot` 的 outset 环照旧在）；
+ *   ② `outline` + 负 offset 虽然画在子孙之后，但它贴着卡图那圈深色画框 ⇒ 2px 细线在实机上
+ *      读不出来（用户："还是没有红框绿框"）。外 2px 才是既清楚又不留空的那一档。 */
 .card.face.is-pickable {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 0 8px rgba(156, 43, 27, .30);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 10px rgba(156, 43, 27, .35);
 }
 .card.face.sel {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3px var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 4px var(--accent),
+    0 0 12px rgba(156, 43, 27, .30);
   transform: translateY(-6px);
 }
 /* 已选（弃牌 / 提供 B / 预发动选中的牌）：绿框 + 右上勾，与焦点牌的红色区分开。 */
 .card.face.picked {
   border-color: var(--ok);
-  box-shadow: 0 0 0 2px rgba(29, 107, 58, .25), 0 0 0 3px var(--ok);
+  box-shadow: 0 0 0 3px var(--ok), 0 0 10px rgba(29, 107, 58, .28);
   transform: translateY(-6px);
 }
 .card.face.picked::after {
@@ -636,13 +659,13 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .arrange-label .dim { font-weight: 400; }
 .arrange-cards {
   display: flex; flex-wrap: wrap; gap: 6px;
-  min-height: calc(124 * var(--dsu)); align-items: stretch;
+  min-height: calc(var(--card-h) * var(--dsu)); align-items: stretch;
 }
 .arrange-card { cursor: grab; }
 .arrange-card:active { cursor: grabbing; }
 .arrange-slot {
   display: grid; place-items: center;
-  min-width: calc(88 * var(--dsu)); min-height: calc(124 * var(--dsu));
+  min-width: calc(var(--card-w) * var(--dsu)); min-height: calc(var(--card-h) * var(--dsu));
   border-style: dashed; color: var(--dim);
   background: #f2efe9; cursor: pointer;
 }
@@ -651,8 +674,8 @@ button:disabled { opacity: .4; cursor: not-allowed; }
  * 占位格；拖动源被抽出文档流（空出来的那一格正好由占位格顶上，行宽不涨、不换行）。
  * 固定切分的跨行拖动没有空槽可让，改用「交换」角标标出这一下会换哪张。 */
 .arrange-placeholder {
-  flex: 0 0 calc(88 * var(--dsu));
-  width: calc(88 * var(--dsu)); height: calc(124 * var(--dsu));
+  flex: 0 0 calc(var(--card-w) * var(--dsu));
+  width: calc(var(--card-w) * var(--dsu)); height: calc(var(--card-h) * var(--dsu));
   border: 2px dashed var(--accent); border-radius: 7px;
   background: var(--accent-soft);
   pointer-events: none;
@@ -1377,15 +1400,17 @@ button.mini-slot { cursor: pointer; }
    * 是 210。上限 360 ⇒ 顶边 391.5 − 180 = **211.5 > 204**，这条不压顶座的不变式仍然成立
    * （64.47% 在新环区上会给出 193.3，压进顶排 10.7 设计单位）。
    * 40% 宽横跨 480–1120，左右两臂的座位在 16…279 / 1321…1584 ⇒ 不压侧座。 */
-  width: 40%; min-height: 22%;
-  max-height: calc(360 * var(--dsu));
-  overflow: hidden;
+  /* 用户 2026-11-30：舞台**不再是一张面板**——去背景 / 边框 / 阴影，宽度 40% → 48%
+   * （一行 6 张），「当前动作」层与「处理中 N 张」行整块撤掉（见文件末尾的隐藏规则）。 */
+  width: 48%; min-height: 0;
+  max-height: none;
+  overflow: visible;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 2px; padding: 8px 10px;
-  background: rgba(255, 252, 243, .86);
-  border: 1px solid rgba(150, 122, 82, .38);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(43, 36, 28, .10);
+  gap: 0; padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   z-index: 4;
 }
 .stage-title { font-size: 10px; letter-spacing: .14em; color: var(--dim); text-align: center; }
@@ -1405,7 +1430,8 @@ button.mini-slot { cursor: pointer; }
    * （6×88 + 5×12 = 588 ≤ 620 可用宽），两行封顶因此 124×2 + 12 = 260。 */
   gap: 12px; min-height: 18px;
   flex: 0 0 auto;
-  max-height: calc(260 * var(--dsu));
+  /* 两行封顶跟着卡高走（原来的 260 是 124×2 + 12 缝按 88 卡面算死的一份副本）。 */
+  max-height: calc(2 * var(--card-h) * var(--dsu) + 14 * var(--dsu));
   overflow-y: auto;
 }
 /* U3-01 / D4：左侧 4 设计单位色条区分三组（处理中金 / 展示青 / 弃牌灰），
@@ -1760,7 +1786,7 @@ button.mini-slot { cursor: pointer; }
    * 底栏内容高（265 − 上下内边距 8.8 / 10.4）只有 ~246，旧的 27.5% × 900 = 247.5 再减
    * 内边距就装不下。环区高 = 900 − 顶栏 − 265 = 579，与 `table.js:RING_STAGE` 闭合。
    * 走 dsu 而不是百分比：底栏跟的是设计画布，不是视口比例。 */
-  flex: 0 0 calc(265 * var(--dsu));
+  flex: 0 0 calc(291 * var(--dsu));
   min-height: 130px;
   display: flex;
   align-items: stretch;
@@ -1796,6 +1822,8 @@ button.mini-slot { cursor: pointer; }
 .hand-area {
   flex: 1 1 auto; min-width: 0; min-height: 0;
   display: flex; flex-direction: column; justify-content: flex-end; gap: 3px;
+  /* 手牌左右滑动的按钮**浮在手牌之上**（绝对定位），不占手牌区的宽度 / 高度。 */
+  position: relative;
 }
 .promptbar {
   display: flex; align-items: flex-end; gap: calc(10 * var(--dsu));
@@ -1803,11 +1831,13 @@ button.mini-slot { cursor: pointer; }
   border: 1px solid var(--line);
   border-radius: 10px;
   background: rgba(255, 253, 247, .92);
-  min-height: calc(40 * var(--dsu));
-  max-height: 48%;
-  overflow: auto;
+  /* 用户 2026-11-30：提示条**定高**（长技能文案不再把它撑高压住手牌），正文区内部滚动。 */
+  height: calc(90 * var(--dsu));
+  min-height: calc(90 * var(--dsu));
+  max-height: none;
+  overflow: hidden;
 }
-.promptbar .prompt-main { flex: 1 1 auto; min-width: 0; }
+.promptbar .prompt-main { flex: 1 1 auto; min-width: 0; overflow-y: auto; }
 .promptbar .prompt { margin: 0; font-size: calc(13 * var(--dsu)); font-weight: 600; }
 .promptbar .hint { margin: 0; font-size: calc(11 * var(--dsu)); }
 .promptbar .options {
@@ -1898,6 +1928,27 @@ button.mini-slot { cursor: pointer; }
   margin-bottom: calc(-6 * var(--dsu));
 }
 .hand .card { flex: 0 0 auto; line-height: 1.2; }
+/* 用户 2026-11-30：手牌区**取消原生横向滚动条**（改两侧按钮，见 `.hand-nav`）。 */
+.hand { scrollbar-width: none; -ms-overflow-style: none; }
+.hand::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* 两侧翻页键：浮层，`bottom` 落在牌面竖向中线上（卡高的一半 + `.hand` 的下内边距 2 与
+ * 负外边距 −6 的净差 4）；`translateY(50%)` 把盒子抬成「底边在牌面中线」。 */
+.hand-nav {
+  position: absolute; z-index: 6;
+  bottom: calc((var(--card-h) / 2 + 4) * var(--dsu));
+  transform: translateY(50%);
+  width: calc(26 * var(--dsu)); height: calc(64 * var(--dsu));
+  display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line); border-radius: calc(9 * var(--dsu));
+  background: rgba(255, 253, 247, .82); color: var(--ink);
+  font-size: calc(18 * var(--dsu)); line-height: 1; cursor: pointer;
+  opacity: .5; transition: opacity .12s ease, background-color .12s ease;
+}
+.hand-nav:hover { opacity: 1; background: rgba(255, 253, 247, .96); }
+.hand-nav:disabled { opacity: .16; cursor: default; }
+.hand-nav[hidden] { display: none !important; }
+.hand-nav.prev { left: calc(2 * var(--dsu)); }
+.hand-nav.next { right: calc(2 * var(--dsu)); }
 
 /* 技能按钮区（报障 2026-11-01）：**固定 3 列 × 6 行**的等大网格，一技能一格。
  *
@@ -2108,7 +2159,7 @@ button.mini-slot { cursor: pointer; }
  * 内边距，让 579.2 dsu 的舞台区整块可用（570 居中 ⇒ 上下各 4.6 dsu，不盖底栏 / 手牌）。
  * 其余五条 `bottom: 27.5%` 的浮层是**别的票**的事：它们的窗远矮于舞台区，居中时碰不到底栏。 */
 #t-modal {
-  bottom: calc(265 * var(--dsu));
+  bottom: calc(291 * var(--dsu));
   padding: 0;
 }
 #t-modal .modal-window {
@@ -2157,12 +2208,13 @@ button.mini-slot { cursor: pointer; }
 .dialog-window {
   position: relative;
   pointer-events: auto;
-  /* 680px 是**排列 5 张满卡面**的宽度预算（票 07 / spec D2：X = min(存活数, 5)）：
-   * 5×88×--dsu + 4×6（缝）+ 2×9（行内边距）+ 2×14（正文边距）。
-   * 1920 宽（--dsu = 1.2）⇒ 5×105.6 + 70 = 598px；1280 宽（0.8）⇒ 5×70.4 + 70 = 422px；
-   * 都 < 680。高度侧两行 124 卡面 + 行标签 / 内边距在 720p 下约 367px < 可用 409px
-   * （`max-height: 96%`），1280 / 1920 都放得下。 */
-  width: min(680px, 66%);
+  /* 780px 是**排列 5 张满卡面**的宽度预算（票 07 / spec D2：X = min(存活数, 5)）：
+   * 5×`--card-w`×--dsu + 4×6（缝）+ 2×9（行内边距）+ 2×14（正文边距）。
+   * 卡面 2026-11-30 从 88 放大到 114 后：1920 宽（--dsu = 1.2）⇒ 5×136.8 + 70 = 754px，
+   * 680 已经装不下 ⇒ 上限 680 → 780、66% → 72%（1280 宽 / 0.8 ⇒ 526px）。
+   * 高度侧两行 161 卡面在 720p 下超出可视区约 17px，`.modal-body` 的 `overflow-y: auto`
+   * 兜住（1080p 仍一行滚动都不需要）。 */
+  width: min(780px, 72%);
   max-height: 96%;
   display: flex; flex-direction: column;
   background: var(--card);
@@ -3263,3 +3315,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
 /* 只读态：整块置灰（横幅与放弃键除外）。 */
 #view-script-values.locked .script-values-top,
 #view-script-values.locked .script-values-list { opacity: .55; filter: grayscale(.8); }
+
+/* 用户 2026-11-30：舞台只留牌面 ——「当前动作」整层、「舞台」小标题、分隔线、
+ * 「处理中 N 张 / 展示 / 弃牌」那一行都不再显示（节点仍在：resetAskSurface 与
+ * 回放页共用同一份读数口，删节点会牵动别处）。 */
+#t-action-layer,
+.stage-divider,
+.stage-center .stage-title,
+.stage-center .context { display: none; }

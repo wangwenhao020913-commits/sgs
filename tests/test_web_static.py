@@ -157,54 +157,47 @@ def _css_rules() -> list[tuple[str, str]]:
     return [(m.group(1).strip(), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text)]
 
 
-def test_stage_panel_uses_the_u3_design_units() -> None:
-    """舞台 40% / 上限 360 / 中心 67.6% / 两行 253，几何上不压顶座。
+def test_the_stage_is_a_bare_wider_card_area_without_the_action_layer() -> None:
+    """用户 2026-11-30：舞台只留牌面 —— 去面板底色 / 边框 / 投影，宽 40% → 48%（一行 6 张），
+    「当前动作」层与「处理中 N 张」行不再显示；两行封顶跟着卡高走（不再抄 260）。
 
-    环区 = 1600×579（`table.js:RING_STAGE`；牌桌壳里舞台实际 900 − 55.8 − 265 = 579.2 设计单位，
-    顶栏是 `.table-topbar` 的 6.2%），座位外矩形 263×188、马蹄内边距 16（票 04）：
-    顶排座位中心 y=110 ⇒ **下沿 = 16 + 188 = 204**。舞台中心 67.6% × 579.2 = 391.5，上限 360
-    ⇒ 顶边 391.5 − 180 = 211.5 > 204（D3 的"不压顶座"）。40% 宽 = 640 设计单位，横跨 480–1120，
-    两臂座位占 16…279 / 1321…1584，故不压侧座。舞台行限两行卡面（124×2 + 5 = 253），
-    超出纵向滚动。
-
-    64.47%（U3-01 当年按 608 高环区算的数）在新环区上给出 193.3 —— 会压进顶排 10.7 设计单位，
-    票 04 因此把中心下移 2.53 个百分点（不变式不动，动的是那个数）。
+    几何不变式（D3「不压顶座」）仍要成立：环区 = 900 − 顶栏 56 − 底栏 291 = 553；舞台中心
+    67.6% × 553 = 373.8，两行上限 = 2 × 卡高 161 + 14 = 336 ⇒ 顶边 205.8 > 204（顶排座位下沿），
+    刚好让得开。
     """
     stage = _css_rule(".stage-center")
-    assert re.search(r"width:\s*40%", stage), "舞台宽必须是 40%（640 设计单位）"
-    width = re.search(r"max-height:\s*calc\((\d+(?:\.\d+)?) \* var\(--dsu\)\)", stage)
-    assert width is not None and float(width.group(1)) == 360.0, (
-        f"舞台 max-height 必须是 360 设计单位，实际：{stage}"
+    assert re.search(r"width:\s*48%", stage), (
+        f"舞台宽必须是 48%（768 设计单位；一行 6 张 6×114 + 5×12 = 744 ≤ 748）：{stage}"
     )
-    top = re.search(r"top:\s*(\d+(?:\.\d+)?)%", stage)
-    assert top is not None and abs(float(top.group(1)) - 67.6) < 1e-6, (
-        f"舞台中心必须下移到 67.6%，实际：{stage}"
-    )
-    assert re.search(r"overflow:\s*hidden", stage), "舞台面板必须裁掉超出的行"
+    assert re.search(r"min-height:\s*0", stage), f"面板的 min-height 22% 已撤：{stage}"
+    assert re.search(r"max-height:\s*none", stage), f"面板的 360 上限已撤：{stage}"
+    assert re.search(r"overflow:\s*visible", stage), stage
+    assert re.search(r"background:\s*none", stage), f"舞台不再有面板底色：{stage}"
+    assert re.search(r"(?:^|;)\s*border:\s*0", stage), f"舞台不再有边框：{stage}"
+    assert re.search(r"box-shadow:\s*none", stage), f"舞台不再有投影：{stage}"
+    assert re.search(r"padding:\s*0", stage), stage
+    assert re.search(r"top:\s*67\.6%", stage), stage
 
-    stage_height = 900 - 6.2 / 100 * 900 - 265          # 579.2：900 − 顶栏 6.2% − 底栏 265
-    center_y = float(top.group(1)) / 100 * stage_height
-    top_seat_bottom = 16 + 188                          # 环区内边距 + 座位高（票 04）
-    panel_top = center_y - float(width.group(1)) / 2
-    assert panel_top > top_seat_bottom, (
-        f"舞台顶边 {panel_top:.1f} 压住了顶排座位下沿 {top_seat_bottom}（D3 的几何判据）"
-    )
-    assert center_y + float(width.group(1)) / 2 <= stage_height, (
-        f"舞台底边 {center_y + 180:.1f} 越出环区 {stage_height}（不压底部面板）"
-    )
-    assert abs(center_y - 391.5) < 0.5, f"67.6% × 579.2 应 ≈ 391.5，实际 {center_y:.1f}"
+    # 「当前动作」整层 / 分隔线 / 舞台小标题 / 「处理中 N 张」行：一条规则里全部隐藏。
+    hidden = [rule for rule in _css_rules() if "#t-action-layer" in rule[0]]
+    assert hidden, "找不到隐藏舞台题外行的规则（#t-action-layer …）"
+    selectors, body = hidden[0]
+    assert re.search(r"display:\s*none", body), body
+    for selector in (".stage-divider", ".stage-title", ".context"):
+        assert selector in selectors, f"舞台题外行必须一起隐藏（{selector}）：{selectors}"
 
+    card_h = re.search(r"--card-h:\s*(\d+)\s*;", _CSS_TEXT)
+    assert card_h is not None, "找不到 :root 的 --card-h"
     row = _css_rule(".stage-center .processing")
-    # stage-caption 票 04：题名要两行 + 横向溢出，行间距 5 → 12 ⇒ 两行封顶 124×2 + 12 = 260
-    # （一行仍 6 张：6×88 + 5×12 = 588 ≤ 620 可用宽）。
-    assert re.search(r"max-height:\s*calc\(260 \* var\(--dsu\)\)", row), (
-        f"舞台行必须限两行卡面（260 = 124×2 + 12），实际：{row}"
-    )
+    assert "var(--card-h)" in row, f"两行封顶必须跟着卡高走（不再是 260 的副本）：{row}"
     assert re.search(r"overflow-y:\s*auto", row), "超过两行必须纵向滚动，不折叠"
     assert re.search(r"align-content:\s*flex-start", row), "行从顶部排（滚动而不是把行压扁）"
 
-    assert re.search(r"-webkit-line-clamp:\s*2", _css_rule(".stage-center .context")), (
-        "底部说明最多 2 行"
+    height = int(card_h.group(1))
+    limit = 2 * height + 14                      # 两行卡面 + 行间距 12 + 2 余量
+    center_y = 0.676 * (900 - 56 - 291)          # 900 − 顶栏 − 底栏（底栏 291 见环桌用例）
+    assert center_y - limit / 2 > 16 + 188, (
+        f"舞台顶边 {center_y - limit / 2:.1f} 压住了顶排座位下沿 204（D3 的几何判据）"
     )
 
 
@@ -425,12 +418,17 @@ def test_the_stage_card_draws_its_tags() -> None:
     assert shown["hasZoneLabel"] is False, f"来源区已退役，不该有 data-zone-label：{shown}"
 
 
-def test_stage_title_is_renamed_from_processing_area() -> None:
-    """小标题「处理区」改为「舞台」（D3）；三组同流，故不再只写处理区。"""
+def test_the_stage_chrome_stays_in_dom_but_is_hidden() -> None:
+    """2026-11-30：舞台只留牌面。「当前动作」层 / 分隔线 / 「舞台」小标题 / 张数行都还在 DOM 里
+    （`resetAskSurface`、回放页与烟测都按 id / 类名读），但一条 CSS 规则把它们全部藏掉。"""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert re.search(r'class="stage-title">\s*舞台\s*<', html), (
-        "index.html 的舞台小标题必须改成「舞台」"
-    )
+    assert re.search(r'class="stage-title">\s*舞台\s*<', html), "舞台小标题节点仍要在（稳定读取口）"
+    hidden = [rule for rule in _css_rules() if "#t-action-layer" in rule[0]]
+    assert hidden, "找不到隐藏舞台题外行的规则"
+    selectors, body = hidden[0]
+    assert re.search(r"display:\s*none", body), body
+    for selector in (".stage-divider", ".stage-title", ".context"):
+        assert selector in selectors, f"舞台题外行必须一起隐藏（{selector}）"
 
 
 # ---------------------------------------------------------------------------
@@ -524,8 +522,8 @@ def test_ink_table_skin_layers_and_paper_are_wired() -> None:
     # （≈29.4%）。换的理由**不是**"内容长了"，是**块长了**：自己的座位 +25% 之后 238 dsu 高，
     # 27.5% × 900 = 247.5 减掉上下内边距装不下。这条判据仍然钉"底栏高度不许被顺手动"
     # （换底色 / 换皮肤时高度口径要原样留着），只是数字换成新的那一份。
-    assert re.search(r"flex:\s*0\s+0\s+calc\(265 \* var\(--dsu\)\)", bottom), (
-        f"底栏高度是票 04 的判据（265 dsu / ≈29.4%），换底色不许动它：{bottom}"
+    assert re.search(r"flex:\s*0\s+0\s+calc\(291 \* var\(--dsu\)\)", bottom), (
+        f"底栏高度是票 04 的判据（2026-11-30 由 265 → 291 dsu），换底色不许动它：{bottom}"
     )
     assert not re.search(r"flex:\s*0\s+0\s+27\.5%", bottom), (
         f"旧的 27.5% 已由票 04 替换成 265 dsu：{bottom}"
@@ -2086,7 +2084,7 @@ def test_discard_panel_reads_the_table_view_and_refreshes_from_render_table() ->
     assert table_body.count("renderDiscardPanel();") == 1, (
         "renderTable 末尾必须恰好调一次 renderDiscardPanel()（关着时 no-op，不轮询）"
     )
-    assert table_body.index("renderDiscardPanel();") > table_body.index("renderPromptSkills(view);"), (
+    assert table_body.index("renderDiscardPanel();") > table_body.index("renderSkills(view);"), (
         "自动刷新的接缝必须在 renderTable 的末尾"
     )
 
@@ -2279,8 +2277,18 @@ def test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand() ->
     )
     card_pickable = _css_rule(".card.face.is-pickable")
     assert re.search(r"border-color:\s*var\(--accent\)", card_pickable), card_pickable
-    assert re.search(r"box-shadow:[^;]*var\(--accent\)", card_pickable), (
-        f"可点卡面必须有描边 + 光晕，不能只改底色：{card_pickable}"
+    # 2026-11-30 实机验收两轮：环**必须是 outset**（`0 0 0 Npx`）——
+    # ① `inset` 阴影画在子孙之下，被绝对定位的 `.card-art` 整圈盖掉（"卡牌高亮框不见了"）；
+    # ② `outline` + 负 offset 虽画在子孙之上，但贴在卡图那圈深色画框上，2px 细线在实机上读不出来。
+    # 卡图恰好贴满盒子，outset 环的内沿 = 卡图外沿 ⇒ 既清楚又不留空。
+    assert re.search(r"box-shadow:\s*0 0 0 \d+px var\(--accent\)", card_pickable), (
+        f"可点卡面的环必须是 outset 阴影（0 0 0 Npx --accent）：{card_pickable}"
+    )
+    assert "inset" not in card_pickable, (
+        f"环不能用 inset（会被卡图盖住）：{card_pickable}"
+    )
+    assert re.search(r"box-shadow:[^;]*rgba", card_pickable), (
+        f"可点卡面还要有外晕（不能只改底色）：{card_pickable}"
     )
 
     # 既有置灰原样：不可点仍是降透明度的 `.dis`（用户第三轮的"不可选择的卡牌都置灰了"）。
@@ -2305,38 +2313,45 @@ def test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand() ->
 
 
 def test_the_card_face_name_fits_four_characters_without_an_ellipsis() -> None:
-    """D13：手牌 / 舞台 / 处理区共用 88 设计单位宽的卡面，四字牌名（乐不思蜀等）放得下。
+    """牌名放得下：卡面宽、字号、字距、边框与内缩**都从真源读**，不再把 88 / 16 抄两份。
 
-    可读内宽不是 88：卡面 `border: 1px`（`box-sizing: border-box`）与 `.cname` 的
-    left/right 各吃一份。故内宽 = 88 − 左右边框 − 左右内缩，四字 + 四份字距必须 ≤ 它。
-    U4-06b 的 2px 内缩 + .02em 只算出 81.6 ≤ 84，却漏掉 1px 边框，实机 1258 壳宽仍出
-    省略号；U4-07 实机验收把内缩收到 1px、字距收到 .01em，并把边框计入本判据。
+    用户 2026-11-30：卡面 88 → 114、牌名 16 → 21（`:root --card-w` / `--card-name-fs`）。
+    可读内宽 = 卡面宽 − 左右边框；四字 + 四份字距必须 ≤ 它。五字及以上走 `.cname-long`
+    （× .72）——`雌雄双股剑` 满幅会压住左上角的花色点数（用户实机报障）。
     """
     rule = _css_rule(".card.face .cname")
     face_rule = _css_rule(".card.face")
-    size = re.search(r"font-size:\s*calc\(([\d.]+) \* var\(--dsu\)\)", rule)
-    spacing = re.search(r"letter-spacing:\s*([\d.]+)em", rule)
-    assert size is not None, f"`.cname` 的字号必须走设计单位：{rule}"
-    assert spacing is not None, f"`.cname` 的字距必须是 em 值：{rule}"
-    # stage-caption 票 04：内缩改成设计单位（`calc(N * var(--dsu))`）——牌名上移到顶部 40 区后
-    # 要给左边缘的花色 / 点数与右上角的虚转角标让位；1600 壳宽下 1dsu = 1px，判据口径不变。
-    inset = re.findall(
-        r"left:\s*(?:calc\()?([\d.]+)(?: \* var\(--dsu\)\))?;\s*right:\s*"
-        r"(?:calc\()?([\d.]+)(?: \* var\(--dsu\)\))?",
-        rule,
+    width_match = re.search(r"--card-w:\s*(\d+)\s*;", _CSS_TEXT)
+    font_match = re.search(r"--card-name-fs:\s*(\d+)\s*;", _CSS_TEXT)
+    assert width_match is not None, "`:root` 里必须有 `--card-w`（卡面宽的唯一真源）"
+    assert font_match is not None, "`:root` 里必须有 `--card-name-fs`"
+    assert "calc(var(--card-name-fs) * var(--dsu))" in rule, (
+        f"`.cname` 的字号必须读 `--card-name-fs`：{rule}"
     )
+    spacing = re.search(r"letter-spacing:\s*([\d.]+)em", rule)
+    assert spacing is not None, f"`.cname` 的字距必须是 em 值：{rule}"
     border = re.search(r"border:\s*([\d.]+)px", face_rule)
-    assert inset, f"`.cname` 的 left/right 必须是数值内缩（px 或设计单位）：{rule}"
     assert border is not None, f"`.card.face` 的边框必须写具体 px（内宽要减掉它）：{face_rule}"
-    font = float(size.group(1))
+    width = int(width_match.group(1))
+    font = int(font_match.group(1))
     em = float(spacing.group(1))
-    inner = 88 - 2 * float(border.group(1)) - float(inset[0][0]) - float(inset[0][1])
+    inner = width - 2 * float(border.group(1))
     four_characters = 4 * font + 4 * em * font
-    assert font <= 20, f"字号必须 ≤ 20 设计单位，实际 {font}"
+    assert font <= 23, f"字号必须 ≤ 23 设计单位（114 卡面的上限），实际 {font}"
     assert em <= 0.02, f"字距必须 ≤ .02em，实际 {em}"
     assert four_characters <= inner, (
         f"四字牌名 {four_characters:.1f} 设计单位放不进卡面可读内宽 {inner:.0f}"
-        f"（{font} 号 / {em}em / 内缩 {inset[0][0]}px / 边框 {border.group(1)}px）"
+        f"（{width} 宽 / {font} 号 / {em}em / 边框 {border.group(1)}px）"
+    )
+
+    # 五字牌名必须缩号，且钩子住在卡面工厂里（按字数挂类，CSS 只给字号）。
+    long_rule = _css_rule(".card.face .cname.cname-long")
+    assert re.search(r"font-size:\s*calc\(var\(--card-name-fs\) \* \.7\d \* var\(--dsu\)\)", long_rule), (
+        f"五字牌名必须缩到 0.7x 号：{long_rule}"
+    )
+    card_view = _strip_js_comments((STATIC_DIR / "card-view.js").read_text(encoding="utf-8"))
+    assert 'classList.add("cname-long")' in card_view, (
+        "五字牌名的钩子必须在 card-view.js:cardFaceNode 里（按牌名字数挂类）"
     )
 
 
@@ -9288,8 +9303,10 @@ function makeSandbox({ promptsText = fileText, overlay = null } = {}) {
     if (id) nodes.set(id, node);
     return node;
   };
-  // index.html 里 prompts.js 会碰到的静态节点：动作行 + 提交键（按钮挂进 `.prompt-actions`）。
+  // index.html 里 prompts.js 会碰到的静态节点：动作行 + 提交键（按钮挂进 `.prompt-actions`）
+  // + 主提示行（2026-11-30：那一行也归「改这段文案」管，种子取它现在显示的那句）。
   const actions = makeNode("div");
+  const promptLine = makeNode("p", "t-prompt");
   const submit = makeNode("button", "btn-submit");
   nodeParent(submit, actions);
   function nodeParent(child, parent) { child.parentNode = parent; parent.children.push(child); }
@@ -9463,6 +9480,31 @@ const report = {};
   })()`, context).then(JSON.parse);
 }
 
+/* ⑥ 2026-11-30：没有模板的预发动步、以及主提示行（技能 requirement）也能改。 */
+{
+  const context = makeSandbox({ promptsText: "{}" });
+  report.editExtra = await vm.runInContext(`(async () => {
+    await promptReady;
+    const pa = setup();
+    state.preactivation = pa;                       // 预发动分支（prompts.json 为空 ⇒ 无模板）
+    const stepTarget = promptEditTarget();
+    state.preactivation = null;
+    const pending = { kind: "SKILL_ACTIVATION", skill_id: "hero.maliang.yingyuan",
+                      context: { requirement: "（服务端那句）" } };
+    state.view = { ...state.view, pending };
+    $("t-prompt").textContent = "当你于回合内使用牌结算结束置入弃牌堆时，你可以将之交一名其他角色。";
+    const mainTarget = promptEditTarget();
+    const before = promptAskForPending(pending);
+    const saved = promptSaveOverride("hero.maliang.yingyuan", null, "ask", "改过的主提示行");
+    const stored = JSON.parse(window.localStorage.getItem("sgs.prompts"));
+    const applied = promptAskForPending(pending);
+    // 没有 skill_id 的询问（打出【闪】这类窗口）不给入口，也不认任何覆盖。
+    state.view = { ...state.view, pending: { kind: "RESPOND", cause: "DODGE" } };
+    const noSkillTarget = promptEditTarget();
+    return JSON.stringify({ stepTarget, mainTarget, before, saved, stored, applied, noSkillTarget });
+  })()`, context).then(JSON.parse);
+}
+
 process.stdout.write(JSON.stringify(report));
 """
 
@@ -9559,6 +9601,39 @@ def test_the_prompt_templates_are_loaded_with_a_documented_fallback_chain(
     assert overlay["editTarget"]["key"] == "hero.jie_diaochan.lijian", overlay["editTarget"]
     assert overlay["cleared"] is None, "清覆盖层要真的从 localStorage 里删掉"
     assert overlay["afterClear"] == "选择1张牌弃置", "清掉覆盖层后回到文件层"
+
+
+def test_the_prompt_editor_also_covers_untemplated_steps_and_the_main_prompt_line(
+    prompt_probe: dict,
+) -> None:
+    """2026-11-30：没有模板的步骤 / 单句技能询问也要能「改这段文案」。
+
+    用户实机：prompts.json 只收录 82 条技能，【应援】这类没有键的技能永远拿不到按钮
+    （`promptEditTarget` 原来"没有模板 ⇒ null"）。现在两条路都开：
+    - 预发动步没有模板 ⇒ 种子 = 这一步本来显示的那句（`Step.wording`）；
+    - 主提示行（SKILL_ACTIVATION 的 requirement）⇒ 键 = `<skill_id>.ask`（顶层字段），
+      渲染时由 `promptAskForPending` 覆盖；没有 `skill_id` 的窗口（打出【闪】）不给入口。
+    """
+    extra = prompt_probe["editExtra"]
+    step = extra["stepTarget"]
+    assert step["key"] == "hero.jie_diaochan.lijian" and step["step"] == "card", step
+    assert step["current"] == "弃置1张牌（手牌 / 装备区）", (
+        f"没有模板的步骤要以 `Step.wording` 为种子（不是空串）：{step}"
+    )
+    main = extra["mainTarget"]
+    assert main["key"] == "hero.maliang.yingyuan" and main["step"] is None, main
+    assert main["current"].startswith("当你于回合内使用牌结算结束置入弃牌堆时"), (
+        f"主提示行的种子必须是现在显示的那句：{main}"
+    )
+    assert extra["before"] is None, "还没有覆盖时不该凭空冒出一句"
+    assert extra["saved"] is True
+    assert extra["stored"] == {"hero.maliang.yingyuan": {"ask": "改过的主提示行"}}, (
+        f"主提示行的覆盖写 `<skill_id>.ask`（顶层字段）：{extra['stored']}"
+    )
+    assert extra["applied"] == "改过的主提示行", extra["applied"]
+    assert extra["noSkillTarget"] is None, (
+        f"没有 skill_id 的窗口（打出【闪】）不给编辑入口：{extra['noSkillTarget']}"
+    )
 
 
 def test_a_template_slot_whitelist_rejects_unknown_placeholders(prompt_probe: dict) -> None:
@@ -11439,7 +11514,7 @@ def test_the_hero_detail_window_is_the_only_widened_modal() -> None:
     assert anchor is not None and bar is not None, (
         f"详情窗的底沿与底栏高都要写成 dsu 算式：modal={modal} bar={bar and bar.group(0)}"
     )
-    assert anchor.group(1) == bar.group(1) == "265", (
+    assert anchor.group(1) == bar.group(1) == "291", (
         f"详情窗的底沿必须正好落在底栏上沿（{bar.group(1)} dsu），实际：{modal}"
     )
     assert "27.5%" not in modal, (
@@ -11456,8 +11531,10 @@ def test_the_hero_detail_window_is_the_only_widened_modal() -> None:
     )
     assert re.search(r"max-height:\s*96%", base), f"基础窗高上限仍是 96%：{base}"
     dialog = _css_rule(".dialog-window")
-    assert re.search(r"width:\s*min\(680px, 66%\)", dialog), (
-        f"询问弹窗不吃详情窗的加宽（票面：不动询问弹窗 / 弃牌堆 / 化身）：{dialog}"
+    # 2026-11-30：卡面 88 → 114 之后，排列 5 张满卡面在 1920 宽要 5×136.8 + 70 = 754px，
+    # 旧的 680 装不下 ⇒ 询问弹窗上限 680 → 780、66% → 72%（只有它变，基础窗仍是 680/66%）。
+    assert re.search(r"width:\s*min\(780px, 72%\)", dialog), (
+        f"询问弹窗宽度必须容得下 5 张 114 满卡面：{dialog}"
     )
     for other in (".discard-backdrop", ".pindian-popup"):
         assert not re.search(r"#t-modal", _css_rule(other)), (
@@ -11650,7 +11727,11 @@ _SCROLL_CONTAINERS = {
         "将池窗的版本格列表：窗高按 `.pw[data-size=\"L\"]` 写死，版本格多时只有列表滚"
         "（票 03 把它从开局页正文搬进 L 窗，46vh 随之删掉）"
     ),
-    ".stage-center .processing": "舞台中央处理区：限两行卡面（253dsu），超出的行自己滚、不折叠",
+    ".promptbar .prompt-main": (
+        "提示条正文槽：提示条自 2026-11-30 起**定高** 90dsu（长技能文案不再把它撑高压住手牌），"
+        "超出的正文只在正文槽里滚，右端倒计时 / 动作键不动"
+    ),
+    ".stage-center .processing": "舞台中央处理区：限两行卡面（2×`--card-h`+14），超出的行自己滚、不折叠",
     "#t-skills": "牌桌技能栏：给定高度比例，技能多了在这条竖条里滚，不撑高牌桌",
     ".modal-body": (
         "共享模态正文槽：标题 / 底栏固定，只有正文滚（弃牌堆仍靠它；武将详情窗覆盖成 "
@@ -13463,7 +13544,7 @@ def test_the_ui_smoke_shim_knows_the_image_tag() -> None:
 # ---------------------------------------------------------------------------
 # hero-portraits 票 04：环桌几何（贴边马蹄 + 块放大 + 底栏）
 #
-# 环区 = 1600 × (900 − 顶栏 − 底栏 265) = **1600×579** 设计单位；座位外矩形 = **263×188**
+# 环区 = 1600 × (900 − 顶栏 56 − 底栏 291) = **1600×553** 设计单位；座位外矩形 = **263×188**
 # （210×150 的 +25%，裁决 Q16），马蹄内边距 16。这三样数字**只住 `table.js`**：
 # `ringSeatPositions(n)` 用它们算座位中心，`seat-view.js` 用同一份常量把座位盒写成百分比——
 # CSS 里不再有座位尺寸（旧的 `.ring .seat { width: 13.125%; aspect-ratio: 210 / 150 }` 已删）。
@@ -13549,8 +13630,12 @@ def test_the_ring_seats_never_overlap_from_two_to_eight_players(ring_geometry_pr
     )
     stage = ring_geometry_probe["stage"]
     seat = ring_geometry_probe["seat"]
-    assert stage == {"width": 1600, "height": 579}, (
-        f"环区 = 1600 × (900 − 顶栏 − 底栏 265) = 1600×579（裁决 §4），实得 {stage}"
+    # 环区高必须与 CSS 的三项闭合：900 − 顶栏 6.2%（≈56）− 底栏（`.table-bottom` 的 flex 基准）。
+    bar = re.search(r"flex:\s*0 0 calc\((\d+(?:\.\d+)?) \* var\(--dsu\)\)", _css_rule(".table-bottom"))
+    assert bar is not None, "底栏高度必须写成 dsu 算式"
+    expected_stage = {"width": 1600, "height": 900 - 56 - int(float(bar.group(1)))}
+    assert stage == expected_stage, (
+        f"环区 = 1600 × (900 − 顶栏 56 − 底栏 {bar.group(1)}) = {expected_stage}，实得 {stage}"
     )
     assert (seat["width"], seat["height"], seat["margin"]) == (263, 188, 16), (
         f"座位外矩形 = 263×188（210×150 的 +25%，裁决 Q16）+ 马蹄内边距 16，实得 {seat}"
@@ -13595,12 +13680,13 @@ def test_the_ring_seats_never_overlap_from_two_to_eight_players(ring_geometry_pr
         assert abs(positions[0]["t"] - step / 2) < 1e-6, (
             f"{count} 人局：第一席应在半个档距处（{step / 2:.3f}），实得 {positions[0]['t']:.3f}"
         )
-        # 拐角净空（票 04 对原型算法唯一的一处补丁）：**只有 6 人局**会触发——原型的等距走法
-        # 在 5 个对手时把臂上那一席放在 y=266.7，与顶排最近那席差 dx=247.9 / dy=156.7（都小于
-        # 263×188 ⇒ 重叠，原型自己的 maxScaleFor 在 6 人局也只给 1.18×）。修法是把它往下让到
-        # 顶排 + 一整块高（留 8 dsu 空气），`t` 仍是等距值。其余人数原样照原型走法排。
+        # 拐角净空（票 04 对原型算法唯一的一处补丁）：原型的等距走法在 6 人局（5 个对手）把臂上
+        # 那一席放在 y=266.7，与顶排最近那席差 dx=247.9 / dy=156.7（都小于 263×188 ⇒ 重叠）。
+        # 修法是把它往下让到顶排 + 一整块高（留 8 dsu 空气），`t` 仍是等距值。
+        # 2026-11-30：底栏 265 → 291，环区 579 → 553 —— 7 人局也进同一处净空（同一份判据，
+        # 不是新算法）；2–5 人局仍原样照原型走法排。
         clamped = [p for p in positions if p.get("clamped")]
-        if count == 6:
+        if count in (6, 7):
             assert len(clamped) == 2, (
                 f"6 人局应有对称的一对被拐角净空推下去，实得 {[(c['x'], c['y']) for c in clamped]}"
             )
@@ -13634,8 +13720,8 @@ def test_the_ring_seat_size_lives_in_one_module_and_the_bottom_bar_grew_with_the
     - **单一真源**：`.ring .seat` 里不许再写 width / aspect-ratio。旧版 CSS 的 `13.125%`
       与 JS 的 `210` 是同一个数的两处重复（210/1600），本票把它收进 `table.js:RING_SEAT`。
     - **自己的座位** 330×238（`264×190` 的 +25%，裁决 Q18）：底栏只有 265 dsu，238 装得下。
-    - **底栏** 27.5%（≈247.5 dsu）→ `calc(265 * var(--dsu))`（≈29.4%）。不是内容长了，
-      是块长了（+25% 之后 238 高的自己块装不进 247 的内容高）。
+    - **底栏** 27.5%（≈247.5 dsu）→ `calc(265 * var(--dsu))` → **291**（用户 2026-11-30：
+      卡面 +30% 之后「手牌 159 + 定高提示条 90 + 缝」装不进 265 的内容高）。
     - **底部面板次序 = DOM 次序**（`记录` → 提示 / 手牌 → 技能 → **自己的块在最右**，
       裁决 §7②）：CSS 里没有 `order:` / `row-reverse` 反着排。
     """
@@ -13662,8 +13748,8 @@ def test_the_ring_seat_size_lives_in_one_module_and_the_bottom_bar_grew_with_the
     assert not re.search(r"aspect-ratio:\s*292 / 210", _CSS_TEXT), "旧的 292×210 自己座位已替换"
 
     bottom = _css_rule(".table-bottom")
-    assert re.search(r"flex:\s*0 0 calc\(265 \* var\(--dsu\)\)", bottom), (
-        f"底栏 = 265 dsu（裁决 Q18；≈29.4%），实得：{bottom}"
+    assert re.search(r"flex:\s*0 0 calc\(291 \* var\(--dsu\)\)", bottom), (
+        f"底栏 = 291 dsu（2026-11-30 卡面放大后的内容高），实得：{bottom}"
     )
     assert not re.search(r"flex:\s*0 0 27\.5%", bottom), f"旧的 27.5% 底栏已替换：{bottom}"
     # 三个数必须闭合：环区高 = 900 − 顶栏 − 底栏。环区高**读产品常量**（`table.js:RING_STAGE`，
@@ -13675,8 +13761,8 @@ def test_the_ring_seat_size_lives_in_one_module_and_the_bottom_bar_grew_with_the
         f"牌桌顶栏必须是壳高的 6.2%（≈56 dsu，闭合算式的另一项）：{topbar}"
     )
     stage_height = ring_geometry_probe["stage"]["height"]
-    assert stage_height + 265 + 56 == 900, (
-        f"环区 {stage_height} + 顶栏 56 + 底栏 265 = 设计画布 900"
+    assert stage_height + 291 + 56 == 900, (
+        f"环区 {stage_height} + 顶栏 56 + 底栏 291 = 设计画布 900"
     )
 
     html = INDEX_HTML.read_text(encoding="utf-8")
@@ -13807,8 +13893,9 @@ def test_the_card_art_manifest_matches_the_files_on_disk() -> None:
     **单向**的——"有文件却没声明"判红（永远画不出来）；"声明了但还没放图"不判红（用户会陆续
     放进来，流程写在 `static/cards/README.md`）。
 
-    每张图是**用户自己合成好的一整张 88×124**（卡框 + 插图都在里面）：前端只负责把它贴满
-    牌面，不拆"图 + 框"两层、不缩进窗口。
+    每张图是**用户自己合成好的一整张**（卡框 + 插图都在里面，尺寸 = 显示尺寸 × 2 密度：
+    用户 2026-11-30 把卡面放大到 114×161，故 228×322）：前端只负责把它贴满牌面，不拆
+    "图 + 框"两层、不缩进窗口。生成脚本是 `tools/build-card-art.py`（`DENSITY = 2`）。
     """
     art_dir = STATIC_DIR / "cards"
     assert art_dir.is_dir(), "static/cards/ 必须存在（牌面插图）"
@@ -13822,11 +13909,19 @@ def test_the_card_art_manifest_matches_the_files_on_disk() -> None:
 
     import struct
 
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    card_w = int(re.search(r"--card-w:\s*(\d+)\s*;", css).group(1))
+    card_h = int(re.search(r"--card-h:\s*(\d+)\s*;", css).group(1))
+    density = 2                                     # `tools/build-card-art.py:DENSITY`
+    expected = (card_w * density, card_h * density)
     for path in sorted(art_dir.glob("*.png")):
         head = path.read_bytes()[:24]
         assert head[:8] == b"\x89PNG\r\n\x1a\n", f"{path.name} 必须是 PNG"
         width, height = struct.unpack(">II", head[16:24])
-        assert (width, height) == (88, 124), f"{path.name} 必须是 88×124，实际 {width}×{height}"
+        assert (width, height) == expected, (
+            f"{path.name} 必须是 {expected[0]}×{expected[1]}（显示 {card_w}×{card_h} × {density}），"
+            f"实际 {width}×{height}"
+        )
     assert 'url("cards/frame.png")' not in (STATIC_DIR / "style.css").read_text(encoding="utf-8"), (
         "不再有独立卡框：卡框已经合成在每张牌面插图里"
     )

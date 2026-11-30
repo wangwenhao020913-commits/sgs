@@ -24,7 +24,7 @@
  * 环区百分比、`seat-view.js:seatCardNode()` 写进座位 inline style——与 left / top 同一套机制。
  * 自己的座位不住这里：它是底栏里的静态节点（`.seat.self`，330×238），没有 JS 消费方。
  */
-const RING_STAGE = { width: 1600, height: 579 };
+const RING_STAGE = { width: 1600, height: 553 };
 const RING_SEAT = { width: 263, height: 188, margin: 16 };
 /** 拐角净空之后留的空气（设计单位）：两张纸边不贴边。只在 6 人局真的用到（见下）。 */
 const RING_SEAT_AIR = 8;
@@ -448,8 +448,8 @@ function renderTable() {
     );
   }
   renderSkills(view);
-  // 提示区左栏的技能按钮组：与底部技能区同一份清单 / 判据（U2-04），additive。
-  renderPromptSkills(view);
+  // 手牌溢出时两侧的翻页键跟着这一份手牌重算显隐 / 置灰（不占位，见 `.hand-nav`）。
+  syncHandNav();
   // U4-05（D11）：弃牌堆面板开着时，每次提交 / 回放步都从同一份视图重画（关着时 no-op）。
   renderDiscardPanel();
   // 技能外观组件（票 05）：只读检视窗开着时同样按这份视图重画（数据没了就收窗）。
@@ -457,6 +457,97 @@ function renderTable() {
   // ink-table-skin 票 03：座位节点在本次重建里可能被换掉，而墨层的 canvas 不跟着重建。
   // 牌挪了 / 换座 / 阵亡重建 ⇒ 这一场直接作废（不追着牌跑），照 chainFxSync / deathFxSync 的先例。
   if (typeof skillInkFxSync === "function") skillInkFxSync();
+}
+
+
+/* --------------------------------------------------- 手牌区左右翻页（用户 2026-11-30）
+ *
+ * 用户口径：**去掉原生横向滚动条**，改手牌区两侧各一颗浮动按钮；一次点 = **3 张牌距**
+ * （卡宽 + 缝，跟着 `--card-w` 走，不写死），**1s 匀减速**（easeOutCubic）；连点从当前位置
+ * 接着走、不排队。按钮是绝对定位的浮层：出现 / 消失**不改变手牌区的宽度与高度**。
+ */
+
+/** 一次翻页的时长（用户口径 1s）与张数。 */
+const HAND_SCROLL_MS = 1000;
+const HAND_SCROLL_CARDS = 3;
+
+/** 正在跑的翻页帧；连点先取消上一段，从眼下这个 `scrollLeft` 重启。 */
+let handScrollFrame = 0;
+
+/** 一张牌距 = 首张卡的渲染宽 + `.hand` 的列间距（取真实布局，不另抄一份卡宽）。 */
+function handScrollStepWidth() {
+  const hand = $("t-hand");
+  if (!hand) return 0;
+  let width = 0;
+  if (typeof hand.querySelector === "function") {
+    const card = hand.querySelector(".card");
+    if (card && typeof card.getBoundingClientRect === "function") {
+      width = card.getBoundingClientRect().width || 0;
+    }
+  }
+  let gap = 0;
+  if (typeof getComputedStyle === "function") {
+    const style = getComputedStyle(hand);
+    gap = parseFloat((style && (style.columnGap || style.gap)) || "0") || 0;
+  }
+  return width + gap;
+}
+
+function handScrollMax() {
+  const hand = $("t-hand");
+  if (!hand) return 0;
+  return Math.max(0, (hand.scrollWidth || 0) - (hand.clientWidth || 0));
+}
+
+/** 两侧键的显隐 / 置灰：**只在溢出时出现**，到头置灰；不占手牌区任何布局空间。 */
+function syncHandNav() {
+  const hand = $("t-hand");
+  const prev = $("t-hand-prev");
+  const next = $("t-hand-next");
+  if (!hand || !prev || !next) return;
+  const max = handScrollMax();
+  const overflow = max > 1;
+  const at = hand.scrollLeft || 0;
+  prev.hidden = !overflow;
+  next.hidden = !overflow;
+  prev.disabled = !overflow || at <= 1;
+  next.disabled = !overflow || at >= max - 1;
+}
+
+/** 点一下：朝 `dir`（-1 左 / +1 右）滚 3 张牌距，1s 匀减速。 */
+function scrollHand(dir) {
+  const hand = $("t-hand");
+  if (!hand) return;
+  const step = handScrollStepWidth() * HAND_SCROLL_CARDS;
+  if (!step) return;
+  const from = hand.scrollLeft || 0;
+  const to = Math.max(0, Math.min(handScrollMax(), from + dir * step));
+  if (Math.abs(to - from) < 1) return;
+  // 与 damage-fx / fx-chain / ink-bg 同一个写法：**裸** `requestAnimationFrame` 在垫片里
+  // 不存在（只有 `window.*`），真页面上两者同一个。
+  if (typeof window.requestAnimationFrame !== "function") {
+    hand.scrollLeft = to;
+    syncHandNav();
+    return;
+  }
+  if (handScrollFrame && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(handScrollFrame);
+  }
+  const start = (window.performance && window.performance.now)
+    ? window.performance.now()
+    : Date.now();
+  const ease = (t) => 1 - Math.pow(1 - t, 3);  // 匀减速：起步快、收尾慢
+  const stepFrame = (now) => {
+    const t = Math.min(1, (now - start) / HAND_SCROLL_MS);
+    hand.scrollLeft = from + (to - from) * ease(t);
+    if (t < 1) {
+      handScrollFrame = window.requestAnimationFrame(stepFrame);
+      return;
+    }
+    handScrollFrame = 0;
+    syncHandNav();
+  };
+  handScrollFrame = window.requestAnimationFrame(stepFrame);
 }
 
 /* --------------------------------------------------- 弃牌堆面板（U4-05 / D11） */
@@ -1037,74 +1128,3 @@ function skillAppearanceButton(skill) {
 /** 改判窗口的**只说明**入口文案：两版【鬼才】与张角【鬼道】的选择都是「选一张牌 → 提交」，
  * 没有第二套选择方式。标准版候选只给手牌、界版还含装备区（M6 票 14）、【鬼道】只收黑色牌
  * （feng-zhangjiao 票 02），故这里说「一张牌」而不是「一张手牌」——文案对三版都成立。 */
-const REJUDGE_ENTRY_HINT = "选一张牌，然后点「提交」（改判不是打出，也不需要选目标）。";
-
-/** 这条技能是不是**改判窗口**（`RESPOND` / `REJUDGE`）里的那个只说明入口。
- *
- * 改判窗口的候选是 `SubstituteJudgeCard`（不是 `PlayCard`、也没有 `ActivateSkill`），
- * 所以 `available` 恒为假
- * ——底部技能区的旧判据看不见它。这里只做一次**服务端字符串相等**：询问的
- * `context.requirement`（这一步要做什么）与本技能的 `ui.requirement`（技能声明上的
- * 需要做什么）写成同一句时，说明这条技能就是当前窗口的来源。它不是合法性判据：
- * 能不能打某张牌仍只由候选 / 候选索引决定；被动 / 锁定技不在此列。
- */
-function rejudgeWindowEntry(pending, skill) {
-  if (!pending || pending.kind !== "RESPOND" || pending.cause !== "REJUDGE") return false;
-  const ui = skill.ui || {};
-  if (skill.state === "suppressed" || skill.locked || ui.passive) return false;
-  const requirement = pending.context && pending.context.requirement;
-  return Boolean(requirement) && ui.requirement === requirement;
-}
-
-/** 提示区左栏的**技能按钮组**（U2-04 / spec D5）：这条询问真正给了入口的技能，中文名横排。
- *
- * 与底部技能区**共用** :func:`skillOffer`（可点性 / 点击动作只有一份）：清单 → 预发动、
- * 转化来源 → 来源模式、可用 `ActivateSkill` → 直提态；被动 / 锁定技照旧只说明——
- * 出现在组里但 `disabled`，点不动（三态不变）。
- *
- * 多出来的一个**只说明**的入口是改判窗口（见 :func:`rejudgeWindowEntry`）：按钮只补一句
- * 提示，真正的选择仍走既有的「点手牌 → 提交」（本函数不写任何选择态）。
- */
-function renderPromptSkills(view) {
-  const box = $("t-prompt-skills");
-  if (!box) return;
-  box.innerHTML = "";
-  const pending = view && view.pending;
-  if (!pending || !isOwnPending(pending)) return;
-  for (const skill of view.skills || []) {
-    const offer = skillOffer(pending, skill);
-    const windowEntry = rejudgeWindowEntry(pending, skill);
-    if (!offer.usable && !windowEntry) continue;
-    const actionable = offer.clickable || windowEntry;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "skill";
-    if (skill.locked) button.classList.add("locked");
-    if (offer.passive && !skill.locked) button.classList.add("passive");
-    if (offer.inert) {
-      // 被动 / 锁定技：画在组里，但只说明（与底部技能区同一姿态）。
-    } else if (actionable) button.classList.add("ready");
-    else button.classList.add("unavailable");
-    button.disabled = !actionable || Boolean(state.playback);
-    button.setAttribute("data-skill-id", skill.skill_id);
-    if (windowEntry) button.setAttribute("data-window-entry", "true");
-    button.setAttribute("title", windowEntry ? REJUDGE_ENTRY_HINT : skillDescription(skill));
-    button.textContent = skill.name;
-    applySkillState(button, skill);
-    if (offer.handler) button.addEventListener("click", offer.handler);
-    else if (windowEntry && !state.playback) {
-      // 只把"怎么点"写明白：不选中候选、不改焦点、不发请求（不是第二套选择方式）。
-      button.addEventListener("click", () => {
-        const hint = $("t-target-hint");
-        if (hint) hint.textContent = REJUDGE_ENTRY_HINT;
-      });
-    }
-    box.appendChild(button);
-    if (windowEntry) {
-      const hint = document.createElement("span");
-      hint.className = "prompt-skill-hint";
-      hint.textContent = REJUDGE_ENTRY_HINT;
-      box.appendChild(hint);
-    }
-  }
-}

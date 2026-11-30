@@ -179,9 +179,8 @@ function renderPending(view) {
   // 票 07 A（调用点 ②）：**每一次** renderPending 都从清空的询问面开始——旧的页脚寿命、
   // 目标提示、技能串、选项格不会再跨问残留（此前只清其中两样，其余等下一次渲染兜）。
   resetAskSurface();
-  // 提示区技能组是询问面的一部分（reset 会清它）：立刻按**这一问**重铺。它只读 view
-  // （不依赖别的渲染器的产物），故放在最前面——后面每条 return 都不必记得补一次。
-  if (typeof renderPromptSkills === "function") renderPromptSkills(view);
+  // 用户 2026-11-30：提示区**不再铺**技能按钮组（右侧技能区的高亮已够用，玩家几乎不用
+  // 这里的按钮）。`#t-prompt-skills` 节点仍在（resetAskSurface 清它），但恒为空。
   // 票 01：涉猎提交后的 2.5 秒结果态（仅发动者本地）。它**压过**下一问的表面直到计时
   // 结束：牌桌已按新视图重画，询问面留在这里展示"拿走了哪几张"；计时结束再画真正的下一步。
   if (!state.playback && suitResultActive()) {
@@ -220,6 +219,14 @@ function renderPending(view) {
     || null;
   $("t-prompt").textContent = requirement
     || (pending ? pending.prompt : "（没有待应答的询问）");
+  // 用户 2026-11-30：主提示行也归「改这段文案」管 —— 键 = 这一问归属技能的
+  // `<skill_id>.ask`（覆盖层；没有就照旧用服务端那句 requirement / prompt）。
+  if (typeof promptAskForPending === "function") {
+    const override = promptAskForPending(pending);
+    if (override) $("t-prompt").textContent = override;
+  }
+  // 「改这段文案」的显隐读的是"当前这一问可改的那一格"，每次渲染后同步（含非预发动的主提示行）。
+  if (typeof promptSyncEditor === "function") promptSyncEditor();
   // 转化技正在等玩家点牌时，说清"现在要做什么"：这是**界面自己**开的模式，服务端的
   // 通用 prompt 读不出它。**预发动不再改这里**（票 08 第 7 条）：它把"现在第几步、要做什么"
   // 交给提示行 / 页脚的文案模板（`preactivationStepHint` → `promptQuestionForStep`），
@@ -233,12 +240,8 @@ function renderPending(view) {
   // 那条只在询问到达时更新，回放期间会残留；效果区那行才与牌桌同步（用户裁定）。
   const contextNode = $("t-context");
   if (contextNode) contextNode.textContent = describeStage();
-  // 这条窗口里**被提供**的技能（主动技 / 提供者 / 转化技）的"需要做什么"文案。
-  const hintsNode = $("t-skill-hints");
-  if (hintsNode) {
-    const hints = (pending && pending.context && pending.context.skill_hints) || [];
-    hintsNode.textContent = hints.map((hint) => `【${hint.name}】${hint.requirement}`).join("　");
-  }
+  // 用户 2026-11-30：**不再显示技能介绍**（`context.skill_hints` 那一行）。`#t-skill-hints`
+  // 节点仍在（resetAskSurface 清它、烟测按存在性断言），但恒为空、CSS 里也不占位。
   $("btn-submit").disabled = true;
   $("btn-cancel").disabled = true;
   // 排列是**强制、无取消**（spec §4.3 / Q9(d)）：进入排列面时把取消按钮整个藏起来；
@@ -257,7 +260,6 @@ function renderPending(view) {
   // 由 `renderRingSeats` 显示“正在响应…”。倒计时也不显示（AI 即时回答 / 他人窗口）。
   if (!isOwnPending(pending)) {
     $("t-prompt").textContent = "等待其他座位响应…";
-    if (hintsNode) hintsNode.textContent = "";
     if (targetHint) targetHint.textContent = "";
     // 五谷（票 11 / D4）：AI 目标拿牌时亮牌弹窗仍留在人类屏幕上（只读、不可点）。
     // 正文照画、目标条按新状态更新；`interactive:false` 保证一张牌都不接 click。
