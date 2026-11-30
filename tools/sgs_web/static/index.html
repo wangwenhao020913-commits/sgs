@@ -241,6 +241,10 @@
         <!-- 手牌区**不留标题行**（票 23 报障）：那行「手牌 N 张」把提示条挤到压住牌面
              顶部的花色 / 点数上；张数在别处已经有了（自己的武将块 `#t-self-hand`）。 -->
         <div id="t-hand" class="cards hand"></div>
+        <!-- 手牌左右翻页（用户 2026-11-30）：绝对定位的浮层，出现 / 消失不改变手牌区布局；
+             只在溢出时出现，一次 3 张牌距、1s 匀减速（`table.js:scrollHand`）。 -->
+        <button id="t-hand-prev" type="button" class="hand-nav prev" hidden aria-label="手牌向左">‹</button>
+        <button id="t-hand-next" type="button" class="hand-nav next" hidden aria-label="手牌向右">›</button>
       </div>
       <div id="t-skills" class="skills"></div>
       <div id="t-self-seat" class="seat self">

@@ -366,6 +366,9 @@ function cardFaceNode(card, opts = {}) {
   const name = document.createElement("span");
   name.className = "cname";
   name.textContent = cardName(card);
+  // 用户 2026-11-30：五字牌名（雌雄双股剑 / 青龙偃月刀）满幅居中会压住左上角的花色点数，
+  // 缩到 `.cname-long`（字号 × .72）。四字及以下不动——它们本来就与花色列错得开。
+  if ([...name.textContent].length >= 5) name.classList.add("cname-long");
   // 底行：默认 = 槽名 / 属性 / 范围；舞台牌由调用方换成「座位·武将·区域」并带上
   // `data-zone-label`（U3-01 / D10 的读取口）。
   const type = document.createElement("span");

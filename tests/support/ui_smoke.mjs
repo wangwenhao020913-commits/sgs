@@ -8233,13 +8233,13 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     new Set(labels).size === labels.length
       && labels.filter((label) => label === "使用【桃】 → 座位 2").length === 1,
     JSON.stringify(labels));
-  check("㉿PH6 【急救】入口带自己的技能名与\"当【桃】\"文案（与手牌真【桃】分得开）",
+  // 用户 2026-11-30：提示区不再铺技能文案 ——【急救】只出现在右侧技能区（与手牌真【桃】分开）。
+  check("㉿PH6 【急救】入口只住右侧技能区（提示区不再铺技能文案）",
     (() => {
       const button = Array.from($("t-skills").children).find(
         (b) => b.getAttribute("data-skill-id") === "hero.huatuo.jijiu");
-      const hint = $("t-skill-hints").textContent;
       return !!button && button.text().includes("急救")
-        && hint.includes("急救") && hint.includes("当【桃】")
+        && $("t-skill-hints").textContent === ""
         && !labels.some((label) => label.includes("急救"));
     })(),
     `skills=${Array.from($("t-skills").children).map((b) => b.text()).join(" / ")} hints=${$("t-skill-hints").textContent}`);
@@ -9679,11 +9679,11 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
 {
   const savedView = ui.state.view;
   const savedLog = ui.state.logRecords;
-  const designStage = { width: 1600, height: 579 };   // 900 − 顶栏 55.8 − 底栏 265（票 04）
+  const designStage = ui.RING_STAGE;                  // 900 − 顶栏 55.8 − 底栏 291 = 553（真源）
   // 座位外矩形 263×188（210×150 的 +25%，裁决 Q16）；尺寸的真源是 `table.js:RING_SEAT`，
   // 下面 U1-01e3 断的就是它写进 inline style 的那两个百分比。
-  const seatW = 263;
-  const seatH = 188;
+  const seatW = ui.RING_SEAT.width;
+  const seatH = ui.RING_SEAT.height;
   const ringView = (count, selfSeat = 0) => ({
     seed: 1, player_count: count, human_seat: selfSeat, finished: false, timeout_seconds: null,
     // `serve.py` 的响应里 `heroes` 是 list（按座位下标取）；合成视图同形，别用对象冒充。
@@ -9774,8 +9774,10 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
           nearest = Math.min(nearest, Math.hypot(seats[i].x - seats[j].x, seats[i].y - seats[j].y));
         }
       }
-      check("U1-01d2 8 人：最近一对中心距 = 227 dsu（裁决 §4 的读数；7 席在 263×188 下不重叠）",
-        Math.abs(nearest - 227) < 1,
+      // 读数从 227（579 环区）降到 211.97（553 环区，底栏 265 → 291）——7 席仍不重叠
+      // （U1-01d 的矩形判据负责），这里只留"还有多少余量"的下限。
+      check("U1-01d2 8 人：最近一对中心距 > 200 dsu（553 环区下的实测读数；再放大就顶死）",
+        nearest > 200,
         `最近一对 ${nearest.toFixed(2)} dsu`);
       // 横向吃满：最左 / 最右的盒子边正好压在马蹄内边距上（16…1584）。
       const left = Math.min(...seats.map((item) => item.x)) - seatW / 2;
@@ -9806,8 +9808,10 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       width: node.style.width,
       height: node.style.height,
     }));
-    check(`U1-01e3 ${count} 人：座位盒 = 263×188 的环区百分比（16.4375% × 32.4698%）`,
-      boxes.every((item) => item.width === "16.4375%" && item.height === "32.4698%"),
+    const expectedW = `${((seatW / designStage.width) * 100).toFixed(4)}%`;
+    const expectedH = `${((seatH / designStage.height) * 100).toFixed(4)}%`;
+    check(`U1-01e3 ${count} 人：座位盒 = ${seatW}×${seatH} 的环区百分比（${expectedW} × ${expectedH}）`,
+      boxes.every((item) => item.width === expectedW && item.height === expectedH),
       boxes.map((item) => `${item.width}/${item.height}`).join(" "));
   }
 
@@ -10043,41 +10047,134 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     `name=${/\.self \.hero-name\s*\{[^}]*calc\(20/s.test(css)} hp=${/\.self \.hp-num\s*\{[^}]*calc\(13/s.test(css)} side=${/\.self \.side-block\s*\{[^}]*padding:\s*8px/s.test(css)} slot=${/\.self \.mini-slot\s*\{[^}]*font-size:\s*calc\(13/s.test(css)} label=${/\.self \.mini-slot \.slot-k\s*\{[^}]*calc\(12/s.test(css)}`);
   // stage-caption 票 04（用户 2026-11-26 裁定 R3-Q2 B「全卡面统一」）：牌名搬进顶部 40 设计单位、
   // 字号 20 → 16；花色 / 点数 / 虚转角标挤到边缘（14/11 → 10/9）。
-  check("U1-02c3 CSS：处理区 / 舞台卡面与手牌同一套 88×124 + 字号 10/9/16/9（0.63 版覆盖已删，只有一套卡面规则）",
-    /\.card\.face\s*\{[^}]*width:\s*calc\(88 \* var\(--dsu\)\);\s*height:\s*calc\(124 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(10 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(9 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(16 \* var\(--dsu\)\)/s.test(css)
-      && /\.card\.face \.ctype\s*\{[^}]*font-size:\s*calc\(9 \* var\(--dsu\)\)/s.test(css)
+  // 用户 2026-11-30：卡面 88 → 114（+30%），尺寸 / 字号收进 `:root` 变量（改一处就整体放大）；
+  // 点数加粗（12 号不加粗时糊成一团）。舞台不再是面板（见 U1-02c4）。
+  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 12 加粗 / 牌名 21 / 底行 12），全套卡面共用一套",
+    /--card-w:\s*114;/.test(css) && /--card-h:\s*161;/.test(css)
+      && /--card-suit-fs:\s*14;/.test(css) && /--card-rank-fs:\s*12;/.test(css)
+      && /--card-name-fs:\s*21;/.test(css) && /--card-ctype-fs:\s*12;/.test(css)
+      && /\.card\.face\s*\{[^}]*width:\s*calc\(var\(--card-w\) \* var\(--dsu\)\);\s*height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(var\(--card-suit-fs\) \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(var\(--card-rank-fs\) \* var\(--dsu\)\)[^}]*font-weight:\s*700/s.test(css)
+      && /\.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(var\(--card-name-fs\) \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face \.ctype\s*\{[^}]*font-size:\s*calc\(var\(--card-ctype-fs\) \* var\(--dsu\)\)/s.test(css)
       && !/\.stage-center \.processing \.card/.test(css)
       && !/calc\(56 \* var\(--dsu\)\)/.test(css)
       && !/calc\(79 \* var\(--dsu\)\)/.test(css)
       && /\.hand \.card\s*\{[^}]*flex:\s*0 0 auto/s.test(css)
-      && /\.table-bottom\s*\{[^}]*flex:\s*0 0 calc\(265 \* var\(--dsu\)\)/s.test(css),
-    `card=${/calc\(88 \* var\(--dsu\)\)/.test(css)} stageOverride=${/\.stage-center \.processing \.card/.test(css)} small=${/calc\(56 \* var\(--dsu\)\)/.test(css) || /calc\(79 \* var\(--dsu\)\)/.test(css)} hand=${/\.hand \.card\s*\{[^}]*flex:\s*0 0 auto/s.test(css)} bottom=${/\.table-bottom\s*\{[^}]*265/s.test(css)}`);
-  // U3-01：舞台面板下移 + 加宽 + 封顶 360（spec D3）。hero-portraits 票 04 换了环区：
-  // 舞台实际高 900 − 55.8（顶栏 6.2%）− 265（底栏）= 579.2，中心 67.6% × 579.2 = 391.5；
-  // 360 上限 ⇒ 顶边 391.5 − 180 = 211.5 > 顶排座位下沿 204（= 马蹄内边距 16 + 座位高 188）；
-  // 底边 571.5 ≤ 579.2。64.47%（按 608 算的老数）在新环区上给出 193.3，会压进顶排 10.7 dsu。
-  // 40% 宽 = 640 设计单位，横跨 480–1120，两臂座位占 16…279 / 1321…1584，不压侧座；
-  // 舞台行限两行卡面（260 = 124×2 + 12，stage-caption 票 04 把间距 5 → 12）纵向滚动、说明最多 2 行。
+      && /\.table-bottom\s*\{[^}]*flex:\s*0 0 calc\(291 \* var\(--dsu\)\)/s.test(css),
+    `w=${/--card-w:\s*114/.test(css)} rankBold=${/\.card\.face \.rank\s*\{[^}]*font-weight:\s*700/.test(css)} hand=${/\.hand \.card\s*\{[^}]*flex:\s*0 0 auto/s.test(css)} bottom=${/\.table-bottom\s*\{[^}]*291/s.test(css)}`);
+  // U3-01 的几何被 2026-11-30 的舞台改版替换：**不再是面板**（无底色 / 边框 / 投影、不再有
+  // 360 上限），宽 40% → 48%（一行 6 张），两行封顶跟着卡高走（2×161+14 = 336）。
+  // 环区 = 900 − 顶栏 55.8 − 底栏 291 = 553.2；中心 67.6% × 553.2 = 374.0；顶边 374 − 168 = 206
+  // > 顶排座位下沿 204（马蹄内边距 16 + 座位高 188），底边 542 ≤ 553.2 —— 不压顶座仍成立。
   const stageRule = css.match(/\.stage-center\s*\{[^}]*\}/s);
-  const stageMax = stageRule && /max-height:\s*calc\((\d+) \* var\(--dsu\)\)/.exec(stageRule[0]);
   const stageTop = stageRule && /top:\s*(\d+(?:\.\d+)?)%/.exec(stageRule[0]);
-  const stageHeight = 900 - 6.2 / 100 * 900 - 265;      // 579.2
+  const cardHVar = /--card-h:\s*(\d+)\s*;/.exec(css);
+  const stageHeight = 900 - 6.2 / 100 * 900 - 291;      // 553.2
   const ringCenterY = (Number(stageTop ? stageTop[1] : 0) / 100) * stageHeight;
-  const topSeatBottom = 16 + 188;                        // 顶排座位下沿（票 04 的环区坐标）
-  const panelTop = ringCenterY - Number(stageMax ? stageMax[1] : 0) / 2;
-  const panelBottom = ringCenterY + Number(stageMax ? stageMax[1] : 0) / 2;
-  check("U1-02c4 CSS：舞台宽 40%、面板封顶 360、中心在 67.6%（顶边 211.5 > 顶排下沿 204、底边 571.5 ≤ 579.2），舞台行两行卡面（260）纵向滚动、说明最多 2 行",
-    !!stageMax && Math.abs(ringCenterY - 391.5) < 0.5 && panelTop > topSeatBottom
+  const limit = 2 * Number(cardHVar ? cardHVar[1] : 0) + 14;
+  const panelTop = ringCenterY - limit / 2;
+  const panelBottom = ringCenterY + limit / 2;
+  const topSeatBottom = 16 + 188;
+  check("U1-02c4 CSS：舞台只留牌面（去底色 / 边框 / 投影、宽 48%）、两行封顶跟卡高走（2×161+14=336），中心 67.6% 顶边 206 > 顶排下沿 204；「当前动作」层与张数行整块隐藏",
+    !!stageRule && Math.abs(ringCenterY - 374.0) < 0.6 && panelTop > topSeatBottom
       && panelBottom <= stageHeight + 1e-6
-      && /\.stage-center\s*\{[^}]*width:\s*40%/s.test(css)
-      && /\.stage-center\s*\{[^}]*overflow:\s*hidden/s.test(css)
-      && /\.stage-center \.processing\s*\{[^}]*flex:\s*0 0 auto[^}]*max-height:\s*calc\(260 \* var\(--dsu\)\)[^}]*overflow-y:\s*auto/s.test(css)
+      && /\.stage-center\s*\{[^}]*width:\s*48%/s.test(css)
+      && /\.stage-center\s*\{[^}]*background:\s*none/s.test(css)
+      && /\.stage-center\s*\{[^}]*box-shadow:\s*none/s.test(css)
+      && /\.stage-center\s*\{[^}]*overflow:\s*visible/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*max-height:\s*calc\(2 \* var\(--card-h\)/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*overflow-y:\s*auto/s.test(css)
       && /\.stage-center \.processing\s*\{[^}]*align-content:\s*flex-start/s.test(css)
-      && /\.stage-center \.context\s*\{[^}]*-webkit-line-clamp:\s*2/s.test(css),
-    `centerY=${ringCenterY.toFixed(1)} panelTop=${panelTop.toFixed(1)} panelBottom=${panelBottom.toFixed(1)} topSeatBottom=${topSeatBottom} max=${stageMax ? stageMax[1] : "无"} width=${/\.stage-center\s*\{[^}]*width:\s*40%/s.test(css)} row=${/max-height:\s*calc\(260 \* var\(--dsu\)\)/.test(css)} scroll=${/\.stage-center \.processing\s*\{[^}]*overflow-y:\s*auto/s.test(css)}`);
+      && /#t-action-layer[^{]*\{[^}]*display:\s*none/s.test(css)
+      && /\.stage-center \.context[^{]*\{[^}]*display:\s*none/s.test(css),
+    `centerY=${ringCenterY.toFixed(1)} panelTop=${panelTop.toFixed(1)} panelBottom=${panelBottom.toFixed(1)} topSeatBottom=${topSeatBottom} limit=${limit} bare=${/\.stage-center\s*\{[^}]*background:\s*none/s.test(css)} hidden=${/#t-action-layer[^{]*\{[^}]*display:\s*none/s.test(css)}`);
+  /* ---- 2026-11-30：手牌两侧翻页 / 提示条定高 / 五字牌名 ---- */
+  check("U1-02c5 CSS：提示条定高 90dsu（正文槽内部滚动，不再撑高压手牌）、手牌隐藏滚动条 + 两侧浮层键",
+    /\.promptbar\s*\{[^}]*height:\s*calc\(90 \* var\(--dsu\)\)/s.test(css)
+      && /\.promptbar\s*\{[^}]*min-height:\s*calc\(90 \* var\(--dsu\)\)/s.test(css)
+      && /\.promptbar\s*\{[^}]*max-height:\s*none/s.test(css)
+      && /\.promptbar \.prompt-main\s*\{[^}]*overflow-y:\s*auto/s.test(css)
+      && /\.hand-area\s*\{[^}]*position:\s*relative/s.test(css)
+      && /\.hand\s*\{[^}]*scrollbar-width:\s*none/s.test(css)
+      && /\.hand-nav\s*\{[^}]*position:\s*absolute/s.test(css)
+      && /\.hand-nav\[hidden\]\s*\{[^}]*display:\s*none/s.test(css)
+      && /\.hand-nav\.prev\s*\{[^}]*left:/s.test(css)
+      && /\.hand-nav\.next\s*\{[^}]*right:/s.test(css),
+    `prompt=${/height:\s*calc\(90 \* var\(--dsu\)\)/.test(css)} main=${/\.promptbar \.prompt-main\s*\{[^}]*overflow-y:\s*auto/s.test(css)} bar=${/\.hand\s*\{[^}]*scrollbar-width:\s*none/s.test(css)} nav=${/\.hand-nav\s*\{[^}]*position:\s*absolute/s.test(css)}`);
+
+  {
+    const hand = $("t-hand");
+    const prev = $("t-hand-prev");
+    const next = $("t-hand-next");
+    check("U1-02c6 手牌翻页键：节点常驻、缺省隐藏、各挂 1 个 click",
+      !!prev && !!next && prev.hidden === true && next.hidden === true
+        && (prev.listeners.click || []).length === 1
+        && (next.listeners.click || []).length === 1,
+      `prev=${!!prev} next=${!!next} hidden=${prev && prev.hidden}/${next && next.hidden} clicks=${(prev && prev.listeners.click || []).length}/${(next && next.listeners.click || []).length}`);
+
+    const saved = {
+      scrollWidth: hand.scrollWidth, clientWidth: hand.clientWidth, scrollLeft: hand.scrollLeft,
+      querySelector: hand.querySelector,
+    };
+    const rect = { left: 0, top: 0, right: 40, bottom: 60, width: 40, height: 60 };
+    hand.scrollWidth = 900; hand.clientWidth = 400; hand.scrollLeft = 0;
+    hand.querySelector = () => ({ getBoundingClientRect: () => rect });
+    try {
+      ui.syncHandNav();
+      check("U1-02c7 溢出时两侧键出现；到头置灰（左键初始就灰）",
+        prev.hidden === false && next.hidden === false
+          && prev.disabled === true && next.disabled === false,
+        `hidden=${prev.hidden}/${next.hidden} disabled=${prev.disabled}/${next.disabled}`);
+      const t0 = shimClock;
+      ui.scrollHand(1);
+      runFrame(t0);
+      check("U1-02c8 翻页起点不动（t=0 仍是原来的 scrollLeft）",
+        Math.round(hand.scrollLeft) === 0, `left=${hand.scrollLeft}`);
+      runFrame(t0 + 500);
+      check("U1-02c9 1s 匀减速：走到一半时间已走 87.5%（easeOutCubic 的 3×(40+0)=120 牌距）",
+        Math.abs(hand.scrollLeft - 105) < 1.5, `left=${hand.scrollLeft.toFixed(2)}`);
+      runFrame(t0 + 1000);
+      check("U1-02c10 到点正好停在 3 张牌距（120 = 3 × 40）",
+        Math.abs(hand.scrollLeft - 120) < 0.01, `left=${hand.scrollLeft}`);
+      ui.syncHandNav();
+      check("U1-02c11 滚到中间：两侧都可点",
+        prev.disabled === false && next.disabled === false,
+        `disabled=${prev.disabled}/${next.disabled}`);
+      hand.scrollLeft = 500;
+      ui.syncHandNav();
+      check("U1-02c12 滚到底：右键置灰",
+        next.disabled === true && prev.disabled === false,
+        `disabled=${prev.disabled}/${next.disabled}`);
+      hand.scrollWidth = 400;
+      ui.syncHandNav();
+      check("U1-02c13 不溢出：两侧都隐藏（浮层不占位）",
+        prev.hidden === true && next.hidden === true,
+        `hidden=${prev.hidden}/${next.hidden}`);
+    } finally {
+      hand.scrollWidth = saved.scrollWidth;
+      hand.clientWidth = saved.clientWidth;
+      hand.scrollLeft = saved.scrollLeft;
+      hand.querySelector = saved.querySelector;
+      ui.syncHandNav();
+    }
+    check("U1-02c14 翻页常量 = 1s / 3 张（用户口径）",
+      ui.HAND_SCROLL_MS === 1000 && ui.HAND_SCROLL_CARDS === 3,
+      `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS}`);
+  }
+
+  check("U1-02c15 五字牌名挂 `cname-long`（四字及以下不挂）",
+    (() => {
+      const long = ui.cardFaceNode(synthCard(1, "雌雄双股剑"));
+      const short = ui.cardFaceNode(synthCard(2, "南蛮入侵"));
+      const nameOf = (node) => Array.from(node.children).find(
+        (child) => String(child.className || "").split(/\s+/).includes("cname"));
+      return nameOf(long).classList.contains("cname-long")
+        && !nameOf(short).classList.contains("cname-long");
+    })(),
+    "五字 / 四字的 cname 类名");
+
   check("U1-02d CSS：可指定 = 5px 绿外圈、已选 = 4px 绿内圈、悬停浅绿、行动中 = 金框，当前 + 合法有绿角点",
     /\.seat\.targetable:not\(\.tsel\)\s*\{[^}]*0 0 0 5px var\(--ok\)/s.test(css)
       && /\.seat\.tsel::before\s*\{[^}]*inset 0 0 0 4px var\(--ok\)/s.test(css)
@@ -11177,270 +11274,53 @@ const actionButtonsState = () => ["btn-submit", "btn-cancel", "btn-end-phase", "
   ui.state.view = null;
 }
 
-/* ============ U2-04：提示区技能按钮组 + 选项按钮组（left column） ============
+/* ============ U2-04（2026-11-30 改判）：提示区不再铺技能按钮组 ============
  *
- * 判据（票面验收 / spec D5）：
- * - 询问里中文技能按钮可点，点后进入预发动清单 / 直提态 / 转化来源模式（与底部技能区
- *   同一动作，判据抽成一处 `skillOffer`）；被动 / 锁定技在组里但不可点；
- * - 多个技能同时可发动时并列、可换行、不重叠（flex 行 + wrap + gap；无绝对定位）；
- * - 雌雄双股剑的 `SELECT_OPTION` = 两个中文按钮（无手牌时引擎只发 `draw_one`，界面不补）；
- * - 鬼才改判窗口（`RESPOND` / `REJUDGE`，候选是手牌 `PlayCard`）只加**入口 + 说明**，
- *   选择仍是既有的「点手牌 → 提交」；清空零提交；
- * - 底部技能区三态 / 顺序 / 点击行为不变（U1-06 仍绿）。
+ * 用户口径：右侧技能区的按钮 + 高亮已经够用，**提示区里的可发动技能按钮与技能介绍一律不显示**。
+ * 判据只剩两条（负向）：`#t-prompt-skills` 恒空、`#t-skill-hints` 恒空——底部技能区照旧。
+ * 原来的「提示区按钮 = 底部同一动作 / 三态 / 鬼才只说明入口」那批用例随功能一起撤掉；
+ * 底部技能区的三态仍由 U1-06 守，选项按钮组仍由「雌雄 / 裸衣 / 花色」那批守。
  */
 
-const promptSkillButtons = () => Array.from($("t-prompt-skills").children).filter(
-  (node) => node.tagName === "BUTTON",
-);
-const promptSkillIds = () => promptSkillButtons().map(
-  (node) => node.getAttribute("data-skill-id"),
-);
-const promptSkill = (id) => promptSkillButtons().find(
-  (node) => node.getAttribute("data-skill-id") === id,
-);
 const clickNode = (node) => (node.listeners.click || []).forEach((fn) => fn({ target: node }));
 const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   (node) => node.tagName === "BUTTON",
 ).map((node) => node.getAttribute("data-skill-id"));
 
-/* ---- ① 多个技能同时可发动：并列 / 换行 / 不重叠 + 点它 = 底部同一动作 ---- */
 {
   const hand = synthCard(31, "杀");
-  const manifest = [{
-    name: "card", zones: ["hand"], min: 1, max: 1, order: 0,
-    pool: [{ when: [], options: ["31"] }],
-  }];
   const pending = {
     kind: "PLAY_PHASE", actor: 0, seq: 9420,
     prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
     legal_actions: [
       { kind: "ActivateSkill", skill_id: "hero.demo.alpha", answers_seq: 9420, picks: [], choices: [] },
-      { kind: "ActivateSkill", skill_id: "hero.demo.beta", answers_seq: 9420, picks: [], choices: [] },
-      { kind: "ActivateSkill", skill_id: "hero.demo.passive", answers_seq: 9420, picks: [], choices: [] },
-      { kind: "ActivateSkill", skill_id: "hero.demo.locked", answers_seq: 9420, picks: [], choices: [] },
       { kind: "EndPhase", answers_seq: 9420 },
     ],
-    candidate_index: {}, virtual_index: {}, option_seats: {}, context: null,
-    preactivations: { "hero.demo.flow": manifest, "hero.demo.lockedflow": manifest }, preactivation: [],
+    candidate_index: {}, virtual_index: {}, option_seats: {},
+    context: {
+      requirement: "出牌阶段：使用一张牌，或结束出牌阶段。",
+      skill_hints: [{ skill_id: "hero.demo.alpha", name: "甲技", requirement: "甲技的牌面逐字" }],
+    },
+    preactivations: {}, preactivation: [],
   };
-  const skill = (id, name, extra = {}) => ({
-    skill_id: id, name, skill_type: "NORMAL", locked: false, carrier: "HERO",
-    available: false, preactivated: false,
-    description: `${name}的描述。`, ui: { requirement: "", passive: false, convert_sources: [] },
-    ...extra,
-  });
   const view = synthView(pending);
   view.snapshot.self_hand = [hand];
-  view.skills = [
-    skill("hero.demo.alpha", "甲技", { available: true }),
-    skill("hero.demo.beta", "乙技", { available: true }),
-    skill("hero.demo.flow", "流程技", { available: true, preactivated: true }),
-    skill("hero.demo.convert", "转化技", { ui: { requirement: "", passive: false, convert_sources: [31] } }),
-    skill("hero.demo.passive", "被动技", { available: true, ui: { requirement: "", passive: true, convert_sources: [] } }),
-    skill("hero.demo.locked", "锁定技", { available: true, locked: true }),
-    skill("hero.demo.lockedflow", "锁定转化技", { available: true, locked: true }),
-    skill("hero.demo.off", "不可用技"),
-  ];
+  view.skills = [{
+    skill_id: "hero.demo.alpha", name: "甲技", skill_type: "NORMAL", locked: false,
+    carrier: "HERO", available: true, preactivated: false,
+    description: "甲技的描述。", ui: { requirement: "甲技的牌面逐字", passive: false, convert_sources: [] },
+  }];
   ui.state.view = view;
   ui.state.sessionId = null;
   ui.resetSelection();
   ui.renderTable();
   ui.renderPending(view);
-
-  const shown = "hero.demo.alpha,hero.demo.beta,hero.demo.flow,hero.demo.convert,hero.demo.passive,hero.demo.locked,hero.demo.lockedflow";
-  check("U2-04a 提示区技能组 = 这条询问给了入口的技能（中文名、服务端顺序；不可用技不出现）",
-    promptSkillIds().join(",") === shown
-      && promptSkillButtons().every((node) => {
-        const entry = view.skills.find((item) => item.skill_id === node.getAttribute("data-skill-id"));
-        return !!entry && node.textContent === entry.name && node.parentNode === $("t-prompt-skills");
-      })
-      && !promptSkill("hero.demo.off"),
-    `组=${JSON.stringify(promptSkillIds())} 文本=${JSON.stringify(promptSkillButtons().map((node) => node.textContent))}`);
-
-  // CSS 是"并列 / 换行 / 不重叠"的机械判据（DOM 垫片没有布局引擎，与 U1-02c 同姿态）：
-  // flex 容器逐项排布 + wrap 换行 + gap 留缝；没有绝对定位 / 负 margin 能把按钮叠起来。
-  const groupCss = readFileSync("tools/sgs_web/static/style.css", "utf8");
-  check("U2-04b CSS：技能按钮组横向并列、可换行、留 gap（flex 项不重叠、无绝对定位 / 负 margin）",
-    /\.promptbar\s+\.prompt-skills\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap[^}]*gap:\s*calc\(6 \* var\(--dsu\)\)/s.test(groupCss)
-      && /\.promptbar\s+\.prompt-skills\s+\.skill\s*\{[^}]*flex:\s*0 0 auto/s.test(groupCss)
-      && !/\.promptbar\s+\.prompt-skills[^{]*\{[^}]*position:\s*absolute/s.test(groupCss)
-      && !/\.promptbar\s+\.prompt-skills[^{]*\{[^}]*margin[^;}]*-\d/s.test(groupCss),
-    `flex=${/\.promptbar\s+\.prompt-skills\s*\{[^}]*display:\s*flex/s.test(groupCss)} wrap=${/flex-wrap:\s*wrap/s.test(groupCss)}`);
-
-  check("U2-04c 点提示区「甲技」= 与底部同一动作（直提态：选中那条 ActivateSkill + 「将提交：发动【甲技】」）",
-    (() => {
-      clickNode(promptSkill("hero.demo.alpha"));
-      return ui.state.selectedOption === 0
-        && ui.renderKind(pending, pending.legal_actions) === "skill"
-        && $("t-choice").textContent.includes("将提交：发动【甲技】")
-        && $("btn-submit").disabled === false
-        && candidateRowButtons().length === 0;
-    })(),
-    `option=${ui.state.selectedOption} kind=${ui.renderKind(pending, pending.legal_actions)} choice="${$("t-choice").textContent}"`);
-
-  check("U2-04d 点提示区预发动技能「流程技」= 进入清单（与底部入口一致、零提交）",
-    (() => {
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      const before = calls.length;
-      clickNode(promptSkill("hero.demo.flow"));
-      // 票 08：预发动不开弹窗、也不改 `#t-prompt`；「现在第几步」住提示行（票 07 的模板层）。
-      // 票 16：步骤不再画成按钮 ⇒ 选牌步的控件区是空的（旧用例断的是"步骤条在"）。
-      return !!ui.state.preactivation
-        && ui.state.preactivation.skillId === "hero.demo.flow"
-        && $("t-dialog").hidden === true
-        && $("t-options").children.length === 0
-        && $("t-target-hint").textContent.includes("第 1/1 步")
-        && calls.length === before;
-    })(),
-    `pre=${ui.state.preactivation && ui.state.preactivation.skillId} hint="${$("t-target-hint").textContent}" calls=${calls.length}`);
-
-  check("U2-04e 点提示区转化技 = 切来源模式（再点退出，与底部入口一致）",
-    (() => {
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      clickNode(promptSkill("hero.demo.convert"));
-      const on = ui.state.convertSkill === "hero.demo.convert";
-      clickNode(promptSkill("hero.demo.convert"));
-      const off = ui.state.convertSkill === null;
-      return on && off;
-    })(),
-    `convertSkill=${ui.state.convertSkill}`);
-
-  // **被动技**仍只做说明（U1-06）；**锁定技要看这一问有没有它的候选**——有裸骨架候选的
-  // （【八阵】在【闪】窗口里）必须能点，没有的仍只做说明（用户实机报障 2026-11-06 之前
-  // 这里把两者一刀切，正是死路的来源）。锁定**转化**技走下一条用例。
-  check("U2-04f 被动技在组里但不可点（被动银灰、无 click）；有候选的锁定技可点 = 选中那条候选",
-    (() => {
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      const passive = promptSkill("hero.demo.passive");
-      const before = calls.length;
-      const option = ui.state.selectedOption;
-      clickNode(passive);
-      const passiveOk = !!passive && passive.disabled === true
-        && passive.classList.contains("passive")
-        && ui.state.selectedOption === option && calls.length === before;
-      const locked = promptSkill("hero.demo.locked");
-      const cached = ui.state.selectedOption;
-      clickNode(locked);
-      const wantIndex = view.pending.legal_actions.findIndex(
-        (action) => action.kind === "ActivateSkill" && action.skill_id === "hero.demo.locked",
-      );
-      const lockedOk = !!locked && locked.disabled === false
-        && locked.classList.contains("locked")
-        && ui.state.selectedOption === wantIndex && wantIndex >= 0
-        && $("t-choice").textContent.includes("将提交：发动【锁定技】");
-      ui.resetSelection();
-      void cached;
-      return passiveOk && lockedOk;
-    })(),
-    `passive=${promptSkill("hero.demo.passive").disabled} locked=${promptSkill("hero.demo.locked").disabled} option=${ui.state.selectedOption}`);
-
-  check("U2-04f2 锁定**转化**技（这一问下发了清单）可点 = 进入清单（锁定技按钮只做说明，不适用于锁定转化）",
-    (() => {
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      const node = promptSkill("hero.demo.lockedflow");
-      if (!node) return false;
-      const enabled = node.disabled !== true;
-      clickNode(node);
-      const entered = !!ui.state.preactivation
-        && ui.state.preactivation.skillId === "hero.demo.lockedflow";
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      return enabled && entered;
-    })(),
-    `disabled=${promptSkill("hero.demo.lockedflow") && promptSkill("hero.demo.lockedflow").disabled} pre=${ui.state.preactivation && ui.state.preactivation.skillId}`);
-
-  // 锁定转化（神关羽【武神】）：手牌区画**产物**牌面（单字【杀】+「转」），点它 =
-  // 进转化清单并预选来源牌 —— 锁定技没有"是否发动"，点牌就是"就用它"。
-  {
-    const source = {
-      ...synthCard(13, "无中生有"), suit: "heart", rank: 12, color: "red", type: "ex_nihilo",
-    };
-    const product = {
-      ...source, card_id: -23, name: "杀", type: "slash", display_name: "杀",
-      attribute: "火焰", kind: "transformed", virtual_sources: [13], source_cards: [source],
-      forced: true,
-    };
-    const wushenPending = {
-      kind: "PLAY_PHASE", actor: 0, seq: 9500,
-      prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
-      legal_actions: [{ kind: "EndPhase", answers_seq: 9500 }],
-      candidate_index: {}, virtual_index: {}, option_seats: {}, context: null,
-      preactivations: {
-        "hero.demo.wushen": [
-          { name: "card", zones: ["hand"], min: 1, max: 1, order: 0, pool: [{ when: [], options: ["13"] }] },
-          { name: "seat", min: 1, max: 1, order: 1, pool: [{ when: [], options: ["seat:1"] }] },
-        ],
-      },
-      preactivation: [],
-      transform_products: [product],
-    };
-    const wv = synthView(wushenPending);
-    wv.snapshot.self_hand = [source];
-    wv.skills = [{
-      skill_id: "hero.demo.wushen", name: "武神", skill_type: "NORMAL", locked: true,
-      carrier: "HERO", available: true, preactivated: false, description: "锁定转化。",
-      ui: { requirement: "", passive: false, convert_sources: [] },
-    }];
-    ui.state.view = wv;
-    ui.resetSelection();
-    ui.renderTable();
-    ui.renderPending(wv);
-    const handNode = $("t-hand").children[0];
-    // 垫片的 `className` 与 `classList` 不联动（见其它烟测注释）：子节点按 `className` 找。
-    const child = (cls) => Array.from(handNode.children).find(
-      (node) => String(node.className).split(/\s+/).includes(cls),
-    );
-    const corner = child("corner");
-    const cname = child("cname");
-    check("U2-04h 锁定转化的手牌画**产物**牌面（单字【杀】+「转」角标；身份仍是源牌 id）",
-      !!handNode
-        && handNode.getAttribute("data-card-id") === "13"
-        && handNode.classList.contains("attr-fire")
-        && !!corner && corner.textContent === "转"
-        && !!cname && cname.textContent === "杀"
-        && handNode.getAttribute("title").indexOf("无中生有") >= 0,
-      `id=${handNode && handNode.getAttribute("data-card-id")} corner=${corner && corner.textContent} name=${cname && cname.textContent}`);
-    clickNode(handNode);
-    check("U2-04h2 点它 = 进入转化清单且来源步已预选这张牌（不再弹「不能用于当前询问」）",
-      !!ui.state.preactivation
-        && ui.state.preactivation.skillId === "hero.demo.wushen"
-        && JSON.stringify(ui.state.preactivation.answers[0].values) === "[13]"
-        && ui.state.preactivation.cursor === 1
-        && !ui.state.lastRejectReason,
-      `skill=${ui.state.preactivation && ui.state.preactivation.skillId} answers=${ui.state.preactivation && JSON.stringify(ui.state.preactivation.answers[0])} reason="${ui.state.lastRejectReason}"`);
-    // 回到上一节的夹具（后面 U2-04g 起仍读同一个 view）。
-    ui.state.view = view;
-    ui.resetSelection();
-    ui.renderTable();
-    ui.renderPending(view);
-  }
-
-  check("U2-04g 底部技能区原样：顺序 / 全部技能 / 与提示区点出同一个选中项",
-    (() => {
-      const order = bottomSkillIds().join(",") === view.skills.map((item) => item.skill_id).join(",");
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      const bottom = Array.from($("t-skills").children).find(
-        (node) => node.getAttribute("data-skill-id") === "hero.demo.alpha");
-      clickNode(bottom);
-      const fromBottom = ui.state.selectedOption;
-      ui.resetSelection();
-      ui.renderTable();
-      ui.renderPending(view);
-      clickNode(promptSkill("hero.demo.alpha"));
-      return order && fromBottom === 0 && ui.state.selectedOption === fromBottom;
-    })(),
-    `底部=${JSON.stringify(bottomSkillIds())}`);
+  check("U2-04a 提示区不再铺可发动技能按钮与技能介绍（右侧技能区的按钮 + 高亮已够用）",
+    $("t-prompt-skills").children.length === 0
+      && $("t-skill-hints").textContent === ""
+      && bottomSkillIds().join(",") === "hero.demo.alpha"
+      && /甲技/.test($("t-skills").textContent),
+    `promptSkills=${$("t-prompt-skills").children.length} hints="${$("t-skill-hints").textContent}" bottom=${JSON.stringify(bottomSkillIds())}`);
   ui.resetSelection();
 }
 
@@ -11800,26 +11680,13 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.renderTable();
   ui.renderPending(view);
 
-  const entry = promptSkill("hero.simayi.guicai");
-  const hintNode = Array.from($("t-prompt-skills").children).find(
-    (node) => String(node.className || "").split(/\s+/).includes("prompt-skill-hint"));
-  const before = calls.length;
-  check("U2-04l 鬼才改判窗口：提示区只有一个只说明的「鬼才」入口（+ 选牌提示；无第二套选择）",
+  // 用户 2026-11-30：提示区不再铺技能按钮 —— 改判窗口的「鬼才」只说明入口也随之下线；
+  // 选择路径不变（点手牌 → 提交），下面 n/o/p/q 继续守。
+  check("U2-04l 提示区不再有「鬼才」入口按钮（技能按钮组整体下线）",
     ui.renderKind(pending, pending.legal_actions) === "picker"
-      && promptSkillIds().join(",") === "hero.simayi.guicai"
-      && !!entry && entry.getAttribute("data-window-entry") === "true"
-      && entry.disabled === false
-      && !!hintNode && /选一张牌/.test(hintNode.textContent) && /提交/.test(hintNode.textContent),
-    `kind=${ui.renderKind(pending, pending.legal_actions)} 组=${JSON.stringify(promptSkillIds())} entry=${entry && entry.getAttribute("data-window-entry")} hint="${hintNode && hintNode.textContent}"`);
-  check("U2-04m 点「鬼才」只写提示：不选中候选、不设焦点、不发请求（不是第二套选择方式）",
-    (() => {
-      clickNode(entry);
-      return ui.state.selectedOption === null
-        && ui.state.focusCardId === null
-        && calls.length === before
-        && /选一张牌/.test($("t-target-hint").textContent);
-    })(),
-    `option=${ui.state.selectedOption} focus=${ui.state.focusCardId} calls=${calls.length - before} hint="${$("t-target-hint").textContent}"`);
+      && $("t-prompt-skills").children.length === 0
+      && $("t-skill-hints").textContent === "",
+    `kind=${ui.renderKind(pending, pending.legal_actions)} 组=${$("t-prompt-skills").children.length} hints="${$("t-skill-hints").textContent}"`);
 
   const handChip = () => $("t-hand").children[0];
   check("U2-04n 点一张手牌 = 既有手选路径：焦点 + 提交可点 + 提交的就是那条改判候选",
@@ -11844,22 +11711,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     })(),
     `focus=${ui.state.focusCardId} calls=${calls.length} passHidden=${$("btn-pass").hidden}`);
 
-  // 界版【鬼才】的改判窗口含装备区（M6 票 14）：同一句提示必须对"一张牌"成立，
-  // 且入口仍按服务端 requirement 认领（不是只认标准版那句）。
-  const jieRequirement = "用一张牌，代替此判定牌";
-  pending.context = { ...pending.context, requirement: jieRequirement };
-  view.skills[1].ui = { ...view.skills[1].ui, requirement: jieRequirement };
-  ui.renderTable();
-  ui.renderPending(view);
-  const jieEntry = promptSkill("hero.simayi.guicai");
-  const jieHint = Array.from($("t-prompt-skills").children).find(
-    (node) => String(node.className || "").split(/\s+/).includes("prompt-skill-hint"));
-  check("U2-04l2 界版【鬼才】（候选含装备区）同样认领只说明入口，提示对「一张牌」成立",
-    !!jieEntry && jieEntry.getAttribute("data-window-entry") === "true"
-      && !!jieHint && /选一张牌/.test(jieHint.textContent)
-      && !/一张手牌/.test(jieHint.textContent)
-      && /提交/.test(jieHint.textContent),
-    `entry=${jieEntry && jieEntry.getAttribute("data-window-entry")} hint="${jieHint && jieHint.textContent}"`);
+  // 界版【鬼才】入口的用例随提示区按钮组一起下线（同一个 `data-window-entry` 按钮已不存在）。
 
   // 提交路径：一次 POST、载荷就是那条 SubstituteJudgeCard（400 由拦截器注入，不依赖真引擎）。
   // 走 `submitAction` 入口而不是 DOM 事件：按钮的监听器会把 MouseEvent 当"选择快照"
@@ -14691,28 +14543,35 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
 
   // 几何：牌面宽 = 88 设计单位、高 = 124；缝隙 / 行内边距 / 正文边距是 px。
   // 1920（--dsu 1.2）与 1280（0.8）两个视口都要放得下 5 张 + 两行。
-  const windowMatch = /\.dialog-window\s*\{[^}]*width:\s*min\((\d+)px,\s*66%\)/s.exec(css);
+  const windowMatch = /\.dialog-window\s*\{[^}]*width:\s*min\((\d+)px,\s*\d+%\)/s.exec(css);
   const windowMax = Number(windowMatch && windowMatch[1]);
+  const cardW = Number((/--card-w:\s*(\d+)\s*;/.exec(css) || [])[1]);
+  const cardH = Number((/--card-h:\s*(\d+)\s*;/.exec(css) || [])[1]);
   const fit = (width, height) => {
     const dsu = width / 1600;
     const windowWidth = Math.min(windowMax, width * (1 - 0.08) * 0.66);
-    const neededWidth = 5 * 88 * dsu + 4 * 6 + 2 * 9 + 2 * 14;
-    const rowHeight = 124 * dsu + 13 * 1.65 + 6 + 2 * 7 + 2;
+    const neededWidth = 5 * cardW * dsu + 4 * 6 + 2 * 9 + 2 * 14;
+    const rowHeight = cardH * dsu + 13 * 1.65 + 6 + 2 * 7 + 2;
     const neededHeight = 2 * rowHeight + 10 + (12 + 16) + (15 * 1.65 + 2 * 9 + 1);
     const availHeight = (height * (1 - 0.062 - 0.275) - 0.04 * width) * 0.96;
     return {
       dsu, windowWidth, neededWidth, neededHeight, availHeight,
-      ok: neededWidth <= windowWidth && neededHeight <= availHeight,
+      fitsWidth: neededWidth <= windowWidth,
+      fitsHeight: neededHeight <= availHeight,
     };
   };
   const at1080 = fit(1920, 1080);
   const at720 = fit(1280, 720);
-  check("U2-07c 对话框容得下 X = 5 张满卡面：1920×1080 与 1280×720 的宽 / 高都够（行高预留 124）",
+  // 卡面 2026-11-30 从 88 放大到 114：**宽度**两个视口都必须放得下 5 张（窗 680 → 780）；
+  // 高度 1080p 仍不用滚；720p 两行 161 卡面比可视区高约 17px —— 由 `.modal-body` 的
+  // `overflow-y: auto` 兜住（不裁、不缩卡面），这是"卡面变大"换来的已知代价。
+  check(`U2-07c 对话框容得下 X = 5 张满卡面（行高 ${cardH}）：1920 / 1280 的**宽**都够；1080p 高够，720p 正文滚动`,
     !!windowMatch
-      && /\.card\.face\s*\{[^}]*width:\s*calc\(88 \* var\(--dsu\)\);\s*height:\s*calc\(124 \* var\(--dsu\)\)/s.test(css)
-      && /\.arrange-cards\s*\{[^}]*min-height:\s*calc\(124 \* var\(--dsu\)\)/s.test(css)
+      && /\.card\.face\s*\{[^}]*width:\s*calc\(var\(--card-w\) \* var\(--dsu\)\);\s*height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
+      && /\.arrange-cards\s*\{[^}]*min-height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
       && !/\.arrange-card\s*\{[^}]*(?:width|height|flex-basis):/s.test(css)
-      && at1080.ok && at720.ok,
+      && /\.modal-body\s*\{[^}]*overflow-y:\s*auto/s.test(css)
+      && at1080.fitsWidth && at720.fitsWidth && at1080.fitsHeight,
     `window=${windowMatch && windowMax}px 1080p=${JSON.stringify(at1080)} 720p=${JSON.stringify(at720)}`);
 
   /* ---- ② 出口语义按引擎实际候选：无 Pass ⇒ 强制；有 Pass ⇒ 放弃也按当前排列 ---- */
@@ -31086,14 +30945,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
   ui.renderTable();
   ui.renderPending(lijianView);
-  lijianView.pending.context.skill_hints = [
-    { name: "界离间", requirement: "弃一张牌，依次选择两名男性角色" },
-  ];
   ui.state.preactivation = null;
   ui.renderPending(lijianView);
-  // `#t-prompt-skills` 是渲染器按"真正给了入口的技能"铺的；这里直接种一颗残留（判据是 reset）。
-  // `#t-prompt-skills` 是渲染器按"真正给了入口的技能"铺的；这里直接种一颗残留子节点
-  // （判据是 reset 清不清它，垫片不解析 innerHTML，故用 appendChild 造真子节点）。
+  // 提示区技能组 / 技能文案自 2026-11-30 起不再由渲染器铺 —— 残留直接种节点（判据是 reset 清不清它）。
+  $("t-skill-hints").textContent = "【界离间】弃一张牌，依次选择两名男性角色";
   $("t-prompt-skills").appendChild(documentShim.createElement("button"));
   check("票 07-E0 前置：提示区确实有残留（技能串 / 页脚 / 描述 / 技能组）",
     $("t-skill-hints").textContent.length > 0 && $("t-choice").textContent.length > 0

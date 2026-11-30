@@ -464,17 +464,56 @@ function promptApplyWindowAsk(pending) {
 
 /* ------------------------------------------------------------ 游戏内编辑（最小面） */
 
-/** 当前可编辑的那一格：`{key, step, current}`；`null` = 现在没有可改的模板。 */
+/** 这一步**本来**会显示的那句问法（模板层缺键时的种子）：`Step.wording` → 通用文案。 */
+function promptStepFallbackAsk(pa, index) {
+  const step = pa && pa.steps ? pa.steps[index] : null;
+  const wording = step && typeof step.wording === "string" ? step.wording.trim() : "";
+  return wording || promptGenericStepText(step);
+}
+
+/** 这次询问**归属**的那条技能 id（主提示行那种一句 requirement 的询问用）。
+ *
+ * 只认服务端下发的 `pending.skill_id`（SKILL_ACTIVATION 的"是否发动"窗口）——别的询问
+ * （打出【闪】/ 弃牌窗口）不归属任何技能，就不给编辑入口，绝不去猜。
+ */
+function promptPendingSkillId(pending) {
+  if (!pending) return "";
+  const id = pending.skill_id;
+  return typeof id === "string" ? id : "";
+}
+
+/** 当前可编辑的那一格：`{key, step, current}`；`step === null` = 主提示行那句技能 ask。 */
 function promptEditTarget() {
   const pa = state.preactivation;
-  if (!pa || pa.cardEntry || !pa.skillId) return null;
-  if (!Number.isInteger(pa.cursor) || pa.cursor < 0 || pa.cursor >= pa.steps.length) return null;
-  const key = String(pa.skillId);
-  const entry = promptTemplateFor(key);
-  const step = pa.steps[pa.cursor].name;
-  const template = entry && entry.steps ? entry.steps[step] : null;
-  if (!template || typeof template.ask !== "string") return null;
-  return { key, step, current: template.ask };
+  if (pa && !pa.cardEntry && pa.skillId) {
+    if (!Number.isInteger(pa.cursor) || pa.cursor < 0 || pa.cursor >= pa.steps.length) return null;
+    const key = String(pa.skillId);
+    const entry = promptTemplateFor(key);
+    const step = pa.steps[pa.cursor].name;
+    const template = entry && entry.steps ? entry.steps[step] : null;
+    // 用户 2026-11-30：**没有模板的步骤也要能改**（种子 = 它现在显示的那句），否则
+    // prompts.json 没收录的技能（如【应援】）永远拿不到「改这段文案」。
+    const current = template && typeof template.ask === "string"
+      ? template.ask
+      : promptStepFallbackAsk(pa, pa.cursor);
+    return { key, step, current };
+  }
+  const skillId = promptPendingSkillId(state.view && state.view.pending);
+  if (!skillId) return null;
+  const entry = promptTemplateFor(skillId);
+  const override = entry && typeof entry.ask === "string" ? entry.ask : "";
+  const displayed = String(($("t-prompt") && $("t-prompt").textContent) || "").trim();
+  const current = override || displayed;
+  if (!current) return null;
+  return { key: skillId, step: null, current };
+}
+
+/** 主提示行的覆盖（`<skill_id>.ask`）：只在"这一问归属这条技能"时生效。 */
+function promptAskForPending(pending) {
+  const skillId = promptPendingSkillId(pending);
+  if (!skillId) return null;
+  const entry = promptTemplateFor(skillId);
+  return entry && typeof entry.ask === "string" && entry.ask ? entry.ask : null;
 }
 
 /** 覆盖层的深一层副本（`{key: {steps: {step: {ask, done}}}}`）：写一格不动其余。 */
@@ -503,14 +542,19 @@ function promptRepaint() {
 
 /** 写覆盖层的一格（键级叠加）并立刻重画当前询问。返回是否真的写下去了。 */
 function promptSaveOverride(key, step, field, text) {
-  if (!key || !step) return false;
+  if (!key) return false;
   const store = promptOverlayStorage();
   if (!store || typeof store.setItem !== "function") return false;
   const overlay = promptCloneOverlay();
   const entry = overlay[key] || (overlay[key] = {});
-  const steps = entry.steps || (entry.steps = {});
-  const template = steps[step] || (steps[step] = {});
-  template[field === "done" ? "done" : "ask"] = String(text);
+  if (step === null || step === undefined) {
+    // 主提示行的 ask（没有"步骤"这一格）：键级顶层字段。
+    entry.ask = String(text);
+  } else {
+    const steps = entry.steps || (entry.steps = {});
+    const template = steps[step] || (steps[step] = {});
+    template[field === "done" ? "done" : "ask"] = String(text);
+  }
   try {
     store.setItem(PROMPT_OVERLAY_KEY, JSON.stringify(overlay));
   } catch (error) {
@@ -555,7 +599,7 @@ function promptEditCurrent() {
   const target = promptEditTarget();
   if (!target) return false;
   const typed = typeof window.prompt === "function"
-    ? window.prompt(`改这段文案（${target.key} / ${target.step}）`, target.current)
+    ? window.prompt(`改这段文案（${target.key} / ${target.step || "主提示行"}）`, target.current)
     : null;
   if (typed === null || typed === undefined) return false;
   return promptSaveOverride(target.key, target.step, "ask", String(typed));
@@ -580,7 +624,7 @@ function promptWireEditor() {
   edit.type = "button";
   edit.className = "ghost";
   edit.textContent = "改这段文案";
-  edit.title = "只改当前这一步的问句（写进 localStorage['sgs.prompts']）";
+  edit.title = "只改当前这一步 / 当前技能主提示行的文案（写进 localStorage['sgs.prompts']）";
   edit.hidden = true;
   edit.disabled = true;
   edit.addEventListener("click", () => {
