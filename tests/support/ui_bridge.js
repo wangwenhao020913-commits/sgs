@@ -108,6 +108,7 @@
     // 烟测要断"两处调的是同一个函数"（`scriptGraphDrawCount()` 的读数）、两档宽度下的几何
     // 不重叠（`scriptGraphLayout` 的纯函数面）、以及点节点 / 刷新 / 死路错误行的真路径。
     "scriptGraphRender", "scriptGraphLayout", "scriptGraphDrawCount", "SCRIPT_GRAPH_ICON_PX",
+    "SCRIPT_COMPACT_ICON", "SCRIPT_COMPACT_COLS",
     "SCRIPT_GRAPH_CELL_W", "SCRIPT_GRAPH_CELL_H", "SCRIPT_GRAPH_TITLE_H",
     "scriptGraphNodeState", "scriptGraphIconMarkup", "scriptGraphEdgeLabel",
     "scriptBoardShow", "scriptBoardRender", "scriptBoardRefresh", "scriptBoardEnterNode",

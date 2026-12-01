@@ -44,6 +44,26 @@ const SCRIPT_GRAPH_PAGE_PAD = 32;
 /** 悬浮卡的宽度（贴边时翻到节点的另一侧）。 */
 const SCRIPT_GRAPH_CARD_W = 360;
 
+/** 棋盘 compact（2026-12-02 剧本棋盘 UI 专项）：36 图标、不画标题、一屏 8 列、节点不缩放。
+ *
+ * 只有**棋盘语境**传 `compact`（`scriptBoardRender`）；编辑器不传，几何逐字节保持旧行为。
+ * 一屏 8 列 ⇒ 格宽 = 棋盘区宽 / 8，列数多于 8 时纸比视口宽、靠纸内拖拽（滚动已退役）。
+ */
+const SCRIPT_COMPACT_ICON = 36;
+const SCRIPT_COMPACT_COLS = 8;
+const SCRIPT_COMPACT_JITTER_X = 0.15;
+const SCRIPT_COMPACT_JITTER_Y = 0.12;
+
+/** 节点 id → 0..1 的确定性抖动（同一节点每次画都在同一个位置：不许 Math.random）。 */
+function scriptGraphJitter(text) {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ((hash >>> 0) % 1000) / 1000;
+}
+
 /** 房间类型 → 中文标签（房间里只存枚举值，标签是显示层的事）。 */
 const SCRIPT_GRAPH_KIND_LABELS = {
   story: "剧情战斗",
@@ -141,18 +161,35 @@ function scriptGraphLayout(spec) {
   const layer = source.layer || {};
   const rows = Math.max(1, Number(source.rows) || Number(layer.rows) || 1);
   const cols = Math.max(1, Number(source.cols) || Number(layer.cols) || 1);
-  const width = Math.max(
+  const compact = source.compact === true;
+  const requested = Math.max(
     SCRIPT_GRAPH_MIN_CELL_W + 2 * SCRIPT_GRAPH_PAD,
     Math.round(Number(source.width) || SCRIPT_GRAPH_DEFAULT_WIDTH),
   );
-  const inner = Math.max(SCRIPT_GRAPH_ICON_PX + 16, width - 2 * SCRIPT_GRAPH_PAD);
-  const cellW = Math.max(
-    SCRIPT_GRAPH_MIN_CELL_W,
-    Math.min(SCRIPT_GRAPH_CELL_W, Math.floor(inner / cols)),
-  );
-  const cellH = SCRIPT_GRAPH_CELL_H;
-  const left = Math.max(SCRIPT_GRAPH_PAD, Math.round((width - cellW * cols) / 2));
-  const top = SCRIPT_GRAPH_PAD;
+  const requestedHeight = Math.max(200, Math.round(Number(source.height) || 600));
+  const inner = Math.max(SCRIPT_GRAPH_ICON_PX + 16, requested - 2 * SCRIPT_GRAPH_PAD);
+  let width = requested;
+  let cellW;
+  let cellH;
+  let left;
+  let top;
+  if (compact) {
+    /* 一屏 8 列：格宽 = 棋盘区宽 / 8；行高 = 棋盘区高 / 行数（节点 36 不缩放）。 */
+    const visible = Math.max(1, Math.min(SCRIPT_COMPACT_COLS, cols));
+    cellW = Math.max(SCRIPT_COMPACT_ICON + 10, Math.floor((requested - 2 * SCRIPT_GRAPH_PAD) / visible));
+    cellH = Math.max(SCRIPT_COMPACT_ICON + 22, Math.floor((requestedHeight - 2 * SCRIPT_GRAPH_PAD) / rows));
+    left = SCRIPT_GRAPH_PAD;
+    top = SCRIPT_GRAPH_PAD;
+    width = SCRIPT_GRAPH_PAD * 2 + cols * cellW;
+  } else {
+    cellW = Math.max(
+      SCRIPT_GRAPH_MIN_CELL_W,
+      Math.min(SCRIPT_GRAPH_CELL_W, Math.floor(inner / cols)),
+    );
+    cellH = SCRIPT_GRAPH_CELL_H;
+    left = Math.max(SCRIPT_GRAPH_PAD, Math.round((width - cellW * cols) / 2));
+    top = SCRIPT_GRAPH_PAD;
+  }
 
   const boxes = new Map();
   for (const node of nodes) {
@@ -160,22 +197,30 @@ function scriptGraphLayout(spec) {
     const row = Math.max(0, Math.min(rows - 1, Number(node.row) || 0));
     const cellX = left + col * cellW;
     const cellY = top + row * cellH;
+    const jitterX = (scriptGraphJitter(`${node.id}:jit`) - 0.5) * 2 * SCRIPT_COMPACT_JITTER_X;
+    const jitterY = (scriptGraphJitter(`${node.id}:jit:y`) - 0.5) * 2 * SCRIPT_COMPACT_JITTER_Y;
+    const iconPx = compact ? SCRIPT_COMPACT_ICON : SCRIPT_GRAPH_ICON_PX;
     boxes.set(node.id, {
       id: node.id,
       row,
       col,
+      compact,
       cellX,
       cellY,
       cellW,
       cellH,
       titleX: cellX,
       titleY: cellY,
-      titleW: cellW,
-      titleH: SCRIPT_GRAPH_TITLE_H,
-      iconX: cellX + Math.round((cellW - SCRIPT_GRAPH_ICON_PX) / 2),
-      iconY: cellY + SCRIPT_GRAPH_TITLE_H + SCRIPT_GRAPH_TITLE_GAP,
-      iconW: SCRIPT_GRAPH_ICON_PX,
-      iconH: SCRIPT_GRAPH_ICON_PX,
+      titleW: compact ? 0 : cellW,
+      titleH: compact ? 0 : SCRIPT_GRAPH_TITLE_H,
+      iconX: compact
+        ? cellX + Math.round((cellW - iconPx) / 2 + jitterX * cellW)
+        : cellX + Math.round((cellW - iconPx) / 2),
+      iconY: compact
+        ? cellY + Math.round((cellH - iconPx) / 2 + jitterY * cellH)
+        : cellY + SCRIPT_GRAPH_TITLE_H + SCRIPT_GRAPH_TITLE_GAP,
+      iconW: iconPx,
+      iconH: iconPx,
     });
   }
 
@@ -204,6 +249,7 @@ function scriptGraphLayout(spec) {
     cellH,
     top,
     left,
+    compact,
     nodes: Array.from(boxes.values()),
     lines,
   };
@@ -270,6 +316,7 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
 
   const title = document.createElement("span");
   title.className = "script-node-title";
+  if (box.compact) title.hidden = true;
   title.textContent = name;
   title.style.position = "absolute";
   title.style.left = `${box.titleX - box.cellX}px`;
@@ -297,7 +344,11 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
   icon.innerHTML = glyph.markup;
   button.appendChild(icon);
 
-  cell.appendChild(title);
+  if (box.compact) {
+    cell.classList.add("script-node-compact");
+  } else {
+    cell.appendChild(title);
+  }
   cell.appendChild(button);
 
   if (handlers) {
@@ -347,7 +398,8 @@ function scriptGraphRender(container, spec) {
   container.innerHTML = "";
   container.setAttribute("data-graph-mode", mode);
   container.style.position = "relative";
-  container.style.height = `${layout.height}px`;
+  container.style.height = layout.compact ? "100%" : `${layout.height}px`;
+  container.setAttribute("data-graph-compact", layout.compact ? "1" : "0");
 
   const edgeLayer = document.createElement("div");
   edgeLayer.className = "script-graph-edges";
@@ -503,9 +555,12 @@ function scriptBoardRender() {
   } else {
     scriptBoardHint("点一个可走的节点推进（可到达集来自服务端，前端不重算）。");
   }
+  const stageBox = stage ? stage.getBoundingClientRect() : null;
   const drawn = scriptGraphRender(graph, {
     mode: "board",
+    compact: true,
     layer,
+    height: Math.max(240, Math.round((stageBox && stageBox.height) || 640)),
     nodes: board.nodes || [],
     edges: board.edges || [],
     width: scriptGraphWidth(graph),
@@ -514,7 +569,7 @@ function scriptBoardRender() {
     onNodeClick: scriptBoardEnterNode,
   });
   if (stage && drawn) {
-    stage.style.height = `${drawn.layout.rows * SCRIPT_GRAPH_CELL_H + SCRIPT_GRAPH_PAD * 2}px`;
+    stage.setAttribute("data-graph-compact", "1");
   }
   return drawn;
 }

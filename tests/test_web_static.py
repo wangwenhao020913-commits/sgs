@@ -11113,13 +11113,13 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
 
     1. 两栏是**同一个 flex 行**里的兄弟：`.board-body { display: flex }`（不是 column），
        先 `#script-board-main`（弹性）后 `#script-hud`（定宽）；
-    2. HUD 的宽是字面 `flex: 0 0 calc(300 * var(--dsu))`——判据落在规则体上，不是"某个类存在"；
+    2. HUD 的宽是字面 `flex: 0 0 calc(390 * var(--dsu))`（2026-12-02 剧本棋盘 UI 专项：
+       出战 2×2 要放下，300 不够）——判据落在规则体上，不是"某个类存在"；
        且 HUD 的各行 / 各格用固定高度，**没有随背包 / 遗物数量变的百分比高度**；
-    3. 棋盘 stage 的高由**棋盘体自己的行数**给出：JS 里是一条 `rows * 格高 + 内边距` 的表达式
-       （`script-board.js` 用 `scriptGraphLayout` 已经算出的行数），CSS 里 `.script-board-stage`
-       不写高度、不读 `vh` / `vw`；
-    4. 放不下时**只有棋盘区滚**：`.design-canvas .board-stage-scroll` 是 `overflow-y: auto`，
-       而且它登记在滚动区表里（spec A4：未登记即红）。
+    3. 棋盘 stage **填满**容器（`height: 100%`）：一屏 8 列、节点不缩放，放不下靠**纸内拖拽**；
+    4. 棋盘区**不再滚**：`.design-canvas .board-stage-scroll` 是 `overflow: hidden`，
+       且**不**在滚动区表里（滚动退役，表与 CSS 必须一致）；
+    5. 渲染器只在棋盘语境走 `compact`（编辑器默认逐字节不变）。
     """
     html = INDEX_HTML.read_text(encoding="utf-8")
     builder = _TreeBuilder()
@@ -11157,8 +11157,8 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
         f"棋盘是弹性栏（HUD 定宽、棋盘吃剩下的宽）：{main_rule}"
     )
     hud_rule = _css_rule(".design-canvas .board-hud")
-    assert re.search(r"flex:\s*0 0 calc\(300 \* var\(--dsu\)\)", hud_rule), (
-        f"HUD 的宽必须是字面 300dsu（不是弹性宽度）：{hud_rule}"
+    assert re.search(r"flex:\s*0 0 calc\(390 \* var\(--dsu\)\)", hud_rule), (
+        f"HUD 的宽必须是字面 390dsu（不是弹性宽度）：{hud_rule}"
     )
     assert not re.search(r"flex:\s*1", hud_rule), f"HUD 不许吃剩余宽度：{hud_rule}"
     assert not _VH_VW_GEOMETRY.search(hud_rule), f"HUD 的几何不许读视口：{hud_rule}"
@@ -11190,33 +11190,34 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
     assert not _VH_VW_GEOMETRY.search(stage_rule), (
         f"stage 的高度不许读视口单位（不是 16:9 / 视口比例）：{stage_rule}"
     )
-    assert not re.search(r"(?:^|;)\s*height\s*:", stage_rule), (
-        f"stage 的高度由 JS 按行数给，CSS 不写死：{stage_rule}"
+    assert re.search(r"height:\s*100%;", stage_rule), (
+        f"stage 填满棋盘区（一屏 8 列、放不下靠纸内拖拽）：{stage_rule}"
     )
     board_js = _BOARD_JS.read_text(encoding="utf-8")
     assert "script-board-stage" in board_js, "stage 的落点由棋盘脚本管（没有第二个宿主）"
-    assert re.search(r"style\.height = `\$\{[^`]*\brows\b\s*\*[^`]*\+[^`]*\}px`", board_js), (
-        "stage 的高度必须是一条行数表达式（`rows * … + …`），不是视口比例"
+    assert "SCRIPT_COMPACT_ICON = 36" in board_js and "SCRIPT_COMPACT_COLS = 8" in board_js, (
+        "compact 的两个定值（36 图标 / 一屏 8 列）必须是具名常量"
     )
+    assert "compact: true" in board_js, "只有棋盘语境给渲染器传 compact（编辑器默认不变）"
 
     scroll_rule = _css_rule(".design-canvas .board-stage-scroll")
-    assert re.search(r"overflow-y:\s*auto", scroll_rule), (
-        f"棋盘放不下时只有这一条滚动区：{scroll_rule}"
+    assert re.search(r"overflow:\s*hidden", scroll_rule), (
+        f"棋盘区滚动退役（一屏 8 列 + 纸内拖拽）：{scroll_rule}"
     )
-    assert ".design-canvas .board-stage-scroll" in _SCROLL_CONTAINERS, (
-        "棋盘内滚区必须登记进票 02 的滚动区表（spec A4：未登记即红）"
+    assert ".design-canvas .board-stage-scroll" not in _SCROLL_CONTAINERS, (
+        "滚动已退役的棋盘区**不许**留在滚动区表里（表与 CSS 必须一致）"
     )
 
 
 def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() -> None:
-    """整备面住在**面板窗的挂载区**（票 05 改的**唯一**前提）：24 格 = **3×8**、遗物栏 ≤6、铜钱 HUD。
+    """整备面住在**面板窗的挂载区**（票 05 改的**唯一**前提）：24 格 = **4×6**、遗物栏 ≤6、铜钱 HUD。
 
     票 22 写这条时整备面还是 `#view-script-board` 正文里的一段；票 05 把它搬进面板窗
     （HUD 的「背包」键打开，M 档）。故这里**只换"住在哪"这个前提**——八个挂载点不再待在
     棋盘视图的 `<main>` 里，而是与节点面一起住在窗的寄存格 `#board-window-stash` 里
     （仍在**所有 `<main>` 之外**，与窗壳同一个姿势：不会随哪个 view 的显隐被藏掉）。
-    judged 项一条都不松：`data-rows="3"` / `data-cols="8"` / CSS `repeat(8` / 24 / 8 / 3 / 6
-    四个常量 / 出战徽标写法全部原样保留。
+    judged 项（2026-12-02 改档）：`data-rows="6"` / `data-cols="4"` / CSS `repeat(4` /
+    24 / 4 / 6 / 6 四个常量 / 出战徽标写法。
     """
     html = INDEX_HTML.read_text(encoding="utf-8")
     board_start = html.index('id="view-script-board"')
@@ -11230,8 +11231,8 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         'id="script-loadout-coins"',
         'id="btn-script-loadout-discard"',
         'id="script-face"',
-        'data-rows="3"',
-        'data-cols="8"',
+        'data-rows="6"',
+        'data-cols="4"',
     )
     for needle in needles:
         assert needle not in view, (
@@ -11255,20 +11256,20 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         "script-face",
     ):
         assert element_id in stash_ids, f"整备 / 节点面的挂载点缺件：{element_id}"
-    for needle in ('data-rows="3"', 'data-cols="8"'):
+    for needle in ('data-rows="6"', 'data-cols="4"'):
         assert needle in html, f"整备面 3×8 的静态标注缺件：{needle}"
     assert html.index('id="board-window-stash"') > html.rindex("</main>"), (
         "寄存格仍在**所有 <main> 之外**（与窗壳同一个姿势；否则会被 display:none 的祖先藏掉）"
     )
 
     grid = _css_rule(".script-loadout-grid")
-    assert "repeat(8" in grid, f"24 格是 8 列 × 3 行（判据在 CSS 的这一行）：{grid}"
+    assert "repeat(4" in grid, f"24 格是 4 列 × 6 行（判据在 CSS 的这一行）：{grid}"
 
     source = _loadout_source()
     for needle in (
         "const SCRIPT_BACKPACK_SLOTS = 24;",
-        "const SCRIPT_LOADOUT_COLS = 8;",
-        "const SCRIPT_LOADOUT_ROWS = 3;",
+        "const SCRIPT_LOADOUT_COLS = 4;",
+        "const SCRIPT_LOADOUT_ROWS = 6;",
         "const SCRIPT_RELIC_SLOTS = 6;",
         'scriptNode("span", "script-slot-badge", equipped ? "出战" : "")',
     ):
@@ -11343,9 +11344,12 @@ def test_event_option_grey_state_and_reason_are_read_from_the_server_payload() -
     )
 
 
-_PANEL_WINDOW_SIZES = {"S": (480, 300), "P": (480, 380), "M": (800, 560), "L": (1180, 700)}
+_PANEL_WINDOW_SIZES = {
+    "S": (480, 300), "P": (480, 380), "M": (800, 560), "L": (1180, 700), "R": (640, 392),
+}
 """面板窗的登记档位（字面 dsu）：S / M / L 是 ui-one-screen 票 02 的三档（spec §2.2 / A2）；
-P 480×380 是 M7 打磨批后续新增的第四档 = 选择技能的候选窗（3 张上下排的价值表卡面）。"""
+P 480×380 是 M7 打磨批后续新增的第四档；R 640×392 是 2026-12-02 剧本棋盘 UI 专项新增的
+选卡档（3 张卡横排，带 `data-count`）。"""
 
 
 def test_the_settle_dialogs_share_the_ticket_20_modal_shell() -> None:
@@ -11566,7 +11570,10 @@ def test_the_hero_detail_window_is_the_only_widened_modal() -> None:
         "S": (480, 300), "M": (800, 560), "L": (1180, 700),
     }, "`_PANEL_WINDOW_SIZES` 的 S / M / L 是本票的**禁改项**（票面判据）：详情窗不走这三档"
     assert _PANEL_WINDOW_SIZES.get("P") == (480, 380), (
-        "P 档 = 选择技能的候选窗（M7 打磨批后续：480×380，装 3 张上下排的卡）"
+        "P 档仍是 480×380（M7 打磨批的旧档；选卡已改用 R）"
+    )
+    assert _PANEL_WINDOW_SIZES.get("R") == (640, 392), (
+        "R 档 = 选卡窗（2026-12-02：640×392，3 张横排）"
     )
     for size in _PANEL_WINDOW_SIZES:
         body = _css_rule(f'.pw[data-size="{size}"]')
@@ -11770,10 +11777,6 @@ _SCROLL_CONTAINERS = {
     ".pw-body": "面板窗正文槽：窗高按 data-size 档位写死，正文超出由它自己滚（split 布局时改由列表滚）",
     ".design-canvas .skilllist": "开局页右栏技能全文区：描述原样印、再长也只在这块里滚（表 C 的判据）",
     ".design-canvas .pool-chips": "开局页左栏将池摘要的武将名块：名字多时在这块里滚，不改变两栏版式",
-    ".design-canvas .board-stage-scroll": (
-        "棋盘页的棋盘区：stage 高 = 行数 × 格高 + 内边距（自伸缩），层数多到装不下时"
-        "只有这块滚，HUD 与顶栏不动（票 05 spec A7）"
-    ),
     ".design-canvas .hud-columns": (
         "棋盘右侧三栏（遗物 / 副本全局技能 / 标签）的共用容器：遗物 6 格与剧本级技能 ≤2 是"
         "固定格数，标签数量由库里的规则条数决定；三栏区吃读数区与动作区剩下的高度、超出时"
@@ -11795,10 +11798,6 @@ _SCROLL_CONTAINERS = {
     ),
     ".script-values-list": (
         "技能价值表的格子列表：顶部筛选区固定，225 格技能 + 6 条遗物只在这块里滚（票 02）"
-    ),
-    ".script-pick-list": (
-        "选择技能的候选列表：固定 P 窗下一列放 3 张卡（不滚），多于 3 张才在这条列表里滚"
-        "（M7 打磨后续；候选张数只改 `data-count`，不改窗的档位）"
     ),
 }
 """滚动区登记表（spec A4）：`style.css` 里每个 `overflow-y: auto` 都必须在这里登记。
@@ -13263,9 +13262,9 @@ def test_the_pick_dialog_fits_three_cards_and_the_backpack_hides_the_price() -> 
     assert "skillCardMountFx(equippedBox" in hud_render, "HUD 的 4 行也要装可见性闸门"
 
     pick = _function_source(source, "scriptSettlePickDialog")
-    assert 'size: "P"' in pick, "选择技能的弹窗固定 P 档（480×380，比 M 小）"
-    assert pick.count('size: "P"') == 1 and not re.search(r"size:\s*candidates", pick), (
-        "档位不随候选张数变（固定一处字面 P）"
+    assert 'size: "R"' in pick, "选择技能的弹窗固定 R 档（640×392，3 张横排）"
+    assert pick.count('size: "R"') == 1 and not re.search(r"size:\s*candidates", pick), (
+        "档位不随候选张数变（固定一处字面 R）"
     )
     assert 'layout: "pick"' in pick, "候选面要带自己的 `data-layout`（选卡布局的唯一开关）"
     assert 'script-pick-list' in pick and 'data-count' in pick, (
@@ -13274,22 +13273,20 @@ def test_the_pick_dialog_fits_three_cards_and_the_backpack_hides_the_price() -> 
     assert "skillCardMountFx(cards" in pick, "可见性闸门装在候选列表上（卡片是它的直接子节点）"
 
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    size_p = _css_rule('.pw[data-size="P"]')
-    assert re.search(r"width:\s*calc\(480 \* var\(--dsu\)\)", size_p), f"P 档宽 480dsu：{size_p}"
-    assert re.search(r"height:\s*calc\(380 \* var\(--dsu\)\)", size_p), f"P 档高 380dsu：{size_p}"
+    size_r = _css_rule('.pw[data-size="R"]')
+    assert re.search(r"width:\s*calc\(640 \* var\(--dsu\)\)", size_r), f"R 档宽 640dsu：{size_r}"
+    assert re.search(r"height:\s*calc\(392 \* var\(--dsu\)\)", size_r), f"R 档高 392dsu：{size_r}"
     body = _css_rule('.pw-body[data-layout="pick"]')
-    assert "display: flex" in body and "flex-direction: column" in body
-    assert "justify-content: center" in body, "单张候选在正文槽里居中"
+    assert "display: flex" in body and re.search(r"flex-direction:\s*row", body)
+    assert "justify-content: center" in body, "候选横向居中"
     box = _css_rule(".script-pick-list")
-    assert re.search(r"flex-direction:\s*column", box), "多个技能上下排（一个技能一行）"
-    assert re.search(r"max-height:\s*calc\(252 \* var\(--dsu\)\)", box), (
-        "候选列表只留 3 张卡的高度：3 张不滚、多于 3 张才在列表里滚"
+    assert re.search(r"flex-direction:\s*row", box), "多个技能横排（一张一列）"
+    assert "max-height" not in box and "overflow-y" not in box, (
+        f"横排不滚：1/2/3 张都在 R 窗里放下：{box}"
     )
-    assert re.search(r"overflow-y:\s*auto", box), "多于 3 张才在这个列表里滚"
     card = _css_rule(".script-pick-list > .script-pick")
-    assert re.search(r"width:\s*100%", card), "卡宽撑满正文槽（与价值表格子同形，不写死 px）"
-    assert "min-height" not in card and "flex:" not in card, (
-        f"卡的大小交给价值表那一份卡面（不许在选卡宿主上另写死尺寸）：{card}"
+    assert "width: 100%" not in card and "width:" not in card, (
+        f"卡宽交给价值表那一份卡面（不许在选卡宿主上写死宽度）：{card}"
     )
 
 
@@ -13337,10 +13334,11 @@ def _by_class(node: dict, name: str) -> list[dict]:
 
 
 def test_the_backpack_panel_opens_bigger_and_the_hud_equip_rows_stack() -> None:
-    """用户 2026-12-01 第三轮：背包详情页放大（L 档）；HUD 出战槽一行一个（卡面同价值表）。
+    """用户 2026-12-01 第三轮：背包详情页放大（L 档）；HUD 出战槽 2×2（卡面同价值表）。
 
     - `scriptBoardWindowOpen` 缺省 M（节点面），整备面显式传 `size: "L"`；
-    - `.hud-equip` 是**单列**栅格（一行一个技能）、行高写死；每格画成价值表那一格。
+    - `.hud-equip` 是 **2 列**栅格（2×2）、行高写死；每格画成价值表那一格。
+      （2026-12-02 剧本棋盘 UI 专项：HUD 加宽到 390dsu，出战从单列改两列。）
     """
     board = (STATIC_DIR / "script-board.js").read_text(encoding="utf-8")
     opener = _function_source(board, "scriptBoardWindowOpen")
@@ -13350,8 +13348,8 @@ def test_the_backpack_panel_opens_bigger_and_the_hud_equip_rows_stack() -> None:
 
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     equip = _css_rule(".design-canvas .hud-equip")
-    assert re.search(r"grid-template-columns:\s*1fr;", equip), (
-        f"HUD 出战槽必须一行一个（单列栅格）：{equip}"
+    assert re.search(r"grid-template-columns:\s*repeat\(2", equip), (
+        f"HUD 出战槽必须 2 列（2×2）：{equip}"
     )
     assert re.search(r"grid-auto-rows:\s*calc\(", equip), "行高写死（HUD 固定几何）"
 

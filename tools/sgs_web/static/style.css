@@ -2662,6 +2662,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .pw[data-size="S"] { width: calc(480 * var(--dsu)); height: calc(300 * var(--dsu)); }
 /* P = 选择技能的候选窗（M7 打磨批后续；用户 2026-12-01：比 M 小、装 3 张上下排的卡）。 */
 .pw[data-size="P"] { width: calc(480 * var(--dsu)); height: calc(380 * var(--dsu)); }
+.pw[data-size="R"] { width: calc(640 * var(--dsu)); height: calc(392 * var(--dsu)); }
 .pw[data-size="M"] { width: calc(800 * var(--dsu)); height: calc(560 * var(--dsu)); }
 .pw[data-size="L"] { width: calc(1180 * var(--dsu)); height: calc(700 * var(--dsu)); }
 .pw-head {
@@ -2766,14 +2767,14 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .design-canvas .board-main .row { flex: 0 0 auto; }
 .design-canvas .board-hud {
-  flex: 0 0 calc(300 * var(--dsu));
+  flex: 0 0 calc(390 * var(--dsu));
   display: flex; flex-direction: column;
   gap: calc(10 * var(--dsu));
   min-height: 0; margin: 0;
 }
-/* 棋盘内滚区：stage 高 = 行数 × 格高 + 内边距（自伸缩），装不下时只有这块滚。 */
+/* 棋盘区：2026-12-02 起**不再滚**（一屏 8 列、节点不缩放，放不下靠纸内拖拽）。 */
 .design-canvas .board-stage-scroll {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
   padding-top: calc(8 * var(--dsu));
 }
 /* HUD 三行读数：固定行高，数量写在右边那一格。 */
@@ -2783,11 +2784,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
   height: calc(22 * var(--dsu)); font-size: var(--f12); color: var(--dim);
 }
 .design-canvas .hud-coins { font-size: var(--f17); font-weight: 700; color: var(--accent); }
-/* 出战 4 槽（用户 2026-12-01 第三轮）：**一行一个技能**、每行是一张技能价值表同形的卡
+/* 出战 4 槽（2026-12-02 剧本棋盘 UI 专项）：**2 列 × 2 行**、每格是一张技能价值表同形的卡
  * （`skill-card.js:skillCardPaint`；格子数固定、行高写死，数量只改格里的字）。
- * 卡面形状 / 字号 / 内边距全在 `.skill-card` 上，这里只留"一行一个"的几何与空槽样式。 */
+ * HUD 加宽到 390dsu 就是为了两列 158.8dsu 的卡放得下。 */
 .design-canvas .hud-equip {
-  flex: 0 0 auto; display: grid; grid-template-columns: 1fr;
+  flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-rows: calc(72 * var(--dsu)); gap: calc(8 * var(--dsu));
 }
 .design-canvas .hud-equip-cell {
@@ -2797,9 +2798,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
   font-size: var(--f12);
 }
 .design-canvas .hud-equip-cell[data-empty="1"] { border-style: dashed; color: #9a9188; }
-/* 遗物 6 格：3×2 固定栅格（空也画一格），行高写死。 */
+/* 遗物 6 格：2×3 固定栅格（空也画一格），行高写死。 */
 .design-canvas .hud-relics {
-  flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-rows: calc(30 * var(--dsu)); gap: calc(8 * var(--dsu));
 }
 .design-canvas .hud-relic {
@@ -2858,7 +2859,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .hud-actions #btn-script-board-exit { text-align: center; }
 
 /* stage 的高度由 JS 按行数写内联（见上一条注释）；CSS 只给定位，不写高度。 */
-.script-board-stage { position: relative; }
+.script-board-stage { position: relative; height: 100%; }
 .script-board-graph { position: relative; width: 100%; min-height: 120px; }
 .script-graph-edges, .script-graph-nodes { position: absolute; inset: 0; }
 /* 连线层不吃指针：悬停 / 点击都落在节点按钮上。 */
@@ -2948,13 +2949,13 @@ button.avatar-skill:hover { border-color: var(--accent); }
  * ------------------------------------------------------------------------- */
 .script-loadout .row { margin-top: 6px; }
 .script-coins { font-weight: 600; color: #8a6a1f; }
-/* 24 格 = 8 列 × 3 行；出战槽常亮强调色边框是"上哪几格"的静态标记。
+/* 24 格 = 4 列 × 6 行；出战槽常亮强调色边框是"上哪几格"的静态标记。
  * M7 打磨批后续：有技能的一格 = 一张技能卡（`.skill-card`，价值表同一份卡面）；这里只留
  * 「背包格」自己的几何与三态（出战 / 空格 / 选中）。
  * 背包详情页开在 **L 窗**（1180×700）：8 列下每格 ~136dsu 宽、行高 84dsu——与技能价值表的
  * 格子同一档大小（用户 2026-12-01：背包详情页放大）。 */
 .script-loadout-grid {
-  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px; margin-top: 8px;
   grid-auto-rows: calc(84 * var(--dsu));
 }
@@ -3072,20 +3073,17 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-pick[disabled] { cursor: default; opacity: .55; }
 .script-pick-price { font-size: 12px; color: #8a6a1f; }
-/* 选择技能的弹窗（用户 2026-12-01 第三轮）：**固定 P 档**（480×380，比 M 800×560 小一圈；
- * 档位不随候选张数变）。候选**上下排**、一个技能一行：每张卡就是技能价值表那一格
- * （`.skill-card` 的同一份形状 / 字号 / 内边距，宽度撑满正文槽、高度由两行文字给）。
- *
- * 3 张正好装下（正文槽 252dsu，3 张 ≈ 216 + 两条 8dsu 间距），**不用滚轮**；1 选 1 = 同一张卡
- * 在正文槽里居中放；**多于 3 张**才在候选列表里滚（`max-height` = 正文槽高）。 */
+/* 选择技能的弹窗（2026-12-02 剧本棋盘 UI 专项）：**固定 R 档**（640×392）；
+ * 档位不随候选张数变。候选**横排**、一张一列：每张卡就是技能价值表那一格
+ * （`.skill-card` 的同一份形状 / 字号 / 内边距，宽度由卡自己给）。
+ * 1/2/3 张都居中放下，不滚；张数只写进 `data-count`。 */
 .pw-body[data-layout="pick"] {
-  display: flex; flex-direction: column; justify-content: center;
+  display: flex; flex-direction: row; justify-content: center;
 }
 .script-pick-list {
-  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
-  max-height: calc(252 * var(--dsu)); overflow-y: auto;
+  display: flex; flex-direction: row; gap: calc(8 * var(--dsu));
 }
-.script-pick-list > .script-pick { width: 100%; margin-top: 0; }
+.script-pick-list > .script-pick { margin-top: 0; }
 /* Boss「失去 4 条出战技能」= **自动落**，不是选项：这块没有按钮、不接点击。 */
 .script-lose {
   margin-top: 6px; padding: 8px 10px; border-radius: 10px; font-size: 12px;

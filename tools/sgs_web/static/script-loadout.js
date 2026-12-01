@@ -27,10 +27,10 @@
 
 /* ---------------------------------------------------------------- 常量 */
 
-/** 背包 24 格（服务端 `BACKPACK_SLOTS`）；以下三行是票 22 的硬几何判据。 */
+/** 背包 24 格（服务端 `BACKPACK_SLOTS`）；以下三行是 2026-12-02 起的硬几何判据（4×6）。 */
 const SCRIPT_BACKPACK_SLOTS = 24;
-const SCRIPT_LOADOUT_COLS = 8;
-const SCRIPT_LOADOUT_ROWS = 3;
+const SCRIPT_LOADOUT_COLS = 4;
+const SCRIPT_LOADOUT_ROWS = 6;
 
 /** 遗物栏上限（服务端 `MAX_RELICS`）。 */
 const SCRIPT_RELIC_SLOTS = 6;
@@ -1589,7 +1589,7 @@ function scriptSettlePickDialog(flow) {
     kind: "pick",
     dialog: "pick",
     // 固定 P 档（480×380）：3 张上下排的卡正好装下、不用滚；**不按候选张数**调档。
-    size: "P",
+    size: "R",
     layout: "pick",
     title: scriptPickDialogTitle(flow, candidates),
     text: full

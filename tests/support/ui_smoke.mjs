@@ -1952,27 +1952,57 @@ check("M7-21f 六种图标按房间类型分派（旗帜 / 交叉双剑 / 书 / 
   && icons.filter((name) => name === "boss").length === 2
   && bosses.every((cell) => cellIcon(cell).getAttribute("data-icon") === "boss"),
   `图标=${JSON.stringify(icons)}`);
-check("M7-21g 节点统一 64×64、只放图标；标题在图标上方（内联几何 + 常量）",
+// 2026-12-02 剧本棋盘 UI 专项：棋盘改 compact（36 图标、不画标题、一屏 8 列）；
+// 编辑器语境仍是 64×64 + 标题 —— 两条判据分别钉两个语境，不再混着看。
+const editorBoard = (() => {
+  const box = documentShim.createElement("div");
+  ui.scriptGraphRender(box, { ...ui.state.script.board, mode: "editor", width: 1280 });
+  return box;
+})();
+const editorCells = graphCells(editorBoard);
+const editorCell = (id) => editorCells.find((cell) => cell.getAttribute("data-node-id") === id);
+check("M7-21g 编辑器语境仍是 64×64、只放图标；标题在图标上方（内联几何 + 常量）",
   ui.SCRIPT_GRAPH_ICON_PX === 64 && ui.SCRIPT_GRAPH_ICON_PX ** 2 === 4096
-  && graphCells().every((cell) => {
+  && editorCells.every((cell) => {
     const button = styleRect(cellButton(cell));
     return button.width === 64 && button.height === 64
-      // 按钮里没有任何文字：图标之外不塞字（房间名在按钮**上方**的标题里）。
       && String(cellButton(cell).textContent).trim() === "";
   })
-  && graphCells().every((cell) => {
+  && editorCells.every((cell) => {
     const title = styleRect(cellTitle(cell));
     const icon = styleRect(cellButton(cell));
     return title.top + title.height <= icon.top;
   })
-  && graphGeometryProblems(boardGraph(), 1280).length === 0,
-  `图标宽=${JSON.stringify(graphCells().map((cell) => styleRect(cellButton(cell)).width))}`
-    + ` 几何=${graphGeometryProblems(boardGraph(), 1280).join("；")}`);
-check("M7-21h 标题写房间名（不是节点 id）：事件房 = 残破的村庄、Boss 房 = 广宗城下",
-  cellTitle(cellOf("a1")).textContent === "残破的村庄"
-  && cellTitle(cellOf("d1")).textContent === "广宗城下"
-  && cellTitle(cellOf("c1")).textContent === "路边的问号",
-  `${cellTitle(cellOf("a1")).textContent}/${cellTitle(cellOf("d1")).textContent}`);
+  && graphGeometryProblems(editorBoard, 1280).length === 0,
+  `图标宽=${JSON.stringify(editorCells.map((cell) => styleRect(cellButton(cell)).width))}`
+    + ` 几何=${graphGeometryProblems(editorBoard, 1280).join("；")}`);
+check("M7-21h 编辑器标题写房间名（不是节点 id）：事件房 = 残破的村庄、Boss 房 = 广宗城下",
+  cellTitle(editorCell("a1")).textContent === "残破的村庄"
+  && cellTitle(editorCell("d1")).textContent === "广宗城下"
+  && cellTitle(editorCell("c1")).textContent === "路边的问号",
+  `${cellTitle(editorCell("a1")).textContent}/${cellTitle(editorCell("d1")).textContent}`);
+
+const compactBox = (() => {
+  const box = documentShim.createElement("div");
+  ui.scriptGraphRender(box, { ...ui.state.script.board, width: 1280, height: 640, compact: true });
+  return box;
+})();
+const compactCells = graphCells(compactBox);
+check("M7-21n 棋盘 compact：图标 36、不画标题、一屏 8 列（格宽 = 内容宽 / 8）",
+  ui.SCRIPT_COMPACT_ICON === 36 && ui.SCRIPT_COMPACT_COLS === 8
+  && compactCells.length === editorCells.length
+  && compactCells.every((cell) => byClass(cell, "script-node-title").length === 0)
+  && compactCells.every((cell) => styleRect(cellButton(cell)).width === 36)
+  && compactCells.every((cell) => {
+    const button = styleRect(cellButton(cell));
+    return button.left >= 0 && button.top >= 0 && button.left + button.width <= 1280;
+  })
+  && (() => {
+    const widths = compactCells.map((cell) => styleRect(cell).width);
+    return widths.every((w) => Math.abs(w - widths[0]) < 1);
+  })(),
+  `图标宽=${JSON.stringify(compactCells.map((cell) => styleRect(cellButton(cell)).width))}`
+    + ` 格宽=${JSON.stringify(compactCells.map((cell) => styleRect(cell).width))}`);
 
 const points = edgePoints();
 const edgesHtml = String(byClass(boardGraph(), "script-graph-edges")[0].innerHTML);
@@ -1992,10 +2022,10 @@ check("M7-21j 边条件标签只画在带 requires 的边上（c2 → d2）",
 const widthBoxes = {};
 for (const width of [1280, 1920]) {
   const box = documentShim.createElement("div");
-  ui.scriptGraphRender(box, { ...ui.state.script.board, width });
+  ui.scriptGraphRender(box, { ...ui.state.script.board, mode: "editor", width });
   widthBoxes[width] = box;
 }
-check("M7-21k 1280 / 1920 两档宽度下：图标 + 标题 + 连线都不重叠、不越界（尺寸断言，不引像素比对）",
+check("M7-21k 编辑器 1280 / 1920 两档宽度下：图标 + 标题 + 连线都不重叠、不越界（尺寸断言，不引像素比对）",
   graphGeometryProblems(widthBoxes[1280], 1280).length === 0
   && graphGeometryProblems(widthBoxes[1920], 1920).length === 0
   && edgePoints(widthBoxes[1280]).length === 17
@@ -31732,10 +31762,10 @@ const pendingClone = (spec, { nodeId = "b1", boss = false, room = {} } = {}) => 
 
 // ---- ① 整备面一屏 ----
 const runA = await loadoutRun(2201);
-check("M7-22a 整备面一屏：24 格（3×8）、前 4 格标「出战」、遗物栏 6 格、铜钱 HUD 读服务端",
+check("M7-22a 整备面一屏：24 格（4×6）、前 4 格标「出战」、遗物栏 6 格、铜钱 HUD 读服务端",
   loadoutSlots().length === 24
-  && ui.SCRIPT_BACKPACK_SLOTS === 24 && ui.SCRIPT_LOADOUT_ROWS === 3
-  && ui.SCRIPT_LOADOUT_COLS === 8 && ui.SCRIPT_RELIC_SLOTS === 6
+  && ui.SCRIPT_BACKPACK_SLOTS === 24 && ui.SCRIPT_LOADOUT_ROWS === 6
+  && ui.SCRIPT_LOADOUT_COLS === 4 && ui.SCRIPT_RELIC_SLOTS === 6
   && loadoutRelics().length === 6
   && [0, 1, 2, 3].every((i) => slotOf(i).getAttribute("data-equipped") === "1"
     && slotBadge(i) === "出战")
@@ -31811,7 +31841,7 @@ const hudCard = hudEquipCells[0] || null;
 const hudCardName = hudCard ? byClass(hudCard, "skill-card-name") : [];
 const hudCardOwner = hudCard ? byClass(hudCard, "skill-card-owner") : [];
 const hudEmpty = hudEquipCells[2] || null;
-check("SC-05 HUD 出战槽：一行一个技能（4 行）、每行是价值表卡面（名字 / 拥有者、不印价），空格仍是虚线",
+check("SC-05 HUD 出战槽：2 列 × 2 行、每格是价值表卡面（名字 / 拥有者、不印价），空格仍是虚线",
   hudEquipCells.length === 4
   && !!hudCard
   && hudCard.getAttribute("data-slot") === "0"
@@ -32124,8 +32154,8 @@ const pickCommon = pickCards[2];
 const pickLegendName = byClass(pickLegend, "skill-card-name");
 const pickLegendOwner = byClass(pickLegend, "skill-card-owner");
 const pickEpicPrice = byClass(pickEpic, "script-pick-price");
-check("SC-02 三选一：固定 P 窗 + 候选上下排（3 张不滚）、每张是价值表卡面；名字 / 拥有者 / 折价读服务端目录",
-  dialogSize() === "P"
+check("SC-02 三选一：固定 R 窗 + 候选横排（3 张不滚）、每张是价值表卡面；名字 / 拥有者 / 折价读服务端目录",
+  dialogSize() === "R"
   && $("script-confirm-body").getAttribute("data-layout") === "pick"
   && !!pickRowBox() && pickRowBox().getAttribute("data-count") === "3"
   && pickRowBox().children.length === 3
@@ -32252,8 +32282,8 @@ await clickAndWait(faceGo());
 const onePickCards = pickRows();
 const onePickPrice = onePickCards.length
   ? byClass(onePickCards[0], "skill-card-price") : [];
-check("SC-03 一选一：仍是 P 窗，候选列表只放一张卡（居中，`data-count=1`），售价印服务端目录价",
-  dialogSize() === "P"
+check("SC-03 一选一：仍是 R 窗，候选列表只放一张卡（居中，`data-count=1`），售价印服务端目录价",
+  dialogSize() === "R"
   && $("script-confirm-body").getAttribute("data-layout") === "pick"
   && !!pickRowBox() && pickRowBox().getAttribute("data-count") === "1"
   && pickRowBox().children.length === 1
@@ -32275,8 +32305,8 @@ await clickAndWait(faceGo());
 const twoPickCards = pickRows();
 const twoPickNames = twoPickCards.map(
   (row) => String((byClass(row, "skill-card-name")[0] || {}).textContent || ""));
-check("SC-04 二选一：上下两张卡（`data-count=2`），各自带名字与服务端价",
-  dialogSize() === "P"
+check("SC-04 二选一：并排两张卡（`data-count=2`），各自带名字与服务端价",
+  dialogSize() === "R"
   && pickRowBox().getAttribute("data-count") === "2"
   && pickRowBox().children.length === 2
   && twoPickCards.length === 2
@@ -34520,8 +34550,8 @@ await clickAndWait($("btn-lobby-pool"));
 /* ============ ui-one-screen 票 05：棋盘页两栏 + 节点面进窗 ============
  *
  * 两条判据（真几何读数写进票面 `## Answer`，由 bsk 那一遍量；垫片没有布局引擎）：
- *   UI1-20 两栏版式：左棋盘弹性 + 右 HUD **字面 300dsu**，棋盘 stage 的高度是**行数**的函数
- *          （结构判据：两栏在同一个 flex 行、stage 不写视口高度、JS 的表达式读 rows）；
+ *   UI1-20 两栏版式：左棋盘弹性 + 右 HUD **字面 390dsu**，棋盘 stage **填满**容器
+ *          （2026-12-02：一屏 8 列、节点不缩放、放不下靠纸内拖拽；滚动退役）；
  *   UI1-21 进入节点即开面板窗：节点的面住在 `#script-confirm-body` 里（M 档），
  *          不在 `#view-script-board` 的正文里；关窗后两块回 `#board-window-stash`。
  */
@@ -34534,17 +34564,15 @@ await clickAndWait($("btn-lobby-pool"));
   const bodyAt = html.indexOf('class="page-body board-body"');
   const mainAt = html.indexOf('id="script-board-main"');
   const hudAt = html.indexOf('id="script-hud"');
-  const stageHeightOf = (rows) => ui.scriptGraphLayout({ rows, cols: 4, nodes: [], edges: [] }).height;
-  check("UI1-20 棋盘页两栏：HUD 宽 300dsu、棋盘 stage 高度随层数变（结构判据：同一 flex 行 + 行数的函数）",
+  check("UI1-20 棋盘页两栏：HUD 宽 390dsu、棋盘 stage 填满容器（滚动退役、一屏 8 列）",
     /display:\s*flex/.test(boardRow) && !/flex-direction:\s*column/.test(boardRow)
-    && /flex:\s*0 0 calc\(300 \* var\(--dsu\)\)/.test(hudRule)
-    && !/height\s*:/.test(stageRule.slice(stageRule.indexOf("{") + 1))
+    && /flex:\s*0 0 calc\(390 \* var\(--dsu\)\)/.test(hudRule)
+    && /height:\s*100%/.test(stageRule)
     && !/\bvh\b/.test(stageRule)
-    && stageHeightOf(2) !== stageHeightOf(3)
-    && /rows \* SCRIPT_GRAPH_CELL_H \+ SCRIPT_GRAPH_PAD \* 2/.test(boardJs)
+    && /SCRIPT_COMPACT_ICON = 36/.test(boardJs) && /SCRIPT_COMPACT_COLS = 8/.test(boardJs)
+    && /overflow:\s*hidden/.test((cssNow.match(/\.design-canvas \.board-stage-scroll\s*\{[^}]*\}/) || [""])[0])
     && bodyAt >= 0 && bodyAt < mainAt && mainAt < hudAt,
-    `行=${boardRow.replace(/\s+/g, " ").slice(0, 40)} HUD=${hudRule.replace(/\s+/g, " ").slice(0, 40)}`
-      + ` 2行=${stageHeightOf(2)} 3行=${stageHeightOf(3)} 次序=${bodyAt}/${mainAt}/${hudAt}`);
+    `行=${boardRow.replace(/\s+/g, " ").slice(0, 40)} HUD=${hudRule.replace(/\s+/g, " ").slice(0, 40)}`);
 }
 
 // ---- UI1-21：进入节点即开面板窗（进料 = 整备面那份库的真端点）----

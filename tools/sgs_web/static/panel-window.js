@@ -25,14 +25,14 @@
  *  选择技能的候选窗（480×380）——比 S 高一点、正好装下 3 张上下排的价值表卡面，
  *  比 M 小一圈（用户 2026-12-01：选卡界面缩小、多个技能上下排）。
  */
-const PANEL_WINDOW_SIZES = ["S", "P", "M", "L"];
+const PANEL_WINDOW_SIZES = ["S", "P", "M", "L", "R"];
 
 /** 打开（或**覆盖**唯一那扇）面板窗；返回动作按钮数组。
  *
  * 返回数组而不是 promise：`scriptConfirm` 的调用方与烟测的 `clickAndWait` 靠这个箭头
  * 返回 `run()` 的 promise 来决定要不要等这一拍。
  *
- * - `size` ∈ `"S" | "P" | "M" | "L"`（默认 `S`：确认框就是 S 档的一扇窗，spec R2）；
+ * - `size` ∈ `"S" | "P" | "M" | "L" | "R"`（默认 `S`：确认框就是 S 档的一扇窗，spec R2）；
  *   `P` = 选择技能的候选窗（M7 打磨批后续：480×380，装 3 张上下排的卡）；
  * - `body` 是节点数组或文本（文本落成一个 `<p>`）；
  * - `actions` 是 `{label, primary, ghost, run}[]`；
