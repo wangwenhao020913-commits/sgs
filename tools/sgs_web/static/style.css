@@ -3870,3 +3870,18 @@ button.avatar-skill:hover { border-color: var(--accent); }
   filter: drop-shadow(0 0 3px rgba(226,190,120,.8));
   animation: scriptEdgeFlow 2.4s linear infinite;
 }
+
+/* 事件选项的「代价 / 收益」chip（2026-12-02）：负数或断路 = 朱，其余 = 绿 */
+.event-chip {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  padding: 1px calc(7 * var(--dsu)); border-radius: calc(10 * var(--dsu));
+  font-size: var(--f11); font-weight: 600;
+}
+.event-chip.is-cost {
+  color: var(--accent); background: rgba(156, 43, 27, .10);
+  border: 1px solid rgba(156, 43, 27, .35);
+}
+.event-chip.is-gain {
+  color: #2f6b3a; background: rgba(47, 107, 58, .10);
+  border: 1px solid rgba(47, 107, 58, .35);
+}

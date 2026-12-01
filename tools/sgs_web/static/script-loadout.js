@@ -864,6 +864,21 @@ function scriptFaceEffectText(effect) {
   return String(value.kind || "未知后果");
 }
 
+/** 事件后果的「代价 / 收益」判形（2026-12-02）：负数或"断路"算代价，其余算收益。
+ *
+ *  只读 `option.effects` 里的数值符号，**不算账**（铜钱多少是服务端结算的事实）。
+ */
+function scriptFaceEffectIsCost(effect) {
+  const value = effect || {};
+  if (value.kind === "close_node") return true;
+  const raw = value.kind === "troop_count" ? value.delta : value.amount;
+  const amount = Number(raw) || 0;
+  if (value.kind === "coins" || value.kind === "morale" || value.kind === "troop_count") {
+    return amount < 0;
+  }
+  return false;
+}
+
 /** 事件选项的条件文案（与边条件**同一个**实现：`script-board.js:scriptGraphEdgeLabel`）。 */
 function scriptFaceRequirementText(option) {
   return scriptGraphEdgeLabel({ requires: (option && option.requires) || {} });
@@ -916,7 +931,14 @@ function scriptFaceRenderEvent(spec, options) {
       if (greyReason) row.appendChild(scriptNode("span", "script-face-req", greyReason));
     }
     for (const effect of option.effects || []) {
-      const note = scriptNode("span", "script-face-note", scriptFaceEffectText(effect));
+      /* 2026-12-02：后果分「代价 / 收益」两色 chip（负数 = 朱、其余 = 绿），文案不变。 */
+      const isCost = scriptFaceEffectIsCost(effect);
+      const note = scriptNode(
+        "span",
+        `event-chip ${isCost ? "is-cost" : "is-gain"}`,
+        scriptFaceEffectText(effect),
+      );
+      note.setAttribute("data-effect", String(effect.kind || ""));
       // 票 06：**给技能 / 给遗物**的那条后果是浮层宿主（"事件后果行"这一面）；
       // 别的后果（铜钱 / 标签）没有 id，也就不带 `data-skill`。
       const granted = effect.kind === "grant_skill" ? effect.skill

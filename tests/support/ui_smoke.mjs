@@ -34752,8 +34752,11 @@ await clickAndWait($("btn-lobby-pool"));
   // ---- ② 事件后果行（进 e1：事件面的 grant_skill 那条后果就是宿主）----
   const tipEvent = await enterNode(tipRun.run_id, "e1");
   const tipEventRow = faceRows().find((row) => row.getAttribute("data-option") === "2");
+  /* 2026-12-02：事件后果改成「代价 / 收益」chip（`.event-chip`）；浮层宿主仍在带
+     `data-skill` 的那一条后果上，两套类名都认。 */
   const tipEventHost = tipEventRow
-    ? byClass(tipEventRow, "script-face-note").find((node) => node.getAttribute("data-skill"))
+    ? [...byClass(tipEventRow, "script-face-note"), ...byClass(tipEventRow, "event-chip")]
+      .find((node) => node.getAttribute("data-skill"))
     : null;
   const tipEventFace = tipFace("事件后果行", tipEventHost, tipEvent.catalog);
   // 结算这一问（收下铜钱）⇒ 回棋盘，后面才进得了商店。

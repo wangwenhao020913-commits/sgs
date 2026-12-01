@@ -11332,6 +11332,27 @@ def test_a_reachable_island_gets_a_gold_override_path() -> None:
     assert data["editorOverrides"] == 0, f"编辑器语境不画覆盖线：{data}"
 
 
+def test_event_options_mark_costs_and_gains_with_chips() -> None:
+    """2026-12-02：事件选项的后果分「代价 / 收益」两色 chip（负数或断路 = 朱，其余 = 绿）。
+
+    判据只落在**显示层**：`scriptFaceEffectIsCost` 读的就是 `option.effects` 的数值符号，
+    文案仍由 `scriptFaceEffectText` 产出（一个字不改）；前后端不在这里算账。
+    """
+    source = _loadout_source()
+    face = _function_source(source, "scriptFaceRenderEvent")
+    assert "event-chip" in face and "is-cost" in face and "is-gain" in face, (
+        "事件选项的后果要包成 `event-chip`（代价 / 收益两色）"
+    )
+    cost = _function_source(source, "scriptFaceEffectIsCost")
+    assert '"close_node"' in cost and "amount < 0" in cost, (
+        f"代价判形 = 负数或断路：{cost}"
+    )
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".event-chip.is-cost" in style and ".event-chip.is-gain" in style, (
+        "两色 chip 要有自己的样式"
+    )
+
+
 def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
     """2026-12-02：商店是**可收放弹窗**——收起时留一枚「行商」木牌，点开再铺开。
 
