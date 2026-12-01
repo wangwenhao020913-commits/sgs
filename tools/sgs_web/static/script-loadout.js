@@ -977,6 +977,18 @@ function scriptFaceRenderShop(spec) {
   }
   const full = scriptBackpackFull();
   const relicFull = scriptRelicFull();
+  /* 2026-12-02：摊位场景（篷檐 / 招牌 / 灯笼 / 货架 / 柜台），货架格就是原来那批
+     `.script-face-row`（判据与烟测都不动），这里只换外框与排布。 */
+  const scene = scriptNode("div", "script-shop-scene");
+  scene.appendChild(scriptNode("span", "shop-awning"));
+  scene.appendChild(scriptNode("span", "shop-sign", "行商 · 篷车"));
+  scene.appendChild(scriptNode("span", "shop-lantern", ""));
+  scene.appendChild(scriptNode("span", "shop-lantern right", ""));
+  const shelf = scriptNode("div", "script-shop-shelf");
+  scene.appendChild(shelf);
+  const counter = scriptNode("div", "shop-counter");
+  scene.appendChild(counter);
+  if (parts.list) parts.list.appendChild(scene);
   const addItem = (itemId, kind, blocked, why) => {
     const row = scriptItemRow(itemId);
     // 已拥有：**不出现**在货架上（票 22 的原话：已拥有不出现）。
@@ -999,7 +1011,7 @@ function scriptFaceRenderShop(spec) {
     if (inCart) button.classList.add("on");
     button.setAttribute("aria-pressed", inCart ? "true" : "false");
     button.addEventListener("click", () => scriptFaceToggleCart(itemId));
-    parts.list.appendChild(button);
+    shelf.appendChild(button);
   };
   for (const skillId of stock.skills || []) {
     addItem(skillId, "skill", full, full ? "背包已满（买不了）" : "");
@@ -1007,13 +1019,20 @@ function scriptFaceRenderShop(spec) {
   for (const relicId of stock.relics || []) {
     addItem(relicId, "relic", relicFull, relicFull ? "遗物栏已满（买不了）" : "");
   }
-  if (parts.list && !parts.list.children.length) {
-    parts.list.appendChild(scriptNode("div", "script-face-row", "货架上没有可卖的东西。"));
+  if (!shelf.children.length) {
+    shelf.appendChild(scriptNode("div", "script-face-row", "货架上没有可卖的东西。"));
   }
-  if (parts.list && (!stock.relics || !stock.relics.length)) {
-    parts.list.appendChild(scriptNode(
+  if (!stock.relics || !stock.relics.length) {
+    scene.appendChild(scriptNode(
       "div", "script-face-note", "这次没有遗物可卖（价值表的遗物段还是空的）。"));
   }
+  /* 柜台读数：货担件数 + 目录价之和（**只做汇总**，不乘不折算；真扣钱在结算）。 */
+  const cartTotal = loot.cart.reduce(
+    (sum, itemId) => sum + (Number(scriptItemRow(itemId).price) || 0), 0,
+  );
+  counter.textContent = loot.cart.length
+    ? `货担：${loot.cart.length} 件 · 合计 ${cartTotal} 文（结算时由服务端扣钱）`
+    : "货担是空的 · 点货架上的卡进货，结算时才扣钱";
   if (parts.actions) {
     const go = scriptDataButton("primary", {}, "");
     go.textContent = loot.cart.length ? `结算（买 ${loot.cart.length} 件）` : "结算（不买，离开）";

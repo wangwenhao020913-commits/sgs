@@ -3885,3 +3885,58 @@ button.avatar-skill:hover { border-color: var(--accent); }
   color: #2f6b3a; background: rgba(47, 107, 58, .10);
   border: 1px solid rgba(47, 107, 58, .35);
 }
+
+/* ==========================================================================
+ * 商店摊位（2026-12-02 UI 专项）：篷檐 / 招牌 / 两只灯笼 / 三列货架 / 柜台
+ * 货架格仍是 `.script-face-row`（判据与烟测不动），这里只换外框与排布。
+ * ========================================================================== */
+.script-shop-scene {
+  position: relative; margin-top: calc(10 * var(--dsu));
+  padding: calc(34 * var(--dsu)) calc(14 * var(--dsu)) calc(8 * var(--dsu));
+  border: 1px solid var(--line); border-radius: calc(4 * var(--dsu));
+  background:
+    radial-gradient(80% 60% at 30% 0%, rgba(255,255,255,.5), transparent 60%),
+    linear-gradient(180deg, #f3e9d3, #e8dbbe);
+}
+.shop-awning {
+  position: absolute; left: 0; right: 0; top: 0; height: calc(26 * var(--dsu));
+  background:
+    repeating-linear-gradient(90deg, #8f2f22 0 calc(18 * var(--dsu)), #eadfc6 calc(18 * var(--dsu)) calc(36 * var(--dsu)));
+  border-bottom: 1px solid #7a2a1e;
+}
+.shop-awning::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: calc(-7 * var(--dsu)); height: calc(7 * var(--dsu));
+  background: radial-gradient(circle at calc(9 * var(--dsu)) 0, #8f2f22 calc(9 * var(--dsu)), transparent calc(10 * var(--dsu))) 0 0 / calc(18 * var(--dsu)) 100% repeat-x;
+}
+.shop-sign {
+  position: absolute; left: 50%; top: calc(8 * var(--dsu)); transform: translateX(-50%);
+  padding: calc(2 * var(--dsu)) calc(12 * var(--dsu));
+  font-family: var(--font-kai); font-size: var(--f12); letter-spacing: 3px;
+  color: #f2e3c2; background: #4a3a25; border: 1px solid #8a6a3a; border-radius: 2px;
+}
+.shop-lantern {
+  position: absolute; top: calc(28 * var(--dsu)); width: calc(20 * var(--dsu)); height: calc(26 * var(--dsu));
+  border-radius: 50% 50% 45% 45%; background: radial-gradient(circle at 40% 35%, #f0c98a, #b3361f 70%);
+  box-shadow: 0 0 calc(12 * var(--dsu)) rgba(200,120,60,.55);
+}
+.shop-lantern.left { left: calc(10 * var(--dsu)); }
+.shop-lantern.right { right: calc(10 * var(--dsu)); }
+.script-shop-shelf {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(8 * var(--dsu));
+}
+.script-shop-shelf .script-face-row {
+  flex-direction: column; align-items: flex-start; gap: calc(2 * var(--dsu));
+  padding: calc(6 * var(--dsu)) calc(8 * var(--dsu));
+  background: var(--card); border: 1px solid var(--line); border-radius: calc(4 * var(--dsu));
+  min-height: calc(62 * var(--dsu));
+}
+.script-shop-shelf .script-face-row .script-face-item { font-family: var(--font-kai); font-size: var(--f13); }
+.script-shop-shelf .script-face-row.on {
+  border-color: var(--accent); box-shadow: 0 0 0 calc(2 * var(--dsu)) rgba(156,43,27,.16);
+}
+.shop-counter {
+  margin-top: calc(10 * var(--dsu)); padding-top: calc(6 * var(--dsu));
+  border-top: 1px dashed rgba(140,112,70,.35);
+  font-size: var(--f11); color: #6a5c47;
+}

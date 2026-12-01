@@ -11374,6 +11374,12 @@ def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
     )
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert ".script-shop-float" in style, "木牌要有自己的样式（右下角）"
+    # 摊位场景（2026-12-02 续）：篷檐 / 招牌 / 货架 / 柜台都在商店面里，货架格仍是
+    # `.script-face-row`（判据与烟测不动）。
+    assert "script-shop-scene" in shop and "script-shop-shelf" in shop, (
+        "商店面要有摊位场景与货架"
+    )
+    assert "shop-counter" in shop and "货担" in shop, "柜台要读货担件数与合计"
 
 
 def test_the_bag_button_is_absent_while_a_node_is_in_progress() -> None:
