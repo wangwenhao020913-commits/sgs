@@ -11353,6 +11353,27 @@ def test_event_options_mark_costs_and_gains_with_chips() -> None:
     )
 
 
+def test_shop_settlement_flies_coins_to_the_topbar() -> None:
+    """2026-12-02：商店结算后铜钱从结算正文飞向木牍条的「铜钱」牌（只做表现）。
+
+    真扣钱是服务端这笔 settle 的事实；这里只把「货担目录价之和」当动画的读数。
+    """
+    source = _loadout_source()
+    result = _function_source(source, "scriptSettleShowResult")
+    assert "cartSpent" in result and "SgsStreak.flyTo" in result, (
+        "结算结果里要有铜钱回流光"
+    )
+    assert 'data-res="coins"' in result, "落点是木牍条的铜钱牌（不是别的计数）"
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    assert '["override", "覆盖路"]' in board and '["fog", "雾中"]' in board, (
+        "纸尾图例要有「覆盖路 / 雾中」两个点"
+    )
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert '[data-state="override"]' in style and '[data-state="fog"]' in style, (
+        "两个新图例点要有样式"
+    )
+
+
 def test_fog_is_a_presentation_hint_from_the_chosen_event_option() -> None:
     """2026-12-02：棋盘体不回显 `run.reach`，雾只认「刚选了 open_reach{random_one}」这一次提示。
 

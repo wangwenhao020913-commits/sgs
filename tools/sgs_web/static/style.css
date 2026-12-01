@@ -3958,3 +3958,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 @keyframes scriptFogIn { to { opacity: 1; } }
 @keyframes scriptFogDrift { from { margin-left: calc(-8 * var(--dsu)); } to { margin-left: calc(10 * var(--dsu)); } }
+
+/* 图例的两个新点：覆盖路（金虚线）/ 雾中（灰） */
+.script-legend-state[data-state="override"] { color: #b58b2a; }
+.script-legend-state[data-state="fog"] { color: #8a8578; }
+.script-legend-state[data-state="override"]::before {
+  border-radius: 2px; width: calc(12 * var(--dsu)); height: calc(2 * var(--dsu));
+  background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 6px);
+}

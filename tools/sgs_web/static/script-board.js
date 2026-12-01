@@ -535,7 +535,10 @@ function scriptBoardRenderLegend() {
     box.appendChild(item);
   }
   /* 2026-12-02：状态行（已过 / 在此 / 可走 / 封路）并进纸尾图例。 */
-  const states = [["done", "已过"], ["current", "在此"], ["available", "可走"], ["closed", "封路"]];
+  const states = [
+    ["done", "已过"], ["current", "在此"], ["available", "可走"], ["closed", "封路"],
+    ["override", "覆盖路"], ["fog", "雾中"],
+  ];
   const stateBox = document.createElement("span");
   stateBox.className = "script-legend-states";
   for (const [key, label] of states) {

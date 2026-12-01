@@ -2035,6 +2035,13 @@ function scriptSettleShowResult(body, flow) {
     ? "这一轮结束了（存档已删除）。"
     : `结算完成：铜钱 ${coins}。`;
   const loot = scriptLoadoutState();
+  /* 2026-12-02：商店结算后的铜钱反馈——货担里每一件的目录价之和，从结算正文飞向木牍条的
+     「铜钱」牌（只做表现；真扣钱是服务端这笔 settle 的事实）。 */
+  const cartSpent = flow && flow.kind === "shop"
+    ? (flow.cart || []).reduce(
+      (sum, itemId) => sum + (Number(scriptItemRow(itemId, catalog).price) || 0), 0,
+    )
+    : 0;
   const resetConvert = () => {
     loot.convertPicks = [];
     loot.convertBack = false;
@@ -2046,6 +2053,22 @@ function scriptSettleShowResult(body, flow) {
       label: "回棋盘",
       primary: true,
       run: () => {
+        if (cartSpent > 0 && typeof SgsStreak !== "undefined" && SgsStreak) {
+          const target = document.querySelector('[data-res="coins"]');
+          SgsStreak.flyTo({
+            from: $("script-confirm-text"),
+            to: target,
+            color: "#c9a75f",
+            duration: 760,
+            onDone: () => {
+              if (target) {
+                target.classList.add("is-landed");
+                window.setTimeout(() => target.classList.remove("is-landed"), 600);
+              }
+              SgsStreak.toast(`已付 ${cartSpent} 文`);
+            },
+          });
+        }
         scriptCloseConfirm();
         loot.flow = null;
         loot.cart = [];
