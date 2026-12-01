@@ -3863,3 +3863,10 @@ button.avatar-skill:hover { border-color: var(--accent); }
   transform: translateX(-50%);
 }
 .script-shop-float:hover { transform: scale(1.05); }
+
+/* 可达性覆盖路径（仙人指路 / 大雾迷途的孤岛）：金色虚线 + 缓慢流动，与普通边区分 */
+.script-edge[data-edge="override"] {
+  stroke: #c8912f; stroke-width: 2.4; stroke-dasharray: 4 6;
+  filter: drop-shadow(0 0 3px rgba(226,190,120,.8));
+  animation: scriptEdgeFlow 2.4s linear infinite;
+}

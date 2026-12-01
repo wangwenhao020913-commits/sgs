@@ -243,6 +243,31 @@ function scriptGraphLayout(spec) {
     });
   }
 
+  /* 覆盖路径（2026-12-02）：可达性覆盖**不往图里加边**，所以当「下一列某一格可走、
+     却没有任何从当前节点出发的边」时，画一条金色虚线把它接上（仙人指路 / 大雾迷途
+     的孤岛就是这个形状）。只在棋盘 compact 下生成；编辑器不受影响。 */
+  const overrides = [];
+  if (compact) {
+    const current = nodes.find((node) => node && node.current);
+    const from = current ? boxes.get(current.id) : null;
+    if (from) {
+      const outgoing = new Set(edges.filter((edge) => edge.from === current.id).map((edge) => edge.to));
+      for (const node of nodes) {
+        if (!node || node.id === current.id || !node.available) continue;
+        const to = boxes.get(node.id);
+        if (!to || to.col !== from.col + 1 || outgoing.has(node.id)) continue;
+        overrides.push({
+          from: current.id,
+          to: node.id,
+          x1: from.iconX + from.iconW / 2,
+          y1: from.iconY + from.iconH / 2,
+          x2: to.iconX + to.iconW / 2,
+          y2: to.iconY + to.iconH / 2,
+        });
+      }
+    }
+  }
+
   return {
     width,
     height: top * 2 + rows * cellH,
@@ -255,10 +280,17 @@ function scriptGraphLayout(spec) {
     compact,
     nodes: Array.from(boxes.values()),
     lines,
+    overrides,
   };
 }
 
-/** 连线 + 条件标签的 SVG 字符串（**唯一**一处 `<line>`）。 */
+/** 一条节点图连线（**唯一**一处 `<line>` 字面量）：普通边与覆盖线共用它。 */
+function scriptGraphEdgeLine(line, edgeState) {
+  return `<line class="script-edge" data-edge="${edgeState}" x1="${line.x1}" y1="${line.y1}"`
+    + ` x2="${line.x2}" y2="${line.y2}" />`;
+}
+
+/** 连线 + 条件标签的 SVG 字符串（**唯一**一处 `<line>` 出口）。 */
 function scriptGraphEdgeMarkup(layout) {
   const lines = layout.lines.map((line) => {
     const label = line.label
@@ -270,11 +302,13 @@ function scriptGraphEdgeMarkup(layout) {
       ? "live"
       : (["completed", "current"].includes(line.fromState)
         && ["completed", "current"].includes(line.toState)) ? "visited" : "";
-    return `<line class="script-edge" data-edge="${edgeState}" x1="${line.x1}" y1="${line.y1}"`
-      + ` x2="${line.x2}" y2="${line.y2}" />${label}`;
+    return scriptGraphEdgeLine(line, edgeState) + label;
   }).join("");
+  const overrides = (layout.overrides || []).map(
+    (line) => scriptGraphEdgeLine(line, "override"),
+  ).join("");
   return `<svg class="script-graph-svg" width="${layout.width}" height="${layout.height}"`
-    + ` viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">${lines}</svg>`;
+    + ` viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">${lines}${overrides}</svg>`;
 }
 
 /** 标签是作者写的 flag id：进 SVG 字符串前转义（不是 innerHTML 拼任意 HTML）。 */

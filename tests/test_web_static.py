@@ -11280,6 +11280,58 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         assert needle in source, f"整备面的机械常量 / 出战徽标写法变了：{needle}"
 
 
+
+_BOARD_OVERRIDE_PROBE = r"""
+import fs from "node:fs";
+import vm from "node:vm";
+const src = fs.readFileSync("tools/sgs_web/static/script-board.js", "utf8");
+const context = vm.createContext({
+  document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] },
+  window: {}, console, Math, Number, String, Object, Array, JSON, Promise,
+  setTimeout: () => 0, clearTimeout: () => {},
+});
+vm.runInContext(src, context, { filename: "script-board.js" });
+const spec = {
+  compact: true, width: 1280, height: 640, rows: 2, cols: 4,
+  nodes: [
+    { id: "a", row: 0, col: 0, current: true },
+    { id: "b", row: 0, col: 1, available: true },
+    { id: "c", row: 1, col: 1, available: true },
+  ],
+  edges: [{ from: "a", to: "b" }],
+};
+const compact = vm.runInContext(`scriptGraphLayout(${JSON.stringify(spec)})`, context);
+const editor = vm.runInContext(`scriptGraphLayout(${JSON.stringify({ ...spec, compact: false, mode: "editor" })})`, context);
+process.stdout.write(JSON.stringify({
+  compactOverrides: (compact.overrides || []).map((row) => row.to),
+  compactLines: compact.lines.length,
+  editorOverrides: (editor.overrides || []).length,
+}));
+"""
+
+
+def test_a_reachable_island_gets_a_gold_override_path() -> None:
+    """2026-12-02：可达性覆盖不往图里加边——「可走但没有入边」的下一列孤岛画一条金色覆盖线。
+
+    仙人指路 / 大雾迷途就是 `run.reach` 在棋盘上的形状：节点被放成 `available`，但边上
+    没有它。判据：同一份 spec 下，compact 生成 1 条覆盖线（指向孤岛 `c`），编辑器 0 条。
+    """
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "board_override_probe.mjs"
+        probe.write_text(_BOARD_OVERRIDE_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)], cwd=REPO_ROOT, capture_output=True, text=True,
+            timeout=60, check=False,
+        )
+    assert result.returncode == 0, f"覆盖路径探针失败：\n{result.stderr}\n{result.stdout}"
+    data = json.loads(result.stdout)
+    assert data["compactLines"] == 1, f"普通边仍是 1 条：{data}"
+    assert data["compactOverrides"] == ["c"], f"孤岛 c 要有一条金色覆盖线：{data}"
+    assert data["editorOverrides"] == 0, f"编辑器语境不画覆盖线：{data}"
+
+
 def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
     """2026-12-02：商店是**可收放弹窗**——收起时留一枚「行商」木牌，点开再铺开。
 
