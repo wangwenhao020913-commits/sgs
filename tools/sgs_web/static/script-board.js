@@ -205,6 +205,7 @@ function scriptGraphLayout(spec) {
       row,
       col,
       compact,
+      state: scriptGraphNodeState(node, source.mode === "editor" ? "editor" : "board").key,
       cellX,
       cellY,
       cellW,
@@ -236,6 +237,8 @@ function scriptGraphLayout(spec) {
       y1: from.iconY + from.iconH / 2,
       x2: to.iconX + to.iconW / 2,
       y2: to.iconY + to.iconH / 2,
+      fromState: from.state,
+      toState: to.state,
       label: scriptGraphEdgeLabel(edge),
     });
   }
@@ -263,7 +266,11 @@ function scriptGraphEdgeMarkup(layout) {
         + ` y="${Math.round((line.y1 + line.y2) / 2) - 6}" text-anchor="middle">`
         + `${scriptGraphEscape(line.label)}</text>`
       : "";
-    return `<line class="script-edge" x1="${line.x1}" y1="${line.y1}"`
+    const edgeState = line.fromState === "current" && line.toState === "available"
+      ? "live"
+      : (["completed", "current"].includes(line.fromState)
+        && ["completed", "current"].includes(line.toState)) ? "visited" : "";
+    return `<line class="script-edge" data-edge="${edgeState}" x1="${line.x1}" y1="${line.y1}"`
       + ` x2="${line.x2}" y2="${line.y2}" />${label}`;
   }).join("");
   return `<svg class="script-graph-svg" width="${layout.width}" height="${layout.height}"`
@@ -346,10 +353,39 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
 
   if (box.compact) {
     cell.classList.add("script-node-compact");
+    cell.setAttribute("data-node-state", state.key || "blocked");
+    const halo = document.createElement("span");
+    halo.className = "script-node-halo";
+    cell.appendChild(halo);
+    cell.appendChild(button);
+    if (state.key === "completed" || state.key === "current") {
+      const ring = document.createElement("span");
+      ring.className = "script-node-ring";
+      ring.setAttribute("aria-hidden", "true");
+      ring.innerHTML = '<svg viewBox="0 0 84 84" fill="none" stroke="currentColor" stroke-linecap="round">'
+        + '<path d="M46 7 A36 36 0 1 1 14 62" stroke-width="5" opacity=".72"/>'
+        + '<path d="M14 22 A36 36 0 0 0 9 40" stroke-width="3" stroke-dasharray="3 9" opacity=".45"/>'
+        + '<path d="M62 74 l5 1 M70 69 l2 3" stroke-width="2" opacity=".45"/></svg>';
+      cell.appendChild(ring);
+    }
+    if (state.key === "current") {
+      const tag = document.createElement("span");
+      tag.className = "script-node-here";
+      tag.textContent = "在此";
+      cell.appendChild(tag);
+    }
+    if (state.key === "closed") {
+      const mark = document.createElement("span");
+      mark.className = "script-node-closed";
+      mark.setAttribute("aria-hidden", "true");
+      mark.innerHTML = '<svg viewBox="0 0 46 46" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">'
+        + '<path d="M12 12 L34 34"/><path d="M34 12 L12 34"/></svg>';
+      cell.appendChild(mark);
+    }
   } else {
     cell.appendChild(title);
+    cell.appendChild(button);
   }
-  cell.appendChild(button);
 
   if (handlers) {
     if (typeof handlers.onNodeHover === "function") {
@@ -464,7 +500,78 @@ function scriptBoardRenderLegend() {
     item.textContent = SCRIPT_GRAPH_KIND_LABELS[kind] || kind;
     box.appendChild(item);
   }
+  /* 2026-12-02：状态行（已过 / 在此 / 可走 / 封路）并进纸尾图例。 */
+  const states = [["done", "已过"], ["current", "在此"], ["available", "可走"], ["closed", "封路"]];
+  const stateBox = document.createElement("span");
+  stateBox.className = "script-legend-states";
+  for (const [key, label] of states) {
+    const dot = document.createElement("span");
+    dot.className = "script-legend-state";
+    dot.setAttribute("data-state", key);
+    dot.textContent = label;
+    stateBox.appendChild(dot);
+  }
+  box.appendChild(stateBox);
   return box;
+}
+
+/* --------------------------------------------- 手卷：纸内拖拽（不缩放） */
+
+let SCRIPT_BOARD_PAN = { x: null, base: 0, dragging: false, startX: 0, wired: false };
+
+/** 纸比棋盘区宽 14%：平移范围 [-(多出来的宽), 0]；初始停在正中（两侧各露 7%）。 */
+function scriptPaperPanBounds() {
+  const stage = $("script-board-stage");
+  const paper = $("script-paper");
+  if (!stage || !paper) return { min: 0, max: 0 };
+  const stageW = Number(stage.clientWidth) || 0;
+  const paperW = Number(paper.offsetWidth) || Math.round(stageW * 1.14) || 0;
+  const extra = Math.max(0, paperW - stageW);
+  return { min: -extra, max: 0 };
+}
+
+function scriptPaperApplyPan(x) {
+  const paper = $("script-paper");
+  if (!paper) return null;
+  const { min, max } = scriptPaperPanBounds();
+  const value = Math.max(min, Math.min(max, Number(x) || 0));
+  SCRIPT_BOARD_PAN.x = value;
+  paper.style.transform = `translateX(${Math.round(value)}px)`;
+  return value;
+}
+
+/** 首次画完把手卷停在正中；节点变多 / 窗口变化后也重新夹一次。 */
+function scriptPaperCenterPan() {
+  const { min } = scriptPaperPanBounds();
+  if (!min) return null;
+  return scriptPaperApplyPan(min / 2);
+}
+
+/** 接线：按住**空白**拖动（拖拽层在纸内、节点层之下，不吃节点点击）。 */
+function wireScriptBoardPan() {
+  const grab = $("script-paper-grab");
+  if (!grab || SCRIPT_BOARD_PAN.wired) return null;
+  SCRIPT_BOARD_PAN.wired = true;
+  grab.addEventListener("pointerdown", (event) => {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+    SCRIPT_BOARD_PAN.dragging = true;
+    SCRIPT_BOARD_PAN.startX = Number(event.clientX) || 0;
+    SCRIPT_BOARD_PAN.base = SCRIPT_BOARD_PAN.x === null ? 0 : SCRIPT_BOARD_PAN.x;
+    if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+  });
+  const move = (event) => {
+    if (!SCRIPT_BOARD_PAN.dragging) return null;
+    const dx = (Number(event.clientX) || 0) - SCRIPT_BOARD_PAN.startX;
+    return scriptPaperApplyPan(SCRIPT_BOARD_PAN.base + dx);
+  };
+  const up = () => {
+    SCRIPT_BOARD_PAN.dragging = false;
+    return null;
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+  return null;
 }
 
 /** 棋盘错误行（`#script-board-error`）：死路 / 400 的**服务端原话**。
@@ -563,13 +670,22 @@ function scriptBoardRender() {
     height: Math.max(240, Math.round((stageBox && stageBox.height) || 640)),
     nodes: board.nodes || [],
     edges: board.edges || [],
-    width: scriptGraphWidth(graph),
+    width: Math.round((stage && Number(stage.clientWidth)) || scriptGraphWidth(graph)),
     onNodeHover: scriptBoardHover,
     onNodeLeave: scriptBoardUnhover,
     onNodeClick: scriptBoardEnterNode,
   });
   if (stage && drawn) {
     stage.setAttribute("data-graph-compact", "1");
+    const paper = $("script-paper");
+    const stageW = Number(stage.clientWidth) || drawn.layout.width || 0;
+    if (paper && stageW) {
+      /* 纸至少比棋盘区宽 14%；列数多于 8 时按「列数 / 8」加宽，8 列仍是一屏。 */
+      const pct = Math.max(114, Math.round((drawn.layout.width / stageW) * 100));
+      paper.style.width = `${pct}%`;
+    }
+    scriptPaperCenterPan();
+    wireScriptBoardPan();
   }
   return drawn;
 }

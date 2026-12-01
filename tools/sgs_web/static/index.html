@@ -558,12 +558,15 @@
       </div>
       <!-- 死路 / 400 的**服务端原话**（`board_error.reason`）：红字与坏档那行同一条规则。 -->
       <p id="script-board-error" class="script-reason" hidden></p>
-      <!-- M8 票 09 / spec §1：五类可挂节点的图例（`elite` = 深红）；格子由
-           `script-board.js:scriptBoardRenderLegend` 按同一份标签表现铺，静态壳只给挂载点。 -->
-      <div id="script-board-legend" class="script-board-legend" aria-label="节点图例"></div>
       <div class="board-stage-scroll">
         <div id="script-board-stage" class="script-board-stage">
-          <div id="script-board-graph" class="script-board-graph" data-graph-mode="board"></div>
+          <!-- 2026-12-02 剧本棋盘 UI 专项：手卷纸（比棋盘区宽 14%、双木轴、撕边）；
+               拖拽层在纸内、z-index 在节点层之下（原型踩过的坑：盖住节点就点不动）。 -->
+          <div class="script-paper" id="script-paper">
+            <span class="script-paper-rod" data-rod="l" aria-hidden="true"></span>
+            <span class="script-paper-rod" data-rod="r" aria-hidden="true"></span>
+            <div class="script-paper-grab" id="script-paper-grab" title="按住空白拖动地图"></div>
+            <div id="script-board-graph" class="script-board-graph" data-graph-mode="board"></div>
           <!-- 悬浮关卡信息卡：战斗房给座位布局与敌人信息，非战斗房给房间类型与已抽出的结果。 -->
           <div id="script-node-card" class="script-node-card" hidden>
             <h3 id="script-node-card-title"></h3>
@@ -575,6 +578,11 @@
             <p id="script-node-card-globals" class="script-card-line" hidden></p>
             <p id="script-node-card-reward" class="script-card-line" hidden></p>
             <div id="script-node-card-options" class="script-card-options" hidden></div>
+          </div>
+            <!-- 图例（M8 票 09 + 2026-12-02）：五类房型 + 四个状态点，挪进纸尾横排。 -->
+            <div class="script-paper-foot">
+              <div id="script-board-legend" class="script-board-legend" aria-label="节点图例"></div>
+            </div>
           </div>
         </div>
       </div>

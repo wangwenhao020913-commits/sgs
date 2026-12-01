@@ -3567,3 +3567,138 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .stage-divider,
 .stage-center .stage-title,
 .stage-center .context { display: none; }
+
+/* ==========================================================================
+ * 剧本棋盘 · 手卷地图（2026-12-02 UI 专项）
+ *
+ * 纸比棋盘区宽 14%，拖动只在纸内（拖拽层 z-index 低于节点层——原型踩过：
+ * 拖拽层盖住节点就「全是手型、点不动」）。节点 36 图标、不画标题；状态只走
+ * 色与印（已过 = 烘焙墨圈、当前 = 红圈 + 「在此」、可走 = 金圈呼吸、封路 = 红叉、
+ * 锁住 = 34%）。
+ * ========================================================================== */
+.script-board-stage { overflow: hidden; }
+.script-paper {
+  position: absolute; left: 0; top: 0; height: 100%; width: 114%;
+  transform: translateX(0);
+  background:
+    radial-gradient(80% 60% at 20% 18%, rgba(255,255,255,.45), transparent 62%),
+    repeating-linear-gradient(90deg, rgba(110,90,60,.045) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(2deg, rgba(110,90,60,.03) 0 1px, transparent 1px 11px),
+    var(--paper-2, #efe7d5);
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  box-shadow: 0 18px 30px -26px rgba(30,20,8,.8);
+  will-change: transform;
+  clip-path: polygon(0 .6%, 2% .2%, 5% 1%, 9% .4%, 14% 1.2%, 20% .4%, 27% 1.1%, 35% .3%,
+    43% 1.2%, 51% .4%, 59% 1.1%, 67% .3%, 75% 1.2%, 83% .4%, 90% 1.1%, 96% .4%, 100% .9%,
+    100% 99.4%, 97% 99.8%, 93% 99%, 88% 99.6%, 82% 98.9%, 75% 99.7%, 67% 98.9%, 59% 99.6%,
+    51% 98.9%, 43% 99.7%, 35% 98.9%, 27% 99.6%, 19% 98.9%, 12% 99.7%, 6% 99%, 2% 99.6%, 0 99.1%);
+}
+.script-paper-rod {
+  position: absolute; top: -6px; bottom: -6px; width: calc(26 * var(--dsu)); z-index: 3;
+  background:
+    repeating-linear-gradient(90deg, rgba(0,0,0,.24) 0 2px, transparent 2px 6px),
+    linear-gradient(180deg, #57452c, #3a2f20 40%, #241c12);
+  border-radius: calc(6 * var(--dsu));
+  box-shadow: inset 0 2px 0 rgba(255,255,255,.08), 0 6px 14px -8px rgba(0,0,0,.7);
+  pointer-events: none;
+}
+.script-paper-rod[data-rod="l"] { left: calc(-4 * var(--dsu)); }
+.script-paper-rod[data-rod="r"] { right: calc(-4 * var(--dsu)); }
+.script-paper-grab {
+  position: absolute; inset: 0; z-index: 1; cursor: grab;
+  touch-action: none;
+}
+.script-paper-grab:active { cursor: grabbing; }
+.script-board-graph { position: relative; z-index: 2; width: 100%; }
+.script-paper-foot {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 4;
+  padding: calc(6 * var(--dsu)) calc(18 * var(--dsu)) calc(8 * var(--dsu));
+  background: linear-gradient(180deg, rgba(239,231,213,0), rgba(239,231,213,.82) 46%);
+}
+.script-board-legend { display: flex; align-items: center; gap: calc(14 * var(--dsu)); flex-wrap: wrap; }
+.script-legend-item {
+  display: inline-flex; align-items: center; gap: calc(5 * var(--dsu));
+  font-size: var(--f11); color: var(--dim);
+}
+.script-legend-item::before {
+  content: ""; width: calc(8 * var(--dsu)); height: calc(8 * var(--dsu));
+  border-radius: 2px; background: currentColor; opacity: .6;
+}
+.script-legend-state {
+  display: inline-flex; align-items: center; gap: calc(5 * var(--dsu));
+  font-size: var(--f11); color: var(--dim);
+}
+.script-legend-state::before {
+  content: ""; width: calc(9 * var(--dsu)); height: calc(9 * var(--dsu));
+  border-radius: 50%; background: currentColor;
+}
+.script-legend-state[data-state="done"] { color: #a99a86; }
+.script-legend-state[data-state="current"] { color: var(--accent); }
+.script-legend-state[data-state="available"] { color: var(--gold, #c19a52); }
+.script-legend-state[data-state="closed"] { color: #9d4a4a; }
+
+/* 节点六态（compact） */
+.script-node-compact .script-node-button {
+  border: 0; background: none; box-shadow: none; padding: 0;
+  display: grid; place-items: center; color: #3a2f21;
+}
+.script-node-compact .script-node-icon { width: 100%; height: 100%; }
+.script-node-compact .script-node-halo {
+  position: absolute; left: 50%; top: 50%; width: calc(92 * var(--dsu)); height: calc(92 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(190,143,66,.22), rgba(190,143,66,0) 68%);
+  opacity: 0; transition: opacity .3s ease;
+}
+.script-node-compact[data-node-state="available"] .script-node-button {
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--gold, #c19a52), 0 0 0 7px rgba(193,154,82,.12);
+  animation: boardNodeBreath 3.2s ease-in-out infinite;
+}
+.script-node-compact[data-node-state="available"] .script-node-halo { opacity: .85; }
+.script-node-compact[data-node-state="current"] .script-node-button {
+  border-radius: 50%; box-shadow: 0 0 0 2px var(--accent);
+}
+.script-node-compact[data-node-state="completed"] .script-node-button { opacity: .58; filter: grayscale(.3); }
+.script-node-compact[data-node-state="blocked"] .script-node-button { opacity: .34; }
+.script-node-compact .script-node-ring {
+  position: absolute; left: 50%; top: 50%; width: calc(84 * var(--dsu)); height: calc(84 * var(--dsu));
+  transform: translate(-50%, -50%); color: #3b3226; opacity: .72; pointer-events: none; z-index: 1;
+}
+.script-node-compact .script-node-ring svg { width: 100%; height: 100%; }
+.script-node-compact .script-node-here {
+  position: absolute; left: 50%; top: calc(-18 * var(--dsu)); transform: translateX(-50%);
+  background: var(--accent); color: #f7efe0; font-size: 10px; letter-spacing: 2px;
+  padding: 1px 5px; white-space: nowrap; z-index: 3;
+}
+.script-node-compact .script-node-closed {
+  position: absolute; inset: -2px; color: #9d4a4a; pointer-events: none; z-index: 3;
+}
+.script-node-compact .script-node-closed svg { width: 100%; height: 100%; }
+.script-node-compact .script-node-icon {
+  transition: transform .18s cubic-bezier(.2, 1.4, .5, 1), filter .18s ease;
+}
+.script-node-compact:hover .script-node-icon,
+.script-node-compact:focus-within .script-node-icon { transform: scale(1.7); }
+.script-node-compact[data-node-state="available"]:hover .script-node-icon { transform: scale(1.8); }
+.script-node-compact:hover .script-node-halo { opacity: .95; }
+
+/* 连线：走过的加深、当前出发的流动（唯一 `<line>` 出口不变） */
+.script-edge[data-edge="visited"] { stroke: rgba(42,29,15,.85); stroke-width: 2.6; stroke-dasharray: 3 4; }
+.script-edge[data-edge="live"] { stroke: rgba(193,154,82,.9); stroke-width: 2; animation: scriptEdgeFlow 2.8s linear infinite; }
+@keyframes scriptEdgeFlow { to { stroke-dashoffset: -36; } }
+@keyframes boardNodeBreath {
+  0%, 100% { box-shadow: 0 0 0 2px var(--gold, #c19a52), 0 0 0 7px rgba(193,154,82,.10); }
+  50% { box-shadow: 0 0 0 2px var(--gold, #c19a52), 0 0 0 12px rgba(193,154,82,.20); }
+}
+
+/* 悬停卡：纸签（258dsu、贴边翻转由 JS 给位置） */
+.script-node-card {
+  position: absolute; z-index: 5; width: calc(258 * var(--dsu));
+  padding: calc(12 * var(--dsu)) calc(14 * var(--dsu));
+  background: linear-gradient(180deg, #f8f0dc, #efe4c8);
+  border: 1px solid var(--line); border-radius: calc(3 * var(--dsu));
+  box-shadow: 0 16px 30px -18px rgba(40,30,16,.7);
+  color: var(--ink);
+}
+.script-node-card h3 { margin: 0 0 calc(4 * var(--dsu)); font-family: var(--font-kai, serif); font-size: var(--f17); }
+.script-node-card p { margin: calc(3 * var(--dsu)) 0; font-size: var(--f12); }
