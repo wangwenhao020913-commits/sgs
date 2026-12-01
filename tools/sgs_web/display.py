@@ -31,17 +31,23 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from sgs.data import (
     IDENTITY_LABELS,
+    GlobalSkill,
+    GlobalSkillSide,
     Hero,
     HeroTable,
     Identity,
     PveConfig,
     Suit,
     color_of_suit,
+    hero_by_id,
     hero_skill_name,
     hero_skill_names,
 )
@@ -49,13 +55,14 @@ from sgs.effects import DistanceBonus
 from sgs.skills import CATALOG
 from sgs.state import CardRef, EndPhase, HeroCardRef, Pass, PlayerPublic, Query, SelectCards
 
-from .descriptions import card_description, skill_description
+from .descriptions import DESCRIPTIONS_PATH, card_description, skill_description
 from .timeout import fallback_action
 
 __all__ = [
     "CARD_ATTRIBUTES",
     "CARD_KINDS",
     "KINGDOM_LABELS",
+    "NON_HERO_SKILL_NAMES",
     "RANK_TEXT",
     "SUIT_LABELS",
     "card_display",
@@ -64,12 +71,15 @@ __all__ = [
     "catalog_skill_name",
     "decorate_pending",
     "decorate_snapshot",
+    "global_skill_desc",
     "hero_card_display",
     "hero_in_tables",
     "hidden_guohuo_payload",
+    "non_hero_skill_name",
     "option_details",
     "pve_seat_display",
     "prompt_display",
+    "script_skill_names",
     "seat_display",
     "suit_labels",
     "timeout_notice",
@@ -493,6 +503,77 @@ def hero_in_tables(
     return None
 
 
+# ---------------------------------------------------------------------------
+# 非武将技能的**显示名**（M8 票 07；spec §10「显示名真源」）
+# ---------------------------------------------------------------------------
+#
+# 遗物（6 条）今天只有一句 ``requirement`` 牌面文案，没有名字；副本全局技能的名字则是剧本库
+# 实体自己的 ``GlobalSkill.name``。这份短名表住**内容文件** ``descriptions.json`` 的
+# ``skill_names`` 段（与 ``skills`` 段同一个文件），**不写进价值表**：价值表只管价格与启用，
+# 写进去就是第二份真相（spec §10）。``skills`` 段仍是描述全文（``desc``），``skill_names``
+# 只放给人看的短名——两段各司其职，互不覆盖。
+#
+# **加载纪律**：``descriptions.json`` 的加载器住 :mod:`sgs_web.descriptions`（``skills`` /
+# ``cards`` 两张表）。``skill_names`` 是**新增的第三张表**，本模块是它唯一的读取方，故这一
+# 小段严格校验写在这里；``descriptions.py`` 下次改动时把它并进那个加载器（两处读同一个文件、
+# 各自校验自己那张表，内容仍只有一份）。
+
+
+def _load_skill_names() -> Mapping[str, str]:
+    """读 ``descriptions.json`` 的 ``skill_names`` 段（``{技能 id: 短名}``），加载期严格校验。"""
+    try:
+        document = json.loads(DESCRIPTIONS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:  # pragma: no cover - 文件由本仓提供
+        raise ValueError(f"读不到非武将技能显示名表：{DESCRIPTIONS_PATH}") from error
+    table = document.get("skill_names")
+    if not isinstance(table, dict) or not table:
+        raise ValueError(
+            f"{DESCRIPTIONS_PATH.name} 缺 skill_names 表（或它不是非空对象）"
+        )
+    names: dict[str, str] = {}
+    for skill_id, name in table.items():
+        if not isinstance(skill_id, str) or not skill_id:
+            raise ValueError(f"{DESCRIPTIONS_PATH.name}:skill_names 的键必须是非空字符串：{skill_id!r}")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(
+                f"{DESCRIPTIONS_PATH.name}:skill_names.{skill_id} 的显示名必须是非空字符串"
+            )
+        names[skill_id] = name
+    return MappingProxyType(names)
+
+
+NON_HERO_SKILL_NAMES: Mapping[str, str] = _load_skill_names()
+"""非武将技能的**显示短名**表（6 条遗物 → 主题名；M8 票 07）。
+
+它只覆盖遗物：**副本全局技能**的名字不住这里——那是剧本库实体自己的 ``GlobalSkill.name``
+（作者内容），由 :func:`script_skill_names` 并进来。前端 / 端点的读取口是那个函数，不是本表。
+"""
+
+
+def non_hero_skill_name(skill_id: str | None) -> str | None:
+    """非武将技能的显示短名；表里没有 ⇒ ``None``（调用方自己退回 :func:`catalog_skill_name`）。
+
+    带合成键的 id（``relic.extra_start_hand:drawn``）只看冒号前那一段——与
+    :func:`~sgs_web.projection._skill_display_name` 同一个读法。
+    """
+    if not isinstance(skill_id, str) or not skill_id:
+        return None
+    return NON_HERO_SKILL_NAMES.get(skill_id.split(":", 1)[0])
+
+
+def script_skill_names(global_skills: Iterable[GlobalSkill] = ()) -> dict[str, str]:
+    """**技能目录端点**要下发的非武将技能显示名表：6 条遗物 + 每一条副本全局技能。
+
+    ``{id: 显示名}``。全局技能的名字原样读 ``GlobalSkill.name``（作者内容、唯一真源），
+    本函数不编名字、不按 id 造短名；遗物名来自 :data:`NON_HERO_SKILL_NAMES`。**不读价值表**
+    （价格与启用是另一份真源）。两个来源都没有"启用 / 禁用"概念，故这里也不筛。
+    """
+    names = dict(NON_HERO_SKILL_NAMES)
+    for skill in global_skills:
+        names[str(skill.id)] = skill.name
+    return names
+
+
 def catalog_skill_name(skill_id: str) -> str | None:
     """技能 id → ``CATALOG`` 那条定义上的**显示文本**（名称的统一兜底；未知 id ⇒ ``None``）。
 
@@ -511,6 +592,113 @@ def catalog_skill_name(skill_id: str) -> str | None:
     if definition is None:
         return None
     return definition.requirement or None
+
+
+_GLOBAL_SKILL_SIDES: Mapping[GlobalSkillSide, str] = MappingProxyType(
+    {
+        GlobalSkillSide.ALLY: "友方全体",
+        GlobalSkillSide.ENEMY: "敌方全体",
+        GlobalSkillSide.ALL: "双方",
+    }
+)
+"""副本全局技能「对谁生效」的中文说法（票 28 的说明文案里只此一份）。"""
+
+_GLOBAL_SKILL_SCALE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("hp", "体力"),
+    ("draw", "摸牌"),
+    ("slash", "杀"),
+)
+"""``Scale`` 的三档字段 → 说明里的中文名；次序 = ``Scale.model_fields``（票面 hp→draw→slash）。"""
+
+
+def _global_skill_signed(value: int) -> str:
+    """带符号的增量：正数写 ``+N``，负数写 ``−N``（U+2212，与仓里既有文案一致）。"""
+    return f"+{value}" if value >= 0 else f"−{abs(value)}"
+
+
+def _global_skill_span_text(span: tuple[int, int]) -> str:
+    """一个 ``[min, max]`` 区间的说明：相等 ⇒ ``+N``；不等 ⇒ ``+N~M``（票面写法）。
+
+    正区间只给下端写 ``+``（``+1~3``）；两端都为负时各写 ``−``（``−3~−1``），否则
+    ``−2~1`` 会被读成「负二到正一」。负号用 U+2212。
+    """
+    low, high = int(span[0]), int(span[1])
+    if low == high:
+        return _global_skill_signed(low)
+    if high < 0:
+        return f"{_global_skill_signed(low)}~{_global_skill_signed(high)}"
+    return f"{_global_skill_signed(low)}~{high}"
+
+
+def _global_skill_grant_name(skill_id: str) -> str:
+    """``grant`` 形态里的技能显示名：走既有的武将技能名 / 遗物短名 / ``CATALOG`` 兜底。
+
+    与 :func:`~sgs_web.script_runs._skill_label` 同一个读法（合成键只看冒号前、武将技能
+    按 ``hero.<id>.<skill>`` 反查）；这里不另写文案表。
+    """
+    head = skill_id.split(":", 1)[0]
+    pieces = head.split(".")
+    if len(pieces) >= 3 and pieces[0] == "hero":
+        hero = hero_by_id(pieces[1])
+        if hero is not None:
+            return hero_skill_name(hero, head)
+    return non_hero_skill_name(head) or catalog_skill_name(head) or head
+
+
+def _global_skill_when_text(when: Any) -> str:
+    """``GlobalSkill.when`` → 「铜钱 ≥ 30、背包 ≥ 3 条技能」这句条件（不含括号）。"""
+    parts: list[str] = []
+    for flag in getattr(when, "flags", ()) or ():
+        parts.append(f"有标签 {flag}")
+    for flag in getattr(when, "not_flags", ()) or ():
+        parts.append(f"没有标签 {flag}")
+    if when.coins_min is not None:
+        parts.append(f"铜钱 ≥ {when.coins_min}")
+    if when.morale_min is not None:
+        parts.append(f"士气 ≥ {when.morale_min}")
+    if when.skills_min is not None:
+        parts.append(f"背包 ≥ {when.skills_min} 条技能")
+    if when.troop_min is not None:
+        parts.append(f"兵 ≥ {when.troop_min}")
+    return "、".join(parts)
+
+
+def global_skill_desc(skill: GlobalSkill) -> str:
+    """一条副本全局技能的**说明文案**（M8 票 28；服务端唯一真源，前端只印）。
+
+    由库实体**算**出来，不另写一张文案表：
+
+    - 生效侧：``ally`` ⇒「友方全体」、``enemy`` ⇒「敌方全体」、``all`` ⇒「双方」；
+    - ``scale``：只列**非零**的增量（``hp`` ⇒ 体力、``draw`` ⇒ 摸牌、``slash`` ⇒ 杀），
+      区间相等 ⇒「+N」、不等 ⇒「+N~M」；三项全零 ⇒「无数值改动」；负数用 ``−``；
+    - ``grant``：写「获得【<技能显示名>】」（显示名走 :func:`_global_skill_grant_name`）；
+    - ``when`` 非空：追加「（…时生效）」；``flags`` / ``not_flags`` 直接印 id。
+
+    例：``敌方全体：体力 +1~2、摸牌 +0~1、杀 +1~3``；
+    ``友方全体：摸牌 +1（士气 ≥ 3 时生效）``。
+    """
+    label = _GLOBAL_SKILL_SIDES[skill.side]
+    if skill.grant is not None:
+        effect = f"获得【{_global_skill_grant_name(skill.grant.skill)}】"
+    else:
+        assert skill.scale is not None, "语义门保证 scale / grant 恰好一个"
+        items: list[str] = []
+        for field, text in _GLOBAL_SKILL_SCALE_FIELDS:
+            span = getattr(skill.scale, field)
+            if span is None:
+                continue
+            low, high = int(span[0]), int(span[1])
+            if low == 0 and high == 0:
+                continue
+            items.append(f"{text} {_global_skill_span_text(span)}")
+        effect = "、".join(items) if items else "无数值改动"
+    description = f"{label}：{effect}"
+    when_text = "" if skill.when is None else _global_skill_when_text(skill.when)
+    if when_text:
+        # 数字与汉字之间留一格（「士气 ≥ 3 时生效」）；id 结尾直接接「时生效」（票面两句）。
+        gap = " " if when_text[-1].isdigit() else ""
+        description += f"（{when_text}{gap}时生效）"
+    return description
 
 
 def hero_card_display(

@@ -178,6 +178,26 @@ def inner_spec(spec: dict) -> dict:
     return spec["revealed"]["spec"] if spec["kind"] == "unknown" else spec
 
 
+def node_room_kinds() -> dict[tuple[str, str], str]:
+    """``(layer_id, node_id) → 房间种类``（内置库 = 真源）。
+
+    A1 的"事件 / 商店 / 问号各至少一次"数的是**节点上那个房间**的种类，不是 ``pending.spec``
+    的 ``kind``：M8 票 03 起问号房抽到**事件源**时直接给 ``EventSpec``（事件源没有内层房间），
+    外层不再套 ``unknown``——再按 spec 计数会把问号房记成事件。
+
+    键必须带大节 id：``patrol`` 这类 id 两节都用，但一节是精英战、另一节是剧情战（M8 票 08
+    改写内置剧本时把"道旁伏兵"提成精英、把"黄巾巡队"降成剧情），只按节点 id 会撞成歧义。
+    """
+    library = e2e_library()
+    script = next(item for item in library.scripts if item.id == SCRIPT_ID)
+    rooms = {room.id: room.kind.value for room in library.rooms}
+    return {
+        (layer.id, node.id): rooms[node.room]
+        for layer in script.layers
+        for node in layer.nodes
+    }
+
+
 # ---------------------------------------------------------------------------
 # 一轮的 HTTP 客户端（建档 / 进节点 / 真打 / 结算 / 退出 / 继续）
 # ---------------------------------------------------------------------------
@@ -236,7 +256,7 @@ class Run:
 
     # -- 节点 ---------------------------------------------------------------
 
-    def enter(self, node_id: str, board: dict) -> dict:
+    def enter(self, node_id: str, board: dict, layer: str = "l1") -> dict:
         entered = self.request(
             "POST",
             f"/api/script-runs/{self.run_id}/nodes/{node_id}",
@@ -245,8 +265,8 @@ class Run:
         assert entered["pending"] is not None, f"进入 {node_id} 之后必须有待结算节点"
         spec = entered["pending"]["spec"]
         self.specs.append(json.loads(json.dumps(spec)))
-        # 计数按**外层的房间种类**（问号房算 unknown，不算它揭晓出来的内层）。
-        self.kinds[spec["kind"]] += 1
+        # 计数按**节点上那个房间的种类**（问号房算 unknown，不算它揭晓出来的内层 / 事件源）。
+        self.kinds[node_room_kinds()[(layer, node_id)]] += 1
         return entered
 
     def fight(self, entered: dict):
@@ -315,8 +335,8 @@ class Run:
         """按 :data:`ROUTE` 走完整条路线；``exit_after`` = 结算完第 N 个节点后退出再继续。"""
         board = self.create()
         resumed: dict | None = None
-        for index, (_layer, node_id) in enumerate(ROUTE):
-            entered = self.enter(node_id, board)
+        for index, (layer_id, node_id) in enumerate(ROUTE):
+            entered = self.enter(node_id, board, layer_id)
             settled = self.settle(
                 entered, won=first_settle_won if index == 0 else None
             )
@@ -524,9 +544,14 @@ def test_reading_the_same_save_twice_never_redraws_the_pending_spec(
             assert spec["stock"]["skills"] or spec["stock"]["relics"], "商店库存抽出来了"
         elif kind == "event":
             assert spec["event_id"], "抽到的事件 id 冻结了"
-        else:
+        elif outer["kind"] == "unknown":
             assert outer["revealed"]["room"], "问号揭晓结果落进了 pending"
             assert outer["revealed"]["spec"]["kind"] in ("battle", "event", "shop")
+        else:
+            # 问号房抽到**事件源**时直接给 EventSpec（票 03：事件源没有内层房间）。
+            assert kind == "unknown" and outer["kind"] == "event" and outer["event_id"], (
+                "问号揭晓的另一种形状：事件源直接落成 EventSpec"
+            )
         run.discard(first["revision"])
         assert run.save()["status"] == "missing"
 

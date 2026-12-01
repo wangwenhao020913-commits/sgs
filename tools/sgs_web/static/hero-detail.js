@@ -118,6 +118,105 @@ function detailSection(className, title, skills, emptyText) {
   return section;
 }
 
+/** 剧本一轮的**两栏**（M8 spec §10 / 裁定 Q25/31）：遗物与副本全局技能各占一栏，角色详情页
+ * 也是它们的落点之一（另两处 = 棋盘右侧 HUD / 整备面）。
+ *
+ * 遗物那一栏读 `run.relics` / `run.relic_names`；副本全局技能那一栏读 `run.global_skills`
+ * （票 28 的 `[{id, name, desc}]`，服务端 `display.global_skill_desc` 算出的说明）：名字与
+ * 说明都原样印，前端不查目录、不写第二份文案、不带效果推测。遗物行仍挂 `data-skill`
+ * （票 06 的技能浮层宿主）；全局技能不在技能目录里，故只挂 `data-global-slot`。
+ *
+ * **M8 票 35 加第三栏「标签」**（ADR-037）：读棋盘体 `run.tags`（`[{id, name, text}]`，
+ * 服务端只列当前持有、且有规则的标签）。每行 = 名字 + **悬停说明**：`title` 与
+ * `data-tag-desc` 挂同一份作者文案 `text`（不铺第二行文字，版式不随说明长短变）。
+ *
+ * 只在「自己的座位 + **这一场确实是从棋盘进来的剧本战斗**」时出现：身份局、对手的详情、
+ * 或者离开棋局之后残留的旧棋盘体（`state.script.board` 还在但牌桌不是那一场）⇒ 一个节点都不建。
+ */
+function detailRunColumnsSection(player, view) {
+  const board = state.script && state.script.board;
+  const run = board && board.run;
+  const battle = state.script && state.script.battle;
+  const ownSeat = view && view.snapshot ? view.snapshot.seat : null;
+  if (!run || ownSeat === null || ownSeat === undefined) return null;
+  // 与 `scriptBattleFinished` 同一个判据：内存里的那场剧本战斗 = 当前牌桌会话。
+  if (!battle || !battle.sessionId || battle.sessionId !== state.sessionId) return null;
+  if (!player || Number(player.seat) !== Number(ownSeat)) return null;
+  const relics = Array.isArray(run.relics) ? run.relics : [];
+  const relicNames = Array.isArray(run.relic_names) ? run.relic_names : [];
+  const globalSkills = Array.isArray(run.global_skills) ? run.global_skills : [];
+  const globalNames = Array.isArray(run.global_skill_names) ? run.global_skill_names : [];
+  const globalRows = globalSkills.length
+    ? globalSkills
+    : globalNames.map((name) => ({ name, desc: "" }));
+  const tagRows = Array.isArray(run.tags) ? run.tags.map((row) => ({
+    id: row && row.id ? String(row.id) : "",
+    // 显示名空 ⇒ 退回服务端下发的 id（与遗物栏的兜底同一条）。
+    name: row && (row.name || row.id) ? String(row.name || row.id) : "",
+    text: row && row.text ? String(row.text) : "",
+  })).filter((row) => row.name) : [];
+  if (!relics.length && !relicNames.length && !globalRows.length && !tagRows.length) return null;
+
+  const section = document.createElement("section");
+  section.className = "detail-section run-resources";
+  const heading = document.createElement("h3");
+  heading.textContent = "本轮资源";
+  section.appendChild(heading);
+  const columns = document.createElement("div");
+  columns.className = "run-resource-columns";
+  const column = (title, className, rows, emptyText) => {
+    const box = document.createElement("div");
+    box.className = `run-resource-column ${className}`;
+    const head = document.createElement("div");
+    head.className = "run-resource-head";
+    head.textContent = title;
+    box.appendChild(head);
+    if (!rows.length) {
+      const empty = document.createElement("div");
+      empty.className = "detail-empty";
+      empty.textContent = emptyText;
+      box.appendChild(empty);
+      return box;
+    }
+    rows.forEach((entry, index) => {
+      const row = document.createElement("div");
+      row.className = "run-resource-row";
+      const value = entry && typeof entry === "object"
+        ? entry
+        : { name: String(entry || "") };
+      const name = document.createElement("div");
+      name.className = "run-resource-name";
+      name.textContent = String(value.name || "");
+      row.appendChild(name);
+      if (className === "run-globals") {
+        const desc = document.createElement("div");
+        desc.className = "run-resource-desc";
+        desc.textContent = String(value.desc || "");
+        row.appendChild(desc);
+        row.setAttribute("data-global-slot", String(index));
+      } else if (className === "run-tags") {
+        // 标签：名字在正文，**悬停说明**住 `title` 与 `data-tag-desc`（同一份作者文案）；
+        // 不铺第二行文字 ⇒ 说明长短不改版式。
+        row.setAttribute("data-tag-id", String(value.id || ""));
+        row.setAttribute("data-tag-desc", String(value.text || ""));
+        row.setAttribute("title", String(value.text || ""));
+      } else if (relics[index]) {
+        row.setAttribute("data-relic-id", String(relics[index]));
+        row.setAttribute("data-skill", String(relics[index]));
+      }
+      box.appendChild(row);
+    });
+    return box;
+  };
+  columns.appendChild(column("遗物", "run-relics", relicNames.length ? relicNames : relics,
+    "还没有遗物。"));
+  columns.appendChild(column("副本全局技能", "run-globals", globalRows,
+    "这一轮没有副本全局技能。"));
+  columns.appendChild(column("标签", "run-tags", tagRows, "这一轮没有标签。"));
+  section.appendChild(columns);
+  return section;
+}
+
 /** 详情正文里那一栏文字（`.detail-text`）：**滚动位置的家**。
  *
  * 票 05 起正文是两栏（左文右图），滚动容器从 `.modal-body` 换成了文字栏——立绘不在里面，
@@ -212,6 +311,16 @@ function renderHeroDetailBody() {
   divider.setAttribute("role", "separator");
   text.appendChild(divider);
   text.appendChild(detailSection("equip-skills", "装备技能", equipSkills, "当前没有装备技能。"));
+  // M8 spec §10 / 票 28：自己的详情页多一块「本轮资源」（遗物 / 副本全局技能两栏）；
+  // 与装备技能同一档分割线分开，副本全局技能那一栏每行 = 名字 + 说明。
+  const runResources = detailRunColumnsSection(player, view);
+  if (runResources) {
+    const runDivider = document.createElement("div");
+    runDivider.className = "detail-divider";
+    runDivider.setAttribute("role", "separator");
+    text.appendChild(runDivider);
+    text.appendChild(runResources);
+  }
   columns.appendChild(text);
 
   // 右栏：立绘（满高、不滚）。有图 / 空位两态由 `fillPortraitBox` 一手落。

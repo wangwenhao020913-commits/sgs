@@ -502,7 +502,7 @@ def save_layer() -> Layer:
             Node(id="event", row=0, col=1, room="room.event"),
             Node(id="shop", row=1, col=1, room="room.shop"),
             Node(id="unknown", row=2, col=1, room="room.unknown.battle"),
-            Node(id="exit", row=0, col=2, room="room.draw"),
+            Node(id="exit", row=0, col=2, room="room.shop"),
         ),
         edges=(
             edge("entry", "event"),
@@ -527,9 +527,14 @@ def save_script() -> Script:
 
 
 def save_library() -> ScriptLibrary:
-    """**过得了**票 14 整份校验器的快照（共享表复用主线那一批，只换剧本）。"""
+    """**过得了**票 14 整份校验器的快照（共享表复用主线那一批，只换剧本）。
+
+    M8 票 08 起库头是 **schema 2**（版本门只收 2）：出口节点因此不能再指向 ``room.draw``
+    （``kind = battle`` 只活在问号池 / 战斗池里），改成 ``room.shop``——本文件只拿这份库当
+    "一份合法的存档快照"，出口是什么房间不影响任何断言。
+    """
     return ScriptLibrary(
-        script_schema_version=1,
+        script_schema_version=2,
         scripts=(save_script(),),
         rooms=rooms(),
         templates=templates(),
@@ -567,6 +572,12 @@ def scripts() -> tuple[Script, ...]:
 
 
 def library() -> ScriptLibrary:
+    """主线进料：**只在内存里用**，从不落盘 / 走加载器（故库头仍是 1）。
+
+    ``probe_layer`` 把 ``room.draw``（``kind = battle``）当节点用——M8 票 08 起这在**加载**
+    时是非法的，而本文件判的是编译 / 结算的机械关系（失败阶梯要"意外战斗"那一档），
+    改节点种类会连带改掉一票结算断言。要过版本 / 语义门的那份库是 :func:`save_library`。
+    """
     return ScriptLibrary(
         script_schema_version=1,
         scripts=scripts(),

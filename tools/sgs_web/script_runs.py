@@ -40,7 +40,9 @@ from sgs.data import (
     SKILL_VALUE_PRESET_SLOTS,
     EnemyDraw,
     Event,
+    Identity,
     Mode,
+    QuestionSource,
     Requirement,
     Room,
     RoomKind,
@@ -66,7 +68,10 @@ from sgs.script import (
     SCRIPT_MODE_VERSION,
     Backpack,
     BattleSpec,
+    ConvertSpec,
+    EventSpec,
     NodeStatus,
+    PickSpec,
     RunState,
     SaveStatus,
     SaveView,
@@ -74,6 +79,7 @@ from sgs.script import (
     ScriptSave,
     SettleOrder,
     ShopSpec,
+    Troop,
     UnknownSpec,
     available_next,
     current_node,
@@ -81,14 +87,21 @@ from sgs.script import (
     enter_node,
     inspect_save,
     layer_of,
+    pending_node_of,
     progress_key,
+    requirement_unmet_reason,
     settle_node,
     skill_price,
     stage_save,
 )
 
 from .descriptions import display_skill_description
-from .display import catalog_skill_name
+from .display import (
+    catalog_skill_name,
+    global_skill_desc,
+    non_hero_skill_name,
+    script_skill_names,
+)
 from .session import Session
 from .skill_catalog import skill_catalog
 
@@ -154,10 +167,12 @@ def _now() -> str:
 
 
 def _dump_requirement(requirement: Requirement) -> dict[str, Any]:
-    return {
-        "flags": list(requirement.flags),
-        "not_flags": list(requirement.not_flags),
-    }
+    """``Requirement`` 的 JSON：``flags`` / ``not_flags`` + **设了的**四个下限。
+
+    直接走模型的序列化（M8 票 14）：字段名与磁盘 / 编辑器 API 同名，没设的阈值由
+    ``Requirement._drop_unset_thresholds`` 丢掉——于是这里不会漂成第二份字段表。
+    """
+    return requirement.model_dump(mode="json")
 
 
 def _value_slot(value: object) -> int:
@@ -192,7 +207,9 @@ def _skill_label(skill_id: str) -> str:
         hero = hero_by_id(pieces[1])
         if hero is not None:
             return hero_skill_name(hero, head)
-    return catalog_skill_name(head) or skill_id
+    # M8 票 07 / 13：非武将技能（6 条遗物）先取**显示短名**；`CATALOG` 的
+    # `requirement` 那句仍留在 `desc` 里（展示全文 ≠ 显示名）。
+    return non_hero_skill_name(head) or catalog_skill_name(head) or skill_id
 
 
 def _skill_owner(skill_id: str) -> str:
@@ -249,7 +266,7 @@ def _catalog_item(table: SkillValueTable, item_id: str) -> dict[str, Any] | None
 
 
 def _spec_item_ids(spec: Any) -> list[str]:
-    """``pending.spec`` 里会显示成"一件东西"的 id（战斗候选 / Boss 遗物 / 商店库存）。"""
+    """``pending.spec`` 里会显示成"一件东西"的 id（战斗候选 / Boss 遗物 / 商店库存 / 三选一）。"""
     if isinstance(spec, BattleSpec):
         ids = [skill for round_ in spec.rewards for skill in round_]
         if spec.boss_relic is not None:
@@ -257,6 +274,8 @@ def _spec_item_ids(spec: Any) -> list[str]:
         return ids
     if isinstance(spec, ShopSpec):
         return [*spec.stock.skills, *spec.stock.relics]
+    if isinstance(spec, PickSpec):
+        return list(spec.candidates)
     if isinstance(spec, UnknownSpec):
         return _spec_item_ids(spec.revealed.spec)
     return []
@@ -273,6 +292,132 @@ def _effect_item_ids(events: Sequence[Mapping[str, Any]]) -> list[str]:
                 if kind in ("grant_skill", "grant_relic") and item:
                     ids.append(str(item))
     return ids
+
+
+def _room_event_ids(library: ScriptLibrary, room: Room) -> list[str]:
+    """房间**自己**的事件 id：``event`` 单条 + ``event_pool`` 整池（票 19 的两种写法）。
+
+    整池保持作者的顺序；去重交给调用方的 ``dict.fromkeys``（两种写法同时出现 = 手改的坏档，
+    也不该把同一条列两遍）。
+    """
+    ids: list[str] = [] if room.event is None else [room.event]
+    if room.event_pool is not None:
+        pool = next(
+            (item for item in library.event_pools if item.id == room.event_pool), None
+        )
+        ids.extend(() if pool is None else pool.events)
+    return ids
+
+
+def _pending_face_event_id(
+    library: ScriptLibrary, run: RunState, room_id: str
+) -> str | None:
+    """这一拍**事件面**要显示的那条事件 id；``room_id`` 不是待结算节点的房间 ⇒ ``None``。
+
+    事件面（``scriptFaceRenderEvent``）读**待结算节点在棋盘上的那个房间**的 ``events``（前端
+    ``scriptLoadoutInnerRoom``：问号房揭晓时是 ``room.revealed``，其余就是它自己）——这里与
+    它同一份判据，避免"服务端往别的房间并一条、前端在另一个房间找"。
+
+    - ``EventSpec``（事件房 / 问号池事件源）自己带 ``event_id``；
+    - ``ConvertSpec``（转化台开着时的回看面）读开台前记下的那条（票 27）；
+    - ``PickSpec``（三选一挂起时）读打开它的那条（票 30）：挂起期间事件面仍应找得到它；
+    - 战斗 / 商店 / 问号揭晓不画事件面 ⇒ ``None``（揭晓的内层事件房由它自己的 ``event`` /
+      ``event_pool`` 列出来）。
+    """
+    pending = run.pending
+    if pending is None:
+        return None
+    spec = pending.spec
+    if isinstance(spec, EventSpec):
+        event_id = spec.event_id
+    elif isinstance(spec, ConvertSpec):
+        event_id = spec.event_id
+    elif isinstance(spec, PickSpec):
+        event_id = spec.event_id
+    else:
+        return None
+    if event_id is None:
+        return None
+    script = next((item for item in library.scripts if item.id == run.script_id), None)
+    if script is None:  # 存档语义门已经拒绝断链；这里不让载荷变成 500
+        return None
+    node = pending_node_of(layer_of(script, run.layer_index), pending)
+    return event_id if node.room == room_id else None
+
+
+def _resource_payload(run: RunState) -> dict[str, Any]:
+    """跨战斗资源的**只读投影**（M8 票 13）：士气 / 士气上限 / 兵 / 已见事件计数。
+
+    摘要（开局页 / 409 体）与棋盘 ``run`` 块共用这一份：两处各写一遍会让"士气显示在哪"变成
+    第二份算术。``troop`` 原样 dump ``RunState.troop``（``None`` = 这一轮没有兵）；
+    ``seen_event_count`` 只给**数量**——已揭晓过哪些事件是问号池的去重账本，不是界面事实
+    （不把未揭晓的抽签结果 / 已见清单漏给前端）。
+    """
+    return {
+        "morale": run.morale,
+        "morale_cap": run.morale_cap,
+        "troop": None if run.troop is None else run.troop.model_dump(mode="json"),
+        "seen_event_count": len(run.seen_events),
+    }
+
+
+def _relic_names(run: RunState) -> list[str]:
+    """遗物栏的两栏名字之一：**显示名**列表（顺序 = ``run.relics``）。
+
+    真源是 :func:`sgs_web.display.non_hero_skill_name`（票 07 的六条遗物短名）；表外的合成
+    遗物（测试进料里的 ``equip.*``）退回 :func:`_skill_label` 的同一条兜底，不编名字。
+    """
+    return [non_hero_skill_name(relic) or _skill_label(relic) for relic in run.relics]
+
+
+def _tag_rows(run: RunState, library: ScriptLibrary) -> list[dict[str, str]]:
+    """标签栏的**只读投影**（M8 票 34 / ADR-037）：当前持有、**且有规则**的标签。
+
+    一行 = ``{id, name, text}``：``id`` 是库实体 ``TagRule.id``（展示与前端 key），``name`` /
+    ``text`` 是作者内容（``text`` 就是悬停说明）。顺序 = ``library.tag_rules`` 的规则顺序，
+    与 ``RunState.tag_events`` 的回执顺序同源。
+
+    与 :func:`_relic_names` 同姿态：未获得的标签**一条都不下发**（不把整张规则表漏给前端）；
+    没有规则的 flag 只是普通条件标签，不进这一栏。
+    """
+    held = set(run.flags)
+    return [
+        {"id": rule.id, "name": rule.name, "text": rule.text}
+        for rule in library.tag_rules
+        if rule.tag in held
+    ]
+
+
+def _global_skills(script: Script, library: ScriptLibrary) -> list[dict[str, str]]:
+    """遗物栏的另一栏：**剧本级**全局技能的行（顺序 = ``Script.global_skills``；票 28）。
+
+    一行 = ``{id, name, desc}``：名字是作者内容（``GlobalSkill.name``），说明由
+    :func:`sgs_web.display.global_skill_desc` 从库实体算出来（服务端唯一真源，前端只印）。
+    引用断链（语义坏库）时名字原样印 id、说明留空，不让棋盘整个画不出来。
+    """
+    names = script_skill_names(library.global_skills)
+    definitions = {str(item.id): item for item in library.global_skills}
+    rows: list[dict[str, str]] = []
+    for reference in script.global_skills:
+        definition = definitions.get(reference.skill)
+        rows.append(
+            {
+                "id": reference.skill,
+                "name": names.get(reference.skill, reference.skill),
+                "desc": "" if definition is None else global_skill_desc(definition),
+            }
+        )
+    return rows
+
+
+def _global_skill_names(script: Script, library: ScriptLibrary) -> list[str]:
+    """遗物栏的另一栏：**剧本级**全局技能的名字（顺序 = ``Script.global_skills``）。
+
+    名字是作者内容（``GlobalSkill.name``），经 :func:`sgs_web.display.script_skill_names`
+    与遗物短名并成同一张表；引用断链（语义坏库）时原样印 id，不让棋盘整个画不出来。
+    从 :func:`_global_skills` 取名字 ⇒ 两份载荷**同源同序**（票 28 的判据）。
+    """
+    return [row["name"] for row in _global_skills(script, library)]
 
 
 def _int_field(body: Mapping[str, Any], name: str) -> int:
@@ -437,6 +582,8 @@ class ScriptRuns:
             "layer_count": len(script.layers) if script is not None else 0,
             "settled_nodes": len(run.node_status),
             "coins": run.coins,
+            # M8 票 13：跨战斗资源在开局页摘要里也读得到（与棋盘 ``run`` 块同一份投影）。
+            **_resource_payload(run),
         }
 
     def save_payload(self) -> dict[str, Any]:
@@ -709,6 +856,50 @@ class ScriptRuns:
         self._battles[run.run_id] = session.session_id
         return session.session_id
 
+    @staticmethod
+    def _troop_seat(spec: BattleSpec, run: RunState) -> int | None:
+        """这一场的**兵座**下标；``None`` = 这一场没有兵座（不扣账）。
+
+        兵座是 :func:`sgs.script.compile_battle` 在 ``run.troop`` 非空时**追加在座位表末尾**
+        的那个 ally 合成座位（spec §7）。故判据是"编译时 run 里有兵" + 末尾那座确为无武将的
+        ally 座位——两句都对不上就当作没有兵座（fail-closed：没证据不扣兵）。
+        """
+        if run.troop is None or not spec.pve.seats:
+            return None
+        seat = len(spec.pve.seats) - 1
+        if spec.pve.identities[seat] is not Identity.ALLY:
+            return None
+        if spec.pve.seats[seat].hero is not None:
+            return None
+        return seat
+
+    @staticmethod
+    def _troop_seat_alive(session: Session, seat: int) -> bool:
+        """兵座这一场有没有活下来：**记录流判定** + 终局存活集合复核。
+
+        记录流的读法：该座位最后一次 ``hp_change`` 的 ``after``——``0`` = 被打到 0（阵亡），
+        没有这条记录 = 一次都没掉过体力（活着）。它与该局终局的存活集合必须一致（同
+        :meth:`_battle_won` 的两处复核姿态）：不一致说明记录流与引擎各说各话，直接 400，
+        绝不静默扣兵。
+
+        ``pass_away``（技能直接致死、没有 ``hp_change``）今天到不了兵座：它是 ``upgrade_troop``
+        授予的技能之一，而兵的技能集合里没有致死手段；真出现时这条复核会**判红**而不是漏账。
+        """
+        last_hp_change = None
+        for record in session.records():
+            if getattr(record, "delta_type", None) != "hp_change":
+                continue
+            if getattr(record, "seat", None) == seat:
+                last_hp_change = record
+        by_records = True if last_hp_change is None else last_hp_change.after > 0
+        final = session.engine.state.players[seat].alive
+        if by_records != final:
+            raise ValueError(
+                f"兵座 {seat} 的记录流读数（{'活' if by_records else '阵亡'}）与"
+                f"终局存活集合（{'活' if final else '阵亡'}）不一致：拒绝结算，避免静默扣兵"
+            )
+        return final
+
     # -- 棋盘视图 -----------------------------------------------------------
 
     def _board(
@@ -729,8 +920,14 @@ class ScriptRuns:
         available: tuple[Any, ...] = ()
         if run.pending is None:
             try:
+                # ``run.reach`` = 事件写入的一次性覆盖（仙人指路 / 大雾迷途，M8 票 04）：
+                # 可到达集的判据只在 :mod:`sgs.script.board` 里写一份，这里必须把覆盖带上，
+                # 否则棋盘（载荷）与 ``enter_node``（服务端）会各算一套"下一格"。
                 available = available_next(
-                    layer, flags=run.flags, node_status=run.node_status
+                    layer,
+                    flags=run.flags,
+                    node_status=run.node_status,
+                    reach=run.reach,
                 )
             except ScriptError as error:  # 死路 / 大节已打通：棋盘上要能看见原因
                 board_error = {
@@ -743,7 +940,12 @@ class ScriptRuns:
             current_id = run.pending.node_id.partition("/")[2]
         else:
             node = current_node(
-                layer, node_status=run.node_status, pending=run.pending
+                layer,
+                node_status=run.node_status,
+                pending=run.pending,
+                # 覆盖的 ``source`` 是「这一步从哪儿出发」的事实：``close_node`` 关掉的远处
+                # 节点也进 ``node_status``，只按"最靠后已结算"会把当前指到它的格子上。
+                reach=run.reach,
             )
             current_id = None if node is None else node.id
 
@@ -756,7 +958,7 @@ class ScriptRuns:
                 "status": self._status_of(statuses, progress_key(layer.id, node.id)),
                 "current": node.id == current_id,
                 "available": node.id in available_ids,
-                "room": self._room(library, node.room),
+                "room": self._room(library, node.room, run=run),
             }
             for node in layer.nodes
         ]
@@ -767,7 +969,7 @@ class ScriptRuns:
             revealed_id = run.pending.spec.revealed.room
             for item in nodes:
                 if item["id"] == current_id:
-                    item["room"]["revealed"] = self._room(library, revealed_id)
+                    item["room"]["revealed"] = self._room(library, revealed_id, run=run)
         payload: dict[str, Any] = {
             "run_id": run.run_id,
             "revision": run.revision,
@@ -818,6 +1020,11 @@ class ScriptRuns:
                     "spec": run.pending.spec.model_dump(mode="json"),
                 }
             ),
+            # 「刚才触发了什么」的一次性回执（M8 票 34）：进入节点时由 ``enter_node`` 写，
+            # 每次进入整体换掉；界面的提示行只印这里的 ``applied``（前端不自己解释效果）。
+            "tag_events": [
+                event.model_dump(mode="json") for event in run.tag_events
+            ],
             "run": {
                 "seed": run.seed,
                 "chosen_hero": run.chosen_hero,
@@ -827,6 +1034,15 @@ class ScriptRuns:
                 "coins": run.coins,
                 "backpack": run.backpack.model_dump(mode="json"),
                 "relics": list(run.relics),
+                # M8 票 13：遗物与剧本级全局技能**各一栏**（只给名字；棋盘右栏只显示名字）。
+                "relic_names": _relic_names(run),
+                "global_skill_names": _global_skill_names(script, library),
+                # M8 票 28：同一份行的说明版（整备面 / 详情页读 name + desc；名字列仍保留）。
+                "global_skills": _global_skills(script, library),
+                # M8 票 34：标签栏（与遗物同姿态的只读投影，只列当前持有且有规则的）。
+                "tags": _tag_rows(run, library),
+                # 跨战斗资源：士气 / 士气上限 / 兵 / 已见事件**计数**（与摘要同一份投影）。
+                **_resource_payload(run),
                 "node_status": {
                     key: value.value if isinstance(value, NodeStatus) else value
                     for key, value in run.node_status.items()
@@ -877,7 +1093,27 @@ class ScriptRuns:
 
     # -- 房间（悬停卡的进料：够画座位布局与敌人信息，票 21） -----------------
 
-    def _room(self, library: ScriptLibrary, room_id: str) -> dict[str, Any]:
+    def _room(
+        self, library: ScriptLibrary, room_id: str, *, run: RunState
+    ) -> dict[str, Any]:
+        """房间的悬停卡进料；``run`` 既给事件选项的灰显判据（票 14）也给事件面的并集规则。
+
+        事件选项的条件读**整份** ``RunState``（不是只读 flags）：服务端用结算那同一份
+        ``requirement_unmet_reason`` 现算 ``disabled`` / ``disabled_reason``，前端只印。
+
+        **``events`` 的一条规则**（M8 票 27 收口 19 / 26 两票的补丁）：这个房间**自己**的事件
+        （``room.event`` 单条 + ``room.event_pool`` 整池，按 id 去重）**并上**"这一拍要以事件面
+        显示的那一条"——``pending.spec`` 是 :class:`EventSpec` ⇒ 它的 ``event_id``；是
+        :class:`ConvertSpec`（转化台开着时的「取消」回看）⇒ 它记着的那条（票 27）。
+
+        前端 ``scriptFaceEvent()`` 在 ``room.events`` 里按 ``pending.spec.event_id`` 找事件，
+        找不到就印"房间里没有这次抽出的事件"（用户 2026-12-01 实机）。事件房 + 单个 ``event``
+        （票 19 的写法：神秘商人 / 人妖乱象）、问号池的 ``event_pool`` 源（票 26）、以及
+        ``open_convert`` 之后的回看，之前都只按 ``room.event_pool`` 投影 ⇒ 丢这一条。
+
+        只并**该房间自己的**（待结算节点在棋盘上的那个房间，也就是事件面读的那个）——不把
+        整张事件表塞进每个房间：既控载荷大小，也不把没抽到的事件泄露到别的房间上。
+        """
         room = next((item for item in library.rooms if item.id == room_id), None)
         if room is None:  # 存档语义门已经拒绝断链，这里只剩调用方传错 id
             raise script_not_found(f"房间里没有 {room_id!r}")
@@ -895,22 +1131,44 @@ class ScriptRuns:
         }
         if room.battle is not None:
             payload["battle"] = self._battle(library, room)
-        if room.kind is RoomKind.EVENT or room.event_pool is not None:
-            pool = next(
-                (item for item in library.event_pools if item.id == room.event_pool),
-                None,
-            )
-            payload["events"] = [
-                self._event(event)
-                for event_id in (() if pool is None else pool.events)
-                for event in library.events
-                if event.id == event_id
-            ]
+        event_ids = _room_event_ids(library, room)
+        face_event_id = _pending_face_event_id(library, run, room.id)
+        if face_event_id is not None:
+            event_ids.append(face_event_id)
+        events_by_id = {event.id: event for event in library.events}
+        payload["events"] = [
+            self._event(events_by_id[event_id], run=run)
+            for event_id in dict.fromkeys(event_ids)  # 去重：整池里已有就不再加一份
+            if event_id in events_by_id  # 快照里没有那条事件（手改 / 过期）⇒ 不造行，不抛 500
+        ]
         if room.kind is RoomKind.UNKNOWN:
-            inner = []
-            for entry in room.pool or ():
-                revealed = self._room(library, entry.room)
-                inner.append(
+            payload["pool"] = self._pool_rows(library, room, run=run)
+        return payload
+
+    def _pool_rows(
+        self, library: ScriptLibrary, room: Room, *, run: RunState
+    ) -> list[dict[str, Any]]:
+        """问号池的悬停卡行：按 ``entry.source`` 三源分派（票 17 / 24）。
+
+        读法与 :func:`sgs.script.compile._revealed_spec` **同一套**（不另立一份解读）：
+
+        - ``room`` 源 ⇒ 一行 = 那一个房间的投影（v1 的旧形状，键一个不改）；
+        - ``battle_pool`` 源 ⇒ ``battle_rooms`` **逐房间各一行**——kind / name 取那些房间
+          自己的（它们恒是 ``battle``），权重沿用条目（抽取时先按条目权重选源、再在源内
+          均匀抽，故行上的权重仍是"这个源的分量"）；
+        - ``event_pool`` 源 ⇒ 一行**描述池子**：池不是房间，故 ``room: None``，name = 池名，
+          ``event_ids`` = 会抽的事件 id（悬停卡据此显示"会抽哪些事件"）。池被删（运行期
+          快照可能比库旧）⇒ 一行可读的「（引用不存在的事件池 …）」，**不抛 500**。
+
+        前端 ``script-board.js`` 只读 ``name`` / ``weight``（``entry.name || entry.room``），
+        故事件池那一行照常印成「池名（权重 w）」；新增键只增不改名。
+        """
+        rows: list[dict[str, Any]] = []
+        for entry in room.pool or ():
+            if entry.source is QuestionSource.ROOM:
+                assert entry.room is not None, "加载器保证 room 源写了 room"
+                revealed = self._room(library, entry.room, run=run)
+                rows.append(
                     {
                         "room": entry.room,
                         "weight": entry.weight,
@@ -918,8 +1176,43 @@ class ScriptRuns:
                         "name": revealed["name"],
                     }
                 )
-            payload["pool"] = inner
-        return payload
+            elif entry.source is QuestionSource.BATTLE_POOL:
+                for room_id in entry.battle_rooms:
+                    battle_room = self._room(library, room_id, run=run)
+                    rows.append(
+                        {
+                            "room": room_id,
+                            "weight": entry.weight,
+                            "kind": battle_room["kind"],
+                            "name": battle_room["name"],
+                        }
+                    )
+            elif entry.source is QuestionSource.EVENT_POOL:
+                pool = next(
+                    (
+                        item
+                        for item in library.event_pools
+                        if item.id == entry.event_pool
+                    ),
+                    None,
+                )
+                rows.append(
+                    {
+                        "room": None,
+                        "weight": entry.weight,
+                        "kind": "event_pool",
+                        "name": (
+                            f"（引用不存在的事件池 {entry.event_pool}）"
+                            if pool is None
+                            else pool.name
+                        ),
+                        "event_pool": entry.event_pool,
+                        "event_ids": [] if pool is None else [*pool.events],
+                    }
+                )
+            else:  # pragma: no cover - QuestionSource 是封闭枚举，手拼绕不过 pydantic 校验
+                raise ValueError(f"问号池条目有未知的 source：{entry.source!r}")
+        return rows
 
     def _battle(self, library: ScriptLibrary, room: Room) -> dict[str, Any]:
         battle = room.battle
@@ -982,21 +1275,31 @@ class ScriptRuns:
         }
 
     @staticmethod
-    def _event(event: Event) -> dict[str, Any]:
-        return {
-            "id": event.id,
-            "name": event.name,
-            "text": event.text,
-            "options": [
+    def _event(event: Event, *, run: RunState) -> dict[str, Any]:
+        """事件的只读投影：每个选项带条件、**服务端算好的**灰显与原因（票 14）。
+
+        ``disabled_reason`` 与结算校验同一个函数产出（``requirement_unmet_reason``），
+        前端只印这个串——原因文案只有一份，界面与服务端不会各判一套。
+        """
+        options: list[dict[str, Any]] = []
+        for option in event.options:
+            unmet = requirement_unmet_reason(option.requires, run)
+            options.append(
                 {
                     "text": option.text,
                     "requires": _dump_requirement(option.requires),
+                    "disabled": unmet is not None,
+                    "disabled_reason": unmet or "",
                     "effects": [
                         effect.model_dump(mode="json") for effect in option.effects
                     ],
                 }
-                for option in event.options
-            ],
+            )
+        return {
+            "id": event.id,
+            "name": event.name,
+            "text": event.text,
+            "options": options,
         }
 
     # ======================================================================
@@ -1079,6 +1382,9 @@ class ScriptRuns:
                 roster_candidates=tuple(script.roster),
                 chosen_hero=chosen_hero,
                 backpack=Backpack(slots=(None,) * 24),
+                # M8 票 05 / 13：新局建一个兵（spec §7 的初始值）。旧档（v2 之前）读不进来，
+                # 走票 08 的版本拒绝路径，故这里不需要迁移分支。
+                troop=Troop(),
             )
             candidate = ScriptSave(
                 script_mode_version=SCRIPT_MODE_VERSION,
@@ -1200,12 +1506,17 @@ class ScriptRuns:
             if staged is not None:
                 self._write_save(staged)
             view = self.save_view()
+            # 事件内战斗（M8 票 12 的中间态）：这一拍把 ``pending`` 推进成一场战斗
+            # （``kind == "battle"`` + 续跑点，节点没结算）——与进战斗节点同一条
+            # :meth:`_start_battle`，网页层据此直接进牌桌，不新起并行的状态机。
+            spec = self._battle_spec(result.run)
+            session_id = None if spec is None else self._start_battle(result.run, spec)
             return {
                 "run_id": run_id,
                 "outcome": result.outcome,
                 "events": events,
                 "save": self._view_payload(view),
-                "board": self._board(view),
+                "board": self._board(view, session_id=session_id),
             }
 
     def _settle_order(
@@ -1235,7 +1546,25 @@ class ScriptRuns:
             raise script_not_found(f"没有这个战斗会话：{session_id}")
         session = self._sessions.get(session_id)
         won = self._battle_won(session)
-        return SettleOrder(won=won, picks=_id_list(body, "picks")), session
+        # 兵阵亡接线（spec §7 / Q27）：按记录流判兵座，填 ``troop_seat_alive``——不填 = 不扣兵。
+        # 与 ``won`` 同源（这一局的记录流），不接受客户端自报。
+        troop_seat = self._troop_seat(spec, run)
+        # 战败不发奖励（``settle._settle_defeat`` 的 ``script.settle.picks_on_defeat``）：胜负是
+        # 服务端从记录流判的，而界面在**开打前**就把 k 选 1 的候选铺出来了（它不可能知道胜负），
+        # 于是败局这一拍把客户端带来的 picks 归空——引擎那条"战败不许带 picks"的判据仍只由引擎
+        # 拥有，网页层不复制它，也不让一次败局结算因为界面先铺了候选就 400 卡死。
+        return (
+            SettleOrder(
+                won=won,
+                picks=_id_list(body, "picks") if won else (),
+                troop_seat_alive=(
+                    None
+                    if troop_seat is None
+                    else self._troop_seat_alive(session, troop_seat)
+                ),
+            ),
+            session,
+        )
 
     def _battle_won(self, session: Session) -> bool:
         """这一场赢没赢：``game_end`` 的侧别 + ``solve_pve_outcome`` 重算，两处必须一致。"""

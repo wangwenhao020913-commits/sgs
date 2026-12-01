@@ -24,7 +24,7 @@ FILE = "script-library.json"
 def _base() -> dict[str, Any]:
     """一份**最小但合法**的剧本库：覆盖全部实体，供各处改坏。"""
     return {
-        "script_schema_version": 1,
+        "script_schema_version": 2,
         "skill_pools": [
             {
                 "id": "pool.mix",
@@ -189,7 +189,7 @@ def test_an_unknown_script_schema_version_is_rejected_before_structure_checks() 
     assert error.loc == "/script_schema_version"
     assert error.rule_id == "version.unknown"
     assert "99" in error.got
-    assert "1" in error.expected
+    assert "2" in error.expected
 
 
 def test_a_missing_script_schema_version_is_rejected_too() -> None:
@@ -213,7 +213,7 @@ def test_an_invalid_json_document_is_a_structure_error_with_the_root_loc() -> No
 
 def test_a_non_object_root_is_rejected_as_a_structure_error() -> None:
     """根必须是对象（数组装不下 ``script_schema_version`` 这个库头）。"""
-    errors = _errors('[{"script_schema_version": 1}]')
+    errors = _errors('[{"script_schema_version": 2}]')
 
     assert [(e.loc, e.rule_id) for e in errors] == [("/", "structure.root_type")]
     assert errors[0].got == "list"
@@ -475,8 +475,8 @@ def test_a_room_carries_the_payload_of_its_kind_and_no_other() -> None:
     missing_pool = _base()
     del missing_pool["rooms"][2]["event_pool"]
     assert [(e.loc, e.rule_id) for e in _errors(missing_pool)] == [
-        ("/rooms/2/event_pool", "script_library.room_payload_missing")
-    ]
+        ("/rooms/2", "script_library.event_room_payload")
+    ], "事件房的两形态恰好一个（M8 票 19），loc 指到房间"
 
     extra_payload = _base()
     extra_payload["rooms"][0]["event_pool"] = "ep.a"
@@ -1001,4 +1001,4 @@ def test_the_lenient_path_still_rejects_what_it_cannot_model() -> None:
 
 def test_an_empty_library_is_legal_because_the_editor_may_delete_every_script() -> None:
     """空库（只剩库头）是合法的编辑器状态：删光剧本不该让库再也打不开（D30）。"""
-    assert _errors({"script_schema_version": 1}) == ()
+    assert _errors({"script_schema_version": 2}) == ()

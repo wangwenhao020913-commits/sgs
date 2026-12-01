@@ -1,5 +1,5 @@
 {
-  "script_schema_version": 1,
+  "script_schema_version": 2,
   "scripts": [
     {
       "id": "battleprobe",

@@ -1937,7 +1937,8 @@ const kinds = new Set(graphCells().map((cell) => cell.getAttribute("data-room-ki
 const bosses = graphCells().filter((cell) => cell.getAttribute("data-boss") === "1");
 const exits = graphCells().filter((cell) => cell.getAttribute("data-exit") === "1");
 check("M7-21e 棋盘一屏：五类房间各至少一次、两个出口、两个 Boss（多出口 / 多 Boss 的库）",
-  setEquals([...kinds], ["story", "battle", "event", "shop", "unknown"])
+  // M8 票 08：节点可挂种类的闭集换词——意外战斗（battle）只活在问号池里，节点上是精英战。
+  setEquals([...kinds], ["story", "elite", "event", "shop", "unknown"])
   && exits.length === 2 && bosses.length === 2,
   `类=${[...kinds].join(",")} 出口=${exits.length} Boss=${bosses.length}`);
 
@@ -2182,39 +2183,46 @@ check("M7-21ab 存档被删 ⇒ 状态回 missing，棋盘体不再沿用上一�
   scriptStatus() === "missing" && ui.state.script.board === null,
   `status=${scriptStatus()} board=${ui.state.script.board}`);
 
-// 死路：a2(商店) → 结算 → b2(商店) → 结算 → e1(商店，col 2 且没有出边) → 结算 ⇒ board_error。
+// 死路：a2(商店) → 结算 → b2(商店) → 结算 → e1(商店，col 2 且没有出边) → 结算 ⇒ 整轮结束。
+// M8 票 04 / 09（spec §3 / 裁定 Q21）：无路可走不再是 M7 的 DeadEndError（棋盘错误行、还能
+// 继续点），而是 `RunEnded(reason="no_path")` 的**终局**——那一拍返回 `board = null`、两份存档
+// 一起删。故这两条锚从"board_error.reason 红字"改成"outcome=failed + 事件末条
+// run_ended:no_path + 棋盘体为空 + 档被删"；随后的 DELETE 只是幂等兜底，不能因为 `deadBoard`
+// 变成 null 就抛 TypeError。
 const deadRun = await postRaw("/api/script-runs", {
   script_id: "boardprobe", chosen_hero: "jie_liubei",
 });
 ui.scriptBoardShow(deadRun);
 let deadBoard = deadRun;
+let deadSettled = null;
 for (const [nodeId, body] of [["a2", {}], ["b2", {}], ["e1", {}]]) {
   deadBoard = await postRaw(`/api/script-runs/${deadRun.run_id}/nodes/${nodeId}`, {
     expected_revision: deadBoard.revision,
   });
-  const settled = await postRaw(`/api/script-runs/${deadRun.run_id}/settle`, {
+  deadSettled = await postRaw(`/api/script-runs/${deadRun.run_id}/settle`, {
     expected_revision: deadBoard.revision,
     ...body,
   });
-  deadBoard = settled.board;
+  deadBoard = deadSettled.board;
 }
-check("M7-21ac 死路：结算 e1 之后服务端的 board_error 是 dead_end.no_outgoing_edges",
-  !!deadBoard && !!deadBoard.board_error
-  && deadBoard.board_error.rule_id === "script.board.dead_end.no_outgoing_edges"
-  && deadBoard.board_error.reason.includes("没有出边"),
-  JSON.stringify(deadBoard && deadBoard.board_error));
-ui.scriptBoardShow(deadBoard);
-check("M7-21ad 死路错误提示 = 服务端那行原话（红字行显示 + rule_id 可核 + 提示行改口）",
-  $("script-board-error").hidden === false
-  && $("script-board-error").textContent === deadBoard.board_error.reason
-  && $("script-board-error").getAttribute("data-rule-id") === "script.board.dead_end.no_outgoing_edges"
-  && $("script-board-hint").textContent.includes("走不下去")
-  && cellButton(cellOf("e1")).classList.contains("st-current")
-  && graphCells().filter((cell) => cellButton(cell).classList.contains("st-available")).length === 0,
-  `错误「${$("script-board-error").textContent}」`);
+const deadEvents = (deadSettled && deadSettled.events) || [];
+check("M7-21ac 死路：结算 e1 之后 M8 把「没有出边」变成整轮结束（outcome=failed + 事件末条 run_ended:no_path + 棋盘体为空 + 两份存档已删）",
+  deadBoard === null && deadSettled.outcome === "failed"
+  && deadEvents.some((event) => event.kind === "run_ended" && event.reason === "no_path")
+  && deadSettled.save.status === "missing"
+  && !existsSync(SCRIPT_SAVE_FILE) && !existsSync(SCRIPT_BAK_FILE),
+  `board=${deadBoard} outcome=${deadSettled && deadSettled.outcome} 事件=${JSON.stringify(deadEvents)}`);
+// 产品路径：存档三态重读 ⇒ 棋盘体跟着存档走（`scriptApplySave` 在 run_id 为空时清掉上一轮
+// 底稿），棋盘收干净、错误行不残留——M8 的无路是终局，没有 `board_error` 那行红字可显示。
+await scriptCall("scriptLoadSave");
+check("M7-21ad 终局之后棋盘收干净（产品路径 `scriptLoadSave`）：missing + 棋盘体为空 + 图上零节点 + 红字错误行收起",
+  scriptStatus() === "missing" && ui.state.script.board === null
+  && graphCells().length === 0 && $("script-board-error").hidden === true,
+  `status=${scriptStatus()} board=${ui.state.script.board} 格=${graphCells().length}`
+    + ` 错误行=${$("script-board-error").hidden}`);
 
-// 收尾：删档 + 撤掉这份用户库（后续用例仍走内置库）。
-await fetch(`${BASE}/api/script-save?expected_revision=${deadBoard.revision}`, { method: "DELETE" });
+// 收尾：这一轮已经由「前路断绝」删过档，DELETE 只是幂等兜底（存档已不在 ⇒ 404，fetch 不抛）。
+await fetch(`${BASE}/api/script-save`, { method: "DELETE" });
 await scriptCall("scriptLoadSave");
 unlinkSync(SCRIPT_BOARD_LIBRARY);
 check("M7-21ae 收尾干净：无档、用户库撤掉、棋盘体清空",
@@ -31906,7 +31914,7 @@ check("M7-22g 节点内**背包键不存在**（不是置灰 / 不是隐藏）�
   JSON.stringify(nodeEdit));
 
 // ---- ④ 事件面 + 满包折价（服务端给的钱）----
-check("M7-22h 事件面：事件全文 + 三个选项（条件与后果逐条写出来，不置灰——判据在服务端）",
+check("M7-22h 事件面：事件全文 + 三个选项（条件与后果逐条写出来；flag.never 不满足 ⇒ 服务端下发灰显 + 原因）",
   $("script-face").hidden === false
   && $("script-face").getAttribute("data-face") === "event"
   && $("script-face-title").textContent === "村口铜钱"
@@ -31915,20 +31923,22 @@ check("M7-22h 事件面：事件全文 + 三个选项（条件与后果逐条写
   && faceOption(0).textContent.includes("收下铜钱")
   && faceOption(0).textContent.includes("铜钱 +9")
   && faceOption(1).textContent.includes("需要 flag.never")
-  && faceOption(1).disabled === false
+  && faceOption(1).disabled === true
+  && faceOption(1).textContent.includes("缺标签 flag.never")
+  && faceOption(0).disabled === false
   && faceOption(2).textContent.includes("获得技能：咆哮"),
   `face=${$("script-face").getAttribute("data-face")} 行=${faceRows().map((row) => row.textContent).join(" | ")}`);
 
 scriptMark = calls.length;
 await clickAndWait(faceOption(1));
 let settles = settleCalls(scriptMark);
-check("M7-22i 锁住的选项由**服务端**拒：一条 settle {option:1} ⇒ 400 原话进红字行、棋盘不动、不开弹窗",
-  settles.length === 1 && settles[0].body.option === 1
-  && $("script-board-error").hidden === false
-  && $("script-board-error").getAttribute("data-rule-id") === "script.settle.event_option_locked"
+check("M7-22i 灰显的选项**点不动**：不发 settle、红字行不亮、事件窗仍开着（服务端仍会拒，见 tests/test_script_settle.py；真实点击归 A9）",
+  settles.length === 0
+  && $("script-board-error").hidden === true
   && ui.state.script.board.pending !== null
-  && dialog().hidden === true,
-  `rule=${$("script-board-error").getAttribute("data-rule-id")} 错误="${$("script-board-error").textContent}"`);
+  && dialog().hidden === false
+  && $("script-face").getAttribute("data-face") === "event",
+  `settles=${settles.length} errorHidden=${$("script-board-error").hidden} pending=${ui.state.script.board.pending !== null} dialogHidden=${dialog().hidden} 错误="${$("script-board-error").textContent}"`);
 
 scriptMark = calls.length;
 await clickAndWait(faceOption(2));
@@ -32402,13 +32412,15 @@ check("M7-23b 遗物进了这一轮（`run.relics`）：结果弹窗写的是服
   `relics=${JSON.stringify(ui.state.script.board.run.relics)}`);
 
 // 票 34：整备面遗物栏读**服务端目录行**的名字（`relic.*` 不许原样印 id）。
+// M8 票 13：真源从"一句效果描述"改成**显示名表**（`descriptions.json` 的 `skill_names`），
+// 遗物栏因此印「太平要术」这类主题名；判据仍然是"名字来自服务端、不是 id 原文"。
 const loadoutRelicCells = loadoutRelics();
 const drawRelicCell = loadoutRelicCells.find(
   (cell) => cell.getAttribute("data-relic-id") === "relic.extra_draw",
 ) || null;
 check("M7-23b2 整备面遗物栏印 `relic.*` 的中文显示文本（服务端目录行反查，不是 id 原文）",
   drawRelicCell !== null
-  && drawRelicCell.textContent === "每回合摸牌阶段 +1"
+  && drawRelicCell.textContent === "太平要术"
   && !loadoutRelicCells.some((cell) => cell.textContent.includes("relic.")),
   `遗物栏=${JSON.stringify(loadoutRelicCells.map((cell) => cell.textContent))}`);
 
@@ -32451,7 +32463,7 @@ check("M7-23f 副本全局技能标签挂在**受影响的座位**上：来源 +
   `敌=${JSON.stringify(enemyGlobals)} 友=${JSON.stringify([seatGlobalsAt(0), seatGlobalsAt(1)])}`);
 check("M7-23g 只读遗物栏：自己的武将块里列出这一轮的遗物（名字是服务端反查的，不是 id）",
   $("t-self-relics").hidden === false
-  && $("t-self-relic-list").textContent === "诸葛连弩、每回合摸牌阶段 +1"
+  && $("t-self-relic-list").textContent === "诸葛连弩、太平要术"
   && !$("t-self-relic-list").textContent.includes("relic.")
   && $("t-self-global").hidden === true,
   `遗物="${$("t-self-relic-list").textContent}" 全局隐藏=${$("t-self-global").hidden}`);
@@ -33620,7 +33632,8 @@ check("M7-29d 开档直接进棋盘（真端点）：内置第 1 大节 = 10 节
   !!builtinBoard && $("view-script-board").hidden === false
   && graphCells().length === 10 && edgePoints().length === 17
   && setEquals(graphCells().map((cell) => cell.getAttribute("data-room-kind")),
-    ["story", "battle", "event", "shop", "unknown"])
+    // M8 票 08：节点可挂种类的闭集换词——意外战斗（battle）只活在问号池里，节点上是精英战。
+    ["story", "elite", "event", "shop", "unknown"])
   && builtinScriptChoices.length > 0
   && builtinBoard.layer.id === "l1" && builtinBoard.layer.count === 2
   && cellOf("entry") !== null && cellButton(cellOf("entry")).classList.contains("st-available")

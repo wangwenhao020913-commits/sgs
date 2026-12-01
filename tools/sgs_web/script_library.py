@@ -28,6 +28,14 @@ HTTP 路由在 :mod:`sgs_web.serve`（本模块只做「读文件 → 改模型 
 **revision 的读法**：库文件没有、也不能有 ``revision`` 字段（库根 ``extra="forbid"``，且票面
 要求"一个文件装整个库"），故 ``revision`` = :func:`sgs.data.library_digest`（内容指纹）。
 两个标签页各自保存时，后到的那个带的是旧指纹 ⇒ 409，与 ''逐次 +1 的整数''判据等价。
+
+**校验面板的三个栏**（M8 票 15）：``errors`` = 红（与加载器同一个函数）、``warnings`` =
+D30 的引用点悬空（同一条也出现在 ``errors`` 里，删除确认框用它）、``advisories`` =
+**警告级**的编辑期提醒（不判红、不挡保存）：出边目标唯一
+（:func:`sgs.script.single_target_warnings`，spec §3）与
+:func:`sgs.data.script_library_warnings` 的提醒（票 25 起恒空——第一列问号房已改由引擎
+过滤，不再是作者的义务）。三条回包（读库 / 写入 / 校验）都带这一栏——编辑器的校验面板
+据此画第二条色带，而不是让提醒只活在纯函数里。
 """
 
 from __future__ import annotations
@@ -40,7 +48,9 @@ from pathlib import Path
 from typing import Any, Final, NoReturn
 
 from sgs.data import (
+    SCRIPT_SCHEMA_VERSION,
     Battle,
+    DataLoadError,
     Edge,
     EnemyDraw,
     Event,
@@ -48,19 +58,24 @@ from sgs.data import (
     GlobalSkill,
     Layer,
     Node,
+    QuestionEntry,
+    QuestionPool,
     Room,
     Script,
     ScriptLibrary,
     Seat,
     SkillPool,
+    TagRule,
     Template,
     LoadError,
     library_digest,
     load_builtin_script_library,
     load_script_library,
     script_digest,
+    script_library_warnings,
     validate_script_library,
 )
+from sgs.script import single_target_warnings
 
 from .script_runs import SCRIPT_LIBRARY_FILENAME, SaveConflict, ScriptHttpError
 
@@ -79,9 +94,18 @@ LIBRARY_TABLES: Final = (
     "skill_pools",
     "events",
     "event_pools",
+    "question_pools",
     "global_skills",
+    "tag_rules",
 )
-"""库里可增删改的全部**库级表**（票 03 §1 的实体清单；战斗 / 座位是房间的内嵌结构）。"""
+"""库里可增删改的全部**库级表**（票 03 §1 的实体清单；战斗 / 座位是房间的内嵌结构）。
+
+``question_pools`` 是 M8 票 01 新加的实体（大节默认问号池），票 08 把它补进这张登记表：
+``import_builtin`` 按 ``SHARED_TABLES`` 做并集，漏登记会让"从内置剧本克隆一份重来"出来的
+库在 ``Layer.question_pool`` 上断链（内置库已按 schema 2 重写、带两份默认池）。
+``tag_rules``（M8 票 35）是票 34 的库级实体：进同一张登记表才走既有通用 CRUD 端点
+（``/api/script-library/tag_rules…``）——编辑器不再为它另写一套读写路径。
+"""
 
 SHARED_TABLES: Final = (
     "rooms",
@@ -89,9 +113,16 @@ SHARED_TABLES: Final = (
     "skill_pools",
     "events",
     "event_pools",
+    "question_pools",
     "global_skills",
+    "tag_rules",
 )
-"""**共享引用**的那几张表（票 03 §1 的"被谁引用"列）：剧本与大节不在内（归属）。"""
+"""**共享引用**的那几张表（票 03 §1 的"被谁引用"列）：剧本与大节不在内（归属）。
+
+``tag_rules`` 没有别的实体引用（它自己引用 ``Requirement.flags`` 的标签 id 字符串，不引用
+库实体），登记进共享表只为一件事：``import_builtin`` 按这张表做并集，以后内置剧本带标签
+规则时"克隆一份重来"不会把它们丢掉。
+"""
 
 _MODEL: Final[dict[str, type]] = {
     "scripts": Script,
@@ -100,7 +131,9 @@ _MODEL: Final[dict[str, type]] = {
     "skill_pools": SkillPool,
     "events": Event,
     "event_pools": EventPool,
+    "question_pools": QuestionPool,
     "global_skills": GlobalSkill,
+    "tag_rules": TagRule,
     "layers": Layer,
     "nodes": Node,
     "edges": Edge,
@@ -115,7 +148,9 @@ _LABEL: Final[dict[str, str]] = {
     "skill_pools": "技能池",
     "events": "事件",
     "event_pools": "事件池",
+    "question_pools": "问号池",
     "global_skills": "全局技能",
+    "tag_rules": "标签规则",
     "layers": "大节",
     "nodes": "节点",
     "edges": "连线",
@@ -236,7 +271,8 @@ def _with_seats(battle: Battle, side: str, seats: Sequence[Seat]) -> Battle:
 # 重命名：改**稳定 id** 时把引用点一起改写（票 24：「重命名保引用」）
 #
 # 每张共享表的引用点都是显式的（不靠"猜键名"）：房间被节点 + 问号池引用、模板被座位引用、
-# 技能池被模板引用、事件被事件池引用、事件池被房间引用、全局技能被战斗引用。
+# 技能池被模板引用、事件被事件池 + 房间的单个事件引用（M8 票 19）、事件池被房间引用、
+# 全局技能被战斗引用。
 # ---------------------------------------------------------------------------
 
 
@@ -249,8 +285,29 @@ def _rename_script(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
     return _with_table(library, "scripts", scripts)
 
 
+def _renamed_question_entry(entry: QuestionEntry, old: str, new: str) -> QuestionEntry:
+    """问号池条目里的引用改写（M8 票 17）：`room` / `battle_rooms` / `event_pool` 三处，
+    按 id 命中才动——三源条目各有一个引用字段，`source` 决定哪一个是活的，但改写按值命中
+    更稳（同一份条目在换源前可能带着另一源的旧值）。"""
+    updates: dict[str, object] = {}
+    if entry.room == old:
+        updates["room"] = new
+    if old in entry.battle_rooms:
+        updates["battle_rooms"] = tuple(
+            new if room_id == old else room_id for room_id in entry.battle_rooms
+        )
+    if entry.event_pool == old:
+        updates["event_pool"] = new
+    return entry.model_copy(update=updates) if updates else entry
+
+
+def _renamed_question_pool(pool: QuestionPool, old: str, new: str) -> QuestionPool:
+    entries = tuple(_renamed_question_entry(entry, old, new) for entry in pool.entries)
+    return pool.model_copy(update={"entries": entries})
+
+
 def _rename_room(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
-    """节点 → 房间、问号池 → 房间两处引用。"""
+    """节点 → 房间、问号池 → 房间两处引用（房间级覆盖池与 `question_pools` 表都要改）。"""
     scripts = tuple(
         _map_layers(
             script,
@@ -271,15 +328,17 @@ def _rename_room(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
             room = room.model_copy(
                 update={
                     "pool": tuple(
-                        entry.model_copy(update={"room": new})
-                        if entry.room == old
-                        else entry
-                        for entry in room.pool
+                        _renamed_question_entry(entry, old, new) for entry in room.pool
                     )
                 }
             )
         rooms.append(room)
-    return library.model_copy(update={"scripts": scripts, "rooms": tuple(rooms)})
+    pools = tuple(
+        _renamed_question_pool(pool, old, new) for pool in library.question_pools
+    )
+    return library.model_copy(
+        update={"scripts": scripts, "rooms": tuple(rooms), "question_pools": pools}
+    )
 
 
 def _rename_template(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
@@ -334,7 +393,7 @@ def _rename_skill_pool(library: ScriptLibrary, old: str, new: str) -> ScriptLibr
 
 
 def _rename_event(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
-    """事件池 → 事件。"""
+    """事件池 → 事件；**房间的单个事件**也是一个引用点（M8 票 19）。"""
     pools = tuple(
         pool.model_copy(
             update={
@@ -343,15 +402,21 @@ def _rename_event(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
         )
         for pool in library.event_pools
     )
+    rooms = tuple(
+        room.model_copy(update={"event": new}) if room.event == old else room
+        for room in library.rooms
+    )
     events = tuple(
         event.model_copy(update={"id": new}) if event.id == old else event
         for event in library.events
     )
-    return library.model_copy(update={"event_pools": pools, "events": events})
+    return library.model_copy(
+        update={"event_pools": pools, "rooms": rooms, "events": events}
+    )
 
 
 def _rename_event_pool(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
-    """房间 → 事件池。"""
+    """房间 → 事件池（问号池条目的 `event_pool` 源也指事件池，票 17）。"""
     rooms = tuple(
         room.model_copy(update={"event_pool": new})
         if room.event_pool == old
@@ -362,7 +427,16 @@ def _rename_event_pool(library: ScriptLibrary, old: str, new: str) -> ScriptLibr
         pool.model_copy(update={"id": new}) if pool.id == old else pool
         for pool in library.event_pools
     )
-    return library.model_copy(update={"rooms": rooms, "event_pools": pools})
+    question_pools = tuple(
+        _renamed_question_pool(pool, old, new) for pool in library.question_pools
+    )
+    return library.model_copy(
+        update={
+            "rooms": rooms,
+            "event_pools": pools,
+            "question_pools": question_pools,
+        }
+    )
 
 
 def _rename_global_skill(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
@@ -391,6 +465,40 @@ def _rename_global_skill(library: ScriptLibrary, old: str, new: str) -> ScriptLi
     return library.model_copy(update={"rooms": rooms, "global_skills": skills})
 
 
+def _rename_question_pool(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
+    """大节默认池 → 大节（``Layer.question_pool`` 是它唯一的引用点，票 17）。"""
+    scripts = tuple(
+        _map_layers(
+            script,
+            lambda layer: layer.model_copy(update={"question_pool": new})
+            if layer.question_pool == old
+            else layer,
+        )
+        for script in library.scripts
+    )
+    pools = tuple(
+        pool.model_copy(update={"id": new}) if pool.id == old else pool
+        for pool in library.question_pools
+    )
+    return library.model_copy(
+        update={"scripts": scripts, "question_pools": pools}
+    )
+
+
+def _rename_tag_rule(library: ScriptLibrary, old: str, new: str) -> ScriptLibrary:
+    """标签规则改名（M8 票 35）：**只改实体 id**，``tag`` 不动。
+
+    没有任何实体用 id 引用一条 ``TagRule``（``Requirement.flags`` 引用的是规则里的 ``tag``
+    字符串，不是 ``id``），故这里不重写别处——与"改 tag = 改引用点"是两件事：``tag`` 由
+    表单的独立输入框改，改完旧存档里的 flag 自然不再算这条标签（票 34 的语义边界）。
+    """
+    rules = tuple(
+        rule.model_copy(update={"id": new}) if rule.id == old else rule
+        for rule in library.tag_rules
+    )
+    return library.model_copy(update={"tag_rules": rules})
+
+
 _RENAMERS: Final[dict[str, Callable[[ScriptLibrary, str, str], ScriptLibrary]]] = {
     "scripts": _rename_script,
     "rooms": _rename_room,
@@ -398,7 +506,9 @@ _RENAMERS: Final[dict[str, Callable[[ScriptLibrary, str, str], ScriptLibrary]]] 
     "skill_pools": _rename_skill_pool,
     "events": _rename_event,
     "event_pools": _rename_event_pool,
+    "question_pools": _rename_question_pool,
     "global_skills": _rename_global_skill,
+    "tag_rules": _rename_tag_rule,
 }
 
 
@@ -461,6 +571,44 @@ class ScriptLibraryStore:
         """唯一校验入口：加载器那一个函数（``file`` 与本类钉住的那串一致）。"""
         return validate_script_library(dump_model(library), file=self.file)
 
+    def _advisories(self, library: ScriptLibrary) -> list[dict[str, str]]:
+        """**警告级**清单（M8 票 15；空 = 没有提醒）：各带 ``loc`` 与一句原因。
+
+        - 出边目标唯一（spec §3）：:func:`sgs.script.single_target_warnings` 给的是层内
+          ``(node_id, target)``，这里只把它映射成库 JSON 指针（``loc`` 与校验条目同一坐标系，
+          前端因此能复用同一个跳转口）；
+        - :func:`sgs.data.script_library_warnings`（票 25 删掉唯一一条规则后恒空）：仍从这条
+          加载器接缝取，**不**在这里抄第二份判据；将来有提醒级规则时自动出现在这里。
+
+        提醒**不进** ``errors``（不判红、不挡保存）：写入端点只挡"模型建不出来"的库，
+        ``_commit`` 的语义错放行照旧；编辑器把它们画成第二条色带。
+        """
+        advisories: list[LoadError] = list(
+            script_library_warnings(dump_model(library), file=self.file)
+        )
+        for script_index, script in enumerate(library.scripts):
+            for layer_index, layer in enumerate(script.layers):
+                positions = {
+                    node.id: node_index for node_index, node in enumerate(layer.nodes)
+                }
+                for warning in single_target_warnings(layer):
+                    advisories.append(
+                        LoadError(
+                            file=self.file,
+                            loc=(
+                                f"/scripts/{script_index}/layers/{layer_index}"
+                                f"/nodes/{positions[warning.node_id]}"
+                            ),
+                            expected=(
+                                "出边指向至少两个不同目标"
+                                "（只画了一条路：那条目标一关，这个节点就无路可走）"
+                            ),
+                            got=f"唯一目标 {warning.target}",
+                            rule_id="script_board.single_target_out_edge",
+                        )
+                    )
+        return dump_errors(advisories)
+
     def _write(self, text: str) -> None:
         """整份落盘：``.tmp`` → 轮换 ``.bak`` → 主档（与剧本存档同一条两次 rename 纪律）。"""
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -486,6 +634,8 @@ class ScriptLibraryStore:
             "library": dump_model(library),
             "errors": dump_errors(errors),
             "warnings": dump_errors(warnings),
+            # M8 票 15：警告级提醒（不判红、不挡保存）——三条回包同一个栏位。
+            "advisories": self._advisories(library),
             "entity": None if entity is None else dump_model(entity),
         }
         if extra:
@@ -502,6 +652,7 @@ class ScriptLibraryStore:
                 "source": "builtin" if raw is None else "user",
                 "library": dump_model(library),
                 "errors": dump_errors(self._errors(library)),
+                "advisories": self._advisories(library),
             }
 
     def validate(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -517,10 +668,16 @@ class ScriptLibraryStore:
                     raise ValueError("validate 的 library 必须是 JSON 对象")
                 errors = tuple(validate_script_library(raw, file=self.file))
                 revision = library_digest(self._load(self._raw()))
+                try:
+                    # 提醒只对"能建模的库"有意义（版本 / 结构坏的库由 errors 报，不重复）。
+                    library = load_script_library(raw, file=self.file, strict=False)
+                except DataLoadError:
+                    library = None
             return {
                 "ok": not errors,
                 "revision": revision,
                 "errors": dump_errors(errors),
+                "advisories": [] if library is None else self._advisories(library),
             }
 
     # -- 写：一把锁里「查 revision → 改 → 版本 +1 → 校验 → 落盘」 -------------
@@ -530,6 +687,7 @@ class ScriptLibraryStore:
             "revision": library_digest(library),
             "library": dump_model(library),
             "errors": dump_errors(self._errors(library)),
+            "advisories": self._advisories(library),
             "error": message,
         }
         raise SaveConflict(payload)
@@ -557,17 +715,32 @@ class ScriptLibraryStore:
         *,
         warnings_for: str | None = None,
         extra: Mapping[str, Any] | None = None,
+        recover_from_unreadable: bool = False,
     ) -> dict[str, Any]:
         """一次写入：先挡 revision，再改模型、自动 +1 版本、校验（允许语义错）、落盘。
 
         ``warnings_for`` = 本次删掉的实体 id：``warnings`` 只收"新出现的、点名它的"错误
         （D30 的「被引用点列出来但只警告」，``loc`` 指向引用方）。``None`` = 本次是**归属**
         删除（级联），新出现的错误全部算警告。
+
+        ``recover_from_unreadable`` = 现库**读不动**时（旧 schema 的库型错误 / 坏字节）也从
+        空库开始写：这是"从内置剧本克隆一份重来"那个出口的专用路径（M8 票 08 / spec §11）。
+        正常写入绝不放行——读不动的库不能拿来做增量修改，只能被整份替换。
         """
         with self._lock:
             raw = self._raw()
-            current = self._load(raw)
-            self._require_revision(body, current, raw)
+            recovering = False
+            try:
+                current = self._load(raw)
+            except DataLoadError:
+                if not recover_from_unreadable:
+                    raise
+                # 旧库 / 坏库：模型都建不出来 ⇒ 没有可合并的现状，也从空库开始。
+                current = ScriptLibrary(script_schema_version=SCRIPT_SCHEMA_VERSION)
+                raw = None
+                recovering = True
+            if not recovering:
+                self._require_revision(body, current, raw)
             before = set(self._errors(current))
             changed, entity = change(current)
             previous_scripts = {script.id: script for script in current.scripts}
@@ -1389,5 +1562,10 @@ class ScriptLibraryStore:
         imported: list[dict[str, str]] = []
 
         with self._lock:
-            payload = self._commit(body, change, extra={"imported": imported})
+            payload = self._commit(
+                body,
+                change,
+                extra={"imported": imported},
+                recover_from_unreadable=True,
+            )
         return payload

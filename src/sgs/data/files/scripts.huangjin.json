@@ -1,27 +1,33 @@
 {
-  "script_schema_version": 1,
+  "script_schema_version": 2,
   "scripts": [
     {
       "id": "huangjin",
       "name": "讨伐黄巾军",
-      "version": 1,
-      "comment": "数值全部占位（票 28）：血量 / 伤害加成 / 奖励铜钱 / 权重都只是能跑通的占位值，不是平衡过的基线。真实内容归内容期（HITL，用户在编辑器里替换，只改本文件、不动代码）。票 33 只把「不可胜」修到「可胜」这条下限（敌方血量压到个位数以下、三档加成的伤害 / 摸牌放大一律归零、NPC 技能只留不碰伤害的疾行），票 35 再把战斗形状改回 `map.md` D3：**多数**战斗单人 1 打 1~2，**少数**（2 场，含最终 Boss）带 1 名 AI 义从。真实难度仍归内容期。",
+      "version": 2,
+      "comment": "数值全部占位：血量 / 伤害加成 / 奖励铜钱 / 权重都只是能跑通的占位值，不是平衡过的基线。真实内容归内容期（HITL，用户在编辑器里替换，只改本文件、不动代码）。M8 票 08 按 schema 2 重写结构：① 节点上不再出现 `battle`（意外战斗只活在问号池的战斗源里），原先挂在节点上的遭遇战改成精英战 / 剧情战，另立两间 `battle` 房 `room.encounter.*` 给问号池引用；② 每个大节一份 `question_pool`（事件 70 / 战斗 20 / 商店 10），问号房不写 `pool` 就吃它；③ 事件 `大雾迷途` / `仙人指路` 补 `columns`（本库 5 列 ⇒ max = cols-3 / cols-2；内容期改成 13 列时按同一公式改）；④ `Script.global_skills` 挂上现有两条副本全局技能（供编辑器勾选，编译期叠加在房间级引用之上）。节点 / 边 / 事件文案仍是占位，38 节点与 13 事件的真实编排属内容期。M8 票 18 追加剧本级「士气高亢」：士气 ≥3 时友方 +1 摸牌（`scale` 三档是加法增量，不是倍数），只挂剧本级——房间级再挂一次会叠成 +2。",
       "roster": ["nengren", "jie_liubei", "jie_guanyu"],
+      "global_skills": [
+        {"skill": "gs.han_morale"},
+        {"skill": "gs.yellow_turban"},
+        {"skill": "gs.morale_high"}
+      ],
       "layers": [
         {
           "id": "l1",
           "name": "大节一 · 颍川道上",
           "grid": {"rows": 3, "cols": 5},
+          "question_pool": "qp.yingchuan",
           "nodes": [
             {"id": "entry", "row": 0, "col": 0, "room": "room.story.taiping"},
             {"id": "shop_entry", "row": 1, "col": 0, "room": "room.shop.peddler"},
-            {"id": "patrol", "row": 0, "col": 1, "room": "room.battle.ambush"},
+            {"id": "patrol", "row": 0, "col": 1, "room": "room.elite.ambush"},
             {"id": "village", "row": 1, "col": 1, "room": "room.event.village"},
-            {"id": "skirmish", "row": 2, "col": 1, "room": "room.battle.patrol"},
+            {"id": "skirmish", "row": 2, "col": 1, "room": "room.story.patrol"},
             {"id": "question", "row": 0, "col": 2, "room": "room.unknown.yingchuan"},
             {"id": "market", "row": 1, "col": 2, "room": "room.shop.peddler"},
             {"id": "boss", "row": 0, "col": 3, "room": "room.boss.bo_cai"},
-            {"id": "elite", "row": 1, "col": 3, "room": "room.battle.elite"},
+            {"id": "elite", "row": 1, "col": 3, "room": "room.elite.jingrui"},
             {"id": "exit", "row": 0, "col": 4, "room": "room.exit.yingchuan"}
           ],
           "edges": [
@@ -52,15 +58,16 @@
           "id": "l2",
           "name": "大节二 · 广宗城下",
           "grid": {"rows": 2, "cols": 5},
+          "question_pool": "qp.guangzong",
           "nodes": [
             {"id": "entry", "row": 0, "col": 0, "room": "room.story.guangzong"},
-            {"id": "patrol", "row": 1, "col": 0, "room": "room.battle.patrol"},
+            {"id": "patrol", "row": 1, "col": 0, "room": "room.story.patrol"},
             {"id": "shrine", "row": 0, "col": 1, "room": "room.event.shrine"},
             {"id": "question", "row": 1, "col": 1, "room": "room.unknown.guangzong"},
-            {"id": "vanguard", "row": 0, "col": 2, "room": "room.battle.vanguard"},
+            {"id": "vanguard", "row": 0, "col": 2, "room": "room.elite.vanguard"},
             {"id": "market", "row": 1, "col": 2, "room": "room.shop.peddler"},
             {"id": "boss", "row": 0, "col": 3, "room": "room.boss.zhang_jiao"},
-            {"id": "rearguard", "row": 1, "col": 3, "room": "room.battle.rearguard"},
+            {"id": "rearguard", "row": 1, "col": 3, "room": "room.elite.rearguard"},
             {"id": "exit", "row": 0, "col": 4, "room": "room.exit.guangzong"}
           ],
           "edges": [
@@ -93,7 +100,7 @@
       "id": "room.story.taiping",
       "name": "颍川道上 · 黄巾前哨",
       "kind": "story",
-      "text": "黄巾前哨拦在官道上。剧情战：失败则整轮结束；汉军义从随行。",
+      "text": "黄巾前哨拦在官道上。剧情战：失败则关掉节点、扣钱扣士气；汉军义从随行。",
       "battle": {
         "allies": [
           {"role": "ally", "template": "tpl.ally.han"}
@@ -107,10 +114,23 @@
       "on_clear": {"set_flags": ["flag.taiping_cleared"]}
     },
     {
+      "id": "room.story.patrol",
+      "name": "黄巾巡队",
+      "kind": "story",
+      "text": "官道上的一队巡卒。剧情战：可预期的一战（M8 起可挂节点的只有剧情 / 精英 / 事件 / 商店 / 问号）。",
+      "battle": {
+        "enemies": [
+          {"role": "enemy", "template": "tpl.grunt.one"}
+        ],
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 3, "pick3": 1}
+      }
+    },
+    {
       "id": "room.story.guangzong",
       "name": "广宗城下 · 黄巾本阵",
       "kind": "story",
-      "text": "张梁亲率本阵。剧情战：失败则整轮结束；汉室气运让友方越战越勇。",
+      "text": "张梁亲率本阵。剧情战：失败则关掉节点；汉室气运让友方越战越勇。",
       "battle": {
         "enemies": [
           {"role": "enemy", "template": "tpl.story.zhang_liang"}
@@ -122,70 +142,11 @@
       "on_clear": {"set_flags": ["flag.guangzong_siege"]}
     },
     {
-      "id": "room.battle.ambush",
-      "name": "道旁伏兵",
-      "kind": "battle",
-      "text": "遭遇战：按档抽黄巾力士。失败只关掉这个节点，整轮继续。",
-      "battle": {
-        "enemies": {"draw": {"band": "band1", "count": [1, 1]}},
-        "victory": {"kind": "rout"},
-        "extra_reward": {"coins": 2}
-      }
-    },
-    {
-      "id": "room.battle.patrol",
-      "name": "黄巾巡队",
-      "kind": "battle",
-      "text": "遭遇战：固定的一名黄巾力士。失败只关掉这个节点，整轮继续。",
-      "battle": {
-        "enemies": [
-          {"role": "enemy", "template": "tpl.grunt.one"}
-        ],
-        "victory": {"kind": "rout"},
-        "extra_reward": {"coins": 3, "pick3": 1}
-      }
-    },
-    {
-      "id": "room.battle.vanguard",
-      "name": "渠帅先锋",
-      "kind": "battle",
-      "text": "遭遇战：按档抽黄巾渠帅。失败只关掉这个节点，整轮继续。",
-      "battle": {
-        "enemies": {"draw": {"band": "band2", "count": [1, 1]}},
-        "victory": {"kind": "rout"},
-        "extra_reward": {"coins": 4, "pick3": 1}
-      }
-    },
-    {
-      "id": "room.battle.elite",
-      "name": "黄巾精锐",
-      "kind": "battle",
-      "text": "遭遇战：固定的一名黄巾渠帅。失败只关掉这个节点，整轮继续。",
-      "battle": {
-        "enemies": [
-          {"role": "enemy", "template": "tpl.captain.one"}
-        ],
-        "victory": {"kind": "rout"},
-        "extra_reward": {"coins": 5, "pick3": 1}
-      }
-    },
-    {
-      "id": "room.battle.rearguard",
-      "name": "城下后卫",
-      "kind": "battle",
-      "text": "遭遇战：按档抽黄巾精兵。失败只关掉这个节点，整轮继续。",
-      "battle": {
-        "enemies": {"draw": {"band": "band3", "count": [1, 1]}},
-        "victory": {"kind": "rout"},
-        "extra_reward": {"coins": 6, "pick3": 1}
-      }
-    },
-    {
       "id": "room.boss.bo_cai",
       "name": "颍川 · 波才",
       "kind": "story",
       "is_boss": true,
-      "text": "Boss 战：击败波才即可破阵。剧情战：失败则整轮结束。",
+      "text": "Boss 战：击败波才即可破阵。Boss 败 = 整轮结束。",
       "battle": {
         "enemies": [
           {"role": "enemy", "template": "tpl.boss.bo_cai", "boss": true}
@@ -200,7 +161,7 @@
       "name": "广宗 · 张角",
       "kind": "story",
       "is_boss": true,
-      "text": "Boss 战：击败张角即可平定黄巾。剧情战：失败则整轮结束；黄巾之众让敌方更硬；汉军义从随行。",
+      "text": "Boss 战：击败张角即可平定黄巾。Boss 败 = 整轮结束；黄巾之众让敌方更硬；汉军义从随行。",
       "battle": {
         "allies": [
           {"role": "ally", "template": "tpl.ally.han"}
@@ -213,6 +174,76 @@
         "extra_reward": {"coins": 10, "pick3": 1}
       },
       "on_clear": {"set_flags": ["flag.zhang_jiao_slain"]}
+    },
+    {
+      "id": "room.elite.ambush",
+      "name": "道旁伏兵",
+      "kind": "elite",
+      "text": "精英战：按档抽黄巾力士。可预期的强敌；失败扣 min(20, 铜钱//2) 且士气 -3。",
+      "battle": {
+        "enemies": {"draw": {"band": "band1", "count": [1, 1]}},
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 2}
+      }
+    },
+    {
+      "id": "room.elite.jingrui",
+      "name": "黄巾精锐",
+      "kind": "elite",
+      "text": "精英战：固定的一名黄巾渠帅。失败扣钱且士气 -3。",
+      "battle": {
+        "enemies": [
+          {"role": "enemy", "template": "tpl.captain.one"}
+        ],
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 5, "pick3": 1}
+      }
+    },
+    {
+      "id": "room.elite.vanguard",
+      "name": "渠帅先锋",
+      "kind": "elite",
+      "text": "精英战：按档抽黄巾渠帅。失败扣钱且士气 -3。",
+      "battle": {
+        "enemies": {"draw": {"band": "band2", "count": [1, 1]}},
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 4, "pick3": 1}
+      }
+    },
+    {
+      "id": "room.elite.rearguard",
+      "name": "城下后卫",
+      "kind": "elite",
+      "text": "精英战：按档抽黄巾精兵。失败扣钱且士气 -3。",
+      "battle": {
+        "enemies": {"draw": {"band": "band3", "count": [1, 1]}},
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 6, "pick3": 1}
+      }
+    },
+    {
+      "id": "room.encounter.ambush",
+      "name": "意外遭遇 · 林间伏击",
+      "kind": "battle",
+      "text": "意外战斗：只从问号池的战斗源抽到，**不许挂在节点上**。失败只关掉揭晓它的那个节点。",
+      "battle": {
+        "enemies": {"draw": {"band": "band1", "count": [1, 1]}},
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 2}
+      }
+    },
+    {
+      "id": "room.encounter.patrol",
+      "name": "意外遭遇 · 游骑",
+      "kind": "battle",
+      "text": "意外战斗：只从问号池的战斗源抽到，**不许挂在节点上**。失败只关掉揭晓它的那个节点。",
+      "battle": {
+        "enemies": [
+          {"role": "enemy", "template": "tpl.grunt.one"}
+        ],
+        "victory": {"kind": "rout"},
+        "extra_reward": {"coins": 3, "pick3": 1}
+      }
     },
     {
       "id": "room.event.village",
@@ -259,23 +290,27 @@
       "id": "room.unknown.yingchuan",
       "name": "颍川道上的问号",
       "kind": "unknown",
-      "text": "不知道前面等着的是什么。",
-      "pool": [
-        {"room": "room.battle.ambush", "weight": 2},
-        {"room": "room.event.roadside", "weight": 1},
-        {"room": "room.shop.peddler", "weight": 1}
-      ]
+      "text": "不知道前面等着的是什么：按大节默认问号池 qp.yingchuan 揭晓。"
     },
     {
       "id": "room.unknown.guangzong",
       "name": "广宗城下的问号",
       "kind": "unknown",
-      "text": "城下的雾气里看不清前路。",
-      "pool": [
-        {"room": "room.battle.rearguard", "weight": 1},
-        {"room": "room.event.roadside", "weight": 2},
-        {"room": "room.shop.peddler", "weight": 1}
-      ]
+      "text": "城下的雾气里看不清前路：按大节默认问号池 qp.guangzong 揭晓。"
+    },
+    {
+      "id": "room.merchant",
+      "name": "神秘商人",
+      "kind": "event",
+      "text": "道旁停着一辆货车，车上的货物用黑布盖着。占位文案：真实文案归内容期。",
+      "event": "ev.merchant"
+    },
+    {
+      "id": "room.haunted",
+      "name": "人妖乱象",
+      "kind": "event",
+      "text": "村口的黑气凝而不散，隐约有个人形。占位文案：真实文案归内容期。",
+      "event": "ev.haunted"
     }
   ],
   "templates": [
@@ -493,6 +528,54 @@
           ]
         }
       ]
+    },
+    {
+      "id": "ev.fog",
+      "name": "大雾迷途",
+      "text": "雾浓得看不见三步外。占位文案：真实文案归内容期。",
+      "columns": {"min": 0, "max": 2},
+      "options": [
+        {"text": "停在雾外等散", "effects": [{"kind": "coins", "amount": 1}]},
+        {
+          "text": "摸进雾里（下一列只开一格）",
+          "effects": [{"kind": "open_reach", "scope": "random_one"}]
+        }
+      ]
+    },
+    {
+      "id": "ev.guide",
+      "name": "仙人指路",
+      "text": "白发老者抬手一指。占位文案：真实文案归内容期。",
+      "columns": {"min": 0, "max": 3},
+      "options": [
+        {"text": "谢过仙人", "effects": [{"kind": "coins", "amount": 1}]},
+        {
+          "text": "按仙人所指前进（下一列全开）",
+          "effects": [{"kind": "open_reach", "scope": "all"}]
+        }
+      ]
+    },
+    {
+      "id": "ev.merchant",
+      "name": "神秘商人",
+      "text": "一个挑着担子的商人拦住去路，担子里的东西看不清。占位文案：真实文案归内容期。",
+      "requires": {"skills_min": 3},
+      "options": [
+        {"text": "离开", "effects": [{"kind": "coins", "amount": 0}]},
+        {"text": "打开转化台", "effects": [{"kind": "open_convert"}]}
+      ]
+    },
+    {
+      "id": "ev.haunted",
+      "name": "人妖乱象",
+      "text": "村口的黑气凝成人形，正朝这边张望。占位文案：真实文案归内容期。",
+      "options": [
+        {"text": "绕道而行", "effects": [{"kind": "coins", "amount": 0}]},
+        {
+          "text": "调查黑气化人（迎战）",
+          "effects": [{"kind": "start_battle", "battle": "room.encounter.ambush"}]
+        }
+      ]
     }
   ],
   "event_pools": [
@@ -504,7 +587,27 @@
     {
       "id": "ep.road",
       "name": "官道见闻",
-      "events": ["ev.ambush", "ev.old_soldier", "ev.broken_cart"]
+      "events": ["ev.ambush", "ev.old_soldier", "ev.broken_cart", "ev.fog", "ev.guide", "ev.merchant", "ev.haunted"]
+    }
+  ],
+  "question_pools": [
+    {
+      "id": "qp.yingchuan",
+      "name": "颍川道上的问号（大节默认）",
+      "entries": [
+        {"source": "event_pool", "event_pool": "ep.road", "weight": 70},
+        {"source": "battle_pool", "battle_rooms": ["room.encounter.ambush"], "weight": 20},
+        {"source": "room", "room": "room.shop.peddler", "weight": 10}
+      ]
+    },
+    {
+      "id": "qp.guangzong",
+      "name": "广宗城下的问号（大节默认）",
+      "entries": [
+        {"source": "event_pool", "event_pool": "ep.road", "weight": 70},
+        {"source": "battle_pool", "battle_rooms": ["room.encounter.patrol"], "weight": 20},
+        {"source": "room", "room": "room.shop.peddler", "weight": 10}
+      ]
     }
   ],
   "global_skills": [
@@ -519,6 +622,13 @@
       "name": "汉室气运",
       "side": "ally",
       "scale": {"hp": [1, 1], "draw": [0, 0], "slash": [0, 0]}
+    },
+    {
+      "id": "gs.morale_high",
+      "name": "士气高亢",
+      "side": "ally",
+      "when": {"flags": [], "not_flags": [], "morale_min": 3},
+      "scale": {"hp": [0, 0], "draw": [1, 1], "slash": [0, 0]}
     }
   ]
 }

@@ -1,9 +1,9 @@
-"""剧本模式的**九条子流**与两个取数工具（M7 票 17；票 03 §5 的表）。
+"""剧本模式的**十二条子流**与两个取数工具（M7 票 17；票 03 §5 的表 / M8 票 11、33、34）。
 
 随机**只**走 ``RandomSource(seed).substream("<用途>")``（``src/sgs/engine/rng.py``）：
 派生是名字的纯函数，与创建顺序无关、不消耗根流，故**新增名字不扰动既有序列**。
 
-九条名字**一个不多一个不少**，字面量只住本模块（与 ``engine/rng.py`` 的
+十二条名字**一个不多一个不少**，字面量只住本模块（与 ``engine/rng.py`` 的
 ``*_SUBSTREAM`` 同一纪律：调用方拿工厂，不拿名字）：
 
 ===========================  ================================================
@@ -15,10 +15,29 @@
 ``script.enemy:<节点>:<座位>``  模板的随机技能抽取
 ``script.draw:<节点>``       按档抽敌人
 ``script.event:<节点>``      事件池抽事件（后果里的随机也从这里取）
+``script.convert:<节点>``    转化台在**结算时**的那一次抽取（产物 **或** 铜钱因子）
+``script.relic:<节点>``      事件效果 ``grant_relic`` 的**随机**那一抽（从未拥有的里抽）
 ``script.reward:<节点>:<n>`` 第 n 次 k 选 1 的候选抽取（Boss 那 1 件遗物排在最后）
 ``script.unknown:<节点>``    问号房揭晓
 ``script.shop:<节点>``       商店库存
+``script.tag:<节点>``        进节点的标签求值 + 事件效果 ``random_tag``
 ===========================  ================================================
+
+第十条是 M8 票 11 补登的：票 06 的转化因子原先在 ``rewards.py`` 里直拼
+``"script.convert"`` 字面量，绕开了"名字只住本模块、调用方拿工厂"的纪律。它是**独立的一条**
+（不复用 ``script.event``）：转化台的产物与铜钱因子是两回事，复用事件流会让"同一节点里事件
+抽了事件"与"转化抽了产物"共用字节，审计时分不清哪一抽属于哪一拍。
+
+第十一条是 M8 票 33 补登的：事件 ``grant_relic`` 不写 ``relic`` 时从未拥有的遗物里随机抽。
+它**不复用** ``script.reward:<节点>:<n>``（那条流的 ``n`` 是战斗奖励的轮次；Boss 那 1 件
+遗物就排在它后面），也不复用 ``script.event:<节点>``（同一节点里事件抽取 / ``open_reach``
+的 ``random_one`` 已经在那条流上）：三件事共用一个字节序列，审计时分不清哪一抽属于哪一拍。
+同一节点里"随机给遗物"与"战斗奖励 / 事件抽取"因此各拿各的字节、互不扰动。
+
+第十二条是 M8 票 34 补登的（ADR-037）：进节点时按 ``TagRule`` 求值（效果里的随机，如
+``grant_relic`` 的随机形态）与事件效果 ``random_tag`` 的抽签。它们**同属一拍**——同一次进入
+里"标签给了一件遗物"与"标签随机换了 X 个标签"都记在 ``script.tag:<节点>`` 上；与
+``script.relic`` / ``script.event`` 分开仍是审计判据（"这一抽属于标签层"）。
 
 **没有 ``script.map:*``**：路线是作者编排的网格，不是随机结果（票 03 §0）。
 
@@ -38,15 +57,21 @@ from typing import Final
 from sgs.engine import RandomSource
 
 __all__ = [
+    "CONVERT_SUBSTREAM",
+    "RELIC_SUBSTREAM",
     "SCRIPT_SUBSTREAMS",
+    "TAG_SUBSTREAM",
     "battle_stream",
     "bonus_stream",
+    "convert_stream",
     "draw_stream",
     "enemy_stream",
     "event_stream",
+    "relic_stream",
     "reward_stream",
     "roster_stream",
     "shop_stream",
+    "tag_stream",
     "uniform_sample",
     "unknown_stream",
     "weighted_sample",
@@ -70,6 +95,12 @@ DRAW_SUBSTREAM: Final = "script.draw"
 EVENT_SUBSTREAM: Final = "script.event"
 """事件池抽事件 + 后果里的随机。"""
 
+CONVERT_SUBSTREAM: Final = "script.convert"
+"""转化台在结算时抽产物 / 铜钱因子（M8 票 06 / 票 11；spec §6.5）。"""
+
+RELIC_SUBSTREAM: Final = "script.relic"
+"""事件效果 ``grant_relic`` 的**随机**那一抽（M8 票 33）：从未拥有的遗物里均匀抽一件。"""
+
 REWARD_SUBSTREAM: Final = "script.reward"
 """第 ``n`` 次 k 选 1 的候选抽取。"""
 
@@ -79,6 +110,9 @@ UNKNOWN_SUBSTREAM: Final = "script.unknown"
 SHOP_SUBSTREAM: Final = "script.shop"
 """商店库存（6 技能 + 2 遗物）。"""
 
+TAG_SUBSTREAM: Final = "script.tag"
+"""进节点的 ``TagRule`` 求值 + 事件效果 ``random_tag``（M8 票 34 / ADR-037）。"""
+
 SCRIPT_SUBSTREAMS: Final = (
     "script.roster",
     "script.bonus:<n>",
@@ -86,11 +120,14 @@ SCRIPT_SUBSTREAMS: Final = (
     "script.enemy:<节点>:<座位>",
     "script.draw:<节点>",
     "script.event:<节点>",
+    "script.convert:<节点>",
+    "script.relic:<节点>",
     "script.reward:<节点>:<n>",
     "script.unknown:<节点>",
     "script.shop:<节点>",
+    "script.tag:<节点>",
 )
-"""九条名字的**冻结清单**（票 03 §5 的表）：测试拿它核"一个不多一个不少"。"""
+"""十二条名字的**冻结清单**（票 03 §5 的表 + M8 票 11 / 33 / 34）：测试拿它核"一个不多一个不少"。"""
 
 
 def roster_stream(seed: int) -> RandomSource:
@@ -125,11 +162,29 @@ def event_stream(seed: int, node_id: str) -> RandomSource:
     return RandomSource(seed).substream(f"{EVENT_SUBSTREAM}:{_node(node_id)}")
 
 
+def convert_stream(seed: int, node_id: str) -> RandomSource:
+    """``script.convert:<节点>``：转化台在结算时的那一次抽取（产物 **或** 铜钱因子）。
+
+    M8 票 06 的判定 / 铜钱算术住 :mod:`sgs.script.rewards`，这里只给流：调用方（``rewards``）
+    拿工厂，不拿名字（与其余九条同一纪律）。
+    """
+    return RandomSource(seed).substream(f"{CONVERT_SUBSTREAM}:{_node(node_id)}")
+
+
 def reward_stream(seed: int, node_id: str, n: int) -> RandomSource:
     """``script.reward:<节点>:<n>``：第 ``n`` 次 k 选 1 的候选（``n`` 从 0 起）。"""
     return RandomSource(seed).substream(
         f"{REWARD_SUBSTREAM}:{_node(node_id)}:{_index(n, 'n')}"
     )
+
+
+def relic_stream(seed: int, node_id: str) -> RandomSource:
+    """``script.relic:<节点>``：事件 ``grant_relic`` 随机那一抽（从未拥有的遗物里挑）。
+
+    M8 票 33 的第十一条。与 ``reward_stream`` 分开是**审计**判据（模块文档）：战斗奖励的
+    轮次与"事件随机给遗物"是同一节点里的两拍，共用字节就分不清哪一抽属于哪一拍。
+    """
+    return RandomSource(seed).substream(f"{RELIC_SUBSTREAM}:{_node(node_id)}")
 
 
 def unknown_stream(seed: int, node_id: str) -> RandomSource:
@@ -140,6 +195,17 @@ def unknown_stream(seed: int, node_id: str) -> RandomSource:
 def shop_stream(seed: int, node_id: str) -> RandomSource:
     """``script.shop:<节点>``：商店库存。"""
     return RandomSource(seed).substream(f"{SHOP_SUBSTREAM}:{_node(node_id)}")
+
+
+def tag_stream(seed: int, node_id: str) -> RandomSource:
+    """``script.tag:<节点>``：进节点的标签求值 + 事件效果 ``random_tag``（M8 票 34）。
+
+    ADR-037 只开这一条流：``TagRule`` 触发器效果里**唯一**那种随机（``grant_relic`` 不写
+    ``relic`` 时的"随机给一件遗物"）与 ``random_tag`` 的抽签都在它上面按"进节点的一次求值"
+    顺序取数——同 seed 同节点同结果，且不复用 ``script.relic:<节点>``（两者可能在同一节点
+    各抽一次，共用字节就分不清哪一抽）。
+    """
+    return RandomSource(seed).substream(f"{TAG_SUBSTREAM}:{_node(node_id)}")
 
 
 def uniform_sample(

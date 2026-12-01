@@ -9177,6 +9177,28 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
             player.relics.append(grant.id)
 
 
+def _apply_opening_armor(state: GameState, rule_config: RuleConfig) -> None:
+    """把 ``PveConfig.seats[i].armor`` 在**开局**写进 ``Player.armor``（M8 票 05 / spec §8）。
+
+    写入口是 :meth:`Engine.apply_armor_change` 背后那个**唯一原语**
+    :func:`~sgs.effects.apply_armor`：开局没有承载 delta 的帧（``frame_id = 0`` 是"无帧哨兵"），
+    故这里调用原语、直接把返回的 ``ArmorChangeDelta`` **丢掉**——初始护甲是 header 里的事实
+    （``spec.pve.seats[i].armor``），不是局内发生的变化，再发一条 delta 等于在记录流里造假账。
+    与初始体力（票 13 §4）和开局授予（:func:`_apply_opening_grants`）同一条纪律：带护甲 /
+    不带护甲的同一局，header 之后**逐字节相同**。
+
+    标准局 ``rule_config.pve is None`` 或座位表为空 ⇒ 零动作（记录流因此逐字节不变）。
+    值域已在 ``PveSeat`` 构造期夹到 ``[0, ARMOR_CAP]``；原语自己也会对越界抛错。
+    """
+    pve = rule_config.pve
+    if pve is None or not pve.seats:
+        return
+    ctx = EffectContext(actor=rule_config.first_seat)
+    for seat, spec in enumerate(pve.seats):
+        if spec.armor:
+            apply_armor(state, ctx, seat, spec.armor)
+
+
 def _pve_seat_hero(spec: PveSeat, pack: ContentPack) -> Hero | None:
     """座位表点名的武将（``hero=None`` ⇒ 合成武将，没有武将牌技能）。
 
@@ -9235,6 +9257,12 @@ def build_initial(
     同时生效会让"这一场是谁"取决于调用方怎么传，header 自证当场失效。座位表在 header 里
     （``PveConfig.seats``），故重开一局只读 header 就能重建同一场；它**不消耗** ``hero``
     子流（没有武将可抽），新增子流名的既有纪律因此也不受影响。
+
+    **逐座位起手 / 初始护甲**（M8 票 05 / spec §8）：发牌逐座位查
+    ``PveConfig.seats[i].starting_hand_size``（``None`` ⇒ 回落
+    ``RuleConfig.starting_hand_size``），开局护甲走 :func:`_apply_opening_armor`
+    （唯一写入口、**不发 delta**）。两者都只在 PvE 座位表非空时读得到；标准局与不带座位表
+    的 PvE 局仍只读全桌一个数，记录流逐字节不变。
     """
     seats = () if rule_config.pve is None else rule_config.pve.seats
     if seats and (
@@ -9285,6 +9313,7 @@ def build_initial(
         deck=list(range(len(cards))),
     )
     _apply_opening_grants(state, rule_config)
+    _apply_opening_armor(state, rule_config)
 
     rng = shuffle_source if shuffle_source is not None else RandomSource(seed).substream("shuffle")
     rng.shuffle(state.deck)
@@ -9312,7 +9341,13 @@ def build_initial(
     )
     ctx = EffectContext(actor=rule_config.first_seat)
     for player in state.players:
-        drawn = draw_from_deck(state, rule_config.starting_hand_size, rng)
+        spec = seats[player.seat] if seats else None
+        hand_size = (
+            rule_config.starting_hand_size
+            if spec is None or spec.starting_hand_size is None
+            else spec.starting_hand_size
+        )
+        drawn = draw_from_deck(state, hand_size, rng)
         taken = drawn.cards
         if not taken:
             continue

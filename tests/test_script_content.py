@@ -25,22 +25,31 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from sgs.agents import HeuristicPlayer
 from sgs.data import (
     SCRIPT_LIBRARY_FILENAME,
+    SCRIPT_SCHEMA_VERSION,
     EnemyDraw,
+    GlobalSkillRef,
+    GlobalSkillSide,
     Identity,
     Mode,
+    OpenConvertEffect,
     PveVictoryKind,
+    QuestionSource,
     RoomKind,
     RuleConfig,
+    Scale,
+    StartBattleEffect,
     load_content_pack,
     load_script_library,
     load_skill_values,
     load_builtin_script_library,
     script_digest,
+    script_library_warnings,
     validate_script_library,
     hero_by_id,
 )
@@ -79,8 +88,21 @@ SEED = 0x28_2026_1109
 CHOSEN_HERO = "jie_liubei"
 """通关路上选定的初始角色（4/4、蜀、男；只影响座位名与体力，不影响本文件的判据）。"""
 
-BATTLE_KINDS = (RoomKind.STORY, RoomKind.BATTLE)
-"""带 ``battle`` 载荷的两类房间（Boss 也是这两类之一，只多一个 ``is_boss``）。"""
+BATTLE_KINDS = (RoomKind.STORY, RoomKind.ELITE, RoomKind.BATTLE)
+"""带 ``battle`` 载荷的三类房间（M8 票 01 起 ``elite`` 是新的战斗房；Boss 在这三类里
+只能是剧情战 / 精英战，``battle`` 不再能挂节点）。"""
+
+SHIPPED_KINDS = {
+    RoomKind.STORY,
+    RoomKind.ELITE,
+    RoomKind.EVENT,
+    RoomKind.SHOP,
+    RoomKind.UNKNOWN,
+}
+"""内置内容今天实际用到的房间种类（M8 票 08 重写后：``elite`` 进节点、``battle`` 退出节点）。
+
+``battle`` 仍在闭集里，只是**不再能挂节点**——它只活在问号池的战斗源里（
+:func:`test_the_builtin_is_schema_two_and_never_puts_a_battle_room_on_a_node` 钉住这条）。"""
 
 ROUTE: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("l1", ("entry", "village", "market", "boss", "exit")),
@@ -130,6 +152,41 @@ def _script(library):
     script = library.scripts[0]
     assert script.name == "讨伐黄巾军"
     return script
+
+
+def _assert_question_entries(entries, *, rooms, event_pools, where: str) -> None:
+    """问号池条目的三源引用一次查完（M8 spec §2 / 票 01 的 ``QuestionSource``）。
+
+    ``room`` 源不许递归引用问号房；``event_pool`` 源指向事件池；``battle_pool`` 源是一组
+    ``kind == battle`` 的房间。三源之外没有第四种（闭集由 ``QuestionSource`` 管）。
+    """
+    for entry in entries:
+        if entry.source is QuestionSource.EVENT_POOL:
+            assert entry.event_pool in event_pools, (
+                f"{where} 引用了不存在的事件池 {entry.event_pool!r}"
+            )
+        elif entry.source is QuestionSource.BATTLE_POOL:
+            assert entry.battle_rooms, f"{where} 的战斗源不能为空"
+            for room_id in entry.battle_rooms:
+                assert room_id in rooms, f"{where} 引用了不存在的房间 {room_id!r}"
+                assert rooms[room_id].kind is RoomKind.BATTLE, (
+                    f"{where} 的战斗源 {room_id!r} 必须是 kind = battle 的房间"
+                )
+        else:
+            assert entry.room in rooms, f"{where} 引用了不存在的房间 {entry.room!r}"
+            assert rooms[entry.room].kind is not RoomKind.UNKNOWN, (
+                "问号池不许递归引用问号房（票 03 §2）"
+            )
+
+
+def _question_pool(library, layer):
+    """大节默认问号池（M8 票 08 起问号房不写覆盖时吃它）。"""
+    assert layer.question_pool is not None, f"大节 {layer.id!r} 没有默认问号池"
+    pools = _index(library.question_pools)
+    assert layer.question_pool in pools, (
+        f"大节 {layer.id!r} 引用不存在的问号池 {layer.question_pool!r}"
+    )
+    return pools[layer.question_pool]
 
 
 def _index(entities):
@@ -281,7 +338,56 @@ def test_every_room_kind_is_used_in_the_shipped_route_graph() -> None:
         rooms[node.room].kind for layer in script.layers for node in layer.nodes
     }
 
-    assert kinds == set(RoomKind), f"五类房间每类至少用一次：实得 {sorted(kinds)}"
+    assert kinds == SHIPPED_KINDS, f"这五类房间每类至少用一次：实得 {sorted(kinds)}"
+
+
+def test_the_builtin_is_schema_two_and_never_puts_a_battle_room_on_a_node() -> None:
+    """内置剧本按 **schema 2** 加载通过；``battle`` 房只被问号池 / 战斗池引用。
+
+    票 01 曾把"内置库仍是 schema 1、按 2 校验会全红"钉成过渡断言；票 08 重写后这条转成
+    "按 2 加载通过、且节点上没有 ``battle`` 房"。M8 起节点可挂种类 =
+    ``story / elite / event / shop / unknown``，意外战斗只从问号池抽出。
+    """
+    raw = json.loads(BUILTIN_FILE.read_text(encoding="utf-8"))
+
+    assert raw["script_schema_version"] == SCRIPT_SCHEMA_VERSION == 2
+    assert validate_script_library(raw, file=SCRIPT_LIBRARY_FILENAME) == ()
+
+    library = _library()
+    rooms = _index(library.rooms)
+    battle_rooms = [room for room in library.rooms if room.kind is RoomKind.BATTLE]
+    assert battle_rooms, "意外战斗房仍然存在：它是问号池的战斗源"
+
+    node_rooms = {
+        node.room for layer in _script(library).layers for node in layer.nodes
+    }
+    assert not (node_rooms & {room.id for room in battle_rooms}), (
+        f"节点上不许出现 battle 房：实得 {sorted(node_rooms & {room.id for room in battle_rooms})}"
+    )
+    for layer in _script(library).layers:
+        entries = _question_pool(library, layer).entries
+        battle_sources = [
+            room_id
+            for entry in entries
+            if entry.source is QuestionSource.BATTLE_POOL
+            for room_id in entry.battle_rooms
+        ]
+        assert battle_sources, f"大节 {layer.id!r} 的默认池要有战斗源"
+        assert all(rooms[room_id].kind is RoomKind.BATTLE for room_id in battle_sources)
+        assert set(battle_sources) & {room.id for room in battle_rooms}, (
+            "battle 房至少被一个问号池引用（否则是死数据）"
+        )
+
+
+def test_the_builtin_produces_no_loader_warnings() -> None:
+    """内置库加载**零警告**不变（票 25 删掉"第一列问号房非事件源"那条规则后，更只剩零）。
+
+    警告接缝 ``script_library_warnings`` 仍保留（编辑器回包的 ``advisories`` 栏从它取）；
+    第一列"只抽事件"现在是引擎过滤，不再需要加载器提醒。
+    """
+    text = BUILTIN_FILE.read_text(encoding="utf-8")
+
+    assert script_library_warnings(text, file=SCRIPT_LIBRARY_FILENAME) == ()
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +427,17 @@ def test_every_authored_reference_resolves_to_a_registered_entity() -> None:
         for edge in layer.edges:
             for flag in edge.requires.flags:
                 assert flag, "标签条件里的标签不能为空"
+        _assert_question_entries(
+            _question_pool(library, layer).entries,
+            rooms=rooms,
+            event_pools=event_pools,
+            where=f"大节 {layer.id!r} 的默认问号池",
+        )
+
+    for reference in script.global_skills:
+        assert reference.skill in global_skills, (
+            f"剧本 {script.id!r} 引用了不存在的全局技能 {reference.skill!r}"
+        )
 
     for room in library.rooms:
         battle = room.battle
@@ -346,11 +463,20 @@ def test_every_authored_reference_resolves_to_a_registered_entity() -> None:
                 f"房间 {room.id!r} 引用不存在的事件池 {room.event_pool!r}"
             )
         if room.pool is not None:
-            for entry in room.pool:
-                assert entry.room in rooms, f"问号池引用了不存在的房间 {entry.room!r}"
-                assert rooms[entry.room].kind is not RoomKind.UNKNOWN, (
-                    "问号池不许递归引用问号房（票 03 §2）"
-                )
+            _assert_question_entries(
+                room.pool,
+                rooms=rooms,
+                event_pools=event_pools,
+                where=f"房间 {room.id!r} 的问号池覆盖",
+            )
+
+    for pool in library.question_pools:
+        _assert_question_entries(
+            pool.entries,
+            rooms=rooms,
+            event_pools=event_pools,
+            where=f"问号池 {pool.id!r}",
+        )
 
     for template in library.templates:
         assert template.random.pool in skill_pools, (
@@ -578,19 +704,38 @@ def test_the_flag_gate_is_opened_by_a_cleared_room() -> None:
 
 
 def test_the_layer_curves_and_global_skills_are_instantiated() -> None:
-    """大节曲线逐段升、全局技能有定义且被引用；越靠后的战斗加成越大（占位曲线）。"""
+    """大节曲线逐段升、全局技能有定义且被引用；越靠后的战斗加成越大（占位曲线）。
+
+    M8 票 08 起副本全局技能还挂在**剧本级**（``Script.global_skills``，编辑器里勾选）：
+    它叠加在房间级引用之上（ADR-035），故这里同时要求"房间级有实例"与"剧本级点名了全部"。
+
+    M8 票 18 加进第三条「士气高亢」后，"有引用"的判据按**两个挂点**取并集：它是剧本级
+    技能（``when = {morale_min: 3}`` 读 run 级事实），只挂剧本级；房间级再挂一次会在同一条
+    抽数流上叠成 +1 +1 = +2 摸牌，故这里反过来钉住"它不在房间级"。
+    """
     library = _library()
     script = _script(library)
 
     assert library.global_skills, "global_skills 至少一条"
-    referenced = {
+    all_skills = {skill.id for skill in library.global_skills}
+    room_level = {
         reference.skill
         for room in library.rooms
         if room.battle is not None
         for reference in room.battle.global_skills
     }
-    assert referenced == {skill.id for skill in library.global_skills}, (
-        "每条全局技能都要被至少一场战斗引用（否则是死数据）"
+    script_level = {reference.skill for reference in script.global_skills}
+    assert room_level | script_level == all_skills, (
+        "每条全局技能都要在某个挂点被引用（否则是死数据）：房间级与剧本级都算"
+    )
+    assert script_level == all_skills, (
+        "三条全局技能都挂剧本级（可勾选）：剧本级是叠加挂点，不是替代房间级"
+    )
+    assert "gs.morale_high" not in room_level, (
+        "「士气高亢」只挂剧本级：房间级再引用一次会在同一条抽数流上叠成 +2 摸牌"
+    )
+    assert not any(reference.scale is not None for reference in script.global_skills), (
+        "剧本级引用不写区间覆盖：真源是 global_skills 表的定义（占位数值归内容期）"
     )
     with_battle_override = [
         room
@@ -614,6 +759,45 @@ def test_the_layer_curves_and_global_skills_are_instantiated() -> None:
         )
 
 
+def test_the_builtin_ships_the_morale_high_script_level_global_skill() -> None:
+    """内置库出货「士气高亢」副本全局技能（M8 票 18；spec §5 / §9）。
+
+    spec 原文钉的是 ``side = ally``、``when = {morale_min: 3}``、``scale = {draw: +1}``：
+    ``scale`` 的三档是**加法增量**（与 ``gs.han_morale`` 的 hp +1、``gs.yellow_turban``
+    的 hp +1 同一口径），不是倍数。
+
+    挂点是**剧本级**（编辑器里可取消勾选），与既有两条同形；显示名取这条的 ``name``
+    （票 07 的显示名真源），所以 ``tools/sgs_web/descriptions.json`` 不该有它的条目。
+    """
+    library = _library()
+    script = _script(library)
+    skills = _index(library.global_skills)
+
+    assert "gs.morale_high" in skills, "内置库要出货「士气高亢」"
+    definition = skills["gs.morale_high"]
+    assert definition.name == "士气高亢"
+    assert definition.side is GlobalSkillSide.ALLY
+    assert definition.when is not None, (
+        "spec §5 的阈值条件不能丢：没有 when 就是全程 +1 摸牌"
+    )
+    assert definition.when.morale_min == 3
+    assert definition.when.flags == () and definition.when.not_flags == ()
+    assert definition.grant is None
+    assert definition.scale == Scale(hp=(0, 0), draw=(1, 1), slash=(0, 0)), (
+        "三档是加法增量：[1, 1] 即 +1 摸牌，不是 ×1"
+    )
+
+    assert [reference.skill for reference in script.global_skills] == [
+        "gs.han_morale",
+        "gs.yellow_turban",
+        "gs.morale_high",
+    ], "接在既有两条之后：叠加次序固定，既有引用的抽数不受影响"
+    assert GlobalSkillRef(skill="gs.morale_high") in script.global_skills
+    assert all(reference.scale is None for reference in script.global_skills), (
+        "剧本级引用不写区间覆盖：真源是 global_skills 表"
+    )
+
+
 def test_the_skill_pools_events_and_question_pools_are_content() -> None:
     """技能池 2~3 / 事件 5~6 / 事件池 1~2；问号房只抽非 unknown 房间。"""
     library = _library()
@@ -621,8 +805,12 @@ def test_the_skill_pools_events_and_question_pools_are_content() -> None:
     rooms = _index(library.rooms)
 
     assert 2 <= len(library.skill_pools) <= 3
-    assert 5 <= len(library.events) <= 6
+    assert 8 <= len(library.events) <= 10, (
+        "6 条旧事件 + 大雾迷途 / 仙人指路两条列范围事件 + 票 20 补的"
+        "神秘商人 / 人妖乱象两条占位事件：8~10 条"
+    )
     assert 1 <= len(library.event_pools) <= 2
+    assert len(library.question_pools) == len(script.layers), "每个大节一份默认问号池（spec §2）"
 
     used_pools = {template.random.pool for template in library.templates}
     assert used_pools == {pool.id for pool in library.skill_pools}, (
@@ -635,18 +823,187 @@ def test_the_skill_pools_events_and_question_pools_are_content() -> None:
         "每个事件都要挂在某个事件池里（否则抽不到）"
     )
 
+    for layer in script.layers:
+        entries = _question_pool(library, layer).entries
+        assert {(entry.source, entry.weight) for entry in entries} == {
+            (QuestionSource.EVENT_POOL, 70),
+            (QuestionSource.BATTLE_POOL, 20),
+            (QuestionSource.ROOM, 10),
+        }, f"大节 {layer.id!r} 的三源权重是出厂模板 70 / 20 / 10"
+
     unknown_nodes = [
-        node
+        (layer, node)
         for layer in script.layers
         for node in layer.nodes
         if rooms[node.room].kind is RoomKind.UNKNOWN
     ]
     assert unknown_nodes, "问号房至少被一个节点用到"
-    for node in unknown_nodes:
+    for layer, node in unknown_nodes:
+        default = _question_pool(library, layer)
         room = rooms[node.room]
-        assert room.pool, f"问号房 {room.id!r} 的池不能为空"
-        for entry in room.pool:
-            assert rooms[entry.room].kind is not RoomKind.UNKNOWN
+        # 有效池 = 房间覆盖 → 否则大节默认池（本内置库走后者：房间覆盖是可选的，spec §2）。
+        assert room.pool is None, (
+            f"本内置库让问号房 {room.id!r} 吃大节默认池；要写覆盖请在节点上说明为什么"
+        )
+        assert default.entries, f"问号房 {room.id!r} 的有效池不能为空"
+
+    # 事件自身的列范围（Q40）：大雾迷途 max = cols - 3、仙人指路 max = cols - 2。
+    cols = script.layers[0].grid.cols
+    assert all(layer.grid.cols == cols for layer in script.layers), (
+        "列范围事件的 max 是对本库的列数写死的：两个大节列数不同时这里要先改公式"
+    )
+    ranged = {
+        event.id: (event.columns.min, event.columns.max)
+        for event in library.events
+        if event.columns is not None
+    }
+    assert ranged == {
+        "ev.fog": (0, cols - 3),
+        "ev.guide": (0, cols - 2),
+    }, f"大雾迷途 / 仙人指路 的列范围：实得 {ranged}"
+
+    # 这两条事件正是可达性覆盖的两个实例（下一列全开 / 只开一格），放在非 0 号选项上。
+    reach = {
+        event.id: [
+            effect.scope
+            for option in event.options
+            for effect in option.effects
+            if effect.kind == "open_reach"
+        ]
+        for event in library.events
+        if any(effect.kind == "open_reach" for option in event.options for effect in option.effects)
+    }
+    assert reach == {"ev.fog": ["random_one"], "ev.guide": ["all"]}, (
+        f"大雾迷途 = 下一列只开一格 / 仙人指路 = 下一列全开：实得 {reach}"
+    )
+
+
+def _plain_exit_options(event) -> list:
+    """事件的普通收尾选项：效果全是 ``coins`` / ``set_flags``（或干脆没效果）。
+
+    「离开 / 绕道而行」这类选项的语义就是"不改节点内推进，正常结算完这个事件"；它既可能
+    写成 ``coins +0``，也可能不写 ``effects``（既有 ``ev.refugees`` 的「让开道路」）。
+    """
+    return [
+        option
+        for option in event.options
+        if all(effect.kind in ("coins", "set_flags") for effect in option.effects)
+    ]
+
+
+def test_the_merchant_event_opens_the_convert_bench() -> None:
+    """内置库出货「神秘商人」（M8 票 20；spec §4 / §6）：``open_convert`` 的出厂落点。
+
+    spec §6 说转化台由事件效果 ``open_convert`` 打开，但在票 20 之前出厂内容里**没有一条**
+    这样的事件——用户 2026-12-01 实机验收报"现在也没有神秘商人这个选项，我无法验证"。本断言
+    把那条流程钉成可点的内容：事件里恰好一条 ``open_convert`` 选项（无参）+ 一条能正常结束
+    事件的普通选项；事件房用票 19 的 ``event`` 单挂（不造只装一条事件的池）。
+    """
+    library = _library()
+    events = _index(library.events)
+    rooms = _index(library.rooms)
+
+    assert "ev.merchant" in events, "内置库要出货「神秘商人」"
+    event = events["ev.merchant"]
+    assert event.name == "神秘商人"
+    assert event.text, "事件要有一句 text（占位文案也算，不能空）"
+
+    opens = [
+        (option, effect)
+        for option in event.options
+        for effect in option.effects
+        if isinstance(effect, OpenConvertEffect)
+    ]
+    assert len(opens) == 1, (
+        f"「打开转化台」要恰好一条 open_convert：实得 "
+        f"{[(option.text, effect.kind) for option, effect in opens]}"
+    )
+    option, effect = opens[0]
+    assert option.text == "打开转化台"
+    assert effect == OpenConvertEffect(kind="open_convert"), (
+        "open_convert 无参（spec §4）：转化台的 3 槽 / 问号结果槽是运行态，不是事件数据"
+    )
+
+    assert _plain_exit_options(event), (
+        "要有一条能正常结束事件的普通选项（coins / set_flags）；否则只有转化台一条路"
+    )
+
+    room = rooms["room.merchant"]
+    assert room.kind is RoomKind.EVENT, f"room.merchant 是事件房：实得 {room.kind}"
+    assert room.event == "ev.merchant", "票 19 的单事件房：event 单挂这一条"
+    assert room.event_pool is None, "event 与 event_pool 恰好一个（加载器的同一条语义门）"
+    assert room.text, "房间要有一句 text（占位文案也算）"
+
+
+def test_the_merchant_event_requires_three_skills() -> None:
+    """内置库出货「神秘商人」的触发前置（M8 票 29；用户 2026-12-01 原话）。
+
+    用户："神秘商人需要有 3 个技能"——事件级前置条件住 ``Event.requires``（= 整份
+    ``RunState`` 的条件），不是 ``columns``：``columns`` 只回答"哪几列能出"，回答不了
+    "背包里有没有 3 条技能"。`ev.fog` / `ev.guide` 的 ``columns`` 仍表达列范围，本票不动。
+    """
+    library = _library()
+    merchant = _index(library.events)["ev.merchant"]
+
+    assert merchant.requires is not None, "神秘商人必须带事件级前置条件"
+    assert merchant.requires.skills_min == 3, (
+        f"神秘商人的前置条件是背包至少 3 条技能：实得 {merchant.requires}"
+    )
+    assert merchant.requires.flags == (), "这条前置不靠标签"
+    assert merchant.requires.not_flags == ()
+    for field in ("coins_min", "morale_min", "troop_min"):
+        assert getattr(merchant.requires, field) is None, (
+            f"神秘商人只要求技能数，{field} 不该被顺手写死：{merchant.requires}"
+        )
+    assert merchant.columns is None, (
+        "技能前置不是列范围：`columns` 与 `requires` 是两条判据，不要拿列冒充"
+    )
+
+
+def test_the_haunted_event_turns_into_a_battle_in_a_battle_room() -> None:
+    """内置库出货「人妖乱象」（M8 票 20；spec §4、裁定 Q3 / Q17）：``start_battle`` 的出厂落点。
+
+    用户实机验收的第二句报障是"现在没有进入战斗的事件，我无法验证"。事件内战斗的落点是
+    选项效果 ``start_battle{battle}``，而它只许指向**既有的 ``kind == battle`` 房间**（那间
+    房的 ``battle`` 载荷就是这一仗，输了按它的种类结算）。本断言同时钉住：事件恰好一条
+    ``start_battle``、目标是 ``battle`` 房、事件房用 ``event`` 单挂。
+    """
+    library = _library()
+    events = _index(library.events)
+    rooms = _index(library.rooms)
+
+    assert "ev.haunted" in events, "内置库要出货「人妖乱象」"
+    event = events["ev.haunted"]
+    assert event.name == "人妖乱象"
+    assert event.text, "事件要有一句 text（占位文案也算，不能空）"
+
+    starts = [
+        (option, effect)
+        for option in event.options
+        for effect in option.effects
+        if isinstance(effect, StartBattleEffect)
+    ]
+    assert len(starts) == 1, (
+        f"「调查黑气化人（迎战）」要恰好一条 start_battle：实得 "
+        f"{[(option.text, effect.kind) for option, effect in starts]}"
+    )
+    option, effect = starts[0]
+    assert option.text == "调查黑气化人（迎战）"
+    target = rooms.get(effect.battle)
+    assert target is not None, f"start_battle 指向不存在的房间 {effect.battle!r}"
+    assert target.kind is RoomKind.BATTLE, (
+        f"事件内战斗只能打 kind == battle 的房间：{effect.battle!r} 是 {target.kind}"
+    )
+
+    assert _plain_exit_options(event), (
+        "要有一条能正常结束事件的普通选项（绕道而行 / coins / set_flags）"
+    )
+
+    room = rooms["room.haunted"]
+    assert room.kind is RoomKind.EVENT, f"room.haunted 是事件房：实得 {room.kind}"
+    assert room.event == "ev.haunted", "票 19 的单事件房：event 单挂这一条"
+    assert room.event_pool is None, "event 与 event_pool 恰好一个（加载器的同一条语义门）"
+    assert room.text, "房间要有一句 text（占位文案也算）"
 
 
 def test_the_roster_is_three_heroes_including_the_bare_nengren() -> None:
@@ -727,8 +1084,8 @@ def test_the_authored_route_walks_both_layers_and_wins() -> None:
             )
 
     assert run is None, "最后一层出口结算完 ⇒ 通关（run=None，调用方删档）"
-    assert set(kinds_seen) == set(RoomKind), (
-        f"这条通关路要覆盖全部五类房间：实得 {sorted(set(kinds_seen))}"
+    assert set(kinds_seen) == SHIPPED_KINDS, (
+        f"这条通关路要覆盖这五类房间：实得 {sorted(set(kinds_seen))}"
     )
     assert bosses_seen == 2, f"这条通关路要打两个 Boss：实得 {bosses_seen}"
 

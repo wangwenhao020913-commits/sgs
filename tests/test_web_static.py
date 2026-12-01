@@ -10976,7 +10976,7 @@ def test_the_board_smoke_library_is_a_valid_script_library() -> None:
     kinds = {library_room.kind for library_room in library.rooms}
     assert kinds == {
         RoomKind.STORY,
-        RoomKind.BATTLE,
+        RoomKind.ELITE,
         RoomKind.EVENT,
         RoomKind.SHOP,
         RoomKind.UNKNOWN,
@@ -11322,6 +11322,25 @@ def test_the_backpack_edit_entry_points_do_not_exist_inside_a_node() -> None:
         assert slot.index(needle) > guard, f"编辑监听必须在 `if (editable)` 里：{needle}"
     render = _function_source(source, "scriptLoadoutRender")
     assert "discard.hidden = !editable" in render, "节点内「丢弃」整键收起（入口不存在）"
+
+
+def test_event_option_grey_state_and_reason_are_read_from_the_server_payload() -> None:
+    """M8 票 14 / 评审口径 §1：**读取方**真的读服务端下发的那两个键。
+
+    条件读整份 ``RunState`` 的判据与原因文案都在服务端（``requirement_unmet_reason``，
+    结算校验与载荷共用）；前端只做两件事：把 ``disabled`` 落成真 ``disabled``、把
+    ``disabled_reason`` 印成一行。这条静态断言钉的是键名与"不拼原因"——服务端换键名而
+    前端没跟上、或前端自己算「缺几条」时它会红。
+    """
+    source = _loadout_source()
+    face = _function_source(source, "scriptFaceRenderEvent")
+    assert "option.disabled" in face, face
+    assert "option.disabled_reason" in face, face
+    assert "row.disabled = true" in face, "条件不满足 = 真 disabled（不只是加样式）"
+    assert 'row.setAttribute("data-disabled", "1")' in face, face
+    assert "缺" not in face, (
+        f"灰显原因只能来自服务端（前端不拼「缺几条 / 缺多少」）：{face}"
+    )
 
 
 _PANEL_WINDOW_SIZES = {"S": (480, 300), "P": (480, 380), "M": (800, 560), "L": (1180, 700)}
@@ -11754,6 +11773,11 @@ _SCROLL_CONTAINERS = {
     ".design-canvas .board-stage-scroll": (
         "棋盘页的棋盘区：stage 高 = 行数 × 格高 + 内边距（自伸缩），层数多到装不下时"
         "只有这块滚，HUD 与顶栏不动（票 05 spec A7）"
+    ),
+    ".design-canvas .hud-columns": (
+        "棋盘右侧三栏（遗物 / 副本全局技能 / 标签）的共用容器：遗物 6 格与剧本级技能 ≤2 是"
+        "固定格数，标签数量由库里的规则条数决定；三栏区吃读数区与动作区剩下的高度、超出时"
+        "只在这里滚，HUD 的读数与「背包 / 离开棋局」不动（M8 票 35）"
     ),
     ".script-editor-list": (
         "编辑器左栏实体列表：左栏是字面 260dsu，列表吃剩余高度自己滚（票 07 把旧的 42vh 删掉）"
@@ -13464,6 +13488,93 @@ def test_the_editor_right_column_is_three_tabs() -> None:
     )
 
 
+def test_the_question_pool_table_and_the_layer_default_pool_have_mount_points() -> None:
+    """M8 票 17：左栏第十类（`question_pools`）与大节页的默认池下拉各有静态挂载点。
+
+    - 左栏**两块**挂载点：`#script-editor-kinds`（v1 九类）与 `#script-editor-pool-kinds`
+      （M8 的库级扩展表：问号池 + 票 35 的标签规则；同一套 `.script-editor-kinds` 样式）。
+      第二块独立，是因为 `ui_smoke.mjs` 的 M7-25c 按类名钉死那九类、本票不动烟测——这些表
+      的操作仍走**同一套**实现（`sListHasKind` = 两份登记的并集）；
+    - 大节页：`#script-editor-layer-question-pool`（`<select>`，可空 = 不设默认池）+
+      `#btn-script-editor-layer-pool-save`（与「改网格」同一姿态：一条 PUT 整份大节）；
+    - 脚本侧：第十类进 `sListHasKind`、渲染读第二块挂载点、大节页下拉的来源是库里的
+      `question_pools` 表、静态键在 `wireScriptEditor` 里接上；
+    - 新建**事件池**的缺省 `events` 取事件表（票 17 的 bug 回归：不许再读 `firstEventPool`）。
+    """
+    view = _editor_view()
+    left = _by_class(view, "ed-left")
+    assert len(left) == 1, f"左栏只有一个 `.ed-left`：{len(left)}"
+    kinds = _element(left[0], element_id="script-editor-kinds")
+    pool_kinds = _element(left[0], element_id="script-editor-pool-kinds")
+    assert kinds is not None, "左栏 v1 九类的挂载点 `#script-editor-kinds` 不见了"
+    assert pool_kinds is not None, (
+        "问号池表的挂载点 `#script-editor-pool-kinds` 不在左栏（票 17：左栏加 `question_pools`）"
+    )
+    assert "script-editor-kinds" in (pool_kinds["attrs"].get("class") or "").split(), (
+        "第二块挂载点沿用同一套 `.script-editor-kinds` 样式（不另立版式）"
+    )
+    assert kinds["children"] == [] and pool_kinds["children"] == [], (
+        "两块挂载点都是空的（按钮由脚本现铺）"
+    )
+
+    layer_pane = _element(view, element_id="script-editor-pane-layer")
+    assert layer_pane is not None, "「大节」页签那块 pane 不见了"
+    pool_select = _element(layer_pane, element_id="script-editor-layer-question-pool")
+    pool_save = _element(layer_pane, element_id="btn-script-editor-layer-pool-save")
+    assert pool_select is not None and pool_select["tag"] == "select", (
+        "大节页要有默认问号池的下拉（spec §2 的 `Layer.question_pool`）"
+    )
+    assert pool_save is not None and pool_save["tag"] == "button", (
+        "下拉旁边要有「保存默认池」键（空档 = 不设默认池）"
+    )
+
+    source = _EDITOR_JS.read_text(encoding="utf-8")
+    # 票 17 起第二块挂载点住"库级扩展表"（票 35 把标签规则并进同一份登记）：判据读的是
+    # 同一张表的两个条目，别让它退回"只登记问号池"。
+    extra_kinds_src = _const_array_source(source, "SCRIPT_EDITOR_EXTRA_KINDS")
+    assert 'key: "question_pools"' in extra_kinds_src, (
+        f"左栏第十类的登记处：{extra_kinds_src}"
+    )
+    assert 'key: "tag_rules"' in extra_kinds_src, (
+        f"M8 票 35 的标签规则与问号池同一套登记（通用实体接口）：{extra_kinds_src}"
+    )
+    has_kind = _function_source(source, "sListHasKind")
+    assert "SCRIPT_EDITOR_EXTRA_KINDS" in has_kind, (
+        f"第十类要与 v1 九类走同一套判据（列表 / 新建 / 编辑 / 副本 / 重命名 / 删除 / 跳转）：{has_kind}"
+    )
+    render_kinds = _function_source(source, "scriptEditorRenderKinds")
+    assert '"script-editor-pool-kinds"' in render_kinds, (
+        f"渲染要读第二块挂载点：{render_kinds}"
+    )
+    layer_page = _function_source(source, "scriptEditorRenderLayerPage")
+    assert 'scriptEditorOptions("question_pools")' in layer_page, (
+        "大节页的下拉来源 = 库里的 `question_pools` 表（不是第二次读别的端点）"
+    )
+    assert "script-editor-layer-question-pool" in layer_page, (
+        "下拉按静态 id 填（同网格输入框的姿态）"
+    )
+    save = _function_source(source, "scriptEditorSaveLayerPool")
+    assert '"PUT"' in save and "question_pool" in save, (
+        f"「保存默认池」= 一条 PUT 整份大节：{save}"
+    )
+    wire = _function_source(source, "wireScriptEditor")
+    assert '"btn-script-editor-layer-pool-save"' in wire, "静态键要在接线里接上"
+
+    default = _function_source(source, "scriptEditorDefaultDraft")
+    assert "firstEventPool" not in default, (
+        "新建事件池的缺省 `events` 不许再读事件池表（票 17 的 bug：那会把 `ep.*` 写进事件行）"
+    )
+    assert "firstEvent" in default, f"缺省 `events` 取第一个**事件**：{default}"
+
+    entries = _function_source(source, "scriptEditorQuestionEntries")
+    for needle in ('"script-editor-pool-source"', '"script-editor-pool-weight"',
+                   "script-editor-pool-value-"):
+        assert needle in entries, f"三源条目行缺控件 `{needle}`：{entries}"
+    assert "script-editor-pool-room" in entries, (
+        "房间源那一档仍保留旧类名 `.script-editor-pool-room`（v1 池的行判据还在读它）"
+    )
+
+
 def test_the_editor_validation_jump_switches_the_tab() -> None:
     """票 09（review 修复 B 的第 1 条）：页签由**字段所在的 pane** 决定，命中的落点必须在那块里。
 
@@ -14113,3 +14224,339 @@ def test_the_card_art_manifest_matches_the_files_on_disk() -> None:
     assert 'url("cards/frame.png")' not in (STATIC_DIR / "style.css").read_text(encoding="utf-8"), (
         "不再有独立卡框：卡框已经合成在每张牌面插图里"
     )
+
+
+def test_the_graph_node_layer_does_not_swallow_the_empty_cells() -> None:
+    """M8 票 22 的实机回归（用户 2026-12-01："大节页签 → 网格 → 点空格子（无反应）"）。
+
+    节点层铺满整个网格（`inset: 0`、`z-index: 2`），它必须**不吃指针**，否则空格子的点击与
+    拖放永远落不到下面那层 `.script-editor-cells`（`z-index: 0`）——"点格建房间"与"拖节点到
+    别格"两条都会静默失效；吃回指针的只能是真正的节点盒子 `.script-node`（点击 / 拖动靠它）。
+
+    这条只能静态断言：DOM 垫片没有布局引擎，票 22 的探针把点击直接派给格子，测得出"格子上有
+    监听"，测不出"这格根本收不到事件"——实机就是这么漏的。
+    """
+    def bodies(selector: str) -> list[str]:
+        """该选择器**单独成条**的规则正文（`_css_rule` 会先撞上 `.edges, .nodes` 那条分组规则）。"""
+        return [body for sel, body in _css_rules() if sel == selector]
+
+    assert bodies(".script-graph-nodes"), "style.css 里缺少单列的 .script-graph-nodes 规则"
+    assert any(re.search(r"pointer-events:\s*none", body) for body in bodies(".script-graph-nodes")), (
+        "节点层不能吃指针（否则点空格子 / 拖节点到别格都落不到格子层）"
+    )
+    assert any(re.search(r"pointer-events:\s*auto", body) for body in bodies(".script-node")), (
+        "节点盒子必须吃回指针（节点的点击 / 拖动靠它）"
+    )
+    assert any(re.search(r"z-index:\s*0", body) for body in bodies(".script-editor-cells")), (
+        "格子层仍在节点层之下（z-index 0），靠节点层不吃指针才收得到事件"
+    )
+
+
+# ---------------------------------------------------------------------------
+# M8 票 28：副本全局技能按普通技能（名字 + 说明）显示，并单独分组
+# ---------------------------------------------------------------------------
+
+
+def test_the_loadout_global_rows_write_a_secondary_description_without_a_skill_tooltip() -> None:
+    """整备面「副本全局技能」每行 = 名字 + 说明，且**不挂** `data-skill`。
+
+    全局技能不在技能目录里（`skill-tip.js` 只读目录行的 `desc`）：给它们 `data-skill`
+    会让浮层查一个查不到的 id。说明节点 `.script-global-desc` 由真脚本写出，这条静态
+    判据读的是 `scriptLoadoutRender` 的源码，不是 CSS 里有没有这个类。
+    """
+    render = _function_source(_loadout_source(), "scriptLoadoutRender")
+    block = render[
+        render.index("scriptLoadoutGlobalSkills()"):
+        render.index('const relicHint = $("script-loadout-relic-hint");')
+    ]
+    assert "scriptLoadoutGlobalSkills()" in block, (
+        f"整备面的全局技能行必须读新载荷 `run.global_skills`：{block}"
+    )
+    assert '"script-global-name"' in block and '"script-global-desc"' in block, (
+        f"每行要写出名字节点与说明节点（与普通技能的「名字 + 说明」同形）：{block}"
+    )
+    assert "global_skill_names" not in block, (
+        "整备面不再只印名字列——名字列留给棋盘右侧 HUD（spec §10）"
+    )
+    assert "data-skill" not in block, (
+        f"全局技能不在技能目录里，行上不许挂 `data-skill`（浮层查不到 id）：{block}"
+    )
+    desc_rule = _css_rule(".script-global-desc")
+    assert "var(--dim)" in desc_rule, f"说明用次要色：{desc_rule}"
+
+
+def test_the_detail_page_separates_the_global_skill_group_with_the_existing_divider() -> None:
+    """详情页的「副本全局技能」组在技能区之后，用**同一条** `.detail-divider` 分开。
+
+    判据分两段读真源码：① `renderHeroDetailBody` 在装备技能之后先造分割线、再挂
+    `detailRunColumnsSection`；② 该组函数写出 `.run-globals` 分组类、说明节点，并读
+    棋盘体的 `run.global_skills`（不是前端第二份文案）。
+    """
+    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
+    render = _function_source(detail_js, "renderHeroDetailBody")
+    after_equip = render[render.index('"装备技能"'):]
+    assert 'runDivider.className = "detail-divider"' in after_equip, (
+        f"副本全局技能组前要复用 `.detail-divider`（不新造第二种分隔线）：{after_equip}"
+    )
+    assert after_equip.index("runDivider.className") < after_equip.index(
+        "text.appendChild(runResources)"
+    ), "先画分割线、再挂「副本全局技能」组（DOM 次序）"
+    group = _function_source(detail_js, "detailRunColumnsSection")
+    assert '"run-globals"' in group, f"分组类写在真脚本里：{group}"
+    assert '"run-resource-desc"' in group, f"每行要写出说明节点：{group}"
+    assert "global_skills" in group, (
+        f"说明读服务端下发的 `run.global_skills`（与名字列同源同序）：{group}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# M8 票 35：标签栏（棋盘右侧 / 整备面 / 角色详情页）与进节点回执（ADR-037）
+# ---------------------------------------------------------------------------
+#
+# 票 34 已经把 `run.tags`（`[{id, name, text}]`）与顶层 `tag_events` 放进棋盘体；本票只做
+# 显示。判据分三层：① `index.html` 的静态挂载点；② 真的 `script-loadout.js` 在 node `vm`
+# 里画出来的格子 / 回执（DOM 垫片，不抄 JS）；③ 角色详情页的第三栏（静态读真源码）。
+
+_TAG_DISPLAY_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* 只够 `script-loadout.js` 的标签那几个口用的垫片（节点树 + `data-*` 属性表）。 */
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    className: "",
+    textContent: "",
+    style: {},
+    attrs: {},
+    children: [],
+    classList: {
+      add(...names) {
+        for (const name of names) {
+          if (!el.classList.contains(name)) el.className = `${el.className} ${name}`.trim();
+        }
+      },
+      remove(...names) {
+        el.className = el.className.split(/\s+/)
+          .filter((name) => name && !names.includes(name)).join(" ");
+      },
+      contains(name) { return String(el.className || "").split(/\s+/).includes(name); },
+      toggle(name, on) {
+        if (on) el.classList.add(name);
+        else el.classList.remove(name);
+      },
+    },
+    appendChild(child) { el.children.push(child); child.parentNode = el; return child; },
+    removeChild(child) { el.children = el.children.filter((item) => item !== child); },
+    insertBefore(child) { el.children.unshift(child); child.parentNode = el; return child; },
+    setAttribute(name, value) { el.attrs[name] = String(value); },
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(el.attrs, name) ? el.attrs[name] : null;
+    },
+    removeAttribute(name) { delete el.attrs[name]; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  return el;
+}
+
+const context = vm.createContext({
+  console,
+  document: {
+    getElementById: () => null,
+    createElement: makeEl,
+    documentElement: { setAttribute() {} },
+    addEventListener() {},
+  },
+  location: { search: "" },
+});
+context.globalThis = context;
+context.window = context;
+
+/* 棋盘体：`run.tags` 两行（顺序 = 库里规则顺序）+ 两条进节点回执。第二条的 `applied`
+ * 故意写一条**前端不认识**的摘要（前端只印服务端原话，不按效果种类解释）。 */
+const board = {
+  run: {
+    tags: [
+      { id: "tag.baoquan", name: "宝券", text: "进入商店时消耗：随机获得一件商品" },
+      { id: "tag.shouming", name: "受命开荒", text: "进入问号房 +5 铜钱" },
+    ],
+  },
+  tag_events: [
+    {
+      tag: "flag.baoquan",
+      name: "宝券",
+      text: "进入商店时消耗",
+      applied: ["获得遗物 relic.extra_draw", "消耗标签 宝券"],
+    },
+    {
+      tag: "flag.shouming",
+      name: "受命开荒",
+      text: "进入问号房 +5 铜钱",
+      applied: ["铜钱 +5", "服务端原话 kind=whatever"],
+    },
+  ],
+};
+context.state = { script: { board } };
+vm.runInContext(
+  readFileSync("tools/sgs_web/static/script-loadout.js", "utf8"),
+  context,
+  { filename: "script-loadout.js" },
+);
+
+const result = vm.runInContext(`(() => {
+  const tags = scriptLoadoutTags();
+  const hud = scriptHudTagCell(0, tags[0]);
+  const emptyHud = scriptHudTagCell(1, null);
+  const cell = scriptLoadoutTagCell(tags[0], 0);
+  const receipt = scriptLoadoutTagReceipt();
+  return JSON.stringify({
+    tags,
+    hud: { text: String(hud.textContent), className: String(hud.className), attrs: hud.attrs },
+    emptyHud: { text: String(emptyHud.textContent), attrs: emptyHud.attrs },
+    cell: { text: String(cell.textContent), className: String(cell.className), attrs: cell.attrs },
+    receipt,
+  });
+})()`, context, { filename: "tag_display.js" });
+process.stdout.write(result);
+"""
+
+
+def _tag_display_probe() -> dict:
+    """跑真的 `script-loadout.js`：标签行 / HUD 格 / 整备面格 / 进节点回执。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "tag_display_probe.mjs"
+        probe.write_text(_TAG_DISPLAY_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"标签显示探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def _static_view() -> dict:
+    """`index.html` 的整棵浅树（标签栏的静态挂载点按结构读）。"""
+    builder = _TreeBuilder()
+    builder.feed(INDEX_HTML.read_text(encoding="utf-8"))
+    builder.close()
+    return builder.root
+
+
+def test_the_board_hud_and_loadout_have_a_tag_column_mount_point() -> None:
+    """票 35 验收：标签栏在棋盘右侧 HUD 与整备面各有**静态挂载点**（与遗物 / 副本技能并列）。
+
+    棋盘右侧只印名字（HUD 格 `.hud-tag` 与 `.hud-global` 同形）；整备面另起一组
+    `#script-loadout-tags`（名字 + 悬停说明）。两者都由脚本现铺，静态壳只给挂载点。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    root = _static_view()
+    hud = _element(root, element_id="script-hud")
+    assert hud is not None, "棋盘右栏 `#script-hud` 不见了"
+    tag_grid = _element(hud, element_id="script-hud-tag-grid")
+    assert tag_grid is not None, "棋盘右侧少了标签栏挂载点 `#script-hud-tag-grid`"
+    assert "hud-tags" in (tag_grid["attrs"].get("class") or "").split(), (
+        f"标签栏沿用遗物 / 副本技能那一套栏形状（`.hud-tags`）：{tag_grid['attrs']}"
+    )
+    assert tag_grid["children"] == [], "挂载点是空的（格子由脚本现铺）"
+    assert '<div class="hud-column-head">标签</div>' in html, (
+        "棋盘右侧的标签栏要有自己的栏头（与「遗物」「副本全局技能」同形）"
+    )
+
+    columns = _element(hud, element_id="script-hud-columns")
+    assert columns is not None, "三栏（遗物 / 副本技能 / 标签）要住同一块可滚区 `#script-hud-columns`"
+    nested = {child["attrs"].get("id") for child in _descendants(columns)}
+    assert {"script-hud-relic-grid", "script-hud-global-grid", "script-hud-tag-grid"} <= nested, (
+        f"三栏都在 `#script-hud-columns` 里（标签数量不设上限，超了只有这块滚）：{sorted(nested)}"
+    )
+
+    loadout = _element(root, element_id="script-loadout")
+    assert loadout is not None, "整备面 `#script-loadout` 不见了"
+    tags_box = _element(loadout, element_id="script-loadout-tags")
+    assert tags_box is not None, "整备面少了标签栏挂载点 `#script-loadout-tags`"
+    assert "script-loadout-tags" in (tags_box["attrs"].get("class") or "").split(), tags_box
+    assert tags_box["children"] == [], "挂载点是空的（格子由脚本现铺）"
+
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    hud_rule = _css_rule(".design-canvas .hud-tags")
+    assert "grid-template-columns: 1fr" in hud_rule, (
+        f"HUD 标签栏与副本技能同形（单列栅格、行高固定）：{hud_rule}"
+    )
+    assert "cursor: help" in _css_rule(".script-tag"), (
+        "整备面的标签格要提示可悬停（说明住 title）"
+    )
+
+
+def test_the_tag_cells_print_the_name_and_carry_the_hover_text() -> None:
+    """票 35 验收：真的 `script-loadout.js` 写出的标签格带着**作者文案**的悬停属性。
+
+    - 棋盘右侧 HUD：只印名字（与 spec §10 的遗物 / 副本技能两栏同一条口径），不挂说明；
+    - 整备面：名字 + `title` / `data-tag-desc`（同一份 `text`）；
+    - 空栏都画一格占位（「无」/「这一轮没有标签。」），版式不随数量变。
+    """
+    probe = _tag_display_probe()
+    assert probe["tags"] == [
+        {"id": "tag.baoquan", "name": "宝券", "text": "进入商店时消耗：随机获得一件商品"},
+        {"id": "tag.shouming", "name": "受命开荒", "text": "进入问号房 +5 铜钱"},
+    ], f"标签行只从棋盘体 `run.tags` 读（服务端已按规则顺序排好）：{probe['tags']}"
+
+    hud = probe["hud"]
+    assert hud["text"] == "宝券", f"棋盘右侧只印名字：{hud}"
+    assert hud["attrs"].get("data-tag-id") == "tag.baoquan", hud
+    assert "data-tag-desc" not in hud["attrs"], (
+        f"棋盘右侧不挂悬停说明（只有名字那一栏）：{hud}"
+    )
+    assert probe["emptyHud"]["text"] == "无", probe["emptyHud"]
+    assert probe["emptyHud"]["attrs"].get("data-empty") == "1", probe["emptyHud"]
+
+    cell = probe["cell"]
+    assert cell["text"] == "宝券", f"整备面印名字：{cell}"
+    assert cell["attrs"].get("data-tag-id") == "tag.baoquan", cell
+    assert cell["attrs"].get("data-tag-desc") == "进入商店时消耗：随机获得一件商品", (
+        f"整备面的悬停说明住 `data-tag-desc`（同一份作者文案）：{cell}"
+    )
+    assert cell["attrs"].get("title") == "进入商店时消耗：随机获得一件商品", (
+        f"悬停用 `title`（不必新造浮层）：{cell}"
+    )
+    assert "script-tag" in cell["className"].split(), cell
+
+
+def test_the_entry_receipt_prints_the_server_tag_events_verbatim() -> None:
+    """票 35：进节点回执**只印服务端 `tag_events` 的摘要**，前端不解释效果。
+
+    判据：`scriptLoadoutTagReceipt` 把每条回执拼成「名字：applied…」（多条用「；」），
+    第二条里那条**前端不认识**的 `applied` 原话也一字不改地出现（前端零效果种类分支）。
+    """
+    receipt = _tag_display_probe()["receipt"]
+    assert receipt == (
+        "宝券：获得遗物 relic.extra_draw、消耗标签 宝券；"
+        "受命开荒：铜钱 +5、服务端原话 kind=whatever"
+    ), f"回执 = 服务端摘要逐字：{receipt}"
+
+
+def test_the_detail_page_third_column_carries_the_tag_hover_text() -> None:
+    """角色详情页的「本轮资源」加**第三栏「标签」**：名字 + `title` / `data-tag-desc`。
+
+    判据读真源码：`detailRunColumnsSection` 读棋盘体 `run.tags`、写出 `run-tags` 分组与
+    `data-tag-desc`（与整备面同一份作者文案）；样式在 `.hero-detail .run-tags` 下。
+    """
+    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
+    group = _function_source(detail_js, "detailRunColumnsSection")
+    assert "run.tags" in group, f"标签那一栏读服务端下发的 `run.tags`：{group}"
+    assert '"run-tags"' in group, f"分组类写在真脚本里：{group}"
+    assert '"标签"' in group, f"栏头是「标签」：{group}"
+    assert 'row.setAttribute("data-tag-desc"' in group, (
+        f"悬停说明住 `data-tag-desc`（整备面同一份）：{group}"
+    )
+    assert 'row.setAttribute("title"' in group, f"悬停用 `title`：{group}"
+    rule = _css_rule(".hero-detail .run-tags .run-resource-row")
+    assert "cursor: help" in rule, f"详情页的标签行也要提示可悬停：{rule}"

@@ -98,6 +98,7 @@ from .display import (
     hero_card_display,
     hero_in_tables,
     hidden_guohuo_payload,
+    non_hero_skill_name,
     option_details,
     suit_labels,
 )
@@ -2563,7 +2564,11 @@ def _skill_display_name(state: Any, skill_id: str) -> str | None:
     name = lookup(short)
     if name is None and short.endswith("_mark"):
         name = lookup(short[: -len("_mark")])
-    return name if name is not None else catalog_skill_name(head)
+    if name is not None:
+        return name
+    # M8 票 07 / 13：非武将技能（6 条遗物）走显示短名表；`CATALOG` 的 `requirement` 那句
+    # 仍是最后的兜底（NPC / 装备 / 将来任何新来源），行为与 M7 票 34 一致。
+    return non_hero_skill_name(head) or catalog_skill_name(head)
 
 
 def _frame_targets(data: dict[str, Any]) -> list[int]:

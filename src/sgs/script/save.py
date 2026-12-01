@@ -9,7 +9,7 @@
 ===========================  ==============================================  ================
 字段                          形状                                            谁写 / 谁读
 ===========================  ==============================================  ================
-``script_mode_version``      ``int``（v1 = 1）                              存档 I/O / 读档第一道门
+``script_mode_version``      ``int``（当前 = 2；v1 旧档拒绝续档）     存档 I/O / 读档第一道门
 ``saved_at``                 ISO-8601 字符串                                 **调用方注入** / 只做展示
 ``run``                      :class:`~sgs.script.RunState`                   状态机 / 棋盘
 ``script_snapshot``          **整份** :class:`~sgs.data.ScriptLibrary`       编译 / 结算 / 审计
@@ -31,7 +31,7 @@
 
 ``script_snapshot`` 为什么是**整份剧本库**而不是一个 :class:`~sgs.data.Script`：票 03 §7 / 票 04 §1
 括号里列的自足内容是"大节 / 节点 / 边 / **房间** / 战斗 / 座位 / **模板** / **技能池** / 事件 /
-事件池 / **全局技能**"——房间与共享表住在库这一层，``Script`` 自己只有大节；而编译
+事件池 / **问号池** / **全局技能**"——房间与共享表住在库这一层，``Script`` 自己只有大节；而编译
 （:func:`sgs.script.compile_battle`）与结算（:func:`sgs.script.settle_node`）的入参本来就是
 ``ScriptLibrary``。故快照 = **含这份剧本的整个库**，带 ``script_schema_version`` 库头，整份过
 票 14 的校验器。"整份剧本快照"因此同时满足"run 期间改库不影响本轮"（自足）与"同一份结构门"。
@@ -74,11 +74,22 @@ __all__ = [
     "validate_save",
 ]
 
-SCRIPT_MODE_VERSION: Final = 1
-"""认得的 ``script_mode_version``（**存档格式**版本，票 03 §7 的四件套之一）。"""
+SCRIPT_MODE_VERSION: Final = 2
+"""认得的 ``script_mode_version``（**存档格式**版本，票 03 §7 的四件套之一）。
+
+M8 票 08 从 1 升到 2：``RunState`` 新增 ``morale`` / ``morale_cap`` / ``troop`` /
+``seen_events`` / ``reach``，``pending.spec`` 新增 ``convert`` 与"事件内战斗"两种形状
+（spec §11）。v1 档缺这些事实，本仓**不做迁移**（票 03 §7 已裁）：读 1 一律拒，红字给出口。
+"""
 
 KNOWN_SCRIPT_MODE_VERSIONS: frozenset[int] = frozenset({SCRIPT_MODE_VERSION})
 """版本门的合法值集合。认不出 ⇒ **拒绝续档、不做迁移**（票 03 §7 已裁）。"""
+
+_LEGACY_SCRIPT_MODE_VERSIONS: frozenset[int] = frozenset({1})
+"""**已知的旧档**版本（M8 之前）：它们的红字要写迁移政策，而不是"认不出的版本"。
+
+分成两本账是因为出口不同：``1`` 是"上一版的玩家存档，请「放弃存档」重开"；``99`` 是
+"未来版本 / 脏数据，本机根本不认识"。两者都在版本门、都只报一条、都拒绝续档。"""
 
 _MEMORY_FILE: Final = "<memory>"
 """没有文件名时的报错占位（与 ``sgs.data`` 的加载器同口径）。"""
@@ -152,10 +163,14 @@ def _parse_json_object(raw: str | bytes | Mapping[str, object], *, file: str) ->
 
 
 def _mode_version_error(file: str, parsed: Mapping[str, object]) -> LoadError | None:
-    """版本门（第一道）：未知 / 缺失 ``script_mode_version`` 一律拒绝，**不再报字段错误**。
+    """版本门（第一道）：未知 / 缺失 / **旧版** ``script_mode_version`` 一律拒绝。
 
     顺序与数据层一致（版本先行）：版本错配时该报的是"版本不符"，不是一堆误导性的字段错误。
     **不做迁移**（票 03 §7）：认不出就是认不出，迁移代码不在本仓。
+
+    旧版（``1``）与"完全认不出"分开两本账（M8 票 08）：前者是**已知的玩家旧档**，红字必须
+    写清"不迁移 + 出口是放弃存档"；后者只报版本集。两条都是 ``broken``（三态见
+    :func:`inspect_save`），界面据此置灰「继续」。
     """
     expected = f"存档格式版本之一：{sorted(KNOWN_SCRIPT_MODE_VERSIONS)}"
     if "script_mode_version" not in parsed:
@@ -167,7 +182,26 @@ def _mode_version_error(file: str, parsed: Mapping[str, object]) -> LoadError | 
             rule_id="script_save.version.missing",
         )
     value = parsed["script_mode_version"]
-    if isinstance(value, bool) or not isinstance(value, int) or value not in KNOWN_SCRIPT_MODE_VERSIONS:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return LoadError(
+            file=file,
+            loc="/script_mode_version",
+            expected=expected,
+            got=repr(value),
+            rule_id="script_save.version.unknown",
+        )
+    if value in _LEGACY_SCRIPT_MODE_VERSIONS:
+        return LoadError(
+            file=file,
+            loc="/script_mode_version",
+            expected=(
+                f"存档格式版本 {SCRIPT_MODE_VERSION}（M8 起）：v{value} 旧档不迁移，"
+                "请「放弃存档」重开"
+            ),
+            got=str(value),
+            rule_id="script_save.version.outdated",
+        )
+    if value not in KNOWN_SCRIPT_MODE_VERSIONS:
         return LoadError(
             file=file,
             loc="/script_mode_version",

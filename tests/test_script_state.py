@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from sgs.data import Identity, PveConfig, PveVictory, PveVictoryKind
+from sgs.data import CoinsEffect, Identity, PveConfig, PveVictory, PveVictoryKind
 from sgs.script import (
     BACKPACK_SLOTS,
     EQUIPPED_SLOT_COUNT,
@@ -30,6 +30,7 @@ from sgs.script import (
     EventSpec,
     NodeStatus,
     Pending,
+    PickSpec,
     RevealedSpec,
     RunState,
     ShopSpec,
@@ -49,13 +50,22 @@ FIELD_ORDER = (
     "chosen_hero",
     "layer_index",
     "flags",
+    "seen_events",
     "coins",
+    "morale",
+    "morale_cap",
+    "troop",
     "backpack",
     "relics",
     "node_status",
+    "reach",
+    "tag_events",
     "pending",
 )
-"""票 04 §1 的 ``run`` 字段表，按表里的书写顺序。"""
+"""票 04 §1 的 ``run`` 字段表 + M8 的三处新增：``seen_events``（票 03，整轮已见事件，排在
+``flags`` 之后，同属 run 级事实）、士气两字段（票 02，排在铜钱之后，同属跨战斗资源）、
+``reach``（票 04，一次性可达性覆盖，排在节点进度之后，同属"下一步能去哪"）、
+``tag_events``（票 34，进节点时刚触发的标签规则回执，与 ``pending`` 同一次落盘故紧挨在它前面）。"""
 
 SLOTS: tuple[str | None, ...] = (
     "hero.liubei.rende",
@@ -145,6 +155,7 @@ def test_the_json_dump_uses_the_documented_key_names_and_shapes() -> None:
     assert dumped["node_status"] == {"l1/n3": "completed", "l1/n5": "closed"}
     assert dumped["pending"] is None
     assert dumped["roster_candidates"] == ["nengren", "hero.liubei", "hero.guanyu"]
+    assert (dumped["morale"], dumped["morale_cap"]) == (3, 4)
 
 
 def test_progress_key_prefixes_the_layer_id() -> None:
@@ -228,6 +239,31 @@ def test_the_engine_seed_range_is_already_enforced_by_the_state() -> None:
         _run_state(seed=2**64)
 
 
+def test_the_default_morale_is_three_and_the_cap_is_four() -> None:
+    """``morale`` 默认 3、``morale_cap`` 默认 4（M8 spec §5；Q8/12/13 的裁定）。
+
+    ``_run_state`` 不显式写这两个字段，故它断的就是模型缺省值——新局的"还能撑几次"从 3 起。
+    """
+    state = _run_state()
+
+    assert (state.morale, state.morale_cap) == (3, 4)
+
+
+def test_morale_may_not_exceed_its_cap() -> None:
+    """``morale <= morale_cap`` 是模型判据（M8 票 02）：超上限 / 负值当场判红。"""
+    with pytest.raises(ValidationError):
+        _run_state(morale=5)
+
+    with pytest.raises(ValidationError):
+        _run_state(morale=4, morale_cap=3)
+
+    for bad in ({"morale": -1}, {"morale": 0, "morale_cap": -1}):
+        with pytest.raises(ValidationError):
+            _run_state(**bad)
+
+    assert _run_state(morale=4, morale_cap=4).morale == 4, "等于上限是合法的"
+
+
 # ---------------------------------------------------------------------------
 # pending.spec：五选一（票 04 §1 的表）
 # ---------------------------------------------------------------------------
@@ -248,6 +284,20 @@ def _battle_spec() -> BattleSpec:
         battle_seed=8811223344,
         pve=_pve(),
         rewards=(("hero.zhangfei.paoxiao", "hero.zhaoyun.longdan"),),
+    )
+
+
+def _inner_battle_spec() -> BattleSpec:
+    """**事件内战斗**的中间态（M8 票 12）：仍是一场 ``kind == "battle"`` 的战斗 + 续跑点。"""
+    return BattleSpec(
+        kind="battle",
+        battle_seed=8811223344,
+        pve=_pve(),
+        node_room="room.event.village",
+        battle="room.draw",
+        event_id="ev.village",
+        option=1,
+        remaining=(CoinsEffect(kind="coins", amount=7),),
     )
 
 
@@ -276,6 +326,23 @@ def _unknown_spec() -> UnknownSpec:
     )
 
 
+def _pick_spec() -> PickSpec:
+    """技能三选一（M8 票 30）：候选 + 续跑点（事件房 / 事件 / 选项 / 剩余效果）。"""
+    return PickSpec(
+        kind="pick",
+        node_room="room.event.village",
+        candidates=(
+            "hero.liubei.rende",
+            "hero.guanyu.wusheng",
+            "hero.caocao.jianxiong",
+        ),
+        round=0,
+        event_id="ev.village",
+        option=0,
+        remaining=(CoinsEffect(kind="coins", amount=7),),
+    )
+
+
 def _round_trip(pending: Pending) -> Pending:
     return Pending.model_validate(pending.model_dump(mode="json"))
 
@@ -284,13 +351,15 @@ def _round_trip(pending: Pending) -> Pending:
     "spec",
     [
         pytest.param(_battle_spec(), id="battle"),
+        pytest.param(_inner_battle_spec(), id="battle+event"),
         pytest.param(_event_spec(), id="event"),
         pytest.param(_shop_spec(), id="shop"),
         pytest.param(_unknown_spec(), id="unknown"),
+        pytest.param(_pick_spec(), id="pick"),
     ],
 )
 def test_each_pending_spec_round_trips_through_its_json_dump(spec: Any) -> None:
-    """四类节点 spec + 揭晓内层：dump → load → 逐字段相等（票 18 的往返在此之上）。"""
+    """四类节点 spec + 揭晓内层 + 三选一：dump → load → 逐字段相等（票 18 的往返在此之上）。"""
     pending = Pending(node_id="l1/n7", spec=spec)
 
     loaded = _round_trip(pending)
@@ -367,4 +436,35 @@ def test_a_shop_stock_pins_the_upper_bounds() -> None:
 def test_a_battle_seed_is_a_64_bit_engine_seed() -> None:
     with pytest.raises(ValidationError):
         BattleSpec(kind="battle", battle_seed=2**64, pve=_pve())
+
+
+def test_the_inner_battle_origin_is_all_or_nothing() -> None:
+    """事件内战斗的续跑点**要么全空、要么全填**（M8 票 12）：半份来源认不出回哪儿、续哪条。
+
+    普通房间战（四个来源字段全空、没有后续效果）与事件内战斗（四个全填）都是合法形状；
+    "填了事件房却没填战斗房 / 选项"这类半份来源会在构造期判红，不会流到结算再猜。
+    """
+    assert _battle_spec().node_room is None, "普通房间战不带续跑点"
+    assert _inner_battle_spec().kind == "battle"
+
+    with pytest.raises(ValidationError):
+        BattleSpec(kind="battle", battle_seed=1, pve=_pve(), node_room="room.event.village")
+    with pytest.raises(ValidationError):
+        # 填了事件房 / 战斗房 / 事件，但漏了选项下标。
+        BattleSpec(
+            kind="battle",
+            battle_seed=1,
+            pve=_pve(),
+            node_room="room.event.village",
+            battle="room.draw",
+            event_id="ev.village",
+        )
+    with pytest.raises(ValidationError):
+        # 没有续跑点就不该有"后续效果"。
+        BattleSpec(
+            kind="battle",
+            battle_seed=1,
+            pve=_pve(),
+            remaining=(CoinsEffect(kind="coins", amount=7),),
+        )
 

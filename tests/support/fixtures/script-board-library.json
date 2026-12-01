@@ -1,5 +1,5 @@
 {
-  "script_schema_version": 1,
+  "script_schema_version": 2,
   "scripts": [
     {
       "id": "boardprobe",
@@ -86,7 +86,7 @@
     {
       "id": "room.draw",
       "name": "道旁遭遇",
-      "kind": "battle",
+      "kind": "elite",
       "text": "按档抽敌人（进入节点时抽定）。",
       "battle": {
         "enemies": {"draw": {"band": "early", "count": [1, 2]}},
@@ -116,7 +116,7 @@
     {
       "id": "room.boss.plain",
       "name": "地公将军",
-      "kind": "battle",
+      "kind": "elite",
       "is_boss": true,
       "text": "第二个 Boss（多出口）：数据不给奖励，Boss 的固定奖励照发。",
       "battle": {

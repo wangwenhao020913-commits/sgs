@@ -156,6 +156,10 @@ class PveSeat(BaseModel):
 
     三档加成是**座位常驻修饰**（票 03 §10.2）：开局写定、查询期现算、**不落 delta**，
     与遗物共用同一条修正链（读口见 ``sgs.skills.seat_persistent_bonus``）。
+
+    M8 票 05 再加两格**逐座位开局数值**：``starting_hand_size``（``None`` = 回落全桌值）与
+    ``armor``（开局写进 ``Player.armor``）——兵座因此能用一份 ``PveSeat`` 表达"1 体力 /
+    2 张起手 / N 点护甲"，不必给引擎加第二种座位形状。
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -174,6 +178,22 @@ class PveSeat(BaseModel):
 
     hp_max_bonus: int = Field(default=0, ge=0, le=_MAX_SEAT_BONUS)
     """常驻**体力上限 +N**（开局写定、局内不变：不发 ``hp_max_change``）。"""
+
+    starting_hand_size: int | None = Field(default=None, ge=1)
+    """本座位的**起始手牌数**（M8 票 05 / spec §8）：``None`` = 回落全桌
+    :attr:`RuleConfig.starting_hand_size`。
+
+    逐座位而非全桌一个值，是因为兵座要按 ``troop.start_hand`` 起手（默认 2 张）；缺省
+    ``None`` 让老 PvE 座位表与"只是一个合成武将"的用例不用写它。
+    """
+
+    armor: int = Field(default=0, ge=0)
+    """开局**护甲**（M8 票 05 / spec §8）：进 header、开局写进 ``Player.armor``。
+
+    值域上界是引擎的 :data:`~sgs.state.ARMOR_CAP`（5），由
+    :meth:`_the_starting_armor_fits_the_engine_cap` 判（``sgs.data`` 不能模块级 import
+    ``sgs.state``：后者反向依赖前者，故延迟 import 那一个常量）。
+    """
 
     draw_bonus: int = Field(default=0, ge=0, le=_MAX_SEAT_BONUS)
     """常驻**摸牌阶段 +N**（``DRAW_COUNT`` 挂点上的座位项）。"""
@@ -206,6 +226,24 @@ class PveSeat(BaseModel):
                 f"hp = {self.hp} 越过了有效体力上限 {ceiling}"
                 f"（hp_max {self.hp_max} + hp_max_bonus {self.hp_max_bonus}）："
                 "初始体力可以不满，但不能超过上限"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_starting_armor_fits_the_engine_cap(self) -> "PveSeat":
+        """``armor`` 的上界 = 引擎的 :data:`~sgs.state.ARMOR_CAP`（M8 票 05 / spec §8）。
+
+        **延迟 import**：``sgs.state`` 反向依赖 ``sgs.data``（座位模型在 header 里），
+        模块级 import 会成环；护甲上限的唯一真源仍是 ``sgs.state.models.ARMOR_CAP``，
+        这里不另写一个 5。开局写入走 ``sgs.effects.apply_armor``，它自己也会对越界抛错——
+        这一关让"读档 / 手写 header"在**构造期**就红，而不是开局写到一半。
+        """
+        from sgs.state import ARMOR_CAP
+
+        if self.armor > ARMOR_CAP:
+            raise ValueError(
+                f"armor = {self.armor} 越过引擎护甲上限 {ARMOR_CAP}："
+                "开局护甲走 apply_armor（它只接受 [0, ARMOR_CAP]）"
             )
         return self
 

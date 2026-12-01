@@ -6,18 +6,21 @@
 两个入口共用一条随机流水线：
 
 :func:`compile_battle`
-    ``Room → PveConfig``。座位表（主角恒 0 号 / ``allies`` 0~2 / ``enemies`` 1~4）、阵营、
-    保护对象、胜负、Boss 座位、授予（出战技能 + 遗物 + 每个 AI 座位的模板技能）、副本全局
-    技能的缩放**全部落进 header**——同一份快照 + 同 seed 因此能自证出同一局。它同时抽出
-    这一场的**种子**（``script.battle:<节点>`` 的第一个数）。
+    ``Room → PveConfig``。座位表（主角恒 0 号 / ``allies`` 0~2 / ``enemies`` 1~4 / **有兵时
+    末尾追加一个 ally 的「兵」座位**）、阵营、保护对象、胜负、Boss 座位、授予（出战技能 +
+    遗物 + 每个 AI 座位的模板技能 + 兵的技能）、副本全局技能的缩放**全部落进 header**——同一份
+    快照 + 同 seed 因此能自证出同一局。它同时抽出这一场的**种子**（``script.battle:<节点>`` 的
+    第一个数）。
 
 :func:`enter_node`
-    ``节点 → RunState``：五类房间各自的随机**一次抽完**并物化进 ``pending.spec``，节点内
-    不再取随机。进入前先算可到达集（:func:`sgs.script.available_next`）：算不出来就抛票 16
-    的那个错误（:class:`~sgs.script.DeadEndError` / :class:`~sgs.script.ScriptError`），
-    绝不静默软锁。
+    ``节点 → RunState``：每个房间种类各自的随机**一次抽完**并物化进 ``pending.spec``，节点内
+    不再取随机；抽到的事件同时记进 ``seen_events``（同一份 run、同一次落盘）。进入前先算
+    可到达集（:func:`sgs.script.available_next`）：算不出来就抛票 16 的那个错误
+    （:class:`~sgs.script.DeadEndError` / :class:`~sgs.script.ScriptError`），绝不静默软锁。
+    **问号池抽空**（事件与战斗都没得抽）时节点不进 ``pending``：直接发
+    :data:`sgs.script.rewards.EMPTY_POOL_COINS` 并就地标完成（M8 票 03 的铜钱分支）。
 
-三条读法（票面没写死，本模块按此口径钉住，见票 17 的 ``## Answer``）：
+四条读法（票面没写死，本模块按此口径钉住，见票 17 的 ``## Answer``）：
 
 1. **``<节点>`` = 进度键** ``"<layer_id>/<node_id>"``（与 ``pending.node_id`` 同形）：
    节点 id 是层内编号，两层各有 ``n1`` 是常态，用进度键才让子流在整轮里唯一。
@@ -28,6 +31,10 @@
 3. **大节曲线只缩放敌方**：``Layer.default_scaling`` 没有 ``side`` 字段，而它的用途是
    "越往后越强"（票 03 §3）⇒ 落到敌方；房间写了 ``global_skills`` 就**覆盖**它（不是
    相加），与票 03 §3 的"继承与覆盖"一致。
+4. **剧本级全局技能是叠加挂点**（M8 票 07 / ADR-035）：房间级 ``battle.global_skills``
+   （或它排他替换掉的曲线）是**基底**，``Script.global_skills`` 接在它后面 —— ``scale``
+   形态加成相加（同一 ``script.battle:<节点>`` 流上顺序抽），``grant`` 形态给该阵营**每个
+   座位**各一条技能；``when`` 在编译期求值，不满足 ⇒ 该技能**整条不出现**。
 """
 
 from __future__ import annotations
@@ -41,8 +48,9 @@ from sgs.data import (
     Battle,
     EnemyDraw,
     Event,
-    GlobalSkillSide,
+    GlobalSkill,
     GlobalSkillRef,
+    GlobalSkillSide,
     Identity,
     Layer,
     MAX_TEMPLATE_INITIAL_SKILLS,
@@ -51,10 +59,14 @@ from sgs.data import (
     PveConfig,
     PveSeat,
     PveVictoryKind,
+    QuestionEntry,
+    QuestionSource,
+    Requirement,
     Room,
     RoomKind,
     Scale,
     Scaling,
+    Script,
     ScriptLibrary,
     Seat,
     SeatRole,
@@ -66,7 +78,7 @@ from sgs.data import (
 from sgs.engine import RandomSource
 
 from . import lookup, rewards
-from .board import available_next
+from .board import available_next, next_layer_index, position_override
 from .errors import ScriptError
 from .rng import (
     battle_stream,
@@ -81,6 +93,7 @@ from .state import (
     BattleSpec,
     EventSpec,
     Id,
+    NodeStatus,
     Pending,
     PendingSpec,
     RevealedSpec,
@@ -88,6 +101,7 @@ from .state import (
     SEED_LIMIT,
     ShopSpec,
     ShopStock,
+    TagEvent,
     UnknownSpec,
     equipped_skills,
     progress_key,
@@ -112,6 +126,13 @@ MAX_SKILL_GRANTS_PER_SEAT: Final = MAX_TEMPLATE_SKILLS
 _MAX_SEAT_BONUS: Final = 9
 """座位三档加成的上界（与 ``sgs.data.PveSeat`` 的校验矩阵同一把尺）。"""
 
+TROOP_SEAT_NAME: Final = "兵"
+"""有兵时追加的那个 ally 合成座位的名字（M8 票 05 / spec §7：名「兵」）。
+
+兵不是武将表记录（``hero=None``），故名字就是它唯一的身份事实——与合成敌人座位同一条
+``PveSeat`` 纪律（``hero`` 为空必须有 ``name``）。
+"""
+
 
 class _Frozen(BaseModel):
     """本模块模型的共同纪律：不可变、无多余字段。"""
@@ -120,10 +141,17 @@ class _Frozen(BaseModel):
 
 
 class ResolvedScale(_Frozen):
-    """「对哪一侧、用哪三个区间」——房间引用与大节曲线合成后的同一种形状。"""
+    """「对哪一侧、用哪三个区间」——房间引用 / 大节曲线 / 剧本级引用合成后的同一种形状。"""
 
     side: GlobalSkillSide
     scale: Scale
+
+
+class _ResolvedGrant(_Frozen):
+    """一条 ``grant`` 形态的副本全局技能：给 ``side`` 的**每个座位**各授予 ``skill``（票 07）。"""
+
+    side: GlobalSkillSide
+    skill: Id
 
 
 class CompiledBattle(_Frozen):
@@ -140,7 +168,7 @@ class CompiledBattle(_Frozen):
 
 
 # ---------------------------------------------------------------------------
-# 缩放：房间引用（逐档覆盖定义） / 大节曲线（按列继承）
+# 副本全局技能：房间引用 / 大节曲线（按列继承） / 剧本级叠加 + 授予 + 条件
 # ---------------------------------------------------------------------------
 
 
@@ -150,25 +178,114 @@ def resolve_scaling(
     layer: Layer,
     col: int,
     library: ScriptLibrary,
+    script: Script | None = None,
+    run: RunState | None = None,
 ) -> tuple[ResolvedScale, ...]:
-    """这一场要套哪些缩放：房间写了就用房间的，否则按列继承大节曲线。
+    """这一场要套哪些缩放：房间级（或大节曲线）是基底，剧本级**叠加**在它之上。
 
     房间级（``battle.global_skills``）优先且**排他**：写了就不再叠加 ``default_scaling``
-    （票 03 §3 的"继承与覆盖"）。大节曲线取「最后一段 ``from_col <= col``」，只缩放敌方。
+    （票 03 §3 的"继承与覆盖"，M8 语义一字不改）。大节曲线取「最后一段 ``from_col <= col``」，
+    只缩放敌方。
+
+    **叠加次序固定**（M8 票 07 / ADR-035）：基底（房间级按写法次序，否则曲线那一段）在前，
+    ``Script.global_skills`` 里的 ``scale`` 引用按剧本里写的次序接在后。抽数嵌在
+    :func:`compile_battle` 的两层环里：**逐条引用 → 逐座位升序 → 每座 hp / draw / slash**
+    （:func:`_scaled` 把结果加进座位常驻加成）。全部都在同一条 ``script.battle:<节点>`` 流上，
+    故次序不只是文档：换了次序，抽出来的数也会变。
+
+    ``grant`` 形态的引用不在这里（它们不缩放）；见 :func:`_resolve_grants`。``run`` 只用于
+    求值 ``GlobalSkill.when``（见 :func:`_when_holds`）：不给 ``run`` 时带条件的引用一律不适用
+    （fail-closed），既有只解析缩放、没有 run 的调用点因此行为不变。
     """
+    resolved: list[ResolvedScale] = []
     if battle is not None and battle.global_skills:
-        return tuple(
-            _resolve_reference(reference, library) for reference in battle.global_skills
+        resolved.extend(
+            _scaled_references(battle.global_skills, library=library, run=run)
         )
-    segment = _curve_at(layer, col)
-    if segment is None:
-        return ()
-    return (
-        ResolvedScale(
-            side=GlobalSkillSide.ENEMY,
-            scale=Scale(hp=segment.hp, draw=segment.draw, slash=segment.slash),
-        ),
-    )
+    else:
+        segment = _curve_at(layer, col)
+        if segment is not None:
+            resolved.append(
+                ResolvedScale(
+                    side=GlobalSkillSide.ENEMY,
+                    scale=Scale(hp=segment.hp, draw=segment.draw, slash=segment.slash),
+                )
+            )
+    if script is not None:
+        resolved.extend(
+            _scaled_references(script.global_skills, library=library, run=run)
+        )
+    return tuple(resolved)
+
+
+def _resolve_grants(
+    *,
+    battle: Battle | None,
+    library: ScriptLibrary,
+    script: Script | None = None,
+    run: RunState | None = None,
+) -> tuple[_ResolvedGrant, ...]:
+    """这一场要套哪些 ``grant``：房间级引用在前、剧本级引用在后（与缩放同一个次序）。
+
+    房间级写了 ``global_skills`` **不会**挡掉剧本级的授予——排他只在"基底缩放"那一步
+    （房间级取代大节曲线），授予是**叠加**的。``when`` 与缩放走同一个判据
+    （:func:`_when_holds`）。
+    """
+    references: list[GlobalSkillRef] = []
+    if battle is not None:
+        references.extend(battle.global_skills)
+    if script is not None:
+        references.extend(script.global_skills)
+    resolved: list[_ResolvedGrant] = []
+    for reference in references:
+        definition = lookup.global_skill_of(library, reference.skill)
+        if definition.grant is None:
+            continue
+        if not _when_holds(definition.when, run):
+            continue
+        resolved.append(
+            _ResolvedGrant(side=definition.side, skill=definition.grant.skill)
+        )
+    return tuple(resolved)
+
+
+def _scaled_references(
+    references: Sequence[GlobalSkillRef],
+    *,
+    library: ScriptLibrary,
+    run: RunState | None,
+) -> list[ResolvedScale]:
+    """一组引用里**缩放形态且条件成立**的那些（``grant`` 形态与不满足 ``when`` 的跳过）。"""
+    scales: list[ResolvedScale] = []
+    for reference in references:
+        definition = lookup.global_skill_of(library, reference.skill)
+        if definition.grant is not None:
+            continue
+        if not _when_holds(definition.when, run):
+            continue
+        scales.append(_resolve_reference(reference, definition))
+    return scales
+
+
+def _when_holds(requirement: Requirement | None, run: RunState | None) -> bool:
+    """``Requirement`` 在**编译期**成不成立（M8 票 07 / 票 29）。
+
+    两个调用点：``GlobalSkill.when``（票 07 / spec §9）与 ``Event.requires``（票 29 的事件级
+    前置条件）。判据逐座位求值在今天退化成**一次**求值：条件词汇（``flags`` / ``not_flags`` /
+    ``coins_min`` / ``morale_min`` / ``skills_min`` / ``troop_min``）全是 **run 级**事实，
+    同一技能的每个目标座位读到的是同一份 run ⇒ 结论一致。于是"不满足"必然让**整条**技能
+    消失（不是按 0 应用）；若将来出现座位级条件，判据就得下沉到座位环，届时"整条消失"也
+    不再自动成立。
+
+    判据本身住 :func:`sgs.script.rewards.requirement_unmet_reason`（M8 票 14）：它与事件
+    选项的灰显 / 结算校验**同一份**，四个下限因此只有一处实现。``run is None``（纯缩放解析、
+    没有 run 的调用）⇒ 带条件的技能一律不成立（fail-closed）。
+    """
+    if requirement is None:
+        return True
+    if run is None:
+        return False
+    return rewards.requirement_unmet_reason(requirement, run) is None
 
 
 def _curve_at(layer: Layer, col: int) -> Scaling | None:
@@ -181,17 +298,17 @@ def _curve_at(layer: Layer, col: int) -> Scaling | None:
 
 
 def _resolve_reference(
-    reference: GlobalSkillRef, library: ScriptLibrary
+    reference: GlobalSkillRef, definition: GlobalSkill
 ) -> ResolvedScale:
-    """一条 ``GlobalSkillRef``：定义的 ``side``/区间 + 引用处逐档覆盖。"""
-    definition = lookup.global_skill_of(library, reference.skill)
+    """一条 ``GlobalSkillRef``：定义的 ``side``/区间 + 引用处逐档覆盖（只有 ``scale`` 形态）。"""
     scale = definition.scale
+    assert scale is not None, "调用方只该把 scale 形态的引用送到这里"
     if reference.scale is not None:
         merged = {
             name: (
                 getattr(reference.scale, name)
                 if getattr(reference.scale, name) is not None
-                else getattr(definition.scale, name)
+                else getattr(scale, name)
             )
             for name in Scale.model_fields
         }
@@ -372,6 +489,19 @@ def compile_battle(
 ) -> CompiledBattle:
     """把房间编成能起的一局（并抽出这一场的种子）。
 
+    ``run.troop`` 非空时在既有座位之后**追加一个 ally 合成座位**（名 :data:`TROOP_SEAT_NAME`，
+    M8 票 05 / spec §7）：体力每场满血 = ``troop.hp_max``（座位上是 ``hp = hp_max``——兵**没有
+    独立的当前体力**，所以 ``upgrade_troop`` 抬上限就同步抬了每场初始体力）、起手 / 护甲走
+    ``PveSeat`` 的两个新字段、技能走 ``grants``。追加在所有座位之末，故主角恒 0 /
+    ``protected_ally`` / ``boss`` 的座位号一个都不动；它也是 ally，故友方侧的缩放照样落在
+    它身上。
+
+    **副本全局技能两处挂点**（M8 票 07 / ADR-035）：房间级 ``battle.global_skills`` 是基底
+    （写了就排他替换大节曲线），``Script.global_skills`` **叠加**在基底之上
+    （:func:`resolve_scaling`）；``grant`` 形态按 ``side`` 给每座各一条技能
+    （:func:`_resolve_grants`，追加在该座位已有技能之后）。两条路都先过 ``when``：不满足的
+    技能整条不参与编译。
+
     :raises ScriptError: 房间没有 ``battle`` 载荷 / run 已经在某个节点里 / 引用的模板、
         技能池、全局技能不在快照里 / 模板技能超过每座位上限 / 缩放越过加成上界。
     """
@@ -382,7 +512,7 @@ def compile_battle(
             loc=room.id,
             reason=(
                 f"房间 {room.id!r} 的 kind = {room.kind.value}，没有 battle 载荷："
-                "只有剧情 / 意外战斗（以及问号房揭晓出来的它们）可编译成 PveConfig"
+                "只有剧情 / 精英 / 意外战斗（以及问号房揭晓出来的它们）可编译成 PveConfig"
             ),
         )
     if run.pending is not None:
@@ -392,6 +522,7 @@ def compile_battle(
             reason="当前节点尚未结算：编译只发生在**进入节点**那一步（票 04 §2 的 S_enter）",
         )
 
+    script = lookup.script_of(library, run.script_id)
     node_key = progress_key(layer.id, node.id)
     stream = battle_stream(run.seed, node_key)
     battle_seed = stream.randbelow(SEED_LIMIT)
@@ -436,11 +567,43 @@ def compile_battle(
         if seat.boss:
             boss = seat_index
 
+    if run.troop is not None:
+        # 兵 = **一个 ally 座位**（M8 票 05 / spec §7）：追加在既有座位之后，不平移任何
+        # 座位号（主角恒 0 / protected_ally / boss 全部不动）。体力每场满血（hp = hp_max，
+        # 没有独立的当前体力 ⇒ 升级抬上限即抬初始体力）；起手 / 护甲走 PveSeat 的两个新字段
+        # （引擎侧 §8 的增量）；技能走 grants 的同一条通道。
+        seats.append(
+            PveSeat(
+                hero=None,
+                name=TROOP_SEAT_NAME,
+                hp=run.troop.hp_max,
+                hp_max=run.troop.hp_max,
+                starting_hand_size=run.troop.start_hand,
+                armor=run.troop.armor,
+            )
+        )
+        identities.append(Identity.ALLY)
+        skills.append(run.troop.skills)
+
     for resolved in resolve_scaling(
-        battle=battle, layer=layer, col=node.col, library=library
+        battle=battle,
+        layer=layer,
+        col=node.col,
+        library=library,
+        script=script,
+        run=run,
     ):
         for seat_index in _sides_for(resolved.side, identities):
             seats[seat_index] = _scaled(seats[seat_index], resolved.scale, stream)
+
+    for granted in _resolve_grants(
+        battle=battle, library=library, script=script, run=run
+    ):
+        # `grant` = **该阵营每个座位各一条**（ADR-035）：追加在该座位已有的技能之后，
+        # 与模板技能 / 兵的技能走同一条 `grants` 通道；预算与去重由 `PveConfig` 的校验矩阵
+        # 复核（"与 grants 同一条校验"，这里不另抄一份上限）。
+        for seat_index in _sides_for(granted.side, identities):
+            skills[seat_index] = (*skills[seat_index], granted.skill)
 
     if battle.victory.kind is PveVictoryKind.SLAY_BOSS and boss is None:
         raise ScriptError(
@@ -468,7 +631,7 @@ def compile_battle(
 
 
 def _grants(*, run: RunState, skills: Sequence[Sequence[str]]) -> tuple[SkillGrant, ...]:
-    """授予：主角的出战技能 + 遗物，随后逐座 AI 座位的模板技能（座位序）。"""
+    """授予：主角的出战技能 + 遗物，随后逐座 AI 座位（**含兵座**）的技能（座位序）。"""
     grants: list[SkillGrant] = [
         SkillGrant(seat=0, kind="skill", id=skill_id) for skill_id in skills[0]
     ]
@@ -496,10 +659,22 @@ def enter_node(
     """进入一个节点：先查可到达集，再把这一节点的随机**一次抽完**写进 ``pending``。
 
     返回的 ``RunState`` 是**新的一份**（``RunState`` 不可变）：``pending`` 非空的它既是
-    恢复点，也是"续档不重抽"的同义反复——节点内不再有任何抽签。
+    恢复点，也是"续档不重抽"的同义反复——节点内不再有任何抽签。抽到的事件同时追加进
+    ``seen_events``（M8 票 03 的整轮去重，与 ``pending`` 同一份 run 落盘）。
+
+    问号池**抽空**（事件与战斗都没有候选）时不产生 ``pending``：节点当场完成、铜钱到账，
+    返回的 run 里 ``pending`` 仍是 ``None``（见 :func:`_complete_question_with_coins`）。
+
+    可到达集**带上 ``run.reach``**（M8 票 04 的覆盖 / 本票补的接线）：仙人指路 / 大雾迷途
+    写进存档的覆盖只在"进入下一步"这一下生效；不带它的话覆盖只是存档里的一句死话。
+
+    **标签层在同一脚里开火**（M8 票 34 / ADR-037，见 :func:`_apply_tag_rules`）：房间解析出来
+    之后、``pending`` 写之前按库里的规则顺序求值，结果落回同一份 run（``flags`` 因此可能变），
+    回执写进 ``tag_events``。这一拍**不会**让整轮结束：标签把士气打到 0 时夹在 1（进入不是
+    终局转换，终局只由结算层发），付不起的扣款扣光为止（不能因为没钱就进不了这一格）。
 
     :raises ScriptError: 已经在一个节点里 / 节点不在可到达集里（已结算 / 被标签挡住 /
-        不属于本大节）。
+        不属于本大节）/ 问号房两层都没有池（``script.enter.missing_question_pool``）。
     :raises DeadEndError: 当前节点的出边全被挡住等死路（票 16 的那个出口）。
     """
     if run.pending is not None:
@@ -513,7 +688,9 @@ def enter_node(
         )
     script = lookup.script_of(library, run.script_id)
     layer = lookup.layer_of(script, run.layer_index)
-    candidates = available_next(layer, flags=run.flags, node_status=run.node_status)
+    candidates = available_next(
+        layer, flags=run.flags, node_status=run.node_status, reach=run.reach
+    )
     node = next((node for node in candidates if node.id == node_id), None)
     if node is None:
         raise ScriptError(
@@ -526,12 +703,115 @@ def enter_node(
             ),
         )
     room = lookup.room_of(library, node.room)
+    # 标签求值在**房间物化之前**（M8 票 34 / ADR-037）：这一脚进来就是标签层的一拍，它给的
+    # 遗物 / 技能因此不会被同一节点刚抽出来的货架 / 候选池当成"本来就有"。顺序 = 库里的
+    # 规则顺序；只有 `run.flags` 里真有的标签才看。
+    tagged, tag_events = _apply_tag_rules(
+        run=run, library=library, layer=layer, node=node, room=room,
+        value_table=value_table,
+    )
     spec = materialise_spec(
-        run=run, library=library, layer=layer, node=node, room=room, value_table=value_table
+        run=tagged, library=library, layer=layer, node=node, room=room,
+        value_table=value_table,
     )
-    return run.model_copy(
-        update={"pending": Pending(node_id=progress_key(layer.id, node.id), spec=spec)}
-    )
+    if spec is None:
+        return _complete_question_with_coins(
+            run=tagged, script=script, layer=layer, node=node, room=room,
+            tag_events=tag_events,
+        )
+    # 只有**问号房**揭晓出来的事件进 ``seen_events``：整轮去重是问号池事件源的规则
+    # （票 03 §2 第 3 条）。事件房自己抽的事件不记——"节点内不落 pending 之外的任何状态"
+    # 是票 04 的纪律，问号池去重是它唯一被允许的例外（与 pending 同一次落盘）。
+    revealed = _revealed_event(spec) if room.kind is RoomKind.UNKNOWN else None
+    changes: dict[str, object] = {
+        "pending": Pending(node_id=progress_key(layer.id, node.id), spec=spec),
+        # 每次进入把上一份回执整体换掉：它描述的是"这一脚进来时发生了什么"。
+        "tag_events": tag_events,
+    }
+    if revealed is not None:
+        changes["seen_events"] = tagged.seen_events + (revealed,)
+    return tagged.model_copy(update=changes)
+
+
+def _apply_tag_rules(
+    *,
+    run: RunState,
+    library: ScriptLibrary,
+    layer: Layer,
+    node: Node,
+    room: Room,
+    value_table: SkillValueTable,
+) -> tuple[RunState, tuple[TagEvent, ...]]:
+    """进节点时按库里的规则顺序兑现标签奖惩（M8 票 34 / ADR-037），返回新 run + 回执。
+
+    四条读法（票面留白处按此钉住）：
+
+    1. **只对 ``run.flags`` 里真有的标签**：``TagRule.tag`` 是"这个 flag 是一个有规则的标签"
+       的显式声明，未登记的 flag 只是普通条件标签；
+    2. **每个标签每条命中触发器各算一次**（数组顺序）；``on`` 不是这一间的种类就跳过，
+       ``requires`` 不成立也跳过（**不消耗**——条件不成立的那一次不该把标签用掉）；
+    3. **只看"这一脚进来时"的标签**（``run.flags`` 的快照）：同一次求值里刚 ``set_flags`` /
+       ``random_tag grant`` 挂上的标签**不算这一拍**——用户原话是「债券-未使用」进商店 +10、
+       变成已使用之后「**下一次**进商店」才 −15，若同一拍连着算，两跳会在一次进入里抵掉。
+       被前面的规则移除的标签也不再算（快照只决定"有没有资格"，实际仍要在账上才触发）；
+    4. **效果走事件那同一个执行器**（``settle.apply_effects_now``）：折价 / 装包 / 满栏 /
+       夹取的口径因此只有一份。``consume`` 在效果**之后**去掉标签并落一条「消耗标签 X」的
+       回执——它是"这条规则用掉了"，不是一条效果。
+
+    求值在 :func:`enter_node` 里、``pending`` 写之前发生（票面的落点）：节点 / 房间已经解析出
+    来才谈得上"进的是哪种房间"，而写在 ``pending`` 之前意味着它是**这一次进入**的一部分。
+    """
+    if not library.tag_rules:
+        return run, ()
+    # 延迟导入：``settle`` 顶层已经 import 本模块（``materialise_spec``），顶层互相 import 会
+    # 成环。同一手法见 ``sgs.data.scripts._semantic_errors`` 对 ``sgs.skills`` 的延迟导入。
+    from .settle import apply_effects_now
+
+    state = run
+    held_at_entry = frozenset(run.flags)
+    events: list[TagEvent] = []
+    for rule in library.tag_rules:
+        # 快照决定资格（same-entry 新挂的不算），账上仍在决定这次真的触发。
+        if rule.tag not in held_at_entry or rule.tag not in state.flags:
+            continue
+        applied: list[str] = []
+        fired = False
+        for trigger in rule.triggers:
+            if trigger.on is not room.kind:
+                continue
+            if (
+                trigger.requires is not None
+                and rewards.requirement_unmet_reason(trigger.requires, state) is not None
+            ):
+                continue
+            fired = True
+            state, receipts = apply_effects_now(
+                run=state,
+                effects=trigger.effects,
+                library=library,
+                layer=layer,
+                node=node,
+                value_table=value_table,
+            )
+            applied.extend(receipts)
+            if trigger.consume and rule.tag in state.flags:
+                state = state.model_copy(
+                    update={
+                        "flags": tuple(flag for flag in state.flags if flag != rule.tag)
+                    }
+                )
+                applied.append(f"消耗标签 {rule.name}")
+                break
+        if fired:
+            events.append(
+                TagEvent(
+                    tag=rule.tag,
+                    name=rule.name,
+                    text=rule.text,
+                    applied=tuple(applied),
+                )
+            )
+    return state, tuple(events)
 
 
 def materialise_spec(
@@ -542,34 +822,18 @@ def materialise_spec(
     node: Node,
     room: Room,
     value_table: SkillValueTable,
-) -> PendingSpec:
-    """把一个房间的全部随机抽完，物化成 ``pending.spec``（五选一）。"""
+) -> PendingSpec | None:
+    """把一个房间的全部随机抽完，物化成 ``pending.spec``（五选一）。
+
+    ``None`` 只可能来自问号房：池里的事件与战斗都抽空了 ⇒ 这一节点不进 ``pending``，
+    直接走铜钱分支（:func:`_complete_question_with_coins`）。非 ``unknown`` 的房间恒有 spec。
+    """
     if room.kind is RoomKind.UNKNOWN:
-        inner = _revealed_room(run=run, library=library, layer=layer, node=node, room=room)
-        if inner.kind is RoomKind.UNKNOWN:
-            raise ScriptError(
-                rule_id="script.enter.recursive_question_room",
-                loc=inner.id,
-                reason=(
-                    f"问号房 {room.id!r} 的池里又抽到问号房 {inner.id!r}："
-                    "问号池禁止递归（票 03 §2）"
-                ),
-            )
-        return UnknownSpec(
-            kind="unknown",
-            revealed=RevealedSpec(
-                room=inner.id,
-                spec=materialise_spec(
-                    run=run,
-                    library=library,
-                    layer=layer,
-                    node=node,
-                    room=inner,
-                    value_table=value_table,
-                ),
-            ),
+        return _revealed_spec(
+            run=run, library=library, layer=layer, node=node, room=room,
+            value_table=value_table,
         )
-    if room.kind in (RoomKind.STORY, RoomKind.BATTLE):
+    if room.kind in (RoomKind.STORY, RoomKind.ELITE, RoomKind.BATTLE):
         return _battle_spec(
             run=run, library=library, layer=layer, node=node, room=room, value_table=value_table
         )
@@ -628,13 +892,21 @@ def _event_spec(
     node: Node,
     room: Room,
 ) -> PendingSpec:
-    """事件节点：从事件池抽一条事件（后果里的随机也在这一步物化）。"""
+    """事件节点：单个事件直接物化那一条；否则从事件池抽一条（后果里的随机同在这一步）。
+
+    两形态（M8 票 19）：``Room.event`` 是**固定剧情事件**——不抽签、不建
+    ``script.event:<节点>`` 子流（作者写的确定性内容不该去动随机账）；``Room.event_pool``
+    维持池抽。
+    """
+    if room.event is not None:
+        event = lookup.event_of(library, room.event)
+        return EventSpec(kind="event", event_id=event.id, outcome_rolls={})
     pool_id = room.event_pool
     if pool_id is None:
         raise ScriptError(
             rule_id="script.enter.missing_event_pool",
             loc=room.id,
-            reason=f"事件房 {room.id!r} 没有 event_pool：抽不出事件",
+            reason=f"事件房 {room.id!r} 既没有 event 也没有 event_pool：物化不出事件",
         )
     pool = lookup.event_pool_of(library, pool_id)
     if not pool.events:
@@ -680,33 +952,331 @@ def _shop_spec(
     return ShopSpec(kind="shop", stock=ShopStock(skills=skills, relics=relics))
 
 
-def _revealed_room(
+def _revealed_spec(
     *,
     run: RunState,
     library: ScriptLibrary,
     layer: Layer,
     node: Node,
     room: Room,
-) -> Room:
-    """问号房揭晓：按加权池抽一个**非 unknown** 房间（票 03 §2）。"""
-    pool = room.pool or ()
-    if not pool:
+    value_table: SkillValueTable,
+) -> PendingSpec | None:
+    """问号房揭晓（M8 票 03）：先按 ``weight`` 抽**源**，再在该源内抽。
+
+    四条读法（票面没写死的口径都钉在这里，见票 03 的 ``## Answer``）：
+
+    1. **池来源**：``room.pool``（房间级覆盖）→ 否则 ``layer.question_pool``（大节级默认，
+       id 从 ``library.question_pools`` 里取）→ 两层都没有 ⇒
+       ``script.enter.missing_question_pool``。
+    2. **第一列由引擎过滤**（M8 票 25；用户 2026-12-01 推翻 spec §2 原口径）：节点
+       ``col == 0`` 时，抽源之前把池滤成"结果一定是事件"的条目（:func:`_event_yielding_entries`），
+       权重按剩下的重归一。过滤后为空 ⇒ 退回 ``layer.question_pool`` 再滤一次；仍为空 ⇒
+       返回 ``None``（铜钱分支，不报错）。作者不必把第一列的池写成 100% 事件。
+    3. **源**：``event_pool``（引用事件池）/ ``battle_pool``（内联房间 id 列表）/ ``room``
+       （直接一个房间，v1 的旧形状）。抽源与源内抽签按序共用这一节点的
+       ``script.unknown:<节点>`` 子流 ⇒ 同 seed 同结果；过滤本身不取随机。
+    4. **抽空了**：事件源按 ``Event.columns`` 与 ``run.seen_events`` 过滤后为空 ⇒ 退化到
+       **战斗源**；战斗源也没有房间 ⇒ 返回 ``None``（铜钱分支）。商店源不参与退化：它有
+       自己的权重，事件抽空不会把它的份额转给战斗（"事件 70 / 战斗 20 / 商店 10"是**源**的
+       权重，不是"事件没了就只剩战斗"）。
+
+    **事件源没有内层房间**：它引用的是事件池，抽中的是一条事件 ⇒ 这一支直接返回
+    :class:`EventSpec`，不套 ``UnknownSpec``（没有房间可记，硬填一个会把"这个节点是哪个
+    房间"说成假话）。房间源 / 战斗源才有内层房间，照旧套 ``UnknownSpec``。
+    """
+    entries = _question_pool_entries(library=library, layer=layer, room=room)
+    if node.col == 0:
+        entries = _event_yielding_entries(entries, library=library)
+        if not entries:
+            entries = _event_yielding_entries(
+                _layer_default_entries(library=library, layer=layer), library=library
+            )
+        if not entries:
+            return None
+    stream = unknown_stream(run.seed, progress_key(layer.id, node.id))
+    entry = _draw_source(entries, room=room, stream=stream)
+
+    if entry.source is QuestionSource.EVENT_POOL:  # 事件源：抽一条事件；抽不到 ⇒ 退化到战斗源
+        event_id = _draw_event(
+            entry, run=run, library=library, col=node.col, stream=stream
+        )
+        if event_id is not None:
+            event = lookup.event_of(library, event_id)
+            return EventSpec(
+                kind="event", event_id=event_id, outcome_rolls=_outcome_rolls(event, stream)
+            )
+        inner = _draw_inner_room(_battle_rooms(entries), library=library, stream=stream)
+    elif entry.source is QuestionSource.BATTLE_POOL:  # 战斗源：它自己的房间列表里均匀抽
+        inner = _draw_inner_room(
+            entry.battle_rooms or _battle_rooms(entries), library=library, stream=stream
+        )
+    elif entry.source is QuestionSource.ROOM:  # 房间源（v1 的旧形状）：直接揭晓它点名的房间
+        if entry.room is None:
+            raise ScriptError(
+                rule_id="script.enter.empty_question_pool",
+                loc=room.id,
+                reason=(
+                    f"问号房 {room.id!r} 的池里有一条 source = room 却没写 room："
+                    "加载器本该拦住这种写法（script_library.question_entry_source_missing）"
+                ),
+            )
+        inner = lookup.room_of(library, entry.room)
+    else:  # pragma: no cover - QuestionSource 是封闭枚举，手拼绕不过 pydantic 校验
         raise ScriptError(
             rule_id="script.enter.empty_question_pool",
             loc=room.id,
-            reason=f"问号房 {room.id!r} 的加权池是空的：揭晓不出内层房间",
+            reason=f"问号房 {room.id!r} 的池里有一条未知的 source：{entry.source!r}",
         )
-    weights = {entry.room: entry.weight for entry in pool}
-    picked = weighted_sample(
-        pool=tuple(entry.room for entry in pool),
-        weights=weights,
-        count=1,
-        source=unknown_stream(run.seed, progress_key(layer.id, node.id)),
+
+    if inner is None:
+        return None
+    if inner.kind is RoomKind.UNKNOWN:
+        raise ScriptError(
+            rule_id="script.enter.recursive_question_room",
+            loc=inner.id,
+            reason=(
+                f"问号房 {room.id!r} 的池里又抽到问号房 {inner.id!r}："
+                "问号池禁止递归（票 03 §2）"
+            ),
+        )
+    spec = materialise_spec(
+        run=run, library=library, layer=layer, node=node, room=inner, value_table=value_table
     )
+    assert spec is not None, "非 unknown 的内层房间恒有 spec：铜钱分支只属于问号池"
+    return UnknownSpec(kind="unknown", revealed=RevealedSpec(room=inner.id, spec=spec))
+
+
+def _question_pool_entries(
+    *, library: ScriptLibrary, layer: Layer, room: Room
+) -> tuple[QuestionEntry, ...]:
+    """问号池的来源三层（M8 票 03）：房间覆盖 → 大节默认 → 判红。
+
+    ``Room.pool`` 只要写了就**取代**大节默认池（不是并集）。第一列的"只抽事件"不靠作者
+    把池写成纯事件（票 25 起由 :func:`_event_yielding_entries` 在抽源前过滤，见
+    :func:`_revealed_spec`）。空的 ``Room.pool``（``()``）
+    与 ``None`` 同等看待——加载器对空池判 ``script_library.pool_empty``，手拼出来的空元组
+    不该悄悄变成"这一间什么都抽不到"。大节默认池的 id 在快照里找不到也算"没有池"
+    （``script.enter.missing_question_pool``）——那是快照自相矛盾，与"作者一个池都没写"
+    给同一个红，免得两处文案各说各的。
+    """
+    if room.pool:
+        return room.pool
+    if layer.question_pool is None:
+        raise ScriptError(
+            rule_id="script.enter.missing_question_pool",
+            loc=room.id,
+            reason=(
+                f"问号房 {room.id!r} 既没有自己的 pool，所在大节 {layer.id!r} 也没有 "
+                "question_pool：问号池至少要有一个来源（事件 / 战斗 / 房间）"
+            ),
+        )
+    pool = next(
+        (item for item in library.question_pools if item.id == layer.question_pool), None
+    )
+    if pool is None:
+        raise ScriptError(
+            rule_id="script.enter.missing_question_pool",
+            loc=f"{layer.id}/question_pool",
+            reason=(
+                f"大节 {layer.id!r} 的默认问号池 {layer.question_pool!r} 不在快照里："
+                "池子指丢了，与「一个池都没有」同一条红"
+            ),
+        )
+    return pool.entries
+
+
+def _layer_default_entries(
+    *, library: ScriptLibrary, layer: Layer
+) -> tuple[QuestionEntry, ...]:
+    """大节默认池的条目；没写默认池 / id 在快照里找不到 ⇒ ``()``。
+
+    只服务第一列过滤后的**兜底**（:func:`_revealed_spec`）：那时房间自己的池是有效的，
+    默认池指丢不该把一次可完成的揭晓变成红 —— 兜底为空就走铜钱分支。
+    """
+    if layer.question_pool is None:
+        return ()
+    pool = next(
+        (item for item in library.question_pools if item.id == layer.question_pool), None
+    )
+    return () if pool is None else pool.entries
+
+
+def _event_yielding_entries(
+    entries: Sequence[QuestionEntry], *, library: ScriptLibrary
+) -> tuple[QuestionEntry, ...]:
+    """第一列（``col == 0``）问号池的**引擎过滤**（M8 票 25）：只留结果一定是事件的条目。
+
+    判据只读条目的**类别**，不看它"今天抽不抽得出来"（那要读 ``seen_events`` / 列范围，
+    属于 :func:`_draw_event` 的事）：
+
+    - ``event_pool`` 源保留（它引用事件池；池空 / 全被过滤时由抽取那一支退化）；
+    - ``room`` 源只在它点名的房间 ``kind == event`` 时保留（v1 的"事件房"条目照常可用）；
+      房间在快照里找不到也丢——那本来该由加载器判红；
+    - ``battle_pool`` 源与其它非事件房间一律丢掉。
+
+    权重的重新归一不需要额外汇总：:func:`_draw_source` 本来就在**剩下的条目**上按各自
+    ``weight`` 抽，过滤不取随机，故同 seed 同结果。
+    """
+    kept: list[QuestionEntry] = []
+    for entry in entries:
+        if entry.source is QuestionSource.EVENT_POOL:
+            kept.append(entry)
+        elif entry.source is QuestionSource.ROOM and entry.room is not None:
+            room = next(
+                (item for item in library.rooms if item.id == entry.room), None
+            )
+            if room is not None and room.kind is RoomKind.EVENT:
+                kept.append(entry)
+    return tuple(kept)
+
+
+def _draw_source(
+    entries: Sequence[QuestionEntry], *, room: Room, stream: RandomSource
+) -> QuestionEntry:
+    """按 ``weight`` 抽一个**源**（条目序即候选序；权重就是条目自己的 ``weight``）。
+
+    抽的是条目下标而不是源的名字：同一个源可以在池里出现两次以上（不同事件池 / 不同战斗
+    房列表），按下标抽才让"两条事件源各有各的权重"说得清。加载器已保证权重 ≥ 1，故这里的
+    空池 / 全 0 两条只是兜底。
+    """
+    if not entries:
+        raise ScriptError(
+            rule_id="script.enter.empty_question_pool",
+            loc=room.id,
+            reason=f"问号房 {room.id!r} 的池是空的：抽不出任何来源",
+        )
+    indices = tuple(str(index) for index in range(len(entries)))
+    weights = {str(index): entry.weight for index, entry in enumerate(entries)}
+    picked = weighted_sample(pool=indices, weights=weights, count=1, source=stream)
     if not picked:
         raise ScriptError(
             rule_id="script.enter.empty_question_pool",
             loc=room.id,
-            reason=f"问号房 {room.id!r} 的权重全为 0：抽不出内层房间",
+            reason=f"问号房 {room.id!r} 的权重全为 0：抽不出来源",
         )
-    return lookup.room_of(library, picked[0])
+    return entries[int(picked[0])]
+
+
+def _draw_event(
+    entry: QuestionEntry, *, run: RunState, library: ScriptLibrary, col: int, stream: RandomSource
+) -> Id | None:
+    """事件源这一支：抽一条**没揭晓过**、当前列可出、且前置条件成立的事件。
+
+    过滤三件（spec §2 / Q40 / M8 票 29）：``run.seen_events``（整轮不重复）、
+    ``Event.columns``（按**当前节点列**，如"大雾迷途不出现在倒数两列"）与
+    ``Event.requires``（整份 ``RunState`` 条件，如"神秘商人要背包里至少 3 条技能"）。
+    三者取**交集**；过滤后为空 ⇒ 调用方退化到战斗源。条件判据复用 :func:`_when_holds`
+    ——它读的是 :func:`sgs.script.rewards.requirement_unmet_reason`，与事件选项灰显 /
+    结算校验**同一份**，抽取侧不再写第二套阈值判断。
+    """
+    pool_id = entry.event_pool
+    assert pool_id is not None, "加载器保证 event_pool 源写了 event_pool"
+    pool = lookup.event_pool_of(library, pool_id)
+    candidates = tuple(
+        event.id
+        for event in (lookup.event_of(library, event_id) for event_id in pool.events)
+        if _event_is_drawable(event, run=run, col=col)
+    )
+    picked = uniform_sample(pool=candidates, count=1, source=stream)
+    return picked[0] if picked else None
+
+
+def _event_is_drawable(event: Event, *, run: RunState, col: int) -> bool:
+    """三个判据的**交集**：没揭晓过、当前列可出、前置条件成立（M8 票 29）。
+
+    前置条件的判据复用 :func:`_when_holds`（⇒ ``requirement_unmet_reason``），与事件选项
+    灰显 / 结算校验同一份；它只读 ``event.requires``，不碰 ``Event.columns`` 的列范围。
+    """
+    return (
+        event.id not in run.seen_events
+        and _in_columns(event, col)
+        and _when_holds(event.requires, run)
+    )
+
+
+def _in_columns(event: Event, col: int) -> bool:
+    """事件自身的列范围（``None`` = 不限列）：闭区间 ``[min, max]``，含两端。"""
+    span = event.columns
+    return span is None or span.min <= col <= span.max
+
+
+def _battle_rooms(entries: Sequence[QuestionEntry]) -> tuple[str, ...]:
+    """池里**所有**战斗源的内联房间（按条目序）：事件抽完时的退化目标。"""
+    return tuple(
+        room_id
+        for entry in entries
+        if entry.source is QuestionSource.BATTLE_POOL
+        for room_id in entry.battle_rooms
+    )
+
+
+def _draw_inner_room(
+    candidates: Sequence[str], *, library: ScriptLibrary, stream: RandomSource
+) -> Room | None:
+    """战斗源：房间 id 列表里**均匀**抽一个（战斗不去重）；空 ⇒ ``None``（铜钱分支）。"""
+    picked = uniform_sample(pool=candidates, count=1, source=stream)
+    return None if not picked else lookup.room_of(library, picked[0])
+
+
+def _revealed_event(spec: PendingSpec) -> Id | None:
+    """这次**问号房**揭晓了哪个事件（``None`` = 战斗 / 商店 / 铜钱分支）。
+
+    两种揭晓都读得出来：事件源直接给的 ``EventSpec``，与 v1 "房间源 → 事件房"套在
+    ``UnknownSpec`` 里的内层 ``EventSpec``。事件房自己的事件不走这里（见 ``enter_node``：
+    ``seen_events`` 只服务问号池的整轮去重）。
+    """
+    if isinstance(spec, EventSpec):
+        return spec.event_id
+    if isinstance(spec, UnknownSpec) and isinstance(spec.revealed.spec, EventSpec):
+        return spec.revealed.spec.event_id
+    return None
+
+
+def _complete_question_with_coins(
+    *,
+    run: RunState,
+    script: Script,
+    layer: Layer,
+    node: Node,
+    room: Room,
+    tag_events: tuple[TagEvent, ...] = (),
+) -> RunState:
+    """问号池抽空了：直接发 ``EMPTY_POOL_COINS`` 并把这一节点**就地标完成**。
+
+    "抽空" = 事件源按 ``Event.columns`` / ``seen_events`` 过滤后为空，且池里没有可抽的战斗
+    房。这时节点不再进去：没有 ``pending.spec``（没有可结算的东西），铜钱当场到账，
+    ``node_status`` 标 ``COMPLETED``、房间 ``on_clear`` 的标签照设——与
+    ``settle._finish`` 落的那两步同形，只是少了"结算"这一步。
+
+    铜钱的数复用 :data:`sgs.script.rewards.EMPTY_POOL_COINS`（结算层"池空折 3 铜钱"的同一
+    个口径），免得两处各写一个价。
+
+    **已知边界**：``RunState`` 表达不了"整轮通关"（那由 ``settle`` 的 ``run=None`` 承载），
+    故 ``next_layer_index`` 说"最后一节也打通了"时这里保留原 ``layer_index``：棋盘下一步会以
+    :class:`sgs.script.LayerCleared` 报出"本大节已打通"。正常的打通路径仍然是结算，
+    这条只服务于"池抽空"的兜底。
+
+    **位置钉**：节点直接标完成 ⇒ 与 :func:`sgs.script.settle._finish` 同一个收尾口径，
+    也要把"这一步从哪儿出发"钉进 ``reach``（``nodes=()`` ⇒ 不取代边）。否则之前的
+    ``close_node`` 关掉一个**更远列**的节点之后，``board.current_node`` 的"最靠后已结算
+    节点"会指向那个从没人站过的节点（票 04 的同一条纪律）。大节推进时旧钉属于上一节，清掉。
+    """
+    key = progress_key(layer.id, node.id)
+    status = dict(run.node_status)
+    status[key] = NodeStatus.COMPLETED
+    flags = run.flags + tuple(
+        flag for flag in room.on_clear.set_flags if flag not in run.flags
+    )
+    following = next_layer_index(script, layer_index=run.layer_index, node_status=status)
+    advanced = following is not None and following != run.layer_index
+    return run.model_copy(
+        update={
+            "node_status": status,
+            "flags": flags,
+            "coins": run.coins + rewards.EMPTY_POOL_COINS,
+            "reach": None if advanced else position_override(layer=layer, node=node),
+            "layer_index": run.layer_index if following is None else following,
+            # 标签在房间物化之前已经兑现：这一条（铜钱分支）同样要带上那一拍的回执。
+            "tag_events": tag_events,
+        }
+    )

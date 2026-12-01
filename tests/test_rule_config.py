@@ -8,13 +8,30 @@ M7 票 07 再就地扩容：``mode`` 由派生属性变成**字段**（缺省仍
 
 **判据键在"本 mode 的构成表里有没有这个人数的布局"，不键在硬编码的人数区间**（用户
 2026-11-19 裁定：人数不是模式判据，规则才是——4 人可以是身份局、2v2 或 PvE 的 1 友 vs 3 敌）。
+
+M8 票 05 就地扩容：``PveSeat`` 增 ``starting_hand_size``（``None`` = 回落全桌值）与
+``armor``（开局写进 ``Player.armor``）。两个字段都进 header；本文末的引擎侧用例走
+``Engine.new_game`` 钉住"逐座位发牌"与"开局护甲不发 delta"这两条接线。
 """
 
 from __future__ import annotations
 
 import pytest
 
-from sgs.data import DataLoadError, Identity, Mode, RuleConfig, validate_rule_config
+from sgs.data import (
+    DataLoadError,
+    Identity,
+    Mode,
+    PveConfig,
+    PveSeat,
+    PveVictory,
+    PveVictoryKind,
+    RuleConfig,
+    load_content_pack,
+    validate_rule_config,
+)
+from sgs.engine import Engine
+from sgs.state import ARMOR_CAP
 
 ALLY = Identity.ALLY
 ENEMY = Identity.ENEMY
@@ -697,3 +714,126 @@ def test_an_empty_seats_table_keeps_the_pve_section_legal():
     """没有座位表 = 老 PvE 局（票 07/08/09 的形态），不强制升级。"""
     assert _config().pve.seats == ()
     assert _config().model_dump(mode="json")["pve"]["seats"] == []
+
+
+# ---------------------------------------------------------------------------
+# `pve.seats` 的逐座位起手 / 初始护甲（M8 票 05；spec §7–§8 / Q23-33、Q24、Q37）
+#
+# 兵是「一个 ally 座位」，它的 `start_hand` / `armor` 必须逐座位进 header；这两个字段同时是
+# PvE 引擎的增量：发牌逐座位查 `starting_hand_size`、开局把 `armor` 写进 `Player.armor`。
+# 值域 fail-closed：`starting_hand_size` ≥ 1（`None` = 回落全桌值）、`armor` ∈ [0, ARMOR_CAP]。
+# ---------------------------------------------------------------------------
+
+PACK = load_content_pack(deck_profile="standard_108")
+"""引擎侧用例的内容包（与 `tests/test_pve_seats.py` 同一档；只取牌堆与武将表）。"""
+
+ALLY = Identity.ALLY
+ENEMY = Identity.ENEMY
+
+
+def _seat_model(*, armor=0, starting_hand_size=None, name="黄巾力士", **overrides) -> PveSeat:
+    """引擎侧用例的座位对象（缺省 = 满体力合成武将）。"""
+    return PveSeat(
+        name=name,
+        hp=overrides.pop("hp", 3),
+        hp_max=overrides.pop("hp_max", 3),
+        armor=armor,
+        starting_hand_size=starting_hand_size,
+        **overrides,
+    )
+
+
+def _engine_rule(*seats: PveSeat, starting_hand_size: int = 3) -> RuleConfig:
+    """一局 PvE 的规则配置：座位 0 = 主角（友），其余都是敌人。"""
+    return RuleConfig(
+        player_count=len(seats),
+        starting_hand_size=starting_hand_size,
+        mode=Mode.PVE,
+        pve=PveConfig(
+            identities=(ALLY, *(ENEMY for _ in seats[1:])),
+            principal=0,
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+            seats=seats,
+        ),
+    )
+
+
+def test_a_seat_carries_its_own_starting_hand_size_and_armor_into_the_header():
+    """两个字段**进 header**（dump 往返逐字段相等）：兵座的 2 张起手 / 1 点护甲靠它自证。"""
+    config = _config(
+        seats=(
+            _seat(hero="caocao", starting_hand_size=2, armor=1),
+            _seat(name="黄巾力士"),
+            _seat(name="黄巾渠帅", armor=ARMOR_CAP),
+        )
+    )
+
+    seats = config.pve.seats
+    assert (seats[0].starting_hand_size, seats[0].armor) == (2, 1)
+    assert (seats[1].starting_hand_size, seats[1].armor) == (None, 0), (
+        "缺省 = 回落全桌起手值 / 不带护甲（不是写死 4）"
+    )
+    assert seats[2].armor == ARMOR_CAP, "等于上限是合法的"
+
+    dumped = config.model_dump(mode="json")
+    assert dumped["pve"]["seats"][0]["starting_hand_size"] == 2
+    assert dumped["pve"]["seats"][0]["armor"] == 1
+    assert dumped["pve"]["seats"][1]["starting_hand_size"] is None
+    assert RuleConfig.model_validate(dumped) == config, "dump 往返必须逐字段相等"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"armor": -1},
+        {"armor": ARMOR_CAP + 1},
+        {"starting_hand_size": 0},
+        {"starting_hand_size": -2},
+    ],
+    ids=["armor_negative", "armor_over_cap", "start_hand_zero", "start_hand_negative"],
+)
+def test_a_seat_starting_armor_or_hand_size_outside_its_domain_is_rejected(overrides):
+    """越界逐条 fail-closed：护甲只在 [0, ARMOR_CAP]、起手 ≥ 1（``None`` 才是"回落"）。"""
+    with pytest.raises(DataLoadError):
+        _seats(
+            _seat(name="黄巾力士", **overrides),
+            _seat(name="黄巾力士"),
+            _seat(name="黄巾力士"),
+        )
+
+
+def test_a_seat_starting_hand_size_falls_back_to_the_table_value():
+    """缺省座位走**全桌**值，显式座位走自己的值（发牌从"全桌一个数"改成逐座位查）。"""
+    rule = _engine_rule(
+        _seat_model(hp=4, hp_max=4, name="刘备"),
+        _seat_model(starting_hand_size=2, armor=1),
+    )
+
+    engine = Engine.new_game(seed=1010, rule_config=rule, pack=PACK)
+
+    assert len(engine.state.player(0).hand) == 3, "座位没写 ⇒ 回落 RuleConfig.starting_hand_size"
+    assert len(engine.state.player(1).hand) == 2, "座位写了 ⇒ 用它自己的值"
+
+
+def test_a_seat_armor_is_written_at_boot_without_a_fake_delta():
+    """开局护甲写进 ``Player.armor``，**记录流一条 delta 都不多**（不在记录流里造假账）。"""
+    unarmored = _engine_rule(_seat_model(hp=4, hp_max=4), _seat_model())
+    armored = _engine_rule(_seat_model(hp=4, hp_max=4, armor=2), _seat_model(armor=0))
+
+    plain = Engine.new_game(seed=1010, rule_config=unarmored, pack=PACK)
+    armored_engine = Engine.new_game(seed=1010, rule_config=armored, pack=PACK)
+
+    assert armored_engine.state.player(0).armor == 2
+    assert armored_engine.state.player(1).armor == 0
+    assert armored_engine.records[0].kind == "header"
+    assert armored_engine.records[0].rule_config.pve.seats[0].armor == 2, (
+        "护甲是 header 里的事实（spec.pve.seats[i].armor），不是记录流里的 delta"
+    )
+    assert armored_engine.records[1:] == plain.records[1:], (
+        "header 之后逐字节相同：开局护甲不发 armor_change"
+    )
+    assert not [
+        record
+        for record in armored_engine.records
+        if getattr(record, "delta_type", None) == "armor_change"
+    ]

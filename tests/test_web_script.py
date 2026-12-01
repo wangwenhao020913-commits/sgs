@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -36,27 +37,46 @@ from sgs.data import (  # noqa: E402
     RELIC_PRICE,
     SKILL_VALUE_PRESET_SLOTS,
     Battle,
+    CloseNodeEffect,
+    CoinsEffect,
+    Event,
+    EventOption,
+    EventPool,
+    GlobalSkillRef,
+    GrantRelicEffect,
     Grid,
     Kingdom,
     Layer,
     Node,
+    OpenConvertEffect,
+    OpenReachEffect,
+    PickSkillEffect,
     PveVictory,
     PveVictoryKind,
+    QuestionEntry,
+    QuestionPool,
+    QuestionSource,
     Rarity,
+    Requirement,
     Room,
+    RoomClear,
     RoomKind,
     Script,
     ScriptLibrary,
     Seat,
     SeatRole,
+    SetFlagsEffect,
     SkillValueOverride,
     SkillValuePreset,
+    StartBattleEffect,
+    TagRule,
+    TagTrigger,
     hero_by_id,
     hero_skill_name,
     load_skill_values,
     save_skill_value_preset,
 )
-from sgs.script import skill_price  # noqa: E402
+from sgs.script import SCRIPT_MODE_VERSION, skill_price  # noqa: E402
 from sgs_web.session import Session  # noqa: E402
 from sgs_web.timeout import fallback_action  # noqa: E402
 
@@ -68,12 +88,21 @@ from support import script_mode  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def _story_room(*, id: str, name: str, victory: PveVictory) -> Room:
-    """1v1 剧情战斗房：``victory`` 决定它两轮内是胜还是败。"""
+def _story_room(
+    *,
+    id: str,
+    name: str,
+    victory: PveVictory,
+    kind: RoomKind = RoomKind.STORY,
+) -> Room:
+    """1v1 剧情 / 精英战斗房：``victory`` 决定它两轮内是胜还是败。
+
+    ``kind = ELITE`` 时只改失败代价（士气 −3，spec §1），所以失败阶梯的票共用这一个进料。
+    """
     return Room(
         id=id,
         name=name,
-        kind=RoomKind.STORY,
+        kind=kind,
         battle=Battle(
             enemies=(Seat(role=SeatRole.ENEMY, template="tpl.grunt"),),
             victory=victory,
@@ -144,10 +173,498 @@ def _layer_reveal() -> Layer:
 ROSTER = ("nengren", "jie_liubei", "jie_guanyu")
 
 
+# ---------------------------------------------------------------------------
+# M8 票 13 的进料：失败阶梯 / 覆盖 / 事件内战斗 / 两栏名字各一条大节
+# ---------------------------------------------------------------------------
+
+
+def _layer_ladder() -> Layer:
+    """M8 失败阶梯：事件（+2 铜钱）→ 剧情战败 → 精英战败 → 出口。
+
+    ``story_lose`` 的 −2 让士气 3 → 1（存档仍在）；``elite_lose`` 的 −3 让 1 → 0
+    ⇒ 整轮结束。铜钱按 ``min(20, coins // 2)`` 逐败扣：2 → 1 → 0。
+    """
+    return Layer(
+        id="k1",
+        name="阶梯",
+        grid=Grid(rows=3, cols=4),
+        nodes=(
+            Node(id="event", row=0, col=0, room="room.event.village"),
+            Node(id="story_lose", row=0, col=1, room="room.timeout"),
+            Node(id="elite_lose", row=1, col=2, room="room.elite.timeout"),
+            Node(id="exit", row=0, col=3, room="room.shop"),
+        ),
+        edges=(
+            script_mode.edge("event", "story_lose"),
+            script_mode.edge("story_lose", "elite_lose"),
+            script_mode.edge("elite_lose", "exit"),
+        ),
+    )
+
+
+def _layer_names() -> Layer:
+    """两栏名字：入口事件给一件遗物；剧本级挂两条全局技能（没有战斗，编译一个字节不动）。"""
+    return Layer(
+        id="n1",
+        name="名字",
+        grid=Grid(rows=1, cols=2),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.event.relic"),
+            Node(id="exit", row=0, col=1, room="room.shop"),
+        ),
+        edges=(script_mode.edge("entry", "exit"),),
+    )
+
+
+def _layer_reach() -> Layer:
+    """可达性覆盖：事件只画一条边到 ``b1``，第二列还有 ``b2`` / ``b3`` 两个**没有入边**的格子。
+
+    ``b3`` 被同一拍的 ``close_node`` 关掉：覆盖（仙人指路 = 下一列全部）之后下一格必须是
+    ``b1`` + ``b2``，``b3`` 不可进；当前节点仍是写覆盖的 ``entry``（``b3`` 列更靠后，
+    不能当"当前"）。
+    """
+    return Layer(
+        id="r1",
+        name="覆盖",
+        grid=Grid(rows=3, cols=2),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.event.reach"),
+            Node(id="b1", row=0, col=1, room="room.shop"),
+            Node(id="b2", row=1, col=1, room="room.shop"),
+            Node(id="b3", row=2, col=1, room="room.shop"),
+        ),
+        edges=(script_mode.edge("entry", "b1"),),
+    )
+
+
+def _layer_fight() -> Layer:
+    """事件内战斗：入口事件里的选项 ``start_battle`` 转进 ``room.inner.win``。"""
+    return Layer(
+        id="f1",
+        name="事件战斗",
+        grid=Grid(rows=1, cols=2),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.event.fight"),
+            Node(id="exit", row=0, col=1, room="room.shop"),
+        ),
+        edges=(script_mode.edge("entry", "exit"),),
+    )
+
+
+def _layer_three_sources() -> Layer:
+    """M8 票 24：一个问号房，池里三种源各一条（事件池 / 战斗房 ×2 / 房间）。
+
+    问号房在 ``col = 1``（入口在第 0 列）：第一列由引擎只抽事件（票 25），三源都出现的
+    回归只能摆在非第一列。
+    """
+    return Layer(
+        id="q1",
+        name="三源",
+        grid=Grid(rows=1, cols=3),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.shop"),
+            Node(id="unknown", row=0, col=1, room="room.unknown.three"),
+            Node(id="exit", row=0, col=2, room="room.shop"),
+        ),
+        edges=(
+            script_mode.edge("entry", "unknown"),
+            script_mode.edge("unknown", "exit"),
+        ),
+    )
+
+
+def _layer_question_event() -> Layer:
+    """M8 票 26：问号房的池是 **``event_pool`` 源**（抽中的是裸 ``EventSpec``）+ 一间事件房。
+
+    问号房只挂一条只含一条事件的事件池 ⇒ 抽中的必然是 ``ev.village``，不用碰种子。
+    第二列的 ``event`` 是事件房（整池两条）——用来钉"事件房仍是整池，不重复加"。
+    """
+    return Layer(
+        id="e1",
+        name="事件池问号",
+        grid=Grid(rows=2, cols=3),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.shop"),
+            Node(id="unknown", row=0, col=1, room="room.unknown.events"),
+            Node(id="event", row=1, col=1, room="room.event"),
+            Node(id="exit", row=0, col=2, room="room.shop"),
+        ),
+        edges=(
+            script_mode.edge("entry", "unknown"),
+            script_mode.edge("entry", "event"),
+            script_mode.edge("unknown", "exit"),
+            script_mode.edge("event", "exit"),
+        ),
+    )
+
+
+def _battle_room(*, id: str, name: str, victory: PveVictory) -> Room:
+    """``kind == battle`` 的"意外战斗"房：只许问号池 / 战斗池 / ``start_battle`` 引用。"""
+    return Room(
+        id=id,
+        name=name,
+        kind=RoomKind.BATTLE,
+        battle=Battle(
+            enemies=(Seat(role=SeatRole.ENEMY, template="tpl.grunt"),),
+            victory=victory,
+        ),
+    )
+
+
+def _event_rooms() -> tuple[Room, ...]:
+    """M8 票 13 的三间事件房（覆盖 / 遗物 / 事件内战斗）。"""
+    return (
+        Room(
+            id="room.event.reach",
+            name="云开见路",
+            kind=RoomKind.EVENT,
+            event_pool="ep.reach",
+        ),
+        Room(
+            id="room.event.relic",
+            name="路边的匣子",
+            kind=RoomKind.EVENT,
+            event_pool="ep.relic",
+        ),
+        Room(
+            id="room.event.fight",
+            name="黑气化人",
+            kind=RoomKind.EVENT,
+            event_pool="ep.fight",
+            on_clear=RoomClear(set_flags=("flag.fight_done",)),
+        ),
+    )
+
+
+def _three_source_rooms() -> tuple[Room, ...]:
+    """M8 票 24：三源问号房——一条事件池源、一条两条战斗房的战斗源、一条房间源。"""
+    return (
+        Room(
+            id="room.unknown.three",
+            name="三源问号",
+            kind=RoomKind.UNKNOWN,
+            pool=(
+                QuestionEntry(
+                    source=QuestionSource.EVENT_POOL, weight=7, event_pool="ep.three"
+                ),
+                QuestionEntry(
+                    source=QuestionSource.BATTLE_POOL,
+                    weight=2,
+                    battle_rooms=("room.inner.win", "room.inner.hold"),
+                ),
+                QuestionEntry(
+                    source=QuestionSource.ROOM, weight=1, room="room.shop"
+                ),
+            ),
+        ),
+    )
+
+
+def _question_event_rooms() -> tuple[Room, ...]:
+    """M8 票 26：问号房的池只有一条 ``event_pool`` 源（指向单条事件的 ``ep.village``）。
+
+    票 03 的读法：事件源抽中一条事件、**不套内层房间** ⇒ ``pending.spec`` 是裸
+    :class:`sgs.script.EventSpec`，问号房自己没有 ``event_pool``。
+    """
+    return (
+        Room(
+            id="room.unknown.events",
+            name="问号房（揭晓事件池）",
+            kind=RoomKind.UNKNOWN,
+            pool=(
+                QuestionEntry(
+                    source=QuestionSource.EVENT_POOL,
+                    weight=1,
+                    event_pool="ep.village",
+                ),
+            ),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# M8 票 27 的进料：事件面的 7 种形状（神秘商人 = 单个 ``event``，票 19 的写法）
+# ---------------------------------------------------------------------------
+
+
+def _layer_face_event() -> Layer:
+    """形状 2 / 7：入口商店 → **事件房 + 单个 ``event``**（神秘商人）→ 出口。"""
+    return Layer(
+        id="fe1",
+        name="事件面：单条事件",
+        grid=Grid(rows=1, cols=3),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.shop"),
+            Node(id="merchant", row=0, col=1, room="room.merchant"),
+            Node(id="exit", row=0, col=2, room="room.shop"),
+        ),
+        edges=(
+            script_mode.edge("entry", "merchant"),
+            script_mode.edge("merchant", "exit"),
+        ),
+    )
+
+
+def _layer_face_question() -> Layer:
+    """形状 4：问号房自己的池 = 一条 ``event_pool`` 源（``ep.one`` 有**两条**事件）。"""
+    return Layer(
+        id="fq1",
+        name="事件面：事件池问号",
+        grid=Grid(rows=1, cols=3),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.shop"),
+            Node(id="unknown", row=0, col=1, room="room.unknown.face"),
+            Node(id="exit", row=0, col=2, room="room.shop"),
+        ),
+        edges=(
+            script_mode.edge("entry", "unknown"),
+            script_mode.edge("unknown", "exit"),
+        ),
+    )
+
+
+def _layer_face_default() -> Layer:
+    """形状 5：问号房**不写** ``pool``，吃大节的默认池（同样是 ``event_pool`` 源）。"""
+    return Layer(
+        id="fq2",
+        name="事件面：大节默认池",
+        grid=Grid(rows=1, cols=3),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.shop"),
+            Node(id="unknown", row=0, col=1, room="room.unknown.default"),
+            Node(id="exit", row=0, col=2, room="room.shop"),
+        ),
+        edges=(
+            script_mode.edge("entry", "unknown"),
+            script_mode.edge("unknown", "exit"),
+        ),
+        question_pool="qp.face",
+    )
+
+
+def _face_rooms() -> tuple[Room, ...]:
+    """M8 票 27 的三间房：单条事件的事件房 + 两种"事件从池里来"的问号房。"""
+    return (
+        Room(
+            id="room.merchant",
+            name="神秘商人",
+            kind=RoomKind.EVENT,
+            event="ev.merchant",
+        ),
+        Room(
+            id="room.unknown.face",
+            name="问号房（事件池）",
+            kind=RoomKind.UNKNOWN,
+            pool=(
+                QuestionEntry(
+                    source=QuestionSource.EVENT_POOL, weight=1, event_pool="ep.one"
+                ),
+            ),
+        ),
+        Room(
+            id="room.unknown.default",
+            name="问号房（大节默认池）",
+            kind=RoomKind.UNKNOWN,
+        ),
+    )
+
+
+def _face_question_pools() -> tuple[QuestionPool, ...]:
+    """大节默认池（票 08 的 ``Layer.question_pool``）：一条事件池源。"""
+    return (
+        QuestionPool(
+            id="qp.face",
+            name="大节默认事件池",
+            entries=(
+                QuestionEntry(
+                    source=QuestionSource.EVENT_POOL, weight=1, event_pool="ep.one"
+                ),
+            ),
+        ),
+    )
+
+
+def _face_events() -> tuple[Event, ...]:
+    """神秘商人（M8 票 19 的"单条事件"写法）：离开 / 打开转化台 / 三选一技能（票 30）。"""
+    return (
+        Event(
+            id="ev.merchant",
+            name="神秘商人",
+            text="一个挑着担子的商人拦住去路，担子里的东西看不清。",
+            options=(
+                EventOption(text="离开", effects=(CoinsEffect(kind="coins", amount=0),)),
+                EventOption(
+                    text="打开转化台",
+                    effects=(OpenConvertEffect(kind="open_convert"),),
+                ),
+                EventOption(
+                    text="挑一条技能",
+                    effects=(
+                        PickSkillEffect(kind="pick_skill"),
+                        CoinsEffect(kind="coins", amount=3),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _extra_events() -> tuple[Event, ...]:
+    """M8 票 13 的三条事件：仙人指路（覆盖 + 关节点）/ 给遗物 / 转战斗。"""
+    return (
+        Event(
+            id="ev.reach",
+            name="仙人指路",
+            text="云开处露出一条路。",
+            options=(
+                EventOption(
+                    text="走",
+                    effects=(
+                        OpenReachEffect(kind="open_reach", scope="all"),
+                        CloseNodeEffect(kind="close_node", node="b3"),
+                    ),
+                ),
+                EventOption(
+                    # 票 14：四个下限都设成新局**够不着**的值，好让载荷同时验
+                    # "四个字段下发了"与"灰显原因是服务端算的"。
+                    text="再等等",
+                    requires=Requirement(
+                        flags=("flag.not_yet",),
+                        coins_min=999,
+                        morale_min=4,
+                        skills_min=3,
+                        troop_min=2,
+                    ),
+                    effects=(CoinsEffect(kind="coins", amount=1),),
+                ),
+            ),
+        ),
+        Event(
+            id="ev.relic",
+            name="路边的匣子",
+            text="匣子里躺着一卷书。",
+            options=(
+                EventOption(
+                    text="收起",
+                    effects=(
+                        GrantRelicEffect(kind="grant_relic", relic="relic.extra_draw"),
+                    ),
+                ),
+            ),
+        ),
+        Event(
+            id="ev.fight",
+            name="黑气化人",
+            text="黑气凝成一具人形。",
+            options=(
+                EventOption(
+                    text="迎战",
+                    effects=(
+                        StartBattleEffect(kind="start_battle", battle="room.inner.win"),
+                        CoinsEffect(kind="coins", amount=3),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _extra_event_pools() -> tuple[EventPool, ...]:
+    return (
+        EventPool(id="ep.reach", name="指路", events=("ev.reach",)),
+        EventPool(id="ep.relic", name="匣子", events=("ev.relic",)),
+        EventPool(id="ep.fight", name="黑气", events=("ev.fight",)),
+        EventPool(id="ep.three", name="三源事件池", events=("ev.reach", "ev.relic")),
+    )
+
+
+def _layer_tags() -> Layer:
+    """M8 票 34：入口事件发两张券 → 下一格商店把它们兑现（宝券消耗 / 收据留着）。
+
+    新局 ``flags`` 恒空，而标签是 ``run.flags`` 里的事实 ⇒ 载荷专测得先由一条事件把标签
+    发出来，再进下一格让标签层开火。
+    """
+    return Layer(
+        id="t1",
+        name="标签",
+        grid=Grid(rows=1, cols=2),
+        nodes=(
+            Node(id="entry", row=0, col=0, room="room.event.tags"),
+            Node(id="shop", row=0, col=1, room="room.shop"),
+        ),
+        edges=(script_mode.edge("entry", "shop"),),
+    )
+
+
+def _tag_rooms() -> tuple[Room, ...]:
+    """发券处：一个只有单条事件的事件房（票 19 的写法）。"""
+    return (
+        Room(
+            id="room.event.tags",
+            name="发券处",
+            kind=RoomKind.EVENT,
+            event="ev.tags",
+        ),
+    )
+
+
+def _tag_events() -> tuple[Event, ...]:
+    """一次性发两张券：「宝券」（进商店消耗）与「收据」（进商店 +2、不消耗）。"""
+    return (
+        Event(
+            id="ev.tags",
+            name="领券",
+            text="柜台上有两张券。",
+            options=(
+                EventOption(
+                    text="都收下",
+                    effects=(
+                        SetFlagsEffect(
+                            kind="set_flags",
+                            flags=("flag.baoquan", "flag.receipt"),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _tag_rules() -> tuple[TagRule, ...]:
+    """两条库级标签规则：顺序 = 载荷里 ``run.tags`` 的顺序（规则顺序）。"""
+    return (
+        TagRule(
+            id="tag.baoquan",
+            tag="flag.baoquan",
+            name="宝券",
+            text="进入商店时消耗：随机获得一件商品",
+            triggers=(
+                TagTrigger(
+                    on=RoomKind.SHOP,
+                    effects=(GrantRelicEffect(kind="grant_relic"),),
+                    consume=True,
+                ),
+            ),
+        ),
+        TagRule(
+            id="tag.receipt",
+            tag="flag.receipt",
+            name="收据",
+            text="进入商店 +2 铜钱",
+            triggers=(
+                TagTrigger(
+                    on=RoomKind.SHOP,
+                    effects=(CoinsEffect(kind="coins", amount=2),),
+                ),
+            ),
+        ),
+    )
+
+
 def library() -> ScriptLibrary:
     """过得了票 14 整份校验器的库：共享表沿用 ``support.script_mode``，剧本换成本文件的。"""
     return ScriptLibrary(
-        script_schema_version=1,
+        script_schema_version=2,
         scripts=(
             Script(
                 id="probe", name="探针剧本", version=1, roster=ROSTER,
@@ -161,9 +678,58 @@ def library() -> ScriptLibrary:
                 id="reveal", name="揭晓剧本", version=1, roster=ROSTER,
                 layers=(_layer_reveal(),),
             ),
+            Script(
+                id="ladder", name="失败阶梯", version=1, roster=ROSTER,
+                layers=(_layer_ladder(),),
+            ),
+            Script(
+                id="names", name="两栏名字", version=1, roster=ROSTER,
+                layers=(_layer_names(),),
+                global_skills=(
+                    GlobalSkillRef(skill="gs.enemy"),
+                    GlobalSkillRef(skill="gs.ally"),
+                ),
+            ),
+            Script(
+                id="reach", name="可达性覆盖", version=1, roster=ROSTER,
+                layers=(_layer_reach(),),
+            ),
+            Script(
+                id="fight", name="事件内战斗", version=1, roster=ROSTER,
+                layers=(_layer_fight(),),
+            ),
+            Script(
+                id="three", name="三源问号", version=1, roster=ROSTER,
+                layers=(_layer_three_sources(),),
+            ),
+            Script(
+                id="question_event", name="事件池问号", version=1, roster=ROSTER,
+                layers=(_layer_question_event(),),
+            ),
+            Script(
+                id="face_event", name="事件面：单条事件", version=1, roster=ROSTER,
+                layers=(_layer_face_event(),),
+            ),
+            Script(
+                id="face_question", name="事件面：事件池问号", version=1, roster=ROSTER,
+                layers=(_layer_face_question(),),
+            ),
+            Script(
+                id="face_default", name="事件面：大节默认池", version=1, roster=ROSTER,
+                layers=(_layer_face_default(),),
+            ),
+            Script(
+                id="tags", name="标签", version=1, roster=ROSTER,
+                layers=(_layer_tags(),),
+            ),
         ),
         rooms=(
             *script_mode.rooms(),
+            *(_event_rooms()),
+            *_three_source_rooms(),
+            *_question_event_rooms(),
+            *_face_rooms(),
+            *_tag_rooms(),
             _story_room(
                 id="room.probe",
                 name="守到天亮",
@@ -174,12 +740,30 @@ def library() -> ScriptLibrary:
                 name="限时清剿",
                 victory=PveVictory(kind=PveVictoryKind.ROUT_WITHIN_ROUNDS, rounds=1),
             ),
+            _story_room(
+                id="room.elite.timeout",
+                name="精英限时清剿",
+                kind=RoomKind.ELITE,
+                victory=PveVictory(kind=PveVictoryKind.ROUT_WITHIN_ROUNDS, rounds=1),
+            ),
+            _battle_room(
+                id="room.inner.win",
+                name="林间伏击",
+                victory=PveVictory(kind=PveVictoryKind.SURVIVE_ROUNDS, rounds=1),
+            ),
+            _battle_room(
+                id="room.inner.hold",
+                name="死守隘口",
+                victory=PveVictory(kind=PveVictoryKind.SURVIVE_ROUNDS, rounds=1),
+            ),
         ),
         templates=script_mode.templates(),
         skill_pools=script_mode.skill_pools(),
-        events=script_mode.events(),
-        event_pools=script_mode.event_pools(),
+        events=(*script_mode.events(), *_extra_events(), *_face_events(), *_tag_events()),
+        event_pools=(*script_mode.event_pools(), *_extra_event_pools()),
+        question_pools=_face_question_pools(),
         global_skills=script_mode.global_skills(),
+        tag_rules=_tag_rules(),
     )
 
 
@@ -327,7 +911,7 @@ def test_creating_a_run_writes_s0_at_revision_zero(registry, runs_dir: Path) -> 
     assert body["save"]["status"] == "ok"
 
     saved = json.loads(save_path(runs_dir).read_text(encoding="utf-8"))
-    assert saved["script_mode_version"] == 1
+    assert saved["script_mode_version"] == SCRIPT_MODE_VERSION == 2
     assert saved["saved_at"] == body["save"]["saved_at"]
     assert saved["run"]["run_id"] == f"{SEED}-1"
     assert saved["run"]["revision"] == 0
@@ -356,6 +940,17 @@ def test_the_save_endpoint_summarises_the_run_for_the_lobby(registry) -> None:
         "layer_count": 2,
         "settled_nodes": 0,
         "coins": 0,
+        # M8 票 13：摘要也带跨战斗资源（与棋盘 ``run`` 块同一份投影）。
+        "morale": 3,
+        "morale_cap": 4,
+        "troop": {
+            "count": 1,
+            "hp_max": 1,
+            "start_hand": 2,
+            "armor": 0,
+            "skills": [],
+        },
+        "seen_event_count": 0,
     }
     assert body["bak_available"] is True, "进入节点这一次真写把 S₀ 轮换成了 .bak"
     assert body["bak_saved_at"]
@@ -444,7 +1039,21 @@ def test_the_roster_endpoint_lists_the_authored_candidates(registry, runs_dir: P
     status, body = call(registry, "POST", "/api/script-roster", {})
 
     assert status == 200
-    assert [entry["id"] for entry in body["scripts"]] == ["probe", "clearable", "reveal"]
+    assert [entry["id"] for entry in body["scripts"]] == [
+        "probe",
+        "clearable",
+        "reveal",
+        "ladder",
+        "names",
+        "reach",
+        "fight",
+        "three",
+        "question_event",
+        "face_event",
+        "face_question",
+        "face_default",
+        "tags",
+    ]
     for entry in body["scripts"]:
         assert entry["roster_candidates"] == list(ROSTER)
     assert body["script_id"] is None and body["roster_candidates"] == []
@@ -549,6 +1158,165 @@ def test_the_board_carries_enough_room_detail_for_the_hover_card(registry) -> No
 
 
 # ---------------------------------------------------------------------------
+# M8 票 14：事件选项的条件读整份 RunState（四个下限 + 灰显原因，只读投影）
+# ---------------------------------------------------------------------------
+
+
+def test_event_options_carry_the_four_thresholds_and_the_server_grey_reason(
+    registry,
+) -> None:
+    """M8 票 14 / spec §4：选项的 ``requires`` 下发四个下限，灰显原因由**服务端**算。
+
+    载荷形状（只读投影）：
+
+    - ``requires`` 与 ``Requirement`` 的 JSON 同名（``flags`` / ``not_flags`` + 四个下限；
+      没设的阈值不出现——与 ``Requirement`` 的序列化是同一份）；
+    - ``disabled`` / ``disabled_reason`` 是服务端按当前 ``RunState`` 算好的灰显与原因，
+      前端只印、不重算条件（读取方由 ``test_web_static`` 的静态断言钉住）。
+    """
+    created = _from_create(registry, script_id="reach")
+    status, board = call(registry, "GET", f"/api/script-runs/{created['run_id']}")
+    assert status == 200, board
+    room = next(
+        node["room"]
+        for node in board["nodes"]
+        if node["room"]["id"] == "room.event.reach"
+    )
+    options = room["events"][0]["options"]
+
+    assert options[0]["disabled"] is False and options[0]["disabled_reason"] == "", (
+        "没有条件的选项不灰显"
+    )
+    gated = options[1]
+    assert gated["requires"] == {
+        "flags": ["flag.not_yet"],
+        "not_flags": [],
+        "coins_min": 999,
+        "morale_min": 4,
+        "skills_min": 3,
+        "troop_min": 2,
+    }, gated["requires"]
+    assert gated["disabled"] is True
+    reason = gated["disabled_reason"]
+    assert "缺 3 条技能" in reason, reason
+    assert "缺 999 枚铜钱" in reason, reason
+    assert "缺 1 点士气" in reason, reason
+    assert "缺 1 名兵" in reason, reason
+    assert "缺标签 flag.not_yet" in reason, reason
+
+
+# ---------------------------------------------------------------------------
+# M8 票 13：棋盘摘要 / 整备面的跨战斗资源与两栏显示名（只读投影）
+# ---------------------------------------------------------------------------
+
+
+def _board_of(registry, **overrides) -> dict:
+    """建一轮并取回棋盘体（GET 只读；``overrides`` 透传给建档）。"""
+    created = _from_create(registry, **overrides)
+    status, board = call(registry, "GET", f"/api/script-runs/{created['run_id']}")
+    assert status == 200, board
+    return board
+
+
+def test_a_new_run_carries_morale_troop_and_the_two_display_name_columns(registry) -> None:
+    """M8 票 13：摘要 / 整备面读的那一份载荷带上跨战斗资源与两栏**名字**。
+
+    判据是只读投影：士气 / 兵 / 已见事件计数来自 ``RunState``；遗物与剧本级全局技能各一栏、
+    **只有名字**（名字真源 = ``sgs_web.display``，不是价值表）。新局同时建出一个兵
+    （``Troop()``：count 1 / hp_max 1 / 起手 2 / 护甲 0），旧档另走版本拒绝路径。
+    """
+    board = _board_of(registry, script_id="names")
+    run = board["run"]
+
+    assert (run["morale"], run["morale_cap"]) == (3, 4), "新局士气 3 / 上限 4（spec §5）"
+    assert run["troop"] == {
+        "count": 1,
+        "hp_max": 1,
+        "start_hand": 2,
+        "armor": 0,
+        "skills": [],
+    }, "新局建兵 = Troop() 的缺省（spec §7）"
+    assert run["seen_event_count"] == 0, "还没揭晓过问号事件"
+    assert run["relic_names"] == [], "遗物栏空着"
+    assert run["global_skill_names"] == ["黄巾之众（敌）", "汉室气运（友）"], (
+        "剧本级全局技能按剧本里的引用顺序各占一栏、只给名字"
+    )
+    # 摘要（开局页 / 冲突体）也带这三个跨战斗资源，开局页不必先开棋盘。
+    summary = board["save"]["summary"]
+    assert (summary["morale"], summary["morale_cap"]) == (3, 4)
+    assert summary["troop"]["count"] == 1 and summary["seen_event_count"] == 0
+
+    # 事件给一件遗物 ⇒ 那一栏换成它的**短名**（票 07 的显示名真源，不是 requirement 那句）。
+    entered_body = entered(registry, board["run_id"], "entry", board["revision"])[1]
+    status, done = settled(
+        registry, board["run_id"], entered_body["revision"], option=0
+    )
+    assert status == 200, done
+    after = done["board"]["run"]
+    assert after["relics"] == ["relic.extra_draw"]
+    assert after["relic_names"] == ["太平要术"], (
+        "遗物栏显示 display.non_hero_skill_name 的短名（6 条遗物各一个主题名）"
+    )
+    assert after["seen_event_count"] == 0, (
+        "事件房自己抽的事件不记 seen_events——整轮去重只属于问号池事件源（票 03）"
+    )
+
+
+def test_the_board_payload_carries_global_skill_descriptions_in_script_order(
+    registry,
+) -> None:
+    """M8 票 28：棋盘体同时下发 ``global_skills``（id / name / desc）与旧的名字列。
+
+    两条判据：① 顺序 = ``Script.global_skills``，且 ``global_skills[i].name`` 与
+    ``global_skill_names[i]`` 一一对应（同源同序，前端两处读哪一份都不会错位）；
+    ② 说明是服务端按库实体算的那句（不是前端第二份文案）。棋盘右侧仍只读名字列
+    （spec §10 不放宽）。
+    """
+    board = _board_of(registry, script_id="names")
+    run = board["run"]
+
+    rows = run["global_skills"]
+    assert [row["id"] for row in rows] == ["gs.enemy", "gs.ally"], (
+        "顺序 = 剧本里的引用顺序（与 global_skill_names 同序）"
+    )
+    assert [row["name"] for row in rows] == run["global_skill_names"] == [
+        "黄巾之众（敌）",
+        "汉室气运（友）",
+    ], "两份同源同长：旧名字列保留，新行只多一个说明"
+    assert [row["desc"] for row in rows] == [
+        "敌方全体：体力 +1~2、摸牌 +0~1、杀 +1~3",
+        "友方全体：体力 +2、摸牌 +1",
+    ], "说明由 display.global_skill_desc 从库实体算出（非零项 / 区间 / 生效侧）"
+
+
+def test_the_board_takes_the_next_nodes_from_the_reach_override(registry) -> None:
+    """M8 票 04 的覆盖要在**载荷侧**生效（票 13 接线）。
+
+    仙人指路（``open_reach{scope=all}``）之后，棋盘给出的下一格来自覆盖而不是边：
+    ``b2`` 没有任何入边，也必须可走；同一拍 ``close_node`` 关掉的 ``b3`` 一个方式都进不去
+    （``available`` 为假）。当前节点仍认「这一步从哪儿出发」（``reach.source``）——
+    ``b3`` 列更靠后，不能把"当前"指到一个从没人站过的格子上。
+    """
+    created = _from_create(registry, script_id="reach")
+    entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    status, done = settled(registry, created["run_id"], entry["revision"], option=0)
+    assert status == 200, done
+    board = done["board"]
+
+    assert board["available_next"] == ["b1", "b2"], (
+        "覆盖取代边：b2 没有入边也要出现在下一格里（顺序 = (col, row, id)）"
+    )
+    by_id = {node["id"]: node for node in board["nodes"]}
+    assert by_id["b3"]["status"] == "closed", "close_node 关掉了 b3"
+    assert by_id["b3"]["available"] is False, "已关闭节点不进可到达集（任何进入方式）"
+    assert by_id["b1"]["available"] is True and by_id["b2"]["available"] is True
+    assert by_id["entry"]["current"] is True, "当前节点 = 写这条覆盖的那个节点"
+    assert by_id["b3"]["current"] is False, (
+        "b3 在下一列且更靠后，但它不是当前：覆盖的 source 才是「这一步从哪儿出发」"
+    )
+
+
+# ---------------------------------------------------------------------------
 # 票 22：整备面 / 三选一 / 商店要用的**目录行**（名字 + 单价，服务端下发）
 # ---------------------------------------------------------------------------
 
@@ -614,12 +1382,13 @@ def test_the_board_carries_a_name_and_a_server_price_for_every_row_it_shows(
         assert shop["catalog"][skill_id]["name"], "名字不许留空"
 
 
-def test_a_relic_catalog_row_names_the_relic_from_its_skill_definition() -> None:
-    """票 34：``relic.*`` 在棋盘体目录行里的名字 = ``CATALOG`` 那条定义的显示文本（不是 id）。
+def test_a_relic_catalog_row_names_the_relic_from_its_display_name() -> None:
+    """M8 票 07 / 13：``relic.*`` 在棋盘体目录行里的名字 = **遗物显示名**（不是 id / 不是文案句）。
 
-    整备面遗物栏 / 三选一 / 商店 / 事件后果都读这一份目录行（`script-loadout.js:scriptItemRow`）；
-    遗物的中文名只有 ``SkillDef`` 一处来源（`relics.py` 的六条定义），前端不抄第二份映射，
-    服务端也不按 ``relic.`` 前缀特判——判据只是 "id 在 ``CATALOG`` 里"。
+    整备面遗物栏 / 三选一 / 商店 / 事件后果都读这一份目录行（`script-loadout.js:scriptItemRow`）。
+    名字的真源是 ``sgs_web.display.non_hero_skill_name``（``descriptions.json`` 的
+    ``skill_names`` 段：六条遗物各一个主题短名，棋盘右栏只放得下名字）；那句 ``requirement``
+    牌面文案仍在 ``desc`` 里（展示全文，ui-one-screen 票 01 的裁切口）。
     """
     from sgs.data import RELIC_PRICE, load_skill_values
     from sgs_web.script_runs import _catalog_item
@@ -628,14 +1397,16 @@ def test_a_relic_catalog_row_names_the_relic_from_its_skill_definition() -> None
     row = _catalog_item(table, "relic.extra_draw")
     assert row is not None
     assert {key: row[key] for key in ("name", "kind", "rarity", "price")} == {
-        "name": "每回合摸牌阶段 +1",
+        "name": "太平要术",
         "kind": "relic",
         "rarity": None,
         "price": RELIC_PRICE,
     }
-    assert row["desc"], "遗物行同样带展示文案（ui-one-screen 票 01；文案不许留空）"
+    assert row["desc"].startswith("遗物："), (
+        "desc 仍是描述全文（与显示名分家；requirement 句 / 描述表各住各的）"
+    )
     assert row["owner"] == "", "遗物没有拥有者（卡面因此不画那一行；空串不是编一个名字）"
-    assert _catalog_item(table, "relic.hand_limit")["name"] == "手牌上限 +2"
+    assert _catalog_item(table, "relic.hand_limit")["name"] == "木牛流马"
 
 
 def test_the_catalog_descriptions_are_trimmed_at_the_repo_note() -> None:
@@ -747,6 +1518,380 @@ def test_an_entered_question_room_carries_the_revealed_inner_room(registry) -> N
     )
     assert board["catalog"][grant]["kind"] == "skill"
     assert board["catalog"][grant]["price"] == skill_price(load_skill_values(), grant)
+
+
+def test_the_board_projects_all_three_question_sources_into_readable_rows(
+    registry,
+) -> None:
+    """M8 票 24：问号池的三源条目在棋盘载荷里各投影成**前端读得懂的行**。
+
+    与 ``compile._revealed_spec`` 同一套语义（票 17 的三源）：``room`` 源 = 那一间房的
+    kind / name；``battle_pool`` 源 = ``battle_rooms`` 里**逐房间各一行**（kind 取房间的
+    kind，权重沿用条目）；``event_pool`` 源 = 一行**描述池子**（``room: None``、
+    name = 池名、另带事件 id 列表与池 id）。前端 ``script-board.js`` 只读 name / weight，
+    故事件池那一行照样印成「三源事件池（权重 7）」。
+    """
+    created = _from_create(registry, script_id="three")
+    status, board = call(registry, "GET", f"/api/script-runs/{created['run_id']}")
+    assert status == 200, board
+
+    room = next(node["room"] for node in board["nodes"] if node["id"] == "unknown")
+    assert room["kind"] == "unknown"
+    assert room["pool"] == [
+        {
+            "room": None,
+            "weight": 7,
+            "kind": "event_pool",
+            "name": "三源事件池",
+            "event_pool": "ep.three",
+            "event_ids": ["ev.reach", "ev.relic"],
+        },
+        {
+            "room": "room.inner.win",
+            "weight": 2,
+            "kind": "battle",
+            "name": "林间伏击",
+        },
+        {
+            "room": "room.inner.hold",
+            "weight": 2,
+            "kind": "battle",
+            "name": "死守隘口",
+        },
+        {
+            "room": "room.shop",
+            "weight": 1,
+            "kind": "shop",
+            "name": "行商",
+        },
+    ]
+
+
+def test_a_question_room_drawing_an_event_pool_lists_the_pending_event(registry) -> None:
+    """M8 票 26：问号房抽中**事件池**的事件 ⇒ 当前房间的 ``events`` 要带出那一条。
+
+    票 03 的读法：``event_pool`` 源抽中的是**裸** ``EventSpec``（没有内层房间），问号房
+    自己又没有 ``event_pool`` ⇒ 载荷的 ``events`` 只按 ``room.event_pool`` 投影就是空数组，
+    前端 ``scriptFaceEvent()`` 在 ``room.events`` 里按 ``spec.event_id`` 找不到，印出
+    "房间里没有这次抽出的事件"（用户 2026-12-01 实机）。真源是 ``pending.spec.event_id``。
+    """
+    created = _from_create(registry, script_id="question_event")
+    first = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    assert settled(registry, first["run_id"], first["revision"], purchases=[])[0] == 200
+    board = entered(registry, first["run_id"], "unknown", first["revision"] + 1)[1]
+
+    spec = board["pending"]["spec"]
+    assert spec["kind"] == "event", "事件池源抽中的是裸事件 spec（票 03）"
+    assert spec["event_id"] == "ev.village"
+    room = next(node["room"] for node in board["nodes"] if node["id"] == "unknown")
+    assert room["kind"] == "unknown"
+    assert [event["id"] for event in room["events"]] == [spec["event_id"]], (
+        "问号房自己的 events 要含 pending 抽中的那一条（否则事件面画不出来）"
+    )
+    drawn = room["events"][0]
+    assert drawn["text"] == "村民捧出铜钱。"
+    assert [option["text"] for option in drawn["options"]] == [
+        "收下",
+        "帮他们修寨",
+        "重金修缮",
+    ]
+
+
+def test_a_room_source_question_room_keeps_its_events_on_the_inner_room(registry) -> None:
+    """票 26 的回归钉子：v1 房间源（揭晓成事件房）行为不变——事件来自内层房间、不重复加。"""
+    created = _from_create(registry, script_id="reveal")
+    first = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    assert settled(registry, first["run_id"], first["revision"], purchases=[])[0] == 200
+    board = entered(registry, first["run_id"], "unknown", first["revision"] + 1)[1]
+
+    assert board["pending"]["spec"]["kind"] == "unknown"
+    room = next(node["room"] for node in board["nodes"] if node["id"] == "unknown")
+    assert room["events"] == [], "揭晓成内层房间的问号房自己不带事件"
+    revealed = room["revealed"]
+    assert revealed["kind"] == "event"
+    assert [event["id"] for event in revealed["events"]] == ["ev.village", "ev.ambush"]
+
+
+def test_an_event_room_still_lists_the_whole_pool_once(registry) -> None:
+    """票 26 的回归钉子：事件房的 ``events`` 依旧是整池、抽中的那一条只出现一次。"""
+    created = _from_create(registry, script_id="question_event")
+    first = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    assert settled(registry, first["run_id"], first["revision"], purchases=[])[0] == 200
+    board = entered(registry, first["run_id"], "event", first["revision"] + 1)[1]
+
+    spec = board["pending"]["spec"]
+    assert spec["kind"] == "event"
+    room = next(node["room"] for node in board["nodes"] if node["id"] == "event")
+    assert room["kind"] == "event"
+    assert [event["id"] for event in room["events"]] == ["ev.village", "ev.ambush"], (
+        "事件房列整池，抽中的那一条不另加一份"
+    )
+    assert [event["id"] for event in room["events"]].count(spec["event_id"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# M8 票 27：事件面「彻查」——7 种房间 / pending 形状一条表驱动
+# ---------------------------------------------------------------------------
+
+FACE_AUDIT_SHAPES = (
+    ("1 事件房 + event_pool（整池）", "event_room_pool"),
+    ("2 事件房 + 单个 event", "event_room_single"),
+    ("3 问号房 + 房间源（揭晓成事件房）", "question_room_source"),
+    ("4 问号房 + 事件池源", "question_event_pool"),
+    ("5 问号房 + 大节默认池（事件池源）", "question_layer_default"),
+    ("6 事件内战斗打赢、回事件收尾", "event_battle_win"),
+    ("7 事件 → 转化台之后「取消」回看", "event_convert"),
+)
+"""票面表格的 7 种形状：``(人读的标签, 进料代号)``；每条都要过同一组断言。"""
+
+_ALL_EVENT_IDS = (
+    "ev.village",
+    "ev.ambush",
+    "ev.reach",
+    "ev.relic",
+    "ev.fight",
+    "ev.merchant",
+)
+"""这个库里的全部事件 id（``forbidden`` 的补集从这里取：不在应列集合里的都不许出现）。"""
+
+
+def _room_of(board: dict, node_id: str) -> dict:
+    """待结算/进过的那个节点在载荷里的房间面（前端 ``scriptLoadoutRoom`` 读的就是它）。"""
+    return next(node["room"] for node in board["nodes"] if node["id"] == node_id)
+
+
+def _enter_after_entry(registry, script_id: str, node_id: str) -> tuple[str, dict]:
+    """进 ``entry``（商店）结算掉，再进 ``node_id``：返回 ``(run_id, 那一拍的棋盘体)``。"""
+    created = _from_create(registry, script_id=script_id)
+    entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    done = settled(registry, entry["run_id"], entry["revision"], purchases=[])[1]
+    board = entered(registry, entry["run_id"], node_id, done["board"]["revision"])[1]
+    return created["run_id"], board
+
+
+def _face_audit_case(
+    registry, shape: str
+) -> tuple[dict, dict, str, list[str], list[str]]:
+    """跑完一种形状的进料，返回 ``(棋盘, 事件面读的房间, 该显示的事件 id, 应列 ids, 禁列 ids)``。
+
+    ``drawn`` 一律取**前端真会读的那个字段**（``pending.spec.event_id`` / 揭晓内层的
+    ``revealed.spec.event_id``），不是测试自己另算一份——这样断言的是"读取方读得到"。
+    """
+    if shape == "event_room_pool":
+        # ``question_event`` 的第二个节点就是 ``room.event``（``ep.one`` 整池两条）。
+        _, board = _enter_after_entry(registry, "question_event", "event")
+        return (
+            board,
+            _room_of(board, "event"),
+            board["pending"]["spec"]["event_id"],
+            ["ev.village", "ev.ambush"],
+            ["ev.reach", "ev.relic", "ev.fight", "ev.merchant"],
+        )
+    if shape == "event_room_single":
+        _, board = _enter_after_entry(registry, "face_event", "merchant")
+        drawn = board["pending"]["spec"]["event_id"]
+        return (
+            board,
+            _room_of(board, "merchant"),
+            drawn,
+            ["ev.merchant"],
+            ["ev.village", "ev.ambush", "ev.reach", "ev.relic", "ev.fight"],
+        )
+    if shape == "question_room_source":
+        created = _from_create(registry, script_id="reveal")
+        first = entered(registry, created["run_id"], "entry", created["revision"])[1]
+        done = settled(registry, first["run_id"], first["revision"], purchases=[])[1]
+        board = entered(
+            registry, first["run_id"], "unknown", done["board"]["revision"]
+        )[1]
+        spec = board["pending"]["spec"]
+        assert spec["kind"] == "unknown"
+        return (
+            board,
+            _room_of(board, "unknown")["revealed"],
+            spec["revealed"]["spec"]["event_id"],
+            ["ev.village", "ev.ambush"],
+            ["ev.reach", "ev.relic", "ev.fight", "ev.merchant"],
+        )
+    if shape in ("question_event_pool", "question_layer_default"):
+        script_id = "face_question" if shape == "question_event_pool" else "face_default"
+        _, board = _enter_after_entry(registry, script_id, "unknown")
+        drawn = board["pending"]["spec"]["event_id"]
+        other = "ev.ambush" if drawn == "ev.village" else "ev.village"
+        return (
+            board,
+            _room_of(board, "unknown"),
+            drawn,
+            [drawn],
+            [other, "ev.reach", "ev.relic", "ev.fight", "ev.merchant"],
+        )
+    if shape == "event_battle_win":
+        created = _from_create(registry, script_id="fight")
+        entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+        started = settled(registry, entry["run_id"], entry["revision"], option=0)[1]
+        # 中间态（pending = 那场战斗）：事件房自己的 events 也要带着这条事件（回看面的底）。
+        assert [event["id"] for event in _room_of(started["board"], "entry")["events"]] == [
+            "ev.fight"
+        ], "事件内战斗进行中，事件房的事件仍在"
+        session = registry.get(started["board"]["session_id"])
+        drive_to_the_end(session)
+        done = settled(
+            registry,
+            entry["run_id"],
+            started["board"]["revision"],
+            session_id=started["board"]["session_id"],
+            picks=[],
+        )[1]
+        assert done["board"]["pending"] is None, "打赢 ⇒ 回事件收尾并走完节点（票 12）"
+        return (
+            done["board"],
+            _room_of(done["board"], "entry"),
+            "ev.fight",
+            ["ev.fight"],
+            ["ev.village", "ev.ambush", "ev.reach", "ev.relic", "ev.merchant"],
+        )
+    assert shape == "event_convert", shape
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    assert board["pending"]["spec"]["event_id"] == "ev.merchant", "前置：抽中的是神秘商人"
+    opened = settled(registry, run_id, board["revision"], option=1)[1]["board"]
+    spec = opened["pending"]["spec"]
+    assert spec["kind"] == "convert", "选项 1 是 open_convert ⇒ 同一个节点的第二拍"
+    return (
+        opened,
+        _room_of(opened, "merchant"),
+        spec["event_id"],
+        ["ev.merchant"],
+        ["ev.village", "ev.ambush", "ev.reach", "ev.relic", "ev.fight"],
+    )
+
+
+@pytest.mark.parametrize(("label", "shape"), FACE_AUDIT_SHAPES)
+def test_every_pending_shape_puts_the_event_its_face_reads_on_that_room(
+    registry, label: str, shape: str
+) -> None:
+    """M8 票 27：事件面在 ``room.events`` 里按 event_id 找那条事件——7 种形状一个都不能丢。
+
+    每条形状都断言三件事：**不丢**（前端会读的那个 ``event_id`` 在房间里）、**不多**
+    （该房间只列它自己的 / 这一拍的事件，``ids == expected``）、**不漏**（其余事件
+    ——包括同一池里没抽中的那条——一条都不出现）。以后新增房间 / pending 形状时，这里
+    先红，不再靠人记得"去查一遍所有房间"。
+    """
+    board, room, drawn, expected, forbidden = _face_audit_case(registry, shape)
+    ids = [event["id"] for event in room["events"]]
+
+    assert drawn in ids, f"{label}：事件面要显示 {drawn!r}，房间 events 里却没有"
+    assert ids == expected, f"{label}：房间 events = {ids}，应恰好是 {expected}"
+    assert ids.count(drawn) == 1, f"{label}：抽中的那条只出现一次（并集要去重）"
+    for event_id in forbidden:
+        assert event_id not in ids, f"{label}：{event_id!r} 不该出现在这个房间"
+    assert set(ids) <= set(_ALL_EVENT_IDS)
+    # 事件全文 / 选项也要随载荷带出（前端只印，不猜文案）。
+    shown = next(event for event in room["events"] if event["id"] == drawn)
+    assert shown["text"], f"{label}：事件正文没下发"
+
+
+def test_the_mystery_merchant_room_draws_the_event_its_option_list_needs(registry) -> None:
+    """用户 2026-12-01 实机：「神秘商人：房间里没有这次抽出的事件」。
+
+    神秘商人 = 事件房 + **单个** ``event``（票 19 的写法）。旧 ``_room`` 只按
+    ``room.event_pool`` 投影 ⇒ ``events`` 是空数组，前端 ``scriptFaceEvent()`` 在空列表里
+    找不到 ``pending.spec.event_id``，于是印出"房间里没有这次抽出的事件"。
+    """
+    _, board = _enter_after_entry(registry, "face_event", "merchant")
+    spec = board["pending"]["spec"]
+    assert (spec["kind"], spec["event_id"]) == ("event", "ev.merchant")
+
+    room = _room_of(board, "merchant")
+    assert [event["id"] for event in room["events"]] == ["ev.merchant"]
+    merchant = room["events"][0]
+    assert merchant["name"] == "神秘商人"
+    assert merchant["text"] == "一个挑着担子的商人拦住去路，担子里的东西看不清。"
+    assert [option["text"] for option in merchant["options"]] == [
+        "离开",
+        "打开转化台",
+        "挑一条技能",
+    ]
+
+
+def test_opening_the_convert_face_keeps_the_event_on_the_spec_and_the_save(
+    registry, runs_dir: Path
+) -> None:
+    """M8 票 27 形状 7：转化台开着时「取消」回看只靠服务端记着的那条事件。
+
+    开台之后 ``pending.spec`` 已是 ``ConvertSpec``（票 06）：事件 id 只活在前端本地态
+    ``loot.lastEventId`` 的旧写法在**刷新 / 续档**之后回看不了。故 ``event_id`` 要
+    （1）进 ``pending.spec``（前端回看面首选它）、（2）真的写进存档（读盘核，不信回包）。
+    """
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    assert board["pending"]["spec"]["event_id"] == "ev.merchant"
+
+    opened = settled(registry, run_id, board["revision"], option=1)[1]["board"]
+
+    spec = opened["pending"]["spec"]
+    assert spec["kind"] == "convert"
+    assert spec["event_id"] == "ev.merchant", "打开转化台的那条事件要进 spec（刷新后回看靠它）"
+    room = _room_of(opened, "merchant")
+    assert [event["id"] for event in room["events"]] == ["ev.merchant"], (
+        "房间自己的单条事件与这一拍的事件并集后只出现一次"
+    )
+    saved = json.loads(save_path(runs_dir).read_text(encoding="utf-8"))
+    assert saved["run"]["pending"]["spec"]["event_id"] == "ev.merchant", (
+        "字段要真的落盘：续档 / 刷新之后前端拿到的就是这份"
+    )
+
+
+def test_a_v1_single_source_question_pool_keeps_its_old_row_shape(registry) -> None:
+    """票 24 的回归钉子：v1 单源（``source`` 缺省 = ``room``）的行一个键都不多、不改名。"""
+    board = _board_of(registry, script_id="reveal")
+    room = next(node["room"] for node in board["nodes"] if node["id"] == "unknown")
+    assert room["pool"] == [
+        {"room": "room.event", "weight": 1, "kind": "event", "name": "村庄"}
+    ]
+
+
+def test_a_question_entry_pointing_at_a_deleted_event_pool_reads_as_a_row(
+    registry, monkeypatch
+) -> None:
+    """池被删了 ⇒ 200 + 一行可读说明，不把过期快照变成 500（票 24 的防线条）。
+
+    这种快照过不了存档校验（``script_library.unknown_event_pool``）：正常读档会先判
+    ``broken``，所以编辑期已经拦住了。运行期只剩"快照比库旧/被手改"这一种可能，
+    本用例在**读档那一缝**注入那份过期快照，再走真端点——投影这一层不该抛。
+    """
+    created = _from_create(registry, script_id="three")
+    view = registry.script.save_view()
+    assert view.save is not None
+    snapshot = view.save.script_snapshot
+    stale_snapshot = snapshot.model_copy(
+        update={
+            "event_pools": tuple(
+                pool for pool in snapshot.event_pools if pool.id != "ep.three"
+            )
+        }
+    )
+    stale = replace(
+        view,
+        save=view.save.model_copy(update={"script_snapshot": stale_snapshot}),
+    )
+    monkeypatch.setattr(registry.script, "save_view", lambda: stale)
+
+    status, board = call(registry, "GET", f"/api/script-runs/{created['run_id']}")
+
+    assert status == 200, board
+    room = next(node["room"] for node in board["nodes"] if node["id"] == "unknown")
+    row = room["pool"][0]
+    assert row["room"] is None
+    assert row["weight"] == 7
+    assert row["kind"] == "event_pool"
+    assert row["event_pool"] == "ep.three"
+    assert row["name"] == "（引用不存在的事件池 ep.three）", row["name"]
+    assert row["event_ids"] == []
+    # 其余两源照旧投影：一条坏引用不拖垮整张棋盘。
+    assert [item["room"] for item in room["pool"][1:]] == [
+        "room.inner.win",
+        "room.inner.hold",
+        "room.shop",
+    ]
 
 
 def test_the_catalog_price_reads_the_frozen_table_not_the_local_preset(
@@ -924,6 +2069,69 @@ def test_settling_an_event_node_writes_s_done_and_returns_to_the_board(registry)
     assert body["save"]["status"] == "ok" and body["board"]["revision"] == 2
 
 
+def test_a_pick_skill_option_returns_the_candidates_and_the_pick_completes_the_event(
+    registry,
+) -> None:
+    """M8 票 30 的真端点：``pick_skill`` 回包带候选；选一条后节点推回事件收尾 / 完成。
+
+    候选必须进棋盘载荷（前端画**战斗奖励那张**三选一卡要用它 + ``catalog`` 的目录行）；
+    第二次 ``settle {picks:[id]}`` 才能续跑选项剩下的效果并完成节点。
+    """
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    assert board["pending"]["spec"]["event_id"] == "ev.merchant"
+
+    status, opened = settled(registry, run_id, board["revision"], option=2)
+
+    assert status == 200, opened
+    pick_board = opened["board"]
+    spec = pick_board["pending"]["spec"]
+    assert spec["kind"] == "pick", "三选一挂起：节点还在 pending 里（没结算）"
+    assert (spec["node_room"], spec["event_id"], spec["option"]) == (
+        "room.merchant",
+        "ev.merchant",
+        2,
+    )
+    candidates = spec["candidates"]
+    assert 0 < len(candidates) <= 3, "三张候选（或池空时 0 张）"
+    assert all(candidate in pick_board["catalog"] for candidate in candidates), (
+        "候选的目录行也要下发：三选一卡的卡面数据"
+    )
+    # 事件面在挂起期间仍读得到那条事件（与转化台的同一条读法）。
+    assert [event["id"] for event in _room_of(pick_board, "merchant")["events"]] == [
+        "ev.merchant"
+    ]
+
+    status, done = settled(
+        registry,
+        run_id,
+        pick_board["revision"],
+        picks=[candidates[0]],
+    )
+
+    assert status == 200, done
+    final = done["board"]
+    assert final["pending"] is None, "选完回事件收尾"
+    assert final["run"]["node_status"]["fe1/merchant"] == "completed"
+    assert candidates[0] in final["run"]["backpack"]["slots"], "技能进背包"
+    assert final["run"]["coins"] == 3, "pick 之后的 +3 铜钱在第二次结算里续跑"
+    assert [event["kind"] for event in done["events"]] == ["pick", "coins"], (
+        "三选一的结果 → 选项剩余效果（这个房间没有 on_clear 标签）"
+    )
+    assert done["events"][0]["chosen"] == candidates[0]
+    assert final["available_next"] == ["exit"]
+
+
+def test_a_pick_skill_settle_refuses_a_pick_count_other_than_one(registry) -> None:
+    """真端点也吃同一份校验：不选 / 多选 → 400 + 可读的 ``rule_id``。"""
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    opened = settled(registry, run_id, board["revision"], option=2)[1]["board"]
+
+    status, body = settled(registry, run_id, opened["revision"], picks=[])
+
+    assert status == 400
+    assert body["rule_id"] == "script.settle.pick_count"
+
+
 def test_settling_a_battle_judges_the_outcome_from_the_record_stream(
     registry, runs_dir: Path
 ) -> None:
@@ -954,29 +2162,248 @@ def test_settling_a_battle_judges_the_outcome_from_the_record_stream(
     assert len(list(runs_dir.glob("*.meta.json"))) == 1, "打完的战斗照常留一份录像"
 
 
-def test_a_story_defeat_ends_the_run_and_deletes_both_files(registry, runs_dir: Path) -> None:
+def _troop_seat(session) -> int:
+    """兵座的下标 = 座位表**最后一个**（``compile_battle`` 把它追加在所有座位之后）。"""
+    seats = session.rule_config.pve.seats
+    assert seats[-1].name == "兵", "兵座追加在座位表末尾（spec §7 / compile_battle）"
+    return len(seats) - 1
+
+
+def test_a_fallen_troop_seat_costs_the_troop_on_settle(registry) -> None:
+    """兵阵亡接线（spec §7 / Q27）：服务端从这一场的**记录流**判兵座死没死。
+
+    这条战斗（种子钉住）里兵座被打到 0 体力；结算时 ``SettleOrder.troop_seat_alive=False``
+    ⇒ ``RunState.after_battle`` 扣 1 ⇒ count 0 ⇒ 兵消失（不保留一条 count == 0 的死兵）。
+    判据取自记录流里该座位的 ``hp_change``，不是客户端自报、也不是界面的读数。
+    """
     created = _from_create(registry)
-    entered_body = entered(registry, created["run_id"], "lose", created["revision"])[1]
+    assert created["run"]["troop"]["count"] == 1, "前置：新局带 1 个兵"
+    entered_body = entered(registry, created["run_id"], "win", created["revision"])[1]
     session = registry.get(entered_body["session_id"])
     drive_to_the_end(session)
-    end = session.engine.records[-1]
-    assert end.kind == "game_end" and end.side == "enemy", "限时清剿跨过上限 ⇒ 败"
+
+    assert _troop_seat(session) == len(session.rule_config.pve.seats) - 1
+    assert session.engine.records[-1].side == "ally", "这一场是友方胜（种子钉住）"
+    seat = _troop_seat(session)
+    hp_changes = [
+        record
+        for record in session.records()
+        if getattr(record, "delta_type", None) == "hp_change" and record.seat == seat
+    ]
+    assert [record.after for record in hp_changes] == [0], (
+        "前置：记录流里兵座被打到 0（服务端读的就是这一条）"
+    )
 
     status, body = settled(
         registry,
         created["run_id"],
         entered_body["revision"],
         session_id=entered_body["session_id"],
+        picks=[],
+    )
+    assert status == 200, body
+    assert body["outcome"] == "continue", "赢下来的这一场照常继续（扣兵与胜负是两条账）"
+    assert body["board"]["run"]["troop"] is None, "兵座阵亡 ⇒ count 1 → 0 ⇒ troop 置 None"
+
+
+def test_a_surviving_troop_seat_keeps_the_troop(registry) -> None:
+    """反向半：兵座没挨打（记录流里一条 ``hp_change`` 都没有）⇒ 不扣兵（``None`` 也不扣）。"""
+    created = _from_create(registry, seed=9)
+    entered_body = entered(registry, created["run_id"], "win", created["revision"])[1]
+    session = registry.get(entered_body["session_id"])
+    drive_to_the_end(session)
+
+    seat = _troop_seat(session)
+    assert session.engine.state.players[seat].alive is True
+    assert not [
+        record
+        for record in session.records()
+        if getattr(record, "delta_type", None) == "hp_change" and record.seat == seat
+    ], "前置：这一场兵座没掉过体力"
+
+    status, body = settled(
+        registry,
+        created["run_id"],
+        entered_body["revision"],
+        session_id=entered_body["session_id"],
+        picks=[],
+    )
+    assert status == 200, body
+    assert body["board"]["run"]["troop"] == {
+        "count": 1,
+        "hp_max": 1,
+        "start_hand": 2,
+        "armor": 0,
+        "skills": [],
+    }, "没阵亡 ⇒ 兵原样留着"
+
+
+def test_an_event_battle_opens_a_session_and_resumes_the_event_on_a_win(registry) -> None:
+    """事件内战斗（M8 票 12 的中间态；票 13 接线）：不新起一条并行的状态机。
+
+    结算带 ``start_battle`` 的事件选项 ⇒ ``pending.spec`` 换成那场战斗（票 12 的中间态，仍
+    ``kind == "battle"``），并**当场回 session_id**（与进战斗节点同一条 ``_start_battle``）；
+    赢回来 ⇒ 交回事件续跑 ``remaining``、落事件房的 ``on_clear``、节点 completed。
+    """
+    created = _from_create(registry, script_id="fight")
+    entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    assert entry["pending"]["spec"]["event_id"] == "ev.fight", "前置：抽到的是转战斗的那条事件"
+
+    status, started = settled(registry, created["run_id"], entry["revision"], option=0)
+    assert status == 200, started
+    assert started["events"] == [
+        {"kind": "battle_started", "battle": "room.inner.win", "option": 0}
+    ], "这一拍只报「从事件转进了战斗」，节点不结算"
+    spec = started["board"]["pending"]["spec"]
+    assert spec["kind"] == "battle", "「打」这一侧与房间战同形：网页层不为它分叉"
+    assert (spec["node_room"], spec["battle"], spec["event_id"], spec["option"]) == (
+        "room.event.fight",
+        "room.inner.win",
+        "ev.fight",
+        0,
+    ), "续跑点全填（回哪间事件房 / 打哪间战斗房 / 哪条事件的哪个选项）"
+    assert [effect["kind"] for effect in spec["remaining"]] == ["coins"], (
+        "start_battle 之后的那半截效果先不执行，等胜负（输则丢弃）"
+    )
+    session_id = started["board"]["session_id"]
+    assert session_id, "事件内战斗也要起会话（否则网页层没法打这一场）"
+
+    session = registry.get(session_id)
+    drive_to_the_end(session)
+    assert session.engine.records[-1].side == "ally", "这一场是友方胜（survive_rounds(1)）"
+
+    status, done = settled(
+        registry,
+        created["run_id"],
+        started["board"]["revision"],
+        session_id=session_id,
+        picks=[],
+    )
+    assert status == 200, done
+    board = done["board"]
+    assert board["pending"] is None, "赢回来 ⇒ 事件收尾，不留 pending"
+    assert board["run"]["node_status"]["f1/entry"] == "completed"
+    assert board["run"]["flags"] == ["flag.fight_done"], "事件房的 on_clear 照落"
+    assert board["run"]["coins"] == 2 + 3, "模板奖励 +2，续跑的 remaining +3"
+    assert board["available_next"] == ["exit"], "校验通过 ⇒ 同一节点走完，下一格是出口"
+    with pytest.raises(KeyError):
+        registry.get(session_id)
+
+
+def test_the_event_battle_replies_route_the_client_to_the_table_and_back_to_the_event_face(
+    registry,
+) -> None:
+    """事件内战斗的两份回包就是客户端路线的**全部判据**（M8 票 16：前端不另存状态机）。
+
+    - 事件选项的结算回包 `board.session_id` 非空（票 13 的当场起会话）⇒ 与进战斗节点
+      **同一条** `scriptBattleEnter` 换到牌桌；
+    - 打完那一拍的回包 `session_id` 为空、`pending` 不是战斗 ⇒ 结果弹窗的「回棋盘」落在
+      事件面 / 棋盘，**不会**再长出一个「结算（三选一）」的房间战面（那条路只属于房间战）。
+
+    这里只走真端点：客户端那两处分支按票面「不能断言的保持最小且显眼」处理，不在这里
+    假装能模拟浏览器。
+    """
+    created = _from_create(registry, script_id="fight")
+    entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    status, started = settled(registry, created["run_id"], entry["revision"], option=0)
+    assert status == 200, started
+    opened = started["board"]
+    assert opened["session_id"], "第一份回包必须带会话：客户端据此换牌桌"
+    spec = opened["pending"]["spec"]
+    assert spec["kind"] == "battle"
+    assert spec["node_room"] == "room.event.fight", (
+        "事件里的战斗只有这个字段与房间战不同（客户端按它选收尾那条路）"
+    )
+
+    session = registry.get(opened["session_id"])
+    drive_to_the_end(session)
+    status, done = settled(
+        registry,
+        created["run_id"],
+        opened["revision"],
+        session_id=opened["session_id"],
+        picks=[],
+    )
+    assert status == 200, done
+    board = done["board"]
+    assert board["session_id"] is None, "打完回来的回包不再带会话：这一场已经从牌桌收走"
+    assert board["pending"] is None or board["pending"]["spec"]["kind"] != "battle", (
+        "回包停在事件面 / 棋盘，不是「待结算的房间战」"
+    )
+    assert board["run"]["node_status"]["f1/entry"] == "completed"
+
+
+def _defeat(registry, board: dict, node_id: str) -> dict:
+    """进 ``node_id``、把那一场打到敌军胜、再结算（胜负仍由服务端从记录流判）。
+
+    ``won=True`` 是**故意**的客户端自报：服务端不看它（与票 04 §3.4 同一条纪律）。
+    """
+    entered_body = entered(registry, board["run_id"], node_id, board["revision"])[1]
+    session = registry.get(entered_body["session_id"])
+    drive_to_the_end(session)
+    end = session.engine.records[-1]
+    assert end.kind == "game_end" and end.side == "enemy", f"{node_id}：这一场是敌军胜"
+    status, body = settled(
+        registry,
+        board["run_id"],
+        entered_body["revision"],
+        session_id=entered_body["session_id"],
         won=True,
         picks=[],
     )
-
     assert status == 200, body
-    assert body["outcome"] == "failed", "服务端判败 ⇒ 客户端的 won=True 被忽略"
-    assert body["board"] is None
-    assert body["save"]["status"] == "missing"
-    assert not save_path(runs_dir).exists(), "失败即删主档"
+    return body
+
+
+def test_a_story_defeat_ends_the_run_and_deletes_both_files(
+    registry, runs_dir: Path
+) -> None:
+    """M8 失败阶梯（ADR-033）：**这一条把 M7 的「剧情战败 = 整轮结束并删两份文件」改写掉**。
+
+    剧情战败 ⇒ **只关掉那个节点** + 扣 ``min(20, coins // 2)`` + 士气 −2，存档仍在；
+    精英战败的 −3 把士气打到 0 才整轮结束（``morale_loss``）并删两份文件。
+    顺序钉死：关节点 → 扣钱 → 扣士气 → 判终局（spec §1）。
+
+    函数名沿用 M7 那一版（票 06 / 票 11 的 ``## Answer`` 引用的就是这个名字）；
+    它断的东西反过来：**战败本身不删档**，只有士气归零那一半才删。
+    """
+    created = _from_create(registry, script_id="ladder")
+    event = entered(registry, created["run_id"], "event", created["revision"])[1]
+    with_coins = settled(registry, created["run_id"], event["revision"], option=0)[1]
+    assert with_coins["board"]["run"]["coins"] == 2, "前置：ev.village 的「收下」+2 铜钱"
+
+    defeated = _defeat(registry, with_coins["board"], "story_lose")
+    assert defeated["outcome"] == "continue", "剧情战败不再整轮结束（M8 阶梯）"
+    assert defeated["events"] == [
+        {"kind": "node_closed", "node_id": "k1/story_lose"},
+        {"kind": "coins_lost", "amount": 1},
+        {"kind": "morale", "amount": -2, "reason": "defeat"},
+    ], "先关节点、再扣钱、再扣士气（每条都要落在事件序列里）"
+    board = defeated["board"]
+    assert board["run"]["node_status"] == {
+        "k1/event": "completed",
+        "k1/story_lose": "closed",
+    }, "战败 = 那一格关闭（不可重打），不是整轮结束"
+    assert (board["run"]["coins"], board["run"]["morale"]) == (1, 1)
+    assert board["available_next"] == ["elite_lose"], "战败之后仍从战败节点往前走"
+    assert board["save"]["status"] == "ok", "存档仍在"
+    assert save_path(runs_dir).exists() and backup_path(runs_dir).exists(), (
+        "只有士气归零 / Boss 败 / 无路才删档"
+    )
+
+    elite = _defeat(registry, board, "elite_lose")
+    assert elite["outcome"] == "failed", "精英战 −3 ⇒ 士气 1 → 0 ⇒ 整轮结束（spec §5）"
+    assert elite["events"] == [
+        {"kind": "node_closed", "node_id": "k1/elite_lose"},
+        # ``amount`` 记的是**实际**变化量（1 → 0，夹在 0 上；声明值是 -3）。
+        {"kind": "morale", "amount": -1, "reason": "elite_defeat"},
+        {"kind": "run_ended", "reason": "morale_loss"},
+    ], "铜钱 1 // 2 = 0 ⇒ 没有扣钱那一条；士气归零追加终局"
+    assert elite["board"] is None
+    assert elite["save"]["status"] == "missing"
+    assert not save_path(runs_dir).exists(), "士气归零 ⇒ 删主档"
     assert not backup_path(runs_dir).exists(), "连 .bak 一起删"
+    assert call(registry, "GET", "/api/script-save")[1]["status"] == "missing"
 
 
 def test_the_last_exit_node_clears_the_run_and_deletes_the_save(registry, runs_dir: Path) -> None:
@@ -1267,6 +2694,46 @@ def test_a_broken_save_can_still_be_discarded(registry, runs_dir: Path) -> None:
     assert not save_path(runs_dir).exists()
 
 
+def test_an_old_user_library_is_a_400_and_the_builtin_clone_recovers(
+    registry, runs_dir: Path
+) -> None:
+    """spec §11 / 票 08 的出口：旧用户库（schema 1）**报错不静默**，且能一键克隆内置库重来。
+
+    运行期读库是严格档：旧库的 400 点名库头版本那一格（``loc`` + 稳定 ``rule_id``）；
+    ``POST /api/script-library/import-builtin`` 把只读内置库克隆成用户库（旧库连模型都建不出来，
+    故这条出口不要 ``expected_revision``），之后新局照常可建。红字与按钮的版式归票 09；
+    这一条只钉端点真的救得回来。
+    """
+    (runs_dir / "script-library.json").write_text(
+        json.dumps(
+            library()
+            .model_copy(update={"script_schema_version": 1})
+            .model_dump(mode="json"),
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    status, body = create(registry)
+    assert status == 400, body
+    assert "/script_schema_version" in body["error"], "红字要指到库头版本那一格（loc）"
+    assert "version.unknown" in body["error"], "稳定 rule_id：日志 / 报 issue 用它"
+    assert not save_path(runs_dir).exists(), "400 不落盘"
+
+    status, recovered = call(
+        registry, "POST", "/api/script-library/import-builtin", {}
+    )
+    assert status == 200, recovered
+    assert recovered["library"]["script_schema_version"] == 2
+    assert [script["id"] for script in recovered["library"]["scripts"]] == ["huangjin"]
+    assert recovered["errors"] == []
+
+    status, board = create(registry, script_id="huangjin")
+    assert status == 200, board
+    assert board["script"]["id"] == "huangjin"
+    assert board["save"]["status"] == "ok"
+
+
 # ---------------------------------------------------------------------------
 # H. 锁表：有档时本地预设改了也不影响本轮；删档后按本地预设
 # ---------------------------------------------------------------------------
@@ -1333,7 +2800,9 @@ def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: 
 
     status, body = call(registry, "GET", "/api/skill-catalog")
     assert status == 200
-    assert list(body) == ["skills"], f"回包形状只有 skills 一个键：{sorted(body)}"
+    assert sorted(body) == ["non_hero_skill_names", "skills"], (
+        "回包两个键：229 行武将技能 + 非武将技能显示名（M8 票 13；JSON 键序由序列化定）"
+    )
     assert isinstance(body["skills"], list) and len(body["skills"]) == 229
     assert all(isinstance(row, dict) and row.get("id") for row in body["skills"])
     assert sorted(path.name for path in runs_dir.iterdir()) == before, "GET 不许写盘"
@@ -1570,3 +3039,56 @@ def test_unknown_ids_and_illegal_rarities_are_400_and_nothing_is_written(
     assert status == 400
 
     assert not presets.exists(), "被拒的保存不得留下文件"
+
+
+# ---------------------------------------------------------------------------
+# M8 票 34：载荷 ``run.tags`` 与进节点的 ``tag_events``（ADR-037）
+#
+# 与 ``run.relics`` 同姿态的**只读投影**：只下发"当前真的持有、且有规则"的标签，未获得的标签
+# 一条都不漏；顺序 = 库里的规则顺序。``tag_events`` 是"刚才触发了什么"的一次性回执，前端只印
+# 服务端给的 ``applied``（票 35 的标签栏与提示行读这两个键）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_board_carries_the_held_tags_and_the_entry_receipts(registry) -> None:
+    """进商店那一拍：``run.tags`` 只列留下的标签，``tag_events`` 给两条触发回执。"""
+    created = _from_create(registry, script_id="tags")
+    fresh = call(registry, "GET", f"/api/script-runs/{created['run_id']}")[1]
+    assert fresh["run"]["tags"] == [], "新局没有标签"
+    assert fresh["tag_events"] == [], "还没进过任何节点：没有回执"
+
+    entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    done = settled(registry, entry["run_id"], entry["revision"], option=0)[1]
+    board = entered(
+        registry, entry["run_id"], "shop", done["board"]["revision"]
+    )[1]
+
+    # 规则顺序 = 宝券在前、收据在后；宝券被消耗（所以不在标签栏里），收据留着。
+    assert board["run"]["tags"] == [
+        {"id": "tag.receipt", "name": "收据", "text": "进入商店 +2 铜钱"}
+    ], "只列当前持有的标签（未获得 / 已消耗的不出现）"
+    assert board["run"]["coins"] == 2
+
+    events = board["tag_events"]
+    assert [row["tag"] for row in events] == ["flag.baoquan", "flag.receipt"]
+    assert all(set(row) == {"tag", "name", "text", "applied"} for row in events), (
+        f"回执的形状固定四个键：{events}"
+    )
+    assert events[0]["name"] == "宝券"
+    assert events[0]["text"] == "进入商店时消耗：随机获得一件商品"
+    assert events[0]["applied"] == [
+        f"获得遗物 {board['run']['relics'][0]}",
+        "消耗标签 宝券",
+    ], "applied 是服务端算的摘要（含实际抽到的那件遗物与消耗）"
+    assert events[1]["applied"] == ["铜钱 +2"], "不消耗的标签只报它兑现了什么"
+
+    # 整备面 / 摘要读的是同一份载荷的 ``run`` 块（前端不另算一份标签栏）。
+    assert board["save"]["summary"]["script_id"] == "tags"
+
+
+def test_a_board_without_any_fired_tag_reports_an_empty_receipt(registry) -> None:
+    """没开火的进入（新局 / 没有标签的房间）⇒ ``tag_events`` 是空表，不是缺键。"""
+    board = _board_of(registry, script_id="probe")
+
+    assert board["tag_events"] == []
+    assert board["run"]["tags"] == []

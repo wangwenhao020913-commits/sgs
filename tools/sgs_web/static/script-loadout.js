@@ -35,6 +35,9 @@ const SCRIPT_LOADOUT_ROWS = 3;
 /** 遗物栏上限（服务端 `MAX_RELICS`）。 */
 const SCRIPT_RELIC_SLOTS = 6;
 
+/** 转化台的投入槽数（服务端 `CONVERT_PICK_COUNT`；spec §6：3 条技能换 1 条）。 */
+const SCRIPT_CONVERT_PICK_COUNT = 3;
+
 /** 一件东西的类别标签（id → 中文只住显示层；类别本身由服务端 `catalog[id].kind` 给）。 */
 const SCRIPT_ITEM_KIND_LABELS = { skill: "技能", relic: "遗物" };
 
@@ -47,11 +50,17 @@ const SCRIPT_COIN_REASON_LABELS = {
   convert: "折价",
 };
 
-/** 整轮结束的三种原因（服务端 `RunEnded.reason`）→ 结果页的标题。 */
+/** 整轮结束的原因（服务端 `RunEnded.reason`）→ 结果页的标题。
+ *
+ * M8 失败阶梯（ADR-033）：`story_loss` 仍留在服务端封闭集里给旧文案读，但 M8 不再产生它；
+ * 今天的四种终局是 通关 / Boss 战败 / 士气归零 / 前路断绝。
+ */
 const SCRIPT_RUN_END_LABELS = {
   cleared: "通关",
   story_loss: "剧情战败（整轮结束）",
   boss_loss: "Boss 战败（整轮结束）",
+  morale_loss: "士气归零（整轮结束）",
+  no_path: "前路断绝（整轮结束）",
 };
 
 /* ---------------------------------------------------------------- 状态 */
@@ -71,6 +80,12 @@ function scriptLoadoutState() {
       cart: [],
       flow: null,
       revealOpen: false,
+      // M8 票 09：转化台的本地态。`convertPicks` = 已点进 3 个槽的技能（结算时才提交）；
+      // `convertBack` = 「取消」之后正在回看事件选项（服务端 pending 已是 ConvertSpec，
+      // 回看是纯显示，不撤销任何东西）；`lastEventId` = 开台前选的那条事件（回看用）。
+      convertPicks: [],
+      convertBack: false,
+      lastEventId: null,
     };
   }
   return state.script.loadout;
@@ -84,6 +99,9 @@ function scriptLoadoutResetNodeState() {
   loot.cart = [];
   loot.flow = null;
   loot.revealOpen = false;
+  loot.convertPicks = [];
+  loot.convertBack = false;
+  loot.lastEventId = null;
   return loot;
 }
 
@@ -204,6 +222,125 @@ function scriptLoadoutRelics() {
   return ((run && run.relics) || []).slice();
 }
 
+/** 遗物**显示名**列表（棋盘体 `run.relic_names`，票 13 下发；顺序与 `run.relics` 同）。
+ *
+ * 缺列（老载荷 / 单测进料）⇒ 空数组：调用方退回目录行 / 原样 id，不编名字。两栏的
+ * 显示名真源是服务端（`sgs_web.display.non_hero_skill_name`），前端不查第二张表。
+ */
+function scriptLoadoutRelicNames() {
+  const run = scriptLoadoutRun();
+  const names = (run && run.relic_names) || [];
+  return Array.isArray(names) ? names.map((name) => String(name)) : [];
+}
+
+/** **剧本级**副本全局技能的名字（棋盘体 `run.global_skill_names`，顺序 = `Script.global_skills`）。
+ *
+ * spec §10：棋盘右侧只显示名字；名字是作者内容（`GlobalSkill.name`），服务端已经翻好，前端
+ * 原样印。今天不显示生效侧 / 三档数值——那是房间级引用与编译期求值的事，不是这一栏的内容。
+ */
+function scriptLoadoutGlobalSkillNames() {
+  const run = scriptLoadoutRun();
+  const names = (run && run.global_skill_names) || [];
+  return Array.isArray(names) ? names.map((name) => String(name)) : [];
+}
+
+/** **整备面**的副本全局技能行（票 28：名字 + 说明，与普通技能同形）。
+ *
+ * 读棋盘体 `run.global_skills`（`[{id, name, desc}]`，顺序 = `Script.global_skills`）；
+ * 说明是服务端按库实体算好的那句，前端不查目录、不写第二份文案——这些技能不在技能目录里，
+ * 故行上也不挂 `data-skill`（浮层只认目录行）。
+ */
+function scriptLoadoutGlobalSkills() {
+  const run = scriptLoadoutRun();
+  const rows = (run && run.global_skills) || [];
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((row) => ({
+      id: row && row.id ? String(row.id) : "",
+      name: row && row.name ? String(row.name) : "",
+      desc: row && row.desc ? String(row.desc) : "",
+    }))
+    .filter((row) => row.name);
+}
+
+/** **标签栏**的行（棋盘体 `run.tags`，票 34 下发）：`[{id, name, text}]`，顺序 = 库里规则顺序。
+ *
+ * 与 `scriptLoadoutRelicNames` 同姿态：判据全在服务端（只列当前持有、且**有规则**的标签），
+ * 前端不查库、不猜哪些 flag 算标签。`text` 是作者写的**悬停说明**（整备面 / 角色详情页用）。
+ */
+function scriptLoadoutTags() {
+  const run = scriptLoadoutRun();
+  const rows = (run && run.tags) || [];
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((row) => ({
+      id: row && row.id ? String(row.id) : "",
+      // 显示名是作者内容（`TagRule.name`）；空名退回服务端下发的 id（与遗物栏同一条兜底）。
+      name: row && (row.name || row.id) ? String(row.name || row.id) : "",
+      text: row && row.text ? String(row.text) : "",
+    }))
+    .filter((row) => row.name);
+}
+
+/** 进节点的**标签回执**那一句（M8 票 35 / ADR-037）：只印服务端给的 `tag_events` 摘要。
+ *
+ * 一条 = `{tag, name, text, applied[]}`；这里只把 `name` 与 `applied` 的**原话**按「；」连起来，
+ * **不认效果种类**、不重算数值（`applied` 就是服务端算好的回执摘要）。空数组 ⇒ `""`。
+ */
+function scriptLoadoutTagReceipt() {
+  const board = scriptLoadoutBoard();
+  const events = (board && board.tag_events) || [];
+  if (!Array.isArray(events)) return "";
+  const rows = events.map((event) => {
+    const name = String((event && event.name) || (event && event.tag) || "");
+    const applied = Array.isArray(event && event.applied) ? event.applied.map(String) : [];
+    const detail = applied.filter(Boolean).join("、");
+    return name ? (detail ? `${name}：${detail}` : name) : detail;
+  }).filter(Boolean);
+  return rows.join("；");
+}
+
+/** 把标签回执挂到**棋盘提示行**（`#script-board-hint`）：棋盘先写"现在该做什么"，
+ *  这里只**追加**一句「标签：…」。
+ *
+ *  幂等：同一句已经在行里就不追加（`script-board.js:scriptBoardRender` 每一拍都会先把提示行
+ *  重写，故这里不靠游标记账，重复 sync 也不会叠加）。
+ */
+function scriptLoadoutTagReceiptHint() {
+  const receipt = scriptLoadoutTagReceipt();
+  const node = $("script-board-hint");
+  if (!receipt || !node) return null;
+  const suffix = `标签：${receipt}`;
+  const current = String(node.textContent || "");
+  if (current.includes(suffix)) return suffix;
+  node.textContent = current ? `${current} · ${suffix}` : suffix;
+  return suffix;
+}
+
+/** 整备面的一格标签（M8 票 35）：名字一行 + **悬停说明**（`title` 与 `data-tag-desc` 挂
+ *  同一份作者文案 `text`；不铺第二行文字，版式不随说明长短变）。 */
+function scriptLoadoutTagCell(row, index) {
+  const entry = row || {};
+  const cell = scriptNode("div", "script-tag", String(entry.name || ""));
+  cell.setAttribute("data-tag-slot", String(index));
+  cell.setAttribute("data-tag-id", String(entry.id || ""));
+  cell.setAttribute("data-tag-desc", String(entry.text || ""));
+  cell.setAttribute("title", String(entry.text || ""));
+  return cell;
+}
+
+/** 兵那一行读数（spec §5 / §7）：`数量`（没有兵 ⇒ 「无」）。
+ *
+ * 数量 = 还能补几次；属性（体力 / 起手 / 护甲 / 技能）不塞进 HUD 的这一行——HUD 只回答
+ * 「现在还有几个兵」，属性由事件与战斗决定。
+ */
+function scriptTroopText() {
+  const run = scriptLoadoutRun();
+  const troop = run && run.troop;
+  if (!troop) return "无";
+  return String(Number(troop.count) || 0);
+}
+
 /** 背包满没满（服务端 24 格全非空；"选择将折成铜钱"的显示判据）。 */
 function scriptBackpackFull() {
   return scriptLoadoutSlots().every((skillId) => Boolean(skillId));
@@ -319,7 +456,17 @@ function scriptLoadoutRender() {
       grid.innerHTML = "";
     }
     if (relicsBox) relicsBox.innerHTML = "";
-    const blank = ["script-loadout-coins", "script-loadout-backpack", "script-loadout-relic-count"];
+    const globalsBox = $("script-loadout-globals");
+    if (globalsBox) globalsBox.innerHTML = "";
+    const tagsBox = $("script-loadout-tags");
+    if (tagsBox) tagsBox.innerHTML = "";
+    const blank = [
+      "script-loadout-coins",
+      "script-loadout-morale",
+      "script-loadout-troop",
+      "script-loadout-backpack",
+      "script-loadout-relic-count",
+    ];
     for (const id of blank) {
       const node = $(id);
       if (node) node.textContent = "";
@@ -337,6 +484,13 @@ function scriptLoadoutRender() {
 
   const coinsNode = $("script-loadout-coins");
   if (coinsNode) coinsNode.textContent = `铜钱 ${coins}`;
+  // M8 spec §5：整备面也显示士气（当前-上限）与兵（数量）——与棋盘 HUD 同一份 `run` 投影。
+  const moraleNode = $("script-loadout-morale");
+  if (moraleNode) {
+    moraleNode.textContent = `士气 ${Number(run.morale) || 0}/${Number(run.morale_cap) || 0}`;
+  }
+  const troopNode = $("script-loadout-troop");
+  if (troopNode) troopNode.textContent = `兵 ${scriptTroopText()}`;
   const countNode = $("script-loadout-backpack");
   if (countNode) {
     countNode.textContent = scriptBackpackFull()
@@ -363,9 +517,11 @@ function scriptLoadoutRender() {
   }
   if (relicsBox) {
     relicsBox.innerHTML = "";
+    const relicNames = scriptLoadoutRelicNames();
     for (let index = 0; index < SCRIPT_RELIC_SLOTS; index += 1) {
       const relicId = relics[index] || null;
-      const cell = scriptNode("div", "script-relic", relicId ? scriptItemRow(relicId).name : "空");
+      const cell = scriptNode("div", "script-relic",
+        relicId ? String(relicNames[index] || scriptItemRow(relicId).name) : "空");
       cell.setAttribute("data-relic-slot", String(index));
       if (relicId) cell.setAttribute("data-relic-id", String(relicId));
       // 票 06：遗物格也是浮层宿主（服务端目录行里遗物同样有裁过的 `desc`）。
@@ -373,6 +529,37 @@ function scriptLoadoutRender() {
       else cell.setAttribute("data-empty", "1");
       relicsBox.appendChild(cell);
     }
+  }
+  const globalsBox = $("script-loadout-globals");
+  if (globalsBox) {
+    // M8 票 28：剧本级副本全局技能单独一组，每行 = **名字 + 说明**（说明用次要色）。
+    globalsBox.innerHTML = "";
+    const globals = scriptLoadoutGlobalSkills();
+    if (!globals.length) {
+      const empty = scriptNode("div", "script-global", "这一轮没有副本全局技能。");
+      empty.setAttribute("data-empty", "1");
+      globalsBox.appendChild(empty);
+    }
+    globals.forEach((row, index) => {
+      const cell = scriptNode("div", "script-global");
+      cell.appendChild(scriptNode("div", "script-global-name", row.name));
+      cell.appendChild(scriptNode("div", "script-global-desc", row.desc));
+      cell.setAttribute("data-global-slot", String(index));
+      globalsBox.appendChild(cell);
+    });
+  }
+  const tagsBox = $("script-loadout-tags");
+  if (tagsBox) {
+    // M8 票 35：标签栏单独一组，每格 = **名字 + 悬停说明**（说明住 `title` 与
+    // `data-tag-desc`，不铺第二行文字 ⇒ 版式不随说明长短变）。判据全在服务端 `run.tags`。
+    tagsBox.innerHTML = "";
+    const tags = scriptLoadoutTags();
+    if (!tags.length) {
+      const empty = scriptNode("div", "script-tag", "这一轮没有标签。");
+      empty.setAttribute("data-empty", "1");
+      tagsBox.appendChild(empty);
+    }
+    tags.forEach((row, index) => tagsBox.appendChild(scriptLoadoutTagCell(row, index)));
   }
   const relicHint = $("script-loadout-relic-hint");
   if (relicHint) {
@@ -561,6 +748,17 @@ function scriptFlowKind(spec) {
   return (inner && inner.kind) || null;
 }
 
+/** 「X 选一」的 X：读事件效果上的 `count`（服务端数据门已钉 1 ~ 10，缺省 3）。
+ *
+ *  界面只负责把它印出来（「N 选一」）；候选张数的**事实**是服务端抽好的
+ *  `pending.spec.candidates`，两者在池子不足时可能不同——可见的卡按候选行数说（见
+ *  `scriptPickDialogTitle`），事件面这一行按作者填的 X 说。
+ */
+function scriptPickCount(effect) {
+  const count = Number((effect || {}).count);
+  return Number.isFinite(count) && count >= 1 ? Math.floor(count) : 3;
+}
+
 /** 事件房的**抽中**那条事件（`room.events` 是作者候选，`spec.event_id` 才是抽出来的）。 */
 function scriptFaceEvent(spec, room) {
   const events = (room && room.events) || [];
@@ -577,7 +775,22 @@ function scriptFaceEffectText(effect) {
   }
   if (value.kind === "set_flags") return `设置标签：${(value.flags || []).join("、")}`;
   if (value.kind === "grant_skill") return `获得技能：${scriptItemRow(value.skill).name}`;
-  if (value.kind === "grant_relic") return `获得遗物：${scriptItemRow(value.relic).name}`;
+  // 票 33：`grant_relic` 不写 id = 随机（服务端从未拥有的里抽）；这时没有名字可印。
+  if (value.kind === "grant_relic") {
+    return value.relic
+      ? `获得遗物：${scriptItemRow(value.relic).name}`
+      : "获得遗物：随机一件（从未拥有的里抽）";
+  }
+  // M8 票 30：两条新事件效果（兵数量 / 技能选择）也要在事件面上可读。
+  if (value.kind === "troop_count") {
+    const delta = Number(value.delta) || 0;
+    return `兵 ${delta >= 0 ? "+" : "−"}${Math.abs(delta)}`;
+  }
+  // 票 33：文案是「N 选一」——N 读事件里填的 `count`（缺省 3），不是写死的"三选一"。
+  if (value.kind === "pick_skill") {
+    const count = scriptPickCount(value);
+    return `${count} 选一：${count === 1 ? "直接拿这一条" : "挑一条技能"}`;
+  }
   return String(value.kind || "未知后果");
 }
 
@@ -586,15 +799,24 @@ function scriptFaceRequirementText(option) {
   return scriptGraphEdgeLabel({ requires: (option && option.requires) || {} });
 }
 
-/** 画事件面：事件全文 + 选项（条件与后果逐条写出来）。点选项 = 这一问的答案。 */
-function scriptFaceRenderEvent(spec) {
+/** 画事件面：事件全文 + 选项（条件与后果逐条写出来）。点选项 = 这一问的答案。
+ *
+ * `options.readOnly`（M8 票 09）：转化台开台之后「取消」回到这里只是**回看**——选项一律
+ * 置灰、不接点击（服务端这一步已经是 ConvertSpec，再选一次选项会 400）。
+ *
+ * M8 票 14：条件读整份 `RunState` 的判据在服务端（`requirement_unmet_reason`），载荷把
+ * 结论下发成每个选项的 `disabled` + `disabled_reason`；这里**只印**——前端不重算四个下限，
+ * 原因文案也只有服务端那一份。
+ */
+function scriptFaceRenderEvent(spec, options) {
+  const readOnly = Boolean(options && options.readOnly);
   const room = scriptLoadoutInnerRoom();
   const event = scriptFaceEvent(spec, room);
   const parts = scriptFaceClear();
   const title = $("script-face-title");
   if (title) title.textContent = (event && event.name) || spec.event_id || "事件";
   const meta = $("script-face-meta");
-  if (meta) meta.textContent = `事件 · 房间「${(room && room.name) || ""}」`;
+  if (meta) meta.textContent = (options && options.meta) || `事件 · 房间「${(room && room.name) || ""}」`;
   const text = $("script-face-text");
   if (text) {
     text.hidden = false;
@@ -605,12 +827,24 @@ function scriptFaceRenderEvent(spec) {
     parts.list.appendChild(scriptNode("div", "script-face-row", "房间里没有这次抽出的事件。"));
     return null;
   }
+  if (options && options.note) {
+    const note = scriptNode("div", "script-face-note", options.note);
+    note.setAttribute("data-readonly", "1");
+    parts.list.appendChild(note);
+  }
   (event.options || []).forEach((option, index) => {
     const row = scriptDataButton("script-face-row", { "data-option": index }, "");
     row.appendChild(scriptNode("span", "script-face-item", option.text || `选项 ${index + 1}`));
     const requires = scriptFaceRequirementText(option);
-    // 条件只**写出来**，置不置灰不归前端判（服务端 `requirement_met` 说了算）。
+    // 条件（`flags` / `not_flags`）只**写出来**；四个下限的判定与灰显原因是服务端的值。
     if (requires) row.appendChild(scriptNode("span", "script-face-req", requires));
+    // 票 14：`disabled` / `disabled_reason` 与结算校验同一个判据产出——只印，不判。
+    const greyed = Boolean(option.disabled);
+    const greyReason = String(option.disabled_reason || "");
+    if (greyed) {
+      row.setAttribute("data-disabled", "1");
+      if (greyReason) row.appendChild(scriptNode("span", "script-face-req", greyReason));
+    }
     for (const effect of option.effects || []) {
       const note = scriptNode("span", "script-face-note", scriptFaceEffectText(effect));
       // 票 06：**给技能 / 给遗物**的那条后果是浮层宿主（"事件后果行"这一面）；
@@ -620,7 +854,12 @@ function scriptFaceRenderEvent(spec) {
       if (granted) note.setAttribute("data-skill", String(granted));
       row.appendChild(note);
     }
-    row.addEventListener("click", () => scriptFaceChooseEvent(index));
+    if (readOnly || greyed) {
+      row.disabled = true; // 回看面本来就点不动；条件不满足同样不接点击
+      if (readOnly) row.setAttribute("data-readonly", "1");
+    } else {
+      row.addEventListener("click", () => scriptFaceChooseEvent(index));
+    }
     parts.list.appendChild(row);
   });
   return null;
@@ -723,21 +962,332 @@ function scriptFaceRenderReveal(spec) {
   return null;
 }
 
+/* ---------------------------------------------------- 转化台（M8 票 06 的 pending） */
+
+/** 转化台的五条判定（spec §6）：**照服务端的顺序写**，界面不另立一套措辞。
+ *
+ * 结算是唯一判据（`settle._settle_convert` + `rewards.convert_target`）；这里是给玩家读的
+ * 同一段规则，所以顺序 / 分支逐条对应，不做简化合并。文案里不用 Markdown（`textContent`
+ * 原样印，星号会变成字面量）。
+ */
+const SCRIPT_CONVERT_RULES = [
+  "三条「同势力」⇒ 从该势力已启用技能里抽一条（稀有度 ≥ 投入的最高档）。",
+  "三条「同稀有度」⇒ 抽比它高一档的技能（不限势力）。",
+  "两条都满足 ⇒ 两个都生效：同势力、且恰好高一档。",
+  "都不齐全 / 池子空 ⇒ 折铜钱 floor(Σ 稀有度价 × 0.5) ~ floor(Σ × 1.25)（下限 1）。",
+  "没有拥有者势力的技能（NPC / 装备 / 遗物）不可投入；被拿走的三条从背包里消失。",
+];
+
+/** 铜钱预览：`[floor(Σ×0.5), floor(Σ×1.25)]`，下限 1。
+ *
+ * Σ = 投入那三条在目录行里的价格之和（服务端 `_catalog_item`：技能价 = 它的稀有度价，
+ * 与结算侧 `rewards._convert_price` 读的是同一张稀有度价表；前端**不查价表、不按稀有度乘价**，
+ * 只把服务端下发的 `catalog[id].price` 加起来）。**只有这两步乘除住在前端**，因为三条投入是
+ * 玩家在本地点的；常数 0.5 / 1.25 与取整口径逐字取自 spec §6.5（服务端 `convert_coin_range`
+ * 同式），不另写一份档位表——真结算仍由服务端抽定因子，预览不会改变它。
+ */
+function scriptConvertCoinRange(picks) {
+  const catalog = scriptLoadoutCatalog();
+  const total = (picks || []).reduce((sum, skillId) => {
+    const row = scriptItemRow(skillId, catalog);
+    return sum + (Number.isInteger(row.price) ? row.price : 0);
+  }, 0);
+  return {
+    total,
+    min: Math.max(1, Math.floor(total / 2)),
+    max: Math.max(1, Math.floor((total * 5) / 4)),
+  };
+}
+
+/** 转化台的 3 个投入槽：点已填的槽 = 取回（再点右边的背包行可以换一条）。 */
+function scriptConvertSlot(index, skillId) {
+  const slot = scriptDataButton("script-convert-slot", {
+    "data-slot": String(index),
+    "data-skill-id": skillId || "",
+    "data-empty": skillId ? "" : "1",
+  }, "");
+  if (skillId) {
+    const row = scriptItemRow(skillId);
+    slot.appendChild(scriptNode("span", "script-convert-slot-name", row.name));
+    slot.appendChild(scriptNode("span", "script-convert-slot-owner", row.owner || "（无拥有者）"));
+    slot.addEventListener("click", () => scriptConvertToggle(skillId));
+  } else {
+    slot.appendChild(scriptNode("span", "script-convert-slot-name", "空"));
+  }
+  return slot;
+}
+
+/** 画转化台（spec §6 / 裁定 Q30）：3 个技能槽 + 右箭头 + 1 个问号结果槽，规则与预览在槽下。
+ *
+ * 背包里一条一行（**出战中**的先标出来——选中它要二次确认）；已拥有势力的判断只是提示：
+ * 真正的拒绝在结算端点（`script.settle.convert_pick_without_kingdom`）。
+ */
+function scriptFaceRenderConvert(spec) {
+  const room = scriptLoadoutInnerRoom();
+  const parts = scriptFaceClear();
+  const loot = scriptLoadoutState();
+  // 续档 / 刷新：本地没有选择时，用服务端暂存的 `ConvertSpec.picks`（票 06 的"不必重选"）。
+  if (!loot.convertPicks.length && spec && Array.isArray(spec.picks) && spec.picks.length) {
+    loot.convertPicks = spec.picks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
+  }
+  const picks = loot.convertPicks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
+  const title = $("script-face-title");
+  if (title) title.textContent = (room && room.name) || "转化台";
+  const meta = $("script-face-meta");
+  if (meta) meta.textContent = "转化台（神秘商人）· 3 条技能 → 1 条";
+  const text = $("script-face-text");
+  if (text) {
+    text.hidden = false;
+    text.textContent = "投入 3 条技能，换 1 条（问号）：判定规则与铜钱区间写在下面。";
+  }
+  if (!parts.list) return null;
+
+  const bench = scriptNode("div", "script-convert");
+  bench.setAttribute("data-picks", String(picks.length));
+  const slots = scriptNode("div", "script-convert-picks");
+  for (let index = 0; index < SCRIPT_CONVERT_PICK_COUNT; index += 1) {
+    slots.appendChild(scriptConvertSlot(index, picks[index] || null));
+  }
+  bench.appendChild(slots);
+  bench.appendChild(scriptNode("span", "script-convert-arrow", "→"));
+  const result = scriptNode("div", "script-convert-result", "？");
+  result.setAttribute("data-empty", "1");
+  result.setAttribute("title", "结果由服务端结算时判定：产物或铜钱");
+  bench.appendChild(result);
+  parts.list.appendChild(bench);
+
+  const preview = scriptConvertCoinRange(picks);
+  const previewRow = scriptNode(
+    "p",
+    "script-convert-preview",
+    picks.length === SCRIPT_CONVERT_PICK_COUNT
+      ? `铜钱预览：${preview.min} ~ ${preview.max}（Σ 稀有度价 ${preview.total}）`
+      : `铜钱预览：先选满 ${SCRIPT_CONVERT_PICK_COUNT} 条（Σ 稀有度价 ${preview.total}）`,
+  );
+  previewRow.setAttribute("data-min", String(preview.min));
+  previewRow.setAttribute("data-max", String(preview.max));
+  previewRow.setAttribute("data-total", String(preview.total));
+  parts.list.appendChild(previewRow);
+
+  const rules = scriptNode("ul", "script-convert-rules");
+  for (const rule of SCRIPT_CONVERT_RULES) {
+    rules.appendChild(scriptNode("li", "", rule));
+  }
+  parts.list.appendChild(rules);
+
+  // 背包里的候选：点一行 = 收进 3 个槽（再点一次 = 取回），最多 3 条。
+  const equipped = scriptLoadoutEquipped();
+  const slotsNow = scriptLoadoutSlots();
+  parts.list.appendChild(scriptNode(
+    "div", "script-face-note",
+    `从背包里点 ${SCRIPT_CONVERT_PICK_COUNT} 条（出战槽里的也能投，确认时会再问一次）。`,
+  ));
+  const rows = scriptNode("div", "script-convert-bag");
+  slotsNow.forEach((skillId, slotIndex) => {
+    if (!skillId) return;
+    const row = scriptItemRow(skillId);
+    const picked = picks.indexOf(skillId) >= 0;
+    const onEquip = equipped.indexOf(slotIndex) >= 0;
+    const button = scriptDataButton("script-convert-pick", {
+      "data-skill-id": skillId,
+      "data-slot": String(slotIndex),
+      "data-skill": skillId,
+      "data-equipped": onEquip ? "1" : "0",
+      "data-picked": picked ? "1" : "0",
+      "data-owner": row.owner ? "1" : "0",
+    }, "");
+    skillCardPaint(button, row, { kind: row.kind, price: false });
+    if (onEquip) button.appendChild(scriptNode("span", "script-convert-badge", "出战中"));
+    if (!row.owner) {
+      // 无拥有者势力：服务端会拒（spec §6.1）。这里**只提示**，点下去照样发请求。
+      button.appendChild(scriptNode(
+        "span", "script-convert-badge", "无拥有者（服务端会拒）",
+      ));
+    }
+    if (picked) button.classList.add("on");
+    button.setAttribute("aria-pressed", picked ? "true" : "false");
+    button.addEventListener("click", () => scriptConvertToggle(skillId));
+    rows.appendChild(button);
+  });
+  if (!rows.children.length) {
+    rows.appendChild(scriptNode("div", "script-face-row", "背包是空的：转化台要 3 条技能。"));
+  }
+  parts.list.appendChild(rows);
+
+  if (parts.actions) {
+    const go = scriptDataButton("primary", {}, `投入并转化（${picks.length}/${SCRIPT_CONVERT_PICK_COUNT}）`);
+    go.setAttribute("data-convert-confirm", "1");
+    go.disabled = picks.length !== SCRIPT_CONVERT_PICK_COUNT;
+    go.addEventListener("click", () => scriptConvertConfirm());
+    parts.actions.appendChild(go);
+    const cancel = scriptDataButton("ghost", {}, "取消（回事件选项）");
+    cancel.setAttribute("data-convert-cancel", "1");
+    cancel.addEventListener("click", () => scriptConvertCancel());
+    parts.actions.appendChild(cancel);
+  }
+  return null;
+}
+
+/** 点一条背包技能：进 / 出 3 个槽（超过 3 条时不再进，提示先取回一条）。 */
+function scriptConvertToggle(skillId) {
+  const loot = scriptLoadoutState();
+  if (!skillId) return null;
+  const at = loot.convertPicks.indexOf(skillId);
+  if (at >= 0) {
+    loot.convertPicks.splice(at, 1);
+  } else if (loot.convertPicks.length >= SCRIPT_CONVERT_PICK_COUNT) {
+    scriptLoadoutHint(`最多 ${SCRIPT_CONVERT_PICK_COUNT} 条：先点掉一个槽再换。`);
+    return null;
+  } else {
+    loot.convertPicks.push(skillId);
+  }
+  return scriptFaceRender();
+}
+
+/** 选中里有出战槽的技能 ⇒ 二次确认（spec §6：数据层不拦，界面必须问一句）。
+ *
+ * 确认之后这一拍才 `POST …/settle {picks}`；「取消」只关这扇窗、回到转化台（选择保留）。
+ */
+function scriptConvertConfirm() {
+  const loot = scriptLoadoutState();
+  const picks = loot.convertPicks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
+  if (picks.length !== SCRIPT_CONVERT_PICK_COUNT) return null;
+  const equipped = scriptLoadoutEquipped();
+  const slots = scriptLoadoutSlots();
+  const onBattle = picks.filter((skillId) => slots.some(
+    (slotId, slotIndex) => slotId === skillId && equipped.indexOf(slotIndex) >= 0,
+  ));
+  if (!onBattle.length) return scriptConvertSubmit();
+  const body = [];
+  for (const skillId of onBattle) {
+    const row = scriptItemRow(skillId);
+    const item = scriptNode("div", "script-face-row", "");
+    item.setAttribute("data-skill", skillId);
+    item.setAttribute("data-equipped", "1");
+    item.appendChild(scriptNode("span", "script-face-item", row.name));
+    item.appendChild(scriptNode("span", "script-face-note", "出战中"));
+    body.push(item);
+  }
+  restashBoardWindows(true);
+  return scriptConfirm({
+    kind: "convert-confirm",
+    dialog: "convert-confirm",
+    // 有「取消」语义（回到转化台、选择保留）⇒ 显式可关。
+    dismissible: true,
+    title: "确认投入出战技能？",
+    text: "出战槽里的技能会被拿走（这一场之后不再随你出战）。",
+    body,
+    actions: [
+      {
+        label: "确认投入",
+        primary: true,
+        run: () => {
+          scriptCloseConfirm();
+          return scriptConvertSubmit();
+        },
+      },
+      {
+        label: "取消",
+        ghost: true,
+        run: () => {
+          scriptCloseConfirm();
+          return scriptFaceRender();
+        },
+      },
+    ],
+  });
+}
+
+/** 提交转化：`POST …/settle {expected_revision, picks}`（结算端点自己判产物 / 铜钱）。 */
+function scriptConvertSubmit() {
+  const loot = scriptLoadoutState();
+  const picks = loot.convertPicks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
+  if (picks.length !== SCRIPT_CONVERT_PICK_COUNT) return null;
+  loot.flow = {
+    kind: "convert",
+    spec: scriptFlowSpec(),
+    picks,
+    catalog: scriptLoadoutCatalog(),
+  };
+  return scriptSettleSubmit(loot.flow);
+}
+
+/** 「取消」= 回**事件选项的回看面**（spec §6 / 票面「取消回事件选项」）。
+ *
+ * 服务端的 `pending.spec` 在开台那一刻已经换成 `ConvertSpec`（票 06：事件 → 转化是同一个
+ * 节点的第二拍，没有撤销端点），所以这里的"回事件选项"是**只读回看**：选项点不动，底部
+ * 只有一个「回到转化台」。转化台本身没有关掉——它仍是这一节点待结算的那一拍。
+ */
+function scriptConvertCancel() {
+  const loot = scriptLoadoutState();
+  loot.convertBack = true;
+  return scriptFaceRender();
+}
+
+/** 回看面：开台前选的那条事件的全文与选项，只读。
+ *
+ * M8 票 27：事件 id **优先读服务端下发**的 `pending.spec.event_id`（`ConvertSpec` 记着开台
+ * 前那条，刷新 / 续档之后仍在）；本地 `loot.lastEventId` 只做兜底（同一会话里没刷新过的
+ * 旧载荷）。两边都没有时才印"不可回看"——服务端已经记了却还印那句，就是票面形状 7 的错。
+ */
+function scriptFaceRenderEventBack() {
+  const loot = scriptLoadoutState();
+  const spec = scriptFlowSpec();
+  const eventId = (spec && spec.event_id) || loot.lastEventId || null;
+  if (eventId) {
+    scriptFaceRenderEvent({ kind: "event", event_id: eventId }, {
+      readOnly: true,
+      meta: "转化台开着：这一步不能改选项，回看之后点「回到转化台」继续",
+      note: "下面的选项是回看（点不动）：服务端已经把这一步记成转化台了，没有撤销端点。",
+    });
+  } else {
+    scriptFaceClear();
+    const title = $("script-face-title");
+    if (title) title.textContent = "事件（回看）";
+    const meta = $("script-face-meta");
+    if (meta) meta.textContent = "转化台开着：本地没有暂存事件（页面重开过）";
+    const list = $("script-face-list");
+    if (list) {
+      list.appendChild(scriptNode(
+        "div", "script-face-row",
+        "事件内容已不可回看（页面重开之后本地没有暂存）：转化台仍开着，点「回到转化台」继续。",
+      ));
+    }
+  }
+  const actions = $("script-face-actions");
+  if (actions) {
+    const back = scriptDataButton("primary", {}, "回到转化台");
+    back.setAttribute("data-convert-back", "1");
+    back.addEventListener("click", () => {
+      loot.convertBack = false;
+      return scriptFaceRender();
+    });
+    actions.appendChild(back);
+  }
+  return null;
+}
+
 /** 战斗（含揭晓出来的战斗房）：这一场在牌桌上打，结算 = 三选一的流程。
  *
  * 续档 / 刷新之后棋盘体**没有** `session_id`（会话 id 不进档，票 04 §4）：这时先给一个
  * "重开这一场"的入口——重进同一节点不重抽 `spec`、只换一个新会话（票 19），打完再结算。
+ *
+ * M8 票 16：**事件内战斗**（中间态的 `spec.node_room` 非空，票 12 的续跑点）没有房间战那套
+ * 「结算（三选一）」——整场打完从牌桌直接回事件续跑 / 按战斗房结算。故这里对中间态永远只给
+ * 「重开这一场」：会话可能已在内存里（刚开打就换牌桌），也可能已经没了（刷新），重进同一节点
+ * 都是"不重抽、换一个新会话"同一条路。
  */
 function scriptFaceRenderBattle(spec) {
   const room = scriptLoadoutInnerRoom();
   const board = scriptLoadoutBoard();
   const parts = scriptFaceClear();
+  const inner = Boolean(spec && spec.node_room);
   const title = $("script-face-title");
   if (title) title.textContent = (room && room.name) || "战斗";
   const meta = $("script-face-meta");
   if (meta) meta.textContent = `战斗${room && room.is_boss ? " · Boss" : ""} · 在牌桌上打`;
   const text = $("script-face-text");
-  if (board && board.session_id) {
+  if (!inner && board && board.session_id) {
     if (text) {
       text.hidden = false;
       text.textContent = "这一场已经在牌桌上开好了；打完回棋盘，这里按服务端判的胜负结算。";
@@ -749,7 +1299,9 @@ function scriptFaceRenderBattle(spec) {
   }
   if (text) {
     text.hidden = false;
-    text.textContent = "这一场还没开到牌桌上（续档 / 刷新后会话就没了）：先重开这一场（不重抽），打完再结算。";
+    text.textContent = inner
+      ? "这一场是事件里的战斗：打完从牌桌回棋盘，事件续跑 / 按战斗房结算，不在这里选奖励。"
+      : "这一场还没开到牌桌上（续档 / 刷新后会话就没了）：先重开这一场（不重抽），打完再结算。";
   }
   const reopen = scriptDataButton("primary", {}, "重开这一场");
   reopen.addEventListener("click", () => scriptFaceReopenBattle());
@@ -762,6 +1314,35 @@ function scriptFaceReopenBattle() {
   const node = scriptLoadoutPendingNode();
   if (!node) return null;
   return scriptBoardEnterNode(node);
+}
+
+/** 技能 **X 选一**挂起时的面（M8 票 30；票 33 起 X 由 `pick_skill.count` 决定）：
+ *  候选已在 `pending.spec` 里，点开就是战斗奖励那张卡。
+ *
+ * 与战斗奖励卡**同一份入料**（`candidates` + 目录行），故这里不复刻候选 / 卡面，只给入口；
+ * 结算回包里若已经带着 `PickSpec`（刚选完事件选项），`scriptSettleSubmit` 会直接弹卡，
+ * 不必先回到这块面。续档 / 刷新之后这里就是重新打开那张卡的入口。文案说「N 选一」，
+ * N = 服务端抽好的候选张数（1 张 = 同一张卡、只有一个按钮）。
+ */
+function scriptFaceRenderPick(spec) {
+  const room = scriptLoadoutInnerRoom();
+  const parts = scriptFaceClear();
+  const count = ((spec || {}).candidates || []).length;
+  const title = $("script-face-title");
+  if (title) title.textContent = `${count} 选一`;
+  const meta = $("script-face-meta");
+  if (meta) meta.textContent = (room && room.name) || "事件";
+  const text = $("script-face-text");
+  if (text) {
+    text.hidden = false;
+    text.textContent = count === 1
+      ? "只有这一条候选：点它直接进背包（沿用战斗奖励那张卡）；选完继续这个事件的后果。"
+      : `挑一条技能进背包（沿用战斗奖励那张 ${count} 选一卡）；选完继续这个事件的后果。`;
+  }
+  const go = scriptDataButton("primary", {}, `打开 ${count} 选一`);
+  go.addEventListener("click", () => scriptSettleOpenPick(spec));
+  parts.actions.appendChild(go);
+  return null;
 }
 
 /** 画当前节点的面（判据是 `pending.spec`；问号房先揭晓再按内层走）。
@@ -798,7 +1379,12 @@ function scriptFaceRender() {
   if (spec.kind === "unknown" && !loot.revealOpen) scriptFaceRenderReveal(spec);
   else if (innerKind === "event") scriptFaceRenderEvent(scriptFlowSpec(spec));
   else if (innerKind === "shop") scriptFaceRenderShop(scriptFlowSpec(spec));
-  else if (innerKind === "battle") scriptFaceRenderBattle(scriptFlowSpec(spec));
+  else if (innerKind === "convert") {
+    // M8 票 09：转化台（票 06 的 pending）。「取消」之后画的是事件选项的**只读回看**。
+    if (loot.convertBack) scriptFaceRenderEventBack();
+    else scriptFaceRenderConvert(scriptFlowSpec(spec));
+  } else if (innerKind === "battle") scriptFaceRenderBattle(scriptFlowSpec(spec));
+  else if (innerKind === "pick") scriptFaceRenderPick(scriptFlowSpec(spec));
   // 内容画好之后再开窗（进节点即开；换成另一块面时窗里的内容已经是最新的）。
   if (typeof scriptBoardFaceWindowOpen === "function") scriptBoardFaceWindowOpen();
   return null;
@@ -812,12 +1398,21 @@ function scriptFaceRevealInner() {
 
 /* ------------------------------------------------------------ 事件 / 商店动作 */
 
-/** 选一个事件选项 = 这一问的答案（`POST …/settle {option}`），随后出结果弹窗。 */
+/** 选一个事件选项 = 这一问的答案（`POST …/settle {option}`），随后出结果弹窗。
+ *
+ * M8 票 09：开台前把这条事件 id 记进本地态（`loot.lastEventId`）。事件效果 `open_convert`
+ * 之后服务端的 `pending.spec` 已是 ConvertSpec、事件 id 不再下发，转化台的「取消」要靠它
+ * 回看原事件（纯显示，不回滚任何服务端状态）。
+ */
 function scriptFaceChooseEvent(index) {
   const flow = scriptLoadoutState();
+  const eventSpec = scriptFlowSpec();
+  flow.lastEventId = (eventSpec && eventSpec.event_id) || null;
+  flow.convertPicks = [];
+  flow.convertBack = false;
   flow.flow = {
     kind: "event",
-    spec: scriptFlowSpec(),
+    spec: eventSpec,
     option: index,
     catalog: scriptLoadoutCatalog(),
   };
@@ -885,7 +1480,44 @@ function scriptSettleOpenBattle() {
   return scriptSettleNextStage();
 }
 
-/** 下一段：还有轮次就弹下一轮三选一（**连续弹**），Boss 再走遗物那一段，最后落结算。 */
+/** 打开一次技能 **X 选一**（M8 票 30；票 33 起 X = `pick_skill.count`）：**沿用战斗奖励那张
+ * 卡**——同一份 `rounds` / 候选行 / `scriptSettlePickDialog`，只是这里必须挑一条（没有
+ * 「放弃」那颗键）。
+ *
+ * 候选由服务端在打开 `PickSpec` 那一步从 `script.reward:<节点>` 子流抽定并进档（张数 =
+ * 那条效果的 `count`），前端不抽签；选完的 `picks` 走 `POST …/settle`，服务端把技能进包
+ * （满包折价）并续跑选项剩余效果。
+ */
+function scriptSettleOpenPick(spec) {
+  const source = spec || scriptFlowSpec();
+  if (!source || source.kind !== "pick") return null;
+  const loot = scriptLoadoutState();
+  loot.flow = {
+    kind: "pick",
+    spec: source,
+    room: scriptLoadoutInnerRoom(),
+    rounds: [(source.candidates || []).slice()],
+    picks: [],
+    round: 0,
+    stage: "pick",
+    catalog: scriptLoadoutCatalog(),
+  };
+  return scriptSettleNextStage();
+}
+
+/** 三选一卡的标题（M8 票 33）：`pick_skill` 挂起的那张卡印「N 选一」（N = 候选行数），
+ *  N = 1 时明说"直接拿这一条"（流程不变，仍点一下）；战斗奖励那张卡恒为 3、保持原文案。
+ */
+function scriptPickDialogTitle(flow, candidates) {
+  if (flow.kind !== "pick") {
+    return `三选一（第 ${flow.round + 1}/${flow.rounds.length} 轮）`;
+  }
+  const count = (candidates || []).length;
+  if (!count) return "0 选一 · 候选池空";
+  return count === 1 ? "1 选一 · 直接拿这一条" : `${count} 选一 · 挑一条技能`;
+}
+
+/** 下一段：还有轮次就弹下一轮 k 选 1（**连续弹**），Boss 再走遗物那一段，最后落结算。 */
 function scriptSettleNextStage() {
   const flow = scriptLoadoutState().flow;
   if (!flow) return null;
@@ -943,7 +1575,8 @@ function scriptSettlePickDialog(flow) {
       primary: true,
       run: () => scriptSettleChoose(null),
     });
-  } else {
+  } else if (flow.kind !== "pick") {
+    // 技能 X 选一（票 30 / 33）必须挑一条：那颗「放弃」键只属于战斗奖励。
     actions.push({
       label: "放弃（本轮不选）",
       ghost: true,
@@ -958,9 +1591,11 @@ function scriptSettlePickDialog(flow) {
     // 固定 P 档（480×380）：3 张上下排的卡正好装下、不用滚；**不按候选张数**调档。
     size: "P",
     layout: "pick",
-    title: `三选一（第 ${flow.round + 1}/${flow.rounds.length} 轮）`,
+    title: scriptPickDialogTitle(flow, candidates),
     text: full
-      ? "背包已满：选中的技能会按服务端价格折成铜钱（也可以放弃）。"
+      ? (flow.kind === "pick"
+        ? "背包已满：选中的技能会按服务端价格折成铜钱。"
+        : "背包已满：选中的技能会按服务端价格折成铜钱（也可以放弃）。")
       : "选一张进背包（空格优先，出战槽先填）。",
     body,
     actions,
@@ -1112,6 +1747,53 @@ function scriptSettleEventRow(event, catalog) {
     row.textContent = `节点关闭（不可重打）：${event.node_id}`;
     return row;
   }
+  if (kind === "morale") {
+    const amount = Number(event.amount) || 0;
+    const reasons = {
+      victory: "战斗胜利",
+      defeat: "战败",
+      elite_defeat: "精英战败",
+      event: "事件",
+    };
+    row.textContent = `士气 ${amount >= 0 ? "+" : "−"}${Math.abs(amount)}`
+      + (reasons[event.reason] ? `（${reasons[event.reason]}）` : "");
+    row.setAttribute("data-morale", String(amount));
+    return row;
+  }
+  if (kind === "troop") {
+    // M8 票 30：兵数量变化（与士气同一姿态：amount 是**实际**变化量，已由服务端夹过）。
+    const amount = Number(event.amount) || 0;
+    row.textContent = `兵 ${amount >= 0 ? "+" : "−"}${Math.abs(amount)}`;
+    row.setAttribute("data-troop", String(amount));
+    return row;
+  }
+  if (kind === "converted") {
+    // M8 票 06 的转化结果（spec §6）：三条投入 → 产物 或 铜钱。
+    row.appendChild(scriptNode("span", "", "转化台：投入 "));
+    const taken = scriptFaceNameList(event.taken, catalog);
+    if (taken.length) {
+      for (const node of taken) row.appendChild(node);
+    } else {
+      row.appendChild(scriptNode("span", "", "（没有记录）"));
+    }
+    row.appendChild(scriptNode("span", "", " → "));
+    if (event.got) {
+      const got = scriptNode("span", "", scriptItemRow(event.got, catalog).name);
+      got.setAttribute("data-skill", String(event.got));
+      row.appendChild(got);
+      const folded = Number(event.amount) || 0;
+      if (folded) row.appendChild(scriptNode("span", "script-face-note", `（已拥有 / 装不下：折 ${folded} 铜钱）`));
+    } else {
+      row.appendChild(scriptNode("span", "", `折 ${Number(event.amount) || 0} 铜钱`));
+      row.setAttribute("data-coins", String(Number(event.amount) || 0));
+    }
+    return row;
+  }
+  if (kind === "battle_started") {
+    row.textContent = `转入战斗：${event.battle}（选项 ${Number(event.option) + 1}）`;
+    row.setAttribute("data-battle", String(event.battle || ""));
+    return row;
+  }
   if (kind === "run_ended") {
     row.textContent = `整轮结束：${SCRIPT_RUN_END_LABELS[event.reason] || event.reason}`;
     return row;
@@ -1168,6 +1850,11 @@ function scriptSettleShowResult(body, flow) {
     ? "这一轮结束了（存档已删除）。"
     : `结算完成：铜钱 ${coins}。`;
   const loot = scriptLoadoutState();
+  const resetConvert = () => {
+    loot.convertPicks = [];
+    loot.convertBack = false;
+    loot.lastEventId = null;
+  };
   const actions = [];
   if (board) {
     actions.push({
@@ -1177,6 +1864,7 @@ function scriptSettleShowResult(body, flow) {
         scriptCloseConfirm();
         loot.flow = null;
         loot.cart = [];
+        resetConvert();
         if (body.save) scriptApplySave(body.save);
         scriptBoardShow(board);
         return null;
@@ -1190,6 +1878,7 @@ function scriptSettleShowResult(body, flow) {
         scriptCloseConfirm();
         loot.flow = null;
         loot.cart = [];
+        resetConvert();
         state.script.board = null;
         if (body.save) scriptApplySave(body.save);
         else scriptLoadSave();
@@ -1224,6 +1913,12 @@ async function scriptSettleSubmit(flow) {
     body.option = target.option;
   } else if (target.kind === "shop") {
     body.purchases = (target.purchases || []).slice();
+  } else if (target.kind === "convert") {
+    // M8 票 09：转化台的三条投入走 `picks`（与战斗的 picks 同名字段，服务端按房间类型解包）。
+    body.picks = (target.picks || []).slice();
+  } else if (target.kind === "pick") {
+    // M8 票 30：技能三选一挑的那一条也走 `picks`（服务端 PickSpec 结算恰好收一条）。
+    body.picks = (target.picks || []).slice();
   }
   state.script.busy = true;
   let response = null;
@@ -1250,7 +1945,44 @@ async function scriptSettleSubmit(flow) {
     return null;
   }
   if (response.save) scriptApplySave(response.save);
+  // M8 票 16：回包里带着 `board.session_id` = 这一拍把节点推进成了一场**事件内战斗**
+  // （票 12 的中间态，票 13 当场起会话）。与进战斗节点**同一条路**换到牌桌；不铺
+  // 「结算完成」结果弹窗——那是房间战的收尾面，事件里的这场仗还没打。
+  if (response.board && response.board.session_id) {
+    return scriptSettleEnterBattle(response.board);
+  }
+  // M8 票 30：这一拍把节点推进成了**技能三选一**（`pending.spec.kind == "pick"`）⇒
+  // 直接弹出战斗奖励那张卡（候选 / 目录行都在回包里），选完再发一次 settle。
+  const nextSpec = response.board
+    && response.board.pending
+    && response.board.pending.spec;
+  if (nextSpec && nextSpec.kind === "pick") {
+    scriptLoadoutState().flow = null;
+    scriptBoardShow(response.board);
+    return scriptSettleOpenPick(nextSpec);
+  }
   return scriptSettleShowResult(response, target);
+}
+
+/** 结算回包里带了一场新开的会话（事件内战斗）⇒ 收下棋盘体再按票 23 换到牌桌。
+ *
+ * 与 `scriptBoardEnterNode` 的末段同一姿态：棋盘体先落定（`pending.spec` / `session_id` /
+ * `revision` 都是回棋盘时要读的），再切页；打不开就把服务端原话落到棋盘上——事件面 / 当前
+ * 节点仍可「重开这一场」（进同一节点不重抽 `spec`），而不是掉进房间战的「结算（三选一）」。
+ */
+async function scriptSettleEnterBattle(board) {
+  scriptLoadoutState().flow = null;
+  scriptBoardShow(board);
+  try {
+    return await scriptBattleEnter(board);
+  } catch (error) {
+    const failure = error.body && (error.body.reason || error.body.error)
+      ? error.body
+      : { reason: error.message };
+    scriptBoardShowError(failure);
+    scriptBoardHint("牌桌没能打开：上面那行是服务端给的原因；回棋盘后可「重开这一场」。");
+    return null;
+  }
 }
 
 /* ---------------------------------------------------------------- HUD（票 05）
@@ -1320,9 +2052,14 @@ function scriptHudEquipCell(index, skillId) {
   return cell;
 }
 
-/** HUD 的一格遗物：`data-relic-slot` = 第几格（0–5），`data-skill` = 票 06 浮层的宿主。 */
-function scriptHudRelicCell(index, relicId) {
-  const cell = scriptNode("div", "hud-relic", relicId ? scriptItemRow(relicId).name : "空");
+/** HUD 的一格遗物：`data-relic-slot` = 第几格（0–5），`data-skill` = 票 06 浮层的宿主。
+ *
+ * M8 spec §10：棋盘右侧**只显示名字**——名字取服务端棋盘体的 `run.relic_names`（显示名真源
+ * 是 `sgs_web.display.non_hero_skill_name`，票 07/13 已下发），不再走目录行反查；`id` 仍
+ * 原样挂在 `data-relic-id` 上（浮层宿主 / 烟测读）。
+ */
+function scriptHudRelicCell(index, relicId, name) {
+  const cell = scriptNode("div", "hud-relic", relicId ? String(name || relicId) : "空");
   cell.setAttribute("data-relic-slot", String(index));
   if (relicId) {
     cell.setAttribute("data-skill", String(relicId));
@@ -1333,18 +2070,52 @@ function scriptHudRelicCell(index, relicId) {
   return cell;
 }
 
-/** 画 HUD：三个读数 + 4 出战槽 + 6 遗物格 + 动作区。没有棋盘体时整块收干净。 */
+/** HUD 的一格副本全局技能：**只有名字**（`run.global_skill_names`，按 `Script.global_skills` 序）。
+ *
+ * 脚本级全局技能今天没有 id 列下发（spec §10 只要求名字），故这里不挂 `data-skill`；
+ * 空栏画一格「无」，与遗物格同一个"空也占位"的姿态。
+ */
+function scriptHudGlobalCell(index, name) {
+  const cell = scriptNode("div", "hud-global", name ? String(name) : "无");
+  cell.setAttribute("data-global-slot", String(index));
+  if (!name) cell.setAttribute("data-empty", "1");
+  return cell;
+}
+
+/** HUD 的一格标签（M8 票 35）：**只有名字**——棋盘右侧只印名字（与遗物 / 副本全局技能
+ *  两栏同一口径）；悬停说明只给整备面 / 角色详情页（那里才有 `title` + `data-tag-desc`）。
+ *
+ *  `id` 仍原样挂在 `data-tag-id` 上（与遗物格的 `data-relic-id` 同姿态）；空栏画一格「无」。
+ */
+function scriptHudTagCell(index, row) {
+  const cell = scriptNode("div", "hud-tag", row && row.name ? String(row.name) : "无");
+  cell.setAttribute("data-tag-slot", String(index));
+  if (row && row.id) cell.setAttribute("data-tag-id", String(row.id));
+  if (!row || !row.name) cell.setAttribute("data-empty", "1");
+  return cell;
+}
+
+/** 画 HUD：五个读数（铜钱 / 士气 / 兵 / 背包 / 遗物）+ 4 出战槽 + 两栏（遗物 / 副本全局技能）+ 动作区。
+ *
+ * M8 spec §5、§10：跨战斗资源（士气 / 兵）与两栏名字全读棋盘体的 `run`（
+ * `_resource_payload` + `relic_names` / `global_skill_names`），前端不记账、不编名字。
+ * 没有棋盘体时整块收干净。
+ */
 function scriptHudRender() {
   // 票 06：出战 / 遗物格要重铺 ⇒ 浮层先收（与整备面同一条纪律）。
   if (typeof skillTipHide === "function") skillTipHide();
   const run = scriptLoadoutRun();
   const coins = $("script-hud-coins");
+  const morale = $("script-hud-morale");
+  const troop = $("script-hud-troop");
   const backpack = $("script-hud-backpack");
   const relicCount = $("script-hud-relic-count");
   const equippedBox = $("script-hud-equipped");
   const relicsBox = $("script-hud-relic-grid");
+  const globalsBox = $("script-hud-global-grid");
+  const tagsBox = $("script-hud-tag-grid");
   if (!run) {
-    for (const node of [coins, backpack, relicCount]) {
+    for (const node of [coins, morale, troop, backpack, relicCount]) {
       if (node) node.textContent = "";
     }
     if (equippedBox) {
@@ -1352,13 +2123,22 @@ function scriptHudRender() {
       equippedBox.innerHTML = "";
     }
     if (relicsBox) relicsBox.innerHTML = "";
+    if (globalsBox) globalsBox.innerHTML = "";
+    if (tagsBox) tagsBox.innerHTML = "";
     scriptHudActions();
     return null;
   }
   const slots = scriptLoadoutSlots();
   const equipped = scriptLoadoutEquipped();
   const relics = scriptLoadoutRelics();
+  const relicNames = scriptLoadoutRelicNames();
+  const globalNames = scriptLoadoutGlobalSkillNames();
+  const tags = scriptLoadoutTags();
   if (coins) coins.textContent = String(Number(run.coins) || 0);
+  if (morale) {
+    morale.textContent = `${Number(run.morale) || 0}/${Number(run.morale_cap) || 0}`;
+  }
+  if (troop) troop.textContent = scriptTroopText();
   if (backpack) backpack.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
   if (relicCount) relicCount.textContent = `${relics.length}/${SCRIPT_RELIC_SLOTS}`;
   if (equippedBox) {
@@ -1375,8 +2155,22 @@ function scriptHudRender() {
   if (relicsBox) {
     relicsBox.innerHTML = "";
     for (let index = 0; index < SCRIPT_RELIC_SLOTS; index += 1) {
-      relicsBox.appendChild(scriptHudRelicCell(index, relics[index] || null));
+      relicsBox.appendChild(
+        scriptHudRelicCell(index, relics[index] || null, relicNames[index] || null),
+      );
     }
+  }
+  if (globalsBox) {
+    globalsBox.innerHTML = "";
+    // 剧本级全局技能今天最多两条（spec §9），仍按"内容为空也占一格"画，版式不随数量变。
+    const rows = globalNames.length ? globalNames : [null];
+    rows.forEach((name, index) => globalsBox.appendChild(scriptHudGlobalCell(index, name)));
+  }
+  if (tagsBox) {
+    // M8 票 35：标签栏——只印名字（`run.tags` 的顺序 = 库里的规则顺序）；空栏画一格「无」。
+    tagsBox.innerHTML = "";
+    const rows = tags.length ? tags : [null];
+    rows.forEach((row, index) => tagsBox.appendChild(scriptHudTagCell(index, row)));
   }
   scriptHudActions();
   return null;
@@ -1394,6 +2188,9 @@ function scriptLoadoutSync() {
     loot.cart = [];
     loot.flow = null;
     loot.revealOpen = false;
+    loot.convertPicks = [];
+    loot.convertBack = false;
+    loot.lastEventId = null;
     scriptLoadoutRender();
     scriptFaceRender();
     scriptHudRender();
@@ -1404,6 +2201,8 @@ function scriptLoadoutSync() {
   scriptLoadoutRender();
   scriptFaceRender();
   scriptHudRender();
+  // M8 票 35：进节点触发过的标签回执追加到棋盘提示行（提示行本身由 `script-board.js` 写）。
+  scriptLoadoutTagReceiptHint();
   return null;
 }
 
@@ -1464,6 +2263,10 @@ function scriptBattleFinished(view) {
  *
  * 结算端点的 `session_id` 从**内存里的棋盘体**读（会话 id 不进档，票 04 §4）；先把牌桌会话
  * 摘掉（`state.sessionId` 归空 ⇒ 顶栏「牌桌」随之置灰），再从棋盘开结算——服务端判胜负。
+ *
+ * M8 票 16：**事件内战斗**（`spec.node_room` 非空）没有房间战的 k 选 1——整场打完直接交一次
+ * 结算（picks 空），服务端把"回事件续跑"的结果交回来，前端照既有 `scriptSettleShowResult`
+ * 停在事件面 / 棋盘。房间战那条路（三选一 / Boss 遗物）一个字没动。
  */
 function scriptBattleReturnToBoard() {
   if (!state.script.battle) return null;
@@ -1471,14 +2274,33 @@ function scriptBattleReturnToBoard() {
   state.sessionId = null;
   state.script.battle = null;
   if (board) scriptBoardShow(board);
+  const spec = scriptLoadoutSpec();
+  if (spec && spec.kind === "battle" && spec.node_room) {
+    return scriptSettleSubmit({
+      kind: "battle",
+      spec,
+      room: scriptLoadoutInnerRoom(),
+      boss: false,
+      rounds: [],
+      picks: [],
+      round: 0,
+      stage: "submit",
+      catalog: scriptLoadoutCatalog(),
+    });
+  }
   return scriptSettleOpenBattle();
 }
 
-/** 自己的 PvE 显示位（`table.js:renderSelfSeat` 末尾调用）：全局技能标签 + 只读遗物栏 + 出口。
+/** 自己的 PvE 显示位（`table.js:renderSelfSeat` 末尾调用）：只读遗物栏 + 出口。
  *
  * 判据全是**载荷事实**：`player.side` 有值 = 这是一场剧本战斗（票 01 §3 的友 / 敌）；遗物
  * 列表读快照顶层的只读 `relics`（票 23 的投影增量）；出口另要"这一场是从棋盘进来的"。
  * 身份局的这三个键都不存在 / 为空 ⇒ 节点一律收起，牌桌 DOM 与引入前同形。
+ *
+ * M8 spec §10（裁定 Q25/31）：**武将块不再显示副本全局技能标签**——标签太长、字太小，两栏
+ * 显示（棋盘右侧 / 整备面 / 角色详情）才是它该在的地方。故这里不再往 `#t-self-global` 写字；
+ * 节点本身仍留在静态 markup 里（`test_web_static` 的结构判据 + 烟测 M7-23g 读它的 `hidden`），
+ * 样式也把 `.pve-global` 整类收成不显示（见 `style.css` 的「PvE 显示位」一节）。
  */
 function scriptBattleTableSync(view) {
   const player = view && view.snapshot
@@ -1486,14 +2308,12 @@ function scriptBattleTableSync(view) {
       (item) => Number(item.seat) === Number(view.snapshot.seat),
     )
     : null;
+  // M8 spec §10：武将块**不再显示**副本全局技能标签。节点仍常驻（M7 的结构判据与烟测读它），
+  // 但这里显式收起 + 清字：不靠静态 `hidden` 的初始值（真 DOM 与垫片各有一条读法）。
   const globalBox = $("t-self-global");
   if (globalBox) {
-    const text = typeof pveGlobalText === "function" ? pveGlobalText(player) : "";
-    globalBox.hidden = text === "";
-    globalBox.textContent = text;
-    if (text) {
-      globalBox.setAttribute("data-side", String((player.global_skill || {}).side || ""));
-    }
+    globalBox.hidden = true;
+    globalBox.textContent = "";
   }
   const relicBox = $("t-self-relics");
   if (relicBox) {

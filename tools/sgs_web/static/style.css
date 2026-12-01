@@ -1308,18 +1308,15 @@ button.mini-slot { cursor: pointer; }
 .hero-tags { display: flex; flex-wrap: wrap; gap: 2px; margin: 2px 0; }
 .hero-tags[hidden] { display: none; }
 
-/* ---------- 剧本战斗（PvE）的显示位（M7 票 23）----------
- * 三处显示里挂到座位上的两处（副本全局技能标签 / 模板名由 `.hero-name` 承担）+ 只读遗物栏
- * + 打完之后的出口。**身份局这三个节点都收起**（`hidden`），故既有牌桌版式逐字节不变：
+/* ---------- 剧本战斗（PvE）的显示位（M7 票 23；M8 spec §10 改判）----------
+ * M7 的三处显示里，"副本全局技能标签"在 M8 被**删掉**（裁定 Q25/31：太长、字太小；遗物与
+ * 副本全局技能各占独立一栏，搬到棋盘右侧 HUD / 整备面 / 角色详情）。故 `.pve-global` 整类
+ * **不显示**：DOM 还由 `seat-view.js:pveGlobalNode` 挂着（静态结构判据与烟测 M7-23f/23g
+ * 读它，本票的烟测预算只允许改 21ac/21ad 两条），玩家一个像素都看不到它。
+ * 剩下的两处 = 模板名（`.hero-name` 承担）+ 只读遗物栏 + 打完之后的出口。
+ * **身份局这三个节点都收起**（`hidden`），故既有牌桌版式逐字节不变：
  * 尺寸走设计单位、颜色只借既有的 `--dim` / `--ink` / `--line`，不新造配色变量。 */
-.pve-global {
-  margin-top: 2px; padding: 0 calc(4 * var(--dsu));
-  border: 1px solid #e3d3b4; border-radius: 4px;
-  background: #fbf4e6; color: #7a5a20;
-  font-size: calc(9 * var(--dsu)); line-height: 1.5;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.pve-global:empty { display: none; }
+.pve-global { display: none; }
 .pve-relics {
   display: flex; align-items: baseline; gap: calc(4 * var(--dsu));
   margin-top: 2px; font-size: calc(9 * var(--dsu)); color: var(--dim);
@@ -2536,6 +2533,26 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .hero-detail .detail-divider { height: 1px; background: var(--line); margin: 8px 0 2px; }
 .hero-detail .detail-empty { padding: 3px 0 5px; font-size: calc(12 * var(--dsu)); color: var(--dim); }
+/* M8 spec §10：自己的详情页里「本轮资源」= 遗物 / 副本全局技能两栏。
+ * 票 28：副本全局技能那一栏每行改成名字 + 说明（普通技能同形），说明用次要色。 */
+.hero-detail .run-resource-columns { display: flex; gap: 10px; align-items: flex-start; }
+.hero-detail .run-resource-column { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.hero-detail .run-resource-head { font-size: calc(11 * var(--dsu)); color: var(--dim); }
+.hero-detail .run-resource-row {
+  padding: 3px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); font-size: calc(12 * var(--dsu)); color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hero-detail .run-resource-name { font-size: calc(12 * var(--dsu)); }
+.hero-detail .run-resource-desc {
+  margin-top: 2px; font-size: calc(11 * var(--dsu)); line-height: 1.35; color: var(--dim);
+}
+.hero-detail .run-globals .run-resource-row {
+  color: #7a4a12; white-space: normal; overflow: visible; text-overflow: clip;
+}
+/* M8 票 35：详情页的第三栏「标签」——每行名字 + 悬停说明（说明住 title / data-tag-desc，
+ * 不铺第二行文字）。`cursor: help` 与整备面的标签格同一个提示。 */
+.hero-detail .run-tags .run-resource-row { color: #3a5a7a; cursor: help; }
 
 /* 武将详情是**叠加的检视窗**（D8）：没有单独的"全壳阻断遮罩"——遮罩只有一层暗化层，
  * 开合详情不改变只读态（是否只读由这一步的表面决定，见 modal.js:selectionEnabled）。 */
@@ -2792,6 +2809,46 @@ button.avatar-skill:hover { border-color: var(--accent); }
   font-size: var(--f11); white-space: nowrap; text-overflow: ellipsis;
 }
 .design-canvas .hud-relic[data-empty="1"] { border-style: dashed; color: #9a9188; }
+/* M8 spec §10（裁定 Q25/31）：遗物与副本全局技能**各一栏**，棋盘右侧只显示名字。
+ * 两栏的栏头一行、格子行高写死（空栏也画一格「无」），数量只改格里的字、不改版式。
+ * M8 票 35：三栏（遗物 / 副本全局技能 / 标签）住同一块**可滚区**。遗物 6 格与剧本级技能 ≤2
+ * 是固定格数，标签数量却由库里的规则条数决定；格数超出时只有这块三栏区滚，HUD 的读数与
+ * 动作区（「背包」/「离开棋局」）不动。高度不写死：`flex: 0 1 auto` + `min-height: 0` 吃
+ * 读数区与动作区剩下的那一截（`.board-hud` 是 16:9 画布里的定高档，容器本身 `overflow: hidden`）。 */
+.design-canvas .hud-columns {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: calc(10 * var(--dsu));
+}
+.design-canvas .hud-column-head {
+  flex: 0 0 auto; font-size: var(--f11); color: var(--dim);
+  border-bottom: 1px solid var(--line); padding-bottom: calc(2 * var(--dsu));
+}
+.design-canvas .hud-globals {
+  flex: 0 0 auto; display: grid; grid-template-columns: 1fr;
+  grid-auto-rows: calc(30 * var(--dsu)); gap: calc(8 * var(--dsu));
+}
+.design-canvas .hud-global {
+  display: flex; align-items: center; overflow: hidden;
+  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
+  background: var(--card); padding: 0 calc(8 * var(--dsu));
+  font-size: var(--f11); white-space: nowrap; text-overflow: ellipsis;
+}
+.design-canvas .hud-global[data-empty="1"] { border-style: dashed; color: #9a9188; }
+/* M8 票 35：标签栏是 HUD 的**第三栏**（与遗物 / 副本全局技能同一个形状：一行一格、名字、
+ * 空栏画一格「无」）。格子的几何照 `.hud-globals` / `.hud-global` 抄一份同值，不新立版式口径。 */
+.design-canvas .hud-tags {
+  flex: 0 0 auto; display: grid; grid-template-columns: 1fr;
+  grid-auto-rows: calc(30 * var(--dsu)); gap: calc(8 * var(--dsu));
+}
+.design-canvas .hud-tag {
+  display: flex; align-items: center; overflow: hidden;
+  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
+  background: var(--card); padding: 0 calc(8 * var(--dsu));
+  font-size: var(--f11); white-space: nowrap; text-overflow: ellipsis;
+}
+.design-canvas .hud-tag[data-empty="1"] { border-style: dashed; color: #9a9188; }
+.design-canvas .hud-morale { font-size: var(--f15); font-weight: 600; color: #8a4a1f; }
+.design-canvas .hud-troop { font-size: var(--f15); font-weight: 600; color: var(--ink); }
 /* 动作区贴底：`margin-top: auto` 把「背包 / 离开棋局」压在 HUD 下沿（行高不随内容变）。 */
 .design-canvas .hud-actions {
   margin-top: auto; flex: 0 0 auto;
@@ -2806,13 +2863,18 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-graph-edges, .script-graph-nodes { position: absolute; inset: 0; }
 /* 连线层不吃指针：悬停 / 点击都落在节点按钮上。 */
 .script-graph-edges { pointer-events: none; }
+/* 节点层**也**不吃指针（M8 票 22 / 用户 2026-12-01 实机："点空格子没反应"）：这层铺满整个
+ * 网格（`inset: 0`、`z-index: 2`），一旦吃指针，空格子的点击与拖放就永远落不到下面那层
+ * `.script-editor-cells`（`z-index: 0`）——"点格建房间 / 拖节点到别格"两条都断。
+ * 只有真正的节点盒子吃回指针，节点自己的点击 / 拖动照旧。 */
+.script-graph-nodes { pointer-events: none; }
 .script-graph-svg { position: absolute; left: 0; top: 0; overflow: visible; }
 .script-edge { stroke: #cbbfae; stroke-width: 2; }
 .script-edge-label {
   fill: #7b7266; font-size: 11px; paint-order: stroke;
   stroke: var(--card); stroke-width: 3px;
 }
-.script-node { position: absolute; }
+.script-node { position: absolute; pointer-events: auto; }
 /* 标题写在节点**上方**（渲染器给的 top 恒在图标上方）；单行、居中、超长省略。 */
 .script-node-title {
   position: absolute; display: block; line-height: 20px; height: 20px;
@@ -2830,6 +2892,29 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-node-icon svg { display: block; width: 64px; height: 64px; }
 /* Boss = 红色感叹号：红是图标（房间语义）的颜色，不是玩家状态色。 */
 .script-icon-boss { color: #c62828; }
+/* 图例（M8 票 09 / spec §1）：五类可挂节点的读法；`elite` 深红（与节点图标同一个判据）。
+ * 标签由 `script-board.js:scriptBoardRenderLegend` 从唯一那份 `SCRIPT_GRAPH_KIND_LABELS` 铺，
+ * 这里只有颜色。 */
+.script-board-legend {
+  display: flex; flex-wrap: wrap; gap: calc(12 * var(--dsu));
+  margin: 0 0 calc(4 * var(--dsu)); font-size: 12px; color: #7b7266;
+}
+.script-legend-item {
+  padding-left: calc(8 * var(--dsu)); border-left: 4px solid #cbbfae;
+}
+.script-legend-item[data-room-kind="story"] { border-left-color: #4b6b4b; }
+.script-legend-item[data-room-kind="elite"] { border-left-color: #8b1a1a; color: #8b1a1a; font-weight: 600; }
+.script-legend-item[data-room-kind="event"] { border-left-color: #4b5f8b; }
+.script-legend-item[data-room-kind="shop"] { border-left-color: #b58b2a; }
+.script-legend-item[data-room-kind="unknown"] { border-left-color: #7b7266; }
+/* 精英战节点：图标深红（spec §1 的"深红色图例"落到节点上；状态色的底色 / 边框照旧）。 */
+.script-node[data-room-kind="elite"] .script-node-icon { color: #8b1a1a; }
+#script-node-card-meta[data-room-kind="elite"] { color: #8b1a1a; font-weight: 600; }
+/* 编辑器右键连线的第一击：起点格一圈深红虚框（半条边的可视回执）。 */
+.script-node.edge-pick { outline: 2px dashed #8b1a1a; outline-offset: 2px; border-radius: 12px; }
+/* 编辑器：旧用户库的修复出口（红字那行下面一条提示 + 一颗键，M8 spec §11）。 */
+.script-editor-recover { margin: 4px 0 6px; }
+.script-editor-recover p { margin: 0 0 4px; font-size: 12px; }
 /* 五个状态：已走 / 当前 / 可走 / 关闭 / 去不了（只读服务端字段，由渲染器挂类）。 */
 .script-node-button.st-current { background: #f6e7c8; border-color: #b58b2a; box-shadow: 0 0 0 3px rgba(181, 139, 42, .25); }
 .script-node-button.st-available { background: #eaf4ea; border-color: #4b8b4b; }
@@ -2890,6 +2975,24 @@ button.avatar-skill:hover { border-color: var(--accent); }
   border: 1px solid var(--line); background: var(--card);
 }
 .script-relic[data-empty="1"] { border-style: dashed; color: #9a9188; }
+/* M8 票 28：剧本级副本全局技能**独立一栏**（与遗物栏同形；每行 = 名字 + 次要色说明）。 */
+.script-loadout-globals { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.script-global {
+  min-width: 120px; padding: 6px 10px; border-radius: 10px; font-size: 12px;
+  border: 1px solid var(--line); background: var(--card); color: #7a4a12;
+}
+.script-global-name { line-height: 1.25; }
+.script-global-desc { margin-top: 2px; font-size: 11px; line-height: 1.35; color: var(--dim); }
+.script-global[data-empty="1"] { border-style: dashed; color: #9a9188; }
+/* M8 票 35：标签栏（整备面）——形状与遗物 / 副本全局技能同一条；名字一行，**悬停说明**
+ * 住 `title` / `data-tag-desc`（不铺第二行 ⇒ 说明长短不改版式）。`cursor: help` 提示可悬停。 */
+.script-loadout-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.script-tag {
+  min-width: 120px; padding: 6px 10px; border-radius: 10px; font-size: 12px;
+  border: 1px solid var(--line); background: var(--card); color: #3a5a7a; cursor: help;
+}
+.script-tag[data-empty="1"] { border-style: dashed; color: #9a9188; cursor: default; }
+.script-morale { font-weight: 600; color: #8a4a1f; }
 
 /* 当前节点的面：事件选项 / 商店货架 / 问号揭晓共用一套行式版式。 */
 .script-face-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
@@ -2904,6 +3007,58 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-face-note { font-size: 12px; color: #7b7266; }
 .script-face-price { font-size: 12px; color: #8a6a1f; font-weight: 600; }
 .script-face-req { font-size: 12px; color: #9d4a4a; }
+.script-face-row[data-readonly="1"] { opacity: .55; cursor: default; }
+
+/* M8 票 09：转化台（spec §6 / 裁定 Q30）——3 个技能槽 + 右箭头 + 1 个问号结果槽，
+ * 槽下是判定规则与铜钱区间预览，再下面是背包里可投入的技能。几何全走 dsu，
+ * 名字单行省略；空槽虚线（与背包空格同一个视觉语言）。 */
+.script-convert {
+  display: flex; align-items: center; justify-content: center;
+  gap: calc(10 * var(--dsu)); margin-top: 6px;
+}
+.script-convert-picks {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(8 * var(--dsu)); width: calc(360 * var(--dsu));
+}
+.script-convert-slot {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-height: calc(64 * var(--dsu)); padding: calc(6 * var(--dsu));
+  border: 1px solid var(--line); border-radius: calc(10 * var(--dsu));
+  background: var(--card); font-size: 12px; text-align: left; cursor: pointer;
+  overflow: hidden;
+}
+.script-convert-slot[data-empty="1"] {
+  border-style: dashed; color: #9a9188; justify-content: center; align-items: center;
+}
+.script-convert-slot-name {
+  font-weight: 600; max-width: 100%; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.script-convert-slot-owner { font-size: 11px; color: #7b7266; }
+.script-convert-arrow { font-size: 22px; font-weight: 700; color: var(--accent); }
+.script-convert-result {
+  display: flex; align-items: center; justify-content: center;
+  width: calc(64 * var(--dsu)); height: calc(64 * var(--dsu));
+  border: 2px dashed #b58b2a; border-radius: calc(10 * var(--dsu));
+  background: #f6e7c8; color: #8a6a1f; font-size: 28px; font-weight: 700;
+}
+.script-convert-preview {
+  margin: 6px 0 0; font-size: 13px; font-weight: 700; color: #8a6a1f;
+}
+.script-convert-rules {
+  margin: 4px 0 0; padding-left: calc(18 * var(--dsu));
+  font-size: 12px; line-height: 1.55; color: #4e4438;
+}
+.script-convert-bag {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 4px;
+}
+.script-convert-pick {
+  display: flex; gap: 8px; align-items: baseline; width: 100%;
+  padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); font-size: 13px; text-align: left; cursor: pointer;
+}
+.script-convert-pick.on { box-shadow: 0 0 0 2px var(--accent-soft); }
+.script-convert-badge { font-size: 11px; color: #9d4a4a; font-weight: 600; }
 
 /* 结算弹窗的正文槽（票 20 的壳只有一个正文段落；三选一 / 遗物 / 结果需要一个列表槽）。
  * ui-one-screen 票 02 起它就是面板窗的 `.pw-body`：高度由窗的 `data-size` 档位管，
@@ -3021,6 +3176,23 @@ button.avatar-skill:hover { border-color: var(--accent); }
   text-align: left; font-size: 12px; padding: 4px 8px; border-radius: 6px;
   border: 1px solid #e2b6b1; background: #fbeeec; cursor: pointer;
   color: #b3261e; font-weight: 600;
+}
+/* M8 票 15：**警告级**提醒（不判红、不挡保存）——与错误分区，暖色且不加重。 */
+.script-editor-warnings { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.script-editor-warning {
+  text-align: left; font-size: 12px; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid #e6d3a3; background: #fdf6e3; cursor: pointer;
+  color: #7a5c10;
+}
+/* 剧本级全局技能的勾选面（M8 票 15）：一行一条，来源 = 库表。 */
+.script-editor-global-picks { align-items: flex-start; }
+.script-editor-global-pick-list {
+  display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0;
+}
+.script-editor-global-pick {
+  display: flex; align-items: baseline; gap: 6px;
+  padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); font-size: 12px;
 }
 /* 大节页：网格命中格在节点图下面（节点 / 连线仍由共用渲染器画）。 */
 .script-editor-graph { position: relative; width: 100%; min-height: 120px; margin-top: 8px; }

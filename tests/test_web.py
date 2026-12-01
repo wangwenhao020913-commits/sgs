@@ -31,9 +31,14 @@ _bootstrap()
 
 from sgs.agents import RandomPlayer, TapePlayer  # noqa: E402
 from sgs.data import (  # noqa: E402
+    GlobalSkill,
+    GlobalSkillGrant,
+    GlobalSkillSide,
     Identity,
     Kingdom,
+    Requirement,
     RuleConfig,
+    Scale,
     Suit,
     load_content_pack,
     validate_rule_config,
@@ -79,6 +84,7 @@ from sgs_web.display import (  # noqa: E402
     CARD_KINDS,
     SUIT_LABELS,
     card_display,
+    global_skill_desc,
     prompt_display,
     suit_labels,
 )
@@ -459,7 +465,9 @@ def test_a_pve_battle_payload_carries_the_three_displays_and_the_relic_list() ->
     # ⇒ 载荷里是中文，不是 `relic.extra_draw` 这串 id。
     assert snapshot["relics"] == [
         {"id": "equip.crossbow", "name": "诸葛连弩"},
-        {"id": "relic.extra_draw", "name": "每回合摸牌阶段 +1"},
+        # M8 票 07 / 13：`relic.*` 的显示名走 `display.non_hero_skill_name` 的短名
+        # （那句 requirement 文案仍住在 `descriptions.json` 的描述全文里）。
+        {"id": "relic.extra_draw", "name": "太平要术"},
     ]
 
     # 不泄露：除了自己的手牌，载荷里没有任何隐藏牌面；牌堆只有张数。
@@ -505,12 +513,12 @@ def test_an_identity_game_payload_has_no_pve_display_fields() -> None:
 
 
 def test_the_catalog_fallback_names_relics_and_npcs_but_not_unknown_ids() -> None:
-    """票 34：武将表 / 牌名 / 合成定义都查不到时，按 ``CATALOG`` 那条定义的**显示文本**取名。
+    """票 34 + M8 票 07/13：非武将技能的显示名——遗物短名优先，再退回 ``CATALOG`` 的文案。
 
-    ``SkillDef`` 的形状是冻结的（本票不许加字段 ⇒ 也没有独立 ``name``）：它上面唯一的
-    人话字段是 ``requirement``——遗物 / NPC 技能的牌面文案（`relics.py` / `npcs.py` 的
-    定义处）。兜底**不认前缀**：判据只是 "这个 id 在不在 ``CATALOG`` 里"，故将来的第五种
-    来源（标记 / 副本全局 / …）也走同一条，不用再改 projection。
+    遗物（6 条）有**显示短名**（``display.non_hero_skill_name``，``descriptions.json`` 的
+    ``skill_names`` 段）；NPC 技能没有短名，按 ``CATALOG`` 那条定义的 ``requirement`` 显示文本
+    兜底（``SkillDef`` 的形状冻结、没有独立 ``name``）。兜底**不认前缀**：判据只是 "这个 id
+    在不在 ``CATALOG`` 里"，故将来的第五种来源（标记 / 副本全局 / …）也走同一条。
 
     未知 id 仍返回 ``None``——既有 fail-soft 不变（调用方原样印 id，不编名字）。
     """
@@ -521,15 +529,15 @@ def test_the_catalog_fallback_names_relics_and_npcs_but_not_unknown_ids() -> Non
     )
     state = session.engine.state
 
-    assert _skill_display_name(state, "relic.extra_draw") == "每回合摸牌阶段 +1", (
-        "遗物 id 要给中文显示文本，不是 `relic.extra_draw`"
+    assert _skill_display_name(state, "relic.extra_draw") == "太平要术", (
+        "遗物 id 要给中文显示名（票 07 的短名表），不是 `relic.extra_draw` 这串 id"
     )
     assert _skill_display_name(state, "npc.swift") == "锁定技：你与其他角色的距离 -1", (
-        "NPC 技能同理（形状与遗物同一个兜底，不按前缀分两支）"
+        "NPC 没有短名 ⇒ 走 CATALOG 的 requirement 兜底（判据仍是「在不在 CATALOG 里」）"
     )
     # 合成键（冒号拼接）沿用既有读法：拿冒号前那段去查。
-    assert _skill_display_name(state, "relic.extra_start_hand:drawn") == (
-        "起始手牌 +1（游戏开始时摸一张牌）"
+    assert _skill_display_name(state, "relic.extra_start_hand:drawn") == "义字旗", (
+        "合成键只看冒号前那段：遗物短名（票 07）先于 CATALOG 的 requirement 兜底"
     )
     # 未知 id / 不在 CATALOG 里的假前缀 ⇒ None（不是 id 原文、也不是空串）。
     assert _skill_display_name(state, "relic.no_such_relic") is None
@@ -19139,3 +19147,76 @@ def test_the_jie_yiji_manifest_hides_the_second_round_after_two_cards() -> None:
         "give2",
         "seat2",
     ], "第一轮只选 1 张 ⇒ 第二轮在清单里"
+
+
+# ---------------------------------------------------------------------------
+# M8 票 28：副本全局技能的说明文案（`display.global_skill_desc` 的唯一真源）
+# ---------------------------------------------------------------------------
+
+
+def _global_skill(**overrides) -> GlobalSkill:
+    """一条测试用全局技能：缺省 = 友方 +1 体力；``overrides`` 换形态 / 生效侧 / 条件。"""
+    fields = {
+        "id": "gs.test",
+        "name": "测试全局",
+        "side": GlobalSkillSide.ALLY,
+        "scale": Scale(hp=(1, 1), draw=(0, 0), slash=(0, 0)),
+    }
+    fields.update(overrides)
+    return GlobalSkill(**fields)
+
+
+def test_global_skill_desc_scale_positive_lists_only_nonzero_equal_increments() -> None:
+    """``scale`` 正增量：只列非零项，区间相等 ⇒ ``+N``（逐项中文名来自字段表）。"""
+    skill = _global_skill(
+        side=GlobalSkillSide.ENEMY,
+        scale=Scale(hp=(2, 2), draw=(0, 0), slash=(1, 1)),
+    )
+    assert global_skill_desc(skill) == "敌方全体：体力 +2、杀 +1"
+
+
+def test_global_skill_desc_scale_negative_uses_the_unicode_minus_sign() -> None:
+    """``scale`` 负增量：负号写 ``−``（U+2212），不是 ASCII ``-``。"""
+    skill = _global_skill(
+        side=GlobalSkillSide.ALL,
+        scale=Scale(hp=(-2, -2), draw=(0, 0), slash=(-1, -1)),
+    )
+    assert global_skill_desc(skill) == "双方：体力 −2、杀 −1"
+
+
+def test_global_skill_desc_scale_interval_renders_both_endpoints() -> None:
+    """``scale`` 区间：``[min, max]`` 不等 ⇒ ``min~max``（正区间只在下端写 ``+``，票面写法）。"""
+    skill = _global_skill(scale=Scale(hp=(1, 3), draw=(0, 2), slash=(0, 0)))
+    assert global_skill_desc(skill) == "友方全体：体力 +1~3、摸牌 +0~2"
+
+
+def test_global_skill_desc_scale_all_zero_says_no_numeric_change() -> None:
+    """三项全零 ⇒ 一句「无数值改动」，不印一串 ``+0``。"""
+    skill = _global_skill(scale=Scale(hp=(0, 0), draw=(0, 0), slash=(0, 0)))
+    assert global_skill_desc(skill) == "友方全体：无数值改动"
+
+
+def test_global_skill_desc_grant_uses_the_catalog_skill_display_name() -> None:
+    """``grant`` 形态 ⇒ 「获得【技能显示名】」（名字走既有的武将技能名真源）。"""
+    skill = _global_skill(
+        scale=None,
+        grant=GlobalSkillGrant(skill="hero.caocao.jianxiong"),
+    )
+    assert global_skill_desc(skill) == "友方全体：获得【奸雄】"
+
+
+def test_global_skill_desc_when_appends_the_numeric_conditions() -> None:
+    """``when`` 非空 ⇒ 追加「（…时生效）」；四个下限用票面那个「铜钱 ≥ 30、背包 ≥ 3 条技能」句式。"""
+    skill = _global_skill(
+        scale=Scale(hp=(0, 0), draw=(1, 1), slash=(0, 0)),
+        when=Requirement(coins_min=30, skills_min=3),
+    )
+    assert global_skill_desc(skill) == "友方全体：摸牌 +1（铜钱 ≥ 30、背包 ≥ 3 条技能时生效）"
+
+
+def test_global_skill_desc_when_lists_flag_ids_verbatim() -> None:
+    """``flags`` / ``not_flags`` 直接印 id：这里没有第二份标签名字表。"""
+    skill = _global_skill(
+        when=Requirement(flags=("flag.a",), not_flags=("flag.b",)),
+    )
+    assert global_skill_desc(skill) == "友方全体：体力 +1（有标签 flag.a、没有标签 flag.b时生效）"

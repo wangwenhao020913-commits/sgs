@@ -47,6 +47,7 @@ const SCRIPT_GRAPH_CARD_W = 360;
 /** 房间类型 → 中文标签（房间里只存枚举值，标签是显示层的事）。 */
 const SCRIPT_GRAPH_KIND_LABELS = {
   story: "剧情战斗",
+  elite: "精英战",
   battle: "遭遇战",
   event: "事件",
   shop: "商店",
@@ -56,6 +57,10 @@ const SCRIPT_GRAPH_KIND_LABELS = {
 /** 房间类型 → 图标名；Boss 房恒用红色感叹号（图标本身是红色，不是状态色）。 */
 const SCRIPT_GRAPH_ICON_NAMES = {
   story: "flag",
+  // M8 票 08：精英战（可挂节点）与遭遇战（只活在问号池）同用"交叉双剑"——两者都是战斗房，
+  // 差别在失败阶梯（士气 -3 / -2）与能否挂节点。深红图例由 M8 票 09 补：`SCRIPT_GRAPH_LEGEND_KINDS`
+  // + `style.css` 的 `.script-legend-item[data-room-kind="elite"]` / 节点图标深红。
+  elite: "swords",
   battle: "swords",
   event: "book",
   shop: "purse",
@@ -64,6 +69,13 @@ const SCRIPT_GRAPH_ICON_NAMES = {
 
 /** 本进程内画过几次节点图：**唯一入口**被调用的机械读数（烟测断"棋盘与编辑器都走它"）。 */
 let SCRIPT_GRAPH_DRAWS = 0;
+
+/** 图例的显示顺序（M8 票 09 / spec §1）：五类**可挂节点**的房间种类，`elite` 用深红。
+ *
+ * 中文标签与节点悬停卡共用 `SCRIPT_GRAPH_KIND_LABELS`（标签只有一份）；这里只排顺序、
+ * 给每一格挂 `data-room-kind`，颜色由 `style.css` 的 `.script-legend-item[data-room-kind]` 管。
+ */
+const SCRIPT_GRAPH_LEGEND_KINDS = ["story", "elite", "event", "shop", "unknown"];
 
 /* -------------------------------------------------------------- 图标 */
 
@@ -302,6 +314,15 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
     if (typeof handlers.onNodeClick === "function") {
       button.addEventListener("click", () => handlers.onNodeClick(node));
     }
+    // M8 票 09：右键节点（编辑器连线的第一击 / 第二击）。挂在**格子**上：右键标题也算点这个
+    // 节点（图标按钮在格子里，事件会冒上来）。棋盘语境不传这个钩子 ⇒ 一个监听都不挂。
+    if (typeof handlers.onNodeContext === "function") {
+      cell.addEventListener("contextmenu", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+        handlers.onNodeContext(node);
+      });
+    }
   }
   return cell;
 }
@@ -375,6 +396,25 @@ function scriptBoardHint(text) {
   return text || "";
 }
 
+/** 图例（M8 票 09 / spec §1）：五类可挂节点的中文标签 + `elite` 深红。
+ *
+ * 标签不在这里抄第二份：逐类读 `SCRIPT_GRAPH_KIND_LABELS`（渲染器那份唯一表）。
+ * 幂等：每次重画棋盘都重建这五个格子（五格，不贵），标签与颜色不随棋盘体变。
+ */
+function scriptBoardRenderLegend() {
+  const box = $("script-board-legend");
+  if (!box) return null;
+  box.innerHTML = "";
+  for (const kind of SCRIPT_GRAPH_LEGEND_KINDS) {
+    const item = document.createElement("span");
+    item.className = "script-legend-item";
+    item.setAttribute("data-room-kind", kind);
+    item.textContent = SCRIPT_GRAPH_KIND_LABELS[kind] || kind;
+    box.appendChild(item);
+  }
+  return box;
+}
+
 /** 棋盘错误行（`#script-board-error`）：死路 / 400 的**服务端原话**。
  *
  * `board_error` 是服务端 `available_next` 抛错时下发的 `{rule_id, loc, reason}`（票 19）——
@@ -428,6 +468,8 @@ function scriptBoardRender() {
   const stage = $("script-board-stage");
   const card = $("script-node-card");
   if (card) card.hidden = true;
+  // M8 票 09 / spec §1：图例常驻（没有棋盘体时也画：它是这一页的读法，不是某一份棋盘体的）。
+  scriptBoardRenderLegend();
   if (!board || !graph) {
     if (graph) {
       graph.innerHTML = "";
@@ -838,6 +880,8 @@ function scriptBoardFillCard(node, spec) {
   if (meta) {
     meta.textContent = `房间：${SCRIPT_GRAPH_KIND_LABELS[room.kind] || room.kind || "未知"}`
       + (room.is_boss ? " · Boss" : "");
+    // M8 票 09：悬停卡也分化精英战（深红那一行），与图例同一个 `data-room-kind` 判据。
+    meta.setAttribute("data-room-kind", String(room.kind || ""));
   }
   const text = $("script-node-card-text");
   if (text) {

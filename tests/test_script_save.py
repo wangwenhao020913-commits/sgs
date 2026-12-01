@@ -23,17 +23,20 @@ from typing import Any
 
 import pytest
 
-from sgs.data import DataLoadError
+from sgs.data import DataLoadError, SCRIPT_SCHEMA_VERSION, EventOption
 from sgs.script import (
     KNOWN_SCRIPT_MODE_VERSIONS,
     SCRIPT_MODE_VERSION,
     BattleSpec,
+    ConvertSpec,
     EventSpec,
     NodeStatus,
     Pending,
     RunState,
     SaveStatus,
     ScriptSave,
+    SettleOrder,
+    TagEvent,
     ShopSpec,
     UnknownSpec,
     dump_save,
@@ -41,6 +44,7 @@ from sgs.script import (
     inspect_save,
     load_save,
     revision_for_write,
+    settle_node,
     stage_save,
     validate_save,
 )
@@ -129,9 +133,11 @@ def test_the_save_text_carries_exactly_the_five_fields_of_the_ticket() -> None:
     }
     assert parsed["script_mode_version"] == SCRIPT_MODE_VERSION
     assert parsed["saved_at"] == SAVED_AT
-    # 快照是**整份剧本库**：带库头版本 + 五类共享表（票 03 §7 的自足口径）。
+    # 快照是**整份剧本库**：带库头版本 + 全部共享表（票 03 §7 的自足口径；
+    # M8 票 03 新增的 ``question_pools`` 与 ``event_pools`` 平级；票 34 的 ``tag_rules`` 与
+    # ``global_skills`` 平级——两张表都是快照自足的一部分）。
     snapshot = parsed["script_snapshot"]
-    assert snapshot["script_schema_version"] == 1
+    assert snapshot["script_schema_version"] == SCRIPT_SCHEMA_VERSION == 2
     assert set(snapshot) == {
         "script_schema_version",
         "scripts",
@@ -140,16 +146,94 @@ def test_the_save_text_carries_exactly_the_five_fields_of_the_ticket() -> None:
         "skill_pools",
         "events",
         "event_pools",
+        "question_pools",
         "global_skills",
+        "tag_rules",
     }
     # 价值表沿用既有模型／序列化形状，不另造一份。
     assert validate_save(good_text(), file=FILE) == ()
     assert parsed["value_table"] == script_mode.value_table().model_dump(mode="json")
 
 
+def test_the_tag_receipts_round_trip_through_the_save_text() -> None:
+    """M8 票 34 的 ``tag_events``（进节点回执）是事实，不是派生值：存档往返逐字段一致。
+
+    它只在写入的那一拍能算出来（抽到哪件遗物 / 扣了多少），续档不可能重放求值得到同一份
+    回执，故必须落盘——与 ``seen_events`` 同姿态。
+    """
+    run = _run(
+        tag_events=(
+            TagEvent(
+                tag="flag.baoquan",
+                name="宝券",
+                text="进入商店时消耗：随机获得一件商品",
+                applied=("获得遗物 equip.crossbow", "消耗标签 宝券"),
+            ),
+        )
+    )
+
+    loaded = load_save(dump_save(save(run)), file=FILE).run
+
+    assert loaded.tag_events == run.tag_events
+    assert loaded.tag_events[0].applied == (
+        "获得遗物 equip.crossbow",
+        "消耗标签 宝券",
+    )
+
+
 def test_the_dump_is_stable_across_calls() -> None:
     """同一份存档两次 dump 逐字节相同（幂等写的前提；排序键序 + 固定空白）。"""
     assert dump_save(save()) == dump_save(load_save(good_text(), file=FILE))
+
+
+def test_the_m8_cross_battle_fields_round_trip_through_the_save_text() -> None:
+    """M8 五组新事实往返一致（spec A8）：``seen_events`` / ``troop`` / ``reach`` / ``morale``。
+
+    ``morale`` 与 ``morale_cap`` 成对断言：``morale_max`` 事件抬的是上限，当前值另有一格；
+    只核其中一格会让"存进去的是上限、读出来的是当前"这种错位漏网。``troop`` / ``reach`` 都是
+    可空嵌套模型，空值形态另由 :func:`test_a_save_round_trips_through_its_json_text` 覆盖
+    （缺省存档两者都是 ``None``）；这里钉**非空**那一半。
+    """
+    run = _run(
+        seen_events=("ev.village", "ev.ambush"),
+        morale=1,
+        morale_cap=5,
+        troop={
+            "count": 2,
+            "hp_max": 3,
+            "start_hand": 3,
+            "armor": 2,
+            "skills": ("hero.liubei.jijiang",),
+        },
+        reach={
+            "col": 2,
+            "nodes": ("event", "shop"),
+            "source": f"{script_mode.SAVE_LAYER_ID}/unknown",
+        },
+    )
+    original = save(run)
+
+    loaded = load_save(dump_save(original), file=FILE).run
+
+    assert loaded.seen_events == ("ev.village", "ev.ambush")
+    assert loaded.troop == run.troop
+    assert loaded.troop is not None
+    assert (
+        loaded.troop.count,
+        loaded.troop.hp_max,
+        loaded.troop.start_hand,
+        loaded.troop.armor,
+        loaded.troop.skills,
+    ) == (2, 3, 3, 2, ("hero.liubei.jijiang",))
+    assert loaded.reach == run.reach
+    assert loaded.reach is not None
+    assert (loaded.reach.col, loaded.reach.nodes, loaded.reach.source) == (
+        2,
+        ("event", "shop"),
+        f"{script_mode.SAVE_LAYER_ID}/unknown",
+    )
+    assert (loaded.morale, loaded.morale_cap) == (1, 5)
+    assert dump_save(original) == dump_save(load_save(dump_save(original), file=FILE))
 
 
 @pytest.mark.parametrize(
@@ -164,7 +248,11 @@ def test_the_dump_is_stable_across_calls() -> None:
 def test_every_pending_spec_round_trips_through_the_save_text(
     node_id: str, spec_type: type
 ) -> None:
-    """``pending.spec`` 五种形状各一条：四种顶层 ``kind`` + 揭晓后的内层（嵌在 unknown 里）。"""
+    """``pending.spec`` 的房间形状各一条：四种房间 ``kind`` + 揭晓后的内层（嵌在 unknown 里）。
+
+    第五种顶层形状（转化台 ``ConvertSpec``）产不出来自 ``enter_node``，由票 27 的
+    :func:`test_a_convert_pending_keeps_the_event_it_opened_from_through_the_save_text` 覆盖。
+    """
     original = save(entered(node_id))
     assert isinstance(original.run.pending.spec, spec_type)
 
@@ -186,6 +274,95 @@ def test_the_revealed_inner_spec_keeps_the_room_it_drew() -> None:
     assert loaded.run.pending.spec.revealed == spec.revealed
 
 
+def _convert_library():
+    """``room.event`` 钉成单条事件池 ``ep.village``，并让 ``ev.village`` 只带 ``open_convert``。
+
+    ``ConvertSpec`` 是事件之后的**第二拍**，``enter_node`` 产不出来；它的真实产出路径是
+    :func:`sgs.script.settle.settle_node` 的 ``open_convert`` 分支（M8 票 06 / 27），故这里只
+    改"事件内容 + 那间房引用哪条池"，房间 / 大节 / 抽取路径不动。
+    """
+    library = script_mode.save_library()
+    option = EventOption.model_validate(
+        {"text": "打开转化台", "effects": [{"kind": "open_convert"}]}
+    )
+    return library.model_copy(
+        update={
+            "events": tuple(
+                item.model_copy(update={"options": (option,)})
+                if item.id == "ev.village"
+                else item
+                for item in library.events
+            ),
+            "rooms": tuple(
+                item.model_copy(update={"event_pool": "ep.village"})
+                if item.id == "room.event"
+                else item
+                for item in library.rooms
+            ),
+        }
+    )
+
+
+def test_a_convert_pending_keeps_the_event_it_opened_from_through_the_save_text() -> None:
+    """M8 票 27：``ConvertSpec.event_id`` 进 v2 存档并往返一致（可选字段，**不升版本**）。
+
+    转化台开着时 ``pending.spec`` 已不是 ``EventSpec``，事件 id 只活在前端本地态的旧写法在
+    刷新 / 续档后回看不了（票面形状 7）。这里走 ``settle_node`` 的 ``open_convert`` 分支
+    **真产出** spec，再经 ``dump_save`` / ``load_save`` 往返；缺这个键的旧 v2 档也要读得回来
+    （可选字段 ⇒ ``None``，不是结构坏档）。
+    """
+    library = _convert_library()
+    entered = enter_node(
+        run=_run(node_status=script_mode.completed(script_mode.SAVE_LAYER_ID, "entry")),
+        library=library,
+        node_id="event",
+        value_table=script_mode.value_table(),
+    )
+    assert isinstance(entered.pending.spec, EventSpec)
+    assert entered.pending.spec.event_id == "ev.village", "前置：抽中的是那条开台事件"
+
+    settled = settle_node(
+        run=entered,
+        library=library,
+        value_table=script_mode.value_table(),
+        order=SettleOrder(option=0),
+    )
+    assert settled.run is not None and settled.run.pending is not None
+    spec = settled.run.pending.spec
+    assert isinstance(spec, ConvertSpec)
+    assert spec.event_id == "ev.village", "开台的那条事件要记在 spec 上"
+
+    original = ScriptSave(
+        script_mode_version=SCRIPT_MODE_VERSION,
+        saved_at=SAVED_AT,
+        run=settled.run,
+        script_snapshot=library,
+        value_table=script_mode.value_table(),
+    )
+    text = dump_save(original)
+
+    parsed = json.loads(text)
+    assert parsed["script_mode_version"] == SCRIPT_MODE_VERSION == 2, (
+        "v2 内新增可选字段，不升版本"
+    )
+    assert parsed["run"]["pending"]["spec"] == {
+        "kind": "convert",
+        "node_room": "room.event",
+        "picks": [],
+        "event_id": "ev.village",
+    }, "spec 的 JSON 形状要带 event_id（前端续档后从这里读）"
+
+    loaded = load_save(text, file=FILE)
+    assert loaded.run.pending == original.run.pending
+    assert loaded.run.pending.spec.event_id == "ev.village"
+
+    # 可选字段：把键删掉 = 旧 v2 档的文本形状，读回来是 None（不迁移、不判坏档）。
+    legacy = json.loads(text)
+    legacy["run"]["pending"]["spec"].pop("event_id")
+    old = load_save(json.dumps(legacy, ensure_ascii=False), file=FILE)
+    assert old.run.pending.spec.event_id is None
+
+
 # ---------------------------------------------------------------------------
 # 2. 版本门：认不出 ⇒ 拒绝续档、不迁移
 # ---------------------------------------------------------------------------
@@ -194,7 +371,7 @@ def test_the_revealed_inner_spec_keeps_the_room_it_drew() -> None:
 def test_an_unknown_script_mode_version_is_refused_with_a_named_error() -> None:
     """认不出的存档格式版本 ⇒ 拒绝（**不做迁移**），报错带稳定的 ``rule_id``。"""
     text = broken_text(
-        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 2'
+        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 99'
     )
 
     with pytest.raises(DataLoadError) as caught:
@@ -204,14 +381,45 @@ def test_an_unknown_script_mode_version_is_refused_with_a_named_error() -> None:
     assert len(errors) == 1
     assert errors[0].rule_id == "script_save.version.unknown"
     assert errors[0].loc == "/script_mode_version"
-    assert "2" in errors[0].got
+    assert "99" in errors[0].got
     assert validate_save(text, file=FILE) == errors
+
+
+def test_a_v1_save_is_refused_with_the_no_migration_policy_in_the_reason() -> None:
+    """旧档（``script_mode_version = 1``）⇒ 拒绝续档，**不迁移**（spec §11 / Q32）。
+
+    M8 给 ``RunState`` 加了 ``morale`` / ``morale_cap`` / ``troop`` / ``seen_events`` /
+    ``reach``，``pending`` 也多了两种形状：v1 档缺这些事实，读进来只能靠默认值猜。按纪律
+    认不出就拒，红字要直接告诉玩家出口是「放弃存档」。
+
+    与"完全认不出的 99"分开一条 ``rule_id``：前者是**已知的旧档**（可给迁移政策），后者是
+    未来版本 / 脏数据（只报版本集）。两条都在版本门、都只报这一条。
+    """
+    text = broken_text(
+        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 1'
+    )
+
+    errors = validate_save(text, file=FILE)
+
+    assert [error.rule_id for error in errors] == ["script_save.version.outdated"]
+    assert errors[0].loc == "/script_mode_version"
+    assert "不迁移" in errors[0].expected, "红字要写清政策：旧档不迁移"
+    assert "放弃存档" in errors[0].expected, "红字要给出出口：放弃存档重开"
+    assert errors[0].got == "1"
+    with pytest.raises(DataLoadError):
+        load_save(text, file=FILE)
+
+    view = inspect_save(main=text, backup=None, file=FILE)
+    assert view.status is SaveStatus.BROKEN
+    assert view.run is None
+    assert "version.outdated" in view.reason, "三态原因带 rule_id，便于对日志"
+    assert "不迁移" in view.reason
 
 
 def test_the_version_gate_runs_before_the_structure_gate() -> None:
     """版本先行：版本不认识时不再报字段错误（否则修数据的人会先看到一堆误导性的字段错）。"""
     text = broken_text(
-        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 2'
+        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 99'
     )
     text = broken_text("  \"saved_at\"", "  \"saved_at_typo\"", text=text)
 
@@ -527,7 +735,7 @@ def test_entering_a_node_is_a_real_write() -> None:
 def test_an_unknown_mode_version_makes_the_whole_save_broken_with_a_reason() -> None:
     """三态里的 ``broken`` 覆盖"版本不认识"这一路（不只是 JSON 坏了）。"""
     text = broken_text(
-        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 2'
+        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 99'
     )
 
     view = inspect_save(main=text, backup=None, file=FILE)
