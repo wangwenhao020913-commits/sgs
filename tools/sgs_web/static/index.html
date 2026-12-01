@@ -544,6 +544,23 @@
       <button id="script-board-nav-replay" class="tab" type="button">回放</button>
     </div>
   </div>
+  <!-- 木牍资源条（2026-12-02 UI 专项，78dsu）：三项资源在左、标签令牌并列在右，
+       全部只读服务端棋盘体的 `run`（`script-loadout.js:scriptResbarRender`）。 -->
+  <div id="script-board-resbar" class="board-resbar" aria-label="棋局资源（只读）">
+    <div class="resbar-brand">
+      <span id="script-board-script-name" class="resbar-name"></span>
+      <span id="script-board-layer-name"></span>
+    </div>
+    <div class="resbar-tags">
+      <div class="resbar-tag" data-res="troop"><span class="cap">兵</span><span id="script-hud-troop" class="resbar-value"></span></div>
+      <div class="resbar-tag" data-res="morale"><span class="cap">士气</span><span id="script-hud-morale" class="resbar-value"></span></div>
+      <div class="resbar-tag" data-res="coins"><span class="cap">铜钱</span><span id="script-hud-coins" class="resbar-value"></span></div>
+      <div class="resbar-count" data-res="backpack"><span class="cap">行囊</span><span id="script-hud-backpack" class="resbar-value"></span></div>
+      <div class="resbar-count" data-res="relics"><span class="cap">遗物</span><span id="script-hud-relic-count" class="resbar-value"></span></div>
+    </div>
+    <div id="script-board-tags" class="resbar-tokens" aria-label="标签栏"></div>
+    <div id="script-board-progress" class="resbar-progress"></div>
+  </div>
   <div class="page-body board-body">
     <!-- 左栏：棋盘面板（**弹性**）。stage 的高度由棋盘体自己的行数给（`script-board.js` 用
          `scriptGraphLayout` 已经算出的 `rows` 现写内联高度），不是 16:9 / 视口比例；层数多到
@@ -596,13 +613,6 @@
          动作区：`pending` 非空（节点进行中）时**没有**「背包」这一颗键（spec R6：不是置灰、
          不是隐藏——DOM 里少一个节点，挂 / 摘在 `script-loadout.js:scriptHudActions`）。 -->
     <section id="script-hud" class="panel board-hud" aria-label="棋局读数（只读）">
-      <div class="hud-rows">
-        <div class="hud-row"><span>铜钱</span><span id="script-hud-coins" class="hud-coins"></span></div>
-        <div class="hud-row" title="士气：当前 / 上限"><span>士气</span><span id="script-hud-morale" class="hud-morale"></span></div>
-        <div class="hud-row" title="兵：还能补几次（数量）"><span>兵</span><span id="script-hud-troop" class="hud-troop"></span></div>
-        <div class="hud-row"><span>背包</span><span id="script-hud-backpack" class="dim"></span></div>
-        <div class="hud-row"><span>遗物</span><span id="script-hud-relic-count" class="dim"></span></div>
-      </div>
       <div id="script-hud-equipped" class="hud-equip" aria-label="出战槽（4 格）"></div>
       <!-- 三栏名字栏（spec §10 + M8 票 35）：遗物 / 副本全局技能 / 标签。住**同一块可滚区**：
            遗物（6）与剧本级技能（≤2）格数固定，而标签数量不设上限（库里的规则能挂多少就多少）；
@@ -616,8 +626,6 @@
         <div id="script-hud-global-grid" class="hud-globals" aria-label="副本全局技能栏"></div>
         <!-- M8 票 35 / ADR-037：标签栏（第三个与遗物并列的只读栏；棋盘右侧**只印名字**，
              悬停说明留给整备面与角色详情页）。 -->
-        <div class="hud-column-head">标签</div>
-        <div id="script-hud-tag-grid" class="hud-tags" aria-label="标签栏"></div>
       </div>
       <div id="script-hud-actions" class="hud-actions">
         <button id="btn-script-board-exit" type="button" class="ghost">离开棋局</button>

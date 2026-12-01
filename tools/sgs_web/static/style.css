@@ -3702,3 +3702,70 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-node-card h3 { margin: 0 0 calc(4 * var(--dsu)); font-family: var(--font-kai, serif); font-size: var(--f17); }
 .script-node-card p { margin: calc(3 * var(--dsu)) 0; font-size: var(--f12); }
+
+/* ==========================================================================
+ * 剧本棋盘 · 木牍资源条（2026-12-02 UI 专项，78dsu）
+ *
+ * 左：剧本 / 大节 + 三项资源（兵 / 士气 / 铜钱）+ 行囊 / 遗物计数；
+ * 右：标签令牌（竖排、并列，只占这一条黑边）；最右：节点进度。
+ * 读数全部来自服务端棋盘体的 `run`（`script-loadout.js:scriptResbarRender`）。
+ * ========================================================================== */
+.design-canvas .board-resbar {
+  flex: 0 0 auto; height: calc(78 * var(--dsu));
+  display: flex; align-items: center; gap: calc(16 * var(--dsu));
+  padding: 0 calc(22 * var(--dsu));
+  color: #efe4cc; position: relative; z-index: 12;
+  background:
+    repeating-linear-gradient(90deg, rgba(0,0,0,.20) 0 2px, transparent 2px 9px),
+    repeating-linear-gradient(90deg, rgba(255,255,255,.04) 0 1px, transparent 1px 31px),
+    linear-gradient(180deg, #4a3a25, #33291a 46%, #221a11);
+  border-bottom: 1px solid #1b140d;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+}
+.resbar-brand { display: flex; flex-direction: column; gap: 1px; min-width: calc(190 * var(--dsu)); }
+.resbar-brand .resbar-name { font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 1px; color: #f0dfb7; }
+.resbar-brand span { font-size: var(--f11); color: #b9a986; }
+.resbar-tags { display: flex; align-items: center; gap: calc(10 * var(--dsu)); }
+.resbar-tag, .resbar-count {
+  display: flex; align-items: center; gap: calc(6 * var(--dsu));
+  padding: calc(4 * var(--dsu)) calc(11 * var(--dsu));
+  background: linear-gradient(180deg, #f4ead3, #e2d3b2);
+  color: #2c2318; border: 1px solid #b9a479;
+  clip-path: polygon(2% 6%, 98% 0, 100% 94%, 1% 100%);
+}
+.resbar-tag .cap, .resbar-count .cap { font-size: var(--f11); color: #7a6a4e; }
+.resbar-tag .resbar-value { font-family: var(--font-kai); font-size: var(--f17); }
+.resbar-count .resbar-value { font-size: var(--f12); color: #5a4a30; }
+.resbar-token {
+  position: relative; width: calc(26 * var(--dsu)); height: calc(64 * var(--dsu));
+  display: flex; align-items: center; justify-content: center;
+  writing-mode: vertical-rl; text-orientation: upright;
+  font-family: var(--font-kai); font-size: var(--f10); line-height: 1.02;
+  letter-spacing: 0; color: #2a2013;
+  background: linear-gradient(180deg, #f0d9ab, #d6b47b 46%, #b28c51);
+  border: 1px solid #8a6a3a; border-radius: calc(3 * var(--dsu));
+  box-shadow: 0 calc(2 * var(--dsu)) calc(5 * var(--dsu)) rgba(0,0,0,.4);
+}
+.resbar-token::before {
+  content: ""; position: absolute; left: 50%; top: calc(3 * var(--dsu));
+  width: calc(4 * var(--dsu)); height: calc(4 * var(--dsu)); border-radius: 50%;
+  border: calc(1 * var(--dsu)) solid #6b4f2a; transform: translateX(-50%);
+}
+.resbar-token.is-used { filter: grayscale(.85); opacity: .48; }
+.resbar-progress { margin-left: auto; font-size: var(--f11); color: #b9a986; white-space: nowrap; }
+
+/* 麻布包（HUD 动作区）：SVG 麻袋 + 计数 */
+.design-canvas .hud-bag {
+  display: flex; align-items: center; gap: calc(8 * var(--dsu));
+  border: 0; background: transparent; padding: 0; cursor: pointer; color: #f2e3c2;
+}
+.design-canvas .hud-bag-sack {
+  width: calc(74 * var(--dsu)); height: calc(62 * var(--dsu));
+  filter: drop-shadow(0 calc(3 * var(--dsu)) calc(5 * var(--dsu)) rgba(0,0,0,.5));
+  transition: transform .18s ease;
+}
+.design-canvas .hud-bag:hover .hud-bag-sack { transform: scale(1.045) rotate(-.6deg); }
+.design-canvas .hud-bag:active .hud-bag-sack { transform: scale(.97); }
+.design-canvas .hud-bag-meta { display: flex; flex-direction: column; align-items: flex-start; }
+.design-canvas .hud-bag-meta b { font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 3px; }
+.design-canvas .hud-bag-meta em { font-style: normal; font-size: var(--f11); color: #c1a978; }

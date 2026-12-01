@@ -2000,13 +2000,31 @@ const SCRIPT_EQUIPPED_SLOTS = 4;
 /** HUD 的「背包」键：整页只创建一次，之后只挂 / 摘（`pending` 的判据在 `scriptHudActions`）。 */
 let SCRIPT_HUD_BAG = null;
 
+/** 麻布包裹的 SVG（原型 `bagSvg()` 的同一只袋子：麻布纹 / 绳结 / 缝线 / 挂牌）。 */
+const SCRIPT_HUD_BAG_SACK = '<svg class="hud-bag-sack" viewBox="0 0 120 100" aria-hidden="true">'
+  + '<defs><pattern id="hudBurlap" width="7" height="7" patternUnits="userSpaceOnUse">'
+  + '<rect width="7" height="7" fill="#c9a97a"/>'
+  + '<path d="M0 0h7M0 3.5h7" stroke="#b08a56" stroke-width="1.1" opacity=".55"/>'
+  + '<path d="M0 0v7M3.5 0v7" stroke="#a87f4b" stroke-width="1.1" opacity=".38"/>'
+  + '</pattern></defs>'
+  + '<path d="M30 32 C13 50 15 82 38 91 C58 99 83 96 92 78 C101 58 94 38 80 29 Z" fill="url(#hudBurlap)"/>'
+  + '<path d="M30 32 Q55 42 80 29" fill="none" stroke="#6f5433" stroke-width="3"/>'
+  + '<path d="M31 29 Q55 39 79 27" fill="none" stroke="#553f24" stroke-width="4" stroke-linecap="round"/>'
+  + '<path d="M35 48 l6 6 M41 48 l-6 6 M51 58 l6 6 M57 58 l-6 6 M74 49 l5 5 M79 49 l-5 5" '
+  + 'stroke="#6b4f2d" stroke-width="1.6" opacity=".8"/>'
+  + '<g transform="translate(84 52) rotate(10)"><path d="M0 0 h12 l6 7 -6 7 H0 Z" fill="#f2e7cd" '
+  + 'stroke="#9a7f52" stroke-width="1"/><text x="8" y="9.5" font-size="7" fill="#7a5a2a" '
+  + 'font-family="KaiTi, STKaiti, serif" text-anchor="middle">包</text></g></svg>';
+
 function scriptHudBagButton() {
   if (SCRIPT_HUD_BAG) return SCRIPT_HUD_BAG;
   const button = document.createElement("button");
   button.type = "button";
   button.id = "script-hud-bag";
   button.className = "hud-bag";
-  button.textContent = "背包";
+  button.innerHTML = SCRIPT_HUD_BAG_SACK
+    + '<span class="hud-bag-meta"><b>行囊</b><em id="script-hud-bag-count"></em></span>';
+  button.title = "背包：悬停放大、点开整备面";
   button.addEventListener("click", () => scriptBoardLoadoutWindowOpen());
   SCRIPT_HUD_BAG = button;
   return button;
@@ -2095,7 +2113,58 @@ function scriptHudTagCell(index, row) {
   return cell;
 }
 
-/** 画 HUD：五个读数（铜钱 / 士气 / 兵 / 背包 / 遗物）+ 4 出战槽 + 两栏（遗物 / 副本全局技能）+ 动作区。
+/** 木牍资源条：铜钱 / 士气 / 兵 + 行囊与遗物计数 + 标签令牌（只读服务端 `run`）。 */
+function scriptResbarRender(run) {
+  const board = (typeof state !== "undefined" && state.script && state.script.board) || null;
+  const script = (board && board.script) || {};
+  const layer = (board && board.layer) || {};
+  const nameBox = $("script-board-script-name");
+  const layerBox = $("script-board-layer-name");
+  if (nameBox) nameBox.textContent = script.name ? `《${script.name}》` : "";
+  if (layerBox) layerBox.textContent = layer.name || "";
+  const coins = $("script-hud-coins");
+  const morale = $("script-hud-morale");
+  const troop = $("script-hud-troop");
+  const backpack = $("script-hud-backpack");
+  const relicCount = $("script-hud-relic-count");
+  const progress = $("script-board-progress");
+  const tokens = $("script-board-tags");
+  if (!run) {
+    for (const node of [coins, morale, troop, backpack, relicCount]) {
+      if (node) node.textContent = "";
+    }
+    if (progress) progress.textContent = "";
+    if (tokens) tokens.innerHTML = "";
+    return null;
+  }
+  const slots = scriptLoadoutSlots();
+  const relics = scriptLoadoutRelics();
+  if (coins) coins.textContent = String(Number(run.coins) || 0);
+  if (morale) morale.textContent = `${Number(run.morale) || 0}/${Number(run.morale_cap) || 0}`;
+  if (troop) troop.textContent = scriptTroopText();
+  if (backpack) backpack.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
+  if (relicCount) relicCount.textContent = `${relics.length}/${SCRIPT_RELIC_SLOTS}`;
+  if (progress) {
+    const nodes = (board && board.nodes) || [];
+    const passed = nodes.filter((node) => node && (node.current || node.status === "completed")).length;
+    progress.textContent = `已过 ${passed} / ${nodes.length} 节点`;
+  }
+  if (tokens) {
+    tokens.innerHTML = "";
+    const rows = scriptLoadoutTags();
+    for (const row of rows) {
+      const token = scriptNode("span", "resbar-token" + (row.used ? " is-used" : ""), row.name);
+      token.setAttribute("data-tag-id", row.id);
+      token.title = row.text || "";
+      tokens.appendChild(token);
+    }
+  }
+  const bagCount = $("script-hud-bag-count");
+  if (bagCount) bagCount.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
+  return null;
+}
+
+/** 画 HUD：4 出战槽（2×2）+ 两栏（遗物 / 副本全局技能）+ 动作区；读数在木牍资源条。
  *
  * M8 spec §5、§10：跨战斗资源（士气 / 兵）与两栏名字全读棋盘体的 `run`（
  * `_resource_payload` + `relic_names` / `global_skill_names`），前端不记账、不编名字。
@@ -2105,26 +2174,17 @@ function scriptHudRender() {
   // 票 06：出战 / 遗物格要重铺 ⇒ 浮层先收（与整备面同一条纪律）。
   if (typeof skillTipHide === "function") skillTipHide();
   const run = scriptLoadoutRun();
-  const coins = $("script-hud-coins");
-  const morale = $("script-hud-morale");
-  const troop = $("script-hud-troop");
-  const backpack = $("script-hud-backpack");
-  const relicCount = $("script-hud-relic-count");
   const equippedBox = $("script-hud-equipped");
   const relicsBox = $("script-hud-relic-grid");
   const globalsBox = $("script-hud-global-grid");
-  const tagsBox = $("script-hud-tag-grid");
   if (!run) {
-    for (const node of [coins, morale, troop, backpack, relicCount]) {
-      if (node) node.textContent = "";
-    }
+    scriptResbarRender(null);
     if (equippedBox) {
       skillCardUnmountFx(equippedBox);
       equippedBox.innerHTML = "";
     }
     if (relicsBox) relicsBox.innerHTML = "";
     if (globalsBox) globalsBox.innerHTML = "";
-    if (tagsBox) tagsBox.innerHTML = "";
     scriptHudActions();
     return null;
   }
@@ -2134,13 +2194,7 @@ function scriptHudRender() {
   const relicNames = scriptLoadoutRelicNames();
   const globalNames = scriptLoadoutGlobalSkillNames();
   const tags = scriptLoadoutTags();
-  if (coins) coins.textContent = String(Number(run.coins) || 0);
-  if (morale) {
-    morale.textContent = `${Number(run.morale) || 0}/${Number(run.morale_cap) || 0}`;
-  }
-  if (troop) troop.textContent = scriptTroopText();
-  if (backpack) backpack.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
-  if (relicCount) relicCount.textContent = `${relics.length}/${SCRIPT_RELIC_SLOTS}`;
+  scriptResbarRender(run);
   if (equippedBox) {
     // 卡面的可见性闸门：重铺 4 行之后换一份观察器（史诗 / 传说的光晕与炫彩只给可见行）。
     skillCardUnmountFx(equippedBox);
@@ -2165,12 +2219,6 @@ function scriptHudRender() {
     // 剧本级全局技能今天最多两条（spec §9），仍按"内容为空也占一格"画，版式不随数量变。
     const rows = globalNames.length ? globalNames : [null];
     rows.forEach((name, index) => globalsBox.appendChild(scriptHudGlobalCell(index, name)));
-  }
-  if (tagsBox) {
-    // M8 票 35：标签栏——只印名字（`run.tags` 的顺序 = 库里的规则顺序）；空栏画一格「无」。
-    tagsBox.innerHTML = "";
-    const rows = tags.length ? tags : [null];
-    rows.forEach((row, index) => tagsBox.appendChild(scriptHudTagCell(index, row)));
   }
   scriptHudActions();
   return null;

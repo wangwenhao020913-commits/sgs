@@ -14451,30 +14451,33 @@ def _static_view() -> dict:
 
 
 def test_the_board_hud_and_loadout_have_a_tag_column_mount_point() -> None:
-    """票 35 验收：标签栏在棋盘右侧 HUD 与整备面各有**静态挂载点**（与遗物 / 副本技能并列）。
+    """2026-12-02（剧本棋盘 UI 专项）：标签从棋盘右栏搬到**木牍资源条**（令牌），两处都留。
 
-    棋盘右侧只印名字（HUD 格 `.hud-tag` 与 `.hud-global` 同形）；整备面另起一组
-    `#script-loadout-tags`（名字 + 悬停说明）。两者都由脚本现铺，静态壳只给挂载点。
+    - 棋盘：`#script-board-tags`（`.resbar-tokens`）在资源条里，令牌由脚本现铺；
+    - 右栏：只留遗物 / 副本全局技能两栏（`#script-hud-columns`），不再有标签栏；
+    - 整备面：`#script-loadout-tags` 仍是静态挂载点（窗里保留，用户口径"两处都留"）。
     """
     html = INDEX_HTML.read_text(encoding="utf-8")
     root = _static_view()
+    resbar = _element(root, element_id="script-board-resbar")
+    assert resbar is not None, "棋盘页少了木牍资源条 `#script-board-resbar`"
+    tokens = _element(resbar, element_id="script-board-tags")
+    assert tokens is not None, "资源条里少了标签令牌挂载点 `#script-board-tags`"
+    assert "resbar-tokens" in (tokens["attrs"].get("class") or "").split(), (
+        f"标签令牌沿用资源条那一套行形状（`.resbar-tokens`）：{tokens['attrs']}"
+    )
+    assert tokens["children"] == [], "挂载点是空的（令牌由脚本现铺）"
+
     hud = _element(root, element_id="script-hud")
     assert hud is not None, "棋盘右栏 `#script-hud` 不见了"
-    tag_grid = _element(hud, element_id="script-hud-tag-grid")
-    assert tag_grid is not None, "棋盘右侧少了标签栏挂载点 `#script-hud-tag-grid`"
-    assert "hud-tags" in (tag_grid["attrs"].get("class") or "").split(), (
-        f"标签栏沿用遗物 / 副本技能那一套栏形状（`.hud-tags`）：{tag_grid['attrs']}"
+    assert _element(hud, element_id="script-hud-tag-grid") is None, (
+        "标签已搬到木牍资源条，右栏不再有标签栏"
     )
-    assert tag_grid["children"] == [], "挂载点是空的（格子由脚本现铺）"
-    assert '<div class="hud-column-head">标签</div>' in html, (
-        "棋盘右侧的标签栏要有自己的栏头（与「遗物」「副本全局技能」同形）"
-    )
-
     columns = _element(hud, element_id="script-hud-columns")
-    assert columns is not None, "三栏（遗物 / 副本技能 / 标签）要住同一块可滚区 `#script-hud-columns`"
+    assert columns is not None, "两栏（遗物 / 副本技能）要住同一块可滚区 `#script-hud-columns`"
     nested = {child["attrs"].get("id") for child in _descendants(columns)}
-    assert {"script-hud-relic-grid", "script-hud-global-grid", "script-hud-tag-grid"} <= nested, (
-        f"三栏都在 `#script-hud-columns` 里（标签数量不设上限，超了只有这块滚）：{sorted(nested)}"
+    assert {"script-hud-relic-grid", "script-hud-global-grid"} <= nested, (
+        f"遗物 / 副本技能两栏都在 `#script-hud-columns` 里：{sorted(nested)}"
     )
 
     loadout = _element(root, element_id="script-loadout")
@@ -14485,9 +14488,9 @@ def test_the_board_hud_and_loadout_have_a_tag_column_mount_point() -> None:
     assert tags_box["children"] == [], "挂载点是空的（格子由脚本现铺）"
 
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    hud_rule = _css_rule(".design-canvas .hud-tags")
-    assert "grid-template-columns: 1fr" in hud_rule, (
-        f"HUD 标签栏与副本技能同形（单列栅格、行高固定）：{hud_rule}"
+    token_rule = _css_rule(".resbar-token")
+    assert "vertical-rl" in token_rule, (
+        f"标签令牌是竖排（中文令牌的形状）：{token_rule}"
     )
     assert "cursor: help" in _css_rule(".script-tag"), (
         "整备面的标签格要提示可悬停（说明住 title）"
