@@ -2966,7 +2966,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-loadout-grid {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px; margin-top: 8px;
-  grid-auto-rows: calc(84 * var(--dsu));
+  /* 4×6 要在 L 窗（700）里一屏放下：6 行 × 78 + 5 × 8 = 508，不再让最后一行被窗口裁掉。 */
+  grid-auto-rows: calc(78 * var(--dsu));
 }
 .script-slot {
   display: flex; flex-direction: column; gap: 3px; align-items: flex-start;
@@ -3902,7 +3903,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
  * ========================================================================== */
 .script-shop-scene {
   position: relative; margin-top: calc(10 * var(--dsu));
-  padding: calc(34 * var(--dsu)) calc(14 * var(--dsu)) calc(8 * var(--dsu));
+  padding: calc(40 * var(--dsu)) calc(14 * var(--dsu)) calc(8 * var(--dsu));
   border: 1px solid var(--line); border-radius: calc(4 * var(--dsu));
   background:
     radial-gradient(80% 60% at 30% 0%, rgba(255,255,255,.5), transparent 60%),

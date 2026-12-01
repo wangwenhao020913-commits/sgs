@@ -1364,10 +1364,10 @@ function scriptBoardLoadoutWindowOpen() {
   // 开窗前重画一次：它可能刚从寄存格回来（上一次开窗被覆盖时被摘掉过）。
   if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
   return scriptBoardWindowOpen("loadout", {
-    // L 档（1180×700）：24 格（3×8）每格 ~136dsu 宽，接近技能价值表的格子（用户 2026-12-01）。
+    // L 档（1180×700）：24 格（4×6）每格 ~272dsu 宽，接近技能价值表的格子。
     size: "L",
     title: "背包",
-    hint: "24 格（3×8）：拖动或点两格 = 交换 / 移动；丢弃不返还铜钱",
+    hint: "24 格（4×6）：拖动或点两格 = 交换 / 移动；第一行 4 格就是出战",
   });
 }
 

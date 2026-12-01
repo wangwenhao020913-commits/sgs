@@ -11277,7 +11277,7 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
     ):
         assert element_id in stash_ids, f"整备 / 节点面的挂载点缺件：{element_id}"
     for needle in ('data-rows="6"', 'data-cols="4"'):
-        assert needle in html, f"整备面 3×8 的静态标注缺件：{needle}"
+        assert needle in html, f"整备面 4×6 的静态标注缺件：{needle}"
     assert html.index('id="board-window-stash"') > html.rindex("</main>"), (
         "寄存格仍在**所有 <main> 之外**（与窗壳同一个姿势；否则会被 display:none 的祖先藏掉）"
     )
