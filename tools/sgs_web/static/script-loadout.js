@@ -997,7 +997,52 @@ function scriptFaceRenderShop(spec) {
     go.textContent = loot.cart.length ? `结算（买 ${loot.cart.length} 件）` : "结算（不买，离开）";
     go.addEventListener("click", () => scriptFaceSettleShop());
     parts.actions.appendChild(go);
+    /* 2026-12-02：商店是可收放弹窗——收起来只留角落一枚「行商」木牌，方便看地图。 */
+    const collapse = scriptDataButton("ghost", {}, "收起 · 看地图");
+    collapse.id = "script-shop-collapse";
+    collapse.addEventListener("click", () => scriptShopCollapse());
+    parts.actions.appendChild(collapse);
   }
+  return null;
+}
+
+/* ---------------------------------------------------- 商店可收放（2026-12-02） */
+
+/** 收起来时留的那枚「行商」木牌（挂在棋盘右下角，点一下把商店重新铺开）。 */
+function scriptShopFloatShow() {
+  const view = $("view-script-board");
+  if (!view) return null;
+  let el = $("script-shop-float");
+  if (!el) {
+    el = document.createElement("button");
+    el.type = "button";
+    el.id = "script-shop-float";
+    el.className = "script-shop-float";
+    el.textContent = "行商";
+    el.title = "展开商店";
+    el.addEventListener("click", () => scriptShopExpand());
+    view.appendChild(el);
+  }
+  el.hidden = false;
+  return el;
+}
+
+function scriptShopFloatHide() {
+  const el = $("script-shop-float");
+  if (el) el.hidden = true;
+  return null;
+}
+
+/** 收起商店：关窗（两块内容回寄存格）+ 留木牌。 */
+function scriptShopCollapse() {
+  if (typeof scriptBoardWindowClose === "function") scriptBoardWindowClose();
+  return scriptShopFloatShow();
+}
+
+/** 展开商店：收起木牌，再走「当前节点的面」那扇唯一的窗。 */
+function scriptShopExpand() {
+  scriptShopFloatHide();
+  if (typeof scriptBoardFaceWindowOpen === "function") return scriptBoardFaceWindowOpen();
   return null;
 }
 

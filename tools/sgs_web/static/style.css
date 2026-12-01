@@ -3846,3 +3846,20 @@ button.avatar-skill:hover { border-color: var(--accent); }
   position: fixed; inset: 0; z-index: 95; background: #000;
   transition: opacity 400ms linear;
 }
+
+/* 商店收起后的「行商」木牌（2026-12-02：商店是可收放弹窗，收起时留这一枚） */
+.script-shop-float {
+  position: absolute; right: calc(20 * var(--dsu)); bottom: calc(18 * var(--dsu));
+  z-index: 40; padding: calc(7 * var(--dsu)) calc(14 * var(--dsu));
+  font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 3px; color: #2a2013;
+  background: linear-gradient(180deg, #f0d9ab, #d6b47b 46%, #b28c51);
+  border: 1px solid #8a6a3a; border-radius: calc(3 * var(--dsu));
+  box-shadow: 0 calc(3 * var(--dsu)) calc(8 * var(--dsu)) rgba(0,0,0,.45);
+  cursor: pointer;
+}
+.script-shop-float::before {
+  content: ""; position: absolute; left: 50%; top: calc(-8 * var(--dsu));
+  width: calc(1.4 * var(--dsu)); height: calc(8 * var(--dsu)); background: #7a5a2a;
+  transform: translateX(-50%);
+}
+.script-shop-float:hover { transform: scale(1.05); }

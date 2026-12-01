@@ -11280,6 +11280,29 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         assert needle in source, f"整备面的机械常量 / 出战徽标写法变了：{needle}"
 
 
+def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
+    """2026-12-02：商店是**可收放弹窗**——收起时留一枚「行商」木牌，点开再铺开。
+
+    三条机械判据：收起键在商店的 action 区里（`#script-shop-collapse`）；收起 = 关窗 +
+    显示木牌；展开 = 收木牌 + 走「当前节点的面」那扇唯一的窗。
+    """
+    source = _loadout_source()
+    shop = _function_source(source, "scriptFaceRenderShop")
+    assert "script-shop-collapse" in shop and "scriptShopCollapse()" in shop, (
+        "商店 action 区要有「收起 · 看地图」这一键"
+    )
+    collapse = _function_source(source, "scriptShopCollapse")
+    assert "scriptBoardWindowClose()" in collapse and "scriptShopFloatShow()" in collapse, (
+        f"收起 = 关窗 + 留木牌：{collapse}"
+    )
+    expand = _function_source(source, "scriptShopExpand")
+    assert "scriptShopFloatHide()" in expand and "scriptBoardFaceWindowOpen()" in expand, (
+        f"展开 = 收木牌 + 重开那扇窗：{expand}"
+    )
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".script-shop-float" in style, "木牌要有自己的样式（右下角）"
+
+
 def test_the_bag_button_is_absent_while_a_node_is_in_progress() -> None:
     """spec §8 R6：`pending` 非空（节点进行中）⇒ HUD 动作区里**没有**「背包」这颗键。
 

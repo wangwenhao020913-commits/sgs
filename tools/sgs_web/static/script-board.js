@@ -703,6 +703,7 @@ function scriptBoardShow(body) {
   if (!state.script.board) return null;
   // 票 06：换局 / 换面 ⇒ 技能浮层先收（旧宿主马上要被重铺，别挂着一层过期的浮层）。
   if (typeof skillTipHide === "function") skillTipHide();
+  if (typeof scriptShopFloatHide === "function") scriptShopFloatHide();
   show("view-script-board");
   scriptBoardRender();
   // 票 22：整备面 / 当前节点的面读同一份棋盘体（`script-loadout.js`；调用时解析）。
