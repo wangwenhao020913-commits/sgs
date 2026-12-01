@@ -11194,8 +11194,8 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
     assert not _VH_VW_GEOMETRY.search(stage_rule), (
         f"stage 的高度不许读视口单位（不是 16:9 / 视口比例）：{stage_rule}"
     )
-    assert re.search(r"height:\s*100%;", stage_rule), (
-        f"stage 填满棋盘区（一屏 8 列、放不下靠纸内拖拽）：{stage_rule}"
+    assert re.search(r"flex:\s*1 1 auto", stage_rule), (
+        f"stage 用 flex:1 吃满棋盘区（百分比高度在 flex 链上会解析成 0）：{stage_rule}"
     )
     board_js = _BOARD_JS.read_text(encoding="utf-8")
     assert "script-board-stage" in board_js, "stage 的落点由棋盘脚本管（没有第二个宿主）"
@@ -11210,6 +11210,22 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
     )
     assert ".design-canvas .board-stage-scroll" not in _SCROLL_CONTAINERS, (
         "滚动已退役的棋盘区**不许**留在滚动区表里（表与 CSS 必须一致）"
+    )
+
+
+def test_the_board_stage_clears_the_inline_height_written_by_the_empty_state() -> None:
+    """2026-12-02 实机找回来的 bug：空档分支给 stage 写内联 `height: 0px`；有棋盘时要清掉。
+
+    棋盘 stage 改成「父级 flex + 自己 flex:1」之后，内联那条 0 会压住 flex 拉伸——
+    实机上整块棋盘不可见（烟测垫片没有布局引擎，量不出来，所以这里钉源码级判据）。
+    """
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    render = _function_source(board, "scriptBoardRender")
+    assert 'stage.style.height = ""' in render, (
+        "画棋盘前要清掉空档写下的内联 stage 高度"
+    )
+    assert 'stage.style.height = "0px"' in board, (
+        "空档仍然把 stage 收成 0（没有棋盘时不留一块空白棋盘区）"
     )
 
 

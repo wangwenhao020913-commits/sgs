@@ -2759,6 +2759,12 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .board-body {
   display: flex; align-items: stretch;
   gap: calc(24 * var(--dsu));
+  /* 2026-12-02：stage 改成 height:100%（不再由 JS 写行数高度）之后，`.board-body`
+     必须自己吃掉画布剩下的高度（它是 `.design-canvas` 的直接 flex 子节点，顶栏与
+     资源条之后）。否则内容全 auto ⇒ stage 撑成 0（实机整块棋盘不可见；烟测垫片没有
+     布局引擎，量不出来）。 */
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .design-canvas .board-main {
   flex: 1 1 auto; min-width: 0; min-height: 0;
@@ -2774,6 +2780,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 /* 棋盘区：2026-12-02 起**不再滚**（一屏 8 列、节点不缩放，放不下靠纸内拖拽）。 */
 .design-canvas .board-stage-scroll {
+  display: flex; align-items: stretch;
   flex: 1 1 auto; min-height: 0; overflow: hidden;
   padding-top: calc(8 * var(--dsu));
 }
@@ -2859,7 +2866,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .hud-actions #btn-script-board-exit { text-align: center; }
 
 /* stage 的高度由 JS 按行数写内联（见上一条注释）；CSS 只给定位，不写高度。 */
-.script-board-stage { position: relative; height: 100%; }
+.script-board-stage { position: relative; flex: 1 1 auto; min-height: 0; }
+/* 2026-12-02：stage 用「父级 flex + 自己 flex:1」吃满棋盘区（百分比高度在 flex 链上
+   会被解析成 0，实机整块棋盘不可见；绝对定位也不行——父级的 padding-box 高度同样待定）。 */
 .script-board-graph { position: relative; width: 100%; min-height: 120px; }
 .script-graph-edges, .script-graph-nodes { position: absolute; inset: 0; }
 /* 连线层不吃指针：悬停 / 点击都落在节点按钮上。 */
@@ -3582,16 +3591,12 @@ button.avatar-skill:hover { border-color: var(--accent); }
   transform: translateX(0);
   background:
     radial-gradient(80% 60% at 20% 18%, rgba(255,255,255,.45), transparent 62%),
-    repeating-linear-gradient(90deg, rgba(110,90,60,.045) 0 1px, transparent 1px 8px),
-    repeating-linear-gradient(2deg, rgba(110,90,60,.03) 0 1px, transparent 1px 11px),
+    repeating-linear-gradient(90deg, rgba(110,90,60,.022) 0 1px, transparent 1px 14px),
+    repeating-linear-gradient(2deg, rgba(110,90,60,.016) 0 1px, transparent 1px 19px),
     var(--paper-2, #efe7d5);
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
   box-shadow: 0 18px 30px -26px rgba(30,20,8,.8);
   will-change: transform;
-  clip-path: polygon(0 .6%, 2% .2%, 5% 1%, 9% .4%, 14% 1.2%, 20% .4%, 27% 1.1%, 35% .3%,
-    43% 1.2%, 51% .4%, 59% 1.1%, 67% .3%, 75% 1.2%, 83% .4%, 90% 1.1%, 96% .4%, 100% .9%,
-    100% 99.4%, 97% 99.8%, 93% 99%, 88% 99.6%, 82% 98.9%, 75% 99.7%, 67% 98.9%, 59% 99.6%,
-    51% 98.9%, 43% 99.7%, 35% 98.9%, 27% 99.6%, 19% 98.9%, 12% 99.7%, 6% 99%, 2% 99.6%, 0 99.1%);
 }
 .script-paper-rod {
   position: absolute; top: -6px; bottom: -6px; width: calc(26 * var(--dsu)); z-index: 3;
@@ -3611,14 +3616,18 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-paper-grab:active { cursor: grabbing; }
 .script-board-graph { position: relative; z-index: 2; width: 100%; }
 .script-paper-foot {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 4;
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; border-top: 1px solid rgba(140,112,70,.18);
   padding: calc(6 * var(--dsu)) calc(18 * var(--dsu)) calc(8 * var(--dsu));
-  background: linear-gradient(180deg, rgba(239,231,213,0), rgba(239,231,213,.82) 46%);
+  background: linear-gradient(180deg, rgba(239,231,213,0), rgba(239,231,213,.9) 46%);
+  pointer-events: none;
 }
-.script-board-legend { display: flex; align-items: center; gap: calc(14 * var(--dsu)); flex-wrap: wrap; }
+.script-board-legend {
+  display: flex; align-items: center; gap: calc(10 * var(--dsu)) calc(12 * var(--dsu));
+  flex-wrap: wrap; white-space: nowrap;
+}
 .script-legend-item {
   display: inline-flex; align-items: center; gap: calc(5 * var(--dsu));
-  font-size: var(--f11); color: var(--dim);
+  font-size: var(--f10); color: var(--dim); flex: 0 0 auto;
 }
 .script-legend-item::before {
   content: ""; width: calc(8 * var(--dsu)); height: calc(8 * var(--dsu));
@@ -3626,7 +3635,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-legend-state {
   display: inline-flex; align-items: center; gap: calc(5 * var(--dsu));
-  font-size: var(--f11); color: var(--dim);
+  font-size: var(--f10); color: var(--dim); flex: 0 0 auto;
 }
 .script-legend-state::before {
   content: ""; width: calc(9 * var(--dsu)); height: calc(9 * var(--dsu));
@@ -3684,6 +3693,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 
 /* 连线：走过的加深、当前出发的流动（唯一 `<line>` 出口不变） */
 .script-edge[data-edge="visited"] { stroke: rgba(42,29,15,.85); stroke-width: 2.6; stroke-dasharray: 3 4; }
+.script-edge { stroke-dasharray: 2 7; stroke-linecap: round; }
 .script-edge[data-edge="live"] { stroke: rgba(193,154,82,.9); stroke-width: 2; animation: scriptEdgeFlow 2.8s linear infinite; }
 @keyframes scriptEdgeFlow { to { stroke-dashoffset: -36; } }
 @keyframes boardNodeBreath {
@@ -3757,7 +3767,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 /* 麻布包（HUD 动作区）：SVG 麻袋 + 计数 */
 .design-canvas .hud-bag {
   display: flex; align-items: center; gap: calc(8 * var(--dsu));
-  border: 0; background: transparent; padding: 0; cursor: pointer; color: #f2e3c2;
+  border: 0; background: transparent; padding: 0; cursor: pointer; color: var(--ink);
 }
 .design-canvas .hud-bag-sack {
   width: calc(74 * var(--dsu)); height: calc(62 * var(--dsu));
@@ -3767,8 +3777,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .hud-bag:hover .hud-bag-sack { transform: scale(1.045) rotate(-.6deg); }
 .design-canvas .hud-bag:active .hud-bag-sack { transform: scale(.97); }
 .design-canvas .hud-bag-meta { display: flex; flex-direction: column; align-items: flex-start; }
-.design-canvas .hud-bag-meta b { font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 3px; }
-.design-canvas .hud-bag-meta em { font-style: normal; font-size: var(--f11); color: #c1a978; }
+.design-canvas .hud-bag-meta b { font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 3px; color: var(--ink); }
+.design-canvas .hud-bag-meta em { font-style: normal; font-size: var(--f11); color: var(--dim); }
 
 /* ==========================================================================
  * 整备面 · 两栏（2026-12-02 UI 专项）：左 4×6 背包 + 遗物/全局/标签；右「签条」详情

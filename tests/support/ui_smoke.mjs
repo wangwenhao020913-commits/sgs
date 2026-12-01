@@ -34569,7 +34569,7 @@ await clickAndWait($("btn-lobby-pool"));
   check("UI1-20 棋盘页两栏：HUD 宽 390dsu、棋盘 stage 填满容器（滚动退役、一屏 8 列）",
     /display:\s*flex/.test(boardRow) && !/flex-direction:\s*column/.test(boardRow)
     && /flex:\s*0 0 calc\(390 \* var\(--dsu\)\)/.test(hudRule)
-    && /height:\s*100%/.test(stageRule)
+    && /flex:\s*1 1 auto/.test(stageRule)
     && !/\bvh\b/.test(stageRule)
     && /SCRIPT_COMPACT_ICON = 36/.test(boardJs) && /SCRIPT_COMPACT_COLS = 8/.test(boardJs)
     && /overflow:\s*hidden/.test((cssNow.match(/\.design-canvas \.board-stage-scroll\s*\{[^}]*\}/) || [""])[0])

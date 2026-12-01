@@ -713,6 +713,9 @@ function scriptBoardRender() {
     onNodeClick: scriptBoardEnterNode,
   });
   if (stage && drawn) {
+    /* 2026-12-02：空档分支会写 `stage.style.height = "0px"`；有棋盘时要**清掉**这条
+       内联高度（stage 用 flex:1 吃满棋盘区）。不清就是实机整块棋盘不可见。 */
+    stage.style.height = "";
     stage.setAttribute("data-graph-compact", "1");
     const paper = $("script-paper");
     const stageW = Number(stage.clientWidth) || drawn.layout.width || 0;
