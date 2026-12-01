@@ -3940,3 +3940,21 @@ button.avatar-skill:hover { border-color: var(--accent); }
   border-top: 1px dashed rgba(140,112,70,.35);
   font-size: var(--f11); color: #6a5c47;
 }
+
+/* 大雾迷途（表现层提示）：纸色雾团从中间漫上来 + 「雾」印（服务端无 run.reach 回显） */
+.script-fog-layer { position: absolute; inset: 0; z-index: 25; pointer-events: none; overflow: hidden; }
+.script-fog-blob {
+  position: absolute; width: calc(260 * var(--dsu)); height: calc(200 * var(--dsu)); border-radius: 50%;
+  background: radial-gradient(circle, rgba(246,242,232,.95), rgba(240,235,223,.62) 46%, rgba(236,230,216,0) 74%);
+  filter: blur(calc(8 * var(--dsu))); opacity: 0;
+  animation: scriptFogIn 1400ms ease-out forwards, scriptFogDrift 10s ease-in-out infinite alternate;
+}
+.script-fog-seal {
+  position: absolute; right: calc(34 * var(--dsu)); bottom: calc(52 * var(--dsu));
+  z-index: 26; width: calc(54 * var(--dsu)); height: calc(54 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid var(--accent); color: var(--accent);
+  display: grid; place-items: center; font-family: var(--font-kai); font-size: var(--f17);
+  transform: rotate(-5deg); opacity: .85;
+}
+@keyframes scriptFogIn { to { opacity: 1; } }
+@keyframes scriptFogDrift { from { margin-left: calc(-8 * var(--dsu)); } to { margin-left: calc(10 * var(--dsu)); } }

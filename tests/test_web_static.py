@@ -11353,6 +11353,29 @@ def test_event_options_mark_costs_and_gains_with_chips() -> None:
     )
 
 
+def test_fog_is_a_presentation_hint_from_the_chosen_event_option() -> None:
+    """2026-12-02：棋盘体不回显 `run.reach`，雾只认「刚选了 open_reach{random_one}」这一次提示。
+
+    - 事件选项 `scriptFaceChooseEvent` 记下 scope 与来源节点（表现层提示，不碰服务端）；
+    - 棋盘 `scriptBoardReachFog` 只在 `random_one` 且没有 pending 时铺雾层 + 「雾」印；
+    - 进下一个节点清空提示（`scriptBoardEnterNodeNow`），刷新后没有提示就不画。
+    """
+    loadout = _loadout_source()
+    choose = _function_source(loadout, "scriptFaceChooseEvent")
+    assert '"open_reach"' in choose and "reachHint" in choose, (
+        f"事件选项要把 open_reach 记成提示：{choose}"
+    )
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    fog = _function_source(board, "scriptBoardReachFog")
+    assert '"random_one"' in fog and "script-fog-layer" in fog and "script-fog-seal" in fog, (
+        f"雾只在 random_one 下铺：{fog}"
+    )
+    enter = _function_source(board, "scriptBoardEnterNodeNow")
+    assert "state.script.reachHint = null" in enter, "进下一个节点要清掉提示"
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".script-fog-layer" in style and ".script-fog-seal" in style, "雾层与雾印要有样式"
+
+
 def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
     """2026-12-02：商店是**可收放弹窗**——收起时留一枚「行商」木牌，点开再铺开。
 

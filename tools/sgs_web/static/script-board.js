@@ -720,6 +720,7 @@ function scriptBoardRender() {
     }
     scriptPaperCenterPan();
     wireScriptBoardPan();
+    scriptBoardReachFog();
   }
   return drawn;
 }
@@ -761,6 +762,38 @@ function scriptBoardSync() {
   scriptBoardHint("");
   if (typeof scriptLoadoutSync === "function") scriptLoadoutSync();
   return null;
+}
+
+/** 大雾迷途的表现层提示（2026-12-02）：棋盘体不回显 `run.reach`，只认
+ *  「刚在事件里选了 open_reach{scope=random_one}」这一次提示——雾从纸面正中漫上来、
+ *  盖住旧边；进下一个节点即清空，刷新后没有提示就不画（宁可没有，也不猜）。 */
+function scriptBoardReachFog() {
+  const stage = $("script-board-stage");
+  if (!stage) return null;
+  const old = stage.querySelector(".script-fog-layer");
+  if (old) old.remove();
+  const oldSeal = stage.querySelector(".script-fog-seal");
+  if (oldSeal) oldSeal.remove();
+  const hint = state.script && state.script.reachHint;
+  const board = state.script && state.script.board;
+  if (!hint || hint.scope !== "random_one" || (board && board.pending)) return null;
+  const layer = document.createElement("div");
+  layer.className = "script-fog-layer";
+  layer.setAttribute("aria-hidden", "true");
+  for (let index = 0; index < 5; index += 1) {
+    const blob = document.createElement("span");
+    blob.className = "script-fog-blob";
+    blob.style.left = `${8 + index * 19}%`;
+    blob.style.top = `${10 + (index % 3) * 26}%`;
+    blob.style.animationDelay = `${index * 160}ms, ${index * 160}ms`;
+    layer.appendChild(blob);
+  }
+  stage.appendChild(layer);
+  const seal = document.createElement("span");
+  seal.className = "script-fog-seal";
+  seal.textContent = "雾";
+  stage.appendChild(seal);
+  return layer;
 }
 
 /** 刷新棋盘：重新读一次 `GET /api/script-runs/<run_id>`（只读；结算归票 22 的调用方）。 */
@@ -908,6 +941,7 @@ async function scriptBoardEnterNodeNow(node) {
     scriptBoardHint(`没能进入「${scriptBoardNodeName(node)}」：上面那行是服务端给的原因。`);
     return null;
   }
+  state.script.reachHint = null;
   scriptBoardShow(body);
   scriptBoardHint(body.session_id
     ? `已进入「${scriptBoardNodeName(node)}」：这一场在牌桌上打，打完回棋盘结算。`

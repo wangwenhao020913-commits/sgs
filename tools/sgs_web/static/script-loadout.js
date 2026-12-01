@@ -1563,6 +1563,15 @@ function scriptFaceRevealInner() {
 function scriptFaceChooseEvent(index) {
   const flow = scriptLoadoutState();
   const eventSpec = scriptFlowSpec();
+  /* 2026-12-02：棋盘体不回显 `run.reach`，这里把**刚选的那条选项**里的 open_reach
+     scope 记成一次表现层提示（进下一个节点就清掉）。刷新后没有提示 ⇒ 不画雾，不猜。 */
+  const option = ((eventSpec && eventSpec.options) || [])[index] || {};
+  const reach = (option.effects || []).find((effect) => effect.kind === "open_reach") || null;
+  const board = state.script && state.script.board;
+  const pending = board && board.pending;
+  state.script.reachHint = reach
+    ? { scope: String(reach.scope || "all"), from: pending ? String(pending.node_id || "") : "" }
+    : null;
   flow.lastEventId = (eventSpec && eventSpec.event_id) || null;
   flow.convertPicks = [];
   flow.convertBack = false;
