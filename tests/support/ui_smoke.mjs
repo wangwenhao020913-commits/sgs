@@ -22983,6 +22983,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     "base_step", "flight_use", "flight_judge_reveal", "flight_draw", "flight_gain",
     "flight_discard", "flight_place_equip", "flight_place_judge", "flight_replace_out",
     "flight_stage_out", "fan_ms", "fan_px", "phase_float_ms",
+    // 2026-12-02：剧本棋盘进节点的墨圈 / 渐黑 / 黑场保持（同一份 anim.ini）。
+    "script_map_fade_ms", "script_map_enso_ms", "script_map_hold_ms",
   ];
   const defaults = ui.animDefaults;
   check("U4-01-init 内置默认含 D8 全部键、没有 debug_scale",

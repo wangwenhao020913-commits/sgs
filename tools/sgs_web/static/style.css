@@ -3839,3 +3839,10 @@ button.avatar-skill:hover { border-color: var(--accent); }
   35% { transform: scale(1.12); background: #f7e3b4; }
   100% { transform: scale(1); }
 }
+
+/* 进节点：墨圈画布 + 全视口黑场（2026-12-02 UI 专项） */
+.script-enso-canvas { position: absolute; z-index: 30; pointer-events: none; }
+.script-transition {
+  position: fixed; inset: 0; z-index: 95; background: #000;
+  transition: opacity 400ms linear;
+}

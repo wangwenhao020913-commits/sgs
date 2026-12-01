@@ -852,6 +852,10 @@ _ANIM_INI = STATIC_DIR / "anim.ini"
 _ANIM_FOREIGN_PREFIXES = ("damage_fx_", "chain_fx_", "death_fx_", "hp_loss_fx_", "heal_fx_")
 
 _D8_INI_KEYS = {
+    # 2026-12-02 剧本棋盘 UI 专项：进节点的墨圈 / 渐黑 / 黑场保持（同一份 anim.ini）。
+    "script_map_fade_ms",
+    "script_map_enso_ms",
+    "script_map_hold_ms",
     "base_step",
     "flight_use",
     "flight_judge_reveal",
@@ -12143,9 +12147,11 @@ def test_the_board_to_table_jump_has_exactly_one_implementation() -> None:
     assert "startSessionView(view)" in loadout_js, "剧本战斗进牌桌走同一个入口"
 
     assert loadout_js.count("async function scriptBattleEnter(") == 1
-    board_entry = _js_function(board_js, "scriptBoardEnterNode")
+    # 2026-12-02：`scriptBoardEnterNode` 拆成「表现包装 + Now（网络 / 切视图）」，
+    # 换牌桌那一跳仍在 Now 里（唯一一处）。
+    board_entry = _js_function(board_js, "scriptBoardEnterNodeNow")
     assert board_entry.count("scriptBattleEnter(body)") == 1, (
-        "进战斗节点之后必须换到牌桌（写在 scriptBoardEnterNode 里）"
+        "进战斗节点之后必须换到牌桌（写在 scriptBoardEnterNodeNow 里）"
     )
     assert "session_id" in board_entry, "判据是服务端棋盘体的 session_id（不前端造会话）"
     # 牌桌脚本本身不许被复制一份（剧本层的显示位是"调用时解析"的钩子，不是第二份牌桌）。

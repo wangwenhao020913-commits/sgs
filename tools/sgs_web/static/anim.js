@@ -35,6 +35,9 @@ const animDefaults = {
   fan_ms: 120,
   fan_px: 30,
   phase_float_ms: 1200,
+  script_map_fade_ms: 400,
+  script_map_enso_ms: 760,
+  script_map_hold_ms: 140,
 };
 
 /** 生效中的时长表（``anim.ini`` 覆盖内置默认；票 02 / 04 读同一份）。 */

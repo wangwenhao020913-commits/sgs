@@ -757,7 +757,96 @@ async function scriptBoardRefresh() {
  * 错误行上。战斗房回来的棋盘体带 `session_id`——战场面归票 23，本视图先把棋盘体收下并
  * 说清楚"这一场在牌桌上打"。
  */
+let SCRIPT_BOARD_ENTERING = false;
+
+/** 进节点的**表现**包装（2026-12-02 UI 专项）：墨圈 760ms → 渐黑 400 → 等网络 →
+ *  黑场保持 140 → 淡回 420。垫片没有布局（rect 全零）⇒ 直接走网络那一步，不等待动画。 */
 async function scriptBoardEnterNode(node) {
+  if (SCRIPT_BOARD_ENTERING) return null;
+  const stage = $("script-board-stage");
+  const rect = stage && typeof stage.getBoundingClientRect === "function"
+    ? stage.getBoundingClientRect()
+    : null;
+  if (!rect || !rect.width || typeof SgsEnso === "undefined" || !SgsEnso) {
+    return scriptBoardEnterNodeNow(node);
+  }
+  SCRIPT_BOARD_ENTERING = true;
+  try {
+    const ensoMs = scriptBoardAnim("script_map_enso_ms", 760);
+    const fadeMs = scriptBoardAnim("script_map_fade_ms", 400);
+    const holdMs = scriptBoardAnim("script_map_hold_ms", 140);
+    if (typeof SgsEnsoSfx !== "undefined" && SgsEnsoSfx) SgsEnsoSfx.brush();
+    const enso = scriptBoardPlayEnso(node, ensoMs);
+    const request = scriptBoardEnterNodeNow(node);
+    await enso;
+    if (typeof SgsEnsoSfx !== "undefined" && SgsEnsoSfx) SgsEnsoSfx.seal();
+    await scriptBoardTransition(1, fadeMs);
+    const body = await request;
+    if (!body) {
+      await scriptBoardTransition(0, 420);
+      return null;
+    }
+    await scriptBoardSleep(holdMs);
+    await scriptBoardTransition(0, 420);
+    return body;
+  } finally {
+    SCRIPT_BOARD_ENTERING = false;
+  }
+}
+
+/** 动画时长：`animTiming` 读 `anim.ini`（缺省回退同值——本文件不给兜底，见 `anim.js`）。 */
+function scriptBoardAnim(key, fallback) {
+  const value = typeof animTiming === "function" ? Number(animTiming(key)) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function scriptBoardSleep(ms) {
+  return new Promise((resolve) => { window.setTimeout(resolve, Math.max(0, ms)); });
+}
+
+/** 全视口黑场：**fixed**（战斗房会切到牌桌，棋盘内的 veil 会跟着视图一起消失）。 */
+function scriptBoardTransitionElement() {
+  let el = document.getElementById("script-transition");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "script-transition";
+    el.className = "script-transition";
+    el.setAttribute("aria-hidden", "true");
+    el.style.opacity = "0";
+    el.style.pointerEvents = "none";
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function scriptBoardTransition(target, ms) {
+  const el = scriptBoardTransitionElement();
+  el.style.transition = `opacity ${ms}ms linear`;
+  el.style.opacity = target ? "1" : "0";
+  el.style.pointerEvents = target ? "auto" : "none";
+  return scriptBoardSleep(ms + 20);
+}
+
+/** 在节点图标外画一圈墨（84dsu）；找不到节点元素就立即返回。 */
+function scriptBoardPlayEnso(node, duration) {
+  const stage = $("script-board-stage");
+  if (!stage || !node) return Promise.resolve(null);
+  const graph = $("script-board-graph");
+  const button = graph && typeof graph.querySelector === "function"
+    ? graph.querySelector(`[data-node-id="${String(node.id)}"] .script-node-button`)
+    : null;
+  if (!button) return Promise.resolve(null);
+  const stageRect = stage.getBoundingClientRect();
+  const rect = button.getBoundingClientRect();
+  if (!rect.width || !stageRect.width) return Promise.resolve(null);
+  const x = rect.left - stageRect.left + rect.width / 2 + (stage.scrollLeft || 0);
+  const y = rect.top - stageRect.top + rect.height / 2 + (stage.scrollTop || 0);
+  return SgsEnso.play(stage, {
+    x, y, size: 120, duration, seed: String(node.id).length * 17 + 3,
+  });
+}
+
+async function scriptBoardEnterNodeNow(node) {
   const board = state.script.board;
   if (!board || !node || !node.id || state.script.busy) return null;
   const runId = board.run_id || state.script.runId;
