@@ -1634,7 +1634,7 @@ function scriptSettlePickDialog(flow) {
         : `背包已满：选它 → 折 ${row.price} 铜钱`));
       button.setAttribute("data-full", "1");
     }
-    button.addEventListener("click", () => scriptSettleChoose(skillId));
+    button.addEventListener("click", () => scriptSettleChoose(skillId, button));
     cards.appendChild(button);
   }
   if (candidates.length) body.push(cards);
@@ -1682,9 +1682,29 @@ function scriptSettlePickDialog(flow) {
 }
 
 /** 一轮的选择落进 `flow.picks`（`null` = 放弃）⇒ 关窗、弹下一轮 / 遗物 / 提交。 */
-function scriptSettleChoose(skillId) {
+function scriptSettleChoose(skillId, fromEl) {
   const flow = scriptLoadoutState().flow;
   if (!flow) return null;
+  /* 2026-12-02：选中的技能化一道流光飞向木牍条的「行囊」（非阻塞；
+     垫片没有布局 ⇒ `SgsStreak.flyTo` 自己跳过，不抛错）。 */
+  if (skillId && typeof SgsStreak !== "undefined" && SgsStreak) {
+    const catalog = flow.catalog || scriptLoadoutCatalog();
+    const raw = (catalog && catalog[skillId]) || {};
+    const target = document.querySelector('[data-res="backpack"]');
+    SgsStreak.flyTo({
+      from: fromEl,
+      to: target,
+      color: SgsStreak.colorFor(raw.rarity),
+      duration: 760,
+      onDone: () => {
+        if (target) {
+          target.classList.add("is-landed");
+          window.setTimeout(() => target.classList.remove("is-landed"), 560);
+        }
+        SgsStreak.toast(`已收入背包 · ${scriptItemRow(skillId, catalog).name}`);
+      },
+    });
+  }
   flow.picks.push(skillId === undefined ? null : skillId);
   flow.round += 1;
   scriptCloseConfirm();
