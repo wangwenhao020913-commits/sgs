@@ -13453,8 +13453,18 @@ def test_the_pick_dialog_fits_three_cards_and_the_backpack_hides_the_price() -> 
         f"横排不滚：1/2/3 张都在 R 窗里放下：{box}"
     )
     card = _css_rule(".script-pick-list > .script-pick")
-    assert "width: 100%" not in card and "width:" not in card, (
+    assert "width:" not in card, (
         f"卡宽交给价值表那一份卡面（不许在选卡宿主上写死宽度）：{card}"
+    )
+    assert "flex: 0 0 auto" in card, (
+        f"横排三张卡不许被 flex 压扁（实机被挤成细条）：{card}"
+    )
+    confirm = _css_rule(".script-confirm")
+    assert re.search(r"--card-w:\s*calc\(158\.8 \* var\(--dsu\)\)", confirm), (
+        f"窗里也要有卡宽 token（与价值表同一档）：{confirm}"
+    )
+    assert re.search(r"--card-h:\s*calc\(84 \* var\(--dsu\)\)", confirm), (
+        f"窗里也要有卡高 token（与价值表同一档）：{confirm}"
     )
 
 

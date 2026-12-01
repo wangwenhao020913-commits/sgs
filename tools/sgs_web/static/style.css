@@ -2651,6 +2651,10 @@ button.avatar-skill:hover { border-color: var(--accent); }
   position: fixed; inset: 0; z-index: 61;
   display: flex; align-items: center; justify-content: center; pointer-events: none;
   --dsu: calc(min(100vw, 100vh * 16 / 9) / 1600);
+  /* 2026-12-02：窗里的技能卡（选卡候选 / 结算清单）要和价值表同宽同高——
+     这三个 token 原来只有画布有，窗里缺 → 卡宽退化成内容宽（实机三张卡被挤成细条）。 */
+  --card-w: calc(158.8 * var(--dsu));
+  --card-h: calc(84 * var(--dsu));
 }
 /* 真正的窗：三档宽高**写死**（不随内容变）、单槽位（再开一扇 = 覆盖这一扇）。 */
 .pw {
@@ -3088,12 +3092,14 @@ button.avatar-skill:hover { border-color: var(--accent); }
  * （`.skill-card` 的同一份形状 / 字号 / 内边距，宽度由卡自己给）。
  * 1/2/3 张都居中放下，不滚；张数只写进 `data-count`。 */
 .pw-body[data-layout="pick"] {
-  display: flex; flex-direction: row; justify-content: center;
+  display: flex; flex-direction: row; justify-content: center; align-items: center;
 }
 .script-pick-list {
   display: flex; flex-direction: row; gap: calc(8 * var(--dsu));
+  align-items: flex-start; justify-content: center;
 }
-.script-pick-list > .script-pick { margin-top: 0; }
+/* 2026-12-02 实机：横排三张卡在 R 窗里被 flex 压成细条（文字竖着挤）⇒ 卡宽交给卡自己、不收缩。 */
+.script-pick-list > .script-pick { flex: 0 0 auto; margin-top: 0; }
 /* Boss「失去 4 条出战技能」= **自动落**，不是选项：这块没有按钮、不接点击。 */
 .script-lose {
   margin-top: 6px; padding: 8px 10px; border-radius: 10px; font-size: 12px;
