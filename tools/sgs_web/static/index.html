@@ -950,31 +950,52 @@
         <span id="script-loadout-troop" class="dim"></span>
         <span id="script-loadout-backpack" class="dim"></span>
         <span id="script-loadout-relic-count" class="dim"></span>
-        <button id="btn-script-loadout-discard" type="button" class="ghost" disabled>丢弃选中</button>
       </div>
     </div>
     <p id="script-loadout-hint" class="dim"></p>
     <p id="script-loadout-lock" class="dim" hidden></p>
-    <div id="script-loadout-grid" class="script-loadout-grid" data-rows="6" data-cols="4"
-         aria-label="技能背包（3×8 格，出战槽在左起前 4 格标「出战」）"></div>
-    <div class="row">
-      <h3>遗物栏（≤6）</h3>
-      <span id="script-loadout-relic-hint" class="dim"></span>
+    <div class="script-loadout-body">
+      <div class="script-loadout-left">
+        <div id="script-loadout-grid" class="script-loadout-grid" data-rows="6" data-cols="4"
+             aria-label="技能背包（4×6 格，第一行 4 格就是出战）"></div>
+        <div class="row">
+          <h3>遗物栏（≤6）</h3>
+          <span id="script-loadout-relic-hint" class="dim"></span>
+        </div>
+        <div id="script-loadout-relics" class="script-loadout-relics" aria-label="遗物栏"></div>
+        <div class="row">
+          <h3>副本全局技能</h3>
+          <span id="script-loadout-global-hint" class="dim">剧本级：本大节每场战斗开局生效（叠加在房间级之上）</span>
+        </div>
+        <div id="script-loadout-globals" class="script-loadout-globals" aria-label="副本全局技能栏"></div>
+        <div class="row">
+          <h3>标签</h3>
+          <span id="script-loadout-tag-hint" class="dim">进节点时按规则兑现；悬停看它做什么</span>
+        </div>
+        <div id="script-loadout-tags" class="script-loadout-tags" aria-label="标签栏"></div>
+      </div>
+      <!-- 右「签条」详情（2026-12-02 UI 专项）：选中格的全文 + 稀有度渐变底；
+           背包第一行 4 格就是出战，所以这里没有「设为出战」，只留「丢弃」。 -->
+      <div id="script-loadout-detail" class="script-loadout-detail" role="complementary" aria-label="技能详情">
+        <div id="ld-empty" class="ld-empty">
+          <p>点左边一格看全文</p>
+          <span class="ld-watermark" aria-hidden="true">技</span>
+        </div>
+        <div id="ld-card" class="ld-card" hidden>
+          <div class="ld-head">
+            <span id="ld-rarity" class="ld-rarity"></span>
+            <span id="ld-name" class="ld-name"></span>
+            <span id="ld-owner" class="ld-owner"></span>
+          </div>
+          <p id="ld-desc" class="ld-desc"></p>
+          <div class="ld-foot">
+            <span id="ld-price"></span>
+            <span id="ld-slot"></span>
+          </div>
+          <button id="btn-script-loadout-discard" type="button" class="ghost" disabled>丢弃</button>
+        </div>
+      </div>
     </div>
-    <div id="script-loadout-relics" class="script-loadout-relics" aria-label="遗物栏"></div>
-    <!-- M8 spec §10 两栏之二：剧本级副本全局技能**独立一栏**（与遗物栏并列、只印名字）。 -->
-    <div class="row">
-      <h3>副本全局技能</h3>
-      <span id="script-loadout-global-hint" class="dim">剧本级：本大节每场战斗开局生效（叠加在房间级之上）</span>
-    </div>
-    <div id="script-loadout-globals" class="script-loadout-globals" aria-label="副本全局技能栏"></div>
-    <!-- M8 票 35 / ADR-037：标签栏**独立一组**（与遗物 / 副本全局技能并列）。整备面每格 =
-         名字 + 悬停说明（`title` + `data-tag-desc` 同一份作者文案）。 -->
-    <div class="row">
-      <h3>标签</h3>
-      <span id="script-loadout-tag-hint" class="dim">进节点时按规则兑现；悬停看它做什么</span>
-    </div>
-    <div id="script-loadout-tags" class="script-loadout-tags" aria-label="标签栏"></div>
   </section>
 
   <!-- 当前节点的面（M7 票 22；票 05 起随「进入节点」一起进 M 窗）：结算弹窗之外的三面——

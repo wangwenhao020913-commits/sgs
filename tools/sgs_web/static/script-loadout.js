@@ -38,6 +38,16 @@ const SCRIPT_RELIC_SLOTS = 6;
 /** 转化台的投入槽数（服务端 `CONVERT_PICK_COUNT`；spec §6：3 条技能换 1 条）。 */
 const SCRIPT_CONVERT_PICK_COUNT = 3;
 
+/** 稀有度 → 中文与签条底色（与卡面 `sv-rarity-*` 同一套颜色）。 */
+const SCRIPT_RARITY_LABELS = { common: "普通", rare: "稀有", epic: "史诗", legendary: "传说" };
+const SCRIPT_RARITY_BG = {
+  common: "linear-gradient(90deg, rgba(138,138,138,.16), var(--card) 62%)",
+  rare: "linear-gradient(90deg, rgba(47,111,191,.22), var(--card) 62%)",
+  epic: "linear-gradient(90deg, rgba(138,79,191,.26), var(--card) 64%)",
+  legendary: "linear-gradient(90deg, rgba(239,111,115,.30), rgba(242,193,78,.22) 35%, rgba(90,169,230,.20) 65%, rgba(155,123,224,.26))",
+};
+const SCRIPT_RARITY_EDGE = { common: "#8a8a8a", rare: "#2f6fbf", epic: "#8a4fbf", legendary: "transparent" };
+
 /** 一件东西的类别标签（id → 中文只住显示层；类别本身由服务端 `catalog[id].kind` 给）。 */
 const SCRIPT_ITEM_KIND_LABELS = { skill: "技能", relic: "遗物" };
 
@@ -441,7 +451,65 @@ function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected) {
   return slot;
 }
 
-/** 画整备面：铜钱 HUD / 背包 24 格（3×8，出战槽标「出战」）/ 遗物栏（≤6）/ 编辑提示。 */
+/** 右「签条」详情（2026-12-02）：选中格的名字 / 稀有度 / 拥有者 / 全文 / 商店价 / 第几格。
+ *
+ *  底 = 与卡面同色的稀有度渐变（普通无色 / 稀有蓝 / 史诗紫 / 传说彩虹），左缘同色 4dsu。
+ *  第一行 4 格就是出战，所以这里**没有**「设为出战」，只留「丢弃」。
+ */
+function scriptLoadoutDetailRender(slots, editable) {
+  const detail = $("script-loadout-detail");
+  if (!detail) return null;
+  const loot = scriptLoadoutState();
+  const index = Number.isInteger(loot.selected) ? loot.selected : -1;
+  const skillId = index >= 0 && slots[index] ? slots[index] : null;
+  const empty = $("ld-empty");
+  const card = $("ld-card");
+  const discard = $("btn-script-loadout-discard");
+  if (!skillId) {
+    if (empty) empty.hidden = false;
+    if (card) card.hidden = true;
+    detail.style.background = "";
+    detail.style.borderLeftColor = "";
+    if (discard) {
+      discard.hidden = !editable;
+      discard.disabled = true;
+    }
+    return null;
+  }
+  const catalog = scriptLoadoutCatalog();
+  const raw = (catalog && catalog[skillId]) || {};
+  const row = scriptItemRow(skillId, catalog);
+  const rarity = row.rarity && SCRIPT_RARITY_LABELS[row.rarity] ? row.rarity : "common";
+  const equipped = scriptLoadoutEquipped();
+  if (empty) empty.hidden = true;
+  if (card) card.hidden = false;
+  detail.style.background = SCRIPT_RARITY_BG[rarity];
+  detail.style.borderLeftColor = SCRIPT_RARITY_EDGE[rarity];
+  const rarityNode = $("ld-rarity");
+  if (rarityNode) {
+    rarityNode.textContent = SCRIPT_RARITY_LABELS[rarity];
+    rarityNode.style.color = SCRIPT_RARITY_EDGE[rarity] === "transparent" ? "#a3311f" : SCRIPT_RARITY_EDGE[rarity];
+  }
+  const nameNode = $("ld-name");
+  if (nameNode) nameNode.textContent = row.name;
+  const ownerNode = $("ld-owner");
+  if (ownerNode) ownerNode.textContent = row.owner || "";
+  const descNode = $("ld-desc");
+  if (descNode) descNode.textContent = String(raw.desc || "（目录里没有这条技能的说明）");
+  const priceNode = $("ld-price");
+  if (priceNode) priceNode.textContent = Number.isInteger(row.price) ? `商店价 ${row.price} 文` : "商店价 —";
+  const slotNode = $("ld-slot");
+  if (slotNode) {
+    slotNode.textContent = `背包第 ${index + 1} 格 · ` + (equipped.indexOf(index) >= 0 ? "这一格就是出战" : "第一行 4 格是出战");
+  }
+  if (discard) {
+    discard.hidden = !editable;
+    discard.disabled = !editable;
+  }
+  return null;
+}
+
+/** 画整备面：铜钱 HUD / 背包 24 格（4×6，出战槽标「出战」）/ 遗物栏（≤6）/ 编辑提示。 */
 function scriptLoadoutRender() {
   // 票 06：格子要重铺 ⇒ 浮层先收（否则它挂着一个已经不存在的宿主的内容）。
   if (typeof skillTipHide === "function") skillTipHide();
@@ -474,6 +542,7 @@ function scriptLoadoutRender() {
     const lock = $("script-loadout-lock");
     if (lock) lock.hidden = true;
     scriptLoadoutHint("");
+    scriptLoadoutDetailRender([], editable);
     return null;
   }
   const slots = scriptLoadoutSlots();
@@ -567,6 +636,7 @@ function scriptLoadoutRender() {
       : "还没有遗物（商店 / 事件 / Boss 给；上限 6）";
   }
 
+  scriptLoadoutDetailRender(slots, editable);
   const discard = $("btn-script-loadout-discard");
   if (discard) {
     // 节点内「丢弃」整键收起：入口不存在（不是置灰）。

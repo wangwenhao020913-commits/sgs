@@ -3769,3 +3769,41 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .hud-bag-meta { display: flex; flex-direction: column; align-items: flex-start; }
 .design-canvas .hud-bag-meta b { font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 3px; }
 .design-canvas .hud-bag-meta em { font-style: normal; font-size: var(--f11); color: #c1a978; }
+
+/* ==========================================================================
+ * 整备面 · 两栏（2026-12-02 UI 专项）：左 4×6 背包 + 遗物/全局/标签；右「签条」详情
+ * ========================================================================== */
+.script-loadout-body { display: flex; gap: calc(16 * var(--dsu)); align-items: flex-start; }
+.script-loadout-left { flex: 1 1 auto; min-width: 0; }
+.script-loadout-detail {
+  flex: 0 0 calc(360 * var(--dsu)); min-height: calc(420 * var(--dsu));
+  position: relative; padding: calc(14 * var(--dsu));
+  border: 1px solid var(--line); border-left: calc(4 * var(--dsu)) solid var(--line);
+  border-radius: calc(4 * var(--dsu)); background: var(--card);
+  transition: background .2s ease, border-color .2s ease;
+}
+.ld-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: calc(8 * var(--dsu));
+  color: var(--dim); font-size: var(--f12);
+}
+.ld-empty p { margin: 0; }
+.ld-watermark {
+  font-family: var(--font-kai); font-size: calc(96 * var(--dsu));
+  color: rgba(60,48,32,.07); line-height: 1;
+}
+.ld-card { display: flex; flex-direction: column; gap: calc(8 * var(--dsu)); min-height: 100%; }
+.ld-head { display: flex; align-items: baseline; gap: calc(8 * var(--dsu)); flex-wrap: wrap; }
+.ld-rarity {
+  font-size: var(--f11); letter-spacing: 1px; padding: 1px 6px; border-radius: 2px;
+  border: 1px solid currentColor;
+}
+.ld-name { font-family: var(--font-kai); font-size: var(--f22); letter-spacing: 1px; color: var(--ink); }
+.ld-owner { font-size: var(--f11); color: var(--dim); }
+.ld-desc { margin: 0; font-size: var(--f12); line-height: 1.7; color: #3a2f21; }
+.ld-foot {
+  margin-top: auto; display: flex; flex-direction: column; gap: 2px;
+  font-size: var(--f11); color: #7a6a50;
+  border-top: 1px dashed rgba(140,112,70,.32); padding-top: calc(6 * var(--dsu));
+}
+.ld-card .ghost { align-self: flex-end; }
