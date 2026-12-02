@@ -1867,6 +1867,15 @@ const cellOf = (id) => graphCells().find((cell) => cell.getAttribute("data-node-
 const cellButton = (cell) => (cell ? byClass(cell, "script-node-button")[0] || null : null);
 const cellIcon = (cell) => (cell ? byClass(cell, "script-node-icon")[0] || null : null);
 const cellTitle = (cell) => (cell ? byClass(cell, "script-node-title")[0] || null : null);
+/* 2026-12-02（照原型 `proto.js:renderNodes` 重钉）：`st-*` 在**棋盘语境挂在格子**上
+ * （原型那棵树里 `.node` 自己带 `node-state-*`，命中盒是透明的 `.node-hit`，不再叠状态底色）；
+ * 编辑器语境仍挂在 64×64 的图标按钮上。两处共用一个读数口，断言照旧按格 id 读。 */
+const stateHost = (cell) => {
+  if (!cell) return null;
+  return [...(cell.classList ? cell.classList.set : [])].some((name) => name.startsWith("st-"))
+    ? cell
+    : cellButton(cell);
+};
 const hoverCell = (cell) => (cell.listeners.mouseenter || []).forEach((fn) => fn({ target: cell }));
 const leaveCell = (cell) => (cell.listeners.mouseleave || []).forEach((fn) => fn({ target: cell }));
 const styleRect = (node) => ({
@@ -1927,8 +1936,11 @@ const graphGeometryProblems = (root, width) => {
 const edgePoints = (root) => {
   const layer = byClass(root || boardGraph(), "script-graph-edges")[0];
   if (!layer) return [];
-  return [...String(layer.innerHTML).matchAll(/<line\b[^>]*x1="([\d.]+)"[^>]*y1="([\d.]+)"[^>]*x2="([\d.]+)"[^>]*y2="([\d.]+)"/g)]
-    .map((match) => match.slice(1).map(Number));
+  /* 2026-12-02：连线照原型画成二次贝塞尔 `<path d="M x1 y1 Q mx my x2 y2">`（不再是 `<line>`）；
+   * 读数口仍返回**两个端点**，所有几何断言一个字不改。 */
+  return [...String(layer.innerHTML).matchAll(
+    /<path\b[^>]*\bd="M (-?[\d.]+) (-?[\d.]+) Q -?[\d.]+ -?[\d.]+ (-?[\d.]+) (-?[\d.]+)"/g,
+  )].map((match) => match.slice(1).map(Number));
 };
 
 // ---- ① 建局直接进棋盘：一屏五类房间 + 多入口 / 多出口 / 多 Boss ----
@@ -1956,11 +1968,11 @@ check("M7-21e 棋盘一屏：五类房间各至少一次、两个出口、两个
 
 const icons = graphCells().map((cell) => cellIcon(cell).getAttribute("data-icon"));
 check("M7-21f 六种图标按房间类型分派（旗帜 / 交叉双剑 / 书 / 钱袋 / ？ / 红色感叹号；Boss 盖过类型图标）",
-  icons.filter((name) => name === "flag").length === 1
-  && icons.filter((name) => name === "swords").length === 2
-  && icons.filter((name) => name === "book").length === 1
-  && icons.filter((name) => name === "purse").length === 3
-  && icons.filter((name) => name === "question").length === 1
+  icons.filter((name) => name === "story").length === 1
+  && icons.filter((name) => name === "elite").length === 2
+  && icons.filter((name) => name === "event").length === 1
+  && icons.filter((name) => name === "shop").length === 3
+  && icons.filter((name) => name === "unknown").length === 1
   && icons.filter((name) => name === "boss").length === 2
   && bosses.every((cell) => cellIcon(cell).getAttribute("data-icon") === "boss"),
   `图标=${JSON.stringify(icons)}`);
@@ -2056,12 +2068,12 @@ check("M7-21k 编辑器 1280 / 1920 两档宽度下：图标 + 标题 + 连线�
 
 // ---- ② 状态色只属于玩家视角：同一份节点在编辑器语境零 st-* 类 ----
 const statusCells = graphCells();
-const availableCells = statusCells.filter((cell) => cellButton(cell).classList.contains("st-available"));
+const availableCells = statusCells.filter((cell) => stateHost(cell).classList.contains("st-available"));
 check("M7-21l 棋盘语境的状态色读服务端字段：两个入口 = 可走，其余 = 去不了，此刻没有「当前」",
   availableCells.length === 2
   && setEquals(availableCells.map((cell) => cell.getAttribute("data-node-id")), ["a1", "a2"])
-  && statusCells.every((cell) => !cellButton(cell).classList.contains("st-current"))
-  && statusCells.filter((cell) => cellButton(cell).classList.contains("st-blocked")).length === 8,
+  && statusCells.every((cell) => !stateHost(cell).classList.contains("st-current"))
+  && statusCells.filter((cell) => stateHost(cell).classList.contains("st-blocked")).length === 8,
   `可走=${availableCells.map((cell) => cell.getAttribute("data-node-id")).join(",")}`);
 
 const drawsBeforeEditor = ui.scriptGraphDrawCount();
@@ -2165,7 +2177,7 @@ check("M7-21v 点可到达节点 = 一条 POST …/nodes/a1（expected_revision 
   && enterCalls[0].body.expected_revision === boardRevision
   && ui.state.script.board.pending
   && ui.state.script.board.pending.node_id === "b1/a1"
-  && cellButton(cellOf("a1")).classList.contains("st-current")
+  && stateHost(cellOf("a1")).classList.contains("st-current")
   && $("script-board-hint").textContent.includes("已进入「残破的村庄」"),
   `calls=${enterCalls.length} pending=${ui.state.script.board.pending && ui.state.script.board.pending.node_id}`);
 
@@ -2184,7 +2196,7 @@ check("M7-21w 点去不了的节点：不发请求、不播墨圈，只摇晃 + 
   blockedCalls.length === 0
   && toastText.includes("这条路还没连通")
   && ui.state.script.board.pending.node_id === "b1/a1"
-  && cellOf("d1").classList.contains("is-shake"),
+  && cellOf("d1").classList.contains("shake"),
   `calls=${blockedCalls.length} toast=${toastText} shake=${cellOf("d1").className}`);
 
 // 结算（票 22 的面；这里直接打端点把棋盘推到「已走 + 下一批」）再刷新：状态色逐格换。
@@ -2199,8 +2211,8 @@ check("M7-21x 结算事件节点 = 真端点返回 `board`（当前节点清空�
 await scriptCall("scriptBoardRefresh");
 const advancedCells = { a1: cellOf("a1"), b1: cellOf("b1") };
 check("M7-21y 刷新回棋盘：a1 = 当前（服务端说玩家在这里）、b1 / b2 / b3 = 可走；红字收起（错误不残留）",
-  cellButton(advancedCells.a1).classList.contains("st-current")
-  && ["b1", "b2", "b3"].every((id) => cellButton(cellOf(id)).classList.contains("st-available"))
+  stateHost(advancedCells.a1).classList.contains("st-current")
+  && ["b1", "b2", "b3"].every((id) => stateHost(cellOf(id)).classList.contains("st-available"))
   && $("script-board-error").hidden === true
   && ui.state.script.board.revision === settleBody.board.revision,
   `a1=${cellButton(advancedCells.a1).className} b1=${cellButton(cellOf("b1")).className}`);
@@ -2213,7 +2225,7 @@ check("M7-21z 点战斗节点：棋盘体带 session_id（战斗界面归票 23�
   battleBoard && battleBoard.pending && battleBoard.pending.spec.kind === "battle"
   && typeof battleBoard.session_id === "string" && battleBoard.session_id.length > 0
   && $("script-board-hint").textContent.includes("牌桌上打")
-  && cellButton(cellOf("a1")).classList.contains("st-completed"),
+  && stateHost(cellOf("a1")).classList.contains("st-completed"),
   `session=${battleBoard && battleBoard.session_id} a1=${cellButton(cellOf("a1")).className}`);
 hoverCell(cellOf("b1"));
 const drawnGrunt = byClass($("script-node-card-enemies"), "script-card-enemy")
@@ -32016,7 +32028,7 @@ await clickAndWait(confirmButtons()[0]);
 check("M7-22k 结果弹窗「回棋盘」：弹窗收起、棋盘重画（pending 清空、e1 = 当前、铜钱 +3 落进 HUD）",
   dialog().hidden === true
   && ui.state.script.board.pending === null
-  && cellButton(cellOf("e1")).classList.contains("st-current")
+  && stateHost(cellOf("e1")).classList.contains("st-current")
   && $("script-loadout-coins").textContent === "铜钱 3"
   && $("script-board-error").hidden === true,
   `pending=${ui.state.script.board.pending} 铜钱="${$("script-loadout-coins").textContent}"`);
@@ -33694,9 +33706,9 @@ check("M7-29d 开档直接进棋盘（真端点）：内置第 1 大节 = 10 节
     ["story", "elite", "event", "shop", "unknown"])
   && builtinScriptChoices.length > 0
   && builtinBoard.layer.id === "l1" && builtinBoard.layer.count === 2
-  && cellOf("entry") !== null && cellButton(cellOf("entry")).classList.contains("st-available")
-  && cellButton(cellOf("shop_entry")).classList.contains("st-available")
-  && cellButton(cellOf("market")).classList.contains("st-blocked"),
+  && cellOf("entry") !== null && stateHost(cellOf("entry")).classList.contains("st-available")
+  && stateHost(cellOf("shop_entry")).classList.contains("st-available")
+  && stateHost(cellOf("market")).classList.contains("st-blocked"),
   `board=${builtinBoard && builtinBoard.run_id} 格=${graphCells().length} 线=${edgePoints().length}`);
 
 const builtinGateEdge = (builtinBoard.edges || []).find(
@@ -33706,7 +33718,7 @@ check("M7-29e 标签门写在边上：village → market 需要 flag.village_hel
   !!builtinGateEdge
   && setEquals(builtinGateEdge.requires.flags || [], ["flag.village_helped"])
   && (builtinEdgesHtml.match(/class="script-edge-label"/g) || []).length === 0
-  && cellButton(cellOf("market")).classList.contains("st-blocked"),
+  && stateHost(cellOf("market")).classList.contains("st-blocked"),
   `requires=${JSON.stringify(builtinGateEdge && builtinGateEdge.requires)}`
     + ` 标签数=${(builtinEdgesHtml.match(/class="script-edge-label"/g) || []).length}`);
 
@@ -33770,7 +33782,7 @@ check("M7-29j 「继续剧本」= 一条 resume：回到同一份棋盘（同 re
   && builtinResumed.pending && builtinResumed.pending.node_id === "l1/entry"
   && builtinResumed.pending.spec.kind === "battle"
   && builtinResumed.session_id === null && cellOf("entry") !== null
-  && cellButton(cellOf("entry")).classList.contains("st-current"),
+  && stateHost(cellOf("entry")).classList.contains("st-current"),
   `revision=${builtinResumed && builtinResumed.revision}/${builtinRevision} pending=${builtinResumed && builtinResumed.pending && builtinResumed.pending.node_id}`);
 
 const builtinFaceText = [$("script-face-text").textContent,

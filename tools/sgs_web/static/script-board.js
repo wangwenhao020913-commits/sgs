@@ -56,14 +56,56 @@ const SCRIPT_COMPACT_COLS = 8;
 const SCRIPT_COMPACT_JITTER_X = 0.15;
 const SCRIPT_COMPACT_JITTER_Y = 0.12;
 
-/** 节点 id → 0..1 的确定性抖动（同一节点每次画都在同一个位置：不许 Math.random）。 */
-function scriptGraphJitter(text) {
+/** 字符串 → uint32 的确定性哈希（FNV-1a，**与原型 `proto.js:hashStr` 逐字节同一个函数**）。
+ *
+ *  连线弧度（bow）与墨圈种子都读它：同一份棋盘体每次画出来必须一模一样，不许 Math.random。
+ */
+function scriptGraphHash(text) {
+  const source = String(text == null ? "" : text);
   let hash = 2166136261;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
     hash = Math.imul(hash, 16777619);
   }
-  return ((hash >>> 0) % 1000) / 1000;
+  return hash >>> 0;
+}
+
+/** 原型 `proto.js:mulberry` 的逐字副本：确定性 PRNG（节点抖动与墨圈种子都走它）。 */
+function scriptGraphMulberry(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** 原型的**节点中心**（逐字照抄 `proto.js:nodePosition`，第 724–732 行）：
+ *
+ *      const rand = mulberry(hashStr(node.id + ":jit"));
+ *      jx = (rand() - 0.5) * 2 * colW * 0.15 * jitter
+ *      jy = (rand() - 0.5) * 2 * rowH * 0.12 * jitter
+ *      x  = edge + (col + 0.5) * colW + jx
+ *      y  = top  + (row + 0.5) * rowH + jy
+ *
+ *  抖动**必须是同一个 `mulberry` 连取两次**（x 一次、y 一次）：上一版用两支独立哈希
+ *  （`hash%1000/1000`），节点落点与原型逐格不同，连线端点自然也跟着不同。
+ */
+function scriptGraphNodePosition(node, geom) {
+  const rand = scriptGraphMulberry(scriptGraphHash(`${node.id}:jit`));
+  const jx = (rand() - 0.5) * 2 * geom.colW * 0.15;
+  const jy = (rand() - 0.5) * 2 * geom.rowH * 0.12;
+  return {
+    x: geom.edge + (node.col + 0.5) * geom.colW + jx,
+    y: geom.top + (node.row + 0.5) * geom.rowH + jy,
+  };
+}
+
+/** 节点 id → 0..1 的确定性抖动（同一节点每次画都在同一个位置：不许 Math.random）。 */
+function scriptGraphJitter(text) {
+  return (scriptGraphHash(text) % 1000) / 1000;
 }
 
 /** 房间类型 → 中文标签（房间里只存枚举值，标签是显示层的事）。 */
@@ -76,17 +118,12 @@ const SCRIPT_GRAPH_KIND_LABELS = {
   unknown: "问号房",
 };
 
-/** 房间类型 → 图标名；Boss 房恒用红色感叹号（图标本身是红色，不是状态色）。 */
+/** 房间类型 → 图标名。**照原型 `proto.js:KIND` 那一列**：图标名与房间种类同名
+ *  （story / elite / event / shop / unknown），Boss 由 `room.is_boss` 单独盖过。
+ *  只有本仓多出来的一种房间需要映射：`battle`（意外战斗，只活在问号池里）借精英战的交叉双剑。
+ */
 const SCRIPT_GRAPH_ICON_NAMES = {
-  story: "flag",
-  // M8 票 08：精英战（可挂节点）与遭遇战（只活在问号池）同用"交叉双剑"——两者都是战斗房，
-  // 差别在失败阶梯（士气 -3 / -2）与能否挂节点。深红图例由 M8 票 09 补：`SCRIPT_GRAPH_LEGEND_KINDS`
-  // + `style.css` 的 `.script-legend-item[data-room-kind="elite"]` / 节点图标深红。
-  elite: "swords",
-  battle: "swords",
-  event: "book",
-  shop: "purse",
-  unknown: "question",
+  battle: "elite",
 };
 
 /** 本进程内画过几次节点图：**唯一入口**被调用的机械读数（烟测断"棋盘与编辑器都走它"）。 */
@@ -101,39 +138,34 @@ const SCRIPT_GRAPH_LEGEND_KINDS = ["story", "elite", "event", "shop", "unknown"]
 
 /* -------------------------------------------------------------- 图标 */
 
-/** 六种图标的内联 SVG 路径（不用图片资源、不手写命名空间）。
+/** 图标路径表：**逐字照抄**原型 `proto.js:ICON_PATHS`（第 54–65 行，64 viewBox）。
  *
- * 颜色全部走 `currentColor`：状态色只挂在按钮上、Boss 的红只挂在 `.script-icon-boss` 上，
+ * 颜色全部走 `currentColor`：状态色只挂在节点上（原型 `.node[data-kind=…] .node-icon`），
  * 于是"红 = Boss"与"颜色 = 状态"是两条互不相干的渠道。图标里**没有文字节点**
  * （`?` / `!` 也画成路径），节点因此真的"只放图标"。
  */
 const SCRIPT_GRAPH_ICON_PATHS = {
-  // 剧情战斗 = 旗帜
-  flag: '<path d="M24 12 L24 52" /><path d="M24 14 L46 21 L24 28 Z" />',
-  // 遭遇战 = 交叉双剑
-  swords: '<path d="M18 46 L46 18" /><path d="M46 46 L18 18" />'
-    + '<path d="M20 40 L24 44" /><path d="M44 40 L40 44" />',
-  // 事件 = 书
-  book: '<path d="M16 20 Q26 15 32 20 L32 48 Q26 43 16 47 Z" />'
-    + '<path d="M48 20 Q38 15 32 20 L32 48 Q38 43 48 47 Z" />',
-  // 商店 = 钱袋
-  purse: '<path d="M20 30 Q14 42 20 48 Q32 54 44 48 Q50 42 44 30 Z" />'
-    + '<path d="M20 30 L32 22 L44 30" />',
-  // 问号房 = ？
-  question: '<path d="M24 24 Q24 14 32 14 Q40 14 40 22 Q40 28 32 32 L32 38" />'
-    + '<circle cx="32" cy="47" r="2.5" />',
-  // Boss = 红色感叹号（颜色由 CSS 给）
+  story: '<path d="M24 12 L24 52" /><path d="M24 14 L46 21 L24 28 Z" />',
+  elite: '<path d="M18 46 L46 18" /><path d="M46 46 L18 18" /><path d="M20 40 L24 44" /><path d="M44 40 L40 44" />',
+  event: '<path d="M16 20 Q26 15 32 20 L32 48 Q26 43 16 47 Z" /><path d="M48 20 Q38 15 32 20 L32 48 Q38 43 48 47 Z" />',
+  shop: '<path d="M20 30 Q14 42 20 48 Q32 54 44 48 Q50 42 44 30 Z" /><path d="M20 30 L32 22 L44 30" />',
+  unknown: '<path d="M24 24 Q24 14 32 14 Q40 14 40 22 Q40 28 32 32 L32 38" /><circle cx="32" cy="47" r="2.5" />',
   boss: '<path d="M32 14 L32 38" /><circle cx="32" cy="47" r="2.5" />',
 };
 
-/** 一个节点的图标：`{name, markup}`。`name` 进 `data-icon`，供烟测 / 样式按名读。 */
+/** 一个节点的图标：`{name, markup}`。`name` 进 `data-icon`，供烟测 / 样式按名读。
+ *
+ *  六条路径与 `viewBox / stroke-width / linecap / linejoin` 全部照原型 `proto.js:svg`：
+ *  64 viewBox、3.2 笔画、圆头圆角——图标看起来比旧版 3 略粗，就是原型的那一档。
+ */
 function scriptGraphIconMarkup(kind, boss) {
-  const name = boss ? "boss" : SCRIPT_GRAPH_ICON_NAMES[kind] || "question";
+  const wanted = boss ? "boss" : (SCRIPT_GRAPH_ICON_NAMES[kind] || kind);
+  const name = SCRIPT_GRAPH_ICON_PATHS[wanted] ? wanted : "unknown";
   const className = name === "boss"
     ? "script-icon script-icon-boss"
     : "script-icon";
   const markup = `<svg class="${className}" viewBox="0 0 64 64" fill="none"`
-    + ' stroke="currentColor" stroke-width="3" stroke-linecap="round"'
+    + ' stroke="currentColor" stroke-width="3.2" stroke-linecap="round"'
     + ` stroke-linejoin="round" aria-hidden="true">${SCRIPT_GRAPH_ICON_PATHS[name]}</svg>`;
   return { name, markup };
 }
@@ -149,6 +181,16 @@ function scriptGraphEdgeLabel(edge) {
   if (flags.length) parts.push(`需要 ${flags.join("、")}`);
   if (notFlags.length) parts.push(`不要 ${notFlags.join("、")}`);
   return parts.join("；");
+}
+
+/** 一条连线往哪边弯、弯多少（原型 `proto.js:renderEdges` 的两行原式）。
+ *
+ *  弧心落在两点连线的中垂线上：`bow` 的符号按 `hash(from+to)` 的奇偶定，大小
+ *  `2.5 + hash(to) % 30 / 10`（dsu 级的小弧，2.5–5.4px）。同一条边每次画都弯同一边、同幅度。
+ */
+function scriptGraphEdgeBow(from, to) {
+  const sign = scriptGraphHash(`${from}${to}`) % 2 === 0 ? 1 : -1;
+  return sign * (2.5 + (scriptGraphHash(to) % 30) / 10);
 }
 
 /** 节点图几何的**纯函数**：节点格 / 图标 / 标题矩形的唯一来源，DOM 与样式都读它。
@@ -214,13 +256,15 @@ function scriptGraphLayout(spec) {
     const row = Math.max(0, Math.min(rows - 1, Number(node.row) || 0));
     const cellX = left + col * cellW;
     const cellY = top + row * cellH;
-    const jitterX = (scriptGraphJitter(`${node.id}:jit`) - 0.5) * 2 * SCRIPT_COMPACT_JITTER_X;
-    const jitterY = (scriptGraphJitter(`${node.id}:jit:y`) - 0.5) * 2 * SCRIPT_COMPACT_JITTER_Y;
     const state = scriptGraphNodeState(node, source.mode === "editor" ? "editor" : "board");
     if (compact) {
-      /* **中心**坐标（CSS 用 translate(-50%,-50%) 落在纸上）：原型 `.node` 也是这么摆的。 */
-      const cx = cellX + cellW / 2 + jitterX * cellW;
-      const cy = cellY + cellH / 2 + jitterY * cellH;
+      /* **中心**坐标（CSS 用 translate(-50%,-50%) 落在纸上）：落在哪由原型的 `nodePosition` 说了算。 */
+      const pos = scriptGraphNodePosition(
+        { id: node.id, col, row },
+        { edge: left, top, colW: cellW, rowH: cellH },
+      );
+      const cx = pos.x;
+      const cy = pos.y;
       boxes.set(node.id, {
         id: node.id,
         row,
@@ -277,6 +321,7 @@ function scriptGraphLayout(spec) {
       y2: to.iconY + to.iconH / 2,
       fromState: from.state,
       toState: to.state,
+      bow: scriptGraphEdgeBow(edge.from, edge.to),
       label: scriptGraphEdgeLabel(edge),
     });
   }
@@ -294,6 +339,8 @@ function scriptGraphLayout(spec) {
         if (!node || node.id === current.id || !node.available) continue;
         const to = boxes.get(node.id);
         if (!to || to.col !== from.col + 1 || outgoing.has(node.id)) continue;
+        /* 覆盖线的弧度照原型 `renderEdges` 的覆盖那一段：方向按序号奇偶、幅度 3 + hash%18/6。 */
+        const sign = overrides.length % 2 === 0 ? 1 : -1;
         overrides.push({
           from: current.id,
           to: node.id,
@@ -301,6 +348,7 @@ function scriptGraphLayout(spec) {
           y1: from.iconY + from.iconH / 2,
           x2: to.iconX + to.iconW / 2,
           y2: to.iconY + to.iconH / 2,
+          bow: sign * (3 + (scriptGraphHash(node.id) % 18) / 6),
         });
       }
     }
@@ -322,13 +370,25 @@ function scriptGraphLayout(spec) {
     overrides,
   };
 }
-/** 一条节点图连线（**唯一**一处 `<line>` 字面量）：普通边与覆盖线共用它。 */
-function scriptGraphEdgeLine(line, edgeState) {
-  return `<line class="script-edge" data-edge="${edgeState}" x1="${line.x1}" y1="${line.y1}"`
-    + ` x2="${line.x2}" y2="${line.y2}" />`;
+/** 一条节点图连线（**唯一**一处 `<path>` 字面量）：普通边与覆盖线共用它。
+ *
+ *  形状照原型 `proto.js:renderEdges`：二次贝塞尔，控制点落在两点连线的中垂线上、
+ *  偏移 `line.bow`（见 `scriptGraphEdgeBow`）。`bezier` 是类名后缀（`" visited"` 等），
+ *  与 `data-edge` 并存——样式认原型那组类名，烟测与诊断仍能按 `data-edge` 读。
+ */
+function scriptGraphEdgePath(line, edgeState, bezier) {
+  const dx = line.x2 - line.x1;
+  const dy = line.y2 - line.y1;
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const bow = Number(line.bow) || 0;
+  const mx = (line.x1 + line.x2) / 2 + (-dy / len) * bow;
+  const my = (line.y1 + line.y2) / 2 + (dx / len) * bow;
+  const classes = `edge script-edge${bezier || ""}`;
+  return `<path class="${classes}" data-edge="${edgeState}"`
+    + ` d="M ${line.x1} ${line.y1} Q ${mx} ${my} ${line.x2} ${line.y2}" />`;
 }
 
-/** 连线（+ 编辑器语境的边条件标签）的 SVG 字符串（**唯一**一处 `<line>` 出口）。
+/** 连线（+ 编辑器语境的边条件标签）的 SVG 字符串（**唯一**一处 `<path>` 出口）。
  *
  * 条件标签只在**编辑器**画：玩家视角照原型不把 `需要 flag.xxx` 这种作者注记写在地图上
  * （点不动的节点由 toast 说到，见 `scriptBoardEnterNode`）。
@@ -341,17 +401,19 @@ function scriptGraphEdgeMarkup(layout) {
         + ` y="${Math.round((line.y1 + line.y2) / 2) - 6}" text-anchor="middle">`
         + `${scriptGraphEscape(line.label)}</text>`
       : "";
-    const edgeState = line.fromState === "current" && line.toState === "available"
-      ? "live"
-      : (["completed", "current"].includes(line.fromState)
-        && ["completed", "current"].includes(line.toState)) ? "visited" : "";
-    return scriptGraphEdgeLine(line, edgeState) + label;
+    const live = line.fromState === "current" && line.toState === "available";
+    const visited = ["completed", "current"].includes(line.fromState)
+      && ["completed", "current"].includes(line.toState);
+    /* 原型的两条状态类名：`visited`（走过的实线）/ `to-available`（当前出发的流动线）。 */
+    const bezier = visited ? " visited" : (live ? " to-available" : "");
+    return scriptGraphEdgePath(line, live ? "live" : (visited ? "visited" : ""), bezier) + label;
   }).join("");
   const overrides = (layout.overrides || []).map(
-    (line) => scriptGraphEdgeLine(line, "override"),
+    (line) => scriptGraphEdgePath(line, "override", " override"),
   ).join("");
-  return `<svg class="script-graph-svg" width="${layout.width}" height="${layout.height}"`
-    + ` viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">${lines}${overrides}</svg>`;
+  return `<svg class="script-graph-svg edge-layer" width="${layout.width}"`
+    + ` height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}"`
+    + ` aria-hidden="true">${lines}${overrides}</svg>`;
 }
 
 /** 标签是作者写的 flag id：进 SVG 字符串前转义（不是 innerHTML 拼任意 HTML）。 */
@@ -379,95 +441,167 @@ function scriptGraphNodeState(node, mode) {
   return { key: "blocked", label: "去不了" };
 }
 
-/** 一块节点格：标题在上、64×64 图标按钮在下；悬停 / 聚焦开卡，点击进节点。 */
-function scriptGraphNodeCell(node, box, mode, handlers, cols) {
-  const room = (node && node.room) || {};
-  const kind = String(room.kind || "unknown");
-  const boss = Boolean(room.is_boss);
-  const name = String(room.name || (node && node.id) || "");
+/** 内部状态 → 原型 `.node-state-*` 的后缀（原型只有 done / current / available / closed / locked
+ *  五态；"去不了"在原型就是 `locked`，两者是同一件事的两种叫法）。 */
+const SCRIPT_GRAPH_NODE_STATE_CLASS = {
+  completed: "done",
+  current: "current",
+  available: "available",
+  closed: "closed",
+  blocked: "locked",
+};
 
+/** 已过节点的常驻墨圈：原型 `Enso.bake(84, hash, {label:"过"})` 烘一张 PNG 当背景。
+ *
+ *  与原型同一档参数（84 画布、0.78 不透明度、朱印「过」）；同一个节点 id 只烘一次。
+ *  没有 2D 上下文 / 禁 `toDataURL`（无头垫片）时返回空串 —— 那一格只是没有圈，不抛错。
+ */
+const SCRIPT_NODE_RING_URLS = new Map();
+
+function scriptNodeRingUrl(nodeId) {
+  const key = String(nodeId);
+  if (SCRIPT_NODE_RING_URLS.has(key)) return SCRIPT_NODE_RING_URLS.get(key);
+  let url = "";
+  try {
+    if (typeof SgsEnso !== "undefined" && SgsEnso && typeof SgsEnso.bake === "function") {
+      url = SgsEnso.bake(84, scriptGraphHash(key), { label: "过", opacity: 0.78 }) || "";
+    }
+  } catch (error) {
+    url = "";
+  }
+  SCRIPT_NODE_RING_URLS.set(key, url);
+  return url;
+}
+
+/** 棋盘语境的一格：**照原型 `proto.js:renderNodes` 那一棵 DOM** ——
+ *
+ *  ``.node > .node-halo + (.node-hit > .node-icon) + .node-ring + .node-tag + .node-x``
+ *
+ *  类名与图层序原样搬（`.node-state-*` 由 `SCRIPT_GRAPH_NODE_STATE_CLASS` 映射），只多两个
+ *  仓库自己的钩子：格子仍是 `.script-node`（烟测与状态类的锚点）、命中盒是 `<button>` 而不是
+ *  空 span（键盘可达；样式上 `.node-hit` 与原型那个占位块等价）。
+ */
+function scriptGraphCompactCell(node, box, name, kind, boss, state, cols, stateClass) {
   const cell = document.createElement("div");
-  cell.className = "script-node";
+  const protoState = SCRIPT_GRAPH_NODE_STATE_CLASS[state.key] || "locked";
+  cell.className = `script-node node node-state-${protoState}${stateClass ? ` ${stateClass}` : ""}`;
   cell.setAttribute("data-node-id", String(node.id));
+  cell.setAttribute("data-kind", kind);
   cell.setAttribute("data-room-kind", kind);
   cell.setAttribute("data-boss", boss ? "1" : "0");
   if (box.col === cols - 1) cell.setAttribute("data-exit", "1");
   cell.style.position = "absolute";
-  /* 棋盘语境给的是**中心**坐标（CSS `translate(-50%,-50%)`），编辑器给左上角。 */
   cell.style.left = `${box.cellX}px`;
   cell.style.top = `${box.cellY}px`;
   cell.style.width = `${box.cellW}px`;
   cell.style.height = `${box.cellH}px`;
 
-  const title = document.createElement("span");
-  title.className = "script-node-title";
-  if (box.compact) title.hidden = true;
-  title.textContent = name;
-  title.style.position = "absolute";
-  title.style.left = `${box.titleX - box.cellX}px`;
-  title.style.top = `${box.titleY - box.cellY}px`;
-  title.style.width = `${box.titleW}px`;
-  title.style.height = `${box.titleH}px`;
+  const halo = document.createElement("span");
+  halo.className = "node-halo";
+  cell.appendChild(halo);
 
-  const state = scriptGraphNodeState(node, mode);
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "script-node-button";
-  if (state.key) button.classList.add(`st-${state.key}`);
+  button.className = "script-node-button node-hit";
   button.setAttribute("data-node-id", String(node.id));
   button.title = state.label ? `${name} · ${state.label}` : name;
-  button.style.position = "absolute";
-  if (!box.compact) {
+  const icon = document.createElement("span");
+  icon.className = "script-node-icon node-icon";
+  const glyph = scriptGraphIconMarkup(kind, boss);
+  icon.setAttribute("data-icon", glyph.name);
+  icon.innerHTML = glyph.markup;
+  /* 图标 36dsu（盒子 52dsu 由格子给）：两个尺寸都随 dsu 走，窄窗口里不缩放。 */
+  icon.style.width = `${box.iconW}px`;
+  icon.style.height = `${box.iconH}px`;
+  button.appendChild(icon);
+  cell.appendChild(button);
+
+  if (state.key === "completed" || state.key === "current") {
+    const ring = document.createElement("span");
+    ring.className = "node-ring";
+    ring.setAttribute("aria-hidden", "true");
+    const url = scriptNodeRingUrl(node.id);
+    if (url) ring.style.backgroundImage = `url("${url}")`;
+    cell.appendChild(ring);
+  }
+  if (state.key === "current") {
+    const tag = document.createElement("span");
+    tag.className = "node-tag";
+    tag.textContent = "在此";
+    cell.appendChild(tag);
+  }
+  if (state.key === "closed") {
+    const mark = document.createElement("span");
+    mark.className = "node-x";
+    mark.setAttribute("aria-hidden", "true");
+    mark.innerHTML = '<svg viewBox="0 0 46 46" fill="none" stroke="currentColor" stroke-width="4"'
+      + ' stroke-linecap="round"><path d="M12 12 L34 34"/><path d="M34 12 L12 34"/></svg>';
+    cell.appendChild(mark);
+  }
+  return cell;
+}
+
+/** 一块节点格：棋盘语境 = 原型那棵树（上面那条），编辑器语境 = 标题在上、64×64 图标在下。
+ *
+ *  悬停 / 聚焦开卡，点击进节点；两个语境共用同一份监听接线。
+ */
+function scriptGraphNodeCell(node, box, mode, handlers, cols) {
+  const room = (node && node.room) || {};
+  const kind = String(room.kind || "unknown");
+  const boss = Boolean(room.is_boss);
+  const name = String(room.name || (node && node.id) || "");
+  const state = scriptGraphNodeState(node, mode);
+  /* 状态类的**唯一**出口（上面那两个分支都只读它）：`st-*` 是仓库自己的状态类名，
+   * 棋盘挂在格子上（原型那棵树里命中盒是 `<button>`，不再叠一层状态底色），
+   * 编辑器挂在图标按钮上（票 05 的五态规则认 `.script-node-button.st-*`）。 */
+  const stateClass = state.key ? `st-${state.key}` : "";
+
+  let cell;
+  let button;
+  if (box.compact) {
+    cell = scriptGraphCompactCell(node, box, name, kind, boss, state, cols, stateClass);
+    button = cell.children[1];
+  } else {
+    cell = document.createElement("div");
+    cell.className = "script-node";
+    cell.setAttribute("data-node-id", String(node.id));
+    cell.setAttribute("data-room-kind", kind);
+    cell.setAttribute("data-boss", boss ? "1" : "0");
+    if (box.col === cols - 1) cell.setAttribute("data-exit", "1");
+    cell.style.position = "absolute";
+    cell.style.left = `${box.cellX}px`;
+    cell.style.top = `${box.cellY}px`;
+    cell.style.width = `${box.cellW}px`;
+    cell.style.height = `${box.cellH}px`;
+
+    const title = document.createElement("span");
+    title.className = "script-node-title";
+    title.textContent = name;
+    title.style.position = "absolute";
+    title.style.left = `${box.titleX - box.cellX}px`;
+    title.style.top = `${box.titleY - box.cellY}px`;
+    title.style.width = `${box.titleW}px`;
+    title.style.height = `${box.titleH}px`;
+
+    button = document.createElement("button");
+    button.type = "button";
+    button.className = "script-node-button";
+    if (stateClass) button.classList.add(stateClass);
+    button.setAttribute("data-node-id", String(node.id));
+    button.title = state.label ? `${name} · ${state.label}` : name;
+    button.style.position = "absolute";
     button.style.left = `${box.iconX - box.cellX}px`;
     button.style.top = `${box.iconY - box.cellY}px`;
     button.style.width = `${box.iconW}px`;
     button.style.height = `${box.iconH}px`;
-  }
 
-  const icon = document.createElement("span");
-  icon.className = "script-node-icon";
-  const glyph = scriptGraphIconMarkup(kind, boss);
-  icon.setAttribute("data-icon", glyph.name);
-  icon.innerHTML = glyph.markup;
-  if (box.compact) {
-    /* 命中盒 52dsu（CSS 铺满格子），图标 36dsu 居中——两个尺寸都随 dsu 走。 */
-    icon.style.width = `${box.iconW}px`;
-    icon.style.height = `${box.iconH}px`;
-  }
-  button.appendChild(icon);
+    const icon = document.createElement("span");
+    icon.className = "script-node-icon";
+    const glyph = scriptGraphIconMarkup(kind, boss);
+    icon.setAttribute("data-icon", glyph.name);
+    icon.innerHTML = glyph.markup;
+    button.appendChild(icon);
 
-  if (box.compact) {
-    cell.classList.add("script-node-compact");
-    cell.setAttribute("data-node-state", state.key || "blocked");
-    const halo = document.createElement("span");
-    halo.className = "script-node-halo";
-    cell.appendChild(halo);
-    cell.appendChild(button);
-    if (state.key === "completed" || state.key === "current") {
-      const ring = document.createElement("span");
-      ring.className = "script-node-ring";
-      ring.setAttribute("aria-hidden", "true");
-      ring.innerHTML = '<svg viewBox="0 0 84 84" fill="none" stroke="currentColor" stroke-linecap="round">'
-        + '<path d="M46 7 A36 36 0 1 1 14 62" stroke-width="5" opacity=".72"/>'
-        + '<path d="M14 22 A36 36 0 0 0 9 40" stroke-width="3" stroke-dasharray="3 9" opacity=".45"/>'
-        + '<path d="M62 74 l5 1 M70 69 l2 3" stroke-width="2" opacity=".45"/></svg>';
-      cell.appendChild(ring);
-    }
-    if (state.key === "current") {
-      const tag = document.createElement("span");
-      tag.className = "script-node-here";
-      tag.textContent = "在此";
-      cell.appendChild(tag);
-    }
-    if (state.key === "closed") {
-      const mark = document.createElement("span");
-      mark.className = "script-node-closed";
-      mark.setAttribute("aria-hidden", "true");
-      mark.innerHTML = '<svg viewBox="0 0 46 46" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">'
-        + '<path d="M12 12 L34 34"/><path d="M34 12 L12 34"/></svg>';
-      cell.appendChild(mark);
-    }
-  } else {
     cell.appendChild(title);
     cell.appendChild(button);
   }
@@ -530,7 +664,7 @@ function scriptGraphRender(container, spec) {
   container.appendChild(edgeLayer);
 
   const nodeLayer = document.createElement("div");
-  nodeLayer.className = "script-graph-nodes";
+  nodeLayer.className = "script-graph-nodes node-layer";
   nodeLayer.setAttribute("data-graph-layer", "nodes");
   for (const node of nodes) {
     const box = layout.nodes.find((entry) => entry.id === node.id);
@@ -608,6 +742,37 @@ function scriptBoardRenderLegend() {
 }
 
 /* --------------------------------------------- 手卷：纸内拖拽（不缩放） */
+
+/** 纸的**撕边**：照原型 `proto.js:decklePath` —— 上下两条毛边，40 段确定性抖动
+ *  （上边 ±2.5px、下边 ±3px），种子是 `hashStr("paper")` 走同一支 `mulberry`。
+ *  返回 `polygon(...)`（直接写 `paper.style.clipPath`）。
+ *
+ *  **唯一的偏离**：原型把 x 写成量到的 px（`w * i / steps`），这里写 `%`、底边写
+ *  `calc(100% - 1px + 抖动)`。量到尺寸的那一刻两者逐点相同；但纸一旦比量的时候更高
+ *  （字体到位 / 面板换档 / 窗口缩放），px 版会把纸的**下半截连同纸尾图例**一起裁掉
+ *  （本轮实机踩到：纸 718 高、裁剪停在 604，纸尾整块消失）。百分比版自己跟着走。
+ */
+function scriptPaperDeckle() {
+  let state = scriptGraphHash("paper") >>> 0;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const steps = 40;
+  const points = [];
+  for (let index = 0; index <= steps; index += 1) {
+    const wobble = (rand() - 0.5) * 5;
+    points.push(`${((100 * index) / steps).toFixed(2)}% ${(1 + wobble).toFixed(1)}px`);
+  }
+  for (let index = steps; index >= 0; index -= 1) {
+    const wobble = (rand() - 0.5) * 6;
+    points.push(`${((100 * index) / steps).toFixed(2)}% calc(100% - 1px + ${wobble.toFixed(1)}px)`);
+  }
+  return `polygon(${points.join(",")})`;
+}
 
 let SCRIPT_BOARD_PAN = { x: 0, base: 0, dragging: false, startX: 0, wired: false };
 
@@ -706,27 +871,56 @@ function scriptBoardToast(text, color) {
   return el;
 }
 
-/** 不可进入的节点被点：**摇晃**（原型 `nodeHint`）——不播墨圈、不渐黑。 */
-function scriptBoardNodeShake(node) {
+/** 图上某一格的元素（按 node id）。**广度优先**找那一格：烟测垫片没有
+ *  `querySelectorAll`，只认 children / getAttribute。 */
+function scriptBoardNodeCell(nodeId) {
   const graph = $("script-board-graph");
-  if (!graph || !node) return null;
-  /* 广度优先找那一格（烟测垫片没有 querySelectorAll，只认 children / getAttribute）。 */
+  if (!graph) return null;
   const queue = Array.from(graph.children || []);
-  let cell = null;
   while (queue.length) {
     const el = queue.shift();
-    if (el.getAttribute && el.getAttribute("data-node-id") === String(node.id)) {
-      cell = el;
-      break;
-    }
+    if (el.getAttribute && el.getAttribute("data-node-id") === String(nodeId)) return el;
     if (el.children) queue.push(...Array.from(el.children));
   }
+  return null;
+}
+
+/** 不可进入的节点被点：**摇晃**（原型 `nodeHint`）——不播墨圈、不渐黑。 */
+function scriptBoardNodeShake(node) {
+  if (!node) return null;
+  const cell = scriptBoardNodeCell(node.id);
   if (!cell) return null;
-  cell.classList.remove("is-shake");
+  /* 类名照原型 `proto.js:nodeHint`：`shake`（`.node.shake` 那一拍 0.34s）。 */
+  cell.classList.remove("shake");
   void cell.offsetWidth;
-  cell.classList.add("is-shake");
-  window.setTimeout(() => cell.classList.remove("is-shake"), 380);
+  cell.classList.add("shake");
+  window.setTimeout(() => cell.classList.remove("shake"), 380);
   return cell;
+}
+
+/** 仙人指路：覆盖路径画出来之后，每开一格在节点上炸一团暖光
+ *  （原型 `proto.js:burstNode`：380ms 起、每格隔 120ms、950ms 后自己摘掉）。
+ *  雾（`random_one`）走另一条路（`scriptBoardReachFog`），两者不叠。 */
+function scriptBoardGuideBurst(drawn) {
+  const hint = state.script && state.script.reachHint;
+  const targets = (drawn && drawn.layout && drawn.layout.overrides) || [];
+  if (!hint || hint.scope === "random_one" || !targets.length) return null;
+  const cells = [];
+  targets.forEach((line, index) => {
+    const cell = scriptBoardNodeCell(line.to);
+    if (!cell) return;
+    cells.push(cell);
+    window.setTimeout(() => {
+      const burst = document.createElement("span");
+      burst.className = "node-burst";
+      burst.setAttribute("aria-hidden", "true");
+      cell.appendChild(burst);
+      window.setTimeout(() => {
+        if (burst.parentNode) burst.parentNode.removeChild(burst);
+      }, 950);
+    }, 380 + index * 120);
+  });
+  return cells;
 }
 
 /** 点不动时的那句话（原型 `nodeHint` 的四个状态四句话）。 */
@@ -789,7 +983,11 @@ function scriptBoardPendingSpec(nodeId) {
  * 行数取 `scriptGraphLayout` 已经算出的那个（`drawn.layout.rows`），**不是**视口比例 /
  * 16:9。层数多到装不下时由 `.board-stage-scroll` 自己滚（登记在 tests 的滚动区表里）。
  */
-/** 纸首（原型 `.paper-head`）：剧本名 + 大节 / 进度。「已过 N 节点 · 还剩 M」都数棋盘体。 */
+/** 纸首（原型 `.paper-head`）：剧本名 + 大节 / 进度。「已过 N 节点 · 还剩 M」都数棋盘体。
+ *
+ *  纸尾的第二行也在这里写（原型 `.map-hint` 的「5 行 × 8 列，不用滚动」）：行列数读
+ *  服务端的 `layer.rows / layer.cols`，本层几行几列就印几行几列，不写死。
+ */
 function scriptBoardRenderHead(board) {
   const script = (board && board.script) || {};
   const layer = (board && board.layer) || {};
@@ -799,6 +997,11 @@ function scriptBoardRenderHead(board) {
   if (scriptBox) scriptBox.textContent = String(script.name || "");
   const layerBox = $("script-paper-layer");
   if (layerBox) layerBox.textContent = String(layer.name || "");
+  const grid = $("script-paper-foot-grid");
+  if (grid) {
+    grid.textContent = `${Math.max(1, Number(layer.rows) || 1)} 行`
+      + ` × ${Math.max(1, Number(layer.cols) || 1)} 列，不用滚动`;
+  }
   const progress = $("script-paper-progress");
   if (progress) {
     progress.textContent = `第 ${Number(layer.index || 0) + 1}/${Number(layer.count || 1)} 大节`
@@ -886,9 +1089,19 @@ function scriptBoardRender() {
   });
   if (drawn) {
     if (stage) stage.setAttribute("data-graph-compact", "1");
+    /* 纸首 / 纸尾的左右内缩与纸的撕边都读布局那一份读数（原型 `layoutMap` 也是这么做的：
+       先算 `edge`，再 `paper.style.setProperty("--edge", …)` 与 `clipPath = decklePath(…)`）。 */
+    if (paper) {
+      if (typeof paper.style.setProperty === "function") {
+        paper.style.setProperty("--edge", `${Math.round(drawn.layout.left)}px`);
+      }
+      const deckle = scriptPaperDeckle();
+      if (deckle) paper.style.clipPath = deckle;
+    }
     scriptPaperCenterPan();
     wireScriptBoardPan();
     scriptBoardReachFog();
+    scriptBoardGuideBurst(drawn);
   }
   return drawn;
 }
@@ -1086,15 +1299,10 @@ function scriptBoardPlayEnso(node, duration) {
   if (!rect.width || !stageRect.width) return Promise.resolve(null);
   const x = rect.left - stageRect.left + rect.width / 2 + (stage.scrollLeft || 0);
   const y = rect.top - stageRect.top + rect.height / 2 + (stage.scrollTop || 0);
-  /* 参数照原型 `enterNode`：size 84、label「入」、seed = 节点 id 的确定性哈希。
-     另外在纸上落一枚「入 + 节点名」的纸签（原型 `.map-enter-label`），节点自己播一下
-     `nodePunch`（原型 `.node.is-entering .node-icon`）。 */
-  let seed = 2166136261;
-  for (let index = 0; index < String(node.id).length; index += 1) {
-    seed ^= String(node.id).charCodeAt(index);
-    seed = Math.imul(seed, 16777619);
-  }
-  seed = Math.abs(seed) % 100000;
+  /* 参数照原型 `enterNode`：size 84、label「入」、`seed = hashStr(node.id)`（FNV-1a 的
+     uint32 **原值**，不取模——取模会让笔触与原型不同）。另外在纸上落一枚「入 + 节点名」
+     的纸签（原型 `.map-enter-label`），节点自己播一下 `nodePunch`。 */
+  const seed = scriptGraphHash(node.id);
   const cell = graph.querySelector(`.script-node[data-node-id="${String(node.id)}"]`);
   if (cell) cell.classList.add("is-entering");
   const label = document.createElement("div");

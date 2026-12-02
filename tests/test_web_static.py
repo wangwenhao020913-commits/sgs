@@ -10848,23 +10848,24 @@ def test_the_node_graph_renderer_has_exactly_one_implementation() -> None:
 
     1. `scriptGraphRender` 在整个 `static/*.js` 里只**定义**一次，且定义在
        `script-board.js`——票 25 的编辑器只能调同一个全局名；
-    2. **节点图的**连线画法只有一处：连线元素带 `class="script-edge"`（座位卡上那些 16×16
-       的禁止角标也画 `<line>`，不属于节点图，故判据认的是这个类名，不是 `<line>` 字面量），
-       它在整个目录里恰好出现一次、且就住在这份渲染器里；
+    2. **节点图的**连线画法只有一处：连线元素带 `class="edge script-edge"`（2026-12-02 起
+       照原型画成二次贝塞尔 `<path>`；座位卡上那些 16×16 的禁止角标也画 `<line>`，不属于
+       节点图，故判据认的是这个类名，不是元素类型），它在整个目录里恰好出现一次、且就住在
+       这份渲染器里；
     3. 棋盘自己的渲染口调用这个入口（定义之外至少还有一处调用），不是"长得像"。
     """
     assert _BOARD_JS.exists(), f"缺少共用渲染器脚本：{_BOARD_JS}"
 
     definitions: dict[str, int] = {}
-    graph_line_owners: list[str] = []
+    graph_edge_owners: list[str] = []
     svg_root_owners: list[str] = []
     for path in sorted(STATIC_DIR.glob("*.js")):
         text = path.read_text(encoding="utf-8")
         count = text.count("function scriptGraphRender(")
         if count:
             definitions[path.name] = count
-        if '<line class="script-edge"' in text:
-            graph_line_owners.append(path.name)
+        if "edge script-edge" in text:
+            graph_edge_owners.append(path.name)
         if "script-graph-svg" in text:
             svg_root_owners.append(path.name)
 
@@ -10872,17 +10873,17 @@ def test_the_node_graph_renderer_has_exactly_one_implementation() -> None:
         "节点图渲染入口必须只有一处定义、且在 script-board.js 里："
         f"{definitions}"
     )
-    assert graph_line_owners == ["script-board.js"], (
-        "节点图的连线只能有一份画法（`class=\"script-edge\"` 的连线元素）："
-        f"{graph_line_owners}"
+    assert graph_edge_owners == ["script-board.js"], (
+        "节点图的连线只能有一份画法（`class=\"edge script-edge\"` 的连线元素）："
+        f"{graph_edge_owners}"
     )
     assert svg_root_owners == ["script-board.js"], (
         f"节点图的 SVG 根也只能由这份渲染器出：{svg_root_owners}"
     )
     renderer = _BOARD_JS.read_text(encoding="utf-8")
-    assert renderer.count('<line class="script-edge"') == 1, (
+    assert renderer.count("edge script-edge") == 1, (
         "连线绘制在 script-board.js 里也应只有一处（实得 "
-        f"{renderer.count('<line class=\"script-edge\"')} 处）"
+        f"{renderer.count('edge script-edge')} 处）"
     )
     assert renderer.count("function scriptGraphEdgeMarkup(") == 1, (
         "连线 + 条件标签只有一个画法函数（`scriptGraphEdgeMarkup`）"

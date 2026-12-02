@@ -131,6 +131,9 @@
 
 改 `tools/sgs_web/static/` 或验收前端行为前，先按这三份读：
 
+- **UI 移植（用户说“照抄 / 按 index 来 / 和原型一致”）→ 先读 `docs/agents/ui-port.md`**：
+  照抄 = 整段复制粘贴（只换数据接入）、不新增文案/图标、宁肯多问；这类任务默认**不跑**
+  烟测 / 全量门禁，交用户实机核验；原型在仓外时以原型为唯一规范。
 - `docs/agents/frontend-map.md`：脚本职责、舞台 / live view / 轮询 / 动效入口、测试垫片与
   烟测清单——先定位文件，不要从头通读 `session.js`。
 - `docs/agents/acceptance-web.md`：实机验收配方（环境预检、起服务、browser-skill、种子 12）。

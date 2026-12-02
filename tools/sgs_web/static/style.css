@@ -59,6 +59,10 @@ body {
   flex-direction: column;
   container-type: inline-size;
   --dsu: calc(100cqw / 1600);
+  /* 原型的两个调色变量（`proto.css` 第 17–18 行）：棋盘上的墨圈纸签「在此」用它当底色。
+   * 名字照抄，值照抄——本仓别处用的 `--accent` 是深一号的另一支朱。 */
+  --seal: #a3311f;
+  --gold: #c19a52;
 }
 /* 画布内的顶栏 = 56 dsu（原型 `.topbar`）。`min-height` 必须一起覆盖：旧的
  * `.page-topbar` 是 6.2vh，视口比 16:9 **高**时它会偷偷赢过 dsu 口径。
@@ -3495,6 +3499,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
   display: flex; align-items: flex-start; gap: calc(22 * var(--dsu));
   height: 100%; padding-top: calc(9 * var(--dsu)); margin: 0;
 }
+/* 三块悬牌：**照原型 `proto.css` 的 `.res-a .res` + `.res-a .tag` 整段搬**（第 117–142 行）。
+ * `.resbar-res` = `.res`：竖排，吊线是 `::before` 这个**子项**、落在牌子正上方；
+ * `.resbar-tag` = `.tag`：牌子本身，横排（数字 + 标签 + 说明），纸底 / 圆角 / 投影照抄。
+ * 2026-12-02 用户实机："木牍排版擅自改横排" —— 上一版把吊线和牌子挤进同一行、再用绝对定位
+ * 把线钉回去；这一版恢复原型的两层结构，不再治标。 */
 .resbar-res {
   position: relative; display: flex; flex-direction: column; align-items: center;
   transform: rotate(-1.1deg);
@@ -3504,7 +3513,18 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .resbar-res::before {
   content: ""; width: calc(2 * var(--dsu)); height: calc(9 * var(--dsu));
   background: #5b4a30; border-radius: calc(1 * var(--dsu));
-  box-shadow: calc(6 * var(--dsu)) 0 0 #5b4a30; margin-left: calc(-6 * var(--dsu));
+  box-shadow: calc(6 * var(--dsu)) 0 0 #5b4a30;
+  margin-left: calc(-6 * var(--dsu));
+}
+.resbar-tag {
+  display: flex; align-items: center; gap: calc(8 * var(--dsu));
+  height: calc(48 * var(--dsu)); padding: 0 calc(14 * var(--dsu)) 0 calc(10 * var(--dsu));
+  border-radius: calc(3 * var(--dsu));
+  background: linear-gradient(180deg, #f7efdc, #e6d8ba);
+  border: 1px solid #bca878;
+  box-shadow: 0 calc(4 * var(--dsu)) calc(8 * var(--dsu)) rgba(0, 0, 0, .5),
+    inset 0 0 0 1px rgba(255, 255, 255, .35);
+  color: #2c2418;
 }
 .resbar-res .resbar-icon {
   display: flex; width: calc(30 * var(--dsu)); height: calc(30 * var(--dsu));
@@ -3519,17 +3539,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .resbar-cap { display: flex; flex-direction: column; line-height: 1.15; align-items: center; }
 .resbar-cap .resbar-label { font-size: max(9px, calc(12 * var(--dsu))); font-weight: 600; letter-spacing: calc(1 * var(--dsu)); color: #2c2418; }
 .resbar-cap .resbar-sub2 { font-size: max(8px, calc(10 * var(--dsu))); color: #7a6a4e; }
-/* 三块悬牌的纸底（原型 `.res-a .tag`）：包住图标 + 数字 + 说明。 */
-.resbar-res {
-  padding: 0 calc(14 * var(--dsu)) 0 calc(10 * var(--dsu));
-  flex-direction: row; gap: calc(8 * var(--dsu));
-  height: calc(48 * var(--dsu));
-  border-radius: calc(3 * var(--dsu));
-  background: linear-gradient(180deg, #f7efdc, #e6d8ba);
-  border: 1px solid #bca878;
-  box-shadow: 0 calc(4 * var(--dsu)) calc(8 * var(--dsu)) rgba(0, 0, 0, .5),
-    inset 0 0 0 1px rgba(255, 255, 255, .35);
-}
 .resbar-pips { display: flex; gap: calc(2 * var(--dsu)); margin-top: calc(1 * var(--dsu)); }
 .resbar-pips i {
   width: calc(7 * var(--dsu)); height: calc(7 * var(--dsu)); border-radius: 50%;
@@ -3547,20 +3556,17 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .resbar-track i { width: calc(9 * var(--dsu)); height: calc(4 * var(--dsu)); background: #3a2f20; border-radius: calc(2 * var(--dsu)); }
 .resbar-track i.on { background: #c19a52; }
 .resbar-track i.cur { background: #a3311f; }
+/* 标签令牌：用户 2026-12-02 实机 —— 整体放大 20%、字号同步放大，去掉顶部的绳孔圆点。 */
 .resbar-token {
-  position: relative; width: calc(26 * var(--dsu)); height: calc(64 * var(--dsu));
+  position: relative; width: calc(31 * var(--dsu)); height: calc(77 * var(--dsu));
   display: flex; align-items: center; justify-content: center;
   writing-mode: vertical-rl; text-orientation: upright;
-  font-family: var(--font-kai, "KaiTi", serif); font-size: max(8px, calc(10 * var(--dsu))); line-height: 1.02;
+  font-family: var(--font-kai, "KaiTi", serif);
+  font-size: max(10px, calc(12 * var(--dsu))); line-height: 1.04;
   letter-spacing: 0; color: #2a2013;
   background: linear-gradient(180deg, #f0d9ab, #d6b47b 46%, #b28c51);
   border: 1px solid #8a6a3a; border-radius: calc(3 * var(--dsu));
   box-shadow: 0 calc(2 * var(--dsu)) calc(5 * var(--dsu)) rgba(0, 0, 0, .4);
-}
-.resbar-token::before {
-  content: ""; position: absolute; left: 50%; top: calc(3 * var(--dsu));
-  width: calc(4 * var(--dsu)); height: calc(4 * var(--dsu)); border-radius: 50%;
-  border: calc(1 * var(--dsu)) solid #6b4f2a; transform: translateX(-50%);
 }
 .resbar-token.is-used { filter: grayscale(.85); opacity: .48; }
 
@@ -3650,8 +3656,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
   100% { transform: scale(1); }
 }
 
-/* 进节点：墨圈画布 + 全视口黑场（2026-12-02 UI 专项） */
-.script-enso-canvas { position: absolute; z-index: 30; pointer-events: none; }
+/* 进节点：墨圈画布 + 全视口黑场（2026-12-02 UI 专项）。
+ * 墨圈画布自己写内联样式（原型 `enso.js:play`：`position:absolute; z-index:45`），这里只留黑场。 */
 .script-transition {
   position: fixed; inset: 0; z-index: 95; background: #000;
   transition: opacity 400ms linear;
@@ -3674,12 +3680,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-shop-float:hover { transform: scale(1.05); }
 
-/* 可达性覆盖路径（仙人指路 / 大雾迷途的孤岛）：金色虚线 + 缓慢流动，与普通边区分 */
-.script-edge[data-edge="override"] {
-  stroke: #c8912f; stroke-width: 2.4; stroke-dasharray: 4 6;
-  filter: drop-shadow(0 0 3px rgba(226,190,120,.8));
-  animation: scriptEdgeFlow 2.4s linear infinite;
-}
+/* 可达性覆盖路径（仙人指路 / 大雾迷途的孤岛）：照原型 `.edge.override`（proto.css 1645），
+ * 见下面「棋盘语境的节点 / 连线」那一节——这里不留第二份。 */
 
 /* 事件选项的「代价 / 收益」chip（2026-12-02）：负数或断路 = 朱，其余 = 绿 */
 .event-chip {
@@ -3792,24 +3794,26 @@ button.avatar-skill:hover { border-color: var(--accent); }
   will-change: transform;
   filter: drop-shadow(0 calc(18 * var(--dsu)) calc(26 * var(--dsu)) rgba(30, 22, 12, .34));
 }
-.script-paper-rod {
+/* 木轴：**原样照抄**原型 `.scroll-rod`（proto.css 293–310），类名也跟着换
+ * （`.scroll-rod` / `.rod-left` / `.rod-right` / `.cap.top` / `.cap.bottom`）。 */
+.scroll-rod {
   position: absolute; top: calc(-8 * var(--dsu)); bottom: calc(-8 * var(--dsu));
-  width: calc(20 * var(--dsu)); z-index: 6; pointer-events: none;
-  background: linear-gradient(90deg, #2a2116, #6d5433 22%, #a8875a 45%, #7a5d38 62%, #3a2c1c 100%);
+  width: calc(20 * var(--dsu)); z-index: 6;
+  background:
+    linear-gradient(90deg, #2a2116, #6d5433 22%, #a8875a 45%, #7a5d38 62%, #3a2c1c 100%);
   border-radius: calc(6 * var(--dsu));
-  box-shadow: 0 calc(6 * var(--dsu)) calc(12 * var(--dsu)) rgba(0, 0, 0, .45),
-    inset 0 0 calc(4 * var(--dsu)) rgba(0, 0, 0, .5);
+  box-shadow: 0 calc(6 * var(--dsu)) calc(12 * var(--dsu)) rgba(0,0,0,.6), inset 0 0 calc(4 * var(--dsu)) rgba(0,0,0,.5);
 }
-.script-paper-rod .cap {
+.scroll-rod.rod-left { left: calc(4 * var(--dsu)); }
+.scroll-rod.rod-right { right: calc(4 * var(--dsu)); }
+.scroll-rod .cap {
   position: absolute; left: 50%; transform: translateX(-50%);
   width: calc(30 * var(--dsu)); height: calc(14 * var(--dsu)); border-radius: calc(6 * var(--dsu));
   background: linear-gradient(180deg, #b8955f, #6f5533 60%, #3c2d1b);
-  box-shadow: 0 calc(2 * var(--dsu)) calc(6 * var(--dsu)) rgba(0, 0, 0, .45);
+  box-shadow: 0 calc(2 * var(--dsu)) calc(6 * var(--dsu)) rgba(0,0,0,.6);
 }
-.script-paper-rod .cap.top { top: calc(-9 * var(--dsu)); }
-.script-paper-rod .cap.bottom { bottom: calc(-9 * var(--dsu)); }
-.script-paper-rod[data-rod="l"] { left: calc(4 * var(--dsu)); }
-.script-paper-rod[data-rod="r"] { right: calc(4 * var(--dsu)); }
+.scroll-rod .cap.top { top: calc(-9 * var(--dsu)); }
+.scroll-rod .cap.bottom { bottom: calc(-9 * var(--dsu)); }
 .script-paper {
   --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23n)' opacity='.55'/></svg>");
   position: absolute; left: calc(20 * var(--dsu)); right: calc(20 * var(--dsu));
@@ -3842,9 +3846,12 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-paper-grab:active,
 .script-paper.is-dragging .script-paper-grab { cursor: grabbing; }
 
-/* 纸首：剧本名 / 大节 / 进度（原型 `.paper-head`）。 */
+/* 纸首：剧本名 / 大节 / 进度（原型 `.paper-head`，proto.css 340）。
+ * 左右内缩 = `--edge`（原型由 `layoutMap` 算出来写到纸上：纸宽 7.2% + 34dsu），
+ * 与节点的左右边界同一条公式 —— 不是另估一个百分比。 */
 .script-paper-head {
-  position: absolute; left: calc(11% + 30 * var(--dsu)); right: calc(11% + 30 * var(--dsu));
+  position: absolute; left: var(--edge, calc(11% + 30 * var(--dsu)));
+  right: var(--edge, calc(11% + 30 * var(--dsu)));
   top: calc(20 * var(--dsu));
   display: flex; align-items: flex-end; justify-content: space-between;
   z-index: 3; pointer-events: none;
@@ -3871,17 +3878,22 @@ button.avatar-skill:hover { border-color: var(--accent); }
   color: #a3311f;
 }
 
-/* 纸尾：图例 + 提示（原型 `.paper-foot`）。 */
+/* 纸尾：图例 + 提示（原型 `.paper-foot`，proto.css 478）。 */
 .script-paper-foot {
-  position: absolute; left: calc(11% + 30 * var(--dsu)); right: calc(11% + 30 * var(--dsu));
+  position: absolute; left: var(--edge, calc(11% + 30 * var(--dsu)));
+  right: var(--edge, calc(11% + 30 * var(--dsu)));
   bottom: calc(14 * var(--dsu));
   display: flex; align-items: center; justify-content: space-between; gap: calc(18 * var(--dsu));
   z-index: 3; pointer-events: none;
 }
 .script-map-hint {
   font-size: max(9px, calc(10 * var(--dsu))); color: #7a6a50; text-align: right;
-  white-space: nowrap; letter-spacing: calc(.5 * var(--dsu));
+  letter-spacing: calc(.5 * var(--dsu)); line-height: 1.5;
 }
+/* 原型 `.map-hint b { color: #4a3c28; font-weight: 600 }`：第一句更重一档。
+ * 原型用 `<b>` + `<br>`；本仓的烟测标签白名单不认它们，故换成这两个 span（视觉同一档）。 */
+.script-map-hint .hint-strong { color: #4a3c28; font-weight: 600; }
+.script-map-hint .hint-line { display: block; }
 .script-map-vignette {
   position: absolute; inset: 0; pointer-events: none; z-index: 8;
   box-shadow: inset 0 0 calc(42 * var(--dsu)) rgba(0, 0, 0, .42);
@@ -3964,120 +3976,169 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-recover { margin: 4px 0 6px; }
 .script-editor-recover p { margin: 0 0 4px; font-size: 12px; }
 
-/* --- 棋盘语境的节点（compact，照原型 `.node`） --------------------------- */
-/* 格子以**节点中心**定位（JS 给中心坐标，这里 translate(-50%,-50%)），52dsu 命中盒。 */
-.script-node-compact {
+/* --- 棋盘语境的节点 / 连线：**原样照抄** `prototypes/script-mode-ui/proto.css` ----
+ *
+ * 出处逐段对应（原型是这一节的唯一规范，用户 2026-12-02：「按 index 来」）：
+ *   `.edge-layer / .edge / .edge.visited / .edge.to-available`  ← proto.css 360–369
+ *   `.node / .node-hit / .node-icon / .node-ring / .node-halo`    ← proto.css 371–399
+ *   `.node-tag / .node-x / .node-state-* / hover / shake / entering` ← 400–475
+ *   覆盖路 / 被盖住的边 / 雾中的边                                ← 1644–1657
+ * 类名、图层 z 序、缓动、几何公式一个字不改；宿主换成本仓的
+ * `.script-graph-edges`（SVG 根同时带 `edge-layer`）与 `.script-graph-nodes`。
+ * ------------------------------------------------------------------------- */
+.edge-layer { position: absolute; left: 0; top: 0; z-index: 2; overflow: visible; pointer-events: none; }
+.edge {
+  fill: none; stroke: rgba(84, 66, 40, .42); stroke-width: 1.6;
+  stroke-dasharray: 2 7; stroke-linecap: round;
+  transition: stroke .25s ease, stroke-width .25s ease;
+}
+.edge.visited { stroke: rgba(42, 29, 15, .92); stroke-width: 2.8; stroke-dasharray: 2 5; }
+.edge.to-available { stroke: rgba(140, 100, 45, .62); stroke-width: 1.9; animation: edgeFlow 2.8s linear infinite; }
+@keyframes edgeFlow { to { stroke-dashoffset: -36; } }
+.edge.override {
+  stroke: #c8912f; stroke-width: calc(3 * var(--dsu));
+  stroke-dasharray: 4 6; stroke-linecap: round;
+  filter: drop-shadow(0 0 calc(4 * var(--dsu)) rgba(226,190,120,.9));
+  animation: overrideIn 300ms ease-out both, edgeFlow 2.4s linear infinite;
+}
+@keyframes overrideIn { from { opacity: 0; } to { opacity: 1; } }
+.edge.covered { opacity: .10; }
+.edge.fogged {
+  stroke: rgba(120,112,98,.45); stroke-width: calc(1.4 * var(--dsu));
+  stroke-dasharray: 2 16; opacity: .28;
+  transition: opacity 1.6s ease, stroke 1.6s ease;
+}
+
+.node {
+  position: absolute; width: calc(52 * var(--dsu)); height: calc(52 * var(--dsu));
+  margin: 0; padding: 0; border: 0; background: none;
   transform: translate(-50%, -50%);
   display: flex; align-items: center; justify-content: center;
   cursor: default; color: #3a2f21;
 }
-.script-node-compact[data-node-state="available"] { cursor: pointer; }
-.script-node-compact .script-node-button {
-  position: absolute; inset: 0; width: 100%; height: 100%;
+/* 节点层：原型 `.node-layer { position: absolute; inset: 0; z-index: 4 }`（proto.css 371）。 */
+.node-layer { position: absolute; inset: 0; z-index: 4; }
+/* 仙人指路：每开一格在节点上炸一团暖光（原型 `proto.js:burstNode` 的 `.node-burst`，
+ * proto.css 1658–1668）。类名与时长照抄，950ms 后自己摘掉。 */
+.node-burst {
+  position: absolute; left: 50%; top: 50%; width: calc(96 * var(--dsu)); height: calc(96 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; z-index: 1;
+  background: radial-gradient(circle, rgba(240,205,130,.9), rgba(240,205,130,0) 70%);
+  animation: nodeBurst 900ms ease-out forwards;
+}
+@keyframes nodeBurst {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.35); }
+  35% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.6); }
+}
+/* 命中盒：原型是空 span（`inset:0` 的透明圆），这里是真 `<button>`（键盘可达）。
+ * 底色 / 边框必须全部抹掉——它盖在 `.script-node-button` 的 64×64 卡面之上。 */
+.node-hit {
+  position: absolute; inset: 0; width: auto; height: auto;
+  /* **必须是 flex 居中**：原型 `.node` 自己是 flex 容器、`.node-icon` 是它的直接子项，
+   * 所以图标落在 52dsu 格子的正中心。这里多了一层 `<button>`，若不给它同一套居中，
+   * 36dsu 的图标会贴在按钮左上角——离节点中心差 (52−36)/2 = 8dsu，连线的端点因此看着
+   * "没落在图标上"（窗口 7 用户点名的第一件事就是这个）。 */
   display: flex; align-items: center; justify-content: center;
-  padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0;
+  padding: 0; margin: 0; border: 0; border-radius: 50%;
+  background: none; box-shadow: none; color: inherit; z-index: 2;
 }
-.script-node-compact .script-node-icon {
-  position: relative; z-index: 2; width: 100%; height: 100%;
+.node-icon {
+  position: relative; z-index: 2;
+  width: calc(36 * var(--dsu)); height: calc(36 * var(--dsu));
   transition: transform .18s cubic-bezier(.2, 1.4, .5, 1), filter .18s ease, opacity .2s ease;
-  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, .5)); pointer-events: none;
+  filter: drop-shadow(0 1px 0 rgba(255,255,255,.5));
+  pointer-events: none;
 }
-.script-node-compact .script-node-halo {
+.node-icon svg { display: block; width: 100%; height: 100%; }
+.node-ring {
+  position: absolute; left: 50%; top: 50%; width: calc(84 * var(--dsu)); height: calc(84 * var(--dsu));
+  transform: translate(-50%, -50%);
+  background-size: 100% 100%; background-repeat: no-repeat;
+  opacity: .86; pointer-events: none; z-index: 3;
+}
+.node-halo {
   position: absolute; left: 50%; top: 50%; width: calc(92 * var(--dsu)); height: calc(92 * var(--dsu));
-  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
+  transform: translate(-50%, -50%); border-radius: 50%;
   background: radial-gradient(circle, rgba(190, 143, 66, .22), rgba(190, 143, 66, 0) 68%);
-  opacity: 0; transition: opacity .3s ease;
+  opacity: 0; transition: opacity .3s ease; pointer-events: none;
 }
-.script-node-compact:hover { z-index: 28; }
-.script-node-compact:hover .script-node-icon,
-.script-node-compact.is-hover .script-node-icon {
+.node-tag {
+  position: absolute; bottom: calc(31 * var(--dsu)); left: 50%; transform: translateX(-50%);
+  padding: calc(1 * var(--dsu)) calc(6 * var(--dsu));
+  font-family: var(--font-kai, "KaiTi", serif); font-size: var(--f11); letter-spacing: calc(1 * var(--dsu));
+  color: #fdf4e2; background: var(--seal); border-radius: calc(2 * var(--dsu));
+  box-shadow: 0 calc(1 * var(--dsu)) calc(2 * var(--dsu)) rgba(0,0,0,.3);
+  white-space: nowrap; pointer-events: none; z-index: 6;
+}
+.node-tag::after {
+  content: ""; position: absolute; left: 50%; bottom: calc(-4 * var(--dsu)); transform: translateX(-50%);
+  border: calc(4 * var(--dsu)) solid transparent; border-top-color: var(--seal);
+}
+.node-x { position: absolute; inset: 0; z-index: 4; pointer-events: none; color: #a3311f; opacity: .92; }
+.node-x svg { width: 100%; height: 100%; }
+.node-state-done .node-icon { opacity: .5; filter: grayscale(.35); }
+.node-state-current .node-icon { color: #241c12; filter: drop-shadow(0 0 calc(6 * var(--dsu)) rgba(181, 139, 42, .55)); }
+.node-state-current .node-halo { opacity: 1; }
+.node-state-current::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: calc(60 * var(--dsu)); height: calc(60 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%;
+  border: 1px dashed rgba(163, 49, 31, .55);
+  animation: spinSlow 14s linear infinite; pointer-events: none;
+}
+@keyframes spinSlow { to { transform: translate(-50%, -50%) rotate(360deg); } }
+.node-state-available { cursor: pointer; }
+.node-state-available::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: calc(48 * var(--dsu)); height: calc(48 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%;
+  border: 1px solid rgba(181, 139, 42, .6);
+  box-shadow: 0 0 calc(8 * var(--dsu)) rgba(181, 139, 42, .35), inset 0 0 calc(7 * var(--dsu)) rgba(181, 139, 42, .18);
+  pointer-events: none;
+}
+.node-state-available .node-icon { color: #1f1810; filter: drop-shadow(0 0 calc(7 * var(--dsu)) rgba(181, 139, 42, .6)); }
+.node-state-available .node-halo { opacity: .95; animation: haloBreath 3.6s ease-in-out infinite; }
+@keyframes haloBreath { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+.node { cursor: default; }
+.node-state-available { cursor: pointer; }
+.node:hover { z-index: 28; }
+.node:hover .node-icon, .node.is-hover .node-icon {
   transform: scale(1.7) translateY(calc(-2 * var(--dsu)));
   filter: drop-shadow(0 0 calc(12 * var(--dsu)) rgba(181, 139, 42, .95)) brightness(1.22);
 }
-.script-node-compact:hover .script-node-halo {
+.node:hover .node-halo, .node.is-hover .node-halo {
   opacity: 1;
-  background: radial-gradient(circle, rgba(255, 250, 236, .95) 0%, rgba(255, 250, 236, .55) 42%,
-    rgba(181, 139, 42, .18) 62%, rgba(181, 139, 42, 0) 75%);
+  background: radial-gradient(circle, rgba(255, 250, 236, .95) 0%, rgba(255, 250, 236, .55) 42%, rgba(181, 139, 42, .18) 62%, rgba(181, 139, 42, 0) 75%);
 }
-/* 六态：已过（烘焙墨圈 + 50% 灰）/ 当前（红圈 + 在此）/ 可走（金圈呼吸 + 暖光）/
- * 封路（红叉）/ 锁住（34% 灰）/ 覆盖路与雾是边的事，不额外改节点。 */
-.script-node-compact .script-node-ring {
-  position: absolute; left: 50%; top: 50%; width: calc(84 * var(--dsu)); height: calc(84 * var(--dsu));
-  transform: translate(-50%, -50%); color: #3b3226; opacity: .72;
-  pointer-events: none; z-index: 1;
+.node-state-available:hover .node-icon, .node-state-available.is-hover .node-icon { transform: scale(1.8) translateY(calc(-2 * var(--dsu))); }
+.node-state-locked:hover .node-icon, .node-state-locked.is-hover .node-icon { opacity: .9; }
+.node-state-closed:hover .node-icon, .node-state-closed.is-hover .node-icon { opacity: .7; }
+.node.is-entering { z-index: 30; }
+.node.is-entering .node-icon { animation: nodePunch .5s ease; }
+.node.shake { animation: nodeShake .34s ease; }
+.node-state-locked:hover { opacity: .62; }
+.node-state-closed:hover { opacity: .85; }
+@keyframes nodePunch {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.55); filter: drop-shadow(0 0 calc(14 * var(--dsu)) rgba(163, 49, 31, .9)) brightness(1.3); }
+  100% { transform: scale(1); }
 }
-.script-node-compact .script-node-ring svg { width: 100%; height: 100%; }
-.script-node-compact[data-node-state="completed"] .script-node-icon { opacity: .5; filter: grayscale(.35); }
-.script-node-compact[data-node-state="current"] .script-node-icon {
-  color: #241c12; filter: drop-shadow(0 0 calc(6 * var(--dsu)) rgba(181, 139, 42, .55));
-}
-.script-node-compact[data-node-state="current"] .script-node-halo { opacity: 1; }
-.script-node-compact[data-node-state="current"]::after {
-  content: ""; position: absolute; left: 50%; top: 50%;
-  width: calc(60 * var(--dsu)); height: calc(60 * var(--dsu));
-  transform: translate(-50%, -50%); border-radius: 50%;
-  border: 1px dashed rgba(163, 49, 31, .55); animation: scriptNodeSpin 14s linear infinite;
-  pointer-events: none;
-}
-.script-node-compact[data-node-state="available"]::before {
-  content: ""; position: absolute; left: 50%; top: 50%;
-  width: calc(48 * var(--dsu)); height: calc(48 * var(--dsu));
-  transform: translate(-50%, -50%); border-radius: 50%;
-  border: 1px solid rgba(181, 139, 42, .6);
-  box-shadow: 0 0 calc(8 * var(--dsu)) rgba(181, 139, 42, .35),
-    inset 0 0 calc(7 * var(--dsu)) rgba(181, 139, 42, .18);
-  pointer-events: none;
-}
-.script-node-compact[data-node-state="available"] .script-node-icon {
-  color: #1f1810; filter: drop-shadow(0 0 calc(7 * var(--dsu)) rgba(181, 139, 42, .6));
-}
-.script-node-compact[data-node-state="available"] .script-node-halo {
-  opacity: .95; animation: scriptHaloBreath 3.6s ease-in-out infinite;
-}
-.script-node-compact[data-node-state="blocked"] { opacity: .34; }
-.script-node-compact[data-node-state="blocked"] .script-node-icon { filter: grayscale(1); }
-.script-node-compact[data-node-state="closed"] { opacity: .6; }
-.script-node-compact[data-node-state="closed"] .script-node-icon { opacity: .45; }
-.script-node-compact .script-node-here {
-  position: absolute; left: 50%; bottom: calc(52 * var(--dsu)); transform: translateX(-50%);
-  padding: calc(1 * var(--dsu)) calc(6 * var(--dsu));
-  font-family: var(--font-kai, "KaiTi", serif); font-size: max(9px, calc(11 * var(--dsu)));
-  letter-spacing: calc(1 * var(--dsu)); color: #fdf4e2; background: #a3311f;
-  border-radius: calc(2 * var(--dsu)); white-space: nowrap; pointer-events: none; z-index: 6;
-}
-.script-node-compact .script-node-closed {
-  position: absolute; inset: 0; z-index: 4; pointer-events: none; color: #a3311f; opacity: .92;
-}
-.script-node-compact .script-node-closed svg { width: 100%; height: 100%; }
-/* 不可进入的节点被点：摇晃 + toast（原型的 `nodeHint`），**不**放墨圈、不黑屏。 */
-.script-node-compact.is-shake { animation: scriptNodeShake .34s ease; }
-@keyframes scriptNodeShake {
+@keyframes nodeShake {
   0%, 100% { transform: translate(-50%, -50%); }
   25% { transform: translate(calc(-50% - 4px), -50%); }
   50% { transform: translate(calc(-50% + 4px), -50%); }
   75% { transform: translate(calc(-50% - 2px), -50%); }
 }
-@keyframes scriptNodeSpin { to { transform: translate(-50%, -50%) rotate(360deg); } }
-@keyframes scriptHaloBreath { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
-
-/* 连线（唯一 `<line>` 出口不变）：普通边细虚线、走过的加深、当前出发的流动、
- * 覆盖路金色流动。 */
-.script-edge {
-  stroke: rgba(84, 66, 40, .42); stroke-width: 1.6;
-  stroke-dasharray: 2 7; stroke-linecap: round;
-  transition: stroke .25s ease, stroke-width .25s ease;
-}
-.script-edge[data-edge="visited"] { stroke: rgba(42, 29, 15, .92); stroke-width: 2.8; stroke-dasharray: 2 5; }
-.script-edge[data-edge="live"] {
-  stroke: rgba(140, 100, 45, .62); stroke-width: 1.9;
-  animation: scriptEdgeFlow 2.8s linear infinite;
-}
-.script-edge[data-edge="override"] {
-  stroke: #c8912f; stroke-width: 3; stroke-dasharray: 5 9;
-  animation: scriptEdgeFlow 2.2s linear infinite;
-  filter: drop-shadow(0 calc(1 * var(--dsu)) calc(3 * var(--dsu)) rgba(200, 145, 47, .45));
-}
-@keyframes scriptEdgeFlow { to { stroke-dashoffset: -36; } }
+.node-state-available:hover .node-halo { opacity: 1; }
+.node[data-kind="elite"] .node-icon { color: #7d1f16; }
+.node[data-kind="event"] .node-icon { color: #33415c; }
+.node[data-kind="shop"] .node-icon { color: #7a5518; }
+.node[data-kind="unknown"] .node-icon { color: #4a4238; }
+.node[data-kind="boss"] .node-icon { color: #a01d16; }
+.node[data-kind="boss"] .node-icon { filter: drop-shadow(0 0 calc(8 * var(--dsu)) rgba(160, 29, 22, .4)); }
+.node-state-locked { opacity: .34; }
+.node-state-locked .node-icon { filter: grayscale(1); }
+.node-state-closed { opacity: .6; }
+.node-state-closed .node-icon { opacity: .45; }
 
 /* 悬停卡：纸签（258dsu、贴边翻转由 JS 给位置）。 */
 .script-node-card {
@@ -4335,10 +4396,4 @@ button.avatar-skill:hover { border-color: var(--accent); }
 @keyframes scriptEnterLabelIn {
   from { opacity: 0; transform: translate(-50%, -40%) scale(.92); }
 }
-/* 墨圈那一拍的图标冲刺（原型 `.node.is-entering .node-icon` 的 nodePunch）。 */
-.script-node-compact.is-entering .script-node-icon { animation: scriptNodePunch .5s ease; }
-@keyframes scriptNodePunch {
-  0% { transform: scale(1); }
-  35% { transform: scale(1.55); filter: drop-shadow(0 0 calc(14 * var(--dsu)) rgba(163, 49, 31, .9)) brightness(1.3); }
-  100% { transform: scale(1); }
-}
+
