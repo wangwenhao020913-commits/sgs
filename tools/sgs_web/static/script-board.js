@@ -1086,9 +1086,36 @@ function scriptBoardPlayEnso(node, duration) {
   if (!rect.width || !stageRect.width) return Promise.resolve(null);
   const x = rect.left - stageRect.left + rect.width / 2 + (stage.scrollLeft || 0);
   const y = rect.top - stageRect.top + rect.height / 2 + (stage.scrollTop || 0);
-  return SgsEnso.play(stage, {
-    x, y, size: 120, duration, seed: String(node.id).length * 17 + 3,
-  });
+  /* 参数照原型 `enterNode`：size 84、label「入」、seed = 节点 id 的确定性哈希。
+     另外在纸上落一枚「入 + 节点名」的纸签（原型 `.map-enter-label`），节点自己播一下
+     `nodePunch`（原型 `.node.is-entering .node-icon`）。 */
+  let seed = 2166136261;
+  for (let index = 0; index < String(node.id).length; index += 1) {
+    seed ^= String(node.id).charCodeAt(index);
+    seed = Math.imul(seed, 16777619);
+  }
+  seed = Math.abs(seed) % 100000;
+  const cell = graph.querySelector(`.script-node[data-node-id="${String(node.id)}"]`);
+  if (cell) cell.classList.add("is-entering");
+  const label = document.createElement("div");
+  label.className = "script-map-enter-label";
+  const seal = document.createElement("span");
+  seal.textContent = "入";
+  const name = document.createElement("span");
+  name.textContent = scriptBoardNodeName(node);
+  label.appendChild(seal);
+  label.appendChild(name);
+  label.style.left = `${Math.round(x)}px`;
+  label.style.top = `${Math.round(y)}px`;
+  stage.appendChild(label);
+  const done = SgsEnso.play(stage, { x, y, size: 84, label: "入", duration, seed });
+  const cleanup = () => {
+    if (label.parentNode) label.parentNode.removeChild(label);
+    if (cell) cell.classList.remove("is-entering");
+  };
+  if (done && typeof done.then === "function") return done.then(() => { cleanup(); return null; });
+  cleanup();
+  return done;
 }
 
 /** 进节点的**网络那一步**（一条 POST）。失败时把服务端原话落到 toast，返回 `null`。 */

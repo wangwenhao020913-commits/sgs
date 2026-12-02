@@ -2327,17 +2327,6 @@ function scriptHudTagCell(index, row) {
 }
 
 /** 木牍资源条：铜钱 / 士气 / 兵 + 行囊与遗物计数 + 标签令牌（只读服务端 `run`）。 */
-/** 顶部木牍资源条的三个图标（原型 `ICON_PATHS` 的 troop / morale / coin，viewBox 64）。 */
-const SCRIPT_RESBAR_ICONS = {
-  troop: '<svg viewBox="0 0 64 64" stroke-linecap="round" stroke-linejoin="round">'
-    + '<path d="M20 6l12 3v8c0 7-5 10-12 13-7-3-12-6-12-13V9z"/><path d="M32 2v22"/>'
-    + '<path d="M32 6l6 3-6 3z"/></svg>',
-  morale: '<svg viewBox="0 0 64 64" stroke-linecap="round" stroke-linejoin="round">'
-    + '<path d="M14 6v52"/><path d="M14 8h34l-7 10 7 10H14z"/></svg>',
-  coins: '<svg viewBox="0 0 64 64" stroke-linecap="round" stroke-linejoin="round">'
-    + '<circle cx="32" cy="32" r="22"/><rect x="25" y="25" width="14" height="14" rx="1"/></svg>',
-};
-
 /** 木牍资源条（照原型 `renderTopbar` 的 A 档）：剧本 / 大节 + 三块悬牌 + 标签 + 进度。
  *
  * 读数全部来自服务端棋盘体的 `run`（前端不记账）：兵 = `run.troop.count` / `troop.hp_max`，
@@ -2367,10 +2356,6 @@ function scriptResbarRender(run) {
   const progress = $("script-board-progress");
   const track = $("script-board-track");
   const tokens = $("script-board-tags");
-  document.querySelectorAll && ["troop", "morale", "coins"].forEach((key) => {
-    const icon = document.querySelector(`.resbar-res[data-res="${key}"] .resbar-icon`);
-    if (icon && !icon.firstChild) icon.innerHTML = SCRIPT_RESBAR_ICONS[key];
-  });
   if (!run) {
     for (const node of [coins, morale, moraleCap, troop, troopHp, backpack, relicCount]) {
       if (node) node.textContent = "";
