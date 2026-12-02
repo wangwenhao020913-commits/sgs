@@ -326,11 +326,69 @@ function scriptGraphLayout(spec) {
     });
   }
 
-  /* 覆盖路径（2026-12-02）：可达性覆盖**不往图里加边**，所以当「下一列某一格可走、
-     却没有任何从当前节点出发的边」时，画一条金色虚线把它接上（仙人指路 / 大雾迷途
-     的孤岛就是这个形状）。只在棋盘 compact 下生成；编辑器不受影响。 */
+  /* 地图特效的**一条路只有一条线**（用户 2026-12-03 实机口径）：
+   *
+   *   - 被这次特效打开的边（`opened`）⇒ **原边整条不画**（`replaced`），由金色覆盖路接替；
+   *     走没走过都只画那一条金线：金色 → 走过之后**同一条线加深**（`overrides[].walked`）；
+   *   - 被大雾废掉的边（`fog` 且不在 `opened` 里、也还没走过去）⇒ **同一条线**换成浅灰
+   *     （`.fogged`，颜色由 CSS 从灰淡到浅灰）。
+   *
+   *  所以这里不再挂 `.covered`：`opacity .10` 的原边会从金线的虚线缺里透出来，看上去就是
+   *  「一条暗金一条灰」——正是用户举的那个例子（0→3 走完不该还剩一条灰线）。 */
+  const fx = source.mapFx || null;
+  if (fx) {
+    const opened = (fx.opened || []).map((id) => String(id));
+    for (const line of lines) {
+      if (String(line.from) !== String(fx.from)) continue;
+      if (opened.includes(String(line.to))) {
+        line.replaced = true;
+        continue;
+      }
+      const walked = ["completed", "current"].includes(line.toState);
+      if (fx.kind === "fog" && !walked) {
+        line.fogged = true;
+        /* 雾散之后再画：直接就是浅灰（`.faded` 静态档），不再重放一次「灰 → 浅灰」。 */
+        line.faded = Boolean(fx.stripped);
+      }
+    }
+  }
+
+  /* 覆盖路径：照原型 `renderEdges` 856–872 —— 给**每个被打开的节点**画一条金色路
+     （逐条生长：`animation-delay` = index × 110ms），它的普通边同时被 `.covered` 盖掉。
+     `guide` 与 `fog` 都画：大雾那一格也是「新开辟的路」，用户 2026-12-03 要求它留在图上
+     （原型只在 guide 画，是因为原型的大雾那格没有入边；本仓「覆盖取代边」之后同样没有边，
+     不画就只剩一个金圈，看不出路是怎么开的）。
+     `walked` = 这条金线**已经被走过**：交给 CSS 把金色加深，而不是另画一条黑线；
+     `settled` = 这一组里**已经走过任何一条**：整组都不再流动（用户 2026-12-03 第 2 条——
+     走了其中一条，另外两条也得停，它们是同一笔「开辟」的既成事实）。
+     没有特效时保留本仓 I07a 的孤岛金线（下一列可走却没有入边的那几格）——两段互斥。 */
   const overrides = [];
-  if (compact) {
+  if (compact && fx) {
+    const from = boxes.get(fx.from);
+    if (from) {
+      const walkedAny = (fx.opened || []).some((id) => {
+        const box = boxes.get(String(id));
+        return Boolean(box) && ["completed", "current"].includes(box.state);
+      });
+      (fx.opened || []).forEach((id, index) => {
+        const to = boxes.get(String(id));
+        if (!to) return;
+        overrides.push({
+          from: fx.from,
+          to: String(id),
+          x1: from.iconX + from.iconW / 2,
+          y1: from.iconY + from.iconH / 2,
+          x2: to.iconX + to.iconW / 2,
+          y2: to.iconY + to.iconH / 2,
+          /* 弧度照原型：方向按序号奇偶、幅度 3 + hash%18/6；生长从 index × 110ms 起。 */
+          bow: (index % 2 === 0 ? 1 : -1) * (3 + (scriptGraphHash(String(id)) % 18) / 6),
+          delay: index * 110,
+          walked: ["completed", "current"].includes(to.state),
+          settled: walkedAny,
+        });
+      });
+    }
+  } else if (compact) {
     const current = nodes.find((node) => node && node.current);
     const from = current ? boxes.get(current.id) : null;
     if (from) {
@@ -374,9 +432,10 @@ function scriptGraphLayout(spec) {
  *
  *  形状照原型 `proto.js:renderEdges`：二次贝塞尔，控制点落在两点连线的中垂线上、
  *  偏移 `line.bow`（见 `scriptGraphEdgeBow`）。`bezier` 是类名后缀（`" visited"` 等），
+ *  `extra` 是原样拼在属性区的那一段（覆盖路的 `animation-delay`，见 `renderEdges` 870），
  *  与 `data-edge` 并存——样式认原型那组类名，烟测与诊断仍能按 `data-edge` 读。
  */
-function scriptGraphEdgePath(line, edgeState, bezier) {
+function scriptGraphEdgePath(line, edgeState, bezier, extra) {
   const dx = line.x2 - line.x1;
   const dy = line.y2 - line.y1;
   const len = Math.max(1, Math.hypot(dx, dy));
@@ -384,7 +443,7 @@ function scriptGraphEdgePath(line, edgeState, bezier) {
   const mx = (line.x1 + line.x2) / 2 + (-dy / len) * bow;
   const my = (line.y1 + line.y2) / 2 + (dx / len) * bow;
   const classes = `edge script-edge${bezier || ""}`;
-  return `<path class="${classes}" data-edge="${edgeState}"`
+  return `<path class="${classes}" data-edge="${edgeState}"${extra || ""}`
     + ` d="M ${line.x1} ${line.y1} Q ${mx} ${my} ${line.x2} ${line.y2}" />`;
 }
 
@@ -395,7 +454,8 @@ function scriptGraphEdgePath(line, edgeState, bezier) {
  */
 function scriptGraphEdgeMarkup(layout) {
   const showLabels = !layout.compact;
-  const lines = layout.lines.map((line) => {
+  /* 被金色覆盖路接替的边**整条不画**（`replaced`）：一条路只许有一条线。 */
+  const lines = layout.lines.filter((line) => !line.replaced).map((line) => {
     const label = showLabels && line.label
       ? `<text class="script-edge-label" x="${Math.round((line.x1 + line.x2) / 2)}"`
         + ` y="${Math.round((line.y1 + line.y2) / 2) - 6}" text-anchor="middle">`
@@ -404,13 +464,27 @@ function scriptGraphEdgeMarkup(layout) {
     const live = line.fromState === "current" && line.toState === "available";
     const visited = ["completed", "current"].includes(line.fromState)
       && ["completed", "current"].includes(line.toState);
-    /* 原型的两条状态类名：`visited`（走过的实线）/ `to-available`（当前出发的流动线）。 */
-    const bezier = visited ? " visited" : (live ? " to-available" : "");
+    /* 原型的两条状态类名：`visited`（走过的实线）/ `to-available`（当前出发的流动线）；
+       地图特效再叠两条：`fogged`（被大雾废掉的路，同一条线淡成浅灰）/ `faded`（雾散之后
+       重画的那一次直接落浅灰，不再重放动画）。
+       被金色覆盖路接替的边在上面已经整条滤掉了（`replaced`），不会出现第二条线。 */
+    const bezier = (visited ? " visited" : (live ? " to-available" : ""))
+      + (line.fogged ? " fogged" : "")
+      + (line.faded ? " faded" : "");
     return scriptGraphEdgePath(line, live ? "live" : (visited ? "visited" : ""), bezier) + label;
   }).join("");
-  const overrides = (layout.overrides || []).map(
-    (line) => scriptGraphEdgePath(line, "override", " override"),
-  ).join("");
+  /* 覆盖路径逐条生长：`animation-delay` 两值（`overrideIn` + `edgeFlow`），与原型
+     `renderEdges` 870 的 `style="animation-delay:${index * 110}ms,${index * 110}ms"` 同一条
+     （index 0 也照写 `0ms`）。孤岛金线没有 `delay` 字段 ⇒ 不带这条 style。
+     走过的金线加 `walked`：**加深这一条的颜色**，不另画黑线；这一组只要走过一条就整组
+     加 `settled`（一起定住，用户 2026-12-03 第 2 条）。 */
+  const overrides = (layout.overrides || []).map((line) => {
+    const style = line.delay === undefined
+      ? ""
+      : ` style="animation-delay:${Number(line.delay) || 0}ms,${Number(line.delay) || 0}ms"`;
+    const extra = ` override${line.walked ? " walked" : ""}${line.settled ? " settled" : ""}`;
+    return scriptGraphEdgePath(line, "override", extra, style);
+  }).join("");
   return `<svg class="script-graph-svg edge-layer" width="${layout.width}"`
     + ` height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}"`
     + ` aria-hidden="true">${lines}${overrides}</svg>`;
@@ -451,20 +525,24 @@ const SCRIPT_GRAPH_NODE_STATE_CLASS = {
   blocked: "locked",
 };
 
-/** 已过节点的常驻墨圈：原型 `Enso.bake(84, hash, {label:"过"})` 烘一张 PNG 当背景。
- *
- *  与原型同一档参数（84 画布、0.78 不透明度、朱印「过」）；同一个节点 id 只烘一次。
- *  没有 2D 上下文 / 禁 `toDataURL`（无头垫片）时返回空串 —— 那一格只是没有圈，不抛错。
- */
+/** 墨圈烘焙结果的缓存（键 = `节点id:朱印:不透明度`；同一个键只烘一次）。 */
 const SCRIPT_NODE_RING_URLS = new Map();
 
-function scriptNodeRingUrl(nodeId) {
-  const key = String(nodeId);
+/** 已过 / 当前节点的常驻墨圈：烘一张 PNG 当背景（`SgsEnso.bake(84, hash, {label, opacity})`）。
+ *
+ *  与原型同一档参数：走过的是「过」/0.78，进节点那一笔落的是「入」/0.82
+ *  （`proto.js:enterNode` 1016：先 bake 一份「入」的，墨圈画完再挂上去）。同一个
+ *  `id:label:opacity` 只烘一次。
+ */
+function scriptNodeRingUrl(nodeId, label, opacity) {
+  const text = label || "过";
+  const alpha = opacity === undefined ? 0.78 : Number(opacity);
+  const key = `${nodeId}:${text}:${alpha}`;
   if (SCRIPT_NODE_RING_URLS.has(key)) return SCRIPT_NODE_RING_URLS.get(key);
   let url = "";
   try {
     if (typeof SgsEnso !== "undefined" && SgsEnso && typeof SgsEnso.bake === "function") {
-      url = SgsEnso.bake(84, scriptGraphHash(key), { label: "过", opacity: 0.78 }) || "";
+      url = SgsEnso.bake(84, scriptGraphHash(String(nodeId)), { label: text, opacity: alpha }) || "";
     }
   } catch (error) {
     url = "";
@@ -798,8 +876,18 @@ function scriptPaperApplyPan(x) {
   return value;
 }
 
-/** 画完之后停回正中（0 = 两侧各露 7%）。 */
-function scriptPaperCenterPan() {
+/** 画完之后把纸摆好：**换了一轮**才停回正中（`pan = 0`），同一轮重画保留玩家拖到的位置。
+ *
+ *  原型 `layoutMap` 是 `state.pan = clamp(state.pan, …)`——只夹不重置。我们原来每一拍都
+ *  拉回正中：13 列的大节里，玩家刚拖到左边的当前格会在下一拍被甩回屏幕外
+ *  （2026-12-03 实机：地图特效因此在屏幕外播完，用户看到的是「没有雾气特效」）。
+ */
+function scriptPaperCenterPan(runId) {
+  const key = String(runId || "");
+  if (SCRIPT_BOARD_PAN.runId === key && SCRIPT_BOARD_PAN.runId !== undefined) {
+    return scriptPaperApplyPan(SCRIPT_BOARD_PAN.x);
+  }
+  SCRIPT_BOARD_PAN.runId = key;
   return scriptPaperApplyPan(0);
 }
 
@@ -898,29 +986,259 @@ function scriptBoardNodeShake(node) {
   return cell;
 }
 
-/** 仙人指路：覆盖路径画出来之后，每开一格在节点上炸一团暖光
- *  （原型 `proto.js:burstNode`：380ms 起、每格隔 120ms、950ms 后自己摘掉）。
- *  雾（`random_one`）走另一条路（`scriptBoardReachFog`），两者不叠。 */
-function scriptBoardGuideBurst(drawn) {
+/* ------------------------------------- 地图特效：仙人指路 / 大雾迷途（原型一整套） */
+
+/** 这一屏地图上的那一份特效（原型 `proto.js:state.mapFx`）：`null` = 没有特效。
+ *
+ *  形状 `{kind, from, targets, opened, board, played}`：
+ *   - `kind`：`"guide"`（仙人指路）/ `"fog"`（大雾迷途）；
+ *   - `from`：从哪一格出发（原型 `cur.id`）；
+ *   - `opened`：这次打开的是哪几格（金线 / 迸光 / 「只剩一格」都读它）；
+ *   - `targets`：下一列除已结算外的**所有**节点（雾团往它们那边铺，原型 `addFogBlobs` 的第二个参数）；
+ *   - `board`：它挂在哪一份棋盘体上（换局 / 换大节 ⇒ 旧的那份作废）；
+ *   - `played`：迸光 / 说明签 / 雾团只播一次（重画同一份棋盘体不再重播）。
+ */
+let SCRIPT_BOARD_MAP_FX = null;
+
+/** 节点上炸一团暖光（原型 `proto.js:burstNode` 2597–2604 + `.node-burst` CSS 1658–1668）。 */
+function scriptBoardNodeBurst(nodeId) {
+  const cell = scriptBoardNodeCell(nodeId);
+  if (!cell) return null;
+  const burst = document.createElement("span");
+  burst.className = "node-burst";
+  burst.setAttribute("aria-hidden", "true");
+  cell.appendChild(burst);
+  window.setTimeout(() => {
+    if (burst.parentNode) burst.parentNode.removeChild(burst);
+  }, 950);
+  return burst;
+}
+
+/** 原型 `applyMapFx(kind)`：定下「从哪一格出发、打开了哪几格」，其余交给这一拍的渲染。
+ *
+ *  **数据接入（唯一的换法）**：原型在这里就地翻 `state.nodes[].state`（`saved` 备份、退出还原）；
+ *  本仓的「下一列开哪几格」是**服务端算完才下发的**——事件选项的 `open_reach` 写进
+ *  `run.reach`，而 `sgs.script.board.available_next` 的「**覆盖取代边**」（ADR-034）让下一列的
+ *  可走集恰好就是这次打开的那几格：`all` = 整列、`random_one` = 结算时抽定的那一格。
+ *  所以这里**不翻状态、也不抽签**（前端再抽一次会抽到与存档不同的那一格）：
+ *  `opened` = 棋盘体里**下一列可走**的节点，`targets` = 下一列除已结算外的全部节点。
+ *  服务端棋盘体一个字节都不改，特效只活在表现层（退出即丢，见 `scriptBoardClearMapFx`）。
+ */
+function scriptBoardApplyMapFx(kind, board) {
+  scriptBoardClearMapFx();
+  const nodes = (board && board.nodes) || [];
+  const cur = nodes.find((node) => node && node.current) || null;
+  if (!cur) return null;
+  const column = Number(cur.col) + 1;
+  const targets = nodes.filter((node) => node && Number(node.col) === column
+    && node.status !== "completed" && node.status !== "closed");
+  const opened = targets.filter((node) => node.available);
+  SCRIPT_BOARD_MAP_FX = {
+    kind: kind === "fog" ? "fog" : "guide",
+    from: String(cur.id),
+    targets: targets.map((node) => String(node.id)),
+    opened: opened.map((node) => String(node.id)),
+    board,
+    /* 换局 / 换大节就作废的那两个读数（见 `scriptBoardMapFxSync`）。 */
+    runId: String((board && board.run_id) || ""),
+    layerId: String((board && board.layer && board.layer.id) || ""),
+    played: false,
+    stripped: false,
+  };
+  return SCRIPT_BOARD_MAP_FX;
+}
+
+/** 收掉「一时一地」的表现层：雾团 / 雾印 / 说明签。
+ *
+ *  进下一个节点**不收路径**（金色覆盖路与 `.covered` / `.fogged` 两个边类留着），只把雾散掉：
+ *  用户 2026-12-03「被关闭的、新开辟的都要保留显示」。
+ */
+function scriptBoardMapFxStrip() {
+  const paper = $("script-paper");
+  if (!paper || typeof paper.querySelector !== "function") return null;
+  for (const selector of [".fog-layer", ".fog-seal", ".fx-label"]) {
+    const el = paper.querySelector(selector);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+  return null;
+}
+
+/** 原型 `clearMapFx()`：整份特效丢掉（连同纸上的雾层 / 雾印 / 说明签）。
+ *
+ *  原型还要把 `saved` 里的 `node.state` 还原回去；本仓没有副本可还原（见
+ *  `scriptBoardApplyMapFx` 的数据接入），故只收表现层。重画由这一拍的
+ *  `scriptBoardRender` 统一做——这里不自己再画一遍。
+ */
+function scriptBoardClearMapFx() {
+  if (!SCRIPT_BOARD_MAP_FX) return null;
+  SCRIPT_BOARD_MAP_FX = null;
+  scriptBoardMapFxStrip();
+  return null;
+}
+
+/** 这一拍该挂哪一份特效（**画图之前**调）。生命周期（用户 2026-12-03 的两条口径）：
+ *
+ *  - 事件选项刚写了 `open_reach` ⇒ 建一份（原型 `applyMapFx`）；
+ *  - **进下一个节点之后仍留在图上**：只把雾层 / 说明签收掉（`scriptBoardMapFxStrip`），
+ *    路径标记（金色覆盖路、`.covered` / `.fogged`）继续画——「新开辟的、被雾封住的都要留着」；
+ *  - **换局 / 换大节**（`run_id` / `layer.id` 变了）或没有棋盘体 ⇒ 整份作废。
+ *
+ *  特效只在「刚选了那条 open_reach 选项」这一拍出现：`script-loadout.js:scriptFaceChooseEvent`
+ *  把 scope 记进 `state.script.reachHint`。棋盘体自己回显了覆盖的结果（`available` 就是
+ *  「覆盖取代边」之后的可走集），所以这里只需要知道**哪一种**特效，不需要再算一次可达。
+ */
+function scriptBoardMapFxSync(board) {
+  if (!board) return scriptBoardClearMapFx();
+  const runId = String(board.run_id || "");
+  const layerId = String((board.layer || {}).id || "");
+  let fx = SCRIPT_BOARD_MAP_FX;
+  if (fx && (fx.runId !== runId || fx.layerId !== layerId)) {
+    scriptBoardClearMapFx();
+    fx = null;
+  }
   const hint = state.script && state.script.reachHint;
-  const targets = (drawn && drawn.layout && drawn.layout.overrides) || [];
-  if (!hint || hint.scope === "random_one" || !targets.length) return null;
-  const cells = [];
-  targets.forEach((line, index) => {
-    const cell = scriptBoardNodeCell(line.to);
-    if (!cell) return;
-    cells.push(cell);
-    window.setTimeout(() => {
-      const burst = document.createElement("span");
-      burst.className = "node-burst";
-      burst.setAttribute("aria-hidden", "true");
-      cell.appendChild(burst);
-      window.setTimeout(() => {
-        if (burst.parentNode) burst.parentNode.removeChild(burst);
-      }, 950);
-    }, 380 + index * 120);
+  if (hint && !board.pending && !board.board_error) {
+    /* 提示记的是「在哪一格选了那条选项」（`pending.node_id` 的层内尾段）：与这一份棋盘体的
+       当前节点对不上 ⇒ 不是这一步的特效（放弃重开 / 换大节之后残留的旧提示），宁可没有。 */
+    const from = String(hint.from || "").split("/").pop();
+    const cur = ((board.nodes || []).find((node) => node && node.current)) || null;
+    const kind = hint.scope === "random_one" ? "fog" : "guide";
+    if (!from || (cur && String(cur.id) === from)) {
+      /* 同一格同一种 ⇒ 原地保留（重画不重播）；换了格或换了种类 ⇒ 重挂一份。 */
+      if (fx && fx.from === from && fx.kind === kind) return fx;
+      return scriptBoardApplyMapFx(kind, board);
+    }
+    return scriptBoardClearMapFx();
+  }
+  if (fx && !fx.stripped) {
+    scriptBoardMapFxStrip();
+    fx.stripped = true;
+  }
+  return fx;
+}
+
+/** 特效说明签（原型 `addFxLabel` 2652–2661）：当前节点上方 62dsu 落一枚一句话的纸签。 */
+function scriptBoardFxLabel(kind, box, dsu) {
+  const paper = $("script-paper");
+  if (!paper || !box) return null;
+  const el = document.createElement("div");
+  el.className = `fx-label ${kind}`;
+  el.textContent = kind === "guide" ? "仙人指路 · 下一列全开" : "大雾迷途 · 只剩一格";
+  el.style.left = `${Math.round(box.cellX)}px`;
+  el.style.top = `${Math.round(box.cellY - 62 * dsu)}px`;
+  paper.appendChild(el);
+  return el;
+}
+
+/** 大雾（原型 `addFogBlobs` 2607–2648）：纸心先铺一大团 `.fog-wash`，再沿每条边两团
+ *  `.fog-blob`（`200 + i*140` / `+120`），落点一团更淡的，最后纸角一枚「雾」印。
+ *
+ *  几何逐字照抄；**唯一的换算是单位**：原型写的是设计 px（1600 宽画布，外层按 `--dsu` 缩放），
+ *  本仓的坐标是**真 CSS px**，故每个长度都要 × `dsu`（与 CSS 里 `calc(N * var(--dsu))` 同一口径）。
+ */
+function scriptBoardFogBlobs(from, targets, opened, geom, dsu) {
+  const paper = $("script-paper");
+  if (!paper || !from) return null;
+  const unit = Number(dsu) > 0 ? Number(dsu) : 1;
+  const layer = document.createElement("div");
+  layer.className = "fog-layer";
+  layer.setAttribute("aria-hidden", "true");
+  paper.appendChild(layer);
+  /* 中心展开：从纸面正中向外铺一大团，哪怕这一步在最下面也挡得住上方； */
+  const wash = document.createElement("div");
+  wash.className = "fog-wash";
+  layer.appendChild(wash);
+  const addBlob = (x, y, size, delay) => {
+    const blob = document.createElement("div");
+    blob.className = "fog-blob";
+    const width = size * unit;
+    blob.style.width = `${width}px`;
+    blob.style.height = `${Math.round(size * 0.78) * unit}px`;
+    blob.style.left = `${x - width / 2}px`;
+    blob.style.top = `${y - size * 0.39 * unit}px`;
+    blob.style.animationDelay = `${delay}ms, ${delay}ms`;
+    layer.appendChild(blob);
+    return blob;
+  };
+  (targets || []).forEach((id, index) => {
+    const to = geom.get(String(id));
+    if (!to) return;
+    const delay = 200 + index * 140;
+    addBlob(from.cellX + (to.cellX - from.cellX) * 0.42, from.cellY + (to.cellY - from.cellY) * 0.42, 150, delay);
+    addBlob(from.cellX + (to.cellX - from.cellX) * 0.74, from.cellY + (to.cellY - from.cellY) * 0.74, 180, delay + 120);
   });
-  return cells;
+  const openedPos = (opened || []).length ? geom.get(String(opened[0])) : from;
+  if (openedPos) {
+    const clear = document.createElement("div");
+    clear.className = "fog-blob";
+    clear.style.width = `${150 * unit}px`;
+    clear.style.height = `${110 * unit}px`;
+    clear.style.left = `${openedPos.cellX - 75 * unit}px`;
+    clear.style.top = `${openedPos.cellY - 55 * unit}px`;
+    clear.style.animationDelay = "700ms, 700ms";
+    clear.style.opacity = "0.35";
+    layer.appendChild(clear);
+  }
+  const seal = document.createElement("div");
+  seal.className = "fog-seal";
+  seal.textContent = "雾";
+  paper.appendChild(seal);
+  return layer;
+}
+
+/** 把纸挪到特效看得见的地方（2026-12-03 实机：13 列的大节里，当前格常被拖出视口，
+ *  而 `scriptPaperCenterPan` 每一拍又把纸拉回正中——雾与金线就在屏幕外播完了，
+ *  用户看到的是「没有雾气特效」）。
+ *
+ *  落点 = 当前格与这次打开的那几格的**平均 x**，摆到舞台正中，再交给
+ *  `scriptPaperApplyPan`（自己会夹在纸的平移范围内）。
+ */
+function scriptBoardPanToFx(geom, fx) {
+  const stage = $("script-board-stage");
+  const scroll = $("script-board-scroll");
+  const paper = $("script-paper");
+  if (!stage || !scroll || !paper || !geom || !fx) return null;
+  const stageW = Number(stage.clientWidth) || 0;
+  const scrollW = Number(scroll.offsetWidth) || 0;
+  const paperW = Number(paper.offsetWidth) || 0;
+  if (!stageW || !scrollW) return null;
+  const xs = [];
+  for (const id of fx.opened || []) {
+    const box = geom.get(String(id));
+    if (box) xs.push(box.cellX);
+  }
+  const from = geom.get(fx.from);
+  if (from) xs.push(from.cellX);
+  if (!xs.length) return null;
+  const target = xs.reduce((sum, x) => sum + x, 0) / xs.length;
+  /* 纸在 scroll 里左右各留 20dsu：scroll 坐标 = 纸内坐标 + pad。 */
+  const pad = Math.max(0, (scrollW - paperW) / 2);
+  return scriptPaperApplyPan(scrollW / 2 - pad - target);
+}
+
+/** 画完之后播一遍特效（原型 `applyMapFx` 的后半段）：逐格迸光 → 说明签 →（雾）雾团 + 「雾」印。
+ *
+ *  次序与时长照抄：`opened` 每一格 `380 + i*110` ms 迸光（大雾也迸），说明签当场落，
+ *  雾团按 `addFogBlobs` 自己的 delay 漫上来，最后落笔声（原型 `Sfx.brush()`）。
+ *  播之前先把纸挪过去（`scriptBoardPanToFx`），否则窄视口里整段动画在屏幕外。
+ */
+function scriptBoardMapFxPlay(layout) {
+  const fx = SCRIPT_BOARD_MAP_FX;
+  if (!fx || fx.played) return null;
+  fx.played = true;
+  const dsu = Math.max(0.5, Number(layout && layout.dsu) || 1);
+  const geom = new Map(((layout && layout.nodes) || []).map((box) => [String(box.id), box]));
+  scriptBoardPanToFx(geom, fx);
+  (fx.opened || []).forEach((id, index) => {
+    window.setTimeout(() => scriptBoardNodeBurst(id), 380 + index * 110);
+  });
+  const cur = geom.get(fx.from);
+  if (cur) scriptBoardFxLabel(fx.kind, cur, dsu);
+  if (fx.kind === "fog") scriptBoardFogBlobs(cur, fx.targets, fx.opened, geom, dsu);
+  if (typeof SgsEnsoSfx !== "undefined" && SgsEnsoSfx && typeof SgsEnsoSfx.brush === "function") {
+    SgsEnsoSfx.brush();
+  }
+  return fx;
 }
 
 /** 点不动时的那句话（原型 `nodeHint` 的四个状态四句话）。 */
@@ -1026,6 +1344,8 @@ function scriptBoardRender() {
   if (card) card.hidden = true;
   // M8 票 09 / spec §1：图例常驻（没有棋盘体时也画：它是这一页的读法，不是某一份棋盘体的）。
   scriptBoardRenderLegend();
+  /* 地图特效（仙人指路 / 大雾迷途）：在**画之前**定下这一拍挂哪一份（没有就摘干净）。 */
+  scriptBoardMapFxSync(board);
   if (!board || !graph) {
     if (graph) graph.innerHTML = "";
     scriptBoardShowError(null);
@@ -1083,6 +1403,9 @@ function scriptBoardRender() {
     nodes: board.nodes || [],
     edges: board.edges || [],
     width: paperW,
+    /* 地图特效那一份（`null` = 没有）：连线让位（`.covered` / `.fogged`）与金色覆盖路径
+       （`.edge.override`）都从它来——原型 `proto.js:renderEdges` 846–872。 */
+    mapFx: SCRIPT_BOARD_MAP_FX,
     onNodeHover: scriptBoardHover,
     onNodeLeave: scriptBoardUnhover,
     onNodeClick: scriptBoardEnterNode,
@@ -1098,10 +1421,10 @@ function scriptBoardRender() {
       const deckle = scriptPaperDeckle();
       if (deckle) paper.style.clipPath = deckle;
     }
-    scriptPaperCenterPan();
+    scriptPaperCenterPan(board.run_id);
     wireScriptBoardPan();
-    scriptBoardReachFog();
-    scriptBoardGuideBurst(drawn);
+    /* 特效的动效（迸光 / 说明签 / 雾团）：只在这一拍第一次挂上时播（原型 `applyMapFx` 的尾段）。 */
+    scriptBoardMapFxPlay(drawn.layout);
   }
   return drawn;
 }
@@ -1130,6 +1453,7 @@ function scriptBoardShow(body) {
 /** 没有棋盘体时把视图收干净（存档被删 / 放弃之后由开局页那边调；有棋盘体时不动）。 */
 function scriptBoardSync() {
   if (state.script.board) return null;
+  scriptBoardClearMapFx();
   const graph = $("script-board-graph");
   if (graph) graph.innerHTML = "";
   const card = $("script-node-card");
@@ -1140,37 +1464,9 @@ function scriptBoardSync() {
   return null;
 }
 
-/** 大雾迷途的表现层提示（2026-12-02）：棋盘体不回显 `run.reach`，只认
- *  「刚在事件里选了 open_reach{scope=random_one}」这一次提示——雾从纸面正中漫上来、
- *  盖住旧边；进下一个节点即清空，刷新后没有提示就不画（宁可没有，也不猜）。 */
-function scriptBoardReachFog() {
-  const stage = $("script-board-stage");
-  if (!stage) return null;
-  const old = stage.querySelector(".script-fog-layer");
-  if (old) old.remove();
-  const oldSeal = stage.querySelector(".script-fog-seal");
-  if (oldSeal) oldSeal.remove();
-  const hint = state.script && state.script.reachHint;
-  const board = state.script && state.script.board;
-  if (!hint || hint.scope !== "random_one" || (board && board.pending)) return null;
-  const layer = document.createElement("div");
-  layer.className = "script-fog-layer";
-  layer.setAttribute("aria-hidden", "true");
-  for (let index = 0; index < 5; index += 1) {
-    const blob = document.createElement("span");
-    blob.className = "script-fog-blob";
-    blob.style.left = `${8 + index * 19}%`;
-    blob.style.top = `${10 + (index % 3) * 26}%`;
-    blob.style.animationDelay = `${index * 160}ms, ${index * 160}ms`;
-    layer.appendChild(blob);
-  }
-  stage.appendChild(layer);
-  const seal = document.createElement("span");
-  seal.className = "script-fog-seal";
-  seal.textContent = "雾";
-  stage.appendChild(seal);
-  return layer;
-}
+/* 大雾迷途的表现层提示（`random_one`）与仙人指路（`all`）共用同一套特效：
+ * `scriptBoardMapFxSync` / `scriptBoardApplyMapFx` 在 `scriptBoardRender` 里接一次就够了，
+ * 旧的自造版本（`scriptBoardReachFog` + `.script-fog-*`）已整段换成原型那套 `.fog-*`。 */
 
 /** 刷新棋盘：重新读一次 `GET /api/script-runs/<run_id>`（只读；结算归票 22 的调用方）。 */
 async function scriptBoardRefresh() {
@@ -1188,6 +1484,10 @@ async function scriptBoardRefresh() {
     state.script.busy = false;
   }
   if (body) {
+    /* 刷新 = 重新问一次服务端：这一屏上的「刚写了 open_reach」不再成立（原型没有刷新键，
+       它的 `mapFx` 只活在点特效的那一屏）。棋盘体自己回显覆盖的结果（`available` 就是
+       「覆盖取代边」之后的可走集），故特效收掉、可走集照画。 */
+    state.script.reachHint = null;
     scriptBoardShow(body);
   } else if (failure) {
     scriptBoardShowError(failure);
@@ -1317,7 +1617,22 @@ function scriptBoardPlayEnso(node, duration) {
   label.style.top = `${Math.round(y)}px`;
   stage.appendChild(label);
   const done = SgsEnso.play(stage, { x, y, size: 84, label: "入", duration, seed });
+  /* 墨圈画完就把**烘好的那一圈烙在节点上**（照原型 `proto.js:enterNode` 1016–1023：先
+     `Enso.bake(84, hash, {label:"入", opacity:.82})`，`await Enso.play` 之后把这张图挂成
+     `.node-ring`）。不烙的话，画布一撤、渐黑那 400ms 里节点是光的——「墨字落下就不该消失」。 */
+  const stamp = () => {
+    if (!cell) return null;
+    if (typeof cell.querySelector === "function" && cell.querySelector(".node-ring")) return null;
+    const ring = document.createElement("span");
+    ring.className = "node-ring";
+    ring.setAttribute("aria-hidden", "true");
+    const url = scriptNodeRingUrl(node.id, "入", 0.82);
+    if (url) ring.style.backgroundImage = `url("${url}")`;
+    cell.appendChild(ring);
+    return ring;
+  };
   const cleanup = () => {
+    stamp();
     if (label.parentNode) label.parentNode.removeChild(label);
     if (cell) cell.classList.remove("is-entering");
   };

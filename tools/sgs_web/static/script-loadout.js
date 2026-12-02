@@ -1564,8 +1564,14 @@ function scriptFaceChooseEvent(index) {
   const flow = scriptLoadoutState();
   const eventSpec = scriptFlowSpec();
   /* 2026-12-02：棋盘体不回显 `run.reach`，这里把**刚选的那条选项**里的 open_reach
-     scope 记成一次表现层提示（进下一个节点就清掉）。刷新后没有提示 ⇒ 不画雾，不猜。 */
-  const option = ((eventSpec && eventSpec.options) || [])[index] || {};
+     scope 记成一次表现层提示（进下一个节点就清掉）。刷新后没有提示 ⇒ 不画雾，不猜。
+     **选项的真源是房间里的那条事件**（`room.events[event_id].options`）：载荷的
+     `pending.spec` 只有 `{kind, event_id}`，没有 options——事件面自己也是走
+     `scriptFaceEvent(spec, room)` 拿的（2026-12-03 实机踩到：读 `eventSpec.options`
+     永远读空 ⇒ 提示从没记上 ⇒ 大雾/指路的特效一次都没播过）。 */
+  const room = scriptLoadoutInnerRoom();
+  const drawn = scriptFaceEvent(eventSpec, room);
+  const option = (((drawn && drawn.options) || (eventSpec && eventSpec.options)) || [])[index] || {};
   const reach = (option.effects || []).find((effect) => effect.kind === "open_reach") || null;
   const board = state.script && state.script.board;
   const pending = board && board.pending;
@@ -2143,6 +2149,9 @@ async function scriptSettleSubmit(flow) {
     // 结算没落地：收窗之后那两块要立刻回寄存格（否则它们停在已清空的正文槽里，id 查不到）。
     restashBoardWindows(true);
     scriptLoadoutState().flow = null;
+    /* 这一拍一条效果都没进存档（服务端没接）：`scriptFaceChooseEvent` 刚记的
+       「地图特效提示」也就没发生过，别让棋盘照它铺出一场假的仙人指路 / 大雾。 */
+    state.script.reachHint = null;
     const payload = (failure && failure.body) || { reason: failure && failure.message };
     scriptBoardShowError(payload);
     scriptLoadoutHint("结算没落地：上面那行是服务端给的原因（棋盘没有改动）。");

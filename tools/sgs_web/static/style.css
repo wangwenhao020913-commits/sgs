@@ -3753,23 +3753,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
   font-size: var(--f11); color: #6a5c47;
 }
 
-/* 大雾迷途（表现层提示）：纸色雾团从中间漫上来 + 「雾」印（服务端无 run.reach 回显） */
-.script-fog-layer { position: absolute; inset: 0; z-index: 25; pointer-events: none; overflow: hidden; }
-.script-fog-blob {
-  position: absolute; width: calc(260 * var(--dsu)); height: calc(200 * var(--dsu)); border-radius: 50%;
-  background: radial-gradient(circle, rgba(246,242,232,.95), rgba(240,235,223,.62) 46%, rgba(236,230,216,0) 74%);
-  filter: blur(calc(8 * var(--dsu))); opacity: 0;
-  animation: scriptFogIn 1400ms ease-out forwards, scriptFogDrift 10s ease-in-out infinite alternate;
-}
-.script-fog-seal {
-  position: absolute; right: calc(34 * var(--dsu)); bottom: calc(52 * var(--dsu));
-  z-index: 26; width: calc(54 * var(--dsu)); height: calc(54 * var(--dsu));
-  border: calc(2 * var(--dsu)) solid var(--accent); color: var(--accent);
-  display: grid; place-items: center; font-family: var(--font-kai); font-size: var(--f17);
-  transform: rotate(-5deg); opacity: .85;
-}
-@keyframes scriptFogIn { to { opacity: 1; } }
-@keyframes scriptFogDrift { from { margin-left: calc(-8 * var(--dsu)); } to { margin-left: calc(10 * var(--dsu)); } }
+/* 大雾迷途的表现层：整套已换成原型那套 `.fog-layer / .fog-blob / .fog-wash / .fog-seal`
+ * （见下面「棋盘语境的节点 / 连线」一节，proto.css 1670–1720）；自造的 `.script-fog-*`
+ * 连同 `scriptFogIn` / `scriptFogDrift` 两条 keyframes 一并删掉，不留第二份雾。 */
 
 /* 图例的两个新点：覆盖路（金虚线）/ 雾中（灰） */
 .script-legend-state[data-state="override"] { color: #b58b2a; }
@@ -3947,8 +3933,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
 
 /* --- 节点图 ------------------------------------------------------------- */
 /* 图层本身**不吃指针**：空白区的按住拖动要落到下面的 `.script-paper-grab`（原型踩过：
- * 整层吃指针 ⇒ 地图拖不动）。节点盒子自己 pointer-events: auto 收回点击 / 悬停。 */
-.script-board-graph { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+ * 整层吃指针 ⇒ 地图拖不动）。节点盒子自己 pointer-events: auto 收回点击 / 悬停。
+ * **不写 z-index**：原型里 `.edge-layer`（2）/ `.fog-layer`（3）/ `.node-layer`（4）是纸的
+ * 三个兄弟，雾正好夹在连线与节点之间；这里若给容器一个 2 就把它变成层叠上下文，
+ * 雾（纸上的 z 3）会盖住节点——「只剩一格」的那一格就看不见了。 */
+.script-board-graph { position: absolute; inset: 0; pointer-events: none; }
 .script-graph-edges, .script-graph-nodes { position: absolute; inset: 0; pointer-events: none; }
 .script-graph-svg { position: absolute; left: 0; top: 0; overflow: visible; }
 /* 编辑器语境照旧：标题写在节点上方、点击 / 拖动都落在格子上。 */
@@ -3983,6 +3972,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
  *   `.node / .node-hit / .node-icon / .node-ring / .node-halo`    ← proto.css 371–399
  *   `.node-tag / .node-x / .node-state-* / hover / shake / entering` ← 400–475
  *   覆盖路 / 被盖住的边 / 雾中的边                                ← 1644–1657
+ *   雾团 / 雾洗 / 雾印 / 特效说明签                                ← 1670–1720（见本节末尾“5.”）
  * 类名、图层 z 序、缓动、几何公式一个字不改；宿主换成本仓的
  * `.script-graph-edges`（SVG 根同时带 `edge-layer`）与 `.script-graph-nodes`。
  * ------------------------------------------------------------------------- */
@@ -3996,17 +3986,43 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .edge.to-available { stroke: rgba(140, 100, 45, .62); stroke-width: 1.9; animation: edgeFlow 2.8s linear infinite; }
 @keyframes edgeFlow { to { stroke-dashoffset: -36; } }
 .edge.override {
-  stroke: #c8912f; stroke-width: calc(3 * var(--dsu));
+  stroke: #d9b46c; stroke-width: calc(2.6 * var(--dsu));
   stroke-dasharray: 4 6; stroke-linecap: round;
-  filter: drop-shadow(0 0 calc(4 * var(--dsu)) rgba(226,190,120,.9));
+  filter: drop-shadow(0 0 calc(3.5 * var(--dsu)) rgba(226,196,140,.75));
   animation: overrideIn 300ms ease-out both, edgeFlow 2.4s linear infinite;
 }
 @keyframes overrideIn { from { opacity: 0; } to { opacity: 1; } }
+/* 走过的覆盖路：**同一条线颜色加深**（用户 2026-12-03：不许在金线底下再描一条黑线），
+ * 并且**定住不再流动**（同一天：「被走过的路段…固定下来，不再流动」）——所以这里没有
+ * `edgeFlow`，连 `overrideIn` 也不挂：走过的路是既成事实，直接静态呈现。
+ * 被金线接替的原边整条不画（`scriptGraphEdgeMarkup` 的 `replaced`），所以这里只有一条线。 */
+.edge.override.walked {
+  stroke: #b1843c; stroke-width: calc(3 * var(--dsu));
+  filter: drop-shadow(0 0 calc(3.5 * var(--dsu)) rgba(190,150,90,.7));
+  animation: none;
+}
+/* 这一组只要走过一条，**另外几条也一起定住**（用户 2026-12-03：走了其中一条，另外两条也得停）。
+ * 它们是同一笔「开辟」的三条路：一条走掉，整笔就成了既成事实，再流动就是骗人。 */
+.edge.override.settled { animation: none; }
+/* 原型 `.edge.covered`（proto.css 1652）：原型靠它把被金线接替的原边压到 10%。本仓改成
+ * **原边整条不画**（金线是虚线，压到 10% 的灰线会从缺里透出来），这条规则留着当原型记录，
+ * 代码里已经不再挂这个类。 */
 .edge.covered { opacity: .10; }
+/* 被大雾废掉的路：**同一条线**从灰淡成浅灰（用户 2026-12-03：原灰线被浅灰替换，不是两条线）。
+ * 用动画而不是第二个类：边是这一拍新画的 DOM，动画从头跑一遍，正好是「雾里先灰、继续变浅」。 */
 .edge.fogged {
   stroke: rgba(120,112,98,.45); stroke-width: calc(1.4 * var(--dsu));
   stroke-dasharray: 2 16; opacity: .28;
   transition: opacity 1.6s ease, stroke 1.6s ease;
+  animation: foggedFade 2600ms ease-out 400ms forwards;
+}
+@keyframes foggedFade {
+  from { stroke: rgba(120,112,98,.45); opacity: .28; }
+  to { stroke: rgba(168,164,156,.34); opacity: .17; }
+}
+/* 雾散之后重画的那一次：直接落浅灰（静态档，不再重放「灰 → 浅灰」）。 */
+.edge.fogged.faded {
+  stroke: rgba(168,164,156,.34); opacity: .17; animation: none;
 }
 
 .node {
@@ -4031,6 +4047,64 @@ button.avatar-skill:hover { border-color: var(--accent); }
   35% { opacity: 1; }
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.6); }
 }
+
+/* ---------- 5. 大雾迷途：**原样照抄** `proto.css` 1670–1720 ----------
+ * `.fog-layer` / `.fog-blob` / `.fog-wash` / `.fog-seal` / `.fx-label` 五段 + 四条 keyframes
+ * （`fogIn` / `fogDrift` / `fogWashIn` / `fogSealIn` / `fxLabelIn`）。宿主照原型：它们都挂在
+ * **纸**（`.script-paper`）上，z 序也是原型那一档——雾在连线（2）之上、节点（4）之下，
+ * 说明签在 24（压在一切之上），「雾」印不写 z-index（原型就是 auto）。
+ * 唯一的换法：`--font-kai` 本仓没有定义，用与 `.node-tag` 同一条回退写法。 */
+.fog-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+.fog-blob {
+  position: absolute; border-radius: 50%; opacity: 0;
+  background: radial-gradient(circle, rgba(246,242,232,.99), rgba(240,235,223,.86) 42%, rgba(236,230,216,.35) 64%, rgba(236,230,216,0) 76%);
+  filter: blur(calc(8 * var(--dsu)));
+  animation: fogIn 1400ms ease-out forwards, fogDrift 9s ease-in-out infinite alternate;
+}
+@keyframes fogIn {
+  from { opacity: 0; transform: scale(.55); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes fogDrift {
+  from { margin-left: calc(-6 * var(--dsu)); margin-top: calc(2 * var(--dsu)); }
+  to { margin-left: calc(10 * var(--dsu)); margin-top: calc(-6 * var(--dsu)); }
+}
+.fx-label {
+  position: absolute; transform: translate(-50%, -100%); z-index: 24;
+  padding: calc(3 * var(--dsu)) calc(10 * var(--dsu)); border-radius: calc(3 * var(--dsu));
+  font-family: var(--font-kai, "KaiTi", serif); font-size: var(--f12);
+  letter-spacing: calc(1 * var(--dsu));
+  white-space: nowrap; pointer-events: none; opacity: 0;
+  animation: fxLabelIn 260ms ease-out 200ms forwards;
+}
+.fx-label.guide { color: #6b4a12; background: rgba(240,214,160,.92); border: 1px solid rgba(140,100,40,.55); }
+.fx-label.fog { color: #4a4438; background: rgba(235,230,218,.95); border: 1px solid rgba(120,112,98,.5); }
+@keyframes fxLabelIn { to { opacity: 1; transform: translate(-50%, -110%); } }
+.fog-wash {
+  position: absolute; left: 50%; top: 50%; width: 138%; height: 148%;
+  transform: translate(-50%, -50%) scale(.18); opacity: 0; border-radius: 50%;
+  background: radial-gradient(circle,
+    rgba(246,242,232,.92) 0%,
+    rgba(243,238,226,.78) 34%,
+    rgba(240,234,220,.45) 58%,
+    rgba(236,230,216,0) 78%);
+  filter: blur(calc(6 * var(--dsu)));
+  animation: fogWashIn 1600ms cubic-bezier(.25,.6,.35,1) forwards, fogDrift 11s ease-in-out 1600ms infinite alternate;
+}
+@keyframes fogWashIn {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.18); }
+  55% { opacity: .8; }
+  100% { opacity: .72; transform: translate(-50%, -50%) scale(1); }
+}
+.fog-seal {
+  position: absolute; right: calc(34 * var(--dsu)); bottom: calc(52 * var(--dsu));
+  width: calc(56 * var(--dsu)); height: calc(56 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid var(--seal); color: var(--seal);
+  display: grid; place-items: center; font-family: var(--font-kai, "KaiTi", serif);
+  font-size: var(--f17); letter-spacing: calc(1 * var(--dsu));
+  transform: rotate(-5deg); opacity: 0; animation: fogSealIn 420ms ease-out 900ms forwards;
+}
+@keyframes fogSealIn { to { opacity: .85; } }
 /* 命中盒：原型是空 span（`inset:0` 的透明圆），这里是真 `<button>`（键盘可达）。
  * 底色 / 边框必须全部抹掉——它盖在 `.script-node-button` 的 64×64 卡面之上。 */
 .node-hit {

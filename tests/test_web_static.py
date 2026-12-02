@@ -9539,6 +9539,174 @@ def test_a_reachable_island_gets_a_gold_override_path() -> None:
     assert data["editorOverrides"] == 0, f"编辑器语境不画覆盖线：{data}"
 
 
+_BOARD_MAP_FX_PROBE = r"""
+import fs from "node:fs";
+import vm from "node:vm";
+const src = fs.readFileSync("tools/sgs_web/static/script-board.js", "utf8");
+const context = vm.createContext({
+  document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] },
+  window: {}, console, Math, Number, String, Object, Array, JSON, Promise,
+  setTimeout: () => 0, clearTimeout: () => {},
+});
+vm.runInContext(src, context, { filename: "script-board.js" });
+const base = {
+  compact: true, width: 1280, height: 640, rows: 2, cols: 4,
+  nodes: [
+    { id: "a", row: 0, col: 0, current: true },
+    { id: "b", row: 0, col: 1, available: true },
+    { id: "c", row: 1, col: 1, available: true },
+  ],
+  edges: [{ from: "a", to: "b" }],
+};
+const layout = (mapFx, extra) => vm.runInContext(
+  `scriptGraphLayout(${JSON.stringify({ ...base, ...(extra || {}), mapFx })})`, context,
+);
+const markup = (spec) => vm.runInContext(
+  `scriptGraphEdgeMarkup(${JSON.stringify(spec)})`, context,
+);
+const guide = layout({ kind: "guide", from: "a", opened: ["b", "c"], targets: ["b", "c"] });
+const fog = layout({ kind: "fog", from: "a", opened: ["c"], targets: ["b", "c"] });
+const fogMarkup = markup(fog);
+/* 走过之后：b 已经变成「在此」——金线加深（walked），底下那条普通边仍然让位（covered），
+   而不是再画一条黑线；被雾封住的边在雾散后继续变浅（faded）。 */
+const walkedNodes = base.nodes.map((node) => (node.id === "b" ? { ...node, current: true, available: false } : node));
+const walkedGuide = layout(
+  { kind: "guide", from: "a", opened: ["b", "c"], targets: ["b", "c"] }, { nodes: walkedNodes },
+);
+const walkedFog = layout(
+  { kind: "fog", from: "a", opened: ["c"], targets: ["b", "c"] }, { nodes: walkedNodes },
+);
+const fogStripped = layout(
+  { kind: "fog", from: "a", opened: ["c"], targets: ["b", "c"], stripped: true },
+);
+process.stdout.write(JSON.stringify({
+  plainOverrides: (vm.runInContext(
+    `scriptGraphLayout(${JSON.stringify(base)})`, context,
+  ).overrides || []).length,
+  guideOverrides: (guide.overrides || []).map((row) => [row.to, row.delay]),
+  guideReplaced: guide.lines.filter((line) => line.replaced).map((line) => line.to),
+  guideEdgePaths: (markup(guide).match(/edge script-edge(?! override)/g) || []).length,
+  guideDelays: [...markup(guide).matchAll(/animation-delay:(\d+)ms,(\d+)ms/g)]
+    .map((match) => match[1]),
+  fogOverrides: (fog.overrides || []).map((row) => row.to),
+  fogFogged: fog.lines.filter((line) => line.fogged).map((line) => line.to),
+  fogReplaced: fog.lines.filter((line) => line.replaced).map((line) => line.to),
+  fogEdgePaths: (fogMarkup.match(/edge script-edge(?! override)/g) || []).length,
+  fogMarkupFogged: (fogMarkup.match(/edge script-edge[^"]*fogged/g) || []).length,
+  walkedFogFogged: walkedFog.lines.filter((line) => line.fogged).length,
+  walkedGuideOverride: (walkedGuide.overrides || []).filter((row) => row.walked).map((row) => row.to),
+  walkedGuideReplaced: walkedGuide.lines.filter((line) => line.replaced).map((line) => line.to),
+  walkedGuideHasClass: /override walked/.test(markup(walkedGuide)),
+  walkedGuideAllSettled: (markup(walkedGuide).match(/override[^"]*settled/g) || []).length,
+  guideSettled: (markup(guide).match(/settled/g) || []).length,
+  fogStrippedFogged: fogStripped.lines.filter((line) => line.fogged).map((line) => line.to),
+  fogStrippedFaded: fogStripped.lines.filter((line) => line.faded).map((line) => line.to),
+  fogStrippedHasClass: /edge script-edge[^"]*fogged[^"]*faded/.test(markup(fogStripped)),
+  fogFreshHasFaded: /faded/.test(markup(fog)),
+}));
+"""
+
+
+def test_map_fx_bends_the_edges_and_grows_the_override_paths_like_the_prototype() -> None:
+    """2026-12-03：地图特效挂边类 + 覆盖路逐条生长，照原型 `proto.js:renderEdges` 846–872。
+
+    原型把 `state.mapFx` 读成两件事（`applyMapFx` 2535 写、`renderEdges` 846 读）：
+    - `guide`：被打开的那几条边让位给金色覆盖路径（`.covered`，opacity .10），金色路径
+      **逐条**挂 `animation-delay: index*110ms`（`proto.js` 870）；
+    - `fog`：从当前节点出发的**所有**边断成稀疏虚线（`.fogged`）。
+
+    两处按用户 2026-12-03 的口径收窄（原型没有这两种情形）：
+    - **大雾那格也画金色路**：`reach` 的「覆盖取代边」让它根本没有入边，不画就只剩一个金圈，
+      看不出路是怎么开的（用户：「新开辟的也要保留显示」）；
+    - **走过的边不压暗**：`toState` 已是 completed / current 的那条不算「被盖住 / 被雾封住」
+      （人都走过去了，再画成断的/淡的就是假的）。
+
+    判据全落在纯函数上（`scriptGraphLayout` 产出的 `overrides` / 边上的两个类 + SVG 里的
+    `animation-delay`），不碰 DOM；没有特效时孤岛金线仍是 1 条的旧口径（上一条测试钉着）。
+    """
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "board_map_fx_probe.mjs"
+        probe.write_text(_BOARD_MAP_FX_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)], cwd=REPO_ROOT, capture_output=True, text=True,
+            timeout=60, check=False,
+        )
+    assert result.returncode == 0, f"地图特效探针失败：\n{result.stderr}\n{result.stdout}"
+    data = json.loads(result.stdout)
+    assert data["plainOverrides"] == 1, f"没有特效时仍是孤岛金线 1 条：{data}"
+    assert data["guideOverrides"] == [["b", 0], ["c", 110]], (
+        f"仙人指路给每个被打开的节点画一条金色路径（逐条错开 110ms）：{data}"
+    )
+    assert data["guideReplaced"] == ["b"], (
+        f"被金色路径接替的那条普通边整条不画（一条路只许一条线）：{data}"
+    )
+    assert data["guideEdgePaths"] == 0, (
+        f"guide 的两条边都被金线接替 ⇒ SVG 里一条普通边都不该有：{data}"
+    )
+    assert data["guideDelays"] == ["0", "110"], (
+        f"金色路径逐条生长（animation-delay 照原型写两值）：{data}"
+    )
+    assert data["fogOverrides"] == ["c"] and data["fogReplaced"] == [], (
+        f"大雾也给自己开辟的那一格画金色路：{data}"
+    )
+    assert data["fogEdgePaths"] == 1, (
+        f"0→b 那条被雾废掉，以**同一条线**（.fogged）留在 SVG 里：{data}"
+    )
+    assert data["fogFogged"] == ["b"], (
+        f"大雾把从当前节点出发的边都断成稀疏虚线（.fogged）：{data}"
+    )
+    assert data["fogMarkupFogged"] == 1, (
+        f"`.fogged` 要真的写进 SVG 的 class 里：{data}"
+    )
+    assert data["walkedFogFogged"] == 0, (
+        f"已经走过去的边不再画成被雾封住：{data}"
+    )
+    # 2026-12-03 用户口径：走过的金色路**加深这一条**，不在它上面另画黑线；
+    # 被废掉的路在雾散之后**继续变浅**（还是同一条线）。
+    assert data["walkedGuideOverride"] == ["b"], (
+        f"走过的金线自己带 `walked`（交给 CSS 加深）：{data}"
+    )
+    assert data["walkedGuideReplaced"] == ["b"], (
+        f"走过之后那条原边仍然整条不画（不许露出一条灰线）：{data}"
+    )
+    assert data["walkedGuideHasClass"], f"`.edge.override.walked` 要写进 class：{data}"
+    # 2026-12-03 第 1 条：走了其中一条，**另外两条也得停**（同一笔开辟的三条路一起定住）。
+    assert data["guideSettled"] == 0, f"还没走过任何一条时三条都在流动：{data}"
+    assert data["walkedGuideAllSettled"] == 2, (
+        f"走过一条之后三条都挂 `settled`（定住），走过的另有 `walked`（加深）：{data}"
+    )
+    assert data["fogStrippedFogged"] == ["b"], (
+        f"雾散之后被废掉的边还是那一条 `.fogged`（同一根线淡成浅灰）：{data}"
+    )
+    assert data["fogStrippedFaded"] == ["b"] and data["fogStrippedHasClass"], (
+        f"雾散之后重画直接落浅灰（`.fogged.faded` 静态档）：{data}"
+    )
+    assert not data["fogFreshHasFaded"], (
+        f"雾刚起的那一拍要让它从灰**动画**淡下去，不能一上来就浅灰：{data}"
+    )
+
+    # 2026-12-03 实机四条（用户回执）落成的两条结构判据：
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    sync = _function_source(board, "scriptBoardMapFxSync")
+    assert "runId" in sync and "layerId" in sync, (
+        "特效随「这一轮 / 这一大节」活：换局或换大节才收（进下一个节点不丢）"
+    )
+    assert "scriptBoardMapFxStrip" in sync, (
+        "进下一个节点只收雾层与说明签，路径标记留在图上（用户 2026-12-03 口径）"
+    )
+    strip = _function_source(board, "scriptBoardMapFxStrip")
+    for needle in ("fog-layer", "fog-seal", "fx-label"):
+        assert needle in strip, f"雾散时收的是这三样：{strip}"
+    play = _function_source(board, "scriptBoardMapFxPlay")
+    assert "scriptBoardPanToFx" in play, (
+        "播特效之前要把纸挪到看得见的地方（13 列的大节里当前格常被拖出视口）"
+    )
+    pan = _function_source(board, "scriptPaperCenterPan")
+    assert "runId" in pan, "同一轮重画保留玩家拖到的位置（每拍拉回正中会把特效甩出屏幕）"
+
+
 def test_event_options_mark_costs_and_gains_with_chips() -> None:
     """2026-12-02：事件选项的后果分「代价 / 收益」两色 chip（负数或断路 = 朱，其余 = 绿）。
 
@@ -9585,24 +9753,80 @@ def test_fog_is_a_presentation_hint_from_the_chosen_event_option() -> None:
     """2026-12-02：棋盘体不回显 `run.reach`，雾只认「刚选了 open_reach{random_one}」这一次提示。
 
     - 事件选项 `scriptFaceChooseEvent` 记下 scope 与来源节点（表现层提示，不碰服务端）；
-    - 棋盘 `scriptBoardReachFog` 只在 `random_one` 且没有 pending 时铺雾层 + 「雾」印；
-    - 进下一个节点清空提示（`scriptBoardEnterNodeNow`），刷新后没有提示就不画。
+    - 棋盘 `scriptBoardMapFxSync` 把 `random_one` 折成原型的 `fog`（`applyMapFx` 的 kind），
+      没有提示 / 还在节点里（`pending`）/ 棋盘体自己报死路时不铺；
+    - `scriptBoardFogBlobs` 是原型 `addFogBlobs` 的搬运：`.fog-layer` + `.fog-wash` + `.fog-seal`；
+    - 进下一个节点清空提示（`scriptBoardEnterNodeApply`），刷新后没有提示就不画。
+
+    2026-12-03 重锚：探针由自造的 `scriptBoardReachFog` / `.script-fog-*` 换成原型那套
+    （`proto.js:applyMapFx` 2535 / `addFogBlobs` 2607 + `proto.css` 1670–1720）——
+    断言的对象变了，判据（雾只在 `random_one` 下、只在有提示时）不变。
     """
     loadout = _loadout_source()
     choose = _function_source(loadout, "scriptFaceChooseEvent")
     assert '"open_reach"' in choose and "reachHint" in choose, (
         f"事件选项要把 open_reach 记成提示：{choose}"
     )
-    board = _BOARD_JS.read_text(encoding="utf-8")
-    fog = _function_source(board, "scriptBoardReachFog")
-    assert '"random_one"' in fog and "script-fog-layer" in fog and "script-fog-seal" in fog, (
-        f"雾只在 random_one 下铺：{fog}"
+    # 2026-12-03 实机：载荷的 `pending.spec` 只有 `{kind, event_id}`，**没有 options**；
+    # 选项的真源是房间里的那条事件（`scriptFaceEvent(spec, room)`，事件面自己也是这么取的）。
+    assert "scriptFaceEvent(" in choose and "scriptLoadoutInnerRoom(" in choose, (
+        f"选项要从房间里的那条事件取，不能读 pending.spec.options：{choose}"
     )
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    sync = _function_source(board, "scriptBoardMapFxSync")
+    assert '"random_one"' in sync and '"fog"' in sync and "scriptBoardApplyMapFx" in sync, (
+        f"random_one 要折成原型的 fog 特效：{sync}"
+    )
+    assert "board.pending" in sync, "还在节点里（pending）时不铺特效"
+    fog = _function_source(board, "scriptBoardFogBlobs")
+    for needle in ("fog-layer", "fog-wash", "fog-seal", "fog-blob"):
+        assert needle in fog, f"雾层照原型 addFogBlobs：缺 {needle}：{fog}"
     # 2026-12-02：进节点拆成 fetch / apply 两段（黑场之后才 apply）；清提示那一行在 apply 里。
     enter = _function_source(board, "scriptBoardEnterNodeApply")
     assert "state.script.reachHint = null" in enter, "进下一个节点要清掉提示"
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    assert ".script-fog-layer" in style and ".script-fog-seal" in style, "雾层与雾印要有样式"
+    for needle in (".fog-layer", ".fog-blob", ".fog-wash", ".fog-seal",
+                   ".fx-label", "@keyframes fogIn", "@keyframes fogWashIn",
+                   ".edge.override.walked", "@keyframes foggedFade", ".edge.fogged.faded"):
+        assert needle in style, f"雾 / 说明签的样式要照原型（proto.css 1670–1720）：缺 {needle}"
+    assert ".script-fog-layer" not in style, "自造的雾层已整段换成原型那套，不留第二份"
+    # 2026-12-03：「被走过的路段…固定下来，不再流动」——走过的那条不许挂 edgeFlow / overrideIn。
+    walked_rule = re.search(r"\.edge\.override\.walked\s*\{([^}]*)\}", style)
+    assert walked_rule is not None, "要有 `.edge.override.walked` 这条规则"
+    assert "animation: none" in walked_rule.group(1), (
+        f"走过的路段要定住（animation: none），不许继续流动：{walked_rule.group(1)}"
+    )
+    settled_rule = re.search(r"\.edge\.override\.settled\s*\{([^}]*)\}", style)
+    assert settled_rule is not None and "animation: none" in settled_rule.group(1), (
+        "同一组里没走过去的那几条也要定住（`.edge.override.settled { animation: none }`）"
+    )
+
+
+def test_the_enso_ring_is_stamped_on_the_node_when_the_brush_lifts() -> None:
+    """2026-12-03：进节点的墨圈**落笔即留痕**——照原型 `proto.js:enterNode` 1016–1023。
+
+    原型在 `await Enso.play(...)` 之后把 `Enso.bake(84, hash, {label:"入", opacity:0.82})`
+    挂成 `.node-ring`；少了这一步，画布一撤的那 400ms（渐黑之前）节点是光的，
+    用户看到的就是「墨字圈在进入前消失」。
+
+    判据落在两处：`scriptBoardPlayEnso` 的收尾里有 stamp（`.node-ring` + 烘好的「入」圈）；
+    `scriptNodeRingUrl` 能按 `label / opacity` 烘第二种圈（走过的是「过」/0.78）。
+    """
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    play = _function_source(board, "scriptBoardPlayEnso")
+    assert '"node-ring"' in play and "scriptNodeRingUrl" in play, (
+        f"墨圈画完要把圈烙在节点上（`.node-ring`）：{play}"
+    )
+    assert '"入"' in play and "0.82" in play, (
+        f"烙的是原型那一档（朱印「入」、0.82）：{play}"
+    )
+    ring = _function_source(board, "scriptNodeRingUrl")
+    assert "label" in ring and "opacity" in ring, (
+        f"烘圈要能区分「过」/「入」两档：{ring}"
+    )
+    assert 'const text = label || "过";' in ring and "0.78" in ring, (
+        f"缺省仍是走过的那一档（「过」/0.78）：{ring}"
+    )
 
 
 def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
