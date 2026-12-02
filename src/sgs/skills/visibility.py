@@ -215,6 +215,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.qunying_niheng.shejian": {"cost": StepVisibility.PUBLIC},
     "hero.shen_ganning.jieying": {"seat": StepVisibility.PUBLIC},
     "hero.shen_ganning.poxi": {"seat": StepVisibility.PUBLIC},
+    # huangfusong 票 01 / 03：讨乱 / 整军的选项步都是**公开**的（选项 id 与文本都上屏）。
+    "hero.huangfusong.taoluan": {"choice": StepVisibility.PUBLIC},
+    "hero.huangfusong.zhengjun": {"choice": StepVisibility.PUBLIC},
     "hero.shen_lvmeng_mobile.gongxin": {"seat": StepVisibility.PUBLIC},
     "hero.shen_zhouyu_mobile.qinyin": {"option": StepVisibility.PUBLIC},
     "hero.shen_zhugeliang.dawu": {"card": StepVisibility.HIDDEN},

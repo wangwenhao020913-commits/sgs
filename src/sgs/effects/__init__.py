@@ -112,7 +112,7 @@ from .supply import (
     supply_of_action,
     supply_satisfies,
 )
-from .ops import OPS
+from .ops import DELAYED_JUDGE_AFTERS, OPS
 from .primitives import (
     DrawResult,
     EffectContext,
@@ -139,6 +139,7 @@ __all__ = (
     "EFFECTIVENESS",
     "NULLIFY_RESPONSE_CARD",
     "PEACH_RESPONSE_CARD",
+    "DELAYED_JUDGE_AFTERS",
     "OPS",
     "TARGET_FILTERS",
     "CallOp",

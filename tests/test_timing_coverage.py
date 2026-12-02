@@ -3,7 +3,7 @@
 覆盖清单 = 「时机节点 → 覆盖它的基准或用例」的映射，定义在
 ``tests/support/timing_coverage.py``。本文件把它变成判决，断言四件事：
 
-1. 清单的键集**恰等于** dispatch 白名单（64 个可从记录流观测的节点）；
+1. 清单的键集**恰等于** dispatch 白名单（65 个可从记录流观测的节点）；
 2. 清单里声明的**每一个**来源都真的 dispatch 它声称覆盖的节点（实测，不靠声明）；
 3. 所有来源的记录流并集**恰等于**白名单（既 ⊇ 也不多）；
 4. 10 个枚举位与 11 个空日志节点**一个都不出现**在任何记录流里。
@@ -27,7 +27,7 @@ from support.timing_coverage import (
 )
 
 WHITELIST = frozenset(timing.value for timing in DISPATCH_WHITELIST)
-"""64 个节点按**字符串取值**比较：与记录流里的 ``Timing`` 无关，不受 import 路径影响。"""
+"""65 个节点按**字符串取值**比较：与记录流里的 ``Timing`` 无关，不受 import 路径影响。"""
 
 
 def _collected() -> frozenset[str]:
@@ -96,6 +96,14 @@ YIJIANG2011_UNSEALED: frozenset[str] = frozenset(
 构造局面 ``position:damage-window``（合成技能 + 一条最小 DAMAGE 帧）。
 """
 
+HUANGFUSONG_UNSEALED: frozenset[str] = frozenset({Timing.JUDGE_CARD_EFFECT.value})
+"""huangfusong 票 02 的增量：L14 **新增并解封**的「判定牌生效时」（夹在改判窗口与生效后之间）。
+
+派发点 = ``steps.JUDGE_STEPS`` 的 ``judge_effective``，**惰性**（没有【讨乱】载体的对局连记录
+都不落 ⇒ 47 条标准金录像逐字节不变）。Coverage 来源 = 构造局面 ``position:judge-effective``
+（合成技能 + 一条最小 JUDGE 帧）。
+"""
+
 M2_DISPATCH_WHITELIST = frozenset(
     timing.value
     for timing in DISPATCH_WHITELIST
@@ -104,9 +112,11 @@ M2_DISPATCH_WHITELIST = frozenset(
     | FENGYUJIN_UNSEALED
     | STATE_UNSEALED
     | YIJIANG2011_UNSEALED
+    | HUANGFUSONG_UNSEALED
 )
-"""M2 的 53 个：今天的白名单减去七批解封（M3 一个 + wuming 两个 + 拼点两个 +
-拼点扣置一个 + 轮边界一个 + 状态位两个 + 票 90 的伤害帧首两个）。"""
+"""M2 的 53 个：今天的白名单减去八批解封（M3 一个 + wuming 两个 + 拼点两个 +
+拼点扣置一个 + 轮边界一个 + 状态位两个 + 票 90 的伤害帧首两个 + huangfusong 票 02 的
+判定生效时一个）。"""
 
 
 def test_the_unsealed_set_is_exactly_the_move_after_node():
@@ -126,6 +136,7 @@ def test_the_unsealed_set_is_exactly_the_move_after_node():
         - FENGYUJIN_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
+        - HUANGFUSONG_UNSEALED
     )
 
     assert m3_unsealed == {Timing.MOVE_AFTER.value}, "M3 解封的恰是 MOVE_AFTER 一个"
@@ -151,6 +162,7 @@ def test_the_wuming_unseal_adds_exactly_the_two_maxlife_increase_nodes():
         - FENGYUJIN_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
+        - HUANGFUSONG_UNSEALED
     )
 
     assert wuming_unsealed == WUMING_UNSEALED
@@ -179,6 +191,7 @@ def test_the_taocaocao_unseal_is_exactly_the_pindian_placed_node():
         - FENGYUJIN_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
+        - HUANGFUSONG_UNSEALED
     )
 
     assert taocaocao_unsealed == TAOCAOCAO_UNSEALED
@@ -246,6 +259,7 @@ def test_the_state_unseal_adds_exactly_the_two_l17_write_entry_nodes():
         - TAOCAOCAO_UNSEALED
         - FENGYUJIN_UNSEALED
         - YIJIANG2011_UNSEALED
+        - HUANGFUSONG_UNSEALED
     )
 
     assert state_unsealed == STATE_UNSEALED
@@ -260,12 +274,13 @@ def test_the_state_unseal_adds_exactly_the_two_l17_write_entry_nodes():
 
 
 def test_the_dispatch_whitelist_and_the_empty_log_nodes_restate_the_implemented_set():
-    assert len(WHITELIST) == 64, (
+    assert len(WHITELIST) == 65, (
         "M2 的 53 + M3 解封的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + huo-taishici-xunyu 票 03 的拼点二时机 + tao-caocao 票 03 的拼点扣置时机"
         " + feng-yujin 票 02 新增的 `ROUND_START`（轮边界）"
         " + chenqun-guyong 票 03 解封的 `STATE_FLIPPED` / `STATE_CHAINED`"
         " + yijiang-2011-xusheng-chunhua 票 90 解封的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
+        " + huangfusong 票 02 新增的 `JUDGE_CARD_EFFECT`"
     )
     assert len(EMPTY_LOG) == 11
     assert WHITELIST | {timing.value for timing in EMPTY_LOG} == {

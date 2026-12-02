@@ -69,6 +69,7 @@ from sgs.skills import (
     DAMAGE_POINT_KEY,
     DAMAGE_RECORDED_KEY,
     JIE_JIUYUAN_REPLACED_KEY,
+    JUDGE_TERMINATED_KEY,
     RECOVERED_AMOUNT_KEY,
     QIANXUN_PLACED_KEY,
     RejudgeOriginal,
@@ -166,7 +167,7 @@ class FrameHost(StepHost, Protocol):
 
     def move_judge_card_to_processing(self, frame: Frame) -> None: ...
 
-    def discard_judge_card(self, frame: Frame) -> None: ...
+    def discard_judge_card(self, frame: Frame, *, force: bool = False) -> None: ...
 
     def substitute_judge_card(
         self, frame: Frame, *, seat: int, new_card: CardRef, skill_id: str
@@ -217,6 +218,10 @@ class FrameHost(StepHost, Protocol):
         ...
 
     def open_skill_judgment(self, frame: Frame, subject: int, skill_id: str) -> None: ...
+
+    def terminate_judgment(self, frame: Frame) -> bool:
+        """终止**当前这次判定**（皇甫嵩【讨乱】）：返回是否真的终止了一次在飞判定。"""
+        ...
 
     def ask_selection(
         self,
@@ -2183,6 +2188,19 @@ REJUDGE_ASKED = "rejudge_asked"
 （规则 11.3）：这个名单**跨替代重开**存活，故同一座位不会因循环被问第二次。
 """
 
+JUDGE_TERMINATED = JUDGE_TERMINATED_KEY
+"""帧私有键：**这次判定已被终止**（皇甫嵩票 02；唯一写入口 = ``Engine.terminate_judgment``）。
+
+键名与技能侧的读口共用 :data:`~sgs.skills.JUDGE_TERMINATED_KEY`（一份字符串，不在两处各写）。
+
+置真之后：``judge_effective`` 早退、``judge_after_effect`` 整步不执行（「生效后」这个时点
+不存在）、``judge_finish`` 跳过后果 op（判定结果不生效）。延时锦囊的"回判定区"由
+``_turn_data["judge_terminated"]`` 另记（那一层没有帧可写）。
+"""
+
+JUDGE_EFFECTIVE_EMITTED = "judge_effective_emitted"
+"""帧私有键：``JUDGE_CARD_EFFECT`` 的时机记录已落（重入时不再重发）。"""
+
 
 def judge_before_effect(host: FrameHost, frame: Frame) -> Control:
     """改判窗口（票 11 §②）：``JUDGE_CARD_BEFORE_EFFECT`` 时点 + **循环**改判响应。
@@ -2258,24 +2276,67 @@ def _rejudge_window(host: FrameHost, frame: Frame) -> Control:
                 return control
 
 
+def judge_effective(host: FrameHost, frame: Frame) -> Control:
+    """判定牌**生效时**（L14 第 4 个时点，皇甫嵩票 02）：改判窗口关闭之后、生效之前。
+
+    **惰性派发**（同 ``STATE_FLIPPED`` / ``DAMAGE_BEFORE_START`` 的姿态）：当前局面没有
+    注册在 ``JUDGE_CARD_EFFECT`` 上的实例 ⇒ **连时机记录都不落** ⇒ 没有【讨乱】的对局
+    （含 47 条标准金录像）逐字节不变。
+
+    这一拍就是【讨乱】"当一名角色的判定牌生效时，若结果为♠，你可以**终止此次判定**"的
+    唯一入口：钩子在这条时点里调 :meth:`~sgs.engine.game.Engine.terminate_judgment`，
+    把判定帧的私有位 ``judge_terminated`` 置真 ⇒ 后续「生效后」（``judge_after_effect``）
+    与后果 op（``judge_finish`` 的 ``apply_judge_after``）都不执行。
+
+    重入：``JUDGE_EFFECTIVE_EMITTED`` 守卫（挂起后回来接着派发，不重发第二条记录）。
+    """
+    if frame.data.get(JUDGE_TERMINATED):
+        return None
+    if frame.data.get(JUDGE_EFFECTIVE_EMITTED):
+        return None
+    if not timing_hooks_present(host.state, Timing.JUDGE_CARD_EFFECT):
+        frame.data[JUDGE_EFFECTIVE_EMITTED] = True
+        return None
+    control = _emit_judge(host, frame, Timing.JUDGE_CARD_EFFECT)
+    if control is not None:
+        return control
+    frame.data[JUDGE_EFFECTIVE_EMITTED] = True
+    return None
+
+
 def judge_after_effect(host: FrameHost, frame: Frame) -> Control:
-    """判定牌生效后：结果已是帧私有 ``judge_card`` 的牌面，后果 op 在 ``judge_finish`` 读它。"""
+    """判定牌生效后：结果已是帧私有 ``judge_card`` 的牌面，后果 op 在 ``judge_finish`` 读它。
+
+    **判定被终止 ⇒ 这一步整个不存在**（用户 2026-12-02：不执行"判定生效后以及之后的所有
+    时点"）——【天妒】/【颂威】的钩子因此不触发，洛神 / 慧识 / 雷击这些靠"判定牌回写"继续
+    的技能也拿不到结果（各自按 §终止分支收尾）。
+    """
+    if frame.data.get(JUDGE_TERMINATED):
+        return None
     return _emit_judge(host, frame, Timing.JUDGE_CARD_AFTER_EFFECT)
 
 
 def judge_finish(host: FrameHost, frame: Frame) -> None:
-    """判定结算结束：判定牌入弃牌堆，**随后**调后果 op（票 10 §1 步骤 4）。"""
-    host.discard_judge_card(frame)
+    """判定结算结束：判定牌入弃牌堆，**随后**调后果 op（票 10 §1 步骤 4）。
+
+    判定被终止时后果 op 整段不调（结果不生效），判定牌照常收尾——``force=True`` 让
+    ``keep_judge_card``（【慧识】的"留在效果区"）也让位：终止后那张牌不该留在处理区。
+    """
+    terminated = bool(frame.data.get(JUDGE_TERMINATED))
+    host.discard_judge_card(frame, force=terminated)
+    if terminated:
+        return
     host.apply_judge_after(frame)
 
 
 JUDGE_STEPS = (
     Step(judge_on, Timing.JUDGE_ON),
     Step(judge_before_effect, Timing.JUDGE_CARD_BEFORE_EFFECT),
+    Step(judge_effective, Timing.JUDGE_CARD_EFFECT),
     Step(judge_after_effect, Timing.JUDGE_CARD_AFTER_EFFECT),
     Step(judge_finish, None),
 )
-"""判定帧四步；``judge_finish`` **非 dispatch**（入弃牌堆是动作，没有对应时机节点）。"""
+"""判定帧五步；``judge_finish`` **非 dispatch**（入弃牌堆是动作，没有对应时机节点）。"""
 
 
 # ---- REJUDGE 帧：改判事件（feng-zhangjiao 票 02）-----------------------------

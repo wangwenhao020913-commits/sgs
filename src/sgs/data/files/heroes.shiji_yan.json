@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "pack_id": "shiji_yan",
+  "heroes": [
+    {
+      "id": "huangfusong",
+      "name": "皇甫嵩",
+      "true_name": "皇甫嵩",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shiji-yan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "taoluan",
+          "name": "讨乱",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shiji",
+          "name": "势击",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhengjun",
+          "name": "整军",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

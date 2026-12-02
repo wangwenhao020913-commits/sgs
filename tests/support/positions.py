@@ -54,6 +54,8 @@ __all__ = [
     "lethal_play_session",
     "move_after_engine",
     "pindian_engine",
+    "judge_effective_engine",
+    "JUDGE_EFFECTIVE_SCENE_SKILL",
     "maxlife_engine",
     "round_start_engine",
     "play_phase_peach_engine",
@@ -684,6 +686,81 @@ def damage_window_engine(seed: int = 7):
             record.kind == "timing" and record.timing is Timing.DAMAGE_START
             for record in engine.records
         ), "场景没跑完 DAMAGE 帧：伤害结算开始时的时机必须真的落进记录流"
+    finally:
+        catalog_module.CATALOG = saved
+    return engine
+
+
+JUDGE_EFFECTIVE_SCENE_SKILL = "hero.fake.judge_effective"
+"""场景 14 用的合成技能 id（只活在 ``CATALOG`` 的**临时**注入里，随场景结束恢复）。"""
+
+
+def judge_effective_engine(seed: int = 7):
+    """场景 14（huangfusong 票 02）：``JUDGE_CARD_EFFECT``（判定牌**生效时**）的实测来源。
+
+    新时点的派发是**惰性**的（``timing_hooks_present`` 为假 ⇒ 连时机记录都不落，47 条
+    标准金录像因此逐字节不变）⇒ 来源必须临时注入一条挂在它上面的合成技能。做法与
+    :func:`damage_window_engine` 逐字同形（不 monkeypatch：本函数被
+    ``tests/support/timing_coverage.py`` 的 ``lru_cache`` 直接调用，故用 ``try/finally``
+    临时替换 ``CATALOG``）。
+
+    脚本：直接压一条**最小 JUDGE 帧**（被判定者 0、无后果 op）——不借任何武将技能，
+    因此不产生询问；帧跑完时记录流里含 ``JUDGE_CARD_EFFECT`` 一条。
+    """
+    from types import MappingProxyType
+
+    from sgs.effects import CarrierKind
+    from sgs.skills import Hook, SkillDef
+    from sgs.skills import catalog as catalog_module
+
+    def handler(host, frame):
+        del host
+        # 读一次帧私有：被解封的是"钩子真的能在生效时被叫醒"，不只是记录。
+        frame.data.get("judge_card")
+        return None
+
+    definition = SkillDef(
+        skill_id=JUDGE_EFFECTIVE_SCENE_SKILL,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.JUDGE_CARD_EFFECT, handler=handler),),
+    )
+    saved = catalog_module.CATALOG
+    catalog_module.CATALOG = MappingProxyType(
+        {**saved, JUDGE_EFFECTIVE_SCENE_SKILL: definition}
+    )
+    try:
+        state = build_state(
+            pack=load_content_pack(deck_profile=M1_DECK_PROFILE),
+            seats=[SeatSpec(), SeatSpec()],
+            deck=tuple(range(10)),
+            turn_seat=0,
+            phase=Phase.PREPARE,
+        )
+        engine = Engine.from_state(state, seed=seed)
+        engine.grant_skill(0, JUDGE_EFFECTIVE_SCENE_SKILL)
+        engine.push_frame(
+            FrameKind.JUDGE,
+            {
+                "subject": 0,
+                "targets": (0,),
+                "source": None,
+                "card": None,
+                "judge_card": None,
+                "use_timing": Timing.PHASE_PREPARE,
+                "after": None,
+            },
+            timing=Timing.JUDGE_ON,
+        )
+        for _ in range(50):
+            if not engine.stack:
+                break
+            assert engine.pending is None, "合成锁定技不问发动：场景不该有询问"
+            engine._step()
+        assert any(
+            record.kind == "timing" and record.timing is Timing.JUDGE_CARD_EFFECT
+            for record in engine.records
+        ), "场景没跑完 JUDGE 帧：判定牌生效时的时机必须真的落进记录流"
     finally:
         catalog_module.CATALOG = saved
     return engine

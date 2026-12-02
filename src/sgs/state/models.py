@@ -841,6 +841,16 @@ class Player(BaseModel):
     （使用 / 打出事件本身是公开记录），回放按同一批动作重新跑引擎即可重建；故 47 条金录像
     逐字节不变，``PlayerView`` / ``PlayerPublic`` 的信息通道也不变。
     """
+    zhengsu_kind: str | None = None
+    """**整肃**任务的那一项（皇甫嵩票 03；`sgs.skills.zhengsu` 的 `ZhengsuKind` 值）。
+
+    座位级、回合作用域：出牌阶段开始时挂上、`_clear_turn_effects` 在回合末一律清掉。
+    默认 ``None`` ⇒ 没有整肃的对局零影响。**不发 delta、不进记录流**（回放按同一串决策
+    重建；组件经 ``hero_tags`` 现算）；公开可见性由投影的座位标签决定。
+    """
+    zhengsu_state: int = 0
+    """整肃的**增量进度位段**（擂进的点数序列 / 变阵与鸣止的花色掩码）——布局只写在
+    :mod:`sgs.skills.zhengsu` 的模块 docstring 里，别处不解释位含义。"""
     wuyi_names: tuple[str, ...] = ()
     """【武翊】的 X：**从手牌**使用 / 打出的基本牌**牌名**（去重、整局累计；bingshi-jie 票 01）。
 

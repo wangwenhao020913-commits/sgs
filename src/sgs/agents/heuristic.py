@@ -2573,6 +2573,18 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # +X 伤害通常比摸 X 张更值（摸牌还要再转化），但 X 小时两者接近。
         "fengpo:draw": 1.0,
         "fengpo:damage": 1.6,
+        # 始计篇-严包·皇甫嵩【讨乱】（huangfusong 票 01）：两项都无代价。"获得此牌" = 一张
+        # 明牌（≈ 1.6）；"视为使用火【杀】"= 白嫖一次攻击（≈ 2.2，无距离与次数限制更高一点）。
+        "taoluan:gain": 1.6,
+        "taoluan:slash": 2.2,
+        # 皇甫嵩【整军】（huangfusong 票 03）：三项整肃「难度 / 收益」相当，给同一档分值；
+        # 两项奖励都是两牌 ≈ 两点体力的对价 → 摸两张略高（手牌即资源）。
+        "zhengjun:jinjin": 1.0,
+        "zhengjun:bianzhen": 1.0,
+        "zhengjun:mingzhi": 1.0,
+        "zhengjun:draw_two": 1.8,
+        "zhengjun:recover_one": 1.6,
+        "zhengjun:give": 1.4,
         # feng-guanyu 票 01：锋·关羽【单骑】的颜色二选一（两项都是"把整手同色牌压成一张牌"）。
         # 火【杀】带属性、还可能逼掉【闪】；【决斗】逼的是【杀】且双方轮流出——都略低于
         # 一张真牌（1.5）的"立刻兑现"档，按 1.8 / 2.0 估。
@@ -6273,6 +6285,28 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.0),
         "每回合末无代价的虚拟【决斗】（伤害 1+X）：X 高时是收割手段，X 低时略亏（反伤）"
         "⇒ 温和正分；`_constant` 不读任何字段",
+    ),
+    # 始计篇-严包·皇甫嵩（huangfusong 票 01）。
+    # 【讨乱】的"是否发动"只在 ♠ 判定生效时出现（plan 的 available 已挡花色与每回合一次）；
+    # 收益恒为正：终止判定 + 拿一张判定牌 / 白嫖一张火【杀】。两个选项的分值在
+    # `_OPTION_VALUES`（`taoluan:gain` / `taoluan:slash`）。
+    "hero.huangfusong.taoluan": (
+        _constant(2.0),
+        "♠ 判定生效时终止此次判定并二选一（获得判定牌 / 对其视为使用火【杀】）：无代价、"
+        "每回合一次，终止本身还能废掉对手的一张延时锦囊；`_constant` 不读任何字段",
+    ),
+    # 【势击】"观看其手牌并弃置其中红色牌，然后摸等量"：无代价、净换牌；代价侧是给对手
+    # 减牌（红牌通常还是【杀】/【桃】一类的实用牌）。目标手牌数读的是公开面 ⇒ 常量即可。
+    "hero.huangfusong.zhengjun": (
+        _constant(1.2),
+        "出牌阶段开始时选一项整肃，本回合弃牌阶段结束若未失败则摸两张 / 回复 1 点：无代价、"
+        "成败取决于自己这一回合的出牌，温和为正；三项任务的分值在 `_OPTION_VALUES`"
+        "（`zhengjun:jinjin` / `zhengjun:bianzhen` / `zhengjun:mingzhi`），`_constant` 不读任何字段",
+    ),
+    "hero.huangfusong.shiji": (
+        _constant(1.6),
+        "造成属性伤害后观看目标手牌、弃其全部红牌并摸等量：无代价，通常净赚一张以上；"
+        "`_constant` 不读任何字段",
     ),
     # 谋攻篇-同包·谋刘赪（mou-gong-tong 票 01）。两条技能的**触发段都是强制段**
     # （牌面无「可以」⇒ `Hook.forced`，从不进 `SKILL_ACTIVATION` 的面）⇒ 本表这两条只是

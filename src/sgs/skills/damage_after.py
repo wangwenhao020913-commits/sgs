@@ -82,6 +82,7 @@ from sgs.timing import Timing
 from .catalog import (
     MATCH_OWNER_KEY,
     SKILL_JUDGMENT_CARD_KEY,
+    judgment_terminated,
     HeroSkillDecl,
     Hook,
     SkillDef,
@@ -1438,6 +1439,11 @@ def _ganglie(host: Any, frame: Any) -> Any:
         frame.data[_GANGLIE_JUDGED_KEY] = True
         host.open_skill_judgment(frame, owner, GANGLIE_SKILL_ID)
         return "stay"
+    if judgment_terminated(frame):
+        # 判定被【讨乱】终止（皇甫嵩票 02）：结果不生效 ⇒ 不选、不造成伤害。
+        # 少了这一支，`judge_card is None` ⇒ 花色 None ⇒ 「不为红桃」成立 ⇒ 白打 1 点伤害。
+        frame.data[_GANGLIE_DONE_KEY] = True
+        return None
     if _GANGLIE_SUIT_KEY not in frame.data:
         judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
         # 同帧的布尔结果只有本技能读（判定是刚开的、没有别人写），取完即弹。
@@ -1574,6 +1580,11 @@ def _jie_ganglie(host: Any, frame: Any) -> Any:
         frame.data[judged_key] = True
         host.open_skill_judgment(frame, owner, JIE_GANGLIE)
         return "stay"
+    if judgment_terminated(frame):
+        # 判定被【讨乱】终止（皇甫嵩票 02）：结果不生效 ⇒ 既不造伤害、也不弃牌。
+        # 少了这一支，花色 None ⇒ 「不是红色」成立 ⇒ 白问一次弃牌。
+        frame.data[done_key] = True
+        return None
     if suit_key not in frame.data:
         judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
         # 同帧的布尔结果只有本技能读（判定是刚开的、没有别人写），取完即弹。

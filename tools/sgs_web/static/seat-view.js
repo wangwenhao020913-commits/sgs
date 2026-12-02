@@ -552,6 +552,9 @@ function fillHeroTags(box, player) {
     } else {
       chip.textContent = tag.label || tag.tag || "";
     }
+    // huangfusong 票 03：纯文本悬浮说明（「整肃-擂进」一类任务标签）。原生 title = 悬停即见，
+    // 不新增浮层组件；没有 description 的标签行为不变。
+    if (tag.description) chip.title = tag.description;
     if (tag.card) {
       chip.setAttribute("data-has-card", "true");
       chip.addEventListener("mouseenter", (event) => showCardPreview([tag.card], event));

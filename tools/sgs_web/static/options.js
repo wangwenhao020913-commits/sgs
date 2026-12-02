@@ -364,6 +364,17 @@ async function submitDialogChoice(pending, index, node = null) {
  * 退回旧文案「令其摸一张牌」——前端不按回合 / 使用者自己推来源。
  */
 const OPTION_LABELS = Object.freeze({
+  // 始计篇-严包·皇甫嵩（huangfusong 票 01 / 03）：讨乱的二选一、整肃三选一、整肃奖励二选一
+  // 与「不给别人奖励」的放弃项。
+  "taoluan:gain": "获得此牌",
+  "taoluan:slash": "视为使用火【杀】",
+  "zhengjun:jinjin": "擂进",
+  "zhengjun:bianzhen": "变阵",
+  "zhengjun:mingzhi": "鸣止",
+  "zhengjun:draw_two": "摸两张牌",
+  "zhengjun:recover_one": "回复 1 点体力",
+  "zhengjun:give": "令一名其他角色也获得奖励",
+  "shiji:ok": "观看完毕",
   discard_one: "弃置 1 张手牌",
   draw_one: "令其摸一张牌",
   // 界许褚【裸衣】（用户裁定）：亮出三张后的「获得 / 不获得」。

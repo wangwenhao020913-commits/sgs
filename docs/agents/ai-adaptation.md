@@ -252,7 +252,16 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
   意见"，正是 08b 票面点名的症状）。08b 的拟合只写"拟合值"那一层：`WeightTable.fit`
   **只许尾部追加**。
 - **A / C 是局面项**：只读 `query.view`，同一询问的全部候选上逐键相同 ⇒ 加进总分不改变
-  argmax。候选打分的口径是 `features.candidate_score`（逐 float 等于今天的 `Score`）。
+  argmax。**现场打分**（08b 起接线、`ai-train` 08a 起带桶）=
+  `src/sgs/agents/heuristic.py:_weighted_candidate_score` 的 `Σ 项值 × b_weight_cached(b|项名[@桶])`；
+  `features.candidate_score` 是同一算式的模块侧写法（权重全在锚上时逐 float 等于原 `Score`——
+  parity 尺子仍是它，别把它当成"现场就是这份分"）。
+- **项名是地址，只许尾部追加**：A 族锚从 `SKILL_VALUES` 派生（形状档 / 未登记落
+  `src/sgs/agents/weights.py:unregistered_anchor`），B 族的行住
+  `src/sgs/agents/weights_data.py:SHARED_B_ROWS`，**按名字寻址**。新增项名自动扩键（下一条），
+  但**改名 / 删除既有项名 = 静默丢拟合**——旧行读不到就回落 `B_ANCHOR`，没有报错、没有红灯，
+  只有决策 diff 看得见。`weights_data.py` 是 `tools/sgs_train/fit.py` 生成的文件，**不许手改**：
+  重拟合 = 新 `ai-vN` tag + `ai-versions.md` §6 台账行 + 人签。
 - **新增内容的自动面**：新 `Score.add` 项名 ⇒ 自动多一个 B 键（锚 1.0）；新 delta / 动作类
   必须先登记 `sgs.state.ENGINE_LEVEL_FACT_CLASSES`（现有纪律）⇒ 自动进 C 的键空间；新技能的
   效果编号由 `Cause` 声明派生 ⇒ A 键自动成立。**都不需要回来补表**，这也是锚"从键派生"的
@@ -269,6 +278,7 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
 | 新技能 / 新装备 | 一将一票的作者 | `tests/test_heuristic_ai.py` 的三向同步 |
 | 新选项文本 / 新的靶向座位步 | 技能票的作者 | **无**机械面（`_OPTION_VALUES` / `_HOSTILE_SEAT_STEPS` 一类分组表），靠 §1 第 2–3 条与评审 |
 | 新 `Score.add` 项名 / 新 delta 或动作类 / 新技能效果编号 | 加它的那张票（**通常不用改**） | 键空间自动扩（§3.4）：B 键随项名、C 键随 `ENGINE_LEVEL_FACT_CLASSES`、A 键随 `Cause` 的声明派生；锚从键派生，不必回来补表。**人工挑选的交互项**永远不加（C 族是机械展开） |
+| **改 / 删既有 `Score.add` 项名**（含重排：项名 = 冻结权重的地址） | 动那条打分器的票 | **无**机械面：`weights_data.py` 的旧行读不到就静默回落 `B_ANCHOR`（§3.4），只有决策 diff 与评审看得见 |
 | **池按已选收缩**的座位步（`pool(chosen)` 会变窄，如【除疠】的势力互异） | 技能票的作者 | 登记进 `src/sgs/agents/heuristic.py:_DYNAMIC_POOL_SEAT_STEPS`（键 = 步骤键）；`tests/test_ai_adaptation.py::test_every_dynamic_pool_seat_step_is_a_real_contracting_step` 逐键核"是真步骤 + 池真的随已选收窄"。**不登记**的症状不是红，而是"技能发动了、什么都没发生"（AI 交一条服务端铺不出来的集合，引擎按前缀池复核后整步取消） |
 
 ## 5 · 边界（不做什么）
@@ -278,8 +288,8 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
 - **武将牌上的牌已补进 `view`（票 27）**：张数公开（`PlayerPublic.hero_zone_count`）、牌面只给
   宿主（`PlayerView.hero_zone_cards`），两者 `exclude=True`、不进记录流；记牌读它们。这条不再是
   "已知近似"——真再加一个移出可数区域的区时，守恒量 / 未知池要同票回答，别留静默缺口。
-- **不塞进 `docs/agents/skill-authoring.md`**：那边被"硬停判据恰 13 条"钉死，且只覆盖武将技能，
-  新模式无处安放。两边的交叉点只有一行指针（`batch-ticket.md`）。
+- **不塞进 `docs/agents/skill-authoring.md`**：那份被"六问 + 硬停判据表 + 一将一票"绑着，且只覆盖
+  武将技能，新模式无处安放。两边的交叉点只有指针（`batch-ticket.md` 的「AI 打分登记」+ 本节）。
 - **不加"`SKILL_VALUES` 条目必须非零"**：不可机械判，还会误杀 0.0 的觉醒技先例。
 - **技能外观组件不进读点表（shan-baozuoci 票 05）**：`SkillDef.appearance`（闭集 `AppearanceKind`，
   本轮只有 `AVATAR`）是**技能级声明**，接入层按它派生的两份载荷都是**纯显示**——

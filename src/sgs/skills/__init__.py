@@ -82,6 +82,7 @@ from .catalog import (
     Hook,
     SUSPENDED_SKILL_KEY,
     RUNNING_SKILL_KEY,
+    JUDGE_TERMINATED_KEY,
     SKILL_JUDGMENT_CARD_KEY,
     REQUEST_WINDOW,
     RejudgeOriginal,
@@ -128,6 +129,7 @@ from .catalog import (
     seat_persistent_bonus,
     seat_persistent_modifiers,
     skill_used_this_turn,
+    judgment_terminated,
     state_change,
     step_visibility_of,
     terminate_activation_pass,
@@ -470,7 +472,9 @@ __all__ = (
     "SUSPENDED_SKILL_KEY",
     "REQUEST_WINDOW",
     "RUNNING_SKILL_KEY",
+    "JUDGE_TERMINATED_KEY",
     "SKILL_JUDGMENT_CARD_KEY",
+    "judgment_terminated",
     "SEAT_PREFIX",
     "STATE_CHANGE_KEY",
     "ActivationCandidate",
@@ -727,3 +731,19 @@ def rejudge_card_zones(state: GameState, seat: int) -> tuple[Zone, ...]:
             if zone not in zones:
                 zones.append(zone)
     return tuple(zones) or (Zone.HAND,)
+
+
+# ---------------------------------------------------------------------------
+# 整肃的座位级读口（huangfusong 票 03）
+#
+# 引擎的两个记账点（``Engine.start_use`` / ``Engine.move_in_frame``）与回合末清理**只许
+# import 本包**（`tests/test_source_discipline.py` 的"引擎侧不深入 skills 子模块"）⇒ 这三个
+# 函数在这里转出，实现住 :mod:`sgs.skills.zhengsu`。
+# ---------------------------------------------------------------------------
+from .zhengsu import (  # noqa: E402  （末尾 re-export 是刻意的）
+    clear_zhengsu as zhengsu_clear,
+    note_discard as zhengsu_note_discard,
+    note_use as zhengsu_note_use,
+)
+
+__all__ += ("zhengsu_clear", "zhengsu_note_discard", "zhengsu_note_use")

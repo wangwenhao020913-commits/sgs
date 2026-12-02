@@ -112,6 +112,7 @@ from .catalog import (
     MATCH_ACTOR_KEY,
     MATCH_OWNER_KEY,
     SKILL_JUDGMENT_CARD_KEY,
+    judgment_terminated,
     awakening_skill_awakened,
     BadgeKind,
     HeroSkillDecl,
@@ -1311,6 +1312,10 @@ def _dingpin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         host.open_skill_judgment(frame, target, DINGPIN)
         return "stay"
     if _DINGPIN_SUIT_KEY not in frame.data:
+        if judgment_terminated(frame):
+            # 判定被【讨乱】终止（皇甫嵩票 02）：结果不生效 ⇒ 三段效果全不派发。
+            frame.data[_DINGPIN_DONE_KEY] = True
+            return None
         judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
         # 同帧的布尔结果只有本技能读（判定刚开、没有别人写），取完即弹。
         frame.data.pop("skill_result", None)
@@ -8014,6 +8019,11 @@ def _huishi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             _huishi_push_judgment(host, frame, owner)
             return "stay"
         if stage == "resolve":
+            if judgment_terminated(frame):
+                # 判定被【讨乱】终止（皇甫嵩票 02）：本次判定的结果不生效——不加体力上限、
+                # 也不能拿这张牌，更不该接着问「是否把所有生效的判定牌交给一名角色」（那时
+                # 手里一张"生效的判定牌"都没有）。终止判定牌的收尾由引擎 ``force=True`` 兜住。
+                return None
             card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
             frame.data.pop("skill_result", None)  # 同帧的布尔结果只有本技能读，取完即弹
             if card is None:

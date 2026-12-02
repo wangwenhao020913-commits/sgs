@@ -43,6 +43,7 @@ from sgs.data import (
     roster_for,
 )
 from sgs.effects import (
+    DELAYED_JUDGE_AFTERS,
     OPS,
     CallOp,
     DamageNature,
@@ -243,7 +244,13 @@ from .journal import (
     wrap_delta,
 )
 from .rng import RandomSource, deck_search_stream, hero_cards_stream
-from .steps import CHAIN_TRIGGER_KEY, MAXLIFE_INCREASE, RANK_COMPARE_BOOST, build_steps
+from .steps import (
+    CHAIN_TRIGGER_KEY,
+    JUDGE_TERMINATED,
+    MAXLIFE_INCREASE,
+    RANK_COMPARE_BOOST,
+    build_steps,
+)
 from .victory import DeathFact, Side, Victory, solve_identity_outcome, solve_pve_outcome
 
 __all__ = ["DRAW_COUNT", "INITIAL_HP", "Engine", "Outcome", "instantiate_cards", "new_game"]
@@ -3012,6 +3019,9 @@ class Engine:
         # 与 `play_card` 是**互斥的两入口**，故一次动作恰好 +1；多源转化 / 纯虚拟都是
         # 一次 `start_use` ⇒ 也只 +1（用户 2026-11-14 签 Q5）。不发 delta、不进投影。
         self.state.player(source).used_or_played_ever += 1
+        # huangfusong 票 03：整肃（擂进 / 变阵）记一次**出牌阶段的使用**。只在有任务时动作
+        # （没有皇甫嵩的对局 direct-return ⇒ 零开销、零记录）。
+        self._note_zhengsu_use(source, card)
         if deal_bonus:
             self.set_wine_active(frame, source, False)
         return frame
@@ -4508,6 +4518,27 @@ class Engine:
             data["keep_judge_card"] = True
         self.push_frame(FrameKind.JUDGE, data, timing=Timing.JUDGE_ON)
 
+    def _judgment_initiator(self, frame: Frame) -> Frame | None:
+        """判定帧的**发起帧**：栈上的结算 / 钩子帧，或住在 ``_turn_data`` 的帧外阶段体帧。
+
+        两种身份来源见 :meth:`note_skill_judgment`：``activation_parent`` 命中栈上的帧；
+        否则用 ``skill_id`` 与 ``RUNNING_SKILL_KEY`` 对上不压栈的阶段体帧
+        （【洛神】/【双雄】那种"阶段体里发判定"的形状）。
+        """
+        parent_id = frame.data.get("activation_parent")
+        for candidate in reversed(self.stack.frames):
+            if candidate.frame_id == parent_id:
+                return candidate
+        skill_id = frame.data.get("skill_id")
+        for value in self._turn_data.values():
+            if (
+                isinstance(value, Frame)
+                and value.frame_id == parent_id
+                and value.data.get(RUNNING_SKILL_KEY) == skill_id
+            ):
+                return value
+        return None
+
     def note_skill_judgment(self, frame: Frame) -> None:
         """判定后果：把"红 = 成功"写回发起判定的帧（票 10 §5.3）。
 
@@ -4522,25 +4553,54 @@ class Engine:
         （:data:`~sgs.skills.RUNNING_SKILL_KEY`，派发环在调回调前写入），与判定帧自己带的
         ``skill_id`` 对照。找不到任何发起帧才抛错——那是结算栈真被破坏了。
         """
-        parent_id = frame.data.get("activation_parent")
+        parent = self._judgment_initiator(frame)
+        if parent is None:
+            raise RuntimeError(
+                f"判定发起帧 {frame.data.get('activation_parent')} 不在栈上；结算栈被破坏"
+            )
         judge_card = frame.data.get("judge_card")
-        red = judge_card is not None and color_of_suit(judge_card.suit) is Color.RED
-        for candidate in reversed(self.stack.frames):
-            if candidate.frame_id == parent_id:
-                candidate.data["skill_result"] = red
-                candidate.data[SKILL_JUDGMENT_CARD_KEY] = judge_card
-                return
-        skill_id = frame.data.get("skill_id")
-        for value in self._turn_data.values():
-            if (
-                isinstance(value, Frame)
-                and value.frame_id == parent_id
-                and value.data.get(RUNNING_SKILL_KEY) == skill_id
-            ):
-                value.data["skill_result"] = red
-                value.data[SKILL_JUDGMENT_CARD_KEY] = judge_card
-                return
-        raise RuntimeError(f"判定发起帧 {parent_id} 不在栈上；结算栈被破坏")
+        parent.data["skill_result"] = (
+            judge_card is not None and color_of_suit(judge_card.suit) is Color.RED
+        )
+        parent.data[SKILL_JUDGMENT_CARD_KEY] = judge_card
+
+    def terminate_judgment(self, frame: Frame) -> bool:
+        """**终止当前这次判定**（皇甫嵩【讨乱】，用户 2026-12-02 裁定）。
+
+        语义（规则 §3.3 L169–L174 的第三步被整段跳过）：
+
+        1. 判定帧置私有位 ``judge_terminated`` ⇒ ``judge_after_effect`` 整步不执行
+           （「判定牌生效后」这个时点不存在：天妒 / 颂威 / 洛神的续判 / 慧识 / 雷击 /
+           铁骑 全部收不到结果）；
+        2. ``judge_finish`` 跳过后果 op ⇒ **判定结果不生效**（乐不思蜀不跳阶段、闪电不
+           掉血）；判定牌照常收尾（``force=True`` 压过【慧识】的 ``keep_card``）；
+        3. **发起帧**收到 ``judge_terminated``：靠"判定牌回写"推进的技能据此干净收尾，
+           而不是把"没有判定牌"读成"没判出东西"（慧识今天会接着问一条零张牌的
+           "是否把所有生效的判定牌交给一名角色"）；
+        4. **延时锦囊**：结果不生效 + 牌**回判定区**（闪电不移动到下一个人）——
+           这一层没有帧可写，记进 ``_turn_data["judge_terminated"]``，由
+           :meth:`_finish_judge_round` 收尾。
+
+        返回 = 是否真的终止了一次在飞判定（没有在飞的判定 ⇒ ``False``，零动作）。
+        """
+        judge = next(
+            (
+                candidate
+                for candidate in reversed(self.stack.frames)
+                if candidate.kind is FrameKind.JUDGE
+            ),
+            None,
+        )
+        if judge is None or judge.data.get(JUDGE_TERMINATED):
+            return False
+        judge.data[JUDGE_TERMINATED] = True
+        if judge.data.get("after") in DELAYED_JUDGE_AFTERS:
+            self._turn_data["judge_terminated"] = True
+            return True
+        parent = self._judgment_initiator(judge)
+        if parent is not None:
+            parent.data[JUDGE_TERMINATED] = True
+        return True
 
     def rank_compare(
         self,
@@ -4714,7 +4774,7 @@ class Engine:
         )
         return "stay"
 
-    def discard_judge_card(self, frame: Frame) -> None:
+    def discard_judge_card(self, frame: Frame, *, force: bool = False) -> None:
         """判定牌 处理区 → 弃牌堆（``reason = JUDGE``、归属 = 被判定者）：判定结算结束。
 
         判定牌**已被"生效后"的效果获得**（【天妒】等）时不再入弃牌堆（规则 11.2
@@ -4722,8 +4782,12 @@ class Engine:
 
         **声明了"留在处理区"的判定**（``open_skill_judgment(..., keep_card=True)``）同样
         跳过本步：牌留在处理区（= 效果区），由发起技能在流程末尾自己搬走（shiji-zhi 票 02）。
+
+        ``force=True``（皇甫嵩票 02）：判定被**终止**时压过 ``keep_judge_card``——【慧识】
+        的"留在效果区"在终止后不该兑现（用户 2026-12-02：终止后慧识不加体力上限、也不能
+        拿这张牌）。
         """
-        if frame.data.get("keep_judge_card"):
+        if frame.data.get("keep_judge_card") and not force:
             return
         subject = frame.data["subject"]
         judge_card = frame.data["judge_card"]
@@ -4989,6 +5053,10 @@ class Engine:
             # 若回 ``"stay"``，把返回值透传出去的 op（``use_choose_target`` 一类）会认为
             # 自己还没跑完、把游标留在原处，驱动循环于是原地空转。
             return None
+        # huangfusong 票 03：整肃（鸣止）记**弃牌阶段的弃置**——来源不限（用户 2026-12-02
+        # 第 6 条），故挂在唯一的搬牌入口上，不只看"手牌上限弃牌"那一条调用点。
+        if reason is MoveReason.DISCARD and to_zone.zone is Zone.DISCARD:
+            self._note_zhengsu_discard(owner, cards)
         # **事件帧无效**（M6 票 08 的【奇才】②）：只有"装备区 → 弃牌堆"的移动才开这个
         # 接缝（"其他角色弃置你装备区里的防具牌"的唯一形状），且只在有承载帧时——帧外
         # 移动（弃牌阶段的自弃、阵亡清区）没有"其他角色"可判。票 33 起主公杀忠臣的弃置
@@ -6988,6 +7056,31 @@ class Engine:
             cards=tuple(int(card.card_id) for card in cards),
         )
 
+    def _note_zhengsu_use(self, seat: int, card: Any) -> None:
+        """整肃（擂进 / 变阵）记一次使用：**只有自己的出牌阶段**里的使用才算（票 03）。"""
+        from sgs.skills import zhengsu_note_use
+
+        player = self.state.player(seat)
+        if player.zhengsu_kind is None:
+            return
+        if self.state.phase is not Phase.PLAY or self.state.turn_seat != seat:
+            return
+        zhengsu_note_use(player, card)
+
+    def _note_zhengsu_discard(self, owner: int | None, cards: Any) -> None:
+        """整肃（鸣止）记一次弃置：只数**当前回合角色自己**在弃牌阶段里的弃置。"""
+        from sgs.skills import zhengsu_note_discard
+
+        if owner is None:
+            return
+        seat = int(owner)
+        if self.state.phase is not Phase.DISCARD or self.state.turn_seat != seat:
+            return
+        player = self.state.player(seat)
+        if player.zhengsu_kind is None:
+            return
+        zhengsu_note_discard(player, cards)
+
     def _clear_turn_effects(self) -> None:
         """回合末清理作用域 = ``TURN`` 的座位级效果（M6 票 04；票 05 补【咆哮】②、
         票 08 补手牌上限加式）。
@@ -6999,6 +7092,11 @@ class Engine:
         （:meth:`_turn_after_end`），故"本回合"的作用域不跨回合。
         """
         for player in self.state.players:
+            # huangfusong 票 03：整肃是**回合任务**，回合末一律清掉（不论结算过没有）。
+            if player.zhengsu_kind is not None:
+                from sgs.skills import zhengsu_clear
+
+                zhengsu_clear(player)
             for record in tuple(player.suppressed_skills):
                 if record.scope not in (
                     SkillSuppressionScope.TURN,
@@ -8580,6 +8678,11 @@ class Engine:
         dispatch ``RESOLVE_AFTER_END``（``actor = 该座位``、``cards = 该牌``，帧 id 沿用
         刚出栈的 RESOLVE 帧）；仍在处理区的牌按后果 op 是否**消耗**它（【闪电】命中）与
         :func:`~sgs.effects.delayed_settle_target`（【闪电】顺延 / 其余弃牌堆）决定去向。
+
+        **判定被终止**（皇甫嵩票 02）时改走去向：延时锦囊**不生效、回判定区**（``PUT``，
+        闪电不移动到下一个人），既不进弃牌堆、也不顺延。判据是
+        ``_turn_data["judge_terminated"]``——那一层没有帧可写（判定帧已出栈），
+        由 :meth:`terminate_judgment` 置位、这里取出即清。
         """
         card = self.state.card(card_id)
         self.emit_timing(
@@ -8588,8 +8691,18 @@ class Engine:
             cards=(card,),
             frame_id=self._turn_data.pop("judge_frame_id", 0),
         )
+        terminated = self._turn_data.pop("judge_terminated", False)
         consumed = self._turn_data.pop("judge_consumed", None)
         if card_id not in self.state.processing:
+            return
+        if terminated:
+            self._move_cards(
+                (card_id,),
+                to_zone=ZoneRef(Zone.JUDGE, seat),
+                reason=MoveReason.PUT,
+                owner=None,
+                actor=seat,
+            )
             return
         target = None if consumed == card_id else delayed_settle_target(self.state, card, seat)
         if target is None:

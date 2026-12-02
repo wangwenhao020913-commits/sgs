@@ -192,6 +192,18 @@ def after_lightning(host: Any, frame: Frame) -> None:
     host.consume_delayed_card(frame)
 
 
+DELAYED_JUDGE_AFTERS: frozenset[str] = frozenset(
+    {after_indulgence.__name__, after_lightning.__name__, after_supply_shortage.__name__}
+)
+"""**延时锦囊**的判定后果 op 名（皇甫嵩票 02）。
+
+判据用途只有一处：:meth:`~sgs.engine.game.Engine.terminate_judgment` 靠它区分"这次判定
+属于一张挂在判定区的延时锦囊"还是"技能自己发起的判定"——前者终止后**牌要回判定区**
+（闪电不移动到下一个人），后者把 ``judge_terminated`` 写回发起帧。三张牌一张都不能漏：
+漏一张 = 那张牌被终止判定后仍按原路径进弃牌堆 / 顺延。
+"""
+
+
 # ---------------------------------------------------------------------------
 # 普通锦囊（票 27）
 # ---------------------------------------------------------------------------

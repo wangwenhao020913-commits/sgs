@@ -21,7 +21,7 @@
 | `开发文档/04-AI与交互设计.md` §4（人类交互设计） | 动询问面 / 候选集合 / 预览。每步的可点集合由后端**现算**（`06`（§5「程序化约定与偏离一手」）的预览端点行）⇒ 声明里的 `step.pool`、`_seat_bounds`、options 回调会被**反复调用**，必须纯净、无副作用、可重入 |
 | `开发文档/06-里程碑与风险.md` §5（程序化约定与偏离一手，含 §5.9） | 动作面约定、需要牌按档逐问、无懈只问合格者、询问跳过策略、**重录纪律**——账本行也在这个节 |
 | `GLOSSARY.md` | 「需要牌档位」「只问合格者」「预发动」这些词的定义口径；读法与账本冲突时以账本为准 |
-| `docs/agents/ai-adaptation.md`（§1 checklist + 三张登记表） | 票里带来新的机制 / 动作面 / 信息通道时，先过一遍 checklist；登记表漏登的症状常常不是红，而是"技能发动了、什么都没发生" |
+| `docs/agents/ai-adaptation.md`（§1 checklist + 三张登记表 + §3.4 特征 / 权重键空间） | 票里带来新的机制 / 动作面 / 信息通道时，先过一遍 checklist；新技能的 AI 分数走**三族特征 × 版本化权重**（§3.4）：`SKILL_VALUES` 是 A 族锚、新 `Score.add` 项名自动扩 B 键、旧项名不许改。登记表漏登的症状常常不是红，而是"技能发动了、什么都没发生" |
 
 工具（默认只读）：`tools/dump_catalog.py`（形状指纹与封闭集）、`tools/similar_skills.py`（相似技能反查）、
 `tools/pool_census.py`（将池构成清单：**加武将 / 改池后先跑它**，一次列出「哪些断言写死了版本 /
@@ -176,6 +176,7 @@ bash tools/setup-dev.sh                                # 只在**新机器 / 换
 | 新机制（翻面 / 拼点 / 标记…） | 先 C1 停 → 架构缺口票 → 缺口落地那张票 | 落地后上一条自动接上；`Timing` 四轴计数由 `tests/test_timing.py` 对账 |
 | 新 UI 形态（新询问弹窗、新交互面） | 落地那张 UI 票 | 审计测试核"UI 触点表"引用的符号在 `tools/sgs_web/static/*.js` 里存在 |
 | 新**装载点 / 登记面**（声明级 `SkillDef.flow`、`register_activation`、`ACTIVATIONS` 这类"技能怎么被挂进引擎"的公共件） | 落地那张**框架**票 | 机械检查只覆盖"文档点名的 `文件:符号` 真的存在"（`tests/test_skill_authoring_docs.py`）；**"该不该有这一行"是判断题**，由评审的 Standards 轴 enforce——票 20 的 `SkillDef.flow` 就是漏在这里被评审抓到的 |
+| 票面的 **AI 打分登记**（打分档 / 锚 / 新 `Score.add` 项名） | 写技能票的人（`batch-ticket.md` 的「AI 打分登记」一节） | 机械面 = `tests/test_heuristic_ai.py` 的三向同步（漏条目即红）+ `tests/test_ai_features.py` 的键空间 / 锚 / 尾部追加；**票面缺这一节**只有评审抓得住 |
 | 新账本裁定 | **用户** | 账本行由用户签；本流程只提案 |
 | 本文件（`skill-authoring.md`）的**读单 / §6 自身体检 / §4 停手表**有改动 | 改这份文档的人 | 入口 skill `skills/hero-skill/SKILL.md` 的 § 锚点必须跟着动；`tests/test_skill_authoring_docs.py` 核锚点存在（仓内那份缺席即红；本机安装副本的装法见 `diy-heroes.md` 的「装 skill」表） |
 

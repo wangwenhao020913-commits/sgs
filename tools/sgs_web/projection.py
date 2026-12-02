@@ -1875,11 +1875,35 @@ def _yiyun_suppress_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return None
 
 
+def _zhengjun_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """皇甫嵩【整军】的「整肃-擂进」标签（huangfusong 票 03，用户 2026-12-02 点名）。
+
+    标签文本 = ``整肃-<任务名>``；``description`` 是该任务的**规则效果**（tips 的对应那一句，
+    括号里的用户说明不上界面）。任务不在（没发动 / 已结算 / 回合末清掉）⇒ 不画。
+
+    可见性 = **公开**：整肃是"派发的任务"，桌上看得见；载荷只带 ``label`` 与纯文本
+    ``description``，不带牌面、不进记录流。
+    """
+    player = state.player(seat)
+    kind = getattr(player, "zhengsu_kind", None)
+    if kind is None:
+        return None
+    from sgs.skills.zhengsu import ZHENGSU_DESCRIPTIONS, ZHENGSU_LABELS
+
+    return {
+        "tag": "zhengsu",
+        "label": ZHENGSU_LABELS.get(kind, "整肃"),
+        "description": ZHENGSU_DESCRIPTIONS.get(kind, ""),
+    }
+
+
 BADGE_PROVIDERS: Mapping[
     str, tuple[tuple[BadgeScope, Callable[[Any, int], dict[str, Any] | None]], ...]
 ] = MappingProxyType(
     {
         # 标准 / 界【裸衣】两版是**同一种事实的两种字段**（作用域不同）⇒ 同一个构造器。
+        # huangfusong 票 03：皇甫嵩【整军】的「整肃-擂进」标签（用户 2026-12-02 第 2 条）。
+        "hero.huangfusong.zhengjun": ((BadgeScope.SELF, _zhengjun_badge),),
         "hero.xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         "hero.jie_xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         # 【勤政】恒显（含 X = 0）：读整局张数，没有"值不存在"的形态。
@@ -1988,7 +2012,9 @@ def seat_hero_tags(
        一次 ``resolve_instances``，不按座位重解。不传就现算一份（直接调用本函数的人得到
        同样的结果，只是多解析一次）。
 
-    标签只带 ``tag`` / ``label``（需要逐段上色时另带 ``parts``），不把效果文案抄到每张牌上。
+    标签只带 ``tag`` / ``label``（需要逐段上色时另带 ``parts``，需要悬浮说明时另带纯文本
+    ``description``——huangfusong 票 03 的「整肃-擂进」是第一位消费者），不把效果文案抄到
+    每张牌上。
     """
     player = state.player(seat)
     tags: list[dict[str, Any]] = []

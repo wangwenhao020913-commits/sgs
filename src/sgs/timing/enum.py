@@ -162,10 +162,14 @@ class Timing(str, Enum):
     DEATH_ON = ("DEATH_ON", 13, 4)
     DEATH_AFTER = ("DEATH_AFTER", 13, 5)
 
-    # ---- L14 判定事件（只留枚举位）-------------------------------------------
+    # ---- L14 判定事件 --------------------------------------------------------
+    # 四时机 = 规则 §3.3 L169–L174 的四步：亮出 / **生效前**（改判窗口）/ **生效时**
+    # （huangfusong 票 02：【讨乱】的"终止此次判定"就发生在这里）/ **生效后**（天妒、
+    # 洛神续判、慧识、雷击这些"读结果"的效果）。
     JUDGE_ON = ("JUDGE_ON", 14, 1)
     JUDGE_CARD_BEFORE_EFFECT = ("JUDGE_CARD_BEFORE_EFFECT", 14, 2)
-    JUDGE_CARD_AFTER_EFFECT = ("JUDGE_CARD_AFTER_EFFECT", 14, 3)
+    JUDGE_CARD_EFFECT = ("JUDGE_CARD_EFFECT", 14, 3)
+    JUDGE_CARD_AFTER_EFFECT = ("JUDGE_CARD_AFTER_EFFECT", 14, 4)
 
     # ---- L15 拼点事件 --------------------------------------------------------
     RANK_COMPARE_ON = ("RANK_COMPARE_ON", 15, 1)
@@ -267,9 +271,11 @@ IMPLEMENTED: tuple[Timing, ...] = (
     Timing.DEATH_REVEAL_IDENTITY_AFTER,
     Timing.DEATH_ON,
     Timing.DEATH_AFTER,
-    # L14：判定三时机（票 26 起 JUDGE 帧在 PHASE_JUDGE 体内 dispatch）
+    # L14：判定四时机（票 26 起 JUDGE 帧在 PHASE_JUDGE 体内 dispatch；huangfusong 票 02
+    # 追加 `JUDGE_CARD_EFFECT` = 「判定牌生效时」，惰性派发 ⇒ 无载体零记录）
     Timing.JUDGE_ON,
     Timing.JUDGE_CARD_BEFORE_EFFECT,
+    Timing.JUDGE_CARD_EFFECT,
     Timing.JUDGE_CARD_AFTER_EFFECT,
     # L15：拼点三时机（huo-taishici-xunyu 票 03 解封前两个；tao-caocao 票 03 追加
     # ``RANK_COMPARE_PLACED`` = 拼点牌扣置后、亮出前——规则 12.3 L1337–L1340 的
@@ -286,8 +292,14 @@ IMPLEMENTED: tuple[Timing, ...] = (
 )
 """已实现类（M2 定格 64 + M3 解封 1 + wuming 票 04 解封 2 + huo-taishici-xunyu 票 03 解封 2
 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1 + chenqun-guyong 票 03 解封 2
-+ yijiang-2011-xusheng-chunhua 票 90 解封 2 = 75）：
++ yijiang-2011-xusheng-chunhua 票 90 解封 2 + huangfusong 票 02 新增 1 = 76）：
 流程真的会走到（允许空实现 / 空日志）。
+
+huangfusong 票 02 的增量是 L14 的 **``JUDGE_CARD_EFFECT``（判定牌生效时）**：它夹在改判
+窗口（``JUDGE_CARD_BEFORE_EFFECT``）与"生效后"之间，是【讨乱】"终止此次判定"的唯一落点。
+派发**惰性**（``timing_hooks_present`` 为假 ⇒ 连时机记录都不落）⇒ 没有【讨乱】实例的对局
+（含 47 条标准金录像）逐字节不变；「终止」由 :meth:`~sgs.engine.game.Engine.terminate_judgment`
+落 JUDGE 帧的私有位，后续「生效后」整段不执行。
 
 M3 的增量只有 :attr:`Timing.MOVE_AFTER` 一个（票 07 / ADR-010 的不对称解封）：它在
 :meth:`~sgs.engine.game.Engine.move_in_frame` 这个**唯一移动入口**里内联派发，且只在
@@ -325,7 +337,7 @@ ENUM_ONLY: tuple[Timing, ...] = tuple(
 )
 """只留枚举位类（M2 定格 19 − M3 解封 1 − wuming 票 04 解封 2 − huo-taishici-xunyu 票 03
 解封 2 − tao-caocao 票 03 解封 1 + 该票新增 1 个 − chenqun-guyong 票 03 解封 2
-− yijiang-2011-xusheng-chunhua 票 90 解封 2 = 10）：
+− yijiang-2011-xusheng-chunhua 票 90 解封 2 − huangfusong 票 02 解封 1 = 9）：
 不 dispatch（遍历 ``Timing`` 保证顺序确定）。
 
 M3 只从中移走 :attr:`Timing.MOVE_AFTER` 一个（票 07）；wuming 票 04 再移走
@@ -373,10 +385,10 @@ DISPATCH_WHITELIST: tuple[Timing, ...] = tuple(
 )
 """**dispatch 白名单**（M2 定格 53 + M3 解封 1 + wuming 票 04 解封 2
 + huo-taishici-xunyu 票 03 解封 2 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1
-+ chenqun-guyong 票 03 解封 2 + yijiang-2011-xusheng-chunhua 票 90 解封 2 = 64）：真的会
-dispatch、可在记录流里观测的节点。
++ chenqun-guyong 票 03 解封 2 + yijiang-2011-xusheng-chunhua 票 90 解封 2
++ huangfusong 票 02 新增 1 = 65）：真的会 dispatch、可在记录流里观测的节点。
 
-= 75 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
+= 76 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
 （``tests/support/timing_coverage.py``）的键集必须**恰等于**本集合，且每个节点都要在
 它声明的基准 / 用例产出的记录流里实测出现。
 """

@@ -521,7 +521,8 @@ class BadgeKind(str, Enum):
     **互不替代**：弹窗类要富数据与交互、且可以是自见信息；小窗口类只画一个字面量、公开、
     无交互，且可以画在**别人的座位**上（【雄乱】/【义绝】/【铁骑】画在目标身上）。
 
-    ``WINDOW`` 是本轮唯一的成员。加成员必须**同票**交齐三件事（与 ``AppearanceKind``
+    ``WINDOW`` 与 ``ZHENGSU``（皇甫嵩【整军】的「整肃-擂进」标签，huangfusong 票 03）
+    是本轮的两个成员。加成员必须**同票**交齐三件事（与 ``AppearanceKind``
     同一姿态）：
 
     1. `sgs_web.projection.BADGE_PROVIDERS` 里为**每条声明了该 kind 的技能**登记一个数据
@@ -537,6 +538,7 @@ class BadgeKind(str, Enum):
     """
 
     WINDOW = "window"
+    ZHENGSU = "zhengsu"
 
 
 class BadgeScope(str, Enum):
@@ -2122,6 +2124,25 @@ SKILL_JUDGMENT_CARD_KEY = "skill_judgment_card"
 再带上判定牌。帧私有数据不进记录流，既有基准逐字节不受影响；读它的技能用后即弹掉，
 避免随 ``dict(frame.data)`` 流进子帧被别的窗口误读。
 """
+
+
+JUDGE_TERMINATED_KEY = "judge_terminated"
+"""帧私有槽名：**这次判定已被终止**（皇甫嵩票 02；写入口 = ``Engine.terminate_judgment``）。
+
+它落在**判定帧**（``judge_after_effect`` / 后果 op 的守门）与**发起帧**（技能侧的收尾分支）
+两处。技能读 :func:`judgment_terminated` 而不是直接读键：终止后「判定牌回写」
+（:data:`SKILL_JUDGMENT_CARD_KEY` / ``skill_result``）**根本不发生**，只看"有没有判定牌"
+会把终止读成"没判出东西"（【慧识】会接着问一条零张牌的"是否把所有生效的判定牌交给一名
+角色"）。
+"""
+
+
+def judgment_terminated(frame: Any) -> bool:
+    """本帧发起的判定是否被终止（终止 ⇒ 不读结果、直接收尾）。
+
+    读点只有"发起帧"一侧：判定帧自己的终止位由引擎的判定步骤消费，技能拿不到判定帧。
+    """
+    return bool(frame.data.get(JUDGE_TERMINATED_KEY))
 
 
 STATE_CHANGE_KEY = "state_change"
@@ -5475,6 +5496,10 @@ from .hero_qunying import (  # noqa: E402  （末尾 import 是刻意的）
     qunying_activation_plans,
     qunying_skill_definitions,
 )
+from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
+    huangfusong_activation_plans,
+    huangfusong_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -5513,6 +5538,7 @@ ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], Activ
             **lord_request_activation_plans(),
             **limits_activation_plans(),
             **qunying_activation_plans(),
+            **huangfusong_activation_plans(),
         }
     )
 )
@@ -5576,6 +5602,7 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *yijiang_2011_skill_definitions(),
             *mou_gong_tong_skill_definitions(),
             *qunying_skill_definitions(),
+            *huangfusong_skill_definitions(),
         )
     }
 )

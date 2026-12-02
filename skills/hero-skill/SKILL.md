@@ -16,7 +16,7 @@ docs/agents/skill-authoring.md
 `batch-ticket.md`）和另外四份非技能文档（`开发文档/04` §4、`开发文档/06` §5、
 `GLOSSARY.md`、`docs/agents/ai-adaptation.md`）交给你。**不要凭本文件动工。**
 
-四条不可省（细则仍以文档为准）：
+五条不可省（细则仍以文档为准）：
 
 1. **开工 = 写 `src/` 或 `tests/` 的第一个字节。** 六问产出不是许可：把规范压成票面的
    `### 询问剧本` 交给我，**结束本轮等一句「同意」**（`skill-authoring.md` §2.1）。
@@ -29,5 +29,13 @@ docs/agents/skill-authoring.md
    **验收通过之前不提交、不跑全量**；通过之后一次性提交，提交时 hook 跑引擎票档。
    不跑 `smoke-web` / `precommit-screen` / 截图当验收（用户 2026-12-02 裁定 R1 / R3 / R5）；
    需要具体局面时用 `tools/serve-position.py` 注入（我点名才用）。
+5. **AI 打分是拟合出来的，别照老印象写。** 新技能的分 = `Score.add` 分项 × **版本化权重**
+   （`src/sgs/agents/weights_data.py`，现打 `ai-v14`）；0 样本的键读**锚**——常量档取
+   `src/sgs/agents/heuristic.py:SKILL_VALUES` 的手写值，形状档落
+   `src/sgs/agents/weights.py:unregistered_anchor`（常量档众数，今天 2.0）。三条硬约束：
+   ① `SKILL_VALUES` 条目仍必填（它就是 A 族锚）；② 既有 `Score.add` 项名**只许新增、不许
+   改名**（项名 = 冻结权重表的地址，改了静默丢拟合、没红灯）；③ `weights_data.py` 是
+   `tools/sgs_train/fit.py` 生成的文件，重拟合要我签。口径在
+   `docs/agents/ai-adaptation.md` §3.4。
 
 自身体检与门禁节奏照 `skill-authoring.md` §6 / §3 跑，本文件不重抄。

@@ -121,6 +121,9 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.huangfusong.shiji": {"enabled": true, "rarity": "common"},
+    "hero.huangfusong.taoluan": {"enabled": true, "rarity": "common"},
+    "hero.huangfusong.zhengjun": {"enabled": true, "rarity": "common"},
     "hero.huanggai.kurou": {
       "enabled": true,
       "rarity": "common"

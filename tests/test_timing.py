@@ -92,8 +92,8 @@ PACK = load_content_pack(deck_profile="basic_53")
 """合成技能 / 构造局面用最小牌堆档（与其它构造局面单测同一档）。"""
 
 
-def test_enum_has_exactly_85_nodes():
-    assert len(Timing) == 85
+def test_enum_has_exactly_86_nodes():
+    assert len(Timing) == 86
 
 
 def test_value_is_the_bare_identifier_so_layer_never_lands_on_disk():
@@ -111,13 +111,14 @@ def test_implemented_and_enum_only_partition_the_whole_table():
     implemented = set(IMPLEMENTED)
     enum_only = set(ENUM_ONLY)
 
-    assert len(implemented) == 75, (
+    assert len(implemented) == 76, (
         "M2 已实现类 64 + M3 解封的 1 个（票 07）+ wuming 票 04 解封的 2 个"
         " + huo-taishici-xunyu 票 03 解封的拼点二时机"
         " + tao-caocao 票 03 解封的 `RANK_COMPARE_PLACED`"
         " + feng-yujin 票 02 新增的 `ROUND_START`"
         " + chenqun-guyong 票 03 解封的 `STATE_FLIPPED` / `STATE_CHAINED`"
         " + yijiang-2011-xusheng-chunhua 票 90 解封的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
+        " + huangfusong 票 02 新增的 `JUDGE_CARD_EFFECT`"
     )
     assert len(enum_only) == 10, (
         "枚举位 19 − M3 的 `MOVE_AFTER` − wuming 票 04 的加体力上限二时机"
@@ -125,6 +126,7 @@ def test_implemented_and_enum_only_partition_the_whole_table():
         "（feng-yujin 票 02 的 `ROUND_START` 是新成员、直接进已实现类）"
         " − chenqun-guyong 票 03 的状态位二时机"
         " − yijiang-2011-xusheng-chunhua 票 90 的 L7 帧首二时机"
+        " − huangfusong 票 02 解封的 `JUDGE_CARD_EFFECT`"
     )
     assert implemented | enum_only == set(Timing)
     assert implemented & enum_only == set()
@@ -134,16 +136,17 @@ def test_the_dispatch_whitelist_and_empty_log_nodes_partition_the_implemented_se
     dispatch = set(DISPATCH_WHITELIST)
     empty_log = set(EMPTY_LOG)
 
-    assert len(dispatch) == 64, (
+    assert len(dispatch) == 65, (
         "M2 dispatch 白名单 53 + M3 的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + 票 03 的拼点二时机 + tao-caocao 票 03 的 `RANK_COMPARE_PLACED`"
         " + feng-yujin 票 02 的 `ROUND_START`"
         " + chenqun-guyong 票 03 的 `STATE_FLIPPED` / `STATE_CHAINED`"
         " + yijiang-2011-xusheng-chunhua 票 90 的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
+        " + huangfusong 票 02 的 `JUDGE_CARD_EFFECT`"
     )
     assert len(empty_log) == 11, "空日志 L2 节点恰 11 个"
     assert dispatch.isdisjoint(empty_log)
-    assert dispatch | empty_log == set(IMPLEMENTED), "64 + 11 复原 75 个已实现类"
+    assert dispatch | empty_log == set(IMPLEMENTED), "65 + 11 复原 76 个已实现类"
     assert dispatch | empty_log | set(ENUM_ONLY) == set(Timing)
 
 

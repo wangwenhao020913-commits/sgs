@@ -55,6 +55,7 @@ from sgs.timing import Timing
 from .positions import (
     damage_window_engine,
     maxlife_engine,
+    judge_effective_engine,
     move_after_engine,
     pindian_engine,
     play_phase_peach_engine,
@@ -78,6 +79,9 @@ DAMAGE_WINDOW_SCENE = "position:damage-window"
 ``DAMAGE_START``）的惰性派发（合成技能 + 一条最小 DAMAGE 帧）。"""
 STATE_SCENE = "position:state"
 """chenqun-guyong 票 03（W2）：状态位写入口的惰性派发（合成技能 + 三个真实写入）。"""
+JUDGE_EFFECTIVE_SCENE = "position:judge-effective"
+"""huangfusong 票 02：L14 第四时机 ``JUDGE_CARD_EFFECT``（判定牌**生效时**）的惰性派发
+（合成技能 + 一条最小 JUDGE 帧）。"""
 
 
 def _baseline(slug: str) -> str:
@@ -160,6 +164,9 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.PLAY_ON_PLAY: (B31,),
     Timing.JUDGE_ON: (B14,),
     Timing.JUDGE_CARD_BEFORE_EFFECT: (B14,),
+    # huangfusong 票 02：生效时是**惰性**派发（无【讨乱】载体 ⇒ 一条都不落），故来源只能是
+    # 构造局面（合成技能 + 最小 JUDGE 帧）。
+    Timing.JUDGE_CARD_EFFECT: (JUDGE_EFFECTIVE_SCENE,),
     Timing.JUDGE_CARD_AFTER_EFFECT: (B14,),
     # ---- L16 牌移动：票 07 解封的 `MOVE_AFTER`，来源是 D 族的构造局面单测 ----
     Timing.MOVE_AFTER: (MOVE_AFTER_SCENE,),
@@ -174,7 +181,7 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.STATE_FLIPPED: (STATE_SCENE,),
     Timing.STATE_CHAINED: (STATE_SCENE,),
 }
-"""64 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
+"""65 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
 
 
 @lru_cache(maxsize=None)
@@ -199,6 +206,8 @@ def stream_records(source_id: str):
         return state_engine().records
     if source_id == DAMAGE_WINDOW_SCENE:
         return damage_window_engine().records
+    if source_id == JUDGE_EFFECTIVE_SCENE:
+        return judge_effective_engine().records
     raise KeyError(f"未知的覆盖来源：{source_id!r}")
 
 
