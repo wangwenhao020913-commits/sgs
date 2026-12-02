@@ -630,5 +630,16 @@
       "when": {"flags": [], "not_flags": [], "morale_min": 3},
       "scale": {"hp": [0, 0], "draw": [1, 1], "slash": [0, 0]}
     }
+  ],
+  "tag_rules": [
+    {
+      "id": "tag.village_helped",
+      "tag": "flag.village_helped",
+      "name": "扶危济困",
+      "text": "你帮残破的村庄修了寨。",
+      "triggers": [
+        {"on": "shop", "effects": []}
+      ]
+    }
   ]
 }
