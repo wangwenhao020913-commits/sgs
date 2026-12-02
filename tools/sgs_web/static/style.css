@@ -285,6 +285,8 @@ body {
  * 提到 `:root` 会让画布拿到视口口径——这正是本票要消灭的那个偏差）。
  * 票 06 的技能浮层与面板窗同姿态：住在所有 `<main>` 之外，也自带 `--dsu`（见 `.skilltip`）。 */
 .design-canvas, .script-confirm, .skilltip {
+  /* 原型 `--f10`（proto.css 60）：悬停纸签的 `.nc-kind` / `.nc-foot` 读它，本仓此前没有这一档。 */
+  --f10: max(9px, calc(10 * var(--dsu)));
   --f11: max(10px, calc(11 * var(--dsu)));
   --f12: max(10px, calc(12 * var(--dsu)));
   --f13: max(11px, calc(13 * var(--dsu)));
@@ -2802,7 +2804,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-legend-item[data-room-kind="unknown"] { border-left-color: #7b7266; }
 /* 精英战节点：图标深红（spec §1 的"深红色图例"落到节点上；状态色的底色 / 边框照旧）。 */
 .script-node[data-room-kind="elite"] .script-node-icon { color: #8b1a1a; }
-#script-node-card-meta[data-room-kind="elite"] { color: #8b1a1a; font-weight: 600; }
 /* 编辑器右键连线的第一击：起点格一圈深红虚框（半条边的可视回执）。 */
 .script-node.edge-pick { outline: 2px dashed #8b1a1a; outline-offset: 2px; border-radius: 12px; }
 /* 编辑器：旧用户库的修复出口（红字那行下面一条提示 + 一颗键，M8 spec §11）。 */
@@ -2815,21 +2816,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-node-button.st-closed { background: #f3dede; border-color: #9d4a4a; opacity: .72; }
 .script-node-button.st-blocked { background: #efeee9; border-color: #d5cfc4; color: #9a9188; }
 .script-node-button[disabled] { cursor: default; }
-/* 悬浮关卡信息卡：贴在被悬停节点的侧边（渲染器给 left / top），层级在节点之上。 */
-.script-node-card {
-  position: absolute; z-index: 5; width: 360px; max-height: 380px; overflow: auto;
-  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-  padding: 10px 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .16);
-}
-.script-node-card h3 { margin: 0 0 4px; font-size: 15px; }
-.script-node-card p { margin: 4px 0; }
-.script-card-seats, .script-card-enemies, .script-card-options { margin: 6px 0; }
-.script-card-seat { font-size: 12px; padding: 1px 0; }
-.script-card-seat[data-side="ally"] { color: #2f6b2f; }
-.script-card-seat[data-side="enemy"] { color: #8d3a3a; }
-.script-card-enemy { font-size: 12px; padding: 3px 0; border-top: 1px dashed var(--line); }
-.script-card-line { font-size: 12px; }
-.script-card-option { font-size: 12px; padding: 1px 0; }
 
 /* ---------------------------------------------------------------------------
  * M7 票 22：整备面（24 格 = 3×8 / 出战槽 / 遗物栏 / 铜钱）+ 当前节点的面（事件 / 商店 /
@@ -3827,10 +3813,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
     linear-gradient(90deg, rgba(80, 60, 30, .16), transparent 12%, transparent 88%, rgba(80, 60, 30, .16));
   mix-blend-mode: multiply;
 }
-/* 拖拽层必须在纸内、节点层之下（否则它盖住节点，悬停 / 点击全被它吃掉）。 */
-.script-paper-grab { position: absolute; inset: 0; z-index: 1; cursor: grab; touch-action: none; }
-.script-paper-grab:active,
-.script-paper.is-dragging .script-paper-grab { cursor: grabbing; }
+/* 拖拽层必须在纸内、节点层之下（否则它盖住节点，悬停 / 点击全被它吃掉）。
+ * 类名照原型 `.map-grab`（proto.css 542）；`touch-action: none` 是本仓触屏那一手。 */
+.map-grab { position: absolute; inset: 0; z-index: 1; cursor: grab; touch-action: none; }
+.map-grab:active,
+.script-paper.is-dragging .map-grab { cursor: grabbing; }
 
 /* 纸首：剧本名 / 大节 / 进度（原型 `.paper-head`，proto.css 340）。
  * 左右内缩 = `--edge`（原型由 `layoutMap` 算出来写到纸上：纸宽 7.2% + 34dsu），
@@ -3880,10 +3867,12 @@ button.avatar-skill:hover { border-color: var(--accent); }
  * 原型用 `<b>` + `<br>`；本仓的烟测标签白名单不认它们，故换成这两个 span（视觉同一档）。 */
 .script-map-hint .hint-strong { color: #4a3c28; font-weight: 600; }
 .script-map-hint .hint-line { display: block; }
-.script-map-vignette {
+/* 舞台暗角：照原型 `.map-vignette`（proto.css 536–540）整段。
+ * **不吃指针**：暗角铺满舞台，吃了指针就点不到节点、拖不动纸。 */
+.map-vignette {
   position: absolute; inset: 0; pointer-events: none; z-index: 8;
-  box-shadow: inset 0 0 calc(42 * var(--dsu)) rgba(0, 0, 0, .42);
-  background: linear-gradient(90deg, rgba(0, 0, 0, .26), transparent 4%, transparent 96%, rgba(0, 0, 0, .26));
+  box-shadow: inset 0 0 calc(42 * var(--dsu)) rgba(0,0,0,.42);
+  background: linear-gradient(90deg, rgba(0,0,0,.26), transparent 4%, transparent 96%, rgba(0,0,0,.26));
 }
 
 /* 图例（M8 票 09 + 2026-12-02）：五类房型 + 状态点，照原型那张纸角小签。 */
@@ -3932,7 +3921,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-legend-state[data-state="fog"]::before { border-color: #6a6c70; background: #b9bcbf; }
 
 /* --- 节点图 ------------------------------------------------------------- */
-/* 图层本身**不吃指针**：空白区的按住拖动要落到下面的 `.script-paper-grab`（原型踩过：
+/* 图层本身**不吃指针**：空白区的按住拖动要落到下面的 `.map-grab`（原型踩过：
  * 整层吃指针 ⇒ 地图拖不动）。节点盒子自己 pointer-events: auto 收回点击 / 悬停。
  * **不写 z-index**：原型里 `.edge-layer`（2）/ `.fog-layer`（3）/ `.node-layer`（4）是纸的
  * 三个兄弟，雾正好夹在连线与节点之间；这里若给容器一个 2 就把它变成层叠上下文，
@@ -3959,7 +3948,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-icon-boss { color: #c62828; }
 /* 精英战节点：图标深红（spec §1 的"深红色图例"落到节点上）。 */
 .script-node[data-room-kind="elite"] .script-node-icon { color: #8b1a1a; }
-#script-node-card-meta[data-room-kind="elite"] { color: #8b1a1a; font-weight: 600; }
 /* 编辑器右键连线的第一击：起点格一圈深红虚框（半条边的可视回执）。 */
 .script-node.edge-pick { outline: 2px dashed #8b1a1a; outline-offset: 2px; border-radius: 12px; }
 .script-editor-recover { margin: 4px 0 6px; }
@@ -4214,21 +4202,47 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .node-state-closed { opacity: .6; }
 .node-state-closed .node-icon { opacity: .45; }
 
-/* 悬停卡：纸签（258dsu、贴边翻转由 JS 给位置）。 */
-.script-node-card {
+/* 悬停纸签：照原型 `proto.css` 508–534 整段（`.node-card` / `::before` / `.nc-*`）。
+ * 位置由 `script-board.js:scriptBoardHover` 用原型的同一手算（258dsu、贴边翻转、上下夹紧）。 */
+.node-card {
   position: absolute; z-index: 30; width: calc(258 * var(--dsu));
   padding: calc(10 * var(--dsu)) calc(13 * var(--dsu)) calc(9 * var(--dsu));
   background: linear-gradient(180deg, #fdf7e9, #f0e5cc);
   border: 1px solid #c3b18c; border-radius: calc(2 * var(--dsu));
   box-shadow: 0 calc(10 * var(--dsu)) calc(26 * var(--dsu)) rgba(30, 22, 12, .4);
-  transform: rotate(-.5deg); pointer-events: none; color: #2c2418;
+  transform: rotate(-.5deg);
+  pointer-events: none;
+  color: #2c2418;
 }
-.script-node-card h3 {
+.node-card::before {
+  content: ""; position: absolute; left: 50%; top: calc(-9 * var(--dsu)); transform: translateX(-50%);
+  width: calc(34 * var(--dsu)); height: calc(14 * var(--dsu));
+  background: rgba(214, 198, 160, .75); border: 1px solid rgba(150, 128, 88, .35);
+  transform: translateX(-50%) rotate(-2deg);
+}
+.nc-kind { font-size: var(--f10); letter-spacing: calc(1 * var(--dsu)); color: #8a6a2f; }
+.nc-kind[data-kind="elite"] { color: #7d1f16; }
+.nc-kind[data-kind="boss"] { color: #a01d16; }
+.node-card h3 {
   margin: calc(2 * var(--dsu)) 0 calc(4 * var(--dsu));
-  font-family: var(--font-kai, "KaiTi", serif); font-size: max(12px, calc(17 * var(--dsu)));
-  letter-spacing: calc(1 * var(--dsu));
+  font-family: var(--font-kai, "KaiTi", serif);
+  font-size: var(--f17); letter-spacing: calc(1 * var(--dsu));
 }
-.script-node-card p { margin: calc(3 * var(--dsu)) 0; font-size: max(9px, calc(11 * var(--dsu))); }
+.nc-flavor { margin: 0 0 calc(6 * var(--dsu)); font-size: var(--f11); line-height: 1.55; color: #6a5c47; }
+.nc-enemies {
+  list-style: none; margin: 0 0 calc(6 * var(--dsu));
+  padding: calc(4 * var(--dsu)) 0 0; border-top: 1px dashed rgba(140, 112, 70, .35);
+}
+.nc-enemies li {
+  display: flex; justify-content: space-between;
+  font-size: var(--f11); color: #4a3c28; padding: calc(1 * var(--dsu)) 0;
+}
+.nc-enemies em { font-style: normal; color: #8a6a2f; }
+.nc-foot {
+  font-size: var(--f10); color: #8a7a5e;
+  border-top: 1px solid rgba(140, 112, 70, .2); padding-top: calc(4 * var(--dsu));
+}
+.nc-foot b { color: var(--seal); font-weight: 600; }
 /* ==========================================================================
  * 剧本棋盘页版式 = 手卷地图（弹性）+ 战备右栏（定宽 390dsu）
  *
@@ -4450,24 +4464,29 @@ button.avatar-skill:hover { border-color: var(--accent); }
 @keyframes scriptToastIn { from { opacity: 0; transform: translateY(6px); } }
 @keyframes scriptToastOut { to { opacity: 0; transform: translateY(-4px); } }
 
-/* 进节点的「入」纸签（原型 `.map-enter-label`）：墨圈正中落一枚纸签，写着节点名。 */
-.script-map-enter-label {
-  position: absolute; z-index: 40; transform: translate(-50%, -50%);
-  display: flex; align-items: center; gap: calc(6 * var(--dsu));
-  padding: calc(3 * var(--dsu)) calc(10 * var(--dsu));
-  background: linear-gradient(180deg, #fdf7e9, #efe3c7);
-  border: 1px solid #b9a680; border-radius: calc(2 * var(--dsu));
-  box-shadow: 0 calc(6 * var(--dsu)) calc(16 * var(--dsu)) rgba(30, 22, 12, .45);
-  font-family: var(--font-kai, "KaiTi", serif);
-  font-size: max(11px, calc(14 * var(--dsu))); color: #2c2418;
-  pointer-events: none; white-space: nowrap;
-  animation: scriptEnterLabelIn .28s ease both;
+/* 进入节点时的居中提示（墨圈之后、渐黑之前）：照原型 `proto.css` 1495–1513 整段。
+ * 纸签落在**舞台正中**（50% / 45%，原型就是这么放的），不跟节点坐标走。 */
+.map-enter-label {
+  position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%) rotate(-1deg);
+  z-index: 50; display: flex; align-items: center; gap: calc(10 * var(--dsu));
+  padding: calc(8 * var(--dsu)) calc(20 * var(--dsu));
+  background: linear-gradient(180deg, #fbf4e2, #eadfc6);
+  border: 1px solid #c3b18c; border-radius: calc(2 * var(--dsu));
+  box-shadow: 0 calc(10 * var(--dsu)) calc(26 * var(--dsu)) rgba(30, 22, 12, .45);
+  font-family: var(--font-kai, "KaiTi", serif); font-size: var(--f22); color: #2c2418;
+  animation: enterLabel 1.15s ease both; pointer-events: none;
 }
-.script-map-enter-label span:first-child {
-  color: #a3311f; border: 1px solid #a3311f; padding: 0 calc(3 * var(--dsu));
-  font-size: max(10px, calc(12 * var(--dsu)));
+.map-enter-label span {
+  width: calc(28 * var(--dsu)); height: calc(28 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid #a3311f; color: #a3311f;
+  display: flex; align-items: center; justify-content: center;
+  font-size: var(--f13); transform: rotate(-5deg);
 }
-@keyframes scriptEnterLabelIn {
-  from { opacity: 0; transform: translate(-50%, -40%) scale(.92); }
+.map-enter-label b { font-weight: 600; letter-spacing: calc(2 * var(--dsu)); }
+@keyframes enterLabel {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.9); }
+  14% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  76% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -55%) scale(1.02); }
 }
 

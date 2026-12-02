@@ -1210,7 +1210,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 真名 71、版本 106。
   // bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里）⇒ 版本 111 → 112、
   // 真名分组 75 不变。
-  ui.state.heroCatalog.length === 79 && catalogVersions.length === 121,
+  ui.state.heroCatalog.length === 80 && catalogVersions.length === 122,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -2097,69 +2097,96 @@ check("M7-21n 渲染器唯一性（机械读数）：棋盘的渲染口也走 `s
   && ui.scriptGraphDrawCount() === drawsBeforeBoardRender + 1,
   `画次=${ui.scriptGraphDrawCount() - drawsBeforeBoardRender}`);
 
-// ---- ③ 悬浮卡：战斗房座位布局 + 敌人信息；非战斗房类型 + 结果 ----
+// ---- ③ 悬停纸签：原型那张五行卡（类型 / 名字 / flavor / 敌人 + 体力 / 状态） ----
+// 2026-12-03（用户裁定）：原型 `.node-card` 装不下整份战斗简报 ⇒ 简报搬到战斗面
+// （`scriptFaceRenderBattle`）；卡本身逐字照原型 `proto.js:showNodeCard` 887–920
+// （`.nc-kind` / `h3` / `.nc-flavor` / `.nc-enemies` / `.nc-foot`）。
+const protoCard = () => $("script-node-card");
+const protoCardPart = (name) => byClass(protoCard(), name)[0] || null;
+/** 卡里第 2 个孩子 = 原型那个 `<h3>`（`.nc-kind` 之后的标题行）。 */
+const protoCardTitle = () => (protoCard().children || [])[1] || null;
+const protoEnemyRows = () => {
+  const list = protoCardPart("nc-enemies");
+  return list ? Array.from(list.children) : [];
+};
+const b1Room = (ui.state.script.board.nodes || []).find((node) => node.id === "b1").room;
+
 hoverCell(cellOf("b1"));
-const card = $("script-node-card");
-const seatRows = byClass($("script-node-card-seats"), "script-card-seat");
-const enemyRows = byClass($("script-node-card-enemies"), "script-card-enemy");
-const gruntRow = enemyRows.find((row) => row.getAttribute("data-template") === "tpl.grunt");
-const bruteRow = enemyRows.find((row) => row.getAttribute("data-template") === "tpl.brute");
-check("M7-21o 战斗房悬浮卡：敌人信息（名 / 档位 / 血量 / 初始技能 / 随机技能 / 奖励）",
-  card.hidden === false
-  && $("script-node-card-title").textContent === "颍川道上"
-  && $("script-node-card-meta").textContent === "房间：剧情战斗"
-  && seatRows[0].textContent.includes("受保护")
-  && seatRows[1].textContent.includes("黄巾力士")
-  && seatRows[2].textContent.includes("黄巾渠帅")
-  && enemyRows.length === 2
-  && gruntRow.textContent.includes("档位 early")
-  && gruntRow.textContent.includes("血量 3/3")
-  && gruntRow.textContent.includes("初始技能：无")
-  && gruntRow.textContent.includes("随机技能：进入时抽定（固定对手则无）")
-  && gruntRow.textContent.includes("奖励：铜钱 2 · 3 选 1×1")
-  && bruteRow.textContent.includes("初始技能：hero.zhangfei.paoxiao"),
-  `座位=${seatRows.length} 敌人=${enemyRows.map((row) => row.textContent).join(" | ")}`);
-check("M7-21p 战斗房悬浮卡：胜负 / 全局副本技能 / 房间奖励",
-  $("script-node-card-victory").textContent === "胜利条件：全歼敌人"
-  && $("script-node-card-globals").textContent.includes("副本全局技能：gs.enemy")
-  && $("script-node-card-reward").textContent.includes("房间额外奖励：铜钱 4 · 2 选 1×1"),
-  `${$("script-node-card-victory").textContent} / ${$("script-node-card-globals").textContent}`);
+check("M7-21o 悬停纸签（战斗房）= 原型五行：类型 / 名字 / flavor / 敌人（名 + 体力）",
+  protoCard().hidden === false
+  && (protoCardPart("nc-kind") || {}).textContent === "剧情战斗"
+  && protoCardPart("nc-kind").getAttribute("data-kind") === "story"
+  && protoCardTitle().textContent === "颍川道上"
+  && protoCardPart("nc-flavor").textContent === b1Room.text
+  && protoEnemyRows().length === 2
+  && protoEnemyRows().some((row) => row.textContent.includes("黄巾力士")
+    && row.textContent.includes("体力 3"))
+  && protoEnemyRows().some((row) => row.textContent.includes("黄巾渠帅")
+    && row.textContent.includes("体力 4"))
+  && protoCardPart("nc-foot").textContent === "未连通",
+  `kind=${(protoCardPart("nc-kind") || {}).textContent}`
+    + ` 敌人=${protoEnemyRows().map((row) => row.textContent).join(" | ")}`
+    + ` foot=${(protoCardPart("nc-foot") || {}).textContent}`);
+check("M7-21p 简报搬到战斗面：座位 / 敌人 / 胜负 / 副本全局技能 / 房间奖励（行文案的唯一出处）",
+  typeof ui.scriptBoardBattleBrief === "function"
+  && (() => {
+    const rows = ui.scriptBoardBattleBrief(b1Room, null);
+    return rows.length >= 5
+      && rows.some((text) => text.startsWith("座位：") && text.includes("受保护")
+        && text.includes("黄巾力士") && text.includes("黄巾渠帅"))
+      && rows.some((text) => text.includes("黄巾力士") && text.includes("档位 early")
+        && text.includes("血量 3/3") && text.includes("初始技能：无")
+        && text.includes("随机技能：进入时抽定（固定对手则无）")
+        && text.includes("奖励：铜钱 2 · 3 选 1×1"))
+      && rows.some((text) => text.includes("黄巾渠帅")
+        && text.includes("初始技能：hero.zhangfei.paoxiao"))
+      && rows.some((text) => text === "胜利条件：全歼敌人")
+      && rows.some((text) => text.includes("副本全局技能：gs.enemy"))
+      && rows.some((text) => text.includes("房间额外奖励：铜钱 4 · 2 选 1×1"));
+  })(),
+  JSON.stringify(ui.scriptBoardBattleBrief(b1Room, null)));
 
 hoverCell(cellOf("a1"));
-const eventOptions = byClass($("script-node-card-options"), "script-card-option").map((row) => row.textContent);
-check("M7-21q 事件房悬浮卡：房间类型 + 事件与选项（非战斗房 = 已抽出的结果那一面）",
-  $("script-node-card-meta").textContent === "房间：事件"
-  && eventOptions.some((text) => text.includes("残破的村庄"))
-  && eventOptions.some((text) => text.includes("收下铜钱") && text.includes("帮他们修寨")),
-  eventOptions.join(" | "));
+check("M7-21q 悬停纸签（事件房）：类型 / 名字 / flavor / 状态，没有敌人行（选项归事件面）",
+  protoCard().hidden === false
+  && (protoCardPart("nc-kind") || {}).textContent === "事件"
+  && protoCardTitle().textContent === "残破的村庄"
+  && protoCardPart("nc-flavor").textContent === "村民捧出铜钱，也求人帮忙修寨。"
+  && protoEnemyRows().length === 0
+  && protoCardPart("nc-foot").textContent === "可走 · 点击进入",
+  `${(protoCardPart("nc-kind") || {}).textContent} / ${protoCardTitle().textContent}`);
 
 hoverCell(cellOf("a2"));
-check("M7-21r 商店房悬浮卡：房间类型 + 库存抽法（售完不补货）",
-  $("script-node-card-meta").textContent === "房间：商店"
-  && byClass($("script-node-card-options"), "script-card-option")
-    .some((row) => row.textContent.includes("6 技能 + 2 遗物")),
-  $("script-node-card-options").textContent);
+check("M7-21r 悬停纸签（商店房）：类型 / 名字（库存归商店面）",
+  protoCard().hidden === false
+  && (protoCardPart("nc-kind") || {}).textContent === "商店"
+  && protoCardTitle().textContent === "行商篷车"
+  && protoEnemyRows().length === 0
+  && protoCardPart("nc-foot").textContent === "可走 · 点击进入",
+  `${(protoCardPart("nc-kind") || {}).textContent} / ${protoCardTitle().textContent}`);
 
 hoverCell(cellOf("c1"));
-const poolRows = byClass($("script-node-card-options"), "script-card-option").map((row) => row.textContent);
-check("M7-21s 问号房悬浮卡：加权池（两份候选各带权重）",
-  $("script-node-card-meta").textContent === "房间：问号房"
-  && poolRows.some((text) => text.includes("残破的村庄（权重 3）"))
-  && poolRows.some((text) => text.includes("行商篷车（权重 1）")),
-  poolRows.join(" | "));
+check("M7-21s 悬停纸签（问号房）：类型 / 名字（池子与揭晓归揭晓面）",
+  protoCard().hidden === false
+  && (protoCardPart("nc-kind") || {}).textContent === "问号房"
+  && protoCardTitle().textContent === "路边的问号"
+  && protoEnemyRows().length === 0
+  && protoCardPart("nc-foot").textContent === "未连通",
+  `${(protoCardPart("nc-kind") || {}).textContent} / ${protoCardTitle().textContent}`);
 
 hoverCell(cellOf("d1"));
-check("M7-21t Boss 房悬浮卡：Boss 标记 + Boss 座位 + 击杀胜负 + Boss 模板",
-  $("script-node-card-meta").textContent === "房间：剧情战斗 · Boss"
-  && byClass($("script-node-card-seats"), "script-card-seat")
-    .some((row) => row.textContent.includes("张角") && row.textContent.includes("Boss"))
-  && $("script-node-card-victory").textContent === "胜利条件：击败 Boss 座位"
-  && byClass($("script-node-card-enemies"), "script-card-enemy")
-    .some((row) => row.getAttribute("data-template") === "tpl.boss"),
-  $("script-node-card-meta").textContent);
+check("M7-21t 悬停纸签（Boss 房）：`data-kind=boss` 那一档配色 + 敌人一行（张角 · 体力 8）",
+  protoCard().hidden === false
+  && (protoCardPart("nc-kind") || {}).textContent === "Boss 战"
+  && protoCardPart("nc-kind").getAttribute("data-kind") === "boss"
+  && protoCardTitle().textContent === "广宗城下"
+  && protoEnemyRows().length === 1
+  && protoEnemyRows()[0].textContent.includes("张角")
+  && protoEnemyRows()[0].textContent.includes("体力 8"),
+  `${(protoCardPart("nc-kind") || {}).textContent}`
+    + ` 敌人=${protoEnemyRows().map((row) => row.textContent).join(" | ")}`);
 
 leaveCell(cellOf("d1"));
-check("M7-21u 移开鼠标 ⇒ 悬浮卡收起（不留一张常驻卡）", $("script-node-card").hidden === true);
 
 // ---- ④ 点节点 = 一条真请求；不可到达 / 死路的原话落到红字错误行 ----
 const boardRunId = ui.state.script.board.run_id;
@@ -2224,18 +2251,19 @@ check("M7-21z 点战斗节点：棋盘体带 session_id（战斗界面归票 23�
   && $("script-board-hint").textContent.includes("牌桌上打")
   && stateHost(cellOf("a1")).classList.contains("st-completed"),
   `session=${battleBoard && battleBoard.session_id} a1=${cellButton(cellOf("a1")).className}`);
-hoverCell(cellOf("b1"));
-const drawnGrunt = byClass($("script-node-card-enemies"), "script-card-enemy")
-  .find((row) => row.getAttribute("data-template") === "tpl.grunt");
-const drawnBrute = byClass($("script-node-card-enemies"), "script-card-enemy")
-  .find((row) => row.getAttribute("data-template") === "tpl.brute");
-check("M7-21aa 已进入的战斗：悬浮卡的「随机抽到的技能」读 pending.spec.pve.grants（抽到才写，固定对手写无）",
-  drawnGrunt.textContent.includes("随机技能：hero.")
-  && !drawnGrunt.textContent.includes("抽定")
-  && drawnBrute.textContent.includes("随机技能：无（固定对手）")
-  && byClass($("script-node-card-seats"), "script-card-seat")
-    .some((row) => row.textContent.includes("义军什长")),
-  `${drawnGrunt.textContent} | ${drawnBrute.textContent}`);
+const enteredBattleSpec = ((ui.state.script.board.pending || {}).spec) || null;
+await scriptCall("scriptFaceRenderBattle", enteredBattleSpec);
+const battleFaceRows = walkTree($("script-face-list"))
+  .filter((node) => node.classList.contains("script-face-row"))
+  .map((node) => node.textContent);
+check("M7-21aa 已进入的战斗：战斗面简报的「随机抽到的技能」读 pending.spec.pve.grants（抽到才写，固定对手写无）",
+  battleFaceRows.some((text) => text.includes("黄巾力士")
+    && text.includes("随机技能：hero.") && !text.includes("抽定"))
+  && battleFaceRows.some((text) => text.includes("黄巾渠帅")
+    && text.includes("随机技能：无（固定对手）"))
+  && battleFaceRows.some((text) => text.includes("义军什长"))
+  && battleFaceRows.some((text) => text === "胜利条件：全歼敌人"),
+  battleFaceRows.join(" | "));
 leaveCell(cellOf("b1"));
 
 // 收掉这一轮：suspend 作废战斗会话，再删档（下一段要重开一轮走死路）。

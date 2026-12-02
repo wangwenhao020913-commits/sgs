@@ -591,7 +591,7 @@
         <div class="script-board-scroll" id="script-board-scroll">
           <span class="scroll-rod rod-left" data-rod="l" aria-hidden="true"><span class="cap top"></span><span class="cap bottom"></span></span>
           <div class="script-paper" id="script-paper">
-            <div class="script-paper-grab" id="script-paper-grab" title="按住空白拖动地图"></div>
+            <div class="map-grab" id="script-paper-grab" title="按住空白拖动地图"></div>
             <div class="script-paper-head" id="script-paper-head">
               <div class="paper-title">
                 <span class="paper-seal" aria-hidden="true">剧</span>
@@ -601,18 +601,11 @@
               <div id="script-paper-progress" class="paper-progress"></div>
             </div>
             <div id="script-board-graph" class="script-board-graph" data-graph-mode="board"></div>
-            <!-- 悬浮关卡信息卡：战斗房给座位布局与敌人信息，非战斗房给房间类型与已抽出的结果。 -->
-            <div id="script-node-card" class="script-node-card" hidden>
-              <h3 id="script-node-card-title"></h3>
-              <p id="script-node-card-meta" class="dim"></p>
-              <p id="script-node-card-text" class="dim" hidden></p>
-              <div id="script-node-card-seats" class="script-card-seats" hidden></div>
-              <div id="script-node-card-enemies" class="script-card-enemies" hidden></div>
-              <p id="script-node-card-victory" class="script-card-line" hidden></p>
-              <p id="script-node-card-globals" class="script-card-line" hidden></p>
-              <p id="script-node-card-reward" class="script-card-line" hidden></p>
-              <div id="script-node-card-options" class="script-card-options" hidden></div>
-            </div>
+            <!-- 悬停纸签：照原型 `proto.js:showNodeCard` 887–920 那一棵树（`.nc-kind` / `h3` /
+                 `.nc-flavor` / `.nc-enemies` / `.nc-foot`），内容每次悬停由 `script-board.js` 重铺。
+                 战斗简报**不在这张卡上**（用户 2026-12-03 裁定：原型卡表达不了整份简报 ⇒
+                 简报搬到战斗面 `script-loadout.js:scriptFaceRenderBattle`）。 -->
+            <div id="script-node-card" class="node-card" hidden></div>
             <div class="script-paper-foot" id="script-paper-foot">
               <div id="script-board-legend" class="script-board-legend" aria-label="节点图例"></div>
               <!-- 纸尾提示照原型 `.map-hint`（proto.js:renderMapHead 的第二段）：第一句加重、
@@ -624,7 +617,7 @@
           </div>
           <span class="scroll-rod rod-right" data-rod="r" aria-hidden="true"><span class="cap top"></span><span class="cap bottom"></span></span>
         </div>
-        <div class="script-map-vignette" aria-hidden="true"></div>
+        <div class="map-vignette" aria-hidden="true"></div>
       </div>
       <span id="script-board-hint" class="sr-only" aria-live="polite"></span>
       <p id="script-board-error" class="sr-only" hidden aria-live="assertive"></p>

@@ -113,6 +113,10 @@
     "scriptGraphNodeState", "scriptGraphIconMarkup", "scriptGraphEdgeLabel",
     "scriptBoardShow", "scriptBoardRender", "scriptBoardRefresh", "scriptBoardEnterNode",
     "scriptBoardSync", "wireScriptBoard",
+    // 2026-12-03（用户裁定）：悬停纸签照原型只留五行，整份战斗简报搬到战斗面 ——
+    // 简报的**行文案**是 `scriptBoardBattleBrief`（纯函数，不碰 DOM），铺行在
+    // `scriptFaceRenderBattle`；烟测两口都调（前者断内容、后者断真渲染）。
+    "scriptBoardBattleBrief", "scriptFaceRenderBattle",
     // M7 票 22：整备面 / 结算与选择弹窗 / 事件 · 商店 · 问号揭晓三面。烟测读的只有形状常量
     // （24 格 = 8 列 × 3 行 / 遗物 ≤6）与"进节点后不可编辑"的判据；DOM 走真点击。
     "SCRIPT_BACKPACK_SLOTS", "SCRIPT_LOADOUT_COLS", "SCRIPT_LOADOUT_ROWS",

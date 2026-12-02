@@ -9197,8 +9197,6 @@ def test_the_script_board_view_sits_after_the_replay_view() -> None:
     for needle in (
         'id="script-board-graph"',
         'id="script-node-card"',
-        'id="script-node-card-seats"',
-        'id="script-node-card-enemies"',
         'id="script-board-error"',
         'id="btn-script-board-refresh"',
         'id="btn-script-board-exit"',

@@ -14,9 +14,10 @@
  *    死路原因（`board_error`）都是原样字段，前端**不重算**。
  *
  * 键盘 / 鼠标都只是"悬停出卡"的入口：`mouseenter` / `focus` 开卡，`mouseleave` / `blur` 收卡。
- * 卡是本视图唯一"新造 DOM 形状"的地方：战斗房给座位布局与敌人信息（模板名 / 档位 / 血量 /
- * 初始技能 / 随机抽到的技能 / 胜负 / 全局副本技能 / 奖励），非战斗房给房间类型与已抽出的
- * 结果（商店库存 / 抽中的事件 / 揭晓的内层房间）。
+ * 卡就是原型那张纸签（`scriptBoardFillCard`：类型 / 名字 / 一句 flavor / 敌人 / 状态）；
+ * **战斗简报**（座位布局 / 档位 / 血量 / 初始与随机技能 / 胜负 / 全局副本技能 / 奖励）不在卡上，
+ * 由 `scriptBoardBattleBrief` 出行文案、铺在**战斗面**（`script-loadout.js:scriptFaceRenderBattle`）
+ * ——用户 2026-12-03 裁定：原型 `.node-card` 装不下整份简报，简报搬到那一面。
  *
  * 位置纪律：本视图在回放视图**之后**（`index.html`）；注释里也不写那两个 `main` 的 id 字面量。
  */
@@ -40,9 +41,6 @@ const SCRIPT_GRAPH_PAD = 24;
 /** 没有视口读数时（烟测垫片 / 非浏览器）的设计宽；真浏览器按 `window.innerWidth` 折页边。 */
 const SCRIPT_GRAPH_DEFAULT_WIDTH = 1280;
 const SCRIPT_GRAPH_PAGE_PAD = 32;
-
-/** 悬浮卡的宽度（贴边时翻到节点的另一侧）。 */
-const SCRIPT_GRAPH_CARD_W = 360;
 
 /** 棋盘 compact（2026-12-02 剧本棋盘 UI 专项）：36 图标、不画标题、一屏 8 列、节点不缩放。
  *
@@ -622,8 +620,9 @@ function scriptGraphCompactCell(node, box, name, kind, boss, state, cols, stateC
 /** 一块节点格：棋盘语境 = 原型那棵树（上面那条），编辑器语境 = 标题在上、64×64 图标在下。
  *
  *  悬停 / 聚焦开卡，点击进节点；两个语境共用同一份监听接线。
+ *  `layout` 只是**转手**给悬停钩子（原型 `showNodeCard` 读的就是 `layout` 的纸宽 / 纸高 / 边距）。
  */
-function scriptGraphNodeCell(node, box, mode, handlers, cols) {
+function scriptGraphNodeCell(node, box, mode, handlers, cols, layout) {
   const room = (node && node.room) || {};
   const kind = String(room.kind || "unknown");
   const boss = Boolean(room.is_boss);
@@ -686,7 +685,7 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
 
   if (handlers) {
     if (typeof handlers.onNodeHover === "function") {
-      const open = () => handlers.onNodeHover(node, box);
+      const open = () => handlers.onNodeHover(node, box, layout);
       cell.addEventListener("mouseenter", open);
       button.addEventListener("focus", open);
     }
@@ -747,7 +746,7 @@ function scriptGraphRender(container, spec) {
   for (const node of nodes) {
     const box = layout.nodes.find((entry) => entry.id === node.id);
     if (!box) continue;
-    nodeLayer.appendChild(scriptGraphNodeCell(node, box, mode, source, layout.cols));
+    nodeLayer.appendChild(scriptGraphNodeCell(node, box, mode, source, layout.cols, layout));
   }
   container.appendChild(nodeLayer);
   return { mode, layout, count: nodeLayer.children.length };
@@ -1600,21 +1599,20 @@ function scriptBoardPlayEnso(node, duration) {
   const x = rect.left - stageRect.left + rect.width / 2 + (stage.scrollLeft || 0);
   const y = rect.top - stageRect.top + rect.height / 2 + (stage.scrollTop || 0);
   /* 参数照原型 `enterNode`：size 84、label「入」、`seed = hashStr(node.id)`（FNV-1a 的
-     uint32 **原值**，不取模——取模会让笔触与原型不同）。另外在纸上落一枚「入 + 节点名」
-     的纸签（原型 `.map-enter-label`），节点自己播一下 `nodePunch`。 */
+     uint32 **原值**，不取模——取模会让笔触与原型不同）。另外落一枚「入 + 节点名」的纸签
+     （原型 `.map-enter-label`：`<span>入</span><b>名字</b>`，位置由 CSS 给 50% / 45%），
+     节点自己播一下 `nodePunch`。 */
   const seed = scriptGraphHash(node.id);
   const cell = graph.querySelector(`.script-node[data-node-id="${String(node.id)}"]`);
   if (cell) cell.classList.add("is-entering");
   const label = document.createElement("div");
-  label.className = "script-map-enter-label";
+  label.className = "map-enter-label";
   const seal = document.createElement("span");
   seal.textContent = "入";
-  const name = document.createElement("span");
+  const name = document.createElement("b");
   name.textContent = scriptBoardNodeName(node);
   label.appendChild(seal);
   label.appendChild(name);
-  label.style.left = `${Math.round(x)}px`;
-  label.style.top = `${Math.round(y)}px`;
   stage.appendChild(label);
   const done = SgsEnso.play(stage, { x, y, size: 84, label: "入", duration, seed });
   /* 墨圈画完就把**烘好的那一圈烙在节点上**（照原型 `proto.js:enterNode` 1016–1023：先
@@ -1708,16 +1706,46 @@ async function scriptBoardEnterNodeNow(node) {
 
 /* ------------------------------------------------------------ 悬浮卡 */
 
-/** 卡片的可见区块：每次开卡先把它们全收起，再按房间类型铺（不留上一张卡的残影）。 */
-function scriptBoardCardSections() {
-  return [
-    "script-node-card-seats",
-    "script-node-card-enemies",
-    "script-node-card-victory",
-    "script-node-card-globals",
-    "script-node-card-reward",
-    "script-node-card-options",
-  ];
+/** 悬停纸签的状态文案：**逐字照原型 `proto.js:showNodeCard` 887–898** 那张表。 */
+const SCRIPT_GRAPH_CARD_STATE_TEXT = {
+  done: "已走过 · 墨圈留在纸上",
+  current: "当前所在",
+  available: "可走 · 点击进入",
+  closed: "封路 · 上一战失利",
+  locked: "未连通",
+};
+
+/** 房型键：本仓的 Boss 是「`room.kind` + `is_boss`」，原型里是独立的一档 `boss`
+ *  （`.nc-kind[data-kind="boss"]` 那一格配色认它）。认不出的房型退回 `unknown`。 */
+function scriptBoardCardKind(room) {
+  const kind = String((room && room.kind) || "unknown");
+  if (room && room.is_boss) return "boss";
+  return Object.prototype.hasOwnProperty.call(SCRIPT_GRAPH_KIND_LABELS, kind) ? kind : "unknown";
+}
+
+/** 房型标签：原型 `KIND[kind].label` 那一列（Boss = 「Boss 战」；其余与本仓图例同一张表）。 */
+function scriptBoardCardKindLabel(kind) {
+  if (kind === "boss") return "Boss 战";
+  return SCRIPT_GRAPH_KIND_LABELS[kind] || SCRIPT_GRAPH_KIND_LABELS.unknown;
+}
+
+/** 悬停卡上的敌人列表（原型 `<li><span>名字</span><em>体力 N</em></li>` 那一行）：
+ *  **已进入**的战斗读 `spec.enemy_templates`（真抽到的那些），没进入读房间候选模板。 */
+function scriptBoardCardEnemies(node) {
+  const room = (node && node.room) || {};
+  if (!room.battle) return [];
+  const pool = room.battle.templates || [];
+  return scriptBoardEnemyTemplateIds(room.battle, scriptBoardPendingSpec(node.id))
+    .map((templateId) => {
+      const template = pool.find((item) => item.id === templateId)
+        || { id: templateId, name: templateId };
+      const hp = Number(template.hp_max);
+      return {
+        id: String(templateId),
+        name: String(template.name || template.id || templateId),
+        hp: Number.isFinite(hp) ? hp : "?",
+      };
+    });
 }
 
 /** 一份奖励的显示文案：铜钱 + 逐档 `k 选 1` 的次数（字段名 `pickK` 的 k = 候选张数）。 */
@@ -1739,41 +1767,32 @@ function scriptBoardTemplateName(battle, templateId) {
   return found && found.name ? String(found.name) : String(templateId || "（未知模板）");
 }
 
-/** 座位布局的一行：友 / 敌 + 模板名（友方没有名字可用时就写模板 id）。 */
-function scriptBoardSeatRow(side, templateId, extra) {
-  const row = document.createElement("div");
-  row.className = "script-card-seat";
-  row.setAttribute("data-side", side);
-  row.setAttribute("data-template", String(templateId || ""));
+/** 座位布局的一行文案：友 / 敌 + 模板名（友方没有名字可用时就写模板 id）。 */
+function scriptBoardSeatText(side, templateId, extra) {
   const marks = [];
   if (extra && extra.protected) marks.push("受保护");
   if (extra && extra.boss) marks.push("Boss");
-  row.textContent = `${side === "ally" ? "友" : "敌"} · ${extra && extra.name
+  return `${side === "ally" ? "友" : "敌"} · ${extra && extra.name
     ? extra.name
     : String(templateId || "（无模板）")}${marks.length ? `（${marks.join("、")}）` : ""}`;
-  return row;
 }
 
-/** 敌人信息的一行：模板名 / 档位 / 血量 / 初始技能 / 随机技能 / 奖励。
+/** 敌人信息的一行文案：模板名 / 档位 / 血量 / 初始技能 / 随机技能 / 奖励。
  *
  * "随机抽到的技能"只在**已进入**的战斗里存在（进入节点 = 抽完，票 04 纪律 2）：那一份在
  * `pending.spec.pve.grants` 里按座位给（座位 = 1 + 友方数 + 敌人序）。没进入时如实写
  * "进入时从随机池抽定"——前端不假装知道还没抽的东西。
  */
-function scriptBoardEnemyRow(template, drawn) {
-  const row = document.createElement("div");
-  row.className = "script-card-enemy";
-  row.setAttribute("data-template", String(template.id || ""));
+function scriptBoardEnemyText(template, drawn) {
   const skills = (template.initial_skills || []).join("、") || "无";
   const drawnText = drawn === null
     ? "进入时抽定（固定对手则无）"
     : (drawn.length ? drawn.join("、") : "无（固定对手）");
-  row.textContent = `${template.name || template.id} · 档位 ${template.band}`
+  return `${template.name || template.id} · 档位 ${template.band}`
     + ` · 血量 ${template.hp}/${template.hp_max}`
     + ` · 初始技能：${skills}`
     + ` · 随机技能：${drawnText}`
     + ` · 奖励：${scriptBoardRewardText(template.reward)}`;
-  return row;
 }
 
 /** 战斗房的相对座位（敌人序号 = `1 + 友方数 + i`），用来从 `grants` 找抽到的技能。
@@ -1812,189 +1831,224 @@ function scriptBoardEnemyTemplateIds(battle, spec) {
   return pool.map((template) => template.id);
 }
 
-/** 战斗房：座位布局 + 敌人信息 + 胜负 + 全局副本技能 + 奖励。 */
-function scriptBoardFillBattle(room, spec) {
-  const battle = room.battle;
-  const seats = $("script-node-card-seats");
-  const enemiesBox = $("script-node-card-enemies");
-  if (seats) {
-    seats.innerHTML = "";
-    seats.hidden = false;
-    const allies = battle.allies || [];
-    allies.forEach((seat, index) => {
-      seats.appendChild(scriptBoardSeatRow("ally", seat.template, {
-        protected: seat.protected,
-        name: scriptBoardSeatName(spec, 1 + index)
+/** 战斗简报的**行文案**（一行 = 一条事实）：座位 / 敌人 / 胜负 / 副本全局技能 / 房间奖励。
+ *
+ *  用户 2026-12-03 裁定：悬停纸签照原型 `showNodeCard` 只留五行，整份简报搬到**战斗面**
+ *  （`script-loadout.js:scriptFaceRenderBattle` 把它铺成 `.script-face-row`）。这里只拼文案、
+ *  不碰 DOM：面与将来第二个消费者读同一份，别两处各写一遍。
+ */
+function scriptBoardBattleBrief(room, spec) {
+  const battle = (room && room.battle) || null;
+  if (!battle) return [];
+  const rows = [];
+  const seats = [];
+  const allies = battle.allies || [];
+  allies.forEach((seat, index) => {
+    seats.push(scriptBoardSeatText("ally", seat.template, {
+      protected: seat.protected,
+      name: scriptBoardSeatName(spec, 1 + index)
+        || scriptBoardTemplateName(battle, seat.template),
+    }));
+  });
+  const enemySpec = battle.enemies || {};
+  if (enemySpec.kind === "draw") {
+    const count = enemySpec.count || [1, 1];
+    seats.push(`敌 · 按档抽：${enemySpec.band}（${count[0]}~${count[1]} 名）`);
+  } else {
+    (enemySpec.seats || []).forEach((seat, index) => {
+      seats.push(scriptBoardSeatText("enemy", seat.template, {
+        boss: seat.boss,
+        name: scriptBoardSeatName(spec, 1 + allies.length + index)
           || scriptBoardTemplateName(battle, seat.template),
       }));
     });
-    const enemySpec = battle.enemies || {};
-    if (enemySpec.kind === "draw") {
-      const row = document.createElement("div");
-      row.className = "script-card-seat";
-      row.setAttribute("data-side", "enemy");
-      row.setAttribute("data-band", String(enemySpec.band || ""));
-      const count = enemySpec.count || [1, 1];
-      row.textContent = `敌 · 按档抽：${enemySpec.band}（${count[0]}~${count[1]} 名）`;
-      seats.appendChild(row);
-    } else {
-      const list = enemySpec.seats || [];
-      list.forEach((seat, index) => {
-        seats.appendChild(scriptBoardSeatRow("enemy", seat.template, {
-          boss: seat.boss,
-          name: scriptBoardSeatName(spec, 1 + allies.length + index)
-            || scriptBoardTemplateName(battle, seat.template),
-        }));
-      });
-    }
   }
-  if (enemiesBox) {
-    enemiesBox.innerHTML = "";
-    const pool = battle.templates || [];
-    const ids = scriptBoardEnemyTemplateIds(battle, spec);
-    ids.forEach((templateId, index) => {
-      const template = pool.find((item) => item.id === templateId) || {
-        id: templateId,
-        name: templateId,
-        band: "?",
-        hp: "?",
-        hp_max: "?",
-        initial_skills: [],
-        reward: {},
-      };
-      enemiesBox.appendChild(
-        scriptBoardEnemyRow(
-          template, scriptBoardDrawnSkills(battle, spec, index, template),
-        ),
-      );
-    });
-    enemiesBox.hidden = ids.length === 0;
-  }
-  const victory = $("script-node-card-victory");
-  if (victory) {
-    const condition = battle.victory || {};
-    const labels = {
-      rout: "全歼敌人",
-      survive_rounds: `存活到第 ${condition.rounds} 轮之后`,
-      rout_within_rounds: `${condition.rounds} 轮之内全歼`,
-      slay_boss: "击败 Boss 座位",
+  if (seats.length) rows.push(`座位：${seats.join(" / ")}`);
+  const pool = battle.templates || [];
+  scriptBoardEnemyTemplateIds(battle, spec).forEach((templateId, index) => {
+    const template = pool.find((item) => item.id === templateId) || {
+      id: templateId,
+      name: templateId,
+      band: "?",
+      hp: "?",
+      hp_max: "?",
+      initial_skills: [],
+      reward: {},
     };
-    victory.hidden = false;
-    victory.textContent = `胜利条件：${labels[condition.kind] || condition.kind}`;
-  }
-  const globals = $("script-node-card-globals");
-  if (globals) {
-    const references = battle.global_skills || [];
-    globals.hidden = references.length === 0;
-    globals.textContent = references
+    rows.push(scriptBoardEnemyText(
+      template, scriptBoardDrawnSkills(battle, spec, index, template),
+    ));
+  });
+  const condition = battle.victory || {};
+  const labels = {
+    rout: "全歼敌人",
+    survive_rounds: `存活到第 ${condition.rounds} 轮之后`,
+    rout_within_rounds: `${condition.rounds} 轮之内全歼`,
+    slay_boss: "击败 Boss 座位",
+  };
+  rows.push(`胜利条件：${labels[condition.kind] || condition.kind || "未知"}`);
+  const references = battle.global_skills || [];
+  if (references.length) {
+    rows.push(references
       .map((reference) => `副本全局技能：${reference.skill}`
         + (reference.scale ? "（本房覆盖了三档区间）" : "（按库内定义）"))
-      .join("；");
+      .join("；"));
   }
-  const reward = $("script-node-card-reward");
-  if (reward) {
-    reward.hidden = false;
-    reward.textContent = `房间额外奖励：${scriptBoardRewardText(battle.extra_reward)}`
-      + `（全队敌人模板的奖励另计）`;
-  }
+  rows.push(`房间额外奖励：${scriptBoardRewardText(battle.extra_reward)}`
+    + "（全队敌人模板的奖励另计）");
+  return rows;
 }
 
-/** 非战斗房：房间类型 + 已抽出的结果（事件 / 商店库存 / 问号揭晓）。 */
-function scriptBoardFillPlain(room, spec) {
-  const box = $("script-node-card-options");
-  if (!box) return;
-  box.innerHTML = "";
-  const row = (text) => {
-    const node = document.createElement("div");
-    node.className = "script-card-option";
-    node.textContent = text;
-    box.appendChild(node);
-    return node;
-  };
-  if (room.kind === "event") {
-    const events = room.events || [];
-    for (const event of events) {
-      row(`${event.name || event.id}：${(event.options || []).map((option) => option.text).join(" / ")}`);
-    }
-    if (!events.length) row("事件池是空的");
-    if (spec && spec.kind === "event") {
-      const drawn = events.find((event) => event.id === spec.event_id);
-      row(`本节点已抽出：${drawn ? drawn.name || drawn.id : spec.event_id}`);
-    }
-  } else if (room.kind === "shop") {
-    if (spec && spec.kind === "shop" && spec.stock) {
-      row(`本节点库存 · 技能：${(spec.stock.skills || []).join("、") || "无"}`);
-      row(`本节点库存 · 遗物：${(spec.stock.relics || []).join("、") || "无"}`);
-    } else {
-      row("库存：进入节点时从价值表抽定（6 技能 + 2 遗物，售完不补货）");
-    }
-  } else if (room.kind === "unknown") {
-    for (const entry of room.pool || []) {
-      row(`${entry.name || entry.room}（权重 ${entry.weight}）`);
-    }
-    if (!(room.pool || []).length) row("问号池是空的");
-    if (spec && spec.kind === "unknown" && spec.revealed) {
-      row(`已揭晓：${spec.revealed.room}`);
-    }
-  } else {
-    row("这一格没有可抽的结果");
-  }
-  box.hidden = false;
-}
-
-/** 铺开一张卡：标题 / 房间类型 / 说明，再按房间类型铺各区块。 */
-function scriptBoardFillCard(node, spec) {
-  const room = (node && node.room) || {};
-  const title = $("script-node-card-title");
-  if (title) title.textContent = scriptBoardNodeName(node);
-  const meta = $("script-node-card-meta");
-  if (meta) {
-    meta.textContent = `房间：${SCRIPT_GRAPH_KIND_LABELS[room.kind] || room.kind || "未知"}`
-      + (room.is_boss ? " · Boss" : "");
-    // M8 票 09：悬停卡也分化精英战（深红那一行），与图例同一个 `data-room-kind` 判据。
-    meta.setAttribute("data-room-kind", String(room.kind || ""));
-  }
-  const text = $("script-node-card-text");
-  if (text) {
-    text.hidden = !room.text;
-    text.textContent = room.text || "";
-  }
-  for (const id of scriptBoardCardSections()) {
-    const section = $(id);
-    if (section) section.hidden = true;
-  }
-  if (room.battle) scriptBoardFillBattle(room, spec);
-  else scriptBoardFillPlain(room, spec);
-  return $("script-node-card");
-}
-
-/** 悬停 / 聚焦一个节点：铺卡并贴到节点的右侧（右侧放不下就翻到左侧）。 */
-function scriptBoardHover(node, box) {
+/** 铺一张悬停纸签：**照原型 `proto.js:showNodeCard` 887–920** 那五行。
+ *
+ *  ``.nc-kind + h3 + .nc-flavor + (.nc-enemies) + .nc-foot``（原型 `nodeCard.innerHTML` 那段）；
+ *  敌人的体力 / 名字与「已抽出」的分支照原型走同一份数据。战斗简报不在这张卡上——
+ *  原型卡装不下座位布局 / 胜负条件 / 副本全局技能 / 奖励（用户 2026-12-03 裁定：搬到战斗面）。
+ */
+function scriptBoardFillCard(node) {
   const card = $("script-node-card");
+  if (!card || !node) return null;
+  const room = (node && node.room) || {};
+  card.innerHTML = "";
+  const kind = scriptBoardCardKind(room);
+  const kindLine = document.createElement("div");
+  kindLine.className = "nc-kind";
+  kindLine.setAttribute("data-kind", kind);
+  kindLine.textContent = scriptBoardCardKindLabel(kind);
+  card.appendChild(kindLine);
+  const title = document.createElement("h3");
+  title.textContent = scriptBoardNodeName(node);
+  card.appendChild(title);
+  const flavor = document.createElement("p");
+  flavor.className = "nc-flavor";
+  flavor.textContent = String(room.text || "");
+  card.appendChild(flavor);
+  const enemies = scriptBoardCardEnemies(node);
+  if (enemies.length) {
+    const list = document.createElement("ul");
+    list.className = "nc-enemies";
+    for (const enemy of enemies) {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = enemy.name;
+      const hp = document.createElement("em");
+      hp.textContent = `体力 ${enemy.hp}`;
+      item.appendChild(name);
+      item.appendChild(hp);
+      list.appendChild(item);
+    }
+    card.appendChild(list);
+  }
+  const protoState = SCRIPT_GRAPH_NODE_STATE_CLASS[
+    scriptGraphNodeState(node, "board").key
+  ] || "locked";
+  const foot = document.createElement("div");
+  foot.className = "nc-foot";
+  foot.textContent = SCRIPT_GRAPH_CARD_STATE_TEXT[protoState] || "";
+  card.appendChild(foot);
+  return card;
+}
+
+/** 纸坐标里**看得见**的那一块：舞台裁出来的窗口 ∩ 纸本身；量不到就退回整张纸。
+ *
+ *  纸比棋盘区宽 14%（`.script-board-scroll { left: -7%; width: 114% }`），而且整块会被
+ *  `transform: translateX(pan)` 拖走 ⇒ **「纸边」不等于「看得见的边」**。要在纸坐标里夹出
+ *  看得见的那块，只能用两张 `getBoundingClientRect()` 的差：纸被平移多少，舞台左边就落在
+ *  纸坐标的 `stageRect.left - paperRect.left` 处（垫片没有布局引擎 ⇒ 走整张纸那一档）。
+ */
+function scriptBoardCardViewport(layout) {
+  const paperW = Number(layout && layout.width) || SCRIPT_GRAPH_DEFAULT_WIDTH;
+  const paperH = Number(layout && layout.height) || 600;
+  const whole = { left: 0, top: 0, right: paperW, bottom: paperH };
+  const stage = $("script-board-stage");
   const paper = $("script-paper");
+  if (!stage || !paper) return whole;
+  if (!(Number(stage.clientWidth) > 0) || !(Number(paper.clientWidth) > 0)) return whole;
+  if (typeof stage.getBoundingClientRect !== "function"
+    || typeof paper.getBoundingClientRect !== "function") return whole;
+  const stageRect = stage.getBoundingClientRect();
+  const paperRect = paper.getBoundingClientRect();
+  const left = Number(stageRect && stageRect.left);
+  const top = Number(stageRect && stageRect.top);
+  const wide = Number(stageRect && stageRect.width);
+  const high = Number(stageRect && stageRect.height);
+  const originX = Number(paperRect && paperRect.left);
+  const originY = Number(paperRect && paperRect.top);
+  if (![left, top, wide, high, originX, originY].every((value) => Number.isFinite(value))) {
+    return whole;
+  }
+  if (wide <= 0 || high <= 0) return whole;
+  return {
+    left: Math.max(whole.left, left - originX),
+    top: Math.max(whole.top, top - originY),
+    right: Math.min(whole.right, left - originX + wide),
+    bottom: Math.min(whole.bottom, top - originY + high),
+  };
+}
+
+/** 悬停 / 聚焦一个节点：铺卡并把纸签贴到节点边上——**原型 `showNodeCard` 887–920 那一手**。
+ *
+ *  `left = pos.x + 30dsu`（右边放不下就翻到左边 `pos.x - 30dsu - cardW`）、
+ *  `top = pos.y - cardH / 2`，卡宽 258dsu；`pos` = 节点**中心**（`box.iconX + iconW / 2`）。
+ *
+ *  **比原型多一道收边**（用户 2026-12-03 实机两轮：「没考虑到超出底边的翻转」→「右边下边都会出边」）：
+ *  1. **先显形再量高**：原型就是 `hidden = false` 之后才读 `offsetHeight`；藏在 `[hidden]` 里量到的是
+ *     0，纵向的翻转与夹紧会整段失效（第一版就栽在这里：底边照样出纸）。
+ *  2. 夹的是**看得见的窗口**（`scriptBoardCardViewport`：舞台 ∩ 纸），不是纸边——纸比棋盘区宽 14%。
+ *  3. 四条边都夹：先按原型的左右翻转与上下居中摆，**下沿出框就翻到节点上方**（翻上去确实在框内才翻），
+ *     再整体夹进框里。框装不下这张卡时（窗口又矮又窄）退回"只夹窗口"那一档：不裁字、不缩字。
+ */
+function scriptBoardHover(node, box, layout) {
+  const card = $("script-node-card");
   if (!card || !node || !box) return null;
-  scriptBoardFillCard(node, scriptBoardPendingSpec(node.id));
-  /* 棋盘语境给的是**中心**坐标：卡贴在节点右侧，纸右半边放不下就翻到左侧（原型同一手），
-     上下夹在纸内（纸首 82dsu / 纸尾 92dsu 的留白以内）。 */
-  const gap = 18;
-  const width = Math.max(
-    240,
-    Math.round(Number(paper && paper.clientWidth) || scriptGraphWidth($("script-board-graph"))),
-  );
-  const height = Math.max(200, Math.round(Number(paper && paper.clientHeight) || 600));
-  const cardW = Math.round(Number(card.offsetWidth) || SCRIPT_GRAPH_CARD_W);
-  const cardH = Math.round(Number(card.offsetHeight) || 200);
-  const halfIcon = box.compact
-    ? Math.round(Number(box.iconW) / 2)
-    : 0;
-  const anchorX = box.compact ? box.iconX + halfIcon : box.iconX + box.iconW;
-  let left = anchorX + gap;
-  if (left + cardW > width - 12) left = (box.compact ? box.iconX : box.iconX) - cardW - gap;
-  let top = (box.compact ? box.iconY + box.iconH / 2 : box.iconY + box.iconH / 2) - cardH / 2;
-  top = Math.max(72, Math.min(height - 96 - cardH, top));
-  card.style.left = `${Math.max(8, Math.round(left))}px`;
-  card.style.top = `${Math.round(top)}px`;
+  scriptBoardFillCard(node);
+  /* 先显形：`[hidden]` 的卡 `offsetHeight` 是 0，量出来的高度就没有意义（见上）。 */
   card.hidden = false;
+  const dsu = Math.max(0.5, Math.min(3, Number(layout && layout.dsu) || 1));
+  const paperW = Number(layout && layout.width) || scriptGraphWidth($("script-board-graph"));
+  const paperH = Number(layout && layout.height) || 600;
+  const edge = Number(layout && layout.left) || 0;
+  const centerX = (Number(box.iconX) || 0) + (Number(box.iconW) || 0) / 2;
+  const centerY = (Number(box.iconY) || 0) + (Number(box.iconH) || 0) / 2;
+  const gap = 30 * dsu;
+  const cardW = 258 * dsu;
+  const cardH = Number(card.offsetHeight) || 0;
+  const pad = 6 * dsu;
+  const view = scriptBoardCardViewport(layout);
+  /* 硬框 = 看得见的窗口（舞台 ∩ 纸）；软框 = 在这之上再让开纸首 / 纸尾 / 纸边（原型那几条内缩）。 */
+  const hardLeft = view.left + pad;
+  const hardRight = view.right - pad;
+  const hardTop = view.top + pad;
+  const hardBottom = view.bottom - pad;
+  const softLeft = Math.max(hardLeft, edge * 0.5);
+  const softRight = Math.min(hardRight, paperW - edge * 0.5);
+  const softTop = Math.max(hardTop, 70 * dsu);
+  const softBottom = Math.min(hardBottom, paperH - 84 * dsu);
+  const roomy = (softRight - softLeft) >= cardW && (softBottom - softTop) >= cardH;
+  const frameLeft = roomy ? softLeft : hardLeft;
+  const frameRight = roomy ? softRight : hardRight;
+  const frameTop = roomy ? softTop : hardTop;
+  const frameBottom = roomy ? softBottom : hardBottom;
+  /* 夹紧：框比卡还小的时候贴住左上（无解的那一档，至少不会从右下露出去）。 */
+  const clampX = (value) => (frameRight - cardW < frameLeft
+    ? frameLeft
+    : Math.min(frameRight - cardW, Math.max(frameLeft, value)));
+  const clampY = (value) => (frameBottom - cardH < frameTop
+    ? frameTop
+    : Math.min(frameBottom - cardH, Math.max(frameTop, value)));
+  /* 横向：先放节点右侧；右侧出框就翻到左侧；再夹进框。 */
+  let left = centerX + gap;
+  if (left + cardW > frameRight) left = centerX - gap - cardW;
+  left = clampX(left);
+  /* 纵向：先与节点齐平；**下沿出框就翻到节点上方**（翻上去也在框内才翻）；再夹进框。 */
+  let top = centerY - cardH / 2;
+  if (top + cardH > frameBottom) {
+    const above = centerY - gap - cardH;
+    if (above >= frameTop) top = above;
+  }
+  top = clampY(top);
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
   return card;
 }
 

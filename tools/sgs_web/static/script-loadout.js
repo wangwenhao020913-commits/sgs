@@ -1423,6 +1423,20 @@ function scriptFaceRenderEventBack() {
   return null;
 }
 
+/** 一场战斗的简报（座位 / 敌人 / 胜负 / 副本全局技能 / 房间奖励）铺成 `.script-face-row`。
+ *
+ *  用户 2026-12-03 裁定：悬停纸签照原型 `.node-card` 只留五行（类型 / 名字 / flavor / 敌人 /
+ *  状态），装不下的整份简报搬到**这一面**。行文案的唯一出处是
+ *  `script-board.js:scriptBoardBattleBrief`（这里只负责铺行，别写第二份）。
+ */
+function scriptFaceBriefBattle(list, room, spec) {
+  if (!list) return null;
+  for (const text of scriptBoardBattleBrief(room, spec)) {
+    list.appendChild(scriptNode("div", "script-face-row", text));
+  }
+  return null;
+}
+
 /** 战斗（含揭晓出来的战斗房）：这一场在牌桌上打，结算 = 三选一的流程。
  *
  * 续档 / 刷新之后棋盘体**没有** `session_id`（会话 id 不进档，票 04 §4）：这时先给一个
@@ -1442,6 +1456,8 @@ function scriptFaceRenderBattle(spec) {
   if (title) title.textContent = (room && room.name) || "战斗";
   const meta = $("script-face-meta");
   if (meta) meta.textContent = `战斗${room && room.is_boss ? " · Boss" : ""} · 在牌桌上打`;
+  /* 简报先铺：两个分支（已开好会话 / 还没开）都要能看到自己打的是什么。 */
+  scriptFaceBriefBattle(parts.list, room, spec);
   const text = $("script-face-text");
   if (!inner && board && board.session_id) {
     if (text) {
