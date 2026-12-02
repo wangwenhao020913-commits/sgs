@@ -2233,7 +2233,12 @@ function scriptHudBagButton() {
   button.innerHTML = SCRIPT_HUD_BAG_SACK
     + '<span class="hud-bag-meta"><b>背包</b><em>点击打开 · <span id="script-hud-bag-count"></span> 格</em></span>';
   button.title = "背包：悬停放大、点开整备面";
-  button.addEventListener("click", () => scriptBoardLoadoutWindowOpen());
+  /* 原型 `.bag.is-pressed` 的那一下：先按扁麻袋，再开窗（不是直接弹窗）。 */
+  button.addEventListener("click", () => {
+    button.classList.add("is-pressed");
+    window.setTimeout(() => button.classList.remove("is-pressed"), 260);
+    window.setTimeout(() => scriptBoardLoadoutWindowOpen(), 150);
+  });
   SCRIPT_HUD_BAG = button;
   return button;
 }
@@ -2322,40 +2327,99 @@ function scriptHudTagCell(index, row) {
 }
 
 /** 木牍资源条：铜钱 / 士气 / 兵 + 行囊与遗物计数 + 标签令牌（只读服务端 `run`）。 */
+/** 顶部木牍资源条的三个图标（原型 `ICON_PATHS` 的 troop / morale / coin，viewBox 64）。 */
+const SCRIPT_RESBAR_ICONS = {
+  troop: '<svg viewBox="0 0 64 64" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M20 6l12 3v8c0 7-5 10-12 13-7-3-12-6-12-13V9z"/><path d="M32 2v22"/>'
+    + '<path d="M32 6l6 3-6 3z"/></svg>',
+  morale: '<svg viewBox="0 0 64 64" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M14 6v52"/><path d="M14 8h34l-7 10 7 10H14z"/></svg>',
+  coins: '<svg viewBox="0 0 64 64" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="32" cy="32" r="22"/><rect x="25" y="25" width="14" height="14" rx="1"/></svg>',
+};
+
+/** 木牍资源条（照原型 `renderTopbar` 的 A 档）：剧本 / 大节 + 三块悬牌 + 标签 + 进度。
+ *
+ * 读数全部来自服务端棋盘体的 `run`（前端不记账）：兵 = `run.troop.count` / `troop.hp_max`，
+ * 士气 = `run.morale` / `run.morale_cap`（上限几格就画几个点），铜钱 = `run.coins`，进度 =
+ * 已结算节点的计数（`status === "completed"`）。行囊 / 遗物计数住右栏，不在这条上。
+ */
 function scriptResbarRender(run) {
   const board = (typeof state !== "undefined" && state.script && state.script.board) || null;
   const script = (board && board.script) || {};
   const layer = (board && board.layer) || {};
   const nameBox = $("script-board-script-name");
-  const layerBox = $("script-board-layer-name");
   if (nameBox) nameBox.textContent = script.name ? `《${script.name}》` : "";
-  if (layerBox) layerBox.textContent = layer.name || "";
+  const layerBox = $("script-board-layer-name");
+  if (layerBox) {
+    const parts = [layer.name || ""];
+    if (script.version) parts.push(script.version);
+    layerBox.textContent = parts.filter(Boolean).join(" · ");
+  }
   const coins = $("script-hud-coins");
   const morale = $("script-hud-morale");
+  const moraleCap = $("script-hud-morale-cap");
+  const moralePips = $("script-hud-morale-pips");
   const troop = $("script-hud-troop");
-  const backpack = $("script-hud-backpack");
+  const troopHp = $("script-hud-troop-hp");
+  const backpack = $("script-hud-bag-count");
   const relicCount = $("script-hud-relic-count");
   const progress = $("script-board-progress");
+  const track = $("script-board-track");
   const tokens = $("script-board-tags");
+  document.querySelectorAll && ["troop", "morale", "coins"].forEach((key) => {
+    const icon = document.querySelector(`.resbar-res[data-res="${key}"] .resbar-icon`);
+    if (icon && !icon.firstChild) icon.innerHTML = SCRIPT_RESBAR_ICONS[key];
+  });
   if (!run) {
-    for (const node of [coins, morale, troop, backpack, relicCount]) {
+    for (const node of [coins, morale, moraleCap, troop, troopHp, backpack, relicCount]) {
       if (node) node.textContent = "";
     }
+    if (moralePips) moralePips.innerHTML = "";
     if (progress) progress.textContent = "";
+    if (track) track.innerHTML = "";
     if (tokens) tokens.innerHTML = "";
     return null;
   }
   const slots = scriptLoadoutSlots();
   const relics = scriptLoadoutRelics();
+  const troopRow = run.troop || {};
   if (coins) coins.textContent = String(Number(run.coins) || 0);
-  if (morale) morale.textContent = `${Number(run.morale) || 0}/${Number(run.morale_cap) || 0}`;
-  if (troop) troop.textContent = scriptTroopText();
+  if (troop) troop.textContent = String(Number(troopRow.count) || 0);
+  if (troopHp) troopHp.textContent = `体力 ${Number(troopRow.hp_max) || 0}`;
+  if (morale) morale.textContent = String(Number(run.morale) || 0);
+  if (moraleCap) moraleCap.textContent = `${Number(run.morale) || 0}/${Number(run.morale_cap) || 0}`;
+  if (moralePips) {
+    moralePips.innerHTML = "";
+    const cap = Math.max(0, Number(moraleRowCap(run)) || 0);
+    const value = Number(run.morale) || 0;
+    for (let index = 0; index < cap; index += 1) {
+      const pip = document.createElement("i");
+      if (index < value) pip.className = "on";
+      moralePips.appendChild(pip);
+    }
+  }
   if (backpack) backpack.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
   if (relicCount) relicCount.textContent = `${relics.length}/${SCRIPT_RELIC_SLOTS}`;
-  if (progress) {
+  if (progress || track) {
     const nodes = (board && board.nodes) || [];
     const passed = nodes.filter((node) => node && (node.current || node.status === "completed")).length;
-    progress.textContent = `已过 ${passed} / ${nodes.length} 节点`;
+    const index = Number(layer.index || 0) + 1;
+    const count = Number(layer.count || 1);
+    if (progress) {
+      progress.innerHTML = `第 <b>${index}</b>/${count} 大节 · 已过 <b>${passed}</b>/${nodes.length}`;
+    }
+    if (track) {
+      track.innerHTML = "";
+      const tickCount = 14;
+      const filled = nodes.length ? Math.round((passed / nodes.length) * tickCount) : 0;
+      for (let i = 0; i < tickCount; i += 1) {
+        const tick = document.createElement("i");
+        if (i < filled) tick.className = "on";
+        else if (i === filled) tick.className = "cur";
+        track.appendChild(tick);
+      }
+    }
   }
   if (tokens) {
     tokens.innerHTML = "";
@@ -2367,9 +2431,12 @@ function scriptResbarRender(run) {
       tokens.appendChild(token);
     }
   }
-  const bagCount = $("script-hud-bag-count");
-  if (bagCount) bagCount.textContent = `${slots.filter(Boolean).length}/${SCRIPT_BACKPACK_SLOTS}`;
   return null;
+}
+
+/** 士气上限的格数（`run.morale_cap`；缺省 0，不猜）。 */
+function moraleRowCap(run) {
+  return Number(run && run.morale_cap) || 0;
 }
 
 /** 画 HUD：4 出战槽（2×2）+ 两栏（遗物 / 副本全局技能）+ 动作区；读数在木牍资源条。

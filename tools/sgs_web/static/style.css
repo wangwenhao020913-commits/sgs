@@ -3461,47 +3461,101 @@ button.avatar-skill:hover { border-color: var(--accent); }
 
 
 /* ==========================================================================
- * 剧本棋盘 · 木牍资源条（2026-12-02 UI 专项，78dsu）
+ * 剧本棋盘 · 顶部木牍资源条（照原型 `topbar.res-a`，78dsu）
  *
- * 左：剧本 / 大节 + 三项资源（兵 / 士气 / 铜钱）+ 行囊 / 遗物计数；
- * 右：标签令牌（竖排、并列，只占这一条黑边）；最右：节点进度。
- * 读数全部来自服务端棋盘体的 `run`（`script-loadout.js:scriptResbarRender`）。
+ * 左：剧本《名》+ 大节 · 层名 · 版本；中：三块悬牌（兵 N / 体力、士气 N + N/N + 点、
+ * 铜钱 N / 行囊）；右：标签令牌 + 「第 i/n 大节 · 已过 p/total」与 14 格进度。
+ * 行囊 / 遗物计数不在这条上：它们住右栏（麻布包 / 遗物栏头）。读数全部来自棋盘体 `run`。
  * ========================================================================== */
 .design-canvas .board-resbar {
   flex: 0 0 auto; height: calc(78 * var(--dsu));
-  display: flex; align-items: center; gap: calc(16 * var(--dsu));
-  padding: 0 calc(22 * var(--dsu));
-  color: #efe4cc; position: relative; z-index: 12;
-  background:
-    repeating-linear-gradient(90deg, rgba(0,0,0,.20) 0 2px, transparent 2px 9px),
-    repeating-linear-gradient(90deg, rgba(255,255,255,.04) 0 1px, transparent 1px 31px),
-    linear-gradient(180deg, #4a3a25, #33291a 46%, #221a11);
-  border-bottom: 1px solid #1b140d;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+  display: flex; align-items: center; gap: calc(24 * var(--dsu));
+  padding: 0 calc(26 * var(--dsu));
+  position: relative; z-index: 12; color: #efe4cc;
+  background: linear-gradient(180deg, #2c2418 0%, #1c1710 58%, #241c12 100%);
+  border-bottom: 2px solid #000;
+  box-shadow: 0 calc(2 * var(--dsu)) 0 rgba(193, 154, 82, .28),
+    0 calc(10 * var(--dsu)) calc(24 * var(--dsu)) rgba(0, 0, 0, .55);
 }
-.resbar-brand { display: flex; flex-direction: column; gap: 1px; min-width: calc(190 * var(--dsu)); }
-.resbar-brand .resbar-name { font-family: var(--font-kai); font-size: var(--f15); letter-spacing: 1px; color: #f0dfb7; }
-.resbar-brand span { font-size: var(--f11); color: #b9a986; }
-.resbar-tags { display: flex; align-items: center; gap: calc(10 * var(--dsu)); }
-.resbar-tag, .resbar-count {
-  display: flex; align-items: center; gap: calc(6 * var(--dsu));
-  padding: calc(4 * var(--dsu)) calc(11 * var(--dsu));
-  background: linear-gradient(180deg, #f4ead3, #e2d3b2);
-  color: #2c2318; border: 1px solid #b9a479;
-  clip-path: polygon(2% 6%, 98% 0, 100% 94%, 1% 100%);
+.design-canvas .board-resbar::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: calc(-2 * var(--dsu));
+  height: calc(2 * var(--dsu));
+  background: linear-gradient(90deg, transparent, #c19a52 20%, transparent 45%,
+    transparent 60%, #c19a52 82%, transparent);
+  opacity: .45;
 }
-.resbar-tag .cap, .resbar-count .cap { font-size: var(--f11); color: #7a6a4e; }
-.resbar-tag .resbar-value { font-family: var(--font-kai); font-size: var(--f17); }
-.resbar-count .resbar-value { font-size: var(--f12); color: #5a4a30; }
+.resbar-brand { display: flex; flex-direction: column; gap: calc(1 * var(--dsu)); min-width: calc(280 * var(--dsu)); }
+.resbar-name {
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(15px, calc(22 * var(--dsu)));
+  letter-spacing: calc(2 * var(--dsu)); color: #f4e7c9;
+  text-shadow: 0 calc(2 * var(--dsu)) calc(3 * var(--dsu)) rgba(0, 0, 0, .7);
+}
+.resbar-sub { font-size: max(9px, calc(11 * var(--dsu))); color: #b9a986; letter-spacing: calc(1 * var(--dsu)); }
+.resbar-tags {
+  display: flex; align-items: flex-start; gap: calc(22 * var(--dsu));
+  height: 100%; padding-top: calc(9 * var(--dsu)); margin: 0;
+}
+.resbar-res {
+  position: relative; display: flex; flex-direction: column; align-items: center;
+  transform: rotate(-1.1deg);
+}
+.resbar-res:nth-child(2) { transform: rotate(.8deg) translateY(calc(2 * var(--dsu))); }
+.resbar-res:nth-child(3) { transform: rotate(-.6deg); }
+.resbar-res::before {
+  content: ""; width: calc(2 * var(--dsu)); height: calc(9 * var(--dsu));
+  background: #5b4a30; border-radius: calc(1 * var(--dsu));
+  box-shadow: calc(6 * var(--dsu)) 0 0 #5b4a30; margin-left: calc(-6 * var(--dsu));
+}
+.resbar-res .resbar-icon {
+  display: flex; width: calc(30 * var(--dsu)); height: calc(30 * var(--dsu));
+  color: #6b5432;
+}
+.resbar-res .resbar-icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 4; }
+.resbar-res[data-res="coins"] .resbar-icon { color: #8a6a2a; }
+.resbar-num {
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(18px, calc(30 * var(--dsu)));
+  line-height: 1; font-weight: 700; color: #2c2418;
+}
+.resbar-cap { display: flex; flex-direction: column; line-height: 1.15; align-items: center; }
+.resbar-cap .resbar-label { font-size: max(9px, calc(12 * var(--dsu))); font-weight: 600; letter-spacing: calc(1 * var(--dsu)); color: #2c2418; }
+.resbar-cap .resbar-sub2 { font-size: max(8px, calc(10 * var(--dsu))); color: #7a6a4e; }
+/* 三块悬牌的纸底（原型 `.res-a .tag`）：包住图标 + 数字 + 说明。 */
+.resbar-res {
+  padding: 0 calc(14 * var(--dsu)) 0 calc(10 * var(--dsu));
+  flex-direction: row; gap: calc(8 * var(--dsu));
+  height: calc(48 * var(--dsu));
+  border-radius: calc(3 * var(--dsu));
+  background: linear-gradient(180deg, #f7efdc, #e6d8ba);
+  border: 1px solid #bca878;
+  box-shadow: 0 calc(4 * var(--dsu)) calc(8 * var(--dsu)) rgba(0, 0, 0, .5),
+    inset 0 0 0 1px rgba(255, 255, 255, .35);
+}
+.resbar-pips { display: flex; gap: calc(2 * var(--dsu)); margin-top: calc(1 * var(--dsu)); }
+.resbar-pips i {
+  width: calc(7 * var(--dsu)); height: calc(7 * var(--dsu)); border-radius: 50%;
+  background: #cbbfa6;
+}
+.resbar-pips i.on { background: #a3311f; box-shadow: 0 0 calc(3 * var(--dsu)) rgba(163, 49, 31, .5); }
+.resbar-tokens { display: flex; align-items: center; gap: calc(6 * var(--dsu)); }
+.resbar-progress {
+  margin-left: auto; display: flex; flex-direction: column; gap: calc(4 * var(--dsu));
+  align-items: flex-end; white-space: nowrap;
+}
+.resbar-progress-text { font-size: max(9px, calc(11 * var(--dsu))); color: #b9a986; }
+.resbar-progress-text b { color: #f0dfb7; font-size: max(10px, calc(13 * var(--dsu))); }
+.resbar-track { display: flex; gap: calc(3 * var(--dsu)); }
+.resbar-track i { width: calc(9 * var(--dsu)); height: calc(4 * var(--dsu)); background: #3a2f20; border-radius: calc(2 * var(--dsu)); }
+.resbar-track i.on { background: #c19a52; }
+.resbar-track i.cur { background: #a3311f; }
 .resbar-token {
   position: relative; width: calc(26 * var(--dsu)); height: calc(64 * var(--dsu));
   display: flex; align-items: center; justify-content: center;
   writing-mode: vertical-rl; text-orientation: upright;
-  font-family: var(--font-kai); font-size: var(--f10); line-height: 1.02;
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(8px, calc(10 * var(--dsu))); line-height: 1.02;
   letter-spacing: 0; color: #2a2013;
   background: linear-gradient(180deg, #f0d9ab, #d6b47b 46%, #b28c51);
   border: 1px solid #8a6a3a; border-radius: calc(3 * var(--dsu));
-  box-shadow: 0 calc(2 * var(--dsu)) calc(5 * var(--dsu)) rgba(0,0,0,.4);
+  box-shadow: 0 calc(2 * var(--dsu)) calc(5 * var(--dsu)) rgba(0, 0, 0, .4);
 }
 .resbar-token::before {
   content: ""; position: absolute; left: 50%; top: calc(3 * var(--dsu));
@@ -3509,7 +3563,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
   border: calc(1 * var(--dsu)) solid #6b4f2a; transform: translateX(-50%);
 }
 .resbar-token.is-used { filter: grayscale(.85); opacity: .48; }
-.resbar-progress { margin-left: auto; font-size: var(--f11); color: #b9a986; white-space: nowrap; }
 
 /* 麻布包（HUD 动作区）：SVG 麻袋 + 计数 */
 .design-canvas .hud-bag {
@@ -3747,19 +3800,42 @@ button.avatar-skill:hover { border-color: var(--accent); }
   box-shadow: 0 calc(6 * var(--dsu)) calc(12 * var(--dsu)) rgba(0, 0, 0, .45),
     inset 0 0 calc(4 * var(--dsu)) rgba(0, 0, 0, .5);
 }
+.script-paper-rod .cap {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  width: calc(30 * var(--dsu)); height: calc(14 * var(--dsu)); border-radius: calc(6 * var(--dsu));
+  background: linear-gradient(180deg, #b8955f, #6f5533 60%, #3c2d1b);
+  box-shadow: 0 calc(2 * var(--dsu)) calc(6 * var(--dsu)) rgba(0, 0, 0, .45);
+}
+.script-paper-rod .cap.top { top: calc(-9 * var(--dsu)); }
+.script-paper-rod .cap.bottom { bottom: calc(-9 * var(--dsu)); }
 .script-paper-rod[data-rod="l"] { left: calc(4 * var(--dsu)); }
 .script-paper-rod[data-rod="r"] { right: calc(4 * var(--dsu)); }
 .script-paper {
+  --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23n)' opacity='.55'/></svg>");
   position: absolute; left: calc(20 * var(--dsu)); right: calc(20 * var(--dsu));
   top: 0; bottom: 0; cursor: grab; color: #2c2418;
+  /* 纸：四层渐变照抄原型 `.paper`（左上暖光 / 右下土黄 / 四周压暗 / 竖向纸色）。 */
   background:
-    radial-gradient(ellipse at 22% 18%, rgba(255, 251, 236, .62), transparent 58%),
-    radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(120, 94, 55, .14) 100%),
-    repeating-linear-gradient(90deg, rgba(110, 90, 60, .022) 0 1px, transparent 1px 14px),
-    repeating-linear-gradient(2deg, rgba(110, 90, 60, .016) 0 1px, transparent 1px 19px),
+    radial-gradient(ellipse at 22% 18%, rgba(255, 251, 236, .75), transparent 58%),
+    radial-gradient(ellipse at 78% 82%, rgba(180, 150, 100, .18), transparent 60%),
+    radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(120, 94, 55, .16) 100%),
     linear-gradient(180deg, #f5efdf 0%, #eee4cf 52%, #e7dac0 100%);
-  box-shadow: inset 0 0 calc(70 * var(--dsu)) rgba(120, 92, 52, .16),
+  box-shadow:
+    inset 0 0 calc(70 * var(--dsu)) rgba(120, 92, 52, .16),
     inset 0 0 0 1px rgba(120, 92, 52, .12);
+}
+/* 纸纹（原型 `.paper::before`，multiply 的颗粒）与污渍（`::after`）。 */
+.script-paper::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  background-image: var(--grain); opacity: .42; mix-blend-mode: multiply;
+}
+.script-paper::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  background:
+    radial-gradient(ellipse at 18% 64%, rgba(110, 84, 45, .10), transparent 42%),
+    radial-gradient(ellipse at 70% 24%, rgba(110, 84, 45, .07), transparent 46%),
+    linear-gradient(90deg, rgba(80, 60, 30, .16), transparent 12%, transparent 88%, rgba(80, 60, 30, .16));
+  mix-blend-mode: multiply;
 }
 /* 拖拽层必须在纸内、节点层之下（否则它盖住节点，悬停 / 点击全被它吃掉）。 */
 .script-paper-grab { position: absolute; inset: 0; z-index: 1; cursor: grab; touch-action: none; }
@@ -3808,8 +3884,8 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .script-map-vignette {
   position: absolute; inset: 0; pointer-events: none; z-index: 8;
-  box-shadow: inset 0 0 calc(42 * var(--dsu)) rgba(0, 0, 0, .26);
-  background: linear-gradient(90deg, rgba(0, 0, 0, .16), transparent 4%, transparent 96%, rgba(0, 0, 0, .16));
+  box-shadow: inset 0 0 calc(42 * var(--dsu)) rgba(0, 0, 0, .42);
+  background: linear-gradient(90deg, rgba(0, 0, 0, .26), transparent 4%, transparent 96%, rgba(0, 0, 0, .26));
 }
 
 /* 图例（M8 票 09 + 2026-12-02）：五类房型 + 状态点，照原型那张纸角小签。 */
@@ -4180,6 +4256,13 @@ button.avatar-skill:hover { border-color: var(--accent); }
   transition: transform .18s cubic-bezier(.2, 1.4, .5, 1);
 }
 .design-canvas .hud-actions .hud-bag:hover { transform: scale(1.03) rotate(-.6deg); }
+.design-canvas .hud-actions .hud-bag:active { transform: scale(.97); }
+.design-canvas .hud-actions .hud-bag.is-pressed .hud-bag-sack { animation: hudBagPress .22s ease; }
+@keyframes hudBagPress {
+  0% { transform: scale(1); }
+  45% { transform: scale(.9, 1.06); }
+  100% { transform: scale(1); }
+}
 .design-canvas .hud-actions .hud-bag-sack {
   width: calc(96 * var(--dsu)); height: calc(80 * var(--dsu)); flex: 0 0 auto;
   filter: drop-shadow(0 calc(5 * var(--dsu)) calc(7 * var(--dsu)) rgba(0, 0, 0, .55));

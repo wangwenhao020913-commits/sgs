@@ -547,20 +547,33 @@
   </div>
   <!-- 木牍资源条（2026-12-02 UI 专项，78dsu）：三项资源在左、标签令牌并列在右，
        全部只读服务端棋盘体的 `run`（`script-loadout.js:scriptResbarRender`）。 -->
-  <div id="script-board-resbar" class="board-resbar" aria-label="棋局资源（只读）">
+  <div id="script-board-resbar" class="board-resbar res-a" aria-label="棋局资源（只读）">
     <div class="resbar-brand">
-      <span id="script-board-script-name" class="resbar-name"></span>
-      <span id="script-board-layer-name"></span>
+      <div id="script-board-script-name" class="resbar-name"></div>
+      <div id="script-board-layer-name" class="resbar-sub"></div>
     </div>
     <div class="resbar-tags">
-      <div class="resbar-tag" data-res="troop"><span class="cap">兵</span><span id="script-hud-troop" class="resbar-value"></span></div>
-      <div class="resbar-tag" data-res="morale"><span class="cap">士气</span><span id="script-hud-morale" class="resbar-value"></span></div>
-      <div class="resbar-tag" data-res="coins"><span class="cap">铜钱</span><span id="script-hud-coins" class="resbar-value"></span></div>
-      <div class="resbar-count" data-res="backpack"><span class="cap">行囊</span><span id="script-hud-backpack" class="resbar-value"></span></div>
-      <div class="resbar-count" data-res="relics"><span class="cap">遗物</span><span id="script-hud-relic-count" class="resbar-value"></span></div>
+      <div class="resbar-res" data-res="troop">
+        <span class="resbar-icon" aria-hidden="true"></span>
+        <span id="script-hud-troop" class="resbar-num"></span>
+        <span class="resbar-cap"><span class="resbar-label">兵</span><span id="script-hud-troop-hp" class="resbar-sub2"></span></span>
+      </div>
+      <div class="resbar-res" data-res="morale">
+        <span class="resbar-icon" aria-hidden="true"></span>
+        <span id="script-hud-morale" class="resbar-num"></span>
+        <span class="resbar-cap"><span class="resbar-label">士气</span><span id="script-hud-morale-cap" class="resbar-sub2"></span><span id="script-hud-morale-pips" class="resbar-pips"></span></span>
+      </div>
+      <div class="resbar-res" data-res="coins">
+        <span class="resbar-icon" aria-hidden="true"></span>
+        <span id="script-hud-coins" class="resbar-num"></span>
+        <span class="resbar-cap"><span class="resbar-label">铜钱</span><span class="resbar-sub2">行囊</span></span>
+      </div>
     </div>
     <div id="script-board-tags" class="resbar-tokens" aria-label="标签栏"></div>
-    <div id="script-board-progress" class="resbar-progress"></div>
+    <div class="resbar-progress">
+      <div id="script-board-progress" class="resbar-progress-text"></div>
+      <div id="script-board-track" class="resbar-track"></div>
+    </div>
   </div>
   <div class="page-body board-body">
     <!-- 左栏：手卷地图（照 `prototypes/script-mode-ui/index.html` 的 `.scene` / `.map-stage`）。
@@ -570,7 +583,7 @@
     <section id="script-board-main" class="board-scene">
       <div id="script-board-stage" class="script-board-stage">
         <div class="script-board-scroll" id="script-board-scroll">
-          <span class="script-paper-rod" data-rod="l" aria-hidden="true"></span>
+          <span class="script-paper-rod" data-rod="l" aria-hidden="true"><span class="cap top"></span><span class="cap bottom"></span></span>
           <div class="script-paper" id="script-paper">
             <div class="script-paper-grab" id="script-paper-grab" title="按住空白拖动地图"></div>
             <div class="script-paper-head" id="script-paper-head">
@@ -599,7 +612,7 @@
               <div class="script-map-hint">按住空白拖动地图 · 悬停看节点 · 点击暖光节点进入</div>
             </div>
           </div>
-          <span class="script-paper-rod" data-rod="r" aria-hidden="true"></span>
+          <span class="script-paper-rod" data-rod="r" aria-hidden="true"><span class="cap top"></span><span class="cap bottom"></span></span>
         </div>
         <div class="script-map-vignette" aria-hidden="true"></div>
       </div>
@@ -634,8 +647,6 @@
         <div class="rail-fill">
           <div class="rail-note">
             <span class="rn-title">行囊须知</span>
-            <span>悬停技能看全文，点麻布包开背包</span>
-            <span>拖拽两格交换 / 移动</span>
             <span>满包时技能折成铜钱</span>
             <div id="script-hud-progress" class="rn-progress"></div>
           </div>

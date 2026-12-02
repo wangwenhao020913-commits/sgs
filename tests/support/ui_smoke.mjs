@@ -762,6 +762,18 @@ const timerDelays = new Map();
 const timerDue = new Map();
 let shimClock = 0;
 let nextTimerId = 1;
+/** 跑**最后**排队的那个计时器（按压动画 → 开窗这类"两拍里最后一拍才是正事"的形状）。 */
+const runLastTimer = () => {
+  const ids = Array.from(pendingTimers.keys());
+  if (!ids.length) return false;
+  const id = ids[ids.length - 1];
+  const fn = pendingTimers.get(id);
+  pendingTimers.delete(id);
+  timerDelays.delete(id);
+  timerDue.delete(id);
+  fn();
+  return true;
+};
 const runNextTimer = () => {
   const entry = pendingTimers.entries().next().value;
   if (!entry) return false;
@@ -34606,13 +34618,16 @@ await clickAndWait($("btn-lobby-pool"));
   const equippedCells = byClass($("script-hud-equipped"), "hud-equip-cell");
   const relicCells = byClass($("script-hud-relic-grid"), "hud-relic");
   const hudReads = $("script-hud-coins").textContent === String(board05.run.coins)
-    && $("script-hud-backpack").textContent === "0/24"
+    && $("script-hud-bag-count").textContent === "0/24"
     && $("script-hud-relic-count").textContent === "0/6"
     && equippedCells.length === 4 && relicCells.length === 6
     && equippedCells.slice(0, 4).every((cell, index) => cell.getAttribute("data-slot") === String(index))
     && byClass($("script-hud-actions"), "hud-bag").length === 1;
   // 节点之外：点「背包」= 整备面搬进同一扇 M 窗（24 格一起进去）；关窗后回寄存格。
   await clickAndWait(byClass($("script-hud-actions"), "hud-bag")[0]);
+  // 2026-12-02：麻布包先播一下按压动画（原型 `.bag.is-pressed`），150ms 后才开窗。
+  // 垫片的 setTimeout 只排队、不自己跑：开窗是**最后**排的那一拍，手动推完它。
+  runLastTimer();
   // 2026-12-01 第三轮：整备面改 L 档（背包详情页放大）；节点面仍是 M。
   const bagWindow = $("script-confirm").hidden === false
     && $("script-confirm").getAttribute("data-dialog") === "loadout"

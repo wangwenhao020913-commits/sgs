@@ -11101,7 +11101,6 @@ _BOARD_HUD_IDS = (
     "script-board-main",
     "script-hud",
     "script-hud-coins",
-    "script-hud-backpack",
     "script-hud-relic-count",
     "script-hud-equipped",
     "script-hud-relic-grid",
@@ -11413,7 +11412,8 @@ def test_fog_is_a_presentation_hint_from_the_chosen_event_option() -> None:
     assert '"random_one"' in fog and "script-fog-layer" in fog and "script-fog-seal" in fog, (
         f"雾只在 random_one 下铺：{fog}"
     )
-    enter = _function_source(board, "scriptBoardEnterNodeNow")
+    # 2026-12-02：进节点拆成 fetch / apply 两段（黑场之后才 apply）；清提示那一行在 apply 里。
+    enter = _function_source(board, "scriptBoardEnterNodeApply")
     assert "state.script.reachHint = null" in enter, "进下一个节点要清掉提示"
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert ".script-fog-layer" in style and ".script-fog-seal" in style, "雾层与雾印要有样式"
@@ -12317,9 +12317,9 @@ def test_the_board_to_table_jump_has_exactly_one_implementation() -> None:
     assert loadout_js.count("async function scriptBattleEnter(") == 1
     # 2026-12-02：`scriptBoardEnterNode` 拆成「表现包装 + Now（网络 / 切视图）」，
     # 换牌桌那一跳仍在 Now 里（唯一一处）。
-    board_entry = _js_function(board_js, "scriptBoardEnterNodeNow")
+    board_entry = _js_function(board_js, "scriptBoardEnterNodeApply")
     assert board_entry.count("scriptBattleEnter(body)") == 1, (
-        "进战斗节点之后必须换到牌桌（写在 scriptBoardEnterNodeNow 里）"
+        "进战斗节点之后必须换到牌桌（写在 scriptBoardEnterNodeApply 里，黑场之后）"
     )
     assert "session_id" in board_entry, "判据是服务端棋盘体的 session_id（不前端造会话）"
     # 牌桌脚本本身不许被复制一份（剧本层的显示位是"调用时解析"的钩子，不是第二份牌桌）。

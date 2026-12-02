@@ -235,8 +235,8 @@ function scriptGraphLayout(spec) {
         titleY: 0,
         titleW: 0,
         titleH: 0,
-        iconX: cx,
-        iconY: cy,
+        iconX: cx - icon / 2,
+        iconY: cy - icon / 2,
         iconW: icon,
         iconH: icon,
       });
@@ -1020,16 +1020,17 @@ async function scriptBoardEnterNode(node) {
     const fadeMs = scriptBoardAnim("script_map_fade_ms", 400);
     const holdMs = scriptBoardAnim("script_map_hold_ms", 140);
     if (typeof SgsEnsoSfx !== "undefined" && SgsEnsoSfx) SgsEnsoSfx.brush();
-    const enso = scriptBoardPlayEnso(node, ensoMs);
-    const request = scriptBoardEnterNodeNow(node);
-    await enso;
+    /* 次序（用户 2026-12-02 裁定）：墨圈画完 → 渐黑 → 换面（战斗 / 节点面）。
+       网络那一拍放在黑场里，**不**在墨圈画到一半时切页（旧版就是那样：墨圈未完、战斗已进）。 */
+    await scriptBoardPlayEnso(node, ensoMs);
     if (typeof SgsEnsoSfx !== "undefined" && SgsEnsoSfx) SgsEnsoSfx.seal();
     await scriptBoardTransition(1, fadeMs);
-    const body = await request;
+    const body = await scriptBoardEnterNodeFetch(node);
     if (!body) {
       await scriptBoardTransition(0, 420);
       return null;
     }
+    await scriptBoardEnterNodeApply(node, body);
     await scriptBoardSleep(holdMs);
     await scriptBoardTransition(0, 420);
     return body;
@@ -1090,7 +1091,8 @@ function scriptBoardPlayEnso(node, duration) {
   });
 }
 
-async function scriptBoardEnterNodeNow(node) {
+/** 进节点的**网络那一步**（一条 POST）。失败时把服务端原话落到 toast，返回 `null`。 */
+async function scriptBoardEnterNodeFetch(node) {
   const board = state.script.board;
   if (!board || !node || !node.id || state.script.busy) return null;
   const runId = board.run_id || state.script.runId;
@@ -1118,6 +1120,12 @@ async function scriptBoardEnterNodeNow(node) {
     scriptBoardHint(`没能进入「${scriptBoardNodeName(node)}」：服务端给的原因已经提示过。`);
     return null;
   }
+  return body;
+}
+
+/** 收下棋盘体并进节点面（黑场之后才走这一步）。 */
+async function scriptBoardEnterNodeApply(node, body) {
+  if (!body) return null;
   state.script.reachHint = null;
   scriptBoardShow(body);
   scriptBoardHint(body.session_id
@@ -1139,6 +1147,13 @@ async function scriptBoardEnterNodeNow(node) {
     }
   }
   return body;
+}
+
+/** 不带动画的进节点（垫片 / 没有布局时）：fetch + apply 两步合一。 */
+async function scriptBoardEnterNodeNow(node) {
+  const body = await scriptBoardEnterNodeFetch(node);
+  if (!body) return null;
+  return scriptBoardEnterNodeApply(node, body);
 }
 
 /* ------------------------------------------------------------ 悬浮卡 */
@@ -1424,8 +1439,8 @@ function scriptBoardHover(node, box) {
     : 0;
   const anchorX = box.compact ? box.iconX + halfIcon : box.iconX + box.iconW;
   let left = anchorX + gap;
-  if (left + cardW > width - 12) left = (box.compact ? box.iconX - halfIcon : box.iconX) - cardW - gap;
-  let top = (box.compact ? box.iconY : box.iconY + box.iconH / 2) - cardH / 2;
+  if (left + cardW > width - 12) left = (box.compact ? box.iconX : box.iconX) - cardW - gap;
+  let top = (box.compact ? box.iconY + box.iconH / 2 : box.iconY + box.iconH / 2) - cardH / 2;
   top = Math.max(72, Math.min(height - 96 - cardH, top));
   card.style.left = `${Math.max(8, Math.round(left))}px`;
   card.style.top = `${Math.round(top)}px`;
