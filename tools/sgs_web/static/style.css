@@ -2661,6 +2661,10 @@ button.avatar-skill:hover { border-color: var(--accent); }
      这三个 token 原来只有画布有，窗里缺 → 卡宽退化成内容宽（实机三张卡被挤成细条）。 */
   --card-w: calc(158.8 * var(--dsu));
   --card-h: calc(84 * var(--dsu));
+  /* 2026-12-03：朱印（`.win-seal`「囊」的框）与「出战」徽标的底色读 `--seal`；它与 `--dsu`
+   * 同一个理由——窗住在所有 `<main>` 之外，继承不到画布上的那两个调色变量。 */
+  --seal: #a3311f;
+  --gold: #c19a52;
 }
 /* 真正的窗：三档宽高**写死**（不随内容变）、单槽位（再开一扇 = 覆盖这一扇）。 */
 .pw {
@@ -2825,53 +2829,154 @@ button.avatar-skill:hover { border-color: var(--accent); }
  * 的 24 个格子按格序铺进去，前 4 格（= `equipped_slots` 缺省值）带「出战」徽标。
  * 数字（铜钱 / 价格 / 折价）一律印服务端下发的值，这一节只有版式，没有任何价格的影子。
  * ------------------------------------------------------------------------- */
-.script-loadout .row { margin-top: 6px; }
 .script-coins { font-weight: 600; color: #8a6a1f; }
-/* 24 格 = 4 列 × 6 行；出战槽常亮强调色边框是"上哪几格"的静态标记。
- * M7 打磨批后续：有技能的一格 = 一张技能卡（`.skill-card`，价值表同一份卡面）；这里只留
- * 「背包格」自己的几何与三态（出战 / 空格 / 选中）。
- * 背包详情页开在 **L 窗**（1180×700）：8 列下每格 ~136dsu 宽、行高 84dsu——与技能价值表的
- * 格子同一档大小（用户 2026-12-01：背包详情页放大）。 */
-.script-loadout-grid {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px; margin-top: 8px;
-  /* 4×6 要在 L 窗（700）里一屏放下：6 行 × 78 + 5 × 8 = 508，不再让最后一行被窗口裁掉。 */
-  grid-auto-rows: calc(78 * var(--dsu));
+.script-morale { font-weight: 600; color: #8a4a1f; }
+
+/* ==========================================================================
+ * 背包：**照原型整段搬**（`proto.js:openBag` 1613–1638 / `renderBagGrid` 1641–1697 /
+ * `renderBagDetail` 1707–1745；`proto.css` 1239–1320 的 `.bag-*` / `.bd-*`）
+ *
+ * 24 格 = 4 列 × `--card-w`（158.8dsu）、行高 `--card-h`（84dsu）；右详情 `flex: 1 1 auto`
+ * 撑满剩下的宽与整折的高。第一行 4 格就是出战（`.equip-badge`），空格是虚线 `.empty-pocket`。
+ * ========================================================================== */
+.bag-wrap { display: flex; gap: calc(20 * var(--dsu)); min-height: 100%; }
+.bag-left { flex: 0 0 auto; display: flex; flex-direction: column; gap: calc(10 * var(--dsu)); }
+.bag-grid {
+  display: grid; grid-template-columns: repeat(4, var(--card-w));
+  grid-auto-rows: var(--card-h);
+  gap: calc(6 * var(--dsu)); align-content: start;
 }
-.script-slot {
-  display: flex; flex-direction: column; gap: 3px; align-items: flex-start;
-  min-height: 62px; padding: 6px 8px; border-radius: 10px; text-align: left;
-  border: 1px solid var(--line); background: var(--card); font-size: 12px; cursor: pointer;
+/* 格子尺寸**写死**（宽度与高度都是卡面那一档）：换位时内容长短不同也不再改行高，
+ * 否则拖一格过去整块版式会跳一下（用户 2026-12-03）。 */
+.bag-slot {
+  position: relative; width: var(--card-w); height: var(--card-h); overflow: hidden;
 }
-.script-slot[data-equipped="1"] { border-color: var(--accent); }
-.script-slot[data-empty="1"] { border-style: dashed; color: #9a9188; cursor: default; }
-/* 选中环要压过稀有度材质那一层 `inset` 阴影（它们同特异性，靠这一级容器前缀取胜）。 */
-.script-loadout-grid .script-slot.on { box-shadow: 0 0 0 2px var(--accent-soft); }
-.script-slot-badge { font-size: 10px; font-weight: 600; color: var(--accent); }
-.script-slot-name { font-size: 12px; line-height: 1.25; word-break: break-word; }
-.script-loadout-relics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.script-relic {
-  min-width: 120px; padding: 6px 10px; border-radius: 10px; font-size: 12px;
-  border: 1px solid var(--line); background: var(--card);
+/* 选中的那一格（本仓状态类 `on`，与整备面旧口径同一条）：原型的 `.skill-card.is-selected` 同形。 */
+.bag-slot.on { box-shadow: 0 0 0 calc(2 * var(--dsu)) var(--accent-soft), 0 0 0 calc(3 * var(--dsu)) var(--accent); }
+.bag-slot .skill-card { position: relative; width: 100%; height: var(--card-h); overflow: hidden; }
+.bag-slot .skill-card-name, .bag-slot .skill-card-owner {
+  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.script-relic[data-empty="1"] { border-style: dashed; color: #9a9188; }
-/* M8 票 28：剧本级副本全局技能**独立一栏**（与遗物栏同形；每行 = 名字 + 次要色说明）。 */
-.script-loadout-globals { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.script-global {
-  min-width: 120px; padding: 6px 10px; border-radius: 10px; font-size: 12px;
-  border: 1px solid var(--line); background: var(--card); color: #7a4a12;
+.bag-slot .equip-badge {
+  position: absolute; left: calc(5 * var(--dsu)); bottom: calc(-4 * var(--dsu)); z-index: 5;
+  padding: 0 calc(5 * var(--dsu)); border-radius: calc(2 * var(--dsu));
+  background: var(--seal); color: #fff3df; font-size: var(--f10); letter-spacing: calc(1 * var(--dsu));
+  box-shadow: 0 calc(1 * var(--dsu)) calc(2 * var(--dsu)) rgba(0,0,0,.3);
 }
-.script-global-name { line-height: 1.25; }
-.script-global-desc { margin-top: 2px; font-size: 11px; line-height: 1.35; color: var(--dim); }
-.script-global[data-empty="1"] { border-style: dashed; color: #9a9188; }
-/* M8 票 35：标签栏（整备面）——形状与遗物 / 副本全局技能同一条；名字一行，**悬停说明**
- * 住 `title` / `data-tag-desc`（不铺第二行 ⇒ 说明长短不改版式）。`cursor: help` 提示可悬停。 */
-.script-loadout-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.script-tag {
-  min-width: 120px; padding: 6px 10px; border-radius: 10px; font-size: 12px;
-  border: 1px solid var(--line); background: var(--card); color: #3a5a7a; cursor: help;
+.empty-pocket {
+  width: 100%; min-height: var(--card-h);
+  border: 1px dashed #c7b590; border-radius: calc(8 * var(--dsu));
+  background: rgba(255, 250, 238, .25);
+  display: flex; align-items: center; justify-content: center; gap: calc(5 * var(--dsu));
+  color: #a89a80; font-size: var(--f11); cursor: pointer;
 }
-.script-tag[data-empty="1"] { border-style: dashed; color: #9a9188; cursor: default; }
+.empty-pocket i {
+  width: calc(10 * var(--dsu)); height: calc(10 * var(--dsu));
+  border: 1px solid #c7b590; border-radius: 50%;
+}
+.bag-slot.is-drag-over .skill-card, .bag-slot.is-drag-over .empty-pocket {
+  box-shadow: 0 0 0 calc(2 * var(--dsu)) rgba(163, 49, 31, .55);
+}
+.bag-meta-row {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: var(--f11); color: #7a6a50;
+}
+.bag-meta-row .bag-count { color: var(--seal); font-family: var(--font-kai); font-size: var(--f15); }
+.bag-detail {
+  position: relative; overflow: hidden;
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column;
+  padding: calc(16 * var(--dsu)) calc(18 * var(--dsu));
+  background: rgba(255, 250, 238, .55);
+  border: 1px solid #d3c3a4; border-radius: calc(4 * var(--dsu));
+}
+.bd-wash {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background-repeat: no-repeat; background-size: 100% 100%;
+  opacity: .95;
+}
+.bag-detail[data-rarity="rare"] { border-left: calc(4 * var(--dsu)) solid #2f6fbf; }
+.bag-detail[data-rarity="epic"] {
+  border-left: calc(4 * var(--dsu)) solid #8a4fbf;
+  box-shadow: inset 0 0 0 1px rgba(138, 79, 191, .26);
+}
+.bag-detail[data-rarity="legendary"] { border-left: calc(4 * var(--dsu)) solid #ef6f73; }
+.bag-detail[data-rarity="rare"] .bd-wash {
+  background-image: linear-gradient(90deg, rgba(47,111,191,.34) 0%, rgba(47,111,191,.18) 38%, rgba(47,111,191,.05) 72%, rgba(47,111,191,0) 100%);
+}
+.bag-detail[data-rarity="epic"] .bd-wash {
+  background-image: linear-gradient(90deg, rgba(138,79,191,.42) 0%, rgba(138,79,191,.22) 38%, rgba(138,79,191,.07) 72%, rgba(138,79,191,0) 100%);
+}
+.bag-detail[data-rarity="legendary"] .bd-wash {
+  background-image: linear-gradient(90deg, rgba(232,110,118,.52) 0%, rgba(242,187,86,.44) 18%, rgba(126,211,168,.34) 38%, rgba(112,170,232,.28) 58%, rgba(178,138,226,.20) 78%, rgba(255,253,248,0) 100%);
+}
+.bag-detail > * { position: relative; z-index: 1; }
+.bag-detail .bd-wash { position: absolute; z-index: 0; }
+.bag-detail::after {
+  content: "技"; position: absolute; right: calc(10 * var(--dsu)); bottom: calc(-18 * var(--dsu));
+  font-family: var(--font-kai); font-size: calc(120 * var(--dsu)); line-height: 1;
+  color: rgba(120, 92, 52, .05); pointer-events: none; z-index: 0;
+}
+.bd-empty {
+  margin: auto; text-align: center; color: #a89a80;
+  font-size: var(--f12); line-height: 1.8;
+}
+.bd-empty b {
+  display: block; font-family: var(--font-kai); font-size: var(--f17);
+  color: #8a7a5e; margin-bottom: calc(4 * var(--dsu));
+}
+.bd-rarity {
+  align-self: flex-start; padding: calc(1 * var(--dsu)) calc(8 * var(--dsu));
+  border: 1px solid #b9a680; font-size: var(--f10);
+  letter-spacing: calc(2 * var(--dsu)); color: #6a5c47;
+}
+.bd-rarity[data-rarity="rare"] { color: #2f6fbf; border-color: #8fb3dd; }
+.bd-rarity[data-rarity="epic"] { color: #8a4fbf; border-color: #c3a4e4; }
+.bd-rarity[data-rarity="legendary"] { color: #a3311f; border-color: #d7a79a; }
+.bag-detail h3 {
+  margin: calc(8 * var(--dsu)) 0 calc(2 * var(--dsu));
+  font-family: var(--font-kai); font-size: var(--f30);
+  letter-spacing: calc(3 * var(--dsu));
+}
+.bd-owner { font-size: var(--f12); color: #8a7a5e; }
+.bd-desc {
+  margin: calc(12 * var(--dsu)) 0 calc(10 * var(--dsu));
+  font-size: var(--f13); line-height: 1.75; color: #3a2f21;
+}
+.bd-meta {
+  display: flex; gap: calc(16 * var(--dsu)); font-size: var(--f11); color: #8a6a2f;
+  padding: calc(8 * var(--dsu)) 0; border-top: 1px dashed #cbb995;
+}
+.bd-actions { display: flex; gap: calc(8 * var(--dsu)); margin-top: calc(10 * var(--dsu)); }
+.bd-actions button {
+  flex: 1 1 0; padding: calc(6 * var(--dsu)); border-radius: calc(3 * var(--dsu)); cursor: pointer;
+  border: 1px solid #b9a680; background: rgba(255,255,255,.35);
+  font-family: var(--font-kai); font-size: var(--f13);
+  color: #4a3c28; letter-spacing: calc(1 * var(--dsu));
+}
+.bd-actions button:hover { background: #fff6e2; }
+.bd-actions button[disabled] { opacity: .45; cursor: default; }
+.room-foot { margin-top: calc(12 * var(--dsu)); font-size: var(--f10); color: #8a7a5e; }
+
+/* 本仓增量（用户 2026-12-03）：背包下面那一折 = 遗物 / 副本全局技能，卡面与背包同一份。 */
+.bag-extra {
+  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
+  margin-top: calc(22 * var(--dsu));
+}
+.bag-extra-head {
+  display: flex; align-items: baseline; gap: calc(10 * var(--dsu));
+  margin-top: calc(6 * var(--dsu));
+}
+.bag-extra-head h3 {
+  margin: 0; font-size: var(--f13); color: #4a3c28;
+  letter-spacing: calc(1 * var(--dsu));
+}
+.bag-extra-grid {
+  display: grid; grid-template-columns: repeat(4, var(--card-w));
+  grid-auto-rows: var(--card-h);
+  gap: calc(6 * var(--dsu)); align-content: start;
+}
+.bag-extra-grid > * { height: var(--card-h); overflow: hidden; }
+.bag-extra-grid .skill-card { cursor: help; }
 .script-morale { font-weight: 600; color: #8a4a1f; }
 
 /* 当前节点的面：事件选项 / 商店货架 / 问号揭晓共用一套行式版式。 */
@@ -3263,7 +3368,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .skill-card .skill-card-name,
 .skill-card .skill-card-owner,
 .skill-card .skill-card-price,
-.skill-card .script-slot-badge,
+.skill-card .equip-badge,
 .skill-card .script-pick-price { position: relative; z-index: 3; }
 /* 稀有度材质：左→右的色相渐变（静态部分只画一次；动效见 `sv-*` 规则）。 */
 .skill-card.sv-rarity-common { border-left-color: #8a8a8a; }
@@ -3313,6 +3418,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
 /* 被禁 = 变灰（右键循环稀有度仍可用，但灰是这一格的当前事实）。 */
 .skill-card.off { opacity: .45; filter: grayscale(1); }
 .skill-card.sv-relic { border-left-color: var(--line); }
+/* 副本全局技能：同样没有稀有度材质，左缘给一档暗金——与遗物卡只差这一条色带
+ * （用户 2026-12-03：遗物 / 全局技能与背包里的技能卡同一个形状）。 */
+.skill-card.sv-global { border-left-color: #b58b2a; }
 
 /* --------------------------------------------------------------------------
  * 传说 C 档：整卡炫彩 + 常驻左→右扫光；史诗：呼吸光晕。
@@ -3573,42 +3681,91 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .hud-bag-meta em { font-style: normal; font-size: var(--f11); color: var(--dim); }
 
 /* ==========================================================================
- * 整备面 · 两栏（2026-12-02 UI 专项）：左 4×6 背包 + 遗物/全局/标签；右「签条」详情
+ * 背包窗的壳：**照原型整段搬**（`proto.css` 1168–1221 的 `.window` / `.win-paper` / `.win-head`
+ * / `.win-seal` / `.win-sub` / `.win-close` / `.win-body` / `.win-foot`；`proto.js:openWindow`
+ * 1489 / `windowHead` 1521）。
+ *
+ * 窗尺寸用原型给背包那一档（`[data-kind="bag"] .win-paper` = 1180 × 742dsu），落在本仓唯一的
+ * 面板窗壳上：`data-dialog="loadout"` 时 `.pw` 自己让位（透明 / 无边框），纸由 `#script-loadout`
+ * 自己画（它就是 `.win-paper`）；咱们那套 `.pw-head` / `.pw-foot` 在这一扇里不出现。
  * ========================================================================== */
-.script-loadout-body { display: flex; gap: calc(16 * var(--dsu)); align-items: flex-start; }
-.script-loadout-left { flex: 1 1 auto; min-width: 0; }
-.script-loadout-detail {
-  flex: 0 0 calc(360 * var(--dsu)); min-height: calc(420 * var(--dsu));
-  position: relative; padding: calc(14 * var(--dsu));
-  border: 1px solid var(--line); border-left: calc(4 * var(--dsu)) solid var(--line);
-  border-radius: calc(4 * var(--dsu)); background: var(--card);
-  transition: background .2s ease, border-color .2s ease;
+.script-confirm[data-dialog="loadout"] .pw {
+  width: calc(1180 * var(--dsu)); height: calc(742 * var(--dsu));
+  background: none; border: 0; box-shadow: none; border-radius: 0;
 }
-.ld-empty {
-  position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: calc(8 * var(--dsu));
-  color: var(--dim); font-size: var(--f12);
+.script-confirm[data-dialog="loadout"] .pw-head,
+.script-confirm[data-dialog="loadout"] .pw-foot { display: none; }
+.script-confirm[data-dialog="loadout"] .pw-body { padding: 0; overflow: hidden; }
+
+#script-loadout.win-paper {
+  pointer-events: auto;
+  position: relative; width: 100%; height: 100%;
+  display: flex; flex-direction: column;
+  background:
+    radial-gradient(ellipse at 20% 12%, rgba(255, 252, 240, .85), transparent 55%),
+    linear-gradient(180deg, #f6eedb, #e8dcc1);
+  border: 1px solid #b9a680;
+  border-radius: calc(3 * var(--dsu));
+  box-shadow: 0 calc(30 * var(--dsu)) calc(70 * var(--dsu)) rgba(0,0,0,.7),
+    inset 0 0 calc(60 * var(--dsu)) rgba(120,92,52,.12);
+  color: #2c2418;
+  animation: winIn .2s ease both;
 }
-.ld-empty p { margin: 0; }
-.ld-watermark {
-  font-family: var(--font-kai); font-size: calc(96 * var(--dsu));
-  color: rgba(60,48,32,.07); line-height: 1;
+#script-loadout.win-paper::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: var(--grain); opacity: .35; mix-blend-mode: multiply;
 }
-.ld-card { display: flex; flex-direction: column; gap: calc(8 * var(--dsu)); min-height: 100%; }
-.ld-head { display: flex; align-items: baseline; gap: calc(8 * var(--dsu)); flex-wrap: wrap; }
-.ld-rarity {
-  font-size: var(--f11); letter-spacing: 1px; padding: 1px 6px; border-radius: 2px;
-  border: 1px solid currentColor;
+@keyframes winIn {
+  from { opacity: 0; transform: translateY(calc(8 * var(--dsu))) scale(.985); }
+  to { opacity: 1; transform: none; }
 }
-.ld-name { font-family: var(--font-kai); font-size: var(--f22); letter-spacing: 1px; color: var(--ink); }
-.ld-owner { font-size: var(--f11); color: var(--dim); }
-.ld-desc { margin: 0; font-size: var(--f12); line-height: 1.7; color: #3a2f21; }
-.ld-foot {
-  margin-top: auto; display: flex; flex-direction: column; gap: 2px;
-  font-size: var(--f11); color: #7a6a50;
-  border-top: 1px dashed rgba(140,112,70,.32); padding-top: calc(6 * var(--dsu));
+.win-head {
+  position: relative; flex: 0 0 calc(70 * var(--dsu));
+  display: flex; align-items: center; gap: calc(12 * var(--dsu));
+  padding: 0 calc(28 * var(--dsu));
+  border-bottom: 1px solid #cbb995;
 }
-.ld-card .ghost { align-self: flex-end; }
+.win-seal {
+  flex: 0 0 auto; width: calc(38 * var(--dsu)); height: calc(38 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid var(--seal); color: var(--seal);
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-kai); font-size: var(--f17); transform: rotate(-5deg);
+}
+.win-head h2 {
+  margin: 0; font-family: var(--font-kai); font-size: var(--f22);
+  letter-spacing: calc(2 * var(--dsu)); font-weight: 600;
+}
+.win-sub { font-size: var(--f11); color: #8a7a5e; letter-spacing: calc(1 * var(--dsu)); }
+.win-close {
+  margin-left: auto; width: calc(30 * var(--dsu)); height: calc(30 * var(--dsu));
+  background: none; border: 1px solid transparent; border-radius: calc(3 * var(--dsu));
+  color: #6a5c47; font-size: calc(20 * var(--dsu)); line-height: 1; cursor: pointer;
+}
+.win-close:hover { border-color: #c9b58a; color: var(--seal); }
+.win-body {
+  position: relative; flex: 1 1 auto; min-height: 0;
+  padding: calc(18 * var(--dsu)) calc(28 * var(--dsu));
+  overflow-y: auto;
+}
+.win-foot {
+  flex: 0 0 calc(56 * var(--dsu));
+  display: flex; align-items: center; justify-content: space-between; gap: calc(12 * var(--dsu));
+  padding: 0 calc(28 * var(--dsu));
+  border-top: 1px solid #cbb995; background: rgba(255, 250, 238, .28);
+  font-size: var(--f11); color: #8a7a5e;
+}
+.win-foot .foot-hint { display: flex; align-items: center; gap: calc(8 * var(--dsu)); }
+.win-foot .foot-hint > span:not(:empty)::before { content: "·"; margin-right: calc(8 * var(--dsu)); }
+.win-foot .foot-hint > .foot-num:not(:empty)::before { content: "·"; margin-right: calc(8 * var(--dsu)); }
+.win-foot .foot-num { color: #5a4a32; }
+.win-foot .console-btn { padding: calc(5 * var(--dsu)) calc(16 * var(--dsu)); font-size: var(--f12); letter-spacing: calc(2 * var(--dsu)); }
+.console-btn {
+  padding: 3px 10px; border-radius: 6px; border: 1px solid #44443d;
+  background: #1d1d1a; color: #cfc9ba; font-size: 11px; cursor: pointer;
+}
+.console-btn:hover { border-color: #c19a52; color: #f0dfb7; }
+/* 节点内只读那一句（本仓独有）：窗里第一行，真锁住时才出现。 */
+#script-loadout > .win-body > p { margin: 0 0 calc(8 * var(--dsu)); font-size: var(--f12); }
 
 /* 入包流光（fx-streak.js）：SVG 路径 + DOM 光点，不整屏 canvas */
 .script-streak-layer {

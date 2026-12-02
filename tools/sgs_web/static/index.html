@@ -965,64 +965,57 @@
      `hidden` 只靠全局 `[hidden]{display:none!important}`，不另写第二条 display 补丁。 -->
 <div id="board-window-stash" hidden>
   <!-- 整备面（M7 票 22 / spec §4「整备面」、票 05 UI-3；票 05 起住进 M 窗）：
-       24 格 = **3×8**，其中出战槽（`run.backpack.equipped_slots`，缺省前 4 格）标「出战」；
-       遗物栏（≤6）；铜钱 HUD。交换 / 移动 / 永久丢弃（**不返还铜钱**）由 `script-loadout.js`
-       现铺；编辑**只在节点之间**——`pending` 非空时这个面板不接任何编辑入口（不是"点了无效"），
-       判据读服务端棋盘体，前端不判断自己在不在节点里。 -->
-  <section id="script-loadout" class="panel script-loadout" aria-label="整备面">
-    <div class="row space">
-      <h2>整备</h2>
-      <div class="row">
-        <span id="script-loadout-coins" class="script-coins"></span>
-        <span id="script-loadout-morale" class="script-morale"></span>
-        <span id="script-loadout-troop" class="dim"></span>
-        <span id="script-loadout-backpack" class="dim"></span>
-        <span id="script-loadout-relic-count" class="dim"></span>
-      </div>
+       **第一折 = 背包 24 格（4×6）+ 右侧技能详情**（用户 2026-12-03：背包大小不变，一屏正好
+       放下 24 格 + 详情）；往下滚是**遗物（≤6）**与**副本全局技能**两组，卡片与背包同一份卡面。
+       交换 / 移动 / 永久丢弃（**不返还铜钱**）由 `script-loadout.js` 现铺；编辑**只在节点之间**
+       ——`pending` 非空时这个面板不接任何编辑入口（不是"点了无效"），判据读服务端棋盘体，
+       前端不判断自己在不在节点里。 -->
+  <section id="script-loadout" class="panel script-loadout win-paper" aria-label="背包">
+    <!-- 窗口壳照原型 `proto.js:windowHead` + `openWindow`（`.win-paper` 是纸）：左上「囊」朱印、
+         标题 + 副题、右上 ×；底部左侧读数 / 提示、右侧「关上包袱」。 -->
+    <div class="win-head">
+      <span class="win-seal" aria-hidden="true">囊</span>
+      <h2>背包</h2>
+      <span class="win-sub">24 格 · 第一行 4 格 = 出战技能</span>
+      <button id="btn-script-loadout-close" class="win-close" type="button" aria-label="关闭">×</button>
     </div>
-    <p id="script-loadout-hint" class="dim"></p>
-    <p id="script-loadout-lock" class="dim" hidden></p>
-    <div class="script-loadout-body">
-      <div class="script-loadout-left">
-        <div id="script-loadout-grid" class="script-loadout-grid" data-rows="6" data-cols="4"
-             aria-label="技能背包（4×6 格，第一行 4 格就是出战）"></div>
-        <div class="row">
-          <h3>遗物栏（≤6）</h3>
+    <div class="win-body">
+      <p id="script-loadout-lock" class="dim" hidden></p>
+      <div class="bag-wrap">
+        <div class="bag-left">
+          <div id="script-loadout-grid" class="bag-grid" data-rows="6" data-cols="4"
+               aria-label="技能背包（4×6 格，第一行 4 格就是出战）"></div>
+          <div class="bag-meta-row">
+            <span>已用 <span id="script-loadout-backpack" class="bag-count">0</span> / 24 · 出战 <span id="script-loadout-equipped-count" class="bag-count">0</span> / 4</span>
+            <span>第一行即出战 · 拖拽换位</span>
+          </div>
+        </div>
+        <div id="script-loadout-detail" class="bag-detail" role="complementary" aria-label="技能详情"></div>
+      </div>
+      <!-- 往下滚才是遗物 / 副本全局技能（用户 2026-12-03）：卡片与背包同一份卡面，
+           悬停出**同一个**技能浮层。标签不在这块面里（棋盘顶部木牍资源条播报）。 -->
+      <div class="bag-extra">
+        <div class="bag-extra-head">
+          <h3>遗物（≤6）</h3>
           <span id="script-loadout-relic-hint" class="dim"></span>
         </div>
-        <div id="script-loadout-relics" class="script-loadout-relics" aria-label="遗物栏"></div>
-        <div class="row">
+        <div id="script-loadout-relics" class="bag-extra-grid" aria-label="遗物栏"></div>
+        <div class="bag-extra-head">
           <h3>副本全局技能</h3>
           <span id="script-loadout-global-hint" class="dim">剧本级：本大节每场战斗开局生效（叠加在房间级之上）</span>
         </div>
-        <div id="script-loadout-globals" class="script-loadout-globals" aria-label="副本全局技能栏"></div>
-        <div class="row">
-          <h3>标签</h3>
-          <span id="script-loadout-tag-hint" class="dim">进节点时按规则兑现；悬停看它做什么</span>
-        </div>
-        <div id="script-loadout-tags" class="script-loadout-tags" aria-label="标签栏"></div>
+        <div id="script-loadout-globals" class="bag-extra-grid" aria-label="副本全局技能栏"></div>
       </div>
-      <!-- 右「签条」详情（2026-12-02 UI 专项）：选中格的全文 + 稀有度渐变底；
-           背包第一行 4 格就是出战，所以这里没有「设为出战」，只留「丢弃」。 -->
-      <div id="script-loadout-detail" class="script-loadout-detail" role="complementary" aria-label="技能详情">
-        <div id="ld-empty" class="ld-empty">
-          <p>点左边一格看全文</p>
-          <span class="ld-watermark" aria-hidden="true">技</span>
-        </div>
-        <div id="ld-card" class="ld-card" hidden>
-          <div class="ld-head">
-            <span id="ld-rarity" class="ld-rarity"></span>
-            <span id="ld-name" class="ld-name"></span>
-            <span id="ld-owner" class="ld-owner"></span>
-          </div>
-          <p id="ld-desc" class="ld-desc"></p>
-          <div class="ld-foot">
-            <span id="ld-price"></span>
-            <span id="ld-slot"></span>
-          </div>
-          <button id="btn-script-loadout-discard" type="button" class="ghost" disabled>丢弃</button>
-        </div>
-      </div>
+    </div>
+    <div class="win-foot">
+      <span class="foot-hint">
+        <span id="script-loadout-coins" class="foot-num"></span>
+        <span id="script-loadout-morale"></span>
+        <span id="script-loadout-troop"></span>
+        <span id="script-loadout-relic-count"></span>
+        <span id="script-loadout-hint"></span>
+      </span>
+      <button id="btn-script-loadout-close-foot" type="button" class="console-btn">关上包袱</button>
     </div>
   </section>
 

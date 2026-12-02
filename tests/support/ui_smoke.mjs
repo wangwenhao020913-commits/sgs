@@ -31578,7 +31578,7 @@ writeFileSync(
 );
 
 /* 整备面 / 节点面的读法：与产品 DOM 同一份 `data-*`（不按文案找节点）。 */
-const loadoutSlots = () => byClass($("script-loadout-grid"), "script-slot");
+const loadoutSlots = () => byClass($("script-loadout-grid"), "bag-slot");
 const slotOf = (index) => loadoutSlots()
   .find((node) => node.getAttribute("data-slot") === String(index)) || null;
 const loadoutRelics = () => byClass($("script-loadout-relics"), "script-relic");
@@ -31589,12 +31589,12 @@ const slotName = (index) => {
   // `.script-slot-name`「空」。
   const names = byClass(node, "skill-card-name");
   if (names.length) return names[0].textContent;
-  const blanks = byClass(node, "script-slot-name");
+  const blanks = byClass(node, "empty-pocket");
   return blanks.length ? blanks[0].textContent : "";
 };
 const slotBadge = (index) => {
   const node = slotOf(index);
-  const badges = node ? byClass(node, "script-slot-badge") : [];
+  const badges = node ? byClass(node, "equip-badge") : [];
   return badges.length ? badges[0].textContent : "";
 };
 const faceRows = () => byClass($("script-face-list"), "script-face-row");
@@ -31688,7 +31688,7 @@ check("M7-22a 整备面一屏：24 格（4×6）、前 4 格标「出战」、�
     && slotBadge(i) === "出战")
   && [4, 5, 23].every((i) => slotOf(i).getAttribute("data-equipped") === "0" && slotBadge(i) === "")
   && $("script-loadout-coins").textContent === `铜钱 ${runA.run.coins}`
-  && $("script-loadout-backpack").textContent.includes("背包 0/24"),
+  && $("script-loadout-backpack").textContent === "0",
   `格=${loadoutSlots().length} 遗物=${loadoutRelics().length} 铜钱="${$("script-loadout-coins").textContent}"`);
 
 const twoSkills = new Array(24).fill(null);
@@ -31701,7 +31701,7 @@ check("M7-22b 24 格里的名字读服务端目录（「仁德」不是 id）；
   && slotName(1) === "咆哮"
   && named.catalog["hero.liubei.rende"].price === 3
   && named.catalog["hero.liubei.rende"].name === "仁德"
-  && $("script-loadout-backpack").textContent.includes("背包 2/24"),
+  && $("script-loadout-backpack").textContent === "2",
   `slot0="${slotName(0)}" price=${named.catalog["hero.liubei.rende"].price}`);
 
 // ---- ①b 背包里的技能格 = 技能卡（M7 打磨批后续：与技能价值表同一套卡面）----
@@ -31794,32 +31794,37 @@ check("M7-22c 拖放两格 = 交换（一条 PUT；`slots` 换位、`equipped_sl
   && slotOf(5).getAttribute("data-skill-id") === "hero.liubei.rende",
   `handlers=${dragHandlers} puts=${puts.length} slots[5]=${puts.length && puts[0].body.slots[5]}`);
 
+// 用户 2026-12-03：**点格子只看详情，不换位**（连续点着看技能时不会被当成交换）。
 scriptMark = calls.length;
 await clickAndWait(slotOf(5));
-const selected = slotOf(5).classList.contains("on");
-await clickAndWait(slotOf(0));
+const selectedFirst = slotOf(5).classList.contains("on")
+  && byClass($("script-loadout-detail"), "bd-meta").length === 1;
+await clickAndWait(slotOf(5));
+const selectedOff = !slotOf(5).classList.contains("on");
+await clickAndWait(slotOf(1));
+const selectedOther = slotOf(1).classList.contains("on")
+  && !slotOf(5).classList.contains("on");
 puts = calls.slice(scriptMark).filter(
   (call) => call.method === "PUT" && call.path.endsWith("/backpack"));
-check("M7-22d 点两格 = 移动到空格（一条 PUT；选中态 `.on`，落格后清空）",
-  selected && puts.length === 1
-  && puts[0].body.slots[0] === "hero.liubei.rende" && puts[0].body.slots[5] === null
-  && slotOf(0).getAttribute("data-skill-id") === "hero.liubei.rende"
-  && !slotOf(0).classList.contains("on") && !slotOf(5).classList.contains("on"),
-  `selected=${selected} puts=${puts.length}`);
+check("M7-22d 点格子 = 只看详情（**不换位**）：零 PUT；选中环跟着走、再点一次取消",
+  selectedFirst && selectedOff && selectedOther && puts.length === 0
+  && slotOf(0).getAttribute("data-empty") === "1"
+  && slotOf(5).getAttribute("data-skill-id") === "hero.liubei.rende",
+  `first=${selectedFirst} off=${selectedOff} other=${selectedOther} puts=${puts.length}`);
 
 const coinsBeforeDiscard = ui.state.script.board.run.coins;
-await clickAndWait(slotOf(0));
+await clickAndWait(slotOf(5));
 scriptMark = calls.length;
 await clickAndWait($("btn-script-loadout-discard"));
 puts = calls.slice(scriptMark).filter(
   (call) => call.method === "PUT" && call.path.endsWith("/backpack"));
 check("M7-22e 「丢弃选中」= 一条 PUT 清掉那一格；**不返还铜钱**（请求里没有铜钱字段、run.coins 不变）",
   puts.length === 1
-  && puts[0].body.slots[0] === null
+  && puts[0].body.slots[5] === null
   && !("coins" in puts[0].body)
   && ui.state.script.board.run.coins === coinsBeforeDiscard
   && $("script-loadout-coins").textContent === `铜钱 ${coinsBeforeDiscard}`
-  && slotOf(0).getAttribute("data-empty") === "1",
+  && slotOf(5).getAttribute("data-empty") === "1",
   `coins=${ui.state.script.board.run.coins} hints="${$("script-loadout-hint").textContent}"`);
 
 // ---- ③ 满包标注 + 节点内**背包键不存在** + 格子编辑入口不存在（票 05 改的判据）----
@@ -31829,9 +31834,9 @@ const fullSlots = Array.from({ length: 24 }, (_, index) => (
     : `probe.fill.${index}`
 ));
 await putBackpack(fullSlots);
-check("M7-22f 满包标注：24/24 + 「已满」（三选一的选择会折成铜钱）",
-  $("script-loadout-backpack").textContent.includes("背包 24/24")
-  && $("script-loadout-backpack").textContent.includes("已满")
+check("M7-22f 满包标注：已用 24 / 24 + 「已满」（三选一的选择会折成铜钱）",
+  $("script-loadout-backpack").textContent === "24"
+  && $("script-loadout-hint").textContent.includes("已满")
   && ui.state.script.board.run.backpack.slots.every((slot) => Boolean(slot)),
   `"${$("script-loadout-backpack").textContent}"`);
 
@@ -31847,15 +31852,16 @@ const nodeEdit = {
   bagDuring: hudBagCount(),
   dragstart: (slotOf(0).listeners.dragstart || []).length,
   click: (slotOf(0).listeners.click || []).length,
-  discardHidden: $("btn-script-loadout-discard").hidden,
+  // 详情面的「丢弃」只在选中一格时才存在（每次重铺现造）⇒ 节点内没有选中，这一块整个不在。
+  discardRows: byClass($("script-loadout-detail"), "bd-actions").length,
   lock: $("script-loadout-lock").hidden === false,
   puts: calls.slice(scriptMark).filter(
     (call) => call.method === "PUT" && call.path.endsWith("/backpack")).length,
 };
-check("M7-22g 节点内**背包键不存在**（不是置灰 / 不是隐藏）：HUD 动作区少一个节点 + 格子仍不挂 click / dragstart + 「丢弃」仍收起",
+check("M7-22g 节点内**背包键不存在**（不是置灰 / 不是隐藏）：HUD 动作区少一个节点 + 格子仍不挂 click / dragstart + 「丢弃」不出现",
   bagBeforeNode === 1 && nodeEdit.bagDuring === 0
   && nodeEdit.dragstart === 0 && nodeEdit.click === 0
-  && nodeEdit.discardHidden === true && nodeEdit.lock === true
+  && nodeEdit.discardRows === 0 && nodeEdit.lock === true
   && nodeEdit.puts === 0
   && $("script-loadout-lock").textContent.includes("不可编辑"),
   JSON.stringify(nodeEdit));

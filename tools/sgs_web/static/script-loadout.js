@@ -38,18 +38,12 @@ const SCRIPT_RELIC_SLOTS = 6;
 /** 转化台的投入槽数（服务端 `CONVERT_PICK_COUNT`；spec §6：3 条技能换 1 条）。 */
 const SCRIPT_CONVERT_PICK_COUNT = 3;
 
-/** 稀有度 → 中文与签条底色（与卡面 `sv-rarity-*` 同一套颜色）。 */
+/** 稀有度 → 中文（背包详情的 `.bd-rarity` 签用；底色由 CSS 的 `[data-rarity]` 给）。 */
 const SCRIPT_RARITY_LABELS = { common: "普通", rare: "稀有", epic: "史诗", legendary: "传说" };
-const SCRIPT_RARITY_BG = {
-  common: "linear-gradient(90deg, rgba(138,138,138,.16), var(--card) 62%)",
-  rare: "linear-gradient(90deg, rgba(47,111,191,.22), var(--card) 62%)",
-  epic: "linear-gradient(90deg, rgba(138,79,191,.26), var(--card) 64%)",
-  legendary: "linear-gradient(90deg, rgba(239,111,115,.30), rgba(242,193,78,.22) 35%, rgba(90,169,230,.20) 65%, rgba(155,123,224,.26))",
-};
-const SCRIPT_RARITY_EDGE = { common: "#8a8a8a", rare: "#2f6fbf", epic: "#8a4fbf", legendary: "transparent" };
 
-/** 一件东西的类别标签（id → 中文只住显示层；类别本身由服务端 `catalog[id].kind` 给）。 */
-const SCRIPT_ITEM_KIND_LABELS = { skill: "技能", relic: "遗物" };
+/** 一件东西的类别标签（id → 中文只住显示层；类别本身由服务端 `catalog[id].kind` 给）。
+ *  `global` = 剧本级全局技能：不在目录里，浮层从棋盘体 `run.global_skills` 取名字与说明。 */
+const SCRIPT_ITEM_KIND_LABELS = { skill: "技能", relic: "遗物", global: "副本全局技能" };
 
 /** 结算结果里铜钱来由的中文（服务端 `CoinReason` 的四个线上取值 + 折价）。 */
 const SCRIPT_COIN_REASON_LABELS = {
@@ -327,18 +321,6 @@ function scriptLoadoutTagReceiptHint() {
   return suffix;
 }
 
-/** 整备面的一格标签（M8 票 35）：名字一行 + **悬停说明**（`title` 与 `data-tag-desc` 挂
- *  同一份作者文案 `text`；不铺第二行文字，版式不随说明长短变）。 */
-function scriptLoadoutTagCell(row, index) {
-  const entry = row || {};
-  const cell = scriptNode("div", "script-tag", String(entry.name || ""));
-  cell.setAttribute("data-tag-slot", String(index));
-  cell.setAttribute("data-tag-id", String(entry.id || ""));
-  cell.setAttribute("data-tag-desc", String(entry.text || ""));
-  cell.setAttribute("title", String(entry.text || ""));
-  return cell;
-}
-
 /** 兵那一行读数（spec §5 / §7）：`数量`（没有兵 ⇒ 「无」）。
  *
  * 数量 = 还能补几次；属性（体力 / 起手 / 护甲 / 技能）不塞进 HUD 的这一行——HUD 只回答
@@ -408,72 +390,79 @@ function scriptLoadoutHint(text) {
   return text || "";
 }
 
-/** 一格背包：`data-slot` / `data-skill-id` / `data-equipped` / `data-empty`。
+/** 一格背包：**照原型 `proto.js:openBag` 1638–1696 那一棵树** ——
  *
- * **可编辑时才接编辑入口**（click / dragstart / drop）：节点内连监听都不挂——票 22 要的是
- * "编辑入口不存在"，不是"点了无效"。
+ *  ``.bag-slot > .skill-card``（有技能）/ ``.bag-slot > .empty-pocket``（空格），
+ *  第一行 4 格另挂 `.equip-badge`「出战」（原型 `index < 4` 那一条）。
  *
- * 票 06：`data-skill` = 技能详情浮层的宿主挂点（**只加属性**，标签 / id 不动；浮层在
- * `document` 上委托，不给这一格挂 `mouseenter` / `mouseleave`）。
- *
- * M7 打磨批后续：格子的**内容**按技能价值表的卡面画（`skill-card.js:skillCardPaint`）——
- * 稀有度材质 / 史诗光晕 / 传说整卡炫彩 + 名字 / 灰字拥有者 / 售价。空格的形状一条不动
- * （`data-empty` + 一个 `.script-slot-name`「空」，烟测 `M7-22a` 读的就是它）。
+ *  `data-slot` / `data-equipped` / `data-empty` 是本仓的读数挂点（烟测与诊断用）。
+ *  **可编辑时才接编辑入口**（click / dragstart / dragover / drop）：节点内连监听都不挂——
+ *  票 22 要的是"编辑入口不存在"，不是"点了无效"。`data-skill` 是浮层宿主挂点（`skill-tip.js`
+ *  在 `document` 上委托，不给这一格挂 mouseenter / mouseleave）。
  */
 function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected) {
-  const slot = document.createElement("button");
-  slot.type = "button";
-  slot.className = "script-slot";
+  const slot = document.createElement("div");
+  slot.className = "bag-slot";
   slot.setAttribute("data-slot", String(index));
   slot.setAttribute("data-equipped", equipped ? "1" : "0");
-  if (selected) slot.classList.add("on");
-  // 「出战」徽标在最前（卡面的三行文字在它后面；特效层是绝对定位，不吃版式）。
-  slot.appendChild(scriptNode("span", "script-slot-badge", equipped ? "出战" : ""));
+  if (equipped) slot.classList.add("is-equip-row");
   if (skillId) {
-    slot.setAttribute("data-skill-id", String(skillId));
-    slot.setAttribute("data-skill", String(skillId));
-    // 背包格只要名字 / 拥有者（用户 2026-12-01：最下面那行铜钱数删掉——背包里的技能不再卖，
-    // 印价只会误导；价留在候选行 / 价值表里）。
+    // 有技能的一格**就是那张卡**（`.bag-slot` + 卡面类；原型是 `.bag-slot > .skill-card`，
+    // 本仓合成一层：格 = 卡，读数挂点不用再往下一层找）。背包里的技能不再卖（用户 2026-12-01）：
+    // 卡面只印名字 / 拥有者，不印价。
     skillCardPaint(slot, scriptItemRow(skillId), { kind: "skill", price: false });
+    slot.setAttribute("data-skill", String(skillId));
+    slot.setAttribute("data-skill-id", String(skillId));
+    slot.setAttribute("role", "button");
+    slot.setAttribute("tabindex", "0");
+    if (selected) slot.classList.add("on");
   } else {
     slot.setAttribute("data-empty", "1");
-    slot.appendChild(scriptNode("span", "script-slot-name", "空"));
+    const empty = scriptNode("div", "empty-pocket");
+    empty.appendChild(scriptNode("i", ""));
+    empty.appendChild(scriptNode("span", "", "空"));
+    // 空格自己不挂 click：点它会冒泡到格子上（格子已有入口；两处都挂 = 一次点击选中又取消）。
+    slot.appendChild(empty);
   }
+  if (equipped) slot.appendChild(scriptNode("span", "equip-badge", "出战"));
   if (editable) {
-    slot.setAttribute("draggable", "true");
+    slot.setAttribute("draggable", skillId ? "true" : "false");
     slot.addEventListener("click", () => scriptLoadoutClickSlot(index));
     slot.addEventListener("dragstart", (event) => scriptLoadoutDragStart(event, index));
     slot.addEventListener("dragover", (event) => {
       if (event && typeof event.preventDefault === "function") event.preventDefault();
+      slot.classList.add("is-drag-over");
     });
-    slot.addEventListener("drop", (event) => scriptLoadoutDrop(event, index));
+    slot.addEventListener("dragleave", () => slot.classList.remove("is-drag-over"));
+    slot.addEventListener("drop", (event) => {
+      slot.classList.remove("is-drag-over");
+      return scriptLoadoutDrop(event, index);
+    });
   }
   return slot;
 }
 
-/** 右「签条」详情（2026-12-02）：选中格的名字 / 稀有度 / 拥有者 / 全文 / 商店价 / 第几格。
+/** 右侧技能详情：**照原型 `proto.js:renderBagDetail` 1707–1745 整段**。
  *
- *  底 = 与卡面同色的稀有度渐变（普通无色 / 稀有蓝 / 史诗紫 / 传说彩虹），左缘同色 4dsu。
- *  第一行 4 格就是出战，所以这里**没有**「设为出战」，只留「丢弃」。
+ *  `.bd-wash`（稀有度色洗）+ `.bd-rarity`（档位签）+ 名字 / 拥有者 / 全文 / 一行元信息
+ *  （商店价 · 第几格 · 出战）+ 「丢弃」+ 底注。空态是 `.bd-empty`（原型那句原文）。
+ *  丢弃按钮是**每次重铺现造**的（它只在选中一格时存在），故监听挂在这里，不挂静态 id。
  */
 function scriptLoadoutDetailRender(slots, editable) {
-  const detail = $("script-loadout-detail");
-  if (!detail) return null;
+  const box = $("script-loadout-detail");
+  if (!box) return null;
   const loot = scriptLoadoutState();
   const index = Number.isInteger(loot.selected) ? loot.selected : -1;
   const skillId = index >= 0 && slots[index] ? slots[index] : null;
-  const empty = $("ld-empty");
-  const card = $("ld-card");
-  const discard = $("btn-script-loadout-discard");
+  box.removeAttribute("data-rarity");
+  box.innerHTML = "";
   if (!skillId) {
-    if (empty) empty.hidden = false;
-    if (card) card.hidden = true;
-    detail.style.background = "";
-    detail.style.borderLeftColor = "";
-    if (discard) {
-      discard.hidden = !editable;
-      discard.disabled = true;
-    }
+    const empty = scriptNode("div", "bd-empty");
+    empty.appendChild(scriptNode("b", "", "选择一件技能"));
+    empty.appendChild(scriptNode(
+      "span", "", "点左边的格子，这里显示它的名字、拥有者、原文与价格；第一行 4 格就是出战技能。",
+    ));
+    box.appendChild(empty);
     return null;
   }
   const catalog = scriptLoadoutCatalog();
@@ -481,32 +470,101 @@ function scriptLoadoutDetailRender(slots, editable) {
   const row = scriptItemRow(skillId, catalog);
   const rarity = row.rarity && SCRIPT_RARITY_LABELS[row.rarity] ? row.rarity : "common";
   const equipped = scriptLoadoutEquipped();
-  if (empty) empty.hidden = true;
-  if (card) card.hidden = false;
-  detail.style.background = SCRIPT_RARITY_BG[rarity];
-  detail.style.borderLeftColor = SCRIPT_RARITY_EDGE[rarity];
-  const rarityNode = $("ld-rarity");
-  if (rarityNode) {
-    rarityNode.textContent = SCRIPT_RARITY_LABELS[rarity];
-    rarityNode.style.color = SCRIPT_RARITY_EDGE[rarity] === "transparent" ? "#a3311f" : SCRIPT_RARITY_EDGE[rarity];
-  }
-  const nameNode = $("ld-name");
-  if (nameNode) nameNode.textContent = row.name;
-  const ownerNode = $("ld-owner");
-  if (ownerNode) ownerNode.textContent = row.owner || "";
-  const descNode = $("ld-desc");
-  if (descNode) descNode.textContent = String(raw.desc || "（目录里没有这条技能的说明）");
-  const priceNode = $("ld-price");
-  if (priceNode) priceNode.textContent = Number.isInteger(row.price) ? `商店价 ${row.price} 文` : "商店价 —";
-  const slotNode = $("ld-slot");
-  if (slotNode) {
-    slotNode.textContent = `背包第 ${index + 1} 格 · ` + (equipped.indexOf(index) >= 0 ? "这一格就是出战" : "第一行 4 格是出战");
-  }
-  if (discard) {
-    discard.hidden = !editable;
-    discard.disabled = !editable;
-  }
+  box.setAttribute("data-rarity", row.rarity || "");
+  const wash = scriptNode("div", "bd-wash");
+  wash.setAttribute("aria-hidden", "true");
+  box.appendChild(wash);
+  const rarityTag = scriptNode("span", "bd-rarity", SCRIPT_RARITY_LABELS[rarity]);
+  rarityTag.setAttribute("data-rarity", rarity);
+  box.appendChild(rarityTag);
+  box.appendChild(scriptNode("h3", "", row.name));
+  box.appendChild(scriptNode("div", "bd-owner", row.owner || "副本 NPC"));
+  box.appendChild(scriptNode(
+    "p", "bd-desc", String(raw.desc || "（目录里没有这条技能的说明）"),
+  ));
+  const meta = scriptNode("div", "bd-meta");
+  meta.appendChild(scriptNode(
+    "span", "", Number.isInteger(row.price) ? `商店价 ${row.price} 铜钱` : "商店价 —",
+  ));
+  meta.appendChild(scriptNode("span", "", `背包第 ${index + 1} 格`));
+  meta.appendChild(scriptNode(
+    "span", "", equipped.indexOf(index) >= 0 ? "第一行 · 出战" : "在背包里",
+  ));
+  box.appendChild(meta);
+  const actions = scriptNode("div", "bd-actions");
+  const discard = document.createElement("button");
+  discard.type = "button";
+  discard.id = "btn-script-loadout-discard";
+  discard.className = "danger";
+  discard.textContent = "丢弃";
+  discard.disabled = !editable;
+  if (editable) discard.addEventListener("click", () => scriptLoadoutDiscard());
+  actions.appendChild(discard);
+  box.appendChild(actions);
+  box.appendChild(scriptNode(
+    "div", "room-foot", "第一行 4 格就是出战技能；拖拽两格换位。丢弃不返还铜钱。",
+  ));
   return null;
+}
+
+/** 遗物的一格（用户 2026-12-03）：**与背包同一份卡面**（`.skill-card`，无稀有度材质），
+ *  悬停出**同一个**技能浮层（`skill-tip.js`）。
+ *
+ *  `data-skill` 就是浮层的宿主判据；遗物的目录行由服务端按 `run.relics` 下发
+ *  （`_catalog` 里 `kind: "relic"`，带裁过的 `desc`）——前端不写第二份文案。
+ *  空格是虚线 `.empty-pocket`，版式不随数量变。
+ */
+function scriptLoadoutRelicCell(index, relicId, name) {
+  const cell = scriptNode("div", "script-relic");
+  cell.setAttribute("data-relic-slot", String(index));
+  if (!relicId) {
+    cell.classList.add("empty-pocket");
+    cell.setAttribute("data-empty", "1");
+    cell.appendChild(scriptNode("i", ""));
+    cell.appendChild(scriptNode("span", "", "空"));
+    return cell;
+  }
+  const row = scriptItemRow(relicId);
+  cell.setAttribute("data-relic-id", String(relicId));
+  cell.setAttribute("data-skill", String(relicId));
+  skillCardPaint(cell, {
+    id: String(relicId),
+    name: String(name || row.name || relicId),
+    owner: "",
+    rarity: null,
+    price: null,
+  }, { kind: "relic", price: false });
+  return cell;
+}
+
+/** 副本全局技能的一格（用户 2026-12-03）：同样是卡面 + 同一个浮层。
+ *
+ *  全局技能**不在价值表目录里**，说明就住在棋盘体的 `run.global_skills`（`{id, name, desc}`）；
+ *  `skill-tip.js:skillTipCatalogRow` 为它们留了回退（`data-skill` 挂的是 `gs.*` 的 id）。
+ */
+function scriptLoadoutGlobalCell(index, row) {
+  const cell = scriptNode("div", "script-global");
+  cell.setAttribute("data-global-slot", String(index));
+  if (!row) {
+    cell.classList.add("empty-pocket");
+    cell.setAttribute("data-empty", "1");
+    cell.appendChild(scriptNode("i", ""));
+    cell.appendChild(scriptNode("span", "", "无"));
+    return cell;
+  }
+  const id = String(row.id || "");
+  if (id) {
+    cell.setAttribute("data-global-id", id);
+    cell.setAttribute("data-skill", id);
+  }
+  skillCardPaint(cell, {
+    id,
+    name: String(row.name || id || "全局技能"),
+    owner: "",
+    rarity: null,
+    price: null,
+  }, { kind: "global", price: false });
+  return cell;
 }
 
 /** 画整备面：铜钱 HUD / 背包 24 格（4×6，出战槽标「出战」）/ 遗物栏（≤6）/ 编辑提示。 */
@@ -526,13 +584,12 @@ function scriptLoadoutRender() {
     if (relicsBox) relicsBox.innerHTML = "";
     const globalsBox = $("script-loadout-globals");
     if (globalsBox) globalsBox.innerHTML = "";
-    const tagsBox = $("script-loadout-tags");
-    if (tagsBox) tagsBox.innerHTML = "";
     const blank = [
       "script-loadout-coins",
       "script-loadout-morale",
       "script-loadout-troop",
       "script-loadout-backpack",
+      "script-loadout-equipped-count",
       "script-loadout-relic-count",
     ];
     for (const id of blank) {
@@ -560,11 +617,16 @@ function scriptLoadoutRender() {
   }
   const troopNode = $("script-loadout-troop");
   if (troopNode) troopNode.textContent = `兵 ${scriptTroopText()}`;
+  // 原型 `.bag-meta-row`：「已用 N / 24 · 出战 M / 4」——两个数各自一个节点（烟测按 id 读）。
   const countNode = $("script-loadout-backpack");
-  if (countNode) {
-    countNode.textContent = scriptBackpackFull()
-      ? `背包 ${used}/${SCRIPT_BACKPACK_SLOTS} · 已满（三选一 / 商店的技能会折成铜钱）`
-      : `背包 ${used}/${SCRIPT_BACKPACK_SLOTS}`;
+  if (countNode) countNode.textContent = String(used);
+  const equippedCountNode = $("script-loadout-equipped-count");
+  if (equippedCountNode) {
+    const alive = equipped
+      .slice(0, SCRIPT_EQUIPPED_SLOTS)
+      .filter((slotIndex) => Number.isInteger(Number(slotIndex)) && slots[Number(slotIndex)])
+      .length;
+    equippedCountNode.textContent = String(alive);
   }
   const relicCount = $("script-loadout-relic-count");
   if (relicCount) relicCount.textContent = `遗物 ${relics.length}/${SCRIPT_RELIC_SLOTS}`;
@@ -585,50 +647,25 @@ function scriptLoadoutRender() {
     skillCardMountFx(grid, null);
   }
   if (relicsBox) {
+    // 用户 2026-12-03：遗物在背包**下面**（往下滚那一折），卡片与背包同一份卡面，
+    // 悬停出同一个浮层（`data-skill` 由 `scriptLoadoutRelicCell` 挂上）。
     relicsBox.innerHTML = "";
     const relicNames = scriptLoadoutRelicNames();
     for (let index = 0; index < SCRIPT_RELIC_SLOTS; index += 1) {
-      const relicId = relics[index] || null;
-      const cell = scriptNode("div", "script-relic",
-        relicId ? String(relicNames[index] || scriptItemRow(relicId).name) : "空");
-      cell.setAttribute("data-relic-slot", String(index));
-      if (relicId) cell.setAttribute("data-relic-id", String(relicId));
-      // 票 06：遗物格也是浮层宿主（服务端目录行里遗物同样有裁过的 `desc`）。
-      if (relicId) cell.setAttribute("data-skill", String(relicId));
-      else cell.setAttribute("data-empty", "1");
-      relicsBox.appendChild(cell);
+      relicsBox.appendChild(
+        scriptLoadoutRelicCell(index, relics[index] || null, relicNames[index] || null),
+      );
     }
+    skillCardMountFx(relicsBox, null);
   }
   const globalsBox = $("script-loadout-globals");
   if (globalsBox) {
-    // M8 票 28：剧本级副本全局技能单独一组，每行 = **名字 + 说明**（说明用次要色）。
+    // 剧本级副本全局技能：同样的卡面 + 同一个浮层（说明来自棋盘体的 `run.global_skills`）。
     globalsBox.innerHTML = "";
     const globals = scriptLoadoutGlobalSkills();
-    if (!globals.length) {
-      const empty = scriptNode("div", "script-global", "这一轮没有副本全局技能。");
-      empty.setAttribute("data-empty", "1");
-      globalsBox.appendChild(empty);
-    }
-    globals.forEach((row, index) => {
-      const cell = scriptNode("div", "script-global");
-      cell.appendChild(scriptNode("div", "script-global-name", row.name));
-      cell.appendChild(scriptNode("div", "script-global-desc", row.desc));
-      cell.setAttribute("data-global-slot", String(index));
-      globalsBox.appendChild(cell);
-    });
-  }
-  const tagsBox = $("script-loadout-tags");
-  if (tagsBox) {
-    // M8 票 35：标签栏单独一组，每格 = **名字 + 悬停说明**（说明住 `title` 与
-    // `data-tag-desc`，不铺第二行文字 ⇒ 版式不随说明长短变）。判据全在服务端 `run.tags`。
-    tagsBox.innerHTML = "";
-    const tags = scriptLoadoutTags();
-    if (!tags.length) {
-      const empty = scriptNode("div", "script-tag", "这一轮没有标签。");
-      empty.setAttribute("data-empty", "1");
-      tagsBox.appendChild(empty);
-    }
-    tags.forEach((row, index) => tagsBox.appendChild(scriptLoadoutTagCell(row, index)));
+    const rows = globals.length ? globals : [null];
+    rows.forEach((row, index) => globalsBox.appendChild(scriptLoadoutGlobalCell(index, row)));
+    skillCardMountFx(globalsBox, null);
   }
   const relicHint = $("script-loadout-relic-hint");
   if (relicHint) {
@@ -637,13 +674,6 @@ function scriptLoadoutRender() {
   }
 
   scriptLoadoutDetailRender(slots, editable);
-  const discard = $("btn-script-loadout-discard");
-  if (discard) {
-    // 节点内「丢弃」整键收起：入口不存在（不是置灰）。
-    discard.hidden = !editable;
-    discard.disabled = !editable || !Number.isInteger(loot.selected)
-      || !slots[loot.selected];
-  }
   const lock = $("script-loadout-lock");
   if (lock) {
     const node = scriptLoadoutPendingNode();
@@ -653,8 +683,10 @@ function scriptLoadoutRender() {
         + "结算之后回到棋盘再整理（服务端拒绝节点内编辑）。";
   }
   scriptLoadoutHint(editable
-    ? "点两格 = 交换 / 移动到空格（拖动也行）；丢弃不返还铜钱。"
-    : "这个节点结算之后才回到棋盘（整备面此刻只读）。");
+    ? (scriptBackpackFull()
+      ? "背包已满：三选一 / 商店的技能会折成铜钱；丢弃不返还铜钱。"
+      : "第一行即出战 · 拖拽两格换位；点一格只看详情，丢弃不返还铜钱。")
+    : "这个节点结算之后才回到棋盘（背包此刻只读）。");
   return null;
 }
 
@@ -745,23 +777,15 @@ function scriptLoadoutClickSlot(index) {
   if (!scriptLoadoutEditable()) return null;
   const loot = scriptLoadoutState();
   const slots = scriptLoadoutSlots();
-  if (loot.selected === null) {
-    if (!slots[index]) {
-      scriptLoadoutHint("空格：先选中一个装着技能的格子，再点它 = 移动过去。");
-      return null;
-    }
-    loot.selected = index;
-    scriptLoadoutRender();
+  /* 用户 2026-12-03：**点格子只看详情，不换位**（连续点着看技能时不会被当成交换）。
+   * 换位只剩拖拽一条路（`dragstart` → `drop` ⇒ `scriptLoadoutSwap`）。 */
+  if (!slots[index]) {
+    scriptLoadoutHint("空格：拖一个技能过来；点它只看上一位的详情。");
     return null;
   }
-  if (loot.selected === index) {
-    loot.selected = null;
-    scriptLoadoutRender();
-    return null;
-  }
-  const from = loot.selected;
-  loot.selected = null;
-  return scriptLoadoutSwap(from, index);
+  loot.selected = loot.selected === index ? null : index;
+  scriptLoadoutRender();
+  return null;
 }
 
 /** 「丢弃选中」：**永久**丢弃（不返还铜钱——请求里根本没有铜钱字段）。 */
@@ -2698,13 +2722,17 @@ function scriptBattleTableSync(view) {
   return null;
 }
 
-/** 接线（`main.js:wire()` 里调一次）：整备面只有「丢弃」是静态键，其余全是现铺的行。 */
+/** 接线（`main.js:wire()` 里调一次）：背包窗的「×」与「关上包袱」是静态键；
+ *  「丢弃」住在详情面里（每次重铺现造），它自己挂监听。 */
 function wireScriptLoadout() {
   const on = (id, handler) => {
     const node = $(id);
     if (node) node.addEventListener("click", handler);
   };
-  on("btn-script-loadout-discard", () => scriptLoadoutDiscard());
+  // 背包窗的「×」与「关上包袱」：都走棋盘那扇窗的收口（顺带把两块内容送回寄存格）。
+  for (const id of ["btn-script-loadout-close", "btn-script-loadout-close-foot"]) {
+    on(id, () => (typeof scriptBoardWindowClose === "function" ? scriptBoardWindowClose() : null));
+  }
   // 票 05：窗的关闭键（面板窗自己的收窗口）要把棋盘那两块送回寄存格——否则它们会停在
   // 不可见的正文槽里（下一次重画时再来一次也无害，`restashBoardWindows` 幂等）。
   on("script-confirm-close", () => restashBoardWindows(true));

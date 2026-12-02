@@ -9439,7 +9439,8 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         'id="script-loadout-grid"',
         'id="script-loadout-relics"',
         'id="script-loadout-coins"',
-        'id="btn-script-loadout-discard"',
+        'id="btn-script-loadout-close"',
+        'id="btn-script-loadout-close-foot"',
         'id="script-face"',
         'data-rows="6"',
         'data-cols="4"',
@@ -9462,7 +9463,8 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         "script-loadout-grid",
         "script-loadout-relics",
         "script-loadout-coins",
-        "btn-script-loadout-discard",
+        "btn-script-loadout-close",
+        "btn-script-loadout-close-foot",
         "script-face",
     ):
         assert element_id in stash_ids, f"整备 / 节点面的挂载点缺件：{element_id}"
@@ -9472,7 +9474,7 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         "寄存格仍在**所有 <main> 之外**（与窗壳同一个姿势；否则会被 display:none 的祖先藏掉）"
     )
 
-    grid = _css_rule(".script-loadout-grid")
+    grid = _css_rule(".bag-grid")
     assert "repeat(4" in grid, f"24 格是 4 列 × 6 行（判据在 CSS 的这一行）：{grid}"
 
     source = _loadout_source()
@@ -9481,7 +9483,7 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         "const SCRIPT_LOADOUT_COLS = 4;",
         "const SCRIPT_LOADOUT_ROWS = 6;",
         "const SCRIPT_RELIC_SLOTS = 6;",
-        'scriptNode("span", "script-slot-badge", equipped ? "出战" : "")',
+        'scriptNode("span", "equip-badge", "出战")',
     ):
         assert needle in source, f"整备面的机械常量 / 出战徽标写法变了：{needle}"
 
@@ -9901,8 +9903,11 @@ def test_the_backpack_edit_entry_points_do_not_exist_inside_a_node() -> None:
     guard = slot.index("if (editable) {")
     for needle in ('addEventListener("click"', 'addEventListener("dragstart"', 'addEventListener("drop"'):
         assert slot.index(needle) > guard, f"编辑监听必须在 `if (editable)` 里：{needle}"
-    render = _function_source(source, "scriptLoadoutRender")
-    assert "discard.hidden = !editable" in render, "节点内「丢弃」整键收起（入口不存在）"
+    detail = _function_source(source, "scriptLoadoutDetailRender")
+    assert "discard.disabled = !editable" in detail, "节点内「丢弃」是 disabled（入口不可点）"
+    assert 'if (editable) discard.addEventListener("click"' in detail, (
+        f"节点内连监听都不挂（不是「点了无效」）：{detail}"
+    )
 
 
 def test_event_option_grey_state_and_reason_are_read_from_the_server_payload() -> None:
@@ -10139,6 +10144,10 @@ _SCROLL_CONTAINERS = {
     ".avatar-skills": "武将牌面技能栏：牌面高度固定，技能多时在栏内滚",
     ".dialog-reveal": "五谷整段结算的持久展示：询问正文收起，亮牌内容在它自己的槽里滚",
     ".pw-body": "面板窗正文槽：窗高按 data-size 档位写死，正文超出由它自己滚（split 布局时改由列表滚）",
+    ".win-body": (
+        "背包窗（原型 `.win-paper`）的正文槽：窗高 742dsu 写死，第一折是 24 格 + 详情，"
+        "往下滚才是遗物 / 副本全局技能两组（用户 2026-12-03）；窗头 / 窗脚不动"
+    ),
     ".design-canvas .skilllist": "开局页右栏技能全文区：描述原样印、再长也只在这块里滚（表 C 的判据）",
     ".design-canvas .pool-chips": "开局页左栏将池摘要的武将名块：名字多时在这块里滚，不改变两栏版式",
     ".design-canvas .hud-columns": (
@@ -12178,14 +12187,19 @@ def test_the_graph_node_layer_does_not_swallow_the_empty_cells() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_loadout_global_rows_write_a_secondary_description_without_a_skill_tooltip() -> None:
-    """整备面「副本全局技能」每行 = 名字 + 说明，且**不挂** `data-skill`。
+def test_the_loadout_global_skills_are_cards_with_the_shared_skill_tooltip() -> None:
+    """用户 2026-12-03：遗物 / 副本全局技能排在背包**下面**，卡片与背包同一份卡面，
+    悬停出**同一个**技能浮层。
 
-    全局技能不在技能目录里（`skill-tip.js` 只读目录行的 `desc`）：给它们 `data-skill`
-    会让浮层查一个查不到的 id。说明节点 `.script-global-desc` 由真脚本写出，这条静态
-    判据读的是 `scriptLoadoutRender` 的源码，不是 CSS 里有没有这个类。
+    - 全局技能读棋盘体 `run.global_skills`（`{id, name, desc}`），不读只有名字的
+      `global_skill_names`（那一列留给棋盘右侧 HUD）；
+    - 格子上挂 `data-skill` = `gs.*` 的 id（浮层的宿主判据），画法与背包同一份
+      `skillCardPaint(..., {kind: "global"})`；
+    - 全局技能不在价值表目录里 ⇒ `skill-tip.js` 的最后一级来源就是 `run.global_skills`，
+      类别文案 = 「副本全局技能」。
     """
-    render = _function_source(_loadout_source(), "scriptLoadoutRender")
+    source = _loadout_source()
+    render = _function_source(source, "scriptLoadoutRender")
     block = render[
         render.index("scriptLoadoutGlobalSkills()"):
         render.index('const relicHint = $("script-loadout-relic-hint");')
@@ -12193,17 +12207,33 @@ def test_the_loadout_global_rows_write_a_secondary_description_without_a_skill_t
     assert "scriptLoadoutGlobalSkills()" in block, (
         f"整备面的全局技能行必须读新载荷 `run.global_skills`：{block}"
     )
-    assert '"script-global-name"' in block and '"script-global-desc"' in block, (
-        f"每行要写出名字节点与说明节点（与普通技能的「名字 + 说明」同形）：{block}"
+    assert "scriptLoadoutGlobalCell(" in block, (
+        f"全局技能要经同一格卡面铺出来（与背包同款）：{block}"
     )
     assert "global_skill_names" not in block, (
         "整备面不再只印名字列——名字列留给棋盘右侧 HUD（spec §10）"
     )
-    assert "data-skill" not in block, (
-        f"全局技能不在技能目录里，行上不许挂 `data-skill`（浮层查不到 id）：{block}"
+
+    cell = _function_source(source, "scriptLoadoutGlobalCell")
+    assert 'cell.setAttribute("data-skill", id)' in cell, (
+        f"全局技能格是浮层宿主（`data-skill` = gs.* 的 id）：{cell}"
     )
-    desc_rule = _css_rule(".script-global-desc")
-    assert "var(--dim)" in desc_rule, f"说明用次要色：{desc_rule}"
+    assert "skillCardPaint(" in cell and 'kind: "global"' in cell, (
+        f"卡面与背包同一份（`skillCardPaint` 的 global 档）：{cell}"
+    )
+    assert 'global: "副本全局技能"' in source, (
+        "类别文案只住 `SCRIPT_ITEM_KIND_LABELS`（浮层的 `.tt-kind` 读它）"
+    )
+
+    tip = (STATIC_DIR / "skill-tip.js").read_text(encoding="utf-8")
+    assert "run.global_skills" in tip, (
+        "浮层要能用棋盘体的 `run.global_skills` 兜底（全局技能不在价值表目录里）"
+    )
+    assert 'kind: "global"' in tip, f"兜底行要标类别 global：{tip[:0]}"
+    assert "var(--line)" in _css_rule(".skill-card.sv-relic"), "遗物卡仍是无稀有度材质"
+    assert "#b58b2a" in _css_rule(".skill-card.sv-global"), (
+        "副本全局技能卡只差左缘那一档暗金（用户口径：和技能卡同一个形状）"
+    )
 
 
 def test_the_detail_page_separates_the_global_skill_group_with_the_existing_divider() -> None:
@@ -12329,13 +12359,11 @@ const result = vm.runInContext(`(() => {
   const tags = scriptLoadoutTags();
   const hud = scriptHudTagCell(0, tags[0]);
   const emptyHud = scriptHudTagCell(1, null);
-  const cell = scriptLoadoutTagCell(tags[0], 0);
   const receipt = scriptLoadoutTagReceipt();
   return JSON.stringify({
     tags,
     hud: { text: String(hud.textContent), className: String(hud.className), attrs: hud.attrs },
     emptyHud: { text: String(emptyHud.textContent), attrs: emptyHud.attrs },
-    cell: { text: String(cell.textContent), className: String(cell.className), attrs: cell.attrs },
     receipt,
   });
 })()`, context, { filename: "tag_display.js" });
@@ -12374,11 +12402,12 @@ def _static_view() -> dict:
 
 
 def test_the_board_hud_and_loadout_have_a_tag_column_mount_point() -> None:
-    """2026-12-02（剧本棋盘 UI 专项）：标签从棋盘右栏搬到**木牍资源条**（令牌），两处都留。
+    """2026-12-02（剧本棋盘 UI 专项）：标签从棋盘右栏搬到**木牍资源条**（令牌）。
 
     - 棋盘：`#script-board-tags`（`.resbar-tokens`）在资源条里，令牌由脚本现铺；
     - 右栏：只留遗物 / 副本全局技能两栏（`#script-hud-columns`），不再有标签栏；
-    - 整备面：`#script-loadout-tags` 仍是静态挂载点（窗里保留，用户口径"两处都留"）。
+    - 整备面：**不再有标签栏**（用户 2026-12-03：「标签不用显示了，棋盘顶部有」——
+      资源条令牌 + 进节点时的提示行回执就是它的落点）。
     """
     html = INDEX_HTML.read_text(encoding="utf-8")
     root = _static_view()
@@ -12405,27 +12434,25 @@ def test_the_board_hud_and_loadout_have_a_tag_column_mount_point() -> None:
 
     loadout = _element(root, element_id="script-loadout")
     assert loadout is not None, "整备面 `#script-loadout` 不见了"
-    tags_box = _element(loadout, element_id="script-loadout-tags")
-    assert tags_box is not None, "整备面少了标签栏挂载点 `#script-loadout-tags`"
-    assert "script-loadout-tags" in (tags_box["attrs"].get("class") or "").split(), tags_box
-    assert tags_box["children"] == [], "挂载点是空的（格子由脚本现铺）"
+    assert _element(loadout, element_id="script-loadout-tags") is None, (
+        "标签不进背包窗（用户 2026-12-03）：整备面不该再有 `#script-loadout-tags`"
+    )
+    assert "script-loadout-tags" not in html, "静态壳里也不该再留标签栏"
 
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     token_rule = _css_rule(".resbar-token")
     assert "vertical-rl" in token_rule, (
         f"标签令牌是竖排（中文令牌的形状）：{token_rule}"
     )
-    assert "cursor: help" in _css_rule(".script-tag"), (
-        "整备面的标签格要提示可悬停（说明住 title）"
-    )
+    assert ".script-tag {" not in style, "整备面的标签格样式已随标签栏删掉"
 
 
 def test_the_tag_cells_print_the_name_and_carry_the_hover_text() -> None:
-    """票 35 验收：真的 `script-loadout.js` 写出的标签格带着**作者文案**的悬停属性。
+    """票 35 验收：真的 `script-loadout.js` 写出的标签读数与悬停属性。
 
     - 棋盘右侧 HUD：只印名字（与 spec §10 的遗物 / 副本技能两栏同一条口径），不挂说明；
-    - 整备面：名字 + `title` / `data-tag-desc`（同一份 `text`）；
-    - 空栏都画一格占位（「无」/「这一轮没有标签。」），版式不随数量变。
+    - **整备面不再有标签格**（用户 2026-12-03：标签不进背包窗，棋盘顶部木牍资源条播报）；
+    - 空栏画一格占位「无」，版式不随数量变。
     """
     probe = _tag_display_probe()
     assert probe["tags"] == [
@@ -12442,16 +12469,9 @@ def test_the_tag_cells_print_the_name_and_carry_the_hover_text() -> None:
     assert probe["emptyHud"]["text"] == "无", probe["emptyHud"]
     assert probe["emptyHud"]["attrs"].get("data-empty") == "1", probe["emptyHud"]
 
-    cell = probe["cell"]
-    assert cell["text"] == "宝券", f"整备面印名字：{cell}"
-    assert cell["attrs"].get("data-tag-id") == "tag.baoquan", cell
-    assert cell["attrs"].get("data-tag-desc") == "进入商店时消耗：随机获得一件商品", (
-        f"整备面的悬停说明住 `data-tag-desc`（同一份作者文案）：{cell}"
+    assert "cell" not in probe, (
+        "整备面不再铺标签格（用户 2026-12-03；`scriptLoadoutTagCell` 已随这一条删掉）"
     )
-    assert cell["attrs"].get("title") == "进入商店时消耗：随机获得一件商品", (
-        f"悬停用 `title`（不必新造浮层）：{cell}"
-    )
-    assert "script-tag" in cell["className"].split(), cell
 
 
 def test_the_entry_receipt_prints_the_server_tag_events_verbatim() -> None:

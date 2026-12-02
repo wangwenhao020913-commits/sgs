@@ -60,6 +60,8 @@ function skillCardLine(className, text) {
  * `data-*`、点击与几何），这里只负责"长什么样"：
  *
  *  - `options.kind === "relic"` ⇒ 加 `.sv-relic`、不挂稀有度材质 / 特效（遗物没有稀有度）；
+ *    `options.kind === "global"` ⇒ 加 `.sv-global`，同样没有稀有度（副本全局技能不在价值表里，
+ *    但用户 2026-12-03 要求它和技能卡同一个形状）；
  *  - 稀有度认识的档位 ⇒ `.sv-rarity-<档>`；史诗 / 传说挂 `.sv-anim` + `sv-halo` 光晕，
  *    传说再加整卡炫彩（`sv-prism*`）与 2px 虹膜环（`sv-ring`）——层序与价值表逐字同一份；
  *  - `row.enabled === false` ⇒ `.off`（价值表的"禁用"；其他宿主的目录行没有这个字段）；
@@ -70,13 +72,15 @@ function skillCardPaint(cell, row, options) {
   const opts = options || {};
   const source = row || {};
   const relic = opts.kind === "relic";
-  const rarity = relic ? null : skillCardRarity(source.rarity);
+  const global = opts.kind === "global";
+  const rarity = relic || global ? null : skillCardRarity(source.rarity);
   const nameClass = opts.nameClass || "skill-card-name";
   const ownerClass = opts.ownerClass || "skill-card-owner";
   const priceClass = opts.priceClass || "skill-card-price";
 
   cell.classList.add("skill-card");
   if (relic) cell.classList.add("sv-relic");
+  else if (global) cell.classList.add("sv-global");
   if (rarity) {
     cell.classList.add(`sv-rarity-${rarity}`);
     if (rarity === "epic" || rarity === "legendary") {
