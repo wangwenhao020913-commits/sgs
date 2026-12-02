@@ -81,9 +81,9 @@
 | 事项 | 纪律 |
 |---|---|
 | 票的单位 | **一个武将 = 一批 = 一张票**（该武将的全部技能一起做） |
-| 迭代期 | 只跑相关单文件（`tests/test_hero_<包>.py`）+ `bash tests/smoke-web.sh`（实测 60–70 s）+ `bash tools/precommit-screen.sh`（≈47 s：47 条金录像冻结 / 出货表 / 池计数 / 文档漂移）。**不提交** |
-| 实机验收 | **每个武将做完就开一个窗口**（用户 2026-11-20 裁定 Q11 A）：agent 起服务 + 发交付卡（URL / 快照指纹 / 要看的面 / 已知红项），用户**自由玩**；窗口内 agent 冻结被跟踪文件。协议见 `docs/agents/acceptance-web.md` §0。需要具体局面时用户点名，用 `tools/serve-position.py` 注入 |
-| 收口 | 用户一次给的那批（可跨包）**合成一次提交**（2026-11-20 裁定 Q4 C / Q7 B / Q10 B）：全量门禁由 pre-commit hook 跑，失败拒绝提交、工作树不动。手工跑全量只在"不提交、先看红/绿"时 |
+| 迭代期 | 只跑相关单文件（`tests/test_hero_<包>.py`）。**默认不自检**：不跑 `smoke-web` / `precommit-screen` / 截图（用户 2026-12-02 裁定 R1 / R3 / R5）；用户点名才跑。**不提交** |
+| 实机验收 | **每个武将做完就开一个窗口**：agent 起服务 + 发**窗口卡**（URL / 这票要看的面 / 你要判什么），用户**自由玩**；窗口内 agent 冻结被跟踪文件。协议见 `docs/agents/acceptance-web.md` §0。需要具体局面时用户点名，用 `tools/serve-position.py` 注入 |
+| 收口 | **验收通过之后**才提交：用户一次给的那批（可跨包）**合成一次提交**；提交时 hook 跑引擎票档，红了一定不能提交。全量档只在合并提交跑 |
 | 提交 | **一次**（一批一次）。`wip:` 分档（用户 2026-11-12 裁定）不变；**改共享原语的框架票单独提交**——那才是 E1 金录像变红时归因价值最高的一类 |
 | DoD | 批内每条技能二选一：**已实现**（带能红的回归）或**已摘出**（附裁定票链接）。不许"做了一半" |
 
@@ -96,7 +96,7 @@
 | 分析（**并行**） | 每个武将起一个**只读**子代理：读 `readings.md` / `shapes.md` / `edge-cases.md`，跑 `similar_skills.py --like` + `dump_catalog.py --hook`，产出**自己那张票**的六问 + `### 询问剧本`；只写 `.scratch/<effort>/issues/NN-<slug>.md`，**不碰** `src/` / `tests/`，不交码 |
 | 签字（**一轮**） | N 张询问剧本表一次交给用户；一句「同意」= N 票同时过门，各票票头分别写 `规范确认: 已签（日期；多将一批一次签）` |
 | 实现（**串行**） | 两将的 `Touches:` 必然重叠（`src/sgs/agents/heuristic.py`、`tools/sgs_web/descriptions.json`、`tools/sgs_web/static/options.js`、`test_hero_catalog.py`、`test_hero_dealing.py`、`test_web.py`、`test_heuristic_ai.py`、`test_ai_cases.py`、`tests/test_all_ai_games.py`、`tests/support/ui_smoke.mjs`、`开发文档/06`）⇒ **不并行实现**；按票顺序做，默认池计数**逐票 +1**（每改完一票跑一次 `tools/pool_census.py --check`，别一次 +N） |
-| 门禁 | 迭代期逐票三件（单文件 + `smoke-web` + `precommit-screen`）；提交时 hook 的全量**每批一次**（不是每票一次） |
+| 门禁 | 迭代期逐票只跑该包单文件；**验收通过后**提交时 hook 跑引擎票档（每批一次，不是每票一次）；全量只在合并提交 |
 
 两条前置，缺一条就别起并行分析：
 
@@ -132,8 +132,8 @@
 | **E1** | 金录像变红 ⇒ 停，**不得自行重录** |
 | **E2** | 必须改共享原语，且改动落在"别人也在用"的路径上 ⇒ 先停下确认影响面 |
 
-判据集**恰好是这 13 条**（`tests/test_skill_authoring_docs.py` 钉住）；增删要同时改测试，
-防止悄悄放宽。
+判据集**就是这 13 条**（本表是唯一口径；用户 2026-12-02 裁定 R5 撤掉了"测试钉住条数"那层——
+增删判据由人裁定，不再靠改测试逼出来）。
 
 ## 5. 停手要交什么
 
@@ -149,13 +149,15 @@
 7. **不写实现、不写账本行**——账本由用户最终裁定；
 8. 若属于 C1（架构缺口），写清"缺的是哪个原语、别的技能为什么也不能复用现有原语"。
 
-## 6. 自身体检（每次开工先跑）
+## 6. 自身体检（用户点名才跑）
+
+默认**不跑**（用户 2026-12-02 裁定 R1：开始时默认不自检）。用户点名时跑这几条：
 
 ```bash
 .venv/bin/pytest -q tests/test_skill_authoring_docs.py   # 文档与代码是否还同步
 .venv/bin/python tools/dump_catalog.py --seams --points --steps   # 框架此刻的原语面
 .venv/bin/python tools/pool_census.py --check          # 将池计数与四张登记表是否自洽（加武将后必跑）
-bash tools/setup-dev.sh                                # 只在**新机器 / 换机器**首次跑：装 hook + 建 .venv + 换行口径
+bash tools/setup-dev.sh                                # 只在**新机器 / 换机器**首次跑：装 hook + 建 .venv
 ```
 
 第一条红了 = 框架变了而文档没跟上，**先修文档再干活**。`pool_census.py --check` 非零退出 =
@@ -163,8 +165,8 @@ bash tools/setup-dev.sh                                # 只在**新机器 / 换
 首轮全量 12 条红里 9 条同源，就是它一次列出来的）。`setup-dev.sh` 不跑 = **门禁静默不跑**
 （`core.hooksPath` 不随 clone 走）或金录像因 CRLF 整片变红，别把它当成"可选步骤"。
 
-入口 skill 也由第一条一起核：它的仓内副本是 `skills/hero-skill/SKILL.md`（`判据版本` 行与 § 锚点
-必须与本文档同进退；本机安装副本怎么装进 agent，见 `diy-heroes.md` 的「装 skill」表）。
+入口 skill 的仓内副本是 `skills/hero-skill/SKILL.md`：它的 § 锚点必须与本文档同进退
+（本机安装副本的装法见 `diy-heroes.md` 的「装 skill」表）。
 
 ## 7. 谁会更新这份文档
 
@@ -175,7 +177,7 @@ bash tools/setup-dev.sh                                # 只在**新机器 / 换
 | 新 UI 形态（新询问弹窗、新交互面） | 落地那张 UI 票 | 审计测试核"UI 触点表"引用的符号在 `tools/sgs_web/static/*.js` 里存在 |
 | 新**装载点 / 登记面**（声明级 `SkillDef.flow`、`register_activation`、`ACTIVATIONS` 这类"技能怎么被挂进引擎"的公共件） | 落地那张**框架**票 | 机械检查只覆盖"文档点名的 `文件:符号` 真的存在"（`tests/test_skill_authoring_docs.py`）；**"该不该有这一行"是判断题**，由评审的 Standards 轴 enforce——票 20 的 `SkillDef.flow` 就是漏在这里被评审抓到的 |
 | 新账本裁定 | **用户** | 账本行由用户签；本流程只提案 |
-| 本文件（`skill-authoring.md`）的**读单 / §6 自身体检 / §4 停手表**有改动 | 改这份文档的人 | 入口 skill `skills/hero-skill/SKILL.md` 的「判据版本」行与 § 锚点必须跟着动；`tests/test_skill_authoring_docs.py` 核（仓内那份缺席即红；本机安装副本的装法见 `diy-heroes.md` 的「装 skill」表） |
+| 本文件（`skill-authoring.md`）的**读单 / §6 自身体检 / §4 停手表**有改动 | 改这份文档的人 | 入口 skill `skills/hero-skill/SKILL.md` 的 § 锚点必须跟着动；`tests/test_skill_authoring_docs.py` 核锚点存在（仓内那份缺席即红；本机安装副本的装法见 `diy-heroes.md` 的「装 skill」表） |
 
 **skill 本身不碰框架层**：它只改业务层（技能声明 / 回调）与文档、提案账本；框架层改动走
 独立的通用改动票（这就是 E2）。这条保证这套流程不会自己悄悄长出新机制。

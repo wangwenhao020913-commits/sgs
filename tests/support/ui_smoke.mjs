@@ -6220,7 +6220,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   }
 }
 
-
 /* ④ W4-1：预发动清单驱动（合成 view，验**读取方**真按服务端字段读）。
  *
  * 形状 = `pending_payload` 下发的 `preactivations[skill_id]`：两步（选牌 → 选目标）。
@@ -6336,8 +6335,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && calls.length === before,
     `pre=${ui.state.preactivation} calls=${calls.length - before}`);
 }
-
-
 
 /* ④b W4-fix-3：清单步骤承载**文案**（服务端 `Step.wording`）。
  *
@@ -8116,7 +8113,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     `pre=${!!ui.state.preactivation} answers=${JSON.stringify(ui.state.preactivation && ui.state.preactivation.answers[0])}`);
 }
 
-
 /* ============ W4-3 / W4-fix-2：转化技的**预发动入口**（点技能 → 选源牌 → 选目标 → 确认）
  *
  * 清单由服务端从**这次询问的内部候选**派生（`tests/test_web.py` 钉写方），这里钉前端真的按
@@ -8238,7 +8234,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     JSON.stringify(ui.state.preactivation.steps.map((step) => step.name)));
 }
 
-
 /* 求桃（W4-fix-3）：**真【桃】可直接点**，急救只以【急救】入口出现。
  *
  * 载荷 = W4-fix-2 收口后的形状：`legal_actions` 里只有真【桃】的使用 + 放弃；转化【桃】
@@ -8349,7 +8344,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     JSON.stringify(rescue));
   ui.cancelOrClear();
 }
-
 
 /* 技能标签（W4-fix-3）：**触发技（被动）**不得再标"主动技"。
  *
@@ -9750,7 +9744,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.resetSelection();
 }
 
-
 /* ============ U1-01 布局壳：2 / 4 / 6 / 8 人环桌几何（hero-portraits 票 04 改贴边马蹄）============
  *
  * 判据落在 **renderTable 写出的 `data-ring-*` 与 inline style** 上（不是另算一份布局）：
@@ -9976,7 +9969,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.state.logRecords = savedLog;
   ui.renderTable();
 }
-
 
 /* ============ U1-02 座位卡 / 武将块 / 卡面 ============
  *
@@ -10567,7 +10559,6 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.resetSelection();
   ui.renderTable();
 }
-
 
 /* ============ U1-04 展示契约：前端读服务端的 display_name（不再自己映射） ============
  *
@@ -12187,7 +12178,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.state.view = null;
   ui.renderPending(null);
 }
-
 
 /* ============ U1-05 叙事与事件流：简易 / 完整重点 / 完整全部 ============
  *
@@ -17416,7 +17406,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
 }
 
-
 /* ============ M5-08a（D10 / §5.1.4）：火攻界面 ============
  *
  * 载荷与真会话同形（字段由 `tests/test_web.py` 的真会话断言钉）：
@@ -17860,7 +17849,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
 }
 
-
 /* ============ 票 09 ①（spec §1 #7）：雌雄双股剑弃手牌 = 牌桌直选 ============
  *
  * 修复前：引擎 `selection_face(target, (Zone.HAND,))` 漏传 `reveal_hand=True` ⇒ 槽位
@@ -17996,7 +17984,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.state.view = null;
   ui.resetSelection();
 }
-
 
 /* ============ M5-08b（D6 / D7 / §5.1.2–5.1.3）：铁索 1–2 目标 + 重铸入口 ============
  *
@@ -18752,7 +18739,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.state.view = null;
   ui.resetSelection();
 }
-
 
 /* ============ M5-08c（D5 / §5.1 酒）：酒界面（出牌阶段 / 濒死自救 / 每回合一次） ============
  *
@@ -20437,7 +20423,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
 }
 
-
 /* ============ U3-04（票 04）：技能名 / 白光 / 技能目标线 ============
  *
  * 判据来自票面与 spec D8.2 / D9 / D15。载荷是**与响应体同形**的合成 `view` + 记录 +
@@ -21447,7 +21432,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.state.animScale = 1;
   ui.resetSelection();
 }
-
 
 /* ============ 票 19（M6）：武将牌上的牌区 / ☆·失效·失去 / 混合池名称 / 轮次与额外回合 ====
  *
@@ -23814,71 +23798,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
         && attr(node, "data-anim-phase-timing") === labels[index][0]),
     `n=${six.length} texts=${JSON.stringify(six.map((node) => node.textContent))}`);
 
-  // ---- 锚：判定行（230..380）上方，不是武将块正上方（那是技能名飘字） ----
-  const first = six[0] || null;
-  const jr = judgeRow(1);
-  const jrRect = jr ? jr.getBoundingClientRect() : null;
-  const firstLeft = first ? px(first.style.left) : Number.NaN;
-  const firstTop = first ? px(first.style.top) : Number.NaN;
-  check("U4-04-b 锚在对手判定行上方：水平居中于 .judge-row（垫片 260..380 ⇒ 320），top 在其上沿之上",
-    Boolean(first) && attr(first, "data-anim-phase-anchor") === "judge-row"
-      && Boolean(jrRect)
-      && Math.abs(firstLeft - (jrRect.left + jrRect.width / 2)) < 1e-6
-      && firstTop < jrRect.top && firstTop > jrRect.top - 12,
-    `left=${first && first.style.left} top=${first && first.style.top}`
-      + ` judge=${jrRect && `${jrRect.left}..${jrRect.left + jrRect.width}@${jrRect.top}`}`
-      + ` anchor=${first && attr(first, "data-anim-phase-anchor")}`
-      + ` hero=${heroBlock(1) && heroBlock(1).getBoundingClientRect().left}`);
-
-  // ---- 自己的座位：锚在 #t-self-zones（判定 + 装备整块，最右），夹在壳内 ----
-  load([timingRecord(20, "PHASE_DRAW_START", 0)]);
-  step();
-  const own = floatNodes()[0] || null;
-  const zonesRect = $("t-self-zones").getBoundingClientRect();
-  const ownLeft = own ? px(own.style.left) : Number.NaN;
-  const ownTop = own ? px(own.style.top) : Number.NaN;
-  check("U4-04-c 自己的座位锚在 #t-self-zones（判定 + 装备整块）上方的空隙里，水平居中",
-    Boolean(own) && attr(own, "data-anim-phase-anchor") === "self-zones"
-      && Math.abs(ownLeft - (zonesRect.left + zonesRect.width / 2)) < 1e-6
-      && ownTop < zonesRect.top && ownTop > zonesRect.top - 12,
-    `left=${own && own.style.left} top=${own && own.style.top}`
-      + ` zones=${zonesRect.left}..${zonesRect.left + zonesRect.width}@${zonesRect.top}`);
-
-  // ---- 夹进壳内：自己的区贴最右（窄壳）+ 最左座位贴左缘，都不顶出 #table-shell ----
-  load([
-    timingRecord(30, "PHASE_DRAW_START", 0),
-    timingRecord(31, "PHASE_DRAW_START", 0),
-    timingRecord(32, "PHASE_DRAW_START", 2),
-  ]);
-  step();                       // 起一层（层在第一次飘字时惰性创建）
-  const shellNode = $("table-shell");
-  pinRect(shellNode, 0, 0, 900, 810);
-  pinRect(layer(), 0, 0, 900, 810);
-  step();                       // 窄壳：自己的座位（中心 1310）会顶出 900 宽的壳
-  const rightNode = floatNodes()[1] || null;
-  const rightLeft = rightNode ? px(rightNode.style.left) : Number.NaN;
-  unpinRect(shellNode);
-  unpinRect(layer());
-  const edgeJudge = pinRect(judgeRow(2), -20, 100, 120, 52);
-  step();                       // 最左：判定行钉在左缘外，夹回边距内
-  const leftNode = floatNodes()[2] || null;
-  const leftLeft = leftNode ? px(leftNode.style.left) : Number.NaN;
-  unpinRect(edgeJudge);
-  const rightLimit = 900 - 6 - FLOAT_WIDTH / 2;
-  const leftLimit = 6 + FLOAT_WIDTH / 2;
-  check("U4-04-d 夹进壳内：最右（自己的座位 / 窄壳）夹右、最左座位夹左，都不顶出边界",
-    Boolean(rightNode) && Boolean(leftNode)
-      && attr(rightNode, "data-anim-phase-clamped") === "right"
-      && Math.abs(rightLeft - rightLimit) < 1e-6
-      && rightLeft + FLOAT_WIDTH / 2 <= 900 - 6
-      && attr(leftNode, "data-anim-phase-clamped") === "left"
-      && Math.abs(leftLeft - leftLimit) < 1e-6
-      && leftLeft - FLOAT_WIDTH / 2 >= 6,
-    `right=${rightLeft}(${rightNode && attr(rightNode, "data-anim-phase-clamped")})`
-      + ` expect<=${900 - 6}`
-      + ` left=${leftLeft}(${leftNode && attr(leftNode, "data-anim-phase-clamped")})`
-      + ` expect>=6`);
-
   // ---- 回合：轮到 <武将名>；接入层拿不到名字时退回座位号 ----
   load([timingRecord(40, "TURN_START", 1)]);
   step();
@@ -23906,41 +23825,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && attr(fallbackSeat, "data-anim-phase-anchor") === "self-zones",
     `seat=${fallbackSeat && attr(fallbackSeat, "data-anim-phase-seat")}`
       + ` anchor=${fallbackSeat && attr(fallbackSeat, "data-anim-phase-anchor")}`);
-
-  // ---- 与技能墨字同时：同座位、不同层 / 不同锚（墨写的是武将块矩形本身） ----
-  // ink-table-skin 票 03 的口径变化：金色飘字曾经"住武将块正上方一行"（锚点 = 块中心上方
-  // 8 设计单位），墨字则是**整块武将牌的框**——故这里改成断"画布矩形 == 武将块矩形"，而阶段
-  // 飘字仍锚在判定/装备区上方，两者不叠。
-  load([timingRecord(71, "PHASE_DRAW_START", 1)], {
-    skill_events: [{ seq: 71, seat: 1, skill_id: "hero.zhouyu.fanjian", name: "反间", targets: [] }],
-  });
-  step();
-  const phaseNode = floatNodes()[0] || null;
-  const inkNode = walk($("t-skill-ink"))
-    .find((node) => hasClass(node, "skill-ink-canvas")) || null;
-  const skillBlock = heroBlock(1);
-  const skillBlockRect = skillBlock ? skillBlock.getBoundingClientRect() : null;
-  const skillLayerRect = $("t-skill-ink").getBoundingClientRect();
-  const judgeRect1 = judgeRow(1) ? judgeRow(1).getBoundingClientRect() : null;
-  const phaseLeftH = phaseNode ? px(phaseNode.style.left) : Number.NaN;
-  const phaseTopH = phaseNode ? px(phaseNode.style.top) : Number.NaN;
-  const inkLeftH = inkNode ? px(inkNode.style.left) : Number.NaN;
-  const inkTopH = inkNode ? px(inkNode.style.top) : Number.NaN;
-  check("U4-04-h 同座位「发动技能 + 阶段切换」同时发生：两个节点各占一层、各锚各的区，不叠",
-    Boolean(phaseNode) && Boolean(inkNode)
-      && phaseNode.parentNode === layer()
-      && inkNode.parentNode === $("t-skill-ink")
-      && attr(phaseNode, "data-anim-phase-seat") === "1"
-      && attr(inkNode, "data-skill-ink-seat") === "1"
-      && Boolean(skillBlockRect) && Boolean(judgeRect1)
-      && Math.abs(phaseLeftH - (judgeRect1.left + judgeRect1.width / 2)) < 1e-6
-      && phaseTopH < judgeRect1.top
-      && Math.abs(inkLeftH - (skillBlockRect.left - skillLayerRect.left)) < 1e-6
-      && Math.abs(inkTopH - (skillBlockRect.top - skillLayerRect.top)) < 1e-6
-      && Math.abs(phaseLeftH - inkLeftH) > 1e-6,
-    `phase=${phaseLeftH},${phaseTopH}@${phaseNode && phaseNode.parentNode && phaseNode.parentNode.id}`
-      + ` ink=${inkLeftH},${inkTopH}@${inkNode && inkNode.parentNode && inkNode.parentNode.id}`
-      + ` judge=${judgeRect1 && judgeRect1.left} hero=${skillBlockRect && skillBlockRect.left}`);
 
   // ---- 不占步长：durationOf(timing) = 0、delayOf 只吃 base；收尾不另排计时器 ----
   const timingDelay = timingRecord(80, "PHASE_DRAW_START", 1);
@@ -24649,7 +24533,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   resetAll();
 }
 
-
 /* ============ M6 实机报障（合成局面）：询问面跟着「这一步」走 ============
  *
  * 三条报障同一条根因（观星的排列弹窗在效果演完前还挂在场上 / 五谷的亮牌格留在提示区 /
@@ -24763,8 +24646,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.flushPlayback();
   clearAsk();
 }
-
-
 
 /* ============ 票 01（合成局面）：涉猎的按花色取牌 + 攻心的「放弃」 ============
  *
@@ -26360,7 +26241,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
 }
 
-
 /* ============ huo-shenzhugeliang 票 02：两个新面（合成载荷） ============
  *
  * ① **两行交换**（神诸葛亮【七星】）：上排「星」、下排「手牌」，只上下交换、行内不调序；
@@ -27749,30 +27629,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   drainTimers();
   check("U-DMG-07e 1 点档跑完也不留滤镜", shellFilter() === "", `filter="${shellFilter()}"`);
 
-  // ---- U-DMG-08：飘字不与体力条相交（R4 判据读层上的三个读数，不读百分比）----
-  const readout = (name) => Number(attr(layer(), `data-damage-fx-${name}`));
-  const before08 = playCount();
-  loadDamageBatch([hpChange(16, 1, 4, 3)], [damageEvent(16, 0, 1, 1)]);
-  step();
-  const block = heroBlockOf(1);
-  const keepOut = readout("keep-out");
-  const numberTop = readout("number-top");
-  const numberHeight = readout("number");
-  check("U-DMG-08a 硬线来自 DOM 真值（`.hp-bar` 的下沿），不是百分比兜底",
-    Number.isFinite(keepOut) && keepOut > 0 && playCount() === before08 + 1,
-    `keepOut=${attr(layer(), "data-damage-fx-keep-out")} plays=${playCount() - before08}`);
-  check("U-DMG-08b 飘字包围盒顶 ≥ 体力条下沿 + 2% 牌高（不相交，留余量）",
-    numberTop >= keepOut + 0.02 * block.getBoundingClientRect().height - 0.05,
-    `numberTop=${numberTop} keepOut=${keepOut} blockH=${block.getBoundingClientRect().height}`);
-  check("U-DMG-08c 字高 ≤ 35% 牌高", numberHeight <= 0.35 * block.getBoundingClientRect().height + 0.05,
-    `numberHeight=${numberHeight} blockH=${block.getBoundingClientRect().height}`);
   runUntil(() => liveCount() === 0);
-
-  // 自己的座位走 `#t-self-hp`（垫片里它是静态节点）：不能因为取不到体力条就崩
-  loadDamageBatch([hpChange(17, 0, 4, 3)], [damageEvent(17, 1, 0, 1)]);
-  step();
-  check("U-DMG-08d 自己座位的演出照常开演（体力条按 `#t-self-hp` 取，取不到就退兜底）",
-    liveCount() === 1, `live=${liveCount()} keepOut="${attr(layer(), "data-damage-fx-keep-out")}"`);
   drainTimers();
 
   // ---- U-DMG-09：无来源的雷走「天降」（从画面上方进入，不是剑光的左侧画外）----
@@ -28004,7 +27861,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `live=${liveCount()} impact=${impact17f.toFixed(0)}ms blast=${blast17f.toFixed(0)}ms `
       + `quiet=${quiet17f} lit=${lit17f} filter="${shellFilter()}"`);
   runUntil(() => liveCount() === 0, 400);
-
 
   /* ---- U-DMG-12：每属性独立计数（票 02 §3 / 验收 2）----
    *
@@ -29713,7 +29569,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   }
 }
 
-
 /* ============ chain-death-voices 票 03：卡牌语音（U-VOICE-01..06）============
  *
  * 判据来自票面 §验收 4 与 spec §演出口径「卡牌语音」。载荷是**与响应体同形**的合成 `view` +
@@ -29973,7 +29828,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     ui.resetSelection();
   }
 }
-
 
 /* ============ vital-fx 票 01：失去体力事实落进 state（U-VITAL-01）============
  *
@@ -30829,7 +30683,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   }
 }
 
-
 /* ============ 票 07：提示区单一 reset + 可编辑文案模板 ============
  *
  * 三件事都走**真实产出路径**：
@@ -31671,7 +31524,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
 }
 
-
 /* ============ M7 票 22：整备面 + 结算弹窗 + 事件 / 商店 / 问号揭晓 ============
  *
  * 判据分六半（[票 22 验收]、[票 05 UI-3 / UI-4]、spec §4）：
@@ -32411,7 +32263,6 @@ check("M7-22ad 收尾干净：无档、用户库撤掉、整备面与节点面�
   && ui.state.script.board === null && loadoutSlots().length === 0
   && $("script-face").hidden === true,
   `status=${scriptStatus()} 格=${loadoutSlots().length}`);
-
 
 /* ==================================================================== M7 票 23
  * 剧本战斗 = **现有身份局牌桌**（零新增 view）。这一节只验三件事：
@@ -33521,7 +33372,6 @@ check("M7-25ah 收尾：用户库撤掉后编辑器回到内置库（source = bu
   && edErrorRows().length === 0 && $("script-editor-clean").hidden === false,
   `source=${ed().source} 库在=${existsSync(SCRIPT_EDITOR_LIBRARY)}`);
 
-
 /* ============ ui-one-screen 票 07：编辑器右栏三页签（spec A10）============
  *
  * 两条判据（票面「新增」）：
@@ -33645,7 +33495,6 @@ check("UI1-42 切页签不丢未保存的输入：详情改文本框 → 大节 
 // 收尾：撤掉探针库回到内置库（后续 M7-29 从「无用户库」起手）。
 unlinkSync(SCRIPT_EDITOR_LIBRARY);
 await edClick("btn-script-editor-reload");
-
 
 /* ============ M7 票 29：内置剧本的整条流转（开局 → 棋盘 → 牌桌 → 退出 → 继续 → 编辑器）============
  *
@@ -34673,7 +34522,6 @@ await clickAndWait($("btn-lobby-pool"));
   ui.state.script.board = null;
 }
 
-
 /* ============ ui-one-screen 票 06：技能详情浮层（spec A8 / §8 R7）============
  *
  * 票面的验收是三条（真几何读数写进票面 `## Answer`，由 bsk 那一遍量；垫片没有布局引擎，
@@ -35081,7 +34929,6 @@ await clickAndWait($("btn-lobby-pool"));
   ui.state.script.board = null;
 }
 
-
 /* ============ hero-portraits 票 03：体力条搬进下边框带之后，飘字仍落在块内、不压边框带 ======
  *
  * 机制（实测口径，不是百分比猜）：`damageFxNumberKeepOut` / `vitalFxNumberKeepOut` 量的仍是
@@ -35405,7 +35252,6 @@ await clickAndWait($("btn-lobby-pool"));
   ui.resetSelection();
 }
 
-
 /* ============ qunying 票 02：判定区转化牌**按产物显示**（+ 产物面不破公开区直选） ======
  *
  * 合成载荷与 `tests/test_web.py::test_a_converted_judge_card_shows_its_product_face_and_source`
@@ -35540,7 +35386,6 @@ await clickAndWait($("btn-lobby-pool"));
   ui.state.view = null;
   ui.resetSelection();
 }
-
 
 /* ============ qunying 票 03b：预发动清单的**分支步骤**（FlowBranch） ============
  *
@@ -36153,7 +35998,6 @@ await clickAndWait($("btn-lobby-pool"));
     `gets=${staleGets.length} sameView=${ui.state.view === viewBeforeStale}`
       + ` session=${ui.state.view && ui.state.view.session_id} cursor=${ui.state.cursor}`);
 }
-
 
 /* ============ M7 票 02：技能价值表编辑面（VT-01…VT-07）============
  *

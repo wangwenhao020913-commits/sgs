@@ -47,11 +47,9 @@
 - 实机验收票必须带 `## 复现配方`：人数 / 种子 / 点将 / 操作步骤。没有配方就用
   `.venv/bin/python tools/acceptance_seed.py --players 4 --card <type> [--other-slot weapon] [--other-card <type>]`
   扫起始手牌（只读，不模拟出牌）。
-- 多步人工验收准备好服务器 + 配方后**结束 turn**，不要用 `ask_user_question` 阻塞等待。
-- 浏览器自动化先跑 `bash tools/check_env.sh`；缺 `bsk` 时 browser-skill 不可用，由用户手动验收。
-- 写回/收口前先跑
-  `.venv/bin/pytest -q tests/test_writeback_landing.py && bash tests/test_dev_docs.sh`；
-  全量门禁等文档冻结后只跑一次；失败先 `grep -nE 'FAIL|失败'` 看全部失败，不要只 `tail`。
+- 多步人工验收准备好服务器 + **窗口卡**（URL / 要看的面 / 你要判什么）后**结束 turn**，
+  不要用 `ask_user_question` 阻塞等待；**验收通过之前不提交、不跑全量**。
+- 验收一律由人做；浏览器自动化只在排障时用（用户 2026-12-02 裁定 R3）。
 
 ## Wayfinding 操作
 

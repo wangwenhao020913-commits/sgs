@@ -11,16 +11,16 @@ r"""技能制作文档 ↔ 代码的**漂移审计**（票 23 的「制作武将
    `tools/…py:name`、`tools/sgs_web/static/…js:name`）。`diy-heroes.md` 那种不带符号的
    **裸路径**（`src/…` / `tools/…` 等）由第 6 条用同一姿态核。
 3. **样板技能可核**：形状表里点名的样板技能 id 必须真的在 `CATALOG` 里（防止抄一个不存在的行）。
-4. **硬停判据集固定**：`skill-authoring.md` 的硬停表必须恰好是这 13 条——增删要同时改本文件，
-   不许悄悄放宽"什么时候必须停"。
+4. ~~硬停判据集固定~~（用户 2026-12-02 裁定 R5 撤掉）：**流程内容不再机械钉**。判据写进文档、
+   由人裁定；本文件只核**代码事实**（落点存在、样板技能存在、封闭集登记齐全）。
 
 外加两条轻量体检：文档本身有实质内容（≥ 30 行），两份工具能被导入并给出形状（CLI 坏掉时红）。
 
 **第 5 条**是同仓的那一半（票 01「入口 skill 进仓」）：`/hero-skill` 的入口文件
 `skills/hero-skill/SKILL.md` 就住在仓里、与 `docs/agents/skill-authoring.md` 同进退。它的死法
-比文档更隐蔽——文档改了指不到、或它自己悄悄复述了一份旧口径。瘦身后的入口只留锚点与一行
-「判据版本」，于是能机械核的恰好三件：**仓内真的有它**、**引用的 § 真在**、**声明的硬停条数
-与 `STOP_IDS` 同数**。家目录的 `~/.dsh/skills/hero-skill/SKILL.md` 只是本机安装副本：仓内缺席
+比文档更隐蔽——文档改了指不到、或它自己悄悄复述了一份旧口径。瘦身后的入口只留锚点，于是能
+机械核的恰好两件：**仓内真的有它**、**引用的 § 真在**（「判据版本 + 硬停条数」那行按 R5 撤掉：
+流程内容不再机械钉）。家目录的 `~/.dsh/skills/hero-skill/SKILL.md` 只是本机安装副本：仓内缺席
 时才兜底读它，而**仓内缺席本身就是红**（CI 上尤其不许 skip——那正是它漂了没人发现的原因）。
 
 **第 6 条**（diy-heroes 票 03）：`docs/agents/diy-heroes.md` 是**仓外作者的唯一入口**，按同一
@@ -55,18 +55,11 @@ SUB_DOCS = (
 MIN_LINES = 30
 """每份文档至少这么多行：防"建个空文件也算有文档"。"""
 
-STOP_IDS = frozenset(
-    {"A1", "A2", "A3", "A4", "B1", "B2", "B3", "C1", "C2", "C3", "D1", "E1", "E2"}
-)
-"""硬停判据的**完整**集合（增删必须同时改本文件，这是有意的摩擦）。"""
-
 _LANDING_RE = re.compile(r"`([A-Za-z0-9_./-]+\.(?:py|js)):([A-Za-z_][A-Za-z0-9_.]*)`")
 """文档里的落点：`` `路径:符号` ``。"""
 
 _SKILL_ID_RE = re.compile(r"`((?:hero|equip)\.[a-z0-9_.]+)`")
 """文档里的技能 id（形状表的"样板"列）。"""
-
-_STOP_ROW_RE = re.compile(r"^\|\s*\*\*([A-E][0-9])\*\*\s*\|", re.MULTILINE)
 
 
 def _all_docs_text() -> str:
@@ -268,71 +261,21 @@ def test_every_template_skill_named_in_the_docs_exists_in_the_catalog():
 # ---------------------------------------------------------------------------
 
 
-def test_the_hard_stop_criteria_are_exactly_the_agreed_set():
-    """硬停判据必须恰好是这 13 条：放宽"什么时候必须停"要同时改测试，不许悄悄来。"""
-    ids = set(_STOP_ROW_RE.findall(PROCESS_DOC.read_text(encoding="utf-8")))
-    assert ids == set(STOP_IDS), (
-        f"硬停判据集变了。缺：{sorted(STOP_IDS - ids)}；多：{sorted(ids - STOP_IDS)}\n"
-        "增删判据必须同时改 tests/test_skill_authoring_docs.py 的 STOP_IDS"
-    )
-
-
-def test_every_stop_criterion_has_exactly_one_table_row():
-    """每条判据**恰好一行**：编号重复会让别处的引用（"见 D1"）指向两个地方。"""
-    rows = _STOP_ROW_RE.findall(PROCESS_DOC.read_text(encoding="utf-8"))
-    duplicated = sorted({item for item in rows if rows.count(item) > 1})
-    assert not duplicated, f"硬停判据编号重复：{duplicated}"
-    assert len(rows) == len(STOP_IDS), f"表行 {len(rows)} 条，判据集 {len(STOP_IDS)} 条"
-
-
 # ---------------------------------------------------------------------------
-# 5. 批次票面模板的骨架字段
+# 5. 批次票面模板只留**跨会话接口字段**（R5：流程内容不再机械钉）
 # ---------------------------------------------------------------------------
 
 
 def test_the_batch_ticket_template_keeps_its_required_fields():
-    """一将一票的模板必须保留 tracker 约定字段与两条腿的 DoD。"""
+    """票面只钉 `Status:` / `Touches:` / `Human:` / `## Answer` 四个跨会话接口。
+
+    别的会话靠这四个判断"这张票做到哪了"。流程内容（硬停条数、规范确认门、验收窗口格子）
+    不在这里钉——用户 2026-12-02 裁定 R5：流程口径只写一份（`AGENTS.md`），改流程不该
+    连带改测试。
+    """
     text = (DOCS_DIR / "skill-authoring" / "batch-ticket.md").read_text(encoding="utf-8")
-    for must in (
-        "Status:",
-        "Touches:",
-        "规则原文:",
-        "规范确认:",
-        "### 询问剧本",
-        "## 批次清单",
-        "## 摘出记录",
-        "## 收口",
-        "## Answer",
-    ):
+    for must in ("Status:", "Touches:", "Human:", "## Answer"):
         assert must in text, f"批次票面模板缺少 `{must}`"
-    for leg in ("已实现", "已摘出"):
-        assert leg in text, f"批次票面模板缺少 DoD 的一条腿：{leg}"
-
-
-def test_the_ticket_template_carries_the_acceptance_window():
-    """验收窗口是流程的一半（用户 2026-11-20 裁定 Q5 B / Q6 B / Q11 A），票面必须有它。
-
-    为什么钉在**模板**上：`feng-guanyu` 那次 4 个 turn / 393 次 bash，提交前 screen 跑了 7 次，
-    却一次都没起服务——「做完就停、开窗口」这种流程约束，长回合里靠记是记不住的，
-    只有把它变成票面的格子、再让测试盯住格子，才有机会被填。
-    """
-    text = (DOCS_DIR / "skill-authoring" / "batch-ticket.md").read_text(encoding="utf-8")
-    for must in ("## 验收窗口", "快照指纹", "要看的面", "已知红项", "结论"):
-        assert must in text, f"批次票面模板缺少验收窗口的 `{must}`"
-
-
-def test_the_spec_gate_survives_in_both_the_process_doc_and_the_ticket():
-    """规范确认门（用户加的四条）不许悄悄消失：过程文档有规矩，票面模板有落地的格子。
-
-    门的三件事各有承载体，缺一件这条流程就退回"边写边定"：过程文档写"签了才动工 / 逐字 /
-    死路不算兜底"，票面写"规范确认: / 询问剧本 / 套用模板"。
-    """
-    process = PROCESS_DOC.read_text(encoding="utf-8")
-    ticket = (DOCS_DIR / "skill-authoring" / "batch-ticket.md").read_text(encoding="utf-8")
-    for must in ("2.1 规范确认门", "签了才动工", "逐字", "死路不算兜底"):
-        assert must in process, f"过程文档缺少规范确认门的 `{must}`"
-    for must in ("规范确认:", "### 询问剧本", "套用模板"):
-        assert must in ticket, f"票面模板缺少规范确认门的 `{must}`"
 
 
 # ---------------------------------------------------------------------------
@@ -395,11 +338,6 @@ _SECTION_RE = re.compile(r"^#{1,6}\s+(\d+(?:\.\d+)?)\.?\s", re.MULTILINE)
 _ANCHOR_RE = re.compile(r"`skill-authoring\.md`\s*§(\d+(?:\.\d+)?)")
 """入口 skill 里的锚点：`` `skill-authoring.md` §2.1 ``。"""
 
-_SKILL_VERSION_RE = re.compile(
-    r"判据版本：与 `docs/agents/skill-authoring\.md` 同仓（硬停判据恰 (\d+) 条）"
-)
-"""入口 skill 的判据版本行；条数由本文件的 `STOP_IDS` 反向核，不再钉一个会漂的 commit。"""
-
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 """YAML frontmatter 块（`name` / `description` / `disable-model-invocation` 住这里）。"""
 
@@ -445,9 +383,6 @@ def test_the_entry_skill_lives_in_the_repo():
         f"{_display(ENTRY_SKILL)} 没有指向总入口 `docs/agents/skill-authoring.md`："
         "入口只该指路，不该自包含"
     )
-    # 验收窗口是**入口级**的不可省项：入口不写，照入口执行的 agent 可以完全合规地跳过它。
-    for must in ("验收窗口", "precommit-screen"):
-        assert must in text, f"{_display(ENTRY_SKILL)} 缺少验收窗口的 `{must}`"
 
 
 def test_the_entry_skill_points_at_sections_that_exist():
@@ -470,33 +405,14 @@ def test_the_entry_skill_points_at_sections_that_exist():
     )
 
 
-def test_the_entry_skill_declares_the_hard_stop_count():
-    """入口 skill 的「判据版本」行必须与 `STOP_IDS` 同数。
-
-    进仓后不再钉一个会漂的 commit（文档就在旁边）：改钉"它依据哪份文档、几条硬停"，条数由
-    本文件的 `STOP_IDS` 反向核——增删判据而没改入口，这条就红。
-    """
-    text = _entry_skill_text()
-    declared = _SKILL_VERSION_RE.findall(text)
-    assert declared, (
-        f"{ENTRY_SKILL} 没有「判据版本」行（写成 "
-        "`判据版本：与 `docs/agents/skill-authoring.md` 同仓（硬停判据恰 13 条）`）："
-        "没有它就无法判断这份入口落在哪版判据上"
-    )
-    assert declared == [str(len(STOP_IDS))], (
-        f"{ENTRY_SKILL} 声明的硬停判据条数是 {declared}，本文件钉住的是 {len(STOP_IDS)} 条："
-        "增删判据要同时改 `STOP_IDS` 与入口 skill"
-    )
-
-
 def test_every_entry_skill_check_bites_on_a_broken_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """覆盖元断言：把入口换成一份坏的，上面三条必须全红（防断言空转）。"""
+    """覆盖元断言：把入口换成一份坏的，上面两条必须全红（防断言空转）。"""
     broken = tmp_path / "SKILL.md"
     broken.write_text(
         "---\nname: not-hero-skill\ndescription: 坏的\ndisable-model-invocation: false\n"
-        "---\n\n# 入口\n\n没有锚点，也没有判据版本。\n",
+        "---\n\n# 入口\n\n没有锚点。\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(sys.modules[__name__], "ENTRY_SKILL", broken)
@@ -504,7 +420,6 @@ def test_every_entry_skill_check_bites_on_a_broken_copy(
     for name, check in (
         ("lives_in_the_repo", test_the_entry_skill_lives_in_the_repo),
         ("points_at_sections_that_exist", test_the_entry_skill_points_at_sections_that_exist),
-        ("declares_the_hard_stop_count", test_the_entry_skill_declares_the_hard_stop_count),
     ):
         try:
             check()

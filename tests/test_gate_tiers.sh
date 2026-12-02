@@ -7,7 +7,8 @@
 #   2) 票档 ⊆ 全量档：票档里的每个文件都在全量档的收集集合里（`find tests -name 'test_*.py'`）；
 #   3) 统计类不在任何票档里（它们留在全量档、独立成片、上限 600 s）；
 #   4) 未知档名 ⇒ 非零退出（**不许**静默按全量跑，也不许静默跑空）；
-#   5) `gate-staged.sh` 真的按风险面给出票档，且认不出的路径回落到 full。
+#   5) `gate-staged.sh` 按裁定 R4-B 分级：**只有引擎 / 数据 / 接入层**进票档，纯前端、
+#      文档、其余工具、测试文件本身一律跳过（前端交人验收），未登记的顶层目录回落到 full。
 set -euo pipefail
 # hook 会导出 GIT_*（linked worktree）；本文件用 `git -C "$tmp"`，不隔离就会打到本仓暂存区。
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY
@@ -112,16 +113,19 @@ expect "tier:engine" src/sgs/engine/game.py
 expect "tier:engine" src/sgs/skills/active.py
 expect "tier:engine" tests/test_hero_catalog.py
 expect "tier:content" src/sgs/data/heroes.json
-expect "tier:ui" tools/sgs_web/static/table.js
 expect "tier:web" tools/sgs_web/projection.py
-expect "tier:ui" tests/test_web_static.py
-expect "tier:engine,ui" src/sgs/engine/game.py tools/sgs_web/static/table.js
-# 未登记的：工具脚本 / 新顶层目录 / 没进任何票档的测试文件 ⇒ 全量档
-expect "full" tools/pool_census.py
-expect "full" tests/test_fuzz.py
-expect "full" some-new-top-dir/x.py
-expect "docs" AGENTS.md
+# 纯前端 / 文档 / 其它工具 / 测试文件本身 / 无关仓根文件 ⇒ 跳过（R4-B）
+expect "skip" tools/sgs_web/static/table.js
+expect "skip" tests/test_web_static.py
+expect "skip" tests/test_fuzz.py
+expect "skip" tools/pool_census.py
+expect "skip" AGENTS.md
+expect "skip" 开发文档/05-测试与验证策略.md
 expect "skip" README.md
+# 引擎改动只按引擎档跑（前端不再并进来）
+expect "tier:engine" src/sgs/engine/game.py tools/sgs_web/static/table.js
+# 未登记的顶层目录仍然 fail-closed
+expect "full" some-new-top-dir/x.py
 
 if [ "$fail" -eq 0 ]; then
   echo "PASS: 票档族表是子集、统计类不在票档、未知档名 fail-closed、分级按风险面"

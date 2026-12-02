@@ -157,114 +157,6 @@ def _css_rules() -> list[tuple[str, str]]:
     return [(m.group(1).strip(), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text)]
 
 
-def test_the_stage_is_a_bare_wider_card_area_without_the_action_layer() -> None:
-    """用户 2026-11-30：舞台只留牌面 —— 去面板底色 / 边框 / 投影，宽 40% → 48%（一行 6 张），
-    「当前动作」层与「处理中 N 张」行不再显示；两行封顶跟着卡高走（不再抄 260）。
-
-    几何不变式（D3「不压顶座」）仍要成立：环区 = 900 − 顶栏 56 − 底栏 291 = 553；舞台中心
-    67.6% × 553 = 373.8，两行上限 = 2 × 卡高 161 + 14 = 336 ⇒ 顶边 205.8 > 204（顶排座位下沿），
-    刚好让得开。
-    """
-    stage = _css_rule(".stage-center")
-    assert re.search(r"width:\s*48%", stage), (
-        f"舞台宽必须是 48%（768 设计单位；一行 6 张 6×114 + 5×12 = 744 ≤ 748）：{stage}"
-    )
-    assert re.search(r"min-height:\s*0", stage), f"面板的 min-height 22% 已撤：{stage}"
-    assert re.search(r"max-height:\s*none", stage), f"面板的 360 上限已撤：{stage}"
-    assert re.search(r"overflow:\s*visible", stage), stage
-    assert re.search(r"background:\s*none", stage), f"舞台不再有面板底色：{stage}"
-    assert re.search(r"(?:^|;)\s*border:\s*0", stage), f"舞台不再有边框：{stage}"
-    assert re.search(r"box-shadow:\s*none", stage), f"舞台不再有投影：{stage}"
-    assert re.search(r"padding:\s*0", stage), stage
-    assert re.search(r"top:\s*67\.6%", stage), stage
-
-    # 「当前动作」整层 / 分隔线 / 舞台小标题 / 「处理中 N 张」行：一条规则里全部隐藏。
-    hidden = [rule for rule in _css_rules() if "#t-action-layer" in rule[0]]
-    assert hidden, "找不到隐藏舞台题外行的规则（#t-action-layer …）"
-    selectors, body = hidden[0]
-    assert re.search(r"display:\s*none", body), body
-    for selector in (".stage-divider", ".stage-title", ".context"):
-        assert selector in selectors, f"舞台题外行必须一起隐藏（{selector}）：{selectors}"
-
-    card_h = re.search(r"--card-h:\s*(\d+)\s*;", _CSS_TEXT)
-    assert card_h is not None, "找不到 :root 的 --card-h"
-    row = _css_rule(".stage-center .processing")
-    assert "var(--card-h)" in row, f"两行封顶必须跟着卡高走（不再是 260 的副本）：{row}"
-    assert re.search(r"overflow-y:\s*auto", row), "超过两行必须纵向滚动，不折叠"
-    assert re.search(r"align-content:\s*flex-start", row), "行从顶部排（滚动而不是把行压扁）"
-
-    height = int(card_h.group(1))
-    limit = 2 * height + 14                      # 两行卡面 + 行间距 12 + 2 余量
-    center_y = 0.676 * (900 - 56 - 291)          # 900 − 顶栏 − 底栏（底栏 291 见环桌用例）
-    assert center_y - limit / 2 > 16 + 188, (
-        f"舞台顶边 {center_y - limit / 2:.1f} 压住了顶排座位下沿 204（D3 的几何判据）"
-    )
-
-
-def test_stage_lanes_have_the_four_unit_bars_and_discard_is_desaturated() -> None:
-    """左侧 4 设计单位色条区分三组、弃牌降饱和；旧的金色描边已删除（D4）。"""
-    bar = _css_rule(".stage-card")
-    assert re.search(r"border-left:\s*calc\(4 \* var\(--dsu\)\)", bar), (
-        f"舞台卡左侧必须是 4 设计单位色条，实际：{bar}"
-    )
-    lanes = {
-        "processing": "#d9b45c",
-        "showcase": "#3f8f8a",
-        "discard": "#9a9188",
-    }
-    for lane, color in lanes.items():
-        rule = _css_rule(f'.stage-card[data-stage-lane="{lane}"]')
-        assert color in rule.lower(), f"{lane} 组色条必须是 {color}，实际：{rule}"
-    assert re.search(
-        r'\.stage-card\[data-stage-lane="discard"\][^{]*\{[^}]*saturate\(\.55\)',
-        _CSS_TEXT,
-    ), "弃牌组卡面必须降饱和 saturate(.55)"
-    assert ".revealed-card" not in _CSS_TEXT, (
-        "旧的亮牌金色描边（.revealed-card）必须删除——色条取代它，不新增角标"
-    )
-    assert ".fading" in _CSS_TEXT, "淡出必须有一个可断言的类（.stage-card.fading）"
-
-
-def test_stage_card_fade_is_a_one_second_keyframe_animation_matching_the_js_constant() -> None:
-    """D5 / D15：舞台卡淡出 1s，且必须由 @keyframes 驱动（新节点也能从 1 播到 0）。
-
-    舞台项可能在**首次渲染时就已进入淡出**（回放缓冲 / 帧 pop 与产生它的记录同批）：
-    新节点没有"opacity 1 → 0"的两个已生效计算值，`transition` 不会播放，卡面直接跳没。
-    `animation` 从关键帧的 `from { opacity: 1 }` 起播，故对新建节点同样成立。
-
-    时长常量在 `session.js:STAGE_FADE_MS`；CSS 与 JS 必须相等（D15）。
-    目标线的 0.8s `transition` 是另一处，不动
-    （`test_target_line_lifetime_is_1200_hold_plus_800_fade` 钉它）。
-    """
-    session_js = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
-    fade_ms = re.search(r"const\s+STAGE_FADE_MS\s*=\s*(\d+)\b", session_js)
-    assert fade_ms is not None, "session.js 里找不到 `const STAGE_FADE_MS = ...;`"
-
-    fade = _css_rule(".stage-card.fading")
-    assert "transition" not in fade, (
-        f"舞台卡淡出不能用 transition（新节点没有起点），实际：{fade}"
-    )
-    animation = re.search(r"animation:\s*([A-Za-z0-9_-]+)\s+([\d.]+)s", fade)
-    assert animation is not None, f".stage-card.fading 必须用 animation，实际：{fade}"
-    name, seconds = animation.group(1), float(animation.group(2))
-    assert round(seconds * 1000) == int(fade_ms.group(1)), (
-        f"CSS 动画 {seconds}s 必须等于 session.js:STAGE_FADE_MS={fade_ms.group(1)}"
-    )
-
-    keyframes = re.search(
-        rf"@keyframes\s+{re.escape(name)}\s*\{{(?P<body>[^{{}}]*(?:\{{[^{{}}]*\}}[^{{}}]*)*)\}}",
-        _CSS_TEXT,
-    )
-    assert keyframes is not None, f"找不到 @keyframes {name}"
-    body = keyframes.group("body")
-    assert re.search(r"(?:from|0%)\s*\{[^}]*opacity:\s*1", body), (
-        f"关键帧必须从 opacity 1 开始（新节点才有起点），实际：{body}"
-    )
-    assert re.search(r"(?:to|100%)\s*\{[^}]*opacity:\s*0", body), (
-        f"关键帧必须在 opacity 0 结束，实际：{body}"
-    )
-
-
 _STAGE_CARD_PROBE = r"""
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -442,154 +334,6 @@ _EFFECTS_JS = STATIC_DIR / "effects.js"
 _DAMAGE_FX_JS = STATIC_DIR / "damage-fx.js"
 
 
-def test_target_line_layer_is_full_shell_above_seats_below_modals() -> None:
-    """目标线层 = 覆盖整个牌桌壳的 SVG：`inset: 0`、无 viewBox、不吃指针、层级正确。
-
-    D8.1 的层级要求「在座位之上、弹窗之下」；自己的武将块住底部面板（z-index 10），
-    故线层还要在它之上，否则连到自己的线会被面板背景盖住。端点只在画线时读一次布局
-    （JS 注释 / `ui_smoke` 的“窗口尺寸变化不影响已在播的线”），这里只钉静态几何。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<svg\b[^>]*\bid=\"t-target-lines\"[^>]*>", html)
-    assert tag is not None, "index.html 里缺少目标线层的 SVG（id=t-target-lines）"
-    assert "viewBox" not in tag.group(0), (
-        f"目标线层不能有 viewBox（坐标就是壳内 CSS 像素），实际：{tag.group(0)}"
-    )
-    assert re.search(r'class="target-lines"', tag.group(0)), "目标线层必须带 class=target-lines"
-    assert html.index('id="table-shell"') < html.index('id="t-target-lines"'), (
-        "目标线层的 SVG 必须住在 .table-shell 里面"
-    )
-
-    layer = _css_rule(".target-lines")
-    assert re.search(r"position:\s*absolute", layer), f"线层必须绝对定位，实际：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"线层必须铺满壳（inset: 0），实际：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"线层不能吃指针，实际：{layer}"
-
-    def z_index(selector: str) -> int:
-        body = _css_rule(selector)
-        found = re.search(r"z-index:\s*(\d+)", body)
-        assert found is not None, f"{selector} 里找不到 z-index，实际：{body}"
-        return int(found.group(1))
-
-    seat_z = z_index(".ring .seat")
-    bottom_z = z_index(".table-bottom")
-    line_z = z_index(".target-lines")
-    modal_z = z_index(".modal")
-    assert seat_z < line_z < modal_z, (
-        f"线层必须在环上座位（{seat_z}）之上、弹窗（{modal_z}）之下，实际 {line_z}"
-    )
-    assert bottom_z < line_z, (
-        f"线层必须在自己的底部面板（{bottom_z}）之上，否则连到自己的线被面板盖住，实际 {line_z}"
-    )
-
-
-def test_ink_table_skin_layers_and_paper_are_wired() -> None:
-    """ink-table-skin 票 01/02：水墨底在壳里、底让得开、椭圆删干净。
-
-    结构断言放这里（`ui_smoke.mjs` 的垫片没有父子关系，断不了 DOM 顺序）；
-    行为（起停 / 定帧）归烟测。**只钉形状**，不钉像素与观感。
-    """
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    assert html.count('id="ink-bg"') == 1, "牌桌壳里应当恰好有一块 #ink-bg 画布"
-    shell_at = html.index('id="table-shell"')
-    ink_at = html.index('id="ink-bg"')
-    topbar_at = html.index('id="table-topbar"')
-    bottom_at = html.index('id="table-bottom"')
-    assert shell_at < ink_at < topbar_at < bottom_at, (
-        f"水墨底必须是壳的第一个子节点（壳 {shell_at} < 画布 {ink_at} < 顶栏 {topbar_at}）"
-        "——DOM 顺序就是同 z 档里的压层顺序，排到顶栏之后就盖住顶栏了"
-    )
-
-    rule = _css_rule(".ink-bg")
-    assert re.search(r"position:\s*absolute", rule), f"水墨底必须绝对定位，实际：{rule}"
-    assert re.search(r"inset:\s*0\b", rule), f"水墨底必须铺满壳（inset: 0），实际：{rule}"
-    assert re.search(r"pointer-events:\s*none", rule), f"水墨底不能吃指针，实际：{rule}"
-    assert not re.search(r"filter\s*:", rule), f"水墨底上不许挂 CSS filter（会重锚 fixed 层）：{rule}"
-
-    shell = _css_rule(".table-shell")
-    assert not re.search(r"background:\s*radial-gradient", shell), (
-        f"壳的底色已经让给水墨底，不该再留 radial-gradient 底色（注释里提到它不算）：{shell}"
-    )
-    assert re.search(r"width:\s*min\(100%,\s*calc\(100vh \* 16 / 9\)\)", shell), (
-        f"壳的 16:9 宽度是 U2-01/D6 的判据，换底色不许动它：{shell}"
-    )
-
-    bottom = _css_rule(".table-bottom")
-    assert not re.search(r"background:\s*linear-gradient", bottom), (
-        f"底栏的底色已经让给水墨底，不该再留 linear-gradient 底色（注释里提到它不算）：{bottom}"
-    )
-    # 底栏高度：U1-01 当年钉的是 `flex: 0 0 27.5%`，hero-portraits 票 04 换成 `265 dsu`
-    # （≈29.4%）。换的理由**不是**"内容长了"，是**块长了**：自己的座位 +25% 之后 238 dsu 高，
-    # 27.5% × 900 = 247.5 减掉上下内边距装不下。这条判据仍然钉"底栏高度不许被顺手动"
-    # （换底色 / 换皮肤时高度口径要原样留着），只是数字换成新的那一份。
-    assert re.search(r"flex:\s*0\s+0\s+calc\(291 \* var\(--dsu\)\)", bottom), (
-        f"底栏高度是票 04 的判据（2026-11-30 由 265 → 291 dsu），换底色不许动它：{bottom}"
-    )
-    assert not re.search(r"flex:\s*0\s+0\s+27\.5%", bottom), (
-        f"旧的 27.5% 已由票 04 替换成 265 dsu：{bottom}"
-    )
-
-    stage = _CSS_TEXT
-    assert ".table-stage::before" not in stage, (
-        "装饰椭圆（.table-stage::before）已整块删除；座位几何的真源是 table.js:RING_STAGE，"
-        "CSS 里不该再留一份"
-    )
-
-
-def test_target_line_is_gold_two_and_half_units_with_ten_unit_arrow() -> None:
-    """D8.1 的样式：线宽 2.5 设计单位、箭头 10 设计单位、统一金色 `#d9b45c`。"""
-    assert _EFFECTS_JS.is_file(), "缺少 effects.js（目标线 / 高亮 / 体力闪的渲染口）"
-    line = _css_rule(".target-line line")
-    assert re.search(r"stroke:\s*#d9b45c", line), f"目标线必须统一金色，实际：{line}"
-    assert re.search(r"stroke-width:\s*calc\(2\.5 \* var\(--dsu\)\)", line), (
-        f"线宽必须是 2.5 设计单位（不是 CSS px），实际：{line}"
-    )
-    arrow = _css_rule(".target-line polygon")
-    assert "#d9b45c" in arrow.lower(), f"箭头必须同色，实际：{arrow}"
-
-    js = _EFFECTS_JS.read_text(encoding="utf-8")
-    assert re.search(r"const\s+TARGET_ARROW_SIZE\s*=\s*10\b", js), (
-        "箭头尺寸常量必须是 10 设计单位"
-    )
-    assert re.search(r"TARGET_ARROW_SIZE\s*\*\s*designUnit", js), (
-        "箭头尺寸必须按设计单位换算（10 × 1 设计单位），不能写死 CSS px"
-    )
-
-
-def test_target_line_lifetime_is_1200_hold_plus_800_fade() -> None:
-    """D8.1 / D15：2s = 保持 1.2s + 淡出 0.8s；淡出靠 `.fading` + 0.8s 过渡。"""
-    assert _EFFECTS_JS.is_file(), "缺少 effects.js（目标线 / 高亮 / 体力闪的渲染口）"
-    js = _EFFECTS_JS.read_text(encoding="utf-8")
-    hold = re.search(r"const\s+TARGET_LINE_HOLD_MS\s*=\s*(\d+)\b", js)
-    fade = re.search(r"const\s+TARGET_LINE_FADE_MS\s*=\s*(\d+)\b", js)
-    assert hold is not None and int(hold.group(1)) == 1200, "线保持必须是 1.2 秒"
-    assert fade is not None and int(fade.group(1)) == 800, "线淡出必须是 0.8 秒"
-    style = _css_rule(".target-line")
-    assert re.search(r"transition:\s*opacity\s*\.8s", style), (
-        f"线淡出过渡必须是 0.8s，实际：{style}"
-    )
-    assert re.search(r"opacity:\s*0", _css_rule(".target-line.fading")), "淡出类必须把线画成透明"
-
-
-def test_acting_highlight_and_hp_flash_use_the_d13_durations() -> None:
-    """D13：行动者描边 0.5s；体力闪 0.4s，掉血红 / 回复绿。"""
-    acting = _css_rule(".seat.acting")
-    assert re.search(r"\.5s", acting), f"行动者描边必须是 0.5s，实际：{acting}"
-    flash = _css_rule(".hero-block.hp-flash")
-    assert re.search(r"\.4s", flash), f"体力闪必须是 0.4s，实际：{flash}"
-    down = _css_rule(".hero-block.hp-flash-down")
-    up = _css_rule(".hero-block.hp-flash-up")
-    assert "#b3261e" in down.lower(), f"掉血必须红，实际：{down}"
-    assert "#2e7d32" in up.lower(), f"回复必须绿，实际：{up}"
-
-    js = _EFFECTS_JS.read_text(encoding="utf-8")
-    for name, value in (("ACTING_HIGHLIGHT_MS", 500), ("HP_FLASH_MS", 400)):
-        found = re.search(rf"const\s+{name}\s*=\s*(\d+)\b", js)
-        assert found is not None and int(found.group(1)) == value, (
-            f"{name} 必须是 {value}ms（CSS 时长与类移除共用一份）"
-        )
-
-
 # ---------------------------------------------------------------------------
 # U3-04：技能名飘字 / 白光（spec D9；票 04 的 CSS 设计单位钉在这里）
 #
@@ -607,91 +351,6 @@ def _keyframes(name: str) -> str:
         if match.group("name") == name:
             return match.group("body")
     raise AssertionError(f"style.css 里找不到 @keyframes {name}")
-
-
-def test_skill_sweep_is_a_thick_and_thin_white_band_clipped_inside_the_hero_block() -> None:
-    """D9 的白光：武将块内 `overflow: hidden`、粗 8 / 细 3 设计单位、0.6s、间隔 0.12s。"""
-    block = _css_rule(".seat .hero-block")
-    assert re.search(r"overflow:\s*hidden", block), (
-        f"白光必须裁在武将块内（.seat .hero-block 需要 overflow: hidden）：{block}"
-    )
-
-    thick = _css_rule(".hero-block.skill-sweep::before")
-    thin = _css_rule(".hero-block.skill-sweep::after")
-    assert re.search(r"content:\s*\"\"", thick), f"粗白光是伪元素，必须有 content：{thick}"
-    assert re.search(r"position:\s*absolute", thick), f"白光必须绝对定位在武将块内：{thick}"
-    assert re.search(r"width:\s*calc\(8 \* var\(--dsu\)\)", thick), (
-        f"粗白光必须是 8 设计单位（不是 CSS px），实际：{thick}"
-    )
-    assert re.search(r"width:\s*calc\(3 \* var\(--dsu\)\)", thin), (
-        f"细白光必须是 3 设计单位，实际：{thin}"
-    )
-    for name, body in (("粗", thick), ("细", thin)):
-        assert re.search(r"animation:\s*skill-sweep\s+\S*\.6s\b[^;]*\b1\b", body), (
-            f"{name}白光必须是 0.6s、只播一次，实际：{body}"
-        )
-    assert re.search(r"animation-delay:\s*(?:0?\.12s|120ms)", thin), (
-        f"两条白光间隔 0.12s（细带延迟），实际：{thin}"
-    )
-    assert "#fff" in thick.lower() or "255, 255, 255" in thick, (
-        f"白光的底色必须是白色，实际：{thick}"
-    )
-
-    frames = _keyframes("skill-sweep")
-    lefts = [float(value) for value in re.findall(r"left:\s*(-?\d+(?:\.\d+)?)%", frames)]
-    assert len(lefts) >= 2 and lefts[0] < 0 < lefts[-1], (
-        f"扫光必须左上 → 右下（left 从负百分比走到正百分比），实际：{frames}"
-    )
-    assert "rotate(" in frames or "rotate(" in thick, (
-        "扫光必须是斜带（左上 → 右下），直上直下不满足 D9"
-    )
-
-
-def test_skill_ink_layer_replaces_the_gold_skill_float() -> None:
-    """ink-table-skin 票 03：金色技能名飘字整层退役，换成武将牌水墨艺术字的独立覆盖层。
-
-    层序是本票的硬约束（用户 Q13A）：墨压在伤害数字 / 铁索 / 阵亡蒙灰之上——技能名本身是
-    信息，置顶才读得懂"谁发动了什么"。故 `z-index: 19` 且 DOM 排在 `#t-death-fx` 之后。
-    混色必须挂在**层**上（挂 canvas 上只能跟层内透明背景混，压不到牌面）。
-    """
-    layer = _css_rule(".skill-ink-layer")
-    assert re.search(r"position:\s*absolute", layer), f"墨字层必须绝对定位：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"墨字层必须铺满壳：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"墨字层不能吃指针：{layer}"
-    assert re.search(r"overflow:\s*hidden", layer), f"墨字层必须裁在壳内：{layer}"
-    assert re.search(r"z-index:\s*19\b", layer), f"墨字层必须是 z19（与其它演出层同档）：{layer}"
-    assert re.search(r"mix-blend-mode:\s*multiply", layer), (
-        f"混色必须挂在层上（挂 canvas 混不到牌面）：{layer}"
-    )
-    canvas = _css_rule(".skill-ink-layer canvas")
-    assert re.search(r"position:\s*absolute", canvas), f"每场的 canvas 绝对定位：{canvas}"
-    assert re.search(r"pointer-events:\s*none", canvas), f"canvas 不吃指针：{canvas}"
-
-    # 旧层必须真的没了：留一半（比如只删 CSS 不删节点）就是两套并存。
-    assert ".skill-floats" not in _CSS_TEXT, "金色飘字层（.skill-floats）应已整块删除"
-    assert ".skill-float " not in _CSS_TEXT and ".skill-float{" not in _CSS_TEXT, (
-        "金色飘字（.skill-float）应已整块删除"
-    )
-    assert "skill-float-rise" not in _CSS_TEXT, "上浮关键帧应随飘字一起删除"
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    assert 'id="t-skill-floats"' not in html, "index.html 里不该再留 #t-skill-floats 层"
-    assert html.index('id="t-death-fx"') < html.index('id="t-skill-ink"'), (
-        "墨字层必须排在 #t-death-fx 之后（同 z 档里 DOM 顺序就是压层顺序）"
-    )
-
-    effects = _EFFECTS_JS.read_text(encoding="utf-8")
-    for gone in ("showSkillFloat", "skillFloats", "SKILL_FLOAT_MS"):
-        assert gone not in effects, f"金色飘字的实现（{gone}）应已从 effects.js 删除"
-    assert "skillInkFxPlay(event)" in effects, "playSkillEvent 必须把发动交给墨字排播"
-
-    player = (STATIC_DIR / "skill-ink-fx.js").read_text(encoding="utf-8")
-    assert "1800" in player and "2050 / 1800" in player, (
-        "整段演出必须是 1.8s，且按契约用 2050/1800 把秒数换算给素材（不改模块常数）"
-    )
-    assert re.search(r"SKILL_INK_FADE_AT\s*=\s*0\.53", player), "淡出必须从 0.53s 起（= 朱印落完）"
-    assert not re.search(r"translate|top\s*\+=", player), (
-        "墨字不许有位移：位置只在创建时量一次（不漂移、不缩放）"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -1650,52 +1309,6 @@ def test_the_game_profile_honours_anim_ini_and_clamps_its_numbers(damage_fx_prob
     assert clamps["exportUntouched"] == 12, "export 档的 12 秒链一字不动（截图 / 导片依赖它）"
 
 
-def test_anim_flight_layer_is_a_full_shell_overlay_above_the_effect_layers() -> None:
-    """D1 / D12：覆盖整个牌桌壳、不吃指针、裁在壳内、层级高于目标线与技能飘字；只加运动不加光。"""
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<div\b[^>]*\bid=\"t-anim-flights\"[^>]*>", html)
-    assert tag is not None, "index.html 里缺少飞行层 #t-anim-flights"
-    assert re.search(r'class="[^"]*anim-layer', tag.group(0)), (
-        f"飞行层必须带 class=anim-layer：{tag.group(0)}"
-    )
-    assert "aria-hidden" in tag.group(0), "飞行层是纯视觉层，必须 aria-hidden"
-    assert html.index('id="table-shell"') < html.index('id="t-anim-flights"'), (
-        "飞行层必须住在 .table-shell 里"
-    )
-    note = re.search(r"<[^>]*\bid=\"t-anim-note\"[^>]*>", html)
-    assert note is not None, "index.html 里缺少一行提示的 #t-anim-note（D8 的 ini 回退提示）"
-
-    layer = _css_rule(".anim-layer")
-    assert re.search(r"position:\s*absolute", layer), f"飞行层必须绝对定位：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"飞行层必须铺满壳（inset: 0）：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"飞行层不能吃指针：{layer}"
-    assert re.search(r"overflow:\s*hidden", layer), f"飞行层必须裁在壳内：{layer}"
-
-    def z_index(selector: str) -> int:
-        found = re.search(r"z-index:\s*(\d+)", _css_rule(selector))
-        assert found is not None, f"{selector} 里找不到 z-index"
-        return int(found.group(1))
-
-    assert z_index(".anim-layer") > z_index(".target-lines") > 0
-    assert z_index(".skill-ink-layer") >= z_index(".anim-layer") > 0
-    assert z_index(".anim-layer") < z_index(".modal")
-
-    flight = _css_rule(".anim-flight")
-    assert re.search(r"position:\s*absolute", flight), (
-        f"飞行器位置写死成 left/top + translate，CSS 必须绝对定位：{flight}"
-    )
-    assert re.search(r"pointer-events:\s*none", flight), f"飞行器是牌面副本，不能吃指针：{flight}"
-    # D12：飞行器只加运动、不加光。卡面自己的 `.card.face` 阴影是同一张牌面的既有样式；
-    # 飞行器副本不得再叠 filter / box-shadow / text-shadow / outline（先剥掉 CSS 注释）。
-    flight_decl = re.sub(r"/\*.*?\*/", "", flight, flags=re.S)
-    assert not re.search(r"\b(?:box-shadow|filter|text-shadow|outline)\b", flight_decl), (
-        f"飞行器只加运动、不加光（D12），不得新增阴影 / 滤镜 / 描边：{flight_decl}"
-    )
-    assert re.search(r"will-change:\s*transform,\s*opacity", flight), (
-        f"飞行器只应声明 transform / opacity 的动画：{flight}"
-    )
-
-
 # ---------------------------------------------------------------------------
 # U4-02：节奏公式与五档步长（spec D7 / D8）
 #
@@ -1905,50 +1518,6 @@ def test_delay_button_titles_describe_the_new_five_step_range() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_anim_phase_layer_sits_between_the_skill_floats_and_the_flight_layer() -> None:
-    """D10 的层：与飞行层同形的整壳覆盖层，层级 16 与 18 之间。"""
-    layer = _css_rule(".anim-phase-layer")
-    assert re.search(r"position:\s*absolute", layer), f"阶段飘字层必须绝对定位：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"阶段飘字层必须铺满壳（inset: 0）：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"阶段飘字层不能吃指针：{layer}"
-    assert re.search(r"overflow:\s*hidden", layer), f"阶段飘字层必须裁在壳内：{layer}"
-
-    def z_index(selector: str) -> int:
-        found = re.search(r"z-index:\s*(\d+)", _css_rule(selector))
-        assert found is not None, f"{selector} 里找不到 z-index"
-        return int(found.group(1))
-
-    assert z_index(".anim-layer") > z_index(".anim-phase-layer") > 0
-    assert z_index(".skill-ink-layer") >= z_index(".anim-layer")
-    assert z_index(".anim-phase-layer") > z_index(".target-lines") > 0
-    assert z_index(".anim-phase-layer") < z_index(".modal")
-
-
-def test_anim_phase_float_is_a_design_unit_pill_without_a_new_glow() -> None:
-    """飘字本身：位置由 JS 写死（left = 中心 / top = 底边），尺寸走 `--dsu`，不加光晕（D12）。
-
-    配色（与技能名飘字同族的金色）是判断题，留给评审 / 票 07 的实机截图；这里只钉
-    "有字色 + 有浅底 + 没有 box-shadow 这类新光"。
-    """
-    style = _css_rule(".anim-phase-float")
-    assert re.search(r"position:\s*absolute", style), f"飘字必须绝对定位：{style}"
-    assert re.search(r"transform:\s*translate\(-50%,\s*-100%\)", style), (
-        f"left 读成水平中心、top 读成底边需要 translate(-50%, -100%)：{style}"
-    )
-    assert re.search(r"pointer-events:\s*none", style), f"飘字不能吃指针：{style}"
-    assert re.search(r"font-size:\s*calc\(15 \* var\(--dsu\)\)", style), (
-        f"字号必须走设计单位（15 × --dsu）：{style}"
-    )
-    assert re.search(r"padding:\s*calc\(2 \* var\(--dsu\)\) calc\(9 \* var\(--dsu\)\)", style), (
-        f"内边距必须走设计单位（纵向 2 / 横向 9）：{style}"
-    )
-    assert re.search(r"border-radius:\s*calc\(\d+ \* var\(--dsu\)\)", style), (
-        f"圆角必须走设计单位：{style}"
-    )
-    assert re.search(r"color:\s*#", style), f"飘字必须有字色：{style}"
-    assert not re.search(r"box-shadow", style), f"D12 只加运动不加光：飘字不得加 box-shadow：{style}"
-
-
 def test_anim_js_builds_the_phase_layer_and_reuses_the_single_ini_load() -> None:
     """层由 `anim.js` 建（不改 index.html）；寿命读同一份 `animConfig`，不第二次载入 ini。"""
     html = INDEX_HTML.read_text(encoding="utf-8")
@@ -2093,34 +1662,6 @@ def test_discard_panel_reads_the_table_view_and_refreshes_from_render_table() ->
     )
 
 
-def test_discard_panel_uses_the_shared_modal_shell_with_its_own_clickable_backdrop() -> None:
-    """CSS：面板几何沿用 .modal；自己的遮罩可点（旧遮罩仍不可点），窗口在它之上。"""
-    backdrop = _css_rule(".discard-backdrop")
-    assert re.search(r"pointer-events:\s*auto", backdrop), (
-        f"弃牌堆自己的遮罩必须吃指针（点是关闭出口），实际：{backdrop}"
-    )
-    assert re.search(r"position:\s*absolute", backdrop), f"遮罩必须绝对定位：{backdrop}"
-    legacy = _css_rule(".modal-backdrop")
-    assert re.search(r"pointer-events:\s*none", legacy), (
-        f"#t-modal-backdrop 必须保持 pointer-events: none（U2 的固定断言）：{legacy}"
-    )
-
-    def z_index(selector: str) -> int:
-        found = re.search(r"z-index:\s*(\d+)", _css_rule(selector))
-        assert found is not None, f"{selector} 里找不到 z-index"
-        return int(found.group(1))
-
-    assert z_index(".discard-modal") > z_index(".modal"), (
-        "弃牌堆面板是用户主动翻出来的顶层检视窗，必须叠在询问 / 详情窗之上"
-    )
-    assert z_index(".discard-backdrop") > z_index(".modal"), "遮罩也必须压住询问 / 详情窗"
-    assert re.search(r"overflow-y:\s*auto", _css_rule(".modal-body")), (
-        "N 多时必须纯滚动：正文沿用 .modal-body 的 overflow-y: auto"
-    )
-    body = _css_rule(".discard-body")
-    assert re.search(r"flex-wrap:\s*wrap", body), f"牌面行必须换行铺（不做分组 / 分页）：{body}"
-
-
 # ---------------------------------------------------------------------------
 # U4-06（spec D13）：判定 / 装备槽放得下四字牌名；用户 2026-11-07 起装备槽有牌时不写槽名，
 # qunying 票 08 起**判定槽有牌时也不写「判定」**（用户 2026-11-22 第三轮：「转」与「判定」
@@ -2133,63 +1674,6 @@ def test_discard_panel_uses_the_shared_modal_shell_with_its_own_clickable_backdr
 # 对手每行 ≈ (188 − 10 − 8) / 3 ≈ 56.7、自己 ≈ (238 − 16 − 12) / 3 = 70，都比旧预算宽。
 # 槽名与牌名都在 DOM 里（`tests/support/ui_smoke.mjs` 的 U1-02h2 / U4-06e / Q08-*），
 # 这里钉不靠 tooltip 的机械条件。
-
-
-def test_slot_labels_leave_room_for_four_character_card_names() -> None:
-    slot = _css_rule(".mini-slot")
-    assert re.search(
-        r"padding:\s*calc\(1 \* var\(--dsu\)\) calc\(1 \* var\(--dsu\)\)", slot
-    ), f"槽内边距必须走设计单位（列宽预算是按设计单位算的）：{slot}"
-
-    value = _css_rule(".mini-slot .slot-v")
-    assert re.search(r"white-space:\s*normal", value), (
-        f"牌名必须允许折行（四字 / 五字全名不能只截断）：{value}"
-    )
-    assert re.search(r"overflow-wrap:\s*anywhere", value), (
-        f"中文没有空格，窄槽要能逐字折行：{value}"
-    )
-    assert re.search(r"text-wrap:\s*balance", value), (
-        f"两行要均分（3+1 的「方天画/戟」不算可读）：{value}"
-    )
-    assert not re.search(r"font-size:", value), (
-        f"装备槽牌名沿用槽字号（10 / 13），靠折行而不是缩字号：{value}"
-    )
-
-    # 行高预算（hero-portraits 票 03 起由 flex 均分，不再定宽定高）：侧栏 = 座位高 − 上下
-    # 内边距 ×2 − 行距 ×2，三行均分。座位高是票 04 的 188 / 238（对手 150 → 188、自己 210 → 238，
-    # +25% 那一档）；数字从 CSS 内边距现读，改座位高 / 内边距时这条会跟着红。
-    def _row_budget(seat_height: int, side_selector: str) -> float:
-        side = _css_rule(side_selector)
-        pad = re.search(r"padding:\s*(\d+)px", side)
-        gap = re.search(r"gap:\s*(\d+)px", side)
-        assert pad is not None and gap is not None, side
-        return (seat_height - int(pad.group(1)) * 2 - int(gap.group(1)) * 2) / 3
-
-    assert _row_budget(188, ".seat .side-block") >= 36, (
-        "对手每行 ≥ 36 设计单位（四字牌名折两行 + 槽名 + 内边距的旧预算）"
-    )
-    assert _row_budget(238, ".self .side-block") >= 52, (
-        "自己每行 ≥ 52 设计单位（字 13 的两行 + 12 的槽名）"
-    )
-    judge_value = _css_rule(".mini-slot.judge-slot.filled .slot-v")
-    assert re.search(r"font-size:\s*calc\(9 \* var\(--dsu\)\)", judge_value), judge_value
-    assert re.search(r"line-height:\s*1\.15", judge_value), (
-        f"折行的两行要有行距（line-height 1 会叠字）：{judge_value}"
-    )
-
-    self_value = _css_rule(".self .mini-slot.judge-slot.filled .slot-v")
-    assert re.search(r"font-size:\s*calc\(13 \* var\(--dsu\)\)", self_value), self_value
-    assert re.search(r"line-height:\s*1\.15", self_value), self_value
-
-    # qunying 票 08 §2 [G1]：判定槽有牌时不再画「判定」⇒ 原来给那枚标签收字号的两条规则
-    # 一起删掉（留着就是"给不存在的 DOM 量尺寸"的假断言）。
-    filled_label_rules = [
-        selector for selector, _body in _css_rules()
-        if "judge-slot" in selector and "filled" in selector and ".slot-k" in selector
-    ]
-    assert filled_label_rules == [], (
-        f"有牌判定槽不画「判定」，不该再有给它定字号的规则：{filled_label_rules}"
-    )
 
 
 def test_mini_slot_labels_are_drawn_only_on_empty_slots() -> None:
@@ -2314,49 +1798,6 @@ def test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand() ->
         assert order.index(highlight) < order.index(selected), (
             f"{highlight} 必须排在 {selected} 之前（选中 / 已选的高亮压过可点态）"
         )
-
-
-def test_the_card_face_name_fits_four_characters_without_an_ellipsis() -> None:
-    """牌名放得下：卡面宽、字号、字距、边框与内缩**都从真源读**，不再把 88 / 16 抄两份。
-
-    用户 2026-11-30：卡面 88 → 114、牌名 16 → 21（`:root --card-w` / `--card-name-fs`）。
-    可读内宽 = 卡面宽 − 左右边框；四字 + 四份字距必须 ≤ 它。五字及以上走 `.cname-long`
-    （× .72）——`雌雄双股剑` 满幅会压住左上角的花色点数（用户实机报障）。
-    """
-    rule = _css_rule(".card.face .cname")
-    face_rule = _css_rule(".card.face")
-    width_match = re.search(r"--card-w:\s*(\d+)\s*;", _CSS_TEXT)
-    font_match = re.search(r"--card-name-fs:\s*(\d+)\s*;", _CSS_TEXT)
-    assert width_match is not None, "`:root` 里必须有 `--card-w`（卡面宽的唯一真源）"
-    assert font_match is not None, "`:root` 里必须有 `--card-name-fs`"
-    assert "calc(var(--card-name-fs) * var(--dsu))" in rule, (
-        f"`.cname` 的字号必须读 `--card-name-fs`：{rule}"
-    )
-    spacing = re.search(r"letter-spacing:\s*([\d.]+)em", rule)
-    assert spacing is not None, f"`.cname` 的字距必须是 em 值：{rule}"
-    border = re.search(r"border:\s*([\d.]+)px", face_rule)
-    assert border is not None, f"`.card.face` 的边框必须写具体 px（内宽要减掉它）：{face_rule}"
-    width = int(width_match.group(1))
-    font = int(font_match.group(1))
-    em = float(spacing.group(1))
-    inner = width - 2 * float(border.group(1))
-    four_characters = 4 * font + 4 * em * font
-    assert font <= 23, f"字号必须 ≤ 23 设计单位（114 卡面的上限），实际 {font}"
-    assert em <= 0.02, f"字距必须 ≤ .02em，实际 {em}"
-    assert four_characters <= inner, (
-        f"四字牌名 {four_characters:.1f} 设计单位放不进卡面可读内宽 {inner:.0f}"
-        f"（{width} 宽 / {font} 号 / {em}em / 边框 {border.group(1)}px）"
-    )
-
-    # 五字牌名必须缩号，且钩子住在卡面工厂里（按字数挂类，CSS 只给字号）。
-    long_rule = _css_rule(".card.face .cname.cname-long")
-    assert re.search(r"font-size:\s*calc\(var\(--card-name-fs\) \* \.7\d \* var\(--dsu\)\)", long_rule), (
-        f"五字牌名必须缩到 0.7x 号：{long_rule}"
-    )
-    card_view = _strip_js_comments((STATIC_DIR / "card-view.js").read_text(encoding="utf-8"))
-    assert 'classList.add("cname-long")' in card_view, (
-        "五字牌名的钩子必须在 card-view.js:cardFaceNode 里（按牌名字数挂类）"
-    )
 
 
 def test_skill_bar_is_a_three_by_six_grid_of_equal_cells_with_name_only() -> None:
@@ -2716,113 +2157,6 @@ def test_the_self_panel_ships_the_flipped_layer_node() -> None:
     ), "翻面层应排在横置虚线之后、阵亡牌之前（三态 CSS 分层互不遮挡）"
 
 
-def test_the_self_hero_block_paints_name_and_hp_on_the_two_bands() -> None:
-    """hero-portraits 票 03 / 票 08（裁决 §7② / §9）：自己的武将块 = 「名称 / 势力 / 身份画在
-    上边框带 + 体力条画在下边框带 + 读数药丸」，**没有立绘层**（票 08 按用户改判摘掉）。
-
-    静态节点是**稳定读取口**：五个 id 一个都不许变，父节点 / 次序照票 03——
-    `#t-self-kingdom` / `#t-hero` / `#t-self-identity` 进 `.hb-top`、`#t-self-hp` 进
-    `.hb-bottom`、手牌 / 标记读数进 `.hb-chips`。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    block = html[html.index('id="t-self-hero"'):html.index('id="t-self-zones"')]
-    top = block.index('class="hb-frame hb-top"')
-    bottom = block.index('class="hb-frame hb-bottom"')
-    chips = block.index('class="hb-chips"')
-    assert top < bottom < chips, (
-        "块内次序 = 上边框带 → 下边框带 → 读数药丸："
-        f"top={top} bottom={bottom} chips={chips}"
-    )
-    # 结构判据只看**标记**：注释里允许写"这一层已按 §9 删掉"的历史说明。
-    markup = re.sub(r"<!--.*?-->", "", block, flags=re.S)
-    assert 'id="t-self-portrait"' not in markup, (
-        "票 08：牌桌武将块**没有**立绘层（不是空位态——`#t-self-portrait` 整个摘掉）"
-    )
-    assert 'class="portrait"' not in markup, (
-        "票 08：块内不许再有 `.portrait` 盒子（立绘 / 空位两态都不在牌桌上出现）"
-    )
-    top_seg = block[top:bottom]
-    bottom_seg = block[bottom:chips]
-    for name in ("t-self-kingdom", "t-hero", "t-self-identity"):
-        assert f'id="{name}"' in top_seg, f"上边框带里缺 #{name}：{top_seg}"
-    assert top_seg.index('id="t-self-kingdom"') < top_seg.index('id="t-hero"') < (
-        top_seg.index('id="t-self-identity"')
-    ), "上边框带的次序仍是 势力 → 名称 → 身份"
-    assert 'id="t-self-hp"' in bottom_seg, f"下边框带里缺 #t-self-hp：{bottom_seg}"
-    assert "hp-bar" in bottom_seg, "下边框带里的是 .hp-bar（动效的飘字硬线读它）"
-    chips_seg = block[chips:]
-    assert 'id="t-self-hand"' in chips_seg, (
-        f"手牌读数搬进 .hb-chips（浅色药丸压在画上）：{chips_seg}"
-    )
-    assert 'id="t-self-tags"' in chips_seg and 'id="t-self-hero-zones"' in chips_seg, (
-        "高亮文字 / 武将牌上的牌区与标记也压画（同一个 .hb-chips）"
-    )
-    for name in ("t-self-chain", "t-self-flipped", "t-self-dead"):
-        assert block.index(f'id="{name}"') > chips, (
-            f"#{name} 仍是块上的叠加层（排在内容之后，z-index 分层照旧）"
-        )
-
-
-def test_the_hero_block_bands_are_opaque_and_the_chips_sit_above_the_bottom_band() -> None:
-    """票 03 的 CSS 半边（裁决 §7② / §9）：边框带不透明 + 一像素描线、压在块面上的药丸在
-    边框带之下。高度变量走设计单位：对手 22 / 18，自己 30 / 24（只大一档，不用第二套结构）。
-
-    票 08 摘掉立绘层之后，这条里**不再有** `.portrait` / `.portrait img` 的几何断言；
-    外矩形（`.ring .seat` 的宽 / 比例）也不在这里——那是票 04。这里只钉块**内部**的几何。
-    """
-    seat_block = _css_rule(".seat .hero-block")
-    assert re.search(r"position:\s*relative", seat_block), (
-        f"边框带与药丸是块的绝对定位子节点：{seat_block}"
-    )
-    assert re.search(r"overflow:\s*hidden", seat_block), (
-        f"白光 / 铁索的裁切依据（spec §3.4），本票只借不改：{seat_block}"
-    )
-    assert re.search(r"(?:^|;)\s*padding:\s*0(?:;|$)", seat_block), (
-        f"块自己不留内边距（带子要横贯整块）：{seat_block}"
-    )
-    for name, value in (("--hb-top-h", 22), ("--hb-bottom-h", 18)):
-        assert re.search(rf"{name}:\s*calc\({value} \* var\(--dsu\)\)", seat_block), (
-            f"对手的 {name} 必须是 {value} dsu：{seat_block}"
-        )
-    self_block = _css_rule(".self .hero-block")
-    for name, value in (("--hb-top-h", 30), ("--hb-bottom-h", 24)):
-        assert re.search(rf"{name}:\s*calc\({value} \* var\(--dsu\)\)", self_block), (
-            f"自己的座位沿用同一套、只大一档（{name} = {value} dsu）：{self_block}"
-        )
-
-    frame = _css_rule(".hb-frame")
-    for declaration in (r"position:\s*absolute", r"left:\s*0", r"right:\s*0"):
-        assert re.search(declaration, frame), f"边框带是横贯整块的绝对定位条：缺 {declaration}：{frame}"
-    assert re.search(r"background:\s*linear-gradient\(", frame), (
-        f"边框带必须**不透明**（文字不压在画上）：{frame}"
-    )
-    assert not re.search(r"background:\s*rgba\([^)]*,\s*0?\.\d+\s*\)", frame), (
-        f"半透明就不算不透明了：{frame}"
-    )
-    top = _css_rule(".hb-top")
-    assert re.search(r"top:\s*0", top), f"上边框带贴块顶：{top}"
-    assert re.search(r"height:\s*var\(--hb-top-h\)", top), f"上边框带高度读变量：{top}"
-    assert re.search(r"border-bottom:\s*1px solid", top), f"上边框带下沿一像素描线：{top}"
-    bottom = _css_rule(".hb-bottom")
-    assert re.search(r"bottom:\s*0", bottom), f"下边框带贴块底：{bottom}"
-    assert re.search(r"height:\s*var\(--hb-bottom-h\)", bottom), (
-        f"下边框带高度读变量（体力条画在这里）：{bottom}"
-    )
-    assert re.search(r"border-top:\s*1px solid", bottom), f"下边框带上沿一像素描线：{bottom}"
-
-    chips = _css_rule(".hb-chips")
-    assert re.search(r"position:\s*absolute", chips), (
-        f"读数药丸压在块面上（不参与块的流式排版）：{chips}"
-    )
-    assert re.search(r"bottom:\s*calc\(var\(--hb-bottom-h\)", chips), (
-        f"药丸列贴在下边框带**上方**：{chips}"
-    )
-    # 分层：药丸（2）< 边框带（3）。带子在最上，文字永远不会被药丸盖住。
-    assert _layer_z_index(".hb-chips") < _layer_z_index(".hb-frame"), (
-        "z-index 次序必须是 药丸 < 边框带"
-    )
-
-
 def test_the_table_hero_blocks_have_no_portrait_layer() -> None:
     """hero-portraits 票 08（裁决 §9：用户改判「牌桌不出立绘」）——**减法**。
 
@@ -2893,87 +2227,6 @@ def test_the_table_hero_blocks_have_no_portrait_layer() -> None:
     )
 
 
-def test_the_block_level_colour_cues_survive_the_portrait_removal() -> None:
-    """hero-portraits 票 08（裁决 §9）：两个「整块上色」的 cue 摘掉立绘后必须**仍在块自己身上**。
-
-    - 酒：`.seat.wine .hero-block` 的泛红底（票 03 曾把它复制到立绘上，因为立绘挡住了块底）；
-    - 掉血 / 回复：`.hero-block.hp-flash` 的 0.4s 键帧（`U3-03j/k`、`U-VITAL-21` 钉的是类名，
-      键帧与类名本票一个字不动）。
-
-    这条同时是「立绘上的那份镜像已经删掉」的另一半：镜像（`.portrait::after` /
-    `.hero-block.hp-flash .portrait::after`）由 `test_the_table_hero_blocks_have_no_portrait_layer`
-    按选择器口径判死。
-    """
-    wine = _css_rule(".seat.wine .hero-block")
-    assert re.search(r"background:\s*linear-gradient\(", wine), (
-        f"酒泛红必须画在**块自己**的 background 上（立绘盖不住它了）：{wine}"
-    )
-    assert "#fbe4de" in wine.lower() and "#f6d9d2" in wine.lower(), (
-        f"泛红的两个色档照票 03 不动：{wine}"
-    )
-    flash = _css_rule(".hero-block.hp-flash")
-    assert re.search(r"animation:\s*hp-flash\s+\.4s\s+ease-out\s+1", flash), (
-        f"掉血 / 回复闪仍是块级的 0.4s 键帧：{flash}"
-    )
-    frames = _keyframes("hp-flash")
-    assert re.search(r"background:\s*var\(--flash-bg\)", frames), (
-        f"键帧读的是块上的 `--flash-bg`（不是立绘上的叠色）：{frames}"
-    )
-    assert "--flash-edge" in frames, f"键帧仍读 `--flash-edge` 描边色：{frames}"
-    for selector, colour in ((".hero-block.hp-flash-down", "#b3261e"),
-                             (".hero-block.hp-flash-up", "#2e7d32")):
-        assert colour in _css_rule(selector).lower(), (
-            f"掉血红 / 回复绿两个修饰类只给颜色变量（票 08 不改类名）：{selector}"
-        )
-
-
-def test_the_judge_and_equip_slots_fill_their_area_in_three_rows() -> None:
-    """票 03：判定 / 装备 7 格改成 3 + 2 + 2 三行铺满，槽尺寸由 flex 决定。
-
-    旧口径是定宽定高（判定 36 / 装备 42，自己 52 / 60）——块放大到 263×188 之后那些
-    数字装不满，故删掉，改由行的 flex 均分：判定行 1 份、装备区 2 份、区里两行各 1 份。
-    卡名可读的预算因此仍成立（对手 ≈ 44 / 行 ≥ 36；自己 ≈ 60 / 行 ≥ 52），
-    牌名折行 / balance 那几条判据留在 `test_slot_labels_leave_room_for_four_character_card_names`。
-    """
-    row = _css_rule(".slot-row")
-    assert re.search(r"flex:\s*1 1 0", row), f".slot-row 均分行高：{row}"
-    assert re.search(r"display:\s*flex", row), f".slot-row 是横向一行：{row}"
-    assert not re.search(r"(?:^|;)\s*height\s*:", row), (
-        f".slot-row 不许定高（高度由 flex 分）：{row}"
-    )
-    zone = _css_rule(".equip-rows")
-    assert re.search(r"flex:\s*2 1 0", zone), f".equip-rows 吃掉两行的高度：{zone}"
-    assert re.search(r"flex-direction:\s*column", zone), f".equip-rows 是两行叠起来：{zone}"
-    # 旧的定宽定高必须从判定行上删掉（装备格的容器已换成两行 `.slot-row`）。
-    for selector in (".seat .judge-row", ".self .judge-row"):
-        rule = _css_rule(selector)
-        assert not re.search(r"calc\((?:36|52) \* var\(--dsu\)\)", rule), (
-            f"{selector} 的定高必须删掉（槽尺寸由 flex 决定）：{rule}"
-        )
-    assert not any("equip-grid" in selector for selector, _ in _css_rules()), (
-        "装备格的定宽容器 `.equip-grid` 已被两行 `.slot-row` 取代"
-    )
-    slot = _css_rule(".mini-slot")
-    assert not re.search(r"(?:^|;)\s*height\s*:", slot), (
-        f".mini-slot 不许定高（高度由所在行给）：{slot}"
-    )
-    assert re.search(r"flex:\s*1 1 0", slot), f"槽在同排里均分宽度：{slot}"
-    assert not any(
-        re.search(r"\.mini-slot[^{,]*\{[^}]*\bheight\s*:", body)
-        for selector, body in _css_rules()
-        if ".mini-slot" in selector and ".slot-v" not in selector
-    ), "判定槽 / 装备槽都不许定高（高度由所在行给）"
-    # 行的预算还是从侧栏几何推出来的：对手 188 − 上下 5×2 − 行距 4×2 = 170，三行 ⇒ 56.7/行。
-    side = _css_rule(".seat .side-block")
-    assert re.search(r"padding:\s*5px", side) and re.search(r"gap:\s*4px", side), (
-        f"对手侧栏的内边距 / 行距是行高预算的来源：{side}"
-    )
-    self_side = _css_rule(".self .side-block")
-    assert re.search(r"padding:\s*8px", self_side) and re.search(r"gap:\s*6px", self_side), (
-        f"自己的侧栏同理（238 − 16 − 12 = 210，三行 ⇒ 70/行）：{self_side}"
-    )
-
-
 # ---------------------------------------------------------------------------
 # damage-fx 票 05：前端消费 —— 覆盖层、队列 / 排播、座位矩形映射
 #
@@ -2989,47 +2242,10 @@ def test_the_judge_and_equip_slots_fill_their_area_in_three_rows() -> None:
 # 行为（层寿命 / 错开 / 上限 / 版式作废）归烟测 `U-DMG-01..06`。
 # ---------------------------------------------------------------------------
 
-_DAMAGE_FX_LAYER_Z = 19
-
-
 def _layer_z_index(selector: str) -> int:
     found = re.search(r"z-index:\s*(\d+)", _css_rule(selector))
     assert found is not None, f"{selector} 里找不到 z-index：{_css_rule(selector)}"
     return int(found.group(1))
-
-
-def test_the_damage_fx_layer_is_a_full_shell_overlay_above_the_flight_layer() -> None:
-    """票面 §2：整壳覆盖、`pointer-events:none`、层级在飞行层之上、弹窗之下。"""
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<div\b[^>]*\bid=\"t-damage-fx\"[^>]*>", html)
-    assert tag is not None, "index.html 里缺少伤害演出层 #t-damage-fx"
-    assert re.search(r'class="[^"]*damage-fx-layer', tag.group(0)), (
-        f"层必须带 class=damage-fx-layer：{tag.group(0)}"
-    )
-    assert "aria-hidden" in tag.group(0), "伤害演出是纯视觉层，必须 aria-hidden"
-    assert html.index('id="table-shell"') < html.index('id="t-damage-fx"'), (
-        "伤害演出层必须住在 .table-shell 里（座位矩形按壳内坐标量）"
-    )
-
-    layer = _css_rule(".damage-fx-layer")
-    assert re.search(r"position:\s*absolute", layer), f"层必须绝对定位：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"层必须铺满壳（inset: 0）：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"层不能吃指针：{layer}"
-    assert re.search(r"overflow:\s*hidden", layer), f"层必须裁在壳内：{layer}"
-    assert _layer_z_index(".damage-fx-layer") == _DAMAGE_FX_LAYER_Z, (
-        "层级取 19：飞行层（18）之上、弹窗（60）之下"
-    )
-    assert _layer_z_index(".anim-layer") < _layer_z_index(".damage-fx-layer"), (
-        "剑光要压在飞行层之上"
-    )
-    assert _layer_z_index(".damage-fx-layer") < _layer_z_index(".modal"), (
-        "永远让位给询问弹窗"
-    )
-
-    canvas = _css_rule(".damage-fx-layer canvas")
-    assert re.search(r"width:\s*100%", canvas) and re.search(r"height:\s*100%", canvas), (
-        f"层里的 canvas 必须铺满整块壳（内部缩放由 JS 换算）：{canvas}"
-    )
 
 
 def test_damage_fx_playback_is_scheduled_from_the_seq_cursor_with_the_spec_numbers() -> None:
@@ -5306,68 +4522,6 @@ def test_the_fire_sfx_lane_schedules_every_tier_without_a_real_audio_context() -
         "4 档：流星的命中就是爆炸时刻"
     )
 
-def test_the_attribute_flash_is_a_colored_sublayer_not_a_table_shell_filter() -> None:
-    """spec §整屏效果：火 / 雷的整屏闪走**着色子层**，不是 `#table-shell` 的 `filter`。
-
-    理由（既有注记）：`filter` 会在表壳上建 containing block，把两个 `position: fixed` 的
-    子孙（`#t-anim-note` z 9999 / `#t-card-preview` z 55）重新锚定。子层必须：
-    绝对定位铺满、不吃指针、`mix-blend-mode: screen`、层级在覆盖画布（19）之上、卡牌预览
-    （55）之下；窗口时长复用该档 `strobe`，强度读 `flash`。
-    """
-    damage_fx = _DAMAGE_FX_JS.read_text(encoding="utf-8")
-    sync = _js_function(damage_fx, "damageFlashSync")
-    assert 'shell.appendChild(damageFlashNode)' in sync, (
-        "着色子层必须挂进 #table-shell（`filter` 之外的合法做法）"
-    )
-    assert "filter" not in sync, "属性闪不许碰表壳的 filter"
-    assert "document.createElement(\"div\")" in sync, "子层是一个普通 div"
-    assert "aria-hidden" in sync, "纯视觉层不进无障碍树"
-    assert "damageFxFlashSpec" in damage_fx
-    spec = _js_function(damage_fx, "damageFxFlashSpec")
-    assert "damageFxFamilyFor(nature).flash" in spec, (
-        "着色档从家族表取（唯一真源），不在函数里再写一份 if"
-    )
-    assert "fx-flash-thunder" in damage_fx and "fx-flash-fire" in damage_fx, (
-        "两族各有一个颜色档（雷 = 冷白、火 = 暖白）"
-    )
-    # 无属性那条链仍然是**唯一**写 `#table-shell` filter 的地方。
-    assert damage_fx.count("shell.style.filter") == 1, (
-        "表壳的 filter 只许灰阶窗口写（属性闪走子层）"
-    )
-    grayscale = _js_function(damage_fx, "damageGrayscaleSync")
-    assert "DAMAGE_FX_GRAYSCALE" in grayscale
-    start = _js_function(damage_fx, "startDamagePlay")
-    assert "damageGrayscalePush" in start and "damageFlashPush" in start, (
-        "两种窗口互斥：家族表挑灰阶 / 着色闪的推入函数（同一段计时器）"
-    )
-    assert "family.grayscale" in start, "互斥判据读家族表（不是再写一条 if）"
-    assert "Number.isFinite(flashValue)" in start and "0.6" in start, (
-        "强度读该档 flash（缺省 0.6；0 是合法的『不闪』，不许被 || 吃掉）"
-    )
-    # 闪的**时机**也住在家族表：剑 / 雷对准命中，火对准爆炸（3 档爆燃 / 4 档天陨）——
-    # 用户 2026-11-11 实机反馈：火在箭串中途闪会让人以为伤害已经结算完了。
-    assert 'screenAt: "BLAST"' in damage_fx, "火的整屏闪必须对准 BLAST（爆炸），不是 IMPACT"
-    assert 'screenAt: "IMPACT"' in damage_fx, "剑 / 雷的窗口仍从命中开始（既有口径不动）"
-    assert "family.screenAt" in start, "窗口起点读家族表（时机的唯一真源）"
-    assert "screenMs + strobeMs" in start, "窗口长度仍是该档 strobe（起点换了、长度没换）"
-
-    rule = _css_rule(".fx-flash")
-    assert re.search(r"position:\s*absolute", rule), f"子层必须绝对定位：{rule}"
-    assert re.search(r"inset:\s*0\b", rule), f"子层必须铺满表壳：{rule}"
-    assert re.search(r"pointer-events:\s*none", rule), f"子层不能吃指针：{rule}"
-    assert re.search(r"mix-blend-mode:\s*screen", rule), f"子层要透出牌桌：{rule}"
-    assert _layer_z_index(".fx-flash") > _layer_z_index(".damage-fx-layer"), (
-        "子层在覆盖画布之上"
-    )
-    assert _layer_z_index(".fx-flash") < _layer_z_index(".card-preview"), (
-        "子层在卡牌预览（55）之下"
-    )
-    assert _css_rule(".fx-flash-thunder"), "缺冷白档的 CSS"
-    assert _css_rule(".fx-flash-fire"), "缺暖白档的 CSS"
-    assert "rgb(226, 240, 255)" in _css_rule(".fx-flash-thunder"), "雷 = 冷白"
-    assert "rgb(255, 243, 224)" in _css_rule(".fx-flash-fire"), "火 = 暖白"
-
-
 # ---------------------------------------------------------------------------
 # damage-fx-natures 票 04：真会话夹具（闪电 → 连环传导；Python 产出 / JS 消费）
 #
@@ -5718,116 +4872,6 @@ def test_the_chain_fx_module_shape_and_its_two_timing_keys(chain_fx_probe: dict)
     assert clamps["high"] == 2400, f"高于 2400ms 被夹到 2400：{clamps['high']}"
     assert clamps["junk"] == 1360, f"非法值退回 DEFAULT_TIMING：{clamps['junk']}"
     assert clamps["missing"] == 1240, f"缺键退回 DEFAULT_TIMING：{clamps['missing']}"
-
-
-_CHAIN_MARK_Z = 4
-
-
-def test_the_chain_mark_replaces_the_dashed_line_everywhere() -> None:
-    """`.chain-line` **整体替换**成 `.chain-mark`（spec §硬约束）：不是"再画一条铁索"。
-
-    三处一起换：`seat-view.js:chainMarkNode()`（对手座位）、`index.html` 的常驻
-    `#t-self-chain`（自己的座位）、`style.css` 的两条虚线规则。也钉住**保留**的那几样：
-    `.chained` 状态类、`#t-self-chain` 的常驻节点 + `hidden` 协议、`title="横置（连环状态）"`、
-    z-index ≥ 3（铁索画在阵亡蒙灰之上）。
-    """
-    stray = []
-    for path in sorted(STATIC_DIR.glob("*")):
-        if path.suffix not in {".js", ".css", ".html", ".ini"}:
-            continue
-        if ".chain-line" in path.read_text(encoding="utf-8"):
-            stray.append(path.name)
-    assert not stray, f".chain-line 必须整体替换成 .chain-mark，这些文件里还有：{stray}"
-
-    seat_view = (STATIC_DIR / "seat-view.js").read_text(encoding="utf-8")
-    node = _js_function(seat_view, "chainMarkNode")
-    assert 'createElement("canvas")' in node, f"chainMarkNode 必须造一块 canvas：{node}"
-    assert '"chain-mark"' in node, f"class = chain-mark：{node}"
-    assert '"横置（连环状态）"' in node, f"悬停全文照旧：{node}"
-    assert "if (player.chained) block.appendChild(chainMarkNode());" in seat_view, (
-        "武将块里仍按 `player.chained` 挂铁索画布（.chained 状态类保留）"
-    )
-    assert "chainLineNode" not in seat_view, "旧名字 chainLineNode 必须整体换掉"
-
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<canvas\b[^>]*\bid=\"t-self-chain\"[^>]*>", html)
-    assert tag is not None, "自己的座位：#t-self-chain 必须是常驻 <canvas>"
-    assert re.search(r'class="chain-mark"', tag.group(0)), tag.group(0)
-    assert re.search(r"\bhidden\b", tag.group(0)), f"节点常驻、只切 hidden：{tag.group(0)}"
-    assert 'title="横置（连环状态）"' in tag.group(0), tag.group(0)
-
-    table = (STATIC_DIR / "table.js").read_text(encoding="utf-8")
-    assert 'if ($("t-self-chain")) $("t-self-chain").hidden = !player.chained;' in table, (
-        "自己的座位仍只切 `hidden`（节点常驻的既有协议）"
-    )
-
-    rule = _css_rule(".chain-mark")
-    assert re.search(r"position:\s*absolute", rule), f"铁索贴图必须绝对定位：{rule}"
-    assert re.search(r"top:\s*0", rule) and re.search(r"bottom:\s*0", rule), (
-        f"纵向铺满武将块：{rule}"
-    )
-    assert re.search(r"left:\s*-10\.5%", rule), f"左沿外扩 10.5%（STATIC.overL）：{rule}"
-    assert re.search(r"width:\s*119\.7%", rule), (
-        f"宽 = 1 + 10.5% + 9.2%（两端都探出牌沿）：{rule}"
-    )
-    assert re.search(r"pointer-events:\s*none", rule), f"不吃指针：{rule}"
-    assert _layer_z_index(".chain-mark") == _CHAIN_MARK_Z, (
-        f"铁索 z-index = 4：在阵亡蒙灰（1）之上、与「阵亡」标签同层（spec §演出口径）"
-    )
-    assert _layer_z_index(".chain-mark") >= 3, "spec §硬约束：z-index ≥ 3"
-
-    suppress = _css_rule('.seat[data-chain-fx="link"] .chain-mark')
-    assert re.search(r"visibility:\s*hidden", suppress), (
-        f"入链演出期间藏掉常态铁索（用户口径：演完才挂）：{suppress}"
-    )
-
-    # 铁索要探出牌沿：武将块的 `overflow: hidden`（白光 / 牌区的既有裁切，别改那条规则）会把
-    # 两端的链头正好切在牌沿上——横置的**对手**座位必须放开裁切，否则"两端都探出"永远不成立。
-    assert re.search(r"overflow:\s*hidden", _css_rule(".seat .hero-block")), (
-        "既有口径：白光仍裁在武将块内（这一条不许改）"
-    )
-    open_rule = _css_rule(".seat.opponent.chained .hero-block")
-    assert re.search(r"overflow:\s*visible", open_rule), (
-        f"横置的对手座位要放开裁切，铁索两端才探得出去：{open_rule}"
-    )
-    # 自己的武将块只有半个卡宽：外扩会被座位卡裁掉左端、并压到右边的装备槽上 ⇒ 贴图收回牌内。
-    self_rule = _css_rule(".self .chain-mark")
-    assert re.search(r"left:\s*0", self_rule) and re.search(r"width:\s*100%", self_rule), (
-        f"自己的铁索贴图必须收在武将块内（不探出）：{self_rule}"
-    )
-
-
-def test_the_chain_layer_is_its_own_overlay_next_to_the_damage_layer() -> None:
-    """`#t-chain-fx` / `.chain-fx-layer` 是**独立**的覆盖层（spec §硬约束）。
-
-    不许往 `#t-damage-fx` 里塞画布：`U-DMG-01c` 正向断言"伤害层里只有一张 canvas"，两张
-    演出共用一层会让那条断言失去意义，也会让两套排播互相摘层。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<div\b[^>]*\bid=\"t-chain-fx\"[^>]*>", html)
-    assert tag is not None, "index.html 里缺少铁索演出层 #t-chain-fx"
-    assert re.search(r'class="[^"]*chain-fx-layer', tag.group(0)), tag.group(0)
-    assert "aria-hidden" in tag.group(0), "铁索演出是纯视觉层，必须 aria-hidden"
-    assert html.index('id="table-shell"') < html.index('id="t-chain-fx"'), (
-        "铁索层必须住在 .table-shell 里（座位矩形按壳内坐标量）"
-    )
-    assert html.index('id="t-damage-fx"') < html.index('id="t-chain-fx"'), (
-        "挨着 #t-damage-fx（排在它之后，两者同 z-index 档）"
-    )
-    # 伤害层仍是**空**的常驻 div：铁索层不在它里面（各自摘层，互不干扰）。
-    assert re.search(r'<div\b[^>]*\bid="t-damage-fx"[^>]*></div>', html), (
-        "伤害演出层必须仍是空的常驻 div（铁索层不许塞进它里面）"
-    )
-
-    layer = _css_rule(".chain-fx-layer")
-    assert re.search(r"position:\s*absolute", layer), f"层必须绝对定位：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"层必须铺满壳：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"层不能吃指针：{layer}"
-    assert re.search(r"overflow:\s*hidden", layer), f"层必须裁在壳内：{layer}"
-    assert _layer_z_index(".chain-fx-layer") == _layer_z_index(".damage-fx-layer"), (
-        "铁索层与伤害层同一 z-index 档（spec §硬约束）"
-    )
-    assert _layer_z_index(".chain-fx-layer") < _layer_z_index(".modal"), "永远让位给询问弹窗"
 
 
 def test_the_chain_playback_is_scheduled_from_the_seq_cursor_without_holding() -> None:
@@ -6381,42 +5425,6 @@ def test_the_death_override_rules_are_additive_and_the_baseline_stays_verbatim()
     assert '"data-death-fx"' in death, "排播层要贴这个属性"
     assert "setAttribute(\"data-death-fx\", phase)" in death, "贴属性（hold / gone）"
     assert "removeAttribute(\"data-death-fx\")" in death, "摘属性（收尾 / 作废 / 换局）"
-
-
-def test_the_death_layer_is_its_own_overlay_next_to_the_damage_layer() -> None:
-    """`#t-death-fx` / `.death-fx-layer` 是**独立**的覆盖层（spec §硬约束）。
-
-    不许往 `#t-damage-fx` 里塞画布：`U-DMG-01c` 正向断言"伤害层里只有一张 canvas"；
-    也不与铁索共层（两套排播各自摘层）。同一 z-index 档，永远让位给询问弹窗。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<div\b[^>]*\bid=\"t-death-fx\"[^>]*>", html)
-    assert tag is not None, "index.html 里缺少阵亡演出层 #t-death-fx"
-    assert re.search(r'class="[^"]*death-fx-layer', tag.group(0)), tag.group(0)
-    assert "aria-hidden" in tag.group(0), "阵亡演出是纯视觉层，必须 aria-hidden"
-    assert html.index('id="table-shell"') < html.index('id="t-death-fx"'), (
-        "阵亡层必须住在 .table-shell 里（座位矩形按壳内坐标量）"
-    )
-    assert html.index('id="t-damage-fx"') < html.index('id="t-death-fx"'), (
-        "挨着 #t-damage-fx（排在它之后，两者同 z-index 档）"
-    )
-    # 伤害层仍是**空**的常驻 div：阵亡层不在它里面（各自摘层，互不干扰）。
-    assert re.search(r'<div\b[^>]*\bid="t-damage-fx"[^>]*></div>', html), (
-        "伤害演出层必须仍是空的常驻 div（阵亡层不许塞进它里面）"
-    )
-
-    layer = _css_rule(".death-fx-layer")
-    assert re.search(r"position:\s*absolute", layer), f"层必须绝对定位：{layer}"
-    assert re.search(r"inset:\s*0\b", layer), f"层必须铺满壳：{layer}"
-    assert re.search(r"pointer-events:\s*none", layer), f"层不能吃指针：{layer}"
-    assert re.search(r"overflow:\s*hidden", layer), f"层必须裁在壳内：{layer}"
-    assert _layer_z_index(".death-fx-layer") == _layer_z_index(".damage-fx-layer"), (
-        "阵亡层与伤害层同一 z-index 档（spec §硬约束）"
-    )
-    assert _layer_z_index(".death-fx-layer") == _layer_z_index(".chain-fx-layer"), (
-        "三张演出层同档（互不摘层）"
-    )
-    assert _layer_z_index(".death-fx-layer") < _layer_z_index(".modal"), "永远让位给询问弹窗"
 
 
 def test_the_death_playback_is_scheduled_from_the_seq_cursor_without_holding() -> None:
@@ -7108,55 +6116,6 @@ def test_vital_fx_scripts_keep_their_global_names_and_stay_static() -> None:
         assert not re.search(r"\bdocument\.(?:querySelector|getElementById)\b", text), (
             f"{name} 不接管 DOM（覆盖层与挂载是排播层的事）"
         )
-
-
-def test_the_vital_fx_layer_is_its_own_overlay_next_to_the_damage_layer() -> None:
-    """`#t-vital-fx` / `.vital-fx-layer` 是**独立**的覆盖层，且**没有**整屏闪。
-
-    - 层：壳里的常驻空 div、`pointer-events: none`、z 与 `.damage-fx-layer` 同档（19）；
-      DOM 排在 `#t-damage-fx` 之后 ⇒ 同 z 下画在伤害层之上（spec §做法 4）；
-    - **不碰 `.fx-flash`、不挂 `filter`**：素材页这两套演出没有整屏闪（spec §硬约束）；
-    - 层里只放**一张**可见 canvas（跨演出复用），离屏舞台按槽复用、数量随在播数增长。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tag = re.search(r"<div\b[^>]*\bid=\"t-vital-fx\"[^>]*>", html)
-    assert tag is not None, "index.html 里缺少体力演出层 #t-vital-fx"
-    assert re.search(r'class="[^"]*vital-fx-layer', tag.group(0)), tag.group(0)
-    assert "aria-hidden" in tag.group(0), "体力演出是纯视觉层，必须 aria-hidden"
-    assert html.index('id="table-shell"') < html.index('id="t-vital-fx"'), (
-        "体力层必须住在 .table-shell 里（座位矩形按壳内坐标量）"
-    )
-    assert html.index('id="t-damage-fx"') < html.index('id="t-vital-fx"'), (
-        "层排在 #t-damage-fx 之后（同 z-index 档 ⇒ 体力画在伤害之上）"
-    )
-    assert re.search(r'<div\b[^>]*\bid="t-vital-fx"[^>]*></div>', html), (
-        "层必须仍是空的常驻 div（画布由排播层挂 / 摘）"
-    )
-
-    rule = _css_rule(".vital-fx-layer")
-    for pattern, why in (
-        (r"position:\s*absolute", "绝对定位"),
-        (r"inset:\s*0", "铺满表壳"),
-        (r"pointer-events:\s*none", "不吃指针"),
-        (r"overflow:\s*hidden", "画布裁在壳内"),
-    ):
-        assert re.search(pattern, rule), f"层必须{why}：{rule}"
-    assert _layer_z_index(".vital-fx-layer") == _layer_z_index(".damage-fx-layer") == 19, (
-        "体力层与伤害层同 z-index 档（19）：DOM 在后 ⇒ 画在上面"
-    )
-    assert _layer_z_index(".vital-fx-layer") < _layer_z_index(".card-preview"), (
-        "层在卡牌预览（55）之下"
-    )
-    assert re.search(r"\.vital-fx-layer canvas\s*\{[^}]*width:\s*100%", _CSS_TEXT), (
-        "层里那张 canvas 按层的 CSS 尺寸铺满（view 与 dpr 由 JS 算）"
-    )
-
-    body = _strip_js_comments(_VITAL_FX_JS.read_text(encoding="utf-8"))
-    assert "fx-flash" not in body, "这两套演出没有整屏闪：不碰 `.fx-flash`"
-    assert not re.search(r"\.style\.filter\b|\bfilter\s*:", body), (
-        "这两套演出没有整屏闪：不挂 `filter`（spec §硬约束；`Array.filter` 不算）"
-    )
-    assert "grayscale" not in body, "没有整屏灰阶"
 
 
 def test_anim_ini_registers_the_vital_fx_concurrency_keys() -> None:
@@ -9928,39 +8887,6 @@ _SESSION_JS = STATIC_DIR / "session.js"
 _REVEAL_PAINT_MARKERS = ("taken-by", "reveal-targets", "reveal-target ", "data-taken-by")
 
 
-def test_the_target_bar_sits_in_the_reveal_flow_instead_of_over_the_cards() -> None:
-    """目标条**不许**绝对定位，正文也**不许**靠固定下内边距给它让位（票 18）。
-
-    旧的 `.reveal-targets { position: absolute; left/bottom }` + `.dialog-body.reveal-body
-    { padding-bottom: 52px }` 是"牌面行高度恒定"的假设：牌一换行 / 一滚动，绝对定位的条就
-    压在牌面底部（用户实机截图：5 张牌被条切去底部）。修法是让它成为 `.reveal` 的普通弹性
-    子项——高度由内容决定，滚动归外层正文槽；**不许**用更大的固定 padding 掩盖。
-    """
-    bar = re.search(r"\.reveal-targets\s*\{(?P<body>[^}]*)\}", _CSS_TEXT)
-    assert bar is not None, "style.css 里找不到 .reveal-targets 规则"
-    assert "position" not in bar.group("body"), (
-        f"目标条不许再绝对定位（它是 .reveal 正文流里的一行）：{bar.group('body')}"
-    )
-    assert "padding-bottom: 52px" not in _CSS_TEXT, (
-        "给目标条预留的固定下内边距必须删除（牌面行高度不定，固定 padding 一定会再撞）"
-    )
-    pane = re.search(r"\.dialog-reveal\s*\{(?P<body>[^}]*)\}", _CSS_TEXT)
-    assert pane is not None, "style.css 里找不到 .dialog-reveal 规则"
-    assert "52px" not in pane.group("body"), (
-        f"持久展示正文同样不再给绝对定位的条留高度：{pane.group('body')}"
-    )
-    assert ".dialog-body.reveal-body" not in _CSS_TEXT, (
-        "`reveal-body` 内边距预留随绝对定位一起退役（牌面高度不定）"
-    )
-    assert ".reveal {\n  display: flex; flex-direction: column" in _CSS_TEXT or re.search(
-        r"\.reveal\s*\{[^}]*flex-direction:\s*column", _CSS_TEXT
-    ), "目标条要作为 `.reveal` 的弹性子项排在牌面行**下面**"
-    # 页面 / 脚本里也不该再出现这个退役的类名（退役要退干净，别留半截接线）。
-    for name in ("reveal.js", "modal.js", "pending.js"):
-        source = (STATIC_DIR / name).read_text(encoding="utf-8")
-        assert "reveal-body" not in source, f"{name} 里还留着已退役的 reveal-body 类"
-
-
 def test_render_reveal_is_the_only_painter_of_taken_badges_and_the_target_bar() -> None:
     """`renderReveal` 是亮牌唯一的渲染器：没有第二份"taken 徽标 / 目标条"实现（票 18）。
 
@@ -10022,40 +8948,6 @@ def test_the_view_level_harvest_channel_is_repainted_but_never_resets_the_select
 # ---------------------------------------------------------------------------
 
 
-def test_the_avatar_appearance_pins_the_window_size_and_keeps_both_sliders() -> None:
-    """用户 2026-11-13 逐字："窗口大小钉死，避免切换化身时频繁改变窗口大小，容易误触"。
-
-    两行面的几何全是**常量**：`.avatar-view` 有固定高度，第一行（化身牌）`overflow-x: auto`
-    横向滑块、第二行（技能 + 详细介绍）`overflow-y: auto` 纵向滑块，且两行自己**不设**高度
-    ⇒ 切换化身牌只换第二行的内容，容器高度一个字都不变。只读检视窗另有一层**自己的遮罩**
-    （可点关闭）与高于询问弹窗（60）的层级。
-    """
-    view = _css_rule(".avatar-view")
-    height = re.search(r"height:\s*calc\((\d+(?:\.\d+)?) \* var\(--dsu\)\)", view)
-    assert height is not None, f".avatar-view 必须有固定高度（钉死窗口大小），实际：{view}"
-    assert not re.search(r"max-height", view), "钉死的是 height，不是会随内容变的 max-height"
-
-    cards = _css_rule(".avatar-cards")
-    assert re.search(r"overflow-x:\s*auto", cards), f"第一行必须是横向滑块：{cards}"
-    assert re.search(r"flex:\s*0 0 auto", cards), "第一行高度由内容定（不吃第二行的空间）"
-    assert not re.search(r"height:\s*calc", cards), "固定高度只写在 `.avatar-view` 上（两行各让各的）"
-
-    skills = _css_rule(".avatar-skills")
-    assert re.search(r"overflow-y:\s*auto", skills), f"第二行必须是纵向滑块：{skills}"
-    assert re.search(r"flex:\s*1 1 auto", skills) and re.search(r"min-height:\s*0", skills), (
-        "第二行吃掉剩下的高度并自己滚（min-height: 0 是 flex 子项能缩的前提）"
-    )
-    assert not re.search(r"height:\s*calc", skills)
-
-    backdrop = _css_rule(".avatar-backdrop")
-    assert re.search(r"pointer-events:\s*auto", backdrop), "只读窗的遮罩自己吃指针（点是关闭）"
-    z_backdrop = re.search(r"z-index:\s*(\d+)", backdrop)
-    z_modal = re.search(r"z-index:\s*(\d+)", _css_rule(".avatar-modal"))
-    assert z_backdrop is not None and z_modal is not None
-    assert int(z_backdrop.group(1)) > 60, "只读窗要压在询问弹窗（z-index 60）之上"
-    assert int(z_modal.group(1)) > int(z_backdrop.group(1)), "窗口在它自己的遮罩之上"
-
-
 def test_the_avatar_appearance_script_is_listed_right_after_the_dialog_shell() -> None:
     """组件脚本排在 `modal.js` **之后**：询问弹窗按载荷选面时要调它的渲染器。
 
@@ -10093,140 +8985,6 @@ def _lobby_toolrow_html(html: str) -> str:
     return html[html.index('id="lobby-toolrow"'):html.index('id="lobby-body"')]
 
 
-def test_the_lobby_page_is_a_one_screen_layout() -> None:
-    """开局页一屏（spec §5 A5 / 票 03）：常驻工具行 + 左表单/将池摘要 + 右武将技能全文。
-
-    判据分五段（不量几何，量的是"谁管高度"——内容长短只能改滚动区里的内容）：
-
-    1. **工具行**：三颗常驻入口键在 `#view-lobby` 里、在正文两栏**之前**，行高 52 dsu，
-       右端两句只读摘要（将池 / 剧本存档）；
-    2. **两栏**：左 / 右栏在**同一个 flex 行**里，左栏 760 dsu 写死、右栏弹性；
-    3. **开一局面板**：两列固定栅格（`1fr 1fr` + 78 dsu 固定行高），字段顺序（既有 id）
-       一个不变，开始键与提示同一行；
-    4. **技能全文区**：自己滚（`overflow-y: auto` 且**已登记**），不撑开两侧；
-    5. 工具行与开一局面板里**没有** `vh` / `%` 高度（旧位置那三段流式内容已让位）。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    lobby_start = html.index('id="view-lobby"')
-    table_start = html.index('id="view-table"')
-
-    # 1. 工具行：位置 / 三键顺序 / 行高 / 两句摘要
-    toolrow = _lobby_toolrow_html(html)
-    assert lobby_start < html.index('id="lobby-toolrow"') < html.index('id="lobby-body"') < table_start, (
-        "工具行必须在开局页里、顶栏之后、正文两栏之前"
-    )
-    key_positions = [toolrow.index(f'id="{key}"') for key in _LOBBY_TOOL_KEYS]
-    assert key_positions == sorted(key_positions), (
-        f"工具行三键的顺序必须是 剧本 → 将池预设 → 录像：{key_positions}"
-    )
-    for summary_id in ("lobby-pool-summary", "lobby-script-summary"):
-        assert f'id="{summary_id}"' in toolrow, (
-            f"工具行右端缺一句只读摘要：#{summary_id}（摘要只是显示，不带动作）"
-        )
-    toolrow_rule = _css_rule(".design-canvas .toolrow")
-    assert re.search(r"height:\s*calc\(52 \* var\(--dsu\)\)", toolrow_rule), (
-        f"工具行 = 52 dsu 的常驻行（原型 `.toolrow`）：{toolrow_rule}"
-    )
-    assert re.search(r"display:\s*flex", toolrow_rule), f"工具行是三键一行：{toolrow_rule}"
-
-    # 2. 两栏：同一个 flex 行；左 760 dsu 固定、右弹性
-    body_rule = _css_rule(".design-canvas .lobby-body")
-    assert re.search(r"display:\s*flex", body_rule), f"正文两栏必须是 flex 行：{body_rule}"
-    left_rule = _css_rule(".design-canvas .lobby-left")
-    assert re.search(r"flex:\s*0 0 calc\(760 \* var\(--dsu\)\)", left_rule), (
-        f"左栏 = 760 dsu 固定（原型 `.lobby-left`）：{left_rule}"
-    )
-    right_rule = _css_rule(".design-canvas .lobby-right")
-    assert re.search(r"flex:\s*1 1 auto", right_rule), f"右栏必须弹性：{right_rule}"
-    assert re.search(r"min-width:\s*0", right_rule), (
-        f"右栏要能缩（`min-width: 0`，否则技能全文把两栏一起撑宽）：{right_rule}"
-    )
-    left_html = html[html.index('id="lobby-left"'):html.index('id="lobby-right"')]
-    right_end = html.index("</main>", html.index('id="lobby-right"'))
-    right_html = html[html.index('id="lobby-right"'):right_end]
-    for needle in ('id="lobby-form"', 'id="pool-summary"'):
-        assert needle in left_html, f"左栏 = 开一局面板 + 将池摘要，缺 {needle}"
-    for needle in ('id="lobby-hero"', 'id="lobby-heroskills"'):
-        assert needle in right_html, f"右栏 = 我的武将 + 技能全文，缺 {needle}"
-    # hero-portraits 票 02（裁决 §7①）：立绘挂在 `#lobby-heroskills` 的**左边**，下格那两件
-    # 住在 `.lobby-row` 里；上格 `#lobby-hero` 仍在行**之前**（它一个字不动）。
-    hero_at = right_html.index('id="lobby-hero"')
-    row_at = right_html.index('<div class="lobby-row">')
-    portrait_at = right_html.index('id="lobby-portrait"')
-    skills_at = right_html.index('id="lobby-heroskills"')
-    assert hero_at < row_at < portrait_at < skills_at, (
-        "右栏结构必须是「#lobby-hero」→「.lobby-row{ #lobby-portrait → #lobby-heroskills }」："
-        f"hero={hero_at} row={row_at} portrait={portrait_at} skills={skills_at}"
-    )
-
-    # 3. 开一局面板：两列固定栅格 + 字段顺序不变 + 开始键与提示同一行
-    form_end = html.index("</form>", html.index('id="lobby-form"'))
-    form = html[html.index('id="lobby-form"'):form_end]
-    assert "formgrid" in form, "开一局面板必须是两列固定栅格（`.formgrid`，原型 `.formgrid`）"
-    grid_rule = _css_rule(".design-canvas .formgrid")
-    assert re.search(r"grid-template-columns:\s*1fr 1fr", grid_rule), (
-        f"表单是两列固定栅格：{grid_rule}"
-    )
-    row_height = re.search(r"grid-auto-rows:\s*calc\((\d+(?:\.\d+)?) \* var\(--dsu\)\)", grid_rule)
-    assert row_height is not None and float(row_height.group(1)) == 78.0, (
-        f"表单行高是字面 78 dsu（不许按内容伸缩）：{grid_rule}"
-    )
-    order = ["in-players", "in-ai", "in-deck-profile", "in-seat", "in-timeout",
-             "in-seed", "in-pointjiang", "in-my-hero"]
-    positions = [form.index(f'id="{field}"') for field in order]
-    assert positions == sorted(positions), (
-        "字段顺序与既有 id 全不变（只是排版换成两列）：" + str(list(zip(order, positions)))
-    )
-    assert 'class="row startrow"' in form, "开始键与提示那条必须挂 `.startrow`（固定行高）"
-    startrow_at = form.index('class="row startrow"')
-    start_at = form.index('id="btn-start"')
-    hint_at = form.index('id="lobby-hint"')
-    assert startrow_at < start_at < hint_at, (
-        "「开始对局」与 `#lobby-hint` 必须在同一条 `.startrow` 里、顺序不变"
-    )
-    assert "</div>" not in form[startrow_at:hint_at], (
-        "开始键与提示之间不许夹着闭合标签（它们要在同一行）"
-    )
-
-    # 4. 技能全文区：自己滚 + 已登记；两侧面板不动
-    skills_rule = _css_rule(".design-canvas .skilllist")
-    assert re.search(r"overflow-y:\s*auto", skills_rule), (
-        f"技能全文区必须自己滚（表 C：描述再长也不挤下面任何东西）：{skills_rule}"
-    )
-    assert re.search(r"flex:\s*1 1 auto", skills_rule) and re.search(r"min-height:\s*0", skills_rule), (
-        f"技能全文区吃掉右栏剩下的高度并允许收缩：{skills_rule}"
-    )
-    assert "max-height" not in skills_rule, (
-        f"技能全文区的身高由布局给（不是 max-height）——描述翻倍只改滚动内容：{skills_rule}"
-    )
-    assert ".design-canvas .skilllist" in _SCROLL_CONTAINERS, (
-        "技能全文区是新的滚动区，必须在 `_SCROLL_CONTAINERS` 里登记（spec A4）"
-    )
-    hero_panel = html[html.index('id="lobby-heroskills"'):html.index('id="lobby-hero-seat"')]
-    assert 'id="lobby-skill-list"' in hero_panel, "技能全文那块要有自己的列表槽"
-
-    # 5. 工具行 / 表单里没有视口单位或百分比高度（旧的三段流式内容已让位）
-    for selector in (".design-canvas .toolrow", ".design-canvas .lobby-body",
-                     ".design-canvas .lobby-left", ".design-canvas .lobby-right",
-                     ".design-canvas .formgrid", ".design-canvas .startrow"):
-        body = _css_rule(selector)
-        for declaration in body.split(";"):
-            if ":" not in declaration:
-                continue
-            prop, value = declaration.split(":", 1)
-            if prop.strip() not in {"width", "height", "min-width", "min-height",
-                                    "max-width", "max-height", "flex", "flex-basis"}:
-                continue
-            assert not re.search(r"\b(?:vh|vw)\b|%", value), (
-                f"{selector} 的 `{prop.strip()}` 不许读视口单位 / 百分比（版式不随内容/视口变）：{value}"
-            )
-    lobby_view = html[lobby_start:table_start]
-    for moved in ('id="script-panel"', 'id="hero-pool-panel"', 'id="run-list"'):
-        assert moved not in lobby_view, (
-            f"旧位置必须清干净：{moved} 已搬进窗口，不许还留在 `#view-lobby` 正文里"
-        )
-
-
 _LOBBY_HERO_HTML = """\
 <section id="lobby-hero" class="panel lobby-herohead" aria-label="我的武将">
         <div class="herocard-head">
@@ -10253,220 +9011,6 @@ def _lobby_row_bounds(html: str) -> tuple[int, int]:
         if depth == 0:
             return start, start + match.end()
     raise AssertionError("index.html 里的 `.lobby-row` 没有闭合")
-
-
-def test_the_lobby_right_column_shows_a_portrait_and_an_author_footer() -> None:
-    """hero-portraits 票 02（spec §2 目标 3 / §3 硬约束 1·5·6·8·9 / 裁决 §7①）：
-
-    「首页右侧点将」= 上格 `#lobby-hero` **一个字不动**，下格变成
-    「立绘（左）+ 技能全文（右）」。判据分五段：
-
-    1. **上格不动**：`#lobby-hero` 的 markup 与冻结字面量逐字相同（用户明令）；
-    2. **下格结构**：`.lobby-row` 在 `#lobby-right` 里、在 `#lobby-hero` 之后，行内顺序是
-       `#lobby-portrait` → `#lobby-heroskills`；`#lobby-skill-list` 仍在技能面板里、
-       `#lobby-hero-seat` 之前（既有票 03 的判据不挪）；
-    3. **盒子只有一条**：`.design-canvas .lobby-row > .portrait-box` 是
-       `aspect-ratio: 530 / 750` + `height: 100%`，**不设固定宽**；`[data-empty]` 变体只换
-       底纹、**不许改几何**——这是"有图 / 无图两局版式不跳"的声明盒那半边（节点 / class /
-       属性那半边由烟测 `HP2-04` / `HP2-05` 钉，垫片量不了矩形，故这里不假装量几何）；
-    4. **作者页脚**：`.author-foot` 是小字 `--dim` + 上方一条虚线；`index.html` 里**没有**
-       静态占位（空作者时是零节点，不是空 div）；
-    5. **JS 行为口**：全仓只有**一处** `createElement("img")`（在立绘渲染口里）、空位分支在
-       造 `img` **之前**返回；作者只在非空时建节点、`textContent = author` 逐字；
-       `loadPortraitIndex()` 在 `core.js` 里 fail-open、`main.js:wire()` 与
-       `loadHeroCatalog()` 一起调；`renderHeroPool()` 没有长立绘。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
-    core_js = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
-    main_js = (STATIC_DIR / "main.js").read_text(encoding="utf-8")
-
-    # 1. 上格一个字不动（用户明令）：从 `<section id="lobby-hero"` 到它的 `</section>`。
-    hero_at = html.index('<section id="lobby-hero"')
-    hero_end = html.index("</section>", hero_at) + len("</section>")
-    assert html[hero_at:hero_end] == _LOBBY_HERO_HTML, (
-        "`#lobby-hero` 是用户明令「一个字不动」的上格，实得：\n"
-        f"{html[hero_at:hero_end]}"
-    )
-
-    # 2. 下格结构：`.lobby-row` 在 `#lobby-right` 里、`#lobby-hero` 之后；行内先立绘后技能。
-    right_at = html.index('id="lobby-right"')
-    right_end = html.index("</main>", right_at)
-    row_start, row_end = _lobby_row_bounds(html)
-    assert right_at < row_start < row_end < right_end, (
-        "`.lobby-row` 必须是 `#lobby-right` 里的那一段（右栏的下格）"
-    )
-    assert hero_end < row_start, "`.lobby-row` 在 `#lobby-hero` 之后（上格不进这一行）"
-    portrait_at = html.index('id="lobby-portrait"')
-    skills_at = html.index('id="lobby-heroskills"')
-    assert row_start < portrait_at < skills_at < row_end, (
-        "行内顺序 = 立绘（左）→ 技能全文（右）："
-        f"row={row_start} portrait={portrait_at} skills={skills_at} row_end={row_end}"
-    )
-    in_row = html[row_start:row_end]
-    assert in_row.count('id="lobby-portrait"') == 1 and in_row.count('id="lobby-heroskills"') == 1, (
-        "下格只有这两件：一个立绘盒子 + 技能面板（不是第二份结构）"
-    )
-    hero_panel = html[skills_at:html.index('id="lobby-hero-seat"')]
-    assert 'id="lobby-skill-list"' in hero_panel, "技能列表槽仍住在技能面板里（`#lobby-hero-seat` 之前）"
-
-    # 3. 盒子：一条规则声明盒子，空位变体只换底纹。
-    row_rule = _css_rule(".design-canvas .lobby-row")
-    assert re.search(r"display:\s*flex", row_rule), f"下格是横向一行：{row_rule}"
-    assert not re.search(r"flex-direction:\s*column", row_rule), f"下格不是上下堆：{row_rule}"
-    assert re.search(r"flex:\s*1 1 auto", row_rule) and re.search(r"min-height:\s*0", row_rule), (
-        f"下格吃掉右栏剩下的高度并允许收缩：{row_rule}"
-    )
-    # 技能面板搬进下格之后不再是右栏的直接子节点：`.panel` 的 12px 流式外边距必须归零，
-    # 否则它比 `height: 100%` 的立绘矮 24px（"齐平"就没了）。
-    assert re.search(r"margin:\s*0", _css_rule(".design-canvas .lobby-row > .panel")), (
-        "下格里的技能面板要把 `.panel` 的流式外边距归零（与立绘齐平）"
-    )
-    box_rule = _css_rule(".design-canvas .lobby-row > .portrait-box")
-    assert re.search(r"aspect-ratio:\s*530\s*/\s*750", box_rule), (
-        f"立绘盒子的宽由 530:750 原图比例反推（不裁）：{box_rule}"
-    )
-    assert re.search(r"height:\s*100%", box_rule), (
-        f"立绘高度跟技能面板齐平（`height: 100%`）：{box_rule}"
-    )
-    assert re.search(r"flex:\s*0 0 auto", box_rule), f"立绘列不参与伸缩：{box_rule}"
-    assert not re.search(r"(?:^|;)\s*width\s*:", box_rule), (
-        f"立绘盒子**不设固定宽**（宽只能由高 × 530/750 得出）：{box_rule}"
-    )
-    base_rule = _css_rule(".design-canvas .portrait-box")
-    assert re.search(r"position:\s*relative", base_rule), f"立绘盒子是图片的定位父级：{base_rule}"
-    assert re.search(r"overflow:\s*hidden", base_rule), f"圆角要裁住图片：{base_rule}"
-    img_rule = _css_rule(".design-canvas .portrait-box img")
-    for declaration in (r"position:\s*absolute", r"inset:\s*0", r"object-fit:\s*cover"):
-        assert re.search(declaration, img_rule), (
-            f"图片铺满盒子、原图比例不裁：缺 {declaration}：{img_rule}"
-        )
-    empty_selectors = [
-        one.strip()
-        for selector, _ in _css_rules()
-        for one in selector.split(",")
-        if "data-empty" in one
-    ]
-    assert any(".portrait-box" in one for one in empty_selectors), (
-        "空位态要有可核的样式（纸色斜纹），否则它与有图态的差别只剩 JS 属性"
-    )
-    geometry = {"width", "height", "min-width", "min-height", "max-width", "max-height",
-                "flex", "flex-basis", "aspect-ratio", "position", "inset",
-                "top", "bottom", "left", "right"}
-    for selector, body in _css_rules():
-        if "data-empty" not in selector:
-            continue
-        for declaration in body.split(";"):
-            if ":" not in declaration:
-                continue
-            prop = declaration.split(":", 1)[0].strip()
-            assert prop not in geometry, (
-                f"`[data-empty]` 变体不许改盒子的几何（改了有图 / 无图就会跳）："
-                f"{selector} 的 `{declaration.strip()}`"
-            )
-
-    # 4. 作者页脚：小字 --dim + 上方虚线；index.html 里没有静态占位。
-    author_rule = _css_rule(".design-canvas .author-foot")
-    assert re.search(r"color:\s*var\(--dim\)", author_rule), f"作者是小字 `--dim`：{author_rule}"
-    assert re.search(r"border-top:\s*1px dashed var\(--line\)", author_rule), (
-        f"作者页脚上方一条虚线：{author_rule}"
-    )
-    assert re.search(r"font-size:\s*var\(--f11\)", author_rule), f"作者是更小的一档字：{author_rule}"
-    assert re.search(r"flex:\s*0 0 auto", author_rule), f"作者页脚不参与伸缩：{author_rule}"
-    assert 'id="lobby-author"' not in html, (
-        "作者页脚**不许**静态占位：作者为空时它必须一个节点都不存在（不是空 div）"
-    )
-
-    # 5. JS 行为口。「有图 / 空位」两态在首页与详情窗**同一份实现**：`core.js:fillPortraitBox`
-    #    （hero-portraits 票 03 把两个落点收成一处，故 img 的创建只在它里面；票 08 起牌桌不出立绘）。
-    render_portrait = _function_source(lobby_js, "renderLobbyPortrait")
-    assert 'fillPortraitBox($("lobby-portrait"), version && version.name, "portrait-box")' in (
-        render_portrait
-    ), f"首页立绘走共用的盒子渲染口：{render_portrait}"
-    fill_box = _function_source(core_js, "fillPortraitBox")
-    assert fill_box.count('createElement("img")') == 1, (
-        f"有图分支只造一张 `<img>`：{fill_box}"
-    )
-    assert "/art/" in fill_box and "encodeURI(" in fill_box, (
-        f"src = `/art/` + 索引里的相对路径：{fill_box}"
-    )
-    assert 'setAttribute("data-empty", "1")' in fill_box, (
-        f"空位节点带 `data-empty=\"1\"`：{fill_box}"
-    )
-    assert fill_box.index('setAttribute("data-empty", "1")') < (
-        fill_box.index('createElement("img")')
-    ), (
-        f"空位分支必须在造 img **之前**返回（空位不发图片请求）：{fill_box}"
-    )
-    entry = _function_source(lobby_js, "lobbyPortraitEntry")
-    assert "portraitEntryFor(" in entry and "version.name" in entry, (
-        f"版本对象翻成显示名称、查表本体在 core.js（一份索引）：{entry}"
-    )
-    core_entry = _function_source(core_js, "portraitEntryFor")
-    assert "state.portraits" in core_entry and "[String(name)]" in core_entry, (
-        f"索引键 = 显示名称（与 `/api/heroes` 的 `version.name` 同源）：{core_entry}"
-    )
-    render_author = _function_source(lobby_js, "renderLobbyAuthor")
-    assert 'foot.id = "lobby-author"' in render_author and "author-foot" in render_author, (
-        f"页脚的 id / class 只在 JS 里挂：{render_author}"
-    )
-    assert "panel.appendChild(foot)" in render_author, (
-        f"页脚 append 到 `#lobby-heroskills` 末尾（它就是最后一个子节点）：{render_author}"
-    )
-    assert "textContent = author" in render_author, (
-        f"作者文本逐字进节点（零正则、零拼接）：{render_author}"
-    )
-    for forbidden in ("replace(", "slice(", "trim("):
-        assert forbidden not in render_author, (
-            f"作者文本不许裁 / 拼（前端零正则、零截断）：`{forbidden}` 出现在 {render_author}"
-        )
-    assert "if (!author) return null;" in render_author, (
-        f"作者为空 ⇒ 一个节点都不建：{render_author}"
-    )
-    assert render_author.index("if (!author) return null;") < render_author.index(
-        'createElement("div")'
-    ), f"空作者的返回要在造节点之前：{render_author}"
-    assert "removeChild(previous)" in render_author, (
-        f"换人时旧页脚要摘掉（否则空作者仍留着上一位的页脚）：{render_author}"
-    )
-    hero_panel_fn = _function_source(lobby_js, "renderLobbyHeroPanel")
-    assert "renderLobbyPortrait(version)" in hero_panel_fn, "右栏重画口要一起换立绘"
-    assert "renderLobbyAuthor(version)" in hero_panel_fn, "右栏重画口要一起换作者页脚"
-    pool_fn = _function_source(lobby_js, "renderHeroPool")
-    assert "img" not in pool_fn and "portrait" not in pool_fn, (
-        f"将池列表**一行都不铺立绘**（一次 119 张 ≈ 28 MB）：{pool_fn}"
-    )
-    img_creations = sum(
-        path.read_text(encoding="utf-8").count('createElement("img")')
-        for path in sorted(STATIC_DIR.glob("*.js"))
-    )
-    # stage-caption 票 05（用户 2026-11-26）：牌面插图是**第二个**造图口
-    # （`card-view.js:cardArtNode`，`static/cards/<type>.png`）。立绘仍只有 `core.js` 那一处；
-    # 本条继续守"没有第三个口"——尤其是**将池列表**不许逐个造图（上面那条单独的断言）。
-    card_view_js = (STATIC_DIR / "card-view.js").read_text(encoding="utf-8")
-    assert img_creations == 2, (
-        f"全前端只有两个造图口（立绘 1 + 牌面插图 1）：实际 {img_creations} 处"
-    )
-    assert core_js.count('createElement("img")') == 1, "立绘渲染口必须仍只有一处"
-    assert card_view_js.count('createElement("img")') == 1, "牌面插图口必须只有一处"
-    load_index = _function_source(core_js, "loadPortraitIndex")
-    assert 'api("/api/portraits")' in load_index, f"拉的是立绘索引端点：{load_index}"
-    assert "catch (error)" in load_index and "heroes = {}" in load_index, (
-        f"拉失败 ⇒ 空表（fail-open，不抛）：{load_index}"
-    )
-    assert "state.portraits = heroes" in load_index and "renderLobbyHeroPanel()" in load_index, (
-        f"缓存到 `state.portraits` 之后重画右栏（谁后到都重画一次）：{load_index}"
-    )
-    assert "lobby-hint" not in load_index, (
-        f"立绘拉取失败**不写提示**（缺图不是错误态）：{load_index}"
-    )
-    assert re.search(r"portraits:\s*\{\}", core_js), (
-        "`state.portraits` 的初值是空表（出厂无立绘 = 全空位，不报错）"
-    )
-    wire_fn = _function_source(main_js, "wire")
-    assert "loadHeroCatalog()" in wire_fn and "loadPortraitIndex()" in wire_fn, (
-        f"启动时与 `loadHeroCatalog()` 一起拉立绘索引：{wire_fn}"
-    )
 
 
 def test_the_lobby_panels_open_in_the_shared_window_shell() -> None:
@@ -10569,154 +9113,6 @@ def _lobby_js_function(name: str) -> str:
     raise AssertionError(f"lobby.js 里 {name} 的函数体没有闭合")
 
 
-def test_the_pool_window_keeps_the_row_shape_and_has_the_filters() -> None:
-    """票 04 / spec A6：L 窗里 = 固定筛选区 + **唯一内滚**的列表，行形状仍是 `versions + 1`。
-
-    判据分四段（几何由 bsk 那一遍量，这里钉的是"谁在哪"与"谁重绘谁"）：
-
-    1. **固定筛选区**：搜索框 / 五颗势力复选（顺序 = 枚举顺序、带 `aria-pressed`）/ 一颗
-       全开关键（**不**带 `aria-pressed`：它是单一动作键，不参与复选）/ 读数，全在
-       `#hero-pool` **之前**；`#hero-pool` 仍是那个列表容器；
-    2. **标签只有一份**：那五个汉字不许出现在窗口 markup 里——标签由 `lobby.js` 按
-       `KINGDOM_LABELS` 填，抄第二份表就红；
-    3. **固定区与滚动区分层**（spec §3.2）：`LOBBY_WINDOWS` 的 pool 条目带
-       `layout: "split"`，`.pw-body[data-layout="split"]` 是 flex 竖列 + `overflow: hidden`；
-       `.hero-pool` 是**唯一**内滚区（已登记）；固定区不许自己滚；
-    4. **行形状**：`renderHeroPool` 只在行上 `appendChild` **名 + 版本格**（两处，不靠包装
-       节点凑 `versions + 1`），行里的事件挂**列表容器**（委托），重绘不丢处理器。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    panel = _pool_panel_html(html)
-    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
-
-    # 1. 固定筛选区：位置 / 顺序 / 复选语义
-    for needle in ('id="pool-search"', 'id="btn-pool-all"', 'id="pool-count"',
-                   'id="hero-pool"'):
-        assert needle in panel, f"将池窗缺固定区节点：{needle}"
-    assert panel.index('id="pool-search"') < panel.index('id="hero-pool"'), (
-        "搜索框在固定区（列表之前）：输入事件不许重建它"
-    )
-    assert panel.index('id="btn-pool-all"') < panel.index('id="hero-pool"'), (
-        "全开/关键在固定区（列表之前）"
-    )
-    assert panel.index('id="pool-count"') < panel.index('id="hero-pool"'), "读数在固定区"
-    kingdom_positions = []
-    for kingdom, label in zip(_POOL_KINGDOM_KEYS, _POOL_KINGDOM_LABELS):
-        needle = f'data-kingdom="{kingdom}"'
-        assert needle in panel, f"将池窗缺 {label} 势力的复选键（{needle}）"
-        kingdom_positions.append(panel.index(needle))
-        button = panel[panel.rindex("<button", 0, panel.index(needle)):panel.index(">", panel.index(needle))]
-        assert 'aria-pressed="false"' in button, (
-            f"{label} 键是**复选**：静态缺省要带 aria-pressed=\"false\"：{button}"
-        )
-    assert kingdom_positions == sorted(kingdom_positions), (
-        f"五颗势力键的顺序必须是 魏 / 蜀 / 吴 / 群 / 神：{kingdom_positions}"
-    )
-    assert panel.index('id="pool-search"') < kingdom_positions[0], (
-        "势力键跟在搜索框后面（原型 `.pool-line` 的行序）"
-    )
-    all_button = panel[panel.rindex("<button", 0, panel.index('id="btn-pool-all"')):
-                       panel.index(">", panel.index('id="btn-pool-all"'))]
-    assert "aria-pressed" not in all_button, (
-        f"全开/关是**一颗单一动作键**，不参与上面的复选（不许带 aria-pressed）：{all_button}"
-    )
-
-    # 2. 五颗势力键的中文标签只有一份（`KINGDOM_LABELS`）：markup 里一个汉字都不许有
-    for label in _POOL_KINGDOM_LABELS:
-        assert label not in panel, (
-            f"窗口 markup 里出现了「{label}」：中文标签表全仓只有 `lobby.js:KINGDOM_LABELS`"
-            " 一份（票 03 那张），按表填、别抄第二份"
-        )
-    tables = {path.name: path.read_text(encoding="utf-8").count("KINGDOM_LABELS = {")
-              for path in sorted(STATIC_DIR.glob("*.js"))}
-    assert {name: count for name, count in tables.items() if count} == {"lobby.js": 1}, (
-        f"势力中文标签表必须只有一份、且在 lobby.js：{tables}"
-    )
-    wire = _lobby_js_function("wirePoolWindow")
-    assert "kingdomLabel(" in wire, (
-        "五颗势力键的文字要按 `KINGDOM_LABELS` 填（`kingdomLabel()`），不另写一份标签"
-    )
-
-    # 3. 固定区与滚动区分层（spec §3.2 / 原型缺陷 1）
-    table = re.search(r"const LOBBY_WINDOWS = \{(?P<body>.*?)\n\};", lobby_js, re.S)
-    assert table is not None, "lobby.js 里找不到三扇窗的档位表 `LOBBY_WINDOWS`"
-    pool_entry = re.search(r"\bpool:\s*\{(?P<entry>[^}]*)\}", table.group("body"))
-    assert pool_entry is not None, f"档位表里缺将池那一扇：{table.group('body')}"
-    assert re.search(r'layout:\s*"split"', pool_entry.group("entry")), (
-        "将池窗打开时正文槽必须带 data-layout=\"split\""
-        f"（否则 `.pool-list` 的 flex 是死的、筛选行被顶走）：{pool_entry.group('entry')}"
-    )
-    split = _css_rule('.pw-body[data-layout="split"]')
-    for declaration in ("display: flex", "flex-direction: column", "overflow: hidden"):
-        assert re.search(rf"{declaration}", split), (
-            f"`.pw-body[data-layout=\"split\"]` 必须带 `{declaration}`：{split}"
-        )
-    list_rule = _css_rule(".hero-pool")
-    assert re.search(r"overflow-y:\s*auto", list_rule), (
-        f"列表区自己滚（唯一内滚区）：{list_rule}"
-    )
-    assert ".hero-pool" in _SCROLL_CONTAINERS, "`.hero-pool` 是滚动区，必须在登记表里"
-    fixed = _css_rule(".pool-panel .pool-fixed")
-    assert re.search(r"flex:\s*0 0 auto", fixed), (
-        f"固定筛选区不参与伸缩（flex: 0 0 auto）：{fixed}"
-    )
-    assert "overflow-y" not in fixed, f"固定筛选区不许自己滚：{fixed}"
-
-    # 3b. 固定区**不许顶出窗**（spec §3.2 的另一半，票 10 / review 修复 C）：固定行的每一段
-    #     都必须能缩到窗宽以内——否则 `.pw{overflow:hidden}` 会直接裁掉全开关键或读数。
-    #     行高不许变（读数不换行）：窗 rect 只由 data-size 与内容行数决定，不随筛出数变。
-    assert re.search(r"min-width:\s*0", fixed), (
-        f"固定筛选区要能收缩（min-width: 0），否则窄视口整块把行顶出窗：{fixed}"
-    )
-    line = _css_rule(".pool-panel .pool-line")
-    for declaration in (r"min-width:\s*0", r"flex-wrap:\s*nowrap"):
-        assert re.search(declaration, line), (
-            f"筛选行要能收缩且**不换行**（换行会让行高变、窗 rect 跟着变）：缺 {declaration}：{line}"
-        )
-    search_rule = _css_rule(".pool-panel .pool-search")
-    assert re.search(r"flex:\s*0 1 calc\(300 \* var\(--dsu\)\)", search_rule), (
-        "搜索框基准 300dsu 但**可缩**（`flex: 0 1`）：`0 0` 时窄视口它自己就把全开关键顶出窗："
-        f"{search_rule}"
-    )
-    assert re.search(r"min-width:\s*0", search_rule), (
-        f"搜索框的最小尺寸要放开（`min-width: 0`）：input 的自动最小宽度会挡住收缩：{search_rule}"
-    )
-    count_rule = _css_rule(".pool-panel .pool-count")
-    for declaration in (r"flex:\s*0 1 auto", r"min-width:\s*0",
-                        r"overflow:\s*hidden", r"text-overflow:\s*ellipsis",
-                        r"white-space:\s*nowrap"):
-        assert re.search(declaration, count_rule), (
-            f"读数要允许**省略号**（可缩、单行、不顶出窗）：缺 {declaration}：{count_rule}"
-        )
-
-    # 4. 行形状：只在行上 append 名 + 版本格；事件挂列表容器（委托）
-    render = _lobby_js_function("renderHeroPool")
-    assert render.count("row.appendChild(") == 2, (
-        "每行只 append 两个东西：真名 + 版本格循环（行 children = versions + 1，靠的是"
-        f"不包包装节点）：{render}"
-    )
-    assert "label" in render and "cell" in render, f"两处 append 是名与版本格：{render}"
-    assert "box.appendChild(row)" in render, "行挂在列表容器 `#hero-pool` 上"
-    assert "addEventListener" not in render, (
-        "行的事件走**委托**（挂在 `#hero-pool` 上）：渲染口里不许给格子挂处理器，"
-        f"否则每次重绘都要重挂（重绘就丢）：{render}"
-    )
-    assert "pool-search" not in render, (
-        f"列表重绘口不许碰搜索框节点（spec §3.1：input 事件只重绘它自己之外的部分）：{render}"
-    )
-    assert lobby_js.count('addEventListener("contextmenu"') == 1, (
-        "右键点将只有一处（委托在列表容器上）"
-    )
-    wire = _lobby_js_function("wirePoolWindow")
-    for event in ("input", "compositionstart", "compositionend"):
-        assert re.search(rf'addEventListener\("{event}"', wire), (
-            f"搜索框要接 `{event}`（中文合成期不筛）：{wire}"
-        )
-    assert re.search(r'list\.addEventListener\("click"', wire), (
-        f"列表行的左键（禁 / 恢复）走容器上的委托：{wire}"
-    )
-
-
 def test_the_script_lobby_panel_is_an_increment_inside_the_lobby_page() -> None:
     """spec §4「开局页增量叠加」——票 03 推翻了它的**前提**：三块不再排在开局页正文里。
 
@@ -10766,28 +9162,6 @@ def test_the_script_lobby_panel_is_an_increment_inside_the_lobby_page() -> None:
     at = srcs.index("script-lobby.js")
     assert srcs[at - 1] == "lobby.js", "剧本开局页与 lobby.js 同属开局页，紧挨它加载"
     assert srcs[-1] == "main.js", "wireScriptLobby() 在 main.js 末尾调，故清单仍是 main.js 最后"
-
-
-def test_the_broken_save_reason_is_red_text_not_a_dim_note() -> None:
-    """票 04 §5 / 票 20：「坏档 ⇒ 一行**红字** `reason`」——红是判据，不是形容词。
-
-    坏档那行必须自己有一条规则、颜色是红系，而不是复用灰色的 `.dim` 或强调色
-    `--accent`（强调色是按钮的色，红字是"这一屏出了事"）。
-    """
-    reason = _css_rule(".script-reason")
-    color = re.search(r"color:\s*#([0-9a-fA-F]{6})", reason)
-    assert color is not None, f"坏档那行要自己写死颜色（不靠继承）：{reason}"
-    red, green, blue = (int(color.group(1)[at : at + 2], 16) for at in (0, 2, 4))
-    assert red > 120 and red > green + 40 and red > blue + 40, (
-        f"坏档那行必须是红字（实得 #{color.group(1)}）"
-    )
-    assert re.search(r"font-weight:\s*(?:600|700|bold)", reason), (
-        f"红字要够重（坏档不静默）：{reason}"
-    )
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    assert '<p id="script-broken-reason" class="script-reason">' in html, (
-        "坏档那行的节点必须挂 `.script-reason`（红字规则的唯一消费者）"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -10897,69 +9271,6 @@ def test_the_node_graph_renderer_has_exactly_one_implementation() -> None:
     assert '"use strict";' in renderer, "新脚本必须是经典严格脚本（首条语句由清单用例钉）"
     assert not re.search(r"^\s*(?:import|export)\b", renderer, re.M), (
         "不得使用 ESM：本仓只允许按 index.html 顺序加载的普通脚本"
-    )
-
-
-def test_the_board_nodes_are_64px_icons_and_status_colors_belong_to_the_board() -> None:
-    """票 05 UI-1：节点**统一 64×64、只放图标**；状态色只属于玩家视角的棋盘。
-
-    - 图标按钮自己的一条 CSS 规则钉死 64×64，标题在它上方、自己一条规则；
-      （票面写的"65,536 px²"与 64×64 在算术上不自洽——64×64 = 4,096 px²。硬判据取
-      **尺寸**：spec §4 与票 05 UI-1 都写"统一 64×64"，面积按 64×64 算，见票 21 的
-      `## Answer` 的明说读法。）
-    - Boss 图标是**红色**感叹号（红是判据，不是形容词）；
-    - 五个状态各有一条规则（分数色），且这些类名只出现在 `script-board.js`——编辑器语境
-      由渲染器按 `mode` 决定不写它们（烟测 `M7-21m` 钉"同一节点在编辑器语境下零 st-* 类"）；
-    - 不新增图片资源：图标是内联 SVG，不是 `<img>` / `background-image`。
-    """
-    button = _css_rule(".script-node-button")
-    width = re.search(r"width:\s*(\d+)px", button)
-    height = re.search(r"height:\s*(\d+)px", button)
-    assert width is not None and height is not None, f"节点按钮要有明确的 64×64：{button}"
-    assert int(width.group(1)) == int(height.group(1)) == 64, (
-        f"节点统一 64×64（65,536 px²），实得 {width.group(1)}×{height.group(1)}"
-    )
-    assert int(width.group(1)) ** 2 == 4096, "64×64 = 4,096 px²（票面的 65,536 是算错的面积）"
-
-    title = _css_rule(".script-node-title")
-    assert re.search(r"position:\s*absolute", title), f"标题要能定位在节点上方：{title}"
-
-    boss = _css_rule(".script-icon-boss")
-    color = re.search(r"color:\s*#([0-9a-fA-F]{6})", boss)
-    assert color is not None, f"Boss 图标要自己写死颜色：{boss}"
-    red, green, blue = (int(color.group(1)[at : at + 2], 16) for at in (0, 2, 4))
-    assert red > 140 and red > green + 60 and red > blue + 60, (
-        f"Boss = 红色感叹号（实得 #{color.group(1)}）"
-    )
-
-    renderer = _BOARD_JS.read_text(encoding="utf-8")
-    for status in ("current", "available", "completed", "closed", "blocked"):
-        assert _css_rule(f".script-node-button.st-{status}"), (
-            f"状态色缺规则：.script-node-button.st-{status}"
-        )
-        assert f'key: "{status}"' in renderer, (
-            f"状态 {status} 必须由棋盘渲染器的状态派生给出（唯一的类名来源）"
-        )
-    # 状态类只有一个出口：渲染器里那一处模板串。别的脚本再拼一个 `st-` 就会在这里变红。
-    emitters = [
-        path.name
-        for path in sorted(STATIC_DIR.glob("*.js"))
-        if re.search(r"[`\"']st-", path.read_text(encoding="utf-8"))
-    ]
-    assert emitters == ["script-board.js"], (
-        f"状态类只该由棋盘渲染器拼（实得 {emitters}）"
-    )
-    assert renderer.count("`st-${state.key}`") == 1, (
-        "状态类的唯一出口是 `st-${state.key}`（一处）"
-    )
-    assert 'mode === "editor"' in renderer, (
-        "渲染器必须按 mode 决定画不画状态色（编辑器语境不画）"
-    )
-    assert "<svg" in renderer and "<img" not in renderer, (
-        "六种图标用内联 SVG，不新增图片资源（无 <img>）"
-    )
-    assert "createElementNS" not in renderer, (
-        "图标走 innerHTML 的内联 SVG（经典脚本 + 垫片可跑），不手写命名空间"
     )
 
 
@@ -11110,131 +9421,6 @@ _BOARD_HUD_IDS = (
 """棋盘页两栏与只读 HUD 的挂载点（票 05 的目标形状 / spec A7）。"""
 
 
-def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
-    """票 05 / spec A7：左棋盘**自伸缩** + 右 HUD **固定 300dsu**（不是弹性宽度、不读视口）。
-
-    四条机械判据：
-
-    1. 两栏是**同一个 flex 行**里的兄弟：`.board-body { display: flex }`（不是 column），
-       先 `#script-board-main`（弹性）后 `#script-hud`（定宽）；
-    2. HUD 的宽是字面 `flex: 0 0 calc(390 * var(--dsu))`（2026-12-02 剧本棋盘 UI 专项：
-       出战 2×2 要放下，300 不够）——判据落在规则体上，不是"某个类存在"；
-       且 HUD 的各行 / 各格用固定高度，**没有随背包 / 遗物数量变的百分比高度**；
-    3. 棋盘 stage **填满**容器（`height: 100%`）：一屏 8 列、节点不缩放，放不下靠**纸内拖拽**；
-    4. 棋盘区**不再滚**：`.design-canvas .board-stage-scroll` 是 `overflow: hidden`，
-       且**不**在滚动区表里（滚动退役，表与 CSS 必须一致）；
-    5. 渲染器只在棋盘语境走 `compact`（编辑器默认逐字节不变）。
-    """
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    builder = _TreeBuilder()
-    builder.feed(html)
-    builder.close()
-
-    board_view = _element(builder.root, element_id="view-script-board")
-    assert board_view is not None, 'index.html 里找不到 <main id="view-script-board">'
-    body = _element(board_view, class_name="board-body")
-    assert body is not None, "棋盘页正文必须是 `.board-body` 这一行（左棋盘 + 右 HUD）"
-    columns = [
-        child["attrs"].get("id") or ""
-        for child in body["children"]
-        if child["tag"] in {"section", "div", "aside"}
-    ]
-    assert columns == ["script-board-main", "script-hud"], (
-        "正文一行两栏的次序 = 左手卷舞台（弹性）+ 右战备栏（定宽），实得 "
-        f"{columns}"
-    )
-    for needle in _BOARD_HUD_IDS:
-        assert f'id="{needle}"' in html, f"棋盘 / HUD 少了挂载点：{needle}"
-    assert _element(body, element_id="script-hud-actions") is not None, (
-        "HUD 的动作区必须是两栏里的静态挂载点（背包键由它按 `pending` 挂 / 摘）"
-    )
-
-    body_rule = _css_rule(".design-canvas .board-body")
-    assert re.search(r"display:\s*flex", body_rule), (
-        f"两栏必须是同一 flex 行：{body_rule}"
-    )
-    assert not re.search(r"flex-direction:\s*column", body_rule), (
-        f"两栏不是上下堆：内容是行，不是列：{body_rule}"
-    )
-    main_rule = _css_rule(".design-canvas .board-scene")
-    assert re.search(r"flex:\s*1 1 auto", main_rule), (
-        f"手卷舞台是弹性栏（战备栏定宽、地图吃剩下的宽）：{main_rule}"
-    )
-    hud_rule = _css_rule(".design-canvas .board-rail")
-    assert re.search(r"flex:\s*0 0 calc\(390 \* var\(--dsu\)\)", hud_rule), (
-        f"战备栏的宽必须是字面 390dsu（不是弹性宽度）：{hud_rule}"
-    )
-    assert not re.search(r"flex:\s*1", hud_rule), f"HUD 不许吃剩余宽度：{hud_rule}"
-    assert not _VH_VW_GEOMETRY.search(hud_rule), f"HUD 的几何不许读视口：{hud_rule}"
-
-    # HUD 的每一行 / 每一格都是固定高度：数量只改格里的字，不改版式。
-    for selector, rule_body in _css_rules():
-        if "hud" not in selector:
-            continue
-        for declaration in rule_body.split(";"):
-            if ":" not in declaration:
-                continue
-            prop, value = declaration.split(":", 1)
-            if "height" not in prop.strip():
-                continue
-            assert "%" not in value, (
-                f"HUD 里不许有随数量变的百分比高度（`{prop.strip()}:{value.strip()}`，"
-                f"选择器：{selector}）"
-            )
-            assert value.strip() != "auto", (
-                f"HUD 的行高不许交给内容（`{prop.strip()}:auto`，选择器：{selector}）"
-            )
-    for selector in (".design-canvas .hud-equip", ".design-canvas .hud-relics"):
-        rule_body = _css_rule(selector)
-        assert re.search(r"grid-auto-rows:\s*calc\(", rule_body), (
-            f"固定格数的网格必须写死行高（`grid-auto-rows`）：{selector} → {rule_body}"
-        )
-
-    stage_rule = _css_rule(".design-canvas .board-scene > .script-board-stage")
-    assert not _VH_VW_GEOMETRY.search(stage_rule), (
-        f"stage 的高度不许读视口单位（不是 16:9 / 视口比例）：{stage_rule}"
-    )
-    assert re.search(r"position:\s*absolute", stage_rule) and re.search(r"inset:\s*0", stage_rule), (
-        "stage 绝对铺满手卷舞台（照原型 `.map-stage { position:absolute; inset:0 }`）："
-        f"{stage_rule}"
-    )
-    board_js = _BOARD_JS.read_text(encoding="utf-8")
-    assert "script-board-stage" in board_js, "stage 的落点由棋盘脚本管（没有第二个宿主）"
-    assert "SCRIPT_COMPACT_ICON = 36" in board_js and "SCRIPT_COMPACT_COLS = 8" in board_js, (
-        "compact 的两个定值（36 图标 / 一屏 8 列）必须是具名常量"
-    )
-    assert "compact: true" in board_js, "只有棋盘语境给渲染器传 compact（编辑器默认不变）"
-
-    scroll_rule = _css_rule(".script-board-scroll")
-    assert re.search(r"width:\s*114%", scroll_rule) and re.search(r"left:\s*-7%", scroll_rule), (
-        f"纸比棋盘区宽 14%（照原型 `.map-scroll`）；平移靠纸内拖拽：{scroll_rule}"
-    )
-    assert ".design-canvas .board-stage-scroll" not in _SCROLL_CONTAINERS, (
-        "滚动已退役的棋盘区**不许**留在滚动区表里（表与 CSS 必须一致）"
-    )
-    assert ".board-stage-scroll" not in html, (
-        "滚动区那层壳已经退役（纸本身铺满舞台），DOM 里不许再出现"
-    )
-
-
-def test_the_board_stage_never_takes_an_inline_height() -> None:
-    """2026-12-02 实机 bug 的根治：stage 的高度只由 CSS 给（绝对铺满手卷舞台）。
-
-    旧版在空档分支写内联 `height: 0px`、画棋盘时再清掉——那对组合在 flex 链上能把整块
-    棋盘压成 0（实机整块棋盘不可见；烟测垫片没有布局引擎，量不出来）。现在改为
-    `.board-scene > .script-board-stage { position: absolute; inset: 0 }`，JS **一个**内联
-    高度都不写：这条判据钉住"不会再有人把高度写回 JS"。
-    """
-    board = _BOARD_JS.read_text(encoding="utf-8")
-    render = _function_source(board, "scriptBoardRender")
-    clear = _function_source(board, "scriptBoardSync")
-    assert "stage.style.height" not in render, "画棋盘时不许写内联 stage 高度（高度归 CSS）"
-    assert "stage.style.height" not in clear, "收棋盘时也不许写内联 stage 高度"
-    assert '0px' not in render.split("scriptBoardRender")[0], (
-        "渲染入口里不许再有 `0px` 那条旧的收高写法"
-    )
-
-
 def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() -> None:
     """整备面住在**面板窗的挂载区**（票 05 改的**唯一**前提）：24 格 = **4×6**、遗物栏 ≤6、铜钱 HUD。
 
@@ -11300,7 +9486,6 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         'scriptNode("span", "script-slot-badge", equipped ? "出战" : "")',
     ):
         assert needle in source, f"整备面的机械常量 / 出战徽标写法变了：{needle}"
-
 
 
 _BOARD_OVERRIDE_PROBE = r"""
@@ -11574,29 +9759,6 @@ def test_the_settle_dialogs_share_the_ticket_20_modal_shell() -> None:
     )
 
 
-def test_the_panel_window_sizes_are_literal_design_units() -> None:
-    """面板窗三档是**字面常量**：宽高写死、不随内容变（spec A2 / 票 02 §2）。
-
-    验收口径是「同档多扇窗尺寸相同」——所以判据必须落在 CSS 规则体里的两条字面算式上，
-    不能靠"某个类存在"或全文搜索。`#script-confirm` 仍是**一份**壳（升级而不是新造）。
-    """
-    for size, (width, height) in _PANEL_WINDOW_SIZES.items():
-        body = _css_rule(f'.pw[data-size="{size}"]')
-        assert re.search(rf"width:\s*calc\({width} \* var\(--dsu\)\)", body), (
-            f"`.pw[data-size=\"{size}\"]` 的宽必须是字面 {width} dsu，实际：{body}"
-        )
-        assert re.search(rf"height:\s*calc\({height} \* var\(--dsu\)\)", body), (
-            f"`.pw[data-size=\"{size}\"]` 的高必须是字面 {height} dsu，实际：{body}"
-        )
-        assert "max-width" not in body and "max-height" not in body, (
-            f"窗的尺寸不许随内容伸缩（不许 max-*）：{body}"
-        )
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    assert html.count('id="script-confirm"') == 1, (
-        "整个面板窗家族只有一份壳（`#script-confirm`）；三档是同一个壳上的 `data-size`"
-    )
-
-
 def test_the_panel_window_close_key_is_only_for_dismissible_windows() -> None:
     """关闭键只画在**允许关**的窗上（票 10 / review 修复 C）。
 
@@ -11677,199 +9839,6 @@ def test_the_panel_window_close_key_is_only_for_dismissible_windows() -> None:
     assert "dismissible" not in open_lobby, (
         "开局页三扇窗是**可关**的，走 `panelOpen` 的缺省（不传 = 可关）；"
         f"别在这里和缺省反向：{open_lobby}"
-    )
-
-
-def test_the_hero_detail_window_is_the_only_widened_modal() -> None:
-    """hero-portraits 票 05（spec §2 目标 3 / §3 硬约束 9 / 裁决 §7③）：
-
-    「右键详情」= **1100×570 dsu** 的窗，而且**只有这一扇**加宽。判据分四段：
-
-    1. `#t-modal .modal-window` 写死字面 dsu 宽高 + `max-height: none`——570 的窗装不进
-       `.modal` 的百分比舞台区（`.modal` 是 `top: 6.2% / bottom: 27.5%`、`padding: 2% 4%`
-       ⇒ 内容盒只有 532.7 dsu 高，`max-height: 96%` 再把它夹到 511）；
-    2. **这扇窗**的底沿钉在底栏高（265 dsu）上：`27.5%` 是底栏 27.5% 时期的数（= 247.5 dsu），
-       照它居中会把 570 高的窗压进底栏。询问弹窗 / 弃牌堆 / 化身窗**不吃**这条覆盖；
-    3. `.modal-window` 的基础规则仍是 `min(680px, 66%)` + `max-height: 96%`（其余窗一个数不动）；
-    4. `.pw` 三档 = `_PANEL_WINDOW_SIZES` 的三个字面数，一个字不动（本票**不许**动那个常量）。
-    """
-    window = _css_rule("#t-modal .modal-window")
-    assert re.search(r"width:\s*calc\(1100 \* var\(--dsu\)\)", window), (
-        f"详情窗宽必须是字面 1100 dsu（裁决 §7③ 的 D3 版式），实际：{window}"
-    )
-    assert re.search(r"height:\s*calc\(570 \* var\(--dsu\)\)", window), (
-        f"详情窗高必须是字面 570 dsu（立绘满高的预算），实际：{window}"
-    )
-    assert re.search(r"max-height:\s*none", window), (
-        f"`max-height: 96%` 会把 570 的窗夹到 511（.modal 的内容盒只有 532.7 dsu）：{window}"
-    )
-
-    # 2. 锚定：底沿 = 底栏高，两个数同源（`.table-bottom` 的 flex 基准）。
-    modal = _css_rule("#t-modal")
-    anchor = re.search(r"bottom:\s*calc\((\d+(?:\.\d+)?) \* var\(--dsu\)\)", modal)
-    bar = re.search(r"flex:\s*0 0 calc\((\d+(?:\.\d+)?) \* var\(--dsu\)\)", _css_rule(".table-bottom"))
-    assert anchor is not None and bar is not None, (
-        f"详情窗的底沿与底栏高都要写成 dsu 算式：modal={modal} bar={bar and bar.group(0)}"
-    )
-    assert anchor.group(1) == bar.group(1) == "291", (
-        f"详情窗的底沿必须正好落在底栏上沿（{bar.group(1)} dsu），实际：{modal}"
-    )
-    assert "27.5%" not in modal, (
-        f"27.5% 是底栏 27.5% 时期的数（= 247.5 dsu，比 265 少 17.5）：这扇窗不许再吃它：{modal}"
-    )
-    assert re.search(r"padding:\s*0", modal), (
-        f"`.modal` 的 `padding: 2% 4%` 是按百分比算的（上下各 32 dsu）——570 的窗要整块可用：{modal}"
-    )
-
-    # 3. 其余窗一个数不动（询问弹窗 / 弃牌堆 / 化身窗都吃基础 `.modal-window`）。
-    base = _css_rule(".modal-window")
-    assert re.search(r"width:\s*min\(680px, 66%\)", base), (
-        f"基础窗宽仍是 min(680px, 66%)（只有 #t-modal 加宽）：{base}"
-    )
-    assert re.search(r"max-height:\s*96%", base), f"基础窗高上限仍是 96%：{base}"
-    dialog = _css_rule(".dialog-window")
-    # 2026-11-30：卡面 88 → 114 之后，排列 5 张满卡面在 1920 宽要 5×136.8 + 70 = 754px，
-    # 旧的 680 装不下 ⇒ 询问弹窗上限 680 → 780、66% → 72%（只有它变，基础窗仍是 680/66%）。
-    assert re.search(r"width:\s*min\(780px, 72%\)", dialog), (
-        f"询问弹窗宽度必须容得下 5 张 114 满卡面：{dialog}"
-    )
-    for other in (".discard-backdrop", ".pindian-popup"):
-        assert not re.search(r"#t-modal", _css_rule(other)), (
-            f"{other} 不许被本票的详情窗几何污染：{_css_rule(other)}"
-        )
-
-    # 4. 面板窗 S / M / L 三档一个字不动（P 是 M7 打磨批后续新增的第四档：选择技能的候选窗）。
-    assert {size: _PANEL_WINDOW_SIZES[size] for size in ("S", "M", "L")} == {
-        "S": (480, 300), "M": (800, 560), "L": (1180, 700),
-    }, "`_PANEL_WINDOW_SIZES` 的 S / M / L 是本票的**禁改项**（票面判据）：详情窗不走这三档"
-    assert _PANEL_WINDOW_SIZES.get("P") == (480, 380), (
-        "P 档仍是 480×380（M7 打磨批的旧档；选卡已改用 R）"
-    )
-    assert _PANEL_WINDOW_SIZES.get("R") == (640, 392), (
-        "R 档 = 选卡窗（2026-12-02：640×392，3 张横排）"
-    )
-    for size in _PANEL_WINDOW_SIZES:
-        body = _css_rule(f'.pw[data-size="{size}"]')
-        assert "1100" not in body and "570" not in body, (
-            f".pw[data-size=\"{size}\"] 不许跟着详情窗改：{body}"
-        )
-
-
-def test_the_hero_detail_body_is_a_text_column_beside_a_full_height_portrait() -> None:
-    """hero-portraits 票 05（裁决 §7③ D3「左文右图」/ spec §3.9）：
-
-    正文两栏，**文字在左、立绘在右**，立绘满高不滚：
-
-    1. `.hero-detail` 是列（两栏在上、作者页脚在下），`.detail-columns` 是行（文左图右）；
-    2. `.detail-text` 是**唯一**滚动容器（`overflow-y: auto` + `scrollbar-gutter: stable` +
-       `min-width/min-height: 0`），且立绘**不在**它里面——"文字栏自己滚、立绘不动"是结构判据；
-    3. `.detail-portrait` `flex: 0 0 auto` + `height: 100%` + `aspect-ratio: 530 / 750`
-       （宽由高反推，不写死像素宽）；图 `object-fit: cover` 在 0.707 的框里等于不裁；
-    4. 空位只换底纹（`[data-empty="1"]` 禁声明几何属性）——有图 / 无图两局版式不跳；
-    5. `#t-modal .modal-body` 不再自己滚（`overflow: hidden` + `padding: 0`），但 `.modal-body`
-       的登记项**保留**（弃牌堆正文仍靠它滚），新的滚动区 `.detail-text` 进 `_SCROLL_CONTAINERS`。
-    """
-    root = _css_rule(".hero-detail")
-    assert re.search(r"display:\s*flex", root) and re.search(r"flex-direction:\s*column", root), (
-        f"`.hero-detail` 是列：两栏一行在上、作者页脚在下：{root}"
-    )
-    assert re.search(r"height:\s*100%", root), f"两栏要吃掉正文槽的整个高度：{root}"
-
-    columns = _css_rule(".hero-detail .detail-columns")
-    assert re.search(r"display:\s*flex", columns) and re.search(r"flex-direction:\s*row", columns), (
-        f"两栏是行：左文右图（DOM 次序 = 视觉次序）：{columns}"
-    )
-    assert re.search(r"flex:\s*1 1 auto", columns) and re.search(r"min-height:\s*0", columns), (
-        f"两栏吃正文槽剩余高度，且能缩到比内容矮（否则文字栏永远不滚）：{columns}"
-    )
-    assert re.search(r"flex-direction:\s*row(?!-reverse)", columns), (
-        f"不许用 `row-reverse` 把视觉次序藏进 CSS：判据要读得到「文左图右」：{columns}"
-    )
-
-    text = _css_rule(".hero-detail .detail-text")
-    assert re.search(r"overflow-y:\s*auto", text), f"文字栏是滚动容器：{text}"
-    assert re.search(r"scrollbar-gutter:\s*stable", text), (
-        f"滚动条常驻留位（裁决 §7③：滚动条出现在右栏内缘、立绘不动）：{text}"
-    )
-    for declaration in (r"flex:\s*1 1 auto", r"min-width:\s*0", r"min-height:\s*0"):
-        assert re.search(declaration, text), (
-            f"文字栏必须能缩（否则长描述把立绘挤出窗）：缺 {declaration}：{text}"
-        )
-
-    portrait = _css_rule(".hero-detail .detail-portrait")
-    assert re.search(r"flex:\s*0 0 auto", portrait), (
-        f"立绘不参与伸缩（裁决 §7③ / 票面：`flex: 0 0 auto`）：{portrait}"
-    )
-    assert re.search(r"height:\s*100%", portrait), f"立绘满高（570 的正文槽）：{portrait}"
-    assert re.search(r"aspect-ratio:\s*530\s*/\s*750", portrait), (
-        f"宽由高 × 530/750 反推（`aspect-ratio`），不写死像素宽：{portrait}"
-    )
-    assert not re.search(r"(?<![-\w])width:", portrait), (
-        f"立绘盒不许写死宽（宽只能由 aspect-ratio 反推）：{portrait}"
-    )
-    assert not re.search(r"overflow-y", portrait), "立绘不滚（滚的是文字栏）"
-    img = _css_rule(".hero-detail .detail-portrait img")
-    for declaration in (r"object-fit:\s*cover", r"position:\s*absolute", r"inset:\s*0",
-                        r"width:\s*100%", r"height:\s*100%"):
-        assert re.search(declaration, img), (
-            f"立绘铺满盒子（0.707 的框里 cover 等于不裁）：缺 {declaration}：{img}"
-        )
-    empty = _css_rule('.hero-detail .detail-portrait[data-empty="1"]')
-    for prop in ("width", "height", "aspect-ratio", "flex", "min-width", "min-height"):
-        assert not re.search(rf"(?<![-\w]){prop}\s*:", empty), (
-            f"空位只换底纹、禁声明几何属性（有图 / 无图两局版式不跳）：{prop} 出现在 {empty}"
-        )
-
-    # 4. 正文槽不再自己滚（文字栏才是），但 `.modal-body` 的登记项保留（弃牌堆正文仍靠它）。
-    body = _css_rule("#t-modal .modal-body")
-    assert re.search(r"overflow:\s*hidden", body), (
-        f"详情窗的正文槽不滚（否则两层滚动、立绘那张也跟着动）：{body}"
-    )
-    assert re.search(r"padding:\s*0", body), f"正文槽的内边距交给两栏自己给：{body}"
-    assert ".modal-body" in _SCROLL_CONTAINERS, (
-        "`.modal-body` 仍是登记项（弃牌堆正文槽用它滚）——本票只让详情窗覆盖 overflow"
-    )
-    assert ".hero-detail .detail-text" in _SCROLL_CONTAINERS, (
-        "新增滚动区必须登记（spec §3.9：未登记即红）"
-    )
-
-    # 5. 作者页脚：`.hero-detail` 的最下方（两栏之后），与首页同一条 `.author-foot`。
-    foot = _css_rule(".hero-detail .author-foot")
-    assert re.search(r"flex:\s*0 0 auto", foot), f"页脚不参与伸缩：{foot}"
-    assert re.search(r"border-top", foot), f"页脚上方一条虚线（与首页同一外观）：{foot}"
-
-    # 6. JS 结构：两栏由 hero-detail.js 造，立绘走**唯一**的立绘渲染口（不另造 img）。
-    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
-    render = _function_source(detail_js, "renderHeroDetailBody")
-    assert "detail-columns" in render and "detail-text" in render and "detail-portrait" in render, (
-        f"正文两栏由 `renderHeroDetailBody` 一处落：{render}"
-    )
-    assert 'fillPortraitBox(' in render, (
-        "立绘复用 `core.js:fillPortraitBox`（有图 / 空位同一份实现，票 03 立的唯一口）"
-    )
-    assert 'createElement("img")' not in detail_js, "详情不另造 img（空位就没请求）"
-    order = [
-        render.index("detail-text"),
-        render.index("detail-portrait"),
-        render.index("author-foot"),
-    ]
-    assert order == sorted(order), (
-        f"DOM 次序 = 文字栏 → 立绘 → 作者页脚（页脚是 `.hero-detail` 的最后一个节点）：{order}"
-    )
-    assert 'portraitEntryFor(' in render, (
-        "作者页脚按座位的显示名称查 `state.portraits`（不另建索引、不改投影层）"
-    )
-    # 7. spec §3.8：作者文件缺**或空白** ⇒ 零节点。静态半边由 `if (author)` 这条守卫钉住
-    #    （缺条目 / 空串两条运行时判据在烟测 HP5-06 / HP5-06b）；`.author-foot` 只许在守卫里造。
-    guard = re.search(r"if \(author\) \{(?P<body>.*?)\n  \}", render, re.S)
-    assert guard is not None, (
-        f"页脚必须由 `if (author)` 守住（空串 ⇒ 一个节点都不建）：{render[-500:]}"
-    )
-    assert 'className = "author-foot"' in guard.group("body"), (
-        f"`.author-foot` 只能建在 `if (author)` 里面：{guard.group('body')}"
-    )
-    assert render.count("author-foot") == 1, (
-        "`author-foot` 全函数只出现一次（守卫外不许另建页脚）"
     )
 
 
@@ -12008,91 +9977,6 @@ _CANVAS_VIEW_IDS = (
 
 _VH_VW_GEOMETRY = re.compile(r"\b(?:vh|vw)\b")
 """几何属性里不许出现的视口单位（`line-height` 不在此列）。"""
-
-
-def test_the_design_canvas_views_avoid_viewport_heights() -> None:
-    """三个 page view 是 16:9 设计画布，画布内的几何只读 dsu / cqw / 壳内百分比（spec A1 / A4）。
-
-    今天的三个 view 是流式文档（`.page-topbar: 6.2vh`、`.page-body` 居中 1180），窗口一换比例
-    就重排版。判据分三段：
-
-    1. 壳本身交出 16:9（`aspect-ratio`）、按**壳宽**算的 `--dsu`（`container-type: inline-size`
-       + `100cqw`）与 `overflow: hidden`；壳的宽度公式是整个判据里**唯一允许**读视口宽高的地方
-       （与 `.table-shell` 同姿态：16:9 壳本质就是视口的一个函数）；
-    2. 只有开局 / 棋盘 / 编辑器挂这个类；回放页与牌桌页不挂（回放页整体不动，R8）；
-    3. 画布作用域内的几何规则（宽 / 高 / min-max / inset / top-right-bottom-left / flex）
-       一律不许出现 `vh` / `vw`，正文区必须是弹性区（`flex:1 1 auto; min-height:0; max-width:none`）。
-    """
-    shell = _css_rule(".design-canvas")
-    assert re.search(r"width:\s*min\(100vw, calc\(100vh \* 16 / 9\)\)", shell), (
-        f"设计画布必须是吃满视口的 16:9 壳（与牌桌壳同一条宽度公式）：{shell}"
-    )
-    for needle in (
-        "aspect-ratio: 16 / 9",
-        "container-type: inline-size",
-        "--dsu: calc(100cqw / 1600)",
-        "overflow: hidden",
-        "display: flex",
-        "flex-direction: column",
-    ):
-        assert needle in shell, f"设计画布规则体缺件 `{needle}`：{shell}"
-
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    for view in _CANVAS_VIEW_IDS:
-        tag = re.search(rf'<main[^>]*\bid="{view}"[^>]*>', html)
-        assert tag is not None, f"index.html 里找不到 <main id=\"{view}\">"
-        assert "design-canvas" in tag.group(0), (
-            f"`#{view}` 必须挂设计画布类（opt-in 的类，不能挂在 `.page-view` 上）：{tag.group(0)}"
-        )
-    for view in ("view-table", "view-replay"):
-        tag = re.search(rf'<main[^>]*\bid="{view}"[^>]*>', html)
-        assert tag is not None, f"index.html 里找不到 <main id=\"{view}\">"
-        assert "design-canvas" not in tag.group(0), (
-            f"`#{view}` 不吃设计画布（牌桌页有自己 16:9 的壳、回放页继续吃流式口径，R8）"
-        )
-
-    # 顶栏从 6.2vh 改成 dsu；`min-height` 必须一并覆盖，否则 6.2vh 会在高视口下偷偷赢。
-    # 乘法顺序是 `var(--dsu) * 56`：`calc(56 * var(--dsu))` 这个字面量归烟测 U1-02c3 的
-    # 「0.63 版 56×79 卡面覆盖已删」全文判据所有（同值不同物，别让两条判据互相踩）。
-    topbar = _css_rule(".design-canvas .page-topbar")
-    assert re.search(r"height:\s*calc\(var\(--dsu\) \* 56\)", topbar), (
-        f"画布内顶栏 = 56 dsu（原型 `.topbar`）：{topbar}"
-    )
-    assert re.search(r"min-height:\s*0(?![.\d])", topbar), (
-        f"画布内顶栏的 min-height 必须被 dsu 口径覆盖（原来是 6.2vh）：{topbar}"
-    )
-    body_rule = _css_rule(".design-canvas .page-body")
-    for needle in ("flex: 1 1 auto", "min-height: 0", "max-width: none"):
-        assert needle in body_rule, (
-            f"`.page-body` 在画布里是弹性正文区（不再居中 1180px）：缺 `{needle}`：{body_rule}"
-        )
-
-    scanned = 0
-    for selector, body in _css_rules():
-        if selector == ".design-canvas":
-            continue  # 壳的宽度公式要读视口（见 docstring 第 1 条），只此一处豁免。
-        if ".design-canvas" not in selector and not any(
-            view in selector for view in _CANVAS_VIEW_IDS
-        ):
-            continue
-        scanned += 1
-        for declaration in body.split(";"):
-            if ":" not in declaration:
-                continue
-            prop, value = declaration.split(":", 1)
-            if prop.strip() not in {
-                "width", "height", "min-width", "min-height", "max-width", "max-height",
-                "inset", "top", "bottom", "left", "right", "flex", "flex-basis",
-            }:
-                continue
-            assert not _VH_VW_GEOMETRY.search(value), (
-                f"画布内的几何规则不许读视口单位（`{prop.strip()}:{value}`）——"
-                f"版式要相对壳宽，选择器：{selector}"
-            )
-    assert scanned >= 2, (
-        "画布作用域里至少要能看到顶栏与正文两条几何规则（否则这条判据形同虚设）"
-    )
-
 
 
 def test_the_boss_lose_four_is_automatic_and_has_no_confirmation() -> None:
@@ -12441,42 +10325,6 @@ def test_the_script_editor_view_sits_after_the_replay_view() -> None:
     )
 
 
-def test_the_editor_validation_panel_is_red_and_the_shared_delete_has_a_second_button() -> None:
-    """票 25 / D30 的三条硬判据：
-
-    1. 校验面板逐条红字（`.script-editor-error` 自己一条规则、颜色是红系），条目带 `loc`；
-    2. 删**共享被引用**实体的确认框有引用点列表 + 那句悬空警告 + 「取消」/「仍然删除」
-       ——第二个按钮必须存在（不许只有「知道了」）；
-    3. 删**归属**项（大节 / 节点）不出现"还被引用所以不能删"：节点提示连带删几条连线，
-       大节直接从剧本的 `layers` 里摘掉。
-    """
-    error_rule = _css_rule(".script-editor-error")
-    color = re.search(r"color:\s*#([0-9a-fA-F]{6})", error_rule)
-    assert color is not None, f"校验面板的条目要自己写死颜色（红字不静默）：{error_rule}"
-    red, green, blue = (int(color.group(1)[at : at + 2], 16) for at in (0, 2, 4))
-    assert red > 120 and red > green + 40 and red > blue + 40, (
-        f"校验面板必须是红字（实得 #{color.group(1)}）"
-    )
-    assert re.search(r"font-weight:\s*(?:600|700|bold)", error_rule), (
-        f"红字要够重（坏库不静默）：{error_rule}"
-    )
-
-    editor = _EDITOR_JS.read_text(encoding="utf-8")
-    for needle, label in (
-        ("仍然删除", "共享引用删除的第二个按钮"),
-        ("取消", "共享引用删除的取消按钮"),
-        ("继续删除会让它们悬空（校验面板标红）", "D30 的悬空警告原话"),
-        ("连带删掉", "删节点的连线提示"),
-        ("script_library", "校验面板的 LoadError 规则 id 原样显示"),
-        ("loc", "校验条目的字段位置（loc）"),
-    ):
-        assert needle in editor, f"{label}缺字：{needle}"
-    for forbidden in ("还被引用所以不能删", "不能删除"):
-        assert forbidden not in editor, (
-            "归属项删除不许出现「拒绝」（D30 推翻了票 03 §9 的旧口径）"
-        )
-
-
 def test_the_editor_smoke_library_is_a_valid_script_library() -> None:
     """烟测的编辑器进料先过**真**库校验器：红要在断言上，不在 400 上。
 
@@ -12552,97 +10400,6 @@ def _skill_tip_source() -> str:
         "票 06 的浮层必须是单独一份脚本 `tools/sgs_web/static/skill-tip.js`（票面 Touches）"
     )
     return _SKILL_TIP_JS.read_text(encoding="utf-8")
-
-
-def test_the_skill_tip_is_one_delegated_overlay() -> None:
-    """一层全局浮层 + **一组** document 监听（票面「一次委托」）。
-
-    判据分五段，全部是可核的机械事实：
-
-    1. 脚本在清单里、且晚于整备面（它读目录行）/早于 `main.js`；
-    2. `index.html` 里浮层层**只有一个**节点（`id="skilltip"`），住在所有 `<main>` 之外、
-       `hidden` + `aria-hidden="true"`，里面没有静态子节点（内容全由 JS 按载荷填，避免
-       第二份静态文案）；
-    3. `skill-tip.js` 里 `addEventListener` **恰好三条**，都是 document 级
-       （mouseover / mousemove / mouseout）；没有 `mouseenter` / `mouseleave`（逐节点监听
-       那一套），宿主靠 `closest("[data-skill]")` 找；
-    4. 宿主侧两文件（整备面 / 棋盘）里没有浮层的 hover 入口——只有收起的 `skillTipHide`；
-    5. CSS：`pointer-events: none`（不吃鼠标）、`position: fixed`、`--dsu` 自带、
-       宽 340dsu、`z-index` 高于面板窗。
-    """
-    srcs = _script_srcs()
-    assert "skill-tip.js" in srcs, f"skill-tip.js 不在 index.html 的脚本清单里：{srcs}"
-    at = srcs.index("skill-tip.js")
-    assert srcs.index("script-loadout.js") < at < srcs.index("main.js"), (
-        "浮层要读目录行（`script-loadout.js` 之后），仍由 `main.js` 收尾"
-    )
-
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    assert html.count('id="skilltip"') == 1, "浮层层只有一个节点（一层，不每个宿主一份）"
-    tip_at = html.index('id="skilltip"')
-    assert tip_at > html.rindex("</main>"), "浮层住在所有 `<main>` 之外（与面板窗同一个姿势）"
-    tag_end = html.index(">", tip_at)
-    tag = html[tip_at:tag_end]
-    assert "hidden" in tag and 'aria-hidden="true"' in tag, f"浮层的静态属性：{tag}"
-    builder = _TreeBuilder()
-    builder.feed(html)
-    builder.close()
-    tip_element = _element(builder.root, element_id="skilltip")
-    assert tip_element is not None, "index.html 里找不到浮层节点 `#skilltip`"
-    assert tip_element["children"] == [], (
-        "浮层里不放静态子节点：内容全部按载荷填（不许抄第二份文案）"
-    )
-    shell = html[tip_at:html.index("<script", tip_at)]
-    assert "<svg" not in shell and "<img" not in shell, (
-        "浮层不用 svg / img（静态标签白名单：M7-21b / M7-25b 会扫到这一段）"
-    )
-
-    source = _skill_tip_source()
-    listeners = re.findall(r'addEventListener\("([\w-]+)"', source)
-    assert sorted(listeners) == ["mousemove", "mouseout", "mouseover"], (
-        "浮层只挂**一组** document 级监听（mouseover / mousemove / mouseout）："
-        f"{listeners}"
-    )
-    assert source.count("addEventListener(") == 3, (
-        "多出来的监听就是逐节点那一套的苗头（票面：一次委托）"
-    )
-    assert source.count("document.addEventListener(") == 3, (
-        "三条都挂在 document 上（委托，不挂宿主）"
-    )
-    for per_host in ("mouseenter", "mouseleave"):
-        assert not re.search(rf'addEventListener\("{per_host}"', source), (
-            f"不许用 {per_host}（逐节点监听：行数一多就是 O(n) 个监听）"
-        )
-    assert 'closest("[data-skill]")' in source, "宿主靠 `closest(\"[data-skill]\")` 找"
-    assert 'closest(".pw")' in source, "窗内宿主靠 `closest(\".pw\")` 认那扇窗（贴窗边翻）"
-
-    for name in ("script-loadout.js", "script-board.js"):
-        text = (STATIC_DIR / name).read_text(encoding="utf-8")
-        assert "skillTipShow(" not in text and "skillTipMove(" not in text, (
-            f"{name} 不许调浮层的 hover 入口（入口只有委托那一组监听）"
-        )
-        for line in text.splitlines():
-            if "addEventListener(\"mouse" in line:
-                assert "skillTip" not in line, (
-                    f"{name} 里不许给宿主挂逐节点的浮层监听：{line.strip()}"
-                )
-
-    tip_rule = _skill_tip_rule()
-    assert re.search(r"pointer-events:\s*none", tip_rule), (
-        f"浮层不许吃鼠标事件（spec A8 / 票面「不许做」）：{tip_rule}"
-    )
-    assert re.search(r"position:\s*fixed", tip_rule), "浮层是全局一层（fixed，不随某个滚动区）"
-    assert re.search(r"width:\s*calc\(340 \* var\(--dsu\)\)", tip_rule), (
-        f"浮层宽 340dsu（原型 `.skilltip` 同值）：{tip_rule}"
-    )
-    assert re.search(r"(?m)^\s*--dsu:", tip_rule), (
-        "浮层住在所有 `<main>` 之外 ⇒ `--dsu` 必须自带（与 `.script-confirm` 同一条公式）"
-    )
-    tip_z = re.search(r"z-index:\s*(\d+)", tip_rule)
-    window_z = re.search(r"z-index:\s*(\d+)", _css_rule(".script-confirm"))
-    assert tip_z is not None and window_z is not None and int(tip_z.group(1)) > int(window_z.group(1)), (
-        "浮层的 z-index 必须高于面板窗（票面：z-index 高于面板窗）"
-    )
 
 
 def _run_skill_tip_probe(source: str, name: str) -> dict:
@@ -13368,113 +11125,6 @@ def test_the_skill_card_is_painted_in_one_place_and_all_three_hosts_call_it() ->
     )
 
 
-def test_the_skill_card_rarity_fx_is_visibility_gated_and_only_moves_transform() -> None:
-    """传说整卡炫彩的三重护栏：可见才动、只动合成属性、该停的四处都停。
-
-    M7 打磨批后续把绘制从 `script-values.js` 抽进 `skill-card.js`（三处宿主共用），
-    判据随之钉在那一份上；不变量一条没变。
-    """
-    source = _SKILL_CARD_JS.read_text(encoding="utf-8")
-    assert "IntersectionObserver" in source, "动效要有可见性闸门"
-    assert "SKILL_CARD_FX_OBSERVERS" in source
-    assert 'classList.add("is-live")' in source, "没有 IO 时要一次性点亮（不丢静态材质）"
-
-    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    legendary = _css_rule(".skill-card.sv-rarity-legendary")
-    assert re.search(r"linear-gradient\(\s*90deg", legendary), "传说卡面要左→右的横向渐变"
-    assert "border-left-color: transparent" in legendary, "传说左边框要让位给整卡炫彩"
-    assert "90deg" in _css_rule(".skill-card.sv-rarity-rare")
-    assert "90deg" in _css_rule(".skill-card.sv-rarity-epic")
-    ring = _css_rule(".skill-card .sv-ring")
-    assert re.search(r"border:\s*calc\(2 \* var\(--dsu\)\) solid transparent", ring), (
-        "传说的 2px 虹膜环"
-    )
-
-    for name, prop in (
-        ("sv-prism-spin", "transform"),
-        ("sv-sheen-pass", "transform"),
-        ("sv-halo-breathe", "opacity"),
-    ):
-        body = _keyframes(name)
-        assert prop in body, f"{name} 只该动 {prop}"
-        for banned in ("background-position", "filter", "left:", "top:"):
-            assert banned not in body, f"{name} 不许碰 {banned}"
-
-    for gate in (
-        ".skill-card.is-live .sv-prism-spin",
-        ".skill-card.is-live .sv-sheen",
-        ".skill-card.is-live.sv-rarity-epic .sv-halo",
-    ):
-        assert gate in style, f"动效缺可见性闸门：{gate}"
-    for stop in (
-        ".skill-card.off .sv-prism-spin",
-        "#view-script-values[hidden] .sv-prism-spin",
-        "#view-script-values.locked .sv-prism-spin",
-        "#script-confirm[hidden] .sv-prism-spin",
-        "#board-window-stash[hidden] .sv-prism-spin",
-        "@media (prefers-reduced-motion: reduce)",
-    ):
-        assert stop in style, f"停效缺一条：{stop}"
-
-
-def test_the_pick_dialog_fits_three_cards_and_the_backpack_hides_the_price() -> None:
-    """用户 2026-12-01 两轮裁定（M7 打磨后续）：
-
-    ① 背包格 / HUD 出战槽不印「N 铜钱」——背包里的技能不再卖，价只留在价值表与候选行里；
-    ② 选择技能的弹窗：**固定 P 档**（480×380；**不按候选张数**调档）+ 候选**上下排**，一个
-       技能一行；每张卡的形状 / 大小 = 技能价值表那一格（宽度撑满、高度由两行文字给）；
-       3 张正好装下（不用滚轮）、1 选 1 居中、多于 3 张才在候选列表里滚。
-    """
-    source = (STATIC_DIR / "script-loadout.js").read_text(encoding="utf-8")
-    slot = _function_source(source, "scriptLoadoutSlotNode")
-    assert "price: false" in slot, "背包格不印价（`skillCardPaint(…, {price: false})`）"
-    hud_cell = _function_source(source, "scriptHudEquipCell")
-    assert "skillCardPaint(cell, row" in hud_cell and "price: false" in hud_cell, (
-        "HUD 出战槽一行一个技能、画成价值表那一格（不印价）"
-    )
-    assert "hud-etag" not in hud_cell, "「出战 N」小标签撤掉（它不属于价值表的卡面形状）"
-    hud_render = _function_source(source, "scriptHudRender")
-    assert "skillCardMountFx(equippedBox" in hud_render, "HUD 的 4 行也要装可见性闸门"
-
-    pick = _function_source(source, "scriptSettlePickDialog")
-    assert 'size: "R"' in pick, "选择技能的弹窗固定 R 档（640×392，3 张横排）"
-    assert pick.count('size: "R"') == 1 and not re.search(r"size:\s*candidates", pick), (
-        "档位不随候选张数变（固定一处字面 R）"
-    )
-    assert 'layout: "pick"' in pick, "候选面要带自己的 `data-layout`（选卡布局的唯一开关）"
-    assert 'script-pick-list' in pick and 'data-count' in pick, (
-        "候选包一层 `.script-pick-list`，张数只写进 `data-count`"
-    )
-    assert "skillCardMountFx(cards" in pick, "可见性闸门装在候选列表上（卡片是它的直接子节点）"
-
-    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    size_r = _css_rule('.pw[data-size="R"]')
-    assert re.search(r"width:\s*calc\(640 \* var\(--dsu\)\)", size_r), f"R 档宽 640dsu：{size_r}"
-    assert re.search(r"height:\s*calc\(392 \* var\(--dsu\)\)", size_r), f"R 档高 392dsu：{size_r}"
-    body = _css_rule('.pw-body[data-layout="pick"]')
-    assert "display: flex" in body and re.search(r"flex-direction:\s*row", body)
-    assert "justify-content: center" in body, "候选横向居中"
-    box = _css_rule(".script-pick-list")
-    assert re.search(r"flex-direction:\s*row", box), "多个技能横排（一张一列）"
-    assert "max-height" not in box and "overflow-y" not in box, (
-        f"横排不滚：1/2/3 张都在 R 窗里放下：{box}"
-    )
-    card = _css_rule(".script-pick-list > .script-pick")
-    assert "width:" not in card, (
-        f"卡宽交给价值表那一份卡面（不许在选卡宿主上写死宽度）：{card}"
-    )
-    assert "flex: 0 0 auto" in card, (
-        f"横排三张卡不许被 flex 压扁（实机被挤成细条）：{card}"
-    )
-    confirm = _css_rule(".script-confirm")
-    assert re.search(r"--card-w:\s*calc\(158\.8 \* var\(--dsu\)\)", confirm), (
-        f"窗里也要有卡宽 token（与价值表同一档）：{confirm}"
-    )
-    assert re.search(r"--card-h:\s*calc\(84 \* var\(--dsu\)\)", confirm), (
-        f"窗里也要有卡高 token（与价值表同一档）：{confirm}"
-    )
-
-
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
@@ -13517,7 +11167,6 @@ def _by_class(node: dict, name: str) -> list[dict]:
     return [one for one in _descendants(node) if name in (one["attrs"].get("class") or "").split()]
 
 
-
 def test_the_backpack_panel_opens_bigger_and_the_hud_equip_rows_stack() -> None:
     """用户 2026-12-01 第三轮：背包详情页放大（L 档）；HUD 出战槽 2×2（卡面同价值表）。
 
@@ -13537,139 +11186,6 @@ def test_the_backpack_panel_opens_bigger_and_the_hud_equip_rows_stack() -> None:
         f"HUD 出战槽必须 2 列（2×2）：{equip}"
     )
     assert re.search(r"grid-auto-rows:\s*calc\(", equip), "行高写死（HUD 固定几何）"
-
-def test_the_editor_right_column_is_three_tabs() -> None:
-    """spec §5 A10 / 票面「目标形状」：两栏定幅 + 右栏三页签（一次只显示一块、各自内滚）。
-
-    结构判据（`index.html`）：
-
-    - `.ed-left` / `.ed-right` 是 `.script-editor-body` 的**直接**子节点（同一个 flex 行），
-      左栏在前、右栏在后；
-    - 右栏里三个页签键的 `data-tab` 恰好是 detail / layer / valid（文案 详情 / 大节 / 校验），
-      三块 `.ed-pane` 的 `data-pane` 与之一一对应、都是页签头的**直接**后继；
-    - 初始只有一块 pane 不带 `hidden`（详情）——另外两块静态就是藏着的（互斥不靠脚本首帧）；
-    - 三块 pane 各自装着今天的挂载点：详情 = `#script-editor-form` + `#script-editor-tree`；
-      大节 = `#script-editor-layer`（网格 / 图 / 边列表都在里面）；校验 = `#script-editor-validation`
-      （`#script-editor-errors` 的逐条红字 + `loc`）。**校验确实住在页签里**——这是票面
-      「校验从表单下方搬进页签」的静态判据，原红字 / 双按钮 / loc 三条判据一条不动。
-
-    样式判据（`style.css` + 登记表）：
-
-    - `.ed-left` 的宽是字面 `flex: 0 0 calc(260 * var(--dsu))`（不随内容变），右栏 `1 1 auto`
-      且两侧 `min-height: 0`（内滚的高度前提）；
-    - 页签头固定（`flex: 0 0 calc(40 * var(--dsu))`），三块 pane 是 `flex: 1 1 auto` +
-      `min-height: 0` + `overflow-y: auto`；左栏实体列表同样是 `overflow-y: auto`；
-    - `.ed-pane` 与 `.script-editor-list` 都在票 02 的登记表里（未登记即红）；
-    - 旧的整页流式版式（`grid-template-columns: 260px` / 列表 `max-height: 42vh`）已清掉。
-    """
-    view = _editor_view()
-
-    # ---- 1. 两栏：同一条 flex 行里的直接兄弟 ----
-    body = _element(view, class_name="script-editor-body")
-    assert body is not None, "编辑器正文要有 `.script-editor-body` 这个两栏容器"
-    body_rule = _css_rule(".script-editor-body")
-    assert re.search(r"display:\s*flex", body_rule), (
-        f"两栏必须是 flex 行（不再是 grid 260px 的流式两栏）：{body_rule}"
-    )
-    assert "grid-template-columns" not in body_rule, f"旧的网格列定义要清掉：{body_rule}"
-    left = _by_class(view, "ed-left")
-    right = _by_class(view, "ed-right")
-    assert len(left) == 1 and len(right) == 1, (
-        f"左 / 右栏各只有一个：`.ed-left`={len(left)} `.ed-right`={len(right)}"
-    )
-    assert left[0]["tag"] == "section" and right[0]["tag"] == "section", (
-        "两栏沿用 `.panel` 的 section（票 25 的形状）"
-    )
-    direct = body["children"]
-    assert left[0] in direct and right[0] in direct, (
-        "`.ed-left` / `.ed-right` 必须是 `.script-editor-body` 的直接子节点（同一行两栏）"
-    )
-    assert direct.index(left[0]) < direct.index(right[0]), "左栏在前、右栏在后"
-
-    # ---- 2. 右栏三页签：键 /  pane / 初始互斥 ----
-    direct = right[0]["children"]
-    tabs = _by_class(right[0], "ed-tab")
-    assert [tab["attrs"].get("data-tab") for tab in tabs] == list(_EDITOR_TABS), (
-        f"三个页签键依次是详情 / 大节 / 校验：{[tab['attrs'] for tab in tabs]}"
-    )
-    assert all(tab["tag"] == "button" for tab in tabs), "页签键是按钮（键盘也能切）"
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    tabs_html = html[
-        html.index('class="ed-tabs"') : html.index('id="script-editor-pane-detail"')
-    ]
-    for label in ("详情", "大节", "校验"):
-        assert f">{label}</button>" in tabs_html, (
-            f"页签键的文案要是「{label}」（票面三页签）：{tabs_html}"
-        )
-    panes = _by_class(right[0], "ed-pane")
-    assert [pane["attrs"].get("data-pane") for pane in panes] == list(_EDITOR_TABS), (
-        f"三块 pane 与页签一一对应：{[pane['attrs'] for pane in panes]}"
-    )
-    assert all(pane in direct for pane in panes), (
-        "三块 pane 是右栏的直接子节点：页签头固定、只有 pane 吃剩余高度并内滚"
-    )
-    assert [direct.index(pane) for pane in panes] == list(
-        range(direct.index(panes[0]), direct.index(panes[0]) + 3)
-    ), "三块 pane 紧挨着排在页签头之后"
-    tabs_at = next(at for at, node in enumerate(direct) if "ed-tabs" in (
-        node["attrs"].get("class") or "").split())
-    assert tabs_at < direct.index(panes[0]), "页签头在三块 pane 之前（表头固定不滚）"
-
-    hidden = [pane["attrs"].get("data-pane") for pane in panes if "hidden" in pane["attrs"]]
-    assert hidden == ["layer", "valid"], (
-        f"初始只有「详情」一块可见（另两块静态带 hidden）：实得隐藏 {hidden}"
-    )
-
-    pane_ids = {
-        pane["attrs"]["data-pane"]: _subtree_ids(pane) for pane in panes
-    }
-    assert {"script-editor-form", "script-editor-tree"} <= pane_ids["detail"], (
-        f"「详情」页签 = 今天的表单 + 剧本组装树：{sorted(pane_ids['detail'])}"
-    )
-    assert {"script-editor-layer", "script-editor-graph", "script-editor-edges"} <= (
-        pane_ids["layer"]
-    ), f"「大节」页签 = 今天的网格 / 图 / 边列表：{sorted(pane_ids['layer'])}"
-    assert {"script-editor-validation", "script-editor-errors"} <= pane_ids["valid"], (
-        "「校验」页签 = 今天的校验面板（红字 + loc 原样住在里面）："
-        f"{sorted(pane_ids['valid'])}"
-    )
-    assert "script-editor-form" not in pane_ids["layer"] | pane_ids["valid"], (
-        "表单只在「详情」里（旧位置——右栏把正文竖着排成一列——已清干净）"
-    )
-    assert "script-editor-errors" not in pane_ids["detail"], "校验面板搬出了表单下方"
-
-    # ---- 3. 样式：定幅 / 固定页签头 / 内滚 ----
-    left_rule = _css_rule(".ed-left")
-    assert re.search(r"flex:\s*0 0 calc\(260 \* var\(--dsu\)\)", left_rule), (
-        f"左栏是字面 260 设计单位（不随内容变）：{left_rule}"
-    )
-    for needle in ("display: flex", "flex-direction: column", "min-height: 0"):
-        assert needle in left_rule, f"左栏是定宽列且列表能内滚：缺 `{needle}`：{left_rule}"
-    right_rule = _css_rule(".ed-right")
-    for needle in ("flex: 1 1 auto", "min-width: 0", "min-height: 0"):
-        assert needle in right_rule, f"右栏弹性且不许撑破画布：缺 `{needle}`：{right_rule}"
-    tabs_rule = _css_rule(".ed-tabs")
-    assert re.search(r"flex:\s*0 0 calc\(40 \* var\(--dsu\)\)", tabs_rule), (
-        f"页签头是固定高度（40 dsu，与原型 `.ed-tabs` 同值）：{tabs_rule}"
-    )
-    assert not re.search(r"overflow(?:-y)?:\s*auto", tabs_rule), "页签头不滚（滚的是 pane）"
-    pane_rule = _css_rule(".ed-pane")
-    for needle in ("flex: 1 1 auto", "min-height: 0", "overflow-y: auto"):
-        assert needle in pane_rule, f"三块 pane 各自吃剩余高度并内滚：缺 `{needle}`：{pane_rule}"
-    list_rule = _css_rule(".script-editor-list")
-    assert re.search(r"overflow-y:\s*auto", list_rule), (
-        f"左栏实体列表是唯一内滚的列表：{list_rule}"
-    )
-    assert not re.search(r"(?:max-)?height:\s*[^;]*vh", list_rule), (
-        f"列表高度不许读视口（设计画布内只吃 dsu / flex）：{list_rule}"
-    )
-    assert ".ed-pane" in _SCROLL_CONTAINERS, (
-        "三块 pane 是新的滚动区，必须在票 02 的 `_SCROLL_CONTAINERS` 里登记（spec A4）"
-    )
-    assert ".script-editor-list" in _SCROLL_CONTAINERS, (
-        "左栏实体列表是新的滚动区，必须在票 02 的登记表里"
-    )
-
 
 def test_the_question_pool_table_and_the_layer_default_pool_have_mount_points() -> None:
     """M8 票 17：左栏第十类（`question_pools`）与大节页的默认池下拉各有静态挂载点。
@@ -14746,3 +12262,66 @@ def test_the_detail_page_third_column_carries_the_tag_hover_text() -> None:
     assert 'row.setAttribute("title"' in group, f"悬停用 `title`：{group}"
     rule = _css_rule(".hero-detail .run-tags .run-resource-row")
     assert "cursor: help" in rule, f"详情页的标签行也要提示可悬停：{rule}"
+
+
+# ---------------------------------------------------------------------------
+# 覆盖层契约（用户 2026-12-02 裁定 R2：观感断言整批退役，只留"点得到"这一半）
+# ---------------------------------------------------------------------------
+# 全屏覆盖层最容易出的**不是**难看，而是**把整张牌桌的点击吃掉**：壳内一个 `inset: 0` 的
+# `<svg>` / `<div>` 只要丢了 `pointer-events: none`，座位、手牌、按钮就整片点不动——而它平时
+# 是透明的，看不出来。弹窗层级反向同理：覆盖层压到弹窗之上，弹窗里的按钮也点不到。
+# 所以这一条只钉"不吃指针 / 让位给弹窗"；尺寸、颜色、时长一律归人验收。
+
+_CLICK_THROUGH_SELECTORS = (
+    ".target-lines",
+    ".ink-bg",
+    ".skill-ink-layer",
+    ".skill-ink-layer canvas",
+    ".anim-layer",
+    ".anim-flight",
+    ".anim-phase-layer",
+    ".anim-phase-float",
+    ".damage-fx-layer",
+    ".fx-flash",
+    ".chain-mark",
+    ".chain-fx-layer",
+    ".death-fx-layer",
+    ".vital-fx-layer",
+    ".modal-backdrop",
+)
+
+_CLICKABLE_BACKDROPS = (".discard-backdrop", ".avatar-backdrop")
+
+_BELOW_MODAL = (
+    ".target-lines",
+    ".anim-layer",
+    ".anim-phase-layer",
+    ".damage-fx-layer",
+    ".chain-fx-layer",
+    ".death-fx-layer",
+    ".vital-fx-layer",
+)
+
+
+def test_overlays_stay_click_through_and_below_the_modals() -> None:
+    """全屏覆盖层不许吃指针；演出层一律让位给询问弹窗。
+
+    删掉观感断言之后，这一条是**唯一的**覆盖层机械判据：它守的不是好看，是"点得到"。
+    """
+    for selector in _CLICK_THROUGH_SELECTORS:
+        rule = _css_rule(selector)
+        assert re.search(r"pointer-events:\s*none", rule), (
+            f"{selector} 必须 pointer-events: none —— 全屏覆盖层一旦吃指针，"
+            f"牌桌就整片点不动（实际：{rule}）"
+        )
+
+    for selector in _CLICKABLE_BACKDROPS:
+        rule = _css_rule(selector)
+        assert re.search(r"pointer-events:\s*auto", rule), (
+            f"{selector} 是自家遮罩，必须自己吃指针（点它是关闭）：{rule}"
+        )
+
+    modal_z = _layer_z_index(".modal")
+    for selector in _BELOW_MODAL:
+        z = _layer_z_index(selector)
+        assert z < modal_z, f"{selector}（z{z}）必须让位给询问弹窗（z{modal_z}）"

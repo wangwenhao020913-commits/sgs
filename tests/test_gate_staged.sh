@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 门禁分级器：docs 提交走快速文档检查，src/tests 走全量 run_all.sh。
-# 用临时 git 仓库与 stub 命令验证三种分类，不跑真实门禁。
+# 门禁分级器（用户 2026-12-02 裁定 R4-B）：**只有会改运行时行为的改动进票档**——
+# 引擎 / 数据 / 接入层走 `run_all.sh --tier`；纯前端、文档、其余工具、测试文件本身跳过；
+# 未登记的顶层目录回落到全量。用临时 git 仓库 + stub 命令验证，不跑真实门禁。
 set -euo pipefail
 # 门禁 hook 会导出 GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE（linked worktree）。本文件用
 # `git -C "$tmp"` 操作临时仓库；GIT_INDEX_FILE 是**相对当前 cwd** 解析的，不隔离就会把
@@ -11,28 +12,18 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir -p "$tmp/tools" "$tmp/tests" "$tmp/src" "$tmp/开发文档" "$tmp/.venv/bin"
+mkdir -p "$tmp/tools/sgs_web/static" "$tmp/tests" "$tmp/src/sgs/engine" "$tmp/开发文档"
 cp "$ROOT/tools/gate-staged.sh" "$tmp/tools/gate-staged.sh"
 
+# 族表桩：engine 档登记一个测试文件；其余档为空。真跑只记录 `$*`。
 cat > "$tmp/tests/run_all.sh" <<'STUB'
+if [ "${1:-}" = "--list-tier" ]; then
+  [ "${2:-}" = "engine" ] && echo "tests/test_engine_stub.py"
+  exit 0
+fi
 echo "full $*" >> "$MARKER"
 STUB
-cat > "$tmp/tests/test_dev_docs.sh" <<'STUB'
-echo devdocs >> "$MARKER"
-STUB
-cat > "$tmp/tests/test_agent_skills.sh" <<'STUB'
-echo skills >> "$MARKER"
-STUB
-cat > "$tmp/tests/test_agents_md.sh" <<'STUB'
-echo agents >> "$MARKER"
-STUB
-py_cmd="py""test"
-export py_cmd
-cat > "$tmp/.venv/bin/$py_cmd" <<'STUB'
-#!/usr/bin/env bash
-echo "$py_cmd" >> "$MARKER"
-STUB
-chmod +x "$tmp/.venv/bin/$py_cmd"
+: > "$tmp/tests/test_engine_stub.py"
 
 git -C "$tmp" init -q
 git -C "$tmp" config user.email test@example.com
@@ -44,83 +35,75 @@ run_in_tmp() {
   ( cd "$tmp" && MARKER="$marker" bash tools/gate-staged.sh "$@" )
 }
 
-# 1) 分类：docs / full / skip
-touch "$tmp/开发文档/04-AI与交互设计.md"
-git -C "$tmp" add "开发文档/04-AI与交互设计.md"
-[ "$(run_in_tmp --classify)" = "docs" ] || { echo "FAIL: docs 未分到 docs"; fail=1; }
+stage() { # $@ = 要暂存的路径
+  git -C "$tmp" read-tree --empty
+  local p
+  for p in "$@"; do
+    mkdir -p "$tmp/$(dirname "$p")"
+    : > "$tmp/$p"
+    git -C "$tmp" add "$p"
+  done
+}
+
+expect() { # $1 = 期望分类，其余 = 路径
+  local want="$1"
+  shift
+  stage "$@"
+  local got
+  got="$(run_in_tmp --classify)"
+  [ "$got" = "$want" ] || { echo "FAIL: $* 应分到 $want，实际 $got"; fail=1; }
+}
+
+# 1) 分类
+expect "tier:engine" src/sgs/engine/game.py
+expect "tier:engine" tests/test_engine_stub.py
+expect "skip" tests/example.py                 # 未登记的测试文件不改变运行时行为
+expect "skip" tools/sgs_web/static/table.js    # 纯前端交人验收
+expect "skip" 开发文档/04-AI与交互设计.md
+expect "skip" README.md
+expect "full" some-new-top-dir/x.py            # 未登记顶层目录：fail-closed
+
+# 2) dry-run 与实际命令
+stage src/sgs/engine/game.py
 dry="$(run_in_tmp --dry-run)"
-grep -q 'test_writeback_landing.py' <<<"$dry" || { echo "FAIL: docs dry-run 缺账本检查"; fail=1; }
-grep -q 'run_all.sh' <<<"$dry" && { echo "FAIL: docs dry-run 不该跑全量"; fail=1; }
+grep -q 'run_all.sh --quiet --tier engine' <<<"$dry" || { echo "FAIL: 引擎档 dry-run 不对：$dry"; fail=1; }
 
-# docs 级的每个触发路径都要真的触发（不能只测 开发文档/）
-for path in GLOSSARY.md AGENTS.md CODING_STANDARDS.md docs/agents/x.md; do
-  mkdir -p "$tmp/$(dirname "$path")"
-  touch "$tmp/$path"
-  git -C "$tmp" reset -q
-  git -C "$tmp" add "$path"
-  [ "$(run_in_tmp --classify)" = "docs" ] || { echo "FAIL: $path 未分到 docs"; fail=1; }
-done
-
-git -C "$tmp" reset -q
-touch "$tmp/src/example.py"
-git -C "$tmp" add src/example.py
-[ "$(run_in_tmp --classify)" = "full" ] || { echo "FAIL: src 未分到 full"; fail=1; }
+stage some-new-top-dir/x.py
 dry="$(run_in_tmp --dry-run)"
-grep -q 'run_all.sh --quiet' <<<"$dry" || { echo "FAIL: full dry-run 缺 run_all --quiet"; fail=1; }
+[ "$dry" = "bash tests/run_all.sh --quiet" ] || { echo "FAIL: 全量档 dry-run 不对：$dry"; fail=1; }
 
-git -C "$tmp" reset -q
-touch "$tmp/tests/example.py"
-git -C "$tmp" add tests/example.py
-[ "$(run_in_tmp --classify)" = "full" ] || { echo "FAIL: tests 未分到 full"; fail=1; }
-
-git -C "$tmp" reset -q
-touch "$tmp/README.md"
-git -C "$tmp" add README.md
-[ "$(run_in_tmp --classify)" = "skip" ] || { echo "FAIL: 无关改动未分到 skip"; fail=1; }
+stage README.md
 [ "$(run_in_tmp --dry-run)" = "skip" ] || { echo "FAIL: skip dry-run 不是 skip"; fail=1; }
 
-# 2) 执行：docs 只跑四个快速检查，src 只跑全量（全量走 --quiet 摘要）
+# 3) 执行：引擎档只跑该档；skip 不碰任何命令
 : > "$marker"
-git -C "$tmp" reset -q
-git -C "$tmp" add "开发文档/04-AI与交互设计.md"
+stage src/sgs/engine/game.py
 run_in_tmp --run "门禁 hook" >/dev/null
-for expected in devdocs skills agents "$py_cmd"; do
-  grep -qx "$expected" "$marker" || { echo "FAIL: docs 执行缺 $expected"; fail=1; }
-done
-grep -q '^full' "$marker" && { echo "FAIL: docs 执行跑了全量"; fail=1; }
+grep -qx 'full --quiet --tier engine' "$marker" || { echo "FAIL: 引擎档执行没跑 run_all --tier engine"; fail=1; }
 
 : > "$marker"
-git -C "$tmp" reset -q
-git -C "$tmp" add src/example.py
-run_in_tmp --run "门禁 hook" >/dev/null
-grep -qx 'full --quiet' "$marker" || { echo "FAIL: src 执行没跑 run_all --quiet"; fail=1; }
-for unexpected in devdocs skills agents "$py_cmd"; do
-  grep -qx "$unexpected" "$marker" && { echo "FAIL: src 执行跑了 $unexpected"; fail=1; }
-done
-
-: > "$marker"
-git -C "$tmp" reset -q
-git -C "$tmp" add README.md
+stage tools/sgs_web/static/table.js
 out="$(run_in_tmp --run "门禁 hook")"
 grep -q '跳过' <<<"$out" || { echo "FAIL: skip 执行没有跳过文案"; fail=1; }
 [ ! -s "$marker" ] || { echo "FAIL: skip 执行碰了命令"; fail=1; }
 
-# 3) 全量失败：run_all --quiet 的失败输出照旧透出，门禁必须失败
+# 4) 失败透出：run_all 的失败摘要必须原样打出来，门禁必须失败
 cat > "$tmp/tests/run_all.sh" <<'STUB'
+if [ "${1:-}" = "--list-tier" ]; then
+  [ "${2:-}" = "engine" ] && echo "tests/test_engine_stub.py"
+  exit 0
+fi
 echo "full $*" >> "$MARKER"
 echo "FAIL  test_demo.sh"
 echo "FAIL: 演示失败"
 exit 1
 STUB
 : > "$marker"
-git -C "$tmp" reset -q
-git -C "$tmp" add src/example.py
+stage src/sgs/engine/game.py
 if out="$(run_in_tmp --run "门禁 hook" 2>&1)"; then
-  echo "FAIL: 全量失败时门禁没有失败"; fail=1
+  echo "FAIL: 票档失败时门禁没有失败"; fail=1
 fi
-grep -qx 'full --quiet' "$marker" || { echo "FAIL: 失败路径没把 --quiet 传给 run_all"; fail=1; }
 grep -q 'FAIL  test_demo.sh' <<<"$out" || { echo "FAIL: run_all 失败摘要没有透出"; fail=1; }
-grep -q 'FAIL: 演示失败' <<<"$out" || { echo "FAIL: run_all 失败详情没有透出"; fail=1; }
 grep -q '门禁失败' <<<"$out" || { echo "FAIL: 失败路径没有门禁失败文案"; fail=1; }
 
 if [ "$fail" -eq 0 ]; then
