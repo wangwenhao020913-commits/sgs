@@ -11137,10 +11137,10 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
     columns = [
         child["attrs"].get("id") or ""
         for child in body["children"]
-        if child["tag"] in {"section", "div"}
+        if child["tag"] in {"section", "div", "aside"}
     ]
     assert columns == ["script-board-main", "script-hud"], (
-        "正文一行两栏的次序 = 左棋盘（弹性）+ 右 HUD（定宽），实得 "
+        "正文一行两栏的次序 = 左手卷舞台（弹性）+ 右战备栏（定宽），实得 "
         f"{columns}"
     )
     for needle in _BOARD_HUD_IDS:
@@ -11156,13 +11156,13 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
     assert not re.search(r"flex-direction:\s*column", body_rule), (
         f"两栏不是上下堆：内容是行，不是列：{body_rule}"
     )
-    main_rule = _css_rule(".design-canvas .board-main")
+    main_rule = _css_rule(".design-canvas .board-scene")
     assert re.search(r"flex:\s*1 1 auto", main_rule), (
-        f"棋盘是弹性栏（HUD 定宽、棋盘吃剩下的宽）：{main_rule}"
+        f"手卷舞台是弹性栏（战备栏定宽、地图吃剩下的宽）：{main_rule}"
     )
-    hud_rule = _css_rule(".design-canvas .board-hud")
+    hud_rule = _css_rule(".design-canvas .board-rail")
     assert re.search(r"flex:\s*0 0 calc\(390 \* var\(--dsu\)\)", hud_rule), (
-        f"HUD 的宽必须是字面 390dsu（不是弹性宽度）：{hud_rule}"
+        f"战备栏的宽必须是字面 390dsu（不是弹性宽度）：{hud_rule}"
     )
     assert not re.search(r"flex:\s*1", hud_rule), f"HUD 不许吃剩余宽度：{hud_rule}"
     assert not _VH_VW_GEOMETRY.search(hud_rule), f"HUD 的几何不许读视口：{hud_rule}"
@@ -11190,12 +11190,13 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
             f"固定格数的网格必须写死行高（`grid-auto-rows`）：{selector} → {rule_body}"
         )
 
-    stage_rule = _css_rule(".script-board-stage")
+    stage_rule = _css_rule(".design-canvas .board-scene > .script-board-stage")
     assert not _VH_VW_GEOMETRY.search(stage_rule), (
         f"stage 的高度不许读视口单位（不是 16:9 / 视口比例）：{stage_rule}"
     )
-    assert re.search(r"flex:\s*1 1 auto", stage_rule), (
-        f"stage 用 flex:1 吃满棋盘区（百分比高度在 flex 链上会解析成 0）：{stage_rule}"
+    assert re.search(r"position:\s*absolute", stage_rule) and re.search(r"inset:\s*0", stage_rule), (
+        "stage 绝对铺满手卷舞台（照原型 `.map-stage { position:absolute; inset:0 }`）："
+        f"{stage_rule}"
     )
     board_js = _BOARD_JS.read_text(encoding="utf-8")
     assert "script-board-stage" in board_js, "stage 的落点由棋盘脚本管（没有第二个宿主）"
@@ -11204,28 +11205,33 @@ def test_the_board_page_is_a_board_and_a_fixed_hud() -> None:
     )
     assert "compact: true" in board_js, "只有棋盘语境给渲染器传 compact（编辑器默认不变）"
 
-    scroll_rule = _css_rule(".design-canvas .board-stage-scroll")
-    assert re.search(r"overflow:\s*hidden", scroll_rule), (
-        f"棋盘区滚动退役（一屏 8 列 + 纸内拖拽）：{scroll_rule}"
+    scroll_rule = _css_rule(".script-board-scroll")
+    assert re.search(r"width:\s*114%", scroll_rule) and re.search(r"left:\s*-7%", scroll_rule), (
+        f"纸比棋盘区宽 14%（照原型 `.map-scroll`）；平移靠纸内拖拽：{scroll_rule}"
     )
     assert ".design-canvas .board-stage-scroll" not in _SCROLL_CONTAINERS, (
         "滚动已退役的棋盘区**不许**留在滚动区表里（表与 CSS 必须一致）"
     )
+    assert ".board-stage-scroll" not in html, (
+        "滚动区那层壳已经退役（纸本身铺满舞台），DOM 里不许再出现"
+    )
 
 
-def test_the_board_stage_clears_the_inline_height_written_by_the_empty_state() -> None:
-    """2026-12-02 实机找回来的 bug：空档分支给 stage 写内联 `height: 0px`；有棋盘时要清掉。
+def test_the_board_stage_never_takes_an_inline_height() -> None:
+    """2026-12-02 实机 bug 的根治：stage 的高度只由 CSS 给（绝对铺满手卷舞台）。
 
-    棋盘 stage 改成「父级 flex + 自己 flex:1」之后，内联那条 0 会压住 flex 拉伸——
-    实机上整块棋盘不可见（烟测垫片没有布局引擎，量不出来，所以这里钉源码级判据）。
+    旧版在空档分支写内联 `height: 0px`、画棋盘时再清掉——那对组合在 flex 链上能把整块
+    棋盘压成 0（实机整块棋盘不可见；烟测垫片没有布局引擎，量不出来）。现在改为
+    `.board-scene > .script-board-stage { position: absolute; inset: 0 }`，JS **一个**内联
+    高度都不写：这条判据钉住"不会再有人把高度写回 JS"。
     """
     board = _BOARD_JS.read_text(encoding="utf-8")
     render = _function_source(board, "scriptBoardRender")
-    assert 'stage.style.height = ""' in render, (
-        "画棋盘前要清掉空档写下的内联 stage 高度"
-    )
-    assert 'stage.style.height = "0px"' in board, (
-        "空档仍然把 stage 收成 0（没有棋盘时不留一块空白棋盘区）"
+    clear = _function_source(board, "scriptBoardSync")
+    assert "stage.style.height" not in render, "画棋盘时不许写内联 stage 高度（高度归 CSS）"
+    assert "stage.style.height" not in clear, "收棋盘时也不许写内联 stage 高度"
+    assert '0px' not in render.split("scriptBoardRender")[0], (
+        "渲染入口里不许再有 `0px` 那条旧的收高写法"
     )
 
 

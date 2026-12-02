@@ -542,6 +542,7 @@
       <button id="script-board-nav-lobby" class="tab" type="button">开局</button>
       <button id="script-board-nav-table" class="tab" type="button" disabled>牌桌</button>
       <button id="script-board-nav-replay" class="tab" type="button">回放</button>
+      <button id="btn-script-board-refresh" type="button" class="tab">刷新</button>
     </div>
   </div>
   <!-- 木牍资源条（2026-12-02 UI 专项，78dsu）：三项资源在左、标签令牌并列在右，
@@ -562,73 +563,86 @@
     <div id="script-board-progress" class="resbar-progress"></div>
   </div>
   <div class="page-body board-body">
-    <!-- 左栏：棋盘面板（**弹性**）。stage 的高度由棋盘体自己的行数给（`script-board.js` 用
-         `scriptGraphLayout` 已经算出的 `rows` 现写内联高度），不是 16:9 / 视口比例；层数多到
-         装不下时只有 `.board-stage-scroll` 滚（登记在 tests 的滚动区表里），顶栏与右 HUD 不动。 -->
-    <section id="script-board-main" class="panel board-main">
-      <div class="row space">
-        <h2>棋盘</h2>
-        <div class="row">
-          <span id="script-board-hint" class="dim"></span>
-          <button id="btn-script-board-refresh" type="button" class="ghost">刷新</button>
-        </div>
-      </div>
-      <!-- 死路 / 400 的**服务端原话**（`board_error.reason`）：红字与坏档那行同一条规则。 -->
-      <p id="script-board-error" class="script-reason" hidden></p>
-      <div class="board-stage-scroll">
-        <div id="script-board-stage" class="script-board-stage">
-          <!-- 2026-12-02 剧本棋盘 UI 专项：手卷纸（比棋盘区宽 14%、双木轴、撕边）；
-               拖拽层在纸内、z-index 在节点层之下（原型踩过的坑：盖住节点就点不动）。 -->
+    <!-- 左栏：手卷地图（照 `prototypes/script-mode-ui/index.html` 的 `.scene` / `.map-stage`）。
+         纸比棋盘区宽 14%、双木轴；纸首（剧本 / 大节 / 进度）与纸尾（图例 / 提示）都**住在纸里**，
+         随纸一起平移。节点层只吃节点自己，空白区的按住拖动落在纸内的拖拽层上。
+         提示与错误**不占版式**：一行 `.sr-only` 只做无障碍播报，纸面用 toast 说到（原型口径）。 -->
+    <section id="script-board-main" class="board-scene">
+      <div id="script-board-stage" class="script-board-stage">
+        <div class="script-board-scroll" id="script-board-scroll">
+          <span class="script-paper-rod" data-rod="l" aria-hidden="true"></span>
           <div class="script-paper" id="script-paper">
-            <span class="script-paper-rod" data-rod="l" aria-hidden="true"></span>
-            <span class="script-paper-rod" data-rod="r" aria-hidden="true"></span>
             <div class="script-paper-grab" id="script-paper-grab" title="按住空白拖动地图"></div>
+            <div class="script-paper-head" id="script-paper-head">
+              <div class="paper-title">
+                <span class="paper-seal" aria-hidden="true">剧</span>
+                <span id="script-paper-script" class="paper-script"></span>
+                <span id="script-paper-layer" class="paper-layer"></span>
+              </div>
+              <div id="script-paper-progress" class="paper-progress"></div>
+            </div>
             <div id="script-board-graph" class="script-board-graph" data-graph-mode="board"></div>
-          <!-- 悬浮关卡信息卡：战斗房给座位布局与敌人信息，非战斗房给房间类型与已抽出的结果。 -->
-          <div id="script-node-card" class="script-node-card" hidden>
-            <h3 id="script-node-card-title"></h3>
-            <p id="script-node-card-meta" class="dim"></p>
-            <p id="script-node-card-text" class="dim" hidden></p>
-            <div id="script-node-card-seats" class="script-card-seats" hidden></div>
-            <div id="script-node-card-enemies" class="script-card-enemies" hidden></div>
-            <p id="script-node-card-victory" class="script-card-line" hidden></p>
-            <p id="script-node-card-globals" class="script-card-line" hidden></p>
-            <p id="script-node-card-reward" class="script-card-line" hidden></p>
-            <div id="script-node-card-options" class="script-card-options" hidden></div>
+            <!-- 悬浮关卡信息卡：战斗房给座位布局与敌人信息，非战斗房给房间类型与已抽出的结果。 -->
+            <div id="script-node-card" class="script-node-card" hidden>
+              <h3 id="script-node-card-title"></h3>
+              <p id="script-node-card-meta" class="dim"></p>
+              <p id="script-node-card-text" class="dim" hidden></p>
+              <div id="script-node-card-seats" class="script-card-seats" hidden></div>
+              <div id="script-node-card-enemies" class="script-card-enemies" hidden></div>
+              <p id="script-node-card-victory" class="script-card-line" hidden></p>
+              <p id="script-node-card-globals" class="script-card-line" hidden></p>
+              <p id="script-node-card-reward" class="script-card-line" hidden></p>
+              <div id="script-node-card-options" class="script-card-options" hidden></div>
+            </div>
+            <div class="script-paper-foot" id="script-paper-foot">
+              <div id="script-board-legend" class="script-board-legend" aria-label="节点图例"></div>
+              <div class="script-map-hint">按住空白拖动地图 · 悬停看节点 · 点击暖光节点进入</div>
+            </div>
           </div>
-          </div>
-          <!-- 图例（M8 票 09 + 2026-12-02）：五类房型 + 状态点，钉在棋盘区底部（不随纸平移）。 -->
-          <div class="script-paper-foot">
-            <div id="script-board-legend" class="script-board-legend" aria-label="节点图例"></div>
-          </div>
+          <span class="script-paper-rod" data-rod="r" aria-hidden="true"></span>
         </div>
+        <div class="script-map-vignette" aria-hidden="true"></div>
       </div>
+      <span id="script-board-hint" class="sr-only" aria-live="polite"></span>
+      <p id="script-board-error" class="sr-only" hidden aria-live="assertive"></p>
     </section>
 
-    <!-- 右栏：HUD（宽**固定** 300dsu，spec A7）。只读展示：铜钱 / 士气（当前-上限）/ 兵（数量）
-         三行 + 背包 / 遗物两个计数读服务端棋盘体的 `run`（前端不记账；M8 spec §5、§10）。
-         四格出战槽与三栏（遗物 / 副本全局技能 / 标签，**只显示名字**）用**固定格数 / 固定行高**
-         （空也画一格），于是背包 / 遗物 / 全局技能 / 标签再多，HUD 的宽与行高都不变
-         （`.design-canvas .board-hud` 那一条是判据；三栏共用的可滚区见 `#script-hud-columns`）。
+    <!-- 右栏 = 原型 `.rail`（战备，390dsu 定宽）：竖排「战备」木签 + 出战技能（2×2 卡面）+
+         遗物（6 格）+ 副本全局技能 + 行囊须知（含本大节进度）+ 麻布包（点开整备面）+ 离开棋局。
+         读数全部只读棋盘体的 `run`（前端不记账；M8 spec §5、§10）。
          动作区：`pending` 非空（节点进行中）时**没有**「背包」这一颗键（spec R6：不是置灰、
          不是隐藏——DOM 里少一个节点，挂 / 摘在 `script-loadout.js:scriptHudActions`）。 -->
-    <section id="script-hud" class="panel board-hud" aria-label="棋局读数（只读）">
-      <div id="script-hud-equipped" class="hud-equip" aria-label="出战槽（4 格）"></div>
-      <!-- 三栏名字栏（spec §10 + M8 票 35）：遗物 / 副本全局技能 / 标签。住**同一块可滚区**：
-           遗物（6）与剧本级技能（≤2）格数固定，而标签数量不设上限（库里的规则能挂多少就多少）；
-           格数一多时只有这块三栏区滚，HUD 的读数与动作区（「背包」/「离开棋局」）位置不动。 -->
-      <div id="script-hud-columns" class="hud-columns">
-        <!-- M8 spec §10 两栏之一：遗物（名字）。 -->
-        <div class="hud-column-head">遗物</div>
-        <div id="script-hud-relic-grid" class="hud-relics" aria-label="遗物格（6 格）"></div>
-        <!-- M8 spec §10 两栏之二：剧本级副本全局技能（名字）。 -->
-        <div class="hud-column-head">副本全局技能</div>
-        <div id="script-hud-global-grid" class="hud-globals" aria-label="副本全局技能栏"></div>
-        <!-- M8 票 35 / ADR-037：标签栏（第三个与遗物并列的只读栏；棋盘右侧**只印名字**，
-             悬停说明留给整备面与角色详情页）。 -->
-      </div>
-      <div id="script-hud-actions" class="hud-actions">
-        <button id="btn-script-board-exit" type="button" class="ghost">离开棋局</button>
+    <section id="script-hud" class="panel board-rail" aria-label="棋局读数（只读）">
+      <div class="rail-vert" aria-hidden="true"><span class="vt">战备</span><span class="vs">备</span></div>
+      <div class="rail-inner">
+        <section class="rail-sec">
+          <div class="rail-sec-head"><h3>出战技能</h3><span id="script-hud-equip-count"></span></div>
+          <div id="script-hud-equipped" class="hud-equip" aria-label="出战槽（4 格）"></div>
+        </section>
+        <!-- M8 spec §10 / M8 票 35 的可滚区：遗物（6 格）与剧本级技能（≤2）格数固定，
+             数量只改格里的字；格数一多时只有这块区滚，「行囊须知 / 背包」位置不动。 -->
+        <div id="script-hud-columns" class="hud-columns">
+          <section class="rail-sec">
+            <div class="rail-sec-head"><h3>遗物</h3><span id="script-hud-relic-count"></span></div>
+            <div id="script-hud-relic-grid" class="hud-relics" aria-label="遗物格（6 格）"></div>
+          </section>
+          <section class="rail-sec">
+            <div class="rail-sec-head"><h3>副本全局技能</h3><span id="script-hud-global-count"></span></div>
+            <div id="script-hud-global-grid" class="hud-globals" aria-label="副本全局技能栏"></div>
+          </section>
+        </div>
+        <div class="rail-fill">
+          <div class="rail-note">
+            <span class="rn-title">行囊须知</span>
+            <span>悬停技能看全文，点麻布包开背包</span>
+            <span>拖拽两格交换 / 移动</span>
+            <span>满包时技能折成铜钱</span>
+            <div id="script-hud-progress" class="rn-progress"></div>
+          </div>
+        </div>
+        <div id="script-hud-actions" class="hud-actions">
+          <button id="btn-script-board-exit" type="button" class="rail-exit">离开棋局</button>
+        </div>
       </div>
     </section>
   </div>

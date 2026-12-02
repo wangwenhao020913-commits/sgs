@@ -50,6 +50,8 @@ const SCRIPT_GRAPH_CARD_W = 360;
  * 一屏 8 列 ⇒ 格宽 = 棋盘区宽 / 8，列数多于 8 时纸比视口宽、靠纸内拖拽（滚动已退役）。
  */
 const SCRIPT_COMPACT_ICON = 36;
+/** 命中盒 = 原型 `.node` 的 52dsu 方块（图标 36dsu 居中，悬停放大不撑破格子）。 */
+const SCRIPT_COMPACT_HIT = 52;
 const SCRIPT_COMPACT_COLS = 8;
 const SCRIPT_COMPACT_JITTER_X = 0.15;
 const SCRIPT_COMPACT_JITTER_Y = 0.12;
@@ -167,21 +169,33 @@ function scriptGraphLayout(spec) {
     Math.round(Number(source.width) || SCRIPT_GRAPH_DEFAULT_WIDTH),
   );
   const requestedHeight = Math.max(200, Math.round(Number(source.height) || 600));
-  const inner = Math.max(SCRIPT_GRAPH_ICON_PX + 16, requested - 2 * SCRIPT_GRAPH_PAD);
   let width = requested;
+  let height;
   let cellW;
   let cellH;
   let left;
   let top;
+  let hit = 0;
+  let icon = 0;
+  const dsu = Math.max(0.5, Math.min(3, Number(source.dsu) || 1));
+
   if (compact) {
-    /* 一屏 8 列：格宽 = 棋盘区宽 / 8；行高 = 棋盘区高 / 行数（节点 36 不缩放）。 */
-    const visible = Math.max(1, Math.min(SCRIPT_COMPACT_COLS, cols));
-    cellW = Math.max(SCRIPT_COMPACT_ICON + 10, Math.floor((requested - 2 * SCRIPT_GRAPH_PAD) / visible));
-    cellH = Math.max(SCRIPT_COMPACT_ICON + 22, Math.floor((requestedHeight - 2 * SCRIPT_GRAPH_PAD) / rows));
-    left = SCRIPT_GRAPH_PAD;
-    top = SCRIPT_GRAPH_PAD;
-    width = SCRIPT_GRAPH_PAD * 2 + cols * cellW;
+    /* 棋盘语境 = 原型 `prototypes/script-mode-ui/proto.js:layoutMap` 的同一条公式：
+       纸内边缘 7.2% + 34dsu、上 82dsu、下 92dsu；格宽 = (纸宽 - 2*edge) / 列数、格高 =
+       (纸高 - 上 - 下) / 行数。节点 52dsu 命中盒 / 36dsu 图标（dsu = 画布宽 / 1600，与
+       CSS 的 `--dsu` 同一个单位——不这么算，窄窗口里图标会比设计稿大一截）。 */
+    hit = SCRIPT_COMPACT_HIT * dsu;
+    icon = SCRIPT_COMPACT_ICON * dsu;
+    const edge = Math.round(requested * 0.072 + 34 * dsu);
+    top = Math.round(82 * dsu);
+    const bottom = Math.round(92 * dsu);
+    left = edge;
+    cellW = Math.max(icon + 8, (requested - edge * 2) / cols);
+    cellH = Math.max(hit + 8, (requestedHeight - top - bottom) / rows);
+    height = requestedHeight;
+    width = requested;
   } else {
+    const inner = Math.max(SCRIPT_GRAPH_ICON_PX + 16, requested - 2 * SCRIPT_GRAPH_PAD);
     cellW = Math.max(
       SCRIPT_GRAPH_MIN_CELL_W,
       Math.min(SCRIPT_GRAPH_CELL_W, Math.floor(inner / cols)),
@@ -189,6 +203,9 @@ function scriptGraphLayout(spec) {
     cellH = SCRIPT_GRAPH_CELL_H;
     left = Math.max(SCRIPT_GRAPH_PAD, Math.round((width - cellW * cols) / 2));
     top = SCRIPT_GRAPH_PAD;
+    height = top * 2 + rows * cellH;
+    icon = SCRIPT_GRAPH_ICON_PX;
+    hit = SCRIPT_GRAPH_ICON_PX;
   }
 
   const boxes = new Map();
@@ -199,30 +216,51 @@ function scriptGraphLayout(spec) {
     const cellY = top + row * cellH;
     const jitterX = (scriptGraphJitter(`${node.id}:jit`) - 0.5) * 2 * SCRIPT_COMPACT_JITTER_X;
     const jitterY = (scriptGraphJitter(`${node.id}:jit:y`) - 0.5) * 2 * SCRIPT_COMPACT_JITTER_Y;
-    const iconPx = compact ? SCRIPT_COMPACT_ICON : SCRIPT_GRAPH_ICON_PX;
-    boxes.set(node.id, {
-      id: node.id,
-      row,
-      col,
-      compact,
-      state: scriptGraphNodeState(node, source.mode === "editor" ? "editor" : "board").key,
-      cellX,
-      cellY,
-      cellW,
-      cellH,
-      titleX: cellX,
-      titleY: cellY,
-      titleW: compact ? 0 : cellW,
-      titleH: compact ? 0 : SCRIPT_GRAPH_TITLE_H,
-      iconX: compact
-        ? cellX + Math.round((cellW - iconPx) / 2 + jitterX * cellW)
-        : cellX + Math.round((cellW - iconPx) / 2),
-      iconY: compact
-        ? cellY + Math.round((cellH - iconPx) / 2 + jitterY * cellH)
-        : cellY + SCRIPT_GRAPH_TITLE_H + SCRIPT_GRAPH_TITLE_GAP,
-      iconW: iconPx,
-      iconH: iconPx,
-    });
+    const state = scriptGraphNodeState(node, source.mode === "editor" ? "editor" : "board");
+    if (compact) {
+      /* **中心**坐标（CSS 用 translate(-50%,-50%) 落在纸上）：原型 `.node` 也是这么摆的。 */
+      const cx = cellX + cellW / 2 + jitterX * cellW;
+      const cy = cellY + cellH / 2 + jitterY * cellH;
+      boxes.set(node.id, {
+        id: node.id,
+        row,
+        col,
+        compact,
+        state: state.key,
+        cellX: cx,
+        cellY: cy,
+        cellW: hit,
+        cellH: hit,
+        titleX: 0,
+        titleY: 0,
+        titleW: 0,
+        titleH: 0,
+        iconX: cx,
+        iconY: cy,
+        iconW: icon,
+        iconH: icon,
+      });
+    } else {
+      boxes.set(node.id, {
+        id: node.id,
+        row,
+        col,
+        compact,
+        state: state.key,
+        cellX,
+        cellY,
+        cellW,
+        cellH,
+        titleX: cellX,
+        titleY: cellY,
+        titleW: cellW,
+        titleH: SCRIPT_GRAPH_TITLE_H,
+        iconX: cellX + Math.round((cellW - icon) / 2),
+        iconY: cellY + SCRIPT_GRAPH_TITLE_H + SCRIPT_GRAPH_TITLE_GAP,
+        iconW: icon,
+        iconH: icon,
+      });
+    }
   }
 
   const lines = [];
@@ -270,7 +308,7 @@ function scriptGraphLayout(spec) {
 
   return {
     width,
-    height: top * 2 + rows * cellH,
+    height,
     rows,
     cols,
     cellW,
@@ -278,22 +316,27 @@ function scriptGraphLayout(spec) {
     top,
     left,
     compact,
+    dsu,
     nodes: Array.from(boxes.values()),
     lines,
     overrides,
   };
 }
-
 /** 一条节点图连线（**唯一**一处 `<line>` 字面量）：普通边与覆盖线共用它。 */
 function scriptGraphEdgeLine(line, edgeState) {
   return `<line class="script-edge" data-edge="${edgeState}" x1="${line.x1}" y1="${line.y1}"`
     + ` x2="${line.x2}" y2="${line.y2}" />`;
 }
 
-/** 连线 + 条件标签的 SVG 字符串（**唯一**一处 `<line>` 出口）。 */
+/** 连线（+ 编辑器语境的边条件标签）的 SVG 字符串（**唯一**一处 `<line>` 出口）。
+ *
+ * 条件标签只在**编辑器**画：玩家视角照原型不把 `需要 flag.xxx` 这种作者注记写在地图上
+ * （点不动的节点由 toast 说到，见 `scriptBoardEnterNode`）。
+ */
 function scriptGraphEdgeMarkup(layout) {
+  const showLabels = !layout.compact;
   const lines = layout.lines.map((line) => {
-    const label = line.label
+    const label = showLabels && line.label
       ? `<text class="script-edge-label" x="${Math.round((line.x1 + line.x2) / 2)}"`
         + ` y="${Math.round((line.y1 + line.y2) / 2) - 6}" text-anchor="middle">`
         + `${scriptGraphEscape(line.label)}</text>`
@@ -350,6 +393,7 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
   cell.setAttribute("data-boss", boss ? "1" : "0");
   if (box.col === cols - 1) cell.setAttribute("data-exit", "1");
   cell.style.position = "absolute";
+  /* 棋盘语境给的是**中心**坐标（CSS `translate(-50%,-50%)`），编辑器给左上角。 */
   cell.style.left = `${box.cellX}px`;
   cell.style.top = `${box.cellY}px`;
   cell.style.width = `${box.cellW}px`;
@@ -373,16 +417,23 @@ function scriptGraphNodeCell(node, box, mode, handlers, cols) {
   button.setAttribute("data-node-id", String(node.id));
   button.title = state.label ? `${name} · ${state.label}` : name;
   button.style.position = "absolute";
-  button.style.left = `${box.iconX - box.cellX}px`;
-  button.style.top = `${box.iconY - box.cellY}px`;
-  button.style.width = `${box.iconW}px`;
-  button.style.height = `${box.iconH}px`;
+  if (!box.compact) {
+    button.style.left = `${box.iconX - box.cellX}px`;
+    button.style.top = `${box.iconY - box.cellY}px`;
+    button.style.width = `${box.iconW}px`;
+    button.style.height = `${box.iconH}px`;
+  }
 
   const icon = document.createElement("span");
   icon.className = "script-node-icon";
   const glyph = scriptGraphIconMarkup(kind, boss);
   icon.setAttribute("data-icon", glyph.name);
   icon.innerHTML = glyph.markup;
+  if (box.compact) {
+    /* 命中盒 52dsu（CSS 铺满格子），图标 36dsu 居中——两个尺寸都随 dsu 走。 */
+    icon.style.width = `${box.iconW}px`;
+    icon.style.height = `${box.iconH}px`;
+  }
   button.appendChild(icon);
 
   if (box.compact) {
@@ -467,8 +518,9 @@ function scriptGraphRender(container, spec) {
 
   container.innerHTML = "";
   container.setAttribute("data-graph-mode", mode);
-  container.style.position = "relative";
-  container.style.height = layout.compact ? "100%" : `${layout.height}px`;
+  /* 棋盘语境的定位与高度全在 CSS（`.script-board-graph` 铺满纸）；编辑器才写内联。 */
+  container.style.position = layout.compact ? "" : "relative";
+  container.style.height = layout.compact ? "" : `${layout.height}px`;
   container.setAttribute("data-graph-compact", layout.compact ? "1" : "0");
 
   const edgeLayer = document.createElement("div");
@@ -500,12 +552,15 @@ function scriptGraphDrawCount() {
  *  垫片没有布局引擎（也没有 `window.innerWidth`）⇒ 设计宽 1280；调用方也可以显式喂 `width`。 */
 function scriptGraphWidth(container) {
   if (typeof window !== "undefined") {
+    const target = container || $("script-board-graph");
+    const measured = target ? Number(target.clientWidth) : 0;
+    if (measured > 0) return Math.max(320, Math.floor(measured));
+    const paper = $("script-paper");
+    const paperW = paper ? Number(paper.clientWidth) : 0;
+    if (paperW > 0) return Math.max(320, Math.floor(paperW));
     const viewport = Number(window.innerWidth);
     if (Number.isFinite(viewport) && viewport > 0) {
-      const target = container || $("script-board-graph");
-      const measured = target ? Number(target.clientWidth) : 0;
-      const raw = measured > 0 ? measured : viewport - SCRIPT_GRAPH_PAGE_PAD * 2;
-      return Math.max(320, Math.floor(raw));
+      return Math.max(320, Math.floor(viewport - SCRIPT_GRAPH_PAGE_PAD * 2));
     }
   }
   return SCRIPT_GRAPH_DEFAULT_WIDTH;
@@ -554,46 +609,48 @@ function scriptBoardRenderLegend() {
 
 /* --------------------------------------------- 手卷：纸内拖拽（不缩放） */
 
-let SCRIPT_BOARD_PAN = { x: null, base: 0, dragging: false, startX: 0, wired: false };
+let SCRIPT_BOARD_PAN = { x: 0, base: 0, dragging: false, startX: 0, wired: false };
 
-/** 纸比棋盘区宽 14%：平移范围 [-(多出来的宽), 0]；初始停在正中（两侧各露 7%）。 */
+/** 平移范围：纸（`.script-board-scroll`，宽 114%）比棋盘区宽出来的那一截，左右各半。
+ *  初始停在正中（0）——与原型 `.map-scroll { left: -7%; width: 114% }` 同一条。 */
 function scriptPaperPanBounds() {
   const stage = $("script-board-stage");
-  const paper = $("script-paper");
-  if (!stage || !paper) return { min: 0, max: 0 };
+  const scroll = $("script-board-scroll");
+  if (!stage || !scroll) return { min: 0, max: 0 };
   const stageW = Number(stage.clientWidth) || 0;
-  const paperW = Number(paper.offsetWidth) || Math.round(stageW * 1.14) || 0;
-  const extra = Math.max(0, paperW - stageW);
-  return { min: -extra, max: 0 };
+  const scrollW = Number(scroll.offsetWidth) || Math.round(stageW * 1.14) || 0;
+  const half = Math.max(0, scrollW - stageW) / 2;
+  return { min: -half, max: half };
 }
 
 function scriptPaperApplyPan(x) {
-  const paper = $("script-paper");
-  if (!paper) return null;
+  const scroll = $("script-board-scroll");
+  if (!scroll) return null;
   const { min, max } = scriptPaperPanBounds();
   const value = Math.max(min, Math.min(max, Number(x) || 0));
   SCRIPT_BOARD_PAN.x = value;
-  paper.style.transform = `translateX(${Math.round(value)}px)`;
+  scroll.style.transform = `translateX(${Math.round(value)}px)`;
   return value;
 }
 
-/** 首次画完把手卷停在正中；节点变多 / 窗口变化后也重新夹一次。 */
+/** 画完之后停回正中（0 = 两侧各露 7%）。 */
 function scriptPaperCenterPan() {
-  const { min } = scriptPaperPanBounds();
-  if (!min) return null;
-  return scriptPaperApplyPan(min / 2);
+  return scriptPaperApplyPan(0);
 }
 
-/** 接线：按住**空白**拖动（拖拽层在纸内、节点层之下，不吃节点点击）。 */
+/** 接线：按住**空白**拖动（拖拽层在纸内、节点层之下；节点层只有节点自己吃指针）。 */
 function wireScriptBoardPan() {
   const grab = $("script-paper-grab");
   if (!grab || SCRIPT_BOARD_PAN.wired) return null;
   SCRIPT_BOARD_PAN.wired = true;
+  const paper = $("script-paper");
   grab.addEventListener("pointerdown", (event) => {
-    if (event && typeof event.preventDefault === "function") event.preventDefault();
+    if (event.button !== undefined && event.button !== 0) return;
     SCRIPT_BOARD_PAN.dragging = true;
     SCRIPT_BOARD_PAN.startX = Number(event.clientX) || 0;
-    SCRIPT_BOARD_PAN.base = SCRIPT_BOARD_PAN.x === null ? 0 : SCRIPT_BOARD_PAN.x;
+    SCRIPT_BOARD_PAN.base = Number(SCRIPT_BOARD_PAN.x) || 0;
+    if (paper) paper.classList.add("is-dragging");
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
     if (event && typeof event.stopPropagation === "function") event.stopPropagation();
   });
   const move = (event) => {
@@ -603,6 +660,7 @@ function wireScriptBoardPan() {
   };
   const up = () => {
     SCRIPT_BOARD_PAN.dragging = false;
+    if (paper) paper.classList.remove("is-dragging");
     return null;
   };
   window.addEventListener("pointermove", move);
@@ -611,19 +669,92 @@ function wireScriptBoardPan() {
   return null;
 }
 
-/** 棋盘错误行（`#script-board-error`）：死路 / 400 的**服务端原话**。
+/* ------------------------------------------------- 提示（toast，照原型） */
+
+/** 纸面 toast 的层（固定贴在画布底部，不随纸平移）。 */
+function scriptBoardToastLayer() {
+  let layer = document.getElementById("script-board-toasts");
+  if (!layer) {
+    layer = document.createElement("div");
+    layer.id = "script-board-toasts";
+    layer.className = "script-board-toasts";
+    layer.setAttribute("aria-live", "polite");
+    document.body.appendChild(layer);
+  }
+  return layer;
+}
+
+/** 一条纸签提示（原型 `toast(text, {color})`）：2.6s 后自己淡出。 */
+function scriptBoardToast(text, color) {
+  const message = String(text || "");
+  if (!message) return null;
+  const layer = scriptBoardToastLayer();
+  const el = document.createElement("div");
+  el.className = "script-board-toast";
+  const dot = document.createElement("i");
+  dot.className = "dot";
+  dot.style.background = color || "#8a8a82";
+  el.appendChild(dot);
+  const span = document.createElement("span");
+  span.textContent = message;
+  el.appendChild(span);
+  layer.appendChild(el);
+  window.setTimeout(() => el.classList.add("is-out"), 2400);
+  window.setTimeout(() => {
+    if (el.parentNode) el.parentNode.removeChild(el);
+  }, 2900);
+  return el;
+}
+
+/** 不可进入的节点被点：**摇晃**（原型 `nodeHint`）——不播墨圈、不渐黑。 */
+function scriptBoardNodeShake(node) {
+  const graph = $("script-board-graph");
+  if (!graph || !node) return null;
+  /* 广度优先找那一格（烟测垫片没有 querySelectorAll，只认 children / getAttribute）。 */
+  const queue = Array.from(graph.children || []);
+  let cell = null;
+  while (queue.length) {
+    const el = queue.shift();
+    if (el.getAttribute && el.getAttribute("data-node-id") === String(node.id)) {
+      cell = el;
+      break;
+    }
+    if (el.children) queue.push(...Array.from(el.children));
+  }
+  if (!cell) return null;
+  cell.classList.remove("is-shake");
+  void cell.offsetWidth;
+  cell.classList.add("is-shake");
+  window.setTimeout(() => cell.classList.remove("is-shake"), 380);
+  return cell;
+}
+
+/** 点不动时的那句话（原型 `nodeHint` 的四个状态四句话）。 */
+function scriptBoardNodeHintText(node) {
+  const key = scriptGraphNodeState(node, "board").key;
+  if (key === "current") return "这里就是当前所在";
+  if (key === "completed") return "这个节点已经走过了";
+  if (key === "closed") return "此路已封（上一战失利）";
+  return "这条路还没连通，先走金圈节点";
+}
+
+/** 棋盘错误（死路 / 400 的**服务端原话**）：纸面 toast 说到 + 一行只做无障碍播报。
  *
- * `board_error` 是服务端 `available_next` 抛错时下发的 `{rule_id, loc, reason}`（票 19）——
- * 前端只显示，不解释、不重算。`null` ⇒ 收起整行。
+ * `board_error` 是服务端 `available_next` 抛错时下发的 `{rule_id, loc, reason}`——
+ * 前端只显示，不解释、不重算。`null` ⇒ 收起并清空播报行。
  */
 function scriptBoardShowError(error) {
   const node = $("script-board-error");
-  if (!node) return null;
-  const reason = error && error.reason ? String(error.reason) : (error && error.error ? String(error.error) : "");
-  node.hidden = !reason;
-  node.textContent = reason;
-  if (reason && error && error.rule_id) node.setAttribute("data-rule-id", String(error.rule_id));
-  else node.removeAttribute("data-rule-id");
+  const reason = error && error.reason
+    ? String(error.reason)
+    : (error && error.error ? String(error.error) : "");
+  if (node) {
+    node.hidden = !reason;
+    node.textContent = reason;
+    if (reason && error && error.rule_id) node.setAttribute("data-rule-id", String(error.rule_id));
+    else node.removeAttribute("data-rule-id");
+  }
+  if (reason) scriptBoardToast(reason, "#a3311f");
   return reason || null;
 }
 
@@ -658,72 +789,103 @@ function scriptBoardPendingSpec(nodeId) {
  * 行数取 `scriptGraphLayout` 已经算出的那个（`drawn.layout.rows`），**不是**视口比例 /
  * 16:9。层数多到装不下时由 `.board-stage-scroll` 自己滚（登记在 tests 的滚动区表里）。
  */
+/** 纸首（原型 `.paper-head`）：剧本名 + 大节 / 进度。「已过 N 节点 · 还剩 M」都数棋盘体。 */
+function scriptBoardRenderHead(board) {
+  const script = (board && board.script) || {};
+  const layer = (board && board.layer) || {};
+  const nodes = (board && board.nodes) || [];
+  const passed = nodes.filter((node) => node && node.status === "completed").length;
+  const scriptBox = $("script-paper-script");
+  if (scriptBox) scriptBox.textContent = String(script.name || "");
+  const layerBox = $("script-paper-layer");
+  if (layerBox) layerBox.textContent = String(layer.name || "");
+  const progress = $("script-paper-progress");
+  if (progress) {
+    progress.textContent = `第 ${Number(layer.index || 0) + 1}/${Number(layer.count || 1)} 大节`
+      + ` · 已过 ${passed} 节点 · 还剩 ${Math.max(0, nodes.length - passed)}`;
+  }
+  return progress;
+}
+
+/** 画一整屏手卷地图（纸首 / 纸宽 / 纸内几何 / 节点图 / 图例）。
+ *
+ * 几何单位是 **dsu**（= 画布宽 / 1600，与 CSS 的 `--dsu` 同一个数）：图标 36dsu、
+ * 命中盒 52dsu、纸内边缘 7.2% + 34dsu、上 82dsu、下 92dsu——照原型 `layoutMap` 抄，
+ * 不在这里发明第二套。行数多到一屏装不下时节点仍落在纸内（格高按纸高 / 行数缩）。
+ */
 function scriptBoardRender() {
   const board = state.script.board;
   const graph = $("script-board-graph");
   const stage = $("script-board-stage");
+  const scroll = $("script-board-scroll");
+  const paper = $("script-paper");
   const card = $("script-node-card");
   if (card) card.hidden = true;
   // M8 票 09 / spec §1：图例常驻（没有棋盘体时也画：它是这一页的读法，不是某一份棋盘体的）。
   scriptBoardRenderLegend();
   if (!board || !graph) {
-    if (graph) {
-      graph.innerHTML = "";
-      graph.style.height = "0px";
-    }
-    if (stage) stage.style.height = "0px";
+    if (graph) graph.innerHTML = "";
+    scriptBoardShowError(null);
+    scriptBoardHint("");
     return null;
   }
   const script = board.script || {};
   const layer = board.layer || {};
+  const cols = Math.max(1, Number(layer.cols) || 1);
+  const stageW = Number(stage && stage.clientWidth) || 0;
+  if (scroll) {
+    /* 一屏 8 列（spec I01）；列数多于 8 时按比例加宽纸，仍靠纸内拖拽看后面的列。 */
+    const pct = cols > SCRIPT_COMPACT_COLS
+      ? Math.round((cols / SCRIPT_COMPACT_COLS) * 114)
+      : 114;
+    scroll.style.width = `${pct}%`;
+    scroll.style.left = `${Math.round((100 - pct) / 2)}%`;
+  }
+  const paperW = Math.max(
+    320,
+    Math.round(Number(paper && paper.clientWidth) || stageW || scriptGraphWidth(graph)),
+  );
+  const paperH = Math.max(
+    240,
+    Math.round(Number(paper && paper.clientHeight) || Number(stage && stage.clientHeight) || 640),
+  );
+  const canvas = $("view-script-board");
+  const canvasW = Number(canvas && canvas.clientWidth) || Number(window && window.innerWidth) || 1600;
+  const dsu = Math.max(0.5, Math.min(3, canvasW / 1600));
+
   const scriptLine = $("script-board-script");
   if (scriptLine) {
     scriptLine.textContent = script.name
       ? `《${script.name}》${script.version ? ` v${script.version}` : ""}`
       : "";
   }
-  const layerLine = $("script-board-layer");
-  if (layerLine) {
-    layerLine.textContent = layer.name
-      ? `大节 ${Number(layer.index || 0) + 1}/${Number(layer.count || 1)} · ${layer.name}`
-      : "";
-  }
+  scriptBoardRenderHead(board);
   scriptBoardShowError(board.board_error || null);
   const pendingNode = board.pending ? scriptBoardNode(
     String(board.pending.node_id || "").split("/").pop(),
   ) : null;
   if (board.board_error) {
-    scriptBoardHint("这条路线走不下去了（上面那行就是服务端给的原因）。");
+    scriptBoardHint("这条路线走不下去了（服务端给的原因已经提示过）。");
   } else if (pendingNode) {
     scriptBoardHint(`当前节点：${scriptBoardNodeName(pendingNode)}（进入后还没结算）。`);
   } else {
-    scriptBoardHint("点一个可走的节点推进（可到达集来自服务端，前端不重算）。");
+    scriptBoardHint("");
   }
-  const stageBox = stage ? stage.getBoundingClientRect() : null;
   const drawn = scriptGraphRender(graph, {
     mode: "board",
     compact: true,
     layer,
-    height: Math.max(240, Math.round((stageBox && stageBox.height) || 640)),
+    dsu,
+    height: paperH,
     nodes: board.nodes || [],
     edges: board.edges || [],
-    width: Math.round((stage && Number(stage.clientWidth)) || scriptGraphWidth(graph)),
+    width: paperW,
     onNodeHover: scriptBoardHover,
     onNodeLeave: scriptBoardUnhover,
     onNodeClick: scriptBoardEnterNode,
   });
-  if (stage && drawn) {
-    /* 2026-12-02：空档分支会写 `stage.style.height = "0px"`；有棋盘时要**清掉**这条
-       内联高度（stage 用 flex:1 吃满棋盘区）。不清就是实机整块棋盘不可见。 */
-    stage.style.height = "";
-    stage.setAttribute("data-graph-compact", "1");
-    const paper = $("script-paper");
-    const stageW = Number(stage.clientWidth) || drawn.layout.width || 0;
-    if (paper && stageW) {
-      /* 纸至少比棋盘区宽 14%；列数多于 8 时按「列数 / 8」加宽，8 列仍是一屏。 */
-      const pct = Math.max(114, Math.round((drawn.layout.width / stageW) * 100));
-      paper.style.width = `${pct}%`;
-    }
+  if (drawn) {
+    if (stage) stage.setAttribute("data-graph-compact", "1");
     scriptPaperCenterPan();
     wireScriptBoardPan();
     scriptBoardReachFog();
@@ -756,12 +918,7 @@ function scriptBoardShow(body) {
 function scriptBoardSync() {
   if (state.script.board) return null;
   const graph = $("script-board-graph");
-  if (graph) {
-    graph.innerHTML = "";
-    graph.style.height = "0px";
-  }
-  const stage = $("script-board-stage");
-  if (stage) stage.style.height = "0px";
+  if (graph) graph.innerHTML = "";
   const card = $("script-node-card");
   if (card) card.hidden = true;
   scriptBoardShowError(null);
@@ -837,6 +994,19 @@ let SCRIPT_BOARD_ENTERING = false;
  *  黑场保持 140 → 淡回 420。垫片没有布局（rect 全零）⇒ 直接走网络那一步，不等待动画。 */
 async function scriptBoardEnterNode(node) {
   if (SCRIPT_BOARD_ENTERING) return null;
+  if (!node) return null;
+  /* 点不动的节点（已过 / 在此 / 封路 / 未连通）= 摇晃 + 一句话（原型 `nodeHint`）：
+     **不**发请求、**不**放墨圈、**不**渐黑（旧版对任何节点都播 760ms 墨圈 + 黑屏）。 */
+  if (!node.available) {
+    const text = scriptBoardNodeHintText(node);
+    scriptBoardNodeShake(node);
+    scriptBoardHint(text);
+    scriptBoardToast(text, node.status === "closed" ? "#a3311f" : "#8a6a2f");
+    if (typeof SgsEnsoSfx !== "undefined" && SgsEnsoSfx && typeof SgsEnsoSfx.denied === "function") {
+      SgsEnsoSfx.denied();
+    }
+    return null;
+  }
   const stage = $("script-board-stage");
   const rect = stage && typeof stage.getBoundingClientRect === "function"
     ? stage.getBoundingClientRect()
@@ -943,8 +1113,9 @@ async function scriptBoardEnterNodeNow(node) {
     state.script.busy = false;
   }
   if (!body) {
+    // 服务端原话 → 纸面 toast（原型的报错口径；红字行只留无障碍播报）。
     scriptBoardShowError(failure);
-    scriptBoardHint(`没能进入「${scriptBoardNodeName(node)}」：上面那行是服务端给的原因。`);
+    scriptBoardHint(`没能进入「${scriptBoardNodeName(node)}」：服务端给的原因已经提示过。`);
     return null;
   }
   state.script.reachHint = null;
@@ -964,7 +1135,7 @@ async function scriptBoardEnterNodeNow(node) {
         ? error.body
         : { reason: error.message };
       scriptBoardShowError(failure);
-      scriptBoardHint("牌桌没能打开：上面那行是服务端给的原因；回棋盘后可「重开这一场」。");
+      scriptBoardHint("牌桌没能打开：原因已经提示过；回棋盘后可「重开这一场」。");
     }
   }
   return body;
@@ -1235,14 +1406,29 @@ function scriptBoardFillCard(node, spec) {
 /** 悬停 / 聚焦一个节点：铺卡并贴到节点的右侧（右侧放不下就翻到左侧）。 */
 function scriptBoardHover(node, box) {
   const card = $("script-node-card");
+  const paper = $("script-paper");
   if (!card || !node || !box) return null;
   scriptBoardFillCard(node, scriptBoardPendingSpec(node.id));
-  const gap = 16;
-  const width = scriptGraphWidth($("script-board-graph"));
-  let left = box.iconX + box.iconW + gap;
-  if (left + SCRIPT_GRAPH_CARD_W > width) left = box.iconX - SCRIPT_GRAPH_CARD_W - gap;
-  card.style.left = `${Math.max(0, Math.round(left))}px`;
-  card.style.top = `${Math.max(0, Math.round(box.iconY - 8))}px`;
+  /* 棋盘语境给的是**中心**坐标：卡贴在节点右侧，纸右半边放不下就翻到左侧（原型同一手），
+     上下夹在纸内（纸首 82dsu / 纸尾 92dsu 的留白以内）。 */
+  const gap = 18;
+  const width = Math.max(
+    240,
+    Math.round(Number(paper && paper.clientWidth) || scriptGraphWidth($("script-board-graph"))),
+  );
+  const height = Math.max(200, Math.round(Number(paper && paper.clientHeight) || 600));
+  const cardW = Math.round(Number(card.offsetWidth) || SCRIPT_GRAPH_CARD_W);
+  const cardH = Math.round(Number(card.offsetHeight) || 200);
+  const halfIcon = box.compact
+    ? Math.round(Number(box.iconW) / 2)
+    : 0;
+  const anchorX = box.compact ? box.iconX + halfIcon : box.iconX + box.iconW;
+  let left = anchorX + gap;
+  if (left + cardW > width - 12) left = (box.compact ? box.iconX - halfIcon : box.iconX) - cardW - gap;
+  let top = (box.compact ? box.iconY : box.iconY + box.iconH / 2) - cardH / 2;
+  top = Math.max(72, Math.min(height - 96 - cardH, top));
+  card.style.left = `${Math.max(8, Math.round(left))}px`;
+  card.style.top = `${Math.round(top)}px`;
   card.hidden = false;
   return card;
 }

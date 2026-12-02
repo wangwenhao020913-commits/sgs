@@ -2231,7 +2231,7 @@ function scriptHudBagButton() {
   button.id = "script-hud-bag";
   button.className = "hud-bag";
   button.innerHTML = SCRIPT_HUD_BAG_SACK
-    + '<span class="hud-bag-meta"><b>行囊</b><em id="script-hud-bag-count"></em></span>';
+    + '<span class="hud-bag-meta"><b>背包</b><em>点击打开 · <span id="script-hud-bag-count"></span> 格</em></span>';
   button.title = "背包：悬停放大、点开整备面";
   button.addEventListener("click", () => scriptBoardLoadoutWindowOpen());
   SCRIPT_HUD_BAG = button;
@@ -2427,6 +2427,26 @@ function scriptHudRender() {
     // 剧本级全局技能今天最多两条（spec §9），仍按"内容为空也占一格"画，版式不随数量变。
     const rows = globalNames.length ? globalNames : [null];
     rows.forEach((name, index) => globalsBox.appendChild(scriptHudGlobalCell(index, name)));
+  }
+  /* 右栏（战备）的栏头读数与「行囊须知」里的本大节进度：数量只改字，不改版式。 */
+  const equipCount = $("script-hud-equip-count");
+  if (equipCount) {
+    const filled = equipped
+      .slice(0, SCRIPT_EQUIPPED_SLOTS)
+      .filter((slotIndex) => Number.isInteger(Number(slotIndex)) && slots[Number(slotIndex)])
+      .length;
+    equipCount.textContent = `${filled}/${SCRIPT_EQUIPPED_SLOTS}`;
+  }
+  const globalCount = $("script-hud-global-count");
+  if (globalCount) globalCount.textContent = `${globalNames.length} 条`;
+  const railProgress = $("script-hud-progress");
+  if (railProgress) {
+    const board = scriptLoadoutBoard();
+    const layer = (board && board.layer) || {};
+    const nodes = (board && board.nodes) || [];
+    const passed = nodes.filter((node) => node && (node.current || node.status === "completed")).length;
+    railProgress.textContent = `第 ${Number(layer.index || 0) + 1}/${Number(layer.count || 1)} 大节`
+      + ` · 已过 ${passed}/${nodes.length} 节点 · 剩 ${Math.max(0, nodes.length - passed)}`;
   }
   scriptHudActions();
   return null;

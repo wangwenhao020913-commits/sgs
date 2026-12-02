@@ -2743,131 +2743,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .skilltip .tt-meta { font-size: var(--f11); color: var(--accent); }
 .skilltip .tt-desc { font-size: var(--f12); color: var(--ink); line-height: 1.6; }
 
-/* ---------------------------------------------------------------------------
- * M7 票 21：剧本棋盘（卡格 + 固定 64×64 只放图标的节点 + 上方标题 + SVG 连线 + 悬浮卡）
- *
- * 几何（格宽 / 图标 64×64 / 标题在图标上方）由 `script-board.js:scriptGraphLayout` 现算并
- * 写成内联样式；这里只钉**尺寸的机械判据**（64×64 = 65,536 px²）、颜色与层级。
- * 状态色只属于玩家视角的棋盘：五个状态各一条规则，编辑器语境由渲染器按 `mode` 不写类。
- * ------------------------------------------------------------------------- */
-/* ---------------------------------------------------------------------------
- * ui-one-screen 票 05：棋盘页 = 左棋盘（弹性）+ 右 HUD（固定 300dsu，spec A7）
- *
- * 两条版式判据落在这里，别在别处再写一份：
- *  - `.board-hud` 的宽是**字面 300dsu**（`flex: 0 0`），不是弹性宽度、不读视口；
- *  - 棋盘 stage 的高度**不在这里**：它由 `script-board.js:scriptBoardRender` 按棋盘体自己的
- *    行数现写内联高度（`rows * 格高 + 内边距`），故这条规则里没有 `height`。
- * 放不下时只有 `.board-stage-scroll` 滚（登记在 tests 的滚动区表里），顶栏 / HUD 不动。
- * HUD 的每一行 / 每一格都是固定高度：背包与遗物的**数量只改格里的字**，不改版式。
- * ------------------------------------------------------------------------- */
-.design-canvas .board-body {
-  display: flex; align-items: stretch;
-  gap: calc(24 * var(--dsu));
-  /* 2026-12-02：stage 改成 height:100%（不再由 JS 写行数高度）之后，`.board-body`
-     必须自己吃掉画布剩下的高度（它是 `.design-canvas` 的直接 flex 子节点，顶栏与
-     资源条之后）。否则内容全 auto ⇒ stage 撑成 0（实机整块棋盘不可见；烟测垫片没有
-     布局引擎，量不出来）。 */
-  flex: 1 1 auto;
-  min-height: 0;
-}
-.design-canvas .board-main {
-  flex: 1 1 auto; min-width: 0; min-height: 0;
-  display: flex; flex-direction: column; overflow: hidden;
-  margin: 0;
-}
-.design-canvas .board-main .row { flex: 0 0 auto; }
-.design-canvas .board-hud {
-  flex: 0 0 calc(390 * var(--dsu));
-  display: flex; flex-direction: column;
-  gap: calc(10 * var(--dsu));
-  min-height: 0; margin: 0;
-}
-/* 棋盘区：2026-12-02 起**不再滚**（一屏 8 列、节点不缩放，放不下靠纸内拖拽）。 */
-.design-canvas .board-stage-scroll {
-  display: flex; align-items: stretch;
-  flex: 1 1 auto; min-height: 0; overflow: hidden;
-  padding-top: calc(8 * var(--dsu));
-}
-/* HUD 三行读数：固定行高，数量写在右边那一格。 */
-.design-canvas .hud-rows { flex: 0 0 auto; display: flex; flex-direction: column; gap: calc(6 * var(--dsu)); }
-.design-canvas .hud-row {
-  display: flex; align-items: center; justify-content: space-between;
-  height: calc(22 * var(--dsu)); font-size: var(--f12); color: var(--dim);
-}
-.design-canvas .hud-coins { font-size: var(--f17); font-weight: 700; color: var(--accent); }
-/* 出战 4 槽（2026-12-02 剧本棋盘 UI 专项）：**2 列 × 2 行**、每格是一张技能价值表同形的卡
- * （`skill-card.js:skillCardPaint`；格子数固定、行高写死，数量只改格里的字）。
- * HUD 加宽到 390dsu 就是为了两列 158.8dsu 的卡放得下。 */
-.design-canvas .hud-equip {
-  flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: calc(72 * var(--dsu)); gap: calc(8 * var(--dsu));
-}
-.design-canvas .hud-equip-cell {
-  display: flex; flex-direction: column; justify-content: center; overflow: hidden;
-  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
-  background: var(--card); padding: calc(6 * var(--dsu));
-  font-size: var(--f12);
-}
-.design-canvas .hud-equip-cell[data-empty="1"] { border-style: dashed; color: #9a9188; }
-/* 遗物 6 格：2×3 固定栅格（空也画一格），行高写死。 */
-.design-canvas .hud-relics {
-  flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: calc(30 * var(--dsu)); gap: calc(8 * var(--dsu));
-}
-.design-canvas .hud-relic {
-  display: flex; align-items: center; overflow: hidden;
-  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
-  background: var(--card); padding: 0 calc(8 * var(--dsu));
-  font-size: var(--f11); white-space: nowrap; text-overflow: ellipsis;
-}
-.design-canvas .hud-relic[data-empty="1"] { border-style: dashed; color: #9a9188; }
-/* M8 spec §10（裁定 Q25/31）：遗物与副本全局技能**各一栏**，棋盘右侧只显示名字。
- * 两栏的栏头一行、格子行高写死（空栏也画一格「无」），数量只改格里的字、不改版式。
- * M8 票 35：三栏（遗物 / 副本全局技能 / 标签）住同一块**可滚区**。遗物 6 格与剧本级技能 ≤2
- * 是固定格数，标签数量却由库里的规则条数决定；格数超出时只有这块三栏区滚，HUD 的读数与
- * 动作区（「背包」/「离开棋局」）不动。高度不写死：`flex: 0 1 auto` + `min-height: 0` 吃
- * 读数区与动作区剩下的那一截（`.board-hud` 是 16:9 画布里的定高档，容器本身 `overflow: hidden`）。 */
-.design-canvas .hud-columns {
-  flex: 0 1 auto; min-height: 0; overflow-y: auto;
-  display: flex; flex-direction: column; gap: calc(10 * var(--dsu));
-}
-.design-canvas .hud-column-head {
-  flex: 0 0 auto; font-size: var(--f11); color: var(--dim);
-  border-bottom: 1px solid var(--line); padding-bottom: calc(2 * var(--dsu));
-}
-.design-canvas .hud-globals {
-  flex: 0 0 auto; display: grid; grid-template-columns: 1fr;
-  grid-auto-rows: calc(30 * var(--dsu)); gap: calc(8 * var(--dsu));
-}
-.design-canvas .hud-global {
-  display: flex; align-items: center; overflow: hidden;
-  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
-  background: var(--card); padding: 0 calc(8 * var(--dsu));
-  font-size: var(--f11); white-space: nowrap; text-overflow: ellipsis;
-}
-.design-canvas .hud-global[data-empty="1"] { border-style: dashed; color: #9a9188; }
-/* M8 票 35：标签栏是 HUD 的**第三栏**（与遗物 / 副本全局技能同一个形状：一行一格、名字、
- * 空栏画一格「无」）。格子的几何照 `.hud-globals` / `.hud-global` 抄一份同值，不新立版式口径。 */
-.design-canvas .hud-tags {
-  flex: 0 0 auto; display: grid; grid-template-columns: 1fr;
-  grid-auto-rows: calc(30 * var(--dsu)); gap: calc(8 * var(--dsu));
-}
-.design-canvas .hud-tag {
-  display: flex; align-items: center; overflow: hidden;
-  border: 1px solid var(--line); border-radius: calc(8 * var(--dsu));
-  background: var(--card); padding: 0 calc(8 * var(--dsu));
-  font-size: var(--f11); white-space: nowrap; text-overflow: ellipsis;
-}
-.design-canvas .hud-tag[data-empty="1"] { border-style: dashed; color: #9a9188; }
-.design-canvas .hud-morale { font-size: var(--f15); font-weight: 600; color: #8a4a1f; }
-.design-canvas .hud-troop { font-size: var(--f15); font-weight: 600; color: var(--ink); }
-/* 动作区贴底：`margin-top: auto` 把「背包 / 离开棋局」压在 HUD 下沿（行高不随内容变）。 */
-.design-canvas .hud-actions {
-  margin-top: auto; flex: 0 0 auto;
-  display: flex; flex-direction: column; gap: calc(8 * var(--dsu));
-}
-.design-canvas .hud-actions .hud-bag,
-.design-canvas .hud-actions #btn-script-board-exit { text-align: center; }
 
 /* stage 的高度由 JS 按行数写内联（见上一条注释）；CSS 只给定位，不写高度。 */
 .script-board-stage { position: relative; flex: 1 1 auto; min-height: 0; }
@@ -3584,141 +3459,6 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .stage-center .stage-title,
 .stage-center .context { display: none; }
 
-/* ==========================================================================
- * 剧本棋盘 · 手卷地图（2026-12-02 UI 专项）
- *
- * 纸比棋盘区宽 14%，拖动只在纸内（拖拽层 z-index 低于节点层——原型踩过：
- * 拖拽层盖住节点就「全是手型、点不动」）。节点 36 图标、不画标题；状态只走
- * 色与印（已过 = 烘焙墨圈、当前 = 红圈 + 「在此」、可走 = 金圈呼吸、封路 = 红叉、
- * 锁住 = 34%）。
- * ========================================================================== */
-.script-board-stage { overflow: hidden; }
-.script-paper {
-  position: absolute; left: 0; top: 0; height: 100%; width: 114%;
-  transform: translateX(0);
-  background:
-    radial-gradient(80% 60% at 20% 18%, rgba(255,255,255,.45), transparent 62%),
-    repeating-linear-gradient(90deg, rgba(110,90,60,.022) 0 1px, transparent 1px 14px),
-    repeating-linear-gradient(2deg, rgba(110,90,60,.016) 0 1px, transparent 1px 19px),
-    var(--paper-2, #efe7d5);
-  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
-  box-shadow: 0 18px 30px -26px rgba(30,20,8,.8);
-  will-change: transform;
-}
-.script-paper-rod {
-  position: absolute; top: -6px; bottom: -6px; width: calc(26 * var(--dsu)); z-index: 3;
-  background:
-    repeating-linear-gradient(90deg, rgba(0,0,0,.24) 0 2px, transparent 2px 6px),
-    linear-gradient(180deg, #57452c, #3a2f20 40%, #241c12);
-  border-radius: calc(6 * var(--dsu));
-  box-shadow: inset 0 2px 0 rgba(255,255,255,.08), 0 6px 14px -8px rgba(0,0,0,.7);
-  pointer-events: none;
-}
-.script-paper-rod[data-rod="l"] { left: calc(-4 * var(--dsu)); }
-.script-paper-rod[data-rod="r"] { right: calc(-4 * var(--dsu)); }
-.script-paper-grab {
-  position: absolute; inset: 0; z-index: 1; cursor: grab;
-  touch-action: none;
-}
-.script-paper-grab:active { cursor: grabbing; }
-.script-board-graph { position: relative; z-index: 2; width: 100%; }
-.script-paper-foot {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; border-top: 1px solid rgba(140,112,70,.18);
-  padding: calc(6 * var(--dsu)) calc(18 * var(--dsu)) calc(8 * var(--dsu));
-  background: linear-gradient(180deg, rgba(239,231,213,0), rgba(239,231,213,.9) 46%);
-  pointer-events: none;
-}
-.script-board-legend {
-  display: flex; align-items: center; gap: calc(10 * var(--dsu)) calc(12 * var(--dsu));
-  flex-wrap: wrap; white-space: nowrap;
-}
-.script-legend-item {
-  display: inline-flex; align-items: center; gap: calc(5 * var(--dsu));
-  font-size: var(--f10); color: var(--dim); flex: 0 0 auto;
-}
-.script-legend-item::before {
-  content: ""; width: calc(8 * var(--dsu)); height: calc(8 * var(--dsu));
-  border-radius: 2px; background: currentColor; opacity: .6;
-}
-.script-legend-state {
-  display: inline-flex; align-items: center; gap: calc(5 * var(--dsu));
-  font-size: var(--f10); color: var(--dim); flex: 0 0 auto;
-}
-.script-legend-state::before {
-  content: ""; width: calc(9 * var(--dsu)); height: calc(9 * var(--dsu));
-  border-radius: 50%; background: currentColor;
-}
-.script-legend-state[data-state="done"] { color: #a99a86; }
-.script-legend-state[data-state="current"] { color: var(--accent); }
-.script-legend-state[data-state="available"] { color: var(--gold, #c19a52); }
-.script-legend-state[data-state="closed"] { color: #9d4a4a; }
-
-/* 节点六态（compact） */
-.script-node-compact .script-node-button {
-  border: 0; background: none; box-shadow: none; padding: 0;
-  display: grid; place-items: center; color: #3a2f21;
-}
-.script-node-compact .script-node-icon { width: 100%; height: 100%; }
-.script-node-compact .script-node-halo {
-  position: absolute; left: 50%; top: 50%; width: calc(92 * var(--dsu)); height: calc(92 * var(--dsu));
-  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
-  background: radial-gradient(circle, rgba(190,143,66,.22), rgba(190,143,66,0) 68%);
-  opacity: 0; transition: opacity .3s ease;
-}
-.script-node-compact[data-node-state="available"] .script-node-button {
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--gold, #c19a52), 0 0 0 7px rgba(193,154,82,.12);
-  animation: boardNodeBreath 3.2s ease-in-out infinite;
-}
-.script-node-compact[data-node-state="available"] .script-node-halo { opacity: .85; }
-.script-node-compact[data-node-state="current"] .script-node-button {
-  border-radius: 50%; box-shadow: 0 0 0 2px var(--accent);
-}
-.script-node-compact[data-node-state="completed"] .script-node-button { opacity: .58; filter: grayscale(.3); }
-.script-node-compact[data-node-state="blocked"] .script-node-button { opacity: .34; }
-.script-node-compact .script-node-ring {
-  position: absolute; left: 50%; top: 50%; width: calc(84 * var(--dsu)); height: calc(84 * var(--dsu));
-  transform: translate(-50%, -50%); color: #3b3226; opacity: .72; pointer-events: none; z-index: 1;
-}
-.script-node-compact .script-node-ring svg { width: 100%; height: 100%; }
-.script-node-compact .script-node-here {
-  position: absolute; left: 50%; top: calc(-18 * var(--dsu)); transform: translateX(-50%);
-  background: var(--accent); color: #f7efe0; font-size: 10px; letter-spacing: 2px;
-  padding: 1px 5px; white-space: nowrap; z-index: 3;
-}
-.script-node-compact .script-node-closed {
-  position: absolute; inset: -2px; color: #9d4a4a; pointer-events: none; z-index: 3;
-}
-.script-node-compact .script-node-closed svg { width: 100%; height: 100%; }
-.script-node-compact .script-node-icon {
-  transition: transform .18s cubic-bezier(.2, 1.4, .5, 1), filter .18s ease;
-}
-.script-node-compact:hover .script-node-icon,
-.script-node-compact:focus-within .script-node-icon { transform: scale(1.7); }
-.script-node-compact[data-node-state="available"]:hover .script-node-icon { transform: scale(1.8); }
-.script-node-compact:hover .script-node-halo { opacity: .95; }
-
-/* 连线：走过的加深、当前出发的流动（唯一 `<line>` 出口不变） */
-.script-edge[data-edge="visited"] { stroke: rgba(42,29,15,.85); stroke-width: 2.6; stroke-dasharray: 3 4; }
-.script-edge { stroke-dasharray: 2 7; stroke-linecap: round; }
-.script-edge[data-edge="live"] { stroke: rgba(193,154,82,.9); stroke-width: 2; animation: scriptEdgeFlow 2.8s linear infinite; }
-@keyframes scriptEdgeFlow { to { stroke-dashoffset: -36; } }
-@keyframes boardNodeBreath {
-  0%, 100% { box-shadow: 0 0 0 2px var(--gold, #c19a52), 0 0 0 7px rgba(193,154,82,.10); }
-  50% { box-shadow: 0 0 0 2px var(--gold, #c19a52), 0 0 0 12px rgba(193,154,82,.20); }
-}
-
-/* 悬停卡：纸签（258dsu、贴边翻转由 JS 给位置） */
-.script-node-card {
-  position: absolute; z-index: 5; width: calc(258 * var(--dsu));
-  padding: calc(12 * var(--dsu)) calc(14 * var(--dsu));
-  background: linear-gradient(180deg, #f8f0dc, #efe4c8);
-  border: 1px solid var(--line); border-radius: calc(3 * var(--dsu));
-  box-shadow: 0 16px 30px -18px rgba(40,30,16,.7);
-  color: var(--ink);
-}
-.script-node-card h3 { margin: 0 0 calc(4 * var(--dsu)); font-family: var(--font-kai, serif); font-size: var(--f17); }
-.script-node-card p { margin: calc(3 * var(--dsu)) 0; font-size: var(--f12); }
 
 /* ==========================================================================
  * 剧本棋盘 · 木牍资源条（2026-12-02 UI 专项，78dsu）
@@ -3983,3 +3723,511 @@ button.avatar-skill:hover { border-color: var(--accent); }
   border-radius: 2px; width: calc(12 * var(--dsu)); height: calc(2 * var(--dsu));
   background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 6px);
 }
+/* ==========================================================================
+ * 剧本棋盘 · 手卷地图（2026-12-02 按原型 `prototypes/script-mode-ui` 重写）
+ *
+ * 几何的唯一真源在 `script-board.js:scriptGraphLayout`：纸内边缘 / 上下留白 / 格宽 /
+ * 格高 / 抖动都按**量到的纸尺寸**现算（与原型 `layoutMap` 同一条公式：edge 7.2% + 34dsu、
+ * 上 82dsu、下 92dsu）。这里只给皮、层级与状态色。
+ * 节点 = 36dsu 图标 + 52dsu 命中盒；纸比棋盘区宽 14%，空白处按住即可拖——拖拽层在纸内、
+ * 节点层之下，节点层**只**在自己身上吃指针（原型踩过：整层吃指针就点不动 / 拖不动）。
+ * ========================================================================== */
+.script-board-stage { overflow: hidden; }
+.script-board-scroll {
+  position: absolute; top: calc(6 * var(--dsu)); bottom: calc(6 * var(--dsu));
+  left: -7%; width: 114%;
+  will-change: transform;
+  filter: drop-shadow(0 calc(18 * var(--dsu)) calc(26 * var(--dsu)) rgba(30, 22, 12, .34));
+}
+.script-paper-rod {
+  position: absolute; top: calc(-8 * var(--dsu)); bottom: calc(-8 * var(--dsu));
+  width: calc(20 * var(--dsu)); z-index: 6; pointer-events: none;
+  background: linear-gradient(90deg, #2a2116, #6d5433 22%, #a8875a 45%, #7a5d38 62%, #3a2c1c 100%);
+  border-radius: calc(6 * var(--dsu));
+  box-shadow: 0 calc(6 * var(--dsu)) calc(12 * var(--dsu)) rgba(0, 0, 0, .45),
+    inset 0 0 calc(4 * var(--dsu)) rgba(0, 0, 0, .5);
+}
+.script-paper-rod[data-rod="l"] { left: calc(4 * var(--dsu)); }
+.script-paper-rod[data-rod="r"] { right: calc(4 * var(--dsu)); }
+.script-paper {
+  position: absolute; left: calc(20 * var(--dsu)); right: calc(20 * var(--dsu));
+  top: 0; bottom: 0; cursor: grab; color: #2c2418;
+  background:
+    radial-gradient(ellipse at 22% 18%, rgba(255, 251, 236, .62), transparent 58%),
+    radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(120, 94, 55, .14) 100%),
+    repeating-linear-gradient(90deg, rgba(110, 90, 60, .022) 0 1px, transparent 1px 14px),
+    repeating-linear-gradient(2deg, rgba(110, 90, 60, .016) 0 1px, transparent 1px 19px),
+    linear-gradient(180deg, #f5efdf 0%, #eee4cf 52%, #e7dac0 100%);
+  box-shadow: inset 0 0 calc(70 * var(--dsu)) rgba(120, 92, 52, .16),
+    inset 0 0 0 1px rgba(120, 92, 52, .12);
+}
+/* 拖拽层必须在纸内、节点层之下（否则它盖住节点，悬停 / 点击全被它吃掉）。 */
+.script-paper-grab { position: absolute; inset: 0; z-index: 1; cursor: grab; touch-action: none; }
+.script-paper-grab:active,
+.script-paper.is-dragging .script-paper-grab { cursor: grabbing; }
+
+/* 纸首：剧本名 / 大节 / 进度（原型 `.paper-head`）。 */
+.script-paper-head {
+  position: absolute; left: calc(11% + 30 * var(--dsu)); right: calc(11% + 30 * var(--dsu));
+  top: calc(20 * var(--dsu));
+  display: flex; align-items: flex-end; justify-content: space-between;
+  z-index: 3; pointer-events: none;
+}
+.paper-title { display: flex; align-items: baseline; gap: calc(12 * var(--dsu)); }
+.paper-seal {
+  align-self: center; width: calc(34 * var(--dsu)); height: calc(34 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid #a3311f; color: #a3311f;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(11px, calc(15 * var(--dsu)));
+  transform: rotate(-4deg); opacity: .88; background: rgba(255, 250, 238, .35);
+}
+.paper-script {
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(18px, calc(30 * var(--dsu)));
+  letter-spacing: calc(3 * var(--dsu)); color: #2c2418; line-height: 1;
+}
+.paper-layer {
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(11px, calc(15 * var(--dsu)));
+  color: #6a5a41; letter-spacing: calc(1 * var(--dsu));
+}
+.paper-progress { text-align: right; font-size: max(9px, calc(11 * var(--dsu))); color: #7a6a50; }
+.paper-progress b {
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(12px, calc(17 * var(--dsu)));
+  color: #a3311f;
+}
+
+/* 纸尾：图例 + 提示（原型 `.paper-foot`）。 */
+.script-paper-foot {
+  position: absolute; left: calc(11% + 30 * var(--dsu)); right: calc(11% + 30 * var(--dsu));
+  bottom: calc(14 * var(--dsu));
+  display: flex; align-items: center; justify-content: space-between; gap: calc(18 * var(--dsu));
+  z-index: 3; pointer-events: none;
+}
+.script-map-hint {
+  font-size: max(9px, calc(10 * var(--dsu))); color: #7a6a50; text-align: right;
+  white-space: nowrap; letter-spacing: calc(.5 * var(--dsu));
+}
+.script-map-vignette {
+  position: absolute; inset: 0; pointer-events: none; z-index: 8;
+  box-shadow: inset 0 0 calc(42 * var(--dsu)) rgba(0, 0, 0, .26);
+  background: linear-gradient(90deg, rgba(0, 0, 0, .16), transparent 4%, transparent 96%, rgba(0, 0, 0, .16));
+}
+
+/* 图例（M8 票 09 + 2026-12-02）：五类房型 + 状态点，照原型那张纸角小签。 */
+.script-board-legend {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: calc(4 * var(--dsu)) calc(12 * var(--dsu));
+  padding: calc(6 * var(--dsu)) calc(12 * var(--dsu));
+  background: rgba(255, 251, 240, .55);
+  border: 1px solid rgba(140, 112, 70, .25);
+  border-radius: calc(2 * var(--dsu));
+  box-shadow: 0 calc(2 * var(--dsu)) calc(6 * var(--dsu)) rgba(90, 70, 40, .12);
+  transform: rotate(-.4deg);
+}
+.script-legend-item {
+  display: inline-flex; align-items: center; gap: calc(4 * var(--dsu));
+  font-size: max(9px, calc(10 * var(--dsu))); color: #5c503d;
+  letter-spacing: calc(.5 * var(--dsu)); white-space: nowrap;
+}
+.script-legend-item::before {
+  content: ""; width: calc(8 * var(--dsu)); height: calc(8 * var(--dsu));
+  border-radius: 50%; background: currentColor; opacity: .7;
+}
+.script-legend-item[data-room-kind="elite"] { color: #7d1f16; }
+.script-legend-item[data-room-kind="event"] { color: #33415c; }
+.script-legend-item[data-room-kind="shop"] { color: #7a5518; }
+.script-legend-item[data-room-kind="boss"] { color: #a01d16; }
+.script-legend-states {
+  display: flex; gap: calc(10 * var(--dsu)); padding-left: calc(10 * var(--dsu));
+  border-left: 1px solid rgba(140, 112, 70, .25);
+}
+.script-legend-state {
+  display: inline-flex; align-items: center; gap: calc(4 * var(--dsu));
+  font-size: max(9px, calc(10 * var(--dsu))); color: #6a5c47; white-space: nowrap;
+}
+.script-legend-state::before {
+  content: ""; width: calc(9 * var(--dsu)); height: calc(9 * var(--dsu));
+  border-radius: 50%; border: 1px solid #8a7a5e;
+}
+.script-legend-state[data-state="done"]::before {
+  border-color: #4a3a24; background: radial-gradient(circle, transparent 45%, #4a3a24 48%);
+}
+.script-legend-state[data-state="current"]::before { border-color: #a3311f; background: #a3311f; }
+.script-legend-state[data-state="available"]::before { border-color: #b58b2a; background: #f0d9a2; }
+.script-legend-state[data-state="closed"]::before { border-color: #a3311f; }
+.script-legend-state[data-state="override"]::before { border-color: #c8912f; background: #e8c976; }
+.script-legend-state[data-state="fog"]::before { border-color: #6a6c70; background: #b9bcbf; }
+
+/* --- 节点图 ------------------------------------------------------------- */
+/* 图层本身**不吃指针**：空白区的按住拖动要落到下面的 `.script-paper-grab`（原型踩过：
+ * 整层吃指针 ⇒ 地图拖不动）。节点盒子自己 pointer-events: auto 收回点击 / 悬停。 */
+.script-board-graph { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.script-graph-edges, .script-graph-nodes { position: absolute; inset: 0; pointer-events: none; }
+.script-graph-svg { position: absolute; left: 0; top: 0; overflow: visible; }
+/* 编辑器语境照旧：标题写在节点上方、点击 / 拖动都落在格子上。 */
+.script-node { position: absolute; pointer-events: auto; }
+.script-node-title {
+  position: absolute; display: block; line-height: 20px; height: 20px;
+  font-size: 12px; text-align: center; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 节点统一 64×64、只放图标（编辑器语境；票 05 UI-1）；65,536 px² 是判据，不是估计。 */
+.script-node-button {
+  position: absolute; display: flex; align-items: center; justify-content: center;
+  width: 64px; height: 64px; padding: 0; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line); cursor: pointer; color: var(--ink);
+}
+.script-node-icon { display: block; width: 64px; height: 64px; }
+.script-node-icon svg { display: block; width: 100%; height: 100%; }
+/* Boss = 红色感叹号：红是图标（房间语义）的颜色，不是玩家状态色。 */
+.script-icon-boss { color: #c62828; }
+/* 精英战节点：图标深红（spec §1 的"深红色图例"落到节点上）。 */
+.script-node[data-room-kind="elite"] .script-node-icon { color: #8b1a1a; }
+#script-node-card-meta[data-room-kind="elite"] { color: #8b1a1a; font-weight: 600; }
+/* 编辑器右键连线的第一击：起点格一圈深红虚框（半条边的可视回执）。 */
+.script-node.edge-pick { outline: 2px dashed #8b1a1a; outline-offset: 2px; border-radius: 12px; }
+.script-editor-recover { margin: 4px 0 6px; }
+.script-editor-recover p { margin: 0 0 4px; font-size: 12px; }
+
+/* --- 棋盘语境的节点（compact，照原型 `.node`） --------------------------- */
+/* 格子以**节点中心**定位（JS 给中心坐标，这里 translate(-50%,-50%)），52dsu 命中盒。 */
+.script-node-compact {
+  transform: translate(-50%, -50%);
+  display: flex; align-items: center; justify-content: center;
+  cursor: default; color: #3a2f21;
+}
+.script-node-compact[data-node-state="available"] { cursor: pointer; }
+.script-node-compact .script-node-button {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0;
+}
+.script-node-compact .script-node-icon {
+  position: relative; z-index: 2; width: 100%; height: 100%;
+  transition: transform .18s cubic-bezier(.2, 1.4, .5, 1), filter .18s ease, opacity .2s ease;
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, .5)); pointer-events: none;
+}
+.script-node-compact .script-node-halo {
+  position: absolute; left: 50%; top: 50%; width: calc(92 * var(--dsu)); height: calc(92 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(190, 143, 66, .22), rgba(190, 143, 66, 0) 68%);
+  opacity: 0; transition: opacity .3s ease;
+}
+.script-node-compact:hover { z-index: 28; }
+.script-node-compact:hover .script-node-icon,
+.script-node-compact.is-hover .script-node-icon {
+  transform: scale(1.7) translateY(calc(-2 * var(--dsu)));
+  filter: drop-shadow(0 0 calc(12 * var(--dsu)) rgba(181, 139, 42, .95)) brightness(1.22);
+}
+.script-node-compact:hover .script-node-halo {
+  opacity: 1;
+  background: radial-gradient(circle, rgba(255, 250, 236, .95) 0%, rgba(255, 250, 236, .55) 42%,
+    rgba(181, 139, 42, .18) 62%, rgba(181, 139, 42, 0) 75%);
+}
+/* 六态：已过（烘焙墨圈 + 50% 灰）/ 当前（红圈 + 在此）/ 可走（金圈呼吸 + 暖光）/
+ * 封路（红叉）/ 锁住（34% 灰）/ 覆盖路与雾是边的事，不额外改节点。 */
+.script-node-compact .script-node-ring {
+  position: absolute; left: 50%; top: 50%; width: calc(84 * var(--dsu)); height: calc(84 * var(--dsu));
+  transform: translate(-50%, -50%); color: #3b3226; opacity: .72;
+  pointer-events: none; z-index: 1;
+}
+.script-node-compact .script-node-ring svg { width: 100%; height: 100%; }
+.script-node-compact[data-node-state="completed"] .script-node-icon { opacity: .5; filter: grayscale(.35); }
+.script-node-compact[data-node-state="current"] .script-node-icon {
+  color: #241c12; filter: drop-shadow(0 0 calc(6 * var(--dsu)) rgba(181, 139, 42, .55));
+}
+.script-node-compact[data-node-state="current"] .script-node-halo { opacity: 1; }
+.script-node-compact[data-node-state="current"]::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: calc(60 * var(--dsu)); height: calc(60 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%;
+  border: 1px dashed rgba(163, 49, 31, .55); animation: scriptNodeSpin 14s linear infinite;
+  pointer-events: none;
+}
+.script-node-compact[data-node-state="available"]::before {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: calc(48 * var(--dsu)); height: calc(48 * var(--dsu));
+  transform: translate(-50%, -50%); border-radius: 50%;
+  border: 1px solid rgba(181, 139, 42, .6);
+  box-shadow: 0 0 calc(8 * var(--dsu)) rgba(181, 139, 42, .35),
+    inset 0 0 calc(7 * var(--dsu)) rgba(181, 139, 42, .18);
+  pointer-events: none;
+}
+.script-node-compact[data-node-state="available"] .script-node-icon {
+  color: #1f1810; filter: drop-shadow(0 0 calc(7 * var(--dsu)) rgba(181, 139, 42, .6));
+}
+.script-node-compact[data-node-state="available"] .script-node-halo {
+  opacity: .95; animation: scriptHaloBreath 3.6s ease-in-out infinite;
+}
+.script-node-compact[data-node-state="blocked"] { opacity: .34; }
+.script-node-compact[data-node-state="blocked"] .script-node-icon { filter: grayscale(1); }
+.script-node-compact[data-node-state="closed"] { opacity: .6; }
+.script-node-compact[data-node-state="closed"] .script-node-icon { opacity: .45; }
+.script-node-compact .script-node-here {
+  position: absolute; left: 50%; bottom: calc(52 * var(--dsu)); transform: translateX(-50%);
+  padding: calc(1 * var(--dsu)) calc(6 * var(--dsu));
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(9px, calc(11 * var(--dsu)));
+  letter-spacing: calc(1 * var(--dsu)); color: #fdf4e2; background: #a3311f;
+  border-radius: calc(2 * var(--dsu)); white-space: nowrap; pointer-events: none; z-index: 6;
+}
+.script-node-compact .script-node-closed {
+  position: absolute; inset: 0; z-index: 4; pointer-events: none; color: #a3311f; opacity: .92;
+}
+.script-node-compact .script-node-closed svg { width: 100%; height: 100%; }
+/* 不可进入的节点被点：摇晃 + toast（原型的 `nodeHint`），**不**放墨圈、不黑屏。 */
+.script-node-compact.is-shake { animation: scriptNodeShake .34s ease; }
+@keyframes scriptNodeShake {
+  0%, 100% { transform: translate(-50%, -50%); }
+  25% { transform: translate(calc(-50% - 4px), -50%); }
+  50% { transform: translate(calc(-50% + 4px), -50%); }
+  75% { transform: translate(calc(-50% - 2px), -50%); }
+}
+@keyframes scriptNodeSpin { to { transform: translate(-50%, -50%) rotate(360deg); } }
+@keyframes scriptHaloBreath { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+/* 连线（唯一 `<line>` 出口不变）：普通边细虚线、走过的加深、当前出发的流动、
+ * 覆盖路金色流动。 */
+.script-edge {
+  stroke: rgba(84, 66, 40, .42); stroke-width: 1.6;
+  stroke-dasharray: 2 7; stroke-linecap: round;
+  transition: stroke .25s ease, stroke-width .25s ease;
+}
+.script-edge[data-edge="visited"] { stroke: rgba(42, 29, 15, .92); stroke-width: 2.8; stroke-dasharray: 2 5; }
+.script-edge[data-edge="live"] {
+  stroke: rgba(140, 100, 45, .62); stroke-width: 1.9;
+  animation: scriptEdgeFlow 2.8s linear infinite;
+}
+.script-edge[data-edge="override"] {
+  stroke: #c8912f; stroke-width: 3; stroke-dasharray: 5 9;
+  animation: scriptEdgeFlow 2.2s linear infinite;
+  filter: drop-shadow(0 calc(1 * var(--dsu)) calc(3 * var(--dsu)) rgba(200, 145, 47, .45));
+}
+@keyframes scriptEdgeFlow { to { stroke-dashoffset: -36; } }
+
+/* 悬停卡：纸签（258dsu、贴边翻转由 JS 给位置）。 */
+.script-node-card {
+  position: absolute; z-index: 30; width: calc(258 * var(--dsu));
+  padding: calc(10 * var(--dsu)) calc(13 * var(--dsu)) calc(9 * var(--dsu));
+  background: linear-gradient(180deg, #fdf7e9, #f0e5cc);
+  border: 1px solid #c3b18c; border-radius: calc(2 * var(--dsu));
+  box-shadow: 0 calc(10 * var(--dsu)) calc(26 * var(--dsu)) rgba(30, 22, 12, .4);
+  transform: rotate(-.5deg); pointer-events: none; color: #2c2418;
+}
+.script-node-card h3 {
+  margin: calc(2 * var(--dsu)) 0 calc(4 * var(--dsu));
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(12px, calc(17 * var(--dsu)));
+  letter-spacing: calc(1 * var(--dsu));
+}
+.script-node-card p { margin: calc(3 * var(--dsu)) 0; font-size: max(9px, calc(11 * var(--dsu))); }
+/* ==========================================================================
+ * 剧本棋盘页版式 = 手卷地图（弹性）+ 战备右栏（定宽 390dsu）
+ *
+ * 照 `prototypes/script-mode-ui` 的 `.board-body` / `.scene` / `.rail`：
+ *  - 地图舞台绝对铺满左栏（纸自己带上下留白与木轴，不是面板里的一段）；
+ *  - 右栏是**黑木战备栏**：竖排「战备」+ 出战 / 遗物 / 副本全局技能 + 行囊须知 + 麻布包。
+ * 栏宽与格数是机械判据：390dsu、出战 2×2、遗物 2×3、全局一行一条（空也画一格）。
+ * ========================================================================== */
+.design-canvas .board-body {
+  display: flex; align-items: stretch;
+  gap: calc(18 * var(--dsu));
+  flex: 1 1 auto; min-height: 0;
+  padding: calc(16 * var(--dsu)) calc(22 * var(--dsu)) calc(20 * var(--dsu));
+}
+/* 左栏 = 原型 `.scene`：舞台绝对铺满，纸在里面自己留上下 6dsu。 */
+.design-canvas .board-scene {
+  position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
+}
+.design-canvas .board-scene > .script-board-stage { position: absolute; inset: 0; }
+
+/* 右栏 = 原型 `.rail`。 */
+.design-canvas .board-rail {
+  position: relative; flex: 0 0 calc(390 * var(--dsu)); margin: 0; padding: 0;
+  display: flex; align-items: stretch; overflow: hidden; min-height: 0;
+  border: 1px solid rgba(193, 154, 82, .28); border-radius: calc(4 * var(--dsu));
+  background: linear-gradient(160deg, rgba(43, 38, 29, .96), rgba(20, 18, 14, .98));
+  box-shadow: 0 calc(14 * var(--dsu)) calc(34 * var(--dsu)) rgba(0, 0, 0, .6),
+    inset 0 0 0 1px rgba(0, 0, 0, .5);
+  color: #e9dec6;
+}
+.design-canvas .board-rail .rail-vert {
+  flex: 0 0 calc(34 * var(--dsu));
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: calc(14 * var(--dsu)) 0;
+  border-right: 1px solid rgba(193, 154, 82, .18);
+  background: linear-gradient(180deg, rgba(0, 0, 0, .18), rgba(0, 0, 0, .4));
+}
+.design-canvas .board-rail .rail-vert .vt {
+  writing-mode: vertical-rl; text-orientation: upright;
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(12px, calc(15 * var(--dsu)));
+  letter-spacing: calc(5 * var(--dsu)); color: #d9c48f;
+}
+.design-canvas .board-rail .rail-vert .vs {
+  width: calc(20 * var(--dsu)); height: calc(20 * var(--dsu));
+  border: 1px solid #a3311f; color: #c9573d;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(8px, calc(11 * var(--dsu)));
+  transform: rotate(-4deg);
+}
+.design-canvas .board-rail .rail-inner {
+  position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+  padding: calc(10 * var(--dsu)); gap: calc(8 * var(--dsu));
+}
+.design-canvas .board-rail .rail-sec { display: flex; flex-direction: column; gap: calc(5 * var(--dsu)); }
+.design-canvas .board-rail .rail-sec > .rail-sec-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: calc(6 * var(--dsu));
+}
+.design-canvas .board-rail .rail-sec h3 {
+  margin: 0; font-family: var(--font-kai, "KaiTi", serif);
+  font-size: max(11px, calc(13 * var(--dsu))); font-weight: 600;
+  letter-spacing: calc(2 * var(--dsu)); color: #e6d4a9;
+}
+.design-canvas .board-rail .rail-sec h3::before {
+  content: "·"; color: #c19a52; margin-right: calc(4 * var(--dsu));
+}
+.design-canvas .board-rail .rail-sec > .rail-sec-head span {
+  font-size: max(9px, calc(10 * var(--dsu))); color: #a8997a; letter-spacing: calc(.5 * var(--dsu));
+}
+/* 出战 4 槽：2 列卡面（与价值表同一张 `skill-card.js` 卡）+ 左上角槽号。 */
+.design-canvas .hud-equip {
+  flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: calc(84 * var(--dsu));
+  gap: calc(6 * var(--dsu)); counter-reset: equip-slot;
+}
+.design-canvas .hud-equip-cell {
+  position: relative; display: flex; min-height: calc(84 * var(--dsu));
+}
+.design-canvas .hud-equip-cell::before {
+  counter-increment: equip-slot; content: counter(equip-slot);
+  position: absolute; left: calc(-5 * var(--dsu)); top: calc(-5 * var(--dsu)); z-index: 4;
+  width: calc(16 * var(--dsu)); height: calc(16 * var(--dsu)); border-radius: 50%;
+  background: #241d13; border: 1px solid #c19a52; color: #e6cf9a;
+  font-size: max(8px, calc(10 * var(--dsu)));
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .6);
+}
+.design-canvas .hud-equip-cell .skill-card { width: 100%; height: calc(84 * var(--dsu)); }
+.design-canvas .hud-equip-cell[data-empty="1"] {
+  border: 1px dashed rgba(193, 154, 82, .35); border-radius: calc(8 * var(--dsu));
+  align-items: center; justify-content: center; background: rgba(255, 250, 238, .03);
+}
+.design-canvas .hud-equip-empty { font-size: max(9px, calc(11 * var(--dsu))); color: #8a7d63; }
+/* 遗物 / 副本全局技能住同一块可滚区（格数固定、行高写死，空也画一格）。 */
+.design-canvas .hud-columns {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: calc(10 * var(--dsu));
+}
+.design-canvas .hud-relics {
+  flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: calc(30 * var(--dsu));
+  gap: calc(6 * var(--dsu));
+}
+.design-canvas .hud-relic {
+  display: flex; align-items: center; height: calc(28 * var(--dsu));
+  padding: 0 calc(8 * var(--dsu)); overflow: hidden;
+  border: 1px solid rgba(193, 154, 82, .3); border-radius: calc(3 * var(--dsu));
+  background: linear-gradient(180deg, rgba(247, 239, 220, .96), rgba(232, 220, 194, .92));
+  color: #3a2f21; font-size: max(9px, calc(11 * var(--dsu)));
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.design-canvas .hud-relic[data-empty="1"] {
+  border-style: dashed; background: rgba(255, 250, 238, .04); color: #8a7d63;
+  justify-content: center;
+}
+.design-canvas .hud-globals { flex: 0 0 auto; display: flex; flex-direction: column; gap: calc(5 * var(--dsu)); }
+.design-canvas .hud-global {
+  display: flex; align-items: center; height: calc(26 * var(--dsu));
+  padding: 0 calc(8 * var(--dsu)); overflow: hidden;
+  border: 1px solid rgba(207, 155, 82, .35); border-radius: calc(3 * var(--dsu));
+  background: linear-gradient(180deg, rgba(60, 42, 24, .9), rgba(38, 27, 16, .9));
+  color: #eed39e; font-size: max(9px, calc(11 * var(--dsu)));
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.design-canvas .hud-global[data-empty="1"] {
+  border-style: dashed; background: rgba(255, 250, 238, .04); color: #8a7d63;
+  justify-content: center;
+}
+/* 行囊须知（原型 `.rail-note`）：三行须知 + 本大节进度。 */
+.design-canvas .rail-fill {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+}
+.design-canvas .rail-note {
+  width: 100%; padding: calc(8 * var(--dsu)) calc(10 * var(--dsu));
+  border: 1px dashed rgba(193, 154, 82, .3); border-radius: calc(3 * var(--dsu));
+  background: rgba(255, 248, 232, .035);
+  display: flex; flex-direction: column; gap: calc(2 * var(--dsu));
+  color: #b9aa8c; font-size: calc(10 * var(--dsu)); line-height: 1.5;
+}
+.design-canvas .rail-note .rn-title {
+  display: block;
+  font-family: var(--font-kai, "KaiTi", serif); font-size: calc(13 * var(--dsu));
+  letter-spacing: calc(3 * var(--dsu)); color: #e6d4a9; margin-bottom: calc(2 * var(--dsu));
+}
+.design-canvas .rail-note span::before { content: "· "; color: #c19a52; }
+.design-canvas .rail-note .rn-progress {
+  margin-top: calc(4 * var(--dsu)); padding-top: calc(4 * var(--dsu));
+  border-top: 1px solid rgba(193, 154, 82, .18); color: #e2c98f;
+}
+/* 动作区贴底：麻布包 + 离开棋局。 */
+.design-canvas .hud-actions {
+  margin-top: 0; flex: 0 0 auto;
+  display: flex; flex-direction: column; align-items: stretch; gap: calc(4 * var(--dsu));
+}
+.design-canvas .hud-actions .hud-bag {
+  display: flex; align-items: center; gap: calc(8 * var(--dsu));
+  border: 0; background: transparent; padding: 0; cursor: pointer;
+  color: #efe2c6; height: calc(84 * var(--dsu));
+  transition: transform .18s cubic-bezier(.2, 1.4, .5, 1);
+}
+.design-canvas .hud-actions .hud-bag:hover { transform: scale(1.03) rotate(-.6deg); }
+.design-canvas .hud-actions .hud-bag-sack {
+  width: calc(96 * var(--dsu)); height: calc(80 * var(--dsu)); flex: 0 0 auto;
+  filter: drop-shadow(0 calc(5 * var(--dsu)) calc(7 * var(--dsu)) rgba(0, 0, 0, .55));
+}
+.design-canvas .hud-actions .hud-bag-meta { display: flex; flex-direction: column; align-items: flex-start; }
+.design-canvas .hud-actions .hud-bag-meta b {
+  font-family: var(--font-kai, "KaiTi", serif); font-size: max(13px, calc(17 * var(--dsu)));
+  letter-spacing: calc(3 * var(--dsu)); color: #f2e3c2;
+}
+.design-canvas .hud-actions .hud-bag-meta em {
+  font-style: normal; font-size: max(9px, calc(11 * var(--dsu))); color: #c1a978;
+}
+.design-canvas .rail-exit {
+  flex: 0 0 auto; margin: 0 auto; padding: calc(3 * var(--dsu)) calc(10 * var(--dsu));
+  background: none; border: 0; cursor: pointer; position: relative;
+  color: #9b8d72; font-size: max(9px, calc(11 * var(--dsu))); letter-spacing: calc(2 * var(--dsu));
+}
+.design-canvas .rail-exit::after {
+  content: ""; position: absolute; left: 8%; right: 8%; bottom: calc(2 * var(--dsu)); height: 1px;
+  background: linear-gradient(90deg, transparent, #8a7d63, transparent);
+}
+.design-canvas .rail-exit:hover { color: #e6d4a9; }
+
+/* 无障碍：只播报、不占版式（提示行 / 服务端原话那一行）。 */
+.sr-only {
+  position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* --------------------------------------------------------------------------
+ * 纸面 toast（原型 `proto.js:toast`）：贴画布底部、不随纸平移，2.6s 自己淡出。
+ * 「点不动 / 服务端拒绝 / 回执」全走这一条出口，地图上不再画文字提示。
+ * -------------------------------------------------------------------------- */
+.script-board-toasts {
+  position: fixed; left: 50%; bottom: 10vh; transform: translateX(-50%);
+  z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  pointer-events: none;
+}
+.script-board-toast {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 14px; border-radius: 3px;
+  background: linear-gradient(180deg, #fdf7e9, #f0e5cc);
+  border: 1px solid #c3b18c;
+  box-shadow: 0 10px 24px -12px rgba(30, 22, 12, .55);
+  color: #2c2418; font-size: 13px; letter-spacing: .5px;
+  animation: scriptToastIn .24s ease both;
+}
+.script-board-toast .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.script-board-toast.is-out { animation: scriptToastOut .3s ease both; }
+@keyframes scriptToastIn { from { opacity: 0; transform: translateY(6px); } }
+@keyframes scriptToastOut { to { opacity: 0; transform: translateY(-4px); } }

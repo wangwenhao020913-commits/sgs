@@ -1988,20 +1988,21 @@ const compactBox = (() => {
   return box;
 })();
 const compactCells = graphCells(compactBox);
-check("M7-21n 棋盘 compact：图标 36、不画标题、一屏 8 列（格宽 = 内容宽 / 8）",
+check("M7-21n 棋盘 compact：图标 36 / 命中盒 52、不画标题（中心定位，照原型 `.node`）",
   ui.SCRIPT_COMPACT_ICON === 36 && ui.SCRIPT_COMPACT_COLS === 8
   && compactCells.length === editorCells.length
   && compactCells.every((cell) => byClass(cell, "script-node-title").length === 0)
-  && compactCells.every((cell) => styleRect(cellButton(cell)).width === 36)
+  && compactCells.every((cell) => styleRect(cellIcon(cell)).width === 36)
   && compactCells.every((cell) => {
-    const button = styleRect(cellButton(cell));
-    return button.left >= 0 && button.top >= 0 && button.left + button.width <= 1280;
+    const box = styleRect(cell);
+    return box.width === 52 && box.height === 52
+      && box.left >= 0 && box.top >= 0 && box.left <= 1280;
   })
   && (() => {
     const widths = compactCells.map((cell) => styleRect(cell).width);
     return widths.every((w) => Math.abs(w - widths[0]) < 1);
   })(),
-  `图标宽=${JSON.stringify(compactCells.map((cell) => styleRect(cellButton(cell)).width))}`
+  `图标宽=${JSON.stringify(compactCells.map((cell) => styleRect(cellIcon(cell)).width))}`
     + ` 格宽=${JSON.stringify(compactCells.map((cell) => styleRect(cell).width))}`);
 
 const points = edgePoints();
@@ -2012,11 +2013,18 @@ check("M7-21i 连线 = 一条边一条 SVG line（17 条），端点都在图内
     && x1 <= 1280 && x2 <= 1280)
   && byClass(boardGraph(), "script-graph-edges")[0].innerHTML.includes("<svg"),
   `线=${points.length}`);
-check("M7-21j 边条件标签只画在带 requires 的边上（c2 → d2）",
-  (edgesHtml.match(/class="script-edge-label"/g) || []).length === 1
-  && edgesHtml.includes("需要 flag.boss_open")
-  && edgesHtml.includes("不要 flag.sealed"),
-  `标签数=${(edgesHtml.match(/class="script-edge-label"/g) || []).length}`);
+// 2026-12-02（用户实机裁定）：作者注记只给编辑器看——棋盘上不画「需要 flag.xxx」
+// 这类文字（可走 / 走不了由节点状态与 toast 说到，原型也不在地图上印条件）。
+const editorEdgesHtml = String(
+  (byClass(editorBoard, "script-graph-edges")[0] || {}).innerHTML || "",
+);
+check("M7-21j 边条件标签只画在**编辑器**图上（c2 → d2；棋盘不写作者注记）",
+  (edgesHtml.match(/class="script-edge-label"/g) || []).length === 0
+  && (editorEdgesHtml.match(/class="script-edge-label"/g) || []).length === 1
+  && editorEdgesHtml.includes("需要 flag.boss_open")
+  && editorEdgesHtml.includes("不要 flag.sealed"),
+  `棋盘标签数=${(edgesHtml.match(/class="script-edge-label"/g) || []).length}`
+    + ` 编辑器标签数=${(editorEdgesHtml.match(/class="script-edge-label"/g) || []).length}`);
 
 // 两档宽度：同一份 spec、同一个渲染器，显式喂 1280 / 1920（烟测不读布局引擎）。
 const widthBoxes = {};
@@ -2154,12 +2162,18 @@ await scriptClick(cellButton(cellOf("d1")));
 const blockedCalls = calls.slice(scriptMark).filter(
   (call) => call.method === "POST" && call.path === `/api/script-runs/${boardRunId}/nodes/d1`,
 );
-check("M7-21w 去不了的节点照样发请求（可到达集来自服务端，前端不重算）：400 的原话落到红字错误行",
-  blockedCalls.length === 1
-  && $("script-board-error").hidden === false
-  && $("script-board-error").getAttribute("data-rule-id") === "script.enter.node_in_progress"
-  && ui.state.script.board.pending.node_id === "b1/a1",
-  `错误「${$("script-board-error").textContent}」 rule=${$("script-board-error").getAttribute("data-rule-id")}`);
+// 2026-12-02（用户实机裁定：点不可进入的节点 = 摇晃 + 一句话，**不**发墨圈、**不**黑屏）：
+// 前端不再为"服务端已说去不了"的节点发请求；服务端拒绝（4xx）才走 toast。
+const toastBox = $("script-board-toasts");
+const toastText = toastBox
+  ? Array.from(toastBox.children).map((el) => (el.children[1] || {}).textContent || "").join(" | ")
+  : "";
+check("M7-21w 点去不了的节点：不发请求、不播墨圈，只摇晃 + toast（原型 nodeHint 的口径）",
+  blockedCalls.length === 0
+  && toastText.includes("这条路还没连通")
+  && ui.state.script.board.pending.node_id === "b1/a1"
+  && cellOf("d1").classList.contains("is-shake"),
+  `calls=${blockedCalls.length} toast=${toastText} shake=${cellOf("d1").className}`);
 
 // 结算（票 22 的面；这里直接打端点把棋盘推到「已走 + 下一批」）再刷新：状态色逐格换。
 const settleBody = await postRaw(`/api/script-runs/${boardRunId}/settle`, {
@@ -33676,13 +33690,13 @@ check("M7-29d 开档直接进棋盘（真端点）：内置第 1 大节 = 10 节
 const builtinGateEdge = (builtinBoard.edges || []).find(
   (edge) => edge.from === "village" && edge.to === "market");
 const builtinEdgesHtml = (byClass(boardGraph(), "script-graph-edges")[0] || {}).innerHTML || "";
-check("M7-29e 标签门写在边上：village → market 需要 flag.village_helped（此刻去不了）",
+check("M7-29e 标签门写在边上：village → market 需要 flag.village_helped（此刻去不了；地图不印条件）",
   !!builtinGateEdge
   && setEquals(builtinGateEdge.requires.flags || [], ["flag.village_helped"])
-  && (builtinEdgesHtml.match(/class="script-edge-label"/g) || []).length === 1
-  && builtinEdgesHtml.includes("flag.village_helped")
+  && (builtinEdgesHtml.match(/class="script-edge-label"/g) || []).length === 0
   && cellButton(cellOf("market")).classList.contains("st-blocked"),
-  `requires=${JSON.stringify(builtinGateEdge && builtinGateEdge.requires)}`);
+  `requires=${JSON.stringify(builtinGateEdge && builtinGateEdge.requires)}`
+    + ` 标签数=${(builtinEdgesHtml.match(/class="script-edge-label"/g) || []).length}`);
 
 // ---- ② 棋盘 → 牌桌：内置剧情战的三座 + 三处显示 + 不泄露 ----
 const builtinEntered = await ui.scriptBoardEnterNode(
@@ -34560,21 +34574,23 @@ await clickAndWait($("btn-lobby-pool"));
 {
   const cssNow = readFileSync("tools/sgs_web/static/style.css", "utf8");
   const boardRow = (cssNow.match(/\.design-canvas \.board-body\s*\{[^}]*\}/) || [""])[0];
-  const hudRule = (cssNow.match(/\.design-canvas \.board-hud\s*\{[^}]*\}/) || [""])[0];
-  const stageRule = (cssNow.match(/\.script-board-stage\s*\{[^}]*\}/) || [""])[0];
+  const hudRule = (cssNow.match(/\.design-canvas \.board-rail\s*\{[^}]*\}/) || [""])[0];
+  const stageRule = (cssNow.match(/\.design-canvas \.board-scene > \.script-board-stage\s*\{[^}]*\}/) || [""])[0];
   const boardJs = readFileSync("tools/sgs_web/static/script-board.js", "utf8");
   const bodyAt = html.indexOf('class="page-body board-body"');
   const mainAt = html.indexOf('id="script-board-main"');
   const hudAt = html.indexOf('id="script-hud"');
-  check("UI1-20 棋盘页两栏：HUD 宽 390dsu、棋盘 stage 填满容器（滚动退役、一屏 8 列）",
+  check("UI1-20 棋盘页两栏：战备栏宽 390dsu、手卷舞台绝对铺满（滚动退役、一屏 8 列）",
     /display:\s*flex/.test(boardRow) && !/flex-direction:\s*column/.test(boardRow)
     && /flex:\s*0 0 calc\(390 \* var\(--dsu\)\)/.test(hudRule)
-    && /flex:\s*1 1 auto/.test(stageRule)
+    && /position:\s*absolute/.test(stageRule) && /inset:\s*0/.test(stageRule)
     && !/\bvh\b/.test(stageRule)
     && /SCRIPT_COMPACT_ICON = 36/.test(boardJs) && /SCRIPT_COMPACT_COLS = 8/.test(boardJs)
-    && /overflow:\s*hidden/.test((cssNow.match(/\.design-canvas \.board-stage-scroll\s*\{[^}]*\}/) || [""])[0])
+    && /width:\s*114%/.test((cssNow.match(/\.script-board-scroll\s*\{[^}]*\}/) || [""])[0])
+    && !html.includes("board-stage-scroll")
     && bodyAt >= 0 && bodyAt < mainAt && mainAt < hudAt,
-    `行=${boardRow.replace(/\s+/g, " ").slice(0, 40)} HUD=${hudRule.replace(/\s+/g, " ").slice(0, 40)}`);
+    `行=${boardRow.replace(/\s+/g, " ").slice(0, 40)} HUD=${hudRule.replace(/\s+/g, " ").slice(0, 40)}`
+      + ` stage=${stageRule.replace(/\s+/g, " ").slice(0, 60)}`);
 }
 
 // ---- UI1-21：进入节点即开面板窗（进料 = 整备面那份库的真端点）----
