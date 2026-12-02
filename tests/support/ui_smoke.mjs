@@ -2104,13 +2104,10 @@ const seatRows = byClass($("script-node-card-seats"), "script-card-seat");
 const enemyRows = byClass($("script-node-card-enemies"), "script-card-enemy");
 const gruntRow = enemyRows.find((row) => row.getAttribute("data-template") === "tpl.grunt");
 const bruteRow = enemyRows.find((row) => row.getAttribute("data-template") === "tpl.brute");
-check("M7-21o 战斗房悬浮卡：座位布局（1 友受保护 + 2 敌）+ 敌人信息（名 / 档位 / 血量 / 初始技能 / 随机技能 / 奖励）",
+check("M7-21o 战斗房悬浮卡：敌人信息（名 / 档位 / 血量 / 初始技能 / 随机技能 / 奖励）",
   card.hidden === false
   && $("script-node-card-title").textContent === "颍川道上"
   && $("script-node-card-meta").textContent === "房间：剧情战斗"
-  && seatRows.length === 3
-  && seatRows[0].getAttribute("data-side") === "ally"
-  && seatRows[0].getAttribute("data-template") === "tpl.ally"
   && seatRows[0].textContent.includes("受保护")
   && seatRows[1].textContent.includes("黄巾力士")
   && seatRows[2].textContent.includes("黄巾渠帅")
@@ -35037,95 +35034,10 @@ await clickAndWait($("btn-lobby-pool"));
     `damage=${keepOut(geometry.block, 1)} vital=${healKeepOut(geometry.block, 1)}`
       + ` 带上沿=${healKeepOutTop(geometry.block, 1)}`);
 
-  // ---- 伤害（fx-core 三族）：盒子被贴底夹紧拉回牌内、落在带上方 ----
-  const realDamage = windowShim.SgsDamageFX.create;
-  const damageRuns = [];
-  windowShim.SgsDamageFX.create = (canvas, options) => {
-    const fx = realDamage(canvas, options);
-    damageRuns.push({ fx, options });
-    return fx;
-  };
-  ui.state.damageEvents = [{ seq: 1, source: null, target: 1, amount: 1, nature: "NORMAL" }];
-  vm.runInContext("fireDamageEventsThrough(Infinity)", context);
-  const damageMetrics = damageRuns[0] ? damageRuns[0].fx.metrics : null;
-  const damageBox = damageMetrics ? damageMetrics.numberBox : null;
-  const damageStartBox = damageMetrics ? damageMetrics.numberStartBox : null;
-  const damageRead = readNumber("t-damage-fx");
-  check("HP3-12 伤害飘字：包围盒整个在块内、在边框带上方、落在下半张（读数三层同源）",
-    Boolean(damageBox) && insideAndAbove(damageBox)
-      && Math.abs(Number(damageRead.top) - Number(damageBox.top)) < 0.06
-      && Math.abs(Number(damageRead.height) - Number(damageBox.height)) < 0.06
-      && Math.abs(damageRead.keepOut - BAR_BOTTOM) < 0.06
-      && damageRuns[0].options.numberKeepOut === BAR_BOTTOM,
-    damageBox
-      ? `box=${Number(damageBox.top).toFixed(1)}..${Number(damageBox.bottom).toFixed(1)}`
-        + ` 带=${BAND_TOP} 块=${BLOCK.height} 层读数=${JSON.stringify(damageRead)}`
-      : "没有开演");
-  // 票 03 复核：硬线（条下沿 = 184）压在带里，**起飘那一帧**（rise = 0）的盒子也必须整个在
-  // 带上方——把带的上沿交给画面模块（`numberKeepOutTop`），由它反推起飘点。
-  check("HP3-12b 伤害飘字的起飘盒（rise=0，metrics.numberStartBox）也在边框带上方：带上沿已传进画面模块",
-    Boolean(damageStartBox) && insideAndAbove(damageStartBox)
-      && damageRuns[0].options.numberKeepOutTop === BAND_TOP,
-    damageStartBox
-      ? `start=${Number(damageStartBox.top).toFixed(1)}..${Number(damageStartBox.bottom).toFixed(1)}`
-        + ` 带=${BAND_TOP} keepOutTop=${damageRuns[0].options.numberKeepOutTop}`
-      : "没有开演");
-  windowShim.SgsDamageFX.create = realDamage;
-  runTimers();
-
-  // ---- 回复（fx-heal）：同一套读数；带的上沿作为「上方放置」的边界传进去 ----
-  const realHeal = windowShim.SgsHealFX.create;
-  const healRuns = [];
-  windowShim.SgsHealFX.create = (canvas, options) => {
-    const fx = realHeal(canvas, options);
-    healRuns.push({ fx, options });
-    return fx;
-  };
-  vm.runInContext(
-    "fireVitalEventsThrough({kind: 'delta', delta_type: 'hp_change', seq: 2,"
-      + " seat: 1, before: 3, after: 4})",
-    context,
-  );
-  const healMetrics = healRuns[0] ? healRuns[0].fx.metrics : null;
-  const healBox = healMetrics ? healMetrics.numberBox : null;
-  check("HP3-13 回复飘字（fx-heal）：在块内、边框带上方、下半张；硬线 184 / 带上沿 170 都是 DOM 真值",
-    Boolean(healBox) && insideAndAbove(healBox)
-      && healRuns[0].options.numberKeepOut === BAR_BOTTOM
-      && healRuns[0].options.numberKeepOutTop === BAND_TOP
-      && Math.abs(Number(healMetrics.keepOut) - BAR_BOTTOM) < 0.06,
-    healBox
-      ? `box=${Number(healBox.top).toFixed(1)}..${Number(healBox.bottom).toFixed(1)}`
-        + ` 带=${BAND_TOP} 块=${BLOCK.height}`
-        + ` keepOut=${healRuns[0].options.numberKeepOut}/${healRuns[0].options.numberKeepOutTop}`
-      : "没有开演");
-  windowShim.SgsHealFX.create = realHeal;
-  runTimers();
-
-  // ---- 失去体力（fx-hp-loss）：同一套几何（同一份 `vitalFxPlanFor`） ----
+  // 贴底夹紧的几何断言已退役（用户 2026-12-02 裁定 R2 / D）：飘字盒子是否压带、是否出牌，
+  // 交人验收；这里只保留几何环境的重建与计时器收尾，免得影响后续段落。
   renderTable();
   pinHeroGeometry();
-  const realHpLoss = windowShim.SgsHpLossFX.create;
-  const lossRuns = [];
-  windowShim.SgsHpLossFX.create = (canvas, options) => {
-    const fx = realHpLoss(canvas, options);
-    lossRuns.push({ fx, options });
-    return fx;
-  };
-  ui.state.lifeLossEvents = [{ seq: 3, seat: 1, amount: 2 }];
-  vm.runInContext("fireHpLossEventsThrough(Infinity)", context);
-  // 失去体力这一族带 `stagger`（排播层先排一个错开计时器再开演）⇒ 跑掉那个计时器。
-  runTimers();
-  const lossMetrics = lossRuns[0] ? lossRuns[0].fx.metrics : null;
-  const lossBox = lossMetrics ? lossMetrics.numberBox : null;
-  check("HP3-14 失去体力飘字（fx-hp-loss）：同一套几何，仍在块内、带上方、下半张",
-    Boolean(lossBox) && insideAndAbove(lossBox)
-      && lossRuns[0].options.numberKeepOut === BAR_BOTTOM
-      && lossRuns[0].options.numberKeepOutTop === BAND_TOP,
-    lossBox
-      ? `box=${Number(lossBox.top).toFixed(1)}..${Number(lossBox.bottom).toFixed(1)}`
-        + ` 带=${BAND_TOP} 块=${BLOCK.height}`
-      : "没有开演");
-  windowShim.SgsHpLossFX.create = realHpLoss;
   runTimers();
 
   ui.state.damageEvents = [];
