@@ -67,6 +67,13 @@ Boss 房（``is_boss``）的顺序**钉死**（D18 / 票 02 §8）：
 （spec §6.6）。这一笔铜钱记在 :class:`SkillsConverted.amount`，**不**另发
 :class:`CoinsGained`（与 :class:`PickOffered.coins` 同一记账口径）。
 
+**转化台可以放弃**（M8 票 36；用户 2026-12-03 裁定 A「引擎加一条出口」）：
+``SettleOrder.abandon=True`` ⇒ 不校验三条、不拿任何技能、不发 :class:`SkillsConverted`，
+直接走 :func:`_finish`（节点 ``completed`` / 房间 ``on_clear`` / 大节推进 / 死路终局，与
+"投完三条"完全同一条收尾）。这个字段**只属于转化台**：别的 ``pending.spec`` 收到它判
+``script.settle.abandon_unsupported``（那些房间拿它当"跳过"就是另一条规则）；同时给了
+``picks`` 时按放弃算（``picks`` 忽略，不是坏输入）。
+
 **进节点时的标签求值**（M8 票 34 / ADR-037；``compile.enter_node`` 调
 :func:`apply_effects_now`）：``TagRule`` 的触发器效果与事件选项走**同一个**
 :func:`_apply_event_effects` 执行器，所以"标签给一条技能"与"事件给一条技能"在折价 / 装包 /
@@ -414,10 +421,11 @@ SettleEvent = Annotated[
 
 
 class SettleOrder(_Frozen):
-    """一次结算的输入：赢没赢 + 三选一的逐轮选择 + 事件选项 + 商店购买。
+    """一次结算的输入：赢没赢 + 三选一的逐轮选择 + 事件选项 + 商店购买 + 转化台放弃。
 
     ``won`` 只对战斗房有意义（其余房间忽略）；``picks`` / ``option`` / ``purchases``
-    各自只属于一种房间，**多传即拒**（结算指令的形状由房间类型决定）。
+    各自只属于一种房间，**多传即拒**（结算指令的形状由房间类型决定）；``abandon`` 只属于
+    转化台（别的 ``pending.spec`` 收到它判的是**另一个**规则号，见该字段的说明）。
     """
 
     won: bool = True
@@ -440,6 +448,24 @@ class SettleOrder(_Frozen):
     ``count`` 到 0 ⇒ ``troop = None``。
 
     **主角阵亡不抑制它**（Q27）：判负与扣兵是两条独立的账，故它在战败那条路上照样生效。
+    """
+
+    abandon: bool = False
+    """转化台的"放弃"：开了台不想换 ⇒ 这一拍**什么也不换**，节点照常走完（M8 票 36）。
+
+    用户 2026-12-03 实机踩到"开了台就卡在节点里"后裁定走 **A（引擎加一条出口）**。原型那张
+    台子的「取消（回地图）」= "这事算了、继续走"，故收尾与"投完三条"**完全同一条**
+    :func:`_finish`（节点 ``completed`` / 房间 ``on_clear`` / 大节推进 / 死路终局），而不是
+    关节点（``closed`` 会把放弃变成永久损失）。代价免费，也**不**发 :class:`SkillsConverted`
+    ——这一拍没有账要记。
+
+    **只属于转化台**：别的 ``pending.spec`` 收到 ``True`` 判红
+    （``script.settle.abandon_unsupported``，``loc`` = 那个 spec 的 ``kind``）——那些房间拿
+    它当"跳过"就是另一条规则了，不是本字段的意思。
+
+    与 ``picks`` 同时给 ⇒ **按放弃算**，``picks`` 忽略（界面可能先点了三条再改主意，那不是
+    坏输入）；因此它**不能**用空的 ``picks`` 表达：``picks`` 空现在的语义是"没给，读
+    ``pending.spec.picks`` 暂存的那三条"（见 :func:`_convert_picks`），两者必须分得开。
     """
 
 
@@ -484,6 +510,18 @@ def settle_node(
     if isinstance(spec, UnknownSpec):
         room = lookup.room_of(library, spec.revealed.room)
         spec = spec.revealed.spec
+    # 「放弃」只属于转化台（M8 票 36）：别的房间拿它当"跳过"是另一条规则，故这里判**另一个**
+    # 规则号，而不是混进 ``_reject_foreign_fields`` 的 ``unexpected_choice``。位置在解包之后：
+    # 问号房报的是它**揭晓出来**的那个 kind（真正在结算的是那份 spec）。
+    if request.abandon and not isinstance(spec, ConvertSpec):
+        raise ScriptError(
+            rule_id="script.settle.abandon_unsupported",
+            loc=spec.kind,
+            reason=(
+                f"这个节点结算的是 {spec.kind!r}，没有「放弃」这条路："
+                "abandon 只属于转化台（别的房间拿它当跳过就是另一条规则）"
+            ),
+        )
     ledger = _Ledger(run=run, value_table=value_table)
     if isinstance(spec, BattleSpec):
         return _settle_battle(
@@ -1147,11 +1185,19 @@ def _settle_convert(
 
     它是"事件 → 转化"的第二拍：``pending`` 还是同一个节点，走完才落 ``completed`` / 房间
     ``on_clear`` / 大节推进——与"直接结算那个事件"的收尾完全同一条路（:func:`_finish`）。
+
+    ``order.abandon`` = 开了台之后不想换（M8 票 36）：**不**校验三条、不拿任何技能、不发
+    :class:`SkillsConverted`，直接走同一个 :func:`_finish`。"放弃"与"投完三条"的收尾因此逐字段
+    同形（节点状态 / 覆盖 / 大节推进 / 死路终局），不是第二条收尾路——那会造出一个永远"没走完"
+    的节点。与 ``picks`` 同时给时按放弃算（``picks`` 忽略，见 :class:`SettleOrder.abandon`）。
     """
     _reject_foreign_fields(order, picks=True)
     # 事件那一拍若写了 open_reach，那份覆盖仍属于"这一步"：转化台与事件是同一个节点，
     # 进节点时的清空纪律不适用，故把它接过来（否则 _finish 会钉一条空覆盖把它顶掉）。
+    # 放弃这一拍同样要接（它也要 _finish，两边的覆盖行为必须一样）。
     ledger.reach = ledger.run.reach
+    if order.abandon:
+        return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
     picks = _convert_picks(ledger=ledger, spec=spec, order=order)
     ledger.convert(picks=picks, node_key=progress_key(layer.id, node.id))
     return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)

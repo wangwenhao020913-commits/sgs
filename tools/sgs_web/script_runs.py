@@ -1526,7 +1526,11 @@ class ScriptRuns:
 
         第二个返回值 = 这一场要结算的战斗会话（非战斗节点是 ``None``）：调用方据此在结算
         之后把这一局的录像落盘、再作废句柄。
+
+        ``abandon``（M8 票 36）原样透传：它归**转化台**一条路，而"只有转化台认它、别的 spec
+        收到就判红"是引擎的判据（``script.settle.abandon_unsupported``），网页层不复写一份。
         """
+        abandon = body.get("abandon") is True
         spec = self._battle_spec(run)
         if spec is None:
             if body.get("session_id") is not None:
@@ -1535,6 +1539,7 @@ class ScriptRuns:
                 picks=_id_list(body, "picks"),
                 option=body.get("option"),
                 purchases=_purchases(body),
+                abandon=abandon,
             ), None
         if body.get("purchases") or body.get("option") is not None:
             raise ValueError("战斗节点只接受 picks：purchases / option 属于别的房间类型")
@@ -1562,6 +1567,7 @@ class ScriptRuns:
                     if troop_seat is None
                     else self._troop_seat_alive(session, troop_seat)
                 ),
+                abandon=abandon,
             ),
             session,
         )

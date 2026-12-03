@@ -1840,6 +1840,98 @@ def test_opening_the_convert_face_keeps_the_event_on_the_spec_and_the_save(
     )
 
 
+def test_settling_the_convert_face_with_abandon_completes_the_node_and_takes_nothing(
+    registry, runs_dir: Path
+) -> None:
+    """M8 票 36：转化台的「放弃」= ``POST …/settle {abandon: true}`` ⇒ 200、节点走完。
+
+    用户 2026-12-03 实机裁定 A（引擎加一条出口）：开了台不想换、或背包凑不出三条有势力的
+    技能，也要出得去。什么也没换 ⇒ 背包逐格相同、铜钱不变、事件里没有 ``converted``；
+    节点照常走完（``completed`` + 房间 ``on_clear`` + 大节推进），与"投完三条"同一条收尾路。
+    """
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    opened = settled(registry, run_id, board["revision"], option=1)[1]["board"]
+    assert opened["pending"]["spec"]["kind"] == "convert"
+
+    status, body = settled(registry, run_id, opened["revision"], abandon=True)
+
+    assert status == 200, body
+    final = body["board"]
+    assert final["pending"] is None, "放弃要把节点走完，不是把台子关在这儿"
+    assert final["run"]["node_status"]["fe1/merchant"] == "completed"
+    assert final["run"]["backpack"]["slots"] == opened["run"]["backpack"]["slots"], (
+        "投入前后的格子逐格相同：一条都没拿走"
+    )
+    assert final["run"]["coins"] == opened["run"]["coins"], "放弃免费"
+    assert body["events"] == [], "放弃这一拍没有账要记（不发 SkillsConverted）"
+    assert final["available_next"] == ["exit"]
+    saved = json.loads(save_path(runs_dir).read_text(encoding="utf-8"))
+    assert saved["run"]["pending"] is None, "走完的节点要真的落盘（刷新 / 续档看到的就是这份）"
+
+
+def test_abandon_on_another_rooms_settle_carries_the_engines_own_400(registry) -> None:
+    """``abandon`` 只属于转化台：打到事件房 ⇒ 400，且是**引擎那句原话**（rule_id / loc）。
+
+    网页层只透传，不复写"哪些房间认 abandon"这条判据（见 ``_settle_order``）——所以这里
+    断言的是引擎的规则号与 ``loc``，不是一句网页层自己拼的话。
+    """
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    assert board["pending"]["spec"]["kind"] == "event"
+
+    status, body = settled(registry, run_id, board["revision"], abandon=True)
+
+    assert status == 400, body
+    assert body["rule_id"] == "script.settle.abandon_unsupported"
+    assert body["loc"] == "event"
+    assert "abandon 只属于转化台" in body["error"]
+
+
+def test_a_non_boolean_abandon_is_read_as_not_given(registry) -> None:
+    """``abandon`` 只认 JSON 布尔（``true``）：写成字符串 ``"true"`` ⇒ **当没给**。
+
+    于是这一拍按"没放弃"结算：转化台没给够三条就走既有的 ``convert_pick_count`` 原话，
+    而不是网页层另造一句"abandon 必须是布尔"（票面 Q2：一个字段一个意思，别的房间不受影响）。
+    """
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    opened = settled(registry, run_id, board["revision"], option=1)[1]["board"]
+
+    status, body = settled(registry, run_id, opened["revision"], abandon="true")
+
+    assert status == 400, body
+    assert body["rule_id"] == "script.settle.convert_pick_count"
+    assert "3" in body["error"], "既有那句原话（收到 0 条）"
+
+
+def test_abandon_on_a_battle_settle_is_a_400_and_keeps_the_session(
+    registry, runs_dir: Path
+) -> None:
+    """战斗节点同样只是透传：引擎判红 ⇒ 400，这一场战斗**不作废**（还能照常结算）。
+
+    ``_settle_order`` 的两条分支都填 ``abandon``，故"只有转化台认它"这一条判据在战斗这条
+    路上也落在引擎手里（网页层不复制，也不静默吞掉一个写错的字段）。
+    """
+    created = _from_create(registry)
+    entered_body = entered(registry, created["run_id"], "win", created["revision"])[1]
+    session = registry.get(entered_body["session_id"])
+    drive_to_the_end(session)
+
+    status, body = settled(
+        registry,
+        created["run_id"],
+        entered_body["revision"],
+        session_id=entered_body["session_id"],
+        abandon=True,
+    )
+
+    assert status == 400, body
+    assert body["rule_id"] == "script.settle.abandon_unsupported"
+    assert body["loc"] == "battle"
+    assert registry.get(entered_body["session_id"]) is session, (
+        "判红不动这一场：句柄还在，客户端可以照常再发一次正常结算"
+    )
+    assert not list(runs_dir.glob("*.meta.json")), "判红也不落录像（这一场还没结算）"
+
+
 def test_a_v1_single_source_question_pool_keeps_its_old_row_shape(registry) -> None:
     """票 24 的回归钉子：v1 单源（``source`` 缺省 = ``room``）的行一个键都不多、不改名。"""
     board = _board_of(registry, script_id="reveal")

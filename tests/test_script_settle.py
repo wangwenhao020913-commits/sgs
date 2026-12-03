@@ -993,6 +993,36 @@ def test_a_settle_order_carrying_another_rooms_fields_is_refused() -> None:
     assert caught.value.rule_id == "script.settle.unexpected_choice"
 
 
+def test_abandon_is_refused_on_every_other_room() -> None:
+    """``abandon`` 只属于转化台（M8 票 36）：别的 ``pending.spec`` 收到它判红。
+
+    它**不**混进 ``unexpected_choice``（那是"房间没有这个字段"）：别的房间拿 ``abandon``
+    当"跳过"是**另一条规则**，本字段只管转化台那一个出口。``loc`` 指结算的那个 spec 的
+    ``kind``——问号房指它**揭晓出来**的那一种（``unknown_village`` ⇒ ``"event"``），
+    因为真正在结算的是那份 spec。
+    """
+    pick_lib = _event_library({"kind": "pick_skill"})
+    pick = _open_pick(pick_lib, backpack=backpack(SKILL_A))
+    assert pick.run is not None
+    cases = (
+        ("battle", _enter("entry"), _library()),
+        ("event", _village(), _library()),
+        ("shop", _enter("shop", node_status=PLAYED, coins=99), _library()),
+        ("pick", pick.run, pick_lib),
+    )
+
+    for kind, run, lib in cases:
+        slots = run.backpack.slots
+        with pytest.raises(ScriptError) as caught:
+            _settle(run, library=lib, abandon=True)
+
+        assert caught.value.rule_id == "script.settle.abandon_unsupported", kind
+        assert caught.value.loc == kind
+        assert "转化台" in caught.value.reason
+        assert run.pending is not None, "判红前一个字节都没落（结算是一次落）"
+        assert run.backpack.slots == slots, "背包一格不动"
+
+
 def test_settling_a_node_twice_is_a_readable_error() -> None:
     settled = _settle(_village(), option=0)
     assert settled.run is not None
@@ -1440,6 +1470,149 @@ def test_convert_settles_the_picks_staged_in_the_pending() -> None:
     assert result.run is not None
     converted = next(event for event in result.events if isinstance(event, SkillsConverted))
     assert converted.taken == picks and converted.got == SKILL_D
+
+
+def test_abandoning_the_convert_table_completes_the_node_and_takes_nothing() -> None:
+    """放弃（M8 票 36；用户 2026-12-03 裁定 A）：开了台不想换 ⇒ 节点照常走完，一件都没动。
+
+    原型那张台子的「取消（回地图）」= "这事算了、继续走"：故收尾是**投完三条那条路**
+    （``completed`` + 房间 ``on_clear`` + 大节推进），而不是关节点——``closed`` 会把放弃变成
+    永久损失。代价免费，也不发 ``SkillsConverted``（这一拍什么也没换）。
+    """
+    table = _convert_table(
+        (SKILL_A, Rarity.COMMON),
+        (SKILL_E, Rarity.COMMON),
+        (SKILL_B, Rarity.RARE),
+        (SKILL_D, Rarity.LEGENDARY),
+    )
+    picks = (SKILL_A, SKILL_E, SKILL_B)
+    opened, lib = _opened_convert(*picks, table=table)
+
+    result = _settle_conversion(opened, lib, table=table, abandon=True)
+
+    assert result.outcome == "continue" and result.run is not None
+    run = result.run
+    assert run.pending is None, "放弃也要把节点走完（否则永远停在转化台上）"
+    assert run.node_status[VILLAGE_ROOM_KEY] is NodeStatus.COMPLETED
+    assert run.flags == ("flag.event_done",), "房间 on_clear 照常落"
+    assert run.backpack.slots == opened.backpack.slots, "投入前后的格子逐格相同：一条都没拿走"
+    assert (run.coins, run.morale) == (opened.coins, opened.morale), "放弃免费：铜钱 / 士气都不动"
+    assert _kinds(result) == ["flags"], "只有房间标签；没有 SkillsConverted（什么也没换）"
+
+
+def test_abandoning_finishes_the_node_exactly_like_converting_does() -> None:
+    """放弃与"投完三条"是**同一条**收尾：节点状态 / 覆盖 / 大节推进逐字段同形。
+
+    同一份 ``pending`` 各结算一次（只有"放弃 / 投三条"不同），收尾那些字段必须一一相等——
+    这条就是钉"不许为放弃另写一条收尾路"的（那会造出一个永远没走完的节点）；终局判定
+    （``no_path``）由下一条死路用例单独钉。
+    """
+    table = _convert_table(
+        (SKILL_A, Rarity.COMMON),
+        (SKILL_E, Rarity.COMMON),
+        (SKILL_B, Rarity.RARE),
+        (SKILL_D, Rarity.LEGENDARY),
+    )
+    picks = (SKILL_A, SKILL_E, SKILL_B)
+    opened, lib = _opened_convert(*picks, table=table)
+
+    abandoned = _settle_conversion(opened, lib, table=table, abandon=True)
+    converted = _settle_conversion(opened, lib, table=table, picks=picks)
+
+    assert abandoned.outcome == converted.outcome == "continue"
+    assert abandoned.run is not None and converted.run is not None
+    for field in ("node_status", "flags", "layer_index", "pending", "reach"):
+        assert getattr(abandoned.run, field) == getattr(converted.run, field), (
+            f"收尾的 {field} 必须与投完三条完全同形"
+        )
+
+
+def _convert_deadend_library() -> ScriptLibrary:
+    """把 ``unknown_village`` 的出边全剪掉：转化走完那一步就是**死路终局**。
+
+    用来判"终局判定"也在同一条收尾路上（``_finish`` 的 ``no_path``）；其余表照旧。
+    """
+    lib = _convert_library()
+    scripts = tuple(
+        script.model_copy(
+            update={
+                "layers": tuple(
+                    layer.model_copy(
+                        update={
+                            "edges": tuple(
+                                edge
+                                for edge in layer.edges
+                                if edge.from_ != "unknown_village"
+                            )
+                        }
+                    )
+                    for layer in script.layers
+                )
+            }
+        )
+        for script in lib.scripts
+    )
+    return lib.model_copy(update={"scripts": scripts})
+
+
+def test_abandoning_a_convert_node_on_a_dead_end_ends_the_run_like_converting() -> None:
+    """收尾里的**终局判定**同样只有一份：没有路的转化节点，放弃照样落 ``no_path``。
+
+    两条路都必须是 ``failed`` + ``RunEnded(reason="no_path")``（``run=None``）——"放弃之后
+    整轮直接没了"这种第二条收尾，只有在这里才会露馅。
+    """
+    table = _convert_table(
+        (SKILL_A, Rarity.COMMON),
+        (SKILL_E, Rarity.COMMON),
+        (SKILL_B, Rarity.RARE),
+        (SKILL_D, Rarity.LEGENDARY),
+    )
+    picks = (SKILL_A, SKILL_E, SKILL_B)
+    lib = _convert_deadend_library()
+    entered = _enter(
+        "unknown_village", library=lib, table=table, backpack=backpack(*picks)
+    )
+    opened = _settle(entered, library=lib, table=table, option=0)
+    assert opened.run is not None, "开台不结束这一轮"
+
+    for abandon in (True, False):
+        result = _settle_conversion(
+            opened.run,
+            lib,
+            table=table,
+            picks=None if abandon else picks,
+            abandon=abandon,
+        )
+
+        assert result.outcome == "failed" and result.run is None
+        assert _kinds(result)[-1] == "run_ended"
+        assert result.events[-1].reason == "no_path"
+
+
+def test_abandon_overrides_the_three_picks_given_in_the_same_settle() -> None:
+    """同时给 ``abandon`` 与三条投入 ⇒ 按放弃算：``picks`` 被**忽略**而不是判红。
+
+    界面可能先点了三条再改主意，那不是坏输入：三条一条都不拿，也不出 ``SkillsConverted``
+    （那条事件是"换到了"，而这一拍什么也没换）。
+    """
+    table = _convert_table(
+        (SKILL_A, Rarity.COMMON),
+        (SKILL_E, Rarity.COMMON),
+        (SKILL_B, Rarity.RARE),
+        (SKILL_D, Rarity.LEGENDARY),
+    )
+    picks = (SKILL_A, SKILL_E, SKILL_B)
+    opened, lib = _opened_convert(*picks, table=table)
+
+    result = _settle_conversion(opened, lib, table=table, picks=picks, abandon=True)
+
+    assert result.run is not None
+    assert result.run.pending is None
+    assert result.run.node_status[VILLAGE_ROOM_KEY] is NodeStatus.COMPLETED
+    assert result.run.backpack.slots == opened.backpack.slots, "一条都没拿走"
+    assert not [event for event in result.events if isinstance(event, SkillsConverted)], (
+        "按放弃算：不出 SkillsConverted（三张投入被忽略，不是选不出产物）"
+    )
 
 
 def test_the_convert_pool_is_kingdom_scoped_and_skips_what_you_own() -> None:
