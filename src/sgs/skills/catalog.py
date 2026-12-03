@@ -469,11 +469,23 @@ class Hook:
 
 @dataclass(frozen=True, slots=True)
 class Seam:
-    """一条帧内接缝：键 = :class:`SeamKind` + 回调（``handler`` 与 ``flow`` 恰有其一）。"""
+    """一条帧内接缝：键 = :class:`SeamKind` + 回调（``handler`` 与 ``flow`` 恰有其一）。
+
+    ``forced``（背水批·票 00 的加法；缺省 ``False``）与 :attr:`Hook.forced` **逐字同一条
+    语义**：这一条接缝是**强制段**——不问"是否发动"、满足出现条件即跑。它**不**改
+    ``locked``，故仍随实例失效而停摆。
+
+    为什么需要它：接缝默认是可选段（【贯石斧】/【青龙偃月刀】/【咆哮】/【猛进】都该问一声），
+    但牌面可能把"选择"放在**别处**、触发时没有任何放弃出口——首个载体 = 陈武董袭【毅烈】②
+    「当你本阶段使用【杀】被其他角色的【闪】抵消时，你摸一张牌」（"选择"发生在出牌阶段
+    开始时的选项步，触发时不该再问）。派发环本来就按
+    ``getattr(item, "forced", False)`` 求这条判据 ⇒ 加这一位不需要改派发逻辑。
+    """
 
     kind: SeamKind
     handler: SeamHandler | None = None
     flow: SkillFlow | None = None
+    forced: bool = False
 
     def __post_init__(self) -> None:
         if (self.handler is None) == (self.flow is None):
