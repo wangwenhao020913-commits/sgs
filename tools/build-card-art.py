@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
-"""牌面插图生成：`D:/素材` 的「卡框 + 插图」整图 → `tools/sgs_web/static/cards/<type>.png`。
+"""牌面卡图生成：`D:/素材` 的**无框原型图** → `tools/sgs_web/static/cards/<type>.png`。
 
-口径（用户 2026-11-30）
----------------------
-- 源图 = `<素材目录>/<牌名>+框.png`（352×496，卡框与插图已由用户合成在同一张图里）。
+口径（2026-12-04 卡面 v2）
+---------------------------
+- 源图 = `<素材目录>/<牌名>.png|.jpg`（无框原型，300×360 / 320×400 / 480×600 等混合尺寸）。
   牌名取 `src/sgs/data/files/standard.json` 的 `card_types[].name`；两处**已知写法差异**
-  住 :data:`ASSET_ALIASES`（素材写「青钢剑」= 项目牌名「青釭剑」；「八卦阵」的框用的是
-  全角 `＋`）。
-- 产物尺寸 = **显示尺寸 × DENSITY**（缺省 114×161 × 2 = **228×322**）。显示尺寸的**唯一
-  真源**是 `style.css` 里 `--card-w` / `--card-h`；`--check` 会把两边核一遍，别在这里另抄
-  一份常数。
-- 源图的外框贴着画布四边（不是"图里留白边"），故**不裁边**、只做等比缩放；高密度只是让
-  右缘那 1–2px 的细框不至于被插值抹成纸色（1× 时它就是"卡牌右侧空了一块"）。
+  住 :data:`ASSET_FILES`（素材写「青钢剑」、项目牌名「青釭剑」；【八卦阵】的源图只有
+  `八卦阵.png`）。
+- 产物 = **一整张卡底**（纸框 + 画窗 + 金色角线），尺寸 = 显示尺寸 × DENSITY
+  （缺省 114×161 × 2 = **228×322**）。**文字不烘进图**：牌名 / 花色点数 / 类别朱印 /
+  底行全部由 `card-view.js` 的 DOM + `battle-ui.css` 叠上去，保证任意缩放下都是矢量字。
+- 分类只影响**顶边一道细色条 / 朱印底色**：基本朱、锦囊靛、延时紫、装备铜——
+  `standard.json` 的 `category` / `subcategory` 是唯一判据，不按牌名猜。
+- 版式常量（按卡宽 / 卡高的比例写，改 `--card-w` / `--card-h` 不用改这里）：
+
+      ┌────────────────────────┐
+      │ 0.7%..99.3% 外框（墨）    │
+      │ ┌─ 上边框带（牌名层）───┐ │  ← 0..23% 高
+      │ │ 左上玉牌 / 顶部牌名 / 右朱印 │
+      │ ├─ 画窗 7%..93% × 23%..92.5% ─┤
+      │ │        原型图（裁 4.5% 画边） │
+      │ └────────────────────────┘ │
+      │ 底行（类别 / 属性 / 范围）       │  ← 92.5%..99%
+      └────────────────────────┘
 
 用法
 ----
@@ -26,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import struct
 import sys
@@ -41,11 +53,25 @@ DEFAULT_ASSETS = Path("/mnt/d/素材")
 DENSITY = 2
 
 #: 素材文件名与项目牌名不一致的两处（README「牌名 ↔ 牌型 id ↔ 文件名」同一张表）。
-#: 值 = 文件名去掉 `.png` 的整段（青钢剑 = 项目牌名「青釭剑」；八卦阵的框是全角 `＋`）。
+#: 值 = 文件名去掉扩展名的整段（青钢剑 = 项目牌名「青釭剑」，源图是 `.jpg`）。
 ASSET_FILES = {
-    "qinggang_sword": "青钢剑+框",
-    "eight_diagrams": "八卦阵＋框",
+    "qinggang_sword": "青钢剑",
+    "eight_diagrams": "八卦阵",
 }
+
+#: 素材扩展名（用户素材混着 png / jpg）。
+ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+
+#: 分类 → 顶边细色条（RGB）。基本朱 / 锦囊靛 / 延时紫 / 装备铜；未知走金色。
+CATEGORY_COLORS = {
+    "basic": (163, 49, 31),
+    "trick": (53, 71, 107),
+    "delayed": (86, 63, 107),
+    "equip": (138, 90, 43),
+    "none": (176, 132, 68),
+}
+
+PAPER = (247, 239, 222)
 
 
 def display_size() -> tuple[int, int]:
@@ -65,9 +91,27 @@ def declared_types() -> list[str]:
     return re.findall(r'"([a-z_]+)"', block.group(1))
 
 
-def type_names() -> dict[str, str]:
+def type_facts() -> dict[str, dict[str, str]]:
     data = json.loads(STANDARD.read_text(encoding="utf-8"))
-    return {entry["id"]: entry["name"] for entry in data["card_types"]}
+    return {
+        entry["id"]: {
+            "name": entry["name"],
+            "category": entry.get("category") or "",
+            "subcategory": entry.get("subcategory") or "",
+        }
+        for entry in data["card_types"]
+    }
+
+
+def category_key(facts: dict[str, str]) -> str:
+    category = facts.get("category") or ""
+    if category == "basic":
+        return "basic"
+    if category == "equip":
+        return "equip"
+    if category == "trick":
+        return "delayed" if facts.get("subcategory") == "delayed" else "trick"
+    return "none"
 
 
 def png_size(path: Path) -> tuple[int, int]:
@@ -77,24 +121,28 @@ def png_size(path: Path) -> tuple[int, int]:
     return struct.unpack(">II", head[16:24])
 
 
-def asset_path(assets: Path, card_type: str, names: dict[str, str]) -> Path:
+def asset_path(assets: Path, card_type: str, facts: dict[str, dict[str, str]]) -> Path:
     stem = ASSET_FILES.get(card_type)
     if stem is None:
-        name = names.get(card_type)
+        name = facts.get(card_type, {}).get("name")
         if not name:
             raise SystemExit(f"standard.json 里没有牌型 {card_type} 的牌名")
-        stem = f"{name}+框"
+        stem = name
+    for suffix in ASSET_SUFFIXES:
+        path = assets / f"{stem}{suffix}"
+        if path.exists():
+            return path
     return assets / f"{stem}.png"
 
 
 def check(assets: Path, width: int, height: int, density: int) -> int:
-    names = type_names()
+    facts = type_facts()
     types = declared_types()
     problems: list[str] = []
     for card_type in types:
         path = CARDS / f"{card_type}.png"
         if not path.exists():
-            problems.append(f"缺文件：{path.name}（素材 {asset_path(assets, card_type, names)}）")
+            problems.append(f"缺文件：{path.name}（素材 {asset_path(assets, card_type, facts)}）")
             continue
         if png_size(path) != (width * density, height * density):
             problems.append(
@@ -111,30 +159,132 @@ def check(assets: Path, width: int, height: int, density: int) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 画面（Pillow）
+
+
+def paper_texture(width: int, height: int) -> "object":
+    """生宣底：低幅度噪点 + 稀疏纤维。固定种子 ⇒ 同一张牌每次生成逐字节一致。"""
+    from PIL import Image, ImageDraw
+
+    paper = Image.new("RGB", (width, height), PAPER)
+    noise = Image.effect_noise((width, height), 16).convert("L")
+    tint = Image.new("RGB", (width, height), (232, 219, 194))
+    mask = noise.point(lambda value: int(value * 0.10))
+    paper = Image.composite(tint, paper, mask)
+    draw = ImageDraw.Draw(paper)
+    rng = random.Random(20261204)
+    for _ in range(max(24, (width * height) // 900)):
+        y = rng.randrange(height)
+        x = rng.randrange(width)
+        length = rng.randint(max(4, width // 20), max(6, width // 7))
+        draw.line((x, y, x + length, y + rng.choice((0, 1))), fill=(210, 195, 168), width=1)
+    return paper
+
+
+def cover(image: "object", width: int, height: int) -> "object":
+    """等比铺满 + 居中裁切（原型图比例 0.80~0.83，画窗约 0.875，左右各裁一点）。"""
+    from PIL import Image
+
+    scale = max(width / image.width, height / image.height)
+    size = (max(width, round(image.width * scale)), max(height, round(image.height * scale)))
+    image = image.resize(size, Image.LANCZOS)
+    left = (image.width - width) // 2
+    top = (image.height - height) // 2
+    return image.crop((left, top, left + width, top + height))
+
+
+def art_window(width: int, height: int, density: int) -> tuple[int, int, int, int]:
+    """画窗矩形（像素，左闭右开）。与 CSS 的唯一版式表对齐：
+    7%..93% 宽、23%..92.5% 高（114×161 显示 ⇒ 8..106 × 37..149）。"""
+    return (
+        round(width * 0.070),
+        round(height * 0.230),
+        round(width * 0.930),
+        round(height * 0.925),
+    )
+
+
+def compose(source: Path, target: tuple[int, int], category: str) -> "object":
+    from PIL import Image, ImageDraw
+
+    width, height = target
+    density = 2
+    outer = max(2, round(width * 0.013))
+    gold = max(1, round(width * 0.018))
+    art = Image.open(source).convert("RGB")
+    # 原型图的画边（约 4.5%）是手绘毛边：裁掉，画窗自己有一圈金线。
+    crop = int(min(art.size) * 0.045)
+    art = art.crop((crop, crop, art.width - crop, art.height - crop))
+
+    left, top, right, bottom = art_window(width, height, density)
+    art = cover(art, right - left, bottom - top)
+    # 原型图本身是淡彩；纸框 + 画窗之后会更淡，烘图时补一点对比 / 饱和（CSS 不加 filter）。
+    from PIL import ImageEnhance
+
+    art = ImageEnhance.Contrast(art).enhance(1.06)
+    art = ImageEnhance.Color(art).enhance(1.08)
+
+    canvas = paper_texture(width, height)
+    draw = ImageDraw.Draw(canvas)
+    # 外框（墨）+ 内金线
+    draw.rectangle((0, 0, width - 1, height - 1), outline=(42, 33, 24), width=outer)
+    inset = outer + 1
+    draw.rectangle((inset, inset, width - 1 - inset, height - 1 - inset),
+                   outline=(170, 124, 62), width=gold)
+    # 顶边分类色条（在外框内侧、避开左右金线）
+    band = max(2, round(width * 0.009))
+    draw.rectangle((inset + gold, inset, width - 1 - inset - gold, inset + band - 1),
+                   fill=CATEGORY_COLORS.get(category, CATEGORY_COLORS["none"]))
+    # 画窗（细墨线 + 一圈纸色内衬）
+    draw.rectangle((left - 1, top - 1, right, bottom), outline=(42, 33, 24), width=max(2, outer - 1))
+    # 四角金色「装裱角」
+    tick = max(7, round(width * 0.045))
+    for x, y, dx, dy in (
+        (left - 3, top - 3, 1, 1),
+        (right + 2, top - 3, -1, 1),
+        (left - 3, bottom + 2, 1, -1),
+        (right + 2, bottom + 2, -1, -1),
+    ):
+        draw.line((x, y, x + dx * tick, y), fill=(176, 132, 68), width=max(2, gold))
+        draw.line((x, y, x, y + dy * tick), fill=(176, 132, 68), width=max(2, gold))
+    # 画窗内阴影（让图「嵌」进纸里，不是贴上去）
+    shadow = Image.new("RGBA", (right - left, bottom - top), (0, 0, 0, 0))
+    shade = ImageDraw.Draw(shadow)
+    for index in range(max(4, round(width * 0.035))):
+        alpha = int(58 * (1 - index / max(4, round(width * 0.035))) ** 2)
+        shade.rectangle((index, index, right - left - 1 - index, bottom - top - 1 - index),
+                        outline=(20, 16, 12, alpha), width=1)
+    art = Image.alpha_composite(art.convert("RGBA"), shadow).convert("RGB")
+    canvas.paste(art, (left, top))
+    # 画窗内衬（贴在图上，压住图边那圈裁切痕）+ 底行上方的细线（底行文字由 CSS 叠）
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle((left + 1, top + 1, right - 2, bottom - 2), outline=(246, 238, 222), width=1)
+    draw.line((left - 1, bottom, right, bottom), fill=(120, 94, 58), width=1)
+    return canvas
+
+
 def build(assets: Path, width: int, height: int, density: int) -> int:
     try:
-        from PIL import Image
+        from PIL import Image  # noqa: F401 - 只用于导入检查
     except ImportError:  # pragma: no cover - 开发机环境问题
         raise SystemExit("需要 Pillow：/usr/bin/python3 -m pip install --user pillow")
-    names = type_names()
+    facts = type_facts()
     target = (width * density, height * density)
     done = 0
     for card_type in declared_types():
-        source = asset_path(assets, card_type, names)
+        source = asset_path(assets, card_type, facts)
         if not source.exists():
             raise SystemExit(f"素材缺失：{source}")
-        image = Image.open(source).convert("RGB")
-        if image.size == (352, 496):
-            pass  # 用户素材的既定尺寸；别的尺寸也照等比缩（不在这里拒）
-        image.resize(target, Image.LANCZOS).save(CARDS / f"{card_type}.png", optimize=True)
+        canvas = compose(source, target, category_key(facts[card_type]))
+        canvas.save(CARDS / f"{card_type}.png", optimize=True)
         done += 1
     print(f"✓ 生成 {done} 张 → {CARDS}（{target[0]}×{target[1]}）")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="牌面插图生成 / 校验")
-    parser.add_argument("--assets", type=Path, default=DEFAULT_ASSETS, help="素材目录（含 <牌名>+框.png）")
+    parser = argparse.ArgumentParser(description="牌面卡图生成 / 校验")
+    parser.add_argument("--assets", type=Path, default=DEFAULT_ASSETS, help="素材目录（含 <牌名>.png/.jpg）")
     parser.add_argument("--density", type=int, default=DENSITY, help=f"像素密度倍数（缺省 {DENSITY}）")
     parser.add_argument("--width", type=int, default=None, help="显示宽（缺省读 style.css 的 --card-w）")
     parser.add_argument("--height", type=int, default=None, help="显示高（缺省读 style.css 的 --card-h）")

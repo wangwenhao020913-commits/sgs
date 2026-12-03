@@ -6,6 +6,9 @@
 <title>SGS · 三国杀</title>
 <!-- 2026-11-30：样式表加版本串（静态服务没有 Cache-Control，硬刷不一定能过浏览器的启发式缓存）。 -->
 <link rel="stylesheet" href="style.css?v=20261130a">
+<!-- 2026-12-04 对战模式 UI 套件 v2：纸 / 墨 / 朱 / 金；只作用于 #table-shell 与开局页特写
+     面板，叠在 style.css 之后（同名前缀的规则由更具体的 #table-shell 选择器接管）。 -->
+<link rel="stylesheet" href="battle-ui.css?v=20261204l">
 </head>
 <body>
 
@@ -105,8 +108,30 @@
           <span id="lobby-hero-name" class="lobby-hero-name">—</span>
           <span id="lobby-hero-hp-label" class="tag"></span>
           <span id="lobby-hero-hp" class="lobby-hp" aria-label="体力点"></span>
+          <!-- 牌桌立绘特写（2026-12-04）：按显示名称调 {zoom,x,y}，存 localStorage；点将关着 /
+               没有立绘时隐藏。弹层不占右栏布局高度（absolute 铺在 `#lobby-hero` 上）。 -->
+          <button id="btn-lobby-crop" type="button" class="ghost lobby-crop-btn"
+                  aria-expanded="false" aria-controls="lobby-crop" hidden>特写</button>
         </div>
         <p id="lobby-hero-hint" class="herocard-sub dim"></p>
+        <div id="lobby-crop" class="lobby-crop" hidden>
+          <div class="lobby-crop-head">
+            <b>牌桌特写</b>
+            <span id="lobby-crop-readout" class="dim"></span>
+            <button id="btn-lobby-crop-close" type="button" class="crop-close"
+                    aria-label="收起特写调整">×</button>
+          </div>
+          <div class="lobby-crop-body">
+            <div id="lobby-crop-view" class="hero-portrait crop-preview"
+                 title="拖动调整取景；滚轮缩放"></div>
+            <div class="lobby-crop-side">
+              <label for="lobby-crop-zoom">缩放</label>
+              <input id="lobby-crop-zoom" type="range" min="1" max="2.2" step="0.05" value="1.6">
+              <button id="btn-lobby-crop-reset" type="button" class="ghost">重置</button>
+              <span class="dim">拖动预览 / 滚轮缩放</span>
+            </div>
+          </div>
+        </div>
       </section>
       <!-- hero-portraits 票 02（裁决 §7①）：上格 `#lobby-hero` **一个字不动**，布局全在下格里做。
            下格 = 「立绘（左） + 技能全文（右）」：立绘高度跟技能面板齐平、宽度由 530:750 反推
@@ -253,12 +278,13 @@
              id 是稳定读取口（烟测 / 回放），故节点常驻、只改内容。
              U1-06：右键这块 = 武将详情（装备 / 判定槽与手牌不响应右键）。 -->
         <div id="t-self-hero" class="hero-block">
-          <!-- hero-portraits 票 03 / 票 08（裁决 §7② / §9）：**名称 / 势力 / 身份画在
-               上边框带、体力条画在下边框带**（带子不透明，文字不压在画上）；手牌 / 标记等读数
-               仍是压在块面上的浅色药丸（`.hb-chips`）。五个 id 是稳定读取口（烟测 / 回放 / 动效），
-               父节点换了、id 一个都不变。
-               票 08 用户改判「牌桌不出立绘」：这块**没有立绘层**（连空位盒子都不建），块面是空白
-               纸色——`#t-self-portrait` 已按裁决 §9 整个删掉（首页 / 详情两个落点照旧）。 -->
+          <!-- 立绘特写层（2026-12-04 用户改判：牌桌要立绘，且要局部放大）：常驻节点，由
+               `table.js:renderSelfSeat` 调 `core.js:applyHeroPortrait` 按显示名称贴背景；
+               有图 / 无图只差 `data-empty`。铺满整个武将块，上下的边框带压在它上面。 -->
+          <div id="t-self-portrait" class="hero-portrait" aria-hidden="true"></div>
+          <!-- hero-portraits 票 03：名称 / 势力 / 身份画在上边框带、体力条画在下边框带；
+               手牌 / 标记等读数仍是压在块面上的浅色药丸（`.hb-chips`）。五个 id 是稳定读取口
+               （烟测 / 回放 / 动效），父节点换了、id 一个都不变。 -->
           <div class="hb-frame hb-top">
             <span id="t-self-kingdom" class="kingdom"></span>
             <span id="t-hero" class="hero-name">（无武将）</span>

@@ -1,0 +1,1693 @@
+/* SGS 对战模式 UI 套件 v2（2026-12-04）
+ *
+ * 这一份是对战牌桌的**整套视觉层**：只由 `index.html` 在 `style.css` 之后加载，所有规则
+ * 收在 `#table-shell` / 开局页特写面板两个作用域里，不改 `style.css` 的既有结构。
+ * 设计语言一句话：**宣纸 + 墨 + 朱砂 + 泥金**，边框是装裱而不是阴影；可交互的东西一定
+ * 有「抬起 / 金线 / 朱印」三种确定的反馈，不可交互的东西不许比可交互的更亮。
+ *
+ * 分区：
+ *   01 tokens / 02 顶栏 / 03 座位与武将块 / 04 底部面板 / 05 技能格
+ *   06 卡面 v2 / 07 标记 / 08 弹窗与事件流 / 09 开局页立绘特写 / 10 动效
+ *
+ * 纪律：
+ *   - 不在这里写牌局规则 / 数据判据，只认 `data-*` 与 class（JS 只负责把服务端事实贴上）；
+ *   - 卡面的纸框 / 画窗 / 角线已烘在 `cards/<type>.png` 里，这里只叠文字与交互环；
+ *   - 选中环一律 **outset**（`0 0 0 Npx`）：卡图贴满盒子，inset 会被图盖掉（旧票的坑）。
+ */
+
+/* ==========================================================================
+ * 01 · tokens
+ * ========================================================================== */
+
+#table-shell {
+  --bui-ink: #211c16;
+  --bui-ink-2: #3b3329;
+  --bui-dim: #7c6a52;
+  --bui-paper: #f7efdf;
+  --bui-paper-2: #efe4cf;
+  --bui-paper-3: #fdf9ef;
+  --bui-gold: #b08a4a;
+  --bui-gold-2: #d9b45c;
+  --bui-gold-3: #e2c27e;
+  --bui-line: rgba(80, 62, 40, .32);
+  --bui-line-soft: rgba(80, 62, 40, .16);
+  --bui-cinnabar: #9c2b1b;
+  --bui-cinnabar-2: #c4634f;
+  --bui-jade: #2e6b4a;
+  --bui-jade-2: #6fa080;
+  --bui-indigo: #35507a;
+  --bui-violet: #6a4d86;
+  --bui-bronze: #8a5a2b;
+  --bui-serif: "Songti SC", "Noto Serif SC", "SimSun", "STSong", serif;
+  --bui-kai: "KaiTi", "STKaiti", "Kaiti SC", "Songti SC", serif;
+  --bui-symbol: "Segoe UI Symbol", "DejaVu Sans", "Noto Sans Symbols 2", sans-serif;
+  --bui-shadow: 0 10px 24px rgba(30, 22, 14, .2);
+  color: var(--bui-ink);
+}
+
+#table-shell ::-webkit-scrollbar { width: 6px; height: 6px; }
+#table-shell ::-webkit-scrollbar-thumb {
+  background: rgba(80, 62, 40, .28); border-radius: 3px;
+}
+#table-shell ::-webkit-scrollbar-track { background: transparent; }
+
+/* ==========================================================================
+ * 02 · 顶栏
+ * ========================================================================== */
+
+#table-shell .table-topbar {
+  background: linear-gradient(180deg, rgba(253, 248, 238, .92), rgba(243, 234, 218, .72));
+  border-bottom: 1px solid rgba(120, 94, 58, .38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 2px 10px rgba(46, 34, 20, .08);
+}
+#table-shell .topbar .tag {
+  font-family: var(--bui-serif);
+  font-size: calc(10 * var(--dsu));
+  letter-spacing: .16em;
+  color: var(--bui-dim);
+}
+#table-shell .topbar-center .round {
+  font-family: var(--bui-serif);
+  font-size: calc(14 * var(--dsu));
+  letter-spacing: .08em;
+}
+#table-shell .topbar-center code {
+  font-family: var(--bui-serif);
+  font-size: calc(13 * var(--dsu));
+  color: var(--bui-ink);
+  background: none;
+  padding: 0;
+}
+#table-shell .topbar-center .sep { color: rgba(120, 94, 58, .35); }
+
+#table-shell .topbar-right .count,
+#table-shell .topbar-right .icon-btn,
+#table-shell .topbar-right .tab {
+  border: 1px solid rgba(120, 94, 58, .32);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffdf7, #f3ead9);
+  color: #4a4136;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), 0 1px 2px rgba(40, 30, 20, .08);
+  transition: border-color .12s, background .12s, color .12s, transform .12s;
+}
+#table-shell .topbar-right .count:hover,
+#table-shell .topbar-right .icon-btn:hover,
+#table-shell .topbar-right .tab:hover:not(:disabled) {
+  border-color: var(--bui-gold);
+  color: #7d2416;
+}
+#table-shell .topbar-right .tab.on {
+  background: linear-gradient(180deg, #a83424, #862315);
+  border-color: #64180e;
+  color: #fff3dc;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 1px 3px rgba(70, 20, 10, .3);
+}
+#table-shell .topbar-right .tab:disabled { opacity: .38; filter: grayscale(.6); }
+#table-shell .sfx-btn.on { color: #8a5a00; border-color: var(--bui-gold); }
+
+/* ==========================================================================
+ * 03 · 座位 / 武将块 / 判定装备区
+ * ========================================================================== */
+
+#table-shell .ring .seat {
+  border: 1px solid #bda77e;
+  border-radius: calc(6 * var(--dsu));
+  background: #f8f1e2;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .5),
+    inset 0 0 0 calc(3 * var(--dsu)) rgba(176, 138, 74, .12),
+    0 calc(4 * var(--dsu)) calc(12 * var(--dsu)) rgba(40, 30, 20, .2);
+}
+
+/* 武将块：立绘铺满（`data-portrait="1"`），缺图回纸色 + 姓氏单字。 */
+#table-shell .seat .hero-block {
+  background: #efe4cf;
+  border-right: 1px solid rgba(120, 94, 58, .38);
+}
+#table-shell .hero-portrait {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-color: #2a241c;
+  background-repeat: no-repeat;
+  background-size: calc(var(--crop-zoom, 1.6) * 100%) auto;
+  background-position: var(--crop-x, 50%) var(--crop-y, 18%);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .22),
+    inset 0 0 calc(24 * var(--dsu)) rgba(18, 14, 10, .38);
+  pointer-events: none;
+}
+#table-shell .hero-portrait[data-empty="1"] {
+  background-color: #f1e7d3;
+  background-image:
+    radial-gradient(ellipse at 50% 34%, rgba(92, 74, 52, .14), transparent 62%),
+    linear-gradient(180deg, #f8f0df, #e9ddc6);
+  box-shadow: inset 0 0 0 1px rgba(120, 94, 58, .18);
+  display: grid;
+  place-items: center;
+}
+#table-shell .hero-portrait[data-empty="1"]::before {
+  content: attr(data-initial);
+  font-family: var(--bui-kai);
+  font-size: calc(92 * var(--dsu));
+  line-height: 1;
+  color: rgba(70, 54, 36, .13);
+  text-shadow: 0 2px 0 rgba(255, 255, 255, .35);
+  transform: translateY(2%);
+}
+/* 掉血闪 / 回复闪：块底被立绘盖住，镜像到立绘自己的叠色层（0.4s，类名判据不动）。 */
+#table-shell .hero-block.hp-flash .hero-portrait::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  animation: hp-flash .4s ease-out 1;
+}
+#table-shell .seat.wine .hero-portrait {
+  box-shadow: inset 0 0 0 999px rgba(176, 44, 26, .17);
+}
+
+/* 上下边框带：立绘上压两条深色带，文字永远是亮字；无立绘时回纸色、深字。 */
+#table-shell .hb-frame {
+  z-index: 3;
+  background: linear-gradient(180deg, rgba(18, 15, 12, .93), rgba(18, 15, 12, .76));
+  color: #f3e5c9;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .55);
+  border-color: rgba(210, 174, 104, .5);
+}
+#table-shell .hb-top {
+  border-bottom: 1px solid rgba(210, 174, 104, .52);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
+}
+#table-shell .hb-bottom {
+  border-top: 1px solid rgba(210, 174, 104, .52);
+  box-shadow: 0 -2px 6px rgba(0, 0, 0, .32);
+}
+#table-shell .hero-block[data-portrait="0"] .hb-frame {
+  background: linear-gradient(180deg, #f9f1e0, #efe3cd);
+  color: var(--bui-ink-2);
+  text-shadow: none;
+  border-color: rgba(120, 94, 58, .35);
+}
+#table-shell .hero-block[data-portrait="0"] .hb-top { box-shadow: 0 1px 3px rgba(60, 44, 26, .16); }
+#table-shell .hero-block[data-portrait="0"] .hb-bottom { box-shadow: 0 -1px 3px rgba(60, 44, 26, .16); }
+
+#table-shell .hero-name {
+  font-family: var(--bui-kai);
+  font-size: calc(13.5 * var(--dsu));
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: inherit;
+}
+#table-shell .self .hero-name { font-size: calc(17 * var(--dsu)); }
+#table-shell .seat.self .kingdom { width: calc(25 * var(--dsu)); height: calc(25 * var(--dsu)); font-size: calc(12.5 * var(--dsu)); }
+#table-shell .self .identity-badge { min-width: calc(22 * var(--dsu)); height: calc(22 * var(--dsu)); font-size: calc(12 * var(--dsu)); }
+#table-shell .self .hb-bottom .hp-seg { width: calc(14 * var(--dsu)); height: calc(10 * var(--dsu)); }
+#table-shell .self .hb-bottom .hp-num { font-size: calc(14 * var(--dsu)); }
+#table-shell .self .hb-bottom .hp-bar.hp-text .hp-num { font-size: calc(16 * var(--dsu)); }
+#table-shell .self .hb-bottom .armor-seg { width: calc(11 * var(--dsu)); height: calc(10 * var(--dsu)); }
+#table-shell .self .hb-chips .seat-flag,
+#table-shell .self .hb-chips .hero-tag,
+#table-shell .self .hb-chips .marker-tag,
+#table-shell .self .hb-chips .hero-zone-tag,
+#table-shell .self .hb-chips .pve-relic,
+#table-shell .self .hb-chips .seat-foot > span { font-size: calc(12 * var(--dsu)); line-height: calc(18 * var(--dsu)); padding: 0 calc(6 * var(--dsu)); }
+#table-shell .self .mini-slot { font-size: calc(12.5 * var(--dsu)); }
+#table-shell .self .mini-slot .slot-k { font-size: calc(10.5 * var(--dsu)); }
+#table-shell .self .mini-slot .slot-v { font-size: calc(13 * var(--dsu)); }
+#table-shell .self .mini-slot .slot-suit { font-size: calc(11 * var(--dsu)); }
+#table-shell .self .mini-slot .distance-bonus { font-size: calc(12 * var(--dsu)); }
+#table-shell .seat .kingdom {
+  width: calc(20 * var(--dsu));
+  height: calc(20 * var(--dsu));
+  border-radius: 2px;
+  border: 1px solid rgba(242, 228, 202, .45);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  font-family: var(--bui-serif);
+  font-size: calc(10.5 * var(--dsu));
+}
+#table-shell .hero-block[data-portrait="0"] .kingdom { border-color: rgba(60, 44, 26, .25); }
+#table-shell .identity-badge {
+  border: 1px solid rgba(242, 228, 202, .5);
+  border-radius: 2px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+  font-family: var(--bui-serif);
+  font-size: calc(10 * var(--dsu));
+}
+#table-shell .hero-block[data-portrait="0"] .identity-badge { border-color: rgba(60, 44, 26, .25); }
+
+/* 体力条：深色带上用金块，低血走朱；空槽压暗。 */
+#table-shell .hb-bottom .hp-seg {
+  width: calc(10 * var(--dsu));
+  height: calc(7 * var(--dsu));
+  border-radius: 1px;
+  background: var(--bui-gold-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+#table-shell .hb-bottom .hp-seg.empty { background: rgba(255, 246, 228, .18); box-shadow: none; }
+#table-shell .hb-bottom .hp-seg.low { background: #b94a35; }
+#table-shell .hb-bottom .hp-num {
+  margin-left: calc(4 * var(--dsu));
+  font-size: calc(11.5 * var(--dsu));
+  color: #efe0c2;
+}
+#table-shell .hb-bottom .hp-bar.hp-text .hp-num {
+  font-size: calc(14 * var(--dsu));
+  font-weight: 700;
+  color: #fff3dc;
+}
+#table-shell .hero-block[data-portrait="0"] .hb-bottom .hp-num { color: var(--bui-dim); }
+#table-shell .hero-block[data-portrait="0"] .hb-bottom .hp-bar.hp-text .hp-num { color: var(--bui-ink); }
+#table-shell .hb-bottom .armor-seg {
+  width: calc(8 * var(--dsu));
+  height: calc(7 * var(--dsu));
+  background: #7d99b5;
+}
+
+/* 压在立绘上的读数：纸色小签（不透明，避免和立绘糊在一起）。 */
+#table-shell .hb-chips {
+  left: calc(4 * var(--dsu));
+  right: calc(4 * var(--dsu));
+  bottom: calc(var(--hb-bottom-h) + calc(4 * var(--dsu)));
+  max-height: 64%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  z-index: 2;
+}
+#table-shell .hb-chips::-webkit-scrollbar { display: none; }
+#table-shell .hb-chips .seat-tags,
+#table-shell .hb-chips .hero-tags,
+#table-shell .hb-chips .hero-zones { gap: calc(3 * var(--dsu)); }
+#table-shell .hb-chips .seat-flag,
+#table-shell .hb-chips .hero-tag,
+#table-shell .hb-chips .marker-tag,
+#table-shell .hb-chips .hero-zone-tag,
+#table-shell .hb-chips .pve-relic,
+#table-shell .hb-chips .seat-foot > span {
+  border: 1px solid rgba(70, 55, 38, .38);
+  border-radius: 1px;
+  background: rgba(251, 245, 233, .95);
+  color: var(--bui-ink-2);
+  font-family: var(--bui-serif);
+  font-size: calc(10.5 * var(--dsu));
+  line-height: calc(16 * var(--dsu));
+  padding: 0 calc(5 * var(--dsu));
+  box-shadow: 0 1px 2px rgba(20, 15, 10, .28);
+  text-shadow: none;
+}
+#table-shell .hb-chips .flag-turn { background: #f5e3b8; border-color: #b8860b; color: #6f4a00; }
+#table-shell .hb-chips .flag-legal,
+#table-shell .hb-chips .flag-selected { background: #e2f0e6; border-color: var(--bui-jade); color: #1c4f32; }
+#table-shell .hb-chips .flag-req { background: #f6e0da; border-color: var(--bui-cinnabar); color: #7d2416; }
+#table-shell .hb-chips .hero-tag-part.red { color: var(--bui-cinnabar); }
+#table-shell .hb-chips .hero-tag-part.black { color: var(--bui-ink); }
+#table-shell .hb-chips .marker-tag {
+  background: #f4ecf9; border-color: #8d6aa5; color: #5c426f;
+}
+#table-shell .hb-chips .hero-zone-tag {
+  background: #fbf2de; border-color: #b08a4a; color: #6f4a00;
+}
+#table-shell .hb-chips .hero-zone-row,
+#table-shell .hb-chips .marker-row {
+  border-top: 0;
+  padding-bottom: 0;
+}
+#table-shell .hb-chips .seat-foot {
+  margin-top: calc(2 * var(--dsu));
+  gap: calc(3 * var(--dsu));
+  flex-wrap: wrap;
+}
+#table-shell .hb-chips .seat-foot > span { white-space: nowrap; }
+
+/* 判定 / 装备区：安静的纸槽（空槽不再一大块灰），有牌时才亮。 */
+#table-shell .seat .side-block {
+  background: linear-gradient(180deg, #f8f0e1, #efe3ce);
+  border-left: 1px solid rgba(120, 94, 58, .35);
+  gap: calc(3 * var(--dsu));
+  padding: calc(4 * var(--dsu));
+}
+#table-shell .mini-slot {
+  border: 1px dashed rgba(90, 72, 50, .24);
+  border-radius: 2px;
+  background: rgba(255, 252, 245, .3);
+  color: #a2937c;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4);
+  font-size: calc(11 * var(--dsu));
+  line-height: 1.2;
+}
+#table-shell .mini-slot.empty { background: transparent; border-color: rgba(90, 72, 50, .2); }
+#table-shell .mini-slot.filled {
+  border-style: solid;
+  border-color: #b49a6c;
+  background: linear-gradient(180deg, #fffdf6, #f7edda);
+  color: var(--bui-ink-2);
+  box-shadow: 0 1px 2px rgba(40, 30, 18, .12), inset 0 1px 0 rgba(255, 255, 255, .6);
+  cursor: help;
+}
+#table-shell .mini-slot.judge-slot.filled {
+  border-color: #b3833f;
+  background: linear-gradient(180deg, #fff8e8, #f8ecd2);
+}
+#table-shell .mini-slot .slot-k {
+  font-family: var(--bui-serif);
+  font-size: calc(9.5 * var(--dsu));
+  letter-spacing: .1em;
+  color: #9a8b73;
+}
+#table-shell .mini-slot .slot-v {
+  font-family: var(--bui-serif);
+  font-size: calc(11.5 * var(--dsu));
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--bui-ink-2);
+}
+#table-shell .mini-slot .slot-suit { font-size: calc(10 * var(--dsu)); color: #8a7b66; }
+#table-shell .mini-slot .slot-suit.red { color: var(--bui-cinnabar); }
+#table-shell .mini-slot .slot-suit.black { color: var(--bui-ink); }
+#table-shell .mini-slot .slot-trans {
+  border-radius: 1px;
+  background: var(--bui-cinnabar);
+  font-family: var(--bui-kai);
+}
+#table-shell .mini-slot .distance-bonus {
+  font-size: calc(10.5 * var(--dsu));
+  border-radius: 1px;
+  background: rgba(60, 48, 30, .84);
+  color: #ffe9bd;
+  font-family: var(--bui-serif);
+}
+#table-shell .mini-slot.is-pickable {
+  border-color: var(--bui-cinnabar);
+  box-shadow: 0 0 0 2px var(--bui-cinnabar), 0 0 10px rgba(156, 43, 27, .32);
+}
+#table-shell .mini-slot.sel {
+  border-color: var(--bui-cinnabar);
+  background: #f6e2dc;
+  box-shadow: inset 0 0 0 1px rgba(156, 43, 27, .35);
+}
+#table-shell .mini-slot.picked {
+  border-color: var(--bui-jade);
+  background: #e2f0e6;
+  box-shadow: inset 0 0 0 2px var(--bui-jade);
+}
+#table-shell .mini-slot.dis { opacity: .4; cursor: not-allowed; }
+
+/* 座位状态：行动中金环 / 可指定翠环 / 已选翠内圈 / 必选朱虚线。 */
+#table-shell .seat.turn {
+  border-color: #a97a24;
+  box-shadow:
+    0 0 0 1px #f0dca8,
+    0 0 0 calc(3 * var(--dsu)) #a97a24,
+    0 0 calc(18 * var(--dsu)) rgba(169, 122, 36, .36),
+    0 calc(4 * var(--dsu)) calc(12 * var(--dsu)) rgba(40, 30, 20, .2);
+  animation: bui-turn-pulse 2.6s ease-in-out infinite;
+}
+#table-shell .seat.targetable:not(.tsel) {
+  border-color: var(--bui-jade);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, .72),
+    0 0 0 calc(3 * var(--dsu)) var(--bui-jade),
+    0 0 calc(18 * var(--dsu)) rgba(46, 107, 74, .38),
+    0 calc(4 * var(--dsu)) calc(12 * var(--dsu)) rgba(40, 30, 20, .2);
+  cursor: pointer;
+}
+#table-shell .seat.targetable:not(.tsel):hover { background: #f2f8f1; }
+#table-shell .seat.tsel { border-color: var(--bui-jade); background: #e6f1e7; cursor: pointer; }
+#table-shell .seat.tsel::before {
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 calc(3 * var(--dsu)) var(--bui-jade),
+    inset 0 0 0 calc(4 * var(--dsu)) rgba(255, 255, 255, .38);
+  background: rgba(46, 107, 74, .1);
+}
+#table-shell .seat.is-selected {
+  border-color: var(--bui-cinnabar);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, .7),
+    0 0 0 calc(3 * var(--dsu)) var(--bui-cinnabar),
+    0 0 calc(16 * var(--dsu)) rgba(156, 43, 27, .32);
+}
+#table-shell .seat.req { outline: 2px dashed #b8860b; outline-offset: 2px; }
+#table-shell .seat.dead { opacity: .74; }
+#table-shell .seat.dead .dead-text {
+  background: rgba(120, 32, 20, .88);
+  color: #ffe9c9;
+  border: 1px solid rgba(226, 194, 126, .55);
+  border-radius: 1px;
+  font-family: var(--bui-kai);
+  text-shadow: 0 2px 2px rgba(0, 0, 0, .35);
+}
+
+
+/* 横置（铁索）：2026-12-04 用户验收恢复旧表现（整张铁索贴图，不做左沿绶带），
+ * 并把层级压到**立绘之上、读数 / 边框带之下**——用户口径：组件 = 标签 > 铁索 > 立绘。
+ * 铁索颜色改银灰，见 `fx-chain.js` 的 `C.link*`。 */
+#table-shell .chain-mark { z-index: 1; }
+
+/* ==========================================================================
+ * 04 · 底部面板 / 提示条 / 手牌
+ * ========================================================================== */
+
+#table-shell .table-bottom {
+  background: linear-gradient(180deg, rgba(250, 243, 231, .84), rgba(241, 231, 212, .94));
+  border-top: 1px solid rgba(120, 94, 58, .4);
+  box-shadow: 0 -8px 22px rgba(40, 30, 18, .12), inset 0 1px 0 rgba(255, 255, 255, .55);
+}
+#table-shell .log-btn {
+  flex: 0 0 38px;
+  border: 1px solid rgba(120, 94, 58, .36);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffdf7, #f3ead9);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 0 1px 2px rgba(40, 30, 20, .1);
+  transition: border-color .12s, color .12s, background .12s;
+}
+#table-shell .log-btn b {
+  font-family: var(--bui-serif);
+  font-size: calc(18 * var(--dsu));
+  color: var(--bui-ink-2);
+}
+#table-shell .log-btn span {
+  font-size: calc(9 * var(--dsu));
+  letter-spacing: .12em;
+  color: var(--bui-dim);
+}
+#table-shell .log-btn:hover { border-color: var(--bui-gold); color: #7d2416; }
+#table-shell .log-btn[aria-expanded="true"] { border-color: var(--bui-cinnabar); background: #f6e3dc; }
+
+/* 提示条 = 一张“问”字纸：左侧朱印 + 纸面 + 右侧动作。 */
+#table-shell .promptbar {
+  position: relative;
+  border: 1px solid #c9b48c;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #fffdf7, #f7eedc);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .6),
+    inset 0 0 0 calc(3 * var(--dsu)) rgba(176, 138, 74, .1),
+    0 2px 8px rgba(40, 30, 20, .1);
+  padding: calc(5 * var(--dsu)) calc(10 * var(--dsu)) calc(5 * var(--dsu)) calc(38 * var(--dsu));
+  align-items: stretch;
+}
+#table-shell .promptbar::before {
+  content: "问";
+  position: absolute;
+  left: calc(8 * var(--dsu));
+  top: calc(8 * var(--dsu));
+  width: calc(20 * var(--dsu));
+  height: calc(20 * var(--dsu));
+  display: grid;
+  place-items: center;
+  background: var(--bui-cinnabar);
+  color: #fff3dc;
+  font-family: var(--bui-kai);
+  font-size: calc(12 * var(--dsu));
+  line-height: 1;
+  border: 1px solid #6f1d12;
+  border-radius: 1px;
+  box-shadow: 0 1px 2px rgba(70, 20, 10, .3);
+}
+#table-shell .promptbar .prompt-main {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: calc(2 * var(--dsu));
+  min-height: 0;
+}
+#table-shell .promptbar .prompt {
+  font-family: var(--bui-serif);
+  font-size: calc(15 * var(--dsu));
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: .02em;
+  color: var(--bui-ink);
+}
+#table-shell .promptbar .hint {
+  font-size: calc(10.5 * var(--dsu));
+  line-height: 1.5;
+  color: var(--bui-dim);
+}
+#table-shell .promptbar .options { gap: calc(5 * var(--dsu)); margin-top: calc(2 * var(--dsu)); }
+#table-shell .promptbar .options > .opt {
+  border: 1px solid rgba(120, 94, 58, .4);
+  border-radius: 2px;
+  background: #fffaf0;
+  color: var(--bui-ink-2);
+  font-family: var(--bui-serif);
+  font-size: calc(12 * var(--dsu));
+  padding: calc(2 * var(--dsu)) calc(8 * var(--dsu));
+  transition: border-color .12s, background .12s, color .12s, transform .12s;
+}
+#table-shell .promptbar .options > .opt:hover:not(.dis) {
+  border-color: var(--bui-gold);
+  background: #fff5df;
+}
+#table-shell .promptbar .options > .opt.is-selected,
+#table-shell .promptbar .options > .opt.sel {
+  border-color: var(--bui-cinnabar);
+  background: var(--bui-cinnabar);
+  color: #fff3dc;
+}
+
+#table-shell .prompt-actions { gap: calc(5 * var(--dsu)); align-items: center; }
+#table-shell .prompt-actions button {
+  height: calc(28 * var(--dsu));
+  min-width: calc(56 * var(--dsu));
+  border-radius: 2px;
+  padding: 0 calc(10 * var(--dsu));
+  font: inherit;
+  font-size: calc(12 * var(--dsu));
+  letter-spacing: .08em;
+  transition: transform .1s, box-shadow .12s, border-color .12s, background .12s;
+}
+#table-shell .prompt-actions button.primary {
+  border: 1px solid #6f1d12;
+  color: #fff4e2;
+  background: linear-gradient(180deg, #b23a26, #8b2416);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .24),
+    0 2px 0 #5b160d,
+    0 4px 10px rgba(90, 25, 15, .24);
+}
+#table-shell .prompt-actions button.primary:hover:not(:disabled) { transform: translateY(-1px); }
+#table-shell .prompt-actions button.primary:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .25), 0 1px 0 #5b160d;
+}
+#table-shell .prompt-actions button.ghost {
+  border: 1px solid rgba(120, 94, 58, .4);
+  background: linear-gradient(180deg, #fffdf7, #f4ebda);
+  color: var(--bui-ink-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 0 1px 2px rgba(40, 30, 20, .1);
+}
+#table-shell .prompt-actions button.ghost:hover:not(:disabled) {
+  border-color: var(--bui-gold);
+  background: #fff6e2;
+}
+#table-shell .prompt-actions button:disabled { opacity: .36; filter: grayscale(.6); box-shadow: none; }
+#table-shell .prompt-side { align-self: stretch; justify-content: flex-end; }
+#table-shell .prompt-side .dim { font-family: var(--bui-serif); font-size: calc(10 * var(--dsu)); }
+#table-shell .prompt-side .default-label { font-size: calc(10 * var(--dsu)); color: var(--bui-dim); }
+
+#table-shell .countdown .timer-bar {
+  height: calc(5 * var(--dsu));
+  border-radius: 1px;
+  background: rgba(120, 94, 58, .18);
+}
+#table-shell .countdown .timer-fill { background: var(--bui-jade); }
+#table-shell .countdown[data-phase="yellow"] .timer-fill { background: #b8860b; }
+#table-shell .countdown[data-phase="red"] .timer-fill { background: var(--bui-cinnabar); }
+#table-shell .countdown .timer { font-family: var(--bui-serif); font-size: calc(11 * var(--dsu)); }
+
+#table-shell .hand {
+  margin-bottom: 0;
+  padding-bottom: calc(2 * var(--dsu));
+}
+#table-shell .hand-nav {
+  border: 1px solid rgba(120, 94, 58, .4);
+  border-radius: 2px;
+  background: rgba(255, 250, 240, .92);
+  box-shadow: 0 2px 6px rgba(40, 30, 20, .18), inset 0 1px 0 rgba(255, 255, 255, .7);
+  color: var(--bui-ink-2);
+  font-family: var(--bui-serif);
+  bottom: calc((var(--card-h) / 2 + 2) * var(--dsu));
+  opacity: .72;
+  transition: opacity .12s, background .12s, border-color .12s;
+}
+#table-shell .hand-nav:hover { opacity: 1; border-color: var(--bui-gold); background: #fffdf7; }
+#table-shell .hand-nav:disabled { opacity: .16; }
+
+/* ==========================================================================
+ * 05 · 技能格（材质分类 + 可用高亮；格子里只放技能名）
+ *
+ * 2026-12-04 用户验收口径：
+ *   - 取消「锁 / 觉 / 待机 / 已用 / 未觉醒 …」等小字，只显示技能名称；
+ *   - 分类用**材质**区分：锁定 = 金属、被动 = 木质、主动可用 = 绿色高亮、主动不可用 =
+ *     与被动同材质、限定 = 金（已用退成灰）、觉醒 = 未觉灰渐变 / 已觉金渐变；
+ *   - 主公技是第五类（朱漆底 + 金字），装备技沿用锁定 / 被动材质。
+ *
+ * 实现只认 JS 贴上的 `cat-*` / `data-available`（`.ready`）/ `data-limited-used` /
+ * `data-awakened` / `.suppressed`；不按技能名分支。名字是格子里唯一可读文字。
+ * ========================================================================== */
+
+#table-shell #t-skills {
+  position: relative;
+  flex: 0 0 13%;
+  min-width: calc(120 * var(--dsu));
+  gap: calc(3 * var(--dsu));
+  padding: calc(3 * var(--dsu));
+  background: rgba(247, 239, 224, .55);
+  border-left: 1px solid rgba(120, 94, 58, .3);
+  border-right: 1px solid rgba(120, 94, 58, .16);
+}
+#table-shell #t-skills::before {
+  content: "技";
+  position: absolute;
+  left: 50%;
+  bottom: calc(10 * var(--dsu));
+  transform: translateX(-50%);
+  font-family: var(--bui-kai);
+  font-size: calc(74 * var(--dsu));
+  line-height: 1;
+  color: rgba(80, 62, 40, .05);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* 格子：只有名字；材质全部落在背景 / 边框 / 左沿，不用小字。 */
+#table-shell #t-skills .skill {
+  --cat: #a9855a;
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0 calc(3 * var(--dsu));
+  border: 1px solid #b08f63;
+  border-left: calc(3 * var(--dsu)) solid var(--cat);
+  border-radius: 2px;
+  background-color: #f3e4cb;
+  background-image:
+    repeating-linear-gradient(90deg, rgba(120, 80, 40, .055) 0 1px, transparent 1px 5px),
+    linear-gradient(180deg, #f8edda, #e8d2ad);
+  color: #4a3217;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .7),
+    0 1px 2px rgba(40, 30, 20, .14);
+  font-family: var(--bui-kai);
+  font-size: calc(13 * var(--dsu));
+  font-weight: 700;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+  transition: transform .12s, box-shadow .12s, border-color .12s, background .12s;
+}
+#table-shell #t-skills .sk-name {
+  display: block;
+  max-width: 100%;
+  font-family: var(--bui-kai);
+  font-size: calc(13 * var(--dsu));
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: .02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#table-shell #t-skills .kind { display: none; }
+
+/* ---- 材质：被动 / 主动默认 = 木质 ------------------------------------- */
+#table-shell #t-skills .cat-passive,
+#table-shell #t-skills .cat-active {
+  --cat: #a9855a;
+  border-color: #b08f63;
+  background-color: #f3e4cb;
+  background-image:
+    repeating-linear-gradient(90deg, rgba(120, 80, 40, .055) 0 1px, transparent 1px 5px),
+    linear-gradient(180deg, #f8edda, #e8d2ad);
+  color: #4a3217;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .7),
+    0 1px 2px rgba(40, 30, 20, .14);
+}
+
+/* ---- 锁定 = 金属 ------------------------------------------------------- */
+#table-shell #t-skills .cat-locked {
+  --cat: #7f898f;
+  border-color: #7d888e;
+  background-color: #d6dbde;
+  background-image:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .38) 0 1px, rgba(120, 130, 136, .08) 1px 3px),
+    linear-gradient(180deg, #eef2f4 0%, #c9d0d4 55%, #aeb7bc 100%);
+  color: #2f363a;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .9),
+    inset 0 -2px 0 rgba(90, 100, 106, .28),
+    0 1px 2px rgba(40, 48, 54, .2);
+}
+
+/* ---- 限定 = 金；已用退成旧纸灰 ---------------------------------------- */
+#table-shell #t-skills .cat-limited {
+  --cat: #b08a4a;
+  border-color: #b08a4a;
+  background-color: #f3dfb4;
+  background-image: linear-gradient(180deg, #fff7e4 0%, #f3dfb4 55%, #e6c98a 100%);
+  color: #6f4a00;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .8),
+    0 1px 2px rgba(80, 60, 20, .18);
+}
+#table-shell #t-skills .cat-limited[data-limited-used="true"] {
+  --cat: #9b958a;
+  border-color: #a8a297;
+  background-color: #e4e1da;
+  background-image: linear-gradient(180deg, #efede8, #dcd8cf);
+  color: #8a8579;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5);
+}
+
+/* ---- 觉醒 = 未觉灰渐变 / 已觉金渐变 ------------------------------------ */
+#table-shell #t-skills .cat-awakening {
+  --cat: #8d8798;
+  border-color: #8d8798;
+  background-color: #d3cfd9;
+  background-image: linear-gradient(135deg, #f0eef2 0%, #d3cfd9 45%, #b3aebc 100%);
+  color: #5c5568;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .65),
+    0 1px 2px rgba(70, 60, 80, .18);
+}
+#table-shell #t-skills .cat-awakening[data-awakened="true"] {
+  --cat: #b08a4a;
+  border-color: #b08a4a;
+  background-color: #f2d894;
+  background-image: linear-gradient(135deg, #fff8e6 0%, #f2d894 45%, #d8ae55 100%);
+  color: #5a3b00;
+  box-shadow:
+    0 0 calc(12 * var(--dsu)) rgba(176, 138, 74, .3),
+    inset 0 1px 0 rgba(255, 255, 255, .8);
+}
+
+/* ---- 主公 = 朱漆 + 金字 ------------------------------------------------ */
+#table-shell #t-skills .cat-lord {
+  --cat: #d9b45c;
+  border-color: #4f140d;
+  background-color: #7c2418;
+  background-image: linear-gradient(180deg, #9a3828 0%, #7c2418 55%, #651a11 100%);
+  color: #ffe9bd;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .18),
+    0 1px 2px rgba(60, 10, 5, .3);
+}
+
+/* ---- 主动可用 = 绿色高亮（唯一把整格变绿的材质） ---------------------- */
+#table-shell #t-skills .cat-active.ready {
+  --cat: #2e6b4a;
+  border-color: #2e6b4a;
+  background-color: #cfeada;
+  background-image: linear-gradient(180deg, #effaf2 0%, #cfeada 55%, #b4dcc2 100%);
+  color: #14532b;
+  box-shadow:
+    0 0 0 1px rgba(46, 107, 74, .35),
+    0 0 calc(12 * var(--dsu)) rgba(46, 107, 74, .28),
+    inset 0 1px 0 rgba(255, 255, 255, .8);
+}
+/* 限定 / 主公**可发动**：保留金 / 朱漆材质，只加一圈绿边（不冒充主动绿格）。 */
+#table-shell #t-skills .cat-limited.ready,
+#table-shell #t-skills .cat-lord.ready {
+  border-color: #2e6b4a;
+  box-shadow:
+    0 0 0 1px rgba(46, 107, 74, .35),
+    0 0 calc(10 * var(--dsu)) rgba(46, 107, 74, .22),
+    inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+#table-shell #t-skills .cat-limited.ready .sk-name { color: #14532b; }
+#table-shell #t-skills .cat-lord.ready .sk-name { color: #fff3dc; }
+
+/* ---- 失效：红 + 禁用符（图标不是小字） -------------------------------- */
+#table-shell #t-skills .skill.suppressed {
+  --cat: #9c2b1b;
+  border-color: #9c2b1b;
+  background-color: #f3e1db;
+  background-image: linear-gradient(180deg, #f7e6e0, #e9c9c0);
+  color: #7d2416;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45);
+}
+#table-shell #t-skills .skill.suppressed .sk-name { padding-right: calc(11 * var(--dsu)); }
+#table-shell #t-skills .skill.suppressed .skill-ban {
+  right: calc(2 * var(--dsu));
+  width: calc(11 * var(--dsu));
+  height: calc(11 * var(--dsu));
+  color: var(--bui-cinnabar);
+}
+
+/* ---- 只查看（化身）是工具格，不是技能；保留自己的字 -------------------- */
+#table-shell #t-skills .skill-look {
+  --cat: #7c6a52;
+  border-color: #b49a6c;
+  background-color: #f4ead7;
+  background-image: linear-gradient(180deg, #fbf6ea, #f0e4cd);
+  color: #5c5044;
+  font-family: var(--bui-serif);
+  font-size: calc(11 * var(--dsu));
+  letter-spacing: .06em;
+  cursor: pointer;
+}
+#table-shell #t-skills .skill-look:hover {
+  transform: translateY(-1px);
+  border-color: var(--bui-gold);
+  background: #fff8e6;
+}
+
+/* ---- 交互：只有真正可点的格子抬起并给光；不可点的保持安静 ---------- */
+#table-shell #t-skills .skill:disabled { opacity: 1; cursor: default; }
+#table-shell #t-skills .skill.unavailable { opacity: 1; filter: none; }
+#table-shell #t-skills .skill.ready { cursor: pointer; }
+#table-shell #t-skills .skill.ready:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px rgba(46, 107, 74, .4),
+    0 0 calc(14 * var(--dsu)) rgba(46, 107, 74, .3),
+    0 4px 10px rgba(40, 30, 20, .16);
+}
+#table-shell #t-skills .skill:focus-visible {
+  outline: 2px solid var(--bui-gold);
+  outline-offset: 1px;
+}
+
+/* ==========================================================================
+ * 06 · 卡面 v2（纸框已烘在 cards/<type>.png，这里只叠文字 + 交互）
+ * ========================================================================== */
+
+#table-shell .card.face {
+  overflow: visible;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: 0 2px 5px rgba(40, 30, 20, .22);
+  transition: transform .16s ease, box-shadow .16s ease, filter .16s ease;
+  isolation: isolate;
+}
+#table-shell .card.face .card-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 0;
+}
+
+/* 无插图牌：同一套纸框的 CSS 版（画窗留白 + 居中大字牌名）。 */
+#table-shell .card.face:not(.has-art) {
+  background: linear-gradient(180deg, #fffdf6 0%, #f2e7d2 100%);
+  border: 1px solid #2f2820;
+  box-shadow:
+    inset 0 0 0 2px rgba(170, 124, 62, .55),
+    0 2px 5px rgba(40, 30, 20, .22);
+}
+#table-shell .card.face:not(.has-art)::before {
+  content: "";
+  position: absolute;
+  left: calc(7 * var(--dsu));
+  right: calc(7 * var(--dsu));
+  top: calc(37 * var(--dsu));
+  bottom: calc(15 * var(--dsu));
+  border: 1px solid rgba(42, 33, 24, .55);
+  background:
+    radial-gradient(ellipse at 50% 40%, rgba(255, 255, 255, .55), transparent 65%),
+    repeating-linear-gradient(45deg, rgba(120, 94, 58, .04) 0 4px, transparent 4px 8px);
+  z-index: 0;
+}
+#table-shell .card.face:not(.has-art) .cname {
+  top: 40%;
+  height: auto;
+  transform: translateY(-50%);
+  left: calc(9 * var(--dsu));
+  right: calc(9 * var(--dsu));
+  font-size: calc(26 * var(--dsu));
+  color: var(--bui-ink);
+}
+#table-shell .card.face:not(.has-art)[data-name-len="4"] .cname { font-size: calc(20 * var(--dsu)); }
+#table-shell .card.face:not(.has-art)[data-name-len="5"] .cname { font-size: calc(15 * var(--dsu)); }
+
+/* 左上玉牌：花色 + 点数合成一枚，竖排。 */
+#table-shell .card.face .cmark {
+  position: absolute;
+  left: calc(4 * var(--dsu));
+  top: calc(2.5 * var(--dsu));
+  width: calc(18 * var(--dsu));
+  height: calc(35 * var(--dsu));
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+#table-shell .card.face .cmark .suit,
+#table-shell .card.face .cmark .rank {
+  position: static;
+  left: auto;
+  top: auto;
+  font-family: var(--bui-symbol);
+  line-height: 1;
+  text-shadow: none;
+}
+#table-shell .card.face .cmark .suit { font-size: calc(20 * var(--dsu)); font-weight: 700; }
+#table-shell .card.face .cmark .rank {
+  margin-top: calc(0.5 * var(--dsu));
+  font-size: calc(14.5 * var(--dsu));
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+#table-shell .card.face .cmark.red .suit,
+#table-shell .card.face .cmark.red .rank { color: var(--bui-cinnabar); }
+#table-shell .card.face .cmark.black .suit,
+#table-shell .card.face .cmark.black .rank { color: var(--bui-ink); }
+
+/* 顶部牌名：书法字，按字数分档（字越少字越大）。 */
+#table-shell .card.face .cname {
+  position: absolute;
+  left: calc(4 * var(--dsu));
+  right: calc(4 * var(--dsu));
+  top: calc(3 * var(--dsu));
+  height: calc(24 * var(--dsu));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--bui-kai);
+  font-size: calc(17 * var(--dsu));
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: .01em;
+  color: var(--bui-ink);
+  text-shadow: 0 1px 0 rgba(255, 252, 243, .55);
+  overflow: visible;
+  white-space: nowrap;
+}
+#table-shell .card.face[data-name-len="1"] .cname { font-size: calc(26 * var(--dsu)); }
+#table-shell .card.face[data-name-len="2"] .cname { font-size: calc(24 * var(--dsu)); }
+#table-shell .card.face[data-name-len="3"] .cname { font-size: calc(20 * var(--dsu)); }
+#table-shell .card.face[data-name-len="4"] .cname { font-size: calc(17 * var(--dsu)); }
+#table-shell .card.face[data-name-len="5"] .cname { font-size: calc(13 * var(--dsu)); }
+#table-shell .card.face.cat-equip .cname { color: #6b4720; }
+#table-shell .card.face.cat-delayed .cname { color: #4d3a63; }
+/* 属性（火 / 雷）压过类别色：延时锦囊【闪电】的牌名仍按雷电蓝，底行也写「雷电」。 */
+#table-shell .card.face.attr-fire .cname { color: var(--bui-cinnabar); }
+#table-shell .card.face.attr-thunder .cname { color: var(--bui-indigo); }
+
+/* 底行：类别 / 属性 / 范围。 */
+#table-shell .card.face .ctype {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(3 * var(--dsu));
+  height: calc(11 * var(--dsu));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border-radius: 0;
+  font-family: var(--bui-serif);
+  font-size: calc(9.5 * var(--dsu));
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: .06em;
+  color: #4a3f34;
+  overflow: visible;
+  white-space: nowrap;
+}
+#table-shell .stage-card .ctype {
+  font-size: calc(8.5 * var(--dsu));
+  letter-spacing: .02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 虚 / 转角标：画窗左下角。 */
+#table-shell .card.face .corner {
+  left: calc(5 * var(--dsu));
+  right: auto;
+  top: auto;
+  bottom: calc(16 * var(--dsu));
+  min-width: calc(14 * var(--dsu));
+  height: calc(14 * var(--dsu));
+  border-radius: 1px;
+  background: var(--bui-ink);
+  color: #fff6e4;
+  font-family: var(--bui-kai);
+  font-size: calc(9 * var(--dsu));
+  box-shadow: 0 0 0 1px rgba(255, 246, 228, .5);
+  z-index: 4;
+}
+#table-shell .card.face.kind-virtual .corner { background: var(--bui-cinnabar); }
+#table-shell .card.face.picked .corner { display: none; }
+#table-shell .card.face .color-mark {
+  left: calc(5 * var(--dsu));
+  top: calc(3 * var(--dsu));
+  width: calc(8 * var(--dsu));
+  height: calc(8 * var(--dsu));
+  z-index: 4;
+}
+
+/* 技能来源标签：画窗上沿一行小签，不压牌名 / 底行。 */
+#table-shell .card.face .card-tags {
+  position: absolute;
+  left: calc(7 * var(--dsu));
+  right: calc(7 * var(--dsu));
+  top: calc(32 * var(--dsu));
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(2 * var(--dsu));
+  justify-content: center;
+  align-content: flex-start;
+  pointer-events: none;
+}
+#table-shell .card.face .card-tag {
+  max-width: 100%;
+  padding: 0 calc(3 * var(--dsu));
+  border: 1px solid rgba(176, 138, 74, .55);
+  border-radius: 1px;
+  background: rgba(250, 244, 232, .88);
+  color: #6b4a1f;
+  font-family: var(--bui-serif);
+  font-size: calc(8 * var(--dsu));
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#table-shell .card.face .card-tag-more { border-style: dashed; background: transparent; }
+
+/* 悬停 / 可点 / 选中 / 已选 / 置灰：环全部画在盒子外。 */
+#table-shell .card.face:hover:not(.dis):not(.static) {
+  transform: translateY(-3px);
+  box-shadow: 0 7px 16px rgba(40, 30, 20, .26);
+  filter: brightness(1.03) saturate(1.04);
+}
+#table-shell .card.face.is-pickable {
+  border-color: var(--bui-cinnabar);
+  box-shadow:
+    0 0 0 2px var(--bui-cinnabar),
+    0 0 calc(12 * var(--dsu)) rgba(156, 43, 27, .36),
+    0 5px 12px rgba(40, 30, 20, .22);
+}
+#table-shell .card.face.is-pickable::before {
+  content: "";
+  position: absolute;
+  inset: calc(-3 * var(--dsu));
+  border: 1px solid rgba(226, 194, 126, .85);
+  border-radius: 1px;
+  pointer-events: none;
+  z-index: 5;
+}
+#table-shell .card.face.is-pickable:hover:not(.dis) {
+  transform: translateY(-5px);
+  box-shadow:
+    0 0 0 2px var(--bui-cinnabar),
+    0 0 calc(18 * var(--dsu)) rgba(156, 43, 27, .42),
+    0 8px 16px rgba(40, 30, 20, .24);
+}
+#table-shell .card.face.sel {
+  border-color: var(--bui-cinnabar);
+  transform: translateY(-6px);
+  box-shadow:
+    0 0 0 2px #f6ecd9,
+    0 0 0 4px var(--bui-cinnabar),
+    0 0 calc(18 * var(--dsu)) rgba(156, 43, 27, .38);
+  animation: bui-card-ready 2.2s ease-in-out infinite;
+}
+#table-shell .card.face.sel::after {
+  content: "选";
+  position: absolute;
+  right: calc(4 * var(--dsu));
+  bottom: calc(17 * var(--dsu));
+  width: calc(14 * var(--dsu));
+  height: calc(14 * var(--dsu));
+  display: grid;
+  place-items: center;
+  background: var(--bui-cinnabar);
+  color: #fff3dc;
+  border-radius: 1px;
+  font-family: var(--bui-kai);
+  font-size: calc(9 * var(--dsu));
+  line-height: 1;
+  z-index: 6;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  pointer-events: none;
+}
+#table-shell .card.face.picked {
+  border-color: var(--bui-jade);
+  transform: translateY(-6px);
+  box-shadow:
+    0 0 0 2px #f6ecd9,
+    0 0 0 4px var(--bui-jade),
+    0 0 calc(16 * var(--dsu)) rgba(46, 107, 74, .32);
+}
+#table-shell .card.face.picked::after {
+  content: "✓";
+  position: absolute;
+  right: calc(4 * var(--dsu));
+  top: calc(2 * var(--dsu));
+  width: calc(16 * var(--dsu));
+  height: calc(16 * var(--dsu));
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bui-jade);
+  color: #fff;
+  font-family: var(--bui-symbol);
+  font-size: calc(10 * var(--dsu));
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+}
+#table-shell .card.face.dis {
+  opacity: .42;
+  filter: grayscale(.4) contrast(.92);
+  cursor: not-allowed;
+}
+#table-shell .card.face.static { cursor: default; }
+#table-shell .card.face.static:hover { transform: none; box-shadow: 0 2px 5px rgba(40, 30, 20, .22); filter: none; }
+#table-shell .card.face.unknown {
+  background: repeating-linear-gradient(135deg, #f5efe3 0 8px, #ece2ce 8px 16px);
+  border: 1px solid rgba(80, 62, 40, .35);
+  color: var(--bui-dim);
+}
+
+/* 缩略牌面（判定 / 装备 / 回放）：不贴插图，只留纸框 + 字。 */
+#table-shell .cards.mini .card.face {
+  border: 1px solid rgba(80, 62, 40, .35);
+  background: linear-gradient(180deg, #fffdf7, #f4ead7);
+  box-shadow: 0 1px 2px rgba(40, 30, 18, .14);
+}
+#table-shell .cards.mini .card.face .cmark {
+  left: calc(3 * var(--dsu));
+  top: calc(2 * var(--dsu));
+  width: calc(13 * var(--dsu));
+  height: calc(16 * var(--dsu));
+}
+#table-shell .cards.mini .card.face .cmark .suit { font-size: calc(8 * var(--dsu)); }
+#table-shell .cards.mini .card.face .cmark .rank { font-size: calc(8 * var(--dsu)); }
+#table-shell .cards.mini .card.face .cname {
+  left: 2px;
+  right: 2px;
+  top: calc(20 * var(--dsu));
+  height: auto;
+  font-size: calc(10 * var(--dsu));
+}
+#table-shell .cards.mini .card.face .ctype,
+#table-shell .cards.mini .card.face .card-tags,
+#table-shell .cards.mini .card.face .card-art { display: none; }
+
+/* 舞台题名：纸底改成半透明宣纸，不遮死画窗；字号与颜色沿用既有分段类。 */
+#table-shell .stage-caption {
+  background: rgba(253, 249, 239, .82);
+  border-top: 1px solid rgba(176, 138, 74, .3);
+  border-bottom: 1px solid rgba(176, 138, 74, .3);
+  padding: 1px 2px 2px;
+}
+#table-shell .stage-caption .cap-hero { color: #8a5a00; }
+
+/* ==========================================================================
+ * 07 · 标记 / 徽章（座位块外仍在用的零散组件）
+ * ========================================================================== */
+
+#table-shell .seat-flag {
+  border-radius: 1px;
+  font-family: var(--bui-serif);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3);
+}
+#table-shell .flag-turn { background: #b8860b; color: #fff8e8; }
+#table-shell .flag-legal, #table-shell .flag-selected { background: var(--bui-jade); color: #f2fff6; }
+#table-shell .flag-req { background: var(--bui-cinnabar); color: #fff3dc; }
+#table-shell .hero-tag {
+  border-radius: 1px;
+  font-family: var(--bui-serif);
+}
+#table-shell .marker-tag { border-radius: 1px; }
+#table-shell .hero-zone-tag { border-radius: 1px; }
+
+/* ==========================================================================
+ * 08 · 询问弹窗 / 武将详情 / 事件流 / 悬浮说明
+ * ========================================================================== */
+
+#table-shell .modal-backdrop {
+  background: rgba(24, 19, 14, .46);
+  backdrop-filter: blur(1.5px);
+}
+#table-shell .dialog-window,
+#table-shell .modal-window {
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  border: 1px solid #6b5439;
+  border-radius: 3px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .5),
+    inset 0 0 0 calc(4 * var(--dsu)) rgba(255, 255, 255, .28),
+    0 24px 60px rgba(24, 18, 12, .42);
+}
+#table-shell .dialog-head,
+#table-shell .modal-head {
+  background: linear-gradient(180deg, #f7ecd6, #efe0c4);
+  border-bottom: 1px solid #b99a64;
+  padding: calc(10 * var(--dsu)) calc(16 * var(--dsu));
+}
+#table-shell .dialog-title,
+#table-shell .modal-title {
+  font-family: var(--bui-serif);
+  font-size: calc(18 * var(--dsu));
+  font-weight: 700;
+  letter-spacing: .12em;
+  color: #2b231b;
+  border-left: calc(3 * var(--dsu)) solid var(--bui-cinnabar);
+  padding-left: calc(8 * var(--dsu));
+  line-height: 1.25;
+}
+#table-shell .dialog-hint {
+  font-family: var(--bui-serif);
+  font-size: calc(11 * var(--dsu));
+  color: var(--bui-dim);
+  letter-spacing: .02em;
+}
+#table-shell .dialog-head .ghost,
+#table-shell .modal-head .ghost {
+  border: 1px solid rgba(120, 94, 58, .4);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffdf7, #f3ead9);
+  color: var(--bui-ink-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7);
+}
+#table-shell .dialog-head .ghost:hover,
+#table-shell .modal-head .ghost:hover { border-color: var(--bui-gold); background: #fff6e2; }
+#table-shell .dialog-body,
+#table-shell .modal-body {
+  font-size: calc(13 * var(--dsu));
+  line-height: 1.65;
+  color: var(--bui-ink-2);
+}
+#table-shell .dialog-body .options,
+#table-shell .modal-body .options { gap: calc(7 * var(--dsu)); }
+#table-shell .dialog-body .opt,
+#table-shell .modal-body .opt {
+  border: 1px solid rgba(120, 94, 58, .38);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffdf7, #f7edda);
+  color: var(--bui-ink-2);
+  font-family: var(--bui-serif);
+  font-size: calc(13 * var(--dsu));
+  padding: calc(7 * var(--dsu)) calc(12 * var(--dsu));
+  text-align: left;
+  transition: border-color .12s, background .12s, color .12s, transform .12s;
+}
+#table-shell .dialog-body .opt:hover:not(.dis),
+#table-shell .modal-body .opt:hover:not(.dis) {
+  border-color: var(--bui-gold);
+  background: #fff6e2;
+  transform: translateX(2px);
+}
+#table-shell .dialog-body .opt.is-selected,
+#table-shell .modal-body .opt.is-selected {
+  border-color: var(--bui-cinnabar);
+  background: var(--bui-cinnabar);
+  color: #fff3dc;
+}
+#table-shell .dialog-body .opt.dis,
+#table-shell .modal-body .opt.dis { opacity: .38; filter: grayscale(.5); cursor: not-allowed; }
+#table-shell .dialog-body .arrange-row,
+#table-shell .modal-body .arrange-row {
+  border: 1px dashed rgba(120, 94, 58, .38);
+  border-radius: 2px;
+  background: #fbf5e9;
+}
+#table-shell .dialog-body .hero-card-block,
+#table-shell .modal-body .hero-card-block {
+  border: 1px solid rgba(120, 94, 58, .35);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffdf7, #f7edda);
+  padding: calc(10 * var(--dsu));
+}
+#table-shell .reveal-target {
+  border: 1px solid rgba(120, 94, 58, .4);
+  border-radius: 2px;
+  background: #fffaf0;
+  font-family: var(--bui-serif);
+}
+#table-shell .reveal-target.is-current {
+  border-color: var(--bui-cinnabar);
+  background: var(--bui-cinnabar);
+  color: #fff3dc;
+}
+#table-shell .reveal-target.is-taken { border-color: var(--bui-jade); background: #e2f0e6; color: #1c4f32; }
+#table-shell .reveal-target.is-invalid { border-color: #b3261e; background: #b3261e; }
+
+
+/* 武将详情：同一套纸 / 墨 / 朱（技能名不再用旧的蓝色，限定 / 觉醒状态出小徽标）。 */
+#table-shell .hero-detail .detail-head .hero-name {
+  font-family: var(--bui-kai);
+  font-size: calc(20 * var(--dsu));
+  color: var(--bui-ink);
+}
+#table-shell .hero-detail .detail-section h3 {
+  font-family: var(--bui-serif);
+  font-size: calc(12 * var(--dsu));
+  letter-spacing: .16em;
+  color: var(--bui-dim);
+}
+#table-shell .hero-detail .detail-skill { border-bottom-color: rgba(120, 94, 58, .22); }
+#table-shell .hero-detail .skill-name {
+  font-family: var(--bui-kai);
+  font-size: calc(15 * var(--dsu));
+  color: var(--bui-ink);
+}
+#table-shell .hero-detail .skill-type {
+  font-family: var(--bui-serif);
+  font-size: calc(10 * var(--dsu));
+  letter-spacing: .06em;
+  color: var(--bui-dim);
+}
+#table-shell .hero-detail .detail-skill p { font-size: calc(12 * var(--dsu)); line-height: 1.7; color: var(--bui-ink-2); }
+#table-shell .hero-detail .skill-life {
+  margin-left: auto;
+  padding: 0 calc(5 * var(--dsu));
+  border: 1px solid rgba(120, 94, 58, .38);
+  border-radius: 1px;
+  font-family: var(--bui-serif);
+  font-size: calc(9 * var(--dsu));
+  line-height: calc(16 * var(--dsu));
+  letter-spacing: .06em;
+}
+#table-shell .hero-detail .skill-life.limited-unused { border-color: #c8a252; color: #6f4a00; background: #fbf0d8; }
+#table-shell .hero-detail .skill-life.limited-used { border-color: rgba(120, 94, 58, .3); color: #8a7b66; background: #f2e9d8; text-decoration: line-through; }
+#table-shell .hero-detail .skill-life.dormant { border-color: #8d6aa5; color: #5c426f; background: #f4ecf9; }
+#table-shell .hero-detail .skill-life.awakened { border-color: #b08a4a; color: #6f4a00; background: #f7e7c6; font-weight: 700; }
+#table-shell .hero-detail .skill-state { margin-left: 0; }
+
+
+/* 顶栏设置弹层 / 跟随鼠标的卡面预览 / 文案编辑（开发入口）——同一套纸面，不抢主交互。 */
+#table-shell .settings {
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  border: 1px solid #8a6f49;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .4),
+    0 12px 28px rgba(24, 18, 12, .32);
+}
+#table-shell .settings .ghost {
+  border: 1px solid rgba(120, 94, 58, .38);
+  border-radius: 2px;
+  background: #fffdf7;
+  color: var(--bui-ink-2);
+  font-family: var(--bui-serif);
+}
+#table-shell .settings .ghost:hover { border-color: var(--bui-gold); background: #fff6e2; }
+#table-shell .card-preview {
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  border: 1px solid #8a6f49;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .35),
+    0 12px 28px rgba(24, 18, 12, .35);
+}
+#table-shell #btn-prompt-edit,
+#table-shell #btn-prompt-export {
+  min-width: 0;
+  height: calc(22 * var(--dsu));
+  padding: 0 calc(6 * var(--dsu));
+  border-style: dashed;
+  font-family: var(--bui-serif);
+  font-size: calc(10 * var(--dsu));
+  opacity: .55;
+}
+
+#table-shell .log-panel {
+  background: linear-gradient(180deg, rgba(253, 249, 239, .98), rgba(246, 237, 221, .98));
+  border: 1px solid #8a6f49;
+  border-radius: 3px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .35),
+    0 18px 44px rgba(30, 22, 14, .3);
+}
+#table-shell .log-head {
+  background: linear-gradient(180deg, #f7ecd6, #efe0c4);
+  border-bottom: 1px solid #c2a875;
+}
+#table-shell .log-head b {
+  font-family: var(--bui-serif);
+  letter-spacing: .14em;
+}
+#table-shell .log-head select {
+  border: 1px solid rgba(120, 94, 58, .4);
+  border-radius: 2px;
+  background: #fffdf7;
+  color: var(--bui-ink-2);
+  font-family: var(--bui-serif);
+}
+#table-shell .log-panel .log { font-size: calc(12 * var(--dsu)); line-height: 1.6; }
+#table-shell .log li.nar-divider { color: var(--bui-dim); border-top-color: rgba(120, 94, 58, .28); }
+
+#table-shell .skilltip {
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  border: 1px solid #8a6f49;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .4),
+    0 12px 28px rgba(24, 18, 12, .35);
+}
+#table-shell .skilltip .tt-name { font-family: var(--bui-kai); font-size: calc(15 * var(--dsu)); }
+#table-shell .skilltip .tt-kind { font-family: var(--bui-serif); letter-spacing: .1em; }
+#table-shell .skilltip .tt-desc { font-size: calc(12 * var(--dsu)); line-height: 1.7; }
+
+/* ==========================================================================
+ * 09 · 开局页：牌桌立绘特写（拖动 / 滚轮 / 保存）
+ * ========================================================================== */
+
+/* 开局页不在 `#table-shell` 里，套件 token 在这里补一份（只补这面板用到的几个）。 */
+.design-canvas {
+  --bui-ink: #211c16;
+  --bui-ink-2: #3b3329;
+  --bui-dim: #7c6a52;
+  --bui-gold: #b08a4a;
+  --bui-cinnabar: #9c2b1b;
+  --bui-serif: "Songti SC", "Noto Serif SC", "SimSun", "STSong", serif;
+  --bui-kai: "KaiTi", "STKaiti", "Kaiti SC", "Songti SC", serif;
+}
+.design-canvas #lobby-hero { position: relative; }
+.design-canvas .lobby-crop-btn {
+  margin-left: calc(8 * var(--dsu));
+  padding: calc(2 * var(--dsu)) calc(8 * var(--dsu));
+  border: 1px solid rgba(120, 94, 58, .38);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffdf7, #f3ead9);
+  color: var(--bui-ink-2);
+  font: inherit;
+  font-family: var(--bui-serif);
+  font-size: calc(11 * var(--dsu));
+  letter-spacing: .08em;
+  cursor: pointer;
+}
+.design-canvas .lobby-crop-btn:hover { border-color: var(--bui-gold); background: #fff6e2; }
+.design-canvas .lobby-crop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + calc(6 * var(--dsu)));
+  z-index: 55;
+  width: calc(282 * var(--dsu));
+  padding: calc(10 * var(--dsu));
+  border: 1px solid #8a6f49;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .4),
+    0 16px 34px rgba(30, 22, 14, .3);
+}
+.design-canvas .lobby-crop-head {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--dsu));
+  margin-bottom: calc(8 * var(--dsu));
+  padding-bottom: calc(6 * var(--dsu));
+  border-bottom: 1px solid rgba(120, 94, 58, .28);
+}
+.design-canvas .lobby-crop-head b {
+  font-family: var(--bui-serif);
+  font-size: calc(13 * var(--dsu));
+  letter-spacing: .12em;
+  color: #2b231b;
+}
+.design-canvas .lobby-crop-head #lobby-crop-readout {
+  flex: 1 1 auto;
+  text-align: right;
+  font-family: var(--bui-serif);
+  font-size: calc(10 * var(--dsu));
+}
+.design-canvas .crop-close {
+  flex: 0 0 auto;
+  width: calc(18 * var(--dsu));
+  height: calc(18 * var(--dsu));
+  padding: 0;
+  border: 1px solid rgba(120, 94, 58, .35);
+  border-radius: 2px;
+  background: #fffdf7;
+  color: var(--bui-ink-2);
+  font: inherit;
+  font-size: calc(13 * var(--dsu));
+  line-height: 1;
+  cursor: pointer;
+}
+.design-canvas .crop-close:hover { border-color: var(--bui-cinnabar); color: var(--bui-cinnabar); }
+.design-canvas .lobby-crop-body {
+  display: flex;
+  align-items: stretch;
+  gap: calc(12 * var(--dsu));
+}
+.design-canvas .crop-preview {
+  flex: 0 0 calc(69 * var(--dsu));
+  width: calc(69 * var(--dsu));
+  height: calc(94 * var(--dsu));
+  background-color: #2a241c;
+  background-repeat: no-repeat;
+  background-size: calc(var(--crop-zoom, 1.6) * 100%) auto;
+  background-position: var(--crop-x, 50%) var(--crop-y, 8%);
+  border: 1px solid #2f2820;
+  border-radius: 1px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .25),
+    0 2px 6px rgba(30, 22, 14, .25);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  position: relative;
+}
+.design-canvas .crop-preview::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(16, 13, 10, .62) 0 12%, transparent 12%),
+    linear-gradient(0deg, rgba(16, 13, 10, .62) 0 12%, transparent 12%);
+}
+.design-canvas .crop-preview.is-dragging { cursor: grabbing; }
+.design-canvas .lobby-crop-side {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(4 * var(--dsu));
+  font-family: var(--bui-serif);
+  font-size: calc(10 * var(--dsu));
+  color: var(--bui-dim);
+}
+.design-canvas .lobby-crop-side label { letter-spacing: .1em; }
+.design-canvas .lobby-crop-side input[type="range"] {
+  width: 100%;
+  accent-color: var(--bui-cinnabar);
+}
+.design-canvas .lobby-crop-side .ghost {
+  align-self: flex-start;
+  padding: calc(2 * var(--dsu)) calc(10 * var(--dsu));
+  border: 1px solid rgba(120, 94, 58, .38);
+  border-radius: 2px;
+  background: #fffdf7;
+  color: var(--bui-ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.design-canvas .lobby-crop-side .ghost:hover { border-color: var(--bui-gold); background: #fff6e2; }
+
+/* ==========================================================================
+ * 10 · 动效
+ * ========================================================================== */
+
+@keyframes bui-turn-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px #f0dca8, 0 0 0 calc(3 * var(--dsu)) #a97a24, 0 0 calc(14 * var(--dsu)) rgba(169, 122, 36, .3), 0 4px 12px rgba(40, 30, 20, .2); }
+  50% { box-shadow: 0 0 0 1px #f0dca8, 0 0 0 calc(3 * var(--dsu)) #a97a24, 0 0 calc(22 * var(--dsu)) rgba(169, 122, 36, .46), 0 4px 12px rgba(40, 30, 20, .2); }
+}
+@keyframes bui-card-ready {
+  0%, 100% { box-shadow: 0 0 0 2px #f6ecd9, 0 0 0 4px var(--bui-cinnabar), 0 0 calc(14 * var(--dsu)) rgba(156, 43, 27, .3); }
+  50% { box-shadow: 0 0 0 2px #f6ecd9, 0 0 0 4px var(--bui-cinnabar), 0 0 calc(22 * var(--dsu)) rgba(156, 43, 27, .5); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #table-shell .seat.turn,
+  #table-shell .card.face.sel { animation: none; }
+  #table-shell .card.face,
+  #table-shell #t-skills .skill { transition: none; }
+}
+
+/* 技能详情浮层 `#skilltip` 挂在所有 <main> 之外（`skill-tip.js` 的全局层），故这一条不带
+   `#table-shell` 前缀；牌桌悬停技能时它就是套件的一部分，开局页跟着纸面。 */
+#skilltip {
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  border: 1px solid #8a6f49;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .4),
+    0 12px 28px rgba(24, 18, 12, .35);
+  color: #3b3329;
+}
+#skilltip .tt-name {
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "Songti SC", serif;
+  font-size: 15px;
+  color: #2b231b;
+}
+#skilltip .tt-kind {
+  font-family: "Songti SC", "Noto Serif SC", "SimSun", serif;
+  font-size: 10px;
+  letter-spacing: .1em;
+  color: #7c6a52;
+}
+#skilltip .tt-meta { color: #8a5a00; }
+#skilltip .tt-desc { font-size: 12px; line-height: 1.7; color: #3b3329; }
+
+/* 弃牌堆 / 化身检视窗的遮罩（它们有自己的节点，不属于 `.modal-backdrop`）。 */
+#table-shell .discard-backdrop,
+#table-shell .avatar-backdrop {
+  background: rgba(24, 19, 14, .46);
+  backdrop-filter: blur(1.5px);
+}
+/* 阶段 / 回合飘字：一张小纸签，别用旧白底。 */
+#table-shell .anim-note {
+  background: linear-gradient(180deg, #fdf9ef, #f3e8d2);
+  border: 1px solid #8a6f49;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .4),
+    0 8px 20px rgba(24, 18, 12, .28);
+  color: #2b231b;
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "Songti SC", serif;
+  letter-spacing: .12em;
+}
+
+/* 拼点结果是只读弹窗（`pointer-events: none`）：纸窗 + 金线，与询问弹窗同族。 */
+#table-shell .pindian-window {
+  background: linear-gradient(180deg, #fdf9ef, #f6eddb);
+  border: 1px solid #8a6f49;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 194, 126, .4),
+    0 20px 48px rgba(24, 18, 12, .38);
+}
+#table-shell .pindian-title {
+  font-family: "Songti SC", "Noto Serif SC", "SimSun", "STSong", serif;
+  font-size: calc(16 * var(--dsu));
+  letter-spacing: .14em;
+  color: #2b231b;
+}
+#table-shell .pindian-vs { font-family: "KaiTi", "STKaiti", "Kaiti SC", serif; color: #8a5a00; }
+
+/* ==========================================================================
+ * 11 · 黑墨在深色立绘上的可读性（2026-12-04 第三轮）
+ *
+ * 普通伤害 / 失去体力 / 技能墨字三处都是**黑墨画布**，压在深色立绘上会"沉底"。
+ * 手法不改 canvas 算法：给三张画布加**纸色外晕**（drop-shadow 以画布 alpha 为轮廓），
+ * 黑墨四周多一圈暖白纸边，深底上就立得起来。
+ *
+ * 技能墨字层原来挂着 `mix-blend-mode: multiply`（style.css 的 `.skill-ink-layer`）：
+ * 乘算会把纸色外晕一起乘进深色底，提不亮；这一层改成 normal，外晕才成立。
+ * 纸色外晕只作用在墨迹轮廓，不改牌桌 / 立绘本身。
+ * ========================================================================== */
+
+#table-shell .skill-ink-layer { mix-blend-mode: normal; }
+
+#table-shell #t-skill-ink canvas,
+#table-shell #t-damage-fx canvas,
+#table-shell #t-vital-fx canvas {
+  filter:
+    drop-shadow(0 0 1px rgba(252, 247, 238, .95))
+    drop-shadow(0 0 4px rgba(252, 247, 238, .72))
+    drop-shadow(0 0 10px rgba(252, 247, 238, .38));
+}

@@ -749,24 +749,9 @@ function renderDiscard(pending) {
 function renderPreativationEntry(pending) {
   const skill = preactivatedSkill(pending);
   const manifest = skill ? preactivationManifest(pending, skill.skill_id) : null;
-  // 默认答案 = 发动（yijiang-2014-round2 票 15）：服务端只对**显式声明**的技能下发
-  // `default_choice`（界【渐营】① 是唯一 opt-in；它的技能 id 同时带 ② 的预发动，故
-  // `preactivated` 为真、这一问自己没有清单）。这一面的「提交」就是同意发动，提示条
-  // 因此不写"点技能进入预发动"；没有这个键的被动入口一字不变。
-  const defaultActivate = pending.default_choice === "activate";
-  const hint = $("t-target-hint");
-  if (hint) {
-    const name = skill ? skill.name : pending.skill_id;
-    const passive = Boolean(skill && skill.ui && skill.ui.passive);
-    // U1-06：被动 / 锁定技按钮本身不动作（只悬停看描述）；被动入口走浮动选项行。
-    hint.textContent = defaultActivate
-      ? "点右端「提交」确认发动，或「放弃」取消。"
-      : (passive
-        ? `点下方「进入预发动【${name}】」；被动技按钮本身只说明，悬停可看描述。`
-          + "或点右端「放弃」跳过这次时机（放弃后不再询问）。"
-        : `点技能【${name}】进入预发动；`
-          + "或点右端「放弃」跳过这次时机（放弃后不再询问）。");
-  }
+  // 2026-12-04 用户验收：这一段原来是**操作说明**（点哪里 / 悬停 / 放弃），
+  // 用户裁定"如果是操作说明就直接去除"——入口按钮、右端「放弃」本身就是出口，
+  // 不再用一行小字复述。`#t-target-hint` 留空（其它询问面仍各自写自己的提示）。
   // 「是否发动」的浮动选项行：进入清单是唯一选项；`Pass` 是右端动作（U1-03），
   // `取消` 的文案在这里就是「放弃」（`setActionLabels` 的被动入口分支）。
   if (skill && manifest) {
@@ -799,7 +784,7 @@ function renderPreativationEntry(pending) {
 function renderActivationFace(pending, actions) {
   const skills = (state.view && state.view.skills) || [];
   const hint = $("t-target-hint");
-  if (hint) hint.textContent = "选一条技能发动；都不发动就点末条。";
+  // 同上（2026-12-04）：行本身与末条「都不发动」已经是完整出口，不再加操作说明。
   actions
     .filter((action) => action.kind === "ActivateSkill")
     .forEach((action) => {
@@ -1287,7 +1272,7 @@ function refreshSubmit(pending) {
         : "");
       return;
     }
-    setAskChoice(ready ? "可以提交：放弃。" : "点「进入预发动」，或点「放弃」。");
+    setAskChoice(ready ? "可以提交：放弃。" : "");
     return;
   }
   if (pending.kind === "ARRANGE") {

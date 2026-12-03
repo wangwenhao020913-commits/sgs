@@ -129,9 +129,11 @@
     wet:    "#1a1815",
     dried:  "#6b6154",
     /* 铁索：焦墨的核 + 一笔带到的铁灰边（不是金属高光，只是墨的浓淡） */
-    link0:  "#0a0908",
-    link1:  "#1d1a16",
-    link2:  "#3b352c"
+    /* 2026-12-04 用户口径：铁索从"纯黑墨链"改成**银灰铁链**（在立绘上显眼）。
+     * 三段 = 亮边 / 链身 / 背光面；末段在下面 `rgba("#4d565b", …)`。 */
+    link0:  "#eef1f2",
+    link1:  "#c2c9cd",
+    link2:  "#7f8a90"
   };
 
   var SERIF = '"Noto Serif SC","Songti SC","STSong","SimSun",serif';
@@ -701,7 +703,7 @@
       lg.addColorStop(0, rgba(C.link0, 1.0 * tone));
       lg.addColorStop(0.40, rgba(C.link1, 0.99 * tone));
       lg.addColorStop(0.78, rgba(C.link2, 0.98 * tone));
-      lg.addColorStop(1, rgba("#4a4336", 0.94 * tone));
+      lg.addColorStop(1, rgba("#4d565b", 0.94 * tone));
       c.fillStyle = lg;
       c.fill("evenodd");
       c.strokeStyle = rgba(C.link0, 0.55 * tone);
@@ -841,8 +843,8 @@
       var x0 = side < 0 ? g.winL : g.winR;
       var x1 = side < 0 ? g.cr.x : g.cr.x + g.cr.w;
       var gr = c.createLinearGradient(x0, 0, x1, 0);
-      gr.addColorStop(0, "rgba(5,5,4," + (0.55 * strength) + ")");
-      gr.addColorStop(0.55, "rgba(5,5,4," + (0.22 * strength) + ")");
+      gr.addColorStop(0, "rgba(28,34,38," + (0.55 * strength) + ")");
+      gr.addColorStop(0.55, "rgba(28,34,38," + (0.22 * strength) + ")");
       gr.addColorStop(1, "rgba(5,5,4,0)");
       c.save();
       c.globalCompositeOperation = "source-atop";
@@ -874,7 +876,7 @@
       var oA = -g.half * 0.40 + Math.sin(f0 * 5.2) * g.wire * 0.35;
       var oB = -g.half * 0.40 + Math.sin(f1 * 5.2) * g.wire * 0.35;
       if (r() < 0.10) continue;
-      c.strokeStyle = "rgba(26,24,20," + (alpha * (0.55 + r() * 0.45)) + ")";
+      c.strokeStyle = "rgba(70,78,84," + (alpha * (0.55 + r() * 0.45)) + ")";
       c.lineWidth = g.wire * (0.16 + r() * 0.22);
       c.beginPath();
       c.moveTo(a.x - g.sa * oA, a.y + g.ca * oA);
@@ -899,10 +901,10 @@
       c.globalCompositeOperation = "multiply";
       /* 链压在牌沿上的一道墨 */
       var gg = c.createLinearGradient(0, -g.half, 0, g.half);
-      gg.addColorStop(0, "rgba(24,22,19,0)");
-      gg.addColorStop(0.42, "rgba(24,22,19," + (0.30 * alpha) + ")");
-      gg.addColorStop(0.62, "rgba(18,16,14," + (0.42 * alpha) + ")");
-      gg.addColorStop(1, "rgba(24,22,19,0)");
+      gg.addColorStop(0, "rgba(52,60,66,0)");
+      gg.addColorStop(0.42, "rgba(52,60,66," + (0.30 * alpha) + ")");
+      gg.addColorStop(0.62, "rgba(42,50,56," + (0.42 * alpha) + ")");
+      gg.addColorStop(1, "rgba(52,60,66,0)");
       c.fillStyle = gg;
       c.beginPath();
       c.ellipse(e.side * g.wire * 0.35, 0, g.wire * 0.95, g.half * 1.05, 0, 0, TAU);

@@ -635,6 +635,7 @@ function wireLobbyHeroPanel() {
       if (id === "in-my-hero") renderHeroPool();
     });
   }
+  wireLobbyCrop();
   return null;
 }
 
@@ -689,6 +690,8 @@ function renderLobbyHeroPanel() {
   // hero-portraits 票 02：立绘与作者页脚跟着同一个 `version` 换（点将关着 ⇒ 都是空位态）。
   renderLobbyPortrait(version);
   renderLobbyAuthor(version);
+  // 2026-12-04：牌桌立绘特写的入口 / 预览跟着同一个版本换。
+  renderLobbyCrop(version);
   return null;
 }
 
@@ -706,6 +709,193 @@ function renderLobbyHeroPanel() {
  */
 function renderLobbyPortrait(version) {
   fillPortraitBox($("lobby-portrait"), version && version.name, "portrait-box");
+  return null;
+}
+
+/* ------------------------------------------------ 牌桌立绘特写（2026-12-04）
+
+   用户口径：牌桌武将块要**局部放大的立绘**，放大位置在开局界面调、调完保持。
+
+   这一块只负责**调**：一个 69×94 的牌桌比例预览（`.hero-portrait`，与牌桌同一套
+   background-size / background-position），拖动 = 平移取景，滚轮 / 滑杆 = 缩放；
+   每次变化写 `localStorage['sgs.heroCrops.v1']`（键 = 显示名称），牌桌下一次
+   `renderTable` 就按新值画。这里**不碰**服务端、不碰 `state.view`——是纯显示偏好。
+
+   预览与牌桌的取景公式必须同源：`background-size: zoom×100% auto` +
+   `background-position: x% y%`。拖动换算里的溢出量按同一组数反推，故拖多少、画面走多少。
+*/
+
+/** 立绘原图比例（`pic/portraits` 都是 530×750；预览纵向溢出按它算）。 */
+const LOBBY_CROP_RATIO = 530 / 750;
+let lobbyCropWired = false;
+let lobbyCropOpen = false;
+let lobbyCropDrag = null;
+
+function lobbyCropName(version) {
+  return version && version.name ? String(version.name) : "";
+}
+
+function lobbyCropAvailable(version) {
+  const entry = lobbyPortraitEntry(version);
+  return Boolean(entry && entry.portrait);
+}
+
+/** 特写入口 / 弹层的显隐与内容。换人、开关点将、打开 / 收起都走这一条。 */
+function renderLobbyCrop(version) {
+  const button = $("btn-lobby-crop");
+  const panel = $("lobby-crop");
+  if (!button || !panel) return null;
+  const available = lobbyCropAvailable(version);
+  button.hidden = !available;
+  if (!available) {
+    lobbyCropOpen = false;
+  }
+  if (!available || !lobbyCropOpen) {
+    panel.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    return null;
+  }
+  panel.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  renderLobbyCropPreview(version);
+  return null;
+}
+
+/** 预览 = 牌桌取景：同一个 `applyHeroPortrait`、同一份 localStorage 参数。 */
+function renderLobbyCropPreview(version) {
+  const name = lobbyCropName(version);
+  const view = $("lobby-crop-view");
+  if (!view || !name) return null;
+  const crop = heroCropFor(name);
+  applyHeroPortrait(view, name);
+  const range = $("lobby-crop-zoom");
+  if (range) range.value = String(crop.zoom);
+  const readout = $("lobby-crop-readout");
+  if (readout) {
+    readout.textContent = `${crop.zoom.toFixed(2)}× · ${Math.round(crop.x)} / ${Math.round(crop.y)}`;
+  }
+  return crop;
+}
+
+/** 保存一份新取景并重画预览（调用方给的是完整 `{zoom,x,y}`；归一 / 钳制在 core）。 */
+function setLobbyCrop(next) {
+  const name = lobbyCropName(lobbyHeroPick());
+  if (!name) return null;
+  saveHeroCrop(name, next);
+  renderLobbyCropPreview(lobbyHeroPick());
+  return null;
+}
+
+function lobbyCropSetOpen(open) {
+  lobbyCropOpen = Boolean(open);
+  renderLobbyCrop(lobbyHeroPick());
+  return null;
+}
+
+/** 拖动预览：横向 / 纵向各按「放大后溢出的那一截」换算成百分比。 */
+function lobbyCropPointerDown(event) {
+  if (!event || event.button !== 0) return;
+  const view = $("lobby-crop-view");
+  const name = lobbyCropName(lobbyHeroPick());
+  if (!view || !name) return;
+  const crop = heroCropFor(name);
+  lobbyCropDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    rect: view.getBoundingClientRect(),
+    crop: { zoom: crop.zoom, x: crop.x, y: crop.y },
+  };
+  view.classList.add("is-dragging");
+  try {
+    view.setPointerCapture(event.pointerId);
+  } catch (error) {
+    /* 垫片 / 老浏览器没有指针捕获：拖动仍按 pointermove 走 */
+  }
+  if (event.preventDefault) event.preventDefault();
+  return null;
+}
+
+function lobbyCropPointerMove(event) {
+  const drag = lobbyCropDrag;
+  if (!drag || !event || event.pointerId !== drag.pointerId) return null;
+  const width = Math.max(1, drag.rect.width);
+  const height = Math.max(1, drag.rect.height);
+  const overflowX = Math.max(1, width * (drag.crop.zoom - 1));
+  const overflowY = Math.max(1, (width * drag.crop.zoom) / LOBBY_CROP_RATIO - height);
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  const clamp = (value) => Math.min(100, Math.max(0, value));
+  setLobbyCrop({
+    zoom: drag.crop.zoom,
+    x: clamp(drag.crop.x - (dx / overflowX) * 100),
+    y: clamp(drag.crop.y - (dy / overflowY) * 100),
+  });
+  return null;
+}
+
+function lobbyCropPointerEnd(event) {
+  const view = $("lobby-crop-view");
+  if (view) {
+    view.classList.remove("is-dragging");
+    if (event && event.pointerId !== undefined) {
+      try {
+        view.releasePointerCapture(event.pointerId);
+      } catch (error) {
+        /* 没捕获过就忽略 */
+      }
+    }
+  }
+  lobbyCropDrag = null;
+  return null;
+}
+
+function lobbyCropWheel(event) {
+  if (!event) return null;
+  const name = lobbyCropName(lobbyHeroPick());
+  if (!name) return null;
+  const crop = heroCropFor(name);
+  const step = event.deltaY < 0 ? 0.08 : -0.08;
+  if (event.preventDefault) event.preventDefault();
+  setLobbyCrop({ ...crop, zoom: crop.zoom + step });
+  return null;
+}
+
+function wireLobbyCrop() {
+  if (lobbyCropWired) return null;
+  lobbyCropWired = true;
+  const button = $("btn-lobby-crop");
+  const close = $("btn-lobby-crop-close");
+  const reset = $("btn-lobby-crop-reset");
+  const range = $("lobby-crop-zoom");
+  const view = $("lobby-crop-view");
+  if (button) {
+    button.addEventListener("click", () => {
+      lobbyCropSetOpen(!lobbyCropOpen);
+    });
+  }
+  if (close) close.addEventListener("click", () => lobbyCropSetOpen(false));
+  if (reset) {
+    reset.addEventListener("click", () => {
+      setLobbyCrop({ ...HERO_CROP_DEFAULT });
+      lobbyCropSetOpen(true);
+    });
+  }
+  if (range) {
+    range.addEventListener("input", () => {
+      const name = lobbyCropName(lobbyHeroPick());
+      if (!name) return;
+      const crop = heroCropFor(name);
+      setLobbyCrop({ ...crop, zoom: Number(range.value) });
+    });
+  }
+  if (view) {
+    view.addEventListener("pointerdown", lobbyCropPointerDown);
+    view.addEventListener("pointermove", lobbyCropPointerMove);
+    view.addEventListener("pointerup", lobbyCropPointerEnd);
+    view.addEventListener("pointercancel", lobbyCropPointerEnd);
+    view.addEventListener("wheel", lobbyCropWheel, { passive: false });
+  }
   return null;
 }
 

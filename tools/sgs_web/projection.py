@@ -63,10 +63,12 @@ from sgs.skills import (
     BadgeScope,
     yiyun_recorded_suits,
     avatar_skill_rows,
+    awakening_skill_awakened,
     conversion_offers_by_source,
     current_avatar_skill,
     skill_name_on,
     is_forced_conversion,
+    limited_skill_used,
     lord_skill_allowed,
     resolve_instances,
     skill_used_this_turn,
@@ -2131,6 +2133,15 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
             definition, name, star=star, state=state_of(definition.skill_id)
         )
         entry["ui"] = {"passive": _is_passive_skill(definition)}
+        # 限定 / 觉醒的整局状态：与 `build_skills` 同一份引擎只读口、同一组键名。详情窗
+        # 也要能回答「这条限定技用过没有 / 这条觉醒技觉醒没有」——两条都是明置事实，
+        # 放进只读清单不泄露手牌或当前询问。
+        if entry["skill_type"] == "LIMITED":
+            entry["limited_used"] = limited_skill_used(state, seat, definition.skill_id)
+        elif entry["skill_type"] == "AWAKENING":
+            entry["awakened"] = awakening_skill_awakened(
+                state, seat, definition.skill_id
+            )
         out.append(entry)
 
     hero = hero_by_id(player.hero, pack_id=state.pack_id) if player.hero else None
@@ -2359,6 +2370,19 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
             appearance = _appearance_entry(state, seat, definition, suppressed=suppressed)
             if appearance is not None:
                 entry["appearance"] = appearance
+        # 限定 / 觉醒的**整局状态**（2026-12-04 牌桌 UI 套件）：两条都是公开事实（限定技
+        # 用过之后武将牌旁边会留记录、觉醒是明置的），且**不是**"此刻能不能发动"（那由
+        # `available` 回答）。界面据它们画「已用 / 未用」「已觉醒 / 未觉醒」，不再从
+        # 「这条技能还在不在清单里」猜（觉醒技整局都在清单里，限定技用完也还在）。
+        # 判据只走引擎的两个只读口（`include_suppressed=True`：失效 ≠ 没用过 / 没觉醒）。
+        if entry["skill_type"] == "LIMITED":
+            entry["limited_used"] = limited_skill_used(
+                state, int(instance.owner), str(instance.skill_id)
+            )
+        elif entry["skill_type"] == "AWAKENING":
+            entry["awakened"] = awakening_skill_awakened(
+                state, int(instance.owner), str(instance.skill_id)
+            )
         out.append(entry)
     # U1-06：按钮区顺序 = 武将技能在前、装备技能在后；同组内沿用原来的
     # （锁定 / 被动靠后、id 稳定）键，故既有读取口不会因排序改动而漂。

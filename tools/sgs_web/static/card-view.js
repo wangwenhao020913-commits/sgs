@@ -299,7 +299,32 @@ function cardArtNode(card) {
   return art;
 }
 
-/** 一张**完整卡面**（88×124）的节点；手牌 / 处理区 / 中央舞台共用。
+/* ---------------------------------------------------- 卡牌分类（2026-12-04 卡面）
+
+   卡面要「一眼看出这张牌是什么」：基本 / 锦囊 / 延时锦囊 / 装备各一支顶边色、右上角一枚
+   朱印单字（基 / 锦 / 延 / 装），底行在旧口径之外补上类别名。分类**只用于显示**：
+   - 装备优先读 `card.slot`（服务端装备区事实，不必猜牌名）；
+   - 基本 / 延时锦囊的牌名 id 是封闭集（与 `CARD_ART_TYPES` 同一层「展示清单」）；
+   - 其余有 type 的牌一律锦囊（虚拟 / 转化牌也走这一层，产物是什么就显示什么）。
+   规则结算仍只认 `card.type` / 候选，不读这里的 `category`。
+*/
+
+const CARD_BASIC_TYPES = new Set([
+  "slash", "fire_slash", "thunder_slash", "dodge", "peach", "wine",
+]);
+const CARD_DELAYED_TYPES = new Set(["indulgence", "lightning", "supply_shortage"]);
+
+function cardCategory(card) {
+  if (!card) return { key: "none", label: "", title: "" };
+  if (card.slot) return { key: "equip", label: "装", title: "装备牌" };
+  const type = String(card.type || "");
+  if (CARD_BASIC_TYPES.has(type)) return { key: "basic", label: "基", title: "基本牌" };
+  if (CARD_DELAYED_TYPES.has(type)) return { key: "delayed", label: "延", title: "延时锦囊" };
+  if (type) return { key: "trick", label: "锦", title: "锦囊牌" };
+  return { key: "none", label: "", title: "" };
+}
+
+/** 一张**完整卡面**（114×161）的节点；手牌 / 处理区 / 中央舞台共用。
  *
  * ``opts.selected`` 选中态（`.sel`，焦点牌）、``opts.picked`` 已选态（`.picked`，弃牌 /
  * 提供 B / 预发动选中的牌）、``opts.usable === false`` 置灰（`.dis`）、``opts.static``
@@ -307,16 +332,22 @@ function cardArtNode(card) {
  * ``opts.bottomLine`` 换掉卡面底行（舞台牌写来源）、``opts.zoneLabel`` 同时给底行挂
  * `data-zone-label`（U3-01 / D10；手牌 / 候选 / 弹窗不传，仍是槽名 / 属性 / 范围）。
  *
- * **虚拟 / 转化牌（U1-07）**：只在中央舞台 / 处理区出现，右上角标「虚 / 转」；
- * 转化牌左上角另有颜色标记（红 / 黑 / 无），单源同时继承花色 / 点数（引擎给的
+ * **虚拟 / 转化牌（U1-07）**：只在中央舞台 / 处理区出现，左下角标「虚 / 转」；
+ * 转化牌左上另有颜色标记（红 / 黑 / 无），单源同时继承花色 / 点数（引擎给的
  * `suit` / `rank`），多源没有这两项。手牌区画的是源实体牌（普通牌），唯一例外是
  * ‘只能’型转化的源牌（`forced`）：调用方把产物牌面传进来、`card_id` 覆盖回源牌。
+ *
+ * **卡面 v2（2026-12-04）**：牌面背景（纸框 / 画窗 / 金色角线）由 `cards/<type>.png`
+ * 烘好；HTML 只叠五个文字层——左上角「花色点数」玉牌、顶部中间书法牌名（按字数分档）、
+ * 右上角类别朱印、底行类型、中间技能标签。`data-name-len` 是「字越少字越大」的唯一判据。
  */
 function cardFaceNode(card, opts = {}) {
   const kind = cardKind(card);
+  const category = cardCategory(card);
   const node = document.createElement("button");
   node.type = "button";
   node.className = `card face kind-${kind}`;
+  if (category.key !== "none") node.classList.add(`cat-${category.key}`);
   if (opts.selected) node.classList.add("sel");
   if (opts.picked) node.classList.add("picked");
   if (opts.static) node.classList.add("static");
@@ -325,6 +356,7 @@ function cardFaceNode(card, opts = {}) {
   if (card.attribute === "雷电") node.classList.add("attr-thunder");
   node.setAttribute("data-card-id", String(card.card_id));
   node.setAttribute("data-kind", kind);
+  node.setAttribute("data-category", category.key);
 
   const art = cardArtNode(card);
   if (art) {
@@ -334,8 +366,7 @@ function cardFaceNode(card, opts = {}) {
   const presentation = CARD_KIND_PRESENTATION[kind];
   const corner = presentation ? presentation.corner : "";
   if (corner) {
-    // 「虚 / 转」角标**统一在左下角**（用户 2026-11-26 裁定）、字号与舞台题名同号 ——
-    // 右上角整个让给牌名，不再按牌名宽度判落位。
+    // 「虚 / 转」角标在画窗左下角（压在底行上方）：右上角让给类别朱印。
     const badge = document.createElement("span");
     badge.className = "corner";
     badge.textContent = corner;
@@ -351,30 +382,43 @@ function cardFaceNode(card, opts = {}) {
     node.appendChild(mark);
   }
   // 单源转化继承花色 / 点数；多源两者皆空，故这里天然不画。虚拟牌也两者皆空。
-  if (card.suit) {
-    const suit = document.createElement("span");
-    suit.className = `suit ${suitColorClass(card)}`;
-    suit.textContent = suitSymbol(card.suit);
-    node.appendChild(suit);
-  }
-  if (card.rank !== null && card.rank !== undefined) {
-    const rank = document.createElement("span");
-    rank.className = "rank";
-    rank.textContent = rankLabel(card.rank);
-    node.appendChild(rank);
+  // 花色 + 点数合成**左上一枚玉牌**（`.cmark`）：两行竖排、统一边框与底色，不再各飘各的。
+  if (card.suit || card.rank !== null && card.rank !== undefined) {
+    const cmark = document.createElement("span");
+    cmark.className = `cmark ${suitColorClass(card)}`.trim();
+    if (card.suit) {
+      const suit = document.createElement("span");
+      suit.className = `suit ${suitColorClass(card)}`;
+      suit.textContent = suitSymbol(card.suit);
+      cmark.appendChild(suit);
+    }
+    if (card.rank !== null && card.rank !== undefined) {
+      const rank = document.createElement("span");
+      rank.className = "rank";
+      rank.textContent = rankLabel(card.rank);
+      cmark.appendChild(rank);
+    }
+    node.appendChild(cmark);
   }
   const name = document.createElement("span");
   name.className = "cname";
   name.textContent = cardName(card);
+  const nameChars = Array.from(name.textContent);
   // 用户 2026-11-30：五字牌名（雌雄双股剑 / 青龙偃月刀）满幅居中会压住左上角的花色点数，
-  // 缩到 `.cname-long`（字号 × .72）。四字及以下不动——它们本来就与花色列错得开。
-  if ([...name.textContent].length >= 5) name.classList.add("cname-long");
+  // 缩到 `.cname-long`（字号 × .72）。四个字及以下由 `data-name-len` 分档放大。
+  if (nameChars.length >= 5) name.classList.add("cname-long");
+  node.setAttribute("data-name-len", String(Math.min(5, Math.max(1, nameChars.length))));
   // 底行：默认 = 槽名 / 属性 / 范围；舞台牌由调用方换成「座位·武将·区域」并带上
-  // `data-zone-label`（U3-01 / D10 的读取口）。
+  // `data-zone-label`（U3-01 / D10 的读取口）。旧口径下基本 / 锦囊的槽名行为空，
+  // 卡面 v2 起补上类别名（基本 / 锦囊 / 延时锦囊），底行不再留白。
   const type = document.createElement("span");
   type.className = "ctype";
-  type.textContent = opts.bottomLine !== undefined ? opts.bottomLine : cardTypeLine(card);
+  type.textContent = opts.bottomLine !== undefined
+    ? opts.bottomLine
+    : (cardTypeLine(card) || category.title);
   if (opts.zoneLabel) type.setAttribute("data-zone-label", opts.zoneLabel);
+  // 右上角类别朱印已在 2026-12-04 验收中按用户口径删掉（"右上角类别可以删掉"）：
+  // 卡面只留左上花色点数 + 顶部牌名 + 底行类别名，不再多一枚「基 / 锦 / 延 / 装」。
   node.appendChild(name);
   // `opts.tags === false`：调用方可以显式关掉牌面标签。**今天没有调用点**——舞台卡自
   // bug-batch 票 01 起也画 `card.tags`（定乱牌在展示组上要看见「定乱」），底行仍由

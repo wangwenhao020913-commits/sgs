@@ -1808,7 +1808,7 @@ def test_skill_bar_is_a_three_by_six_grid_of_equal_cells_with_name_only() -> Non
     （用户口径：这一块要显示 3×6）：
       * 列宽 `repeat(3, minmax(0, 1fr))`、行高 `repeat(6, minmax(0, 1fr))` ⇒ 每格等宽等高；
       * `min-width: 0` 是省略号的前提（网格项默认 `min-width:auto`，长内容会顶宽列）；
-      * 格子里**只放技能名**（前 3 个字，超出省略）：`.kind` 副行在这里隐藏，
+      * 格子里**只放技能名**（前 4 个字，超出省略）：`.kind` 副行在这里隐藏，
         `renderSkills` 用 `shortSkillName` 截断名字（完整名字走 `aria-label` / `title`）。
     """
     bar = _css_rule("#t-skills")
@@ -1844,10 +1844,15 @@ def test_skill_bar_is_a_three_by_six_grid_of_equal_cells_with_name_only() -> Non
     assert render is not None, "table.js 里找不到 renderSkills()"
     body = render.group("body")
     assert "shortSkillName(skill.name)" in body, (
-        "按钮上的名字必须过 shortSkillName（前 3 个字 + 省略号）"
+        "按钮上的名字必须过 shortSkillName（前 4 个字 + 省略号）"
     )
-    assert '<span class="kind">' in body, (
+    # 2026-12-04：副行不再用 innerHTML 拼，改成建节点 + appendChild（DOM 垫片没有 append），
+    # CSS 仍然把它 display:none —— 节点在、文字不在格子里。
+    assert 'kindNode.className = "kind"' in body, (
         "`.kind` 副行仍要下发（CSS 隐藏它，而不是 JS 删掉它）"
+    )
+    assert "button.appendChild(kindNode)" in body, (
+        "`.kind` 副行仍要挂进按钮（读屏 / aria-label 的载体）"
     )
     assert 'button.setAttribute("aria-label"' in body, (
         "截断之后完整名字 / 类别 / 徽标必须进 aria-label（读屏与悬停读得到）"
@@ -1856,7 +1861,7 @@ def test_skill_bar_is_a_three_by_six_grid_of_equal_cells_with_name_only() -> Non
     core_js = _strip_js_comments((STATIC_DIR / "core.js").read_text(encoding="utf-8"))
     helper = re.search(r"function shortSkillName\(name\) \{(?P<body>.*?)\n\}", core_js, re.S)
     assert helper is not None, "core.js 里找不到 shortSkillName()"
-    assert "SKILL_NAME_MAX_CHARS = 3" in core_js, "截断长度必须是 3 个字（用户口径）"
+    assert "SKILL_NAME_MAX_CHARS = 4" in core_js, "截断长度必须是 4 个字（用户口径）"
     assert "Array.from" in helper.group("body"), (
         "按**字**切（Array.from），不按 UTF-16 码元——代理对不会被切一半"
     )
@@ -2157,30 +2162,56 @@ def test_the_self_panel_ships_the_flipped_layer_node() -> None:
     ), "翻面层应排在横置虚线之后、阵亡牌之前（三态 CSS 分层互不遮挡）"
 
 
-def test_the_table_hero_blocks_have_no_portrait_layer() -> None:
-    """hero-portraits 票 08（裁决 §9：用户改判「牌桌不出立绘」）——**减法**。
+def test_the_table_hero_blocks_use_the_cropped_portrait_layer() -> None:
+    """2026-12-04 用户改判（原 hero-portraits 票 08 的「牌桌不出立绘」作废）：
 
-    判据三条，各自独立可核：
+    牌桌武将块**要**立绘，而且是**局部放大的特写**；取景在开局页调、按武将以
+    `localStorage['sgs.heroCrops.v1']` 保持。判据四条：
 
-    1. `index.html` 里自己的武将块没有 `#t-self-portrait`（不是空位态：这一层整个不存在）；
-    2. 全前端造图的唯一口 `core.js:fillPortraitBox` 只剩**两个**调用点，且都不是牌桌文件
-       （首页 `lobby.js` 的 `.portrait-box`、详情 `hero-detail.js` 的 `.detail-portrait`）；
-    3. `style.css` 里没有牌桌立绘的整套规则（`.portrait` / `.portrait img` /
-       `.portrait[data-empty="1"]` / `.portrait::after` / `.hero-block.hp-flash .portrait::after`），
-       也没有只为立绘存在的 `--portrait-tint`（首页 `.portrait-box` / 详情 `.detail-portrait`
-       不在这条选择器口径里，它们照旧）。
-
-    立绘索引（`state.portraits` / `/api/portraits`）不在减法范围：首页与详情还要用它。
+    1. `index.html` 自己的武将块里有 `#t-self-portrait.hero-portrait`，排在上下边框带**之前**
+       （立绘在底、带子压在它上面）；
+    2. 环上 / 自己的武将块都调 `core.js:applyHeroPortrait`（不是首页 / 详情用的
+       `fillPortraitBox`——那两个落点仍恰好两处）；
+    3. `core.js` 是特写参数的唯一读写口（`HERO_CROP_KEY` / `heroCropFor` / `saveHeroCrop` /
+       `applyHeroPortrait`），`lobby.js` 有开局页的「特写」入口与拖动 / 缩放绑定；
+    4. 样式住 `battle-ui.css`：`.hero-portrait` 用 `background-size` + `background-position`
+       （不靠 transform 缩放），缺图走 `data-empty` + 姓氏单字。
     """
     html = INDEX_HTML.read_text(encoding="utf-8")
     markup = re.sub(r"<!--.*?-->", "", html, flags=re.S)
-    assert 'id="t-self-portrait"' not in markup, (
-        "票 08：牌桌的立绘层整个摘掉（不是渲染成空位）——`index.html` 里不许再有 #t-self-portrait"
-    )
-    assert 'class="portrait"' not in markup, (
-        "票 08：没有盒子再挂裸 `.portrait` class（首页是 `portrait-box`、详情是 `detail-portrait`）"
+    tag = re.search(r'<div\b[^>]*\bid="t-self-portrait"[^>]*>', markup)
+    assert tag is not None, "自己的武将块缺少立绘层 #t-self-portrait"
+    assert 'class="hero-portrait"' in tag.group(0), tag.group(0)
+    assert markup.index('id="t-self-portrait"') < markup.index('class="hb-frame hb-top"'), (
+        "立绘层必须排在上下边框带之前（DOM 在底，z-index 分层）"
     )
 
+    seat = (STATIC_DIR / "seat-view.js").read_text(encoding="utf-8")
+    assert "applyHeroPortrait(portrait, heroNameOf(player, view))" in seat, (
+        "环上的武将块必须调 core.js 的立绘口"
+    )
+    assert 'block.setAttribute("data-portrait"' in seat, "武将块要标有图 / 无图"
+    table = (STATIC_DIR / "table.js").read_text(encoding="utf-8")
+    assert "applyHeroPortrait(portrait, heroName)" in table, (
+        "自己的武将块必须调 core.js 的立绘口"
+    )
+    assert 'selfHero.setAttribute("data-portrait"' in table, "自己的武将块要标有图 / 无图"
+
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    for needle in (
+        "HERO_CROP_KEY",
+        "function heroCropFor",
+        "function saveHeroCrop",
+        "function applyHeroPortrait",
+        "background-image",
+        "HERO_CROP_DEFAULT",
+    ):
+        assert needle in core, f"core.js 缺少特写参数口：{needle}"
+    lobby = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    for needle in ("renderLobbyCrop", "lobbyCropPointerMove", "lobbyCropWheel", "saveHeroCrop"):
+        assert needle in lobby, f"开局页缺少特写调整：{needle}"
+
+    # `fillPortraitBox` 仍是首页 / 详情两个落点；牌桌走 `applyHeroPortrait`，不混用。
     call_sites: dict[str, int] = {}
     call_re = re.compile(r"(?<!function )fillPortraitBox\s*\(")
     for path in sorted(STATIC_DIR.glob("*.js")):
@@ -2188,42 +2219,16 @@ def test_the_table_hero_blocks_have_no_portrait_layer() -> None:
         if count:
             call_sites[path.name] = count
     assert call_sites == {"lobby.js": 1, "hero-detail.js": 1}, (
-        "牌桌不出立绘之后，造图的调用点必须**恰好两处**：首页右栏 + 详情窗："
-        f"{call_sites}"
-    )
-    for name in ("table.js", "seat-view.js"):
-        raw = (STATIC_DIR / name).read_text(encoding="utf-8")
-        # 只看**活代码**：注释里允许写"这一层已按 §9 删掉"的历史说明（含旧 id / 旧类名）。
-        source = re.sub(r"(?m)//.*$", "", re.sub(r"/\*.*?\*/", "", raw, flags=re.S))
-        assert "fillPortraitBox" not in source, f"牌桌文件不许再调立绘渲染口：{name}"
-        for dead in ('"portrait"', "t-self-portrait"):
-            assert dead not in source, (
-                f"牌桌文件不许再引用立绘层（票 08 是减法，不留死引用）：{name} 里的 {dead}"
-            )
-    lobby_source = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
-    assert (
-        'fillPortraitBox($("lobby-portrait"), version && version.name, "portrait-box")' in lobby_source
-    ), "首页的调用点仍显式给 `portrait-box`（不靠函数默认值）"
-    detail_source = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
-    assert (
-        'fillPortraitBox(portrait, heroNameOf(player, view), "detail-portrait")' in detail_source
-    ), "详情的调用点仍显式给 `detail-portrait`（不靠函数默认值）"
-    fill_box = _function_source(
-        (STATIC_DIR / "core.js").read_text(encoding="utf-8"), "fillPortraitBox"
-    )
-    assert re.search(r"function\s+fillPortraitBox\s*\(box,\s*name,\s*boxClass\)", fill_box), (
-        f"共用渲染口不再有 `.portrait` 的默认 class（两个落点各自显式给）：{fill_box}"
-    )
-    assert '"portrait"' not in fill_box, (
-        f"共用的盒子渲染口不再硬编码被删掉的 `.portrait` class：{fill_box}"
+        f"造图的两个落点必须仍恰好两处：首页 + 详情：{call_sites}"
     )
 
-    for selector, _body in _css_rules():
-        assert re.search(r"\.portrait(?![\w-])", selector) is None, (
-            f"牌桌立绘的 CSS 规则必须删干净（票 08）：{selector}"
-        )
-    assert "--portrait-tint" not in re.sub(r"/\*.*?\*/", "", _CSS_TEXT, flags=re.S), (
-        "只为牌桌立绘镜像色 cue 存在的 `--portrait-tint` 必须删掉（cue 回到块自己身上）"
+    css = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    assert "#table-shell .hero-portrait" in css
+    assert "background-size: calc(var(--crop-zoom" in css, "特写必须用 background-size 取景"
+    assert "background-position: var(--crop-x" in css, "特写必须用 background-position 取景"
+    assert 'content: attr(data-initial)' in css, "缺图要有姓氏单字的纸色回退"
+    assert "transform" not in css.split("#table-shell .hero-portrait", 1)[1].split("}", 1)[0], (
+        "特写层不许用 transform 缩放（会重采样发糊）"
     )
 
 
@@ -12844,9 +12849,9 @@ def test_the_card_art_manifest_matches_the_files_on_disk() -> None:
     **单向**的——"有文件却没声明"判红（永远画不出来）；"声明了但还没放图"不判红（用户会陆续
     放进来，流程写在 `static/cards/README.md`）。
 
-    每张图是**用户自己合成好的一整张**（卡框 + 插图都在里面，尺寸 = 显示尺寸 × 2 密度：
-    用户 2026-11-30 把卡面放大到 114×161，故 228×322）：前端只负责把它贴满牌面，不拆
-    "图 + 框"两层、不缩进窗口。生成脚本是 `tools/build-card-art.py`（`DENSITY = 2`）。
+    2026-12-04 卡面 v2 起，每张图是 **`tools/build-card-art.py` 从无框原型图烘出的卡底**
+    （宣纸框 + 画窗 + 装裱角 + 顶边分类色条），尺寸 = 显示尺寸 × 2 密度（114×161 ⇒ 228×322）；
+    牌名 / 花色点数 / 类别朱印 / 底行由 DOM 叠上去（`battle-ui.css`），生成脚本 `DENSITY = 2`。
     """
     art_dir = STATIC_DIR / "cards"
     assert art_dir.is_dir(), "static/cards/ 必须存在（牌面插图）"

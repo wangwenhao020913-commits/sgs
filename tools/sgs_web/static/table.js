@@ -261,9 +261,16 @@ function renderSelfSeat(view, ctx) {
     kingdom.setAttribute("title", player.kingdom_label ? `势力：${player.kingdom_label}` : "");
   }
   // 武将名读服务端展示契约（U1-02），旧载荷退回武将 id。
-  $("t-hero").textContent = heroNameOf(player, view);
-  // hero-portraits 票 08（裁决 §9）：牌桌武将块**不出立绘**，故这里不再填立绘盒子
-  // （`#t-self-portrait` 已整个摘掉；首页 / 详情两个落点各自还有调用点）。
+  const heroName = heroNameOf(player, view);
+  $("t-hero").textContent = heroName;
+  // 2026-12-04 用户改判：牌桌要立绘（局部放大特写）。取景参数在开局页调、存 localStorage；
+  // 这里只按显示名称贴背景（与环上对手座位共用 `core.js:applyHeroPortrait` 一份实现）。
+  const portrait = $("t-self-portrait");
+  if (portrait) {
+    const hasPortrait = applyHeroPortrait(portrait, heroName);
+    const selfHero = $("t-self-hero");
+    if (selfHero) selfHero.setAttribute("data-portrait", hasPortrait ? "1" : "0");
+  }
   const badge = identityBadgeView(player, ctx.identityMode);
   const identity = $("t-self-identity");
   identity.textContent = badge.label;
@@ -1017,7 +1024,7 @@ function selectSkillCandidate(index) {
  * 点一下 = 选中那条 `ActivateSkill` 候选。判据与点击动作都住在 :func:`skillOffer`。
  *
  * **格子（报障 2026-11-01）**：底部技能区是**固定 3 列 × 6 行**的等大网格（CSS 里
- * `#t-skills`），故按钮上只放名字的前 3 个字（:func:`shortSkillName`）；类别 / 徽标
+ * `#t-skills`），故按钮上只放名字的前 4 个字（:func:`shortSkillName`）；类别 / 徽标
  * 副行（`.kind`）由 CSS 隐藏但仍在节点里，完整名字 + 类别 + 徽标写进 `aria-label`，
  * 悬停描述照旧读 `title`。多于 18 条（现役武将到不了）按同一份等分继续往下排，仍等大、
  * 一个都不裁——面板的格高来自 CSS，JS 只负责顺序与标签。
@@ -1043,9 +1050,12 @@ function renderSkills(view) {
     rendered.add(skill.skill_id);
     const offer = skillOffer(pending, skill);
     const { convertCards, preactivated, manifest, usable, passive, clickable } = offer;
+    const category = skillCategory(skill);
+    const limitedUsed = Boolean(skill.limited_used);
+    const awakened = Boolean(skill.awakened);
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "skill";
+    button.className = `skill cat-${category.key}`;
     if (skill.locked) button.classList.add("locked");
     if (passive && !skill.locked) button.classList.add("passive");
     if (clickable) button.classList.add("ready");
@@ -1059,6 +1069,15 @@ function renderSkills(view) {
     button.setAttribute("data-available", String(skill.available));
     button.setAttribute("data-usable", String(usable));
     button.setAttribute("data-locked", String(skill.locked));
+    // 2026-12-04 技能分类 / 整局状态：class 与 data-* 是样式的唯一判据（不按技能名分支）。
+    // 限定 / 觉醒的 `limited_used` / `awakened` 来自服务端投影（引擎只读口），缺字段按 false。
+    button.setAttribute("data-skill-type", String(skill.skill_type || "NORMAL"));
+    if (category.key === "limited") {
+      button.setAttribute("data-limited-used", String(limitedUsed));
+    }
+    if (category.key === "awakening") {
+      button.setAttribute("data-awakened", String(awakened));
+    }
     // 悬停全文（U1-04b / U1-06）：技能详情 / 悬停都读服务端下发的同一份 description；
     // 缺条目时显式「暂无描述」，不留空 title，也不在 JS 里抄文案。
     button.setAttribute("title", skillDescription(skill));
@@ -1071,15 +1090,39 @@ function renderSkills(view) {
     const badge = offer.suppressed
       ? ""
       : skillBadgeText(skill, manifest, convertCards);
-    // M6 票 19：☆ 技能（觉醒后获得）在按钮名字前标出来；未觉醒时它不在清单里。
-    const star = skillStarLabel(skill);
-    if (star) button.setAttribute("data-star", "true");
-    // 报障 2026-11-01：格子是固定 3 列 × 6 行的等大网格 ⇒ 名字**只放前 3 个字**
-    //（`shortSkillName`，超出加省略号）；类别 / 状态副行仍留在节点里给悬停与读屏用
-    //（`#t-skills .kind` 由 CSS 隐藏），完整名字 + 类别 + 徽标进 `aria-label`。
-    const shownName = star ? `${star} ${shortSkillName(skill.name)}` : shortSkillName(skill.name);
-    button.innerHTML = `${shownName}<span class="kind">${kind}${badge}</span>`;
-    button.setAttribute("aria-label", `${skill.name}（${kind}${badge}）`);
+    // 报障 2026-11-01 / 2026-12-04：格子是固定 3 列 × 6 行的等大网格 ⇒ 名字只放前
+    // `SKILL_NAME_MAX_CHARS`（4）个字；类别 / 状态 / ☆ 都**不再画小字**（用户验收口径：
+    // "只显示技能名称"），分类改为材质 / 颜色，状态改为可发动绿高亮、限定金/已用灰、
+    // 觉醒灰/金渐变。完整名字 + 类别 + 状态仍进 `aria-label` 与悬停 `title`。
+    const shownName = shortSkillName(skill.name);
+    // 第二层信息 = **整局状态 + 此刻能不能发动**（2026-12-04）：
+    // 限定技回答「用过没有」，觉醒技回答「觉醒没有」，其余回答「现在可不可发动」。
+    // 可发动与否仍只读 `skill.available`（C 族不在这里另判一次）。
+    let stateText = "";
+    if (offer.suppressed) stateText = "失效";
+    else if (category.key === "limited") {
+      stateText = limitedUsed ? "已用" : (skill.available ? "未用·可" : "未用");
+    } else if (category.key === "awakening") {
+      stateText = awakened ? "已觉醒" : (skill.available ? "可觉醒" : "未觉醒");
+    } else if (category.key === "locked") {
+      stateText = "常驻";
+    } else if (skill.available) {
+      stateText = "可发动";
+    } else {
+      // 主动 / 被动 / 主公：这一问没给入口。写「待机」而不是留空——用户要能一眼回答
+      // "现在能不能发动"；留空只剩一个灰块，答不出来（2026-12-04）。
+      stateText = "待机";
+    }
+    const nameNode = document.createElement("span");
+    nameNode.className = "sk-name";
+    nameNode.textContent = shownName;
+    const kindNode = document.createElement("span");
+    kindNode.className = "kind";
+    kindNode.textContent = `${kind}${badge}`;
+    button.appendChild(nameNode);
+    button.appendChild(kindNode);
+    const stateSuffix = stateText ? ` · ${stateText}` : "";
+    button.setAttribute("aria-label", `${skill.name}（${kind}${badge}${stateSuffix}）`);
     applySkillState(button, skill);
     if (offer.handler) button.addEventListener("click", offer.handler);
     // 技能外观组件（票 05）：带外观组件的技能多一个只读入口。

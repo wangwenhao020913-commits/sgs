@@ -66,6 +66,7 @@ function detailSkillRow(skill) {
   row.className = `detail-skill state-${state}`;
   row.setAttribute("data-skill-id", skill.skill_id);
   row.setAttribute("data-state", state);
+  row.setAttribute("data-skill-type", String((skill && skill.skill_type) || "NORMAL"));
   const head = document.createElement("div");
   head.className = "skill-head";
   const name = document.createElement("span");
@@ -84,6 +85,17 @@ function detailSkillRow(skill) {
   type.className = "skill-type";
   type.textContent = skillKindLabel(skill);
   head.appendChild(type);
+  // 限定 / 觉醒的**整局状态**（2026-12-04 UI 套件）：详情与牌桌技能格回答同一件事
+  // （有没有用过 / 有没有觉醒）。字段由 `seat_skill_display` / `build_skills` 从引擎
+  // 只读口下发；缺字段按 false（旧载荷）——不在这里猜。
+  const life = detailSkillLifecycle(skill);
+  if (life) {
+    const badge = document.createElement("span");
+    badge.className = `skill-life ${life.key}`;
+    badge.textContent = life.text;
+    badge.setAttribute("title", life.title);
+    head.appendChild(badge);
+  }
   if (stateLabel) {
     const badge = document.createElement("span");
     badge.className = `skill-state ${state}`;
@@ -99,6 +111,28 @@ function detailSkillRow(skill) {
   row.appendChild(head);
   row.appendChild(text);
   return row;
+}
+
+/** 限定 / 觉醒的整局状态徽标；其余技能（含普通主动 / 被动）返回 `null`（不出字）。 */
+function detailSkillLifecycle(skill) {
+  if (!skill || skill.state === "lost") return null;
+  if (skill.skill_type === "LIMITED") {
+    const used = Boolean(skill.limited_used);
+    return {
+      key: used ? "limited-used" : "limited-unused",
+      text: used ? "已用" : "未用",
+      title: used ? "限定技：本局已经发动过" : "限定技：本局尚未发动",
+    };
+  }
+  if (skill.skill_type === "AWAKENING") {
+    const awakened = Boolean(skill.awakened);
+    return {
+      key: awakened ? "awakened" : "dormant",
+      text: awakened ? "已觉醒" : "未觉醒",
+      title: awakened ? "觉醒技：本局已经觉醒" : "觉醒技：本局尚未觉醒",
+    };
+  }
+  return null;
 }
 
 function detailSection(className, title, skills, emptyText) {

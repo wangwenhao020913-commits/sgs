@@ -116,9 +116,37 @@ function skillKindLabel(skill) {
   if (skill && skill.carrier === "EQUIPMENT") {
     return skill.locked ? "装备技 / 锁定" : "装备技";
   }
+  // 限定 / 觉醒是**整局身份**（与锁定 / 被动正交）：详情窗与技能格的读屏文案先说清
+  // "这是限定技 / 觉醒技"，再说锁定与否；牌桌按钮的分类另有 :func:`skillCategory`。
+  if (skill && skill.skill_type === "AWAKENING") {
+    return skill.locked ? "觉醒技 / 锁定" : "觉醒技";
+  }
+  if (skill && skill.skill_type === "LIMITED") {
+    return skill.locked ? "限定技 / 锁定" : "限定技";
+  }
   if (skill && skill.locked) return "锁定技 / 被动";
   if (skill && skill.skill_type === "LORD") return "主公技";
   return passive ? "被动技" : "主动技";
+}
+
+/** 技能**分类**（2026-12-04 牌桌 UI 套件）：底部技能区与武将详情共用的第一层信息。
+ *
+ *  返回值 `{ key, label }`：`key` 进 class / `data-*`（样式只认它），`label` 是按钮左上角
+ *  那一枚单字（主动「动」/ 被动「被」/ 锁定「锁」/ 限定「限」/ 觉醒「觉」/ 主公「主」）。
+ *
+ *  **判据顺序是有意的**：限定 / 觉醒优先于锁定 / 被动——同一张牌可以既是限定技又是
+ *  非锁定触发技，但它最要紧的身份是「只能发动一次」/「要等觉醒」，不能只画成被动。
+ *  类型只读服务端 `skill_type`（NORMAL / LORD / LIMITED / AWAKENING），被动只读
+ *  `ui.passive`；**不按技能名猜**。
+ */
+function skillCategory(skill) {
+  const type = (skill && skill.skill_type) || "NORMAL";
+  if (type === "AWAKENING") return { key: "awakening", label: "觉" };
+  if (type === "LIMITED") return { key: "limited", label: "限" };
+  if (type === "LORD") return { key: "lord", label: "主" };
+  if (skill && skill.locked) return { key: "locked", label: "锁" };
+  if (skill && skill.ui && skill.ui.passive) return { key: "passive", label: "被" };
+  return { key: "active", label: "动" };
 }
 
 /** 技能按钮上的**名字**（报障 2026-11-01）：底部技能区是固定 **3 列 × 6 行**的等大网格，
@@ -128,7 +156,7 @@ function skillKindLabel(skill) {
  *
  *  按**字**切（`Array.from`）而不是按 UTF-16 码元：代理对不会被切一半。
  *  名字缺失时返回空串（fail-visible：按钮上就是空的，不编名字）。 */
-const SKILL_NAME_MAX_CHARS = 3;
+const SKILL_NAME_MAX_CHARS = 4;
 
 function shortSkillName(name) {
   const chars = Array.from(String(name === undefined || name === null ? "" : name));
@@ -448,9 +476,9 @@ async function loadPortraitIndex() {
 /** 立绘索引里某条记录：键 = **显示名称**（首页 `/api/heroes` 的 `version.name`、座位载荷的
  *  `player.hero_name` 同源）。缺表 / 名字为空 / 形状不对 ⇒ `null`（调用方一律当"无图"）。
  *
- * 首页与详情窗**共用这一份查表**（hero-portraits 票 02 立的 `.portraits` 是唯一索引；
- * 票 03 只加这一口按名字的读法，不建第二份表）。票 08 起**牌桌不再读它**——裁决 §9
- * 「牌桌不出立绘」，牌桌那边连立绘层都没有。
+ * 首页、详情窗与**牌桌武将块**共用这一份查表（hero-portraits 票 02 立的 `.portraits`
+ * 是唯一索引；票 03 只加这一口按名字的读法，不建第二份表）。2026-12-04 用户改判：
+ * 牌桌要立绘，且是局部放大的特写——取景参数见下面 `HERO_CROP_*`。
  */
 function portraitEntryFor(name) {
   if (!name) return null;
@@ -464,9 +492,9 @@ function portraitEntryFor(name) {
  *
  * 两态共用同一个盒子与同一套 class，只差 `data-empty` 一个属性 ⇒ 有图 / 无图两局版式不跳。
  * **空位分支在造 `img` 之前返回**：没有 `<img>` 就没有图片请求（行为判据，不是观感）。
- * 全前端只有这一处造 `<img>`——首页右栏（票 02）与详情窗（票 05）两个落点同源；
- * 票 08 起牌桌不调它（裁决 §9：牌桌不出立绘）。`boxClass` **由调用方显式给**：两个落点各写
- * 自己的 class，删掉原来那个只为牌桌 `.portrait` 层存在的默认值。
+ * 全前端只有这一处给首页 / 详情造 `<img>`（票 02 / 票 05 两个落点）；牌桌不调它——
+ * 牌桌的立绘层走 `applyHeroPortrait`（CSS background，重绘不重新解码，见下）。
+ * `boxClass` **由调用方显式给**：两个落点各写自己的 class。
  */
 function fillPortraitBox(box, name, boxClass) {
   if (!box) return null;
@@ -486,6 +514,121 @@ function fillPortraitBox(box, name, boxClass) {
   img.decoding = "async";
   box.appendChild(img);
   return img;
+}
+
+/* ------------------------------------------------------- 牌桌立绘特写（2026-12-04）
+
+   用户口径（2026-12-04 验收前）：牌桌武将块**要**放立绘，但不是整张立绘缩小铺满——
+   要「局部放大」的特写；放大位置（以及缩放）在**开局页**调，调完**保持**。
+
+   数据面只有一条：站位的**显示名称**（`player.hero_name` / `version.name`，与
+   `/api/portraits` 的键同源），值是 `{zoom, x, y}`。它的唯一真源是浏览器
+   `localStorage['sgs.heroCrops.v1']`（按名字分条；没有这条 = 默认特写）。**不写服务端**：
+   这是纯显示偏好，换机器 / 清缓存后回到默认，与「牌桌不出立绘」的旧裁定替换的是同一层。
+
+   渲染只用 **CSS background**：`background-size: zoom×100% auto` + `background-position:
+   x% y%`。不用 `<img>` 的理由有两条——
+   ① 牌桌每次 `renderTable` 都会重建座位节点，`<img>` 会重新走一遍解码 / 布局，实机上
+      看得到一帧发糊；背景图走浏览器缓存，重贴不闪。
+   ② 特写是「按比例放大 + 取景」，background 的 size/position 正好是这两个数，不需要
+      transform（transform 缩放还会让栅格重采样，糊得更明显）。
+
+   缺图（索引里没有 / 没有索引）⇒ `data-empty="1"`，块面回纸色 + 姓氏单字水印；不发请求。
+*/
+
+const HERO_CROP_DEFAULT = Object.freeze({ zoom: 1.6, x: 50, y: 8 });
+const HERO_CROP_KEY = "sgs.heroCrops.v1";
+const HERO_CROP_ZOOM_MIN = 1;
+const HERO_CROP_ZOOM_MAX = 2.2;
+let heroCropCache = null;
+
+function heroCropNumber(value, low, high, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(high, Math.max(low, number));
+}
+
+/** 一条特写参数的**形状归一**（读数只认 `{zoom, x, y}` 三个数）。缺项 / 越界一律回默认。 */
+function normalizeHeroCrop(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  return {
+    zoom: heroCropNumber(source.zoom, HERO_CROP_ZOOM_MIN, HERO_CROP_ZOOM_MAX, HERO_CROP_DEFAULT.zoom),
+    x: heroCropNumber(source.x, 0, 100, HERO_CROP_DEFAULT.x),
+    y: heroCropNumber(source.y, 0, 100, HERO_CROP_DEFAULT.y),
+  };
+}
+
+/** 全部特写的本地表（按显示名称）。解析失败 = 空表（fail-open：缺一条只影响那一张特写）。 */
+function heroCropTable() {
+  if (heroCropCache) return heroCropCache;
+  let parsed = {};
+  try {
+    parsed = JSON.parse(localStorage.getItem(HERO_CROP_KEY) || "{}") || {};
+  } catch (error) {
+    parsed = {};
+  }
+  heroCropCache = parsed && typeof parsed === "object" ? parsed : {};
+  return heroCropCache;
+}
+
+/** 某位武将的特写参数；没有存过 ⇒ 默认（脸胸在框内、头不被上边框带吃掉）。 */
+function heroCropFor(name) {
+  if (!name) return { ...HERO_CROP_DEFAULT };
+  return normalizeHeroCrop(heroCropTable()[String(name)]);
+}
+
+/** 保存一位武将的特写参数（返回归一后的值）。存不下（隐私模式）只留内存，不抛。 */
+function saveHeroCrop(name, crop) {
+  if (!name) return null;
+  const value = normalizeHeroCrop(crop);
+  const table = heroCropTable();
+  table[String(name)] = value;
+  try {
+    localStorage.setItem(HERO_CROP_KEY, JSON.stringify(table));
+  } catch (error) {
+    /* fail-open：存不下也要让本局看到调整后的效果 */
+  }
+  return value;
+}
+
+/** 给特写层写一个内联样式：真实 DOM 走 `setProperty`（CSS 变量），DOM 垫片的 `style`
+ *  只是普通对象（没有 setProperty）——垫片里赋值即可，既不让烟测抛错，也不假装有布局。 */
+function heroPortraitStyleSet(box, prop, value) {
+  const style = box && box.style;
+  if (!style) return;
+  if (typeof style.setProperty === "function") style.setProperty(prop, value);
+  else style[prop] = value;
+}
+
+function heroPortraitStyleClear(box, prop) {
+  const style = box && box.style;
+  if (!style) return;
+  if (typeof style.removeProperty === "function") style.removeProperty(prop);
+  else delete style[prop];
+}
+
+/** 特写层：有图 ⇒ 背景图 + 三个 CSS 变量；无图 ⇒ `data-empty="1"` + 姓氏单字。 */
+function applyHeroPortrait(box, name) {
+  if (!box) return false;
+  const text = String(name || "");
+  box.setAttribute("data-initial", Array.from(text)[0] || "·");
+  const entry = portraitEntryFor(name);
+  const path = entry && entry.portrait;
+  if (!path) {
+    box.setAttribute("data-empty", "1");
+    heroPortraitStyleClear(box, "background-image");
+    heroPortraitStyleClear(box, "--crop-zoom");
+    heroPortraitStyleClear(box, "--crop-x");
+    heroPortraitStyleClear(box, "--crop-y");
+    return false;
+  }
+  const crop = heroCropFor(name);
+  if (box.removeAttribute) box.removeAttribute("data-empty");
+  heroPortraitStyleSet(box, "background-image", `url("/art/${encodeURI(String(path))}")`);
+  heroPortraitStyleSet(box, "--crop-zoom", String(crop.zoom));
+  heroPortraitStyleSet(box, "--crop-x", `${crop.x}%`);
+  heroPortraitStyleSet(box, "--crop-y", `${crop.y}%`);
+  return true;
 }
 
 /* ------------------------------------------------------------------ 视图 */

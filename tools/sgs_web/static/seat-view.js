@@ -698,15 +698,17 @@ function sideBlockNode(player, ctx) {
   return block;
 }
 
-/** 左武将块：**上下两条不透明边框带 + 压在块面上的读数药丸**（hero-portraits 票 03 / 票 08）。
+/** 左武将块：**局部放大的立绘 + 上下两条深色边框带 + 压在块面上的读数药丸**。
  *
- * 块内次序 = 上边框带（势力 / 名称 / 身份）→ 下边框带（体力条）→ `.hb-chips`
- * （手牌 / 座位读数、高亮文字、武将牌上的牌区与标记、状态标签）→ 横置 / 翻面 / 阵亡叠加。
- * 带子不透明，文字不压在块面上。
+ * 块内次序 = 立绘层（铺满、在底）→ 上边框带（势力 / 名称 / 身份）→ 下边框带（体力条）
+ * → `.hb-chips`（手牌 / 座位读数、高亮文字、武将牌上的牌区与标记、状态标签）→ 横置 /
+ * 翻面 / 阵亡叠加。
  *
- * **没有立绘层**（票 08，裁决 §9：用户改判「牌桌不出立绘」）：块面就是空白纸色，
- * 不建 `.portrait` 盒子、不调 `fillPortraitBox`，于是整桌重绘一张 `<img>` 都不造（不发 `/art/`）。
- * 首页右栏与详情窗的立绘不受影响，它们各自还有自己的调用点。
+ * **立绘层**（2026-12-04 用户改判：牌桌要立绘，且要「局部放大」的特写）：`applyHeroPortrait`
+ * 按显示名称查 `/api/portraits`，把 `{zoom, x, y}`（开局页调、localStorage 保存）写成
+ * `background-size / background-position`。缺图 ⇒ `data-empty="1"`，块面回纸色 + 姓氏单字。
+ * 用背景图而不是 `<img>`：座位节点每次 `renderTable` 都会重建，`<img>` 会重新解码 / 布局，
+ * 实机看得到一帧发糊；背景图走缓存，重贴不闪。
  *
  * ``flags`` 是**这一轮**的完整状态类（含 seatInteraction 给的 targetable / tsel）；
  * 高亮文字必须与座位节点的类同源，不能各自再算一遍。
@@ -714,6 +716,15 @@ function sideBlockNode(player, ctx) {
 function heroBlockNode(player, view, ctx, flags) {
   const block = document.createElement("div");
   block.className = "hero-block";
+  // 立绘层：铺满整块（上 / 下边框带压在它上面）；有图 / 无图只差 data-portrait 一个属性。
+  const portrait = document.createElement("div");
+  portrait.className = "hero-portrait";
+  portrait.setAttribute("aria-hidden", "true");
+  const hasPortrait = typeof applyHeroPortrait === "function"
+    ? applyHeroPortrait(portrait, heroNameOf(player, view))
+    : false;
+  block.setAttribute("data-portrait", hasPortrait ? "1" : "0");
+  block.appendChild(portrait);
   // 上边框带：势力印 + 显示名 + 身份徽标（画在带上，不压在画上）。
   const top = document.createElement("div");
   top.className = "hb-frame hb-top";

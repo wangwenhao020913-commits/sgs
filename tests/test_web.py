@@ -12040,7 +12040,7 @@ def test_the_ui_smoke_hero_zone_and_skill_fixtures_match_the_real_snapshot_shape
         for entry in player["skills"]
     }
     active = entries[(1, "hero.jie_xushu.qianxue")]
-    assert set(active) == {
+    base_keys = {
         "skill_id",
         "name",
         "skill_type",
@@ -12050,7 +12050,16 @@ def test_the_ui_smoke_hero_zone_and_skill_fixtures_match_the_real_snapshot_shape
         "state",
         "description",
         "ui",
-    }, "技能条目的键集 = ui_smoke 夹具照抄的形状"
+    }
+    # 2026-12-04：觉醒技多一个 `awakened`（限定技多 `limited_used`）；其余技能仍是
+    # base_keys。这里用"base ∪ 该类型的状态键"断言，不把类型状态塞进所有技能。
+    assert set(active) == base_keys | {"awakened"}, (
+        "觉醒技条目的键集 = ui_smoke 夹具照抄的形状 + awakened"
+    )
+    assert active["awakened"] is False
+    assert set(entries[(1, "hero.jie_xushu.jianyan")]) == base_keys, (
+        "普通（获得）技能没有类型状态键"
+    )
     assert active["star"] is False and active["state"] == "active"
     assert entries[(1, "hero.jie_xushu.jianyan")]["star"] is True
     suppressed = entries[(2, "hero.jie_machao.tieqi")]["state"]
