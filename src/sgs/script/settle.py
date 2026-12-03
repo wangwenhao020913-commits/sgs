@@ -220,10 +220,12 @@ __all__ = [
     "SettleEvent",
     "SettleOrder",
     "SettleResult",
+    "ShopBuyResult",
     "SkillsConverted",
     "SkillsGained",
     "TroopChanged",
     "apply_effects_now",
+    "buy_shop_item",
     "settle_node",
 ]
 
@@ -476,6 +478,18 @@ class SettleResult(_Frozen):
     run: RunState | None
     outcome: Literal["continue", "cleared", "failed"]
     """``continue`` = 整轮继续；``cleared`` = 通关；``failed`` = 整轮失败。"""
+
+
+class ShopBuyResult(_Frozen):
+    """商店**单件即时购买**的结果（剧本商店票 01 / 用户 2026-12-03）。
+
+    与 :class:`SettleResult` 的差别只有一条：**节点没有走完**——``run`` 恒非空、``pending``
+    原样保留（只有铜钱 / 背包 / 遗物变），故这里没有 ``outcome``。事件与结算同一套封闭集：
+    :class:`CoinsLost` + :class:`SkillsGained` / :class:`RelicsGained`。
+    """
+
+    events: tuple[SettleEvent, ...]
+    run: RunState
 
 
 # ---------------------------------------------------------------------------
@@ -1293,6 +1307,65 @@ def _settle_shop(
             )
         bought.append(item)
     return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+
+
+def buy_shop_item(
+    *, run: RunState, value_table: SkillValueTable, item: Id
+) -> ShopBuyResult:
+    """商店里**单件即时购买**（剧本商店票 01；用户 2026-12-03 裁定"点一下立刻买"）。
+
+    与 :func:`_settle_shop` 共用同一本账与同一条判据（:meth:`_Ledger.buy_skill` /
+    :meth:`_Ledger.buy_relic`：价 / 已拥有 / 满包 / 满栏 / 钱不够都在那里判），差别只在收尾：
+    这里**不调** :func:`_finish`——节点仍是 ``pending``，玩家可以接着挑下一件，
+    「收摊离开」才走 :func:`settle_node`（``purchases`` 空）完成节点。
+
+    写回只动铜钱 / 背包 / 遗物三本账：``pending`` / ``node_status`` / ``reach`` / ``flags`` /
+    ``morale`` 原样保留（本库的 ``RunState.model_copy`` 只在写 ``pending`` 时清 ``reach``，
+    这里不写它 ⇒ 覆盖不会被误清）。
+
+    :raises ScriptError: 没有 pending / 不是商店 / 不在库存 / 已拥有 / 满包 / 满栏 / 钱不够。
+    """
+    if run.pending is None:
+        raise ScriptError(
+            rule_id="script.settle.no_pending",
+            loc=run.script_id,
+            reason="没有待结算的节点：购买只发生在进入商店之后（票 04 §2 的 S_enter）",
+        )
+    spec = run.pending.spec
+    if isinstance(spec, UnknownSpec):
+        # 问号房揭晓出商店：按**揭晓出来的那个 spec** 买（与 settle_node 同一条解包）。
+        spec = spec.revealed.spec
+    if not isinstance(spec, ShopSpec):
+        raise ScriptError(
+            rule_id="script.shop.not_a_shop",
+            loc=spec.kind,
+            reason=(
+                f"这个节点是 {spec.kind!r}，不是商店：单件购买只属于商店"
+                "（其余房间走各自的结算）"
+            ),
+        )
+    if item not in spec.stock.skills and item not in spec.stock.relics:
+        raise ScriptError(
+            rule_id="script.settle.not_in_stock",
+            loc=item,
+            reason=f"{item!r} 不在这个商店的库存里（库存进档、售完不补货，票 03 §1）",
+        )
+    ledger = _Ledger(run=run, value_table=value_table)
+    if item in spec.stock.skills:
+        ledger.buy_skill(item)
+    else:
+        ledger.buy_relic(item)
+    updated = run.model_copy(
+        update={
+            "coins": ledger.coins,
+            "backpack": Backpack(
+                slots=tuple(ledger.slots),
+                equipped_slots=run.backpack.equipped_slots,
+            ),
+            "relics": tuple(ledger.relics),
+        }
+    )
+    return ShopBuyResult(events=tuple(ledger.events), run=updated)
 
 
 # ---------------------------------------------------------------------------

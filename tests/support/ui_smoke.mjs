@@ -31695,8 +31695,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
  *     监听都不挂、「丢弃」整键收起）。
  *  ② **满包折价**：满包时选一个"给技能"的事件选项 ⇒ 服务端折成铜钱，结果弹窗印的就是
  *     服务端那个数（前端不算价——机械判据见 `test_the_prices_and_coins_are_only_printed…`）。
- *  ③ **商店**：6 技能 + 2 遗物（这次没有遗物就明说）、价格读 `catalog`、已拥有不出现、
- *     满包置灰；购买 = 一条 `settle {purchases}`，结果里货架标「已售出（不补货）」。
+ *  ③ **商店**：整屏摊位（原型 `#shop-stage`，地图让位）+ 6 技能 + 2 遗物、价格读 `catalog`；
+ *     买过的 = 售罄（不写「已拥有」）、满包价签置灰且可点出「背包已满」纸签；购买 = **一条单件
+ *     `POST …/purchase`**（不弹窗、不进购物车），收摊才发 `settle {purchases: []}` 并直接回地图。
  *  ④ **三选一 / 遗物 / Boss**：多轮 `pick k` 连续弹、满包每张标「折 N 铜钱」、遗物那段也走
  *     弹窗；Boss「失去 4 条出战技能」是**只读的自动段**（`data-auto="1"`、零按钮、打开流程
  *     本身零请求）——没有确认框。
@@ -32070,78 +32071,178 @@ check("M7-22k 结果弹窗「回棋盘」：弹窗收起、棋盘重画（pendin
   && $("script-board-error").hidden === true,
   `pending=${ui.state.script.board.pending} 铜钱="${$("script-loadout-coins").textContent}"`);
 
-// ---- ⑤ 商店面：库存 + 价格（服务端目录）+ 买到手 ----
-// 满包时货架会置灰（那是另一条断言）——先腾一格再进店，才买得动。
+// ---- ⑤ 商店：棋盘左区的整屏摊位（原型 `#shop-stage`）+ 点一下立刻买 ----
+// 用户 2026-12-03：UI 照原型搬；购买改「点一下立刻扣钱并买下」、购买之间不互阻、收起 /
+// 关闭后在飞的动效不清；「收起 · 看地图」保留。判据只读产品 DOM 的 `data-*` 与协议体。
+const shopStage = () => $("script-board-shop");
+const shopGoods = () => byClass($("script-shop-shelf"), "goods");
+const shopRelics = () => byClass($("script-shop-relic-shelf"), "relic-good");
+const shopGoodsOf = (itemId) => shopGoods()
+  .find((node) => node.getAttribute("data-item-id") === itemId) || null;
+const shopRelicOf = (itemId) => shopRelics()
+  .find((node) => node.getAttribute("data-item-id") === itemId) || null;
+const shopTagOf = (itemId) => {
+  const box = shopGoodsOf(itemId) || shopRelicOf(itemId);
+  return box ? (byClass(box, "price-tag")[0] || null) : null;
+};
+const shopTagText = (tag) => {
+  if (!tag) return "";
+  const em = Array.from(tag.children || [])
+    .find((child) => String(child.tagName || "").toUpperCase() === "EM");
+  return em ? em.textContent : "";
+};
+const purchaseCalls = (from) => calls.slice(from).filter(
+  (call) => call.method === "POST" && call.path.endsWith("/purchase"));
+const waitForShop = async (predicate, limit = 240) => {
+  for (let index = 0; index < limit; index += 1) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return false;
+};
+
+// 满包时货架会置灰——先腾**两格**再进店：买一件之后还剩一格，第二件才是"钱不够"而不是"满包"。
 fullSlots[23] = null;
+fullSlots[22] = null;
 await putBackpack(fullSlots);
 const enteredShop = await enterNode(runA.run_id, "s1");
 const stockIds = enteredShop.pending.spec.stock.skills;
-const stockRows = stockIds.map((id) => faceStock(id)).filter(Boolean);
-// m7-script-mode 票 26 起价值表有六条遗物 ⇒ 商店按票 02 §5 的「6 技能 + 2 遗物」照常上货；
-// 早先"遗物段还是空的"那两半（提示行 + 库存为空）是内容事实，随六条遗物落地一并退役。
 const relicIds = enteredShop.pending.spec.stock.relics;
-const relicRows = relicIds.map((id) => faceStock(id)).filter(Boolean);
-check("M7-22l 商店面：6 件技能 + 2 件遗物，每件写服务端给的价格（价只读档内价值表）",
-  $("script-face").getAttribute("data-face") === "shop"
-  && stockIds.length === 6 && stockRows.length === 6
-  && stockRows.every((row, index) => row.getAttribute("data-price")
-    === String(enteredShop.catalog[stockIds[index]].price))
-  && stockRows[0].textContent.includes("3 铜钱")
-  && relicIds.length === 2 && relicRows.length === 2
-  && relicRows.every((row, index) => row.getAttribute("data-price")
-    === String(enteredShop.catalog[relicIds[index]].price))
-  && relicRows[0].textContent.includes("10 铜钱")
-  && !$("script-face-list").textContent.includes("这次没有遗物可卖"),
-  `库存=${stockIds.length} 行=${stockRows.length} 遗物=${relicIds.length}/${relicRows.length}`);
+const skillPrice = (id) => enteredShop.catalog[id].price;
+const shopRoom = enteredShop.nodes.find((node) => node.id === "s1").room;
+check("M7-22l 商店面 = 左区整屏摊位（地图让位）+ 6 技能 + 2 遗物，价只读服务端目录",
+  shopStage() !== null && shopStage().hidden === false
+  && $("script-board-stage").hidden === true
+  && $("script-face").hidden === true
+  && dialog().hidden === true
+  && $("script-shop-hint").textContent === String(shopRoom.text || "")
+  && shopGoods().length === stockIds.length
+  && shopRelics().length === relicIds.length
+  && stockIds.every((id) => {
+    const goods = shopGoodsOf(id);
+    const tag = shopTagOf(id);
+    return goods !== null
+      && byClass(goods, "skill-card").length === 1
+      && byClass(goods, "sold-stamp").length === 1
+      && tag !== null && tag.getAttribute("data-price") === String(skillPrice(id))
+      && shopTagText(tag) === "购入";
+  })
+  && relicIds.every((id) => {
+    const goods = shopRelicOf(id);
+    const tag = shopTagOf(id);
+    return goods !== null && byClass(goods, "rg-ico").length === 1
+      && tag !== null
+      && tag.getAttribute("data-price") === String(enteredShop.catalog[id].price)
+      && goods.textContent.includes("遗物 · 每战开局生效");
+  })
+  && $("script-shop-shelf-count").textContent.includes("6 件")
+  && $("script-shop-relic-count").textContent.includes("2 件")
+  && $("script-shop-purse-val").textContent === String(enteredShop.run.coins),
+  `摊位=${shopStage() && !shopStage().hidden} 货=${shopGoods().length}/${stockIds.length} `
+    + `遗物=${shopRelics().length}/${relicIds.length} 柜台="${$("script-shop-hint").textContent}"`);
 
-// 已拥有不出现：把一件库存塞进背包 ⇒ 货架上少一件（不是置灰）。
+// 已拥有 = 售罄（用户 2026-12-03：不提示「已拥有」）。用**同一份真棋盘体的克隆**摆出这个事实。
 const ownedShop = JSON.parse(JSON.stringify(enteredShop));
 ownedShop.run.backpack.slots[0] = stockIds[1];
 ui.scriptBoardShow(ownedShop);
-check("M7-22m 已拥有的技能**不出现**在货架上（不是置灰：少了那一行）",
-  faceStock(stockIds[1]) === null
-  && stockIds.filter((id) => faceStock(id) !== null).length === stockIds.length - 1,
-  `货架=${stockIds.map((id) => (faceStock(id) ? id : `${id}:缺`)).join(",")}`);
+const ownedGoods = shopGoodsOf(stockIds[1]);
+const ownedTag = shopTagOf(stockIds[1]);
+const receiptRow = byClass($("script-shop-receipt-list"), "is-sold")
+  .find((row) => row.getAttribute("data-item-id") === stockIds[1]) || null;
+check("M7-22m 已拥有 ⇒ 售罄：卡面盖章、价签已售、货单划线（不写「已拥有」）",
+  ownedGoods !== null && ownedGoods.classList.contains("is-sold")
+  && ownedTag !== null && ownedTag.disabled === true
+  && shopTagText(ownedTag) === "已售"
+  && receiptRow !== null
+  && !ownedTag.textContent.includes("已拥有"),
+  `售罄=${ownedGoods && ownedGoods.classList.contains("is-sold")} 价签="${shopTagText(ownedTag)}"`);
 
-// 满包时技能置灰（`data-full` + 真 disabled + 写原因）；判据仍是服务端的背包事实。
+// 满包：价签置灰 + 写原因，但**仍可点**（点了弹同一张纸签「背包已满」）；不发请求。
 const fullShop = JSON.parse(JSON.stringify(enteredShop));
 fullShop.run.backpack.slots = fullShop.run.backpack.slots.map(
   (slot, index) => slot || `probe.full.${index}`);
 ui.scriptBoardShow(fullShop);
-const greyed = stockIds.map((id) => faceStock(id)).filter(Boolean);
-check("M7-22n 满包时商店技能**置灰**（`data-full=1`、disabled、写着「背包已满（买不了）」）",
-  greyed.length === stockIds.length
-  && greyed.every((row) => row.getAttribute("data-full") === "1" && row.disabled === true)
-  && greyed[0].textContent.includes("背包已满（买不了）"),
-  `灰了=${greyed.filter((row) => row.disabled).length}/${stockIds.length}`);
+const fullTag = shopTagOf(stockIds[0]);
+scriptMark = calls.length;
+await clickAndWait(fullTag);
+const fullSign = byClass($("view-script-board"), "floating-num")
+  .find((node) => node.classList.contains("is-full")) || null;
+check("M7-22n 满包：价签置灰 + 「背包已满（买不了）」；点它弹同一张纸签「满 · 背包已满」，不发请求",
+  fullTag !== null && fullTag.getAttribute("data-full") === "1"
+  && fullTag.classList.contains("is-full") && fullTag.disabled !== true
+  && shopTagText(fullTag) === "背包已满（买不了）"
+  && fullSign !== null && fullSign.textContent === "背包已满"
+  && purchaseCalls(scriptMark).length === 0,
+  `data-full=${fullTag && fullTag.getAttribute("data-full")} 签="${shopTagText(fullTag)}" `
+    + `纸签="${fullSign && fullSign.textContent}"`);
 ui.scriptBoardShow(enteredShop);
 
+// 点一下立刻买：一条**单件** purchase（不是 settle、不是购物车）；价签立刻回写已售，
+// 请求在飞；回包到了才把账刷成事实（铜钱 / 背包）。
 const buyId = stockIds[0];
 const coinsBeforeBuy = ui.state.script.board.run.coins;
-await clickAndWait(faceStock(buyId));
-const carted = faceStock(buyId) !== null
-  && faceStock(buyId).getAttribute("aria-pressed") === "true"
-  && faceGo().textContent.includes("买 1 件");
+const buyTag = shopTagOf(buyId);
 scriptMark = calls.length;
-await clickAndWait(faceGo());
-settles = settleCalls(scriptMark);
-const lostRow = resultRow("coins_lost");
-const soldRow = byClass($("script-confirm-body"), "script-face-row")
-  .find((row) => row.getAttribute("data-item-id") === buyId) || null;
-check("M7-22o 商店购买 = 一条 settle {purchases:[id]}；扣钱是服务端的数，货架标「已售出（不补货）」",
-  carted && settles.length === 1
-  && JSON.stringify(settles[0].body.purchases) === JSON.stringify([buyId])
-  && dialog().getAttribute("data-dialog") === "result"
-  && lostRow !== null
-  && lostRow.getAttribute("data-coins") === String(enteredShop.catalog[buyId].price)
-  && soldRow !== null && soldRow.getAttribute("data-sold") === "1"
-  && soldRow.textContent.includes("已售出（不补货）"),
-  `carted=${carted} 扣钱="${lostRow && lostRow.textContent}"`);
-await clickAndWait(confirmButtons()[0]);
-check("M7-22p 商店买完回棋盘：铜钱 = 服务端扣完后的数（前端只读 `run.coins`）",
-  ui.state.script.board.run.coins === coinsBeforeBuy - enteredShop.catalog[buyId].price
-  && $("script-loadout-coins").textContent === `铜钱 ${coinsBeforeBuy - enteredShop.catalog[buyId].price}`,
-  `铜钱=${ui.state.script.board.run.coins}`);
+await clickAndWait(buyTag);
+const soldImmediately = shopGoodsOf(buyId).classList.contains("is-sold")
+  && buyTag.disabled === true && shopTagText(buyTag) === "已售"
+  && dialog().hidden === true;
+const boughtLanded = await waitForShop(() => purchaseCalls(scriptMark).length === 1
+  && ui.state.script.board.run.coins === coinsBeforeBuy - skillPrice(buyId));
+const purchase = purchaseCalls(scriptMark)[0] || null;
+check("M7-22o 点一下立刻买：单件 purchase（不弹窗、不进购物车），回包后铜钱 / 背包落地",
+  soldImmediately && boughtLanded && purchase !== null
+  && purchase.body.item === buyId
+  && purchase.body.purchases === undefined && purchase.body.items === undefined
+  && settleCalls(scriptMark).length === 0
+  && ui.state.script.board.pending !== null
+  && ui.state.script.board.run.backpack.slots.includes(buyId)
+  && $("script-hud-coins").textContent === String(coinsBeforeBuy - skillPrice(buyId)),
+  `价签="${shopTagText(buyTag)}" 请求=${purchase && JSON.stringify(purchase.body)} `
+    + `铜钱=${ui.state.script.board.run.coins}`);
+
+// 钱不够：价签抖 + 大号纸签「缺 · 还差 N 文」+ 放大 toast；不发请求。
+const secondId = stockIds.find((id) => id !== buyId) || null;
+const secondTag = secondId ? shopTagOf(secondId) : null;
+const coinsLeft = ui.state.script.board.run.coins;
+const signText = `还差 ${skillPrice(secondId) - coinsLeft} 文`;
+scriptMark = calls.length;
+await clickAndWait(secondTag);
+const shortSign = byClass($("view-script-board"), "floating-num")
+  .find((node) => node.classList.contains("is-short")
+    && !node.classList.contains("is-full")) || null;
+check("M7-22p 钱不够：价签抖 + 大纸签「缺 · 还差 N 文」+ 放大 toast，不发请求",
+  coinsLeft < skillPrice(secondId)
+  && shortSign !== null && shortSign.textContent === signText
+  && purchaseCalls(scriptMark).length === 0
+  && byClass($("script-board-toasts"), "is-big").length >= 1,
+  `铜钱=${coinsLeft} 价=${skillPrice(secondId)} 纸签="${shortSign && shortSign.textContent}"`);
+
+// 收起 · 看地图：摊位移开、地图显形、右下角木牌；点木牌展开（在飞的 FX 挂在 body 上，不清）。
+await clickAndWait($("script-shop-collapse"));
+const collapsed = shopStage().hidden === true
+  && $("script-board-stage").hidden === false
+  && $("script-shop-float") !== null && $("script-shop-float").hidden === false;
+await clickAndWait($("script-shop-float"));
+check("M7-22q 收起 · 看地图 = 藏摊位 + 地图显形 + 留「行商」木牌；点木牌展开",
+  collapsed && shopStage().hidden === false
+  && $("script-board-stage").hidden === true
+  && $("script-shop-float").hidden === true,
+  `收起=${collapsed} 摊位=${shopStage().hidden} 木牌=${$("script-shop-float").hidden}`);
+
+// 收摊：先等购买队列清空，再发一条 settle {purchases: []}；回包到了直接回地图、不弹结果窗。
+scriptMark = calls.length;
+await clickAndWait($("script-shop-leave"));
+const leaveSettle = settleCalls(scriptMark);
+check("M7-22r 收摊：一条 settle {purchases: []} → 回地图、节点走完、不弹「结算结果」窗",
+  leaveSettle.length === 1
+  && JSON.stringify(leaveSettle[0].body.purchases) === "[]"
+  && dialog().hidden === true
+  && ui.state.script.board.pending === null
+  && shopStage().hidden === true
+  && $("script-board-stage").hidden === false,
+  `settle=${leaveSettle.length} pending=${ui.state.script.board.pending} `
+    + `摊=${shopStage().hidden} 图=${$("script-board-stage").hidden}`);
 
 // ---- ⑥ 出口：结算即通关（board null ⇒ 回开局页 + 存档 missing）----
 const enteredExit = await enterNode(runA.run_id, "o1");

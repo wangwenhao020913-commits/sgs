@@ -936,13 +936,16 @@ function scriptBoardToastLayer() {
   return layer;
 }
 
-/** 一条纸签提示（原型 `toast(text, {color})`）：2.6s 后自己淡出。 */
-function scriptBoardToast(text, color) {
+/** 一条纸签提示（原型 `toast(text, {color})`）：2.6s 后自己淡出。
+ *
+ *  `big` = 原型 `.toast.is-big` 那一档（商店「钱不够 / 买不了」的放大提示）。
+ */
+function scriptBoardToast(text, color, big) {
   const message = String(text || "");
   if (!message) return null;
   const layer = scriptBoardToastLayer();
   const el = document.createElement("div");
-  el.className = "script-board-toast";
+  el.className = big ? "script-board-toast is-big" : "script-board-toast";
   const dot = document.createElement("i");
   dot.className = "dot";
   dot.style.background = color || "#8a8a82";
@@ -1441,11 +1444,12 @@ function scriptBoardShow(body) {
   if (!state.script.board) return null;
   // 票 06：换局 / 换面 ⇒ 技能浮层先收（旧宿主马上要被重铺，别挂着一层过期的浮层）。
   if (typeof skillTipHide === "function") skillTipHide();
-  if (typeof scriptShopFloatHide === "function") scriptShopFloatHide();
   show("view-script-board");
   scriptBoardRender();
   // 票 22：整备面 / 当前节点的面读同一份棋盘体（`script-loadout.js`；调用时解析）。
   if (typeof scriptLoadoutSync === "function") scriptLoadoutSync();
+  // 剧本商店票 02：摊位收起着（刷新 / 续档）时把「行商」木牌摆回来，展开的那一路则收掉它。
+  if (typeof scriptShopFloatSync === "function") scriptShopFloatSync();
   return state.script.board;
 }
 
@@ -2152,6 +2156,15 @@ function scriptBoardFaceWindowOpen() {
   if (!face) return null;
   if (view && view.hidden) return null;
   if (scriptBoardOtherDialogOpen()) return null;
+  /* 剧本商店票 02：商店是**场景**（`#script-board-shop`），不是窗。别的路径（续档 / 刷新）
+     即便摸到这里也不许给它开一扇空窗——真源是 `pending.spec` 的内层房间。 */
+  const pendingSpec = state.script.board && state.script.board.pending
+    ? state.script.board.pending.spec
+    : null;
+  const innerSpec = pendingSpec && pendingSpec.kind === "unknown"
+    ? (pendingSpec.revealed && pendingSpec.revealed.spec)
+    : pendingSpec;
+  if (innerSpec && innerSpec.kind === "shop") return null;
   if (scriptBoardWindowKind() === "script-face" && face.parentNode === $("script-confirm-body")) {
     return null;
   }

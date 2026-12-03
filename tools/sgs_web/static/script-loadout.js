@@ -89,7 +89,12 @@ function scriptLoadoutState() {
     state.script.loadout = {
       selected: null,
       drag: null,
-      cart: [],
+      // 剧本商店票 02：本趟买过的东西（显示用）/ 摊位收起着 / 在飞（已点未回包）的铜钱。
+      shopBought: [],
+      shopCollapsed: false,
+      shopPendingCoins: 0,
+      shopPendingSkills: 0,
+      shopPendingRelics: 0,
       flow: null,
       revealOpen: false,
       // M8 票 09 / 票 37：转化台的本地态。`convertPicks` = 3 个槽里的三条（照原型从背包
@@ -106,7 +111,11 @@ function scriptLoadoutResetNodeState() {
   const loot = scriptLoadoutState();
   loot.selected = null;
   loot.drag = null;
-  loot.cart = [];
+  loot.shopBought = [];
+  loot.shopCollapsed = false;
+  loot.shopPendingCoins = 0;
+  loot.shopPendingSkills = 0;
+  loot.shopPendingRelics = 0;
   loot.flow = null;
   loot.revealOpen = false;
   loot.convertPicks = [];
@@ -985,104 +994,512 @@ function scriptFaceRenderEvent(spec, options) {
   return null;
 }
 
-/** 画商店面：6 技能 + 2 遗物（已拥有的**不出现**、满包的技能置灰、售完不补货）。
+/* ------------------------------------------------------ 商店摊位（票 02 · 2026-12-03） */
+
+/** 商店的单件购买队列：**串行**发（每件带回包后的新 revision），但 UI 不 await 它。
  *
- * 价格是服务端 `catalog[id].price` 那个数；库存里不足 6 / 2 时"有几张给几张"（服务端事实）。
+ * 用户 2026-12-03：「每次购买之间不互相阻断（不要购买一次后，等待动画播完才能买下一次，
+ * 关闭这个界面时，在飞的动效也不要清除，等他们自行播放完毕自己清除）」。故这里只有一条
+ * 请求链，没有 `shopBusy` 闸；动效与请求各自独立（FX 层挂在 `document.body` 上）。
  */
-function scriptFaceRenderShop(spec) {
-  const parts = scriptFaceClear();
-  const room = scriptLoadoutInnerRoom();
-  const stock = (spec && spec.stock) || { skills: [], relics: [] };
+let SCRIPT_SHOP_BUY_CHAIN = Promise.resolve();
+
+/** 商店货架卡的可见性观察器宿主（重铺前要摘掉上一批）。 */
+let SCRIPT_SHOP_FX_HOSTS = [];
+
+/** 这一趟买过的东西（**显示用**：售罄章 / 货单划线；「收摊」结果窗也读它）。
+ *
+ * 服务端没有"售罄"字段：买到的技能 / 遗物必然变成「已拥有」，而商店库存本来就筛掉已拥有
+ * ⇒ 货架上有"已拥有"的件只可能是这一趟买的（用户 2026-12-03：不提示已拥有，按售罄画）。
+ */
+function scriptShopBought() {
   const loot = scriptLoadoutState();
-  const title = $("script-face-title");
-  if (title) title.textContent = (room && room.name) || "商店";
-  const meta = $("script-face-meta");
-  if (meta) meta.textContent = "商店 · 售完即空、不补货";
-  const text = $("script-face-text");
-  if (text) {
-    text.hidden = false;
-    text.textContent = "每次 6 技能 + 2 遗物；已拥有的不卖，背包满了技能买不了。";
+  if (!Array.isArray(loot.shopBought)) loot.shopBought = [];
+  return loot.shopBought;
+}
+
+/** 在飞（已点、还没回包）的铜钱合计：显示判据用"服务端铜钱 − 在飞"。 */
+function scriptShopPendingCoins(amount) {
+  const loot = scriptLoadoutState();
+  if (typeof amount === "number") loot.shopPendingCoins = Math.max(0, amount);
+  return Number(loot.shopPendingCoins) || 0;
+}
+
+/** 现在"还能花"的铜钱：服务端数 − 在飞（连续点时后面的请求不会越界）。 */
+function scriptShopCoinsLeft() {
+  const run = scriptLoadoutRun() || {};
+  return Math.max(0, (Number(run.coins) || 0) - scriptShopPendingCoins());
+}
+
+/** 背包还装得下吗：服务端空格数 − **在飞**的技能件数（连续点时不会把最后几格点爆）。 */
+function scriptShopBackpackFull() {
+  const loot = scriptLoadoutState();
+  const free = scriptLoadoutSlots().filter((slot) => !slot).length;
+  return free - (Number(loot.shopPendingSkills) || 0) <= 0;
+}
+
+/** 遗物栏还装得下吗（同上：未回包的遗物也算已占）。 */
+function scriptShopRelicFull() {
+  const loot = scriptLoadoutState();
+  const left = SCRIPT_RELIC_SLOTS - scriptLoadoutRelics().length;
+  return left - (Number(loot.shopPendingRelics) || 0) <= 0;
+}
+
+/** 一件东西是不是已经卖了（服务端已拥有，或本趟刚点过、回包还在路上）。 */
+function scriptShopIsSold(itemId, kind) {
+  const owned = kind === "relic" ? scriptOwnsRelic(itemId) : scriptOwnsSkill(itemId);
+  return owned || scriptShopBought().indexOf(itemId) >= 0;
+}
+
+/** 一件东西此刻的显示态：`{row, price, sold, blocked, poor, label}`。
+ *
+ * 判据只读服务端：已拥有读 `run`，满包 / 满栏读棋盘体，钱够不够 = `run.coins − 在飞`
+ * 与目录价比较（不做价格乘法）。
+ */
+function scriptShopItemState(itemId, kind) {
+  const row = scriptItemRow(itemId);
+  const sold = scriptShopIsSold(itemId, kind);
+  const blocked = !sold && (kind === "skill" ? scriptShopBackpackFull() : scriptShopRelicFull());
+  const price = row.price;
+  const poor = !sold && !blocked && price !== null && price > scriptShopCoinsLeft();
+  const label = sold
+    ? "已售"
+    : blocked
+      ? (kind === "skill" ? "背包已满（买不了）" : "遗物栏已满（买不了）")
+      : "购入";
+  return { row, price, sold, blocked, poor, label };
+}
+
+/** 商店场景的收放：**与地图互斥**（原型 `mapStage.hidden = true`）。 */
+function scriptShopSceneShow() {
+  const stage = $("script-board-shop");
+  const map = $("script-board-stage");
+  if (stage) stage.hidden = false;
+  if (map) map.hidden = true;
+  return stage;
+}
+
+/** 收掉摊位、把地图放回来。`render:false` = 调用方紧接着会 `scriptBoardShow`（别画两遍）。 */
+function scriptShopSceneHide(options) {
+  const stage = $("script-board-shop");
+  const map = $("script-board-stage");
+  const wasOpen = Boolean(stage && stage.hidden === false);
+  if (stage) stage.hidden = true;
+  if (typeof scriptShopFloatHide === "function") scriptShopFloatHide();
+  if (map && map.hidden) {
+    map.hidden = false;
+    if (wasOpen && (!options || options.render !== false)
+      && typeof scriptBoardRender === "function") {
+      // 地图隐藏期间 clientWidth 是 0：必须显形之后重画一次，纸的几何才不是 0。
+      scriptBoardRender();
+    }
   }
-  const full = scriptBackpackFull();
-  const relicFull = scriptRelicFull();
-  /* 2026-12-02：摊位场景（篷檐 / 招牌 / 灯笼 / 货架 / 柜台），货架格就是原来那批
-     `.script-face-row`（判据与烟测都不动），这里只换外框与排布。 */
-  const scene = scriptNode("div", "script-shop-scene");
-  scene.appendChild(scriptNode("span", "shop-awning"));
-  scene.appendChild(scriptNode("span", "shop-sign", "行商 · 篷车"));
-  scene.appendChild(scriptNode("span", "shop-lantern", ""));
-  scene.appendChild(scriptNode("span", "shop-lantern right", ""));
-  const shelf = scriptNode("div", "script-shop-shelf");
-  scene.appendChild(shelf);
-  const counter = scriptNode("div", "shop-counter");
-  scene.appendChild(counter);
-  if (parts.list) parts.list.appendChild(scene);
-  const addItem = (itemId, kind, blocked, why) => {
-    const row = scriptItemRow(itemId);
-    // 已拥有：**不出现**在货架上（票 22 的原话：已拥有不出现）。
-    if (kind === "relic" ? scriptOwnsRelic(itemId) : scriptOwnsSkill(itemId)) return;
-    if (!parts.list) return;
-    const inCart = loot.cart.indexOf(itemId) >= 0;
-    const button = scriptDataButton("script-face-row", {
-      "data-item-id": itemId,
-      // 票 06：货架行是浮层宿主（`data-skill` 只加属性，标签 / `data-item-id` 不动）。
-      "data-skill": itemId,
-      "data-kind": row.kind,
-      "data-price": row.price === null ? "" : row.price,
-      "data-full": blocked ? "1" : "0",
-    }, "");
-    button.appendChild(scriptNode("span", "script-face-item", row.name));
-    button.appendChild(scriptNode("span", "script-face-note", SCRIPT_ITEM_KIND_LABELS[row.kind] || ""));
-    if (scriptPriceText(row)) button.appendChild(scriptNode("span", "script-face-price", scriptPriceText(row)));
-    if (blocked && why) button.appendChild(scriptNode("span", "script-face-note", why));
-    if (blocked) button.disabled = true; // 满包 / 遗物栏满：**置灰**（点不动，不是点了没用）
-    if (inCart) button.classList.add("on");
-    button.setAttribute("aria-pressed", inCart ? "true" : "false");
-    button.addEventListener("click", () => scriptFaceToggleCart(itemId));
-    shelf.appendChild(button);
-  };
-  for (const skillId of stock.skills || []) {
-    addItem(skillId, "skill", full, full ? "背包已满（买不了）" : "");
-  }
-  for (const relicId of stock.relics || []) {
-    addItem(relicId, "relic", relicFull, relicFull ? "遗物栏已满（买不了）" : "");
-  }
-  if (!shelf.children.length) {
-    shelf.appendChild(scriptNode("div", "script-face-row", "货架上没有可卖的东西。"));
-  }
-  if (!stock.relics || !stock.relics.length) {
-    scene.appendChild(scriptNode(
-      "div", "script-face-note", "这次没有遗物可卖（价值表的遗物段还是空的）。"));
-  }
-  /* 柜台读数：货担件数 + 目录价之和（**只做汇总**，不乘不折算；真扣钱在结算）。 */
-  const cartTotal = loot.cart.reduce(
-    (sum, itemId) => sum + (Number(scriptItemRow(itemId).price) || 0), 0,
-  );
-  counter.textContent = loot.cart.length
-    ? `货担：${loot.cart.length} 件 · 合计 ${cartTotal} 文（结算时由服务端扣钱）`
-    : "货担是空的 · 点货架上的卡进货，结算时才扣钱";
-  if (parts.actions) {
-    const go = scriptDataButton("primary", {}, "");
-    go.textContent = loot.cart.length ? `结算（买 ${loot.cart.length} 件）` : "结算（不买，离开）";
-    go.addEventListener("click", () => scriptFaceSettleShop());
-    parts.actions.appendChild(go);
-    /* 2026-12-02：商店是可收放弹窗——收起来只留角落一枚「行商」木牌，方便看地图。 */
-    const collapse = scriptDataButton("ghost", {}, "收起 · 看地图");
-    collapse.id = "script-shop-collapse";
-    collapse.addEventListener("click", () => scriptShopCollapse());
-    parts.actions.appendChild(collapse);
+  return wasOpen;
+}
+
+/* ---- DOM 小工具（只认 children / classList：烟测垫片没有 querySelectorAll） ---- */
+
+function scriptShopFind(node, predicate) {
+  for (const child of Array.from((node && node.children) || [])) {
+    if (predicate(child)) return child;
   }
   return null;
 }
 
-/* ---------------------------------------------------- 商店可收放（2026-12-02） */
+function scriptShopHasClass(node, name) {
+  return Boolean(node && node.classList && node.classList.contains(name));
+}
+
+function scriptShopTagOf(goods) {
+  return scriptShopFind(goods, (child) => scriptShopHasClass(child, "price-tag"));
+}
+
+function scriptShopCardOf(goods) {
+  return scriptShopFind(goods, (child) => scriptShopHasClass(child, "skill-card"));
+}
+
+function scriptShopBodyOf(goods) {
+  return scriptShopFind(goods, (child) => scriptShopHasClass(child, "rg-body"));
+}
+
+/** 顶栏铜钱牌（`[data-res="coins"]`）：铜钱飞行的落点（垫片没有属性选择器，按 children 走）。 */
+function scriptShopCoinTarget() {
+  const resbar = $("script-board-resbar");
+  const queue = Array.from((resbar && resbar.children) || []);
+  while (queue.length) {
+    const el = queue.shift();
+    if (el.getAttribute && el.getAttribute("data-res") === "coins") return el;
+    if (el.children) queue.push(...Array.from(el.children));
+  }
+  return $("script-hud-coins");
+}
+
+/** 遗物图标（照原型 `proto.js:ICON_PATHS.relic` + `svg()`：64 viewBox / 3.2 笔画 / 圆头圆角）。 */
+const SCRIPT_SHOP_RELIC_ICON = '<svg class="icon" viewBox="0 0 64 64" fill="none"'
+  + ' stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"'
+  + ' aria-hidden="true"><path d="M12 3l4 3h8l4-3v18H12z" /><path d="M12 8h16" />'
+  + '<circle cx="20" cy="14" r="2.2" /></svg>';
+
+/** 飘字（原型 `floatNumber`）：容器是棋盘画布，坐标相对画布左上。 */
+function scriptShopFloatNumber(rect, text, cls, ttl) {
+  const canvas = $("view-script-board");
+  if (!canvas || !rect || typeof canvas.getBoundingClientRect !== "function") return null;
+  const canvasRect = canvas.getBoundingClientRect();
+  const el = document.createElement("div");
+  el.className = `floating-num ${cls || ""}`;
+  el.textContent = String(text);
+  el.style.left = `${rect.left - canvasRect.left + rect.width / 2}px`;
+  el.style.top = `${rect.top - canvasRect.top}px`;
+  canvas.appendChild(el);
+  window.setTimeout(() => {
+    if (el.parentNode) el.parentNode.removeChild(el);
+  }, ttl || 1300);
+  return el;
+}
+
+/** 价签抖一下（原型 `.price-tag.shake`）。 */
+function scriptShopShake(el) {
+  if (!el || !el.classList) return null;
+  el.classList.remove("shake");
+  void el.offsetWidth;
+  el.classList.add("shake");
+  window.setTimeout(() => el.classList.remove("shake"), 420);
+  return el;
+}
+
+/** 「买不了」的大号纸签：缺 X 文 / 满包共用同一张（印章那一格由 `.is-full` 换成「满」）。 */
+function scriptShopShortfall(tag, text, isFull) {
+  const rect = tag && typeof tag.getBoundingClientRect === "function"
+    ? tag.getBoundingClientRect()
+    : null;
+  return scriptShopFloatNumber(
+    rect, text, `is-minus is-short${isFull ? " is-full" : ""}`, 2100,
+  );
+}
+
+/** 放大档 toast（原型 `.toast.is-big`）。 */
+function scriptShopToast(text, color, big) {
+  if (typeof scriptBoardToast === "function") return scriptBoardToast(text, color, big);
+  return null;
+}
+
+/* ---- 货架 / 货单的铺与同步 ---- */
+
+function scriptShopTagNode(itemId, index, kind, state) {
+  const tag = scriptDataButton("price-tag", {
+    "data-buy": index,
+    "data-item-id": itemId,
+    "data-kind": kind,
+    "data-price": state.price === null ? "" : state.price,
+    "data-full": state.blocked ? "1" : "0",
+  }, "");
+  if (kind === "skill") tag.appendChild(scriptNode("i", "", "铜钱"));
+  tag.appendChild(scriptNode("b", "", state.price === null ? "" : String(state.price)));
+  tag.appendChild(scriptNode("em", "", state.label));
+  if (state.sold) {
+    tag.disabled = true;
+    tag.classList.add("is-bought");
+  }
+  if (state.blocked) tag.classList.add("is-full");
+  if (state.poor) tag.classList.add("is-poor");
+  if (!state.sold) {
+    tag.addEventListener("click", () => {
+      const goods = tag.parentNode;
+      scriptShopBuy(itemId, kind, goods);
+    });
+  }
+  return tag;
+}
+
+function scriptShopGoodsNode(itemId, index) {
+  const state = scriptShopItemState(itemId, "skill");
+  const goods = scriptNode("div", "goods", "");
+  goods.setAttribute("data-goods", String(index));
+  goods.setAttribute("data-item-id", itemId);
+  goods.setAttribute("data-kind", "skill");
+  if (state.sold) goods.classList.add("is-sold");
+  /* 卡面走唯一那份 `skill-card.js:skillCardPaint`（与价值表 / 三选一 / 背包同一张）。 */
+  const card = scriptDataButton("skill-card", {
+    "data-skill": itemId,
+    "data-item-id": itemId,
+    "data-kind": "skill",
+    "data-price": state.price === null ? "" : state.price,
+  }, "");
+  skillCardPaint(card, state.row, { kind: "skill" });
+  if (!state.sold) card.addEventListener("click", () => scriptShopBuy(itemId, "skill", goods));
+  goods.appendChild(card);
+  goods.appendChild(scriptShopTagNode(itemId, index, "skill", state));
+  goods.appendChild(scriptNode("div", "sold-stamp", "售罄"));
+  return goods;
+}
+
+function scriptShopRelicNode(itemId, index) {
+  const state = scriptShopItemState(itemId, "relic");
+  const goods = scriptNode("div", "relic-good", "");
+  goods.setAttribute("data-goods", String(index));
+  goods.setAttribute("data-item-id", itemId);
+  goods.setAttribute("data-kind", "relic");
+  if (state.sold) goods.classList.add("is-sold");
+  const icon = scriptNode("span", "rg-ico", "");
+  icon.innerHTML = SCRIPT_SHOP_RELIC_ICON;
+  goods.appendChild(icon);
+  const body = scriptNode("span", "rg-body", "");
+  body.appendChild(scriptNode("b", "", state.row.name));
+  body.appendChild(scriptNode("span", "", state.sold ? "已售" : "遗物 · 每战开局生效"));
+  goods.appendChild(body);
+  goods.appendChild(scriptShopTagNode(itemId, index, "relic", state));
+  goods.appendChild(scriptNode("div", "sold-stamp", "售罄"));
+  return goods;
+}
+
+/** 「今日货单」：技能逐行（名字 + 已售 + 价）。脚注两句都去掉（用户 2026-12-03）。 */
+function scriptShopRenderReceipt(skills) {
+  const list = $("script-shop-receipt-list");
+  if (!list) return null;
+  list.innerHTML = "";
+  for (const itemId of skills || []) {
+    const state = scriptShopItemState(itemId, "skill");
+    const row = scriptNode("div", "receipt-row", "");
+    row.setAttribute("data-item-id", itemId);
+    if (state.sold) row.classList.add("is-sold");
+    const name = scriptNode("span", "r-name", state.row.name);
+    if (state.sold) name.appendChild(scriptNode("span", "r-own", "已售"));
+    row.appendChild(name);
+    row.appendChild(scriptNode(
+      "span", "r-price", state.price === null ? "" : `${state.price} 文`,
+    ));
+    list.appendChild(row);
+  }
+  return list;
+}
+
+/** 按当前棋盘体重铺状态（**不重建节点**：在飞的铜钱 / 彗星还指着这些元素）。 */
+function scriptShopSyncStates() {
+  for (const shelf of [$("script-shop-shelf"), $("script-shop-relic-shelf")]) {
+    if (!shelf) continue;
+    for (const goods of Array.from(shelf.children || [])) {
+      const itemId = goods.getAttribute && goods.getAttribute("data-item-id");
+      const kind = goods.getAttribute && goods.getAttribute("data-kind");
+      if (!itemId || (kind !== "skill" && kind !== "relic")) continue;
+      const state = scriptShopItemState(itemId, kind);
+      goods.classList.toggle("is-sold", state.sold);
+      const tag = scriptShopTagOf(goods);
+      if (tag) {
+        tag.classList.toggle("is-bought", state.sold);
+        tag.classList.toggle("is-full", state.blocked);
+        tag.classList.toggle("is-poor", state.poor);
+        tag.setAttribute("data-full", state.blocked ? "1" : "0");
+        tag.disabled = state.sold;
+        const em = scriptShopFind(tag, (child) => String(child.tagName || "").toLowerCase() === "em");
+        if (em) em.textContent = state.label;
+      }
+      if (kind === "relic") {
+        const body = scriptShopBodyOf(goods);
+        const note = body
+          ? scriptShopFind(body, (child) => String(child.tagName || "").toLowerCase() === "span")
+          : null;
+        if (note) note.textContent = state.sold ? "已售" : "遗物 · 每战开局生效";
+      }
+    }
+  }
+  const shelf = $("script-shop-shelf");
+  const skills = Array.from((shelf && shelf.children) || [])
+    .map((goods) => goods.getAttribute && goods.getAttribute("data-item-id"))
+    .filter(Boolean);
+  scriptShopRenderReceipt(skills);
+  const purse = $("script-shop-purse-val");
+  if (purse) purse.textContent = String(scriptShopCoinsLeft());
+  const coins = $("script-hud-coins");
+  if (coins) coins.textContent = String(scriptShopCoinsLeft());
+  return null;
+}
+
+/** 铺整座摊位：动态只有货架 / 遗物两排 / 货单 / 钱袋；装饰都在 `index.html` 里。 */
+function scriptShopSceneRender(spec) {
+  const stage = $("script-board-shop");
+  const shelf = $("script-shop-shelf");
+  const relicShelf = $("script-shop-relic-shelf");
+  if (!stage || !shelf || !relicShelf) return null;
+  const loot = scriptLoadoutState();
+  const room = scriptLoadoutInnerRoom() || {};
+  const stock = (spec && spec.stock) || { skills: [], relics: [] };
+  const skills = (stock.skills || []).slice();
+  const relics = (stock.relics || []).slice();
+  for (const host of SCRIPT_SHOP_FX_HOSTS) skillCardUnmountFx(host);
+  SCRIPT_SHOP_FX_HOSTS = [];
+  shelf.innerHTML = "";
+  relicShelf.innerHTML = "";
+  skills.forEach((itemId, index) => {
+    const goods = scriptShopGoodsNode(itemId, index);
+    shelf.appendChild(goods);
+    SCRIPT_SHOP_FX_HOSTS.push(goods);
+    skillCardMountFx(goods, null);
+  });
+  relics.forEach((itemId, index) => {
+    relicShelf.appendChild(scriptShopRelicNode(itemId, index));
+  });
+  const skillCount = $("script-shop-shelf-count");
+  if (skillCount) skillCount.textContent = `${skills.length} 件 · 售完不补`;
+  const relicCount = $("script-shop-relic-count");
+  if (relicCount) relicCount.textContent = `${relics.length} 件 · 每战开局生效`;
+  const hint = $("script-shop-hint");
+  if (hint) hint.textContent = String(room.text || "");
+  // 招牌固定「行商 · 篷车」（用户 2026-12-03 Q2），静态节点已在 index.html 里。
+  scriptShopSyncStates();
+  if (loot.shopCollapsed) {
+    stage.hidden = true;
+    const map = $("script-board-stage");
+    if (map) map.hidden = false;
+    scriptShopFloatShow();
+  } else {
+    scriptShopSceneShow();
+    scriptShopFloatHide();
+  }
+  return stage;
+}
+
+/* ---- 购买（点一下立刻买；请求串行、动效不互阻） ---- */
+
+function scriptShopEnqueue(itemId, kind, price) {
+  const board = scriptLoadoutBoard();
+  const runId = (board && board.run_id) || state.script.runId;
+  if (!runId) return SCRIPT_SHOP_BUY_CHAIN;
+  const dropPending = () => {
+    const loot = scriptLoadoutState();
+    if (kind === "skill") loot.shopPendingSkills = Math.max(0, loot.shopPendingSkills - 1);
+    else loot.shopPendingRelics = Math.max(0, loot.shopPendingRelics - 1);
+    scriptShopPendingCoins(Math.max(0, scriptShopPendingCoins() - price));
+  };
+  SCRIPT_SHOP_BUY_CHAIN = SCRIPT_SHOP_BUY_CHAIN
+    .catch(() => null)
+    .then(() => {
+      const current = scriptLoadoutBoard();
+      if (!current) return null;
+      return post(`/api/script-runs/${encodeURIComponent(runId)}/purchase`, {
+        expected_revision: current.revision,
+        item: itemId,
+      });
+    })
+    .then((body) => {
+      if (body && body.board) {
+        state.script.board = body.board;
+        if (body.save && typeof scriptApplySave === "function") scriptApplySave(body.save);
+        dropPending();
+        scriptShopSyncStates();
+      }
+      return body;
+    })
+    .catch((error) => {
+      const bought = scriptShopBought();
+      const at = bought.indexOf(itemId);
+      if (at >= 0) bought.splice(at, 1);
+      dropPending();
+      const payload = (error && error.body) || {};
+      const reason = payload.reason || payload.error || (error && error.message)
+        || "购买没落地";
+      scriptShopToast(`购买没落地：${reason}`, "#a3311f", true);
+      scriptShopSyncStates();
+      // 409 / 旧棋盘：重取一次（下一件要按新 revision 发）。
+      if (typeof scriptBoardRefresh === "function") scriptBoardRefresh();
+      return null;
+    });
+  return SCRIPT_SHOP_BUY_CHAIN;
+}
+
+/** 点价签 / 卡片：本地只做显示判据；**动效立刻起、请求排进串行队列**（不等动画、不设闸）。 */
+function scriptShopBuy(itemId, kind, goods) {
+  const board = scriptLoadoutBoard();
+  const loot = scriptLoadoutState();
+  if (!board || !board.pending) return null;
+  const state = scriptShopItemState(itemId, kind);
+  const tag = scriptShopTagOf(goods);
+  const row = state.row;
+  if (row.price === null || state.sold) return null;
+  if (state.blocked) {
+    if (window.SgsShopSfx && window.SgsShopSfx.denied) window.SgsShopSfx.denied();
+    scriptShopShortfall(tag, kind === "skill" ? "背包已满" : "遗物栏已满", true);
+    return null;
+  }
+  const left = scriptShopCoinsLeft();
+  if (state.poor || row.price > left) {
+    const gap = Math.max(1, row.price - left);
+    scriptShopShake(tag);
+    if (window.SgsShopSfx && window.SgsShopSfx.denied) window.SgsShopSfx.denied();
+    scriptShopShortfall(tag, `还差 ${gap} 文`, false);
+    scriptShopToast(`铜钱不足 · 还差 ${gap} 文`, "#a3311f", true);
+    return null;
+  }
+  // 立刻记成"已售"并起铜钱 / 彗星（原型 `buySkill` 的观感）；回包只负责把账刷成事实。
+  scriptShopBought().push(itemId);
+  scriptShopPendingCoins(scriptShopPendingCoins() + row.price);
+  if (kind === "skill") loot.shopPendingSkills = (Number(loot.shopPendingSkills) || 0) + 1;
+  else loot.shopPendingRelics = (Number(loot.shopPendingRelics) || 0) + 1;
+  const tagRect = tag && typeof tag.getBoundingClientRect === "function"
+    ? tag.getBoundingClientRect()
+    : null;
+  const target = scriptShopCoinTarget();
+  if (window.SgsShopSfx && window.SgsShopSfx.tick) window.SgsShopSfx.tick();
+  if (typeof SgsStreak !== "undefined" && SgsStreak && SgsStreak.flyCoins) {
+    SgsStreak.flyCoins(tag, row.price, {
+      to: target,
+      onLand: () => {
+        if (target && target.classList) {
+          target.classList.add("is-landed");
+          window.setTimeout(() => target.classList.remove("is-landed"), 600);
+        }
+        scriptShopFloatNumber(tagRect, `−${row.price}`, "is-minus", 1200);
+      },
+    });
+  }
+  if (window.SgsShopSfx && window.SgsShopSfx.coin) window.SgsShopSfx.coin(3);
+  if (typeof SgsComet !== "undefined" && SgsComet) {
+    const source = kind === "skill" ? scriptShopCardOf(goods) : tag;
+    const to = kind === "skill" ? scriptStreakTarget() : $("script-hud-relic-grid");
+    const done = () => {
+      if (window.SgsShopSfx && window.SgsShopSfx.bag) window.SgsShopSfx.bag();
+      if (window.SgsShopSfx && window.SgsShopSfx.chime) window.SgsShopSfx.chime();
+      if (typeof scriptHudRender === "function") scriptHudRender();
+      if (kind === "skill") {
+        const run = scriptLoadoutRun() || {};
+        const slots = (run.backpack && run.backpack.slots) || [];
+        const at = slots.indexOf(itemId);
+        scriptShopToast(
+          `已收入背包 · ${row.name}${at >= 0 ? `（第 ${at + 1} 格）` : ""}`,
+          "#c19a52",
+        );
+      } else {
+        scriptShopToast(`遗物入手 · ${row.name}`, "#b8892f");
+      }
+    };
+    if (source) {
+      // 遗物**不传 row**：`SgsComet` 的残影卡是技能卡（没有名字的 row 会画一张空卡）；
+      // 原型给遗物那一束的就是纯金色流光 `#e0b45a`。
+      SgsComet.fly(source, to, {
+        row: kind === "skill" ? row : null,
+        color: kind === "relic" ? "#e0b45a" : undefined,
+        onDone: done,
+      });
+    }
+  }
+  scriptShopSyncStates();
+  // 兜底：光辉回调没能跑（没有 rAF / 中途换页）时，右栏也要在 1.4s 内刷成服务端的事实。
+  window.setTimeout(() => {
+    if (typeof scriptHudRender === "function") scriptHudRender();
+  }, 1400);
+  scriptShopEnqueue(itemId, kind, row.price);
+  return null;
+}
+
+/* ---- 收起 / 展开 / 收摊 ---- */
 
 /** 收起来时留的那枚「行商」木牌（挂在棋盘右下角，点一下把商店重新铺开）。 */
 function scriptShopFloatShow() {
   const view = $("view-script-board");
   if (!view) return null;
   let el = $("script-shop-float");
-  if (!el) {
+  // 烟测垫片的 `getElementById` 对**没建过**的 id 会造一个空 div 兜底 ⇒ 这里必须按标签认，
+  // 否则木牌永远不建（真浏览器里 `$()` 返回 null，这条判断两种宿主都成立）。
+  if (!el || String(el.tagName || "").toUpperCase() !== "BUTTON") {
     el = document.createElement("button");
     el.type = "button";
     el.id = "script-shop-float";
@@ -1102,17 +1519,58 @@ function scriptShopFloatHide() {
   return null;
 }
 
-/** 收起商店：关窗（两块内容回寄存格）+ 留木牌。 */
+/** 棋盘重画 / 刷新之后：摊位收起着就把木牌摆回来。 */
+function scriptShopFloatSync() {
+  const stage = $("script-board-shop");
+  const spec = scriptFlowSpec();
+  const shopOpen = Boolean(spec && spec.kind === "shop" && stage && stage.hidden === false);
+  if (shopOpen) return scriptShopFloatHide();
+  if (spec && spec.kind === "shop" && stage && stage.hidden) return scriptShopFloatShow();
+  return scriptShopFloatHide();
+}
+
+/** 收起商店：摊位藏起来（DOM 不销毁、在飞的动效不清）、地图显形、留木牌。 */
 function scriptShopCollapse() {
-  if (typeof scriptBoardWindowClose === "function") scriptBoardWindowClose();
+  const loot = scriptLoadoutState();
+  loot.shopCollapsed = true;
+  if (window.SgsShopSfx && window.SgsShopSfx.paper) window.SgsShopSfx.paper();
+  scriptShopSceneHide();
   return scriptShopFloatShow();
 }
 
-/** 展开商店：收起木牌，再走「当前节点的面」那扇唯一的窗。 */
+/** 展开商店：收木牌 → 显形摊位 → 按当前棋盘体重铺（钱袋 / 已售 / 满包都是最新）。 */
 function scriptShopExpand() {
+  const loot = scriptLoadoutState();
+  loot.shopCollapsed = false;
   scriptShopFloatHide();
-  if (typeof scriptBoardFaceWindowOpen === "function") return scriptBoardFaceWindowOpen();
-  return null;
+  const spec = scriptFlowSpec();
+  if (!spec || spec.kind !== "shop") return null;
+  if (window.SgsShopSfx && window.SgsShopSfx.paper) window.SgsShopSfx.paper();
+  return scriptShopSceneRender(spec);
+}
+
+/** 收摊离开：**先等购买队列清空**（每件都落了账），再走既有 settle（空 purchases）。
+ *
+ * 回包到了由 `scriptSettleSubmit` 的 shop 分支直接回地图；整轮真的走完才落回结果窗。
+ */
+function scriptShopLeave() {
+  const loot = scriptLoadoutState();
+  SCRIPT_SHOP_BUY_CHAIN = SCRIPT_SHOP_BUY_CHAIN.catch(() => null).then(() => {
+    const board = scriptLoadoutBoard();
+    if (!board || !board.pending) return null;
+    if (window.SgsShopSfx && window.SgsShopSfx.paper) window.SgsShopSfx.paper();
+    loot.flow = {
+      kind: "shop",
+      spec: scriptFlowSpec(),
+      // 收摊**不再买**任何东西：purchases 必须是空的（每件都已在点击时落账）。
+      purchases: [],
+      // 本趟买过的东西只给结果窗的货架划线用（`scriptSettleSoldShelf` 读它）。
+      bought: scriptShopBought().slice(),
+      catalog: scriptLoadoutCatalog(),
+    };
+    return scriptSettleSubmit(loot.flow);
+  });
+  return SCRIPT_SHOP_BUY_CHAIN;
 }
 
 /** 问号房：揭晓了哪个内层房间（进入即揭晓、结果已进档 ⇒ 重进/刷新都是同一行）。 */
@@ -1668,6 +2126,7 @@ function scriptFaceRender() {
   // 这里再收一次是为了"面的行被原地重画"那条路——收是幂等的）。
   if (typeof skillTipHide === "function") skillTipHide();
   if (!spec) {
+    scriptShopSceneHide();
     face.hidden = true;
     face.removeAttribute("data-face");
     scriptFaceClear();
@@ -1679,13 +2138,24 @@ function scriptFaceRender() {
   }
   const loot = scriptLoadoutState();
   const innerKind = scriptFlowKind(spec);
+  /* 剧本商店票 02：商店是**场景**，不是窗——左区整屏摊位 + 右栏常驻（右侧战备栏不动）。
+     `pending` 是一个揭晓前的问号房时先走揭晓面；揭晓之后按内层走。 */
+  const shopScene = innerKind === "shop" && !(spec.kind === "unknown" && !loot.revealOpen);
+  if (shopScene) {
+    if (typeof scriptBoardWindowClose === "function") scriptBoardWindowClose();
+    face.hidden = true;
+    face.removeAttribute("data-face");
+    scriptFaceClear();
+    scriptShopSceneRender(scriptFlowSpec(spec));
+    return null;
+  }
+  scriptShopSceneHide();
   face.hidden = false;
   face.setAttribute("data-face", spec.kind === "unknown" && !loot.revealOpen
     ? "reveal"
     : String(innerKind || spec.kind));
   if (spec.kind === "unknown" && !loot.revealOpen) scriptFaceRenderReveal(spec);
   else if (innerKind === "event") scriptFaceRenderEvent(scriptFlowSpec(spec));
-  else if (innerKind === "shop") scriptFaceRenderShop(scriptFlowSpec(spec));
   else if (innerKind === "convert") scriptFaceRenderConvert(scriptFlowSpec(spec));
   else if (innerKind === "battle") scriptFaceRenderBattle(scriptFlowSpec(spec));
   else if (innerKind === "pick") scriptFaceRenderPick(scriptFlowSpec(spec));
@@ -1734,30 +2204,6 @@ function scriptFaceChooseEvent(index) {
     catalog: scriptLoadoutCatalog(),
   };
   return scriptSettleSubmit(flow.flow);
-}
-
-/** 货架上点一件 = 收进 / 移出购物车（置灰的件是 `disabled`，根本进不来）。 */
-function scriptFaceToggleCart(itemId) {
-  const loot = scriptLoadoutState();
-  const at = loot.cart.indexOf(itemId);
-  if (at >= 0) loot.cart.splice(at, 1);
-  else loot.cart.push(itemId);
-  const spec = scriptFlowSpec();
-  if (spec && spec.kind === "shop") scriptFaceRenderShop(spec);
-  else scriptFaceRender();
-  return { itemId, cart: loot.cart.slice() };
-}
-
-/** 商店结算：`POST …/settle {purchases}`（买的每一件都按服务端价格扣钱）。 */
-function scriptFaceSettleShop() {
-  const loot = scriptLoadoutState();
-  loot.flow = {
-    kind: "shop",
-    spec: scriptFlowSpec(),
-    purchases: loot.cart.slice(),
-    catalog: scriptLoadoutCatalog(),
-  };
-  return scriptSettleSubmit(loot.flow);
 }
 
 /* ------------------------------------------------------------ 结算流程（弹窗） */
@@ -2041,7 +2487,7 @@ function scriptSettlePickDialog(flow) {
 /** 入包流光飞向谁（原型 `takeSkillFromRect` 飞 `#bag-btn`，就是右栏底部那只麻布包）。
  *
  * 2026-12-03 之前这里找的是 `[data-res="backpack"]`——画布上根本没有这个元素，于是
- * `flyTo` 每次都在第一行就返回（玩家从来没见过这道光）；第二版退到了「出战技能」那 4 格，
+ * 那道流光每次都在第一行就返回（玩家从来没见过）；第二版退到了「出战技能」那 4 格，
  * 用户否掉：「不应该是飞到右下角背包吗」。现在麻布包在节点进行中也留着（锁住），故这里就是它；
  * 退到出战栏只是兜底（棋盘没开 / 那一块不在 DOM 里）。
  */
@@ -2307,7 +2753,7 @@ function scriptSettleSoldShelf(flow) {
   const stock = (flow && flow.spec && flow.spec.stock) || null;
   if (!stock) return [];
   const rows = [];
-  const bought = (flow.purchases || []).slice();
+  const bought = ((flow.bought || flow.purchases) || []).slice();
   for (const itemId of [...(stock.skills || []), ...(stock.relics || [])]) {
     const sold = bought.indexOf(itemId) >= 0;
     const row = scriptItemRow(itemId, flow.catalog);
@@ -2350,15 +2796,14 @@ function scriptSettleShowResult(body, flow) {
     ? "这一轮结束了（存档已删除）。"
     : `结算完成：铜钱 ${coins}。`;
   const loot = scriptLoadoutState();
-  /* 2026-12-02：商店结算后的铜钱反馈——货担里每一件的目录价之和，从结算正文飞向木牍条的
-     「铜钱」牌（只做表现；真扣钱是服务端这笔 settle 的事实）。 */
-  const cartSpent = flow && flow.kind === "shop"
-    ? (flow.cart || []).reduce(
-      (sum, itemId) => sum + (Number(scriptItemRow(itemId, catalog).price) || 0), 0,
-    )
-    : 0;
   const resetConvert = () => {
     loot.convertPicks = [];
+  };
+  const resetShop = () => {
+    loot.shopBought = [];
+    loot.shopPendingCoins = 0;
+    loot.shopPendingSkills = 0;
+    loot.shopPendingRelics = 0;
   };
   const actions = [];
   if (board) {
@@ -2366,25 +2811,9 @@ function scriptSettleShowResult(body, flow) {
       label: "回棋盘",
       primary: true,
       run: () => {
-        if (cartSpent > 0 && typeof SgsStreak !== "undefined" && SgsStreak) {
-          const target = document.querySelector('[data-res="coins"]');
-          SgsStreak.flyTo({
-            from: $("script-confirm-text"),
-            to: target,
-            color: "#c9a75f",
-            duration: 760,
-            onDone: () => {
-              if (target) {
-                target.classList.add("is-landed");
-                window.setTimeout(() => target.classList.remove("is-landed"), 600);
-              }
-              SgsStreak.toast(`已付 ${cartSpent} 文`);
-            },
-          });
-        }
         scriptCloseConfirm();
         loot.flow = null;
-        loot.cart = [];
+        resetShop();
         resetConvert();
         if (body.save) scriptApplySave(body.save);
         scriptBoardShow(board);
@@ -2398,7 +2827,7 @@ function scriptSettleShowResult(body, flow) {
       run: () => {
         scriptCloseConfirm();
         loot.flow = null;
-        loot.cart = [];
+        resetShop();
         resetConvert();
         state.script.board = null;
         if (body.save) scriptApplySave(body.save);
@@ -2557,6 +2986,23 @@ async function scriptSettleSubmit(flow) {
   // （投入的三条已经在纸面上飞向产物槽）。放弃那一路在上面直接回地图，不经过这里。
   if (target.kind === "convert" && !target.abandon) {
     return scriptConvertFinish(response, target);
+  }
+  /* 剧本商店票 02：收摊 = 完成节点；回包里棋盘体到了就**直接回地图**（原型 `#shop-leave`
+     的 `finishNode → backToMap`），**不**弹「结算结果」窗——买过的铜钱 / 技能在每次点击时
+     已经飞过并落账。只有整轮真的走完（`board` 为空，比如最后一座出口店）才落回既有结果窗：
+     那时没有地图可回，终结的标题 / 原因要有人交给玩家。 */
+  if (target.kind === "shop" && response.board) {
+    const loot = scriptLoadoutState();
+    loot.flow = null;
+    loot.shopBought = [];
+    loot.shopPendingCoins = 0;
+    loot.shopPendingSkills = 0;
+    loot.shopPendingRelics = 0;
+    loot.shopCollapsed = false;
+    // 先收摊位、显形地图，再画棋盘（地图隐藏期间 clientWidth 是 0）。
+    scriptShopSceneHide({ render: false });
+    scriptBoardShow(response.board);
+    return null;
   }
   return scriptSettleShowResult(response, target);
 }
@@ -2920,7 +3366,11 @@ function scriptLoadoutSync() {
     const loot = scriptLoadoutState();
     loot.selected = null;
     loot.drag = null;
-    loot.cart = [];
+    loot.shopBought = [];
+    loot.shopCollapsed = false;
+    loot.shopPendingCoins = 0;
+    loot.shopPendingSkills = 0;
+    loot.shopPendingRelics = 0;
     loot.flow = null;
     loot.revealOpen = false;
     loot.convertPicks = [];
@@ -3092,6 +3542,9 @@ function wireScriptLoadout() {
   // 票 05：窗的关闭键（面板窗自己的收窗口）要把棋盘那两块送回寄存格——否则它们会停在
   // 不可见的正文槽里（下一次重画时再来一次也无害，`restashBoardWindows` 幂等）。
   on("script-confirm-close", () => restashBoardWindows(true));
+  // 剧本商店票 02：摊位右列的两颗键（`index.html` 的静态节点，接线只接这一处）。
+  on("script-shop-leave", () => scriptShopLeave());
+  on("script-shop-collapse", () => scriptShopCollapse());
   // M7 票 23：牌桌上那个"回棋盘结算"的出口（显示态由 `scriptBattleTableSync` 维护）。
   on("btn-t-pve-return", () => scriptBattleReturnToBoard());
   // 「退出战斗」与棋盘的「离开棋局」是**同一条**退出路径（票 20 的确认框 + 一条 suspend）：

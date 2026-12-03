@@ -9728,17 +9728,184 @@ def test_event_options_mark_costs_and_gains_with_chips() -> None:
     )
 
 
-def test_shop_settlement_flies_coins_to_the_topbar() -> None:
-    """2026-12-02：商店结算后铜钱从结算正文飞向木牍条的「铜钱」牌（只做表现）。
+def test_the_shop_is_a_scene_with_the_prototype_shelf_and_price_tags() -> None:
+    """剧本商店票 02：商店是**棋盘左区的整屏摊位**（原型 `#shop-stage`），不是 M 窗。
 
-    真扣钱是服务端这笔 settle 的事实；这里只把「货担目录价之和」当动画的读数。
+    判据分四层（全部机械锚，不写观感断言）：
+    - 静态壳 `#script-board-shop` 在 `#script-board-main` 里，原型的类名逐个在（篷布 / 木柱 /
+      灯笼 / 招牌 / 货架 / 遗物 / 货箱 / 陶罐 / 布捆 / 吊秤 / 墙牌 / 柜台道具 / 货单 / 钱袋）；
+    - `scriptFaceRender` 的 shop 分支走 `scriptShopSceneRender`、**不**调
+      `scriptBoardFaceWindowOpen`；`scriptBoardFaceWindowOpen` 自己也有 shop 闸；
+    - 货架一格 = 技能价值表同一张卡（`skillCardPaint`）+ 价签 + 售罄章；遗物格有原型图标；
+    - CSS 作用域与令牌（`#script-board-shop` 的 `--font-kai` / `--f30` / `--grain` / 卡面尺寸）。
+    """
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="script-board-shop"' in html and 'class="shop-stage"' in html, (
+        "商店场景要有静态壳（照原型 `#shop-stage`）"
+    )
+    # 壳在棋盘左区里（`#script-board-main` 之后、右栏之前）
+    main = html.index('id="script-board-main"')
+    hud = html.index('id="script-hud"')
+    stage_at = html.index('id="script-board-shop"')
+    assert main < stage_at < hud, "摊位要住在棋盘左区（右栏战备栏常驻）"
+    for needle in (
+        "shop-awning", "awning-cloth", "shop-pole left", "shop-pole right",
+        "shop-lantern l1", "shop-lantern l2", "shop-sign", "s-kai", "s-seal",
+        "shop-shelf", "shop-relic-shelf", "shop-crates", "crate", "shop-jar",
+        "shop-bale", "shop-scale", "scale-pan", "wall-plaque", "童叟无欺",
+        "shop-counter", "prop abacus", "prop coins", "prop ledger",
+        "receipt", "receipt-head", "shop-purse", "shop-leave", "shop-collapse",
+        "收 摊 离 开", "收起 · 看地图",
+    ):
+        assert needle in html, f"商店静态壳照原型少了一件：{needle}"
+
+    source = _loadout_source()
+    face = _function_source(source, "scriptFaceRender")
+    assert "scriptShopSceneRender(" in face and "scriptBoardWindowClose()" in face, (
+        "商店走场景、并把节点窗收掉：{face}"
+    )
+    assert "scriptFaceRenderShop" not in source, "旧的 M 窗行式货架面要退役"
+    assert "scriptBoardFaceWindowOpen()" in face, "别的面仍要开窗（只有 shop 分支提前 return）"
+    guard = _function_source(
+        _BOARD_JS.read_text(encoding="utf-8"), "scriptBoardFaceWindowOpen",
+    )
+    assert 'innerSpec.kind === "shop"' in guard or "=== \"shop\"" in guard, (
+        f"开窗入口要自己拦商店（续档 / 刷新也不许开空窗）：{guard}"
+    )
+
+    goods = _function_source(source, "scriptShopGoodsNode")
+    assert "skillCardPaint(" in goods, "货架卡面走唯一那份 skillCardPaint"
+    assert "scriptShopTagNode(" in goods and '"sold-stamp"' in goods and "售罄" in goods
+    assert 'data-skill' in goods, "卡面仍挂浮层宿主属性"
+    price_tag = _function_source(source, "scriptShopTagNode")
+    assert '"price-tag"' in price_tag and '"em"' in price_tag and '"i"' in price_tag
+    relic = _function_source(source, "scriptShopRelicNode")
+    assert "SCRIPT_SHOP_RELIC_ICON" in relic and "rg-ico" in relic and "rg-body" in relic
+    receipt = _function_source(source, "scriptShopRenderReceipt")
+    assert "r-name" in receipt and "r-price" in receipt and "已售" in receipt
+    assert "已拥有" not in receipt, "用户 2026-12-03：不提示已拥有"
+
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    stage_rule = re.search(r"#script-board-shop\s*\{([^}]*)\}", style)
+    assert stage_rule is not None, "商店作用域要有自己的规则"
+    for token in ("--font-kai", "--f30", "--grain", "--card-w", "--card-h"):
+        assert token in stage_rule.group(1), f"商店作用域要补原型令牌：{token}"
+    for needle in (
+        "#script-board-shop .shop-awning", "#script-board-shop .awning-cloth",
+        "#script-board-shop .shop-sign", "#script-board-shop .shop-lantern",
+        "#script-board-shop .shop-shelf", "#script-board-shop .price-tag",
+        "#script-board-shop .sold-stamp", "#script-board-shop .shop-relic-shelf",
+        "#script-board-shop .receipt", "#script-board-shop .shop-leave",
+        "#script-board-shop .shop-crates", "#script-board-shop .shop-counter",
+        "#script-board-shop .prop.abacus",
+    ):
+        assert needle in style, f"商店 CSS 照原型缺一段：{needle}"
+    assert ".script-shop-scene" not in style, "旧的简化篷檐要退役"
+
+
+def test_the_shop_buys_on_click_without_a_cart_or_a_blocking_busy_gate() -> None:
+    """剧本商店票 02 + 票 01：点一下立刻买；请求串行、动效不互阻、收摊才完成节点。
+
+    用户 2026-12-03 原话：「每次购买之间不互相阻断」「关闭这个界面时，在飞的动效也不要清除」。
+    机械判据：
+    - `scriptShopBuy` 先记已售 / 起铜钱与彗星，再 `scriptShopEnqueue`（源码次序）；
+      没有 `shopBusy`；队列读**当前** `revision`；
+    - 买不起 = 价签抖 + 大纸签「缺 · 还差 N 文」+ 放大 toast；满包 = 同款纸签显示「背包已满」
+      （朱印换「满」），价签 `data-full` 置灰但仍可点出提示；
+    - 收起不销毁 DOM、只 `hidden`；FX 层仍在 `document.body`；收摊等队列清空后发
+      `settle {purchases: []}`，回包到了直接回地图、不弹结果窗；
+    - 六段音效（`sfx-shop.js`）与铜钱 / 彗星的落点。
+    """
+    source = _loadout_source()
+    buy = _function_source(source, "scriptShopBuy")
+    order = [
+        buy.index("scriptShopBought().push"),
+        buy.index("SgsStreak"),
+        buy.index("SgsComet.fly"),
+        buy.index("scriptShopEnqueue("),
+    ]
+    assert order == sorted(order), "先记已售 / 起动效，再把请求排进队列（不等动画）"
+    assert "shopBusy" not in buy, "购买之间不许有 busy 闸"
+    assert "已拥有" not in _function_source(source, "scriptShopItemState"), (
+        "用户 2026-12-03：不提示已拥有（买过就按售罄画）"
+    )
+    assert 'state.script.board' in source and "current.revision" in source, (
+        "队列每次出队要读当前 revision"
+    )
+    short = _function_source(source, "scriptShopShortfall")
+    assert "is-short" in short and "is-full" in short, "缺钱 / 满包共用同一张纸签"
+    tag = _function_source(source, "scriptShopTagNode")
+    assert "data-full" in tag and "is-full" in tag and "背包已满（买不了）" not in tag
+    assert "scriptShopBackpackFull" in _function_source(source, "scriptShopItemState"), (
+        "满包判据要算在飞（连续点不会把最后几格点爆）"
+    )
+
+    collapse = _function_source(source, "scriptShopCollapse")
+    assert "scriptShopSceneHide()" in collapse and "scriptShopFloatShow()" in collapse
+    assert "removeChild" not in collapse and "innerHTML" not in collapse, (
+        "收起不销毁摊位 DOM（在飞的 FX 源元素还在）"
+    )
+    hide = _function_source(source, "scriptShopSceneHide")
+    assert "stage.hidden = true" in hide and "scriptBoardRender()" in hide, (
+        "收起后地图显形并重画（隐藏期间 clientWidth 是 0）"
+    )
+    expand = _function_source(source, "scriptShopExpand")
+    assert "scriptShopSceneRender(" in expand and "scriptShopFloatHide()" in expand
+
+    leave = _function_source(source, "scriptShopLeave")
+    assert "SCRIPT_SHOP_BUY_CHAIN" in leave and "scriptSettleSubmit(" in leave, (
+        "收摊前要等购买队列清空"
+    )
+    assert "purchases: []" in leave, "收摊不再带 purchases（每件已在点击时落账）"
+    submit = _function_source(source, "scriptSettleSubmit")
+    shop_branch = submit[submit.index('target.kind === "shop" && response.board'):]
+    assert "scriptShopSceneHide({ render: false })" in shop_branch
+    assert "scriptBoardShow(response.board)" in shop_branch
+    assert "scriptSettleShowResult(response, target)" in shop_branch, (
+        "只有整轮真的走完（board 为空）才落回结果窗"
+    )
+
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".fx-coin" in style, "铜钱飞行要有小圆片"
+    assert ".floating-num.is-short" in style and 'content: "满"' in style, (
+        "满包复用同一张纸签，朱印换「满」"
+    )
+    assert ".script-board-toast.is-big" in style, "放大 toast"
+    assert '.resbar-res[data-res="coins"].is-landed .resbar-tag' in style, (
+        "铜钱牌闪光要挂在真 DOM 上（旧的 .resbar-count 是死选择器）"
+    )
+    streak = (STATIC_DIR / "fx-streak.js").read_text(encoding="utf-8")
+    coins = _function_source(streak, "flyCoins")
+    assert "fx-coin" in coins and "document.body" not in coins, (
+        "铜钱挂全局层（收起商店 / 回地图都不清）"
+    )
+    assert "script-streak-layer" in streak and "document.body.appendChild" in streak, (
+        "FX 层仍挂 document.body（收起商店 / 回地图都不清）"
+    )
+
+    sfx = (STATIC_DIR / "sfx-shop.js").read_text(encoding="utf-8")
+    for name in ("tick", "coin", "bag", "chime", "paper", "denied"):
+        assert f"function {name}(" in sfx, f"商店六段音效缺 {name}"
+    assert "sfx-shop.js" in _script_srcs(), "音效脚本要进 index.html 清单"
+    assert "SgsShopSfx.tick" in buy and "SgsShopSfx.coin" in buy, (
+        "点价签 = tick + 铜钱声"
+    )
+    assert "SgsShopSfx.bag" in buy and "SgsShopSfx.chime" in buy, "落定 = 布褶 + 风铃"
+
+
+def test_shop_settlement_flies_coins_to_the_topbar() -> None:
+    """（2026-12-03 重锚）商店的铜钱反馈搬到**每次点击**：旧版「结算正文 → 顶栏」那道流光
+    随购物车退役；这里只钉那两条旧读数的退出与新的落点入口。
     """
     source = _loadout_source()
     result = _function_source(source, "scriptSettleShowResult")
-    assert "cartSpent" in result and "SgsStreak.flyTo" in result, (
-        "结算结果里要有铜钱回流光"
+    assert "cartSpent" not in result and "SgsStreak.flyTo" not in result, (
+        "购物车结算的铜钱回流要退役（钱在点击时已经飞过）"
     )
-    assert 'data-res="coins"' in result, "落点是木牍条的铜钱牌（不是别的计数）"
+    buy = _function_source(source, "scriptShopBuy")
+    assert "scriptShopCoinTarget()" in buy, "铜钱落点 = 顶栏铜钱牌（读 data-res）"
+    target = _function_source(source, "scriptShopCoinTarget")
+    assert 'getAttribute("data-res")' in target and '"coins"' in target
     board = _BOARD_JS.read_text(encoding="utf-8")
     assert '["override", "覆盖路"]' in board and '["fog", "雾中"]' in board, (
         "纸尾图例要有「覆盖路 / 雾中」两个点"
@@ -9747,6 +9914,7 @@ def test_shop_settlement_flies_coins_to_the_topbar() -> None:
     assert '[data-state="override"]' in style and '[data-state="fog"]' in style, (
         "两个新图例点要有样式"
     )
+
 
 
 def test_fog_is_a_presentation_hint_from_the_chosen_event_option() -> None:
@@ -9829,33 +9997,29 @@ def test_the_enso_ring_is_stamped_on_the_node_when_the_brush_lifts() -> None:
     )
 
 
-def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
-    """2026-12-02：商店是**可收放弹窗**——收起时留一枚「行商」木牌，点开再铺开。
+def test_the_shop_collapse_keeps_the_float_and_the_progress_in_flight() -> None:
+    """用户 2026-12-03：收起键**保留**（原型没有这枚组件，已签字批准）。
 
-    三条机械判据：收起键在商店的 action 区里（`#script-shop-collapse`）；收起 = 关窗 +
-    显示木牌；展开 = 收木牌 + 走「当前节点的面」那扇唯一的窗。
+    - 收起 = 摊位移开（`hidden`）+ 地图显形 + 右下角「行商」木牌；DOM 不销毁；
+    - 展开 = 木牌收起 + 摊位按当前棋盘体重铺；
+    - 木牌样式仍是既有的 `.script-shop-float`（不新造第二套）。
     """
     source = _loadout_source()
-    shop = _function_source(source, "scriptFaceRenderShop")
-    assert "script-shop-collapse" in shop and "scriptShopCollapse()" in shop, (
-        "商店 action 区要有「收起 · 看地图」这一键"
-    )
     collapse = _function_source(source, "scriptShopCollapse")
-    assert "scriptBoardWindowClose()" in collapse and "scriptShopFloatShow()" in collapse, (
-        f"收起 = 关窗 + 留木牌：{collapse}"
-    )
+    assert "shopCollapsed = true" in collapse
+    assert "scriptShopSceneHide()" in collapse and "scriptShopFloatShow()" in collapse
     expand = _function_source(source, "scriptShopExpand")
-    assert "scriptShopFloatHide()" in expand and "scriptBoardFaceWindowOpen()" in expand, (
-        f"展开 = 收木牌 + 重开那扇窗：{expand}"
-    )
+    assert "shopCollapsed = false" in expand
+    assert "scriptShopFloatHide()" in expand and "scriptShopSceneRender(" in expand
+    float_show = _function_source(source, "scriptShopFloatShow")
+    assert '"script-shop-float"' in float_show and "行商" in float_show
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert ".script-shop-float" in style, "木牌要有自己的样式（右下角）"
-    # 摊位场景（2026-12-02 续）：篷檐 / 招牌 / 货架 / 柜台都在商店面里，货架格仍是
-    # `.script-face-row`（判据与烟测不动）。
-    assert "script-shop-scene" in shop and "script-shop-shelf" in shop, (
-        "商店面要有摊位场景与货架"
-    )
-    assert "shop-counter" in shop and "货担" in shop, "柜台要读货担件数与合计"
+    # 「收起 · 看地图」在摊位右列（用户在 Q1 上签的落点），不是浮在 action 区。
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    side = html[html.index('class="shop-side"'):html.index('class="shop-counter"')]
+    assert "shop-leave" in side and "shop-collapse" in side and "收起 · 看地图" in side
+
 
 
 def test_the_bag_button_stays_but_is_locked_while_a_node_is_in_progress() -> None:

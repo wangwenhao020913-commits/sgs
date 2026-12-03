@@ -2514,6 +2514,135 @@ def test_the_last_exit_node_clears_the_run_and_deletes_the_save(registry, runs_d
     assert call(registry, "GET", "/api/script-save")[1]["status"] == "missing"
 
 
+# ---------------------------------------------------------------------------
+# 剧本商店票 01：单件即时购买（POST …/purchase）
+# ---------------------------------------------------------------------------
+
+
+def purchased(registry, run_id: str, revision: int, item: str) -> tuple[int, dict]:
+    return call(
+        registry,
+        "POST",
+        f"/api/script-runs/{run_id}/purchase",
+        {"expected_revision": revision, "item": item},
+    )
+
+
+def _shop_with_coins(registry) -> dict:
+    """走到**买得起一件技能**的商店：事件内战斗 +3 文，打完进 ``exit`` 商店（``fight`` 剧本）。
+
+    新局铜钱恒 0，而商店最便宜的一件是稀有度价（默认表 3）——所以走一条真实的挣钱路：
+    ``ev.fight`` 的「迎战」带 ``start_battle`` + 3 文，打完照 ``remaining`` 续跑。
+    """
+    created = _from_create(registry, script_id="fight")
+    entry = entered(registry, created["run_id"], "entry", created["revision"])[1]
+    started = settled(registry, entry["run_id"], entry["revision"], option=0)[1]
+    session_id = started["board"]["session_id"]
+    assert session_id, started
+    drive_to_the_end(registry.get(session_id))
+    done = settled(
+        registry,
+        entry["run_id"],
+        started["board"]["revision"],
+        session_id=session_id,
+        picks=[],
+    )[1]
+    assert done["board"]["pending"] is None, "事件内战斗打完，事件续跑并走完"
+    shop = entered(registry, entry["run_id"], "exit", done["board"]["revision"])[1]
+    assert shop["pending"]["spec"]["kind"] == "shop"
+    assert shop["run"]["coins"] >= 3, "至少买得起一件普通技能"
+    return shop
+
+
+def test_a_shop_item_is_bought_one_at_a_time_and_the_node_stays_pending(
+    registry, runs_dir: Path
+) -> None:
+    """点一下立刻买：扣钱 / 入包，节点仍 ``pending``；第二件用回包的新 revision。
+
+    「收摊」仍是既有的 ``settle``（空 ``purchases``）完成节点：``probe`` 剧本的 ``exit`` 商店
+    后面还有第二节，所以收摊之后棋盘还在（``continue``），与整轮结束那条分开断言。
+    """
+    shop = _shop_with_coins(registry)
+    stock = shop["pending"]["spec"]["stock"]
+    skill = stock["skills"][0]
+    price = shop["catalog"][skill]["price"]
+    coins = shop["run"]["coins"]
+
+    status, bought = purchased(registry, shop["run_id"], shop["revision"], skill)
+
+    assert status == 200, bought
+    assert bought["item"] == skill
+    assert bought["board"]["run"]["coins"] == coins - price
+    assert skill in bought["board"]["run"]["backpack"]["slots"]
+    assert bought["board"]["pending"]["spec"]["kind"] == "shop", "节点仍在：可以接着买"
+    assert bought["board"]["pending"]["spec"]["stock"] == stock, "库存不动（售完不补货）"
+    assert bought["board"]["revision"] == bought["save"]["revision"] == shop["revision"] + 1
+    assert [event["kind"] for event in bought["events"]] == ["coins_lost", "skills"]
+    assert bought["events"][0]["amount"] == price
+    assert bought["board"]["catalog"][skill]["price"] == price, "目录行照旧下发（前端不编价）"
+    assert save_path(runs_dir).exists(), "购买是 S_enter 的中间态：不删档"
+
+    relic = stock["relics"][0]
+    status, again = purchased(
+        registry, bought["run_id"], bought["board"]["revision"], relic
+    )
+    # 遗物 10 文 > 剩下的钱：服务端仍按钱不够拒（这里是护栏；前端会先按货担余额拦）。
+    assert status == 400, again
+    assert again["rule_id"] == "script.settle.not_enough_coins"
+
+    status, done = settled(
+        registry, bought["run_id"], bought["board"]["revision"], purchases=[]
+    )
+    assert status == 200, done
+    # ``fight`` 剧本的出口商店就是最后一格：收摊 ⇒ 整轮通关、删档（与 ``clearable`` 同一条收尾）。
+    assert done["outcome"] == "cleared" and done["board"] is None
+    assert done["save"]["status"] == "missing"
+    assert not save_path(runs_dir).exists()
+
+
+def test_the_purchase_endpoint_checks_the_item_the_stock_and_the_revision(registry) -> None:
+    created = _from_create(registry, script_id="clearable")
+    shop = entered(registry, created["run_id"], "shop", created["revision"])[1]
+    skill = shop["pending"]["spec"]["stock"]["skills"][0]
+
+    status, body = purchased(registry, shop["run_id"], shop["revision"] - 1, skill)
+    assert status == 409, body
+    assert body["error"]
+
+    for bad in (None, "", 3, []):
+        status, body = call(
+            registry,
+            "POST",
+            f"/api/script-runs/{shop['run_id']}/purchase",
+            {"expected_revision": shop["revision"], "item": bad},
+        )
+        assert status == 400, (bad, body)
+
+    status, body = purchased(
+        registry, shop["run_id"], shop["revision"], "hero.nobody.no_such_skill"
+    )
+    assert status == 400, body
+    assert body["rule_id"] == "script.settle.not_in_stock"
+
+    status, body = purchased(registry, shop["run_id"], shop["revision"], skill)
+    assert status == 400, body
+    assert body["rule_id"] == "script.settle.not_enough_coins", (
+        "新局 0 文：扣钱判据在引擎的账本里，网页层不预判"
+    )
+
+    status, body = purchased(registry, "nope-0", shop["revision"], skill)
+    assert status == 404, body
+
+    # 一次一件：多给的数组不是这一端点的形状（前端逐件串行发）。
+    status, body = call(
+        registry,
+        "POST",
+        f"/api/script-runs/{shop['run_id']}/purchase",
+        {"expected_revision": shop["revision"], "items": [skill]},
+    )
+    assert status == 400, body
+
+
 def test_settling_without_a_pending_node_or_an_unfinished_battle_is_a_400(registry) -> None:
     created = _from_create(registry)
     status, body = settled(registry, created["run_id"], 0)

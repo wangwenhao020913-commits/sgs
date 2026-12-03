@@ -203,7 +203,8 @@ window.SgsComet = (function () {
     }
     const row = opts.row || null;
     const rainbow = Boolean(row && row.rarity === "legendary");
-    const color = colorFor(row && row.rarity);
+    /* 商店票 02：遗物那一束是原型的金色（`#e0b45a`），其余仍按稀有度取色。 */
+    const color = opts.color || colorFor(row && row.rarity);
     const control = { x: (from.x + to.x) / 2 - 40, y: Math.min(from.y, to.y) - 150 };
 
     /* **不写 viewBox**（用户 2026-12-03：「流光停在半空、离包还有一段距离」）：

@@ -34,6 +34,7 @@
 ``GET``          ``/api/script-runs/<id>``           棋盘视图（节点 / 连线 / 可到达集）
 ``POST``         ``/api/script-runs/<id>/nodes/<n>`` 进入节点（写 S_enter；战斗回 ``session_id``）
 ``POST``         ``/api/script-runs/<id>/settle``    结算（写 S_done 或删档；胜负由服务端判）
+``POST``         ``/api/script-runs/<id>/purchase``  商店单件即时购买（写 S_enter 的中间态，节点仍 pending）
 ``PUT``          ``/api/script-runs/<id>/backpack``  背包交换 / 移动 / 丢弃（立即写）
 ``POST``         ``/api/script-runs/<id>/suspend``   离开牌桌（作废战斗会话，不写档）
 ===============  ==================================  ==================================
@@ -1424,7 +1425,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(error)})
 
     def _script_run_post(self, path: str, body: dict[str, Any]) -> None:
-        """``POST /api/script-runs/<id>/{resume,settle,suspend}`` 与 ``…/nodes/<node_id>``。"""
+        """``POST /api/script-runs/<id>/{resume,settle,purchase,suspend}`` 与 ``…/nodes/<node_id>``。"""
         segments = path[len("/api/script-runs/") :].split("/")
         registry = self.registry
         if len(segments) == 2 and segments[1] == "resume":
@@ -1432,6 +1433,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if len(segments) == 2 and segments[1] == "settle":
             self._script(lambda: registry.script.settle(segments[0], body))
+            return
+        if len(segments) == 2 and segments[1] == "purchase":
+            self._script(lambda: registry.script.purchase(segments[0], body))
             return
         if len(segments) == 2 and segments[1] == "suspend":
             self._script(lambda: registry.script.suspend(segments[0]))

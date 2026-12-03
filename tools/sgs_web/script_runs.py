@@ -89,6 +89,7 @@ from sgs.script import (
     layer_of,
     pending_node_of,
     progress_key,
+    buy_shop_item,
     requirement_unmet_reason,
     settle_node,
     skill_price,
@@ -1602,6 +1603,47 @@ class ScriptRuns:
                 f"记录流的胜负（{end.side}）与重算的胜负（{expected.side}）不一致"
             )
         return expected.side == "ally"
+
+    # -- 商店单件购买（剧本商店票 01） -----------------------------------------
+
+    def purchase(self, run_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """``POST …/purchase``：商店里**单件即时购买**（用户 2026-12-03「点一下立刻买」）。
+
+        与 :meth:`settle` 的差别只有收尾：这里**不完成节点**——只写铜钱 / 背包 / 遗物，
+        ``pending`` 原样保留，玩家可以接着挑下一件；「收摊离开」才走 settle（空的
+        ``purchases``）完成节点。
+
+        一次一件（用户 2026-12-03：「只能单个购买，不要批量购买」）：body 只有 ``item``。
+        客户端必须逐件串行发（每件的回包带新 ``revision``，下一件用新值）——并发同 revision
+        的两件，后到的那条按既有乐观锁判 409，不重试、不双扣。
+        """
+        item = body.get("item")
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"item 必须是非空技能 / 遗物 id：{body.get('item')!r}")
+        with self._lock:
+            _, save = self._require_run(run_id)
+            self._checked_revision(save, body)
+            result = buy_shop_item(
+                run=save.run,
+                value_table=save.value_table,
+                item=item,
+            )
+            candidate = save.model_copy(
+                update={"run": result.run, "saved_at": _now()}
+            )
+            staged = stage_save(save, candidate)
+            if staged is not None:
+                self._write_save(staged)
+            view = self.save_view()
+            return {
+                "run_id": run_id,
+                "item": item,
+                "events": [
+                    event.model_dump(mode="json") for event in result.events
+                ],
+                "save": self._view_payload(view),
+                "board": self._board(view),
+            }
 
     # -- 背包（立即写、幂等） ---------------------------------------------------
 

@@ -53,12 +53,15 @@ from sgs.script import (
     PickOffered,
     RelicOffered,
     RelicsGained,
+    RevealedSpec,
     RunEnded,
     ScriptError,
     SettleOrder,
     SkillsGained,
     TroopChanged,
+    UnknownSpec,
     accumulate,
+    buy_shop_item,
     clean_pool,
     draw_candidates,
     enter_node,
@@ -73,7 +76,7 @@ from sgs.script import (
 )
 from sgs.script.rewards import convert_coin_range, convert_pool, convert_target
 from sgs.script.settle import SkillsConverted
-from sgs.script.state import ConvertSpec, Pending, Troop
+from sgs.script.state import ConvertSpec, Pending, ShopSpec, Troop
 
 from support.script_mode import (
     LAYER_ID,
@@ -904,6 +907,122 @@ def test_a_shop_refuses_a_skill_already_owned_or_a_full_backpack() -> None:
     with pytest.raises(ScriptError) as caught:
         _settle(full, purchases=(stock.skills[0],))
     assert caught.value.rule_id == "script.settle.backpack_full"
+
+
+def test_a_shop_item_can_be_bought_alone_without_finishing_the_node() -> None:
+    """剧本商店票 01：点一下立刻买——扣钱 / 入包，但节点**仍是 pending**。
+
+    与 ``_settle(purchases=...)`` 的差别就在收尾：那条会 ``_finish``（节点 completed），
+    这条只写铜钱 / 背包 / 遗物；「收摊离开」才走空清单的结算。
+    """
+    entered = _enter("shop", node_status=PLAYED, coins=40)
+    stock = _spec(entered).stock
+    skill = stock.skills[0]
+    price = RARITY_PRICES[value_table().skills[skill].rarity]
+
+    bought = buy_shop_item(run=entered, value_table=_table(), item=skill)
+
+    assert bought.run is not entered
+    assert bought.run.pending == entered.pending, "购买不完成节点：pending 原样保留"
+    assert bought.run.node_status == entered.node_status, "节点状态一个字不动"
+    assert bought.run.coins == 40 - price
+    assert skill in held_skills(bought.run.backpack)
+    assert [event.kind for event in bought.events] == ["coins_lost", "skills"]
+    assert bought.events[0].amount == price
+
+    settled = _settle(bought.run, purchases=())
+    assert settled.run is not None
+    assert (
+        settled.run.node_status[progress_key(LAYER_ID, "shop")]
+        is NodeStatus.COMPLETED
+    ), "收摊（空 purchases）才完成节点"
+
+
+def test_two_single_purchases_accumulate_and_a_relic_goes_to_its_own_slot() -> None:
+    entered = _enter("shop", node_status=PLAYED, coins=40)
+    stock = _spec(entered).stock
+    skill = stock.skills[0]
+    relic = stock.relics[0]
+    price = RARITY_PRICES[value_table().skills[skill].rarity]
+
+    first = buy_shop_item(run=entered, value_table=_table(), item=skill)
+    second = buy_shop_item(run=first.run, value_table=_table(), item=relic)
+
+    assert second.run.coins == 40 - price - RELIC_PRICE
+    assert second.run.relics == (relic,)
+    assert skill in held_skills(second.run.backpack), "第一件没有被第二件挤掉"
+    assert [event.kind for event in second.events] == ["coins_lost", "relics"]
+    assert second.run.pending == entered.pending
+
+
+def test_a_single_purchase_refuses_bad_items_bad_nodes_and_owned_stock() -> None:
+    entered = _enter("shop", node_status=PLAYED, coins=0)
+    stock = _spec(entered).stock
+
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=entered, value_table=_table(), item="hero.nobody.no_such_skill")
+    assert caught.value.rule_id == "script.settle.not_in_stock"
+
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=entered, value_table=_table(), item=stock.skills[0])
+    assert caught.value.rule_id == "script.settle.not_enough_coins"
+
+    no_pending = entered.model_copy(update={"pending": None})
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=no_pending, value_table=_table(), item=stock.skills[0])
+    assert caught.value.rule_id == "script.settle.no_pending"
+
+    event_node = _enter("unknown_village")
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=event_node, value_table=_table(), item=stock.skills[0])
+    assert caught.value.rule_id == "script.shop.not_a_shop"
+
+    stale = entered.model_copy(update={"backpack": backpack(stock.skills[0])})
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=stale, value_table=_table(), item=stock.skills[0])
+    assert caught.value.rule_id == "script.settle.already_owned"
+
+    full = entered.model_copy(update={"backpack": backpack(*other_hero_skill_ids())})
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=full, value_table=_table(), item=stock.skills[0])
+    assert caught.value.rule_id == "script.settle.backpack_full"
+
+    # 同一件买第二次：已拥有 ⇒ 拒（不双扣）。前端不会发第二次（已售），这只是护栏。
+    paid = _enter("shop", node_status=PLAYED, coins=99)
+    item = _spec(paid).stock.skills[0]
+    once = buy_shop_item(run=paid, value_table=_table(), item=item)
+    with pytest.raises(ScriptError) as caught:
+        buy_shop_item(run=once.run, value_table=_table(), item=item)
+    assert caught.value.rule_id == "script.settle.already_owned"
+
+
+def test_a_revealed_question_room_shop_can_be_bought_from() -> None:
+    """问号房揭晓出商店：购买按**内层** ShopSpec 解包（与 settle_node 同一段逻辑）。"""
+    entered = _enter("shop", node_status=PLAYED, coins=40)
+    inner = _spec(entered)
+    pending = entered.pending
+    assert pending is not None and isinstance(inner, ShopSpec)
+    revealed = entered.model_copy(
+        update={
+            "pending": Pending(
+                node_id=pending.node_id,
+                spec=UnknownSpec(
+                    kind="unknown",
+                    revealed=RevealedSpec(room="room.shop", spec=inner),
+                ),
+            )
+        }
+    )
+    item = inner.stock.skills[0]
+    price = RARITY_PRICES[value_table().skills[item].rarity]
+
+    bought = buy_shop_item(run=revealed, value_table=_table(), item=item)
+
+    assert bought.run.coins == 40 - price
+    assert item in held_skills(bought.run.backpack)
+    assert bought.run.pending is not None and bought.run.pending.spec.kind == "unknown", (
+        "揭晓层原样保留（购买只动账，不动节点）"
+    )
 
 
 def test_a_question_room_settles_by_its_revealed_room() -> None:

@@ -619,6 +619,62 @@
         </div>
         <div class="map-vignette" aria-hidden="true"></div>
       </div>
+      <!-- 商店摊位（2026-12-03 剧本商店票 02）：**照原型 `prototypes/script-mode-ui` 的
+           `#shop-stage` 整棵树**——红布篷 + 悬木招牌 + 两只灯笼 + 两根木柱 + 3×2 技能货架 +
+           2 件遗物 + 后墙货箱 / 陶罐 / 布捆 / 吊秤 / 「童叟无欺」木牌 + 底部柜台（算盘 / 钱堆 /
+           账本）。全程没有人物。静态装饰不参与重画；动态只填 `#script-shop-shelf` /
+           `#script-shop-relic-shelf` / `#script-shop-receipt-list` / `#script-shop-purse-val`。
+           与地图互斥：打开时 `#script-board-stage` 加 `hidden`（原型 `mapStage.hidden = true`），
+           收起 / 离开时再显形。右栏战备栏常驻。 -->
+      <section id="script-board-shop" class="shop-stage" aria-label="行商摊位" hidden>
+        <div class="shop-awning">
+          <div class="awning-cloth"></div>
+          <div class="shop-pole left"></div>
+          <div class="shop-pole right"></div>
+          <div class="shop-lantern l1"></div>
+          <div class="shop-lantern l2"></div>
+          <div class="shop-sign"><span class="s-kai">行商 · 篷车</span><span class="s-seal">货</span></div>
+        </div>
+        <div class="shop-body">
+          <div class="shop-main">
+            <div class="shelf-head"><span class="shelf-head-title">技能货架</span><span id="script-shop-shelf-count"></span></div>
+            <div id="script-shop-shelf" class="shop-shelf"></div>
+            <div class="shelf-head"><span class="shelf-head-title">遗物</span><span id="script-shop-relic-count"></span></div>
+            <div id="script-shop-relic-shelf" class="shop-relic-shelf"></div>
+            <div class="shop-crates">
+              <div class="crate"><span class="c-mark">货</span></div>
+              <div class="crate c2"><span class="c-mark">货</span></div>
+              <div class="shop-jar"></div>
+              <div class="shop-jar"></div>
+              <div class="shop-bale"></div>
+              <div class="shop-scale"><span class="scale-pan l"></span><span class="scale-pan r"></span></div>
+              <span class="wall-plaque">童叟无欺</span>
+            </div>
+          </div>
+          <div class="shop-side">
+            <div class="receipt">
+              <div class="receipt-head">今日货单</div>
+              <div id="script-shop-receipt-list" class="receipt-list"></div>
+            </div>
+            <div class="shop-purse">铜钱 <span id="script-shop-purse-val" class="shop-purse-num">0</span></div>
+            <button id="script-shop-leave" type="button" class="shop-leave">收 摊 离 开</button>
+            <button id="script-shop-collapse" type="button" class="shop-collapse" title="收起商店看地图">收起 · 看地图</button>
+          </div>
+        </div>
+        <div class="shop-counter">
+          <div class="prop abacus">
+            <div class="abacus-row"><span class="bead dark"></span><span class="bead"></span><span class="bead"></span><span class="bead dark"></span><span class="bead"></span><span class="bead"></span></div>
+            <div class="abacus-row"><span class="bead"></span><span class="bead"></span><span class="bead dark"></span><span class="bead"></span><span class="bead"></span><span class="bead dark"></span></div>
+            <div class="abacus-row"><span class="bead"></span><span class="bead dark"></span><span class="bead"></span><span class="bead"></span><span class="bead dark"></span><span class="bead"></span></div>
+          </div>
+          <div class="prop coins">
+            <span class="coin-stack s1"></span><span class="coin-stack s2"></span>
+            <span class="coin-stack s3"></span><span class="coin-stack s4"></span>
+          </div>
+          <div class="prop ledger"><span class="ledger-line"></span><span class="ledger-line"></span><span class="ledger-line"></span><span class="ledger-line"></span></div>
+          <div id="script-shop-hint" class="counter-hint"></div>
+        </div>
+      </section>
       <span id="script-board-hint" class="sr-only" aria-live="polite"></span>
       <p id="script-board-error" class="sr-only" hidden aria-live="assertive"></p>
     </section>
@@ -1241,6 +1297,8 @@
 <script src="skill-ink-fx.js"></script>
 <script src="fx-enso.js"></script>
 <script src="sfx-enso.js"></script>
+<!-- 剧本商店的六段音效（Tick / 铜钱 / 麻布 / 风铃 / 纸 / 拒绝）：照原型 sfx.js 现场合成。 -->
+<script src="sfx-shop.js"></script>
 <script src="fx-streak.js"></script>
 <!-- 入包流光（照原型 `proto.js:flyComet` 整段搬）：X 选 1 / 获得特定技能时那道彗星。
      排在 `skill-card.js` 之后（残影卡要读 `skillCardPaint`），与 `fx-streak.js`（铜钱回流光）并存。 -->

@@ -163,9 +163,11 @@ from .settle import (
     SettleEvent,
     SettleOrder,
     SettleResult,
+    ShopBuyResult,
     SkillsConverted,
     SkillsGained,
     TroopChanged,
+    buy_shop_item,
     settle_node,
 )
 from .state import (
@@ -254,6 +256,7 @@ __all__ = (
     "SettleEvent",
     "SettleOrder",
     "SettleResult",
+    "ShopBuyResult",
     "ShopSpec",
     "ShopStock",
     "TagEvent",
@@ -312,6 +315,7 @@ __all__ = (
     "roster_stream",
     "round_sizes",
     "script_of",
+    "buy_shop_item",
     "settle_node",
     "shop_stock",
     "shop_stream",

@@ -1,21 +1,22 @@
 "use strict";
 
-/** 技能入包的**流光**（2026-12-02 剧本棋盘 UI 专项 / 原型 `flyComet` 的移植）。
+/** SGS 前端 · 剧本棋盘的**铜钱飞行 + 纸色 toast**（商店票 02 / 2026-12-03）。
  *
- *  为什么不用整屏 canvas：原型踩过——整屏 canvas 在某些无头 / 软件合成路径里不刷新位图，
- *  截图里完全不显示。这里用 **SVG `<path>` + 一个 DOM 光点**，任何合成路径都看得见。
+ *  `flyCoins` = **照原型 `proto.js:startCoinFlight` 1932 整段搬**：2–5 枚 `.fx-coin` 从价签沿
+ *  三次贝塞尔飞向顶栏铜钱牌，逐枚错开 46ms / 540+40ms、`scaleY` 翻面，全部落定才 `onLand`。
+ *  层（`.script-streak-layer`）挂在 `document.body` 上（fixed / z 90）——**收起商店或回地图都
+ *  不清在飞的铜钱**，各自播完自清（用户 2026-12-03 原话）。
  *
- *  它只做表现：入包 / 折价 / 到账都是服务端结算的事实，前端不在这里记账。
- *  几何读 `getBoundingClientRect`（垫片没有布局 ⇒ 全零时**直接跳过动画**，不抛错）。
+ *  `toast` = 一条纸色小提示（三选一「已收入背包」那条仍用它）。
+ *
+ *  它只做表现：扣钱 / 入包都是服务端的账，前端不在这里记账。拿不到 rect（垫片没有布局）⇒
+ *  直接 `onLand()` / 跳过，不抛错。
+ *
+ *  旧的 2.4px 拖尾曲线（`flyTo` / `colorFor` / `.script-streak-run|svg|path|dot`）随「购物车
+ *  结算」一起退役：商店改成点一下立刻买之后，铜钱反馈只走这一份 `flyCoins`。
  */
 window.SgsStreak = (function () {
   const LAYER_ID = "script-streak-layer";
-  const COLORS = {
-    common: "#cfc3ab",
-    rare: "#6aa6e0",
-    epic: "#a97be0",
-    legendary: "#e0b45a",
-  };
 
   function layer() {
     let el = document.getElementById(LAYER_ID);
@@ -36,74 +37,88 @@ window.SgsStreak = (function () {
     return rect;
   }
 
-  function colorFor(rarity) {
-    return COLORS[String(rarity || "common")] || COLORS.common;
-  }
-
-  /** 一道流光从 `from` 元素飞向 `to` 元素；垫片下自动跳过（仍调 `onDone`）。 */
-  function flyTo(options) {
+  /** 铜钱从价签飞向顶栏铜钱牌（原型 `startCoinFlight` 的同一条公式）。 */
+  function flyCoins(fromEl, cost, options) {
     const opts = options || {};
-    const onDone = typeof opts.onDone === "function" ? opts.onDone : null;
-    const from = rectOf(opts.from);
-    const to = rectOf(opts.to);
-    if (!from || !to) {
-      if (onDone) onDone();
+    const onLand = typeof opts.onLand === "function" ? opts.onLand : null;
+    const fromRect = rectOf(fromEl);
+    const toRect = rectOf(opts.to);
+    if (!fromRect || !toRect) {
+      if (onLand) onLand();
       return null;
     }
+    const from = {
+      x: fromRect.left + fromRect.width / 2,
+      y: fromRect.top + fromRect.height / 2,
+    };
+    const to = {
+      x: toRect.left + toRect.width / 2,
+      y: toRect.top + toRect.height / 2,
+    };
+    const amount = Math.max(1, Number(cost) || 1);
+    const count = Math.min(5, Math.max(2, Math.round(amount / 2) + 1));
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const host = layer();
-    const box = document.createElement("div");
-    box.className = "script-streak-run";
-    host.appendChild(box);
-
-    const x1 = from.left + from.width / 2;
-    const y1 = from.top + from.height / 2;
-    const x2 = to.left + to.width / 2;
-    const y2 = to.top + to.height / 2;
-    const lift = Math.max(60, Math.min(180, Math.abs(y2 - y1) * 0.55));
-    const cx = (x1 + x2) / 2;
-    const cy = Math.min(y1, y2) - lift;
-    const color = opts.color || COLORS.common;
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("class", "script-streak-svg");
-    svg.setAttribute("viewBox", `0 0 ${Math.max(window.innerWidth || 0, 1200)} ${Math.max(window.innerHeight || 0, 800)}`);
-    svg.setAttribute("preserveAspectRatio", "none");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`);
-    path.setAttribute("class", "script-streak-path");
-    path.setAttribute("stroke", color);
-    path.style.strokeDasharray = "1";
-    path.style.strokeDashoffset = "1";
-    svg.appendChild(path);
-    box.appendChild(svg);
-
-    const dot = document.createElement("span");
-    dot.className = "script-streak-dot";
-    dot.style.background = color;
-    dot.style.boxShadow = `0 0 12px ${color}`;
-    box.appendChild(dot);
-
-    const duration = Math.max(240, Number(opts.duration) || 760);
-    const start = typeof performance !== "undefined" ? performance.now() : Date.now();
-    const step = (now) => {
-      const k = Math.min(1, (now - start) / duration);
-      const e = 1 - Math.pow(1 - k, 2.2);
-      const ix = (1 - e) * (1 - e) * x1 + 2 * (1 - e) * e * cx + e * e * x2;
-      const iy = (1 - e) * (1 - e) * y1 + 2 * (1 - e) * e * cy + e * e * y2;
-      dot.style.transform = `translate(${ix}px, ${iy}px)`;
-      path.style.strokeDashoffset = String(1 - e);
-      if (k < 1) {
+    const coins = [];
+    for (let index = 0; index < count; index += 1) {
+      const el = document.createElement("span");
+      el.className = "fx-coin";
+      host.appendChild(el);
+      coins.push({
+        el,
+        p0: {
+          x: from.x + (Math.random() - 0.5) * 18,
+          y: from.y + (Math.random() - 0.5) * 14,
+        },
+        p1: {
+          x: (from.x + to.x) / 2 + (Math.random() - 0.5) * 120,
+          y: Math.min(from.y, to.y) - 40 - index * 12,
+        },
+        p2: {
+          x: to.x + (Math.random() - 0.5) * 12,
+          y: to.y + (Math.random() - 0.5) * 8,
+        },
+        start: now + index * 46,
+        dur: 540 + index * 40,
+        done: false,
+      });
+    }
+    let landed = 0;
+    const drop = () => {
+      for (const coin of coins) {
+        if (coin.el.parentNode) coin.el.parentNode.removeChild(coin.el);
+      }
+    };
+    const step = (time) => {
+      let active = 0;
+      for (const coin of coins) {
+        const k = Math.min(1, Math.max(0, (time - coin.start) / coin.dur));
+        const u = 1 - k;
+        const x = u * u * coin.p0.x + 2 * u * k * coin.p1.x + k * k * coin.p2.x;
+        const y = u * u * coin.p0.y + 2 * u * k * coin.p1.y + k * k * coin.p2.y;
+        coin.el.style.left = `${x - 7}px`;
+        coin.el.style.top = `${y - 7}px`;
+        coin.el.style.transform =
+          `scaleY(${(0.55 + 0.45 * Math.abs(Math.cos(k * 10))).toFixed(2)})`;
+        coin.el.style.opacity = k >= 1 ? "0" : "1";
+        if (k >= 1 && !coin.done) {
+          coin.done = true;
+          landed += 1;
+          if (landed === coins.length && onLand) onLand();
+        }
+        if (!coin.done) active += 1;
+      }
+      if (active > 0) {
         window.requestAnimationFrame(step);
       } else {
-        window.setTimeout(() => box.remove(), 260);
-        if (onDone) onDone();
+        window.setTimeout(drop, 200);
       }
     };
     window.requestAnimationFrame(step);
-    return box;
+    return coins;
   }
 
-  /** 一条纸色小提示（入包 / 折价的唯一"说到"出口；3.2s 自己消失）。 */
+  /** 一条纸色小提示（入包 / 折价；3.2s 自己消失）。 */
   function toast(text) {
     if (!text) return null;
     const host = layer();
@@ -112,9 +127,11 @@ window.SgsStreak = (function () {
     el.textContent = String(text);
     host.appendChild(el);
     window.setTimeout(() => el.classList.add("is-out"), 2600);
-    window.setTimeout(() => el.remove(), 3100);
+    window.setTimeout(() => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 3100);
     return el;
   }
 
-  return { flyTo, toast, colorFor };
+  return { flyCoins, toast };
 })();
