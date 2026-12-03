@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "pack_id": "shiji_yong",
+  "heroes": [
+    {
+      "id": "shen_machao",
+      "name": "神马超",
+      "true_name": "神马超",
+      "kingdom": "shen",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shiji-yong",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yuli",
+          "name": "驭雳",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "tingwei",
+          "name": "霆威",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jimie",
+          "name": "寂灭",
+          "skill_type": "LIMITED"
+        }
+      ]
+    }
+  ]
+}

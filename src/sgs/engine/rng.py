@@ -24,11 +24,13 @@ import secrets
 __all__ = [
     "DECK_SEARCH_SUBSTREAM",
     "HERO_CARDS_SUBSTREAM",
+    "RANDOM_DISCARD_SUBSTREAM",
     "SUBSTREAM_DOMAIN",
     "RandomSource",
     "ai_stream",
     "deck_search_stream",
     "hero_cards_stream",
+    "random_discard_stream",
     "new_seed",
 ]
 
@@ -161,3 +163,27 @@ def deck_search_stream(seed: int) -> RandomSource:
     ``identity`` / ``ai`` / ``hero_cards`` 任何一条的位置。
     """
     return RandomSource(seed).substream(DECK_SEARCH_SUBSTREAM)
+
+
+RANDOM_DISCARD_SUBSTREAM = "random_discard"
+"""**随机弃置一张牌**的专用子流名（shiji-yong-shenmachao 票 04；神马超【霆威】④ 的首个消费者）。
+
+与 ``shuffle`` / ``deck_search`` 都不同用途：那两条回答"这一副牌怎么走"，本子流回答
+"目标手上这几张牌里随机弃哪一张"（牌面写「随机弃置一张牌」⇒ 用户 2026-12-03 签 Q3 =
+随机池 = 目标的手牌 ∪ 装备区）。共用既有子流会让一次随机弃牌**平移**整局的洗牌 / 摸牌
+位置 ⇒ 47 条金录像整片变红。
+
+**懒取**：派生是名字哈希的纯函数（不消耗任何既有子流），且只有
+:meth:`~sgs.engine.game.Engine.random_discard` 首次真的弃牌时才派生并取数——不调该入口的
+对局一个随机数都不从这里取，既有金录像因此逐字节不变。
+"""
+
+
+def random_discard_stream(seed: int) -> RandomSource:
+    """随机弃牌的子流（shiji-yong-shenmachao 票 04）：调用方 = ``Engine.random_discard``。
+
+    同 :func:`hero_cards_stream` / :func:`deck_search_stream` 的姿态：只做名字派生，不碰
+    ``shuffle`` / ``select`` / ``identity`` / ``ai`` / ``hero_cards`` / ``deck_search``
+    任何一条的位置。
+    """
+    return RandomSource(seed).substream(RANDOM_DISCARD_SUBSTREAM)

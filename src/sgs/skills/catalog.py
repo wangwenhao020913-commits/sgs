@@ -1914,6 +1914,42 @@ def mark_limited_skill_used(state: GameState, seat: int, skill_id: str) -> bool:
     return False
 
 
+def refresh_limited_skill(state: GameState, seat: int, skill_id: str) -> bool:
+    """清掉 ``seat`` 的 ``skill_id`` 这条限定技的"整局已用"位（**昂扬技**的唯一刷新入口）。
+
+    与 :func:`mark_limited_skill_used` 完全对称（shiji-yong-shenmachao 票 03）：
+
+    - 只清 :data:`_LIMITED_USED` 这一位——``_AWAKENED`` / ``_PHASE_STATE_MASK`` /
+      ``_TURN_USED`` / 各技能自己的位段**一个都不碰**；剩余位为 0 时删键（与
+      :func:`reset_turn_skill_state` 的"键清空即删"同形）；
+    - 按存活实例解析（``include_suppressed=True``：**失效 ≠ 没用过**，被挡住的限定技
+      照样能被刷新，恢复后从"未用"起算）；
+    - 没有该实例 / 不是限定技 / 本来就未用 ⇒ **零动作**并返回 ``False``（与
+      :func:`_mark_used_once` 的"非限定技零动作"同一条纪律）；
+    - **不发 delta、不进记录流**（``skill_state`` 与 :func:`mark_limited_skill_used`
+      同姿态：没有 JSON 读者，回放按同一条技能动作重跑即可重建）；
+    - 登记纪律：只在**技能回调**里调用（加载期不调用、不注册任何东西）。
+
+    首个消费者 = 始计篇-勇包·神马超【寂灭】（限定技 + 昂扬：驭雳 ①② 两项都执行过 ⇒
+    立刻刷新），见 `src/sgs/skills/hero_shiji_yong.py`。
+    """
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == skill_id:
+            if instance.definition.skill_type is not SkillType.LIMITED:
+                return False
+            key = instance_key(instance)
+            flags = state.skill_state.get(key, 0)
+            if not flags & _LIMITED_USED:
+                return False
+            remaining = flags & ~_LIMITED_USED
+            if remaining:
+                state.skill_state[key] = remaining
+            else:
+                del state.skill_state[key]
+            return True
+    return False
+
+
 def awakening_skill_awakened(state: GameState, seat: int, skill_id: str) -> bool:
     """``seat`` 的 ``skill_id`` 这条**觉醒技**是否已经觉醒过（M6 票 06 的只读面）。
 
@@ -5538,6 +5574,10 @@ from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
     zhujun_skill_definitions,
 )
 from .zhengsu import zhengsu_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
+from .hero_shiji_yong import (  # noqa: E402  （末尾 import 是刻意的）
+    shen_machao_activation_plans,
+    shen_machao_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -5577,6 +5617,7 @@ ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], Activ
             **limits_activation_plans(),
             **qunying_activation_plans(),
             **huangfusong_activation_plans(),
+            **shen_machao_activation_plans(),
         }
     )
 )
@@ -5642,6 +5683,7 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *qunying_skill_definitions(),
             *huangfusong_skill_definitions(),
             *zhujun_skill_definitions(),
+            *shen_machao_skill_definitions(),
             # 整肃的两条**标记自身效果**（zhujun 票 02）：不是任何武将的技能，载体是
             # `MARKER`；从 `Marker.effect` 产出实例 ⇒ 定义必须在 CATALOG 里。
             *zhengsu_skill_definitions(),

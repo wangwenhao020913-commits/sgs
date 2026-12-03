@@ -668,6 +668,18 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.shen_machao.jimie": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shen_machao.tingwei": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shen_machao.yuli": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.shen_zhouyu_mobile.qinyin": {
       "enabled": true,
       "rarity": "common"

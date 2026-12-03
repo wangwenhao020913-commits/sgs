@@ -125,6 +125,9 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # huangfusong 票 01：始计篇-严包（皇甫嵩）。**新包**，追加在**末位** ⇒ 既有包的并集
     # 位置不变、固定种子配将结果不动（同 sp1 / bingshi_jie / qunying 的先例）。
     "shiji_yan",
+    # shiji-yong-shenmachao 票 01：始计篇-勇包（神马超）。**新包**，同样追加在**末位** ⇒
+    # 既有包的并集位置不变、固定种子配将结果不动（同 sp1 / bingshi_jie / shiji_yan 的先例）。
+    "shiji_yong",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 

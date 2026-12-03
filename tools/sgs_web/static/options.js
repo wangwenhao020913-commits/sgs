@@ -378,6 +378,13 @@ const OPTION_LABELS = Object.freeze({
   // 始计篇-严包·朱儁（zhujun 票 01）：佯解「可以」那一步的单选项（厚俸的两笔整肃奖励
   // 直接复用上面 `zhengjun:draw_two` / `zhengjun:recover_one` 两个选项 id，不另立文案）。
   "yanjie:slash": "令另一名其他角色视为对与你拼点的角色使用一张火【杀】",
+  // 始计篇-勇包·神马超（shiji-yong-shenmachao 票 01）：霆威的四项。应答者 = 这张【杀】的
+  // 目标，面是多选弹窗（勾选 + 提交）；文案唯一真源是引擎侧 `TINGWEI_OPTION_TEXTS`，
+  // 这里必须逐字同文（`tests/test_web.py` 的 `..._chinese_on_both_sides` 逐条对齐）。
+  "tingwei:1": "你非锁定技失效至下个回合结束",
+  "tingwei:2": "交出一张装备牌",
+  "tingwei:3": "此杀对你造成伤害+1",
+  "tingwei:4": "你随机弃置一张牌",
   discard_one: "弃置 1 张手牌",
   draw_one: "令其摸一张牌",
   // 界许褚【裸衣】（用户裁定）：亮出三张后的「获得 / 不获得」。

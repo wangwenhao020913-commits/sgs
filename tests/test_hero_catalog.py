@@ -162,6 +162,11 @@ SHIJI_YAN_ENABLED = tuple(hero.id for hero in SHIJI_YAN_HEROES.heroes if hero.en
 """**始计篇-严包**那一份（huangfusong 票 01）：新包，版本字段 ``shiji-yan``、
 显示名不加后缀（皇甫嵩）。"""
 
+SHIJI_YONG_HEROES = load_heroes("shiji_yong")
+SHIJI_YONG_ENABLED = tuple(hero.id for hero in SHIJI_YONG_HEROES.heroes if hero.enabled)
+"""**始计篇-勇包**那一份（shiji-yong-shenmachao 票 01）：新包，版本字段 ``shiji-yong``、
+显示名不加后缀（神马超）。"""
+
 SHIJI_ZHI_HEROES = load_heroes("shiji_zhi")
 """**始计篇-智包**那一份（shiji-zhi 票 01 起）：独立系列包，版本字段 ``shiji-zhi``、
 显示名**不加**版本后缀（神郭嘉 / 慧识 / 辉逝 / 天翊 / 佐幸）。"""
@@ -375,9 +380,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 武将技 219 → 221（装备 22 不变）。
     # zhujun 票 01 / 02：朱儁三技（武将技 228 → 231）+ 整肃的两条**标记自身效果**
     # （`carrier = MARKER`，不在武将那半）⇒ 264 → 269；装备 22 不变。
-    assert len(CATALOG) == 269
+    assert len(CATALOG) == 272
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 231
+    assert len(heroes) == 234
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -411,6 +416,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             JIE_YIJIANG_2011_MOBILE_HEROES,
             MOU_GONG_TONG_HEROES,
             SHIJI_YAN_HEROES,
+            SHIJI_YONG_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -436,7 +442,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # bingshi-jie 票 01：势赵云两条 ⇒ 208 → 210。
     # mou-gong-tong 票 01：谋刘赪两条 ⇒ 219 → 221。
     # zhujun 票 01：朱儁三技（佯解 / 拒降 / 厚俸）⇒ 228 → 231。
-    assert len(expected) == 231
+    assert len(expected) == 234
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -465,6 +471,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(MOU_GONG_TONG_ENABLED)
         | set(QUNYING_ENABLED)
         | set(SHIJI_YAN_ENABLED)
+        | set(SHIJI_YONG_ENABLED)
         | set(YIJIANG_2011_MOBILE_ENABLED)
         | set(JIE_YIJIANG_2011_MOBILE_ENABLED)
     )
@@ -1394,6 +1401,10 @@ SKILL_FILES: dict[str, str] = {
     # qunying 票 01：群英包·「锋势」陆逊【谦逊】【连营】（新包 → 新测试文件）。
     "hero.qunying_luxun.qianxun": "test_hero_qunying.py",
     "hero.qunying_luxun.lianying": "test_hero_qunying.py",
+    # shiji-yong-shenmachao 票 01：始计篇-勇包·神马超（新包 → 新测试文件）。
+    "hero.shen_machao.yuli": "test_hero_shiji_yong.py",
+    "hero.shen_machao.tingwei": "test_hero_shiji_yong.py",
+    "hero.shen_machao.jimie": "test_hero_shiji_yong.py",
     # huangfusong 票 01：始计篇-严包·皇甫嵩（新包 → 新测试文件）。
     "hero.huangfusong.taoluan": "test_hero_yan.py",
     "hero.huangfusong.shiji": "test_hero_yan.py",
@@ -1430,6 +1441,7 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             MOU_GONG_TONG_HEROES,
             QUNYING_HEROES,
             SHIJI_YAN_HEROES,
+            SHIJI_YONG_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -2332,6 +2344,20 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         actor=ME,
     )
     return {
+        # shiji-yong-shenmachao 票 01：神马超的带条件钩子。
+        #  - 【驭雳】① 造成伤害时（帧的 ``source`` 是持有者）；② 受到雷电伤害时（帧的
+        #    ``target`` 是持有者，且帧上的属性是雷电）。
+        #  - 【霆威】「**我使用的**【杀】指定目标后」（``source`` 是持有者，牌族是【杀】）。
+        "hero.shen_machao.yuli": (
+            _HookFrame(source=ME),
+            _HookFrame(target=ME, nature=DamageNature.THUNDER),
+        ),
+        "hero.shen_machao.tingwei": (
+            _HookFrame(
+                source=ME,
+                card=_probe_state().card(cards_of_type(PACK, "slash")[0]),
+            ),
+        ),
         # shan-baozuoci 票 04：左慈的两条条件钩子。
         #  - 化身② 两条（TURN_START / TURN_END）：正面对照 = 帧的 ``source`` 是持有者；
         #  - 新生一条（DAMAGE_AFTER_TAKE）：正面对照 = 帧的 ``target`` 是持有者。
@@ -3143,6 +3169,12 @@ SKILL_SHAPE: dict[str, str] = {
     # zhujun 票 02：整肃的两条**标记自身效果**（`carrier = MARKER`、手写强制钩子、无流水线）
     # ⇒ 「多轮技能」格（与界徐盛【破军】的归还段同一形态）。
     "hero.huangfusong.zhengjun_mark": "多轮技能",
+    # shiji-yong-shenmachao 票 01：神马超三条——【驭雳】= 锁定技 + 两个强制钩子（无流水线）
+    # ⇒ 按**类型**列「锁定技」格；【霆威】= 钩子 + **零步**流水线（段机住 effect）⇒ 「零步
+    # 技能」（与界马超【铁骑】同一格）；【寂灭】= 钩子 + 一步座位流水线 ⇒ 「触发技能」。
+    "hero.shen_machao.yuli": "锁定技",
+    "hero.shen_machao.tingwei": "零步技能",
+    "hero.shen_machao.jimie": "触发技能",
     "hero.zhujun.houfeng_mark": "多轮技能",
     # zhujun 票 01：朱儁三技——【佯解】= A 族主动技（一步座位流水线、无钩子）；
     # 【拒降】= 钩子 + 零步流水线；【厚俸】= 出牌阶段开始钩子 + 一步选项流水线。
@@ -3685,7 +3717,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # 【狂才】（结束阶段钩子 + 两步选项流水线）⇒ 40 → 41。
     # bug-batch 2026q4 票 03：界【遗计】（受伤后钩子 + 五步预发动流水线）⇒ 41 → 42。
     # zhujun 票 01：朱儁【厚俸】（出牌阶段开始钩子 + 一步选项流水线）⇒ 44 → 45。
-    "触发技能": 45,
+    # shiji-yong-shenmachao 票 01：神马超【寂灭】（出牌阶段结束时钩子 + 一步座位流水线）
+    # ⇒ 45 → 46。
+    "触发技能": 46,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -3714,7 +3748,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # 票 03：界徐盛移动版【破军】（同形）⇒ 51 → 52。
     # 票 02：张春华移动版【伤逝】（四条时机钩子共用一条零步流水线）⇒ 52 → 53。
     # zhujun 票 01：朱儁【拒降】（濒死结算结束后钩子 + 零步流水线）⇒ 54 → 55。
-    "零步技能": 55,
+    # shiji-yong-shenmachao 票 01：神马超【霆威】（钩子 + 零步流水线，段机住 effect）
+    # ⇒ 55 → 56。
+    "零步技能": 56,
     "排列技能": 5,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -3756,7 +3792,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-guanyu 票 01：锋·关羽【义云】（锁定技 + 零步流水线）⇒ 61 → 62。
     # qunying 票 01：群英包·「锋势」陆逊【连营】（锁定技 + 三条 MOVE_AFTER 强制钩子 +
     # 兑现钩子 + 两个修饰器）⇒ 62 → 63。
-    "锁定技": 63,
+    # shiji-yong-shenmachao 票 01：神马超【驭雳】（锁定技 + 两条强制伤害钩子、无流水线）
+    # ⇒ 63 → 64。
+    "锁定技": 64,
     "转化技": 20,
     "能力位": 4,
     "候选生成器": 1,
@@ -3977,7 +4015,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # bingshi-jie 票 01：势赵云两条（武翊 / 摧锋）⇒ 232 → 234。
     # m7-script-mode 票 26：遗物六条（锁定技格）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（全部锁定、无流水线 ⇒ 锁定技格）⇒ 242 → 246。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 269
+    assert len(SKILL_SHAPE) == len(CATALOG) == 272
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4226,8 +4264,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 内 147 → 149（外 114 不变）；票 03 的【整军】（触发技能）⇒ 内 149 → 150。
     # zhujun 票 01 / 02：内 +3（佯解 / 拒降 / 厚俸，三条都有流水线）、外 +2（整肃的两条
     # 标记自身效果 = 手写强制钩子、无流水线）⇒ 150 / 114 → 153 / 116。
-    assert len(inside) == 153
-    assert len(outside) == 116
+    # shiji-yong-shenmachao 票 01：内 +2（神马超【霆威】零步流水线 /【寂灭】一步座位流水线）、
+    # 外 +1（【驭雳】= 两个强制钩子、无流水线）⇒ 153 / 116 → 155 / 117。
+    assert len(inside) == 155
+    assert len(outside) == 117
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

@@ -75,10 +75,19 @@ class SkillSuppressionScope(str, Enum):
     （``GameState.note_discard_suits``）+ 引擎在 :meth:`~sgs.engine.Engine._step` 开头的
     惰性收口（:meth:`~sgs.engine.Engine._flush_expired_suppressions`）；回合末兜底清理由
     ``_clear_turn_effects`` 一并覆盖。
+
+    shiji-yong-shenmachao 票 02 补上**跨回合**那一档：``UNTIL_OWN_TURN_END`` = 撑到
+    **被失效者本人的下个回合末**（神马超【霆威】的【1】「非锁定技失效至其下个回合结束」）。
+    它与 ``TURN`` 的差别只有一处：**当前回合末不清**——回合末的清理点按**当前回合座位**
+    过滤（``Engine._clear_turn_effects``），别的座位的这一档记录原样留着。
+    「下个回合」取用户 2026-12-03 的裁定（读法 2 = 该角色**下一个回合的回合结束时**）：
+    施加时若正处在**它自己的**回合里，则"下个回合"是其后的那一个 ⇒ 本次回合末必须先
+    跳过（记录上的 :attr:`SkillSuppression.sticky` 就是这一格的簿记位）。
     """
 
     TURN = "turn"
     UNTIL_BLACK_DISCARD = "until_black_discard"
+    UNTIL_OWN_TURN_END = "until_own_turn_end"
 
 
 class SkillSuppressionPredicate(str, Enum):
@@ -96,14 +105,20 @@ class SkillSuppressionPredicate(str, Enum):
 class SkillSuppression(_FrozenModel):
     """一个座位的**失效记录**（M6 票 04）：``GLOSSARY.md``「技能失效」的实例形状。
 
-    ``skill_id`` = **施加失效的那条技能**的实例 id（【义绝】/【铁骑】）——不是被挡住的
+    ``skill_id`` = **施加失效的那条技能**的实例 id（【义绝】/【铁骑】/【霆威】）——不是被挡住的
     技能；一条记录覆盖整个座位，故这里不会逐技能展开。"谁让它失效的"由这条技能实例的
     持有者推出，不另存一个座位号。
+
+    ``sticky``（shiji-yong-shenmachao 票 02）只对 ``UNTIL_OWN_TURN_END`` 有意义：``True``
+    = **本次**回合末先不要到期（施加时被失效者正是当前回合角色 ⇒ "其下个回合"还在后面）。
+    回合末的清理把 ``sticky`` 翻回 ``False`` 并**留着**记录；下一轮到它自己的回合末才清。
+    其余两条作用域不读这一位（缺省 ``False`` ⇒ 既有记录的**形状与 delta 逐字节不变**）。
     """
 
     skill_id: str
     scope: SkillSuppressionScope = SkillSuppressionScope.TURN
     predicate: SkillSuppressionPredicate = SkillSuppressionPredicate.ALL_NON_LOCKED
+    sticky: bool = False
 
 
 class SlotKind(str, Enum):
@@ -1090,6 +1105,18 @@ class Player(BaseModel):
     与 :attr:`heart_slash_bonus_against`（【义绝】，**本回合**）**分字段**：作用域不同，
     与 :attr:`luoyi_until_next_turn` 的分字段同一条理由。**不发 delta**：没有 JSON 读者，
     回放按同一条技能动作重跑即可重建。
+    """
+    tingwei_bonus: tuple[int, tuple[int, ...]] | None = None
+    """**本次使用**的「霆威【3】对其 +1 伤害」记账：``(渠道牌 id, 目标座位元组)``。
+
+    写入唯一入口 :meth:`Engine.add_tingwei_bonus`（始计篇·神马超【霆威】的
+    ``USE_AFTER_DESIGNATE_TARGET`` 钩子，玩家在【3】里选中的那一名目标）；读取方是同一条
+    技能定义上的 ``DAMAGE_BASE_AMOUNT`` 修饰器（按 ``(牌 id, 目标)`` 精确命中，**不**串到
+    本回合后续的【杀】）。清理 = 回合末（:meth:`Engine._clear_turn_effects`）。
+
+    与 :attr:`liegong_bonus` **分字段**（虽然形状相同）：两条技能各写各的，混用一个字段会
+    让"这条 +1 是谁记的"只在 skill_id 里看得出来（与 :attr:`fengpo_bonus` 的分字段同一条
+    理由）。**不发 delta**：没有 JSON 读者，回放按同一条技能动作重跑即可重建。
     """
     fengpo_bonus: tuple[int, int] | None = None
     """**本次使用**的「马云騄【凤魄】② 此牌的基础伤害值 +X」记账：``(渠道牌 id, X)``。

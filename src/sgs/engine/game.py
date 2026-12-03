@@ -243,7 +243,12 @@ from .journal import (
     dump_journal,
     wrap_delta,
 )
-from .rng import RandomSource, deck_search_stream, hero_cards_stream
+from .rng import (
+    RandomSource,
+    deck_search_stream,
+    hero_cards_stream,
+    random_discard_stream,
+)
 from .steps import (
     CHAIN_TRIGGER_KEY,
     JUDGE_TERMINATED,
@@ -1083,6 +1088,14 @@ class Engine:
         ``None`` = 本局还没调过 :meth:`take_named_card_from_deck`（或每次调用都没有候选、
         一个随机位都没取）。与 ``_hero_cards`` 同一条理由：派生是纯函数，"懒"让"这条子流
         建没建"本身成为可断言的事实——不调该入口的对局一个随机数都不从这里取。
+        """
+
+        self._random_discard: Randomness | None = None
+        """**随机弃置一张牌**的子流（shiji-yong-shenmachao 票 04；神马超【霆威】④）。
+
+        ``None`` = 本局还没调过 :meth:`random_discard`（或每次调用的目标都没牌、一个随机位
+        都没取）。与 ``_deck_search`` 同姿态：派生是名字哈希的纯函数、不消耗任何既有子流，
+        故不调该入口的对局一个随机数都不从这里取（47 条金录像逐字节不变）。
         """
 
         self.stack = ResolutionStack()
@@ -3553,6 +3566,43 @@ class Engine:
             actor=to_seat,
         )
         return card
+
+    def random_card_of(
+        self,
+        seat: int,
+        *,
+        zones: tuple[Zone, ...] = (Zone.HAND, Zone.EQUIP),
+    ) -> int | None:
+        """**均匀随机**返回 ``seat`` 在 ``zones`` 里的一张牌 id（shiji-yong-shenmachao 票 04）。
+
+        引擎里"随机挑一张座位上的牌"的唯一入口（首个消费者 = 神马超【霆威】④「随机弃置
+        一张牌」）。它**只选不搬**：不提问、不发 delta、不落记录——搬牌由技能侧经
+        :meth:`move_in_frame` 完成，故「抽到了哪张」必须由调用方先存进帧私有数据再搬
+        （重入不重抽，`CODING_STANDARDS.md` §3 的游标纪律；先例 =
+        :meth:`draw_hero_cards`）。
+
+        候选按 **``zones`` 的声明序 + 区内的牌序**排定（确定性要求：选池的构造顺序不能进
+        随机序列）。随机源 = 专用子流 :data:`~sgs.engine.rng.RANDOM_DISCARD_SUBSTREAM`，
+        **懒取**（:attr:`_random_discard`）：本局第一次真的抽签时才派生 ⇒ 不调本入口的
+        对局一个随机数都不从这里取，既有金录像逐字节不变。
+
+        池为空 ⇒ ``None``、**不派生、不消耗随机位**（与
+        :meth:`take_named_card_from_deck` 的"无候选零随机位"同一条保证）。
+        """
+        player = self.state.player(seat)
+        candidates: list[int] = []
+        for zone in zones:
+            if zone is Zone.HAND:
+                candidates.extend(player.hand)
+            elif zone is Zone.EQUIP:
+                candidates.extend(player.equip)
+            elif zone is Zone.JUDGE:
+                candidates.extend(player.judge)
+        if not candidates:
+            return None
+        if self._random_discard is None:
+            self._random_discard = random_discard_stream(self._seed)
+        return candidates[self._random_discard.randbelow(len(candidates))]
 
     def has_zone_cards(self, seat: int) -> bool:
         """``seat`` 的三区里是否至少有一张牌（拆 / 顺的第 0 层前提）。
@@ -6711,17 +6761,21 @@ class Engine:
         *,
         frame: Frame | None = None,
         scope: SkillSuppressionScope = SkillSuppressionScope.TURN,
+        sticky: bool = False,
     ) -> bool:
         """给一个座位加一条**失效**记录并落一条 ``skill_suppress``（M6 票 04 的唯一写入口）。
 
         失效 = 实例**还在**、但被座位级谓词挡在解析之外（`GLOSSARY.md`「技能失效」）：
         失效率不逐技能展开，故一条记录覆盖该座位此刻与**此后获得**的全部非锁定**武将**
         技能；装备牌 / 虚拟装备带来的技能不失效（用户裁定，票 09）。锁定技不受影响。
-        ``skill_id`` 是**施加者**（【义绝】/【铁骑】），不是被挡的技能。
+        ``skill_id`` 是**施加者**（【义绝】/【铁骑】/【霆威】），不是被挡的技能。
         作用域 ``TURN`` = 本回合，回合末由 :meth:`_clear_turn_effects` 清掉并落一条
         ``suppressed=False``；``UNTIL_BLACK_DISCARD``（feng-guanyu 票 05）= 本回合内，
         另有"有黑色牌进入弃牌堆即解除"的**提前**到期（:meth:`_flush_expired_suppressions`）。
-        返回值 = 状态真的变了吗。
+        ``UNTIL_OWN_TURN_END``（shiji-yong-shenmachao 票 02）= 撑到**该座位自己的下个回合
+        末**；``sticky=True`` 表示施加时它正是当前回合角色 ⇒ **本次**回合末先跳过一次
+        （"下个回合"还在后面），由回合末的清理把这一位翻回 ``False``。
+        返回值 = 状态真的变了吗（同一 ``(skill_id, scope)`` 已在 ⇒ 不重复落）。
         """
         player = self.state.player(seat)
         if any(
@@ -6730,7 +6784,7 @@ class Engine:
         ):
             return False
         player.suppressed_skills.append(
-            SkillSuppression(skill_id=skill_id, scope=scope)
+            SkillSuppression(skill_id=skill_id, scope=scope, sticky=bool(sticky))
         )
         self.emit_delta(
             SkillSuppressDelta(
@@ -6868,6 +6922,24 @@ class Engine:
     def clear_liegong_bonus(self, seat: int) -> None:
         """清掉 ``seat`` 的【烈弓】② 本次使用记账（``RESOLVE_AFTER_END`` 清扫钩子）。"""
         self.state.player(seat).liegong_bonus = None
+
+    def add_tingwei_bonus(self, seat: int, card_id: int, target: int) -> None:
+        """记下"**本次使用** ``seat`` 用这张牌对 ``target`` 的伤害 +1"（神马超【霆威】【3】）。
+
+        唯一写入方是【霆威】的 ``USE_AFTER_DESIGNATE_TARGET`` 钩子（玩家在【3】里选中的那
+        一名目标）；读取方是同一条技能定义上的 ``DAMAGE_BASE_AMOUNT`` 修饰器，按
+        ``(牌 id, 目标)`` 精确命中（牌面写「**此牌对其**造成伤害+1」⇒ 卡牌级 + 目标级，
+        与界【烈弓】② 同一姿态、**分字段**）。作用域 = **本次使用**：清理点 = 回合末兜底
+        （:meth:`_clear_turn_effects`）；同一次使用里反复写入是幂等的。
+        **不发 delta**（同 :meth:`add_liegong_bonus`）。
+        """
+        player = self.state.player(seat)
+        record = player.tingwei_bonus
+        if record is not None and record[0] == int(card_id):
+            if int(target) not in record[1]:
+                player.tingwei_bonus = (record[0], (*record[1], int(target)))
+            return
+        player.tingwei_bonus = (int(card_id), (int(target),))
 
     def set_fengpo_bonus(self, seat: int, card_id: int, amount: int) -> None:
         """记下"**本次使用**的这张牌基础伤害 +amount"（马云騄【凤魄】②）。
@@ -7127,7 +7199,12 @@ class Engine:
         待消费标记、M6 票 06 的"本回合造成过伤害"（【诛害】的判据）、以及 M6 票 08 的
         手牌上限加式（【清俭】/【集智】的 +X）。与【酒】/【裸衣】同一收尾点
         （:meth:`_turn_after_end`），故"本回合"的作用域不跨回合。
+
+        失效那一档有**三个作用域**，清理口径各不相同（shiji-yong-shenmachao 票 02）：
+        ``TURN`` / ``UNTIL_BLACK_DISCARD`` 对所有座位清（"本回合"是上限）；
+        ``UNTIL_OWN_TURN_END`` 只对**正在结束回合的那个座位**清，其余座位原样留着。
         """
+        ending_seat = self.state.turn_seat
         for player in self.state.players:
             # huangfusong 票 03 / zhujun 票 02：整肃是**回合任务**，回合末一律清掉（不论
             # 结算过没有）。任务本体是一枚标记 ⇒ 逐枚移去（失败的 / 没结算到的那一枚也在
@@ -7144,7 +7221,20 @@ class Engine:
                         source_skill_id=marker.source_skill_id,
                     )
             for record in tuple(player.suppressed_skills):
-                if record.scope not in (
+                if record.scope is SkillSuppressionScope.UNTIL_OWN_TURN_END:
+                    # shiji-yong-shenmachao 票 02：这一档只在**该座位自己的**回合末到期。
+                    # 别的座位的回合末碰都不碰（这是它与 TURN 的唯一差别）；施加时它正
+                    # 是当前回合角色 ⇒ `sticky` 让本次先跳过（"其下个回合"还在后面），
+                    # 翻回 False 后留到它下一个回合末再清。
+                    if ending_seat is None or int(player.seat) != int(ending_seat):
+                        continue
+                    if record.sticky:
+                        index = player.suppressed_skills.index(record)
+                        player.suppressed_skills[index] = record.model_copy(
+                            update={"sticky": False}
+                        )
+                        continue
+                elif record.scope not in (
                     SkillSuppressionScope.TURN,
                     SkillSuppressionScope.UNTIL_BLACK_DISCARD,
                 ):
@@ -7167,6 +7257,9 @@ class Engine:
             # 界【烈弓】② 的"本次使用"记账：正常由 RESOLVE_AFTER_END 清扫钩子清；这里兜底
             # （使用流程被异常中断 / 构造局面直接写字段时下一回合从干净状态起）。
             player.liegong_bonus = None
+            # 神马超【霆威】【3】 的"此牌对其 +1"记账（shiji-yong-shenmachao 票 01）：同一
+            # 兜底点——它没有 RESOLVE_AFTER_END 清扫钩子，回合末是唯一定点清理。
+            player.tingwei_bonus = None
             # 界魏延移动版【奇谋】的两个作用域：次数那一轴正常在出牌阶段末单独清；这里
             # 把两轴都兜底清掉（回合结束是一切"本回合 / 本阶段"的收尾点）。
             player.qimou_distance_x = 0

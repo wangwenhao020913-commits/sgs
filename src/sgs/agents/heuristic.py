@@ -2731,6 +2731,16 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # ⇒ 正分、高于"放弃"（0）；座位步另由 `_HOSTILE_SEAT_STEPS` 登记。
         "lveying:use": 1.2,
         "yingwu:use": 1.4,
+        # 始计篇-勇包·神马超【霆威】（shiji-yong-shenmachao 票 01）：**应答者是挨打的一方**
+        # （目标自己勾"执行哪几项"），四项都是损失 ⇒ 除【4】外一律负分。多选面的估值是
+        # **逐项相加**，故只给最便宜的那一项一个小的正分：「随机弃置一张牌」是"花一张牌换掉
+        # 被横置"⇒ 比空集（= 什么都不做、随后横置）略好；再加任何一项都会把总分拉回负值，
+        # 于是 AI 在【4】可选时恰好只勾它一项。**已知局限**：【4】置灰时（目标没牌）四项
+        # 全负 ⇒ AI 宁可空集被横置——它读不出"被横置值多少"（那要按场上属性伤害的来源另算）。
+        "tingwei:4": 0.2,
+        "tingwei:2": -0.6,
+        "tingwei:1": -0.9,
+        "tingwei:3": -1.2,
         # 群英包·「锋势」陆逊【谦逊】（qunying 票 01）：三个代价与三个效果各自的估值。
         # 代价：② 掉 1 点无来源火焰伤害最便宜、③ 把一张装备牌当【闪电】放自己判定区是负收益、
         # ① 弃光手牌最贵。效果：① 免费使用一张牌最强、③ 按类型检索稳、② 换位置次之。
@@ -3352,6 +3362,12 @@ _HOSTILE_SEAT_STEPS = (
     # 典韦移动版【强袭】（huo-dianwei-mobile 票 01）：选的是**挨 1 点伤害的人**——不登记
     # AI 会把【强袭】的伤害砸在队友身上。
     "hero.dianwei_mobile.qiangxi:",
+    # 始计篇-勇包·神马超（shiji-yong-shenmachao 票 01）：【霆威】"选择一名目标角色"（要挨
+    # 四项里挑出来的损失）与【寂灭】的座位步（挨体力上限值的伤害）都指向**对手**——
+    # 手写询问用全限定 id（``hero.shen_machao.tingwei:target``），流水线座位步用短 id
+    # （``jimie:seat``）⇒ 两条前缀都登记。不登记会落进"帮盟友"分支（拿寂灭砸队友）。
+    "hero.shen_machao.tingwei:",
+    "jimie:",
     # 荀彧【驱虎】（huo-taishici-xunyu 票 02）：赢段的座位步选的是**挨 A 的 1 点伤害的人**
     # （全限定 skill_id `hero.xunyu.quhu:receiver`）——不登记会落进"帮盟友"的缺省分支。
     "hero.xunyu.quhu:",
@@ -6358,6 +6374,23 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.0),
         "限定技：其他角色脱离濒死状态时对其造成 1 点伤害：无代价、整局一次 ⇒ 温和正分；"
         "`_constant` 不读任何字段（询问里没有「刚脱离濒死的是谁」这个读点，见上）",
+    ),
+    # 始计篇-勇包·神马超（shiji-yong-shenmachao 票 01）。
+    # 【霆威】是**强制触发**（牌面无「可以」⇒ `Hook.forced`，从不进 `SKILL_ACTIVATION` 的面）
+    # ⇒ 本条只是同步纪律要求的登记。AI 真正要答的是 ① 神马超自己那步"选择一名目标角色"
+    # （`_HOSTILE_SEAT_STEPS` 的全限定前缀 ⇒ 挑敌人）与 ② **目标**那个多选面
+    # （四项的分值在 `_OPTION_VALUES`：应答者是挨打的一方，见那里的口径）。
+    "hero.shen_machao.tingwei": (
+        _constant(1.0),
+        "强制触发（不问「是否发动」）：使用【杀】指定目标后 +4 个「霆」，目标任选若干项 ⇒ "
+        "温和正分；`_constant` 不读任何字段",
+    ),
+    # 【寂灭】= 限定技（昂扬可刷新）：8 个「霆」（自己攒的资源）换"等同于目标体力上限值"的
+    # 伤害，整局能反复刷新 ⇒ 明显正分。目标由座位步挑（`_HOSTILE_SEAT_STEPS` 的 `jimie:`）。
+    "hero.shen_machao.jimie": (
+        _constant(1.6),
+        "限定技：失去 8 个「霆」，对一名角色造成等同其体力上限值的伤害（昂扬可刷新）："
+        "资源是技能自产的、伤害按上限值算 ⇒ 明显正分；`_constant` 不读任何字段",
     ),
     # 谋攻篇-同包·谋刘赪（mou-gong-tong 票 01）。两条技能的**触发段都是强制段**
     # （牌面无「可以」⇒ `Hook.forced`，从不进 `SKILL_ACTIVATION` 的面）⇒ 本表这两条只是

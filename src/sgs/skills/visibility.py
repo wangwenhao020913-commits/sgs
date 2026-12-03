@@ -222,6 +222,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # 是公开的——选的不是牌，桌上看得见。
     "hero.zhujun.houfeng": {"choice": StepVisibility.PUBLIC},
     "hero.zhujun.yanjie": {"seat": StepVisibility.PUBLIC},
+    # shiji-yong-shenmachao 票 01：神马超【寂灭】的座位步选的是"挨伤害的那名角色"（含自己），
+    # 选的是人、不是牌 ⇒ 公开。（【霆威】的几问都是**手写段机**的答案，不是 ``FlowStep``，
+    # 按 ai-view 票 05 / 06 的边界不进这张表。）
+    "hero.shen_machao.jimie": {"seat": StepVisibility.PUBLIC},
     "hero.shen_lvmeng_mobile.gongxin": {"seat": StepVisibility.PUBLIC},
     "hero.shen_zhouyu_mobile.qinyin": {"option": StepVisibility.PUBLIC},
     "hero.shen_zhugeliang.dawu": {"card": StepVisibility.HIDDEN},
