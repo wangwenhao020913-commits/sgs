@@ -1,6 +1,6 @@
-"""谋攻篇-知包·谋田豫【震袭】（背水批·票 02；关键词「背水」的第二个载体）。
+"""谋攻篇-知包·谋田豫【震袭】【扬师】（背水批·票 02 / 票 03）。
 
-数据面住 ``heroes.mou_gong_zhi.json``（``pack_id = mou_gong_zhi``，本批新建的包）。
+数据面住 ``heroes.mou_gong_zhi.json``（``pack_id = mou_gong_zhi``，票 02 新建的包）。
 
 牌面权威 = 用户录入 `D:\\SGS_HEROS\\谋攻篇-知包\\谋田豫\\技能.txt`（逐字）：
 
@@ -14,11 +14,12 @@
     　锁定技，当你受到伤害后，若你的攻击范围内包含所有其他角色，则你从牌堆中获得一张【杀】；
       否则，你的攻击范围+1。
 
-**本模块只落【震袭】**。【扬师】命中 E2（`attack_range()` 没有座位级加式）⇒ 按用户
-2026-12-04 的裁定**摘出**到票 03（`03-attack-range-and-permanent-bonus.md`，与「永久手牌
-上限」词条 + 两个座位组件一起）；数据表暂只声明震袭一条，票 03 落地时补第二行。
+【震袭】= 票 02 落地。【扬师】原先命中 E2（``attack_range()`` 没有座位级加式）被摘出，
+随票 03（``03-attack-range-and-permanent-bonus.md``）落地；同一张票给框架补了
+``Player.attack_range_bonus`` / ``Player.permanent_hand_limit_bonus`` 两格座位加式、
+两条唯一写入口与两个座位组件（「攻击距离永久+N」/「手牌上限永久+N」）。
 
-读法（票 02 §1 + 用户 2026-12-04 的四条裁定）：
+读法（票 02 §1 + 用户 2026-12-04 的四条裁定；【震袭】）：
 
 - 时机 = ``USE_AFTER_DESIGNATE_TARGET``（"指定目标后"；该时机**一次使用只派发一次**，
   ``targets`` 是整表）⇒ 多目标【杀】要问"这张【杀】的哪一个目标"（单目标不问）。
@@ -33,6 +34,21 @@
 - ②的两次点选都是**牌桌直选**（用户 Q10：「先选择要移动的牌（场上牌直接点选），再选择
   符合的目标（场上角色直接点选…）」）。
 - **不翻 `preactivated`**：① 读的是别人的手牌（隐藏面），清单渲不出（`shapes.md` §4 准入表）。
+
+读法（票 03 §4 + 票 02 §2；【扬师】）：
+
+- 时机 = ``DAMAGE_AFTER_TAKE``（「受到伤害后」；界华雄【耀武】是同族锁定技先例），
+  ``per_point=False`` ⇒ **每次伤害事件一次**（牌面无「1 点」限定词）。
+- 锁定技 ⇒ 不问"是否发动"：``locked=True`` + ``Hook.forced=True``，一个控件都不铺。
+- 条件自校持有者（``MATCH_OWNER_KEY == frame.data["target"]``）——派发环遍历每个存活玩家
+  的实例，漏掉它 = 任何人挨打、谋田豫涨范围（票 13 的同型缺陷）。
+- 两分支**互斥**、按牌面序先判后加：攻击范围**包含所有其他存活角色** ⇒ 从牌堆获得一张
+  【杀】（「获得」走 :meth:`Engine.take_named_card_from_deck`，``MoveReason.PUT``、均匀
+  随机；牌名按**族**派生，不手抄）；否则 ⇒ 攻击范围 +1
+  （:meth:`Engine.add_attack_range_bonus`，**永久累计**，用户 2026-12-04 裁"永久"）。
+- 牌堆里一张【杀】都没有 ⇒ 分支①**该次不发生**（不洗牌堆、不取弃牌堆、**不判平局**，
+  账本 L1627 的 Q3 = A）。``take_named_card_from_deck`` **不幂等** ⇒ 帧私有完成位先落再取。
+- 两分支的可见效果各公告一次（``announce_skill``；分支①只在**真取到**时公告）。
 """
 
 from __future__ import annotations
@@ -42,6 +58,7 @@ from typing import Any
 from sgs.data import SkillType, hero_skill_id
 from sgs.effects import (
     CarrierKind,
+    attack_range,
     behavior_for,
     distance,
     is_slash,
@@ -71,6 +88,7 @@ from .flow import SkillFlow, zero_step_effect
 
 __all__ = [
     "MOU_TIANYU",
+    "YANGSHI",
     "ZHENXI",
     "ZHENXI_BEISHUI",
     "ZHENXI_DISCARD",
@@ -84,6 +102,9 @@ MOU_TIANYU = "mou_tianyu"
 
 ZHENXI = hero_skill_id(MOU_TIANYU, "zhenxi")
 """【震袭】的全限定技能 id。"""
+
+YANGSHI = hero_skill_id(MOU_TIANYU, "yangshi")
+"""【扬师】的全限定技能 id。"""
 
 ZHENXI_DISCARD = "zhenxi:1"
 ZHENXI_MOVE = "zhenxi:2"
@@ -460,6 +481,122 @@ _ZHENXI = SkillDef(
 )
 
 
+# ---------------------------------------------------------------------------
+# 扬师（背水批·票 03；锁定技 + 强制伤害后钩子，两分支互斥）
+#
+# 牌面逐字（用户录入，同上）：
+#   锁定技，当你受到伤害后，若你的攻击范围内包含所有其他角色，则你从牌堆中获得一张【杀】；
+#   否则，你的攻击范围+1。
+#
+# 形状 = `shapes.md` §2「零步流水线」那一行的**锁定技变体**：牌面写「锁定技」时形状不变、
+# 但那一问不发（`locked=True`，派发环的 forced 分支直接跑回调）⇒ 机械形态落「锁定技」格，
+# 不必造 `SkillFlow`。样板 = 界华雄【耀武】（`damage_after.py` 的 `DamageAfterSkill(..., locked=True)`）。
+# ---------------------------------------------------------------------------
+
+_YANGSHI_DONE = "yangshi_done"
+"""帧私有：这一次伤害事件的【扬师】已经结算过（重入不重跑）。
+
+分支判定与"取到没有"都在第一次进入时定格：`take_named_card_from_deck` **不幂等**，
+而攻击范围可能在挂起期间被别的效果改掉（G9 的"判据在触发那一刻现算一次"）。
+"""
+
+_YANGSHI_REQUIREMENT = (
+    "锁定技，当你受到伤害后，若你的攻击范围内包含所有其他角色，则你从牌堆中获得一张"
+    "【杀】；否则，你的攻击范围+1。"
+)
+
+
+def _yangshi_slash_names(state: GameState) -> tuple[str, ...]:
+    """牌堆检索用的**【杀】族牌名集合**：按行为表派生（普通 / 火 / 雷），不手抄牌名。
+
+    与【勤政】的 ``_qinzheng_tiers`` 同一条纪律（`tests/test_card_family_sites.py`）：
+    「是不是【杀】」读 :func:`~sgs.effects.is_slash` 的**族**判据（属性杀 / 转化产物
+    一视同仁），牌名取当前内容包的 ``CardRef.name``（取牌入口按显示名匹配）。
+    """
+    names: list[str] = []
+    for card in state.cards:
+        if is_slash(behavior_for(card)) and card.name not in names:
+            names.append(card.name)
+    return tuple(names)
+
+
+def _yangshi_covers_everyone(state: GameState, owner: int) -> bool:
+    """「你的攻击范围内包含**所有其他角色**」：每个其他存活角色的距离 ≤ 攻击范围。
+
+    自己不算（规则 §17.3 L1696–L1699「攻击范围内的目标不含自己」）；死者不算（账本
+    「全场」只看存活）。没有其他存活角色 ⇒ 真空成立。判据在**触发那一刻**现算一次，
+    重入由 :data:`_YANGSHI_DONE` 冻结分支（挂起期间攻击范围变了也不二次判定）。
+    """
+    reach = attack_range(state, owner)
+    for player in state.players:
+        seat = int(player.seat)
+        if seat == owner or not player.alive:
+            continue
+        if distance(state, owner, seat) > reach:
+            return False
+    return True
+
+
+def _yangshi_condition(host: Any, frame: Frame) -> bool:
+    """「当**你**受到伤害后」：受伤者必须是技能持有者（``MATCH_OWNER_KEY`` 自校）。
+
+    锁定技不问"是否发动"，但派发环仍逐实例求条件——条件恒真就等于"任何人挨打、谋田豫
+    涨范围"（票 13 的同型缺陷，机械检查住
+    ``tests/test_hero_catalog.py::test_every_conditional_hook_goes_false_when_the_owner_is_someone_else``）。
+    """
+    del host
+    return frame.data.get(MATCH_OWNER_KEY) == frame.data.get("target")
+
+
+def _announce_yangshi(host: Any, owner: int) -> None:
+    """表现层公告一次**可见效果**（不进记录流）；测试替身没有这条入口时静默跳过。"""
+    announce = getattr(host, "announce_skill", None)
+    if announce is not None:
+        announce(owner, YANGSHI)
+
+
+def _yangshi(host: Any, frame: Frame) -> Any:
+    """锁定技：覆盖全场 ⇒ 领一张【杀】；否则攻击范围 **+1**（永久）。两分支互斥。
+
+    帧私有完成位**先落再取**：``take_named_card_from_deck`` 不幂等（每次调用抽一次签、
+    搬一张牌），搬牌还可能内联派发「获得牌后」钩子并挂起——重入必须读到"已结算"而不是
+    再抽一次。分支①取不到【杀】时该次不发生（不判平局、不洗牌堆），也**不公告**（可见效果
+    没发生）。
+    """
+    if frame.data.get(_YANGSHI_DONE):
+        return None
+    owner = int(frame.data["skill_owner"])
+    covers = _yangshi_covers_everyone(host.state, owner)
+    frame.data[_YANGSHI_DONE] = True
+    if covers:
+        taken = host.take_named_card_from_deck(
+            frame, names=_yangshi_slash_names(host.state), to_seat=owner
+        )
+        if taken is not None:
+            _announce_yangshi(host, owner)
+        return None
+    host.add_attack_range_bonus(owner, 1)
+    _announce_yangshi(host, owner)
+    return None
+
+
+_YANGSHI = SkillDef(
+    skill_id=YANGSHI,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            handler=_yangshi,
+            forced=True,
+            condition=_yangshi_condition,
+        ),
+    ),
+    requirement=_YANGSHI_REQUIREMENT,
+)
+
+
 def mou_gong_zhi_skill_definitions() -> tuple[SkillDef, ...]:
-    """谋攻篇-知包在本批的声明（只有【震袭】；【扬师】随票 03 追加）。"""
-    return (_ZHENXI,)
+    """谋攻篇-知包的声明：【震袭】（票 02）+【扬师】（票 03）。"""
+    return (_ZHENXI, _YANGSHI)

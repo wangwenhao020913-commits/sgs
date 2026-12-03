@@ -16,6 +16,11 @@
           "id": "zhenxi",
           "name": "震袭",
           "skill_type": "NORMAL"
+        },
+        {
+          "id": "yangshi",
+          "name": "扬师",
+          "skill_type": "NORMAL"
         }
       ]
     }

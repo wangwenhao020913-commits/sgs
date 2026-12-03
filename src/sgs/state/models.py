@@ -1355,6 +1355,25 @@ class Player(BaseModel):
     读不到它），回合末与其它 ``TURN`` 作用域的状态一起清掉。**不发 delta**：与
     ``paoxiao_bonus`` 同姿态——没有 JSON 读者，回放按同一条技能动作重建。
     """
+    permanent_hand_limit_bonus: int = 0
+    """**永久的**手牌上限加式增量（票 03「永久手牌上限」词条；与 :attr:`hand_limit_bonus` 并存相加）。
+
+    写入唯一入口 :meth:`Engine.add_permanent_hand_limit_bonus`（累加，多笔来源可叠加）。
+    与 ``hand_limit_bonus`` 只差一条：**回合末不清**（:meth:`Engine._clear_turn_effects`
+    只抹临时那一格）。读取方是 :func:`sgs.effects.hand_limit` 的加式段（两格相加后再夹
+    下限 0）⇒ 「临时 + 永久」在同一个查询里合成一个值，弃牌阶段与网页的「手牌：张数 / 上限」
+    都自动吃它。**不发 delta / 不进视图**：与 ``hand_limit_bonus`` 同姿态（回放按同一条
+    技能动作重建）。今天**零载体**——本票只落词条与座位组件，等首个载体。
+    """
+    attack_range_bonus: int = 0
+    """**永久的**攻击范围加式增量（票 03；【扬师】「你的攻击范围+1」是首个载体）。
+
+    写入唯一入口 :meth:`Engine.add_attack_range_bonus`（累加、**不随回合末清**）。读取方是
+    :func:`sgs.effects.attack_range` 的加式段：加在武器范围（无武器 = 1）**之后**，与规则
+    §17.3 L1696–L1699「增加攻击范围是在『最大攻击范围』上增加」同一条口径；``excluding=``
+    只排除武器牌、加成仍加。**不发 delta / 不进视图**：与 ``hand_limit_bonus`` 同姿态；
+    缺省 0 ⇒ 既有对局与 47 条金录像逐字节不变。
+    """
 
 
 # ---------------------------------------------------------------------------

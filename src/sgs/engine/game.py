@@ -7034,6 +7034,33 @@ class Engine:
         player = self.state.player(seat)
         player.hand_limit_bonus += int(amount)
 
+    def add_permanent_hand_limit_bonus(self, seat: int, amount: int = 1) -> None:
+        """给 ``seat`` 记一笔**永久的手牌上限加式增量**（背水批·票 03 的唯一写入口）。
+
+        与 :meth:`add_hand_limit_bonus` **同形、只差过期**：``amount`` 累加到
+        ``Player.permanent_hand_limit_bonus``，**回合末不清**（:meth:`_clear_turn_effects`
+        只抹临时那一格）。读取面是同一条 :func:`sgs.effects.hand_limit`（临时 + 永久在
+        加式段相加）⇒ 这里是"词条落成字段"的那一半，显示组件由
+        ``sgs_web.projection.seat_hero_tags`` 的通用派生量段画（「手牌上限永久+N」）。
+        今天**零载体**：本票只落字段 / 写入口 / 组件，等首个武将。**不发 delta / 不进视图**：
+        与 ``add_hand_limit_bonus`` 同姿态（回放按同一条技能动作重建）。
+        """
+        player = self.state.player(seat)
+        player.permanent_hand_limit_bonus += int(amount)
+
+    def add_attack_range_bonus(self, seat: int, amount: int = 1) -> None:
+        """给 ``seat`` 记一笔**永久的攻击范围加式增量**（背水批·票 03 的唯一写入口）。
+
+        读取方是 :func:`sgs.effects.attack_range` 的加式段：加在武器范围（无武器 = 1）
+        **之后**、**不随回合末清**（规则 §17.3 L1696–L1699「增加攻击范围是在『最大攻击
+        范围』上增加」⇒ 加式、不是替换）。首个载体 = 谋田豫【扬师】。作用座位由调用方决定，
+        写进来之后不再重定向；死者名下的那笔只是再没人读它。**不发 delta / 不进视图**：
+        与 :meth:`add_hand_limit_bonus` 同姿态（回放按同一条技能动作重建）；缺省 0 ⇒
+        既有对局与 47 条金录像逐字节不变。
+        """
+        player = self.state.player(seat)
+        player.attack_range_bonus += int(amount)
+
     def _note_processing_faces(self, delta: Any) -> None:
         """按**移动形状**维护"处理区里牌面不公开"的集合（ai-view 票 12）。
 

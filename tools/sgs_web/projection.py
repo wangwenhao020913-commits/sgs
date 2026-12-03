@@ -2036,8 +2036,12 @@ def seat_hero_tags(
 
     两段，次序固定：
 
-    1. **通用派生量**先放：``Player.hand_limit_bonus`` 非 0 ⇒ 「手牌上限+N」。它不属于任何
-       一条技能（多种效果都能改上限）⇒ 留在原处，走在登记表产物之前；
+    1. **通用派生量**先放，三条并列（票 03 起），次序 = 临时 → 永久手牌 → 永久攻击：
+       - ``Player.hand_limit_bonus`` 非 0 ⇒ 「手牌上限+N」（既有的临时档，一字不改）；
+       - ``Player.permanent_hand_limit_bonus`` 非 0 ⇒ 「手牌上限永久+N」；
+       - ``Player.attack_range_bonus`` 非 0 ⇒ 「攻击距离永久+N」。
+       三条都不属于任何一条技能（多种效果都能改这两个量）⇒ 留在原处，走在登记表产物之前；
+       判据只读座位字段、不查 ``CATALOG``（与「手牌上限+N」同一条通道）。
     2. 再接**登记表产物**（:data:`BADGE_PROVIDERS`）：每个座位的那几条由
        :func:`_badge_tags` 统一算好、由调用方**逐座位**传进来（``badges``）——快照里只有
        一次 ``resolve_instances``，不按座位重解。不传就现算一份（直接调用本函数的人得到
@@ -2052,6 +2056,22 @@ def seat_hero_tags(
     bonus = int(getattr(player, "hand_limit_bonus", 0) or 0)
     if bonus:
         tags.append({"tag": "hand_limit_bonus", "label": f"手牌上限{bonus:+d}"})
+    permanent_limit = int(getattr(player, "permanent_hand_limit_bonus", 0) or 0)
+    if permanent_limit:
+        tags.append(
+            {
+                "tag": "hand_limit_permanent_bonus",
+                "label": f"手牌上限永久{permanent_limit:+d}",
+            }
+        )
+    range_bonus = int(getattr(player, "attack_range_bonus", 0) or 0)
+    if range_bonus:
+        tags.append(
+            {
+                "tag": "attack_range_permanent_bonus",
+                "label": f"攻击距离永久{range_bonus:+d}",
+            }
+        )
     if badges is None:
         badges = _badge_tags(state).get(int(seat), ())
     tags.extend(badges)

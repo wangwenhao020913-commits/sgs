@@ -90,6 +90,37 @@ def test_attack_range_is_the_rated_one_without_weapons():
     assert attack_range(state, 0) == 1
 
 
+def test_attack_range_bonus_adds_on_top_of_the_weapon():
+    """票 03：座位级永久加式是**加式**（规则 §17.3「在最大攻击范围上增加」），不是替换。
+
+    三条读数：缺省 0 与既有公式逐值相同；有武器 = 武器范围 + 加式（不是取大 / 覆盖）；
+    无武器 = ``1 + 加式``；唯一的写入者累加、只改本座位。``excluding=`` 排除的是武器牌，
+    加成仍然加（【流离】付掉武器之后 = ``1 + 加式``）。
+    """
+    pack = load_content_pack(deck_profile="standard_108")
+    sword = cards_of_type(pack, "qinggang_sword")[0]
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(equip=(sword,)), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=(),
+    )
+    engine = Engine.from_state(state, seed=1)
+    live = engine.state
+    assert live.card(sword).attack_range == 2
+    assert attack_range(live, 0) == 2, "缺省 0 ⇒ 与既有公式逐值相同"
+
+    engine.add_attack_range_bonus(0, 2)
+    assert live.player(0).attack_range_bonus == 2, "写入口只累加"
+    assert attack_range(live, 0) == 4, "武器范围 2 + 加式 2"
+    assert attack_range(live, 0, excluding=(sword,)) == 3, "付掉武器 ⇒ 1 + 加式"
+    assert attack_range(live, 1) == 1, "别的座位不受影响"
+
+    engine.add_attack_range_bonus(1, 1)
+    assert attack_range(live, 1) == 2, "无武器 = 1 + 加式"
+    engine.add_attack_range_bonus(1, 1)
+    assert attack_range(live, 1) == 3, "多次写入可叠加"
+
+
 def test_in_1v1_the_distance_and_range_are_both_one():
     state = _state(hand_a=(SLASH[0],), hand_b=(DODGE[0],))
 

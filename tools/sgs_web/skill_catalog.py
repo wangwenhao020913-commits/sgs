@@ -5,7 +5,7 @@
 
 收录判据是**载体**（``SkillDef.carrier``）而不是 id 前缀：
 
-- ``CarrierKind.HERO``：把武将表里**已实现**的 225 条技能按「武将表顺序 → 表内技能顺序」
+- ``CarrierKind.HERO``：把武将表里**已实现**的 238 条技能按「武将表顺序 → 表内技能顺序」
   摊平，名字走 :func:`sgs.data.hero_skill_names`，拥有者 / 势力取那名武将；
 - ``CarrierKind.NPC``：``CATALOG`` 里的 4 条 NPC 技能，按 ``CATALOG`` 顺序接在最后；
   名字走 :func:`sgs_web.display.catalog_skill_name`（= ``SkillDef.requirement`` 效果句，
@@ -17,9 +17,9 @@
 
 **非武将技能的显示名**（M8 票 07 的定义 / 票 13 的下发）住在回包的第二栏
 ``non_hero_skill_names``：6 条遗物 + 全部副本全局技能，由
-:func:`sgs_web.display.script_skill_names` 拼；**遗物不进这 231 行**（载体不是 HERO / NPC）。
+:func:`sgs_web.display.script_skill_names` 拼；**遗物不进这 238 行**（载体不是 HERO / NPC）。
 
-只读、无参数、无副作用：每次调用现拼一份（231 + 4 条），不缓存到文件 / 模块级可变状态。
+只读、无参数、无副作用：每次调用现拼一份（238 + 4 条），不缓存到文件 / 模块级可变状态。
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ NPC_OWNER: Final[str] = "副本 NPC"
 
 
 def _hero_rows() -> list[dict[str, Any]]:
-    """231 条武将技能行：顺序 = 武将表顺序 → 表内技能顺序（与数据文件同源）。"""
+    """238 条武将技能行：顺序 = 武将表顺序 → 表内技能顺序（与数据文件同源）。"""
     rows: list[dict[str, Any]] = []
     for table in load_hero_tables():
         for hero in table.heroes:
@@ -85,17 +85,17 @@ def _npc_rows() -> list[dict[str, Any]]:
 
 
 def skill_catalog() -> list[dict[str, Any]]:
-    """``GET /api/skill-catalog`` 的 ``skills`` 数组：231 条武将技能 + 4 条 NPC 技能。"""
+    """``GET /api/skill-catalog`` 的 ``skills`` 数组：238 条武将技能 + 4 条 NPC 技能。"""
     return [*_hero_rows(), *_npc_rows()]
 
 
 def skill_catalog_payload(global_skills: Iterable[GlobalSkill] = ()) -> dict[str, Any]:
     """``GET /api/skill-catalog`` 的整份载荷（M8 票 13 加了第二栏）。
 
-    ``{"skills": <235 行>, "non_hero_skill_names": {id: 显示名}}``。第二栏 = 6 条遗物 +
+    ``{"skills": <242 行>, "non_hero_skill_names": {id: 显示名}}``。第二栏 = 6 条遗物 +
     **全部**副本全局技能的显示名，真源是 :func:`sgs_web.display.script_skill_names`
     （遗物短名住 ``descriptions.json`` 的 ``skill_names`` 段；全局技能名是库实体自己的
-    ``GlobalSkill.name``）。**遗物 / 全局技能都不进 ``skills``**：那 235 行的形状被既有
+    ``GlobalSkill.name``）。**遗物 / 全局技能都不进 ``skills``**：那 242 行的形状被既有
     前端与 ``tests/test_web_skill_catalog.py`` 钉住，这条契约不变。
     """
     return {

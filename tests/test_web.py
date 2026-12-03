@@ -10315,6 +10315,58 @@ def test_hero_tags_cover_hand_limit_bonus_and_luoyi_without_touching_player_view
     )
 
 
+def test_the_permanent_bonus_tags_use_the_general_derived_channel() -> None:
+    """票 03：永久手牌上限 / 永久攻击距离走**通用派生量**通道（不是 ``SkillDef.badge``）。
+
+    三条判据：
+
+    - 文案逐字：「手牌上限永久+N」/「攻击距离永久+N」（``tag`` = ``hand_limit_permanent_bonus``
+      / ``attack_range_permanent_bonus``）；既有临时那条「手牌上限+N」一字不改；
+    - 次序 = 临时 → 永久手牌 → 永久攻击 → 登记表产物（座位 2 三格同时非 0，三条并列）；
+    - 两个新字段是**座位字段**、不进 ``PlayerView``（与「手牌上限+N」同一条纪律）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.state import PlayerView
+
+    from sgs_web.projection import visible_snapshot
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hp=4, hero="zhenji"),
+            SeatSpec(hp=4, hero="xuchu"),
+            SeatSpec(hp=4, hero="daqiao"),
+        ],
+        deck=tuple(range(40, 50)),
+    )
+    state.player(0).hand_limit_bonus = 1
+    state.player(1).permanent_hand_limit_bonus = 2
+    state.player(2).hand_limit_bonus = 1
+    state.player(2).permanent_hand_limit_bonus = 1
+    state.player(2).attack_range_bonus = 1
+    engine = Engine.from_state(state, seed=1)
+    session = SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+    snapshot = visible_snapshot(session)
+
+    assert snapshot["players"][0]["hero_tags"] == [
+        {"tag": "hand_limit_bonus", "label": "手牌上限+1"}
+    ], "既有的临时档一字不改"
+    assert snapshot["players"][1]["hero_tags"] == [
+        {"tag": "hand_limit_permanent_bonus", "label": "手牌上限永久+2"}
+    ], "永久手牌上限单独一条，编号沿用 +N 的写法"
+    assert snapshot["players"][2]["hero_tags"] == [
+        {"tag": "hand_limit_bonus", "label": "手牌上限+1"},
+        {"tag": "hand_limit_permanent_bonus", "label": "手牌上限永久+1"},
+        {"tag": "attack_range_permanent_bonus", "label": "攻击距离永久+1"},
+    ], "次序 = 临时 → 永久手牌 → 永久攻击（登记表产物排在它们之后）"
+    assert "permanent_hand_limit_bonus" not in PlayerView.model_fields
+    assert "attack_range_bonus" not in PlayerView.model_fields, (
+        "两条加式是座位显示字段，不能塞进 PlayerView（记录字节 / 金录像）"
+    )
+
+
 def test_a_self_badge_disappears_when_the_skill_stops_resolving() -> None:
     """``SELF`` 档的标签只在技能**真在解析中**时下发（skill-display 票 01 的实例闸）。
 
@@ -12551,7 +12603,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # bingshi-jie 票 01：势赵云两条（武翊 / 摧锋）⇒ 232 → 234。
     # m7-script-mode 票 26：遗物六条（`relic.*`）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（`npc.*`）⇒ 242 → 246。
-    assert len(expected_skills) == 275, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276。
+    assert len(expected_skills) == 276, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

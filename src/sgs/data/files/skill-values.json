@@ -570,6 +570,7 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.mou_tianyu.yangshi": {"enabled": true, "rarity": "common"},
     "hero.mou_tianyu.zhenxi": {"enabled": true, "rarity": "common"},
     "hero.pangde_mobile.mashu": {
       "enabled": true,

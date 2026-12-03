@@ -136,7 +136,9 @@ def hand_limit(state: GameState, player: Player) -> int:
        【英姿】② 的"手牌上限 = 体力上限"是唯一消费者；查询期从**活着的实例**算，故
        体力上限变化、技能失去 / 失效都立刻反映）；
     2. **加式**：``Player.hand_limit_bonus``（【清俭】跨座位、【集智】自身；D9 的一次性
-       效果，带回合作用域、不随来源消失撤回）。
+       效果，带回合作用域、不随来源消失撤回）**＋** ``Player.permanent_hand_limit_bonus``
+       （票 03「永久手牌上限」词条；回合末不清）。两格在同一个加式段里相加——调用方只读
+       这一个查询，「临时 / 永久」的差别只体现在**哪个字段被写**、**回不回合末清**。
 
     最后再夹一次下限 0：官方把"体力"（可小于 0）与作为参数读取的"体力值"分开——体力降到
     0 或更低时体力值读作 0，且手牌上限经过修正后最小值为 0。
@@ -147,7 +149,9 @@ def hand_limit(state: GameState, player: Player) -> int:
     base = max(player.hp, 0)
     ctx = ModifierContext(subject=player.seat, target=player.seat)
     replaced = apply_modifiers(ModifierPoint.HAND_LIMIT_REPLACE, state, ctx, base)
-    return max(int(replaced) + player.hand_limit_bonus, 0)
+    return max(
+        int(replaced) + player.hand_limit_bonus + player.permanent_hand_limit_bonus, 0
+    )
 
 
 def hand_count(state: GameState, player: Player) -> int:
@@ -368,26 +372,35 @@ def _counting_distance(state: GameState, a: int, b: int) -> int:
 def attack_range(
     state: GameState, seat: int, *, excluding: tuple[int, ...] = ()
 ) -> int:
-    """额定攻击范围：无武器 = 1，否则取武器牌的 ``attack_range``（票 12 §1 的公式）。
+    """额定攻击范围：无武器 = 1，否则取武器牌的 ``attack_range``；再 **+ 座位级永久加式**
+    （票 12 §1 的公式 + 票 03 的加式段）。
 
     **不走 ``DISTANCE`` 挂点**（票 12 §Q22）：坐骑改的是座位距离、武器改的是攻击范围，
     两张表各自只有一个写入者。攻击范围是**牌面事实**，实例化时已派生进 ``CardRef``，
     故本函数真读武器牌而不必回头拿 ``ContentPack``。合法性 = ``距离 ≤ 攻击范围``，
     属 L3 非时机（在 :func:`check_targets` 里读）。
 
+    加式 = ``Player.attack_range_bonus``（票 03；【扬师】「你的攻击范围+1」是首个载体），
+    加在**最大攻击范围**之后（规则 §17.3 L1696–L1699），故无武器 = ``1 + bonus``；缺省 0
+    ⇒ 既有 19 条直接断言逐值不变。唯一的写入者是
+    :meth:`Engine.add_attack_range_bonus`，技能层不另算一份。
+
     ``excluding``（W4-2【流离】）："**把这几张牌先付掉之后**"的攻击范围。预发动/逐步询问
     都在**成本搬牌之前**选新目标，而【流离】的成本可能正是自己的武器（弃掉之后范围回落）；
     规则读的是付完之后的场况，故把已选成本的 id 传进来、由同一个公式重算，而不是在
-    技能层抄一份"没有武器 = 1"。
+    技能层抄一份"没有武器 = 1"。排除的是**武器牌**，座位级加式仍然加（付掉武器之后
+    = ``1 + bonus``）。
     """
     skipped = set(excluding)
+    base = 1
     for card_id in state.player(seat).equip:
         if card_id in skipped:
             continue
         card = state.card(card_id)
         if card.slot is SlotKind.WEAPON:
-            return card.attack_range if card.attack_range is not None else 1
-    return 1
+            base = card.attack_range if card.attack_range is not None else 1
+            break
+    return base + int(state.player(seat).attack_range_bonus)
 
 
 def check_forbidden(state: GameState, seat: int, card: CardRef) -> bool:
