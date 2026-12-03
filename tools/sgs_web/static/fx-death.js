@@ -1664,6 +1664,32 @@
     return raw;
   }
 
+  /* skills-voice 票 04：阵亡语音的武将名 = `snapshot.players[].hero_name`（技能语音索引的
+   * 键，与 `table.js:stageHeroNameOf` 同一个读取口）。缺视图 / 缺名 / 缺模块都由调用方静默。 */
+  function deathHeroName(seat) {
+    var view = typeof tableViewForRender === "function" ? tableViewForRender() : null;
+    var fallback = null;
+    if (!view && typeof state !== "undefined" && state) fallback = state.view;
+    var snapshot = (view && view.snapshot) || (fallback && fallback.snapshot) || null;
+    var players = (snapshot && snapshot.players) || [];
+    for (var i = 0; i < players.length; i++) {
+      if (Number(players[i].seat) === Number(seat)) {
+        return typeof players[i].hero_name === "string" ? players[i].hero_name : "";
+      }
+    }
+    return "";
+  }
+
+  /* 一次阵亡一条台词：`skill: "阵亡"` 直接命中索引的 `阵亡` 栏（服务端按目录分类）。
+   * 「♪」开着才建 `Audio`（语音模块自己记开关），这里不碰开关状态。 */
+  function deathVoicePlay(seat) {
+    var voice = global.SgsSkillVoice;
+    if (!voice || typeof voice.play !== "function") return null;
+    var hero = deathHeroName(seat);
+    if (!hero) return null;
+    return voice.play({ seat: seat, hero: hero, skill: "阵亡" });
+  }
+
   function startDeathPlay(event) {
     var layer = deathLayer();
     if (!layer || typeof rectOf !== "function") return null;
@@ -1857,6 +1883,10 @@
     if (seat === null) return null;
     if (deathCursor !== null && !(seq > Number(deathCursor))) return null;
     deathCursor = seq;
+    /* skills-voice 票 04：阵亡**起动那一刻**念该座位的「阵亡」台词（谁死念谁）。放在视觉
+     * 上限**之前**：语音并发无上限（spec Q7），第 3 条死亡不能因为画面丢队尾就一声不响；
+     * 同理，量不到 stage 只影响演出，不该把这一声也吞掉。 */
+    deathVoicePlay(seat);
     /* 在播上限：第 3 条**丢掉**（不排队等）。 */
     if (deathPlays.length >= DEATH_FX_MAX) {
       deathDroppedCount += 1;

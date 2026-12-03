@@ -117,6 +117,7 @@ from sgs.skills import (
     flow_for,
     hero_card_zone_key,
     is_transformed_action,
+    move_after_dispatchable,
     move_after_providers,
     owned_conversion_skill_ids,
     preactivation_for,
@@ -596,6 +597,14 @@ class Outcome(BaseModel):
     reason: str
 
 
+ACTIVATION_QUERY_SEQ_KEY = "_activation_query_seq"
+"""帧私有：这一帧最近一次 ``SKILL_ACTIVATION`` 询问的序号（skills-voice 票 01）。
+
+已接受的 ``ActivateSkill`` 记录据此找回它的"发动号"；帧私有 ⇒ 不进记录流，
+47 条金录像的字节不变。
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class SkillActivation:
     """一次**技能发动**的公共事实（lei 票 06）：谁、哪条技能、打给谁、锚在哪条记录。
@@ -626,6 +635,29 @@ class SkillActivation:
 
     targets: tuple[int, ...] = ()
     """这次发动指定 / 作用的目标（公开事实）；空元组 = 不画线（只飘名 + 白光）。"""
+
+    activation_id: int = 0
+    """**一次发动**的身份（skills-voice 票 01）：同一件事的多条公告共用一个号。
+
+    勤政一次发动产 3 条（三个不同 ``seq``）、界遗计一次发动产 2 条（两个已接受的
+    ``ActivateSkill``）——它们必须共享一个号，前端才做得到"一次发动 = 一句台词"。
+    号由引擎发（:meth:`Engine.enter_activation`），不靠接入层倒推：记录面没有这个身份
+    （``QueryRecord`` 无 key/depth/frame_id，帧外派发 ``frame_id`` 恒 0）。
+    """
+
+    ink: bool = True
+    """这一条要不要**亮墨字**（``False`` = 只出声）。两轴的来源见
+    :mod:`sgs.skills.ink_announce` 与 :attr:`~sgs.skills.catalog.Hook.announce`。"""
+
+    variant: str | None = None
+    """台词变体目录（skills-voice 票 02）：``None`` = 这条技能不分变体。
+
+    唯一的写入方 = 自己算得出变体的 handler
+    （:meth:`Engine.announce_skill` 的 ``variant`` 参数；今天的唯一载体 = 皇甫嵩【整军】的
+    「整肃判定出结果」那一条：``"成功"`` / ``"失败"``，对应素材目录
+    ``voice/整军/成功/`` 与 ``voice/整军/失败/``）。**自由串**：引擎不认识它的取值，
+    也不按它改任何结算——接入层把它原样透传，前端只在"找哪一层目录"时用它。
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -1055,6 +1087,21 @@ class Engine:
         self._seq = len(init_records)
         self._last_seq = len(init_records)
 
+        self._activation_seq = 0
+        """"一次发动"的发号器（skills-voice 票 01）：只增、从 1 起。"""
+
+        self._activation_ids: dict[tuple[object, ...], int] = {}
+        """发号键 → 号（同一件事重入时取回同一个号；不进记录流）。"""
+
+        self._activation_of_query: dict[int, int] = {}
+        """询问 ``seq`` → 发动号：已接受 ``ActivateSkill`` 那条记录因此能找回它的发动。"""
+
+        self._current_activation_id: int | None = None
+        """此刻**正在跑**的那次发动（handler 的 :meth:`announce_skill` 继承它）。"""
+
+        self._activation_scope_stack: list[int | None] = []
+        """嵌套发动的作用域栈（内层跑完恢复外层的号）。"""
+
         self._shuffle: Randomness = (
             shuffle_source
             if shuffle_source is not None
@@ -1438,8 +1485,87 @@ class Engine:
         """
         return tuple(self._skill_activations)
 
+    def activation_id_for(self, key: tuple[object, ...]) -> int:
+        """取/发一次发动的号：同一个 ``key`` 重入时取回**同一个号**（只增，从 1 起）。"""
+        existing = self._activation_ids.get(key)
+        if existing is not None:
+            return existing
+        self._activation_seq += 1
+        self._activation_ids[key] = self._activation_seq
+        return self._activation_seq
+
+    def enter_activation(self, key: tuple[object, ...]) -> int:
+        """进入一次发动的作用域（派发环在跑候选前调）。
+
+        ``"stay"`` 挂起重入会带着同一个 ``key`` 再进一次，于是取回同一个号；嵌套发动把外层
+        的号压栈，:meth:`leave_activation` 在 ``finally`` 里恢复。
+        """
+        activation_id = self.activation_id_for(key)
+        self._activation_scope_stack.append(self._current_activation_id)
+        self._current_activation_id = activation_id
+        return activation_id
+
+    def leave_activation(self) -> None:
+        """退出当前发动的作用域（恢复外层；栈空则回到"不在任何发动里"）。"""
+        self._current_activation_id = (
+            self._activation_scope_stack.pop() if self._activation_scope_stack else None
+        )
+
+    @staticmethod
+    def activation_key(
+        frame: Any,
+        timing: Any,
+        key: str | None,
+        *,
+        depth: int,
+        seat: int,
+        round: int,
+        skill_id: str,
+    ) -> tuple[object, ...]:
+        """发号键的唯一构造口（引擎与派发环共用，别处不要自己拼）。
+
+        两个细节：① 两段式询问的第二问把派发键写成 ``"<key>:manifest"``
+        （``catalog.py`` 的界【遗计】），这里**去掉后缀**，两问因此同号——它们是同一次发动；
+        ② ``depth`` 在同一帧的同键嵌套里区分外层与内层（嵌套是新的一次时机实例）。
+        """
+        base = str(key or getattr(timing, "value", timing))
+        if base.endswith(":manifest"):
+            base = base[: -len(":manifest")]
+        return (
+            int(getattr(frame, "frame_id", 0) or 0),
+            str(getattr(timing, "value", timing)),
+            base,
+            int(depth),
+            int(seat),
+            int(round),
+            str(skill_id),
+        )
+
+    def note_activation_query(self, query_seq: int | None, key: tuple[object, ...]) -> int:
+        """把一条询问绑到一次发动上（已接受的 ``ActivateSkill`` 记录据此找回号）。"""
+        activation_id = self.activation_id_for(key)
+        if query_seq is not None:
+            self._activation_of_query[int(query_seq)] = activation_id
+        return activation_id
+
+    @property
+    def activation_of_query(self) -> dict[int, int]:
+        """询问 ``seq`` → 发动号（接入层派生 ``skill_events`` 时读；不进记录流）。"""
+        return dict(self._activation_of_query)
+
+    @property
+    def current_activation_id(self) -> int | None:
+        """此刻正在跑的那次发动（没有在跑 ⇒ ``None``）。"""
+        return self._current_activation_id
+
     def note_skill_activation(
-        self, *, seat: int, skill_id: str, targets: Sequence[int] = ()
+        self,
+        *,
+        seat: int,
+        skill_id: str,
+        targets: Sequence[int] = (),
+        ink: bool = True,
+        variant: str | None = None,
     ) -> None:
         """记一次**真正跑过**的非修饰类技能发动（lei 票 06；表现层专用）。
 
@@ -1451,18 +1577,38 @@ class Engine:
         ``seq`` 取**此刻最后一条记录**的序号：回放走到它时演出，与 ``skill_events`` 既有的
         "按记录序号释放"语义一致。这也保证它一定落在本批记录里（``seq > after`` 恒成立），
         不会在轮询里被重复下发。
+
+        ``activation_id``（skills-voice 票 01）：在派发环的作用域里 ⇒ 继承那一次发动的号
+        （勤政 3 条同号）；不在任何作用域里（转化技那一路）⇒ 按 ``(seq, 技能)`` 现发一个新号，
+        同一次使用只发一次。``ink`` = 要不要亮墨字（见 :mod:`sgs.skills.ink_announce`）。
+
+        ``variant``（skills-voice 票 02）= 台词变体目录，``None`` = 不分变体；总由
+        "自己算得出变体"的调用方显式给（见 :attr:`SkillActivation.variant`）。
         """
+        activation_id = self._current_activation_id
+        if activation_id is None:
+            activation_id = self.activation_id_for(
+                ("direct", self._last_seq, str(skill_id))
+            )
         self._skill_activations.append(
             SkillActivation(
                 seq=self._last_seq,
                 seat=int(seat),
                 skill_id=str(skill_id),
                 targets=tuple(int(target) for target in targets),
+                activation_id=int(activation_id),
+                ink=bool(ink),
+                variant=None if variant is None else str(variant),
             )
         )
 
     def announce_skill(
-        self, seat: int, skill_id: str, targets: Sequence[int] = ()
+        self,
+        seat: int,
+        skill_id: str,
+        targets: Sequence[int] = (),
+        *,
+        variant: str | None = None,
     ) -> None:
         """handler 自己公告一次**可见效果**（bug-batch-2026q4 票 06 / spec §1 R5-③）。
 
@@ -1479,8 +1625,14 @@ class Engine:
         参数按位置给（与牌面 / 帧无关的三元组），方便 handler 直接写成
         ``host.announce_skill(owner, QINZHENG)``。引擎之外的测试替身没有这条入口时，
         调用方用 ``getattr`` 兜底（与 :func:`~sgs.skills.catalog._note_activation` 同姿态）。
+
+        ``variant``（skills-voice 票 02，仅关键字）：台词变体目录（``"成功"`` / ``"失败"``）。
+        它的取值由 handler 从**规则事实**算出（唯一载体 = 【整军】的整肃判定结果），引擎只
+        透传、不解释——故这条入口仍然是"只写帧外缓冲"的表现层动作。
         """
-        self.note_skill_activation(seat=seat, skill_id=skill_id, targets=targets)
+        self.note_skill_activation(
+            seat=seat, skill_id=skill_id, targets=targets, ink=True, variant=variant
+        )
 
     @property
     def damage_events(self) -> tuple[DamageEvent, ...]:
@@ -1994,7 +2146,9 @@ class Engine:
         )
         if not dispatch_frame:
             return None
-        if not move_after_providers(self.state, event=event):
+        # 本方法的记录在上面**无条件**落过了（``dispatch_frame`` 只服务"帧外移动"），故这里
+        # 只判"要不要派发"；纯表现提供者（``Hook.announce_only``）同样要跑。
+        if not move_after_dispatchable(self.state, event=event):
             return None
         frame = Frame(
             kind=FrameKind.RESOLVE,
@@ -4276,14 +4430,20 @@ class Engine:
         answer_key = ("activate", timing.value, key or str(timing), depth, seat, round)
         if answer_key in answers:
             return answers[answer_key]
-        action = self.ask(
-            lambda seq: self._build_query(
+        def build(seq: int) -> Any:
+            # 帧私有：这一问的序号 —— 已接受的 ``ActivateSkill`` 记录据此找回发动号
+            # （skills-voice 票 01）。帧私有 ⇒ 不进记录流，既有录像字节不变。
+            frame.data[ACTIVATION_QUERY_SEQ_KEY] = int(seq)
+            return self._build_query(
                 QueryKind.SKILL_ACTIVATION,
                 actor,
                 timing,
                 seq,
                 payload=context,
-            ),
+            )
+
+        action = self.ask(
+            build,
             identity=self._ask_identity(QueryKind.SKILL_ACTIVATION, actor, frame),
             actor=actor,
             timing=timing,
@@ -4292,6 +4452,18 @@ class Engine:
         if action is SUSPEND:
             return SUSPEND
         if isinstance(action, ActivateSkill):
+            self.note_activation_query(
+                frame.data.get(ACTIVATION_QUERY_SEQ_KEY),
+                self.activation_key(
+                    frame,
+                    timing,
+                    key,
+                    depth=depth,
+                    seat=seat,
+                    round=round,
+                    skill_id=action.skill_id,
+                ),
+            )
             activation = self._take_structured_activation(action)
             if activation is not None:
                 # W4-1：复合动作的 picks 是**实体牌 id**，不是面内位置；原样交给
@@ -5260,6 +5432,17 @@ class Engine:
         故"同一次移动"只落一条记录、只派发一遍。承载帧可能已经不在栈上（挂起期间
         上层帧出栈），故此时改用一条**不压栈的临时帧**。
 
+        **惰性时机的两个判据**（skills-voice 票 02）——别再合并成一个：
+
+        - 要不要**派发** = :func:`~sgs.skills.move_after.move_after_dispatchable`
+          （真效果提供者 ∪ 纯表现提供者）；
+        - 要不要**落 ``timing`` 记录** = :func:`~sgs.skills.move_after.move_after_providers`
+          （只认**真效果**提供者；``Hook.announce_only`` 的表现段不算）。
+
+        两者分开的原因：纯表现段（空 handler 的只公告钩子）不改变任何结算，但惰性守卫
+        若只看"有没有钩子"，多挂一条表现段就会给既有金录像凭空添一条记录。今天只有
+        【空城】这一个小产者，规则是通用的（"表现段不点亮时机记录"）。
+
         钩子提问而挂起时，把**续跑帧**（:meth:`_resume_frame`：临时帧形状 + 派发帧的帧私有
         数据）连同**原始承载帧**一起压进 :meth:`_flush_pending_move` 的挂起栈：前者保住
         询问缓存 / 效果游标，后者保住"时机记录去重"的旧语义（承载帧上
@@ -5272,14 +5455,21 @@ class Engine:
         """
         pending_depth = len(self._move_pending)
         if frame is not None:
-            if not move_after_providers(self.state, event=event):
-                # **惰性守卫**（票 07 §要做什么 2）：没有提供者 ⇒ 一个时机事件都不发、
+            if not move_after_dispatchable(self.state, event=event):
+                # **惰性守卫**（票 07 §要做什么 2）：一个提供者都没有 ⇒ 一个时机事件都不发、
                 # 一个钩子都不跑。无武将模式的记录流因此**逐字节不变**（M2 的 34 条基准
                 # 不重录）——这是本票的硬约束，比"每条移动都落一条记录"更重要。
                 frame.data.pop("_pending_move_timing", None)
                 return None
+            # **惰性时机的两个判据**（skills-voice 票 02）：
+            #   ① 要不要**派发** ⇒ `move_after_dispatchable`（真效果 ∪ 纯表现）；
+            #   ② 要不要**落时机记录** ⇒ `move_after_providers`（只认真效果）。
+            # 只有纯表现提供者（`Hook.announce_only`：空 handler 的只公告钩子）时，派发照跑、
+            # 时机记录不落——否则"多一条纯表现钩子"就会给金录像凭空添一条记录（票面硬约束：
+            # 47 条逐字节不变）。两条判据共用同一次扫描，只差 `announce_only` 这一位。
+            timed = move_after_providers(self.state, event=event)
             carried = frame.frame_id == frame_id
-            if frame.data.get("_pending_move_timing") != key:
+            if timed and frame.data.get("_pending_move_timing") != key:
                 self.emit_timing(
                     Timing.MOVE_AFTER,
                     frame_id=frame_id,
@@ -5359,10 +5549,11 @@ class Engine:
             else:
                 dispatch_frame.data.pop(_DISPATCH_SCOPE, None)
             return result
-        # 无承载帧（弃牌阶段等）：先判惰性守卫，再落记录并派发。
-        if not move_after_providers(self.state, event=event):
+        # 无承载帧（弃牌阶段等）：先判惰性守卫（两个判据同"有承载帧"那一支：
+        # 有派发 ≠ 落记录——纯表现提供者 `Hook.announce_only` 只派发、不落记录）。
+        if not move_after_dispatchable(self.state, event=event):
             return None
-        if self._move_recorded != key:
+        if move_after_providers(self.state, event=event) and self._move_recorded != key:
             self.emit_timing(
                 Timing.MOVE_AFTER,
                 frame_id=frame_id,

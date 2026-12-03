@@ -43,7 +43,9 @@ from sgs.data import SkillType, Suit, hero_skill_id
 from sgs.effects import (
     CarrierKind,
     Modifier,
+    ModifierContext,
     ModifierPoint,
+    ModifierRole,
     attack_range,
     behavior_for,
     is_slash,
@@ -426,6 +428,47 @@ def _gongqing_bonus(state: GameState, ctx: Any, current: Any) -> Any:
     if reach is None or reach <= 3:
         return current
     return current + 1
+
+
+def _gongqing_announces_damage_change(host: Any, frame: Frame) -> bool:
+    """``DAMAGE_TAKE`` 的公告谓词（skills-voice 票 02）：**这一次伤害的数值真的被改了吗**。
+
+    【公清】是纯修饰器（``DAMAGE_CAP`` + ``DAMAGE_TAKE_AMOUNT``），从不进派发环，牌面也没有
+    "发动"一问 ⇒ 没有这一条就一次事件都不产。用户口径（spec Q9 / Q12）是"**没改数值就不响**"，
+    所以判据不能是"修饰器被求值了"（伤害链每一帧都会求值，包括与本技能无关的伤害），
+    而是**把这一帧将要传给修饰器的事实喂给它自己**、问"你会改这个数吗"：
+
+    - ``owner == target``（我是挨打的那一方；``ctx.owner`` 在真链里由派发环填写）；
+    - 来源存在且 ``attack_range(source)``：``< 3`` ⇒ 封顶读当前的数（``min(current, 1)``），
+      只有 ``current > 1`` 才真的改；``> 3`` ⇒ 加式恒定 +1（一定改）；``== 3`` / 无来源 ⇒
+      两支都不成立 ⇒ 不响。
+
+    读点 = ``DAMAGE_TAKE``（L7.4「受到伤害时」）：这是伤害数值修饰器**即将被读**的那一步，
+    帧上的 ``amount`` 是进链前的基数。**只读**：不写状态、不落记录、不提问。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    target = frame.data.get("target")
+    source = frame.data.get("source")
+    if owner is None or target is None or source is None:
+        return False
+    if int(owner) != int(target) or int(source) < 0:
+        return False
+    current = int(frame.data.get("amount", 0))
+    if not frame.data.get("chain"):
+        # 使用级加伤（【酒】的"伤害基数 +1"）在 ``damage_amount`` 里也烘进基数那一档 ⇒
+        # 这里按同一个口径把进链前的数补齐（``chain=True`` 的传导帧不吃它）。
+        current += int(frame.data.get("deal_bonus", 0))
+    ctx = ModifierContext(
+        subject=int(source),
+        target=int(target),
+        role=ModifierRole.TARGET,
+        card=frame.data.get("channel"),
+        owner=int(owner),
+        nature=frame.data.get("nature"),
+    )
+    if _gongqing_cap(host.state, ctx, current) != current:
+        return True
+    return _gongqing_bonus(host.state, ctx, current) != current
 
 
 # ---------------------------------------------------------------------------
@@ -905,6 +948,17 @@ _GONGQING_DEF = SkillDef(
     locked=True,
     carrier=CarrierKind.HERO,
     skill_type=SkillType.NORMAL,
+    # skills-voice 票 02：只公告钩子（纯修饰器没有别的派发路径）；判据 = 回调真的改了数值。
+    hooks=(
+        Hook(
+            Timing.DAMAGE_TAKE,
+            handler=lambda host, frame: None,
+            condition=_gongqing_announces_damage_change,
+            forced=True,
+            announce=True,
+            announce_only=True,
+        ),
+    ),
     modifiers=(
         Modifier(ModifierPoint.DAMAGE_CAP, _gongqing_cap),
         Modifier(ModifierPoint.DAMAGE_TAKE_AMOUNT, _gongqing_bonus),

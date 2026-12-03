@@ -2599,6 +2599,24 @@ def _card_type_name(state: Any, type_id: str) -> str | None:
     return None
 
 
+def _skill_hero_name(state: Any, skill_id: str) -> str | None:
+    """技能 id → **技能原主**的显示名（skills-voice：借来的技能按原主找语音）。
+
+    ``hero.guanyu.wusheng`` ⇒ ``关羽``——左慈【化身】借来的技能**仍带原主命名空间**，所以
+    一个座位上的武将名不够用：台词素材在**原主**目录下（``关羽/…/voice/武圣/``）。
+
+    装备（``equip.*``）/ 遗物 / NPC / 合成键（``yiji:give:0:0``）⇒ ``None``：调用方让前端
+    回退到"座位上的武将"。
+    """
+    head = str(skill_id).split(":", 1)[0]
+    parts = head.split(".")
+    if len(parts) < 3 or parts[0] != "hero":
+        return None
+    hero = hero_by_id(parts[1], pack_id=state.pack_id)
+    name = getattr(hero, "name", None) if hero is not None else None
+    return str(name) if name else None
+
+
 def _skill_display_name(state: Any, skill_id: str) -> str | None:
     """技能 id → 中文技能名。
 
@@ -4915,15 +4933,17 @@ def skill_events_after(
                 targets.append(int(choice[len(SEAT_PREFIX) :]))
             except ValueError:
                 continue
-        events.append(
-            {
-                "seq": seq,
-                "seat": query_actors.get(answers_seq),
-                "skill_id": skill_id,
-                "name": _skill_display_name(state, skill_id) or skill_id,
-                "targets": targets,
-            }
-        )
+        event: dict[str, Any] = {
+            "seq": seq,
+            "seat": query_actors.get(answers_seq),
+            "skill_id": skill_id,
+            "name": _skill_display_name(state, skill_id) or skill_id,
+            "targets": targets,
+        }
+        hero = _skill_hero_name(state, skill_id)
+        if hero is not None:
+            event["hero"] = hero
+        events.append(event)
     # 引擎的发动缓冲（记录面没有技能归属的那两类）：座位是"跑这条技能的人"，seq 锚在
     # 产生它的那条记录上，两条通道因此可以按同一套回放游标合成一条队列。
     for activation in activations or ():
@@ -4933,15 +4953,24 @@ def skill_events_after(
         skill_id = str(getattr(activation, "skill_id", "") or "")
         if not skill_id:
             continue
-        events.append(
-            {
-                "seq": seq,
-                "seat": getattr(activation, "seat", None),
-                "skill_id": skill_id,
-                "name": _skill_display_name(state, skill_id) or skill_id,
-                "targets": [int(target) for target in getattr(activation, "targets", ())],
-            }
-        )
+        payload: dict[str, Any] = {
+            "seq": seq,
+            "seat": getattr(activation, "seat", None),
+            "skill_id": skill_id,
+            "name": _skill_display_name(state, skill_id) or skill_id,
+            "targets": [int(target) for target in getattr(activation, "targets", ())],
+        }
+        # 技能**原主**（借来的技能按原主找语音；装备 / 遗物 / 合成键没有原主 ⇒ 不带这个键）。
+        hero = _skill_hero_name(state, skill_id)
+        if hero is not None:
+            payload["hero"] = hero
+        # skills-voice 票 03：台词变体目录（今天的唯一载体 = 【整军】的「成功 / 失败」）。
+        # **只在有变体时才带这个键**——记录流那一路（上面）不带它，既有载荷因此逐字节不变；
+        # 前端按"键在不在"决定去 `voice/<技能>/<变体>/` 还是 `voice/<技能>/`。
+        variant = getattr(activation, "variant", None)
+        if variant is not None:
+            payload["variant"] = str(variant)
+        events.append(payload)
     # 两路按记录序号合并（稳定排序：同 seq 保持"记录流在前"的既有次序）。
     events.sort(key=lambda event: event["seq"])
     return events

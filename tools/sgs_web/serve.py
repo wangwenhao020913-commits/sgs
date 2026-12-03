@@ -112,6 +112,7 @@ from sgs_web.portraits import (  # noqa: E402
     portrait_index,
     resolve_portrait,
 )
+from sgs_web.voice_index import audio_mime, voice_index  # noqa: E402
 from sgs_web.projection import (  # noqa: E402
     build_skills,
     card_events_after,
@@ -1235,6 +1236,11 @@ class _Handler(BaseHTTPRequestHandler):
                 # `作者.txt` 后刷新即生效。立绘本体的长缓存走 `/art/` 的 max-age。
                 self._send_json(200, {"heroes": portrait_index()})
                 return
+            if parsed.path == "/api/skill_voices":
+                # skills-voice 票 03：与 `/api/portraits` 同一姿态——**不缓存**、每次现扫
+                # `voice/` 目录树。用户丢一个 mp3 刷新即生效，不跑工具、不重启。
+                self._send_json(200, {"heroes": voice_index()})
+                return
             if parsed.path == "/api/hero-presets":
                 self._send_json(200, {"presets": self.registry.hero_presets()})
                 return
@@ -1733,10 +1739,13 @@ class _Handler(BaseHTTPRequestHandler):
            SPA 回落会让 ``<img>`` 拿到一份 HTML，静默坏图（本票唯一的行为改判）；
         2. 命中发 ``Cache-Control: public, max-age=86400``（其余静态资源仍是 ``no-store``）：
            牌桌每次记录回放都重绘 DOM，不可缓存等于每重绘一次就重下立绘；
-        3. MIME 按**魔数**判（:func:`sgs_web.portraits.image_mime`），不看扩展名——资源包
-           里有 5 个 ``.jpg`` 实为 PNG 容器；**只发图片字节**：``作者.txt`` / ``index.json``
-           这些与立绘同树的手编 / 生成期文件也按缺文件回同一个 JSON 404（否则 ``<img>`` 之外
-           谁按路径猜中就会拿到 200 + 一天的缓存）。
+        3. MIME 按**魔数**判（:func:`sgs_web.portraits.image_mime` /
+            :func:`sgs_web.voice_index.audio_mime`），不看扩展名——资源包
+            里有 5 个 ``.jpg`` 实为 PNG 容器；**只发白名单媒体（图片 + 音频）**：
+            ``作者.txt`` / ``index.json`` 这些与立绘同树的手编 / 生成期文件也按缺文件回同一个
+            JSON 404（否则 ``<img>`` 之外谁按路径猜中就会拿到 200 + 一天的缓存）。
+            skills-voice 票 03 起 ``voice/`` 下的 mp3 与立绘走同一条路由（同一棵树、同一套
+            越界判据、同一个一天的缓存）。
 
         越界判据住 :func:`sgs_web.portraits.resolve_portrait`（``unquote`` 之后才判，故
         ``%2e%2e%2f`` 也逃不掉）；立绘根不存在时它同样返回 ``None`` ⇒ 全部 404。
@@ -1755,8 +1764,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         mime = image_mime(body)
         if mime == "application/octet-stream":
-            # 魔数不认识 ⇒ 不是图片（``作者.txt`` / ``index.json``）：/art/ 是图片路由，
-            # 回与缺文件同一个 JSON 404，绝不把文本当图片缓存一天。
+            # 不是图片：再试音频（skills-voice 票 03，`voice/` 与立绘同树）。
+            mime = audio_mime(body)
+        if mime == "application/octet-stream":
+            # 魔数不认识 ⇒ 既不是图片也不是音频（``作者.txt`` / ``index.json``）：回与缺文件
+            # 同一个 JSON 404，绝不把文本当媒体缓存一天。
             self._send_json(404, {"error": "立绘不存在"})
             return
         self._send_body(body, mime, "public, max-age=86400")

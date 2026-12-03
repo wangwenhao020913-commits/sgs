@@ -240,6 +240,9 @@ function damageSfxEnsureModules() {
   // chain-death-voices 票 03：卡牌语音也要在同一次手势里解锁（`Audio.play()` 的自动播放
   // 策略只认手势；语音模块自己没有开关，`unlock()` 只记"手势已发生"）。
   cardVoiceUnlock();
+  // skills-voice 票 04：技能语音同样在这一次手势里解锁；`unlock()` 顺手把 `/api/skill_voices`
+  // 索引取一次（对局开始前就绪，第一次发动不至于等索引）。
+  skillVoiceEnsure();
   return live;
 }
 
@@ -271,6 +274,52 @@ function cardVoiceMute(muted) {
   const api = cardVoiceModule();
   if (!api || typeof api.mute !== "function") return;
   api.mute(Boolean(muted));
+}
+
+/* ---------------------------------------------- 技能语音（skills-voice 票 04） */
+
+/** 技能语音模块（`sfx-skill-voice.js` 的 `SgsSkillVoice`）：与卡牌语音同姿态——**不是**
+ *  声道池，也不是一次性排程器，每条语音自起一路 `Audio`、可重叠不打断。这里只做两件事：
+ *  惰性 `create({muted})` + 把手势 / 开关**单向**灌进去（`unlock` / `mute`）；本文件**不读**
+ *  语音模块的任何状态（在播表 / 计数器 / 索引都不碰）。
+ *
+ *  没有 `SgsSkillVoice`（缺件）⇒ 整套技能语音就是**不存在**，不报错（与其它音效同一条降级
+ *  口径）。`unlock()` 同时是索引的唯一预取点（`/api/skill_voices`），所以即使「♪」关着，
+ *  `damageSfxUnlock()` 也会把它建出来——用户点开「♪」时索引已经就绪。 */
+let skillVoiceLane = null;
+
+function skillVoiceModule() {
+  return window.SgsSkillVoice && typeof window.SgsSkillVoice === "object"
+    ? window.SgsSkillVoice
+    : null;
+}
+
+/** 惰性建那一路并解锁（`unlock()` 必须在真实手势的同一个 tick 里调）。 */
+function skillVoiceEnsure() {
+  if (!skillVoiceLane) {
+    const api = skillVoiceModule();
+    if (!api || typeof api.create !== "function") return null;
+    const player = api.create({ muted: !damageSfxOn });
+    if (!player || typeof player.play !== "function") return null;
+    skillVoiceLane = { player };
+  }
+  if (typeof skillVoiceLane.player.unlock === "function") {
+    try {
+      skillVoiceLane.player.unlock();
+    } catch (error) {
+      // 索引取不到 / 没有 Audio：静默降级，画面照旧。
+    }
+  }
+  skillVoiceMute(!damageSfxOn);
+  return skillVoiceLane;
+}
+
+/** 开关灌到技能语音那一路（`damageSfxMute` 顺手调它：同一个开关管所有声音）。 */
+function skillVoiceMute(muted) {
+  if (!skillVoiceLane) return;
+  if (typeof skillVoiceLane.player.mute === "function") {
+    skillVoiceLane.player.mute(Boolean(muted));
+  }
 }
 
 /* ---------------------------------------------- 铁索连环的音效（chain-death-voices 票 01） */
@@ -617,6 +666,8 @@ function damageSfxMute(muted) {
   skillInkSfxMute(Boolean(muted));
   // 卡牌语音同一个开关（chain-death-voices 票 03）：关的时候停掉全部存活语音。
   cardVoiceMute(Boolean(muted));
+  // 技能语音同一个开关（skills-voice 票 04）：关的时候停掉全部存活台词。
+  skillVoiceMute(Boolean(muted));
   // 体力那两路同一个开关（vital-fx 票 02；模块缺件时是空转）。
   vitalSfxMute(Boolean(muted));
 }
@@ -640,6 +691,8 @@ function damageSfxUnlock() {
   // chain-death-voices 票 03：卡牌语音记下"手势已发生"（与开关无关：缺省静音时用户先点
   // 「开始对局」、之后才开「♪」也是常见路径，那次点击同样是手势）。
   cardVoiceUnlock();
+  // skills-voice 票 04：技能语音同一处置（`unlock()` 顺手预取索引，关着「♪」也取）。
+  skillVoiceEnsure();
   if (!damageSfxOn) return false;
   return damageSfxEnsureModules() > 0;
 }

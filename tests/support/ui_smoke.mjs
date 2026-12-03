@@ -800,6 +800,35 @@ const latestTimerDelay = () => {
   const ids = Array.from(timerDelays.keys());
   return ids.length ? timerDelays.get(ids[ids.length - 1]) : null;
 };
+/* skills-voice 票 04：技能语音索引（`/api/skill_voices`）。`sfx-skill-voice.js` 按
+ * `window.fetch` 取它（与卡牌语音走 `window.Audio` 同一姿态）。垫片在这里给一份**合成索引**
+ * ——台词测试不依赖 `pic/` 里用户素材的有无；形状与票 03 的真实响应一致（键 = 武将显示名，
+ * 值 = 相对立绘根的 posix 路径，变体名 `""` = 不分变体）。 */
+const skillVoiceIndexPayload = {
+  heroes: {
+    "郭嘉": {
+      skills: { "遗计": { "": ["郭嘉/郭嘉/voice/遗计/郭嘉_遗计_1.mp3"] } },
+      "阵亡": ["郭嘉/郭嘉/voice/阵亡/郭嘉_阵亡_1.mp3"],
+      "胜利": ["郭嘉/郭嘉/voice/胜利/郭嘉_胜利_1.mp3"],
+    },
+    "周瑜": {
+      skills: {
+        "反间": { "": [
+          "周瑜/周瑜/voice/反间/周瑜_反间_1.mp3",
+          "周瑜/周瑜/voice/反间/周瑜_反间_2.mp3",
+        ] },
+        "制衡": { "": ["周瑜/周瑜/voice/制衡/周瑜_制衡_1.mp3"] },
+        "父荫": { "": ["周瑜/周瑜/voice/父荫/周瑜_父荫_1.mp3"] },
+      },
+    },
+    "貂蝉": { skills: { "武圣": { "": ["貂蝉/貂蝉/voice/武圣/貂蝉_武圣_1.mp3"] } } },
+    "张飞": {
+      skills: { "咆哮": { "": ["张飞/张飞/voice/咆哮/张飞_咆哮_1.mp3"] } },
+      "阵亡": ["张飞/张飞/voice/阵亡/张飞_阵亡_1.mp3"],
+      "胜利": ["张飞/张飞/voice/胜利/张飞_胜利_1.mp3"],
+    },
+  },
+};
 const windowShim = {
   setTimeout: (fn, ms) => {
     const id = nextTimerId;
@@ -846,6 +875,11 @@ const windowShim = {
   // damage-fx 票 06：开关的记忆口与 `?audiotest=1` 的查询串（页面里都是 `window.*`）。
   localStorage: localStorageShim,
   location: { search: "" },
+  /* skills-voice 票 04：技能语音索引的假接口（只认 `/api/skill_voices`；其余照真 fetch 走）。
+   * 首次手势 `damageSfxUnlock()` 就会预取一次，所以这条必须在页面脚本跑之前挂上。 */
+  fetch: async (path) => (path === "/api/skill_voices"
+    ? { ok: true, status: 200, json: async () => skillVoiceIndexPayload }
+    : realFetch(path)),
   /* 垫片**故意没有** `AudioContext`：票 06 的"没有 AudioContext ⇒ 静默降级"就是这条路径，
    * 用例在 U-SFX-02b 里断言它建声道但一条都出不了声、且不抛错。 */
 };
@@ -29983,6 +30017,265 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       `built=${builtSince(mark06).length} last=${JSON.stringify(moduleOf().last())}`);
   } finally {
     // 还回去：没有假 Audio 的垫片 + 原来的开关状态 + 干净的会话。
+    delete windowShim.Audio;
+    vm.runInContext(`damageSfxSetEnabled(${sfxWasOn ? "true" : "false"})`, context);
+    ui.flushPlayback();
+    ui.state.view = null;
+    ui.state.sessionId = null;
+    ui.resetSelection();
+  }
+}
+
+/* ============ skills-voice 票 04：技能语音（U-SKILLVOICE-01..）============
+ *
+ * 判据来自票面 §要做什么 1 / 2 / 5 / 6 与 spec Q2 / Q7 / Q13 / Q14。载荷是**与响应体同形**的
+ * 合成 `view` + 记录 + `skill_events`；索引由 `windowShim.fetch` 喂一份**合成**的
+ * `/api/skill_voices`（不依赖 `pic/` 里用户素材的有无）。断言只落在**假 `Audio`** 的读数上
+ * ——建了几个、`src` 是什么、有没有被 `pause` / 清空——不碰真实音频。
+ *
+ * 时间不靠真实等待：`stepPlayback(true)` 直接推进回放；每换一局都走真实的换会话路径
+ * （`applyView` 的换会话分支 → `SgsSkillVoice.stopAll()` + `setSeed`）。
+ */
+{
+  const attr = (node, name) => (node ? node.getAttribute(name) : undefined);
+  const walk = (node, out = []) => {
+    for (const child of (node && node.children) || []) { out.push(child); walk(child, out); }
+    return out;
+  };
+  const hasClass = (node, name) => Boolean(node && (
+    node.classList.contains(name)
+    || String(node.className || "").split(/\s+/).includes(name)));
+  const floatCount = () => walk($("t-skill-ink")).filter(
+    (node) => hasClass(node, "skill-ink-canvas")).length;
+  const lineCount = () => walk($("t-target-lines")).filter(
+    (node) => hasClass(node, "target-line") && attr(node, "data-line-to") !== undefined).length;
+  const sweepCount = () => [...$("t-seats").children, $("t-self-seat")]
+    .flatMap((node) => walk(node).filter((child) => hasClass(child, "hero-block")))
+    .filter((block) => hasClass(block, "skill-sweep")).length;
+
+  /* 假 `Audio`：与 U-VOICE 同一姿态（记录每个实例与 `src` / `pause`）。`windowShim.Audio`
+   * 是 `SgsSkillVoice` 的取法（`global.Audio`，与卡牌语音同一条缝）。 */
+  const audioLog = [];
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.paused = false;
+      this.playCalls = 0;
+      this.listeners = {};
+      audioLog.push(this);
+    }
+
+    play() {
+      this.playCalls += 1;
+      return Promise.resolve();
+    }
+
+    pause() {
+      this.paused = true;
+    }
+
+    addEventListener(name, fn) {
+      (this.listeners[name] = this.listeners[name] || []).push(fn);
+    }
+  }
+  const builtSince = (mark) => audioLog.slice(mark);
+  const voice = () => windowShim.SgsSkillVoice;
+  const pathOf = (audio) => decodeURIComponent(audio.src);
+
+  const seatPlayer = (seat, heroName) => ({
+    seat, hp: 4, hp_max: 4, hand_count: 2, alive: true, equip: [], judge: [],
+    identity: null, chained: false, wine_active: false, flipped: false, hero_name: heroName,
+  });
+  const baseView = (session) => {
+    const out = synthView(null);
+    out.session_id = session;
+    out.seed = 1;
+    out.snapshot.processing = [];
+    out.snapshot.players = [
+      seatPlayer(0, "郭嘉"), seatPlayer(1, "周瑜"),
+      seatPlayer(2, "貂蝉"), seatPlayer(3, "张飞"),
+    ];
+    return out;
+  };
+  const query = (seq, actor) => ({ kind: "query", seq, query: { actor } });
+  const action = (seq, seat) => ({
+    kind: "action", seq, accepted: true, reason: null,
+    action: {
+      kind: "ActivateSkill", answers_seq: seq - 1,
+      skill_id: seat === 1 ? "hero.zhouyu.fanjian" : "hero.test.skill", choices: [],
+    },
+  });
+  const skillEvent = (seq, seat, name, extra = {}) => ({
+    seq, seat, skill_id: `hero.test.${seq}`, name, targets: [], ...extra,
+  });
+  const deathRecord = (seq, seat) => ({
+    kind: "timing", timing: "DEATH_BEFORE_START", seq, frame_id: 9, depth: 1,
+    actor: seat, targets: [seat], cards: [],
+  });
+  const gameEndRecord = (seq, winners) => ({
+    kind: "game_end", seq, result: winners.length ? "winner" : "draw",
+    winner: winners.length ? winners[0] : null, side: "lord",
+    winners, reason: "测试终局", check_seq: seq,
+  });
+
+  let serial = 0;
+  let session = "";
+  /** 换一份干净会话（走真实的换局路径：`applyView` 的换会话分支 → stopAll + setSeed）。 */
+  const open = () => {
+    ui.flushPlayback();
+    serial += 1;
+    session = `u-skillvoice-${serial}`;
+    ui.applyViewRaw({
+      ...baseView(session), cursor: 0, log_seq: 0, records: [], skill_events: [], finished: false,
+    });
+  };
+  /** 同一 session 的下一批：记录 + 技能事件（服务端派生通道的形状）。 */
+  const batch = (records, events) => {
+    const cursor = records.reduce((max, record) => Math.max(max, Number(record.seq) || 0), 0);
+    ui.applyViewRaw({
+      ...baseView(session), cursor, log_seq: 0,
+      records, skill_events: events, finished: false,
+    });
+  };
+  const step = (count = 1) => {
+    for (let index = 0; index < count; index += 1) ui.stepPlayback(true);
+  };
+
+  const sfxWasOn = Boolean(vm.runInContext("damageSfxOn", context));
+  windowShim.Audio = FakeAudio;
+  try {
+    vm.runInContext("damageSfxSetEnabled(true)", context);
+
+    /* ---- U-SKILLVOICE-01：一条技能事件 = 一句台词（键 = 武将显示名 + 技能名）---- */
+    open();
+    const countBefore01 = voice().count();
+    const mark01 = audioLog.length;
+    batch([query(1, 1), action(2, 1)], [skillEvent(2, 1, "反间")]);
+    step(2);
+    const built01 = builtSince(mark01);
+    const last01 = voice().last();
+    check("U-SKILLVOICE-01a 一条 skill_event ⇒ 恰好一路 Audio，src = /art/周瑜/…/voice/反间/…mp3",
+      built01.length === 1
+        && /^\/art\/周瑜\/周瑜\/voice\/反间\/周瑜_反间_[12]\.mp3$/.test(pathOf(built01[0]))
+        && built01[0].playCalls === 1
+        && built01[0].volume === voice().VOLUME,
+      `built=${JSON.stringify(built01.map(pathOf))} play=${built01[0] && built01[0].playCalls}`);
+    check("U-SKILLVOICE-01b last() = {seat, hero, skill, variant, src, at}，count() 只数真的出了声的",
+      Boolean(last01) && last01.seat === 1 && last01.hero === "周瑜"
+        && last01.skill === "反间" && last01.variant === null
+        && last01.src === built01[0].src
+        && voice().count() === countBefore01 + 1,
+      `last=${JSON.stringify(last01)} count=${voice().count()}`);
+
+    /* ---- U-SKILLVOICE-02：`ink: false` ⇒ 不亮字 / 不白光 / 不画线，**语音照播** ---- */
+    open();
+    const mark02 = audioLog.length;
+    batch([query(1, 1), action(2, 1)],
+      [skillEvent(2, 1, "反间", { ink: false, targets: [0] })]);
+    step(2);
+    check("U-SKILLVOICE-02a ink=false：墨字 / 白光 / 目标线三样都没有",
+      floatCount() === 0 && sweepCount() === 0 && lineCount() === 0,
+      `inks=${floatCount()} sweeps=${sweepCount()} lines=${lineCount()}`);
+    check("U-SKILLVOICE-02b ink=false 只关墨字三样，台词照播（一路 Audio）",
+      builtSince(mark02).length === 1
+        && /^\/art\/周瑜\/周瑜\/voice\/反间\//.test(pathOf(builtSince(mark02)[0])),
+      `built=${JSON.stringify(builtSince(mark02).map(pathOf))}`);
+
+    /* ---- U-SKILLVOICE-03：同一个「♪」开关（关 ⇒ 一声不出、连 Audio 都不建；开 ⇒ 照播）---- */
+    const liveBefore03 = builtSince(mark02)[0];
+    vm.runInContext("damageSfxSetEnabled(false)", context);
+    const mutedMark = voice().diag().muted;
+    open();
+    const mark03 = audioLog.length;
+    const countBefore03 = voice().count();
+    batch([query(1, 1), action(2, 1)], [skillEvent(2, 1, "反间")]);
+    step(2);
+    check("U-SKILLVOICE-03a 关「♪」：一条 Audio 都不建、count() 不动（闷声不响）",
+      builtSince(mark03).length === 0 && voice().count() === countBefore03
+        && voice().diag().muted > mutedMark,
+      `built=${builtSince(mark03).length} count=${voice().count()}`);
+    check("U-SKILLVOICE-03b 关「♪」：上一秒还活着的台词被停掉（pause + 清 src）",
+      liveBefore03.paused === true && liveBefore03.src === "",
+      `paused=${liveBefore03.paused} src="${liveBefore03.src}"`);
+    vm.runInContext("damageSfxSetEnabled(true)", context);
+    open();
+    const mark03b = audioLog.length;
+    batch([query(1, 1), action(2, 1)], [skillEvent(2, 1, "反间")]);
+    step(2);
+    check("U-SKILLVOICE-03c 从关到开：下一条照常自起一路（开关只拦「建」，不改排播）",
+      builtSince(mark03b).length === 1, `built=${builtSince(mark03b).length}`);
+
+    /* ---- U-SKILLVOICE-04：阵亡 —— 谁死念谁（fx-death.js 起动那一刻）---- */
+    open();
+    const mark04 = audioLog.length;
+    batch([deathRecord(1, 3)], []);
+    step();
+    check("U-SKILLVOICE-04a 座 3（张飞）阵亡 ⇒ 念他的「阵亡」台词（不是别人的）",
+      builtSince(mark04).length === 1
+        && pathOf(builtSince(mark04)[0]) === "/art/张飞/张飞/voice/阵亡/张飞_阵亡_1.mp3",
+      `built=${JSON.stringify(builtSince(mark04).map(pathOf))}`);
+
+    /* ---- U-SKILLVOICE-05：胜利 —— 只有本地座位在 winners 里才念（AI 赢 / 平局不念）---- */
+    open();
+    const mark05 = audioLog.length;
+    batch([query(1, 0), gameEndRecord(2, [0])], []);
+    step(2);
+    check("U-SKILLVOICE-05a 本地座位（0 郭嘉）在 winners 里 ⇒ 念「胜利」",
+      builtSince(mark05).length === 1
+        && pathOf(builtSince(mark05)[0]) === "/art/郭嘉/郭嘉/voice/胜利/郭嘉_胜利_1.mp3",
+      `built=${JSON.stringify(builtSince(mark05).map(pathOf))}`);
+    open();
+    const mark05b = audioLog.length;
+    batch([query(1, 0), gameEndRecord(2, [1])], []);
+    step(2);
+    check("U-SKILLVOICE-05b AI 赢（winners=[1]）⇒ 一声不出",
+      builtSince(mark05b).length === 0, `built=${builtSince(mark05b).length}`);
+    open();
+    const mark05c = audioLog.length;
+    batch([query(1, 0), gameEndRecord(2, [])], []);
+    step(2);
+    check("U-SKILLVOICE-05c 平局（winners=[]）⇒ 一声不出",
+      builtSince(mark05c).length === 0, `built=${builtSince(mark05c).length}`);
+
+    /* ---- U-SKILLVOICE-06：没素材 ⇒ 一声不出，且 diag() 能与"没触发"分开 ---- */
+    open();
+    const mark06 = audioLog.length;
+    const countBefore06 = voice().count();
+    const noFilesBefore06 = voice().diag().noFiles;
+    batch([query(1, 1), action(2, 1)], [skillEvent(2, 1, "没有这个技能")]);
+    step(2);
+    check("U-SKILLVOICE-06 索引里没有该技能 ⇒ 不建 Audio、count() 不动、diag().noFiles +1",
+      builtSince(mark06).length === 0 && voice().count() === countBefore06
+        && voice().diag().noFiles === noFilesBefore06 + 1,
+      `built=${builtSince(mark06).length} count=${voice().count()} `
+        + `diag=${JSON.stringify(voice().diag())}`);
+
+    /* ---- U-SKILLVOICE-07：换局 stopAll()（上一局的台词不拖进新局）---- */
+    open();
+    const mark07 = audioLog.length;
+    batch([query(1, 1), action(2, 1)], [skillEvent(2, 1, "反间")]);
+    step(2);
+    const liveBefore07 = builtSince(mark07)[0];
+    open();
+    check("U-SKILLVOICE-07 换局：存活的那几路被停掉并清 src",
+      Boolean(liveBefore07) && liveBefore07.paused === true && liveBefore07.src === "",
+      `paused=${liveBefore07 && liveBefore07.paused} src="${liveBefore07 && liveBefore07.src}"`);
+
+    /* ---- U-SKILLVOICE-08：种子随机 —— 同一录像（同局种子 + 同播放计数）重放同一条 ---- */
+    const replaySrc = () => {
+      open();
+      const mark = audioLog.length;
+      batch([query(1, 1), action(2, 1)], [skillEvent(2, 1, "反间")]);
+      step(2);
+      return builtSince(mark).map(pathOf);
+    };
+    const firstRun = replaySrc();
+    const secondRun = replaySrc();
+    check("U-SKILLVOICE-08 同局种子 + 同 (seat, skill) 计数 ⇒ 两次重放选同一条（不用 Math.random）",
+      firstRun.length === 1 && JSON.stringify(firstRun) === JSON.stringify(secondRun),
+      `first=${JSON.stringify(firstRun)} second=${JSON.stringify(secondRun)}`);
+  } finally {
     delete windowShim.Audio;
     vm.runInContext(`damageSfxSetEnabled(${sfxWasOn ? "true" : "false"})`, context);
     ui.flushPlayback();

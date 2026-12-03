@@ -14,6 +14,11 @@ r"""P 族：限制豁免与【咆哮】②（M6 票 02 / 票 05）——【咆�
 黄月英【奇才】          ``DISTANCE_LIMIT``        你使用锦囊牌无距离限制
 =====================  ========================  ============================
 
+**只公告钩子**（skills-voice 票 02）：两版【咆哮】的①都是纯修饰器（不进派发环 ⇒ 没有"发动"
+可锚），故各自在 ``USE_ON_USE`` 上挂一条空 handler 的公告钩子（``forced=True`` +
+``announce=True`` + 自校"自己使用【杀】族"）；标准版与界版**共用同一个谓词对象**
+（:func:`_paoxiao_announces_own_slash`）。它不改 ``modifiers``、也不改次数上限本身。
+
 两处判据都读**牌面事实**而不是牌名白名单：
 
 - 【咆哮】用 :func:`sgs.effects.is_slash`（【杀】家族：普通 / 火 / 雷 / 转化 / 虚拟），
@@ -188,10 +193,11 @@ def _paoxiao_consume_bonus(host: Any, frame: Frame) -> Any:
 def _paoxiao_announces_own_slash(host: Any, frame: Frame) -> bool:
     """``USE_ON_USE`` 的公告谓词（bug-batch-2026q4 票 07 / R6）：**自己使用【杀】族**时播。
 
-    界张飞【咆哮】是纯修饰器（只有 ``COUNT_LIMIT`` / ``DAMAGE_BASE_AMOUNT`` 两条回调），
+    【咆哮】是纯修饰器（标准版只有 ``COUNT_LIMIT`` 一条回调；界版另有 ② 的伤害回调），
     牌面没有"发动"一问。用户 2026-11-29 的口径是"每次张飞出杀飘字咆哮"⇒ 公告挂在
     **使用帧**上，由一条**只公告**的钩子承担（空 handler + ``forced=True`` +
-    ``announce=True``），不改 ``modifiers``。
+    ``announce=True``），不改 ``modifiers``。skills-voice 票 02 把同一条谓词 / 同一条钩子
+    **也挂到标准版**上：两版的①逐字同义（都是"你使用【杀】无次数限制"），判据只有一份。
 
     条件 = 使用者是持有者（:data:`MATCH_OWNER_KEY`）∧ 渠道牌是【杀】**族**
     （:func:`~sgs.effects.is_slash` + :func:`~sgs.effects.behavior_for`）——不认牌名，
@@ -391,6 +397,20 @@ def limits_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
+            # skills-voice 票 02：**标准版**也挂一条"只公告"钩子（与界版逐字同形：
+            # 同一个谓词 / 同一个时机）。纯修饰器从不进派发环 ⇒ 没有这一条，张飞出【杀】
+            # 既没有墨字也没有台词；判据 = "这条 COUNT_LIMIT 真的落在了自己这次的【杀】上"
+            # （使用者是持有者 ∧ 渠道牌是【杀】族），与 `_paoxiao_count_limit` 同一个条件。
+            hooks=(
+                Hook(
+                    Timing.USE_ON_USE,
+                    handler=lambda host, frame: None,
+                    condition=_paoxiao_announces_own_slash,
+                    forced=True,
+                    announce=True,
+                    announce_only=True,
+                ),
+            ),
             modifiers=(Modifier(ModifierPoint.COUNT_LIMIT, _paoxiao_count_limit),),
             requirement="你于出牌阶段内使用【杀】无次数限制",
         ),
@@ -411,6 +431,7 @@ def limits_skill_definitions() -> tuple[SkillDef, ...]:
                     condition=_paoxiao_announces_own_slash,
                     forced=True,
                     announce=True,
+                    announce_only=True,
                 ),
                 Hook(
                     Timing.DAMAGE_AFTER_TAKE,

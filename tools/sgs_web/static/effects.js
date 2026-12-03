@@ -381,10 +381,46 @@ function flashSkillSweep(seat, now = stageNow()) {
   skillSweeps.set(key, { until: now + duration, timer });
 }
 
+/** 一个座位的**武将显示名**（技能语音的查表键）：`snapshot.players[].hero_name`。
+ *
+ * 与 `table.js:stageHeroNameOf` 是同一个读取口（读 `tableViewForRender()`——回放期是逐事件
+ * 派生的 live view），但这里不依赖 table.js：缺件（只加载了 effects.js 的探针）时返回空串、
+ * 静默不播（`typeof` 守卫与 `damageFx*` 同一口径）。
+ */
+function heroNameForSeat(seat) {
+  const view = typeof tableViewForRender === "function" ? tableViewForRender() : null;
+  const snapshot = view && view.snapshot;
+  const player = ((snapshot && snapshot.players) || []).find(
+    (item) => Number(item.seat) === Number(seat),
+  );
+  return (player && typeof player.hero_name === "string") ? player.hero_name : "";
+}
+
+/** 技能语音：一条事件一句台词（`sfx-skill-voice.js`，票 04）。**不是**墨字的一部分——
+ *  `ink: false` 只关亮字 / 白光 / 目标线，语音照播（spec §4 的 `ink` 轴）。
+ *
+ * 查表键 = 武将显示名 + **事件里的技能中文名**（索引按显示名建，不是引擎 skill_id）。
+ * 缺模块 / 缺武将名 / 缺技能名 ⇒ 静默（模块自己也不抛错）。 */
+function playSkillVoice(event, seat, name) {
+  const voice = window.SgsSkillVoice;
+  if (!voice || typeof voice.play !== "function" || !name) return null;
+  /* 借来的技能按**原主**查表：左慈【化身】借关羽【武圣】，素材在 `关羽/…/voice/武圣/`，
+   * 而座位上站的是左慈——用座位武将去查必然查不到（用户 2026-12-04 报障）。
+   * `event.hero` 是服务端从 `skill_id` 的命名空间解析出来的原主；装备 / 遗物 / 合成键没有
+   * 原主，这时才回退到"座位上的武将"。 */
+  const owner =
+    typeof event.hero === "string" && event.hero ? event.hero : heroNameForSeat(seat);
+  if (!owner) return null;
+  return voice.play({ seat, hero: owner, skill: name, variant: event.variant });
+}
+
 /** 一条 `skill_events` 的演出：飘技能名 + 白光；只有 `targets` 非空才画线（D9 / D8.2）。
  *
  * 制衡 / 贯石斧 / 青龙偃月刀 / 寒冰剑这类没有指定目标的发动只飘名 + 白光；使用牌不产
  * `skill_events`（转化技最终走 UseCard，记录流里没有"技能发动"这条事实）。
+ *
+ * `event.ink === false`（票 04 / spec §4）：**不亮字、不白光、不画目标线**，语音照播。
+ * 今天引擎恒为亮（`ink` 缺省），这一位留给以后策展——所以判据是 `!== false`，不是真值。
  */
 function playSkillEvent(event, now = stageNow()) {
   if (!event) return;
@@ -392,12 +428,14 @@ function playSkillEvent(event, now = stageNow()) {
   const seat = Number(event.seat);
   if (!Number.isFinite(seat)) return;
   const name = String(event.name || "").trim();
+  const ink = event.ink !== false;
   /* 技能名不住飘字了：墨字由 `skill-ink-fx.js` 自己排播（`typeof` 守卫是为了
    * "只加载了 effects.js 的探针"不炸——与 `damageFx*` 同一口径）。 */
-  if (typeof skillInkFxPlay === "function") skillInkFxPlay(event);
-  flashSkillSweep(seat, now);
-  const targets = Array.isArray(event.targets) ? event.targets : [];
+  if (ink && typeof skillInkFxPlay === "function") skillInkFxPlay(event);
+  if (ink) flashSkillSweep(seat, now);
+  const targets = ink && Array.isArray(event.targets) ? event.targets : [];
   if (targets.length) drawTargetLines(seat, targets, now);
+  playSkillVoice(event, seat, name);
 }
 
 /** 把 `seq` 及之前的技能发动事件放出来（按记录流顺序）。

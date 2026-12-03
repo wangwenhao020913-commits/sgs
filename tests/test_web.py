@@ -17019,7 +17019,7 @@ def test_the_session_view_derives_skill_events_for_an_accepted_activation() -> N
     events = [event for event in body["skill_events"] if event["seq"] == activation.seq]
     assert len(events) == 1, f"这条发动必须恰好派生一条 skill_events：{body['skill_events']}"
     event = events[0]
-    assert set(event) == {"seq", "seat", "skill_id", "name", "targets"}, (
+    assert set(event) == {"seq", "seat", "skill_id", "name", "targets", "hero"}, (
         f"skill_events 的字段形状必须稳定：{event}"
     )
     assert event == {
@@ -17028,6 +17028,9 @@ def test_the_session_view_derives_skill_events_for_an_accepted_activation() -> N
         "skill_id": "hero.zhouyu.fanjian",
         "name": "反间",  # 中文名来自接入层展示表（projection._skill_display_name）
         "targets": [1],  # choices 里 `seat:` 前缀的选项，按出现顺序
+        # 技能**原主**（skills-voice）：借来的技能按原主找台词，故这一位由 skill_id 的
+        # 命名空间解析，不依赖"座位上是谁"。
+        "hero": "周瑜",
     }, event
 
     # 同一响应的 records：那条 action 仍被裁成 {kind, answers_seq}，choices / picks 不泄露。
@@ -17091,7 +17094,7 @@ def test_skill_events_follow_the_record_cursor_and_only_cover_accepted_activatio
     )
     assert events[0] == {
         "seq": 5, "seat": 1, "skill_id": "hero.zhouyu.fanjian",
-        "name": "反间", "targets": [0, 3],
+        "name": "反间", "targets": [0, 3], "hero": "周瑜",
     }, events[0]
     assert events[1]["name"] == "青釭剑", f"装备技的中文名取装备牌名：{events[1]}"
     assert events[1]["targets"] == [], "没有 seat: 选项 ⇒ targets 为空（制衡这类只飘名）"
@@ -17100,6 +17103,66 @@ def test_skill_events_follow_the_record_cursor_and_only_cover_accepted_activatio
         "与 records 同一游标：只给 seq > after 的那几条"
     )
     assert skill_events_after(records, after=7, state=state) == []
+
+
+def test_skill_events_carry_the_skills_own_hero_so_borrowed_skills_find_their_voice() -> None:
+    """`hero` = **技能原主**（skills-voice，用户 2026-12-04 报障：左慈借技能没声音）。
+
+    左慈【化身】借来的技能仍带原主命名空间（`hero.guanyu.wusheng`），所以"座位上是谁"不够用：
+    台词素材在原主目录下。装备 / 遗物 / 合成键没有原主 ⇒ **不带**这个键（前端回退座位武将）。
+    """
+    from sgs_web.projection import skill_events_after
+
+    state = Session(seed=1, ai="random", timeout_seconds=None, player_count=2).engine.state
+    records = [
+        {"kind": "query", "seq": 1, "query": {"actor": 0}},
+        # 座位 0 是左慈，借来的是关羽的【武圣】——技能 id 仍是 `hero.guanyu.wusheng`。
+        {"kind": "action", "seq": 2, "accepted": True,
+         "action": {"kind": "ActivateSkill", "answers_seq": 1,
+                    "skill_id": "hero.guanyu.wusheng", "choices": []}},
+        {"kind": "query", "seq": 3, "query": {"actor": 1}},
+        # 装备技没有原主：不带 hero 键。
+        {"kind": "action", "seq": 4, "accepted": True,
+         "action": {"kind": "ActivateSkill", "answers_seq": 3,
+                    "skill_id": "equip.qinggang_sword", "choices": []}},
+    ]
+
+    events = skill_events_after(records, after=-1, state=state)
+
+    borrowed, equip = events
+    assert borrowed["hero"] == "关羽", f"借来的技能要按原主查表：{borrowed}"
+    assert borrowed["seat"] == 0, "座位仍是发动者（左慈），与 hero 各管一件事"
+    assert "hero" not in equip, f"装备技没有原主，不许带这个键：{equip}"
+
+
+def test_skill_events_carry_the_variant_only_when_the_activation_has_one() -> None:
+    """skills-voice 票 03：变体只在**有**的时候带（今天的唯一载体 = 整军的成功 / 失败）。
+
+    记录流那一路永远不带这个键 ⇒ 既有载荷逐字节不变；前端按"键在不在"决定去
+    ``voice/<技能>/<变体>/`` 还是 ``voice/<技能>/``。
+    """
+    from types import SimpleNamespace
+
+    from sgs_web.projection import skill_events_after
+
+    state = Session(seed=1, ai="random", timeout_seconds=None, player_count=2).engine.state
+    activations = [
+        SimpleNamespace(
+            seq=3,
+            seat=0,
+            skill_id="hero.huangfusong.zhengjun",
+            targets=(),
+            variant="失败",
+        ),
+        SimpleNamespace(
+            seq=4, seat=0, skill_id="hero.jie_zhouyu.yingzi", targets=(), variant=None
+        ),
+    ]
+
+    events = skill_events_after([], after=-1, state=state, activations=activations)
+
+    assert events[0]["variant"] == "失败", events[0]
+    assert "variant" not in events[1], f"没有变体的发动不许带这个键：{events[1]}"
 
 
 def test_skill_events_do_not_special_case_which_skill_specifies_targets() -> None:
@@ -17267,6 +17330,7 @@ def test_skill_events_cover_a_locked_skill_that_never_asks_to_activate() -> None
         "skill_id": "hero.zhugezhan.fuyin",
         "name": "父荫",  # 中文名仍取接入层展示表
         "targets": [],  # 锁定技没有"指定目标"，只飘名 + 白光
+        "hero": "诸葛瞻",  # 技能原主（借来的技能按原主找台词）
     }, fuyin[0]
 
 

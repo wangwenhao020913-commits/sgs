@@ -1398,6 +1398,10 @@ def test_qinzheng_announces_once_per_tier():
     announcements = _qinzheng_announcements(engine)
     assert len(announcements) == 3, "三次可见效果 ⇒ 三次公告（调几次写几条，不合并、不节流）"
     assert {event.seat for event in announcements} == {0}, "公告落在持有者座位上"
+    assert len({event.activation_id for event in announcements}) == 1, (
+        "三条公告是**一次发动**（skills-voice 票 01）：共用同一个 activation_id，"
+        "所以前端只念一句台词、而墨字仍按三条可见效果各亮一次"
+    )
 
     # 两条触发钩子都是**簿记段**（只负责记账 / 取牌，没有可发动的形态）⇒ 恒静默；
     # 公告只由 handler 按"成功取到一档"现数。

@@ -62,9 +62,11 @@ __all__ = [
     "HOUFENG_MARK",
     "HOUFENG_REQUIREMENT",
     "ZHENGJUN",
+    "ZHENGJUN_FAILURE_VARIANT",
     "ZHENGJUN_FLOW",
     "ZHENGJUN_MARK",
     "ZHENGJUN_REQUIREMENT",
+    "ZHENGJUN_SUCCESS_VARIANT",
     "ZHENGSU_LABELS",
     "ZHENGSU_OPTIONS",
     "ZhengsuKind",
@@ -139,6 +141,15 @@ HOUFENG_MARK = f"{HOUFENG}_mark"
 
 _MARK_OF_SKILL: dict[str, str] = {ZHENGJUN: ZHENGJUN_MARK, HOUFENG: HOUFENG_MARK}
 _MARK_EFFECTS: tuple[str, ...] = (ZHENGJUN_MARK, HOUFENG_MARK)
+
+ZHENGJUN_SUCCESS_VARIANT = "成功"
+ZHENGJUN_FAILURE_VARIANT = "失败"
+"""【整军】台词的两个**变体目录名**（skills-voice 票 02；``.scratch/skills-voice/spec.md`` §3）。
+
+它们是**自由串**：引擎只把它塞进 :attr:`~sgs.engine.SkillActivation.variant`，规则一层不读；
+接入层 / 前端按它去下一层目录（``voice/整军/成功/``、``voice/整军/失败/``）。素材命名规则
+（``皇甫嵩_整军_1/2`` = 成功、``_3`` = 失败）是搬运脚本的事，不在引擎里。
+"""
 
 # 位段
 _USED_MASK = 0xFF
@@ -668,6 +679,59 @@ def _houfeng_reward(host: Any, frame: Any) -> Any:
     return None
 
 
+def _judgment_condition_for(effect_id: str) -> Any:
+    """**整肃判定出结果**那一刻的公告条件（skills-voice 票 02；按效果 id 闭包）。
+
+    判据 = 轮到我（= 这枚标记的结算时机，与奖励段 / 清扫段同一句）∧ 我身上**这一条**任务
+    还在。成功 / 失败**都**成立——失败那条的奖励段不跑，故公告不能挂在奖励段上；判定结果
+    由 handler 现读 :func:`succeeded`（同一个谓词，没有第二份判据）。
+    """
+
+    def condition(host: Any, frame: Any) -> bool:
+        owner = frame.data.get(MATCH_OWNER_KEY)
+        if owner is None or int(owner) != host.state.turn_seat:
+            return False
+        return _marker_with_effect(host.state.player(int(owner)), effect_id) is not None
+
+    return condition
+
+
+def _judgment_announce_for(effect_id: str, skill_id: str) -> Any:
+    """**整肃判定出结果**那一刻记一条带 ``variant`` 的公告（skills-voice 票 02）。
+
+    唯一行为 = ``host.announce_skill(owner, skill_id, variant=…)``（帧外只增缓冲：不写状态、
+    不落记录、不取随机数）⇒ 引擎侧不改任何结算，47 条金录像逐字节不变。
+
+    **必须在清扫段之前跑**：失败那一支的簿记段会把标记移去，之后就读不到判定结果了。
+    次序由这条钩子在 ``SkillDef.hooks`` 里排第一保证（同一条候选的项按声明序执行）。
+    """
+
+    def handler(host: Any, frame: Any) -> Any:
+        owner = frame.data.get("skill_owner", frame.data.get(MATCH_OWNER_KEY))
+        if owner is None:
+            return None
+        owner = int(owner)
+        marker = _marker_with_effect(host.state.player(owner), effect_id)
+        if marker is None:
+            return None
+        announce = getattr(host, "announce_skill", None)
+        if announce is None:
+            # 引擎之外的测试替身没有这条入口（与 `catalog._note_activation` 同一姿态）。
+            return None
+        announce(
+            owner,
+            skill_id,
+            variant=(
+                ZHENGJUN_SUCCESS_VARIANT
+                if succeeded(marker)
+                else ZHENGJUN_FAILURE_VARIANT
+            ),
+        )
+        return None
+
+    return handler
+
+
 def _failed_cleanup_condition_for(effect_id: str) -> Any:
     """**失败即清**的触发条件（按效果 id 闭包）：轮到我 ∧ 我身上这一条任务**已经失败**。
 
@@ -700,7 +764,9 @@ def _failed_cleanup_for(effect_id: str) -> Any:
     return handler
 
 
-def _mark_definition(effect_id: str, requirement: str, handler: Any) -> SkillDef:
+def _mark_definition(
+    effect_id: str, requirement: str, handler: Any, *, announce_judgment: bool = False
+) -> SkillDef:
     """一条**标记自身效果**的声明（两条同形：`carrier = MARKER` + 武将档 + 强制段）。
 
     ``dispatch_tier = PriorityClass.HERO``（zhujun 票 02 §2.3）：整肃的奖励段要与该座位的
@@ -711,15 +777,30 @@ def _mark_definition(effect_id: str, requirement: str, handler: Any) -> SkillDef
     ``effect_id``，`projection._badge_tags` 的 ``SELF`` 闸因此按"这枚标记在不在"画标签，
     授予者身上没有。**显示寿命**（用户 2026-12-02 第 2 窗）：投影的构造器另判
     :func:`impossible`——这一项一旦不可能成功，标签当场不画。
+
+    ``announce_judgment``（skills-voice 票 02，缺省 ``False`` = 与改造前逐字相同）：
+    给**整军**那一条加一段"整肃判定出结果"的公告（成功 / 失败各一条，带 ``variant``）。
+    它声明成 ``bookkeeping=True``（纯记账动作：既不撑起"先结哪一条"的面，也不让候选自动
+    公告——公告由 handler 自己调 :meth:`~sgs.engine.Engine.announce_skill` 落一条带变体的
+    事件），并且**排第一**：失败那一支的清扫段会把标记移去，公告必须读得到它。
     """
-    return SkillDef(
-        skill_id=effect_id,
-        locked=False,
-        carrier=CarrierKind.MARKER,
-        skill_type=SkillType.NORMAL,
-        dispatch_tier=PriorityClass.HERO,
-        badge=BadgeKind.ZHENGSU,
-        hooks=(
+    hooks: list[Hook] = []
+    if announce_judgment:
+        hooks.append(
+            Hook(
+                Timing.PHASE_DISCARD_END,
+                handler=_judgment_announce_for(effect_id, ZHENGJUN),
+                condition=_judgment_condition_for(effect_id),
+                forced=True,
+                bookkeeping=True,
+                # 纯表现段（handler 只调 `announce_skill`，不改任何结算）⇒ 不算"真效果
+                # 提供者"（惰性时机"要不要落记录"的那一位）。`PHASE_DISCARD_END` 本来就必落
+                # 记录，这里声明它是为了口径完整：这一段在任何时机上都不该点亮时机记录。
+                announce_only=True,
+            ),
+        )
+    hooks.extend(
+        (
             # **先清扫失败的那一枚**（簿记段：不问、不公告、不进任何面）：任务没成功的当场
             # 就把「整肃-<名>」组件清掉（用户 2026-12-02 第 1 窗："一旦不满足条件…直接
             # 清除"）。它排在奖励段之前，故"一条失败一条成功"时面里只剩成功那条。
@@ -736,7 +817,16 @@ def _mark_definition(effect_id: str, requirement: str, handler: Any) -> SkillDef
                 condition=_reward_condition_for(effect_id),
                 forced=True,
             ),
-        ),
+        )
+    )
+    return SkillDef(
+        skill_id=effect_id,
+        locked=False,
+        carrier=CarrierKind.MARKER,
+        skill_type=SkillType.NORMAL,
+        dispatch_tier=PriorityClass.HERO,
+        badge=BadgeKind.ZHENGSU,
+        hooks=tuple(hooks),
         requirement=requirement,
     )
 
@@ -745,6 +835,7 @@ ZHENGJUN_MARK_DEF = _mark_definition(
     ZHENGJUN_MARK,
     "本回合的弃牌阶段结束后，「整肃」未失败：获得「整肃」奖励，并可以令一名其他角色也获得",
     _zhengjun_reward,
+    announce_judgment=True,
 )
 HOUFENG_MARK_DEF = _mark_definition(
     HOUFENG_MARK,

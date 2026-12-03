@@ -3591,11 +3591,22 @@ def test_jie_longdan_peach_to_wine_stays_out_of_the_near_death_window():
 
 
 def test_roulin_is_a_locked_response_count_modifier():
-    """形状：锁定技 + **纯修饰器**（`RESPONSE_COUNT`），没有钩子 / 流水线 / 询问。"""
+    """形状：锁定技 + **纯修饰器**（`RESPONSE_COUNT`），没有流水线 / 询问。
+
+    skills-voice 票 02 起多了一条"**只公告**钩子"（`USE_AFTER_DESIGNATE_TARGET` 上，
+    空 handler + `forced` + `announce` + `announce_only`）：它只是让肉林在"另一侧真的是
+    女性"时飘一次字，**不改变任何结算**——修饰器仍是唯一的行为面，故这里把"没有钩子"
+    收窄成"没有**非**纯表现钩子"。
+    """
     definition = CATALOG[ROULIN]
 
     assert definition.locked is True, "牌面写「锁定技」⇒ 不问「是否发动」"
-    assert definition.hooks == () and flow_for(ROULIN) is None
+    assert flow_for(ROULIN) is None
+    effective = [hook for hook in definition.hooks if not hook.announce_only]
+    assert effective == [], "除了只公告那一条，肉林不挂任何钩子"
+    assert [hook.timing for hook in definition.hooks] == [
+        Timing.USE_AFTER_DESIGNATE_TARGET
+    ]
     assert [modifier.point for modifier in definition.modifiers] == [
         ModifierPoint.RESPONSE_COUNT
     ]

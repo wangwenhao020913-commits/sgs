@@ -50,6 +50,7 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -88,6 +89,7 @@ __all__ = [
     "gains_card",
     "lost_equipment_instances",
     "loses_card",
+    "move_after_dispatchable",
     "move_after_providers",
     "move_after_skill_definitions",
     "move_event",
@@ -197,14 +199,33 @@ def lost_equipment_instances(
     return tuple(found)
 
 
+def _move_after_hooks(
+    state: GameState, *, timing: Timing, event: MoveEvent | None
+) -> Iterator[tuple[SkillInstance, Hook]]:
+    """当前局面注册在 ``timing`` 上的全部钩子（``(实例, 钩子)`` 流；两条判据共用一份扫描）。"""
+    for instance in (*resolve_instances(state), *lost_equipment_instances(state, event)):
+        for hook in instance.definition.hooks:
+            if hook.timing is timing:
+                yield instance, hook
+
+
 def move_after_providers(
     state: GameState, *, timing: Timing = Timing.MOVE_AFTER, event: MoveEvent | None = None
 ) -> bool:
-    """**惰性守卫**：当前局面有没有注册在 ``timing`` 上的实例（票 07 §要做什么 2）。
+    """**要不要落时机记录**：当前局面有没有 ``timing`` 上的**真效果**提供者。
 
-    ``False`` ⇒ ``move_in_frame`` 一个时机事件都不发、一个钩子都不跑——无武将模式的
-    记录流因此逐字节不变（M2 的 34 条基准不重录）。判据用 ``resolve_instances``
-    （载体并集 ∪ 身份门控的唯一真源），故"武将牌上根本没有这个技能"的角色不会把守卫点亮。
+    ``False`` ⇒ 一个时机事件都不发、一条时机记录都不落——无武将模式的记录流因此逐字节
+    不变（M2 的 34 条基准不重录）。判据用 ``resolve_instances``（载体并集 ∪ 身份门控的
+    唯一真源），故"武将牌上根本没有这个技能"的角色不会把守卫点亮。
+
+    **纯表现段不算提供者**（skills-voice 票 02）：声明了
+    :attr:`~sgs.skills.catalog.Hook.announce_only` 的钩子不改变任何结算，让它把这条惰性
+    时机记录点亮（从而改掉 47 条金录像）是不可接受的。故惰性时机有**两个判据**：
+
+    - 要不要**派发** ⇒ :func:`move_after_dispatchable`（真效果 ∪ 纯表现）；
+    - 要不要**落时机记录** ⇒ 本函数（只认真效果）。
+
+    两者分开时，``MOVE_AFTER`` 的纯表现段得到"有派发、零记录"——记录流一字不动。
 
     ``event``（M5-05a 的加法，缺省 ``None``）：**刚被失去的装备**也是提供者——它的实例
     已不在 ``resolve_instances`` 里（见 :func:`lost_equipment_instances`），但这一次移动
@@ -212,9 +233,21 @@ def move_after_providers(
     钩子，故这条加法对既有记录流零影响。
     """
     return any(
-        hook.timing is timing
-        for instance in (*resolve_instances(state), *lost_equipment_instances(state, event))
-        for hook in instance.definition.hooks
+        not hook.announce_only
+        for _instance, hook in _move_after_hooks(state, timing=timing, event=event)
+    )
+
+
+def move_after_dispatchable(
+    state: GameState, *, timing: Timing = Timing.MOVE_AFTER, event: MoveEvent | None = None
+) -> bool:
+    """**要不要派发**：真效果提供者 ∪ 纯表现提供者（惰性时机的第一个判据）。
+
+    与 :func:`move_after_providers` 同一次扫描、只差一位：``announce_only`` 的钩子也要跑
+    （否则空城的"手牌变空"永远观察不到），但它**不点亮记录**。
+    """
+    return any(
+        True for _instance, _hook in _move_after_hooks(state, timing=timing, event=event)
     )
 
 

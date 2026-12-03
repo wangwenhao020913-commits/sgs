@@ -1203,6 +1203,38 @@ class RecoverBoost(HeroSkillDecl):
 JIUYUAN = RecoverBoost(hero_id="sunquan", short_id="jiuyuan")
 """孙权【救援】：锁定技，其他吴势力角色对你使用【桃】时，回复的体力值 +1（规则 1004）。"""
 
+_BASE_RECOVER_AMOUNT = 1
+"""回复量的**缺省值**（与 :func:`sgs.effects.recover_amount` 的 ``base`` 同一个 1）。"""
+
+
+def _jiuyuan_announces_recover_boost(host: Any, frame: Frame) -> bool:
+    """``RECOVER_VALUE`` 的公告谓词（skills-voice 票 02）：这一问真的被【救援】加了 1 吗。
+
+    【救援】是纯 ``RECOVER_AMOUNT`` 修饰器：从不进派发环、牌面也没有"发动"一问 ⇒
+    没有这一条就一次事件都不产。用户口径（spec Q9 / Q12）是"**不是它加的不响**"，故判据 =
+    把这一帧将要传给修饰器的事实（来源 / 被回复者 / 牌）喂给**同一个回调**，问它"你会
+    把这个数改掉吗"：牌面【桃】∧ 目标是自己 ∧ 来源是**其他**角色 ∧ 同势力，四条与
+    :meth:`RecoverBoost.recover_amount` 是同一句话（含"别人先 +1、救援也在场"时只认自己
+    这一条——回调只回答"我要不要加"，不回答"总数是几"）。
+
+    读点 = ``RECOVER_VALUE``（回复数值定稿前的那一步）。**只读**：不写状态、不落记录。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    targets = tuple(frame.data.get("targets", ()))
+    source = frame.data.get("source")
+    if owner is None or not targets or source is None or int(source) < 0:
+        return False
+    ctx = ModifierContext(
+        subject=int(source),
+        target=int(targets[0]),
+        card=frame.data.get("card"),
+        owner=int(owner),
+    )
+    return (
+        JIUYUAN.recover_amount(host.state, ctx, _BASE_RECOVER_AMOUNT)
+        != _BASE_RECOVER_AMOUNT
+    )
+
 
 # ---------------------------------------------------------------------------
 # 袁绍移动版【血裔】（huo-mobile-batch 票 03；08 裁定读法 A）
@@ -1593,6 +1625,18 @@ def lord_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.LORD,
+            # skills-voice 票 02：只公告钩子（纯修饰器没有别的派发路径）；判据 = 回调真的
+            # 加了那 1 点（见 `_jiuyuan_announces_recover_boost`）。
+            hooks=(
+                Hook(
+                    Timing.RECOVER_VALUE,
+                    handler=lambda host, frame: None,
+                    condition=_jiuyuan_announces_recover_boost,
+                    forced=True,
+                    announce=True,
+                    announce_only=True,
+                ),
+            ),
             modifiers=(Modifier(ModifierPoint.RECOVER_AMOUNT, JIUYUAN.recover_amount),),
             requirement="其他吴势力角色对你使用【桃】时，回复的体力值 +1",
         ),

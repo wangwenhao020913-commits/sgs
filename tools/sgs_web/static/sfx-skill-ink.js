@@ -38,6 +38,11 @@
     settle: 0.012       /* 停住时的余韵 */
   };
 
+  /* 主音量（整条墨字声道的唯一旋钮）：skills-voice 票 04 把技能台词接进同一个「♪」，
+   * 墨字音效因此从 0.9 压到 0.4（spec Q7）——**只改音量**，四拍时间表 / 素材一个字不动。
+   * `buildGraph` 的初值与 `mute(false)` 的恢复目标都必须读它，否则开一次「♪」就回 0.9。 */
+  var MASTER_GAIN = 0.4;
+
   var DEFAULT = {
     nameAt: 0.02, nameStagger: 0.055,
     ringAt: 0.13, ringDur: 0.30,
@@ -133,7 +138,7 @@
   }
 
   function buildGraph(ctx, opts) {
-    var master = gainNode(ctx, opts && opts.muted ? 0 : 0.9);
+    var master = gainNode(ctx, opts && opts.muted ? 0 : MASTER_GAIN);
     var comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -20;
     comp.knee.value = 18;
@@ -546,7 +551,7 @@
       if (graph && ctx) {
         var now = ctx.currentTime;
         graph.master.gain.cancelScheduledValues(now);
-        graph.master.gain.setTargetAtTime(muted ? 0 : 0.9, now, 0.012);
+        graph.master.gain.setTargetAtTime(muted ? 0 : MASTER_GAIN, now, 0.012);
       }
       if (muted) stop();
       if (ctx) { try { localStorage.setItem("sgs.sfx", muted ? "off" : "on"); } catch (e) {} }

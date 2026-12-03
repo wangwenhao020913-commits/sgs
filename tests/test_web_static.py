@@ -5922,6 +5922,438 @@ def test_the_card_voice_wiring_is_one_way_from_sfx_ui_and_rides_the_same_seq_cur
         )
 
 
+# ---------------------------------------------------------------------------
+# skills-voice 票 04：技能语音声道（`sfx-skill-voice.js`）+ `ink` 分流 + 墨字取消上限
+#
+# 机械的四半：
+# 1. **清单 / 顺序 / 全局名 / 桥接**：新脚本紧跟卡牌语音、排在 `sfx-ui.js` 之前（后者在同一
+#    手势 / 开关里单向灌 `unlock` / `mute`）；顶层 `var SgsSkillVoice = window.SgsSkillVoice;`
+#    桥接在（`session.js` / `effects.js` 按裸名调它）。
+# 2. **索引**：`/api/skill_voices` 惰性取一次；任何一步失败只记 `failed`，不抛错、不重试。
+# 3. **播放口径**（node 探针驱动真模块）：一条事件一路 `Audio`、种子确定性选条、变体回退、
+#    阵亡 / 胜利走同一条 `play`、关「♪」一条都不建。
+# 4. **三条接线**：`effects.js` 的 `ink === false` 分流、`fx-death.js` 的阵亡、`session.js`
+#    的终局（本地赢）与换局 `stopAll` + `setSeed`；墨字音效主音量 0.4、上限删除。
+# ---------------------------------------------------------------------------
+
+_SFX_SKILL_VOICE_JS = STATIC_DIR / "sfx-skill-voice.js"
+
+_SKILL_VOICE_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const SOURCE = readFileSync("tools/sgs_web/static/sfx-skill-voice.js", "utf8");
+const INDEX = {
+  heroes: {
+    "关羽": {
+      skills: {
+        "武圣": { "": [
+          "关羽/关羽/voice/武圣/关羽_武圣_1.mp3",
+          "关羽/关羽/voice/武圣/关羽_武圣_2.mp3",
+        ] },
+      },
+      "阵亡": ["关羽/关羽/voice/阵亡/关羽_阵亡_1.mp3"],
+      "胜利": ["关羽/关羽/voice/胜利/关羽_胜利_1.mp3"],
+    },
+    "皇甫嵩": {
+      skills: {
+        "整军": {
+          "成功": ["皇甫嵩/皇甫嵩/voice/整军/成功/皇甫嵩_整军_1.mp3"],
+        },
+        "治军": { "": ["皇甫嵩/皇甫嵩/voice/治军/皇甫嵩_治军_1.mp3"] },
+      },
+    },
+  },
+};
+
+function makeWindow(options = {}) {
+  const played = [];
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.paused = false;
+      this.listeners = {};
+      played.push(this);
+    }
+    play() { return Promise.resolve(); }
+    pause() { this.paused = true; }
+    addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
+  }
+  const window = {};
+  if (options.audio !== false) window.Audio = FakeAudio;
+  const fetchCalls = [];
+  if (options.fetch !== null) {
+    window.fetch = options.fetch || (async (path) => {
+      fetchCalls.push(path);
+      return { ok: true, json: async () => (options.payload || INDEX) };
+    });
+  }
+  const context = vm.createContext({ window, console, Date, encodeURIComponent });
+  context.globalThis = context;
+  vm.runInContext(SOURCE, context, { filename: "sfx-skill-voice.js" });
+  return { context, played, fetchCalls };
+}
+
+const settle = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); };
+
+const out = {};
+
+const shapes = makeWindow();
+out.api = vm.runInContext(
+  `["create", "unlock", "play", "mute", "stopAll", "last", "count", "setSeed"]
+     .map((key) => typeof SgsSkillVoice[key])`, shapes.context);
+out.bareGlobal = vm.runInContext("typeof SgsSkillVoice", shapes.context);
+out.sameObject = vm.runInContext("SgsSkillVoice === window.SgsSkillVoice", shapes.context);
+
+/* 缺省静音：连 fetch 都不发。 */
+const muted = makeWindow();
+out.muted = {
+  playNull: vm.runInContext(
+    `SgsSkillVoice.play({seat: 0, hero: "关羽", skill: "武圣"}) === null`, muted.context),
+  fetchCalls: muted.fetchCalls.length,
+};
+
+/* 没有 fetch / 请求失败 / 坏响应：全部静默、不抛错，之后也不重试。 */
+const noFetch = makeWindow({ fetch: null });
+vm.runInContext(`SgsSkillVoice.create({muted: false}); SgsSkillVoice.unlock();`, noFetch.context);
+await settle();
+out.noFetch = {
+  playNull: vm.runInContext(
+    `SgsSkillVoice.play({seat: 0, hero: "关羽", skill: "武圣"}) === null`, noFetch.context),
+  diag: JSON.parse(vm.runInContext("JSON.stringify(SgsSkillVoice.diag())", noFetch.context)),
+  threw: false,
+};
+try {
+  const fail = makeWindow({ fetch: () => Promise.reject(new Error("boom")) });
+  vm.runInContext(`SgsSkillVoice.create({muted: false}); SgsSkillVoice.unlock();`, fail.context);
+  await settle();
+  out.failFetch = JSON.parse(vm.runInContext(
+    `JSON.stringify({ diag: SgsSkillVoice.diag(),
+       playNull: SgsSkillVoice.play({seat: 0, hero: "关羽", skill: "武圣"}) === null })`,
+    fail.context));
+  const bad = makeWindow({ payload: { nope: true } });
+  vm.runInContext(`SgsSkillVoice.create({muted: false}); SgsSkillVoice.unlock();`, bad.context);
+  await settle();
+  out.badPayload = JSON.parse(vm.runInContext(
+    `JSON.stringify({ diag: SgsSkillVoice.diag(),
+       playNull: SgsSkillVoice.play({seat: 0, hero: "关羽", skill: "武圣"}) === null })`,
+    bad.context));
+} catch (error) {
+  out.threw = String((error && error.stack) || error);
+}
+
+/* 正常一路：同局种子 + 同 (seat, skill) 计数 ⇒ 同一条；变体命中 / 回退 / 查不到。 */
+const happy = makeWindow();
+vm.runInContext(
+  `SgsSkillVoice.create({muted: false}); SgsSkillVoice.setSeed(20261204); SgsSkillVoice.unlock();`,
+  happy.context);
+await settle();
+const firstRun = JSON.parse(vm.runInContext(`(() => {
+  const V = SgsSkillVoice;
+  const out = { srcs: [], count: 0, last: null, diag: null };
+  for (let i = 0; i < 3; i += 1) {
+    const audio = V.play({seat: 0, hero: "关羽", skill: "武圣"});
+    out.srcs.push(audio && audio.src);
+  }
+  out.count = V.count();
+  out.last = V.last();
+  out.diag = V.diag();
+  return JSON.stringify(out);
+})()`, happy.context));
+const secondRun = JSON.parse(vm.runInContext(`(() => {
+  const V = SgsSkillVoice;
+  V.setSeed(20261204);
+  const srcs = [];
+  for (let i = 0; i < 3; i += 1) {
+    const audio = V.play({seat: 0, hero: "关羽", skill: "武圣"});
+    srcs.push(audio && audio.src);
+  }
+  return JSON.stringify(srcs);
+})()`, happy.context));
+const variants = JSON.parse(vm.runInContext(`(() => {
+  const V = SgsSkillVoice;
+  const ok = V.play({seat: 1, hero: "皇甫嵩", skill: "整军", variant: "成功"});
+  const missing = V.play({seat: 1, hero: "皇甫嵩", skill: "整军", variant: "失败"});
+  const fallback = V.play({seat: 1, hero: "皇甫嵩", skill: "治军", variant: "成功"});
+  const unknown = V.play({seat: 1, hero: "皇甫嵩", skill: "没有这个技能"});
+  const death = V.play({seat: 0, hero: "关羽", skill: "阵亡"});
+  const victory = V.play({seat: 0, hero: "关羽", skill: "胜利"});
+  return JSON.stringify({
+    ok: ok && ok.src,
+    missingNull: missing === null,
+    fallback: fallback && fallback.src,
+    unknownNull: unknown === null,
+    death: death && death.src,
+    victory: victory && victory.src,
+    last: V.last(),
+    count: V.count(),
+    diag: V.diag(),
+  });
+})()`, happy.context));
+const mutedAfter = JSON.parse(vm.runInContext(`(() => {
+  const V = SgsSkillVoice;
+  const before = V.count();
+  V.mute(true);
+  const silent = V.play({seat: 0, hero: "关羽", skill: "武圣"});
+  const live = V.diag().live;
+  V.mute(false);
+  const back = V.play({seat: 0, hero: "关羽", skill: "武圣"});
+  const backSrc = back && back.src;
+  V.stopAll();
+  return JSON.stringify({
+    before: before,
+    silentNull: silent === null,
+    liveAfterMute: live,
+    back: backSrc,
+    liveAfterStopAll: V.diag().live,
+    last: V.last(),
+  });
+})()`, happy.context));
+
+/* 没有 Audio：静默降级（不抛错、不建实例），索引照常可取。 */
+const noAudio = makeWindow({ audio: false });
+vm.runInContext(`SgsSkillVoice.create({muted: false}); SgsSkillVoice.unlock();`, noAudio.context);
+await settle();
+out.noAudio = JSON.parse(vm.runInContext(`(() => {
+  const V = SgsSkillVoice;
+  let threw = false;
+  let result = null;
+  try {
+    result = V.play({seat: 0, hero: "关羽", skill: "武圣"});
+  } catch (error) {
+    threw = true;
+  }
+  return JSON.stringify({ threw, playNull: result === null, diag: V.diag() });
+})()`, noAudio.context));
+
+out.happy = {
+  firstRun,
+  secondRun,
+  deterministic: JSON.stringify(firstRun.srcs) === JSON.stringify(secondRun),
+  variants,
+  mutedAfter,
+  built: happy.played.length,
+};
+
+console.log(JSON.stringify(out));
+"""
+
+
+def _skill_voice_probe() -> dict:
+    """跑真 `sfx-skill-voice.js`（node vm + 假 `Audio` / 假索引），拿回模块形状与播放读数。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "skill_voice_probe.mjs"
+        probe.write_text(_SKILL_VOICE_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"技能语音探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def skill_voice_probe() -> dict:
+    """一次探针跑完，模块形状 / 索引降级 / 播放口径三条用例共用。"""
+    return _skill_voice_probe()
+
+
+def test_the_skill_voice_is_listed_after_card_voice_and_stays_a_strict_script() -> None:
+    """新声道进清单、紧跟卡牌语音、排在 `sfx-ui.js` 之前；普通严格脚本 + 裸全局名桥接。"""
+    srcs = _script_srcs()
+    assert "sfx-skill-voice.js" in srcs, f"index.html 必须加载 sfx-skill-voice.js：{srcs}"
+    assert (STATIC_DIR / "sfx-skill-voice.js").is_file(), "static/ 里缺少 sfx-skill-voice.js"
+    assert srcs.index("sfx-voices.js") < srcs.index("sfx-skill-voice.js") < srcs.index("sfx-ui.js"), (
+        "sfx-skill-voice.js 必须紧跟卡牌语音、排在 sfx-ui.js 之前（后者在同一手势 / 开关里"
+        f"单向灌 unlock / mute）：{srcs}"
+    )
+    text = _SFX_SKILL_VOICE_JS.read_text(encoding="utf-8")
+    assert _LEADING_COMMENT.sub("", text, count=1).startswith('"use strict";'), (
+        "sfx-skill-voice.js 的首条语句必须是 \"use strict\";"
+    )
+    assert "global.SgsSkillVoice = API;" in text, "入口要挂在 window.SgsSkillVoice 上"
+    assert "var SgsSkillVoice = window.SgsSkillVoice;" in text, (
+        "顶层的裸全局桥接要在（session.js / effects.js 按裸名调它）"
+    )
+    assert not re.search(r"^\s*(?:import|export)\b", text, re.M), "只允许普通脚本"
+    assert "Math.random" not in _strip_js_comments(text), (
+        "选条必须用确定性哈希，不许 Math.random（spec Q13）"
+    )
+    assert 'var INDEX_PATH = "/api/skill_voices";' in text, "索引接口是 /api/skill_voices"
+    assert "encodeURIComponent" in text and 'split("/")' in text, (
+        "路径要逐段 encodeURIComponent 拼到 /art/ 下"
+    )
+    assert "404" not in _strip_js_comments(text), "索引里没有 = 没声音：不许探测 404"
+
+
+def test_the_skill_voice_index_is_lazy_and_degrades_silently(
+    skill_voice_probe: dict,
+) -> None:
+    """缺省静音 / 没有 fetch / 请求失败 / 坏响应 / 没有 Audio ⇒ 全部静默，不抛错。"""
+    assert skill_voice_probe["api"] == ["function"] * 8, (
+        f"create / unlock / play / mute / stopAll / last / count / setSeed 都要导出："
+        f"{skill_voice_probe['api']}"
+    )
+    assert skill_voice_probe["bareGlobal"] == "object", "裸全局名桥接要指向同一个对象"
+    assert skill_voice_probe["sameObject"] is True, "window 与裸名必须是同一个单例"
+
+    muted = skill_voice_probe["muted"]
+    assert muted["playNull"] is True, "缺省静音：连一条 Audio 都不建"
+    assert muted["fetchCalls"] == 0, "缺省静音时连索引都不取（零请求）"
+
+    no_fetch = skill_voice_probe["noFetch"]
+    assert no_fetch["playNull"] is True and no_fetch["threw"] is False
+    assert no_fetch["diag"]["index"] == "failed", f"没有 fetch ⇒ failed：{no_fetch['diag']}"
+    for name in ("failFetch", "badPayload"):
+        row = skill_voice_probe[name]
+        assert row["playNull"] is True, f"{name}：失败后一声不出、不抛错"
+        assert row["diag"]["index"] == "failed", f"{name} 必须记 failed（不重试）：{row['diag']}"
+
+    no_audio = skill_voice_probe["noAudio"]
+    assert no_audio["threw"] is False, "没有 Audio 不许抛错"
+    assert no_audio["playNull"] is True and no_audio["diag"]["noAudio"] == 1
+    assert no_audio["diag"]["index"] == "ready", (
+        "没有 Audio 不影响索引：静默降级只发生在建 Audio 这一步"
+    )
+
+
+def test_the_skill_voice_plays_one_line_per_event_with_a_seeded_pick(
+    skill_voice_probe: dict,
+) -> None:
+    """一条事件一句台词 / 种子选条可复现 / 变体回退 / 阵亡与胜利同一条 `play`。"""
+    happy = skill_voice_probe["happy"]
+    first = happy["firstRun"]
+    assert len(first["srcs"]) == 3 and all(first["srcs"]), (
+        f"三条同一技能的事件必须各起一路（不做同回合去重）：{first['srcs']}"
+    )
+    for src in first["srcs"]:
+        assert src.startswith("/art/%E5%85%B3%E7%BE%BD/%E5%85%B3%E7%BE%BD/voice/"
+                               "%E6%AD%A6%E5%9C%A3/"), f"路径拼错了：{src}"
+    assert first["count"] == 3, f"count() 只数真的出了声的条数：{first['count']}"
+    assert first["last"]["seat"] == 0 and first["last"]["hero"] == "关羽"
+    assert first["last"]["skill"] == "武圣" and first["last"]["variant"] is None
+    assert first["diag"]["index"] == "ready"
+
+    assert happy["deterministic"] is True, (
+        "同局种子 + 同 (seat, skill) 计数 ⇒ 两次重放选同一条："
+        f"{happy['firstRun']['srcs']} vs {happy['secondRun']}"
+    )
+
+    variants = happy["variants"]
+    assert variants["ok"].endswith("/voice/%E6%95%B4%E5%86%9B/%E6%88%90%E5%8A%9F/"
+                                    "%E7%9A%87%E7%94%AB%E5%B5%A9_%E6%95%B4%E5%86%9B_1.mp3"), (
+        f"有变体目录时走变体那一层：{variants['ok']}"
+    )
+    assert variants["missingNull"] is True, (
+        "给了变体、那一层没有、且没有 \"\" 层 ⇒ 一声不出（不猜别的变体）"
+    )
+    assert variants["fallback"].endswith(
+        "/voice/%E6%B2%BB%E5%86%9B/%E7%9A%87%E7%94%AB%E5%B5%A9_%E6%B2%BB%E5%86%9B_1.mp3"
+    ), f"给了变体、那一层没有、但有 \"\" 层 ⇒ 回退 \"\"：{variants['fallback']}"
+    assert variants["unknownNull"] is True, "索引里没有该技能 ⇒ 一声不出"
+    assert variants["death"].endswith(
+        "/voice/%E9%98%B5%E4%BA%A1/%E5%85%B3%E7%BE%BD_%E9%98%B5%E4%BA%A1_1.mp3"
+    ), f"阵亡走同一条 play（skill=阵亡）：{variants['death']}"
+    assert variants["victory"].endswith(
+        "/voice/%E8%83%9C%E5%88%A9/%E5%85%B3%E7%BE%BD_%E8%83%9C%E5%88%A9_1.mp3"
+    ), f"胜利走同一条 play（skill=胜利）：{variants['victory']}"
+
+    muted_after = happy["mutedAfter"]
+    assert muted_after["silentNull"] is True, "关「♪」⇒ 一条都不建"
+    assert muted_after["liveAfterMute"] == 0, "关「♪」⇒ 停掉全部存活台词"
+    assert muted_after["back"], "从关到开：下一条照常自起一路"
+    assert muted_after["liveAfterStopAll"] == 0, "stopAll 清空存活表"
+
+
+def test_the_ink_branch_death_and_victory_are_wired_one_way() -> None:
+    """`ink === false` 分流、阵亡 / 胜利的接点、换局清理、墨字音量与上限。"""
+    effects = _strip_js_comments(_EFFECTS_JS.read_text(encoding="utf-8"))
+    session = _strip_js_comments(_SESSION_JS.read_text(encoding="utf-8"))
+    death = _strip_js_comments((STATIC_DIR / "fx-death.js").read_text(encoding="utf-8"))
+    sfx_ui = _strip_js_comments((STATIC_DIR / "sfx-ui.js").read_text(encoding="utf-8"))
+    ink = _strip_js_comments((STATIC_DIR / "skill-ink-fx.js").read_text(encoding="utf-8"))
+    ink_sfx = _strip_js_comments((STATIC_DIR / "sfx-skill-ink.js").read_text(encoding="utf-8"))
+
+    # 1. `ink === false` ⇒ 墨字 / 白光 / 目标线都不走；语音在末尾照播。
+    play = _js_function_with_defaults(effects, "playSkillEvent")
+    assert "const ink = event.ink !== false;" in play, "判据是 `!== false`（缺省仍为亮）"
+    assert "if (ink && typeof skillInkFxPlay" in play, "ink=false 不许调墨字层"
+    assert "if (ink) flashSkillSweep" in play, "ink=false 不许扫白光"
+    assert "const targets = ink && Array.isArray(event.targets)" in play, (
+        "ink=false 不许画目标线"
+    )
+    assert "playSkillVoice(event, seat, name);" in play, "语音在函数末尾（与亮不亮字无关）"
+    assert play.index("playSkillVoice(event, seat, name);") > play.index("drawTargetLines("), (
+        "语音排在墨字 / 线之后（票面「末尾调新声道」）"
+    )
+    voice = _js_function(effects, "playSkillVoice")
+    assert "window.SgsSkillVoice" in voice and "hero_name" in _js_function(effects, "heroNameForSeat"), (
+        "查表键 = 武将显示名（hero_name）+ 事件里的技能中文名"
+    )
+
+    # 2. 墨字上限删除，同座顶替与 120ms 同窗合并保留。
+    assert "SKILL_INK_MAX" not in ink, "同屏上限已取消（spec Q16）"
+    assert "skillInkPlays.length >=" not in ink, "`while (… length >= …)` 已删除"
+    assert "if (old.seat === seat) skillInkDrop(old);" in ink, "同座顶替仍保留"
+    assert "const SKILL_EVENT_MERGE_MS = 120;" in effects, "120ms 同窗合并仍保留"
+
+    # 3. 阵亡：起动那一刻念该座位（谁死念谁），且**不受画面在播上限**约束。
+    assert "deathVoicePlay(seat);" in death, "阵亡语音要接在阵亡的触发点"
+    assert death.index("deathVoicePlay(seat);") < death.index(
+        "if (deathPlays.length >= DEATH_FX_MAX)"
+    ), "语音排在视觉上限之前：第 3 条死亡不能被画面的丢队尾一起静音"
+    assert 'skill: "阵亡"' in death and 'skill: "胜利"' not in death, (
+        "fx-death.js 只念阵亡；胜利在 session.js"
+    )
+    assert "hero_name" in death, "阵亡语音的键 = 该座位 hero_name"
+
+    # 4. 胜利：消费 game_end 记录，只在本地位于 winners 时播；换局 stopAll + setSeed。
+    victory = _js_function(session, "fireVictoryVoice")
+    assert 'record.kind !== "game_end"' in victory, "判据只看 game_end 记录"
+    assert "winners.includes(localSeat)" in victory, "只有本地座位在 winners 里才播"
+    assert 'skill: "胜利"' in victory
+    step_body = _STEP_PLAYBACK_RE.search(session)
+    assert step_body is not None
+    assert "fireVictoryVoice(record);" in step_body.group("body"), (
+        "终局记录在 stepPlayback 里消费"
+    )
+    apply_view = _js_function(session, "applyView")
+    assert "window.SgsSkillVoice.stopAll();" in apply_view, "换局要 stopAll（上一局的台词）"
+    assert "window.SgsSkillVoice.setSeed(body.seed);" in apply_view, (
+        "换局要把局种子灌进去（回放开始前就立起来）"
+    )
+
+    # 5. sfx-ui 单向灌：手势 / 开关同一个「♪」，模块不读开关内部状态。
+    modules = _js_function(sfx_ui, "damageSfxEnsureModules")
+    assert "skillVoiceEnsure();" in modules, "手势要在同一个 tick 里灌进去（并预取索引）"
+    mute = _js_function(sfx_ui, "damageSfxMute")
+    assert "skillVoiceMute(Boolean(muted));" in mute, "开关要灌到技能语音那一路"
+    unlock = _js_function(sfx_ui, "damageSfxUnlock")
+    assert "skillVoiceEnsure();" in unlock, "缺省静音时的第一次点击也算手势（顺手取索引）"
+    voice_text = _strip_js_comments(_SFX_SKILL_VOICE_JS.read_text(encoding="utf-8"))
+    for leaked in ("damageSfxOn", "damageSfxMute", "damageSfxSetEnabled", "localStorage"):
+        assert leaked not in voice_text, (
+            f"技能语音模块不许读 sfx-ui.js 的内部状态（{leaked}）：缝只朝一个方向"
+        )
+
+    # 6. 技能墨字音效压低到 0.4（只改音量，不改时间表）。
+    assert "var MASTER_GAIN = 0.4;" in ink_sfx, "墨字音效主音量 0.4"
+    assert ink_sfx.count("MASTER_GAIN") == 3, (
+        "常量 + buildGraph 初值 + mute(false) 恢复目标，三处都读它"
+    )
+    assert "opts && opts.muted ? 0 : 0.9" not in ink_sfx, "旧的 0.9 初值必须消失"
+
+
 def test_the_playback_hooks_fire_in_damage_card_chain_death_order() -> None:
     """`stepPlayback` 的演出钩子次序 = **回复 → 伤害 → 失去体力 → 卡牌语音 → 铁索 → 阵亡**。
 

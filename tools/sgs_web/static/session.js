@@ -995,6 +995,16 @@ function applyView(body) {
     // chain-death-voices 票 03：上一局还没到点的卡牌事实不属于新局（语音本身由 commitView
     // 换会话时 `SgsCardVoice.stopAll()` 收掉）。
     state.cardEvents = [];
+    // skills-voice 票 04：技能语音的**存活台词 / 播放计数 / 局种子**也属于一局。这里比
+    // `commitView` 的卡牌语音收声**更早**是有意的：开局批的整段回放发生在 commit 之前
+    // （录像一载入就是整批记录），第一条台词要在回放里就按本局种子抽、并且不拖着上一局
+    // 的声音。`setSeed` 同时把 `(seat, skill)` 播放计数归零 ⇒ 同一录像重放听感一致。
+    if (window.SgsSkillVoice && typeof window.SgsSkillVoice.stopAll === "function") {
+      window.SgsSkillVoice.stopAll();
+      if (typeof window.SgsSkillVoice.setSeed === "function") {
+        window.SgsSkillVoice.setSeed(body.seed);
+      }
+    }
     // vital-fx 票 01：失去体力事实同理——上一局那条墨不属于新局（消费它的是票 02 的
     // 独立排播层，本票只把事实落进 state）。
     state.lifeLossEvents = [];
@@ -1228,6 +1238,33 @@ function recordTouchesTableView(record) {
   return true; // `header` / 未知 kind：交给整桌重建兜底
 }
 
+/**
+ * 终局记录到点：**只有本地座位在 `winners` 里**才念「胜利」（spec Q14 / 票 04 §要做什么 6）。
+ *
+ * - 本地座位 = 牌桌载荷的 `snapshot.seat`（本人）；武将名 = 同一份快照的
+ *   `player.hero_name`（与技能语音同一个查表键）。
+ * - 读 `tableViewForRender()`：回放期是逐事件派生的 live view；`game_end` 记录本身不改
+ *   `hero_name` / 本地座位，所以这一步读到的是本局的终态。
+ * - **AI 赢 / 平局都不念**：`winners` 空（平局）或不含本地座位 ⇒ 一声不出。
+ * - 缺模块 / 缺武将名 ⇒ 静默（`sfx-skill-voice.js` 自己不抛错）。
+ */
+function fireVictoryVoice(record) {
+  if (!record || record.kind !== "game_end") return null;
+  const view = typeof tableViewForRender === "function" ? tableViewForRender() : null;
+  const snapshot = (view && view.snapshot) || (state.view && state.view.snapshot) || null;
+  if (!snapshot) return null;
+  const localSeat = Number(snapshot.seat);
+  const winners = Array.isArray(record.winners) ? record.winners.map(Number) : [];
+  if (!Number.isFinite(localSeat) || !winners.includes(localSeat)) return null;
+  const player = (snapshot.players || []).find(
+    (item) => Number(item.seat) === localSeat,
+  );
+  const hero = player && typeof player.hero_name === "string" ? player.hero_name : "";
+  const voice = window.SgsSkillVoice;
+  if (!voice || typeof voice.play !== "function" || !hero) return null;
+  return voice.play({ seat: localSeat, hero, skill: "胜利" });
+}
+
 /** 回放一步：画一条事件（事件流 + 效果区），然后排下一步。
  *
  * ``immediate`` = 测试 / 批量冲刷用：不排计时器，由 :func:`flushPlayback` 直接连跑。
@@ -1337,6 +1374,9 @@ function stepPlayback(immediate) {
     // 上面的 `renderTable()` 已经把这张牌画成"已阵亡"；演出层自己贴 `data-death-fx`
     // 把灰与「阵亡」标签压到收尾那一刻（三条覆盖规则，见 `style.css`）。
     fireDeathEventsThrough(record.seq);
+    // skills-voice 票 04：终局记录到点 ⇒ **本地座位在 winners 里**才念「胜利」（AI 赢 /
+    // 平局不念）。与上面几条演出钩子同姿态，只读记录 + 当前视图，不排播、不冻回放。
+    fireVictoryVoice(record);
     scrollLogToBottom();
   }
   playback.index += 1;

@@ -227,6 +227,74 @@ def _roulin_response_count(
 
 
 # ---------------------------------------------------------------------------
+# 只公告钩子（skills-voice 票 02）：修饰器**真的把张数改了**才播
+#
+# 【无双】与【肉林】都是纯 ``RESPONSE_COUNT`` 修饰器：从不进派发环，牌面也没有"发动"一问，
+# 故一次事件都不产（`.scratch/skills-voice/spec.md` Q9 / Q12）。用户的口径是"只有**真的**
+# 产生效果时才亮/响"⇒ 公告挂在一次**使用帧**上（``USE_AFTER_DESIGNATE_TARGET``：目标刚定，
+# 响应窗口还没开），由一条**只公告**的钩子承担（空 handler + ``forced=True`` +
+# ``announce=True``），不改 ``modifiers``。
+#
+# **谓词不抄第二份判据**：它把"这一问将要传给修饰器的事实"（``ctx`` = 使用者 / 指定目标 /
+# 角色 / 牌）直接喂给**同一个回调**，问它"你会把这个数改掉吗"。于是判据与修饰器是同一个
+# 条件（含【无双】②的"吕布是对手那一半"与【肉林】的双向性别），不会出现"修饰器没生效但
+# 钩子响了"。
+#
+# 逐个目标 × 两种 ``role`` 各问一次 = 覆盖这张牌**全部**响应窗口：多目标【杀】里只要有一个
+# 目标的窗口真的翻倍，这次使用就算"真的产生了效果"（公告一次，不按窗口数重复）；【决斗】
+# 的两个方向（吕布用 / 吕布被打）也都在里面。
+# ---------------------------------------------------------------------------
+
+_BASE_RESPONSE_COUNT = 1
+"""响应窗口的**缺省张数**（与 :func:`sgs.effects.response_count` 的 ``current`` 同一个 1）。"""
+
+
+def _response_count_doubled(host: Any, frame: Frame, callback: Any) -> bool:
+    """``Hook.condition``：这一帧（一次使用）真的被 ``callback`` 改了响应张数吗。
+
+    读点 = ``USE_AFTER_DESIGNATE_TARGET`` 的 USE 帧（``source`` / ``card`` / ``targets`` 都已
+    定下）。**只读**：只构造 ``ModifierContext`` 交给修饰器回调，不写状态、不落记录、不提问。
+    持有者自校走 :data:`MATCH_OWNER_KEY`（条件求值期由派发环写），并要求"持有者是这次使用
+    的使用者或被指定的目标"——两个别的角色用的牌不归它管。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    card = frame.data.get("card")
+    targets = tuple(frame.data.get("targets", ()))
+    if owner is None or source is None or card is None or not targets:
+        return False
+    owner = int(owner)
+    source = int(source)
+    if owner != source and owner not in targets:
+        return False
+    for target in targets:
+        for role in (ModifierRole.TARGET, ModifierRole.SUBJECT):
+            ctx = ModifierContext(
+                subject=source,
+                target=int(target),
+                role=role,
+                card=card,
+                owner=owner,
+            )
+            if callback(host.state, ctx, _BASE_RESPONSE_COUNT) != _BASE_RESPONSE_COUNT:
+                return True
+    return False
+
+
+def _wushuang_announces_response_count(host: Any, frame: Frame) -> bool:
+    """【无双】的公告谓词：这一问的响应张数真的变成了两张（①【杀】/②【决斗】同一条回调）。
+
+    标准版与界版**逐字同义**（界版只是另一个武将 id）⇒ 两条声明共用这**一个**条件对象。
+    """
+    return _response_count_doubled(host, frame, WUSHUANG.response_count)
+
+
+def _roulin_announces_response_count(host: Any, frame: Frame) -> bool:
+    """【肉林】的公告谓词：**另一侧是女性**时这一问才要两张（对男性出【杀】⇒ 不响）。"""
+    return _response_count_doubled(host, frame, _roulin_response_count)
+
+
+# ---------------------------------------------------------------------------
 # 马超【铁骑】：判定 + 逐目标帧标签
 # ---------------------------------------------------------------------------
 
@@ -698,6 +766,18 @@ def response_window_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
+            # skills-voice 票 02：只公告钩子（纯修饰器没有别的派发路径）。判据 = 回调真的
+            # 把这一问的张数改成 2（见 `_wushuang_announces_response_count`）。
+            hooks=(
+                Hook(
+                    Timing.USE_AFTER_DESIGNATE_TARGET,
+                    handler=lambda host, frame: None,
+                    condition=_wushuang_announces_response_count,
+                    forced=True,
+                    announce=True,
+                    announce_only=True,
+                ),
+            ),
             modifiers=(Modifier(ModifierPoint.RESPONSE_COUNT, WUSHUANG.response_count),),
             requirement=_REQUIREMENTS["wushuang"],
         ),
@@ -729,6 +809,17 @@ def response_window_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
+            # skills-voice 票 02：与标准版**同一个谓词对象**（"另一条同形声明"的既有姿态）。
+            hooks=(
+                Hook(
+                    Timing.USE_AFTER_DESIGNATE_TARGET,
+                    handler=lambda host, frame: None,
+                    condition=_wushuang_announces_response_count,
+                    forced=True,
+                    announce=True,
+                    announce_only=True,
+                ),
+            ),
             modifiers=(Modifier(ModifierPoint.RESPONSE_COUNT, WUSHUANG.response_count),),
             requirement=_REQUIREMENTS["wushuang"],
         ),
@@ -739,6 +830,17 @@ def response_window_skill_definitions() -> tuple[SkillDef, ...]:
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
+            # skills-voice 票 02：只公告钩子；判据 = 回调真的把张数改成 2（另一侧是女性）。
+            hooks=(
+                Hook(
+                    Timing.USE_AFTER_DESIGNATE_TARGET,
+                    handler=lambda host, frame: None,
+                    condition=_roulin_announces_response_count,
+                    forced=True,
+                    announce=True,
+                    announce_only=True,
+                ),
+            ),
             modifiers=(
                 Modifier(ModifierPoint.RESPONSE_COUNT, _roulin_response_count),
             ),

@@ -60,6 +60,7 @@ from sgs.state import (
     EndPhase,
     FlippedChangeDelta,
     FrameKind,
+    MoveReason,
     Pass,
     PeachContext,
     Phase,
@@ -69,6 +70,8 @@ from sgs.state import (
     SelectOption,
     UseCard,
     WindowCause,
+    Zone,
+    ZoneRef,
 )
 from sgs.timing import (
     DISPATCH_WHITELIST,
@@ -2649,3 +2652,129 @@ def test_a_marker_effect_can_declare_the_hero_tier_for_the_order_face(monkeypatc
     assert not _face_has_pass(_activation_queries(engine)[0]), (
         "两条都是不可放弃的强制段 ⇒ 面里没有 Pass"
     )
+
+
+# ---------------------------------------------------------------------------
+# L16 ``MOVE_AFTER`` 的**两个判据**（skills-voice 票 02）：要不要派发 / 要不要落记录
+#
+# 背景：``MOVE_AFTER`` 是**惰性时机**——没有提供者时一条时机记录都不落（M3 票 07 的硬约束，
+# 47 条金录像靠它逐字节不变）。skills-voice 票 02 给【空城】加了一条**只公告**钩子
+# （空 handler，只让派发环写一条帧外公告），它必须能观察到"手牌变空"这个边沿，但**不许**让
+# 那条时机记录凭空出现。故惰性时机有两个判据（见 `Engine._dispatch_move_after`）：
+#
+# - 要不要**派发** ⇒ :func:`~sgs.skills.move_after.move_after_dispatchable`（真效果 ∪ 纯表现）；
+# - 要不要**落时机记录** ⇒ :func:`~sgs.skills.move_after.move_after_providers`（只认真效果）。
+#
+# "真效果 / 纯表现"由声明面的一位说了算（``Hook.announce_only``）：handler 是不是空的
+# **判不出来**，故不许按形状猜。下面两条正反对照钉住这一对判据。
+# ---------------------------------------------------------------------------
+
+MOVE_ANNOUNCE_SKILL = "hero.fake.move_announce"
+"""合成技能：``MOVE_AFTER`` 上的**纯表现**段（``announce_only=True``）。"""
+
+MOVE_REAL_SKILL = "hero.fake.move_real"
+"""合成技能：``MOVE_AFTER`` 上的**真效果**段（``announce_only=False``，记录必须落）。"""
+
+
+def _install_move_after_skill(monkeypatch, *, skill_id: str, calls: list, announce_only: bool):
+    """注入一条只挂 ``MOVE_AFTER`` 的合成技能（``forced`` ⇒ 不问「是否发动」）。"""
+    from types import MappingProxyType
+
+    from sgs.skills import Hook, catalog as catalog_module
+
+    def handler(host, frame):
+        del host, frame
+        calls.append(skill_id)
+        return None
+
+    definition = SkillDef(
+        skill_id=skill_id,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(
+            Hook(
+                Timing.MOVE_AFTER,
+                handler=handler,
+                forced=True,
+                announce=announce_only,
+                announce_only=announce_only,
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType({**catalog_module.CATALOG, skill_id: definition}),
+    )
+
+
+def _move_after_engine():
+    """座位 0 手里一张【杀】、其余进牌堆：一次"弃置那张手牌"的帧外移动。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(slash,)), SeatSpec()],
+        deck=deck_excluding(PACK, slash),
+        turn_seat=0,
+    )
+    return state, slash, Engine.from_state(state, seed=1)
+
+
+def _move_after_records(engine) -> list:
+    return [
+        record
+        for record in engine.records
+        if getattr(record, "kind", None) == "timing"
+        and record.timing is Timing.MOVE_AFTER
+    ]
+
+
+def test_an_announce_only_provider_dispatches_but_leaves_no_timing_record(monkeypatch):
+    """正面对照：**纯表现**提供者 ⇒ 钩子照跑，但一条 ``MOVE_AFTER`` 时机记录都不落。"""
+    calls: list = []
+    _install_move_after_skill(
+        monkeypatch, skill_id=MOVE_ANNOUNCE_SKILL, calls=calls, announce_only=True
+    )
+    state, slash, engine = _move_after_engine()
+    engine.grant_skill(0, MOVE_ANNOUNCE_SKILL)
+
+    engine.move_in_frame(
+        None,
+        state.refs((slash,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+
+    assert calls == [MOVE_ANNOUNCE_SKILL], "纯表现段要**派发**（否则空城观察不到边沿）"
+    assert _move_after_records(engine) == [], (
+        "纯表现段**不点亮** MOVE_AFTER 时机记录（47 条金录像逐字节不变的那一条）"
+    )
+    assert [event.skill_id for event in engine.skill_activations] == [MOVE_ANNOUNCE_SKILL], (
+        "纯表现段的**全部产出**就是那一条帧外公告（不进记录流、不取随机数）"
+    )
+
+
+def test_a_real_provider_dispatches_and_records_the_timing(monkeypatch):
+    """反面对照：**真效果**提供者 ⇒ 同一次移动既派发、也落一条 ``MOVE_AFTER`` 时机记录。"""
+    calls: list = []
+    _install_move_after_skill(
+        monkeypatch, skill_id=MOVE_REAL_SKILL, calls=calls, announce_only=False
+    )
+    state, slash, engine = _move_after_engine()
+    engine.grant_skill(0, MOVE_REAL_SKILL)
+
+    engine.move_in_frame(
+        None,
+        state.refs((slash,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+
+    assert calls == [MOVE_REAL_SKILL]
+    records = _move_after_records(engine)
+    assert len(records) == 1, "有真效果提供者 ⇒ 时机记录照旧落一条（M3 的既有语义）"
+    assert records[0].cards and records[0].cards[0].card_id == slash

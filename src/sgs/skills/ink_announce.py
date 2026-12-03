@@ -1,0 +1,61 @@
+"""强制段的**亮字名单**（skills-voice 票 01）：这张表决定"哪些强制段要亮墨字"。
+
+背景（``.scratch/skills-voice/spec.md`` §2 / §5）：引擎的发动缓冲
+(:attr:`~sgs.engine.game.Engine.skill_activations`) 今天只在
+:attr:`~sgs.skills.catalog.Hook.announce` 显式声明时写一条——全仓只有 6 条这么写，
+于是 **28 条"真的跑过"的强制段一条事件都不产**（矢北 / 狂骨 / 掠影 / 莺舞 / 界英姿 /
+青釭剑 …）。用户 2026-12-04 裁定：这 28 条**全部亮字**（有素材的同时出声）。
+
+为什么是**名单**而不是"把缺省翻成 True"：翻缺省会连带改变未来新增强制段的表现，而这张票
+只想收拾已知的 28 条；名单也让"以后关掉某一条"变成删一行。名单里的每一条都必须真实存在
+（``tests/test_skill_activations.py`` 机械核对），防止拼错 id 静默失效。
+
+**它不是规则事实**：一个读者都没有（规则层不看），只影响表现层（墨字）。
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+__all__ = ["INK_FORCED", "forced_ink"]
+
+INK_FORCED: Final[frozenset[str]] = frozenset(
+    {
+        # 装备（无武将块，墨字会被演出层丢弃；留着是为了口径完整）
+        "equip.qinggang_sword",
+        "equip.silver_lion",
+        # 武将强制段：每一条都在"真的跑了"时才进这张表（名单 = 表现策展，不是触发判据）
+        "hero.dongzhuo_mobile.bengkuai",  # 崩坏
+        "hero.feng_guanyu.yiyun",  # 义云
+        "hero.jie_huanggai.zhaxiang",  # 诈降
+        "hero.jie_huaxiong.yaowu",  # 耀武
+        "hero.jie_jushou_mobile.shibei",  # 矢北（界沮授移动版）
+        "hero.jie_xusheng_mobile.pojun_return",  # 破军（归还段）
+        "hero.jie_zhouyu.yingzi",  # 英姿
+        "hero.jushou.shibei",  # 矢北（沮授）
+        "hero.maliang.zishu",  # 自书
+        "hero.mou_liucheng.lveying",  # 掠影
+        "hero.mou_liucheng.yingwu",  # 莺舞
+        "hero.pangtong_sp.zhanji",  # 展骥
+        "hero.qunying_luxun.lianying",  # 连营（「锋势」陆逊）
+        "hero.shen_ganning.jieying_mark",  # 劫营（「营」标记段）
+        "hero.shen_guanyu_mobile.wuhun",  # 武魂
+        "hero.tao_caocao.hongzhi",  # 鸿志
+        "hero.weiyan.kuanggu",  # 狂骨
+        "hero.wuming.tiancheng",  # 天成
+        "hero.wuyi.benxi",  # 奔袭
+        "hero.xusheng_mobile.pojun_return",  # 破军（归还段）
+        "hero.zhangchunhua_mobile.jueqing",  # 绝情
+        "hero.zhujun.houfeng_mark",  # 厚俸（奖励段）
+        "hero.zuoci.huashen",  # 化身
+        # 非武将（无武将块，同上）
+        "npc.wrath",  # 嗜血
+        "relic.extra_start_hand",  # 起始手牌+1
+    }
+)
+"""27 条强制段的全限定技能 id（用户 2026-12-04 终裁：全部亮字；整军改挂新锚点）。"""
+
+
+def forced_ink(skill_id: str) -> bool:
+    """这条技能的强制段要不要亮墨字（名单外一律 ``False``，不猜）。"""
+    return str(skill_id) in INK_FORCED

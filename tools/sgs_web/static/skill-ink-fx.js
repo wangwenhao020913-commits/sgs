@@ -16,9 +16,6 @@
      - **不登记 `registerPlaybackHold`**：技能是高频事件，冻住记录流会让牌桌干等 1.8s。
    ============================================================================ */
 
-/** 同时在播上限：第 4 条直接丢（不排队——技能名是"看一眼"的信息，排 4 条会把牌桌压住）。 */
-const SKILL_INK_MAX = 3;
-
 /** 整段时长 / 喂给素材的秒数缩放（素材 2.05s → 现网 1.8s，同比压缩四拍）。 */
 const SKILL_INK_TOTAL_MS = 1800;
 const SKILL_INK_TIME_SCALE = 2050 / 1800;
@@ -129,11 +126,12 @@ function skillInkFxPlay(event) {
   if (!layer) { skillInkDiag.noLayer += 1; return; }
   if (!block) { skillInkDiag.noBlock += 1; return; }
 
-  /* 同一武将块的新发动：先摘旧的（不叠两张墨）。 */
+  /* 同一武将块的新发动：先摘旧的（不叠两张墨）。**没有同屏上限**（skills-voice 票 04 /
+   * spec Q16：定乱 4 张牌连续触发时四条都在）；同座顶替与 `effects.js` 的 120ms 同窗合并
+   * 仍然保留——那两条是"不要糊成一团 / 不要一秒内重复"，不是并发上限。 */
   for (const old of skillInkPlays.slice()) {
     if (old.seat === seat) skillInkDrop(old);
   }
-  while (skillInkPlays.length >= SKILL_INK_MAX) skillInkDrop(skillInkPlays[0]);
 
   const layerRect = rectOf(layer);
   const box = rectOf(block);

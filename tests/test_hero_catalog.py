@@ -2162,10 +2162,40 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         state.turn_seat = ME
         return state
     if skill_id in ("hero.huangfusong.zhengjun_mark", "hero.zhujun.houfeng_mark"):
-        # 两条整肃的**标记自身效果**：两条带条件的钩子各一帧——
-        #   ``index=0`` = **失败即清**的簿记段（条件要"这一项已经失败"）
-        #   ``index=1`` = 奖励段（条件要"这一项没失败"）
+        # 两条整肃的**标记自身效果**：每条带条件的钩子各一帧。
+        # skills-voice 票 02 起整军那一份有**三**条（顺序 = 声明序）：
+        #   ``index=0`` = 整军判定公告（条件只要"轮到我 ∧ 这枚标记还在" ⇒ 成功侧即可成立）
+        #   ``index=1`` = **失败即清**的簿记段（条件要"这一项已经失败"）
+        #   ``index=2`` = 奖励段（条件要"这一项没失败"）
+        # 厚俸那一份仍是两条（失败即清 / 奖励段），``index`` 原样对应。
+        if skill_id == "hero.huangfusong.zhengjun_mark":
+            return _zhengsu_mark_probe_state(skill_id, (0, 0, 1)[index])
         return _zhengsu_mark_probe_state(skill_id, index)
+    # ---- skills-voice 票 02：8 条"纯修饰器 + 只公告钩子"的正面对照局面 ----
+    if skill_id in ("hero.lvbu.wushuang", "hero.jie_lvbu.wushuang"):
+        # 条件 = 这一问的响应张数真的变成两张（**回调自己**回答）⇒ 只要"我用【杀】指定了目标"。
+        return _probe_state()
+    if skill_id == "hero.dongzhuo_mobile.roulin":
+        # 条件 = **另一侧是女性** ⇒ 座位 0（目标）给女性；持有者（ME）仍是座位 1。
+        return build_state(
+            pack=PACK,
+            seats=[SeatSpec(gender=Gender.FEMALE), SeatSpec(), SeatSpec()],
+        )
+    if skill_id == "hero.panjun.gongqing":
+        # 条件 = 挨打的是潘濬（ME）∧ 来源攻击范围 ≠ 3 ∧ 数额真的被改。
+        # 默认局面里座位 0 没有武器（攻击范围 1），帧上给 2 点伤害 ⇒ 封顶真的生效。
+        return _probe_state()
+    if skill_id == "hero.sunquan.jiuyuan":
+        # 条件 = **其他同势力**角色对孙权用【桃】⇒ 两边都要有势力（既有局面直接给吴）。
+        return _jiuyuan_probe_state()
+    if skill_id == "hero.zhangfei.paoxiao":
+        # 条件 = 自己使用【杀】族（与界张飞【咆哮】同一条谓词对象）。
+        return _probe_state()
+    if skill_id in ("hero.zhugeliang.kongcheng", "hero.jie_zhugeliang.kongcheng"):
+        # 条件 = 这次移动从**我的手牌区**搬走牌 ∧ 我此刻手牌为空。
+        # ``_probe_state()`` 的 ME 手牌为空（既有注释：为【连营】的正面对照而留空）⇒
+        # "非空 → 空"的边沿在这一帧上成立。
+        return _probe_state()
     if skill_id == "hero.huangfusong.shiji":
         # huangfusong 票 01：势击的触发前提里有"目标手牌非空"（观看的前置条件）⇒ 给目标
         # 一张牌，其余沿用默认局面（ME 手牌为空 ⇒ 不是唯一最大）。
@@ -2993,12 +3023,112 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # huangfusong 票 03 / zhujun 票 02：皇甫嵩【整军】**只剩**出牌阶段开始那条条件钩子
         # （结算段搬到了标记自身效果 `hero.huangfusong.zhengjun_mark`）；判据是"轮到我"。
         "hero.huangfusong.zhengjun": (_HookFrame(),),
-        # zhujun 票 02 / 第 1 窗：整肃的两条**标记自身效果**各有两条带条件的钩子——
-        # ① 失败即清的簿记段（条件 = 轮到我 ∧ 这一项**已经失败**）；
-        # ② 奖励段（条件 = 轮到我 ∧ 这一项**没失败**）。
+        # zhujun 票 02 / 第 1 窗：整肃的两条**标记自身效果**各有一条（厚俸）或两条（整军）
+        # 带条件的钩子 + skills-voice 票 02 给整军加的**判定公告**那一条（排第一）：
+        # ① 整军判定公告（条件 = 轮到我 ∧ 这枚标记还在 ⇒ 成功 / 失败两支都成立）；
+        # ② 失败即清的簿记段（条件 = 轮到我 ∧ 这一项**已经失败**）；
+        # ③ 奖励段（条件 = 轮到我 ∧ 这一项**没失败**）。
         # 正面局面见 :func:`_zhengsu_mark_probe_state`（``index`` 选失败 / 成功那一侧）。
-        "hero.huangfusong.zhengjun_mark": (_HookFrame(), _HookFrame()),
+        "hero.huangfusong.zhengjun_mark": (
+            _HookFrame(),
+            _HookFrame(),
+            _HookFrame(),
+        ),
         "hero.zhujun.houfeng_mark": (_HookFrame(), _HookFrame()),
+        # ------------------------------------------------------------------
+        # skills-voice 票 02：8 条**纯修饰器**技能的"只公告钩子"（每条恰好一条带条件钩子）。
+        # 谓词一律把"这一帧将要传给修饰器的事实"喂给**同一个回调**（或同一句区域判据），
+        # 故正面帧只要摆出"修饰器真的生效"的那一侧；持有者换成别人（座位 2）时必须翻假。
+        # ------------------------------------------------------------------
+        # 【无双】/ 界【无双】：我用的【杀】族 ⇒ 目标的【闪】窗口要两张
+        # （`_wushuang_announces_response_count`）。
+        "hero.lvbu.wushuang": (
+            _HookFrame(
+                kind=FrameKind.USE,
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+                targets=(0,),
+            ),
+        ),
+        "hero.jie_lvbu.wushuang": (
+            _HookFrame(
+                kind=FrameKind.USE,
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+                targets=(0,),
+            ),
+        ),
+        # 【肉林】：另一侧是**女性**（正面局面把座位 0 设成女性）。
+        "hero.dongzhuo_mobile.roulin": (
+            _HookFrame(
+                kind=FrameKind.USE,
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+                targets=(0,),
+            ),
+        ),
+        # 【公清】：我挨打、来源攻击范围 1（< 3）且伤害 2 点 ⇒ 封顶真的把它压成 1。
+        "hero.panjun.gongqing": (
+            _HookFrame(
+                kind=FrameKind.DAMAGE,
+                source=0,
+                target=ME,
+                amount=2,
+                channel=state.card(_PROBE_CHANNEL_SLASH),
+                nature=None,
+            ),
+        ),
+        # 【救援】：其他吴势力角色对孙权（ME）用【桃】。
+        "hero.sunquan.jiuyuan": (
+            _HookFrame(
+                kind=FrameKind.RECOVER,
+                source=0,
+                targets=(ME,),
+                card=state.card(_PROBE_SOURCE_CARD),
+            ),
+        ),
+        # 【咆哮】（标准张飞）：自己使用【杀】族。
+        "hero.zhangfei.paoxiao": (
+            _HookFrame(
+                kind=FrameKind.USE,
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+            ),
+        ),
+        # 【空城】/ 界【空城】：这次移动从 ME 的手牌区搬走 ≥1 张 ∧ ME 此刻手牌为空
+        # （``_probe_state()`` 的 ME 手牌本来就空 ⇒ 一搬就是"非空 → 空"的边沿）。
+        "hero.zhugeliang.kongcheng": (
+            _HookFrame(
+                kind=FrameKind.RESOLVE,
+                **{
+                    MOVE_EVENT_KEY: MoveEvent(
+                        cards=(state.card(_PROBE_CHANNEL_SLASH),),
+                        from_zone=ZoneRef(Zone.HAND, ME),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=ME,
+                        after_holder=None,
+                        actor=ME,
+                    )
+                },
+            ),
+        ),
+        "hero.jie_zhugeliang.kongcheng": (
+            _HookFrame(
+                kind=FrameKind.RESOLVE,
+                **{
+                    MOVE_EVENT_KEY: MoveEvent(
+                        cards=(state.card(_PROBE_CHANNEL_SLASH),),
+                        from_zone=ZoneRef(Zone.HAND, ME),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=ME,
+                        after_holder=None,
+                        actor=ME,
+                    )
+                },
+            ),
+        ),
     }
 
 

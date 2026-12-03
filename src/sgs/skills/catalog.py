@@ -99,6 +99,7 @@ from .visibility import (
     STEP_VISIBILITY,
     StepVisibility,
 )
+from .ink_announce import forced_ink
 from .virtual import (
     card_ids,
     grouped_candidates,
@@ -457,6 +458,21 @@ class Hook:
     :meth:`~sgs.engine.Engine.announce_skill`（调几次公告几次，Q10 = 飘多次）。
     """
 
+    announce_only: bool = False
+    """这条钩子**不产生任何规则效果**（纯表现段；skills-voice 票 02，缺省 ``False``）。
+
+    为什么需要显式这一位：**惰性时机**（今天只有 ``MOVE_AFTER``）的派发环有一个门槛——
+    "当前局面有没有注册在该时机上的提供者"，没有就**连时机记录都不落**
+    （:func:`~sgs.skills.move_after.move_after_providers`；47 条金录像靠它逐字节不变）。
+    纯表现段（空 handler 的只公告钩子 / handler 只调 ``announce_skill`` 的那一类）**不改变
+    任何结算**，因此也不该让那条记录凭空出现：它们要"**派发但不落记录**"。
+
+    "handler 是不是空的"**判不出来**（Python 里没有可靠的形状判据），故只能声明：这一位
+    就是"这条钩子只是表现"的唯一真源，**不许**按 `announce` / `forced` 反推。
+    ``True`` 的形状约束：必须有 **handler**（无流水线——流水线有发动形态，不是纯表现段）
+    且 ``forced``（不问"是否发动"）。
+    """
+
     def __post_init__(self) -> None:
         if (self.handler is None) == (self.flow is None):
             raise ValueError(f"{self.timing.value} 上的钩子必须恰有 handler / flow 之一")
@@ -464,6 +480,11 @@ class Hook:
             raise ValueError(
                 f"{self.timing.value} 上的簿记段必须是 forced 的 handler"
                 "（有流水线 / 会被问的段不是簿记）"
+            )
+        if self.announce_only and not (self.forced and self.flow is None):
+            raise ValueError(
+                f"{self.timing.value} 上的纯表现段必须是 forced 的 handler"
+                "（有流水线 / 会被问的段不是纯表现）"
             )
 
 
@@ -2627,7 +2648,9 @@ def _run_items(
     return None
 
 
-def _note_activation(host: Any, candidate: ActivationCandidate) -> None:
+def _note_activation(
+    host: Any, candidate: ActivationCandidate, *, ink: bool | None = None
+) -> None:
     """把"这条技能**真的跑了**"记进引擎的发动缓冲（lei 票 06）。
 
     判据只有"它跑了、而且这一轮**没有**经 ``SKILL_ACTIVATION`` 应答"这两条公共事实：
@@ -2635,13 +2658,62 @@ def _note_activation(host: Any, candidate: ActivationCandidate) -> None:
     记录流里因此既没有应答也没有技能归属。经过激活应答的那一支**不**再记——它在记录流里
     已有已接受的 ``ActivateSkill``，接入层照旧从那份公共事实派生（既有表现逐字不变）。
 
+    ``ink``（skills-voice 票 01）= 要不要亮墨字：``None`` 时按两条声明算——
+    :attr:`Hook.announce`（显式"这次要公告"）或 :mod:`sgs.skills.ink_announce` 的强制段名单。
+    **出声不受它影响**：每一条真发动都进缓冲（用户 2026-12-04：28 条强制段全亮字，
+    以后想关某一条就从名单里删一行）。
+
     引擎侧只服务表现层：不进记录流、不进帧私有数据、不消耗随机数（见
     :class:`~sgs.engine.SkillActivation`）。缓冲缺失时（非引擎的测试替身）静默跳过。
     """
     note = getattr(host, "note_skill_activation", None)
     if note is None:
         return
-    note(seat=candidate.instance.owner, skill_id=candidate.skill_id)
+    if ink is None:
+        ink = bool(candidate.announce) or forced_ink(candidate.skill_id)
+    note(seat=candidate.instance.owner, skill_id=candidate.skill_id, ink=bool(ink))
+
+
+def _enter_activation(
+    host: Any,
+    frame: Frame,
+    candidate: ActivationCandidate,
+    timing: Timing,
+    key: str,
+    *,
+    seat: int,
+    round: int,
+    depth: int,
+) -> bool:
+    """进"这一次发动"的作用域（skills-voice 票 01）：返回是否真的进了。
+
+    键由引擎给（``host.activation_key``，唯一构造口）；``"stay"`` 重入带着同一个键再进一次
+    ⇒ 取回**同一个号**，于是勤政的三条公告同号、界遗计的两问同号。宿主没有这套能力
+    （测试替身 / 老垫片）⇒ 返回 ``False``，行为与改造前一字不差。
+    """
+    enter = getattr(host, "enter_activation", None)
+    make_key = getattr(host, "activation_key", None)
+    if enter is None or make_key is None:
+        return False
+    enter(
+        make_key(
+            frame,
+            timing,
+            key,
+            depth=depth,
+            seat=seat,
+            round=round,
+            skill_id=candidate.skill_id,
+        )
+    )
+    return True
+
+
+def _leave_activation(host: Any) -> None:
+    """退出当前发动作用域（恢复外层；与 :func:`_enter_activation` 成对）。"""
+    leave = getattr(host, "leave_activation", None)
+    if leave is not None:
+        leave()
 
 
 def _run_candidate(
@@ -2651,7 +2723,10 @@ def _run_candidate(
     timing: Timing,
     key: str,
     *,
-    announce: bool = False,
+    forced: bool = False,
+    seat: int = 0,
+    round: int = 0,
+    depth: int = 0,
 ) -> Control:
     """跑一个候选的**全部项**（"派发选中的一条"）：与改造前的逐项循环同形。
 
@@ -2666,27 +2741,42 @@ def _run_candidate(
     票 06 / R5 收口后 ``announce`` 由调用方传 :attr:`ActivationCandidate.announce`
     （强制段**默认静默**，要公告由 :attr:`Hook.announce` 显式声明）；**簿记段**在这里再兜
     一道：`Hook.bookkeeping` 的段跑完**永不**公告（``bookkeeping`` 的"静默"对演出同样生效）。
+
+    ``seat`` / ``round`` / ``depth``（skills-voice 票 01）只服务"这次是**哪一次发动**"的
+    发号键——handler 在效果里调 ``announce_skill`` 时继承同一个号，所以勤政一次发动里
+    三条公告不会各自变成一次发动。
     """
-    control = _run_items(host, frame, candidate, candidate.items, timing, key)
-    if control == "stay":
-        return control
-    if announce and not candidate.bookkeeping:
-        _note_activation(host, candidate)
-    if control is not None:
-        return control
-    definition = candidate.instance.definition
-    # **簿记段不是一次发动**（feng-guanyu 票 08）：限定 / 觉醒的"已用 / 已觉醒"位服务的是
-    # **那条技能的效果本身**跑过一次；`Hook.bookkeeping` 段是纯计数的内部段（进伤害 / 回复
-    # / 标记到期一类的账），它跟着觉醒技挂着，却**不是**觉醒 —— 少了这个排除，觉醒技上挂
-    # 的第一条簿记钩子一跑就把"已觉醒"落下，同一条觉醒技其余的钩子（含真正的觉醒流程）
-    # 全部被 :func:`_activation_candidates` 的"已觉醒 ⇒ 不再派发"挡掉。既有技能里没有
-    # "限定 / 觉醒 + 簿记段"的组合，故这条排除对它们是空操作。
-    bookkeeping = candidate.bookkeeping
-    if definition.skill_type is SkillType.LIMITED and not bookkeeping:
-        _mark_used_once(host.state, candidate.instance)
-    if definition.skill_type is SkillType.AWAKENING and not bookkeeping:
-        _mark_awakened(host.state, candidate.instance)
-    return None
+    scoped = _enter_activation(
+        host, frame, candidate, timing, key, seat=seat, round=round, depth=depth
+    )
+    try:
+        control = _run_items(host, frame, candidate, candidate.items, timing, key)
+        if control == "stay":
+            return control
+        if (
+            forced
+            and not candidate.bookkeeping
+            and (candidate.announce or forced_ink(candidate.skill_id))
+        ):
+            _note_activation(host, candidate)
+        if control is not None:
+            return control
+        definition = candidate.instance.definition
+        # **簿记段不是一次发动**（feng-guanyu 票 08）：限定 / 觉醒的"已用 / 已觉醒"位服务的是
+        # **那条技能的效果本身**跑过一次；`Hook.bookkeeping` 段是纯计数的内部段（进伤害 / 回复
+        # / 标记到期一类的账），它跟着觉醒技挂着，却**不是**觉醒 —— 少了这个排除，觉醒技上挂
+        # 的第一条簿记钩子一跑就把"已觉醒"落下，同一条觉醒技其余的钩子（含真正的觉醒流程）
+        # 全部被 :func:`_activation_candidates` 的"已觉醒 ⇒ 不再派发"挡掉。既有技能里没有
+        # "限定 / 觉醒 + 簿记段"的组合，故这条排除对它们是空操作。
+        bookkeeping = candidate.bookkeeping
+        if definition.skill_type is SkillType.LIMITED and not bookkeeping:
+            _mark_used_once(host.state, candidate.instance)
+        if definition.skill_type is SkillType.AWAKENING and not bookkeeping:
+            _mark_awakened(host.state, candidate.instance)
+        return None
+    finally:
+        if scoped:
+            _leave_activation(host)
 
 
 def _mandatory_entries(
@@ -2985,7 +3075,15 @@ def _dispatch(
                     # 发动事实（票 06 / R5-③：默认静默，`Hook.announce` 显式声明才公告；
                     # 簿记段在 `_run_candidate` 里再兜一道永不公告）。
                     control = _run_candidate(
-                        host, frame, candidate, timing, key, announce=candidate.announce
+                        host,
+                        frame,
+                        candidate,
+                        timing,
+                        key,
+                        forced=True,
+                        seat=seat,
+                        round=state["pass_round"],
+                        depth=scope[2],
                     )
                     if control == "stay":
                         return control
@@ -3176,17 +3274,47 @@ def _dispatch(
                 mandatory = state["pass_mandatory"]
                 while state["pass_mandatory_at"] < len(mandatory):
                     candidate, forced_only = mandatory[state["pass_mandatory_at"]]
-                    control = (
-                        _run_items(host, frame, candidate, candidate.items, timing, key)
-                        if forced_only
-                        else _run_candidate(
-                            host, frame, candidate, timing, key, announce=candidate.announce
+                    if forced_only:
+                        # 混合实例的强制项**不算一次发动**（限定 / 觉醒位不落）⇒ 不走
+                        # ``_run_candidate``；但"这一次是哪个发动"的作用域照开，handler 的
+                        # ``announce_skill`` 才继承得到同一个号（skills-voice 票 01）。
+                        scoped = _enter_activation(
+                            host,
+                            frame,
+                            candidate,
+                            timing,
+                            key,
+                            seat=seat,
+                            round=state["pass_round"],
+                            depth=scope[2],
                         )
-                    )
-                    if control == "stay":
-                        return control
-                    if forced_only and candidate.announce and not candidate.bookkeeping:
-                        _note_activation(host, candidate)
+                        try:
+                            control = _run_items(
+                                host, frame, candidate, candidate.items, timing, key
+                            )
+                            if control == "stay":
+                                return control
+                            if not candidate.bookkeeping and (
+                                candidate.announce or forced_ink(candidate.skill_id)
+                            ):
+                                _note_activation(host, candidate)
+                        finally:
+                            if scoped:
+                                _leave_activation(host)
+                    else:
+                        control = _run_candidate(
+                            host,
+                            frame,
+                            candidate,
+                            timing,
+                            key,
+                            forced=True,
+                            seat=seat,
+                            round=state["pass_round"],
+                            depth=scope[2],
+                        )
+                        if control == "stay":
+                            return control
                     if control is not None:
                         _close_pass(frame, scope)
                         return control
@@ -3205,7 +3333,16 @@ def _dispatch(
             # **不记**发动事实：它由已接受的 ``ActivateSkill`` 记录承载（既有通道）。
             chosen = state["pass_chosen"]
             assert chosen is not None, "run 阶段必有选中项（阶段机不变量）"
-            control = _run_candidate(host, frame, chosen, timing, key)
+            control = _run_candidate(
+                host,
+                frame,
+                chosen,
+                timing,
+                key,
+                seat=seat,
+                round=state["pass_round"],
+                depth=scope[2],
+            )
             if control == "stay":
                 return control
             if control is not None:
