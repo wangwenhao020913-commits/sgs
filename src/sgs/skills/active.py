@@ -5311,6 +5311,179 @@ QUHU_FLOW = SkillFlow(
 
 
 # ---------------------------------------------------------------------------
+# 始计篇-严包·朱儁【佯解】（zhujun 票 01）
+#
+#     佯解　出牌阶段限一次，你可以与一名其它角色拼点，若你没赢，你可以令另一名其他角色
+#           视为对与你拼点的角色使用一张火【杀】。
+#
+# 读法（票 01 §1）：拼点牌 = 双方各一张**手牌**（规则 §十二 12.1，失去而非弃置）；「没赢」
+# = 输**或平点**（`pindian_won` 只有两态，平点双方都没赢）；「另一名其他角色」排除**你与
+# 拼点对象**两个人。形状与【驱虎】**一字同形**（A 族主动技 + 单步座位 + effect 里的拼点与
+# 条件面），差别只在"没赢"那一段的产物：
+#
+# - 没赢 ⇒ 先问一句「可以」（`optional=True` + `Pass` = 不给了），**B 池空时连这一步都不问**
+#   （账本【诛害】「够不着 ⇒ 连是否发动都不问」）；
+# - B 池的判据 = `A in check_targets(state, B, 火【杀】虚拟牌)`：距离 / 攻击范围 / 空城一类
+#   「不能成为目标」全部照真牌链走（账本【诛害】/【驱虎】口径）；
+# - 产物是**纯虚拟**火【杀】，**使用者是 B**（不是朱儁）、目标 A，按"被迫使用"口径
+#   `counts=True`（不查次数上限、照常记账——账本 L1344 / 乱武 / 借刀）。
+# ---------------------------------------------------------------------------
+
+YANJIE = hero_skill_id("zhujun", "yanjie")
+"""朱儁【佯解】的全限定技能 id。"""
+
+YANJIE_TITLE = "佯解"
+"""拼点弹窗的标题（发动拼点的技能名）。"""
+
+YANJIE_SLASH = "yanjie:slash"
+"""「可以令另一名其他角色视为使用火【杀】」那一步的选项 id（中文在 ``options.js``）。"""
+
+_YANJIE_DONE_KEY = "yanjie_done"
+_YANJIE_STAGE_KEY = "yanjie_stage"
+_YANJIE_TARGET_KEY = "yanjie_target"
+_YANJIE_USER_KEY = "yanjie_user"
+_YANJIE_SLASH_KEY = "yanjie_slash"
+_YANJIE_SLASH_ASK = f"{YANJIE}:slash"
+_YANJIE_USER_ASK = f"{YANJIE}:user"
+
+
+def _yanjie_targets(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """拼点目标：**其他 + 存活 + 有手牌**（发起者自己也得有手牌，否则整条不可发动）。"""
+    del frame, chosen
+    owner_player = state.player(owner)
+    if not owner_player.hand:
+        # 拼点必须各出一张**手牌**（规则 12.1 L1317）：自己没牌 ⇒ 整条不可发动。
+        return ()
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and player.seat != owner and player.hand
+    )
+
+
+def _yanjie_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    if not _can_offer(state, ctx):
+        return current
+    if not _yanjie_targets(state, None, ctx.subject, ()):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _yanjie_slash_users(state: GameState, owner: int, target: int) -> tuple[int, ...]:
+    """能"视为对 ``target`` 使用一张火【杀】"的座位：存活、**不等于朱儁**、**不等于 A**、
+    且这张（纯虚拟）火【杀】从它出发**合法指定 A**。
+
+    纯虚拟牌是纯函数（同牌名同 id），故可以在池回调里反复调；距离 / 攻击范围 / 【空城】
+    一类"不能成为目标"全部照 ``check_targets`` 的真牌链走。
+    """
+    card = pure_virtual_card(state, "fire_slash")
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive
+        and int(player.seat) != int(owner)
+        and int(player.seat) != int(target)
+        and int(target) in check_targets(state, int(player.seat), card)
+    )
+
+
+def _yanjie_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：拼点 → **没赢**才问「可以」→ 选 B → B 视为对 A 使用火【杀】。
+
+    帧私有游标三段（``pindian`` → ``slash`` → ``user``）：拼点帧会挂起（双方各选一张），
+    ``pindian_result`` 未回写时只发起一次拼点、续跑读结果、不重发（G7）。
+    """
+    owner = int(frame.data["source"])
+    if frame.data.get(_YANJIE_DONE_KEY):
+        return None
+    targets = tuple(int(seat) for seat in answers.get("seat", ()))
+    if not targets:
+        return None
+    target = targets[0]
+    frame.data[_YANJIE_TARGET_KEY] = target
+    if _YANJIE_STAGE_KEY not in frame.data:
+        if "pindian_result" not in frame.data:
+            host.rank_compare(
+                frame,
+                initiator=owner,
+                targets=(target,),
+                skill_id=YANJIE,
+                title=YANJIE_TITLE,
+            )
+            return "stay"
+        won = bool((frame.data.get("pindian_won") or (False,))[0])
+        frame.data[_YANJIE_STAGE_KEY] = "won" if won else "slash"
+    stage = frame.data[_YANJIE_STAGE_KEY]
+    if stage == "won":
+        # 你赢了 ⇒ 整条到此结束（拼点牌照样失去，没有别的效果）。
+        frame.data[_YANJIE_DONE_KEY] = True
+        return None
+    pool = _yanjie_slash_users(host.state, owner, target)
+    if not pool:
+        # 没赢、但没有任何角色能合法对 A 使用火【杀】 ⇒ **这一步不问**（账本【诛害】口径）。
+        frame.data[_YANJIE_DONE_KEY] = True
+        return None
+    if stage == "slash":
+        take = frame.data.get(_YANJIE_SLASH_KEY)
+        if take is None:
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_YANJIE_SLASH_ASK,
+                options=(YANJIE_SLASH,),
+                optional=True,
+            )
+            if host.suspended(answer):
+                return "stay"
+            take = not isinstance(answer, Pass)
+            frame.data[_YANJIE_SLASH_KEY] = take
+        if not take:
+            frame.data[_YANJIE_DONE_KEY] = True
+            return None
+        frame.data[_YANJIE_STAGE_KEY] = "user"
+        stage = "user"
+    user = frame.data.get(_YANJIE_USER_KEY)
+    if user is None:
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id=_YANJIE_USER_ASK,
+            options=tuple(f"seat:{seat}" for seat in pool),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        user = int(str(answer.choice).split(":", 1)[1])
+        frame.data[_YANJIE_USER_KEY] = user
+    frame.data[_YANJIE_DONE_KEY] = True
+    if not host.state.player(int(user)).alive or not host.state.player(target).alive:
+        # 在飞期间死了任何一个（G9/G11）：不再压使用帧，技能到此结束。
+        return None
+    # 「视为对与你拼点的角色使用一张火【杀】」：**被迫使用**口径（不查次数上限、照常记账），
+    # 使用者是 B，无渠道实体牌（纯虚拟产物）。
+    host.start_use(
+        pure_virtual_card(host.state, "fire_slash"),
+        source=int(user),
+        targets=(target,),
+        use_timing=Timing.PHASE_PLAY_IDLE,
+        counts=True,
+    )
+    return None
+
+
+YANJIE_FLOW = SkillFlow(
+    name="yanjie",
+    steps=(PickSeats(lo=1, hi=1, pool=_yanjie_targets, key="seat"),),
+    effect=_yanjie_effect,
+)
+"""【佯解】的一步流水线：选拼点对象 → 拼点 → 没赢时的两问（可放弃 + 选 B）。"""
+
+
+# ---------------------------------------------------------------------------
 # 张绣【雄乱】（lei-batch 票 02；用户 2026-11-05 签）
 #
 # 牌面（逐字）：
@@ -10719,6 +10892,24 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
         step_requirements={
             "seat": "选择一名体力值大于你、且有手牌的角色拼点",
             "receiver": "选择该角色攻击范围内的一名角色承受 1 点伤害（不能是该角色本身）",
+        },
+    ),
+    # 始计篇-严包·朱儁【佯解】（zhujun 票 01）：与一名有手牌的其他角色拼点 → **没赢**
+    # 才可以令另一名其他角色视为对 A 使用一张火【杀】。与【驱虎】一字同形（条件面住
+    # effect）；不翻预发动：首步是座位、其后是只在没赢时出现的条件面。
+    ActiveSkill(
+        "zhujun",
+        "yanjie",
+        _yanjie_offers,
+        flow=YANJIE_FLOW,
+        requirement=(
+            "出牌阶段限一次，你可以与一名有手牌的其他角色拼点，若你没赢，你可以令另一名"
+            "其他角色视为对与你拼点的角色使用一张火【杀】"
+        ),
+        step_requirements={
+            "seat": "选择一名有手牌的其他角色拼点",
+            "slash": "令另一名其他角色视为对与你拼点的角色使用一张火【杀】",
+            "user": "选择令谁视为对与你拼点的角色使用一张火【杀】",
         },
     ),
     # 太史慈【天义】（火包·移动版）：与一名有手牌的其他角色拼点 → 本阶段三条修饰器（赢）

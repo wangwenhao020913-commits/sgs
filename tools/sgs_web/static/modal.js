@@ -170,6 +170,10 @@ function stepDialogKind(pending) {
   // （D3 的模板判据）⇒ 画弹窗。前端不按选项值自己判断"这是不是花色"——那会在这里
   // 长出第二份枚举表。
   if (isWatchChoiceStep(pending)) return DIALOG_KINDS.choice;
+  // zhujun 票 03：**带解释的选项步**（整肃三选一）——正文是"每行名字 + 一句规则解释"，
+  // 复用 `hero-card` 那套行的 DOM（不新增形状）。放在 `isChoiceStep` **之前**：三项的
+  // 选项步按旧判据落不进弹窗（窗口只画提示区的小按钮），而这里要的就是弹窗。
+  if (isDescribedChoiceStep(pending)) return DIALOG_KINDS.choice;
   if (isChoiceStep(pending)) return DIALOG_KINDS.choice;
   // 票 08（票 02 §4.2 B7）：展示武将牌的选项步——正文是一张武将牌 + 带描述的选项行，
   // 用**既有** `choice` 外壳（不新增第七种 kind）。放在两条既有选择型判据**之后**：
@@ -305,6 +309,25 @@ function isShowHeroCardStep(pending) {
   if (!pending || pending.kind !== "SELECT_OPTION") return false;
   const card = pending.hero_card;
   return !!card && typeof card === "object";
+}
+
+/** **带解释的选项步**（zhujun 票 03）：判据**只看载荷形状**，不认技能 id / 选项值。
+ *
+ * `SELECT_OPTION` ∧ 没有 `option_seats`（不是"在牌桌上点人"那一档）∧ 没有 `hero_card`
+ * （展示武将牌那一档归 `isShowHeroCardStep`）∧ `option_details` 里**至少一行有非空
+ * `description``（服务端按 `SkillDef.option_descriptions` 下发的那一份）。
+ *
+ * 服务端对这些行把 `text` **留空**（中文名仍只住 `options.js:OPTION_LABELS`），故正文的
+ * 行文本由 `heroCardRowNode` 回落到 `optionText(row.choice, pending)`。
+ */
+function isDescribedChoiceStep(pending) {
+  if (!pending || pending.kind !== "SELECT_OPTION") return false;
+  if (pending.option_seats && Object.keys(pending.option_seats).length) return false;
+  if (pending.hero_card && typeof pending.hero_card === "object") return false;
+  const rows = Array.isArray(pending.option_details) ? pending.option_details : [];
+  return rows.some(
+    (row) => !!row && typeof row.description === "string" && row.description.length > 0,
+  );
 }
 
 /** 未知区域模板认得的区域（D3）：他人手牌 / 装备 / 判定三区。
@@ -530,6 +553,12 @@ function dialogTitleFor(kind, pending) {
     if (isShowHeroCardStep(pending)) return heroCardTitle(pending);
     // 同一时机的激活面（票 02）：一张面选一条技能——标题就是玩家要做的动作。
     if (isActivationFace(pending)) return "选一条发动";
+    // 带解释的选项步（zhujun 票 03）：标题 = 服务端下发的这一步文案（`context.requirement`
+    // 对整肃是「选择一项整肃」），前端不写死技能名。
+    if (isDescribedChoiceStep(pending)) {
+      const stepText = pending.context && pending.context.requirement;
+      return stepText || "选择一项";
+    }
     // 带观看授予的选项步（【义起】）标题写技能名：玩家一眼看出"这是谁在问"。
     const watched = isWatchChoiceStep(pending);
     const contextName = watched && pending.context && pending.context.name;
@@ -701,6 +730,11 @@ function applyDialogContentMode(kind) {
   // 按钮清掉），随后照常整体搬进正文槽，正文归属不改。
   if (kind === DIALOG_KINDS.choice && isShowHeroCardStep(pending)) {
     renderHeroCardBody(pending);
+  }
+  // zhujun 票 03：带解释的选项步——正文 = 逐行「名字 + 规则解释」，容器与行都复用
+  // 「展示武将牌」那一套（`.hero-card` / `.hero-card-row`），故仍整体搬进正文槽。
+  if (kind === DIALOG_KINDS.choice && isDescribedChoiceStep(pending)) {
+    renderDescribedChoiceBody(pending);
   }
   // 技能外观组件（票 05）：正文 = 两行面（化身牌 + 技能全文），渲染器与只读检视窗共用。
   // 这里传 `pending` ⇒ 第二行的技能行可点 = 提交（Q2）；第一行的牌只切换第二行。
@@ -1077,7 +1111,9 @@ function heroCardRowNode(pending, row) {
   node.setAttribute("data-choice", String(choice || ""));
   const name = document.createElement("span");
   name.className = "hero-card-row-name";
-  name.textContent = (row && row.text) || "";
+  // zhujun 票 03：服务端对"声明的解释行"把 `text` 留空 ⇒ 回落到既有 `optionText`
+  // （中文名仍只住 `OPTION_LABELS` 一处；后端不抄）。
+  name.textContent = (row && row.text) || optionText(choice, pending);
   node.appendChild(name);
   if (row && row.description) {
     // `descriptions.json` 的原文（服务端不截断、这里也不截断）。
@@ -1123,6 +1159,24 @@ function renderHeroCardBody(pending) {
   sub.textContent = heroCardSubtitle(card);
   section.appendChild(sub);
   if (card.hero_id) section.appendChild(heroCardBlockNode(card));
+  const rows = Array.isArray(pending.option_details) ? pending.option_details : [];
+  rows.forEach((row) => section.appendChild(heroCardRowNode(pending, row)));
+  box.appendChild(section);
+}
+
+/** **带解释的选项步**的正文段（zhujun 票 03 §2.3）：复用「展示武将牌」的行渲染器。
+ *
+ *  与 `renderHeroCardBody` 的差别只有两处：没有副标题（这一步不展示第 k/m 张武将牌）、
+ *  没有武将块（这一步不展示牌面）；逐行的段 / 类名 / 一击提交都**同一份**
+ *  （`hero-card` 容器 + `heroCardRowNode`），故不新增 DOM 形状、不新增 CSS。
+ */
+function renderDescribedChoiceBody(pending) {
+  const box = $("t-options");
+  if (!box) return;
+  box.innerHTML = "";
+  box.classList.remove("suit-options");
+  const section = document.createElement("div");
+  section.className = "hero-card";
   const rows = Array.isArray(pending.option_details) ? pending.option_details : [];
   rows.forEach((row) => section.appendChild(heroCardRowNode(pending, row)));
   box.appendChild(section);

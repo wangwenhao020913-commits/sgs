@@ -896,6 +896,18 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.zhujun.houfeng": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhujun.jujiang": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhujun.yanjie": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.zuoci.huashen": {
       "enabled": true,
       "rarity": "common"

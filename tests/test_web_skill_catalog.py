@@ -1,11 +1,14 @@
-"""技能目录端点（M7 票 01）：``GET /api/skill-catalog`` 的 229 条与只读保证。
+"""技能目录端点（M7 票 01）：``GET /api/skill-catalog`` 的 235 条与只读保证。
 
 判据全部落在**数据面的真实产出**上（``load_hero_tables`` / ``CATALOG`` / ``npc_skill_ids``），
 不抄一份 225 条名单：
 
-- 229 = 225 条**武将牌上已实现**的技能 + 4 条 NPC 技能（载体判据，不是 id 前缀）；
+- 235 = 231 条**武将牌上已实现**的技能 + 4 条 NPC 技能（载体判据，不是 id 前缀）；
+  数字随每一票加武将往后长（huangfusong 票 01 的 3 条、zhujun 票 01 的 3 条各进一格；
+  这个文件**不在任何门禁票档里**，故它的数字要手工跟——别以它为真源，真源是
+  `tests/test_hero_catalog.py` 的 231）；
 - M8 票 13：回包多一栏 ``non_hero_skill_names``（6 条遗物 + 全部副本全局技能的显示名），
-  **229 行的形状不变**（遗物 / 全局技能不进武将目录）；
+  **这 235 行的形状不变**（遗物 / 全局技能不进武将目录）；
 - 每条的 ``id`` 在 ``CATALOG`` 里，``name`` / ``owner`` 非空；
 - ``desc`` 逐字等于 :func:`sgs_web.descriptions.display_skill_description`（服务端裁过的那份），
   且不含「本仓」；装备 / 遗物 / 标记 / 牌标签一个都不进；
@@ -53,15 +56,15 @@ def _implemented_hero_skill_ids() -> frozenset[str]:
     return frozenset(found)
 
 
-def test_the_catalog_is_the_229_implemented_hero_skills_plus_the_npc_skills() -> None:
+def test_the_catalog_is_the_231_implemented_hero_skills_plus_the_npc_skills() -> None:
     rows = skill_catalog()
     hero_ids = _implemented_hero_skill_ids()
     npc = npc_skill_ids()
     expected = hero_ids | npc
 
-    assert len(hero_ids) == 225, f"武将牌上已实现的技能应为 225 条：{len(hero_ids)}"
+    assert len(hero_ids) == 231, f"武将牌上已实现的技能应为 231 条：{len(hero_ids)}"
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 229, f"技能目录应为 229 条（225 + 4）：{len(rows)}"
+    assert len(rows) == 235, f"技能目录应为 235 条（231 + 4）：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -160,10 +163,10 @@ def _get(registry, path: str) -> tuple[int, dict]:
     return status, json.loads(body.decode("utf-8"))
 
 
-def test_the_non_hero_display_names_ride_along_outside_the_229_rows(tmp_path: Path) -> None:
+def test_the_non_hero_display_names_ride_along_outside_the_235_rows(tmp_path: Path) -> None:
     """M8 票 07 的真源 + 票 13 的下发：6 条遗物 + 全部副本全局技能各给**显示名**。
 
-    位置约定：``skills`` 仍是 229 行武将 / NPC 技能（**遗物一条都不进**）；非武将技能的
+    位置约定：``skills`` 仍是 235 行武将 / NPC 技能（**遗物一条都不进**）；非武将技能的
     显示名另放 ``non_hero_skill_names`` 一栏（``{id: 显示名}``），由
     :func:`sgs_web.display.script_skill_names` 拼（遗物短名 = ``descriptions.json`` 的
     ``skill_names`` 段；全局技能名 = 库实体自己的 ``GlobalSkill.name``，**不读价值表**）。
@@ -180,8 +183,8 @@ def test_the_non_hero_display_names_ride_along_outside_the_229_rows(tmp_path: Pa
     status, body = _get(registry, "/api/skill-catalog")
 
     assert status == 200
-    assert body["skills"] == skill_catalog(), "229 行的形状一个字节都不动"
-    assert len(body["skills"]) == 229
+    assert body["skills"] == skill_catalog(), "这几行的形状一个字节都不动"
+    assert len(body["skills"]) == 235
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"
@@ -195,7 +198,7 @@ def test_the_non_hero_display_names_ride_along_outside_the_229_rows(tmp_path: Pa
             "全局技能名是作者内容（GlobalSkill.name），显示层不另编一份"
         )
     assert not set(names) & {row["id"] for row in body["skills"]}, (
-        "遗物 / 全局技能**不进**武将技能目录（229 行仍是那 229 条）"
+        "遗物 / 全局技能**不进**武将技能目录（235 行仍是那 235 条）"
     )
 
 

@@ -3019,8 +3019,8 @@ HEURISTIC_SOURCE = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
 PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 """parity 批次：5 人全启发式、开武将池。8 个种子实测覆盖九类询问（``DISTRIBUTE`` 除外）。"""
 
-PARITY_CANDIDATES = 4505
-PARITY_DIGEST = "280a4ef47b411864f9054113eeb3cf23ec6fc0e71478903054837113aa0f3ce1"
+PARITY_CANDIDATES = 4506
+PARITY_DIGEST = "bfed4a616c30aa2a8b596a476766155d33344bc2c2221df6ba918e796a164278"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -3042,6 +3042,10 @@ PARITY_DIGEST = "280a4ef47b411864f9054113eeb3cf23ec6fc0e71478903054837113aa0f3ce
 分数面也**不是**逐值不变：`_lord_is_vetoed_target` 还被 `_wine_enables_kill` /
 `_equip_setup_score` 读，内奸不再为"那一刀会被 veto 摘掉"的主公目标铺垫 ⇒ 对应的【酒】/
 装备先手分项会变。两处都落在 ``PLAY_PHASE`` 的候选上，不涉及别的询问类型。
+
+**zhujun 票 01 的重录**：新武将进池（始计篇-严包·朱儁，追加在包并集**末位**）⇒ 8 个固定
+种子的配将里有座位换成他，候选条数 4505 → 4506、摘要随配将一起变。这是**名录改动**，不是
+打分重构：分项自洽仍全绿（``violations = 0``），朱儁三条技能已各自有 AI 覆盖场景。
 
 **票 14 的重录**：拆 / 顺按目标装备的**效果**定价（`ai-view` 票 14）⇒ 挑目标 / 挑牌换了，
 后续局面随之不同，8 局 parity 批的候选条数从 5529 掉到 **4506**。同样是**行为改动**，不是

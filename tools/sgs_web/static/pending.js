@@ -804,7 +804,12 @@ function renderActivationFace(pending, actions) {
     .filter((action) => action.kind === "ActivateSkill")
     .forEach((action) => {
       const skill = skills.find((item) => item && item.skill_id === action.skill_id) || null;
-      const name = (skill && skill.name) || skillActionName(action) || action.skill_id;
+      // zhujun 票 05：候选的技能 id 不一定是**武将面上的技能**——标记自身效果（`*_mark`）
+      // 与合成段（破军归还的 `*_return`）不在 `view.skills` 里（那边刻意不列标记载体），
+      // 故服务端在同一份载荷里另发 `activation_names`（与详情页 / 舞台题名同一份展示名）。
+      const named = (pending.activation_names || {})[action.skill_id] || null;
+      const name = (named && named.name) || (skill && skill.name)
+        || skillActionName(action) || action.skill_id;
       const manifest = preactivationManifest(pending, action.skill_id);
       const row = document.createElement("button");
       row.type = "button";
@@ -815,7 +820,7 @@ function renderActivationFace(pending, actions) {
       label.textContent = name;
       row.appendChild(label);
       // 描述是 `descriptions.json` 的原文（服务端下发，界面不裁剪）——缺省时只画技能名。
-      const description = skill && skill.description;
+      const description = (named && named.description) || (skill && skill.description);
       if (description) {
         const body = document.createElement("div");
         body.className = "hero-card-desc";

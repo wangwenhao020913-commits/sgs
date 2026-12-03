@@ -28,6 +28,33 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "zhujun",
+      "name": "朱儁",
+      "true_name": "朱儁",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shiji-yan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yanjie",
+          "name": "佯解",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jujiang",
+          "name": "拒降",
+          "skill_type": "LIMITED"
+        },
+        {
+          "id": "houfeng",
+          "name": "厚俸",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

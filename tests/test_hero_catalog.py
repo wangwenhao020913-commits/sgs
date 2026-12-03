@@ -27,6 +27,7 @@ from sgs.data import (
     Gender,
     Kingdom,
     SkillType,
+    Suit,
     enabled_hero_ids,
     hero_skill_id,
     load_content_pack,
@@ -372,9 +373,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 武将技 212 / 装备 22 都不变（NPC 技能只授敌方座位，不在武将那半）。
     # mou-gong-tong 票 01：谋攻篇-同包·谋刘赪两条（掠影 / 莺舞）⇒ 255 → 257、
     # 武将技 219 → 221（装备 22 不变）。
-    assert len(CATALOG) == 264
+    # zhujun 票 01 / 02：朱儁三技（武将技 228 → 231）+ 整肃的两条**标记自身效果**
+    # （`carrier = MARKER`，不在武将那半）⇒ 264 → 269；装备 22 不变。
+    assert len(CATALOG) == 269
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 228
+    assert len(heroes) == 231
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -432,7 +435,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp8-liuyan 票 01：刘焉【图射】/【立牧】⇒ 199 → 201。
     # bingshi-jie 票 01：势赵云两条 ⇒ 208 → 210。
     # mou-gong-tong 票 01：谋刘赪两条 ⇒ 219 → 221。
-    assert len(expected) == 228
+    # zhujun 票 01：朱儁三技（佯解 / 拒降 / 厚俸）⇒ 228 → 231。
+    assert len(expected) == 231
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1394,6 +1398,10 @@ SKILL_FILES: dict[str, str] = {
     "hero.huangfusong.taoluan": "test_hero_yan.py",
     "hero.huangfusong.shiji": "test_hero_yan.py",
     "hero.huangfusong.zhengjun": "test_hero_yan.py",
+    # zhujun 票 01：朱儁三技（同一份族级单测文件）。
+    "hero.zhujun.yanjie": "test_hero_yan.py",
+    "hero.zhujun.jujiang": "test_hero_yan.py",
+    "hero.zhujun.houfeng": "test_hero_yan.py",
     # qunying 票 05：群英包·「锋势」祢衡【舌剑】【狂才】（同一份族级单测文件）。
     "hero.qunying_niheng.shejian": "test_hero_qunying.py",
     "hero.qunying_niheng.kuangcai": "test_hero_qunying.py",
@@ -1524,6 +1532,39 @@ def _probe_state() -> GameState:
     )
     # 【诛害】的判据是座位级"本回合造成过伤害"事实（合成局面直接置位）。
     state.player(OTHER).damage_dealt_this_turn = True
+    return state
+
+
+def _zhengsu_mark_probe_state(effect_id: str, index: int = 1) -> GameState:
+    """整肃**标记自身效果**的正面对照局面（zhujun 票 02 §4）：轮到我 ∧ 这一项任务**已成功 /
+    已失败**（按 ``index`` 选：0 = 失败即清的簿记段，1 = 奖励段）。
+
+    只留被测的那一枚挂在 ME 上，任务 = **变阵**，授予者分别取两条来源技能；``turn_seat``
+    设成 ME ⇒ 两个分支的持有者自校都成立。
+    """
+    from sgs.skills.zhengsu import (
+        HOUFENG,
+        ZHENGJUN,
+        ZHENGSU_LABELS,
+        note_use,
+        new_marker,
+        succeeded,
+    )
+
+    state = _probe_state()
+    state.turn_seat = ME
+    source = HOUFENG if effect_id == "hero.zhujun.houfeng_mark" else ZHENGJUN
+    kind = "zhengjun:bianzhen"
+    marker = new_marker(kind, source_seat=ME, source_skill_id=source)
+    assert marker.name == ZHENGSU_LABELS[kind]
+    state.player(ME).markers = (marker,)
+    if index == 1:
+        spades = [i for i, card in enumerate(PACK.deck.cards) if card.suit is Suit.SPADE][:2]
+        for card_id in spades:
+            note_use(state.player(ME), PACK.deck.cards[card_id])
+        assert succeeded(state.player(ME).markers[0]), "正面侧：这一项真的成功了"
+    else:
+        assert not succeeded(state.player(ME).markers[0]), "失败侧：这一项确实没成功"
     return state
 
 
@@ -2086,21 +2127,15 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ):
         return _pojun_probe_state()
     if skill_id == "hero.huangfusong.zhengjun":
-        # 整军的两条钩子都读"轮的座位是不是我"；结算那条还要"我身上真有整肃任务"。
-        from sgs.skills.zhengsu import note_use, set_zhengsu
-
+        # 整军**只剩**出牌阶段开始的那条条件钩子（结算段已挪到标记自身效果）⇒ 只要"轮到我"。
         state = _probe_state()
         state.turn_seat = ME
-        set_zhengsu(state.player(ME), "zhengjun:jinjin")
-        # 结算那条钩子的前提是"这一项整肃真的成功了"（用户 2026-12-02 报障后改成
-        # `succeeded` 判据）⇒ 合成局面要补齐三张**点数严格递增**的使用。
-        first_of_rank: dict[int, int] = {}
-        for index, card in enumerate(PACK.deck.cards):
-            if card.rank is not None:
-                first_of_rank.setdefault(card.rank, index)
-        for rank in sorted(first_of_rank)[:3]:
-            note_use(state.player(ME), PACK.deck.cards[first_of_rank[rank]])
         return state
+    if skill_id in ("hero.huangfusong.zhengjun_mark", "hero.zhujun.houfeng_mark"):
+        # 两条整肃的**标记自身效果**：两条带条件的钩子各一帧——
+        #   ``index=0`` = **失败即清**的簿记段（条件要"这一项已经失败"）
+        #   ``index=1`` = 奖励段（条件要"这一项没失败"）
+        return _zhengsu_mark_probe_state(skill_id, index)
     if skill_id == "hero.huangfusong.shiji":
         # huangfusong 票 01：势击的触发前提里有"目标手牌非空"（观看的前置条件）⇒ 给目标
         # 一张牌，其余沿用默认局面（ME 手牌为空 ⇒ 不是唯一最大）。
@@ -2895,9 +2930,15 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.huangfusong.shiji": (
             _HookFrame(source=ME, target=OTHER, nature=DamageNature.FIRE),
         ),
-        # huangfusong 票 03：皇甫嵩【整军】的两条条件钩子——出牌阶段开始（选整肃）与弃牌阶段
-        # 结束（结算）；两条的判据都是"轮到我"。正面局面见 :func:`_probe_state_for`。
-        "hero.huangfusong.zhengjun": (_HookFrame(), _HookFrame()),
+        # huangfusong 票 03 / zhujun 票 02：皇甫嵩【整军】**只剩**出牌阶段开始那条条件钩子
+        # （结算段搬到了标记自身效果 `hero.huangfusong.zhengjun_mark`）；判据是"轮到我"。
+        "hero.huangfusong.zhengjun": (_HookFrame(),),
+        # zhujun 票 02 / 第 1 窗：整肃的两条**标记自身效果**各有两条带条件的钩子——
+        # ① 失败即清的簿记段（条件 = 轮到我 ∧ 这一项**已经失败**）；
+        # ② 奖励段（条件 = 轮到我 ∧ 这一项**没失败**）。
+        # 正面局面见 :func:`_zhengsu_mark_probe_state`（``index`` 选失败 / 成功那一侧）。
+        "hero.huangfusong.zhengjun_mark": (_HookFrame(), _HookFrame()),
+        "hero.zhujun.houfeng_mark": (_HookFrame(), _HookFrame()),
     }
 
 
@@ -2935,6 +2976,19 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "「当**其他角色**死亡时」与【行殇】逐字同形——条件写的是『死者 ≠ 我自己』，"
         "把持有者换成别人后仍然成立（任何持有限定技座位的玩家都要响应别人死亡，没有『我』"
         "可自校）；这一格与【行殇】/【法恩】同一类『不关于我』"
+    ),
+    "hero.zhujun.jujiang": (
+        "zhujun 票 01 / 04【拒降】：「当**其他角色**脱离濒死状态时」与【行殇】/【送丧】逐字"
+        "同形——条件写的是『濒死者 ≠ 我自己』（`MATCH_OWNER_KEY` 对 `target`）与『体力 > 0"
+        "（真的脱离了）』，把持有者换成别人后仍然成立（任何持有限定技座位的玩家都要响应"
+        "**别人**的濒死）；没有『我』可自校（与【行殇】/【送丧】同一类『不关于我』）"
+    ),
+    "hero.zhujun.houfeng": (
+        "zhujun 票 01【厚俸】：「一名角色的出牌阶段开始时，若其在你攻击范围内」——条件"
+        "关于**开始出牌阶段的那名角色**（他 ≠ 我 ∧ 他在我的攻击范围内），不关于持有者："
+        "换成别人当持有者后，只要那名角色落在新持有者的攻击范围里就仍然成立，没有『我』"
+        "可自校（与【良助】/【观微】同一类）。持有者只决定『谁挑整肃 / 谁领奖励』，"
+        "每轮限一次的计数走 `round_skill_uses`（实例键），都不改写条件的真假"
     ),
     "hero.panjun.guanwei": (
         "sp5-mayunlu-panjun 票 02【观微】：触发条件关于**当前回合角色的出牌阶段末尾**"
@@ -2993,6 +3047,10 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.panjun.guanwei",
         # bingshi-jie 票 01：势赵云【摧锋】的 `PLAY_ON_PLAY` 计数钩子（全场打出【杀】）。
         "hero.shi_zhaoyun.cuifeng",
+        # zhujun 票 01：拒降 / 厚俸的条件都关于**别人**（脱离濒死的那个 / 开始出牌阶段的那
+        # 个），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
+        "hero.zhujun.jujiang",
+        "hero.zhujun.houfeng",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
     for skill_id, reason in EXEMPT_OWNER_SELF_CHECK.items():
         assert reason.strip(), f"{skill_id} 的豁免理由不能为空"
@@ -3082,6 +3140,15 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.huangfusong.shiji": "零步技能",
     # 【整军】= 两条钩子（出牌阶段开始 / 弃牌阶段结束）+ 一步选项流水线 ⇒ 「触发技能」。
     "hero.huangfusong.zhengjun": "触发技能",
+    # zhujun 票 02：整肃的两条**标记自身效果**（`carrier = MARKER`、手写强制钩子、无流水线）
+    # ⇒ 「多轮技能」格（与界徐盛【破军】的归还段同一形态）。
+    "hero.huangfusong.zhengjun_mark": "多轮技能",
+    "hero.zhujun.houfeng_mark": "多轮技能",
+    # zhujun 票 01：朱儁三技——【佯解】= A 族主动技（一步座位流水线、无钩子）；
+    # 【拒降】= 钩子 + 零步流水线；【厚俸】= 出牌阶段开始钩子 + 一步选项流水线。
+    "hero.zhujun.yanjie": "主动技能",
+    "hero.zhujun.jujiang": "零步技能",
+    "hero.zhujun.houfeng": "触发技能",
     # 主动技能 6（出牌阶段主动发动：有 SkillFlow、无钩子 / 接缝）
     "hero.sunquan.zhiheng": "主动技能",
     "hero.huanggai.kurou": "零步技能",
@@ -3598,7 +3665,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 从零步改成有步骤的预发动流水线 ⇒ 38 → 40。
     # qunying 票 01：群英包·「锋势」陆逊【谦逊】（A 族 + 流水线、无钩子）⇒ 40 → 41；
     # 票 03b 只把流水线从 1 步改成 3 步（仍是"主动技能"格）⇒ 计数不变。
-    "主动技能": 41,
+    # zhujun 票 01：朱儁【佯解】（A 族 + 一步座位流水线、无钩子）⇒ 41 → 42。
+    "主动技能": 42,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -3616,7 +3684,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # qunying 票 05：群英包·「锋势」祢衡【舌剑】（A 族流水线 + 两条强制钩子）⇒ 39 → 40；
     # 【狂才】（结束阶段钩子 + 两步选项流水线）⇒ 40 → 41。
     # bug-batch 2026q4 票 03：界【遗计】（受伤后钩子 + 五步预发动流水线）⇒ 41 → 42。
-    "触发技能": 44,
+    # zhujun 票 01：朱儁【厚俸】（出牌阶段开始钩子 + 一步选项流水线）⇒ 44 → 45。
+    "触发技能": 45,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -3644,7 +3713,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2011-xusheng-chunhua 票 01：徐盛移动版【破军】（钩子 + 零步流水线）⇒ 50 → 51；
     # 票 03：界徐盛移动版【破军】（同形）⇒ 51 → 52。
     # 票 02：张春华移动版【伤逝】（四条时机钩子共用一条零步流水线）⇒ 52 → 53。
-    "零步技能": 54,
+    # zhujun 票 01：朱儁【拒降】（濒死结算结束后钩子 + 零步流水线）⇒ 54 → 55。
+    "零步技能": 55,
     "排列技能": 5,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -3663,7 +3733,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # TURN_END 强制钩子、无流水线）⇒ 20 → 21；票 03：界徐盛版的归还段 ⇒ 21 → 22。
     # mou-gong-tong 票 01：谋刘赪【掠影】【莺舞】（手写段机、无流水线）⇒ 22 → 24。
     # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移入「触发技能」格）⇒ 24 → 23。
-    "多轮技能": 23,
+    # zhujun 票 02：整肃的两条**标记自身效果**（标记载体、手写强制钩子、无流水线）
+    # ⇒ 23 → 25。
+    "多轮技能": 25,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -3905,7 +3977,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # bingshi-jie 票 01：势赵云两条（武翊 / 摧锋）⇒ 232 → 234。
     # m7-script-mode 票 26：遗物六条（锁定技格）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（全部锁定、无流水线 ⇒ 锁定技格）⇒ 242 → 246。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 264
+    assert len(SKILL_SHAPE) == len(CATALOG) == 269
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4007,7 +4079,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     multi_round = _shape_members("多轮技能")
     # yijiang-2011-xusheng-chunhua 票 01：徐盛【破军】的归还段（标记载体、手写钩子）⇒ 21。
     # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移出本格）⇒ 24 → 23。
-    assert len(multi_round) == 23
+    # zhujun 票 02：整肃的两条标记自身效果（手写强制钩子、无流水线）⇒ 23 → 25。
+    assert len(multi_round) == 25
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -4151,8 +4224,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 外 115 → 114（同一技能只是从「多轮技能」格移到「触发技能」格）。
     # huangfusong 票 01：皇甫嵩【讨乱】（触发技能）/【势击】（零步技能）各一条流水线
     # ⇒ 内 147 → 149（外 114 不变）；票 03 的【整军】（触发技能）⇒ 内 149 → 150。
-    assert len(inside) == 150
-    assert len(outside) == 114
+    # zhujun 票 01 / 02：内 +3（佯解 / 拒降 / 厚俸，三条都有流水线）、外 +2（整肃的两条
+    # 标记自身效果 = 手写强制钩子、无流水线）⇒ 150 / 114 → 153 / 116。
+    assert len(inside) == 153
+    assert len(outside) == 116
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

@@ -521,9 +521,12 @@ class BadgeKind(str, Enum):
     **互不替代**：弹窗类要富数据与交互、且可以是自见信息；小窗口类只画一个字面量、公开、
     无交互，且可以画在**别人的座位**上（【雄乱】/【义绝】/【铁骑】画在目标身上）。
 
-    ``WINDOW`` 与 ``ZHENGSU``（皇甫嵩【整军】的「整肃-擂进」标签，huangfusong 票 03）
-    是本轮的两个成员。加成员必须**同票**交齐三件事（与 ``AppearanceKind``
-    同一姿态）：
+    ``WINDOW`` 与 ``ZHENGSU``（整肃的「整肃-擂进」标签）是本轮的两个成员。``ZHENGSU``
+    的声明者从 huangfusong 票 03 的**两条武将技能**挪到了 zhujun 票 02 的**两条标记自身
+    效果定义**（``hero.huangfusong.zhengjun_mark`` / ``hero.zhujun.houfeng_mark``）：标签
+    画在**标记持有者**的座位上，实例闸读的 ``skill_id`` 就是那条效果定义的 id，故"这枚
+    标记在不在"直接决定画不画（授予者身上没有）。加成员必须**同票**交齐三件事（与
+    ``AppearanceKind`` 同一姿态）：
 
     1. `sgs_web.projection.BADGE_PROVIDERS` 里为**每条声明了该 kind 的技能**登记一个数据
        构造器（键 = **skill id**，与 ``catalog.ACTIVATION_PLANS`` 同姿态：注册表按 skill id
@@ -644,7 +647,25 @@ class SkillDef:
     - ``SELECT_CARDS``：键 = ``"card"``（技能帧的那一步选牌）。
 
     与 :attr:`requirement` 同处声明、同样**不进记录流**⇒ 既有 Golden Replay 一行不改；
-    查不到对应键就退回 :attr:`requirement`（旧技能一字不改）。
+     查不到对应键就退回 :attr:`requirement`（旧技能一字不改）。
+     """
+
+    option_descriptions: Mapping[str, str] | None = None
+    """**选项步每一行的规则解释**（zhujun 票 03；缺省 ``None`` = 没有解释，载荷一字不改）。
+
+    键 = 这一问的**选项 id**（与 ``PickOption.options`` 的成员同一份），值 = 该选项的规则
+    解释（纯文本、不含用户括号说明）。整肃的两条技能都写
+    :data:`sgs.skills.zhengsu.ZHENGSU_DESCRIPTIONS`——与座位标签的悬浮说明是**同一份数据**，
+    **不抄第二份**。
+
+    读取面只有一处：``sgs_web.projection.pending_payload`` 在 ``SELECT_OPTION`` 时按
+    ``query.skill_id`` → 定义取它，**当且仅当本次 ``query.options`` 里至少一项在这张表里**
+    才加发 ``option_details``（每行的 ``description`` = 这里那一条、``text`` 留空由前端回落到
+    ``options.js:OPTION_LABELS``）。它只影响**显示载荷**：不进记录流、不参与合法性
+    （``SkillDef`` 不被序列化）⇒ 既有金录像逐字节不变。
+
+    与 :attr:`appearance` / :attr:`badge` 同一姿态：技能级声明，不是新原语；判据只认载荷
+    形状（前端不认技能 id）。
     """
 
     virtual_type_ids: tuple[str, ...] = ()
@@ -1208,8 +1229,9 @@ def _player_key_values(state: GameState, player: Player) -> tuple:
 
     装备区记 ``(card_id, 牌 type)`` 两份：实例来源带 ``card_id``，而定义按 ``card.type``
     查（spec §3.3），少一份就会把"换了牌面的同一张装备"当成同一个键。
-    ``markers``（票 94）整条进键：标记带 ``effect`` ⇒ 解析产出标记载体实例，而标记实例是
-    冻结模型（可哈希）且**没有**别的键位能表达"这一枚标记在不在"。
+    ``markers``（票 94）按**身份元组**进键（zhujun 票 02）：标记带 ``effect`` ⇒ 解析产出
+    标记载体实例，故"这一枚标记在不在"这些位必须进键；而 ``payload``（整肃的进度位段）
+    解析一个字节都不读 ⇒ 不进键（否则每使用一张牌就失缓存）。
     ``relics`` / ``global_skills``（M7 票 09）是 ``RELIC`` / ``GLOBAL`` 实例的**唯一**
     载体：解析按这两个清单产出实例，故它们进键。
     """
@@ -1229,7 +1251,20 @@ def _player_key_values(state: GameState, player: Player) -> tuple:
             (record.skill_id, record.scope, record.predicate)
             for record in player.suppressed_skills
         ),
-        tuple(player.markers),
+        # 标记只按**身份**进键（zhujun 票 02）：``Marker.payload`` 是整肃的进度位段，解析
+        # 一个字节都不读它（实例只看 ``effect`` 在不在），把它算进内容键会让"每使用一张牌"
+        # 都打穿缓存。这与"新增读点才进键"是同一条判据的反面，不是绕过。
+        tuple(
+            (
+                marker.name,
+                marker.source_seat,
+                marker.source_skill_id,
+                marker.count,
+                marker.max_count,
+                marker.effect,
+            )
+            for marker in player.markers
+        ),
     )
 
 
@@ -5499,7 +5534,10 @@ from .hero_qunying import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
     huangfusong_activation_plans,
     huangfusong_skill_definitions,
+    zhujun_activation_plans,
+    zhujun_skill_definitions,
 )
+from .zhengsu import zhengsu_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -5603,6 +5641,10 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *mou_gong_tong_skill_definitions(),
             *qunying_skill_definitions(),
             *huangfusong_skill_definitions(),
+            *zhujun_skill_definitions(),
+            # 整肃的两条**标记自身效果**（zhujun 票 02）：不是任何武将的技能，载体是
+            # `MARKER`；从 `Marker.effect` 产出实例 ⇒ 定义必须在 CATALOG 里。
+            *zhengsu_skill_definitions(),
         )
     }
 )

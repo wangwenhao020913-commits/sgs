@@ -85,7 +85,11 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from .descriptions import display_skill_description, skill_description
+from .descriptions import (
+    DESCRIPTION_FALLBACK,
+    display_skill_description,
+    skill_description,
+)
 from .display import (
     RANK_TEXT,
     SUIT_LABELS,
@@ -1875,26 +1879,46 @@ def _yiyun_suppress_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return None
 
 
-def _zhengjun_badge(state: Any, seat: int) -> dict[str, Any] | None:
-    """皇甫嵩【整军】的「整肃-擂进」标签（huangfusong 票 03，用户 2026-12-02 点名）。
+def _zhengsu_badge_for(effect_id: str) -> Callable[[Any, int], dict[str, Any] | None]:
+    """整肃的「整肃-<名>」标签构造器（按**效果定义 id** 闭包；zhujun 票 02 §2.5）。
 
-    标签文本 = ``整肃-<任务名>``；``description`` 是该任务的**规则效果**（tips 的对应那一句，
-    括号里的用户说明不上界面）。任务不在（没发动 / 已结算 / 回合末清掉）⇒ 不画。
+    任务的载体从"座位上的两个字段"换成了**标记**：一位**授予者**一条效果定义
+    （``hero.huangfusong.zhengjun_mark`` / ``hero.zhujun.houfeng_mark``），故构造器按
+    ``Marker.effect`` 找该座位上那一枚——一枚整肃一枚标签，两枚就是两条 chip（用户：
+    「武将牌上也是有两个整肃组件」），授予者身上没有（标记不在它的座位上）。
+
+    标签文本 = ``Marker.name``（``整肃-<任务名>``）；``description`` = 该任务的规则效果
+    （``Marker.description``，也就是 ``ZHENGSU_DESCRIPTIONS`` 那一句；括号里的用户说明不
+    上界面）。任务不在（没发动 / 已结算 / 回合末清掉）⇒ 不画。
 
     可见性 = **公开**：整肃是"派发的任务"，桌上看得见；载荷只带 ``label`` 与纯文本
-    ``description``，不带牌面、不进记录流。
-    """
-    player = state.player(seat)
-    kind = getattr(player, "zhengsu_kind", None)
-    if kind is None:
-        return None
-    from sgs.skills.zhengsu import ZHENGSU_DESCRIPTIONS, ZHENGSU_LABELS
+    ``description``，不带牌面、不进记录流。**进度不上界面**（``Marker.payload`` 不进这里）。
 
-    return {
-        "tag": "zhengsu",
-        "label": ZHENGSU_LABELS.get(kind, "整肃"),
-        "description": ZHENGSU_DESCRIPTIONS.get(kind, ""),
-    }
+    这道 ``SELF`` 实例闸读的是**效果定义**的 id（``resolve_instances`` 给标记实例的
+    ``skill_id`` 就是它）⇒ "技能失效 ⇒ 标签不画"对标记同样成立，且"标记被清 ⇒ 实例不在
+    ⇒ 不画"是结构事实。
+    """
+
+    def builder(state: Any, seat: int) -> dict[str, Any] | None:
+        from sgs.skills.zhengsu import impossible
+
+        for marker in state.player(seat).markers:
+            if marker.effect != effect_id:
+                continue
+            if impossible(marker):
+                # 用户 2026-12-02 第 2 窗：「标签还应该在使用牌后判定消失」——这一项**已经
+                # 不可能成功**时当场不画（变阵用了第二种花色 / 擂进点数链断了 / 鸣止出现
+                # 重复花色），不等回合末。判据只读标记的 payload，故它在每一次使用 / 弃置
+                # 之后的投影里现算。
+                return None
+            return {
+                "tag": "zhengsu",
+                "label": marker.name,
+                "description": marker.description or "",
+            }
+        return None
+
+    return builder
 
 
 BADGE_PROVIDERS: Mapping[
@@ -1902,8 +1926,15 @@ BADGE_PROVIDERS: Mapping[
 ] = MappingProxyType(
     {
         # 标准 / 界【裸衣】两版是**同一种事实的两种字段**（作用域不同）⇒ 同一个构造器。
-        # huangfusong 票 03：皇甫嵩【整军】的「整肃-擂进」标签（用户 2026-12-02 第 2 条）。
-        "hero.huangfusong.zhengjun": ((BadgeScope.SELF, _zhengjun_badge),),
+        # huangfusong 票 03 / zhujun 票 02：整肃的「整肃-<名>」标签。键 = **标记自身效果**
+        # 的定义 id（不是授予技能）：标签画在**标记持有者**的座位上，一枚整肃一条 chip；
+        # 授予者身上没有（整军 = 皇甫嵩给自己、厚俸 = 朱儁给皇甫嵩）。
+        "hero.huangfusong.zhengjun_mark": (
+            (BadgeScope.SELF, _zhengsu_badge_for("hero.huangfusong.zhengjun_mark")),
+        ),
+        "hero.zhujun.houfeng_mark": (
+            (BadgeScope.SELF, _zhengsu_badge_for("hero.zhujun.houfeng_mark")),
+        ),
         "hero.xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         "hero.jie_xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         # 【勤政】恒显（含 X = 0）：读整局张数，没有"值不存在"的形态。
@@ -2588,8 +2619,16 @@ def _skill_display_name(state: Any, skill_id: str) -> str | None:
         return None
 
     name = lookup(short)
-    if name is None and short.endswith("_mark"):
-        name = lookup(short[: -len("_mark")])
+    if name is None:
+        # **合成定义**的后缀表（zhujun 票 03 §6.1）：标记自身效果按 ``_mark``、界徐盛
+        # 【破军】的归还段按 ``_return`` 回查来源技能的中文名（用户 2026-12-02 报障：
+        # 同一时机面上原先印出整串 ``hero.xusheng_mobile.pojun_return``）。判据仍是"去掉
+        # 后缀后能查到该武将的一条技能"，不按前缀特判。
+        for suffix in ("_mark", "_return"):
+            if short.endswith(suffix):
+                name = lookup(short[: -len(suffix)])
+                if name is not None:
+                    break
     if name is not None:
         return name
     # M8 票 07 / 13：非武将技能（6 条遗物）走显示短名表；`CATALOG` 的 `requirement` 那句
@@ -3196,6 +3235,69 @@ def _own_hand_face(query: Query) -> bool:
         if int(ref.seat) != actor or ref.zone is not Zone.HAND:
             return False
     return True
+
+
+def _activation_face_names(
+    session: Any, query: Query
+) -> dict[str, dict[str, Any]] | None:
+    """「选一条发动」那一面**每一行的中文名 + 描述**（zhujun 票 05）。
+
+    这一面的行来自 ``legal_actions`` 里的 ``ActivateSkill``，而候选的 id **不一定**是武将
+    面上的技能：标记自身效果（``*_mark``）与合成段（破军归还的 ``*_return``）都不在
+    ``build_skills`` 的清单里——那边刻意跳过 ``MARKER`` / ``CARD_TAG`` 载体的实例，免得长出
+    一个点不动的幻影技能按钮（lei-shenganning 票 01）。于是界面只能退回 skill id 原文
+    （用户 2026-12-02 实机报障：整军 / 厚俸 / 破军那几行全是英文）。
+
+    名字走**同一份** :func:`_skill_display_name`（详情页 / 舞台题名 / 标签同一源），描述取
+    ``descriptions.json`` 的原文（缺省不带）。只在**多候选面**下发（单候选面走直提态，
+    读的是 ``view.skills`` 与 ``skillActionName``）⇒ 既有载荷不多一个键。
+
+    不含任何隐藏事实：技能 id 本来就在同一份 ``legal_actions`` 里，名字与描述是公开文案。
+    """
+    if str(getattr(query, "kind", "")) != "SKILL_ACTIVATION":
+        return None
+    ids = [
+        str(action.skill_id)
+        for action in query.legal_actions
+        if str(getattr(action, "kind", "")) == "ActivateSkill"
+    ]
+    if len(ids) < 2:
+        return None
+    state = session.engine.state if isinstance(session, Session) else None
+    if state is None:
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for skill_id in dict.fromkeys(ids):
+        name = _skill_display_name(state, skill_id)
+        if not name:
+            continue
+        description = skill_description(skill_id)
+        if description == DESCRIPTION_FALLBACK:
+            description = None
+        out[skill_id] = {"name": name, "description": description}
+    return out or None
+
+
+def _option_descriptions_of(query: Query) -> Mapping[str, str] | None:
+    """这一问**声明的选项解释**（``SkillDef.option_descriptions``）；用不上 ⇒ ``None``。
+
+    只认 ``SELECT_OPTION``：键 = 询问自带的 ``skill_id``（流水线步骤形如
+    ``zhengjun:choice``），按 :func:`_definition_of` 的短 id 反查拿到定义；**当且仅当**
+    本次 ``query.options`` 里至少一项在这张表里才返回（否则返回 ``None``，载荷不加键）。
+    """
+    if str(getattr(query, "kind", "")) != "SELECT_OPTION":
+        return None
+    raw = getattr(query, "skill_id", None)
+    if not raw:
+        return None
+    definition = _definition_of(None, str(raw))
+    table = getattr(definition, "option_descriptions", None)
+    if not table:
+        return None
+    options = getattr(query, "options", ()) or ()
+    if not any(isinstance(option, str) and option in table for option in options):
+        return None
+    return table
 
 
 def query_context(engine: Any, query: Query | None) -> dict[str, Any] | None:
@@ -4351,12 +4453,24 @@ def pending_payload(
     shown_hero = getattr(query, "hero_card", None)
     if shown_hero is not None:
         payload["hero_card"] = hero_card_display(hero_tables, shown_hero)
+    # zhujun 票 03：技能声明了 ``option_descriptions`` 的选项步 ⇒ 每行带**规则解释**（整肃
+    # 三选一）。判据是"本次 ``query.options`` 里至少一项在**这张表**里"，故非整肃的选项步
+    # （【义起】的类型三选一、【蛊惑】的牌名）载荷逐字节不变。
+    described = _option_descriptions_of(query)
     if str(query.kind) == "SELECT_OPTION" and (
         shown_hero is not None
         or getattr(query, "disabled", ())
         or getattr(query, "option_texts", None)
+        or bool(described)
     ):
-        payload["option_details"] = option_details(query, heroes=hero_tables)
+        payload["option_details"] = option_details(
+            query, heroes=hero_tables, descriptions=described or None
+        )
+    # 「选一条发动」那一面：候选的中文名（标记自身效果 / 合成段不在 `view.skills` 里）。
+    # 键的缺席保证：单候选面（直提态）与其它询问的载荷一个字节都不变。
+    face_names = _activation_face_names(session, query)
+    if face_names:
+        payload["activation_names"] = face_names
     # 技能外观组件（shan-baozuoci 票 05）：**自见载荷**。数据由技能自己写进状态
     # （化身库 = `Player.avatar_cards`），组件只负责显示；判据读**声明**
     # （`query.skill_id` → `SkillDef.appearance`），不按技能 id / 选项值猜。

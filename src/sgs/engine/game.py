@@ -5876,6 +5876,32 @@ class Engine:
         """
         return any(frame.kind is FrameKind.NEAR_DEATH for frame in self.stack.frames)
 
+    def near_death_active_for(self, seat: int) -> bool:
+        """``seat`` 此刻是不是**正处在一幕还没收口的濒死结算里**（zhujun 票 04 的护栏）。
+
+        判据 = 栈上有一帧 ``NEAR_DEATH``、它的 ``target`` 是 ``seat``、且**还没进到**
+        ``near_death_after``（``settled`` 位）。与 :meth:`near_death_in_flight` 的差别是
+        按座位收窄 + 认"这一幕是否已经收口"：后者回答"场上有没有濒死流程"（司敌的判据），
+        这里回答"这一位**这一次**濒死结算还能不能重开"。
+
+        用户 2026-12-02 签的改进条例（**明确偏离官方移动版**，见
+        `.scratch/shiji-yan-zhujun/issues/04-jujiang-timing.md`）：官方在濒死中再受伤会
+        **重复派发**「进入濒死状态」的一系列时点（B 站"濒死嵌套无限绝境再现江湖"），我们
+        改成"进行中的那一幕不重开、体力继续扣减、由同一幕收口"；濒死帧一进
+        ``near_death_after`` 就置帧私有 ``settled=True``，此后再受伤照常开**新的**濒死
+        （拒降把救回的人再打回 0 属于这一档）。
+
+        纯新增读取口：没有整肃 / 拒降的对局里，``settled`` 只在
+        :func:`~sgs.engine.steps.near_death_after` 写、本条只在
+        :func:`~sgs.engine.steps.life_decrease_trigger_near_death` 读。
+        """
+        return any(
+            frame.kind is FrameKind.NEAR_DEATH
+            and int(frame.data.get("target", -1)) == int(seat)
+            and not frame.data.get("settled")
+            for frame in self.stack.frames
+        )
+
     def bar_dingpin_target(self, seat: int, target: int) -> bool:
         """把 ``target`` 记进"本回合不能再对其发动【定品】"的禁令（【定品】黑色判定分支）。
 
@@ -6148,6 +6174,7 @@ class Engine:
         max_count: int | None = None,
         effect: str | None = None,
         description: str | None = None,
+        payload: int = 0,
     ) -> bool:
         """给 ``seat`` 加一枚/几枚标记（票 06 的唯一写入口）。
 
@@ -6160,6 +6187,11 @@ class Engine:
         :func:`~sgs.skills.resolve_instances` 会以 ``MARKER`` 载体产出实例（不受技能失效
         影响）。**寿命没有开关**（shan-baozuoci 票 01）：来源失去产生它的技能 / 来源阵亡 /
         目标阵亡三档一律清（2018 官方口径），见 :class:`~sgs.state.Marker`。
+
+        ``payload``（zhujun 票 02）：这枚标记自己的**进度初值**（整肃的位段，布局只在
+        :mod:`sgs.skills.zhengsu` 里解释）。只在**新建**那一支写；同键合并那一支不动它
+        ——进度是"这一枚标记进行到哪一步"，与"有几枚"是两件事。它不发 delta、不进展示
+        载荷（:class:`~sgs.state.Marker.payload` 的说明）。
         """
         if not self.state.player(seat).alive:
             # 授予口：已阵亡者不收标记（dead-actor-in-flight 票 01）；清标记走 remove_marker。
@@ -6193,6 +6225,7 @@ class Engine:
             max_count=max_count,
             effect=effect,
             description=description,
+            payload=int(payload),
         )
         player.markers = (*player.markers, marker)
         self._emit_marker_change(frame, seat, marker)
@@ -7057,11 +7090,15 @@ class Engine:
         )
 
     def _note_zhengsu_use(self, seat: int, card: Any) -> None:
-        """整肃（擂进 / 变阵）记一次使用：**只有自己的出牌阶段**里的使用才算（票 03）。"""
+        """整肃（擂进 / 变阵）记一次使用：**只有自己的出牌阶段**里的使用才算（票 02）。
+
+        判据从"座位上有任务字段"改成"座位上有整肃标记"（zhujun 票 02 起任务住
+        :class:`~sgs.state.Marker`）；没有任何整肃标记时零动作。
+        """
         from sgs.skills import zhengsu_note_use
 
         player = self.state.player(seat)
-        if player.zhengsu_kind is None:
+        if not player.markers:
             return
         if self.state.phase is not Phase.PLAY or self.state.turn_seat != seat:
             return
@@ -7077,7 +7114,7 @@ class Engine:
         if self.state.phase is not Phase.DISCARD or self.state.turn_seat != seat:
             return
         player = self.state.player(seat)
-        if player.zhengsu_kind is None:
+        if not player.markers:
             return
         zhengsu_note_discard(player, cards)
 
@@ -7092,11 +7129,20 @@ class Engine:
         （:meth:`_turn_after_end`），故"本回合"的作用域不跨回合。
         """
         for player in self.state.players:
-            # huangfusong 票 03：整肃是**回合任务**，回合末一律清掉（不论结算过没有）。
-            if player.zhengsu_kind is not None:
-                from sgs.skills import zhengsu_clear
+            # huangfusong 票 03 / zhujun 票 02：整肃是**回合任务**，回合末一律清掉（不论
+            # 结算过没有）。任务本体是一枚标记 ⇒ 逐枚移去（失败的 / 没结算到的那一枚也在
+            # 这里清）；本方法没有承载帧，故与其它回合末 delta 一样按 ``frame_id=0`` 落。
+            if player.markers:
+                from sgs.skills import zhengsu_markers
 
-                zhengsu_clear(player)
+                for marker in zhengsu_markers(player):
+                    self.remove_marker(
+                        None,
+                        player.seat,
+                        name=marker.name,
+                        source_seat=marker.source_seat,
+                        source_skill_id=marker.source_skill_id,
+                    )
             for record in tuple(player.suppressed_skills):
                 if record.scope not in (
                     SkillSuppressionScope.TURN,

@@ -4194,3 +4194,238 @@ def test_chuli_ai_is_not_asked_again_after_the_owner_dies_mid_effect() -> None:
     )
     assert target_hand[0] in engine.state.player(0).hand, "座位的牌没有被【除疠】弃掉"
     assert target_hand[1] in engine.state.player(3).hand
+
+
+# ---------------------------------------------------------------------------
+# 始计篇-严包·朱儁（zhujun 票 01）：想输的拼点 / 三选一整肃 / 拒降补刀
+# ---------------------------------------------------------------------------
+
+YANJIE = "hero.zhujun.yanjie"
+JUJIANG = "hero.zhujun.jujiang"
+HOUFENG = "hero.zhujun.houfeng"
+
+
+def _yanjie_pindian_query() -> SelectCards:
+    """走到【佯解】的拼点选牌步（朱儁自己那一问）。
+
+    四座（身份局没有 3 人档），朱儁坐 0 号位、手里两张**点数一高一低**的牌；拼点对象坐
+    1 号位。牌堆去掉用到的牌，脚本玩家把出牌阶段交给【佯解】、其余一律放弃。
+    """
+
+    ranks = sorted(
+        (
+            (card.rank, card_id)
+            for card_id, card in enumerate(PACK.deck.cards)
+            if card.rank is not None and card.type != "peach"
+        )
+    )
+    low_rank, low = ranks[0]
+    high_rank, high = ranks[-1]
+    others = ranks[len(ranks) // 2][1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4, hand=(low, high), hero="zhujun"),
+            SeatSpec(hp=4, hand=(others,)),
+            SeatSpec(hp=4),
+            SeatSpec(hp=4),
+        ],
+        deck=deck_excluding(PACK, low, high, others),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=5)
+
+    class _Actor:
+        """出牌阶段点【佯解】，其余一律放弃（选牌步留给下面直接问 AI）。"""
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE":
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == YANJIE:
+                        return action
+                return find_action(query, lambda action: isinstance(action, EndPhase))
+            if query.kind == "SELECT_OPTION":
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption):
+                        return action
+            return find_action(query, Pass) or query.legal_actions[0]
+
+    actor = _Actor()
+    players = [actor, PassPlayer(), PassPlayer(), PassPlayer()]
+    for _ in range(4_000):
+        query = engine.pending
+        if (
+            query is not None
+            and query.kind == "SELECT_CARDS"
+            and query.skill_id == YANJIE
+            and query.actor == 0
+        ):
+            return query
+        if engine.pending is None:
+            engine._step()
+            if engine.finished:
+                break
+            continue
+        engine.submit(players[query.actor].respond(query))
+    raise AssertionError("步数上限内没有到【佯解】的拼点选牌询问")
+
+
+def test_yanjie_ai_picks_the_low_card_because_the_skill_wants_to_lose():
+    """【佯解】的拼点是**想输**的拼点：AI 按最小点数挑牌（`_PINDIAN_LOSE_SKILLS`）。
+
+    语义反转的另一头（`docs/agents/ai-adaptation.md` §1 第 2 条）：普通拼点（【天义】/
+    【驱虎】）教 AI 挑大牌，这一条必须反过来——挑大牌会把整条技能打成空。断言分两层：
+    分数级（小点数的候选严格更高）+ 动作级（AI 真的选它）。
+    """
+    query = _yanjie_pindian_query()
+    picks = [action for action in query.legal_actions if isinstance(action, SelectCards)]
+    assert len(picks) >= 2, f"至少两个候选：{picks!r}"
+    low_pick = min(picks, key=lambda action: query.slots[action.picks[0]].card.rank)
+    high_pick = max(picks, key=lambda action: query.slots[action.picks[0]].card.rank)
+    assert query.slots[low_pick.picks[0]].card.rank < query.slots[high_pick.picks[0]].card.rank
+
+    score = heuristic_scoring._score_select_cards
+    assert score(query, low_pick) > score(query, high_pick), (
+        "想输的拼点必须按**最小**点数估（挑大牌 = 白放弃整条技能）"
+    )
+
+    action = HeuristicPlayer(ai_stream(5, 0)).respond(query)
+    assert action == low_pick, f"AI 该挑点数最小的那张，实得 {action!r}"
+
+
+def _skill_activation_query(skill_id: str) -> SkillActivationQuery:
+    """造一局走到 ``skill_id`` 的「是否发动」询问（应答者 = 座位 0）。
+
+    【厚俸】在**别人**的出牌阶段开始（座位 1 = 朱儁）；【拒降】在有人脱离濒死之后
+    （座位 0 = 朱儁、座位 1 = 被补刀的人）。两条都不依赖具体牌面。
+    """
+    if skill_id == JUJIANG:
+        slash = cards_of_type(PACK, "slash")[0]
+        peaches = cards_of_type(PACK, "peach")
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hp=4, hand=(slash,), hero="zhujun"),
+                SeatSpec(hp=1, hand=tuple(peaches[:2])),
+            ],
+            deck=deck_excluding(PACK, slash, *peaches[:2]),
+            turn_seat=0,
+            rule_config=RuleConfig(player_count=2, first_seat=0),
+        )
+        engine = Engine.from_state(state, seed=3)
+
+        class _Zhu:
+            """座位 0：先砍一刀；被问【拒降】时**把询问交出来**（本用例只取那一问）。"""
+
+            def __init__(self) -> None:
+                self.hit = False
+                self.captured = None
+
+            def respond(self, query):
+                if query.kind == "PLAY_PHASE" and not self.hit:
+                    for action in query.legal_actions:
+                        if isinstance(action, UseCard) and action.card.type == "slash":
+                            self.hit = True
+                            return action
+                if query.kind == "SKILL_ACTIVATION" and query.skill_id == JUJIANG:
+                    self.captured = query
+                    raise _Captured(query)
+                return _decline_or_end(query)
+
+        class _Peach:
+            """座位 1：第一次被问【桃】就自救，之后放弃。"""
+
+            def __init__(self) -> None:
+                self.left = 1
+
+            def respond(self, query):
+                if query.kind == "PEACH" and self.left > 0:
+                    for action in query.legal_actions:
+                        if isinstance(action, UseCard) and action.card.type == "peach":
+                            self.left -= 1
+                            return action
+                return _decline_or_end(query)
+
+        players = [_Zhu(), _Peach()]
+        try:
+            for _ in range(4_000):
+                if engine.pending is None:
+                    engine._step()
+                    if engine.finished:
+                        break
+                    continue
+                engine.submit(players[engine.pending.actor].respond(engine.pending))
+        except _Captured as captured:
+            return captured.query
+        raise AssertionError("步数上限内没有到【拒降】的询问")
+
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4),
+            SeatSpec(hp=4, hero="zhujun"),
+        ],
+        deck=tuple(range(6, 30)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=3)
+    holder: list[SkillActivationQuery] = []
+
+    class _First:
+        def respond(self, query):
+            if query.kind == "SKILL_ACTIVATION" and query.skill_id == skill_id:
+                holder.append(query)
+                raise _Captured(query)
+            return _decline_or_end(query)
+
+    players = [PassPlayer(), _First()]
+    try:
+        for _ in range(2_000):
+            if engine.pending is None:
+                engine._step()
+                if engine.finished:
+                    break
+                continue
+            engine.submit(players[engine.pending.actor].respond(engine.pending))
+    except _Captured as captured:
+        return captured.query
+    raise AssertionError(f"步数上限内没有到 {skill_id} 的询问")
+
+
+def _decline_or_end(query):
+    """能结束阶段就结束阶段、能放弃就放弃，否则取第一个候选。"""
+    for action in query.legal_actions:
+        if isinstance(action, EndPhase):
+            return action
+    for action in query.legal_actions:
+        if isinstance(action, Pass):
+            return action
+    return query.legal_actions[0]
+
+
+class _Captured(Exception):
+    """把已经构造好的真实询问**原样带出来**（只停住引擎，不改任何状态）。"""
+
+    def __init__(self, query) -> None:
+        super().__init__("captured")
+        self.query = query
+
+
+def test_houfeng_ai_activates_and_asks_for_a_zheng_su_kind():
+    """【厚俸】无代价、两份奖励 ⇒ 常量正分：AI 一定发动；三选一按 `_OPTION_VALUES` 挑。"""
+    query = _skill_activation_query(HOUFENG)
+    action = HeuristicPlayer(ai_stream(3, 1)).respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == HOUFENG, (
+        f"【厚俸】无代价，AI 该发动（实得 {action!r}）"
+    )
+
+
+def test_jujiang_ai_activates_on_a_rescued_character():
+    """【拒降】限定技、无代价 ⇒ 常量正分：AI 会补刀（整局一次，不值得留）。"""
+    query = _skill_activation_query(JUJIANG)
+    action = HeuristicPlayer(ai_stream(3, 0)).respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == JUJIANG, (
+        f"【拒降】无代价，AI 该发动（实得 {action!r}）"
+    )

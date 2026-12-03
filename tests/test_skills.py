@@ -2005,6 +2005,11 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         "hero.xusheng_mobile.pojun_return",
         # 票 03：界徐盛【破军】的归还段（同一套「当前回合结束时还给目标」）。
         "hero.jie_xusheng_mobile.pojun_return",
+        # zhujun 票 02：整肃的两条**标记自身效果**（奖励段 + 座位标签）——
+        # 界面归属：标签画在**标记持有者**身上（`BADGE_PROVIDERS` 按效果 id 登记），
+        # 奖励段与该座位的武将技能段同档（`dispatch_tier=HERO`）由玩家选先后。
+        "hero.huangfusong.zhengjun_mark",
+        "hero.zhujun.houfeng_mark",
     }, (
         "标记自身效果的定义（「营」/【破军】的归还段）；新增一条要同时想清楚它在界面上的归属"
     )

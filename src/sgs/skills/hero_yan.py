@@ -1,14 +1,20 @@
-"""始计篇-严包·皇甫嵩（huangfusong 票 01）：讨乱 / 势击 / 整军。
+"""始计篇-严包：皇甫嵩（讨乱 / 势击 / 整军）+ 朱儁（拒降 / 厚俸）。
 
-用户 2026-12-02 的裁定见 `.scratch/shiji-yan-huangfusong/`：``spec.md``（来源与逐字文本）、
-``issues/01-huangfusong.md``（六问与询问剧本）、``issues/02-zhongzhi-panding.md``（终止判定）、
-``issues/03-zhengsu.md``（整肃机制与组件）。
+用户 2026-12-02 的裁定见 `.scratch/shiji-yan-huangfusong/`（皇甫嵩，``spec.md`` / ``issues/01``
+/ ``issues/02-zhongzhi-panding.md`` / ``issues/03-zhengsu.md``）与
+`.scratch/shiji-yan-zhujun/`（朱儁，``spec.md`` / ``issues/01``–``04``）。
 
-本模块只放**这三条技能**；两个新机制的引擎面在别处：
+本模块只放**武将技能**；新机制的引擎面在别处：
 
 - **终止判定** = ``src/sgs/timing/enum.py`` 的 ``JUDGE_CARD_EFFECT`` +
-  ``steps.judge_effective`` + ``Engine.terminate_judgment``（票 02）；
-- **整肃** = ``src/sgs/skills/zhengsu.py``（票 03）。
+  ``steps.judge_effective`` + ``Engine.terminate_judgment``（huangfusong 票 02）；
+- **整肃** = ``src/sgs/skills/zhengsu.py``（huangfusong 票 03；zhujun 票 02 起 = 座位标记 +
+  两条标记自身效果，本模块的整军 / 厚俸只负责**授予**）；
+- **濒死嵌套护栏** = ``Engine.near_death_active_for`` + ``steps.near_death_after`` 的
+  ``settled`` / 死亡闸（zhujun 票 04）。
+
+【佯解】不在这里：它是 A 族主动技，声明与回调必须住 :mod:`sgs.skills.active`
+（``ACTIVATIONS`` 的闭集），与【驱虎】同处一行。
 """
 
 from __future__ import annotations
@@ -16,31 +22,46 @@ from __future__ import annotations
 from typing import Any
 
 from sgs.data import Color, SkillType, Suit, color_of_suit, hero_skill_id
-from sgs.effects import CarrierKind, DamageNature, locate
-from sgs.state import MoveReason, Zone, ZoneRef
+from sgs.effects import (
+    CarrierKind,
+    DamageNature,
+    locate,
+    targets_within_attack_range,
+)
+from sgs.state import FrameKind, MoveReason, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
     MATCH_OWNER_KEY,
-    BadgeKind,
     ActivationPlan,
     Hook,
     SkillDef,
     mark_skill_used_this_turn,
+    mark_round_skill_used,
+    round_skill_uses,
     skill_used_this_turn,
 )
 from .flow import FlowAnswers, PickOption, SkillFlow
 from .zhengsu import (
+    HOUFENG,
+    HOUFENG_FLOW,
+    HOUFENG_REQUIREMENT,
+    ZHENGJUN,
     ZHENGJUN_FLOW,
     ZHENGJUN_REQUIREMENT,
-    ZHENGJUN_REWARD_FLOW,
+    ZHENGSU_DESCRIPTIONS,
+    _CHOICE_WORDING,
     _zhengjun_condition,
-    _zhengjun_reward_condition,
+    available_kinds,
 )
 from .virtual import pure_virtual_card
 
 __all__ = [
     "HUANGFUSONG",
+    "HOUFENG",
+    "HOUFENG_FLOW",
+    "JUJIANG",
+    "JUJIANG_FLOW",
     "SHIJI",
     "SHIJI_FLOW",
     "ZHENGJUN",
@@ -48,16 +69,22 @@ __all__ = [
     "TAOLUAN_FLOW",
     "TAOLUAN_GAIN",
     "TAOLUAN_SLASH",
+    "ZHUJUN",
     "huangfusong_activation_plans",
     "huangfusong_skill_definitions",
+    "zhujun_activation_plans",
+    "zhujun_skill_definitions",
 ]
 
 HUANGFUSONG = "huangfusong"
 """武将 id（数据面 ``heroes.shiji_yan.json`` 的条目）。"""
 
+ZHUJUN = "zhujun"
+"""朱儁的武将 id（同一份数据文件的第二个条目；zhujun 票 01）。"""
+
 TAOLUAN = hero_skill_id(HUANGFUSONG, "taoluan")
 SHIJI = hero_skill_id(HUANGFUSONG, "shiji")
-ZHENGJUN = hero_skill_id(HUANGFUSONG, "zhengjun")
+JUJIANG = hero_skill_id(ZHUJUN, "jujiang")
 TAOLUAN_GAIN = "taoluan:gain"
 TAOLUAN_SLASH = "taoluan:slash"
 """二选一的选项 id（选项文本在 ``SkillDef.step_requirements`` 与 `options.js` 里）。"""
@@ -282,6 +309,106 @@ SHIJI_FLOW = SkillFlow(name="shiji", steps=(), effect=lambda host, frame, answer
 
 
 # ---------------------------------------------------------------------------
+# 朱儁·拒降：其他角色脱离濒死状态时（NEAR_DEATH_AFTER + 存活）——造成 1 点伤害
+#
+#     拒降　限定技，当其他角色脱离濒死状态时，你可以对其造成1点伤害。
+#
+# 「脱离濒死状态时」不是一个官方时机（zhujun 票 04 的一手查证：2018 规则集第四章 N 的濒死
+# 事件只有 进入时 / 进入后 / 处于时 / **濒死结算结束后** 四个，没有「脱离时」）⇒ 映射到既有
+# `Timing.NEAR_DEATH_AFTER` + `hp > 0` 的存活条件（**用户 2026-12-02 选读法 A**），不新增
+# 枚举位。**只看 `alive` 是错的**：没救回的角色在这一步 `alive` 仍为真（`enter_death` 在
+# 派发**之后**才落 `alive=False`），只有 `hp > 0` 才是"真的脱离"。
+#
+# 同票还落了两道护栏（用户签：**明确偏离官方移动版**的改进）：濒死中再受伤不重开新的一幕
+# （`life_decrease_trigger_near_death` 读 `Engine.near_death_active_for`）、死亡入口加
+# 「目标仍活着」的闸（`steps.near_death_after`）——拒降把刚救回的人再打回 0 时，同一个死者
+# 因此只进一次 DEATH 帧。
+# ---------------------------------------------------------------------------
+
+_JUJIANG_REQUIREMENT = "限定技，当其他角色脱离濒死状态时，你可以对其造成 1 点伤害。"
+
+
+def _jujiang_condition(host: Any, frame: Any) -> bool:
+    """别的角色 ∧ 真的脱离（``hp > 0``；未救回时 ``alive`` 仍为真，不能只看它）。
+
+    「其他角色」是关于**别人**的条件（与【行殇】/【送丧】同一类），故换一个持有者也照样
+    成立——它不自校持有者，只自校"不是自己"（`tests/test_hero_catalog.py` 的豁免表登记）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    target = frame.data.get("target")
+    if owner is None or target is None:
+        return False
+    if int(target) == int(owner):
+        return False
+    player = host.state.player(int(target))
+    return bool(player.alive) and player.hp > 0
+
+
+def _jujiang(host: Any, frame: Any) -> Any:
+    """对其造成 1 点伤害（来源 = 朱儁、无渠道牌、无属性）——照 ``_quhu_burn`` 的帧形状。"""
+    owner = int(frame.data["skill_owner"])
+    target = int(frame.data["target"])
+    if not host.state.player(target).alive:
+        return None
+    host.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": owner,
+            "targets": (target,),
+            "card": None,
+            "channel": None,
+            "use_timing": frame.data.get("use_timing"),
+            "target": target,
+            "nature": None,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    return None
+
+
+JUJIANG_FLOW = SkillFlow(
+    name="jujiang", steps=(), effect=lambda host, frame, answers: _jujiang(host, frame)
+)
+"""【拒降】的零步流水线：唯一的"是否发动"由钩子问，效果是一个 DAMAGE 帧。"""
+
+
+# ---------------------------------------------------------------------------
+# 朱儁·厚俸：一名角色的出牌阶段开始时（其在我攻击范围内）——令其选一项整肃
+#
+#     厚俸　每轮限一次，一名角色的出牌阶段开始时，若其在你攻击范围内，你可以令其选择一项
+#           "整肃"，然后本回合的弃牌阶段结束后，若"整肃"未失败，你与其均获得"整肃"奖励。
+#
+# 三条用户裁定（2026-12-02）：① 受赠者是**别的**角色、且必须**在朱儁攻击范围内**（官方
+# 2018 第三章「角色不在自己的攻击范围内」⇒ 不含自己）；② **选整肃的人是朱儁**（应答者 =
+# 授予者，流水线步骤的 `actor` 取缺省 ⇒ owner）；③ 「每轮限一次」= **发动即计数**
+# （`mark_round_skill_used` 在挂标记时落，不等整肃成功）。
+#
+# 结算 = 标记自身效果 `hero.zhujun.houfeng_mark`（与整军的奖励段同座位同时机同档 ⇒ 两条都
+# 成功时由玩家选先后）。
+# ---------------------------------------------------------------------------
+
+def _houfeng_condition(host: Any, frame: Any) -> bool:
+    """轮到的**不是**自己 ∧ 其在你攻击范围内 ∧ 本轮还没发动过 ∧ 其还有能选的整肃项。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    turn = host.state.turn_seat
+    if turn is None or int(turn) == owner:
+        return False
+    target = host.state.player(int(turn))
+    if not target.alive:
+        return False
+    if round_skill_uses(host.state, owner, HOUFENG) >= 1:
+        return False
+    if int(turn) not in targets_within_attack_range(host.state, owner):
+        return False
+    return bool(available_kinds(target))
+
+
+# ---------------------------------------------------------------------------
 # 技能声明
 # ---------------------------------------------------------------------------
 
@@ -307,31 +434,28 @@ def huangfusong_skill_definitions() -> tuple[SkillDef, ...]:
                 )
             },
         ),
+        # 【整军】（huangfusong 票 03；zhujun 票 02 改成"授予一枚标记"）：
+        # **只留出牌阶段开始的选项步**——奖励段已挪到标记自身效果
+        # `hero.huangfusong.zhengjun_mark`（同一座位同时机同档 ⇒ 与厚俸合成"先结哪一条"的
+        # 面）；组件（`BadgeKind.ZHENGSU`）也随之声明在**效果定义**上，因为标签画在标记
+        # 持有者的座位上（授予者身上没有）。
         SkillDef(
             skill_id=ZHENGJUN,
             locked=False,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,
-            badge=BadgeKind.ZHENGSU,
             hooks=(
                 Hook(
                     Timing.PHASE_PLAY_START,
                     flow=ZHENGJUN_FLOW,
                     condition=_zhengjun_condition,
                 ),
-                # 自己的奖励是**强制**的（牌面「你获得」没有「可以」）⇒ forced：不问"是否发动"，
-                # 结算段里的两问才是询问（奖励二选一 / 是否给别人）。
-                Hook(
-                    Timing.PHASE_DISCARD_END,
-                    flow=ZHENGJUN_REWARD_FLOW,
-                    condition=_zhengjun_reward_condition,
-                    forced=True,
-                ),
             ),
             requirement=ZHENGJUN_REQUIREMENT,
-            step_requirements={
-                "choice": "选择一项整肃：擂进 / 变阵 / 鸣止",
-            },
+            step_requirements={"choice": _CHOICE_WORDING},
+            # zhujun 票 03：三选一改成"带解释的弹窗"——每行的解释与座位标签的悬浮说明
+            # 是**同一份**数据（`ZHENGSU_DESCRIPTIONS`），不抄第二份。
+            option_descriptions=ZHENGSU_DESCRIPTIONS,
         ),
         SkillDef(
             skill_id=SHIJI,
@@ -347,3 +471,52 @@ def huangfusong_skill_definitions() -> tuple[SkillDef, ...]:
 def huangfusong_activation_plans() -> dict[str, Any]:
     """【讨乱】的发动形态：♠ ∧ 本回合未发动（花色 / 次数都在 ``available`` 上挡）。"""
     return {TAOLUAN: _taoluan_plan}
+
+
+def zhujun_skill_definitions() -> tuple[SkillDef, ...]:
+    """朱儁两条**钩子型**技能的声明（拒降 / 厚俸）。
+
+    【佯解】不在这里：它是 A 族主动技，声明住 :mod:`sgs.skills.active` 的 ``ACTIVATIONS``
+    （与【驱虎】同一行；A 族的候选挂点、流水线登记、预发动清单都只认那张闭集表）。
+    """
+    return (
+        SkillDef(
+            skill_id=JUJIANG,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.LIMITED,
+            hooks=(
+                Hook(
+                    Timing.NEAR_DEATH_AFTER,
+                    condition=_jujiang_condition,
+                    flow=JUJIANG_FLOW,
+                ),
+            ),
+            requirement=_JUJIANG_REQUIREMENT,
+        ),
+        # 【厚俸】（zhujun 票 01 §3）：出牌阶段开始的**选项步**（应答者 = 朱儁）+ 标记自身
+        # 效果的奖励段。`per_round_limit=True` 让轮次变化进记录流（`round_limit_present`
+        # 的唯一判据），次数本身由 `_houfeng_condition` 读、`_houfeng_effect` 落。
+        SkillDef(
+            skill_id=HOUFENG,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            per_round_limit=True,
+            hooks=(
+                Hook(
+                    Timing.PHASE_PLAY_START,
+                    flow=HOUFENG_FLOW,
+                    condition=_houfeng_condition,
+                ),
+            ),
+            requirement=HOUFENG_REQUIREMENT,
+            step_requirements={"choice": _CHOICE_WORDING},
+            option_descriptions=ZHENGSU_DESCRIPTIONS,
+        ),
+    )
+
+
+def zhujun_activation_plans() -> dict[str, Any]:
+    """朱儁的发动形态表（今天为空：【佯解】的候选由 A 族自己的 offer 回调追加）。"""
+    return {}

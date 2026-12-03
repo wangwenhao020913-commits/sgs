@@ -12572,3 +12572,87 @@ def test_overlays_stay_click_through_and_below_the_modals() -> None:
     for selector in _BELOW_MODAL:
         z = _layer_z_index(selector)
         assert z < modal_z, f"{selector}（z{z}）必须让位给询问弹窗（z{modal_z}）"
+
+
+def test_the_described_choice_body_reuses_the_hero_card_rows() -> None:
+    """zhujun 票 03：**带解释的选项步**（整肃三选一）复用「展示武将牌」的行渲染。
+
+    判据（票面 §2.3 / §5 第二条）：
+
+    - 前端**唯一**判据 `isDescribedChoiceStep` 只读载荷形状（`SELECT_OPTION` ∧ 无
+      `option_seats` ∧ 无 `hero_card` ∧ `option_details` 至少一行有非空 `description`），
+      **不认技能 id / 选项值**；
+    - `stepDialogKind` 把它落到既有 `choice` 外壳（**不新增 kind**）；
+    - 正文用 `renderDescribedChoiceBody`，容器 `.hero-card` + 逐行 `heroCardRowNode`
+      ——与展示武将牌那一档同一套 DOM（不新增形状 / 不新增 CSS）；
+    - 行文本 `row.text || optionText(row.choice, pending)`：服务端把声明行的 `text` 留空，
+      中文名仍只住 `options.js:OPTION_LABELS`；
+    - 标题读 `pending.context.requirement`（服务端已下发"选择一项整肃"）。
+    """
+    modal = _strip_js_comments(_MODAL_JS.read_text(encoding="utf-8"))
+
+    predicate = _js_function(modal, "isDescribedChoiceStep")
+    assert 'pending.kind !== "SELECT_OPTION"' in predicate, predicate
+    assert "pending.option_seats" in predicate, (
+        f"座位选项面走牌桌点人，不进弹窗：{predicate}"
+    )
+    assert "pending.hero_card" in predicate, (
+        f"展示武将牌那一档归 isShowHeroCardStep（不抢）：{predicate}"
+    )
+    assert "pending.option_details" in predicate, predicate
+    assert "row.description" in predicate and "length > 0" in predicate, (
+        f"判据 = 至少一行有非空 description：{predicate}"
+    )
+    assert "skill_id" not in predicate, f"判据不认技能 id：{predicate}"
+
+    assert re.search(
+        r"isDescribedChoiceStep\(pending\)\) return DIALOG_KINDS\.choice", modal
+    ), "stepDialogKind 把它判成既有 choice 外壳（不新增 DIALOG_KINDS 成员）"
+
+    render = _js_function(modal, "renderDescribedChoiceBody")
+    assert '"hero-card"' in render, f"复用 .hero-card 容器：{render}"
+    assert "heroCardRowNode(pending, row)" in render, f"逐行复用武将牌的行渲染：{render}"
+    assert "pending.option_details" in render, render
+    assert '"hero-card-sub"' not in render, "这一步不展示第 k/m 张武将牌（没有副标题）"
+    assert "heroCardBlockNode" not in render, "这一步不展示武将块"
+    assert "放弃" not in render and "Pass" not in render, "正文不画「放弃」"
+
+    mode = _js_function(modal, "applyDialogContentMode")
+    assert re.search(
+        r"kind === DIALOG_KINDS\.choice && isDescribedChoiceStep\(pending\)", mode
+    ), f"applyDialogContentMode 必须为它加一条正文分支：{mode}"
+    assert "renderDescribedChoiceBody(pending)" in mode, mode
+
+    row = _js_function(modal, "heroCardRowNode")
+    assert "optionText(choice, pending)" in row, (
+        f"声明行 text 留空 ⇒ 回落到 OPTION_LABELS（中文名不住后端）：{row}"
+    )
+
+    title = _js_function(modal, "dialogTitleFor")
+    assert "pending.context" in title and "context.requirement" in title, (
+        f"标题读服务端下发的这一步文案：{title}"
+    )
+
+
+def test_the_activation_face_rows_prefer_the_server_side_activation_names() -> None:
+    """「选一条发动」那一面的行名读 `pending.activation_names`（zhujun 票 05 报障修复）。
+
+    候选 id 不一定是武将面上的技能（标记自身效果 `*_mark`、破军归还 `*_return`），它们不在
+    `view.skills` 里（服务端刻意不列标记载体）⇒ 服务端在同一份载荷里另发
+    `activation_names`（与详情页 / 舞台题名**同一份**展示名）。前端只读这一份，优先级 =
+    `activation_names` → `view.skills` → `skillActionName`（`action.skill_name` 那一档是旧
+    遗留的快照字段）→ skill id 原文。
+    """
+    pending_js = _strip_js_comments((STATIC_DIR / "pending.js").read_text(encoding="utf-8"))
+    render = _js_function(pending_js, "renderActivationFace")
+
+    assert "pending.activation_names" in render, (
+        f"行名必须优先读服务端下发的 activation_names：{render}"
+    )
+    assert "named.name" in render, render
+    assert "named.description" in render, (
+        f"行描述同样优先读它（缺省回落到 view.skills 的描述）：{render}"
+    )
+    # 回落链仍在（老载荷 / 合成载荷没有这个键时逐字节同前）。
+    assert "skills.find(" in render, render
+    assert "skillActionName(action)" in render, render

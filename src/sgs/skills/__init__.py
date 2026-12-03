@@ -734,16 +734,20 @@ def rejudge_card_zones(state: GameState, seat: int) -> tuple[Zone, ...]:
 
 
 # ---------------------------------------------------------------------------
-# 整肃的座位级读口（huangfusong 票 03）
+# 整肃的座位级读口（huangfusong 票 03；zhujun 票 02 起任务住**标记**）
 #
 # 引擎的两个记账点（``Engine.start_use`` / ``Engine.move_in_frame``）与回合末清理**只许
-# import 本包**（`tests/test_source_discipline.py` 的"引擎侧不深入 skills 子模块"）⇒ 这三个
+# import 本包**（`tests/test_source_discipline.py` 的"引擎侧不深入 skills 子模块"）⇒ 三个
 # 函数在这里转出，实现住 :mod:`sgs.skills.zhengsu`。
+#
+# 旧版转出的 ``clear_zhengsu(player)``（清两个座位字段）随字段一起删除：任务的寿命就是
+# 标记的寿命，回合末由 ``Engine._clear_turn_effects`` 逐枚 ``remove_marker`` 清（要读那一枚
+# 标记的 name / source_seat / source_skill_id）⇒ 转出的是**读口** :func:`zhengsu_markers`。
 # ---------------------------------------------------------------------------
 from .zhengsu import (  # noqa: E402  （末尾 re-export 是刻意的）
-    clear_zhengsu as zhengsu_clear,
     note_discard as zhengsu_note_discard,
     note_use as zhengsu_note_use,
+    zhengsu_markers,
 )
 
-__all__ += ("zhengsu_clear", "zhengsu_note_discard", "zhengsu_note_use")
+__all__ += ("zhengsu_markers", "zhengsu_note_discard", "zhengsu_note_use")

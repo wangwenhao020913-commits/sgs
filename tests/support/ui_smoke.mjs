@@ -1222,7 +1222,8 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 真名 71、版本 106。
   // bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里）⇒ 版本 111 → 112、
   // 真名分组 75 不变。
-  ui.state.heroCatalog.length === 80 && catalogVersions.length === 122,
+  // zhujun 票 01：始计篇-严包·朱儁（新真名「朱儁」）⇒ 真名 80 → 81、版本 122 → 123。
+  ui.state.heroCatalog.length === 81 && catalogVersions.length === 123,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -7888,6 +7889,46 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     ? calls[calls.length - 1].body.action : null;
   check("㉿AF7 「都不发动」= 送出面里那条 Pass 候选",
     !!giveUpSent && giveUpSent.kind === "Pass", JSON.stringify(giveUpSent));
+
+  // ㉿AF8（zhujun 票 05 报障修复）：候选 id 不是**武将面上的技能**——标记自身效果
+  // （`*_mark`）与破军归还（`*_return`）都不在 `view.skills` 里（服务端刻意不列标记载体）
+  // ⇒ 行名读同一份载荷里另发的 `activation_names`（与详情页 / 舞台题名同一份展示名），
+  // 不再退回 skill id 原文。
+  const namedPending = () => ({
+    kind: "SKILL_ACTIVATION", actor: 0, seq: 1302,
+    prompt: "请选择一项。", skill_id: "hero.huangfusong.zhengjun_mark",
+    legal_actions: [
+      { kind: "ActivateSkill", skill_id: "hero.huangfusong.zhengjun_mark",
+        answers_seq: 1302, picks: [], choices: [] },
+      { kind: "ActivateSkill", skill_id: "hero.xusheng_mobile.pojun_return",
+        answers_seq: 1302, picks: [], choices: [] },
+    ],
+    candidate_index: {}, option_seats: {}, context: null,
+    preactivations: {}, preactivation: [], activation_preactivations: {},
+    activation_names: {
+      "hero.huangfusong.zhengjun_mark": { name: "整军", description: "整军的标记自身效果" },
+      "hero.xusheng_mobile.pojun_return": { name: "破军", description: "破军的归还段" },
+    },
+  });
+  const namedFace = synthView(namedPending());
+  namedFace.skills = [];
+  ui.state.view = namedFace;
+  ui.state.sessionId = "smoke-missing-session";
+  ui.resetSelection();
+  ui.renderTable();
+  ui.renderPending(namedFace);
+  check("㉿AF8 候选 id 不在 view.skills 时行名读 `activation_names`（整军 / 破军，不印英文 id）",
+    faceTexts().length === 2
+      && /整军/.test(faceTexts()[0]) && /整军的标记自身效果/.test(faceTexts()[0])
+      && /破军/.test(faceTexts()[1]) && /破军的归还段/.test(faceTexts()[1])
+      && !/hero\./.test(faceTexts().join(" ")),
+    `rows=${JSON.stringify(faceTexts())}`);
+
+  // 回归：没有 `activation_names` 键的老载荷照旧走 `view.skills`（回落链一字不改）。
+  showFace(true);
+  check("㉿AF9 没有 activation_names 的老载荷仍读 view.skills（回落链不变）",
+    /示例甲/.test(faceTexts()[0]) && /甲的技能描述/.test(faceTexts()[0]),
+    `rows=${JSON.stringify(faceTexts())}`);
 }
 
 /* ㉿W4-5（复核修复 F2）N ≥ 2 激活面里**带清单的那条候选**：进入清单后提交键不能被打灰。
@@ -15377,6 +15418,73 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
         + ` after=${JSON.stringify(afterBatch)} commit=${JSON.stringify(commitRender)}`);
   }
 
+  // ---- ⑪ zhujun 票 03：**带解释的选项步**（整肃三选一）复用武将牌那一套行 ----
+  // 服务端对声明了 `option_descriptions` 的选项步把每行的 `text` 留空、只给 `description`；
+  // 前端判据只读载荷形状（无 option_seats / 无 hero_card / 有非空 description），正文的
+  // 容器与行都复用 `.hero-card` + `.hero-card-row`（不新增 DOM 形状），中文名回落到
+  // `options.js:OPTION_LABELS`。
+  const ZHENGSU_DESCRIPTIONS = {
+    "zhengjun:jinjin": "出牌阶段内，使用过至少三张牌，且这些牌的点数均严格递增。",
+    "zhengjun:bianzhen": "出牌阶段内，使用过至少两张牌，且这些牌的花色均相同。",
+    "zhengjun:mingzhi": "弃牌阶段内，弃置过至少两张牌，且这些牌的花色均不相同。",
+  };
+  const describedPending = () => {
+    const seq = 9962;
+    const choices = Object.keys(ZHENGSU_DESCRIPTIONS);
+    const rows = choices.map((choice) => ({
+      choice, text: "", description: ZHENGSU_DESCRIPTIONS[choice], skill_id: null, disabled: false,
+    }));
+    return {
+      kind: "SELECT_OPTION", actor: 0, seq,
+      skill_id: "zhengjun:choice",
+      prompt: "请选择一项。",
+      options: choices,
+      disabled: [],
+      option_texts: {},
+      option_details: rows,
+      legal_actions: rows.map((row) => ({ kind: "SelectOption", choice: row.choice, answers_seq: seq })),
+      candidate_index: {}, virtual_index: {}, option_seats: {}, option_labels: {},
+      context: {
+        actor: 0, name: null, targets: [0], label: "0号位的出牌阶段开始时",
+        requirement: "选择一项整肃", skill_hints: [],
+      },
+      preactivations: {}, preactivation: [],
+    };
+  };
+  const describedView = (pending) => {
+    const view = synthView(pending);
+    view.skills = [];
+    return view;
+  };
+  render(describedView(describedPending()));
+  const describedRows = heroRows();
+  check("U1-08k 带解释的选项步 = 既有 choice 外壳：标题取 context.requirement、三行名字 + 解释",
+    Object.keys(ui.DIALOG_KINDS).length === 10
+      && ui.stepDialogKind(ui.state.view.pending) === "choice"
+      && $("t-dialog").hidden === false
+      && $("t-dialog-title").textContent === "选择一项整肃"
+      && heroChildren("hero-card-sub").length === 0
+      && heroChildren("hero-card-block").length === 0
+      && describedRows.length === 3
+      && describedRows[0].getAttribute("data-choice") === "zhengjun:jinjin"
+      && describedRows[0].textContent.includes("擂进")
+      && describedRows[0].textContent.includes("出牌阶段内，使用过至少三张牌")
+      && describedRows[1].textContent.includes("变阵")
+      && describedRows[2].textContent.includes("鸣止")
+      && describedRows[2].textContent.includes("花色均不相同")
+      && !/放弃/.test($("t-dialog-body").text()),
+    `title="${$("t-dialog-title").textContent}" rows=${describedRows.length} first="${describedRows[0] && describedRows[0].textContent}"`);
+
+  // 一击提交：点第 2 行 ⇒ 只选中 `legal_actions` 里那条候选（合成载荷没有会话，不发请求）。
+  const beforeDescribed = calls.length;
+  await clickAndWait(describedRows[1]);
+  check("U1-08l 点一行 = 选中 `legal_actions` 里那条候选（一击提交、不手拼 Action）",
+    ui.state.selectedOption === 1
+      && calls.length === beforeDescribed
+      && JSON.stringify(ui.buildAction())
+        === JSON.stringify(ui.state.view.pending.legal_actions[1]),
+    `selected=${ui.state.selectedOption} calls=${calls.length - beforeDescribed} action=${JSON.stringify(ui.buildAction())}`);
+
   ui.state.view = null;
   ui.state.sessionId = null;
   ui.resetSelection();
@@ -18453,11 +18561,25 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   };
 
   let scenario = null;
-  for (const seed of [4, 6, 8, 9, 12, 13, 17, 21]) {
+  const pangtongSeeds = [178, 4, 6, 8, 9, 12, 13, 17, 21];
+  const pangtongDiag = [];
+  for (const seed of pangtongSeeds) {
     await openPangtongSession(seed);
+    // 建局响应止于 `GAME_START`（table-ux-overhaul 票 14）：AI 的回合在**下一份增量**里。
+    // 客户端自己会在切换视图后补一次 `refresh()`；垫片这里显式补一次，否则第一个种子会
+    // 读到"还没有询问"的空窗（`walkToMyPlay` 对空窗直接返回 null）。
+    if (!(ui.state.view && ui.state.view.pending) && ui.refresh) await ui.refresh();
     const pending = await walkToMyPlay();
-    if (!pending) continue;
+    if (!pending) {
+      const now = ui.state.view && ui.state.view.pending;
+      pangtongDiag.push(`${seed}: no-play(${now ? now.kind : "null"})`);
+      continue;
+    }
     const found = pickScenario(pending);
+    pangtongDiag.push(`${seed}: ${pending.kind}/${pending.actor}`
+      + ` hand=${hand().map((card) => card.card_id).join(",")}`
+      + ` pre=${Object.keys(pending.card_preactivations || {}).join("+") || "-"}`
+      + ` reforge=${(pending.legal_actions || []).filter((a) => a.kind === "Reforge").length}`);
     if (!found) continue;
     scenario = { seed, ...found, pending };
     break;
@@ -18467,27 +18589,31 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     scenario
       ? `seed=${scenario.seed} 并存牌=${scenario.both.card_id}(${scenario.both.name}) `
         + `另一张可重铸=${scenario.second.card_id} 手牌=${hand().map((card) => card.card_id).join(",")}`
-      : "8 个种子内没找到（庞统移动版 / 4 人 / 座位 0）");
+      : `${pangtongSeeds.length} 个种子内没找到（庞统移动版 / 4 人 / 座位 0）`
+        + ` ｜ ${pangtongDiag.join(" ；")}`);
 
   // 票 05 §2/§5 点名的是**种子 4**，并给了摸牌后的六张手牌（原：♣借刀杀人 106 / ♥桃 16 /
   // ♥爪黄飞电 26 / ♣诸葛连弩 82 / ♠杀 47 / ♠绝影 37）。上面的种子扫描在 4 号不再命中时
-  // 会**悄悄**换到后面的种子，本段的语义就漂了——这里把「就是种子 4 + 这一手」显式锚住。
+  // 会**悄悄**换到后面的种子，本段的语义就漂了——这里把「就是这一个种子 + 这一手」显式锚住。
+  // zhujun 票 01：朱儁进池 ⇒ 4 号种子的六张变成 ♦顺手牵羊 61 / ♣杀 103 / ♥闪电 24 /
+  // ♥闪 3 / ♦杀 68 / ♥麒麟弓 8（只有一张 ♣ ⇒ 并存局面不成立）。按同一条判据（Pass 优先
+  // 的走法，与界面同一路）重扫 4–200 得**种子 178**：五张 = ♣杀 86（另一张 ♣重铸）/
+  // ♣杀 90（有使用候选的那张）/ ♣借刀杀人 106（清单 + ♣重铸）/ ♠杀 43 / ♥杀 20。
   // sp5-mayunlu-panjun 票 01 / 02 把默认池加到 100 / 66 之后，**启发式**档在种子 4 的
   // 六张曾是 ♣借刀杀人 106 / ♥桃 16 / ♥爪黄飞电 26 / ♣诸葛连弩 82 / ♦顺手牵羊 61 /
   // ♠顺手牵羊 35；`ai-view` 票 01 起这一段改用 `random` 档（与 AI 改动解耦），种子 4 给的
   // 就是**票 05 §5 原文那一手**——判据「一张♣牌同时有牌名级预发动与【连环】重铸」仍成立
   // （106 = 借刀的清单 + ♣重铸；82 = 另一张 ♣重铸）。
-  const TICKET05_SEED = 4;
+  const TICKET05_SEED = 178;
   const TICKET05_HAND = [
-    [106, "♣借刀杀人"], [16, "♥桃"], [26, "♥爪黄飞电"],
-    [82, "♣诸葛连弩"], [47, "♠杀"], [37, "♠绝影"],
+    [86, "♣杀"], [90, "♣杀"], [106, "♣借刀杀人"], [43, "♠杀"], [20, "♥杀"],
   ];
   const settledHand = hand().map((card) => Number(card.card_id));
   const settledIds = settledHand.slice().sort((a, b) => a - b);
   const namedIds = TICKET05_HAND.map(([cardId]) => cardId).sort((a, b) => a - b);
   const missingNamed = TICKET05_HAND.filter(([cardId]) => !settledIds.includes(cardId));
   const extraNamed = settledIds.filter((cardId) => !namedIds.includes(cardId));
-  check("票 05-0a 局面锚定在票 §5 的种子 4（摸牌后六张手牌逐张点名）",
+  check(`票 05-0a 局面锚定在票 §5 的种子 ${TICKET05_SEED}（摸牌后六张手牌逐张点名）`,
     scenario !== null
       && scenario.seed === TICKET05_SEED
       && settledIds.length === namedIds.length
@@ -32893,7 +33019,7 @@ edSkillSearch("武圣");
 const edWusheng = edSkillResults();
 check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
   edCatalogGets.length === 1
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 229
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 235
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -33107,8 +33233,10 @@ const edHeroSearch = (value) => edInput("script-editor-hero-search", value);
 const edRosterIds = () => (ui.state.script.editor.draft || {}).roster || [];
 const edRawHeroInputs = walkTree($("script-editor-form")).filter(
   (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（122 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 122
+/* 名数 = `/api/hero-catalog` 的条目数（启用武将 + 未启用的），加武将 ⇒ 跟一次：
+ * huangfusong 票 01 / zhujun 票 01 各 +1。这一格不在 `pool_census` 的站点表里。 */
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（124 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 124
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -35996,7 +36124,7 @@ await clickAndWait($("btn-lobby-pool"));
 /* ============ M7 票 02：技能价值表编辑面（VT-01…VT-07）============
  *
  * 判据分七半（票面验收逐条）：
- *  VT-01 入口 → 一条 GET → 225 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
+ *  VT-01 入口 → 一条 GET → 231 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
  *  VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求；
  *  VT-03 右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求；
  *  VT-04 搜索「关羽」⇒ 只剩关羽的技能；势力复选 ⇒ 并集；「全关」/「全开」；
@@ -36033,7 +36161,7 @@ const svGETs = (from) => calls.slice(from).filter(
 const svPOSTs = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path === "/api/script-values/preset");
 
-// ---- VT-01：入口 → 一条 GET → 225 格 + 6 遗物格、★ 在 active 槽 ----
+// ---- VT-01：入口 → 一条 GET → 231 格 + 6 遗物格、★ 在 active 槽 ----
 const svMark = calls.length;
 await scriptClick($("btn-script-values"));
 const svLoadGets = svGETs(svMark);
@@ -36041,12 +36169,15 @@ const svFirstPayload = svPayload() || {};
 const svActive = Number(svFirstPayload.active);
 const svStarSlots = [0, 1, 2, 3, 4].filter(
   (index) => String(svSlot(index).textContent).includes("★"));
-check("VT-01 入口 → 一条 GET /api/script-values → 225 格技能 + 6 格遗物、★ 在 active 槽",
+/* 技能格数 = `skill-values.json` 的武将技能段条数（加武将 ⇒ +1/将）。
+ * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）——
+ * 这一格**不在** `pool_census` 的站点表里，靠这条注释提醒。 */
+check("VT-01 入口 → 一条 GET /api/script-values → 231 格技能 + 6 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 225
+  && (svFirstPayload.rows || []).length === 231
   && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 225 && svRelicCells().length === 6
+  && svCells().length === 231 && svRelicCells().length === 6
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -36197,12 +36328,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 225 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 231 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 225 格技能全部回来（筛选态不落盘）",
-  svCells().length === 225
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 231 格技能全部回来（筛选态不落盘）",
+  svCells().length === 231
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -36251,7 +36382,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 225
+  && Object.keys(svPostedSkills).length === 231
   && Object.keys(svPostedTable.table.relics || {}).length === 6
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"
@@ -36262,7 +36393,7 @@ const svSaveOkay = svSavePosts.length === 1
   && svPayload().active === 2 && sv().slot === 2
   && String(svSlot(2).textContent).includes("★")
   && !String(svSlot(0).textContent).includes("★");
-check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 225 + 6 的全量表）；文件只落差异；★ 移到 2",
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 231 + 6 的全量表）；文件只落差异；★ 移到 2",
   svSaveOkay,
   `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
     + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`

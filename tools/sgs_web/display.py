@@ -442,11 +442,32 @@ def seat_display(
         "markers": [
             _marker_payload(marker, players=players, heroes=heroes)
             for marker in tuple(player.markers)
+            if _marker_drawn_as_chip(marker)
         ],
         # M7 票 23：剧本战斗的三处显示（友 / 敌、模板名、副本全局技能标签）。身份局 /
         # 不带座位表的老 PvE 局拿到四个空值——数据决定显示，不在这里判模式。
         **pve_seat_display(player, pve),
     }
+
+
+def _marker_drawn_as_chip(marker: Any) -> bool:
+    """这枚标记要不要在座位上画**标记 chip**（zhujun 票 02 §2.5 的通用过滤规则）。
+
+    判据只有一条、且**不认技能名**：**效果定义自己声明了座位标签（``SkillDef.badge``）**的
+    标记由标签面显示（``players[].hero_tags``，见 ``projection.BADGE_PROVIDERS``），不再
+    画标记 chip —— 否则「整肃-擂进」会在同一个座位上出现两次（一次 tag、一次 marker）。
+
+    营 / 创 / 梦魇一类既有标记的效果定义**没有** ``badge`` ⇒ 照旧画 chip，载荷一个字不变。
+    ``CATALOG`` 里查不到这条效果定义也照旧画（fail-open：宁可多一个 chip，也不要静默吞掉
+    一枚没人声明的标记）。
+    """
+    from sgs.skills import CATALOG
+
+    effect = getattr(marker, "effect", None)
+    if not effect:
+        return True
+    definition = CATALOG.get(effect)
+    return definition is None or definition.badge is None
 
 
 def _marker_payload(
@@ -731,7 +752,10 @@ def hero_card_display(
 
 
 def option_details(
-    query: Query, *, heroes: HeroTable | Sequence[HeroTable] | None = None
+    query: Query,
+    *,
+    heroes: HeroTable | Sequence[HeroTable] | None = None,
+    descriptions: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """``SELECT_OPTION`` 的**每一行选项**（票 07；票 02 §4.2 B4）：服务端派生、不按查看者裁剪。
 
@@ -743,6 +767,11 @@ def option_details(
     - 非技能行（技能自己的效果，如"增加 1 点体力上限…摸 X 张牌"）：``text`` = 引擎随询问
       给的文本（X 这类动态数字只有引擎算得出来），``description`` / ``skill_id`` 为 ``None``；
     - ``disabled``：引擎随询问给的置灰标记（不在 ``legal_actions`` 里）。
+
+    ``descriptions``（zhujun 票 03）= 技能声明上的 :attr:`~sgs.skills.SkillDef.
+    option_descriptions`：**声明了描述的那一行**（键 = 选项 id）取它当 ``description``，并把
+    ``text`` **留空**——中文名仍只住 ``options.js:OPTION_LABELS``（前端回落到
+    ``optionText(row.choice, pending)``），后端不抄第二份。缺省 ``None`` ⇒ 每行逐字节同前。
 
     ``query`` 没有 ``options``（不是选项询问）⇒ ``None``——调用方按"新字段在用时才加键"
     的判据决定加不加，既有询问载荷因此逐字节不变。``heroes`` 给的是武将表（M6 票 19 起可
@@ -758,9 +787,22 @@ def option_details(
     names = hero_skill_names(hero) if hero is not None else {}
     texts = dict(getattr(query, "option_texts", None) or {})
     disabled = frozenset(getattr(query, "disabled", None) or ())
+    declared = dict(descriptions or {})
     rows: list[dict[str, Any]] = []
     for choice in options:
+        explained = declared.get(choice) if isinstance(choice, str) else None
         skill_name = names.get(choice) if isinstance(choice, str) else None
+        if explained is not None:
+            rows.append(
+                {
+                    "choice": choice,
+                    "text": "",
+                    "description": explained,
+                    "skill_id": None,
+                    "disabled": choice in disabled,
+                }
+            )
+            continue
         rows.append(
             {
                 "choice": choice,

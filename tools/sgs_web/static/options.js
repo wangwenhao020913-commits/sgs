@@ -375,6 +375,9 @@ const OPTION_LABELS = Object.freeze({
   "zhengjun:recover_one": "回复 1 点体力",
   "zhengjun:give": "令一名其他角色也获得奖励",
   "shiji:ok": "观看完毕",
+  // 始计篇-严包·朱儁（zhujun 票 01）：佯解「可以」那一步的单选项（厚俸的两笔整肃奖励
+  // 直接复用上面 `zhengjun:draw_two` / `zhengjun:recover_one` 两个选项 id，不另立文案）。
+  "yanjie:slash": "令另一名其他角色视为对与你拼点的角色使用一张火【杀】",
   discard_one: "弃置 1 张手牌",
   draw_one: "令其摸一张牌",
   // 界许褚【裸衣】（用户裁定）：亮出三张后的「获得 / 不获得」。

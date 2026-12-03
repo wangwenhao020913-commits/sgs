@@ -176,6 +176,23 @@ def audit(hits: Counter[Site], allowlist: dict[Site, Rule]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 ALLOWLIST: dict[Site, Rule] = {
+    # ---- zhujun 票 01：朱儁【佯解】的三处 "slash" 字面量（**都不是判族**）----
+    (
+        "src/sgs/skills/active.py",
+        "ACTIVE_SKILLS",
+        '"slash": "令另一名其他角色视为对与你拼点的角色使用一张火【杀】",',
+    ): Rule(NORMAL, 1, "分步文案的**步骤键**（`step_requirements` 的 `slash` 那一行），不是牌型判据；火【杀】的族判据走产物行为表"),
+    (
+        "src/sgs/skills/active.py",
+        "_yanjie_effect",
+        'frame.data[_YANJIE_STAGE_KEY] = "won" if won else "slash"',
+    ): Rule(NORMAL, 1, "帧私有游标的**段名**（`slash` = 「是否令其使用火【杀】」那一段），与牌型无关"),
+    (
+        "src/sgs/skills/active.py",
+        "_yanjie_effect",
+        'if stage == "slash":',
+    ): Rule(NORMAL, 1, "同上：读段名，不是判族"),
+
     # ---- agents/heuristic.py：估值与藤甲建模 ----
     (
         "src/sgs/agents/heuristic.py",

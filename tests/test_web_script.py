@@ -2793,7 +2793,7 @@ def test_a_frozen_value_table_wins_over_the_local_preset(registry, runs_dir: Pat
 def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: Path) -> None:
     """`GET /api/skill-catalog` = 200 + `{"skills": [...]}`，且一个字节都不写盘。
 
-    目录内容（229 条 / 集合 / desc）归 ``tests/test_web_skill_catalog.py``；这里只钉
+    目录内容（条数 / 集合 / desc）归 ``tests/test_web_skill_catalog.py``；这里只钉
     **HTTP 形状**与"新增这一条路由没有把未知路径吞掉"：未知的剧本资源仍走 404。
     """
     before = sorted(path.name for path in runs_dir.iterdir())
@@ -2801,9 +2801,9 @@ def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: 
     status, body = call(registry, "GET", "/api/skill-catalog")
     assert status == 200
     assert sorted(body) == ["non_hero_skill_names", "skills"], (
-        "回包两个键：229 行武将技能 + 非武将技能显示名（M8 票 13；JSON 键序由序列化定）"
+        "回包两个键：武将技能行 + 非武将技能显示名（M8 票 13；JSON 键序由序列化定）"
     )
-    assert isinstance(body["skills"], list) and len(body["skills"]) == 232
+    assert isinstance(body["skills"], list) and len(body["skills"]) == 235
     assert all(isinstance(row, dict) and row.get("id") for row in body["skills"])
     assert sorted(path.name for path in runs_dir.iterdir()) == before, "GET 不许写盘"
     assert not list(runs_dir.rglob("*.tmp")), "GET 不许留下临时文件"
@@ -2837,7 +2837,7 @@ def _presets_path(runs_dir: Path) -> Path:
 def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     registry, runs_dir: Path
 ) -> None:
-    """GET 形状：5 槽摘要 + 225 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
+    """GET 形状：5 槽摘要 + 231 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
     status, body = call(registry, "GET", "/api/script-values")
 
     assert status == 200
@@ -2850,7 +2850,7 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
 
     base = load_skill_values()
     table = registry.script.value_table()
-    assert len(body["rows"]) == 228
+    assert len(body["rows"]) == 231
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

@@ -218,6 +218,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # huangfusong 票 01 / 03：讨乱 / 整军的选项步都是**公开**的（选项 id 与文本都上屏）。
     "hero.huangfusong.taoluan": {"choice": StepVisibility.PUBLIC},
     "hero.huangfusong.zhengjun": {"choice": StepVisibility.PUBLIC},
+    # zhujun 票 01：佯解的座位步（拼点对象）与厚俸的选项步（朱儁替受赠者挑的那一项）都
+    # 是公开的——选的不是牌，桌上看得见。
+    "hero.zhujun.houfeng": {"choice": StepVisibility.PUBLIC},
+    "hero.zhujun.yanjie": {"seat": StepVisibility.PUBLIC},
     "hero.shen_lvmeng_mobile.gongxin": {"seat": StepVisibility.PUBLIC},
     "hero.shen_zhouyu_mobile.qinyin": {"option": StepVisibility.PUBLIC},
     "hero.shen_zhugeliang.dawu": {"card": StepVisibility.HIDDEN},

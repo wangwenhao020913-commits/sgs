@@ -189,6 +189,15 @@ class FrameHost(StepHost, Protocol):
 
     def outcome_decided(self) -> bool: ...
 
+    def near_death_active_for(self, seat: int) -> bool:
+        """``seat`` 是不是正处在一幕**还没收口**的濒死结算里（zhujun 票 04 的护栏 1）。
+
+        判据见 :meth:`~sgs.engine.Engine.near_death_active_for`：栈上有它的
+        ``NEAR_DEATH`` 帧、且那帧还没进 ``near_death_after``（``settled`` 未置）。与
+        :meth:`~sgs.engine.Engine.near_death_in_flight` 是两件事——后者只答"场上有濒死"，
+        是司敌的判据、不是宿主方法。
+        """
+
     def turn_end_emitted(self) -> bool: ...
 
     def discard_dead_cards(self, frame: Frame) -> None: ...
@@ -1675,6 +1684,14 @@ def life_decrease_trigger_near_death(host: FrameHost, frame: Frame) -> None:
         # 「扣减体力后」的技能把这个座位的体力拉回了 1 点以上（今天没有这样的载体，
         # 这一句是次序修正后的防御）：濒死是"**此刻**体力 ≤ 0"的状态，不认旧判据。
         return
+    if host.near_death_active_for(target):
+        # 护栏 1（zhujun 票 04；用户 2026-12-02 签，**明确偏离官方移动版**）：这名角色
+        # 已经在一次**还没收口**的濒死结算里（从「进入濒死状态时」到濒死帧进入
+        # `near_death_after` 之前）。官方在这里会把"进入濒死状态"的一整串时点**再派发
+        # 一遍**（B 站"濒死嵌套无限绝境再现江湖"：神赵云濒死摸牌 → 张角造成伤害 → 又进
+        # 濒死），我们改成"不重开新的一幕、不派发任何『进入濒死状态』时点"：体力照常扣减，
+        # 仍由**同一幕**濒死结算收口。这之后（`settled` 已置）再受伤就照常开新的濒死。
+        return
     host.push_frame(
         FrameKind.NEAR_DEATH,
         {"target": target, "dying": True, "damage_source": frame.data.get("source")},
@@ -1943,12 +1960,24 @@ def near_death_after(host: FrameHost, frame: Frame) -> Control:
     变化（票 13 的三分类：dispatch 但无效果）。体力仍 ≤ 0 就是**死亡入口**：在此压入
     DEATH 子帧（票 22）。死亡结算挂在濒死帧**之上**，濒死帧因此留在栈上不弹出——
     它连同整条伤害链在终局清栈时逐帧记 `discard`（票 04 §5 的 5 帧）。
+
+    两处护栏（zhujun 票 04；用户 2026-12-02 签，**明确偏离官方移动版**）：
+
+    - 进本步第一件事就置帧私有 ``settled``：这一幕濒死**已经收口**，之后同一座位再受伤
+      **可以**开新的濒死结算（拒降把刚救回的人再打回 0 正是这一档）。护栏 1 在
+      :func:`life_decrease_trigger_near_death` 里读这一位——没有它，"救回 ⇒ 又被拒降打回 0"
+      会被判成"还在进行中"，新的那一幕永远开不出来；
+    - 死亡入口加「目标仍活着」的闸：本时点上的钩子（拒降）可能压出新的伤害、在新的一幕
+      濒死里把目标**打死了**（那一步已经进过 DEATH 帧），回到本步时不得再进一次
+      ——死亡奖惩 / 胜负判定会跑两遍。
     """
+    frame.data["settled"] = True
     control = _emit_near_death(host, frame, Timing.NEAR_DEATH_AFTER)
     if control is not None:
         return control
     target = frame.data["target"]
-    if host.state.player(target).hp <= 0:
+    player = host.state.player(target)
+    if player.hp <= 0 and player.alive:
         host.enter_death(frame, target)
     return None
 

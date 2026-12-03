@@ -90,6 +90,8 @@ from sgs_web.display import (  # noqa: E402
 )
 from sgs_web.descriptions import SKILL_DESCRIPTIONS, skill_description  # noqa: E402
 from sgs_web import projection as _projection  # noqa: E402
+from sgs.skills.zhengsu import ZHENGSU_DESCRIPTIONS  # noqa: E402
+
 from sgs_web.projection import (  # noqa: E402
     HARVEST_REQUIREMENT,
     build_skills,
@@ -862,7 +864,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 106 / 71。
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
-    assert len(flat) == 122 and len(catalog) == 80, (
+    assert len(flat) == 123 and len(catalog) == 81, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -10099,8 +10101,10 @@ def test_the_create_response_stops_at_the_end_of_game_start() -> None:
     registry = GameRegistry(runs_dir="/tmp/unused")
     # sp5-mayunlu-panjun 票 01 / 02 把默认池加到 100 / 66：旧种子 12 的下一份增量不再停在
     # 人类询问上（停在了五谷暂停 / 还没轮到人），按同一条判据换种 ⇒ 13。
+    # zhujun 票 01：朱儁进池 ⇒ 配将再变一次，种子 13 的下一份增量同样不再停在人类询问上；
+    # 按**同一条判据**重扫 10–44（只换失效的那一颗，见上面那张换种记录）⇒ 14。
     session = registry.create(
-        {"player_count": 8, "ai": "heuristic", "seed": 13, "timeout_seconds": None}
+        {"player_count": 8, "ai": "heuristic", "seed": 14, "timeout_seconds": None}
     )
     body = registry.view(session, after=-1, logs_after=0)
 
@@ -12547,7 +12551,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # bingshi-jie 票 01：势赵云两条（武翊 / 摧锋）⇒ 232 → 234。
     # m7-script-mode 票 26：遗物六条（`relic.*`）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（`npc.*`）⇒ 242 → 246。
-    assert len(expected_skills) == 264, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 269, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -19220,3 +19224,375 @@ def test_global_skill_desc_when_lists_flag_ids_verbatim() -> None:
         when=Requirement(flags=("flag.a",), not_flags=("flag.b",)),
     )
     assert global_skill_desc(skill) == "友方全体：体力 +1（有标签 flag.a、没有标签 flag.b时生效）"
+
+
+# ---------------------------------------------------------------------------
+# 整肃标记化（zhujun 票 02）：标签两条、标记 chip 不重复画 / 弹窗每项解释（票 03）
+# ---------------------------------------------------------------------------
+
+
+def _two_zhengsu_markers_state():
+    """座位 0 身上两枚整肃标记（一枚来自整军、一枚来自厚俸），座位 1 = 朱儁。"""
+    from sgs.skills.zhengsu import ZHENGSU_LABELS, new_marker
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=4), SeatSpec(hp=4, hero="zhujun")],
+        deck=tuple(range(6, 30)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    state.player(0).markers = (
+        new_marker(
+            "zhengjun:jinjin",
+            source_seat=0,
+            source_skill_id="hero.huangfusong.zhengjun",
+        ),
+        new_marker(
+            "zhengjun:bianzhen",
+            source_seat=1,
+            source_skill_id="hero.zhujun.houfeng",
+        ),
+    )
+    assert {marker.name for marker in state.player(0).markers} <= set(
+        ZHENGSU_LABELS.values()
+    )
+    return pack, state
+
+
+def test_two_zhengsu_badges_on_one_seat_and_no_marker_chips() -> None:
+    """两枚整肃 ⇒ 座位上**两条**「整肃-<名>」标签，`players[].markers` 里一条都没有。
+
+    判据读服务端真产出（`visible_snapshot`）：标签由 `BADGE_PROVIDERS` 按**标记效果 id**
+    画（整军一条、厚俸一条），而 `display.seat_display` 把"效果定义声明了 badge 的标记"
+    从标记 chip 里过滤掉（否则同一个任务会在座位上出现两次）。授予者（朱儁）身上没有。
+    """
+    pack, state = _two_zhengsu_markers_state()
+    session = Session(
+        pack=pack, seed=1, ai="random", timeout_seconds=None, player_count=2
+    )
+    session.engine = Engine.from_state(state, seed=1)
+    session.human_seat = 0
+
+    snapshot = visible_snapshot(session)
+    tags = [tag for tag in snapshot["players"][0]["hero_tags"] if tag["tag"] == "zhengsu"]
+    assert [tag["label"] for tag in tags] == ["整肃-擂进", "整肃-变阵"], tags
+    assert [tag["description"] for tag in tags] == [
+        ZHENGSU_DESCRIPTIONS["zhengjun:jinjin"],
+        ZHENGSU_DESCRIPTIONS["zhengjun:bianzhen"],
+    ], "悬浮说明 = 该任务的规则效果（与三选一弹窗的解释同一份）"
+    assert snapshot["players"][0]["markers"] == [], (
+        "整肃标记由标签面显示，不再画标记 chip（营 / 创 / 梦魇一类不受影响）"
+    )
+    assert [tag for tag in snapshot["players"][1]["hero_tags"] if tag["tag"] == "zhengsu"] == [], (
+        "授予者身上没有整肃标签"
+    )
+
+
+def test_a_marker_without_a_declared_badge_still_gets_its_chip() -> None:
+    """过滤规则按**声明**判（`SkillDef.badge`），不认技能名：没有 badge 的标记照画 chip。"""
+    pack, state = _two_zhengsu_markers_state()
+    from sgs.state import Marker
+
+    state.player(0).markers = (
+        *state.player(0).markers,
+        Marker(
+            name="测试标记",
+            source_seat=0,
+            source_skill_id="hero.huangfusong.zhengjun",
+            count=1,
+        ),
+    )
+    session = Session(
+        pack=pack, seed=1, ai="random", timeout_seconds=None, player_count=2
+    )
+    session.engine = Engine.from_state(state, seed=1)
+    session.human_seat = 0
+    snapshot = visible_snapshot(session)
+    assert [item["name"] for item in snapshot["players"][0]["markers"]] == ["测试标记"]
+
+
+def _session_at_the_zhengjun_choice() -> Session:
+    """真引擎：皇甫嵩进自己的出牌阶段 ⇒ 停在【整军】的整肃三选一。"""
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hero="huangfusong", hp=4), SeatSpec(hp=4)],
+        deck=tuple(range(6, 30)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=3)
+    for _ in range(600):
+        query = engine.pending
+        if query is not None and query.kind == QueryKind.SELECT_OPTION:
+            break
+        if query is None:
+            engine._step()  # noqa: SLF001 - 与其它 session 夹具同一手法
+            continue
+        engine.submit(
+            next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill)
+            )
+            if query.kind == QueryKind.SKILL_ACTIVATION
+            else query.legal_actions[0]
+        )
+    session = Session(
+        pack=pack, seed=3, ai="random", timeout_seconds=None, player_count=2
+    )
+    session.engine = engine
+    session.human_seat = 0
+    return session
+
+
+def test_the_zhengsu_option_step_carries_per_option_descriptions() -> None:
+    """整肃三选一：`option_details` 三行、每行带该任务的规则解释（票 03 §5 第一条）。
+
+    行文本**留空**（中文名仍只住 `options.js:OPTION_LABELS`），`hero_card` 缺省，
+    `skill_id` 为 `None`（不是技能行）。
+    """
+    session = _session_at_the_zhengjun_choice()
+
+    payload = pending_payload(session)
+
+    assert payload is not None and str(payload["skill_id"]).endswith("zhengjun:choice")
+    assert "hero_card" not in payload, "整肃三选一不展示武将牌"
+    rows = payload["option_details"]
+    assert [row["choice"] for row in rows] == [
+        "zhengjun:jinjin",
+        "zhengjun:bianzhen",
+        "zhengjun:mingzhi",
+    ]
+    assert [row["description"] for row in rows] == [
+        ZHENGSU_DESCRIPTIONS["zhengjun:jinjin"],
+        ZHENGSU_DESCRIPTIONS["zhengjun:bianzhen"],
+        ZHENGSU_DESCRIPTIONS["zhengjun:mingzhi"],
+    ], "每行的解释 = ZHENGSU_DESCRIPTIONS（与标签悬浮同一份，不抄第二份）"
+    assert {row["text"] for row in rows} == {""}, "声明行的文本留空（前端回落到 OPTION_LABELS）"
+    assert {row["skill_id"] for row in rows} == {None}
+    assert payload["context"]["requirement"] == "选择一项整肃", (
+        "弹窗标题读这一步的文案（服务端下发，前端不写死技能名）"
+    )
+
+
+def test_a_step_without_declared_descriptions_carries_no_option_details() -> None:
+    """没有 `option_descriptions` 的选项步载荷逐字节不变（判据只多一种**触发源**）。
+
+    对照组 = 【整军】的**奖励**二选一（`zhengjun:reward`，同一帧、同一技能）：它的选项不
+    在那张表里 ⇒ 载荷照旧只有 `options` / `legal_actions`，没有 `option_details`。
+    """
+    session = _session_at_the_zhengjun_choice()
+    engine = session.engine
+    query = engine.pending
+    engine.submit(
+        next(
+            action
+            for action in query.legal_actions
+            if isinstance(action, SelectOption)
+            and action.choice == "zhengjun:bianzhen"
+        )
+    )
+    # 一路跑到「整肃奖励」那一问（同一回合的弃牌阶段结束后）。
+    for _ in range(4_000):
+        pending = engine.pending
+        if pending is None:
+            engine._step()  # noqa: SLF001
+            if engine.finished:
+                break
+            continue
+        if pending.kind == QueryKind.SELECT_OPTION and str(pending.skill_id or "").endswith(
+            ":reward"
+        ):
+            break
+        engine.submit(pending.legal_actions[0])
+    else:  # pragma: no cover - 步数上限
+        raise AssertionError("没有到整肃奖励那一问")
+    session.human_seat = int(engine.pending.actor)
+    payload = pending_payload(session)
+    assert payload is not None and str(payload["skill_id"]).endswith("zhengjun:reward")
+    assert "option_details" not in payload, (
+        "奖励的二选一没有声明解释 ⇒ 载荷不多一个键"
+    )
+
+
+def test_the_pojun_return_segment_is_named_in_chinese() -> None:
+    """同一时机面上的破军归还段显示「破军」，不是整串 `hero.xusheng_mobile.pojun_return`。
+
+    用户 2026-12-02 报障（截图里的第二行）：`_skill_display_name` 的合成后缀表原先只有
+    `_mark`，`_return` 掉到兜底、印出整串 id。判据走真实产出路径（同一份展示名表）。
+    """
+    from sgs_web.projection import _skill_display_name
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(pack=pack, seats=[SeatSpec(hero="xusheng_mobile"), SeatSpec()])
+
+    assert _skill_display_name(state, "hero.xusheng_mobile.pojun_return") == "破军"
+    assert _skill_display_name(state, "hero.jie_xusheng_mobile.pojun_return") == "破军"
+    assert _skill_display_name(state, "hero.huangfusong.zhengjun_mark") == "整军", (
+        "`_mark` 后缀那一档一字不改"
+    )
+
+
+def _session_at_the_two_marker_order_face() -> Session:
+    """真引擎：座位 0 身上两枚已成功的整肃标记 ⇒ 弃牌阶段末停在「选一条发动」的面。"""
+    from sgs.skills.zhengsu import new_marker, note_discard, note_use, succeeded
+    from sgs.data import Suit
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=4), SeatSpec(hp=4)],
+        deck=tuple(range(6, 40)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+
+    def succeeded_task(kind, *, source_seat, source):
+        from sgs.state import Player
+
+        player = Player(seat=0, hp=4, hp_max=4)
+        player.markers = (
+            new_marker(kind, source_seat=source_seat, source_skill_id=source),
+        )
+        if kind == "zhengjun:bianzhen":
+            spades = [i for i, c in enumerate(pack.deck.cards) if c.suit is Suit.SPADE][:2]
+            for card_id in spades:
+                note_use(player, pack.deck.cards[card_id])
+        else:
+            spade = next(i for i, c in enumerate(pack.deck.cards) if c.suit is Suit.SPADE)
+            heart = next(i for i, c in enumerate(pack.deck.cards) if c.suit is Suit.HEART)
+            note_discard(player, [pack.deck.cards[spade], pack.deck.cards[heart]])
+        assert succeeded(player.markers[0])
+        return player.markers[0]
+
+    state.player(0).markers = (
+        succeeded_task(
+            "zhengjun:bianzhen", source_seat=0, source="hero.huangfusong.zhengjun"
+        ),
+        succeeded_task(
+            "zhengjun:mingzhi", source_seat=1, source="hero.zhujun.houfeng"
+        ),
+    )
+    engine = Engine.from_state(state, seed=1)
+    for _ in range(3_000):
+        query = engine.pending
+        if query is None:
+            engine._step()  # noqa: SLF001 - 与其它 session 夹具同一手法
+            if engine.finished:
+                break
+            continue
+        if query.kind == QueryKind.SKILL_ACTIVATION and len(
+            [a for a in query.legal_actions if isinstance(a, ActivateSkill)]
+        ) >= 2:
+            break
+        engine.submit(
+            next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            if query.kind == QueryKind.PLAY_PHASE
+            else query.legal_actions[0]
+        )
+    session = Session(
+        pack=pack, seed=1, ai="random", timeout_seconds=None, player_count=2
+    )
+    session.engine = engine
+    session.human_seat = 0
+    return session
+
+
+def test_the_activation_face_names_the_marker_segments_in_chinese() -> None:
+    """「选一条发动」那一面：整军 / 厚俸两行是**中文**（zhujun 票 05 报障修复）。
+
+    候选 id 是 `*_mark`（标记自身效果）——它们不在 `view.skills` 里（那边刻意不列标记载体，
+    免得长出点不动的幻影按钮）⇒ 服务端在同一份载荷里另发 `activation_names`（名字走
+    `_skill_display_name`、描述取 `descriptions.json` 原文）。
+    """
+    session = _session_at_the_two_marker_order_face()
+
+    payload = pending_payload(session)
+
+    assert payload is not None and payload["kind"] == "SKILL_ACTIVATION"
+    names = payload["activation_names"]
+    assert set(names) == {
+        "hero.huangfusong.zhengjun_mark",
+        "hero.zhujun.houfeng_mark",
+    }
+    assert names["hero.huangfusong.zhengjun_mark"]["name"] == "整军"
+    assert names["hero.zhujun.houfeng_mark"]["name"] == "厚俸"
+    for entry in names.values():
+        assert entry["description"], "描述取 descriptions.json 的原文（缺条目时是 None）"
+        assert "本仓" in entry["description"], "就是 descriptions.json 里那一条"
+    assert all(
+        not str(name).startswith("hero.")
+        for name in (entry["name"] for entry in names.values())
+    ), "行上不再是英文 id"
+
+
+def test_a_single_candidate_activation_carries_no_activation_names() -> None:
+    """单候选面（直提态）不多一个键：既有载荷逐字节不变（键的缺席是保证）。
+
+    对照组 = 界沮授移动版【渐营】① 的「是否发动」（同一条技能只有一条候选 ⇒ 走直提态，
+    名字读 `view.skills`）。
+    """
+    session = _session_at_jianying_activation()
+
+    payload = pending_payload(session)
+
+    assert payload is not None and payload["kind"] == "SKILL_ACTIVATION"
+    assert "activation_names" not in payload, "单候选面不新增键（`view.skills` 已经够）"
+
+
+def test_a_zhengsu_badge_disappears_once_the_task_can_no_longer_succeed() -> None:
+    """「使用牌后判定消失」（用户 2026-12-02 第 2 窗）：不可能成功 ⇒ 组件当场不画。
+
+    用户的例子：选变阵 → 用 1 张 ♥（还在）→ 用一张虚拟牌（还在）→ 用一张 ♠（立刻消失）。
+    判据是 `zhengsu.impossible`（只读标记 payload），投影每次现算 ⇒ 不需要新的 delta；
+    标记本身**不**清（它仍是授予者那条效果的载体）。
+    """
+    from sgs.data import Suit
+    from sgs.skills.zhengsu import note_use, succeeded
+    from sgs.skills.virtual import pure_virtual_card
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=4), SeatSpec(hp=4)],
+        deck=tuple(range(6, 40)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    from sgs.skills.zhengsu import new_marker
+
+    state.player(0).markers = (
+        new_marker(
+            "zhengjun:bianzhen",
+            source_seat=0,
+            source_skill_id="hero.huangfusong.zhengjun",
+        ),
+    )
+    session = Session(
+        pack=pack, seed=1, ai="random", timeout_seconds=None, player_count=2
+    )
+    session.engine = Engine.from_state(state, seed=1)
+    session.human_seat = 0
+    tags = lambda: [
+        tag["label"]
+        for tag in visible_snapshot(session)["players"][0]["hero_tags"]
+        if tag["tag"] == "zhengsu"
+    ]
+
+    assert tags() == ["整肃-变阵"], "刚挂上时画一枚"
+    player = session.engine.state.player(0)
+    heart = next(i for i, c in enumerate(pack.deck.cards) if c.suit is Suit.HEART)
+    note_use(player, pack.deck.cards[heart])
+    assert tags() == ["整肃-变阵"], "一张 ♥ 仍然成立"
+    note_use(player, pure_virtual_card(session.engine.state, "fire_slash"))
+    assert tags() == ["整肃-变阵"], "虚拟牌不参与花色比较（用户签）"
+    spade = next(i for i, c in enumerate(pack.deck.cards) if c.suit is Suit.SPADE)
+    note_use(player, pack.deck.cards[spade])
+    assert tags() == [], "第二张不同花色 ⇒ 不可能 ⇒ 组件当场消失"
+    assert len(session.engine.state.player(0).markers) == 1, (
+        "标记本身不清：它仍是授予者那条效果的载体（闸门看的是座位级成功）"
+    )
+    assert not succeeded(player.markers[0])

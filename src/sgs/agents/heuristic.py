@@ -2477,10 +2477,24 @@ _PINDIAN_SKILLS: frozenset[str] = frozenset(
 SELECT_CARDS 会语义反转"的反例，这一条就是它要求的独立分支。
 """
 
+_PINDIAN_LOSE_SKILLS: frozenset[str] = frozenset({"hero.zhujun.yanjie"})
+"""**想输**的拼点（zhujun 票 01 §1.8）：赢的那一半没有效果，只有「没赢」才进下一段。
 
-def _is_pindian_pick(query: Query) -> bool:
-    """这一步是不是"为拼点选一张手牌"。"""
-    return isinstance(query, SelectCardsQuery) and (query.skill_id or "") in _PINDIAN_SKILLS
+与 :data:`_PINDIAN_SKILLS` 是同一个语义反转的另一头：选牌时按**最小点数 / 最低牌价**估
+（点数越小越容易输，同点数时挑便宜的牌——牌面值一样，代价小的是更优解）。
+"""
+
+
+def _pindian_direction(query: Query) -> str | None:
+    """这一步的拼点方向：``"win"``（想赢）/ ``"lose"``（想输）/ ``None``（不是拼点）。"""
+    if not isinstance(query, SelectCardsQuery):
+        return None
+    skill_id = query.skill_id or ""
+    if skill_id in _PINDIAN_LOSE_SKILLS:
+        return "lose"
+    if skill_id in _PINDIAN_SKILLS:
+        return "win"
+    return None
 
 
 def _score_select_cards(query: Query, action: Action) -> float:
@@ -2521,7 +2535,7 @@ def _score_select_cards(query: Query, action: Action) -> float:
         return _item_score("不选（可能是撤销已发动的技能）", penalty)
     committed = _is_committed_skill_step(query)
     short = _step_skill_short(query) if committed else ""
-    pindian = _is_pindian_pick(query)
+    pindian = _pindian_direction(query)
     fire_attack_discard = not committed and _is_fire_attack_discard(query)
     denial_pick = not committed and _is_denial_pick(query)
     total = Score()
@@ -2531,9 +2545,14 @@ def _score_select_cards(query: Query, action: Action) -> float:
         if not 0 <= index < len(query.slots):
             return _item_score("非法选牌", _ILLEGAL_PENALTY)
         slot = query.slots[index]
-        if pindian:
+        if pindian == "win":
             # 拼点：按**点数**给分（A=1 … K=13），赢的那一侧收益远大于省一张贵牌。
             total.add("拼点点数", float(slot.card.rank or 0))
+            continue
+        if pindian == "lose":
+            # 想输的拼点（【佯解】）：点数越**小**越容易输；同点数时挑便宜的牌（代价小）。
+            total.add("拼点求输·点数", 14.0 - float(slot.card.rank or 14))
+            total.add("拼点求输·牌价", -_card_value(slot.card))
             continue
         if fire_attack_discard:
             total.add(
@@ -2585,6 +2604,9 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "zhengjun:draw_two": 1.8,
         "zhengjun:recover_one": 1.6,
         "zhengjun:give": 1.4,
+        # zhujun 票 01：朱儁【佯解】"可以令另一名其他角色视为使用火【杀】"那一步（单选项 +
+        # Pass）。做比不做值：白嫖一次攻击（≈ 2.2 的一半，因为要先在拼点上**输**）。
+        "yanjie:slash": 1.2,
         # feng-guanyu 票 01：锋·关羽【单骑】的颜色二选一（两项都是"把整手同色牌压成一张牌"）。
         # 火【杀】带属性、还可能逼掉【闪】；【决斗】逼的是【杀】且双方轮流出——都略低于
         # 一张真牌（1.5）的"立刻兑现"档，按 1.8 / 2.0 估。
@@ -3333,6 +3355,11 @@ _HOSTILE_SEAT_STEPS = (
     # 荀彧【驱虎】（huo-taishici-xunyu 票 02）：赢段的座位步选的是**挨 A 的 1 点伤害的人**
     # （全限定 skill_id `hero.xunyu.quhu:receiver`）——不登记会落进"帮盟友"的缺省分支。
     "hero.xunyu.quhu:",
+    # 朱儁【佯解】（zhujun 票 01 §1.8）：第 1 步选的是**拼点对象**（敌人），第 3 步选的是
+    # "令谁视为对 A 使用火【杀】"（A 挨打 ⇒ 也是对手方向）。两步都落在同一个全限定前缀下
+    # （``hero.zhujun.yanjie:seat`` / ``...:user``）；不登记会落进"帮盟友"分支，AI 会挑
+    # 队友去砍另一个队友。
+    "hero.zhujun.yanjie:",
     # 鲁肃【缔盟】（jushou-lusu 票 02，Q6 = A）：两步座位步选的是**被交换手牌的两名角色**
     # ——收益方向是"把敌人的手牌换给队友"，落进帮助类会让 AI 帮敌人换出一手好牌。
     "hero.lu_su_mobile.dimeng:",
@@ -6307,6 +6334,30 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.6),
         "造成属性伤害后观看目标手牌、弃其全部红牌并摸等量：无代价，通常净赚一张以上；"
         "`_constant` 不读任何字段",
+    ),
+    # 始计篇-严包·朱儁（zhujun 票 01）。【佯解】的"是否发动"没有代价，收益 = 想输的拼点
+    # （拼点选牌的方向反转见 `_PINDIAN_LOSE_SKILLS`）+ 没赢之后白嫖的一张火【杀】，
+    # 期望略正 ⇒ 常量档；`_OPTION_VALUES["yanjie:slash"]` 是「可以」那一步的分差。
+    "hero.zhujun.yanjie": (
+        _constant(1.2),
+        "出牌阶段限一次：与一名有手牌的其他角色拼点，**没赢**才可以令另一名其他角色视为"
+        "对其使用一张火【杀】：无代价、拼点求输；`_constant` 不读任何字段",
+    ),
+    "hero.zhujun.houfeng": (
+        _constant(1.4),
+        "每轮限一次：给攻击范围内的一名角色挂一项整肃（由自己挑），本回合弃牌阶段结束若"
+        "未失败则双方各领一次奖励：无代价、两份奖励，温和偏正；`_constant` 不读任何字段",
+    ),
+    # 【拒降】（zhujun 票 01 §2.7）：限定技、无代价，补刀 1 点。票面写的"形状档（读目标与
+    # 我的敌我关系）"**今天读不到**：``SKILL_ACTIVATION`` 的载荷里没有"谁刚脱离濒死"这个
+    # 字段（``MATCH_OWNER_KEY`` 只说明持有者，`PeachQuery.dying` 那个通道只服务求桃），
+    # 按敌我给分需要给询问加一个新的本地面（框架改动）⇒ 这里落**常量档**：限定技整局
+    # 只能用一次、而"有人刚被救回"本身就是要补的靶子，给一个温和正分让它会发动。
+    # 读法升级（加 `pending.target` 一类的只读通道）另立框架票。
+    "hero.zhujun.jujiang": (
+        _constant(1.0),
+        "限定技：其他角色脱离濒死状态时对其造成 1 点伤害：无代价、整局一次 ⇒ 温和正分；"
+        "`_constant` 不读任何字段（询问里没有「刚脱离濒死的是谁」这个读点，见上）",
     ),
     # 谋攻篇-同包·谋刘赪（mou-gong-tong 票 01）。两条技能的**触发段都是强制段**
     # （牌面无「可以」⇒ `Hook.forced`，从不进 `SKILL_ACTIVATION` 的面）⇒ 本表这两条只是
