@@ -1682,6 +1682,8 @@ function scriptSettleOpenBattle() {
     spec,
     room,
     boss: Boolean(room && room.is_boss),
+    // Boss 的「失去 4 条」先单独一扇窗（`scriptSettleLoseDialog`）；说完才进选卡。
+    loseShown: false,
     rounds: (spec.rewards || []).map((round) => (round || []).slice()),
     picks: [],
     round: 0,
@@ -1716,23 +1718,93 @@ function scriptSettleOpenPick(spec) {
   return scriptSettleNextStage();
 }
 
-/** 三选一卡的标题（M8 票 33）：`pick_skill` 挂起的那张卡印「N 选一」（N = 候选行数），
- *  N = 1 时明说"直接拿这一条"（流程不变，仍点一下）；战斗奖励那张卡恒为 3、保持原文案。
+/** 窗头标题（**照原型 `proto.js:openReward` 1547**：`windowHead("赏", "战后 · 技能奖励", …)`）。
+ *
+ * 战斗奖励那张纸照原型写「战后 · 技能奖励」；技能 **X 选一**（M8 票 30 / 33）不是战后发的，
+ * 原型没有这一面 ⇒ 标题保留本仓那句「N 选一」（N = 候选行数；N = 1 时明说"直接拿这一条"，
+ * 流程不变、仍点一下）。这一类引擎内容见 `parity.md` §7 ①。
  */
 function scriptPickDialogTitle(flow, candidates) {
-  if (flow.kind !== "pick") {
-    return `三选一（第 ${flow.round + 1}/${flow.rounds.length} 轮）`;
-  }
+  if (flow.kind !== "pick") return "战后 · 技能奖励";
   const count = (candidates || []).length;
   if (!count) return "0 选一 · 候选池空";
   return count === 1 ? "1 选一 · 直接拿这一条" : `${count} 选一 · 挑一条技能`;
 }
 
-/** 下一段：还有轮次就弹下一轮 k 选 1（**连续弹**），Boss 再走遗物那一段，最后落结算。 */
+/** 窗头副题（原型 1547 = `${rows.length} 张候选 · 悬停看全文`）。
+ *
+ * 本仓的战斗奖励**可以有多轮**（原型只有一轮）⇒ 轮次追加在同一个副题里，只在多于一轮时出现。
+ */
+function scriptPickDialogSub(flow, candidates) {
+  const parts = [`${(candidates || []).length} 张候选 · 悬停看全文`];
+  if ((flow.rounds || []).length > 1) parts.push(`第 ${flow.round + 1}/${flow.rounds.length} 轮`);
+  return parts.join(" · ");
+}
+
+/** 上一扇三选一窗装过闸门的那几列：重开一轮时先摘掉它们的观察器（卡是现造的，旧容器不会自己回收）。 */
+let SCRIPT_PICK_FX_HOSTS = [];
+
+/** 候选行（原型 `openReward` 1542–1551）：一列一个 `.reward-item` =「候选 N」+ 那张卡。 */
+function scriptPickRewardRow(candidates, full, catalog) {
+  for (const host of SCRIPT_PICK_FX_HOSTS) skillCardUnmountFx(host);
+  SCRIPT_PICK_FX_HOSTS = [];
+  const list = scriptNode("div", "reward-row script-pick-list", "");
+  // 张数只写进 `data-count`：**不**按张数换窗的档位（用户 2026-12-01 第三轮）。
+  list.setAttribute("data-count", String(candidates.length));
+  candidates.forEach((skillId, index) => {
+    const item = scriptNode("div", "reward-item", "");
+    item.appendChild(scriptNode("span", "reward-label", `候选 ${index + 1}`));
+    const row = scriptItemRow(skillId, catalog);
+    const card = scriptDataButton("script-pick", {
+      "data-skill-id": skillId,
+      // 票 06：三选一的行也是浮层宿主。
+      "data-skill": skillId,
+      "data-price": row.price === null ? "" : row.price,
+    }, "");
+    // 候选行按技能价值表的卡面画（稀有度材质 / 特效层 + 名字 / 灰字拥有者 / 售价三行，
+    // 与价值表同一份 `skillCardPaint`）。满包时售价那一行让位给下面的折价原话
+    // （同一个数只印一次），其余形状不变。
+    skillCardPaint(card, row, { kind: row.kind, price: !full });
+    if (full) {
+      // 满包：这一选会被折成铜钱。数字**只**印服务端给的价——前端不乘稀有度。
+      card.appendChild(scriptNode("span", "script-pick-price", row.price === null
+        ? "背包已满：选择将转为铜钱（金额由服务端结算时给出）"
+        : `背包已满：选它 → 折 ${row.price} 铜钱`));
+      card.setAttribute("data-full", "1");
+    }
+    card.addEventListener("click", () => scriptSettleChoose(skillId, card));
+    item.appendChild(card);
+    list.appendChild(item);
+  });
+  // 卡面的可见性闸门：卡住在 `.reward-item` 里面（不是列表的直接子项），逐列装。
+  for (const item of list.children) {
+    skillCardMountFx(item, null);
+    SCRIPT_PICK_FX_HOSTS.push(item);
+  }
+  return list;
+}
+
+/** 稀有度图例（原型 1552–1557）：四只圆点 + 中文档位名，文案逐字（档位名与背包详情同一张表）。 */
+function scriptPickRarityRow() {
+  const row = scriptNode("div", "reward-rarity-row", "");
+  for (const rarity of SKILL_CARD_RARITIES) {
+    const item = scriptNode("span", "", "");
+    item.appendChild(scriptNode("i", rarity, ""));
+    item.appendChild(document.createTextNode(SCRIPT_RARITY_LABELS[rarity] || rarity));
+    row.appendChild(item);
+  }
+  return row;
+}
+
+/** 下一段：还有轮次就弹下一轮 k 选 1（**连续弹**），Boss 先有一段「失去 4 条」，
+ * 再走选卡，然后遗物那一段，最后落结算。 */
 function scriptSettleNextStage() {
   const flow = scriptLoadoutState().flow;
   if (!flow) return null;
   if (flow.stage === "pick") {
+    // Boss 的第一段**单独一扇窗**（用户 2026-12-03）：那块失去清单放进选卡纸里会把三张卡
+    // 挤到窗脚下面挡着选卡，故先说完这一段再进选卡。
+    if (flow.boss && !flow.loseShown) return scriptSettleLoseDialog(flow);
     if (flow.round < flow.rounds.length) return scriptSettlePickDialog(flow);
     // 池空（没有候选的轮次）也占一轮：`null` = 放弃，服务端按规则折价。
     flow.stage = flow.kind === "battle" && flow.boss ? "relic" : "submit";
@@ -1742,74 +1814,114 @@ function scriptSettleNextStage() {
   return scriptSettleSubmit(flow);
 }
 
+/** Boss 结算第一段：**单独一扇窗**只说「已自动失去 N 条出战技能」（用户 2026-12-03）。
+ *
+ * 这一面原型没有（`openReward` 只有一个窗口），故照同一套纸壳补一扇（`style.css` 里
+ * `[data-dialog="lose"]` 那一组与遗物 / 结算同款）：朱印「失」+ 标题 / 副题 + 窗脚一颗键。
+ * 正文就是那块只读清单（`scriptLoseBlock`：无按钮、不接点击、`data-auto="1"`）。
+ */
+function scriptSettleLoseDialog(flow) {
+  restashBoardWindows(true);
+  return scriptConfirm({
+    kind: "lose",
+    dialog: "lose",
+    title: "Boss 结算 · 失去出战技能",
+    text: "第 1 段 · 自动失去",
+    body: [scriptLoseBlock()],
+    actions: [{
+      label: "进入选卡",
+      primary: true,
+      run: () => {
+        scriptCloseConfirm();
+        flow.loseShown = true;
+        return scriptSettleNextStage();
+      },
+    }],
+  });
+}
+
+/** 三选一 / X 选 1 的那扇窗：**照原型 `proto.js:openReward` 1532–1570 + `windowHead` 1521**，
+ * CSS 照 `proto.css` 1187 / 1223–1236 整段搬。
+ *
+ * 原型是一扇 640 × 392dsu 的纸：`.win-head`（朱印「赏」/ 标题 / 副题 / ×）+ `.win-body >
+ * .reward-wrap`（提示 / 横排候选 / 稀有度图例）+ `.win-foot`（提示 /「都不选」）。
+ * 本仓的窗壳是 `.pw`（R 档现成就是 640 × 392dsu，与原型同一档），这一扇让 `.pw` 自己让位
+ * （透明 / 无边框 / 无窗头窗脚）、纸由正文里现造的 `.win-paper` 画 —— 与背包窗同一条路，
+ * 不另造第二套壳（`style.css` 的 `.script-confirm[data-dialog="pick"]` 那组）。
+ *
+ * 数据接入：候选由服务端定（战斗奖励 = `spec.rewards[round]`，技能 X 选一 = `pick.candidates`），
+ * 张数 / 稀有度 / 价格都读目录行；前端不抽签、不算价。
+ *
+ * 三处本仓增量（原型没有的引擎内容，见 `parity.md` §7）：
+ *  ① 满包时卡面第三行让位给折价原话（`.script-pick-price`，同一个数只印一次）；
+ *  ② 技能 X 选 1 不是战后发的 ⇒ 标题用本仓「N 选一」；
+ *  ③ 多轮 pick 的「第 N/M 轮」写进副题（原型只有一轮）。
+ * Boss 的「已自动失去 N 条」**不在这扇窗里**（2026-12-03：它先单独一扇窗，否则会把卡挤出去）。
+ */
 function scriptSettlePickDialog(flow) {
   const candidates = flow.rounds[flow.round] || [];
-  const body = [];
-  if (flow.boss && flow.round === 0) body.push(scriptLoseBlock());
   const full = scriptBackpackFull();
-  if (!candidates.length) {
-    body.push(scriptNode("div", "script-face-note",
+  const page = scriptNode("div", "win-paper", "");
+
+  // ---- 窗头（原型 `windowHead` 1521）----
+  const head = scriptNode("div", "win-head", "");
+  head.appendChild(scriptNode("span", "win-seal", "赏"));
+  head.appendChild(scriptNode("h2", "", scriptPickDialogTitle(flow, candidates)));
+  head.appendChild(scriptNode("span", "win-sub", scriptPickDialogSub(flow, candidates)));
+  // 原型那颗 × 走 `requestClose` = 放弃这一次奖励。技能 X 选一必须挑一条（关掉只是清 DOM、
+  // `state.script.confirm` 不重开 ⇒ 卡死到刷新），那一面不画 ×，窗脚也不画「都不选」。
+  if (flow.kind !== "pick") {
+    const close = scriptNode("button", "win-close", "×");
+    close.type = "button";
+    close.setAttribute("aria-label", "关闭");
+    close.addEventListener("click", () => scriptSettleChoose(null));
+    head.appendChild(close);
+  }
+  page.appendChild(head);
+
+  // ---- 正文（`openReward` 的 `.win-body > .reward-wrap`）----
+  const wrap = scriptNode("div", "reward-wrap", "");
+  // Boss 的「已自动失去 N 条」不在这里：2026-12-03 起它有自己那一扇窗（`scriptSettleLoseDialog`），
+  // 选卡纸只放提示 / 候选 / 图例，三张卡不会再被挤到窗脚下面。
+  wrap.appendChild(scriptNode("div", "reward-hint",
+    "选一张带走，其余的焚去。技能会变成一道流光落进背包。"));
+  if (candidates.length) {
+    wrap.appendChild(scriptPickRewardRow(candidates, full, flow.catalog));
+  } else {
+    wrap.appendChild(scriptNode("div", "reward-hint",
       "这一轮没有候选（池空：服务端按规则折成铜钱，金额在结算结果里给出）。"));
   }
-  // 候选**上下排**（用户 2026-12-01 第三轮：一个小窗、一个技能一行、每张卡就是价值表那一格；
-  // 3 张不滚、1 选 1 居中、多于 3 张在候选列表里滚）。张数只写进 `data-count`，
-  // **不**按张数换窗的档位。
-  const cards = scriptNode("div", "script-pick-list");
-  cards.setAttribute("data-count", String(candidates.length));
-  for (const skillId of candidates) {
-    const row = scriptItemRow(skillId, flow.catalog);
-    const button = scriptDataButton("script-pick", {
-      "data-skill-id": skillId,
-      // 票 06：三选一的行也是浮层宿主。
-      "data-skill": skillId,
-      "data-price": row.price === null ? "" : row.price,
-    }, "");
-    // M7 打磨批后续：候选行按技能价值表的卡面画（稀有度材质 / 特效层 + 名字 / 灰字拥有者 /
-    // 售价三行，与价值表同一份 `skillCardPaint`）。满包时售价那一行让位给下面的折价原话
-    // （同一个数只印一次），其余形状不变。
-    skillCardPaint(button, row, { kind: row.kind, price: !full });
-    if (full) {
-      // 满包：这一选会被折成铜钱。数字**只**印服务端给的价——前端不乘稀有度。
-      button.appendChild(scriptNode("span", "script-pick-price", row.price === null
-        ? "背包已满：选择将转为铜钱（金额由服务端结算时给出）"
-        : `背包已满：选它 → 折 ${row.price} 铜钱`));
-      button.setAttribute("data-full", "1");
-    }
-    button.addEventListener("click", () => scriptSettleChoose(skillId, button));
-    cards.appendChild(button);
+  wrap.appendChild(scriptPickRarityRow());
+  const body = scriptNode("div", "win-body", "");
+  body.appendChild(wrap);
+  page.appendChild(body);
+
+  // ---- 窗脚（原型 1560–1563：左提示、右那颗 ghost 键）----
+  const foot = scriptNode("div", "win-foot", "");
+  foot.appendChild(scriptNode("span", "foot-hint",
+    "价格与稀有度照抄技能价值表；卡面尺寸与价值表完全一致。"));
+  if (flow.kind !== "pick" || !candidates.length) {
+    // 池空那一轮没有可点的卡，只剩「按规则折铜钱」这一条出口（服务端按规则折）。
+    const ghost = scriptNode("button", "btn-ghost", candidates.length ? "都不选" : "按规则折铜钱");
+    ghost.type = "button";
+    ghost.addEventListener("click", () => scriptSettleChoose(null));
+    foot.appendChild(ghost);
   }
-  if (candidates.length) body.push(cards);
-  const actions = [];
-  if (!candidates.length) {
-    actions.push({
-      label: "按规则折铜钱",
-      primary: true,
-      run: () => scriptSettleChoose(null),
-    });
-  } else if (flow.kind !== "pick") {
-    // 技能 X 选一（票 30 / 33）必须挑一条：那颗「放弃」键只属于战斗奖励。
-    actions.push({
-      label: "放弃（本轮不选）",
-      ghost: true,
-      run: () => scriptSettleChoose(null),
-    });
-  }
+  page.appendChild(foot);
+
   // 借的是同一扇窗（单槽位）：先把棋盘那两块送回寄存格，别让它们被清槽变成游离节点。
   restashBoardWindows(true);
   const buttons = scriptConfirm({
     kind: "pick",
     dialog: "pick",
-    // 固定 P 档（480×380）：3 张上下排的卡正好装下、不用滚；**不按候选张数**调档。
+    // 固定 R 档（640 × 392dsu）= 原型的 `[data-kind="reward"] .win-paper` 那一档；
+    // **不按候选张数**调档（多出来的卡在候选行里横滚）。
     size: "R",
     layout: "pick",
+    // 窗头那一行在这一扇里不显示（`.pw-head` 让位），但**同一个标题**仍要交给窗壳：
+    // `role="dialog"` 的 `aria-labelledby` 指的是 `#script-confirm-title`，留空就没名字了。
     title: scriptPickDialogTitle(flow, candidates),
-    text: full
-      ? (flow.kind === "pick"
-        ? "背包已满：选中的技能会按服务端价格折成铜钱。"
-        : "背包已满：选中的技能会按服务端价格折成铜钱（也可以放弃）。")
-      : "选一张进背包（空格优先，出战槽先填）。",
-    body,
-    actions,
+    body: [page],
   });
   const dialog = $("script-confirm");
   if (dialog) {
@@ -1817,32 +1929,83 @@ function scriptSettlePickDialog(flow) {
     dialog.setAttribute("data-round", String(flow.round));
     dialog.setAttribute("data-rounds", String(flow.rounds.length));
   }
-  // 卡面的可见性闸门：候选是刚铺的（在 `.script-pick-row` 里），换一份观察器。
-  if (candidates.length) skillCardMountFx(cards, null);
   return buttons;
+}
+
+/** 入包流光飞向谁（原型 `takeSkillFromRect` 飞 `#bag-btn`，就是右栏底部那只麻布包）。
+ *
+ * 2026-12-03 之前这里找的是 `[data-res="backpack"]`——画布上根本没有这个元素，于是
+ * `flyTo` 每次都在第一行就返回（玩家从来没见过这道光）；第二版退到了「出战技能」那 4 格，
+ * 用户否掉：「不应该是飞到右下角背包吗」。现在麻布包在节点进行中也留着（锁住），故这里就是它；
+ * 退到出战栏只是兜底（棋盘没开 / 那一块不在 DOM 里）。
+ */
+function scriptStreakTarget() {
+  return $("script-hud-bag") || $("script-hud-equipped");
+}
+
+/** 等落定的棋盘体：入包流光**落地之后**再把右栏的槽位预览刷成它。
+ *
+ * 用户 2026-12-03 发现的原型 bug：`addSkillToBag` 落地时只 `updateBagCount()`，**没刷**
+ * `renderRailEquip()` ⇒ 技能直接进出战槽时，棋盘右侧的槽位预览还是旧的。本仓同理：结算回包
+ * 在结果窗开之前就到了，但棋盘要等玩家点「回棋盘」才重画。这里先把它存下，流光落地那一刻
+ * （`scriptSettleChoose` / `scriptSettleFlyGains` 的 `onDone`）再刷右栏——顺序是"先看特效、
+ * 再看到槽位变了"。
+ */
+let scriptRailAfterLand = null;
+
+/** 中间轮的**乐观预览**（用户 2026-12-03：「两轮选卡时，要两轮动画都结束才更新出战槽，更改为
+ * 每次获得技能卡牌后都刷新」）。
+ *
+ * 多轮奖励的 `picks` 是**一次性**提交的（服务端一次收全部轮次），所以第一轮落定时其实还没有
+ * 任何回包。这里按界面已知的落位规则（**空格优先**，第一行 4 格就是出战）先把那一条放进去、
+ * 把右栏画出来；最后一轮的结算回包到了就用服务端的棋盘体覆盖（`scriptRailAfterLandApply`）。
+ * 满包（会被服务端折成铜钱）不预览——那一条本来就没进包。
+ */
+function scriptSettlePreviewPick(skillId) {
+  const board = scriptLoadoutBoard();
+  const flow = scriptLoadoutState().flow;
+  if (!board || !flow || !skillId) return null;
+  if (scriptBackpackFull()) return null;
+  const backpack = board.run && board.run.backpack;
+  const slots = (backpack && backpack.slots) || null;
+  if (!slots) return null;
+  const at = slots.indexOf(null);
+  if (at < 0) return null;
+  slots[at] = skillId;
+  if (typeof scriptHudRender === "function") scriptHudRender();
+  if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
+  return null;
+}
+
+/** 落地之后刷右栏（幂等；没有待刷的就什么都不做）。 */
+function scriptRailAfterLandApply() {
+  const board = scriptRailAfterLand;
+  scriptRailAfterLand = null;
+  if (!board) return null;
+  state.script.board = board;
+  if (typeof scriptHudRender === "function") scriptHudRender();
+  if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
+  return null;
 }
 
 /** 一轮的选择落进 `flow.picks`（`null` = 放弃）⇒ 关窗、弹下一轮 / 遗物 / 提交。 */
 function scriptSettleChoose(skillId, fromEl) {
   const flow = scriptLoadoutState().flow;
   if (!flow) return null;
-  /* 2026-12-02：选中的技能化一道流光飞向木牍条的「行囊」（非阻塞；
-     垫片没有布局 ⇒ `SgsStreak.flyTo` 自己跳过，不抛错）。 */
-  if (skillId && typeof SgsStreak !== "undefined" && SgsStreak) {
+  /* 2026-12-03：选中的技能走**原型那道彗星**（`fx-comet.js` = `proto.js:flyComet` 整段搬），
+     从卡飞向右栏；非阻塞（垫片没有布局 ⇒ 拿不到 rect 时 `fly` 直接 `onDone()`，不抛错）。 */
+  if (skillId && typeof SgsComet !== "undefined" && SgsComet) {
     const catalog = flow.catalog || scriptLoadoutCatalog();
-    const raw = (catalog && catalog[skillId]) || {};
-    const target = document.querySelector('[data-res="backpack"]');
-    SgsStreak.flyTo({
-      from: fromEl,
-      to: target,
-      color: SgsStreak.colorFor(raw.rarity),
-      duration: 760,
+    const row = scriptItemRow(skillId, catalog);
+    SgsComet.fly(fromEl, scriptStreakTarget(), {
+      row,
       onDone: () => {
-        if (target) {
-          target.classList.add("is-landed");
-          window.setTimeout(() => target.classList.remove("is-landed"), 560);
+        if (typeof SgsStreak !== "undefined" && SgsStreak) {
+          SgsStreak.toast(`已收入背包 · ${row.name}`);
         }
-        SgsStreak.toast(`已收入背包 · ${scriptItemRow(skillId, catalog).name}`);
+        // 最后一轮：结算回包已经在手上 ⇒ 用服务端的棋盘体；中间轮：先乐观预览这一条。
+        if (scriptRailAfterLand) scriptRailAfterLandApply();
+        else scriptSettlePreviewPick(skillId);
       },
     });
   }
@@ -2143,14 +2306,58 @@ function scriptSettleShowResult(body, flow) {
     });
   }
   restashBoardWindows(true);
-  return scriptConfirm({
+  const buttons = scriptConfirm({
     kind: "result",
     dialog: "result",
+    // 结算清单可以很长（商店一串 / 战斗几轮 / 遗物）⇒ 用三选一那一档 R（640 × 392dsu），
+    // 与同族那三扇窗的纸壳同一尺寸口径；清单自己滚。
+    size: "R",
     title,
     text,
     body: bodyNodes,
     actions,
   });
+  // 落定之后再刷右栏（见 `scriptRailAfterLand`）：先存棋盘体，谁先落地谁刷。
+  // 兜底：没有流光可飞（清单里没有获得技能）时 1.2s 后直接刷——不靠特效也能看到槽位变化。
+  if (board) {
+    scriptRailAfterLand = board;
+    window.setTimeout(() => scriptRailAfterLandApply(), 1200);
+  }
+  scriptSettleFlyGains(bodyNodes, catalog);
+  return buttons;
+}
+
+/** 结算清单里「获得」的技能：从那一行的名字飞一道彗星到右栏。
+ *
+ * 用户 2026-12-03：「X选1技能、获得特定技能都要按照原型里的特效那样」。选卡那一刻已经在
+ * `scriptSettleChoose` 里飞过了；这里补的是**没有点卡那一步**的两类获得：
+ *  - `skills` —— 事件 / 选项直接给技能（「获得技能：X」）；
+ *  - `converted` —— 转化台的产物。
+ * `pick` 那行**不飞**（同一件东西不飞两遍）。一行里多个名字依次飞，间隔 160ms。
+ */
+function scriptSettleFlyGains(rows, catalog) {
+  const gained = [];
+  for (const row of rows || []) {
+    if (!row || typeof row.getAttribute !== "function") continue;
+    const kind = row.getAttribute("data-event");
+    if (kind !== "skills" && kind !== "converted") continue;
+    for (const name of row.children) {
+      if (name && typeof name.getAttribute === "function" && name.getAttribute("data-skill")) {
+        gained.push(name);
+      }
+    }
+  }
+  if (!gained.length) return null;
+  if (typeof SgsComet === "undefined" || !SgsComet) return null;
+  gained.forEach((host, index) => {
+    window.setTimeout(() => {
+      SgsComet.fly(host, scriptStreakTarget(), {
+        row: scriptItemRow(host.getAttribute("data-skill"), catalog),
+        onDone: () => scriptRailAfterLandApply(),
+      });
+    }, index * 160);
+  });
+  return null;
 }
 
 /** 落一次结算：`POST …/settle`（body 的形状由**内层房间类型**决定，多传即被服务端拒）。 */
@@ -2218,6 +2425,14 @@ async function scriptSettleSubmit(flow) {
     scriptBoardShow(response.board);
     return scriptSettleOpenPick(nextSpec);
   }
+  // M8 票 06 / 用户 2026-12-03：转化台是**同一个节点的第二拍面**（事件选项 `open_convert`
+  // 把它换成 `ConvertSpec`）——不铺「结算完成 / 回棋盘」那一扇：那会让玩家先点一次「回棋盘」
+  // 才看见转化台。直接落棋盘体重画（`scriptFaceRender` 会把转化台铺进窗里并开窗）。
+  if (nextSpec && nextSpec.kind === "convert") {
+    scriptLoadoutState().flow = null;
+    scriptBoardShow(response.board);
+    return null;
+  }
   return scriptSettleShowResult(response, target);
 }
 
@@ -2279,31 +2494,49 @@ function scriptHudBagButton() {
   button.type = "button";
   button.id = "script-hud-bag";
   button.className = "hud-bag";
-  button.innerHTML = SCRIPT_HUD_BAG_SACK
-    + '<span class="hud-bag-meta"><b>背包</b><em>点击打开 · <span id="script-hud-bag-count"></span> 格</em></span>';
+  /* `.bag-glow` 是原型麻布包里的那层品质光（`proto.js` 531 / `proto.css` 680）：
+   * 技能入包落定时 `--land-color` = 那一张的稀有度色，`bagGlow` 0.6s 亮一下。 */
+  button.innerHTML = '<span class="bag-glow" aria-hidden="true"></span>'
+    + SCRIPT_HUD_BAG_SACK
+    + '<span class="hud-bag-meta"><b>背包</b><em>'
+    + '<span id="script-hud-bag-meta">点击打开 · </span>'
+    + '<span id="script-hud-bag-count"></span> 格</em></span>';
   button.title = "背包：悬停放大、点开整备面";
   /* 原型 `.bag.is-pressed` 的那一下：先按扁麻袋，再开窗（不是直接弹窗）。 */
   button.addEventListener("click", () => {
+    /* 2026-12-03：节点进行中这颗键**锁住**（只当背包读数与入包流光的落点）。原型的面板
+     * 不接受"节点里整理背包"，但用户要的那个落点必须在——所以留元素、去动作。 */
+    if (scriptLoadoutPending()) {
+      button.classList.remove("shake");
+      void button.offsetWidth;
+      button.classList.add("shake");
+      window.setTimeout(() => button.classList.remove("shake"), 380);
+      return null;
+    }
     button.classList.add("is-pressed");
     window.setTimeout(() => button.classList.remove("is-pressed"), 260);
     window.setTimeout(() => scriptBoardLoadoutWindowOpen(), 150);
+    return null;
   });
   SCRIPT_HUD_BAG = button;
   return button;
 }
 
-/** 动作区：`pending` 为空才有「背包」（「离开棋局」是静态节点，永远在）。
+/** 动作区：节点进行中**也留着麻布包**（用户 2026-12-03：入包流光要落到右下角这个包上），
+ * 但它是锁住的——`data-locked="1"`、副题改「节点进行中」、点击不开窗（只给一句提示）。
  *
- * **不是置灰、不是隐藏**：节点进行中这颗键被 `removeChild` 掉，DOM 里少一个节点。
+ * 旧口径（spec R6「节点进行中 DOM 里少一个节点」）的本意是"节点里不能开背包"，这一点没变；
+ * 变的是那颗键不再整个消失，因为技能要飞进它、并且它要抖一下 / 按品质发光。
+ * 「离开棋局」是静态节点，永远在。
  */
 function scriptHudActions() {
   const box = $("script-hud-actions");
   const bag = scriptHudBagButton();
   if (!box) return null;
-  if (scriptLoadoutPending()) {
-    if (bag.parentNode === box) box.removeChild(bag);
-    return null;
-  }
+  const locked = Boolean(scriptLoadoutPending());
+  bag.setAttribute("data-locked", locked ? "1" : "0");
+  const meta = $("script-hud-bag-meta");
+  if (meta) meta.textContent = locked ? "节点进行中 · " : "点击打开 · ";
   if (bag.parentNode !== box) box.insertBefore(bag, box.children.length ? box.children[0] : null);
   return bag;
 }

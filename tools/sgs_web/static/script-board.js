@@ -2133,6 +2133,9 @@ function scriptBoardWindowOpen(kind, spec) {
     hint: spec.hint || "",
     body: [node],
     dialog: kind,
+    // 缺省可关（整备面就是"看完就收"的面）；**节点面在节点进行中不给关**——关掉只清 DOM，
+    // 没有任何入口会把它重开（用户 2026-12-03 实机：转化台关掉之后再也打不开）。
+    dismissible: (spec && spec.dismissible) !== false,
   });
 }
 
@@ -2159,6 +2162,9 @@ function scriptBoardFaceWindowOpen() {
   return scriptBoardWindowOpen("script-face", {
     title: "当前节点",
     hint: node ? `${scriptBoardNodeName(node)}（结算之后回到棋盘）` : "结算之后回到棋盘",
+    // 节点进行中（`pending` 在）= 这一扇是**强制面**：转化台 / 事件 / 商店都只有这一条入口，
+    // 关掉之后没有任何路径会重开它（用户 2026-12-03 实机踩到）。落定之后仍可随手关。
+    dismissible: !pending,
   });
 }
 

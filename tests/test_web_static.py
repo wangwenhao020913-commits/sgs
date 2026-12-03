@@ -9858,15 +9858,13 @@ def test_the_shop_window_can_be_collapsed_to_a_float_button() -> None:
     assert "shop-counter" in shop and "货担" in shop, "柜台要读货担件数与合计"
 
 
-def test_the_bag_button_is_absent_while_a_node_is_in_progress() -> None:
-    """spec §8 R6：`pending` 非空（节点进行中）⇒ HUD 动作区里**没有**「背包」这颗键。
+def test_the_bag_button_stays_but_is_locked_while_a_node_is_in_progress() -> None:
+    """2026-12-03 用户裁定（改掉 spec §8 R6 的「DOM 里少一个节点」）。
 
-    不是 `disabled`、不是 `hidden`——**DOM 里少一个节点**。三条机械判据：
-
-    1. 动作区的判据是服务端棋盘体的 `pending`（`scriptLoadoutPending()`），不是本地旗标；
-    2. `pending` 非空那条分支只**摘**键（`removeChild`），没有任何创建 / 插入语句
-       （"有创建语句 ⇒ 红"）；
-    3. 动作区自己的函数里不许出现 `disabled`（置灰 = 另一回事，票 22 的"入口不存在"同理）。
+    节点进行中那只麻布包**还在**——它是入包流光的落点（用户：「不应该是飞到右下角背包吗」）
+    与背包读数；但**锁住**：`data-locked="1"`、点它不开窗（连开窗的定时器都不排）。
+    判据仍是服务端棋盘体的 `pending`（不是本地旗标），**不是** `disabled` / `hidden`
+    （那两档只是"点不动"，用户要的是"看得出它锁着、还能当落点"）。
     """
     source = _loadout_source()
     actions = _function_source(source, "scriptHudActions")
@@ -9874,21 +9872,20 @@ def test_the_bag_button_is_absent_while_a_node_is_in_progress() -> None:
         f"动作区的判据必须是服务端棋盘体的 `pending`：{actions}"
     )
     assert "disabled" not in actions, (
-        "节点进行中不是「置灰」——这颗键根本不该存在（不许写 disabled）"
+        "节点进行中不是「置灰」——锁的是动作，不是这颗键（不许写 disabled）"
     )
-    assert "createElement" not in actions and "appendChild" not in actions, (
-        "动作区自己不创建那颗键（创建只有一处、与 `pending` 无关），否则判据读不出来"
+    assert "removeChild" not in actions, (
+        "2026-12-03 起不再把那颗键摘掉：它是入包流光的落点与背包读数"
     )
-    start = actions.index("if (scriptLoadoutPending()) {")
-    end = actions.index("\n  }", start)
-    blocked = actions[start:end]
-    assert "removeChild" in blocked, (
-        f"`pending` 非空时要把那颗键从动作区摘掉：{blocked}"
-    )
-    for banned in ("createElement", "appendChild", "insertBefore", "disabled", "hidden"):
-        assert banned not in blocked, (
-            f"`pending` 非空那条分支里不许出现 `{banned}`（不是置灰 / 不是隐藏 / 不是创建）"
-        )
+    assert 'setAttribute("data-locked"' in actions, "锁住要给 `data-locked`（CSS 与烟测都按它读）"
+    assert "insertBefore" in actions, "动作区仍负责把它挂回动作里"
+    button = _function_source(source, "scriptHudBagButton")
+    start = button.index("if (scriptLoadoutPending()) {")
+    end = button.index("\n    }", start)
+    blocked = button[start:end]
+    assert "return" in blocked, "锁住那一支要直接返回（不许再往下走开窗那条路）"
+    assert "scriptBoardLoadoutWindowOpen" not in blocked, "节点里点它不许开背包窗"
+    assert "scriptBoardLoadoutWindowOpen" in button, "节点之外点它仍然开背包窗"
 
 
 def test_the_backpack_edit_entry_points_do_not_exist_inside_a_node() -> None:
@@ -10223,7 +10220,12 @@ def test_the_boss_lose_four_is_automatic_and_has_no_confirmation() -> None:
         "结算请求里不许有确认字段（失去 4 条不可确认、不可关掉）"
     )
     pick = _function_source(source, "scriptSettlePickDialog")
-    assert "flow.boss && flow.round === 0" in pick, "Boss 的第一轮弹窗顶格写自动失去那一段"
+    # 2026-12-03：那段「失去 4 条」从选卡窗里搬出来、独占一扇窗（用户实机：挤在选卡纸里会把
+    # 三张卡推到窗脚下面、挡住后续选卡）。判据跟着挪到流程那一级。
+    stage = _function_source(source, "scriptSettleNextStage")
+    assert "flow.boss && !flow.loseShown" in stage, "Boss 先弹「失去」那扇窗，说完才进选卡"
+    assert "scriptSettleLoseDialog(flow)" in stage, "那一扇窗的入口是 `scriptSettleLoseDialog`"
+    assert "scriptLoseBlock" not in pick, "失去块不许再放回选卡纸"
 
 
 def test_the_prices_and_coins_are_only_printed_from_the_server_payload() -> None:
@@ -11350,9 +11352,12 @@ def test_the_skill_card_is_painted_in_one_place_and_all_three_hosts_call_it() ->
             assert banned not in text, f"{name} 又写了一份卡面 / 闸门实现：`{banned}`"
 
     loadout = (STATIC_DIR / "script-loadout.js").read_text(encoding="utf-8")
-    assert "skillCardPaint(button, row" in loadout, "三选一候选行也要走共用卡面"
-    assert "skillCardMountFx(cards" in loadout, (
-        "三选一弹窗里的候选行也要装可见性闸门（装在 `.script-pick-row` 上）"
+    # 三选一候选行也走同一份卡面 + 同一份可见性闸门（2026-12-03 照原型 `openReward` 搬：
+    # 卡外面多了一层 `.reward-item`（「候选 N」+ 卡），故闸门逐列装在那个 wrapper 上）。
+    pick_row = _function_source(loadout, "scriptPickRewardRow")
+    assert "skillCardPaint(" in pick_row, "三选一候选行也要走共用卡面"
+    assert "skillCardMountFx(" in pick_row, (
+        "三选一弹窗里的候选行也要装可见性闸门（卡住在 `.reward-item` 里，逐列装）"
     )
 
 

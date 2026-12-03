@@ -569,6 +569,18 @@ const documentShim = {
   hidden: false,
   // damage-fx 票 05：`<canvas>` 走上面那个带 2D 上下文的子类（其余标签仍是普通元素）。
   createElement: (tag) => (String(tag).toLowerCase() === "canvas" ? new CanvasEl() : new El(tag)),
+  /* 2026-12-03（三选一窗照原型搬）：稀有度图例是 `<span><i></i>普通</span>` —— 元素里
+   * 先放一只圆点、再放**一串文本**，`textContent` 与 `appendChild` 都做不出这个顺序
+   * （真 DOM 只有 `createTextNode` 这一口）。真浏览器一定有、垫片没理由缺。 */
+  createTextNode: (text) => {
+    const node = new El("#text");
+    node.textContent = String(text ?? "");
+    return node;
+  },
+  /* 2026-12-03（入包流光照原型搬）：彗星是 SVG（`<path>` / `<radialGradient>` / `<circle>`），
+   * 真 DOM 走 `createElementNS`。垫片此前没有这一口——旧实现那条 2.4px 曲线也在用它，只是
+   * 每次都因为找不到落点提前返回、从没走到这里。真浏览器一定有、垫片没理由缺。 */
+  createElementNS: (namespace, tag) => new El(String(tag)),
   // 模态的 ESC 关闭挂在 document 的 keydown 上；垫片记下来交给用例显式触发。
   addEventListener: (name, fn) => { (documentListeners[name] ||= []).push(fn); },
   // damage-fx 票 06：音效的手势解锁是**一次性**的，处理器自己摘掉自己——垫片要真摘。
@@ -31607,6 +31619,10 @@ const faceGo = () => faceActions()[0] || null;
 const pickRows = () => byClass($("script-confirm-body"), "script-pick");
 /** 候选列表（用户 2026-12-01 第三轮：多个技能上下排、张数只写进 `data-count`）。 */
 const pickRowBox = () => byClass($("script-confirm-body"), "script-pick-list")[0] || null;
+/** 三选一窗脚那颗 ghost 键（原型 `openReward` 1562 =「都不选」）：2026-12-03 起这一扇照原型
+ *  画成 640 × 392dsu 的纸，动作键住在纸的 `.win-foot` 里，不再借 `#script-confirm-actions`
+ *  （那一扇的 `.pw-foot` 整个不出现）。 */
+const pickFootButton = () => byClass($("script-confirm-body"), "btn-ghost")[0] || null;
 const resultRows = () => byClass($("script-confirm-body"), "script-event-row");
 const resultRow = (kind) => resultRows()
   .find((row) => row.getAttribute("data-event") === kind) || null;
@@ -31840,16 +31856,26 @@ check("M7-22f 满包标注：已用 24 / 24 + 「已满」（三选一的选择�
   && ui.state.script.board.run.backpack.slots.every((slot) => Boolean(slot)),
   `"${$("script-loadout-backpack").textContent}"`);
 
-/** HUD 动作区里的「背包」键（按类名找：节点进行中它**根本不存在**——票 05 / spec R6）。 */
+/** HUD 动作区里的「背包」键（按类名找）。
+ *
+ * 2026-12-03：节点进行中它**还在**（是入包流光的落点 / 背包读数）但 `data-locked="1"`
+ * ——点它不开窗。旧口径是整颗键被 `removeChild`（票 05 / spec R6「DOM 里少一个节点」），
+ * 用户要求落点必须是这只麻布包之后改成"留元素、去动作"。 */
 const hudBagRows = () => byClass($("script-hud-actions"), "hud-bag");
 const hudBagCount = () => hudBagRows().length;
+const hudBagLocked = () => hudBagCount() === 1
+  && hudBagRows()[0].getAttribute("data-locked") === "1";
 const bagBeforeNode = hudBagCount();
 const enteredEvent = await enterNode(runA.run_id, "e1");
 scriptMark = calls.length;
 await clickAndWait(slotOf(0));
+// 节点里那颗麻布包：锁住 ⇒ 点它**不开窗**（连开窗的定时器都不排）。
+await clickAndWait(hudBagRows()[0]);
 const nodeEdit = {
   bagBefore: bagBeforeNode,
   bagDuring: hudBagCount(),
+  bagLocked: hudBagLocked(),
+  dialogAfterBagClick: $("script-confirm").getAttribute("data-dialog"),
   dragstart: (slotOf(0).listeners.dragstart || []).length,
   click: (slotOf(0).listeners.click || []).length,
   // 详情面的「丢弃」只在选中一格时才存在（每次重铺现造）⇒ 节点内没有选中，这一块整个不在。
@@ -31858,8 +31884,9 @@ const nodeEdit = {
   puts: calls.slice(scriptMark).filter(
     (call) => call.method === "PUT" && call.path.endsWith("/backpack")).length,
 };
-check("M7-22g 节点内**背包键不存在**（不是置灰 / 不是隐藏）：HUD 动作区少一个节点 + 格子仍不挂 click / dragstart + 「丢弃」不出现",
-  bagBeforeNode === 1 && nodeEdit.bagDuring === 0
+check("M7-22g 节点内背包键**锁住**（留着当入包落点、点它不开窗）：格子仍不挂 click / dragstart + 「丢弃」不出现",
+  bagBeforeNode === 1 && nodeEdit.bagDuring === 1 && nodeEdit.bagLocked === true
+  && nodeEdit.dialogAfterBagClick === "script-face"
   && nodeEdit.dragstart === 0 && nodeEdit.click === 0
   && nodeEdit.discardRows === 0 && nodeEdit.lock === true
   && nodeEdit.puts === 0
@@ -32112,7 +32139,7 @@ pendingClone(battleSpec, { nodeId: "b1", room: { name: "麦田" } });
 scriptMark = calls.length;
 await clickAndWait(faceGo());
 const round1Picks = pickRows();
-check("M7-22v 三选一弹窗（第 1/2 轮）：满包时每张标「折 3 铜钱」（价是服务端目录里的数），可放弃，零请求",
+check("M7-22v 三选一窗（第 1/2 轮）：满包时每张标「折 3 铜钱」（价是服务端目录里的数），窗脚可放弃，零请求",
   dialog().getAttribute("data-dialog") === "pick"
   && dialog().getAttribute("data-round") === "0"
   && dialog().getAttribute("data-rounds") === "2"
@@ -32121,9 +32148,9 @@ check("M7-22v 三选一弹窗（第 1/2 轮）：满包时每张标「折 3 铜�
     const notes = byClass(row, "script-pick-price");
     return notes.length === 1 && notes[0].textContent.includes("折 3 铜钱");
   })
-  && confirmButtons()[0].textContent.includes("放弃")
+  && pickFootButton() !== null && pickFootButton().textContent === "都不选"
   && settleCalls(scriptMark).length === 0,
-  `dialog=${dialog().getAttribute("data-dialog")} round=${dialog().getAttribute("data-round")} 候选=${round1Picks.length}`);
+  `dialog=${dialog().getAttribute("data-dialog")} round=${dialog().getAttribute("data-round")} 候选=${round1Picks.length} 窗脚="${pickFootButton() && pickFootButton().textContent}"`);
 
 await clickAndWait(pickRows()[0]);
 check("M7-22w 多轮 pick k **连续弹**：第 1 轮选完立刻弹第 2 轮（同一条模态壳，`data-round` 前进）",
@@ -32167,15 +32194,25 @@ const loseBlocks = byClass($("script-confirm-body"), "script-lose");
 const loseButtons = loseBlocks.length
   ? walkTree(loseBlocks[0]).filter((node) => node.tagName === "BUTTON")
   : [];
-check("M7-22y Boss「失去 4 条」自动落、**没有确认框**：第一轮弹窗顶格只读块（零按钮、零请求）",
-  dialog().getAttribute("data-dialog") === "pick"
+check("M7-22y Boss「失去 4 条」自动落、**没有确认框**：单独一扇窗先说完这一段（只读块、零请求）",
+  // 2026-12-03：这段从选卡窗里搬出来、独占一扇窗（`data-dialog="lose"`）——它挤在选卡纸里
+  // 会把三张卡推到窗脚下面（用户实机报的就是这个）。
+  dialog().getAttribute("data-dialog") === "lose"
   && loseBlocks.length === 1
   && loseBlocks[0].getAttribute("data-auto") === "1"
   && loseBlocks[0].textContent.includes("已自动失去本场 4 条出战技能（规则效果，无需确认）")
   && loseBlocks[0].textContent.includes("仁德") && loseBlocks[0].textContent.includes("武圣")
   && loseButtons.length === 0
   && calls.slice(scriptMark).filter((call) => call.method === "POST").length === 0,
-  `块=${loseBlocks.length} 按钮=${loseButtons.length} 文案="${loseBlocks.length && loseBlocks[0].textContent}"`);
+  `dialog=${dialog().getAttribute("data-dialog")} 块=${loseBlocks.length} 按钮=${loseButtons.length} 文案="${loseBlocks.length && loseBlocks[0].textContent}"`);
+
+// 说完那一段 ⇒ 同一条模态壳换成选卡纸（失去清单不跟过去）。
+await clickAndWait(confirmButtons()[0]);
+check("M7-22y2 「进入选卡」⇒ 选卡窗接着弹，失去清单不再占正文",
+  dialog().getAttribute("data-dialog") === "pick"
+  && byClass($("script-confirm-body"), "script-lose").length === 0
+  && pickRows().length === 3,
+  `dialog=${dialog().getAttribute("data-dialog")} 存活块=${byClass($("script-confirm-body"), "script-lose").length} 候选=${pickRows().length}`);
 
 await clickAndWait(pickRows()[0]);
 await clickAndWait(pickRows()[0]);
@@ -32473,9 +32510,10 @@ check("M7-23k 点「回棋盘结算」：回棋盘页、牌桌会话摘掉（顶
   `board=${$("view-script-board").hidden} session=${ui.state.sessionId} dialog=${dialog().getAttribute("data-dialog")} settle=${beforeSettle.length}`);
 
 // 全部放弃（0 次选技）⇒ 最后一步落一条真 settle（`session_id` = 那一场的会话，服务端判胜负）。
+// 放弃键在纸的窗脚（2026-12-03 起这扇窗照原型画，动作键不再借 `#script-confirm-actions`）。
 let abandonRounds = 0;
 while (dialog().getAttribute("data-dialog") === "pick" && abandonRounds < 8) {
-  await clickAndWait(confirmButtons()[0]);
+  await clickAndWait(pickFootButton());
   abandonRounds += 1;
 }
 const battleSettles = settleCalls(settleMark);
@@ -34536,18 +34574,26 @@ await clickAndWait($("btn-lobby-pool"));
   const windowShape = $("script-confirm").hidden === false
     && $("script-confirm").getAttribute("data-dialog") === "script-face"
     && $("script-confirm-window").getAttribute("data-size") === "M";
+  // 2026-12-03：节点里这只看得到、锁住（入包流光的落点）；不是"整个节点消失"。
   const bagDuringNode = byClass($("script-hud-actions"), "hud-bag").length;
+  const bagLockedDuringNode = bagDuringNode === 1
+    && byClass($("script-hud-actions"), "hud-bag")[0].getAttribute("data-locked") === "1";
   const faceOutsideView = html.indexOf('id="script-face"') > html.lastIndexOf("</main>");
-  // 关窗（面板窗自己的收窗口）：两块回寄存格，窗里的正文槽清空。
-  await clickAndWait($("script-confirm-close"));
+  // 节点进行中这一扇是**强制面**：窗上没有关闭键（2026-12-03 用户实机：转化台关掉之后再
+  // 也打不开——关窗只清 DOM，没有任何入口会重开它）。收窗仍走程序口，两块照旧回寄存格。
+  const faceSealed = $("script-confirm-close").hidden === true;
+  vm.runInContext("scriptBoardWindowClose()", context);
   const backToStash = $("script-face").parentNode === $("board-window-stash")
     && $("script-loadout").parentNode === $("board-window-stash");
   check("UI1-21 进入节点即开面板窗（节点的面在窗里、不在 #view-script-board 正文里）",
-    hudReads && bagWindow && bagBack && windowFace && windowShape && bagDuringNode === 0
-    && faceOutsideView && backToStash,
+    hudReads && bagWindow && bagBack && windowFace && windowShape
+    && bagLockedDuringNode
+    && faceOutsideView && faceSealed && backToStash,
     `HUD=${hudReads} 背包窗=${bagWindow}/${bagBack} 窗里=${windowFace}`
       + ` 档=${$("script-confirm-window").getAttribute("data-size")}`
-      + ` 节点内背包键=${bagDuringNode} 正文外=${faceOutsideView} 回寄存格=${backToStash}`);
+      + ` 节点内背包键=${bagDuringNode}/锁=${bagLockedDuringNode} 正文外=${faceOutsideView}`
+      + ` 强制面=${faceSealed}`
+      + ` 回寄存格=${backToStash}`);
   await discardScriptSave();
   unlinkSync(`${RUNS_DIR}/script-library.json`);
   ui.state.script.board = null;
@@ -34901,6 +34947,8 @@ await clickAndWait($("btn-lobby-pool"));
     nodeId: "b1", boss: true, room: { name: "广宗城下" },
   });
   await clickAndWait(faceGo());
+  // Boss 的第一段是「失去 4 条」那扇窗（2026-12-03），先说它，再进选卡。
+  await clickAndWait(confirmButtons()[0]);
   await clickAndWait(pickRows()[0]);
   await clickAndWait(pickRows()[0]);
   const relicSealed = dialog().getAttribute("data-dialog") === "relic"

@@ -284,8 +284,9 @@ body {
  * 画布与面板窗各自声明 `--dsu`，故两者各拿各的口径（`var()` 在**声明处**求值，
  * 提到 `:root` 会让画布拿到视口口径——这正是本票要消灭的那个偏差）。
  * 票 06 的技能浮层与面板窗同姿态：住在所有 `<main>` 之外，也自带 `--dsu`（见 `.skilltip`）。 */
-.design-canvas, .script-confirm, .skilltip {
-  /* 原型 `--f10`（proto.css 60）：悬停纸签的 `.nc-kind` / `.nc-foot` 读它，本仓此前没有这一档。 */
+.design-canvas, .script-confirm, .skilltip, .streak-card {
+  /* 原型 `--f10`（proto.css 60）：悬停纸签的 `.nc-kind` / `.nc-foot` 读它，本仓此前没有这一档。
+   * `.streak-card`（入包流光的残影卡，`fx-comet.js`）也住在这之外，故一并列进来。 */
   --f10: max(9px, calc(10 * var(--dsu)));
   --f11: max(10px, calc(11 * var(--dsu)));
   --f12: max(10px, calc(12 * var(--dsu)));
@@ -2665,6 +2666,11 @@ button.avatar-skill:hover { border-color: var(--accent); }
    * 同一个理由——窗住在所有 `<main>` 之外，继承不到画布上的那两个调色变量。 */
   --seal: #a3311f;
   --gold: #c19a52;
+  /* 2026-12-03：原型把 `--font-kai` 挂在 `:root`（proto.css 25），本仓此前从没定义过它
+   * ⇒ 窗里所有 `font-family: var(--font-kai)`（朱印 / 标题 / 窗脚键）都静默退回了正文字体。
+   * 与 `--dsu` / `--seal` / `--grain` 同一个理由：窗住在所有 `<main>` 之外，自己带一份。
+   * 只落在窗上，不动 `body` 那一档。 */
+  --font-kai: "Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", "Noto Serif CJK SC", "Songti SC", serif;
 }
 /* 真正的窗：三档宽高**写死**（不随内容变）、单槽位（再开一扇 = 覆盖这一扇）。 */
 .pw {
@@ -2694,8 +2700,10 @@ button.avatar-skill:hover { border-color: var(--accent); }
   padding: calc(14 * var(--dsu)) calc(16 * var(--dsu));
 }
 /* 搬进窗的三块（剧本 / 将池 / 录像，票 03）：窗壳本身就是卡片，正文里不再画一层 `.panel`
- * 的边框 / 内外边距；标题由窗头给（`.pw-head` 的 h2），面板自带的那行不再重复。 */
-.pw-body > .panel { margin: 0; padding: 0; border: 0; background: transparent; }
+ * 的边框 / 内外边距；标题由窗头给（`.pw-head` 的 h2），面板自带的那行不再重复。
+ * **纸窗不算这一档**（用户 2026-12-03 实机：背包窗半透明）：背包那扇也是 `.panel` 的直接
+ * 子项，它要的是自己那层纸（`.win-paper`），被这条抹掉底色就成了透明窗。 */
+.pw-body > .panel:not(.win-paper) { margin: 0; padding: 0; border: 0; background: transparent; }
 .pw-body > .panel > h2 { display: none; }
 /* 固定区与滚动区分层（spec §3.2 / 原型缺陷 1）：正文**不滚**，固定筛选区留在顶上、
  * 只有列表滚。少了这一条，列表的 `flex: 1` 是死的，整块正文一起滚、筛选行被顶走。 */
@@ -3406,6 +3414,25 @@ button.avatar-skill:hover { border-color: var(--accent); }
   );
 }
 .skill-card.sv-rarity-legendary .skill-card-price { color: #8f5f14; font-weight: 700; }
+/* 传说的左侧 4dsu 不能是空白（原型 `proto.css` 753–763，本仓此前漏搬）：传说卡的
+ * `border-left-color` 是 transparent，而 `.sv-prism` 的纸面（70% 白）又盖在 border 上
+ * ⇒ 左缘露出一条白边（用户 2026-12-03 实机）。用整条竖向彩虹盖住左侧边：与其它稀有度那条
+ * 边栏同宽（4dsu）、位置相同（最左边），压在炫彩层之上（z-index 6）。
+ * `overflow: visible` 是必须的：绝对定位的 left 以 **padding box** 为原点，而这条边栏要盖的
+ * 是 4dsu 的 border 区，起点在 padding box 左边之外（各宿主给卡的 `overflow: hidden` 会把它
+ * 整条裁掉）。宿主若在自己的规则里又写了 `overflow: hidden`，记得把它们排除传说。 */
+.skill-card.sv-rarity-legendary { overflow: visible; }
+.skill-card.sv-rarity-legendary::before {
+  content: ""; position: absolute;
+  left: calc(-4 * var(--dsu) - 1px); top: calc(-1 * var(--dsu)); bottom: calc(-1 * var(--dsu));
+  width: calc(4 * var(--dsu) + 1px); z-index: 6; pointer-events: none;
+  border-radius: calc(8 * var(--dsu)) 0 0 calc(8 * var(--dsu));
+  background: linear-gradient(
+    180deg,
+    #ef6f73 0%, #f2c14e 18%, #7ed3a4 38%, #5aa9e6 60%, #9b7be0 80%, #ef6f73 100%
+  );
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35);
+}
 /* 悬停只加一层静态光晕（指针离开即消失，不增加常驻层）。 */
 .skill-card.sv-rarity-rare:hover {
   box-shadow: 0 0 calc(12 * var(--dsu)) rgba(47, 111, 191, .28);
@@ -3681,13 +3708,16 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .design-canvas .hud-bag-meta em { font-style: normal; font-size: var(--f11); color: var(--dim); }
 
 /* ==========================================================================
- * 背包窗的壳：**照原型整段搬**（`proto.css` 1168–1221 的 `.window` / `.win-paper` / `.win-head`
+ * 纸窗的壳：**照原型整段搬**（`proto.css` 1168–1221 的 `.window` / `.win-paper` / `.win-head`
  * / `.win-seal` / `.win-sub` / `.win-close` / `.win-body` / `.win-foot`；`proto.js:openWindow`
  * 1489 / `windowHead` 1521）。
  *
- * 窗尺寸用原型给背包那一档（`[data-kind="bag"] .win-paper` = 1180 × 742dsu），落在本仓唯一的
- * 面板窗壳上：`data-dialog="loadout"` 时 `.pw` 自己让位（透明 / 无边框），纸由 `#script-loadout`
- * 自己画（它就是 `.win-paper`）；咱们那套 `.pw-head` / `.pw-foot` 在这一扇里不出现。
+ * 本仓只有一扇面板窗（`.pw` / 单槽位），两扇纸窗都让它让位：`.pw` 变透明、尺寸改成原型那一档、
+ * `.pw-head` / `.pw-foot` 不出现，纸由**正文里**那个 `.win-paper` 自己画。
+ *  - 背包（`data-dialog="loadout"`）：原型 `[data-kind="bag"] .win-paper` = 1180 × 742dsu，
+ *    纸就是 `#script-loadout` 自己（它挂着 `.win-paper`）；
+ *  - 三选一（`data-dialog="pick"`）：原型 `[data-kind="reward"] .win-paper` = 640 × 392dsu，
+ *    与 R 档同值，纸是 `script-loadout.js:scriptSettlePickDialog` 现造的那一层。
  * ========================================================================== */
 .script-confirm[data-dialog="loadout"] .pw {
   width: calc(1180 * var(--dsu)); height: calc(742 * var(--dsu));
@@ -3696,11 +3726,24 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-confirm[data-dialog="loadout"] .pw-head,
 .script-confirm[data-dialog="loadout"] .pw-foot { display: none; }
 .script-confirm[data-dialog="loadout"] .pw-body { padding: 0; overflow: hidden; }
+.script-confirm[data-dialog="pick"] .pw {
+  background: none; border: 0; box-shadow: none; border-radius: 0;
+}
+.script-confirm[data-dialog="pick"] .pw-head,
+.script-confirm[data-dialog="pick"] .pw-foot { display: none; }
+.script-confirm[data-dialog="pick"] .pw-body { padding: 0; overflow: hidden; }
 
-#script-loadout.win-paper {
+/* 纸（原型 `.win-paper`）：背包窗与三选一窗共用这一份。 */
+.win-paper {
+  /* 原型把 `--grain` 挂在 `.design-canvas` 上（`proto.css` 83）⇒ 住在所有 `<main>` 之外的窗
+   * 拿不到它（与 `--dsu` / `--seal` 同一个坑）。挂在这里：只给纸，不外溢到别的面。 */
+  --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23n)' opacity='.55'/></svg>");
   pointer-events: auto;
   position: relative; width: 100%; height: 100%;
   display: flex; flex-direction: column;
+  /* 原型 `.win-paper` 没有内外边距（窗头 / 窗脚各自带 padding）：背包那扇同时挂着 `.panel`，
+   * 这里把面板那一档压回 0，纸的几何才与原型同一份。 */
+  margin: 0; padding: 0;
   background:
     radial-gradient(ellipse at 20% 12%, rgba(255, 252, 240, .85), transparent 55%),
     linear-gradient(180deg, #f6eedb, #e8dcc1);
@@ -3711,7 +3754,7 @@ button.avatar-skill:hover { border-color: var(--accent); }
   color: #2c2418;
   animation: winIn .2s ease both;
 }
-#script-loadout.win-paper::before {
+.win-paper::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background-image: var(--grain); opacity: .35; mix-blend-mode: multiply;
 }
@@ -3766,6 +3809,240 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .console-btn:hover { border-color: #c19a52; color: #f0dfb7; }
 /* 节点内只读那一句（本仓独有）：窗里第一行，真锁住时才出现。 */
 #script-loadout > .win-body > p { margin: 0 0 calc(8 * var(--dsu)); font-size: var(--f12); }
+
+/* ==========================================================================
+ * 三选一窗：**照原型整段搬**（`proto.js:openReward` 1532–1570 + `windowHead` 1521；
+ * `proto.css` 1187 的 `[data-kind="reward"] .win-paper` = 640 × 392dsu、1223–1236 的 `.reward-*`）。
+ *
+ * 窗尺寸就是本仓 R 档（640 × 392dsu，与原型那一档同值）；`.pw` 让成透明壳（见上方那组
+ * `[data-dialog="pick"]`），纸 / 窗头 / 窗脚全由 `script-loadout.js:scriptSettlePickDialog`
+ * 现造的那棵 `.win-paper` 画 —— 与背包窗同一条路，不另造第二套壳。
+ * ========================================================================== */
+.reward-wrap {
+  height: 100%; display: flex; flex-direction: column; justify-content: center;
+  gap: calc(12 * var(--dsu));
+}
+.reward-row {
+  display: flex; align-items: flex-start; gap: calc(16 * var(--dsu));
+  justify-content: center;
+  /* 本仓增量（`pick_skill.count` 可到 10，原型只有 3 张）：多出来的自己横滚。
+   * `safe center` 是"装得下就居中、装不下就从头排"的那一条——不支持它的浏览器
+   * 落回上面那条 `center`（= 原型原样）。 */
+  justify-content: safe center;
+  overflow-x: auto; overflow-y: hidden;
+}
+.reward-item { display: flex; flex-direction: column; align-items: center; gap: calc(6 * var(--dsu)); }
+.reward-item .reward-label { font-size: var(--f10); color: #8a7a5e; letter-spacing: calc(1 * var(--dsu)); }
+.reward-hint { text-align: center; font-size: var(--f11); color: #8a7a5e; }
+.reward-hint b { color: var(--seal); }
+.reward-rarity-row { display: flex; justify-content: center; gap: calc(18 * var(--dsu)); font-size: var(--f10); color: #6a5c47; }
+.reward-rarity-row span { display: flex; align-items: center; gap: calc(4 * var(--dsu)); }
+.reward-rarity-row i { width: calc(10 * var(--dsu)); height: calc(10 * var(--dsu)); border-radius: 50%; }
+.reward-rarity-row i.common { background: #8a8a82; }
+.reward-rarity-row i.rare { background: #2f6fbf; }
+.reward-rarity-row i.epic { background: #8a4fbf; }
+.reward-rarity-row i.legendary { background: conic-gradient(#ef6f73, #f2c14e, #7ed3a4, #5aa9e6, #9b7be0, #ef6f73); }
+/* 卡面几何：`.skill-card` 只画形状、尺寸交给宿主（见上面「技能卡」那一节），故这一格补上
+ * 原型基础档的 `--card-w` × `--card-h`，并抵消 `.script-pick` 自带的行距与收缩
+ * （原型 `.reward-row` 里的卡是定尺、不缩）。 */
+.reward-item > .script-pick {
+  width: var(--card-w); height: var(--card-h);
+  margin-top: 0; flex: 0 0 auto;
+}
+/* 卡内文字裁在这一格里；**传说除外**——它左侧那条彩虹边栏要探出 border 区 1px
+ * （见 `.skill-card.sv-rarity-legendary::before`），裁了就整条没了。 */
+.reward-item > .script-pick:not(.sv-rarity-legendary) { overflow: hidden; }
+/* 原型 `.btn-ghost`（`proto.css` 886–893）：窗脚那颗「都不选」。 */
+.btn-ghost {
+  padding: calc(7 * var(--dsu)) calc(22 * var(--dsu)); border-radius: calc(4 * var(--dsu));
+  font-family: var(--font-kai); font-size: var(--f15); letter-spacing: calc(3 * var(--dsu));
+  cursor: pointer;
+  border: 1px solid #b9a680; background: transparent; color: #6a5c47;
+}
+.btn-ghost:hover { background: rgba(185, 166, 128, .15); }
+.win-foot .btn-ghost {
+  padding: calc(5 * var(--dsu)) calc(16 * var(--dsu));
+  font-size: var(--f12); letter-spacing: calc(2 * var(--dsu));
+}
+
+/* ==========================================================================
+ * 结算那一族的三扇窗（Boss 失去 / 遗物 / 结算结果）：**同一套纸壳**
+ * （用户 2026-12-03：「Boss 结算/遗物 和 结算界面，也设为 X 选 1 这样同款的界面」）。
+ *
+ * 三选一是原型的纸（`.win-paper` 现造在正文里）；这三扇原型没有，故**不另造 DOM**，直接把
+ * 面板窗自己（`.pw` / `.pw-head` / `.pw-body` / `.pw-foot`）调成同一档：同底色 / 颗粒 /
+ * 边框 / 投影、窗头 70dsu（朱印 + 楷体标题 + 灰副题）、窗脚 56dsu。
+ * 朱印是 `::before` 现写的（一扇一个字），**不加静态节点**：`#script-confirm-title` /
+ * `#script-confirm-text` / `#script-confirm-actions` 三个读数口一个都没动。
+ * ========================================================================== */
+.script-confirm[data-dialog="lose"] .pw,
+.script-confirm[data-dialog="relic"] .pw,
+.script-confirm[data-dialog="result"] .pw {
+  --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23n)' opacity='.55'/></svg>");
+  position: relative;
+  background:
+    radial-gradient(ellipse at 20% 12%, rgba(255, 252, 240, .85), transparent 55%),
+    linear-gradient(180deg, #f6eedb, #e8dcc1);
+  border: 1px solid #b9a680;
+  border-radius: calc(3 * var(--dsu));
+  box-shadow: 0 calc(30 * var(--dsu)) calc(70 * var(--dsu)) rgba(0,0,0,.7),
+    inset 0 0 calc(60 * var(--dsu)) rgba(120,92,52,.12);
+  color: #2c2418;
+  animation: winIn .2s ease both;
+}
+.script-confirm[data-dialog="lose"] .pw::before,
+.script-confirm[data-dialog="relic"] .pw::before,
+.script-confirm[data-dialog="result"] .pw::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: var(--grain); opacity: .35; mix-blend-mode: multiply;
+}
+.script-confirm[data-dialog="lose"] .pw-head,
+.script-confirm[data-dialog="relic"] .pw-head,
+.script-confirm[data-dialog="result"] .pw-head {
+  flex: 0 0 calc(70 * var(--dsu));
+  gap: calc(12 * var(--dsu));
+  padding: 0 calc(28 * var(--dsu));
+  border-bottom: 1px solid #cbb995;
+}
+/* 朱印（原型 `.win-seal`）：一个字，红框、楷体、转 -5°。 */
+.script-confirm[data-dialog="lose"] .pw-head::before { content: "失"; }
+.script-confirm[data-dialog="relic"] .pw-head::before { content: "遗"; }
+.script-confirm[data-dialog="result"] .pw-head::before { content: "结"; }
+.script-confirm[data-dialog="lose"] .pw-head::before,
+.script-confirm[data-dialog="relic"] .pw-head::before,
+.script-confirm[data-dialog="result"] .pw-head::before {
+  flex: 0 0 auto; width: calc(38 * var(--dsu)); height: calc(38 * var(--dsu));
+  border: calc(2 * var(--dsu)) solid var(--seal); color: var(--seal);
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-kai); font-size: var(--f17); transform: rotate(-5deg);
+}
+/* 标题（原型 `.win-head h2`）与副题（原型 `.win-sub`）。 */
+.script-confirm[data-dialog="lose"] .pw-head h2,
+.script-confirm[data-dialog="relic"] .pw-head h2,
+.script-confirm[data-dialog="result"] .pw-head h2 {
+  margin: 0; font-family: var(--font-kai); font-size: var(--f22);
+  letter-spacing: calc(2 * var(--dsu)); font-weight: 600; color: #2c2418;
+}
+.script-confirm[data-dialog="lose"] .pw-head .dim,
+.script-confirm[data-dialog="relic"] .pw-head .dim,
+.script-confirm[data-dialog="result"] .pw-head .dim {
+  font-size: var(--f11); color: #8a7a5e; letter-spacing: calc(1 * var(--dsu));
+}
+.script-confirm[data-dialog="lose"] .pw-body,
+.script-confirm[data-dialog="relic"] .pw-body,
+.script-confirm[data-dialog="result"] .pw-body {
+  padding: calc(18 * var(--dsu)) calc(28 * var(--dsu));
+}
+/* 只有一两块内容的扇子（失去清单 / 一件遗物）：正文里上下居中，别都挤在顶上。 */
+.script-confirm[data-dialog="lose"] .pw-body,
+.script-confirm[data-dialog="relic"] .pw-body {
+  display: flex; flex-direction: column; justify-content: center;
+}
+.script-confirm[data-dialog="lose"] .pw-foot,
+.script-confirm[data-dialog="relic"] .pw-foot,
+.script-confirm[data-dialog="result"] .pw-foot {
+  flex: 0 0 calc(56 * var(--dsu));
+  padding: 0 calc(28 * var(--dsu));
+  border-top: 1px solid #cbb995;
+  background: rgba(255, 250, 238, .28);
+  font-size: var(--f11); color: #8a7a5e;
+}
+/* 窗脚的动作键用原型那两档（`proto.css` 886–893 的 `.btn-primary` / `.btn-ghost`）。 */
+.script-confirm[data-dialog="lose"] .pw-foot button,
+.script-confirm[data-dialog="relic"] .pw-foot button,
+.script-confirm[data-dialog="result"] .pw-foot button {
+  padding: calc(7 * var(--dsu)) calc(22 * var(--dsu));
+  border-radius: calc(4 * var(--dsu));
+  font-family: var(--font-kai); font-size: var(--f15);
+  letter-spacing: calc(3 * var(--dsu)); cursor: pointer;
+}
+.script-confirm[data-dialog="lose"] .pw-foot button.primary,
+.script-confirm[data-dialog="relic"] .pw-foot button.primary,
+.script-confirm[data-dialog="result"] .pw-foot button.primary {
+  border: 1px solid #7d2417;
+  background: linear-gradient(180deg, #b0402a, #8a2a1b);
+  color: #fdf1dd;
+  box-shadow: 0 calc(3 * var(--dsu)) calc(6 * var(--dsu)) rgba(80,20,10,.35);
+}
+.script-confirm[data-dialog="lose"] .pw-foot button.primary:hover,
+.script-confirm[data-dialog="relic"] .pw-foot button.primary:hover,
+.script-confirm[data-dialog="result"] .pw-foot button.primary:hover { filter: brightness(1.08); }
+.script-confirm[data-dialog="lose"] .pw-foot button.ghost,
+.script-confirm[data-dialog="relic"] .pw-foot button.ghost,
+.script-confirm[data-dialog="result"] .pw-foot button.ghost {
+  border: 1px solid #b9a680; background: transparent; color: #6a5c47;
+}
+/* ==========================================================================
+ * 入包落定：**照原型整段搬**（`proto.css` 668–706 的 `.bag` / `.bag-glow` / `bagLand` /
+ * `bagSway` / `bagGlow`；`proto.js:addSkillToBag` 1461–1480）。
+ *
+ * 用户 2026-12-03：「同时背包抖动一下，背包背景还会根据品质发光还有进入时的粒子特效，
+ * 完完全全复制」。所以落下那一刻是三件事一起：
+ *   ① 整只麻布包弹一下（`bagLand` 0.55s）+ 袋子本体摇一下（`bagSway` 0.55s）；
+ *   ② `.bag-glow` 按**那一张的品质色**（`--land-color`，由 `fx-comet.js` 现写）亮 0.6s；
+ *   ③ 落点的 22 颗爆散火星（`fx-comet.js:burst`，`.fx-spark` / `sparkFly`）。
+ * 落点状态由 `fx-comet.js:land()` 挂 720ms 后自己摘（与原型同一个数）。
+ * ========================================================================== */
+.bag-glow {
+  position: absolute; inset: calc(6 * var(--dsu)); border-radius: calc(10 * var(--dsu));
+  pointer-events: none; opacity: 0;
+  box-shadow: 0 0 calc(20 * var(--dsu)) calc(5 * var(--dsu)) var(--land-color, rgba(214, 178, 94, .75));
+}
+.hud-bag { position: relative; }
+.hud-bag.is-landed { animation: bagLand .55s cubic-bezier(.2, 1.2, .4, 1); }
+.hud-bag.is-landed .hud-bag-sack { animation: bagSway .55s ease; }
+.hud-bag.is-landed .bag-glow { animation: bagGlow .6s ease; }
+@keyframes bagLand {
+  0% { transform: scale(1); }
+  30% { transform: scale(1.1, .92); }
+  60% { transform: scale(.97, 1.04); }
+  100% { transform: scale(1); }
+}
+@keyframes bagSway {
+  0% { transform: rotate(0); }
+  30% { transform: rotate(-3deg); }
+  60% { transform: rotate(2deg); }
+  100% { transform: rotate(0); }
+}
+@keyframes bagGlow { 0% { opacity: 1; } 100% { opacity: 0; } }
+/* 节点进行中：麻布包还在（入包流光的落点 / 背包读数），但锁住——点它只抖一下，不开窗。 */
+.hud-bag[data-locked="1"] { cursor: default; }
+.hud-bag.shake .hud-bag-sack { animation: nodeShake .34s ease; }
+/* 右栏「出战技能」那 4 格在落定后也会换（`scriptRailAfterLandApply`）：给它一记降速的落定闪。 */
+.hud-equip.is-landed { animation: resbarLand 560ms ease; }
+
+/* ==========================================================================
+ * 入包流光（`fx-comet.js`）：**照原型整段搬**（`proto.css` 1342–1344 / 1355–1362 / 1384–1391；
+ * `proto.js:flyComet` 1841 / `ghostCard` 1983 / `burst` 2014）。
+ *
+ * 层：原型那层在画布里（`position: absolute; z-index: 999`）；本仓的窗是全视口 fixed 覆盖层，
+ * 故这里也 fixed、盖在窗之上（`.script-confirm` 是 61、面板窗 62）。
+ * 彗星的六层是 SVG 内的元素（属性写在 JS 里，与原型逐字一致），这里只有层 / 火花 / 残影卡三样。
+ * ========================================================================== */
+.fx-layer { position: fixed; inset: 0; z-index: 92; pointer-events: none; }
+.fx-svg {
+  position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+  overflow: visible; pointer-events: none;
+}
+.fx-spark {
+  position: absolute; border-radius: 50%; pointer-events: none;
+  animation: sparkFly .85s ease-out forwards;
+}
+@keyframes sparkFly {
+  0% { transform: translate(0, 0) scale(1); opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) scale(.15); opacity: 0; }
+}
+/* 起飞时甩出的那张残影卡（原型 `.streak-card`）：位移 / 模糊 / 提亮都在 JS 里逐帧写。 */
+.streak-card, .streak-card * { pointer-events: none; }
+.streak-card {
+  position: fixed; z-index: 93; pointer-events: none;
+  /* 与面板窗 / 浮层同一个姿势自带 `--dsu` 与卡面定尺（它挂在 body 上，吃不到画布那一份）。 */
+  --dsu: calc(min(100vw, 100vh * 16 / 9) / 1600);
+  --card-w: calc(158.8 * var(--dsu));
+  --card-h: calc(84 * var(--dsu));
+  transform-origin: 50% 50%;
+  filter: drop-shadow(0 0 calc(10 * var(--dsu)) var(--streak-color, #cfd3d6));
+}
 
 /* 入包流光（fx-streak.js）：SVG 路径 + DOM 光点，不整屏 canvas */
 .script-streak-layer {
