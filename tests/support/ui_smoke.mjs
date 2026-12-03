@@ -32020,19 +32020,20 @@ check("M7-22g 节点内背包键**锁住**（留着当入包落点、点它不�
   JSON.stringify(nodeEdit));
 
 // ---- ④ 事件面 + 满包折价（服务端给的钱）----
-check("M7-22h 事件面：事件全文 + 三个选项（条件与后果逐条写出来；flag.never 不满足 ⇒ 服务端下发灰显 + 原因）",
+check("M7-22h 事件面：事件全文 + 四个选项（条件与后果逐条写出来；flag.never 不满足 ⇒ 服务端下发灰显 + 原因）",
   $("script-face").hidden === false
   && $("script-face").getAttribute("data-face") === "event"
   && $("script-face-title").textContent === "村口铜钱"
   && $("script-face-text").textContent.includes("村民捧出铜钱")
-  && faceRows().length === 3
+  && faceRows().length === 4
   && faceOption(0).textContent.includes("收下铜钱")
   && faceOption(0).textContent.includes("铜钱 +9")
   && faceOption(1).textContent.includes("需要 flag.never")
   && faceOption(1).disabled === true
   && faceOption(1).textContent.includes("缺标签 flag.never")
   && faceOption(0).disabled === false
-  && faceOption(2).textContent.includes("获得技能：咆哮"),
+  && faceOption(2).textContent.includes("获得技能：咆哮")
+  && faceOption(3).textContent.includes("把三条技能交给神秘商人"),
   `face=${$("script-face").getAttribute("data-face")} 行=${faceRows().map((row) => row.textContent).join(" | ")}`);
 
 scriptMark = calls.length;
@@ -32448,6 +32449,112 @@ check("M7-22ac 揭晓出来的内层房间用**它自己的**指令形状结算�
   && innerSkills !== null && innerSkills.textContent.includes("获得技能：武圣"),
   `option=${settles.length && settles[0].body.option} 行="${innerCoins && innerCoins.textContent}" 技能="${innerSkills && innerSkills.textContent}"`);
 await clickAndWait(confirmButtons()[0]);
+
+// ---- ⑩ 转化台（M8 票 37）：照原型 `.convert-paper` + 「取消（回地图）」= 放弃出口 ----
+// 进料 = 事件选项「把三条技能交给神秘商人」（先 grant_skill ×3、再 open_convert）：
+// 走**真端点**开台，不用克隆的假 pending。
+await discardScriptSave();
+const runConvert = await loadoutRun(2206);
+await enterNode(runConvert.run_id, "e1");
+scriptMark = calls.length;
+await clickAndWait(faceOption(3));
+const convertBoard = ui.state.script.board;
+const convertPaper = byClass($("script-face-list"), "convert-paper")[0] || null;
+const convertSeal = byClass(convertPaper, "room-seal")[0] || null;
+const convertTitle = walkTree(convertPaper).find((node) => node.tagName === "H2") || null;
+const convertSlots = byClass($("script-face-list"), "convert-slot");
+const convertSlotCards = convertSlots.map((slot) => byClass(slot, "skill-card")[0] || null);
+const convertCardNames = convertSlotCards.map((card) => String(
+  ((card && byClass(card, "skill-card-name")[0]) || {}).textContent || ""));
+const convertArrow = byClass($("script-face-list"), "convert-arrow")[0] || null;
+const convertResult = byClass($("script-face-list"), "convert-result")[0] || null;
+const convertRules = byClass($("script-face-list"), "convert-rules")[0] || null;
+const convertRange = byClass($("script-face-list"), "convert-range")[0] || null;
+const convertActions = byClass($("script-face-list"), "convert-actions")[0] || null;
+const convertButtons = convertActions ? Array.from(convertActions.children) : [];
+check("TT-01 事件选项开台 ⇒ **直接**是原型那张转化台纸（`.convert-paper` / 化印 / 3 张真卡 + → + ？ / 规则 / 区间 / 两颗键）",
+  !!(convertBoard && convertBoard.pending) && convertBoard.pending.spec.kind === "convert"
+  && dialog().hidden === false
+  && dialog().getAttribute("data-dialog") === "script-face"
+  && $("script-confirm-close").hidden === true
+  && convertPaper !== null && convertSeal !== null && convertSeal.textContent === "化"
+  && !!convertTitle && convertTitle.textContent === "投三条技能，换一条未知"
+  && byClass(convertPaper, "convert-kicker")[0].textContent === "转化台 · 三换一"
+  && convertSlots.length === 3
+  && convertSlotCards.every((card) => !!card && card.classList.contains("skill-card"))
+  && convertCardNames.join("、") === "仁德、武圣、咆哮"
+  && convertArrow !== null && convertArrow.textContent === "→"
+  && convertResult !== null && byClass(convertResult, "q")[0].textContent === "？"
+  && convertRules !== null && convertRules.children.length === 5
+  && convertRange !== null && convertRange.textContent === "预计得铜钱 4 ~ 11 文"
+  && convertButtons.length === 2
+  && convertButtons[0].textContent === "取消（回地图）"
+  && convertButtons[0].classList.contains("btn-ghost")
+  && convertButtons[1].textContent === "投入并转化"
+  && convertButtons[1].classList.contains("btn-primary")
+  && convertButtons[1].disabled === false
+  && settleCalls(scriptMark).length === 1,
+  `pending=${convertBoard && convertBoard.pending && convertBoard.pending.spec.kind}`
+    + ` 槽=${convertSlots.length} 卡=${convertCardNames.join("、")}`
+    + ` 区间="${convertRange && convertRange.textContent}"`
+    + ` 键=${convertButtons.map((button) => button.textContent).join(" | ")}`);
+
+const convertBagBefore = JSON.parse(JSON.stringify(ui.state.script.board.run.backpack.slots));
+const convertCoinsBefore = ui.state.script.board.run.coins;
+// 2026-12-03 验收第二轮：投入确认窗与三选一 / 遗物 / 结果同款纸壳（R 档），不是旧的 S 窗。
+scriptMark = calls.length;
+await clickAndWait(convertButtons[1]);
+const convertConfirmRows = byClass($("script-confirm-body"), "script-face-row");
+check("TT-01b 「投入并转化」先开同款纸壳的确认窗（R 档 / 三行出战技能 / 零请求）",
+  dialog().getAttribute("data-dialog") === "convert-confirm"
+  && dialogSize() === "R"
+  && $("script-confirm-title").textContent === "确认投入出战技能？"
+  && convertConfirmRows.length === 3
+  && convertConfirmRows.every((row) => row.getAttribute("data-equipped") === "1")
+  && confirmButtons().map((button) => button.textContent).join(" / ") === "确认投入 / 取消"
+  && settleCalls(scriptMark).length === 0,
+  `dialog=${dialog().getAttribute("data-dialog")} 档=${dialogSize()}`
+    + ` 行=${convertConfirmRows.length}`
+    + ` 键=${confirmButtons().map((button) => button.textContent).join(" / ")}`);
+await clickAndWait(confirmButtons().find((button) => button.textContent === "取消"));
+const convertPaperAgain = byClass($("script-face-list"), "convert-paper")[0] || null;
+const convertActionsAgain = byClass($("script-face-list"), "convert-actions")[0] || null;
+const convertButtonsAgain = convertActionsAgain
+  ? Array.from(convertActionsAgain.children)
+  : [];
+check("TT-01c 确认窗取消 ⇒ 转化台原样铺回来（纸面还在、两颗键还在、零请求）",
+  dialog().getAttribute("data-dialog") === "script-face"
+  && convertPaperAgain !== null
+  && convertButtonsAgain.length === 2
+  && convertButtonsAgain[1].textContent === "投入并转化"
+  && convertButtonsAgain[1].disabled === false
+  && settleCalls(scriptMark).length === 0,
+  `dialog=${dialog().getAttribute("data-dialog")} 纸=${convertPaperAgain !== null}`
+    + ` 键=${convertButtonsAgain.map((button) => button.textContent).join(" | ")}`);
+
+scriptMark = calls.length;
+await clickAndWait(convertButtonsAgain[0]);
+const abandonSettles = settleCalls(scriptMark);
+const convertNode = ui.state.script.board.nodes.find((node) => node.id === "e1");
+check("TT-02 「取消（回地图）」= 一条 settle {abandon:true}（票 36 的出口）：回大节网格、不弹结果面、节点走完、背包一条没少",
+  abandonSettles.length === 1
+  && JSON.stringify(Object.keys(abandonSettles[0].body).sort())
+    === JSON.stringify(["abandon", "expected_revision"])
+  && abandonSettles[0].body.abandon === true
+  && dialog().hidden === true
+  && $("script-face").hidden === true
+  && $("script-face-list").children.length === 0
+  && ui.state.script.board.pending === null
+  && !!convertNode && convertNode.status === "completed"
+  && JSON.stringify(ui.state.script.board.run.backpack.slots)
+    === JSON.stringify(convertBagBefore)
+  && ui.state.script.board.run.coins === convertCoinsBefore
+  && $("script-board-error").hidden === true,
+  `body=${JSON.stringify(abandonSettles.length && abandonSettles[0].body)}`
+    + ` dialogHidden=${dialog().hidden} faceHidden=${$("script-face").hidden}`
+    + ` pending=${ui.state.script.board.pending} status=${convertNode && convertNode.status}`
+    + ` bagSame=${JSON.stringify(ui.state.script.board.run.backpack.slots)
+      === JSON.stringify(convertBagBefore)}`);
 
 // ---- 收尾：删档 + 撤掉用户库（后续用例仍走内置库）----
 await discardScriptSave();

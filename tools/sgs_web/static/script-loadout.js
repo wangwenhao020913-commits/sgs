@@ -38,6 +38,14 @@ const SCRIPT_RELIC_SLOTS = 6;
 /** 转化台的投入槽数（服务端 `CONVERT_PICK_COUNT`；spec §6：3 条技能换 1 条）。 */
 const SCRIPT_CONVERT_PICK_COUNT = 3;
 
+/** 三条投入的彗星：错开 90ms、每束 780ms（`fx-comet.js:DURATION`）+ 60ms 起飞前摇 ⇒
+ *  最后一束约 1020ms 落定。回包那边按这个数等它们，再放产物那一束（用户 2026-12-03
+ *  验收第二轮：投入 3 条 → 产物槽，再从产物槽 → 背包）。 */
+const SCRIPT_CONVERT_FLIGHT_MS = 1100;
+
+/** 产物彗星的兜底寿命：万一 `onDone` 没来（页面被节流 / 画到一半的异常），用它把结果窗铺出来。 */
+const SCRIPT_CONVERT_PRODUCT_TIMEOUT_MS = 2400;
+
 /** 稀有度 → 中文（背包详情的 `.bd-rarity` 签用；底色由 CSS 的 `[data-rarity]` 给）。 */
 const SCRIPT_RARITY_LABELS = { common: "普通", rare: "稀有", epic: "史诗", legendary: "传说" };
 
@@ -84,12 +92,10 @@ function scriptLoadoutState() {
       cart: [],
       flow: null,
       revealOpen: false,
-      // M8 票 09：转化台的本地态。`convertPicks` = 已点进 3 个槽的技能（结算时才提交）；
-      // `convertBack` = 「取消」之后正在回看事件选项（服务端 pending 已是 ConvertSpec，
-      // 回看是纯显示，不撤销任何东西）；`lastEventId` = 开台前选的那条事件（回看用）。
+      // M8 票 09 / 票 37：转化台的本地态。`convertPicks` = 3 个槽里的三条（照原型从背包
+      // 前三条自动取；结算时才提交）。票 37 删掉「回事件选项」的回看面之后，
+      // `convertBack` / `lastEventId` 两个本地字段一并退役。
       convertPicks: [],
-      convertBack: false,
-      lastEventId: null,
     };
   }
   return state.script.loadout;
@@ -104,8 +110,6 @@ function scriptLoadoutResetNodeState() {
   loot.flow = null;
   loot.revealOpen = false;
   loot.convertPicks = [];
-  loot.convertBack = false;
-  loot.lastEventId = null;
   return loot;
 }
 
@@ -1179,149 +1183,201 @@ function scriptConvertCoinRange(picks) {
   };
 }
 
-/** 转化台的 3 个投入槽：点已填的槽 = 取回（再点右边的背包行可以换一条）。 */
-function scriptConvertSlot(index, skillId) {
-  const slot = scriptDataButton("script-convert-slot", {
-    "data-slot": String(index),
-    "data-skill-id": skillId || "",
-    "data-empty": skillId ? "" : "1",
-  }, "");
-  if (skillId) {
-    const row = scriptItemRow(skillId);
-    slot.appendChild(scriptNode("span", "script-convert-slot-name", row.name));
-    slot.appendChild(scriptNode("span", "script-convert-slot-owner", row.owner || "（无拥有者）"));
-    slot.addEventListener("click", () => scriptConvertToggle(skillId));
-  } else {
-    slot.appendChild(scriptNode("span", "script-convert-slot-name", "空"));
+/** 一条技能能不能投（**服务端**的判据，前端只做自动取数时的过滤）。
+ *
+ *  `_convert_picks` 的 `convert_pick_without_kingdom`：没有拥有者武将 ⇒ 没有势力 ⇒ 不可投入。
+ *  目录行里就是 `owner` 为空（NPC / 装备 / 遗物技能）。这里不另立规则，只把这类条目从
+ *  「自动取前三条」里跳过——原型演示数据里没有这种条目，本仓有（spec §6.1）。
+ */
+function scriptConvertEligible(row) {
+  return Boolean(row && row.owner);
+}
+
+/** 三个槽里的三条（M8 票 37：照原型 `showConvert` 2427–2482 的 `state.bag.slice(0, 3)`）。
+ *
+ * 原型没有第二套选择器：它把背包前三格直接铺进槽里。本仓的「背包」是服务端下发的 24 格
+ * （`run.backpack.slots`，第一行 4 格 = 出战），故同一件事 = **按格序取前三条**；唯一的数据
+ * 接入差异是**跳过无势力技能**（原型演示数据里没有这种条目）——它们是服务端会拒的输入，
+ * 自动填进去玩家既换不了、也没有选择器可改。取不到三条时槽位留空、转化键置灰。
+ *
+ * 优先级：本地已定的 `loot.convertPicks`（确认 / 取消窗口回来时不变）> `spec.picks`
+ * （服务端暂存，票 06 的"续档不必重选"）> 自动取。
+ */
+function scriptConvertPicks(spec) {
+  const loot = scriptLoadoutState();
+  if (loot.convertPicks.length) return loot.convertPicks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
+  if (spec && Array.isArray(spec.picks) && spec.picks.length) {
+    loot.convertPicks = spec.picks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
+    return loot.convertPicks.slice();
   }
+  const catalog = scriptLoadoutCatalog();
+  const picked = [];
+  for (const skillId of scriptLoadoutSlots()) {
+    if (picked.length >= SCRIPT_CONVERT_PICK_COUNT) break;
+    if (!skillId) continue;
+    if (!scriptConvertEligible(scriptItemRow(skillId, catalog))) continue;
+    picked.push(skillId);
+  }
+  loot.convertPicks = picked.slice();
+  return picked;
+}
+
+/** 一个投入槽：**原型** `makeCard(row, { tag: "div" })` 那一份真技能卡
+ *  （`.convert-slot > .skill-card`，三行文字走技能价值表 / 背包同一个 `skillCardPaint`）。
+ *
+ *  原型槽不可点（它是"拿这三条去换"的展示），本仓同姿态：不接 click、不进出背包；空槽用
+ *  原型 `.convert-slot.is-empty > .slot-empty-inner` 那块虚线。
+ */
+function scriptConvertSlot(index, skillId) {
+  const slot = scriptNode("div", "convert-slot", "");
+  slot.setAttribute("data-slot", String(index));
+  if (!skillId) {
+    slot.classList.add("is-empty");
+    slot.appendChild(scriptNode("span", "slot-empty-inner", "空"));
+    return slot;
+  }
+  const row = scriptItemRow(skillId);
+  const card = scriptNode("div", "", "");
+  // 第三行是服务端目录价（原型 `makeCard` 的那一行）；目录行缺价就不画。
+  skillCardPaint(card, row, { kind: row.kind });
+  // 悬停详情：票 06 的浮层只认宿主上的 `data-skill`（槽本身不是宿主）。
+  card.setAttribute("data-skill", String(skillId));
+  slot.appendChild(card);
   return slot;
 }
 
-/** 画转化台（spec §6 / 裁定 Q30）：3 个技能槽 + 右箭头 + 1 个问号结果槽，规则与预览在槽下。
- *
- * 背包里一条一行（**出战中**的先标出来——选中它要二次确认）；已拥有势力的判断只是提示：
- * 真正的拒绝在结算端点（`script.settle.convert_pick_without_kingdom`）。
- */
-function scriptFaceRenderConvert(spec) {
-  const room = scriptLoadoutInnerRoom();
-  const parts = scriptFaceClear();
-  const loot = scriptLoadoutState();
-  // 续档 / 刷新：本地没有选择时，用服务端暂存的 `ConvertSpec.picks`（票 06 的"不必重选"）。
-  if (!loot.convertPicks.length && spec && Array.isArray(spec.picks) && spec.picks.length) {
-    loot.convertPicks = spec.picks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
-  }
-  const picks = loot.convertPicks.slice(0, SCRIPT_CONVERT_PICK_COUNT);
-  const title = $("script-face-title");
-  if (title) title.textContent = (room && room.name) || "转化台";
-  const meta = $("script-face-meta");
-  if (meta) meta.textContent = "转化台（神秘商人）· 3 条技能 → 1 条";
-  const text = $("script-face-text");
-  if (text) {
-    text.hidden = false;
-    text.textContent = "投入 3 条技能，换 1 条（问号）：判定规则与铜钱区间写在下面。";
-  }
-  if (!parts.list) return null;
-
-  const bench = scriptNode("div", "script-convert");
-  bench.setAttribute("data-picks", String(picks.length));
-  const slots = scriptNode("div", "script-convert-picks");
-  for (let index = 0; index < SCRIPT_CONVERT_PICK_COUNT; index += 1) {
-    slots.appendChild(scriptConvertSlot(index, picks[index] || null));
-  }
-  bench.appendChild(slots);
-  bench.appendChild(scriptNode("span", "script-convert-arrow", "→"));
-  const result = scriptNode("div", "script-convert-result", "？");
-  result.setAttribute("data-empty", "1");
-  result.setAttribute("title", "结果由服务端结算时判定：产物或铜钱");
-  bench.appendChild(result);
-  parts.list.appendChild(bench);
-
-  const preview = scriptConvertCoinRange(picks);
-  const previewRow = scriptNode(
-    "p",
-    "script-convert-preview",
-    picks.length === SCRIPT_CONVERT_PICK_COUNT
-      ? `铜钱预览：${preview.min} ~ ${preview.max}（Σ 稀有度价 ${preview.total}）`
-      : `铜钱预览：先选满 ${SCRIPT_CONVERT_PICK_COUNT} 条（Σ 稀有度价 ${preview.total}）`,
-  );
-  previewRow.setAttribute("data-min", String(preview.min));
-  previewRow.setAttribute("data-max", String(preview.max));
-  previewRow.setAttribute("data-total", String(preview.total));
-  parts.list.appendChild(previewRow);
-
-  const rules = scriptNode("ul", "script-convert-rules");
-  for (const rule of SCRIPT_CONVERT_RULES) {
-    rules.appendChild(scriptNode("li", "", rule));
-  }
-  parts.list.appendChild(rules);
-
-  // 背包里的候选：点一行 = 收进 3 个槽（再点一次 = 取回），最多 3 条。
-  const equipped = scriptLoadoutEquipped();
-  const slotsNow = scriptLoadoutSlots();
-  parts.list.appendChild(scriptNode(
-    "div", "script-face-note",
-    `从背包里点 ${SCRIPT_CONVERT_PICK_COUNT} 条（出战槽里的也能投，确认时会再问一次）。`,
-  ));
-  const rows = scriptNode("div", "script-convert-bag");
-  slotsNow.forEach((skillId, slotIndex) => {
-    if (!skillId) return;
-    const row = scriptItemRow(skillId);
-    const picked = picks.indexOf(skillId) >= 0;
-    const onEquip = equipped.indexOf(slotIndex) >= 0;
-    const button = scriptDataButton("script-convert-pick", {
-      "data-skill-id": skillId,
-      "data-slot": String(slotIndex),
-      "data-skill": skillId,
-      "data-equipped": onEquip ? "1" : "0",
-      "data-picked": picked ? "1" : "0",
-      "data-owner": row.owner ? "1" : "0",
-    }, "");
-    skillCardPaint(button, row, { kind: row.kind, price: false });
-    if (onEquip) button.appendChild(scriptNode("span", "script-convert-badge", "出战中"));
-    if (!row.owner) {
-      // 无拥有者势力：服务端会拒（spec §6.1）。这里**只提示**，点下去照样发请求。
-      button.appendChild(scriptNode(
-        "span", "script-convert-badge", "无拥有者（服务端会拒）",
-      ));
-    }
-    if (picked) button.classList.add("on");
-    button.setAttribute("aria-pressed", picked ? "true" : "false");
-    button.addEventListener("click", () => scriptConvertToggle(skillId));
-    rows.appendChild(button);
-  });
-  if (!rows.children.length) {
-    rows.appendChild(scriptNode("div", "script-face-row", "背包是空的：转化台要 3 条技能。"));
-  }
-  parts.list.appendChild(rows);
-
-  if (parts.actions) {
-    const go = scriptDataButton("primary", {}, `投入并转化（${picks.length}/${SCRIPT_CONVERT_PICK_COUNT}）`);
-    go.setAttribute("data-convert-confirm", "1");
-    go.disabled = picks.length !== SCRIPT_CONVERT_PICK_COUNT;
-    go.addEventListener("click", () => scriptConvertConfirm());
-    parts.actions.appendChild(go);
-    const cancel = scriptDataButton("ghost", {}, "取消（回事件选项）");
-    cancel.setAttribute("data-convert-cancel", "1");
-    cancel.addEventListener("click", () => scriptConvertCancel());
-    parts.actions.appendChild(cancel);
+/** 转化台那棵树里的节点：垫片没有 `querySelectorAll`，面又是现造的，按 children 走。 */
+function scriptConvertFind(root, className) {
+  if (!root) return null;
+  for (let index = 0; index < root.children.length; index += 1) {
+    const child = root.children[index];
+    if (!child) continue;
+    if (child.classList && child.classList.contains(className)) return child;
+    const found = scriptConvertFind(child, className);
+    if (found) return found;
   }
   return null;
 }
 
-/** 点一条背包技能：进 / 出 3 个槽（超过 3 条时不再进，提示先取回一条）。 */
-function scriptConvertToggle(skillId) {
-  const loot = scriptLoadoutState();
-  if (!skillId) return null;
-  const at = loot.convertPicks.indexOf(skillId);
-  if (at >= 0) {
-    loot.convertPicks.splice(at, 1);
-  } else if (loot.convertPicks.length >= SCRIPT_CONVERT_PICK_COUNT) {
-    scriptLoadoutHint(`最多 ${SCRIPT_CONVERT_PICK_COUNT} 条：先点掉一个槽再换。`);
-    return null;
-  } else {
-    loot.convertPicks.push(skillId);
+/** 纸面（`#script-face-list` 的唯一子节点）。 */
+function scriptConvertPaper() {
+  const list = $("script-face-list");
+  return (list && list.children[0]) || null;
+}
+
+/** 产物槽（`.convert-result`）：三束投入彗星的落点、产物那一束的起点（用户 2026-12-03
+ *  验收第二轮）。 */
+function scriptConvertResultNode() {
+  return scriptConvertFind(scriptConvertPaper(), "convert-result");
+}
+
+/** 三张投入卡（`.convert-slot > .skill-card`）：每束彗星的起点。 */
+function scriptConvertSlotCards() {
+  const slots = scriptConvertFind(scriptConvertPaper(), "convert-slots");
+  const cards = [];
+  if (!slots) return cards;
+  for (let index = 0; index < slots.children.length; index += 1) {
+    const slot = slots.children[index];
+    if (!slot.classList || !slot.classList.contains("convert-slot")) continue;
+    const card = slot.children[0];
+    if (card && card.classList && card.classList.contains("skill-card")) cards.push(card);
   }
-  return scriptFaceRender();
+  return cards;
+}
+
+/** 纸面动作区的两颗键（提交期间一起锁住，防重复结算）。 */
+function scriptConvertActionButtons() {
+  const bar = scriptConvertFind(scriptConvertPaper(), "convert-actions");
+  const buttons = [];
+  if (!bar) return buttons;
+  for (let index = 0; index < bar.children.length; index += 1) buttons.push(bar.children[index]);
+  return buttons;
+}
+
+/** 产物槽揭晓：把「？」换成**产物技能卡**——与三张投入卡同一个 `skillCardPaint` /
+ *  同一份卡面 UI（稀有度材质 / 炫彩 / 名字 / 拥有者 / 服务端价），用户 2026-12-03 验收第三轮。
+ *
+ *  `is-got` 让产物槽的虚线外框让位给卡自己的稀有度边框；卡片尺寸与投入卡一致
+ *  （`--card-w` × `--card-h`），三张投入卡与产物卡在同一条线上。
+ */
+function scriptConvertRevealProduct(skillId, catalog) {
+  const result = scriptConvertResultNode();
+  if (!result || !skillId) return null;
+  while (result.children.length) result.removeChild(result.children[0]);
+  const row = scriptItemRow(skillId, catalog);
+  const card = scriptNode("div", "", "");
+  skillCardPaint(card, row, { kind: row.kind });
+  card.setAttribute("data-skill", String(skillId));
+  result.appendChild(card);
+  result.classList.add("is-got");
+  return card;
+}
+
+/** 画转化台：**照原型 `proto.js:showConvert` 2427–2482 的 markup 整段搬**。
+ *
+ * 一张 `.convert-paper`（含右上 `.room-seal` 的「化」）里依次是：`.convert-kicker` / 标题 /
+ * `.convert-slots`（3 张真技能卡 + `.convert-arrow` + `.convert-result` 的「？」）/
+ * `.convert-rules`（**本仓那五条**，与引擎 `settle` / ADR-036 同一口径；原型那五条写的是旧
+ * 机制，见票 37「追加要问的一条」）/ `.convert-range`（`scriptConvertCoinRange`）/
+ * `.convert-actions`（`取消（回地图）` + `投入并转化`）。
+ *
+ * 外壳没换：它还是节点面那块 `#script-face`（住在唯一那扇面板窗里），CSS 用
+ * `:has(#script-face[data-face="convert"])` 让 `.pw` 让位 —— 与背包 / 三选一两条纸窗同一条路，
+ * 不新造第二套壳。数据接入只有 `scriptConvertPicks` 那一处（自动取背包前三格）。
+ */
+function scriptFaceRenderConvert(spec) {
+  const parts = scriptFaceClear();
+  const picks = scriptConvertPicks(spec);
+  if (!parts.list) return null;
+
+  const paper = scriptNode("div", "convert-paper", "");
+  paper.appendChild(scriptNode("span", "room-seal", "化"));
+  paper.appendChild(scriptNode("div", "convert-kicker", "转化台 · 三换一"));
+  paper.appendChild(scriptNode("h2", "", "投三条技能，换一条未知"));
+
+  const slots = scriptNode("div", "convert-slots", "");
+  for (let index = 0; index < SCRIPT_CONVERT_PICK_COUNT; index += 1) {
+    slots.appendChild(scriptConvertSlot(index, picks[index] || null));
+  }
+  slots.appendChild(scriptNode("span", "convert-arrow", "→"));
+  const result = scriptNode("div", "convert-result", "");
+  result.appendChild(scriptNode("span", "q", "？"));
+  slots.appendChild(result);
+  paper.appendChild(slots);
+
+  const rules = scriptNode("ul", "convert-rules", "");
+  for (const rule of SCRIPT_CONVERT_RULES) rules.appendChild(scriptNode("li", "", rule));
+  paper.appendChild(rules);
+
+  const preview = scriptConvertCoinRange(picks);
+  const range = scriptNode("div", "convert-range", `预计得铜钱 ${preview.min} ~ ${preview.max} 文`);
+  range.setAttribute("data-min", String(preview.min));
+  range.setAttribute("data-max", String(preview.max));
+  range.setAttribute("data-total", String(preview.total));
+  paper.appendChild(range);
+
+  const actions = scriptNode("div", "convert-actions", "");
+  const cancel = scriptNode("button", "btn-ghost", "取消（回地图）");
+  cancel.type = "button";
+  cancel.id = "convert-cancel";
+  cancel.setAttribute("data-convert-abandon", "1");
+  cancel.addEventListener("click", () => scriptConvertAbandon());
+  actions.appendChild(cancel);
+  const go = scriptNode("button", "btn-primary", "投入并转化");
+  go.type = "button";
+  go.id = "convert-go";
+  go.setAttribute("data-convert-confirm", "1");
+  go.disabled = picks.length !== SCRIPT_CONVERT_PICK_COUNT;
+  go.addEventListener("click", () => scriptConvertConfirm());
+  actions.appendChild(go);
+  paper.appendChild(actions);
+
+  parts.list.appendChild(paper);
+  // 史诗 / 传说的可见性闸门：卡是槽的子节点（`.convert-slot > .skill-card`），逐槽装。
+  if (typeof skillCardMountFx === "function") {
+    for (const slot of slots.children) skillCardMountFx(slot, null);
+  }
+  return null;
 }
 
 /** 选中里有出战槽的技能 ⇒ 二次确认（spec §6：数据层不拦，界面必须问一句）。
@@ -1352,6 +1408,9 @@ function scriptConvertConfirm() {
   return scriptConfirm({
     kind: "convert-confirm",
     dialog: "convert-confirm",
+    // 用户 2026-12-03 验收第二轮：这扇确认窗吃**同款纸壳**（与三选一 / 遗物 / 结算结果
+    // 一个档；R = 640×392dsu），不另造第二套壳。
+    size: "R",
     // 有「取消」语义（回到转化台、选择保留）⇒ 显式可关。
     dismissible: true,
     title: "确认投入出战技能？",
@@ -1363,6 +1422,9 @@ function scriptConvertConfirm() {
         primary: true,
         run: () => {
           scriptCloseConfirm();
+          // 确认窗借的是同一扇单槽位窗：关掉之后先把转化台铺回来 —— 三张投入卡要在
+          // 画面上，才有"各自卡位 → 产物槽"的彗星起飞点（用户 2026-12-03 验收第二轮）。
+          scriptFaceRender();
           return scriptConvertSubmit();
         },
       },
@@ -1378,6 +1440,28 @@ function scriptConvertConfirm() {
   });
 }
 
+/** 三条投入各自从自己的卡位飞向产物槽（用户 2026-12-03 验收第二轮）。
+ *
+ * 只做表现：三束彗星错开 90ms，落点是 `.convert-result`；缺 `SgsComet` / 拿不到 rect 时
+ * 直接跳过（`fx-comet.js` 自己会回调，不影响结算）。**不等它们**：请求同时发；回包里
+ * `scriptConvertFinish` 按固定计时等这三束落定，再放产物那一束。
+ */
+function scriptConvertInvestFlight(picks) {
+  if (typeof SgsComet === "undefined" || !SgsComet) return null;
+  const cards = scriptConvertSlotCards();
+  const result = scriptConvertResultNode();
+  if (!cards.length || !result) return null;
+  const catalog = scriptLoadoutCatalog();
+  cards.forEach((card, index) => {
+    const skillId = (picks || [])[index];
+    if (!skillId) return;
+    window.setTimeout(() => {
+      SgsComet.fly(card, result, { row: scriptItemRow(skillId, catalog) });
+    }, index * 90);
+  });
+  return null;
+}
+
 /** 提交转化：`POST …/settle {expected_revision, picks}`（结算端点自己判产物 / 铜钱）。 */
 function scriptConvertSubmit() {
   const loot = scriptLoadoutState();
@@ -1388,63 +1472,90 @@ function scriptConvertSubmit() {
     spec: scriptFlowSpec(),
     picks,
     catalog: scriptLoadoutCatalog(),
+    // 三束投入彗星的起飞时刻：回包那边据此等它们落定（固定计时，不依赖 rAF）。
+    investAt: Date.now(),
   };
+  // 动画期间两颗键一起锁住：重复提交会拿着旧 revision 打第二次 settle。
+  for (const button of scriptConvertActionButtons()) button.disabled = true;
+  scriptConvertInvestFlight(picks);
   return scriptSettleSubmit(loot.flow);
 }
 
-/** 「取消」= 回**事件选项的回看面**（spec §6 / 票面「取消回事件选项」）。
+/** 「投入并转化」的回包收尾（用户 2026-12-03 验收第二轮）：**产物从产物槽飞进背包**，
+ *  落定之后才铺「结算结果」那一扇。
  *
- * 服务端的 `pending.spec` 在开台那一刻已经换成 `ConvertSpec`（票 06：事件 → 转化是同一个
- * 节点的第二拍，没有撤销端点），所以这里的"回事件选项"是**只读回看**：选项点不动，底部
- * 只有一个「回到转化台」。转化台本身没有关掉——它仍是这一节点待结算的那一拍。
+ * 顺序：三条投入的彗星已在 `scriptConvertSubmit` 起飞（各自卡位 → 产物槽）⇒ 回包到了先等
+ * 它们落定（固定计时，不依赖 rAF）⇒ 产物是技能就从 `.convert-result` 飞向麻布包 ⇒ 落定
+ * 才 `scriptSettleShowResult`。折铜钱（`got` 空 / `amount > 0`）没有产物可飞，等完投入那
+ * 三束就直接铺结果窗。回包的棋盘体先存着，产物落定那一帧再刷右栏（与其它入包流光同口径）。
  */
-function scriptConvertCancel() {
-  const loot = scriptLoadoutState();
-  loot.convertBack = true;
-  return scriptFaceRender();
+function scriptConvertFinish(response, flow) {
+  const events = (response && response.events) || [];
+  const converted = events.find((event) => event.kind === "converted") || null;
+  const board = (response && response.board) || null;
+  // 产物的目录行要读**回包那份**棋盘体：产物刚进背包，旧棋盘体的 catalog 里还没有它
+  // （目录只覆盖"这一屏真的会显示的那些 id"）。回包里没有就退回旧表（原样印 id）。
+  const catalog = (board && board.catalog) || scriptLoadoutCatalog();
+  const product = converted && converted.got && !(Number(converted.amount) || 0)
+    ? converted.got
+    : null;
+  let opened = false;
+  const open = () => {
+    if (opened) return null;
+    opened = true;
+    return scriptSettleShowResult(response, flow);
+  };
+  const wait = Math.max(0, SCRIPT_CONVERT_FLIGHT_MS - (Date.now() - (flow.investAt || 0)));
+  window.setTimeout(() => {
+    if (!product) {
+      open();
+      return;
+    }
+    const result = scriptConvertResultNode();
+    if (!result) {
+      open();
+      return;
+    }
+    // 产物槽先揭晓成**产物技能卡**（与三张投入卡同一份卡面 UI），再从这张卡起飞。
+    scriptConvertRevealProduct(product, catalog);
+    if (typeof SgsComet === "undefined" || !SgsComet) {
+      open();
+      return;
+    }
+    // 兜底：彗星万一没回调（画到一半的异常 / 页面被节流），也要把结果窗铺出来。
+    window.setTimeout(open, SCRIPT_CONVERT_PRODUCT_TIMEOUT_MS);
+    SgsComet.fly(result, scriptStreakTarget(), {
+      row: scriptItemRow(product, catalog),
+      onDone: () => {
+        if (board) {
+          scriptRailAfterLand = board;
+          scriptRailAfterLandApply();
+        }
+        open();
+      },
+    });
+  }, wait);
+  return null;
 }
 
-/** 回看面：开台前选的那条事件的全文与选项，只读。
+/** 「取消（回地图）」= **放弃**（票 36 的 `SettleOrder.abandon`；用户 2026-12-03 追加裁定 1）。
  *
- * M8 票 27：事件 id **优先读服务端下发**的 `pending.spec.event_id`（`ConvertSpec` 记着开台
- * 前那条，刷新 / 续档之后仍在）；本地 `loot.lastEventId` 只做兜底（同一会话里没刷新过的
- * 旧载荷）。两边都没有时才印"不可回看"——服务端已经记了却还印那句，就是票面形状 7 的错。
+ * 原型 `#convert-cancel` 直接 `backToMap()`：不弹第二条确认、也不铺「结算结果」面。本仓走
+ * 同一条路——一条 `POST …/settle {abandon: true}`，服务端按票 36 的语义把节点走完
+ * （`completed` / 房间 `on_clear` / 大节推进；背包一格不动、不发 `SkillsConverted`），
+ * 回包里棋盘体到了就 `scriptBoardShow` **回大节网格**。
+ *
+ * `abandon` 压过 picks（票 36 的引擎口径）：玩家先看到三条自动投入、再改主意不是坏输入。
  */
-function scriptFaceRenderEventBack() {
+function scriptConvertAbandon() {
   const loot = scriptLoadoutState();
-  const spec = scriptFlowSpec();
-  const eventId = (spec && spec.event_id) || loot.lastEventId || null;
-  if (eventId) {
-    scriptFaceRenderEvent({ kind: "event", event_id: eventId }, {
-      readOnly: true,
-      meta: "转化台开着：这一步不能改选项，回看之后点「回到转化台」继续",
-      note: "下面的选项是回看（点不动）：服务端已经把这一步记成转化台了，没有撤销端点。",
-    });
-  } else {
-    scriptFaceClear();
-    const title = $("script-face-title");
-    if (title) title.textContent = "事件（回看）";
-    const meta = $("script-face-meta");
-    if (meta) meta.textContent = "转化台开着：本地没有暂存事件（页面重开过）";
-    const list = $("script-face-list");
-    if (list) {
-      list.appendChild(scriptNode(
-        "div", "script-face-row",
-        "事件内容已不可回看（页面重开之后本地没有暂存）：转化台仍开着，点「回到转化台」继续。",
-      ));
-    }
-  }
-  const actions = $("script-face-actions");
-  if (actions) {
-    const back = scriptDataButton("primary", {}, "回到转化台");
-    back.setAttribute("data-convert-back", "1");
-    back.addEventListener("click", () => {
-      loot.convertBack = false;
-      return scriptFaceRender();
-    });
-    actions.appendChild(back);
-  }
-  return null;
+  loot.flow = {
+    kind: "convert",
+    spec: scriptFlowSpec(),
+    abandon: true,
+    catalog: scriptLoadoutCatalog(),
+  };
+  return scriptSettleSubmit(loot.flow);
 }
 
 /** 一场战斗的简报（座位 / 敌人 / 胜负 / 副本全局技能 / 房间奖励）铺成 `.script-face-row`。
@@ -1575,11 +1686,8 @@ function scriptFaceRender() {
   if (spec.kind === "unknown" && !loot.revealOpen) scriptFaceRenderReveal(spec);
   else if (innerKind === "event") scriptFaceRenderEvent(scriptFlowSpec(spec));
   else if (innerKind === "shop") scriptFaceRenderShop(scriptFlowSpec(spec));
-  else if (innerKind === "convert") {
-    // M8 票 09：转化台（票 06 的 pending）。「取消」之后画的是事件选项的**只读回看**。
-    if (loot.convertBack) scriptFaceRenderEventBack();
-    else scriptFaceRenderConvert(scriptFlowSpec(spec));
-  } else if (innerKind === "battle") scriptFaceRenderBattle(scriptFlowSpec(spec));
+  else if (innerKind === "convert") scriptFaceRenderConvert(scriptFlowSpec(spec));
+  else if (innerKind === "battle") scriptFaceRenderBattle(scriptFlowSpec(spec));
   else if (innerKind === "pick") scriptFaceRenderPick(scriptFlowSpec(spec));
   // 内容画好之后再开窗（进节点即开；换成另一块面时窗里的内容已经是最新的）。
   if (typeof scriptBoardFaceWindowOpen === "function") scriptBoardFaceWindowOpen();
@@ -1596,9 +1704,9 @@ function scriptFaceRevealInner() {
 
 /** 选一个事件选项 = 这一问的答案（`POST …/settle {option}`），随后出结果弹窗。
  *
- * M8 票 09：开台前把这条事件 id 记进本地态（`loot.lastEventId`）。事件效果 `open_convert`
- * 之后服务端的 `pending.spec` 已是 ConvertSpec、事件 id 不再下发，转化台的「取消」要靠它
- * 回看原事件（纯显示，不回滚任何服务端状态）。
+ * M8 票 09 / 票 37：开台前**不再记事件 id**（「取消」回看事件选项那一面随票 37 退役）。
+ * 事件效果 `open_convert` 之后服务端的 `pending.spec` 已是 ConvertSpec，转化台的出口是
+ * 「取消（回地图）」= 放弃（票 36 的 `abandon`），不在前端回滚任何服务端状态。
  */
 function scriptFaceChooseEvent(index) {
   const flow = scriptLoadoutState();
@@ -1618,9 +1726,7 @@ function scriptFaceChooseEvent(index) {
   state.script.reachHint = reach
     ? { scope: String(reach.scope || "all"), from: pending ? String(pending.node_id || "") : "" }
     : null;
-  flow.lastEventId = (eventSpec && eventSpec.event_id) || null;
   flow.convertPicks = [];
-  flow.convertBack = false;
   flow.flow = {
     kind: "event",
     spec: eventSpec,
@@ -2253,8 +2359,6 @@ function scriptSettleShowResult(body, flow) {
     : 0;
   const resetConvert = () => {
     loot.convertPicks = [];
-    loot.convertBack = false;
-    loot.lastEventId = null;
   };
   const actions = [];
   if (board) {
@@ -2330,17 +2434,20 @@ function scriptSettleShowResult(body, flow) {
 /** 结算清单里「获得」的技能：从那一行的名字飞一道彗星到右栏。
  *
  * 用户 2026-12-03：「X选1技能、获得特定技能都要按照原型里的特效那样」。选卡那一刻已经在
- * `scriptSettleChoose` 里飞过了；这里补的是**没有点卡那一步**的两类获得：
- *  - `skills` —— 事件 / 选项直接给技能（「获得技能：X」）；
- *  - `converted` —— 转化台的产物。
- * `pick` 那行**不飞**（同一件东西不飞两遍）。一行里多个名字依次飞，间隔 160ms。
+ * `scriptSettleChoose` 里飞过了；这里补的是**没有点卡那一步**的获得：`skills` —— 事件 /
+ * 选项直接给技能（「获得技能：X」）。
+ *
+ * `converted`（转化台）**不在这里飞**（用户 2026-12-03 验收第二轮）：那一行同时挂着投入的
+ * 三条与产物，四个 `data-skill` 会一起飞进背包（4 束）。产物改由 `scriptConvertFinish`
+ * 从**产物槽**飞向背包；投入的三条由 `scriptConvertInvestFlight` 飞向产物槽。
+ * `pick` 那行同样不飞（同一件东西不飞两遍）。一行里多个名字依次飞，间隔 160ms。
  */
 function scriptSettleFlyGains(rows, catalog) {
   const gained = [];
   for (const row of rows || []) {
     if (!row || typeof row.getAttribute !== "function") continue;
     const kind = row.getAttribute("data-event");
-    if (kind !== "skills" && kind !== "converted") continue;
+    if (kind !== "skills") continue;
     for (const name of row.children) {
       if (name && typeof name.getAttribute === "function" && name.getAttribute("data-skill")) {
         gained.push(name);
@@ -2375,8 +2482,11 @@ async function scriptSettleSubmit(flow) {
   } else if (target.kind === "shop") {
     body.purchases = (target.purchases || []).slice();
   } else if (target.kind === "convert") {
-    // M8 票 09：转化台的三条投入走 `picks`（与战斗的 picks 同名字段，服务端按房间类型解包）。
-    body.picks = (target.picks || []).slice();
+    // M8 票 09 / 票 37：转化台的三条投入走 `picks`（与战斗的 picks 同名字段，服务端按房间
+    // 类型解包）；「取消（回地图）」走票 36 的显式 `abandon` 字段（**不**用空 `picks` 冒充：
+    // 空 picks 的语义是"读 pending.spec.picks 暂存的三条"，两者必须分得开）。
+    if (target.abandon) body.abandon = true;
+    else body.picks = (target.picks || []).slice();
   } else if (target.kind === "pick") {
     // M8 票 30：技能三选一挑的那一条也走 `picks`（服务端 PickSpec 结算恰好收一条）。
     body.picks = (target.picks || []).slice();
@@ -2432,6 +2542,21 @@ async function scriptSettleSubmit(flow) {
     scriptLoadoutState().flow = null;
     scriptBoardShow(response.board);
     return null;
+  }
+  // 票 37：转化台的「取消（回地图）」= 放弃。回包里棋盘体到了就**直接回大节网格**——照原型
+  // `#convert-cancel` 的 `backToMap()`，不弹「结算结果」那一扇（用户 2026-12-03 追加裁定 1）。
+  // 棋盘体为空 = 这一放弃把整轮走完了（通关 / 死路终局）：没有地图可回，落回既有结算收尾。
+  if (target.kind === "convert" && target.abandon && response.board) {
+    const loot = scriptLoadoutState();
+    loot.flow = null;
+    loot.convertPicks = [];
+    scriptBoardShow(response.board);
+    return null;
+  }
+  // 用户 2026-12-03 验收第二轮：转化台的产物从产物槽飞进背包，落定之后才铺结果窗
+  // （投入的三条已经在纸面上飞向产物槽）。放弃那一路在上面直接回地图，不经过这里。
+  if (target.kind === "convert" && !target.abandon) {
+    return scriptConvertFinish(response, target);
   }
   return scriptSettleShowResult(response, target);
 }
@@ -2799,8 +2924,6 @@ function scriptLoadoutSync() {
     loot.flow = null;
     loot.revealOpen = false;
     loot.convertPicks = [];
-    loot.convertBack = false;
-    loot.lastEventId = null;
     scriptLoadoutRender();
     scriptFaceRender();
     scriptHudRender();

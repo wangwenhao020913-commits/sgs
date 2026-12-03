@@ -262,6 +262,26 @@
               "skill": "hero.zhangfei.paoxiao"
             }
           ]
+        },
+        {
+          "text": "把三条技能交给神秘商人（开转化台）",
+          "effects": [
+            {
+              "kind": "grant_skill",
+              "skill": "hero.liubei.rende"
+            },
+            {
+              "kind": "grant_skill",
+              "skill": "hero.guanyu.wusheng"
+            },
+            {
+              "kind": "grant_skill",
+              "skill": "hero.zhangfei.paoxiao"
+            },
+            {
+              "kind": "open_convert"
+            }
+          ]
         }
       ]
     },

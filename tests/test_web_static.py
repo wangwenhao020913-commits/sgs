@@ -10287,11 +10287,132 @@ def test_the_loadout_smoke_library_is_a_valid_script_library() -> None:
     )
 
     event = next(item for item in library.events if item.id == "ev.coins")
-    assert [option.text for option in event.options] == ["收下铜钱", "帮他们修寨", "领一本技能书"]
+    assert [option.text for option in event.options] == [
+        "收下铜钱",
+        "帮他们修寨",
+        "领一本技能书",
+        # M8 票 37：转化台要有一条**真端点**的进料（事件选项先发三条同势力技能、再开台），
+        # 烟测据此走「事件 → 转化台 → 取消（回地图）」整条路，不靠克隆的假 pending。
+        "把三条技能交给神秘商人（开转化台）",
+    ]
     assert event.options[1].requires.flags == ("flag.never",), "锁住的选项（服务端判）"
     assert [(effect.kind, effect.skill) for effect in event.options[2].effects] == [
         ("grant_skill", "hero.zhangfei.paoxiao")
     ], "满包时这条会被服务端折成铜钱（烟测读那个数）"
+    assert [(effect.kind, getattr(effect, "skill", None)) for effect in event.options[3].effects] == [
+        ("grant_skill", "hero.liubei.rende"),
+        ("grant_skill", "hero.guanyu.wusheng"),
+        ("grant_skill", "hero.zhangfei.paoxiao"),
+        ("open_convert", None),
+    ], "开台前先发三条（同一批效果按顺序结算），再 open_convert（票 37 的进料）"
+
+
+def test_the_convert_face_is_the_prototype_paper_with_the_abandon_exit() -> None:
+    """M8 票 37（2026-12-03 追加裁定 1 / 2）：转化台照原型 `showConvert` / `.convert-*` 整段搬。
+
+    - markup / 类名 / 文案 / 键序逐字照原型（`.convert-paper` + `.room-seal`「化」+ kicker +
+      标题 + `.convert-slots`（3 张真技能卡 + 箭头 + 问号）+ `.convert-rules` +
+      `.convert-range` + `.convert-actions`）；卡面走 `skillCardPaint` 这一份唯一绘制。
+    - 「取消（回地图）」= 放弃：一条 `settle {abandon: true}`，回包到了 `scriptBoardShow`
+      回大节网格，**不**弹「结算结果」面（原型 `#convert-cancel` 的 `backToMap()`）。
+    - 旧行式面板（`.script-convert*` / 背包行选择器）与「取消（回事件选项）」的回看面整体退役。
+    - 续档缺口：`scriptContinueRun` 在进棋盘之前关掉「剧本」窗（否则节点面被占着的模态挡回）。
+    - 2026-12-03 验收第二轮：投入确认窗吃同款纸壳（R 档）；三条投入各自从卡位飞向产物槽，
+      产物再从产物槽飞进背包（结算清单不再把 `converted` 的四个名字一起飞成 4 束）。
+    - 2026-12-03 验收第三轮：产物槽揭晓成真技能卡（与投入卡同一份 `skillCardPaint`：
+      稀有度材质 / 炫彩 / 名字 / 拥有者 / 服务端价），不是一直挂「？」。
+    """
+    source = _loadout_source()
+    face = _function_source(source, "scriptFaceRenderConvert")
+    for needle in (
+        "convert-paper", "room-seal", "convert-kicker", "convert-slots", "convert-arrow",
+        "convert-result", "convert-rules", "convert-range", "convert-actions",
+        "SCRIPT_CONVERT_RULES", "scriptConvertCoinRange",
+        "取消（回地图）", "投入并转化",
+    ):
+        assert needle in face, f"转化台要有 {needle!r}（原型 showConvert 2427–2482）"
+    slot = _function_source(source, "scriptConvertSlot")
+    assert "skillCardPaint" in slot, "槽里是技能价值表那一份真卡面（不是名字 + 拥有的文字行）"
+    assert face.index('"btn-ghost"') < face.index('"btn-primary"'), (
+        "动作区顺序照原型：取消（回地图）在前、投入并转化在后"
+    )
+    assert '"convert-cancel"' in face and '"convert-go"' in face, (
+        "id 照原型（`#convert-cancel` / `#convert-go`）"
+    )
+    picked = _function_source(source, "scriptConvertPicks")
+    assert "scriptLoadoutSlots" in picked and "scriptConvertEligible" in picked, (
+        "照原型 `state.bag.slice(0, 3)`：按格序取背包前三条（无势力技能跳过）"
+    )
+    abandon = _function_source(source, "scriptConvertAbandon")
+    assert "abandon: true" in abandon and "scriptSettleSubmit" in abandon, (
+        "「取消（回地图）」发票 36 的 abandon 出口"
+    )
+    submit = _function_source(source, "scriptSettleSubmit")
+    assert "body.abandon = true" in submit, "端点体里要显式带 abandon（不拿空 picks 冒充）"
+    assert "target.abandon && response.board" in submit and "scriptBoardShow(response.board)" in submit, (
+        "放弃回包到了就回大节网格；不经过 `scriptSettleShowResult`"
+    )
+    for retired in (
+        "script-convert-picks", "script-convert-bag", "script-convert-slot",
+        "function scriptConvertToggle", "function scriptConvertCancel",
+        "function scriptFaceRenderEventBack", "取消（回事件选项）",
+    ):
+        assert retired not in source, f"旧行式面板 / 回看面随票 37 退役：{retired!r}"
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    for needle in (
+        ".convert-paper", ".convert-kicker", ".convert-slots", ".convert-slot",
+        ".convert-arrow", ".convert-result", ".convert-rules", ".convert-range",
+        ".convert-actions", ".room-seal", ".btn-primary",
+    ):
+        assert needle in style, f"style.css 要照 proto.css 搬 {needle}"
+    # 2026-12-03 验收第二轮：确认窗同款纸壳 + 产物槽落定闪。
+    assert '[data-dialog="convert-confirm"]' in style, (
+        "投入确认窗吃结算那套纸壳（同款纸 / 朱印 / 窗头窗脚）"
+    )
+    assert ".convert-result.is-landed" in style, (
+        "三束投入落到产物槽时按品质色亮一下（与麻布包的落定同一个语言）"
+    )
+    confirm = _function_source(source, "scriptConvertConfirm")
+    assert 'size: "R"' in confirm and '"convert-confirm"' in confirm, (
+        "确认窗与三选一 / 遗物 / 结果同款纸壳（R 档）"
+    )
+    action = confirm[confirm.index('label: "确认投入"'):]
+    assert action.index("scriptFaceRender") < action.index("scriptConvertSubmit"), (
+        "确认之后先把转化台铺回来（三张卡要有起飞点），再提交"
+    )
+    invest = _function_source(source, "scriptConvertInvestFlight")
+    assert all(needle in invest for needle in (
+        "scriptConvertSlotCards", "scriptConvertResultNode", "SgsComet.fly",
+    )), f"三条投入要各自从卡位飞向产物槽：{invest}"
+    commit = _function_source(source, "scriptConvertSubmit")
+    assert "scriptConvertInvestFlight" in commit and "investAt" in commit, (
+        "提交时三束投入先起飞，并记下起飞时刻（回包那边等它们落定）"
+    )
+    finish = _function_source(source, "scriptConvertFinish")
+    assert all(needle in finish for needle in (
+        "scriptConvertResultNode", "SgsComet.fly", "scriptSettleShowResult",
+        "scriptConvertRevealProduct",
+    )), f"产物要从产物槽飞进背包，落定后才铺结果窗：{finish}"
+    reveal = _function_source(source, "scriptConvertRevealProduct")
+    assert "skillCardPaint" in reveal and '"is-got"' in reveal, (
+        "产物槽揭晓成真技能卡（与投入卡同一份卡面 UI），不是一直挂着「？」"
+    )
+    assert ".convert-result.is-got" in style, (
+        "产物槽里的卡与投入卡同宽同高（外框让位给卡的稀有度边框）"
+    )
+    assert "scriptConvertFinish" in submit, "转化（非放弃）回包走产物那一束的收尾"
+    gains = _function_source(source, "scriptSettleFlyGains")
+    assert "skills" in gains and "converted" not in gains, (
+        "结算清单只飞 skills；converted 由产物槽那一束负责（否则投入三条 + 产物 = 4 束）"
+    )
+    lobby = (STATIC_DIR / "script-lobby.js").read_text(encoding="utf-8")
+    cont = _function_source(lobby, "scriptContinueRun")
+    assert "panelClose" in cont and "restashLobbyWindows" in cont, (
+        "续档进棋盘前关「剧本」窗 + 把三块送回寄存格"
+    )
+    assert cont.index("panelClose") < cont.index("scriptBoardShow"), (
+        "关窗必须在 `scriptBoardShow`（节点面开窗）之前"
+    )
 
 
 # ---------------------------------------------------------------------------

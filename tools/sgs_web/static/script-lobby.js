@@ -419,6 +419,13 @@ async function scriptContinueRun() {
   if (board) {
     scriptAdoptBoard(board);
     scriptRender();
+    /* M8 票 37（2026-12-03 追加裁定 3）：「继续剧本」是从「剧本」那扇面板窗里点的，那扇窗
+       还占着单槽位 ⇒ `scriptBoardFaceWindowOpen` 的第三道闸（别的模态占着不抢）会把节点面
+       塞回寄存格，于是有 `pending` 却只看见地图、之后再没有入口重开它。进棋盘之前先关窗，
+       再把开局页三块送回寄存格（开节点面时 `panelOpen` 会清空正文槽，不清就会把
+       `#script-panel` 变成游离节点）。 */
+    if (typeof panelClose === "function") panelClose();
+    if (typeof restashLobbyWindows === "function") restashLobbyWindows();
     // 票 21：「继续剧本」= 读档回棋盘（不重建引擎）。
     scriptBoardShow(board);
   } else {
