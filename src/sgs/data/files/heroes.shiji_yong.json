@@ -28,6 +28,28 @@
           "skill_type": "LIMITED"
         }
       ]
+    },
+    {
+      "id": "chenwu_dongxi",
+      "name": "陈武董袭",
+      "true_name": "陈武董袭",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shiji-yong",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yilie",
+          "name": "毅烈",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "fenming",
+          "name": "奋命",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

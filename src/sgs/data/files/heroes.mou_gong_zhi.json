@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "pack_id": "mou_gong_zhi",
+  "heroes": [
+    {
+      "id": "mou_tianyu",
+      "name": "谋田豫",
+      "true_name": "田豫",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "mou-gong-zhi",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "zhenxi",
+          "name": "震袭",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

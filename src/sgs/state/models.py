@@ -740,6 +740,27 @@ class Player(BaseModel):
     读点是 :mod:`sgs.skills.life_after` 的三条回调（``TARGET_RANGE_EXEMPT`` / ``COUNT_LIMIT`` /
     ``USE_AFTER_DESIGNATE_TARGET`` 的帧标签）。**不发 delta**：与 ``luoyi_active`` 同姿态。
     """
+    yilie_count_bonus: int = 0
+    yilie_cancel_draw: bool = False
+    """陈武董袭【毅烈】的两个"本阶段"事实（背水批·票 01；用户录入的 OL 文本）。
+
+    牌面（逐字）："出牌阶段开始时，你可以选择一项：1.本阶段使用【杀】的次数上限+1；
+    2.当你本阶段使用【杀】被其他角色的【闪】抵消时，你摸一张牌；背水：你失去1点体力。"
+    ⇒ ``yilie_count_bonus`` = ①（读点 = 同一条 ``SkillDef`` 上的 ``Modifier(COUNT_LIMIT)``）、
+    ``yilie_cancel_draw`` = ②（读点 = 接缝 ``SLASH_CANCELED``）。背水 ⇒ 两位都置。
+    写入唯一入口 :meth:`Engine.add_yilie_count_bonus` / :meth:`Engine.set_yilie_cancel_draw`。
+
+    **为什么是座位字段而不是 ``skill_state`` 的阶段位段**：这两个事实由
+    ``PHASE_PLAY_START`` 上的钩子写入，而该钩子一提问就挂起、续跑会**重入**
+    ``_phase_play_start``——那一步的复位段（``reset_phase_skill_state`` 按
+    ``_PHASE_STATE_MASK`` 清）会把阶段位段**每次重入都抹掉**。故清理点只设在
+    :meth:`Engine._phase_play_end`（"本阶段"的右界）＋ ``_clear_turn_effects`` 兜底，
+    ``_phase_play_start`` 一个字都不动（与【奇谋】/【决堰】同姿态）。
+
+    背水的代价段（失去体力）可能把操作者打进濒死甚至阵亡；这两个位必须先于代价帧的结算
+    落下（``sgs.skills.beishui.run_beishui`` 的"同一 pass"）。**不发 delta**：与
+    ``zhaxiang_active`` 同姿态。
+    """
     shejian_slash_card: int | None = None
     shejian_slash_targets: tuple[int, ...] = ()
     """群英包·「锋势」祢衡【舌剑】的「正在结算的舌剑之【杀】」标记（qunying 票 05）。

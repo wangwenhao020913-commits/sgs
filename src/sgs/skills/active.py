@@ -10826,7 +10826,167 @@ _SHEJIAN = ActiveSkill(
 )
 
 
+# ---------------------------------------------------------------------------
+# 始计篇-勇包·陈武董袭【奋命】（背水批·票 01）
+#
+# 牌面（用户录入 `D:\SGS_HEROS\始计篇-勇包\陈武董袭\技能.txt`，逐字；OL 现行文本）：
+#
+#     奋命
+#     　出牌阶段限一次，你可以选择一名体力值不大于你的角色，若其未横置，则你令其横置，
+#       否则你获得其一张牌。
+#
+# 用户 2026-12-04 签的 Q7（**覆盖**原稿的"面 = 自己的手牌 + 装备"）：
+# 「含自己，如果是获得自己的牌，那么**不能获得自己的手牌**，但是**可以获得装备区里的一张牌**」
+# ⇒ 目标是**别人**时面 = 手牌（隐藏槽）+ 装备区（默认读法（一）②）；目标是**自己**时
+# 面 = **只有装备区**（自己手里的牌本来就在手里，"获得自己的手牌"是空操作）。
+#
+# 其它口径：
+# - 「一名角色」含自己（默认读法（二）①）；池 = 存活 ∧ `hp <= 我的 hp`。
+# - 分支在**第一次进入 effect 时定格**（帧私有 `fenming_branch`）：目标在飞期间被横置 /
+#   重置都不改这一次走哪一支（G9）。
+# - 「未横置 ⇒ 令其横置」牌面无「可以」⇒ 强制；已横置 ⇒ 必答一张（放弃出口在"不点技能"）。
+# - 目标没有牌 ⇒ 这一段什么都不做、不发空询问（技能照常算用掉，G2 允许浪费）。
+# - **不翻 `preactivated`**：选牌面读别人手牌是隐藏面，清单渲不出（`shapes.md` §4 准入表）。
+# ---------------------------------------------------------------------------
+
+FENMING = hero_skill_id("chenwu_dongxi", "fenming")
+"""陈武董袭【奋命】的全限定技能 id。"""
+
+_FENMING_BRANCH = "fenming_branch"
+"""帧私有：这一次走哪一支（``chain`` / ``gain``；第一次进入 effect 时定格）。"""
+
+_FENMING_CHAINED = "fenming_chained"
+"""帧私有：横置那一段已经落过（幂等，重入不重复落 ``chained_change``）。"""
+
+_FENMING_PICK = "fenming_pick"
+"""帧私有：已经选中的那张牌（搬牌可能挂起，重入不重问）。"""
+
+_FENMING_MOVED = "fenming_moved"
+"""帧私有：获得那一段已经处理过（没牌 / 已搬过）。"""
+
+_ASK_FENMING_GAIN = "hero.chenwu_dongxi.fenming.gain"
+"""手写询问位置：获得其一张牌（``ask_selection`` 的询问位置，逐处唯一）。"""
+
+_FENMING_REQUIREMENT = (
+    "出牌阶段限一次，你可以选择一名体力值不大于你的角色，若其未横置，则你令其横置，"
+    "否则你获得其一张牌。"
+)
+
+_FENMING_STEP_REQUIREMENTS = {
+    "seat": "选择一名体力值不大于你的角色",
+    "card": "获得其一张牌（目标是你自己时只能选装备区里的一张）",
+}
+
+
+def _fenming_targets(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[int, ...]:
+    """座位池：**存活** ∧ 体力值不大于我（含自己；默认读法（二）①）。"""
+    del frame, answers
+    me = state.player(int(owner))
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and int(player.hp) <= int(me.hp)
+    )
+
+
+def _fenming_offers(
+    state: GameState, ctx: ModifierContext, current: Any
+) -> Any:
+    """候选恒一条骨架（出牌阶段限一次）；池恒非空（自己永远满足 `hp <= 自己`）。"""
+    if not _can_offer(state, ctx):
+        return current
+    if not _fenming_targets(state, None, ctx.subject, ()):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _fenming_gain_zones(target: int, owner: int) -> tuple[Zone, ...]:
+    """获得那一段的选择面：**目标是自己 ⇒ 只有装备区**（用户 Q7）；否则手牌 + 装备区。"""
+    if int(target) == int(owner):
+        return (Zone.EQUIP,)
+    return (Zone.HAND, Zone.EQUIP)
+
+
+def _fenming_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：按"是否已横置"分叉——横置（不问）或 选一张牌 → 获得。"""
+    state = host.state
+    owner = int(frame.data["source"])
+    seats = tuple(int(seat) for seat in (answers.get("seat") or ()))
+    if not seats:
+        return None
+    target = seats[0]
+    branch = frame.data.get(_FENMING_BRANCH)
+    if branch is None:
+        branch = "chain" if not state.player(target).chained else "gain"
+        frame.data[_FENMING_BRANCH] = branch
+    if branch == "chain":
+        if frame.data.get(_FENMING_CHAINED):
+            return None
+        frame.data[_FENMING_CHAINED] = True
+        host.set_chained(frame, target, True)
+        return None
+    if frame.data.get(_FENMING_MOVED):
+        return None
+    picked = frame.data.get(_FENMING_PICK)
+    if picked is None:
+        zones = _fenming_gain_zones(target, owner)
+        face = host.selection_face(target, zones, reveal_hand=False)
+        if not face[1]:
+            # 目标没有牌（或只有自己时没有装备牌）：不发空询问，这一段无事发生。
+            frame.data[_FENMING_MOVED] = True
+            return None
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_FENMING_GAIN,
+            key="fenming:card",
+            actor=owner,
+            timing=Timing.PHASE_PLAY_IDLE,
+            spec=SelectionSpec(zones=zones, total=(1, 1), optional=False),
+            face=face,
+        )
+        if host.suspended(answer):
+            return "stay"
+        picked = tuple(int(card) for card in answer)
+        if not picked:
+            frame.data[_FENMING_MOVED] = True
+            return None
+        frame.data[_FENMING_PICK] = picked
+    # 游标先落、再搬牌：搬牌会内联派发"失去牌后"钩子，可能挂起 ⇒ 重入不再搬一次。
+    frame.data[_FENMING_MOVED] = True
+    return host.move_in_frame(
+        frame,
+        state.refs(picked),
+        to_zone=ZoneRef(Zone.HAND, owner),
+        reason=MoveReason.PUT,
+        owner=owner,
+        actor=owner,
+    )
+
+
+FENMING_FLOW = SkillFlow(
+    name="fenming",
+    steps=(PickSeats(lo=1, hi=1, pool=_fenming_targets, key="seat", optional=False),),
+    effect=_fenming_effect,
+    once_per_phase=True,
+)
+"""【奋命】的一步流水线：选角色 → 按是否已横置分叉（段机住 ``effect``）。"""
+
+_FENMING = ActiveSkill(
+    "chenwu_dongxi",
+    "fenming",
+    _fenming_offers,
+    flow=FENMING_FLOW,
+    requirement=_FENMING_REQUIREMENT,
+    step_requirements=_FENMING_STEP_REQUIREMENTS,
+)
+"""【奋命】的声明（A 族；不翻预发动——选牌面可能是别人的隐藏手牌）。"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
+    # 背水批·票 01：陈武董袭【奋命】（出牌阶段限一次，选一名体力值不大于你的角色）。
+    _FENMING,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；
     # 票 10 起按用户 2026-11-22 的第三轮裁定拆成**代价 / 效果两个事件**）。
     ActiveSkill(

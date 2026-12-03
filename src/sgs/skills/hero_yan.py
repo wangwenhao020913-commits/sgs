@@ -192,12 +192,17 @@ _SHIZI_REQUIREMENT = (
     "手牌并弃置其中的红色牌，然后你摸等量的牌。"
 )
 
-_ASK_SHIJI_VIEW = "hero.huangfusong.shiji.view"
-"""观看窗口的询问标识。
+_SHIJI_VIEW_STEP = "hero.huangfusong.shiji.view"
+"""观看窗口的询问标识（``SELECT_OPTION`` 的 ``skill_id``）。
 
 用户 2026-12-02 报障：`SELECT_CARDS` 的"空提交"在界面上点不动 ⇒ 改成**单选选项询问**
 （``SELECT_OPTION`` + ``revealed``）：弹窗里铺目标整副手牌，底下只有一个「观看完毕」按钮，
 点它就是提交、关窗、进入弃牌那一步。
+
+**名字不带 ``_ASK_`` 前缀**（背水批·票 04）：`tests/test_ask_points.py` 的
+"声明 == 发现"把 `_ASK_*` 定义为**手写 ``ask_selection`` 的位置常量**；这一格是
+``ask_option(skill_id=…)`` 的选项步标识，不是选牌询问的位置。旧名 ``_ASK_SHIJI_VIEW``
+让那条用例判红（只有声明、没有 ask_selection 调用点）。
 """
 
 SHIJI_VIEW_OK = "shiji:ok"
@@ -269,7 +274,7 @@ def _shiji(host: Any, frame: Any) -> Any:
             frame,
             owner,
             Timing.DAMAGE_DEAL,
-            skill_id=_ASK_SHIJI_VIEW,
+            skill_id=_SHIJI_VIEW_STEP,
             options=(SHIJI_VIEW_OK,),
             optional=False,
             revealed=tuple(host.state.refs(hand)),

@@ -64,6 +64,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "equip.qilin_bow": {"card": StepVisibility.PUBLIC},
     "hero.caopi_mobile.fangzhu": {"seat": StepVisibility.PUBLIC},
     "hero.caozhen_mobile.sidi": {"card": StepVisibility.PUBLIC},
+    # 背水批·票 01：陈武董袭【毅烈】（选项步，闭集恒公开）/【奋命】（座位步，公开）。
+    "hero.chenwu_dongxi.yilie": {"option": StepVisibility.PUBLIC},
+    "hero.chenwu_dongxi.fenming": {"seat": StepVisibility.PUBLIC},
     "hero.chenqun.dingpin": {
         "card": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,

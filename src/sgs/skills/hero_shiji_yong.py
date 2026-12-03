@@ -84,14 +84,19 @@ from .catalog import (
     MATCH_OWNER_KEY,
     ActivationPlan,
     Hook,
+    Seam,
+    SeamKind,
     SkillDef,
     instance_key,
     refresh_limited_skill,
     resolve_instances,
 )
-from .flow import FlowAnswers, PickSeats, SkillFlow, zero_step_effect
+from .beishui import beishui_id, beishui_options, run_beishui
+from .flow import FlowAnswers, PickOption, PickSeats, SkillFlow, zero_step_effect
 
 __all__ = [
+    "CHENWU_DONGXI",
+    "FENMING",
     "JIMIE",
     "JIMIE_FLOW",
     "SHEN_MACHAO",
@@ -100,7 +105,12 @@ __all__ = [
     "TINGWEI_MARK",
     "TINGWEI_OPTION_TEXTS",
     "TINGWEI_OPTIONS",
+    "YILIE",
+    "YILIE_BEISHUI",
+    "YILIE_FLOW",
+    "YILIE_OPTIONS",
     "YULI",
+    "chenwu_dongxi_skill_definitions",
     "shen_machao_activation_plans",
     "shen_machao_skill_definitions",
 ]
@@ -825,3 +835,174 @@ def shen_machao_skill_definitions() -> tuple[SkillDef, ...]:
 def shen_machao_activation_plans() -> dict[str, Any]:
     """寂灭的发动形态（出牌阶段结束时、霆 ≥ 8；限定技的门在派发环里）。"""
     return {JIMIE: _jimie_plan}
+
+
+# ---------------------------------------------------------------------------
+# 陈武董袭【毅烈】（背水批·票 01；关键词「背水」的首个载体）
+#
+# 牌面（用户录入 `D:\SGS_HEROS\始计篇-勇包\陈武董袭\技能.txt`，逐字；OL 现行文本）：
+#
+#     毅烈
+#     　出牌阶段开始时，你可以选择一项：1.本阶段使用【杀】的次数上限+1；2.当你本阶段使用
+#       【杀】被其他角色的【闪】抵消时，你摸一张牌；背水：你失去1点体力。
+#
+# 「背水」（用户 2026-12-04 口述，机制权威 = `.scratch/beishui-batch/spec.md` §1）：
+# 前置成立（本将**没有**前置）⇒ 选项闭集里多一条「背水」；选它 ⇒ **先失去 1 点体力**、
+# 再依次执行两项。三条不变量由 `src/sgs/skills/beishui.py` 统一兑现（B1 选项面现算 /
+# B2 段序 / B3 先压栈后执行）。
+#
+# 两个"本阶段"事实住 `Player.yilie_count_bonus` / `Player.yilie_cancel_draw`，**只在出牌
+# 阶段末（+ 回合末兜底）清**——不放 `skill_state` 的阶段位段：本钩子一提问就挂起、续跑会
+# 重入 `_phase_play_start`，那一步的复位段会把阶段位段每次重入都抹掉（票 01 §1.9 R1）。
+#
+# ②的接缝是**强制段**（`Seam.forced=True`，票 00）：牌面在这一句里没有「可以」——"选择"
+# 发生在出牌阶段开始时的选项步，触发时不该再问一次"是否发动"。
+# ---------------------------------------------------------------------------
+
+CHENWU_DONGXI = "chenwu_dongxi"
+
+YILIE = hero_skill_id(CHENWU_DONGXI, "yilie")
+FENMING = hero_skill_id(CHENWU_DONGXI, "fenming")
+
+YILIE_SLASH_LIMIT = "yilie:1"
+YILIE_CANCEL_DRAW = "yilie:2"
+YILIE_BEISHUI = beishui_id("yilie")
+
+YILIE_OPTIONS: tuple[str, ...] = (YILIE_SLASH_LIMIT, YILIE_CANCEL_DRAW)
+"""两项的选项 id（顺序 = 牌面序 = 背水时的结算序）。"""
+
+_YILIE_DRAW_DONE = "yilie_draw_done"
+
+_YILIE_REQUIREMENT = (
+    "出牌阶段开始时，你可以选择一项：1.本阶段使用【杀】的次数上限+1；"
+    "2.当你本阶段使用【杀】被其他角色的【闪】抵消时，你摸一张牌；背水：你失去1点体力。"
+)
+
+_YILIE_STEP_REQUIREMENTS = {
+    "option": (
+        "选择一项：1.本阶段使用【杀】的次数上限+1；2.当你本阶段使用【杀】被其他角色的"
+        "【闪】抵消时，你摸一张牌；背水：你失去1点体力"
+    ),
+}
+
+
+def _yilie_condition(host: Any, frame: Frame) -> bool:
+    """触发条件：**自己的**出牌阶段开始（本时机对每个存活座位各派发一次）。
+
+    帧 ``source`` = 当前回合角色（``_dispatch_phase_body`` 的 ``actor=_TURN_SEAT``）⇒
+    「这是**我的**出牌阶段」= ``source == 持有者``，不再另读 ``turn_seat``（同一个值，
+    读两份只会在探针里要求两处同时成立）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    return frame.data.get("source") == int(owner)
+
+
+def _yilie_options(
+    state: GameState, frame: Frame, owner: int, answers: FlowAnswers
+) -> tuple[str, ...]:
+    """选项闭集：本将的背水**没有前置**，两项也恒可执行 ⇒ 恒三条。"""
+    del state, frame, owner, answers
+    return beishui_options(YILIE_OPTIONS, beishui=YILIE_BEISHUI)
+
+
+def _yilie_cost(host: Any, frame: Frame) -> Any:
+    """背水代价：失去 1 点体力（压 ``LIFE_DECREASE`` 帧，无来源、非伤害）。"""
+    owner = int(frame.data["skill_owner"])
+    host.push_frame(
+        FrameKind.LIFE_DECREASE,
+        {"target": owner, "source": None, "amount": 1},
+        timing=Timing.LIFE_DECREASE_BEFORE,
+    )
+    return "stay"
+
+
+def _yilie_slash_limit(host: Any, frame: Frame) -> None:
+    """选项 1：本阶段使用【杀】的次数上限 +1（读点 = 本模块的 ``COUNT_LIMIT`` 修饰器）。"""
+    host.add_yilie_count_bonus(int(frame.data["skill_owner"]), 1)
+
+
+def _yilie_cancel_draw_flag(host: Any, frame: Frame) -> None:
+    """选项 2：本阶段【杀】被【闪】抵消时摸一张（读点 = 本模块的接缝回调）。"""
+    host.set_yilie_cancel_draw(int(frame.data["skill_owner"]), True)
+
+
+def _yilie_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
+    """提交点：按「背水」约定跑段序（代价 → ① → ②；普通项只跑它自己）。"""
+    return run_beishui(
+        host,
+        frame,
+        chosen=str(answers["option"]),
+        options=YILIE_OPTIONS,
+        cost=_yilie_cost,
+        effects={
+            YILIE_SLASH_LIMIT: _yilie_slash_limit,
+            YILIE_CANCEL_DRAW: _yilie_cancel_draw_flag,
+        },
+    )
+
+
+def _yilie_extra_slash(
+    state: GameState, ctx: ModifierContext, current: Any
+) -> Any:
+    """``COUNT_LIMIT``：本阶段你使用【杀】的次数上限 +N（"无次数限制"者保持无限）。
+
+    与界黄盖【诈降】的同一条加式逐字同形：只认**本人在本阶段的**那一位，
+    ``current is None``（无次数限制）⇒ 原样返回 ``None``。
+    """
+    if ctx.owner != ctx.subject or ctx.card is None:
+        return current
+    bonus = int(getattr(state.player(ctx.owner), "yilie_count_bonus", 0) or 0)
+    if not bonus or not is_slash(behavior_for(ctx.card)):
+        return current
+    if current is None:
+        return None
+    return int(current) + bonus
+
+
+def _yilie_canceled(host: Any, frame: Frame) -> Any:
+    """``SLASH_CANCELED`` 接缝：**本阶段选了 ②** 且这张【杀】是**我用的** ⇒ 摸一张牌。
+
+    接缝对所有存活实例派发，故先自校``source == skill_owner``（与界张飞【咆哮】同姿态）。
+    逐目标各摸一次（接缝本身逐目标派发）；完成位**先落再摸**——摸牌会内联派发"获得牌后"
+    钩子，可能挂起。
+    """
+    owner = int(frame.data["skill_owner"])
+    if frame.data.get("source") != owner:
+        return None
+    if not bool(getattr(host.state.player(owner), "yilie_cancel_draw", False)):
+        return None
+    key = f"{_YILIE_DRAW_DONE}:{frame.data.get('cursor', 0)}"
+    if frame.data.get(key):
+        return None
+    frame.data[key] = True
+    host.draw_for_hand(frame, owner, 1)
+    return None
+
+
+YILIE_FLOW = SkillFlow(
+    name="yilie",
+    steps=(PickOption(options=_yilie_options, optional=False, key="option"),),
+    effect=_yilie_effect,
+)
+"""【毅烈】的一步流水线：选一项（含「背水」）→ 按段序结算。"""
+
+_YILIE = SkillDef(
+    skill_id=YILIE,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(Hook(Timing.PHASE_PLAY_START, flow=YILIE_FLOW, condition=_yilie_condition),),
+    modifiers=(Modifier(ModifierPoint.COUNT_LIMIT, _yilie_extra_slash),),
+    seams=(Seam(SeamKind.SLASH_CANCELED, handler=_yilie_canceled, forced=True),),
+    requirement=_YILIE_REQUIREMENT,
+    step_requirements=_YILIE_STEP_REQUIREMENTS,
+)
+"""【毅烈】：钩子（出牌阶段开始时）+ 一步选项流水线 + 两个读点挂在**同一条**声明上。"""
+
+
+def chenwu_dongxi_skill_definitions() -> tuple[SkillDef, ...]:
+    """陈武董袭在**被动侧**的声明（【毅烈】；【奋命】是 A 族，住 ``active.py``）。"""
+    return (_YILIE,)
+

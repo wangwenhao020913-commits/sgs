@@ -33,6 +33,8 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.chenwu_dongxi.fenming": {"enabled": true, "rarity": "common"},
+    "hero.chenwu_dongxi.yilie": {"enabled": true, "rarity": "common"},
     "hero.chenzhen.shameng": {
       "enabled": true,
       "rarity": "common"
@@ -568,6 +570,7 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.mou_tianyu.zhenxi": {"enabled": true, "rarity": "common"},
     "hero.pangde_mobile.mashu": {
       "enabled": true,
       "rarity": "common"

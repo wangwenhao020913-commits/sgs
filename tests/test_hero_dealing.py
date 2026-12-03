@@ -229,6 +229,8 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     qunying = load_heroes("qunying")
     shiji_yan = load_heroes("shiji_yan")
     shiji_yong = load_heroes("shiji_yong")
+    # 背水批·票 02：谋攻篇-知包（谋田豫·震袭）——本批新建的包。
+    mou_gong_zhi = load_heroes("mou_gong_zhi")
     expected = tuple(
         hero.id
         for table in (
@@ -274,6 +276,9 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
             # shiji-yong-shenmachao 票 01：始计篇-勇包（神马超）同样追加在**末尾**——真名
             # 「神马超」是本仓首条 ⇒ 启用版本 +1、真名 +1。
             shiji_yong,
+            # 背水批·票 02：谋攻篇-知包（谋田豫）同样追加在**末尾**——真名「田豫」是本仓
+            # 首条 ⇒ 启用版本（当时 126 → 127）与真名各 +1。
+            mou_gong_zhi,
         )
         for hero in table.heroes
         if hero.enabled
@@ -296,7 +301,8 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # shiji-zhi-luotong-chenzhen 票 01：始计篇-智包·骆统（新真名）⇒ 105 → 106。
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名不变）⇒ 111 → 112。
     # mou-gong-tong 票 01：谋攻篇-同包·谋刘赪（新真名「刘赪」）⇒ 118 → 119。
-    assert len(expected) == 124
+    # 背水批·票 01 / 02：始计篇-勇包·陈武董袭 + 谋攻篇-知包·谋田豫各 +1（124 → 126）。
+    assert len(expected) == 126
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -369,7 +375,7 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # sp1-sunshangxiang-maliang 票 01：加马良 ⇒ 107。
     # bingshi-jie 票 01：加势赵云 ⇒ 112。
     ids = enabled_hero_ids()
-    assert len(ids) == 124
+    assert len(ids) == 126
 
     for hero_id in ids:
         heroes = _heroes_of(

@@ -6523,6 +6523,30 @@ class Engine:
         self._clear_player_flag(seat, "tianyi_won")
         self._clear_player_flag(seat, "tianyi_lost")
 
+    def add_yilie_count_bonus(self, seat: int, amount: int) -> None:
+        """写陈武董袭【毅烈】① 的"本阶段使用【杀】的次数上限 +N"（背水批·票 01 唯一写入口）。
+
+        读点 = 同一条 ``SkillDef`` 上的 ``Modifier(COUNT_LIMIT)``（与界黄盖【诈降】的同一条
+        加式逐字同形）。**清理点只有两处**：该座位的出牌阶段结束（:meth:`_phase_play_end`）
+        与 ``_clear_turn_effects`` 兜底——**不**进 ``_phase_play_start`` 的复位段：那个钩子
+        一提问就挂起、续跑会重入本步，把刚落下的"本阶段"事实抹掉。**不发 delta**。
+        """
+        self.state.player(seat).yilie_count_bonus += int(amount)
+
+    def set_yilie_cancel_draw(self, seat: int, active: bool) -> None:
+        """写陈武董袭【毅烈】② 的"本阶段【杀】被【闪】抵消时摸一张"待生效位（唯一写入口）。
+
+        读点 = 同一条 ``SkillDef`` 上的 ``Seam(SeamKind.SLASH_CANCELED)``（``forced=True``，
+        回调自校"这张【杀】是我用的"）。清理点与 :meth:`add_yilie_count_bonus` 同一处。**不发 delta**。
+        """
+        self.state.player(seat).yilie_cancel_draw = bool(active)
+
+    def _clear_yilie_state(self, seat: int) -> None:
+        """把【毅烈】的两个"本阶段"事实清掉（出牌阶段结束 + 回合末兜底，幂等）。"""
+        player = self.state.player(seat)
+        player.yilie_count_bonus = 0
+        player.yilie_cancel_draw = False
+
     # -- 技能三态（M6 票 04）：获得 / 失去 / 失效 -------------------------------
 
     def satisfy_awakening_condition(self, seat: int, skill_id: str) -> bool:
@@ -7303,6 +7327,9 @@ class Engine:
             # 【双雄】本回合的转化许可（huo-wolong-yanliang 票 02）：作用域 = 一个回合。
             player.shuangxiong_judge_color = None
             self._clear_paoxiao_bonus(player.seat)
+            # 背水批·票 01 陈武董袭【毅烈】：正常由 `_phase_play_end` 清；这里兜底
+            # （出牌阶段被中途打断 / 操作者在本阶段阵亡时，下一回合从干净状态起）。
+            self._clear_yilie_state(player.seat)
         # 牌标签的"本回合不计入"（M6 票 09）：与其它 ``TURN`` 作用域状态同一收尾点，
         # 走声明触发的唯一入口（逐类型读登记表，不在这里特判标签类型）。
         self.clear_card_tags(CardTagClear.TURN_END)
@@ -9059,6 +9086,10 @@ class Engine:
             self._clear_zhaxiang_active(self.state.turn_seat)
             # huo-taishici-xunyu 票 01【天义】：同一清理点（"然后你本阶段…"）。
             self._clear_tianyi_state(self.state.turn_seat)
+            # 背水批·票 01 陈武董袭【毅烈】：①「本阶段使用【杀】的次数上限+1」与
+            # ②「本阶段【杀】被【闪】抵消时摸一张」两位，同一收尾点（`_phase_play_start`
+            # **不**兜：那里的复位段会在钩子挂起重入时把刚落下的位抹掉）。
+            self._clear_yilie_state(self.state.turn_seat)
             # jie-feng-batch 票 02 界魏延移动版【奇谋】：「本阶段使用【杀】上限 +X」在阶段末
             # 清（距离那一轴活到回合末，见 `_clear_turn_effects`）。
             self._clear_qimou_count(self.state.turn_seat)

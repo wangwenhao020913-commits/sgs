@@ -5587,8 +5587,12 @@ from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
 )
 from .zhengsu import zhengsu_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
 from .hero_shiji_yong import (  # noqa: E402  （末尾 import 是刻意的）
+    chenwu_dongxi_skill_definitions,
     shen_machao_activation_plans,
     shen_machao_skill_definitions,
+)
+from .hero_mou_gong_zhi import (  # noqa: E402  （末尾 import 是刻意的）
+    mou_gong_zhi_skill_definitions,
 )
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
@@ -5696,6 +5700,10 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *huangfusong_skill_definitions(),
             *zhujun_skill_definitions(),
             *shen_machao_skill_definitions(),
+            # 背水批·票 01：陈武董袭【毅烈】（关键词「背水」的首个载体）。
+            *chenwu_dongxi_skill_definitions(),
+            # 背水批·票 02：谋田豫【震袭】（【扬师】随票 03 追加）。
+            *mou_gong_zhi_skill_definitions(),
             # 整肃的两条**标记自身效果**（zhujun 票 02）：不是任何武将的技能，载体是
             # `MARKER`；从 `Marker.effect` 产出实例 ⇒ 定义必须在 CATALOG 里。
             *zhengsu_skill_definitions(),

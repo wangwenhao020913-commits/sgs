@@ -22,6 +22,8 @@ from sgs.effects import DamageNature, behavior_for, is_slash, locate
 from sgs.engine import Engine
 from sgs.skills import limited_skill_used, refresh_limited_skill
 from sgs.skills.hero_shiji_yong import (
+    CHENWU_DONGXI,
+    FENMING,
     JIMIE,
     SHEN_MACHAO,
     TINGWEI,
@@ -30,6 +32,10 @@ from sgs.skills.hero_shiji_yong import (
     TINGWEI_OPTION_GIVE,
     TINGWEI_OPTION_RANDOM,
     TINGWEI_OPTION_SUPPRESS,
+    YILIE,
+    YILIE_BEISHUI,
+    YILIE_CANCEL_DRAW,
+    YILIE_SLASH_LIMIT,
     YULI,
     yuli_recorded_branches,
 )
@@ -82,6 +88,8 @@ class Driver:
         save: bool = False,
         engine: Engine | None = None,
         slash_after: int = 0,
+        option: str | None = None,
+        dodge: bool = False,
     ) -> None:
         self.slash = slash
         self.save = save
@@ -91,8 +99,11 @@ class Driver:
         self.seat = seat
         self.activation = activation
         self.give = give
+        self.option = option
+        self.dodge = dodge
         self.options_queries: list[Any] = []
         self.option_queries: list[Any] = []
+        self.activations: list[str] = []
         self.activation_queries: list[Any] = []
         self.card_queries: list[Any] = []
 
@@ -104,6 +115,16 @@ class Driver:
 
     def respond(self, query):
         if query.kind == QueryKind.PLAY_PHASE:
+            # 背水批·票 01：A 族主动技的候选出现在**出牌阶段询问**的 `legal_actions` 里
+            # （不是 `SKILL_ACTIVATION`），故 `activation` 名单在这里也认一次。
+            for wanted in self.activation:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, ActivateSkill)
+                        and action.skill_id == wanted
+                    ):
+                        self.activations.append(action.skill_id)
+                        return action
             if self.slash is not None and self._slash_ready():
                 # 指定的那张优先（构造局面时靠它钉住"这一次用的是哪张"）。
                 for action in query.legal_actions:
@@ -136,11 +157,19 @@ class Driver:
             )
         if query.kind == QueryKind.SELECT_OPTION:
             self.option_queries.append(query)
+            if self.option is not None:
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == self.option:
+                        return action
             if self.seat is not None:
                 for action in query.legal_actions:
                     if isinstance(action, SelectOption) and action.choice == f"seat:{self.seat}":
                         return action
             return next(a for a in query.legal_actions if isinstance(a, SelectOption))
+        if query.kind == QueryKind.DODGE and self.dodge:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and action.card.type == "dodge":
+                    return action
         if query.kind == QueryKind.PEACH and self.save:
             for action in query.legal_actions:
                 if isinstance(action, UseCard) and action.card.type == "peach":
@@ -149,7 +178,12 @@ class Driver:
             self.card_queries.append(query)
 
             def cards_of(action) -> set[int]:
-                return {query.slots[index].card.card_id for index in action.picks}
+                # 隐藏槽（别人的手牌）的 ``card`` 是 ``None``：那里读不出牌面 id。
+                return {
+                    query.slots[index].card.card_id
+                    for index in action.picks
+                    if query.slots[index].card is not None
+                }
 
             for action in query.legal_actions:
                 if not isinstance(action, SelectCards) or not action.picks:
@@ -691,3 +725,264 @@ def test_the_shen_machao_option_labels_are_chinese_on_both_sides() -> None:
         assert option in labels, f"前端 OPTION_LABELS 缺 {option}（按钮会回落成 id 原文）"
         assert labels[option] == text, "前端与引擎的四项文案必须逐字一致"
         assert re.search(r"[\u4e00-\u9fff]", text), "按钮上应是中文"
+
+
+# ---------------------------------------------------------------------------
+# 背水批·票 01：陈武董袭（毅烈 / 奋命）+ 关键词「背水」
+#
+# 用户 2026-12-04 签的口径：Q7（含自己；对自己的「获得一张牌」只铺装备区）、
+# Q9（按钮文案就是「背水」两字）、Q10（小选项按钮组）、Q13（只列能执行的选项；
+# 一项不可执行时不能背水）、以及「1.可以」= `Seam.forced` 那一行框架加法。
+# ---------------------------------------------------------------------------
+
+
+def _chen_board(
+    *,
+    seat0_hp: int = 4,
+    seat0_hand: tuple[int, ...] = (SLASH,),
+    seat0_equip: tuple[int, ...] = (),
+    seat0_chained: bool = False,
+    seat1_hand: tuple[int, ...] = (),
+    seat1_equip: tuple[int, ...] = (),
+    seat1_chained: bool = False,
+) -> Any:
+    used = (*seat0_hand, *seat0_equip, *seat1_hand, *seat1_equip)
+    return build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=CHENWU_DONGXI,
+                hand=seat0_hand,
+                equip=seat0_equip,
+                hp=seat0_hp,
+                hp_max=4,
+                chained=seat0_chained,
+            ),
+            SeatSpec(
+                hero="machao",
+                hand=seat1_hand,
+                equip=seat1_equip,
+                hp=4,
+                hp_max=4,
+                chained=seat1_chained,
+            ),
+        ],
+        deck=_deck(PACK, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+
+
+def _choices(query: Any) -> tuple[str, ...]:
+    return tuple(
+        action.choice
+        for action in query.legal_actions
+        if isinstance(action, SelectOption)
+    )
+
+
+def test_yilie_offers_both_options_and_beishui() -> None:
+    """B1：本将的「背水」没有前置 ⇒ 选项面恒三项（两项 + 背水）。"""
+    engine = Engine.from_state(_chen_board(), seed=201)
+    hero = Driver(activation=(YILIE,), option=YILIE_BEISHUI)
+    _run(engine, [hero, Driver()], turns=1)
+    assert hero.activation_queries, "出牌阶段开始时问了一次「是否发动毅烈」"
+    assert hero.option_queries, "发动之后问了一次选项"
+    assert _choices(hero.option_queries[0]) == (
+        YILIE_SLASH_LIMIT,
+        YILIE_CANCEL_DRAW,
+        YILIE_BEISHUI,
+    )
+
+
+def test_yilie_beishui_pays_one_hp_then_lands_both_options() -> None:
+    """B2：先失去 1 点体力，然后① ② 都落（牌面序）。"""
+    engine = Engine.from_state(_chen_board(), seed=202)
+    hero = Driver(activation=(YILIE,), option=YILIE_BEISHUI)
+    seen: list[tuple[int, int, bool]] = []
+
+    def stop(e: Engine) -> bool:
+        player = e.state.player(0)
+        if player.hp == 3:
+            seen.append((player.hp, player.yilie_count_bonus, player.yilie_cancel_draw))
+            return True
+        return False
+
+    _run(engine, [hero, Driver()], stop=stop)
+    assert seen == [(3, 1, True)], "hp 4→3，且 ①② 两位都在"
+
+
+def test_yilie_option_one_only_raises_the_slash_limit() -> None:
+    """选① 不付代价：只落「本阶段上限 +1」那一位。"""
+    engine = Engine.from_state(_chen_board(), seed=203)
+    hero = Driver(activation=(YILIE,), option=YILIE_SLASH_LIMIT)
+    seen: list[tuple[int, bool]] = []
+
+    def stop(e: Engine) -> bool:
+        player = e.state.player(0)
+        if player.yilie_count_bonus:
+            seen.append((player.yilie_count_bonus, player.yilie_cancel_draw))
+            return True
+        return False
+
+    _run(engine, [hero, Driver()], stop=stop)
+    assert seen == [(1, False)]
+    assert engine.state.player(0).hp == 4, "选① 不失去体力"
+
+
+def test_yilie_phase_facts_clear_when_the_play_phase_ends() -> None:
+    """「本阶段」的右界 = 出牌阶段结束（不跨阶段、不跨回合）。"""
+    engine = Engine.from_state(_chen_board(), seed=204)
+    hero = Driver(activation=(YILIE,), option=YILIE_SLASH_LIMIT)
+    _run(engine, [hero, Driver()], turns=1)
+    player = engine.state.player(0)
+    assert player.yilie_count_bonus == 0
+    assert player.yilie_cancel_draw is False
+
+
+def test_yilie_option_two_draws_one_when_my_slash_is_dodged() -> None:
+    """选② 之后，自己用的【杀】被【闪】抵消 ⇒ 摸一张（强制，不再问是否发动）。
+
+    同种子 / 同局面各跑一遍，只改选的那一项：② 比① 恰多一张手牌（摸牌阶段的抽签
+    完全相同，故这个差只可能来自那次抵消）。
+    """
+    def _run_with(option: str) -> Engine:
+        engine = Engine.from_state(
+            _chen_board(seat0_hand=(SLASH,), seat1_hand=(DODGE,)), seed=205
+        )
+        hero = Driver(activation=(YILIE,), option=option)
+        _run(engine, [hero, Driver(dodge=True)], turns=1)
+        return engine
+
+    plain = _run_with(YILIE_SLASH_LIMIT)
+    cancel = _run_with(YILIE_CANCEL_DRAW)
+    assert plain.state.player(1).hp == 4, "被【闪】抵消，没挨伤害"
+    assert cancel.state.player(1).hp == 4
+    assert len(cancel.state.player(0).hand) == len(plain.state.player(0).hand) + 1
+
+
+def test_yilie_option_two_never_asks_again_when_the_slash_is_cancelled() -> None:
+    """② 的接缝是**强制段**（`Seam.forced`）：被【闪】抵消那一刻不再问一次「是否发动毅烈」。
+
+    牌面在这一句里没有「可以」——"选择"发生在出牌阶段开始时的选项步。缺了 `forced` 会让
+    每次抵消都多弹一问（这正是票 00 那行加点要解决的问题）。
+    """
+    engine = Engine.from_state(
+        _chen_board(seat0_hand=(SLASH,), seat1_hand=(DODGE,)), seed=216
+    )
+    hero = Driver(activation=(YILIE,), option=YILIE_CANCEL_DRAW)
+    _run(engine, [hero, Driver(dodge=True)], turns=1)
+    extra = [q for q in hero.activation_queries if q.timing is not Timing.PHASE_PLAY_START]
+    assert not extra, f"抵消那一刻不该再有技能询问：{[q.timing for q in extra]}"
+
+
+def test_yilie_beishui_lands_both_options_even_when_the_cost_kills_me() -> None:
+    """B3：代价与两项在**同一 pass** 里落地 ⇒ 被自己的代价打死也不吞掉后续段。"""
+    engine = Engine.from_state(_chen_board(seat0_hp=1), seed=206)
+    hero = Driver(activation=(YILIE,), option=YILIE_BEISHUI)
+
+    def stop(e: Engine) -> bool:
+        return not e.state.player(0).alive
+
+    _run(engine, [hero, Driver()], stop=stop)
+    player = engine.state.player(0)
+    assert not player.alive, "1 体力先失去 1 点 ⇒ 阵亡"
+    assert (player.yilie_count_bonus, player.yilie_cancel_draw) == (1, True)
+
+
+def test_yilie_does_not_fire_in_another_seats_play_phase() -> None:
+    """条件自校「这是我的出牌阶段」：帧的 source（当前回合角色）不是我 ⇒ 假。"""
+    from sgs.skills.catalog import MATCH_OWNER_KEY
+    from sgs.skills.hero_shiji_yong import _yilie_condition
+
+    class _Frame:
+        def __init__(self, **data: Any) -> None:
+            self.data = data
+
+    engine = Engine.from_state(_chen_board(), seed=207)
+    frame = _Frame(source=1)
+    frame.data[MATCH_OWNER_KEY] = 0
+    assert _yilie_condition(engine, frame) is False, "别人的阶段不问我的【毅烈】"
+    frame.data[MATCH_OWNER_KEY] = 1
+    assert _yilie_condition(engine, frame) is True, "轮到当前回合角色自己时成立"
+
+
+def test_fenming_chains_an_unchained_target() -> None:
+    """未横置 ⇒ 强制横置（无询问）。"""
+    engine = Engine.from_state(_chen_board(seat0_hand=()), seed=211)
+    hero = Driver(slash=None, activation=(FENMING,), seat=1)
+    _run(engine, [hero, Driver()], turns=1)
+    assert engine.state.player(1).chained is True
+
+
+def test_fenming_gains_one_card_from_a_chained_target() -> None:
+    """已横置 ⇒ 获得其一张牌（手牌 + 装备区）。"""
+    engine = Engine.from_state(
+        _chen_board(seat0_hand=(), seat1_hand=(PEACH,), seat1_chained=True),
+        seed=212,
+    )
+    hero = Driver(slash=None, activation=(FENMING,), seat=1)
+    _run(engine, [hero, Driver()], turns=1)
+    assert PEACH in engine.state.player(0).hand
+    assert PEACH not in engine.state.player(1).hand
+
+
+def test_fenming_lets_me_take_only_an_equipment_card_from_myself() -> None:
+    """用户 Q7：选**自己**且自己已横置 ⇒ 选择面只铺装备区（不能获得自己的手牌）。"""
+    engine = Engine.from_state(
+        _chen_board(
+            seat0_hand=(PEACH,),
+            seat0_equip=(EQUIP_B,),
+            seat0_chained=True,
+        ),
+        seed=213,
+    )
+    hero = Driver(slash=None, activation=(FENMING,), seat=0, give=EQUIP_B)
+    _run(engine, [hero, Driver()], turns=1)
+    assert hero.card_queries, "问了一次选牌"
+    assert len(hero.card_queries[0].slots) == 1, "手牌不进选择面（只有那件装备）"
+    assert EQUIP_B in engine.state.player(0).hand
+
+
+def test_fenming_is_offered_once_per_play_phase() -> None:
+    """出牌阶段限一次：A 族的阶段位在第一次发动后就不再产出候选。"""
+    engine = Engine.from_state(
+        _chen_board(seat0_hand=(), seat1_hand=(PEACH, PEACH), seat1_chained=True),
+        seed=214,
+    )
+    hero = Driver(slash=None, activation=(FENMING,), seat=1)
+    _run(engine, [hero, Driver()], turns=1)
+    assert hero.activations.count(FENMING) == 1
+
+
+def test_fenming_does_nothing_when_a_chained_target_has_no_cards() -> None:
+    """已横置且没有牌 ⇒ 发动了也什么都不发生（不发空询问、技能照常算用掉）。"""
+    engine = Engine.from_state(
+        _chen_board(seat0_hand=(), seat1_chained=True),
+        seed=215,
+    )
+    hero = Driver(slash=None, activation=(FENMING,), seat=1)
+    _run(engine, [hero, Driver()], turns=1)
+    assert not hero.card_queries, "目标没有牌 ⇒ 不发空询问"
+    assert engine.state.player(1).chained is True
+
+
+def test_the_chenwu_dongxi_option_labels_are_chinese_on_both_sides() -> None:
+    """【毅烈】三项的**按钮文案**：前端 `OPTION_LABELS` 里都有、且都是中文。
+
+    「背水」两个字就是全部文案（用户 2026-12-04：「文本都是"背水"2字即可」）。
+    """
+    import re
+    from pathlib import Path
+
+    from sgs.skills.hero_shiji_yong import YILIE_OPTIONS
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "tools" / "sgs_web" / "static" / "options.js").read_text(
+        encoding="utf-8"
+    )
+    labels = dict(re.findall(r'"([A-Za-z0-9_:]+)":\s*"([^"]+)"', source))
+    for option in (*YILIE_OPTIONS, YILIE_BEISHUI):
+        assert option in labels, f"前端 OPTION_LABELS 缺 {option}（按钮会回落成 id 原文）"
+        assert re.search(r"[\u4e00-\u9fff]", labels[option]), "按钮上应是中文"
+    assert labels[YILIE_BEISHUI] == "背水"

@@ -3019,8 +3019,8 @@ HEURISTIC_SOURCE = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
 PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 """parity 批次：5 人全启发式、开武将池。8 个种子实测覆盖九类询问（``DISTRIBUTE`` 除外）。"""
 
-PARITY_CANDIDATES = 4505
-PARITY_DIGEST = "d07cb1e211dae3b3164649ba463975d5dac912d5cdd267bef6293bf27fb2f2af"
+PARITY_CANDIDATES = 4504
+PARITY_DIGEST = "404a27eb6c3f29320cc975468dd42af0c4a97b303ce86aa87a89e57406d6f1ef"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -3040,6 +3040,11 @@ PARITY_DIGEST = "d07cb1e211dae3b3164649ba463975d5dac912d5cdd267bef6293bf27fb2f2a
 **末位** ⇒ 8 个固定种子的配将里有座位换成他，候选条数 4506 → **4505**、摘要随配将一起变
 （`d07cb1e2…`）。分项自洽（`test_every_candidate_score_is_the_sum_of_its_own_items`）仍全绿；
 本票是**加武将**而不是改打分，故不是 `Score` 累加次序的回归。
+
+**背水批·票 01 / 02 的重录**：同一条**名录改动**——始计篇-勇包·陈武董袭 + 谋攻篇-知包·谋田豫
+（新包）追加在包并集末位 ⇒ 配将里有座位换成他们，候选条数 4505 → **4504**、摘要随配将一起变
+（`404a27eb…`）。分项自洽仍全绿；新增的三条技能各有 `SKILL_VALUES` 条目与
+`_OPTION_VALUES` 的 `yilie:*` / `zhenxi:*` 三条估值。**不是**打分重构。
 
 **票 11 的重录**：内奸护主硬 veto（还有他人存活时不对主公出敌意牌）⇒ 出牌阶段的目标取舍
 改变 ⇒ 后续局面的候选集合随之不同（5404 → 5529）。同样是**行为改动**（票 11 的 D 判据），
