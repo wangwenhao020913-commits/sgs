@@ -33,12 +33,10 @@ __all__ = [
     "AUTHOR_FILENAME",
     "ART_DIR_ENV",
     "PORTRAITS_ROOT",
-    "THUMBS_DIRNAME",
     "image_mime",
     "portrait_index",
     "portraits_root",
     "resolve_portrait",
-    "thumb_filename",
 ]
 
 PORTRAITS_ROOT: Final[Path] = REPO_ROOT / "pic" / "portraits"
@@ -71,23 +69,6 @@ def image_mime(data: bytes) -> str:
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     return "application/octet-stream"
-
-
-THUMBS_DIRNAME: Final = "thumbs"
-"""立绘缩略图的缓存目录名（挂在 ``state/`` 下，gitignored）。"""
-
-
-def thumb_filename(relative: str, width: int) -> str:
-    """缩略图在 ``state/thumbs/`` 里的文件名（与 ``tools/build-portrait-thumbs.py`` 同源）。
-
-    **目录层级压平**成一个文件名（``真名__显示名__文件名``）：这层只是本机缓存，
-    ``pic/portraits`` 的层级对它没有意义；压平之后也天然没有越界问题——参数里的
-    ``/`` 全部变成了 ``__``，拼不出第二段路径。
-
-    宽度写进文件名（``w240-``）：改宽度只要重跑工具，不用清缓存。
-    """
-    flat = str(relative).replace("\\", "/").lstrip("/").replace("/", "__")
-    return f"w{int(width)}-{flat}"
 
 
 def resolve_portrait(relative: str) -> Path | None:

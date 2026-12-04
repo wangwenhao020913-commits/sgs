@@ -110,11 +110,9 @@ from sgs_web.descriptions import display_skill_description  # noqa: E402
 from sgs_web.hero_catalog import hero_catalog_rows  # noqa: E402
 from sgs_web.narrative import NarrativeCursor  # noqa: E402
 from sgs_web.portraits import (  # noqa: E402
-    THUMBS_DIRNAME,
     image_mime,
     portrait_index,
     resolve_portrait,
-    thumb_filename,
 )
 from sgs_web.voice_index import audio_mime, voice_index  # noqa: E402
 from sgs_web.projection import (  # noqa: E402
@@ -200,22 +198,6 @@ DEFAULT_HERO_CROPS_PATH: Final = DEFAULT_STATE_DIR / HERO_CROPS_FILENAME
 窗口每次都换端口 ⇒ 调好的取景"换个窗口就没了"（用户报的正是这个）。本地表降级为
 离线兜底：服务端读不到时仍按本地画，写成功一次就补回去。
 """
-
-THUMB_WIDTH_MAX: Final = 1024
-"""``?w=`` 的上限：再大就不是缩略图了（也防一份坏 URL 把缓存目录写满）。"""
-
-
-def _thumb_width(query: Mapping[str, list[str]] | dict[str, list[str]] | None) -> int:
-    """``?w=`` 的宽度；缺省 / 不是正整数 / 越界 ⇒ ``0``（= 不找缩略图，走原图）。"""
-    if not query:
-        return 0
-    raw = (query.get("w") or [""])[0]
-    try:
-        width = int(raw)
-    except (TypeError, ValueError):
-        return 0
-    return width if 0 < width <= THUMB_WIDTH_MAX else 0
-
 
 HERO_CROPS_MAX_ENTRIES: Final = 4096
 """一张表的条目上限：防一份失控的文件（每个条目只有三个数，正常玩家人数远到不了）。"""
@@ -1467,7 +1449,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/art/"):
             # 立绘**不**走 `_serve_static`：那条路的缺文件会回落 index.html（见 `_serve_art`）。
-            self._serve_art(parsed.path, query)
+            self._serve_art(parsed.path)
             return
         self._serve_static(parsed.path)
 
@@ -1897,7 +1879,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- 静态资源 -----------------------------------------------------------
 
-    def _serve_art(self, path: str, query: dict[str, list[str]] | None = None) -> None:
+    def _serve_art(self, path: str) -> None:
         """``GET /art/<相对路径>``：立绘根（``pic/portraits/``）里的原图（hero-portraits 票 01）。
 
         与 :meth:`_serve_static` 的**三处故意不同**：
@@ -1918,27 +1900,7 @@ class _Handler(BaseHTTPRequestHandler):
         越界判据住 :func:`sgs_web.portraits.resolve_portrait`（``unquote`` 之后才判，故
         ``%2e%2e%2f`` 也逃不掉）；立绘根不存在时它同样返回 ``None`` ⇒ 全部 404。
         """
-        relative = unquote(path[len("/art/") :])
-        # 缩略图（用户 2026-12-04 第四轮："立绘改用缩略图——砍掉 8 张 530×750 的解码"）。
-        # `?w=240` ⇒ 先找 `state/thumbs/w240-<压平的文件名>`；**找不到就回落原图**，
-        # 所以没跑过 `tools/build-portrait-thumbs.py` 的机器行为与以前逐字节一致。
-        width = _thumb_width(query)
-        if width:
-            thumb = (
-                self.registry.state_dir
-                / THUMBS_DIRNAME
-                / thumb_filename(relative, width)
-            )
-            try:
-                thumb_body = thumb.read_bytes()
-            except OSError:
-                thumb_body = None
-            if thumb_body:
-                mime = image_mime(thumb_body)
-                if mime != "application/octet-stream":
-                    self._send_body(thumb_body, mime, "public, max-age=86400")
-                    return
-        target = resolve_portrait(relative)
+        target = resolve_portrait(unquote(path[len("/art/") :]))
         if target is None:
             self._send_json(404, {"error": "立绘不存在"})
             return
