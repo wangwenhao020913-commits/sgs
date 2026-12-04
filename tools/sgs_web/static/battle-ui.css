@@ -908,10 +908,11 @@
   top: 40%;
   height: auto;
   transform: translateY(-50%);
-  left: calc(3 * var(--dsu));
-  right: calc(3 * var(--dsu));
-  /* 「一行放得下 4 个字」（用户 2026-12-04）：牌面只印前两个字 ⇒ 字排得开、看得清。 */
-  font-size: calc(28 * var(--dsu));
+  /* 没有插图的那两张（白银狮子 / 古锭刀）牌名落在卡面中部，本来就不与左上玉牌同高；
+   * 仍与顶部牌名保持同一套口径（同样的让位与字号），免得同一张桌子两种排法。 */
+  left: calc(var(--card-name-inset) * var(--dsu));
+  right: calc(var(--card-name-inset) * var(--dsu));
+  font-size: calc(var(--card-name-fs) * var(--dsu));
   color: var(--bui-ink);
 }
 
@@ -954,21 +955,26 @@
 #table-shell .card.face .cmark.black .suit,
 #table-shell .card.face .cmark.black .rank { color: var(--bui-ink); }
 
-/* 顶部牌名：书法字，按字数分档（字越少字越大）。 */
+/* 顶部牌名：书法字，按字数分档（字越少字越大）。
+ *
+ * **2026-12-04 第三轮**（用户："三字、四字、五字牌名现在压住花色点数了，牌名依旧绝对居中
+ * 即可，但是要给点数花色留空"）：这里原来写死 `left/right: 2` + `font-size: 28`，
+ * 而左上玉牌 `.cmark` 占 x = 4…22 ⇒ 3 字（84 宽）就已经钻到玉牌底下。
+ * 现在两侧各让 `--card-name-inset`（26）给玉牌、字号回到 `--card-name-fs`（21），
+ * 更长的牌名由 `core.js:cardNameFontSize` 在节点上就地收；左右**同时让** ⇒ 字仍是卡面正中。 */
 #table-shell .card.face .cname {
   position: absolute;
-  left: calc(2 * var(--dsu));
-  right: calc(2 * var(--dsu));
+  left: calc(var(--card-name-inset) * var(--dsu));
+  right: calc(var(--card-name-inset) * var(--dsu));
   top: calc(2 * var(--dsu));
-  /* 顶栏高 30 = 28 号字 + 上下各 1 的余量（字升到 30 还没压到画窗下沿）。 */
+  /* 顶栏高 30：字最大 21（1–2 字）+ 上下余量，字升到 30 也压不到画窗下沿。 */
   height: calc(30 * var(--dsu));
   z-index: 3;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--bui-kai);
-  /* 「一行放得下 4 个字」（用户 2026-12-04）：牌面只印前两个字 ⇒ 字排得开、看得清。 */
-  font-size: calc(28 * var(--dsu));
+  font-size: calc(var(--card-name-fs) * var(--dsu));
   font-weight: 700;
   line-height: 1;
   letter-spacing: .01em;

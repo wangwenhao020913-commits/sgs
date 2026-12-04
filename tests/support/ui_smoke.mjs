@@ -948,6 +948,12 @@ const captionCardLabel = (name) => Array.from(String(name === null || name === u
 /** 卡面右下角的**标记芯片**：仍然只印前两个字（`core.js:shortCardName`，芯片只有一行）。
  *  2026-12-04 第二轮取消截断的是**牌名**，不是标记。 */
 const tagLabel = (name) => Array.from(String(name === null || name === undefined ? "" : name)).slice(0, 2).join("");
+/** 牌桌那套样式（`battle-ui.css` 里的 `#table-shell …` **覆盖** `style.css` 的同名规则）。
+ *
+ *  2026-12-04 第三轮踩过：`.cname` 真正生效的两条规则住在这里（写死 `font-size: 28` +
+ *  `left/right: 2`），而当时所有卡面断言只读 `style.css` ⇒ 3 字以上牌名压住左上玉牌这件事
+ *  一路漏到用户手里。凡是"卡面 / 座位块实际长什么样"的判断，**两份 CSS 都要读**。 */
+const battleCss = readFileSync("tools/sgs_web/static/battle-ui.css", "utf8");
 /** 集合相等（`CODING_STANDARDS` §4：断集合就明说集合，不先 sort 再比序列）。
  *  元素一律按字符串比——数字 / 字符串混用不会给出假红。 */
 const setEquals = (actual, expected) => {
@@ -10388,7 +10394,13 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
         && ui.cardNameFontSize("无中生有") > ui.cardNameFontSize("青龙偃月刀")
         // 让位本身住在 CSS 里：两侧各让 26 设计单位（`.cname` 的 left / right）。
         && /--card-name-inset:\s*26;/.test(css)
-        && /\.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset\)/s.test(css);
+        && /\.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset\)/s.test(css)
+        // **牌桌**那套住在 `battle-ui.css`（`#table-shell .card.face .cname`），它覆盖
+        // `style.css` 的同名规则：上一轮就是它写死 `font-size: 28` + `left/right: 2`，
+        // 3 字牌名因此钻到左上玉牌底下，而烟测只读 `style.css` ⇒ 漏过去了。
+        && /#table-shell \.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset\)/s.test(battleCss)
+        && /#table-shell \.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(var\(--card-name-fs\)/s.test(battleCss)
+        && !/#table-shell \.card\.face(?::not\(\.has-art\))? \.cname\s*\{[^}]*font-size:\s*calc\(28 /s.test(battleCss);
     })(),
     "全名 / 1–2 字不收字号 / 3 字起按 62÷字数 收（让开玉牌）");
 
