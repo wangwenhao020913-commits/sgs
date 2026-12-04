@@ -3019,8 +3019,8 @@ HEURISTIC_SOURCE = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
 PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 """parity 批次：5 人全启发式、开武将池。8 个种子实测覆盖九类询问（``DISTRIBUTE`` 除外）。"""
 
-PARITY_CANDIDATES = 4504
-PARITY_DIGEST = "404a27eb6c3f29320cc975468dd42af0c4a97b303ce86aa87a89e57406d6f1ef"
+PARITY_CANDIDATES = 4506
+PARITY_DIGEST = "bc992ca3b215b05199e4d579c22c8f5750b631a31740b3a4f95ad2009faff16b"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -3040,6 +3040,12 @@ PARITY_DIGEST = "404a27eb6c3f29320cc975468dd42af0c4a97b303ce86aa87a89e57406d6f1e
 **末位** ⇒ 8 个固定种子的配将里有座位换成他，候选条数 4506 → **4505**、摘要随配将一起变
 （`d07cb1e2…`）。分项自洽（`test_every_candidate_score_is_the_sum_of_its_own_items`）仍全绿；
 本票是**加武将**而不是改打分，故不是 `Score` 累加次序的回归。
+
+**yijiang-2011-chengong-masu 票 02 的重录**：同一条**名录改动**——一将成名-2011·OL 表追加
+马谡（陈宫在票 01 已进池，但那一票没撞到这 8 个种子的配将面）⇒ 配将里有座位换成他，
+候选条数 4504 → **4506**、摘要随配将一起变（`bc992ca3…`）。分项自洽仍全绿（探针
+`.scratch/yijiang-2011-chengong-masu/parity.py` 复核 `violations = 0`）；新增两条技能各有
+`SKILL_VALUES` 条目与 `sanyao:` 的座位步前缀。**不是**打分重构。
 
 **背水批·票 01 / 02 的重录**：同一条**名录改动**——始计篇-勇包·陈武董袭 + 谋攻篇-知包·谋田豫
 （新包）追加在包并集末位 ⇒ 配将里有座位换成他们，候选条数 4505 → **4504**、摘要随配将一起变
@@ -4477,6 +4483,22 @@ def _coverage_mingce():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_sanyao():
+    """马谡【散谣】（yijiang-2011-chengong-masu 票 02）：已翻预发动，清单 = 选牌 → 选角色。
+
+    局面：马谡手里只有一张**出牌阶段用不出去的【闪】**（能当成本、AI 不会先直接出掉它），
+    场上有一名 4 体力的角色 ⇒ 目标池 = 那名角色，清单渲得出、AI 填得出一次合法发动。
+    """
+    dodge = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="masu", hp=3, hp_max=3, hand=(dodge,)), SeatSpec(hp=4, hp_max=4)],
+        deck=_deck_excluding(dodge),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_shameng():
     """陈震【歃盟】（shiji-zhi-luotong-chenzhen 票 02）：已翻预发动，清单 = 两次选牌 + 选座。
 
@@ -4977,6 +4999,8 @@ _COVERAGE_CASES = {
     "hero.huatuo.qingnang": _coverage_qingnang,
     # yijiang-2011-chengong-masu 票 01：陈宫【明策】（已翻预发动，两步清单：选牌 → 选接收者）。
     "hero.chengong.mingce": _coverage_mingce,
+    # yijiang-2011-chengong-masu 票 02：马谡【散谣】（已翻预发动，两步清单：选牌 → 选体力最大者）。
+    "hero.masu.sanyao": _coverage_sanyao,
     "hero.diaochan.lijian": _coverage_lijian,
     "hero.jie_diaochan.lijian": _coverage_jie_lijian,
     "hero.sunshangxiang.jieyin": _coverage_jieyin,

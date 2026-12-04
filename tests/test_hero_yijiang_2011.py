@@ -21,7 +21,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from sgs.data import RuleConfig, hero_placement_decl, load_content_pack, load_heroes
+from sgs.data import (
+    Identity,
+    RuleConfig,
+    hero_placement_decl,
+    load_content_pack,
+    load_heroes,
+)
 from sgs.effects import damage_amount, damage_base_amount
 from sgs.engine import Engine
 from sgs.skills import CATALOG
@@ -1192,3 +1198,295 @@ def test_mingce_lets_the_receiver_draw_instead() -> None:
     assert engine.state.player(0).hp == 3, "选摸一张：陈宫不掉血"
     assert slash in engine.state.player(1).hand, "交出的牌留在接收者手里"
     assert len(engine.state.player(1).hand) == 2, "再摸一张"
+
+
+# ---------------------------------------------------------------------------
+# 马谡【散谣】【制蛮】（yijiang-2011-chengong-masu 票 02；Q1 = a 经典 2014 版）
+# ---------------------------------------------------------------------------
+
+MASU = "masu"
+SANYAO = "hero.masu.sanyao"
+ZHIMAN = "hero.masu.zhiman"
+
+
+def _masu_state(
+    hand: tuple[int, ...] = (),
+    equip: tuple[int, ...] = (),
+    *,
+    other_hp: int = 4,
+    other_equip: tuple[int, ...] = (),
+    other_judge: tuple[int, ...] = (),
+    extra: tuple[SeatSpec, ...] = (),
+    turn_seat: int = 0,
+    hp: int = 3,
+):
+    """座位 0 = 马谡（3/3），座位 1 = 另一名角色（默认 4/4），其余按 ``extra`` 顺延。"""
+    used = (*hand, *equip, *other_equip, *other_judge)
+    used += tuple(card for spec in extra for card in (*spec.hand, *spec.equip, *spec.judge))
+    seats = [
+        SeatSpec(hero=MASU, hp=hp, hp_max=3, hand=hand, equip=equip,
+                 identity=Identity.LORD),
+        SeatSpec(
+            hp=other_hp,
+            hp_max=max(other_hp, 4),
+            equip=other_equip,
+            judge=other_judge,
+            identity=Identity.REBEL,
+        ),
+        *extra,
+    ]
+    # 身份局没有 3 人档：补到 4 座（补位者 2 体力，不会顶掉「体力值最大」的目标池）。
+    while len(seats) < 4:
+        seats.append(SeatSpec(hp=2, hp_max=4, identity=Identity.REBEL))
+    return build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=turn_seat,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=len(seats), first_seat=0),
+    )
+
+
+def _park_at_masu_play_phase(state):
+    engine = Engine.from_state(state, seed=1)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(len(state.players))],
+        lambda e: e.pending is not None and str(e.pending.kind) == "PLAY_PHASE",
+    )
+    return engine
+
+
+class _SanyaoDriver:
+    """座位 0（马谡）的应答：提交复合动作（选牌 + 选人）；其余放弃。"""
+
+    def __init__(self, *, card: int, seat: int) -> None:
+        self.card = card
+        self.seat = seat
+        self.activations = 0
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE":
+            if SANYAO not in query.preactivations:
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            self.activations += 1
+            return ActivateSkill(
+                skill_id=SANYAO,
+                picks=(self.card,),
+                choices=(f"seat:{self.seat}",),
+                answers_seq=query.seq,
+            )
+        return _pass_or_first(query)
+
+
+def test_masu_is_in_the_ol_table_with_sanyao_and_zhiman() -> None:
+    hero = load_heroes("yijiang_2011").by_id(MASU)
+    assert hero is not None, "马谡必须落在 heroes.yijiang_2011.json（OL 表）"
+    assert hero.name == "马谡" and hero.true_name == "马谡"
+    assert hero.kingdom.value == "shu" and hero.gender.value == "male"
+    assert hero.hp_max == 3
+    assert hero.version == "yijiang-2011"
+    assert [skill.id for skill in hero.skills] == ["sanyao", "zhiman"]
+
+
+def test_zhiman_declares_a_damage_deal_hook() -> None:
+    definition = CATALOG[ZHIMAN]
+    assert definition.locked is False, "「可以」⇒ 要问一次是否发动"
+    assert [hook.timing for hook in definition.hooks] == [Timing.DAMAGE_DEAL]
+    assert not definition.modifiers
+
+
+def test_sanyao_is_not_offered_without_a_card() -> None:
+    state = _masu_state()
+    assert preactivation_for(state, 0, SANYAO) == (), "手牌 + 装备区都空 ⇒ 付不起"
+
+
+def test_sanyao_targets_only_the_max_hp_seats() -> None:
+    state = _masu_state(
+        hand=(cards_of_type(PACK, "peach")[0],),
+        extra=(SeatSpec(hp=2, hp_max=4),),
+    )
+    assert _sanyao_seats(state) == (1,), "只有座位 1 是 4 体力最大值"
+
+
+def test_sanyao_offers_every_tied_maximum() -> None:
+    state = _masu_state(
+        hand=(cards_of_type(PACK, "peach")[0],),
+        extra=(SeatSpec(hp=4, hp_max=4),),
+    )
+    assert _sanyao_seats(state) == (1, 2), "并列最大者都在候选里"
+
+
+def _sanyao_seats(state) -> tuple[int, ...]:
+    from sgs.skills.active import _sanyao_targets
+
+    return _sanyao_targets(state, None, 0, ())
+
+
+def test_sanyao_discards_a_card_and_deals_one_damage() -> None:
+    peach = cards_of_type(PACK, "peach")[0]
+    state = _masu_state((peach,))
+    engine = Engine.from_state(state, seed=1)
+    driver = _SanyaoDriver(card=peach, seat=1)
+    engine._step()
+    while engine.pending is None:
+        engine._step()
+    engine.submit(driver.respond(engine.pending))
+    run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(1).hp < 4,
+    )
+    assert peach in engine.state.discard, "弃置的牌进弃牌堆"
+    assert engine.state.player(1).hp == 3, "目标吃 1 点伤害"
+    assert engine.state.player(0).hp == 3, "马谡自己不掉血"
+
+
+def test_sanyao_can_target_itself_when_it_is_the_maximum() -> None:
+    peach = cards_of_type(PACK, "peach")[0]
+    # 马谡 3/3 是全场最大（其他人 2 体力）⇒ 唯一目标是自己。
+    state = _masu_state((peach,), other_hp=2, extra=(SeatSpec(hp=2, hp_max=4),))
+    assert _sanyao_seats(state) == (0,)
+    engine = Engine.from_state(state, seed=1)
+    driver = _SanyaoDriver(card=peach, seat=0)
+    while engine.pending is None:
+        engine._step()
+    engine.submit(driver.respond(engine.pending))
+    run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(0).hp < 3,
+    )
+    assert engine.state.player(0).hp == 2, "可以指定自己：自伤 1 点"
+
+
+class _ZhimanDriver:
+    """座位 0（马谡）的应答：发动制蛮、选一张指定的场上牌；其余放弃。"""
+
+    def __init__(self, *, card: int | None = None, activate: bool = True) -> None:
+        self.card = card
+        self.activate = activate
+        self.activations = 0
+        self.selections: list = []
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SKILL_ACTIVATION":
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == ZHIMAN:
+                    self.activations += 1
+                    if self.activate:
+                        return action
+            return _pass_or_first(query)
+        if kind == "SELECT_CARDS":
+            self.selections.append(query)
+            for action in query.legal_actions:
+                if not isinstance(action, SelectCards):
+                    continue
+                slot = query.slots[action.picks[0]]
+                if slot.card is not None and slot.card.card_id == self.card:
+                    return action
+            return _pass_or_first(query)
+        return _pass_or_first(query)
+
+
+def _zhiman_engine(*, other_equip=(), other_judge=(), turn_seat: int = 0, amount: int = 1):
+    state = _masu_state(
+        other_equip=other_equip, other_judge=other_judge, turn_seat=turn_seat
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "target": 1,
+            "card": None,
+            "channel": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": amount,
+        },
+        timing=Timing.DAMAGE_BEFORE_START,
+    )
+    return engine
+
+
+def test_zhiman_prevents_the_damage_and_gains_a_field_card() -> None:
+    horse = cards_of_type(PACK, "jueying")[0]
+    driver = _ZhimanDriver(card=horse)
+    engine = _zhiman_engine(other_equip=(horse,))
+    run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer()],
+        lambda e: horse in e.state.player(0).hand,
+    )
+    assert driver.activations == 1, "制蛮被问了一次并发动"
+    assert len(driver.selections) == 1
+    assert engine.state.player(1).hp == 4, "伤害被防止：目标不掉血"
+    assert horse in engine.state.player(0).hand, "获得目标场上的一张牌"
+    assert not engine.state.player(1).equip, "牌从目标装备区离开"
+
+
+def test_zhiman_prevents_without_a_pick_when_the_target_has_no_field_cards() -> None:
+    driver = _ZhimanDriver()
+    engine = _zhiman_engine()
+    run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer()],
+        lambda e: any(
+            record.kind == "frame"
+            and record.op == "pop"
+            and record.frame_kind is FrameKind.DAMAGE
+            for record in e.records
+        ),
+    )
+    assert driver.activations == 1, "目标场上没牌也可以发动（防止照旧）"
+    assert not driver.selections, "没有候选就不发选牌询问"
+    assert engine.state.player(1).hp == 4, "伤害照样被防止"
+
+
+def test_zhiman_is_not_offered_when_the_damage_is_already_prevented() -> None:
+    from sgs.resolution import add_tag
+    from sgs.resolution import Tag
+
+    driver = _ZhimanDriver()
+    engine = _zhiman_engine()
+    frame = engine.stack.top
+    add_tag(frame, Tag.PREVENTED)
+    run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer()],
+        lambda e: e.pending is None and not e.stack.frames,
+    )
+    assert driver.activations == 0, "伤害已被防止 ⇒ 制蛮不问"
+
+
+def test_zhiman_is_not_offered_for_self_inflicted_damage() -> None:
+    state = _masu_state(turn_seat=0)
+    engine = Engine.from_state(state, seed=1)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (0,),
+            "target": 0,
+            "card": None,
+            "channel": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_BEFORE_START,
+    )
+    driver = _ZhimanDriver()
+    run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(0).hp == 2,
+    )
+    assert driver.activations == 0, "「其他角色」⇒ 打自己不触发"

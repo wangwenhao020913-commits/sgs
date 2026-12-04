@@ -5758,6 +5758,111 @@ _MINGCE = ActiveSkill(
 
 
 # ---------------------------------------------------------------------------
+# 马谡【散谣】（yijiang-2011-chengong-masu 票 02；用户 2026-12-04 一次签 Q1–Q4）
+#
+#     散谣　出牌阶段限一次，你可以弃置一张牌，对全场体力值最大的一名角色造成1点伤害。
+#
+# 三处读法（票面 §0 / `01-masu-version.md` 的 Q1 = a 经典 2014 版）：
+#
+# - **弃置的牌** = 自己的手牌区 ∪ 装备区（默认读法（一）② / ⑤；不看判定区）。
+# - **目标池** = 所有存活角色里体力值等于**当下最大值**的那些（含马谡自己；并列全进池、
+#   由马谡选一名）——「全场」= 只看存活（账本 L1361 的同一落法），「一名角色」含自己
+#   （默认读法（二）①）。池恒非空（至少马谡自己活着）。
+# - **伤害** = 来源马谡、无渠道牌、1 点普通伤害（`_push_damage`；先弃牌、后压帧）。
+# ---------------------------------------------------------------------------
+
+MASU = "masu"
+"""马谡的武将 id（一将成名-2011·OL 表）。"""
+
+SANYAO = hero_skill_id(MASU, "sanyao")
+"""马谡【散谣】的全限定技能 id。"""
+
+_SANYAO_REQUIREMENT = (
+    "出牌阶段限一次，你可以弃置一张牌，对全场体力值最大的一名角色造成1点伤害。"
+)
+"""【散谣】的牌面逐字（``requirement`` 槽位）。"""
+
+_SANYAO_STEP_REQUIREMENTS: Mapping[str, str] = MappingProxyType(
+    {
+        "card": "弃置一张牌",
+        "seat": "选择一名体力值最大的角色（含你自己；并列者都在候选里）",
+    }
+)
+"""【散谣】逐步文案（``step_requirements``）。"""
+
+_SANYAO_DAMAGED = "sanyao:damaged"
+"""帧私有：伤害帧已经压出（弃牌内联挂起后的续跑不重复造成伤害）。"""
+
+
+def _sanyao_targets(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """目标池 = 存活角色里体力值等于**当下最大值**的那些（含自己，并列全进池）。"""
+    del frame, chosen
+    alive = [player for player in state.players if player.alive]
+    if not alive:
+        return ()
+    top = max(int(player.hp) for player in alive)
+    return tuple(int(player.seat) for player in alive if int(player.hp) == top)
+
+
+def _sanyao_offers(
+    state: GameState, ctx: ModifierContext, current: Any
+) -> Any:
+    """候选恒一条骨架：手牌 ∪ 装备区至少有一张牌（付得起）才产出。"""
+    if not _can_offer(state, ctx):
+        return current
+    player = state.player(ctx.subject)
+    if not player.hand and not player.equip:
+        return current
+    if not _sanyao_targets(state, None, ctx.subject, ()):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _sanyao_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：弃成本 → 对选中的那名角色压一个 1 点伤害帧（来源 = 马谡、无渠道牌）。"""
+    owner = int(frame.data["source"])
+    cards = tuple(int(card_id) for card_id in answers.get("card", ()))
+    seats = tuple(int(seat) for seat in answers.get("seat", ()))
+    if not cards or not seats:
+        return None
+    if _move_to_discard(host, frame, cards, owner=owner, key="sanyao:cost") == "stay":
+        return "stay"
+    if frame.data.get(_SANYAO_DAMAGED):
+        return None
+    frame.data[_SANYAO_DAMAGED] = True
+    target = seats[0]
+    if not host.state.player(target).alive:
+        # 代价结算里被内联钩子带走了（G9 / G11）：不再压伤害帧。
+        return None
+    _push_damage(host, frame, source=owner, target=target, amount=1)
+    return None
+
+
+SANYAO_FLOW = SkillFlow(
+    name="sanyao",
+    steps=(
+        PickCards(zones=(Zone.HAND, Zone.EQUIP), lo=1, hi=1, key="card"),
+        PickSeats(lo=1, hi=1, pool=_sanyao_targets, key="seat"),
+    ),
+    effect=_sanyao_effect,
+)
+"""【散谣】的两步预发动清单（弃一张牌 → 选体力值最大的一名角色）。"""
+
+_SANYAO = ActiveSkill(
+    MASU,
+    "sanyao",
+    _sanyao_offers,
+    flow=SANYAO_FLOW,
+    preactivated=True,
+    requirement=_SANYAO_REQUIREMENT,
+    step_requirements=_SANYAO_STEP_REQUIREMENTS,
+)
+"""【散谣】的声明（A 族；首步自己的手牌 / 装备、次步座位池恒非空 ⇒ 清单渲得出）。"""
+
+
+# ---------------------------------------------------------------------------
 # 张绣【雄乱】（lei-batch 票 02；用户 2026-11-05 签）
 #
 # 牌面（逐字）：
@@ -11685,8 +11790,9 @@ _XINGHUN = ActiveSkill(
 
 
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
-    # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）。
+    # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）/ 马谡【散谣】（票 02）。
     _MINGCE,
+    _SANYAO,
     # 背水批·票 01：陈武董袭【奋命】（出牌阶段限一次，选一名体力值不大于你的角色）。
     _FENMING,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；

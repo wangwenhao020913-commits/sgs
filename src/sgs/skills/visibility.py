@@ -73,6 +73,11 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "card": StepVisibility.HIDDEN,
         "receiver": StepVisibility.PUBLIC,
     },
+    # yijiang-2011-chengong-masu 票 02：马谡【散谣】——弃进弃牌堆（公开），目标座位公开。
+    "hero.masu.sanyao": {
+        "card": StepVisibility.PUBLIC,
+        "seat": StepVisibility.PUBLIC,
+    },
     "hero.chenqun.dingpin": {
         "card": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,

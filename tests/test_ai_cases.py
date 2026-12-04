@@ -4649,3 +4649,42 @@ def test_mingce_ai_hands_over_a_card_and_the_receiver_picks_the_slash_option():
         and getattr(record.action, "skill_id", None) == "hero.chengong.mingce"
         for record in engine.records
     ), "陈宫该按 `SKILL_VALUES` 发动【明策】"
+
+
+def test_sanyao_ai_targets_the_enemy_max_hp_seat_not_the_ally():
+    """马谡【散谣】（yijiang-2011-chengong-masu 票 02）：AI 从清单填两步，目标选**敌人**。
+
+    局面：马谡（座位 0，主公）手里一张出牌阶段用不出去的【闪】；座位 1 = 反贼（4 体力）、
+    座位 2 = 忠臣（4 体力）——两者并列体力最大 ⇒ 目标步的敌我估值必须把 ① 踩到敌人身上
+    （缺 ``_HOSTILE_SEAT_STEPS`` 的 ``sanyao:`` 前缀时会落进"帮盟友"的缺省）。
+    """
+    dodge = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="masu", hp=3, hp_max=3, hand=(dodge,), identity=Identity.LORD),
+            SeatSpec(hp=4, hp_max=4, identity=Identity.REBEL),
+            SeatSpec(hp=4, hp_max=4, identity=Identity.LOYALIST),
+            SeatSpec(hp=2, hp_max=4, identity=Identity.REBEL),
+        ],
+        deck=deck_excluding(PACK, dodge),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [HeuristicPlayer(ai_stream(1, seat)) for seat in range(4)]
+
+    def chosen(running) -> bool:
+        # 预发动清单里的座位步烘在**复合动作**的 ``choices`` 里（不是单独的 SelectOption）。
+        return any(
+            record.kind == "action"
+            and getattr(record.action, "kind", None) == "ActivateSkill"
+            and getattr(record.action, "skill_id", None) == "hero.masu.sanyao"
+            and tuple(getattr(record.action, "choices", ())) == ("seat:1",)
+            for record in running.records
+        )
+
+    run_queries(engine, players, chosen)
+
+    assert chosen(engine), "散谣的座位步该选体力最大的**敌人**（反贼座位 1）"

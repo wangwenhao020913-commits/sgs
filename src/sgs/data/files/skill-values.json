@@ -562,6 +562,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.masu.sanyao": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.masu.zhiman": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.mayunlu.fengpo": {
       "enabled": true,
       "rarity": "common"

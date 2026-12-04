@@ -396,9 +396,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # zhujun 票 01 / 02：朱儁三技（武将技 228 → 231）+ 整肃的两条**标记自身效果**
     # （`carrier = MARKER`，不在武将那半）⇒ 264 → 269；装备 22 不变。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
-    assert len(CATALOG) == 282
+    assert len(CATALOG) == 284
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 244
+    assert len(heroes) == 246
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -461,7 +461,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-tong 票 01：谋刘赪两条 ⇒ 219 → 221。
     # zhujun 票 01：朱儁三技（佯解 / 拒降 / 厚俸）⇒ 228 → 231。
     # 背水批·票 02：谋田豫【震袭】⇒ 231 → 232；票 03：同将补【扬师】⇒ 232 → 233。
-    assert len(expected) == 244
+    assert len(expected) == 246
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2895,6 +2895,11 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.chengong.zhichi": (
             _HookFrame(target=ME),
         ),
+        # yijiang-2011-chengong-masu 票 02：马谡【制蛮】——"造成伤害的是持有者"且受伤者不是
+        # 自己（探针局面没有"已防止"标签）。
+        "hero.masu.zhiman": (
+            _HookFrame(source=ME, target=0),
+        ),
         # yijiang-2011-xusheng-chunhua 票 01：徐盛移动版【破军】的钩子自校"这次【杀】是我用的"
         # （``source == 持有者``）+ 出牌阶段归属；归还段自校"待还的区在我身上"（``owner`` 读
         # 标记持有者）。两帧的正面对照局面见 :func:`_pojun_probe_state`。
@@ -3387,6 +3392,10 @@ SKILL_SHAPE: dict[str, str] = {
     # 【智迟】（锁定技 + 伤害后强制钩子 + EFFECTIVENESS 修饰器，无流水线）。
     "hero.chengong.mingce": "主动技能",
     "hero.chengong.zhichi": "锁定技",
+    # yijiang-2011-chengong-masu 票 02：马谡【散谣】（A 族 + 两步流水线）/【制蛮】（手写
+    # 伤害时钩子、无流水线 ⇒ 多轮技能格）。
+    "hero.masu.sanyao": "主动技能",
+    "hero.masu.zhiman": "多轮技能",
     "hero.zhujun.jujiang": "零步技能",
     "hero.zhujun.houfeng": "触发技能",
     # shiji-yan-shenjiangwei 票 01：神姜维四技。
@@ -3919,8 +3928,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhujun 票 01：朱儁【佯解】（A 族 + 一步座位流水线、无钩子）⇒ 41 → 42。
     # 背水批·票 01：陈武董袭【奋命】（A 族 + 一步座位流水线）⇒ 42 → 43。
     # yijiang-2011-chengong-masu 票 01：陈宫【明策】（A 族 + 两步预发动流水线、无钩子）
-    # ⇒ 43 → 44。
-    "主动技能": 44,
+    # ⇒ 43 → 44；票 02：马谡【散谣】（A 族 + 两步预发动流水线、无钩子）⇒ 44 → 45。
+    "主动技能": 45,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -3996,7 +4005,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移入「触发技能」格）⇒ 24 → 23。
     # zhujun 票 02：整肃的两条**标记自身效果**（标记载体、手写强制钩子、无流水线）
     # ⇒ 23 → 25。
-    "多轮技能": 25,
+    # yijiang-2011-chengong-masu 票 02：马谡【制蛮】（手写伤害时钩子、无流水线）⇒ 25 → 26。
+    "多轮技能": 26,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -4245,7 +4255,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # m7-script-mode 票 26：遗物六条（锁定技格）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（全部锁定、无流水线 ⇒ 锁定技格）⇒ 242 → 246。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 282
+    assert len(SKILL_SHAPE) == len(CATALOG) == 284
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4351,7 +4361,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # yijiang-2011-xusheng-chunhua 票 01：徐盛【破军】的归还段（标记载体、手写钩子）⇒ 21。
     # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移出本格）⇒ 24 → 23。
     # zhujun 票 02：整肃的两条标记自身效果（手写强制钩子、无流水线）⇒ 23 → 25。
-    assert len(multi_round) == 25
+    # yijiang-2011-chengong-masu 票 02：马谡【制蛮】（手写伤害时钩子、无流水线）⇒ 25 → 26。
+    assert len(multi_round) == 26
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -4505,8 +4516,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # yijiang-2011-chengong-masu 票 01：内 +1（陈宫【明策】两步预发动流水线）、
     # 外 +1（陈宫【智迟】锁定技 + 强制钩子、无流水线）⇒ 159 / 119 → 162 / 120
     # （中间两批各 +1 / +1 已记在上面的历史注释里）。
-    assert len(inside) == 162
-    assert len(outside) == 120
+    assert len(inside) == 163
+    assert len(outside) == 121
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

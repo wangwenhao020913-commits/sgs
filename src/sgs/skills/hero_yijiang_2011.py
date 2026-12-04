@@ -48,15 +48,17 @@ from sgs.effects import (
     is_slash,
     locate,
 )
-from sgs.resolution import Control, Frame
+from sgs.resolution import Control, Frame, Tag, add_tag, has_tag
 from sgs.state import (
     DAMAGE_REPLACEMENT_AMOUNT_KEY,
     DAMAGE_REWRITTEN_KEY,
     LIFE_DECREASE_HP_LOSS_KEY,
     GameState,
+    MoveReason,
     Phase,
     SelectionSpec,
     Zone,
+    ZoneRef,
 )
 from sgs.timing import Timing
 
@@ -745,6 +747,128 @@ def zhangchunhua_skill_definitions() -> tuple[SkillDef, ...]:
 
 
 # ---------------------------------------------------------------------------
+# 马谡【制蛮】（yijiang-2011-chengong-masu 票 02；用户 2026-12-04 签 Q1 = a 经典 2014 版）
+#
+#     制蛮　当你对其他角色造成伤害时，你可以防止此伤害，然后获得其场上的一张牌。
+#
+# 三处读法（票面 §0 / `01-masu-version.md`）：
+#
+# - **时机** = **造成伤害时**（本仓 ``Timing.DAMAGE_DEAL``；官方规则集第四章把〖制蛮〗逐字
+#   列在「造成伤害时❷」，同档 =〖寒冰剑〗〖麒麟剑〗）——不是「伤害结算开始时」、
+#   也不是「受到伤害时」。
+# - **防止** = 帧标签 ``Tag.PREVENTED``（数值减为 0、事件仍在）：不压扣减体力帧、不派发
+#   「造成 / 受到伤害后」类技能；重入幂等。
+# - **「其场上的一张牌」** = 被伤害角色的**装备区 + 判定区**（账本 L1141；不含手牌）。
+#   两区都空 ⇒ 仍可发动、防止照旧、只是不获得牌（一手 = 官方攻略文「发动技能【制蛮】将什么
+#   都不会发生」；与【寒冰剑】的「目标没牌照样防止、不发没有候选的询问」同一口径）。
+# ---------------------------------------------------------------------------
+
+MASU = "masu"
+"""马谡的武将 id（一将成名-2011·OL 表）。"""
+
+MASU_ZHIMAN = hero_skill_id(MASU, "zhiman")
+"""马谡【制蛮】的全限定技能 id。"""
+
+_ZHIMAN_REQUIREMENT = "当你对其他角色造成伤害时，你可以防止此伤害，然后获得其场上的一张牌。"
+"""【制蛮】的牌面逐字（``requirement`` 槽位）。"""
+
+_ZHIMAN_ASK = "zhiman:card"
+"""手写询问位置：从伤害目标的装备区 / 判定区选一张牌的那次 ``ask_selection``。"""
+
+_ZHIMAN_ASKED = "zhiman_asked"
+"""帧私有：选牌那一步已经问过（两区都空也算问过——答案就是没有）。"""
+
+_ZHIMAN_PICK = "zhiman_pick"
+"""帧私有：选中的那张牌的 id 元组（``()`` = 没有可拿的牌）。"""
+
+_ZHIMAN_MOVED = "zhiman_moved"
+"""帧私有：牌已经搬进马谡手牌（搬牌内联挂起后的续跑不重搬）。"""
+
+
+def _zhiman_condition(host: Any, frame: Any) -> bool:
+    """触发条件：**马谡**造成伤害、受伤者是别人、且这次伤害还没被防止。"""
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    target = frame.data.get("target")
+    if owner is None or source is None or target is None:
+        return False
+    if int(source) != int(owner) or int(target) == int(owner):
+        return False
+    return not has_tag(frame, Tag.PREVENTED)
+
+
+def _zhiman(host: Any, frame: Any) -> Control:
+    """防止这次伤害，然后从受伤者的装备区 / 判定区拿一张牌（重入既不重问也不重搬）。"""
+    state = host.state
+    owner = int(frame.data["skill_owner"])
+    target = int(frame.data["target"])
+    # 防止伤害先落（选牌挂起 / 两区都空都不回退它）：只置一次，重入幂等。
+    add_tag(frame, Tag.PREVENTED)
+    if not frame.data.get(_ZHIMAN_ASKED):
+        pool = (*state.player(target).equip, *state.player(target).judge)
+        if not pool:
+            frame.data[_ZHIMAN_ASKED] = True
+            frame.data[_ZHIMAN_PICK] = ()
+        else:
+            picked = host.ask_selection(
+                frame,
+                owner=_ZHIMAN_ASK,
+                key=_ZHIMAN_ASK,
+                actor=owner,
+                timing=Timing.DAMAGE_DEAL,
+                spec=SelectionSpec(
+                    zones=(Zone.EQUIP, Zone.JUDGE), total=(1, 1), optional=False
+                ),
+                build_face=lambda: host.selection_face(
+                    target, (Zone.EQUIP, Zone.JUDGE)
+                ),
+            )
+            if host.suspended(picked):
+                return "stay"
+            frame.data[_ZHIMAN_ASKED] = True
+            frame.data[_ZHIMAN_PICK] = tuple(int(card_id) for card_id in picked)
+    if frame.data.get(_ZHIMAN_MOVED):
+        return None
+    picked = tuple(int(card_id) for card_id in frame.data.get(_ZHIMAN_PICK, ()))
+    if not picked:
+        frame.data[_ZHIMAN_MOVED] = True
+        return None
+    control = host.move_in_frame(
+        frame,
+        state.refs(picked),
+        to_zone=ZoneRef(Zone.HAND, owner),
+        reason=MoveReason.PUT,
+        owner=owner,
+        actor=owner,
+    )
+    if control == "stay":
+        return "stay"
+    frame.data[_ZHIMAN_MOVED] = True
+    return None
+
+
+_ZHIMAN_DEF = SkillDef(
+    skill_id=MASU_ZHIMAN,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_DEAL,
+            condition=_zhiman_condition,
+            handler=_zhiman,
+        ),
+    ),
+    requirement=_ZHIMAN_REQUIREMENT,
+    step_requirements={"card": "获得其场上的一张牌（装备区 / 判定区）"},
+)
+"""【制蛮】的声明（非锁定：伤害时问一次「是否发动」，发动后防止伤害 + 拿一张场上的牌）。"""
+
+MASU_SKILL_DEFS: tuple[SkillDef, ...] = (_ZHIMAN_DEF,)
+"""马谡【制蛮】（【散谣】是 A 族，声明在 ``active.py`` 的 ``ACTIVE_SKILLS``）。"""
+
+
+# ---------------------------------------------------------------------------
 # 陈宫【智迟】（yijiang-2011-chengong-masu 票 01；用户 2026-12-04 一次签 Q1–Q10）
 #
 #     智迟　锁定技，当你于回合外受到伤害后，【杀】和普通锦囊牌对你无效直至本回合结束。
@@ -850,9 +974,11 @@ YIJIANG_2011_SKILL_DEFS: tuple[SkillDef, ...] = (
     *_JIE_XUSHENG_POJUN_DEFS,
     *ZHANGCHUNHUA_SKILL_DEFS,
     *CHENGONG_SKILL_DEFS,
+    *MASU_SKILL_DEFS,
 )
 """一将成名-2011·移动版（徐盛【破军】，票 01）+ 界一将成名-2011·移动版（界徐盛【破军】①②，
-票 03）+ 张春华【绝情】【伤逝】（票 02）+ 一将成名-2011·OL（陈宫【智迟】；【明策】在 A 族）。"""
+票 03）+ 张春华【绝情】【伤逝】（票 02）+ 一将成名-2011·OL（陈宫【智迟】/ 马谡【制蛮】；
+【明策】【散谣】在 A 族）。"""
 
 
 def yijiang_2011_skill_definitions() -> tuple[SkillDef, ...]:

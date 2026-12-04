@@ -23,6 +23,28 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "masu",
+      "name": "马谡",
+      "true_name": "马谡",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "yijiang-2011",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "sanyao",
+          "name": "散谣",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhiman",
+          "name": "制蛮",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }
