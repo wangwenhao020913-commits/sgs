@@ -69,28 +69,31 @@ function shortCardName(name) {
   return chars.slice(0, CARD_NAME_MAX_CHARS).join("");
 }
 
-/** 牌名字号随字数递减（用户 2026-12-04 第二轮 + 第三轮）：基准 21 号，**让开左上玉牌**后排。
+/** 牌名字号随字数递减（用户 2026-12-04 第二 / 三 / 四轮）：基准 23 号，**让开左上玉牌**后排。
  *
- * 第三轮用户反馈：「三字、四字、五字牌名现在压住花色点数了（牌名依旧绝对居中即可，但是要
- * 给点数花色留空）」。左上的 `.cmark`（花色 + 点数）占 x = 4…22 设计单位，牌名因此左右
- * **各**让 `--card-name-inset`（26）⇒ 可读内宽 `CARD_NAME_BASE_WIDTH` = 114 − 2×26 = **62**。
+ * 用户口径（第三轮）：「三字、四字、五字牌名现在压住花色点数了（牌名依旧绝对居中即可，
+ * 但是要给点数花色留空）」；第四轮又追了一句「牌名可以稍微放大一点，文字向右移动一点」。
  *
- * 字号的算法因此不再"5 字才收"：`min(21, 62 ÷ 字数)`——
- * 1～2 字 21、3 字 20.7、4 字 15.5、5 字 12.4，**3 字起就不会再压到玉牌**。
+ * 左上的 `.cmark`（花色 + 点数）占 x = 4…22 设计单位 ⇒ 牌名**左边**让 26、**右边**只让 8，
+ * 盒子从 x26 铺到 x106（中心 66 ≈ 卡面中心 57 右移 9），可读内宽
+ * `CARD_NAME_BASE_WIDTH` = 114 − 26 − 8 = **80**。
+ *
+ * 字号 = `min(23, 80 ÷ 字数)`：1～2 字 23、3 字 23（80÷3=26.7 被基准压住）、
+ * 4 字 20、5 字 16 —— 既比上一版（21 / 20.7 / 15.5 / 12.4）大一圈，又不会压到玉牌。
  * 返回值是**设计单位**，调用方自己乘 ``var(--dsu)``；等于基准时**不写**字号（让
  * `style.css:--card-name-fs` 继续当唯一参数表，这里只在这一张牌真的放不下时才接管）。
  *
- * `CARD_NAME_BASE_WIDTH` 与 `style.css:--card-name-inset` 是一对常量（CSS 没有可读的
- * 数值出口），改一个必须改另一个。
+ * `CARD_NAME_BASE_WIDTH` 与 `style.css:--card-name-inset-left/right` 是一对常量（CSS 没有
+ * 可读的数值出口），改一个必须改另一个。
  */
-const CARD_NAME_BASE_FS = 21;
-const CARD_NAME_BASE_WIDTH = 62;
-const CARD_NAME_MIN_FS = 11;
+const CARD_NAME_BASE_FS = 23;
+const CARD_NAME_BASE_WIDTH = 80;
+const CARD_NAME_MIN_FS = 12;
 
 function cardNameFontSize(name) {
   const chars = Array.from(String(name === null || name === undefined ? "" : name));
   if (!chars.length) return CARD_NAME_BASE_FS;
-  // 一位小数够用：62 ÷ 3 = 20.7、÷ 4 = 15.5、÷ 5 = 12.4。
+  // 一位小数够用：80 ÷ 4 = 20、÷ 5 = 16、÷ 6 = 13.3。
   const fitted = Math.round((CARD_NAME_BASE_WIDTH / chars.length) * 10) / 10;
   return Math.max(CARD_NAME_MIN_FS, Math.min(CARD_NAME_BASE_FS, fitted));
 }

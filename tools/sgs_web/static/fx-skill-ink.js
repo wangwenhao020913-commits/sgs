@@ -261,6 +261,18 @@
     var baseY = mid + (asc - desc) * 0.5;
     var rnd = rng(seed);
 
+    /* 0. 纸白托底（用户 2026-12-04 第四轮："墨字还太暗"）：**沿笔画**描一圈暖白，把字从
+     *    深色立绘上托起来。以前这圈是 CSS 挂在整张全屏画布上的 `drop-shadow`——那是
+     *    "多人同时出特效最卡"的元凶（见 `battle-ui.css` 第 11 节），已撤掉；现在只覆盖
+     *    笔画附近一小圈，代价与字形面积成正比，与屏幕大小无关。 */
+    c.save();
+    c.lineJoin = "round";
+    c.lineCap = "round";
+    c.strokeStyle = "rgba(255,252,244,0.94)";
+    c.lineWidth = Math.max(2, size * 0.095);
+    c.strokeText(ch, mid, baseY);
+    c.restore();
+
     /* 1. 纸里先洇一层：宽而淡的暖墨，让字有"吸进去"的底 */
     c.save();
     if (FILTER_OK) c.filter = "blur(" + (size * 0.085) + "px)";

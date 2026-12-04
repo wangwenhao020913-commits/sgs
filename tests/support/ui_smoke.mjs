@@ -10254,10 +10254,10 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   // 字号 20 → 16；花色 / 点数 / 虚转角标挤到边缘（14/11 → 10/9）。
   // 用户 2026-11-30：卡面 88 → 114（+30%），尺寸 / 字号收进 `:root` 变量（改一处就整体放大）；
   // 点数加粗（12 号不加粗时糊成一团）。舞台不再是面板（见 U1-02c4）。
-  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 14 加粗（800）/ 牌名 21（基准 5 字）/ 底行 12），全套卡面共用一套",
+  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 14 加粗（800）/ 牌名 23/ 底行 12），全套卡面共用一套",
     /--card-w:\s*114;/.test(css) && /--card-h:\s*161;/.test(css)
       && /--card-suit-fs:\s*14;/.test(css) && /--card-rank-fs:\s*14;/.test(css)
-      && /--card-name-fs:\s*21;/.test(css) && /--card-ctype-fs:\s*12;/.test(css)
+      && /--card-name-fs:\s*23;/.test(css) && /--card-ctype-fs:\s*12;/.test(css)
       && /\.card\.face\s*\{[^}]*width:\s*calc\(var\(--card-w\) \* var\(--dsu\)\);\s*height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(var\(--card-suit-fs\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(var\(--card-rank-fs\) \* var\(--dsu\)\)[^}]*font-weight:\s*800/s.test(css)
@@ -10387,20 +10387,24 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
         // （CSS 的 `--card-name-fs: 21` 仍是唯一参数表），3 字起收、字越多越小。
         && !nameOf(two).style.fontSize
         && !nameOf(one).style.fontSize
-        && ui.cardNameFontSize("杀") === 21
-        && ui.cardNameFontSize("八卦") === 21
-        && ui.cardNameFontSize("八卦阵") < 21
-        && ui.cardNameFontSize("八卦阵") > ui.cardNameFontSize("无中生有")
-        && ui.cardNameFontSize("无中生有") > ui.cardNameFontSize("青龙偃月刀")
+        && ui.cardNameFontSize("杀") === 23
+        && ui.cardNameFontSize("八卦") === 23
+        && ui.cardNameFontSize("八卦阵") === 23          // 3 字仍顶到基准（80÷3 被 23 压住）
+        && ui.cardNameFontSize("无中生有") === 20        // 4 字
+        && ui.cardNameFontSize("青龙偃月刀") === 16      // 5 字
         // 让位本身住在 CSS 里：两侧各让 26 设计单位（`.cname` 的 left / right）。
-        && /--card-name-inset:\s*26;/.test(css)
-        && /\.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset\)/s.test(css)
+        && /--card-name-inset-left:\s*26;/.test(css)
+        && /--card-name-inset-right:\s*8;/.test(css)
+        && /\.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset-left\)/s.test(css)
         // **牌桌**那套住在 `battle-ui.css`（`#table-shell .card.face .cname`），它覆盖
         // `style.css` 的同名规则：上一轮就是它写死 `font-size: 28` + `left/right: 2`，
         // 3 字牌名因此钻到左上玉牌底下，而烟测只读 `style.css` ⇒ 漏过去了。
-        && /#table-shell \.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset\)/s.test(battleCss)
+        && /#table-shell \.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset-left\)/s.test(battleCss)
         && /#table-shell \.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(var\(--card-name-fs\)/s.test(battleCss)
-        && !/#table-shell \.card\.face(?::not\(\.has-art\))? \.cname\s*\{[^}]*font-size:\s*calc\(28 /s.test(battleCss);
+        && !/#table-shell \.card\.face(?::not\(\.has-art\))? \.cname\s*\{[^}]*font-size:\s*calc\(28 /s.test(battleCss)
+        // 用户 2026-12-04 第四轮："④更卡了"——三张画布上的**全屏** `drop-shadow` 已撤掉，
+        // 白光改沿字形烘进 canvas。这条防它被谁"顺手加回来"（那是全屏每帧 N 遍重采样）。
+        && !/filter:\s*drop-shadow/.test(battleCss);
     })(),
     "全名 / 1–2 字不收字号 / 3 字起按 62÷字数 收（让开玉牌）");
 

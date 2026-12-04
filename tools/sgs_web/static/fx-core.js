@@ -990,8 +990,11 @@
     c.font = '700 ' + size + 'px ' + SERIF;
     c.globalAlpha = alpha;
     c.lineJoin = 'round';
-    c.strokeStyle = 'rgba(255,253,248,0.95)';
-    c.lineWidth = size * 0.078;
+    /* 纸白托底（用户 2026-12-04 第四轮："伤害数字还太暗"）：**沿字形**一圈暖白。
+     * 以前这圈之外还有一层 CSS 的全屏 drop-shadow，那才是"多人掉血最卡"的元凶
+     * （见 battle-ui.css 第 11 节）——现在只沿字形画，代价与字大小成正比。 */
+    c.strokeStyle = 'rgba(255,253,248,1)';
+    c.lineWidth = size * 0.115;
     c.strokeText(txt, 0, 0);
 
     c.globalAlpha = alpha * (0.42 + variant.cinnabar * 0.30);

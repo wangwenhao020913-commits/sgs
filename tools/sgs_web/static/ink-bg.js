@@ -76,7 +76,10 @@
     camera: { mode: 'css', zoom: 0.010, panX: 7, panY: 4 },
 
     // 画质上限：高 DPI 屏别把 backing store 撑爆（内存 / 每帧带宽都按它算）
-    quality: { maxDpr: 1.5, maxPixels: 4.2e6 },
+    /* 用户 2026-12-04 第四轮："常态就能感觉到掉帧，背景飘过的树叶也一卡一卡"。
+     * 这一层是**常驻**逐帧重绘（不是演出），像素预算就是常态帧率的下限：
+     * 4.2e6（≈2048×2048 量级）→ **3.0e6**，水墨底纹是虚焦的，肉眼看不出差别。 */
+    quality: { maxDpr: 1.5, maxPixels: 3.0e6 },
 
     // 雁阵：把循环切成 slot 秒一段，每段按 chance 概率起一队
     birds: { slot: 15, chance: 0.85, transit: 13.5, yMin: 0.14, yMax: 0.31, maxBirds: 6 },

@@ -910,8 +910,8 @@
   transform: translateY(-50%);
   /* 没有插图的那两张（白银狮子 / 古锭刀）牌名落在卡面中部，本来就不与左上玉牌同高；
    * 仍与顶部牌名保持同一套口径（同样的让位与字号），免得同一张桌子两种排法。 */
-  left: calc(var(--card-name-inset) * var(--dsu));
-  right: calc(var(--card-name-inset) * var(--dsu));
+  left: calc(var(--card-name-inset-left) * var(--dsu));
+  right: calc(var(--card-name-inset-right) * var(--dsu));
   font-size: calc(var(--card-name-fs) * var(--dsu));
   color: var(--bui-ink);
 }
@@ -960,14 +960,14 @@
  * **2026-12-04 第三轮**（用户："三字、四字、五字牌名现在压住花色点数了，牌名依旧绝对居中
  * 即可，但是要给点数花色留空"）：这里原来写死 `left/right: 2` + `font-size: 28`，
  * 而左上玉牌 `.cmark` 占 x = 4…22 ⇒ 3 字（84 宽）就已经钻到玉牌底下。
- * 现在两侧各让 `--card-name-inset`（26）给玉牌、字号回到 `--card-name-fs`（21），
- * 更长的牌名由 `core.js:cardNameFontSize` 在节点上就地收；左右**同时让** ⇒ 字仍是卡面正中。 */
+ * 现在左边让 `--card-name-inset-left`（26）给玉牌、右边只让 8（⇒ 字**整体右移** 9）、
+ * 字号回到 `--card-name-fs`（23），更长的牌名由 `core.js:cardNameFontSize` 在节点上就地收。 */
 #table-shell .card.face .cname {
   position: absolute;
-  left: calc(var(--card-name-inset) * var(--dsu));
-  right: calc(var(--card-name-inset) * var(--dsu));
+  left: calc(var(--card-name-inset-left) * var(--dsu));
+  right: calc(var(--card-name-inset-right) * var(--dsu));
   top: calc(2 * var(--dsu));
-  /* 顶栏高 30：字最大 21（1–2 字）+ 上下余量，字升到 30 也压不到画窗下沿。 */
+  /* 顶栏高 30：字最大 23（1–2 字）+ 上下余量，字升到 30 也压不到画窗下沿。 */
   height: calc(30 * var(--dsu));
   z-index: 3;
   display: flex;
@@ -1672,34 +1672,30 @@
 #table-shell .pindian-vs { font-family: "KaiTi", "STKaiti", "Kaiti SC", serif; color: #8a5a00; }
 
 /* ==========================================================================
- * 11 · 黑墨在深色立绘上的可读性（2026-12-04 第三轮）
+ * 11 · 黑墨在深色立绘上的可读性（2026-12-04 第三 / 四轮）
  *
  * 普通伤害 / 失去体力 / 技能墨字三处都是**黑墨画布**，压在深色立绘上会"沉底"。
- * 手法不改 canvas 算法：给三张画布加**纸色外晕**（drop-shadow 以画布 alpha 为轮廓），
- * 黑墨四周多一圈暖白纸边，深底上就立得起来。
+ * 三轮的结论合起来是一条：
+ *
+ * - **第一轮**（别的窗口）：给三张画布挂纸色 `drop-shadow` 外晕。
+ * - **第三轮**：白光再提一档（用户要"更亮"）。
+ * - **第四轮（用户："④更卡了…还是卡"）**：外晕**整块撤掉**，改成**烘进 canvas**。
+ *
+ * 为什么撤掉：`filter` 挂在**全屏**画布上，等于每帧对整屏幕做 N 遍高斯重采样
+ * （上一版两枚就是把 1920×1080 量级再模糊两遍）。而"万箭齐发 / 南蛮入侵 / 天涛"
+ * 一局里会让 7 个人同时掉血 ⇒ 7 份伤害演出 + 7 份体力演出**同时**在各自的全屏画布上
+ * 各模糊两遍，这就是"多人掉血最卡"的来源。撤掉之后：
+ *
+ * - **刀光**（普通伤害的整张演出）**不再被提亮** —— 用户明确要求"无属性伤害的刀光不用
+ *   加亮，调暗一些"；
+ * - 需要加亮的是**伤害数字 / 失去体力的数字 / 技能墨字**，这三处都在 canvas 里**沿字形**
+ *   画一圈暖白（只覆盖笔画附近的一小圈，代价与字形面积成正比，与屏幕大小无关）：
+ *   `fx-core.js` 的 `size * 0.11` 白描边、`fx-hp-loss.js` 的 `blur` 白底、
+ *   `fx-skill-ink.js` 的 `strokeText` 白托底。
  *
  * 技能墨字层原来挂着 `mix-blend-mode: multiply`（style.css 的 `.skill-ink-layer`）：
- * 乘算会把纸色外晕一起乘进深色底，提不亮；这一层改成 normal，外晕才成立。
- * 纸色外晕只作用在墨迹轮廓，不改牌桌 / 立绘本身。
- *
- * **第三轮调整**（用户 2026-12-04 第 4 条）：白光**再提一档**、滤镜**从三层收到两层**。
- * 全屏画布每帧重算一枚 `drop-shadow` 就是一遍全画布重采样，三层是这里最贵的一笔（多个
- * 伤害 / 回复同时播时最明显）。
- *
- * **第四轮回退半径**（用户："④更卡了"）：上一版把外晕放到 **12px** 是我算错了成本——
- * 模糊的开销随**半径平方 × 不透明度**涨：旧的三层 ≈ 1²×.95 + 4²×.72 + 10²×.38 ≈ **50**，
- * 我给的 2²×1 + 12²×.92 ≈ **136**，反而贵了 2.7 倍。现在改成 **1px + 6px** 两层：
- * 1²×1 + 6²×.9 ≈ **33**，比原来那三层**更省**，而两层的**不透明度**都比原来高
- * （1 / .9 vs .95 / .72 / .38）⇒ 观感更亮、开销更低。**亮度靠不透明度，不靠半径。**
- * 颜色提到近纯白（原来 252/247/238 偏米），深色立绘上的对比更大。
+ * 乘算会把纸色外晕一起乘进深色底，提不亮；这一层仍改成 normal。
  * ========================================================================== */
 
 #table-shell .skill-ink-layer { mix-blend-mode: normal; }
 
-#table-shell #t-skill-ink canvas,
-#table-shell #t-damage-fx canvas,
-#table-shell #t-vital-fx canvas {
-  filter:
-    drop-shadow(0 0 1px rgba(255, 253, 248, 1))
-    drop-shadow(0 0 6px rgba(255, 253, 248, .9));
-}
