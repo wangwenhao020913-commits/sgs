@@ -179,6 +179,9 @@
     // U4-01（D1/D2/D3/D5/D6）：飞行层——分类表时长 / ini 载入 / 起飞前量源 / 重绘后起飞。
     "animDefaults", "animConfig", "animParseIni", "animLoadConfig",
     "animReady", "animOnConfig", "animPlanFlight", "animLaunchFlight", "durationOf",
+    // fx-layer-merge 票 01：三张特效层合并后的**合成次序**读数（`["damage", "vital", "ink"]`，
+    // = 合并前的 DOM 次序；烟测据此钉"不按注册顺序"）。
+    "fxStageOrder",
     // U4-02（D7/D8）：节奏 = base + 该条动画 × base/100（纯函数，烟测直接喂 {base, record}）。
     "delayOf",
     // huo-taishici-xunyu 票 04：拼点弹窗——载荷派生 / 回放入口 / 停留常量（只读展示面）。

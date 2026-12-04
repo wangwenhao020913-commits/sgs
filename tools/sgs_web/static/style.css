@@ -1581,7 +1581,10 @@ button.mini-slot { cursor: pointer; }
  * 置顶才读得懂"谁发动了什么"）。墨**不住武将块里**：`.hero-block` 要 `overflow: hidden`
  * 裁白光，且每次 renderTable 会被整个换掉 ⇒ 墨住独立层，借武将块的矩形定位。
  * 混色挂在**层**上而不是 canvas 上：z-index 让层自己成为独立合成组，canvas 上的 multiply
- * 只能跟层内透明背景混，压不到牌面；层自己混才可以。 */
+ * 只能跟层内透明背景混，压不到牌面；层自己混才可以。
+ * **fx-layer-merge 票 01 起**：每场的墨画在**离屏舞台**上、由 `fx-stage.js` 合成进共享画布
+ * `#t-fx-stage`（合成次序里墨字排最后 = 仍压在最上面）。本层不再挂 canvas，只剩读数
+ * `data-skill-ink*` 与"位置 / 生命周期归墨字排播层"这一半；乘算口径见 `.fx-stage-layer`。 */
 .skill-ink-layer {
   position: absolute;
   inset: 0;
@@ -1589,12 +1592,6 @@ button.mini-slot { cursor: pointer; }
   overflow: hidden;
   z-index: 19;
   mix-blend-mode: multiply;
-}
-/* 每个在播的技能一张 canvas，框 = 武将块矩形（只量一次，之后位置不动——不漂移不缩放）。 */
-.skill-ink-layer canvas {
-  position: absolute;
-  display: block;
-  pointer-events: none;
 }
 
 /* ---------- 飞行层（U4-01 / D1 / D2）：与舞台区互不依赖的牌面副本 ---------- */
@@ -1637,7 +1634,9 @@ button.mini-slot { cursor: pointer; }
 /* 覆盖整个牌桌壳、不吃指针、裁在壳内。层级 19 = 在飞行层（18）之上、弹窗 / 询问窗（60）
  * 之下：剑光劈在桌上、挡得住座位与手牌，但永远让位给模态。
  * 层里只有一张 canvas（`effects.js` 的播放器建 / 摘，跨演出复用），CSS 只负责铺满与
- * 让位——**不**在这里做缩放：座位映射是把两座武将块的矩形换算进舞台坐标做的。 */
+ * 让位——**不**在这里做缩放：座位映射是把两座武将块的矩形换算进舞台坐标做的。
+ * **fx-layer-merge 票 01 起**：可见 canvas 挪进共享层 `#t-fx-stage`（下一块），本层不再挂
+ * canvas，只留读数 `data-damage-fx*` 与"清场按它找节点"这一半。 */
 .damage-fx-layer {
   position: absolute;
   inset: 0;
@@ -1645,10 +1644,27 @@ button.mini-slot { cursor: pointer; }
   overflow: hidden;
   z-index: 19;
 }
-.damage-fx-layer canvas {
+
+/* ---------- 特效共享画布（fx-layer-merge 票 01）：伤害 / 体力 / 墨字唯一的可见 canvas ---------- */
+
+/* 三层原来各挂一张铺满壳的 canvas、各跑一条 rAF：同时演时是三次全屏合成，白白多两次。
+ * 合并后只剩这一张（`fx-stage.js` 引用计数式地挂 / 摘，全部空闲才摘掉并停循环）。
+ * 位置与 z 档跟**伤害层**一致（z19、DOM 在 `#t-vital-fx` 之前）⇒ 相对铁索 / 阵亡两层的位置
+ * 与合并前相同。**混合模式是 normal**：合并前表内三层实际都是 normal（墨字层那条 multiply
+ * 被 `battle-ui.css` 的 `#table-shell .skill-ink-layer { mix-blend-mode: normal }` 覆盖掉了），
+ * 故共享画布不挂 multiply；那条覆盖现在只剩"口径记录"这一半（节点里已没有 canvas）。 */
+.fx-stage-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 19;
+}
+.fx-stage-layer canvas {
   display: block;
   width: 100%;
   height: 100%;
+  pointer-events: none;
 }
 
 /* ---------- 体力演出层（vital-fx 票 02）：失去体力 / 回复体力 ---------- */
@@ -1656,18 +1672,15 @@ button.mini-slot { cursor: pointer; }
 /* 与伤害层**各自独立**（spec §硬约束：不许把体力演出塞进 `#t-damage-fx`）、同一 z-index 档：
  * DOM 排在伤害层之后 ⇒ 同 z 下画在它上面。层里只有**一张**可见 canvas（跨演出复用、播完
  * 摘掉），离屏舞台按槽复用。**没有整屏闪**：这两套演出不挂 `filter`、也不碰 `.fx-flash`
- * ——`#t-vital-fx` 只是又一张铺满表壳的透明覆盖层，`.card-preview`（55）依旧在它之上。 */
+ * ——`#t-vital-fx` 只是又一张铺满表壳的透明覆盖层，`.card-preview`（55）依旧在它之上。
+ * **fx-layer-merge 票 01 起**：可见 canvas 挪进共享层 `#t-fx-stage`，本层只留读数
+ * `data-vital-fx*`（与伤害层同一姿态）。 */
 .vital-fx-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
   z-index: 19;
-}
-.vital-fx-layer canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
 }
 
 /* ---------- 铁索连环演出层（chain-death-voices 票 01）：入链 / 解锁 ---------- */

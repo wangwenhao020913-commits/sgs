@@ -126,6 +126,8 @@ const RECT_TABLE = new Map(Object.entries({
   "t-death-fx": { left: 0, top: 0, width: 1440, height: 810 },
   // vital-fx 票 02：体力演出层也是整壳覆盖层——目标武将块的矩形按它换算成覆盖层坐标。
   "t-vital-fx": { left: 0, top: 0, width: 1440, height: 810 },
+  // fx-layer-merge 票 01：三层共享的可见画布层（铺满壳，与伤害 / 体力层同一块矩形）。
+  "t-fx-stage": { left: 0, top: 0, width: 1440, height: 810 },
   // ui-one-screen 票 06：技能浮层的"跟着鼠标走"要看落点变不变，就得有**能算的几何**——
   // 画布壳按 1600×900 设计单位给（于是垫片里 1 dsu = 1px，与真画布同口径），浮层给它
   // CSS 里的 340dsu 宽 + 一个确定的内容高。缺这两条时壳只有 100px 宽、浮层在 dsu 里比壳
@@ -20706,11 +20708,18 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       (node) => walk(node).filter((child) => hasClass(child, "hero-block"))),
     $("t-self-hero"),
   ];
-  /* ink-table-skin 票 03：金色飘字退役，`floats()` 现在指**墨字 canvas**。
-   * 画布本身没有文字，名字与座位挂在 `data-skill-ink-name` / `data-skill-ink-seat` 上
-   * （`skill-ink-fx.js` 写的两枚可断言读数）。 */
-  const floats = () => walk($("t-skill-ink")).filter(
-    (node) => hasClass(node, "skill-ink-canvas"));
+  /* ink-table-skin 票 03：金色飘字退役，`floats()` 现在指**在播的墨字**。
+   * fx-layer-merge 票 01 起墨字画在共享画布上、**没有 DOM 画布**：名字 / 座位 / 不透明度
+   * 是层上的读数（`data-skill-ink-names` / `-seats` / `-alpha`，按在播序逗号分隔）。
+   * `floats()` 这个旧名字保留为"在播几条"，逐条断言的读法换成下面四个口。 */
+  const inkAttr = (name) => attr($("t-skill-ink"), name);
+  const inkList = (name) => String(inkAttr(name) || "")
+    .split(",").filter((item) => item !== "");
+  const inkNames = () => inkList("data-skill-ink-names");
+  const inkSeats = () => inkList("data-skill-ink-seats");
+  const inkCount = () => Number(inkAttr("data-skill-ink") || 0);
+  const inkAlpha = () => Number(inkAttr("data-skill-ink-alpha") || 0);
+  const floats = () => inkCount();
   const lineNodes = () => walk($("t-target-lines")).filter(
     (node) => hasClass(node, "target-line"))
     .filter((node) => attr(node, "data-line-to") !== undefined);
@@ -20783,12 +20792,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     ],
     [skillEvent(2, 1, "反间", [0])],
   );
-  const atArrival = floats().length;
+  const atArrival = floats();
   const pendingAtArrival = (ui.state.skillEvents || []).length;
   step();  // query(1)
-  const afterQuery = floats().length;
+  const afterQuery = floats();
   step();  // action(2) = 发动
-  const node = floats()[0];
   const inkError = () => attr($("t-skill-ink"), "data-skill-ink-error");
   /* 用户 2026-11-13 Q14/Q17B 的淡出口径：0.53s 起（= 朱印落完）线性 1 → 0.55，
    * 止于 1.28s（= 素材内部 fadeAt 1.46 的同比位置），其后交给模块自己的化墨。 */
@@ -20802,11 +20810,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       + ` 1.28=${opacityAt(1.28)} 1.7=${opacityAt(1.7)}`);
   check("U3-04a 技能名在**发动那条记录**的步上飘出（query 步不飘、响应到达时不出现）",
     atArrival === 0 && pendingAtArrival === 1 && afterQuery === 0
-      && floats().length === 1 && Boolean(node)
-      && attr(node, "data-skill-ink-name") === "反间"
-      && attr(node, "data-skill-ink-seat") === "1",
+      && floats() === 1
+      && inkNames()[0] === "反间"
+      && inkSeats()[0] === "1",
     `arrival=${atArrival} pending=${pendingAtArrival} afterQuery=${afterQuery}`
-      + ` inks=${floats().map((item) => attr(item, "data-skill-ink-name")).join(",")}`
+      + ` inks=${inkNames().join(",")}`
       + ` err=${inkError()} diag=${JSON.stringify(context.window.skillInkDiag)}`);
   /* ---- 时钟回归（2026-11-13 用户报障"墨字看不到"）----
    * 播放器曾把 `stageNow()`（`Date.now()`）当起点、拿 rAF 的 `performance.now()` 去减：
@@ -20814,13 +20822,14 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
    * 两把钟都没有，所以整轮烟测看不见。补上 `performance.now` + 转交 rAF 时间戳之后，
    * 这条判据能在**逻辑层**抓住"混时钟"。 */
   const inkStart = context.performance.now();
-  const inkCanvas = floats()[0];
-  const inkOpacity = () => Number(inkCanvas.style.opacity);
+  /* 合并后不透明度是合成时的 `globalAlpha`，读法是层上的 `data-skill-ink-alpha`
+   * （与旧 `canvas.style.opacity` 同一条曲线、同一个 `toFixed(3)`）。 */
+  const inkOpacity = () => inkAlpha();
   const opacityAtStart = inkOpacity();
   runFrame(inkStart + 905);
   const opacityMid = inkOpacity();
   runFrame(inkStart + 1850);
-  const goneAfterLife = floats().length;
+  const goneAfterLife = floats();
   check("U3-04o 墨字按 rAF 的钟推进：0.905s 降到 ≈0.775、1.85s 后整张摘掉（不混 Date.now）",
     Math.abs(opacityAtStart - 1) < 1e-9
       && Math.abs(opacityMid - 0.775) < 0.02
@@ -20853,13 +20862,12 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     ],
   );
   step(4);
-  const stacked = floats();
   check("U3-04d 同一武将块 2s 内两条：只留在播的那一张墨，名字换成最新那条",
-    stacked.length === 1
-      && attr(stacked[0], "data-skill-ink-name") === "制衡"
-      && attr(stacked[0], "data-skill-ink-seat") === "1"
+    floats() === 1
+      && inkNames()[0] === "制衡"
+      && inkSeats()[0] === "1"
       && attr($("t-skill-ink"), "data-skill-ink") === "1",
-    `n=${stacked.length} names=${stacked.map((item) => attr(item, "data-skill-ink-name")).join(",")}`
+    `n=${floats()} names=${inkNames().join(",")} seats=${inkSeats().join(",")}`
       + ` layer=${attr($("t-skill-ink"), "data-skill-ink")}`);
   check("U3-04e 没有指定目标的发动（制衡 / 装备技）：只飘名 + 白光，一条线都不画",
     lineNodes().length === 0 && hasClass(heroBlockOf(1), "skill-sweep"),
@@ -20872,10 +20880,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   );
   step(2);
   check("U3-04f 自己的发动：飘字挂在自己武将块上、白光落在 #t-self-hero、并向目标画线",
-    floats().length === 1 && attr(floats()[0], "data-skill-ink-seat") === "0"
+    floats() === 1 && inkSeats()[0] === "0"
       && hasClass($("t-self-hero"), "skill-sweep")
       && lineNodes().length === 1 && attr(lineNodes()[0], "data-line-to") === "2",
-    `floats=${floats().length} selfSweep=${hasClass($("t-self-hero"), "skill-sweep")}`
+    `floats=${floats()} selfSweep=${hasClass($("t-self-hero"), "skill-sweep")}`
       + ` lines=${lineNodes().map((item) => attr(item, "data-line-to")).join(",")}`);
 
   // ---- 使用牌不飘技能名（转化技武圣 / 龙胆 / 奇袭最终走 UseCard，没有 ActivateSkill 记录）----
@@ -20885,24 +20893,24 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   );
   step(3);
   check("U3-04g 使用牌不飘技能名 / 不扫白光：只有 U3-03 的使用牌目标线",
-    floats().length === 0
+    floats() === 0
       && allHeroBlocks().every((block) => !hasClass(block, "skill-sweep"))
       && lineNodes().length === 1 && attr(lineNodes()[0], "data-line-to") === "0",
-    `floats=${floats().length} sweeps=${allHeroBlocks().filter((b) => hasClass(b, "skill-sweep")).length}`
+    `floats=${floats()} sweeps=${allHeroBlocks().filter((b) => hasClass(b, "skill-sweep")).length}`
       + ` lines=${lineNodes().length}`);
 
   // ---- 纯刷新（没有 records）：事件立即演出，不等回放 ----
   const refreshSession = loadSkillBatch([query(1, 1), skillAction(2)], [skillEvent(2, 1, "反间", [])]);
   step(2);
-  const beforeRefresh = floats().length;
+  const beforeRefresh = floats();
   ui.applyViewRaw({
     ...baseView(refreshSession), cursor: 2, log_seq: 0, records: [],
     skill_events: [skillEvent(6, 2, "遗计", [])], finished: false,
   });
   check("U3-04h 纯刷新（无回放）：技能名立即演出，不丢事件、不等不存在的记录步",
-    beforeRefresh === 1 && floats().length === 2
+    beforeRefresh === 1 && floats() === 2
       && (ui.state.skillEvents || []).length === 0,
-    `before=${beforeRefresh} after=${floats().length} pending=${(ui.state.skillEvents || []).length}`);
+    `before=${beforeRefresh} after=${floats()} pending=${(ui.state.skillEvents || []).length}`);
 
   // ---- 名字只用服务端下发的 name：前端没有 skill_id → 中文常量表 ----
   loadSkillBatch(
@@ -20911,8 +20919,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   );
   step(2);
   check("U3-04j 飘字的文本就是下发载荷的 name（前端没有 skill_id → 中文常量表）",
-    floats().length === 1 && attr(floats()[0], "data-skill-ink-name") === "服务端命名",
-    `inks=${floats().map((item) => attr(item, "data-skill-ink-name")).join(",")}`);
+    floats() === 1 && inkNames()[0] === "服务端命名",
+    `inks=${inkNames().join(",")}`);
 
   // ---- 换会话：飘字 / 白光 / 待触发事件一起清掉，不给下一局留残影 ----
   ui.applyViewRaw({
@@ -20920,11 +20928,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     skill_events: [], finished: false,
   });
   check("U3-04i 换会话清空技能名 / 白光 / 待触发事件",
-    floats().length === 0
+    floats() === 0
       && (ui.state.skillEvents || []).length === 0
       && allHeroBlocks().every((block) => !hasClass(block, "skill-sweep"))
       && lineNodes().length === 0,
-    `floats=${floats().length} pending=${(ui.state.skillEvents || []).length}`
+    `floats=${floats()} pending=${(ui.state.skillEvents || []).length}`
       + ` sweeps=${allHeroBlocks().filter((b) => hasClass(b, "skill-sweep")).length}`);
 
   // ---- lei 票 06：**锁定技**（【父荫】这类不问"是否发动"的）也要演出 ----
@@ -20941,12 +20949,12 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   );
   step(2);
   check("U3-04k 锁定技的发动事件（没有激活应答）：父荫在持有者武将块飘字 + 白光，不画线",
-    floats().length === 1
-      && attr(floats()[0], "data-skill-ink-name") === "父荫"
-      && attr(floats()[0], "data-skill-ink-seat") === "1"
+    floats() === 1
+      && inkNames()[0] === "父荫"
+      && inkSeats()[0] === "1"
       && hasClass(heroBlockOf(1), "skill-sweep")
       && lineNodes().length === 0,
-    `inks=${floats().map((item) => attr(item, "data-skill-ink-name")).join(",")}`
+    `inks=${inkNames().join(",")}`
       + ` sweep=${hasClass(heroBlockOf(1), "skill-sweep")} lines=${lineNodes().length}`);
 
   // ---- lei 票 06：**转化技**（【武圣】这类确认后走普通 UseCard 的）同样演出 ----
@@ -20961,14 +20969,14 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   step(2);
   const convertSweep = hasClass(heroBlockOf(2), "skill-sweep");
   check("U3-04l 转化技的发动事件：武圣在发动者武将块飘字 + 白光，并画线到目标",
-    floats().length === 1
-      && attr(floats()[0], "data-skill-ink-name") === "武圣"
-      && attr(floats()[0], "data-skill-ink-seat") === "2"
+    floats() === 1
+      && inkNames()[0] === "武圣"
+      && inkSeats()[0] === "2"
       && convertSweep
       && lineNodes().length === 1
       && attr(lineNodes()[0], "data-line-from") === "2"
       && attr(lineNodes()[0], "data-line-to") === "0",
-    `inks=${floats().map((item) => attr(item, "data-skill-ink-name")).join(",")}`
+    `inks=${inkNames().join(",")}`
       + ` sweep=${convertSweep}`
       + ` lines=${lineNodes().map((item) => `${attr(item, "data-line-from")}->${attr(item, "data-line-to")}`).join(",")}`);
 
@@ -21345,8 +21353,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   });
   const lineCount = () => walk($("t-target-lines")).filter(
     (node) => hasClass(node, "target-line") && attr(node, "data-line-to") !== undefined).length;
-  const floatCount = () => walk($("t-skill-ink")).filter(
-    (node) => hasClass(node, "skill-ink-canvas")).length;
+  /* fx-layer-merge 票 01：墨字不再有 DOM 画布，在播数读层上的 `data-skill-ink`。 */
+  const floatCount = () => Number(attr($("t-skill-ink"), "data-skill-ink") || 0);
   const actingCount = () => seatNodesNow().filter((node) => hasClass(node, "acting")).length;
   const sweptCount = () => seatNodesNow().filter((node) => {
     const block = walk(node).find((child) => hasClass(child, "hero-block"));
@@ -27594,10 +27602,14 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       : null;
   };
 
-  /** 演出层与它上面**唯一**那张 canvas（票面 §2：一个层里复用一张 canvas）。 */
+  /** 伤害层的读数锚点（`data-damage-fx*`）与**共享画布层**（fx-layer-merge 票 01：三层唯一
+   *  一张可见 canvas 住 `#t-fx-stage`，伤害层自己不再挂画布；层节点保留给清场 / 读数用）。 */
   const layer = () => $("t-damage-fx");
-  const layerCanvases = () => Array.from(layer().children)
-    .filter((node) => String(node.tagName || "").toUpperCase() === "CANVAS");
+  const stage = () => $("t-fx-stage");
+  const canvasesOf = (node) => Array.from(node.children)
+    .filter((child) => String(child.tagName || "").toUpperCase() === "CANVAS");
+  const layerCanvases = () => canvasesOf(stage());
+  const stageLive = () => Number(attr(stage(), "data-fx-stage-live") || 0);
   const liveCount = () => Number(attr(layer(), "data-damage-fx-live") || 0);
   const playCount = () => Number(attr(layer(), "data-damage-fx-plays") || 0);
   /** 票 01：属性伤害的整屏着色闪子层（`#table-shell` 的子节点，**不是** filter）。 */
@@ -27735,17 +27747,19 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `canvases=${layerCanvases().length} live=${liveCount()}`);
   const delays01 = new Set(timerDelays.values());
   step();
-  check("U-DMG-01b 普通伤害：层里挂上唯一一张 canvas，在播 1 条",
-    layerCanvases().length === 1 && liveCount() === 1 && playCount() === before01 + 1,
-    `canvases=${layerCanvases().length} live=${liveCount()} plays=${playCount() - before01}`);
-  check("U-DMG-01c 层里只有一张 canvas（不是每个事件新建一张）",
-    layer().children.length === 1,
-    `children=${layer().children.length}`);
+  check("U-DMG-01b 普通伤害：共享层挂上唯一一张 canvas，在播 1 条（伤害层自己一个节点都没有）",
+    layerCanvases().length === 1 && liveCount() === 1 && playCount() === before01 + 1
+      && layer().children.length === 0,
+    `canvases=${layerCanvases().length} live=${liveCount()} plays=${playCount() - before01}`
+      + ` damageLayer=${layer().children.length}`);
+  check("U-DMG-01c 只有一张 canvas（共享层里复用，不是每个事件新建一张）",
+    layerCanvases().length === 1 && stageLive() === 1,
+    `canvases=${layerCanvases().length} stageLive=${stageLive()}`);
   const total01 = iniMilliseconds("damage_fx_1_total");
   check("U-DMG-01d 摘层时刻 = 该档的 anim.ini 总时长（用 create() 的 duration 定时）",
     newDelays(delays01).includes(total01),
     `delays=${JSON.stringify(newDelays(delays01))} total=${total01}`);
-  check("U-DMG-01e 演出到点后层被清空（画布摘掉、在播 0 条）",
+  check("U-DMG-01e 演出到点后共享画布被摘掉（在播 0 条）",
     runUntil(() => layerCanvases().length === 0),
     `canvases=${layerCanvases().length} live=${liveCount()}`);
   const playedBefore = playCount();
@@ -27866,12 +27880,12 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   check("U-DMG-03c 到点后第二条也开演：两条同时在播、互不踩",
     liveCount() === 2 && playCount() === before03 + 2,
     `live=${liveCount()} plays=${playCount() - before03}`);
-  check("U-DMG-03d 两条同时在播时，层里仍然只有一张 canvas",
-    layer().children.length === 1,
-    `children=${layer().children.length}`);
-  check("U-DMG-03e 两条都播完：层清空、读数归零",
-    runUntil(() => liveCount() === 0) && layer().children.length === 0,
-    `live=${liveCount()} children=${layer().children.length}`);
+  check("U-DMG-03d 两条同时在播时，共享层里仍然只有一张 canvas",
+    layerCanvases().length === 1 && stageLive() === 1,
+    `canvases=${layerCanvases().length} stageLive=${stageLive()}`);
+  check("U-DMG-03e 两条都播完：画布摘掉、读数归零",
+    runUntil(() => liveCount() === 0) && layerCanvases().length === 0 && stageLive() === 0,
+    `live=${liveCount()} canvases=${layerCanvases().length} stageLive=${stageLive()}`);
 
   // 同时在播上限：第 cap+1 条起丢队列尾（spec §演出口径），伤害本身不受影响。
   // 票 02：cap **不是**写死的 3——期望值从磁盘上的 `anim.ini` 读（缺键回退 3）。
@@ -27909,8 +27923,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   heroBlockShift = 0;
   const drained = drainTimers();
   check("U-DMG-04c 作废之后不补播、不留残留节点与计时器",
-    layer().children.length === 0 && liveCount() === 0 && pendingTimers.size === 0,
-    `children=${layer().children.length} live=${liveCount()} timers=${pendingTimers.size} `
+    layerCanvases().length === 0 && liveCount() === 0 && pendingTimers.size === 0,
+    `canvases=${layerCanvases().length} live=${liveCount()} timers=${pendingTimers.size} `
       + `drained=${drained}`);
 
   // ---- U-DMG-04d：**只有来源座位**挪了也算版式作废（剑光从旧坐标起飞就是错的）----
@@ -29492,9 +29506,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const liveCount = () => Number(attr(layer(), "data-death-fx-live") || 0);
   const startedCount = () => Number(attr(layer(), "data-death-fx-plays") || 0);
   const droppedCount = () => Number(attr(layer(), "data-death-fx-dropped") || 0);
-  /** 伤害层（对照）：阵亡不许塞进去，也不许把它的在播 / 暂停读数搅乱。 */
+  /** 伤害层（对照）：阵亡不许塞进去，也不许把它的在播 / 暂停读数搅乱。
+   *  fx-layer-merge 票 01 起可见画布住共享层 `#t-fx-stage`（伤害层自己不再挂 canvas，
+   *  "阵亡没把画布塞进伤害层"与"共享层里那张是不是伤害的"合并成这两条读数）。 */
   const dmgLayer = () => $("t-damage-fx");
-  const dmgCanvases = () => Array.from(dmgLayer().children)
+  const dmgCanvases = () => Array.from($("t-fx-stage").children)
     .filter((node) => tagOf(node) === "CANVAS");
   const dmgLive = () => Number(attr(dmgLayer(), "data-damage-fx-live") || 0);
   const dmgHold = () => attr(dmgLayer(), "data-damage-fx-hold");
@@ -30212,8 +30228,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const hasClass = (node, name) => Boolean(node && (
     node.classList.contains(name)
     || String(node.className || "").split(/\s+/).includes(name)));
-  const floatCount = () => walk($("t-skill-ink")).filter(
-    (node) => hasClass(node, "skill-ink-canvas")).length;
+  /* fx-layer-merge 票 01：墨字不再有 DOM 画布，在播数读层上的 `data-skill-ink`。 */
+  const floatCount = () => Number(attr($("t-skill-ink"), "data-skill-ink") || 0);
   const lineCount = () => walk($("t-target-lines")).filter(
     (node) => hasClass(node, "target-line") && attr(node, "data-line-to") !== undefined).length;
   const sweepCount = () => [...$("t-seats").children, $("t-self-seat")]
@@ -30531,10 +30547,13 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     node.classList.contains(name) || String(node.className || "").split(/\s+/).includes(name)));
   const seatNodesNow = () => [...$("t-seats").children, $("t-self-seat")];
 
-  /** 体力演出层与它上面**唯一**那张 canvas（票面 §4：一个层里复用一张）。 */
+  /** 体力层的读数锚点（`data-vital-fx*`）与**共享画布层**（fx-layer-merge 票 01：三层唯一
+   *  一张可见 canvas 住 `#t-fx-stage`，体力层自己不再挂画布；层节点保留给清场 / 读数用）。 */
   const layer = () => $("t-vital-fx");
-  const layerCanvases = () => Array.from(layer().children)
-    .filter((node) => String(node.tagName || "").toUpperCase() === "CANVAS");
+  const canvasesOf = (node) => Array.from(node.children)
+    .filter((child) => String(child.tagName || "").toUpperCase() === "CANVAS");
+  const layerCanvases = () => canvasesOf($("t-fx-stage"));
+  const stageLive = () => Number(attr($("t-fx-stage"), "data-fx-stage-live") || 0);
   const liveCount = () => Number(attr(layer(), "data-vital-fx-live") || 0);
   const playCount = () => Number(attr(layer(), "data-vital-fx-plays") || 0);
   const layerHold = () => String(attr(layer(), "data-vital-fx-hold") || "");
@@ -30923,7 +30942,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       step();
       const live = layerCanvases();
       const built = created[0] || null;
-      check(`U-VITAL-09a ${spec.amount} 点：真模块开演（层里一张 canvas、读数 family=HP_LOSS / variant=${spec.variant} / amount=${spec.amount}）`,
+      check(`U-VITAL-09a ${spec.amount} 点：真模块开演（共享层一张 canvas、读数 family=HP_LOSS / variant=${spec.variant} / amount=${spec.amount}）`,
         liveCount() === 1 && live.length === 1
           && layerFamily() === "HP_LOSS" && layerVariant() === spec.variant
           && layerNumber() === String(spec.amount),
@@ -30949,10 +30968,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       const gone = runUntil(() => liveCount() === 0, 400);
       const elapsed = shimClock - clockAtStart;
       check(`U-VITAL-09e ${spec.amount} 点：到点摘层、画布摘净、耗时≈total（${elapsed.toFixed(1)} / ${total}）`,
-        gone && layerCanvases().length === 0 && layer().children.length === 0
+        gone && layerCanvases().length === 0 && stageLive() === 0
           && Math.abs(elapsed - total) < 1,
         `gone=${gone} elapsed=${elapsed.toFixed(1)} total=${total} `
-          + `children=${layer().children.length}`);
+          + `stageLive=${stageLive()}`);
       check(`U-VITAL-09f ${spec.amount} 点：整个窗口不冻回放（html / 体力层 / 伤害层的 -hold 恒空）`,
         !Array.from(seen.holds).some((mark) => mark !== "|")
           && htmlHold() === "" && layerHold() === "" && damageHold() === "",
@@ -30970,9 +30989,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     step();
     check("U-VITAL-10a 普通伤害：伤害走 damage-fx，#t-vital-fx 上没有任何演出",
       liveCount() === 0 && playCount() === playsBefore10
-        && layer().children.length === 0 && created.length === 0,
+        && layerCanvases().length === 0 && stageLive() === 0 && created.length === 0,
       `live=${liveCount()} plays=${playCount() - playsBefore10} `
-        + `children=${layer().children.length} created=${created.length}`);
+        + `canvases=${layerCanvases().length} stageLive=${stageLive()} created=${created.length}`);
     drainTimers();
 
     // ---- U-VITAL-11：护甲全吸收的伤害（服务端连 hp_change 都没有）⇒ 同样没有墨 ----
@@ -30980,9 +30999,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     loadVitalBatch([], []);
     check("U-VITAL-11 护甲全吸收：没有 hp_change 也没有 life_loss_events ⇒ 体力层空、无演出",
       liveCount() === 0 && playCount() === playsBefore11
-        && layer().children.length === 0 && seesNothing(),
+        && layerCanvases().length === 0 && seesNothing(),
       `live=${liveCount()} plays=${playCount() - playsBefore11} `
-        + `children=${layer().children.length}`);
+        + `canvases=${layerCanvases().length}`);
 
     function seesNothing() {
       return layerCanvases().length === 0 && layerHold() === "" && htmlHold() === "";
@@ -31158,10 +31177,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       const gone = runUntil(() => liveCount() === 0, 400);
       const elapsed = shimClock - clockAtStart;
       check(`U-VITAL-14e ${spec.amount} 点：到点摘层、画布摘净、耗时≈total（${elapsed.toFixed(1)} / ${total}）`,
-        gone && layerCanvases().length === 0 && layer().children.length === 0
+        gone && layerCanvases().length === 0 && stageLive() === 0
           && Math.abs(elapsed - total) < 1,
         `gone=${gone} elapsed=${elapsed.toFixed(1)} total=${total} `
-          + `children=${layer().children.length}`);
+          + `stageLive=${stageLive()}`);
       if (spec.tier === 3) {
         const cleared = runUntil(() => htmlHold() === "", 8);
         check("U-VITAL-15b 3+ 档：摘层后 hold 读数清空（<html> / 层 / 判据三处都空）",
@@ -31223,7 +31242,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       foldStarted18 && created.length === 2 && liveCount() === 1 && seen.peak === 1
         && layerCanvases().length === 1,
       `fold=${foldStarted18} creates=${created.length} live=${liveCount()} peak=${seen.peak} `
-        + `children=${layer().children.length}`);
+        + `stageLive=${stageLive()}`);
     drainTimers();
 
     // ---- U-VITAL-19：伤害与回复同批（可能）⇒ 两层各自播、互不取消 ----
@@ -31304,6 +31323,210 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
         && windowShim.SgsHealFX === realHealFx,
       `children=${layer().children.length} live=${liveCount()}`);
   }
+}
+
+/* ============ fx-layer-merge 票 01：伤害 / 体力 / 墨字合并成一张画布（U-FXSTAGE-*）============
+ *
+ * 判据来自票面 §5：三层同时开演时页面上（这三层里）**只有一张** canvas；任一层单独开演也只有
+ * 一张；全部收尾后画布摘掉、三家的 `data-*` 读数仍正确；合成次序按 `FX_STAGE_ORDER`
+ * （伤害 → 体力 → 墨字，= 合并前的 DOM 次序）而不是注册先后；引用计数保证"一层清场不带走
+ * 别家的在播演出"。
+ *
+ * 载荷走**真实产出路径**与真入口：一份 session 视图同时带 `damage_events` / `life_loss_events`
+ * / `skill_events`，三步 `stepPlayback(true)` 把三条事实都触发；画面模块用真的（垫片里
+ * `__sgsNoInkBake` 只跳过墨字烘焙，不影响生命周期）。
+ */
+{
+  const attr = (node, name) => (node ? node.getAttribute(name) : undefined);
+  const canvasesOf = (node) => Array.from(node.children)
+    .filter((child) => String(child.tagName || "").toUpperCase() === "CANVAS");
+  const stage = () => $("t-fx-stage");
+  const stageCanvases = () => canvasesOf(stage());
+  const stageLive = () => Number(attr(stage(), "data-fx-stage-live") || 0);
+  const stagePaint = () => String(attr(stage(), "data-fx-stage-paint") || "");
+  const layerCanvases = (id) => canvasesOf($(id));
+  const layerLive = (id, name) => Number(attr($(id), name) || 0);
+  /** 三家各自一个在播读数（`data-damage-fx-live` / `data-vital-fx-live` / `data-skill-ink`）。 */
+  const counts = () => ({
+    damage: layerLive("t-damage-fx", "data-damage-fx-live"),
+    vital: layerLive("t-vital-fx", "data-vital-fx-live"),
+    ink: layerLive("t-skill-ink", "data-skill-ink"),
+  });
+  const countText = () => {
+    const live = counts();
+    return `live=${live.damage}/${live.vital}/${live.ink}`;
+  };
+  const onlyOneCanvas = () => (
+    stageCanvases().length === 1
+      && layerCanvases("t-damage-fx").length === 0
+      && layerCanvases("t-vital-fx").length === 0
+      && layerCanvases("t-skill-ink").length === 0
+  );
+
+  const seatPlayer = (seat, heroName) => ({
+    seat, hp: 4, hp_max: 4, hand_count: 2, alive: true, equip: [], judge: [],
+    identity: null, hero_name: heroName,
+  });
+  const baseView = (session) => {
+    const out = synthView(null);
+    out.session_id = session;
+    out.heroes = { 0: "guojia", 1: "zhouyu", 2: "diaochan", 3: "zhangfei" };
+    out.snapshot.processing = [];
+    out.snapshot.players = [
+      seatPlayer(0, "郭嘉"), seatPlayer(1, "周瑜"),
+      seatPlayer(2, "貂蝉"), seatPlayer(3, "张飞"),
+    ];
+    return out;
+  };
+  const hpChange = (seq, seat, before, after) => ({
+    kind: "delta", delta_type: "hp_change", seq, frame_id: 3, depth: 1,
+    seat, before, after, amount: after - before,
+  });
+  const damageOf = (seq, target) => ({ seq, source: 0, target, amount: 1, nature: "NORMAL" });
+  const hpLossOf = (seq, seat) => ({ seq, seat, amount: 1 });
+  const skillOf = (seq, seat, name) => ({
+    seq, seat, skill_id: "hero.test.fxstage", name, targets: [],
+  });
+
+  /* 计时器垫片与另外两组同一套：按虚拟时钟取到期时刻、跑完顺手跑一帧 rAF
+   * （共享画布那一帧就在这条回调里画）。 */
+  const runEarliest = () => {
+    for (;;) {
+      const entries = Array.from(timerDue.entries())
+        .sort((left, right) => left[1] - right[1] || left[0] - right[0]);
+      if (!entries.length) return false;
+      const [id, due] = entries[0];
+      if (!pendingTimers.has(id)) {
+        timerDue.delete(id);
+        timerDelays.delete(id);
+        continue;
+      }
+      const fn = pendingTimers.get(id);
+      pendingTimers.delete(id);
+      timerDelays.delete(id);
+      timerDue.delete(id);
+      if (due > shimClock) shimClock = due;
+      if (typeof fn !== "function") return false;
+      fn();
+      runFrame();
+      return true;
+    }
+  };
+  const drainTimers = (limit = 400) => {
+    let steps = 0;
+    while (steps < limit && runEarliest()) steps += 1;
+    return steps;
+  };
+  /** 把墨字推到寿命之外（它没有计时器：靠共享画布的帧推进）。 */
+  const expireInk = () => runFrame(shimClock + 4000);
+
+  let serial = 0;
+  /** 落一份干净会话（真换会话清屏路径），再起一份带三类演出事实的回放。 */
+  const loadFxBatch = (records, events = {}) => {
+    ui.flushPlayback();
+    serial += 1;
+    const session = `u-fxstage-${serial}`;
+    ui.applyViewRaw({
+      ...baseView(session), cursor: 0, log_seq: 0, records: [],
+      damage_events: [], life_loss_events: [], skill_events: [], finished: false,
+    });
+    ui.applyViewRaw({
+      ...baseView(session), cursor: records.length, log_seq: 0,
+      records,
+      damage_events: events.damage || [],
+      life_loss_events: events.lifeLoss || [],
+      skill_events: events.skill || [],
+      finished: false,
+    });
+    return session;
+  };
+  const step = (count = 1) => {
+    for (let index = 0; index < count; index += 1) ui.stepPlayback(true);
+  };
+
+  ui.state.animScale = 0;
+  $("t-self-hero").className = "hero-block";
+
+  // ---- U-FXSTAGE-01：三层同时开演 ⇒ 共享层只有一张 canvas、引用计数 3 ----
+  loadFxBatch(
+    [
+      { kind: "query", seq: 1, query: { actor: 1 } },
+      hpChange(2, 1, 4, 3),
+    ],
+    {
+      damage: [damageOf(2, 1)],
+      lifeLoss: [hpLossOf(2, 1)],
+      skill: [skillOf(2, 1, "反间")],
+    },
+  );
+  step(2);
+  const live01 = counts();
+  check("U-FXSTAGE-01 三层同时开演：共享层只有一张 canvas（三个旧层节点各自没有），引用计数 3",
+    live01.damage === 1 && live01.vital === 1 && live01.ink === 1
+      && onlyOneCanvas() && stageLive() === 3,
+    `${countText()} canvases=${stageCanvases().length} stageLive=${stageLive()}`
+      + ` layers=${layerCanvases("t-damage-fx").length}`
+      + `/${layerCanvases("t-vital-fx").length}/${layerCanvases("t-skill-ink").length}`);
+
+  // ---- U-FXSTAGE-02：合成次序 = 伤害 → 体力 → 墨字（次序表，不是注册先后）----
+  runFrame(shimClock + 16);
+  check("U-FXSTAGE-02 合成次序按 FX_STAGE_ORDER（伤害 → 体力 → 墨字，墨字最后 = 压在最上面）",
+    stagePaint() === "damage,vital,ink"
+      && ui.fxStageOrder().join(",") === "damage,vital,ink",
+    `paint="${stagePaint()}" order=${JSON.stringify(ui.fxStageOrder())}`);
+
+  // ---- U-FXSTAGE-03：全部收尾 ⇒ 画布摘掉、引用计数归零、三层读数各自归零 ----
+  drainTimers();
+  expireInk();
+  const live03 = counts();
+  check("U-FXSTAGE-03 全部收尾：共享画布摘掉、引用计数 0，三家的 data-* 读数各自归零",
+    stageCanvases().length === 0 && stageLive() === 0 && stagePaint() === ""
+      && live03.damage === 0 && live03.vital === 0 && live03.ink === 0,
+    `${countText()} canvases=${stageCanvases().length} stageLive=${stageLive()}`
+      + ` paint="${stagePaint()}"`);
+  drainTimers();
+
+  // ---- U-FXSTAGE-04：任一层单独开演也只有一张 canvas（换体力 / 墨字各一遍）----
+  loadFxBatch([hpChange(3, 1, 4, 3)], { lifeLoss: [hpLossOf(3, 1)] });
+  step();
+  const vitalOnly = counts();
+  const vitalAlone = vitalOnly.vital === 1 && vitalOnly.damage === 0 && vitalOnly.ink === 0
+    && onlyOneCanvas() && stageLive() === 1;
+  drainTimers();
+  loadFxBatch(
+    [{ kind: "query", seq: 4, query: { actor: 2 } }],
+    { skill: [skillOf(4, 2, "武圣")] },
+  );
+  step();
+  const inkOnly = counts();
+  const inkAlone = inkOnly.ink === 1 && inkOnly.damage === 0 && inkOnly.vital === 0
+    && onlyOneCanvas() && stageLive() === 1;
+  expireInk();
+  check("U-FXSTAGE-04 任一层单独开演也只有一张 canvas（体力 / 墨字各一遍）",
+    vitalAlone && inkAlone && stageCanvases().length === 0 && stageLive() === 0,
+    `vitalAlone=${vitalAlone} inkAlone=${inkAlone} canvases=${stageCanvases().length}`);
+
+  // ---- U-FXSTAGE-05：引用计数——伤害层清场不带走还在演的体力层 ----
+  loadFxBatch(
+    [hpChange(5, 1, 4, 3)],
+    { damage: [damageOf(5, 1)], lifeLoss: [hpLossOf(5, 1)] },
+  );
+  step();
+  vm.runInContext("clearDamageFx()", context);
+  const afterClear = counts();
+  const keptCanvas = onlyOneCanvas() && stageLive() === 1;
+  const damageGone = afterClear.damage === 0;
+  const vitalAlive = afterClear.vital === 1;
+  drainTimers();
+  check("U-FXSTAGE-05 `clearDamageFx()` 只撤伤害层：体力还在演时共享画布不许被摘（引用计数）",
+    damageGone && vitalAlive && keptCanvas
+      && stageCanvases().length === 0 && stageLive() === 0,
+    `${countText()} kept=${keptCanvas} after=${stageLive()}`);
+
+  // 收尾：三家一起清（本窗口之后还有别的用例）。
+  vm.runInContext("clearDamageFx(); clearVitalFx(); skillInkFxClear();", context);
+  drainTimers();
+  ui.flushPlayback();
 }
 
 /* ============ 票 07：提示区单一 reset + 可编辑文案模板 ============

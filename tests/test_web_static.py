@@ -2237,7 +2237,8 @@ def test_the_table_hero_blocks_use_the_cropped_portrait_layer() -> None:
 #
 # 机械的四半：
 # 1. **覆盖层**：`index.html` 的 `#t-damage-fx` 铺满牌桌壳、不吃指针、层级夹在飞行层
-#    （18）与弹窗（60）之间；层里那张 canvas 由 `effects.js` 建 / 摘，CSS 只负责铺满。
+#    （18）与弹窗（60）之间；可见 canvas 归共享层 `#t-fx-stage`（fx-layer-merge 票 01），
+#    CSS 只负责铺满。
 # 2. **触发点**：只有 `seq` 游标——`stepPlayback` 里紧挨 `fireSkillEventsThrough(record.seq)`
 #    的下一行；`applyLiveDelta` / `commitView` 里**没有**（硬约束：不许在回放派生里触发）。
 # 3. **排播口径**：相邻错开 120ms、同时在播上限 3 条、只挂 `NORMAL`（spec §演出口径）。
@@ -3235,6 +3236,9 @@ def test_the_sfx_ui_module_is_a_one_way_seam_out_of_the_damage_playback() -> Non
 # ---------------------------------------------------------------------------
 
 # 票面 §3 的"剩余部分" + 票 01 的属性分派 / 着色闪：按 `damage-fx.js` 里的出现次序。
+# fx-layer-merge 票 01 起：`damageFxMountCanvas` / `damageClearCanvas` / `damageRequestFrame` /
+# `damageStopFrame` 退役（可见画布与 rAF 归 `fx-stage.js`），换成"报到 / 销号 / 合成 / 绘制口"
+# 四个函数——次序仍是文件里的真实次序。
 _DAMAGE_FX_FUNCTIONS = (
     "damageFxNatureKind",
     "damageFxFamilyFor",
@@ -3255,7 +3259,8 @@ _DAMAGE_FX_FUNCTIONS = (
     "damageFxPlanFor",
     "damageFxStageFor",
     "damageFxSlot",
-    "damageFxMountCanvas",
+    "damageFxHoldStage",
+    "damageFxDropStage",
     "damageFxMark",
     "damageFxFlashSpec",
     "damageFlashSync",
@@ -3267,10 +3272,9 @@ _DAMAGE_FX_FUNCTIONS = (
     "startDamagePlay",
     "damageDropPlayTimers",
     "finishDamagePlay",
-    "damageClearCanvas",
     "renderDamageFrame",
-    "damageRequestFrame",
-    "damageStopFrame",
+    "damageFxComposite",
+    "damageFxPaint",
     "damageFxLiveOf",
     "damageFxPlaybackHold",
     "damageFxPendingOf",
@@ -3367,6 +3371,118 @@ def test_the_damage_playback_module_is_a_one_way_seam_out_of_the_effects_layer()
     commit = _js_function(session, "commitView")
     assert "clearTransientEffects();" in commit and "clearDamageFx();" in commit, (
         "换局时两个清理都由 commitView 显式调（谁的状态谁收，不再互调）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# fx-layer-merge 票 01：伤害 / 体力 / 技能墨字三张特效层合并成**一张**画布
+#
+# 机械的四半（行为归烟测 `U-FXSTAGE-*`；画面观感归人验收）：
+# 1. **清单**：`fx-stage.js` 在 `session.js` 之前、在三个特效模块之前——三家加载时就要
+#    `fxStageRegister(...)` 登记绘制口；
+# 2. **次序是一张表**：`FX_STAGE_ORDER = ["damage", "vital", "ink"]`（= 合并前的 DOM 次序，
+#    墨字排最后 = 仍压在最上），帧循环**按表走**、不迭代注册表（插入顺序 = 脚本顺序）；
+# 3. **引用计数式挂 / 摘**：`fxStageAcquire` / `fxStageRelease` + 层上两枚读数；
+# 4. **三家不再自己挂可见画布**：伤害 / 体力的可见 canvas 与 rAF 退役（离屏舞台还在），
+#    墨字也不再往 DOM 里 appendChild 画布。
+# ---------------------------------------------------------------------------
+
+_FX_STAGE_JS = STATIC_DIR / "fx-stage.js"
+
+
+def test_fx_stage_owns_one_canvas_and_a_fixed_compositing_order() -> None:
+    """`fx-stage.js`：一张画布、一条 rAF、一张固定的合成次序表、引用计数式挂 / 摘。
+
+    次序**不按注册顺序**：注册发生在各家脚本末尾（清单顺序），而画面次序是产品口径；
+    换成一枚举 `fxStageRegistry` 就会随脚本次序漂。
+    """
+    srcs = _script_srcs()
+    assert "fx-stage.js" in srcs, f"index.html 必须加载 fx-stage.js：{srcs}"
+    assert (STATIC_DIR / "fx-stage.js").is_file(), "static/ 里缺少 fx-stage.js"
+    assert srcs.index("fx-stage.js") < srcs.index("session.js"), (
+        "fx-stage.js 要排在 session.js 之前（票面 §2 的加载口径）"
+    )
+    for module in ("damage-fx.js", "vital-fx.js", "skill-ink-fx.js"):
+        assert srcs.index("fx-stage.js") < srcs.index(module), (
+            f"{module} 加载时就要登记绘制口 ⇒ fx-stage.js 必须排在它之前"
+        )
+
+    text = _FX_STAGE_JS.read_text(encoding="utf-8")
+    assert _LEADING_COMMENT.sub("", text, count=1).startswith('"use strict";'), (
+        "fx-stage.js 的首条语句必须是 \"use strict\";"
+    )
+    body = _strip_js_comments(text)
+    assert not re.search(r"^\s*(?:import|export)\b", text, re.M), "fx-stage.js 是普通脚本"
+    assert not re.search(r"\b(?:fetch|XMLHttpRequest)\s*\(", body), "fx-stage.js 不发请求"
+    assert not re.search(r"\bdocument\.(?:querySelector|getElementById)\b", body), (
+        "fx-stage.js 不自己取 DOM：层用 `$(\"t-fx-stage\")`"
+    )
+    assert re.search(r'^const FX_STAGE_ORDER = \["damage", "vital", "ink"\];$', body, re.M), (
+        "合成次序必须是这一行（= 合并前的 DOM 次序：伤害 → 体力 → 墨字，后画的在上）"
+    )
+    paint = _js_function(body, "fxStagePaint")
+    assert "for (const name of FX_STAGE_ORDER)" in paint, (
+        f"帧循环按次序表走（不按注册顺序）：{paint}"
+    )
+    for wrong in ("fxStageRegistry.values()", "fxStageRegistry.entries()",
+                  "for (const [name, painter]"):
+        assert wrong not in paint, f"不许迭代注册表来决定画面次序（{wrong}）"
+    for name in ("fxStageRegister", "fxStageAcquire", "fxStageRelease", "fxStagePaintNow"):
+        assert re.search(rf"^function {name}\(", body, re.M), f"缺共享画布的口：{name}"
+    assert "data-fx-stage-live" in body and "data-fx-stage-paint" in body, (
+        "共享层要留两枚读数（在演的家族数 / 这一帧的绘制次序）"
+    )
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="t-fx-stage"' in html and 'class="fx-stage-layer"' in html, (
+        "共享层节点在 index.html 里（三个旧层节点保留）"
+    )
+    for node in ('id="t-damage-fx"', 'id="t-vital-fx"', 'id="t-skill-ink"'):
+        assert node in html, f"三个旧层节点必须保留（清场 / 读数按它们找）：{node}"
+
+    # 三家各自登记一次，名字与次序表对得上。
+    for module, name in (("damage-fx.js", "damage"), ("vital-fx.js", "vital"),
+                         ("skill-ink-fx.js", "ink")):
+        source = _strip_js_comments((STATIC_DIR / module).read_text(encoding="utf-8"))
+        assert f'fxStageRegister("{name}"' in source, f"{module} 没把绘制口登记进共享层"
+
+
+def test_the_three_fx_modules_no_longer_mount_a_visible_canvas() -> None:
+    """可见画布只剩共享层那一张：三家自己的 canvas / rAF 生命周期全部退役。
+
+    **离屏舞台不算**（伤害 / 体力按槽建、墨字按场建）：它们不进 DOM，是合成的输入。
+    """
+    damage = _strip_js_comments(_DAMAGE_FX_JS.read_text(encoding="utf-8"))
+    vital = _strip_js_comments(_VITAL_FX_JS.read_text(encoding="utf-8"))
+    ink = _strip_js_comments((STATIC_DIR / "skill-ink-fx.js").read_text(encoding="utf-8"))
+
+    for source, who in ((damage, "damage-fx.js"), (vital, "vital-fx.js")):
+        for dead in ("damageCanvas", "damageFxMountCanvas", "damageClearCanvas",
+                     "damageRequestFrame", "damageStopFrame",
+                     "vitalCanvas", "vitalFxMountCanvas", "vitalClearCanvas",
+                     "vitalRequestFrame", "vitalStopFrame"):
+            assert dead not in source, f"{who} 里不该再有自己那套可见画布生命周期（{dead}）"
+        assert "fxStageAcquire()" in source and "fxStageRelease()" in source, (
+            f"{who} 要按引用计数报进 / 报出共享画布"
+        )
+        assert "fxStagePaintNow()" in source, f"{who} 开演时补一帧（不再自己起 rAF）"
+
+    # 伤害 / 体力的一帧：推进在本文件、合成在共享画布（本文件不许自己 clearRect）。
+    frame = _js_function_with_defaults(damage, "renderDamageFrame")
+    assert "clearRect" not in frame, "伤害帧不再清可见画布（共享层统一清）"
+    assert "damageFxComposite" in damage and "vitalFxComposite" in vital, (
+        "合成那一段单独成函数（共享画布的绘制口 = 推进 + 合成）"
+    )
+
+    # 墨字：不再建可见 canvas / 不再写 style.opacity / 不再 appendChild 画布。
+    assert '"skill-ink-canvas"' not in ink and "skill-ink-canvas" not in ink, (
+        "墨字不再往 DOM 里挂按块的 canvas（改成离屏舞台 + 合成）"
+    )
+    assert "appendChild" not in ink, "墨字不再往层里挂节点"
+    assert "style.opacity" not in ink, (
+        "不透明度改成合成时的 globalAlpha（层上 `data-skill-ink-alpha` 才是读数）"
+    )
+    assert "data-skill-ink-names" in ink and "data-skill-ink-alpha" in ink, (
+        "没有每场的 canvas 之后，名字 / 不透明度读数挪到层上"
     )
 
 
@@ -13245,7 +13361,8 @@ _CLICK_THROUGH_SELECTORS = (
     ".target-lines",
     ".ink-bg",
     ".skill-ink-layer",
-    ".skill-ink-layer canvas",
+    ".fx-stage-layer",
+    ".fx-stage-layer canvas",
     ".anim-layer",
     ".anim-flight",
     ".anim-phase-layer",
@@ -13265,6 +13382,7 @@ _BELOW_MODAL = (
     ".target-lines",
     ".anim-layer",
     ".anim-phase-layer",
+    ".fx-stage-layer",
     ".damage-fx-layer",
     ".chain-fx-layer",
     ".death-fx-layer",

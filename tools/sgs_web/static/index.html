@@ -446,13 +446,24 @@
          铺满牌桌壳、不吃指针，z 在飞行层（18）之上、弹窗（60）之下。层里**只有一张**
          canvas——跨演出复用、播完清空摘掉；素材库舞台的宣纸底与样例武将牌在牌桌档
          （`bare: true`）一概不画，牌桌全程透得出来；两张武将块的矩形由 `damage-fx.js`
-         量出来换算成舞台坐标，交给 `SgsDamageFX.create(canvas, {stage, bare: true})`。 -->
+         量出来换算成舞台坐标，交给 `SgsDamageFX.create(canvas, {stage, bare: true})`。
+         **fx-layer-merge 票 01 起**：可见 canvas 挪进共享层 `#t-fx-stage`（下一行），本节点
+         只留读数 `data-damage-fx*` 与"换局清场按它找节点"这一半（节点本身不再挂 canvas）。 -->
     <div id="t-damage-fx" class="damage-fx-layer" aria-hidden="true"></div>
+    <!-- 特效共享画布层（fx-layer-merge 票 01）：伤害 / 体力 / 技能墨字三层的**唯一**可见
+         canvas 住这里，`fx-stage.js` 用一条 rAF 驱动、引用计数式地挂 / 摘（三层都空才摘）。
+         位置 = **伤害层原来的位置**（z19、DOM 在 `#t-vital-fx` 之前）：合并前伤害 / 体力在
+         铁索 / 阵亡两层**之下**，把共享层放在这里这三条关系不变（唯一的变化是墨字也一并
+         落到铁索 / 阵亡之下——一张画布换不回两层只夹在中间）。三层之间的先后住
+         `fx-stage.js:FX_STAGE_ORDER`（伤害 → 体力 → 墨字，= 合并前的 DOM 次序）。 -->
+    <div id="t-fx-stage" class="fx-stage-layer" aria-hidden="true"></div>
     <!-- 体力演出层（vital-fx 票 02）：失去体力 / 回复体力的一块**透明**画布，铺满牌桌壳、
          不吃指针，z 与伤害层同档（19）、DOM 排在它之后 ⇒ 画在伤害层之上；`.fx-flash`（20）
          与卡牌预览（55）都不动。层里**只有一张**可见 canvas（跨演出复用、闲置摘掉），
          离屏舞台按槽复用、数量随在播数增长。**没有整屏闪**：这两套演出既不挂 `filter`，
-         也不碰 `.fx-flash`。排播住 `vital-fx.js`（紧挨 `damage-fx.js` 的下一份脚本）。 -->
+         也不碰 `.fx-flash`。排播住 `vital-fx.js`（紧挨 `damage-fx.js` 的下一份脚本）。
+         **fx-layer-merge 票 01 起**：可见 canvas 挪进共享层 `#t-fx-stage`，本节点只留读数
+         `data-vital-fx*`（节点不再挂 canvas）。 -->
     <div id="t-vital-fx" class="vital-fx-layer" aria-hidden="true"></div>
     <!-- 铁索连环演出层（chain-death-voices 票 01）：入链 / 解锁两条演进各挂**一张**按武将块
          大小的 canvas（位置 = 武将块 + 两侧 `STATIC.overL/overR` 余量），演完摘掉。与伤害层
@@ -469,7 +480,10 @@
          墨画在发动者牌心（`.hero-block` 自己 `overflow: hidden`，且每次 renderTable 会被
          整个换掉 ⇒ 墨必须住独立层，借它的矩形定位）。
          层级 z19、DOM 排在 `#t-death-fx` 之后 ⇒ 压在伤害数字 / 铁索 / 阵亡蒙灰之上：
-         技能名本身是信息，置顶才读得懂"谁发动了什么"（用户 2026-11-13 裁定 Q13A）。 -->
+         技能名本身是信息，置顶才读得懂"谁发动了什么"（用户 2026-11-13 裁定 Q13A）。
+         **fx-layer-merge 票 01 起**：每场的 canvas 变成**离屏舞台**（不进 DOM），墨字按它
+         自己的 `box` 合成进共享画布 `#t-fx-stage`（合成次序里排最后 = 仍压在最上面）；
+         本节点只留读数 `data-skill-ink*`。 -->
     <div id="t-skill-ink" class="skill-ink-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
@@ -1202,6 +1216,11 @@
      整备面的类别 / 价格显示口（`SCRIPT_ITEM_KIND_LABELS` / `scriptPriceText`），不抄第二份。
      浮层节点 `#skilltip` 是静态的（所有 `<main>` 之外），宿主只带 `data-skill` 属性。 -->
 <script src="skill-tip.js"></script>
+<!-- 特效共享画布（fx-layer-merge 票 01）：伤害 / 体力 / 技能墨字三层共用的**一张** canvas +
+  **一条** rAF 循环。排在 `session.js` 之前、三个特效模块（`damage-fx.js` / `vital-fx.js` /
+  `skill-ink-fx.js`）之前——它们加载时各自 `fxStageRegister(...)` 登记绘制口。它只依赖
+  `core.js` 的 `$`（本文件里不借 `rectOf` / `stageNow`，量矩形用 `getBoundingClientRect`）。 -->
+<script src="fx-stage.js"></script>
 <script src="session.js"></script>
 <script src="candidates.js"></script>
 <script src="card-view.js"></script>

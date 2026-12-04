@@ -15,6 +15,10 @@
  *   rectOf / heroBlockFor / descendantWithClass   → effects.js（读真实布局，非纯函数）
  *   stageNow                                      → session.js（唯一的时钟读口）
  *   $                                             → core.js（层节点 `#t-vital-fx`）
+ *   fxStageAcquire / fxStageRelease / fxStagePaintNow / fxStageRegister
+ *                                                 → fx-stage.js（合并后的**共享画布**；
+ *                                                   票 `fx-layer-merge` 01 起可见 canvas
+ *                                                   与 rAF 都归它，本层只报"我在演"）
  *
  * 调用方（都排在它之后加载，故函数名在调用时才解析）：
  *
@@ -209,15 +213,16 @@ const vitalPlays = [];
 /** 累计开演次数（只增；写在层的 `data-vital-fx-plays` 上，实机 / 烟测都读得懂）。 */
 let vitalStartedCount = 0;
 
-/** 层里那**一张**可见 canvas（跨演出复用；闲置时摘掉，于是层是空的）。 */
-let vitalCanvas = null;
+/** 体力层在共享画布上**占着位**吗（fx-layer-merge 票 01）。合并前这里是"层里那一张可见
+ *  canvas"（`vitalCanvas`）：开演时挂、收尾时摘；现在画布只有一张、挂在 `#t-fx-stage` 上，
+ *  挂不挂由 `fx-stage.js` 的引用计数决定，本层只报"我在演"（幂等）。 */
+let vitalStageHeld = false;
 
 /** 舞台离屏画布池：一张离屏舞台对应一个在播槽位（槽号取最小空闲槽），池长随在播数
  *  **自然增长**（上限 = 两族 cap 之和，1~8 × 2）。按需建一次、跨演出复用。 */
 const vitalStagePool = [];
 
 let vitalStaggerTimer = null;
-let vitalFrame = null;
 let vitalNextStartAt = 0;
 /** 闸门重入守卫：同座位折叠 / 版式作废都会在开演路径里回调 `pumpVitalQueue`，重入会让
  *  "正在起的这一条"和"队列里下一条"同时开演。 */
@@ -370,36 +375,19 @@ function vitalFxSlot() {
   return slot;
 }
 
-/** 覆盖层那张唯一的 canvas：按层的大小定尺寸，**复用同一个节点**。 */
-function vitalFxMountCanvas(layer) {
-  if (!vitalCanvas) vitalCanvas = document.createElement("canvas");
-  if (vitalCanvas.className !== "vital-fx-canvas") vitalCanvas.className = "vital-fx-canvas";
-  const rect = rectOf(layer);
-  const width = Math.max(1, Math.round(Number(rect.width) || 0));
-  const height = Math.max(1, Math.round(Number(rect.height) || 0));
-  const dpr = vitalFxDpr();
-  const deviceW = Math.round(width * dpr);
-  const deviceH = Math.round(height * dpr);
-  // 改尺寸会清空画布，故只在真的变了的时候写。
-  if (vitalCanvas.width !== deviceW || vitalCanvas.height !== deviceH) {
-    vitalCanvas.width = deviceW;
-    vitalCanvas.height = deviceH;
-  }
-  if (vitalCanvas.parentNode !== layer) layer.appendChild(vitalCanvas);
-  return vitalCanvas;
+/** 体力层**报个到**：开演时引用计数 +1（幂等；`typeof` 守卫与 `registerPlaybackHold` 同口径，
+ *  只加载本文件的探针里没有 `fx-stage.js`，退回"没有可见画布"的降级）。 */
+function vitalFxHoldStage() {
+  if (vitalStageHeld) return;
+  vitalStageHeld = true;
+  if (typeof fxStageAcquire === "function") fxStageAcquire();
 }
 
-/** 清可见画布并把它摘下来：层因此回到"空"（下一段演出重新挂回去，节点仍复用同一个）。 */
-function vitalClearCanvas() {
-  const canvas = vitalCanvas;
-  if (canvas && typeof canvas.getContext === "function") {
-    const ctx = canvas.getContext("2d");
-    if (ctx && ctx.clearRect) {
-      if (ctx.setTransform) ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-  }
-  if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
+/** 体力层**销号**：引用计数 -1（幂等）。归零时由 `fx-stage.js` 清画布、摘节点、停循环。 */
+function vitalFxDropStage() {
+  if (!vitalStageHeld) return;
+  vitalStageHeld = false;
+  if (typeof fxStageRelease === "function") fxStageRelease();
 }
 
 /** 层上的可读状态：`data-vital-fx-live` = 正在播几条、`data-vital-fx-plays` = 累计几次、
@@ -426,16 +414,14 @@ function vitalFxDropPlayTimers(play) {
   play.timer = null;
 }
 
-/** 一段演出到点：从在播表里摘掉，最后一帧合成完之后清画布、摘 canvas（不留残影）。 */
+/** 一段演出到点：从在播表里摘掉；本层空了就**销号**（共享画布全空才摘，票 01）。 */
 function finishVitalPlay(play) {
   const at = vitalPlays.indexOf(play);
   if (at >= 0) vitalPlays.splice(at, 1);
   vitalSfxStop(play);
   vitalFxDropPlayTimers(play);
-  if (!vitalPlays.length) {
-    vitalStopFrame();
-    vitalClearCanvas();
-  }
+  // 本层空了就销号；别的家族还在演时，引用计数不会让画布被摘掉。
+  if (!vitalPlays.length) vitalFxDropStage();
   vitalFxMark(vitalFxLayer());
   // 重演出串行的**交接点**：上一条彻底结束（摘层）后紧接着开队列里的下一条。
   pumpVitalQueue();
@@ -469,7 +455,8 @@ function startVitalPlay(event) {
   while (vitalStagePool.length <= slot) vitalStagePool.push(document.createElement("canvas"));
   const stageCanvas = vitalStagePool[slot];
   if (!stageCanvas || typeof stageCanvas.getContext !== "function") return null;
-  vitalFxMountCanvas(layer);
+  // 共享画布报到（fx-layer-merge 票 01）：三层谁在演谁占位，全空才摘画布。
+  vitalFxHoldStage();
   const view = vitalFxView(rectOf(layer));
   const fx = api.create(stageCanvas, {
     variant: plan.variant,
@@ -512,17 +499,19 @@ function startVitalPlay(event) {
   vitalSfxStart(play);
   play.timer = window.setTimeout(() => finishVitalPlay(play), play.duration);
   vitalFxMark(layer, play);
-  renderVitalFrame(stageNow());
-  vitalRequestFrame();
+  // 第一帧同步画（合并前这里是 `renderVitalFrame(stageNow())` 那一拍）；循环已由
+  // `vitalFxHoldStage` 起好，这一帧只把刚进在播表的这条补上。
+  if (typeof fxStagePaintNow === "function") fxStagePaintNow();
   return play;
 }
 
-/** 一帧：每条在播的演出画进自己的离屏舞台，再合成到层里**唯一**那张 canvas 上。 */
+/** 一帧的**推进**：每条在播的演出画进自己的离屏舞台，同一个 `seconds` 喂给音效。
+ *
+ * 合成到可见画布那一半在 :func:`vitalFxComposite`：共享画布归 `fx-stage.js` 统一清屏
+ * （三层合并后只有一张，谁都不许自己 `clearRect`，见票 `fx-layer-merge` 01）。
+ */
 function renderVitalFrame(now = stageNow()) {
   if (!vitalPlays.length) return;
-  const layer = vitalFxLayer();
-  const canvas = vitalCanvas;
-  if (!layer || !canvas) return;
   for (const play of vitalPlays) {
     // 演出自己的时钟：画面与声音**同吃这一个 `seconds`**。
     const seconds = Math.min(
@@ -532,37 +521,21 @@ function renderVitalFrame(now = stageNow()) {
     if (play.fx && typeof play.fx.draw === "function") play.fx.draw(seconds);
     vitalSfxTick(play, seconds);
   }
-  const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-  if (!ctx) return;
-  const view = vitalFxView(rectOf(layer));
-  const dpr = vitalFxDpr();
-  if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, view.width, view.height);
+}
+
+/** 把每条在播演出的离屏舞台贴到**共享画布**上（1:1：同尺寸、同 dpr）。 */
+function vitalFxComposite(ctx, view) {
   for (const play of vitalPlays) {
     if (!play.canvas) continue;
-    // 1:1（离屏舞台与可见画布同尺寸、同 dpr）。
     ctx.drawImage(play.canvas, 0, 0, view.width, view.height);
   }
 }
 
-function vitalRequestFrame() {
-  if (vitalFrame !== null) return;
-  const raf = window.requestAnimationFrame;
-  if (typeof raf !== "function") return;
-  vitalFrame = raf(() => {
-    vitalFrame = null;
-    renderVitalFrame();
-    if (vitalPlays.length) vitalRequestFrame();
-  });
-}
-
-/* 注：30fps 门试过、**撤回**——与伤害层同一条理由（画面与音效共用一个 `t` 逐帧喂，
- * 跳帧会让声画脱钩，`U-SFX-03a/d` 钉着这条契约）。纹理那一半已降（dpr 1.5 → 1.25）。 */
-
-function vitalStopFrame() {
-  if (vitalFrame === null) return;
-  if (window.cancelAnimationFrame) window.cancelAnimationFrame(vitalFrame);
-  vitalFrame = null;
+/** `fx-stage.js` 登记表里的绘制口（fx-layer-merge 票 01）：一帧 = 推进 + 合成。 */
+function vitalFxPaint(ctx, view) {
+  if (!vitalPlays.length) return;
+  renderVitalFrame();
+  vitalFxComposite(ctx, view);
 }
 
 /** 该家族**正在播**几条（闸门只认这一个计数）。 */
@@ -741,8 +714,8 @@ function clearVitalFx() {
   vitalSfxStopAll();
   vitalQueue = [];
   for (const play of vitalPlays.splice(0, vitalPlays.length)) vitalFxDropPlayTimers(play);
-  vitalStopFrame();
-  vitalClearCanvas();
+  // 共享画布销号（票 01）：本层清空了；别的家族还在演的话画布不会被摘掉。
+  vitalFxDropStage();
   vitalNextStartAt = 0;
   vitalFxMark(vitalFxLayer());
 }
@@ -775,6 +748,21 @@ function vitalFxHoldReason(family) {
   const spec = vitalFxFamilyFor(family);
   if (!spec) return "";
   return `${String(family).toLowerCase()}:${spec.holdsAt}`;
+}
+
+/* -------------------------------------------------- 共享画布登记（fx-layer-merge 票 01） */
+
+/* 把本层的绘制口登记进 `fx-stage.js`（共享画布 + 唯一一条 rAF）。
+ *
+ * 登记是**加载时**的一次动作（判据读的是调用时的 `vitalPlays`）；次序由
+ * `fx-stage.js:FX_STAGE_ORDER` 决定（伤害 → 体力 → 墨字），不是这里登记的先后。
+ * `typeof` 守卫与 `registerPlaybackHold` 同一口径：只加载本文件的探针里没有共享层，
+ * 这时退回"没有可见画布"的降级（排播 / 读数照旧）。 */
+if (typeof fxStageRegister === "function") {
+  fxStageRegister("vital", {
+    paint: vitalFxPaint,
+    active: () => vitalPlays.length > 0,
+  });
 }
 
 /* 把判据登记进排播侧的暂停表（`registerPlaybackHold` 住 `session.js`）。

@@ -1695,6 +1695,9 @@
  *
  * 技能墨字层原来挂着 `mix-blend-mode: multiply`（style.css 的 `.skill-ink-layer`）：
  * 乘算会把纸色外晕一起乘进深色底，提不亮；这一层仍改成 normal。
+ * **fx-layer-merge 票 01 起**：墨字画在共享画布 `#t-fx-stage`（`.fx-stage-layer`，混合模式
+ * 就是 normal）上，本节点里已经没有 canvas 了；这条覆盖保留为"表内乘算口径"的记录，并继续
+ * 兜住旧节点（万一有脚本把内容挂回去）。
  * ========================================================================== */
 
 #table-shell .skill-ink-layer { mix-blend-mode: normal; }

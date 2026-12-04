@@ -10,6 +10,10 @@
  *
  *   rectOf / heroBlockFor / descendantWithClass   → effects.js（渲染层的小工具，非纯函数）
  *   stageNow                                      → session.js（唯一的时钟读口）
+ *   fxStageAcquire / fxStageRelease / fxStagePaintNow / fxStageRegister
+ *                                                 → fx-stage.js（fx-layer-merge 票 01：合并后的
+ *                                                   **共享画布**——可见 canvas 与 rAF 都归它，
+ *                                                   本文件只报"我在演"+ 交合成口）
  *
  * 票 07 又往 `session.js` 登记了一条只读判据（文件末尾的 `registerPlaybackHold("damage", …)`）：
  * 3 / 4 档在播时排播侧据此冻住记录流。那是**同一个方向**（本文件调排播侧的口），排播侧仍然
@@ -224,8 +228,13 @@ let damageQueue = [];
 /** 正在播的演出：`[{seq, variant, amount, fx, canvas, slot, plan, startedAt, duration, timer}]`。 */
 const damagePlays = [];
 
-/** 层里那**一张**可见 canvas（跨演出复用；闲置时摘掉，于是层是空的）。 */
-let damageCanvas = null;
+/** 伤害层在共享画布上**占着位**吗（fx-layer-merge 票 01）。
+ *
+ * 合并前这里是"层里那一张可见 canvas"（`damageCanvas`）：开演时挂、收尾时摘。
+ * 现在可见画布只有一张、住在 `#t-fx-stage`，由 `fx-stage.js` 的引用计数决定挂 / 摘；
+ * 伤害层只报"我在演"，**幂等**（`pumpDamageQueue` 可能在收尾的同一拍就开下一条）。
+ */
+let damageStageHeld = false;
 
 /** 舞台离屏画布池：一张离屏舞台对应一个在播槽位（槽号取最小空闲槽），池长随在播数
  *  **自然增长**——票 02 起不再假定"最多 3 张"（三族 cap 之和才是上限，1~8 × 3）。
@@ -245,7 +254,6 @@ const damageFlashPlays = new Set();
 let damageFlashNode = null;
 
 let damageStaggerTimer = null;
-let damageFrame = null;
 let damageNextStartAt = 0;
 /** 累计开演次数（只增；写在层的 `data-damage-fx-plays` 上，实机 / 烟测都读得懂）。 */
 let damageStartedCount = 0;
@@ -448,23 +456,24 @@ function damageFxSlot() {
   return slot;
 }
 
-/** 覆盖层那张唯一的 canvas：按层的大小定尺寸，**复用同一个节点**（票 05 §2）。 */
-function damageFxMountCanvas(layer) {
-  if (!damageCanvas) damageCanvas = document.createElement("canvas");
-  if (damageCanvas.className !== "damage-fx-canvas") damageCanvas.className = "damage-fx-canvas";
-  const rect = rectOf(layer);
-  const width = Math.max(1, Math.round(Number(rect.width) || 0));
-  const height = Math.max(1, Math.round(Number(rect.height) || 0));
-  const dpr = damageFxDpr();
-  const deviceW = Math.round(width * dpr);
-  const deviceH = Math.round(height * dpr);
-  // 改尺寸会清空画布，故只在真的变了的时候写（每帧写一次 = 每帧一次全屏清 + 重排）。
-  if (damageCanvas.width !== deviceW || damageCanvas.height !== deviceH) {
-    damageCanvas.width = deviceW;
-    damageCanvas.height = deviceH;
-  }
-  if (damageCanvas.parentNode !== layer) layer.appendChild(damageCanvas);
-  return damageCanvas;
+/** 伤害层**报个到**：开演时引用计数 +1（幂等）。
+ *
+ * 合并前这一步是"把 canvas 挂进 `#t-damage-fx`"（票 05 §2：一个层里复用一张 canvas）；
+ * 现在画布只有一张、挂不挂由 `fx-layer-merge` 票 01 的引用计数决定。
+ * `typeof` 守卫与 `stageNow` / `registerPlaybackHold` 同一口径：只加载本文件的探针里没有
+ * `fx-stage.js`，这时退回"没有可见画布"的降级（排播 / 读数照旧）。
+ */
+function damageFxHoldStage() {
+  if (damageStageHeld) return;
+  damageStageHeld = true;
+  if (typeof fxStageAcquire === "function") fxStageAcquire();
+}
+
+/** 伤害层**销号**：引用计数 -1（幂等）。归零时由 `fx-stage.js` 清画布、摘节点、停循环。 */
+function damageFxDropStage() {
+  if (!damageStageHeld) return;
+  damageStageHeld = false;
+  if (typeof fxStageRelease === "function") fxStageRelease();
 }
 
 /** 层上的可读状态：`data-damage-fx-live` = 正在播几条、`data-damage-fx-plays` = 累计几次、
@@ -619,7 +628,8 @@ function startDamagePlay(event) {
   while (damageStagePool.length <= slot) damageStagePool.push(document.createElement("canvas"));
   const stageCanvas = damageStagePool[slot];
   if (!stageCanvas || typeof stageCanvas.getContext !== "function") return null;
-  damageFxMountCanvas(layer);
+  // 共享画布报到（fx-layer-merge 票 01）：三层谁在演谁占位，全空才摘画布。
+  damageFxHoldStage();
   const view = damageFxView(rectOf(layer));
   const fx = api.create(stageCanvas, {
     variant: plan.variant,
@@ -701,8 +711,9 @@ function startDamagePlay(event) {
     }, screenMs + strobeMs);
   }
   damageFxMark(layer);
-  renderDamageFrame(stageNow());
-  damageRequestFrame();
+  // 第一帧同步画（合并前这里是 `renderDamageFrame(stageNow())` 那一拍）；循环已经由
+  // `damageFxHoldStage` 起好，这一帧只把刚进在播表的这条补上。
+  if (typeof fxStagePaintNow === "function") fxStagePaintNow();
   return play;
 }
 
@@ -723,7 +734,7 @@ function damageDropPlayTimers(play) {
   }
 }
 
-/** 一段演出到点：从在播表里摘掉，最后一帧合成完之后清画布、摘 canvas（不留残影）。 */
+/** 一段演出到点：从在播表里摘掉，最后一帧合成完之后**销号**（共享画布全空才摘，票 01）。 */
 function finishDamagePlay(play) {
   const at = damagePlays.indexOf(play);
   if (at >= 0) damagePlays.splice(at, 1);
@@ -733,38 +744,20 @@ function finishDamagePlay(play) {
   damageDropPlayTimers(play);
   damageGrayscalePop(play);
   damageFlashPop(play);
-  if (!damagePlays.length) {
-    damageStopFrame();
-    damageClearCanvas();
-  }
+  // 本层空了就销号：别的家族还在演的话，`fx-stage.js` 的引用计数不会让画布被摘掉。
+  if (!damagePlays.length) damageFxDropStage();
   damageFxMark(damageFxLayer());
   // 票 08：重演出串行的**交接点**——上一条彻底结束（摘层）后紧接着开队列里的下一条。
   pumpDamageQueue();
 }
 
-/** 清可见画布并把它摘下来：层因此回到"空"（下一段演出重新挂回去，节点仍复用同一个）。 */
-function damageClearCanvas() {
-  const canvas = damageCanvas;
-  if (canvas && typeof canvas.getContext === "function") {
-    const ctx = canvas.getContext("2d");
-    if (ctx && ctx.clearRect) {
-      if (ctx.setTransform) ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-  }
-  if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
-}
-
-/** 一帧：每条在播的演出画进自己的离屏舞台，再合成到层里**唯一**那张 canvas 上。
+/** 一帧的**推进**：每条在播的演出画进自己的离屏舞台，并把同一个 `seconds` 喂给音效。
  *
- * 合成而不是共用一张可见画布，是因为 `fx.draw(t)` 每帧整屏清一次——多条同时在播时
- * 只能各画各的，最后一起贴上来（票 05 §4 的"同时在播上限"，票 02 起按属性读）。
+ * 合成到可见画布那一半在 :func:`damageFxComposite`：共享画布归 `fx-stage.js` 统一清屏
+ * （三层合并后只有一张，谁都不许自己 `clearRect`，见票 `fx-layer-merge` 01）。
  */
 function renderDamageFrame(now = stageNow()) {
   if (!damagePlays.length) return;
-  const layer = damageFxLayer();
-  const canvas = damageCanvas;
-  if (!layer || !canvas) return;
   for (const play of damagePlays) {
     // 演出自己的时钟（票 06）：画面与声音**同吃这一个 `seconds`**——不另起墙钟，
     // 于是快进 / 掉帧 / 暂停时两边一起走，不会漂。
@@ -775,39 +768,26 @@ function renderDamageFrame(now = stageNow()) {
     if (play.fx && typeof play.fx.draw === "function") play.fx.draw(seconds);
     damageSfxTick(play, seconds);
   }
-  const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-  if (!ctx) return;
-  const view = damageFxView(rectOf(layer));
-  const dpr = damageFxDpr();
-  if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, view.width, view.height);
+}
+
+/** 把每条在播演出的离屏舞台贴到**共享画布**上。
+ *
+ * 合成而不是共用一张可见画布，是因为 `fx.draw(t)` 每帧整屏清一次——多条同时在播时
+ * 只能各画各的，最后一起贴上来（票 05 §4 的"同时在播上限"，票 02 起按属性读）。
+ * 1:1（离屏舞台与可见画布同尺寸、同 dpr）：没有整块降采样。
+ */
+function damageFxComposite(ctx, view) {
   for (const play of damagePlays) {
     if (!play.canvas) continue;
-    // 1:1（离屏舞台与可见画布同尺寸、同 dpr）：不再有整块降采样。
     ctx.drawImage(play.canvas, 0, 0, view.width, view.height);
   }
 }
 
-function damageRequestFrame() {
-  if (damageFrame !== null) return;
-  const raf = window.requestAnimationFrame;
-  if (typeof raf !== "function") return;
-  damageFrame = raf(() => {
-    damageFrame = null;
-    renderDamageFrame();
-    if (damagePlays.length) damageRequestFrame();
-  });
-}
-
-/* 注：试过在这里加 30fps 门（用户 2026-12-04 第四轮"把帧率降低试试"），**撤回**——
- * 演出的音效是与画面同一个 `t` 逐帧喂的（`U-SFX-03a` / `U-SFX-03d` 两条契约断言：
- * tick 的 t 与 draw 的 t 必须逐个相等）。跳帧会让画与声脱钩，只能整条一起降，
- * 那就不是"降帧率"而是"改演出"了。**纹理那一半已降**（dpr 1.5 → 1.25，见上）。 */
-
-function damageStopFrame() {
-  if (damageFrame === null) return;
-  if (window.cancelAnimationFrame) window.cancelAnimationFrame(damageFrame);
-  damageFrame = null;
+/** `fx-stage.js` 登记表里的绘制口（fx-layer-merge 票 01）：一帧 = 推进 + 合成。 */
+function damageFxPaint(ctx, view) {
+  if (!damagePlays.length) return;
+  renderDamageFrame();
+  damageFxComposite(ctx, view);
 }
 
 /** 该属性**正在播**几条（票 02 §3 的计数口径）。
@@ -997,8 +977,8 @@ function clearDamageFx() {
     // 计时器留在队列里，之后没人 pop。
     damageDropPlayTimers(play);
   }
-  damageStopFrame();
-  damageClearCanvas();
+  // 共享画布销号（票 01）：本层清空了；别的家族还在演的话画布不会被摘掉。
+  damageFxDropStage();
   damageNextStartAt = 0;
   // 换局 / 版式作废：屏闪窗口一并撤掉（牌桌不能留在黑白 / 冷白里）。
   damageGrayPlays.clear();
@@ -1006,6 +986,21 @@ function clearDamageFx() {
   damageFlashPlays.clear();
   damageFlashSync();
   damageFxMark(damageFxLayer());
+}
+
+/* -------------------------------------------------- 共享画布登记（fx-layer-merge 票 01） */
+
+/* 把本层的绘制口登记进 `fx-stage.js`（共享画布 + 唯一一条 rAF）。
+ *
+ * 登记是**加载时**的一次动作（判据读的是调用时的 `damagePlays`）；次序由
+ * `fx-stage.js:FX_STAGE_ORDER` 决定（伤害 → 体力 → 墨字），不是这里登记的先后。
+ * `typeof` 守卫与 `registerPlaybackHold` 同一口径：只加载本文件的探针里没有共享层，
+ * 这时退回"没有可见画布"的降级（排播 / 读数照旧）。 */
+if (typeof fxStageRegister === "function") {
+  fxStageRegister("damage", {
+    paint: damageFxPaint,
+    active: () => damagePlays.length > 0,
+  });
 }
 
 /* -------------------------------------------------- 票 07：登记"演出期间暂停回放" */
