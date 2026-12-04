@@ -42,9 +42,12 @@ Python 字面量；把输出整体替换 :data:`UNADAPTED` / :data:`ADAPTED` 即
    本扫描认不出，会算未适配。
 3. 同一函数里两处发问若把结果绑到**同一个名字**（重赋值），后一处之后的那条
    ``host.cancelled`` 会让前一处也被算成已适配——今天没有这种形状。
-4. 只查"读没读"，不查"读对了没有"：读到哨兵后仍落进"发动 / 摸两张"分支的，本闸看不见
+4. **读取点按函数域配对**（票 08）：``host.cancelled(...)`` 只对**同一条函数**里的发问算
+   适配；同名变量在别的函数里被读，不把上方站点"修好"。嵌套函数的读取算给嵌套那一层
+   （与"同一条函数"逐字一致），故外层函数的站点不会被内层 helper 的读取适配。
+5. 只查"读没读"，不查"读对了没有"：读到哨兵后仍落进"发动 / 摸两张"分支的，本闸看不见
    （那由各站点的行为断言兜住）。
-5. 不扫 ``src/sgs/engine/game.py``（询问助手自己的实现，哨兵在那里定义）与 web / AI 层。
+6. 不扫 ``src/sgs/engine/game.py``（询问助手自己的实现，哨兵在那里定义）与 web / AI 层。
 """
 
 from __future__ import annotations
@@ -89,6 +92,9 @@ Site = tuple[str, str]
 # 生成方式：`.venv/bin/python tests/test_cancelled_reads.py`。
 # 只能缩小：函数里补上 `host.cancelled(...)` 之后，把该行删掉或把条数调小；本闸会检查
 # "源码里已经不变红、基线还记着"（stale）并判红。
+# 唯一一次**扩大**是 2026-12-04（dead-actor-in-flight 票 08）：判据从"模块级同名"改成
+# "函数域配对"之后，21 个函数 / 31 处旧站点重新被看见（65 → 87 个函数、79 → 110 处）。
+# 那些站点本来就没有 `host.cancelled(...)`，不是新增欠账；这次变更是**登记**，不是"修"。
 # ---------------------------------------------------------------------------
 
 UNADAPTED: tuple[tuple[str, str, int], ...] = (
@@ -98,14 +104,33 @@ UNADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/engine/steps.py", "_rejudge_window", 1),
     ("src/sgs/engine/steps.py", "near_death_ask", 1),
     ("src/sgs/engine/steps.py", "rank_compare_pick", 1),
+    ("src/sgs/skills/active.py", "_ask_multi_target_seats", 1),
     ("src/sgs/skills/active.py", "_dimeng_effect", 1),
+    ("src/sgs/skills/active.py", "_fenming_effect", 1),
+    ("src/sgs/skills/active.py", "_gongxin_effect", 2),
+    ("src/sgs/skills/active.py", "_guohuo_ask_seat", 1),
+    ("src/sgs/skills/active.py", "_guohuo_doubt_round", 1),
     ("src/sgs/skills/active.py", "_guolun_effect", 1),
+    ("src/sgs/skills/active.py", "_hui_shi_effect", 2),
+    ("src/sgs/skills/active.py", "_huishi_effect", 3),
+    ("src/sgs/skills/active.py", "_jianyan_effect", 1),
+    ("src/sgs/skills/active.py", "_jie_fanjian_effect", 1),
+    ("src/sgs/skills/active.py", "_jie_rende_effect", 2),
     ("src/sgs/skills/active.py", "_jieyue_damage_branch", 1),
     ("src/sgs/skills/active.py", "_jieyue_effect", 1),
     ("src/sgs/skills/active.py", "_jieyue_mark_branch", 1),
+    ("src/sgs/skills/active.py", "_pick_window_source_card", 1),
     ("src/sgs/skills/active.py", "_poxi_effect", 1),
+    ("src/sgs/skills/active.py", "_qiangxi_effect", 2),
+    ("src/sgs/skills/active.py", "_qianxun_ask_seat", 1),
+    ("src/sgs/skills/active.py", "_qianxun_pick_name", 1),
     ("src/sgs/skills/active.py", "_quhu_effect", 1),
+    ("src/sgs/skills/active.py", "_shejian_ask_seat", 1),
     ("src/sgs/skills/active.py", "_shejian_pick_card", 1),
+    ("src/sgs/skills/active.py", "_wuyi_fix_hand", 1),
+    ("src/sgs/skills/active.py", "_yanjie_effect", 2),
+    ("src/sgs/skills/active.py", "_yijue_effect", 1),
+    ("src/sgs/skills/active.py", "_zuoxing_effect", 3),
     ("src/sgs/skills/active.py", "guohuo_provider", 1),
     ("src/sgs/skills/awakening.py", "_qinxue_effect", 1),
     ("src/sgs/skills/awakening.py", "_tianyi_effect", 1),
@@ -134,9 +159,11 @@ UNADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/hero_guanyu.py", "_ask_seat", 1),
     ("src/sgs/skills/hero_guanyu.py", "_xinhan_effect", 1),
     ("src/sgs/skills/hero_guanyu.py", "_yiyun_first_stage", 1),
+    ("src/sgs/skills/hero_lei.py", "_zhengku_settle", 1),
     ("src/sgs/skills/hero_lin.py", "_haoshi_effect", 2),
     ("src/sgs/skills/hero_lin.py", "_yinghun_effect", 1),
     ("src/sgs/skills/hero_mou_gong.py", "_finish_effect", 2),
+    ("src/sgs/skills/hero_yan.py", "_shiji", 1),
     ("src/sgs/skills/hero_yijiang_2011.py", "_pojun_effect", 1),
     ("src/sgs/skills/hero_yujin.py", "_dingluan", 2),
     ("src/sgs/skills/hero_zone.py", "_lianying", 1),
@@ -167,14 +194,33 @@ ADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/engine/steps.py", "_rejudge_window", 0),
     ("src/sgs/engine/steps.py", "near_death_ask", 0),
     ("src/sgs/engine/steps.py", "rank_compare_pick", 0),
+    ("src/sgs/skills/active.py", "_ask_multi_target_seats", 0),
     ("src/sgs/skills/active.py", "_dimeng_effect", 0),
+    ("src/sgs/skills/active.py", "_fenming_effect", 0),
+    ("src/sgs/skills/active.py", "_gongxin_effect", 0),
+    ("src/sgs/skills/active.py", "_guohuo_ask_seat", 0),
+    ("src/sgs/skills/active.py", "_guohuo_doubt_round", 0),
     ("src/sgs/skills/active.py", "_guolun_effect", 0),
+    ("src/sgs/skills/active.py", "_hui_shi_effect", 0),
+    ("src/sgs/skills/active.py", "_huishi_effect", 0),
+    ("src/sgs/skills/active.py", "_jianyan_effect", 0),
+    ("src/sgs/skills/active.py", "_jie_fanjian_effect", 0),
+    ("src/sgs/skills/active.py", "_jie_rende_effect", 0),
     ("src/sgs/skills/active.py", "_jieyue_damage_branch", 0),
     ("src/sgs/skills/active.py", "_jieyue_effect", 0),
     ("src/sgs/skills/active.py", "_jieyue_mark_branch", 0),
+    ("src/sgs/skills/active.py", "_pick_window_source_card", 0),
     ("src/sgs/skills/active.py", "_poxi_effect", 0),
+    ("src/sgs/skills/active.py", "_qiangxi_effect", 0),
+    ("src/sgs/skills/active.py", "_qianxun_ask_seat", 0),
+    ("src/sgs/skills/active.py", "_qianxun_pick_name", 0),
     ("src/sgs/skills/active.py", "_quhu_effect", 0),
+    ("src/sgs/skills/active.py", "_shejian_ask_seat", 0),
     ("src/sgs/skills/active.py", "_shejian_pick_card", 0),
+    ("src/sgs/skills/active.py", "_wuyi_fix_hand", 0),
+    ("src/sgs/skills/active.py", "_yanjie_effect", 0),
+    ("src/sgs/skills/active.py", "_yijue_effect", 0),
+    ("src/sgs/skills/active.py", "_zuoxing_effect", 0),
     ("src/sgs/skills/active.py", "guohuo_provider", 0),
     ("src/sgs/skills/awakening.py", "_qinxue_effect", 0),
     ("src/sgs/skills/awakening.py", "_tianyi_effect", 0),
@@ -203,9 +249,11 @@ ADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/hero_guanyu.py", "_ask_seat", 0),
     ("src/sgs/skills/hero_guanyu.py", "_xinhan_effect", 0),
     ("src/sgs/skills/hero_guanyu.py", "_yiyun_first_stage", 0),
+    ("src/sgs/skills/hero_lei.py", "_zhengku_settle", 0),
     ("src/sgs/skills/hero_lin.py", "_haoshi_effect", 0),
     ("src/sgs/skills/hero_lin.py", "_yinghun_effect", 0),
     ("src/sgs/skills/hero_mou_gong.py", "_finish_effect", 0),
+    ("src/sgs/skills/hero_yan.py", "_shiji", 0),
     ("src/sgs/skills/hero_yijiang_2011.py", "_pojun_effect", 0),
     ("src/sgs/skills/hero_yujin.py", "_dingluan", 0),
     ("src/sgs/skills/hero_zone.py", "_lianying", 0),
@@ -296,8 +344,9 @@ def _names_in(node: ast.AST) -> frozenset[str]:
 
 def _reads_this_answer(
     call: ast.Call,
-    reads: tuple[ast.Call, ...],
+    reads: tuple[tuple[ast.Call, str], ...],
     bound: frozenset[str],
+    owner: str,
 ) -> bool:
     """同一条函数里，这次发问的绑定名是否在**发问之后**被 ``host.cancelled`` 读到。
 
@@ -306,8 +355,15 @@ def _reads_this_answer(
     - ``host.cancelled(host.ask_option(...))``（发问直接嵌在读取里）；
     - ``answer = host.ask_option(...)`` 之后出现 ``host.cancelled(answer)``（或读取的实参
       里出现这个名字，例如 ``host.cancelled(host.accepted(answer))``）。
+
+    ``reads`` 逐条带**所属函数**（:func:`_owner`），只有同一条函数的读取才算。这是票 08
+    修的缺陷：旧实现只比"名字 + 位置"，于是同一模块里**别的函数**读一个同名变量，就会把
+    上方那条发问判成已适配——`hero_yijiang_2011.py` 的 `_zhiman` 补 `host.cancelled(picked)`
+    就把 `_pojun_effect` 的 `picked` 站点静默"修好"了（基线被重生成成"已适配"，登记丢失）。
     """
-    for read in reads:
+    for read, read_owner in reads:
+        if read_owner != owner:
+            continue
         if read is call:
             continue
         if any(child is call for child in ast.walk(read)):
@@ -325,7 +381,7 @@ def scan_source_counts(source: str, path: str) -> tuple[Counter[Site], Counter[S
     """扫一份源码，返回 ``(未适配, 已适配)`` 两张 ``{(路径, 函数): 条数}`` 表。"""
     tree = ast.parse(source)
     parents = _parent_map(tree)
-    reads = _cancelled_reads(tree)
+    reads = tuple((read, _owner(read, parents)) for read in _cancelled_reads(tree))
     unadapted: Counter[Site] = Counter()
     adapted: Counter[Site] = Counter()
     for node in ast.walk(tree):
@@ -334,7 +390,7 @@ def scan_source_counts(source: str, path: str) -> tuple[Counter[Site], Counter[S
         if _ask_method(node) is None:
             continue
         site = (path, _owner(node, parents))
-        if _reads_this_answer(node, reads, _bound_names(node, parents)):
+        if _reads_this_answer(node, reads, _bound_names(node, parents), site[1]):
             adapted[site] += 1
         else:
             unadapted[site] += 1
@@ -654,6 +710,38 @@ def test_adapting_one_site_does_not_pay_for_a_new_unadapted_site() -> None:
 
     # 反面自检：按 `ATTACK_AFTER` 重生成两张表后必须变绿（否则"红"可能只是格式错）。
     assert adapted_drift(after_adapted, dict(after_adapted), dict(after_unadapted)) == []
+
+
+# 探针⑤：同一模块里**别的函数**读一个同名变量，不许把上方那条发问判成已适配（票 08）。
+CROSS_FUNCTION = '''\
+def earlier(host, frame):
+    picked = host.ask_selection(frame, owner="k1", key="k1", actor=0, timing="t")
+    return picked
+
+
+def later(host, frame):
+    picked = host.ask_selection(frame, owner="k2", key="k2", actor=0, timing="t")
+    if host.cancelled(picked):
+        return None
+    return picked
+'''
+
+
+def test_a_cancelled_read_in_another_function_does_not_adapt_the_site() -> None:
+    """探针⑤：适配判据按**函数域**配对——``later`` 的读取不许"修好" ``earlier``。
+
+    旧实现只比"同名 + 位置在发问之后"，于是 ``earlier`` 的站点被 ``later`` 的
+    ``host.cancelled(picked)`` 静默判成已适配；``hero_yijiang_2011.py`` 的
+    ``_zhiman``（``picked``）就这样把 ``_pojun_effect``（同叫 ``picked``）从
+    ``UNADAPTED`` 里删掉过（票 08 的实例）。
+    """
+    path = "src/sgs/probe.py"
+    unadapted, adapted = scan_source_counts(CROSS_FUNCTION, path)
+    assert unadapted == {(path, "earlier"): 1}, (
+        f"别的函数里的同名读取不许算适配：{unadapted} / {adapted}"
+    )
+    assert adapted == {(path, "later"): 1}, adapted
+    assert gaps(unadapted, {}) != [], "earlier 必须作为未适配站点被报出"
 
 
 # ---------------------------------------------------------------------------
