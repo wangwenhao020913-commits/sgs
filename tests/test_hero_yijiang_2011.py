@@ -1499,3 +1499,62 @@ def test_zhiman_is_not_offered_for_self_inflicted_damage() -> None:
         lambda e: e.state.player(0).hp == 2,
     )
     assert driver.activations == 0, "「其他角色」⇒ 打自己不触发"
+
+
+class _OfferRecorder(PassPlayer):
+    """记下每次发动询问里出现的 ``skill_id``，然后照 :class:`PassPlayer` 回最小合法应答。"""
+
+    def __init__(self) -> None:
+        self.offers: list[tuple[str, ...]] = []
+
+    def respond(self, query):
+        if query.kind == "SKILL_ACTIVATION":
+            ids = tuple(
+                action.skill_id
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill)
+            )
+            if ids:
+                self.offers.append(ids)
+        return super().respond(query)
+
+
+def test_zhiman_is_asked_before_the_frost_sword() -> None:
+    """「造成伤害时」同档：武将技（制蛮，档 0）先于装备技（寒冰剑，档 1）。
+
+    用户 2026-12-04 签的账本措辞④：「制蛮与寒冰剑同档，但是武将技能快于装备技能，所以
+    会先问制蛮再问寒冰剑」（`开发文档/06` §5.34）。派发序 = 实例解析序 ``(priority_class,
+    skill_id, owner)``；武将载体派生 0、装备派生 1（`skills/catalog.py:priority_class`）。
+    """
+    ice = cards_of_type(PACK, "ice_sword")[0]
+    slash = cards_of_type(PACK, "slash")[0]
+    horse = cards_of_type(PACK, "jueying")[0]
+    state = _masu_state(equip=(ice,), other_equip=(horse,))
+    engine = Engine.from_state(state, seed=1)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "target": 1,
+            "card": state.card(slash),
+            "channel": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_BEFORE_START,
+    )
+    recorder = _OfferRecorder()
+    run_queries(
+        engine,
+        [recorder, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.pending is None and e.state.player(1).hp == 3,
+    )
+    offered = [skill for ids in recorder.offers for skill in ids]
+    assert ZHIMAN in offered, f"马谡持寒冰剑用【杀】造成伤害 ⇒ 制蛮该被问：{offered}"
+    assert "equip.ice_sword" in offered, f"同一时机寒冰剑也该被问：{offered}"
+    assert offered.index(ZHIMAN) < offered.index("equip.ice_sword"), (
+        f"武将技先于装备技：{offered}"
+    )
