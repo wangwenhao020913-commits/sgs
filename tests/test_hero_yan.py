@@ -2310,3 +2310,29 @@ def test_tiantao_public_zones_are_picked_on_the_table_not_in_the_hint_area() -> 
         f"隐藏面不声明座位维（否则被当成公开区直选）：{hand_query.spec.seats}"
     )
     assert all(slot.card is None for slot in hand_query.slots), "他人手牌是隐藏槽"
+
+
+def test_zhengsu_reward_asks_treat_the_cancelled_sentinel_as_a_stop() -> None:
+    """窗口外阵亡的应答者 ⇒ 领奖询问返回 ``Cancelled``，整段收口（不按 Pass / 空选读）。
+
+    `tests/test_cancelled_reads.py` 冻结的是"读完返回值之后**读没读**哨兵"；这里钉"读到之后
+    怎么走"：【整军】/【厚俸】的领奖询问读到取消 ⇒ 返回 ``None``，调用方就此停当前效果段，
+    不领奖、也不派生后续（dead-actor-in-flight 票 06 的口径）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.engine import Cancelled
+    from sgs.skills.zhengsu import _ask_reward
+
+    class Host:
+        """最小替身：只实现 `_ask_reward` 用到的两个口。"""
+
+        def ask_option(self, *args: Any, **kwargs: Any) -> object:
+            return Cancelled
+
+        def cancelled(self, value: object) -> bool:
+            return value is Cancelled
+
+    assert _ask_reward(Host(), SimpleNamespace(data={}), 0, "zhengjun:reward") is None, (
+        "读到 Cancelled 必须整段收口（返回 None），不许把它当一次已接受的领奖"
+    )

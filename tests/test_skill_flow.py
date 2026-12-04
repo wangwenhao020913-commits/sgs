@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from itertools import permutations
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,7 @@ from sgs.skills.flow import (
     PickProvide,
     PickSeats,
     SkillFlow,
+    _PREFIX_FLOW_KEY,
     _flow_step_cards,
     _flow_step_option,
     manifest,
@@ -834,6 +836,36 @@ def test_manifest_renders_the_flow_steps_in_order():
     assert steps[0].pool == (StepPool(when=(), options=(str(card),)),)
     assert steps[1].zones == ()
     assert (steps[1].min, steps[1].max) == (1, 1)
+    assert steps[1].pool == (StepPool(when=(), options=("seat:1", "seat:2")),)
+
+
+def test_manifest_ignores_a_prefix_left_by_another_flow_on_the_same_frame():
+    """bug-batch 2026q4 票 13：同一帧里**上一条流水线**写下的已答前缀不算这一条的。
+
+    两个技能先后派发在同一张帧上时（界张绣【从谏】刚跑完，同一张移动帧上又派发界夏侯惇
+    【清俭】），前一条的 ``card`` / ``seat`` 答案会留在帧数据里；它的牌 id 不在这一条的
+    选项池里 ⇒ 前序组合被 :func:`manifest` 的组合过滤全部筛掉、后面的步骤整段从清单里
+    消失，而校验器仍按整条流水线要答案 —— AI 交出的复合动作被拒成非法应答（seed 143）。
+    """
+    card = _cards("slash")[0]
+    state = _manifest_state(hand=(card,))
+    flow, _captured = _two_step_flow(lambda state, frame, owner, chosen: (1, 2))
+
+    stale = SimpleNamespace(
+        data={
+            "preactivation_answers": {
+                "card": (9999,),
+                "seat": (0,),
+                _PREFIX_FLOW_KEY: "another_flow",
+            }
+        }
+    )
+    steps = manifest(flow, state, 0, frame=stale)
+
+    assert [step.name for step in steps] == ["card", "seat"], (
+        "别的流水线的前缀不许让这一步整段消失："
+        f"{[(step.name, step.pool) for step in steps]}"
+    )
     assert steps[1].pool == (StepPool(when=(), options=("seat:1", "seat:2")),)
 
 

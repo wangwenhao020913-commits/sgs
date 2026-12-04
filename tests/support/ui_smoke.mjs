@@ -444,7 +444,7 @@ const el = (tag, id) => { const n = new El(tag, id); if (id) byId.set(id, n); re
  * 于是"页面里有哪些静态节点"与"`$()` 能不能取到它"是同一个事实。
  * hero-portraits 票 06：`img` 入册（本仓首例图片资源，此前静态 `<img>` 根本不会被建，
  * `$()` 落到下面 `getElementById` 的空 div 兜底 ⇒ 立绘断言静默失明）。 */
-const STATIC_NODE_PATTERN = /<(input|select|button|span|div|ol|section|main|form|p|h1|h2|h3|nav|code|a|canvas|img)\b([^>]*)>/g;
+const STATIC_NODE_PATTERN = /<(input|select|button|span|div|ol|section|main|form|p|h1|h2|h3|nav|code|a|canvas|img|label)\b([^>]*)>/g;
 const STATIC_ID_ATTR = /\bid="([^"]+)"/;
 /** 造一个静态节点并登记 id。`img` 的属性照真 DOM 反射（`src` / `alt` / `class` / `data-*` /
  *  `hidden`）；其余标签的初始化仍按标签写在下面的循环里（既有口径一个字不动）。 */
@@ -1615,8 +1615,9 @@ check("M7-20b 无档：只有「新剧本」可点；「继续」置灰、「放
   // 同一个白名单。`img` 由 hero-portraits 票 06 入册——02 的首页立绘就落在下面第二段切片里。
   // 切片改到**窗壳区间**（寄存格 + 窗），另加工具行与两栏里新增的两段（左边表单里有 <option>，
   // 故从将池摘要面板起切，避开下拉选项）。
+  // 立绘特写的取景滑块用 `<label>`（2026-12-04）——垫片的静态标签白名单同步加一项。
   const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
-    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img"]);
+    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img", "label"]);
   const shellAt = html.indexOf('id="lobby-window-stash"');
   const slices = [
     toolrow,
@@ -1907,8 +1908,9 @@ writeFileSync(
     `board=${boardStart} replay=${replayStart} 中间出现 script-board=${between.indexOf("script-board")}`);
   // hero-portraits 票 06：`img` 进白名单（垫片认得它了），但棋盘这一段**不许用图**由下一条
   // `!section.includes("<img")` 自己钉——两条判据分开，失败消息才指得准（"垫片不认"≠"这段不许画图"）。
+  // 立绘特写的取景滑块用 `<label>`（2026-12-04）——垫片的静态标签白名单同步加一项。
   const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
-    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img"]);
+    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img", "label"]);
   const section = html.slice(boardStart, html.indexOf("<script", boardStart));
   const tags = [...section.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<([a-zA-Z][\w-]*)/g)]
     .map((match) => match[1].toLowerCase());
@@ -1928,6 +1930,8 @@ const walkTree = (node, out = []) => {
   return out;
 };
 const byClass = (node, name) => walkTree(node).filter((child) => child.classList.contains(name));
+/** 子树里有没有这个类的节点（`byClass` 的布尔版；卡面 v2 的 `.suit` 住在 `.cmark` 里）。 */
+const hasClassDeep = (node, name) => byClass(node, name).length > 0;
 const graphCells = (root) => byClass(root || boardGraph(), "script-node");
 const cellOf = (id) => graphCells().find((cell) => cell.getAttribute("data-node-id") === id) || null;
 const cellButton = (cell) => (cell ? byClass(cell, "script-node-button")[0] || null : null);
@@ -3447,9 +3451,18 @@ const cardsIn = (node) => (node ? Array.from(node.children).filter(
   (child) => child.tagName === "BUTTON" || String(child.className || "").split(/\s+/).includes("card"),
 ) : []);
 const cardParts = (child) => {
+  /* 卡面 v2 起花色 / 点数收进左上那枚 `.cmark` 玉牌 ⇒ 读数在**子树里**找（不是只看脸的
+   * 直接子节点）；牌名仍是脸的直接子节点。 */
+  const find = (root, name) => {
+    for (const item of root.children || []) {
+      if (String(item.className || "").split(/\s+/).includes(name)) return item;
+      const deep = find(item, name);
+      if (deep) return deep;
+    }
+    return null;
+  };
   const part = (name) => {
-    const span = Array.from(child.children || []).find(
-      (item) => String(item.className || "").split(/\s+/).includes(name));
+    const span = find(child, name);
     return span ? span.textContent : "";
   };
   return {
@@ -7659,10 +7672,11 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
         && built.skill_id === "hero.jie_jushou_mobile.jianying"
         && jianying.legal_actions.some((a) => JSON.stringify(a) === JSON.stringify(built));
     })(), JSON.stringify(ui.buildAction()));
-  check("㉿JY-D3 界【渐营】①：提示条改成「点右端「提交」确认发动，或「放弃」取消」，页脚写明将提交什么",
-    $("t-target-hint").textContent.includes("提交")
-      && $("t-target-hint").textContent.includes("确认发动")
-      && $("t-target-hint").textContent.includes("放弃")
+  /* 2026-12-04 用户验收：「这一段原来是操作说明 ⇒ 直接去除」（`pending.js` 的
+   * `renderPreativationEntry` 注记）。入口按钮 / 右端「放弃」本身就是出口，提示条留空；
+   * 将提交什么仍写在浮动选项行（`#t-choice`）。 */
+  check("㉿JY-D3 界【渐营】①：操作说明整段去掉（提示条留空），将提交什么仍写在浮动选项行",
+    $("t-target-hint").textContent === ""
       && $("t-choice").textContent.includes("将提交：发动【渐营】"),
     `hint="${$("t-target-hint").textContent}" choice="${$("t-choice").textContent}"`);
   const beforeDefault = calls.length;
@@ -10266,8 +10280,8 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && /\.card\.face \.cname\s*\{[^}]*font-size:\s*calc\(var\(--card-name-fs\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.ctype\s*\{[^}]*font-size:\s*calc\(var\(--card-ctype-fs\) \* var\(--dsu\)\)/s.test(css)
       && !/\.stage-center \.processing \.card/.test(css)
-      && !/calc\(56 \* var\(--dsu\)\)/.test(css)
-      && !/calc\(79 \* var\(--dsu\)\)/.test(css)
+      && !/\.card(?:\.[\w-]+)*\s*\{[^}]*calc\(56 \* var\(--dsu\)\)/s.test(css)
+      && !/\.card(?:\.[\w-]+)*\s*\{[^}]*calc\(79 \* var\(--dsu\)\)/s.test(css)
       && /\.hand \.card\s*\{[^}]*flex:\s*0 0 auto/s.test(css)
       && /\.table-bottom\s*\{[^}]*flex:\s*0 0 calc\(291 \* var\(--dsu\)\)/s.test(css),
     `w=${/--card-w:\s*114/.test(css)} rankBold=${/\.card\.face \.rank\s*\{[^}]*font-weight:\s*700/.test(css)} hand=${/\.hand \.card\s*\{[^}]*flex:\s*0 0 auto/s.test(css)} bottom=${/\.table-bottom\s*\{[^}]*291/s.test(css)}`);
@@ -10624,7 +10638,8 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && byClass(handCard, "suit")[0].textContent === "♠"
       && byClass(handCard, "rank")[0].textContent === "7"
       && byClass(handCard, "cname")[0].textContent === "杀"
-      && byClass(handCard, "ctype")[0].textContent === "",
+      // 卡面 v2（2026-12-04）：底行在旧口径之外补类别名，基本牌不再留白。
+      && byClass(handCard, "ctype")[0].textContent === "基本牌",
     `html="${handCard.text()}"`);
   // 底行的三类事实：装备槽 / 属性 / 攻击范围（都来自服务端展示契约，不在 JS 里猜）。
   const fireSlash = card(-7, "火杀", {
@@ -14771,7 +14786,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
         && hasClass(node, "arrange-card")
         && node.getAttribute("data-card-id") !== undefined
         && Array.from(node.children).some((child) => hasClass(child, "cname"))
-        && Array.from(node.children).some((child) => hasClass(child, "suit")))
+        && hasClassDeep(node, "suit"))
       && !topCards.some((node) => Array.from(node.children).some((child) => hasClass(child, "n"))),
     `cards=${topCards.length} classes=${JSON.stringify(topCards.map((node) => node.className))}`);
 
@@ -19394,14 +19409,15 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && /\.card\.face\.attr-thunder \.cname\s*\{[^}]*#1d4e9c/s.test(css),
     `fire="${byClass(faces[0], "cname")[0].textContent}/${byClass(faces[0], "ctype")[0].textContent}" thunder="${byClass(faces[1], "cname")[0].textContent}/${byClass(faces[1], "ctype")[0].textContent}"`);
 
-  // 牌面只印**前两个字**（用户 2026-12-04）：铁索 / 白银 / 古锭 / 朱雀；二字牌名原样。
+  // 牌面印**全名**（用户 2026-12-04 第二轮取消"前两个字"截断；字号由 `cardNameFontSize`
+  // 按字数收，字一个不少）。底行同样跟着卡面 v2 补类别名。
   const expectedFaces = [
-    { name: "酒", type: "" },
-    { name: "铁索", type: "" },
+    { name: "酒", type: "基本牌" },
+    { name: "铁索连环", type: "锦囊牌" },
     { name: "藤甲", type: "防具" },
-    { name: "白银", type: "防具" },
-    { name: "古锭", type: "武器 · 范围 2" },
-    { name: "朱雀", type: "武器 · 范围 4" },
+    { name: "白银狮子", type: "防具" },
+    { name: "古锭刀", type: "武器 · 范围 2" },
+    { name: "朱雀羽扇", type: "武器 · 范围 4" },
     { name: "骅骝", type: "防马" },
   ];
   const faceFacts = faces.slice(2).map((node) => ({
@@ -22510,10 +22526,15 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.renderTable();
   const barButton = Array.from($("t-skills").children)
     .find((node) => node.getAttribute("data-skill-id") === "hero.jie_xushu.jianyan");
-  check("㉉M6-10 技能按钮上标出 ☆（觉醒后出现的技能）",
-    !!barButton && barButton.text().includes("☆")
+  /* 2026-12-04 用户口径"只显示技能名称"：☆ 小字已从按钮上撤掉，整局事实改住属性
+   * （`data-star` 是唯一的读法；`renderSkills` 只在 `star === true` 时写）。 */
+  check("㉉M6-10 觉醒后出现的技能：按钮只印名字（☆ 小字已按用户口径撤掉），star 读数住 data-star",
+    !!barButton && barButton.text().includes("荐言")
+      && !barButton.text().includes("☆")
       && barButton.getAttribute("data-star") === "true",
-    barButton ? barButton.text() : "没有荐言按钮");
+    barButton
+      ? `text="${barButton.text()}" data-star=${barButton.getAttribute("data-star")}`
+      : "没有荐言按钮");
 
   /* 用户报障：被【铁骑】封锁的技能在左侧技能按钮上没有直观变化。禁止图标只属于
    * `state = suppressed` 这一档；`unavailable`（此刻不给入口）与 active 都不画，
@@ -25269,8 +25290,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
 
 /* ============ 报障（2026-11-01）：义起之后的技能按钮区 =====================
  * 两件事一起钉：
- *  ① 按钮格子里**只放技能名**（前 3 个字 + 省略号）：面板是固定 3 列 × 6 行的等大网格，
- *     名字长度不再决定排版；完整名字 / 类别 / 徽标进 `aria-label`，悬停描述仍是 `title`；
+ *  ① 按钮格子里**只放技能名**（前 `SKILL_NAME_MAX_CHARS` = 4 个字 + 省略号）：面板是固定
+ *     3 列 × 6 行的等大网格，名字长度不再决定排版；完整名字 / 类别 / 徽标进 `aria-label`，
+ *     悬停描述仍是 `title`；
  *  ② 一批记录里出现 `skill_gain` / `skill_lose` 时，按钮区与详情清单在**起播前**就换成
  *     这一批的终态——技能没有逐事件的 live 通道，否则整段回放都在显示上一份清单（实机
  *     看到的就是"失去【从讨】之后按钮区还写着【从讨】、而详情页已经有【武圣】【咆哮】"）。
@@ -25291,6 +25313,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   reportView.skills = [
     { ...reportSkillRow("hero.demo.yiqi", "义起"), available: false, preactivated: false },
     { ...reportSkillRow("demo.longname", "驱虎吞狼"), available: false, preactivated: false },
+    { ...reportSkillRow("demo.longer", "驱虎吞狼王"), available: false, preactivated: false },
   ];
   ui.state.sessionId = null;
   ui.state.view = reportView;
@@ -25299,13 +25322,20 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const reportButton = (id) => Array.from($("t-skills").children)
     .find((node) => node.getAttribute && node.getAttribute("data-skill-id") === id);
   const longNameButton = reportButton("demo.longname");
-  check("报障-1 技能按钮只放前 3 个字（4 字名截成「驱虎吞…」），全名 / 类别进 aria-label",
-    !!longNameButton
-      && longNameButton.text().startsWith("驱虎吞…")
+  /* 格宽由 3 列 × 6 行的网格决定，名字只放 `SKILL_NAME_MAX_CHARS`（= 4）个字：4 字名原样、
+   * 5 字名截成"前 4 字 + …"；完整名字 / 类别仍进 `aria-label` 与 `title`。 */
+  const longerNameButton = reportButton("demo.longer");
+  check("报障-1 技能按钮只放前 4 个字（5 字名截成「驱虎吞狼…」；4 字名原样），全名 / 类别进 aria-label",
+    !!longNameButton && !!longerNameButton
+      && longNameButton.text().startsWith("驱虎吞狼")
+      && !longNameButton.text().includes("…")
+      && longerNameButton.text().startsWith("驱虎吞狼…")
       && longNameButton.getAttribute("aria-label").startsWith("驱虎吞狼（")
+      && longerNameButton.getAttribute("aria-label").startsWith("驱虎吞狼王（")
       && longNameButton.getAttribute("title") === "驱虎吞狼的描述。",
     longNameButton
-      ? `text=${longNameButton.text()} label=${longNameButton.getAttribute("aria-label")}`
+      ? `text=${longNameButton.text()} longer=${longerNameButton && longerNameButton.text()}`
+        + ` label=${longNameButton.getAttribute("aria-label")}`
       : "没有长名字按钮");
 
   /* ② 同一批里：失去【从讨】+ 获得【武圣】【咆哮】——起播前清单就是终态。 */
@@ -32930,7 +32960,9 @@ check("M7-22r 收摊：一条 settle {purchases: []} → 回地图、节点走�
 // ---- ⑥ 出口：结算即通关（board null ⇒ 回开局页 + 存档 missing）----
 const enteredExit = await enterNode(runA.run_id, "o1");
 scriptMark = calls.length;
-await clickAndWait(faceGo());
+// 出口房 = 商店（fixture `room.exit.kind = "shop"`；2026-12-03 起商店是整屏场景，没有
+// 节点面那一层）：结算它 = 点商摊右列的「收摊」。
+await clickAndWait($("script-shop-leave"));
 settles = settleCalls(scriptMark);
 const endedRow = resultRow("run_ended");
 check("M7-22q 走进出口 = 通关：结算回 `board:null`，结果页写「通关」，一条跑完的 settle（purchases 空）",
@@ -33690,8 +33722,9 @@ check("M7-25a 进编辑器 = 一次 GET /api/script-library：整库 / revision 
   const between = html.slice(tableStart, replayStart);
   // hero-portraits 票 06：同 M7-21b——`img` 进白名单（垫片认得它了），编辑器这一段**不许用图**
   // 仍由下面那条 `!section.includes("<img")` 自己钉。
+  // 立绘特写的取景滑块用 `<label>`（2026-12-04）——垫片的静态标签白名单同步加一项。
   const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
-    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img"]);
+    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img", "label"]);
   const section = html.slice(editorStart, html.indexOf("<script", editorStart));
   const tags = [...section.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<([a-zA-Z][\w-]*)/g)]
     .map((match) => match[1].toLowerCase());
@@ -33910,7 +33943,8 @@ edSkillSearch("武圣");
 const edWusheng = edSkillResults();
 check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
   edCatalogGets.length === 1
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 235
+  // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 新增始计勇 / 谋攻知后 246）。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 246
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -34126,8 +34160,8 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
   (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
 /* 名数 = `/api/hero-catalog` 的条目数（启用武将 + 未启用的），加武将 ⇒ 跟一次：
  * huangfusong 票 01 / zhujun 票 01 各 +1。这一格不在 `pool_census` 的站点表里。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（124 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 124
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（128 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 128
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -35016,9 +35050,12 @@ $("script-confirm-backdrop").hidden = true;
  * 引擎，几何那半边由 `test_web_static.py` 的声明盒判据（边框带 / 药丸的 CSS）与上一条
  * fx 夹具用例（`_rect` 钉真矩形）各钉一半。
  *
- * 票 08（裁决 §9：用户改判「牌桌不出立绘」）把本块的立绘断言**全部反过来**：
- * `HP3-04` / `HP3-06` / `HP3-09` / `HP3-10` 现在断言"牌桌块里没有 img"（有图 / 无图两种武将都断言），
- * `HP3-15` 用真计数（包一层 `document.createElement` 数造出来的 img）证明牌桌侧零 `/art/` 请求。
+ * 票 08（裁决 §9：用户改判「牌桌不出立绘」）当时把本块的立绘断言**全部反过来**；
+ * **2026-12-04 又改判「牌桌要立绘，且要局部放大特写」**：自己的座位有 `#t-self-portrait`
+ * 背景层（`table.js:renderSelfSeat` + `core.js:applyHeroPortrait`），对手座位**仍不画**立绘。
+ * 故本块现在同时钉两半：对手块没有立绘层（HP3-01 / 04 / 06），自己的块有背景层但没有 `<img>`
+ * （HP3-09 / 10）；`HP3-15` 用真计数（包一层 `document.createElement` 数造出来的 img）证明
+ * 牌桌侧不造 `<img>`（立绘走 CSS `background-image`，不是 img 节点）。
  *
  * 资源来源同 HP2：`pic/` 是 gitignored，公开仓 / CI 没有它 ⇒ 索引由本用例喂一份**与
  * `/api/portraits` 同形**的表（有图一条、无图一条），渲染走 `seat-view.js` / `table.js`
@@ -35157,23 +35194,34 @@ $("script-confirm-backdrop").hidden = true;
       && selfShape.equipSlots === 4,
     JSON.stringify(selfShape));
 
-  // 自己的座位：静态节点里**没有**立绘盒子（票 08 把 `#t-self-portrait` 整个摘掉），
-  // 有图武将也不会在牌桌上画出来——索引里仍留着关羽那一条。
+  // 自己的座位：2026-12-04 用户改判「牌桌要立绘」⇒ 静态节点 `#t-self-portrait` 在，
+  // 有图武将把立绘贴成**背景图**（不是 `<img>`），块上 `data-portrait="1"`。
   const selfBlock = $("t-self-hero");
   const selfFilled = SGS_SMOKE_IMG.read(selfBlock);
-  check("HP3-09 自己的座位：有图武将也不建立绘层（#t-self-portrait 静态节点已摘掉，块里没有 img）",
-    Boolean(selfBlock) && !byId.has("t-self-portrait") && !selfFilled.found
+  const selfPortrait = $("t-self-portrait");
+  check("HP3-09 自己的座位：有图武将把立绘贴进 #t-self-portrait（背景图、不是 img；块上 data-portrait=1）",
+    Boolean(selfBlock) && Boolean(selfPortrait) && !selfFilled.found
       && one(selfBlock, "portrait") === null
+      && String((selfPortrait.style || {})["background-image"] || "")
+        .includes(`/art/${encodeURI(portraitPath)}`)
+      && selfPortrait.getAttribute("data-empty") === undefined
+      && selfBlock.getAttribute("data-portrait") === "1"
       && Boolean((ui.state.portraits || {})["关羽"]),
-    `#t-self-portrait=${byId.has("t-self-portrait")}`
+    `#t-self-portrait=${Boolean(selfPortrait)}`
+      + ` bg=${(selfPortrait && selfPortrait.style && selfPortrait.style["background-image"]) || ""}`
       + ` 块里 ${SGS_SMOKE_IMG.line(selfBlock)} 索引=${portraitPath}`);
   renderHeroes("界关羽", "界关羽");
   const selfEmpty = SGS_SMOKE_IMG.read($("t-self-hero"));
-  check("HP3-10 自己换到无图武将 ⇒ 同一个块仍是空白纸色（无 img、无空位盒子）",
+  const emptyPortrait = $("t-self-portrait");
+  check("HP3-10 自己换到无图武将 ⇒ 立绘层留空（data-empty=1、背景图摘掉、仍是空白纸色）",
     !selfEmpty.found && one($("t-self-hero"), "portrait") === null
-      && !byId.has("t-self-portrait"),
+      && Boolean(emptyPortrait)
+      && emptyPortrait.getAttribute("data-empty") === "1"
+      && (emptyPortrait.style || {})["background-image"] === undefined
+      && $("t-self-hero").getAttribute("data-portrait") === "0",
     `块里 ${SGS_SMOKE_IMG.line($("t-self-hero"))}`
-      + ` 空位盒子=${one($("t-self-hero"), "portrait") !== null}`);
+      + ` data-empty=${emptyPortrait && emptyPortrait.getAttribute("data-empty")}`
+      + ` bg=${(emptyPortrait && emptyPortrait.style && emptyPortrait.style["background-image"]) || ""}`);
 
   // 牌桌不向 /art/ 发请求：**真计数**，不是 tagName 抽查——把垫片的 `createElement` 包一层，
   // 数整桌重绘期间造出来的 `<img>`（造出来就一定会发图片请求）。索引里塞**有图**记录
@@ -35200,7 +35248,7 @@ $("script-confirm-backdrop").hidden = true;
   const artOnTable = walk($("t-seats")).concat(walk($("t-self-hero")))
     .filter((node) => String(node.tagName || "").toUpperCase() === "IMG"
       && String(node.src || "").startsWith("/art/"));
-  check("HP3-15 牌桌整桌重绘期间一张**立绘** img 都没造 ⇒ 牌桌侧零 /art/ 请求（首页 / 详情仍会发，那是它们的）",
+  check("HP3-15 牌桌整桌重绘期间一张**立绘** img 都没造（立绘走 CSS 背景，不造 img 节点）",
     createdTags.length > 0 && createdImgs.length === 0 && artOnTable.length === 0
       && Boolean((ui.state.portraits || {})["关羽"]),
     `重绘期间造节点=${createdTags.length}（其中 img=${createdImgs.length}）`
@@ -35754,7 +35802,10 @@ await clickAndWait($("btn-lobby-pool"));
   const tipShop = await enterNode(tipRun.run_id, "s1");
   const tipStockId = tipShop.pending.spec.stock.skills[0];
   const tipRelicId = tipShop.pending.spec.stock.relics[0];
-  const tipShopFace = tipFace("商店行", faceStock(tipStockId), tipShop.catalog);
+  /* 剧本商店票 02 起商店是**整屏场景**（不是 `#script-face-list` 那一面）：货架卡自己就是
+   * 浮层宿主（`scriptShopGoodsNode` 的 `data-skill`）。 */
+  const tipShopHost = byClass($("script-shop-shelf"), "skill-card")[0] || null;
+  const tipShopFace = tipFace("商店行", tipShopHost, tipShop.catalog);
 
   // ---- ④ 遗物格（真棋盘体的克隆：没有"平白给一件遗物"的端点）----
   const tipRelicClone = JSON.parse(JSON.stringify(tipShop));
@@ -35764,9 +35815,22 @@ await clickAndWait($("btn-lobby-pool"));
     .find((cell) => cell.getAttribute("data-relic-slot") === "0");
   const tipRelicFace = tipFace("遗物格", tipRelicCell, tipRelicClone.catalog);
 
-  // ---- ⑤ 结算弹窗（买一件 ⇒ 结果弹窗的货架行）----
-  await clickAndWait(faceStock(tipStockId));
-  await clickAndWait(faceGo());
+  // ---- ⑤ 结算弹窗的货架行 ----
+  /* 剧本商店票 02 起：买一件 = 一条 `purchase`（即时落账），「收摊」直接回地图、**不再**
+   * 弹结果窗；货架行只出现在"整轮走完、没有地图可回"的那一扇（出口店）。烟测这里走
+   * **真渲染口** `scriptSettleShowResult` + 一份同形 shop flow 造那一扇——断的是
+   * "行怎么画 / 宿主是谁"，与 ⑤b 的两类清单行同一姿态（出口店的整扇归 M7-22q）。 */
+  vm.runInContext(
+    `scriptSettleShowResult(${JSON.stringify({ events: [], board: tipRelicClone, outcome: "continue" })}, `
+      + `${JSON.stringify({
+        kind: "shop",
+        spec: tipShop.pending.spec,
+        purchases: [],
+        bought: [tipStockId],
+        catalog: tipRelicClone.catalog,
+      })})`,
+    context,
+  );
   const tipShelfRow = byClass($("script-confirm-body"), "script-face-row")
     .find((row) => row.getAttribute("data-item-id") === tipStockId);
   const tipResultFace = tipFace("结算弹窗", tipShelfRow, tipRelicClone.catalog);
@@ -35775,18 +35839,16 @@ await clickAndWait($("btn-lobby-pool"));
    * 印着技能名，名字自己就得是宿主 —— 一行多个 id 装不进一个属性，故每个名字一个内联
    * span 各带 `data-skill`；行结构 / 文案不变，也不挂监听）。
    *
-   * 「获得技能」这一行是**真回包**（刚才买的这一件就是服务端的 `SkillsGained` 事件）；
-   * 另外两类在烟测里没有真路径：`relics` 要买遗物（10 铜钱，这局不够）、`lose_equipped`
-   * 只在 Boss 结算第 1 段出现（烟测不打 Boss 战）。故这两行由**真渲染口**
+   * 三类在烟测里都没有可复现的真路径：`skills` 要"结算里发了 SkillsGained"（商店票 02
+   * 起买一件走单独 `purchase`，settle 不再带它）、`relics` 要买遗物（10 铜钱，这局不够）、
+   * `lose_equipped` 只在 Boss 结算第 1 段出现（烟测不打 Boss 战）。故三行都由**真渲染口**
    * `scriptSettleShowResult` + 与 `src/sgs/script/settle.py` 同形的事件渲染：断的是
-   * "行怎么画"这一口（引擎会不会发这两类事件由 settle.py 的模型管）。 */
-  const tipSettleSkillRow = resultRow("skills");
-  const tipSettleSkillHost = tipSettleSkillRow ? tipHostsIn(tipSettleSkillRow)[0] : null;
-  const tipSettleSkillFace = tipFace("结算清单·获得技能", tipSettleSkillHost, tipRelicClone.catalog);
+   * "行怎么画"这一口（引擎会不会发这些事件由 settle.py 的模型管）。 */
   const tipSettleBoard = JSON.parse(JSON.stringify(tipRelicClone));
   vm.runInContext(
     `scriptSettleShowResult(${JSON.stringify({
       events: [
+        { kind: "skills", skills: [tipStockId] },
         { kind: "relics", relics: [tipRelicId] },
         { kind: "lose_equipped", skills: [tipStockId] },
       ],
@@ -35795,6 +35857,9 @@ await clickAndWait($("btn-lobby-pool"));
     })}, ${JSON.stringify({ kind: "event", catalog: tipRelicClone.catalog })})`,
     context,
   );
+  const tipSettleSkillRow = resultRow("skills");
+  const tipSettleSkillHost = tipSettleSkillRow ? tipHostsIn(tipSettleSkillRow)[0] : null;
+  const tipSettleSkillFace = tipFace("结算清单·获得技能", tipSettleSkillHost, tipRelicClone.catalog);
   const tipSettleRelicRow = resultRow("relics");
   const tipSettleLoseRow = resultRow("lose_equipped");
   const tipSettleRelicHost = tipSettleRelicRow ? tipHostsIn(tipSettleRelicRow)[0] : null;
@@ -36353,7 +36418,8 @@ await clickAndWait($("btn-lobby-pool"));
       + `${qyFirst(qySlot, "slot-v") ? qyFirst(qySlot, "slot-v").textContent : ""}`
     : "(无判定卡)";
   check("U-QY02-a 判定区转化牌缩略图读**产物**：牌名 + 花色点数 + 「转」角标",
-    Boolean(qySlot) && qyReading === "♠6乐不"
+    // 槽位牌名印全名（用户 2026-12-04 第二轮取消"前两个字"截断）。
+    Boolean(qySlot) && qyReading === "♠6乐不思蜀"
       && Boolean(qyBadge) && qyBadge.textContent === "转",
     `reading="${qyReading}" badge=${qyBadge ? qyBadge.textContent : "(无)"}`);
 
@@ -36361,7 +36427,7 @@ await clickAndWait($("btn-lobby-pool"));
   const qyPreviewName = qyFirst(qyPreview, "cname");
   check("U-QY02-b 悬停画**源牌**（青釭剑），不是产物（乐不思蜀）",
     Boolean(qyPreview) && qyPreview.hidden !== true
-      && Boolean(qyPreviewName) && qyPreviewName.textContent === "青釭"
+      && Boolean(qyPreviewName) && qyPreviewName.textContent === "青釭剑"
       && qyPreviewName.getAttribute("title") === "青釭剑"
       && !qyPreviewText(qyPreview).includes("乐不思蜀"),
     `hover="${qyPreviewText(qyPreview)}"`);
@@ -36851,7 +36917,7 @@ await clickAndWait($("btn-lobby-pool"));
       && byClass(q08JudgeSlot, "slot-k").length === 0
       && !q08JudgeSlot.textContent.includes("判定")
       && byClass(q08JudgeSlot, "slot-v").length === 1
-      && byClass(q08JudgeSlot, "slot-v")[0].textContent === "乐不"
+      && byClass(q08JudgeSlot, "slot-v")[0].textContent === "乐不思蜀"
       && byClass(q08JudgeSlot, "slot-suit").length === 1
       && byClass(q08JudgeSlot, "slot-trans").length === 1
       && q08JudgeEmpty.length === 2
@@ -37016,7 +37082,7 @@ await clickAndWait($("btn-lobby-pool"));
 /* ============ M7 票 02：技能价值表编辑面（VT-01…VT-07）============
  *
  * 判据分七半（票面验收逐条）：
- *  VT-01 入口 → 一条 GET → 231 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
+ *  VT-01 入口 → 一条 GET → 242 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
  *  VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求；
  *  VT-03 右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求；
  *  VT-04 搜索「关羽」⇒ 只剩关羽的技能；势力复选 ⇒ 并集；「全关」/「全开」；
@@ -37053,7 +37119,7 @@ const svGETs = (from) => calls.slice(from).filter(
 const svPOSTs = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path === "/api/script-values/preset");
 
-// ---- VT-01：入口 → 一条 GET → 231 格 + 6 遗物格、★ 在 active 槽 ----
+// ---- VT-01：入口 → 一条 GET → 242 格 + 6 遗物格、★ 在 active 槽 ----
 const svMark = calls.length;
 await scriptClick($("btn-script-values"));
 const svLoadGets = svGETs(svMark);
@@ -37062,14 +37128,15 @@ const svActive = Number(svFirstPayload.active);
 const svStarSlots = [0, 1, 2, 3, 4].filter(
   (index) => String(svSlot(index).textContent).includes("★"));
 /* 技能格数 = `skill-values.json` 的武将技能段条数（加武将 ⇒ +1/将）。
- * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）——
- * 这一格**不在** `pool_census` 的站点表里，靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 231 格技能 + 6 格遗物、★ 在 active 槽",
+ * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）、
+ * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）——这一格**不在** `pool_census` 的
+ * 站点表里，靠这条注释提醒。 */
+check("VT-01 入口 → 一条 GET /api/script-values → 242 格技能 + 6 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 231
+  && (svFirstPayload.rows || []).length === 242
   && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 231 && svRelicCells().length === 6
+  && svCells().length === 242 && svRelicCells().length === 6
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -37121,8 +37188,9 @@ check("VT-08 浮层类别读目录行自己的 kind：遗物格 →「遗物」�
 
 // ---- VT-01b：新静态节点只用垫片认识的标签（白名单） ----
 {
+  // 立绘特写的取景滑块用 `<label>`（2026-12-04）——垫片的静态标签白名单同步加一项。
   const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
-    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img"]);
+    "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img", "label"]);
   const start = html.indexOf('id="view-script-values"');
   const stop = html.indexOf('id="lobby-window-stash"');
   const section = html.slice(start, stop).replace(/<!--[\s\S]*?-->/g, "");
@@ -37220,12 +37288,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 231 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 242 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 231 格技能全部回来（筛选态不落盘）",
-  svCells().length === 231
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 242 格技能全部回来（筛选态不落盘）",
+  svCells().length === 242
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -37274,7 +37342,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 231
+  && Object.keys(svPostedSkills).length === 242
   && Object.keys(svPostedTable.table.relics || {}).length === 6
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"
@@ -37285,7 +37353,7 @@ const svSaveOkay = svSavePosts.length === 1
   && svPayload().active === 2 && sv().slot === 2
   && String(svSlot(2).textContent).includes("★")
   && !String(svSlot(0).textContent).includes("★");
-check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 231 + 6 的全量表）；文件只落差异；★ 移到 2",
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 242 + 6 的全量表）；文件只落差异；★ 移到 2",
   svSaveOkay,
   `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
     + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`

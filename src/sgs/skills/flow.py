@@ -2295,6 +2295,11 @@ def manifest(
     given: FlowAnswers = dict(
         (getattr(base, "data", {}) or {}).get("preactivation_answers") or {}
     )
+    # 前缀只属于**写它的那条流水线**：同一帧里先后派发的两个技能会共用同一个帧数据，上一条
+    # 留下的前缀若按同名步骤键（card / seat）被这一条认领，后面的步骤会整段从清单里消失
+    # （bug-batch 2026q4 票 13；见 `_PREFIX_FLOW_KEY` 的注记）。
+    if given.pop(_PREFIX_FLOW_KEY, None) not in (None, flow.name):
+        given = {}
     """**已经答过的前缀**（bug-batch 2026q4 票 03）：帧私有 ``preactivation_answers``。
 
     清单在"玩家已经选了几步"的语境下再渲染时（续跑 / 快照 / 测试），``when`` 必须按这份
@@ -3343,6 +3348,20 @@ picks（同一张【杀】的 RESOLVE 帧上先后开两次接缝就撞到这个
 """
 
 
+_PREFIX_FLOW_KEY = "__flow__"
+"""``preactivation_answers`` 里的**流水线归属**键（bug-batch 2026q4 票 13）。
+
+同一帧里先后派发两条流水线时（例：界张绣【从谏】刚跑完，同一张移动帧上又派发界夏侯惇
+【清俭】），前一条写下的"已答前缀"会留在帧上；后一条的清单 :func:`manifest` 把它当成
+**自己的**前缀 —— 两条流水的步骤键恰好同名（``card`` / ``seat``）时，前一条的那个牌 id
+不在后一条的选项池里 ⇒ 前序组合被 ``combo_matches`` 全部筛掉、后续步骤整段从清单里消失，
+而校验器仍按整条流水线要求答案 ⇒ AI 交出的复合动作被拒成非法应答（seed 143 就是这么红的）。
+
+写入方（:func:`run_flow`）把流水线名记在这个键上；:func:`manifest` 只在名字一致时认它。
+没有这个键的旧前缀（手工构造的帧 / 测试）照旧按已答前缀处理。
+"""
+
+
 _EFFECT_STARTED = "flow_effect_started"
 """帧私有：**已经开始跑 ``effect``** 的流水线名集合（本 effort 票 01 的 ``"cancel"`` 约束）。
 
@@ -3463,7 +3482,7 @@ def run_flow(
         step = line[position]
         # 清单渲染器与执行器共用的通道：池 / 面回调若依赖前序答案，从这里读同一份
         # （预填的复合动作与逐步询问两条路都写它，故声明只写一次）。
-        frame.data["preactivation_answers"] = dict(answers)
+        frame.data["preactivation_answers"] = dict(answers, **{_PREFIX_FLOW_KEY: flow.name})
         if not isinstance(step, FlowBranch) and step.key not in _active_step_keys(
             flow, host.state, frame, seat, answers
         ):

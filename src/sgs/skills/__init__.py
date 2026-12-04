@@ -749,9 +749,15 @@ def rejudge_card_zones(state: GameState, seat: int) -> tuple[Zone, ...]:
 # 标记的 name / source_seat / source_skill_id）⇒ 转出的是**读口** :func:`zhengsu_markers`。
 # ---------------------------------------------------------------------------
 from .zhengsu import (  # noqa: E402  （末尾 re-export 是刻意的）
+    impossible as zhengsu_impossible,
     note_discard as zhengsu_note_discard,
     note_use as zhengsu_note_use,
     zhengsu_markers,
 )
 
-__all__ += ("zhengsu_markers", "zhengsu_note_discard", "zhengsu_note_use")
+__all__ += (
+    "zhengsu_impossible",
+    "zhengsu_markers",
+    "zhengsu_note_discard",
+    "zhengsu_note_use",
+)

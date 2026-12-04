@@ -522,7 +522,7 @@ def _reward_condition_for(effect_id: str) -> Any:
 
 
 def _ask_reward(host: Any, frame: Any, seat: int, label: str) -> Any:
-    return host.ask_option(
+    answer = host.ask_option(
         frame,
         seat,
         Timing.PHASE_DISCARD_END,
@@ -530,6 +530,11 @@ def _ask_reward(host: Any, frame: Any, seat: int, label: str) -> Any:
         options=ZHENGSU_REWARDS,
         optional=False,
     )
+    if host.cancelled(answer):
+        # 应答者已阵亡、窗口外 ⇒ 取消不是 Pass / 空选：返回 None（调用方就此整段收口，
+        # 不领奖、也不把奖励按"已接受"派生下去）。
+        return None
+    return answer
 
 
 def _apply_reward(host: Any, frame: Any, seat: int, reward: str) -> Any:
@@ -574,6 +579,8 @@ def _zhengjun_reward(host: Any, frame: Any) -> Any:
             answer = _ask_reward(host, frame, owner, "zhengjun:reward")
             if host.suspended(answer):
                 return "stay"
+            if answer is None:
+                return None
             reward = str(answer.choice)
             frame.data["zhengjun_reward"] = reward
         control = _apply_reward(host, frame, owner, reward)
@@ -604,6 +611,9 @@ def _zhengjun_reward(host: Any, frame: Any) -> Any:
                 )
                 if host.suspended(answer):
                     return "stay"
+                if host.cancelled(answer):
+                    # 取消不是 Pass：不派生"可以给"的后续，整段收口。
+                    return None
                 give = not isinstance(answer, Pass)
                 frame.data["zhengjun_give"] = give
             if not give:
@@ -619,6 +629,9 @@ def _zhengjun_reward(host: Any, frame: Any) -> Any:
             )
             if host.suspended(answer):
                 return "stay"
+            if host.cancelled(answer):
+                # 选人这一步被取消 ⇒ 整段收口（标记留给下一次派发，不在取消路径上摘）。
+                return None
             seat = int(str(answer.choice).split(":", 1)[1])
             frame.data[_ZHENGJUN_OTHERS] = seat
         reward = frame.data.get("zhengjun_other_reward")
@@ -626,6 +639,8 @@ def _zhengjun_reward(host: Any, frame: Any) -> Any:
             answer = _ask_reward(host, frame, int(seat), "zhengjun:other_reward")
             if host.suspended(answer):
                 return "stay"
+            if answer is None:
+                return None
             reward = str(answer.choice)
             frame.data["zhengjun_other_reward"] = reward
         control = _apply_reward(host, frame, int(seat), reward)
@@ -657,6 +672,8 @@ def _houfeng_reward(host: Any, frame: Any) -> Any:
             answer = _ask_reward(host, frame, holder, "houfeng:reward")
             if host.suspended(answer):
                 return "stay"
+            if answer is None:
+                return None
             reward = str(answer.choice)
             frame.data["houfeng_reward"] = reward
         control = _apply_reward(host, frame, holder, reward)
@@ -670,6 +687,8 @@ def _houfeng_reward(host: Any, frame: Any) -> Any:
             answer = _ask_reward(host, frame, granter, "houfeng:granter_reward")
             if host.suspended(answer):
                 return "stay"
+            if answer is None:
+                return None
             reward = str(answer.choice)
             frame.data["houfeng_granter_reward"] = reward
         control = _apply_reward(host, frame, granter, reward)

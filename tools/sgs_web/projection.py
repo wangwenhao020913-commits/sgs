@@ -1902,12 +1902,13 @@ def _zhengsu_badge_for(effect_id: str) -> Callable[[Any, int], dict[str, Any] | 
     """
 
     def builder(state: Any, seat: int) -> dict[str, Any] | None:
-        from sgs.skills.zhengsu import impossible
+        # 走 `sgs.skills` 的公开读口（`test_dod_m4` 只许子包入口，不许深层导入）。
+        from sgs.skills import zhengsu_impossible
 
         for marker in state.player(seat).markers:
             if marker.effect != effect_id:
                 continue
-            if impossible(marker):
+            if zhengsu_impossible(marker):
                 # 用户 2026-12-02 第 2 窗：「标签还应该在使用牌后判定消失」——这一项**已经
                 # 不可能成功**时当场不画（变阵用了第二种花色 / 擂进点数链断了 / 鸣止出现
                 # 重复花色），不等回合末。判据只读标记的 payload，故它在每一次使用 / 弃置

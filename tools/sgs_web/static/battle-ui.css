@@ -1502,7 +1502,9 @@
   padding-bottom: calc(6 * var(--dsu));
   border-bottom: 1px solid rgba(120, 94, 58, .28);
 }
-.design-canvas .lobby-crop-head b {
+/* 加重那块用 `span.hint-strong`（不是 `<b>`）：烟测垫片的静态标签白名单只有 18 种
+ * （`<b>` / `<br>` 不在其中，M7-20e 会红）。字号 / 字体与旧 `<b>` 一字不差。 */
+.design-canvas .lobby-crop-head .hint-strong {
   font-family: var(--bui-serif);
   font-size: calc(13 * var(--dsu));
   letter-spacing: .12em;

@@ -272,6 +272,10 @@ def _choose_target(host: Any, frame: Frame, owner: int) -> Any:
     )
     if host.suspended(answer):
         return "stay"
+    if host.cancelled(answer):
+        # 应答者已阵亡、窗口外 ⇒ 取消不是 Pass：不选目标，整段收口
+        # （dead-actor-in-flight 票 01 的 Cancelled 哨兵）。
+        return None
     target = int(str(answer.choice).split(":", 1)[1])
     frame.data[_TARGET_DONE] = target
     return target
@@ -292,6 +296,9 @@ def _choose_option(host: Any, frame: Frame, owner: int, target: int, options: An
     )
     if host.suspended(answer):
         return "stay"
+    if host.cancelled(answer):
+        # 同上：取消不是空选，选项步整段收口。
+        return None
     choice = str(answer.choice)
     frame.data[_CHOICE_DONE] = choice
     return choice
@@ -323,6 +330,10 @@ def _segment_discard(host: Any, frame: Frame, target: int) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消不是"弃 0 张"：记号落定、不搬牌，整段收口。
+            frame.data[done_key] = True
+            return None
         picked = tuple(int(card) for card in answer)
         frame.data[_DISCARD_PICK] = picked
     frame.data[done_key] = True
@@ -384,6 +395,10 @@ def _segment_move(host: Any, frame: Frame, target: int) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消不是空选：记号落定、不搬牌，整段收口。
+            frame.data[done_key] = True
+            return None
         picked = tuple(int(item) for item in answer)
         if not picked:
             frame.data[done_key] = True
@@ -406,6 +421,10 @@ def _segment_move(host: Any, frame: Frame, target: int) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 同上：目的地这一步被取消 ⇒ 整段收口，不移动任何牌。
+            frame.data[done_key] = True
+            return None
         dest = int(str(answer.choice).split(":", 1)[1])
         frame.data[_MOVE_DEST] = dest
     if int(dest) not in _move_destinations(host.state, target, int(card_id)):

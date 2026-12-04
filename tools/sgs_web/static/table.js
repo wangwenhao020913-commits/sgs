@@ -1090,6 +1090,9 @@ function renderSkills(view) {
     button.disabled = !clickable && !hasAppearance;
     button.setAttribute("data-skill-id", skill.skill_id);
     button.setAttribute("data-available", String(skill.available));
+    // 觉醒后出现的技能（服务端 `star`）：**只留读数**。2026-12-04 用户口径"只显示技能名称"
+    // 之后按钮上不再画 ☆ 小字，但这个整局事实仍是可读的（DevTools / 烟测读这一个属性）。
+    if (skill.star === true) button.setAttribute("data-star", "true");
     button.setAttribute("data-usable", String(usable));
     button.setAttribute("data-locked", String(skill.locked));
     // 2026-12-04 技能分类 / 整局状态：class 与 data-* 是样式的唯一判据（不按技能名分支）。

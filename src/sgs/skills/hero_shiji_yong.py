@@ -480,6 +480,9 @@ def _choose_target(host: Any, frame: Frame, owner: int) -> Any:
     )
     if host.suspended(answer):
         return "stay"
+    if host.cancelled(answer):
+        # 应答者已阵亡、窗口外 ⇒ 取消不是 Pass：不选目标，整段收口。
+        return None
     target = int(str(answer.choice).split(":", 1)[1])
     frame.data[_TINGWEI_TARGET] = target
     return target
@@ -503,6 +506,9 @@ def _choose_options(host: Any, frame: Frame, target: int, owner: int) -> Any:
     )
     if host.suspended(answer):
         return "stay"
+    if host.cancelled(answer):
+        # 取消不是"0 项"（0 项合法、会派生横置）：返回 None，调用方整段收口。
+        return None
     picks = tuple(getattr(answer, "choices", ()) or ())
     frame.data[_TINGWEI_PICKS] = picks
     return picks
@@ -572,6 +578,10 @@ def _tingwei_give(host: Any, frame: Frame, target: int, owner: int, index: int) 
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消不是空选：记号落定、不交牌，整段收口。
+            frame.data[done_key] = True
+            return None
         if not answer:
             frame.data[done_key] = True
             return None
@@ -649,6 +659,8 @@ def _tingwei(host: Any, frame: Frame) -> Control:
     picks = _choose_options(host, frame, int(target), owner)
     if picks == "stay":
         return "stay"
+    if picks is None:
+        return None
     _pay_options(host, frame, owner, tuple(picks))
     for index, option in enumerate(TINGWEI_OPTIONS):
         if option not in picks:
