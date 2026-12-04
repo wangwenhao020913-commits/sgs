@@ -53,6 +53,21 @@ function cardName(card) {
   return card.name || "？";
 }
 
+/** 牌名在小牌面上**只印前两个字**：无中 / 乐不 / 青龙 / 八卦（用户 2026-12-04 裁定）。
+ *
+ * 版面上的字因此永远 ≤ 2 个（1 或 2），字号可以按"一行放得下 4 个字"来定（见
+ * `style.css:--card-name-fs`）——字少了、字大了，扫一眼就认得出。
+ * 截断只是**版面**：全名一律留在 `title` / `aria-label` 里，信息不丢（与
+ * `shortSkillName` 同一条纪律）。按**字**切（`Array.from`），不切代理对。
+ */
+const CARD_NAME_MAX_CHARS = 2;
+
+function shortCardName(name) {
+  const chars = Array.from(String(name === null || name === undefined ? "" : name));
+  if (chars.length <= CARD_NAME_MAX_CHARS) return chars.join("");
+  return chars.slice(0, CARD_NAME_MAX_CHARS).join("");
+}
+
 /** 描述全文（U1-04b）：服务端把 `descriptions.json` 的条目并入每张牌 / 每条技能。
  *
  * 文案是**内容**，只住 `tools/sgs_web/descriptions.json`；前端**不抄文案**。

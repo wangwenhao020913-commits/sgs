@@ -20,24 +20,32 @@ from typing import Any
 from sgs.data import (
     Color,
     Identity,
+    Mode,
     RuleConfig,
     Suit,
     color_of_suit,
     load_content_pack,
 )
-from sgs.effects import CarrierKind, DamageNature, locate
+from sgs.effects import CarrierKind, DamageNature, legal_actions_for, locate
 from sgs.engine import Engine
 from sgs.skills import Hook, SkillDef, limited_skill_used
 from sgs.skills import catalog as catalog_module
 from sgs.skills.active import YANJIE, YANJIE_SLASH
 from sgs.skills.hero_yan import (
     HOUFENG,
+    HUITIAN,
     JUJIANG,
+    SHENPEI,
     SHIJI,
     TAOLUAN,
     TAOLUAN_GAIN,
     TAOLUAN_SLASH,
+    TIANTAO,
+    TIANTAO_EQUIP,
+    TIANTAO_HAND,
+    TIANTAO_JUDGE,
     ZHENGJUN,
+    _huitian_fired,
 )
 from sgs.skills.virtual import pure_virtual_card
 from sgs.skills.zhengsu import (
@@ -55,10 +63,12 @@ from sgs.skills.zhengsu import (
 )
 from sgs.state import (
     ActivateSkill,
+    ArrangeCards,
     Player,
     EndPhase,
     FrameKind,
     Marker,
+    MoveReason,
     Pass,
     Phase,
     Query,
@@ -1265,3 +1275,1038 @@ def test_a_death_inside_the_near_death_after_hook_happens_once() -> None:
         if record.kind == "timing" and record.timing is Timing.NEAR_DEATH_ENTER
     ]
     assert len(enters) == 2, f"拒降的补刀开的是**新的一幕**濒死；实得 {len(enters)} 次"
+
+# ---------------------------------------------------------------------------
+# 始计篇-严包·神姜维（shiji-yan-shenjiangwei 票 01；用户 2026-12-04 签 Q1–Q13）
+#
+# 星魂（A 族，声明住 `active.py`）/ 天涛（锁定阶段体）/ 神霈（濒死限定技）/ ☆回天（两条
+# 帧外钩子）。用户裁定逐条落在断言里：
+#
+# - **Q1B**：展示的五张由**目标**从「手牌 ∪ 牌堆顶」里逐张选；**次序 = 手牌从左到右 →
+#   牌堆顶从上到下**（用户 2026-12-04 修订，原 Q2"按选择顺序"作废）；
+# - **Q3 / Q12=A**：用【杀】不判距离 / 攻击范围，其余目标合法性照判（不在池里那张跳过）；
+# - **Q4 / Q5 / Q10**：不计次数、按 id 定位（不建标签）、展示的记录主体 = 技能持有者；
+# - **Q6**：神霈不能电自己；**Q7 / L2**：天涛的失体力 = 弃了牌且没有【杀】（弃 0 张不失）；
+# - **Q8 / 用户注意 ③**：回天的死亡由回天自己派发（失效 / 失去 ⇒ 不死）。
+# ---------------------------------------------------------------------------
+
+XINGHUN = "hero.shen_jiangwei.xinghun"
+
+SLASH_1, SLASH_2 = cards_of_type(PACK, "slash")[:2]
+DODGE_1, DODGE_2, DODGE_3 = cards_of_type(PACK, "dodge")[:3]
+PEACH_1, PEACH_2 = cards_of_type(PACK, "peach")[:2]
+
+_FIXED_CARDS = {
+    SLASH_1,
+    SLASH_2,
+    DODGE_1,
+    DODGE_2,
+    DODGE_3,
+    PEACH_1,
+    PEACH_2,
+    INDULGENCE[0],  # 天涛用例把它放进判定区：不能再出现在牌堆里（同 id 两处 = 牌守恒破了）
+}
+DRAW_FILLERS = tuple(
+    cid for cid in range(len(PACK.deck.cards)) if cid not in _FIXED_CARDS
+)[:2]
+"""摸牌阶段会摸走的两张（人为局面从回合开始跑）：只要不是上面固定的那几张。"""
+
+_DECK_REST = tuple(
+    cid
+    for cid in range(len(PACK.deck.cards))
+    if cid not in _FIXED_CARDS and cid not in DRAW_FILLERS
+)
+
+
+def _deck(*top: int) -> tuple[int, ...]:
+    """牌堆：摸牌用的两张在最上，其后是 ``top``（星魂要看的五张），再其余按数据表序。"""
+    fixed = {*DRAW_FILLERS, *top}
+    return (*DRAW_FILLERS, *top, *(cid for cid in _DECK_REST if cid not in fixed))
+
+
+class _Minimal:
+    """最小合法应答：结束阶段 / 放弃 / 候选第一条。"""
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE":
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+class _XinghunOwner(_Minimal):
+    """座位 0（神姜维）：发动【星魂】、答两行排列、点目标；其余最小应答。"""
+
+    def __init__(self, *, order=None, seat_index: int = 0) -> None:
+        self.order = order
+        self.seat_index = seat_index
+        self.activated = False
+        self.arranges = 0
+        self.seat_options: list[tuple[str, ...]] = []
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE":
+            if not self.activated:
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == XINGHUN:
+                        self.activated = True
+                        return action
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        if kind == "ARRANGE":
+            self.arranges += 1
+            count = len(query.revealed)
+            order = tuple(range(count)) if self.order is None else tuple(self.order)
+            return ArrangeCards(order=order, split=5, answers_seq=query.seq)
+        if kind == "SELECT_OPTION":
+            choices = tuple(
+                str(a.choice) for a in query.legal_actions if isinstance(a, SelectOption)
+            )
+            seats = tuple(choice for choice in choices if choice.startswith("seat:"))
+            if seats:
+                self.seat_options.append(seats)
+                pick = seats[min(self.seat_index, len(seats) - 1)]
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == pick:
+                        return action
+        return super().respond(query)
+
+
+class _XinghunTarget(_Minimal):
+    """座位 1（被令展示的目标）：逐张选 5 张（按 ``picks`` 的位置序）。"""
+
+    def __init__(self, picks: tuple[int, ...] = (0, 0, 0, 0, 0)) -> None:
+        self.picks = picks
+        self.card_queries: list[Any] = []
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SELECT_CARDS":
+            self.card_queries.append(query)
+            index = self.picks[min(len(self.card_queries) - 1, len(self.picks) - 1)]
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and action.picks == (index,):
+                    return action
+            raise AssertionError(
+                f"面里没有位置 {index}：{[a.picks for a in query.legal_actions]}"
+            )
+        return super().respond(query)
+
+
+def _xinghun_state(
+    *,
+    hand: tuple[int, ...] = (),
+    top: tuple[int, ...] = (),
+    others: int = 1,
+    other_heroes: tuple[str | None, ...] | None = None,
+    other_hands: tuple[tuple[int, ...], ...] | None = None,
+    hp_seats: tuple[int, ...] | None = None,
+):
+    """神姜维（座位 0）的出牌阶段局面：牌堆顶 ``top`` 五张、手牌 ``hand``。
+
+    人为局面从**回合开始**跑 ⇒ 摸牌阶段先摸走 :data:`DRAW_FILLERS` 两张，
+    故实际手牌 = ``hand`` + 那两张、实际牌堆顶 = ``top``。
+    """
+    heroes = other_heroes or (None,) * others
+    hands = other_hands or ((),) * others
+    hps = hp_seats or (4,) * others
+    seats = [SeatSpec(hand=hand, hero="shen_jiangwei")]
+    seats += [
+        SeatSpec(hand=hands[index], hero=heroes[index], hp=hps[index])
+        for index in range(others)
+    ]
+    return build_state(pack=PACK, seats=seats, deck=_deck(*top), turn_seat=0)
+
+
+def _skill_popped(engine: Engine) -> bool:
+    """一次 ``SKILL`` 帧已经出栈（星魂这一次发动全部结算完）。"""
+    return any(
+        record.kind == "frame"
+        and record.op == "pop"
+        and record.frame_kind is FrameKind.SKILL
+        for record in engine.records
+    )
+
+
+def _reveals(engine: Engine) -> list[int]:
+    return [
+        record.card.card_id
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_reveal"
+    ]
+
+
+def _use_moves(engine: Engine) -> list[int]:
+    """``USE`` 原因、从手牌 / 牌堆出发的搬牌 = 这一次实际用出的实体牌（星魂的【杀】）。"""
+    return [
+        record.cards[0].card_id
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.USE
+        and record.from_zone.zone in (Zone.HAND, Zone.DECK)
+    ]
+
+
+def test_xinghun_is_not_offered_without_another_living_character() -> None:
+    """没有其它存活角色 ⇒ `offers` 不产出候选（技能按钮不可点；S4 的双保险）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shen_jiangwei"), SeatSpec(alive=False)],
+        deck=tuple(range(len(PACK.deck.cards))),
+        turn_seat=0,
+    )
+    actions = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    assert not [
+        action
+        for action in actions
+        if isinstance(action, ActivateSkill) and action.skill_id == XINGHUN
+    ], "唯一的其它角色已阵亡 ⇒ 【星魂】不进候选"
+
+
+def test_xinghun_ends_in_a_draw_when_both_decks_are_short() -> None:
+    """牌堆 + 弃牌堆合计不足 5 ⇒ `need_deck_cards` 判平局：不发排列、不提问（R9）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shen_jiangwei"), SeatSpec()],
+        deck=(PEACH_1, PEACH_2, DODGE_1, DODGE_2),  # 摸 2 后只剩 2，弃牌堆为空
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _XinghunTarget()
+
+    run_queries(engine, [owner, target], lambda e: e.finished)
+
+    assert engine.finished, "两堆合计不足 5 ⇒ 平局收局"
+    assert owner.arranges == 0, "平局不发排列询问"
+    assert not target.card_queries, "平局也不发目标五问"
+    ends = [record for record in engine.records if record.kind == "game_end"]
+    assert ends and ends[-1].result == "draw" and ends[-1].reason == "both_decks_empty"
+
+
+def test_xinghun_swaps_hand_and_deck_top_in_the_arranged_order() -> None:
+    """两行交换：上排 5 张回牌堆顶（**顺序 = 答案里的顺序**）、下排里的牌堆牌进手牌。"""
+    top = (SLASH_1, SLASH_2, DODGE_2, DODGE_3, PEACH_1)
+    state = _xinghun_state(hand=(DODGE_1,), top=top)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    owner.order = (4, 1, 2, 3, 5, 0, 6, 7)  # 面 = top(5) + 手牌(DODGE_1, filler, filler)
+    target = _XinghunTarget()
+
+    run_queries(
+        engine,
+        [owner, target],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.SELECT_OPTION.value,
+    )
+
+    assert owner.arranges == 1, "先答一次两行排列"
+    top_after = tuple(engine.state.deck[:5])
+    assert top_after == (PEACH_1, SLASH_2, DODGE_2, DODGE_3, DODGE_1), (
+        f"上排顺序 = 答案顺序；实得 {top_after}"
+    )
+    assert SLASH_1 in engine.state.player(0).hand, "下排里的那张牌堆牌进了手牌"
+
+
+def test_xinghun_can_arrange_without_swapping() -> None:
+    """恒等答案合法（「任意张」含 0 张）：牌堆顶与手牌原样不动。"""
+    top = (SLASH_1, SLASH_2, DODGE_2, DODGE_3, PEACH_1)
+    state = _xinghun_state(hand=(DODGE_1,), top=top)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _XinghunTarget()
+
+    run_queries(
+        engine,
+        [owner, target],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.SELECT_OPTION.value,
+    )
+    assert tuple(engine.state.deck[:5]) == top
+    assert sorted(engine.state.player(0).hand) == sorted((DODGE_1, *DRAW_FILLERS))
+
+
+def test_xinghun_target_pool_excludes_the_owner() -> None:
+    """选目标那一步的候选只有**其它**存活座位（Q1B：选牌的是目标，不是神姜维）。"""
+    state = _xinghun_state(top=(SLASH_1, SLASH_2, DODGE_2, DODGE_3, PEACH_1), others=3)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    players = [owner, _XinghunTarget(), _Minimal(), _Minimal()]
+
+    run_queries(
+        engine,
+        players,
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.SELECT_OPTION.value,
+    )
+    query = engine.pending
+    assert query.actor == 0, "这一问问的是技能持有者"
+    options = tuple(
+        str(action.choice)
+        for action in query.legal_actions
+        if isinstance(action, SelectOption)
+    )
+    assert options == ("seat:1", "seat:2", "seat:3"), (
+        f"目标池 = 其它三名存活角色（不含自己）；实得 {options}"
+    )
+
+
+def test_xinghun_reveals_in_position_order_then_uses_its_slashes() -> None:
+    """核心语义（用户 2026-12-04 修订）：展示 / 使用的次序 = **手牌从左到右 → 牌堆顶从上到下**。
+
+    目标那五次点选**只决定选哪五张**，不决定次序（原 Q2"按目标的选牌顺序"作废）。
+    本条刻意让「点选先后」与「位置序」不同：第一问先点**牌堆**槽、之后四问取手牌
+    ⇒ 点选序是"牌堆牌在最前"，而展示序必须把**全部手牌排在前**、牌堆牌排在后。
+
+    Q10：展示的**记录主体 = 技能持有者**；Q4：这次使用**不计次数**；Q5：同一张【杀】只用一次。
+    """
+    top = (DODGE_2, DODGE_3, PEACH_1, PEACH_2, _DECK_REST[0])
+    state = _xinghun_state(hand=(SLASH_1, SLASH_2), top=top)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    # 面 = 手牌槽（在前）+ 牌堆槽（在后）：第 1 问点位置 4 = **牌堆第一张**，
+    # 后四问把 4 张手牌全取走（含两张【杀】）⇒ 两组来源都覆盖到。
+    target = _XinghunTarget(picks=(4, 0, 0, 0, 0))
+    players = [owner, target]
+
+    run_queries(engine, players, lambda e: e.finished or _skill_popped(e))
+
+    reveals = _reveals(engine)
+    assert len(reveals) == 5, f"展示恰好 5 张；实得 {reveals}"
+    assert len(target.card_queries) == 5, "目标被问了 5 次（每次一张）"
+    assert all(
+        record.seat == 0
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "card_reveal"
+    ), "Q10：展示的记录主体 = 技能持有者（座位 0）"
+
+    # 摸牌后手牌 = [SLASH_1, SLASH_2, *DRAW_FILLERS]（摸到的两张按序追加在手牌尾）——
+    # 这就是「从左到右」的手牌序；牌堆顶 = `top`（从上到下）。
+    assert reveals[:4] == [SLASH_1, SLASH_2, *DRAW_FILLERS], (
+        f"手牌那四张按**手牌序**排在前面：实得 {reveals}"
+    )
+    assert reveals[4] in top, f"牌堆牌排在最后：实得 {reveals}"
+    assert target.card_queries[0].slots[4].ref.zone is Zone.DECK, (
+        "构造前提：第 1 个被点选的是**牌堆**槽（所以上面的次序证明是真重排，不是巧合）"
+    )
+
+    used = _use_moves(engine)
+    expected = [card_id for card_id in reveals if card_id in (SLASH_1, SLASH_2)]
+    assert len(expected) == 2, f"构造局面里应当选中两张【杀】；实得展示序 = {reveals}"
+    assert used == expected, (
+        f"【杀】按**展示序（位置序）**逐张使用：展示序 = {reveals}、实得使用序 = {used}"
+    )
+    assert engine.state.player(0).card_use_counts.get("slash", 0) == 0, (
+        "Q4：星魂用【杀】**不计次数**（本回合已用【杀】仍为 0）"
+    )
+
+
+def test_xinghun_reveals_but_uses_nothing_without_slashes() -> None:
+    """五张里一张【杀】都没有 ⇒ 只展示、不用（G2）。"""
+    state = _xinghun_state(
+        hand=(DODGE_1, DODGE_2),
+        top=(DODGE_3, PEACH_1, PEACH_2, *_DECK_REST[:2]),
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _XinghunTarget()
+    players = [owner, target]
+
+    run_queries(engine, players, lambda e: e.finished or _skill_popped(e))
+
+    assert len(_reveals(engine)) == 5
+    assert not _use_moves(engine), "没有【杀】⇒ 一次使用都没有"
+
+
+def test_xinghun_skips_a_slash_the_target_is_not_legal_for() -> None:
+    """Q12=A：不判距离 / 攻击范围，但**其余目标合法性照判** ⇒ 空城的目标打不出去、该张跳过。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(SLASH_1, SLASH_2), hero="shen_jiangwei"),
+            # 诸葛亮、无手牌 ⇒ 空城：不能成为【杀】的目标（Q12=A 的那一档）。
+            SeatSpec(hand=(), hero="zhugeliang"),
+        ],
+        deck=_deck(DODGE_1, DODGE_2, DODGE_3, PEACH_1, PEACH_2),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _XinghunTarget(picks=(0, 0, 0, 0, 0))
+    players = [owner, target]
+
+    run_queries(engine, players, lambda e: e.finished or _skill_popped(e))
+
+    assert len(_reveals(engine)) == 5, "展示照常（五张都亮）"
+    assert not _use_moves(engine), "空城的目标不在【杀】的合法池里 ⇒ 每一张都跳过"
+    assert engine.state.player(1).hp == 4, "一笔伤害都没有"
+
+
+def test_xinghun_stops_using_slashes_when_the_target_dies() -> None:
+    """目标在**使用途中**阵亡 ⇒ 余下的【杀】不再使用（R7）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(SLASH_1, SLASH_2), hero="shen_jiangwei"),
+            SeatSpec(hand=(), hp=1),  # 一张【杀】就死
+        ],
+        deck=_deck(DODGE_1, DODGE_2, DODGE_3, PEACH_1, PEACH_2),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _XinghunTarget(picks=(0, 0, 0, 0, 0))
+    players = [owner, target]
+
+    run_queries(engine, players, lambda e: e.finished or _skill_popped(e))
+
+    used = _use_moves(engine)
+    assert len(used) == 1, f"第一张【杀】致死后余下的不再使用；实得 {used}"
+    assert not engine.state.player(1).alive, "目标确实阵亡（构造局面没有【桃】）"
+
+
+# ---- 天涛（锁定阶段体：三区恒可选 → 弃自己整区 → 逐座弃一张 → 逐人失体力）-----------
+
+
+class _TiantaoDriver(_Minimal):
+    """座位 0（神姜维）：选区域、按剧本点座位、逐座选一张；其余最小应答。"""
+
+    def __init__(self, *, zone: str, seats: tuple[int, ...] = (1,), picks=(0,)) -> None:
+        self.zone = zone
+        self.seats = seats
+        self.picks = picks
+        self.zone_queries: list[Any] = []
+        self.seat_queries: list[Any] = []
+        self.card_queries: list[Any] = []
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SELECT_OPTION":
+            choices = tuple(
+                str(action.choice)
+                for action in query.legal_actions
+                if isinstance(action, SelectOption)
+            )
+            if self.zone in choices:
+                self.zone_queries.append(query)
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == self.zone:
+                        return action
+            if any(choice.startswith("seat:") for choice in choices):
+                self.seat_queries.append(query)
+                index = len(self.seat_queries) - 1
+                if index < len(self.seats):
+                    want = f"seat:{self.seats[index]}"
+                    for action in query.legal_actions:
+                        if isinstance(action, SelectOption) and str(action.choice) == want:
+                            return action
+                for action in query.legal_actions:
+                    if isinstance(action, Pass):
+                        return action
+        if kind == "SELECT_CARDS":
+            self.card_queries.append(query)
+            index = self.picks[min(len(self.card_queries) - 1, len(self.picks) - 1)]
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and action.picks == (index,):
+                    return action
+            raise AssertionError(f"面里没有位置 {index}")
+        return super().respond(query)
+
+
+def _tiantao_engine(seats: list[SeatSpec], *, turn_seat: int = 0) -> Engine:
+    return Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=seats,
+            # 牌堆顶给**没被任何手牌占用**的几张（`_deck` 的固定牌一张都不能重复出现）。
+            deck=_deck(*_DECK_REST[:5]),
+            turn_seat=turn_seat,
+        ),
+        seed=1,
+    )
+
+
+def _run_to_turn_end(engine: Engine, players: list[Any]) -> Engine:
+    """跑到座位 0 这一回合的 ``TURN_END``（天涛在它之前、结束阶段结算完）。"""
+    return run_queries(
+        engine,
+        players,
+        lambda e: any(
+            record.kind == "timing" and record.timing is Timing.TURN_END
+            for record in e.records
+        ),
+    )
+
+
+def test_tiantao_offers_the_three_regions_even_when_they_are_empty() -> None:
+    """三区**恒可选**（用户注意 ②）：自己的该区空着也照样能选；O1 的"不置灰"。"""
+    engine = _tiantao_engine(
+        [SeatSpec(hero="shen_jiangwei"), SeatSpec(), SeatSpec()]
+    )
+    owner = _TiantaoDriver(zone=TIANTAO_EQUIP)
+    _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
+
+    assert len(owner.zone_queries) == 1, "结束阶段恰好问一次区域"
+    options = tuple(
+        str(action.choice)
+        for action in owner.zone_queries[0].legal_actions
+        if isinstance(action, SelectOption)
+    )
+    assert options == (TIANTAO_HAND, TIANTAO_EQUIP, TIANTAO_JUDGE), (
+        f"三项恒可选、顺序固定；实得 {options}"
+    )
+
+
+def test_tiantao_skips_when_no_one_else_has_cards() -> None:
+    """目标池空 ⇒ 整段"然后"跳过（不询问）；谁的区都空 ⇒ 弃 0 张、无人失体力。"""
+    engine = _tiantao_engine(
+        [SeatSpec(hero="shen_jiangwei"), SeatSpec(), SeatSpec()]
+    )
+    owner = _TiantaoDriver(zone=TIANTAO_EQUIP)
+    _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
+
+    assert not owner.seat_queries, "池空 ⇒ 连座位询问都不发"
+    assert [player.hp for player in engine.state.players] == [4, 4, 4], (
+        "弃 0 张不失体力（L2：弃了牌且没有【杀】才失）"
+    )
+
+
+def test_tiantao_discards_both_sides_and_only_the_non_slash_losers() -> None:
+    """自己弃整区（含【杀】⇒ 不失）→ 逐座弃一张 → 只让"弃了非【杀】牌"的人失 1 点。"""
+    engine = _tiantao_engine(
+        [
+            SeatSpec(hand=(SLASH_1, DODGE_1), hero="shen_jiangwei"),
+            SeatSpec(hand=(DODGE_2,)),
+            SeatSpec(hand=(SLASH_2,)),
+        ]
+    )
+    owner = _TiantaoDriver(zone=TIANTAO_HAND, seats=(1, 2))
+    _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
+
+    assert len(owner.zone_queries) == 1 and len(owner.seat_queries) == 2
+    assert len(owner.card_queries) == 2, "每名被选中的角色各问一次"
+    assert engine.state.player(0).hand == [], "自己的整个手牌区被弃光"
+    assert engine.state.player(1).hand == [] and engine.state.player(2).hand == []
+    # 自己弃的牌里有【杀】⇒ 不失；座位 1 弃的是【闪】⇒ 失 1；座位 2 弃的是【杀】⇒ 不失。
+    assert [player.hp for player in engine.state.players] == [4, 3, 4]
+
+
+def test_tiantao_does_not_cost_health_when_own_region_is_empty() -> None:
+    """自己的该区为空（弃 0 张）⇒ **不失体力**（L2 / 偏离 OL 文本的那一处）。"""
+    engine = _tiantao_engine(
+        [
+            SeatSpec(hero="shen_jiangwei"),
+            SeatSpec(judge=(INDULGENCE[0],)),
+            SeatSpec(),
+        ]
+    )
+    owner = _TiantaoDriver(zone=TIANTAO_JUDGE, seats=(1,))
+    _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
+
+    assert engine.state.player(1).judge == [], "判定区那张【乐不思蜀】被弃置"
+    assert engine.state.player(0).hp == 4, "自己弃 0 张 ⇒ 不失体力"
+    assert engine.state.player(1).hp == 3, "目标弃的是非【杀】牌 ⇒ 失 1 点"
+
+
+def test_tiantao_loses_no_health_when_a_slash_was_discarded() -> None:
+    """失体力判据 = "弃了牌且没有【杀】"：弃到的正好是【杀】⇒ 不失。"""
+    engine = _tiantao_engine(
+        [
+            SeatSpec(hand=(SLASH_2,), hero="shen_jiangwei"),  # 自己的整区里有【杀】⇒ 不失
+            SeatSpec(hand=(SLASH_1, DODGE_1)),
+        ]
+    )
+    owner = _TiantaoDriver(zone=TIANTAO_HAND, seats=(1,))
+    _run_to_turn_end(engine, [owner, _Minimal()])
+
+    # 座位 1 的手牌是隐藏面（盲挑）：位置 0 的两张里挑到的那张决定了结果——
+    # 把两次都钉住：一张【杀】/ 一张【闪】⇒ 两种结果必须与"弃到的那张"一致。
+    discarded = [
+        record.cards[0].card_id
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat == 1
+    ]
+    assert len(discarded) == 1, "座位 1 恰好被弃一张"
+    expected = 4 if discarded[0] == SLASH_1 else 3
+    assert engine.state.player(1).hp == expected, (
+        f"弃到【杀】不失、弃到非【杀】失 1（弃的是 {discarded[0]}）"
+    )
+    assert engine.state.player(0).hp == 4, "自己弃的牌里有【杀】⇒ 不失"
+
+
+def test_tiantao_first_seat_question_has_no_pass() -> None:
+    """至少 1 名：第一问**不给**「放弃」，其后每一问都带（顺序即语义、点「放弃」收尾）。"""
+    engine = _tiantao_engine(
+        [
+            SeatSpec(hero="shen_jiangwei"),
+            SeatSpec(hand=(DODGE_1,)),
+            SeatSpec(hand=(DODGE_2,)),
+        ]
+    )
+    owner = _TiantaoDriver(zone=TIANTAO_HAND, seats=(1,))
+    _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
+
+    assert len(owner.seat_queries) == 2, "选了 1 号之后还要再问（选 2 或放弃）"
+    first = [
+        action
+        for action in owner.seat_queries[0].legal_actions
+        if isinstance(action, Pass)
+    ]
+    second = [
+        action
+        for action in owner.seat_queries[1].legal_actions
+        if isinstance(action, Pass)
+    ]
+    assert not first, "第一问没有「放弃」（至少 1 名）"
+    assert second, "第二问带「放弃」收尾"
+
+
+# ---- 神霈（进入濒死时：回复 X → 雷电 X → 获得回天）-------------------------------
+
+
+class _ShenpeiDriver(_Minimal):
+    """座位 1（神姜维）：答【神霈】的发动与目标步。"""
+
+    def __init__(self, *, take: bool = True) -> None:
+        self.take = take
+        self.offers: list[Any] = []
+        self.seat_options: list[tuple[str, ...]] = []
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SKILL_ACTIVATION":
+            offers = [
+                action
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill) and action.skill_id == SHENPEI
+            ]
+            if offers:
+                self.offers.append(query)
+                if self.take:
+                    return offers[0]
+        if kind == "SELECT_OPTION":
+            seats = tuple(
+                str(action.choice)
+                for action in query.legal_actions
+                if isinstance(action, SelectOption)
+                and str(action.choice).startswith("seat:")
+            )
+            if seats:
+                self.seat_options.append(seats)
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and str(action.choice) == seats[0]:
+                        return action
+        return super().respond(query)
+
+
+class _SlashAt(_Minimal):
+    """座位 0（攻击者）：出一次【杀】打**指定座位**，其余最小应答。"""
+
+    def __init__(self, target: int) -> None:
+        self.target = target
+        self.hit = False
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE" and not self.hit:
+            for action in query.legal_actions:
+                if (
+                    isinstance(action, UseCard)
+                    and action.card.type == "slash"
+                    and self.target in action.targets
+                ):
+                    self.hit = True
+                    return action
+        return super().respond(query)
+
+
+class _AttackOnce(_Minimal):
+    """座位 0（攻击者）：出一次【杀】打座位 1，其余最小应答。"""
+
+    def __init__(self) -> None:
+        self.hit = False
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE" and not self.hit:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and action.card.type == "slash":
+                    self.hit = True
+                    return action
+        return super().respond(query)
+
+
+def _shenpei_engine(*, hp: int = 1, others_alive: bool = True) -> Engine:
+    """座位 0 持【杀】、座位 1 = 神姜维（hp = ``hp``）：一次【杀】把神姜维打进濒死。"""
+    seats = [
+        SeatSpec(hand=(SLASH_1,)),
+        SeatSpec(hp=hp, hp_max=4, hero="shen_jiangwei"),
+    ]
+    if not others_alive:
+        seats.append(SeatSpec(alive=False))
+    return Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=seats,
+            deck=_deck(*_DECK_REST[:5]),
+            turn_seat=0,
+            rule_config=RuleConfig(player_count=2, first_seat=0),
+        ),
+        seed=1,
+    )
+
+
+def _run_until_shenpei_done(engine: Engine, players: list[Any]) -> Engine:
+    """跑到【神霈】整段走完（授予【回天】= 最后一步）或终局。"""
+
+    def done(e: Engine) -> bool:
+        return e.finished or HUITIAN in e.state.player(1).granted_skills
+
+    for _ in range(6_000):
+        if done(engine):
+            return engine
+        if engine.pending is None:
+            engine._step()
+            if engine.finished:
+                return engine
+            continue
+        query = engine.pending
+        engine.submit(players[query.actor].respond(query))
+    raise AssertionError("步数上限内没有走完濒死")
+
+
+def test_shenpei_counts_the_entry_recovers_and_grants_huitian() -> None:
+    """X = 本局进入濒死的次数（含这次）：第一次濒死 X = 1 ⇒ 回复 1、雷电 1、获得回天。"""
+    engine = _shenpei_engine(hp=1)
+    shenpei = _ShenpeiDriver()
+    _run_until_shenpei_done(engine, [_AttackOnce(), shenpei])
+
+    assert len(shenpei.offers) == 1, "进入濒死时问一次「是否发动」"
+    assert engine.state.player(1).near_death_entries == 1, "簿记段先跑（X 已含这一次）"
+    assert engine.state.player(1).hp == 1, "回复 X = 1 点（从 0 回到 1）"
+    assert engine.state.player(0).hp == 3, "对一名其它角色造成 1 点雷电伤害"
+    assert HUITIAN in engine.state.player(1).granted_skills, "并获得技能「回天」"
+    assert limited_skill_used(engine.state, 1, SHENPEI), "限定技的整局位落下"
+
+
+def test_shenpei_thunder_damage_has_no_channel_card() -> None:
+    """神霈的伤害是**技能直接造成**的：来源 = 持有者、无渠道牌、雷电属性。"""
+    engine = _shenpei_engine(hp=1)
+    shenpei = _ShenpeiDriver()
+    _run_until_shenpei_done(engine, [_AttackOnce(), shenpei])
+
+    damage_frames = [
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.DAMAGE
+    ]
+    assert damage_frames, "压过 DAMAGE 帧"
+    # 记录流不带帧私有字段，故用"谁的体力被改了"读结算结果：座位 0 掉 1 点（无额外来源）。
+    assert engine.state.player(0).hp == 3
+
+
+def test_shenpei_cannot_pick_itself() -> None:
+    """Q6=A：伤害目标是**一名其它角色** ⇒ 候选里没有自己。"""
+    engine = _shenpei_engine(hp=1)
+    shenpei = _ShenpeiDriver()
+    _run_until_shenpei_done(engine, [_AttackOnce(), shenpei])
+
+    assert shenpei.seat_options == [("seat:0",)], (
+        f"只有座位 0 是「其它」角色；实得 {shenpei.seat_options}"
+    )
+
+
+def test_shenpei_does_not_fire_when_the_owner_is_not_the_dying_character() -> None:
+    """濒死的不是持有者 ⇒ 两条钩子的条件都不成立（连「是否发动」都不问）。"""
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=[
+                # 身份局 4 人档 = 主公 / 忠臣 / 反贼 / 反贼（构成表里允许的布局）。
+                SeatSpec(hand=(SLASH_1,), hp=4, identity=Identity.LORD),
+                SeatSpec(hp=1, identity=Identity.LOYALIST),  # 濒死的是它，不是神姜维
+                SeatSpec(hp=4, hero="shen_jiangwei", identity=Identity.REBEL),
+                SeatSpec(hp=4, identity=Identity.REBEL),
+            ],
+            deck=_deck(*_DECK_REST[:5]),
+            turn_seat=0,
+            rule_config=RuleConfig(player_count=4, first_seat=0),
+        ),
+        seed=1,
+    )
+    shenpei = _ShenpeiDriver()
+    players = [_SlashAt(1), _Minimal(), shenpei, _Minimal()]
+    run_queries(engine, players, lambda e: e.finished or not e.state.player(1).alive)
+    assert not shenpei.offers, "濒死的不是神姜维 ⇒ 神霈不发问"
+    assert all(player.near_death_entries == 0 for player in engine.state.players)
+
+
+# ---- ☆回天（别人回合结束时的额外回合 + 每轮开始时的技能直接致死）------------------
+
+
+class _HuitianDriver(_Minimal):
+    """座位 0（神姜维）：答【回天】① 的发动；其余最小应答。"""
+
+    def __init__(self, *, take: bool = True) -> None:
+        self.take = take
+        self.offers: list[Any] = []
+        self.took = False
+
+    def respond(self, query: Any):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SKILL_ACTIVATION":
+            offers = [
+                action
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill) and action.skill_id == HUITIAN
+            ]
+            if offers:
+                self.offers.append(query)
+                if self.take:
+                    self.took = True
+                    return offers[0]
+        if kind == "SELECT_OPTION":
+            # 额外的回合里【天涛】照常发动：区域一律选**空的装备区**（弃 0 张 ⇒ 不失体力），
+            # 免得它把本用例要读的体力值改掉。
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == TIANTAO_EQUIP:
+                    return action
+        return super().respond(query)
+
+
+def _huitian_engine(*, holder_hp: int = 3, turn_hp: int = 4, turn_seat: int = 1) -> Engine:
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hero="shen_jiangwei", hp=holder_hp),
+                SeatSpec(hp=turn_hp),
+            ],
+            deck=_deck(*_DECK_REST[:5]),
+            turn_seat=turn_seat,
+            rule_config=RuleConfig(player_count=2, first_seat=turn_seat),
+        ),
+        seed=1,
+    )
+    assert engine.grant_skill(0, HUITIAN), "☆ 回天由【神霈】授予：测试里直接给"
+    return engine
+
+
+def test_huitian_is_not_offered_on_its_own_turn_end() -> None:
+    """别人的回合结束才问：自己的回合结束不提供发动（R22 的条件）。"""
+    engine = _huitian_engine(turn_seat=0)
+    owner = _HuitianDriver()
+    _run_to_turn_end(engine, [owner, _Minimal()])
+    assert not owner.offers, "自己的回合结束 ⇒ 不问"
+
+
+def test_huitian_is_not_offered_when_the_turn_character_has_no_more_hp() -> None:
+    """回合结束者的体力必须**大于**你：不大于 ⇒ 不问。"""
+    engine = _huitian_engine(holder_hp=4, turn_hp=2)
+    owner = _HuitianDriver()
+    _run_to_turn_end(engine, [owner, _Minimal()])
+    assert not owner.offers, "其体力不大于你 ⇒ 不问"
+
+
+def test_huitian_gives_an_extra_turn_then_kills_at_the_next_round_start() -> None:
+    """① 摸 1 + 额外的回合；② 下一轮开始时**发动过** ⇒ 回天自己派发死亡（无伤害、不进濒死）。"""
+    engine = _huitian_engine(holder_hp=3, turn_hp=4)
+    owner = _HuitianDriver()
+    players = [owner, _Minimal()]
+
+    run_queries(engine, players, lambda e: not e.state.player(0).alive or e.finished)
+
+    assert owner.offers, "别人的回合结束、其体力大于你 ⇒ 问一次"
+    assert owner.took, "AI / 脚本答了发动"
+    starts = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.TURN_START
+        and record.actor == 0
+    ]
+    assert len(starts) == 2, "回天排入的**额外回合** + 座位 0 的自然回合（各落一条 TURN_START）"
+    assert not engine.state.player(0).alive, "下一轮开始时死亡（技能直接致死，⇒ ② 读到了「发动过」）"
+    assert engine.state.player(0).hp == 3, "不是伤害：体力值原样（pass_away 只改 alive）"
+    assert not any(
+        record.kind == "timing" and record.timing is Timing.NEAR_DEATH_ENTER
+        for record in engine.records
+    ), "技能直接致死不进濒死"
+
+
+def _huitian_eight_seat_engine() -> Engine:
+    """8 人身份局：座位 0 = 主公**神姜维**（测试里直接授予【回天】）。
+
+    先手 = 主公座位 = 0，故**座位 7 是最后一个自然座位**：它一结束，自然指针就绕回本轮
+    起点（座位 0）——按环位置判据正是"走满一圈、轮次 +1"的那一刻。
+    """
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hero="shen_jiangwei", hp=3, identity=Identity.LORD),
+                *[SeatSpec() for _ in range(7)],
+            ],
+            deck=_deck(),
+            turn_seat=0,
+            rule_config=RuleConfig(player_count=8),
+        ),
+        seed=1,
+    )
+    return engine
+
+
+def test_huitian_extra_turn_at_the_eighth_seat_stays_in_the_current_round() -> None:
+    """**用户 2026-12-04 第 1 条**：八号位回合结束发动的额外回合仍属**当前轮**。
+
+    8 人局、神姜维坐 0 号位，座位 7 是最后一个自然座位 ⇒ 它的回合结束"走满一圈"。旧口径
+    当场把轮次 +1，紧接着的 ``_step_turn`` 就在**额外回合的回合开始前**派发 ``ROUND_START``
+    ⇒ 回天② 在自己的额外回合里直接判死（用户实测："发动回天进入新回合，一进去就死了"）。
+
+    新口径把轮次推进押到额外回合走完之后（``_round_advance_owed``）⇒ 额外回合正常打完，
+    真正的下一轮开始、自然回合起跑之前才判死。
+    """
+    engine = _huitian_eight_seat_engine()
+    owner = _HuitianDriver(take=False)
+    players = [owner, *(_Minimal() for _ in range(7))]
+
+    # 先走到座位 7 的回合（前面几个座位的回合结束也会问回天，这里一律放弃）。
+    run_queries(engine, players, lambda e: e.state.turn_seat == 7 and not e.state.turn_extra)
+    # ☆ 回天由【神霈】授予：测试里直接补上，只让座位 7 的回合结束那一次真的发动。
+    assert engine.grant_skill(0, HUITIAN)
+    owner.take = True
+
+    # 座位 7 的回合结束 ⇒ 回天① 排入的额外回合接管。
+    run_queries(engine, players, lambda e: e.state.turn_extra)
+    assert owner.took, "座位 7 的回合结束 ⇒ 回天① 发动"
+    assert engine.state.player(0).alive, "额外回合里不得死亡（ROUND_START 还没派发）"
+    assert engine.state.round == 1, "额外回合仍属当前轮"
+    changes = [
+        (record.round, record.extra, record.seat)
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "turn_change"
+    ]
+    assert changes == [(1, True, 0)], f"额外回合必须带**当前**轮次：{changes}"
+
+    # 额外回合打完 ⇒ 真正的下一轮开始 ⇒ 回天② 在自然回合的回合开始前判死。
+    run_queries(engine, players, lambda e: not e.state.player(0).alive or e.finished)
+    assert not engine.state.player(0).alive, "下一轮开始时死亡"
+    assert engine.state.round == 2, "死亡发生在轮次 +1 之后（额外回合之后才 +1）"
+
+
+def _round_start_frame() -> Any:
+    from sgs.resolution import Frame
+
+    return Frame(
+        kind=FrameKind.RESOLVE,
+        data={"source": None, "targets": (), "card": None},
+        frame_id=0,
+    )
+
+
+def test_huitian_does_not_kill_when_the_skill_is_suppressed() -> None:
+    """用户注意 ③：回天**失效** ⇒ 它的钩子不派发 ⇒ 不死（forced 不进 locked 的那条语义）。"""
+    from sgs.skills import dispatch_timing
+
+    engine = _huitian_engine(holder_hp=3, turn_hp=4)
+    from sgs.skills.hero_yan import _mark_huitian_fired
+
+    _mark_huitian_fired(engine.state, 0)
+    assert engine.suppress_skills(0, XINGHUN), "施加一条非锁定技失效（覆盖全部非锁定武将技）"
+
+    dispatch_timing(engine, _round_start_frame(), Timing.ROUND_START, ring=(0, 1))
+
+    assert engine.state.player(0).alive, "回天失效 ⇒ 钩子不派发 ⇒ 不会死"
+
+
+def test_huitian_does_not_kill_after_the_skill_is_lost() -> None:
+    """用户注意 ③：回天**被失去**（不在身上）⇒ 钩子不派发 ⇒ 不死。"""
+    from sgs.skills import dispatch_timing
+    from sgs.skills.hero_yan import _mark_huitian_fired
+
+    engine = _huitian_engine(holder_hp=3, turn_hp=4)
+    _mark_huitian_fired(engine.state, 0)
+    engine.state.player(0).granted_skills.remove(HUITIAN)
+
+    dispatch_timing(engine, _round_start_frame(), Timing.ROUND_START, ring=(0, 1))
+
+    assert engine.state.player(0).alive, "失去回天 ⇒ 没有实例 ⇒ 钩子不派发"
+
+
+def test_xinghun_pick_face_pairs_the_hand_group_with_a_seatless_deck_group() -> None:
+    """Q13=A 的**载荷形状**：五问的面 = 「手牌组（有座位）」+「牌堆组（无座位）」，牌面全隐藏。
+
+    前端 `modal.js:isUnknownZoneStep` 与 `options.js:unknownSlotGroups` 只读这份载荷
+    （按 `(座位, 区域)` 分组 ⇒ 画成「神姜维 手牌（牌面未知，共 h 张）」+「牌堆（…共 5 张）」），
+    故这里钉住：手牌槽带座位 0、牌堆槽 `seat is None`、**两组都是隐藏槽**（`card is None`），
+    且手牌组在牌堆组之前。
+    """
+    state = _xinghun_state(hand=(SLASH_1, SLASH_2), top=(DODGE_1, DODGE_2, DODGE_3, PEACH_1, PEACH_2))
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _XinghunTarget()
+    players = [owner, target]
+
+    run_queries(engine, players, lambda e: e.finished or _skill_popped(e))
+
+    query = target.card_queries[0]
+    refs = [(slot.ref.zone, slot.ref.seat, slot.card) for slot in query.slots]
+    assert all(card is None for _zone, _seat, card in refs), "五问都是**隐藏面**（牌面对目标未知）"
+    hand_refs = [item for item in refs if item[0] is Zone.HAND]
+    deck_refs = [item for item in refs if item[0] is Zone.DECK]
+    assert len(hand_refs) == 4, f"摸牌后手牌 4 张 ⇒ 手牌组 4 槽；实得 {refs}"
+    assert len(deck_refs) == 5, f"牌堆组 5 槽；实得 {refs}"
+    assert all(seat == 0 for _zone, seat, _card in hand_refs), "手牌槽带**持有者**的座位"
+    assert all(seat is None for _zone, seat, _card in deck_refs), (
+        "牌堆槽**没有座位**（Q13 原型：`ref = {zone:'deck', seat:null}`）"
+    )
+    assert refs.index(hand_refs[0]) < refs.index(deck_refs[0]), "手牌组在前、牌堆组在后"
+
+
+def test_tiantao_public_zones_are_picked_on_the_table_not_in_the_hint_area() -> None:
+    """装备 / 判定区 = **公开区** ⇒ `spec.seats` 非空，前端走牌桌直选（用户 2026-12-04）。
+
+    用户实机口径：「天涛弃置判定区、装备区的牌时，不要在提示区绘制选项，要在场上直选或开一个
+    弹窗」。判据住前端、只读载荷形状：`candidates.js:isPublicZonePick` 要求
+    `SELECT_CARDS` ∧ `spec.seats` 非空 ∧ 槽位全是装备 / 判定区的**可见**牌 ⇒ 点目标座位上的
+    那张牌即提交。手牌是隐藏面 ⇒ `seats` 留空，照旧走未知区域弹窗（`isUnknownZoneStep`）。
+    """
+    # ① 判定区（公开区，可见槽）⇒ 声明座位维。
+    judge_engine = _tiantao_engine(
+        [
+            SeatSpec(hero="shen_jiangwei"),
+            SeatSpec(judge=(INDULGENCE[0],)),
+            SeatSpec(),
+        ]
+    )
+    judge_driver = _TiantaoDriver(zone=TIANTAO_JUDGE, seats=(1,))
+    _run_to_turn_end(judge_engine, [judge_driver, _Minimal(), _Minimal()])
+
+    judge_query = judge_driver.card_queries[0]
+    assert judge_query.spec.seats == (1,), (
+        f"公开区必须声明座位维（否则前端在提示区铺选项）：{judge_query.spec.seats}"
+    )
+    assert {slot.ref.zone for slot in judge_query.slots} == {Zone.JUDGE}
+    assert all(slot.card is not None for slot in judge_query.slots), "公开区没有隐藏槽"
+
+    # ② 手牌（隐藏面）⇒ 不声明座位维，走未知区域弹窗。
+    hand_engine = _tiantao_engine(
+        [
+            SeatSpec(hero="shen_jiangwei"),
+            SeatSpec(hand=(DODGE_1,)),
+        ]
+    )
+    hand_driver = _TiantaoDriver(zone=TIANTAO_HAND, seats=(1,))
+    _run_to_turn_end(hand_engine, [hand_driver, _Minimal()])
+
+    hand_query = hand_driver.card_queries[0]
+    assert hand_query.spec.seats is None, (
+        f"隐藏面不声明座位维（否则被当成公开区直选）：{hand_query.spec.seats}"
+    )
+    assert all(slot.card is None for slot in hand_query.slots), "他人手牌是隐藏槽"

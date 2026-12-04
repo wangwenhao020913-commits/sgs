@@ -38,4 +38,20 @@ docs/agents/skill-authoring.md
    `tools/sgs_train/fit.py` 生成的文件，重拟合要我签。口径在
    `docs/agents/ai-adaptation.md` §3.4。
 
+6. **立绘 / 台词素材在 D 盘素材盘**（用户 2026-12-04 交代）：`D:\SGS_HEROS\` 下**每个武将
+   一个目录**，形状 `<包>/<武将>√/`（目录名末尾的 `√` = 这个武将的素材已补完）：
+   ``形象.jpg`` 是立绘，``台词/`` 里是技能 / 阵亡 / 胜利语音，文件名
+   ``<技能>_<n>_<台词文本>.mp3``（``技能.txt`` 是牌面原文，也在同一目录）。
+   两条落仓命令（都是**只读素材盘、只写 `pic/`**）：
+
+   ```bash
+   .venv/bin/python tools/build-portraits.py --pack /mnt/d/SGS_HEROS     # 立绘
+   .venv/bin/python tools/build-skill-voices.py --check                  # 先核差集
+   .venv/bin/python tools/build-skill-voices.py                          # 再搬语音
+   ```
+
+   语音工具读**两个来源**：``D:\SGS_HEROS\skill_audio\<武将>_<技能>_<n>.mp3``（旧盘，优先）
+   与上面那个武将目录的 ``台词/``（只补空档，落点文件名统一成 ``<武将>_<技能>_<n>.mp3``）。
+   **不要手抄 mp3 进 `pic/`**：`--check` 是提交前那道闸，手抄的会被记成"手动新增"。
+
 自身体检与门禁节奏照 `skill-authoring.md` §6 / §3 跑，本文件不重抄。

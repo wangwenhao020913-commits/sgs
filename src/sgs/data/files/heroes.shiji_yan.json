@@ -55,6 +55,39 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "shen_jiangwei",
+      "name": "神姜维",
+      "true_name": "神姜维",
+      "kingdom": "shen",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shiji-yan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "xinghun",
+          "name": "星魂",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "tiantao",
+          "name": "天涛",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shenpei",
+          "name": "神霈",
+          "skill_type": "LIMITED"
+        },
+        {
+          "id": "huitian",
+          "name": "回天",
+          "skill_type": "NORMAL",
+          "granted_by": "shenpei"
+        }
+      ]
     }
   ]
 }

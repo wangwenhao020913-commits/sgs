@@ -5,6 +5,10 @@
 
 - 只搬**原皮**：文件名是两段式 ``<武将>_<技能>_<n>.mp3``；带皮肤段的
   ``<武将>_<皮肤>_<技能>_<n>.mp3`` **跳过**（玩家自己丢进目录才生效）。
+- **第二个来源 = 武将素材目录**（用户 2026-12-04）：``<素材盘>/<包>/<武将>√/台词/`` 下的
+  ``<技能>_<n>_<台词文本>.mp3``（标了 √ 的目录名去掉角标再匹配）。这一档只**补空档**：
+  同一 ``<武将>_<技能>_<n>`` 已在 ``skill_audio`` 里有 ⇒ 以它为准，不重复搬、不覆盖。
+  落点文件名统一成 ``<显示名>_<技能>_<n>.mp3``（与 ``skill_audio`` 那一档同形）。
 - 武将匹配：显示名优先、``true_name`` 回退，**大小写不敏感**（素材盘里是
   ``sp庞统_展骥_1.mp3``，仓里的显示名是 ``SP庞统``）。真名复用不算借嗓
   （``吕布_无双`` 同时喂界吕布）。
@@ -48,6 +52,15 @@ VARIANTS: dict[str, dict[int, str]] = {
 SUFFIXES: tuple[str, ...] = ("移动版", "标准版", "自制版", "OL版", "版")
 """版字尾（与 ``tools/build-portraits.py`` 同一份）：素材盘的键是**去版字尾**的 OL 武将名
 （``界徐盛`` / ``神关羽`` / ``势赵云``），而仓里的显示名常带 ``移动版``（``界徐盛移动版``）。"""
+
+HERO_LINES_DIR = "台词"
+"""武将素材目录里的台词子目录名（``<素材盘>/<包>/<武将>/台词/``）。"""
+
+HERO_LINES = re.compile(r"^(?P<skill>[^_]+)_(?P<index>\d+)(?:_[^.]*)?\.mp3$")
+"""武将素材目录的命名：``<技能>_<n>_<台词文本>.mp3``（文本段可缺省）。"""
+
+DONE_MARKERS: tuple[str, ...] = ("√", "✓", "✅")
+"""用户给"这个武将填完了"打的角标（``神姜维√``）——匹配前去掉。"""
 
 CATEGORIES: tuple[str, ...] = ("阵亡", "胜利")
 """非技能语音的类别目录：文件名里的"技能段"是它们时，落到 ``voice/<类别>/``。
@@ -116,10 +129,50 @@ def scan_source(
     return original, skins
 
 
+def _folder_hero_name(name: str) -> str:
+    """武将素材目录名 → 武将名（去掉用户打的"已完成"角标与首尾空白）。"""
+    cleaned = name.strip()
+    for marker in DONE_MARKERS:
+        if cleaned.endswith(marker):
+            cleaned = cleaned[: -len(marker)].strip()
+    return cleaned
+
+
+def scan_hero_folders(root: Path) -> dict[str, dict[str, list[tuple[int, Path]]]]:
+    """武将素材目录 → ``{武将 casefold: {技能: [(序号, 文件)]}}``。
+
+    目录形状 = ``<素材盘>/<包>/<武将>√/台词/<技能>_<n>_<台词文本>.mp3``。只收**台词**子目录
+    （立绘在同一个武将目录里、由 `build-portraits.py` 管）。序号取整数，落点文件名按
+    ``<显示名>_<技能>_<n>.mp3`` 重新拼（与 ``skill_audio`` 那一档同形，才能按同一格去重）。
+    """
+    table: dict[str, dict[str, list[tuple[int, Path]]]] = {}
+    if not root.is_dir():
+        return table
+    for pack_dir in sorted(root.iterdir()):
+        if not pack_dir.is_dir():
+            continue
+        for hero_dir in sorted(pack_dir.iterdir()):
+            lines_dir = hero_dir / HERO_LINES_DIR
+            if not hero_dir.is_dir() or not lines_dir.is_dir():
+                continue
+            hero_key = _folder_hero_name(hero_dir.name).casefold()
+            if not hero_key:
+                continue
+            for path in sorted(lines_dir.glob("*.mp3")):
+                matched = HERO_LINES.match(path.name)
+                if matched is None:
+                    continue
+                table.setdefault(hero_key, {}).setdefault(
+                    matched.group("skill"), []
+                ).append((int(matched.group("index")), path))
+    return table
+
+
 def plan_for(
     heroes: list[dict],
     source: dict[str, dict[str, list[Path]]],
     skins: dict[str, dict[str, list[tuple[str, Path]]]] | None = None,
+    folder_source: dict[str, dict[str, list[tuple[int, Path]]]] | None = None,
 ) -> list[Plan]:
     """按"显示名 → 真名"**逐技能**匹配出全部待搬文件。
 
@@ -158,14 +211,40 @@ def plan_for(
                         return [path for _skin, path in sorted(hit)], f"皮肤兜底（{skin_name}）"
             return [], "显示名"
 
+        def fill_from_folders(key: str, category_label: str) -> list[Plan]:
+            """武将素材目录的**空档补**：只有这一格在 ``skill_audio`` 里一条都没有时才用。"""
+            if not folder_source:
+                return []
+            for _label, hero_key in candidates:
+                rows = (folder_source.get(hero_key.casefold()) or {}).get(key)
+                if rows:
+                    folder = OUT / true_name / name / "voice" / category_label
+                    return [
+                        Plan(
+                            name,
+                            true_name,
+                            category_label,
+                            path,
+                            folder / f"{name}_{key}_{index}.mp3",
+                            "武将素材目录",
+                        )
+                        for index, path in sorted(rows)
+                    ]
+            return []
+
         for category in CATEGORIES:
             files, via = pick(category)
             folder = OUT / true_name / name / "voice" / category
-            for path in files:
-                plans.append(Plan(name, true_name, category, path, folder / path.name, via))
+            if files:
+                for path in files:
+                    plans.append(Plan(name, true_name, category, path, folder / path.name, via))
+            else:
+                plans.extend(fill_from_folders(category, category))
         for skill in hero.get("skills") or []:
             files, via = pick(str(skill["name"]))
             if not files:
+                # `skill_audio` 里没有 ⇒ 看武将素材目录（只补空档，见 docstring）。
+                plans.extend(fill_from_folders(str(skill["name"]), str(skill["name"])))
                 continue
             folder = OUT / true_name / name / "voice" / str(skill["name"])
             variants = VARIANTS.get(f"hero.{hero['id']}.{skill['id']}") or {}
@@ -216,6 +295,12 @@ def main(argv: list[str] | None = None) -> int:
         description="把素材盘里的原皮技能台词整理成 pic/portraits/<真名>/<显示名>/voice/<技能>/。",
     )
     parser.add_argument("--src", type=Path, default=DEFAULT_SRC, help=f"素材盘（缺省 {DEFAULT_SRC}）")
+    parser.add_argument(
+        "--folder-src",
+        type=Path,
+        default=DEFAULT_SRC.parent,
+        help=f"武将素材目录（``<包>/<武将>√/台词/``；缺省 {DEFAULT_SRC.parent}）",
+    )
     parser.add_argument("--check", action="store_true", help="只核差集、不写盘（不一致即非零退出）")
     parser.add_argument("--dry-run", action="store_true", help="打印计划、不写盘")
     parser.add_argument("--force", action="store_true", help="目标字节不同也覆盖")
@@ -236,7 +321,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     heroes = load_heroes()
     source, skins = scan_source(args.src)
-    plans = plan_for(heroes, source, skins)
+    folder_source = scan_hero_folders(args.folder_src)
+    plans = plan_for(heroes, source, skins, folder_source)
+    # 两个来源可能指向**同一个**落点（同一技能同序号）：去重保序，先到先得（`skill_audio` 在前）。
+    seen_targets: set[Path] = set()
+    unique_plans: list[Plan] = []
+    for plan in plans:
+        if plan.target in seen_targets:
+            continue
+        seen_targets.add(plan.target)
+        unique_plans.append(plan)
+    plans = unique_plans
     planned = {plan.target.relative_to(OUT) for plan in plans}
     current = existing_voice_files()
 

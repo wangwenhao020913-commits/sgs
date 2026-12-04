@@ -452,7 +452,9 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 :root {
   --card-w: 114; --card-h: 161;
   --card-pad: 4; --card-rank-top: 19;
-  --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 21; --card-ctype-fs: 12;
+  /* 牌名 28 = 「一行放得下 4 个字」的容量（可读内宽 ≈ 112 ÷ 4）；牌面只印前两个字
+   * （`core.js:shortCardName`，用户 2026-12-04），故 1～2 个字会排得很大。 */
+  --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 28; --card-ctype-fs: 12;
   --card-ctype-bottom: 11; --card-tag-fs: 11; --card-tag-top: 39;
   --card-corner: 26; --card-mark: 10; --card-mark-left: 8;
 }
@@ -495,19 +497,15 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   /* 用户 2026-11-26：牌名**绝对居中**——不扣花色 / 点数占的那一列，直接铺满卡面宽度居中。 */
   position: absolute; left: 0; right: 0;
   top: calc(var(--card-pad) * var(--dsu));
-  /* U4-06b / U4-07（spec D13）：手牌与舞台共用 88 设计单位宽的卡面。可读内宽 =
-   * 88 − 左右边框各 1 − 左右内缩各 1 = 84；20 号 + .01em 的四字牌名 = 80.8 ≤ 84，
-   * 1258 壳宽（`--dsu` ≈ .79）也放得下。U4-06b 的 2px 内缩让内宽只剩 82，实机在
-   * 1258 壳宽仍出省略号——U4-07 实机验收时改回 1px / .01em。 */
+  /* 用户 2026-12-04：牌面只印**前两个字**（`core.js:shortCardName`），字号按「一行放得下
+   * 4 个字」定（`--card-name-fs: 28`，卡面 114 宽 ⇒ 可读内宽 ≈ 112）。全名留在节点的
+   * `title` 上，悬停 / 读屏不丢信息。 */
   text-align: center; font-size: calc(var(--card-name-fs) * var(--dsu)); font-weight: 700;
   letter-spacing: .01em; line-height: 1.15;
   /* 绝对居中的四字牌名会压到左上角的花色 / 点数：给牌名一层纸白描边，重叠处读得清。 */
   text-shadow: 0 0 2px #fffdf7, 0 0 3px #fffdf7, 0 0 4px #fffdf7;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* 五字牌名（雌雄双股剑 / 青龙偃月刀）：满幅居中会压住左上角的花色点数，缩到 .72 号。
- * 判据住 `card-view.js:cardFaceNode`（按牌名字数挂类），这里只给字号。 */
-.card.face .cname.cname-long { font-size: calc(var(--card-name-fs) * .72 * var(--dsu)); }
 .card.face .ctype {
   position: absolute; left: 2px; right: 2px; bottom: calc(var(--card-ctype-bottom) * var(--dsu));
   text-align: center; font-size: calc(var(--card-ctype-fs) * var(--dsu)); line-height: 1.3; color: var(--dim);

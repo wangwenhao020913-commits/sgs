@@ -76,6 +76,7 @@ from sgs.effects import (
     is_slash,
     locate,
     needs_designation,
+    place_on_deck,
     satisfies_required,
     Supply,
     targets_within_attack_range,
@@ -174,6 +175,10 @@ __all__ = [
     "LIMU_FLOW",
     "POXI_CARDS",
     "POXI_FLOW",
+    # 始计篇-严包·神姜维【星魂】（shiji-yan-shenjiangwei 票 01）：声明 / 两行规格 / 流水线。
+    "XINGHUN",
+    "XINGHUN_FLOW",
+    "XINGHUN_SWAP",
     "ActiveSkill",
     "Arrange",
     "PickCards",
@@ -353,6 +358,7 @@ from .flow import (  # noqa: F401  （重导出：既有 import 点与 __all__ �
     PickSeats,
     SeatPool,
     SkillFlow,
+    TwoRowArrange,
     option_seat as _option_seat,
     run_flow,
     seat_choice as _seat_choice,
@@ -3620,6 +3626,18 @@ class ActiveSkill(HeroSkillDecl):
     与"这条技能有流水线"的判据读它），本字段只覆盖"这一次发动按哪一份跑"：启动回调、
     ``preactivation_for`` / ``validate_activation`` / ``preview_activation`` 读同一份解析
     （:func:`~sgs.skills.preactivation.flow_for`）。返回 ``None`` = 此刻没有可发动的流水线。
+    """
+    deck_arrange: Any = None
+    """本条技能的**牌堆顶 / 两行排列规格**（shiji-yan-shenjiangwei 票 02 的加法）。
+
+    与 B 族（阶段体 / 钩子）的 :attr:`~sgs.skills.catalog.SkillDef.deck_arrange` **同一份
+    对象**，由 :func:`active_skill_definitions` 原样透传：它是接入层投影回答"这一次
+    ``ARRANGE`` 询问摆几行、切分点在哪、能不能调序"的唯一真源
+    （``tools/sgs_web/projection._arrange_spec``）。A 族此前没有这个口子 —— 主动技里手写
+    ``ask_arrange`` 的询问因此在网页上恒 ``arrange: null``（界面 fail-closed「排列不可用」）。
+
+    缺省 ``None`` ⇒ 既有 A 族声明的定义逐字段不变（它们本来就不发 ``ARRANGE``）。
+    首个消费者 = 神姜维【星魂】（两行交换：上排「牌堆顶」5 张、下排「手牌」）。
     """
     auto_start: "Callable[[GameState, int], bool] | None" = None
     """此刻这条技能的清单要不要**自动展开**（qunying 票 11 的加法；缺省 ``None``）。
@@ -10984,6 +11002,432 @@ _FENMING = ActiveSkill(
 """【奋命】的声明（A 族；不翻预发动——选牌面可能是别人的隐藏手牌）。"""
 
 
+# ---------------------------------------------------------------------------
+# 神姜维【星魂】（shiji-yan-shenjiangwei 票 01；用户 2026-12-04 签 Q1–Q13）
+#
+#     星魂　出牌阶段限一次，你可以观看牌堆顶的五张牌，然后你用任意张手牌交换其中等量张牌
+#           且你可以将这些牌以任意顺序置于牌堆顶。若如此做，你令一名其他角色展示你的手牌
+#           与牌堆顶共计五张牌，然后你对其依次使用其中的【杀】。
+#
+# 用户裁定的四处（逐字见 `.scratch/shiji-yan-shenjiangwei/spec.md` §0.1）：
+#
+# - **Q1B**：展示的 5 张由**目标**从「你的手牌 ∪ 牌堆顶 5 张」里**逐张选** 5 张（不是神姜维
+#   选）；**展示 / 使用的顺序 = 手牌从左到右 → 牌堆顶从上到下**（用户 2026-12-04 的修订：
+#   "不是目标选择的顺序，这一点我搞错了"——原 Q2 作废，见 `_xinghun_display_order`）；
+# - **Q3**：用【杀】**不判距离 / 攻击范围**（`check_targets(..., distance_exempt=True)`）；
+#   **Q12=A**：其余目标合法性照判（空城 / 谦逊 / 藤甲一类），目标不在池里 ⇒ 该张**跳过**；
+# - **Q4**：`start_use(counts=False)`（不计「本回合已用【杀】」）；
+# - **Q5 / Q10**：**不建卡牌标签**——被选的 5 张与其中的【杀】**按 id 记在技能侧**（帧私有），
+#   要用时按 id `locate`（任何区域）找出来再用。
+#
+# 最后一张【杀】与下一张之间必须**让出控制权**（`return "stay"`）：每张【杀】都是一条完整的
+# 使用链（目标可以出【闪】，还可能阵亡 / 终局），下一张必须等它结算完——与【青龙偃月刀】
+# 续杀同一姿态（`catalog._green_dragon_effect` 的 `start_use` + `"stay"`）。
+# ---------------------------------------------------------------------------
+
+XINGHUN = hero_skill_id("shen_jiangwei", "xinghun")
+"""神姜维【星魂】的全限定技能 id。"""
+
+XINGHUN_COUNT = 5
+"""「观看牌堆顶的五张牌」与「共计五张牌」的那个 5（常量，牌面写死）。"""
+
+_XINGHUN_SEAT_ASK = f"{XINGHUN}:seat"
+"""选目标那一步的询问 ``skill_id``（逐步文案键 = 冒号后那段的 ``seat``）。"""
+
+_XINGHUN_CARDS_KEY = "xinghun_cards"
+"""帧私有：首跑定格的那 5 张牌堆顶 id（重入不再 `need_deck_cards` ⇒ 不重洗）。"""
+
+_XINGHUN_FACE_KEY = "xinghun_face"
+"""帧私有：两行面的 id 序列（**先上排 5 张、后手牌**）——排列答案按它映射回实体牌。"""
+
+_XINGHUN_TOP_KEY = "xinghun_top"
+"""帧私有：排列之后上排（= 牌堆顶）那 5 张的 id，**顺序即自顶向下**。"""
+
+_XINGHUN_TARGET_KEY = "xinghun_target"
+"""帧私有：目标座位（选目标那一问的答案，重入不重发）。"""
+
+_XINGHUN_PICKED_KEY = "xinghun_picked"
+"""帧私有：目标逐张选出的 5 张 id，**按点选的先后**（只用于构造下一问的剩余池）。"""
+
+_XINGHUN_ORDER_KEY = "xinghun_order"
+"""帧私有：展示 / 使用的 5 张顺序 = **手牌从左到右、然后牌堆顶从上到下**（Q2 修订）。"""
+
+_XINGHUN_FACES_KEY = "xinghun_faces"
+"""帧私有：逐问的选择面缓存（键 = 第几问）——重入不重铺面、不重复消耗 `select` 随机流。"""
+
+_XINGHUN_SLASHES_KEY = "xinghun_slashes"
+"""帧私有：被选 5 张里【杀】的 id（按**展示序** = 位置序）——Q5 / Q10：**不建标签**。"""
+
+_XINGHUN_INDEX_KEY = "xinghun_index"
+"""帧私有：【杀】的使用游标（**先落再压帧**；同一张【杀】不会用第二次）。"""
+
+_XINGHUN_STAGE_KEY = "xinghun_stage"
+"""帧私有：段机游标 `arrange` → `place` → `seat` → `pick` → `reveal` → `use`。"""
+
+_XINGHUN_REVEALED_KEY = "xinghun_revealed"
+"""帧私有：5 张展示已经落过（`card_reveal` 只发生一次）。"""
+
+_ASK_XINGHUN_PICK = "xinghun:pick"
+"""目标逐张选牌那五问的**询问位置**（帧内缓存按 `(owner, key)` 分桶）。
+
+`owner` 是这一处常量（不随第几问 / 哪个座位变），第几问带在 `key` 上
+（``pick:<i>``）——五问因此各有各的答案缓存，不会互相命中。名字带 `_ASK_` 前缀是
+`tests/test_ask_points.py` 的机械闸要求（手写 `ask_selection` 的位置只能是模块级常量）。
+"""
+
+
+def _xinghun_count(state: GameState, frame: Any) -> int:
+    """两行面的总张数 = 5 + 手牌数（**纯函数**：投影也会调它算 ``count``）。
+
+    持有者从帧里取（SKILL 帧的 ``source``），不读可变状态——投影与执行器因此对"这一次
+    排几张"给出同一个答案。
+    """
+    owner = int(frame.data["source"])
+    return XINGHUN_COUNT + len(state.player(owner).hand)
+
+
+def _xinghun_face(state: GameState, frame: Any) -> tuple[CardRef, ...]:
+    """两行面的牌：**上排 = 牌堆顶 5 张（在前，帧私有 peek 缓存）、下排 = 手牌（在后）**。
+
+    只有 ``TwoRowArrange.cards`` 那个声明口用它（投影要的 `count` 由上面的纯函数算）；
+    排序 / 交换仍由 `ask_arrange` 的答案（面内位置）表达。
+    """
+    owner = int(frame.data["source"])
+    top = tuple(state.card(int(card_id)) for card_id in frame.data.get(_XINGHUN_CARDS_KEY, ()))
+    return (*top, *state.refs(tuple(state.player(owner).hand)))
+
+
+XINGHUN_SWAP = TwoRowArrange(
+    # `count` 是纯函数、投影也会调 ⇒ 持有者从帧里取（SKILL 帧的 source），不读可变状态。
+    count=_xinghun_count,
+    # 上排恒 5 张 ⇒ 上下交换必然**等量**（"用任意张手牌交换其中等量张牌"由规格保证）。
+    top=XINGHUN_COUNT,
+    cards=_xinghun_face,
+    top_label="牌堆顶",
+    bottom_label="手牌",
+    # 「以任意顺序置于牌堆顶」：行内可调序（票 02 的 `deck_arrange` 透传把这份规格送上界面）。
+    reorder=True,
+)
+"""【星魂】① 的两行交换规格（牌堆顶 5 / 手牌；`02` 的 `ActiveSkill.deck_arrange` 从此有了首
+个消费者）。`enumerate_candidates=False`（缺省）= 界面自己构造答案、服务端只校验形状。"""
+
+
+def _xinghun_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选：出牌阶段 + 本人 + **有其它存活角色**（没有可展示的人 ⇒ 技能按钮不可点）。
+
+    短牌由 :meth:`Engine.need_deck_cards` 判（R9：两堆合计不足 5 ⇒ 平局），不在这里挡。
+    """
+    if not _can_offer(state, ctx):
+        return current
+    if not _other_alive_seats(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _xinghun_pick_pool(
+    state: GameState, owner: int, top: tuple[int, ...], picked: tuple[int, ...]
+) -> tuple[int, ...]:
+    """目标这一问还能选哪些牌：**持有者手牌 ∪ 牌堆顶 5 张**，减去已经选走的。
+
+    牌堆顶那 5 张用**排列后定序的那一份**（``_XINGHUN_TOP_KEY``，由 `place_on_deck` 定死）：
+    排列之后手牌 / 牌堆顶已经换过，首跑的 peek 缓存不再是「现在的牌堆顶」；而直接在技能层
+    切 ``state.deck[:5]`` 会踩 ``test_hero_lei`` 的观星站点审计（技能层不许裸切牌堆前缀）。
+    """
+    remain = tuple(card_id for card_id in state.player(owner).hand if card_id not in picked)
+    deck_top = tuple(card_id for card_id in top if card_id not in picked)
+    return (*remain, *deck_top)
+
+
+def _xinghun_display_order(
+    state: GameState, owner: int, top: tuple[int, ...], picked: tuple[int, ...]
+) -> tuple[int, ...]:
+    """这 5 张的**展示 / 使用顺序** = 「手牌从左到右」→「牌堆顶从上到下」。
+
+    用户 2026-12-04 的修订（原 Q2"按目标的选择顺序"作废）：目标那五次点选只决定**选哪五张**，
+    不决定次序；次序由这些牌此刻的**位置**定——手牌按手牌列表序（= 界面上从左到右），
+    牌堆顶按 `_XINGHUN_TOP_KEY` 的序（= 界面上从上到下）。两组都只保留被选中的那些。
+
+    例（用户原话）：手牌 1杀 / 2闪 / 3五中、牌堆顶 1火杀 / 2雷杀 / 3闪 / 4闪 / 5闪；目标选了
+    牌堆顶 2、1 与手牌 2、1、3 ⇒ 展示序 = 手牌 1、2、3 → 牌堆顶 1、2；其中【杀】的使用序 =
+    手牌 1 → 牌堆顶 1 → 牌堆顶 2。
+    """
+    chosen = frozenset(picked)
+    hand = tuple(card_id for card_id in state.player(owner).hand if card_id in chosen)
+    deck = tuple(card_id for card_id in top if card_id in chosen)
+    return (*hand, *deck)
+
+
+def _xinghun_pick_face(
+    host: Any, owner: int, card_ids: tuple[int, ...]
+) -> tuple[tuple[Slot, ...], tuple[int, ...]]:
+    """铺这一问的**隐藏面**：手牌一组（`(手牌, 座位)`）+ 牌堆顶一组（`(牌堆, 无座位)`）。
+
+    两组都是**隐藏槽**（`Slot.card is None`）：牌面对目标未知，他只能按"第几个位置"选。
+    位置序用 :meth:`Engine.shuffle_positions` 打乱（票 19 §8 / §12 的既有口径：自铺隐藏面
+    的随机来源只能有一个），故"选了第几个"不携带手牌顺序 / 牌堆顶顺序的信息。
+
+    组的**先后** = 手牌组在前、牌堆组在后 ⇒ 未知区域弹窗按 `(座位, 区域)` 分组时画成
+    「神姜维 手牌（牌面未知，共 h 张）」+「牌堆（牌面未知，共 5 张）」两组（Q13=A）。
+    """
+    state = host.state
+    hand_ids = tuple(card_id for card_id in card_ids if card_id in state.player(owner).hand)
+    deck_ids = tuple(card_id for card_id in card_ids if card_id not in hand_ids)
+    slots: list[Slot] = []
+    ordered: list[int] = []
+    hand_order = list(range(len(hand_ids)))
+    host.shuffle_positions(hand_order)
+    for index in hand_order:
+        slots.append(Slot(ref=ZoneRef(Zone.HAND, owner), card=None))
+        ordered.append(hand_ids[index])
+    deck_order = list(range(len(deck_ids)))
+    host.shuffle_positions(deck_order)
+    for index in deck_order:
+        slots.append(Slot(ref=ZoneRef(Zone.DECK), card=None))
+        ordered.append(deck_ids[index])
+    return tuple(slots), tuple(ordered)
+
+
+def _xinghun_use_slashes(host: Any, frame: Any) -> Any:
+    """按**展示序**（位置序，与那 5 条展示同源）逐张使用其中的【杀】（Q5：按 id 定位）。
+
+    每张都：`locate`（牌守恒破了就抛，不静默）→ `check_targets(..., distance_exempt=True)`
+    （Q3 + Q12=A：不判距离 / 攻击范围，其余照判；不在池里 ⇒ **跳过这一张**）→
+    `start_use(counts=False)`（Q4）→ 让出控制权等这条使用链结算完，再轮下一张。
+    目标阵亡 / 游戏终局 ⇒ 余下的**不再使用**（R7）。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    target = int(frame.data[_XINGHUN_TARGET_KEY])
+    slashes = frame.data.get(_XINGHUN_SLASHES_KEY)
+    if slashes is None:
+        # 次序读 `_XINGHUN_ORDER_KEY`（位置序）——与展示那 5 条同源。
+        picked = tuple(int(card_id) for card_id in frame.data.get(_XINGHUN_ORDER_KEY, ()))
+        slashes = tuple(
+            card_id
+            for card_id in picked
+            if is_slash(behavior_for(state.card(card_id)))
+        )
+        frame.data[_XINGHUN_SLASHES_KEY] = slashes
+    index = int(frame.data.get(_XINGHUN_INDEX_KEY, 0))
+    while index < len(slashes):
+        if not state.player(target).alive or host.outcome_decided():
+            frame.data[_XINGHUN_INDEX_KEY] = len(slashes)
+            return None
+        card_id = int(slashes[index])
+        locate(state, card_id)  # 牌守恒破了就抛（编程错误，不静默跳过）
+        card = state.card(card_id)
+        if target not in check_targets(state, owner, card, distance_exempt=True):
+            # Q12=A：其余目标合法性照判 —— 这张打不出去，**跳过**、继续下一张。
+            index += 1
+            frame.data[_XINGHUN_INDEX_KEY] = index
+            continue
+        frame.data[_XINGHUN_INDEX_KEY] = index + 1  # 先落再压帧（挂起后不重放）
+        host.start_use(
+            card,
+            source=owner,
+            targets=(target,),
+            use_timing=Timing.PHASE_PLAY_IDLE,
+            counts=False,
+        )
+        return "stay"
+    return None
+
+
+def _xinghun_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """`steps=()`：观看 + 两行交换 → 选目标 → 目标逐张选 5 张 → 展示 → 逐张用【杀】。
+
+    每一段一个帧私有游标（先落再搬 / 再问 / 再压帧，G7）：`arrange` → `place` → `seat`
+    → `pick` → `reveal` → `use`。段内挂起时原样返回 ``"stay"``，重入既不重看牌堆、也不
+    重问同一个问题（`ask_*` 的帧内缓存按 `(owner, key)` 命中）。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    stage = frame.data.get(_XINGHUN_STAGE_KEY)
+    if stage is None:
+        # ① 观看牌堆顶五张：**唯一**的短牌出口（R9：洗弃牌堆补足；仍不足 ⇒ 平局）。
+        watched = host.need_deck_cards(frame, XINGHUN_COUNT)
+        if watched is None:
+            return None
+        frame.data[_XINGHUN_CARDS_KEY] = tuple(int(card.card_id) for card in watched)
+        frame.data[_XINGHUN_STAGE_KEY] = "arrange"
+        stage = "arrange"
+    if stage == "arrange":
+        # ② 两行交换：面 = 牌堆顶 5 张 + 手牌（首跑定格；答案缓存在 `ask_arrange` 里）。
+        if _XINGHUN_FACE_KEY not in frame.data:
+            face = (
+                *(state.card(card_id) for card_id in frame.data[_XINGHUN_CARDS_KEY]),
+                *state.refs(tuple(state.player(owner).hand)),
+            )
+            frame.data[_XINGHUN_FACE_KEY] = tuple(int(card.card_id) for card in face)
+        face_ids = frame.data[_XINGHUN_FACE_KEY]
+        action = host.ask_arrange(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            cards=state.refs(face_ids),
+            split=XINGHUN_COUNT,
+            enumerate_candidates=False,
+        )
+        if host.suspended(action):
+            return "stay"
+        if host.cancelled(action):
+            return None
+        order = tuple(int(index) for index in action.order)
+        split = int(action.split)
+        top_ids = tuple(face_ids[index] for index in order[:split])
+        bottom_ids = tuple(face_ids[index] for index in order[split:])
+        frame.data[_XINGHUN_TOP_KEY] = top_ids
+        # 下排里**还在牌堆**的牌 → 手牌（上排里原来在手牌的下一条搬去牌堆顶）。
+        to_hand = tuple(
+            card_id for card_id in bottom_ids if locate(state, card_id) != ZoneRef(Zone.HAND, owner)
+        )
+        if to_hand:
+            control = host.move_in_frame(
+                frame,
+                state.refs(to_hand),
+                to_zone=ZoneRef(Zone.HAND, owner),
+                reason=MoveReason.PUT,
+                owner=owner,
+                actor=owner,
+            )
+            if control == "stay":
+                return "stay"
+        frame.data[_XINGHUN_STAGE_KEY] = "place"
+        stage = "place"
+    if stage == "place":
+        top_ids = tuple(frame.data[_XINGHUN_TOP_KEY])
+        to_deck = tuple(
+            card_id for card_id in top_ids if locate(state, card_id) != ZoneRef(Zone.DECK)
+        )
+        if to_deck:
+            control = host.move_in_frame(
+                frame,
+                state.refs(to_deck),
+                to_zone=ZoneRef(Zone.DECK),
+                reason=MoveReason.PUT,
+                owner=owner,
+                actor=owner,
+                to_top=True,
+            )
+            if control == "stay":
+                return "stay"
+        # 上排 5 张的**顺序**由这里定死（它们此刻都已在牌堆里）：
+        # 「你可以将这些牌以任意顺序置于牌堆顶」。
+        place_on_deck(state, state.refs(top_ids), to_top=True)
+        frame.data[_XINGHUN_STAGE_KEY] = "seat"
+        stage = "seat"
+    if stage == "seat":
+        # ③ 令一名其他角色（展示者 / 唯一目标）。
+        target = frame.data.get(_XINGHUN_TARGET_KEY)
+        if target is None:
+            pool = _other_alive_seats(state, owner)
+            if not pool:
+                return None
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_XINGHUN_SEAT_ASK,
+                options=tuple(_seat_choice(seat) for seat in pool),
+                optional=False,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                return None
+            target = _option_seat(answer)
+            frame.data[_XINGHUN_TARGET_KEY] = target
+        frame.data[_XINGHUN_STAGE_KEY] = "pick"
+        stage = "pick"
+    if stage == "pick":
+        # ④ 目标逐张选 5 次（**应答者是目标**；每问 `total=(1,1)` ⇒ 点击顺序天然保住）。
+        target = int(frame.data[_XINGHUN_TARGET_KEY])
+        picked = tuple(int(card_id) for card_id in frame.data.get(_XINGHUN_PICKED_KEY, ()))
+        while len(picked) < XINGHUN_COUNT:
+            index = len(picked)
+            pool = _xinghun_pick_pool(
+                state, owner, tuple(frame.data[_XINGHUN_TOP_KEY]), picked
+            )
+            if not pool:
+                break
+            faces = frame.data.setdefault(_XINGHUN_FACES_KEY, {})
+            if index not in faces:
+                faces[index] = _xinghun_pick_face(host, owner, pool)
+            slots, card_ids = faces[index]
+            answer = host.ask_selection(
+                frame,
+                owner=_ASK_XINGHUN_PICK,
+                key=f"pick:{index}",
+                actor=target,
+                timing=Timing.PHASE_PLAY_IDLE,
+                spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 1), optional=False),
+                face=(slots, card_ids),
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                # 目标在选牌途中阵亡 ⇒ 整段收口；已经选走的照常展示（G9）。
+                break
+            chosen = tuple(int(card_id) for card_id in answer)
+            if not chosen:
+                break
+            picked = (*picked, chosen[0])
+            frame.data[_XINGHUN_PICKED_KEY] = picked
+        # 五问只决定**选哪五张**；展示 / 使用的顺序由**位置**定（手牌从左到右 → 牌堆顶
+        # 从上到下）——用户 2026-12-04 的修订："**不是**按目标选择的顺序"。
+        frame.data[_XINGHUN_ORDER_KEY] = _xinghun_display_order(
+            state, owner, tuple(frame.data[_XINGHUN_TOP_KEY]), picked
+        )
+        frame.data[_XINGHUN_STAGE_KEY] = "reveal"
+        stage = "reveal"
+    if stage == "reveal":
+        # ⑤ 展示五张：5 条 `card_reveal`（公开事实，**不搬牌**），记录主体 = 技能持有者（Q10）。
+        # 次序 = `_XINGHUN_ORDER_KEY`（位置序），与下面的用杀次序**同一份**。
+        if not frame.data.get(_XINGHUN_REVEALED_KEY):
+            for card_id in frame.data.get(_XINGHUN_ORDER_KEY, ()):
+                host.reveal_card(frame, owner, state.card(int(card_id)))
+            frame.data[_XINGHUN_REVEALED_KEY] = True
+        frame.data[_XINGHUN_STAGE_KEY] = "use"
+        stage = "use"
+    if stage == "use":
+        return _xinghun_use_slashes(host, frame)
+    return None
+
+
+XINGHUN_FLOW = SkillFlow(name="xinghun", steps=(), effect=_xinghun_effect)
+"""【星魂】的零步流水线：观看 / 排列 / 选人 / 五问 / 展示 / 逐张用【杀】全在 `effect` 里。
+
+`steps=()` 因此**不能翻 `preactivated`**：清单为空时翻了等于把技能按钮关掉（票面 §1.4）。
+五问逐张问（不是为了保序——展示 / 使用次序由**位置**定，见 `_xinghun_display_order`）：
+`answer.js` 的 `withPicks` 会把 `SelectCards.picks` 排序后才提交，一次问 5 张在引擎侧
+拿到的顺序是**位置序**而不是玩家点选的先后；逐张问还能让"? 还剩几张"逐问收窄。
+"""
+
+
+_XINGHUN = ActiveSkill(
+    "shen_jiangwei",
+    "xinghun",
+    _xinghun_offers,
+    flow=XINGHUN_FLOW,
+    # 票 02 的字段：A 族的排列规格透传（`_arrange_spec` 从它算两行规格，缺了界面 fail-closed）。
+    deck_arrange=XINGHUN_SWAP,
+    requirement=(
+        "出牌阶段限一次，你可以观看牌堆顶的五张牌，然后你用任意张手牌交换其中等量张牌且"
+        "你可以将这些牌以任意顺序置于牌堆顶。若如此做，你令一名其他角色展示你的手牌与"
+        "牌堆顶共计五张牌，然后你对其依次使用其中的【杀】"
+    ),
+    step_requirements={
+        # 排列询问读不到逐步文案（`ARRANGE` 不带 skill_id）；这两行是**其余**两问的。
+        "seat": "令一名其他角色展示你的手牌与牌堆顶共计五张牌（随后你对其依次使用其中的【杀】）",
+        "card": (
+            "从神姜维的手牌与牌堆顶里逐张选择（共五张；展示与使用按"
+            "「手牌从左到右、牌堆顶从上到下」的顺序）"
+        ),
+    },
+)
+"""【星魂】的声明（A 族主动技 + 两行交换规格；不翻预发动——`steps=()` 清单为空）。"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 背水批·票 01：陈武董袭【奋命】（出牌阶段限一次，选一名体力值不大于你的角色）。
     _FENMING,
@@ -11430,6 +11874,10 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 陆抗移动版 ☆【怀柔】（lukang-mobile 票 01）：单步选自己的 1 张装备牌（手牌 / 装备区）
     # → 重铸。翻预发动（首步选自己的牌 ⇒ 清单渲得出，装备槽天然可点）。
     _HUAJROU,
+    # 始计篇-严包·神姜维【星魂】（shiji-yan-shenjiangwei 票 01）：观看 + 两行交换 → 选目标 →
+    # **目标**逐张选 5 张 → 展示 → 按位置序逐张用其中的【杀】（按 id 定位、不判距离、
+    # 不计次数）。不翻预发动（`steps=()` 清单为空 ⇒ 翻了等于把技能按钮关掉）。
+    _XINGHUN,
 )
 """A 族十七条技能（票 04 §逐技能落位表 + M6 票 03 的【苦肉】+ M6 票 04 的【义绝】+
 票 06 的两条 ☆ 技能【荐言】/【攻心】+ M6 票 17 的界·吴四条 + M6 票 18 的界华佗【除疠】/
@@ -11606,6 +12054,9 @@ def active_skill_definitions() -> tuple[SkillDef, ...]:
             per_round_limit=skill.per_round_limit,
             # 同票：手牌数固定为 N（缺省 None ⇒ 既有声明零改动）。
             fixed_hand_count=skill.fixed_hand_count,
+            # shiji-yan-shenjiangwei 票 02 的加法：A 族的排列规格原样透传（缺省 None ⇒
+            # 既有 A 族声明那一格恒 None，`_arrange_spec` 对它们的行为逐字节不变）。
+            deck_arrange=skill.deck_arrange,
         )
         for skill in ACTIVE_SKILLS
     )

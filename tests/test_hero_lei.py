@@ -1722,6 +1722,14 @@ WATCH_THE_TOP_SITES = (
         "逐张 need_open_cards(1)；两堆亮完仍无匹配 ⇒ 平局（用户 2026-11-29 裁定）",
     ),
     _WatchSite(
+        "星魂",
+        "src/sgs/skills/active.py",
+        "_xinghun_effect",
+        WATCH_ENTRY,
+        "观看牌堆顶 5 张 = need_deck_cards(XINGHUN_COUNT)；两堆不足 ⇒ 平局。"
+        "手写入口（不是 Arrange 步）：星魂的面是「牌堆顶 5 张 + 手牌」两行，Arrange 步表达不了",
+    ),
+    _WatchSite(
         "罪论",
         "src/sgs/skills/hero_lei.py",
         "ZUILUN_ARRANGE",

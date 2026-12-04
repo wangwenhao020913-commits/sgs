@@ -908,13 +908,12 @@
   top: 40%;
   height: auto;
   transform: translateY(-50%);
-  left: calc(9 * var(--dsu));
-  right: calc(9 * var(--dsu));
-  font-size: calc(26 * var(--dsu));
+  left: calc(3 * var(--dsu));
+  right: calc(3 * var(--dsu));
+  /* 「一行放得下 4 个字」（用户 2026-12-04）：牌面只印前两个字 ⇒ 字排得开、看得清。 */
+  font-size: calc(28 * var(--dsu));
   color: var(--bui-ink);
 }
-#table-shell .card.face:not(.has-art)[data-name-len="4"] .cname { font-size: calc(20 * var(--dsu)); }
-#table-shell .card.face:not(.has-art)[data-name-len="5"] .cname { font-size: calc(15 * var(--dsu)); }
 
 /* 左上玉牌：花色 + 点数合成一枚，竖排。 */
 #table-shell .card.face .cmark {
@@ -958,16 +957,18 @@
 /* 顶部牌名：书法字，按字数分档（字越少字越大）。 */
 #table-shell .card.face .cname {
   position: absolute;
-  left: calc(4 * var(--dsu));
-  right: calc(4 * var(--dsu));
-  top: calc(3 * var(--dsu));
-  height: calc(24 * var(--dsu));
+  left: calc(2 * var(--dsu));
+  right: calc(2 * var(--dsu));
+  top: calc(2 * var(--dsu));
+  /* 顶栏高 30 = 28 号字 + 上下各 1 的余量（字升到 30 还没压到画窗下沿）。 */
+  height: calc(30 * var(--dsu));
   z-index: 3;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--bui-kai);
-  font-size: calc(17 * var(--dsu));
+  /* 「一行放得下 4 个字」（用户 2026-12-04）：牌面只印前两个字 ⇒ 字排得开、看得清。 */
+  font-size: calc(28 * var(--dsu));
   font-weight: 700;
   line-height: 1;
   letter-spacing: .01em;
@@ -976,11 +977,6 @@
   overflow: visible;
   white-space: nowrap;
 }
-#table-shell .card.face[data-name-len="1"] .cname { font-size: calc(26 * var(--dsu)); }
-#table-shell .card.face[data-name-len="2"] .cname { font-size: calc(24 * var(--dsu)); }
-#table-shell .card.face[data-name-len="3"] .cname { font-size: calc(20 * var(--dsu)); }
-#table-shell .card.face[data-name-len="4"] .cname { font-size: calc(17 * var(--dsu)); }
-#table-shell .card.face[data-name-len="5"] .cname { font-size: calc(13 * var(--dsu)); }
 #table-shell .card.face.cat-equip .cname { color: #6b4720; }
 #table-shell .card.face.cat-delayed .cname { color: #4d3a63; }
 /* 属性（火 / 雷）压过类别色：延时锦囊【闪电】的牌名仍按雷电蓝，底行也写「雷电」。 */

@@ -378,6 +378,12 @@ const OPTION_LABELS = Object.freeze({
   // 始计篇-严包·朱儁（zhujun 票 01）：佯解「可以」那一步的单选项（厚俸的两笔整肃奖励
   // 直接复用上面 `zhengjun:draw_two` / `zhengjun:recover_one` 两个选项 id，不另立文案）。
   "yanjie:slash": "令另一名其他角色视为对与你拼点的角色使用一张火【杀】",
+  // 始计篇-严包·神姜维（shiji-yan-shenjiangwei 票 01）：天涛三区选一（三项**恒可选**，
+  // 自己的该区空着也照样能选）。文案唯一真源是引擎侧 `TIANTAO_OPTION_TEXTS`，这里必须逐字
+  // 同文（`tests/test_web.py` 的 `..._chinese_on_both_sides` 逐条对齐）。
+  "tiantao:hand": "手牌区",
+  "tiantao:equip": "装备区",
+  "tiantao:judge": "判定区",
   // 始计篇-勇包·神马超（shiji-yong-shenmachao 票 01）：霆威的四项。应答者 = 这张【杀】的
   // 目标，面是多选弹窗（勾选 + 提交）；文案唯一真源是引擎侧 `TINGWEI_OPTION_TEXTS`，
   // 这里必须逐字同文（`tests/test_web.py` 的 `..._chinese_on_both_sides` 逐条对齐）。

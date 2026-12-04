@@ -664,6 +664,22 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.shen_jiangwei.huitian": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shen_jiangwei.shenpei": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shen_jiangwei.tiantao": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shen_jiangwei.xinghun": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.shen_lvmeng_mobile.gongxin": {
       "enabled": true,
       "rarity": "common"

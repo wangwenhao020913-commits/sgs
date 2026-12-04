@@ -386,7 +386,11 @@ function miniSlotNode(options) {
   if (!mount) {
     const value = document.createElement("span");
     value.className = "slot-v";
-    value.textContent = cardName(card);
+    // 用户 2026-12-04：座位卡槽位上的牌名也只印**前两个字**（青龙 / 八卦 / 乐不 …），
+    // 全名留在槽的 `title` 上（悬停卡面预览本来也画完整牌名）。
+    const fullValue = cardName(card);
+    value.textContent = shortCardName(fullValue);
+    value.setAttribute("title", fullValue);
     node.appendChild(value);
   } else if (distanceBonus) {
     node.appendChild(distanceBonusNode(distanceBonus));

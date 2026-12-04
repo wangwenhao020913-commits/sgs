@@ -139,9 +139,10 @@ function cardTagsNode(card) {
   for (const tag of shown) {
     const chip = document.createElement("span");
     chip.className = "card-tag";
-    chip.textContent = tag.label || tag.skill_id || "";
+    const fullLabel = tag.label || tag.skill_id || "";
+    chip.textContent = shortCardName(fullLabel);
     chip.setAttribute("data-skill-id", tag.skill_id || "");
-    chip.setAttribute("title", tag.label || tag.skill_id || "");
+    chip.setAttribute("title", fullLabel);
     box.appendChild(chip);
   }
   const hidden = tags.length - shown.length;
@@ -338,8 +339,9 @@ function cardCategory(card) {
  * ‘只能’型转化的源牌（`forced`）：调用方把产物牌面传进来、`card_id` 覆盖回源牌。
  *
  * **卡面 v2（2026-12-04）**：牌面背景（纸框 / 画窗 / 金色角线）由 `cards/<type>.png`
- * 烘好；HTML 只叠五个文字层——左上角「花色点数」玉牌、顶部中间书法牌名（按字数分档）、
- * 右上角类别朱印、底行类型、中间技能标签。`data-name-len` 是「字越少字越大」的唯一判据。
+ * 烘好；HTML 只叠五个文字层——左上角「花色点数」玉牌、顶部中间书法牌名、底行类型、
+ * 中间技能标签。牌名自用户 2026-12-04 起**只印前两个字**（`core.js:shortCardName`），
+ * 字号按"一行放得下 4 个字"定（`--card-name-fs: 28`），全名留在节点的 `title` 上。
  */
 function cardFaceNode(card, opts = {}) {
   const kind = cardKind(card);
@@ -402,12 +404,12 @@ function cardFaceNode(card, opts = {}) {
   }
   const name = document.createElement("span");
   name.className = "cname";
-  name.textContent = cardName(card);
-  const nameChars = Array.from(name.textContent);
-  // 用户 2026-11-30：五字牌名（雌雄双股剑 / 青龙偃月刀）满幅居中会压住左上角的花色点数，
-  // 缩到 `.cname-long`（字号 × .72）。四个字及以下由 `data-name-len` 分档放大。
-  if (nameChars.length >= 5) name.classList.add("cname-long");
-  node.setAttribute("data-name-len", String(Math.min(5, Math.max(1, nameChars.length))));
+  // 用户 2026-12-04：牌面只印**前两个字**（无中 / 乐不 / 青龙 / 八卦），字号因此可以按
+  // "一行放得下 4 个字"来定（`--card-name-fs`）。截断只是版面：全名留在 `title` 上，
+  // 悬停 / 读屏读得到完整牌名。
+  const fullName = cardName(card);
+  name.textContent = shortCardName(fullName);
+  if (name.textContent !== fullName) name.setAttribute("title", fullName);
   // 底行：默认 = 槽名 / 属性 / 范围；舞台牌由调用方换成「座位·武将·区域」并带上
   // `data-zone-label`（U3-01 / D10 的读取口）。旧口径下基本 / 锦囊的槽名行为空，
   // 卡面 v2 起补上类别名（基本 / 锦囊 / 延时锦囊），底行不再留白。

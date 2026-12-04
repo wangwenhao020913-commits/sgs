@@ -13378,3 +13378,49 @@ def test_the_activation_face_rows_prefer_the_server_side_activation_names() -> N
     # 回落链仍在（老载荷 / 合成载荷没有这个键时逐字节同前）。
     assert "skills.find(" in render, render
     assert "skillActionName(action)" in render, render
+
+
+# ---------------------------------------------------------------------------
+# 始计篇-严包·神姜维（shiji-yan-shenjiangwei 票 01，Q13=A）
+# ---------------------------------------------------------------------------
+
+
+def test_the_unknown_zone_dialog_accepts_a_seatless_deck_group() -> None:
+    """Q13=A：未知区域弹窗**多认一组「牌堆」槽**（无座位），既有四类面判据一字不变。
+
+    【星魂】的五问让**目标**从「神姜维的手牌 ∪ 牌堆顶」里盲挑：手牌槽是
+    `ref = {zone:"hand", seat:0}`、牌堆槽是 `ref = {zone:"deck", seat:null}`
+    （牌面未知）。同一条 `unknown-zone` section 形状早就按 `(座位, 区域)` 分组
+    （`options.js:unknownSlotGroups` 的 `seat ?? "?"` 键 + `zoneLabel` 的 `deck → 牌堆`），
+    故只放宽**判据**一档：认 `zone === "deck" && seat == null`，渲染与点击链路一个字不改。
+
+    三条机械判据：
+    1. `isUnknownZoneStep` 里有这条分支，且分支条件是"牌堆 + 无座位"（不认别的无座位区）；
+    2. `UNKNOWN_ZONE_NAMES` **仍是三区**——`spec.zones` 的白名单因此不扩宽，既有四类
+       未知区域面（反间 / 反馈 / 拆 / 顺 / 寒冰剑 / 麒麟弓）的判据逐字节不变；
+    3. 座位组与牌堆组并存：有座位的槽仍要求"全来自同一个别的座位"，只有牌堆槽全无座位
+       时（持牌者无手牌）也认。
+    """
+    modal = _strip_js_comments((STATIC_DIR / "modal.js").read_text(encoding="utf-8"))
+
+    assert 'isDeckSlotRef' in modal, "判据缺「牌堆 + 无座位」那一档（Q13=A 不成立）"
+    deck_ref = _js_function(modal, "isDeckSlotRef")
+    assert 'ref.zone === "deck"' in deck_ref, deck_ref
+    assert "ref.seat === null" in deck_ref and "ref.seat === undefined" in deck_ref, (
+        f"牌堆槽必须**没有座位**才算这一组：{deck_ref}"
+    )
+
+    names = re.search(r"const UNKNOWN_ZONE_NAMES = Object\.freeze\(\[(?P<items>[^\]]*)\]\)", modal)
+    assert names is not None
+    assert [item.strip().strip('"') for item in names.group("items").split(",") if item.strip()] == [
+        "hand",
+        "equip",
+        "judge",
+    ], "三区白名单不扩宽：`spec.zones` 的判据（四类既有面）逐字节不变"
+
+    step = _js_function(modal, "isUnknownZoneStep")
+    assert "isDeckSlotRef(ref)" in step, step
+    assert "if (seat !== null) return seat !== actor;" in step, (
+        f"有座位组时仍要求「同一个别的座位」：{step}"
+    )
+    assert "return deck > 0;" in step, "全是牌堆槽（持牌者无手牌）也要认"

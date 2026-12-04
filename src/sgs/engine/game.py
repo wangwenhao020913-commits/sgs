@@ -1355,6 +1355,15 @@ class Engine:
         队列是 **FIFO**：同一步里的两次变化按发生的先后各派发一次（读法一：值变了 = 一次事件）。
         """
         self._turn_data: dict[str, Any] = {}
+        self._round_advance_owed: tuple[int, int] | None = None
+        """欠下的**轮次推进**：``(刚结束的自然回合座位, 自然下家)``（用户 2026-12-04）。
+
+        自然回合结束时只把这一对记下来，真正的 ``round + 1`` / ``ROUND_START`` 欠账 /
+        每轮次数清空 / ``turn_change`` 押到**额外回合栈空、下一个自然回合起跑之前**才兑现
+        （见 :meth:`_advance_turn` 第 3 条）：额外回合属于当前轮，轮次不得先走。``None`` =
+        没有欠账（正常态）。与 :attr:`_round_start_pending` 同姿态地只住引擎实例——回放
+        重跑引擎时按同一份状态重建，不进记录流。
+        """
         self._round_start_pending: bool = True
         """「每轮开始时」还欠一次派发（feng-yujin 票 02；首个载体 = 锋·于禁【定乱】）。
 
@@ -8663,21 +8672,32 @@ class Engine:
             self._advance_turn()
 
     def _advance_turn(self) -> None:
-        """回合之间：先结算**自然指针与轮次**，再让**额外回合栈**插队接管（M6 票 11 / D13）。
+        """回合之间：先结算**自然指针**，再让**额外回合栈**插队接管（M6 票 11 / D13）。
 
-        两件事的次序就是 spec 「回合与轮次」的两句话：
+        三件事的次序就是 spec 「回合与轮次」的三句话：
 
         1. **自然指针只在非额外回合结束时前进**：刚结束的是自然回合 ⇒ 指针走到下一个存活
-           座位（``next_seat``）；座位环转过本轮起始座位时轮次 +1 并清空每轮次数。
-           刚结束的是**额外回合** ⇒ 指针与轮次**一动不动**，故额外回合不会触发"回到起始
-           座位"，「每轮限 X 次」不会被刷新（票面核心反例）。
+           座位（``next_seat``）；刚结束的是**额外回合** ⇒ 指针一动不动，故额外回合不会触发
+           "回到起始座位"，「每轮限 X 次」不会被刷新（票面核心反例）。
         2. **待执行栈非空 ⇒ 弹出并接管**（``turn_extra = True``）：额外回合因此**插在**
            自然下家之前，而不是把它挤掉；栈空时下一个回合就是指针指向的那个自然回合。
+        3. **轮次的推进押到额外回合全部走完之后**（用户 2026-12-04）：额外回合仍属**当前
+           轮**，故 ``round + 1`` / ``round_start_seat`` / 「每轮开始时」的欠账 / 每轮次数
+           清空 / ``turn_change`` **一律不在自然回合结束时兑现**，只把"欠一次推进"记在
+           :attr:`_round_advance_owed`，等栈空、真正要起跑那个自然回合时再补
+           （:meth:`_finish_round_and_advance`）。否则 8 人局里座位 7 结束、座位 0 拿额外
+           回合时，轮次会先 +1 ⇒ 额外回合的回合开始前派发 ``ROUND_START``（回天② 因此
+           在自己的额外回合里就把自己判死）。
+
+            **唯一的例外是平局收兵**：``ROUND_LIMIT`` 是终局条件，"终局记录必须是流里最后
+           一条"这条不变量比"额外回合先结算"更硬 ⇒ 走完一圈且已到上限时**当场**收兵，
+           待执行的额外回合作废（:meth:`_round_limit_reached`）。
 
         轮次 +1 落一条 ``turn_change``——**只在有「每轮限 X 次」载体的对局里**（见
         :class:`~sgs.state.TurnChangeDelta`；没有读者时不落记录，标准金录像逐字节不变）。
         额外回合开始也落一条（``extra=True``），使"同一个座位连着两个回合"在记录流里
-        读得出是额外回合而不是新一轮。
+        读得出是额外回合而不是新一轮；它带的是**当前**轮次（第 3 条），所以额外回合在
+        记录流里永远读作"本轮还没走完"。
         """
         state = self.state
         finished = state.turn_seat
@@ -8688,12 +8708,12 @@ class Engine:
             if nxt is not None:
                 state.next_seat = nxt
                 state.turn_seat = nxt
-                self._finish_round_and_advance(finished, nxt)
-                if self.finished:
-                    # 轮次推进的途中可能已经收兵：PvE 的轮次判定（票 01 §4 / M7 票 08），
-                    # 以及既有 `ROUND_LIMIT` 平局支。终局记录必须是流里最后一条 ⇒ 两种情况
-                    # 都不再插额外回合、也不落 ``turn_change``（待执行的额外回合随终局作废）。
+                if self._round_limit_reached(finished, nxt):
+                    # 终局记录必须是流里最后一条 ⇒ 不再插额外回合、也不落 ``turn_change``
+                    # （待执行的额外回合随终局作废；见 `test_round_limit.py`）。
+                    self._finish_if_decided(draw_reason="round_limit")
                     return
+                self._round_advance_owed = (finished, nxt)
         extra = self._pop_extra_turn()
         if extra is not None:
             state.turn_seat = extra
@@ -8705,6 +8725,27 @@ class Engine:
             # 额外回合结束后回到"本来该轮到的那个自然回合"；自然回合结束时它刚被算出来，
             # 这一句因此是幂等的（同一个座位）。
             state.turn_seat = state.next_seat
+        owed = self._round_advance_owed
+        if owed is not None:
+            # 额外回合栈已空：现在才真正进入下一个自然回合 —— 兑现欠下的轮次推进。
+            self._round_advance_owed = None
+            self._finish_round_and_advance(*owed)
+
+    def _round_limit_reached(self, finished: int, nxt: int) -> bool:
+        """这一次自然指针的推进会不会**撞上** ``ROUND_LIMIT``（平局收兵）。
+
+        与 :meth:`_finish_round_and_advance` 用**同一条**环位置判据（这里只做"会不会走完
+        一圈"的前置判断，真正的收兵仍在那个方法里）。``round_start_seat is None``（人为局面
+        从轮中途起跑）不算走完一圈 —— 那一步只把起点补上，由被押后的调用去补。
+        """
+        state = self.state
+        start = state.round_start_seat
+        if start is None:
+            return False
+        size = len(state.players)
+        if (nxt - start) % size > (finished - start) % size:
+            return False
+        return state.round >= ROUND_LIMIT
 
     def _finish_round_and_advance(self, finished: int, nxt: int) -> None:
         """自然指针从 ``finished`` 走到 ``nxt``：走完一圈 ⇒ 轮次 +1、本轮起点推进到 ``nxt``。

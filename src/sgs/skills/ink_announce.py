@@ -37,6 +37,10 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         "hero.mou_liucheng.lveying",  # 掠影
         "hero.mou_liucheng.yingwu",  # 莺舞
         "hero.pangtong_sp.zhanji",  # 展骥
+        # 始计篇-严包·神姜维（shiji-yan-shenjiangwei 票 01）：天涛是**锁定阶段体**（不问即跑）、
+        # 回天② 是**强制致死段**（每轮开始时"发动过就死"）——两条都在"真的跑了"时亮字。
+        "hero.shen_jiangwei.tiantao",  # 天涛
+        "hero.shen_jiangwei.huitian",  # 回天（② 每轮开始时的死亡）
         "hero.qunying_luxun.lianying",  # 连营（「锋势」陆逊）
         "hero.shen_ganning.jieying_mark",  # 劫营（「营」标记段）
         "hero.shen_guanyu_mobile.wuhun",  # 武魂

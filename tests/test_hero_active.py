@@ -2194,3 +2194,78 @@ def test_lijian_manifest_steps_carry_their_own_wording():
     assert "目标" in steps[2].wording, f"步 3 要写明目标：{steps[2].wording!r}"
     assert steps[1].wording != steps[2].wording, "两问的文案必须能分辨（旧文案逐字相同）"
     assert steps[0].wording, "步 1 的弃牌文案也随清单下发"
+
+
+# ---------------------------------------------------------------------------
+# A 族声明透传 `deck_arrange`（shiji-yan-shenjiangwei 票 02，纯加法）
+#
+# `SkillDef.deck_arrange` 是接入层投影回答"这一次 `ARRANGE` 询问摆几行、切分点在哪、
+# 能不能调序"的唯一真源（`sgs_web.projection._arrange_spec`）。B 族（钩子 / 阶段体）早就
+# 透了，A 族此前没有这个口子 ⇒ 主动技里手写 `ask_arrange` 的询问在网页上恒 ``arrange: null``
+# （界面 fail-closed「排列不可用」）。首个（也是今天唯一的）消费者 = 神姜维【星魂】。
+# ---------------------------------------------------------------------------
+
+
+def test_an_active_skill_can_carry_a_deck_arrange_spec(monkeypatch):
+    """声明上给的规格**原样**进 ``SkillDef``（同一对象，不是拷贝；缺省 ⇒ 那一格是 ``None``）。"""
+    from sgs.skills.active import ActiveSkill, active_skill_definitions
+    from sgs.skills.flow import PickCards, SkillFlow, TwoRowArrange
+
+    def _offer(state, context, current):
+        del state, context
+        return current
+
+    def _effect(host, frame, answers):
+        del host, frame, answers
+        return None
+
+    spec = TwoRowArrange(
+        count=7,
+        top=5,
+        cards=lambda state, frame: (),
+        top_label="牌堆顶",
+        bottom_label="手牌",
+        reorder=True,
+    )
+    declaration = ActiveSkill(
+        "w6_probe",
+        "arrange",
+        _offer,
+        flow=SkillFlow(
+            name="w6_probe_arrange",
+            steps=(PickCards(zones=(Zone.HAND,), lo=1, hi=1),),
+            effect=_effect,
+        ),
+        deck_arrange=spec,
+        requirement="探针：A 族声明带排列规格",
+    )
+    monkeypatch.setattr(active_module, "ACTIVE_SKILLS", (declaration,))
+
+    (definition,) = active_skill_definitions()
+
+    assert definition.skill_id == "hero.w6_probe.arrange"
+    assert definition.deck_arrange is spec, (
+        "透传必须**同一份对象**（投影与执行器共用一份声明，不各拷一份）"
+    )
+
+
+def test_the_existing_active_skills_keep_deck_arrange_none():
+    """既有 A 族声明的定义那一格恒 ``None``（缺省不变）；唯一消费者 = 神姜维【星魂】。
+
+    两条一起钉：① 逐条读回**声明上的值**（`ActiveSkill.deck_arrange` 与
+    `SkillDef.deck_arrange` 同源，不是两处各写一遍）；② "今天有几条声明给了规格"这件事
+    也写死在断言里——新加一条带规格的主动技时，这里必须显式跟着改（而不是静默多一条）。
+    """
+    declared = {
+        skill.skill_id
+        for skill in active_module.ACTIVE_SKILLS
+        if getattr(skill, "deck_arrange", None) is not None
+    }
+    for skill in active_module.ACTIVE_SKILLS:
+        definition = CATALOG[skill.skill_id]
+        assert definition.deck_arrange is getattr(skill, "deck_arrange", None), (
+            f"{skill.skill_id}：定义上的规格与声明不同源"
+        )
+    assert declared == {"hero.shen_jiangwei.xinghun"}, (
+        f"给排列规格的 A 族技能集合变了：{sorted(declared)}"
+    )

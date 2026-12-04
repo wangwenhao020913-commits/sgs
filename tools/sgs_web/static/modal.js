@@ -334,6 +334,22 @@ function isDescribedChoiceStep(pending) {
  *  自己的手牌与处理区（五谷亮牌）不在此列——前者是牌桌表面，后者是亮牌模板（票 11）。 */
 const UNKNOWN_ZONE_NAMES = Object.freeze(["hand", "equip", "judge"]);
 
+/** **牌堆**槽位的一档（shiji-yan-shenjiangwei 票 01 的 Q13=A；首个载体 = 神姜维【星魂】）。
+ *
+ * 星魂让**目标**从「神姜维的手牌 ∪ 牌堆顶 5 张」里逐张盲挑 5 张，牌堆那 5 个槽位没有座位
+ * （`ref = {zone:"deck", seat:null}`，牌面未知）。它与三区盲挑是**同一副 DOM 形状**——
+ * `renderUnknownZone` 本来就按 `(座位, 区域)` 分组，牌堆那一组画成「牌堆（牌面未知，共 5 张）」
+ * （`options.js:unknownSlotGroups` 的 `seat ?? "?"` 键 + `zoneLabel` 的 `deck → 牌堆`）。
+ * 故这里只放宽**判据**一格，渲染与点击链路一个字不改。
+ *
+ * 边界：只有"牌堆 + 无座位"这一档被多认；`deck` 不进 `UNKNOWN_ZONE_NAMES` ⇒ 它不出现在
+ * `spec.zones` 的白名单里，也不改变既有四类未知区域面（反间 / 反馈 / 拆 / 顺 / 寒冰剑 / 麒麟弓）
+ * 的判据。
+ */
+function isDeckSlotRef(ref) {
+  return ref.zone === "deck" && (ref.seat === null || ref.seat === undefined);
+}
+
 /** 未知区域模板的**唯一判据**（票 08 的盲挑形状 → 票 09 推广到全部"挑别人一张牌"的步骤）。
  *
  * 认的是**一副形状**而不是技能 id，故反馈 / 过河拆桥 / 顺手牵羊 / 寒冰剑 / 反间盲挑
@@ -344,6 +360,9 @@ const UNKNOWN_ZONE_NAMES = Object.freeze(["hand", "equip", "judge"]);
  *    （【麒麟弓】= 只有 `equip`）留在牌桌表面（D2），也把【五谷】的 `processing` 排除；
  *  - 槽位**全来自同一个别的座位**（`ref.seat` 一致且 ≠ `actor`）——挑自己的牌（制衡 / 仁德 /
  *    青囊 / 结姻 / 离间 / 流离 / 雌雄 / 贯石斧 / 青龙）因此不进来；
+ *  - **牌堆组**（Q13=A，shiji-yan-shenjiangwei 票 01）：`zone === "deck"` 且**无座位**的槽位
+ *    另算一组，与上面的座位组并存；一组都没有座位（全是牌堆槽）时也认（【星魂】的手牌为
+ *    空时的面）；
  *  - 没有 `revealed`（【遗计】观看牌堆顶的亮牌）、没有 `provide_type`（"提供一张 B"）、
  *    没有排列规格——这三类各有自己的表面（票 11 / 12 / 14）。
  *
@@ -366,15 +385,23 @@ function isUnknownZoneStep(pending) {
   if (!zones.includes("hand")) return false;
   const actor = Number(pending.actor);
   let seat = null;
+  let deck = 0;
   for (const slot of slots) {
     const ref = slot && slot.ref;
-    if (!ref || ref.seat === null || ref.seat === undefined) return false;
+    if (!ref) return false;
+    if (isDeckSlotRef(ref)) {
+      deck += 1;
+      continue;
+    }
+    if (ref.seat === null || ref.seat === undefined) return false;
     if (!UNKNOWN_ZONE_NAMES.includes(ref.zone)) return false;
     const at = Number(ref.seat);
     if (seat === null) seat = at;
     else if (at !== seat) return false;
   }
-  return seat !== null && seat !== actor;
+  if (seat !== null) return seat !== actor;
+  // 全是牌堆槽（没有座位组）：仍是"看不到牌面的盲挑"（【星魂】持牌者无手牌那一档）。
+  return deck > 0;
 }
 
 /** 五谷结算帧还在、且还有当前目标：`pending.harvest` 的**活跃判据**（票 11 / D4）。

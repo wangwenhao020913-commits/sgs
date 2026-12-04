@@ -3701,6 +3701,189 @@ def test_caopi_fangzhu_seat_value_comes_from_the_hostile_registration() -> None:
     assert engine.state.player(2).flipped is False, "敌人不再被翻面"
 
 
+# ---------------------------------------------------------------------------
+# 始计篇-严包·神姜维（shiji-yan-shenjiangwei 票 01）
+# ---------------------------------------------------------------------------
+
+
+class _Capture:
+    """截住指定形状的询问并抛出去（本文件取"真实那一问"的既有写法）。"""
+
+    def __init__(self, predicate) -> None:
+        self.predicate = predicate
+        self.captured = None
+
+    def respond(self, query):
+        if self.predicate(query):
+            self.captured = query
+            raise _Captured(query)
+        return _decline_or_end(query)
+
+
+def _play_phase_of_jiangwei():
+    """座位 0 = 神姜维、手上两张【杀】、牌堆顶五张：跑到他的出牌阶段询问。"""
+    from sgs.skills.active import XINGHUN  # noqa: F401  （只为断言里的 id 一致性）
+
+    slashes = cards_of_type(PACK, "slash")
+    dodges = cards_of_type(PACK, "dodge")
+    state = build_state(
+        pack=PACK,
+        seats=[
+            # 身份局 4 人档 = 主公 / 忠臣 / 反贼 / 反贼（构成表里允许的布局）。
+            SeatSpec(hero="shen_jiangwei", hand=(slashes[0], slashes[1]), identity=Identity.LORD),
+            SeatSpec(hand=(dodges[0],), identity=Identity.LOYALIST),
+            SeatSpec(hand=(dodges[1],), identity=Identity.REBEL),
+            SeatSpec(hand=(dodges[2],), identity=Identity.REBEL),
+        ],
+        deck=deck_excluding(PACK, *slashes[:2], *dodges[:3]),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=1)
+    capture = _Capture(
+        lambda query: str(getattr(query.kind, "value", query.kind)) == "PLAY_PHASE"
+    )
+    try:
+        run_queries(
+            engine,
+            [capture, PassPlayer(), PassPlayer(), PassPlayer()],
+            lambda e: False,  # 由 _Captured 中止
+        )
+    except _Captured:
+        pass
+    assert capture.captured is not None, "没走到神姜维的出牌阶段"
+    return capture.captured
+
+
+def test_xinghun_ai_activates_in_its_play_phase() -> None:
+    """【星魂】无代价、白嫖一次换牌 + 目标五张里的【杀】⇒ 常量正分：**排在"结束出牌阶段"之前**。
+
+    不断言"AI 一定选它"：这一问的候选里还有真牌可打（构造局面在摸牌阶段摸到 2 张，
+    其中可能有比 2.0 更值的锦囊）——那不是本表的职责。这里钉的是打分档本身的语义：
+    技能候选**正分**且**高于"结束出牌阶段"**，即"有得赚就不该白让出牌阶段"。
+    """
+    from sgs.skills.active import XINGHUN
+    from sgs.state import QueryKind
+
+    query = _play_phase_of_jiangwei()
+    scorer = heuristic_scoring._SCORERS[QueryKind(query.kind)]
+    skill_action = next(
+        action
+        for action in query.legal_actions
+        if isinstance(action, ActivateSkill) and action.skill_id == XINGHUN
+    )
+    end_action = next(
+        action
+        for action in query.legal_actions
+        if getattr(action, "kind", "") == "EndPhase"
+    )
+    with heuristic_scoring.Score.tracing():
+        skill_score = scorer(query, skill_action)
+        end_score = scorer(query, end_action)
+    assert skill_score > 0, f"【星魂】无代价、净赚 ⇒ 常量正分（实得 {skill_score!r}）"
+    assert skill_score > end_score, (
+        f"有得赚就不该结束出牌阶段：星魂 {skill_score!r} vs 结束 {end_score!r}"
+    )
+
+
+def test_the_shen_jiangwei_seat_steps_are_registered_as_hostile() -> None:
+    """三条技能的座位步都命中 `_HOSTILE_SEAT_STEPS`（手写询问用全限定前缀）。
+
+    不登记就落进"帮盟友"的缺省分支：星魂把【杀】打向队友、天涛弃队友的牌、神霈电队友。
+    询问 id **不在这里重拼**：星魂 / 神霈带序号的那两问在源码里是 ``f"{…}:{index}"``
+    （``…:seat:0`` / ``…:seat``），天涛逐座选牌用 ``…:card``；这里按"源码里那两段的字面
+    前缀"逐条核对——登记串是 `startswith` 用的，少一个冒号就永不命中。
+    """
+    prefixes = ("hero.shen_jiangwei.xinghun:", "hero.shen_jiangwei.tiantao:", "hero.shen_jiangwei.shenpei:")
+    assert all(prefix in heuristic_scoring._HOSTILE_SEAT_STEPS for prefix in prefixes), (
+        f"缺登记：{[p for p in prefixes if p not in heuristic_scoring._HOSTILE_SEAT_STEPS]}"
+    )
+    # 真实产出的询问 id 必须**以登记串开头**（序号段不影响 startswith）。
+    from sgs.skills.hero_yan import SHENPEI, TIANTAO
+    from sgs.skills.active import XINGHUN
+
+    produced = (f"{XINGHUN}:seat", f"{TIANTAO}:seat:0", f"{TIANTAO}:card:1", f"{SHENPEI}:seat")
+    for ask_id in produced:
+        assert ask_id.startswith(heuristic_scoring._HOSTILE_SEAT_STEPS), (
+            f"{ask_id} 没有命中任何一条事业登记前缀"
+        )
+
+
+def test_huitian_ai_takes_the_free_extra_turn() -> None:
+    """【回天】① 是免费的一个额外回合 ⇒ 常量正分：AI 会发动（不问就白让）。"""
+    from sgs.skills.hero_yan import HUITIAN
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shen_jiangwei", hp=3), SeatSpec(hp=4)],
+        deck=deck_excluding(PACK),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    assert engine.grant_skill(0, HUITIAN)
+    capture = _Capture(
+        lambda query: str(getattr(query.kind, "value", query.kind)) == "SKILL_ACTIVATION"
+        and query.skill_id == HUITIAN
+    )
+    try:
+        run_queries(engine, [capture, PassPlayer()], lambda e: False)
+    except _Captured:
+        pass
+    query = capture.captured
+    assert query is not None, "别人的回合结束、其体力大于我 ⇒ 该问一次【回天】"
+
+    action = HeuristicPlayer(ai_stream(3, 0)).respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == HUITIAN, (
+        f"【回天】免费额外回合，AI 该发动（实得 {action!r}）"
+    )
+
+
+def test_shenpei_ai_rescues_itself_from_near_death() -> None:
+    """【神霈】限定技：回复 X 点把自己拉出濒死 + 反打 + 白拿回天 ⇒ AI 一定发动。"""
+    from sgs.skills.hero_yan import SHENPEI
+
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(slash,), hp=4),
+            SeatSpec(hp=1, hp_max=4, hero="shen_jiangwei"),
+        ],
+        deck=deck_excluding(PACK, slash),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+
+    class _Attack:
+        hit = False
+
+        def respond(self, query):
+            if str(getattr(query.kind, "value", query.kind)) == "PLAY_PHASE" and not self.hit:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.card.type == "slash":
+                        self.hit = True
+                        return action
+            return _decline_or_end(query)
+
+    capture = _Capture(
+        lambda query: str(getattr(query.kind, "value", query.kind)) == "SKILL_ACTIVATION"
+        and query.skill_id == SHENPEI
+    )
+    try:
+        run_queries(engine, [_Attack(), capture], lambda e: False)
+    except _Captured:
+        pass
+    query = capture.captured
+    assert query is not None, "进入濒死时该问一次【神霈】"
+
+    action = HeuristicPlayer(ai_stream(3, 1)).respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == SHENPEI, (
+        f"【神霈】是救命 + 白嫖伤害 + 送回天，AI 该发动（实得 {action!r}）"
+    )
+
+
 def test_the_jie_jianying_target_ask_is_registered_as_a_hostile_seat_step() -> None:
     """【渐营】② 的【杀】目标询问 **真的** 命中 `_HOSTILE_SEAT_STEPS`（反向对齐登记表）。
 

@@ -5719,6 +5719,8 @@ from .hero_qunying import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
     huangfusong_activation_plans,
     huangfusong_skill_definitions,
+    shen_jiangwei_activation_plans,
+    shen_jiangwei_skill_definitions,
     zhujun_activation_plans,
     zhujun_skill_definitions,
 )
@@ -5771,6 +5773,9 @@ ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], Activ
             **qunying_activation_plans(),
             **huangfusong_activation_plans(),
             **shen_machao_activation_plans(),
+            # shiji-yan-shenjiangwei 票 01：神姜维【天涛】——锁定阶段体的"自己的结束阶段"闸
+            # （与 `phase_body_activation_plans` 同一条判据，声明住 `hero_yan`）。
+            **shen_jiangwei_activation_plans(),
         }
     )
 )
@@ -5837,6 +5842,8 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *huangfusong_skill_definitions(),
             *zhujun_skill_definitions(),
             *shen_machao_skill_definitions(),
+            # shiji-yan-shenjiangwei 票 01：神姜维的天涛 / 神霈 / ☆回天（星魂在 A 族那边）。
+            *shen_jiangwei_skill_definitions(),
             # 背水批·票 01：陈武董袭【毅烈】（关键词「背水」的首个载体）。
             *chenwu_dongxi_skill_definitions(),
             # 背水批·票 02：谋田豫【震袭】（【扬师】随票 03 追加）。

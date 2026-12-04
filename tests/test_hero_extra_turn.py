@@ -326,6 +326,57 @@ def test_the_round_limit_refreshes_when_the_round_actually_advances():
     assert _turn_changes(engine)[3] == (2, True, 0), "第 2 轮的额外回合带着新的轮次"
 
 
+def _last_seat_botu_engine() -> tuple[Engine, _BotuDriver]:
+    """4 人局：座位 **3**（最后一个自然座位）= 界吕蒙、体力 1、手里四花色。
+
+    座位 3 的自然回合结束时，自然指针绕回本轮起点（座位 0，主公 = 先手）——按环位置判据，
+    这正是"走满一圈、轮次 +1"的那一刻。旧口径在**这一刻**就 +1，于是紧跟着的额外回合带着
+    新轮次。
+    """
+    hand = _suited_hand() + (deck_excluding(PACK, *_suited_hand())[0],)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(identity=Identity.LORD),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(hp=1, hp_max=4, hand=hand, hero=JIE_LVMENG),
+        ],
+        deck=deck_excluding(PACK, *hand),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    driver = _BotuDriver(top_up=False)
+    engine = Engine.from_state(state, seed=7)
+    driver.engine = engine
+    return engine, driver
+
+
+def test_an_extra_turn_does_not_advance_the_round_even_on_the_last_seat():
+    """**用户 2026-12-04 第 1 条**：额外回合仍属**当前轮**，轮次推进押到额外回合走完之后。
+
+    最后一个自然座位（座位 3）结束 ⇒ 自然指针绕回座位 0。若这一回合结束还排了额外回合
+    （【博图】），旧口径会让额外回合**带着新轮次开场**：「每轮开始时」提前派发、每轮次数
+    提前清空（8 人局里回天② 因此在自己的额外回合里就判死自己）。
+
+    新口径只把"欠一次轮次推进"记下来，等额外回合栈空、真正要起跑那个自然回合时才兑现。
+    """
+    engine, driver = _last_seat_botu_engine()
+    players = [PassPlayer(), PassPlayer(), PassPlayer(), driver]
+
+    # 座位 3 的自然回合结束、额外回合接管。
+    run_until(engine, players, lambda e: e.state.turn_extra)
+    assert engine.state.turn_seat == 3
+    assert engine.state.round == 1, "额外回合仍属当前轮（轮次不得先 +1）"
+    assert _turn_changes(engine) == [(1, True, 3)], "额外回合带的是**当前**轮次"
+
+    # 额外回合走完 ⇒ 这时才真正进入下一个自然回合（座位 0），轮次在此 +1。
+    run_until(engine, players, lambda e: len(_turn_starts(e)) >= 6)
+    assert _turn_starts(engine)[:6] == [0, 1, 2, 3, 3, 0], _turn_starts(engine)[:8]
+    assert engine.state.round == 2, "轮次在额外回合之后才 +1"
+    assert engine.state.round_start_seat == 0, "本轮起点跟着自然指针走"
+
+
 # ---------------------------------------------------------------------------
 # ③ 每轮限 X 次：X 在每次发动时按存活角色数重算
 # ---------------------------------------------------------------------------

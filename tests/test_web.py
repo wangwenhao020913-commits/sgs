@@ -864,7 +864,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 106 / 71。
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
-    assert len(flat) == 126 and len(catalog) == 84, (
+    assert len(flat) == 127 and len(catalog) == 85, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -3523,6 +3523,71 @@ def test_the_qixing_swap_payload_carries_the_two_rows_and_the_structural_answer(
     assert len(stars) == 7, "扣置发生在弹窗之前"
     assert payload["legal_actions"][0]["kind"] == "ArrangeCards"
     assert payload["legal_actions"][0]["split"] == 7, "唯一候选 = 恒等兜底（= 不交换）"
+
+
+def test_a_family_arrange_payload_carries_the_declared_spec() -> None:
+    """shiji-yan-shenjiangwei 票 02：**A 族**主动技的 ``ARRANGE`` 也下发布置规格。
+
+    首要是"透传成立"这条端到端证据：``ActiveSkill.deck_arrange`` 由
+    ``active_skill_definitions`` 搬进 ``SkillDef.deck_arrange``，投影因此**算得出**两行规格，
+    界面不再落到「排列不可用，请刷新」。首个（也是今天唯一的）A 族消费者 = 神姜维【星魂】：
+    上排「牌堆顶」恒 5 张、下排「手牌」，行内可调序（``reorder = True``）。
+
+    真会话 + 真询问：点将神姜维（种子 1 的第一问就是他的出牌阶段），点技能发动 ⇒
+    引擎停在 ``ARRANGE``。
+    """
+    from sgs.state import ActivateSkill, ArrangeCards  # noqa: F401  （只取候选形状）
+
+    xinghun = "hero.shen_jiangwei.xinghun"
+    session = Session(
+        seed=1,
+        ai="random",
+        timeout_seconds=None,
+        player_count=4,
+        human_seat=0,
+        my_hero="shen_jiangwei",
+    )
+    query = session.pending
+    for _ in range(20):
+        assert query is not None, "构造会话没有走到【星魂】的排列询问"
+        if query.kind == "ARRANGE":
+            break
+        if query.kind == "PLAY_PHASE":
+            offers = [
+                action
+                for action in query.legal_actions
+                if getattr(action, "skill_id", None) == xinghun
+            ]
+            if offers:
+                session.submit_answer(offers[0])
+                query = session.pending
+                continue
+            session.submit_answer(
+                next(
+                    action
+                    for action in query.legal_actions
+                    if getattr(action, "kind", "") == "EndPhase"
+                )
+            )
+        else:
+            raise AssertionError(f"没预料到的询问：{query.kind}")
+        query = session.pending
+    else:  # pragma: no cover - 循环上限
+        raise AssertionError("步数上限内没有到达 ARRANGE")
+
+    payload = pending_payload(session)
+    assert payload is not None and payload["kind"] == "ARRANGE"
+    spec = payload["arrange"]
+    assert spec is not None, (
+        "A 族没把 `deck_arrange` 透传进 `SkillDef` ⇒ 投影恒给 null（界面「排列不可用」）"
+    )
+    hand = len(session.engine.state.player(0).hand)
+    assert spec["count"] == len(payload["revealed"]) == 5 + hand
+    assert spec["split"] == {"top": 5, "bottom": hand}, "上排恒 5 张 ⇒ 上下交换必然等量"
+    assert spec["rows"] == {"top": "牌堆顶", "bottom": "手牌"}
+    assert spec["enumerate"] is False, "答案由界面构造（服务端只校验形状）"
+    assert spec["reorder"] is True, "「以任意顺序置于牌堆顶」⇒ 行内可调序"
+    assert payload["legal_actions"][0]["kind"] == "ArrangeCards"
 
 
 def test_the_arrange_spec_evaluates_a_callable_count_and_fails_closed(monkeypatch) -> None:
@@ -12613,7 +12678,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # m7-script-mode 票 26：遗物六条（`relic.*`）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（`npc.*`）⇒ 242 → 246。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276。
-    assert len(expected_skills) == 276, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 280, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -18760,6 +18825,31 @@ def test_yiyun_suppression_badge_lands_on_the_target() -> None:
     )
     assert visible_snapshot(session)["players"][1]["hero_tags"] == []
     state.player(1).suppressed_skills.clear()
+
+
+def test_the_tiantao_option_labels_are_chinese_on_both_sides() -> None:
+    """【天涛】三区选项的**按钮文案**：前端 `OPTION_LABELS` 与引擎 `TIANTAO_OPTION_TEXTS` 同文。
+
+    三项是"手牌区 / 装备区 / 判定区"（用户注意 ②：三项**恒可选**，自己的区空着也照样能选）。
+    与【义云】/【义汉】那一条同一条纪律：中文只住 `options.js:OPTION_LABELS`，而**引擎侧
+    也要给一份**（服务端 `ask_option(..., option_texts=)` 下发到载荷里），两份必须逐字一致。
+    """
+    from sgs.skills import hero_yan as shen
+
+    source = (
+        REPO_ROOT / "tools" / "sgs_web" / "static" / "options.js"
+    ).read_text(encoding="utf-8")
+    labels = dict(re.findall(r'"([A-Za-z0-9_:]+)":\s*"([^"]+)"', source))
+
+    assert set(shen.TIANTAO_OPTION_TEXTS) == {
+        shen.TIANTAO_HAND,
+        shen.TIANTAO_EQUIP,
+        shen.TIANTAO_JUDGE,
+    }, "文案表 = 三个选项的闭集"
+    for option, text in shen.TIANTAO_OPTION_TEXTS.items():
+        assert option in labels, f"前端 OPTION_LABELS 缺 {option}（按钮会回落成 id 原文）"
+        assert labels[option] == text, "前端与引擎的三区文案必须逐字一致"
+        assert re.search(r"[\u4e00-\u9fff]", text), "按钮上应是中文"
 
 
 def test_the_feng_guanyu_option_labels_are_chinese_on_both_sides() -> None:
