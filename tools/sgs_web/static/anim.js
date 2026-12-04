@@ -330,6 +330,34 @@ function animMySeat() {
   return seat === null || seat === undefined ? 0 : Number(seat);
 }
 
+/** 落地淡出的固定时长（用户 2026-12-04 第六轮：步长短时"看不出来"，故**不乘** `plan.scale`）。
+ *
+ * 与舞台项那条 1s 淡出同刻度（`session.js:STAGE_FADE_MS`），但它是飞行层自己的收尾，
+ * 不接舞台寿命、也不进 `anim.ini`：D8 那张表是**飞行**时长，本票不动它的算式，只让
+ * 落地后的这一段脱离节奏缩放。
+ */
+const ANIM_LINGER_FADE_MS = 1000;
+
+/** 落点是不是**别人**的手牌区？（用户 2026-12-04 第四 / 第六轮；票 `card-flight-linger` 01）
+ *
+ * "卡牌移动到其他座位手牌区域后，不要立刻消失，改为 1s 淡出（主座位不用），可见性沿用
+ * 飞行时的可见性。" 判据只读记录的 `to_zone`（座位号与 ``animMySeat()`` 比一次）：
+ *
+ * - `zone === "hand"` 且 `seat` 是**别的**座位 ⇒ 落地后原样淡出；
+ * - 飞进**自己**的手牌区 ⇒ 照旧当场收掉（手牌行同一刻就长出这一张，留着是重影）；
+ * - `seat` 缺失（隐藏移动 / 老录像）⇒ 不淡出（宁可早收，不留无主的牌）。
+ *
+ * "可见性沿用飞行"由**复用同一个节点**保证：``animFlightNode`` 已经按 `plan.hidden || !card`
+ * 画了牌背还是牌面，落地后不换面、不重绘，只是原样淡出。
+ */
+function animShouldLinger(record) {
+  const to = record && record.to_zone ? record.to_zone : null;
+  if (!to || to.zone !== "hand") return false;
+  const seat = to.seat;
+  if (seat === null || seat === undefined) return false;
+  return Number(seat) !== Number(animMySeat());
+}
+
 function animSeatNode(seat) {
   const number = Number(seat);
   if (number === animMySeat()) return $("t-self-seat");
@@ -525,6 +553,10 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
   const delay = Math.round((Number(plan.replaceDelay) || 0) * scale) + fanDelay;
   node.setAttribute("data-anim-kind", plan.kind);
   node.setAttribute("data-anim-index", String(index));
+  // 落点是别人的手牌区 ⇒ 飞行过程**不要淡到看不见**、末帧也别缩小：停在落点原尺寸上，
+  // 落地后再用固定 1s 淡出收尾（票 `card-flight-linger` 01 的 §3）。
+  const linger = animShouldLinger(plan.record);
+  if (linger) node.setAttribute("data-anim-linger", "hand");
   const remove = () => {
     if (node.parentNode) node.parentNode.removeChild(node);
   };
@@ -541,7 +573,14 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
         opacity: 1,
         offset: 0.55,
       },
-      { transform: `translate(${dx}px, ${dy}px) scale(.55)`, opacity: 0.05, offset: 1 },
+      {
+        // 淡出那一档不缩小（末帧 = 落点原尺寸），否则"停在对手手牌上"看起来还是缩小。
+        transform: linger
+          ? `translate(${dx}px, ${dy}px) scale(1)`
+          : `translate(${dx}px, ${dy}px) scale(.55)`,
+        opacity: linger ? 1 : 0.05,
+        offset: 1,
+      },
     ],
     {
       duration: total,
@@ -550,9 +589,24 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
       fill: "forwards",
     },
   );
+  // 落地淡出：第二段**只动 opacity**。WAAPI 对不同属性分别合成，飞行段 `fill: "forwards"`
+  // 定格的 transform 不会被它改掉（不缩、不回跳）；时长固定 1s、不乘 `plan.scale`。
+  const fadeOut = () => {
+    const fade = node.animate(
+      [{ opacity: 1 }, { opacity: 0 }],
+      { duration: ANIM_LINGER_FADE_MS, easing: "linear", fill: "forwards" },
+    );
+    if (!fade) {
+      remove();
+      return;
+    }
+    fade.onfinish = remove;
+    fade.oncancel = remove;
+  };
   if (animation) {
-    animation.onfinish = remove;
+    // 两个动画都挂在同一个节点上；`oncancel` 只在节点仍挂载时摘（``remove`` 自己判）。
     animation.oncancel = remove;
+    animation.onfinish = linger ? fadeOut : remove;
   }
   return node;
 }

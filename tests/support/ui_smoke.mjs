@@ -23616,6 +23616,123 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       `nodes=${half.length}/${triple.length} dur50=${halfDuration} dur300=${tripleDuration}`);
   }
 
+  /* ---- card-flight-linger 票 01：飞进**别人**手牌区，落地后固定 1s 淡出 ----
+   *
+   * 用户 2026-12-04 第六轮（票面 §3 逐条）：不缩小（末帧 scale(1)）、不回跳（飞行段
+   * **不** cancel，`fill: "forwards"` 把 transform 定格在落点）、淡出只动 opacity、线性、
+   * **固定 1000ms**（不乘 `plan.scale`，故 50 / 100 / 300 三档都一样）、淡出结束才摘节点。
+   * 判据只读垫片记账的 `node.animations`（[0] 飞行段、[1] 淡出段）与节点挂载——那是
+   * "哪一段时间轴在动哪个属性"的结构事实，不是观感断言（§6 选的 A 方案）。
+   */
+  {
+    const nodeOf = (nodes) => (nodes.length === 1 ? nodes[0] : null);
+    const flightOf = (node) => (node && node.animations ? node.animations[0] || null : null);
+    const fadeOf = (node) => (node && node.animations ? node.animations[1] || null : null);
+    const lastKeyframe = (node) => {
+      const flight = flightOf(node);
+      const frames = flight && flight.keyframes ? flight.keyframes : [];
+      return frames.length ? frames[frames.length - 1] : null;
+    };
+    const lingerOf = (node) => (node ? node.getAttribute("data-anim-linger") ?? null : null);
+    const drawn = flightCard(60, "杀");
+    /** 牌从自己手里进**指定座位**的手牌区（隐藏移动：牌背 + 张数，正是借刀 / 顺手那一类）。 */
+    const hiddenTo = (seq, toSeat) => moveRecord(
+      seq, "LOSE", zoneRef("hand", 0), zoneRef("hand", toSeat), [], { card_count: 1 });
+
+    /* 自己手牌落点：照旧当场收掉（手牌行同一刻长出这一张，留着是重影） */
+    feed([
+      moveRecord(31, "DRAW", zoneRef("deck"), zoneRef("hand", 0), [drawn]),
+    ], snapshotFor(playersBase(), [drawn]));
+    const ownNode = nodeOf(stepFlights());
+    const ownLinger = lingerOf(ownNode);
+    if (flightOf(ownNode)) flightOf(ownNode).finish();
+    check("U4-01-linger-a 飞进**自己**手牌区：不挂 data-anim-linger，落地即摘节点（不排淡出段）",
+      ownNode && ownLinger === null && ownNode.animations.length === 1
+        && ownNode.parentNode === null && flights().length === 0,
+      `linger=${ownLinger} 动画=${ownNode ? ownNode.animations.length : "-"}`
+        + ` 挂载=${Boolean(ownNode && ownNode.parentNode)}`);
+
+    /* 别的座位手牌落点：飞行末帧停在落点原尺寸、不提前变淡 */
+    feed([hiddenTo(32, 1)], snapshotFor(playersBase(), [flightCard(1, "杀")]));
+    const oppNode = nodeOf(stepFlights());
+    const last = lastKeyframe(oppNode);
+    check("U4-01-linger-b 飞进**别人**手牌区：挂 data-anim-linger=hand；末帧停在落点 scale(1)、"
+      + "opacity 1（不缩小、不提前变淡）；隐藏移动始终是牌背",
+      oppNode && lingerOf(oppNode) === "hand"
+        && last && String(last.transform).includes("scale(1)")
+        && !String(last.transform).includes("scale(.55)")
+        && Number(last.opacity) === 1
+        && oppNode.getAttribute("data-anim-hidden") === "true"
+        && String(oppNode.textContent).includes("?")
+        && missing() === null,
+      `linger=${lingerOf(oppNode)}`
+        + ` 末帧=${last ? `${last.transform} opacity=${last.opacity}` : "-"}`
+        + ` 牌背=${oppNode && oppNode.getAttribute("data-anim-hidden")}`);
+
+    /* 落地：挂载不变、飞行段不 cancel；另起一段只动 opacity 的线性淡出 */
+    if (flightOf(oppNode)) flightOf(oppNode).finish();
+    const fade = fadeOf(oppNode);
+    check("U4-01-linger-c 落地不摘节点（不 cancel 第一段）：另起一段**只动 opacity** 的线性淡出 1 → 0",
+      Boolean(oppNode) && oppNode.parentNode !== null
+        && oppNode.animations.length === 2
+        && fade && fade.options.easing === "linear"
+        && Number(fade.keyframes[0].opacity) === 1
+        && Number(fade.keyframes[1].opacity) === 0
+        && fade.keyframes.every((frame) => !("transform" in frame)),
+      `挂载=${Boolean(oppNode && oppNode.parentNode)} 动画=${oppNode ? oppNode.animations.length : "-"}`
+        + ` fade=${fade ? `${fade.options.easing} ${fade.options.duration}ms` : "-"}`);
+    const landedDuration = fade ? fade.options.duration : null;
+    if (fade) fade.finish();
+    check("U4-01-linger-d 淡出走完 1000ms 才摘节点",
+      landedDuration === 1000 && Boolean(oppNode)
+        && oppNode.parentNode === null && flights().length === 0,
+      `时长=${landedDuration}ms 挂载=${Boolean(oppNode && oppNode.parentNode)}`
+        + ` 剩余=${flights().length}`);
+
+    /* 时长固定：50 / 100 / 300 三档都 1000ms（飞行段照旧按 base 缩放） */
+    const bases = [50, 100, 300];
+    const fadeDurations = [];
+    const flightDurations = [];
+    for (const base of bases) {
+      ui.state.eventDelayMs = base;
+      feed([hiddenTo(33, 1)], snapshotFor(playersBase(), [flightCard(1, "杀")]));
+      const node = nodeOf(stepFlights());
+      const flight = flightOf(node);
+      if (flight) flight.finish();
+      const fadeNode = fadeOf(node);
+      flightDurations.push(flight ? flight.options.duration : null);
+      fadeDurations.push(fadeNode ? fadeNode.options.duration : null);
+      if (fadeNode) fadeNode.finish();
+    }
+    ui.state.eventDelayMs = 100;
+    const gain = Number(ui.animConfig.flight_gain);
+    const expectedFlights = bases.map((base) => Math.round(gain * (base / 100)));
+    check("U4-01-linger-e 淡出时长**不**随步长档变：50 / 100 / 300 档恒为 1000ms"
+      + "（飞行段照旧按 base 缩放）",
+      fadeDurations.join() === "1000,1000,1000"
+        && flightDurations.join() === expectedFlights.join(),
+      `淡出=${fadeDurations.join("/")}ms 飞行=${flightDurations.join("/")}ms`
+        + ` 期望飞行=${expectedFlights.join("/")}ms`);
+
+    /* 只有「别人手牌」这一个落点会淡出：seat 缺失（隐藏移动 / 老录像）与其他落点都不挂 */
+    feed([moveRecord(34, "LOSE", zoneRef("hand", 0), zoneRef("hand"), [flightCard(61, "杀")])],
+      snapshotFor(playersBase(), [flightCard(1, "杀")]));
+    const noSeat = nodeOf(stepFlights());
+    const noSeatLinger = lingerOf(noSeat);
+    if (flightOf(noSeat)) flightOf(noSeat).finish();
+    feed([moveRecord(35, "DISCARD", zoneRef("hand", 0), zoneRef("discard"),
+      [flightCard(62, "杀")])],
+    snapshotFor(playersBase(), [flightCard(1, "杀")]));
+    const discardNode = nodeOf(stepFlights());
+    const discardLinger = lingerOf(discardNode);
+    if (flightOf(discardNode)) flightOf(discardNode).finish();
+    check("U4-01-linger-f 只有「别人手牌」会淡出：to_zone.seat 缺失、以及弃牌落点，都不挂 data-anim-linger",
+      Boolean(noSeat) && noSeatLinger === null && noSeat.animations.length === 1
+        && Boolean(discardNode) && discardLinger === null
+        && discardNode.animations.length === 1,
+      `seat缺失 linger=${noSeatLinger} 弃牌 linger=${discardLinger}`);
+  }
+
   ui.state.playback = null;
   ui.state.effectCards = [];
   ui.state.revealedCards = [];
