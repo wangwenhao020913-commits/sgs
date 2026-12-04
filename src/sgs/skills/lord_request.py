@@ -69,6 +69,7 @@ from sgs.state import (
     GameState,
     PlayCard,
     RespondMode,
+    UseCard,
     WindowCause,
     seats_from,
 )
@@ -403,7 +404,23 @@ def _run_lord_request(
         )
         if host.suspended(action):
             return "stay"
-        if isinstance(action, PlayCard):
+        if isinstance(action, ActivateSkill):
+            # **提供者候选不能替主公出牌**（bug-batch-2026q5 票 04 / 用户 R4）：本窗口的
+            # 候选由 `actions._respond` 按 DODGE 语境生成，里面会有**应答者自己**的
+            # "视为打出"提供者（【八卦阵】一类）。它替不了需要者，故**明确记成"这个座位
+            # 没有响应、轮下一个"**——旧实现把这一支混在 `request["next"] += 1` 里，看起来
+            # 与 `Pass` 同义却没有任何注释，读代码的人会以为它被当成了放弃。
+            # 不抛错：它是**合法候选**（`legal_actions_for` 会发出来），对合法答案抛错会让
+            # 玩家点一个能点的项就崩。
+            request["next"] += 1
+            continue
+        if isinstance(action, (PlayCard, UseCard)):
+            # 两种答案都算"这个座位打出了这张牌"（票 04 的修复点）：`PlayCard` = 真牌 /
+            # 丈八蛇矛式打出；`UseCard` = **DODGE 语境的转化应答**——响应窗口按 DODGE 语境
+            # 造的转化候选是无目标的 `UseCard`（`virtual.py` 的 DODGE 分支），【倾国】把黑牌
+            # 当【闪】、【龙胆】把【杀】当【闪】都是这一支。旧实现只认 `PlayCard` ⇒ 静默当
+            # `Pass`：转化牌不消费、曹操照样掉血。对它走与真牌**同一条** L6 代打
+            # （`play_card` 认得虚拟牌：来源实体牌 → 处理区 → 弃牌堆）。
             request["done"] = True
             request["satisfied"] = True
             if frame.data.get(LORD_REQUEST_DELIVER_KEY):

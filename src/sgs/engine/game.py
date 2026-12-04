@@ -9044,7 +9044,16 @@ class Engine:
         接入层的询问上下文（"这是哪条技能在问"）读不到栈顶。这里把那条帧的
         :data:`~sgs.skills.catalog.RUNNING_SKILL_KEY` 读出来——只读、不改行为，服务的是
         【观星】这类阶段体技能的询问提示（item 4）。
+
+        **结算栈非空 ⇒ 返回 ``None``**（bug-batch-2026q5 票 06 / 用户 R6）：阶段体帧只在
+        "这一步就是阶段体本身在问"时代表当前询问。它挂起（``"stay"``）之后压出的子帧
+        （寂灭压的伤害帧、由此插进来的濒死求桃窗）**不是**阶段体在问——``_turn_data`` 里
+        那条帧与它的 ``running_skill`` 都还留着（`"stay"` 不还原），旧判据于是把濒死窗
+        认成寂灭，投影给它套上了寂灭的说明文字。栈非空 = 当前询问属于栈上的帧，
+        阶段体在等它 ⇒ 这里必须答 ``None``（栈空时才可能是阶段体自己在问）。
         """
+        if self.stack.frames:
+            return None
         for value in self._turn_data.values():
             if isinstance(value, Frame):
                 skill_id = value.data.get(RUNNING_SKILL_KEY)

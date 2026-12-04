@@ -3493,6 +3493,108 @@ def test_requirement_names_the_guanxing_arrange_even_though_its_frame_is_not_on_
     assert context["label"] is None, "阶段体帧不压栈 ⇒ 事件行为空，但不该因此丢掉 requirement"
 
 
+class _NearDeathDriver:
+    """打到「寂灭 → 濒死求桃」的最小应答器（座位 0 = 神马超，座位 1 = 目标）。"""
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE":
+            return next(a for a in query.legal_actions if a.kind == "EndPhase")
+        if kind == "SKILL_ACTIVATION":
+            for action in query.legal_actions:
+                if getattr(action, "skill_id", None) == "hero.shen_machao.jimie":
+                    return action
+            return next(
+                (a for a in query.legal_actions if a.kind == "Pass"),
+                query.legal_actions[0],
+            )
+        if kind == "SELECT_OPTION":
+            for action in query.legal_actions:
+                if action.kind == "SelectOption" and action.choice == "seat:1":
+                    return action
+            return query.legal_actions[0]
+        for action in query.legal_actions:
+            if action.kind == "Pass":
+                return action
+        return query.legal_actions[0]
+
+
+def _jimie_near_death(*, seat1_hand=(), pack=None, ask_dying: bool = False):
+    """推到一个**真实的**「寂灭把座位 1 打成濒死」求桃窗，返回引擎。
+
+    ``ask_dying=True`` ⇒ 停在**濒死者自己**那一问上（先问的是回合角色 / 其他座位，
+    濒死者那一问才带"用【酒】自救"的候选）。
+    """
+    from sgs.skills.hero_shiji_yong import SHEN_MACHAO, TINGWEI, TINGWEI_MARK
+
+    pack = pack if pack is not None else _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hero=SHEN_MACHAO, hand=(), hp=4, hp_max=4),
+            SeatSpec(hero="machao", hand=tuple(seat1_hand), hp=1, hp_max=6),
+        ],
+        deck=deck_excluding(pack, *seat1_hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.add_marker(
+        None, 0, name=TINGWEI_MARK, source_seat=0, source_skill_id=TINGWEI, count=8
+    )
+    run_until(
+        engine,
+        [_NearDeathDriver(), _NearDeathDriver()],
+        lambda e: e.pending is not None
+        and str(e.pending.kind) == "PEACH"
+        and (not ask_dying or e.pending.actor == 1),
+    )
+    return engine
+
+
+def test_the_peach_window_of_a_jimie_near_death_is_not_the_phase_body_skill() -> None:
+    """票 06（用户 R6）：寂灭挂起期间的求桃窗**不算阶段体在问** ⇒ 文案是「使用【桃】救回 N 号位」。
+
+    病灶：``phase_body_skill()`` 只读 ``_turn_data`` 里的 ``running_skill``，而寂灭的
+    ``"stay"`` 挂起期那个键不还原 ⇒ 求桃窗被投影认成寂灭、文案取寂灭的 requirement，
+    用户看到"求桃窗挂着寂灭说明文字"。修法 = **结算栈非空 ⇒ 返回 None**（栈上的帧才是
+    当前这一问的归属）。
+    """
+    engine = _jimie_near_death()
+    query = engine.pending
+
+    assert str(query.kind) == "PEACH" and query.dying == 1
+    assert engine.phase_body_skill() is None, "栈非空 ⇒ 不是阶段体在问"
+    context = query_context(engine, query)
+    assert context["requirement"] == "使用【桃】救回 1 号位", (
+        f"求桃窗只写求桃；实得 {context['requirement']!r}"
+    )
+
+
+def test_a_peach_window_that_can_be_answered_with_wine_says_so() -> None:
+    """票 06：濒死者**自己**有【酒】时，求桃窗的文案不能只写【桃】。
+
+    军争 160 档 + 座位 1 手里一张【酒】：濒死自救的候选里带着【酒】（``near_death_self_only``），
+    文案照实收成「使用【桃】或【酒】救回 1 号位」。
+    """
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    wine = cards_of_type(pack, "wine")[0]
+    engine = _jimie_near_death(seat1_hand=(wine,), pack=pack, ask_dying=True)
+    query = engine.pending
+
+    assert str(query.kind) == "PEACH"
+    assert any(
+        getattr(action, "card", None) is not None
+        and getattr(action.card, "type", None) == "wine"
+        for action in query.legal_actions
+    ), "构造前提：这一问真的能给【酒】"
+    context = query_context(engine, query)
+    assert context["requirement"] == "使用【桃】或【酒】救回 1 号位", (
+        f"会问【酒】就不能只写【桃】；实得 {context['requirement']!r}"
+    )
+
+
+
 # ---------------------------------------------------------------------------
 # W6-03：观星排列的 count / split 由**投影**读 SkillDef.deck_arrange 下发（spec S2）
 #
@@ -12835,7 +12937,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # m7-script-mode 票 27：NPC 技能四条（`npc.*`）⇒ 242 → 246。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276。
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 284 → 285。
-    assert len(expected_skills) == 288, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 288 → 289。
+    assert len(expected_skills) == 289, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -19031,6 +19134,44 @@ def test_the_feng_guanyu_option_labels_are_chinese_on_both_sides() -> None:
         assert option in labels, f"前端 OPTION_LABELS 缺 {option}（按钮会回落成 id 原文）"
         assert labels[option] == text, "前端与引擎的四个选项文案必须逐字一致"
         assert text != option and re.search(r"[\u4e00-\u9fff]", text), "按钮上应是中文"
+
+
+def test_the_jie_rende_basic_option_labels_are_chinese_on_both_sides() -> None:
+    """界刘备【仁德】「视为使用一张基本牌」的按钮文案：前端 `OPTION_LABELS` 与引擎同文。
+
+    bug-batch-2026q5 票 05（用户 R5）：候选**从牌堆现算**之后，选项 id 改成**牌名 id**
+    （``slash`` / ``fire_slash`` / ``thunder_slash`` / ``peach`` / ``wine``）；引擎随询问
+    下发的 ``option_texts`` 取数据表的牌名（``pure_virtual_card(...).name``）。按本仓既有
+    纪律，中文在 `options.js:OPTION_LABELS` 里也要有一份、且**逐字一致**——否则按钮会
+    回落成 "fire_slash" 这类 id 原文。
+    """
+    from sgs.skills import active as active_module
+    from sgs.skills.virtual import pure_virtual_card
+
+    source = (
+        REPO_ROOT / "tools" / "sgs_web" / "static" / "options.js"
+    ).read_text(encoding="utf-8")
+    labels = dict(re.findall(r'"([A-Za-z0-9_:]+)":\s*"([^"]+)"', source))
+
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    state = build_state(
+        pack=pack,
+        # 受伤 ⇒ 【桃】可用；军争 160 档 ⇒ 火 / 雷【杀】与【酒】都有实体牌。
+        seats=[SeatSpec(hero="jie_liubei", hp=3, hp_max=4), SeatSpec()],
+        deck=deck_excluding(pack),
+        turn_seat=0,
+    )
+    options = active_module._jie_rende_basic_options(state, 0)
+    assert options == ("slash", "fire_slash", "thunder_slash", "peach", "wine"), (
+        f"160 档的候选 = 3 杀 + 桃 + 酒；实得 {options}"
+    )
+    for option in options:
+        text = pure_virtual_card(state, option).name
+        assert re.search(r"[\u4e00-\u9fff]", text), f"{option} 的牌名应是中文"
+        assert labels.get(option) == text, (
+            f"前端 OPTION_LABELS 的 {option!r} 必须与引擎侧牌名 {text!r} 逐字一致"
+        )
+
 
 
 # ---------------------------------------------------------------------------

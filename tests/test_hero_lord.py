@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
-from sgs.data import Identity, Kingdom, load_content_pack
+from sgs.data import Color, Identity, Kingdom, color_of_suit, load_content_pack
 from sgs.effects import CandidateScope, CarrierKind, Modifier, ModifierPoint
 from sgs.engine import Engine
 from sgs.skills import CATALOG, Hook, SkillDef, SkillType, resolve_instances, same_kingdom
@@ -388,6 +388,66 @@ def test_hujia_asks_the_same_kingdom_ally_and_the_ally_plays_a_real_dodge():
     assert engine.state.card(dodge).type == "dodge"
 
 
+def test_hujia_consumes_a_qingguo_transformed_dodge() -> None:
+    """票 04（bug-batch-2026q5 / 用户 R4）：护驾的应答**不再吞掉 `UseCard`**。
+
+    甄姬（魏）用【倾国】把一张黑牌当【闪】：响应窗口按 **DODGE 语境**造的转化候选是
+    **无目标的 `UseCard`**（`virtual.py` 的 DODGE 分支），而真【闪】/丈八式打出是
+    `PlayCard`。旧实现只认 `PlayCard` ⇒ 这一答被静默当成 `Pass`：转化牌不消费、曹操
+    照样掉血（实测 4→3）。
+
+    同时钉住**拥有者先问**：曹操那张 DODGE（含【护驾】候选）的 ``seq`` 先于第一条
+    ``LORD_REQUEST`` 询问（用户 R4：派发档位不动，只修被吞的应答）。
+    """
+    black = next(
+        card_id
+        for card_id in _cards("slash")
+        if color_of_suit(PACK.deck.cards[card_id].suit) is Color.BLACK
+    )
+    slash = next(card_id for card_id in _cards("slash") if card_id != black)
+    specs = [
+        SeatSpec(hand=(slash,), kingdom=Kingdom.SHU),  # 座位 0：攻击者（非魏）
+        SeatSpec(hero="caocao", identity=Identity.LORD, kingdom=Kingdom.WEI),
+        SeatSpec(hero="zhenji", hand=(black,), kingdom=Kingdom.WEI),  # 【倾国】
+        SeatSpec(kingdom=Kingdom.WU),
+    ]
+    state = _specs_state(specs, turn_seat=0)
+
+    def ally(query):
+        if query.kind == "RESPOND" and getattr(query, "cause", None) is WindowCause.LORD_REQUEST:
+            # 转化候选**不在暴露面**（W4-fix-2 从 ``legal_actions`` 收回），内部池在
+            # ``transform_actions``：程序化提交直接取那一条（引擎按成员判定放行）。
+            pool = list(query.legal_actions) + list(
+                getattr(query, "transform_actions", ()) or ()
+            )
+            for action in pool:
+                if isinstance(action, UseCard) and action.card.type == "dodge":
+                    return action
+        return None
+
+    engine = run_until(
+        Engine.from_state(state, seed=1),
+        [
+            Scripted(_slash_attacker(slash, 1)),
+            Scripted(_hujia_lord()),
+            Scripted(ally),
+            Scripted(),
+        ],
+        lambda e: black in e.state.discard,
+    )
+
+    requests = _respond_queries(engine, WindowCause.LORD_REQUEST)
+    dodge_queries = _queries(engine, "DODGE")
+
+    assert [query.actor for query in requests] == [2], "只问同势力的其他角色"
+    assert dodge_queries and dodge_queries[0].actor == 1, "第一面先问拥有者（曹操）"
+    assert dodge_queries[0].seq < requests[0].seq, "拥有者的询问 seq 先于第一条 LORD_REQUEST"
+    assert black in engine.state.discard, "【倾国】的来源黑牌被消费（旧实现留在手里）"
+    assert black not in engine.state.player(2).hand, "转化牌不留在响应者手里"
+    assert engine.state.player(1).hp == 4, "需要被满足 ⇒ 曹操不受【杀】伤害"
+    assert engine.state.player(2).card_use_counts == {}, "代打不占响应者自己的使用次数"
+
+
 def test_hujia_asks_counterclockwise_from_the_turn_seat_and_stops_at_the_first_success():
     """票 09 §验收 2：从当前回合角色起逆时针；首个打出即停，后面的同势力角色不被问。"""
     dodge_a, dodge_b = _cards("dodge")[0], _cards("dodge")[1]
@@ -586,6 +646,57 @@ def test_jijiang_works_in_another_characters_turn_and_the_ally_plays_a_real_slas
     assert all(query.required == "slash" for query in requests)
     assert slash in engine.state.discard, "代打消耗响应者的实体牌"
     assert engine.state.player(2).card_use_counts == {}, "代打不占响应者的使用次数"
+    assert engine.state.player(1).hp == 4, "需要被满足 ⇒ 刘备不受【南蛮入侵】伤害"
+
+
+def test_jijiang_accepts_a_wusheng_transformed_slash() -> None:
+    """票 04 对照（武圣侧不回归）：【激将】的转化【杀】走的是 `PlayCard`，行为一个字不动。
+
+    与【护驾】那条的区别在**语境**：`slash` 请求走 ``CandidateScope.RESPOND``（``mode =
+    PLAY`` 时转化产物是 ``PlayCard``），而【闪】请求走 ``DODGE``（产物是无目标的 ``UseCard``）。
+    本票把 `_run_lord_request` 扩到 `PlayCard | UseCard`，这条钉住"扩类型没有动老的一支"。
+    """
+    barbarian = _cards("barbarian_invasion")[0]
+    red = next(
+        card_id
+        for card_id in _cards("dodge")
+        if color_of_suit(PACK.deck.cards[card_id].suit) is Color.RED
+    )
+    specs = [
+        SeatSpec(hand=(barbarian,)),
+        SeatSpec(hero="liubei", identity=Identity.LORD, kingdom=Kingdom.SHU),
+        SeatSpec(hero="guanyu", hand=(red,), kingdom=Kingdom.SHU),  # 【武圣】
+        SeatSpec(kingdom=Kingdom.WEI),
+    ]
+    state = _specs_state(specs, turn_seat=0)
+
+    def attacker(query):
+        if query.kind == "PLAY_PHASE":
+            return _of_type(query, UseCard, type_id="barbarian_invasion")
+        return None
+
+    def ally(query):
+        if query.kind == "RESPOND" and getattr(query, "cause", None) is WindowCause.LORD_REQUEST:
+            # 转化候选在暴露面之外（`transform_actions` 是内部池）：程序化提交直接取它。
+            pool = list(query.legal_actions) + list(
+                getattr(query, "transform_actions", ()) or ()
+            )
+            for action in pool:
+                if isinstance(action, PlayCard) and action.card.type == "slash":
+                    return action
+        return None
+
+    engine = run_until(
+        Engine.from_state(state, seed=1),
+        [Scripted(attacker), Scripted(_jijiang_lord()), Scripted(ally), Scripted()],
+        lambda e: red in e.state.discard,
+    )
+
+    requests = _respond_queries(engine, WindowCause.LORD_REQUEST)
+
+    assert [query.actor for query in requests] == [2], "只问其他蜀势力角色"
+    assert red in engine.state.discard, "【武圣】的来源红牌被消费"
+    assert red not in engine.state.player(2).hand, "转化牌不留在响应者手里"
     assert engine.state.player(1).hp == 4, "需要被满足 ⇒ 刘备不受【南蛮入侵】伤害"
 
 

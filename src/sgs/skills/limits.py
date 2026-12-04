@@ -240,8 +240,14 @@ def _jie_qicai_cancel(host: Any, frame: Frame) -> Any:
 
     成立则把**这个事件帧**标成无效（:func:`~sgs.resolution.invalidate_event_frame`）：
     引擎读一次、整个移动被取消。**宝物牌未匹配**不是实现缺口，是裁定（见 `06`）。
+
+    **取消成立时发一条墨字「奇才」**（bug-batch-2026q5 票 07 / 用户 R7）：走
+    :meth:`Engine.announce_skill`（``ink=True``），与其它 handler 自报"效果真的发生了"
+    同一姿态。**不加 `Seam.announce` 声明位**——理由：这条接缝在**每一次**装备区弃置上
+    都会派发，取消却只对"防具 + 其他角色"那一条成立；声明级的"这次要公告"会在不取消的
+    那些派发上也亮字。公告点必须钉在 `invalidate_event_frame` 成功之后这一行，故它只能
+    住在 handler 里（与 `announce_skill` 文档里"按效果现数"的那一类同源）。
     """
-    del host
     owner = frame.data.get("skill_owner")
     move = move_event(frame)
     if owner is None or move is None:
@@ -255,6 +261,10 @@ def _jie_qicai_cancel(host: Any, frame: Frame) -> Any:
     if not any(card.slot is SlotKind.ARMOR for card in move.cards):
         return None
     invalidate_event_frame(frame)
+    # 测试替身没有这条入口时静默跳过（与 `catalog._note_activation` 同一姿态）。
+    announce = getattr(host, "announce_skill", None)
+    if announce is not None:
+        announce(int(owner), JIE_QICAI)
     return None
 
 

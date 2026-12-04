@@ -534,6 +534,10 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.lukang_mobile.qianjie": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.luotong.qinzheng": {
       "enabled": true,
       "rarity": "common"

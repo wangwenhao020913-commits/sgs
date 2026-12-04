@@ -101,7 +101,14 @@ function renderOptionButtons(pending) {
   if (dialog) box.classList.add("suit-options");
   if (dialog) {
     const hint = $("t-target-hint");
-    if (hint) hint.textContent = "点一个选项即提交；这一步不能放弃。";
+    // 弹窗文案与**这一步可不可以放弃**一致（bug-batch-2026q5 票 05）：候选里有 `Pass` 时
+    // 右端「放弃」是活的（`cancelAction` 与它同源），固定写"不能放弃"会说假话——界【仁德】
+    // 的"视为使用哪一张基本牌"就是**可以**放弃的那一档（≥4 项时会翻成这个弹窗）。
+    if (hint) {
+      hint.textContent = cancelAction(pending)
+        ? "点一个选项即提交；也可以点右端「放弃」。"
+        : "点一个选项即提交；这一步不能放弃。";
+    }
   }
   const actions = pending.legal_actions || [];
   // 本面是选项按钮的**唯一**生产者：重铺前先把上一面的标记摘掉，登记表只留当前这一面
@@ -496,6 +503,16 @@ const OPTION_LABELS = Object.freeze({
   "yiyun:recover_one": "乙：回复1点体力",
   "yiyun:suppress": "丙：本回合非锁定技能失效",
   "yiyun:damage_one": "丁：受到你造成的1点伤害",
+  // 界刘备【仁德】"视为使用一张基本牌"（bug-batch-2026q5 票 05）：候选**从牌堆现算**之后，
+  // 选项 id = **基本牌的牌名 id**（不再是 `basic_slash` / `basic_peach` / `basic_wine`
+  // 手写闭集），于是军争档的火【杀】/ 雷【杀】也有按钮了。文案 = 数据表的牌名，必须与
+  // 引擎随询问下发的 `option_texts`（`pure_virtual_card(...).name`）逐字一致
+  // （`tests/test_web.py` 逐条对齐）；牌堆里没有的牌名（108 档的【酒】）根本不会出现。
+  "slash": "杀",
+  "fire_slash": "火杀",
+  "thunder_slash": "雷杀",
+  "peach": "桃",
+  "wine": "酒",
   // 群英包·「锋势」祢衡【狂才】（qunying 票 05；用户 2026-11-22 签 Q9–Q14）：
   // 第 1 步"声明哪一项"的三条（牌堆张数不够的那几项由引擎从候选里删掉，不置灰——
   // 这一阶段它根本不存在）；第 2 步"声明具体值"的类别复用上面 `basic` / `trick` /

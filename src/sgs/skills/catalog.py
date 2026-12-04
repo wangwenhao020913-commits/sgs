@@ -2730,9 +2730,15 @@ def _run_candidate(
 ) -> Control:
     """跑一个候选的**全部项**（"派发选中的一条"）：与改造前的逐项循环同形。
 
-    ``"stay"`` = 这条技能还在跑：键与还原点都留着，重入时按游标续跑同一个候选；
-    跑完（非 ``"stay"``）才落限定 / 觉醒的"已用 / 已觉醒"位——effect 挂起时重入必须还能
-    续跑同一个实例，先落位会让重入把实例自己挡掉。
+    ``"stay"`` = 这条技能还在跑：键与还原点都留着，重入时按游标续跑同一个候选。
+    限定技的"整局已用"位在**提交时**落（bug-batch-2026q5 票 02 / 用户 R2）：提交 = 玩家
+    在激活面上选中它那一刻（:func:`_dispatch` 的 ``ask`` 相把 ``pass_chosen`` 落位时），
+    不再等 effect 跑完。理由是限定技的效果**自己**可能刷新这一位（寂灭的昂扬：效果内的
+    伤害记满驭雳 ①② ⇒ ``refresh_limited_skill`` 当场清位），把"落位"排在 ``"stay"`` 之后
+    会把它**盖回去**，刷新永远留不住。挂起重入不会因此把实例自己挡掉：续跑走的是
+    ``run`` 相（直接重跑选中的候选，不重新收集候选集合），"已用 ⇒ 不进面"的门只在收集时
+    生效。**强制段**（未经激活应答的候选）仍按旧姿态在跑完时落位——今天没有非簿记的强制
+    限定技，这一支只为"位与效果同生共死"的旧语义留口。觉醒位仍在跑完后落（不在本票范围）。
 
     ``announce``（lei 票 06）= 这条候选**不是**由激活应答选中的（派发环的强制段 /
     ``Pass`` 之后补跑的强制段）：跑完记一条发动事实，供接入层的技能特效通道读。
@@ -2769,7 +2775,13 @@ def _run_candidate(
         # 全部被 :func:`_activation_candidates` 的"已觉醒 ⇒ 不再派发"挡掉。既有技能里没有
         # "限定 / 觉醒 + 簿记段"的组合，故这条排除对它们是空操作。
         bookkeeping = candidate.bookkeeping
-        if definition.skill_type is SkillType.LIMITED and not bookkeeping:
+        if (
+            definition.skill_type is SkillType.LIMITED
+            and not bookkeeping
+            and forced
+        ):
+            # 只有**强制段**在这里落位：经过激活应答的那一支已在提交时落过（票 02），
+            # 在这里再落一次会把效果里的 ``refresh_limited_skill`` 盖回去。
             _mark_used_once(host.state, candidate.instance)
         if definition.skill_type is SkillType.AWAKENING and not bookkeeping:
             _mark_awakened(host.state, candidate.instance)
@@ -2777,6 +2789,19 @@ def _run_candidate(
     finally:
         if scoped:
             _leave_activation(host)
+
+
+def _mark_limited_used_on_commit(host: Any, candidate: ActivationCandidate) -> None:
+    """限定技的「整局已用」位在**提交时**落（bug-batch-2026q5 票 02 / 用户 R2）。
+
+    调用点只有 :func:`_dispatch` 的 ``ask`` 相：``ActivateSkill`` 已被接受、``pass_chosen``
+    刚写下的那一行。放在这里（而不是 :func:`_run_candidate` 入口）是因为 effect 挂起
+    （``"stay"``）后重入 ``run`` 相会**再调一次** ``_run_candidate``——入口落位会在重入时把
+    效果期间的 ``refresh_limited_skill`` 盖回去，正是本票要修的病。簿记段不算发动。
+    """
+    definition = candidate.instance.definition
+    if definition.skill_type is SkillType.LIMITED and not candidate.bookkeeping:
+        _mark_used_once(host.state, candidate.instance)
 
 
 def _mandatory_entries(
@@ -3265,6 +3290,10 @@ def _dispatch(
                     # 应答绕过了成员判定，fail-closed 比默默换一条更接近"不可观测的错"。
                     raise RuntimeError(f"应答的技能不在本轮候选里：{active.skill_id!r}")
                 state["pass_chosen"] = chosen
+                # 限定技的「整局已用」位在**提交时**落（bug-batch-2026q5 票 02 / R2）：
+                # 玩家在面上选中它的这一刻就是提交点，此后 effect 里的昂扬（``refresh_limited_skill``）
+                # 才留得住。放在 ``run`` 相入口不行：effect 挂起后重入会再落一次、把刷新盖回去。
+                _mark_limited_used_on_commit(host, chosen)
                 state["pass_phase"] = "run"
                 continue
             if state["pass_phase"] == "mandatory":

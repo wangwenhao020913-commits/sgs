@@ -2657,9 +2657,13 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "duanyan_horses": 1.5,
         # 界刘备【仁德】（M6 票 16）：本阶段第二张换来的"视为使用一张基本牌"。
         # 【桃】最稳（回血），【杀】次之（要目标），【酒】只有在能补刀时才值（保守给低）。
-        "basic_slash": 2.0,
-        "basic_peach": 3.5,
-        "basic_wine": 1.0,
+        # bug-batch-2026q5 票 05 起选项 id = **牌名 id**（候选从牌堆现算，火 / 雷杀并列为
+        # 杀族一档）：三项杀族同分，值只按"用出去之后的收益"分档。
+        "slash": 2.0,
+        "fire_slash": 2.0,
+        "thunder_slash": 2.0,
+        "peach": 3.5,
+        "wine": 1.0,
         # 界赵云【涯角】（M6 票 16）：类别相同 → 把亮出的牌交给一名角色（白赚一张）；
         # 类别不同 → 弃对手一张（拆牌的收益）或放弃弃牌。
         "yajiao_give": 1.5,

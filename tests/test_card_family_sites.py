@@ -208,6 +208,13 @@ ALLOWLIST: dict[Site, Rule] = {
     ): Rule(NORMAL, 1, "【明策】第二目标的合法性判据 = 它要使用的那张产物（普通【杀】），同 normal-only"),
 
     # ---- agents/heuristic.py：估值与藤甲建模 ----
+    # bug-batch-2026q5 票 05：界【仁德】"视为使用一张基本牌"的选项 id 改成了**牌名 id**
+    # ⇒ 这里出现裸的 `"slash"` 键。它只是分值表的键，不是判族（三项杀族各一行、同分）。
+    (
+        "src/sgs/agents/heuristic.py",
+        "_OPTION_VALUES",
+        '"slash": 2.0,',
+    ): Rule(NORMAL, 1, "界【仁德】选项分值表的键（选项 id = 牌名 id）；判族在技能侧 is_slash，不在这里"),
     (
         "src/sgs/agents/heuristic.py",
         "_CARD_VALUES",
@@ -365,23 +372,20 @@ ALLOWLIST: dict[Site, Rule] = {
         'card = pure_virtual_card(host.state, "slash")',
     ): Rule(NORMAL, 1, "界【神速】每勾一项视为使用一张**普通**【杀】——同上，产物牌型 normal-only；族判据走产物行为表"),
     # ---- skills/heroes.py：转化产物 ----
-    # ---- skills/active.py：界刘备【仁德】的"视为使用一张基本牌"（M6 票 16）----
+    # ---- skills/active.py：界刘备【仁德】的"视为使用一张基本牌"（M6 票 16 / q5 票 05）----
+    # bug-batch-2026q5 票 05：候选从牌堆现算（`card_category is BASIC`），那张"普通杀牌型"
+    # 的选项 id 已不是手写表项——三个杀族牌名各自是一个选项（普通 / 火 / 雷）。
     (
         "src/sgs/skills/active.py",
-        "_JIE_RENDE_BASIC_TYPES",
-        'JIE_RENDE_BASIC_SLASH: "slash",',
-    ): Rule(NORMAL, 1, "界【仁德】视为使用的【杀】**产物**是普通杀牌型——有意 normal-only"),
+        "_jie_rende_basic_options.rank",
+        'return (0, "" if type_id == "slash" else type_id)',
+    ): Rule(NORMAL, 1, "只是**显示序**：普通【杀】排在同族最前，火 / 雷按牌名序跟后面；判族本身在下面那处 is_slash"),
     # mou-gong-tong 票 01：谋刘赪【莺舞】① 的**产物**牌名（`pure_virtual_card(state, "slash")`）。
     (
         "src/sgs/skills/hero_mou_gong.py",
         "SLASH",
         'SLASH = "slash"',
     ): Rule(NORMAL, 1, "【莺舞】① 视为使用一张**普通**【杀】——这是**产物**牌名（牌面逐字「一张无次数限制的【杀】」），有意 normal-only；族判据走产物行为表（is_slash），不在这里判"),
-    (
-        "src/sgs/skills/active.py",
-        "_jie_rende_effect",
-        'if type_id == "slash":',
-    ): Rule(NORMAL, 1, "按产物牌型决定要不要选目标（普通杀需要目标；桃/酒只对自己）"),
     (
         "src/sgs/skills/active.py",
         "LUANWU_RESPONSE_CARD",
@@ -695,3 +699,18 @@ def test_no_comparison_against_the_bare_slash_literal_remains_unclassified() -> 
         "牌型相等比较只许出现在朱雀羽扇的源筛选与藤甲免疫建模里，实得："
         f"{sorted(owners)}"
     )
+
+
+def test_the_jie_rende_target_branch_is_family_aware() -> None:
+    """票 05（bug-batch-2026q5）：界【仁德】"视为使用一张基本牌"的目标分叉必须按**杀族**判。
+
+    候选从牌堆现算之后，火【杀】/ 雷【杀】也进那一问；旧的 ``if type_id == "slash":``
+    会让它们落到"对自己"的分支（**打自己**）。这一处**不含** ``"slash"`` 字面量，故审计
+    本身看不见它——用源码文本把"换成了族判据"钉住（与 846eeeb 的"不再含字面量 ⇒ 审计天然
+    看不到"同一处理）。
+    """
+    source = (REPO_ROOT / "src" / "sgs" / "skills" / "active.py").read_text(encoding="utf-8")
+    start = source.index("def _jie_rende_effect(")
+    body = source[start : source.index("\nJIE_RENDE_FLOW = SkillFlow(", start)]
+    assert "if is_slash(behavior_for(card)):" in body, "目标分叉要走 is_slash（杀族）"
+    assert 'if type_id == "slash":' not in body, "旧的字面量判据必须已经换掉"

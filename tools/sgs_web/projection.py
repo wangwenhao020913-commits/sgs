@@ -3111,7 +3111,21 @@ def _card_window_requirement(engine: Any, query: Query, data: dict[str, Any]) ->
         return _need_text("使用", "【闪】", _count_needed(engine, query, data))
     if kind == "PEACH":
         dying = getattr(query, "dying", None)
-        return f"使用【桃】救回 {dying} 号位" if dying is not None else "使用【桃】"
+        # 会问【酒】时不能只写【桃】（bug-batch-2026q5 票 06）：濒死者**自己**手里有【酒】
+        # 时，求桃窗的候选里带着"用【酒】自救"（`near_death_self_only`），文案照实收。
+        # 判据只看候选（公开事实），不按技能 / 牌堆猜。
+        wine = any(
+            getattr(action, "kind", None) == "UseCard"
+            and getattr(getattr(action, "card", None), "type", None) == "wine"
+            for action in (getattr(query, "legal_actions", ()) or ())
+        )
+        if dying is None:
+            return "使用【桃】或【酒】" if wine else "使用【桃】"
+        return (
+            f"使用【桃】或【酒】救回 {dying} 号位"
+            if wine
+            else f"使用【桃】救回 {dying} 号位"
+        )
     if kind == "ARRANGE":
         return "排列这些牌：给出顺序与前几张置于牌堆顶"
     if kind == "SELECT_CARDS":

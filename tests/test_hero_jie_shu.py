@@ -683,7 +683,7 @@ def test_jie_rende_second_card_offers_a_basic_card_and_does_not_heal():
                     return action
         if query.kind == "SELECT_OPTION":
             if str(query.skill_id).endswith("rende.basic"):
-                return SelectOption(answers_seq=query.seq, choice="basic_peach")
+                return SelectOption(answers_seq=query.seq, choice="peach")
             return SelectOption(answers_seq=query.seq, choice=query.options[0])
         return None
 
@@ -692,8 +692,9 @@ def test_jie_rende_second_card_offers_a_basic_card_and_does_not_heal():
 
     asks = _basic_asks(engine)
     assert asks, '第二张必须问「视为使用哪一张基本牌」'
-    assert set(asks[0].options) == {"basic_slash", "basic_peach"}, (
-        "108 档没有【酒】；【闪】不是可在出牌阶段使用的牌"
+    assert set(asks[0].options) == {"slash", "peach"}, (
+        "108 档的基本牌只有【杀】/【闪】/【桃】：【闪】不是可在出牌阶段使用的牌、"
+        "牌堆里也没有【酒】（票 05 起候选从牌堆现算）"
     )
     assert engine.state.player(0).hp == 4, "给牌本身不回复（标准仁德才回复）；选【桃】回复 1 点"
     peach_uses = _virtual_use_records(engine, "peach")
@@ -734,7 +735,7 @@ def test_jie_rende_second_card_can_be_used_as_a_virtual_slash():
             return _composite(query, JIE_RENDE, picks=hand, choices=("seat:1",))
         if query.kind == "SELECT_OPTION":
             if str(query.skill_id).endswith("rende.basic"):
-                return SelectOption(answers_seq=query.seq, choice="basic_slash")
+                return SelectOption(answers_seq=query.seq, choice="slash")
             if str(query.skill_id).endswith("rende.target"):
                 return SelectOption(answers_seq=query.seq, choice="seat:1")
             return SelectOption(answers_seq=query.seq, choice=query.options[0])
@@ -783,6 +784,174 @@ def test_jie_rende_offers_no_basic_card_when_no_type_is_usable():
 
     assert engine.state.player(0).hp == 4, "满血 ⇒ 【桃】也用不了"
     assert _basic_asks(engine) == [], "没有付得起的基本牌 ⇒ 连询问都不发"
+
+
+# ---- 票 05：候选**从牌堆现算**（160 档 3 杀 + 桃 + 酒、108 档 杀 + 桃）----------------
+
+
+def _rende_state_160(hand, *, owner_hp: int = 3, targets: int = 1):
+    return build_state(
+        pack=PACK_EX_160,
+        seats=[
+            SeatSpec(hp=owner_hp, hp_max=4, hand=tuple(hand), hero="jie_liubei"),
+            *[SeatSpec() for _ in range(targets)],
+        ],
+        deck=deck_excluding(PACK_EX_160, *hand),
+        turn_seat=0,
+    )
+
+
+def _park_at_basic_ask(state, *, setup=None):
+    """推进到「视为使用哪一张基本牌」这一问（给出本阶段第二张）并返回引擎。"""
+    engine = Engine.from_state(state, seed=7)
+    hand = tuple(engine.state.player(0).hand)
+    given = {"done": False}
+
+    def liubei(query):
+        if (
+            query.kind == "PLAY_PHASE"
+            and JIE_RENDE in query.preactivations
+            and not given["done"]
+        ):
+            given["done"] = True
+            return _composite(query, JIE_RENDE, picks=hand, choices=("seat:1",))
+        return None
+
+    players = [_Scripted(liubei), _Scripted(), _Scripted(), _Scripted()][
+        : len(state.players)
+    ]
+    if setup is not None:
+        run_until(engine, players, lambda e: ran_timing(e, Timing.PHASE_DRAW_END))
+        setup(engine)
+    run_until(engine, players, lambda e: bool(_basic_asks(e)))
+    return engine
+
+
+def test_jie_rende_basic_options_come_from_the_deck_types() -> None:
+    """票 05（用户 R5）：候选**从牌堆现算**——160 档恰好 5 项 = 3 杀 + 桃 + 酒。
+
+    旧实现是手写的「杀 / 桃 / 酒」闭集（选项 id ``basic_*``），火【杀】/ 雷【杀】连入口
+    都没有。现在枚举本档牌堆里出现过的**每一种基本牌**再过现成收窄；【闪】在出牌阶段
+    没有合法目标（0 目标牌）⇒ 被 ``check_targets`` 收掉。
+
+    108 档**没有【酒】的实体牌**（standard_108 的 basic 只有 slash / dodge / peach）⇒
+    实际 2 项（杀 + 桃）；票面写的「108 档 3 项」把军争档的【酒】算进了标准档，已在报告
+    里记成与数据的偏离。
+    """
+    engine = _park_at_basic_ask(_rende_state_160(tuple(_ids(PACK_EX_160, "slash")[:2])))
+    query = engine.pending
+    assert str(query.skill_id).endswith("rende.basic")
+    assert query.options == ("slash", "fire_slash", "thunder_slash", "peach", "wine"), (
+        f"160 档：3 杀 + 桃 + 酒（杀族在前）；实得 {query.options}"
+    )
+    assert query.option_texts == {
+        "slash": "杀",
+        "fire_slash": "火杀",
+        "thunder_slash": "雷杀",
+        "peach": "桃",
+        "wine": "酒",
+    }, "按钮文案是中文（牌名取自数据表），不是选项 id 原文"
+
+    engine_108 = _park_at_basic_ask(
+        _rende_state(tuple(_ids(PACK, "slash")[:2]), owner_hp=3)
+    )
+    assert engine_108.pending.options == ("slash", "peach"), (
+        f"108 档：没有【酒】实体牌 ⇒ 杀 + 桃；实得 {engine_108.pending.options}"
+    )
+
+
+def test_jie_rende_basic_options_narrow_by_each_existing_predicate() -> None:
+    """票 05：每一项收窄都得在（满血无桃 / 酒每回合一次 / 杀次数 / 距离 / 牌堆无实体牌）。"""
+    # ① 满血 ⇒ 无【桃】；② 酒已用过 ⇒ 无【酒】（160 档才有酒）。
+    def drink_wine(engine) -> None:
+        engine.state.player(0).card_use_counts["wine"] = 1
+
+    full = _park_at_basic_ask(
+        _rende_state_160(tuple(_ids(PACK_EX_160, "slash")[:2]), owner_hp=4),
+        setup=drink_wine,
+    )
+    assert full.pending.options == ("slash", "fire_slash", "thunder_slash"), (
+        f"满血 ⇒ 桃不出现；本回合【酒】已用过 ⇒ 酒也不出现；实得 {full.pending.options}"
+    )
+
+    # ③ 【杀】的次数用尽 ⇒ 三个杀族牌名都不出现（【桃】还在）。
+    def spend_slash(engine) -> None:
+        engine.state.player(0).card_use_counts["slash"] = 1
+
+    spent = _park_at_basic_ask(
+        _rende_state_160(tuple(_ids(PACK_EX_160, "slash")[:2]), owner_hp=3),
+        setup=spend_slash,
+    )
+    assert spent.pending.options == ("peach", "wine"), (
+        f"【杀】次数用尽 ⇒ 三个杀族都不出现；实得 {spent.pending.options}"
+    )
+
+    # ④ 距离：4 人局里座位 2 距离 2、刘备没有武器（攻击范围 1）⇒ 虚拟【杀】的池里没有它。
+    #    这条判据就是 `_jie_rende_basic_options` 逐项调用的 `check_targets`（与真牌同源，
+    #    技能不另抄一份名单）——同一个局面上两种渠道牌的目标池必须逐值相同。
+    from sgs.skills.virtual import pure_virtual_card
+
+    hand = tuple(_ids(PACK_EX_160, "slash")[:2])
+    real = _ids(PACK_EX_160, "slash")[2]
+    far = build_state(
+        pack=PACK_EX_160,
+        seats=[
+            SeatSpec(hp=3, hp_max=4, hand=hand, hero="jie_liubei"),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK_EX_160, *hand, real),
+        turn_seat=0,
+    )
+    assert check_targets(far, 0, far.card(real)) == (1, 3), (
+        "实体【杀】：距离 2 的座位 2 不在池里（攻击范围 1）"
+    )
+    assert check_targets(far, 0, pure_virtual_card(far, "slash")) == (1, 3), (
+        "虚拟【杀】读同一个 check_targets ⇒ 池逐值相同"
+    )
+
+
+def test_jie_rende_fire_and_thunder_slash_ask_a_target_and_never_hit_the_owner() -> None:
+    """票 05：火【杀】/ 雷【杀】进候选后必须**再问目标**，且不得打自己（旧 `type_id ==
+    "slash"` 让它们落到"对自己"那一支）。"""
+    for option in ("fire_slash", "thunder_slash"):
+        hand = tuple(_ids(PACK_EX_160, "slash")[:2])
+        state = _rende_state_160(hand, owner_hp=4)
+        engine = Engine.from_state(state, seed=7)
+        seen = {"basic": False}
+
+        def liubei(query, option=option):
+            if (
+                query.kind == "PLAY_PHASE"
+                and JIE_RENDE in query.preactivations
+                and not seen["basic"]
+            ):
+                seen["basic"] = True
+                return _composite(query, JIE_RENDE, picks=hand, choices=("seat:1",))
+            if query.kind == "SELECT_OPTION":
+                if str(query.skill_id).endswith("rende.basic"):
+                    return SelectOption(answers_seq=query.seq, choice=option)
+                if str(query.skill_id).endswith("rende.target"):
+                    return SelectOption(answers_seq=query.seq, choice="seat:1")
+                return SelectOption(answers_seq=query.seq, choice=query.options[0])
+            return None
+
+        run_until(
+            engine,
+            [_Scripted(liubei), _Scripted(), _Scripted()],
+            lambda e: ran_timing(e, Timing.TURN_AFTER_END),
+        )
+
+        asks = [
+            query
+            for query in _queries_of_kind(engine, "SELECT_OPTION")
+            if str(query.skill_id).endswith("rende.target")
+        ]
+        assert asks, f"{option}：必须再问一次目标（不能直接 '对自己'）"
+        assert engine.state.player(0).hp == 4, f"{option}：不能打自己（刘备不该掉血）"
+        assert engine.state.player(1).hp == 3, f"{option}：目标座位 1 挨 1 点伤害"
+
 
 
 # ---------------------------------------------------------------------------

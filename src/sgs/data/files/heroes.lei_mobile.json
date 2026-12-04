@@ -13,6 +13,11 @@
       "enabled": true,
       "skills": [
         {
+          "id": "qianjie",
+          "name": "谦节",
+          "skill_type": "NORMAL"
+        },
+        {
           "id": "duanyan",
           "name": "决堰",
           "skill_type": "NORMAL"

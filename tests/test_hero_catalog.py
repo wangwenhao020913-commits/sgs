@@ -405,10 +405,12 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （`carrier = MARKER`，不在武将那半）⇒ 264 → 269；装备 22 不变。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
     # xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操【独进】⇒ 284 → 285（武将技 246 → 247）；
-    # 装备 22 不变。
-    assert len(CATALOG) == 288
+    # 装备 22 不变。票 03：留赞【奋音】⇒ 285 → 286（武将技 248 → 249）。
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个修饰器、无流水线）
+    # ⇒ 288 → 289（武将技 250 → 251）；装备 22 不变。
+    assert len(CATALOG) == 289
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 250
+    assert len(heroes) == 251
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -473,7 +475,9 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # zhujun 票 01：朱儁三技（佯解 / 拒降 / 厚俸）⇒ 228 → 231。
     # 背水批·票 02：谋田豫【震袭】⇒ 231 → 232；票 03：同将补【扬师】⇒ 232 → 233。
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 246 → 247；票 02：孙茹【影箭】/【释衅】⇒ 247 → 249。
-    assert len(expected) == 250
+    # 票 03：留赞【奋音】⇒ 249 → 250。
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
+    assert len(expected) == 251
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -3814,6 +3818,9 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.lukang_mobile.duanyan": "主动技能",
     "hero.lukang_mobile.huairou": "主动技能",
     "hero.lukang_mobile.poshi": "觉醒技",
+    # bug-batch-2026q5 票 08：【谦节】= 锁定技 + 三个写前 / 资格挂点
+    # （CHAIN_PREVENT / TARGET_POOL / PINDIAN_TARGET），无流水线、无询问。
+    "hero.lukang_mobile.qianjie": "锁定技",
     # lin-batch 票 01：神曹操移动版【归心】= 手写钩子（逐点 + 逐座位变长循环，无流水线）
     # ⇒ 多轮技能格；【飞影】= 纯修饰器 + 锁定（客体侧 DISTANCE +1）⇒ 锁定技格。
     "hero.shen_caocao_mobile.guixin": "多轮技能",
@@ -4119,7 +4126,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # EFFECTIVENESS 修饰器，无流水线）⇒ 66 → 67。
     # xiuli-qiankun-1 票 02：孙茹【释衅】（锁定技 + 一条伤害时强制钩子 + `PREVENTED`，
     # 无流水线）⇒ 67 → 68。
-    "锁定技": 68,
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个写前 / 资格挂点，无流水线）
+    # ⇒ 68 → 69。
+    "锁定技": 69,
     "转化技": 20,
     "能力位": 4,
     "候选生成器": 1,
@@ -4342,7 +4351,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # m7-script-mode 票 27：NPC 技能四条（全部锁定、无流水线 ⇒ 锁定技格）⇒ 242 → 246。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
     # xiuli-qiankun-1 票 01：凌操【独进】（零步技能）⇒ 284 → 285。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 288
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技）⇒ 288 → 289。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 289
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4511,6 +4521,7 @@ def test_the_target_pool_point_only_carries_legality_add_and_remove() -> None:
         "hero.jie_zhugeliang.kongcheng",
         "hero.luxun.qianxun",  # 不能成为【顺手牵羊】/【乐不思蜀】的目标
         "hero.jiaxu_mobile.weimu",  # 不能成为黑色锦囊牌的目标
+        "hero.lukang_mobile.qianjie",  # 不能成为延时锦囊牌的目标（bug-batch-2026q5 票 08）
     }, "TARGET_POOL 只许放合法性增删；'放宽距离'请挂 TARGET_RANGE_EXEMPT"
 
 
@@ -4606,8 +4617,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # xiuli-qiankun-1 票 01：内 +1（凌操【独进】零步流水线）⇒ 163 / 121 → 164 / 121。
     # 票 02：内 +1（孙茹【影箭】一步座位流水线）、外 +1（【释衅】锁定技 + 强制钩子、无流水线）
     # ⇒ 164 / 121 → 165 / 122；票 03：内 +1（留赞【奋音】零步流水线）⇒ 165 / 122 → 166 / 122。
+    # bug-batch-2026q5 票 08：外 +1（陆抗移动版【谦节】锁定技 + 三个修饰器、无流水线）
+    # ⇒ 166 / 122 → 166 / 123。
     assert len(inside) == 166
-    assert len(outside) == 122
+    assert len(outside) == 123
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

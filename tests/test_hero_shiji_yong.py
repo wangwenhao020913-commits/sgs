@@ -55,7 +55,15 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from support import SeatSpec, build_state, cards_of_type, deck_excluding, run_turns
+from support import (
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    ran_timing,
+    run_queries,
+    run_turns,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 PACK_EX = load_content_pack(deck_profile="standard_ex_160")
@@ -573,75 +581,88 @@ def test_jimie_deals_the_hp_max_and_spends_eight_markers() -> None:
 
 
 def test_jimie_can_target_itself_and_yuli_prevents_it() -> None:
-    """「一名角色」含自己；选自己时伤害被驭雳② 防止并摸 X = 体力上限 张。"""
+    """「一名角色」含自己；选自己时伤害被驭雳② 防止并摸 X = 体力上限 张。
+
+    **bug-batch-2026q5 票 02 改判（用户 R2）**：归零点在**压伤害帧之前** ⇒ 寂灭自己那一发
+    从 ``(0, 0)`` 起算、照常记 ①（我造成）+ ②（我受到）⇒ ``DAMAGE_TAKE`` 那一刻两位就是
+    ``(True, True)``，昂扬当场清掉「整局已用」位。旧断言 ``(False, False)`` 建立在"归零点排在
+    伤害帧**出栈之后**"上（用户注意 ② 的另一种读法），R2 之后那种读法作废。
+    """
     engine = Engine.from_state(
         _tingwei_board(seat0_hand=(), seat0_hp=4, seat1_hp=6), seed=123
     )
     _give_ting(engine, 0, 8)
     seat0 = Driver(slash=None, activation=(JIMIE,), seat=0)
-    _run(engine, [seat0, Driver(slash=None, save=True)], turns=1)
+    seat1 = Driver(slash=None, save=True)
+    players = [seat0, seat1]
+
+    # 停在**这一发伤害的 DAMAGE_TAKE**（记录流里出现该时机即停；此刻 ② 刚记完）。
+    run_queries(engine, players, lambda e: ran_timing(e, Timing.DAMAGE_TAKE))
     state = engine.state
+    assert yuli_recorded_branches(state, 0) == (True, True), (
+        "票 02：寂灭自己那一发从 (0,0) 起算 ⇒ DAMAGE_TAKE 那一刻 ①② 都在"
+    )
+    assert not limited_skill_used(state, 0, JIMIE), "昂扬：两位齐 ⇒ 寂灭**当场**刷新"
+    assert state.player(0).hp == 4, "扣减体力还没发生（伤害被驭雳② 防止）"
+
+    _run(engine, players, turns=1)
     assert state.player(0).hp == 4, "伤害被驭雳② 防止"
     assert len(state.player(0).hand) == 4, "摸 X = 4 张"
-    assert yuli_recorded_branches(state, 0) == (False, False), (
-        "寂灭自己那一发伤害里执行过的 ①② 不算数——归零点排在伤害帧**之后**"
-        "（用户注意 ②「寂灭后，开始从零记录」）"
+    assert yuli_recorded_branches(state, 0) == (True, True), (
+        "记录位不因刷新清零（归零只在下一发寂灭的起点）"
     )
+    assert not limited_skill_used(state, 0, JIMIE), "结束态：寂灭仍可用（已刷新）"
+
+
+def test_jimie_against_another_seat_still_records_branch_one() -> None:
+    """票 02：非自寂灭 ⇒ 伤害照常记 ①（target 不是我 ⇒ ② 不动），且**不**刷新。
+
+    归零点在压帧之前，所以起点是 ``(0, 0)``、这一发只把 ① 记上；「整局已用」位留着。
+    """
+    engine = Engine.from_state(
+        _tingwei_board(seat0_hand=(), seat1_hand=(PEACH,), seat1_hp=6), seed=124
+    )
+    _give_ting(engine, 0, 8)
+    seat0 = Driver(slash=None, activation=(JIMIE,), seat=1)
+    _run(engine, [seat0, Driver(slash=None, save=True)], turns=1)
+    assert yuli_recorded_branches(engine.state, 0) == (True, False), (
+        "① 照记；② 只属于「我受到的雷电伤害」，这一发的目标是别人"
+    )
+    assert limited_skill_used(engine.state, 0, JIMIE), "只记一项 ⇒ 昂扬不成立"
 
 
 def test_jimie_refreshes_after_both_yuli_branches() -> None:
-    """昂扬：寂灭用掉之后，驭雳 ①② 各执行一次 ⇒ **立刻**清掉「整局已用」位。
+    """昂扬（**bug-batch-2026q5 票 02 改判 / 用户 R2**）：自寂灭当场刷新，刷新后**再从零记**。
 
-    三回合的脚本（``PACK_EX`` 有雷【杀】）：
+    旧脚本（"寂灭打自己不算账 ⇒ 还要别人各补 ② / ① 才刷新"，三个回合）随归零点前移作废。
+    新脚本：
 
-    - 回合 0（神马超）：什么都不做，出牌阶段结束时寂灭**打自己**——那一发里的 ①② 按
-      「寂灭后从零记录」归零，寂灭落「整局已用」位；
-    - 回合 1（座位 1）：用雷【杀】打神马超 ⇒ 驭雳② 执行（防止 + 摸牌）；
-    - 回合 2（神马超）：用雷【杀】打座位 1 ⇒ 驭雳① 执行（雷电 +1）⇒ 两项齐 ⇒ 寂灭刷新。
+    - 第一次寂灭**打自己** ⇒ 那一发记满 ①② ⇒ 立刻刷新（「整局已用」位清掉）；
+    - 再给 8 个「霆」、寂灭**打座位 1** ⇒ 起点必须是 ``(0, 0)``：这一发只记 ①，
+      结束态 ``(True, False)``。若归零点没生效，② 会留着第一次的 True ⇒ 断言红。
     """
-    slashes = set(cards_of_type(PACK_EX, "slash"))
-    slashes |= set(cards_of_type(PACK_EX, "thunder_slash"))
-    slashes |= set(cards_of_type(PACK_EX, "fire_slash"))
-    mine, theirs = (
-        cards_of_type(PACK_EX, "thunder_slash")[0],
-        cards_of_type(PACK_EX, "thunder_slash")[1],
+    engine = Engine.from_state(
+        _tingwei_board(seat0_hand=(), seat1_hand=(PEACH,), seat1_hp=6), seed=125
     )
-    filler = [
-        index
-        for index, card in enumerate(PACK_EX.deck.cards)
-        if index not in slashes and index not in (mine, theirs)
-    ]
-    state = build_state(
-        pack=PACK_EX,
-        seats=[
-            SeatSpec(hero=SHEN_MACHAO, hand=(mine,), hp=4, hp_max=4),
-            SeatSpec(hero="machao", hand=(theirs,), hp=6, hp_max=6),
-        ],
-        # 引擎开局会洗牌，故**不靠牌堆序**钉手牌：两张雷【杀】直接发到各自的手里，
-        # 应答器按 ``card_id`` 优先挑要用的那一张（其余抽到什么由洗牌决定，与本用例无关）。
-        deck=(filler[0], *filler[1:]),
-        turn_seat=0,
-        phase=Phase.PLAY,
-    )
-    engine = Engine.from_state(state, seed=125)
     _give_ting(engine, 0, 8)
-    seat0 = Driver(
-        slash=mine, activation=(JIMIE,), seat=0, engine=engine, slash_after=2
+    _run(
+        engine,
+        [Driver(slash=None, activation=(JIMIE,), seat=0), Driver(slash=None, save=True)],
+        turns=1,
     )
-    seat1 = Driver(slash=theirs, seat=0, engine=engine, slash_after=1)
-    _run(engine, [seat0, seat1], turns=1)
-    assert limited_skill_used(engine.state, 0, JIMIE), "回合 0：寂灭用掉"
-    assert yuli_recorded_branches(engine.state, 0) == (False, False), (
-        "寂灭自己那一发里的 ①② 不算"
+    assert yuli_recorded_branches(engine.state, 0) == (True, True), "第一次：自劈记满 ①②"
+    assert not limited_skill_used(engine.state, 0, JIMIE), "两位齐 ⇒ 寂灭已刷新（可再用）"
+
+    _give_ting(engine, 0, 8)
+    _run(
+        engine,
+        [Driver(slash=None, activation=(JIMIE,), seat=1), Driver(slash=None, save=True)],
+        turns=3,  # 第 2 个回合是座位 1 的：要跑到座位 0 的下一个出牌阶段结束
     )
-    _run(engine, [seat0, seat1], turns=2)
-    assert yuli_recorded_branches(engine.state, 0) == (False, True), (
-        f"回合 1：② 执行（{yuli_recorded_branches(engine.state, 0)}）"
+    assert yuli_recorded_branches(engine.state, 0) == (True, False), (
+        f"第二次寂灭的起点是 (0,0)：只记 ①；实得 {yuli_recorded_branches(engine.state, 0)}"
     )
-    assert limited_skill_used(engine.state, 0, JIMIE), "还差 ①，寂灭仍未刷新"
-    _run(engine, [seat0, seat1], turns=3)
-    assert yuli_recorded_branches(engine.state, 0) == (True, True), "回合 2：① 也执行"
-    assert not limited_skill_used(engine.state, 0, JIMIE), "两项齐 ⇒ 寂灭被刷新"
+    assert limited_skill_used(engine.state, 0, JIMIE), "只 ① ⇒ 不刷新"
 
 
 # ---------------------------------------------------------------------------

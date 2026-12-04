@@ -1296,6 +1296,156 @@ def test_jie_qicai_does_not_cancel_a_gain_of_the_armor():
     assert armor in engine.state.player(0).hand, "顺走成功（进使用者手牌）"
 
 
+# ---- 票 07：取消成立时发一条墨字「奇才」（真实武将；防具口径一个字不动）------------
+
+
+def _qicai_announcements(engine):
+    return [
+        activation
+        for activation in engine.skill_activations
+        if activation.skill_id == JIE_QICAI
+    ]
+
+
+def _qi_cai_real_hero_engine(*, armor: int, trick: int):
+    """座位 0 用 ``trick`` 处理**真实武将**界黄月英（座位 1）的 ``armor``。
+
+    与 :func:`_discard_armor_engine` 的差别只有一处：技能实例来自**武将牌**
+    （``SeatSpec(hero="jie_huangyueying")``），不是测试用的 ``granted_skills``——
+    票 07 的验收点名要真实武将。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(trick,)),
+            SeatSpec(hero="jie_huangyueying", equip=(armor,)),
+        ],
+        deck=_deck_excluding(trick, armor),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _TakeZoneCardDriver(seat=0, card_id=armor)
+    players = [driver, PassPlayer()]
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE
+        and e.pending.actor == 0,
+    )
+    action = next(
+        action
+        for action in engine.pending.legal_actions
+        if isinstance(action, UseCard)
+        and action.card.card_id == trick
+        and action.targets == (1,)
+    )
+    engine.submit(action)
+    _advance(engine, players, _use_settled_trick(engine, trick))
+    return engine
+
+
+def test_jie_qicai_announces_once_when_the_cancel_holds_with_a_real_hero():
+    """票 07（用户 R7）：取消成立 ⇒ **一条**墨字「奇才」；防具口径一个字不动。"""
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    trick = cards_of_type(PACK, "dismantlement")[0]
+
+    engine = _qi_cai_real_hero_engine(armor=armor, trick=trick)
+
+    assert armor in engine.state.player(1).equip, "行为判据不动：防具照旧被取消"
+    assert armor not in engine.state.discard
+    announcements = _qicai_announcements(engine)
+    assert len(announcements) == 1, f"取消成立 ⇒ 恰好一条「奇才」；实得 {announcements}"
+    assert announcements[0].seat == 1, "公告落在技能持有者身上"
+    assert announcements[0].ink is True, "墨字"
+    assert not [
+        activation
+        for activation in engine.skill_activations
+        if activation.skill_id == JIE_JIZHI
+    ], "集智不该被这次弃置点亮"
+
+
+def test_jie_qicai_says_nothing_when_the_discard_is_a_weapon():
+    """票 07 反例：拆武器照拆（行为判据不动）⇒ **零条**「奇才」。"""
+    weapon = cards_of_type(PACK, "green_dragon_blade")[0]
+    trick = cards_of_type(PACK, "dismantlement")[0]
+
+    engine = _qi_cai_real_hero_engine(armor=weapon, trick=trick)
+
+    assert weapon not in engine.state.player(1).equip
+    assert weapon in engine.state.discard
+    assert _qicai_announcements(engine) == [], "没取消就不亮字"
+
+
+class _IceSwordDriver:
+    """座位 0：出【杀】→ 发动【寒冰剑】→ 逐张选目标装备区里的牌。"""
+
+    def __init__(self, *, slash: int, picks: tuple[int, ...]) -> None:
+        self.slash = slash
+        self.picks = list(picks)
+
+    def respond(self, query):
+        if query.kind == QueryKind.PLAY_PHASE and query.actor == 0:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and action.card.card_id == self.slash:
+                    return action
+            for action in query.legal_actions:
+                if action.kind == "EndPhase":
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if getattr(action, "skill_id", None) == "equip.ice_sword":
+                    return action
+            return _pass_or_first(query)
+        if query.kind == QueryKind.SELECT_CARDS and self.picks:
+            wanted = self.picks.pop(0)
+            for action in query.legal_actions:
+                if (
+                    isinstance(action, SelectCards)
+                    and len(action.picks) == 1
+                    and query.slots[action.picks[0]].card is not None
+                    and query.slots[action.picks[0]].card.card_id == wanted
+                ):
+                    return action
+            return query.legal_actions[0]
+        return _pass_or_first(query)
+
+
+def test_jie_qicai_announces_once_on_the_ice_sword_card_by_card_path():
+    """票 07：寒冰剑**逐张**弃置的路径同样走接缝 ⇒ 拆到防具那一次发一条「奇才」。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    ice = cards_of_type(PACK, "ice_sword")[0]
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    other = cards_of_type(PACK, "green_dragon_blade")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(slash,), equip=(ice,)),
+            # 两张装备：寒冰剑的**两轮**各弃一张——第一轮拆到防具（取消 + 一条墨字），
+            # 第二轮拆武器（正常弃置，不该再亮字）。
+            SeatSpec(hero="jie_huangyueying", equip=(armor, other)),
+        ],
+        deck=_deck_excluding(slash, ice, armor, other),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _IceSwordDriver(slash=slash, picks=(armor, other))
+    _advance(
+        engine,
+        [driver, PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_AFTER_END) or e.finished,
+    )
+
+    assert armor in engine.state.player(1).equip, "防具那一次的弃置被取消（行为不动）"
+    assert other in engine.state.discard, "武器那一张照常弃置"
+    announcements = _qicai_announcements(engine)
+    assert len(announcements) == 1, (
+        f"寒冰剑逐张路径里只对防具那一次亮字；实得 {announcements}"
+    )
+    assert announcements[0].seat == 1 and announcements[0].ink is True
+
+
+
 def test_jie_qicai_does_not_cancel_your_own_equipment_replacement():
     """反例（"其他角色"）：自己**顶替**防具（旧防具进弃牌堆）照常发生。"""
     old_armor = cards_of_type(PACK, "eight_diagrams")[0]

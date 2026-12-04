@@ -768,18 +768,19 @@ def _alive_seats(
 
 
 def _jimie_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Control:
-    """提交点：失去 8 个「霆」→ 对所选角色造成其体力上限值的伤害 → 激昂两位归零。
+    """提交点：失去 8 个「霆」→ **驭雳两位归零** → 对所选角色造成其体力上限值的伤害。
 
     伤害 = **无属性**（随后被驭雳① 改成雷电；不走 +1 分支）。选自己时伤害同样被驭雳②
     防止并摸 X 张——按牌面的直接后果（用户 2026-12-03 确认）。
 
-    **两位归零排在伤害帧之后**（用户注意 ② 的逐字：「**寂灭后**，开始从零记录」）：寂灭自己
-    那一发伤害同样会执行驭雳 ①②，若在压帧之前清零，那两次会立刻落回记录里。归零点在**重入**
-    分支（此时 DAMAGE 帧已结算完），故"从现在起"才真正从零记。
+    **归零点 = 付完 8 个「霆」之后、压 DAMAGE 帧之前**（bug-batch-2026q5 票 02 / 用户 R2）：
+    牌面「寂灭**后**，开始从零记录」在实现上取"寂灭**生效前**归零"，于是寂灭自己那一发
+    伤害照常执行驭雳 ①②——打自己时 ``source == 持有者`` 记 ①、``target == 持有者 ∧ 雷电``
+    记 ② ⇒ **自寂灭当场满足昂扬、立刻刷新寂灭**。旧实现的归零点在 DAMAGE 帧**出栈之后**
+    （重入分支），那两次记录会被抹掉，"两位齐才刷新"永远触发不了。
     """
     owner = int(frame.data["skill_owner"])
     if frame.data.get(_JIMIE_DONE):
-        _clear_yuli_record(host.state, owner)
         return None
     seats = tuple(int(seat) for seat in (answers.get("seat") or ()))
     if not seats:
@@ -795,6 +796,8 @@ def _jimie_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Control:
             source_skill_id=TINGWEI,
             count=JIMIE_COST,
         )
+    # 归零点在压帧**之前**：寂灭自己的伤害从 (0, 0) 起算（票 02 的裁定）。
+    _clear_yuli_record(host.state, owner)
     frame.data[_JIMIE_DONE] = True
     amount = int(host.state.player(target).hp_max)
     host.push_frame(

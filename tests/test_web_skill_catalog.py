@@ -1,15 +1,15 @@
-"""技能目录端点（M7 票 01）：``GET /api/skill-catalog`` 的 246 条与只读保证。
+"""技能目录端点（M7 票 01）：``GET /api/skill-catalog`` 的 255 条与只读保证。
 
 判据全部落在**数据面的真实产出**上（``load_hero_tables`` / ``CATALOG`` / ``npc_skill_ids``），
-不抄一份 242 条名单：
+不抄一份 251 条名单：
 
-- 246 = 242 条**武将牌上已实现**的技能 + 4 条 NPC 技能（载体判据，不是 id 前缀）；
+- 255 = 251 条**武将牌上已实现**的技能 + 4 条 NPC 技能（载体判据，不是 id 前缀）；
   数字随每一票加武将往后长（huangfusong 票 01 的 3 条、zhujun 票 01 的 3 条各进一格；
   神马超 3 条；背水批 4 条——陈武董袭 2 + 谋田豫 2（震袭 / 扬师）。这个文件**不在任何
   门禁票档里**，故它的数字要手工跟——别以它为真源，真源是 `tests/test_hero_catalog.py`
-  的 242；神姜维四条 2026-12-04 起计入）；
+  的规模；神姜维四条 2026-12-04 起计入，陆抗【谦节】2026-12-05 起计入）；
 - M8 票 13：回包多一栏 ``non_hero_skill_names``（6 条遗物 + 全部副本全局技能的显示名），
-  **这 246 行的形状不变**（遗物 / 全局技能不进武将目录）；
+  **这 251 行的形状不变**（遗物 / 全局技能不进武将目录）；
 - 每条的 ``id`` 在 ``CATALOG`` 里，``name`` / ``owner`` 非空；
 - ``desc`` 逐字等于 :func:`sgs_web.descriptions.display_skill_description`（服务端裁过的那份），
   且不含「本仓」；装备 / 遗物 / 标记 / 牌标签一个都不进；
@@ -65,9 +65,10 @@ def test_the_catalog_is_the_242_implemented_hero_skills_plus_the_npc_skills() ->
 
     # shiji-yan-shenjiangwei 票 01：神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 238 → **242**，
     # 目录 242 → **246**。上一轮只跑了 content / engine 档，web 档的这两条没跑到。
-    assert len(hero_ids) == 246, f"武将牌上已实现的技能应为 242 条：{len(hero_ids)}"
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 246 → **247**（目录 250 → **251**）。
+    assert len(hero_ids) == 251, f"武将牌上已实现的技能应为 251 条：{len(hero_ids)}"
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 250, f"技能目录应为 246 条（242 + 4）：{len(rows)}"
+    assert len(rows) == 255, f"技能目录应为 255 条（251 + 4）：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -187,7 +188,8 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
 
     assert status == 200
     assert body["skills"] == skill_catalog(), "这几行的形状一个字节都不动"
-    assert len(body["skills"]) == 250
+    # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
+    assert len(body["skills"]) == 255
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"

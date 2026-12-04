@@ -311,21 +311,25 @@ def _push_damage(
     amount: int = 1,
     nature: DamageNature = DamageNature.NORMAL,
 ) -> None:
-    """压一个 ``DAMAGE`` 子帧（主动技的伤害无渠道牌，故 ``channel = None``）。
+    """压一个 ``DAMAGE`` 子帧（主动技的伤害无渠道牌，故 ``card`` / ``channel = None``）。
 
     ``nature``（神周瑜移动版【业炎】的加法）：火焰 / 雷电等属性伤害走行为表的同一处声明；
     缺省 ``NORMAL`` ⇒ 既有主动技的伤害帧逐字不变。``source`` 可以是 ``None``——效果结算中
     来源已阵亡时按"无伤害来源"压帧（【业炎】的用户裁定）。
+
+    bug-batch-2026q5 票 03（用户 R3）：旧实现把渠道字段抄成外层帧上的牌（docstring 早就
+    写着 ``channel = None``），于是技能伤害被下游读成"那张牌造成的"——同形的
+    :func:`sgs.skills.hero_guanyu._push_damage` 已在同票改掉；两者必须逐字一致。
     """
     host.push_frame(
         FrameKind.DAMAGE,
         {
             "source": source,
             "targets": (target,),
-            "card": frame.data.get("card"),
+            "card": None,
             "use_timing": frame.data.get("use_timing"),
             "target": target,
-            "channel": frame.data.get("card"),
+            "channel": None,
             "nature": nature,
             "chain": False,
             "amount": amount,
@@ -664,31 +668,23 @@ RENDE_FLOW = SkillFlow(
 #   规则**的基本牌才进候选——【杀】（次数未满且有合法目标）、【桃】（仅自己且已受伤）、
 #   【酒】（仅自己且本回合未用过）；【闪】不是可在出牌阶段"使用"的牌，故不在列。牌型
 #   清单用既有的 :func:`~sgs.effects.check_count` / :func:`~sgs.effects.check_targets`
-#   现算，与真牌候选同一条判据，不在技能里另抄一份规则；产物牌名在本档牌堆里没有实体牌
-#   时（108 档的【酒】）不进候选——不凭空造一张牌堆外的牌。
+#   现算，与真牌候选同一条判据，不在技能里另抄一份规则。
+# - **候选从牌堆现算**（bug-batch-2026q5 票 05 / 用户 R5）：上面那几张不再是手写闭集——
+#   枚举本档牌堆里出现过的**全部基本牌牌名**（`card_category(...) is Category.BASIC`），
+#   再过同一对现成收窄。于是军争档的火【杀】/ 雷【杀】也进候选（160 档 = 3 杀 + 桃 + 酒），
+#   而牌堆里没有实体牌的牌名（108 档没有【酒】）自然不出现。目标侧按**杀族**判据分叉：
+#   写死普通杀牌名会让火 / 雷杀落到"对自己"那一支（打自己）。
 # ---------------------------------------------------------------------------
 
 JIE_RENDE = hero_skill_id("jie_liubei", "rende")
 """界刘备【仁德】的全限定技能 id（§十九 L2075–L2077）。"""
 
-JIE_RENDE_BASIC_SLASH = "basic_slash"
-JIE_RENDE_BASIC_PEACH = "basic_peach"
-JIE_RENDE_BASIC_WINE = "basic_wine"
-"""界【仁德】"视为使用一张基本牌"的选项 id（闭集；不用裸牌名，避免与别的选项表撞键）。"""
+_JIE_RENDE_BASIC_RANK: dict[str, int] = {"peach": 1, "wine": 2}
+"""选项的**展示序**里"杀族之外"的两档（其余基本牌按牌名序排在最后）。
 
-JIE_RENDE_BASIC_OPTIONS: tuple[str, ...] = (
-    JIE_RENDE_BASIC_SLASH,
-    JIE_RENDE_BASIC_PEACH,
-    JIE_RENDE_BASIC_WINE,
-)
-"""询问顺序：杀 → 桃 → 酒（与牌面"基本牌"的常见用法序一致；届时只保留下得去的）。"""
-
-_JIE_RENDE_BASIC_TYPES: dict[str, str] = {
-    JIE_RENDE_BASIC_SLASH: "slash",
-    JIE_RENDE_BASIC_PEACH: "peach",
-    JIE_RENDE_BASIC_WINE: "wine",
-}
-"""选项 id → 产物牌名 id。"""
+杀族（含火 / 雷 / 转化产品）排在最前：牌面写「一张基本牌」，而最常用的是【杀】；
+【桃】/【酒】是有条件的自用牌，排后面。这里只排**显示顺序**，不筛候选。
+"""
 
 _JIE_RENDE_ASK_BASIC = "hero.jie_liubei.rende.basic"
 """手写询问位置：界【仁德】"视为使用哪一张基本牌"的 ``ask_option`` 标识。"""
@@ -710,11 +706,6 @@ _JIE_RENDE_TARGET_KEY = "jie_rende_target"
 
 _JIE_RENDE_USED_KEY = "jie_rende_used"
 """帧私有：视为使用已经发起（续跑不重复 ``start_use``）。"""
-
-
-def _has_entity_of_type(state: GameState, type_id: str) -> bool:
-    """本档牌堆里有没有这种牌名的**实体牌**（界【仁德】的基本牌清单用；108 档没有【酒】）。"""
-    return any(card.type == type_id for card in state.cards)
 
 
 def _gave_to(state: GameState, owner: int, skill_id: str, seat: int) -> bool:
@@ -759,23 +750,40 @@ def _jie_rende_offers(state: GameState, ctx: ModifierContext, current: Any) -> A
 
 
 def _jie_rende_basic_options(state: GameState, owner: int) -> tuple[str, ...]:
-    """此刻"视为使用"能用的基本牌选项（本票裁定；判据与真牌候选同源）。
+    """此刻"视为使用"能用的基本牌**牌名**（bug-batch-2026q5 票 05 / 用户 R5）。
 
-    逐项用 :func:`~sgs.effects.check_count`（使用次数）与
-    :func:`~sgs.effects.check_targets`（目标池与目标规则：桃仅自己且已受伤、酒仅自己、
-    杀走距离与"不能成为目标"链）现算；产物牌名在本档牌堆里没有实体牌时跳过。
+    候选**从牌堆现算**：本档牌堆里出现过的每一种**基本牌**（
+    :func:`~sgs.data.card_category` ``is Category.BASIC``）各是一张选项——不再是手写的
+    「杀 / 桃 / 酒」闭集（那套闭集让军争档的火【杀】/ 雷【杀】连入口都没有）。
+
+    逐项用 :func:`~sgs.effects.check_count`（使用次数：【杀】本回合额度、【酒】每回合一次）
+    与 :func:`~sgs.effects.check_targets`（目标池与目标规则：【桃】满体力 / 【杀】没有可达
+    目标 / 【闪】这类 0 目标牌在出牌阶段没有目标）现算，与真牌候选同一条判据；牌堆里没有
+    实体牌的牌名根本不会出现在枚举里（不凭空造一张牌堆外的牌）。
+
+    顺序 = 杀族（含火 / 雷，按牌名序）→ 桃 → 酒 → 其余（按牌名序）：牌面写「一张基本牌」，
+    最常用的是【杀】；【桃】/【酒】是有条件的自用牌，排后面。
     """
+
+    def rank(type_id: str) -> tuple[int, str]:
+        if is_slash(behavior_for(pure_virtual_card(state, type_id))):
+            # 普通【杀】排在同族最前，火 / 雷按牌名序跟在后面。
+            return (0, "" if type_id == "slash" else type_id)
+        return (_JIE_RENDE_BASIC_RANK.get(type_id, 3), type_id)
+
+    type_ids = {
+        card.type
+        for card in state.cards
+        if card_category(state.pack_id, card.type) is Category.BASIC
+    }
     options: list[str] = []
-    for option in JIE_RENDE_BASIC_OPTIONS:
-        type_id = _JIE_RENDE_BASIC_TYPES[option]
-        if not _has_entity_of_type(state, type_id):
-            continue
+    for type_id in sorted(type_ids, key=rank):
         card = pure_virtual_card(state, type_id)
         if check_count(state, owner, card):
             continue
         if not check_targets(state, owner, card):
             continue
-        options.append(option)
+        options.append(type_id)
     return tuple(options)
 
 
@@ -813,6 +821,12 @@ def _jie_rende_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         if not options:
             frame.data[_JIE_RENDE_USED_KEY] = True
             return None
+        # 按钮上的**中文文案**（bug-batch-2026q5 票 05）：候选 id 现在是牌名 id（``slash`` /
+        # ``fire_slash`` / …），不传 `option_texts` 前端就印 raw id。名称取虚拟牌自己的
+        # ``CardRef.name``（数据表的唯一真源），不在技能里另抄一张牌名表。
+        option_texts = {
+            type_id: pure_virtual_card(host.state, type_id).name for type_id in options
+        }
         answer = host.ask_option(
             frame,
             owner,
@@ -820,6 +834,7 @@ def _jie_rende_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             skill_id=_JIE_RENDE_ASK_BASIC,
             options=options,
             optional=True,
+            option_texts=option_texts,
         )
         if host.suspended(answer):
             return "stay"
@@ -828,10 +843,12 @@ def _jie_rende_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if not option:
         frame.data[_JIE_RENDE_USED_KEY] = True
         return None
-    type_id = _JIE_RENDE_BASIC_TYPES[option]
+    type_id = str(option)
     card = pure_virtual_card(host.state, type_id)
     targets: tuple[int, ...]
-    if type_id == "slash":
+    # **杀族**判据（票 05 / 用户 R5）：候选从牌堆现算之后，火【杀】/ 雷【杀】也进这一问
+    # ——写死 ``type_id == "slash"`` 会让它们落到下面的"对自己"分支，**打自己**。
+    if is_slash(behavior_for(card)):
         target_seat = frame.data.get(_JIE_RENDE_TARGET_KEY)
         if target_seat is None:
             pool = check_targets(host.state, owner, card)
@@ -11551,7 +11568,8 @@ def _xinghun_pick_face(
 def _xinghun_use_slashes(host: Any, frame: Any) -> Any:
     """按**展示序**（位置序，与那 5 条展示同源）逐张使用其中的【杀】（Q5：按 id 定位）。
 
-    每张都：`locate`（牌守恒破了就抛，不静默）→ `check_targets(..., distance_exempt=True)`
+    每张都：`locate`（七区都查不到 ⇒ 与"不在池里"同一出口：**跳过这一张**，bug-batch-2026q5
+    票 01）→ `check_targets(..., distance_exempt=True)`
     （Q3 + Q12=A：不判距离 / 攻击范围，其余照判；不在池里 ⇒ **跳过这一张**）→
     `start_use(counts=False)`（Q4）→ 让出控制权等这条使用链结算完，再轮下一张。
     目标阵亡 / 游戏终局 ⇒ 余下的**不再使用**（R7）。
@@ -11575,7 +11593,15 @@ def _xinghun_use_slashes(host: Any, frame: Any) -> Any:
             frame.data[_XINGHUN_INDEX_KEY] = len(slashes)
             return None
         card_id = int(slashes[index])
-        locate(state, card_id)  # 牌守恒破了就抛（编程错误，不静默跳过）
+        try:
+            locate(state, card_id)
+        except ValueError:
+            # 展示之后这张牌可能被搬去了**七区以外**的地方（获得的牌先离场、被移到临时
+            # 区域……）：查不到就跳过这一张、继续下一张（bug-batch-2026q5 票 01；与
+            # "目标不在池里"同一个跳过出口，不因一张牌废掉整段技能）。
+            index += 1
+            frame.data[_XINGHUN_INDEX_KEY] = index
+            continue
         card = state.card(card_id)
         if target not in check_targets(state, owner, card, distance_exempt=True):
             # Q12=A：其余目标合法性照判 —— 这张打不出去，**跳过**、继续下一张。

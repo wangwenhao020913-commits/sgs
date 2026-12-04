@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from sgs.data import (
     Color,
     Identity,
@@ -1440,14 +1442,25 @@ def _reveals(engine: Engine) -> list[int]:
 
 
 def _use_moves(engine: Engine) -> list[int]:
-    """``USE`` 原因、从手牌 / 牌堆出发的搬牌 = 这一次实际用出的实体牌（星魂的【杀】）。"""
+    """``USE`` 原因、从**任意区域**出发的搬牌 = 这一次实际用出的实体牌（星魂的【杀】）。
+
+    bug-batch-2026q5 票 01 把统计面从 ``HAND/DECK`` 扩到**七区**：展示之后牌可能被搬到
+    别处（八卦阵判定牌进弃牌堆 / 别人获得 / 置于武将牌上），星魂按 id 现查、从**当时所在
+    区域**用出去——只统计 HAND/DECK 会把这类成功使用看成"没用"。来源区是 ``PROCESSING``
+    的 ``USE`` 移动是**这一张的收尾**（处理区 → 弃牌堆），不算一次新的使用，故排除。
+    """
+    return [card_id for card_id, _ in _use_sources(engine)]
+
+
+def _use_sources(engine: Engine) -> list[tuple[int, ZoneRef]]:
+    """每次使用的``(牌 id, 来源区)``：来源区在七区之内、且不是处理区（那是收尾那一条）。"""
     return [
-        record.cards[0].card_id
+        (record.cards[0].card_id, record.from_zone)
         for record in engine.records
         if record.kind == "delta"
         and record.delta_type == "card_move"
         and record.reason is MoveReason.USE
-        and record.from_zone.zone in (Zone.HAND, Zone.DECK)
+        and record.from_zone.zone is not Zone.PROCESSING
     ]
 
 
@@ -1664,6 +1677,168 @@ def test_xinghun_stops_using_slashes_when_the_target_dies() -> None:
     used = _use_moves(engine)
     assert len(used) == 1, f"第一张【杀】致死后余下的不再使用；实得 {used}"
     assert not engine.state.player(1).alive, "目标确实阵亡（构造局面没有【桃】）"
+
+
+# ---- 票 01 区域回归：展示之后牌被搬走，仍从**当时所在区域**用出去 -----------------
+
+
+EIGHT_DIAGRAMS = cards_of_type(PACK, "eight_diagrams")[0]
+JIE_QIANXUN = "hero.jie_luxun.qianxun"
+"""【谦逊】：已登记的放置类技能，用它把牌放上武将牌（`test_hero_card_zone` 的同款构造）。"""
+
+
+def _region_state(*, hand: tuple[int, ...], top: tuple[int, ...], equip: tuple[int, ...] = ()):
+    """同 :func:`_xinghun_state`，但把装备区 / 八卦阵从牌堆里摘掉（它装在别人身上）。"""
+    fixed = {*DRAW_FILLERS, *top, *equip}
+    deck = (*DRAW_FILLERS, *top, *(cid for cid in _DECK_REST if cid not in fixed))
+    return build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=hand, hero="shen_jiangwei"),
+            SeatSpec(hand=(), equip=equip),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+
+
+class _BaguaTarget(_Minimal):
+    """座位 1：在【闪】窗口发动【八卦阵】``uses`` 次，其余最小应答。"""
+
+    def __init__(self, *, uses: int = 1) -> None:
+        self.uses = uses
+        self.activations = 0
+
+    def respond(self, query: Any):
+        for action in query.legal_actions:
+            if isinstance(action, ActivateSkill) and action.skill_id == "equip.eight_diagrams":
+                if self.activations < self.uses:
+                    self.activations += 1
+                    return action
+        return super().respond(query)
+
+
+def _first_slash_in_flight(engine: Engine) -> bool:
+    """停在第一条【杀】的【闪】询问上：恰好一条使用已发出，且正等人应答。"""
+    return len(_use_moves(engine)) == 1 and engine.pending is not None
+
+
+def test_xinghun_still_uses_a_slash_a_judgment_sent_to_the_discard_pile() -> None:
+    """票 01 回归（用户条目 11a）：第二张【杀】被【八卦阵】判定进弃牌堆后仍**从 discard 使用**。
+
+    展示的五张里，牌堆顶第一张就是第二张【杀】。第一张【杀】结算时目标发动【八卦阵】，
+    判定牌正是那张【杀】——判定牌生效后进弃牌堆 ⇒ 轮到它时它已不在牌堆顶。星魂按 **id**
+    现查七区（`locate`），于是从弃牌堆把它用出去（第二次不再发动八卦阵 ⇒ 这一发命中）。
+    """
+    top = (SLASH_2, DODGE_1, DODGE_2, DODGE_3, PEACH_1)
+    state = _region_state(hand=(SLASH_1,), top=top, equip=(EIGHT_DIAGRAMS,))
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _BaguaTarget(uses=1)
+
+    run_queries(engine, [owner, target], lambda e: e.finished or _skill_popped(e))
+
+    assert target.activations == 1, "构造前提：目标只发动一次【八卦阵】"
+    judges = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.JUDGE
+        and record.cards[0].card_id == SLASH_2
+        and record.to_zone.zone is Zone.DISCARD
+    ]
+    assert judges, f"构造前提：第二张【杀】先被当判定牌进了弃牌堆；实得 {_use_moves(engine)}"
+    assert len(_reveals(engine)) == 5
+    assert _use_sources(engine) == [
+        (SLASH_1, ZoneRef(Zone.HAND, 0)),
+        (SLASH_2, ZoneRef(Zone.DISCARD)),
+    ], "第二张【杀】从**弃牌堆**用出去（不是从牌堆顶）"
+    assert engine.state.player(1).hp == 3, "第二发没有再被八卦阵挡下 ⇒ 真打出并命中"
+
+
+def test_xinghun_still_uses_a_slash_another_seat_holds() -> None:
+    """票 01 区域回归 ②：展示之后那张【杀】**被别人获得**（现在在座位 1 的手牌里）。
+
+    挂起在第一条【杀】的【闪】询问上时手动把第二张【杀】送给座位 1（模拟"被获得"）：
+    七区之外的移动本来就是自由的，星魂按 id 现查 ⇒ 从**座位 1 的手牌**用出去。
+    """
+    top = (SLASH_2, DODGE_1, DODGE_2, DODGE_3, PEACH_1)
+    state = _region_state(hand=(SLASH_1,), top=top)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _Minimal()
+
+    run_queries(engine, [owner, target], _first_slash_in_flight)
+    engine.move_in_frame(
+        None,
+        state.refs((SLASH_2,)),
+        to_zone=ZoneRef(Zone.HAND, 1),
+        reason=MoveReason.PUT,
+        owner=1,
+        actor=1,
+    )
+    assert locate(state, SLASH_2) == ZoneRef(Zone.HAND, 1), "构造：牌已经在别人手里"
+
+    run_queries(engine, [owner, target], lambda e: e.finished or _skill_popped(e))
+
+    assert (SLASH_2, ZoneRef(Zone.HAND, 1)) in _use_sources(engine), (
+        f"从座位 1 的手牌用出去；实得 {_use_sources(engine)}"
+    )
+    assert engine.state.player(1).hp < 4, "这一发真的结算了"
+
+
+def test_xinghun_still_uses_a_slash_that_moved_onto_a_hero_card() -> None:
+    """票 01 区域回归 ③：展示之后那张【杀】被**置于武将牌上** ⇒ 从 ``Zone.HERO`` 用出去。
+
+    武将牌上的牌是真区域（``ZoneRef(Zone.HERO, 座位, 技能实例)``）；用**已登记**的放置
+    类技能（【谦逊】）经唯一写入口 ``Engine.place_on_hero_card`` 放上去，故这条回归走的是
+    真实原语，不是裸改 state。
+    """
+    top = (SLASH_2, DODGE_1, DODGE_2, DODGE_3, PEACH_1)
+    state = _region_state(hand=(SLASH_1,), top=top)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _Minimal()
+
+    run_queries(engine, [owner, target], _first_slash_in_flight)
+    engine.place_on_hero_card(
+        None, owner=1, skill_id=JIE_QIANXUN, holder=1, cards=state.refs((SLASH_2,))
+    )
+    hero_ref = locate(state, SLASH_2)
+    assert hero_ref.zone is Zone.HERO and hero_ref.seat == 1, "构造：牌已经在座位 1 的武将牌上"
+
+    run_queries(engine, [owner, target], lambda e: e.finished or _skill_popped(e))
+
+    assert (SLASH_2, hero_ref) in _use_sources(engine), (
+        f"从武将牌上用出去；实得 {_use_sources(engine)}"
+    )
+    assert engine.state.player(1).hp < 4, "这一发真的结算了"
+
+
+def test_xinghun_skips_a_slash_that_is_no_longer_in_any_zone() -> None:
+    """票 01 兜底：牌从**七区都查不到**时跳过这一张、继续下一张，不整段抛错。
+
+    构造：挂起在第一条【杀】的【闪】询问上时把第二张【杀】从牌堆里抹掉（人为破坏牌守恒
+    ——七区都查不到只可能来自这种构造）。旧代码的裸 ``locate`` 会在这里抛 ``ValueError``，
+    整段星魂炸掉；新代码与"目标不在池里"同一个跳过出口。
+    """
+    top = (SLASH_2, DODGE_1, DODGE_2, DODGE_3, PEACH_1)
+    state = _region_state(hand=(SLASH_1,), top=top)
+    engine = Engine.from_state(state, seed=1)
+    owner = _XinghunOwner()
+    target = _Minimal()
+
+    run_queries(engine, [owner, target], _first_slash_in_flight)
+    state.deck.remove(SLASH_2)
+    with pytest.raises(ValueError):
+        locate(state, SLASH_2)
+
+    run_queries(engine, [owner, target], lambda e: e.finished or _skill_popped(e))
+
+    assert _use_moves(engine) == [SLASH_1], "查不到的那一张被跳过，技能正常收尾"
+    assert _skill_popped(engine)
+    assert engine.state.player(1).hp == 3, "没有任何一张牌凭空被使用"
 
 
 # ---- 天涛（锁定阶段体：三区恒可选 → 弃自己整区 → 逐座弃一张 → 逐人失体力）-----------

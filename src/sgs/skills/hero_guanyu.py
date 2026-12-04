@@ -264,16 +264,22 @@ def _push_recover(host: Any, frame: Any, *, source: int, target: int, amount: in
 
 
 def _push_damage(host: Any, frame: Any, *, source: int, target: int, amount: int = 1) -> None:
-    """压一个 ``DAMAGE`` 子帧（技能伤害无渠道牌 ⇒ ``card`` / ``channel`` = 帧上的那张，通常 None）。"""
+    """压一个 ``DAMAGE`` 子帧（**技能伤害没有渠道牌** ⇒ ``card`` / ``channel`` 恒 ``None``）。
+
+    bug-batch-2026q5 票 03（用户 R3）：旧实现把外层【杀】抄进技能伤害的 ``card`` /
+    ``channel``，于是这张插入伤害被下游读成"由那把武器 / 那张【杀】造成"——【麒麟弓】、
+    【寒冰剑】这类"当你使用的【杀】造成伤害时"的装备技能会跟着触发一次。技能伤害不是
+    那张牌造成的，两者的渠道字段必须为空。
+    """
     host.push_frame(
         FrameKind.DAMAGE,
         {
             "source": source,
             "targets": (target,),
-            "card": frame.data.get("card"),
+            "card": None,
             "use_timing": frame.data.get("use_timing"),
             "target": target,
-            "channel": frame.data.get("card"),
+            "channel": None,
             "nature": DamageNature.NORMAL,
             "chain": False,
             "amount": amount,

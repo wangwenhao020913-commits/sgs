@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from sgs.data import Color, Identity, Kingdom, RuleConfig, Suit, load_content_pack
 from sgs.engine import Engine
+from sgs.effects import DamageNature
 from sgs.skills import (
     awakening_skill_awakened,
     reset_turn_skill_state,
@@ -23,6 +24,7 @@ from sgs.skills import (
 )
 from sgs.state import (
     ActivateSkill,
+    SlotKind,
     EndPhase,
     FrameKind,
     Pass,
@@ -36,7 +38,14 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from support import SeatSpec, build_state, cards_of_type, deck_excluding, run_until
+from support import (
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_queries,
+    run_until,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 
@@ -577,6 +586,139 @@ def test_yiyun_triggers_once_per_turn():
         if getattr(record, "delta_type", None) == "card_reveal"
     )
     assert reveals_after == reveals_before, "本回合第二次伤害不再展示 / 记录"
+
+
+# ---------------------------------------------------------------------------
+# 【义云】丁的技能伤害没有渠道牌（bug-batch-2026q5 票 03 / 用户 R3）
+# ---------------------------------------------------------------------------
+
+
+def _yiyun_damage_engine(*, weapon: int, hand: tuple[int, ...]):
+    """座位 0 = 锋·关羽（带 ``weapon``）、座位 1 = 目标（带两张坐骑）的出牌阶段局面。"""
+    return _engine(
+        seats=[
+            SeatSpec(hero="feng_guanyu", hand=hand, equip=(weapon,)),
+            SeatSpec(hero="machao", equip=(_cards("dawan")[0], _cards("jueying")[0])),
+            SeatSpec(hero="guanyu"),
+            SeatSpec(hero="caocao"),
+        ],
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+
+
+def test_yiyun_damage_option_carries_no_channel_into_the_bow_or_the_ice_sword() -> None:
+    """票 03 / 用户 R3：义云丁的**插入伤害没有渠道牌** ⇒ 【麒麟弓】/【寒冰剑】不再问一次。
+
+    构造：一张【杀】渠道的伤害（``_damage(..., card=...)``）触发义云；全黑手牌 ⇒ 走丙丁
+    分支、选丁（对座位 1 造成 1 点伤害）。旧实现把外层【杀】抄进插入伤害的 ``card`` /
+    ``channel``，于是「当你使用【杀】造成伤害时」的两件武器把**技能伤害**又认成自己的
+    那一发：麒麟弓再拆一张坐骑、寒冰剑再弃两张牌，``equip.*`` 的 ``SKILL_ACTIVATION``
+    各出现**两次**。
+
+    断言：两件武器各只被问**一次**（外层【杀】那一发）；麒麟弓只拆走一张坐骑（目标还剩
+    一张）；插入伤害照常 1 点（数值一个字不动，只少了渠道牌）。
+
+    两件武器**接受与否不同**：麒麟弓只弃坐骑、照常造成伤害，故接受它（才能看出"只拆一张"）；
+    寒冰剑的牌面是"弃置两张牌，然后**防止此伤害**"，接受就把外层那一发防止了，故这里
+    答不发动，只数它被问了几次。
+    """
+    probe = build_state(pack=PACK, seats=[SeatSpec(), SeatSpec()])
+    black_hand = tuple(c.card_id for c in probe.cards if c.color is Color.BLACK)[:1]
+    slash = _cards("slash")[0]
+    for weapon, skill_id, activate in (
+        (_cards("qilin_bow")[0], "equip.qilin_bow", True),
+        (_cards("ice_sword")[0], "equip.ice_sword", False),
+    ):
+        engine = _yiyun_damage_engine(weapon=weapon, hand=black_hand)
+        drivers = [
+            _Driver(option="yiyun:damage_one", seat=1, activate=activate),
+            _Driver(),
+            _Driver(),
+            _Driver(),
+        ][: len(engine.state.players)]
+        _damage(engine, source=0, card=slash)
+        _run_frame(engine, drivers)
+
+        offered = [query.skill_id for query in drivers[0].activations]
+        assert offered.count(skill_id) == 1, (
+            f"{skill_id} 只对外层那一发【杀】的伤害问一次；实得 {offered}"
+        )
+        assert [event.amount for event in engine.damage_events] == [1, 1], (
+            "外层【杀】1 点 + 义云丁 1 点（数值一个字不动）"
+        )
+        if skill_id == "equip.qilin_bow":
+            mounts = [
+                card_id
+                for card_id in engine.state.player(1).equip
+                if engine.state.card(card_id).slot
+                in (SlotKind.HORSE_OFFENSE, SlotKind.HORSE_DEFENSE)
+            ]
+            assert len(mounts) == 1, (
+                f"麒麟弓只拆一张坐骑、另一张还在（插入伤害若也算【杀】伤害会拆第二张）；"
+                f"实得 {mounts}"
+            )
+
+
+SANYAO = "hero.masu.sanyao"
+
+
+class _SanyaoDriver:
+    """座位 0（马谡）的应答：提交【散谣】的复合动作（选一张牌 + 选一名角色）。"""
+
+    def __init__(self, *, card: int, seat: int) -> None:
+        self.card = card
+        self.seat = seat
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE":
+            if SANYAO not in (getattr(query, "preactivations", ()) or ()):
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            return ActivateSkill(
+                skill_id=SANYAO,
+                picks=(self.card,),
+                choices=(f"seat:{self.seat}",),
+                answers_seq=query.seq,
+            )
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def test_an_active_skills_damage_keeps_its_amount_after_the_channel_cleanup() -> None:
+    """票 03 / 用户 R3：``active.py::_push_damage`` 只清渠道字段，**数值 / 属性一个字不动**。
+
+    取【散谣】（`active.py` 的 ``_push_damage`` 消费者；现有实测读数 = 目标掉 1 点、无属性，
+    见 ``tests/test_hero_yijiang_2011.py::test_sanyao_discards_a_card_and_deals_one_damage``）。
+    这里钉的是**伤害事件**本身（来源 / 目标 / 点数 / 属性），不只是体力差——清渠道牌要是
+    顺手改了 ``amount`` / ``nature``，任何只比较体力的断言都发现不了。
+    """
+    peach = _cards("peach")[0]
+    engine = _engine(
+        seats=[
+            SeatSpec(hero="masu", hp=3, hp_max=3, hand=(peach,)),
+            SeatSpec(hp=4, hp_max=4),
+            SeatSpec(hp=2, hp_max=4),
+            SeatSpec(hp=2, hp_max=4),
+        ],
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    driver = _SanyaoDriver(card=peach, seat=1)
+    run_queries(
+        engine,
+        [driver, _Driver(), _Driver(), _Driver()][: len(engine.state.players)],
+        lambda e: e.state.player(1).hp < 4,
+    )
+
+    assert [
+        (event.source, event.target, event.amount, event.nature)
+        for event in engine.damage_events
+    ] == [(0, 1, 1, DamageNature.NORMAL)], "【散谣】的伤害：1 点、无属性、来源 = 技能持有者"
+    assert engine.state.player(1).hp == 3, "目标掉 1 点"
+    assert peach in engine.state.discard, "弃置的成本照旧进弃牌堆"
 
 
 # ---------------------------------------------------------------------------

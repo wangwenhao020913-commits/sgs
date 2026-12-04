@@ -102,6 +102,8 @@ __all__ = [
     "JIEYING_EFFECT",
     "JIEYING_MARK",
     "LEI_SKILL_DEFS",
+    "QIANJIE",
+    "QIANJIE_REQUIREMENT",
     "SHEN_GANNING",
     "ZHANGXIU",
     "ZHENGKU",
@@ -1184,3 +1186,77 @@ LEI_SKILL_DEFS = (*LEI_SKILL_DEFS, _JIEYING, _JIEYING_MARK_EFFECT)
 【魄袭】（神甘宁）住 `active.py` 的 A 族；`hero.shen_ganning.jieying_mark` 是**标记自身
 效果的定义**（`carrier = MARKER`），不是武将技能，但它同样在 `CATALOG` 里。
 """
+
+
+# ---------------------------------------------------------------------------
+# 陆抗移动版【谦节】（bug-batch-2026q5 票 08；用户 2026-12-05 签 R8）
+#
+# 规则原文（素材盘 `神话再临-雷包/陆抗√/技能.txt`，逐字）：
+#
+#     锁定技，当你横置时，防止之；你不能成为延时锦囊牌和其他角色拼点的目标。
+#
+# 三个落点各自对上一个**写前 / 资格**挂点（票 00 的加法，空链恒原样）：
+#
+# ① ``CHAIN_PREVENT``：横置写入前否决。状态、``chained_change`` delta、``STATE_CHAINED``
+#    事件一律不产生；技能 id 写进 ``ctx.flags``，由 :meth:`Engine.set_chained` 发那一次
+#    墨字 + 语音（用户 2026-12-05：取消横置时要有演出）。
+# ② ``TARGET_POOL``：延时锦囊（``behavior_for(...).is_delayed``）的目标池剔掉持有者。
+# ③ ``PINDIAN_TARGET``：别人发起的拼点不能选持有者。
+#
+# ②③ 照【帷幕】的姿态**不播报**（用户 2026-12-05：「像帷幕一样，不用加墨字和语音」）。
+# ---------------------------------------------------------------------------
+
+QIANJIE = hero_skill_id("lukang_mobile", "qianjie")
+"""陆抗移动版【谦节】的全限定技能 id。"""
+
+QIANJIE_REQUIREMENT = (
+    "锁定技，当你横置时，防止之；你不能成为延时锦囊牌和其他角色拼点的目标"
+)
+
+
+def _qianjie_chain_prevent(state: GameState, ctx: Any, current: Any) -> Any:
+    """``CHAIN_PREVENT``：**自己**被横置时否决这一次写入（锁定技 ⇒ 不问）。"""
+    if current or ctx.subject != ctx.owner:
+        return current
+    ctx.flags["chain_prevent"] = QIANJIE
+    return True
+
+
+def _qianjie_delayed_pool(state: GameState, ctx: Any, current: Any) -> Any:
+    """``TARGET_POOL``：**延时锦囊**（乐不思蜀 / 兵粮寸断 / 闪电）的目标池剔掉持有者。
+
+    与【帷幕】同一姿态：不是"某张牌"的目标池（``ctx.card is None``）、或持有者本来就不在
+    池里 ⇒ 原样返回；判据只认 ``behavior_for(...).is_delayed``（数据事实：落点 = 判定区），
+    不认牌名，故非延时锦囊与【杀】都不受影响。
+    """
+    if ctx.card is None or ctx.owner not in current:
+        return current
+    if not behavior_for(ctx.card).is_delayed:
+        return current
+    return tuple(seat for seat in current if seat != ctx.owner)
+
+
+def _qianjie_pindian_target(state: GameState, ctx: Any, current: Any) -> Any:
+    """``PINDIAN_TARGET``：**其他角色**发起的拼点不能把持有者当目标。"""
+    if not current or ctx.target != ctx.owner or ctx.subject == ctx.owner:
+        return current
+    return False
+
+
+_QIANJIE = SkillDef(
+    skill_id=QIANJIE,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    modifiers=(
+        Modifier(ModifierPoint.CHAIN_PREVENT, _qianjie_chain_prevent),
+        Modifier(ModifierPoint.TARGET_POOL, _qianjie_delayed_pool),
+        Modifier(ModifierPoint.PINDIAN_TARGET, _qianjie_pindian_target),
+    ),
+    requirement=QIANJIE_REQUIREMENT,
+)
+"""陆抗移动版【谦节】的完整声明（锁定技；三个挂点、无流水线、无询问）。"""
+
+LEI_SKILL_DEFS = (*LEI_SKILL_DEFS, _QIANJIE)
+"""雷包已落地的武将技能（逐票追加）：镇骨 / 从谏 / 罪论 / 父荫 / 劫营 / 谦节
++ 「营」的标记效果。"""

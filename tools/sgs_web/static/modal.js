@@ -106,12 +106,20 @@ function activationFaceSurface(pending) {
  *  【攻心】的"然后你可以展示其中一张♥️牌"里的「可以」就是放弃出口（技能描述里带
  *  「可以」的效果一定含放弃）。今天只有攻心有这种候选（五谷 / 遗计 / 火攻的亮牌步
  *  都不带 `Pass`），故其余技能的行为不变；③**按花色取牌**（涉猎）：提交 / 放弃 / 超时
- *  同义，右端「放弃」送出当前选择（见 `answer.js:submitRightAction` 的特判）。
+ *  同义，右端「放弃」送出当前选择（见 `answer.js:submitRightAction` 的特判）；
+ *  ④**选择型弹窗的候选里真有 `Pass`**（bug-batch-2026q5 票 05）：与②同一条口径——
+ *  界刘备【仁德】「视为使用一张基本牌」在军争档是 5 项、会翻成这一档弹窗，而引擎发的是
+ *  `optional=True`：界面不能既吞掉放弃、又在标题上写"这一步不能放弃"（用户报的就是这条
+ *  冲突）。今天只有它是"≥4 项 + Pass"，其余选择型弹窗不带 `Pass`，行为不变。
  */
 function dialogDisablesPass(kind, pending = null) {
   // A1：洛神连续判定的亮牌确认是**可选**询问——「放弃」= Pass = 停止；不能被
   // "亮牌弹窗一律没有放弃"的旧规则吞掉。
   if (kind === DIALOG_KINDS.reveal && pending && isJudgmentRevealOption(pending)) {
+    return false;
+  }
+  // 票 05：选择型弹窗带 `Pass` ⇒ 允许放弃（与下面亮牌步那条同一口径）。
+  if (kind === DIALOG_KINDS.choice && pending && hasPassAction(pending)) {
     return false;
   }
   // 票 01：亮牌步带 `Pass` ⇒ 允许放弃（与"技能描述里的『可以』必含放弃"同一条口径）。
