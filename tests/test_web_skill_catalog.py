@@ -65,9 +65,9 @@ def test_the_catalog_is_the_242_implemented_hero_skills_plus_the_npc_skills() ->
 
     # shiji-yan-shenjiangwei 票 01：神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 238 → **242**，
     # 目录 242 → **246**。上一轮只跑了 content / engine 档，web 档的这两条没跑到。
-    assert len(hero_ids) == 242, f"武将牌上已实现的技能应为 242 条：{len(hero_ids)}"
+    assert len(hero_ids) == 246, f"武将牌上已实现的技能应为 242 条：{len(hero_ids)}"
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 246, f"技能目录应为 246 条（242 + 4）：{len(rows)}"
+    assert len(rows) == 250, f"技能目录应为 246 条（242 + 4）：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -187,7 +187,7 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
 
     assert status == 200
     assert body["skills"] == skill_catalog(), "这几行的形状一个字节都不动"
-    assert len(body["skills"]) == 246
+    assert len(body["skills"]) == 250
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"

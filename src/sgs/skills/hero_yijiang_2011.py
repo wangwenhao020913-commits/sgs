@@ -772,7 +772,7 @@ MASU_ZHIMAN = hero_skill_id(MASU, "zhiman")
 _ZHIMAN_REQUIREMENT = "当你对其他角色造成伤害时，你可以防止此伤害，然后获得其场上的一张牌。"
 """【制蛮】的牌面逐字（``requirement`` 槽位）。"""
 
-_ZHIMAN_ASK = "zhiman:card"
+_ASK_ZHIMAN_CARD = "zhiman:card"
 """手写询问位置：从伤害目标的装备区 / 判定区选一张牌的那次 ``ask_selection``。"""
 
 _ZHIMAN_ASKED = "zhiman_asked"
@@ -811,23 +811,33 @@ def _zhiman(host: Any, frame: Any) -> Control:
             frame.data[_ZHIMAN_ASKED] = True
             frame.data[_ZHIMAN_PICK] = ()
         else:
-            picked = host.ask_selection(
+            picked_ids = host.ask_selection(
                 frame,
-                owner=_ZHIMAN_ASK,
-                key=_ZHIMAN_ASK,
+                owner=_ASK_ZHIMAN_CARD,
+                key=_ASK_ZHIMAN_CARD,
                 actor=owner,
                 timing=Timing.DAMAGE_DEAL,
+                # ``seats`` 是"这一面铺的是**谁**的区"（qunying 票 03a 的公开区直选契约）：
+                # 前端 ``candidates.js:isPublicZonePick`` 读 ``pending.spec.seats`` 非空且槽位
+                # 全在装备 / 判定区 ⇒ 走**牌桌直选**（不铺左下角选择面）。漏了它，界面会落回
+                # 提示区的选择面（用户 2026-12-04 实机报障）。
                 spec=SelectionSpec(
-                    zones=(Zone.EQUIP, Zone.JUDGE), total=(1, 1), optional=False
+                    zones=(Zone.EQUIP, Zone.JUDGE),
+                    total=(1, 1),
+                    optional=False,
+                    seats=(target,),
                 ),
                 build_face=lambda: host.selection_face(
                     target, (Zone.EQUIP, Zone.JUDGE)
                 ),
             )
-            if host.suspended(picked):
+            if host.suspended(picked_ids):
                 return "stay"
+            if host.cancelled(picked_ids):
+                # 应答者在窗口外已阵亡（dead-actor-in-flight 票 01）：停本段，不派生「获得牌」。
+                return None
             frame.data[_ZHIMAN_ASKED] = True
-            frame.data[_ZHIMAN_PICK] = tuple(int(card_id) for card_id in picked)
+            frame.data[_ZHIMAN_PICK] = tuple(int(card_id) for card_id in picked_ids)
     if frame.data.get(_ZHIMAN_MOVED):
         return None
     picked = tuple(int(card_id) for card_id in frame.data.get(_ZHIMAN_PICK, ()))

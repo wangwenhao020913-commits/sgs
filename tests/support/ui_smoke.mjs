@@ -33943,8 +33943,8 @@ edSkillSearch("武圣");
 const edWusheng = edSkillResults();
 check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
   edCatalogGets.length === 1
-  // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 新增始计勇 / 谋攻知后 246）。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 246
+  // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250）。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 250
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -34160,8 +34160,8 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
   (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
 /* 名数 = `/api/hero-catalog` 的条目数（启用武将 + 未启用的），加武将 ⇒ 跟一次：
  * huangfusong 票 01 / zhujun 票 01 各 +1。这一格不在 `pool_census` 的站点表里。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（128 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 128
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（130 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 130
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -37131,12 +37131,12 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
  * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）、
  * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）——这一格**不在** `pool_census` 的
  * 站点表里，靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 242 格技能 + 6 格遗物、★ 在 active 槽",
+check("VT-01 入口 → 一条 GET /api/script-values → 246 格技能 + 6 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 242
+  && (svFirstPayload.rows || []).length === 246
   && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 242 && svRelicCells().length === 6
+  && svCells().length === 246 && svRelicCells().length === 6
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -37292,8 +37292,8 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 242 格技能全部回来（筛选态不落盘）",
-  svCells().length === 242
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 246 格技能全部回来（筛选态不落盘）",
+  svCells().length === 246
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -37342,7 +37342,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 242
+  && Object.keys(svPostedSkills).length === 246
   && Object.keys(svPostedTable.table.relics || {}).length === 6
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"
@@ -37353,7 +37353,7 @@ const svSaveOkay = svSavePosts.length === 1
   && svPayload().active === 2 && sv().slot === 2
   && String(svSlot(2).textContent).includes("★")
   && !String(svSlot(0).textContent).includes("★");
-check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 242 + 6 的全量表）；文件只落差异；★ 移到 2",
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 246 + 6 的全量表）；文件只落差异；★ 移到 2",
   svSaveOkay,
   `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
     + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`

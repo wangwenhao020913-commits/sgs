@@ -1426,6 +1426,15 @@ def test_zhiman_prevents_the_damage_and_gains_a_field_card() -> None:
     )
     assert driver.activations == 1, "制蛮被问了一次并发动"
     assert len(driver.selections) == 1
+    # 用户 2026-12-04 实机报障：选牌面要**在场上直接点选**（公开区直选），不是提示区的选项。
+    # 前端 ``isPublicZonePick`` 的判据 = ``spec.seats`` 非空 ∧ 槽位全在装备 / 判定区。
+    query = driver.selections[0]
+    assert tuple(query.spec.seats or ()) == (1,), "spec.seats 必须声明面铺的是目标的区"
+    assert query.slots
+    assert all(
+        int(slot.ref.seat) == 1 and slot.ref.zone in (Zone.EQUIP, Zone.JUDGE)
+        for slot in query.slots
+    ), "槽位全是目标（座位 1）的装备 / 判定区"
     assert engine.state.player(1).hp == 4, "伤害被防止：目标不掉血"
     assert horse in engine.state.player(0).hand, "获得目标场上的一张牌"
     assert not engine.state.player(1).equip, "牌从目标装备区离开"
