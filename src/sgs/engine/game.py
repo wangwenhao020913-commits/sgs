@@ -4850,12 +4850,26 @@ class Engine:
 
         规则第十二章 L1309–L1380：双方各一张**手牌**、平点双方都没赢、不是使用 / 打出、
         属于失去牌、不吃【无懈】、不是判定。``title`` = 弹窗标题（发动拼点的技能名）。
+
+        目标在压帧前过一遍 ``PINDIAN_TARGET`` 链（bug-batch-2026q5 票 00 / 陆抗【谦节】
+        「你不能成为其他角色拼点的目标」）：``current`` 从 ``True`` 起、回调返回假 ⇒
+        该座位被剔出本次拼点。空链恒真，故既有四个拼点调用点的行为与录像逐字节不变。
         """
+        targets = tuple(
+            int(seat)
+            for seat in targets
+            if apply_modifiers(
+                ModifierPoint.PINDIAN_TARGET,
+                self.state,
+                ModifierContext(subject=int(initiator), target=int(seat)),
+                True,
+            )
+        )
         self.push_frame(
             FrameKind.RANK_COMPARE,
             {
                 "initiator": int(initiator),
-                "targets": tuple(int(seat) for seat in targets),
+                "targets": targets,
                 "skill_id": skill_id,
                 "title": title,
                 "activation_parent": frame.frame_id,
@@ -6205,6 +6219,18 @@ class Engine:
             return False
         if player.chained == chained:
             return False
+        if chained:
+            # 写前否决（bug-batch-2026q5 票 00 / 陆抗【谦节】「当你横置时，防止之」）：
+            # 状态、delta、STATE_CHAINED 事件一律不产生——事后写回 False 会多一条
+            # chained_change，铁索演出也会闪一次，故否决必须做在写之前。
+            guard = ModifierContext(subject=seat)
+            if apply_modifiers(
+                ModifierPoint.CHAIN_PREVENT, self.state, guard, False
+            ):
+                prevented_by = guard.flags.get("chain_prevent")
+                if isinstance(prevented_by, str) and prevented_by:
+                    self.announce_skill(seat, prevented_by)
+                return False
         player.chained = chained
         change = ChainedChangeDelta(seat=seat, chained=chained)
         self.emit_delta(

@@ -266,6 +266,21 @@ class ModifierPoint(str, Enum):
     ``chain=False`` 的源头帧上派发，故传导侧的合同一字不变；**两档的加数可交换**，
     既有技能（只读最终值）的总和因此逐字节不变——这一拆只为让
     :func:`damage_base_amount` 能单独取"基数"。
+
+    **两个"写前否决"挂点**（bug-batch-2026q5 票 00；首个载体 = 陆抗【谦节】）：
+
+    - ``CHAIN_PREVENT``：**横置写入前**问一次"这一次该不该被防止"。``current`` 从
+      ``False`` 起，回调返回 ``True`` ⇒ 状态**不写**、``chained_change`` delta **不落**、
+      ``STATE_CHAINED`` 事件**不发**。之所以必须做在写前：
+      :meth:`sgs.engine.game.Engine.set_chained` 是先写状态、先落 delta、再排队派发，
+      事后钩子再写回 ``False`` 会多出一条 ``chained_change``，判定区 / 铁索演出也会闪一次。
+      回调把技能 id 写进 ``ctx.flags["chain_prevent"]``，由写入口负责那一次公告
+      （墨字 + 语音）。
+    - ``PINDIAN_TARGET``：**拼点**的逐座位资格。``current`` 从 ``True`` 起，回调返回假 ⇒
+      该座位不是这次拼点的合法目标。派发点在
+      :meth:`sgs.engine.game.Engine.rank_compare`（拼点入口唯一），按目标逐个问，故
+      "你不能成为其他角色拼点的目标"不需要改四个调用点。空链恒 ``True``，既有拼点技能的
+      候选与录像逐字节不变。
     """
 
     COUNT_LIMIT = "COUNT_LIMIT"
@@ -287,6 +302,8 @@ class ModifierPoint(str, Enum):
     DAMAGE_DEAL_AMOUNT = "DAMAGE_DEAL_AMOUNT"
     DAMAGE_TAKE_AMOUNT = "DAMAGE_TAKE_AMOUNT"
     DAMAGE_CAP = "DAMAGE_CAP"
+    CHAIN_PREVENT = "CHAIN_PREVENT"
+    PINDIAN_TARGET = "PINDIAN_TARGET"
 
 
 class ModifierRole(str, Enum):

@@ -212,6 +212,8 @@
 | `DAMAGE_TAKE_AMOUNT` | 受到伤害量（藤甲） |
 | `DAMAGE_CAP` | 伤害上限（白银狮子一类） |
 | `FORBIDDEN` | 这张牌不能按**原用途**使用 / 打出（神关羽移动版【武神】①的红桃手牌；`05`，`check_forbidden` 走链） |
+| `CHAIN_PREVENT` | **横置写入前否决**（bug-batch-2026q5 票 00；首个载体 = 陆抗移动版【谦节】「当你横置时，防止之」）：`current` 从 `False` 起，回调返回 `True` ⇒ 状态不写、`chained_change` delta 不落、`STATE_CHAINED` 事件不发；回调把技能 id 写进 `ctx.flags["chain_prevent"]`，由 `Engine.set_chained` 转成那一次公告（墨字 + 语音）。**必须做在写前**：`set_chained` 是先写状态、先落 delta、再排队派发，事后写回 `False` 会多一条 `chained_change` 且铁索演出会闪一次。空链恒 `False` ⇒ 既有局面逐字节不变 |
+| `PINDIAN_TARGET` | **拼点的逐座位资格**（bug-batch-2026q5 票 00；首个载体 = 陆抗移动版【谦节】「你不能成为其他角色拼点的目标」）：`current` 从 `True` 起，回调返回假 ⇒ 该座位不是这次拼点的合法目标；`ctx.subject` = 发起者、`ctx.target` = 该座位。派发点 = `Engine.rank_compare`（拼点入口唯一），在压 `RANK_COMPARE` 帧**之前**逐座位问，故四个调用点自动覆盖，不需要各写一份过滤。空链恒 `True` ⇒ 既有拼点技能与录像逐字节不变 |
 
 **不走挂点的座位级加式**：手牌上限 / 攻击范围的**加式**落座位字段，不进上表——
 `HAND_LIMIT_REPLACE` 只管**查询期修正链**（替换式与持续加式），一次性 / 永久加式不挂修饰点。
