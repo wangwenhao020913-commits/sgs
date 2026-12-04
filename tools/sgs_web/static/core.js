@@ -586,6 +586,14 @@ function fillPortraitBox(box, name, boxClass) {
    缺图（索引里没有 / 没有索引）⇒ `data-empty="1"`，块面回纸色 + 姓氏单字水印；不发请求。
 */
 
+/** 座位块要的立绘宽度（用户 2026-12-04 第四轮："立绘改用缩略图"）。
+ *
+ * 块面 ~100×140 CSS px、画布按 1.25 倍算 ⇒ 实测需求 ~125 宽；240 留足余量，仍比原图
+ * （530×750）小一个数量级。服务端 `GET /art/...?w=240` 先找
+ * `state/thumbs/w240-*.jpg`（`tools/build-portrait-thumbs.py` 生成，**gitignored**），
+ * **找不到就回落原图** ⇒ 没跑过那个工具的机器行为与以前逐字节一致。 */
+const HERO_PORTRAIT_WIDTH = 240;
+
 const HERO_CROP_DEFAULT = Object.freeze({ zoom: 1.6, x: 50, y: 8 });
 const HERO_CROP_KEY = "sgs.heroCrops.v1";
 const HERO_CROP_ENDPOINT = "/api/hero-crops";
@@ -760,7 +768,13 @@ function applyHeroPortrait(box, name) {
   }
   const crop = heroCropFor(name);
   if (box.removeAttribute) box.removeAttribute("data-empty");
-  heroPortraitStyleSet(box, "background-image", `url("/art/${encodeURI(String(path))}")`);
+  // 缩略图（`?w=240`）：座位块只有 ~100×140，原图 530×750 的解码与位图常驻都是浪费。
+  // 服务端找不到缩略图时回落原图，故这条 URL 在任何机器上都能用。
+  heroPortraitStyleSet(
+    box,
+    "background-image",
+    `url("/art/${encodeURI(String(path))}?w=${HERO_PORTRAIT_WIDTH}")`,
+  );
   heroPortraitStyleSet(box, "--crop-zoom", String(crop.zoom));
   heroPortraitStyleSet(box, "--crop-x", `${crop.x}%`);
   heroPortraitStyleSet(box, "--crop-y", `${crop.y}%`);

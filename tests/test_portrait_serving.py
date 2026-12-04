@@ -223,8 +223,13 @@ def _handler_socket(raw: bytes):
     return _Socket(raw)
 
 
-def _raw_get(path: str, runs_dir: Path) -> tuple[int, dict[str, str], bytes]:
-    """把一条 ``GET`` 交给真的 ``_Handler``，返回 ``(状态码, 小写头, 响应体)``。"""
+def _raw_get(
+    path: str, runs_dir: Path, *, state_dir: Path | None = None
+) -> tuple[int, dict[str, str], bytes]:
+    """把一条 ``GET`` 交给真的 ``_Handler``，返回 ``(状态码, 小写头, 响应体)``。
+
+    ``state_dir`` 只给缩略图用例用（`?w=` 先找 `state/thumbs/`，找不到回落原图）。
+    """
     from sgs_web.serve import GameRegistry, _Handler
 
     raw = f"GET {path} HTTP/1.1\r\nHost: test\r\n\r\n".encode("ascii")
@@ -232,7 +237,7 @@ def _raw_get(path: str, runs_dir: Path) -> tuple[int, dict[str, str], bytes]:
     handler_cls = type(
         "_BoundHandler",
         (_Handler,),
-        {"registry": GameRegistry(runs_dir=runs_dir), "quiet": True},
+        {"registry": GameRegistry(runs_dir=runs_dir, state_dir=state_dir), "quiet": True},
     )
     handler_cls(fake, ("127.0.0.1", 0), None)
     head, _, body = fake._writer.getvalue().partition(b"\r\n\r\n")
@@ -285,6 +290,38 @@ def test_art_mime_follows_the_magic_bytes_not_the_extension(
     assert status == 200
     assert headers["content-type"] == "image/png"
     assert body == PNG_BYTES
+
+
+def test_a_w_thumb_request_serves_the_thumbnail_and_falls_back_to_the_original(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """**用户 2026-12-04 第四轮**："立绘改用缩略图"。
+
+    `?w=240` ⇒ 先找 `state/thumbs/w240-<压平的文件名>`；**没有就回落原图**——没跑过
+    `tools/build-portrait-thumbs.py` 的机器行为与以前逐字节一致（这一步是纯优化、可跳过）。
+    """
+    from sgs_web.portraits import thumb_filename
+
+    root = tmp_path / "portraits"
+    directory = _portrait_dir(root)
+    (directory / "关羽.jpg").write_bytes(JPEG_BYTES)
+    monkeypatch.setenv("SGS_ART_DIR", str(root))
+    state_dir = tmp_path / "state"
+    path = _art_path("关羽", "关羽", "关羽.jpg") + "?w=240"
+
+    # 没跑过工具：回落原图，状态码与字节都与不带 `?w=` 时一致。
+    status, headers, body = _raw_get(path, tmp_path / "runs", state_dir=state_dir)
+    assert status == 200, status
+    assert body == JPEG_BYTES, "找不到缩略图时必须回落原图"
+
+    # 跑过工具：发缩略图（这里塞一张 PNG 进去，MIME 仍按魔数判）。
+    thumbs = state_dir / "thumbs"
+    thumbs.mkdir(parents=True)
+    (thumbs / thumb_filename("关羽/关羽/关羽.jpg", 240)).write_bytes(PNG_BYTES)
+    status, headers, body = _raw_get(path, tmp_path / "runs", state_dir=state_dir)
+    assert status == 200, status
+    assert body == PNG_BYTES, "有缩略图时必须发缩略图"
+    assert headers["content-type"] == "image/png", headers
 
 
 def test_art_serves_image_bytes_only(tmp_path: Path, monkeypatch) -> None:
