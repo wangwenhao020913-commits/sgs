@@ -78,6 +78,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "card": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,
     },
+    # xiuli-qiankun-1 票 02：孙茹【影箭】——唯一的一步是"这张虚拟【杀】打谁"，座位事实
+    # 本来就在牌桌上公开（与【突袭】/【散谣】的座位步同一条口径）。
+    "hero.sunru.yingjian": {"seat": StepVisibility.PUBLIC},
     "hero.chenqun.dingpin": {
         "card": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,

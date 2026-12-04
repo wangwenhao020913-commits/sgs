@@ -187,6 +187,10 @@ JIE_YIJIANG_2014_MOBILE_HEROES = load_heroes("jie_yijiang_2014_mobile")
 移动版三者叠加 ⇒ 版本字段 ``jie-yijiang-2014-mobile``、显示名加「移动版」后缀
 （界陈群移动版 / 定品）。"""
 
+XIULI_HEROES = load_heroes("xiuli")
+"""**袖里乾坤-武将组1**那一份（xiuli-qiankun-1 票 01 起）：独立系列包，版本字段
+``xiuli``、显示名**不加**版本后缀（凌操；孙茹 / 留赞按票 02 / 03 追加）。"""
+
 # 25 名启用武将（票 12 §落地表的 16 行 + M6 票 01 的魏三名 + 票 02 的魏/蜀三名 +
 # 票 03 的吴三名 —— P0 收口：整张标准表全开）。
 ENABLED = (
@@ -276,6 +280,10 @@ YIJIANG_2011_MOBILE_ENABLED = tuple(
 JIE_YIJIANG_2011_MOBILE_ENABLED = tuple(
     hero.id for hero in JIE_YIJIANG_2011_MOBILE_HEROES.heroes if hero.enabled
 )
+
+XIULI_ENABLED = tuple(hero.id for hero in XIULI_HEROES.heroes if hero.enabled)
+"""**袖里乾坤-武将组1**那一份（xiuli-qiankun-1 票 01 新建）：版本字段 ``xiuli``、
+显示名不加后缀（凌操）。"""
 
 MOU_GONG_TONG_ENABLED = tuple(
     hero.id for hero in MOU_GONG_TONG_HEROES.heroes if hero.enabled
@@ -396,9 +404,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # zhujun 票 01 / 02：朱儁三技（武将技 228 → 231）+ 整肃的两条**标记自身效果**
     # （`carrier = MARKER`，不在武将那半）⇒ 264 → 269；装备 22 不变。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
-    assert len(CATALOG) == 284
+    # xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操【独进】⇒ 284 → 285（武将技 246 → 247）；
+    # 装备 22 不变。
+    assert len(CATALOG) == 288
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 246
+    assert len(heroes) == 250
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -435,6 +445,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             SHIJI_YONG_HEROES,
             MOU_GONG_ZHI_HEROES,
             YIJIANG_2011_HEROES,
+            XIULI_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -461,7 +472,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-tong 票 01：谋刘赪两条 ⇒ 219 → 221。
     # zhujun 票 01：朱儁三技（佯解 / 拒降 / 厚俸）⇒ 228 → 231。
     # 背水批·票 02：谋田豫【震袭】⇒ 231 → 232；票 03：同将补【扬师】⇒ 232 → 233。
-    assert len(expected) == 246
+    # xiuli-qiankun-1 票 01：凌操【独进】⇒ 246 → 247；票 02：孙茹【影箭】/【释衅】⇒ 247 → 249。
+    assert len(expected) == 250
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -495,6 +507,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(YIJIANG_2011_ENABLED)
         | set(YIJIANG_2011_MOBILE_ENABLED)
         | set(JIE_YIJIANG_2011_MOBILE_ENABLED)
+        | set(XIULI_ENABLED)
     )
     for definition in CATALOG.values():
         if definition.carrier.value != "HERO":
@@ -1448,6 +1461,13 @@ SKILL_FILES: dict[str, str] = {
     # qunying 票 05：群英包·「锋势」祢衡【舌剑】【狂才】（同一份族级单测文件）。
     "hero.qunying_niheng.shejian": "test_hero_qunying.py",
     "hero.qunying_niheng.kuangcai": "test_hero_qunying.py",
+    # xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操【独进】（新包 → 新测试文件）。
+    "hero.lingcao.dujin": "test_hero_xiuli.py",
+    # 票 03：留赞【奋音】（同一份族级单测文件）。
+    "hero.liuzan.fenyin": "test_hero_xiuli.py",
+    # xiuli-qiankun-1 票 02：孙茹两条（同一份族级单测文件）。
+    "hero.sunru.yingjian": "test_hero_xiuli.py",
+    "hero.sunru.shixin": "test_hero_xiuli.py",
 }
 """启用技能 → **点名它的族级单测文件**（票 14 §1 的机械覆盖表；M6 票 01 加 3 条、
 票 02 加 5 条、票 03 加 3 条、票 04 加 4 条界将技能、票 05 加界张飞 2 条、票 06 加界徐庶 /
@@ -1475,6 +1495,7 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             SHIJI_YAN_HEROES,
             SHIJI_YONG_HEROES,
             MOU_GONG_ZHI_HEROES,
+            XIULI_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -2171,6 +2192,8 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         "hero.jie_xusheng_mobile.pojun_return",
     ):
         return _pojun_probe_state()
+    if skill_id == "hero.liuzan.fenyin":
+        return _fenyin_probe_state()
     if skill_id == "hero.huangfusong.zhengjun":
         # 整军**只剩**出牌阶段开始的那条条件钩子（结算段已挪到标记自身效果）⇒ 只要"轮到我"。
         state = _probe_state()
@@ -2336,6 +2359,24 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             processing=(_PROBE_PROCESSING_SLASH,),
         )
     return _probe_state()
+
+
+def _fenyin_probe_state() -> GameState:
+    """【奋音】的正面对照局面（xiuli-qiankun-1 票 03）。
+
+    三件事缺一不可：**ME 是留赞**（否则实例不在 ⇒ 记录恒空）、**轮到我**（``turn_seat == ME``，
+    两条簿记钩子与判定钩子都自校"自己的回合"）、**记录已有一笔红色**（判定钩子要"上一张"）。
+    """
+    from sgs.skills.hero_xiuli import _FENYIN_RED, _write_fenyin_code
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec(hero="liuzan", hp=4), SeatSpec()],
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    _write_fenyin_code(state, ME, _FENYIN_RED)
+    return state
 
 
 def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
@@ -2899,6 +2940,36 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # 自己（探针局面没有"已防止"标签）。
         "hero.masu.zhiman": (
             _HookFrame(source=ME, target=0),
+        ),
+        # xiuli-qiankun-1 票 01：凌操【独进】= 阶段体钩子，条件读"这一步的回合角色是我"
+        # （阶段体帧的 ``source`` = 当前回合角色）；默认探针局面 ``turn_seat`` 为空 ⇒ 另给
+        # 一份"轮到我"的局面（与【好施】同一个姿态）。
+        "hero.lingcao.dujin": (
+            _HookFrame(source=ME),
+        ),
+        # xiuli-qiankun-1 票 02：孙茹【影箭】= 阶段体钩子（"这一步的回合角色是我" ∧ 目标池非空）；
+        # 【释衅】= 打在我身上的火焰伤害（帧的 ``target`` / ``nature``）。
+        "hero.sunru.yingjian": (
+            _HookFrame(source=ME),
+        ),
+        "hero.sunru.shixin": (
+            _HookFrame(target=ME, nature=DamageNature.FIRE),
+        ),
+        # xiuli-qiankun-1 票 03：留赞【奋音】的三条带条件钩子——"我的回合开始"（清记录）/
+        # "我的回合内我使用牌"（记颜色）/ "颜色不同"（是否发动；探针局面先落一笔红色记录）。
+        "hero.liuzan.fenyin": (
+            _HookFrame(source=ME),
+            _HookFrame(source=ME),
+            _HookFrame(
+                source=ME,
+                card=_probe_state().card(
+                    next(
+                        index
+                        for index, card in enumerate(PACK.deck.cards)
+                        if card.suit is not None and card.suit.value in ("spade", "club")
+                    )
+                ),
+            ),
         ),
         # yijiang-2011-xusheng-chunhua 票 01：徐盛移动版【破军】的钩子自校"这次【杀】是我用的"
         # （``source == 持有者``）+ 出牌阶段归属；归还段自校"待还的区在我身上"（``owner`` 读
@@ -3889,6 +3960,16 @@ SKILL_SHAPE: dict[str, str] = {
     # （与【镇骨】【从讨】同一条判据：手写段机、无流水线）。
     "hero.mou_liucheng.lveying": "多轮技能",
     "hero.mou_liucheng.yingwu": "多轮技能",
+    # xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操【独进】= 一条 `PHASE_DRAW` 钩子 +
+    # 零步流水线（效果只改基础摸牌数，不选牌 / 不选人）⇒ 「零步技能」格。
+    "hero.lingcao.dujin": "零步技能",
+    # 票 03：留赞【奋音】= `USE_ON_USE` 钩子 + 零步流水线（两条簿记钩子不撑面）⇒ 同格。
+    "hero.liuzan.fenyin": "零步技能",
+    # xiuli-qiankun-1 票 02：孙茹【影箭】= `PHASE_PREPARE` 钩子 + **一步座位**流水线 ⇒
+    # 「触发技能」格；【释衅】= 锁定技 + 一条 `DAMAGE_TAKE` 强制钩子、**没有流水线** ⇒
+    # 「锁定技」格（与【驭雳】② 同一条判据：手写强制段、无流水线）。
+    "hero.sunru.yingjian": "触发技能",
+    "hero.sunru.shixin": "锁定技",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -3951,7 +4032,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # shiji-yong-shenmachao 票 01：神马超【寂灭】（出牌阶段结束时钩子 + 一步座位流水线）
     # ⇒ 45 → 46。
     # 背水批·票 01：陈武董袭【毅烈】（出牌阶段开始钩子 + 一步选项流水线）⇒ 46 → 47。
-    "触发技能": 47,
+    # xiuli-qiankun-1 票 02：孙茹【影箭】（准备阶段钩子 + 一步座位流水线）⇒ 47 → 48。
+    "触发技能": 48,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -3984,7 +4066,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 55 → 56。
     # 始计篇-严包·神姜维（shiji-yan-shenjiangwei 票 01）：【神霈】/ ☆【回天】两条零步
     # ⇒ 57 → 59；【星魂】带 `deck_arrange` ⇒ 排到「排列技能」格 5 → 6。
-    "零步技能": 59,
+    # xiuli-qiankun-1 票 01：凌操【独进】（`PHASE_DRAW` 钩子 + 零步流水线）⇒ 59 → 60。
+    # 票 03：留赞【奋音】（`USE_ON_USE` 零步流水线 + 两条簿记钩子）⇒ 60 → 61。
+    "零步技能": 61,
     "排列技能": 6,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -4033,7 +4117,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # 同票：【天涛】= 锁定技 + 结束阶段阶段体（零步流水线、不问）⇒ 65 → 66。
     # yijiang-2011-chengong-masu 票 01：陈宫【智迟】（锁定技 + 一条伤害后强制钩子 +
     # EFFECTIVENESS 修饰器，无流水线）⇒ 66 → 67。
-    "锁定技": 67,
+    # xiuli-qiankun-1 票 02：孙茹【释衅】（锁定技 + 一条伤害时强制钩子 + `PREVENTED`，
+    # 无流水线）⇒ 67 → 68。
+    "锁定技": 68,
     "转化技": 20,
     "能力位": 4,
     "候选生成器": 1,
@@ -4255,7 +4341,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # m7-script-mode 票 26：遗物六条（锁定技格）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（全部锁定、无流水线 ⇒ 锁定技格）⇒ 242 → 246。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 284
+    # xiuli-qiankun-1 票 01：凌操【独进】（零步技能）⇒ 284 → 285。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 288
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4516,8 +4603,11 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # yijiang-2011-chengong-masu 票 01：内 +1（陈宫【明策】两步预发动流水线）、
     # 外 +1（陈宫【智迟】锁定技 + 强制钩子、无流水线）⇒ 159 / 119 → 162 / 120
     # （中间两批各 +1 / +1 已记在上面的历史注释里）。
-    assert len(inside) == 163
-    assert len(outside) == 121
+    # xiuli-qiankun-1 票 01：内 +1（凌操【独进】零步流水线）⇒ 163 / 121 → 164 / 121。
+    # 票 02：内 +1（孙茹【影箭】一步座位流水线）、外 +1（【释衅】锁定技 + 强制钩子、无流水线）
+    # ⇒ 164 / 121 → 165 / 122；票 03：内 +1（留赞【奋音】零步流水线）⇒ 165 / 122 → 166 / 122。
+    assert len(inside) == 166
+    assert len(outside) == 122
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

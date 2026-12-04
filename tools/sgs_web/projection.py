@@ -1599,6 +1599,33 @@ def _jianying_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return payload
 
 
+def _fenyin_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """【奋音】的座位标签 = **本回合上一张使用牌的颜色**（xiuli-qiankun-1 票 03；用户点名）。
+
+    四档文案（用户 2026-12-04 逐字）：「奋音：红色 / 黑色 / 无色 / 无（本回合还没使用过牌）」。
+
+    - **读哪一格**：技能实例位段（:func:`sgs.skills.hero_xiuli.fenyin_label`）——它是
+      **唯一真源**，投影只取不判、不另存一份。
+    - **什么时候画**：只在**持有者的本回合**里（``state.turn_seat == seat``）——牌面写的是
+      "本回合"，别的回合里这一格不属于他（引擎侧在**自己的回合开始**清空记录，故这里不在
+      自己回合时连"上一回合的残留"都不画）。
+    - **无色与红黑是三个值**（用户 R3 = 值语义）：``无色`` 单独一档，不与"无"混用。
+    - ``parts`` 只在红 / 黑时出现（要上色），拼接恒等于 ``label``。
+    """
+    from sgs.skills.hero_xiuli import fenyin_record
+
+    if state.turn_seat != seat:
+        return None
+    record = fenyin_record(state, seat)
+    words = {"none": "无", "red": "红色", "black": "黑色", "colorless": "无色"}
+    text = words[record]
+    payload: dict[str, Any] = {"tag": "fenyin", "label": f"奋音：{text}"}
+    tone = {"red": "red", "black": "black"}.get(record)
+    if tone is not None:
+        payload["parts"] = [{"text": "奋音："}, {"text": text, "tone": tone}]
+    return payload
+
+
 def _botu_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """界吕蒙【博图】的座位标签 = **本回合置入弃牌堆的牌出现过的花色**（skill-display 票 05）。
 
@@ -1965,6 +1992,9 @@ BADGE_PROVIDERS: Mapping[
         # 【渐营】两版都挂（spec §5 第 04 行 / Q11）：同一个构造器、同一个座位字段。
         "hero.jushou.jianying": ((BadgeScope.SELF, _jianying_badge),),
         "hero.jie_jushou_mobile.jianying": ((BadgeScope.SELF, _jianying_badge),),
+        # 袖里乾坤-武将组1·留赞【奋音】（xiuli-qiankun-1 票 03）：本回合上一张使用牌的**颜色**，
+        # 四档（红 / 黑 / 无色 / 无）。数据住技能实例位段（用户 R4 = 技能侧记录）。
+        "hero.liuzan.fenyin": ((BadgeScope.SELF, _fenyin_badge),),
         # 【博图】只有界吕蒙一版（spec §5 第 05 行）：读**全场级**的本回合弃牌花色。
         "hero.jie_lvmeng.botu": ((BadgeScope.SELF, _botu_badge),),
         # 【父荫】"本回合未发动 ∧ 有效"（spec §5 第 06 行 / Q7④）：发动位在这里读，

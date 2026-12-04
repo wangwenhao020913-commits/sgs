@@ -238,6 +238,19 @@ ALLOWLIST: dict[Site, Rule] = {
         "C2（票 23）的未知牌期望把档位表的**牌名**折成族价：这一行就是族登记表"
         "（火 / 雷杀与普通杀同价），新加第五条【杀】时它与 _DECK_TABLE 的反查一起红",
     ),
+    # xiuli-qiankun-1 票 02：孙茹【影箭】的产物 = **普通【杀】**（牌面逐字「普通【杀】」，
+    # 纯虚拟牌无属性）⇒ 两处都有意 normal-only（与【明策】/【神速】同一口径）。
+    (
+        "src/sgs/skills/hero_xiuli.py",
+        "yingjian_targets",
+        'card = pure_virtual_card(state, "slash")',
+    ): Rule(NORMAL, 1, "【影箭】的目标池判据 = 那张**普通**【杀】产物的合法性，有意 normal-only"),
+    (
+        "src/sgs/skills/hero_xiuli.py",
+        "_yingjian_effect",
+        'pure_virtual_card(host.state, "slash"),',
+    ): Rule(NORMAL, 1, "【影箭】的产物：牌面写「普通【杀】」⇒ 纯虚拟普通杀，有意 normal-only"),
+
     (
         "src/sgs/agents/heuristic.py",
         "_pool_card_value",

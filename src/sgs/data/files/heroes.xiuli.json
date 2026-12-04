@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "pack_id": "xiuli",
+  "heroes": [
+    {
+      "id": "lingcao",
+      "name": "凌操",
+      "true_name": "凌操",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "xiuli",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "dujin",
+          "name": "独进",
+          "skill_type": "NORMAL"
+        }
+      ]
+    },
+    {
+      "id": "sunru",
+      "name": "孙茹",
+      "true_name": "孙茹",
+      "kingdom": "wu",
+      "gender": "female",
+      "hp_max": 3,
+      "version": "xiuli",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yingjian",
+          "name": "影箭",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shixin",
+          "name": "释衅",
+          "skill_type": "NORMAL"
+        }
+      ]
+    },
+    {
+      "id": "liuzan",
+      "name": "留赞",
+      "true_name": "留赞",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "xiuli",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "fenyin",
+          "name": "奋音",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

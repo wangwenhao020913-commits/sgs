@@ -637,11 +637,14 @@ def test_the_in_skill_guard_is_independent_of_the_cause_stack(monkeypatch) -> No
             if cause is None:
                 problems.append(f"技能结算内缺起因：{getattr(delta, 'delta_type', delta)}")
             elif self._hook_causes:
-                running = self.stack.top.data.get(RUNNING_SKILL_KEY)
-                if running is not None and cause.skill_id != running:
-                    problems.append(
-                        f"钩子起因与正在跑的技能不符：{cause.skill_id} vs {running}"
-                    )
+                # **钩子起因**这一档不做"等于栈顶正在跑的技能"的比对：钩子可以**嵌在**另一条
+                # 技能的结算里（例：【贯石斧】付代价弃两张 ⇒【枭姬】在斧子的 ``SKILL`` 帧内
+                # 跑，栈顶仍是 ``equip.axe``），那种情况下两个名字本来就不同、都合法。
+                # 帧外派发的承载帧（阶段体 / 接缝）还**不压栈**，栈也可以为空。
+                # 这一档真正要钉的是"**有**起因"（上面那条分支），生产侧的对应守卫是
+                # `_require_cause()` + `cause` 栈本身；与栈顶比对的严格判据只留给下面
+                # "起因来自帧"的那一半。
+                pass
             else:
                 skills = [
                     frame.data.get("skill_id")

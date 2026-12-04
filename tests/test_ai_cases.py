@@ -4688,3 +4688,146 @@ def test_sanyao_ai_targets_the_enemy_max_hp_seat_not_the_ally():
     run_queries(engine, players, chosen)
 
     assert chosen(engine), "散谣的座位步该选体力最大的**敌人**（反贼座位 1）"
+
+
+# ---------------------------------------------------------------------------
+# 袖里乾坤-武将组1（xiuli-qiankun-1 票 01）：凌操【独进】——白送的牌不放弃
+# ---------------------------------------------------------------------------
+
+
+DUJIN_SKILL = "hero.lingcao.dujin"
+"""凌操【独进】的全限定技能 id（``SKILL_VALUES`` 的键）。"""
+
+
+def _dujin_query(*, equip: tuple[int, ...] = ()):
+    """2 人局：AI = 凌操（座位 0），走到自己的摸牌阶段 ⇒ 独进的发动询问。
+
+    真流程：``Engine.from_state`` → ``_dispatch_phase_body(PHASE_DRAW)``；牌堆顶两张惰性
+    【闪】吸收摸牌，故"发动与否"只由这一问的分数决定。
+    """
+    state = build_state(
+        pack=PACK,
+        rule_config=RuleConfig(player_count=2),
+        seats=[_s1_seat(hero="lingcao", equip=equip), _s1_seat()],
+        deck=deck_with_inert_top(
+            PACK, seats=[_s1_seat(hero="lingcao", equip=equip), _s1_seat()], count=2
+        ),
+        turn_seat=S1_AI_SEAT,
+        phase=Phase.DRAW,
+    )
+    engine = Engine.from_state(state, seed=7)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SKILL_ACTIVATION"
+        and current.pending.skill_id == DUJIN_SKILL,
+    )
+    query = engine.pending
+    assert query is not None, "推进器在到达【独进】的发动询问前就停了"
+    return engine, query
+
+
+def test_c1_dujin_takes_the_free_extra_draws():
+    """C 类：**没有代价**的多摸（0 装备也净赚一张）⇒ AI 必须发动，不是放弃。
+
+    已知蠢点 = ``Pass``：白送的一张牌不拿。可接受 = 那张裸 ``ActivateSkill``。
+    """
+    _engine, query = _dujin_query()
+    action = HeuristicPlayer(ai_stream(7, S1_AI_SEAT)).respond(query)
+
+    assert isinstance(action, ActivateSkill), f"应答必须落在发动面上，实得 {action!r}"
+    assert action.skill_id == DUJIN_SKILL
+
+
+def test_c1_dujin_ai_draws_three_cards_after_activating():
+    """端到端：AI 发动后**一次**摸 3 张（0 装备 ⇒ X+1 = 1），不是摸 2 再摸 1。"""
+    engine, _query = _dujin_query()
+    run_queries(
+        engine,
+        [HeuristicPlayer(ai_stream(7, S1_AI_SEAT)), PassPlayer()],
+        lambda current: current.state.phase is Phase.PLAY,
+    )
+    draws = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and getattr(record, "reason", None) is MoveReason.DRAW
+    ]
+    sizes = [len(record.cards) for record in draws]
+    assert sizes == [3], (
+        f"AI 发动【独进】后该**一次**摸 3 张（放弃则是 [2]），实得 {sizes}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 袖里乾坤-武将组1（xiuli-qiankun-1 票 02）：孙茹【影箭】——目标选敌人
+# ---------------------------------------------------------------------------
+
+
+YINGJIAN_SKILL = "hero.sunru.yingjian"
+
+
+def test_yingjian_seat_step_is_registered_as_a_hostile_target_step():
+    """【影箭】的座位步必须登记在 ``_HOSTILE_SEAT_STEPS`` —— 这张虚拟【杀】打谁，故选敌人。
+
+    身份局里其他座位的身份**不可见**（``project`` 只给主公），故端到端观察不到"选敌人"；
+    这里直接把 AI 自己的视图改造成"敌人已亮明"，再比同一张视图上**登记过 / 没登记过**的
+    两条前缀：登记过 ⇒ 敌人正分；没登记 ⇒ 落进"帮盟友"的缺省、敌人负分。前缀漏登记时
+    这条用例会红（`yingjian:` 是唯一的被测变量）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.agents.heuristic import _score_seat_option
+    from sgs.state import project
+
+    seats = [
+        SeatSpec(hero="sunru", hp=3, hp_max=3, identity=Identity.LORD),
+        SeatSpec(identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+        SeatSpec(identity=Identity.REBEL),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=4, first_seat=0),
+    )
+    view = project(state, 0)
+    revealed = view.model_copy(
+        update={
+            "players": tuple(
+                player.model_copy(
+                    update={
+                        "identity": (
+                            Identity.LORD
+                            if player.seat == 0
+                            else Identity.REBEL
+                            if player.seat in (1, 3)
+                            else Identity.LOYALIST
+                        )
+                    }
+                )
+                for player in view.players
+            )
+        }
+    )
+
+    def score(skill_id: str, choice: str) -> float:
+        query = SimpleNamespace(view=revealed, skill_id=skill_id)
+        return _score_seat_option(query, choice)
+
+    registered_enemy = score("yingjian:seat", "seat:1")
+    unregistered_enemy = score("unregistered:seat", "seat:1")
+    registered_ally = score("yingjian:seat", "seat:2")
+
+    assert registered_enemy > 0, "登记后：敌人该是正分（这张【杀】砍过去）"
+    assert registered_ally == 0, "登记后：盟友没有任何收益（敌对档不给正分）"
+    assert registered_ally < registered_enemy
+    assert unregistered_enemy < 0, (
+        "对照组：同样的敌人在**没登记**的运行里会落进「帮盟友」的缺省 ⇒ 负分"
+        "（这条差值就是 `_HOSTILE_SEAT_STEPS` 那条 `yingjian:` 负责的那件事）"
+    )
+    assert registered_enemy > unregistered_enemy

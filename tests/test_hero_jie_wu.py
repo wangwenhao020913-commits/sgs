@@ -1230,9 +1230,13 @@ def test_the_stuck_jieyin_seed_finishes_within_a_bounded_run():
     （12 000 步内自然终局 ∧ 记录流里出现过含界【结姻】的 preactivation 清单）重扫
     60–259，取首个命中 ``96``（**271 次决策**；探针
     ``.scratch/lin-batch/probes/scan_jieyin_seed.py 60 260``，判据逐字未改）。
+    xiuli-qiankun-1 票 01–03（袖里乾坤-武将组1 三将进池，默认池 129 → 132）⇒ ``96`` 不再
+    覆盖，按同一支判据（12 000 步内自然终局 ∧ 记录流里出现过含界【结姻】的 preactivation
+    清单）重扫 60–399，取首个命中 ``74``（**225 次决策 / 1 810 条记录**；探针
+    ``.scratch/xiuli-qiankun-1/scan_jieyin_seed.py 60 400``，判据逐字未改）。
     上限取 **12 000** ——远低于修复前的 2 万步，真回退了会**断言失败**而不是把 CI 挂死。
     """
-    seed = 96
+    seed = 74
     engine = Engine.new_game(
         seed=seed,
         rule_config=RuleConfig(player_count=5),
@@ -1243,7 +1247,7 @@ def test_the_stuck_jieyin_seed_finishes_within_a_bounded_run():
 
     run_queries(engine, players, lambda e: e.finished, limit=12_000)
 
-    assert engine.finished, "步数上限内自然终局（实测 271 次决策）"
+    assert engine.finished, "步数上限内自然终局（实测 225 次决策）"
     assert any(
         record.kind == "query"
         and JIEYIN in (getattr(record.query, "preactivations", None) or {})

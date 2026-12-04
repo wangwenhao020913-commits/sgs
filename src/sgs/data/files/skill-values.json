@@ -482,6 +482,10 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.lingcao.dujin": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.liubei.jijiang": {
       "enabled": true,
       "rarity": "common"
@@ -503,6 +507,10 @@
       "rarity": "common"
     },
     "hero.liuyan.tushe": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.liuzan.fenyin": {
       "enabled": true,
       "rarity": "common"
     },
@@ -761,6 +769,14 @@
       "rarity": "common"
     },
     "hero.sunquan.zhiheng": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.sunru.shixin": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.sunru.yingjian": {
       "enabled": true,
       "rarity": "common"
     },
