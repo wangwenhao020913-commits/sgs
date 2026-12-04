@@ -330,27 +330,6 @@ function animMySeat() {
   return seat === null || seat === undefined ? 0 : Number(seat);
 }
 
-/** 落点是不是**别人**的手牌区？（用户 2026-12-04 第四轮）
- *
- * "当卡牌移动到其他座位手牌区域后，不要立刻消失，改为 1s 淡出（主座位不用），可见性沿用
- * 飞行时的可见性。" —— 判据只读记录的 `to_zone`：
- *
- * - `zone === "hand"` 且 `seat` 是**别的**座位 ⇒ 落地后留一张淡出；
- * - 飞进**自己**的手牌区 ⇒ 照旧当场收掉（手牌行同一刻就长出这一张，留着是重影）；
- * - `seat` 缺失（隐藏移动 / 老录像）⇒ 不淡出（宁可早收，不留无主的牌）。
- *
- * "可见性沿用飞行"由**复用同一个节点**保证：`animFlightNode` 已经按 `plan.hidden || !card`
- * 画了牌背还是牌面，落地后不换面、不重绘，只是原样淡出。
- */
-function animShouldLinger(record) {
-  const to = record && record.to_zone ? record.to_zone : null;
-  if (!to || to.zone !== "hand") return false;
-  const seat = to.seat;
-  if (seat === null || seat === undefined) return false;
-  const mine = animMySeat();
-  return mine === null || mine === undefined || Number(seat) !== Number(mine);
-}
-
 function animSeatNode(seat) {
   const number = Number(seat);
   if (number === animMySeat()) return $("t-self-seat");
@@ -546,9 +525,6 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
   const delay = Math.round((Number(plan.replaceDelay) || 0) * scale) + fanDelay;
   node.setAttribute("data-anim-kind", plan.kind);
   node.setAttribute("data-anim-index", String(index));
-  // 落点是别人的手牌区 ⇒ 飞行过程**不要淡到看不见**（末帧给 1，落地后再用 1s 淡出收尾）。
-  const linger = animShouldLinger(plan.record);
-  if (linger) node.setAttribute("data-anim-linger", "hand");
   const remove = () => {
     if (node.parentNode) node.parentNode.removeChild(node);
   };
@@ -565,7 +541,7 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
         opacity: 1,
         offset: 0.55,
       },
-      { transform: `translate(${dx}px, ${dy}px) scale(.55)`, opacity: linger ? 1 : 0.05, offset: 1 },
+      { transform: `translate(${dx}px, ${dy}px) scale(.55)`, opacity: 0.05, offset: 1 },
     ],
     {
       duration: total,
@@ -575,29 +551,8 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
     },
   );
   if (animation) {
-    let finished = false;
-    animation.onfinish = () => {
-      finished = true;
-      if (!linger) {
-        remove();
-        return;
-      }
-      // 用户 2026-12-04 第四轮：进别人手牌区的牌**不立刻消失**，原样留 1s 淡出。
-      // WAAPI 的 `fill: "forwards"` 会一直压着末帧，故先撤掉它（`oncancel` 已经不再等于
-      // "收掉"，否则 cancel 会把它当场摘掉），再交给 CSS 过渡做完这一秒。
-      animation.oncancel = null;
-      try {
-        animation.cancel();
-      } catch (error) {
-        /* 不支持 cancel：退回直接淡出（末帧是 1，过渡照样成立） */
-      }
-      node.style.transition = "opacity 1000ms linear";
-      node.style.opacity = "0";
-      window.setTimeout(remove, 1050);
-    };
-    animation.oncancel = () => {
-      if (!finished) remove();
-    };
+    animation.onfinish = remove;
+    animation.oncancel = remove;
   }
   return node;
 }
