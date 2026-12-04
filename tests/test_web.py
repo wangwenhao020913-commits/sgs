@@ -864,7 +864,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 106 / 71。
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
-    assert len(flat) == 127 and len(catalog) == 85, (
+    assert len(flat) == 128 and len(catalog) == 86, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -10607,6 +10607,45 @@ def test_a_self_badge_disappears_when_the_skill_stops_resolving() -> None:
     )
 
 
+def test_the_zhichi_badge_shows_only_while_the_skill_is_armed() -> None:
+    """陈宫【智迟】的座位标签（yijiang-2011-chengong-masu 票 01；用户点名「智迟需要组件」）。
+
+    判据走**真实产出路径**（``visible_snapshot`` 的 ``players[].hero_tags``）：生效中画
+    「智迟」、未生效不画；"失去 / 失效"由 ``BadgeScope.SELF`` 的实例闸兜住（与【裸衣】同一
+    条纪律），不靠清除事件。``BadgeKind`` 复用既有的 ``WINDOW``（闭集断言不变）。
+    """
+    from types import SimpleNamespace
+
+    from sgs_web.projection import visible_snapshot
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=3, hp_max=3, hero="chengong"), SeatSpec()],
+        deck=tuple(range(40, 50)),
+    )
+    engine = Engine.from_state(state, seed=1)
+    session = SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+
+    def hero_tags(seat: int) -> list[dict]:
+        return visible_snapshot(session)["players"][seat]["hero_tags"]
+
+    assert hero_tags(0) == [], "未生效：整条不画"
+    engine.state.player(0).zhichi_active = True
+    assert hero_tags(0) == [{"tag": "zhichi", "label": "智迟"}], "生效中画在陈宫自己座位上"
+    assert hero_tags(1) == [], "SELF 档只画在持有者自己的座位"
+
+    engine.state.player(0).lost_skills.append("hero.chengong.zhichi")
+    assert engine.state.player(0).zhichi_active is True, (
+        "字段没被清——消失只由实例闸派生，不靠清除事件"
+    )
+    assert hero_tags(0) == [], "失去【智迟】后标签必须自动不画"
+
+    engine.state.player(0).lost_skills.clear()
+    engine.state.player(0).zhichi_active = False
+    assert hero_tags(0) == [], "回合末清位之后同样不画"
+
+
 def test_the_shejian_badge_shows_the_deck_top_with_points_and_a_card_face() -> None:
     """【舌剑】的座位标签 = 「舌剑：点数花色牌名」（qunying 票 05；用户 2026-11-22 签 Q2–Q4）。
 
@@ -12795,7 +12834,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # m7-script-mode 票 26：遗物六条（`relic.*`）⇒ 236 → 242。
     # m7-script-mode 票 27：NPC 技能四条（`npc.*`）⇒ 242 → 246。
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276。
-    assert len(expected_skills) == 280, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 282, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

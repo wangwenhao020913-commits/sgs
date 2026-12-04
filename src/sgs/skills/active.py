@@ -5502,6 +5502,262 @@ YANJIE_FLOW = SkillFlow(
 
 
 # ---------------------------------------------------------------------------
+# 陈宫【明策】（yijiang-2011-chengong-masu 票 01；用户 2026-12-04 一次签 Q1–Q10）
+#
+#     明策　出牌阶段限一次，你可以交给一名其他角色一张装备牌或【杀】，并选择其攻击范围内的
+#           另一名角色（若无则不选择），令其选择一项：1.视为对你选择的角色使用一张普通【杀】；
+#           2.摸一张牌。
+#
+# 三处读法（票面 §0）：
+#
+# - **交给的牌** = 自己的手牌区 ∪ 装备区里的「装备牌或【杀】」（默认读法（一）②③）；
+#   「装备牌 **或** 【杀】」是**析取**，而 ``PickCards.card_types`` 只能表达 AND ⇒ 用
+#   ``exclude_cards`` 的可调用黑名单表达（"既不是装备、也不是【杀】"的全补集），四个读取方
+#   （清单 / 校验 / 预览 / 执行）读同一份——先例 = 界【结姻】的 ``_jie_jieyin_excluded``。
+# - **第二目标** = 接收者的**合法【杀】目标**（``check_targets``：攻击范围 + 空城类 + 封印），
+#   排除接收者本人、**可含陈宫**（账本 L1349 驱虎 / L1380 锋·关羽的同一读法）；池空 ⇒
+#   这一段不问（「若无则不选择」）。它**不进预发动清单**：``PickSeats.pool`` 的签名不带前序
+#   答案（``SeatPool(state, frame, owner, chosen)``），所以这一步住 ``effect``、确认后逐步问
+#   （与 W4-1「换应答者的第二段（反间、借刀）不进预发动」同一条纪律；改 `SeatPool` = E2）。
+# - **接收者二选一** = ``ask_option(optional=False)``（必答）；没有第二目标时选项 1 进不了
+#   闭集 ⇒ 这一问**不问**、直接摸一张（界【裸衣】"没有可选项就不发第二次询问"先例）。
+#   选项 1 的【杀】是**纯虚拟牌**（无花色 / 点数 / 属性 ⇒ 普通【杀】），**使用者 = 接收者**，
+#   ``counts=True``（视为使用计入次数；目标已定，不再过 ``check_targets``）。
+# ---------------------------------------------------------------------------
+
+CHENGONG = "chengong"
+"""陈宫的武将 id（一将成名-2011·OL 表）。"""
+
+MINGCE = hero_skill_id(CHENGONG, "mingce")
+"""陈宫【明策】的全限定技能 id。"""
+
+MINGCE_SLASH = "mingce:slash"
+"""【明策】接收者二选一的选项①（视为使用一张普通【杀】）。"""
+
+MINGCE_DRAW = "mingce:draw"
+"""【明策】接收者二选一的选项②（摸一张牌）。"""
+
+_MINGCE_TARGET_ASK = "mingce:target"
+"""手写询问位置：选第二目标的那次 ``ask_option``（``seat:N`` 选项）。"""
+
+_MINGCE_CHOICE_ASK = "mingce:choice"
+"""手写询问位置：接收者二选一的那次 ``ask_option``。"""
+
+_MINGCE_REQUIREMENT = (
+    "出牌阶段限一次，你可以交给一名其他角色一张装备牌或【杀】，并选择其攻击范围内的"
+    "另一名角色（若无则不选择），令其选择一项：1.视为对你选择的角色使用一张普通【杀】；"
+    "2.摸一张牌。"
+)
+"""【明策】的牌面逐字（``requirement`` 槽位）。"""
+
+_MINGCE_STEP_REQUIREMENTS: Mapping[str, str] = MappingProxyType(
+    {
+        "card": "交给一名其他角色一张装备牌或【杀】",
+        "receiver": "选择接收你交给的牌的一名其他角色",
+        "target": "选择其攻击范围内的另一名角色（可含你自己；若无则不选择）",
+        "choice": "选择一项：1.视为对其使用一张普通【杀】；2.摸一张牌",
+    }
+)
+"""【明策】逐步文案（``step_requirements``；键 = 步骤名 / 手写询问 ``skill_id`` 冒号后那段）。"""
+
+_MINGCE_GIVEN = "mingce_given"
+"""帧私有：这张牌已经交出去了（续跑不重搬）。"""
+
+_MINGCE_TARGET_ASKED = "mingce_target_asked"
+"""帧私有：第二目标那一步已经问过（池空也是"问过"——答案就是没有）。"""
+
+_MINGCE_TARGET = "mingce_target"
+"""帧私有：选出的第二目标座位（``None`` = 这一步不存在）。"""
+
+_MINGCE_CHOICE = "mingce_choice"
+"""帧私有：接收者选的那一项（``MINGCE_SLASH`` / ``MINGCE_DRAW``）。"""
+
+_MINGCE_DRAW_DONE = "mingce_draw_done"
+"""帧私有：摸一张已经发起（短摸挂起时重入不重摸）。"""
+
+_MINGCE_USE_DONE = "mingce_use_done"
+"""帧私有：虚拟【杀】已经发起（重入不重复压使用帧）。"""
+
+
+def _mingce_is_equipment_or_slash(state: GameState, card: Any) -> bool:
+    """这张牌是不是「装备牌或【杀】」（析取；【杀】按**家族**判，含火 / 雷 / 转化产物）。"""
+    if is_slash(behavior_for(card)):
+        return True
+    return card_category(state.pack_id, card.type) is Category.EQUIPMENT
+
+
+def _mingce_playable(state: GameState, owner: int) -> tuple[int, ...]:
+    """付得起闸门：手牌 ∪ 装备区里那些「装备牌或【杀】」的实体牌 id（座位序）。"""
+    player = state.player(owner)
+    return tuple(
+        card_id
+        for card_id in (*player.hand, *player.equip)
+        if _mingce_is_equipment_or_slash(state, state.card(card_id))
+    )
+
+
+def _mingce_excluded(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[int, ...]:
+    """第 1 步的黑名单 = 「既不是装备牌、也不是【杀】」的全部实体牌（析取的唯一判据）。"""
+    del frame, answers
+    player = state.player(owner)
+    return tuple(
+        card_id
+        for card_id in (*player.hand, *player.equip)
+        if not _mingce_is_equipment_or_slash(state, state.card(card_id))
+    )
+
+
+def _mingce_receivers(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """接收者 = 除发动者外的存活角色（「一名其他角色」）。"""
+    del frame, chosen
+    return _other_alive_seats(state, owner)
+
+
+def _mingce_targets(state: GameState, receiver: int) -> tuple[int, ...]:
+    """第二目标 = 接收者的**合法【杀】目标**里、除接收者本人以外的座位（可含陈宫）。
+
+    判据与真牌同一条 ``check_targets`` 链（攻击范围 + 延时 / 封印 + 【空城】一类
+    「不能成为目标」）——只按攻击范围铺面会让【明策】成为绕过【空城】的缺口。
+    """
+    card = pure_virtual_card(state, "slash")
+    return tuple(
+        int(seat)
+        for seat in check_targets(state, int(receiver), card)
+        if int(seat) != int(receiver)
+    )
+
+
+def _mingce_offers(
+    state: GameState, ctx: ModifierContext, current: Any
+) -> Any:
+    """候选恒一条骨架：付得起一张「装备牌或【杀】」且场上还有别的存活角色才产出。"""
+    if not _can_offer(state, ctx):
+        return current
+    if not _mingce_playable(state, ctx.subject):
+        return current
+    if not _other_alive_seats(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _mingce_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：交牌 → 选第二目标 → 接收者二选一 → 视为使用【杀】 / 摸一张。
+
+    四段各自一个帧私有游标：交牌会内联派发「失去牌后」、接收者的二选一会挂起、摸一张会
+    短摸挂起——重入既不重搬也不重问（G7）。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    cards = tuple(int(card_id) for card_id in answers.get("card", ()))
+    receivers = tuple(int(seat) for seat in answers.get("receiver", ()))
+    if not cards or not receivers:
+        return None
+    receiver = receivers[0]
+    if _MINGCE_GIVEN not in frame.data:
+        frame.data[_MINGCE_GIVEN] = True
+        control = host.move_in_frame(
+            frame,
+            (state.card(cards[0]),),
+            to_zone=ZoneRef(Zone.HAND, receiver),
+            reason=MoveReason.PUT,
+            owner=receiver,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    if not frame.data.get(_MINGCE_TARGET_ASKED):
+        pool = _mingce_targets(state, receiver)
+        if pool:
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_MINGCE_TARGET_ASK,
+                options=tuple(_seat_choice(seat) for seat in pool),
+                optional=False,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                return None
+            frame.data[_MINGCE_TARGET] = _option_seat(answer)
+        else:
+            frame.data[_MINGCE_TARGET] = None
+        frame.data[_MINGCE_TARGET_ASKED] = True
+    target = frame.data.get(_MINGCE_TARGET)
+    if _MINGCE_CHOICE not in frame.data:
+        if target is None:
+            # 没有第二目标 ⇒ 选项 1 进不了闭集，只剩「摸一张牌」：**不问**，直接摸。
+            frame.data[_MINGCE_CHOICE] = MINGCE_DRAW
+        else:
+            answer = host.ask_option(
+                frame,
+                receiver,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_MINGCE_CHOICE_ASK,
+                options=(MINGCE_SLASH, MINGCE_DRAW),
+                optional=False,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                return None
+            frame.data[_MINGCE_CHOICE] = str(answer.choice)
+    if frame.data[_MINGCE_CHOICE] == MINGCE_DRAW:
+        if not frame.data.get(_MINGCE_DRAW_DONE) and state.player(receiver).alive:
+            frame.data[_MINGCE_DRAW_DONE] = True
+            if host.draw_for_hand(frame, receiver, 1) == "stay":
+                return "stay"
+        return None
+    if not frame.data.get(_MINGCE_USE_DONE):
+        frame.data[_MINGCE_USE_DONE] = True
+        target_seat = int(target)
+        if not state.player(receiver).alive or not state.player(target_seat).alive:
+            # 在飞期间死了任何一边（G9 / G11）：不再压使用帧。
+            return None
+        host.start_use(
+            pure_virtual_card(state, "slash"),
+            source=receiver,
+            targets=(target_seat,),
+            use_timing=Timing.PHASE_PLAY_IDLE,
+            counts=True,
+        )
+    return None
+
+
+MINGCE_FLOW = SkillFlow(
+    name="mingce",
+    steps=(
+        PickCards(
+            zones=(Zone.HAND, Zone.EQUIP),
+            lo=1,
+            hi=1,
+            exclude_cards=_mingce_excluded,
+            key="card",
+        ),
+        PickSeats(lo=1, hi=1, pool=_mingce_receivers, key="receiver"),
+    ),
+    effect=_mingce_effect,
+)
+"""【明策】的两步预发动清单（选牌 → 选接收者）；第二目标与二选一住在 ``effect`` 里。"""
+
+_MINGCE = ActiveSkill(
+    CHENGONG,
+    "mingce",
+    _mingce_offers,
+    flow=MINGCE_FLOW,
+    preactivated=True,
+    requirement=_MINGCE_REQUIREMENT,
+    step_requirements=_MINGCE_STEP_REQUIREMENTS,
+)
+"""【明策】的声明（A 族；两步都问自己的牌 / 场上的座位 ⇒ 清单渲得出，翻预发动）。"""
+
+
+# ---------------------------------------------------------------------------
 # 张绣【雄乱】（lei-batch 票 02；用户 2026-11-05 签）
 #
 # 牌面（逐字）：
@@ -11429,6 +11685,8 @@ _XINGHUN = ActiveSkill(
 
 
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
+    # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）。
+    _MINGCE,
     # 背水批·票 01：陈武董袭【奋命】（出牌阶段限一次，选一名体力值不大于你的角色）。
     _FENMING,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；

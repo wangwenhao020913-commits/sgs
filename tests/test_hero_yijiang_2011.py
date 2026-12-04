@@ -27,6 +27,8 @@ from sgs.engine import Engine
 from sgs.skills import CATALOG
 from sgs.skills.catalog import hero_card_zone_key
 from sgs.skills.hero_yijiang_2011 import (
+    CHENGONG,
+    CHENGONG_ZHICHI,
     POJUN_MARK,
     XUSHENG_POJUN,
     ZHANGCHUNHUA_JUEQING,
@@ -34,6 +36,8 @@ from sgs.skills.hero_yijiang_2011 import (
     _pojun_condition,
     _pojun_return_condition_for,
 )
+from sgs.skills.active import MINGCE, MINGCE_DRAW, MINGCE_SLASH
+from sgs.skills.preactivation import preactivation_for
 from sgs.state import (
     ActivateSkill,
     EndPhase,
@@ -42,16 +46,20 @@ from sgs.state import (
     Phase,
     PlayCard,
     SelectCards,
+    SelectOption,
+    UseCard,
     Zone,
     ZoneRef,
 )
 from sgs.timing import Timing
 from support import (
+    PassPlayer,
     SeatSpec,
     build_state,
     cards_of_type,
     deck_excluding,
     ran_timing,
+    run_queries,
 )
 
 PACK = load_content_pack(deck_profile="standard_108")
@@ -866,3 +874,321 @@ def test_shangshi_caps_x_at_the_hp_max_after_excess_damage() -> None:
     assert _shangshi_x(state, ME) == 3, "0 体力 ⇒ 已损失 3"
     state.player(ME).hp = -2
     assert _shangshi_x(state, ME) == 3, "负体力不把 X 抬高到超过体力上限"
+
+
+# ---------------------------------------------------------------------------
+# 陈宫【明策】【智迟】（yijiang-2011-chengong-masu 票 01；用户 2026-12-04 签）
+# ---------------------------------------------------------------------------
+
+
+def _chengong_state(
+    hand: tuple[int, ...] = (),
+    equip: tuple[int, ...] = (),
+    *,
+    other_hand: tuple[int, ...] = (),
+    turn_seat: int = 0,
+    first_seat: int = 0,
+    hp: int = 3,
+):
+    """两座局面：座位 0 = 陈宫（3/3），座位 1 = 另一名角色（手牌写这里）。"""
+    used = (*hand, *equip, *other_hand)
+    return build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=CHENGONG, hp=hp, hp_max=3, hand=hand, equip=equip),
+            SeatSpec(hand=other_hand),
+        ],
+        deck=deck_excluding(PACK, *used),
+        turn_seat=turn_seat,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=first_seat),
+    )
+
+
+def _pass_or_first(query):
+    for action in query.legal_actions:
+        if isinstance(action, Pass):
+            return action
+    return query.legal_actions[0]
+
+
+def _skill_frame_popped(engine) -> bool:
+    return any(
+        record.kind == "frame"
+        and record.op == "pop"
+        and record.frame_kind is FrameKind.SKILL
+        for record in engine.records
+    )
+
+
+def _queries_of_kind(engine, kind: str) -> list:
+    return [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and str(record.query.kind) == kind
+    ]
+
+
+def test_chengong_is_in_the_ol_table_with_mingce_and_zhichi() -> None:
+    hero = load_heroes("yijiang_2011").by_id(CHENGONG)
+    assert hero is not None, "陈宫必须落在 heroes.yijiang_2011.json（OL 表）"
+    assert hero.name == "陈宫" and hero.true_name == "陈宫"
+    assert hero.kingdom.value == "qun" and hero.gender.value == "male"
+    assert hero.hp_max == 3
+    assert hero.version == "yijiang-2011"
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == ["mingce", "zhichi"]
+
+
+def test_zhichi_declares_a_damage_after_hook_an_effectiveness_modifier_and_a_badge() -> None:
+    definition = CATALOG[CHENGONG_ZHICHI]
+    assert definition.locked is True, "锁定技：不问「是否发动」"
+    assert [hook.timing for hook in definition.hooks] == [Timing.DAMAGE_AFTER_TAKE]
+    assert [modifier.point.name for modifier in definition.modifiers] == ["EFFECTIVENESS"]
+    assert definition.badge is not None and definition.badge.value == "window"
+
+
+def test_zhichi_arms_after_damage_outside_its_own_turn() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _chengong_state(other_hand=(slash,), turn_seat=1, first_seat=1)
+    engine = Engine.from_state(state, seed=1)
+
+    class _UseSlash:
+        def __init__(self) -> None:
+            self.used = False
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE" and not self.used:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.card.card_id == slash:
+                        self.used = True
+                        return action
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            return _pass_or_first(query)
+
+    driver = _UseSlash()
+    run_queries(
+        engine,
+        [PassPlayer(), driver],
+        lambda e: e.state.player(0).zhichi_active,
+    )
+    assert engine.state.player(0).hp == 2, "伤害照常结算"
+    assert engine.state.player(0).zhichi_active is True, "回合外受伤后挂上「智迟」"
+
+
+def test_zhichi_is_not_armed_in_its_own_turn() -> None:
+    from types import SimpleNamespace
+
+    from sgs.skills.catalog import MATCH_OWNER_KEY
+    from sgs.skills.hero_yijiang_2011 import _zhichi_condition
+
+    condition = _zhichi_condition
+
+    def frame():
+        return SimpleNamespace(data={MATCH_OWNER_KEY: 0, "target": 0})
+
+    own = SimpleNamespace(state=SimpleNamespace(turn_seat=0))
+    other = SimpleNamespace(state=SimpleNamespace(turn_seat=1))
+    assert condition(own, frame()) is False, "自己的回合里不触发"
+    assert condition(other, frame()) is True, "别人的回合里触发"
+    assert condition(other, SimpleNamespace(data={MATCH_OWNER_KEY: 1, "target": 0})) is False, (
+        "伤害没打在我身上：不触发"
+    )
+
+
+def test_zhichi_effectiveness_voids_slashes_and_normal_tricks_but_not_delayed_ones() -> None:
+    from sgs.effects import ModifierContext, ModifierRole
+    from sgs.skills.hero_yijiang_2011 import _zhichi_effectiveness
+
+    state = _chengong_state()
+    state.player(0).zhichi_active = True
+    slash = state.card(cards_of_type(PACK, "slash")[0])
+    duel = state.card(cards_of_type(PACK, "duel")[0])
+    indulgence = state.card(cards_of_type(PACK, "indulgence")[0])
+
+    def effective(card):
+        ctx = ModifierContext(
+            subject=0,
+            target=0,
+            role=ModifierRole.TARGET,
+            card=card,
+            owner=0,
+        )
+        return _zhichi_effectiveness(state, ctx, True)
+
+    assert effective(slash) is False, "【杀】对你无效"
+    assert effective(duel) is False, "普通锦囊对你无效"
+    assert effective(indulgence) is True, "延时锦囊不在范围内"
+    state.player(0).zhichi_active = False
+    assert effective(slash) is True, "没挂上「智迟」时照常有效"
+
+
+def test_zhichi_makes_an_opponents_slash_ineffective() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _chengong_state(other_hand=(slash,), turn_seat=1, first_seat=1)
+    state.player(0).zhichi_active = True
+    engine = Engine.from_state(state, seed=1)
+
+    class _UseSlash:
+        def __init__(self) -> None:
+            self.used = False
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE" and not self.used:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.card.card_id == slash:
+                        self.used = True
+                        return action
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            return _pass_or_first(query)
+
+    driver = _UseSlash()
+    run_queries(
+        engine,
+        [PassPlayer(), driver],
+        lambda e: driver.used and e.state.player(1).card_use_counts.get("slash") == 1
+        and e.pending is not None
+        and str(e.pending.kind) == "PLAY_PHASE",
+    )
+
+    assert engine.state.player(0).hp == 3, "【杀】对陈宫无效：不掉血"
+    assert not _queries_of_kind(engine, "DODGE"), "无效 ⇒ 连【闪】都不问"
+    assert engine.state.player(1).card_use_counts.get("slash") == 1, "牌仍算已使用"
+    assert slash in engine.state.discard, "牌照常进弃牌堆"
+
+
+def test_zhichi_expires_at_the_end_of_the_turn() -> None:
+    state = _chengong_state(turn_seat=1, first_seat=1)
+    state.player(0).zhichi_active = True
+    engine = Engine.from_state(state, seed=1)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(2)],
+        lambda e: e.state.turn_seat == 0,
+    )
+    assert engine.state.player(0).zhichi_active is False, "回合末清掉（本回合作用域）"
+
+
+def test_mingce_is_not_offered_without_an_equipment_card_or_slash() -> None:
+    state = _chengong_state(
+        hand=(cards_of_type(PACK, "peach")[0], cards_of_type(PACK, "dodge")[0]),
+    )
+    assert preactivation_for(state, 0, MINGCE) == (), "付不起 ⇒ 清单渲不出来 ⇒ 不出现"
+
+
+def _park_at_mingce_play_phase(state):
+    engine = Engine.from_state(state, seed=1)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None and str(e.pending.kind) == "PLAY_PHASE",
+    )
+    return engine
+
+
+def _manifest_options(step) -> tuple[str, ...]:
+    seen: list[str] = []
+    for row in step.pool:
+        for option in row.options:
+            if option not in seen:
+                seen.append(option)
+    return tuple(seen)
+
+
+def test_mingce_manifest_exposes_the_card_and_receiver_steps() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    equip = cards_of_type(PACK, "jueying")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+    state = _chengong_state((slash, peach), (equip,))
+    engine = _park_at_mingce_play_phase(state)
+    query = engine.pending
+
+    assert MINGCE in query.preactivations
+    first, second = tuple(query.preactivations[MINGCE])
+    assert first.zones == (Zone.HAND, Zone.EQUIP)
+    options = set(_manifest_options(first))
+    assert str(slash) in options and str(equip) in options
+    assert str(peach) not in options, "「装备牌或【杀】」= 析取，非装备非杀不在候选里"
+    assert set(_manifest_options(second)) == {"seat:1"}
+
+
+class _MingceDriver:
+    """座位 0（陈宫）的应答：提交复合动作 + 选第二目标；其余询问放弃。"""
+
+    def __init__(self, *, card: int, receiver: int = 1, target: int = 0) -> None:
+        self.card = card
+        self.receiver = receiver
+        self.target = target
+        self.activations = 0
+        self.target_queries: list = []
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "PLAY_PHASE":
+            if MINGCE not in query.preactivations:
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            self.activations += 1
+            return ActivateSkill(
+                skill_id=MINGCE,
+                picks=(self.card,),
+                choices=(f"seat:{self.receiver}",),
+                answers_seq=query.seq,
+            )
+        if kind == "SELECT_OPTION" and str(query.skill_id or "").endswith("mingce:target"):
+            self.target_queries.append(query)
+            wanted = f"seat:{self.target}"
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == wanted:
+                    return action
+        return _pass_or_first(query)
+
+
+class _MingceReceiver:
+    """座位 1（接收者）的应答：只答「选择一项」，其余放弃。"""
+
+    def __init__(self, choice: str) -> None:
+        self.choice = choice
+        self.choice_queries: list = []
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SELECT_OPTION" and str(query.skill_id or "").endswith("mingce:choice"):
+            self.choice_queries.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == self.choice:
+                    return action
+        return _pass_or_first(query)
+
+
+def test_mingce_gives_the_card_and_the_receiver_uses_a_virtual_slash() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _chengong_state((slash,))
+    engine = Engine.from_state(state, seed=1)
+    owner = _MingceDriver(card=slash, target=0)
+    receiver = _MingceReceiver(MINGCE_SLASH)
+
+    run_queries(engine, [owner, receiver], _skill_frame_popped)
+
+    assert owner.activations == 1
+    assert len(owner.target_queries) == 1
+    assert tuple(owner.target_queries[0].options) == ("seat:0",), "第二目标 = 接收者的合法【杀】目标"
+    assert len(receiver.choice_queries) == 1
+    assert tuple(receiver.choice_queries[0].options) == (MINGCE_SLASH, MINGCE_DRAW)
+    assert slash in engine.state.player(1).hand, "交出的牌进了接收者手牌"
+    assert slash not in engine.state.player(0).hand
+    assert engine.state.player(0).hp == 2, "接收者视为使用【杀】：陈宫吃 1 点"
+    assert engine.state.player(1).card_use_counts.get("slash") == 1, "视为使用计入【杀】次数"
+
+
+def test_mingce_lets_the_receiver_draw_instead() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _chengong_state((slash,))
+    engine = Engine.from_state(state, seed=1)
+    owner = _MingceDriver(card=slash, target=0)
+    receiver = _MingceReceiver(MINGCE_DRAW)
+
+    run_queries(engine, [owner, receiver], _skill_frame_popped)
+
+    assert engine.state.player(0).hp == 3, "选摸一张：陈宫不掉血"
+    assert slash in engine.state.player(1).hand, "交出的牌留在接收者手里"
+    assert len(engine.state.player(1).hand) == 2, "再摸一张"

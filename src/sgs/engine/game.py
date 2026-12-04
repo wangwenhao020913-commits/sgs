@@ -560,6 +560,7 @@ _TURN_SEAT = _TurnSeat()
 _BooleanPlayerFlag = Literal[
     "luoyi_active",
     "luoyi_until_next_turn",
+    "zhichi_active",
     "paoxiao_bonus",
     "zhaxiang_active",
     "tianyi_won",
@@ -6675,6 +6676,20 @@ class Engine:
         """把界【裸衣】加伤清掉（**只**在该座位自己的 ``TURN_START`` 调，幂等）。"""
         self._clear_player_flag(seat, "luoyi_until_next_turn")
 
+    def set_zhichi_active(self, seat: int, active: bool) -> bool:
+        """写一个座位的【智迟】"本回合【杀】/普通锦囊对它无效"状态（票 01 的唯一写入口）。
+
+        与 :meth:`set_luoyi_active` 同形、同样**不发 delta**：状态没有 JSON 读者（网页座位卡
+        读的是派生式投影、记录流不写它），回放按同一条 ``SKILL_ACTIVATION`` 动作重跑即可重建。
+        返回值 = 状态真的变了吗（幂等）。写入点 = 【智迟】的 ``DAMAGE_AFTER_TAKE`` 强制钩子；
+        清理点 = :meth:`_clear_turn_effects`（作用域 = 一个回合，**对所有座位**清）。
+        """
+        return self._set_player_flag(seat, "zhichi_active", active)
+
+    def _clear_zhichi_active(self, seat: int) -> None:
+        """把一个座位的【智迟】状态清掉（回合末 `_clear_turn_effects` 调，幂等）。"""
+        self._clear_player_flag(seat, "zhichi_active")
+
     def set_paoxiao_bonus(self, seat: int, active: bool) -> bool:
         """写一个座位的【咆哮】②"下一次【杀】伤害 +1"待消费标记（M6 票 05 的唯一写入口）。
 
@@ -7554,6 +7569,9 @@ class Engine:
             # 【双雄】本回合的转化许可（huo-wolong-yanliang 票 02）：作用域 = 一个回合。
             player.shuangxiong_judge_color = None
             self._clear_paoxiao_bonus(player.seat)
+            # yijiang-2011-chengong-masu 票 01：陈宫【智迟】的作用域 = 伤害发生所在**那个回合**
+            # （它只在别人的回合里挂上）⇒ 回合末**对所有座位**清，不能只清回合角色。
+            self._clear_zhichi_active(player.seat)
             # 背水批·票 01 陈武董袭【毅烈】：正常由 `_phase_play_end` 清；这里兜底
             # （出牌阶段被中途打断 / 操作者在本阶段阵亡时，下一回合从干净状态起）。
             self._clear_yilie_state(player.seat)

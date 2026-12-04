@@ -373,6 +373,7 @@ def project(
             flipped=player.flipped,
             markers=player.markers,
             wine_active=player.wine_active,
+            zhichi_active=player.zhichi_active,
             identity=_visible_identity(player, viewer=seat),
             hero=player.hero,
             kingdom=player.kingdom,

@@ -1500,6 +1500,20 @@ def _luoyi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "luoyi", "label": "裸衣"}
 
 
+def _zhichi_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """陈宫【智迟】的座位标签（yijiang-2011-chengong-masu 票 01；用户点名要组件）。
+
+    判据一字不改地取引擎座位字段 ``Player.zhichi_active``（"本回合【杀】/普通锦囊对它
+    无效"是否生效；写入 = 【智迟】的伤害后强制钩子，清理 = 回合末 ``_clear_turn_effects``）。
+    投影**只取不判**、不按技能名猜。**载荷只有** ``{"tag": "zhichi", "label": "智迟"}``
+    （布尔类状态按 Q7⑥ 只写技能名、不带 ``parts``）；未生效 ⇒ ``None`` ⇒ 整条不画，
+    "失去 / 失效"由 ``BadgeScope.SELF`` 的实例闸兜住。
+    """
+    if not getattr(state.player(seat), "zhichi_active", False):
+        return None
+    return {"tag": "zhichi", "label": "智迟"}
+
+
 def _wuyi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """势赵云【武翊】的座位标签 = **本局从手牌使用 / 打出的基本牌牌名数**（bingshi-jie 票 01）。
 
@@ -1940,6 +1954,9 @@ BADGE_PROVIDERS: Mapping[
         ),
         "hero.xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         "hero.jie_xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
+        # 一将成名-2011·OL：陈宫【智迟】（yijiang-2011-chengong-masu 票 01；用户点名要组件）。
+        # 读 ``Player.zhichi_active``，未生效 / 失效由 ``SELF`` 的实例闸兜住（不画）。
+        "hero.chengong.zhichi": ((BadgeScope.SELF, _zhichi_badge),),
         # 【勤政】恒显（含 X = 0）：读整局张数，没有"值不存在"的形态。
         "hero.luotong.qinzheng": ((BadgeScope.SELF, _qinzheng_badge),),
         # 势赵云【武翊】（bingshi-jie 票 01）：读 ``Player.wuyi_names`` 的去重牌名数，

@@ -957,6 +957,12 @@ def _damage_to(
         return 1
     target = view.players[seat]
     me = _me(view)
+    if getattr(target, "zhichi_active", False) and (
+        _is_slash_card(card) or card.type in _DAMAGE_CARD_TYPES
+    ):
+        # 陈宫【智迟】：生效中的【杀】与普通锦囊对它**整张无效**（不是减伤），故伤害按 0 计。
+        # 目标级无效与【青釭剑】无关（那是"无视防具"，不越过武将技能）。
+        return 0
     damage = 1
     if _is_slash_card(card):
         vine = _wears(target, _VINE_ARMOR) and not _ignores_armour(me)
@@ -2789,6 +2795,11 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # **接受之后**（两段式询问的第一问答"发动"、第二问才带清单），结论不变。
         "self": 0.0,
         "other": 1.2,
+        # 一将成名-2011·OL：陈宫【明策】（yijiang-2011-chengong-masu 票 01）——**应答者是接收者**。
+        # 选项 1 = 白嫖一次【杀】（无代价、还省一张牌）⇒ 高于选项 2 的一张牌；两项都无代价 ⇒
+        # 都为正分（否则 AI 会把它读成"放弃"）。第二目标另由 ``_HOSTILE_SEAT_STEPS`` 登记。
+        "mingce:slash": 1.6,
+        "mingce:draw": 1.0,
     }
 )
 
@@ -3326,6 +3337,9 @@ _HOSTILE_SEAT_STEPS = (
     "lijian:",
     "fanjian:",
     "liuli:",
+    # yijiang-2011-chengong-masu 票 01：陈宫【明策】的第二目标——接收者要**对它使用一张【杀】**，
+    # 故选敌人。接收者那一步（``mingce:receiver``）**不登记**：缺省的"帮盟友"恰好合理。
+    "mingce:target",
     # M6 票 18：界华佗【除疠】（弃敌方的牌）与界华雄【势斩】（让敌方来决斗）的座位步；
     # 界吕布【利驭】的"受伤者指定决斗目标"也用全限定前缀（决定者是受伤者，他自己选）。
     "chuli:",
@@ -4529,6 +4543,12 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "其余打分分支仍不读它",
                 ),
                 "wine_active": (True, "【酒】：下一张【杀】+1 的实际伤害"),
+                "zhichi_active": (
+                    True,
+                    "陈宫【智迟】（yijiang-2011-chengong-masu 票 01 Q10，用户签「给 AI 看」）："
+                    "生效中 ⇒ _damage_to 对【杀】/普通锦囊伤害牌返回 0，AI 不拿牌白打"
+                    "（否则合法但蠢）；不参与记牌守恒量",
+                ),
                 "markers": (
                     False,
                     "票 06：标记（「梦魇」等）不参与 v1 打分——武魂②的座位候选已由服务端"
@@ -6522,6 +6542,16 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.0),
         "没有代价的盲猜（类别 1/3、花色 1/4、点数 1/13），命中即获得 3/4/13 张牌 ⇒ "
         "期望约一张牌、温和正分；声明项分档在 `_OPTION_VALUES`；`_constant` 不读任何字段",
+    ),
+    # 一将成名-2011·OL：陈宫【明策】（yijiang-2011-chengong-masu 票 01）。
+    # **有代价**（交出一张装备牌 / 【杀】），收益一半归接收者（它可以选摸一张，或视为使用
+    # 一张【杀】）⇒ 不是纯赚；常量档读不到"第二目标池空不空"与接收者的敌我关系，故给温和
+    # 正分。接收者的二选一分档在 `_OPTION_VALUES`（`mingce:slash` / `mingce:draw`）。
+    "hero.chengong.mingce": (
+        _constant(1.4),
+        "出牌阶段限一次：交出一张装备牌 / 【杀】（有代价），令接收者二选一——视为使用一张"
+        "【杀】（使用者是接收者、目标已由你选定）或摸一张；收益一半归接收者、且没有第二目标"
+        "时只剩摸一张 ⇒ 温和正分；`_constant` 不读任何字段",
     ),
 }
 """技能 id → ``(打分函数, 默认策略说明)``（`map.md` R4-Q6 的统一签名）。

@@ -689,6 +689,17 @@ class Player(BaseModel):
     回调。**不发 delta**：与 ``luoyi_active`` 同姿态（没有 JSON 读者，回放按同一条
     ``SKILL_ACTIVATION`` 动作重跑即可重建）。
     """
+    zhichi_active: bool = False
+    """陈宫【智迟】的"本回合【杀】/普通锦囊对陈宫无效"是否生效（yijiang-2011-chengong-masu 票 01）。
+
+    写入唯一入口 ``Engine.set_zhichi_active``（【智迟】的 ``DAMAGE_AFTER_TAKE`` 强制钩子写）；
+    清理点 = :meth:`Engine._clear_turn_effects`（作用域 ``TURN``——伤害发生所在的**那个回合**
+    结束时清，**对所有座位**逐个清，不是只清回合角色：智迟只能在别人的回合里挂上）。
+    读点两处：``ModifierPoint.EFFECTIVENESS`` 的修饰器回调（目标级无效）与网页座位标签
+    ``sgs_web.projection._zhichi_badge``（「智迟」chip）；``PlayerPublic.zhichi_active``
+    另外把它给 AI 的 ``_damage_to`` 读（票 01 Q10）。**不发 delta**：与 ``luoyi_active``
+    同姿态（回放按同一条 ``SKILL_ACTIVATION`` 动作重跑即可重建；网页标签是派生式投影）。
+    """
     shuangxiong_judge_color: Color | None = None
     """【双雄】本回合"判定结果的颜色"（huo-wolong-yanliang 票 02 的唯一写入口面）。
 

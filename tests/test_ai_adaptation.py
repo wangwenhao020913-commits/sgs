@@ -399,6 +399,9 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     - ``PlayerView.public_counts`` / ``PlayerView.public_history``（ai-view 票 06）：公开面
       （聚合计数 + 最近 K 条事件）进视图，两者都登记为**不读**——本票只让视图能看见；
       定价（身份后验 / 集火）与似然表是票 07 的读法变更。
+    - ``PlayerPublic.zhichi_active``（yijiang-2011-chengong-masu 票 01 Q10，用户 2026-12-04
+      签「给 AI 看」）：陈宫【智迟】的生效状态进公开视图、登记为**读**（``_damage_to`` 据此
+      不拿【杀】/锦囊白打）；它不改记牌守恒量，也不进记录流（``exclude=True``）。
     """
     table = heuristic._AI_READ_POINTS
     shape = {bucket: tuple(sorted(entries)) for bucket, entries in table.items()}
@@ -436,6 +439,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "sealed_zones",
             "seat",
             "wine_active",
+            "zhichi_active",
         ),
         "Query": (
             "actor",
@@ -496,7 +500,9 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 78 = 76 + ai-view 票 06 的 ``PlayerView.public_counts`` / ``public_history``：
     # 公开面进视图（``exclude=True``、进询问），两格都登记为「不读」——本票只让视图能看见，
     # 定价与似然表是票 07 的读法变更。
-    assert sum(len(entries) for entries in table.values()) == 78, (
+    # 79 = 78 + yijiang-2011-chengong-masu 票 01 的 ``PlayerPublic.zhichi_active``：公开事实
+    # （座位卡上就画着「智迟」）、登记为「读」——`_damage_to` 据此不拿【杀】/锦囊白打。
+    assert sum(len(entries) for entries in table.values()) == 79, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

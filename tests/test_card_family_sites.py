@@ -193,6 +193,20 @@ ALLOWLIST: dict[Site, Rule] = {
         'if stage == "slash":',
     ): Rule(NORMAL, 1, "同上：读段名，不是判族"),
 
+    # yijiang-2011-chengong-masu 票 01：陈宫【明策】的**产物**是**普通【杀】**（牌面逐字
+    # 「使用一张普通【杀】」；纯虚拟牌无属性）⇒ 两处都有意 normal-only。若哪天改成"任意
+    # 【杀】族"，这两处要跟着换判据并改登记。
+    (
+        "src/sgs/skills/active.py",
+        "_mingce_effect",
+        'pure_virtual_card(state, "slash"),',
+    ): Rule(NORMAL, 1, "【明策】的产物：牌面写「普通【杀】」⇒ 纯虚拟普通杀，有意 normal-only"),
+    (
+        "src/sgs/skills/active.py",
+        "_mingce_targets",
+        'card = pure_virtual_card(state, "slash")',
+    ): Rule(NORMAL, 1, "【明策】第二目标的合法性判据 = 它要使用的那张产物（普通【杀】），同 normal-only"),
+
     # ---- agents/heuristic.py：估值与藤甲建模 ----
     (
         "src/sgs/agents/heuristic.py",

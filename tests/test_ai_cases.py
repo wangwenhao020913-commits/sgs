@@ -4612,3 +4612,40 @@ def test_jujiang_ai_activates_on_a_rescued_character():
     assert isinstance(action, ActivateSkill) and action.skill_id == JUJIANG, (
         f"【拒降】无代价，AI 该发动（实得 {action!r}）"
     )
+
+
+def test_mingce_ai_hands_over_a_card_and_the_receiver_picks_the_slash_option():
+    """陈宫【明策】（yijiang-2011-chengong-masu 票 01）：AI 从清单填两步，接收者选①。
+
+    判据 = 真引擎里**两个 AI** 的一轮：陈宫（座位 0）按 `SKILL_VALUES` 发动并交出那张【杀】，
+    接收者（座位 1）按 `_OPTION_VALUES` 选「视为使用一张普通【杀】」⇒ 陈宫吃 1 点伤害。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="chengong", hp=3, hp_max=3, hand=(slash,)), SeatSpec()],
+        deck=deck_excluding(PACK, slash),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [HeuristicPlayer(ai_stream(1, 0)), HeuristicPlayer(ai_stream(1, 1))]
+
+    def chosen(running) -> bool:
+        return any(
+            record.kind == "action"
+            and getattr(record.action, "kind", None) == "SelectOption"
+            and getattr(record.action, "choice", None) == "mingce:slash"
+            for record in running.records
+        )
+
+    run_queries(engine, players, chosen)
+
+    assert chosen(engine), "接收者该按 `_OPTION_VALUES` 选「视为使用【杀】」"
+    assert any(
+        record.kind == "action"
+        and getattr(record.action, "kind", None) == "ActivateSkill"
+        and getattr(record.action, "skill_id", None) == "hero.chengong.mingce"
+        for record in engine.records
+    ), "陈宫该按 `SKILL_VALUES` 发动【明策】"

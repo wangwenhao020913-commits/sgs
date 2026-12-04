@@ -25,6 +25,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.chengong.mingce": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.chengong.zhichi": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.chenqun.dingpin": {
       "enabled": true,
       "rarity": "common"

@@ -67,6 +67,12 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # 背水批·票 01：陈武董袭【毅烈】（选项步，闭集恒公开）/【奋命】（座位步，公开）。
     "hero.chenwu_dongxi.yilie": {"option": StepVisibility.PUBLIC},
     "hero.chenwu_dongxi.fenming": {"seat": StepVisibility.PUBLIC},
+    # yijiang-2011-chengong-masu 票 01：陈宫【明策】——选中的那张牌随"交给"进接收者手牌，
+    # 身份不公开（与【仁德】的同形成本步同一条：HIDDEN）；接收者是座位事实 ⇒ PUBLIC。
+    "hero.chengong.mingce": {
+        "card": StepVisibility.HIDDEN,
+        "receiver": StepVisibility.PUBLIC,
+    },
     "hero.chenqun.dingpin": {
         "card": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,

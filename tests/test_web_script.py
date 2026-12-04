@@ -3024,7 +3024,8 @@ def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: 
     assert sorted(body) == ["non_hero_skill_names", "skills"], (
         "回包两个键：武将技能行 + 非武将技能显示名（M8 票 13；JSON 键序由序列化定）"
     )
-    assert isinstance(body["skills"], list) and len(body["skills"]) == 246
+    # 248 = 246 + yijiang-2011-chengong-masu 票 01 的两条（陈宫【明策】【智迟】）。
+    assert isinstance(body["skills"], list) and len(body["skills"]) == 248
     # 条数台账：背水批 238 → 242（陈武董袭 2 + 谋田豫 2），shiji-yan-shenjiangwei 票 01
     # 神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 242 → **246**。两条都是"上一轮只跑了
     # content / engine 档、web 档没跑到"留下的陈旧数，本轮对齐到实测。
@@ -3074,9 +3075,10 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
 
     base = load_skill_values()
     table = registry.script.value_table()
-    # 条数台账：234 → 238（背水批 4 条）→ **242**（神姜维四条，shiji-yan-shenjiangwei 票 01）。
+    # 条数台账：234 → 238（背水批 4 条）→ **242**（神姜维四条，shiji-yan-shenjiangwei 票 01）
+    # → **244**（一将成名-2011·陈宫【明策】【智迟】，yijiang-2011-chengong-masu 票 01）。
     # 与上面技能目录同一个未同步点：上一轮只跑了 content / engine 档，web 档没跑到。
-    assert len(body["rows"]) == 242
+    assert len(body["rows"]) == 244
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

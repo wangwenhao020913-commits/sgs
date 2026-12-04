@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "pack_id": "yijiang_2011",
+  "heroes": [
+    {
+      "id": "chengong",
+      "name": "陈宫",
+      "true_name": "陈宫",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "yijiang-2011",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "mingce",
+          "name": "明策",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhichi",
+          "name": "智迟",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

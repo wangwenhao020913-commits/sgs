@@ -4458,6 +4458,25 @@ def _coverage_qingnang():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_mingce():
+    """陈宫【明策】（yijiang-2011-chengong-masu 票 01）：已翻预发动，清单 = 选牌 → 选接收者。
+
+    局面：陈宫手里只有一张【杀】，另一名角色是**空手牌的诸葛亮**（【空城】⇒ 那张【杀】
+    **打不出去**）⇒ AI 只能走技能；清单两步（选那张【杀】→ 选接收者）都填得出。
+    """
+    slash = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="chengong", hp=3, hp_max=3, hand=(slash,)),
+            SeatSpec(hero="zhugeliang", hand=()),
+        ],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_shameng():
     """陈震【歃盟】（shiji-zhi-luotong-chenzhen 票 02）：已翻预发动，清单 = 两次选牌 + 选座。
 
@@ -4956,6 +4975,8 @@ _COVERAGE_CASES = {
     "hero.jie_liubei.jijiang": _coverage_jie_jijiang,
     "hero.zhouyu.fanjian": _coverage_fanjian,
     "hero.huatuo.qingnang": _coverage_qingnang,
+    # yijiang-2011-chengong-masu 票 01：陈宫【明策】（已翻预发动，两步清单：选牌 → 选接收者）。
+    "hero.chengong.mingce": _coverage_mingce,
     "hero.diaochan.lijian": _coverage_lijian,
     "hero.jie_diaochan.lijian": _coverage_jie_lijian,
     "hero.sunshangxiang.jieyin": _coverage_jieyin,

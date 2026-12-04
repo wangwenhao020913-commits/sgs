@@ -333,6 +333,17 @@ SITES: dict[Site, Rule] = {
         "【藤甲】普通【杀】/ 南蛮 / 万箭对装备者无效：既有的目标级无效",
     ),
     (
+        "src/sgs/skills/hero_yijiang_2011.py",
+        "_ZHICHI_DEF",
+        EFFECTIVENESS_TOKEN,
+        "modifiers=(Modifier(ModifierPoint.EFFECTIVENESS, _zhichi_effectiveness),),",
+    ): Rule(
+        "target-level-invalid",
+        1,
+        "陈宫【智迟】（yijiang-2011-chengong-masu 票 01）：本回合【杀】/普通锦囊对它无效"
+        "（目标级无效；比对【仁王盾】多一条『普通锦囊』的牌族判据）",
+    ),
+    (
         "src/sgs/skills/target_change.py",
         "target_change_skill_definitions",
         EFFECTIVENESS_TOKEN,

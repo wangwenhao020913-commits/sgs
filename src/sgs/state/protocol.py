@@ -826,6 +826,15 @@ class PlayerPublic(_FrozenModel):
 
     同 ``chained``：``exclude`` 不进记录流，网页载荷由展示层补下。
     """
+    zhichi_active: bool = Field(default=False, exclude=True)
+    """陈宫【智迟】的"本回合【杀】/普通锦囊对它无效"是否生效（yijiang-2011-chengong-masu 票 01 Q10）。
+
+    与 ``wine_active`` 同一条纪律：**公开事实**（座位卡上就画着「智迟」标签），``exclude``
+    **不进记录流**（47 条金录像逐字节不变）。**唯一的 AI 读者** = ``_damage_to``：生效中
+    的【杀】对它造成的伤害按 0 计（否则 AI 会拿【杀】白打），读点登记在 ``_AI_READ_POINTS``。
+    网页座位卡走 ``hero_tags``（服务端 ``_zhichi_badge`` 直接读 ``Player.zhichi_active``），
+    不读本字段。
+    """
     markers: tuple[Marker, ...] = Field(default=(), exclude=True)
     """座位身上的**标记实例**（票 06；用户 Q6）。
 

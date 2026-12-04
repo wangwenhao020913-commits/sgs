@@ -1,4 +1,5 @@
-r"""一将成名-2011·**移动版** 的武将技能：徐盛【破军】（yijiang-2011-xusheng-chunhua 票 01）。
+r"""一将成名-2011 的武将技能：徐盛【破军】（移动版，yijiang-2011-xusheng-chunhua 票 01）
+与陈宫【智迟】（OL 表，yijiang-2011-chengong-masu 票 01）。
 
 牌面权威 = **移动版**（用户 2026-11-20 签：本批的徐盛 / 界徐盛取移动版文本；
 ``D:\SGS_HEROS\一将成名-2011\徐盛\技能.txt`` 逐字）：
@@ -36,7 +37,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from sgs.data import SkillType, hero_skill_id
+from sgs.data import Category, SkillType, card_category, hero_skill_id
 from sgs.effects import (
     CarrierKind,
     Modifier,
@@ -62,6 +63,7 @@ from sgs.timing import Timing
 from .catalog import (
     MATCH_OWNER_KEY,
     RUNNING_SKILL_KEY,
+    BadgeKind,
     Hook,
     SkillDef,
     hero_card_zone_key,
@@ -742,15 +744,117 @@ def zhangchunhua_skill_definitions() -> tuple[SkillDef, ...]:
     return ZHANGCHUNHUA_SKILL_DEFS
 
 
+# ---------------------------------------------------------------------------
+# 陈宫【智迟】（yijiang-2011-chengong-masu 票 01；用户 2026-12-04 一次签 Q1–Q10）
+#
+#     智迟　锁定技，当你于回合外受到伤害后，【杀】和普通锦囊牌对你无效直至本回合结束。
+#
+# 两处框架件 + 一处显示件：
+#
+# - **触发** = ``DAMAGE_AFTER_TAKE`` 的**强制**钩子（锁定技不问"是否发动"，与【耀武】同形）；
+#   条件自校两件事：受伤的是持有者、且当前回合不是持有者的回合（「于回合外」）。
+# - **效果** = ``ModifierPoint.EFFECTIVENESS`` 的**目标级无效**（不是防止伤害）：连
+#   【顺手牵羊】【过河拆桥】都免；牌仍算已使用、消耗次数、进弃牌堆。求值点是
+#   :func:`sgs.engine.steps.resolve_start`（该目标的 C1）⇒ 无效时**不进 C2**，故【杀】
+#   不出现【闪】窗口、锦囊不出现无懈窗口；已在结算中的牌不回溯（在飞定格）。
+# - **寿命** = 座位字段 ``Player.zhichi_active``（`Engine.set_zhichi_active` 写、
+#   ``_clear_turn_effects`` 对所有座位回合末清）。**不用** ``_TURN_USED`` 位 / ``Marker`` /
+#   ``SkillSuppressionScope``：三者分别是"每回合限一次"、跟技能寿命、失效记录，都不是
+#   "本回合内此牌无效"。
+# - **显示** = 座位常驻标签「智迟」（``BadgeKind.WINDOW``；用户原话「陈宫智迟需要组件」）。
+# ---------------------------------------------------------------------------
+
+CHENGONG = "chengong"
+"""陈宫的武将 id（一将成名-2011·OL 表）。"""
+
+CHENGONG_ZHICHI = hero_skill_id(CHENGONG, "zhichi")
+"""陈宫【智迟】的全限定技能 id。"""
+
+_ZHICHI_REQUIREMENT = (
+    "锁定技，当你于回合外受到伤害后，【杀】和普通锦囊牌对你无效直至本回合结束。"
+)
+"""【智迟】的牌面逐字（``requirement`` 槽位）。"""
+
+
+def _zhichi_outside_owner_turn(host: Any, owner: int) -> bool:
+    """当前回合是不是**别人的**回合（「于回合外」；没有回合角色也算回合外）。"""
+    turn = host.state.turn_seat
+    return turn is None or int(turn) != int(owner)
+
+
+def _zhichi_condition(host: Any, frame: Any) -> bool:
+    """触发条件：**我**受到伤害，且此刻不是我的回合（锁定技：不问，直接跑）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or int(owner) != int(frame.data.get("target", -1)):
+        return False
+    return _zhichi_outside_owner_turn(host, int(owner))
+
+
+def _zhichi(host: Any, frame: Any) -> None:
+    """把「智迟」状态挂到持有者身上（幂等；效果由 ``EFFECTIVENESS`` 修饰器读取）。"""
+    owner = frame.data.get("skill_owner")
+    if owner is None or not _zhichi_outside_owner_turn(host, int(owner)):
+        return None
+    host.set_zhichi_active(int(owner), True)
+    return None
+
+
+def _zhichi_effectiveness(state: GameState, ctx: Any, current: Any) -> Any:
+    """【智迟】的目标级无效：【杀】（含火 / 雷 / 转化 / 虚拟）与**普通锦囊**对陈宫无效。
+
+    - ``ctx.owner == ctx.target``：这条修饰器只压持有者自己（与【藤甲】/【仁王盾】同一读法）；
+    - 判据读**产物牌型**：转化【杀】与虚拟【杀】一样挡，转化锦囊同样；
+    - 「普通锦囊」= ``Category.TRICK`` ∧ **非延时**（延时锦囊在判定阶段结算，不在本技能范围）。
+    """
+    if not current or ctx.card is None or ctx.owner != ctx.target:
+        return current
+    if not state.player(int(ctx.target)).zhichi_active:
+        return current
+    behavior = behavior_for(ctx.card)
+    if is_slash(behavior):
+        return False
+    if (
+        card_category(state.pack_id, ctx.card.type) is Category.TRICK
+        and not behavior.is_delayed
+    ):
+        return False
+    return current
+
+
+_ZHICHI_DEF = SkillDef(
+    skill_id=CHENGONG_ZHICHI,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            condition=_zhichi_condition,
+            handler=_zhichi,
+            # 锁定技的强制段默认静默，但这次效果是**可见的**（牌打过来没效果）⇒ 显式公告，
+            # 与【父荫】同一条先例。
+            announce=True,
+        ),
+    ),
+    modifiers=(Modifier(ModifierPoint.EFFECTIVENESS, _zhichi_effectiveness),),
+    badge=BadgeKind.WINDOW,
+    requirement=_ZHICHI_REQUIREMENT,
+)
+"""【智迟】的声明（锁定技：一个伤害后强制钩子 + 一个目标级无效修饰器 + 座位标签）。"""
+
+CHENGONG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZHICHI_DEF,)
+"""陈宫【智迟】（【明策】是 A 族，声明在 ``active.py`` 的 ``ACTIVE_SKILLS``）。"""
+
+
 YIJIANG_2011_SKILL_DEFS: tuple[SkillDef, ...] = (
     *_XUSHENG_POJUN_DEFS,
     *_JIE_XUSHENG_POJUN_DEFS,
     *ZHANGCHUNHUA_SKILL_DEFS,
+    *CHENGONG_SKILL_DEFS,
 )
 """一将成名-2011·移动版（徐盛【破军】，票 01）+ 界一将成名-2011·移动版（界徐盛【破军】①②，
-票 03）+ 张春华【绝情】【伤逝】（票 02）。"""
+票 03）+ 张春华【绝情】【伤逝】（票 02）+ 一将成名-2011·OL（陈宫【智迟】；【明策】在 A 族）。"""
 
 
 def yijiang_2011_skill_definitions() -> tuple[SkillDef, ...]:
-    """一将成名-2011·移动版 的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
+    """一将成名-2011（OL + 移动版）的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
     return YIJIANG_2011_SKILL_DEFS

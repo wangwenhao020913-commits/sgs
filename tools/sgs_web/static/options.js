@@ -364,6 +364,10 @@ async function submitDialogChoice(pending, index, node = null) {
  * 退回旧文案「令其摸一张牌」——前端不按回合 / 使用者自己推来源。
  */
 const OPTION_LABELS = Object.freeze({
+  // 一将成名-2011·OL：陈宫【明策】（yijiang-2011-chengong-masu 票 01）——接收者的二选一。
+  // 文案逐字取牌面（选项 1 的"你选择的角色"由牌桌上已高亮的目标承担，不拼进静态标签）。
+  "mingce:slash": "视为对其使用一张普通【杀】",
+  "mingce:draw": "摸一张牌",
   // 始计篇-严包·皇甫嵩（huangfusong 票 01 / 03）：讨乱的二选一、整肃三选一、整肃奖励二选一
   // 与「不给别人奖励」的放弃项。
   "taoluan:gain": "获得此牌",
