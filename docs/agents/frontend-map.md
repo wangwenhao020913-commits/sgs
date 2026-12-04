@@ -122,6 +122,11 @@ UI 套件**（纸 / 墨 / 朱 / 金；只作用于 `#table-shell` 与开局页�
   `background-size / background-position`；不用 `<img>` / transform（座位每次重绘都会重建，
   `<img>` 会重新解码发糊）。缺图 ⇒ `data-empty="1"` + 姓氏单字纸色回退。环上、自己两块共用
   同一个口；`fillPortraitBox` 仍只服务首页 / 详情两个落点。
+  **源图不够大时封顶**（2026-12-05 用户选 A）：`{zoom}` 是请求倍率，照存照回填滑块；画的时候
+  按 `源图宽 / (框宽 × DPR)` 封顶（`heroCropEffectiveZoom`，纯函数），`--crop-zoom` 写的是有效
+  倍率；参考框宽取三种特写面里最宽的**牌桌自己那块**（`HERO_CROP_REFERENCE_DSUS` = 183.08 dsu），
+  于是三处同一倍率。开局页「特写」读数由 `heroCropReadoutText` 写成
+  `2.20× → 1.61× · 源图 530px 不够`（没封顶仍是 `2.20× · 50 / 8`）。
 - **舞台只留牌面**：`.stage-center` 去底色 / 边框 / 投影、宽 40% → 48%（一行 6 张）、
   两行封顶 = `2 × --card-h + 14`；`#t-action-layer`（「当前动作」）、`.stage-title`（「舞台」）、
   `.stage-divider`、`#t-context`（「处理中 N 张」）整块 `display: none`（节点仍在：reset 与

@@ -221,6 +221,8 @@
     "skillAppearanceButton", "skillOffer",
     // 2026-11-30：手牌两侧翻页（时长 / 张数 / 步宽 / 显隐同步 / 滚动入口）。
     "HAND_SCROLL_MS", "HAND_SCROLL_CARDS", "handScrollStepWidth", "syncHandNav", "scrollHand",
+    // 2026-12-05：牌桌特写的源图封顶——有效倍率与面板读数都是纯函数，烟测直接喂数。
+    "heroCropEffectiveZoom", "heroCropReadoutText",
   ];
   const out = {};
   for (const name of names) {

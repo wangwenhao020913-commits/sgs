@@ -2211,6 +2211,20 @@ def test_the_table_hero_blocks_use_the_cropped_portrait_layer() -> None:
     for needle in ("renderLobbyCrop", "lobbyCropPointerMove", "lobbyCropWheel", "saveHeroCrop"):
         assert needle in lobby, f"开局页缺少特写调整：{needle}"
 
+    # 2026-12-05 用户选 A：源图不够大时按源图像素封顶——请求倍率照存，`--crop-zoom` 写的是
+    # 有效倍率；读数（请求 → 实际 + 源图宽）走同一条纯函数，牌桌与开局页预览各读各的读数。
+    for needle in (
+        "function heroCropEffectiveZoom",
+        "function heroCropReadoutText",
+        "heroPortraitNaturalWidth(path)",
+        'heroPortraitStyleSet(box, "--crop-zoom", String(effective))',
+        '"data-crop-zoom"',
+    ):
+        assert needle in core, f"core.js 缺少特写封顶口：{needle}"
+    assert "heroCropReadoutText(value, zoom, natural)" in lobby, (
+        "开局页特写读数必须走 core.js:heroCropReadoutText（封顶时写出请求 → 实际）"
+    )
+
     # `fillPortraitBox` 仍是首页 / 详情两个落点；牌桌走 `applyHeroPortrait`，不混用。
     call_sites: dict[str, int] = {}
     call_re = re.compile(r"(?<!function )fillPortraitBox\s*\(")
@@ -2229,6 +2243,43 @@ def test_the_table_hero_blocks_use_the_cropped_portrait_layer() -> None:
     assert 'content: attr(data-initial)' in css, "缺图要有姓氏单字的纸色回退"
     assert "transform" not in css.split("#table-shell .hero-portrait", 1)[1].split("}", 1)[0], (
         "特写层不许用 transform 缩放（会重采样发糊）"
+    )
+
+
+def test_the_hero_crop_cap_reference_width_matches_the_self_seat_css() -> None:
+    """2026-12-05 用户选 A：特写按**源图像素**封顶（`core.js:heroCropEffectiveZoom`）。
+
+    封顶要一个「框宽」——三种特写面（牌桌自己 / 环上对手 / 开局页预览）里取**最宽的那一档**
+    （牌桌自己的武将块）：它够 1:1，小面自然也不会被放大，而且三处共用同一个有效倍率 ⇒ 同一
+    张源图在牌桌与开局页预览上取景一致。这个宽由两条 CSS 决定，JS 只存换算后的 183.08：
+
+    * `.seat.self` 宽 330 dsu（`style.css`）；
+    * `.self .side-block` 占 44.52%（武将块 = 剩下的 55.48%）⇒ 330 × 55.48% = 183.08 dsu。
+
+    `--dsu` 的设计画布宽（1600）也一并钉住——参考框宽的 CSS px 数 = 壳宽 × 183.08 / 1600。
+    任一条 CSS 改了口径而 JS 没跟上，这条会红，不会悄悄封错档。
+    """
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    seat = re.search(r"\.seat\.self\s*\{[^}]*flex:\s*0 0 calc\(([\d.]+) \* var\(--dsu\)\)", style)
+    assert seat is not None, "找不到 `.seat.self` 的座位宽（330 dsu）"
+    side = re.search(r"\.self \.side-block\s*\{[^}]*flex:\s*0 0 ([\d.]+)%", style)
+    assert side is not None, "找不到 `.self .side-block` 的分隔比例（44.52%）"
+    design = re.search(r"--dsu:\s*calc\(100cqw / ([\d.]+)\)", style)
+    assert design is not None, "找不到 `--dsu` 的设计画布宽"
+
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+    constant = re.search(r"const HERO_CROP_REFERENCE_DSUS = ([\d.]+);", core)
+    assert constant is not None, "core.js 缺少封顶参考宽 HERO_CROP_REFERENCE_DSUS"
+    design_constant = re.search(r"const HERO_CROP_DESIGN_WIDTH = ([\d.]+);", core)
+    assert design_constant is not None, "core.js 缺少设计画布宽 HERO_CROP_DESIGN_WIDTH"
+    assert float(design_constant.group(1)) == float(design.group(1)), (
+        f"设计画布宽与 `--dsu` 对不上：JS={design_constant.group(1)} CSS={design.group(1)}"
+    )
+
+    want = float(seat.group(1)) * (1 - float(side.group(1)) / 100)
+    assert abs(float(constant.group(1)) - want) < 0.01, (
+        "封顶参考宽与 CSS 对不上："
+        f"JS={constant.group(1)} CSS={seat.group(1)}×(1−{side.group(1)}%)={want:.2f}"
     )
 
 

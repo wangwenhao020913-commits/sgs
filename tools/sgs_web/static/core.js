@@ -583,6 +583,13 @@ function fillPortraitBox(box, name, boxClass) {
    ② 特写是「按比例放大 + 取景」，background 的 size/position 正好是这两个数，不需要
       transform（transform 缩放还会让栅格重采样，糊得更明显）。
 
+   **源图不够大时封顶**（2026-12-05 用户选 A）：`zoom` 是**请求倍率**，照存、照回填滑块，
+   不动用户调好的数；真正画的时候再按「源图像素够不够」压一档——铺满 `zoom × 框宽` 个
+   CSS px、按 DPR 栅格化 ⇒ 要 `zoom × 框宽 × DPR` 个源图像素才 1:1，源图更小就只能放大
+   （发糊）。有效倍率见 `heroCropEffectiveZoom`（纯函数），读数写在特写层的 `data-crop-*`
+   上，开局页面板用 `heroCropReadoutText` 把「请求 → 实际」和源图宽一起写出来。参考框宽取
+   三种特写面里最宽的**自己那块**（`HERO_CROP_REFERENCE_DSUS`）。
+
    缺图（索引里没有 / 没有索引）⇒ `data-empty="1"`，块面回纸色 + 姓氏单字水印；不发请求。
 */
 
@@ -727,6 +734,185 @@ function saveHeroCrop(name, crop) {
   return value;
 }
 
+/* ---- 封顶：源图像素不够时不放大（请求倍率照存，只压**画**的那一档） ----
+ *
+ * 三种特写面（牌桌自己 183.08 dsu / 环上对手 ≈ 137.8 dsu / 开局页预览 69 dsu）共用同一个
+ * 有效倍率，故参考宽只看**最宽的那一档**：自己那块够 1:1，小面自然也不会糊，且同一张源图
+ * 在牌桌与开局页预览上的取景一模一样（预览 = 牌桌上看到的样子）。
+ */
+
+/** 参考框宽（设计单位）：自己的武将块 = 330 dsu × (1 − 44.52%) = 183.08 dsu。
+ *
+ * 330 住 `style.css` 的 `.seat.self`，44.52% 住 `.self .side-block`；`tests/test_web_static.py`
+ * 按这两条 CSS 把这个数算一遍，两边对不上会红。
+ */
+const HERO_CROP_REFERENCE_DSUS = 183.08;
+/** 设计画布宽（`--dsu = 100cqw / 1600`，见 `style.css` 的 `.design-canvas`）。 */
+const HERO_CROP_DESIGN_WIDTH = 1600;
+/** 窗口变了以后重贴特写的防抖（拖动窗口时别每帧重写 CSS 变量）。 */
+const HERO_PORTRAIT_RESIZE_DELAY = 150;
+/** 登记表上限：牌桌 8 席 + 开局页预览 + 一点余量，够重贴全部在屏的特写层。 */
+const HERO_PORTRAIT_TRACK_LIMIT = 48;
+let heroPortraitRefWidth = 0;            // 壳宽（CSS px）；0 = 还没量到
+let heroPortraitNaturalWidths = null;    // Map: 立绘路径 → 源图宽（0 = 解码失败 / 未知）
+let heroPortraitNaturalPending = null;   // Set: 正在解码的路径
+let heroPortraitBoxes = null;            // 列表: {box, name}（源图到货 / 窗口变了要重贴）
+let heroPortraitRefreshListeners = [];   // 重贴之后的回调（开局页面板的读数跟着变）
+let heroPortraitResizeTimer = null;
+let heroPortraitResizeWired = false;
+
+function heroPortraitDpr() {
+  const dpr = Number(window.devicePixelRatio);
+  return dpr > 0 ? dpr : 1;
+}
+
+/** 壳宽（CSS px）：牌桌壳与开局页画布是同一条 16:9 公式，量看得见的那个。
+ *  两个都量不到（都隐藏）⇒ 沿用上一次的读数；一次都没量到 ⇒ 0（不封顶，与加封顶前一样）。 */
+function heroPortraitShellWidth() {
+  for (const id of ["table-shell", "view-lobby"]) {
+    const shell = $(id);
+    const width = Number(shell && shell.clientWidth) || 0;
+    if (width > 0) return width;
+  }
+  return 0;
+}
+
+function heroPortraitReferenceWidth() {
+  const shell = heroPortraitShellWidth();
+  if (shell > 0) {
+    heroPortraitRefWidth = shell;
+    return shell;
+  }
+  // 三个页面都不在屏上（回放页 / 剧本页）时壳宽量不到：按 `style.css` 的同一条 16:9 公式算。
+  // 这条与 `--dsu` 一样只在"壳"这一层读视口；画布内的几何仍走 dsu / 百分比。
+  const viewport = Math.min(
+    Number(window.innerWidth) || 0,
+    (Number(window.innerHeight) || 0) * (16 / 9),
+  );
+  return viewport > 0 ? viewport : heroPortraitRefWidth;
+}
+
+/** 参考框宽（CSS px）= 壳宽 × 183.08 / 1600；壳宽与视口宽都量不到 ⇒ 0（不封顶）。 */
+function heroPortraitReferenceBoxWidth() {
+  const shell = heroPortraitReferenceWidth();
+  if (!(shell > 0)) return 0;
+  return (shell / HERO_CROP_DESIGN_WIDTH) * HERO_CROP_REFERENCE_DSUS;
+}
+
+/** 有效倍率（纯函数）：请求倍率按源图像素封顶。
+ *
+ * 铺满 `zoom × 框宽` 个 CSS px、浏览器按 DPR 栅格化 ⇒ 要 `zoom × 框宽 × DPR` 个源图像素才
+ * 1:1；源图更小就只能被放大（发糊）。下限仍是 1（`normalizeHeroCrop` 的口径）——连 1:1 都
+ * 不够时再缩就连框都铺不满，宁可糊一点也不能露底。
+ * 框宽 / DPR / 源图宽任一是 0（还没布局 / 还没解码）⇒ 不封顶，按请求画。
+ */
+function heroCropEffectiveZoom(requested, elementWidth, dpr, naturalWidth) {
+  const want = heroCropNumber(
+    requested, HERO_CROP_ZOOM_MIN, HERO_CROP_ZOOM_MAX, HERO_CROP_DEFAULT.zoom,
+  );
+  const width = Number(elementWidth);
+  const ratio = Number(dpr);
+  const natural = Number(naturalWidth);
+  if (!(width > 0) || !(ratio > 0) || !(natural > 0)) return want;
+  const cap = natural / (width * ratio);
+  return Math.max(HERO_CROP_ZOOM_MIN, Math.min(want, cap));
+}
+
+/** 面板读数（纯函数）：没封顶 = `2.20× · 50 / 8`；封顶了把两档与源图宽一起写出来。 */
+function heroCropReadoutText(crop, effective, naturalWidth) {
+  const view = normalizeHeroCrop(crop);
+  const zoom = Number(effective);
+  const natural = Number(naturalWidth);
+  if (!(zoom > 0) || zoom >= view.zoom - 0.005) {
+    return `${view.zoom.toFixed(2)}× · ${Math.round(view.x)} / ${Math.round(view.y)}`;
+  }
+  const source = natural > 0 ? ` · 源图 ${Math.round(natural)}px 不够` : "";
+  return `${view.zoom.toFixed(2)}× → ${zoom.toFixed(2)}×${source}`;
+}
+
+/** 源图宽（px）。第一次问就发一次解码（同一个 `/art/` URL ⇒ 命中浏览器缓存），解完把已登记
+ *  的特写层全部重贴一次。未知 / 解码失败 ⇒ 0（不封顶）；烟测垫片没有 `Image` ⇒ 也是 0。 */
+function heroPortraitNaturalWidth(path) {
+  const key = String(path || "");
+  if (!key) return 0;
+  if (!heroPortraitNaturalWidths) heroPortraitNaturalWidths = new Map();
+  if (heroPortraitNaturalWidths.has(key)) return heroPortraitNaturalWidths.get(key);
+  if (typeof Image !== "function") return 0;
+  if (!heroPortraitNaturalPending) heroPortraitNaturalPending = new Set();
+  if (!heroPortraitNaturalPending.has(key)) {
+    heroPortraitNaturalPending.add(key);
+    const image = new Image();
+    image.onload = () => {
+      heroPortraitNaturalPending.delete(key);
+      heroPortraitNaturalWidths.set(key, Number(image.naturalWidth) || 0);
+      refreshHeroPortraits();
+    };
+    image.onerror = () => {
+      heroPortraitNaturalPending.delete(key);
+      heroPortraitNaturalWidths.set(key, 0);
+    };
+    image.src = `/art/${encodeURI(key)}`;
+  }
+  return 0;
+}
+
+/** 登记一个特写层（源图解码完 / 窗口尺寸变了要按新读数重贴）。
+ *
+ * 座位节点每轮 `renderTable` 都重建：同一个 box 只留一条（重登记挪到队尾，最近画的最先保住），
+ * 超过上限先剪断连的（真实 DOM 的 `isConnected`），垫片没有这个读数就丢最旧的那几条。 */
+function heroPortraitTrack(box, name) {
+  if (!heroPortraitBoxes) heroPortraitBoxes = [];
+  const at = heroPortraitBoxes.findIndex((record) => record.box === box);
+  if (at >= 0) heroPortraitBoxes.splice(at, 1);
+  heroPortraitBoxes.push({ box, name: String(name || "") });
+  while (heroPortraitBoxes.length > HERO_PORTRAIT_TRACK_LIMIT) {
+    const stale = heroPortraitBoxes.findIndex((record) => record.box.isConnected === false);
+    if (stale < 0) break;
+    heroPortraitBoxes.splice(stale, 1);
+  }
+  if (heroPortraitBoxes.length > HERO_PORTRAIT_TRACK_LIMIT) heroPortraitBoxes.shift();
+  return null;
+}
+
+/** 重贴全部已登记的特写层（重贴本身会重新登记同一个 box，不会越积越多）。 */
+function refreshHeroPortraits() {
+  if (heroPortraitBoxes && heroPortraitBoxes.length) {
+    for (const record of [...heroPortraitBoxes]) {
+      if (record.box && record.box.isConnected === false) continue;
+      applyHeroPortrait(record.box, record.name);
+    }
+  }
+  for (const listener of heroPortraitRefreshListeners) {
+    if (typeof listener === "function") listener();
+  }
+  return null;
+}
+
+/** 注册一个「重贴之后」的回调（开局页面板的读数要跟着源图 / 窗口变）。 */
+function heroPortraitOnRefresh(listener) {
+  if (typeof listener === "function") heroPortraitRefreshListeners.push(listener);
+  return null;
+}
+
+/** 窗口尺寸变了 ⇒ 壳宽变了 ⇒ 参考框宽变了：防抖重贴一次。 */
+function heroPortraitWireResize() {
+  if (heroPortraitResizeWired) return null;
+  if (typeof window !== "object" || !window || typeof window.addEventListener !== "function") {
+    return null;
+  }
+  heroPortraitResizeWired = true;
+  window.addEventListener("resize", () => {
+    // 壳宽变了 ⇒ 有效倍率要重算：重贴时现量（量不到的页面按 16:9 公式；都没有就沿用旧读数，
+    // 宁可保守一点也不把封顶放开）。
+    if (heroPortraitResizeTimer) clearTimeout(heroPortraitResizeTimer);
+    heroPortraitResizeTimer = setTimeout(() => {
+      heroPortraitResizeTimer = null;
+      refreshHeroPortraits();
+    }, HERO_PORTRAIT_RESIZE_DELAY);
+  });
+  return null;
+}
+
 /** 给特写层写一个内联样式：真实 DOM 走 `setProperty`（CSS 变量），DOM 垫片的 `style`
  *  只是普通对象（没有 setProperty）——垫片里赋值即可，既不让烟测抛错，也不假装有布局。 */
 function heroPortraitStyleSet(box, prop, value) {
@@ -743,7 +929,22 @@ function heroPortraitStyleClear(box, prop) {
   else delete style[prop];
 }
 
-/** 特写层：有图 ⇒ 背景图 + 三个 CSS 变量；无图 ⇒ `data-empty="1"` + 姓氏单字。 */
+/** 读数（诊断 / 烟测口径）：没有值就删掉那个属性，不假装知道。 */
+function heroPortraitReadingSet(box, attr, value) {
+  if (!box || typeof box.setAttribute !== "function") return;
+  const number = Number(value);
+  if (value === null || value === undefined || value === "" || !(number > 0)) {
+    if (box.removeAttribute) box.removeAttribute(attr);
+    return;
+  }
+  box.setAttribute(attr, String(value));
+}
+
+/** 特写层：有图 ⇒ 背景图 + 三个 CSS 变量（`--crop-zoom` 是**封顶后**的有效倍率）；无图 ⇒
+ *  `data-empty="1"` + 姓氏单字。读数：`data-crop-zoom`（实际）/ `-requested`（请求）/
+ *  `-capped="1"`（被封顶）/ `-natural-width`（源图宽）/ `-box-width`（参考框宽）/
+ *  `-needed`（按请求倍率需要多宽的源图）。
+ */
 function applyHeroPortrait(box, name) {
   if (!box) return false;
   const text = String(name || "");
@@ -756,14 +957,33 @@ function applyHeroPortrait(box, name) {
     heroPortraitStyleClear(box, "--crop-zoom");
     heroPortraitStyleClear(box, "--crop-x");
     heroPortraitStyleClear(box, "--crop-y");
+    for (const attr of [
+      "data-crop-zoom", "data-crop-zoom-requested", "data-crop-zoom-capped",
+      "data-crop-natural-width", "data-crop-box-width", "data-crop-needed",
+    ]) {
+      if (box.removeAttribute) box.removeAttribute(attr);
+    }
     return false;
   }
   const crop = heroCropFor(name);
+  const natural = heroPortraitNaturalWidth(path);
+  const boxWidth = heroPortraitReferenceBoxWidth();
+  const dpr = heroPortraitDpr();
+  const effective = heroCropEffectiveZoom(crop.zoom, boxWidth, dpr, natural);
   if (box.removeAttribute) box.removeAttribute("data-empty");
+  heroPortraitWireResize();
+  heroPortraitTrack(box, name);
   heroPortraitStyleSet(box, "background-image", `url("/art/${encodeURI(String(path))}")`);
-  heroPortraitStyleSet(box, "--crop-zoom", String(crop.zoom));
+  heroPortraitStyleSet(box, "--crop-zoom", String(effective));
   heroPortraitStyleSet(box, "--crop-x", `${crop.x}%`);
   heroPortraitStyleSet(box, "--crop-y", `${crop.y}%`);
+  heroPortraitReadingSet(box, "data-crop-zoom", Number(effective.toFixed(3)));
+  heroPortraitReadingSet(box, "data-crop-zoom-requested", crop.zoom);
+  if (effective < crop.zoom - 0.005) box.setAttribute("data-crop-zoom-capped", "1");
+  else if (box.removeAttribute) box.removeAttribute("data-crop-zoom-capped");
+  heroPortraitReadingSet(box, "data-crop-natural-width", natural);
+  heroPortraitReadingSet(box, "data-crop-box-width", Math.round(boxWidth));
+  heroPortraitReadingSet(box, "data-crop-needed", Math.ceil(boxWidth * dpr * crop.zoom));
   return true;
 }
 

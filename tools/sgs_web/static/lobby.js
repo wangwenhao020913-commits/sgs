@@ -762,7 +762,10 @@ function renderLobbyCrop(version) {
   return null;
 }
 
-/** 预览 = 牌桌取景：同一个 `applyHeroPortrait`、同一份 localStorage 参数。 */
+/** 预览 = 牌桌取景：同一个 `applyHeroPortrait`、同一份 localStorage 参数。
+ *
+ * 预览比牌桌那块小，但**有效倍率是同一档**（`core.js:HERO_CROP_REFERENCE_DSUS`），所以这里
+ * 看到的就是牌桌上看到的那一截；源图不够大被封顶时，读数把请求值、实际值和源图宽一起写。 */
 function renderLobbyCropPreview(version) {
   const name = lobbyCropName(version);
   const view = $("lobby-crop-view");
@@ -771,11 +774,20 @@ function renderLobbyCropPreview(version) {
   applyHeroPortrait(view, name);
   const range = $("lobby-crop-zoom");
   if (range) range.value = String(crop.zoom);
-  const readout = $("lobby-crop-readout");
-  if (readout) {
-    readout.textContent = `${crop.zoom.toFixed(2)}× · ${Math.round(crop.x)} / ${Math.round(crop.y)}`;
-  }
+  renderLobbyCropReadout(crop);
   return crop;
+}
+
+/** 读数（请求倍率 · 位置；封顶了就把实际倍率与原因写上）。滑块不动，只重写这一格。 */
+function renderLobbyCropReadout(crop) {
+  const readout = $("lobby-crop-readout");
+  const view = $("lobby-crop-view");
+  if (!readout) return null;
+  const value = crop || heroCropFor(lobbyCropName(lobbyHeroPick()));
+  const zoom = Number(view && view.getAttribute("data-crop-zoom"));
+  const natural = Number(view && view.getAttribute("data-crop-natural-width"));
+  readout.textContent = heroCropReadoutText(value, zoom, natural);
+  return null;
 }
 
 /** 保存一份新取景并重画预览（调用方给的是完整 `{zoom,x,y}`；归一 / 钳制在 core）。 */
@@ -793,18 +805,23 @@ function lobbyCropSetOpen(open) {
   return null;
 }
 
-/** 拖动预览：横向 / 纵向各按「放大后溢出的那一截」换算成百分比。 */
+/** 拖动预览：横向 / 纵向各按「放大后溢出的那一截」换算成百分比。
+ *
+ * 换算用**实际画出来的倍率**（`data-crop-zoom`，封顶后）：源图不够大被封顶时，预览里那截就
+ * 是牌桌上那截；再按请求倍率换算，拖动速度会跟画面差一截。缩放回 1 以后没得拖，那一轴不动。 */
 function lobbyCropPointerDown(event) {
   if (!event || event.button !== 0) return;
   const view = $("lobby-crop-view");
   const name = lobbyCropName(lobbyHeroPick());
   if (!view || !name) return;
   const crop = heroCropFor(name);
+  const effective = Number(view.getAttribute("data-crop-zoom"));
   lobbyCropDrag = {
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
     rect: view.getBoundingClientRect(),
+    zoom: effective > 0 ? Math.min(crop.zoom, effective) : crop.zoom,
     crop: { zoom: crop.zoom, x: crop.x, y: crop.y },
   };
   view.classList.add("is-dragging");
@@ -822,15 +839,17 @@ function lobbyCropPointerMove(event) {
   if (!drag || !event || event.pointerId !== drag.pointerId) return null;
   const width = Math.max(1, drag.rect.width);
   const height = Math.max(1, drag.rect.height);
-  const overflowX = Math.max(1, width * (drag.crop.zoom - 1));
-  const overflowY = Math.max(1, (width * drag.crop.zoom) / LOBBY_CROP_RATIO - height);
+  const zoom = drag.zoom > 0 ? drag.zoom : drag.crop.zoom;
+  const overflowX = Math.max(0, width * (zoom - 1));
+  const overflowY = Math.max(0, (width * zoom) / LOBBY_CROP_RATIO - height);
   const dx = event.clientX - drag.startX;
   const dy = event.clientY - drag.startY;
   const clamp = (value) => Math.min(100, Math.max(0, value));
+  // 溢出不足 1px ⇒ 这一轴没有可拖的余量（缩到 1 倍时就是如此），保持原值不跳。
   setLobbyCrop({
     zoom: drag.crop.zoom,
-    x: clamp(drag.crop.x - (dx / overflowX) * 100),
-    y: clamp(drag.crop.y - (dy / overflowY) * 100),
+    x: overflowX > 1 ? clamp(drag.crop.x - (dx / overflowX) * 100) : drag.crop.x,
+    y: overflowY > 1 ? clamp(drag.crop.y - (dy / overflowY) * 100) : drag.crop.y,
   });
   return null;
 }
@@ -896,6 +915,10 @@ function wireLobbyCrop() {
     view.addEventListener("pointerup", lobbyCropPointerEnd);
     view.addEventListener("pointercancel", lobbyCropPointerEnd);
     view.addEventListener("wheel", lobbyCropWheel, { passive: false });
+  }
+  // 源图解码完 / 窗口变了 ⇒ 有效倍率变：预览与读数跟着重贴（滑块与存着的值都不动）。
+  if (typeof heroPortraitOnRefresh === "function") {
+    heroPortraitOnRefresh(() => renderLobbyCropReadout(null));
   }
   return null;
 }

@@ -37440,4 +37440,59 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
   !existsSync(SCRIPT_SAVE_FILE) && !existsSync(svSaveFile),
   `save=${existsSync(SCRIPT_SAVE_FILE)} presets=${existsSync(svSaveFile)}`);
 
+/* ---------------- 2026-12-05：牌桌特写的源图封顶（两条纯函数） ----------------
+ *
+ * 用户口径（2026-12-05，选 A）：取景倍率不是死的，要按**丢进去的原图**实时算——源图像素不够
+ * 画那么大就封顶，并把「请求 → 实际」与源图宽写进开局页面板。判据全落在 `core.js` 的两条
+ * 纯函数上：`heroCropEffectiveZoom`（有效倍率）+ `heroCropReadoutText`（读数文案）。
+ *
+ * 参考框宽随窗口走：1920 宽窗口 = 183.08 dsu ≈ 220 CSS px；530×750 的源图在 DPR 1.5 下
+ * 只够 530 / (220 × 1.5) ≈ 1.61×，所以请求 2.20× 会被压到 1.61×。
+ */
+{
+  const zoom = (want, width, dpr, natural) => (
+    typeof ui.heroCropEffectiveZoom === "function"
+      ? ui.heroCropEffectiveZoom(want, width, dpr, natural)
+      : "缺");
+  const text = (crop, effective, natural) => (
+    typeof ui.heroCropReadoutText === "function"
+      ? ui.heroCropReadoutText(crop, effective, natural)
+      : "缺");
+  const ref = 220;   // 1920 宽窗口的参考框宽（CSS px）
+  const near = (value, want) => typeof value === "number" && Math.abs(value - want) < 1e-6;
+
+  // 够大 / DPR 1 / 读数缺一项 ⇒ 一律按请求画（与加封顶前一样，不凭空压用户的数）。
+  check("HP-01a 源图够大或读数不全 ⇒ 按请求画：DPR 1 的 2.20× 不封顶，框宽 / DPR / 源图宽未知也不封顶",
+    near(zoom(2.2, ref, 1, 530), 2.2)
+    && near(zoom(1.6, ref, 1.5, 530), 1.6)
+    && near(zoom(2.2, 0, 1.5, 530), 2.2)
+    && near(zoom(2.2, ref, 0, 530), 2.2)
+    && near(zoom(2.2, ref, 1.5, 0), 2.2),
+    `DPR1=${zoom(2.2, ref, 1, 530)} 1.6=${zoom(1.6, ref, 1.5, 530)}`
+      + ` 框=${zoom(2.2, 0, 1.5, 530)} dpr=${zoom(2.2, ref, 0, 530)}`
+      + ` 源=${zoom(2.2, ref, 1.5, 0)}`);
+
+  // 封顶：530 的源图在 220 CSS px × DPR 1.5 下只够 1.606×；再小就到下限 1（不缩，宁可糊也不露底）。
+  check("HP-01b 源图不够 ⇒ 封顶到 源图宽 / (框宽 × DPR)：530px@1.5 得 1.606×，600px 框 @DPR3 落回下限 1，请求越界先归一",
+    near(zoom(2.2, ref, 1.5, 530), 530 / (ref * 1.5))
+    && near(zoom(2.2, ref, 1.5, 530), 1.6060606)
+    && near(zoom(2.2, 600, 3, 530), 1)
+    && near(zoom(5, 100, 1, 1000), 2.2)
+    && near(zoom(0.2, 100, 1, 1000), 1),
+    `封顶=${zoom(2.2, ref, 1.5, 530)} 需要=${530 / (ref * 1.5)}`
+      + ` 下限=${zoom(2.2, 600, 3, 530)} 上限=${zoom(5, 100, 1, 1000)}`
+      + ` 下限请求=${zoom(0.2, 100, 1, 1000)}`);
+
+  // 面板读数三态：封顶（请求 → 实际 + 原因）/ 封顶但源图宽未知 / 没封顶（倍率 · 位置）。
+  check("HP-01c 读数三态：2.20× → 1.61×（源图 530px 不够）/ 2.20× → 1.61× / 2.20× · 50 / 8",
+    text({ zoom: 2.2, x: 50, y: 8 }, 1.60606, 530) === "2.20× → 1.61× · 源图 530px 不够"
+    && text({ zoom: 2.2, x: 50, y: 8 }, 1.60606, 0) === "2.20× → 1.61×"
+    && text({ zoom: 2.2, x: 50, y: 8 }, 2.2, 530) === "2.20× · 50 / 8"
+    && text({ zoom: 2.2, x: 50.4, y: 8.4 }, 2.197, 530) === "2.20× · 50 / 8",
+    `${text({ zoom: 2.2, x: 50, y: 8 }, 1.60606, 530)}`
+      + ` | ${text({ zoom: 2.2, x: 50, y: 8 }, 1.60606, 0)}`
+      + ` | ${text({ zoom: 2.2, x: 50, y: 8 }, 2.2, 530)}`
+      + ` | ${text({ zoom: 2.2, x: 50.4, y: 8.4 }, 2.197, 530)}`);
+}
+
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);
