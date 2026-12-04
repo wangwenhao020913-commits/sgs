@@ -156,7 +156,9 @@ function skillInkFxPlay(event) {
       name,
       w: box.width,
       h: box.height,
-      dpr: Math.min(2, window.devicePixelRatio || 1),
+      // 用户 2026-12-04 第四轮（"有墨字就卡"）：后备缓冲像素比 2 → **1.25**。
+      // 墨字是柔边，1.25 倍肉眼看不出，但像素数降到 ~39%（1.25² ÷ 2²）。
+      dpr: Math.min(1.25, window.devicePixelRatio || 1),
       seal: "技",
     });
   } catch (error) {

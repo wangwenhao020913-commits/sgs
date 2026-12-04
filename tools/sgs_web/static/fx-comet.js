@@ -1,5 +1,6 @@
 /* SGS 前端 · 技能入包流光（**照原型整段搬**：`proto.js:flyComet` 1841–1930 + `tailD` 1823 /
- * `bezier` 1786 / `ghostCard` 1983 / `burst` 2014；CSS 见 `style.css` 的 `.fx-*` / `.streak-card`）。
+ * `bezier` 1786 / `burst` 2014；CSS 见 `style.css` 的 `.fx-*`。原型的 `ghostCard`（残影卡）
+ * **不再实现**：用户 2026-12-04 第四轮要求去掉（它逐帧重写 filter，最贵的一笔）。
  *
  * 用户 2026-12-03：「技能流光不行，重做；X选1技能、获得特定技能都要按照原型里的特效那样
  * （照搬原型里的光效）」——旧实现（`fx-streak.js`）是一条 2.4px 的 SVG 曲线加一个光点，
@@ -13,7 +14,7 @@
  *   ⑤ 头部渐变球（白色径向渐变，边飞边长到 r ≈ 24）
  *   ⑥ 白色芯点（r 3.6）+ 7 颗绕头旋转的火花
  * 落点：22 颗爆散火花（`.fx-spark` / `sparkFly`）+ 落点 `.is-landed`；传说卡整条轨迹按
- * `hsl()` 循环换色（`rainbow`），并先甩出一张**残影卡**（`ghostCard`：被模糊 / 提亮 / 淡出）。
+ * `hsl()` 循环换色（`rainbow`）。**没有残影卡**（用户 2026-12-04 第四轮去掉）。
  *
  * 坐标系：原型那层在画布里（absolute），本仓的窗是**全视口 fixed 覆盖层**，故这里直接用
  * `getBoundingClientRect()` 的视口坐标，层也 fixed——两者等价，且不用去减画布偏移。
@@ -131,46 +132,6 @@ window.SgsComet = (function () {
       host.appendChild(spark);
       window.setTimeout(() => drop(spark), 950);
     }
-  }
-
-  /** 起飞时甩出一张残影卡（原型 `ghostCard`）：沿贝塞尔往控制点方向飞 22%，320ms 里
-   * 模糊 + 提亮 + 淡出。`row` 是目录行（名字 / 拥有者 / 稀有度），卡面走同一份 `skillCardPaint`。 */
-  function ghostCard(fromRect, row, color, from, control) {
-    if (!row || typeof skillCardPaint !== "function") return null;
-    const ghost = document.createElement("div");
-    ghost.className = "streak-card";
-    ghost.style.left = `${fromRect.left}px`;
-    ghost.style.top = `${fromRect.top}px`;
-    ghost.style.width = `${fromRect.width}px`;
-    ghost.style.height = `${fromRect.height}px`;
-    ghost.style.setProperty("--streak-color", color);
-    const card = document.createElement("div");
-    card.style.width = "100%";
-    card.style.height = "100%";
-    card.style.margin = "0";
-    skillCardPaint(card, row, { kind: row.kind, price: false });
-    ghost.appendChild(card);
-    document.body.appendChild(ghost);
-    const started = window.performance ? performance.now() : Date.now();
-    const dur = 320;
-    const toward = {
-      x: from.x + (control.x - from.x) * 0.22,
-      y: from.y + (control.y - from.y) * 0.22,
-    };
-    const step = (now) => {
-      const t = clamp((now - started) / dur, 0, 1);
-      const ease = t * t;
-      const p = bezier(from, { x: (from.x + toward.x) / 2, y: (from.y + toward.y) / 2 }, toward, ease);
-      ghost.style.transform = `translate(${p.x - from.x}px, ${p.y - from.y}px)`
-        + ` scale(${1 + ease * 0.08}) rotate(${ease * 4}deg)`;
-      ghost.style.filter = `blur(${ease * 3.5}px) brightness(${1 + ease * 1.25})`
-        + ` drop-shadow(0 0 ${8 + ease * 16}px ${color})`;
-      ghost.style.opacity = String(1 - Math.pow(t, 1.8));
-      if (t < 1) window.requestAnimationFrame(step);
-      else drop(ghost);
-    };
-    window.requestAnimationFrame(step);
-    return ghost;
   }
 
   /** 落点的「收到」回执（原型 `addSkillToBag` 那三行）：`--land-color` + `.is-landed`。 */
@@ -311,7 +272,10 @@ window.SgsComet = (function () {
       }
     };
     window.requestAnimationFrame(guarded);
-    ghostCard(fromRect, row, color, from, control);
+    // 用户 2026-12-04 第四轮："卡牌飞行的残影是什么？去除试试，不要去除淡出效果"。
+    // 原来这里会 `ghostCard(...)` 甩一张残影卡：它**每一帧**都重写
+    // `filter: blur() brightness() drop-shadow()`——逐帧改 filter 等于每帧重新栅格化整张卡，
+    // 是这条飞行里最贵的一笔。残影已删；飞行本体（光晕 / 火花 / 落点 / 淡出）一条没动。
     return svg;
   }
 

@@ -335,12 +335,18 @@ function tableViewForRender() {
  * 而牌桌可能在解锁之前就开始轮询了。`SgsSkillVoice.prewarm` 自己按武将为键幂等，
  * 所以重复调用只是几次查表；索引没就绪时它直接返回 0（静默）。
  */
-function warmSeatVoices(players) {
+function warmSeatVoices(players, localSeat) {
   const api = typeof window !== "undefined" ? window.SgsSkillVoice : null;
   if (!api || typeof api.prewarm !== "function") return;
   const names = [];
+  // 用户 2026-12-04 第四轮："发完初始牌卡住几秒"。第一版把 8 名武将的几十条 mp3 全排上，
+  // 摊在开局那几秒里 ⇒ 与轮询 / 开场回放抢资源。现在**只预热自己的武将**（真正常用的那一批，
+  // 通常 4～6 条）：收益的大头仍在，队列短一个数量级。
   for (const player of players || []) {
-    if (player && player.hero_name) names.push(String(player.hero_name));
+    if (!player || !player.hero_name) continue;
+    if (localSeat !== undefined && localSeat !== null
+        && Number(player.seat) !== Number(localSeat)) continue;
+    names.push(String(player.hero_name));
   }
   if (names.length) api.prewarm(names);
 }
@@ -349,7 +355,7 @@ function renderTable() {
   const view = tableViewForRender();
   if (!view) return;
   const snapshot = view.snapshot;
-  warmSeatVoices(snapshot.players);
+  warmSeatVoices(snapshot.players, snapshot.seat);
   $("t-phase").textContent = phaseLabel(snapshot.phase);
   const turnSeat = snapshot.turn_seat;
   $("t-turn").textContent = turnSeat === null || turnSeat === undefined

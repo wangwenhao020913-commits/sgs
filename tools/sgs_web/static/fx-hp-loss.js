@@ -828,16 +828,16 @@
     /* 纸色柔光：把字从背后的墨晕里托出来，但看不出边。
      * 用户 2026-12-04 第四轮："失去体力的数字还太暗" ⇒ 圈更宽（.055 → .085）、更实（→ 1）。
      * 这一圈是**烘在字上**的，不再靠 CSS 的全屏 drop-shadow（那层已按同一条反馈撤掉）。 */
-    var blur = px * 0.085;
+    var blur = px * 0.115;
     if (typeof c.filter === "string") {
       c.filter = "blur(" + blur.toFixed(1) + "px)";
-      c.fillStyle = "rgba(255,252,244,1)";
+      c.fillStyle = "rgba(255,253,247,1)";
       paintNumber();
       paintNumber();
       c.filter = "none";
     } else {
-      c.strokeStyle = "rgba(255,252,244,0.95)";
-      c.lineWidth = px * 0.075;
+      c.strokeStyle = "rgba(255,253,247,1)";
+      c.lineWidth = px * 0.10;
       c.strokeText(body, bodyCx, 0);
     }
 

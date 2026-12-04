@@ -268,8 +268,8 @@
     c.save();
     c.lineJoin = "round";
     c.lineCap = "round";
-    c.strokeStyle = "rgba(255,252,244,0.94)";
-    c.lineWidth = Math.max(2, size * 0.095);
+    c.strokeStyle = "rgba(255,253,247,1)";
+    c.lineWidth = Math.max(3, size * 0.135);
     c.strokeText(ch, mid, baseY);
     c.restore();
 

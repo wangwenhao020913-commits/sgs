@@ -232,7 +232,7 @@ function vitalFxLayer() {
 /** 演出画布的分辨率上限：牌桌是 1920 设计单位撑满屏，1.5 倍已看不出锯齿。 */
 function vitalFxDpr() {
   const ratio = Number(window.devicePixelRatio);
-  return Number.isFinite(ratio) && ratio > 0 ? Math.min(1.5, ratio) : 1;
+  return Number.isFinite(ratio) && ratio > 0 ? Math.min(1.25, ratio) : 1;
 }
 
 /** 覆盖层的目标画布尺寸（CSS px）。牌桌档按它建画布、内部 1:1 合成。 */
@@ -555,6 +555,9 @@ function vitalRequestFrame() {
     if (vitalPlays.length) vitalRequestFrame();
   });
 }
+
+/* 注：30fps 门试过、**撤回**——与伤害层同一条理由（画面与音效共用一个 `t` 逐帧喂，
+ * 跳帧会让声画脱钩，`U-SFX-03a/d` 钉着这条契约）。纹理那一半已降（dpr 1.5 → 1.25）。 */
 
 function vitalStopFrame() {
   if (vitalFrame === null) return;

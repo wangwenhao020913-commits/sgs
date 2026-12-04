@@ -1108,6 +1108,14 @@ function delayOf(record, base = state.eventDelayMs) {
  */
 const PLAYBACK_HOLD_POLL_MS = 120;
 
+/** 正在 `flushPlayback` 里快进（用户 2026-12-04 第四轮："开局发完牌卡住几秒，然后一次性演出很多步"）。
+ *
+ * **注**：试过在快进时不重绘 / 不飞（`playbackFlushing` 标志）来省掉 N−1 次整桌重建，
+ * 但烟测的 7 条**契约**断言（U4-01-n/o/p/q、U-SFX-03a/d、票 07-E1）钉的正是"快进也逐条
+ * 走同一个钩子"（飞行器 / 音效 tick / 终局三件套），改动后全红 ⇒ 撤回。
+ * 那条"卡住几秒"改从**源头**治：`poll()` 的回包不再在回放期间触发 `applyView`（见那里）。
+ */
+
 /** 回放暂停的**登记表**（票 07）：键 = 提供方名，值 = 只读判据 `() => 原因串`。
  *
  * 为什么是登记表、而不是在 `stepPlayback` 里直接问伤害层：3 / 4 档伤害只是**第一个**要冻住
@@ -2353,6 +2361,11 @@ async function poll() {
     // 票 05（R14②）：回包要**属于当前这一局**。换局后旧会话的回包（abort 没赶上 / 浏览器
     // 不支持）会带着上一局的整批记录——就地丢弃，连空转分支（`applyIdle*`）也不许走。
     if (!body || body.session_id !== state.sessionId) return;
+    // 取增量**在飞的那段时间**里用户可能已经开了另一批回放（点提交 / 开局批）。这一份就
+    // 先丢掉：`state.cursor` 没动，下一轮会原样再要一次。**不能**在这里 applyView——那会
+    // `flushPlayback` 把正在播的一批同步快进（用户 2026-12-04 第四轮报的"卡住几秒 +
+    // 一次性演很多步"就是这条竞态叠在 `flushPlayback` 的逐条重绘上）。
+    if (state.playback) return;
     pollFailures = 0;
     if (pollIsIdle(body)) {
       // 票 18：空转期的**视图级五谷状态**（`view.harvest`）变了 ⇒ 重画亮牌节点（不清选择）。

@@ -284,9 +284,9 @@ body {
  * 画布与面板窗各自声明 `--dsu`，故两者各拿各的口径（`var()` 在**声明处**求值，
  * 提到 `:root` 会让画布拿到视口口径——这正是本票要消灭的那个偏差）。
  * 票 06 的技能浮层与面板窗同姿态：住在所有 `<main>` 之外，也自带 `--dsu`（见 `.skilltip`）。 */
-.design-canvas, .script-confirm, .skilltip, .streak-card {
+.design-canvas, .script-confirm, .skilltip {
   /* 原型 `--f10`（proto.css 60）：悬停纸签的 `.nc-kind` / `.nc-foot` 读它，本仓此前没有这一档。
-   * `.streak-card`（入包流光的残影卡，`fx-comet.js`）也住在这之外，故一并列进来。 */
+   * （`.streak-card` 残影卡 2026-12-04 第四轮已删，不再需要进这张表。） */
   --f10: max(9px, calc(10 * var(--dsu)));
   --f11: max(10px, calc(11 * var(--dsu)));
   --f12: max(10px, calc(12 * var(--dsu)));
@@ -4172,20 +4172,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
   0% { transform: translate(0, 0) scale(1); opacity: 1; }
   100% { transform: translate(var(--dx), var(--dy)) scale(.15); opacity: 0; }
 }
-/* 起飞时甩出的那张残影卡（原型 `.streak-card`）：位移 / 模糊 / 提亮都在 JS 里逐帧写。 */
-.streak-card, .streak-card * { pointer-events: none; }
-.streak-card {
-  position: fixed; z-index: 93; pointer-events: none;
-  /* 与面板窗 / 浮层同一个姿势自带 `--dsu` 与卡面定尺（它挂在 body 上，吃不到画布那一份）。 */
-  --dsu: calc(min(100vw, 100vh * 16 / 9) / 1600);
-  --card-w: calc(158.8 * var(--dsu));
-  --card-h: calc(84 * var(--dsu));
-  transform-origin: 50% 50%;
-  /* 用户 2026-12-04 第四轮："卡牌飞行动画也卡"。残影卡是**逐帧位移**的元素，挂在它身上的
-   * `filter: drop-shadow` 会让浏览器每帧重新栅格化整张卡（GPU 上也是一遍全图重采样）。
-   * 残影卡是矩形，`box-shadow` 画出来一样的东西，但只是**画一次**跟着图层一起位移。 */
-  box-shadow: 0 0 calc(10 * var(--dsu)) var(--streak-color, #cfd3d6);
-}
+/** 用户 2026-12-04 第四轮："卡牌飞行的残影是什么？去除试试，不要去除淡出效果" ⇒
+ *  原型的**残影卡**（`.streak-card`）整套删除：它逐帧重写 `filter: blur() brightness()
+ *  drop-shadow()`，是那条飞行里最贵的一笔。飞行本体与淡出都在（`fx-comet.js`）。 */
 
 /* 铜钱飞行 / 纸色 toast（fx-streak.js）：层挂 document.body（fixed / z 90），
  * 收起商店或回地图都不清在飞的铜钱；铜钱本体是 `.fx-coin`（见下）。 */

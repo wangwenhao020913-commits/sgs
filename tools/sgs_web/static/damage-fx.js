@@ -256,10 +256,14 @@ function damageFxLayer() {
   return layer && layer.classList ? layer : null;
 }
 
-/** 演出画布的分辨率上限：牌桌是 1920 设计单位撑满屏，1.5 倍已看不出锯齿。 */
+/** 演出画布的分辨率上限：牌桌是 1920 设计单位撑满屏。
+ *
+ * 用户 2026-12-04 第四轮（"演出动效就卡，把帧率和纹理降低试试"）：**1.5 → 1.25**。
+ * 这一层是**全屏**画布，像素数按 dpr² 涨（1.5² = 2.25 倍，1.25² ≈ 1.56 倍）——降一档
+ * 就省掉约 30% 的每帧填充，而刀光是柔边，1.25 倍下看不出区别。 */
 function damageFxDpr() {
   const ratio = Number(window.devicePixelRatio);
-  return Number.isFinite(ratio) && ratio > 0 ? Math.min(1.5, ratio) : 1;
+  return Number.isFinite(ratio) && ratio > 0 ? Math.min(1.25, ratio) : 1;
 }
 
 /** 覆盖层的目标画布尺寸（CSS px）。牌桌档按它建画布、内部 1:1 合成——**不再**
@@ -794,6 +798,11 @@ function damageRequestFrame() {
     if (damagePlays.length) damageRequestFrame();
   });
 }
+
+/* 注：试过在这里加 30fps 门（用户 2026-12-04 第四轮"把帧率降低试试"），**撤回**——
+ * 演出的音效是与画面同一个 `t` 逐帧喂的（`U-SFX-03a` / `U-SFX-03d` 两条契约断言：
+ * tick 的 t 与 draw 的 t 必须逐个相等）。跳帧会让画与声脱钩，只能整条一起降，
+ * 那就不是"降帧率"而是"改演出"了。**纹理那一半已降**（dpr 1.5 → 1.25，见上）。 */
 
 function damageStopFrame() {
   if (damageFrame === null) return;
