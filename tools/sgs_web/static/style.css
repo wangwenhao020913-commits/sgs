@@ -452,9 +452,10 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 :root {
   --card-w: 114; --card-h: 161;
   --card-pad: 4; --card-rank-top: 19;
-  /* 牌名 28 = 「一行放得下 4 个字」的容量（可读内宽 ≈ 112 ÷ 4）；牌面只印前两个字
-   * （`core.js:shortCardName`，用户 2026-12-04），故 1～2 个字会排得很大。 */
-  --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 28; --card-ctype-fs: 12;
+  /* 牌名 21 = 「一行放得下 5 个字」的基准（可读内宽 ≈ 106 ÷ 21）；牌面印**全名**，
+   * 超过 5 个字的由 `core.js:cardNameFontSize` 就地收字号（用户 2026-12-04 第二轮：
+   * "回21号，取消截断（字体随字数增加而减小）"）。 */
+  --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 21; --card-ctype-fs: 12;
   --card-ctype-bottom: 11; --card-tag-fs: 11; --card-tag-top: 39;
   --card-corner: 26; --card-mark: 10; --card-mark-left: 8;
 }
@@ -497,9 +498,9 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   /* 用户 2026-11-26：牌名**绝对居中**——不扣花色 / 点数占的那一列，直接铺满卡面宽度居中。 */
   position: absolute; left: 0; right: 0;
   top: calc(var(--card-pad) * var(--dsu));
-  /* 用户 2026-12-04：牌面只印**前两个字**（`core.js:shortCardName`），字号按「一行放得下
-   * 4 个字」定（`--card-name-fs: 28`，卡面 114 宽 ⇒ 可读内宽 ≈ 112）。全名留在节点的
-   * `title` 上，悬停 / 读屏不丢信息。 */
+  /* 用户 2026-12-04 第二轮：牌面印**全名**、基准 **21** 号（卡面 114 宽 ⇒ 可读内宽 ≈ 106，
+   * 一行放得下 5 个字）；更长的牌名由 JS 在节点上就地收字号（`core.js:cardNameFontSize`），
+   * 故这里仍是"没超过基准时"的唯一参数表。 */
   text-align: center; font-size: calc(var(--card-name-fs) * var(--dsu)); font-weight: 700;
   letter-spacing: .01em; line-height: 1.15;
   /* 绝对居中的四字牌名会压到左上角的花色 / 点数：给牌名一层纸白描边，重叠处读得清。 */
@@ -1456,8 +1457,9 @@ button.mini-slot { cursor: pointer; }
   box-sizing: border-box; padding: 1px 2px 2px;
 }
 .stage-caption .cap-line {
-  /* 用户 2026-11-26 第三次调大：12 → 14 → **16** 设计单位（每行 5 字：5 × 16 = 80 ≤ 84）。 */
-  font-size: calc(16 * var(--dsu)); line-height: 1.25;
+  /* 用户 2026-12-04 第二轮第四次调大：16 → **20** 设计单位（"一行放 4 个字"：4 × 20 = 80，
+   * 卡面可读内宽 ≈ 110）。换行容量 `STAGE_CAPTION_LINE_UNITS` 与它同步（`card-view.js`）。 */
+  font-size: calc(20 * var(--dsu)); line-height: 1.25;
   white-space: nowrap; text-align: center;
 }
 /* 一个 token = 一个不可拆的横向单元（换行只在 token 之间挑），里面的段各带自己的颜色。 */

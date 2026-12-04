@@ -329,10 +329,27 @@ function tableViewForRender() {
   return state.view;
 }
 
+/** 本局在场武将的**语音预热**（用户 2026-12-04 第 4 条："一句游戏开始时缓存图片语音"）。
+ *
+ * 牌桌每次重绘都问一遍是**故意的**：索引（`/api/skill_voices`）要到第一次手势解锁后才就绪，
+ * 而牌桌可能在解锁之前就开始轮询了。`SgsSkillVoice.prewarm` 自己按武将为键幂等，
+ * 所以重复调用只是几次查表；索引没就绪时它直接返回 0（静默）。
+ */
+function warmSeatVoices(players) {
+  const api = typeof window !== "undefined" ? window.SgsSkillVoice : null;
+  if (!api || typeof api.prewarm !== "function") return;
+  const names = [];
+  for (const player of players || []) {
+    if (player && player.hero_name) names.push(String(player.hero_name));
+  }
+  if (names.length) api.prewarm(names);
+}
+
 function renderTable() {
   const view = tableViewForRender();
   if (!view) return;
   const snapshot = view.snapshot;
+  warmSeatVoices(snapshot.players);
   $("t-phase").textContent = phaseLabel(snapshot.phase);
   const turnSeat = snapshot.turn_seat;
   $("t-turn").textContent = turnSeat === null || turnSeat === undefined

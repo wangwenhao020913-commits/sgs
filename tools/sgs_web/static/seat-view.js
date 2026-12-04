@@ -386,10 +386,10 @@ function miniSlotNode(options) {
   if (!mount) {
     const value = document.createElement("span");
     value.className = "slot-v";
-    // 用户 2026-12-04：座位卡槽位上的牌名也只印**前两个字**（青龙 / 八卦 / 乐不 …），
-    // 全名留在槽的 `title` 上（悬停卡面预览本来也画完整牌名）。
+    // 用户 2026-12-04 第二轮：槽位上的牌名也印**全名**（`.slot-v` 本来就允许折行、
+    // 四字 / 五字放得下；上一版的"只印前两个字"已撤）。悬停仍是完整卡面预览。
     const fullValue = cardName(card);
-    value.textContent = shortCardName(fullValue);
+    value.textContent = fullValue;
     value.setAttribute("title", fullValue);
     node.appendChild(value);
   } else if (distanceBonus) {

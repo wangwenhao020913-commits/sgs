@@ -937,9 +937,17 @@ const check = (label, ok, detail = "") => {
   else { failures += 1; console.log(`FAIL ${label}${detail ? ` — ${detail}` : ""}`); }
 };
 const $ = (id) => documentShim.getElementById(id);
-/** 卡面 / 座位槽位上的牌名 = **前两个字**（`core.js:shortCardName`，用户 2026-12-04：
- *  无中 / 乐不 / 青龙 / 八卦）。烟测的期望值一律过这一道，别在每条断言里手抄截断后的字面量。 */
-const shortCardLabel = (name) => Array.from(String(name)).slice(0, 2).join("");
+/** 卡面 / 座位槽位上的牌名 = **全名**（用户 2026-12-04 第二轮："取消截断"；长牌名由
+ *  `core.js:cardNameFontSize` 收字号，字一个不少）。烟测的期望值一律过这一道，别在每条
+ *  断言里手抄字面量。**只**用于卡面 / 槽位：舞台题名里的牌名 / 技能名会被截成前两个字
+ *  （`card-view.js:STAGE_CAPTION_SHORT_CLASSES`），那条判据要自己写截断后的字。 */
+const cardLabel = (name) => String(name === null || name === undefined ? "" : name);
+/** **舞台题名**里的牌名 / 技能名 = **前两个字**（用户 2026-12-04 第二轮：卡面印全名、
+ *  题名截两字；规则住 `card-view.js:STAGE_CAPTION_SHORT_CLASSES`）。 */
+const captionCardLabel = (name) => Array.from(String(name === null || name === undefined ? "" : name)).slice(0, 2).join("");
+/** 卡面右下角的**标记芯片**：仍然只印前两个字（`core.js:shortCardName`，芯片只有一行）。
+ *  2026-12-04 第二轮取消截断的是**牌名**，不是标记。 */
+const tagLabel = (name) => Array.from(String(name === null || name === undefined ? "" : name)).slice(0, 2).join("");
 /** 集合相等（`CODING_STANDARDS` §4：断集合就明说集合，不先 sort 再比序列）。
  *  元素一律按字符串比——数字 / 字符串混用不会给出假红。 */
 const setEquals = (actual, expected) => {
@@ -3701,7 +3709,7 @@ ui.state.view = synthView({
 ui.renderTable();
 const processingText = $("t-processing").text();
 check("㉿P1 处理区渲染出五谷亮牌（不只轮到自己才看得见）",
-  processingText.includes(shortCardLabel("五谷丰登")) && processingText.includes("闪"),
+  processingText.includes(cardLabel("五谷丰登")) && processingText.includes("闪"),
   `处理区="${processingText.replace(/\s+/g, " ").trim()}"`);
 check("㉿P2 处理区的牌不可点（公开信息，不是我的选择）",
   $("t-processing").children.length > 0 && Array.from($("t-processing").children).every((c) => !(c.listeners.click || []).length));
@@ -9480,7 +9488,7 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   check("㉿GX3 上行 = 被观看的 3 张牌，顺序与 revealed 一致",
     JSON.stringify(cardIndexes(topRow)) === "[0,1,2]"
       && ["八卦阵", "闪", "雌雄双股剑"].every(
-        (name) => cardsBox(topRow).text().includes(shortCardLabel(name))),
+        (name) => cardsBox(topRow).text().includes(cardLabel(name))),
     `上行=${cardsBox(topRow).text()}`);
   check("㉿GX4 下行 = 3 个空槽（自由切分下留 count 个落点）",
     slots(bottomRow).length === 3 && cardIndexes(bottomRow).length === 0,
@@ -10240,10 +10248,10 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   // 字号 20 → 16；花色 / 点数 / 虚转角标挤到边缘（14/11 → 10/9）。
   // 用户 2026-11-30：卡面 88 → 114（+30%），尺寸 / 字号收进 `:root` 变量（改一处就整体放大）；
   // 点数加粗（12 号不加粗时糊成一团）。舞台不再是面板（见 U1-02c4）。
-  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 14 加粗（800）/ 牌名 28（一行 4 字）/ 底行 12），全套卡面共用一套",
+  check("U1-02c3 CSS：卡面尺寸 / 字号住在 `:root` 变量（114×161、花色 14 / 点数 14 加粗（800）/ 牌名 21（基准 5 字）/ 底行 12），全套卡面共用一套",
     /--card-w:\s*114;/.test(css) && /--card-h:\s*161;/.test(css)
       && /--card-suit-fs:\s*14;/.test(css) && /--card-rank-fs:\s*14;/.test(css)
-      && /--card-name-fs:\s*28;/.test(css) && /--card-ctype-fs:\s*12;/.test(css)
+      && /--card-name-fs:\s*21;/.test(css) && /--card-ctype-fs:\s*12;/.test(css)
       && /\.card\.face\s*\{[^}]*width:\s*calc\(var\(--card-w\) \* var\(--dsu\)\);\s*height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.suit\s*\{[^}]*font-size:\s*calc\(var\(--card-suit-fs\) \* var\(--dsu\)\)/s.test(css)
       && /\.card\.face \.rank\s*\{[^}]*font-size:\s*calc\(var\(--card-rank-fs\) \* var\(--dsu\)\)[^}]*font-weight:\s*800/s.test(css)
@@ -10355,21 +10363,28 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS}`);
   }
 
-  check("U1-02c15 牌面只印**前两个字**（无中 / 青龙），全名留在 `title` 上",
+  check("U1-02c15 牌面印**全名**（用户 2026-12-04 第二轮），超过基准 5 字的才收字号；全名仍在 `title` 上",
     (() => {
       const long = ui.cardFaceNode(synthCard(1, "雌雄双股剑"));
       const short = ui.cardFaceNode(synthCard(2, "无中生有"));
       const one = ui.cardFaceNode(synthCard(3, "杀"));
       const nameOf = (node) => Array.from(node.children).find(
         (child) => String(child.className || "").split(/\s+/).includes("cname"));
-      return nameOf(long).textContent === "雌雄"
+      const five = ui.cardFaceNode(synthCard(4, "青龙偃月刀"));
+      return nameOf(long).textContent === "雌雄双股剑"
         && nameOf(long).getAttribute("title") === "雌雄双股剑"
-        && nameOf(short).textContent === "无中"
+        && nameOf(short).textContent === "无中生有"
         && nameOf(short).getAttribute("title") === "无中生有"
         && nameOf(one).textContent === "杀"
-        && !nameOf(one).getAttribute("title");
+        // 字数 ≤ 基准（5）⇒ 不写字号，CSS 的 `--card-name-fs: 21` 仍是唯一参数表；
+        // 超了才在节点上收（6 字 = 17.5）。
+        && !nameOf(short).style.fontSize
+        && !nameOf(five).style.fontSize
+        && ui.cardNameFontSize("青龙偃月刀") === 21
+        && ui.cardNameFontSize("雌雄双股剑") === 21
+        && ui.cardNameFontSize("六字牌名测一下") < 21;
     })(),
-    "前两个字 / 全名 title");
+    "全名 / 5 字内不收字号 / 超了才收");
 
   check("U1-02d CSS：可指定 = 5px 绿外圈、已选 = 4px 绿内圈、悬停浅绿、行动中 = 金框，当前 + 合法有绿角点",
     /\.seat\.targetable:not\(\.tsel\)\s*\{[^}]*0 0 0 5px var\(--ok\)/s.test(css)
@@ -10409,7 +10424,7 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
         === "weapon,armor,horse_offense,horse_defense",
     `judge=${byClass(seat1, "judge-slot").length} equip=${byClass(seat1, "equip-slot").map((s) => attr(s, "data-slot")).join(",")}`);
   check("U1-02h2 槽里的牌画牌名 + 花色点数；有牌时不写槽名（装备自 2026-11-07、判定自 qunying 票 08），空槽才显示；坐骑槽只花色点数（票 26）",
-    seat1.text().includes(shortCardLabel("八卦阵")) && seat1.text().includes("闪电")
+    seat1.text().includes(cardLabel("八卦阵")) && seat1.text().includes("闪电")
       && !seat2.text().includes("赤兔")
       && (() => {
         const slots = byClass(seat1, "equip-slot");
@@ -10452,7 +10467,7 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     byClass(transSlot, "slot-trans").length === 1
       && byClass(transSlot, "slot-trans")[0].textContent === "转"
       && byClass(transSlot, "slot-suit").length === 0
-      && byClass(transSlot, "slot-v")[0].textContent === "乐不",
+      && byClass(transSlot, "slot-v")[0].textContent === cardLabel("乐不思蜀"),
     `trans=${byClass(transSlot, "slot-trans").map((n) => n.textContent)} suit=${byClass(transSlot, "slot-suit").length}`);
 
   // 用户 2026-11-07：悬停装备 / 判定区的牌 = 跟随鼠标的常规卡面小弹窗（title 不再是唯一读法）。
@@ -11584,7 +11599,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && handNode.getAttribute("data-kind") === "normal"
       && !handNode.classList.contains("attr-fire")
       && corner === undefined
-      && !!cname && cname.textContent === "无中"
+      && !!cname && cname.textContent === cardLabel("无中生有")
       && cname.getAttribute("title") === "无中生有",
     `id=${handNode && handNode.getAttribute("data-card-id")}`
       + ` kind=${handNode && handNode.getAttribute("data-kind")}`
@@ -14465,8 +14480,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && $("t-dialog-body").children.length === 1
       && $("t-dialog-body").children[0] === $("t-options")
       && $("t-options").text().includes("桃")
-      && !$("t-options").text().includes(shortCardLabel("八卦阵"))
-      && firstDialogText.includes(shortCardLabel("八卦阵")),
+      && !$("t-options").text().includes(cardLabel("八卦阵"))
+      && firstDialogText.includes(cardLabel("八卦阵")),
     `closedInBetween=${closedInBetween} body=${JSON.stringify(Array.from($("t-dialog-body").children).map((node) => node.id || node.className))} options="${$("t-options").text().slice(0, 80)}"`);
 
   /* ---- ⑥ 预发动：**默认不是弹窗**；只有选项 ≥3 项的步借同一个容器，折叠只改遮挡 ---- */
@@ -15150,7 +15165,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     $("t-options").children.length === 2
       && $("t-options").children[1].getAttribute("data-zone") === "equip"
       && $("t-options").children[1].text().includes("装备区")
-      && $("t-options").children[1].text().includes(shortCardLabel("八卦阵")),
+      && $("t-options").children[1].text().includes(cardLabel("八卦阵")),
     `块=${Array.from($("t-options").children).map((node) => node.getAttribute("data-zone")).join(",")} 文本=${$("t-options").text()}`);
 
   ui.state.sessionId = null;
@@ -15844,7 +15859,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
         && zoneSections().every((node) => node.getAttribute("data-seat") === "0")
         && zoneSlots(zoneSections()[0]).length === 2
         && zoneSlots(zoneSections()[0]).every((node) => node.textContent === "?")
-        && zoneSlots(zoneSections()[1])[0].text().includes(shortCardLabel("八卦阵"))
+        && zoneSlots(zoneSections()[1])[0].text().includes(cardLabel("八卦阵"))
         && zoneSlots(zoneSections()[2])[0].text().includes("乐不")
         && $("t-dialog-hint").textContent.includes("选择目标区域里的一张牌")
         && $("btn-pass").hidden === true
@@ -15964,7 +15979,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
           render(v);
           return zoneSections().length === 1
             && zoneSections()[0].getAttribute("data-zone") === "equip"
-            && zoneSlots(zoneSections()[0])[0].text().includes(shortCardLabel("八卦阵"));
+            && zoneSlots(zoneSections()[0])[0].text().includes(cardLabel("八卦阵"));
         })(),
       `kind=${ui.stepDialogKind(emptyHand)} 块=${zoneSections().map((n) => n.getAttribute("data-zone")).join(",")}`);
   }
@@ -16158,7 +16173,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     revealCards().length === 4
       && revealCards().map((node) => node.getAttribute("data-card-id")).join(",") === "2,3,4,6"
       && revealCards().map((node) => node.text()).join(",").includes("闪")
-      && revealCards().map((node) => node.text()).join(",").includes(shortCardLabel("无懈可击")),
+      && revealCards().map((node) => node.text()).join(",").includes(cardLabel("无懈可击")),
     `卡=${revealCards().map((node) => `${node.getAttribute("data-card-id")}:${node.text().replace(/\s+/g, "")}`).join("/")}`);
 
   check("U2-11c 被拿走的牌留在原位、置灰、标座号 0，牌面描述仍在（检视可用）",
@@ -17424,7 +17439,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && equipSection.getAttribute("data-zone") === "equip"
       && equipSection.getAttribute("data-seat") === "0"
       && zoneSlots(equipSection).length === 1
-      && zoneSlots(equipSection)[0].text().includes(shortCardLabel("八卦阵"))
+      && zoneSlots(equipSection)[0].text().includes(cardLabel("八卦阵"))
       && zoneSlots(equipSection)[0].getAttribute("data-slot-index") === "2"
       && $("t-prompt").textContent === "依次弃置目标的两张牌（手牌 / 装备区）"
       && $("t-dialog-hint").textContent.includes("依次弃置目标的两张牌（手牌 / 装备区）")
@@ -17477,7 +17492,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && zoneSlots(zoneSections()[0])[0].textContent === "?"
       && zoneSlots(zoneSections()[1]).length === 1
       && zoneSlots(zoneSections()[1])[0].getAttribute("data-slot-index") === "1"
-      && zoneSlots(zoneSections()[1])[0].text().includes(shortCardLabel("八卦阵"))
+      && zoneSlots(zoneSections()[1])[0].text().includes(cardLabel("八卦阵"))
       && $("t-dialog-title").textContent === "选择一张牌"
       && $("btn-pass").hidden === true
       && $("btn-submit").disabled === true,
@@ -19843,7 +19858,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     laneOf(101) === "processing"
       && labelOf(101) === undefined
       && lineOf(101) === ""
-      && captionOf(101) === "曹操对关羽"
+      // 题名容量自 2026-12-04 第二轮改成"一行 4 个字"，5 字的「曹操对关羽」会折成两行
+      // （`data-caption` 用 `/` 分行）——这里断的是**内容**，不是折行位置。
+      && captionOf(101).replace(/\//g, "") === "曹操对关羽"
       && $("t-context").textContent.includes("处理中"),
     `lane=${laneOf(101)} label=${labelOf(101)} ctype="${lineOf(101)}" caption="${captionOf(101)}" context="${$("t-context").textContent}"`);
 
@@ -19864,11 +19881,11 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
 
   step();
   step();
-  check("U3-01d 牌堆来源的判定牌：仍在处理中组、底行空、题名按词换行（刘焉乐不思蜀 / 判定）",
+  check("U3-01d 牌堆来源的判定牌：仍在处理中组、底行空、题名按词换行（刘焉乐不 / 判定）",
     laneOf(104) === "processing"
       && labelOf(104) === undefined
       && lineOf(104) === ""
-      && captionOf(104) === "刘焉乐不思蜀/判定"
+      && captionOf(104) === `刘焉${captionCardLabel("乐不思蜀")}/判定`
       && !/undefined|null/.test(stageNode(104).text())
       && fading(104),
     `lane=${laneOf(104)} label=${labelOf(104)} caption="${captionOf(104)}" text="${stageNode(104) ? stageNode(104).text() : "(缺)"}"`);
@@ -21597,7 +21614,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   check("U3-R4 快照补出来的处理中项照画服务端给的题名；没有题名的不编",
     stageNode(511) !== undefined
       && attr(stageNode(511), "data-stage-lane") === "processing"
-      && captionOf(511) === "周瑜对貂蝉"
+      && captionOf(511).replace(/\//g, "") === "周瑜对貂蝉"
       && labelOf(511) === undefined
       && stageLine(511) === ""
       && captionOf(512) === "",
@@ -24474,10 +24491,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     !!judgeSlot && !!equipSlot
       && !judgeSlot.textContent.includes("判定")
       && byClass(judgeSlot, "slot-k").length === 0
-      && judgeSlot.textContent.includes(shortCardLabel("兵粮寸断"))
+      && judgeSlot.textContent.includes(cardLabel("兵粮寸断"))
       && judgeEmptySlots.length === 2
       && judgeEmptySlots.every((slot) => slot.textContent.includes("判定"))
-      && equipSlot.textContent.includes(shortCardLabel("方天画戟"))
+      && equipSlot.textContent.includes(cardLabel("方天画戟"))
       && !equipSlot.textContent.includes("武器")
       && byClass(equipSlot, "slot-suit").length === 1,
     `judge="${judgeSlot ? judgeSlot.textContent : ""}"`
@@ -26841,7 +26858,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `slots=${watchSlotCount} card1101="${watchCardTagOf(1101) ? watchCardTagOf(1101).text() : ""}"`);
 
   check("票 93-W3 上行牌标记可见（服务端 card.tags 照画，不因为是别人的手牌就丢）",
-    watchTagTexts().includes(shortCardLabel("测试标记")),
+    watchTagTexts().includes(tagLabel("测试标记")),
     `tags=${JSON.stringify(watchTagTexts())}`);
 
   check("票 93-W4 未满 4 张「提交」灰着；右端「放弃」在（候选里的 Pass）",

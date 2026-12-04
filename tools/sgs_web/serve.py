@@ -20,6 +20,8 @@
 ``GET``          ``/api/portraits``                  武将立绘索引：显示名称 → 立绘相对路径 + 作者
 ``GET``          ``/api/hero-presets``               将池存档（5 个常驻槽位 + 活动槽位）
 ``POST``         ``/api/hero-presets``               保存某个槽位并置为活动（覆盖该槽位）
+``GET``          ``/api/hero-crops``                 立绘特写表（键 = 显示名称 → zoom/x/y）
+``PUT``          ``/api/hero-crops``                 整表覆盖保存立绘特写（换端口 / 重启不丢）
 ``GET``          ``/api/decks``                      开局页牌堆档位列表（内容包 decks 的键 + 文案）
 ``GET``          ``/api/runs``                       录像列表
 ``GET``          ``/api/runs/<name>``                某局录像（meta + 记录流）
@@ -77,7 +79,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -159,9 +161,11 @@ __all__ = [
     "GameRegistry",
     "deck_catalog",
     "hero_catalog",
+    "load_hero_crops",
     "load_hero_presets",
     "make_server",
     "main",
+    "save_hero_crops",
     "save_hero_presets",
 ]
 
@@ -178,6 +182,25 @@ DEFAULT_HERO_PRESETS_PATH: Final = DEFAULT_RUNS_DIR / HERO_PRESETS_FILENAME
 
 文件是**服务端本地状态**，不进记录流、不进录像侧车——它只是"上次保存的将池"。
 """
+
+DEFAULT_STATE_DIR: Final = REPO_ROOT / "state"
+"""服务端**跨进程**的本地状态目录（用户 2026-12-04 第 3 条；gitignored）。
+
+与 ``runs/`` 分开是刻意的：验收窗口会把 ``runs/`` 清空 / 换个 ``--runs-dir`` 重开，
+而这里存的是"用户调好的东西"，**换端口 / 重启 / 清录像都不能丢**（本窗口踩过的那次）。
+"""
+
+HERO_CROPS_FILENAME: Final = "hero-crops.json"
+DEFAULT_HERO_CROPS_PATH: Final = DEFAULT_STATE_DIR / HERO_CROPS_FILENAME
+"""立绘特写调参的落点（键 = 显示名称，值 = ``{zoom, x, y}``）。
+
+**唯一真源搬到服务端**：浏览器 ``localStorage`` 按 ``scheme://host:port`` 分区，而验收
+窗口每次都换端口 ⇒ 调好的取景"换个窗口就没了"（用户报的正是这个）。本地表降级为
+离线兜底：服务端读不到时仍按本地画，写成功一次就补回去。
+"""
+
+HERO_CROPS_MAX_ENTRIES: Final = 4096
+"""一张表的条目上限：防一份失控的文件（每个条目只有三个数，正常玩家人数远到不了）。"""
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -432,6 +455,80 @@ def save_hero_presets(
     return presets
 
 
+_HERO_CROP_FIELDS: Final = ("zoom", "x", "y")
+"""立绘特写的三个数（与 ``core.js:HeroCrop`` 逐字同源；归一 / 钳制**只在** JS 那一份）。"""
+
+
+def _clean_hero_crop(value: object) -> dict[str, float] | None:
+    """一条特写参数：三个有限数缺一不可，别的形状一律 ``None``（调用方决定丢还是报错）。
+
+    **不做钳制**：``zoom`` / ``x`` / ``y`` 的值域归 ``core.js:normalizeHeroCrop`` 一家管
+    （两处各钳一次迟早对不上）。这里只保证"存进来的东西能原样读出去、也不会是 NaN"。
+    """
+    if not isinstance(value, Mapping):
+        return None
+    cleaned: dict[str, float] = {}
+    for field in _HERO_CROP_FIELDS:
+        number = value.get(field)
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            return None
+        if not math.isfinite(float(number)):
+            return None
+        cleaned[field] = float(number)
+    return cleaned
+
+
+def load_hero_crops(path: Path = DEFAULT_HERO_CROPS_PATH) -> dict[str, dict[str, float]]:
+    """读立绘特写表；缺文件 / 坏 JSON / 结构不符 ⇒ **空表**（fail-open，与将池存档同姿态）。
+
+    坏一条只丢那一条：一份表里混进一条垃圾不该让整张表回默认（用户调好的几十条）。
+    """
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    table: dict[str, dict[str, float]] = {}
+    for name, value in raw.items():
+        if not isinstance(name, str) or not name:
+            continue
+        entry = _clean_hero_crop(value)
+        if entry is not None:
+            table[name] = entry
+    return table
+
+
+def save_hero_crops(
+    crops: object,
+    path: Path = DEFAULT_HERO_CROPS_PATH,
+) -> dict[str, dict[str, float]]:
+    """整表覆盖式保存（``{显示名称: {zoom, x, y}}``），返回落盘后的表。
+
+    坏报文 ⇒ ``ValueError``（HTTP 层 400）且**一个字节都不写**——半份存档比没存档更难查。
+    写盘先 ``.tmp`` 再 ``os.replace``（与将池 / 录像同一条纪律：进程被杀不留半份）。
+    """
+    if not isinstance(crops, Mapping):
+        raise ValueError(f"立绘特写表必须是 {{显示名称: {{zoom, x, y}}}}：{crops!r}")
+    if len(crops) > HERO_CROPS_MAX_ENTRIES:
+        raise ValueError(f"立绘特写表最多 {HERO_CROPS_MAX_ENTRIES} 条：{len(crops)}")
+    table: dict[str, dict[str, float]] = {}
+    for name, value in crops.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"立绘特写的键必须是非空字符串：{name!r}")
+        entry = _clean_hero_crop(value)
+        if entry is None:
+            raise ValueError(f"立绘特写「{name}」必须是 {{zoom, x, y}} 三个有限数：{value!r}")
+        table[name] = entry
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(table, ensure_ascii=False, sort_keys=True, indent=2)
+    tmp = target.with_name(f"{target.name}.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, target)
+    return table
+
+
 DECK_PROFILE_DISPLAY: dict[str, tuple[str, str]] = {
     "standard_108": ("标准 108", "标准版全部 108 张牌（默认档）。"),
     "standard_ex_160": ("军争 160", "标准 108 张 + 军争 52 张，共 160 张。"),
@@ -504,10 +601,16 @@ class GameRegistry:
     不受影响。
     """
 
-    def __init__(self, runs_dir: Path | None = None) -> None:
+    def __init__(self, runs_dir: Path | None = None, state_dir: Path | None = None) -> None:
         self.sessions: dict[str, Session] = {}
         self.runs_dir = Path(runs_dir) if runs_dir is not None else DEFAULT_RUNS_DIR
         self.presets_path = self.runs_dir / HERO_PRESETS_FILENAME
+        self.state_dir = Path(state_dir) if state_dir is not None else DEFAULT_STATE_DIR
+        self.crops_path = self.state_dir / HERO_CROPS_FILENAME
+        # 立绘特写：**加载期读回、进程内缓存**（用户 2026-12-04 第 3 条）。写路径走
+        # `save_hero_crops`（整表原子替换），读路径只读这份缓存——牌桌每次重绘都要读它。
+        self._hero_crops: dict[str, dict[str, float]] = load_hero_crops(self.crops_path)
+        self._hero_crops_lock = threading.Lock()
         self._counter = 0
         self._finished_order: list[str] = []
         # 会话请求锁（settle-opening-race 票 01）：**一次会话请求 = 一个原子步骤**。
@@ -562,6 +665,19 @@ class GameRegistry:
             banned_heroes=body.get("banned_heroes", []),
             path=self.presets_path,
         )
+
+    # -- 立绘特写（用户 2026-12-04 第 3 条） ---------------------------------
+
+    def hero_crops(self) -> dict[str, dict[str, float]]:
+        """当前特写表（**副本**：调用方拿到的是快照，改了也回不到缓存里）。"""
+        with self._hero_crops_lock:
+            return {name: dict(value) for name, value in self._hero_crops.items()}
+
+    def save_hero_crops(self, body: object) -> dict[str, dict[str, float]]:
+        """整表覆盖保存；**校验只在模块函数**（唯一写入口）里做，成功后刷新缓存。"""
+        with self._hero_crops_lock:
+            self._hero_crops = save_hero_crops(body, self.crops_path)
+            return {name: dict(value) for name, value in self._hero_crops.items()}
 
     # -- 建局 ---------------------------------------------------------------
 
@@ -1137,12 +1253,32 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_body(self, body: bytes, content_type: str, cache_control: str) -> None:
-        """一条命中响应的公共形状（`/art/` 与静态资源共用）：类型 / 长度 / 缓存口径。"""
+    def _send_body(
+        self,
+        body: bytes,
+        content_type: str,
+        cache_control: str,
+        etag: str | None = None,
+    ) -> None:
+        """一条命中响应的公共形状（`/art/` 与静态资源共用）：类型 / 长度 / 缓存口径。
+
+        ``etag`` 给了就按**条件请求**处理（用户 2026-12-04 第 4 条）：``If-None-Match``
+        命中 ⇒ **304 + 零字节**，浏览器直接吃本地副本；否则把 ETag 发回去，下一次刷新就
+        能命中。静态脚本 / 样式因此不再"每次刷新重下 20 份"（原来一律 ``no-store``）。
+        文件一改 mtime / 长度就变 ⇒ 立刻生效，不会出现"改了没反应"。
+        """
+        if etag is not None and self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
+        if etag is not None:
+            self.send_header("ETag", etag)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1243,6 +1379,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/hero-presets":
                 self._send_json(200, {"presets": self.registry.hero_presets()})
+                return
+            if parsed.path == "/api/hero-crops":
+                # 用户 2026-12-04 第 3 条：特写调参落服务端（`state/hero-crops.json`），
+                # 换端口 / 重启不丢。响应就是**裸表**（键 = 显示名称），前端直接合并。
+                self._send_json(200, self.registry.hero_crops())
                 return
             if parsed.path == "/api/decks":
                 self._send_json(200, {"decks": deck_catalog()})
@@ -1686,6 +1827,14 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             self._send_json(400, {"error": str(error)})
             return
+        if parsed.path == "/api/hero-crops":
+            # 整表覆盖（用户 2026-12-04 第 3 条）：坏报文 ⇒ 400 且一个字节都不写，
+            # 成功则回**落盘后**的表（前端拿它当"服务端已认下的那份"）。
+            try:
+                self._send_json(200, self.registry.save_hero_crops(body))
+            except (ValueError, OSError) as error:
+                self._send_json(400, {"error": str(error)})
+            return
         if parsed.path == "/api/script-library" or parsed.path.startswith(
             "/api/script-library/"
         ):
@@ -1737,7 +1886,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         1. 缺文件 / 越界 ⇒ **404 + 非 HTML body**，**不回落** ``index.html``——
            SPA 回落会让 ``<img>`` 拿到一份 HTML，静默坏图（本票唯一的行为改判）；
-        2. 命中发 ``Cache-Control: public, max-age=86400``（其余静态资源仍是 ``no-store``）：
+        2. 命中发 ``Cache-Control: public, max-age=86400``（其余静态资源走 "ETag +
+           ``max-age=0, must-revalidate``" 的条件请求，见 :meth:`_serve_static`）：
            牌桌每次记录回放都重绘 DOM，不可缓存等于每重绘一次就重下立绘；
         3. MIME 按**魔数**判（:func:`sgs_web.portraits.image_mime` /
             :func:`sgs_web.voice_index.audio_mime`），不看扩展名——资源包
@@ -1787,15 +1937,19 @@ class _Handler(BaseHTTPRequestHandler):
                 return
         try:
             body = target.read_bytes()
+            info = target.stat()
         except OSError:
             # 与 `_serve_art` 同姿态：`is_file()` 之后仍可能读不动（权限 / 并发删除），
             # 回既有 JSON 404，而不是让异常把连接丢掉。
             self._send_json(404, {"error": f"静态资源缺失：{relative}"})
             return
+        # ETag = (mtime, 长度)：改文件立刻换值 ⇒ `max-age=0, must-revalidate` 下每次刷新
+        # 都先问一句，没改就 304（不重传字节）。这就是"20 份脚本每次刷新重下"的解法。
         self._send_body(
             body,
             _CONTENT_TYPES.get(target.suffix, "application/octet-stream"),
-            "no-store",
+            "max-age=0, must-revalidate",
+            etag=f'"{info.st_mtime_ns:x}-{info.st_size:x}"',
         )
 
 
@@ -1812,13 +1966,17 @@ def make_server(
     runs_dir: Path | None = None,
     host: str = DEFAULT_HOST,
     quiet: bool = False,
+    state_dir: Path | None = None,
 ) -> ThreadingHTTPServer:
     """造一个已装好路由的 HTTP 服务；``port=0`` 让内核分配（``server_address[1]`` 读回）。
 
     ``quiet=True`` 把"关访问日志"这件事挂在**绑定后的处理器类**上：``_Handler.log_message``
     只认 ``self.quiet``，故每个请求实例都看得见，不用改 ``ThreadingHTTPServer``。
+
+    ``state_dir`` = **跨进程**的本地状态目录（立绘特写表；缺省仓根 ``state/``）。它与
+    ``runs_dir`` 分家是刻意的：验收窗口换 ``--runs-dir`` / 清录像时，用户调好的取景不许丢。
     """
-    registry = GameRegistry(runs_dir=runs_dir)
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
     handler = type("_BoundHandler", (_Handler,), {"registry": registry, "quiet": quiet})
     server = ThreadingHTTPServer((host, port), handler)
     server.registry = registry  # type: ignore[attr-defined]
@@ -1844,6 +2002,12 @@ def main(argv: list[str] | None = None) -> int:
         "--runs-dir", type=Path, default=DEFAULT_RUNS_DIR, help="录像目录（缺省仓根 runs/）。"
     )
     parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=DEFAULT_STATE_DIR,
+        help="跨进程本地状态目录（立绘特写表；缺省仓根 state/，与 runs/ 分开）。",
+    )
+    parser.add_argument(
         "--quiet",
         "--no-access-log",
         dest="quiet",
@@ -1852,7 +2016,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    server = make_server(args.port, args.runs_dir, host=args.host, quiet=args.quiet)
+    server = make_server(
+        args.port,
+        args.runs_dir,
+        host=args.host,
+        quiet=args.quiet,
+        state_dir=args.state_dir,
+    )
     host, port = server.server_address[:2]
     print(f"sgs-web listening on http://{host}:{port}/  (runs: {args.runs_dir})", flush=True)
     if host == "0.0.0.0":  # noqa: S104 - 显式选项，不是缺省

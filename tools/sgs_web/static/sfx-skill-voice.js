@@ -58,6 +58,9 @@
   /** 索引状态：`idle` / `loading` / `ready` / `failed`（只取一次，失败即静默）。 */
   var indexState = "idle";
 
+  /** 已经预热过的武将（`prewarm` 的幂等键：同一局每次 `renderTable` 都会问一遍）。 */
+  var warmed = {};
+
   /** 存活的那几路（每条语音自己一个 `Audio`；`ended` / `error` 时摘掉）。 */
   var live = [];
 
@@ -205,7 +208,55 @@
   }
 
   /**
-   * 确定性选条：FNV-1a(`局种子 \\0 seat \\0 skill \\0 count`) `% 列表长度`。
+   * **预热**本局在场武将的语音文件（用户 2026-12-04 第 4 条："一句游戏开始时缓存图片语音"）。
+   *
+   * 只走 `fetch`：不建 `Audio`、不改开关、不计数、不动在播表——目的只是让 HTTP 缓存里
+   * 先有这几条 mp3，真到结算那一刻不必再等下载。索引还没就绪 / 没有 `fetch` ⇒ 直接返回 0
+   * （静默降级，与别的缺口同一条口径）。**幂等**：同一武将只取一次（`renderTable` 每次
+   * 都会问一遍，重复调用是 O(#武将) 的查表，不是重下）。
+   *
+   * 返回值 = 这一次**新**排上的请求条数（读数用）。
+   */
+  function prewarm(heroes) {
+    if (!index || typeof fetch !== "function" || !Array.isArray(heroes)) return 0;
+    if (muted) return 0;   // 静音：一个字节都不取（与"关着时连 Audio 都不建"同一条口径）
+    var scheduled = 0;
+    for (var i = 0; i < heroes.length; i += 1) {
+      var hero = heroes[i];
+      if (!hero || warmed[hero]) continue;
+      var entry = index[hero];
+      if (!entry || typeof entry !== "object") continue;
+      warmed[hero] = true;
+      var urls = [];
+      var collect = function (value) {
+        if (Array.isArray(value)) urls.push.apply(urls, value);
+      };
+      for (var key in entry) {
+        if (!Object.prototype.hasOwnProperty.call(entry, key)) continue;
+        var value = entry[key];
+        if (Array.isArray(value)) collect(value);
+        else if (value && typeof value === "object") {
+          for (var variant in value) {
+            if (Object.prototype.hasOwnProperty.call(value, variant)) collect(value[variant]);
+          }
+        }
+      }
+      for (var j = 0; j < urls.length; j += 1) {
+        if (!urls[j]) continue;
+        try {
+          var request = fetch(artSrc(urls[j]), { cache: "force-cache" });
+          if (request && typeof request.catch === "function") request.catch(function () {});
+        } catch (error) {
+          continue;   // 没有 fetch / 被策略拦下：静默降级
+        }
+        scheduled += 1;
+      }
+    }
+    return scheduled;
+  }
+
+  /**
+   * 确定性选条：FNV-1a(`局种子 \0 seat \0 skill \0 count`) `% 列表长度`。
    *
    * 不用 `Math.random()`：录像重放 / 刷新后同一位置的 `(seed, seat, skill, count)` 恒定，
    * 于是"第几次念、念的是哪一条"都复现。`count` 从 1 起（每次真的选条前 +1）。
@@ -383,6 +434,7 @@
   var API = {
     create: create,
     play: play,
+    prewarm: prewarm,
     stopAll: stopAll,
     mute: mute,
     unlock: unlock,

@@ -3024,9 +3024,10 @@ def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: 
     assert sorted(body) == ["non_hero_skill_names", "skills"], (
         "回包两个键：武将技能行 + 非武将技能显示名（M8 票 13；JSON 键序由序列化定）"
     )
-    assert isinstance(body["skills"], list) and len(body["skills"]) == 242
-    # 背水批·票 02 / 03：陈武董袭 2 条 + 谋田豫 2 条（震袭 / 扬师）进了技能目录 ⇒
-    # 神马超那批的 238 未跟上（上一轮提交只跑了 content / engine 档，web 档没跑到）⇒ 238 → 242。
+    assert isinstance(body["skills"], list) and len(body["skills"]) == 246
+    # 条数台账：背水批 238 → 242（陈武董袭 2 + 谋田豫 2），shiji-yan-shenjiangwei 票 01
+    # 神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 242 → **246**。两条都是"上一轮只跑了
+    # content / engine 档、web 档没跑到"留下的陈旧数，本轮对齐到实测。
     assert all(isinstance(row, dict) and row.get("id") for row in body["skills"])
     assert sorted(path.name for path in runs_dir.iterdir()) == before, "GET 不许写盘"
     assert not list(runs_dir.rglob("*.tmp")), "GET 不许留下临时文件"
@@ -3060,7 +3061,7 @@ def _presets_path(runs_dir: Path) -> Path:
 def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     registry, runs_dir: Path
 ) -> None:
-    """GET 形状：5 槽摘要 + 238 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
+    """GET 形状：5 槽摘要 + 242 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
     status, body = call(registry, "GET", "/api/script-values")
 
     assert status == 200
@@ -3073,9 +3074,9 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
 
     base = load_skill_values()
     table = registry.script.value_table()
-    # 背水批·票 02 / 03：陈武董袭 2 条 + 谋田豫 2 条（震袭 / 扬师）⇒ 234 → 238
-    # （与上面技能目录同一个未同步点：上一轮只跑了 content / engine 档）。
-    assert len(body["rows"]) == 238
+    # 条数台账：234 → 238（背水批 4 条）→ **242**（神姜维四条，shiji-yan-shenjiangwei 票 01）。
+    # 与上面技能目录同一个未同步点：上一轮只跑了 content / engine 档，web 档没跑到。
+    assert len(body["rows"]) == 242
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

@@ -78,6 +78,8 @@
     "renderRunList", "runRow",
     // 票 14：「提供一张 B」的就地渲染 + 置灰纯函数（cardFace）
     "isProvide", "provideSlotIndex", "cardFace", "cardFaceNode", "activateCard", "renderProvide", "toggleProvidePick",
+    // 用户 2026-12-04 第二轮：牌名印全名、按字数收字号（纯函数，烟测直接喂字数断返回值）
+    "cardNameFontSize",
     // 票 15：选择面的张数上限（读服务端 spec.total）+ 槽位点选（【遗计】一次两张 / 取消）
     "selectionCap", "toggleSlotPick",
     // 弃牌阶段的点手牌收进待弃置集合（U2-05 只读态要逐入口钉 no-op）

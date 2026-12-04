@@ -1074,6 +1074,123 @@ def _get_with_the_real_handler(registry, path: str, *, quiet: bool = False) -> t
     return status, json.loads(response_body.decode("utf-8"))
 
 
+def _raw_static_get(
+    path: str, *, headers: dict[str, str] | None = None
+) -> tuple[int, dict[str, str], bytes]:
+    """把一条 GET 交给**真的**处理器，返回 ``(状态码, 小写头, 响应体)``（静态资源用）。
+
+    与 :func:`_get_with_the_real_handler` 的差别只在读法：这里**不**解析 JSON、把响应头
+    也读出来——条件请求（``If-None-Match`` / 304）的判据全在头上。
+    """
+    from sgs_web.serve import GameRegistry, _Handler
+
+    extra = "".join(f"{name}: {value}\r\n" for name, value in (headers or {}).items())
+    raw = f"GET {path} HTTP/1.1\r\nHost: test\r\n{extra}\r\n".encode("ascii")
+    handler_cls = type(
+        "_BoundHandler",
+        (_Handler,),
+        {"registry": GameRegistry(runs_dir="/tmp/unused"), "quiet": True},
+    )
+    fake = _handler_socket(raw)
+    handler_cls(fake, ("127.0.0.1", 0), None)
+    head, _, body = fake._writer.getvalue().partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    status = int(lines[0].split(b" ", 2)[1])
+    parsed: dict[str, str] = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(b":")
+        parsed[name.strip().decode("ascii").lower()] = value.strip().decode("latin-1")
+    return status, parsed, body
+
+
+def test_static_scripts_revalidate_with_an_etag_instead_of_refetching() -> None:
+    """**用户 2026-12-04 第 4 条**：静态脚本 / 样式不再 ``no-store``（每次刷新重下 20 份）。
+
+    第一次 200 + ``ETag`` + ``max-age=0, must-revalidate``；带同一个 ``If-None-Match``
+    再问 ⇒ **304 + 零字节**（浏览器吃本地副本）。ETag 取 (mtime, 长度) ⇒ 改文件立刻换值，
+    不会出现"改了没反应"。
+    """
+    status, headers, body = _raw_static_get("/core.js")
+    assert status == 200
+    assert headers["cache-control"] == "max-age=0, must-revalidate", headers
+    etag = headers.get("etag")
+    assert etag, "没有 ETag 就没有第二次的 304"
+    assert body, "第一次必须给全量字节"
+
+    status, headers, body = _raw_static_get("/core.js", headers={"If-None-Match": etag})
+    assert status == 304, status
+    assert body == b"", "304 不许带体（否则等于没省流量）"
+    assert headers.get("etag") == etag, "304 也要回 ETag（下一次还要用）"
+
+
+def _put_with_the_real_handler(
+    registry, path: str, body: dict, *, quiet: bool = False
+) -> tuple[int, dict]:
+    """PUT 版：同 :func:`_post_with_the_real_handler`，报文与解析都走真的处理器。"""
+    from sgs_web.serve import _Handler
+
+    payload = json.dumps(body).encode("utf-8")
+    raw = (
+        f"PUT {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(payload)}\r\n\r\n"
+    ).encode("ascii") + payload
+    handler_cls = type("_BoundHandler", (_Handler,), {"registry": registry, "quiet": quiet})
+    response = _raw_response_from_the_real_handler(handler_cls, raw)
+    head, _, response_body = response.partition(b"\r\n\r\n")
+    status = int(head.split(b" ", 2)[1])
+    return status, json.loads(response_body.decode("utf-8"))
+
+
+def test_the_hero_crop_table_survives_a_restart(tmp_path: Path) -> None:
+    """**用户 2026-12-04 第 3 条**：立绘特写调参不住 localStorage，住服务端 ``state/``。
+
+    浏览器 localStorage 按 ``scheme://host:port`` 分区，而验收窗口每次都换端口 ⇒ 调好的
+    取景"换个窗口就全没了"。真源因此搬到 ``state/hero-crops.json``（与 ``runs/`` 分家：
+    验收窗口会清 ``runs/``）。
+
+    这里走**真的处理器**（进程内、不开端口）：GET（空）→ PUT → GET（同值）→ 换一个注册表
+    （= 重启进程，同一份 ``state/``）→ GET 仍在。
+    """
+    from sgs_web.serve import GameRegistry
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+
+    status, body = _get_with_the_real_handler(registry, "/api/hero-crops")
+    assert status == 200 and body == {}, body
+
+    crops = {"曹操": {"zoom": 1.6, "x": 50, "y": 8}, "界貂蝉": {"zoom": 2.1, "x": 12, "y": 90}}
+    status, saved = _put_with_the_real_handler(registry, "/api/hero-crops", crops)
+    assert status == 200, saved
+    assert saved == crops, saved
+    assert (state_dir / "hero-crops.json").is_file(), "落点在 state/，不是 runs/"
+    assert not (runs_dir / "hero-crops.json").exists(), "验收窗口会清 runs/，不许放那儿"
+
+    status, body = _get_with_the_real_handler(registry, "/api/hero-crops")
+    assert body == crops
+
+    # "重启"：新的注册表读同一份 state/ —— 换端口 / 重启都要读得回来。
+    restarted = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, body = _get_with_the_real_handler(restarted, "/api/hero-crops")
+    assert status == 200 and body == crops, body
+
+
+def test_a_bad_hero_crop_table_is_a_400_and_writes_nothing(tmp_path: Path) -> None:
+    """坏报文（不是三个有限数）⇒ 400，且**一个字节都不写**（半份存档比没存档更难查）。"""
+    from sgs_web.serve import GameRegistry
+
+    state_dir = tmp_path / "state"
+    registry = GameRegistry(runs_dir=tmp_path / "runs", state_dir=state_dir)
+
+    for bad in ({"曹操": {"zoom": "big", "x": 1, "y": 2}}, {"曹操": {"zoom": 1.2}}, {"曹操": 1}):
+        status, body = _put_with_the_real_handler(registry, "/api/hero-crops", bad)
+        assert status == 400, (bad, body)
+        assert "error" in body
+    assert not (state_dir / "hero-crops.json").exists(), "坏报文不许留下半份存档"
+    status, body = _get_with_the_real_handler(registry, "/api/hero-crops")
+    assert body == {}, "读路径也还是空表"
+
+
 def test_the_registry_builds_the_deck_profile_from_the_request_body() -> None:
     """打 ``GameRegistry.create`` 这一缝：建局请求里的档位真的进了会话与下发体。"""
     from sgs_web.serve import GameRegistry
@@ -17890,8 +18007,8 @@ def test_the_quiet_flag_reaches_make_server_and_keeps_the_listening_line(
         def server_close(self) -> None:
             calls["closed"] = True
 
-    def fake_make_server(port, runs_dir, host, quiet=False):  # noqa: ANN001, ANN202
-        calls.update(port=port, runs_dir=runs_dir, host=host, quiet=quiet)
+    def fake_make_server(port, runs_dir, host, quiet=False, state_dir=None):  # noqa: ANN001, ANN202
+        calls.update(port=port, runs_dir=runs_dir, host=host, quiet=quiet, state_dir=state_dir)
         return _FakeServer()
 
     monkeypatch.setattr(serve, "make_server", fake_make_server)

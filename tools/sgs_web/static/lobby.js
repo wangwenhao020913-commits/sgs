@@ -718,8 +718,9 @@ function renderLobbyPortrait(version) {
 
    这一块只负责**调**：一个 69×94 的牌桌比例预览（`.hero-portrait`，与牌桌同一套
    background-size / background-position），拖动 = 平移取景，滚轮 / 滑杆 = 缩放；
-   每次变化写 `localStorage['sgs.heroCrops.v1']`（键 = 显示名称），牌桌下一次
-   `renderTable` 就按新值画。这里**不碰**服务端、不碰 `state.view`——是纯显示偏好。
+   每次变化走 `saveHeroCrop`（`core.js`）：localStorage 立即生效 + **服务端防抖 300 ms**
+   整表覆盖（`PUT /api/hero-crops` → `state/hero-crops.json`，用户 2026-12-04 第 3 条：
+   换端口 / 重启不许丢）。这里**不碰** `state.view`——是纯显示偏好。
 
    预览与牌桌的取景公式必须同源：`background-size: zoom×100% auto` +
    `background-position: x% y%`。拖动换算里的溢出量按同一组数反推，故拖多少、画面走多少。

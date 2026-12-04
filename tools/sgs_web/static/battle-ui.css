@@ -1675,6 +1675,11 @@
  * 技能墨字层原来挂着 `mix-blend-mode: multiply`（style.css 的 `.skill-ink-layer`）：
  * 乘算会把纸色外晕一起乘进深色底，提不亮；这一层改成 normal，外晕才成立。
  * 纸色外晕只作用在墨迹轮廓，不改牌桌 / 立绘本身。
+ *
+ * **第三轮调整**（用户 2026-12-04 第 4 条）：白光**再提一档**、滤镜**从三层收到两层**。
+ * 全屏画布每帧重算一枚 `drop-shadow` 就是一遍全画布重采样，三层是这里最贵的一笔（多个
+ * 伤害 / 回复同时播时最明显）；改成"一圈紧边 + 一圈大晕"两枚、提高不透明度，既更亮也更省。
+ * 颜色提到近纯白（原来 252/247/238 偏米），深色立绘上的对比更大。
  * ========================================================================== */
 
 #table-shell .skill-ink-layer { mix-blend-mode: normal; }
@@ -1683,7 +1688,6 @@
 #table-shell #t-damage-fx canvas,
 #table-shell #t-vital-fx canvas {
   filter:
-    drop-shadow(0 0 1px rgba(252, 247, 238, .95))
-    drop-shadow(0 0 4px rgba(252, 247, 238, .72))
-    drop-shadow(0 0 10px rgba(252, 247, 238, .38));
+    drop-shadow(0 0 2px rgba(255, 253, 248, 1))
+    drop-shadow(0 0 12px rgba(255, 253, 248, .92));
 }

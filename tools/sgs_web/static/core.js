@@ -53,12 +53,13 @@ function cardName(card) {
   return card.name || "？";
 }
 
-/** 牌名在小牌面上**只印前两个字**：无中 / 乐不 / 青龙 / 八卦（用户 2026-12-04 裁定）。
+/** 小芯片（牌面右下角的标记）上的名字**只印前两个字**——芯片只有一行、按字宽排，
+ * 全名留在 `title` 里（与 `shortSkillName` 同一条纪律）。按**字**切（`Array.from`），
+ * 不切代理对。
  *
- * 版面上的字因此永远 ≤ 2 个（1 或 2），字号可以按"一行放得下 4 个字"来定（见
- * `style.css:--card-name-fs`）——字少了、字大了，扫一眼就认得出。
- * 截断只是**版面**：全名一律留在 `title` / `aria-label` 里，信息不丢（与
- * `shortSkillName` 同一条纪律）。按**字**切（`Array.from`），不切代理对。
+ * **牌名本身自 2026-12-04 第二轮起不再截断**（用户："回21号，取消截断（字体随字数增加而
+ * 减小）"）：卡面与座位槽位印全名，靠 :func:`cardNameFontSize` 收字号；截前两个字改到
+ * **舞台题名**里（`card-view.js:stageCaptionTokens`）。本函数只剩标记芯片一个调用点。
  */
 const CARD_NAME_MAX_CHARS = 2;
 
@@ -66,6 +67,24 @@ function shortCardName(name) {
   const chars = Array.from(String(name === null || name === undefined ? "" : name));
   if (chars.length <= CARD_NAME_MAX_CHARS) return chars.join("");
   return chars.slice(0, CARD_NAME_MAX_CHARS).join("");
+}
+
+/** 牌名字号随字数递减（用户 2026-12-04 第二轮）：基准 21 号、一行放得下 5 个字。
+ *
+ * 卡面不再截断，长牌名（青龙偃月刀 / 雌雄双股剑）按"可读内宽 ÷ 字数"同比收字号，
+ * 既不压到左上角的花色点数、也不吃到底行。返回值是**设计单位**，调用方自己乘
+ * ``var(--dsu)``；不超过基准时**不写**字号（让 `style.css:--card-name-fs` 继续当唯一
+ * 参数表，这里只在真的放不下时才接管）。
+ */
+const CARD_NAME_BASE_FS = 21;
+const CARD_NAME_BASE_FIT = 5;
+const CARD_NAME_MIN_FS = 12;
+
+function cardNameFontSize(name) {
+  const count = Array.from(String(name === null || name === undefined ? "" : name)).length;
+  if (count <= CARD_NAME_BASE_FIT) return CARD_NAME_BASE_FS;
+  // 一位小数够用：21 × 5 ÷ 6 = 17.5、÷ 7 = 15 —— 再多的小数位在 114 宽的卡面上看不出来。
+  return Math.max(CARD_NAME_MIN_FS, Math.round((CARD_NAME_BASE_FS * CARD_NAME_BASE_FIT) / count * 10) / 10);
 }
 
 /** 描述全文（U1-04b）：服务端把 `descriptions.json` 的条目并入每张牌 / 每条技能。
@@ -537,9 +556,14 @@ function fillPortraitBox(box, name, boxClass) {
    要「局部放大」的特写；放大位置（以及缩放）在**开局页**调，调完**保持**。
 
    数据面只有一条：站位的**显示名称**（`player.hero_name` / `version.name`，与
-   `/api/portraits` 的键同源），值是 `{zoom, x, y}`。它的唯一真源是浏览器
-   `localStorage['sgs.heroCrops.v1']`（按名字分条；没有这条 = 默认特写）。**不写服务端**：
-   这是纯显示偏好，换机器 / 清缓存后回到默认，与「牌桌不出立绘」的旧裁定替换的是同一层。
+   `/api/portraits` 的键同源），值是 `{zoom, x, y}`。
+
+   **真源是服务端**（用户 2026-12-04 第 3 条）：`GET/PUT /api/hero-crops`，落在
+   `state/hero-crops.json`（gitignored、与 `runs/` 分家）。起因是 localStorage 按
+   `scheme://host:port` 分区，而验收窗口每次都换端口 ⇒ 调好的取景"换个窗口就没了"。
+   `localStorage['sgs.heroCrops.v1']` 降级为**离线兜底**：服务端读不动时仍按本地画；
+   服务端是空表而本地有数据时**自动上推一次**（把此前调好的那批带回来）；此后写路径
+   两边都写（本地立即生效、服务端防抖 300 ms 整表覆盖）。
 
    渲染只用 **CSS background**：`background-size: zoom×100% auto` + `background-position:
    x% y%`。不用 `<img>` 的理由有两条——
@@ -553,9 +577,14 @@ function fillPortraitBox(box, name, boxClass) {
 
 const HERO_CROP_DEFAULT = Object.freeze({ zoom: 1.6, x: 50, y: 8 });
 const HERO_CROP_KEY = "sgs.heroCrops.v1";
+const HERO_CROP_ENDPOINT = "/api/hero-crops";
+const HERO_CROP_PUSH_DELAY = 300;
 const HERO_CROP_ZOOM_MIN = 1;
 const HERO_CROP_ZOOM_MAX = 2.2;
 let heroCropCache = null;
+let heroCropPushTimer = null;
+let heroCropServerReady = false;
+let heroCropDirty = false;
 
 function heroCropNumber(value, low, high, fallback) {
   const number = Number(value);
@@ -586,23 +615,104 @@ function heroCropTable() {
   return heroCropCache;
 }
 
+/** 把内存里的表写回 localStorage（**离线兜底**那一份）。存不下（隐私模式）不抛。 */
+function heroCropStoreLocal() {
+  try {
+    localStorage.setItem(HERO_CROP_KEY, JSON.stringify(heroCropTable()));
+  } catch (error) {
+    /* fail-open：存不下也要让本局看到调整后的效果 */
+  }
+}
+
+/** 整表 → 服务端载荷（形状只取 `{zoom, x, y}` 三个数，归一走 `normalizeHeroCrop`）。 */
+function heroCropPayload() {
+  const table = heroCropTable();
+  const payload = {};
+  for (const name of Object.keys(table)) payload[name] = normalizeHeroCrop(table[name]);
+  return payload;
+}
+
+/** 立即把整表推给服务端（**防抖的收尾**由 :func:`scheduleHeroCropPush` 负责）。
+ *
+ * fail-open：推失败不提示、也不回滚本地——离线时照旧只住 localStorage，下次启动
+ * :func:`loadHeroCrops` 发现服务端是空表还会再补一次。
+ */
+function pushHeroCrops() {
+  const payload = heroCropPayload();
+  const request = api(HERO_CROP_ENDPOINT, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (request && typeof request.catch === "function") request.catch(() => {});
+  return request;
+}
+
+/** 调参时就地安排一次**防抖**上推（300 ms：拖动 / 滚轮的连续变化合成一次写盘）。
+ *
+ * 服务端那张表还没读回来时**先不推**：``PUT`` 是整表覆盖，拿一份只有本地的表推上去
+ * 会抹掉服务端上别的武将（:func:`loadHeroCrops` 收尾时会按 :data:`heroCropDirty` 补推）。
+ */
+function scheduleHeroCropPush() {
+  if (!heroCropServerReady) return;
+  if (heroCropPushTimer) clearTimeout(heroCropPushTimer);
+  heroCropPushTimer = setTimeout(() => {
+    heroCropPushTimer = null;
+    heroCropDirty = false;
+    pushHeroCrops();
+  }, HERO_CROP_PUSH_DELAY);
+}
+
+/** 开局页启动时拉一次 `GET /api/hero-crops`，把服务端那张表合并进本地表。
+ *
+ * 合并口径：**服务端赢**（它才是跨端口 / 跨重启活下来的那份）。
+ * 迁移口径（用户 2026-12-04）：服务端**空表**而本地有数据 ⇒ 自动 `PUT` 上推一次，
+ * 把用户此前调好的那批带回来（旧端口那台 origin 的 localStorage 里还留着）。
+ *
+ * 失败（服务未起 / 断网）⇒ 什么都不改，纯本地模式（与加这条之前一模一样）。
+ */
+async function loadHeroCrops() {
+  let server = null;
+  try {
+    server = await api(HERO_CROP_ENDPOINT);
+  } catch (error) {
+    return null;
+  }
+  if (!server || typeof server !== "object" || Array.isArray(server)) return null;
+  const table = heroCropTable();
+  const names = Object.keys(server);
+  heroCropServerReady = true;
+  if (!names.length) {
+    // 服务端还是空的：把本地这份（如果有）推上去，否则下次换端口还是会"丢"。
+    if (Object.keys(table).length || heroCropDirty) scheduleHeroCropPush();
+    return table;
+  }
+  for (const name of names) table[name] = normalizeHeroCrop(server[name]);
+  heroCropStoreLocal();
+  // 读回之前已经调过的（:data:`heroCropDirty`）：合并完再补推一次，不丢。
+  if (heroCropDirty) scheduleHeroCropPush();
+  return table;
+}
+
 /** 某位武将的特写参数；没有存过 ⇒ 默认（脸胸在框内、头不被上边框带吃掉）。 */
 function heroCropFor(name) {
   if (!name) return { ...HERO_CROP_DEFAULT };
   return normalizeHeroCrop(heroCropTable()[String(name)]);
 }
 
-/** 保存一位武将的特写参数（返回归一后的值）。存不下（隐私模式）只留内存，不抛。 */
+/** 保存一位武将的特写参数（返回归一后的值）。存不下（隐私模式）只留内存，不抛。
+ *
+ * 两处都写：localStorage **立即**（本局 / 离线也生效）+ 服务端**防抖 300 ms**
+ * （跨端口 / 重启活下来的那一份，见 :func:`scheduleHeroCropPush`）。
+ */
 function saveHeroCrop(name, crop) {
   if (!name) return null;
   const value = normalizeHeroCrop(crop);
   const table = heroCropTable();
   table[String(name)] = value;
-  try {
-    localStorage.setItem(HERO_CROP_KEY, JSON.stringify(table));
-  } catch (error) {
-    /* fail-open：存不下也要让本局看到调整后的效果 */
-  }
+  heroCropDirty = true;
+  heroCropStoreLocal();
+  scheduleHeroCropPush();
   return value;
 }
 

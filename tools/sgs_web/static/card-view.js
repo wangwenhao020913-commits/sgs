@@ -163,21 +163,32 @@ function cardTagsNode(card) {
  */
 const STAGE_CAPTION_JOINERS = new Set(["对"]);
 
-/** 每行放得下几个汉字（舞台卡面 88 单位、题名 **16** 设计单位 ⇒ 5）。
+/** 题名里要**截前两个字**的分段类（用户 2026-12-04 第二轮）。
  *
- * 用户 2026-11-26 两次调大字号：12 → 14 → **16**（"每行 5 字"）。容量跟着字号走，
- * 不然"放大"只是把同一行挤爆。
+ * 用户原话：「要截断2字的是题名中的卡牌名、卡牌技能名」——卡面已印全名（悬停也读得到），
+ * 题名是压在插图上的两行短句，牌名 / 技能名收成两个字才排得进「一行 4 个字」。
+ * 真名（``hero``）与动词（``act``）不动：它们是句式骨架。
+ */
+const STAGE_CAPTION_SHORT_CLASSES = new Set(["card", "card-fire", "card-thunder", "skill"]);
+
+/** 每行放得下几个汉字（舞台卡面 114 单位、题名 **20** 设计单位 ⇒ 4）。
+ *
+ * 用户 2026-12-04 第二轮第四次调大：16 → **20**（"一行放 4 个字"）。容量跟着字号走，
+ * 不然"放大"只是把同一行挤爆。注释里旧的"88 单位"是卡面 v2 之前的尺寸（现为 114）。
  *
  * 只是**换行启发**：Latin / 数字按半个汉字计；拆不到两行也不裁（用户裁定：绝不省略号，
  * 放不下的那一截溢出去）。
  */
-const STAGE_CAPTION_LINE_UNITS = 5;
+const STAGE_CAPTION_LINE_UNITS = 4;
 
 /** 分段 → token 数组：**一个 token = 一段或几段不可拆的文本**（`[[{text, cls}, …], …]`）。
  *
  * 连词「对」与它后面的目标合成一个 token（用户 2026-11-26："颜良文丑 / 对曹操"），但两段
  * **各留自己的类名**——「对」是动作（加粗墨色）、目标真名是金色（用户裁定「真名都用金色」）。
  * 把两段并成一段会连带把目标的颜色也改成动作色（上一版就是这个 bug）。
+ *
+ * 牌名 / 技能名在这里先截前两个字（:data:`STAGE_CAPTION_SHORT_CLASSES`），**换行宽度**因此
+ * 按截断后的字算；全名在卡面与 `title` 上不丢。
  */
 function stageCaptionTokens(segments) {
   const tokens = [];
@@ -185,6 +196,7 @@ function stageCaptionTokens(segments) {
   for (const segment of segments || []) {
     if (!segment || !segment.text) continue;
     const piece = { text: String(segment.text), cls: segment.cls || "act" };
+    if (STAGE_CAPTION_SHORT_CLASSES.has(piece.cls)) piece.text = shortCardName(piece.text);
     if (joinNext && tokens.length) {
       tokens[tokens.length - 1].push(piece);
     } else {
@@ -340,8 +352,9 @@ function cardCategory(card) {
  *
  * **卡面 v2（2026-12-04）**：牌面背景（纸框 / 画窗 / 金色角线）由 `cards/<type>.png`
  * 烘好；HTML 只叠五个文字层——左上角「花色点数」玉牌、顶部中间书法牌名、底行类型、
- * 中间技能标签。牌名自用户 2026-12-04 起**只印前两个字**（`core.js:shortCardName`），
- * 字号按"一行放得下 4 个字"定（`--card-name-fs: 28`），全名留在节点的 `title` 上。
+ * 中间技能标签。牌名印**全名**，长牌名按字数收字号（`core.js:cardNameFontSize`，
+ * 基准 21 号 = `style.css:--card-name-fs`）；**截前两个字的是舞台题名**，不是卡面
+ * （用户 2026-12-04 第二轮）。
  */
 function cardFaceNode(card, opts = {}) {
   const kind = cardKind(card);
@@ -404,12 +417,16 @@ function cardFaceNode(card, opts = {}) {
   }
   const name = document.createElement("span");
   name.className = "cname";
-  // 用户 2026-12-04：牌面只印**前两个字**（无中 / 乐不 / 青龙 / 八卦），字号因此可以按
-  // "一行放得下 4 个字"来定（`--card-name-fs`）。截断只是版面：全名留在 `title` 上，
-  // 悬停 / 读屏读得到完整牌名。
+  // 用户 2026-12-04 第二轮：牌面印**全名**、字号随字数递减（`core.js:cardNameFontSize`；
+  // 基准 21 号仍住 `style.css:--card-name-fs`）——不超过基准就不写字号，让 CSS 当唯一
+  // 参数表。截前两个字自本轮起**只**用于舞台题名（`stageCaptionTokens`）。
   const fullName = cardName(card);
-  name.textContent = shortCardName(fullName);
-  if (name.textContent !== fullName) name.setAttribute("title", fullName);
+  name.textContent = fullName;
+  name.setAttribute("title", fullName);
+  const nameFontSize = cardNameFontSize(fullName);
+  if (nameFontSize !== CARD_NAME_BASE_FS) {
+    name.style.fontSize = `calc(${nameFontSize} * var(--dsu))`;
+  }
   // 底行：默认 = 槽名 / 属性 / 范围；舞台牌由调用方换成「座位·武将·区域」并带上
   // `data-zone-label`（U3-01 / D10 的读取口）。旧口径下基本 / 锦囊的槽名行为空，
   // 卡面 v2 起补上类别名（基本 / 锦囊 / 延时锦囊），底行不再留白。
