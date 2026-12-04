@@ -452,10 +452,12 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 :root {
   --card-w: 114; --card-h: 161;
   --card-pad: 4; --card-rank-top: 19;
-  /* 牌名 21 = 「一行放得下 5 个字」的基准（可读内宽 ≈ 106 ÷ 21）；牌面印**全名**，
-   * 超过 5 个字的由 `core.js:cardNameFontSize` 就地收字号（用户 2026-12-04 第二轮：
-   * "回21号，取消截断（字体随字数增加而减小）"）。 */
+  /* 牌名 21 = 「一行放得下 5 个字」的基准；牌面印**全名**，4 字起由 `core.js:cardNameFontSize`
+   * 就地收字号（用户 2026-12-04 第二轮："回21号，取消截断（字体随字数增加而减小）"）。
+   * `--card-name-inset` 是**左右各让给左上玉牌**的宽度（玉牌左 4 + 宽 18 = 右缘 22，再留 4）
+   * ⇒ 可读内宽 = 114 − 2×26 = **62**，JS 的 `CARD_NAME_BASE_WIDTH` 与它同值。 */
   --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 21; --card-ctype-fs: 12;
+  --card-name-inset: 26;
   --card-ctype-bottom: 11; --card-tag-fs: 11; --card-tag-top: 39;
   --card-corner: 26; --card-mark: 10; --card-mark-left: 8;
 }
@@ -495,15 +497,19 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   text-shadow: 0 0 2px #fffdf7, 0 0 3px #fffdf7, 0 0 3px #fffdf7;
 }
 .card.face .cname {
-  /* 用户 2026-11-26：牌名**绝对居中**——不扣花色 / 点数占的那一列，直接铺满卡面宽度居中。 */
-  position: absolute; left: 0; right: 0;
+  /* 用户 2026-11-26：牌名**绝对居中**；2026-12-04 第三轮追加：**给左上角的花色点数让位**
+   * （`.cmark` 左 4 / 宽 18 ⇒ 右缘 22，再留 4 的空 ⇒ 两侧各让 26）。左右**同时**让，故字仍是
+   * 卡面正中，只是可读内宽从 114 收到 `--card-name-fit`（= 62）。
+   * 侧栏让位 + 字号随字数收（`core.js:cardNameFontSize`）一起保证：3 字起就不再压玉牌。 */
+  position: absolute;
+  left: calc(var(--card-name-inset) * var(--dsu));
+  right: calc(var(--card-name-inset) * var(--dsu));
   top: calc(var(--card-pad) * var(--dsu));
-  /* 用户 2026-12-04 第二轮：牌面印**全名**、基准 **21** 号（卡面 114 宽 ⇒ 可读内宽 ≈ 106，
-   * 一行放得下 5 个字）；更长的牌名由 JS 在节点上就地收字号（`core.js:cardNameFontSize`），
-   * 故这里仍是"没超过基准时"的唯一参数表。 */
+  /* 用户 2026-12-04 第二轮：牌面印**全名**、基准 **21** 号；4 字起由 JS 在节点上就地收字号
+   * （`core.js:cardNameFontSize` 按 `--card-name-fit / 字数` 算），这里是"没超过基准"的参数表。 */
   text-align: center; font-size: calc(var(--card-name-fs) * var(--dsu)); font-weight: 700;
   letter-spacing: .01em; line-height: 1.15;
-  /* 绝对居中的四字牌名会压到左上角的花色 / 点数：给牌名一层纸白描边，重叠处读得清。 */
+  /* 牌名与玉牌即便贴边也留一层纸白描边，重叠处读得清。 */
   text-shadow: 0 0 2px #fffdf7, 0 0 3px #fffdf7, 0 0 4px #fffdf7;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }

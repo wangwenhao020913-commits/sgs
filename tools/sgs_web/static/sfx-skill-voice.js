@@ -215,8 +215,32 @@
    * （静默降级，与别的缺口同一条口径）。**幂等**：同一武将只取一次（`renderTable` 每次
    * 都会问一遍，重复调用是 O(#武将) 的查表，不是重下）。
    *
-   * 返回值 = 这一次**新**排上的请求条数（读数用）。
+   * **第四轮改成"等开场过去再错峰"**（用户："④更卡了"）：一次牌桌上 8 名武将可能有几十条
+   * mp3，第一版在同一 tick 里全部 `fetch` 出去，瞬间打满浏览器的并发连接、跟 2 s 一次的
+   * `GET /api/sessions/...` 抢队（开局 / 首个回合因此发涩）。现在**开局 3 s 后**才开始、
+   * 每条错开 **150 ms**（`scheduleWarm`）：整批摊到 ~10 s 上，落在开场记录播完之后，
+   * 任何一刻只有一条在路上，轮询与动效不再被挤。
+   *
+   * 返回值 = 这一次**新**排上的请求条数（读数用；异步发出，函数本身立即返回）。
    */
+  var WARM_START_DELAY = 3000;
+  var WARM_STEP = 150;
+
+  function scheduleWarm(url, order) {
+    try {
+      setTimeout(function () {
+        try {
+          var request = fetch(url, { cache: "force-cache" });
+          if (request && typeof request.catch === "function") request.catch(function () {});
+        } catch (error) {
+          /* 没有 fetch / 被策略拦下：静默降级 */
+        }
+      }, WARM_START_DELAY + order * WARM_STEP);
+    } catch (error) {
+      /* 没有 setTimeout：不预热（不影响任何别的行为） */
+    }
+  }
+
   function prewarm(heroes) {
     if (!index || typeof fetch !== "function" || !Array.isArray(heroes)) return 0;
     if (muted) return 0;   // 静音：一个字节都不取（与"关着时连 Audio 都不建"同一条口径）
@@ -243,12 +267,7 @@
       }
       for (var j = 0; j < urls.length; j += 1) {
         if (!urls[j]) continue;
-        try {
-          var request = fetch(artSrc(urls[j]), { cache: "force-cache" });
-          if (request && typeof request.catch === "function") request.catch(function () {});
-        } catch (error) {
-          continue;   // 没有 fetch / 被策略拦下：静默降级
-        }
+        scheduleWarm(artSrc(urls[j]), scheduled);
         scheduled += 1;
       }
     }

@@ -10363,28 +10363,34 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS}`);
   }
 
-  check("U1-02c15 牌面印**全名**（用户 2026-12-04 第二轮），超过基准 5 字的才收字号；全名仍在 `title` 上",
+  check("U1-02c15 牌面印**全名**；3 字起让开左上玉牌、按 62÷字数 收字号（用户 2026-12-04 第二/三轮）",
     (() => {
       const long = ui.cardFaceNode(synthCard(1, "雌雄双股剑"));
       const short = ui.cardFaceNode(synthCard(2, "无中生有"));
       const one = ui.cardFaceNode(synthCard(3, "杀"));
       const nameOf = (node) => Array.from(node.children).find(
         (child) => String(child.className || "").split(/\s+/).includes("cname"));
-      const five = ui.cardFaceNode(synthCard(4, "青龙偃月刀"));
+      const two = ui.cardFaceNode(synthCard(5, "八卦"));
       return nameOf(long).textContent === "雌雄双股剑"
         && nameOf(long).getAttribute("title") === "雌雄双股剑"
         && nameOf(short).textContent === "无中生有"
         && nameOf(short).getAttribute("title") === "无中生有"
         && nameOf(one).textContent === "杀"
-        // 字数 ≤ 基准（5）⇒ 不写字号，CSS 的 `--card-name-fs: 21` 仍是唯一参数表；
-        // 超了才在节点上收（6 字 = 17.5）。
-        && !nameOf(short).style.fontSize
-        && !nameOf(five).style.fontSize
-        && ui.cardNameFontSize("青龙偃月刀") === 21
-        && ui.cardNameFontSize("雌雄双股剑") === 21
-        && ui.cardNameFontSize("六字牌名测一下") < 21;
+        // 用户 2026-12-04 第三轮："三字、四字、五字牌名压住花色点数了"⇒ 牌名左右各让
+        // `--card-name-inset`（26），字号 = min(21, 62 ÷ 字数)。1～2 字不写字号
+        // （CSS 的 `--card-name-fs: 21` 仍是唯一参数表），3 字起收、字越多越小。
+        && !nameOf(two).style.fontSize
+        && !nameOf(one).style.fontSize
+        && ui.cardNameFontSize("杀") === 21
+        && ui.cardNameFontSize("八卦") === 21
+        && ui.cardNameFontSize("八卦阵") < 21
+        && ui.cardNameFontSize("八卦阵") > ui.cardNameFontSize("无中生有")
+        && ui.cardNameFontSize("无中生有") > ui.cardNameFontSize("青龙偃月刀")
+        // 让位本身住在 CSS 里：两侧各让 26 设计单位（`.cname` 的 left / right）。
+        && /--card-name-inset:\s*26;/.test(css)
+        && /\.card\.face \.cname\s*\{[^}]*left:\s*calc\(var\(--card-name-inset\)/s.test(css);
     })(),
-    "全名 / 5 字内不收字号 / 超了才收");
+    "全名 / 1–2 字不收字号 / 3 字起按 62÷字数 收（让开玉牌）");
 
   check("U1-02d CSS：可指定 = 5px 绿外圈、已选 = 4px 绿内圈、悬停浅绿、行动中 = 金框，当前 + 合法有绿角点",
     /\.seat\.targetable:not\(\.tsel\)\s*\{[^}]*0 0 0 5px var\(--ok\)/s.test(css)

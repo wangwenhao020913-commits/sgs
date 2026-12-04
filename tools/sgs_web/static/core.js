@@ -69,22 +69,30 @@ function shortCardName(name) {
   return chars.slice(0, CARD_NAME_MAX_CHARS).join("");
 }
 
-/** 牌名字号随字数递减（用户 2026-12-04 第二轮）：基准 21 号、一行放得下 5 个字。
+/** 牌名字号随字数递减（用户 2026-12-04 第二轮 + 第三轮）：基准 21 号，**让开左上玉牌**后排。
  *
- * 卡面不再截断，长牌名（青龙偃月刀 / 雌雄双股剑）按"可读内宽 ÷ 字数"同比收字号，
- * 既不压到左上角的花色点数、也不吃到底行。返回值是**设计单位**，调用方自己乘
- * ``var(--dsu)``；不超过基准时**不写**字号（让 `style.css:--card-name-fs` 继续当唯一
- * 参数表，这里只在真的放不下时才接管）。
+ * 第三轮用户反馈：「三字、四字、五字牌名现在压住花色点数了（牌名依旧绝对居中即可，但是要
+ * 给点数花色留空）」。左上的 `.cmark`（花色 + 点数）占 x = 4…22 设计单位，牌名因此左右
+ * **各**让 `--card-name-inset`（26）⇒ 可读内宽 `CARD_NAME_BASE_WIDTH` = 114 − 2×26 = **62**。
+ *
+ * 字号的算法因此不再"5 字才收"：`min(21, 62 ÷ 字数)`——
+ * 1～2 字 21、3 字 20.7、4 字 15.5、5 字 12.4，**3 字起就不会再压到玉牌**。
+ * 返回值是**设计单位**，调用方自己乘 ``var(--dsu)``；等于基准时**不写**字号（让
+ * `style.css:--card-name-fs` 继续当唯一参数表，这里只在这一张牌真的放不下时才接管）。
+ *
+ * `CARD_NAME_BASE_WIDTH` 与 `style.css:--card-name-inset` 是一对常量（CSS 没有可读的
+ * 数值出口），改一个必须改另一个。
  */
 const CARD_NAME_BASE_FS = 21;
-const CARD_NAME_BASE_FIT = 5;
-const CARD_NAME_MIN_FS = 12;
+const CARD_NAME_BASE_WIDTH = 62;
+const CARD_NAME_MIN_FS = 11;
 
 function cardNameFontSize(name) {
-  const count = Array.from(String(name === null || name === undefined ? "" : name)).length;
-  if (count <= CARD_NAME_BASE_FIT) return CARD_NAME_BASE_FS;
-  // 一位小数够用：21 × 5 ÷ 6 = 17.5、÷ 7 = 15 —— 再多的小数位在 114 宽的卡面上看不出来。
-  return Math.max(CARD_NAME_MIN_FS, Math.round((CARD_NAME_BASE_FS * CARD_NAME_BASE_FIT) / count * 10) / 10);
+  const chars = Array.from(String(name === null || name === undefined ? "" : name));
+  if (!chars.length) return CARD_NAME_BASE_FS;
+  // 一位小数够用：62 ÷ 3 = 20.7、÷ 4 = 15.5、÷ 5 = 12.4。
+  const fitted = Math.round((CARD_NAME_BASE_WIDTH / chars.length) * 10) / 10;
+  return Math.max(CARD_NAME_MIN_FS, Math.min(CARD_NAME_BASE_FS, fitted));
 }
 
 /** 描述全文（U1-04b）：服务端把 `descriptions.json` 的条目并入每张牌 / 每条技能。
