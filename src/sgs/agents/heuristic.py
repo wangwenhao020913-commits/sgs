@@ -3350,6 +3350,9 @@ _HOSTILE_SEAT_STEPS = (
     # xiuli-qiankun-1 票 02：孙茹【影箭】的目标步——这张虚拟【杀】打谁，故选敌人
     # （缺省会把"准备阶段白嫖的一张【杀】"砍向队友）。
     "yingjian:",
+    # caochun-jie-wolong 票 01：曹纯【缮甲】的虚拟【杀】目标步（手写询问用**全限定** skill_id
+    # ``hero.caochun.shanjia:seat``，与界大乔【国色】同一写法）——这张白嫖的【杀】打谁，故选敌人。
+    "hero.caochun.shanjia:",
     # M6 票 18：界华佗【除疠】（弃敌方的牌）与界华雄【势斩】（让敌方来决斗）的座位步；
     # 界吕布【利驭】的"受伤者指定决斗目标"也用全限定前缀（决定者是受伤者，他自己选）。
     "chuli:",
@@ -5574,6 +5577,19 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "一张黑色手牌当【无懈可击】：只在无懈的收集式窗口出现（问到的都是锦囊要被抵消"
         "的时点），代价是那张黑手牌，恒为正",
     ),
+    # caochun-jie-wolong 票 02：界限突破-火包·界卧龙诸葛移动版的【火计】【看破】。
+    # 与标准版**同值**：源区放宽到手牌 + 装备区只改「可得性」，不改单次收益（产物 / 代价 /
+    # 目标面都同一条链）。【八阵】是锁定技（没有「是否发动」询问）⇒ 按纪律**不入表**。
+    "hero.jie_wolong_zhugeliang_mobile.huoji": (
+        _constant(2.0),
+        "一张红色牌当【火攻】（来源含装备区）：多一条**伤害**路径，按牌价保守为正；"
+        "代价是那张源牌本身（装备区的那张用掉后离开装备区）",
+    ),
+    "hero.jie_wolong_zhugeliang_mobile.kanpo": (
+        _constant(2.0),
+        "一张黑色牌当【无懈可击】（来源含装备区）：只在无懈的收集式窗口出现，恒为正；"
+        "这条值是同步纪律 / A 族锚，运行期决策走 _score_respond 的 4.5",
+    ),
     "hero.yanliang_wenchou.shuangxiong": (
         _constant(2.0),
         "摸牌阶段把 2 张额定摸牌换成 1 次判定 + 判定牌 + 本回合的颜色转化：代价是少摸"
@@ -6607,6 +6623,17 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(2.5),
         "回合内使用与上一张颜色不同的牌时摸一张（无色与红黑互不相同）⇒ 没有代价、"
         "候选只在条件成立时出现；`_constant` 不读任何字段",
+    ),
+    # 袖里乾坤-武将组2：曹纯【缮甲】（caochun-jie-wolong 票 01）。
+    # **没有净牌数代价**：摸 3 弃 X（X = max(0, 3 − 本局装备区失去牌数) ≤ 3 ⇒ 手牌数永不为
+    # 负；X=3 时是纯牌质过滤），再加 rider① 免费【杀】（≈【影箭】/【神速】2.0 档）与
+    # rider② 本阶段无距离（≈【决堰】一档）。X 的唯一读口 `lost_equipment_ever` **不进视图**
+    # （整局计数也不可从见过的记录重建）⇒ 只能常量档，值 = 裁定过的结果。
+    # 已知局限：弃哪几张由 `_score_select_cards` 按牌价挑，不保证两个 rider 的类型。
+    "hero.caochun.shanjia": (
+        _constant(2.4),
+        "摸三张并弃 X 张（X ≤ 3 ⇒ 牌数不为负），另有免费虚拟【杀】与本阶段无距离；"
+        "X 读不到（不进视图）⇒ `_constant` 不读任何字段",
     ),
 }
 """技能 id → ``(打分函数, 默认策略说明)``（`map.md` R4-Q6 的统一签名）。

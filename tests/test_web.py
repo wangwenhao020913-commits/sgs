@@ -865,7 +865,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 106 / 71。
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
-    assert len(flat) == 132 and len(catalog) == 90, (
+    assert len(flat) == 134 and len(catalog) == 91, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -11642,6 +11642,111 @@ def test_the_qinzheng_badge_shows_the_game_long_used_or_played_count() -> None:
     )
 
 
+def test_the_shanjia_badge_shows_the_remaining_discard_count() -> None:
+    """曹纯【缮甲】的座位标签 = **此刻发动需要弃置几张**（caochun-jie-wolong 票 01）。
+
+    用户口径逐字：「例如"缮甲：2"，表示缮甲需要弃置2张牌（不足则全弃）」⇒ X = max(0,
+    3 − 本局装备区里失去过的牌数)。三条判据：
+
+    - **X = 0 也画**（与【勤政】/【武翊】同一条 fail-closed 例外：它是玩家要看见的分母）；
+    - **只数从装备区离开的牌**（框架票 00 的 ``Player.lost_equipment_ever``）：摸牌 / 使用
+      手牌不动它，弃置 / 顶替 / 被拿走都 +1；跨回合**不复位**（整局作用域）；
+    - **不进协议载荷**：``PlayerView`` 里没有这个键名。
+
+    驱动走**真引擎入口**（``move_in_frame``），读口走**真产出路径**（``visible_snapshot``）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.state import MoveReason, PlayerView, Zone, ZoneRef
+
+    from sgs_web.projection import visible_snapshot
+
+    pack = load_content_pack(deck_profile="standard_108")
+    equips = (
+        cards_of_type(pack, "renwang_shield")
+        + cards_of_type(pack, "chitu")
+        + cards_of_type(pack, "dawan")
+    )[:3]
+    spare = cards_of_type(pack, "crossbow")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hand=(spare,), equip=tuple(equips), hero="caochun"),
+            SeatSpec(hp=4, hero="zhenji"),
+        ],
+        deck=deck_excluding(pack, *equips, spare),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=11)
+    session = SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+
+    def hero_tags(seat: int) -> list[dict]:
+        return visible_snapshot(session)["players"][seat]["hero_tags"]
+
+    assert hero_tags(0) == [{"tag": "shanjia", "label": "缮甲：3"}], (
+        "开局一张装备都没失去 ⇒ X = 3（恒显，X 是分母）"
+    )
+    assert hero_tags(1) == [], "SELF 档只画在曹纯自己的座位（甄姬没有【缮甲】）"
+
+    engine.move_in_frame(
+        None,
+        state.refs((equips[0],)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+    )
+    assert hero_tags(0) == [{"tag": "shanjia", "label": "缮甲：2"}], "失去 1 张 ⇒ X = 2"
+
+    engine.move_in_frame(
+        None,
+        state.refs((equips[1],)),
+        to_zone=ZoneRef(Zone.HAND, 1),
+        reason=MoveReason.PUT,
+        owner=1,
+    )
+    assert hero_tags(0) == [{"tag": "shanjia", "label": "缮甲：1"}], (
+        "被拿走（不是弃置）同样算失去：判据只看来源区"
+    )
+
+    engine.move_in_frame(
+        None,
+        state.refs((equips[2],)),
+        to_zone=ZoneRef(Zone.EQUIP, 1),
+        reason=MoveReason.PUT,
+        owner=1,
+    )
+    assert hero_tags(0) == [{"tag": "shanjia", "label": "缮甲：0"}], (
+        "跨座位置入另一个装备区也算离开（用户口径）；下限钳在 0"
+    )
+
+    # 进入装备区不动 X。
+    engine.move_in_frame(
+        None,
+        state.refs((spare,)),
+        to_zone=ZoneRef(Zone.EQUIP, 0),
+        reason=MoveReason.PUT,
+        owner=0,
+    )
+    assert hero_tags(0) == [{"tag": "shanjia", "label": "缮甲：0"}], "进入装备区不是失去"
+
+    # 跨回合：推进到下一个座位的回合开始，X 仍不回零（整局作用域、没有复位点）。
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_START) and e.state.turn_seat == 1,
+    )
+    assert hero_tags(0) == [{"tag": "shanjia", "label": "缮甲：0"}], (
+        "跨回合不重置（作用域 = 整局；不在回合末的清除链里）"
+    )
+
+    snapshot = visible_snapshot(session)
+    assert "lost_equipment_ever" not in json.dumps(snapshot, ensure_ascii=False), (
+        "整局计数不进网页协议载荷的任何一层（值是派生量，键名也不许出现）"
+    )
+    assert "lost_equipment_ever" not in PlayerView.model_fields
+
+
 def test_both_jianying_declarations_share_one_badge() -> None:
     """两版【渐营】都挂 ``WINDOW``，且登记表里是**同一个**构造器（skill-display 票 04）。
 
@@ -13647,7 +13752,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276。
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 284 → 285。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 288 → 289。
-    assert len(expected_skills) == 289, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 293, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

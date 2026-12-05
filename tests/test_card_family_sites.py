@@ -258,6 +258,19 @@ ALLOWLIST: dict[Site, Rule] = {
         'pure_virtual_card(host.state, "slash"),',
     ): Rule(NORMAL, 1, "【影箭】的产物：牌面写「普通【杀】」⇒ 纯虚拟普通杀，有意 normal-only"),
 
+    # caochun-jie-wolong 票 01：曹纯【缮甲】的"视为使用一张**普通**【杀】"（牌面逐字
+    # 「普通【杀】」，纯虚拟牌无属性）⇒ 两处都有意 normal-only（与【影箭】/【明策】同口径）。
+    (
+        "src/sgs/skills/active.py",
+        "_shanjia_effect",
+        'slash = pure_virtual_card(state, "slash")',
+    ): Rule(NORMAL, 1, "【缮甲】的目标池判据 = 那张**普通**【杀】产物的合法性，有意 normal-only"),
+    (
+        "src/sgs/skills/active.py",
+        "_shanjia_effect",
+        'pure_virtual_card(state, "slash"),',
+    ): Rule(NORMAL, 1, "【缮甲】的产物：牌面写「普通【杀】」⇒ 纯虚拟普通杀，有意 normal-only"),
+
     (
         "src/sgs/agents/heuristic.py",
         "_pool_card_value",

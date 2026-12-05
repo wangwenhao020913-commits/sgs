@@ -9,6 +9,10 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.caochun.shanjia": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.caopi_mobile.fangzhu": {
       "enabled": true,
       "rarity": "common"
@@ -379,6 +383,18 @@
       "rarity": "common"
     },
     "hero.jie_weiyan_mobile.qimou": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_wolong_zhugeliang_mobile.bazhen": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_wolong_zhugeliang_mobile.huoji": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_wolong_zhugeliang_mobile.kanpo": {
       "enabled": true,
       "rarity": "common"
     },

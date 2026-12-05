@@ -6822,6 +6822,21 @@ class Engine:
         """把界【诈降】的"本阶段"效果清掉（出牌阶段起止各调一次，幂等）。"""
         self._clear_player_flag(seat, "zhaxiang_active")
 
+    def set_shanjia_no_distance(self, seat: int, active: bool) -> bool:
+        """写一个座位的曹纯【缮甲】"本阶段使用牌无距离限制"状态（caochun-jie-wolong 票 01）。
+
+        写入方 = 【缮甲】的 effect（本次弃置的牌里没有锦囊牌时置位）；清理点 = **该座位的
+        出牌阶段结束**（:meth:`_phase_play_end`，起点再兜一次）——与
+        :meth:`set_zhaxiang_active` **同一作用域、同一套清理点**（"本阶段"的效果必须在阶段
+        结束就消失，否则别人的回合里被【借刀杀人】逼出的【杀】会错误地吃到无距离）。
+        **不发 delta**：与 ``zhaxiang_active`` 同姿态（没有 JSON 读者，回放按同一次发动重建）。
+        """
+        return self._set_player_flag(seat, "shanjia_no_distance", active)
+
+    def _clear_shanjia_no_distance(self, seat: int) -> None:
+        """把【缮甲】的"本阶段"无距离效果清掉（出牌阶段起止各调一次，幂等）。"""
+        self._clear_player_flag(seat, "shanjia_no_distance")
+
     def set_tianyi_state(self, seat: int, won: bool) -> None:
         """写一个座位的【天义】"本阶段"拼点结果（huo-taishici-xunyu 票 01 的唯一写入口）。
 
@@ -9402,6 +9417,8 @@ class Engine:
             # M6 票 17【诈降】：正常收尾在 ``_phase_play_end``；这里再兜一次（上一阶段异常
             # 中断时不让"本阶段"跨进新阶段）。
             self._clear_zhaxiang_active(self.state.turn_seat)
+            # caochun-jie-wolong 票 01【缮甲】：同一作用域（"本阶段"），同一套兜底。
+            self._clear_shanjia_no_distance(self.state.turn_seat)
             # huo-taishici-xunyu 票 01【天义】：同一作用域（"本阶段"），同一套兜底。
             self._clear_tianyi_state(self.state.turn_seat)
         if self._turn_data.pop("skip_play", False):
@@ -9474,6 +9491,8 @@ class Engine:
         # 出牌阶段起点）——否则别人的回合里被"借刀杀人"被迫使用的【杀】会错误地吃到加成。
         if self.state.turn_seat is not None:
             self._clear_zhaxiang_active(self.state.turn_seat)
+            # caochun-jie-wolong 票 01【缮甲】：同一清理点（"你此阶段使用牌无距离限制"）。
+            self._clear_shanjia_no_distance(self.state.turn_seat)
             # huo-taishici-xunyu 票 01【天义】：同一清理点（"然后你本阶段…"）。
             self._clear_tianyi_state(self.state.turn_seat)
             # 背水批·票 01 陈武董袭【毅烈】：①「本阶段使用【杀】的次数上限+1」与

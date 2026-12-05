@@ -27,6 +27,7 @@ from sgs.data import (
     RuleConfig,
     color_of_suit,
     load_content_pack,
+    load_heroes,
     load_hero_tables,
 )
 from sgs.effects import distance, hand_limit
@@ -3637,10 +3638,18 @@ def _deltas(engine, delta_type: str) -> list:
 class _SlashScript:
     """座位脚本：出牌阶段打一张【杀】；【闪】窗口按开关选【八阵】；其余取最小合法应答。"""
 
-    def __init__(self, *, slash: int | None = None, target: int | None = None, bazhen: bool = False):
+    def __init__(
+        self,
+        *,
+        slash: int | None = None,
+        target: int | None = None,
+        bazhen: bool = False,
+        bazhen_id: str = BAZHEN,
+    ):
         self.slash = slash
         self.target = target
         self.bazhen = bazhen
+        self.bazhen_id = bazhen_id
         self.played = False
         self.dodges: list[object] = []
         self.bazhen_used = False
@@ -3662,7 +3671,7 @@ class _SlashScript:
                 action = find_action(
                     query,
                     lambda action: isinstance(action, ActivateSkill)
-                    and action.skill_id == BAZHEN,
+                    and action.skill_id == self.bazhen_id,
                 )
                 if action is not None:
                     self.bazhen_used = True
@@ -3671,7 +3680,13 @@ class _SlashScript:
 
 
 def _dodge_state(
-    *, top: int, defender_hand=(), defender_equip=(), virtual_equipment=(), attacker_equip=()
+    *,
+    top: int,
+    defender_hand=(),
+    defender_equip=(),
+    virtual_equipment=(),
+    attacker_equip=(),
+    hero: str = WOLONG,
 ):
     """座位 0 出一张【杀】打座位 1（卧龙诸葛）；判定牌 = ``top``。
 
@@ -3694,7 +3709,7 @@ def _dodge_state(
                 identity=Identity.LORD,
             ),
             SeatSpec(
-                hero=WOLONG,
+                hero=hero,
                 hand=tuple(defender_hand),
                 equip=tuple(defender_equip),
                 virtual_equipment=tuple(virtual_equipment),
@@ -3718,11 +3733,11 @@ def _dodge_state(
     return state, slash
 
 
-def _run_slash(state, slash: int, *, bazhen: bool):
+def _run_slash(state, slash: int, *, bazhen: bool, bazhen_id: str = BAZHEN):
     """座位 0 出【杀】打座位 1；跑到那张【杀】进弃牌堆且结算栈清空。"""
     engine = Engine.from_state(state, seed=1)
     attacker = _SlashScript(slash=slash, target=1)
-    defender = _SlashScript(bazhen=bazhen)
+    defender = _SlashScript(bazhen=bazhen, bazhen_id=bazhen_id)
     return (
         run_until(
             engine,
@@ -4088,10 +4103,18 @@ def test_huoji_product_goes_through_the_real_fire_attack_chain():
 class _NullifyScript:
     """座位脚本：出牌阶段打一张锦囊；无懈窗口按开关用【看破】声明。"""
 
-    def __init__(self, *, trick: int | None = None, target: int | None = None, kanpo_card: int | None = None):
+    def __init__(
+        self,
+        *,
+        trick: int | None = None,
+        target: int | None = None,
+        kanpo_card: int | None = None,
+        kanpo_id: str = KANPO,
+    ):
         self.trick = trick
         self.target = target
         self.kanpo_card = kanpo_card
+        self.kanpo_id = kanpo_id
         self.played = False
         self.responses: list[object] = []
         self.kanpo_used = False
@@ -4113,11 +4136,13 @@ class _NullifyScript:
                 self.kanpo_card is not None
                 and getattr(query, "cause", None) is WindowCause.NULLIFY
             ):
-                steps = (getattr(query, "transform_preactivations", None) or {}).get(KANPO, ())
+                steps = (getattr(query, "transform_preactivations", None) or {}).get(
+                    self.kanpo_id, ()
+                )
                 if steps:
                     self.kanpo_used = True
                     return ActivateSkill(
-                        skill_id=KANPO,
+                        skill_id=self.kanpo_id,
                         picks=(self.kanpo_card,),
                         choices=(),
                         answers_seq=query.seq,
@@ -4125,7 +4150,7 @@ class _NullifyScript:
         return PassPlayer().respond(query)
 
 
-def _nullify_state(*, wolong_hand, target_hand=()):
+def _nullify_state(*, wolong_hand, target_hand=(), hero: str = WOLONG, wolong_equip=()):
     """座位 0 对座位 1（卧龙诸葛）使用【过河拆桥】；无懈窗口会逐个问存活角色。
 
     ``wolong_hand`` 与 ``target_hand`` 都发给**座位 1**（它既是目标的受害者、也是可能的
@@ -4137,11 +4162,16 @@ def _nullify_state(*, wolong_hand, target_hand=()):
         pack=PACK,
         seats=[
             SeatSpec(hand=(trick,), identity=Identity.LORD),
-            SeatSpec(hero=WOLONG, hand=hand, identity=Identity.REBEL),
+            SeatSpec(
+                hero=hero,
+                hand=hand,
+                equip=tuple(wolong_equip),
+                identity=Identity.REBEL,
+            ),
             SeatSpec(identity=Identity.LOYALIST),
             SeatSpec(identity=Identity.RENEGADE),
         ],
-        deck=deck_excluding(PACK, trick, *hand),
+        deck=deck_excluding(PACK, trick, *hand, *wolong_equip),
         turn_seat=0,
         phase=Phase.PLAY,
         rule_config=RuleConfig(player_count=4),
@@ -4550,4 +4580,129 @@ def test_losing_kuangfeng_clears_only_its_own_markers():
 
     assert [marker.name for marker in engine.state.player(1).markers] == ["大雾"], (
         "只清这条技能产生的标记"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 界限突破-火包·界卧龙诸葛移动版（caochun-jie-wolong 票 02；用户 2026-12-05 签
+# 「3 条版，就叫界卧龙诸葛移动版」）
+#
+# 与标准卧龙诸葛的**唯一结算差异** = 火计 / 看破的源区从「手牌」放宽到「手牌 + 装备区」
+# （素材 / 移动版官网写「一张红色牌 / 一张黑色牌」）；八阵逐字同文、共用同一回调。
+# ---------------------------------------------------------------------------
+
+JIE_WOLONG = "jie_wolong_zhugeliang_mobile"
+JIE_BAZHEN = "hero.jie_wolong_zhugeliang_mobile.bazhen"
+JIE_HUOJI = "hero.jie_wolong_zhugeliang_mobile.huoji"
+JIE_KANPO = "hero.jie_wolong_zhugeliang_mobile.kanpo"
+
+
+def test_jie_wolong_mobile_data_and_ids():
+    """新表 ``jie_huo_mobile``：蜀 / 男 / 3 体力 / 真名卧龙诸葛；三条技能都进 CATALOG。"""
+    table = load_heroes("jie_huo_mobile")
+    heroes = [hero for hero in table.heroes if hero.id == JIE_WOLONG]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert hero.name == "界卧龙诸葛移动版"
+    assert hero.true_name == "卧龙诸葛"
+    assert hero.kingdom.value == "shu"
+    assert hero.gender.value == "male"
+    assert hero.hp_max == 3
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == ["bazhen", "huoji", "kanpo"]
+    for skill_id in (JIE_BAZHEN, JIE_HUOJI, JIE_KANPO):
+        assert skill_id in CATALOG
+
+
+def test_the_jie_and_standard_requirements_differ_word_for_word():
+    """A4：同短 id、文本不同 ⇒ 声明里**显式区分**（界版没有「手牌」二字；八阵同文）。"""
+    assert CATALOG[BAZHEN].requirement == CATALOG[JIE_BAZHEN].requirement, (
+        "八阵两版逐字同文 ⇒ 用同一句效果文案、同一份回调"
+    )
+    assert "手牌" in CATALOG[HUOJI].requirement
+    assert "手牌" not in CATALOG[JIE_HUOJI].requirement
+    assert "手牌" in CATALOG[KANPO].requirement
+    assert "手牌" not in CATALOG[JIE_KANPO].requirement
+
+
+def test_jie_bazhen_offers_the_same_dodge_candidate_and_hides_under_armor():
+    """八阵与标准版同一回调：空装备区给候选；有实体防具 ⇒ 不出现（候选 id 是**界版**自己的）。"""
+    red = _judge_card(Color.RED)
+    state, slash = _dodge_state(top=red, hero=JIE_WOLONG)
+    _, _, defender = _run_slash(state, slash, bazhen=True, bazhen_id=JIE_BAZHEN)
+    assert find_action(
+        defender.dodges[0],
+        lambda action: isinstance(action, ActivateSkill) and action.skill_id == JIE_BAZHEN,
+    ), "没有实体防具 ⇒ 界【八阵】候选在【闪】窗口里"
+
+    armor = _cards("renwang_shield")[0]
+    state, slash = _dodge_state(top=red, hero=JIE_WOLONG, defender_equip=(armor,))
+    _, _, defender = _run_slash(state, slash, bazhen=True, bazhen_id=JIE_BAZHEN)
+    assert not find_action(
+        defender.dodges[0],
+        lambda action: isinstance(action, ActivateSkill) and action.skill_id == JIE_BAZHEN,
+    ), "装备了实体防具 ⇒ 八阵不出现（与标准版同一条判据）"
+
+
+def test_jie_huoji_takes_a_red_equipment_card_from_the_equip_zone():
+    """与标准版的唯一差异：装备区的红色牌也是来源（标准版只认手牌，见上面那条）。"""
+    red_equip = _colored_cards("crossbow", Color.RED)[0]
+    tops = tuple(_colored_cards("slash", Color.BLACK)[:2])
+    _, query = _play_phase_query(
+        PACK_160,
+        [
+            SeatSpec(hero=JIE_WOLONG, equip=(red_equip,), identity=Identity.LORD),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        tops=tops,
+    )
+
+    steps = (getattr(query, "transform_preactivations", None) or {}).get(JIE_HUOJI)
+    assert steps, "红色装备牌 ⇒ 界【火计】的转化清单渲得出来"
+    assert [step.name for step in steps] == ["card", "seat"]
+
+
+def test_jie_huoji_still_takes_a_red_hand_card():
+    red = _colored_cards("slash", Color.RED)[0]
+    tops = tuple(_colored_cards("slash", Color.BLACK)[:2])
+    _, query = _play_phase_query(
+        PACK_160,
+        [
+            SeatSpec(hero=JIE_WOLONG, hand=(red,), identity=Identity.LORD),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        tops=tops,
+    )
+
+    assert (getattr(query, "transform_preactivations", None) or {}).get(JIE_HUOJI)
+
+
+def test_jie_kanpo_takes_a_black_equipment_card_and_counts_the_loss():
+    """装备区的黑牌可当【无懈可击】；结算后离开装备区 ⇒ 派发「失去牌后」并计入失牌数。"""
+    black_equip = _colored_cards("renwang_shield", Color.BLACK)[0]
+    target_card = _cards("slash")[1]
+    state, trick = _nullify_state(
+        wolong_hand=(),
+        target_hand=(target_card,),
+        hero=JIE_WOLONG,
+        wolong_equip=(black_equip,),
+    )
+    engine = Engine.from_state(state, seed=1)
+    caster = _NullifyScript(trick=trick, target=1)
+    wolong = _NullifyScript(kanpo_card=black_equip, kanpo_id=JIE_KANPO)
+    engine = run_until(
+        engine,
+        [caster, wolong, PassPlayer(), PassPlayer()],
+        lambda e: trick in e.state.discard and not e.stack,
+    )
+
+    assert wolong.responses, "无懈窗口会问到界卧龙诸葛移动版"
+    assert wolong.kanpo_used is True
+    assert black_equip in engine.state.discard, "来源装备牌进弃牌堆"
+    assert engine.state.player(1).lost_equipment_ever == 1, (
+        "从装备区离开的源牌计入整局失牌数（框架票 00 的写点）"
     )

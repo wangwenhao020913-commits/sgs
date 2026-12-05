@@ -59,6 +59,7 @@ from sgs.skills import (
     YIJUE,
     YIYUN,
     fenyin_record,
+    shanjia_discard_count,
     ModifierPoint,
     SkillSourceKind,
     BadgeScope,
@@ -1624,6 +1625,23 @@ def _qinzheng_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+def _shanjia_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """曹纯【缮甲】的座位标签 = **此刻发动需要弃置的张数**（caochun-jie-wolong 票 01）。
+
+    用户口径逐字：「例如"缮甲：2"，表示缮甲需要弃置2张牌（不足则全弃）」⇒ X = max(0,
+    3 − 本局该座位装备区里失去过的牌数)。唯一读口 = 技能侧
+    :func:`sgs.skills.shanjia_discard_count`（它读 ``Player.lost_equipment_ever``，框架票 00）；
+    投影**不数数、不按技能 id 猜**。
+
+    **X = 0 也返回**——与【勤政】/【武翊】同一条 fail-closed 例外：它是玩家全程要看见的
+    分母（「还差几张到 X=0」）。载荷只有 ``{"tag", "label"}``：纯数字、无逐段上色需求。
+    """
+    return {
+        "tag": "shanjia",
+        "label": f"缮甲：{shanjia_discard_count(state, seat)}",
+    }
+
+
 def _jianying_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """【渐营】的座位标签 = **本阶段上一张使用牌**的点数 / 花色（skill-display 票 04）。
 
@@ -2049,6 +2067,9 @@ BADGE_PROVIDERS: Mapping[
         "hero.zhujun.houfeng_mark": (
             (BadgeScope.SELF, _zhengsu_badge_for("hero.zhujun.houfeng_mark")),
         ),
+        # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）：读整局装备区失牌数，
+        # 恒显（含 X = 0）——它是"下一次发动要弃几张"的分母。
+        "hero.caochun.shanjia": ((BadgeScope.SELF, _shanjia_badge),),
         "hero.xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         "hero.jie_xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         # 一将成名-2011·OL：陈宫【智迟】（yijiang-2011-chengong-masu 票 01；用户点名要组件）。

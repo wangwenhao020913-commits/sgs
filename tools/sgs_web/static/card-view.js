@@ -292,6 +292,7 @@ const CARD_ART_TYPES = new Set([
   "serpent_spear", "axe", "halberd", "qilin_bow", "ice_sword",
   "eight_diagrams", "renwang_shield", "jueying", "dilu", "zhuahuang_feidian",
   "chitu", "dawan", "zixing", "vine_armor", "vermilion_feather_fan", "hualiu",
+  "ancient_scimitar", "silver_lion",
 ]);
 
 /** 牌面插图：80×100 设计单位，压在牌名**下方**（用户 2026-11-26）。

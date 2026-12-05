@@ -3019,8 +3019,10 @@ HEURISTIC_SOURCE = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
 PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 """parity 批次：5 人全启发式、开武将池。8 个种子实测覆盖九类询问（``DISTRIBUTE`` 除外）。"""
 
-PARITY_CANDIDATES = 4848
-PARITY_DIGEST = "6dd5ea15e9cec9c6292ece3c395f16c556ad79e1a82404c38df07e78159b38c1"
+# caochun-jie-wolong 票 01：袖里乾坤-武将组2·曹纯【缮甲】进池 ⇒ 候选批 4848 → 4846、
+# 摘要重录（新技能进候选集 + 固定种子配将面变化；分项自洽 violations == 0，不是累加次序回归）。
+PARITY_CANDIDATES = 4846
+PARITY_DIGEST = "11691b0e75801187b232fc7b1877fc21498138ef745d7f390fb007505b6d8a98"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -5236,6 +5238,32 @@ def _coverage_huoji():
     return state, _play_phase_with_preactivations(state)
 
 
+def _coverage_jie_huoji():
+    """160 档：界卧龙诸葛移动版把**装备区里的红色牌**当【火攻】使用。
+
+    与标准【火计】的唯一差异就是源区（素材写「一张红色牌」⇒ 手牌 ∪ 装备区）；这里刻意
+    把源牌放在**装备区**，让这条覆盖同时钉住"装备区的牌能进转化清单"。
+    """
+    red_equip = next(
+        index
+        for index, card in enumerate(PACK_EX_160.deck.cards)
+        if card.type == "crossbow" and color_of_suit(card.suit) is Color.RED
+    )
+    deck = tuple(
+        index for index in range(len(PACK_EX_160.deck.cards)) if index != red_equip
+    )
+    state = build_state(
+        pack=PACK_EX_160,
+        seats=[
+            SeatSpec(equip=(red_equip,), hero="jie_wolong_zhugeliang_mobile"),
+            SeatSpec(hand=(_ids("slash")[0],)),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state)
+
+
 def _coverage_shuangxiong():
     """颜良文丑【双雄】：本回合判定为红 ⇒ 黑手牌可以当【决斗】使用。
 
@@ -5368,6 +5396,14 @@ _TRANSFORM_COVERAGE_CASES = (
     ("双雄", "hero.yanliang_wenchou.shuangxiong", _coverage_shuangxiong, "duel"),
     # lin-batch 票 03：徐晃移动版【断粮】（黑非锦囊 → 虚拟【兵粮寸断】；只在 160 档有产物）
     ("断粮", "hero.xuhuang_mobile.duanliang", _coverage_duanliang, "supply_shortage"),
+    # caochun-jie-wolong 票 02：界卧龙诸葛移动版【火计】——源区放宽到装备区（与标准版的
+    # 唯一差异），源牌刻意放在装备区。
+    (
+        "界火计",
+        "hero.jie_wolong_zhugeliang_mobile.huoji",
+        _coverage_jie_huoji,
+        "fire_attack",
+    ),
 )
 """``(标签, 技能 id, 场景构造, 解析出的虚拟牌名)``：五条转化技（龙胆两方向各一）。"""
 

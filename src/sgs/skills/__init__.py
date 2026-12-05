@@ -201,6 +201,8 @@ from .active import (
     guohuo_preconversion_products,
     register_activation,
     run_flow,
+    shanjia_discard_count,
+    shanjia_pick_count,
 )
 from .flow import (
     FREE_SPLIT,
@@ -655,6 +657,8 @@ __all__ = (
     "yiyun_recorded_suits",
     "YIYUN",
     "fenyin_record",
+    "shanjia_discard_count",
+    "shanjia_pick_count",
 )
 
 

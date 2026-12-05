@@ -191,6 +191,10 @@ XIULI_HEROES = load_heroes("xiuli")
 """**袖里乾坤-武将组1**那一份（xiuli-qiankun-1 票 01 起）：独立系列包，版本字段
 ``xiuli``、显示名**不加**版本后缀（凌操；孙茹 / 留赞按票 02 / 03 追加）。"""
 
+JIE_HUO_MOBILE_HEROES = load_heroes("jie_huo_mobile")
+"""**界限突破-火包·移动版**那一份（caochun-jie-wolong 票 02 起）：界 + 火包 + 移动版三者
+叠加 ⇒ 版本字段 ``jie-huo-mobile``、显示名加「移动版」后缀（界卧龙诸葛移动版）。"""
+
 # 25 名启用武将（票 12 §落地表的 16 行 + M6 票 01 的魏三名 + 票 02 的魏/蜀三名 +
 # 票 03 的吴三名 —— P0 收口：整张标准表全开）。
 ENABLED = (
@@ -282,6 +286,9 @@ JIE_YIJIANG_2011_MOBILE_ENABLED = tuple(
 )
 
 XIULI_ENABLED = tuple(hero.id for hero in XIULI_HEROES.heroes if hero.enabled)
+JIE_HUO_MOBILE_ENABLED = tuple(
+    hero.id for hero in JIE_HUO_MOBILE_HEROES.heroes if hero.enabled
+)
 """**袖里乾坤-武将组1**那一份（xiuli-qiankun-1 票 01 新建）：版本字段 ``xiuli``、
 显示名不加后缀（凌操）。"""
 
@@ -408,9 +415,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 装备 22 不变。票 03：留赞【奋音】⇒ 285 → 286（武将技 248 → 249）。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个修饰器、无流水线）
     # ⇒ 288 → 289（武将技 250 → 251）；装备 22 不变。
-    assert len(CATALOG) == 289
+    assert len(CATALOG) == 293
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 251
+    assert len(heroes) == 255
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -448,6 +455,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             MOU_GONG_ZHI_HEROES,
             YIJIANG_2011_HEROES,
             XIULI_HEROES,
+            JIE_HUO_MOBILE_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -477,7 +485,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 246 → 247；票 02：孙茹【影箭】/【释衅】⇒ 247 → 249。
     # 票 03：留赞【奋音】⇒ 249 → 250。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
-    assert len(expected) == 251
+    assert len(expected) == 255
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -512,6 +520,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(YIJIANG_2011_MOBILE_ENABLED)
         | set(JIE_YIJIANG_2011_MOBILE_ENABLED)
         | set(XIULI_ENABLED)
+        | set(JIE_HUO_MOBILE_ENABLED)
     )
     for definition in CATALOG.values():
         if definition.carrier.value != "HERO":
@@ -1469,6 +1478,10 @@ SKILL_FILES: dict[str, str] = {
     "hero.lingcao.dujin": "test_hero_xiuli.py",
     # 票 03：留赞【奋音】（同一份族级单测文件）。
     "hero.liuzan.fenyin": "test_hero_xiuli.py",
+    "hero.caochun.shanjia": "test_hero_xiuli.py",
+    "hero.jie_wolong_zhugeliang_mobile.bazhen": "test_hero_huo.py",
+    "hero.jie_wolong_zhugeliang_mobile.huoji": "test_hero_huo.py",
+    "hero.jie_wolong_zhugeliang_mobile.kanpo": "test_hero_huo.py",
     # xiuli-qiankun-1 票 02：孙茹两条（同一份族级单测文件）。
     "hero.sunru.yingjian": "test_hero_xiuli.py",
     "hero.sunru.shixin": "test_hero_xiuli.py",
@@ -1500,6 +1513,7 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             SHIJI_YONG_HEROES,
             MOU_GONG_ZHI_HEROES,
             XIULI_HEROES,
+            JIE_HUO_MOBILE_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -3981,6 +3995,14 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.lingcao.dujin": "零步技能",
     # 票 03：留赞【奋音】= `USE_ON_USE` 钩子 + 零步流水线（两条簿记钩子不撑面）⇒ 同格。
     "hero.liuzan.fenyin": "零步技能",
+    # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）：A 族主动技 + **零步**
+    # 流水线（摸三 / 弃 X / 两个条件效果全住 effect）⇒ 与【乱武】【涅槃】同格。
+    "hero.caochun.shanjia": "零步技能",
+    # caochun-jie-wolong 票 02：界卧龙诸葛移动版三条——【八阵】锁定技（与标准版同一回调）⇒
+    # 「锁定技」格；【火计】/【看破】= 单源转化（源区含装备区）⇒「转化技」格。
+    "hero.jie_wolong_zhugeliang_mobile.bazhen": "锁定技",
+    "hero.jie_wolong_zhugeliang_mobile.huoji": "转化技",
+    "hero.jie_wolong_zhugeliang_mobile.kanpo": "转化技",
     # xiuli-qiankun-1 票 02：孙茹【影箭】= `PHASE_PREPARE` 钩子 + **一步座位**流水线 ⇒
     # 「触发技能」格；【释衅】= 锁定技 + 一条 `DAMAGE_TAKE` 强制钩子、**没有流水线** ⇒
     # 「锁定技」格（与【驭雳】② 同一条判据：手写强制段、无流水线）。
@@ -4084,7 +4106,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 57 → 59；【星魂】带 `deck_arrange` ⇒ 排到「排列技能」格 5 → 6。
     # xiuli-qiankun-1 票 01：凌操【独进】（`PHASE_DRAW` 钩子 + 零步流水线）⇒ 59 → 60。
     # 票 03：留赞【奋音】（`USE_ON_USE` 零步流水线 + 两条簿记钩子）⇒ 60 → 61。
-    "零步技能": 61,
+    "零步技能": 62,
     "排列技能": 6,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -4137,8 +4159,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 无流水线）⇒ 67 → 68。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个写前 / 资格挂点，无流水线）
     # ⇒ 68 → 69。
-    "锁定技": 69,
-    "转化技": 20,
+    "锁定技": 70,
+    "转化技": 22,
     "能力位": 4,
     "候选生成器": 1,
     "候选提供者": 3,
@@ -4361,7 +4383,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
     # xiuli-qiankun-1 票 01：凌操【独进】（零步技能）⇒ 284 → 285。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技）⇒ 288 → 289。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 289
+    assert len(SKILL_SHAPE) == len(CATALOG) == 293
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4555,6 +4577,7 @@ def test_the_range_exempt_point_carries_the_six_no_distance_consumers() -> None:
         "hero.liuyan.limu",  # 【立牧】② 判定区有牌时对攻击范围内的其他角色无距离（R1）
         "hero.shi_zhaoyun.wuyi",  # 【武翊】③ X ≥ 3 ⇒ 使用基本牌无距离限制（追加全部存活座位）
         "hero.qunying_luxun.lianying",  # 【连营】① 下一张牌无距离限制（qunying 票 01）
+        "hero.caochun.shanjia",  # 【缮甲】"你此阶段使用牌无距离限制"（caochun-jie-wolong 票 01）
     }
 
 
@@ -4628,8 +4651,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 164 / 121 → 165 / 122；票 03：内 +1（留赞【奋音】零步流水线）⇒ 165 / 122 → 166 / 122。
     # bug-batch-2026q5 票 08：外 +1（陆抗移动版【谦节】锁定技 + 三个修饰器、无流水线）
     # ⇒ 166 / 122 → 166 / 123。
-    assert len(inside) == 166
-    assert len(outside) == 123
+    # caochun-jie-wolong 票 01：曹纯【缮甲】（零步流水线）⇒ 内 166 → 167。
+    # 票 02：界卧龙诸葛移动版三条都不在步骤语言里（八阵锁定 / 火计·看破转化）⇒ 外 123 → 126。
+    assert len(inside) == 167
+    assert len(outside) == 126
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

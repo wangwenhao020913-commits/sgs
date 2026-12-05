@@ -790,6 +790,29 @@ CONVERSION_SKILLS: tuple[ConversionSkill, ...] = (
         scopes=(CandidateScope.NULLIFY,),
         requirement="选择1张黑色手牌当【无懈可击】使用",
     ),
+    # 界限突破-火包·界卧龙诸葛移动版【火计】【看破】（caochun-jie-wolong 票 02；用户 2026-12-05
+    # 签「3 条版，就叫界卧龙诸葛移动版」）。与标准版（上面两条）的**唯一差异** = 源区：
+    # 素材 / 移动版官网写「一张红色牌 / 一张黑色牌」（**没有**「手牌」二字）⇒ 默认读法（一）②
+    # = 手牌 + 装备区（`_hand_equip`，与武圣 / 国色同一档）。转化源在装备区时，使用 / 打出
+    # 会让那张装备牌离开装备区 ⇒ 照常派发「失去牌后」并计入 `lost_equipment_ever`。
+    ConversionSkill(
+        hero_id="jie_wolong_zhugeliang_mobile",
+        short_id="huoji",
+        target_type_id="fire_attack",
+        source_zone=_hand_equip,
+        predicate=_red_fire_attack,
+        scopes=(CandidateScope.PLAY,),
+        requirement="选择1张红色牌当【火攻】使用",
+    ),
+    ConversionSkill(
+        hero_id="jie_wolong_zhugeliang_mobile",
+        short_id="kanpo",
+        target_type_id="nullify",
+        source_zone=_hand_equip,
+        predicate=_black,
+        scopes=(CandidateScope.NULLIFY,),
+        requirement="选择1张黑色牌当【无懈可击】使用",
+    ),
     # 林包·移动版董卓【酒池】（lin-batch2 票 02；牌面权威 = 用户 `技能.txt`，口径 = **移动版**）：
     #
     #     你可以将一张黑桃手牌当【酒】使用。
@@ -834,6 +857,8 @@ _LUANJI_DEF = SkillDef(
 
 
 BAZHEN = hero_skill_id("wolong_zhugeliang", "bazhen")
+JIE_WOLONG_MOBILE_BAZHEN = hero_skill_id("jie_wolong_zhugeliang_mobile", "bazhen")
+"""界限突破-火包·界卧龙诸葛移动版【八阵】的全限定技能 id（与标准版共用同一回调）。"""
 """火包·OL 卧龙诸葛【八阵】的全限定技能 id。"""
 
 
@@ -896,6 +921,17 @@ def wolong_zhugeliang_skill_definitions() -> tuple[SkillDef, ...]:
             requirement="判定为红则视为使用【闪】",
             # need-card-supply 票 01：与真正的【八卦阵】**同一条声明形状**（候选读同一个
             # `_bazhen_candidate`）⇒ 供给也是无色无点数的虚拟【闪】，不写第二份读法。
+            supply=Supply(product="dodge", kind="virtual"),
+        ),
+        # 界限突破-火包·界卧龙诸葛移动版【八阵】（caochun-jie-wolong 票 02）：与标准版**逐字
+        # 同文**（移动版官网同文）⇒ 同一份 `_bazhen_candidate`、同一份供给声明，只换 skill id。
+        SkillDef(
+            skill_id=JIE_WOLONG_MOBILE_BAZHEN,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            modifiers=(Modifier(ModifierPoint.CANDIDATES, _bazhen_candidate),),
+            requirement="判定为红则视为使用【闪】",
             supply=Supply(product="dodge", kind="virtual"),
         ),
     )

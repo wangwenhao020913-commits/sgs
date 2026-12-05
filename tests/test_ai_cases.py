@@ -22,7 +22,7 @@ import pytest
 
 from sgs.agents import HeuristicPlayer
 from sgs.agents import heuristic as heuristic_scoring
-from sgs.data import Identity, Kingdom, RuleConfig, Suit, load_content_pack
+from sgs.data import Color, Identity, Kingdom, RuleConfig, Suit, color_of_suit, load_content_pack
 from sgs.engine import Engine, ai_stream
 from sgs.effects import behavior_for, is_slash
 from sgs.skills import hero_card_zone_key
@@ -4831,3 +4831,273 @@ def test_yingjian_seat_step_is_registered_as_a_hostile_target_step():
         "（这条差值就是 `_HOSTILE_SEAT_STEPS` 那条 `yingjian:` 负责的那件事）"
     )
     assert registered_enemy > unregistered_enemy
+
+
+# ---------------------------------------------------------------------------
+# 袖里乾坤-武将组2（caochun-jie-wolong 票 01）：曹纯【缮甲】——白送的摸三张要发动、
+# 虚拟【杀】打敌人
+# ---------------------------------------------------------------------------
+
+
+SHANJIA_SKILL = "hero.caochun.shanjia"
+
+
+def test_shanjia_ai_activates_and_discards_the_required_cards():
+    """C 类：摸三张是净收益 ⇒ AI 必须发动（放弃是已知蠢点），并按 X 弃牌。
+
+    构造：X = 2（本局已失去 1 张装备）⇒ 发动后摸 3、弃 2。AI 的选牌面由
+    ``_score_select_cards`` 按牌价挑；这里只钉"发动了 + 弃了恰好 X 张"。
+    """
+    seats = [
+        # 手里只放**出牌阶段用不出去**的牌（满体力的【桃】/ 不能主动用的【闪】）⇒ 唯一有
+        # 意义的动作就是发动【缮甲】，用例不依赖"打分恰好压过某张真牌"。
+        _s1_seat(
+            hero="caochun",
+            hand=(S1_PEACH, cards_of_type(PACK, "dodge")[0], cards_of_type(PACK, "dodge")[1]),
+        ),
+        _s1_seat(),
+    ]
+    state = build_state(
+        pack=PACK,
+        rule_config=RuleConfig(player_count=2),
+        seats=seats,
+        deck=deck_with_inert_top(PACK, seats=seats, count=2),
+        turn_seat=S1_AI_SEAT,
+        phase=Phase.PLAY,
+    )
+    state.player(S1_AI_SEAT).lost_equipment_ever = 1
+    engine = Engine.from_state(state, seed=7)
+    player = HeuristicPlayer(ai_stream(7, S1_AI_SEAT))
+    run_queries(
+        engine,
+        [player, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "PLAY_PHASE"
+        and any(
+            isinstance(action, ActivateSkill) and action.skill_id == SHANJIA_SKILL
+            for action in current.pending.legal_actions
+        ),
+    )
+    query = engine.pending
+    assert query is not None, "推进器在到达【缮甲】的候选前就停了"
+
+    action = player.respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == SHANJIA_SKILL, (
+        f"摸三张是白送的收益，AI 不该放弃；实得 {action!r}"
+    )
+    engine.submit(action)
+
+    run_queries(
+        engine,
+        [player, PassPlayer()],
+        lambda current: any(
+            getattr(record, "delta_type", None) == "card_move"
+            and getattr(record, "reason", None) is MoveReason.DISCARD
+            for record in current.records
+        ),
+    )
+    discarded = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and getattr(record, "reason", None) is MoveReason.DISCARD
+    ]
+    assert sum(len(record.cards) for record in discarded) == 2, "X = 2 ⇒ 弃 2 张"
+
+
+def test_shanjia_seat_step_is_registered_as_a_hostile_target_step():
+    """【缮甲】的虚拟【杀】目标步必须登记在 ``_HOSTILE_SEAT_STEPS``（手写询问的全限定前缀）。
+
+    判据与【影箭】同形：把 AI 自己的视图改造成"敌人已亮明"，比同一张视图上登记过 / 没登记
+    过的两条前缀——登记过 ⇒ 敌人正分；没登记 ⇒ 落进"帮盟友"的缺省、敌人负分。
+    """
+    from types import SimpleNamespace
+
+    from sgs.agents.heuristic import _score_seat_option
+    from sgs.state import project
+
+    seats = [
+        SeatSpec(hero="caochun", hp=4, hp_max=4, identity=Identity.LORD),
+        SeatSpec(identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+        SeatSpec(identity=Identity.REBEL),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4, first_seat=0),
+    )
+    view = project(state, 0)
+    revealed = view.model_copy(
+        update={
+            "players": tuple(
+                player.model_copy(
+                    update={
+                        "identity": (
+                            Identity.LORD
+                            if player.seat == 0
+                            else Identity.REBEL
+                            if player.seat in (1, 3)
+                            else Identity.LOYALIST
+                        )
+                    }
+                )
+                for player in view.players
+            )
+        }
+    )
+
+    def score(skill_id: str, choice: str) -> float:
+        query = SimpleNamespace(view=revealed, skill_id=skill_id)
+        return _score_seat_option(query, choice)
+
+    registered_enemy = score("hero.caochun.shanjia:seat", "seat:1")
+    unregistered_enemy = score("unregistered:seat", "seat:1")
+
+    assert registered_enemy > 0, "登记后：敌人该是正分（这张虚拟【杀】砍过去）"
+    assert unregistered_enemy < 0, (
+        "对照组：同样的敌人在**没登记**的运行里会落进「帮盟友」的缺省 ⇒ 负分"
+    )
+    assert registered_enemy > unregistered_enemy
+
+
+# ---------------------------------------------------------------------------
+# 界限突破-火包·界卧龙诸葛移动版（caochun-jie-wolong 票 02）：八阵要接、火计从装备区转化
+# ---------------------------------------------------------------------------
+
+
+JIE_WOLONG = "jie_wolong_zhugeliang_mobile"
+JIE_BAZHEN = "hero.jie_wolong_zhugeliang_mobile.bazhen"
+JIE_HUOJI = "hero.jie_wolong_zhugeliang_mobile.huoji"
+
+
+class _SlashAtOne:
+    """座位 0 的脚本：出牌阶段对座位 1 使用那张【杀】。"""
+
+    def __init__(self, slash: int) -> None:
+        self.slash = slash
+        self.played = False
+        self._fallback = PassPlayer()
+
+    def respond(self, query):
+        if query.kind == "PLAY_PHASE" and not self.played:
+            action = find_action(
+                query,
+                lambda action: isinstance(action, UseCard)
+                and action.card.card_id == self.slash
+                and tuple(action.targets) == (1,),
+            )
+            if action is not None:
+                self.played = True
+                return action
+        return self._fallback.respond(query)
+
+
+def _jie_dodge_query(*, armor=None):
+    """4 人局：座位 0 对座位 1（界卧龙诸葛移动版）出【杀】，停在座位 1 的【闪】窗口。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    equip = () if armor is None else (armor,)
+    seats = [
+        SeatSpec(hand=(slash,), identity=Identity.LORD),
+        SeatSpec(hero=JIE_WOLONG, equip=equip, identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+        SeatSpec(identity=Identity.RENEGADE),
+    ]
+    state = build_state(
+        pack=PACK,
+        rule_config=RuleConfig(player_count=4),
+        seats=seats,
+        deck=deck_excluding(PACK, slash, *equip),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    run_queries(
+        engine,
+        [_SlashAtOne(slash), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "DODGE"
+        and e.pending.actor == 1,
+    )
+    query = engine.pending
+    assert query is not None, "推进器在到达座位 1 的【闪】窗口前就停了"
+    return engine, query
+
+
+def test_jie_bazhen_ai_takes_the_free_dodge_judgment():
+    """八阵是白送的判定（锁定技不问发动）⇒ AI 在【闪】窗口里必须接，而不是直接放弃。"""
+    _engine, query = _jie_dodge_query()
+    action = HeuristicPlayer(ai_stream(7, 1)).respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == JIE_BAZHEN, (
+        f"空装备区 ⇒ 八阵候选该被接；实得 {action!r}"
+    )
+
+
+def test_jie_bazhen_ai_has_no_candidate_under_a_real_armor():
+    """对照：装备了实体防具 ⇒ 八阵候选不在窗口里（AI 想选也选不到）。"""
+    armor = cards_of_type(PACK, "renwang_shield")[0]
+    _engine, query = _jie_dodge_query(armor=armor)
+
+    assert not find_action(
+        query,
+        lambda action: isinstance(action, ActivateSkill)
+        and action.skill_id == JIE_BAZHEN,
+    ), "有实体防具 ⇒ 八阵候选不出现"
+
+
+def test_jie_huoji_ai_fills_the_manifest_from_a_red_equipment_card():
+    """装备区的红色牌能进【火计】的转化清单，AI 填得动、引擎解析为【火攻】。"""
+    from sgs.skills import resolve_conversion_confirmation
+
+    red_equip = next(
+        index
+        for index, card in enumerate(PACK_160.deck.cards)
+        if card.type == "crossbow" and color_of_suit(card.suit) is Color.RED
+    )
+    target_card = cards_of_type(PACK_160, "slash")[0]
+    seats = [
+        SeatSpec(hero=JIE_WOLONG, equip=(red_equip,)),
+        SeatSpec(hand=(target_card,)),
+    ]
+    state = build_state(
+        pack=PACK_160,
+        rule_config=RuleConfig(player_count=2),
+        seats=seats,
+        # 摸牌阶段的两张钉成"用不出去"的牌：否则 AI 会先打摸到的那张真牌、测不到清单填表
+        # （与 _coverage_huoji 同一条口径）。
+        deck=deck_with_inert_top(PACK_160, seats=seats, count=2),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    player = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [player, PassPlayer()],
+        lambda e: e.pending is not None and e.pending.kind == "PLAY_PHASE",
+    )
+    query = engine.pending
+    assert query is not None
+    steps = (getattr(query, "transform_preactivations", None) or {}).get(JIE_HUOJI)
+    assert steps, "红色装备牌 ⇒ 界【火计】的转化清单渲得出来"
+
+    action = player.respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == JIE_HUOJI, (
+        f"AI 该填【火计】的清单；实得 {action!r}"
+    )
+    resolved = resolve_conversion_confirmation(
+        state,
+        query.actor,
+        JIE_HUOJI,
+        action.picks,
+        action.choices,
+        query.transform_actions,
+        steps=steps,
+    )
+    assert not isinstance(resolved, str), f"解析失败：{resolved}"
+    assert resolved.card.type == "fire_attack"
+    assert resolved.card.virtual_sources == (red_equip,), "产物继承装备区那张源牌"

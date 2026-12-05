@@ -11819,7 +11819,245 @@ _XINGHUN = ActiveSkill(
 """【星魂】的声明（A 族主动技 + 两行交换规格；不翻预发动——`steps=()` 清单为空）。"""
 
 
+# ---------------------------------------------------------------------------
+# 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01；用户 2026-12-05 签）
+#
+# 牌面（用户素材 `袖里乾坤-武将组2/曹纯/技能.txt` L11–L14，逐字）：
+#
+#     出牌阶段限一次，你可以摸三张牌并弃置X张牌（X为3-本局游戏你装备区里失去过的牌数
+#     且X至少为0）；然后若你未以此法失去过：【基本牌】，你可以视为使用一张不计入使用次数
+#     且无次数限制的普通【杀】；【锦囊牌】，你此阶段使用牌无距离限制。
+#
+# 形状 = **A 族零步流水线 + 手写效果**（`PickCards.lo/hi` 是构造期定值，而 X 是每局动态量、
+# 「可弃牌数」还要等摸完三张才知道 ⇒ 步骤语言表达不了；样板 = 【乱武】/【涅槃】）。
+#
+# 用户签的四条口径（票 01 §0，全按建议）：
+# - **C1**：X 在**摸三张结算完之后**现算并定格（摸牌期间的钩子可能搬走装备区的牌）；
+# - **C2**：两个条件同时成立时，「本阶段无距离」**先置位**，本次那张虚拟【杀】也享受；
+# - **C3**：座位标签在 X=0 时照画（恒显）；
+# - **C4**：「不足则全弃」= 选牌张数取 `min(X, 可弃牌数)`。
+# ---------------------------------------------------------------------------
+
+SHANJIA = hero_skill_id("caochun", "shanjia")
+"""曹纯【缮甲】的全限定技能 id。"""
+
+SHANJIA_DISCARD_BASE = 3
+"""牌面的基数 3（X = 3 − 本局装备区失去过的牌数，且 X 至少为 0）。"""
+
+SHANJIA_DRAW = 3
+"""摸三张。"""
+
+_SHANJIA_DRAWN = "shanjia_drawn"
+"""帧私有：三张已经摸过（重入不重摸；摸牌内联的钩子挂起后从下一段续跑）。"""
+
+_SHANJIA_X = "shanjia_x"
+"""帧私有：**定格**的弃牌张数（= min(X, 可弃牌数)）；C1 取数点 + 重入不重算。"""
+
+_SHANJIA_CARDS = "shanjia_cards"
+"""帧私有：选中的那批牌（重入不重问）。"""
+
+_SHANJIA_DISCARDED = "shanjia_discarded"
+"""帧私有：那批牌已经弃置（重入不重搬）。"""
+
+_SHANJIA_RIDERS = "shanjia_riders"
+"""帧私有：两个条件是否成立 `(lost_basic, lost_trick)`（重入不重算）。"""
+
+_SHANJIA_NO_DISTANCE_SET = "shanjia_no_distance_set"
+"""帧私有：本阶段无距离已经置位（重入不重复写）。"""
+
+_SHANJIA_TARGETS = "shanjia_targets"
+"""帧私有：虚拟【杀】的目标 `(seat,)`；`()` = 玩家放弃（重入不重问）。"""
+
+_SHANJIA_USED = "shanjia_used"
+"""帧私有：虚拟【杀】已经发起（重入不重复使用）。"""
+
+_SHANJIA_ASK_CARDS = f"{SHANJIA}:card"
+"""手写询问位置：弃置 X 张的选牌面（`ask_selection` 的应答归属）。"""
+
+_SHANJIA_ASK_TARGET = f"{SHANJIA}:seat"
+"""手写询问位置：虚拟【杀】的目标座位（`ask_option` 的 `seat:N`；放弃 = 不使用）。"""
+
+
+def shanjia_discard_count(state: GameState, seat: int) -> int:
+    """曹纯【缮甲】的 **X = max(0, 3 − 本局游戏该座位装备区里失去过的牌数)**。
+
+    唯一读口 = :attr:`~sgs.state.Player.lost_equipment_ever`（框架票 00；写点 = 搬牌原语
+    ``move_card``）。座位标签（`sgs_web.projection`）与技能自己都读这里，**不另算一份**。
+    """
+    return max(0, SHANJIA_DISCARD_BASE - int(state.player(seat).lost_equipment_ever))
+
+
+def shanjia_pick_count(state: GameState, seat: int) -> int:
+    """这一次发动实际要弃几张 = ``min(X, 可弃牌数)``（C4「不足则全弃」）。
+
+    **唯一的兜底点**：正常摸完三张之后可弃牌数 ≥ 3 ≥ X，故它只在"摸牌期间有钩子把牌搬走"
+    时小于 X（见票 01 §0 C1/C4）。抽出成函数是为了能直接对着人为局面钉"不足则全弃"。
+    """
+    player = state.player(seat)
+    payable = len(player.hand) + len(player.equip)
+    return min(shanjia_discard_count(state, seat), payable)
+
+
+def _shanjia_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选：出牌阶段限一次（本阶段没用过就恒给一条骨架——摸三张总有收益，不设门槛）。"""
+    if not _can_offer(state, ctx):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _shanjia_no_distance(
+    state: GameState, ctx: ModifierContext, current: Any
+) -> Any:
+    """``TARGET_RANGE_EXEMPT``：本阶段你使用牌**无距离限制**（与界【诈降】同姿态）。
+
+    豁免落在 ②（**在 ③④⑤ 之前**）：被放行的座位只跳过距离 / 攻击范围两条判据，随后照常
+    过延时封印、附加谓词与 ``TARGET_POOL`` 链（【空城】一类剔除仍能删目标）。
+    """
+    if ctx.owner is None or ctx.owner != ctx.subject:
+        return current
+    if not state.player(ctx.owner).shanjia_no_distance:
+        return current
+    everyone = tuple(
+        player.seat for player in state.players if player.alive and player.seat != ctx.subject
+    )
+    return tuple(dict.fromkeys((*current, *everyone)))
+
+
+def _shanjia_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：摸三张 → 弃 X 张 → 两个条件效果（四段各一个帧私有游标）。
+
+    次序与取数点按用户签的口径：
+    - X 在**摸牌结算完**之后现算并定格（C1）——摸牌期间被钩子搬走的装备也算进
+      ``lost_equipment_ever``；
+    - 「不足则全弃」= ``min(X, 可弃牌数)``（C4；正常摸完三张后不可达，除非钩子搬走了牌）；
+    - 条件成立时**先**置「本阶段无距离」，**再**问 / 用那张虚拟【杀】（C2）；
+    - 虚拟【杀】的目标问法：选目标 = 使用，放弃 = 不使用（一个问题，不留死路）。
+    """
+    owner = int(frame.data["source"])
+    state = host.state
+    if not frame.data.get(_SHANJIA_DRAWN):
+        frame.data[_SHANJIA_DRAWN] = True
+        control = host.draw_for_hand(frame, owner, SHANJIA_DRAW)
+        if control == "stay":
+            return "stay"
+        if control is False:  # 两堆皆空 ⇒ 已判平局，效果不再继续
+            return None
+    if _SHANJIA_X not in frame.data:
+        frame.data[_SHANJIA_X] = shanjia_pick_count(state, owner)
+    count = int(frame.data[_SHANJIA_X])
+    if _SHANJIA_CARDS not in frame.data:
+        if count <= 0:
+            frame.data[_SHANJIA_CARDS] = ()
+        else:
+            picked = host.ask_selection(
+                frame,
+                owner=_SHANJIA_ASK_CARDS,
+                key="card",
+                actor=owner,
+                timing=Timing.PHASE_PLAY_IDLE,
+                spec=SelectionSpec(
+                    zones=(Zone.HAND, Zone.EQUIP),
+                    total=(count, count),
+                    optional=False,
+                ),
+                build_face=lambda: host.selection_face(
+                    owner, (Zone.HAND, Zone.EQUIP), reveal_hand=True
+                ),
+            )
+            if host.suspended(picked):
+                return "stay"
+            if host.cancelled(picked):
+                return None
+            if len(picked) != count:
+                # 防御分支：面在发问前缩水（构造上走不到）⇒ 这一步不成立，别弃错张数。
+                return None
+            frame.data[_SHANJIA_CARDS] = tuple(int(card_id) for card_id in picked)
+    discarded = tuple(int(card_id) for card_id in frame.data[_SHANJIA_CARDS])
+    if not frame.data.get(_SHANJIA_DISCARDED):
+        if discarded and _move_to_discard(
+            host, frame, discarded, owner=owner, key="shanjia:discard"
+        ) == "stay":
+            return "stay"
+        frame.data[_SHANJIA_DISCARDED] = True
+    if _SHANJIA_RIDERS not in frame.data:
+        lost_basic = any(
+            card_category(state.pack_id, state.card(card_id).type) is Category.BASIC
+            for card_id in discarded
+        )
+        lost_trick = any(
+            card_category(state.pack_id, state.card(card_id).type) is Category.TRICK
+            for card_id in discarded
+        )
+        frame.data[_SHANJIA_RIDERS] = (lost_basic, lost_trick)
+    lost_basic, lost_trick = frame.data[_SHANJIA_RIDERS]
+    if not lost_trick and not frame.data.get(_SHANJIA_NO_DISTANCE_SET):
+        # C2：先置位，本次那张虚拟【杀】也享受"本阶段无距离"。
+        frame.data[_SHANJIA_NO_DISTANCE_SET] = True
+        host.set_shanjia_no_distance(owner, True)
+    if lost_basic or frame.data.get(_SHANJIA_USED):
+        return None
+    if _SHANJIA_TARGETS not in frame.data:
+        slash = pure_virtual_card(state, "slash")
+        pool = check_targets(state, owner, slash)
+        if not pool:
+            # 没有合法目标 ⇒ 整段不出现（不发空询问），也不影响已置位的无距离。
+            frame.data[_SHANJIA_TARGETS] = ()
+            frame.data[_SHANJIA_USED] = True
+            return None
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id=_SHANJIA_ASK_TARGET,
+            options=tuple(f"seat:{seat}" for seat in pool),
+            optional=True,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        if isinstance(answer, Pass):
+            frame.data[_SHANJIA_TARGETS] = ()
+            frame.data[_SHANJIA_USED] = True
+            return None
+        frame.data[_SHANJIA_TARGETS] = (int(str(answer.choice).split(":", 1)[1]),)
+    targets = tuple(int(seat) for seat in frame.data[_SHANJIA_TARGETS])
+    frame.data[_SHANJIA_USED] = True
+    if not targets or not state.player(targets[0]).alive:
+        return None
+    host.start_use(
+        pure_virtual_card(state, "slash"),
+        source=owner,
+        targets=targets,
+        use_timing=Timing.PHASE_PLAY_IDLE,
+        counts=False,
+    )
+    return None
+
+
+SHANJIA_FLOW = SkillFlow(name="shanjia", steps=(), effect=_shanjia_effect)
+"""【缮甲】的零步流水线：四段效果全住 `effect`（`steps=()` ⇒ **不能翻** `preactivated`）。"""
+
+
+_SHANJIA = ActiveSkill(
+    "caochun",
+    "shanjia",
+    _shanjia_offers,
+    flow=SHANJIA_FLOW,
+    badge=BadgeKind.WINDOW,
+    extra_modifiers=(Modifier(ModifierPoint.TARGET_RANGE_EXEMPT, _shanjia_no_distance),),
+    requirement=(
+        "摸三张牌并弃置X张牌（X为3-本局游戏你装备区里失去过的牌数且X至少为0）；"
+        "然后若你未以此法失去过基本牌，你可以视为使用一张不计入使用次数且无次数限制的"
+        "普通【杀】；若你未以此法失去过锦囊牌，你此阶段使用牌无距离限制"
+    ),
+)
+"""【缮甲】的声明（A 族主动技 + 座位标签 WINDOW + 本阶段无距离的修饰器；不翻预发动）。"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
+    # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）。
+    _SHANJIA,
     # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）/ 马谡【散谣】（票 02）。
     _MINGCE,
     _SANYAO,

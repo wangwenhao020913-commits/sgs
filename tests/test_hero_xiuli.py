@@ -20,8 +20,9 @@ from __future__ import annotations
 from typing import Any
 
 from sgs.data import hero_skill_id, load_content_pack, load_heroes
+from sgs.effects import check_targets
 from sgs.engine import Engine
-from sgs.skills import CATALOG
+from sgs.skills import CATALOG, pure_virtual_card, shanjia_discard_count, shanjia_pick_count
 from sgs.skills.hero_xiuli import dujin_extra_draws
 from sgs.state import (
     ActivateSkill,
@@ -32,6 +33,8 @@ from sgs.state import (
     Pass,
     Phase,
     QueryKind,
+    SelectCards,
+    SelectOption,
     UseCard,
 )
 from sgs.timing import Timing
@@ -896,3 +899,272 @@ def test_fenyin_badge_shows_the_four_labels_only_in_its_own_turn():
 
     state.turn_seat = 1
     assert tag() is None, "别人的回合里这一格不属于他 ⇒ 不画"
+
+
+# ---------------------------------------------------------------------------
+# 袖里乾坤-武将组2：曹纯【缮甲】（caochun-jie-wolong 票 01；用户 2026-12-05 签）
+# ---------------------------------------------------------------------------
+#
+# 牌面（用户素材，逐字）：
+#
+#     出牌阶段限一次，你可以摸三张牌并弃置X张牌（X为3-本局游戏你装备区里失去过的牌数
+#     且X至少为0）；然后若你未以此法失去过：【基本牌】，你可以视为使用一张不计入使用次数
+#     且无次数限制的普通【杀】；【锦囊牌】，你此阶段使用牌无距离限制。
+#
+# 用户签的四条口径（票 01 §0）：C1 X 在摸牌结算完后现算并定格 / C2 两个条件同时成立时
+# 「本阶段无距离」先置位（本次那张虚拟【杀】也享受）/ C3 标签 X=0 也画 / C4「不足则全弃」。
+
+CAOCHUN = "caochun"
+SHANJIA = hero_skill_id(CAOCHUN, "shanjia")
+CAOCHUN_SKILLS = ("shanjia",)
+
+_SLASHES = cards_of_type(PACK, "slash")
+TRICKS = cards_of_type(PACK, "dismantlement")
+"""【过河拆桥】：锦囊大类的稳定载体（108 档有实体牌）。"""
+
+
+class _ShanjiaScript:
+    """座位 0 的脚本：发动一次【缮甲】→ 弃牌面挑第一条满额组合 → 座位面选第一个目标。
+
+    ``decline_slash=True`` 时座位面直接放弃（= 不使用那张虚拟【杀】）。
+    """
+
+    def __init__(self, *, activate: bool = True, decline_slash: bool = False) -> None:
+        self.activate = activate
+        self.decline_slash = decline_slash
+        self.activated = False
+        self.hand_before = 0
+        self.card_queries = 0
+        self.seat_queries = 0
+        self.other_activation_queries = 0
+
+    def respond(self, query: Any) -> Any:
+        if query.kind == QueryKind.PLAY_PHASE:
+            if self.activate:
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == SHANJIA:
+                        self.activate = False
+                        self.activated = True
+                        return action
+            return _end_phase(query)
+        if query.kind == QueryKind.SELECT_CARDS:
+            self.card_queries += 1
+            want = int(query.spec.total[0])
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and len(action.picks) == want:
+                    return action
+            return _pass(query)
+        if query.kind == QueryKind.SELECT_OPTION:
+            if not self.decline_slash:
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and str(action.choice).startswith("seat:"):
+                        self.seat_queries += 1
+                        return action
+            return _pass(query)
+        return _pass(query)
+
+
+def _caochun_seats(*, hand=(), equip=(), others=1, pack=PACK):
+    seats = [SeatSpec(hero=CAOCHUN, hp=4, hp_max=4, hand=hand, equip=equip)]
+    seats.extend(SeatSpec() for _ in range(others))
+    return seats
+
+
+def _caochun_state(seats, *, pack=PACK, deck=None, phase=Phase.PLAY, **kwargs):
+    used = {card for spec in seats for card in (*spec.hand, *spec.equip, *spec.judge)}
+    if deck is None:
+        deck = deck_excluding(pack, *used)
+    kwargs.setdefault("turn_seat", 0)
+    kwargs.setdefault("phase", phase)
+    return build_state(pack=pack, seats=seats, deck=deck, **kwargs)
+
+
+def _run_shanjia(state, *, activate=True, decline_slash=False, stop=None, limit=4000):
+    """先走到**曹纯自己的出牌阶段**（引擎从回合起点起跑，会先过准备 / 摸牌阶段），再发动。
+
+    ``script.hand_before`` = 出牌阶段开始那一刻的手牌数（摸牌阶段已经结算完），是对账基准。
+    """
+    engine = Engine.from_state(state, seed=7)
+    script = _ShanjiaScript(activate=activate, decline_slash=decline_slash)
+    players = [script] + [_DeclineAll() for _ in range(len(state.players) - 1)]
+    _drive(engine, players, lambda e: _play_idle(e, 0), limit=limit)
+    script.hand_before = len(engine.state.player(0).hand)
+    if stop is None:
+        stop = lambda e: e.pending is not None and e.pending.kind == QueryKind.PLAY_PHASE and script.activated  # noqa: E731
+    _drive(engine, players, stop, limit=limit)
+    return engine, script
+
+
+def _damaged(engine: Engine, seat: int, before: int) -> bool:
+    return engine.state.player(seat).hp < before
+
+
+def test_caochun_is_in_the_xiuli_table_with_shanjia():
+    """``xiuli`` 表里一条曹纯：魏 / 男 / 4 体力 / 真名曹纯；技能恰一条【缮甲】且进 CATALOG。"""
+    table = load_heroes("xiuli")
+    heroes = [hero for hero in table.heroes if hero.id == CAOCHUN]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert hero.true_name == "曹纯"
+    assert hero.kingdom.value == "wei"
+    assert hero.gender.value == "male"
+    assert hero.hp_max == 4
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == list(CAOCHUN_SKILLS)
+    assert [skill.name for skill in hero.skills] == ["缮甲"]
+    assert SHANJIA in CATALOG
+
+
+def test_shanjia_declares_the_window_badge_and_the_range_exempt_modifier():
+    """声明面：A 族 + `BadgeKind.WINDOW` 标签位 + `TARGET_RANGE_EXEMPT` 修饰器（座位标签的
+    登记表另见 `tests/test_web.py::test_the_shanjia_badge_shows_the_remaining_discard_count`）。"""
+    from sgs.effects import ModifierPoint
+    from sgs.skills import BadgeKind
+
+    definition = CATALOG[SHANJIA]
+    assert definition.badge is BadgeKind.WINDOW
+    assert {modifier.point for modifier in definition.modifiers} == {
+        ModifierPoint.CANDIDATES,
+        ModifierPoint.TARGET_RANGE_EXEMPT,
+    }
+
+
+def test_shanjia_discard_count_is_three_minus_the_lost_equipment():
+    state = _caochun_state(_caochun_seats())
+    for lost, expected in ((0, 3), (1, 2), (2, 1), (3, 0), (4, 0), (9, 0)):
+        state.player(0).lost_equipment_ever = lost
+        assert shanjia_discard_count(state, 0) == expected
+
+
+def test_shanjia_pick_count_caps_at_the_payable_cards():
+    """C4「不足则全弃」：X=3 但只有 1 张可弃 ⇒ 实际弃 1 张。"""
+    state = _caochun_state(_caochun_seats(hand=(_SLASHES[0],)))
+    state.player(0).lost_equipment_ever = 0
+    assert shanjia_pick_count(state, 0) == 1
+
+
+def test_shanjia_draws_three_then_discards_x():
+    """X = 2（本局已失去 1 张装备）⇒ 摸三张后弃 2 张，两张都进弃牌堆。"""
+    hand = (_SLASHES[0], _SLASHES[1])
+    state = _caochun_state(_caochun_seats(hand=hand))
+    state.player(0).lost_equipment_ever = 1
+    engine, script = _run_shanjia(
+        state,
+        stop=lambda e: any(
+            getattr(record, "delta_type", None) == "card_move"
+            and getattr(record, "reason", None) is MoveReason.DISCARD
+            for record in e.records
+        ),
+    )
+    discarded = _moves(engine, MoveReason.DISCARD)
+    assert sum(len(record.cards) for record in discarded) == 2, "恰好弃 X=2 张"
+    assert len(engine.state.player(0).hand) == script.hand_before + 3 - 2
+    assert script.card_queries == 1
+
+
+def test_shanjia_skips_the_discard_when_x_is_zero():
+    """满额（本局已失去 3 张）⇒ X=0 ⇒ 不发选牌询问，只摸三张。"""
+    state = _caochun_state(_caochun_seats(hand=(_SLASHES[0],)))
+    state.player(0).lost_equipment_ever = 3
+    engine, script = _run_shanjia(state)
+    assert script.card_queries == 0, "「弃置 0 张」不是合法动作 ⇒ 这一步整个不出现"
+    assert len(engine.state.player(0).hand) >= 1 + 3
+
+
+def test_shanjia_offers_the_virtual_slash_only_without_a_basic_card():
+    """X=0（没弃牌）⇒ 两个条件都成立 ⇒ 出一次目标询问，并真的发起一张虚拟【杀】。"""
+    state = _caochun_state(_caochun_seats(hand=(_SLASHES[0],), others=1))
+    state.player(0).lost_equipment_ever = 3
+    hp_before = state.player(1).hp
+    engine, script = _run_shanjia(state, stop=lambda e: _damaged(e, 1, hp_before))
+    assert script.seat_queries == 1
+    assert _damaged(engine, 1, hp_before), "视为使用了一张普通【杀】，目标没响应 ⇒ 受到 1 点伤害"
+
+
+def test_shanjia_discarding_a_basic_card_skips_the_virtual_slash():
+    """X=1 且可弃的牌全是基本牌 ⇒ 条件①不成立 ⇒ 没有目标询问、没有【杀】。"""
+    basic_hand = (_SLASHES[0],)
+    deck = tuple(_SLASHES[1:6])
+    state = _caochun_state(_caochun_seats(hand=basic_hand), deck=deck)
+    state.player(0).lost_equipment_ever = 2
+    hp_before = state.player(1).hp
+    engine, script = _run_shanjia(state)
+    assert script.card_queries == 1, "弃牌步照常"
+    assert script.seat_queries == 0, "弃了基本牌 ⇒ 不出【杀】的目标询问"
+    assert engine.state.player(1).hp == hp_before
+
+
+def test_shanjia_can_decline_the_virtual_slash():
+    """「你可以视为使用」必含放弃出口：座位面选放弃 ⇒ 不发起使用。"""
+    state = _caochun_state(_caochun_seats(hand=(_SLASHES[0],), others=1))
+    state.player(0).lost_equipment_ever = 3
+    hp_before = state.player(1).hp
+    engine, script = _run_shanjia(state, decline_slash=True)
+    assert script.seat_queries == 0
+    assert engine.state.player(1).hp == hp_before
+
+
+def test_shanjia_virtual_slash_does_not_count_toward_the_slash_limit():
+    """「不计入使用次数」= ``counts=False``：这次使用不进【杀】的次数记账。"""
+    state = _caochun_state(_caochun_seats(hand=(_SLASHES[0],), others=1))
+    state.player(0).lost_equipment_ever = 3
+    hp_before = state.player(1).hp
+    engine, _ = _run_shanjia(state, stop=lambda e: _damaged(e, 1, hp_before))
+    assert engine.state.player(0).card_use_counts.get("slash", 0) == 0, (
+        "虚拟【杀】不占出牌阶段的【杀】次数"
+    )
+
+
+def test_shanjia_offers_no_slash_without_a_legal_target():
+    """唯一对手是空手牌的【空城】⇒ 【杀】没有合法目标 ⇒ 整段不出现（不发空询问）。"""
+    seats = [SeatSpec(hero=CAOCHUN, hp=4, hp_max=4, hand=(_SLASHES[0],))]
+    seats.append(SeatSpec(hero="zhugeliang", hp=3, hp_max=3))
+    state = _caochun_state(seats)
+    state.player(0).lost_equipment_ever = 3
+    hp_before = state.player(1).hp
+    engine, script = _run_shanjia(state)
+    assert script.seat_queries == 0
+    assert engine.state.player(1).hp == hp_before
+
+
+def test_shanjia_no_distance_lasts_exactly_this_play_phase():
+    """条件②：未弃锦囊 ⇒ 本阶段使用牌无距离限制；出牌阶段结束即失效。"""
+    seats = [SeatSpec(hero=CAOCHUN, hp=4, hp_max=4, hand=(_SLASHES[0],))]
+    seats.extend(SeatSpec() for _ in range(3))
+    deck = tuple(_SLASHES[1:6])
+    state = _caochun_state(seats, deck=deck)
+    state.player(0).lost_equipment_ever = 2  # X=1，弃一张基本牌 ⇒ 两个条件都成立
+    engine, _ = _run_shanjia(state)
+
+    assert engine.state.player(0).shanjia_no_distance is True
+
+    slash = pure_virtual_card(engine.state, "slash")
+    pool = check_targets(engine.state, 0, slash)
+    assert 2 in pool, "4 人局里座位 2 距离 2：本阶段无距离 ⇒ 进池"
+
+    engine.state.player(0).shanjia_no_distance = False
+    assert 2 not in check_targets(engine.state, 0, slash), "没有这个效果时按攻击范围判"
+
+    # 再发动一次（把位重新置上），然后把出牌阶段走完 ⇒ 清理点 = 出牌阶段结束。
+    engine.state.player(0).shanjia_no_distance = True
+    _drive(
+        engine,
+        [_ShanjiaScript(activate=False)] + [_DeclineAll() for _ in range(3)],
+        lambda e: e.state.phase is not Phase.PLAY,
+    )
+    assert engine.state.player(0).shanjia_no_distance is False, (
+        "「此阶段」在出牌阶段结束就清（不是等下一个出牌阶段起点）"
+    )
+
+
+def test_shanjia_is_offered_once_per_play_phase():
+    """出牌阶段限一次：发动后同一阶段不再出现在候选里。"""
+    state = _caochun_state(_caochun_seats(hand=(_SLASHES[0],)))
+    state.player(0).lost_equipment_ever = 3
+    engine, _ = _run_shanjia(state)
+    query = engine.pending
+    assert query is not None and query.kind == QueryKind.PLAY_PHASE
+    assert not any(
+        isinstance(action, ActivateSkill) and action.skill_id == SHANJIA
+        for action in query.legal_actions
+    ), "本阶段已经用过了"

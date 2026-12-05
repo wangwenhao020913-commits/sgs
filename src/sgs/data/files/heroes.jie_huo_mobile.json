@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "pack_id": "jie_huo_mobile",
+  "heroes": [
+    {
+      "id": "jie_wolong_zhugeliang_mobile",
+      "name": "界卧龙诸葛移动版",
+      "true_name": "卧龙诸葛",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "jie-huo-mobile",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "bazhen",
+          "name": "八阵",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "huoji",
+          "name": "火计",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "kanpo",
+          "name": "看破",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

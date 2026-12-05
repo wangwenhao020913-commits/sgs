@@ -751,6 +751,19 @@ class Player(BaseModel):
     读点是 :mod:`sgs.skills.life_after` 的三条回调（``TARGET_RANGE_EXEMPT`` / ``COUNT_LIMIT`` /
     ``USE_AFTER_DESIGNATE_TARGET`` 的帧标签）。**不发 delta**：与 ``luoyi_active`` 同姿态。
     """
+    shanjia_no_distance: bool = False
+    """曹纯【缮甲】的"本阶段使用牌无距离限制"是否生效（caochun-jie-wolong 票 01）。
+
+    牌面（用户素材，逐字）："…若你未以此法失去过锦囊牌，你此阶段使用牌无距离限制。"
+    写入唯一入口 :meth:`Engine.set_shanjia_no_distance`（缮甲的 effect 在条件成立时置位）；
+    **清理点 = 出牌阶段结束**（:meth:`Engine._phase_play_end`，``_phase_play_start`` 再兜一次）
+    ——与 :attr:`zhaxiang_active` **同一作用域、同一套清理点**（"本阶段"必须在阶段结束就消失，
+    否则别人的回合里被【借刀杀人】逼出的【杀】会错误地吃到无距离）。
+
+    读点 = 同一条 ``SkillDef`` 上的 ``Modifier(TARGET_RANGE_EXEMPT)`` 回调（``ctx.owner ==
+    ctx.subject`` 且本字段为真 ⇒ 追加全体存活座位）。**不发 delta**：与 ``zhaxiang_active``
+    同姿态（没有 JSON 读者，回放按同一次发动重建）。
+    """
     yilie_count_bonus: int = 0
     yilie_cancel_draw: bool = False
     """陈武董袭【毅烈】的两个"本阶段"事实（背水批·票 01；用户录入的 OL 文本）。
