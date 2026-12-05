@@ -433,6 +433,14 @@ class FrameHost(StepHost, Protocol):
         """花蓄力点（付不起 ⇒ ``False``、零变化）。"""
         ...
 
+    def reduce_charge_cap(self, frame: Frame | None, seat: int) -> bool:
+        """把蓄力点**上限**再减半一次（``ceil(Σy / 2**k)``）并把点数夹到新上限。
+
+        唯一写入口 = :meth:`~sgs.engine.game.Engine.reduce_charge_cap`（谋刘备【章武】② 是
+        首个调用者）。返回值是"点数有没有被夹"：减半本身恒成立，``False`` 只表示点数没超新上限。
+        """
+        ...
+
 
     def set_draw_phase_count(self, seat: int, count: int) -> None: ...
 
@@ -2054,9 +2062,9 @@ def _emit_death(host: FrameHost, frame: Frame, timing: Timing) -> Control:
 
 
 def death_before_start(host: FrameHost, frame: Frame) -> Control:
-    """死亡结算开始前：①主公死亡不做回合结束；②否则定格 killer、自己的回合则回合结束。
+    """死亡结算开始前：①定格 killer；②主公死亡不做回合结束；③否则自己的回合则回合结束。
 
-    身份局两件都做（票 14 §4，官方 `flow_death` 首段）。**PvE 只做"结束其回合"**：没有主公
+    身份局三件都做（票 14 §4，官方 `flow_death` 首段）。**PvE 只做"结束其回合"**：没有主公
     锚点（票 01 §3）、也不发身份奖惩，但「若在自己的回合内阵亡，则结束其回合」是流程本身的
     规则——少了这条，``_turn_is_over`` 跳过剩余阶段后记录流里会只剩 ``TURN_AFTER_END``、
     没有 ``TURN_END``（票 01 §3 那句"non-IDENTITY 早退已经覆盖"只对主公锚点成立；1v1 首死
@@ -2065,6 +2073,13 @@ def death_before_start(host: FrameHost, frame: Frame) -> Control:
     ``killer`` 只在**有来源的伤害且来源 ≠ 死者**时定格：失去体力 / 无来源伤害（闪电）/
     自杀 ⇒ 未定格 ⇒ 无奖惩。来源由死亡帧的 ``damage_source`` 带下来（帧私有载荷，
     不进 ``timing`` 记录的 ``source``，故记录面不变）。
+
+    **``killer`` 与模式无关（mou-gong-zhi-mouliubei 票 03 的 F2 / 用户 2026-12-06 裁 D3）**：
+    赋值挪在 ``Mode`` 分支**之前**——分模式的只有"主公死亡"与"自己的回合内死亡则结束回合"，
+    而"谁杀死了谁"是任何模式都成立的事实（谋刘备【章武】① 要在身份局 / PvE / 无身份局全模式
+    触发）。身份局的主公死亡分支因此也会定格 killer：``apply_death_rewards`` 对死者是主公的
+    两支都不进（``dead_identity`` 不是反贼 / 忠臣）⇒ 奖惩行为不变。``frame.data`` 是帧私有、
+    不进记录流 ⇒ 47 条金录像逐字节不变。
 
     **本回合的 ``TURN_END`` 只发一条**（dead-actor-in-flight 票 05）：``TURN_END`` 钩子里
     打死回合角色时，回合环已经由 ``_turn_end`` 发过本回合的 ``TURN_END``（并置
@@ -2076,10 +2091,13 @@ def death_before_start(host: FrameHost, frame: Frame) -> Control:
     control = _emit_death(host, frame, Timing.DEATH_BEFORE_START)
     if control is not None:
         return control
+    seat = frame.data["target"]
+    source = frame.data.get("damage_source")
+    if source is not None and source != seat:
+        frame.data["killer"] = source
     mode = host.state.rule_config.mode
     if mode is Mode.NO_IDENTITY:
         return None
-    seat = frame.data["target"]
     if mode is Mode.PVE:
         if host.state.turn_seat == seat and not host.turn_end_emitted():
             return _emit(host, frame, Timing.TURN_END, actor=seat)
@@ -2087,9 +2105,6 @@ def death_before_start(host: FrameHost, frame: Frame) -> Control:
     if host.state.player(seat).identity is Identity.LORD:
         # 官方"死亡结算开始前：若死亡的是主公，则游戏结束"——回合结束分支让位（票 14 §4）。
         return None
-    source = frame.data.get("damage_source")
-    if source is not None and source != seat:
-        frame.data["killer"] = source
     if host.state.turn_seat == seat and not host.turn_end_emitted():
         return _emit(host, frame, Timing.TURN_END, actor=seat)
     return None

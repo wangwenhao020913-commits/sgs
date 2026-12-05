@@ -604,6 +604,18 @@ class Player(BaseModel):
     （没有蓄力技）时组件不显示。**不进记录流的询问视图** ⇒ 47 条金录像逐字节不变。
     """
 
+    charge_cap_halvings: int = 0
+    """**蓄力点上限的减半次数**（mou-gong-zhi-mouliubei 票 03；用户 2026-12-06 裁 Q1）。
+
+    上限仍是**派生量**（``Σy``），但可被效果修正：``cap = ceil(Σy / 2 ** k)``，``k`` = 本字段。
+    牌面只出现「减半」（谋刘备【章武】②），故只存次数、不存通用比例；**实时重算**（02 票 Q1）：
+    之后新获得蓄力技按新的 ``Σy`` 与同一个 ``k`` 再算，不需要重放减半动作。
+
+    唯一写入口 = :meth:`~sgs.engine.game.Engine.reduce_charge_cap`（写后立刻把点数夹到新上限）。
+    **不发 delta、不进 ``PlayerView`` / ``PlayerPublic`` / 记录流**（用户 02 票 Q2：不公开；
+    上限本身已经显示在「蓄力点：X/Y」里），与 ``attack_range_bonus`` 同一条纪律。
+    """
+
     alive: bool = True
     death_time_skills_active: bool = False
     """死亡时技能窗口（票 10）：死者本人的技能在阵亡结算里**暂时**可解析。

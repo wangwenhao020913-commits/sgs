@@ -1438,7 +1438,8 @@ def charge_capability(state: GameState, seat: int) -> ChargePool | None:
     上限与初值都是**派生量**（用户 2026-12-05 的三条定义）：
 
     - 池 = ``Player.charge_points``（座位级、不分来源、不分技能）；
-    - 上限 = 该座位**存活实例**里全部 ``SkillDef.charge.y`` 之和；
+    - 上限 = 该座位**存活实例**里全部 ``SkillDef.charge.y`` 之和，再按
+      :func:`charge_cap` 施加"减半次数"修正（``ceil(Σy / 2**k)``，票 03 / 用户 Q1）；
     - 初值 = 同上的 ``x`` 之和（只在 ``Engine._start`` 播种一次；运行期获得 / 失去技能由
       ``grant_skill`` / ``_skill_gone`` 调）。
 
@@ -1455,9 +1456,34 @@ def charge_capability(state: GameState, seat: int) -> ChargePool | None:
         return None
     return ChargePool(
         points=int(state.player(seat).charge_points),
-        cap=sum(int(decl.y) for decl in decls),
+        cap=charge_cap(state, seat, sum(int(decl.y) for decl in decls)),
         cost=min(int(decl.cost) for decl in decls),
     )
+
+
+def charge_cap(state: GameState, seat: int, total: int | None = None) -> int:
+    """``seat`` 的蓄力点上限 = ``ceil(Σy / 2**k)``（k = :attr:`Player.charge_cap_halvings`）。
+
+    ``total`` 缺省现算（与 :func:`charge_capability` 同一份实例集合）；给定时只做修正，
+    供测试直接对账。**纯函数**：不写状态、不看点数。向上取整用整数运算
+    （``-(-a // b)``），``Σy = 0`` / 已经减到 0 ⇒ 0。
+
+    用户 2026-12-06 的 Q1 裁定：**上限算到 0 时池照常返回**（``ChargePool(cap=0)``）——
+    ``None`` 的语义仍然只是"没有蓄力技"；组件由前端既有的"上限 0 不画"隐藏，
+    【明哲】① 的「其有蓄力技」判据因此不变。
+    """
+    if total is None:
+        total = sum(
+            int(instance.definition.charge.y)
+            for instance in resolve_instances(state, include_suppressed=True)
+            if instance.owner == seat and instance.definition.charge is not None
+        )
+    halvings = max(0, int(getattr(state.player(seat), "charge_cap_halvings", 0) or 0))
+    total = max(0, int(total))
+    if halvings == 0:
+        return total
+    divisor = 1 << halvings
+    return -(-total // divisor)
 
 
 def charge_initial(state: GameState, seat: int) -> int:

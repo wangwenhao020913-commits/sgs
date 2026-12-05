@@ -234,14 +234,18 @@
 | `Player.hand_limit_bonus` | `src/sgs/engine/game.py:add_hand_limit_bonus` | `src/sgs/effects/actions.py:hand_limit` | 回合末清；「手牌上限+N」（通用派生量） |
 | `Player.permanent_hand_limit_bonus` | `src/sgs/engine/game.py:add_permanent_hand_limit_bonus` | 同上（两格相加） | **不清**；「手牌上限永久+N」 |
 | `Player.attack_range_bonus` | `src/sgs/engine/game.py:add_attack_range_bonus` | `src/sgs/effects/actions.py:attack_range` | **不清**；「攻击距离永久+N」 |
+| `Player.charge_cap_halvings` | `src/sgs/engine/game.py:reduce_charge_cap` | `src/sgs/skills/catalog.py:charge_cap`（⇒ `charge_capability` 的 `cap`） | **不清**（本局累计）；不是"加式"而是**派生上限的修正**：`cap = ceil(Σy / 2**k)`；座位组件仍是既有的「蓄力点：X/Y」（上限 0 不画），**不**声明 `SkillDef.badge`（谋刘备【章武】② 是首个写入者，mou-gong-zhi-mouliubei 票 03） |
 
-三者都**不发 delta / 不进 `PlayerView` / 记录流**（回放按同一条技能动作重建）。座位组件由
-`tools/sgs_web/projection.py:seat_hero_tags` 的通用派生量段现算（次序：临时 → 永久手牌 →
-永久攻击 → 登记表产物），**不**声明 `SkillDef.badge`——它不是某一条技能私有的事实。
+这三格技能级加式 + 蓄力上限修正都**不发 delta / 不进 `PlayerView` / 记录流**（回放按同一条
+技能动作重建）。座位组件由 `tools/sgs_web/projection.py:seat_hero_tags` 的通用派生量段现算
+（次序：临时 → 永久手牌 → 永久攻击 → 登记表产物），**不**声明 `SkillDef.badge`——它不是
+某一条技能私有的事实。
 
-新增「手牌上限 +N」/「攻击范围 +N」的效果**一律**写这三格、走这两个读点，不要在技能层另算
+新增「手牌上限 +N」/「攻击范围 +N」的效果**一律**写那三格、走那两个读点，不要在技能层另算
 一份：攻击范围是目标合法性的共享入口（`check_targets` 与 13 处 `targets_within_attack_range`
-调用点都只读它），抄第二份就会漏站点。
+调用点都只读它），抄第二份就会漏站点。新增「蓄力点上限被修正」的效果**一律**写
+`charge_cap_halvings` + `reduce_charge_cap`：上限的唯一读点是 `charge_cap`，别在技能层自己
+乘除（`gain_charge` / `spend_charge` / `_trim_charge_pool` 都读同一个 `cap`）。
 
 ### 3.4 询问种类 `QueryKind`
 

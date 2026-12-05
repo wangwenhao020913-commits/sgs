@@ -5984,6 +5984,23 @@ class Engine:
         )
         return True
 
+    def reduce_charge_cap(self, frame: Frame | None, seat: int) -> bool:
+        """**修正蓄力点上限**：``halvings += 1``（可累积）后立刻把点数夹到新上限。
+
+        唯一写入口（mou-gong-zhi-mouliubei 票 03 / 02 票 §6 第 3 条；用户 2026-12-06 裁
+        Q1 = A / Q2 = 不公开）。上限本身仍是派生量：``charge_capability`` 每次按
+        ``ceil(Σy / 2**k)`` 现算（``k`` = :attr:`Player.charge_cap_halvings`），故"减半"
+        只落这一个计数、不重放数值；之后新获得蓄力技也按新的 ``Σy`` 与同一个 ``k`` 再算。
+
+        夹取走 :meth:`_trim_charge_pool`（与 ``gain_charge`` / ``spend_charge`` /
+        ``grant_skill`` / ``_skill_gone`` **同一道** ``min(points, cap)`` 判据，不另写一份）。
+        返回值 = **点数有没有被夹**（``False`` = 点数本来就在新上限之内，或没有蓄力技 / 上限本
+        就是 0）：``k`` 照常 +1，将来获得蓄力技时按新 ``Σy`` 与同一个 ``k`` 重算（02 票 Q1）。
+        """
+        player = self.state.player(seat)
+        player.charge_cap_halvings = int(player.charge_cap_halvings) + 1
+        return self._trim_charge_pool(frame, seat)
+
     def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> HpMaxChangeDelta:
         """**减体力上限**（M6 票 06 的唯一写入口；觉醒技"减 1 点体力上限"）。
 

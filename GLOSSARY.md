@@ -110,6 +110,9 @@ _Avoid_: 连环伤害（口语，与"传导伤害"混用时指不清）、连锁
 不分消耗**（同一张武将牌上多条蓄力技共用）。它是**状态位**（`Player.charge_points`），不是
 标记、不是牌、不在任何区域里；写入只有两个入口（`gain_charge` / `spend_charge`），变化落
 `charge_point` delta。**上限是派生量**（该座位存活蓄力技的 Σy，现算不存），点数永远 ≤ 上限。
+上限**可被效果修正**（mou-gong-zhi-mouliubei 票 03）：按座位记"减半次数" `k`
+（`Player.charge_cap_halvings`），上限现算成 `ceil(Σy / 2**k)`；修正可累积、实时按当前 Σy
+重算（之后新获得蓄力技也按同一个 `k` 重算），唯一写入口 `Engine.reduce_charge_cap`。
 _Avoid_: 蓄力标记（那不是标记）、能量、费用
 
 **蓄力技（X/Y）**：

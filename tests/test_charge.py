@@ -206,3 +206,78 @@ def test_charge_points_are_public_in_the_player_view():
         assert "charge_points" not in view.players[1].model_dump(), (
             "exclude=True：记录流里的询问视图不该多字节（47 条金录像靠它）"
         )
+
+
+# ---------------------------------------------------------------------------
+# 蓄力点上限的**效果修正**（mou-gong-zhi-mouliubei 票 03 的 F1；用户 2026-12-06 裁 Q1 = A）
+#
+# 依据（02 票 §8 Q1）：减半**可累积、实时按当前 Σy 重算** —— ``cap = ceil(Σy / 2**k)``，
+# 唯一写入口 = ``Engine.reduce_charge_cap``；``k`` 落在 ``Player.charge_cap_halvings``，
+# **不发 delta、不进公开载荷**。
+# ---------------------------------------------------------------------------
+
+
+def test_halving_the_charge_cap_drops_the_cap_and_trims_the_points():
+    """上限减半（向上取整）⇒ 点数**同一道夹取**削到新上限，并落一条 ``charge_point``。"""
+    with _with_skills(CHARGE_A, CHARGE_B):
+        engine = _engine(skills=(CHARGE_A, CHARGE_B))  # Σy = 5
+        engine._step()
+        engine.gain_charge(None, 1, 2)  # 3 → 5（满）
+        assert charge_capability(engine.state, 1).cap == 5
+
+        assert engine.reduce_charge_cap(None, 1) is True, "点数 5 超出新上限 3 ⇒ 夹取发生"
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and (pool.points, pool.cap) == (3, 3), "ceil(5 / 2) = 3"
+        assert _charge_deltas(engine)[-1].after == 3
+        assert engine.state.player(1).charge_cap_halvings == 1
+
+        view = project(engine.state, 0)
+        assert "charge_cap_halvings" not in view.players[1].model_dump(), (
+            "02 票 Q2：减半次数不公开（上限本身已经显示在「蓄力点：X/Y」里）"
+        )
+
+
+def test_repeated_halvings_round_the_cap_up_to_one_and_never_reach_zero():
+    """反复减半：5 ⇒ 3 ⇒ 2 ⇒ 1 ⇒ 1 …（ceil 恒 ≥ 1；**有蓄力技就减不到 0**）。"""
+    with _with_skills(CHARGE_A, CHARGE_B):
+        engine = _engine(skills=(CHARGE_A, CHARGE_B))
+        engine._step()
+        caps: list[int] = []
+        for _ in range(5):
+            engine.reduce_charge_cap(None, 1)
+            cap = charge_capability(engine.state, 1)
+            assert cap is not None
+            caps.append(cap.cap)
+        assert caps == [3, 2, 1, 1, 1], "ceil(5 / 2, 4, 8, 16, 32) = 3 / 2 / 1 / 1 / 1"
+        assert engine.state.player(1).charge_points == 1, "点数跟着夹到 1"
+
+
+def test_halving_without_a_charge_skill_changes_nothing_but_is_still_counted():
+    """没有蓄力技：点数 / 池都不变（零 delta），但 ``k`` 照加——将来获得蓄力技按它重算。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=())
+        engine._step()
+        assert charge_capability(engine.state, 1) is None
+        before = len(_charge_deltas(engine))
+
+        assert engine.reduce_charge_cap(None, 1) is False
+        assert charge_capability(engine.state, 1) is None
+        assert len(_charge_deltas(engine)) == before, "零变化不发 delta"
+        assert engine.state.player(1).charge_cap_halvings == 1
+
+        assert engine.grant_skill(1, CHARGE_A) is True  # x = 1 点、y = 3
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and (pool.points, pool.cap) == (1, 2), "ceil(3 / 2) = 2"
+
+
+def test_gaining_a_charge_skill_after_halving_still_uses_the_scale():
+    """减半之后**再获得**一条蓄力技：上限按新的 Σy 与同一个 k 重算，不重放减半动作。"""
+    with _with_skills(CHARGE_A, CHARGE_B):
+        engine = _engine(skills=(CHARGE_A,))  # Σy = 3
+        engine._step()
+        engine.reduce_charge_cap(None, 1)
+        assert charge_capability(engine.state, 1).cap == 2, "ceil(3 / 2) = 2"
+
+        assert engine.grant_skill(1, CHARGE_B) is True  # Σy = 3 + 2 = 5
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and pool.cap == 3, "ceil(5 / 2) = 3（同一个 k = 1）"

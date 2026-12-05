@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import pytest
 
-from sgs.data import Identity, RuleConfig, load_content_pack
+from sgs.data import Identity, Mode, RuleConfig, load_content_pack
 from sgs.engine import Cancelled, Engine
-from sgs.engine.steps import WINDOW_CANCELLED_KEY, death_time_window_open
+from sgs.engine.steps import WINDOW_CANCELLED_KEY, death_before_start, death_time_window_open
+from sgs.resolution import Frame
 from sgs.skills import RUNNING_SKILL_KEY
 from sgs.state import (
     EndPhase,
@@ -629,3 +630,76 @@ def test_a_dead_seat_in_the_nullify_ring_is_skipped_and_the_window_continues() -
         for record in engine.records
         if record.kind == "timing" and record.timing is Timing.RESOLVE_END
     ], "C5 照常收尾"
+
+
+# ---------------------------------------------------------------------------
+# `killer` 全模式记录（mou-gong-zhi-mouliubei 票 03 的 F2；用户 2026-12-06 裁 D3）
+#
+# 「谁杀死了谁」是任何模式都成立的事实：谋刘备【章武】① 要在身份局 / PvE / 无身份局都能读
+# 到它。故 `death_before_start` 把 `frame.data["killer"]` 的赋值挪在 `Mode` 分支**之前**；
+# 分模式的只有"主公死亡"与"自己的回合内死亡则结束回合"。
+# ---------------------------------------------------------------------------
+
+
+class _DeathHost:
+    """最小 ``FrameHost`` 替身：``death_before_start`` 只经这四个成员摸到引擎。"""
+
+    def __init__(self, state, *, turn_end_emitted: bool = True) -> None:
+        self.state = state
+        self._turn_end_emitted = turn_end_emitted
+        self.timings: list[Timing] = []
+
+    def emit_frame_timing(self, frame, timing, **kwargs):
+        self.timings.append(timing)
+
+    def apply_timing_ops(self, frame, timing):
+        return None
+
+    def turn_end_emitted(self) -> bool:
+        return self._turn_end_emitted
+
+
+def _death_frame(seat: int, *, source: int | None) -> Frame:
+    return Frame(
+        kind=FrameKind.DEATH,
+        data={"target": seat, "source": source, "damage_source": source},
+    )
+
+
+@pytest.mark.parametrize("mode", [Mode.NO_IDENTITY, Mode.PVE, Mode.IDENTITY])
+def test_the_killer_is_recorded_in_every_mode(mode: Mode):
+    """三种模式都定格 ``killer``（只有身份局以前有这一格）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4, identity=Identity.REBEL),
+            SeatSpec(hp=4, identity=Identity.REBEL),
+        ],
+        turn_seat=0,
+        rule_config=RuleConfig(mode=Mode.NO_IDENTITY) if mode is Mode.NO_IDENTITY else None,
+    )
+    if mode is not Mode.NO_IDENTITY:
+        # PVE 要完整的 PveConfig、身份局要 4~8 人，这里只换"模式"这一个字段来隔离被测的那一步。
+        state.rule_config = state.rule_config.model_copy(update={"mode": mode})
+    host = _DeathHost(state)
+    frame = _death_frame(1, source=0)
+
+    assert death_before_start(host, frame) is None
+    assert frame.data.get("killer") == 0, f"{mode} 下也应该定格 killer"
+    assert host.timings[0] is Timing.DEATH_BEFORE_START
+
+
+def test_a_sourceless_death_leaves_no_killer_in_every_mode():
+    """失去体力 / 无来源伤害 / 自杀：``killer`` 不定格（章武① 据它判"是不是真的杀死"）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hp=4), SeatSpec(hp=4)],
+        turn_seat=0,
+    )
+    state.rule_config = state.rule_config.model_copy(update={"mode": Mode.PVE})
+    host = _DeathHost(state)
+    for source in (None, 1):
+        frame = _death_frame(1, source=source)
+        assert death_before_start(host, frame) is None
+        assert "killer" not in frame.data, f"source={source}（无来源 / 自杀）不定格"
+
