@@ -724,6 +724,30 @@ def test_chengxiang_short_deck_ends_in_a_draw() -> None:
     assert tail.result == "draw" and tail.reason == "both_decks_empty"
 
 
+def test_a_cancelled_chengxiang_pick_still_discards_the_revealed_cards() -> None:
+    """取消 ≠ 空选：不获得任何牌，但**已经亮出的四张**必须收进弃牌堆（票 02）。
+
+    `ask_selection` 的取消哨兵出现在 `need_open_cards` **之后**（四张已进处理区）；只"停段
+    不搬"会让它们永久留在处理区（终局 `_teardown_processing` 才收）。手压一条 SKILL 帧 +
+    让持有者在窗口外阵亡 ⇒ 这一问被引擎取消，直接调提交点覆盖该分支。
+    """
+    from sgs.skills.hero_yijiang_2013 import _chengxiang_effect
+
+    top = _rank_cards(3, 7, 8, 2)
+    engine = Engine.from_state(_caochong_state(top=top), seed=7)
+    frame = engine.push_frame(
+        FrameKind.SKILL,
+        {"skill_owner": 0, "source": 0, "skill_id": CHENGXIANG},
+        timing=Timing.DAMAGE_AFTER_TAKE,
+    )
+    engine.state.player(0).alive = False  # 窗口外阵亡 ⇒ 这一问被取消
+
+    assert _chengxiang_effect(engine, frame, {}) is None
+    assert list(engine.state.processing) == [], "亮出的四张不许留在处理区"
+    assert set(top) <= set(engine.state.discard), "不获得 ⇒ 四张全部置入弃牌堆"
+    assert list(engine.state.player(0).hand) == [], "取消不是'获得其中若干张'"
+
+
 class _RenxinDriver:
     """座位 0（曹冲）：发动仁心并选指定的装备牌；其余放弃。"""
 

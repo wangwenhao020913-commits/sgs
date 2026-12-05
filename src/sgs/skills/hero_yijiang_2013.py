@@ -376,8 +376,10 @@ def _chengxiang_effect(host: Any, frame: Frame, answers: Any) -> Control:
         if host.suspended(picked):
             return "stay"
         if host.cancelled(picked):
-            # 持有者已阵亡、窗口外：这一问没有发生 ⇒ 停在本段（亮出的牌不搬）。
-            return None
+            # 取消 ≠ 空选：这一问没有发生 ⇒ **一张都不获得**（不派生获得）；但亮出的四张已是
+            # 公开事实，必须走既有的「其余」路径收进弃牌堆——否则它们永远留在处理区
+            # （处理区不是归属，中局没有别的收尾口；cancelled-reads-red 票 02）。
+            picked = ()
         gained = tuple(int(card_id) for card_id in picked)
         frame.data[_CHENGXIANG_GAINED_KEY] = gained
         frame.data[_CHENGXIANG_REST_KEY] = tuple(
