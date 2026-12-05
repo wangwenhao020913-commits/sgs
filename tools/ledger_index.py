@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`06`（§5「程序化约定与偏离一手」）的账本行索引（W5-03 retro）。
 
-账本是一张 50+ 行的长表，票面说「U-27-1 行」时靠手翻很容易翻空。本工具只读，
+账本是 §5 的**一整张**长表，票面说「U-27-1 行」时靠手翻很容易翻空。本工具只读，
 打印「行号 / 票号 / 裁定标题」，可按关键词或票号过滤：
 
     .venv/bin/python tools/ledger_index.py --grep U-27-1
@@ -48,7 +48,12 @@ def table_cells(line: str) -> list[str]:
 
 
 def parse_rows(text: str | None = None) -> list[tuple[int, list[str]]]:
-    """返回 §5 表行 ``(真实行号, 5 列)``；表头 / 分隔行 / 非 5 列行跳过。"""
+    """返回 §5 表行 ``(真实行号, 5 列)``；表头 / 分隔行 / 非 5 列行跳过。
+
+    扫描范围 = §5 标题之后的全部行，直到**下一个二级标题**（``## ``）为止：§5 内部既有
+    ``---`` 分节线、也有 ``### 5.xx`` 子节，两者都不是表尾——按 ``---`` 截断会让 §5.12
+    之后的裁定行整段检索不到（``--grep`` 给出**错误的 "no match"**，比没有工具更危险）。
+    """
     lines = (text if text is not None else DOC06.read_text(encoding="utf-8")).splitlines()
     try:
         start = next(
@@ -59,7 +64,7 @@ def parse_rows(text: str | None = None) -> list[tuple[int, list[str]]]:
     rows: list[tuple[int, list[str]]] = []
     for index in range(start + 1, len(lines)):
         line = lines[index]
-        if line.startswith("---"):
+        if line.startswith("## "):
             break
         if not line.startswith("|") or set(line) <= set("|-: "):
             continue

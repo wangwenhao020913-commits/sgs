@@ -1,8 +1,9 @@
 r"""通用**步骤流水线**（票 02 起；票 07 抽成独立模块）。
 
 一条技能声明它的 ``steps`` 与 ``effect``，执行器按帧内 ``ask_answers`` 缓存逐步入栈出栈：
-每一步只**收集答案**、``effect`` 只在**所有步骤提交后**跑一次；任一步答 ``Pass``（或选的
-张数不足 ``lo``）⇒ 取消，一个副作用都不产生。三条纪律与票 01 手写的【离间】逐字同源。
+每一步只**收集答案**、``effect`` 只在**所有步骤提交后**跑一次；任一步答 ``Pass``、询问被
+**取消**（应答者此刻问不到，见 ``host.cancelled``）或选的张数不足 ``lo`` ⇒ 取消，一个副作用
+都不产生。三条纪律与票 01 手写的【离间】逐字同源。
 
 **为什么是独立模块**（票 07 §1 的硬约束）：主动技（:mod:`sgs.skills.active`）与被动技
 （钩子 / 接缝，声明在 :mod:`sgs.skills.catalog`）都要用它，而 ``active`` 已经
@@ -1352,6 +1353,10 @@ def _flow_step_cards(
     )
     if host.suspended(picks):
         return "stay", ()
+    if host.cancelled(picks):
+        # 取消态（应答者已阵亡、且不在死亡时技能窗口 ⇒ ``Engine._refuse_ask`` 的哨兵）
+        # 与 ``Pass`` 同档：这一问**没有发生** ⇒ 整条流水线取消、零副作用。
+        return "cancel", ()
     # 池为空（``ask_selection`` 直接返回空）与 ``Pass`` 同形：凑不够 ``lo`` 即取消。
     if len(picks) < step.lo:
         return "cancel", ()
@@ -1471,6 +1476,9 @@ def _flow_step_provide(
     )
     if host.suspended(picked):
         return "stay", ()
+    if host.cancelled(picked):
+        # 取消态与 ``Pass`` 同档（见 :func:`_flow_step_cards`）：这一问没有发生。
+        return "cancel", ()
     if len(picked) < step.lo:
         return "cancel", ()
     return "ok", tuple(refs[int(card_id)] for card_id in picked)
@@ -1562,6 +1570,9 @@ def _flow_step_seats(
         )
         if host.suspended(answer):
             return "stay", ()
+        if host.cancelled(answer):
+            # 取消态与 ``Pass`` 同档（见 :func:`_flow_step_cards`）：已选的座位一并作废。
+            return "cancel", ()
         if isinstance(answer, Pass):
             break
         chosen.append(option_seat(answer))
@@ -1634,6 +1645,9 @@ def _flow_step_seats_once(
     )
     if host.suspended(answer):
         return "stay", ()
+    if host.cancelled(answer):
+        # 取消态与 ``Pass`` 同档（见 :func:`_flow_step_cards`）：这一问没有发生。
+        return "cancel", ()
     chosen = tuple(answer)
     if not _seat_set_is_buildable(step, host.state, frame, owner, chosen):
         return "cancel", ()
@@ -1732,6 +1746,9 @@ def _flow_step_option(
     )
     if host.suspended(answer):
         return "stay", ""
+    if host.cancelled(answer):
+        # 取消态与 ``Pass`` 同档（见 :func:`_flow_step_cards`）：这一问没有发生。
+        return "cancel", ""
     if isinstance(answer, Pass):
         return "cancel", ""
     return "ok", answer.choice

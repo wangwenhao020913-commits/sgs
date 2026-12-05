@@ -266,6 +266,10 @@ def test_run_flow_needs_an_integer_owner_and_reads_the_frame_source_by_default()
             return value == "SUSPEND"
 
         @staticmethod
+        def cancelled(value) -> bool:
+            return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
+
+        @staticmethod
         def accepted_selection(frame, *, owner, key):
             del frame, owner, key
             return None  # 夹具不模拟续跑：这一问还没答过
@@ -401,6 +405,10 @@ def test_pick_cards_card_types_filter_narrows_the_face_and_the_hi_none_limit():
             return value == "SUSPEND"
 
         @staticmethod
+        def cancelled(value) -> bool:
+            return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
+
+        @staticmethod
         def accepted_selection(frame, *, owner, key):
             del frame, owner, key
             return None  # 夹具不模拟续跑：这一问还没答过
@@ -471,6 +479,10 @@ def test_pick_cards_slot_kinds_filter_narrows_the_face_and_the_hi_none_limit():
         @staticmethod
         def suspended(value) -> bool:
             return value == "SUSPEND"
+
+        @staticmethod
+        def cancelled(value) -> bool:
+            return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
 
         @staticmethod
         def accepted_selection(frame, *, owner, key):
@@ -1031,6 +1043,10 @@ class _NoAskHost:
         return value == "SUSPEND"
 
     @staticmethod
+    def cancelled(value) -> bool:
+        return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
+
+    @staticmethod
     def ask_selection(*args, **kwargs):  # pragma: no cover - 预填路径不该走到
         raise AssertionError("复合动作已带答案：本人应答的步骤不得再发问")
 
@@ -1424,6 +1440,10 @@ def test_pick_option_forwards_the_revealed_grant():
             return value == "SUSPEND"
 
         @staticmethod
+        def cancelled(value) -> bool:
+            return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
+
+        @staticmethod
         def accepted_option(frame, *, skill_id, actor):
             del frame, skill_id, actor
             return None  # 夹具不模拟续跑：这一问还没答过
@@ -1597,6 +1617,10 @@ def test_the_step_by_step_ask_never_offers_a_disabled_option():
         @staticmethod
         def suspended(value) -> bool:
             return value == "SUSPEND"
+
+        @staticmethod
+        def cancelled(value) -> bool:
+            return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
 
         @staticmethod
         def accepted_option(frame, *, skill_id, actor):
@@ -2041,6 +2065,10 @@ class _BranchHost:
     @staticmethod
     def suspended(value) -> bool:
         return value == "SUSPEND"
+
+    @staticmethod
+    def cancelled(value) -> bool:
+        return False  # 夹具造不出引擎的取消哨兵（见 tests/test_flow_cancellation.py）
 
     @staticmethod
     def accepted_selection(frame, *, owner, key):
