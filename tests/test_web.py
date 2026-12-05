@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -1188,6 +1189,83 @@ def test_a_bad_hero_crop_table_is_a_400_and_writes_nothing(tmp_path: Path) -> No
         assert "error" in body
     assert not (state_dir / "hero-crops.json").exists(), "坏报文不许留下半份存档"
     status, body = _get_with_the_real_handler(registry, "/api/hero-crops")
+    assert body == {}, "读路径也还是空表"
+
+
+def test_the_prompt_overlay_survives_a_restart(tmp_path: Path) -> None:
+    """bug-batch 票 14 / R15：文案覆盖层住服务端 ``state/``，换端口 / 重启仍读得到。
+
+    浏览器 localStorage 按 ``scheme://host:port`` 分区，验收窗口每次换端口 ⇒ 改过的文案
+    "换个窗口就没了"（用户报障原话）。真源因此落 ``state/prompts-overlay.json``（与
+    ``runs/`` 分家：验收窗口会清 ``runs/``）。这里走**真的处理器**（进程内、不开端口）：
+    GET（空）→ POST → GET（同值）→ 换一个注册表（= 重启进程，同一份 ``state/``）→ GET 仍在。
+    """
+    from sgs_web.serve import GameRegistry
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+
+    status, body = _get_with_the_real_handler(registry, "/api/prompts")
+    assert status == 200 and body == {}, body
+
+    overlay = {
+        "hero.jie_diaochan.lijian": {"steps": {"card": {"ask": "游戏里改过的问句"}}},
+        "window:dodge": {"ask": "闪的问法"},
+        "hero.maliang.yingyuan": {"ask": "主提示行"},
+    }
+    status, saved = _post_with_the_real_handler(registry, "/api/prompts", overlay)
+    assert status == 200 and saved == overlay, (status, saved)
+    assert (state_dir / "prompts-overlay.json").is_file(), "落点在 state/，不是 runs/"
+    assert not (runs_dir / "prompts-overlay.json").exists(), (
+        "验收窗口会清 runs/，覆盖层不许放那儿"
+    )
+
+    status, body = _get_with_the_real_handler(registry, "/api/prompts")
+    assert body == overlay
+
+    # "重启"：新的注册表读同一份 state/ —— 换端口 / 重启都要读得回来。
+    restarted = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, body = _get_with_the_real_handler(restarted, "/api/prompts")
+    assert status == 200 and body == overlay, body
+
+
+def test_the_prompt_overlay_file_is_gitignored() -> None:
+    """覆盖层文件不进 ``git status``：缺省落点在 ``state/``（gitignored），``git check-ignore`` 认。"""
+    from sgs_web.serve import DEFAULT_PROMPTS_OVERLAY_PATH
+
+    assert DEFAULT_PROMPTS_OVERLAY_PATH.name == "prompts-overlay.json"
+    assert DEFAULT_PROMPTS_OVERLAY_PATH.parent.name == "state"
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "check-ignore", "-v", str(DEFAULT_PROMPTS_OVERLAY_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"覆盖层文件没被 git 忽略：stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+    assert "state/" in result.stdout
+
+
+def test_a_bad_prompt_overlay_is_a_400_and_writes_nothing(tmp_path: Path) -> None:
+    """坏报文（不是 ``{键: {ask?, steps?{步骤:{ask?,done?}}}}``）⇒ 400，一个字节都不写。"""
+    from sgs_web.serve import GameRegistry
+
+    state_dir = tmp_path / "state"
+    registry = GameRegistry(runs_dir=tmp_path / "runs", state_dir=state_dir)
+
+    for bad in (
+        {"hero.jie_diaochan.lijian": {"ask": 1}},
+        {"hero.jie_diaochan.lijian": {"steps": {"card": {"done": 2}}}},
+        {"hero.jie_diaochan.lijian": {"unknown": "x"}},
+        {"hero.jie_diaochan.lijian": "x"},
+        ["not", "a", "table"],
+    ):
+        status, body = _post_with_the_real_handler(registry, "/api/prompts", bad)
+        assert status == 400, (bad, body)
+        assert "error" in body
+    assert not (state_dir / "prompts-overlay.json").exists(), "坏报文不许留下半份存档"
+    status, body = _get_with_the_real_handler(registry, "/api/prompts")
     assert body == {}, "读路径也还是空表"
 
 
@@ -6572,6 +6650,46 @@ def _session_at_chuli_play_phase() -> Session:
     raise AssertionError("400 次应答内没走到【除疠】的出牌阶段")
 
 
+def _submit_chuli(session: Session) -> None:
+    """在【除疠】的出牌阶段里点技能 ⇒ 停在座位多选那一问上。"""
+    query = session.pending
+    assert query is not None
+    action = next(
+        (
+            candidate
+            for candidate in query.legal_actions
+            if isinstance(candidate, ActivateSkill) and candidate.skill_id == CHULI
+        ),
+        None,
+    )
+    assert action is not None, "前提：出牌阶段候选里有【除疠】"
+    session.submit_answer(action)
+
+
+def test_the_seat_multi_payload_says_when_the_click_order_matters() -> None:
+    """票 13：`ordered` 通道的读取方载荷——除疠的座位多选带 ``ordered: True``。
+
+    写方 = 引擎（``PickSeats(preserve_order=True)`` → :meth:`Engine.ask_seats` 的
+    ``ordered=True``）；``ordered`` 与 ``structural`` 同一姿态（``exclude=True``，不进记录
+    流），故投影在 :func:`pending_payload` 里显式补键。读方 =
+    ``pending.js:seatMultiChoices``：只有看到它才按点击序交 ``seat:N``（否则按 ``options``
+    原序规范化，即 2026-11-09 的旧口径）。座位面本身不因这一位改变（``option_seats`` 照旧）。
+    """
+    session = _session_at_chuli_play_phase()
+    _submit_chuli(session)
+    pending = session.pending
+    assert pending is not None and pending.kind == QueryKind.SELECT_OPTIONS
+
+    payload = pending_payload(session)
+
+    assert payload["ordered"] is True, "除疠按点击序弃牌 / 摸牌"
+    assert payload["option_seats"], "座位多选面必须有 option_seats（前端据此进 seat-multi）"
+    assert set(payload["option_seats"]) == set(payload["options"])
+    assert (payload["min_selected"], payload["max_selected"]) == (1, 5), (
+        "下限 1；上限 = 势力闭集大小（结构上界）"
+    )
+
+
 def _registry_with(session: Session):
     """把**已经驱动到目标询问**的会话挂进一个真注册表（HTTP 用例的进入姿势）。"""
     from sgs_web.serve import GameRegistry
@@ -7930,6 +8048,143 @@ def test_the_borrowed_sword_prompt_names_bn_even_when_only_a_transform_can_use_i
     assert context["requirement"] == "对 2 号位使用【杀】，或交出武器", (
         context["requirement"]
     )
+
+
+def test_a_bystander_gets_the_borrowed_designation_in_the_timing_payload() -> None:
+    """票 12：**别人**的借刀，网页载荷里 action 被裁掉，A→B 的数据仍在 timing 上。
+
+    写方 = 引擎（``UseCard.designations`` 的附带指定）。投影对非本人应答只留
+    ``{kind, answers_seq}``（spec D13），附带指定因此读不到；装饰
+    ``decorate_records_designations`` 扫**未裁剪**的引擎记录，把它贴到
+    ``USE_DESIGNATE_TARGET`` 的网页载荷上——旁观者（这里 = 被指定的 Bn）也能拿到。
+    读方 = 前端 ``effects.js`` 的 A→B 虚线。
+
+    真会话（不是合成 view）：座 0 用借刀（A=1、Bn=2），座 1 持刀出【杀】；观看者是座 2。
+    驱动停在**嵌套【杀】的指定目标时机**落记录之后（`stop_when`），此时两条时机都已在流里。
+    """
+    from sgs_web.serve import GameRegistry
+
+    class _Borrower:
+        """使用者（座位 0）：出牌阶段按清单指定 [A=1, Bn=2]，其余一律放弃。"""
+
+        def __init__(self) -> None:
+            self.answers_seq: int | None = None
+
+        def respond(self, query):  # noqa: ANN001 - Participant 协议
+            if query.kind == QueryKind.PLAY_PHASE:
+                designation = next(
+                    (
+                        action
+                        for action in getattr(query, "designation_actions", ())
+                        if action.designations == (2,)
+                    ),
+                    None,
+                )
+                if designation is not None:
+                    self.answers_seq = query.seq
+                    return designation
+                return next(
+                    action for action in query.legal_actions if isinstance(action, EndPhase)
+                )
+            for action in query.legal_actions:
+                if isinstance(action, Pass):
+                    return action
+            return query.legal_actions[0]
+
+    class _HolderUsesSlash:
+        """持刀者（座位 1）：借刀窗口里对 Bn=2 出【杀】，其余一律放弃。"""
+
+        def respond(self, query):  # noqa: ANN001 - Participant 协议
+            if getattr(query, "cause", None) is WindowCause.BORROWED_SWORD:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.targets == (2,):
+                        return action
+            if query.kind == QueryKind.PLAY_PHASE:
+                return next(
+                    action for action in query.legal_actions if isinstance(action, EndPhase)
+                )
+            for action in query.legal_actions:
+                if isinstance(action, Pass):
+                    return action
+            return query.legal_actions[0]
+
+    pack = _context_pack()
+    borrowed = cards_of_type(pack, "borrowed_sword")[0]
+    weapon = cards_of_type(pack, "double_sword")[0]
+    slash = cards_of_type(pack, "slash")[0]
+    used = {borrowed, weapon, slash}
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hand=(borrowed,)),
+            SeatSpec(hand=(slash,), equip=(weapon,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=tuple(
+            card_id for card_id in range(len(pack.deck.cards)) if card_id not in used
+        ),
+        turn_seat=0,
+        rule_config=RuleConfig(first_seat=0),
+    )
+    session = Session(
+        seed=1,
+        player_count=4,
+        ai="random",
+        human_seat=2,  # 旁观者：既不是使用者，也不是持刀者
+        timeout_seconds=None,
+        pack=pack,
+    )
+    session.engine = Engine.from_state(state, seed=1)
+    borrower = _Borrower()
+    session.participants = (
+        borrower,
+        _HolderUsesSlash(),
+        PassPlayer(),
+        PassPlayer(),
+    )
+
+    def designate_timings():  # noqa: ANN202 - 测试内小工具
+        return [
+            record
+            for record in session.engine.records
+            if record.kind == "timing" and record.timing is Timing.USE_DESIGNATE_TARGET
+        ]
+
+    session.engine.run(
+        session.participants, stop_when=lambda: len(designate_timings()) >= 2
+    )
+    assert [record.targets for record in designate_timings()] == [(1,), (2,)], (
+        "前置：借刀指定持刀者 1、嵌套【杀】指定 Bn 2（两条时机都已落记录）"
+    )
+    assert borrower.answers_seq is not None
+
+    body = GameRegistry(runs_dir="/tmp/unused").view(session, after=-1, logs_after=0)
+    designate_payloads = [
+        record
+        for record in body["records"]
+        if record.get("kind") == "timing"
+        and record.get("timing") == "USE_DESIGNATE_TARGET"
+    ]
+    assert [record["targets"] for record in designate_payloads] == [[1], [2]], (
+        "借刀指定持刀者 1；嵌套【杀】指定 Bn 2"
+    )
+    assert [record.get("designations") for record in designate_payloads] == [[2], []], (
+        "附带指定跟着**使用**的那条时机走；嵌套那一刀不继承上一条"
+    )
+
+    # 前提：使用者的应答对旁观者被裁成壳——附带指定在网页载荷的 action 上读不到，
+    # 所以上面那两份数据只能由装饰补出（否则这条测试证明不了"读取方走真实产出路径"）。
+    answer = next(
+        record
+        for record in body["records"]
+        if record.get("kind") == "action"
+        and (record.get("action") or {}).get("answers_seq") == borrower.answers_seq
+    )
+    assert answer["action"] == {
+        "kind": "UseCard",
+        "answers_seq": borrower.answers_seq,
+    }, f"别人的 UseCard 只留壳：{answer['action']}"
 
 
 def test_the_luanwu_window_prompt_says_use_a_nearest_slash_or_lose_one_hp() -> None:

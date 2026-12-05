@@ -11,7 +11,7 @@
 |---|---|
 | `core.js` | 全局 `state`、`$`、`post` / `api`、`show` 导航、`bareCardRef`、牌名 / 描述 / 阶段 / 技能标签等共享纯函数。不含渲染与请求流程。 |
 | `panel-window.js` | **全局唯一的面板窗**（ui-one-screen 票 02）：`panelOpen({size,title,hint,body,footNote,actions,layout,dialog})` → 返回动作按钮数组 / `panelClose()` / `panelIsOpen()`。一套壳（`#script-confirm` 定位器 + `.pw` 窗）、三档**字面**尺寸 S 480×300 / M 800×560 / L 1180×700 dsu、单槽位不叠（再开一扇 = 覆盖）；`.pw-body[data-layout="split"]` = 固定筛选区 + 只有列表滚。窗住在所有 `<main>` 之外，`--dsu` 自给（与画布同值，不退回 `:root` 的视口口径）。`scriptConfirm` 是它的薄封装。 |
-| `prompts.js` | 提示区**文案模板**（table-ux-overhaul 票 07 / spec §2 Q11 · Q18 · Q23）：`prompts.json` 与 `anim.ini` 同姿态（页面启动即异步载入，缺键逐级回退），键族 = `<skill_id>`（`steps.<步骤名>.{ask,done}`）与 `window:<cause>`；**三层回退的唯一实现** `promptQuestionForStep`（模板层 → 服务端 `Step.wording` → 前端通用文案 `选择{n}张牌` / `选择{n}名角色`），`promptComposedText` = `Σ done[i] (i < 光标) + ask[光标]`（用「，」连接）。占位符白名单只有 `{card}{seat}{name}{n}{suit}{rank}{hero}`，写错 / 值取不到 ⇒ 整条回退（不把槽原样印出来）。消费点：`preactivation.js:preactivationStepHint`（步骤提示 + 页脚同源）与 `pending.js` 末尾的 `promptApplyWindowAsk`（窗口问法**只填空**）。游戏内编辑只有一个最小面：`#btn-prompt-edit` / `#btn-prompt-export` 两个 ghost 按钮（挂进提示条动作行），只改**当前步骤的 ask**、写 `localStorage['sgs.prompts']`（键级叠加、保持稀疏）、导出成能贴回仓里的 JSON。**硬约束**：只做显示覆盖，绝不写进 `Query.prompt`（记录流），`bash tools/check_goldens.sh` 47 条逐字节不变。 |
+| `prompts.js` | 提示区**文案模板**（table-ux-overhaul 票 07 / spec §2 Q11 · Q18 · Q23）：`prompts.json` 与 `anim.ini` 同姿态（页面启动即异步载入，缺键逐级回退），键族 = `<skill_id>`（`steps.<步骤名>.{ask,done}`）与 `window:<cause>`；**三层回退的唯一实现** `promptQuestionForStep`（模板层 → 服务端 `Step.wording` → 前端通用文案 `选择{n}张牌` / `选择{n}名角色`），`promptComposedText` = `Σ done[i] (i < 光标) + ask[光标]`（用「，」连接）。占位符白名单只有 `{card}{seat}{name}{n}{suit}{rank}{hero}`，写错 / 值取不到 ⇒ 整条回退（不把槽原样印出来）。消费点：`preactivation.js:preactivationStepHint`（步骤提示 + 页脚同源）与 `pending.js` 末尾的 `promptApplyWindowAsk`（窗口问法**只填空**）。游戏内编辑只有一个最小面：`#btn-prompt-edit` / `#btn-prompt-export` 两个 ghost 按钮（挂进提示条动作行），只改**当前步骤的 ask**；`#btn-prompt-edit` 写 `localStorage['sgs.prompts']`（键级叠加、保持稀疏 = **本地临时覆盖**），`#btn-prompt-export`（按钮文案「保存文案」）一键 `POST /api/prompts` 落服务端 `state/prompts-overlay.json`（bug-batch 票 14 / 用户 R15：换端口 / 重启不丢；整表替换，报文 = 服务端层 ⊕ 本地层的合并结果）。生效顺序 = `prompts.json` ⊕ 服务端覆盖层 ⊕ 本地覆盖层（`promptTemplateFor` 唯一读口）。**硬约束**：只做显示覆盖，绝不写进 `Query.prompt`（记录流），`bash tools/check_goldens.sh` 47 条逐字节不变。 |
 | `skill-card.js` | **技能卡面**（M7 打磨批后续；用户口径「按技能价值表的 UI 画」）：`skillCardPaint(cell, row, {kind, price})` 是**唯一**一份绘制作业——稀有度四档材质（`.sv-rarity-*`）、史诗光晕（`sv-halo`）、传说整卡炫彩 + 2px 虹膜环（`sv-prism*` / `sv-ring`）、三行文字（名字 / 灰字拥有者 / 服务端售价）；`skillCardMountFx(container, scroller)` 用 `IntersectionObserver` 只给可见格加 `.is-live`（没有 IO 一次性点亮），`skillCardUnmountFx` 收观察器。三处宿主共用：价值表 225 格（`script-values.js`）、三选一 / 二选一 / 一选一候选行与背包 24 格（`script-loadout.js`）。**判据只读目录行**：稀有度 / 拥有者 / 售价都是服务端下发的值，前端不乘价、不编价；遗物（`kind:"relic"`）一个特效层都不挂。 |
 | `lobby.js` | 开局页表单（人数 / 点将 / 牌堆档位）、`POST /api/sessions`、`loadHeroCatalog` / `loadDeckCatalog`。ui-one-screen 票 03/04：一屏版式（工具行三键 + 左表单/将池摘要 + 右武将技能全文）；`KINGDOM_LABELS` + `kingdomLabel()` 是势力中文标签的**唯一**表；`poolSummaryStats()` 是摘要四数的唯一算法；`renderHeroPool()` 是将池列表的唯一重绘口（筛选 / 委托 / 右键点将 / `.pool-version.picked` 绿框）。 |
 | `script-lobby.js` | 剧本模式的**开局页增量**（M7 票 20）：三个入口「新剧本 / 继续剧本 / 放弃剧本」+ 摘要行 + 坏档红字与两个修复按钮，以及全前端共用的确认框 `scriptConfirm`（票 25 的删除也用它）。**判据全在服务端**：`GET /api/script-save` 的三态（`missing` / `ok` / `broken`）、摘要的五个数、`bak_available`、`revision`、`value_table_locked` 全部原样印；坏档 ≠ 空档（置灰「继续」+ 红字 + 修复出口）。既有表单 / 将池预设 / 录像列表一个都不删。 |
@@ -28,8 +28,9 @@
 **228×322 整张** = 卡面 114×161 的 2× 密度；生成脚本 `tools/build-card-art.py` 从无框原型图烘出
 「宣纸框 + 画窗 + 装裱角」），贴满牌面且绘制在最底层；缺失时摘节点、不留破框。**卡面分类**
 （`cardCategory`：基本 / 锦囊 / 延时 / 装备）只用于显示：`cat-*` / `data-category` 给样式的顶边色，
-`suit+rank` 合成一枚 `cmark` 玉牌，`data-name-len` 是「字越少字越大」的唯一判据，右上角
-`cseal` 是类别朱印，底行在旧口径之外补类别名。清单与磁盘的漂移由
+`suit+rank` 合成一枚 `cmark` 玉牌，`core.js:cardNameFontSize` 是「字越少字越大」的唯一判据
+（牌名印全名、基准 23 号），底行在旧口径之外补类别名；右上角的类别朱印已于 2026-12-04
+按用户口径删掉。清单与磁盘的漂移由
 `tests/test_web_static.py::test_the_card_art_manifest_matches_the_files_on_disk` 核。**舞台题名**（stage-caption 票 03）：`opts.caption` 是服务端下发的分段数组（`{text, cls}`），这里只排版——`stageCaptionLines` 在**词边界**（token = 真名 / 牌名 / 技能名 / 动作名，连词「对」与目标粘成一个 token）上挑一次断点、最多两行、**绝不省略号**；`opts.tags === false` 是调用方可选的**关闭**开关（今天没有调用点——舞台卡自 bug-batch 票 01 起也画 `card.tags`，「定乱」才看得见）。 |
 | `card-face.js` | 卡面状态的纯函数：选中 / 置灰 / 槽位、`isProvide` / `provideSlotIndex`。多张的自己区域面（业炎四色成本等）的置灰读 `candidates.js:ownPickSlotDisabled`（= 预览回包的 `disabled`，票 15）。 |
 | `seat-view.js` | 座位卡的节点形状：武将块、判定 / 装备槽、状态类与悬停全文；**判定 / 装备槽的简略牌面**（`miniSlotNode`：牌名 + 花色点数；两个坐骑槽例外——票 26 起只画花色点数 + 本侧读数，不画牌名；转化牌右上角「转」；槽是否接点击由 `sideBlockRows` 的判据决定——自己的「提供一张 B」/「选牌面」/ 预发动 / **手选面里候选索引有的牌**（`equipCardPick`，改判窗口的装备区牌因此可点）/ **跨座位公开区直选**（qunying 票 03a：`isPublicZonePick` 为真时**任何座位**的装备 / 判定槽都可点，`miniSlotNode` 的点击走 `publicZonePickFace` + `pending.js:submitPublicZonePick`，点一张即提交面内位置）；装备槽**有牌时不写**武器 / 防具 / 攻马 / 防马，判定槽**同样只在空槽写**「判定」（qunying 票 08，2026-11-22 第三轮：有判定牌时不写「判定」，把那一格让给产物牌名 / 花色点数 / 右上角「转」）；槽里那份 `face.selectable` 还给可点的槽挂 `.is-pickable`（与手牌面同一个类）；悬停走 `#t-card-preview` 的常规卡面，**判定区的转化牌**（qunying 票 02）例外：牌面读投影补下的**产物**（牌名 / 花色点数 / `color`），右上角「转」，悬停走 `showSlotCardPreview` 画 `card.source`（源实体牌的完整牌面），`source: null`（纯虚拟产物）写「源牌：无」——缩略图读产物、悬停读源牌，身份键 `card_id` 仍是那张实体牌），横置的常态是武将块里的一块铁索画布 `chainMarkNode()`（`.chain-mark`，chain-death-voices 票 01 取代了旧的 `.chain-line` 虚线；画面由 `fx-chain.js:chainFxSync()` 在重绘后画进去），**武将牌上的牌区**（`heroZoneRows`，标签带张数与**悬停预览**——2026-11-07 起点击不再展开；非宿主悬停只给「牌面仅宿主可见」）与**标记行**（`markerRows`，与牌区同骨架异色、文本 = 名称×数量、悬停 = 来源 +（效果说明））都在 `fillHeroZones` 里铺。**护甲段**（W7 的第二条体力轴）：`hpBarNode` 读 `players[].armor`（`PlayerPublic` → `seat_display` 补下），`> 0` 时在血条右侧接 `.armor-segs` / `.armor-seg`；`0` 时**一个节点都不加**（DOM 与引入护甲之前逐字节同形，自己座位经 `table.js` 搬 `hp.children` 自动带上）。**双向距离读数**（yijiang-2014-round2 票 26）：`sideBlockRows` 读 `players[].distance_bonus.{attack,defense}`（投影 `effects.distance_bonus` 现算、`seat_display` 补下：主体侧 / 客体侧分别结算，**两侧不互相抵消**），**复用坐骑槽**——`attack` 归攻马槽、`defense` 归防马槽（没有坐骑牌也照样画在对应槽里；该侧 0 不画），并给该槽接 `.distance-bonus`（正负号恒写、`title` = 本回合距离修正）；两个坐骑槽不画牌名，**只画花色点数 + 本侧读数**（用户 2026-11-17 实机口径），布局 / 槽尺寸不变。**被废除（封印）的槽**由 `sideBlockRows` 读投影字段 `players[].sealed_zones`（`PlayerPublic` 下发；**票 03 起是槽 id**：判定 `judge_1..3`（`judgeSlotLayout` 的 `sealKey`，写成 `data-slot-key`；`data-slot="judge"` 仍是 `anim.js` 的落位锚点）+ 装备四槽）**逐槽**叠红色禁止角标（`markSealedZone` → `.zone-sealed` + `.zone-ban`，视觉照 `.skill.suppressed` 的 `.skill-ban`；**每个被废除的槽各画一个**，判定行 / 装备格本身不再画，**区域形状不变**；lukang-mobile 票 03 取代 lei 票 05 的"整区一个"）。 |
@@ -107,11 +108,15 @@ UI 套件**（纸 / 墨 / 朱 / 金；只作用于 `#table-shell` 与开局页�
 ## 牌桌壳的尺寸口径（2026-11-30 用户裁定，一次改齐）
 
 - **卡面 114×161**（原 88×124，+30%）：尺寸与字号住在 `:root` 的 `--card-w` / `--card-h` /
-  `--card-suit-fs`(14) / `--card-rank-fs`(12，**加粗** + `#5c5044`) / `--card-name-fs`(21) /
-  `--card-ctype-fs`(12) / `--card-tag-*` / `--card-corner` / `--card-mark*`，改一处就整体放大；
-  手牌 / 舞台 / 弃牌面板 / 悬停预览 / 观星排列 / 飞牌都吃这一套（`.cards.mini` 的 44×62 缩略图除外）。
-  牌名按字数分档（`data-name-len`：1 字 26 / 2 字 24 / 3 字 20 / 4 字 17 / 5 字 13），
-  五字牌名仍留 `.cname-long` 类但由 `battle-ui.css` 的字数档接管。
+  `--card-suit-fs`(14) / `--card-rank-fs`(14，**加粗** + `#4a3f34`) / `--card-name-fs`(23) /
+  `--card-ctype-fs`(12) / `--card-tag-*` / **`--card-corner-fs`（= `--card-name-fs`，虚 / 转角标
+  的字号）/ `--card-corner`(30，角标盒子边长)** / `--card-mark*`，改一处就整体放大；
+  手牌 / 舞台 / 弃牌面板 / 悬停预览 / 观星排列 / 飞牌都吃这一套（`.cards.mini` 的 44×62
+  缩略图除外：角标按 44 / 114 的比例缩成盒 12 / 字 9）。
+  牌名**基准 23 号、全名不截断**，更长的由 `core.js:cardNameFontSize` 在节点上就地收字号
+  （`min(23, 80 ÷ 字数)`；1 字恒 = 23）——没有 `data-name-len` 字数档，也没有 `.cname-long`。
+  「虚 / 转」角标（2026-12-05 用户：「放大到单字牌名的大小」）住在画窗左下角、底行上方，
+  字号读 `--card-corner-fs`，于是它与单字牌名是同一个数。
 - **卡底 228×322**（= 114×161 × 2）：`tools/build-card-art.py` 从 `D:/素材/<牌名>.png|.jpg`
   **无框原型图**烘出「宣纸框 + 画窗 + 装裱角 + 顶边分类色条」，`--check` 核「清单 ↔ 磁盘 ↔
   `--card-w`×2」；牌名 / 花色点数 / 类别朱印 / 底行由 DOM 叠上去（`battle-ui.css` 卡面段），

@@ -161,12 +161,15 @@ function seatAlive(seat) {
 /** 线的一条 SVG 组：`<g class="target-line" data-line-to=…>` + 直线 + 箭头。
  *
  * 端点已经换成壳内 CSS 像素；箭头长 / 半宽按设计单位换算。`data-line-to` 同时落在
- * 组与直线上，读“每条线指向谁”时不必关心实现分层。
+ * 组与直线上，读“每条线指向谁”时不必关心实现分层。`data-line-kind` 区分两种线：
+ * `target` = 这张牌指定了谁（实线），`designation` = 借刀的附带指定 A→B（虚线，票 12）；
+ * 两条各自是一个 `<g>`，**不去重**（同一对座位可以既有牌目标线又有附带指定线）。
  */
-function targetLineNode(from, to, target, actor, designUnit) {
+function targetLineNode(from, to, target, actor, designUnit, kind = "target") {
   const group = svgNodeWithClass("g", "target-line");
   group.setAttribute("data-line-to", String(target));
   group.setAttribute("data-line-from", String(actor));
+  group.setAttribute("data-line-kind", String(kind));
 
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -179,6 +182,8 @@ function targetLineNode(from, to, target, actor, designUnit) {
 
   const shaft = svgNodeWithClass("line", "target-shaft");
   shaft.setAttribute("data-line-to", String(target));
+  shaft.setAttribute("data-line-from", String(actor));
+  shaft.setAttribute("data-line-kind", String(kind));
   shaft.setAttribute("x1", fixed(from.x));
   shaft.setAttribute("y1", fixed(from.y));
   // 直线停在箭头底边：箭头自己画到目标块中心，不出现“线头穿出三角形”。
@@ -268,8 +273,13 @@ function clearTargetLines() {
  *
  * 跳过发动者自己与已阵亡座位；`targets` 为空（桃 / 无中生有 / 装备牌）时一条都不画。
  * 端点只在这里读一次布局（`getBoundingClientRect`），之后都读 SVG 属性。
+ *
+ * `opts.kind`（票 12）= `target`（这张牌的目标，实线）/ `designation`（借刀的附带指定
+ * A→B，虚线）。两种线各调一次这个函数、各是自己的 `<g>`，不合并、不去重。
  */
-function drawTargetLines(actor, targets, now = stageNow()) {
+function drawTargetLines(actor, targets, opts = {}) {
+  const kind = opts && typeof opts.kind === "string" && opts.kind ? opts.kind : "target";
+  const now = opts && Number.isFinite(Number(opts.now)) ? Number(opts.now) : stageNow();
   const shell = $("table-shell");
   const layer = $("t-target-lines");
   if (!shell || !layer || actor === null || actor === undefined) return [];
@@ -286,11 +296,12 @@ function drawTargetLines(actor, targets, now = stageNow()) {
     const toNode = heroBlockFor(target);
     if (!toNode) continue;
     const to = centerInShell(toNode, shellRect);
-    const node = targetLineNode(from, to, target, actor, designUnit);
+    const node = targetLineNode(from, to, target, actor, designUnit, kind);
     layer.appendChild(node);
     const line = {
       from: Number(actor),
       to: Number(target),
+      kind,
       node,
       enteredAt: Number(now) || 0,
     };
@@ -434,7 +445,7 @@ function playSkillEvent(event, now = stageNow()) {
   if (ink && typeof skillInkFxPlay === "function") skillInkFxPlay(event);
   if (ink) flashSkillSweep(seat, now);
   const targets = ink && Array.isArray(event.targets) ? event.targets : [];
-  if (targets.length) drawTargetLines(seat, targets, now);
+  if (targets.length) drawTargetLines(seat, targets, { now });
   playSkillVoice(event, seat, name);
 }
 
@@ -564,7 +575,8 @@ function clearTransientEffects() {
 /** 事件回放的一步对「演出」的贡献（牌桌专属；回放页不走这里，D14）。
  *
  * - `action` 记录 = 决策点：高亮应答者（应答者来自它前面的 query 记录）；
- * - `USE_DESIGNATE_TARGET` = 决策点 + 画出整份目标表；
+ * - `USE_DESIGNATE_TARGET` = 决策点 + 画出整份目标表；`designations` 非空（借刀，票 12）
+ *   再从**持刀者**画一条虚线到使用者一并指定的 Bn——两条线各自一个 `<g>`，不合并；
  * - `hp_change` = 武将块闪红 / 绿；
  * - 其余（含全部结算类时机）**什么也不做**：结算期的 `actor` 常是目标，高亮会误导（D13）。
  */
@@ -581,4 +593,9 @@ function applyRecordEffects(record, querySeat) {
   if (record.kind !== "timing" || record.timing !== "USE_DESIGNATE_TARGET") return;
   markActing(record.actor);
   drawTargetLines(record.actor, record.targets || []);
+  const designations = record.designations || [];
+  const holder = (record.targets || [])[0];
+  if (designations.length && holder !== undefined && holder !== null) {
+    drawTargetLines(holder, designations, { kind: "designation" });
+  }
 }

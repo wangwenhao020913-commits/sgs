@@ -377,6 +377,12 @@ class PickSeats:
     由 ``step_requirements`` 分别给）。``pool`` 返回空池 ⇒ 本步提前收尾：凑够 ``lo`` 就
     提交，不够就取消（**不**发出没有候选的询问 —— 票 01 的 AI 崩溃就是这么来的）。
 
+    ``preserve_order=True``（bug-batch 票 13）是**另一条轴**：它不改变"一次问齐 / 逐座"
+    的形状判据（那是 ``ordered`` 的旧语义），只在**一次问齐**那一档把
+    :meth:`Engine.ask_seats` 的 ``ordered`` 打开——界面按点击序交 ``choices``、效果按
+    那个次序结算（【除疠】的弃牌 / 摸牌顺序）。两条字段故意不复用：``ordered`` 管形状，
+    ``preserve_order`` 管次序语义。
+
     ``key`` 是效果读取答案的键；同一步问多次时询问的 ``skill_id`` / 缓存键补序号
     （``seat:0`` / ``seat:1``），故效果读到的永远是 ``answers["seat"]`` = 座位元组。
 
@@ -396,6 +402,7 @@ class PickSeats:
     hi: SeatBound
     pool: SeatPool
     ordered: bool = False
+    preserve_order: bool = False
     optional: bool = True
     key: str = "seat"
     actor: ActorRef = None
@@ -1525,7 +1532,9 @@ def _flow_step_seats(
     actor = _flow_actor(step, host.state, frame, owner, answers)
     lo, hi = _seat_bounds(step, host.state, frame, owner, answers)
     if not step.ordered and hi > 1:
-        return _flow_step_seats_once(host, frame, step, owner, actor, lo, hi, timing)
+        return _flow_step_seats_once(
+            host, frame, step, owner, actor, lo, hi, timing, step.preserve_order
+        )
     chosen: list[int] = []
     while len(chosen) < hi:
         option_id = _flow_option_id(frame, step.key, len(chosen), multi=hi > 1)
@@ -1580,6 +1589,7 @@ def _flow_step_seats_once(
     lo: int,
     hi: int,
     timing: Timing,
+    ordered: bool = False,
 ) -> tuple[str, object]:
     """**一次选齐**座位多选步（``hi > 1 ∧ not ordered``；table-ux-overhaul 票 13）。
 
@@ -1587,6 +1597,9 @@ def _flow_step_seats_once(
     :func:`_seat_set_is_buildable`：池仍然是"按已选现算"的那一份（除疠的势力互异），
     故一份越池的集合不会被当成合法答案——它与"凑不够 ``lo``"同一条出口（``"cancel"``，
     零副作用），而不是把一条非法的目标集合交给 ``effect``。
+
+    ``ordered``（票 13）= 声明的 ``preserve_order``，原样透传给 :meth:`Engine.ask_seats`：
+    界面按点击序交 ``choices``、答案按那个次序进 ``answers``（效果据此逐座结算）。
     """
     option_id = _flow_option_id(frame, step.key, 0, multi=False)
     checked = frame.data.setdefault(_SEAT_SET_CHECKED, {})
@@ -1617,6 +1630,7 @@ def _flow_step_seats_once(
         lo=lo,
         hi=hi,
         optional=step.optional,
+        ordered=ordered,
     )
     if host.suspended(answer):
         return "stay", ()

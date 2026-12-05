@@ -1018,19 +1018,21 @@
   text-overflow: ellipsis;
 }
 
-/* 虚 / 转角标：画窗左下角。 */
+/* 虚 / 转角标：画窗左下角。字号 = **单字牌名档**（bug-batch 票 16 / 用户 2026-12-05
+ * 「放大到单字牌名的大小」）：与 `style.css` 读同一个 `--card-corner-fs`（= `--card-name-fs`），
+ * 牌桌卡面与舞台卡面因此逐字一致。盒子抬到底行上方（bottom 28 + 高 30 ⇒ y103–133）。 */
 #table-shell .card.face .corner {
-  left: calc(5 * var(--dsu));
+  left: calc(4 * var(--dsu));
   right: auto;
   top: auto;
-  bottom: calc(16 * var(--dsu));
-  min-width: calc(14 * var(--dsu));
-  height: calc(14 * var(--dsu));
+  bottom: calc(28 * var(--dsu));
+  min-width: calc(var(--card-corner) * var(--dsu));
+  height: calc(var(--card-corner) * var(--dsu));
   border-radius: 1px;
   background: var(--bui-ink);
   color: #fff6e4;
   font-family: var(--bui-kai);
-  font-size: calc(9 * var(--dsu));
+  font-size: calc(var(--card-corner-fs) * var(--dsu));
   box-shadow: 0 0 0 1px rgba(255, 246, 228, .5);
   z-index: 4;
 }

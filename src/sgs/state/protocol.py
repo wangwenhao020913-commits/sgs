@@ -634,6 +634,15 @@ class SelectOptionsContext:
     对 ``SELECT_OPTIONS`` 不序列化本载荷，询问上只落一个 ``exclude=True`` 的
     ``structural`` 标志），故既有金录像逐字节不变。
     """
+    ordered: bool = False
+    """答案的**次序即语义**（bug-batch 票 13：天涛 / 除疠按**点击序**结算）。
+
+    ``True`` ⇒ 界面按玩家的点击序输出 ``choices``（而不是 ``options`` 的原序），服务端
+    原样收下、效果按那个次序逐座结算。缺省 ``False`` = 既有口径（答案按 ``options`` 序
+    规范化）。**不进询问记录**（``ordered`` 落在 ``SelectOptionsQuery`` 上同样是
+    ``exclude=True``）；推翻 2026-11-09「不保留点击序」的旧裁定（见 ``decisions.md``
+    R14），只给这两条技能用。
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -1392,6 +1401,14 @@ class SelectOptionsQuery(_QueryBase):
     长度在 ``[min_selected, max_selected]`` 内）。服务的是"子集数随座位数组合爆炸"的
     多人座位多选（8 人局、上限 4 ⇒ 162 条子集）。``exclude=True`` ⇒ 不进记录流，既有
     47 条金录像逐字节不变。
+    """
+    ordered: bool = Field(default=False, exclude=True)
+    """答案的**次序即语义**（bug-batch 票 13）：界面按点击序提交、效果按那个序结算。
+
+    与 :attr:`structural` 同一姿态（``exclude=True`` ⇒ 不进记录流，金录像逐字节不变）：
+    引擎本来就把答案原样收下（:func:`~sgs.effects.is_legal_option_set` 是**集合**谓词），
+    缺的只是询问上一句"这次的序有意义"——投影下发给前端（``payload["ordered"]``），
+    前端据此不按 ``options`` 原序规范化。只给【天涛】/【除疠】两条技能用。
     """
 
 

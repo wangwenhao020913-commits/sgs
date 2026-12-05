@@ -461,7 +461,11 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   --card-suit-fs: 14; --card-rank-fs: 14; --card-name-fs: 23; --card-ctype-fs: 12;
   --card-name-inset-left: 26; --card-name-inset-right: 8;
   --card-ctype-bottom: 11; --card-tag-fs: 11; --card-tag-top: 39;
-  --card-corner: 26; --card-mark: 10; --card-mark-left: 8;
+  /* 「虚 / 转」角标（bug-batch 票 16 / 用户 2026-12-05）：「放大到**单字牌名**的大小」。
+   * 字号**直接读**牌名基准 `--card-name-fs`（单字牌名由 `core.js:cardNameFontSize` 判为
+   * 基准号、不写内联字号）⇒ 两者是同一个来源，不会再漂；盒子按字再加一圈留白。 */
+  --card-corner-fs: var(--card-name-fs); --card-corner: 30;
+  --card-mark: 10; --card-mark-left: 8;
 }
 /* ---------- 卡面（U1-02）：114×161（设计单位变量在 `:root`），左上花色 + 点数、顶部中间牌名、
  * 底部类型 / 属性 / 范围 ----------
@@ -566,13 +570,14 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .cards.mini .card.face .card-art { display: none; }
 
 .card.face .corner {
-  /* 用户 2026-11-26：「虚 / 转」**统一在左下角**、字号与舞台题名同号（16 设计单位）——
-   * 右上角整个让给牌名，不再按牌名宽度判落位。 */
+  /* 用户 2026-11-26：「虚 / 转」**统一在左下角**、右上角整个让给牌名（用户 2026-12-05
+   * 只要求放大，不动位置）。票 16：字号 = **单字牌名档**（`--card-corner-fs` 直接引用
+   * `--card-name-fs`）；盒子 30 个单位、抬到底行（y≈134 起）**上方**，不压类型行。 */
   position: absolute; right: auto; top: auto;
-  left: calc(2 * var(--dsu)); bottom: calc(2 * var(--dsu));
+  left: calc(4 * var(--dsu)); bottom: calc(28 * var(--dsu));
   min-width: calc(var(--card-corner) * var(--dsu)); height: calc(var(--card-corner) * var(--dsu));
   display: grid; place-items: center;
-  font-size: calc(var(--card-corner) * .8 * var(--dsu)); font-weight: 700; line-height: 1;
+  font-size: calc(var(--card-corner-fs) * var(--dsu)); font-weight: 700; line-height: 1;
   border-radius: calc(3 * var(--dsu));
   box-shadow: 0 0 0 calc(1 * var(--dsu)) rgba(255, 253, 247, .9);
   color: #fff; background: var(--ink);
@@ -649,9 +654,11 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   top: calc(24 * var(--dsu)); font-size: calc(11 * var(--dsu)); letter-spacing: 0;
 }
 .cards.mini .card.face .corner {
+  /* 44×62 缩略图（判定 / 装备槽）：按 44 / 114 的比例缩（票 16）——盒 30 × 0.386 ≈ 12、
+   * 字 23 × 0.386 ≈ 9，槽位 44 宽装得下，不撑破。 */
   right: auto; top: auto; left: calc(2 * var(--dsu)); bottom: calc(2 * var(--dsu));
-  min-width: calc(11 * var(--dsu)); height: calc(11 * var(--dsu));
-  font-size: calc(8 * var(--dsu));
+  min-width: calc(12 * var(--dsu)); height: calc(12 * var(--dsu));
+  font-size: calc(9 * var(--dsu));
 }
 .cards.mini .card.face .ctype { display: none; }
 
@@ -1545,6 +1552,11 @@ button.mini-slot { cursor: pointer; }
   stroke-linecap: round;
 }
 .target-line polygon { fill: #d9b45c; }
+/* 借刀的附带指定（票 12）：A→B 那条画虚线，与【杀】自己的实线同时在场、互不合并。
+ * 虚线段长按设计单位换算（与线宽同一把尺），箭头仍是实心三角——它只标终点。 */
+.target-line[data-line-kind="designation"] line {
+  stroke-dasharray: calc(7 * var(--dsu)) calc(5 * var(--dsu));
+}
 
 /* 决策点行动者（D13）：0.5 秒金色描边；结算类时机不加 `.acting`。 */
 .seat.acting { animation: seat-acting .5s ease-out 1; }

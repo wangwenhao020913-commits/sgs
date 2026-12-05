@@ -488,6 +488,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "min_selected",
             "option_texts",
             "options",
+            "ordered",
             "skill_id",
             "structural",
         ),
@@ -502,7 +503,9 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 定价与似然表是票 07 的读法变更。
     # 79 = 78 + yijiang-2011-chengong-masu 票 01 的 ``PlayerPublic.zhichi_active``：公开事实
     # （座位卡上就画着「智迟」）、登记为「读」——`_damage_to` 据此不拿【杀】/锦囊白打。
-    assert sum(len(entries) for entries in table.values()) == 79, (
+    # 80 = 79 + bug-batch 票 13 的 ``SelectOptionsQuery.ordered``：``exclude=True`` 的询问
+    # 字段（次序即语义），登记为「不读」——AI 的集合估值与结算顺序无关。
+    assert sum(len(entries) for entries in table.values()) == 80, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

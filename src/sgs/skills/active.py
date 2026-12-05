@@ -1905,6 +1905,10 @@ CHULI_FLOW = SkillFlow(
             # 这一步不放宽任何规则：执行器仍按前缀池复核答案、校验器与副动入口读同一个
             # ``pool(chosen)`` —— 越池的集合两边都拒。
             ordered=False,
+            # bug-batch 票 13：**保留点击序**（答案的次序 = 弃牌 / 摸牌的结算序）。它与
+            # 上面那条 ``ordered`` 是两条轴（``ordered`` 管"逐座问 / 一次问齐"的形状），
+            # 这里只把 ``Engine.ask_seats`` 的 ``ordered`` 打开，不动形状判据。
+            preserve_order=True,
             optional=True,
             key="seat",
         ),

@@ -30,7 +30,7 @@ from sgs.effects import (
     locate,
     targets_within_attack_range,
 )
-from sgs.state import FrameKind, MoveReason, Pass, SelectionSpec, Zone, ZoneRef
+from sgs.state import FrameKind, MoveReason, SelectionSpec, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
@@ -688,37 +688,37 @@ def _tiantao_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         stage = "seats"
     if stage == "seats":
         # 目标池 = 该区**有牌**的其它存活角色；池空 ⇒ 整段"然后"跳过（不询问）。
-        picked: list[int] = list(frame.data.get(_TIANTAO_SEATS, ()))
-        while True:
-            pool = tuple(
-                player.seat
-                for player in state.players
-                if player.alive
-                and player.seat != owner
-                and player.seat not in picked
-                and _tiantao_zone_ids(state, player.seat, zone)
-            )
-            if not pool:
-                break
-            index = len(picked)
-            answer = host.ask_option(
+        # **一次选齐 + 保留点击序**（bug-batch 票 13）：旧口径是逐座发问（第一问不给
+        # 「放弃」、其后每问带），玩家要连点多次；现在一问给整池，`lo=1` = 至少 1 名、
+        # `hi` = 池大小 = 最多全选，答案的次序就是弃牌 / 失体力的结算序。
+        pool = tuple(
+            player.seat
+            for player in state.players
+            if player.alive
+            and player.seat != owner
+            and _tiantao_zone_ids(state, player.seat, zone)
+        )
+        picked_seats: tuple[int, ...] = tuple(frame.data.get(_TIANTAO_SEATS, ()))
+        if not picked_seats and pool:
+            answer = host.ask_seats(
                 frame,
                 owner,
                 Timing.PHASE_FINISH,
-                skill_id=f"{_TIANTAO_SEAT_ASK}:{index}",
-                options=tuple(seat_choice(seat) for seat in pool),
-                # 第一问不给「放弃」（至少 1 名）；之后每一问都带「放弃」收尾。
-                optional=index > 0,
+                # 与旧第一问同名（`:0`）：帧内答案缓存键不变，挂起续跑照旧命中。
+                skill_id=f"{_TIANTAO_SEAT_ASK}:0",
+                pool=pool,
+                lo=1,
+                hi=len(pool),
+                optional=False,
+                ordered=True,
             )
             if host.suspended(answer):
                 return "stay"
-            if host.cancelled(answer):
-                break
-            if isinstance(answer, Pass):
-                break
-            picked.append(option_seat(answer))
-            frame.data[_TIANTAO_SEATS] = tuple(picked)
-        frame.data[_TIANTAO_SEATS] = tuple(picked)
+            # 取消（询问者在选人前已阵亡）⇒ 没选人，照旧走完弃牌 / 失体力两段
+            # （空的座位表让这两段零动作，与旧 `break` 同一条出口）。
+            if not host.cancelled(answer):
+                picked_seats = tuple(int(seat) for seat in answer)
+        frame.data[_TIANTAO_SEATS] = picked_seats
         frame.data[_TIANTAO_STAGE] = "cards"
         stage = "cards"
     if stage == "cards":
@@ -826,7 +826,9 @@ _TIANTAO = PhaseBodySkill(
     requirement=_TIANTAO_REQUIREMENT,
     step_requirements={
         "zone": "选择一个区域（手牌区 / 装备区 / 判定区，三项恒可选）",
-        "seat": "依次选择该区域有牌的其他角色（按你选择的顺序；点「放弃」结束）",
+        # bug-batch 票 13：座位段改成**一次选齐**（牌桌多点 + 提交），点击序即弃牌 /
+        # 失体力的结算序；旧文案的「点「放弃」结束」随逐座发问一起退役。
+        "seat": "选择该区域有牌的其他角色（可多选，选好后提交；顺序即结算顺序）",
         "card": "弃置该角色该区域的一张牌",
     },
 )

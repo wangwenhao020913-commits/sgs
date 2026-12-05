@@ -894,10 +894,26 @@ function seatMultiChosenSeats(pending) {
  * 自检落空（与两行观看面的 `picks` 升序同一条纪律，`answer.js:buildAction`）。**不枚举档**
  * （`pending.structural`，yijiang-2014-round2 票 21）下候选里只有一条骨架、集合由界面拼出，
  * 这里仍是**唯一**的定序处——用户 2026-11-09 的裁定：默认按常规结算顺序，不保留点击序。
+ *
+ * **例外 = `pending.ordered`**（bug-batch 票 13，推翻上面那条 11-09 旧裁定的那一档）：
+ * 服务端说"答案的次序即语义"（【天涛】/【除疠】按点击序弃牌 / 失体力）⇒ 按
+ * `state.selectedTargets` 的**点击序**输出。只在服务端下发 `ordered: true` 时走这一支，
+ * 其余面（含全部枚举档）逐字不变。
  */
 function seatMultiChoices(pending) {
   const chosen = seatMultiChosenSeats(pending);
   const options = pending && Array.isArray(pending.options) ? pending.options : [];
+  if (pending && pending.ordered === true) {
+    // 点击序 → 选项串；池外残留已由 `seatMultiChosenSeats` 滤掉。
+    const optionOfSeat = new Map();
+    for (const option of options) {
+      const seat = Number((pending.option_seats || {})[option]);
+      if (Number.isFinite(seat)) optionOfSeat.set(seat, option);
+    }
+    return chosen
+      .map((seat) => optionOfSeat.get(Number(seat)))
+      .filter((option) => option !== undefined);
+  }
   return options.filter((option) => {
     const seat = Number((pending.option_seats || {})[option]);
     return Number.isFinite(seat) && chosen.includes(seat);

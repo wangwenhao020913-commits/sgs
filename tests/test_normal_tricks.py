@@ -30,10 +30,24 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _bootstrap() -> None:
+    """把 ``tools/`` 与 ``src/`` 放进 ``sys.path``（与 ``test_stage_caption.py`` 同一条引导）。"""
+    for entry in (REPO_ROOT / "tools", REPO_ROOT / "src"):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+
+
+_bootstrap()
+
+import pytest  # noqa: E402
 
 from sgs.data import RuleConfig, load_content_pack
 from sgs.effects import check_targets
@@ -54,6 +68,7 @@ from sgs.state import (
     Zone,
 )
 from sgs.timing import Timing
+from sgs_web.projection import decorate_records_designations, visible_record
 
 from support.positions import (
     RecordingPlayer,
@@ -1158,6 +1173,52 @@ def test_a_designation_fixes_the_holder_windows_target_to_bn(pack):
         if isinstance(candidate, UseCard)
     } == {(2,)}, "有 designation 时目标固定为 Bn，持刀者只选 a / b"
     assert [player.hp for player in engine.state.players] == [4, 4, 3, 4]
+
+
+def test_the_borrowed_designation_reaches_the_use_timing_payload(pack):
+    """票 12：A→B 线要的两份数据都在**网页载荷**里（引擎记录流一个字节不变）。
+
+    借刀那条 ``USE_DESIGNATE_TARGET`` 带 ``designations == [2]``（使用者的附带指定）；
+    紧随其后的嵌套【杀】（持刀者被逼使用的那张）由它自己的动作记录覆盖，故是空表——
+    前端据此只画 X→A 的实线与 A→B 的虚线，嵌套那一刀只画一条实线。
+    """
+    engine, _borrowed = _borrowed_designation_engine(pack)
+    query = engine.pending
+    assert isinstance(query, PlayPhaseQuery)
+    action = next(
+        candidate for candidate in query.designation_actions if candidate.designations == (2,)
+    )
+    engine.submit(action)
+    _finish_borrowed_window(engine)
+
+    payloads = [
+        payload
+        for payload in (
+            visible_record(record, viewer=0, state=engine.state)
+            for record in engine.records
+        )
+        if payload is not None
+    ]
+    decorate_records_designations(payloads, engine.records)
+    designate = [
+        payload
+        for payload in payloads
+        if payload.get("kind") == "timing"
+        and payload.get("timing") == "USE_DESIGNATE_TARGET"
+    ]
+
+    assert [payload["targets"] for payload in designate] == [[1], [2]], (
+        "两条指定目标时机：借刀指定持刀者 1，嵌套【杀】指定 Bn 2"
+    )
+    assert [payload.get("designations") for payload in designate] == [[2], []], (
+        "借刀带附带指定；嵌套那一刀没有（不继承上一条）"
+    )
+    # 引擎记录流仍是冻结形状：`TimingRecord` 不因网页装饰多出 designations。
+    assert all(
+        "designations" not in record.model_dump(mode="json")
+        for record in engine.records
+        if record.kind == "timing"
+    ), "装饰只改网页载荷，不动引擎记录"
 
 
 def _borrowed_halberd_engine(pack, *, holder_extra: tuple[int, ...] = ()):

@@ -8872,7 +8872,7 @@ const fileText = read("prompts.json");
 /* 一份最小的 DOM / Storage 垫片：`prompts.js` 只碰 `$`（core.js）、`state`（core.js）、
  * 卡面纯函数（card-view.js）与 `preactivationStepKind`（preactivation.js）——四份都是
  * **真脚本**，垫片只补环境，不替它们实现任何判据。 */
-function makeSandbox({ promptsText = fileText, overlay = null } = {}) {
+function makeSandbox({ promptsText = fileText, overlay = null, serverOverlay = null } = {}) {
   const nodes = new Map();
   const makeNode = (tag, id = "") => {
     const node = {
@@ -8904,11 +8904,30 @@ function makeSandbox({ promptsText = fileText, overlay = null } = {}) {
   function nodeParent(child, parent) { child.parentNode = parent; parent.children.push(child); }
   const storage = new Map();
   if (overlay) storage.set("sgs.prompts", JSON.stringify(overlay));
+  /* 两条 fetch 口分开：`prompts.json` 是静态文件（回夹具 / 磁盘文本），`/api/prompts`
+   * 是**服务端覆盖层**（bug-batch 票 14）。POST 记进 `__promptPosts` 并原样回显
+   * （服务端整表保存 → 返回落盘后那份），探针据此断言「保存按钮调的是保存接口」。 */
+  const promptPosts = [];
   const context = vm.createContext({
     console,
     setTimeout: () => 0,
     clearTimeout: () => {},
-    fetch: async () => ({ ok: true, status: 200, text: async () => promptsText }),
+    fetch: async (path, options = {}) => {
+      if (path === "/api/prompts") {
+        if ((options.method || "GET") === "POST") {
+          const saved = options.body ? JSON.parse(options.body) : {};
+          promptPosts.push(saved);
+          return {
+            ok: true, status: 200,
+            text: async () => JSON.stringify(saved),
+            json: async () => saved,
+          };
+        }
+        const text = JSON.stringify(serverOverlay || {});
+        return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+      }
+      return { ok: true, status: 200, text: async () => promptsText, json: async () => ({}) };
+    },
     document: { getElementById: (id) => nodes.get(id) || makeNode("div", id), createElement: (tag) => makeNode(tag) },
     JSON, Object, Array, Number, String, Math, Date, RegExp,
     localStorage: {
@@ -8926,6 +8945,7 @@ function makeSandbox({ promptsText = fileText, overlay = null } = {}) {
   vm.runInContext(read("prompts.js"), context, { filename: "prompts.js" });
   context.__nodes = nodes;
   context.__storage = storage;
+  context.__promptPosts = promptPosts;
   // `state` 是 core.js 顶层 `const`（global lexical，不是 globalThis 的属性）：从同一个
   // context 里取一次引用，夹具构造器与用例脚本都只通过它读写（与页面同一个对象）。
   context.__state = vm.runInContext("state", context);
@@ -9097,6 +9117,35 @@ const report = {};
   })()`, context).then(JSON.parse);
 }
 
+/* ⑦ bug-batch 票 14：**服务端覆盖层**参与启动合并；「保存文案」= 一键 `POST /api/prompts`。
+ *
+ * 合并顺序 = 文件层 ⊕ 服务端层 ⊕ 本地层：服务端存的问句盖住文件层；玩家新改的那一格
+ * 又盖住服务端层。「保存」送的是**服务端层 ⊕ 本地层**的整表（服务端整表替换，只发本地
+ * 会冲掉之前存下的其它键）。
+ */
+{
+  const serverOverlay = {
+    "hero.jie_diaochan.lijian": { steps: { card: { ask: "服务端存下的问句" } } },
+    "window:dodge": { ask: "服务端的闪问法" },
+  };
+  const context = makeSandbox({ promptsText: fileText, serverOverlay });
+  report.server = await vm.runInContext(`(async () => {
+    await promptReady;
+    const pa = setup();
+    const merged = promptTemplateFor("hero.jie_diaochan.lijian");
+    const composed = promptComposedText(pa, 0);
+    const savedLocal = promptSaveOverride("hero.jie_diaochan.lijian", "card", "ask", "本地临时问句");
+    const localComposed = promptComposedText(setup(), 0);
+    const buttonHiddenBefore = $("btn-prompt-export").hidden;
+    const saved = await promptExportCurrent();
+    const posts = __promptPosts.slice();
+    return JSON.stringify({
+      merged, composed, localComposed, savedLocal, buttonHiddenBefore, saved, posts,
+      serverAfter: promptTemplateFor("hero.jie_diaochan.lijian"),
+    });
+  })()`, context).then(JSON.parse);
+}
+
 process.stdout.write(JSON.stringify(report));
 """
 
@@ -9193,6 +9242,40 @@ def test_the_prompt_templates_are_loaded_with_a_documented_fallback_chain(
     assert overlay["editTarget"]["key"] == "hero.jie_diaochan.lijian", overlay["editTarget"]
     assert overlay["cleared"] is None, "清覆盖层要真的从 localStorage 里删掉"
     assert overlay["afterClear"] == "选择1张牌弃置", "清掉覆盖层后回到文件层"
+
+
+def test_the_prompt_save_button_writes_the_server_layer(prompt_probe: dict) -> None:
+    """bug-batch 票 14 / R15：服务端覆盖层参与合并，「保存文案」= 一键 ``POST /api/prompts``。
+
+    判据全在真脚本上（探针按 `index.html` 顺序载入 `prompts.js`）：合并顺序 文件层 ⊕
+    服务端层 ⊕ 本地层、保存报文 = 服务端层 ⊕ 本地层的整表（服务端整表替换，不能把已存
+    的其它键冲掉）、保存成功后前端把"服务端已认下"的那份换成落盘结果。
+    """
+    server = prompt_probe["server"]
+
+    # 启动合并：服务端层盖住文件层的**同一格**，文件层没被写到的 done 仍在。
+    assert server["merged"]["steps"]["card"] == {
+        "ask": "服务端存下的问句",
+        "done": "弃置一张【{card}】",
+    }, f"服务端层不是键级叠加：{server['merged']['steps']['card']}"
+    assert server["composed"] == "服务端存下的问句", server["composed"]
+
+    # 本地临时层再盖住服务端层（localStorage 只留临时覆盖）。
+    assert server["savedLocal"] is True
+    assert server["localComposed"] == "本地临时问句", server["localComposed"]
+
+    # 「保存文案」= 一条 POST，报文是两层合并后的整表。
+    assert len(server["posts"]) == 1, f"保存只该发一条 POST：{server['posts']}"
+    body = server["posts"][0]
+    assert body["hero.jie_diaochan.lijian"]["steps"]["card"]["ask"] == "本地临时问句"
+    assert body["window:dodge"] == {"ask": "服务端的闪问法"}, (
+        f"服务端已存的其它键必须原样带上（整表替换）：{body}"
+    )
+
+    # 保存成功后：服务端层换成回包那份（本地层清掉也还在 = 重开页面文案在）。
+    assert server["serverAfter"]["steps"]["card"]["ask"] == "本地临时问句"
+    # 有服务端层 ⇒ 按钮就该出现（重开页面还能接着改 / 再存）。
+    assert server["buttonHiddenBefore"] is False, "保存按钮在服务端层非空时必须可见"
 
 
 def test_the_prompt_editor_also_covers_untemplated_steps_and_the_main_prompt_line(
@@ -13072,6 +13155,57 @@ def test_the_card_art_manifest_matches_the_files_on_disk() -> None:
         )
     assert 'url("cards/frame.png")' not in (STATIC_DIR / "style.css").read_text(encoding="utf-8"), (
         "不再有独立卡框：卡框已经合成在每张牌面插图里"
+    )
+
+
+def test_the_virtual_and_transformed_corner_badge_is_the_single_char_name_size() -> None:
+    """bug-batch 票 16 / 用户 2026-12-05：「虚 / 转」角标放大到**单字牌名**的大小。
+
+    判据是**同一个字号来源**（不写像素截图）：角标字号读 `--card-corner-fs`，而它直接引用
+    牌名基准 `--card-name-fs`——而单字牌名在 `core.js:cardNameFontSize` 里恰好取基准号
+    （`min(基准, 可读宽 / 字数)`，1 字恒 = 基准）。牌桌卡面与舞台卡面（都在 `#table-shell`
+    下、共用同一条 `.card.face .corner`）因此逐字一致；44×62 的判定 / 装备槽缩略图按
+    44 / 114 的比例缩（盒 12、字 9），不撑破槽位。
+    """
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    core = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
+
+    # 单字牌名的实际字号 = 牌名基准（`cardNameFontSize` 的 1 字档）。
+    name_base = int(re.search(r"--card-name-fs:\s*(\d+)\s*;", css).group(1))
+    core_base = int(re.search(r"const CARD_NAME_BASE_FS = (\d+);", core).group(1))
+    assert name_base == core_base == 23, (
+        f"牌名基准漂了：style.css --card-name-fs={name_base} / core.js CARD_NAME_BASE_FS={core_base}"
+    )
+    assert re.search(
+        r"return Math\.max\(CARD_NAME_MIN_FS, Math\.min\(CARD_NAME_BASE_FS, fitted\)\)",
+        core,
+    ), "单字牌名必须取基准字号（1 字时 fitted > 基准 ⇒ 落基准）"
+    assert re.search(r"--card-corner-fs:\s*var\(--card-name-fs\)", css), (
+        "角标字号必须直接引用牌名基准（同一个来源，不另抄一个数）"
+    )
+
+    # 两套卡面（通用 / 牌桌壳）读同一个字号变量；盒子用同一个 `--card-corner`。
+    generic = re.search(r"\.card\.face \.corner\s*\{(?P<body>[^}]*)\}", css).group("body")
+    table = re.search(
+        r"#table-shell \.card\.face \.corner\s*\{(?P<body>[^}]*)\}", battle
+    ).group("body")
+    for name, body in (("style.css", generic), ("battle-ui.css", table)):
+        assert "font-size: calc(var(--card-corner-fs) * var(--dsu))" in body, (
+            f"{name} 的角标字号不是单字牌名档：{body}"
+        )
+        assert "calc(var(--card-corner) * var(--dsu))" in body, (
+            f"{name} 的角标盒子没跟着放大：{body}"
+        )
+
+    # 44×62 缩略图按比例缩（44/114 ≈ 0.386 ⇒ 盒 12 / 字 9），不能撑破槽位。
+    mini = re.search(
+        r"\.cards\.mini \.card\.face \.corner\s*\{(?P<body>[^}]*)\}", css
+    ).group("body")
+    assert "min-width: calc(12 * var(--dsu))" in mini and "height: calc(12 * var(--dsu))" in mini
+    assert "font-size: calc(9 * var(--dsu))" in mini
+    assert not re.search(r"font-size: calc\((?:[2-9]\d|\d{3,})", mini), (
+        f"缩略图的角标字号必须按比例缩小：{mini}"
     )
 
 

@@ -140,6 +140,7 @@ __all__ = [
     "pending_payload",
     "STAGE_CAPTION_CLASSES",
     "decorate_records_captions",
+    "decorate_records_designations",
     "processing_entry_faces",
     "window_has_processing_legs",
     "query_context",
@@ -1039,6 +1040,56 @@ def decorate_records_captions(
             card = record.get("card")
             if isinstance(card, dict):
                 card["caption"] = caption
+
+
+def decorate_records_designations(
+    records: list[dict[str, Any]],
+    engine_records: Iterable[Any],
+) -> None:
+    """给网页 ``records`` 里的 ``USE_DESIGNATE_TARGET`` 时机补 ``designations``（票 12）。
+
+    借刀杀人的 A→B 线：``UseCard(targets=(A,), designations=(B,))`` 把**附带指定**只写进
+    动作记录与帧私有 ``data``，时机记录本身只有 ``targets``（``journal.TimingRecord`` 不动
+    ⇒ 金录像零变更，用户裁定 R13）。故这里照 :func:`decorate_records_captions` 的姿态读
+    **未裁剪**的引擎记录（非本人应答的 ``action`` 在网页载荷里只剩 ``{kind, answers_seq}``，
+    附带指定读不到），记住最近一条 accepted ``UseCard`` 的 ``designations``，贴在**紧随其后**
+    的那条 ``USE_DESIGNATE_TARGET`` 上；嵌套的第二次使用（借刀逼出的【杀】）由它自己的动作
+    记录覆盖，因此拿到的是空表而不是上一条的 B（前端据此只画两条线）。
+
+    只改网页载荷：引擎记录流一个字节都不动，也没有第二种读取口径。
+    """
+    by_seq: dict[int, list[int]] = {}
+    pending: tuple[int, ...] = ()
+    for record in engine_records:
+        kind = _action_field(record, "kind")
+        if kind == "action":
+            if _action_field(record, "accepted") is not True:
+                continue
+            action = _action_field(record, "action")
+            if _action_field(action, "kind") != "UseCard":
+                continue
+            pending = tuple(
+                int(seat) for seat in (_action_field(action, "designations") or ())
+            )
+        elif (
+            kind == "timing"
+            and _action_field(record, "timing") == "USE_DESIGNATE_TARGET"
+        ):
+            seq = _action_field(record, "seq")
+            if isinstance(seq, int):
+                by_seq[seq] = list(pending)
+    if not by_seq:
+        return
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if record.get("kind") != "timing":
+            continue
+        if record.get("timing") != "USE_DESIGNATE_TARGET":
+            continue
+        designations = by_seq.get(record.get("seq"))
+        if designations is not None:
+            record["designations"] = designations
 
 
 def snapshot_processing_captions(
@@ -4385,6 +4436,11 @@ def pending_payload(
         _mask_watched_faces(payload)
     payload["legal_actions"] = [action.model_dump(mode="json") for action in query.legal_actions]
     payload["candidate_index"] = candidate_index(query)
+    # 次序即语义（bug-batch 票 13）：`ordered` 与 `structural` 同一姿态（`exclude=True`），
+    # `model_dump` 不带它 ⇒ 接入层显式下发。**只在真的时候加键**（缺省询问的载荷逐键不变）。
+    # 读方 = `pending.js:seatMultiChoices`：按 `state.selectedTargets` 的点击序输出 `seat:N`。
+    if getattr(query, "ordered", False):
+        payload["ordered"] = True
     # 预发动清单（W4-1）：**不进记录流**（询问字段 ``exclude``），故接入层显式下发。
     # 主动入口 = 技能 id → 清单；被动入口 = 单份清单。没有时给空值，键恒在（读取方契约）。
     # 载荷键与**询问模型字段**同名（``preactivations`` / ``preactivation``，读取方 = app.js）：
@@ -4745,7 +4801,7 @@ def _record_last_seq(records: Iterable[object]) -> int | None:
 
 
 def _action_field(action: object, name: str) -> Any:
-    """动作记录里的一个字段（记录模型 / 已序列化 JSON 同一份读法）；没有就是 ``None``。"""
+    """记录 / 动作里的一个字段（记录模型 / 已序列化 JSON 同一份读法）；没有就是 ``None``。"""
     if isinstance(action, Mapping):
         return action.get(name)
     return getattr(action, name, None)

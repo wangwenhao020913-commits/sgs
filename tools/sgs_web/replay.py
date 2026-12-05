@@ -29,6 +29,7 @@ from sgs.engine import Engine, dump_journal, read_journal
 from sgs.state import AskPolicy
 
 from .narrative import NO_VIEWER, build_narrative
+from .projection import decorate_records_designations
 from .session import Session, parse_ask_policy
 
 __all__ = [
@@ -218,6 +219,10 @@ def load_run(runs_dir: Path, name: str) -> dict[str, Any]:
     if getattr(header, "kind", None) != "header":
         raise ValueError(f"记录流首行不是 header：{journal_path.name}")
     payloads = [json.loads(line) for line in dump_journal(records).splitlines()]
+    # 票 12：与牌桌**同源**的装饰（回放页复用同一个线层）——借刀的附带指定只写在动作记录
+    # 与帧私有里，时机记录自己的 `targets` 只有持刀者 A；故贴一份 `designations` 供 A→B 线。
+    # 只改这份回放载荷，录像文件一个字节都不动。
+    decorate_records_designations(payloads, records)
     # U1-05：牌桌与回放共用同一个叙事生成器；回放按**录像的人类座位**过滤
     # （U2 的座位选择器 / 上帝视角开关接入时再传具体查看者或 ``None``）。
     # 没有人类座位的录像（全是 AI）不能因为"查不到座位"退化成全知：``NO_VIEWER`` 是一个

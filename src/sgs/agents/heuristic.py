@@ -4773,6 +4773,12 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "AI 必须自己按 ``_option_choice_value`` 拼一个合法集合（谓词 = 引擎收答案的"
                     "``is_legal_option_set``）；读它是『该自己拼』的唯一判据",
                 ),
+                "ordered": (
+                    False,
+                    "答案的**次序即语义**（bug-batch 票 13：【天涛】/【除疠】按点击序弃牌 / "
+                    "失体力）：AI 自建集合的估值是**集合**的，不需要这个位；它按自己的正分序"
+                    "上行即可（服务端照样收、按上行序结算）",
+                ),
             }
         ),
     }

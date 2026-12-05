@@ -4667,6 +4667,7 @@ class Engine:
         option_texts: Mapping[str, str] | None = None,
         optional: bool = False,
         enumerate_candidates: bool = True,
+        ordered: bool = False,
     ) -> Any:
         """发一次 ``SELECT_OPTIONS`` 询问（jie-feng-batch2 票 01a）：**多选**选项闭集。
 
@@ -4684,6 +4685,9 @@ class Engine:
         :meth:`submit` 收答案时按 :func:`~sgs.effects.is_legal_option_set` 校验形状。
         与 ``split`` / ``count`` 同一姿态：**不进询问 / 记录流**（询问上只落一个
         ``exclude=True`` 的 ``structural`` 标志）。
+
+        ``ordered=True``（票 13）只声明"**次序即语义**"：界面据此按点击序交 ``choices``，
+        引擎本来就把答案原样收下、效果按那个次序结算；``exclude=True`` ⇒ 不进记录流。
 
         答案按 ``(skill_id, actor, 派发范围)`` 帧内缓存（同 :meth:`ask_option`），重入不重发。
         """
@@ -4717,6 +4721,7 @@ class Engine:
                     max_selected=max_selected,
                     option_texts=texts,
                     enumerate_candidates=enumerate_candidates,
+                    ordered=ordered,
                 ),
             ),
             identity=self._ask_identity(QueryKind.SELECT_OPTIONS, actor, frame),
@@ -4741,6 +4746,7 @@ class Engine:
         lo: int,
         hi: int,
         optional: bool = False,
+        ordered: bool = False,
     ) -> Any:
         """发一次**座位多选**询问（table-ux-overhaul 票 13）：「一次选多名角色」的**唯一**入口。
 
@@ -4755,6 +4761,9 @@ class Engine:
           :meth:`ask_options` 的同名档）：子集数随座位数组合爆炸（8 人局、上限 4 ⇒ 162 条），
           故候选只留一条骨架，答案由界面 / 参与者组装、引擎按
           :func:`~sgs.effects.is_legal_option_set` 校验形状。
+
+        ``ordered=True``（票 13）：**点击序即结算序**（【天涛】/【除疠】）。它只透传给
+        :meth:`ask_options` 的 ``ordered``（同上：不进记录流），不改变候选 / 校验形状。
 
         返回**座位元组**：``Pass``（``optional=True`` 才有）⇒ 空元组——"这一步取消"由调用方
         按 ``lo`` 判（与 :meth:`ask_option` 把 ``Pass`` 原样交还同一姿态）；挂起照旧返回
@@ -4774,6 +4783,7 @@ class Engine:
             max_selected=hi,
             optional=optional,
             enumerate_candidates=False,
+            ordered=ordered,
         )
         if answer is SUSPEND:
             return SUSPEND
@@ -8318,6 +8328,8 @@ class Engine:
                 # `enumerate_candidates=False` ⇒ 询问上落 `structural=True`（`exclude`，
                 # 不进记录流），`submit` 据此开"客户端自行组装、引擎校验形状"那道闸。
                 structural=not payload.enumerate_candidates,
+                # 次序即语义（票 13）：同一档 `exclude`——投影下发、界面按点击序提交。
+                ordered=payload.ordered,
             )
         if kind is QueryKind.DISTRIBUTE:
             if not isinstance(payload, DistributeContext):

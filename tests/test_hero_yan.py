@@ -77,6 +77,7 @@ from sgs.state import (
     QueryKind,
     SelectCards,
     SelectOption,
+    SelectOptions,
     UseCard,
     Zone,
     ZoneRef,
@@ -1845,7 +1846,11 @@ def test_xinghun_skips_a_slash_that_is_no_longer_in_any_zone() -> None:
 
 
 class _TiantaoDriver(_Minimal):
-    """座位 0（神姜维）：选区域、按剧本点座位、逐座选一张；其余最小应答。"""
+    """座位 0（神姜维）：选区域、**一次点齐**座位（按 ``seats`` 的次序）、逐座选一张。
+
+    票 13 起座位段是**一次** ``SELECT_OPTIONS``（``ordered=True``）：答案的次序就是
+    ``seats`` 的次序（= 玩家点击序），效果按它逐座弃牌 / 失体力。
+    """
 
     def __init__(self, *, zone: str, seats: tuple[int, ...] = (1,), picks=(0,)) -> None:
         self.zone = zone
@@ -1868,17 +1873,16 @@ class _TiantaoDriver(_Minimal):
                 for action in query.legal_actions:
                     if isinstance(action, SelectOption) and action.choice == self.zone:
                         return action
-            if any(choice.startswith("seat:") for choice in choices):
-                self.seat_queries.append(query)
-                index = len(self.seat_queries) - 1
-                if index < len(self.seats):
-                    want = f"seat:{self.seats[index]}"
-                    for action in query.legal_actions:
-                        if isinstance(action, SelectOption) and str(action.choice) == want:
-                            return action
-                for action in query.legal_actions:
-                    if isinstance(action, Pass):
-                        return action
+        if kind == "SELECT_OPTIONS":
+            # 座位多选面（一次选齐）：按剧本的次序拼 ``seat:N``——这正是**点击序**，
+            # 引擎原样收下（形状谓词只查集合），效果按它结算。
+            self.seat_queries.append(query)
+            if self.seats:
+                return SelectOptions(
+                    choices=tuple(f"seat:{seat}" for seat in self.seats),
+                    answers_seq=query.seq,
+                )
+            return query.legal_actions[0]
         if kind == "SELECT_CARDS":
             self.card_queries.append(query)
             index = self.picks[min(len(self.card_queries) - 1, len(self.picks) - 1)]
@@ -1959,7 +1963,9 @@ def test_tiantao_discards_both_sides_and_only_the_non_slash_losers() -> None:
     owner = _TiantaoDriver(zone=TIANTAO_HAND, seats=(1, 2))
     _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
 
-    assert len(owner.zone_queries) == 1 and len(owner.seat_queries) == 2
+    assert len(owner.zone_queries) == 1 and len(owner.seat_queries) == 1, (
+        "票 13：座位一次选齐（一问），不再是逐座发问"
+    )
     assert len(owner.card_queries) == 2, "每名被选中的角色各问一次"
     assert engine.state.player(0).hand == [], "自己的整个手牌区被弃光"
     assert engine.state.player(1).hand == [] and engine.state.player(2).hand == []
@@ -2013,8 +2019,12 @@ def test_tiantao_loses_no_health_when_a_slash_was_discarded() -> None:
     assert engine.state.player(0).hp == 4, "自己弃的牌里有【杀】⇒ 不失"
 
 
-def test_tiantao_first_seat_question_has_no_pass() -> None:
-    """至少 1 名：第一问**不给**「放弃」，其后每一问都带（顺序即语义、点「放弃」收尾）。"""
+def test_tiantao_asks_the_whole_pool_once_and_keeps_the_click_order() -> None:
+    """票 13：座位段只发**一条** ``SELECT_OPTIONS``，下限 1、上限 = 池大小、不给「放弃」。
+
+    答案按**点击序**（``ordered=True``）：``(2, 1)`` ⇒ 弃牌与失体力都按 2 → 1 结算。
+    用户 R14 推翻 2026-11-09「不保留点击序」的旧裁定（见 ``decisions.md``）。
+    """
     engine = _tiantao_engine(
         [
             SeatSpec(hero="shen_jiangwei"),
@@ -2022,22 +2032,35 @@ def test_tiantao_first_seat_question_has_no_pass() -> None:
             SeatSpec(hand=(DODGE_2,)),
         ]
     )
-    owner = _TiantaoDriver(zone=TIANTAO_HAND, seats=(1,))
+    owner = _TiantaoDriver(zone=TIANTAO_HAND, seats=(2, 1))
     _run_to_turn_end(engine, [owner, _Minimal(), _Minimal()])
 
-    assert len(owner.seat_queries) == 2, "选了 1 号之后还要再问（选 2 或放弃）"
-    first = [
-        action
-        for action in owner.seat_queries[0].legal_actions
-        if isinstance(action, Pass)
+    assert len(owner.seat_queries) == 1, "一问选齐（不再是逐座发问）"
+    query = owner.seat_queries[0]
+    assert query.kind == QueryKind.SELECT_OPTIONS
+    assert query.ordered is True, "次序即语义：界面按点击序提交"
+    assert not [action for action in query.legal_actions if isinstance(action, Pass)], (
+        "至少 1 名 ⇒ 不给「放弃」"
+    )
+    assert (query.min_selected, query.max_selected) == (1, 2), "下限 1、上限 = 池大小（可全选）"
+
+    discarded = [
+        record.from_zone.seat
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat not in (None, 0)
     ]
-    second = [
-        action
-        for action in owner.seat_queries[1].legal_actions
-        if isinstance(action, Pass)
+    assert discarded == [2, 1], f"弃牌按点击序 2 → 1；实得 {discarded}"
+    hp_order = [
+        record.seat
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "hp_change"
     ]
-    assert not first, "第一问没有「放弃」（至少 1 名）"
-    assert second, "第二问带「放弃」收尾"
+    assert [seat for seat in hp_order if seat != 0] == [2, 1], (
+        f"失体力也按点击序 2 → 1；实得 {hp_order}"
+    )
 
 
 # ---- 神霈（进入濒死时：回复 X → 雷电 X → 获得回天）-------------------------------

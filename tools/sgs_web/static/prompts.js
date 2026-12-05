@@ -30,16 +30,21 @@
  *  - `{n}` 例外：`ask` 读这一步要几个（`Step.min`），`done` 读这一步答了几个。
  *
  * 三层回退（spec §7 最后一条；**唯一实现**是本文件的 :func:`promptQuestionForStep`）：
- *   ① 本文件的模板（`prompts.json` ⊕ `localStorage['sgs.prompts']` 覆盖层，键级覆盖）
+ *   ① 本文件的模板（`prompts.json` ⊕ **服务端覆盖层** ⊕ `localStorage['sgs.prompts']`，键级覆盖）
  *   ② 服务端 `Step.wording`（= `SkillDef.step_requirements`，由 `flow.manifest` 填进清单）
  *   ③ 前端通用文案：`选择{n}张牌` / `选择{n}名角色` / `选一项`
+ *
+ * 覆盖层分两处（bug-batch 票 14 / 用户 R15）：**服务端** `state/prompts-overlay.json`
+ * （`GET/POST /api/prompts`，换端口 / 重启不丢；「保存文案」写它）在前，**localStorage**
+ * 只留本地临时覆盖。两层都是键级叠加：同一步的字段逐个覆盖，没写的字段保留下一层。
  *
  * 占位符**白名单**只有七个：`{card}{seat}{name}{n}{suit}{rank}{hero}`（spec §2 Q18）。
  * 写错 / 值取不到 ⇒ **整条模板作废**、落到下一层——绝不把 `{card}` 原样印到界面上。
  *
  * **硬约束（spec §6 #3：记录流 = 权威事实）**：本文件只做**显示覆盖**。文案绝不写进
  * `Query.prompt`——它在记录里（`QueryRecord` 内联整份 Query），改了会打翻全部金录像。
- * 本文件只读 `state` / `view`，不回写任何服务端载荷、不发请求。
+ * 本文件只读 `state` / `view` 与自己的覆盖层文件，**不回写任何询问载荷**；唯一的写请求
+ * 是「保存文案」那条 `POST /api/prompts`（写的是 `state/prompts-overlay.json`，不是记录流）。
  */
 
 "use strict";
@@ -49,7 +54,10 @@
 /** 静态资源名（与 `anim.ini` 同目录、同姿态：`fetch` 相对路径，缺文件 = 没有模板层）。 */
 const PROMPT_FILE_NAME = "prompts.json";
 
-/** 用户覆盖层（游戏内「改这段文案」写入；键级叠加在文件层上）。 */
+/** 服务端覆盖层的读写口（`state/prompts-overlay.json`；与 `/api/hero-crops` 同一形状）。 */
+const PROMPT_SERVER_PATH = "/api/prompts";
+
+/** 用户**本地**覆盖层（游戏内「改这段文案」写入；键级叠加在文件层 ⊕ 服务端层上）。 */
 const PROMPT_OVERLAY_KEY = "sgs.prompts";
 
 /** 占位符**白名单**（spec §2 Q18）：只有这七个。写错 = 整条模板作废。 */
@@ -58,8 +66,9 @@ const PROMPT_SLOT_WHITELIST = Object.freeze(["card", "seat", "name", "n", "suit"
 /** `{槽名}` 的匹配式。一次定义、校验与填充共用（两处各写一份就会漂）。 */
 const PROMPT_SLOT_PATTERN = /\{([^{}]*)\}/g;
 
-/** 文件层（`prompts.json` 原样）与覆盖层（localStorage）分开存：合并只在读取时做。 */
+/** 三层分开存、合并只在读取时做：文件层（`prompts.json`）/ **服务端覆盖层** / 本地覆盖层。 */
 const promptFileTemplates = {};
+let promptServerTemplates = {};
 let promptOverlayTemplates = {};
 let promptFileLoaded = false;
 
@@ -163,10 +172,13 @@ function promptMergeTemplates(base, over) {
   return merged;
 }
 
-/** 一个键**生效中**的模板（文件 ⊕ 覆盖）；`null` = 两层都没有这一条。 */
+/** 一个键**生效中**的模板（文件 ⊕ **服务端覆盖** ⊕ 本地覆盖）；`null` = 三层都没有。 */
 function promptTemplateFor(key) {
   if (!key) return null;
-  return promptMergeTemplates(promptFileTemplates[key], promptOverlayTemplates[key]);
+  return promptMergeTemplates(
+    promptMergeTemplates(promptFileTemplates[key], promptServerTemplates[key]),
+    promptOverlayTemplates[key],
+  );
 }
 
 /* ------------------------------------------------------------ 载入 / 覆盖层 */
@@ -196,9 +208,38 @@ function promptReloadOverlay() {
   return promptOverlayTemplates;
 }
 
-/** 载入 `prompts.json`（页面启动即读）。取不到 = 只有覆盖层；两层都空 = 走第二层。
+/** 抓一份 JSON 文本：取不到 / 非 2xx ⇒ `{text: "", failed: true}`（不抛、不挡页面）。 */
+function promptFetchText(path) {
+  if (typeof fetch !== "function") return Promise.resolve({ text: "", failed: true });
+  let requested;
+  try {
+    requested = fetch(path, { cache: "no-store" });
+  } catch (error) {
+    return Promise.resolve({ text: "", failed: true });
+  }
+  return Promise.resolve(requested)
+    .then((response) => {
+      if (!response || !response.ok) return { text: "", failed: true };
+      return Promise.resolve(response.text()).then((text) => ({ text, failed: false }));
+    })
+    .catch(() => ({ text: "", failed: true }));
+}
+
+/** 服务端覆盖层（`GET /api/prompts` 的裸表）。取不到 = 空层：文件层 ⊕ 本地覆盖照旧生效。 */
+function promptApplyServer(result) {
+  const unavailable = !result || result.failed || promptLooksLikeHtml(result.text);
+  promptServerTemplates = unavailable ? {} : promptParseTemplates(result.text);
+  if (unavailable) {
+    promptRememberNote("服务端文案覆盖层取不到（文案按文件层 ⊕ 本地覆盖）");
+  }
+  return promptServerTemplates;
+}
+
+/** 载入 `prompts.json` + 服务端覆盖层（页面启动即读）。
  *
  * 与 `anim.js:animLoadConfig` 同姿态：不抛错、缺文件不挡页面，只留可读的问题清单。
+ * 合并顺序 = 文件层 ⊕ 服务端覆盖层 ⊕ 本地覆盖（`promptTemplateFor` 唯一读口）；
+ * `promptReady` 等**两层都**读完之后才 resolve，故首屏渲染读得到服务端存下的文案。
  */
 function promptLoadTemplates() {
   promptReloadOverlay();
@@ -209,23 +250,23 @@ function promptLoadTemplates() {
     Object.assign(promptFileTemplates, parsed);
     promptFileLoaded = !unavailable && Object.keys(parsed).length > 0;
     if (unavailable) promptRememberNote("prompts.json 取不到，文案走服务端 wording");
-    if (typeof promptSyncEditor === "function") promptSyncEditor();
     return promptFileTemplates;
   };
-  if (typeof fetch !== "function") return Promise.resolve(apply("", true));
-  let requested;
-  try {
-    requested = fetch(PROMPT_FILE_NAME, { cache: "no-store" });
-  } catch (error) {
-    return Promise.resolve(apply("", true));
-  }
-  return Promise.resolve(requested)
-    .then((response) => {
-      if (!response || !response.ok) return { text: "", failed: true };
-      return Promise.resolve(response.text()).then((text) => ({ text, failed: false }));
+  return promptFetchText(PROMPT_FILE_NAME)
+    .then((fileResult) => {
+      apply(fileResult.text, fileResult.failed);
+      return promptFetchText(PROMPT_SERVER_PATH).then((serverResult) => {
+        promptApplyServer(serverResult);
+        if (typeof promptSyncEditor === "function") promptSyncEditor();
+        return promptFileTemplates;
+      });
     })
-    .then((result) => apply(result.text, result.failed))
-    .catch(() => apply("", true));
+    .catch(() => {
+      apply("", true);
+      promptServerTemplates = {};
+      if (typeof promptSyncEditor === "function") promptSyncEditor();
+      return promptFileTemplates;
+    });
 }
 
 /* ------------------------------------------------------------ 占位符与槽位 */
@@ -580,18 +621,82 @@ function promptClearOverlay() {
   return true;
 }
 
-/** 「导出 JSON」的内容：当前覆盖层（贴回 `tools/sgs_web/static/prompts.json`，或留作个人覆盖）。 */
+/** 本地覆盖层的 JSON（贴回仓里，或留作个人本地覆盖；「保存文案」失败时的次选出口）。 */
 function promptExportOverlay() {
   return JSON.stringify(promptOverlayTemplates, null, 2);
 }
 
-/** 「导出」按钮的点击口：把 JSON 交给用户复制（浏览器没有剪贴板权限时的最小面）。 */
-function promptExportCurrent() {
-  const text = promptExportOverlay();
-  if (typeof window.prompt === "function") {
-    window.prompt("复制这段 JSON，贴回 tools/sgs_web/static/prompts.json", text);
+/** 服务端层 ⊕ 本地层合并后的**整表**（POST 的报文）。
+ *
+ * 服务端是**整表替换**：只发本地层会把之前存下的其它键冲掉，故先把两层并起来再发
+ * （与 `promptTemplateFor` 同一份键级合并，一处语义两处用）。
+ */
+function promptMergedOverlay() {
+  const keys = new Set([
+    ...Object.keys(promptServerTemplates),
+    ...Object.keys(promptOverlayTemplates),
+  ]);
+  const out = {};
+  for (const key of keys) {
+    const merged = promptMergeTemplates(
+      promptServerTemplates[key],
+      promptOverlayTemplates[key],
+    );
+    if (merged) out[key] = merged;
   }
-  return text;
+  return out;
+}
+
+/** 「保存文案」的点击口：**一键存到服务端**（`POST /api/prompts`，换端口 / 重启不丢）。
+ *
+ * 成功 ⇒ 服务端层换成落盘后的那一份并重画（页面此刻显示的就是"以后每次启动都会读到"的
+ * 文案）；失败 ⇒ 记一条问题、退回**复制 JSON**（浏览器没有剪贴板权限时的最小面）。
+ * 返回服务端认下的表（失败 `null`）。
+ */
+function promptExportCurrent() {
+  const payload = promptMergedOverlay();
+  const fallback = () => {
+    if (typeof window.prompt !== "function") return;
+    window.prompt(
+      "保存失败：复制这段 JSON 贴进 state/prompts-overlay.json",
+      JSON.stringify(payload, null, 2),
+    );
+  };
+  if (typeof fetch !== "function") {
+    promptRememberNote("文案没存上：这个环境没有 fetch");
+    fallback();
+    return Promise.resolve(null);
+  }
+  let requested;
+  try {
+    requested = fetch(PROMPT_SERVER_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    promptRememberNote("文案没存上：保存请求发不出去");
+    fallback();
+    return Promise.resolve(null);
+  }
+  return Promise.resolve(requested)
+    .then((response) => {
+      if (!response || !response.ok) {
+        promptRememberNote("文案没存上：服务端拒绝了这次保存");
+        fallback();
+        return null;
+      }
+      return Promise.resolve(response.json()).then((saved) => {
+        promptServerTemplates = promptParseTemplates(JSON.stringify(saved || {}));
+        promptRepaint();
+        return saved;
+      });
+    })
+    .catch(() => {
+      promptRememberNote("文案没存上：保存请求失败");
+      fallback();
+      return null;
+    });
 }
 
 /** 「改这段文案」：只改**当前步骤的 ask**（用户口径：只改当前询问 / 当前步骤）。 */
@@ -635,16 +740,14 @@ function promptWireEditor() {
   exportButton.id = "btn-prompt-export";
   exportButton.type = "button";
   exportButton.className = "ghost";
-  exportButton.textContent = "导出文案 JSON";
-  exportButton.title = "把 localStorage 里的覆盖层导出来（贴回仓里或留作个人覆盖）";
+  exportButton.textContent = "保存文案";
+  exportButton.title = "一键保存到服务端（state/prompts-overlay.json；换端口 / 重启不丢）";
   exportButton.hidden = true;
-  exportButton.addEventListener("click", () => {
-    promptExportCurrent();
-  });
+  exportButton.addEventListener("click", () => promptExportCurrent());
   row.appendChild(exportButton);
 }
 
-/** 每次 `renderPending`（及 reset）后调：按"有没有可改的一格 / 有没有覆盖层"显隐按钮。 */
+/** 每次 `renderPending`（及 reset）后调：按"有没有可改的一格 / 有没有可存的文案"显隐按钮。 */
 function promptSyncEditor() {
   const edit = $("btn-prompt-edit");
   if (edit) {
@@ -653,10 +756,13 @@ function promptSyncEditor() {
     edit.disabled = target === null;
   }
   const exportButton = $("btn-prompt-export");
-  if (exportButton) exportButton.hidden = Object.keys(promptOverlayTemplates).length === 0;
+  if (exportButton) {
+    // 服务端层也可能有东西要存（保存后重开页面 ⇒ 按钮仍显示，可再改再存）。
+    exportButton.hidden = Object.keys(promptMergedOverlay()).length === 0;
+  }
 }
 
-/* 页面启动即挂编辑器按钮并读模板表；`promptReady` 是"文件层读完了"的公开口
- * （烟测 / 探针等它再断言）。与 `anim.js:animReady` 同姿态：失败不挡页面。 */
+/* 页面启动即挂编辑器按钮并读模板表；`promptReady` 是"文件层 ⊕ 服务端覆盖层都读完了"的
+ * 公开口（烟测 / 探针等它再断言）。与 `anim.js:animReady` 同姿态：失败不挡页面。 */
 promptWireEditor();
 const promptReady = promptLoadTemplates();

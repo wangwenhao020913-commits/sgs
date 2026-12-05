@@ -26,6 +26,7 @@ from sgs.state import (
     ActivateSkill,
     EndPhase,
     HeroCardZone,
+    MoveReason,
     Pass,
     QueryKind,
     SelectCards,
@@ -69,8 +70,10 @@ SEAT_CALLERS = (
     # feng-guanyu 票 01：锋·关羽【义云】的"令一名 / 另一名角色"与【心汉】的"对不同角色"，
     # 都是"一次问一个座位"的单选（lo=hi=1）——仍走同一个 helper，不另拼座位询问。
     "skills/hero_guanyu.py",
+    # bug-batch 票 13：神姜维【天涛】的"依次选该区有牌的其他角色"改成一次点齐（保点击序）。
+    "skills/hero_yan.py",
 )
-"""``ask_seats`` 的**全部**出现处（定义 + 六个调用点）。多一处 / 少一处都要改这张表。"""
+"""``ask_seats`` 的**全部**出现处（定义 + 各调用点）。多一处 / 少一处都要改这张表。"""
 
 
 def _source(relative: str) -> str:
@@ -363,8 +366,8 @@ def test_the_ai_fills_the_whole_seat_set_in_one_answer() -> None:
 CHULI_SKILL = "hero.jie_huatuo.chuli"
 
 
-def _chuli_pending_query():
-    """真引擎停在【除疠】的座位多选上：1 / 2 同属魏、3 属蜀。"""
+def _chuli_pending():
+    """真引擎 + 停在【除疠】座位多选上的那次询问：1 / 2 同属魏、3 属蜀。"""
     from sgs.data import Kingdom
 
     hand = tuple(cards_of_type(PACK, "slash")[:4])
@@ -395,7 +398,12 @@ def _chuli_pending_query():
     )
     query = engine.pending
     assert query is not None and query.kind == QueryKind.SELECT_OPTIONS
-    return query
+    return engine, query
+
+
+def _chuli_pending_query():
+    """真引擎停在【除疠】的座位多选上：1 / 2 同属魏、3 属蜀。"""
+    return _chuli_pending()[1]
 
 
 def test_the_ai_never_offers_two_same_kingdom_seats_for_a_contracting_pool() -> None:
@@ -425,3 +433,65 @@ def test_the_ai_never_offers_two_same_kingdom_seats_for_a_contracting_pool() -> 
         f"AI 同时选了同一势力的两名：{assembled.choices}（服务端的 pool(chosen) 会拒）"
     )
     assert assembled.choices, "除疠至少选一名（min_selected = 1）"
+
+
+def test_the_chuli_answer_keeps_the_click_order() -> None:
+    """票 13：【除疠】逆序提交 ⇒ 答案 ``(3, 1)`` 原样进效果，逐座问成本牌 / 弃牌都按 3 → 1。
+
+    询问带 ``ordered=True``（引擎字段 + 投影下发），界面按点击序交 ``choices``、引擎不按
+    ``options`` 原序规范化——``answers["seat"]`` 因此是 ``(3, 1)``。可观测面：接受的动作记录
+    里的 ``choices``（提交序原样落盘）与效果里逐座的询问 / 搬牌次序（``seats = (owner,
+    *answers["seat"])``）。
+    """
+    engine, query = _chuli_pending()
+    assert query.ordered is True, "除疠的答案次序即弃牌 / 摸牌的结算序"
+    assert (query.min_selected, query.max_selected) == (1, 5), (
+        "下限 1；上限 = 势力闭集大小（结构上界，不是本次池的大小）"
+    )
+    engine.submit(SelectOptions(choices=("seat:3", "seat:1"), answers_seq=query.seq))
+
+    def pick_first_card(current):
+        if current.kind == QueryKind.SELECT_CARDS:
+            return current.legal_actions[0]
+        return None
+
+    run_until(
+        engine,
+        [_Scripted(pick_first_card), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: len(
+            [
+                record
+                for record in e.records
+                if record.kind == "delta"
+                and record.delta_type == "card_move"
+                and record.reason is MoveReason.DISCARD
+            ]
+        )
+        >= 3,
+    )
+
+    accepted = [
+        record
+        for record in engine.records
+        if record.kind == "action"
+        and getattr(record.action, "kind", None) == "SelectOptions"
+    ]
+    assert accepted and accepted[-1].action.choices == ("seat:3", "seat:1"), (
+        "提交序原样落记录（引擎不按 options 原序规范化）"
+    )
+    asks = [
+        record.query.slots[0].ref.seat
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SELECT_CARDS
+        and record.query.slots
+    ]
+    assert asks == [0, 3, 1], f"逐座问成本牌的次序 = 答案序：座位 0 → 3 → 1；实得 {asks}"
+    moved = [
+        record.from_zone.seat
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+    ]
+    assert moved == [0, 3, 1], f"弃牌的次序 = 答案序；实得 {moved}"

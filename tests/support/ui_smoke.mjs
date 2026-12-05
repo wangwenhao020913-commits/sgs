@@ -690,6 +690,18 @@ globalThis.fetch = async (path, options) => {
       // 断言"只调了一个端点"必须分得清方法，故 `options.method` 也记下来（缺省 = GET）。
       method: (options && options.method) || "GET",
     });
+    if (path === "/api/prompts") {
+      /* bug-batch 票 14：文案覆盖层的**服务端层**。烟测不碰用户的真存档 `state/`：
+       * GET 默认回空表（= 只有文件层，既有模板断言不受影响），POST 把报文原样回显
+       * （前端据此把"服务端已认下"的那份换成它）。 */
+      if ((options && options.method) === "POST") {
+        const saved = options.body ? JSON.parse(options.body) : {};
+        const text = JSON.stringify(saved);
+        return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+      }
+      const text = "{}";
+      return { ok: true, status: 200, text: async () => text, json: async () => ({}) };
+    }
     if (failNextGets > 0 && !(options && options.method) && path.startsWith("/api/sessions/")) {
       failNextGets -= 1;
       throw new Error("注入的取增量失败");
@@ -20681,6 +20693,29 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && !hasClass(heroBlockOf(2), "hp-flash-down"),
     `class="${heroBlockOf(2) ? heroBlockOf(2).className : ""}"`);
 
+  // 借刀的附带指定（票 12）：`designations` 非空 ⇒ 再从持刀者画一条虚线到 Bn。
+  // 两条线各是一个 `<g>`；区分靠 `data-line-kind`（target 实线 / designation 虚线）。
+  const lineSignature = (node) => `${attr(node, "data-line-from")}->`
+    + `${attr(node, "data-line-to")}:${attr(node, "data-line-kind")}`;
+  const lineSignatures = () => lineNodes().map((node) => lineSignature(node));
+
+  loadEffects([{ ...designate(1, 0, [1]), designations: [2] }]);
+  step();
+  check("U3-03l 借刀：X→A 的实线 + A→B 的虚线，两条独立 <g>",
+    lineSignatures().join(",") === "0->1:target,1->2:designation",
+    `lines=${JSON.stringify(lineSignatures())}`);
+
+  // 嵌套的第二次使用（持刀者被逼出的【杀】）：它自己那条是实线，与 A→B 的虚线并存——
+  // 同一对座位 (1→2) 两条线**不合并**，也不去重。
+  loadEffects([
+    { ...designate(1, 0, [1]), designations: [2] },
+    designate(2, 1, [2]),
+  ]);
+  step(2);
+  check("U3-03m 嵌套【杀】的 1→2 实线与借刀的 1→2 虚线并存，不合并",
+    lineSignatures().join(",") === "0->1:target,1->2:designation,1->2:target",
+    `lines=${JSON.stringify(lineSignatures())}`);
+
   ui.state.effectCards = [];
   ui.state.revealedCards = [];
   ui.state.animScale = 1;
@@ -26080,6 +26115,37 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `answers=${seatPassAnswers.length} action=${JSON.stringify(seatPassAnswers[0] && seatPassAnswers[0].body.action)}`);
   ui.state.view = seatView;
   ui.resetSelection();
+
+  /* ===== 票 13：`ordered` 通道——答案的次序 = 点击序 ================================
+   *
+   * 服务端说"次序即语义"（【天涛】/【除疠】）时下发 `ordered: true`：本地选中集合按
+   * **点击序**输出 `seat:N`（上面座位多选-4 那档缺省仍按 `options` 原序）。
+   * 用户 R14 推翻 2026-11-09「不保留点击序」的旧裁定。
+   */
+  const orderedSeq = seatSeq + 1;
+  const orderedPending = {
+    ...seatPending,
+    seq: orderedSeq,
+    ordered: true,
+    structural: true,
+    // 不枚举档（生产形状 = `ask_seats`）：候选只有一条骨架，集合由界面拼出。
+    legal_actions: [{ kind: "SelectOptions", choices: ["seat:0"], answers_seq: orderedSeq }],
+  };
+  const orderedView = seatViewWith(orderedPending);
+  ui.state.view = orderedView;
+  ui.resetSelection();
+  ui.renderTable();
+  ui.renderPending(orderedView);
+  await clickAndWait(seatCardOf(3));
+  await clickAndWait(seatCardOf(0));
+  check("座位多选-14 `ordered: true` ⇒ 提交按**点击序**（先点 3 再点 0 得 [seat:3, seat:0]）",
+    JSON.stringify(ui.buildAction()) === JSON.stringify({
+      kind: "SelectOptions", choices: ["seat:3", "seat:0"], answers_seq: orderedSeq,
+    }),
+    `built=${JSON.stringify(ui.buildAction())}`);
+  ui.state.view = seatView;
+  ui.resetSelection();
+  ui.renderTable();
 
   /* ===== 秉壹（yijiang-2014 票 09 / W5b）的**合成载荷** ==========================
    *
@@ -31736,18 +31802,24 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   check("票 07-T6 改完立刻重画：提示行跟上覆盖层的文案（文件层的 done 仍在）",
     $("t-target-hint").textContent.includes("弃置一张【桃♥7】，选择一名男性角色对【3号位陆逊】使用决斗（改）"),
     `hint="${$("t-target-hint").textContent}"`);
-  let exportedText = null;
-  windowShim.prompt = (message, initial) => { exportedText = initial; return null; };
-  check("票 07-T7「导出文案 JSON」随覆盖层出现",
+  check("票 07-T7「保存文案」随覆盖层出现",
     $("btn-prompt-export").hidden === false, `hidden=${$("btn-prompt-export").hidden}`);
   const exportButton = $("btn-prompt-export");
-  (exportButton.listeners.click || []).forEach((fn) => fn({ target: exportButton }));
-  check("票 07-T8 导出的是当前覆盖层（能贴回仓里的 JSON）",
-    typeof exportedText === "string" && exportedText.includes("选择一名男性角色对【{seat}】使用决斗（改）"),
-    `exported=${String(exportedText).slice(0, 120)}`);
+  const beforePromptSave = calls.length;
+  await clickAndWait(exportButton);
+  const promptPosts = calls.slice(beforePromptSave)
+    .filter((call) => call.path === "/api/prompts" && call.method === "POST");
+  check("票 07-T8 点「保存文案」= 一条 `POST /api/prompts`，报文是服务端层 ⊕ 本地层的合并结果"
+    + "（bug-batch 票 14）",
+    promptPosts.length === 1
+      && promptPosts[0].body["hero.jie_diaochan.lijian"].steps.user.ask
+        === "选择一名男性角色对【{seat}】使用决斗（改）",
+    `posts=${promptPosts.length} body=${JSON.stringify(promptPosts[0] && promptPosts[0].body)}`);
+  // 保存后：本地层清掉，**服务端层还在**——这正是"换端口 / 重开页面文案还在"的口径。
   ui.promptClearOverlay();
-  check("票 07-T9 清掉覆盖层 ⇒ 回到文件层（同一个光标位置逐字回到用户那第三句）",
-    composedNow() === sentence3 && !storage.has("sgs.prompts"),
+  check("票 07-T9 清掉本地覆盖层 ⇒ 已保存到服务端的那句仍在（重开页面读的是服务端层）",
+    composedNow() === "弃置一张【桃♥7】，选择1名男性角色对【3号位陆逊】使用决斗（改）"
+      && !storage.has("sgs.prompts"),
     `composed=${JSON.stringify(composedNow())} stored=${storage.has("sgs.prompts")}`);
   delete windowShim.prompt;
 

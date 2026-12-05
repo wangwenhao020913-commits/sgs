@@ -22,6 +22,8 @@
 ``POST``         ``/api/hero-presets``               保存某个槽位并置为活动（覆盖该槽位）
 ``GET``          ``/api/hero-crops``                 立绘特写表（键 = 显示名称 → zoom/x/y）
 ``PUT``          ``/api/hero-crops``                 整表覆盖保存立绘特写（换端口 / 重启不丢）
+``GET``          ``/api/prompts``                    游戏内文案覆盖层（键 = 模板键 → ask/steps）
+``POST``         ``/api/prompts``                    整表覆盖保存文案覆盖层（换端口 / 重启不丢）
 ``GET``          ``/api/decks``                      开局页牌堆档位列表（内容包 decks 的键 + 文案）
 ``GET``          ``/api/runs``                       录像列表
 ``GET``          ``/api/runs/<name>``                某局录像（meta + 记录流）
@@ -123,6 +125,7 @@ from sgs_web.projection import (  # noqa: E402
     damage_events_after,
     decorate_records_card_tags,
     decorate_records_captions,
+    decorate_records_designations,
     issued_manifest,
     live_tag_deltas_after,
     life_loss_events_after,
@@ -163,10 +166,12 @@ __all__ = [
     "hero_catalog",
     "load_hero_crops",
     "load_hero_presets",
+    "load_prompts_overlay",
     "make_server",
     "main",
     "save_hero_crops",
     "save_hero_presets",
+    "save_prompts_overlay",
 ]
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
@@ -201,6 +206,139 @@ DEFAULT_HERO_CROPS_PATH: Final = DEFAULT_STATE_DIR / HERO_CROPS_FILENAME
 
 HERO_CROPS_MAX_ENTRIES: Final = 4096
 """一张表的条目上限：防一份失控的文件（每个条目只有三个数，正常玩家人数远到不了）。"""
+
+PROMPTS_OVERLAY_FILENAME: Final = "prompts-overlay.json"
+DEFAULT_PROMPTS_OVERLAY_PATH: Final = DEFAULT_STATE_DIR / PROMPTS_OVERLAY_FILENAME
+"""游戏内文案覆盖层的**服务端**落点（bug-batch 票 14 / 用户 R15）。
+
+与 ``hero-crops.json`` 同目录（``state/``，gitignored）、同一条理由：浏览器
+``localStorage`` 按 ``scheme://host:port`` 分区，验收窗口每次都换端口 ⇒ 改过的文案
+"换个窗口就没了"（用户报障的原话）。合并顺序 = 文件层 ``static/prompts.json``
+⊕ **本文件** ⊕ ``localStorage['sgs.prompts']``（本地只留临时覆盖）。
+
+形状与 ``static/prompts.json`` 同族：``{键: {ask?: str, steps?: {步骤: {ask?: str,
+done?: str}}}}``。键族语义（``<skill_id>`` / ``window:<cause>``）只归前端解析，服务端
+原样存取、不解释。
+"""
+
+PROMPTS_OVERLAY_MAX_ENTRIES: Final = 4096
+"""覆盖层的条目上限（与立绘特写同一条防失控口径；一条文案最多几百字节）。"""
+
+
+def _clean_prompt_entry(key: str, raw: object) -> dict[str, object] | None:
+    """一条文案覆盖的规范化形态；形状不符 ⇒ ``None``（读路径丢这一条，写路径报错）。
+
+    与前端 ``prompts.js:promptParseEntry`` 同一份键族：只认 ``ask``（主提示行）与
+    ``steps.<步骤>.{ask, done}``；别的键一律不认（写路径据此 400，不让垃圾悄悄落盘）。
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    entry: dict[str, object] = {}
+    for name in raw:
+        if name not in ("ask", "steps"):
+            return None
+    if "ask" in raw:
+        if not isinstance(raw["ask"], str):
+            return None
+        entry["ask"] = raw["ask"]
+    if "steps" in raw:
+        steps_raw = raw["steps"]
+        if not isinstance(steps_raw, Mapping):
+            return None
+        steps: dict[str, dict[str, str]] = {}
+        for step, template in steps_raw.items():
+            if not isinstance(step, str) or not step or not isinstance(template, Mapping):
+                return None
+            clean: dict[str, str] = {}
+            for field in template:
+                if field not in ("ask", "done"):
+                    return None
+            for field in ("ask", "done"):
+                if field in template:
+                    if not isinstance(template[field], str):
+                        return None
+                    clean[field] = template[field]
+            if clean:
+                steps[step] = clean
+        if steps:
+            entry["steps"] = steps
+    return entry or None
+
+
+def _copy_prompt_entry(entry: Mapping[str, object]) -> dict[str, object]:
+    """一条文案覆盖的**深副本**（调用方改返回值回不到注册表缓存里）。"""
+    out: dict[str, object] = {}
+    if "ask" in entry:
+        out["ask"] = entry["ask"]
+    steps = entry.get("steps")
+    if isinstance(steps, Mapping):
+        out["steps"] = {
+            step: dict(template)
+            for step, template in steps.items()
+            if isinstance(template, Mapping)
+        }
+    return out
+
+
+def load_prompts_overlay(
+    path: Path = DEFAULT_PROMPTS_OVERLAY_PATH,
+) -> dict[str, dict[str, object]]:
+    """读服务端文案覆盖层；缺文件 / 坏 JSON / 形状不符 ⇒ **空表**（fail-open）。
+
+    坏一条只丢那一条（用户调好的其它文案不该跟着一份写坏的文件一起回默认）。
+    """
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    table: dict[str, dict[str, object]] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            continue
+        entry = _clean_prompt_entry(key, value)
+        if entry is not None:
+            table[key] = entry
+    return table
+
+
+def save_prompts_overlay(
+    overlay: object,
+    path: Path = DEFAULT_PROMPTS_OVERLAY_PATH,
+) -> dict[str, dict[str, object]]:
+    """整表覆盖式保存（前端「一键保存」的写入口），返回落盘后的表。
+
+    坏报文 ⇒ ``ValueError``（HTTP 层 400）且**一个字节都不写**；写盘先 ``.tmp`` 再
+    ``os.replace``（与立绘特写 / 将池 / 录像同一条纪律：进程被杀不留半份）。
+
+    整表替换是**刻意**的：前端 POST 的是"服务端层 ⊕ 本地临时层"合并后的结果，故一次
+    保存不会把之前存下的其它键冲掉（``prompts.js:promptMergedOverlay``）。
+    """
+    if not isinstance(overlay, Mapping):
+        raise ValueError(f"文案覆盖层必须是 {{键: {{ask, steps}}}}: {overlay!r}")
+    if len(overlay) > PROMPTS_OVERLAY_MAX_ENTRIES:
+        raise ValueError(
+            f"文案覆盖层最多 {PROMPTS_OVERLAY_MAX_ENTRIES} 条：{len(overlay)}"
+        )
+    table: dict[str, dict[str, object]] = {}
+    for key, value in overlay.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"文案覆盖层的键必须是非空字符串：{key!r}")
+        entry = _clean_prompt_entry(key, value)
+        if entry is None:
+            raise ValueError(
+                f"文案覆盖层「{key}」必须是 {{ask?: 字符串, steps?: {{步骤: {{ask?, done?}}}}"
+                f"}}：{value!r}"
+            )
+        table[key] = entry
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(table, ensure_ascii=False, sort_keys=True, indent=2)
+    tmp = target.with_name(f"{target.name}.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, target)
+    return table
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -607,10 +745,16 @@ class GameRegistry:
         self.presets_path = self.runs_dir / HERO_PRESETS_FILENAME
         self.state_dir = Path(state_dir) if state_dir is not None else DEFAULT_STATE_DIR
         self.crops_path = self.state_dir / HERO_CROPS_FILENAME
+        self.prompts_path = self.state_dir / PROMPTS_OVERLAY_FILENAME
         # 立绘特写：**加载期读回、进程内缓存**（用户 2026-12-04 第 3 条）。写路径走
         # `save_hero_crops`（整表原子替换），读路径只读这份缓存——牌桌每次重绘都要读它。
         self._hero_crops: dict[str, dict[str, float]] = load_hero_crops(self.crops_path)
         self._hero_crops_lock = threading.Lock()
+        # 文案覆盖层（bug-batch 票 14）：与特写同姿态——加载期读回、写路径整表原子替换。
+        self._prompts_overlay: dict[str, dict[str, object]] = load_prompts_overlay(
+            self.prompts_path
+        )
+        self._prompts_lock = threading.Lock()
         self._counter = 0
         self._finished_order: list[str] = []
         # 会话请求锁（settle-opening-race 票 01）：**一次会话请求 = 一个原子步骤**。
@@ -678,6 +822,23 @@ class GameRegistry:
         with self._hero_crops_lock:
             self._hero_crops = save_hero_crops(body, self.crops_path)
             return {name: dict(value) for name, value in self._hero_crops.items()}
+
+    # -- 文案覆盖层（bug-batch 票 14 / R15） ---------------------------------
+
+    def prompts_overlay(self) -> dict[str, dict[str, object]]:
+        """当前服务端覆盖层（**副本**；键族与 ``static/prompts.json`` 同形）。"""
+        with self._prompts_lock:
+            return {
+                key: _copy_prompt_entry(entry) for key, entry in self._prompts_overlay.items()
+            }
+
+    def save_prompts_overlay(self, body: object) -> dict[str, dict[str, object]]:
+        """整表覆盖保存；**校验只在模块函数**（唯一写入口）里做，成功后刷新缓存。"""
+        with self._prompts_lock:
+            self._prompts_overlay = save_prompts_overlay(body, self.prompts_path)
+            return {
+                key: _copy_prompt_entry(entry) for key, entry in self._prompts_overlay.items()
+            }
 
     # -- 建局 ---------------------------------------------------------------
 
@@ -836,6 +997,9 @@ class GameRegistry:
         **例外 = 票 12 的交换窗口**（`window_has_processing_legs`）：回手腿要读"牌在处理区
         期间是否公开"，而这个答案可能来自上一批，故只在含交换两条腿的窗口里多扫一次全量
         记录（普通窗口 / 五谷的取牌窗口之外一次都不多扫）。
+        **另一个例外 = 票 12 的借刀附带指定**（`decorate_records_designations`）：它要读
+        上一条 accepted ``UseCard``（可能在批外），故每次 view 再扫一遍全量——只读
+        ``kind`` / ``accepted`` / ``designations`` 三个属性，**不做任何序列化**（约 1 ms）。
         叙事走会话自己的增量缓存。此前这里对记录流扫了 7 趟，其中四条通道把整条流
         `model_dump + json.dumps + json.loads` 一遍（N=6612 时 2.38 s / 单次 view 2.7 s）。
         """
@@ -910,6 +1074,11 @@ class GameRegistry:
             state=session.engine.state,
             heroes=load_hero_tables(session.pack.pack_id),
         )
+        # 票 12：借刀的 A→B 线。附带指定只活在动作记录（非本人应答被裁掉）与帧私有里，
+        # 时机记录自己的 `targets` 只有 A；故扫描**未裁剪**的引擎记录，把最近一条 accepted
+        # `UseCard` 的 `designations` 贴到紧随其后的 `USE_DESIGNATE_TARGET` 网页载荷上。
+        # 与题名同姿态：引擎记录流零改动（用户裁定 R13），金录像因此一个字节不变。
+        decorate_records_designations(records, batch.records)
         payload: dict[str, Any] = {
             "session_id": session.session_id,
             "seed": session.seed,
@@ -1385,6 +1554,11 @@ class _Handler(BaseHTTPRequestHandler):
                 # 换端口 / 重启不丢。响应就是**裸表**（键 = 显示名称），前端直接合并。
                 self._send_json(200, self.registry.hero_crops())
                 return
+            if parsed.path == "/api/prompts":
+                # bug-batch 票 14 / R15：游戏内文案覆盖层落服务端（`state/prompts-overlay.json`），
+                # 换端口 / 重启不丢。与 `/api/hero-crops` 同一形状：响应就是**裸表**。
+                self._send_json(200, self.registry.prompts_overlay())
+                return
             if parsed.path == "/api/decks":
                 self._send_json(200, {"decks": deck_catalog()})
                 return
@@ -1464,6 +1638,11 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/hero-presets":
                 self._send_json(200, {"presets": self.registry.save_hero_presets(body)})
+                return
+            if parsed.path == "/api/prompts":
+                # bug-batch 票 14 / R15：「一键保存」的写入口。整表覆盖；坏报文 ⇒ 400 且
+                # 一个字节都不写，成功则回**落盘后**的表（前端拿它当"服务端已认下的那份"）。
+                self._send_json(200, self.registry.save_prompts_overlay(body))
                 return
             if parsed.path == "/api/script-roster":
                 self._script(lambda: self.registry.script.roster(body))

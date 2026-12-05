@@ -381,7 +381,9 @@ function cardFaceNode(card, opts = {}) {
   const presentation = CARD_KIND_PRESENTATION[kind];
   const corner = presentation ? presentation.corner : "";
   if (corner) {
-    // 「虚 / 转」角标在画窗左下角（压在底行上方）：右上角让给类别朱印。
+    // 「虚 / 转」角标在画窗左下角、底行上方：字号 = **单字牌名档**（bug-batch 票 16，
+    // `style.css:--card-corner-fs` 直接引用 `--card-name-fs`）。右上角不再有类别朱印
+    // （2026-12-04 已按用户口径删掉），但角标位置不变。
     const badge = document.createElement("span");
     badge.className = "corner";
     badge.textContent = corner;
