@@ -603,9 +603,9 @@ def test_session_playback_hook_measures_source_before_render_and_launches_after(
     match = _STEP_PLAYBACK_RE.search(text)
     assert match is not None, "session.js 里找不到 stepPlayback(immediate) 的函数体"
     body = match.group("body")
-    plan = body.find("animPlanFlight(record")
+    plan = body.find("animPlanFlight(")
     launch = body.find("animLaunchFlight(")
-    assert plan >= 0, "stepPlayback 里没有显式调用 animPlanFlight(record, …)"
+    assert plan >= 0, "stepPlayback 里没有显式调用 animPlanFlight(...)"
     assert launch >= 0, "stepPlayback 里没有显式调用 animLaunchFlight(...)"
     # 锚点只认 `applyEffectDelta(record, state.effectCards` 这一段前缀：入口现在带第 4 个
     # 实参（同一条记录共用一次 `stageNow()`，见 U3-01t 的抖动修复），尾部括号不再是契约。
@@ -864,6 +864,7 @@ const report = await vm.runInContext(
        timingThunder: {
          1: damageFxTiming("THUNDER", 1),
          3: damageFxTiming("THUNDER", 3),
+         4: damageFxTiming("THUNDER", 4),
        },
        timingFire: {
          1: damageFxTiming("FIRE", 1),
@@ -1350,8 +1351,8 @@ def test_playback_schedules_the_next_step_from_delay_of_the_record() -> None:
         line.strip() for line in body.splitlines()
         if "schedulePlaybackStep(" in line and not line.strip().startswith("//")
     ]
-    assert schedule == ["if (!immediate) schedulePlaybackStep(delayOf(record));"], (
-        "stepPlayback 的排程只剩 schedulePlaybackStep(delayOf(record)) 一个出口、"
+    assert schedule == ["if (!immediate) schedulePlaybackStep(delayOf(virtualUse || record));"], (
+        "stepPlayback 的排程只剩 schedulePlaybackStep(delayOf(record)) 一个出口（票 09：纯虚拟牌按合成记录等）、"
         f"且只在非 immediate 侧（`immediate === true` 永远不暂停）：{schedule}"
     )
     # `immediate` 路径不许被暂停拖住：flushPlayback 的连跑 / 烟测的 step() 都走这条。
@@ -1543,7 +1544,7 @@ def test_session_playback_plans_the_phase_float_next_to_the_flight_hook() -> Non
         f"stepPlayback 里的阶段飘字入口应只有一处：{body.count('animPlanPhase(')}"
     )
     lines = [line.strip() for line in body.splitlines()]
-    flight_at = [index for index, line in enumerate(lines) if "animPlanFlight(record" in line]
+    flight_at = [index for index, line in enumerate(lines) if "animPlanFlight(" in line]
     phase_at = [index for index, line in enumerate(lines) if "animPlanPhase(record)" in line]
     assert len(flight_at) == 1 and len(phase_at) == 1, (
         f"两个动效入口各应有一处：flight={flight_at} phase={phase_at}"
@@ -3679,8 +3680,11 @@ def test_the_damage_fx_nature_dispatch_is_single_sourced(damage_fx_probe: dict) 
 
     fields = probe["fieldsFor"]
     assert fields["sword"] == ["total", "flight", "impact", "fade", "strobe", "split"]
-    assert fields["thunder"] == ["total", "flight", "impact", "fade", "strobe", "flash"], (
-        f"雷电的字段集由它自己的 DEFAULT_TIMING 推导：{fields['thunder']}"
+    assert fields["thunder"] == [
+        "total", "flight", "impact", "fade", "boom", "strobe", "flash",
+    ], (
+        f"雷电的字段集由它自己的 DEFAULT_TIMING 推导（票 11：4 档多一个 boom）："
+        f"{fields['thunder']}"
     )
     assert fields["fire"] == [
         "total", "flight", "impact", "fade", "boom", "strobe", "flash",
@@ -3692,8 +3696,13 @@ def test_the_damage_fx_nature_dispatch_is_single_sourced(damage_fx_probe: dict) 
     assert set(thunder["1"]) == {
         "damage_fx_thunder_1_total", "damage_fx_thunder_1_flight",
         "damage_fx_thunder_1_impact", "damage_fx_thunder_1_fade",
-    }, f"1 点雷没有 strobe / flash，不该硬造：{sorted(thunder['1'])}"
-    assert set(thunder["3"]) == {f"damage_fx_thunder_3_{field}" for field in fields["thunder"]}
+    }, f"1 点雷没有 strobe / flash / boom，不该硬造：{sorted(thunder['1'])}"
+    assert set(thunder["3"]) == {
+        f"damage_fx_thunder_3_{field}" for field in fields["thunder"] if field != "boom"
+    }, f"3 点雷没有 boom（只有 4 档有）：{sorted(thunder['3'])}"
+    assert set(thunder["4"]) == {f"damage_fx_thunder_4_{field}" for field in fields["thunder"]}, (
+        f"4 点雷的键块 = 整套字段（含 boom）：{sorted(thunder['4'])}"
+    )
     fire = probe["timingFire"]
     assert set(fire["1"]) == {
         "damage_fx_fire_1_total", "damage_fx_fire_1_flight",
@@ -3880,6 +3889,7 @@ const report = vm.runInContext(`(() => {
       impact: th.gameTiming(2, { damage_fx_thunder_2_total: 400, damage_fx_thunder_2_impact: 900 }).ms.impact,
       flight: th.gameTiming(3, { damage_fx_thunder_3_impact: 300, damage_fx_thunder_3_flight: 800 }).ms.flight,
       fade: th.gameTiming(4, { damage_fx_thunder_4_total: 1000, damage_fx_thunder_4_impact: 800, damage_fx_thunder_4_fade: 900 }).ms.fade,
+      boom: th.gameTiming(4, { damage_fx_thunder_4_total: 1000, damage_fx_thunder_4_impact: 800, damage_fx_thunder_4_boom: 900 }).ms.boom,
       flash: th.gameTiming(3, { damage_fx_thunder_3_flash: 2 }).ms.flash,
       junk: th.gameTiming(2, { damage_fx_thunder_2_total: "abc", damage_fx_thunder_2_flight: -5 }).ms,
       missing: th.gameTiming(1, { damage_fx_thunder_1_total: 1600 }).ms,
@@ -3945,9 +3955,12 @@ def test_the_thunder_renderer_keeps_the_sword_renderer_shape(thunder_probe: dict
     """
     probe = thunder_probe
     assert probe["prefix"] == "damage_fx_thunder_"
-    assert probe["maxTotal"] == 2200
-    assert probe["fields"] == ["total", "flight", "impact", "fade", "strobe", "flash"], (
-        "雷电不需要剑光的 split（劈屏），但要有 flash（整屏着色闪的强度）"
+    assert probe["maxTotal"] == 4500, "4+ 档扩到 4.5 s（票 11 / R12）"
+    assert probe["fields"] == [
+        "total", "flight", "impact", "fade", "boom", "strobe", "flash",
+    ], (
+        "雷电不需要剑光的 split（劈屏），但要有 flash（整屏着色闪的强度）；"
+        "4 档的第二段由 boom 给（与火同形）"
     )
     assert probe["keys"] == list(probe["defaults"]), "TIMING_KEYS 必须就是 DEFAULT_TIMING 的键"
     assert probe["frozen"] == [True, True], "两个导出是冻结数组（读方只许读）"
@@ -4020,8 +4033,8 @@ def test_anim_ini_lists_the_thunder_durations_per_variant(thunder_probe: dict) -
         flight = values[f"damage_fx_thunder_{variant}_flight"]
         impact = values[f"damage_fx_thunder_{variant}_impact"]
         fade = values[f"damage_fx_thunder_{variant}_fade"]
-        assert 0 < impact < total <= 2200, (
-            f"{variant} 点雷：命中必须落在演出之内、总时长 ≤ 2200，实际 impact={impact} / total={total}"
+        assert 0 < impact < total <= 4500, (
+            f"{variant} 点雷：命中必须落在演出之内、总时长 ≤ 4500，实际 impact={impact} / total={total}"
         )
         assert 0 < flight < impact, f"{variant} 点雷：雷光必须在命中之前飞到"
         assert impact + fade <= total, (
@@ -4033,6 +4046,17 @@ def test_anim_ini_lists_the_thunder_durations_per_variant(thunder_probe: dict) -
     # 两条都落在同一总时长上），"四档各自独立可改"是当初的代理判据、不是目的。留下真正的不变式：
     # 点数越大，演出不得更短。
     assert totals == sorted(totals), f"点数越大，总时长不得更短：{totals}"
+    # 票 11 / R12：4+ 档扩到 4.5 s 两段；**1–3 档一个字不动**（磁盘值仍是 1400 / 1500 / 2000）。
+    assert totals == [1400, 1500, 2000, 4500], (
+        f"1–3 档不动、4 档 4500：{totals}"
+    )
+    boom = values["damage_fx_thunder_4_boom"]
+    assert 0 < boom <= values["damage_fx_thunder_4_total"] - values["damage_fx_thunder_4_impact"], (
+        "4 档第二段（boom）是独立时长，且不得越过摘层："
+        f"impact={values['damage_fx_thunder_4_impact']} + boom={boom} "
+        f"> total={values['damage_fx_thunder_4_total']}"
+    )
+    assert "damage_fx_thunder_3_boom" not in values, "boom 只有 4 档有（1–3 档不硬造）"
     assert values["damage_fx_thunder_3_strobe"] > 0
     assert values["damage_fx_thunder_4_strobe"] > values["damage_fx_thunder_3_strobe"], (
         "4 点雷的整屏闪比 3 点更长"
@@ -4067,18 +4091,19 @@ def test_the_thunder_export_chain_keeps_the_material_package_timeline(
     assert thunder_probe["drawn"]["export"] == "ok"
 
     clamps = thunder_probe["clamps"]
-    assert clamps["total"] == 2200, "单档总时长上限 2200（超过会挡住牌桌）"
+    assert clamps["total"] == 4500, "单档总时长上限 4500（4+ 档 4.5 s；与火同档）"
     assert clamps["impact"] == 400, "impact ≤ total"
     assert clamps["flight"] == 300, "flight ≤ impact"
     assert clamps["fade"] == 200, "impact + fade ≤ total（否则层摘了墨痕还没散）"
+    assert clamps["boom"] == 200, "boom ≤ total - impact（第二段不得越过摘层）"
     assert clamps["flash"] == 1, "flash 钳在 0..1"
     assert clamps["junk"]["total"] == 1500 and clamps["junk"]["flight"] == 115, (
         "非法值（非数字 / 负数）退回内置默认"
     )
     assert clamps["missing"] == {
         "total": 1600, "flight": 110, "impact": 300, "fade": 700,
-        "strobe": 0, "flash": 0.6,
-    }, "只改一个键，其余退回内置默认"
+        "boom": 0, "strobe": 0, "flash": 0.6,
+    }, "只改一个键，其余退回内置默认（1 档没有 boom ⇒ 0）"
 
 
 def test_the_thunder_sky_branch_starts_above_the_screen(thunder_probe: dict) -> None:

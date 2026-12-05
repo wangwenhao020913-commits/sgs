@@ -223,19 +223,26 @@
   /* `anim.ini` 的 `damage_fx_thunder_<档>_<字段>` 的**内置默认**（磁盘副本在
    * `tools/sgs_web/static/anim.ini`；缺键 / 解析失败 / 非法值 ⇒ 退回这里）。
    * 火 / 雷不需要剑光的 `split`（剑气劈屏），但需要 `flash`（整屏着色闪的强度，0..1）。
-   * 单档总时长上限同剑光：2200ms，再长会挡住牌桌。 */
+   * 单档总时长上限 4500ms（bug-batch 2026q5 票 11 / R12：4+ 档是 4.5 s 的**两段**时停演出，
+   * 与火 4 档同档；1–3 档的磁盘值仍守 1400 / 1500 / 2000）。 */
   var TIMING_PREFIX = "damage_fx_thunder_";
   var DEFAULT_TIMING = {
     damage_fx_thunder_1_total: 1400, damage_fx_thunder_1_flight: 110,
     damage_fx_thunder_1_impact: 300, damage_fx_thunder_1_fade: 700,
     damage_fx_thunder_2_total: 1500, damage_fx_thunder_2_flight: 115,
     damage_fx_thunder_2_impact: 310, damage_fx_thunder_2_fade: 750,
-    /* 3 档：总时长拉到与 4 档同为 2000，余电一并拉长（2026-11-12 用户手调）。 */
+    /* 3 档：总时长拉到与旧 4 档同为 2000，余电一并拉长（2026-11-12 用户手调）。 */
     damage_fx_thunder_3_total: 2000, damage_fx_thunder_3_flight: 120,
     damage_fx_thunder_3_impact: 330, damage_fx_thunder_3_fade: 1000,
+    /* 4 档第二段（票 11 / R12）声明在这里：`TIMING_FIELDS` 由键的**首次出现**生成，
+     * 放在 3 档 `strobe` / `flash` 之前，字段顺序才与火同形
+     * （`total / flight / impact / fade / boom / strobe / flash`）。仍只有 4 档有这一档键。 */
+    damage_fx_thunder_4_boom: 2800,
     damage_fx_thunder_3_strobe: 160, damage_fx_thunder_3_flash: 0.6,
-    /* 4 档：飞行拉长到 640（雷光更慢地压下来），闪光加到 0.8。 */
-    damage_fx_thunder_4_total: 2000, damage_fx_thunder_4_flight: 125,
+    /* 4 档（票 11 / R12）：4.5 s、**两段**——命中前是雷光压下来（`impact` 640），命中后
+     * 的雷云 / 天雷 / 爆炸由 `boom` 独立给（与火的 `boom` 同形），不再按 `total - impact`
+     * 的固定比例摊。屏闪仍对准命中（`damage-fx.js` 的 `screenAt` 是 IMPACT，不动）。 */
+    damage_fx_thunder_4_total: 4500, damage_fx_thunder_4_flight: 125,
     damage_fx_thunder_4_impact: 640, damage_fx_thunder_4_fade: 900,
     damage_fx_thunder_4_strobe: 260, damage_fx_thunder_4_flash: 0.8
   };
@@ -255,7 +262,7 @@
     return Object.freeze(fields);
   })();
   var TIMING_KEYS = Object.freeze(Object.keys(DEFAULT_TIMING));
-  var MAX_TOTAL_MS = 2200;
+  var MAX_TOTAL_MS = 4500;
   var FLASH_DEFAULT = 0.6;
 
   /* 飘字口径（与 `fx-core.js` 同一套包围盒判据）：字高 ≤ 牌高 35%，起飘点按体力条下沿
@@ -302,9 +309,11 @@
 
   /* `game` 档：把 `anim.ini` 的雷键解成一档**秒**时间轴 + 档位参数。
    *
-   * 钳制四条（同 `fx-core.js`）：`total ≤ 2200`、`flight ≤ impact ≤ total`、
-   * `impact + fade ≤ total`（否则层都摘了墨痕还在）。`strobe` 是整屏着色闪的窗口，
-   * 只覆盖 3 / 4 档；`SKY_AT` / `EXPLODE` 只对 4 档有意义，按命中之后那一段的比例排。 */
+   * 钳制五条（同 `fx-core.js` 的姿态）：`total ≤ MAX_TOTAL_MS`（4500）、
+   * `flight ≤ impact ≤ total`、`impact + fade ≤ total`（否则层都摘了墨痕还在）、
+   * `boom ≤ total - impact`（票 11：第二段是**独立时长**，给多了会把雷云拖过摘层）。
+   * `strobe` 是整屏着色闪的窗口，只覆盖 3 / 4 档；`SKY_AT` / `EXPLODE` 只对 4 档有意义，
+   * 按**第二段**（`boom`）的比例排——1 / 2 / 3 档没有这个键，仍按 `total - impact` 摊。 */
   function gameTiming(variantId, raw) {
     var id = clamp(Math.round(variantId || 1), 1, 4);
     var base = TIERS[id];
@@ -319,7 +328,15 @@
     );
     var strobe = clamp(millis(raw, key("strobe"), base.strobeMs || 0), 0, total);
     var flash = ratio(raw, key("flash"), DEFAULT_TIMING[key("flash")]);
-    var postS = Math.max(0.001, (total - impact) / 1000);
+    /* 票 11 / R12：4 档的**第二段**（雷云 → 天雷 → 爆炸）由 `boom` 给；1–3 档没有这个键
+     * （`DEFAULT_TIMING` 里也没有）⇒ 沿用"命中之后整段"的比例，**这三档一个字节不动**。 */
+    var boomFallback = DEFAULT_TIMING[key("boom")];
+    var boom = boomFallback === undefined ? 0 : clamp(
+      millis(raw, key("boom"), boomFallback), 0, Math.max(0, total - impact)
+    );
+    var postS = Math.max(
+      0.001, (boomFallback === undefined ? (total - impact) : boom) / 1000
+    );
     var timeline = {
       DURATION: total / 1000,
       CHARGE: Math.max(0, impact - flight) / 1000 * 0.24,
@@ -355,7 +372,10 @@
       id: id,
       profile: "game",
       timeline: timeline,
-      ms: { total: total, flight: flight, impact: impact, fade: fade, strobe: strobe, flash: flash },
+      ms: {
+        total: total, flight: flight, impact: impact, fade: fade,
+        boom: boom, strobe: strobe, flash: flash
+      },
       variant: copy(base, {
         duration: timeline.DURATION,
         fadeStart: timeline.IMPACT + 0.25 * fade / 1000,

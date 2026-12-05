@@ -120,7 +120,8 @@ function damageFxRendererFor(nature) {
  *
  * **字段名名单不在这份文件里维护**：真源是各画面模块的 `DEFAULT_TIMING`，它导出
  * `TIMING_FIELDS`（由那张表的键生成）。剑光是 `total / flight / impact / fade / strobe /
- * split`，雷电与火焰都是 `total / flight / impact / fade / strobe / flash`——由模块自己说。
+ * split`，雷电与火焰都是 `total / flight / impact / fade / boom / strobe / flash`——由模块
+ * 自己说（`boom` 是雷电 4 档 / 火焰 3–4 档的第二段时长；更低的档没有这个键，也不会被读）。
  *
  * **调用时取**：`index.html` 里三个画面模块都排在 `damage-fx.js` **之后**，文件顶层此时
  * 还没有 `SgsDamageFX` / `SgsThunderFX` / `SgsFireFX`；本函数是播放器运行时调的，那时都在。
