@@ -216,6 +216,41 @@ def test_the_projection_ships_the_product_type_of_transformed_and_virtual_cards(
     )
 
 
+def test_the_payload_carries_the_card_face_only_for_pure_virtual_cards():
+    """票 09 / R9：``card`` 只在**纯虚拟**事件上出现（完整卡面，``kind:"virtual"``）。
+
+    转化牌有来源实体牌（走 `card_move` / 产物映射），不带牌面；实体牌更不带。这是前端
+    "合成一条处理中舞台项 + 一次飞行"的唯一输入。
+    """
+    pure = _engine_with_use(virtual="pure")
+    pure_payload = card_events_after(
+        pure.records, after=-1, state=pure.state, events=pure.card_events
+    )[0]
+    assert "card" in pure_payload, "纯虚拟牌必须带牌面（记录流里没有别的格子）"
+    face = pure_payload["card"]
+    assert face["card_id"] == pure.card_events[0].card.card_id
+    assert face["type"] == "dodge" and face["name"] == "闪" and face["display_name"] == "闪"
+    assert face["kind"] == "virtual", "前端据此画「虚」角标"
+    assert face["virtual_sources"] == [] and face["source_cards"] == []
+    assert face["suit"] is None and face["rank"] is None
+    assert "description" in face, "牌面走同一份卡面契约（`display.card_payload`）"
+
+    transformed = _engine_with_use(virtual="transformed")
+    transformed_payload = card_events_after(
+        transformed.records,
+        after=-1,
+        state=transformed.state,
+        events=transformed.card_events,
+    )[0]
+    assert "card" not in transformed_payload, "转化牌不带牌面（它有自己的来源实体牌）"
+
+    entity = _engine_with_use()
+    entity_payload = card_events_after(
+        entity.records, after=-1, state=entity.state, events=entity.card_events
+    )[0]
+    assert set(entity_payload) == CARD_EVENT_FIELDS, "实体牌：六字段，一个都不多"
+
+
 def test_a_static_replay_without_an_engine_buffer_yields_an_empty_list():
     """只喂静态 jsonl 录像的读取方（不重跑引擎）：**空列表、不抛**。"""
     engine = _engine_with_use()

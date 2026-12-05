@@ -605,6 +605,14 @@ ACTIVATION_QUERY_SEQ_KEY = "_activation_query_seq"
 47 条金录像的字节不变。
 """
 
+CARD_USE_EVENT_KEY = "_card_use_event_index"
+"""帧私有：这一帧的卡牌事实在 ``Engine.card_events`` 里的下标（bug-batch 2026q5 票 09）。
+
+给"这次使用的牌在结算里被替换"（【朱雀羽扇】）留一个翻牌面的入口：锚点（``seq``）与
+记录流一个字节都不动，只把缓冲里那条 ``CardUseEvent.card`` 换成最终产物。帧私有 ⇒
+不进记录流。
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class SkillActivation:
@@ -772,6 +780,21 @@ class CardUseEvent:
 
     virtual: bool
     """``True`` = 转化 / 纯虚拟产物（同一条语音，但事实要分辨得出来）。"""
+
+    card: CardRef | None = None
+    """**纯虚拟牌**的牌面（bug-batch 2026q5 票 09 / R9）；其余一律 ``None``。
+
+    为什么只有纯虚拟牌带：记录流里**没有任何一格**能携带一张"没有来源实体牌"的牌面——
+    ``FrameRecord`` 不记帧私有 ``data``（``journal.py:400``），纯虚拟牌又不落任何区域
+    （没有 ``card_move``）。于是舞台只认 ``action.card``、飞行只认 ``card_move``、快照只认
+    "此刻还在栈上"，三类在**技能内部** ``start_use`` 出来的纯虚拟牌（【八卦阵】的视为
+    【闪】、界【仁德】/【影箭】/【神速】…）上一个都命中不了。这里是那唯一能按 ``seq``
+    下发牌面的通道，前端据此合成一条处理中舞台项 + 一次飞行。
+
+    **转化牌不带**（``card.is_virtual and not card.virtual_sources`` 才填）：它们有来源
+    实体牌，``card_move`` / 产物映射已经覆盖；而把所有虚拟牌都填上会把【蛊惑】未验明牌的
+    来源实体牌带出去（`concealed_guohuo_cards` 的隐私口径）。
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -1870,7 +1893,7 @@ class Engine:
         """
         return tuple(self._card_events)
 
-    def note_card_use(self, *, seat: int, card: CardRef) -> None:
+    def note_card_use(self, *, seat: int, card: CardRef, frame: Frame | None = None) -> None:
         """记一次**卡牌使用 / 打出**（chain-death-voices 票 03；表现层专用）。
 
         只由两处调用，都在**牌真正被用掉、且自己的帧已经压栈之后**：
@@ -1887,9 +1910,19 @@ class Engine:
         ``card_type`` / ``card_name`` 取**产物** ``CardRef``（转化 / 纯虚拟都是"当成什么牌"），
         ``gender`` 取使用者自己的武将性别（``None`` = 无武将模式，前端回落 ``male``）。
 
+        ``card``（票 09 / R9）**只对纯虚拟牌**填牌面：转化牌有来源实体牌，``card_move`` /
+        产物映射已经覆盖；纯虚拟牌在记录流里一格都没有（见 :class:`CardUseEvent` 的字段
+        说明）。判据 = ``card.is_virtual and not card.virtual_sources``——**不是**"凡虚拟牌
+        都填"：【蛊惑】未验明牌的来源实体牌会顺着牌面带出去。
+
+        ``frame``（票 09 的朱雀羽扇一格）：把这条事件在缓冲里的下标记进**帧私有**数据
+        （不进记录流），供 :meth:`refresh_card_use_card` 在"这次使用的牌被替换"之后改牌面。
+        帧可以不传（非引擎调用方的测试替身 / 旧调用点）——那只是放弃了后续替换的翻转。
+
         只 ``append``：不写状态、不发记录、不取随机数。
         """
         gender = self.state.player(seat).gender
+        pure_virtual = card.is_virtual and not card.virtual_sources
         self._card_events.append(
             CardUseEvent(
                 seq=self._last_seq,
@@ -1898,7 +1931,40 @@ class Engine:
                 card_name=str(card.name),
                 gender=None if gender is None else Gender(gender),
                 virtual=bool(card.is_virtual),
+                card=card if pure_virtual else None,
             )
+        )
+        if frame is not None:
+            # 帧私有（不进记录流）：这次使用的牌若在结算里被替换（【朱雀羽扇】），
+            # `refresh_card_use_card` 按这个下标把牌面翻成最终产物。
+            frame.data[CARD_USE_EVENT_KEY] = len(self._card_events) - 1
+
+    def refresh_card_use_card(self, frame: Frame, card: CardRef) -> None:
+        """这次使用的牌被**替换**之后，把那条卡牌事实的牌面翻成最终产物（票 09）。
+
+        首个（也是今天唯一）调用点 = 【朱雀羽扇】的 ``_fan_effect``：它把帧里的普通【杀】
+        换成火【杀】。替换发生在 ``note_card_use`` **之后**——不翻的话，纯虚拟的【杀】在
+        舞台 / 飞行上画的是替换前的牌型、卡牌语音也按旧牌型选（用户口径：票 09 取**最终**
+        牌型）。
+
+        只改**已经带牌面**的那条（纯虚拟牌）。实体牌 / 转化牌那条本来就是 ``card=None``
+        （它们有自己的 ``card_move`` / 产物映射），改它是第二套画法。
+
+        只改缓冲里的一个字段：不写状态、不发记录、不取随机数。
+        """
+        index = frame.data.get(CARD_USE_EVENT_KEY)
+        if not isinstance(index, int) or not 0 <= index < len(self._card_events):
+            return
+        event = self._card_events[index]
+        if event.card is None:
+            return
+        if not (card.is_virtual and not card.virtual_sources):
+            return
+        self._card_events[index] = replace(
+            event,
+            card_type=str(card.type),
+            card_name=str(card.name),
+            card=card,
         )
 
     # -- 公开面（ai-view 票 04）---------------------------------------------
@@ -3191,7 +3257,7 @@ class Engine:
         )
         # chain-death-voices 票 03：卡牌事实锚在**刚压上的 USE 帧记录**上（必须在
         # `set_wine_active` 之前——那条会再发一条记录、锚点就漂到它上面去了）。
-        self.note_card_use(seat=source, card=card)
+        self.note_card_use(seat=source, card=card, frame=frame)
         # 框架票 03：整局「使用 / 打出牌张数」的座位事实（骆统【勤政】的 X）。
         # 与 `play_card` 是**互斥的两入口**，故一次动作恰好 +1；多源转化 / 纯虚拟都是
         # 一次 `start_use` ⇒ 也只 +1（用户 2026-11-14 签 Q5）。不发 delta、不进投影。
@@ -3228,7 +3294,7 @@ class Engine:
             timing=timing,
         )
         # chain-death-voices 票 03：打出与使用是**互斥的两个入口**，各记一条（锚在 PLAY 帧上）。
-        self.note_card_use(seat=source, card=card)
+        self.note_card_use(seat=source, card=card, frame=frame)
         # 框架票 03：打出算 1 张（与 `start_use` 同一格计数、同一姿态）。
         self.state.player(source).used_or_played_ever += 1
         return frame

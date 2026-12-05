@@ -86,10 +86,12 @@ def test_a_real_slash_use_records_exactly_one_card_fact():
         "card_name",
         "gender",
         "virtual",
-    }, "六字段的模型就是前端形状的真源"
+        "card",
+    }, "七字段的模型就是前端形状的真源（`card` = 纯虚拟牌的牌面，票 09）"
     assert event.seat == 0, "使用者"
     assert event.card_type == "slash" and event.card_name == "杀"
     assert event.virtual is False, "实体牌 ⇒ 不是转化 / 虚拟产物"
+    assert event.card is None, "实体牌不带牌面（记录流 / card_move 已经覆盖）"
     assert event.gender is Gender.MALE, "性别取使用者自己的武将（前端据它选男 / 女声）"
     assert engine.state.player(1).hp == 3, "规则面照常结算（这条缓冲不替代任何判据）"
 
@@ -169,10 +171,14 @@ def test_a_transformed_card_records_the_product_type_not_the_source_card():
     assert event.card_type == "slash", "产物牌型（来源实体牌是【闪】⇒ 读来源会得到 dodge）"
     assert event.card_name == "杀"
     assert event.virtual is True, "转化产物 ⇒ virtual（同一条语音，但事实要分辨得出来）"
+    assert event.card is None, (
+        "转化牌**不带**牌面（票 09 / R9）：有来源实体牌 ⇒ card_move / 产物映射已经覆盖；"
+        "给所有虚拟牌都填牌面会把【蛊惑】未验明牌的来源带出去"
+    )
 
 
 def test_a_pure_virtual_card_records_its_product_type_too():
-    """【八卦阵】视为【闪】：纯虚拟产物同样触发，播的是【闪】。"""
+    """【八卦阵】视为【闪】：纯虚拟产物同样触发，播的是【闪】；**并带牌面**（票 09）。"""
     engine, state = _engine([SeatSpec(gender=Gender.FEMALE), SeatSpec(hp=4)])
     virtual = pure_virtual_card(state, "dodge")
 
@@ -181,6 +187,56 @@ def test_a_pure_virtual_card_records_its_product_type_too():
     event = engine.card_events[0]
     assert (event.card_type, event.card_name) == ("dodge", "闪")
     assert event.virtual is True, "纯虚拟 ⇒ 没有来源实体牌，仍是一条使用事实"
+    assert event.card is not None, "纯虚拟牌：这是记录流里唯一能带牌的通道"
+    assert event.card.card_id == virtual.card_id
+    assert event.card.type == "dodge" and event.card.name == "闪"
+    assert event.card.is_virtual is True and event.card.virtual_sources == ()
+    assert event.card.suit is None and event.card.rank is None and event.card.color is None
+
+
+def test_the_fan_replacement_flips_the_pure_virtual_card_face_to_the_final_product():
+    """【朱雀羽扇】的替换发生在 ``note_card_use`` 之后 ⇒ 牌面翻成**最终产物**（票 09）。
+
+    纯虚拟【杀】（影箭 / 神速那一类）被羽扇换成纯虚拟火【杀】。事件锚点与记录流一个字节
+    都不动——只把缓冲里那条事实的 ``card`` / ``card_type`` / ``card_name`` 换成火【杀】，
+    否则舞台 / 飞行画的是替换前的牌型、卡牌语音也按旧牌型选。
+    """
+    from sgs.data import load_content_pack
+    from sgs.state import ActivateSkill
+
+    ex_pack = load_content_pack(deck_profile="standard_ex_160")
+    fan = cards_of_type(ex_pack, "vermilion_feather_fan")[0]
+    state = build_state(
+        pack=ex_pack,
+        seats=[SeatSpec(equip=(fan,), gender=Gender.MALE), SeatSpec(hp=4)],
+        deck=deck_excluding(ex_pack, fan),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=11)
+    virtual = pure_virtual_card(state, "slash")
+    assert virtual.type == "slash"
+
+    engine.start_use(virtual, source=0, targets=(1,))
+
+    class _UseFan:
+        def respond(self, query):
+            for action in query.legal_actions:
+                if (
+                    isinstance(action, ActivateSkill)
+                    and action.skill_id == "equip.vermilion_feather_fan"
+                ):
+                    return action
+            return PassPlayer().respond(query)
+
+    run_queries(engine, [_UseFan(), PassPlayer()], lambda e: not e.stack.frames)
+
+    event = engine.card_events[0]
+    assert event.card is not None, "纯虚拟牌照旧带牌面"
+    assert event.card.type == "fire_slash" and event.card.name == "火杀"
+    assert event.card_type == "fire_slash" and event.card_name == "火杀", (
+        "语音也按最终产物选（不是替换前的【杀】）"
+    )
+    assert event.card.is_virtual is True and event.card.virtual_sources == ()
 
 
 # ---------------------------------------------------------------------------

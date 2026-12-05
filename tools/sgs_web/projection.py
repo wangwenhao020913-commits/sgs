@@ -622,6 +622,19 @@ def _decorate_judge_product(
     - ``converted: True``：前端据此画「转」角标（``card-view.js:cardKind``）；
     - ``source``：**源实体牌的完整牌面**（悬停画它），无源牌 ⇒ ``None``。
 
+    **展示事实也换成产物的**（bug-batch 2026q5 票 09b / R10）：``type`` / ``slot`` /
+    ``attack_range`` / ``attribute`` / ``description``。实体牌是装备时，这五格原样留着会让
+    每一个**按实体牌类型画**的读取方把【乐不思蜀】画成装备牌——
+    ``card-view.js:cardCategory`` 先读 ``slot`` ⇒ 「装」朱印 + 装备顶边色，
+    ``cardArtNode`` 按 ``type`` 取插图 ⇒ 诸葛连弩的图，``cardTypeLine`` 写「武器 · 范围 1」。
+    用户报障「装备牌当【乐不思蜀】先出现在装备区、再到判定区」就是这一条（引擎与 live view
+    都没有把牌放进装备区；票面 09 的诊断见 ``.scratch/bug-batch-2026q5/issues/09-product-first.md``）。
+    判定区渲染本身**零改动**：``converted`` 仍然是唯一的"这是产物"判据，悬停仍画 ``source``。
+
+    ``kind`` 仍描述**那张实体牌**（``normal``）：它是"身份键之外这张牌是不是虚拟牌"的
+    既有读者面（`test_a_judge_zone_product_is_displayed_during_record_playback` 钉住），
+    显示种类由 ``converted`` 单独回答。
+
     **没有映射就一个键都不加**：没有转化牌的判定区载荷逐字节不变（[G1]）。``card_id``
     不变——选面、牌标签、动画都按它认牌。
     """
@@ -639,6 +652,13 @@ def _decorate_judge_product(
             "rank": face["rank"],
             "color": face["color"],
             "converted": True,
+            # 展示事实（票 09b）：类别 / 插图 / 底行 / 描述都必须是**产物**的，
+            # 否则一张方块装备牌当的【乐不思蜀】会被画成那张装备牌。
+            "type": face["type"],
+            "slot": face["slot"],
+            "attack_range": face["attack_range"],
+            "attribute": card_display(product)["attribute"],
+            "description": card_display(product)["description"],
         }
     )
     sources = tuple(getattr(product, "virtual_sources", ()) or ())
@@ -5238,17 +5258,24 @@ def card_events_after(
         if not card_type:
             continue
         gender = getattr(event, "gender", None)
-        out.append(
-            {
-                "seq": seq,
-                "seat": seat,
-                "card_type": str(card_type),
-                "card_name": str(getattr(event, "card_name", "") or ""),
-                # `Gender` 是 str 枚举：读它的 `.value`；无武将模式保持 `None`（前端回落 male）。
-                "gender": None if gender is None else str(getattr(gender, "value", gender)),
-                "virtual": bool(getattr(event, "virtual", False)),
-            }
-        )
+        payload: dict[str, Any] = {
+            "seq": seq,
+            "seat": seat,
+            "card_type": str(card_type),
+            "card_name": str(getattr(event, "card_name", "") or ""),
+            # `Gender` 是 str 枚举：读它的 `.value`；无武将模式保持 `None`（前端回落 male）。
+            "gender": None if gender is None else str(getattr(gender, "value", gender)),
+            "virtual": bool(getattr(event, "virtual", False)),
+        }
+        # bug-batch 2026q5 票 09 / R9：**纯虚拟牌**的牌面（`CardUseEvent.card`）。记录流
+        # 里没有任何一格能带它（帧不记私有 data、纯虚拟牌没有 `card_move`），前端据这一格
+        # 在**这条 seq** 上合成舞台项 + 飞行。转化牌不带（`card=None`，走既有产物映射）。
+        # 牌面走同一份卡面契约（`display.card_payload`）：`kind` 由 `card_display` 给
+        # `"virtual"`；纯虚拟牌没有来源实体牌，`lookup` 不必传。
+        card = getattr(event, "card", None)
+        if card is not None:
+            payload["card"] = card_payload(card)
+        out.append(payload)
     # 同一批里多条按记录序号排：前端按回放游标逐条放，不攒播（语音可重叠）。
     out.sort(key=lambda event: event["seq"])
     return out

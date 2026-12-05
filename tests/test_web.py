@@ -9200,33 +9200,58 @@ _PLAYBACK_PROBE = r"""
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-/* bug-batch 票 01：回放期**判定区牌面**与**舞台项**的只读探针。
+/* bug-batch 票 01 / bug-batch 2026q5 票 09：回放期**判定区牌面**、**舞台项**与
+ * **纯虚拟牌飞行**的只读探针。
  *
  * 与 `live_delta_probe.mjs` 同姿态：从 `tools/sgs_web/static/` 读**真文件**，垫片只补
- * `state` / `document` / `$`。本探针起**两份**用到的东西：
- *   - 判定区：`cloneLiveView` + `applyLiveDelta`（`stepPlayback` 的同一条派生口）；
+ * `state` / `document` / `$`。本探针起**三份**用到的东西：
+ *   - 判定区 / 装备区：`cloneLiveView` + `applyLiveDelta`（`stepPlayback` 的同一条派生口）；
  *   - 舞台：`batchProductMap`（`applyView` 的同一条产物映射口）+ `applyEffectDelta`
- *     （`stepPlayback` 里那一行）。
+ *     （`stepPlayback` 里那一行）；
+ *   - 飞行：`pureVirtualUseFlight` + **真** `anim.js` 的 `animPlanFlight`（票 09：纯虚拟牌
+ *     没有 `card_move`，合成记录必须被分类成 `use` 并从武将块起飞）。
  * 缺函数时**不抛**（`typeof` 取 undefined），红必须落在断言上。
  */
 const STATIC = "tools/sgs_web/static";
 const state = {
   effectCards: [], revealedCards: [], processingProducts: {},
-  view: null, liveView: null,
+  view: null, liveView: null, cardEvents: [],
+};
+/* 四个锚点各有矩形：飞行层只认 `getBoundingClientRect` 有宽高的节点（真实布局的读数口）。 */
+const RECT = { left: 100, top: 100, width: 200, height: 120 };
+function shimNode(attrs = {}, children = []) {
+  return {
+    children,
+    style: {},
+    textContent: "",
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    appendChild() {},
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute(name) { return attrs[name] === undefined ? null : attrs[name]; },
+    getBoundingClientRect() { return RECT; },
+  };
+}
+const seatNode = shimNode({ "data-seat": "1" });
+const shimNodes = {
+  "t-seats": shimNode({}, [seatNode]),
+  "t-self-seat": shimNode({}, []),
+  "t-processing": shimNode({}, []),
+  "t-anim-flights": shimNode({}, []),
 };
 const documentShim = {
   getElementById: () => null,
   documentElement: { setAttribute() {} },
-  createElement: () => ({
-    style: {},
-    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    appendChild() {},
-    setAttribute() {},
-  }),
+  createElement: () => shimNode({}, []),
 };
-const context = vm.createContext({ state, document: documentShim, $: () => null, console });
+const context = vm.createContext({
+  state,
+  document: documentShim,
+  $: (id) => shimNodes[id] || null,
+  console,
+});
 context.globalThis = context;
-for (const name of ["session.js", "card-view.js"]) {
+for (const name of ["session.js", "card-view.js", "anim.js"]) {
   vm.runInContext(readFileSync(`${STATIC}/${name}`, "utf8"), context, { filename: name });
 }
 vm.runInContext(
@@ -9238,6 +9263,10 @@ vm.runInContext(
      applyEffectDelta: typeof applyEffectDelta === "function" ? applyEffectDelta : null,
      stageLane: typeof stageLane === "function" ? stageLane : null,
      cardKind: typeof cardKind === "function" ? cardKind : null,
+     cardCategory: typeof cardCategory === "function" ? cardCategory : null,
+     pureVirtualUseEvent: typeof pureVirtualUseEvent === "function" ? pureVirtualUseEvent : null,
+     pureVirtualUseFlight: typeof pureVirtualUseFlight === "function" ? pureVirtualUseFlight : null,
+     animPlanFlight: typeof animPlanFlight === "function" ? animPlanFlight : null,
    };`,
   context,
 );
@@ -9245,6 +9274,7 @@ const probe = context.__probe;
 
 const input = JSON.parse(readFileSync(0, "utf8"));
 const now = Number(input.now) || 1_700_000_000_000;
+state.cardEvents = input.cardEvents || [];
 
 const judgeOf = (view) => Object.fromEntries(
   ((view && view.snapshot && view.snapshot.players) || []).map((player) => [
@@ -9256,7 +9286,22 @@ const judgeOf = (view) => Object.fromEntries(
       converted: Boolean(card.converted),
       suit: card.suit,
       rank: card.rank,
+      type: card.type,
+      slot: card.slot ?? null,
+      category: probe.cardCategory ? probe.cardCategory(card).key : null,
       source: card.source ? card.source.card_id : null,
+    })),
+  ]),
+);
+const equipOf = (view) => Object.fromEntries(
+  ((view && view.snapshot && view.snapshot.players) || []).map((player) => [
+    String(player.seat),
+    (player.equip || []).map((card) => ({
+      card_id: card.card_id,
+      name: card.name,
+      type: card.type,
+      slot: card.slot ?? null,
+      category: probe.cardCategory ? probe.cardCategory(card).key : null,
     })),
   ]),
 );
@@ -9266,25 +9311,34 @@ function itemOf(item) {
     card_id: item.card_id,
     name: item.name,
     display_name: item.display_name,
+    type: item.type,
+    slot: item.slot ?? null,
+    category: probe.cardCategory ? probe.cardCategory(item).key : null,
     kind: probe.cardKind ? probe.cardKind(item) : null,
     virtual_sources: (item.virtual_sources || []).map(String),
     lane: item.stage ? item.stage.lane : null,
     frameId: item.stage ? item.stage.frameId : null,
+    virtualSeq: item.stage && item.stage.virtualSeq !== undefined ? item.stage.virtualSeq : null,
     visible: probe.stageLane ? probe.stageLane(item, now) === "visible" : null,
   };
 }
 
 const frames = [];
+state.view = input.base || null;
 if (input.base) {
   if (typeof probe.cloneLiveView !== "function") throw new Error("session.js 没有 cloneLiveView");
-  state.view = input.base;
   state.liveView = probe.cloneLiveView(input.base);
-  frames.push({ index: -1, seq: null, judge: judgeOf(state.liveView) });
+  frames.push({ index: -1, seq: null, judge: judgeOf(state.liveView), equip: equipOf(state.liveView) });
   for (const [index, record] of (input.records || []).entries()) {
     if (typeof probe.applyLiveDelta === "function") {
       probe.applyLiveDelta(record, state.liveView);
     }
-    frames.push({ index, seq: record && record.seq, judge: judgeOf(state.liveView) });
+    frames.push({
+      index,
+      seq: record && record.seq,
+      judge: judgeOf(state.liveView),
+      equip: equipOf(state.liveView),
+    });
   }
 }
 
@@ -9304,7 +9358,29 @@ if (input.stage) {
     cards = typeof probe.applyEffectDelta === "function"
       ? probe.applyEffectDelta(record, cards, products, now)
       : [];
-    stageFrames.push({ seq: record && record.seq, items: cards.map(itemOf) });
+    /* 飞行：与 `stepPlayback` 同一行（`animPlanFlight(virtualUse || record, base)`）。
+     * 只有 `pureVirtualUseFlight` 认出来的帧才有合成记录；其余记录传原记录。 */
+    const virtualUse = typeof probe.pureVirtualUseFlight === "function"
+      ? probe.pureVirtualUseFlight(record)
+      : null;
+    let flight = null;
+    if (virtualUse) {
+      const plan = typeof probe.animPlanFlight === "function"
+        ? probe.animPlanFlight(virtualUse, 100)
+        : null;
+      flight = plan ? {
+        reason: virtualUse.reason,
+        from: virtualUse.from_zone.zone,
+        fromSeat: virtualUse.from_zone.seat,
+        to: virtualUse.to_zone.zone,
+        cards: (virtualUse.cards || []).map((card) => card.card_id),
+        kind: plan.kind,
+        duration: plan.duration,
+        count: plan.count,
+        sourceWidth: plan.sourceRect ? plan.sourceRect.width : null,
+      } : { missing: true };
+    }
+    stageFrames.push({ seq: record && record.seq, items: cards.map(itemOf), flight });
   }
   stage.products = Object.keys(products).sort();
   stage.frames = stageFrames;
@@ -9492,6 +9568,384 @@ def test_a_pure_virtual_card_reaches_the_stage_during_playback() -> None:
     assert [item["card_id"] for item in repeated] == [dodge.card_id], (
         f"同一张虚拟牌不许合成两条舞台项：{again['stage']['items']}"
     )
+
+
+def _real_bazhen_engine():
+    """真引擎：【八卦阵】判红 ⇒ 座 1 视为使用一张**纯虚拟**【闪】抵消座 0 的【杀】。
+
+    与 `tests/test_hero_huo.py` 的 `_dodge_state` / `_run_slash` 同一条形状（2 座、先摸两张
+    黑牌把判定牌顶到可控位置）。返回 ``(engine, slash_id, virtual_card)``。
+    """
+    from sgs.data import Color
+    from support import run_queries
+
+    pack = _context_pack()
+    slash = cards_of_type(pack, "slash")[0]
+    eight = cards_of_type(pack, "eight_diagrams")[0]
+    drawn = tuple(
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card_id not in {slash, eight}
+        and color_of_suit(card.suit) is Color.BLACK
+    )[:2]
+    red = next(
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card_id not in {slash, eight, *drawn}
+        and color_of_suit(card.suit) is Color.RED
+    )
+    fixed = {slash, eight, *drawn, red}
+    deck = (*drawn, red, *(cid for cid in range(len(pack.deck.cards)) if cid not in fixed))
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hand=(slash,)), SeatSpec(equip=(eight,))],
+        deck=deck,
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=1)
+
+    class _Attacker:
+        def __init__(self) -> None:
+            self.used = False
+
+        def respond(self, query):
+            if query.kind == QueryKind.PLAY_PHASE and not self.used:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, UseCard)
+                        and action.card.card_id == slash
+                        and tuple(action.targets) == (1,)
+                    ):
+                        self.used = True
+                        return action
+                return next(
+                    action for action in query.legal_actions if isinstance(action, EndPhase)
+                )
+            return PassPlayer().respond(query)
+
+    class _Defender:
+        def __init__(self) -> None:
+            self.used = False
+
+        def respond(self, query):
+            if query.kind == QueryKind.DODGE and not self.used:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, ActivateSkill)
+                        and action.skill_id == "equip.eight_diagrams"
+                    ):
+                        self.used = True
+                        return action
+            return PassPlayer().respond(query)
+
+    run_queries(
+        engine,
+        [_Attacker(), _Defender()],
+        lambda e: slash in e.state.discard and not e.stack.frames,
+    )
+    virtual = next(event.card for event in engine.card_events if event.card is not None)
+    return engine, slash, virtual
+
+
+def _bazhen_stage_payload(engine) -> dict[str, object]:
+    """把真引擎这一局序列化成 `_run_playback_probe` 的输入（舞台 + 飞行 + `card_events`）。"""
+    from sgs_web.projection import card_events_after
+
+    records = [
+        payload
+        for record in engine.records
+        if (payload := visible_record(record, viewer=1, state=engine.state)) is not None
+    ]
+    events = card_events_after(
+        engine.records, after=-1, state=engine.state, events=engine.card_events
+    )
+    return {"stage": True, "records": records, "cardEvents": events}
+
+
+def test_a_real_pure_virtual_use_reaches_the_stage_and_flies_from_the_hero_block() -> None:
+    """**真流程**（票 09 / R9）：【八卦阵】的虚拟【闪】→ 处理中舞台项 + 从武将块起飞。
+
+    与上一条合成 `ActionRecord` 的用例不同：这里走**真引擎**——八卦阵的 `ActivateSkill`
+    应答里**没有牌**，引擎内部 `start_use` 压 USE 帧、`note_card_use` 记下纯虚拟牌面。
+    记录流里没有 action 卡、没有 `card_move`，舞台 / 飞行只能从 `card_events` 的 `card`
+    合成（这正是根因：三类载体都缺）。
+    """
+    engine, slash, virtual = _real_bazhen_engine()
+    assert slash in engine.state.discard
+    assert engine.state.player(1).hp == 4, "判红 ⇒ 视为使用【闪】⇒ 不掉血"
+    assert virtual.is_virtual is True and virtual.virtual_sources == ()
+
+    # 记录层横切：这一次虚拟使用**没有 action 卡、没有 card_move**。
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "action"
+        and getattr(getattr(record.action, "card", None), "card_id", None) == virtual.card_id
+    ], "八卦阵的应答里不该有牌面（真流程）"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and any(card.card_id == virtual.card_id for card in record.cards)
+    ], "纯虚拟牌没有任何 card_move"
+
+    # **逐字节**横切：这一局的 `dump_journal` 与改动前完全一致（哈希在 HEAD 67ab6a8 上用
+    # `tools/baseline-worktree.sh` 的基线树跑同一条流程取下来）。票 09 只往表现缓冲里加字段，
+    # 记录流一个字节都不许动。
+    import hashlib
+
+    journal = dump_journal(engine.records)
+    assert len(journal.encode("utf-8")) == 11326
+    assert hashlib.sha256(journal.encode("utf-8")).hexdigest() == (
+        "1ccb056766b6f46d10aaca4d968b3effd144ed416a38474a0494cfbd2807b067"
+    ), "记录流与改动前逐字节不一致（票 09 不允许动记录面）"
+
+    payload = _bazhen_stage_payload(engine)
+    events = payload["cardEvents"]
+    event = next(item for item in events if item.get("card"))
+    assert event["seat"] == 1 and event["card_type"] == "dodge"
+    assert event["card"]["kind"] == "virtual"
+
+    out = _run_playback_probe(payload)
+    frames = out["stage"]["frames"]
+    flights = [frame for frame in frames if frame.get("flight")]
+    assert len(flights) == 1, f"恰好一次纯虚拟使用的飞行：{[f.get('flight') for f in frames]}"
+    flight = flights[0]["flight"]
+    assert flight["kind"] == "use", "复用 anim.js 的 USE → processing 规则（flight_use）"
+    assert flight["from"] == "hero" and flight["fromSeat"] == 1, "从使用者武将块起飞"
+    assert flight["to"] == "processing"
+    assert flight["cards"] == [virtual.card_id]
+    assert flight["duration"] > 0 and flight["sourceWidth"] == 200
+
+    items = flights[0]["items"]
+    shown = [
+        item for item in items
+        if item["lane"] == "processing" and item["card_id"] == virtual.card_id
+    ]
+    assert len(shown) == 1, f"处理组里要有这张虚拟【闪】：{items}"
+    assert shown[0]["kind"] == "virtual" and shown[0]["category"] == "basic"
+    assert shown[0]["name"] == "闪"
+    assert shown[0]["virtualSeq"] == event["seq"], "去重键 = seq（纯虚拟 card_id 会重号）"
+    assert shown[0]["visible"] is True
+
+    # 同一条记录喂两遍（回放重入）不叠第二条：去重键是 seq。
+    again = _run_playback_probe(
+        {**payload, "records": payload["records"] + payload["records"][-1:]}
+    )
+    repeated = [
+        item for item in again["stage"]["items"]
+        if item["lane"] == "processing" and item["card_id"] == virtual.card_id
+    ]
+    assert len(repeated) == 1, f"同一次使用不许合成两条舞台项：{again['stage']['items']}"
+
+
+def test_the_virtual_use_gate_is_not_bazhen_specific() -> None:
+    """第二条真流程：孙茹【影箭】（准备阶段视为使用一张纯虚拟【杀】）走**同一个**合成口。"""
+    from sgs.skills.hero_xiuli import YINGJIAN
+    from sgs_web.projection import card_events_after
+    from support import run_queries
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hero="sunru", hp=3, hp_max=3), SeatSpec(hp=4)],
+        deck=tuple(range(len(pack.deck.cards))),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    skill_id = YINGJIAN
+
+    class _Sunru:
+        def __init__(self) -> None:
+            self.used = False
+            self.seat = False
+
+        def respond(self, query):
+            if query.kind == QueryKind.SKILL_ACTIVATION and not self.used:
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == skill_id:
+                        self.used = True
+                        return action
+                return PassPlayer().respond(query)
+            if query.kind == QueryKind.SELECT_OPTION and not self.seat:
+                for action in query.legal_actions:
+                    if getattr(action, "choice", None) == "seat:1":
+                        self.seat = True
+                        return action
+                return PassPlayer().respond(query)
+            return PassPlayer().respond(query)
+
+    driver = _Sunru()
+    run_queries(
+        engine,
+        [driver, PassPlayer()],
+        lambda e: any(event.card is not None for event in e.card_events),
+    )
+    event = next(item for item in engine.card_events if item.card is not None)
+    assert event.seat == 0 and event.card_type == "slash"
+    assert event.card.type == "slash" and event.card.virtual_sources == ()
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and any(card.card_id == event.card.card_id for card in record.cards)
+    ], "影箭的虚拟【杀】同样没有 card_move（不是八卦阵专用）"
+
+    records = [
+        item
+        for record in engine.records
+        if (item := visible_record(record, viewer=0, state=engine.state)) is not None
+    ]
+    events = card_events_after(
+        engine.records, after=-1, state=engine.state, events=engine.card_events
+    )
+    virtual_event = next(item for item in events if item.get("card"))
+    out = _run_playback_probe({"stage": True, "records": records, "cardEvents": events})
+    frames = out["stage"]["frames"]
+    flights = [frame for frame in frames if frame.get("flight")]
+    assert len(flights) == 1, "影箭的纯虚拟【杀】也要起飞"
+    assert flights[0]["flight"]["from"] == "hero" and flights[0]["flight"]["fromSeat"] == 0
+    shown = [
+        item for item in flights[0]["items"]
+        if item["lane"] == "processing" and item["card_id"] == event.card.card_id
+    ]
+    assert shown and shown[0]["kind"] == "virtual" and shown[0]["name"] == "杀"
+    assert shown[0]["virtualSeq"] == virtual_event["seq"]
+
+
+def test_a_real_converted_delayed_trick_is_never_drawn_as_an_equipment_card() -> None:
+    """票 09b / R10：【国色】把**装备牌**当【乐不思蜀】——逐帧探测**装备区里没有它**。
+
+    诊断（见 `.scratch/bug-batch-2026q5/issues/09-product-first.md`）：引擎的落点是
+    ``来源 → 处理区（USE） → 判定区（PUT）``，**从没进过装备区**；"先出现在装备区"是
+    **卡面按实体牌类型画**——补丁前的网页载荷把实体装备牌的 ``type`` / ``slot`` /
+    ``attack_range`` / ``description`` 原样带在产物上，``cardCategory`` 先读 ``slot`` ⇒
+    「装」朱印 + 武器插图 + 「武器 · 范围 1」。修法 = 产物装饰把**展示事实**也换成产物的
+    （判定区渲染零改动：``converted`` / ``source`` 一个字没动）。
+    """
+    from types import SimpleNamespace
+
+    from sgs_web.projection import decorate_records_card_tags, visible_snapshot
+
+    pack = _context_pack()
+    equip_types = {ct.id for ct in pack.card_types if ct.category.value == "equipment"}
+    diamond = next(
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card.suit == "diamond" and card.type in equip_types
+    )
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hand=(), equip=(diamond,), hero="jie_daqiao"),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, diamond),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=5)
+    skill_id = "hero.jie_daqiao.guose"
+    captured: dict[str, object] = {}
+    used = {"n": 0}
+
+    def drive(query):
+        if query.kind == QueryKind.PLAY_PHASE and used["n"] == 0:
+            manifests = dict(getattr(query, "preactivations", None) or ())
+            if manifests.get(skill_id):
+                captured["base"] = visible_snapshot(
+                    SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+                )
+                captured["after"] = len(engine.records)
+                used["n"] += 1
+                return ActivateSkill(
+                    skill_id=skill_id,
+                    picks=(diamond,),
+                    choices=("guose_use_indulgence", "seat:1"),
+                    answers_seq=query.seq,
+                )
+        if query.kind == QueryKind.SELECT_OPTION:
+            if str(query.skill_id).endswith(":option"):
+                return SelectOption(choice="guose_use_indulgence", answers_seq=query.seq)
+            return SelectOption(choice="seat:1", answers_seq=query.seq)
+        if query.kind == QueryKind.SELECT_CARDS:
+            return SelectCards(picks=(0,), answers_seq=query.seq)
+        return PassPlayer().respond(query)
+
+    from support import run_queries
+
+    run_queries(
+        engine,
+        [SimpleNamespace(respond=drive), PassPlayer()],
+        lambda e: diamond in e.state.player(1).judge,
+    )
+    assert engine.state.player(0).equip == [], "前提：这张装备牌已经离开装备区"
+
+    records = [
+        item
+        for record in list(engine.records)[captured["after"]:]
+        if (item := visible_record(record, viewer=0, state=engine.state)) is not None
+    ]
+    decorate_records_card_tags(records, engine.state, 0)
+    moved = [
+        card
+        for record in records
+        if record.get("kind") == "delta" and record.get("delta_type") == "card_move"
+        for card in record.get("cards") or []
+        if card.get("card_id") == diamond
+    ]
+    assert len(moved) == 2, f"两张 card_move（进处理区 / 进判定区）：{moved}"
+    for card in moved:
+        assert card["converted"] is True
+        assert card["type"] == "indulgence", f"产物牌型（不是 crossbow）：{card['type']}"
+        assert card["slot"] is None, "装备槽事实不能留在产物上（cardCategory 先读 slot）"
+        assert card["attack_range"] is None
+        assert "武器" not in card["description"], "描述也必须是产物的"
+        assert card["name"] == "乐不思蜀"
+    judge_card = moved[-1]
+    assert judge_card["source"]["card_id"] == diamond, "悬停仍画源实体牌"
+
+    base = {
+        "session_id": "guose",
+        "human_seat": 0,
+        "cursor": int(captured["after"]) - 1,
+        "pending": None,
+        "skills": [],
+        "snapshot": captured["base"],
+    }
+    out = _run_playback_probe({"base": base, "records": records, "stage": True})
+    frames = out["frames"]
+    # ① **离开原位置之后，装备区逐帧都不含它**（它就装在装备区里，"原本位置"是合法的；
+    #    从那条 `card_move(equip → processing)` 起，装备区一格都不许再出现它）。
+    first_move = next(
+        index
+        for index, record in enumerate(records)
+        if record.get("kind") == "delta"
+        and record.get("delta_type") == "card_move"
+        and any(card.get("card_id") == diamond for card in record.get("cards") or [])
+    )
+    for frame in frames[first_move + 1:]:
+        assert all(
+            str(card["card_id"]) != str(diamond)
+            for held in (frame["equip"] or {}).values()
+            for card in held
+        ), f"回放期它不许在装备区里中转：{frame['equip']}"
+    # ② 判定区读产物（判定区渲染零改动：仍靠 converted / source 回答）。
+    judged = frames[-1]["judge"]["1"]
+    assert [card["card_id"] for card in judged] == [diamond]
+    assert judged[0]["converted"] is True
+    assert judged[0]["category"] == "delayed", f"画的是延时锦囊：{judged[0]}"
+    assert judged[0]["type"] == "indulgence" and judged[0]["slot"] is None
+    # ③ 舞台项（中途那一站）也必须是产物，不是装备牌。
+    stage_items = [
+        item for frame in out["stage"]["frames"] for item in frame["items"]
+        if item["card_id"] == diamond
+    ]
+    assert stage_items, "舞台上要看得到这张正在使用的牌"
+    assert all(item["category"] == "delayed" for item in stage_items), stage_items
+    assert all(item["slot"] is None for item in stage_items)
 
 
 def test_a_transformed_response_card_shows_its_product_on_the_stage() -> None:
@@ -14957,6 +15411,12 @@ def test_a_converted_judge_card_shows_its_product_face_and_source() -> None:
     真会话 + 真投影：``state.virtual_judge`` 的键是判定区里那张实体牌，产物的
     ``virtual_sources`` 才是源牌 id。身份键 ``card_id`` **不变**（选面 / 标签 / 落位动画按它
     认牌），牌面字段换成产物，另加 ``converted`` 与 ``source``（源牌完整牌面）。
+
+    bug-batch 2026q5 票 09b / R10：**展示事实也换成产物的**（``type`` / ``slot`` /
+    ``attack_range`` / ``description``）。此前只换 5 格牌面，一张方块装备牌当的
+    【乐不思蜀】会被 ``cardCategory``（先读 ``slot``）/ 牌面插图（按 ``type``）画成装备牌——
+    用户报障"先出现在装备区、再到判定区"。``kind`` 仍描述实体牌（``converted`` 单独说
+    "此槽显示产物"）；判定区渲染零改动。
     """
     session, sword = _judge_session(product="indulgence")
     state = session.engine.state
@@ -14971,9 +15431,16 @@ def test_a_converted_judge_card_shows_its_product_face_and_source() -> None:
     assert entry["name"] == "乐不思蜀" and entry["display_name"] == "乐不思蜀", (
         f"缩略图牌名 = 产物：{entry['name']} / {entry['display_name']}"
     )
-    assert entry["type"] == "qinggang_sword" and entry["kind"] == "normal", (
-        "只覆盖判定槽真正读的 5 格牌面（name / display_name / suit / rank / color）："
-        f"type / kind 仍是那张**实体牌**的事实（converted 单独说'此槽显示产物'）：{entry}"
+    assert entry["type"] == "indulgence", (
+        "展示事实（牌型 / 类别 / 插图）必须是产物的："
+        f"{entry['type']}"
+    )
+    assert entry["slot"] is None and entry["attack_range"] is None, (
+        f"装备槽 / 攻击范围是实体装备牌的事实，不能留在产物上：{entry}"
+    )
+    assert "武器" not in entry["description"], "描述也必须是产物的"
+    assert entry["kind"] == "normal", (
+        "kind 仍描述那张实体牌（`converted` 单独说'此槽显示产物'）"
     )
     assert (entry["suit"], entry["rank"]) == (source_ref.suit, source_ref.rank), (
         "产物继承来源牌的花色 / 点数（规则 §16.3）"

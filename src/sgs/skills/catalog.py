@@ -4104,6 +4104,11 @@ def _fan_effect(host: Any, frame: Any) -> None:
     真实牌：来源 = 它自己；虚拟 / 转化牌：来源 = 它的 ``virtual_sources``（武神的红桃
     手牌、丈八的两张手牌……）；纯虚拟无来源：用 ``pure_virtual_card``。原牌仍按使用 / 打出
     收尾进弃牌堆（虚拟牌由 ``_move_virtual_sources`` 搬来源）。
+
+    **替换后翻牌面**（bug-batch 2026q5 票 09）：卡牌事实在 ``start_use`` 压帧时就记下了
+    （锚 = 那条帧记录），替换发生在它**之后**。纯虚拟【杀】的那条事实带着牌面（舞台 / 飞行
+    用它画）⇒ 这里把最终产物翻进去，否则台上画替换前的牌型、语音也按旧牌型选。真实 /
+    转化牌那条事实没有牌面（``card=None``），这个调用对它是零动作。
     """
     card = frame.data.get("card")
     if card is None:
@@ -4113,6 +4118,9 @@ def _fan_effect(host: Any, frame: Any) -> None:
         frame.data["card"] = transformed_card(host.state, sources, "fire_slash")
     else:
         frame.data["card"] = pure_virtual_card(host.state, "fire_slash")
+    refresh = getattr(host, "refresh_card_use_card", None)
+    if refresh is not None:
+        refresh(frame, frame.data["card"])
     return None
 
 

@@ -1287,6 +1287,11 @@ function stepPlayback(immediate) {
   const record = playback.records[playback.index];
   const liveOnly = Boolean(record.live_only);
   let flightPlan = null;
+  // bug-batch 2026q5 票 09 / R9：纯虚拟牌的一次使用锚在 USE / PLAY 帧 push 记录上，
+  // 记录流里没有 `card_move` ⇒ 飞行层按这条**合成记录**起飞（从使用者武将块到处理区，
+  // 复用 `anim.js` 的 `USE → processing` 规则与 `flight_use`）。合成记录只喂飞行层：
+  // 不写事件流、不写 live view、不进 `logRecords`。
+  let virtualUse = null;
   if (!liveOnly) {
     if (record.kind === "query") {
       playback.querySeat = record.query.actor;
@@ -1317,7 +1322,8 @@ function stepPlayback(immediate) {
     // （`durationOf` 对非牌移动恒为 0，见本函数末尾的 `delayOf`）。
     // D7：把当前档位作为**动画缩放因子**交给飞行层；`delayOf` 的等待在末尾用同一个 base，
     // 两处同源，50ms 档才会"动画与间隔一起缩"。
-    flightPlan = animPlanFlight(record, state.eventDelayMs);
+    virtualUse = pureVirtualUseFlight(record);
+    flightPlan = animPlanFlight(virtualUse || record, state.eventDelayMs);
     animPlanPhase(record);
   }
   // U3-05（D11）：每条记录先把**可见**变化写进 live view，再**从它**重绘全表——手牌数 /
@@ -1390,7 +1396,8 @@ function stepPlayback(immediate) {
   playback.index += 1;
   // 票 07：下一步先过暂停门（登记表里有人要求暂停时记录流冻住，放行后再一次补齐）。
   // `immediate` 侧不排计时器、也不问判据——flushPlayback 的连跑与烟测的 step() 走那条。
-  if (!immediate) schedulePlaybackStep(delayOf(record));
+  // 票 09：纯虚拟牌那一趟按**合成记录**的飞行时长等（与 `card_move` 同一条节奏公式）。
+  if (!immediate) schedulePlaybackStep(delayOf(virtualUse || record));
 }
 
 /** 把整批回放**立刻**跑完（测试与"收到新视图前先收尾"用）。 */
@@ -1565,6 +1572,105 @@ function processingProductFor(cards, products = state.processingProducts) {
   return products[sourceGroupKey((cards || []).map((card) => card.card_id))] || null;
 }
 
+/** 一次**纯虚拟使用**的锚点：`card_events` 里与这条记录同 `seq` 的那条事件（票 09 / R9）。
+ *
+ * 纯虚拟牌在记录流里**没有任何能携带牌面的格子**（`journal.py` 不记帧私有 data、它也没有
+ * `card_move`），唯一在正确 `seq` 上知道"这次用了一张虚拟牌"的通道是 `card_events`
+ * （引擎在 USE / PLAY 帧 **push 之后**立刻 append，`seq` = 那条帧记录）。服务端从票 09
+ * 起在纯虚拟事件上带 `card` 牌面；没有 `card` 的（转化 / 实体牌）一律不认。
+ *
+ * **去重键 = `seq`**：纯虚拟牌的 `card_id` 由（牌名, 来源集合, 牌堆张数）派生，同名牌的
+ * 每一次使用都**重号**（`virtual.py:pure_virtual_card` 的注释），按 id 认会把第二次使用
+ * 认成第一次。
+ */
+function pureVirtualUseEvent(record) {
+  if (!record || record.kind !== "frame" || record.op !== "push") return null;
+  const seq = Number(record.seq);
+  if (!Number.isFinite(seq)) return null;
+  for (const event of state.cardEvents || []) {
+    if (!event || Number(event.seq) !== seq) continue;
+    if (!event.card || typeof event.card !== "object") continue;
+    return event;
+  }
+  return null;
+}
+
+/** 纯虚拟使用 → 一条 `card_move(reason=USE, 武将块 → 处理区)` 的**合成记录**（只喂飞行层）。
+ *
+ * 不写事件流、不写 live view、不进 `state.logRecords`——它只是 `animPlanFlight` 的入参，
+ * 复用 `anim.js` 的 `USE → processing` 规则（`flight_use`）与「从武将块起飞」的锚点：
+ * 记录面没有 `from_zone`（纯虚拟牌不从任何区域出发），使用者武将块是唯一现成的锚点。
+ */
+function pureVirtualUseFlight(record) {
+  const event = pureVirtualUseEvent(record);
+  if (!event) return null;
+  const seat = Number(event.seat);
+  return {
+    kind: "delta",
+    delta_type: "card_move",
+    seq: Number(record.seq),
+    frame_id: stageFrameOf(record),
+    reason: "USE",
+    owner: Number.isFinite(seat) ? seat : null,
+    from_zone: { zone: "hero", seat: Number.isFinite(seat) ? seat : null },
+    to_zone: { zone: "processing" },
+    cards: [event.card],
+  };
+}
+
+/** 纯虚拟使用 → 一条 `lane:"processing"` 舞台项（票 09；与 `applyActionVirtualCard` 同落点）。
+ *
+ * 牌面来自 `card_events` 那条事件的 `card`（服务端 `display.card_payload`，`kind:"virtual"`
+ * ⇒ 前端画「虚」角标）。寿命照既有 `stageLane`：挂在 USE / PLAY 帧上，帧 `pop` 起淡出。
+ * **去重键 = `seq`**（`stage.virtualSeq`）；同 `card_id` 但**没有** `virtualSeq` 的旧项是
+ * 同批 action 记录那条合成路建的（合成载荷 / 旧服务端），认领它、不叠第二条。
+ */
+function applyPureVirtualUse(record, effectCards, now) {
+  const event = pureVirtualUseEvent(record);
+  if (!event) return;
+  const held = effectCards || [];
+  const seq = Number(record.seq);
+  const frameId = stageFrameOf(record);
+  const existing = held.find(
+    (item) => item && item.stage && item.stage.virtualSeq === seq,
+  );
+  if (existing) {
+    existing.stage.lane = "processing";
+    existing.stage.frameId = frameId;
+    existing.stage.enteredAt = now;
+    existing.stage.fadeAt = null;
+    return;
+  }
+  // 同批 action 记录（`action.card`）已经建过一条同 id 的项：认领它 —— 那是**同一次使用**
+  // 的第二种记录面（纯虚拟牌没有 action 卡的正常流程里不会出现），不能让同一张牌占两条。
+  const unanchored = held.find(
+    (item) => item && item.stage
+      && item.stage.virtualSeq === undefined
+      && item.stage.lane === "processing"
+      && String(item.card_id) === String(event.card.card_id),
+  );
+  if (unanchored) {
+    const stage = unanchored.stage;
+    Object.assign(unanchored, event.card);
+    unanchored.stage = stage;
+    stage.lane = "processing";
+    stage.frameId = frameId;
+    stage.enteredAt = now;
+    stage.fadeAt = null;
+    stage.virtualSeq = seq;
+    return;
+  }
+  const item = stageItem(event.card, {
+    lane: "processing",
+    frameId,
+    enteredAt: now,
+    source: Number.isFinite(Number(event.seat)) ? Number(event.seat) : null,
+    fromZone: { zone: "hero", seat: Number.isFinite(Number(event.seat)) ? Number(event.seat) : null },
+  });
+  item.stage.virtualSeq = seq;
+  held.push(item);
+}
+
 /** 公开亮牌的逐事件派生（M5-08a / U3-01）：``card_reveal`` 进**展示组**。
  *
  * 亮牌不移动、也不写任何「已知」状态；它只在**中央舞台 + 事件流**留痕。展示项挂到
@@ -1674,6 +1780,10 @@ function applyEffectDelta(
     if (record.op === "push" && record.frame_kind) {
       frameKinds.set(String(record.frame_id), String(record.frame_kind));
     }
+    // bug-batch 2026q5 票 09 / R9：**纯虚拟牌**的一次使用锚在这条 push 记录上——
+    // 记录流里没有它的牌面（没有 `card_move`），`card_events` 是唯一带牌面的通道。
+    // 合成一条处理中项（与 `card_move` 同一条路、同一去重），不新增记录、不改记录流。
+    if (record.op === "push") applyPureVirtualUse(record, held, now);
     if (record.op === "pop") {
       // **JUDGE 帧不按 pop 淡出**：判定牌的每一次离区都有自己的 `card_move`（进弃牌堆 /
       // 改判者手牌 / 被【天妒】获得），帧 pop 时**还留在处理区**的那张是技能有意留着的
