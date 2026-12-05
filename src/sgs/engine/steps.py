@@ -2414,6 +2414,11 @@ def _rejudge_plain_offers(
     action = host.ask_respond(frame, seat, Timing.JUDGE_CARD_BEFORE_EFFECT, ctx)
     if host.suspended(action):
         return "stay", None
+    if host.cancelled(action):
+        # 应答者已阵亡、窗口外：这一问没有发生 ⇒ 按放弃收口（窗口随后按存活重滤）。
+        for offer in offers:
+            _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
     if isinstance(action, SubstituteJudgeCard):
         control = host.substitute_judge_card(
             frame, seat=seat, new_card=action.card, skill_id=action.skill_id
@@ -2461,6 +2466,10 @@ def _rejudge_subject_offer(
     )
     if host.suspended(activated):
         return "stay", None
+    if host.cancelled(activated):
+        # 持有者已阵亡、窗口外：这一问没有发生 ⇒ 按放弃收口，不进入挑牌。
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
     if getattr(activated, "choice", None) != REJUDGE_ACTIVATE_OPTION:
         _decline_rejudge_offer(frame, seat, offer)
         return "declined", None
@@ -2498,6 +2507,10 @@ def _rejudge_subject_offer(
     )
     if host.suspended(confirmed):
         return "stay", None
+    if host.cancelled(confirmed):
+        # 同上：确认这一问没有发生 ⇒ 按放弃收口（挑中的牌留在原处）。
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
     if getattr(confirmed, "choice", None) != REJUDGE_CONFIRM_OPTION:
         _decline_rejudge_offer(frame, seat, offer)
         return "declined", None

@@ -781,6 +781,9 @@ def _jijiang_mou_end(host: Any, frame: Frame) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 持有者已阵亡、窗口外：这一问没有发生 ⇒ 停在本段，不记目标。
+            return None
         target = int(str(answer.choice).split(":", 1)[1])
         frame.data[_JIJIANG_MOU_TARGET_KEY] = target
     ally = frame.data.get(_JIJIANG_MOU_ALLY_KEY)
@@ -799,6 +802,9 @@ def _jijiang_mou_end(host: Any, frame: Frame) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 同上：盟友这一问没有发生 ⇒ 停在本段，不记盟友。
+            return None
         ally = int(str(answer.choice).split(":", 1)[1])
         frame.data[_JIJIANG_MOU_ALLY_KEY] = ally
     choice = frame.data.get(_JIJIANG_MOU_CHOICE_KEY)
@@ -813,6 +819,9 @@ def _jijiang_mou_end(host: Any, frame: Frame) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 盟友已阵亡、窗口外：这一问没有发生 ⇒ 不记选择、不使用【杀】。
+            return None
         choice = str(answer.choice)
         frame.data[_JIJIANG_MOU_CHOICE_KEY] = choice
     frame.data[_JIJIANG_MOU_DONE_KEY] = True

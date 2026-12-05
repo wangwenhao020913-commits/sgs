@@ -101,7 +101,12 @@ UNADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/effects/ops.py", "_take_one_zone_card", 1),
     ("src/sgs/effects/ops.py", "resolve_borrowed_sword", 1),
     ("src/sgs/effects/ops.py", "resolve_duel", 1),
-    ("src/sgs/engine/steps.py", "_rejudge_window", 1),
+    # 2026-12-06 补登记（cancelled-reads-red 票 01）：`_ask_rejudge_pick` 把
+    # `host.ask_selection(...)` 的返回值**原样**交给两个调用方
+    # （`_rejudge_subject_offer` / `_rejudge_extended_offer`），两边都读
+    # `host.cancelled(picked)` ⇒ 属文件头"盲区 1"（`return host.ask_...` 认得保守），
+    # 登记而不在 helper 里做一次空读。
+    ("src/sgs/engine/steps.py", "_ask_rejudge_pick", 1),
     ("src/sgs/engine/steps.py", "near_death_ask", 1),
     ("src/sgs/engine/steps.py", "rank_compare_pick", 1),
     ("src/sgs/skills/active.py", "_ask_multi_target_seats", 1),
@@ -186,7 +191,7 @@ ADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/effects/ops.py", "_take_one_zone_card", 0),
     ("src/sgs/effects/ops.py", "resolve_borrowed_sword", 1),
     ("src/sgs/effects/ops.py", "resolve_duel", 1),
-    ("src/sgs/engine/steps.py", "_rejudge_window", 0),
+    ("src/sgs/engine/steps.py", "_ask_rejudge_pick", 0),
     ("src/sgs/engine/steps.py", "near_death_ask", 0),
     ("src/sgs/engine/steps.py", "rank_compare_pick", 0),
     ("src/sgs/skills/active.py", "_ask_multi_target_seats", 0),

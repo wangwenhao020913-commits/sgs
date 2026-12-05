@@ -206,6 +206,9 @@ def _yuce_effect(host: Any, frame: Frame, answers: Any) -> Control:
             )
             if host.suspended(picked):
                 return "stay"
+            if host.cancelled(picked):
+                # 来源已阵亡、窗口外：这一问没有发生 ⇒ 不弃牌、不回复。
+                return None
             if not picked:
                 return None
             control = host.move_in_frame(
@@ -372,6 +375,9 @@ def _chengxiang_effect(host: Any, frame: Frame, answers: Any) -> Control:
         )
         if host.suspended(picked):
             return "stay"
+        if host.cancelled(picked):
+            # 持有者已阵亡、窗口外：这一问没有发生 ⇒ 停在本段（亮出的牌不搬）。
+            return None
         gained = tuple(int(card_id) for card_id in picked)
         frame.data[_CHENGXIANG_GAINED_KEY] = gained
         frame.data[_CHENGXIANG_REST_KEY] = tuple(

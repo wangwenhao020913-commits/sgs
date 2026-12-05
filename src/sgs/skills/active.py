@@ -1060,6 +1060,9 @@ def _rende_mou_use_basic(host: Any, frame: Frame, owner: int) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 发起者已阵亡、窗口外：这一问没有发生 ⇒ 停在本段，不记牌名。
+            return None
         type_id = str(answer.choice)
         frame.data[_RENDE_MOU_NAME_KEY] = type_id
     card = pure_virtual_card(state, str(type_id))
@@ -1081,6 +1084,9 @@ def _rende_mou_use_basic(host: Any, frame: Frame, owner: int) -> Any:
             )
             if host.suspended(answer):
                 return "stay"
+            if host.cancelled(answer):
+                # 同上：目标这一问没有发生 ⇒ 不进入付代价 / 使用。
+                return None
             target = int(str(answer.choice).split(":", 1)[1])
             frame.data[_RENDE_MOU_TARGET_KEY] = target
         targets = (int(target),)
@@ -1279,6 +1285,10 @@ def rende_mou_provider(host: Any, frame: Any, actor: int, timing: Timing) -> Con
             )
             if host.suspended(answer):
                 return "stay"
+            if host.cancelled(answer):
+                # 应答者已阵亡、窗口外：这一问没有发生 ⇒ 按"不提供"收口，不付蓄力点。
+                provider_give_up(frame)
+                return None
             name = str(answer.choice)
         frame.data[_RENDE_MOU_PROVIDER_KEY] = name
     if not host.spend_charge(frame, actor, _RENDE_MOU_CHARGE.cost):
@@ -12640,6 +12650,9 @@ def _junxing_effect(host: Any, frame: Any, answers: FlowAnswers) -> Control:
             )
             if host.suspended(picked):
                 return "stay"
+            if host.cancelled(picked):
+                # 目标已阵亡、窗口外：这一问没有发生 ⇒ 停在这一段（已付的代价不追回）。
+                return None
             if not picked:
                 return None
             control = _move_to_discard(
