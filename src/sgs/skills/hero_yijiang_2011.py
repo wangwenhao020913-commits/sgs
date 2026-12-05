@@ -984,8 +984,11 @@ def _zhichi_cancels_this_card(host: Any, frame: Any) -> bool:
     if target != int(owner):
         # `_zhichi_effectiveness` 自己会判 `ctx.owner == ctx.target`；先省一次链。
         return False
+    raw_source = frame.data.get("source")
     ctx = ModifierContext(
-        subject=int(frame.data.get("source", -1)),
+        # 无来源的使用（技能造出的虚拟牌 / 无主牌）在帧里是 ``None``：谓词的
+        # ``ctx.subject`` 只用来判"这牌是谁用的"，这里归一成 ``-1``（不是座位号）。
+        subject=int(raw_source) if raw_source is not None else -1,
         target=target,
         role=ModifierRole.TARGET,
         card=card,
