@@ -5728,12 +5728,14 @@ from .heroes import (  # noqa: E402  （末尾 import 是刻意的）
 from .active import (  # noqa: E402  （末尾 import 是刻意的）
     GUOHUO,
     JIE_JIANYING,
+    RENDE_MOU,
     SHEJIAN,
     active_skill_definitions,
     WUYI,
     guohuo_provider,
     jie_jianying_provider,
     register_activation,
+    rende_mou_provider,
     shejian_provider,
     wuyi_provider,
 )
@@ -5901,6 +5903,9 @@ register_provider(WUYI, wuyi_provider)
 #    不经过 `ProviderWindows` 的 `owner == subject` 判据）。`required` 由窗口给出，回调据此
 #    决定产物是纯虚拟雷【杀】还是纯虚拟【闪】。
 register_provider(SHEJIAN, shejian_provider)
+# 谋攻篇-知包·谋刘备【仁德】③ 的被动入口（mou-gong-zhi-mouliubei 票 01）：七扇"要基本牌"
+# 的窗口，产物 = 纯虚拟基本牌。候选侧由声明上的 `ProviderWindows.offers` 追加。
+register_provider(RENDE_MOU, rende_mou_provider)
 # 【激将】的「出牌阶段主动**使用**【杀】」侧（yijiang-2014-round2 票 20）：它不是 A 族
 # （声明由 `lord_request._lord_request_definition` 造），故发动回调同样只能在**这里**
 # 登记——两个模块都已 import 完之后。标准 / 界两条声明共用同一条流水线。

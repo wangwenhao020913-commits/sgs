@@ -55,7 +55,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.data import SkillType, hero_skill_id
+from sgs.data import Kingdom, SkillType, hero_skill_id
 from sgs.effects import (
     CarrierKind,
     attack_range,
@@ -63,6 +63,7 @@ from sgs.effects import (
     distance,
     is_slash,
     locate,
+    targets_within_attack_range,
 )
 from sgs.resolution import Frame
 from sgs.state import (
@@ -79,12 +80,16 @@ from sgs.timing import Timing
 from .beishui import beishui_id, beishui_options, run_beishui
 from .catalog import (
     MATCH_OWNER_KEY,
+    BadgeKind,
     Hook,
     SkillDef,
+    instance_key,
     mark_skill_used_this_turn,
+    resolve_instances,
     skill_used_this_turn,
 )
 from .flow import SkillFlow, zero_step_effect
+from .virtual import pure_virtual_card
 
 __all__ = [
     "MOU_TIANYU",
@@ -616,6 +621,263 @@ _YANGSHI = SkillDef(
 )
 
 
+# ---------------------------------------------------------------------------
+# 谋攻篇-知包·谋刘备【激将】（mou-gong-zhi-mouliubei 票 01）：主公技
+#
+# 牌面（用户 `技能.txt` 逐字；OL 现行文本）：
+#
+#   激将
+#     主公技，出牌阶段结束时，你可以选择一名角色，令一名攻击范围内含有其且体力值不小于你的
+#     其他蜀势力角色选择一项：1.视为对其使用一张【杀】；2.跳过下一个出牌阶段。
+#
+# 口径（用户 2026-12-06 签；`01-mou-liubei.md` §4 / §10.4）：
+#   - 「一名角色」**含自己**；「攻击范围内含有其」在"其 = 该盟友自己"时**不算**
+#     （`targets_within_attack_range` 天然排除自己）；
+#   - 选项 1 的【杀】由**被选中的盟友**视为使用（使用次数 / 距离 / 伤害来源都按盟友算）；
+#   - 选项 2 = 该座位**下一个回合开始时**置跳过位（`TURN_START` 强制簿记钩子调
+#     `Engine.skip_play_phase`；不能在 `PHASE_PLAY_START` 写——那一步在派发钩子**之前**
+#     就把跳过位 pop 掉了）；
+#   - 「欠一次跳过」画成**被欠座位**上的标签「跳过出牌阶段」（用户 Q9 点名要组件）。
+# ---------------------------------------------------------------------------
+
+JIJIANG_MOU = hero_skill_id("mou_liubei", "jijiang")
+"""谋刘备【激将】的全限定技能 id（数据面 = `heroes.mou_gong_zhi.json`）。"""
+
+_JIJIANG_MOU_SKIP_SHIFT = 64
+"""`skill_state` 里"欠一次跳过出牌阶段"的座位位段起始位（位 64..71 = 座位 0..7）。
+
+既有位段到 56（`:data:`~sgs.skills.hero_xiuli._FENYIN_COLOR_SHIFT`）为止，57..63 留给
+本批的【章武】记录位段（框架票落地时登记），故从 64 起。作用域 = **整局**（不进
+`_PHASE_STATE_MASK` / `_TURN_USED`），与"下一个回合"的语义一致。
+"""
+
+_JIJIANG_MOU_SKIP_BITS = 0xFF << _JIJIANG_MOU_SKIP_SHIFT
+
+JIJIANG_MOU_SLASH = "jijiang_mou:slash"
+JIJIANG_MOU_SKIP = "jijiang_mou:skip"
+"""盟友二选一的选项 id（文案住 `options.js:OPTION_LABELS`，逐字取牌面）。"""
+
+_JIJIANG_MOU_ASK_TARGET = f"{JIJIANG_MOU}.seat"
+"""手写询问位置：第一步"选择一名角色"（`seat:N` 选项）。"""
+
+_JIJIANG_MOU_ASK_ALLY = f"{JIJIANG_MOU}.ally"
+"""手写询问位置：第二步"选择一名…其他蜀势力角色"。"""
+
+_JIJIANG_MOU_ASK_CHOICE = f"{JIJIANG_MOU}.choice"
+"""手写询问位置：第三步**由盟友回答**的二选一。"""
+
+_JIJIANG_MOU_TARGET_KEY = "jijiang_mou:target"
+_JIJIANG_MOU_ALLY_KEY = "jijiang_mou:ally"
+_JIJIANG_MOU_CHOICE_KEY = "jijiang_mou:choice"
+_JIJIANG_MOU_DONE_KEY = "jijiang_mou:done"
+"""帧私有游标：三步各一个 + 收尾位（重入既不重问、也不重复使用 / 置位）。"""
+
+
+def jijiang_mou_pending_seats(state: GameState, owner: int) -> frozenset[int]:
+    """``owner`` 的【激将】已经欠下、还没兑现的"跳过出牌阶段"座位集合（投影的标签读它）。"""
+    key = _jijiang_mou_state_key(state, owner)
+    if key is None:
+        return frozenset()
+    flags = int(state.skill_state.get(key, 0)) >> _JIJIANG_MOU_SKIP_SHIFT
+    return frozenset(seat for seat in range(8) if flags >> seat & 1)
+
+
+def _jijiang_mou_state_key(state: GameState, owner: int) -> str | None:
+    for instance in resolve_instances(state):
+        if instance.owner == owner and instance.skill_id == JIJIANG_MOU:
+            return instance_key(instance)
+    return None
+
+
+def jijiang_mou_mark_skip(state: GameState, owner: int, seat: int) -> None:
+    key = _jijiang_mou_state_key(state, owner)
+    if key is not None and 0 <= seat < 8:
+        state.skill_state[key] = int(state.skill_state.get(key, 0)) | (
+            1 << (_JIJIANG_MOU_SKIP_SHIFT + seat)
+        )
+
+
+def _jijiang_mou_clear_skip(state: GameState, owner: int, seat: int) -> None:
+    key = _jijiang_mou_state_key(state, owner)
+    if key is None or key not in state.skill_state:
+        return
+    remaining = int(state.skill_state[key]) & ~(1 << (_JIJIANG_MOU_SKIP_SHIFT + seat))
+    if remaining:
+        state.skill_state[key] = remaining
+    else:
+        del state.skill_state[key]
+
+
+def _jijiang_mou_qualified_ally(
+    state: GameState, owner: int, ally: int, target: int
+) -> bool:
+    """`ally` 能不能被"令"去打 `target`：其他蜀势力 ∧ 体力 ≥ 你 ∧ 攻击范围含目标。
+
+    「其 = 该盟友自己」**不算**（用户 Q7②）：`targets_within_attack_range` 只列**其他**
+    存活角色，故"目标就是盟友自己"天然不成立。
+    """
+    if ally == owner:
+        return False
+    player = state.player(ally)
+    if not player.alive or player.kingdom is not Kingdom.SHU:
+        return False
+    if int(player.hp) < int(state.player(owner).hp):
+        return False
+    return target in targets_within_attack_range(state, ally)
+
+
+def jijiang_mou_ally_pool(
+    state: GameState, owner: int, target: int
+) -> tuple[int, ...]:
+    """第二步的池：能对 `target` 出手的其他蜀势力角色（座位序）。"""
+    return tuple(
+        player.seat
+        for player in state.players
+        if _jijiang_mou_qualified_ally(state, owner, int(player.seat), int(target))
+    )
+
+
+def _jijiang_mou_target_pool(state: GameState, owner: int) -> tuple[int, ...]:
+    """第一步的池：**至少有一个合格盟友能打到**的存活角色（含自己）。
+
+    这样"选完目标之后第二步的池为空"永远不会发生（不会出现"选了目标却没人能被令"）。
+    """
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and jijiang_mou_ally_pool(state, owner, int(player.seat))
+    )
+
+
+def _jijiang_mou_end_condition(host: Any, frame: Frame) -> bool:
+    """「出牌阶段结束时」：这是**自己的**出牌阶段结束（阶段体帧的 ``source`` = 当前回合角色），
+    且此刻至少有一个"目标 + 盟友"的组合（否则连"是否发动"都不问）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    if owner is None or source is None or int(source) != int(owner):
+        return False
+    return bool(_jijiang_mou_target_pool(host.state, int(owner)))
+
+
+def _jijiang_mou_end(host: Any, frame: Frame) -> Any:
+    """主公技的三步：选角色 → 选蜀势力盟友 → **盟友**二选一 → 执行。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    state = host.state
+    if frame.data.get(_JIJIANG_MOU_DONE_KEY):
+        return None
+    target = frame.data.get(_JIJIANG_MOU_TARGET_KEY)
+    if target is None:
+        pool = _jijiang_mou_target_pool(state, owner)
+        if not pool:
+            frame.data[_JIJIANG_MOU_DONE_KEY] = True
+            return None
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_END,
+            skill_id=_JIJIANG_MOU_ASK_TARGET,
+            options=tuple(f"seat:{seat}" for seat in pool),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        target = int(str(answer.choice).split(":", 1)[1])
+        frame.data[_JIJIANG_MOU_TARGET_KEY] = target
+    ally = frame.data.get(_JIJIANG_MOU_ALLY_KEY)
+    if ally is None:
+        pool = jijiang_mou_ally_pool(state, owner, int(target))
+        if not pool:
+            frame.data[_JIJIANG_MOU_DONE_KEY] = True
+            return None
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_END,
+            skill_id=_JIJIANG_MOU_ASK_ALLY,
+            options=tuple(f"seat:{seat}" for seat in pool),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        ally = int(str(answer.choice).split(":", 1)[1])
+        frame.data[_JIJIANG_MOU_ALLY_KEY] = ally
+    choice = frame.data.get(_JIJIANG_MOU_CHOICE_KEY)
+    if choice is None:
+        answer = host.ask_option(
+            frame,
+            int(ally),
+            Timing.PHASE_PLAY_END,
+            skill_id=_JIJIANG_MOU_ASK_CHOICE,
+            options=(JIJIANG_MOU_SLASH, JIJIANG_MOU_SKIP),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        choice = str(answer.choice)
+        frame.data[_JIJIANG_MOU_CHOICE_KEY] = choice
+    frame.data[_JIJIANG_MOU_DONE_KEY] = True
+    if choice == JIJIANG_MOU_SKIP:
+        jijiang_mou_mark_skip(state, owner, int(ally))
+        return None
+    host.start_use(
+        pure_virtual_card(state, "slash"),
+        source=int(ally),
+        targets=(int(target),),
+        use_timing=Timing.PHASE_PLAY_END,
+    )
+    return None
+
+
+def _jijiang_mou_tick_condition(host: Any, frame: Frame) -> bool:
+    """「该座位下一个回合开始时」= 当前回合角色正是欠着一次跳过的那个座位。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    if owner is None or source is None:
+        return False
+    return int(source) in jijiang_mou_pending_seats(host.state, int(owner))
+
+
+def _jijiang_mou_tick(host: Any, frame: Frame) -> Any:
+    """兑现"跳过下一个出牌阶段"：在**回合开始时**写跳过位（早于 `_phase_play_start` 的 pop）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    seat = int(frame.data["source"])
+    _jijiang_mou_clear_skip(host.state, owner, seat)
+    host.skip_play_phase(seat)
+    return None
+
+
+_JIJIANG_MOU = SkillDef(
+    skill_id=JIJIANG_MOU,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.LORD,
+    hooks=(
+        Hook(
+            Timing.PHASE_PLAY_END,
+            condition=_jijiang_mou_end_condition,
+            handler=_jijiang_mou_end,
+        ),
+        Hook(
+            Timing.TURN_START,
+            condition=_jijiang_mou_tick_condition,
+            handler=_jijiang_mou_tick,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    badge=BadgeKind.WINDOW,
+    requirement=(
+        "出牌阶段结束时，你可以选择一名角色，令一名攻击范围内含有其且体力值不小于你的其他"
+        "蜀势力角色选择一项：1.视为对其使用一张【杀】；2.跳过下一个出牌阶段。"
+    ),
+    step_requirements={
+        "seat": "选择一名角色（可以选自己）",
+        "ally": "选择一名攻击范围内含有该角色、且体力值不小于你的其他蜀势力角色",
+        "choice": "选择一项：视为对其使用一张【杀】 / 跳过下一个出牌阶段",
+    },
+)
+
+
 def mou_gong_zhi_skill_definitions() -> tuple[SkillDef, ...]:
-    """谋攻篇-知包的声明：【震袭】（票 02）+【扬师】（票 03）。"""
-    return (_ZHENXI, _YANGSHI)
+    """谋攻篇-知包的声明：【震袭】（票 02）+【扬师】（票 03）+ 谋刘备【激将】（票 01）。"""
+    return (_ZHENXI, _YANGSHI, _JIJIANG_MOU)

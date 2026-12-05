@@ -76,6 +76,10 @@ from sgs.skills import (
     resolve_instances,
     skill_used_this_turn,
 )
+from sgs.skills.hero_mou_gong_zhi import (
+    JIJIANG_MOU,
+    jijiang_mou_pending_seats,
+)
 from sgs.state import (
     CardRef,
     FrameKind,
@@ -1558,6 +1562,21 @@ def seat_hero_zones(
     return out
 
 
+def _jijiang_mou_skip_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """谋刘备【激将】选项 2 的座位标签：这个座位**欠着一次出牌阶段跳过**（用户 Q9 要组件）。
+
+    判据一字不改地取技能侧的座位位段（:func:`~sgs.skills.hero_mou_gong_zhi.jijiang_mou_pending_seats`），
+    投影不按技能名猜、也不自己存一份。**载荷只有** ``{"tag": "skip_play_phase",
+    "label": "跳过出牌阶段"}``（布尔类状态只写一句话，不带 ``parts``）；没有欠账 ⇒ ``None``
+    ⇒ 整条不画。``ANY_SEAT`` 档没有实例闸，故"谋刘备失去激将"时位段随 `skill_state` 键一起
+    消失（`prune_skill_state`）。
+    """
+    for player in state.players:
+        if seat in jijiang_mou_pending_seats(state, int(player.seat)):
+            return {"tag": "skip_play_phase", "label": "跳过出牌阶段"}
+    return None
+
+
 def _luoyi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """【裸衣】的座位标签（skill-display 票 01 的**迁移产物**；标准 / 界两版共用一份）。
 
@@ -2097,6 +2116,10 @@ BADGE_PROVIDERS: Mapping[
         _FUYIN_SKILL_ID: ((BadgeScope.SELF, _fuyin_badge),),
         # 【雄乱】"生效期间画在**目标**身上"（spec §5 第 07 行 / Q8 / Q12a）⇒ ``ANY_SEAT``：
         # 每个座位各问一次，"生效中"由构造器自己从禁令来源判（这一档没有实例闸）。
+        # 谋攻篇-知包·谋刘备【激将】（mou-gong-zhi-mouliubei 票 01）：**欠一次跳过**画在
+        # 被令的那个座位上（用户 Q9 点名要组件）。判据 = 激将实例的 `skill_state` 座位位段，
+        # 构造器按"每个持有者"各查一次（`ANY_SEAT`：投影只取不判）。
+        JIJIANG_MOU: ((BadgeScope.ANY_SEAT, _jijiang_mou_skip_badge),),
         _XIONGLUAN_SKILL_ID: ((BadgeScope.ANY_SEAT, _xiongluan_badge),),
         # 【义绝】同一条纪律（spec §5 第 08 行 / Q8 / Q12a）⇒ 与【雄乱】**同一个判据**（禁令
         # 来源里有这条 id），故两条同时命中一个座位时两个标签并列；红色分支没有持续状态

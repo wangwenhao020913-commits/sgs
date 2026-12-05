@@ -4458,6 +4458,22 @@ def _coverage_jie_jijiang():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_mou_rende():
+    """谋刘备【仁德】（mou-gong-zhi-mouliubei 票 01）：手里两张"便宜牌" + 一名对手。
+
+    两档预发动都渲得出来（给牌档：有牌 + 有目标；视为使用档：蓄力点 0 时**不出现**，
+    故这条覆盖场景只钉"给牌档"这一条路——AI 走的就是它）。
+    """
+    low = tuple(_ids("lightning")[:2])
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="mou_liubei", hp=2, hp_max=4, hand=low), SeatSpec()],
+        deck=_deck_excluding(*low),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_jie_rende():
     low = tuple(_ids("lightning")[:2])
     state = build_state(
@@ -5078,6 +5094,7 @@ _COVERAGE_CASES = {
     "hero.jie_wuyi_mobile.benxi": _coverage_jie_benxi,
     "hero.liubei.rende": _coverage_rende,
     "hero.jie_liubei.rende": _coverage_jie_rende,
+    "hero.mou_liubei.rende": _coverage_mou_rende,
     # yijiang-2014-round2 票 20：【激将】的出牌阶段主动「使用【杀】」入口（声明级 flow）。
     "hero.liubei.jijiang": _coverage_jijiang,
     "hero.jie_liubei.jijiang": _coverage_jie_jijiang,

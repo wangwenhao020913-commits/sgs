@@ -1290,7 +1290,8 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // zhujun 票 01：始计篇-严包·朱儁（新真名「朱儁」）⇒ 真名 80 → 81、版本 122 → 123。
   // xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操（新真名「凌操」）⇒ 真名 88、版本 130。
   // zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 真名 93 → 94、版本 136 → 137。
-  ui.state.heroCatalog.length === 94 && catalogVersions.length === 138,
+  // mou-gong-zhi-mouliubei 票 01：谋刘备（真名「刘备」已在池里）⇒ 真名 94 不变、版本 138 → 139。
+  ui.state.heroCatalog.length === 94 && catalogVersions.length === 139,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

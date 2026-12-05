@@ -43,6 +43,7 @@ from typing import Any
 
 from sgs.data import (
     Category,
+    ChargeDecl,
     Color,
     Gender,
     Kingdom,
@@ -131,13 +132,16 @@ from .catalog import (
     _QIANXUN_WINDOW,
     _USED_SECOND,
     _move_by_source,
+    charge_capability,
     instance_key,
     limited_skill_used,
     mark_limited_skill_used,
     mark_round_skill_used,
+    mark_skill_used_this_turn,
     resolve_instances,
     round_skill_uses,
     same_kingdom,
+    skill_used_this_turn,
 )
 from .virtual import pure_virtual_card, transformed_card, virtual_dodge
 
@@ -890,6 +894,400 @@ JIE_RENDE_FLOW = SkillFlow(
     once_per_phase=False,
 )
 """界【仁德】的两步流水线：给任意张手牌 → **本阶段还没收过**的一名其他角色（可再发动）。"""
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-知包·谋刘备【仁德】（mou-gong-zhi-mouliubei 票 01）：蓄力技（0/8）
+#
+# 牌面（用户 `技能.txt` 逐字；OL 现行文本）：
+#
+#   仁德
+#     蓄力技，（0/8）①出牌阶段开始时，你获得2点“蓄力”点。
+#     ②出牌阶段，你可以将任意张牌交给一名此阶段未以此法获得过牌的其他角色，然后你获得
+#       等量的“蓄力”点。
+#     ③每回合限一次，当你需要使用或打出基本牌时，你可以消耗2点“蓄力”点，视为使用或
+#       打出之。
+#
+# 三条落地口径（用户 2026-12-06 签；`01-mou-liubei.md` §10 / §11）：
+#
+# - ②「任意张牌」= **手牌 ∪ 装备区**；「此阶段未以此法获得过牌」= 本出牌阶段
+#   （出牌阶段起点复位；座位位段 = `~sgs.skills.catalog._GIVEN_TO_MASK`，与界【仁德】
+#   同一份布局，不同 `skill_id` ⇒ 不同 `skill_state` 键，不撞）；
+# - ③ 是**两个入口**：「需要使用 / 打出」这句措辞一定同时含**出牌阶段主动**（本族流水线
+#   的第 2 档）与**被询问时的被动**（七扇"要基本牌"窗口的提供者）。两者共用同一个
+#   "每回合限一次"位（`_TURN_USED`）与同一次 2 点消耗；
+# - ③ 主动档的名字清单 = 6 个基本牌名按"此刻走得通完整使用规则"收窄（复用界【仁德】的
+#   :func:`_jie_rende_basic_options`）：杀族 3 档 / 桃 / 酒；【闪】在出牌阶段主动使用
+#   走不通 ⇒ 自然收窄掉。
+# ---------------------------------------------------------------------------
+
+RENDE_MOU = hero_skill_id("mou_liubei", "rende")
+"""谋刘备【仁德】的全限定技能 id（数据面 = `heroes.mou_gong_zhi.json`）。"""
+
+_RENDE_MOU_CHARGE = ChargeDecl(x=0, y=8, cost=2)
+"""蓄力技（0/8）：初值 0 点、为座位上限贡献 8 点、③ 一次消耗 2 点（数据侧逐值对账）。"""
+
+RENDE_MOU_MODE_GIVE = "mou_rende:give"
+RENDE_MOU_MODE_BASIC = "mou_rende:basic"
+"""预发动第一步的两个选项 id（文案住 `options.js:OPTION_LABELS`，逐字取牌面）。"""
+
+_RENDE_MOU_START_KEY = "mou_rende:start"
+"""帧私有：本次出牌阶段开始的那 2 点已经发过（阶段体帧跨重入复用，`_turn_data` 里的同一个帧）。"""
+
+_RENDE_MOU_GIVEN_KEY = "mou_rende:given"
+"""帧私有：这一次发动的牌已经交出（续跑不重交、不重复加点）。"""
+
+_RENDE_MOU_TARGET_KEY = "mou_rende:target"
+"""帧私有：③ 主动档里选定的【杀】目标（续跑不重问）。"""
+
+_RENDE_MOU_NAME_KEY = "mou_rende:name"
+"""帧私有：③ 主动档里选定的牌名。"""
+
+_RENDE_MOU_USED_KEY = "mou_rende:used"
+"""帧私有：这一次的"视为使用"已经发起（续跑不重复 `start_use`）。"""
+
+_RENDE_MOU_ASK_NAME = f"{RENDE_MOU}.name"
+"""手写询问位置：③ 主动档的牌名弹窗（选择型弹窗；照界【仁德】的同名一问）。"""
+
+_RENDE_MOU_ASK_TARGET = f"{RENDE_MOU}.target"
+"""手写询问位置：③ 主动档里【杀】的目标（`seat:N` 选项，照界【仁德】）。"""
+
+_RENDE_MOU_PROVIDER_KEY = "mou_rende:provider_name"
+"""帧私有：③ 提供者那一次选定的牌名（挂起续跑不重问）。"""
+
+
+def _rende_mou_targets(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """② 的可选目标：**本阶段还没收过**的其他存活角色（座位序）。"""
+    del frame, chosen
+    return tuple(
+        seat
+        for seat in _other_alive_seats(state, owner)
+        if not _gave_to(state, owner, RENDE_MOU, seat)
+    )
+
+
+def _rende_mou_has_cards(state: GameState, owner: int) -> bool:
+    """② 付得起吗：手牌或装备区至少有一张牌（「任意张牌」= 两区）。"""
+    player = state.player(owner)
+    return bool(player.hand) or bool(player.equip)
+
+
+def _rende_mou_basic_ready(state: GameState, owner: int) -> bool:
+    """③ 的主动档此刻可不可用：本回合没用过 ∧ 付得起 2 点 ∧ 至少有一个能用的基本牌名。"""
+    if skill_used_this_turn(state, owner, RENDE_MOU):
+        return False
+    pool = charge_capability(state, owner)
+    if pool is None or not pool.can_pay(_RENDE_MOU_CHARGE.cost):
+        return False
+    return bool(_jie_rende_basic_options(state, owner))
+
+
+def _rende_mou_modes(
+    state: GameState, owner: int
+) -> tuple[str, ...]:
+    """预发动第一步的闭集：此刻真能执行的那几档（付不起 / 用过的档**不出现**）。"""
+    modes: list[str] = []
+    if _rende_mou_has_cards(state, owner) and _rende_mou_targets(state, None, owner, ()):
+        modes.append(RENDE_MOU_MODE_GIVE)
+    if _rende_mou_basic_ready(state, owner):
+        modes.append(RENDE_MOU_MODE_BASIC)
+    return tuple(modes)
+
+
+def _rende_mou_modes_step(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[str, ...]:
+    """`PickOption.options` 的可调用档（渲染清单 / 校验 / 执行三处读同一份）。"""
+    del frame, answers
+    return _rende_mou_modes(state, owner)
+
+
+def _rende_mou_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """A 族候选：两档里至少一档可执行才产出骨架（否则连技能按钮都不亮）。"""
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    if not _rende_mou_modes(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _rende_mou_start_condition(host: Any, frame: Frame) -> bool:
+    """①：**持有者自己的**出牌阶段开始（阶段体帧的 ``source`` = 当前回合角色）。"""
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    source = frame.data.get("source")
+    return owner is not None and source is not None and int(source) == int(owner)
+
+
+def _rende_mou_gain_two(host: Any, frame: Frame) -> Any:
+    """①：获得 2 点蓄力点（强制；帧私有位挡住"重入再发一次"）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get(_RENDE_MOU_START_KEY):
+        return None
+    frame.data[_RENDE_MOU_START_KEY] = True
+    host.gain_charge(frame, int(owner), 2)
+    return None
+
+
+def _rende_mou_use_basic(host: Any, frame: Frame, owner: int) -> Any:
+    """③ 主动档：选牌名 →（杀族）选目标 → 付 2 点 → 视为使用。
+
+    段序照界【仁德】的同一份实现（`:func:`_jie_rende_effect` 的后半段），差别只有两处：
+    代价是 2 点蓄力（不是"本阶段第二张"）、且**每回合限一次**（`_TURN_USED` 位）。
+    """
+    if frame.data.get(_RENDE_MOU_USED_KEY):
+        return None
+    state = host.state
+    type_id = frame.data.get(_RENDE_MOU_NAME_KEY)
+    if type_id is None:
+        options = _jie_rende_basic_options(state, owner)
+        if not options:
+            frame.data[_RENDE_MOU_USED_KEY] = True
+            return None
+        option_texts = {
+            candidate: pure_virtual_card(state, candidate).name for candidate in options
+        }
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id=_RENDE_MOU_ASK_NAME,
+            options=options,
+            optional=False,
+            option_texts=option_texts,
+        )
+        if host.suspended(answer):
+            return "stay"
+        type_id = str(answer.choice)
+        frame.data[_RENDE_MOU_NAME_KEY] = type_id
+    card = pure_virtual_card(state, str(type_id))
+    targets: tuple[int, ...]
+    if is_slash(behavior_for(card)):
+        target = frame.data.get(_RENDE_MOU_TARGET_KEY)
+        if target is None:
+            pool = check_targets(state, owner, card)
+            if not pool:
+                frame.data[_RENDE_MOU_USED_KEY] = True
+                return None
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_RENDE_MOU_ASK_TARGET,
+                options=tuple(f"seat:{seat}" for seat in pool),
+                optional=False,
+            )
+            if host.suspended(answer):
+                return "stay"
+            target = int(str(answer.choice).split(":", 1)[1])
+            frame.data[_RENDE_MOU_TARGET_KEY] = target
+        targets = (int(target),)
+    else:
+        targets = (owner,)
+    if not frame.data.get("mou_rende:paid"):
+        if not host.spend_charge(frame, owner, _RENDE_MOU_CHARGE.cost):
+            frame.data[_RENDE_MOU_USED_KEY] = True
+            return None
+        frame.data["mou_rende:paid"] = True
+    mark_skill_used_this_turn(state, owner, RENDE_MOU)
+    frame.data[_RENDE_MOU_USED_KEY] = True
+    host.start_use(
+        card,
+        source=owner,
+        targets=targets,
+        use_timing=Timing.PHASE_PLAY_IDLE,
+    )
+    return None
+
+
+def _rende_mou_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：按第一步选的那一档跑（给牌 / 视为使用基本牌）。"""
+    owner = frame.data["source"]
+    skill_id = frame.data["skill_id"]
+    mode = str(answers.get("mode", ""))
+    if mode == RENDE_MOU_MODE_BASIC:
+        return _rende_mou_use_basic(host, frame, owner)
+    if not frame.data.get(_RENDE_MOU_GIVEN_KEY):
+        cards = answers["card"]
+        seats = answers["seat"]
+        assert isinstance(cards, tuple) and isinstance(seats, tuple)
+        target = int(seats[0])
+        if _rende_mou_give(host, frame, owner, target, cards) == "stay":
+            return "stay"
+        frame.data[_RENDE_MOU_GIVEN_KEY] = True
+        _mark_gave_to(host.state, owner, skill_id, target)
+        # 用户 Q6：牌给出去了就加等量蓄力点（之后才发生的插入结算不回退这一笔）。
+        host.gain_charge(frame, owner, len(cards))
+    return None
+
+
+RENDE_MOU_FLOW = SkillFlow(
+    name="mou_rende",
+    steps=(
+        # 用户 2026-12-06 的交互裁定：点技能 → 先在两档里选一个提交。
+        PickOption(options=_rende_mou_modes_step, key="mode", optional=False),
+        FlowBranch(
+            key="mode",
+            branches={
+                RENDE_MOU_MODE_GIVE: (
+                    PickCards(zones=(Zone.HAND, Zone.EQUIP), lo=1, hi=None, key="card"),
+                    PickSeats(lo=1, hi=1, pool=_rende_mou_targets, key="seat"),
+                ),
+                # 「视为使用基本牌」这一档的牌名 / 目标弹窗住 `effect`（照界【仁德】的
+                # `_JIE_RENDE_ASK_BASIC` / `_JIE_RENDE_ASK_TARGET`），故这里没有子步。
+                RENDE_MOU_MODE_BASIC: (),
+            },
+        ),
+    ),
+    effect=_rende_mou_effect,
+    once_per_phase=False,
+)
+"""谋【仁德】的流水线：两档（给牌 / 视为使用基本牌）→ 给牌档再问牌 → 目标。"""
+
+# ---------------------------------------------------------------------------
+# 【仁德】③ 的被动入口：七扇"要基本牌"窗口里的提供者
+#
+# 用户 2026-12-06 的裁定把「需要使用 / 打出」拆成两个入口；这一半是**被动**那一半
+# （`01-mou-liubei.md` §11）。产物 = 纯虚拟基本牌（`pure_virtual_card`），交给窗口消费
+# ——与【蛊惑】同一条契约（`provider_deliver` / `provider_give_up`）。
+#
+# 不参与【无懈可击】：它不是基本牌（用户 Q4 逐字「不含无懈」）。
+# ---------------------------------------------------------------------------
+
+RENDE_MOU_PROVIDER_WINDOWS = ProviderWindows(
+    keys=(
+        "dodge",
+        "arrow_barrage",
+        "peach",
+        "barbarian_invasion",
+        "duel",
+        "borrowed_sword",
+        "luanwu",
+    ),
+    can_pay=lambda state, ctx, required: _rende_mou_can_pay(state, ctx, required),
+)
+"""③ 的七扇窗口（全部 `providers=True` 且只要基本牌）。"""
+
+_RENDE_MOU_SLASH_NAMES: tuple[str, ...] = ("slash", "thunder_slash", "fire_slash")
+"""杀族三档：**要【杀】**的窗口里让玩家自己挑牌名（用户 2026-12-06 Q4 的原话
+「给杀族 3 个牌名供挑选（杀、雷杀、火杀）」）。三个名字的目标规则相同。"""
+
+
+def _rende_mou_can_pay(state: GameState, ctx: ModifierContext, required: str) -> bool:
+    """付得起吗：本回合没用过 ∧ 池 ≥ 2 ∧ 窗口要的是**基本牌** ∧（被迫使用）够得着 Bn。"""
+    if ctx.owner != ctx.subject:
+        return False
+    if skill_used_this_turn(state, ctx.subject, RENDE_MOU):
+        return False
+    if card_category(state.pack_id, required) is not Category.BASIC:
+        return False
+    pool = charge_capability(state, ctx.subject)
+    if pool is None or not pool.can_pay(_RENDE_MOU_CHARGE.cost):
+        return False
+    if ctx.respond_mode is RespondMode.USE and ctx.respond_targets:
+        return any(
+            forced_use_targets(
+                state,
+                ctx.subject,
+                pure_virtual_card(state, name),
+                ctx.respond_targets,
+            )
+            for name in _RENDE_MOU_SLASH_NAMES
+        )
+    return True
+
+
+def _rende_mou_response_names(
+    state: GameState, required: str, actor: int, targets: tuple[int, ...]
+) -> tuple[str, ...]:
+    """这一扇窗口可选的基本牌名（用户 Q4 的三条口径）。
+
+    - 要【杀】的窗口 ⇒ **杀族 3 个名字**任选；
+    - 求【桃】⇒ 【桃】恒有；【酒】只在**应答者就是濒死者**时出现（酒救不了别人）；
+    - 要【闪】⇒ 只有【闪】（单一名字 ⇒ 不问）。
+    """
+    if required == "slash" or required in _RENDE_MOU_SLASH_NAMES:
+        return _RENDE_MOU_SLASH_NAMES
+    if required == "peach":
+        return ("peach", "wine") if actor in targets else ("peach",)
+    return (required,)
+
+
+def _rende_mou_give(
+    host: Any, frame: Any, owner: int, target: int, card_ids: tuple[int, ...]
+) -> Any:
+    """把 ``card_ids`` 交给 ``target``：**按来源区分组**逐组 ``move_in_frame``。
+
+    谋【仁德】② 的「任意张牌」= 手牌 ∪ 装备区（用户 2026-12-06 签 Q1），而
+    ``move_card`` 一次只能有一个来源区。这一层直接复用 **锋·于禁【节钺】选项 1** 的
+    "把跨来源区的若干张自己的牌交给目标"（`:func:`~sgs.skills.catalog._move_by_source`
+    的 ``reason=PUT`` / ``owner=目标`` / ``actor=发动者`` 档），不另写一份分组：
+    它自带 plan / done 游标，重入只搬还没搬的组，`MOVE_AFTER` 挂起时 ``"stay"`` 原样透传。
+    """
+    return _move_by_source(
+        host,
+        frame,
+        card_ids,
+        to_zone=ZoneRef(Zone.HAND, target),
+        owner=target,
+        actor=owner,
+        reason=MoveReason.PUT,
+        key="mou_rende:cost",
+    )
+
+
+def rende_mou_provider(host: Any, frame: Any, actor: int, timing: Timing) -> Control:
+    """③ 的被动入口：选牌名（多于一个才问）→ 付 2 点 → 交付一张纯虚拟基本牌。
+
+    重入纪律（`CODING_STANDARDS.md` §3）：牌名住帧私有键，挂起续跑不重问；付代价写在
+    交付**之前**，交付后立刻落"每回合限一次"位。
+    """
+    from .lord_request import provider_deliver, provider_give_up, provider_required
+
+    state = host.state
+    required = str(provider_required(frame))
+    if skill_used_this_turn(state, actor, RENDE_MOU):
+        provider_give_up(frame)
+        return None
+    targets = tuple(frame.data.get("targets") or ())
+    dying = frame.data.get("target")
+    if dying is not None:
+        targets = (*targets, int(dying))
+    names = _rende_mou_response_names(state, required, actor, targets)
+    if not names:
+        provider_give_up(frame)
+        return None
+    name = frame.data.get(_RENDE_MOU_PROVIDER_KEY)
+    if name is None:
+        if len(names) == 1:
+            name = names[0]
+        else:
+            option_texts = {
+                candidate: pure_virtual_card(state, candidate).name
+                for candidate in names
+            }
+            answer = host.ask_option(
+                frame,
+                actor,
+                timing,
+                skill_id=RENDE_MOU,
+                options=names,
+                optional=False,
+                option_texts=option_texts,
+            )
+            if host.suspended(answer):
+                return "stay"
+            name = str(answer.choice)
+        frame.data[_RENDE_MOU_PROVIDER_KEY] = name
+    if not host.spend_charge(frame, actor, _RENDE_MOU_CHARGE.cost):
+        provider_give_up(frame)
+        return None
+    mark_skill_used_this_turn(state, actor, RENDE_MOU)
+    provider_deliver(frame, pure_virtual_card(state, str(name)))
+    return None
+
 
 
 # ---------------------------------------------------------------------------
@@ -3709,6 +4107,19 @@ class ActiveSkill(HeroSkillDecl):
     同 id 的两条声明**后者静默覆盖前者**（于是 A 族入口或钩子整条消失，且现有断言全绿）。
     这里留一个声明口，由 :func:`active_skill_definitions` 原样透传；钩子自己若带 ``flow``，
     由 :data:`~sgs.skills.preactivation.FLOWS` 的派生照常登记（与被动技同一条派生）。
+    """
+
+    charge: ChargeDecl | None = None
+    """本条技能是不是**蓄力技（X/Y）**（mou-gong-zhi-mouliubei 票 01 的加法；缺省 ``None``）。
+
+    A 族此前没有蓄力技载体（第一条 = 谋刘备【仁德】，既是"点击即发动"的主动技、又带
+    ``（0/8）``），而 :class:`~sgs.skills.catalog.SkillDef.charge` 只服务直接写 ``SkillDef``
+    的 B / C 族声明。这里补一个**可选**透传位：缺省 ``None`` ⇒ 既有 A 族声明逐字段不变。
+
+    数据侧另一半住在 ``HeroSkill.charge``（`heroes.mou_gong_zhi.json` 的
+    ``"charge": {"x": 0, "y": 8, "cost": 2}``），加载期逐值对账（``heroes.charge_missing`` /
+    ``charge_not_registered`` / ``charge_mismatch``，`src/sgs/data/loader.py`）。
+    池与上限都是**座位级派生量**（`sgs.skills.charge_capability`），与锁定 / 限定正交。
     """
 
     supply: Supply | None = None
@@ -12724,6 +13135,37 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # **目标**逐张选 5 张 → 展示 → 按位置序逐张用其中的【杀】（按 id 定位、不判距离、
     # 不计次数）。不翻预发动（`steps=()` 清单为空 ⇒ 翻了等于把技能按钮关掉）。
     _XINGHUN,
+    # 谋攻篇-知包·谋刘备【仁德】（mou-gong-zhi-mouliubei 票 01）：**A 族第一条蓄力技**
+    # （0/8）。两档预发动（给牌 / 视为使用基本牌）+ ①阶段起点强制钩子 + ③七扇窗口的提供者。
+    ActiveSkill(
+        "mou_liubei",
+        "rende",
+        _rende_mou_offers,
+        flow=RENDE_MOU_FLOW,
+        charge=_RENDE_MOU_CHARGE,
+        hooks=(
+            Hook(
+                Timing.PHASE_PLAY_START,
+                condition=_rende_mou_start_condition,
+                handler=_rende_mou_gain_two,
+                forced=True,
+            ),
+        ),
+        extra_modifiers=(
+            Modifier(ModifierPoint.CANDIDATES, RENDE_MOU_PROVIDER_WINDOWS.offers),
+        ),
+        requirement=(
+            "出牌阶段开始时，你获得2点“蓄力”点；出牌阶段，你可以将任意张牌交给一名此阶段"
+            "未以此法获得过牌的其他角色，然后你获得等量的“蓄力”点；每回合限一次，你可以"
+            "消耗2点“蓄力”点，视为使用或打出一张基本牌。"
+        ),
+        step_requirements={
+            "mode": "选择一项：交出牌并获得蓄力点 / 视为使用一张基本牌",
+            "card": "选择要交出的牌（手牌或装备区的牌）",
+            "seat": "选择一名此阶段未以此法获得过牌的其他角色",
+        },
+        preactivated=True,
+    ),
 )
 """A 族十七条技能（票 04 §逐技能落位表 + M6 票 03 的【苦肉】+ M6 票 04 的【义绝】+
 票 06 的两条 ☆ 技能【荐言】/【攻心】+ M6 票 17 的界·吴四条 + M6 票 18 的界华佗【除疠】/
@@ -12900,6 +13342,8 @@ def active_skill_definitions() -> tuple[SkillDef, ...]:
             per_round_limit=skill.per_round_limit,
             # 同票：手牌数固定为 N（缺省 None ⇒ 既有声明零改动）。
             fixed_hand_count=skill.fixed_hand_count,
+            # mou-gong-zhi-mouliubei 票 01：蓄力技（X/Y）原样透传（缺省 None ⇒ 既有 A 族零改动）。
+            charge=skill.charge,
             # shiji-yan-shenjiangwei 票 02 的加法：A 族的排列规格原样透传（缺省 None ⇒
             # 既有 A 族声明那一格恒 None，`_arrange_spec` 对它们的行为逐字节不变）。
             deck_arrange=skill.deck_arrange,

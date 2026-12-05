@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.data import load_content_pack
+from sgs.data import load_content_pack, load_heroes
 from sgs.engine import Engine
 from sgs.effects import attack_range, behavior_for, is_slash
 from sgs.skills.hero_mou_gong_zhi import (
@@ -467,3 +467,146 @@ def test_yangshi_triggers_once_per_damage_event_not_per_point() -> None:
     engine4 = _yangshi_board(seats=4)
     _deal(engine4, target=0, amount=3)
     assert engine4.state.player(0).attack_range_bonus == 1, "3 点伤害只 +1"
+
+
+# ---------------------------------------------------------------------------
+# 谋刘备（mou-gong-zhi-mouliubei 票 01）：【仁德】（蓄力技 0/8）/【激将】（主公技）
+#
+# 【章武】命中 C1 + E2（蓄力点上限没有修正位）⇒ 摘出，数据面也因此**不登记**它
+# （`.scratch/mou-gong-zhi-mouliubei/issues/02-zhangwu-charge-cap.md`）。
+# ---------------------------------------------------------------------------
+
+from sgs.data import Identity  # noqa: E402  （本段专用）
+from sgs.skills import charge_capability  # noqa: E402
+from sgs.skills.active import (  # noqa: E402
+    RENDE_MOU,
+    RENDE_MOU_MODE_BASIC,
+    RENDE_MOU_MODE_GIVE,
+    _mark_gave_to,
+    _rende_mou_modes,
+    _rende_mou_targets,
+)
+from sgs.skills.hero_mou_gong_zhi import (  # noqa: E402
+    JIJIANG_MOU,
+    JIJIANG_MOU_SKIP,
+    jijiang_mou_ally_pool,
+    jijiang_mou_mark_skip,
+    jijiang_mou_pending_seats,
+)
+
+LIUBEI = "mou_liubei"
+
+
+def _liubei_board(
+    *,
+    seat0_hand: tuple[int, ...] = (SLASH,),
+    seat0_charge: int = 0,
+    seat1_hp: int = 4,
+    seat1_kingdom: Any = None,
+    seat1_hero: str | None = "machao",
+    phase: Any = None,
+) -> Any:
+    return build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=LIUBEI,
+                identity=Identity.LORD,
+                hand=seat0_hand,
+                hp=4,
+                hp_max=4,
+            ),
+            SeatSpec(
+                hero=seat1_hero,
+                kingdom=seat1_kingdom,
+                hp=seat1_hp,
+                hp_max=seat1_hp,
+            ),
+        ],
+        deck=_deck(*seat0_hand),
+        turn_seat=0,
+        phase=phase,
+    )
+
+
+def test_mou_rende_declares_the_charge_block_zero_over_eight() -> None:
+    """【仁德】= 蓄力技（0/8）：初值 0、上限 8、一次消耗 2（数据面与代码声明逐值一致）。"""
+    state = _liubei_board()
+    pool = charge_capability(state, 0)
+    assert pool is not None
+    assert (pool.points, pool.cap, pool.cost) == (0, 8, 2)
+    assert RENDE_MOU == "hero.mou_liubei.rende"
+
+
+def test_rende_play_phase_start_grants_exactly_two_points() -> None:
+    """①：出牌阶段开始时获得 2 点（强制、每个出牌阶段一次）。"""
+    engine = Engine.from_state(
+        _liubei_board(seat0_hand=(), phase=Phase.PREPARE), seed=901
+    )
+    _run(engine, [Driver(slash=None, activation=()), Driver(slash=None, activation=())])
+    assert engine.state.player(0).charge_points == 2
+
+
+def test_rende_modes_require_two_points_for_the_basic_entry() -> None:
+    """③ 的主动档要 2 点：0 点时只有「交出牌」一档；2 点时两档都在。"""
+    state = _liubei_board()
+    assert _rende_mou_modes(state, 0) == (RENDE_MOU_MODE_GIVE,)
+    state.player(0).charge_points = 2
+    assert _rende_mou_modes(state, 0) == (RENDE_MOU_MODE_GIVE, RENDE_MOU_MODE_BASIC)
+
+
+def test_rende_seat_pool_excludes_this_phases_recipient() -> None:
+    """②「此阶段未以此法获得过牌」：给过的座位从池里消失（位段随出牌阶段复位）。"""
+    state = _liubei_board()
+    assert _rende_mou_targets(state, None, 0, ()) == (1,)
+    _mark_gave_to(state, 0, RENDE_MOU, 1)
+    assert _rende_mou_targets(state, None, 0, ()) == ()
+
+
+def test_jijiang_is_a_lord_skill_on_the_hero_card() -> None:
+    """【激将】是主公技：只有身份 = 主公时从武将牌产出。"""
+    from sgs.skills import resolve_instances
+
+    lord = _liubei_board()
+    assert any(i.skill_id == JIJIANG_MOU for i in resolve_instances(lord))
+    plain = _liubei_board()
+    plain.player(0).identity = None
+    assert not any(i.skill_id == JIJIANG_MOU for i in resolve_instances(plain))
+
+
+def test_jijiang_ally_pool_needs_shu_range_and_hp() -> None:
+    """盟友池 = 其他蜀势力 ∧ 攻击范围含目标 ∧ 体力 ≥ 你（其 = 盟友自己时不算）。"""
+    from sgs.data import Kingdom
+
+    state = _liubei_board(seat1_kingdom=Kingdom.SHU, seat1_hp=4)
+    state.turn_seat = 0
+    assert jijiang_mou_ally_pool(state, 0, 0) == (1,), "座位 1 是蜀、体力 4 ≥ 4、距离 1 ≤ 范围 1"
+    assert jijiang_mou_ally_pool(state, 0, 1) == (), "其 = 盟友自己 ⇒ 不算"
+    state.player(1).hp = 3
+    assert jijiang_mou_ally_pool(state, 0, 0) == (), "体力 3 < 4 ⇒ 不满足「不小于你」"
+    state.player(1).hp = 4
+    state.player(1).kingdom = Kingdom.WEI
+    assert jijiang_mou_ally_pool(state, 0, 0) == (), "不是蜀势力 ⇒ 不进池"
+
+
+def test_jijiang_skip_is_recorded_on_the_skill_and_cleared_when_consumed() -> None:
+    """选项 2 的"欠一次跳过"住激将自己的 `skill_state`，投影的标签读同一份。"""
+    state = _liubei_board()
+    assert jijiang_mou_pending_seats(state, 0) == frozenset()
+    jijiang_mou_mark_skip(state, 0, 1)
+    assert jijiang_mou_pending_seats(state, 0) == frozenset({1})
+    from sgs.skills.hero_mou_gong_zhi import _jijiang_mou_clear_skip
+
+    _jijiang_mou_clear_skip(state, 0, 1)
+    assert jijiang_mou_pending_seats(state, 0) == frozenset()
+    assert JIJIANG_MOU_SKIP == "jijiang_mou:skip"
+
+
+def test_mou_liubei_data_registers_two_skills_and_zhangwu_is_abstracted() -> None:
+    """数据面：仁德 + 激将（【章武】摘出、不登记 ⇒ 加载期引用闭合）。"""
+    heroes = load_heroes("mou_gong_zhi").heroes
+    hero = next(h for h in heroes if h.id == LIUBEI)
+    assert hero.true_name == "刘备"
+    assert [skill.id for skill in hero.skills] == ["rende", "jijiang"]
+    assert hero.skills[0].charge is not None
+    assert hero.skills[0].charge.y == 8

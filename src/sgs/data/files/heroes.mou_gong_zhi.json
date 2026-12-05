@@ -23,6 +23,33 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "mou_liubei",
+      "name": "谋刘备",
+      "true_name": "刘备",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "mou-gong-zhi",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "rende",
+          "name": "仁德",
+          "skill_type": "NORMAL",
+          "charge": {
+            "x": 0,
+            "y": 8,
+            "cost": 2
+          }
+        },
+        {
+          "id": "jijiang",
+          "name": "激将",
+          "skill_type": "LORD"
+        }
+      ]
     }
   ]
 }

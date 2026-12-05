@@ -176,6 +176,14 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "card": StepVisibility.HIDDEN,
         "seat": StepVisibility.PUBLIC,
     },
+    # 谋刘备【仁德】（mou-gong-zhi-mouliubei 票 01）：两档预发动。
+    # `mode` / `seat` 是公开选择；`card` 是"交出去的那几张"，与标 / 界【仁德】同一档 HIDDEN
+    # （牌进的是目标手牌）。
+    "hero.mou_liubei.rende": {
+        "mode": StepVisibility.PUBLIC,
+        "card": StepVisibility.HIDDEN,
+        "seat": StepVisibility.PUBLIC,
+    },
     "hero.jie_lvbu.liyu": {"card": StepVisibility.HIDDEN},
     "hero.jie_lvmeng.gongxin": {"seat": StepVisibility.PUBLIC},
     "hero.jie_simayi.fankui": {"card": StepVisibility.HIDDEN},

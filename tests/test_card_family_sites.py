@@ -385,6 +385,27 @@ ALLOWLIST: dict[Site, Rule] = {
         'card = pure_virtual_card(host.state, "slash")',
     ): Rule(NORMAL, 1, "界【神速】每勾一项视为使用一张**普通**【杀】——同上，产物牌型 normal-only；族判据走产物行为表"),
     # ---- skills/heroes.py：转化产物 ----
+    # ---- mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】③ / 激将 ----
+    # ③ 的名字闭集是**数据**（三个杀族牌名各是一个可选产物名），判族不在这里：
+    # "这个窗口要不要【杀】"由窗口的 `required` 给，"产物是不是杀族"由产物行为表判。
+    (
+        "src/sgs/skills/active.py",
+        "_RENDE_MOU_SLASH_NAMES",
+        '_RENDE_MOU_SLASH_NAMES: tuple[str, ...] = ("slash", "thunder_slash", "fire_slash")',
+    ): Rule(NORMAL, 1, "③ 提供者的**牌名闭集**（让玩家挑普通 / 雷 / 火），不是判族"),
+    (
+        "src/sgs/skills/active.py",
+        "_rende_mou_response_names",
+        'if required == "slash" or required in _RENDE_MOU_SLASH_NAMES:',
+    ): Rule(NORMAL, 1, "窗口的 `required` 是**窗口事实**（要【杀】族时窗口自己给 `slash`）；这里只决定「哪些名字给玩家挑」，产物族判据走 `pure_virtual_card` 的行为表"),
+    # 【激将】选项 1 的产物：牌面写「视为对其使用一张【杀】」⇒ 纯虚拟**普通**【杀】
+    # （无属性），有意 normal-only。
+    (
+        "src/sgs/skills/hero_mou_gong_zhi.py",
+        "_jijiang_mou_end",
+        'pure_virtual_card(state, "slash"),',
+    ): Rule(NORMAL, 1, "【激将】的产物 = 纯虚拟普通【杀】（牌面无火 / 雷），有意 normal-only"),
+
     # ---- skills/active.py：界刘备【仁德】的"视为使用一张基本牌"（M6 票 16 / q5 票 05）----
     # bug-batch-2026q5 票 05：候选从牌堆现算（`card_category is BASIC`），那张"普通杀牌型"
     # 的选项 id 已不是手写表项——三个杀族牌名各自是一个选项（普通 / 火 / 雷）。
