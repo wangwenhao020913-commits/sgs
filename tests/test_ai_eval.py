@@ -813,11 +813,19 @@ def test_the_ledger_records_the_frozen_weights_manifest() -> None:
     assert "weights_frozen=False" in ledger
 
 
-SELECT_OPTIONS_DEAL_SEED = 14777593171243393873
-"""`derive_sealed_batch("sealed-test", 2)` 的第二副：**ai-v0 在这副上撞到 `SELECT_OPTIONS`**
-（界夏侯渊【神速】的多选面）。字面值照 `BROKEN_SEEDS` 的先例写死——本组用例判"旧版本 +
-打 tag 之后才新增的询问类型"，与当前 HEAD 漂不漂无关。兼容层之前这副是
+SELECT_OPTIONS_DEAL_SEED = 14897998470341255857
+"""`derive_sealed_batch("sealed-test-11", 2)` 的第二副：**ai-v0 在这副上撞到 `SELECT_OPTIONS`**
+（界张辽【突袭】"一次点齐"的座位多选面 ``tuxi:seat``，每到一个摸牌阶段就发一次，本次读数
+7 次）。字面值照 `BROKEN_SEEDS` 的先例写死——本组用例判"旧版本 + 打 tag 之后才新增的询问
+类型"，与当前 HEAD 漂不漂无关。兼容层之前这副是
 `KeyError: <QueryKind.SELECT_OPTIONS: 'SELECT_OPTIONS'>`（票 32 的 446 errors 的单副样本）。
+
+批名 **2026-12 重画过一次**：旧名 ``sealed-test`` 的第二副原是 ``14777593171243393873``
+（将面 = 荀彧 / 界赵云 / 潘濬 / 界甘宁 / 界黄盖；唯一的缺口是界甘宁【奋威】的
+``fenwei:seat``，不是界夏侯渊【神速】——后者只是这一类询问的首个载体）。``a3f7f14``
+（袖里乾坤-武将组1，池 129→132 版本 / 87→90 真名）让固定种子的配将面换成标准甘宁 / 孙茹
+以后，整批一个 ``SELECT_OPTIONS`` / ``DISTRIBUTE`` 都不再发。旧种子随之退役，理由记在
+``docs/agents/ai-versions.md`` §3 的"测试夹具批"一条。
 """
 
 
@@ -884,13 +892,14 @@ def test_the_current_version_is_never_wrapped() -> None:
 def test_the_old_baseline_finishes_the_deal_that_used_to_crash(tmp_path: Path) -> None:
     """票 36 的验收判据：旧版本 + 未知询问类型 ⇒ ``errors == 0`` 且 ``capability_gaps > 0``。
 
-    批是 ``derive_sealed_batch("sealed-test", 2)``（写死两支），第二支就是
-    :data:`SELECT_OPTIONS_DEAL_SEED`；兼容层之前它整副报错，现在跑完、放弃次数只记进
-    ``capability_gaps``。
+    批是 ``derive_sealed_batch("sealed-test-11", 2)``（写死两支），第二支就是
+    :data:`SELECT_OPTIONS_DEAL_SEED`——界张辽【突袭】每个摸牌阶段发一次 ``SELECT_OPTIONS``；
+    兼容层之前它整副报错，现在跑完、放弃次数只记进 ``capability_gaps``。旧批 ``sealed-test``
+    的退役理由见 :data:`SELECT_OPTIONS_DEAL_SEED` 的注释与 ``docs/agents/ai-versions.md`` §3。
     """
-    assert SELECT_OPTIONS_DEAL_SEED in derive_sealed_batch("sealed-test", 2).seeds
+    assert SELECT_OPTIONS_DEAL_SEED in derive_sealed_batch("sealed-test-11", 2).seeds
     result = run_seal(
-        batch="sealed-test",
+        batch="sealed-test-11",
         versions=["ai-v0"],
         deals=2,
         versions_dir=tmp_path / "ai-versions",

@@ -129,6 +129,14 @@ PYTHONPATH=tools .venv/bin/python -m ai_eval curve --deals 128 --out runs/curve-
 （最大余数法：768 副 ⇒ 154 / 154 / 307 / 153）。派生规则在
 `tools/ai_eval/seeds.py`，金值在 `tests/test_ai_eval.py`。
 
+**测试夹具批**（不属上表四条判决带）：`tests/test_ai_eval.py` 的 `sealed-test*` 只作票 36
+兼容层的回归夹具，判据是"旧版遇到未知 `QueryKind` ⇒ 合法放弃 + `capability_gaps`"。夹具批
+随**配将面**重画（加武将 ⇒ 固定种子换将，不是打分回归——同 `a3f7f14` 的 PARITY 重录说明）。
+`sealed-test` 于 2026-12 退役：`a3f7f14`（袖里乾坤-武将组1，池 129→132 版本 / 87→90 真名）
+后它的第二副从「界甘宁【奋威】：`fenwei:seat`」换到「标准甘宁 / 孙茹」，整批不再发
+`SELECT_OPTIONS` / `DISTRIBUTE`，旧种子 `14777593171243393873` 一并退役；改锚
+`sealed-test-11`（第二副 = 界张辽【突袭】`tuxi:seat`，每个摸牌阶段一次、本次读数 7 次）。
+
 ## 4 · 晋级五条件（`verdict`）
 
 | 字段 | 含义 | 判据 |
