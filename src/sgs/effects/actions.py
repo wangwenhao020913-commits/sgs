@@ -41,6 +41,8 @@ from sgs.state import (
     Player,
     QueryKind,
     Reforge,
+    RejudgeOffer,
+    RejudgeSource,
     RespondContext,
     RespondMode,
     SelectCards,
@@ -117,6 +119,7 @@ __all__ = [
     "next_need_card_tier",
     "record_need_card_choice",
     "record_need_card_floor",
+    "rejudge_candidates",
     "reset_need_card_event",
     "reset_need_card_floor",
     "seat_distance",
@@ -1605,6 +1608,46 @@ def _transformed_peaches(
     ]
 
 
+def rejudge_candidates(
+    state: GameState,
+    seat: int,
+    offer: RejudgeOffer,
+    *,
+    top: CardRef | None = None,
+) -> tuple[tuple[ZoneRef, CardRef], ...]:
+    """一条改判技能的候选牌：**逐技能 × 逐来源**（zhugejin-sp-mou 票 03）。
+
+    ``offer.zones`` 里的牌按 :func:`_required_cards` 的同一口径筛（去禁令、再按
+    ``offer.color`` 判色）；声明了 :data:`~sgs.state.RejudgeSource.DECK_TOP` 时另把
+    ``top``（窗口已经观看过的那张牌堆顶）接在最后。返回 ``(区坐标, 牌)`` —— 坐标是
+    "这道候选摊在选择面上时画在哪"的唯一真源：座位区带座位，牌堆顶那张是
+    ``ZoneRef(Zone.DECK)``（无座位，与神姜维【星魂】的牌堆槽同形）。
+
+    ``top = None`` 有两个来源：没声明 ``DECK_TOP``（普通档），或窗口还没观看 /
+    观看时两堆已空（那种情况由调用方收尾）。本函数只是**枚举**，不碰牌堆、不发询问。
+
+    普通档（``chooser = SELF`` ∧ ``sources = ()``）的产物与票 02 的
+    ``_required_cards(state, seat, None, zones)`` + 颜色筛选**逐张相同**：既有四条改判技
+    的响应候选因此一个字节都不变。
+    """
+    found: list[tuple[ZoneRef, CardRef]] = []
+    for zone in offer.zones:
+        ref = ZoneRef(zone, seat)
+        for card_id in state.zone(ref):
+            card = state.card(card_id)
+            if check_forbidden(state, seat, card):
+                continue
+            if offer.color is not None and card.color is not offer.color:
+                continue
+            found.append((ref, card))
+    if top is not None and RejudgeSource.DECK_TOP in offer.sources:
+        if (offer.color is None or top.color is offer.color) and not check_forbidden(
+            state, seat, top
+        ):
+            found.append((ZoneRef(Zone.DECK), top))
+    return tuple(found)
+
+
 def _respond(
     state: GameState, seat: int, answers_seq: int, ctx: RespondContext
 ) -> list[Action]:
@@ -1636,12 +1679,12 @@ def _respond(
     if ctx.mode is RespondMode.REJUDGE:
         # 改判窗口（feng-zhangjiao 票 02）：**逐技能**枚举，一条技能一种构造子。
         # 候选是 `SubstituteJudgeCard`（不是 `PlayCard`）：它不是打出，引擎据此压一个
-        # REJUDGE 事件帧。颜色筛选由技能声明派生（【鬼道】= 黑色），区也由它给。
+        # REJUDGE 事件帧。颜色筛选与区由技能声明派生（【鬼道】= 黑色）；扩展来源
+        # （`DECK_TOP`）与 `SUBJECT` 选牌者不走这里 —— 它们要铺选择面，由窗口自己分步问
+        # （zhugejin-sp-mou 票 03）。
         rejudge: list[Action] = []
         for offer in ctx.rejudge_offers:
-            for card in _required_cards(state, seat, None, offer.zones):
-                if offer.color is not None and card.color is not offer.color:
-                    continue
+            for _ref, card in rejudge_candidates(state, seat, offer):
                 rejudge.append(
                     SubstituteJudgeCard(
                         skill_id=offer.skill_id, card=card, answers_seq=answers_seq

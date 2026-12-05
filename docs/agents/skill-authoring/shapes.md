@@ -84,7 +84,7 @@
 | 转化声明（单源 / **多源**） | 「你可以将一张 X 当 Y 使用或打出」/「将**两张**花色相同的手牌当【万箭齐发】使用」 | `hero.pangtong_mobile.lianhuan`（单源 + `CANDIDATES` 追加 `Reforge` 的重铸分支）、`hero.yuanshao_mobile.luanji`（多源：两张同花色 → 虚拟【万箭齐发】；`virtual_source_count=2`） |
 | 接缝（时机枚举里没有） | 「当你的【杀】被【闪】抵消后」 | `equip.axe` |
 | 提供者（势力求助） | 「令其他蜀势力角色打出一张【杀】」 | `hero.liubei.jijiang`；**提供者不只服务主公技**：移动版于吉【蛊惑】用它实现"需要牌时先质疑再决定这张牌算不算数" |
-| 判定 / 改判 | 「判定牌生效前，你可以**用**一张牌代替 / 替换之」（**不是打出**，走 `REJUDGE` 事件帧） | `hero.simayi.guicai`；张角【鬼道】= 同形 + `rejudge_card_color=BLACK` + `rejudge_original_to=HAND`（**替换**：原判定牌由改判者获得） |
+| 判定 / 改判 | 「判定牌生效前，你可以**用**一张牌代替 / 替换之」（**不是打出**，走 `REJUDGE` 事件帧） | `hero.simayi.guicai`；张角【鬼道】= 同形 + `rejudge_card_color=BLACK` + `rejudge_original_to=HAND`（**替换**：原判定牌由改判者获得）。**选牌者 / 候选源两维**（zhugejin-sp-mou 票 03；缺省 = 能力持有者自己挑、只从 `rejudge_zones` 取）：`rejudge_chooser=SUBJECT` ⇒ 三步流（问持有者是否发动 → **被判定者**在持有者的区里挑一张 → 再问持有者是否改判；SP 诸葛瑾【缓释】的落点）；`rejudge_sources=(DECK_TOP,)` ⇒ 候选面 = 声明里的区 + 先观看的牌堆顶一张（谋诸葛瑾【缓释】的落点）。两维都由 `_rejudge_window` 同一条队列消费，**不挂钩子**（否则会抢到窗口前面，违反 §11.3 L1264 的座位序） |
 | 主公技·**跨座位注入**（别座位的出牌阶段里出现的主动技） | 「主公技，其他 X 势力角色的出牌阶段限一次，该角色可以交给你一张…」 | `hero.zhangjiao_mobile.huangtian`（张角移动版【黄天】）：`CANDIDATES` 注入 + A 族主动技 + 按**发动者**记的阶段位段（`catalog._HUANGTIAN_MASK`）；投影 `build_skills` 只把"这一问是问我的"那些列进我的技能区 |
 | 放置区（牌扣在武将牌上） | 「将手牌置于你的武将牌上」 | `hero.jie_luxun.qianxun` |
 | 觉醒 / 限定（一次性转变） | 「觉醒技 / 限定技，…」 | `hero.jie_xushu.qianxue`、`hero.jie_zhangfei.tishen`；**A 族（主动技）的限定技** = `ActiveSkill(skill_type=LIMITED)`，样板 `hero.tao_liubei.yiqi`；**昂扬（可刷新的限定技）**= 同一个 `LIMITED` + 技能侧记"何时刷新" + `refresh_limited_skill`，样板 `hero.shen_machao.jimie` |

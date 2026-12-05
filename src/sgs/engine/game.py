@@ -4301,6 +4301,7 @@ class Engine:
         build_face: Any = None,
         revealed: tuple[CardRef, ...] = (),
         provide_type: str | None = None,
+        skill_id: str | None = None,
         face: tuple[tuple[Slot, ...], tuple[int, ...]] | None = None,
         ask_when_empty: bool = False,
     ) -> Any:
@@ -4344,6 +4345,11 @@ class Engine:
         ``revealed`` 是本次询问**授予 ``actor`` 的牌面**（票 05 的【遗计】：选牌面位置上
         铺的是"牌堆顶 2 张"这样的实体牌，但牌面本身本不该进任何视角）。通道与
         :meth:`ask_query` 完全同一条（票 10 §①）。
+
+        ``skill_id``（zhugejin-sp-mou 票 03）：这一问**归属的技能**；缺省 ``None`` = 沿用
+        承载帧的 ``skill_id``（SKILL 帧的老口径）。窗口类回调（改判窗口的三步流）没有
+        SKILL 帧，但这一问仍然属于某条改判技能——投影按它取逐步文案、AI 按它取成本语义，
+        故由调用方显式给。它只落在询问的 ``exclude`` 字段上，**不进记录流**。
         """
         if self._refuse_ask(actor, timing=timing, frame=frame):
             return Cancelled
@@ -4377,7 +4383,7 @@ class Engine:
                 payload=SelectContext(
                     spec=spec,
                     slots=slots,
-                    skill_id=frame.data.get("skill_id"),
+                    skill_id=skill_id if skill_id is not None else frame.data.get("skill_id"),
                     provide_type=provide_type,
                 ),
                 revealed=revealed,

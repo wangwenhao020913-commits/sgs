@@ -57,6 +57,7 @@ from .actions import (
     target_sets_match,
     targets_within_attack_range,
     tier_not_downgraded,
+    rejudge_candidates,
     usable_options,
     usable_target_pool,
 )
@@ -214,6 +215,7 @@ __all__ = (
     "record_need_card_choice",
     "record_need_card_floor",
     "recover_amount",
+    "rejudge_candidates",
     "reset_need_card_event",
     "reset_need_card_floor",
     "responder_role",

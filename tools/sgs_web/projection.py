@@ -3196,6 +3196,13 @@ def _rejudge_requirement(engine: Any, query: Query) -> str:
     ——两版文案不同，而界面按"本窗口文案 == 该技能声明的 ``requirement``"认领那个只说明
     入口（`tools/sgs_web/static/table.js:rejudgeWindowEntry`），写死会让界版对不上。
     找不到定义（构造局面 / 事件外的预览）时退回标准版文案，与 M5 起的既有字符串逐字相同。
+
+    **只服务普通档**（``chooser = SELF`` ∧ 空 ``sources``）的那一问 ``RESPOND``：
+    ``SUBJECT`` / ``DECK_TOP`` 扩展档不发这一问，它的逐步文案由窗口发出的
+    ``SELECT_OPTION`` / ``SELECT_CARDS`` 自带的 ``skill_id`` 走 :func:`query_context`
+    的通用技能路径（zhugejin-sp-mou 票 03）。"别人手牌 + 有牌面"那一面必须在询问上带
+    ``revealed``（引擎侧由 ``_rejudge_window`` 授予）：前端按"``SELECT_CARDS`` + 授予牌面"
+    开亮牌弹窗，缺它就落到 ``modal.js:isUnknownZoneStep`` 的盲挑背面模板。
     """
     fallback = "用一张手牌，代替此判定牌"
     actor = int(getattr(query, "actor", -1))

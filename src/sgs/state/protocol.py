@@ -78,7 +78,9 @@ __all__ = [
     "SelectOptionContext",
     "SelectOptionQuery",
     "SelectionSpec",
+    "RejudgeChooser",
     "RejudgeOffer",
+    "RejudgeSource",
     "SkillActivationContext",
     "SkillActivationQuery",
     "Slot",
@@ -164,18 +166,47 @@ class RespondMode(str, Enum):
     REJUDGE = "REJUDGE"
 
 
+class RejudgeChooser(str, Enum):
+    """改判窗口里**这一张牌由谁挑**（zhugejin-sp-mou 票 03；闭集，缺省 = 能力持有者）。
+
+    - ``SELF``：能力持有者自己挑（标 / 界【鬼才】、标 / 界【鬼道】——四条的缺省档）；
+    - ``SUBJECT``：**被判定者**挑（SP 诸葛瑾【缓释】「令其观看你的手牌并选择你的一张牌」）。
+      问"是否发动"的人仍是能力持有者：规则 §11.3 L1262「每名可改判的角色只有一次响应
+      机会」按**能力持有者**记账，选牌者只是代理权落在别人身上。
+    """
+
+    SELF = "SELF"
+    SUBJECT = "SUBJECT"
+
+
+class RejudgeSource(str, Enum):
+    """改判候选的**扩展来源**（zhugejin-sp-mou 票 03；闭集，缺省 = 只从声明里的区挑）。
+
+    - ``DECK_TOP``：**先观看牌堆顶一张，再选择**（谋诸葛瑾【缓释】「你观看牌堆顶的一张牌，
+      然后你可以用此牌/手牌中的其中一张牌替换之」）。这一张不属于任何座位，故不归
+      ``zones`` 管；窗口在铺候选面之前先经 ``Engine.need_deck_cards`` 观看，并把牌面放在
+      该询问的 ``revealed`` 里**只发给挑选者**。
+    """
+
+    DECK_TOP = "DECK_TOP"
+
+
 @dataclass(frozen=True, slots=True)
 class RejudgeOffer:
     """改判窗口里**一条技能**的候选声明（feng-zhangjiao 票 02；不进记录流）。
 
-    一个座位可以有多条改判技能（当前最多一条）：每条各自回答三件事——候选取自哪几个区、
-    要不要按颜色筛选；原判定牌的去向由 :class:`~sgs.skills.catalog.SkillDef` 的
-    ``rejudge_original_to`` 回答（窗口按 ``skill_id`` 现查）。``color`` 为 ``None`` = 不限颜色。
+    一个座位可以有多条改判技能（当前最多一条）：每条各自回答四件事——候选取自哪几个区、
+    要不要按颜色筛选、**由谁挑**、**区之外还从哪取**（zhugejin-sp-mou 票 03 的两个加法；
+    缺省分别是持有者自己挑 / 没有扩展来源 ⇒ 既有四条技能逐字节不变）；原判定牌的去向由
+    :class:`~sgs.skills.catalog.SkillDef` 的 ``rejudge_original_to`` 回答（窗口按
+    ``skill_id`` 现查）。``color`` 为 ``None`` = 不限颜色。
     """
 
     skill_id: str
     zones: tuple[Zone, ...] = (Zone.HAND,)
     color: Color | None = None
+    chooser: RejudgeChooser = RejudgeChooser.SELF
+    sources: tuple[RejudgeSource, ...] = ()
 
 
 class Slot(_FrozenModel):
@@ -409,7 +440,10 @@ class RespondContext:
 
     ``rejudge_offers`` = **改判窗口**每条技能各自的一条声明（feng-zhangjiao 票 02）：
     候选按它逐条枚举（区 + 颜色），产出的构造子是 :class:`SubstituteJudgeCard`。
-    只服务 ``mode = REJUDGE``；其余窗口恒空。**不进记录流**（同上）。
+    只服务 ``mode = REJUDGE``；其余窗口恒空。**不进记录流**（同上）。zhugejin-sp-mou
+    票 03 起它只承载"普通档"（``chooser = SELF`` ∧ ``sources = ()``）——扩展档
+    （``SUBJECT`` 选牌者 / ``DECK_TOP`` 来源）要铺的是**选择面**，由窗口自己发
+    ``SELECT_CARDS`` / ``SELECT_OPTION``，不走这个 RESPOND 候选表。
 
     ``declared`` = 这扇**收集式**窗口已经收到过一条声明（票 03）：赢家已定（首个声明者），
     后面再声明的牌**不会进结算**。提供者（【蛊惑】）据此收口——它的产物是扣置一张手牌换来的，

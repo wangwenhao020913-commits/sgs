@@ -58,6 +58,7 @@ from sgs.effects import (
     ModifierRole,
     need_card_floor,
     recover_amount,
+    rejudge_candidates,
     reset_need_card_event,
     response_count,
     target_is_effective,
@@ -99,8 +100,12 @@ from sgs.state import (
     QueryKind,
     RespondContext,
     RespondMode,
+    RejudgeChooser,
     RejudgeOffer,
+    RejudgeSource,
     SelectionSpec,
+    SelectOption,
+    Slot,
     SubstituteJudgeCard,
     UseCard,
     WindowCause,
@@ -164,6 +169,14 @@ class FrameHost(StepHost, Protocol):
     def move_processing_card_to_discard(self, frame: Frame) -> None: ...
 
     def draw_judge_card(self, frame: Frame) -> bool: ...
+
+    def need_deck_cards(self, frame: Frame, n: int) -> tuple[CardRef, ...] | None:
+        """**观看**牌堆顶 ``n`` 张（不移动）；两堆合计不足 ⇒ 平局并终止、返回 ``None``。
+
+        与技能层共用 :meth:`~sgs.engine.game.Engine.need_deck_cards`：改判窗口的
+        ``DECK_TOP`` 候选源（zhugejin-sp-mou 票 03）是 ``steps`` 里第一个"看牌堆"的消费者。
+        """
+        ...
 
     def move_judge_card_to_processing(self, frame: Frame) -> None: ...
 
@@ -244,10 +257,13 @@ class FrameHost(StepHost, Protocol):
         face: Any = None,
         revealed: Sequence[CardRef] = (),
         provide_type: str | None = None,
+        skill_id: str | None = None,
         ask_when_empty: bool = False,
     ) -> Any: ...
 
     def suspended(self, value: Any) -> bool: ...
+
+    def cancelled(self, value: Any) -> bool: ...
 
     def selection_face(
         self,
@@ -2217,6 +2233,29 @@ REJUDGE_ASKED = "rejudge_asked"
 （规则 11.3）：这个名单**跨替代重开**存活，故同一座位不会因循环被问第二次。
 """
 
+REJUDGE_WATCHED = "rejudge_watched"
+"""帧私有键：本帧里**已经观看过的牌堆顶**（``{(座位, 技能 id): CardRef}``，插入序确定）。
+
+``SkillDef.rejudge_sources`` 含 ``DECK_TOP`` 的改判技在铺候选面之前必须先看牌堆顶一张
+（zhugejin-sp-mou 票 03）。窗口每次挂起重入都从头跑一遍，故"看哪一张"必须首跑定格：
+重看不只是白耗一次观看——牌堆刚被洗过时，第二次观看会看到另一张牌，玩家两次看到的
+候选面就不是同一份了（谋【缓释】「你观看牌堆顶的一张牌，然后你可以用此牌…」）。
+"""
+
+REJUDGE_DECLINED = "rejudge_declined"
+"""帧私有键：本帧里**已经放弃过**的 ``(座位, 技能 id)`` 列表（插入序确定）。
+
+只在"同一座位既有普通改判技、又有扩展改判技"时才读到：普通那一问是 ``RESPOND``，它
+的答案不落 ``ask_answers``，扩展技的询问一挂起、重入时就靠它知道"刚才那一问已经放弃"，
+不把同一份机会再问一遍。本轮结束（座位进 ``REJUDGE_ASKED``）之后它不再被读。
+"""
+
+REJUDGE_ACTIVATE_OPTION = "activate"
+"""扩展档第 ① 问（问**能力持有者**"是否发动"）的选项 id；单选项确认在界面上是「提交 / 放弃」。"""
+
+REJUDGE_CONFIRM_OPTION = "confirm"
+"""三步流第 ③ 问（问**能力持有者**"是否用这张牌改判"）的选项 id。"""
+
 JUDGE_TERMINATED = JUDGE_TERMINATED_KEY
 """帧私有键：**这次判定已被终止**（皇甫嵩票 02；唯一写入口 = ``Engine.terminate_judgment``）。
 
@@ -2251,6 +2290,259 @@ def judge_before_effect(host: FrameHost, frame: Frame) -> Control:
     return _rejudge_window(host, frame)
 
 
+def _rejudge_offer_key(seat: int, offer: RejudgeOffer) -> tuple[int, str]:
+    """帧私有记账的键：**能力持有者 + 技能 id**。
+
+    不按选牌者记账——规则 §11.3 L1262「每名可改判的角色只有一次响应机会」的机会属于
+    可改判的角色；``SUBJECT`` 只是把"挑哪一张"的代理权交出去（zhugejin-sp-mou 票 03）。
+    """
+    return (int(seat), offer.skill_id)
+
+
+def _decline_rejudge_offer(frame: Frame, seat: int, offer: RejudgeOffer) -> None:
+    """记下"这一条技能已经放弃"（跨挂起重入生效；见 :data:`REJUDGE_DECLINED`）。"""
+    declined = frame.data.setdefault(REJUDGE_DECLINED, [])
+    key = _rejudge_offer_key(seat, offer)
+    if key not in declined:
+        declined.append(key)
+
+
+def _watch_rejudge_deck_top(
+    host: FrameHost, frame: Frame, seat: int, offer: RejudgeOffer
+) -> bool:
+    """观看这一次改判的牌堆顶一张（``DECK_TOP`` 来源），**首跑定格**；返回牌堆还够不够。
+
+    不够（两堆合计已空）⇒ :meth:`~sgs.engine.steps.FrameHost.need_deck_cards` 判平局并
+    收局，返回 ``False``；调用方必须立刻收手（不再发询问、不再搬牌）。
+    """
+    watched: dict[tuple[int, str], CardRef] = frame.data.setdefault(REJUDGE_WATCHED, {})
+    key = _rejudge_offer_key(seat, offer)
+    if key in watched:
+        return True
+    cards = host.need_deck_cards(frame, 1)
+    if cards is None:
+        return False
+    watched[key] = cards[0]
+    return True
+
+
+def _ask_rejudge_pick(
+    host: FrameHost,
+    frame: Frame,
+    *,
+    actor: int,
+    seat: int,
+    offer: RejudgeOffer,
+    cards: tuple[tuple[ZoneRef, CardRef], ...],
+    optional: bool,
+) -> Any:
+    """铺**扩展档**的候选面（声明里的区 + 观看的牌堆顶）并问 ``actor`` 选一张。
+
+    ``seat`` = 铺面的座位（能力持有者）；``actor`` = 挑牌的座位（``SELF`` 时就是
+    ``seat``，``SUBJECT`` 时是被判定者）。牌面放在 ``revealed`` 里：投影按
+    "``SELECT_CARDS`` + 授予牌面"开亮牌弹窗（``projection.py`` 的 ``dialog = reveal``），
+    非应答者的载荷由 ``_mask_watched_faces`` 连槽带授予一起抹掉——所以**别人手牌 +
+    有牌面**只发给这一问的挑牌者，不会落进盲挑背面模板（``modal.js:isUnknownZoneStep``
+    只认没有 ``revealed`` 的面）。
+
+    ``face`` 用 ``build_face`` 懒铺：首次构造的面缓存在帧内（同一 ``owner`` / ``key``），
+    挂起重入复用它，不会因为此时的手牌已变而换成另一份面。
+    """
+    return host.ask_selection(
+        frame,
+        owner=("rejudge", int(seat), offer.skill_id),
+        key="pick",
+        actor=actor,
+        timing=Timing.JUDGE_CARD_BEFORE_EFFECT,
+        spec=SelectionSpec(zones=offer.zones, total=(1, 1), optional=optional),
+        build_face=lambda: (
+            tuple(Slot(ref=ref, card=card) for ref, card in cards),
+            tuple(card.card_id for _ref, card in cards),
+        ),
+        revealed=tuple(card for _ref, card in cards),
+        skill_id=offer.skill_id,
+    )
+
+
+def _rejudge_plain_offers(
+    host: FrameHost, frame: Frame, seat: int, offers: tuple[RejudgeOffer, ...]
+) -> tuple[str, Control]:
+    """普通档（``chooser = SELF`` ∧ 空 ``sources``）：老形态的一问 ``RESPOND``。
+
+    ``"declined"`` = 这一问没有替代（预览为空 / 放弃 / 应答被取消），继续问同一座位的
+    其它声明；``"stay"`` = 已挂起；``"substituted"`` = 已压 REJUDGE 帧（``control`` 给
+    引擎）。既有的四条改判技只走这一条，行为逐字节不变。
+    """
+    # 预览与真询问读**同一份**窗口载荷（改判不是使用 / 打出 ⇒ 恒无档、不让预筛口插队）。
+    ctx = host.respond_context(
+        frame,
+        seat,
+        cause=WindowCause.REJUDGE,
+        mode=RespondMode.REJUDGE,
+        rejudge_offers=offers,
+    )
+    preview = host.respond_candidates(seat, ctx)
+    if not any(not isinstance(candidate, Pass) for candidate in preview):
+        for offer in offers:
+            _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    action = host.ask_respond(frame, seat, Timing.JUDGE_CARD_BEFORE_EFFECT, ctx)
+    if host.suspended(action):
+        return "stay", None
+    if isinstance(action, SubstituteJudgeCard):
+        control = host.substitute_judge_card(
+            frame, seat=seat, new_card=action.card, skill_id=action.skill_id
+        )
+        return "substituted", control
+    for offer in offers:
+        _decline_rejudge_offer(frame, seat, offer)
+    return "declined", None
+
+
+def _substitute_rejudge(
+    host: FrameHost, frame: Frame, seat: int, offer: RejudgeOffer, picked: Any
+) -> tuple[str, Control]:
+    """用挑中的那张牌改判：压 REJUDGE 事件帧（**动作永远由能力持有者出**，``seat``）。"""
+    control = host.substitute_judge_card(
+        frame,
+        seat=seat,
+        new_card=host.state.card(int(picked[0])),
+        skill_id=offer.skill_id,
+    )
+    return "substituted", control
+
+
+def _rejudge_subject_offer(
+    host: FrameHost,
+    frame: Frame,
+    seat: int,
+    offer: RejudgeOffer,
+    cards: tuple[tuple[ZoneRef, CardRef], ...],
+) -> tuple[str, Control]:
+    """SP【缓释】的三步流（zhugejin-sp-mou 票 03；用户 2026-12-05 Q5）。
+
+    ① 问**能力持有者**"是否发动"（可放弃）→ ② 让**被判定者**在持有者的区里挑一张
+    （**不可放弃**）→ ③ 再问**能力持有者**"是否用这张牌改判"（可放弃；放弃 ⇒ 牌留在原处、
+    判定不变）。三步的答案都按帧内缓存续跑，挂起重入不会重问；②的牌面只发给被判定者
+    （见 :func:`_ask_rejudge_pick`）。
+    """
+    activated = host.ask_option(
+        frame,
+        seat,
+        Timing.JUDGE_CARD_BEFORE_EFFECT,
+        skill_id=f"{offer.skill_id}:{REJUDGE_ACTIVATE_OPTION}",
+        options=(REJUDGE_ACTIVATE_OPTION,),
+        optional=True,
+    )
+    if host.suspended(activated):
+        return "stay", None
+    if getattr(activated, "choice", None) != REJUDGE_ACTIVATE_OPTION:
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    subject = frame.data.get("subject")
+    if subject is None:
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    picked = _ask_rejudge_pick(
+        host,
+        frame,
+        actor=int(subject),
+        seat=seat,
+        offer=offer,
+        cards=cards,
+        optional=False,
+    )
+    if host.suspended(picked):
+        return "stay", None
+    if host.cancelled(picked) or not picked:
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    confirmed = host.ask_option(
+        frame,
+        seat,
+        Timing.JUDGE_CARD_BEFORE_EFFECT,
+        skill_id=f"{offer.skill_id}:{REJUDGE_CONFIRM_OPTION}",
+        options=(REJUDGE_CONFIRM_OPTION,),
+        optional=True,
+    )
+    if host.suspended(confirmed):
+        return "stay", None
+    if getattr(confirmed, "choice", None) != REJUDGE_CONFIRM_OPTION:
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    return _substitute_rejudge(host, frame, seat, offer, picked)
+
+
+def _rejudge_extended_offer(
+    host: FrameHost, frame: Frame, seat: int, offer: RejudgeOffer
+) -> tuple[str, Control]:
+    """扩展档（``SUBJECT`` 选牌者 / ``DECK_TOP`` 候选源）的一条声明。"""
+    if RejudgeSource.DECK_TOP in offer.sources:
+        if not _watch_rejudge_deck_top(host, frame, seat, offer):
+            return "stop", None
+    top = frame.data.get(REJUDGE_WATCHED, {}).get(_rejudge_offer_key(seat, offer))
+    cards = rejudge_candidates(host.state, seat, offer, top=top)
+    if not cards:
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    if offer.chooser is RejudgeChooser.SUBJECT:
+        return _rejudge_subject_offer(host, frame, seat, offer, cards)
+    picked = _ask_rejudge_pick(
+        host,
+        frame,
+        actor=seat,
+        seat=seat,
+        offer=offer,
+        cards=cards,
+        optional=True,
+    )
+    if host.suspended(picked):
+        return "stay", None
+    if host.cancelled(picked) or not picked:
+        _decline_rejudge_offer(frame, seat, offer)
+        return "declined", None
+    return _substitute_rejudge(host, frame, seat, offer, picked)
+
+
+def _rejudge_round_for(
+    host: FrameHost, frame: Frame, seat: int, asked: list[int]
+) -> tuple[str, Control]:
+    """一个座位的**一次机会**：先问普通档（一条 RESPOND），再逐条问扩展档。
+
+    这个座位名下全部声明的机会在**同一轮**里走完：普通档放弃 ⇒ 继续问扩展档；任何一条
+    真的替代了判定牌 ⇒ 立刻结束本轮（座位进 ``asked``）。``REJUDGE_ASKED`` 只记座位，
+    故"被判定者只是挑牌者"不会被当成一次新的响应机会。
+    """
+    declined = frame.data.setdefault(REJUDGE_DECLINED, [])
+    declined_keys = set(declined)
+    offers = tuple(
+        offer
+        for offer in rejudge_offers(host.state, seat)
+        if _rejudge_offer_key(seat, offer) not in declined_keys
+    )
+    plain = tuple(
+        offer
+        for offer in offers
+        if offer.chooser is RejudgeChooser.SELF and not offer.sources
+    )
+    if plain:
+        status, control = _rejudge_plain_offers(host, frame, seat, plain)
+        if status != "declined":
+            if status == "substituted":
+                asked.append(seat)
+            return status, control
+    for offer in offers:
+        if offer in plain:
+            continue
+        status, control = _rejudge_extended_offer(host, frame, seat, offer)
+        if status != "declined":
+            if status == "substituted":
+                asked.append(seat)
+            return status, control
+    asked.append(seat)
+    return "again", None
+
+
 def _rejudge_window(host: FrameHost, frame: Frame) -> Control:
     """改判循环窗口：每次替代后重开，应答者区间**逐轮重滤**（票 11 §② / 规则 11.3）。
 
@@ -2262,12 +2554,19 @@ def _rejudge_window(host: FrameHost, frame: Frame) -> Control:
     - **每座位一次**：``REJUDGE_ASKED`` 记录已问过的座位，故同一座位不因循环被问第二次；
     - **绑帧与重滤**：每轮都从 ``rejudge_askers(存活座位, 有能力座位)`` 现算——窗口内
       有人死亡时，死者自动从区间里消失（"冻结元组"是 M2 濒死窗口的口径，不搬到这里）；
-    - **空候选不问**：某座位这一轮**没有可用来改判的牌**（没手牌 / 【鬼道】没有黑色牌）
-      ⇒ 先算一遍候选，只有 ``Pass`` 就不发这一问、直接记进"已问过"
-      （`edge-cases.md` 总纪律 1：绝不发一条玩家无法合法应答的询问）。
+    - **空候选不问**：某座位这一轮**没有可用来改判的牌**（没手牌 / 【鬼道】没有黑色牌
+      / ``DECK_TOP`` 又看不了牌）⇒ 先算一遍候选，只有 ``Pass`` 就不发这一问、直接记进
+      "已问过"（`edge-cases.md` 总纪律 1：绝不发一条玩家无法合法应答的询问）。
 
-    ``ask_respond`` 的帧内应答缓存让挂起重入续跑同一次询问；``asked`` 在**应答到达后**
-    才追加，故重入时仍选中同一座位、消费那条应答。
+    **声明面**（zhugejin-sp-mou 票 03 的加法）：每条改判技能另有"**谁挑牌**"与"**区之外还
+    从哪取**"两维（:class:`~sgs.state.RejudgeChooser` / :class:`~sgs.state.RejudgeSource`）。
+    普通档（``SELF`` ∧ 空来源）= 老的 ``RESPOND`` 一问，四条既有技能行为不变；``SUBJECT``
+    走"问持有者 → 被判定者挑 → 问持有者"的三步流；``DECK_TOP`` 先在候选面里并进观看的
+    牌堆顶一张。"问是否发动"的人始终是**能力持有者**，``REJUDGE_ASKED`` 也只按它记
+    （规则 §11.3 L1262：每名可改判的角色只有一次响应机会）。
+
+    ``ask_respond`` / ``ask_selection`` / ``ask_option`` 的帧内应答缓存让挂起重入续跑同一次
+    询问；``asked`` 在**应答到达后**才追加，故重入时仍选中同一座位、消费那条应答。
     """
     while True:
         askers = rejudge_askers(host.state, rejudge_capable_seats(host.state))
@@ -2275,34 +2574,15 @@ def _rejudge_window(host: FrameHost, frame: Frame) -> Control:
         seat = next((candidate for candidate in askers if candidate not in asked), None)
         if seat is None:
             return None
-        offers = rejudge_offers(host.state, seat)
-        # 预览与真询问读**同一份**窗口载荷（改判不是使用 / 打出 ⇒ 恒无档、不让预筛口插队）。
-        ctx = host.respond_context(
-            frame,
-            seat,
-            cause=WindowCause.REJUDGE,
-            mode=RespondMode.REJUDGE,
-            rejudge_offers=offers,
-        )
-        preview = host.respond_candidates(seat, ctx)
-        if not any(not isinstance(candidate, Pass) for candidate in preview):
-            asked.append(seat)
-            continue
-        action = host.ask_respond(
-            frame,
-            seat,
-            Timing.JUDGE_CARD_BEFORE_EFFECT,
-            ctx,
-        )
-        if host.suspended(action):
+        status, control = _rejudge_round_for(host, frame, seat, asked)
+        if control is not None:
+            # 已压 REJUDGE 子帧（"stay"）：必须原样交回引擎——否则本步会被当成"做完了"、
+            # 推进到「生效时」，改判事件帧出栈后窗口也不再重开（第二次改判因此看不到新牌）。
+            return control
+        if status == "stay":
             return "stay"
-        asked.append(seat)
-        if isinstance(action, SubstituteJudgeCard):
-            control = host.substitute_judge_card(
-                frame, seat=seat, new_card=action.card, skill_id=action.skill_id
-            )
-            if control is not None:
-                return control
+        if status == "stop":
+            return None
 
 
 def judge_effective(host: FrameHost, frame: Frame) -> Control:

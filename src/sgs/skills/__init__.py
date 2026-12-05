@@ -85,7 +85,9 @@ from .catalog import (
     JUDGE_TERMINATED_KEY,
     SKILL_JUDGMENT_CARD_KEY,
     REQUEST_WINDOW,
+    RejudgeChooser,
     RejudgeOriginal,
+    RejudgeSource,
     Seam,
     SeamKind,
     SeatModifierKind,
@@ -475,7 +477,9 @@ __all__ = (
     "QIANXUN_PLACED_KEY",
     "QICAI",
     "REJUDGE_SKILL_IDS",
+    "RejudgeChooser",
     "RejudgeOriginal",
+    "RejudgeSource",
     "SUSPENDED_SKILL_KEY",
     "REQUEST_WINDOW",
     "RUNNING_SKILL_KEY",
@@ -689,9 +693,11 @@ def rejudge_offers(state: GameState, seat: int) -> tuple[RejudgeOffer, ...]:
     """``seat`` 的改判窗口**逐技能**的候选声明（feng-zhangjiao 票 02；窗口载荷的唯一真源）。
 
     与 :func:`rejudge_capable_seats` 读**同一批存活实例**、同一批定义字段，只是这里把
-    每条改判技能的三个声明字段（``rejudge_zones`` / ``rejudge_card_color``）摊成一条
-    :class:`~sgs.state.RejudgeOffer`：候选生成器按它逐条枚举，一条技能一个构造子
-    （``SubstituteJudgeCard(skill_id=…)``），故"用哪条技能改判"在记录流里读得出。
+    每条改判技能的声明摊成一条 :class:`~sgs.state.RejudgeOffer`：候选生成器按它逐条枚举，
+    一条技能一个构造子（``SubstituteJudgeCard(skill_id=…)``），故"用哪条技能改判"在记录流
+    里读得出。zhugejin-sp-mou 票 03 起还摊开**选牌者**（``rejudge_chooser``）与**扩展来源**
+    （``rejudge_sources``）：``SELF`` ∧ 空来源 = 普通档（四条既有技能），窗口按老的 RESPOND
+    候选表问；其余两档要铺选择面，由窗口自己分步问。
     原判定牌的去向（``rejudge_original_to``）不在这里——它由引擎按 ``skill_id`` 现查，
     与"这条技能的候选"分列。实例序 = ``resolve_instances`` 的**解析序**（确定性；定义见
     `03` §4「技能描述模型」的「技能定义 / 实例 / 派发的冻结面」表「链序 / 优先级」行）。
@@ -706,6 +712,8 @@ def rejudge_offers(state: GameState, seat: int) -> tuple[RejudgeOffer, ...]:
                 skill_id=instance.skill_id,
                 zones=definition.rejudge_zones,
                 color=definition.rejudge_card_color,
+                chooser=definition.rejudge_chooser,
+                sources=definition.rejudge_sources,
             )
         )
     return tuple(offers)

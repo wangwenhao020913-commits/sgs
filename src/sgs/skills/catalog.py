@@ -73,6 +73,8 @@ from sgs.state import (
     MoveReason,
     Player,
     RespondMode,
+    RejudgeChooser,
+    RejudgeSource,
     SelectionSpec,
     SkillSuppressionPredicate,
     SlotKind,
@@ -139,7 +141,9 @@ __all__ = [
     "RequestAxis",
     "SKILL_JUDGMENT_CARD_KEY",
     "STEP_VISIBILITY",
+    "RejudgeChooser",
     "RejudgeOriginal",
+    "RejudgeSource",
     "Seam",
     "SeamKind",
     "SkillDef",
@@ -643,6 +647,24 @@ class SkillDef:
     规则 §11.3 L1259–L1261 的两分：**代替**（【鬼才】）⇒ 原判定牌置入弃牌堆、改判者不获得；
     **替换**（【鬼道】）⇒ 改判者获得原判定牌。引擎在改判事件帧里按本字段搬原牌，
     不认识技能 id。
+    """
+
+    rejudge_chooser: RejudgeChooser = RejudgeChooser.SELF
+    """改判窗口里**这一张牌由谁挑**（zhugejin-sp-mou 票 03 的加法；缺省 = 能力持有者）。
+
+    ``SUBJECT`` = **被判定者**挑（SP 诸葛瑾【缓释】「令其观看你的手牌并选择你的一张牌」）：
+    窗口走三步——问**持有者**"是否发动"→ 让**被判定者**在持有者的区里挑一张（不可放弃）→
+    再问**持有者**"是否用这张牌改判"（可放弃）。"每名可改判的角色只有一次响应机会"
+    （规则 §11.3 L1262）仍按**持有者**记账，选牌者不是新的机会来源。
+    """
+
+    rejudge_sources: tuple[RejudgeSource, ...] = ()
+    """改判候选的**扩展来源**（zhugejin-sp-mou 票 03 的加法；缺省空 = 只从 ``rejudge_zones`` 挑）。
+
+    声明 ``RejudgeSource.DECK_TOP`` ⇒ 这一次改判**先观看牌堆顶一张，再选择**（谋诸葛瑾
+    【缓释】「你观看牌堆顶的一张牌，然后你可以用此牌/手牌中的其中一张牌替换之」）：候选
+    面 = 声明里的区 + 观看的那一张。观看走 ``Engine.need_deck_cards``（两堆合计不足 ⇒ 平局），
+    牌面放在该询问的 ``revealed`` 里**只发给挑选者**；重入不重看（帧私有定格）。
     """
 
     preactivated: bool = False
