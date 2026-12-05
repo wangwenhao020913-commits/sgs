@@ -180,6 +180,16 @@
 `PlayerView` / `PlayerPublic`**（与 `damage_taken_ever` 同姿态，47 条金录像逐字节不变），
 故技能层**读它**、别另起一个"每次都必被通知"的钩子诉求。这两处写点落在**共享入口**上
 （所有牌、所有技能都走），正是本票按 E2 独立成票的理由。
+
+**同姿态的第二条座位级整局事实（caochun-jie-wolong 票 00）**：「**本局游戏**你**装备区里
+失去过的牌数**」（曹纯【缮甲】的 X）= `Player.lost_equipment_ever`，写点 = **唯一搬牌原语**
+`sgs.effects.primitives.move_card`（`from_zone.zone is Zone.EQUIP` ⇒ `+= len(cards)`，去向 /
+原因都不看）。它同样**不发 delta、不进 `PlayerView` / `PlayerPublic` / 记录流**。三条纪律：
+① 写点在**原语**而不是 `move_in_frame`——阵亡清区 / 行殇两条直调 `move_card` 的路径也计入
+（那两条的**技能派发**缺口是票 33 / 行殇 Q2 的既有裁定，计数事实不复制它）；② **改动装备区
+一律走 `move_card`**——自己改区域列表 / 自造 swap 会同时绕过 `MOVE_AFTER`（【枭姬】一类）与
+这个计数器；③ 它不是"失去牌后"钩子的替代品：需要**当次移动的细节**（去向 / 操使者 /
+「关于我」）仍读 `MOVE_AFTER` 的 `MoveEvent`，这个字段只回答"本局累计几张"。
 同节还登记了"按牌名从牌堆取一张"的引擎入口 `Engine.take_named_card_from_deck`（见 §5 的
 已解封行）。
 

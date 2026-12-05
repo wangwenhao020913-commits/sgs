@@ -900,6 +900,23 @@ class Player(BaseModel):
     （使用 / 打出事件本身是公开记录），回放按同一批动作重新跑引擎即可重建；故 47 条金录像
     逐字节不变，``PlayerView`` / ``PlayerPublic`` 的信息通道也不变。
     """
+    lost_equipment_ever: int = 0
+    """**本局游戏中**从装备区失去过的**牌数**（caochun-jie-wolong 票 00；曹纯【缮甲】的 X）。
+
+    与 :attr:`used_or_played_ever` 同一姿态的**整局**座位事实（本局累计、永不复位、不发
+    delta、不进投影 / 记录流）。
+
+    写点 = **唯一搬牌原语** :func:`sgs.effects.primitives.move_card`：``from_zone.zone is
+    Zone.EQUIP`` ⇒ ``+= len(cards)``（判据只看来源区，**去向 / 原因 / 操使者都不看**）。
+    弃置 / 顶替 / 被获得 / 交给 / 被使用或打出 / 被置于武将牌上 / 被废除槽位 / 置于牌堆顶 /
+    跨座位置入另一个装备区全算；**进入**装备区不算。阵亡清区与行殇（死者侧的直调
+    ``move_card``）同样计入——那两条的**技能派发**缺口是既有裁定（票 33 / 行殇 Q2），
+    计数事实不复制那个缺口（票 00 §0 F2）。
+
+    **不发 delta、不进投影**：与 :attr:`used_or_played_ever` 同一条既有惯例——装备区的变动
+    本身是公开记录，回放按同一批动作重跑引擎即可重建；网页画的是技能标签（「缮甲：X」，
+    由 ``sgs_web.projection`` 现算），不是这个计数器。
+    """
     near_death_entries: int = 0
     """神姜维【神霈】的 X：**本局进入濒死状态的次数**（shiji-yan-shenjiangwei 票 01；用户
     2026-12-04 签 Q11 = "技能侧计数"）。

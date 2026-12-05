@@ -174,6 +174,11 @@ def move_card(
         _place_into_equipment(state, to_zone, cards)
     else:
         state.zone(to_zone).extend(card_ids)
+    if source.zone is Zone.EQUIP and source.seat is not None:
+        # 整局座位事实（caochun-jie-wolong 票 00）：从装备区离开的**牌数**——与去向 / 原因
+        # 都无关（弃置 / 顶替 / 被获得 / 交给 / 被使用或打出 / 盖放 / 置顶 / 跨座位置入都算）。
+        # 写在**落点写完以后**：撞槽一类"这次移动没发生"的编程错误抛在它之前，不留半个计数。
+        state.player(source.seat).lost_equipment_ever += len(card_ids)
     if to_zone.zone is Zone.DISCARD:
         # 本回合"置入弃牌堆的牌含哪几种花色"（M6 票 11 的【博图】判据）：记在**唯一的搬牌
         # 原语**里，而不是各调用点自己记——裁定是"计入本回合**所有来源**置入的牌"
