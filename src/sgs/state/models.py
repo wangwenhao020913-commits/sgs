@@ -590,6 +590,20 @@ class Player(BaseModel):
     ``chained`` / ``wine_active`` 同一条纪律 ⇒ 47 条金录像逐字节不变），网页载荷由
     ``sgs_web.display.seat_display`` 补下。
     """
+    charge_points: int = 0
+    """**蓄力点**：座位级的计点池（zhugejin-sp-mou 票 00；用户 2026-12-05 的三条定义）。
+
+    一个座位**一个池**——所有蓄力技的来源共用同一份点数，**不分技能、不分消耗**；
+    上限（Y）是**派生量**（该座位存活实例里所有 ``SkillDef.charge`` 的 ``y`` 之和），
+    故这里只存点数、不存上限。初值（X）同样派生：``_start`` 按 ``sum(x)`` 播种，运行期
+    获得 / 失去蓄力技由 :meth:`~sgs.engine.game.Engine.grant_skill` / ``_skill_gone`` 调整。
+
+    写入口唯一 = :meth:`~sgs.engine.game.Engine.gain_charge` / ``spend_charge``（同一条
+    "不超过上限"的夹取判据）；变化落一条 ``charge_point`` delta（公开事实，投影
+    ``PlayerPublic.charge_points`` 是 ``exclude``），座位卡显示「蓄力点：X/Y」，上限为 0
+    （没有蓄力技）时组件不显示。**不进记录流的询问视图** ⇒ 47 条金录像逐字节不变。
+    """
+
     alive: bool = True
     death_time_skills_active: bool = False
     """死亡时技能窗口（票 10）：死者本人的技能在阵亡结算里**暂时**可解析。
@@ -1599,6 +1613,7 @@ _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
     "card_move": _DeltaSubject.ZONE_COORDS,
     "hp_change": "seat",
     "armor_change": "seat",
+    "charge_point": "seat",
     "hp_max_change": "seat",
     "chained_change": "seat",
     "flipped_change": "seat",
@@ -1673,6 +1688,7 @@ def fact_class(fact: PublicFact) -> str:
 ENGINE_LEVEL_FACT_CLASSES: frozenset[str] = frozenset(
     {
         "delta:armor_change",
+        "delta:charge_point",
         "delta:card_reveal",
         "delta:chained_change",
         "delta:deck_shuffle",

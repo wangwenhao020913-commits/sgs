@@ -421,6 +421,19 @@ class FrameHost(StepHost, Protocol):
 
     def draw_for_hand(self, frame: Frame, seat: int, n: int) -> bool | str: ...
 
+    def charge_pool(self, seat: int) -> Any:
+        """``seat`` 的蓄力点池（``sgs.skills.charge_capability``；``None`` = 没有蓄力技）。"""
+        ...
+
+    def gain_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+        """加蓄力点（不超过上限；已满 ⇒ ``False``、零变化）。"""
+        ...
+
+    def spend_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+        """花蓄力点（付不起 ⇒ ``False``、零变化）。"""
+        ...
+
+
     def set_draw_phase_count(self, seat: int, count: int) -> None: ...
 
     def draw_phase_count(self) -> int: ...

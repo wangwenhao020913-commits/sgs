@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "pack_id": "mou_gong_neng",
+  "heroes": [
+    {
+      "id": "mou_zhugejin",
+      "name": "谋诸葛瑾",
+      "true_name": "诸葛瑾",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "mou-gong-neng",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "huanshi",
+          "name": "缓释",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "hongyuan",
+          "name": "弘援",
+          "skill_type": "NORMAL",
+          "charge": {
+            "x": 1,
+            "y": 3,
+            "cost": 1
+          }
+        },
+        {
+          "id": "mingzhe",
+          "name": "明哲",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

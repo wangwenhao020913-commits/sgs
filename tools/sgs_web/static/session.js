@@ -771,6 +771,17 @@ function applyLiveDelta(record, view = state.liveView) {
       if (player) player.armor = Number(record.after);
       return view;
     }
+    if (record.delta_type === "charge_point") {
+      // zhugejin-sp-mou 票 00：蓄力点（绝对值，after 是唯一真源）。座位卡的
+      // 「蓄力点：X/Y」读 `player.charge.points`；上限 Y 由 `charge` 显示事实（fact 通道）
+      // 另发，这里只改点数，不动上限。
+      const player = playerAt(record.seat);
+      if (player) {
+        const charge = player.charge || {};
+        player.charge = { points: Number(record.after) || 0, cap: Number(charge.cap) || 0 };
+      }
+      return view;
+    }
     if (record.delta_type === "chained_change") {
       const player = playerAt(record.seat);
       if (player) player.chained = Boolean(record.chained);

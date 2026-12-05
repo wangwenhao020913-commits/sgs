@@ -379,6 +379,8 @@ class _Narrator:
             self._flipped_change(record, seq)
         elif delta_type == "armor_change":
             self._armor_change(record, seq)
+        elif delta_type == "charge_point":
+            self._charge_point(record, seq)
         elif delta_type == "wine_change":
             self._wine_change(record, seq)
         elif delta_type == "pindian":
@@ -464,6 +466,28 @@ class _Narrator:
         frame_id = record.get("frame_id")
         if isinstance(frame_id, int):
             self.reveal_frames[frame_id] = {"passed": False, "discarded": False}
+
+    def _charge_point(self, record: dict[str, Any], seq: int) -> None:
+        """蓄力点变化（zhugejin-sp-mou 票 00）：加点 / 花点各一行中文。"""
+        if not self.started:
+            return
+        seat = record.get("seat")
+        if seat is None:
+            return
+        before = int(record.get("before", 0))
+        after = int(record.get("after", 0))
+        if after == before:
+            return
+        gained = after > before
+        self._line(
+            seq,
+            [
+                *self._seat(seat),
+                _act(" 获得蓄力点 " if gained else " 消耗蓄力点 "),
+                _number(abs(after - before), "dmg"),
+                _act(f" 点（蓄力点 {after}）"),
+            ],
+        )
 
     def _armor_change(self, record: dict[str, Any], seq: int) -> None:
         """护甲值变化（W7 的第二条体力轴）：获得护甲 / 被伤害吸收各一行中文。

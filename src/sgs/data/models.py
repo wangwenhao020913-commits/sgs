@@ -201,6 +201,19 @@ class PlacementDecl(_FrozenModel):
     """
 
 
+class ChargeDecl(_FrozenModel):
+    """一个**蓄力技**的 X/Y 声明（zhugejin-sp-mou 票 00；用户 2026-12-05 的三条定义）。
+
+    - ``x`` = 获得这条技能时**播种**的点数；``y`` = 它为所在座位的**上限**贡献多少点；
+    - ``cost`` = 这条技能**一次消耗**几点（同一技能内恒定；不进池键——池按座位合并）；
+    - 上限与初值都是**派生量**（该座位存活蓄力技的 ``sum(y)`` / ``sum(x)``），不是存下来的常量。
+    """
+
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    cost: int = Field(default=1, ge=1)
+
+
 class HeroSkill(_FrozenModel):
     """武将牌上的一条技能**条目**：引用技能定义，不装行为。
 
@@ -245,6 +258,13 @@ class HeroSkill(_FrozenModel):
     """
 
     granted_by: str | None = None
+    charge: ChargeDecl | None = None
+    """**蓄力技**的 X/Y 声明（zhugejin-sp-mou 票 00；``None`` = 不是蓄力技）。
+
+    与 :attr:`placement` 同姿态：数据侧声明、加载期与 ``skills.CATALOG`` 里那份定义的
+    ``SkillDef.charge`` 交叉核对（两半都必写，不一致即 fail-closed）。
+    """
+
     placement: PlacementDecl | None = None
     """把牌置于武将牌上的**三项声明**（M6 票 10；``None`` = 不是放置类技能）。
 

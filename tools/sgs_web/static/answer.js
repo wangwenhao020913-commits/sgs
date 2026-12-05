@@ -533,6 +533,13 @@ async function submitAction(restoreSelection = null) {
     state.submitBusy = false;
     releaseActionButtons(false);
     resetSelection();
+    // 用户 2026-12-06 报障：回答（提交 / 放弃）之后弹窗一直留到下一次询问。回包里的回放
+    // 可能只演动作、没有下一问（判定改判完就继续结算）——这一格在**提交成功**时当场关，
+    // 下一问到达时 `syncDialog` 会按新询问重新开；提交被拒（400 / 409）时下面没走到这里，
+    // 弹窗与选择原样留着。
+    if (typeof closeDialogDom === "function" && state.dialog && state.dialog.open) {
+      closeDialogDom();
+    }
     if (suitSettle) {
       state.suitResult = { ...suitSettle, until: Date.now() + 2500 };
       if (state.suitResultTimer) {

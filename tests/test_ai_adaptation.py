@@ -402,6 +402,10 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     - ``PlayerPublic.zhichi_active``（yijiang-2011-chengong-masu 票 01 Q10，用户 2026-12-04
       签「给 AI 看」）：陈宫【智迟】的生效状态进公开视图、登记为**读**（``_damage_to`` 据此
       不拿【杀】/锦囊白打）；它不改记牌守恒量，也不进记录流（``exclude=True``）。
+    - ``PlayerPublic.charge_points``（zhugejin-sp-mou 票 00）：蓄力点池进公开视图、登记为
+      **不读**——"付不起"由技能计划的 ``available``（引擎侧）挡住；"有没有蓄力技"是
+      ``charge_capability`` 的目录查询，点数 0 区分不出来。票 00 的交待里写的是"读"，
+      落地时按引擎事实改成"不读"（见票 02 的 AI 登记）。
     """
     table = heuristic._AI_READ_POINTS
     shape = {bucket: tuple(sorted(entries)) for bucket, entries in table.items()}
@@ -425,6 +429,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "alive",
             "armor",
             "chained",
+            "charge_points",
             "equip",
             "flipped",
             "hand_count",
@@ -505,7 +510,10 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # （座位卡上就画着「智迟」）、登记为「读」——`_damage_to` 据此不拿【杀】/锦囊白打。
     # 80 = 79 + bug-batch 票 13 的 ``SelectOptionsQuery.ordered``：``exclude=True`` 的询问
     # 字段（次序即语义），登记为「不读」——AI 的集合估值与结算顺序无关。
-    assert sum(len(entries) for entries in table.values()) == 80, (
+    # 81 = 80 + zhugejin-sp-mou 票 00 的 ``PlayerPublic.charge_points``：蓄力点池进公开
+    # 视图（``exclude=True``、座位卡画 X/Y），登记为「不读」——付不起由技能计划挡住，
+    # "有没有蓄力技"是目录查询，点数 0 区分不出来。
+    assert sum(len(entries) for entries in table.values()) == 81, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

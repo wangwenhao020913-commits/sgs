@@ -1,0 +1,208 @@
+"""框架：**蓄力点池**（zhugejin-sp-mou 票 00；用户 2026-12-05 的三条定义）。
+
+本文件只钉框架件（声明面 / 派生上限 / 两个写入口 / 开局播种 / 技能得失的调整 / 公开面），
+不依赖任何真实武将：用合成 ``SkillDef`` 临时并入 ``CATALOG`` 走与生产同一条解析链。
+
+用户给的三条定义（票 00 §0，逐字要点）：
+
+1. 所有蓄力技共用**一个**「蓄力点」池，不分来源、不分技能、不分消耗；
+2. 每条蓄力技声明 ``x/y``：初值 ``x``、上限贡献 ``y``；**上限 = 存活蓄力技的 ``sum(y)``**；
+3. 获得一条蓄力技 ⇒ 立刻得到它的 ``x`` 点、上限 +``y``；失去一条 ⇒ 上限重算、点数
+   **夹到新上限**；失去全部 ⇒ 池归零、组件不显示。
+
+判据落点：``sgs.skills.charge_capability``（派生池）、``Engine.gain_charge`` /
+``spend_charge``（唯一两个写入口，同一道 ``min(points, cap)`` 夹取）、``Engine._start``
+（播种，无 delta）、``grant_skill`` / ``_skill_gone``（运行期调整）。
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from types import MappingProxyType
+
+from sgs.data import ChargeDecl, load_content_pack
+from sgs.engine import Engine
+from sgs.effects import CarrierKind
+from sgs.skills import CATALOG, SkillDef, charge_capability
+from sgs.state import ChargePointDelta, project
+
+from support import SeatSpec, build_state
+
+PACK = load_content_pack(deck_profile="standard_108")
+
+CHARGE_A = "hero.fake.charge_a"
+"""合成蓄力技 A：x=1 / y=3 / cost=1。"""
+
+CHARGE_B = "hero.fake.charge_b"
+"""合成蓄力技 B：x=2 / y=2 / cost=1（与 A 求和 ⇒ 初值 3、上限 5）。"""
+
+CHARGE_C = "hero.fake.charge_c"
+"""合成蓄力技 C：x=1 / y=1 / cost=2（更贵的消耗：池的 ``cost`` 取最小值）。"""
+
+PLAIN = "hero.fake.plain"
+"""合成普通技：没有 ``charge`` 声明。"""
+
+_DECLS = {
+    CHARGE_A: (1, 3, 1),
+    CHARGE_B: (2, 2, 1),
+    CHARGE_C: (1, 1, 2),
+}
+
+
+def _definition(skill_id: str) -> SkillDef:
+    if skill_id == PLAIN:
+        return SkillDef(skill_id=skill_id, locked=False, carrier=CarrierKind.HERO)
+    x, y, cost = _DECLS[skill_id]
+    return SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        charge=ChargeDecl(x=x, y=y, cost=cost),
+    )
+
+
+@contextmanager
+def _with_skills(*skill_ids: str):
+    """临时把合成技能并进 ``CATALOG``（替换即让 ``resolve_instances`` 的缓存作废）。"""
+    saved = CATALOG
+    injected = MappingProxyType(
+        {**saved, **{skill_id: _definition(skill_id) for skill_id in skill_ids}}
+    )
+    import sgs.skills.catalog as catalog_module
+
+    catalog_module.CATALOG = injected
+    import sgs.skills as skills_module
+
+    skills_module.CATALOG = injected
+    try:
+        yield
+    finally:
+        catalog_module.CATALOG = saved
+        skills_module.CATALOG = saved
+
+
+def _engine(*, seats: int = 2, skills: tuple[str, ...] = (), holder: int = 1):
+    """两个座位、``holder`` 预置 ``skills``；**不跑** ``_start``（调用方自己 ``_step``）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hp=4) for _ in range(seats)],
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    for skill_id in skills:
+        assert engine.grant_skill(holder, skill_id) is True
+    return engine
+
+
+def _charge_deltas(engine) -> list[ChargePointDelta]:
+    """记录流里的蓄力点变化（记录类**继承**自 ``ChargePointDelta``，故直接判 isinstance）。"""
+    return [record for record in engine.records if isinstance(record, ChargePointDelta)]
+
+
+def test_charge_capability_returns_none_for_a_seat_without_a_charge_skill():
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        assert charge_capability(engine.state, 1) is not None
+        assert charge_capability(engine.state, 0) is None
+
+
+def test_a_charge_pool_sums_x_and_y_across_the_live_charge_skills():
+    """一个座位**一个**池：两条蓄力技的 x / y 分别相加（``cost`` 取最便宜的那条）。"""
+    with _with_skills(CHARGE_A, CHARGE_B, CHARGE_C):
+        engine = _engine(skills=(CHARGE_A, CHARGE_B, CHARGE_C))
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None
+        assert (pool.points, pool.cap, pool.cost) == (1 + 2 + 1, 3 + 2 + 1, 1)
+
+
+def test_the_initial_pool_is_seeded_at_game_start_and_is_not_double_counted():
+    """开局播种 ``sum(x)`` **一次**：``grant_skill`` 已加过的那一点不会被重播成两点。
+
+    播种与 ``hp_max`` 同姿态——不压帧、不发 delta ⇒ ``charge_point`` 记录仍只有
+    ``grant_skill`` 那一条。
+    """
+    with _with_skills(CHARGE_A, CHARGE_B):
+        engine = _engine(skills=(CHARGE_A, CHARGE_B))
+        before = engine.state.player(1).charge_points
+        engine._step()  # L0：GAME_START 派发（会调 _seed_charge_pools）
+        after = engine.state.player(1).charge_points
+        assert before == after == 1 + 2
+        assert [delta.after for delta in _charge_deltas(engine)] == [1, 3], (
+            "两条 grant 各一条 delta；播种不另发"
+        )
+
+
+def test_gaining_a_charge_skill_mid_game_adds_x_points_and_y_cap():
+    """运行期获得一条蓄力技：立刻 +x 点、上限 +y（定义 3）。"""
+    with _with_skills(CHARGE_A, CHARGE_B):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        assert charge_capability(engine.state, 1).cap == 3
+        assert engine.grant_skill(1, CHARGE_B) is True
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and (pool.points, pool.cap) == (3, 5)
+
+
+def test_gaining_a_point_at_the_cap_changes_nothing_and_returns_false():
+    """已到上限 ⇒ 零变化、``False``、不发 delta（用户硬约束）。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        assert engine.gain_charge(None, 1, 2) is True  # 1 → 3（正好到上限）
+        assert engine.state.player(1).charge_points == 3
+        count = len(_charge_deltas(engine))
+        assert engine.gain_charge(None, 1) is False
+        assert engine.state.player(1).charge_points == 3
+        assert len(_charge_deltas(engine)) == count
+
+
+def test_spending_a_point_below_zero_is_refused_and_changes_nothing():
+    """付不起 ⇒ 拒绝（``False``、零变化、不发 delta），不是把点数写成负数。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        assert engine.spend_charge(None, 1) is True
+        assert engine.state.player(1).charge_points == 0
+        count = len(_charge_deltas(engine))
+        assert engine.spend_charge(None, 1) is False
+        assert engine.state.player(1).charge_points == 0
+        assert len(_charge_deltas(engine)) == count
+
+
+def test_losing_one_charge_skill_lowers_the_cap_and_trims_the_points():
+    """失去一条蓄力技：上限按剩下的重算，**超出部分削到上限**（定义 3 / Q2）。"""
+    with _with_skills(CHARGE_A, CHARGE_B):
+        engine = _engine(skills=(CHARGE_A, CHARGE_B))
+        engine._step()
+        engine.gain_charge(None, 1, 2)  # 3 → 5（满）
+        assert engine.state.player(1).charge_points == 5
+        assert engine.lose_skill(1, CHARGE_B) is True
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and pool.cap == 3
+        assert engine.state.player(1).charge_points == 3, "5 点被夹到新上限 3"
+        assert _charge_deltas(engine)[-1].after == 3
+
+
+def test_losing_the_last_charge_skill_zeroes_the_pool_and_hides_the_component():
+    """失去**所有**蓄力技 ⇒ 池归零、``charge_capability`` 返回 ``None``（组件不显示）。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        assert engine.spend_charge(None, 1) is True  # 只有 1 点，花掉
+        assert engine.state.player(1).charge_points == 0
+        assert engine.lose_skill(1, CHARGE_A) is True
+        assert charge_capability(engine.state, 1) is None
+        assert engine.state.player(1).charge_points == 0
+        assert _charge_deltas(engine)[-1].after == 0
+
+
+def test_charge_points_are_public_in_the_player_view():
+    """``PlayerPublic.charge_points`` 是公开事实（座位卡读它），但 ``exclude`` 不进记录流。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        view = project(engine.state, 0)
+        assert view.players[1].charge_points == 1
+        assert "charge_points" not in view.players[1].model_dump(), (
+            "exclude=True：记录流里的询问视图不该多字节（47 条金录像靠它）"
+        )

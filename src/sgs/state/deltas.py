@@ -35,6 +35,7 @@ __all__ = [
     "CardMoveDelta",
     "CardRevealDelta",
     "ChainedChangeDelta",
+    "ChargePointDelta",
     "FlippedChangeDelta",
     "MarkerChangeDelta",
     "DeckShuffleDelta",
@@ -121,6 +122,26 @@ class ArmorChangeDelta(_FrozenModel):
     """
 
     delta_type: Literal["armor_change"] = "armor_change"
+    seat: int
+    before: int
+    after: int
+
+
+class ChargePointDelta(_FrozenModel):
+    """一个座位的**蓄力点**被写成某个值（zhugejin-sp-mou 票 00）。
+
+    蓄力点是**座位级计点池**（不是标记、不是牌）：初值 = 该座位存活蓄力技的 ``x`` 之和，
+    上限 = ``y`` 之和（每次现算，**不存**）。写入口唯一 =
+    :meth:`~sgs.engine.game.Engine.gain_charge` / :meth:`~sgs.engine.game.Engine.spend_charge`，
+    两者都走 ``min(points, cap)`` 的同一条夹取判据。
+
+    照 :class:`ArmorChangeDelta` 的姿态记 ``before`` / ``after``（绝对值），**公开事实**
+    （座位卡上画「蓄力点：X/Y」）：不进记录流的询问视图（``PlayerPublic.charge_points`` 是
+    ``exclude``），网页载荷由 ``sgs_web.display`` 的座位组件补下；变化本身经本 delta 进
+    记录流，回放 / live view 逐条重建即可。
+    """
+
+    delta_type: Literal["charge_point"] = "charge_point"
     seat: int
     before: int
     after: int
@@ -401,6 +422,7 @@ class TurnChangeDelta(_FrozenModel):
 Delta = Annotated[
     CardMoveDelta
     | ArmorChangeDelta
+    | ChargePointDelta
     | HpChangeDelta
     | HpMaxChangeDelta
     | ChainedChangeDelta

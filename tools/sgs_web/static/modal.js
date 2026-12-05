@@ -713,6 +713,11 @@ function applyDialogCollapseChrome() {
   const body = $("t-dialog-body");
   const reveal = dialogRevealNode();
   const button = $("t-dialog-collapse");
+  // 用户 2026-12-06 报障：折叠后整条标题栏横在牌桌上，正好压住舞台牌的花色 / 点数。
+  // 折叠态改成一个**小圆角按钮**（只留「展开」），不再占一条横幅——CSS 按这个类收窄；
+  // 所有弹窗共用同一份折叠逻辑，故这条改动对全部弹窗生效。
+  const dialog = $("t-dialog");
+  if (dialog) dialog.classList.toggle("collapsed", state.dialog.collapsed);
   if (dialogRevealMode()) {
     if (body) body.hidden = true;
     if (reveal) reveal.hidden = state.dialog.collapsed;

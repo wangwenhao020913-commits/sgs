@@ -44,6 +44,7 @@ from sgs.data import Identity, RuleConfig, load_content_pack  # noqa: E402
 from sgs.engine import (  # noqa: E402
     CardMoveRecord,
     ArmorChangeRecord,
+    ChargePointRecord,
     CardRevealRecord,
     PindianRecord,
     ChainedChangeRecord,
@@ -674,6 +675,10 @@ def _delta_records() -> dict[str, object]:
         "armor_change": ArmorChangeRecord(
             seq=119, frame_id=0, depth=0, seat=1, before=3, after=2
         ),
+        # zhugejin-sp-mou 票 00 的蓄力点：座位 + 点数，公开事实（座位卡画 X/Y）。
+        "charge_point": ChargePointRecord(
+            seq=120, frame_id=0, depth=0, seat=1, before=1, after=2
+        ),
         # M6 票 06 的体力上限变化（觉醒技）：与 hp_change 同档的公开事实。
         "hp_max_change": HpMaxChangeRecord(
             seq=112, frame_id=0, depth=0, seat=1, before=4, after=3, amount=1
@@ -806,8 +811,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 19, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 19 种写）："
+    assert len(schema_types) == 20, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 20 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -872,6 +877,7 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
             "hp_max_change",
             "turn_change",
             "armor_change",
+            "charge_point",
         ):
             # 技能三态（M6 票 04）/ 体力上限变化（M6 票 06）/ 回合边界（M6 票 11）/
             # 护甲值（W7）：座位 + 技能 id / 数值 / 轮次都是公开事实（体力上限与轮次本来就在

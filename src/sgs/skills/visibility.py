@@ -220,6 +220,14 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.maliang.yingyuan": {"seat": StepVisibility.PUBLIC},
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】的一步座位（选 1–2 名其他角色）——公开。
     "hero.zhugejin.hongyuan": {"seat": StepVisibility.PUBLIC},
+    # zhugejin-sp-mou 票 02：谋诸葛瑾。弘援两条子句各自先问"是否发动"（公开选择）、① 再选
+    # 座位（公开）；明哲锁定技不问发动、只选一名角色（公开）。
+    "hero.mou_zhugejin.hongyuan": {
+        "activate_gain": StepVisibility.PUBLIC,
+        "activate_loss": StepVisibility.PUBLIC,
+        "seat": StepVisibility.PUBLIC,
+    },
+    "hero.mou_zhugejin.mingzhe": {"seat": StepVisibility.PUBLIC},
     "hero.mayunlu.fengpo": {"option": StepVisibility.PUBLIC},
     "hero.pangde_mobile.mengjin": {"card": StepVisibility.PUBLIC},
     "hero.pangtong_sp.guolun": {

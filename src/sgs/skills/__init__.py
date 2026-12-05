@@ -125,6 +125,9 @@ from .catalog import (
     reset_round_skill_state,
     reset_turn_skill_state,
     round_limit_present,
+    ChargePool,
+    charge_capability,
+    charge_initial,
     round_skill_uses,
     resolve_instances,
     same_kingdom,
@@ -632,6 +635,9 @@ __all__ = (
     "resolve_conversion_confirmation",
     "reset_turn_skill_state",
     "round_limit_present",
+    "ChargePool",
+    "charge_capability",
+    "charge_initial",
     "round_skill_uses",
     "resolve_instances",
     "run_flow",
@@ -719,15 +725,23 @@ def rejudge_offers(state: GameState, seat: int) -> tuple[RejudgeOffer, ...]:
     return tuple(offers)
 
 
-def rejudge_original_to(state: GameState, seat: int, skill_id: str) -> RejudgeOriginal:
+def rejudge_original_to(
+    state: GameState, seat: int, skill_id: str, *, from_deck: bool = False
+) -> RejudgeOriginal:
     """``seat`` 用 ``skill_id`` 改判时，被换下的原判定牌去哪（票 02；缺省 = 弃牌堆）。
 
     判据只在技能声明上（:attr:`~sgs.skills.catalog.SkillDef.rejudge_original_to`）：引擎
     按改判动作自带的 ``skill_id`` 现查，不写死任何技能 id，也不按"哪个座位"特判。
     查不到（构造局面 / 已失去技能）时退回 ``DISCARD``——那是规则 §11.3 的缺省一档（代替）。
+
+    ``from_deck=True`` = 这一张是**观看的牌堆顶**（``DECK_TOP`` 来源）⇒ 读另一条声明
+    :attr:`~sgs.skills.catalog.SkillDef.rejudge_original_to_deck_top`（用户 2026-12-06 裁定：
+    谋诸葛瑾【缓释】用牌堆顶替换 ⇒ 原判定牌进弃牌堆；用手牌替换 ⇒ 进自己手牌）。
     """
     for instance in resolve_instances(state, include_suppressed=True):
         if instance.owner == seat and instance.skill_id == skill_id:
+            if from_deck:
+                return instance.definition.rejudge_original_to_deck_top
             return instance.definition.rejudge_original_to
     return RejudgeOriginal.DISCARD
 

@@ -1325,6 +1325,13 @@ button.mini-slot { cursor: pointer; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .self .marker-tag { font-size: calc(11 * var(--dsu)); }
+/* zhugejin-sp-mou 票 00：蓄力点（座位级计点池）。与标记载体同骨架、青色异色；
+   没有蓄力技时服务端给 null、前端一个节点都不加。 */
+.charge-row { border-top-color: #9fc7c2; }
+.charge-tag {
+  border-color: #4f9d94; background: #eefaf7; color: #2f6e66;
+}
+.self .charge-tag { font-size: calc(11 * var(--dsu)); }
 /* B：武将块上的状态标签（手牌上限 / 裸衣等；服务端 hero_tags）。 */
 .hero-tags { display: flex; flex-wrap: wrap; gap: 2px; margin: 2px 0; }
 .hero-tags[hidden] { display: none; }
@@ -2259,6 +2266,25 @@ button.mini-slot { cursor: pointer; }
   border-radius: 14px;
   box-shadow: 0 24px 60px rgba(43, 36, 28, .32);
   overflow: hidden;
+}
+/* 折叠态（用户 2026-12-06 报障）：不再留一条横幅压住舞台牌的花色 / 点数，
+ * 缩成右上角一个「展开」小按钮；全部弹窗共用这一档（同一个 `.dialog` 组件）。 */
+.dialog.collapsed {
+  align-items: flex-start; justify-content: flex-end;
+  padding: 0.6% 1.2%;
+}
+.dialog.collapsed .dialog-window {
+  width: auto; max-width: none; max-height: none;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(43, 36, 28, .22);
+}
+.dialog.collapsed .dialog-head {
+  padding: 3px 4px; border-bottom: none; gap: 0;
+}
+.dialog.collapsed .dialog-title,
+.dialog.collapsed .dialog-hint { display: none; }
+.dialog.collapsed .dialog-head button {
+  padding: 4px 12px; border-radius: 999px; font-size: 13px;
 }
 .dialog-head {
   flex: 0 0 auto;

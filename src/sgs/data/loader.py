@@ -149,6 +149,9 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # 追加）。**新包**，同样追加在**末位** ⇒ 既有包的并集位置不变、固定种子配将结果不动
     # （同 sp1 / bingshi_jie / xiuli 的先例）。
     "yijiang_2013",
+    # zhugejin-sp-mou 票 02：谋攻篇-**能**包（谋诸葛瑾；谋刘赪 / 谋田豫已各占一包）。
+    # **新包**，同样追加在**末位** ⇒ 既有包的并集位置不变、固定种子配将结果不动。
+    "mou_gong_neng",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 
@@ -1041,6 +1044,51 @@ def _hero_semantic_errors(file: str, table: HeroTable) -> list[LoadError]:
                         expected=f"{full_id} 是登记在案的放置类技能（SkillDef.places_on_hero_card）",
                         got="声明了放置、技能定义没有登记",
                         rule_id="heroes.placement_not_registered",
+                    )
+                )
+            # zhugejin-sp-mou 票 00：蓄力技的 X/Y 同样是**两半**——数据条目写 ``charge``、
+            # 技能定义写 ``SkillDef.charge``。两半必须同时成立且逐值相同：代码标了而数据
+            # 没写 ⇒ 这张武将牌上的蓄力技没有 X/Y 可显示；数据写了而代码没标 ⇒ 声明了一条
+            # 不存在的机制。都与放置那两档同一条 fail-closed 纪律。
+            if definition.charge is not None and skill.charge is None:
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/skills/{skill_index}",
+                        expected=f"{full_id} 的 charge 声明（x / y / cost）",
+                        got="缺失",
+                        rule_id="heroes.charge_missing",
+                    )
+                )
+            elif skill.charge is not None and definition.charge is None:
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/skills/{skill_index}/charge",
+                        expected=f"{full_id} 是登记在案的蓄力技（SkillDef.charge）",
+                        got="声明了蓄力技、技能定义没有登记",
+                        rule_id="heroes.charge_not_registered",
+                    )
+                )
+            elif (
+                skill.charge is not None
+                and definition.charge is not None
+                and skill.charge != definition.charge
+            ):
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/skills/{skill_index}/charge",
+                        expected=(
+                            "与 SkillDef.charge 逐值相同："
+                            f"x={definition.charge.x} / y={definition.charge.y} / "
+                            f"cost={definition.charge.cost}"
+                        ),
+                        got=(
+                            f"x={skill.charge.x} / y={skill.charge.y} / "
+                            f"cost={skill.charge.cost}"
+                        ),
+                        rule_id="heroes.charge_mismatch",
                     )
                 )
 

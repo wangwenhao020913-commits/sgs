@@ -513,11 +513,44 @@ function markerRows(player) {
   return rows;
 }
 
-/** 把武将牌上的牌区与标记铺进一个容器；两者都空就整块隐藏（不占布局）。 */
+/** **蓄力点**（zhugejin-sp-mou 票 00）：座位卡上一格「蓄力点：X/Y」。
+ *
+ * 数值原样读服务端下发的 `player.charge`（点数 + **派生的上限** =
+ * `sgs.skills.charge_capability` 现算的 Σy）；没有蓄力技时服务端给 `null` ⇒ **一个节点都不加**
+ * （用户定义 2：「若没有则不显示」）。前端不自己数技能、也不夹上限。
+ */
+function chargeRow(player) {
+  const charge = player && player.charge;
+  if (!charge) return null;
+  const cap = Number(charge.cap) || 0;
+  if (cap <= 0) return null;
+  const points = Math.max(0, Math.min(Number(charge.points) || 0, cap));
+  const row = document.createElement("div");
+  row.className = "marker-row charge-row";
+  row.setAttribute("data-zone", "charge");
+  row.setAttribute("data-seat", String(player.seat));
+  const tag = document.createElement("span");
+  tag.className = "marker-tag charge-tag";
+  tag.setAttribute("data-tag", "蓄力点");
+  tag.textContent = `蓄力点：${points}/${cap}`;
+  tag.setAttribute(
+    "title",
+    "蓄力点：发动蓄力技消耗；上限 = 你全部蓄力技的 y 之和（X/Y 里的 Y）",
+  );
+  row.appendChild(tag);
+  return row;
+}
+
+/** 把武将牌上的牌区、蓄力点与标记铺进一个容器；都空就整块隐藏（不占布局）。 */
 function fillHeroZones(box, player) {
   if (!box) return;
   box.innerHTML = "";
-  const rows = [...heroZoneRows(player), ...markerRows(player)];
+  const charge = chargeRow(player);
+  const rows = [
+    ...(charge ? [charge] : []),
+    ...heroZoneRows(player),
+    ...markerRows(player),
+  ];
   box.hidden = rows.length === 0;
   for (const row of rows) box.appendChild(row);
 }

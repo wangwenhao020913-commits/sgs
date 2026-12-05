@@ -231,6 +231,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     shiji_yong = load_heroes("shiji_yong")
     # 背水批·票 02：谋攻篇-知包（谋田豫·震袭）——本批新建的包。
     mou_gong_zhi = load_heroes("mou_gong_zhi")
+    mou_gong_neng = load_heroes("mou_gong_neng")
     # yijiang-2011-chengong-masu 票 01：一将成名-2011 的 **OL 表**（陈宫）——本批新建的包。
     yijiang_2011 = load_heroes("yijiang_2011")
     # xiuli-qiankun-1 票 01：袖里乾坤-武将组1（凌操）——本批新建的包。
@@ -295,6 +296,9 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
             jie_huo_mobile,
             # yijiang-2013-manchong-caochong 票 01：一将成名-2013（满宠）⇒ 134 → 135。
             yijiang_2013,
+            # zhugejin-sp-mou 票 02：谋攻篇-能包（谋诸葛瑾）同样追加在**末尾**——真名
+            # 「诸葛瑾」已在池（SP 版，票 01）⇒ 启用版本 +1、真名不变。
+            mou_gong_neng,
         )
         for hero in table.heroes
         if hero.enabled
@@ -323,7 +327,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # caochun-jie-wolong 票 01：袖里乾坤-武将组2·曹纯（新真名「曹纯」）⇒ 132 → 133。
     # caochun-jie-wolong 票 02：界卧龙诸葛移动版（真名「卧龙诸葛」已在池里）⇒ 133 → 134。
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 136 → 137。
-    assert len(expected) == 137
+    assert len(expected) == 138
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -399,7 +403,7 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # caochun-jie-wolong 票 01：加曹纯 ⇒ 132 → 133。
     # zhugejin-sp-mou 票 01：加诸葛瑾 ⇒ 136 → 137。
     ids = enabled_hero_ids()
-    assert len(ids) == 137
+    assert len(ids) == 138
 
     for hero_id in ids:
         heroes = _heroes_of(

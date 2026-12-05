@@ -2511,6 +2511,20 @@ _HUANSHI_PICK_SKILLS: frozenset[str] = frozenset({"hero.zhugejin.huanshi"})
 相同，但选牌者是持有者本人、语义相反（那一版由 `02-mou-zhugejin.md` 负责）。
 """
 
+_HUANSHI_SELF_PICK_SKILLS: frozenset[str] = frozenset(
+    {"hero.mou_zhugejin.huanshi"}
+)
+"""谋诸葛瑾【缓释】（zhugejin-sp-mou 票 02）：**持有者自己**在改判窗口里挑新判定牌。
+
+与 SP 版的 :data:`_HUANSHI_PICK_SKILLS` 是同一类语义（挑的牌成为新判定牌），但三处不同：
+
+- 候选面 = **自己的手牌 + 观看的牌堆顶一张**（牌堆顶槽的 ``ref.seat`` 是 ``None``——
+  不能进 :func:`_judge_pick_price`，那会对 ``int(None)`` 抛错）；
+- 询问可放弃（``optional=True``）："换了确实更好"才换，否则放弃；
+- 原判定牌去向**按来源分档**（用户 2026-12-06 裁定）：用手牌替换 ⇒ 原判定牌进自己手牌
+  （换牌账 = 原牌价 − 手牌牌价）；用观看的牌堆顶替换 ⇒ 原判定牌进弃牌堆（换牌账 = 0）。
+"""
+
 _DELAYED_TRICKS: frozenset[str] = frozenset(
     {"indulgence", "supply_shortage", "lightning"}
 )
@@ -2588,6 +2602,17 @@ def _judge_favor(query: SelectCardsQuery, card: CardRef) -> float:
     return total
 
 
+def _current_judge_card(query: SelectCardsQuery) -> CardRef | None:
+    """这次在判的**当前判定牌**（改判窗口的候选面里推断）。
+
+    判定牌是**最后进入处理区**的那一张（``judge_on`` 先取牌、入处理区、再派发窗口；延时锦囊
+    与「使用牌时」的判定都把起因牌排在它前面）⇒ 取 ``processing`` 末张。取不到（不在判定
+    窗口 / 处理区为空）⇒ ``None``，调用方按"无从比较"处理。
+    """
+    processing = query.view.processing
+    return processing[-1] if processing else None
+
+
 def _judge_pick_price(
     query: SelectCardsQuery, seat: int, card: CardRef | None
 ) -> float:
@@ -2648,6 +2673,7 @@ def _score_select_cards(query: Query, action: Action) -> float:
     fire_attack_discard = not committed and _is_fire_attack_discard(query)
     denial_pick = not committed and _is_denial_pick(query)
     judge_pick = not committed and query.skill_id in _HUANSHI_PICK_SKILLS
+    judge_pick_self = not committed and query.skill_id in _HUANSHI_SELF_PICK_SKILLS
     total = Score()
     if not action.picks:
         total.add("什么都不选", 0.0)
@@ -2655,6 +2681,28 @@ def _score_select_cards(query: Query, action: Action) -> float:
         if not 0 <= index < len(query.slots):
             return _item_score("非法选牌", _ILLEGAL_PENALTY)
         slot = query.slots[index]
+        if judge_pick_self:
+            # 谋【缓释】（zhugejin-sp-mou 票 02 §1.7）：净判定收益 + 换牌账。
+            # 牌堆顶槽没有座位 ⇒ 不读"拿谁的牌"；手牌槽的牌价是成本。
+            current = _current_judge_card(query)
+            if slot.card is not None:
+                favor = _judge_favor(query, slot.card)
+                if current is not None:
+                    favor -= _judge_favor(query, current)
+                total.add("判定收益", favor)
+                if slot.ref.seat is not None:
+                    # 用**手牌**替换：原判定牌进自己手牌（+原牌价）、那张手牌离手（−牌价）；
+                    # 用观看的牌堆顶替换：原判定牌进弃牌堆、也不花手牌 ⇒ 没有牌价项。
+                    total.add(
+                        _PRICE_ITEM,
+                        (
+                            _card_value(current)
+                            if current is not None
+                            else 0.0
+                        )
+                        - _card_value(slot.card),
+                    )
+            continue
         if judge_pick:
             # 缓释的挑牌步（zhugejin-sp-mou 票 05 §7.1）：新判定牌的**判定收益** + 拿谁的牌。
             if slot.card is not None:
@@ -4648,6 +4696,13 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "（正面发动要跳过下个回合）与【谦逊】的续命判据也读它（票 22）",
                 ),
                 "hp_max": (True, "``hp < hp_max`` 判'已受伤'（【仁德】回体力的额外价值）"),
+                "charge_points": (
+                    False,
+                    "蓄力点（zhugejin-sp-mou 票 00）：本批的 AI **不读**它——"
+                    "「付不起」由技能计划的 ``available``（引擎侧候选过滤）挡住，不是 AI 的判据；"
+                    "而「某座位有没有蓄力技」（明哲 ① 的谓词）是 ``charge_capability`` 的目录"
+                    "查询，点数 0 与没有蓄力技不可区分 ⇒ 不拿点数当谓词",
+                ),
                 "armor": (
                     True,
                     "护甲是第二条体力轴（W7）：``_lethal_to`` 的'这一下打不打得死'读 "
@@ -6565,6 +6620,34 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(2.0),
         "回合外因使用 / 打出 / 弃置失去一张红色牌就摸一张：无代价、条件常满足 ⇒ 与【天妒】同价；"
         "`_constant` 不读任何字段",
+    ),
+    # 谋攻篇-能包·谋诸葛瑾（zhugejin-sp-mou 票 02）。
+    # 【缓释】= 改判窗口的 SELF + DECK_TOP 档：**无代价**（用牌堆顶那张不花手牌；用手牌则
+    # 一张离手、原判定牌进手 ⇒ 换牌账 ≈ 0），改判窗口不产 `SKILL_ACTIVATION` ⇒ 本条只作
+    # A 族语义锚（与三版【鬼才】/ 两版【鬼道】同值「有改判能力即参与」），行为分在
+    # `_score_select_cards` 的 `_HUANSHI_SELF_PICK_SKILLS` 分支。
+    "hero.mou_zhugejin.huanshi": (
+        _constant(1.0),
+        "判定牌生效前观看牌堆顶一张，然后可以用它 / 一张手牌**替换**判定牌（原判定牌进"
+        "自己手牌）：无代价（牌堆顶那张不花手牌）；改判窗口不产「是否发动」⇒ 本条只作语义锚；"
+        "`_constant` 不读任何字段",
+    ),
+    # 【弘援】= 蓄力技（1/3）：1 点蓄力换两张牌（① 可拆给两名角色、② 固定给失去牌的人），
+    # 无其他代价 ⇒ 比 SP 版的"少摸一张"更划算（团队净 +2，SP 版净 +1）。确认步走
+    # `_OPTION_VALUES["activate"]`（0.5，不与放弃打平）。
+    "hero.mou_zhugejin.hongyuan": (
+        _constant(2.4),
+        "蓄力技：①一次性获得至少两张牌 / ②一名其他角色一次性失去至少两张牌时，消耗 1 点"
+        "蓄力令至多两名角色各摸一张 / 令其摸两张：1 点换两张、无其他代价（团队净 +2）⇒ "
+        "高于 SP 版的少摸一张；`_constant` 不读任何字段",
+    ),
+    # 【明哲】= 锁定技，每轮限两次：回合外失去牌 ⇒ 选一名角色，① 授 1 点蓄力 / ② 非基本牌
+    # 摸一张。锁定技没有"是否发动"可放弃，本条是 A 族语义锚 + 三向同步。
+    "hero.mou_zhugejin.mingzhe": (
+        _constant(2.0),
+        "锁定技（每轮限两次）：回合外失去牌时选一名角色，其有蓄力技则 +1 点蓄力点、失去的"
+        "牌里有非基本牌则其摸一张：无代价、两条可同时生效；锁定技没有「是否发动」可放弃 ⇒ "
+        "本条只作语义锚；`_constant` 不读任何字段",
     ),
     # 兵势篇-节包·势赵云（bingshi-jie 票 01）。
     # 【武翊】的「是否发动」有两处：出牌阶段那一问（A 族候选 / 清单）与【闪】窗口那一问

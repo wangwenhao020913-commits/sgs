@@ -632,6 +632,9 @@
     },
     "hero.mou_tianyu.yangshi": {"enabled": true, "rarity": "common"},
     "hero.mou_tianyu.zhenxi": {"enabled": true, "rarity": "common"},
+    "hero.mou_zhugejin.hongyuan": {"enabled": true, "rarity": "common"},
+    "hero.mou_zhugejin.huanshi": {"enabled": true, "rarity": "common"},
+    "hero.mou_zhugejin.mingzhe": {"enabled": true, "rarity": "common"},
     "hero.pangde_mobile.mashu": {
       "enabled": true,
       "rarity": "common"

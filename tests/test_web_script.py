@@ -3027,8 +3027,8 @@ def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: 
     # 250 = 246 + yijiang-2011-chengong-masu 票 01 的两条（陈宫）+ 票 02 的两条（马谡）。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 254 → 255。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 263 → 265；
-    # 票 05：诸葛瑾【缓释】⇒ 265 → 266。
-    assert isinstance(body["skills"], list) and len(body["skills"]) == 266
+    # 票 05：诸葛瑾【缓释】⇒ 265 → 266；票 02：谋诸葛瑾三条 ⇒ 266 → 269。
+    assert isinstance(body["skills"], list) and len(body["skills"]) == 269
     # 条数台账：背水批 238 → 242（陈武董袭 2 + 谋田豫 2），shiji-yan-shenjiangwei 票 01
     # 神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 242 → **246**。两条都是"上一轮只跑了
     # content / engine 档、web 档没跑到"留下的陈旧数，本轮对齐到实测。
@@ -3083,7 +3083,7 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     # 与上面技能目录同一个未同步点：上一轮只跑了 content / engine 档，web 档没跑到。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
     # zhugejin-sp-mou 票 01：诸葛瑾两条 ⇒ 259 → 261；票 05：缓释 ⇒ 261 → 262。
-    assert len(body["rows"]) == 262
+    assert len(body["rows"]) == 265
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

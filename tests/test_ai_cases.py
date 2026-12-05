@@ -5457,6 +5457,65 @@ def test_huanshi_ai_activates_confirms_and_picks_a_heart_under_indulgence():
     assert picked.card_id == heart
 
 
+MOU_HUANSHI = hero_skill_id("mou_zhugejin", "huanshi")
+
+
+def _mou_huanshi_pick(engine) -> tuple:
+    """记录流里谋【缓释】的那一问与它的应答（一问，选牌或放弃）。"""
+    pending = None
+    for record in engine.records:
+        if record.kind == "query":
+            skill_id = getattr(record.query, "skill_id", None)
+            pending = (
+                record.query
+                if isinstance(skill_id, str) and skill_id.split(":", 1)[0] == MOU_HUANSHI
+                else None
+            )
+        elif record.kind == "action" and pending is not None:
+            return pending, record.action
+    raise AssertionError("谋【缓释】没有发询问")
+
+
+def test_mou_huanshi_ai_takes_the_peeked_top_card_when_it_helps():
+    """谋版 AI：牌堆顶那张对自己有利（乐不思蜀判红桃）⇒ 选牌堆顶、不是手牌、也不放弃。
+
+    判据 = `_score_select_cards` 的 `_HUANSHI_SELF_PICK_SKILLS` 分支（净判定收益 + 换牌账）；
+    牌堆顶槽的 `ref.seat` 是 `None`，**不能**进 `_judge_pick_price`（`int(None)` 会抛错）。
+    """
+    judge_card = _huanshi_card(Suit.CLUB)
+    heart = _huanshi_card(Suit.HEART, exclude=(judge_card,))
+    spade = _huanshi_card(Suit.SPADE, exclude=(judge_card, heart))
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero="mou_zhugejin", hand=(spade,), judge=(INDULGENCE_CARD,)),
+        ],
+        deck=(judge_card, heart, *deck_excluding(PACK, judge_card, heart, spade, INDULGENCE_CARD)),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(
+        engine,
+        [HeuristicPlayer(ai_stream(1, 0)), HeuristicPlayer(ai_stream(1, 1))],
+        turns=1,
+    )
+    query, action = _mou_huanshi_pick(engine)
+    assert action.kind == "SelectCards" and action.picks, "红桃可利用 ⇒ 不该放弃"
+    picked = query.slots[action.picks[0]]
+    assert picked.ref.zone is Zone.DECK, f"该选牌堆顶那张，实际选了 {picked.ref.zone}"
+    assert picked.card.card_id == heart
+    moved_to_discard = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and record.to_zone.zone is Zone.DISCARD
+        and judge_card in [card.card_id for card in record.cards]
+    ]
+    assert moved_to_discard, "原判定牌进弃牌堆（用户 2026-12-06 裁定）"
+
+
 def test_huanshi_ai_avoids_the_lightning_spade_when_judging_a_lightning():
     """【闪电】判黑桃 2~9 吃 3 点雷电伤害 ⇒ 被判定者的 AI 必须避开那张黑桃。"""
     judge_card = _huanshi_card(Suit.CLUB, exclude=(LIGHTNING_CARD,))

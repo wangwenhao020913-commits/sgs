@@ -49,6 +49,7 @@ from sgs.effects import (
 from sgs.engine import record_json
 from sgs.skills import (
     CATALOG,
+    charge_capability,
     FREE_SPLIT,
     AppearanceKind,
     JIE_LUOSHEN,
@@ -1377,6 +1378,9 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
         player_payload["hero_tags"] = seat_hero_tags(
             state, player.seat, badges=badge_tags.get(int(player.seat), ())
         )
+        # zhugejin-sp-mou 票 00：蓄力点「X/Y」——上限是派生量（存活蓄力技的 sum(y)），
+        # 没有蓄力技时给 None（前端不画那格）。与 `hand_limit` 同姿态只补进网页载荷。
+        player_payload["charge"] = _charge_fact(session, player.seat, {})
         # 票 09：手牌读数「手牌：张数/上限」。上限是**派生量**（体力值 → 替换链 → 加式），
         # 前端不自己算（那会是第二份真源）⇒ 与 `hero_tags` 同姿态只补进**网页载荷**：
         # 不进 `PlayerPublic` / `PlayerView`（AI 读面要登记读点表，记录流也不该多字节）。
@@ -5461,6 +5465,21 @@ def _hand_limit_fact(session: Session, seat: int, shared: dict[str, Any]) -> int
     return hand_limit(state, state.player(seat))
 
 
+def _charge_fact(
+    session: Session, seat: int, shared: dict[str, Any]
+) -> dict[str, int] | None:
+    """蓄力点：点数 + **派生的上限**（zhugejin-sp-mou 票 00；没有蓄力技 ⇒ ``None``）。
+
+    上限是 ``sum(y)``（``sgs.skills.charge_capability`` 现算），不是存下来的字段；上限为 0
+    时给 ``None`` ⇒ 座位卡**不画**那格（用户定义 2：「若没有则不显示」）。
+    """
+    del shared
+    pool = charge_capability(session.engine.state, seat)
+    if pool is None or pool.cap <= 0:
+        return None
+    return {"points": int(pool.points), "cap": int(pool.cap)}
+
+
 def _distance_bonus_fact(session: Session, seat: int, shared: dict[str, Any]) -> dict[str, int]:
     """坐骑槽的双向距离增减（与 `seat_display` 同一份派生，两侧不互相抵消）。
 
@@ -5617,6 +5636,13 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             ("fact",),
             "武将块上的状态标签：派生式（每帧现算、没有清除事件）",
             build=_hero_tags_fact,
+        ),
+        ("player", "charge"): PayloadKey(
+            "player",
+            ("fact",),
+            "蓄力点：点数 + 派生的上限（没有蓄力技 ⇒ null，组件不画）",
+            build=_charge_fact,
+            cadence="step",
         ),
         ("player", "hand_limit"): PayloadKey(
             "player",

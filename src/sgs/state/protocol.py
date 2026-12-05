@@ -836,6 +836,14 @@ class PlayerPublic(_FrozenModel):
     ``model_dump``，拿不到 ``exclude`` 字段）。变化经 ``armor_change`` delta 下发
     （``hp_change`` 同档：公开事实、原样下发），回放逐条重建。
     """
+    charge_points: int = Field(default=0, exclude=True)
+    """**蓄力点**：座位级计点池的点数（zhugejin-sp-mou 票 00）。
+
+    公开事实（座位卡画「蓄力点：X/Y」），但 ``exclude`` 与 ``armor`` / ``chained`` 同一条
+    纪律：**不进记录流**的询问视图，故 47 条金录像逐字节不变；网页载荷由座位组件补下。
+    上限（Y）是派生量、**不在这里**（``sgs.skills.charge_capability`` 现算）。
+    """
+
     hand_count: int
     alive: bool
     equip: tuple[CardRef, ...]

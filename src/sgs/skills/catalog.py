@@ -35,6 +35,7 @@ from types import MappingProxyType
 from typing import Any, TypeAlias
 
 from sgs.data import (
+    ChargeDecl,
     Color,
     Identity,
     PveSeat,
@@ -616,6 +617,16 @@ class SkillDef:
     virtual_slot: SlotKind | None = None
     """虚拟装备的"视为槽位"；实体装备恒 ``None``（票 07 §6 / 票 30）。"""
 
+    charge: ChargeDecl | None = None
+    """这条技能是不是**蓄力技**、它的 X/Y 是多少（zhugejin-sp-mou 票 00；缺省 ``None``）。
+
+    蓄力技与锁定 / 限定 / 觉醒**正交**（同一张牌面可以既是锁定技又是蓄力技），故它不进
+    :class:`~sgs.data.SkillType` 闭集，而是 :class:`~sgs.data.ChargeDecl` 这一个可选声明。
+    池（点数）与上限都是**座位级派生量**：``sum(x)`` 播种、``sum(y)`` 封顶，由
+    :func:`charge_capability` 现算；同 ``(owner, skill_id)`` 的多条实例只算一条。数据侧
+    另一半住在 ``HeroSkill.charge``（加载期逐值对账）。
+    """
+
     rejudge_capable: bool = False
     """本技能有没有**改判能力**（票 11 §① 的加法，默认 ``False``，既有 17 条装备定义一字不改）。
 
@@ -646,7 +657,16 @@ class SkillDef:
 
     规则 §11.3 L1259–L1261 的两分：**代替**（【鬼才】）⇒ 原判定牌置入弃牌堆、改判者不获得；
     **替换**（【鬼道】）⇒ 改判者获得原判定牌。引擎在改判事件帧里按本字段搬原牌，
-    不认识技能 id。
+    不认识技能 id。它管的是**从区里取牌**的那一路（手牌 / 装备）；**观看的牌堆顶**那一路
+    另有 :attr:`rejudge_original_to_deck_top`。
+    """
+
+    rejudge_original_to_deck_top: RejudgeOriginal = RejudgeOriginal.DISCARD
+    """用**观看的牌堆顶**那张替换时，原判定牌去哪（zhugejin-sp-mou 票 02；缺省 = 弃牌堆）。
+
+    用户 2026-12-06 的裁定（谋诸葛瑾【缓释】）：两种来源的去向**不同**——用手牌替换时原判定
+    牌进**自己手牌**（与【鬼道】的「替换」相同），用观看的牌堆顶那张替换时原判定牌进
+    **弃牌堆**。没有 ``DECK_TOP`` 来源的技能读不到本字段，既有四条改判技行为逐字节不变。
     """
 
     rejudge_chooser: RejudgeChooser = RejudgeChooser.SELF
@@ -1392,6 +1412,66 @@ def resolve_instances(
     resolved = _resolve_instances_uncached(state, include_suppressed=include_suppressed)
     _cache_resolved(key, resolved)
     return resolved
+
+
+@dataclass(frozen=True, slots=True)
+class ChargePool:
+    """一个座位的**蓄力点池**（zhugejin-sp-mou 票 00）：点数 / 上限 / 最便宜的消耗。
+
+    ``cap == 0`` ⇒ 这个座位没有蓄力技（``charge_capability`` 那一路返回 ``None``，不会给出
+    本对象）；``cost`` = 该座位存活蓄力技里**最小的**声明消耗（"付得起"判据的共用口径），
+    一条技能自己的消耗仍读它的 :attr:`SkillDef.charge`。
+    """
+
+    points: int
+    cap: int
+    cost: int
+
+    def can_pay(self, cost: int | None = None) -> bool:
+        """付得起吗（缺省按池里最便宜的消耗；技能侧可传自己的 ``charge.cost``）。"""
+        return self.points >= (self.cost if cost is None else int(cost))
+
+
+def charge_capability(state: GameState, seat: int) -> ChargePool | None:
+    """``seat`` 的蓄力点池；**没有蓄力技 ⇒ ``None``**（明哲 ① 的目录查询共用这一份）。
+
+    上限与初值都是**派生量**（用户 2026-12-05 的三条定义）：
+
+    - 池 = ``Player.charge_points``（座位级、不分来源、不分技能）；
+    - 上限 = 该座位**存活实例**里全部 ``SkillDef.charge.y`` 之和；
+    - 初值 = 同上的 ``x`` 之和（只在 ``Engine._start`` 播种一次；运行期获得 / 失去技能由
+      ``grant_skill`` / ``_skill_gone`` 调）。
+
+    **失效（``suppress_skills``）不减上限**：``include_suppressed=True`` 与"失去技能"的既有
+    纪律一致（失效 ≠ 失去；营标记还在）。同一技能的多条实例按 ``(owner, skill_id)`` 去重
+    （``resolve_instances`` 已去重，这里不再另算一遍）。
+    """
+    decls = tuple(
+        instance.definition.charge
+        for instance in resolve_instances(state, include_suppressed=True)
+        if instance.owner == seat and instance.definition.charge is not None
+    )
+    if not decls:
+        return None
+    return ChargePool(
+        points=int(state.player(seat).charge_points),
+        cap=sum(int(decl.y) for decl in decls),
+        cost=min(int(decl.cost) for decl in decls),
+    )
+
+
+def charge_initial(state: GameState, seat: int) -> int:
+    """``seat`` 开局应得的蓄力点 = 它全部存活蓄力技的 ``sum(x)``（zhugejin-sp-mou 票 00）。
+
+    只给 ``Engine._start`` 的播种用（一次）；运行期"获得一条蓄力技"由 ``grant_skill`` 按
+    该条声明的 ``x`` 加点。与 :func:`charge_capability` 同一份实例集合与同一道
+    ``include_suppressed`` 口径。
+    """
+    return sum(
+        int(instance.definition.charge.x)
+        for instance in resolve_instances(state, include_suppressed=True)
+        if instance.owner == seat and instance.definition.charge is not None
+    )
 
 
 def _resolve_instances_uncached(
@@ -5792,6 +5872,9 @@ from .hero_shiji_yong import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_mou_gong_zhi import (  # noqa: E402  （末尾 import 是刻意的）
     mou_gong_zhi_skill_definitions,
 )
+from .hero_mou_gong_neng import (  # noqa: E402  （末尾 import 是刻意的）
+    mou_gong_neng_skill_definitions,
+)
 from .hero_xiuli import (  # noqa: E402  （末尾 import 是刻意的）
     xiuli_skill_definitions,
 )
@@ -5913,6 +5996,8 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *chenwu_dongxi_skill_definitions(),
             # 背水批·票 02：谋田豫【震袭】（【扬师】随票 03 追加）。
             *mou_gong_zhi_skill_definitions(),
+            # zhugejin-sp-mou 票 02：谋诸葛瑾【缓释】【弘援】【明哲】。
+            *mou_gong_neng_skill_definitions(),
             # 整肃的两条**标记自身效果**（zhujun 票 02）：不是任何武将的技能，载体是
             # `MARKER`；从 `Marker.effect` 产出实例 ⇒ 定义必须在 CATALOG 里。
             *zhengsu_skill_definitions(),

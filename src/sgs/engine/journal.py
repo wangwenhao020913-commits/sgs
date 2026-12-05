@@ -21,6 +21,7 @@ from sgs.data import RuleConfig
 from sgs.state import (
     Action,
     ArmorChangeDelta,
+    ChargePointDelta,
     CardMoveDelta,
     CardRef,
     CardRevealDelta,
@@ -154,6 +155,15 @@ class HpChangeRecord(HpChangeDelta):
 
 class ArmorChangeRecord(ArmorChangeDelta):
     """一次**护甲值**变化（W7 的第二条体力轴）：获得护甲 / 伤害吸收。"""
+
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
+class ChargePointRecord(ChargePointDelta):
+    """一次**蓄力点**变化（zhugejin-sp-mou 票 00）：加点 / 花点 / 失去技能后的削减。"""
 
     kind: Literal["delta"] = "delta"
     seq: int
@@ -315,6 +325,7 @@ DeltaRecord = Annotated[
     # W7 的第二条体力轴：``armor_change`` 一直由写入口落盘，但**读取面**此前漏了这个成员
     # （``read_journal`` 遇到带护甲的局就整条读不动）。sp5 批的烟测自造局暴露了它。
     | ArmorChangeRecord
+    | ChargePointRecord
     | HpChangeRecord
     | HpMaxChangeRecord
     | ChainedChangeRecord
@@ -447,6 +458,8 @@ def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRec
         return HpChangeRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, ArmorChangeDelta):
         return ArmorChangeRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
+    if isinstance(delta, ChargePointDelta):
+        return ChargePointRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, HpMaxChangeDelta):
         return HpMaxChangeRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, ChainedChangeDelta):

@@ -150,6 +150,7 @@ from sgs.state import (
     ArrangeContext,
     ArrangeQuery,
     ArmorChangeDelta,
+    ChargePointDelta,
     AskPolicy,
     CardRef,
     Cause,
@@ -1278,6 +1279,12 @@ class Engine:
         （它们没有经过本引擎的移动入口，进区形状无从得知）。
         """
         self._started = False
+        self._charge_pools_seeded = False
+        """蓄力点池的**开局播种**是否已经做过（zhugejin-sp-mou 票 00）。
+
+        ``_start`` 会因 L0 钩子提问而重入；播种只做一次，否则"GAME_START 里获得一条蓄力技
+        ⇒ 又 +x"会在续跑时被重播种抹掉。播种**不发 delta**（初值与体力上限同姿态）。
+        """
         self._l0_in_progress = False
         """L0 派发（:meth:`_start`）**是否已经开始过**。
 
@@ -5082,7 +5089,13 @@ class Engine:
         ——code-review C2 的那条缺陷在帧边界上不再可能发生。
         """
         old = frame.data["judge_card"]
-        original_to = rejudge_original_to(self.state, seat, skill_id)
+        # 这一张是不是**观看的牌堆顶**（DECK_TOP 来源）：用户在 2026-12-06 裁定两种来源的
+        # 原牌去向不同（谋诸葛瑾【缓释】：手牌 ⇒ 进手牌，牌堆顶 ⇒ 进弃牌堆）。判据只读
+        # "这张牌此刻在不在牌堆里"，不认技能 id / 座位。
+        from_deck = int(new_card.card_id) in self.state.deck
+        original_to = rejudge_original_to(
+            self.state, seat, skill_id, from_deck=from_deck
+        )
         frame.data["judge_card"] = new_card
         self.push_frame(
             FrameKind.REJUDGE,
@@ -5887,6 +5900,89 @@ class Engine:
         delta = apply_armor(self.state, ctx, seat, value)
         self.emit_delta(delta, frame_id=frame.frame_id, depth=self.stack.depth)
         return delta
+
+    def charge_pool(self, seat: int):
+        """``seat`` 的蓄力点池（``sgs.skills.charge_capability`` 的引擎侧转发）。
+
+        技能回调只认 ``host.charge_pool`` / ``host.gain_charge`` / ``host.spend_charge``
+        这三个入口；上限是**派生量**（该座位存活蓄力技的 ``sum(y)``），不存字段。
+        """
+        from sgs.skills import charge_capability
+
+        return charge_capability(self.state, seat)
+
+    def gain_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+        """给 ``seat`` 加 ``amount`` 点蓄力点（zhugejin-sp-mou 票 00 的唯一写入口之一）。
+
+        夹取判据（用户 2026-12-05 的硬约束）：**不超过上限**——已到上限 ⇒ 零变化、返回
+        ``False``、**不发 delta**（不播动画）；上限为 0（没有蓄力技）同样零变化。加值与
+        "失去技能后的削减"共用同一条 ``min(points, cap)`` 口径（另一处是
+        :meth:`_trim_charge_pool`），不许各写一份。
+        """
+        if amount <= 0:
+            raise ValueError("gain_charge 的 amount 必须是正整数")
+        pool = self.charge_pool(seat)
+        if pool is None or pool.cap <= 0:
+            return False
+        player = self.state.player(seat)
+        before = int(player.charge_points)
+        after = min(before + int(amount), int(pool.cap))
+        if after == before:
+            return False
+        player.charge_points = after
+        frame_id = frame.frame_id if frame is not None else 0
+        self.emit_delta(
+            ChargePointDelta(seat=seat, before=before, after=after),
+            frame_id=frame_id,
+            depth=self.stack.depth,
+        )
+        return True
+
+    def spend_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+        """花掉 ``seat`` 的 ``amount`` 点蓄力点（唯一写入口之二）。
+
+        付不起 ⇒ **拒绝**：零变化、返回 ``False``（不发 delta、不抛错）——技能侧必须先查
+        ``charge_pool(...).can_pay(cost)`` 再进候选（`edge-cases.md` 总纪律 1）；这里再兜
+        一道是为了让"候选没铺好"退回取消而不是把点数写成负数。
+        """
+        if amount <= 0:
+            raise ValueError("spend_charge 的 amount 必须是正整数")
+        player = self.state.player(seat)
+        before = int(player.charge_points)
+        if before < int(amount):
+            return False
+        after = before - int(amount)
+        player.charge_points = after
+        frame_id = frame.frame_id if frame is not None else 0
+        self.emit_delta(
+            ChargePointDelta(seat=seat, before=before, after=after),
+            frame_id=frame_id,
+            depth=self.stack.depth,
+        )
+        return True
+
+    def _trim_charge_pool(self, frame: Frame | None, seat: int) -> bool:
+        """失去蓄力技之后把点数**夹到新上限**（用户 2026-12-05：超出上限则调整至上限）。
+
+        上限按**失去之后**的存活实例重算（``lose_skill`` / ``revoke_skill`` 已先写
+        ``lost_skills`` / 移除 ``granted_skills``，故这里读到的就是新技能集）；失去**最后**
+        一条蓄力技 ⇒ 上限 0 ⇒ 点数归 0（组件随之不显示）。没有变化 ⇒ 不发 delta。
+        """
+        pool = self.charge_pool(seat)
+        cap = 0 if pool is None else int(pool.cap)
+        player = self.state.player(seat)
+        before = int(player.charge_points)
+        after = min(before, cap)
+        if after == before:
+            return False
+        player.charge_points = after
+        frame_id = frame.frame_id if frame is not None else 0
+        self.emit_delta(
+            ChargePointDelta(seat=seat, before=before, after=after),
+            frame_id=frame_id,
+            depth=self.stack.depth,
+        )
+        return True
 
     def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> HpMaxChangeDelta:
         """**减体力上限**（M6 票 06 的唯一写入口；觉醒技"减 1 点体力上限"）。
@@ -6935,6 +7031,13 @@ class Engine:
         if skill_id in player.granted_skills:
             return False
         player.granted_skills.append(skill_id)
+        # zhugejin-sp-mou 票 00（用户定义 3）：获得一条蓄力技 ⇒ 立刻获得它的 x 点。
+        # 必须在 append **之后**算：上限要把这条新技能算进去（同样的池派生口）。
+        from sgs.skills import CATALOG as _SKILL_CATALOG
+
+        definition = _SKILL_CATALOG.get(skill_id)
+        if definition is not None and definition.charge is not None:
+            self.gain_charge(frame, seat, definition.charge.x)
         self.emit_delta(
             SkillGainDelta(seat=seat, skill_id=skill_id),
             frame_id=(frame.frame_id if frame is not None else 0),
@@ -7046,6 +7149,9 @@ class Engine:
         self._prune_card_tags()
         self._drop_markers_of_lost_skill(frame, seat, skill_id)
         self._drop_hero_zones_of_lost_skill(frame, seat, skill_id)
+        # 蓄力技的另一种"失去"（zhugejin-sp-mou 票 00）：上限按失去后的技能集重算，
+        # 点数夹到新上限（失去最后一条 ⇒ 归 0）。与标记 / 武将区的清理同一段后果链。
+        self._trim_charge_pool(frame, seat)
 
     def _drop_markers_of_lost_skill(
         self, frame: Frame | None, seat: int, skill_id: str
@@ -8751,6 +8857,7 @@ class Engine:
         ``rule_config.first_seat``），挂起后重入写回的都是同一个值，故续跑不会漂移
         （`CODING_STANDARDS.md` §3 的幂等：重复执行 = 同一个事实）。
         """
+        self._seed_charge_pools()
         self._l0_in_progress = True
         self.state.turn_seat = self._first_seat()
         # 轮次从 1 起、本轮起点 = 先手座位（M6 票 11）：自然指针再次轮到它时轮次 +1。
@@ -8762,6 +8869,27 @@ class Engine:
             return "stay"
         self._started = True
         return None
+
+    def _seed_charge_pools(self) -> None:
+        """开局按 ``sum(x)`` 给每个座位播种蓄力点（zhugejin-sp-mou 票 00；只做一次）。
+
+        与 ``hp_max`` / ``armor`` 的初始化同姿态：**不压帧、不发 delta** ⇒ 没有蓄力技的
+        对局（含 47 条金录像）逐字节不变。播种完成后``_charge_pools_seeded`` 置真：``_start``
+        会因 L0 钩子提问而重入，重播种会把 GAME_START 里刚拿到的点数抹掉。
+        """
+        if self._charge_pools_seeded:
+            return
+        self._charge_pools_seeded = True
+        from sgs.skills import charge_capability, charge_initial
+
+        for player in self.state.players:
+            pool = charge_capability(self.state, player.seat)
+            if pool is None:
+                continue
+            # 初值也算"不超过上限"：x 之和理论上 ≤ y 之和，仍按同一口径夹一次。
+            player.charge_points = min(
+                charge_initial(self.state, player.seat), int(pool.cap)
+            )
 
     def _first_seat(self) -> int:
         """先手座位：身份局扫主公座位（从 state 派生）、无身份局与 PvE 读配置。

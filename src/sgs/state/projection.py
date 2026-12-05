@@ -123,6 +123,7 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     "tag_remove": _PayloadRule.WITHHELD,
     # 以下载荷本身是公开事实（亮牌 / 拼点 / 体力 / 护具 / 标记 / 技能三态 / 回合切换…）。
     "armor_change": _PayloadRule.PUBLIC,
+    "charge_point": _PayloadRule.PUBLIC,
     "card_reveal": _PayloadRule.PUBLIC,
     "chained_change": _PayloadRule.PUBLIC,
     "flipped_change": _PayloadRule.PUBLIC,
@@ -363,6 +364,7 @@ def project(
             hp=player.hp,
             hp_max=player.hp_max,
             armor=player.armor,
+            charge_points=player.charge_points,
             hand_count=len(player.hand),
             alive=player.alive,
             equip=state.refs(player.equip),
