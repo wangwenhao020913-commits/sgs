@@ -808,6 +808,68 @@ def test_the_rejudge_chance_is_counted_per_capable_holder_not_per_picker():
     )
 
 
+def test_two_holders_picking_in_one_judgment_frame_do_not_share_an_answer():
+    """同一判定帧里两名持有者各挑一张：两问各有一份面、各记各的答案（票 22 的口径）。
+
+    ``_ask_rejudge_pick`` 的询问位置是模块级 ``_ASK_REJUDGE_PICK``（一处调用点），逐实例
+    维度（能力持有者 + 技能 id）由 ``key`` 承担。这条用例钉住"位置与名字的分工不丢隔离"：
+    两名持有者的手牌不同，第二问必须**重新问**——``key`` 一旦丢了"持有者 + 技能"维度，第二问
+    会命中第一问的答案（少一问，且把第一问挑中的牌再搬一次）。
+    """
+    original = _card_id(black=True)
+    first_pick, first_other, second_pick, second_other = _reds(4)
+    state = _judgment_state(
+        seats=[
+            SeatSpec(hp=4, judge=(INDULGENCE,)),
+            SeatSpec(hp=4, hand=(first_pick, first_other)),
+            SeatSpec(hp=4, hand=(second_pick, second_other)),
+        ],
+        deck=_deck(original, first_pick, first_other, second_pick, second_other),
+    )
+
+    def subject(query):
+        if query.kind == "SELECT_CARDS" and query.skill_id == SUBJECT_CHOOSER_SKILL:
+            # 两问都由被判定者挑：各取**自己那份面**的第一张。
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectCards) and action.picks == (0,),
+            )
+        return None
+
+    def holder(query):
+        if query.kind == "SELECT_OPTION" and str(query.skill_id).startswith(
+            SUBJECT_CHOOSER_SKILL
+        ):
+            # ① 是否发动 / ③ 是否用这张改判：两问都接受（每问一个选项 + Pass）。
+            return _find(query, lambda action: isinstance(action, SelectOption))
+        return None
+
+    with _with_rejudge_skills(SUBJECT_CHOOSER_SKILL):
+        engine = Engine.from_state(state, seed=1)
+        engine.grant_skill(1, SUBJECT_CHOOSER_SKILL)
+        engine.grant_skill(2, SUBJECT_CHOOSER_SKILL)
+        run_turns(
+            engine, [Scripted(subject), Scripted(holder), Scripted(holder)], turns=1
+        )
+
+    picks = [query for query in _window_queries(engine) if query.kind == "SELECT_CARDS"]
+    assert len(picks) == 2, (
+        "两名持有者各一次机会 ⇒ 两问；第二问命中第一问的答案会只剩一问"
+    )
+    assert {frozenset(slot.card.card_id for slot in pick.slots) for pick in picks} == {
+        frozenset({first_pick, first_other}),
+        frozenset({second_pick, second_other}),
+    }, "每问的面是**各自持有者**的手牌（共用缓存槽会把两问换成同一份面）"
+    assert picks[0].actor == picks[1].actor == 0, "挑牌的都是被判定者"
+    assert first_pick not in engine.state.player(1).hand, "第一名持有者被挑中的牌离手"
+    assert second_pick not in engine.state.player(2).hand, "第二名持有者被挑中的牌离手"
+    assert first_other in engine.state.player(1).hand
+    assert second_other in engine.state.player(2).hand
+    assert first_pick in engine.state.discard and second_pick in engine.state.discard, (
+        "两张被挑中的牌都当过了改判牌（第二张是最终判定牌），最终都进弃牌堆"
+    )
+
+
 def test_a_rejudge_skill_can_offer_the_top_card_of_the_deck_as_a_candidate():
     """谋版候选源：观看牌堆顶一张，候选面 = 这张 + 持有者的手牌（先观看再选择）。"""
     original = _card_id(black=True)

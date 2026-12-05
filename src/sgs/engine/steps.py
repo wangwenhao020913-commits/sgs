@@ -2339,6 +2339,17 @@ def _watch_rejudge_deck_top(
     return True
 
 
+_ASK_REJUDGE_PICK = "rejudge.pick"
+"""询问位置（手写回调的 :data:`~sgs.skills.flow.AskIdentity`）：扩展档改判窗口的「挑一张」。
+
+同一个调用点在**同一帧里**会被问多次（同一持有者的多条改判声明、相邻持有者各一次机会，
+面各是**各自持有者**的手牌 / 观看的牌堆顶）。逐实例维度（能力持有者 + 技能 id）因此**不进
+位置、进 ``key``**：位置回答"哪一处问的"（模块级常量，机械闸 ``tests/test_ask_points.py``
+只认这一档），名字回答"这一问问的是谁的那条技能"。先例 = :func:`rank_compare_pick`
+（``owner=_ASK_RANK_COMPARE`` / ``key=f"pindian:{index}"``）。
+"""
+
+
 def _ask_rejudge_pick(
     host: FrameHost,
     frame: Frame,
@@ -2359,12 +2370,13 @@ def _ask_rejudge_pick(
     只认没有 ``revealed`` 的面）。
 
     ``face`` 用 ``build_face`` 懒铺：首次构造的面缓存在帧内（同一 ``owner`` / ``key``），
-    挂起重入复用它，不会因为此时的手牌已变而换成另一份面。
+    挂起重入复用它，不会因为此时的手牌已变而换成另一份面。``key`` 里的"持有者 + 技能"
+    就是这个"同一问"的维度（见 :data:`_ASK_REJUDGE_PICK`）。
     """
     return host.ask_selection(
         frame,
-        owner=("rejudge", int(seat), offer.skill_id),
-        key="pick",
+        owner=_ASK_REJUDGE_PICK,
+        key=f"pick:{int(seat)}:{offer.skill_id}",
         actor=actor,
         timing=Timing.JUDGE_CARD_BEFORE_EFFECT,
         spec=SelectionSpec(zones=offer.zones, total=(1, 1), optional=optional),

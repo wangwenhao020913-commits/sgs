@@ -427,7 +427,13 @@ def _mingzhe_effect(host: Any, frame: Frame, answers: Any) -> Control:
 
 
 _MINGZHE_FLOW = SkillFlow(
-    name="mingzhe",
+    # 加 `mou_` 前缀：流水线 `name` 是**询问位置**的一半，必须全仓唯一（`run_flow` 按
+    # `(flow.name, index)` 发问，见 `sgs.skills.flow.AskIdentity`）。D 族 SP 诸葛瑾
+    # 【明哲】的零步流水线已经叫 `mingzhe`（`sgs.skills.move_after.MINGZHE_FLOW`，
+    # zhugejin-sp-mou 票 01）：SP 版目前零步、撞不上，但本版**已经有座位步**，同名会让
+    # 两者共用 `("mingzhe", 0)` 这个位置命名（票 22 的机械闸也要求名字唯一）。
+    # 前缀口径同 `mou_rende`。
+    name="mou_mingzhe",
     steps=(
         # 「你选择一名角色」：**必选**、恒有候选（自己至少活着）⇒ 不发空询问。
         PickSeats(lo=1, hi=1, pool=_mingzhe_pool, optional=False, key="seat"),

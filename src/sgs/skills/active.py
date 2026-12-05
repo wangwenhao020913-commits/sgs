@@ -12282,8 +12282,14 @@ _SHANJIA_TARGETS = "shanjia_targets"
 _SHANJIA_USED = "shanjia_used"
 """帧私有：虚拟【杀】已经发起（重入不重复使用）。"""
 
-_SHANJIA_ASK_CARDS = f"{SHANJIA}:card"
-"""手写询问位置：弃置 X 张的选牌面（`ask_selection` 的应答归属）。"""
+_ASK_SHANJIA_CARDS = "hero.caochun.shanjia:card"
+"""手写询问位置（票 22 的 ``AskIdentity``）：弃置 X 张的选牌面（`ask_selection` 的应答归属）。
+
+值写成**字符串字面量**、名字以 `_ASK_` 开头：机械闸 `tests/test_ask_points.py` 的声明扫描
+只认这一档（`_declared_ask_owners` 要求 `_ASK_* = "<非空字符串>"`）。故不从 `SHANJIA`
+现拼——旧名 `_SHANJIA_ASK_CARDS` 把 `_ASK_` 放在中间，`_ASK_` 前缀不在开头，声明里收不到，
+只剩调用点、对不上声明。
+"""
 
 _SHANJIA_ASK_TARGET = f"{SHANJIA}:seat"
 """手写询问位置：虚拟【杀】的目标座位（`ask_option` 的 `seat:N`；放弃 = 不使用）。"""
@@ -12362,7 +12368,7 @@ def _shanjia_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         else:
             picked = host.ask_selection(
                 frame,
-                owner=_SHANJIA_ASK_CARDS,
+                owner=_ASK_SHANJIA_CARDS,
                 key="card",
                 actor=owner,
                 timing=Timing.PHASE_PLAY_IDLE,
