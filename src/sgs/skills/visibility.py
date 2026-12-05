@@ -78,6 +78,15 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "card": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,
     },
+    # yijiang-2013-manchong-caochong 票 01：满宠两条——【峻刑】弃进弃牌堆（公开）/ 目标座位
+    # 公开；【御策】展示的那张牌落 card_reveal（公开事实，牌不离开手牌）。
+    "hero.manchong.junxing": {
+        "card": StepVisibility.PUBLIC,
+        "seat": StepVisibility.PUBLIC,
+    },
+    "hero.manchong.yuce": {"card": StepVisibility.PUBLIC},
+    # 同票 02：曹冲【仁心】——弃置一张装备牌（进弃牌堆，公开）。
+    "hero.caochong.renxin": {"card": StepVisibility.PUBLIC},
     # xiuli-qiankun-1 票 02：孙茹【影箭】——唯一的一步是"这张虚拟【杀】打谁"，座位事实
     # 本来就在牌桌上公开（与【突袭】/【散谣】的座位步同一条口径）。
     "hero.sunru.yingjian": {"seat": StepVisibility.PUBLIC},

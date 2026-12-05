@@ -237,6 +237,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     xiuli = load_heroes("xiuli")
     # caochun-jie-wolong 票 02：界限突破-火包·移动版（界卧龙诸葛移动版）——本批新建的包。
     jie_huo_mobile = load_heroes("jie_huo_mobile")
+    yijiang_2013 = load_heroes("yijiang_2013")
     expected = tuple(
         hero.id
         for table in (
@@ -292,6 +293,8 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
             # 「凌操」是本仓首条 ⇒ 启用版本（129 → 130）与真名（87 → 88）各 +1。
             xiuli,
             jie_huo_mobile,
+            # yijiang-2013-manchong-caochong 票 01：一将成名-2013（满宠）⇒ 134 → 135。
+            yijiang_2013,
         )
         for hero in table.heroes
         if hero.enabled
@@ -319,7 +322,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操（新真名「凌操」）⇒ 128 → 129。
     # caochun-jie-wolong 票 01：袖里乾坤-武将组2·曹纯（新真名「曹纯」）⇒ 132 → 133。
     # caochun-jie-wolong 票 02：界卧龙诸葛移动版（真名「卧龙诸葛」已在池里）⇒ 133 → 134。
-    assert len(expected) == 134
+    assert len(expected) == 136
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -394,7 +397,7 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # xiuli-qiankun-1 票 01：加凌操 ⇒ 129 → 130。
     # caochun-jie-wolong 票 01：加曹纯 ⇒ 132 → 133。
     ids = enabled_hero_ids()
-    assert len(ids) == 134
+    assert len(ids) == 136
 
     for hero_id in ids:
         heroes = _heroes_of(

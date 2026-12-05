@@ -5101,3 +5101,265 @@ def test_jie_huoji_ai_fills_the_manifest_from_a_red_equipment_card():
     assert not isinstance(resolved, str), f"解析失败：{resolved}"
     assert resolved.card.type == "fire_attack"
     assert resolved.card.virtual_sources == (red_equip,), "产物继承装备区那张源牌"
+
+
+# ---------------------------------------------------------------------------
+# 一将成名-2013（yijiang-2013-manchong-caochong 票 01）：满宠【峻刑】/【御策】
+# ---------------------------------------------------------------------------
+
+JUNXING_SKILL = "hero.manchong.junxing"
+YUCE_SKILL = "hero.manchong.yuce"
+
+
+def test_junxing_ai_activates_and_aims_the_seat_at_the_enemy():
+    """C 类：1 换 1 的牌质过滤 + 翻面威胁 ⇒ 发动；目标座位必须是**敌人**。
+
+    构造：4 席身份局、AI 座位 0 = 满宠、手里两张**出牌阶段用不出去**的【闪】⇒ 唯一正分
+    动作就是【峻刑】；清单两步（弃 1 张 → 选目标）由 AI 现填，座位方向读
+    ``_HOSTILE_SEAT_STEPS`` 的 ``junxing:`` 前缀（不登记会拿它打队友）。
+    """
+    dodges = cards_of_type(PACK, "dodge")
+    seats = [
+        SeatSpec(
+            hero="manchong",
+            hp=3,
+            hp_max=3,
+            identity=Identity.LORD,
+            hand=(dodges[0], dodges[1]),
+        ),
+        SeatSpec(identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+        SeatSpec(identity=Identity.REBEL),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        # 顶两张换惰性牌：摸牌阶段摸到的两张也「用不出去」，唯一正分动作只剩峻刑。
+        deck=deck_with_inert_top(PACK, seats=seats, count=2),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=7)
+    player = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [player, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and str(current.pending.kind) == "PLAY_PHASE"
+        and JUNXING_SKILL in (current.pending.preactivations or {}),
+    )
+    query = engine.pending
+    action = player.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == JUNXING_SKILL, (
+        f"峻刑是正分动作，AI 不该放弃；实得 {action!r}"
+    )
+    assert len(action.picks) == 1, "选牌步按成本挑最便宜的一张（弃 1 张）"
+    assert action.picks[0] in (dodges[0], dodges[1])
+    assert action.choices and action.choices[0] in ("seat:1", "seat:3"), (
+        f"目标必须是敌人（座位 1 / 3），实得 {action.choices!r}"
+    )
+
+
+class _YuceActivationScript:
+    """座位 0（满宠）：发动【御策】并展示指定手牌；其余放弃 / 结束。"""
+
+    def __init__(self, card: int) -> None:
+        self.card = card
+
+    def respond(self, query):
+        if str(getattr(query.kind, "value", query.kind)) == "SKILL_ACTIVATION":
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == YUCE_SKILL:
+                    return ActivateSkill(
+                        skill_id=YUCE_SKILL,
+                        picks=(self.card,),
+                        answers_seq=query.seq,
+                    )
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def test_yuce_ai_source_discards_instead_of_healing_the_enemy():
+    """C 类：选择者是**伤害来源**（AI 自己）——弃 1 张比让满宠回复 1 点轻 ⇒ 必须选弃牌。
+
+    构造：座位 0（满宠，脚本）= 发动御策展示一张【闪】；座位 1（AI，敌人）= 手里有一张
+    基本牌 + 一张装备牌（有类别不同的牌可弃）⇒ 二选一的两项都进闭集，AI 选哪一项由
+    ``_OPTION_VALUES`` 的 ``yuce:discard`` / ``yuce:recover`` 决定。
+    """
+    from sgs.effects import DamageNature
+
+    shown = cards_of_type(PACK, "dodge")[0]
+    basic = cards_of_type(PACK, "peach")[0]
+    equip = cards_of_type(PACK, "jueying")[0]
+    seats = [
+        SeatSpec(
+            hero="manchong", hp=2, hp_max=3, identity=Identity.LORD, hand=(shown,)
+        ),
+        SeatSpec(identity=Identity.REBEL, hand=(basic, equip)),
+        SeatSpec(identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, shown, basic, equip),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": None,
+            "nature": DamageNature.NORMAL,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 1))
+    run_queries(
+        engine,
+        [_YuceActivationScript(shown), ai, PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and str(current.pending.kind) == "SELECT_OPTION"
+        and str(current.pending.skill_id or "") == "yuce:choice",
+    )
+    query = engine.pending
+    assert query.actor == 1, "二选一的应答者是伤害来源"
+    action = ai.respond(query)
+
+    assert isinstance(action, SelectOption) and action.choice == "yuce:discard", (
+        f"弃 1 张比让敌方回复 1 点轻；实得 {action!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 一将成名-2013（yijiang-2013-manchong-caochong 票 02）：曹冲【称象】【仁心】
+# ---------------------------------------------------------------------------
+
+CHENGXIANG_SKILL = "hero.caochong.chengxiang"
+RENXIN_SKILL = "hero.caochong.renxin"
+
+
+def _rank_card(rank: int, used: set[int] | None = None) -> int:
+    used = used if used is not None else set()
+    for index, card in enumerate(PACK.deck.cards):
+        if card.rank == rank and index not in used:
+            used.add(index)
+            return index
+    raise AssertionError(f"标准 108 里找不到点数 {rank}")
+
+
+def test_chengxiang_ai_activates_and_gains_a_legal_subset():
+    """C 类：受伤后亮四张是白拿（0 张也合法）⇒ AI 必须发动；选的子集点数和 ≤ 13。
+
+    构造：牌堆顶四张点数 3 / 7 / 8 / 2 ⇒ 7 + 8 = 15 非法；AI 的候选已被
+    ``SelectionSpec.max_rank_sum`` 收窄，选哪一组由 ``_score_select_cards`` 决定。
+    """
+    top = (_rank_card(3), _rank_card(7), _rank_card(8), _rank_card(2))
+    rest = deck_excluding(PACK, *top)
+    seats = [
+        SeatSpec(hero="caochong", hp=3, hp_max=3, identity=Identity.LORD),
+        SeatSpec(identity=Identity.REBEL),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=(*top, *rest),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": None,
+            "nature": None,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and str(current.pending.kind) == "SELECT_CARDS",
+    )
+    query = engine.pending
+    action = ai.respond(query)
+    assert isinstance(action, SelectCards), f"AI 该在选牌面交子集；实得 {action!r}"
+    ranks = [PACK.deck.cards[index].rank for index in (0, 1, 2, 3)]
+    picked_rank = sum(PACK.deck.cards[top[index]].rank for index in action.picks)
+    assert picked_rank <= 13, f"选了点数和 {picked_rank} 的子集（超 13）；实得 {action.picks!r}"
+    assert picked_rank > 0, "白拿的牌不该一张都不要（已知蠢点）"
+
+
+def test_renxin_ai_activates_and_prevents_the_damage():
+    """C 类：1 体力角色挨打时，弃一张装备牌 + 翻面保住它 ⇒ AI 必须发动（否则就是已知蠢点）。"""
+    equip = cards_of_type(PACK, "jueying")[0]
+    seats = [
+        SeatSpec(hero="caochong", hp=3, hp_max=3, identity=Identity.LORD, hand=(equip,)),
+        SeatSpec(hp=1, hp_max=4, identity=Identity.REBEL),
+        SeatSpec(identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, equip),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 2,
+            "targets": (1,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": None,
+            "nature": None,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and str(current.pending.kind) == "SKILL_ACTIVATION",
+    )
+    query = engine.pending
+    action = ai.respond(query)
+    assert isinstance(action, ActivateSkill) and action.skill_id == RENXIN_SKILL, (
+        f"1 体力角色挨打，仁心是正分动作；实得 {action!r}"
+    )
+    engine.submit(action)
+    run_queries(
+        engine,
+        [ai, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: ran_timing(current, Timing.DAMAGE_END),
+    )
+    assert engine.state.player(1).hp == 1, "整次伤害被防止"
+    assert equip in engine.state.discard, "付了一张装备牌"

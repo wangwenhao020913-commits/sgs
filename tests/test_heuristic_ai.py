@@ -3021,8 +3021,13 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 
 # caochun-jie-wolong 票 01：袖里乾坤-武将组2·曹纯【缮甲】进池 ⇒ 候选批 4848 → 4846、
 # 摘要重录（新技能进候选集 + 固定种子配将面变化；分项自洽 violations == 0，不是累加次序回归）。
-PARITY_CANDIDATES = 4846
-PARITY_DIGEST = "11691b0e75801187b232fc7b1877fc21498138ef745d7f390fb007505b6d8a98"
+# yijiang-2013-manchong-caochong 票 01：一将成名-2013·满宠（新包，追加在包并集**末位**）进池
+# ⇒ 8 个固定种子的配将面变化 ⇒ 候选批 4846 → 4569、摘要重录；分项自洽仍全绿（复核脚本
+# `.scratch/yijiang-2013-manchong-caochong/parity_probe.py` 报 violations = 0）——这是**名录
+# 改动**，不是打分重构。票 02：同批再进一名曹冲 ⇒ 4569 → 4893、摘要再录；同一探针
+# violations = 0（同样是名录改动）。
+PARITY_CANDIDATES = 4893
+PARITY_DIGEST = "6e3ead1e8290d416404b349b90107ea44834dd0c60372c0f982f8c1d327a3c8c"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -4517,6 +4522,65 @@ def _coverage_sanyao():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_junxing():
+    """满宠【峻刑】（yijiang-2013-manchong-caochong 票 01）：已翻预发动，清单 = 选牌 → 选目标。
+
+    局面：满宠手里只有一张【闪】（出牌阶段用不出去）⇒ AI 只能走技能；座位步登记在
+    ``_HOSTILE_SEAT_STEPS`` 的 ``junxing:`` ⇒ 两步清单都填得出（1 张牌 + 1 个敌座）。
+    """
+    dodge = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="manchong", hp=3, hp_max=3, hand=(dodge,)), SeatSpec()],
+        deck=_deck_excluding(dodge),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
+def _coverage_yuce():
+    """满宠【御策】（同票）：``DAMAGE_AFTER_TAKE`` 钩子 + 一步展示清单。
+
+    局面：满宠手里一张【闪】可展示、伤害来源是座位 1 ⇒ 首步选**自己的**手牌 ⇒ 清单渲得出。
+    """
+    dodge = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="manchong", hp=3, hp_max=3, hand=(dodge,)), SeatSpec()],
+        deck=_deck_excluding(dodge),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(source=1, target=0, skill_owner=0)
+    query = _passive_preactivation_query(
+        state, 0, "hero.manchong.yuce", timing=Timing.DAMAGE_AFTER_TAKE, frame=frame
+    )
+    return state, query, frame
+
+
+def _coverage_renxin():
+    """曹冲【仁心】（yijiang-2013-manchong-caochong 票 02）：``DAMAGE_TAKE`` 钩子 + 一步选装备牌。
+
+    局面：座位 0 = 曹冲（手里一张装备牌）、座位 1 = 体力 1 的挨打者、座位 2 = 伤害来源；
+    首步只铺**装备牌** ⇒ 清单渲得出（与【流离】的自有牌步同一档）。
+    """
+    equip = _ids("jueying")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="caochong", hp=3, hp_max=3, hand=(equip,)),
+            SeatSpec(hp=1, hp_max=4),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(equip),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(source=2, target=1, skill_owner=0)
+    query = _passive_preactivation_query(
+        state, 0, "hero.caochong.renxin", timing=Timing.DAMAGE_TAKE, frame=frame
+    )
+    return state, query, frame
+
+
 def _coverage_shameng():
     """陈震【歃盟】（shiji-zhi-luotong-chenzhen 票 02）：已翻预发动，清单 = 两次选牌 + 选座。
 
@@ -5054,6 +5118,11 @@ _COVERAGE_CASES = {
     "hero.guyong.shenxing": _coverage_guyong_shenxing,
     # shiji-zhi-luotong-chenzhen 票 02：陈震【歃盟】（已翻预发动，三步清单：选牌 → 选牌 → 选座）。
     "hero.chenzhen.shameng": _coverage_shameng,
+    # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族两步）/【御策】（受伤后钩子 + 展示步）。
+    "hero.manchong.junxing": _coverage_junxing,
+    "hero.manchong.yuce": _coverage_yuce,
+    # 票 02：曹冲【仁心】（受伤时钩子 + 一步装备牌；【称象】是零步、不翻预发动 ⇒ 不进这张表）。
+    "hero.caochong.renxin": _coverage_renxin,
     # sp8-liuyan 票 04：刘焉【立牧】/ 界大乔【国色】从"零步 + 手写问答"改成**预发动清单**
     # （与【奇袭】同一个入口）⇒ 各自一条"AI 从清单填、由引擎解析"的确定性场景。
     "hero.liuyan.limu": _coverage_limu,

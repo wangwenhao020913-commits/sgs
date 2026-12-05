@@ -5773,6 +5773,9 @@ from .hero_mou_gong_zhi import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_xiuli import (  # noqa: E402  （末尾 import 是刻意的）
     xiuli_skill_definitions,
 )
+from .hero_yijiang_2013 import (  # noqa: E402  （末尾 import 是刻意的）
+    yijiang_2013_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -5893,6 +5896,8 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *zhengsu_skill_definitions(),
             # xiuli-qiankun-1 票 01：袖里乾坤-武将组1（凌操【独进】；孙茹 / 留赞按票追加）。
             *xiuli_skill_definitions(),
+            # yijiang-2013-manchong-caochong 票 01：一将成名-2013（满宠【御策】；【峻刑】在 A 族）。
+            *yijiang_2013_skill_definitions(),
         )
     }
 )

@@ -2994,6 +2994,20 @@ def _event_context(engine: Any, query: Query | None) -> dict[str, Any] | None:
         # 观看型选牌：牌面是**当前回调**授予的，名字该读"谁在跑"（【遗计】），
         # 而不是造成伤害的那张牌（那会写成"对郭嘉使用杀"）。
         skill_id = data.get("running_skill")
+    if skill_id is None and str(getattr(query, "kind", "")) == "SELECT_CARDS":
+        # 手写选牌面（称象 / 刚烈 / 御策……）：询问本身没有 ``skill_id``，但栈顶帧的
+        # ``running_skill`` 就是正在跑的那条技能——名字读它，**不读**造成伤害 / 被使用的
+        # 那张牌（用户 2026-12-05 报障：【称象】窗口左上角写成了那张【杀】）。只认武将
+        # 技能：装备技与纯卡牌窗口保持牌名（那是"这张牌在问"的正确表述）。
+        candidate = _skill_of_query(engine, query, data)
+        if (
+            candidate is not None
+            and candidate.startswith("hero.")
+            and _skill_display_name(state, candidate)
+        ):
+            # 名字解析不到（例如标记自身效果这类不在武将表里的 hero.* 定义）⇒ 不回退成技能名，
+            # 保持原来那条"这张牌在问"的牌名口径（否则整个 context 会变成 None）。
+            skill_id = candidate
     if skill_id is not None:
         skill_id = str(skill_id)
         name = _skill_display_name(state, skill_id)

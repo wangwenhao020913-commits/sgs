@@ -1289,7 +1289,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // 真名分组 75 不变。
   // zhujun 票 01：始计篇-严包·朱儁（新真名「朱儁」）⇒ 真名 80 → 81、版本 122 → 123。
   // xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操（新真名「凌操」）⇒ 真名 88、版本 130。
-  ui.state.heroCatalog.length === 91 && catalogVersions.length === 134,
+  ui.state.heroCatalog.length === 93 && catalogVersions.length === 136,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -37587,6 +37587,78 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
       + ` | ${text({ zoom: 2.2, x: 50, y: 8 }, 1.60606, 0)}`
       + ` | ${text({ zoom: 2.2, x: 50, y: 8 }, 2.2, 530)}`
       + ` | ${text({ zoom: 2.2, x: 50.4, y: 8.4 }, 2.197, 530)}`);
+}
+
+/* ============ 票 00（合成局面）：【称象】的点数和上限选牌面 ============
+ *
+ * 界面读法：`SELECT_CARDS` + `spec.max_rank_sum` ⇒ **同一亮牌面**（kind=suit）；每选一张，
+ * 把"加上它会超过上限"的牌置灰。服务端候选收窄由
+ * `tests/test_hero_yijiang_2013.py::test_chengxiang_rejects_the_subsets_over_thirteen` 钉。
+ */
+{
+  const rankCard = (id, name, rank) => ({
+    ...synthCard(id, name), rank, suit: "spade", color: "black",
+  });
+  const four = [
+    rankCard(301, "杀", 3), rankCard(302, "闪", 7),
+    rankCard(303, "桃", 8), rankCard(304, "酒", 2),
+  ];
+  const sumPending = {
+    kind: "SELECT_CARDS", actor: 0, seq: 9701, prompt: "请从选择面里选择一张牌。",
+    legal_actions: [{ kind: "SelectCards", picks: [], answers_seq: 9701 }],
+    candidate_index: {}, option_seats: {},
+    context: { name: "称象", requirement: "获得其中任意张点数之和不大于13的牌", skill_hints: [] },
+    preactivations: {}, preactivation: [],
+    slots: four.map((card) => ({ ref: { zone: "processing", seat: null }, card })),
+    spec: { zones: ["processing"], total: [0, 4], max_rank_sum: 13 },
+  };
+  const sumView = synthView(sumPending);
+  sumView.snapshot.processing = four;
+  ui.state.sessionId = null;
+  ui.state.picks = [];
+  ui.state.suitResult = null;
+  ui.state.view = sumView;
+  ui.renderTable();
+  ui.renderPending(sumView);
+
+  const sumNodes = () => {
+    const out = [];
+    const walk = (node) => {
+      for (const child of node.children || []) {
+        if (child.getAttribute && child.getAttribute("data-slot-index") !== undefined) out.push(child);
+        walk(child);
+      }
+    };
+    walk($("t-options"));
+    return out;
+  };
+  const sumNode = (id) => sumNodes().find(
+    (node) => node.getAttribute("data-card-id") === String(id)) || null;
+
+  check("票 00-S1 点数和面 = 同一亮牌面（kind=suit），四张公开牌都在、标题是技能名",
+    ui.stepDialogKind(sumPending) === ui.DIALOG_KINDS.suit && sumNodes().length === 4
+      && $("t-dialog-title").textContent === "称象",
+    `kind=${ui.stepDialogKind(sumPending)} cards=${sumNodes().length}`
+      + ` title=${$("t-dialog-title").textContent}`);
+  await clickAndWait(sumNode(301));
+  check("票 00-S2 选 3 后其余三张仍亮（7 / 8 / 2 都不会超）",
+    ui.state.picks.length === 1
+      && !sumNode(302).getAttribute("data-dim")
+      && !sumNode(303).getAttribute("data-dim")
+      && !sumNode(304).getAttribute("data-dim"),
+    JSON.stringify(ui.state.picks));
+  await clickAndWait(sumNode(302));
+  check("票 00-S3 再选 7（和 10）后 8 置灰（18 > 13）、2 仍亮（12）",
+    sumNode(303).getAttribute("data-dim") === "true"
+      && !(sumNode(303).listeners.click || []).length
+      && !sumNode(304).getAttribute("data-dim")
+      && !!(sumNode(304).listeners.click || []).length,
+    JSON.stringify({ picks: ui.state.picks, dim: sumNode(303).getAttribute("data-dim") }));
+  await clickAndWait(sumNode(303));
+  check("票 00-S4 置灰的 8 点了不改变选择",
+    ui.state.picks.length === 2, JSON.stringify(ui.state.picks));
+  ui.state.picks = [];
+  clearAsk();
 }
 
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

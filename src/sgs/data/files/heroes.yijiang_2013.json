@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "pack_id": "yijiang_2013",
+  "heroes": [
+    {
+      "id": "manchong",
+      "name": "满宠",
+      "true_name": "满宠",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "yijiang-2013",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "junxing",
+          "name": "峻刑",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "yuce",
+          "name": "御策",
+          "skill_type": "NORMAL"
+        }
+      ]
+    },
+    {
+      "id": "caochong",
+      "name": "曹冲",
+      "true_name": "曹冲",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "yijiang-2013",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "chengxiang",
+          "name": "称象",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "renxin",
+          "name": "仁心",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

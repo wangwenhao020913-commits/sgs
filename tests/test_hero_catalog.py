@@ -195,6 +195,10 @@ JIE_HUO_MOBILE_HEROES = load_heroes("jie_huo_mobile")
 """**界限突破-火包·移动版**那一份（caochun-jie-wolong 票 02 起）：界 + 火包 + 移动版三者
 叠加 ⇒ 版本字段 ``jie-huo-mobile``、显示名加「移动版」后缀（界卧龙诸葛移动版）。"""
 
+YIJIANG_2013_HEROES = load_heroes("yijiang_2013")
+"""**一将成名-2013**那一份（yijiang-2013-manchong-caochong 票 01 起）：独立系列包，版本字段
+``yijiang-2013``、显示名**不加**版本后缀（满宠；曹冲按票 02 追加）。"""
+
 # 25 名启用武将（票 12 §落地表的 16 行 + M6 票 01 的魏三名 + 票 02 的魏/蜀三名 +
 # 票 03 的吴三名 —— P0 收口：整张标准表全开）。
 ENABLED = (
@@ -286,6 +290,9 @@ JIE_YIJIANG_2011_MOBILE_ENABLED = tuple(
 )
 
 XIULI_ENABLED = tuple(hero.id for hero in XIULI_HEROES.heroes if hero.enabled)
+YIJIANG_2013_ENABLED = tuple(
+    hero.id for hero in YIJIANG_2013_HEROES.heroes if hero.enabled
+)
 JIE_HUO_MOBILE_ENABLED = tuple(
     hero.id for hero in JIE_HUO_MOBILE_HEROES.heroes if hero.enabled
 )
@@ -415,9 +422,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 装备 22 不变。票 03：留赞【奋音】⇒ 285 → 286（武将技 248 → 249）。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个修饰器、无流水线）
     # ⇒ 288 → 289（武将技 250 → 251）；装备 22 不变。
-    assert len(CATALOG) == 293
+    assert len(CATALOG) == 297
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 255
+    assert len(heroes) == 259
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -456,6 +463,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             YIJIANG_2011_HEROES,
             XIULI_HEROES,
             JIE_HUO_MOBILE_HEROES,
+            YIJIANG_2013_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -485,7 +493,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 246 → 247；票 02：孙茹【影箭】/【释衅】⇒ 247 → 249。
     # 票 03：留赞【奋音】⇒ 249 → 250。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
-    assert len(expected) == 255
+    assert len(expected) == 259
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -521,6 +529,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(JIE_YIJIANG_2011_MOBILE_ENABLED)
         | set(XIULI_ENABLED)
         | set(JIE_HUO_MOBILE_ENABLED)
+        | set(YIJIANG_2013_ENABLED)
     )
     for definition in CATALOG.values():
         if definition.carrier.value != "HERO":
@@ -557,6 +566,7 @@ def test_the_enabled_heroes_have_no_two_skills_on_the_same_timing():
         *JIE_YIJIANG_2014_MOBILE_HEROES.heroes,
         *YIJIANG_2011_MOBILE_HEROES.heroes,
         *JIE_YIJIANG_2011_MOBILE_HEROES.heroes,
+        *YIJIANG_2013_HEROES.heroes,
     ):
         if hero.id not in (
             set(ENABLED)
@@ -1286,6 +1296,11 @@ SKILL_FILES: dict[str, str] = {
     "hero.guojia.yiji": "test_hero_damage_after.py",
     "hero.zhenji.luoshen": "test_hero_judgment_loop.py",
     "hero.zhenji.qingguo": "test_hero_transform.py",
+    # yijiang-2013-manchong-caochong 票 01：满宠两条（峻刑 / 御策）。
+    "hero.manchong.junxing": "test_hero_yijiang_2013.py",
+    "hero.manchong.yuce": "test_hero_yijiang_2013.py",
+    "hero.caochong.chengxiang": "test_hero_yijiang_2013.py",
+    "hero.caochong.renxin": "test_hero_yijiang_2013.py",
     # 蜀
     "hero.liubei.rende": "test_hero_active.py",
     "hero.liubei.jijiang": "test_hero_lord.py",
@@ -1514,6 +1529,7 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             MOU_GONG_ZHI_HEROES,
             XIULI_HEROES,
             JIE_HUO_MOBILE_HEROES,
+            YIJIANG_2013_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -2190,6 +2206,13 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id == "hero.manchong.yuce":
+        # yijiang-2013-manchong-caochong 票 01：御策的正面要求「我手里有牌可展示」——
+        # 基准局面 ME 的手牌是空的（留给【连营】负面对照），这里单独补一张。
+        state = _probe_state()
+        state.player(ME).hand = [cards_of_type(PACK, "dodge")[0]]
+        return state
+
     if skill_id == "hero.jie_gongsunzan.yicong":
         # bug-batch-2026q4 票 07：钩子顺序 = LIFE_DECREASE_AFTER（降侧）/ RECOVER_AFTER（升侧），
         # 正面对照分别用"这一帧刚降到 2"与"这一帧刚回到 3"的一端。
@@ -2494,6 +2517,11 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME),
         ),
         "hero.zuoci.xinsheng": (_HookFrame(target=ME),),
+        # yijiang-2013-manchong-caochong 票 01：满宠【御策】——受伤者是我（target=ME）、来源是
+        # 座位 0（存活）、我手里有牌可展示（正面对照局面见 ``_probe_state_for``）。
+        "hero.manchong.yuce": (_HookFrame(target=ME, source=0),),
+        # 票 02：曹冲【称象】——受伤者是我（target=ME），其余条件只看牌堆。
+        "hero.caochong.chengxiang": (_HookFrame(target=ME),),
         # yijiang-2014-round3 票 03：曹真移动版【司敌】的两条钩子——
         # ① 使用【闪】（source = 持有者）；② 别人的出牌阶段开始（source = 当前回合角色）。
         "hero.caozhen_mobile.sidi": (
@@ -3301,6 +3329,12 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "把持有者换成别人后仍然成立（任何持有限定技座位的玩家都要响应别人死亡，没有『我』"
         "可自校）；这一格与【行殇】/【法恩】同一类『不关于我』"
     ),
+    "hero.caochong.renxin": (
+        "yijiang-2013-manchong-caochong 票 02【仁心】：「当**其他角色**受到伤害时」与【行殇】/"
+        "【送丧】逐字同形——条件写的是『挨打者 ≠ 我自己』（`MATCH_OWNER_KEY` 对 `target`）与"
+        "『其体力值为 1』，把持有者换成别人后仍然成立（任何有装备牌的玩家都要响应**别人**的"
+        "受伤）；没有『我』可自校"
+    ),
     "hero.zhujun.jujiang": (
         "zhujun 票 01 / 04【拒降】：「当**其他角色**脱离濒死状态时」与【行殇】/【送丧】逐字"
         "同形——条件写的是『濒死者 ≠ 我自己』（`MATCH_OWNER_KEY` 对 `target`）与『体力 > 0"
@@ -3373,6 +3407,8 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.shi_zhaoyun.cuifeng",
         # zhujun 票 01：拒降 / 厚俸的条件都关于**别人**（脱离濒死的那个 / 开始出牌阶段的那
         # 个），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
+        # yijiang-2013-manchong-caochong 票 02：曹冲【仁心】同理（挨打的是别人）。
+        "hero.caochong.renxin",
         "hero.zhujun.jujiang",
         "hero.zhujun.houfeng",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
@@ -4008,6 +4044,14 @@ SKILL_SHAPE: dict[str, str] = {
     # 「锁定技」格（与【驭雳】② 同一条判据：手写强制段、无流水线）。
     "hero.sunru.yingjian": "触发技能",
     "hero.sunru.shixin": "锁定技",
+    # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】= A 族两步流水线、无钩子 ⇒「主动技能」；
+    # 【御策】= `DAMAGE_AFTER_TAKE` 钩子 + 一步展示流水线 ⇒「触发技能」。
+    "hero.manchong.junxing": "主动技能",
+    "hero.manchong.yuce": "触发技能",
+    # 同票 02：曹冲【称象】= 受伤后钩子 + **零步**流水线（手写多选面住 effect）⇒「零步技能」；
+    # 【仁心】= `DAMAGE_TAKE` 钩子 + 一步装备牌流水线 ⇒「触发技能」。
+    "hero.caochong.chengxiang": "零步技能",
+    "hero.caochong.renxin": "触发技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -4048,7 +4092,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 背水批·票 01：陈武董袭【奋命】（A 族 + 一步座位流水线）⇒ 42 → 43。
     # yijiang-2011-chengong-masu 票 01：陈宫【明策】（A 族 + 两步预发动流水线、无钩子）
     # ⇒ 43 → 44；票 02：马谡【散谣】（A 族 + 两步预发动流水线、无钩子）⇒ 44 → 45。
-    "主动技能": 45,
+    # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族 + 两步流水线、无钩子）⇒ 45 → 46。
+    "主动技能": 46,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -4071,7 +4116,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 45 → 46。
     # 背水批·票 01：陈武董袭【毅烈】（出牌阶段开始钩子 + 一步选项流水线）⇒ 46 → 47。
     # xiuli-qiankun-1 票 02：孙茹【影箭】（准备阶段钩子 + 一步座位流水线）⇒ 47 → 48。
-    "触发技能": 48,
+    # yijiang-2013-manchong-caochong 票 01：满宠【御策】（`DAMAGE_AFTER_TAKE` 钩子 + 一步
+    # 展示流水线）⇒ 48 → 49；票 02：曹冲【仁心】（`DAMAGE_TAKE` 钩子 + 一步装备牌流水线）⇒ 49 → 50。
+    "触发技能": 50,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -4106,7 +4153,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 57 → 59；【星魂】带 `deck_arrange` ⇒ 排到「排列技能」格 5 → 6。
     # xiuli-qiankun-1 票 01：凌操【独进】（`PHASE_DRAW` 钩子 + 零步流水线）⇒ 59 → 60。
     # 票 03：留赞【奋音】（`USE_ON_USE` 零步流水线 + 两条簿记钩子）⇒ 60 → 61。
-    "零步技能": 62,
+    # yijiang-2013-manchong-caochong 票 02：曹冲【称象】（受伤后钩子 + 零步流水线，手写多选面
+    # 住 effect）⇒ 62 → 63。
+    "零步技能": 63,
     "排列技能": 6,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -4383,7 +4432,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
     # xiuli-qiankun-1 票 01：凌操【独进】（零步技能）⇒ 284 → 285。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技）⇒ 288 → 289。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 293
+    assert len(SKILL_SHAPE) == len(CATALOG) == 297
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4653,7 +4702,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 166 / 122 → 166 / 123。
     # caochun-jie-wolong 票 01：曹纯【缮甲】（零步流水线）⇒ 内 166 → 167。
     # 票 02：界卧龙诸葛移动版三条都不在步骤语言里（八阵锁定 / 火计·看破转化）⇒ 外 123 → 126。
-    assert len(inside) == 167
+    # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（主动技能）/【御策】（触发技能）都带
+    # 流水线 ⇒ 内 167 → 169（外 126 不变）；票 02：曹冲【称象】（零步）/【仁心】（触发）也在
+    # 步骤语言内 ⇒ 内 169 → 171。
+    assert len(inside) == 171
     assert len(outside) == 126
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)

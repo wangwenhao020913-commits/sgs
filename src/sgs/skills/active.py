@@ -12055,9 +12055,223 @@ _SHANJIA = ActiveSkill(
 """【缮甲】的声明（A 族主动技 + 座位标签 WINDOW + 本阶段无距离的修饰器；不翻预发动）。"""
 
 
+# ---------------------------------------------------------------------------
+# 一将成名-2013·满宠【峻刑】（yijiang-2013-manchong-caochong 票 01；用户 2026-12-05 签 Q1–Q7）
+#
+#     峻刑　出牌阶段限一次，你可以弃置任意张手牌，令一名其他角色选择一项：
+#           1.弃置一张与你弃置的牌类别均不同的手牌；2.翻面，摸等量的牌。
+#
+# 用户签的四条口径（票面 §0.2）：
+# - Q1「与你弃置的牌类别均不同」= 与**每一张**都比（弃了基本 + 锦囊 ⇒ 目标只能弃装备；
+#   弃齐三类 ⇒ 选项 1 不存在）。
+# - Q2 闭集收窄到只剩可执行项时**仍然问**（【刚烈】``_ganglie_options`` 先例）。
+# - Q3「等量」= 实际弃置的张数，发动时定格（后续搬牌挂起不改它）；翻面是 toggle。
+# - Q7 满体力等"无收益"档不特判——峻刑没有这一档，只复用翻面的 toggle 口径。
+#
+# 段机三段，每段一个帧私有游标（重入既不重做也不漏做）：
+#   弃置你的牌（可能内联挂起）→ 问目标二选一 → 弃置目标一张 / 翻面 + 摸 X。
+# 目标手牌的合法牌过滤落在**面**上（只铺大类不在 D 里的牌），候选生成读同一份面。
+# ---------------------------------------------------------------------------
+
+MANCHONG = "manchong"
+"""满宠的武将 id（``heroes.yijiang_2013.json`` 的 ``id``）。"""
+
+JUNXING = hero_skill_id(MANCHONG, "junxing")
+"""满宠【峻刑】的全限定技能 id。"""
+
+JUNXING_DISCARD = "junxing:discard"
+"""【峻刑】选项①（弃置一张类别均不同的手牌）的 id。"""
+
+JUNXING_FLIP = "junxing:flip"
+"""【峻刑】选项②（翻面并摸等量）的 id。"""
+
+_JUNXING_REQUIREMENT = (
+    "出牌阶段限一次，你可以弃置任意张手牌，令一名其他角色选择一项："
+    "1.弃置一张与你弃置的牌类别均不同的手牌；2.翻面，摸等量的牌。"
+)
+"""【峻刑】的牌面逐字（``requirement`` 槽位）。"""
+
+_JUNXING_STEP_REQUIREMENTS: Mapping[str, str] = MappingProxyType(
+    {
+        # 两个选牌步共用这一句：投影对 SELECT_CARDS 恒读 "card"（先例【节钺】）。
+        "card": "弃置手牌（你：任意张；目标：一张且与你弃置的牌类别均不同）",
+        "seat": "令一名其他角色选择一项",
+        "choice": "选择一项：1.弃置一张与你弃置的牌类别均不同的手牌；2.翻面，摸等量的牌",
+    }
+)
+
+_JUNXING_DISCARDED_KEY = "junxing_discarded"
+"""帧私有：你弃置的那批牌已经搬进弃牌堆。"""
+
+_JUNXING_COUNT_KEY = "junxing_count"
+"""帧私有：等量 X（发动时定格）。"""
+
+_JUNXING_CATEGORIES_KEY = "junxing_categories"
+"""帧私有：那批牌的**大类**集合（Q1 的判据输入，定格）。"""
+
+_JUNXING_CHOICE_KEY = "junxing_choice"
+"""帧私有：目标选的那一项。"""
+
+_JUNXING_TARGET_PAID_KEY = "junxing_target_paid"
+"""帧私有：目标那一张手牌已经弃置。"""
+
+_JUNXING_FLIPPED_KEY = "junxing_flipped"
+"""帧私有：目标已经翻面（重入不重复 toggle）。"""
+
+_JUNXING_DRAWN_KEY = "junxing_drawn"
+"""帧私有：等量摸牌已经发起（短摸挂起时重入不重摸）。"""
+
+_ASK_JUNXING_DISCARD = "hero.manchong.junxing.discard"
+"""手写询问位置：目标弃置一张合法手牌的那次 ``ask_selection``。"""
+
+
+def _junxing_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选：本阶段没用过 ∧ 自己手里有牌 ∧ 场上还有别的存活角色。"""
+    if not _can_offer(state, ctx):
+        return current
+    if not state.player(ctx.subject).hand:
+        return current
+    if not _other_alive_seats(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _junxing_seats(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """座位步的池：除发动者外的存活角色（「一名其他角色」不按距离 / 手牌收窄）。"""
+    del frame, chosen
+    return _other_alive_seats(state, owner)
+
+
+def _junxing_categories(state: GameState, card_ids: tuple[int, ...]) -> frozenset[str]:
+    """你弃置的那批牌的**大类**集合（``Category`` 的 value 字符串）。"""
+    return frozenset(
+        card_category(state.pack_id, state.card(card_id).type).value
+        for card_id in card_ids
+    )
+
+
+def _junxing_legal_cards(
+    state: GameState, seat: int, categories: frozenset[str]
+) -> tuple[int, ...]:
+    """目标能弃的手牌：大类**不在**你弃置的那批类别里（Q1 = 逐张比较）。"""
+    return tuple(
+        card_id
+        for card_id in state.player(seat).hand
+        if card_category(state.pack_id, state.card(card_id).type).value
+        not in categories
+    )
+
+
+def _junxing_effect(host: Any, frame: Any, answers: FlowAnswers) -> Control:
+    """提交点：弃你的牌 → 问目标 → 弃置目标一张 / 翻面 + 摸 X。
+
+    三段各一个帧私有游标：弃牌会内联派发「失去牌后」、目标的二选一会挂起、摸牌会短摸，
+    重入既不重搬也不重问（G7）。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    cards = tuple(int(card_id) for card_id in answers.get("card", ()))
+    seats = tuple(int(seat) for seat in answers.get("seat", ()))
+    if not cards or not seats:
+        return None
+    target = seats[0]
+    if _JUNXING_COUNT_KEY not in frame.data:
+        frame.data[_JUNXING_COUNT_KEY] = len(cards)
+        frame.data[_JUNXING_CATEGORIES_KEY] = _junxing_categories(state, cards)
+    count = int(frame.data[_JUNXING_COUNT_KEY])
+    categories = frame.data[_JUNXING_CATEGORIES_KEY]
+    if not frame.data.get(_JUNXING_DISCARDED_KEY):
+        control = _move_to_discard(host, frame, cards, owner=owner, key="junxing:cost")
+        if control == "stay":
+            return "stay"
+        frame.data[_JUNXING_DISCARDED_KEY] = True
+    choice = frame.data.get(_JUNXING_CHOICE_KEY)
+    if choice is None:
+        legal = _junxing_legal_cards(state, target, categories)
+        options = (JUNXING_DISCARD, JUNXING_FLIP) if legal else (JUNXING_FLIP,)
+        answer = host.ask_option(
+            frame,
+            target,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id="junxing:choice",
+            options=options,
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        choice = answer.choice
+        frame.data[_JUNXING_CHOICE_KEY] = choice
+    if choice == JUNXING_DISCARD:
+        if not frame.data.get(_JUNXING_TARGET_PAID_KEY):
+            legal = _junxing_legal_cards(state, target, categories)
+            slots = tuple(
+                Slot(ref=ZoneRef(Zone.HAND, target), card=state.card(card_id))
+                for card_id in legal
+            )
+            picked = host.ask_selection(
+                frame,
+                owner=_ASK_JUNXING_DISCARD,
+                key="junxing:target_discard",
+                actor=target,
+                timing=Timing.PHASE_PLAY_IDLE,
+                spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 1)),
+                face=(slots, legal),
+            )
+            if host.suspended(picked):
+                return "stay"
+            if not picked:
+                return None
+            control = _move_to_discard(
+                host, frame, tuple(picked), owner=target, key="junxing:target"
+            )
+            if control == "stay":
+                return "stay"
+            frame.data[_JUNXING_TARGET_PAID_KEY] = True
+    else:
+        if not frame.data.get(_JUNXING_FLIPPED_KEY):
+            frame.data[_JUNXING_FLIPPED_KEY] = True
+            host.set_flipped(frame, target, not state.player(target).flipped)
+        if not frame.data.get(_JUNXING_DRAWN_KEY):
+            frame.data[_JUNXING_DRAWN_KEY] = True
+            control = host.draw_for_hand(frame, target, count)
+            if control == "stay":
+                return "stay"
+            if control is False:
+                return None
+    return None
+
+
+JUNXING_FLOW = SkillFlow(
+    name="junxing",
+    steps=(
+        PickCards(zones=(Zone.HAND,), lo=1, hi=None, key="card", optional=False),
+        PickSeats(lo=1, hi=1, pool=_junxing_seats, key="seat"),
+    ),
+    effect=_junxing_effect,
+)
+"""【峻刑】的两步清单（弃任意张手牌 → 选目标）；目标的二选一住在 ``effect`` 里。"""
+
+_JUNXING = ActiveSkill(
+    MANCHONG,
+    "junxing",
+    _junxing_offers,
+    flow=JUNXING_FLOW,
+    preactivated=True,
+    requirement=_JUNXING_REQUIREMENT,
+    step_requirements=_JUNXING_STEP_REQUIREMENTS,
+)
+"""【峻刑】的声明（A 族；两步都问自己的牌 / 场上的座位 ⇒ 清单渲得出，翻预发动）。"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）。
     _SHANJIA,
+    # 一将成名-2013·满宠【峻刑】（yijiang-2013-manchong-caochong 票 01）。
+    _JUNXING,
     # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）/ 马谡【散谣】（票 02）。
     _MINGCE,
     _SANYAO,

@@ -9,6 +9,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.caochong.chengxiang": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.caochong.renxin": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.caochun.shanjia": {
       "enabled": true,
       "rarity": "common"
@@ -587,6 +595,14 @@
       "rarity": "common"
     },
     "hero.maliang.zishu": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.manchong.junxing": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.manchong.yuce": {
       "enabled": true,
       "rarity": "common"
     },

@@ -865,7 +865,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shiji-zhi-luotong-chenzhen 票 01：骆统（新真名）⇒ 106 / 71。
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
-    assert len(flat) == 134 and len(catalog) == 91, (
+    assert len(flat) == 136 and len(catalog) == 93, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -3294,6 +3294,43 @@ def test_query_context_reads_the_running_skill_for_a_watch_style_card_pick() -> 
     assert context is not None
     assert context["label"] == "1号位郭嘉对1号位郭嘉使用遗计", context
     assert context["name"] == "遗计"
+
+
+def test_query_context_reads_the_running_skill_for_a_hand_written_card_face() -> None:
+    """手写选牌面（【称象】）：没有 ``revealed`` 授予，也要读 ``running_skill`` 而不是那张【杀】。
+
+    用户 2026-12-05 实机报障：称象的亮牌窗左上角写成了"杀"（造成伤害的那张牌）。判据 =
+    栈顶 DAMAGE 帧的 ``running_skill``（引擎在被动帧上写的那一格）——与观看型选牌同一条
+    归因，只是这里没有 ``revealed``；装备技 / 纯卡牌窗口保持牌名。
+    """
+    slash = cards_of_type(_context_pack(), "slash")[0]
+    engine, state = _context_fixture(
+        [SeatSpec(hero="caochong"), SeatSpec()],
+        frame_kind=FrameKind.DAMAGE,
+        frame_data=lambda s: {
+            "card": s.card(slash),
+            "source": 1,
+            "targets": (0,),
+            "target": 0,
+            "running_skill": "hero.caochong.chengxiang",
+        },
+    )
+    query = SelectCardsQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.DAMAGE_AFTER_TAKE,
+        prompt="请从选择面里选择一张牌。",
+        legal_actions=(),
+        view=project(state, 0),
+        spec=SelectionSpec(zones=(Zone.PROCESSING,), total=(0, 4), max_rank_sum=13),
+        slots=(),
+    )
+
+    context = query_context(engine, query)
+
+    assert context is not None
+    assert context["name"] == "称象", "读技能名，不读造成伤害的那张牌"
+    assert context["label"] == "0号位曹冲对0号位曹冲使用称象", context
 
 
 def test_query_context_falls_back_to_the_damage_source_for_a_dying_window() -> None:
@@ -9085,9 +9122,11 @@ def test_the_web_snapshot_carries_each_seats_hero_name_and_kingdom() -> None:
     """
     from sgs.data import hero_by_id
 
-    # seed 20261002：8 席混合局（含 6 名界将）；判据是"逐座位名称与数据表一致"，
+    # seed 20261003：8 席混合局（含 4 名界将）；判据是"逐座位名称与数据表一致"，
     # 与 47 条金录像无关（快照是网页载荷）。
-    session = Session(seed=20261002, ai="heuristic", timeout_seconds=None, player_count=8)
+    # yijiang-2013-manchong-caochong 票 01：池 +1（满宠）重排发牌 ⇒ 20261002 → 20261003
+    # （纪律：换种子、不放宽判据）。
+    session = Session(seed=20261003, ai="heuristic", timeout_seconds=None, player_count=8)
     assignments = session.hero_assignments
     assert any(hero_id and hero_id.startswith("jie_") for hero_id in assignments), (
         f"默认池是标 / 界混合池，本局必须发到界将：{assignments}"
@@ -13752,7 +13791,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276。
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 284 → 285。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 288 → 289。
-    assert len(expected_skills) == 293, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 297, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

@@ -145,6 +145,10 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # 显示名带「移动版」后缀（与 jie_feng_mobile / jie_yijiang_2014_mobile 同一纪律）。
     # 同样追加在**末位** ⇒ 既有包的并集位置不变。
     "jie_huo_mobile",
+    # yijiang-2013-manchong-caochong 票 01：一将成名-2013 的 **OL 表**（满宠；曹冲按票 02
+    # 追加）。**新包**，同样追加在**末位** ⇒ 既有包的并集位置不变、固定种子配将结果不动
+    # （同 sp1 / bingshi_jie / xiuli 的先例）。
+    "yijiang_2013",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 
