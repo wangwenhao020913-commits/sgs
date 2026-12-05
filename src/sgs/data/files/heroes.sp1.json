@@ -63,6 +63,11 @@
       "enabled": true,
       "skills": [
         {
+          "id": "huanshi",
+          "name": "缓释",
+          "skill_type": "NORMAL"
+        },
+        {
           "id": "hongyuan",
           "name": "弘援",
           "skill_type": "NORMAL"

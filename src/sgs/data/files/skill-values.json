@@ -984,6 +984,10 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.zhugejin.huanshi": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.zhugejin.mingzhe": {
       "enabled": true,
       "rarity": "common"

@@ -22,7 +22,16 @@ import pytest
 
 from sgs.agents import HeuristicPlayer
 from sgs.agents import heuristic as heuristic_scoring
-from sgs.data import Color, Identity, Kingdom, RuleConfig, Suit, color_of_suit, load_content_pack
+from sgs.data import (
+    Color,
+    Identity,
+    Kingdom,
+    RuleConfig,
+    Suit,
+    color_of_suit,
+    hero_skill_id,
+    load_content_pack,
+)
 from sgs.engine import Engine, ai_stream
 from sgs.effects import behavior_for, is_slash
 from sgs.skills import hero_card_zone_key
@@ -58,6 +67,7 @@ from support import (
     lethal_play_session,
     ran_timing,
     run_queries,
+    run_turns,
 )
 
 PACK = load_content_pack(deck_profile="standard_108")
@@ -5363,3 +5373,188 @@ def test_renxin_ai_activates_and_prevents_the_damage():
     )
     assert engine.state.player(1).hp == 1, "整次伤害被防止"
     assert equip in engine.state.discard, "付了一张装备牌"
+
+
+# ---------------------------------------------------------------------------
+# zhugejin-sp-mou 票 05：SP【缓释】的三步流 AI（改判窗口的 SUBJECT 档）
+#
+# 三问的判据：① 持有者「是否发动」/ ③「是否改判」= `_OPTION_VALUES` 的两个 id（不与放弃
+# 打平）；② 被判定者挑牌 = `_score_select_cards` 的缓释分支（判定收益 + 拿谁的牌）。
+# ---------------------------------------------------------------------------
+
+HUANSHI = hero_skill_id("zhugejin", "huanshi")
+INDULGENCE_CARD = cards_of_type(PACK, "indulgence")[0]
+LIGHTNING_CARD = cards_of_type(PACK, "lightning")[0]
+
+
+def _huanshi_card(suit: Suit, *, exclude: tuple[int, ...] = ()) -> int:
+    """该花色的第一张实体牌（避开指定的牌）。"""
+    return next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit == suit and index not in exclude
+    )
+
+
+def _huanshi_pairs(engine) -> list:
+    """记录流里属于【缓释】的 (询问, 应答) 对——三步流各一条。"""
+    pairs = []
+    pending = None
+    for record in engine.records:
+        if record.kind == "query":
+            skill_id = getattr(record.query, "skill_id", None)
+            pending = (
+                record.query
+                if isinstance(skill_id, str) and skill_id.split(":", 1)[0] == HUANSHI
+                else None
+            )
+        elif record.kind == "action" and pending is not None:
+            pairs.append((pending, record.action))
+            pending = None
+    return pairs
+
+
+def test_huanshi_ai_activates_confirms_and_picks_a_heart_under_indulgence():
+    """【缓释】三步流全走 AI：①③ 取选项、② 在【乐不思蜀】下挑**红桃**。"""
+    assert heuristic_scoring._OPTION_VALUES["activate"] > 0.0, "不登记 ⇒ 与放弃打平 ⇒ 随机"
+    assert heuristic_scoring._OPTION_VALUES["confirm"] > 0.0
+
+    judge_card = _huanshi_card(Suit.CLUB)
+    heart = _huanshi_card(Suit.HEART)
+    spade = _huanshi_card(Suit.SPADE, exclude=(heart,))
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugejin", hand=(spade, heart)),
+            SeatSpec(judge=(INDULGENCE_CARD,)),
+        ],
+        deck=(judge_card, *deck_excluding(PACK, judge_card, heart, spade, INDULGENCE_CARD)),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(
+        engine,
+        [HeuristicPlayer(ai_stream(1, 0)), HeuristicPlayer(ai_stream(1, 1))],
+        turns=1,
+    )
+
+    pairs = _huanshi_pairs(engine)
+    assert [query.kind for query, _action in pairs] == [
+        "SELECT_OPTION",
+        "SELECT_CARDS",
+        "SELECT_OPTION",
+    ], "三步流的三问都该出现（AI 不能停在第一问）"
+    assert all(
+        action.kind == "SelectOption" for _query, action in (pairs[0], pairs[2])
+    ), "①②③：持有者两问都该选「提交」而不是「放弃」"
+    assert pairs[0][1].choice == "activate" and pairs[2][1].choice == "confirm"
+    pick_query, pick_action = pairs[1]
+    picked = pick_query.slots[pick_action.picks[0]].card
+    assert picked.suit == Suit.HEART, (
+        f"【乐不思蜀】判红桃才免跳过出牌阶段（Q5）；AI 挑了 {picked.suit}"
+    )
+    assert picked.card_id == heart
+
+
+def test_huanshi_ai_avoids_the_lightning_spade_when_judging_a_lightning():
+    """【闪电】判黑桃 2~9 吃 3 点雷电伤害 ⇒ 被判定者的 AI 必须避开那张黑桃。"""
+    judge_card = _huanshi_card(Suit.CLUB, exclude=(LIGHTNING_CARD,))
+    # 黑桃 2~9 里挑一张**牌价更高**的（顺手牵羊 3.2 > 桃园结义 2.0）：不做判定收益估时，
+    # 通用「拿别人贵的牌」会挑它——本用例因此能红。
+    spade = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit == Suit.SPADE
+        and card.type == "snatch"
+        and card.rank is not None
+        and 2 <= card.rank <= 9
+    )
+    heart = cards_of_type(PACK, "peach_garden")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugejin", hand=(spade, heart)),
+            SeatSpec(judge=(LIGHTNING_CARD,)),
+        ],
+        deck=(
+            judge_card,
+            *deck_excluding(PACK, judge_card, spade, heart, LIGHTNING_CARD),
+        ),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(
+        engine,
+        [HeuristicPlayer(ai_stream(2, 0)), HeuristicPlayer(ai_stream(2, 1))],
+        turns=1,
+    )
+
+    pairs = _huanshi_pairs(engine)
+    assert len(pairs) == 3, "三步流该走完"
+    pick_query, pick_action = pairs[1]
+    values = {
+        slot.card.card_id: heuristic_scoring._card_value(slot.card)
+        for slot in pick_query.slots
+    }
+    assert values[spade] > values[heart], (
+        "这张黑桃的牌价更高 ⇒ 不判判定收益时通用口径会挑它（用例的对照前提）"
+    )
+    picked = pick_query.slots[pick_action.picks[0]].card
+    assert picked.card_id == heart, "黑桃 2~9 是 3 点雷电伤害（规则 §11.4 L1270）"
+
+
+def test_huanshi_ai_takes_a_helpful_card_even_when_a_cheaper_one_exists():
+    """被判定者 = 持有者本人：便宜的装备本来最省，但**红桃免【乐不思蜀】**更值 ⇒ 挑红桃。
+
+    这条专门压住"判定收益 > 牌价"：不做判定收益估（回到通用 `-牌价`）时，AI 会挑那张
+    更便宜的装备牌（1.0 < 2.0），判定仍是黑桃以外的花色？不——乐不思蜀只看红桃。
+    """
+    judge_card = _huanshi_card(Suit.CLUB)
+    heart = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit == Suit.HEART and card.type == "slash"
+    )
+    cheap_equipment = cards_of_type(PACK, "axe")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="zhugejin",
+                hand=(heart, cheap_equipment),
+                judge=(INDULGENCE_CARD,),
+            ),
+            SeatSpec(),
+        ],
+        deck=(
+            judge_card,
+            *deck_excluding(
+                PACK, judge_card, heart, cheap_equipment, INDULGENCE_CARD
+            ),
+        ),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(
+        engine,
+        [HeuristicPlayer(ai_stream(3, 0)), HeuristicPlayer(ai_stream(3, 1))],
+        turns=1,
+    )
+
+    pairs = _huanshi_pairs(engine)
+    assert len(pairs) == 3, "三步流该走完"
+    pick_query, pick_action = pairs[1]
+    values = {
+        slot.card.card_id: heuristic_scoring._card_value(slot.card)
+        for slot in pick_query.slots
+    }
+    assert values[cheap_equipment] < values[heart], (
+        "装备牌更便宜 ⇒ 不判判定收益时（自己的牌按 −牌价）会挑它（用例的对照前提）"
+    )
+    picked = pick_query.slots[pick_action.picks[0]].card
+    assert picked.card_id == heart, (
+        "判定收益（红桃）必须压过牌价：不估判定收益时会挑那张更便宜的装备牌"
+    )

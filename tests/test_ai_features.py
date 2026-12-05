@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "3a4e9ce05122ca1d1948a82932e73b6402cd2fdf366cbbf37bcd8497427c2688"
+FRAME_DIGEST = "1f98e3b2953aee91b336dd3c2931e9ca264244aa65c75778972de68d82709aa2"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -104,6 +104,13 @@ B 族项名 ``b|目标装备价值`` 由 §3.4 的"新 `Score.add` 项名自动�
 分项自洽 / 线性拆分 / 局面项稳定性三条**零违规**（同一批夹具现算：violations = 0、
 linear_breaks = 0、position_instability = 0）；新增的两条 ``SKILL_VALUES`` 只在诸葛瑾在场时
 才有消费者，**不新增 B 族项名**；逐项对得上的那条断言仍然绿。
+
+**zhugejin-sp-mou 票 05 的重录**：SP【缓释】（改判窗口的 SUBJECT 档）落地 ⇒ 诸葛瑾多一条
+改判能力，4 个固定种子的批次里真的走到了一次缓释挑牌（``SELECT_CARDS`` @ seq 762）——
+特征帧因此多一行，并多出**一条新的 B 族项名** ``b|判定收益``（§3.4 的"新 ``Score.add`` 项名
+自动扩键空间"，锚 1.0，不必回补权重表）；``3a4e9ce0…`` → ``1f98e3b2…``。分项自洽 / 线性拆分 /
+局面项稳定性三条**零违规**（violations = 0、linear_breaks = 0、position_instability = 0）；
+逐项对得上的那条断言仍然绿。
 """
 
 

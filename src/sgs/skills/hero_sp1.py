@@ -48,7 +48,14 @@ from sgs.state import CardTag, FrameKind, GameState, MoveReason, Zone, ZoneRef, 
 from sgs.timing import Timing
 
 from .awakening import _AWAKENING_COMMITTED, _awakening_verdict
-from .catalog import MATCH_OWNER_KEY, RECOVERED_AMOUNT_KEY, Hook, SkillDef, instance_key
+from .catalog import (
+    MATCH_OWNER_KEY,
+    RECOVERED_AMOUNT_KEY,
+    Hook,
+    RejudgeChooser,
+    SkillDef,
+    instance_key,
+)
 from .flow import PickOption, PickSeats, SkillFlow
 from .move_after import gains_card, move_event
 
@@ -67,6 +74,7 @@ __all__ = [
     "YINGYUAN_FLOW",
     "HONGYUAN",
     "HONGYUAN_FLOW",
+    "HUANSHI",
     "liangzhu_used_on",
     "maliang_skill_definitions",
     "sp1_skill_definitions",
@@ -697,6 +705,50 @@ SUNSHANGXIANG_SP_SKILL_DEFS: tuple[SkillDef, ...] = (_LIANGZHU_DEF, _FANXIANG_DE
 
 
 # ---------------------------------------------------------------------------
+# SP武将组1·诸葛瑾【缓释】（zhugejin-sp-mou 票 05；框架票 03 落地的「选牌者」维）
+#
+#     当一名角色的判定牌生效前，你可以令其观看你的手牌并选择你的一张牌，
+#     然后你用此牌代替判定牌。
+#
+# 三条口径：
+#
+# - **形状** = 改判窗口的**能力位**（`rejudge_capable`），但选牌者不是持有者
+#   （`rejudge_chooser = SUBJECT`）⇒ 窗口走三步流：问持有者「是否发动」→ **被判定者**在持有者的
+#   手牌里挑一张（不可放弃）→ 再问持有者「是否用这张牌改判」（可放弃）。**不挂钩子**——钩子会被
+#   派发在改判窗口**之前**，违反规则 §11.3 L1264 的「从当前回合角色起、逆时针」（用户 2026-12-05
+#   D1①；框架 `src/sgs/engine/steps.py:_rejudge_subject_offer`）；
+# - **区域** = 只手牌：牌面明写「观看你的手牌」⇒ W4-3「描述指明区域的按描述」，**不含装备区**；
+# - **代替档** = `rejudge_original_to` 缺省 `DISCARD`（规则 §11.3 L1257–1258：原判定牌进弃牌堆、
+#   改判者不获得），与【鬼道】的 `HAND`（替换）相反。
+# ---------------------------------------------------------------------------
+
+HUANSHI = hero_skill_id("zhugejin", "huanshi")
+"""SP诸葛瑾【缓释】的全限定技能 id。"""
+
+_REQUIREMENT_HUANSHI = "令其观看你的手牌并选择你的一张牌，然后你用此牌代替判定牌"
+
+# 三步流的逐步文案（键 = 询问 `skill_id` 冒号后那段；投影 `_step_requirement` 读）。
+_HUANSHI_STEP_REQUIREMENTS = {
+    "activate": "令被判定者观看你的手牌并选择你的一张牌，代替此判定牌。",
+    "card": "观看其手牌，选择其中一张作为新的判定牌。",
+    "confirm": "是否用这张选择的牌代替此判定牌？",
+}
+
+_HUANSHI_DEF = SkillDef(
+    skill_id=HUANSHI,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    rejudge_capable=True,
+    rejudge_zones=(Zone.HAND,),
+    rejudge_chooser=RejudgeChooser.SUBJECT,
+    requirement=_REQUIREMENT_HUANSHI,
+    step_requirements=_HUANSHI_STEP_REQUIREMENTS,
+)
+"""【缓释】：改判窗口的 SUBJECT 档（三步流由引擎的 `_rejudge_window` 消费）。"""
+
+
+# ---------------------------------------------------------------------------
 # SP武将组1·诸葛瑾【弘援】（zhugejin-sp-mou 票 01；用户 2026-12-05 签 Q1 / Q2）
 #
 #     摸牌阶段，你可以少摸一张牌，令至多两名其他角色各摸一张牌。
@@ -800,9 +852,11 @@ _HONGYUAN_DEF = SkillDef(
 )
 """【弘援】：摸牌阶段的阶段体入口（代价闸住 ``Hook.condition``）。"""
 
-ZHUGEXUN_SKILL_DEFS: tuple[SkillDef, ...] = (_HONGYUAN_DEF,)
-"""SP诸葛瑾的技能定义（【明哲】是 D 族声明，住 :mod:`sgs.skills.move_after`；
-【缓释】按用户 2026-12-05 D1① 摘出，等改判窗口框架票，尚未声明）。"""
+ZHUGEXUN_SKILL_DEFS: tuple[SkillDef, ...] = (_HUANSHI_DEF, _HONGYUAN_DEF)
+"""SP诸葛瑾的技能定义（【明哲】是 D 族声明，住 :mod:`sgs.skills.move_after`）。
+
+【缓释】= 改判窗口的 SUBJECT 档（票 05；三步流由票 03 的框架件消费，本模块只声明）。
+"""
 
 
 MALIANG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZISHU_DEF, _YINGYUAN_DEF)

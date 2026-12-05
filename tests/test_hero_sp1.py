@@ -24,10 +24,10 @@
 
 from __future__ import annotations
 
-from sgs.data import CardTagType, load_content_pack, hero_skill_id
+from sgs.data import CardTagType, RuleConfig, Suit, load_content_pack, hero_skill_id
 from sgs.engine import Engine
-from sgs.skills import CATALOG
-from sgs.skills.hero_sp1 import FANXIANG, LIANGZHU, XIAOJI_SP, ZISHU, YINGYUAN
+from sgs.skills import CATALOG, RejudgeChooser
+from sgs.skills.hero_sp1 import FANXIANG, HUANSHI, LIANGZHU, XIAOJI_SP, ZISHU, YINGYUAN
 from sgs.state import (
     ActivateSkill,
     CardTag,
@@ -36,9 +36,12 @@ from sgs.state import (
     MoveReason,
     Pass,
     Phase,
+    SelectCards,
     SelectOption,
     SelectOptions,
+    SubstituteJudgeCard,
     UseCard,
+    WindowCause,
     Zone,
     ZoneRef,
 )
@@ -732,11 +735,11 @@ def _black_card() -> int:
     )
 
 
-def test_zhugejin_lands_in_the_sp1_table_with_two_skills():
-    """数据面：``sp1`` 表里一条诸葛瑾（吴 / 男 / 3 体力 / 真名诸葛瑾），两条已实现技能。
+def test_zhugejin_lands_in_the_sp1_table_with_three_skills():
+    """数据面：``sp1`` 表里一条诸葛瑾（吴 / 男 / 3 体力 / 真名诸葛瑾），三条已实现技能。
 
-    【缓释】按用户 2026-12-05 D1① **摘出**（改判窗口框架票 `03-huanshi-rejudge-window.md`），
-    故数据行与 CATALOG 里都只有两条——它落地时补一行。
+    【缓释】按用户 2026-12-05 D1① 先**摘出**、等框架票 `03-huanshi-rejudge-window.md`；
+    框架落地后由票 05 接回（`Status: resolved` / 提交 `2841262`），故现在是三条。
     """
     from sgs.data import load_heroes
 
@@ -748,7 +751,7 @@ def test_zhugejin_lands_in_the_sp1_table_with_two_skills():
     assert hero.name == "诸葛瑾" and hero.true_name == "诸葛瑾"
     assert hero.version == "sp1"
     assert hero.enabled is True
-    assert [skill.id for skill in hero.skills] == ["hongyuan", "mingzhe"]
+    assert [skill.id for skill in hero.skills] == ["huanshi", "hongyuan", "mingzhe"]
     assert all(hero_skill_id(ZHUGEXIN, skill.id) in CATALOG for skill in hero.skills)
 
 
@@ -1064,8 +1067,6 @@ def test_mingzhe_triggers_when_a_dismantlement_discards_a_red_card():
         if card.type == "dodge" and color_of_suit(card.suit).value == "red"
     )
     dismantle = _cards("dismantlement")[0]
-    from sgs.data import RuleConfig
-
     state = build_state(
         pack=PACK,
         seats=[SeatSpec(hero=ZHUGEXIN, hand=(red,)), SeatSpec(hand=(dismantle,)), SeatSpec()],
@@ -1085,3 +1086,421 @@ def test_mingzhe_triggers_when_a_dismantlement_discards_a_red_card():
     assert red in engine.state.discard, "那张红【闪】已经进弃牌堆"
     assert zhu.queries, "【明哲】被问过（不能静默漏掉）"
     assert len(engine.state.player(0).hand) == 1, "【明哲】摸了一张"
+
+
+# ---------------------------------------------------------------------------
+# SP武将组1·诸葛瑾【缓释】（zhugejin-sp-mou 票 05；框架票 03 的落点）
+#
+# 形状 = 改判窗口的「能力位」+ 选牌者 = 被判定者（`rejudge_chooser=SUBJECT`）
+# ⇒ 三步流：问持有者「是否发动」→ **被判定者**从持有者的**手牌**里挑一张（不可放弃）→
+# 再问持有者「是否用这张选择的牌改判」。本段只走**真实**引擎 + 记录流（不 mock 窗口）。
+# ---------------------------------------------------------------------------
+
+HUANSHI = hero_skill_id(ZHUGEXIN, "huanshi")
+LIANYING = hero_skill_id("luxun", "lianying")
+INDULGENCE_CARD = cards_of_type(PACK, "indulgence")[0]
+
+
+def _suited(suit: Suit, *, exclude: tuple[int, ...] = ()) -> int:
+    """牌堆里第一张指定花色的牌（避开 ``exclude`` 与【乐不思蜀】本身）。"""
+    return next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit == suit and index not in exclude and index != INDULGENCE_CARD
+    )
+
+
+def _judgment_deck(judge_card: int, *used: int) -> tuple[int, ...]:
+    """``judge_card`` 放第 1 张（判定阶段翻出的判定牌），其余接在后面。"""
+    return (judge_card, *_deck_excluding(judge_card, *used))
+
+
+def _huanshi_queries(engine) -> list:
+    """记录流里属于【缓释】的询问（三步流的 ``SELECT_OPTION`` 带 ``:activate`` / ``:confirm``）。"""
+    out = []
+    for record in engine.records:
+        if record.kind != "query":
+            continue
+        query = record.query
+        skill_id = getattr(query, "skill_id", None)
+        if isinstance(skill_id, str) and skill_id.split(":", 1)[0] == HUANSHI:
+            out.append(query)
+    return out
+
+
+def _timings(engine) -> set:
+    return {record.timing for record in engine.records if record.kind == "timing"}
+
+
+class _HuanshiPlayer:
+    """【缓释】的脚本玩家：持有者答两问、被判定者挑一张；其余询问走最小合法应答。
+
+    ``pick`` = 被判定者要挑的 ``card_id``（``None`` ⇒ 面内第一张）。
+    """
+
+    def __init__(
+        self, *, pick: int | None = None, activate: bool = True, confirm: bool = True
+    ) -> None:
+        self.pick = pick
+        self.activate = activate
+        self.confirm = confirm
+        self.queries: list = []
+
+    def respond(self, query):
+        if query.kind == "SELECT_OPTION" and str(query.skill_id).startswith(f"{HUANSHI}:"):
+            self.queries.append(query)
+            step = str(query.skill_id).rsplit(":", 1)[-1]
+            take = self.confirm if step == "confirm" else self.activate
+            option = next(
+                (action for action in query.legal_actions if isinstance(action, SelectOption)),
+                None,
+            )
+            if take and option is not None:
+                return option
+            return next(action for action in query.legal_actions if isinstance(action, Pass))
+        if query.kind == "SELECT_CARDS" and query.skill_id == HUANSHI:
+            self.queries.append(query)
+            index = 0
+            if self.pick is not None:
+                index = next(
+                    position
+                    for position, slot in enumerate(query.slots)
+                    if slot.card is not None and slot.card.card_id == self.pick
+                )
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectCards) and action.picks == (index,)
+            )
+        if query.kind == "PLAY_PHASE":
+            return next(action for action in query.legal_actions if isinstance(action, EndPhase))
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+class _SubstitutePlayer:
+    """普通档改判能力者（司马懿【鬼才】）：对改判窗口那一问用指定手牌代替，其余最小应答。"""
+
+    def __init__(self, card: int) -> None:
+        self.card = card
+        self.queries: list = []
+
+    def respond(self, query):
+        if query.kind == "RESPOND" and getattr(query, "cause", None) is WindowCause.REJUDGE:
+            self.queries.append(query)
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SubstituteJudgeCard)
+                and action.card.card_id == self.card
+            )
+        if query.kind == "PLAY_PHASE":
+            return next(action for action in query.legal_actions if isinstance(action, EndPhase))
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def test_huanshi_declares_the_subject_chooser_and_hand_zone():
+    """声明面：能力位 + 选牌者 = 被判定者 + 只手牌 + 代替档 + 三处文案逐字。"""
+    definition = CATALOG[HUANSHI]
+    assert definition.locked is False, "牌面写「你可以」⇒ 非锁定"
+    assert definition.carrier.value == "HERO"
+    assert definition.skill_type.value == "NORMAL"
+    assert definition.rejudge_capable is True
+    assert definition.rejudge_zones == (Zone.HAND,), "牌面明写「观看你的手牌」⇒ 不含装备区"
+    assert definition.rejudge_card_color is None, "不限颜色"
+    assert definition.rejudge_chooser is RejudgeChooser.SUBJECT, "选牌者 = 被判定者"
+    assert definition.rejudge_sources == (), "本票不声明扩展来源（那是谋版的事）"
+    assert definition.rejudge_original_to.value == "DISCARD", "「代替」档：原判定牌进弃牌堆"
+    assert definition.hooks == () and definition.modifiers == () and definition.seams == ()
+    assert definition.preactivated is False, "改判窗口不是预发动面"
+    assert definition.requirement == (
+        "令其观看你的手牌并选择你的一张牌，然后你用此牌代替判定牌"
+    )
+    assert definition.step_requirements == {
+        "activate": "令被判定者观看你的手牌并选择你的一张牌，代替此判定牌。",
+        "card": "观看其手牌，选择其中一张作为新的判定牌。",
+        "confirm": "是否用这张选择的牌代替此判定牌？",
+    }
+
+
+def test_huanshi_asks_holder_then_subject_then_holder_and_substitutes():
+    """正例（三步流）：问持有者 → 被判定者挑 → 再问持有者；选中的牌成为判定牌。"""
+    judge_card = _suited(Suit.SPADE)  # 黑 ⇒ 乐不思蜀会跳过出牌阶段
+    heart = _suited(Suit.HEART)
+    club = _suited(Suit.CLUB)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHUGEXIN, hand=(heart, club)),
+            SeatSpec(judge=(INDULGENCE_CARD,)),
+        ],
+        deck=_judgment_deck(judge_card, heart, club, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    holder = _HuanshiPlayer()
+    subject = _HuanshiPlayer(pick=heart)
+    run_turns(engine, [holder, subject], turns=1)
+
+    window = _huanshi_queries(engine)
+    assert [query.kind for query in window] == [
+        "SELECT_OPTION",
+        "SELECT_CARDS",
+        "SELECT_OPTION",
+    ], "三步流：问持有者「是否发动」→ 被判定者挑牌 → 再问持有者「是否改判」"
+    assert [query.actor for query in window] == [0, 1, 0], (
+        "挑牌的是被判定者；问发动 / 确认的是能力持有者"
+    )
+    assert str(window[0].skill_id) == f"{HUANSHI}:activate"
+    assert str(window[2].skill_id) == f"{HUANSHI}:confirm"
+    assert window[0].revealed == (), "第 ① 问不带牌面"
+    assert [card.card_id for card in window[2].revealed] == [heart], (
+        "第 ③ 问把**被挑中的那张**一并下发：持有者据此在牌桌上高亮它（验收窗口③ 报障）"
+    )
+    pick = window[1]
+    assert pick.skill_id == HUANSHI, "挑牌面归属那条改判技能"
+    assert pick.actor == 1, "面发给被判定者（不是持有者）"
+    assert {slot.card.card_id for slot in pick.slots} == {heart, club}, (
+        "面铺的是**持有者**的手牌（不是被判定者自己的）"
+    )
+    assert {card.card_id for card in pick.revealed} == {heart, club}, (
+        "观看授予随这一问走：牌面只发给挑牌者"
+    )
+    assert tuple(pick.spec.total) == (1, 1) and pick.spec.optional is False
+    assert not any(isinstance(action, Pass) for action in pick.legal_actions), (
+        "「选择」不可放弃（用户 2026-12-05 Q5）"
+    )
+    assert heart not in engine.state.player(0).hand, "选中的牌离开持有者的手牌"
+    assert judge_card in engine.state.discard, "被代替的原判定牌进弃牌堆（代替档）"
+    assert heart in engine.state.discard, "结算结束后新判定牌进弃牌堆"
+    assert Timing.PHASE_PLAY_START in _timings(engine), (
+        "新判定牌是红桃 ⇒ 乐不思蜀不跳过出牌阶段（改判真的生效）"
+    )
+
+
+def test_huanshi_offers_only_the_owners_hand_not_the_equipment_zone():
+    """[C2] 牌面写「手牌」⇒ 装备区不进候选面。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    weapon = cards_of_type(PACK, "serpent_spear")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHUGEXIN, hand=(heart,), equip=(weapon,)),
+            SeatSpec(judge=(INDULGENCE_CARD,)),
+        ],
+        deck=_judgment_deck(judge_card, heart, weapon, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(engine, [_HuanshiPlayer(), _HuanshiPlayer(pick=heart)], turns=1)
+
+    pick = next(query for query in _huanshi_queries(engine) if query.kind == "SELECT_CARDS")
+    assert [slot.ref.zone for slot in pick.slots] == [Zone.HAND]
+    assert {slot.card.card_id for slot in pick.slots} == {heart}
+    assert weapon not in {slot.card.card_id for slot in pick.slots}, "装备区的牌不上这一面"
+
+
+def test_huanshi_is_not_offered_without_a_hand_card():
+    """[G1] 手里没有手牌 ⇒ 候选为空 ⇒ 连第 ① 问都不发。"""
+    judge_card = _suited(Suit.SPADE)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHUGEXIN, hand=()),
+            SeatSpec(judge=(INDULGENCE_CARD,)),
+        ],
+        deck=_judgment_deck(judge_card, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(engine, [_HuanshiPlayer(), _HuanshiPlayer()], turns=1)
+
+    assert _huanshi_queries(engine) == [], "没有候选就没有询问（总纪律 1）"
+    assert judge_card in engine.state.discard, "判定照常按原判定牌结算"
+
+
+def test_huanshi_a_single_hand_card_is_offered_as_the_only_slot():
+    """只剩 1 张手牌 ⇒ 单候选面（前端落直提态；引擎侧只钉形状）。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN, hand=(heart,)), SeatSpec(judge=(INDULGENCE_CARD,))],
+        deck=_judgment_deck(judge_card, heart, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(engine, [_HuanshiPlayer(), _HuanshiPlayer(pick=heart)], turns=1)
+
+    pick = next(query for query in _huanshi_queries(engine) if query.kind == "SELECT_CARDS")
+    assert len(pick.slots) == 1 and pick.slots[0].card.card_id == heart
+    assert len([a for a in pick.legal_actions if isinstance(a, SelectCards)]) == 1
+
+
+def test_huanshi_can_decline_at_the_activation_step():
+    """第 ① 问放弃 ⇒ 被判定者不被问、手牌不动、判定按原牌结算。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN, hand=(heart,)), SeatSpec(judge=(INDULGENCE_CARD,))],
+        deck=_judgment_deck(judge_card, heart, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    holder = _HuanshiPlayer(activate=False)
+    subject = _HuanshiPlayer(pick=heart)
+    run_turns(engine, [holder, subject], turns=1)
+
+    assert [query.kind for query in _huanshi_queries(engine)] == ["SELECT_OPTION"]
+    assert subject.queries == [], "持有者放弃 ⇒ 被判定者不被问"
+    assert heart in engine.state.player(0).hand, "零副作用：手牌不动"
+    assert Timing.PHASE_PLAY_START not in _timings(engine), "判定仍是黑牌 ⇒ 乐不思蜀照常跳过"
+
+
+def test_huanshi_can_decline_after_the_subject_picked_the_card():
+    """第 ③ 问放弃 ⇒ 判定不变、选中的牌留在持有者手里（用户 Q5 的新增问）。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN, hand=(heart,)), SeatSpec(judge=(INDULGENCE_CARD,))],
+        deck=_judgment_deck(judge_card, heart, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_turns(engine, [_HuanshiPlayer(confirm=False), _HuanshiPlayer(pick=heart)], turns=1)
+
+    assert [query.kind for query in _huanshi_queries(engine)] == [
+        "SELECT_OPTION",
+        "SELECT_CARDS",
+        "SELECT_OPTION",
+    ], "三步都走到，第 ③ 问被放弃"
+    assert heart in engine.state.player(0).hand, "放弃 ⇒ 选中的牌留在持有者手里"
+    assert judge_card in engine.state.discard, "判定牌仍是原来那张"
+    assert Timing.PHASE_PLAY_START not in _timings(engine), "乐不思蜀照常跳过出牌阶段"
+
+
+def test_huanshi_keeps_one_chance_per_holder_in_one_judgment():
+    """规则 §11.3 L1262：放弃后不能再响应——司马懿改判后不再问诸葛瑾。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    replacement = _suited(Suit.CLUB, exclude=(heart,))
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="simayi", hand=(replacement,)),
+            SeatSpec(judge=(INDULGENCE_CARD,)),
+            SeatSpec(hero=ZHUGEXIN, hand=(heart,)),
+        ],
+        deck=_judgment_deck(judge_card, heart, replacement, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    holder = _HuanshiPlayer(activate=False)
+    simayi = _SubstitutePlayer(replacement)
+    run_turns(engine, [simayi, _HuanshiPlayer(), holder], turns=1)
+
+    assert len(holder.queries) == 1, "同一判定里诸葛瑾只有一次机会"
+    assert simayi.queries, "司马懿用【鬼才】改了判（窗口确实重开过）"
+    assert replacement not in engine.state.player(0).hand, "改判用的那张离开司马懿手牌"
+    assert heart in engine.state.player(2).hand, "诸葛瑾的手牌没被动过"
+
+
+def test_huanshi_orders_the_window_from_the_current_turn_seat():
+    """规则 §11.3 L1264：从当前回合角色起逆时针——座位 2 的司马懿先于座位 0 的诸葛瑾。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    replacement = _suited(Suit.CLUB, exclude=(heart,))
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHUGEXIN, hand=(heart,)),
+            SeatSpec(judge=(INDULGENCE_CARD,)),
+            SeatSpec(hero="simayi", hand=(replacement,)),
+        ],
+        deck=_judgment_deck(judge_card, heart, replacement, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    simayi = _SubstitutePlayer(replacement)
+    holder = _HuanshiPlayer(activate=False)
+    run_turns(engine, [holder, _HuanshiPlayer(), simayi], turns=1)
+
+    seen = [
+        (record.query.kind, record.query.actor)
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.timing is Timing.JUDGE_CARD_BEFORE_EFFECT
+    ]
+    assert seen[:2] == [("RESPOND", 2), ("SELECT_OPTION", 0)], (
+        "从回合角色（座位 1）起逆时针：先座位 2（司马懿），再座位 0（诸葛瑾）"
+    )
+
+
+def test_huanshi_self_judgment_picks_from_own_hand():
+    """被判定者就是诸葛瑾：三步流的三问都问同一个人，面是自己的手牌。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    club = _suited(Suit.CLUB)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHUGEXIN, hand=(heart, club), judge=(INDULGENCE_CARD,)),
+            SeatSpec(),
+        ],
+        deck=_judgment_deck(judge_card, heart, club, INDULGENCE_CARD),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    zhu = _HuanshiPlayer(pick=heart)
+    run_turns(engine, [zhu, _HuanshiPlayer()], turns=1)
+
+    window = _huanshi_queries(engine)
+    assert [query.actor for query in window] == [0, 0, 0]
+    pick = window[1]
+    assert [slot.ref.seat for slot in pick.slots] == [0, 0], "面是持有者自己的手牌"
+    assert pick.spec.zones == (Zone.HAND,)
+    assert heart not in engine.state.player(0).hand
+    assert Timing.PHASE_PLAY_START in _timings(engine), "红桃 ⇒ 乐不思蜀不跳过出牌阶段"
+
+
+def test_huanshi_resumes_the_rejudge_without_moving_twice():
+    """[G7] 代替的搬牌内联触发【连营】并挂起 ⇒ 续跑不重搬、原判定牌照旧进弃牌堆。"""
+    judge_card = _suited(Suit.SPADE)
+    heart = _suited(Suit.HEART)
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN, hand=(heart,)), SeatSpec(judge=(INDULGENCE_CARD,))],
+        deck=_judgment_deck(judge_card, heart, INDULGENCE_CARD),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.grant_skill(0, LIANYING)
+    run_turns(engine, [_HuanshiPlayer(), _HuanshiPlayer(pick=heart)], turns=1)
+
+    assert any(
+        query.kind == "SKILL_ACTIVATION" and query.skill_id == LIANYING
+        for query in (
+            record.query for record in engine.records if record.kind == "query"
+        )
+    ), "替代的手牌离手 ⇒ 【连营】真的提了问（挂起路径被走到）"
+    assert judge_card in engine.state.discard, "原判定牌必须进弃牌堆"
+    assert judge_card not in engine.state.processing, "原判定牌不得滞留处理区"
+    assert heart in engine.state.discard, "新判定牌结算后进弃牌堆"
+    assert Timing.PHASE_PLAY_START in _timings(engine), "红桃 ⇒ 不跳过出牌阶段"

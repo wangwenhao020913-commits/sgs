@@ -424,9 +424,10 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # ⇒ 288 → 289（武将技 250 → 251）；装备 22 不变。
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾【弘援】/【明哲】（缓释按 D1① 摘出、不入表）
     # ⇒ 297 → 299（武将技 259 → 261）；装备 22 不变。
-    assert len(CATALOG) == 299
+    # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 299 → 300（武将技 261 → 262）；装备 22 不变。
+    assert len(CATALOG) == 300
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 261
+    assert len(heroes) == 262
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -496,7 +497,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 03：留赞【奋音】⇒ 249 → 250。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 259 → 261（缓释摘出、不入表）。
-    assert len(expected) == 261
+    # zhugejin-sp-mou 票 05：诸葛瑾【缓释】（能力位）⇒ 261 → 262。
+    assert len(expected) == 262
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -3846,6 +3848,8 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.yuanshao_mobile.luanji": "转化技",
     "hero.yuanshao_mobile.xueyi": "锁定技",
     "hero.jie_simayi.guicai": "能力位",
+    # zhugejin-sp-mou 票 05：诸葛瑾【缓释】= 改判窗口的 SUBJECT 档（无钩子 / 无流水线）
+    "hero.zhugejin.huanshi": "能力位",
     # 本票：移动版界【曹仁】据守 = 阶段体零步（摸三张）+ 翻面，非锁定 ⇒ 零步技能格
     "hero.jie_caoren_mobile.jushou": "零步技能",
     # 票 03：风包黄忠【烈弓】= 零步流水线（只问「是否发动」）+ 逐目标帧标签
@@ -4272,7 +4276,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 68 → 69。
     "锁定技": 70,
     "转化技": 22,
-    "能力位": 4,
+    # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
+    "能力位": 5,
     "候选生成器": 1,
     "候选提供者": 3,
     # shiji-zhi 票 01：神郭嘉【天翊】（觉醒技 + 零步流水线）⇒ 3 → 4。
@@ -4495,7 +4500,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # xiuli-qiankun-1 票 01：凌操【独进】（零步技能）⇒ 284 → 285。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技）⇒ 288 → 289。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（触发）/【明哲】（零步）⇒ 297 → 299。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 299
+    # zhugejin-sp-mou 票 05：诸葛瑾【缓释】（能力位）⇒ 299 → 300。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 300
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4769,9 +4775,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 流水线 ⇒ 内 167 → 169（外 126 不变）；票 02：曹冲【称象】（零步）/【仁心】（触发）也在
     # 步骤语言内 ⇒ 内 169 → 171。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（一步选座）/【明哲】（零步）都在步骤语言内
-    # ⇒ 内 171 → 173（外 126 不变）。
+    # ⇒ 内 171 → 173（外 126 不变）；票 05：诸葛瑾【缓释】（能力位、无流水线）⇒ 外 126 → 127。
     assert len(inside) == 173
-    assert len(outside) == 126
+    assert len(outside) == 127
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

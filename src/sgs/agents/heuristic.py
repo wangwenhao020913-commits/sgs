@@ -2503,6 +2503,104 @@ def _pindian_direction(query: Query) -> str | None:
     return None
 
 
+_HUANSHI_PICK_SKILLS: frozenset[str] = frozenset({"hero.zhugejin.huanshi"})
+"""在**改判窗口里替持有者挑新判定牌**的技能 id（zhugejin-sp-mou 票 05 = SP【缓释】）。
+
+这一步挑的牌会**成为新的判定牌**，所以"哪张牌好"由**被判定者自己的判定是什么**决定，
+不是牌价。键用**全限定 id**（照 :data:`_PINDIAN_SKILLS` 的先例）：谋诸葛瑾的【缓释】短 id
+相同，但选牌者是持有者本人、语义相反（那一版由 `02-mou-zhugejin.md` 负责）。
+"""
+
+_DELAYED_TRICKS: frozenset[str] = frozenset(
+    {"indulgence", "supply_shortage", "lightning"}
+)
+"""会被**判定**结算的延时锦囊牌名 id（判定阶段里 `processing` 的那张是本次判定的起因牌）。"""
+
+_JUDGE_FAVOR_INDULGENCE = 3.0
+"""【乐不思蜀】判红桃就免跳过出牌阶段（规则 §11.4 L1268）——一张红桃的取向价。"""
+
+_JUDGE_FAVOR_SUPPLY_SHORTAGE = 2.0
+"""【兵粮寸断】判梅花就免跳过摸牌阶段（L1269）——比出牌阶段略低（少摸两张 ≈ 2 点）。"""
+
+_JUDGE_FAVOR_LIGHTNING = 4.0
+"""【闪电】判黑桃 2~9 吃 3 点雷电伤害（L1270）——**负项**，幅度要压过任何牌价差。"""
+
+_JUDGE_FAVOR_EIGHT_DIAGRAMS = 1.5
+"""【八卦阵】判红视为【闪】——一条闪的价（只在**非判定阶段**用，见 :func:`_judge_favor`）。"""
+
+_EIGHT_DIAGRAMS = "eight_diagrams"
+
+
+def _delayed_trick_in_processing(view: PlayerView) -> str | None:
+    """判定阶段里**本次判定的起因牌**（延时锦囊的牌名 id）；其余情形 ⇒ ``None``。
+
+    ``_phase_judge`` 先把起因牌从判定区搬进处理区、再压 RESOLVE 帧，判定牌随后才搬进来
+    （规则 §11.5 L1275–1277：判定区后进先出）⇒ ``processing`` 里**最早的**那张延时锦囊
+    就是起因牌（刚翻出的判定牌排在它后面）。处理区是公开面，不越过本模块的可见性硬约束。
+
+    ``Phase`` 不在本模块的可见面 import 白名单里（``tests/test_source_discipline.py``）⇒
+    按 str 枚举的**字符串值**比对，不新增 import。
+    """
+    if view.phase != "judge":
+        return None
+    for card in view.processing:
+        if card.type in _DELAYED_TRICKS:
+            return card.type
+    return None
+
+
+def _judge_favor(query: SelectCardsQuery, card: CardRef) -> float:
+    """这张牌当**新判定牌**时对被判定者（= 本 AI）的取向分（zhugejin-sp-mou 票 05 §7.1）。
+
+    只读被判定者自己的公开面：
+
+    - **判定阶段** ⇒ `processing` 里那张起因延时锦囊（精确：它就是这次在判的牌）；
+    - **其余时机** ⇒ 判定区里的延时锦囊取**并集** + 装备区的【八卦阵】（推断不出哪张在判，
+      多张来源求和）。**已知限制**：非判定阶段的技能判定（【铁骑】/【烈弓】一类）推断不出来源，
+      佩戴【八卦阵】时会按"判红有利"估——要精确得让引擎把判定来源下发给询问（另开框架票）；
+    - 读不到来源 ⇒ 0 = "没有对自己有利的牌"（与 Q5 的「随便选 1 张」同价）。
+
+    花色 / 点数直接读 :class:`~sgs.state.CardRef` 的牌面事实（与 ``_card_value`` 同源）。
+    """
+    view = query.view
+    me = view.seat
+    sources: list[str] = []
+    trick = _delayed_trick_in_processing(view)
+    if trick is not None:
+        sources.append(trick)
+    else:
+        sources.extend(card.type for card in view.players[me].judge)
+        if any(equip.type == _EIGHT_DIAGRAMS for equip in view.players[me].equip):
+            sources.append(_EIGHT_DIAGRAMS)
+    # 花色 / 颜色按 str 枚举的**字符串值**比对（``Suit`` / ``Color`` 不在本模块的可见面
+    # import 白名单里，见 ``tests/test_source_discipline.py``）：与牌名 id 的字面量同一姿态。
+    total = 0.0
+    for source in sources:
+        if source == "indulgence" and card.suit == "heart":
+            total += _JUDGE_FAVOR_INDULGENCE
+        elif source == "supply_shortage" and card.suit == "club":
+            total += _JUDGE_FAVOR_SUPPLY_SHORTAGE
+        elif source == "lightning" and card.suit == "spade":
+            if card.rank is not None and 2 <= card.rank <= 9:
+                total -= _JUDGE_FAVOR_LIGHTNING
+        elif source == _EIGHT_DIAGRAMS and card.color == "red":
+            total += _JUDGE_FAVOR_EIGHT_DIAGRAMS
+    return total
+
+
+def _judge_pick_price(
+    query: SelectCardsQuery, seat: int, card: CardRef | None
+) -> float:
+    """拿**谁**的牌：敌人手里挑贵的（拿走一张、判完进弃牌堆），盟友 / 自己挑便宜的。
+
+    ``(P敌 − P友) × 牌价``——关系权重与 :func:`_step_card_score` 的旧口径不同：那里的
+    "别人的牌"一律按 +牌价砍，对**盟友**的手牌就是反的。算不出敌我（两个概率都是 0）
+    ⇒ 0（与 Q5 的「随便选 1 张」同价，由候选序决定）。
+    """
+    enemy, ally = _identity_relation(query.view, int(seat))
+    return (enemy - ally) * _card_value(card, view=query.view)
+
+
 def _score_select_cards(query: Query, action: Action) -> float:
     """``SELECT_CARDS``：选**别人的**牌取高价值、选**自己的**牌（成本）取低价值。
 
@@ -2534,6 +2632,11 @@ def _score_select_cards(query: Query, action: Action) -> float:
     最差情形定了（决策沿革与读数见 `docs/agents/ai-versions.md` 的 `ai-v8` 行）。
     与【反馈】"拿起源一张牌"（``slot.ref.seat != 我`` ⇒ ``+牌价``，真的进自己手牌）方向相反：
     两条靠**牌在谁的区**分开，``tests/test_heuristic_ai.py`` 的两条用例钉住这个分岔。
+
+    **缓释的挑牌步**（zhugejin-sp-mou 票 05，:data:`_HUANSHI_PICK_SKILLS`）是第三类语义：
+    这一步挑的牌**成为新判定牌**，所以按 :func:`_judge_favor` 的**判定收益**给分（乐不思蜀要
+    红桃 / 兵粮要梅花 / 闪电要躲黑桃 2~9 / 八卦阵要红），"拿谁的牌"另按持有者的敌我关系乘
+    牌价（:func:`_judge_pick_price`）。这条**不**读 `short`（它只在出牌阶段的技能步里算）。
     """
     assert isinstance(query, SelectCardsQuery)
     if not isinstance(action, SelectCards):
@@ -2544,6 +2647,7 @@ def _score_select_cards(query: Query, action: Action) -> float:
     pindian = _pindian_direction(query)
     fire_attack_discard = not committed and _is_fire_attack_discard(query)
     denial_pick = not committed and _is_denial_pick(query)
+    judge_pick = not committed and query.skill_id in _HUANSHI_PICK_SKILLS
     total = Score()
     if not action.picks:
         total.add("什么都不选", 0.0)
@@ -2551,6 +2655,15 @@ def _score_select_cards(query: Query, action: Action) -> float:
         if not 0 <= index < len(query.slots):
             return _item_score("非法选牌", _ILLEGAL_PENALTY)
         slot = query.slots[index]
+        if judge_pick:
+            # 缓释的挑牌步（zhugejin-sp-mou 票 05 §7.1）：新判定牌的**判定收益** + 拿谁的牌。
+            if slot.card is not None:
+                total.add("判定收益", _judge_favor(query, slot.card))
+            total.add(
+                _PRICE_ITEM,
+                _judge_pick_price(query, slot.ref.seat, slot.card),
+            )
+            continue
         if pindian == "win":
             # 拼点：按**点数**给分（A=1 … K=13），赢的那一侧收益远大于省一张贵牌。
             total.add("拼点点数", float(slot.card.rank or 0))
@@ -2812,6 +2925,14 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "junxing:flip": -2.0,
         "yuce:discard": -1.0,
         "yuce:recover": -2.0,
+        # zhugejin-sp-mou 票 05：改判窗口 SUBJECT 档（SP【缓释】）的三步流第 ① / ③ 问。
+        # 两个 id 是引擎常量（`steps.REJUDGE_ACTIVATE_OPTION` / `REJUDGE_CONFIRM_OPTION`），
+        # 询问形态 = 单选项 + `Pass`。**必须登记**：同分候选由 `HeuristicPlayer` 随机取一
+        # （`winners[rng]`），不登记 ⇒ 0 分与放弃打平 ⇒ AI 随机发动 / 随机放弃。值只要求
+        # 压过 0（"参与即正"，与【鬼才】的 `_RESPOND_VALUE` 同方向），不是"改判收益"的估值——
+        # 收益在选牌步（`_HUANSHI_PICK_SKILLS` 分支）。
+        "activate": 0.5,
+        "confirm": 0.5,
     }
 )
 
@@ -4490,7 +4611,9 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     True,
                     "处理区顶牌 = 本次结算的牌：【无懈可击】按它对目标的利 / 害决定宣不宣"
                     "（D1），顶牌是无懈即嵌套层；【火攻】也靠它给'弃一张换 1 点伤害'的价；"
-                    "记牌也数它（_visible_card_faces 的可见牌面，C1）",
+                    "【缓释】的挑牌步按**判定阶段处理区里那张延时锦囊**认出这次在判什么"
+                    "（`_delayed_trick_in_processing`）；记牌也数它（_visible_card_faces 的"
+                    "可见牌面，C1）",
                 ),
                 "processing_concealed": (
                     False,
@@ -4550,8 +4673,16 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "内奸局面读数的分母 D = 存活人数 − 1（票 32）与内奸护主硬 veto 的阈值"
                     "『还有别人活着』（存活人数 > 2，`ai-view` 票 11）",
                 ),
-                "equip": (True, "装备区牌面：防具 / 武器 / 白银狮子的实际伤害；也进 ``_visible_cards``"),
-                "judge": (True, "判定区是公开信息，进 ``_visible_cards``（选牌步的可见面）"),
+                "equip": (
+                    True,
+                    "装备区牌面：防具 / 武器 / 白银狮子的实际伤害；也进 ``_visible_cards``；"
+                    "【缓释】的挑牌步还按它认【八卦阵】（非判定阶段的判定只能这样推断）",
+                ),
+                "judge": (
+                    True,
+                    "判定区是公开信息，进 ``_visible_cards``（选牌步的可见面）；【缓释】的"
+                    "挑牌步在非判定阶段按它推断这次在判哪张延时锦囊",
+                ),
                 "sealed_zones": (
                     False,
                     "lei 票 05：被废除的槽不参与 v1 打分——目标合法性 / 装备可用已由引擎"
@@ -6409,7 +6540,18 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "（那张牌本来就要弃），座位步走缺省的「帮盟友」口径（选中的是收牌的人，不是对手）"
         "⇒ 常量即正；`_constant` 不读任何字段",
     ),
-    # sp1 诸葛瑾（zhugejin-sp-mou 票 01）。
+    # sp1 诸葛瑾（zhugejin-sp-mou 票 01 / 票 05）。
+    # 【缓释】= 改判窗口的 SUBJECT 档（zhugejin-sp-mou 票 05）：**无代价**（自己一张手牌离手，
+    # 换来"判定结果由被判定者挑"）、**改判窗口不产 `SKILL_ACTIVATION`** ⇒ 这个常量是 A 族的
+    # 语义锚 + 三向同步；实际行为分在两处：`_OPTION_VALUES` 的 `activate` / `confirm`
+    # （第 ① / ③ 问，不与 `Pass` 打平）与 `_score_select_cards` 的 `_HUANSHI_PICK_SKILLS`
+    # 分支（第 ② 问按判定收益挑牌）。与三版【鬼才】/ 两版【鬼道】同值 1.0「有改判能力即参与」。
+    "hero.zhugejin.huanshi": (
+        _constant(1.0),
+        "判定牌生效前令被判定者从你的手牌里挑一张代替它：**无代价**（一张手牌离手，换一次"
+        "改判）；改判窗口不产「是否发动」的 `SKILL_ACTIVATION` ⇒ 本条只作语义锚，行为分在 "
+        "`_OPTION_VALUES` 与 `_score_select_cards` 的缓释分支；`_constant` 不读任何字段",
+    ),
     # 【弘援】读 `SelectOptionsQuery.option_seats` 选 1–2 名**其他**角色：自己少摸 1、
     # 两名队友各摸 1 ⇒ 团队净 +1；座位步不在 `_HOSTILE_SEAT_STEPS` 里，落缺省的"帮盟友"
     # 口径（对本技能恰好正确）。常量档 2.2：与【观微】同档（有代价、还要挑对人）。
