@@ -13752,3 +13752,51 @@ def test_the_unknown_zone_dialog_accepts_a_seatless_deck_group() -> None:
         f"有座位组时仍要求「同一个别的座位」：{step}"
     )
     assert "return deck > 0;" in step, "全是牌堆槽（持牌者无手牌）也要认"
+
+
+def test_the_rank_sum_pick_face_reads_max_rank_sum_from_the_payload() -> None:
+    """【称象】的点数和选牌面（框架票 00）：前端只读载荷形状，不认技能 id。
+
+    - `isSuitPickStep` 认 `spec.max_rank_sum`（与 `max_per_suit` 同一个亮牌面）；
+    - `suitSlotState` 在点数上限下把"加上它会超过"的槽位置灰（判据读 spec，不写死 13）；
+    - 提示文案按上限种类分派（`suitCapKind`）。
+
+    行为归 `ui_smoke.mjs` 的票 00-S1..S4；服务端候选收窄归
+    `tests/test_hero_yijiang_2013.py::test_chengxiang_rejects_the_subsets_over_thirteen` 与
+    `::test_pick_completions_grey_the_card_that_would_exceed_the_sum`。
+    """
+    reveal = _strip_js_comments((STATIC_DIR / "reveal.js").read_text(encoding="utf-8"))
+
+    predicate = _js_function(reveal, "isSuitPickStep")
+    assert "max_rank_sum" in predicate and "max_per_suit" in predicate, (
+        f"判据要同时认两种上限（同一个面）：{predicate}"
+    )
+
+    slot_state = _js_function(reveal, "suitSlotState")
+    assert "max_rank_sum" in slot_state, f"置灰读 spec.max_rank_sum：{slot_state}"
+    assert "slotRank" in slot_state, f"点数从槽位牌面现算（不写死 13）：{slot_state}"
+
+    rank_helper = _js_function(reveal, "slotRank")
+    assert "card.rank" in rank_helper, rank_helper
+
+    cap_kind = _js_function(reveal, "suitCapKind")
+    assert "max_rank_sum" in cap_kind, cap_kind
+
+    hint = _js_function(reveal, "suitPickHint")
+    assert "suitCapKind(pending)" in hint, f"提示文案按上限种类分派：{hint}"
+
+
+def test_the_rank_sum_pick_face_does_not_keep_a_result_overlay_after_submit() -> None:
+    """【称象】提交后立刻随新视图清除（用户 2026-12-05 报障：窗口一直留到下一次询问）。
+
+    2.5 秒结果态（`state.suitResult`）是【涉猎】**按花色取牌**面的本地演出；点数和面
+    （`max_rank_sum`）没有那份"哪几张被拿走"的结果语义 ⇒ 只有 `max_per_suit` 才定格。
+    """
+    answer = _strip_js_comments((STATIC_DIR / "answer.js").read_text(encoding="utf-8"))
+
+    assert "isSuitPickStep(pending) && (pending.spec || {}).max_per_suit" in answer, (
+        "结果态只属于按花色取牌面（max_per_suit）；称象的点数和面不许留屏"
+    )
+    assert "state.suitResult = { ...suitSettle" in answer, (
+        "断言读的是真正的定格语句（不是注释 / 失效分支）"
+    )

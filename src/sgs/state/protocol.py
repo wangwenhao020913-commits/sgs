@@ -207,6 +207,13 @@ class SelectionSpec(_FrozenModel):
     （``Engine.selection_face(..., seats=...)``）与前端"这是公开区直选面"
     （``candidates.js:isPublicZonePick``）读同一格。与 ``max_per_suit`` 同一姿态，缺省
     ``None`` **不进序列化**：既有载荷 / 金录像逐字节不变。
+
+    ``max_rank_sum``（曹冲【称象】的加法，yijiang-2013-manchong-caochong 票 00）：**所选牌的
+    点数之和至多 N**（``None`` = 不约束）。与 ``max_per_suit`` 同姿态——约束**候选生成**
+    （``effects/actions.py:select_card_picks`` 的 ``allowed()``），前端读同一个字段把"再加这
+    一张就会超过"的牌置灰（``reveal.js:suitSlotState`` 的同一面）；选牌预览
+    （``serve.py:_pick_preview`` → ``pick_completions``）因此自动同源。缺省 ``None``
+    **不进序列化**：既有的选牌询问与 47 条金录像逐字节不变。
     """
 
     zones: tuple[Zone, ...]
@@ -215,6 +222,7 @@ class SelectionSpec(_FrozenModel):
     optional: bool = False
     sequential: bool = False
     max_per_suit: int | None = None
+    max_rank_sum: int | None = None
     seats: tuple[int, ...] | None = None
 
     @model_serializer(mode="wrap")
@@ -222,6 +230,8 @@ class SelectionSpec(_FrozenModel):
         data = handler(self)
         if data.get("max_per_suit") is None:
             data.pop("max_per_suit", None)
+        if data.get("max_rank_sum") is None:
+            data.pop("max_rank_sum", None)
         if data.get("seats") is None:
             data.pop("seats", None)
         return data

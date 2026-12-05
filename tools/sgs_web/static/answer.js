@@ -513,7 +513,10 @@ async function submitAction(restoreSelection = null) {
   const viewBefore = state.view;
   // 票 01：涉猎提交后在本机留 2.5 秒结果态——先把"交出去的那五张 + 选了哪几张 + 技能名"
   // 定格下来（`resetSelection()` 会清 `state.picks`，不能等请求回来再读）。
-  const suitSettle = isSuitPickStep(pending)
+  // 票 00（称象）：2.5 秒结果态只属于**按花色取牌**那一面（涉猎）；点数和面（`max_rank_sum`）
+  // 提交后立刻按新视图重画 ⇒ 弹窗随下一问清除，不在这里多留一屏（用户 2026-12-05 报障：
+  // 称象窗口一直留到下一次询问）。
+  const suitSettle = isSuitPickStep(pending) && (pending.spec || {}).max_per_suit
     ? {
       cards: (pending.slots || []).map((slot) => slot.card),
       picked: state.picks.slice(),

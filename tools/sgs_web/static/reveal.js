@@ -340,29 +340,52 @@ async function submitRevealPick(pending, slotIndex) {
 
 /* ------------------------------------------------------------ 按花色取牌（涉猎） */
 
-/** 判据：**公开亮牌 + 每种花色至多 k 张**的选牌步（神吕蒙移动版【涉猎】）。
+/** 判据：**公开亮牌 + 声明式取牌上限**的选牌步（【涉猎】的每种花色至多一张 / 【称象】的
+ *  点数之和至多 13，yijiang-2013-manchong-caochong 票 00）。
  *
- * 只吃载荷形状，不认技能 id：`SELECT_CARDS` ∧ `spec.max_per_suit` 有值 ∧ 槽位全在处理区
- * （公开亮牌，`_mask_watched_faces` 对 processing 槽位不抹牌面 ⇒ 非发动者也看得到五张）。
- * 与亮牌模板（`dialog = "reveal"`）分开：那一步是"观看授予 / 五谷目标条"，没有花色槽。
+ * 只吃载荷形状，不认技能 id：`SELECT_CARDS` ∧（`spec.max_per_suit` **或** `spec.max_rank_sum`
+ * 有值）∧ 槽位全在处理区（公开亮牌，`_mask_watched_faces` 对 processing 槽位不抹牌面 ⇒
+ * 非发动者也看得到）。与亮牌模板（`dialog = "reveal"`）分开：那一步是"观看授予 / 五谷目标条"，
+ * 没有这种上限槽。
  */
 function isSuitPickStep(pending) {
   if (!pending || pending.kind !== "SELECT_CARDS") return false;
   const spec = pending.spec || {};
-  if (!spec.max_per_suit) return false;
+  const hasSumCap = spec.max_rank_sum !== null && spec.max_rank_sum !== undefined;
+  if (!spec.max_per_suit && !hasSumCap) return false;
   const slots = pending.slots || [];
   if (!slots.length) return false;
   return slots.every((slot) => slot.ref && slot.ref.zone === "processing");
 }
 
-/** 一个槽此刻的状态：`picked`（已选，可再点取消）/ `taken`（同花色已被选走 ⇒ 置灰）/
- *  `free`。判据只读 `state.picks` 与槽位牌面的花色。 */
+/** 这一步的声明式上限是哪一个（`suit` / `rank`；今天的消费者都只给一个，两个都给时按点数和判）。 */
+function suitCapKind(pending) {
+  const spec = pending.spec || {};
+  if (spec.max_rank_sum !== null && spec.max_rank_sum !== undefined) return "rank";
+  return "suit";
+}
+
+/** 槽位牌面的点数（无点数的牌按 0 计——与引擎 `select_card_picks` 的 fail-open 同姿态）。 */
+function slotRank(slot) {
+  const rank = slot && slot.card ? Number(slot.card.rank) : 0;
+  return Number.isFinite(rank) ? rank : 0;
+}
+
+/** 一个槽此刻的状态：`picked`（已选，可再点取消）/ `taken`（加上它会超出声明式上限 ⇒ 置灰）/
+ *  `free`。判据只读 `state.picks` 与槽位牌面（花色 / 点数）。 */
 function suitSlotState(pending, index) {
   if (state.picks.includes(index)) return "picked";
   const slot = pending.slots[index];
+  const spec = pending.spec || {};
+  if (spec.max_rank_sum !== null && spec.max_rank_sum !== undefined) {
+    const cap = Number(spec.max_rank_sum);
+    const used = state.picks.reduce((sum, at) => sum + slotRank(pending.slots[at]), 0);
+    if (Number.isFinite(cap) && used + slotRank(slot) > cap) return "taken";
+    return "free";
+  }
   const suit = slot && slot.card ? slot.card.suit : null;
   if (suit === null) return "free";
-  const cap = Number((pending.spec || {}).max_per_suit) || 1;
+  const cap = Number(spec.max_per_suit) || 1;
   const same = state.picks.filter((at) => {
     const other = pending.slots[at];
     return other && other.card && other.card.suit === suit;
@@ -392,6 +415,12 @@ function suitPickHint(pending, interactive) {
   const requirement = (pending && pending.context && pending.context.requirement) || "";
   const prefix = requirement ? `${requirement}：` : "";
   if (!interactive) return `${prefix}等待该座位选择…`;
+  if (suitCapKind(pending) === "rank") {
+    const cap = Number((pending.spec || {}).max_rank_sum) || 0;
+    const used = state.picks.reduce((sum, at) => sum + slotRank(pending.slots[at]), 0);
+    return `${prefix}点选若干张（点数之和不超过 ${cap}，当前 ${used} 点）；`
+      + "点已选的牌可取消；点「提交」或右端「放弃」都按当前选择结算。";
+  }
   return `${prefix}点选每种花色至多一张（已选 ${state.picks.length} 张）；`
     + "点已选的牌可取消；点「提交」或右端「放弃」都按当前选择结算。";
 }
