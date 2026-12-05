@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "fb9d40619701b41fbcff52e9429b2a10b847a03fea111b32fc7e42fee9d54b25"
+FRAME_DIGEST = "3a4e9ce05122ca1d1948a82932e73b6402cd2fdf366cbbf37bcd8497427c2688"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -98,6 +98,12 @@ B 族项名 ``b|目标装备价值`` 由 §3.4 的"新 `Score.add` 项名自动�
 ``6b0af700…`` → ``2439893…``。新增的 ``SKILL_VALUES`` 四条 / ``_OPTION_VALUES`` 三条
 （``tiantao:*``）与两条 ``_HOSTILE_SEAT_STEPS`` 前缀都只在神姜维在场时才有消费者，
 不新增 B 族项名；逐项对得上的那条断言仍然绿。
+
+**zhugejin-sp-mou 票 01 的重录**：又一条**名录改动**——SP武将组1·诸葛瑾（弘援 / 明哲）
+进默认池 ⇒ 4 个固定种子的配将换人，候选集合与特征帧随之变（``fb9d4061…`` → ``3a4e9ce0…``）。
+分项自洽 / 线性拆分 / 局面项稳定性三条**零违规**（同一批夹具现算：violations = 0、
+linear_breaks = 0、position_instability = 0）；新增的两条 ``SKILL_VALUES`` 只在诸葛瑾在场时
+才有消费者，**不新增 B 族项名**；逐项对得上的那条断言仍然绿。
 """
 
 

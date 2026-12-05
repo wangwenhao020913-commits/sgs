@@ -422,9 +422,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 装备 22 不变。票 03：留赞【奋音】⇒ 285 → 286（武将技 248 → 249）。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个修饰器、无流水线）
     # ⇒ 288 → 289（武将技 250 → 251）；装备 22 不变。
-    assert len(CATALOG) == 297
+    # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾【弘援】/【明哲】（缓释按 D1① 摘出、不入表）
+    # ⇒ 297 → 299（武将技 259 → 261）；装备 22 不变。
+    assert len(CATALOG) == 299
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 259
+    assert len(heroes) == 261
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -493,7 +495,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # xiuli-qiankun-1 票 01：凌操【独进】⇒ 246 → 247；票 02：孙茹【影箭】/【释衅】⇒ 247 → 249。
     # 票 03：留赞【奋音】⇒ 249 → 250。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
-    assert len(expected) == 259
+    # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 259 → 261（缓释摘出、不入表）。
+    assert len(expected) == 261
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1603,6 +1606,14 @@ class _HookHost:
     def outcome_decided(self) -> bool:
         return False
 
+    def draw_phase_count(self) -> int:
+        """本阶段计划摸几张——合成宿主按**额定** 2 张报（没有引擎的 ``_turn_data``）。
+
+        只有「少摸」类技能的代价闸读它（诸葛瑾【弘援】）；真玄机里这个值由
+        :meth:`~sgs.engine.Engine.draw_phase_count` 回答，探针只做"关于我"的正反对照。
+        """
+        return 2
+
 
 def _congtao_probe_state() -> GameState:
     """【从讨】的正面对照需要两件事：**五座环**（座位 0 在 ME 的攻击范围内、却不在座位 2
@@ -2173,6 +2184,23 @@ def _yingyuan_probe_state() -> GameState:
     )
 
 
+def _zhugejin_hongyuan_probe_state() -> GameState:
+    """【弘援】的正面对照：**我的摸牌阶段** + 至少一名其他存活角色（摸牌数由合成宿主报 2）。"""
+    state = _probe_state()
+    state.turn_seat = ME
+    state.phase = Phase.DRAW
+    return state
+
+
+def _zhugejin_mingzhe_probe_state() -> GameState:
+    """【明哲】的正面对照：**回合外**（当前回合角色 = 座位 0）+ ME（座位 1）手里一张红牌。"""
+    red = next(card for card in _probe_state().cards if card.color is Color.RED)
+    return build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec(hand=(red.card_id,)), SeatSpec()],
+    )
+
+
 def _danqi_probe_state() -> GameState:
     """【单骑】的正面对照：ME（座位 1）手里**至少一张有色手牌**、目标（座位 0）合法。"""
     black = next(card.card_id for card in _probe_state().cards if card.color is Color.BLACK)
@@ -2213,6 +2241,10 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         state.player(ME).hand = [cards_of_type(PACK, "dodge")[0]]
         return state
 
+    if skill_id == "hero.zhugejin.hongyuan":
+        return _zhugejin_hongyuan_probe_state()
+    if skill_id == "hero.zhugejin.mingzhe":
+        return _zhugejin_mingzhe_probe_state()
     if skill_id == "hero.jie_gongsunzan.yicong":
         # bug-batch-2026q4 票 07：钩子顺序 = LIFE_DECREASE_AFTER（降侧）/ RECOVER_AFTER（升侧），
         # 正面对照分别用"这一帧刚降到 2"与"这一帧刚回到 3"的一端。
@@ -2627,6 +2659,30 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         ),
         "hero.luxun.lianying": (_HookFrame(**{MOVE_EVENT_KEY: move_lianying}),),
         "hero.sunshangxiang.xiaoji": (_HookFrame(**{MOVE_EVENT_KEY: move_xiaoji}),),
+        # zhugejin-sp-mou 票 01：诸葛瑾两条——【弘援】的条件只读"轮到我的摸牌阶段 + 付得起"，
+        # 【明哲】读本次移动的载荷（回合外 ∧ 红色牌 ∧ 原因 = 弃置）。
+        "hero.zhugejin.hongyuan": (_HookFrame(),),
+        "hero.zhugejin.mingzhe": (
+            _HookFrame(
+                **{
+                    MOVE_EVENT_KEY: MoveEvent(
+                        cards=(state.refs(
+                            (next(
+                                card.card_id
+                                for card in _probe_state().cards
+                                if card.color is Color.RED
+                            ),)
+                        )[0],),
+                        from_zone=ZoneRef(Zone.HAND, ME),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=ME,
+                        after_holder=None,
+                        actor=ME,
+                    )
+                }
+            ),
+        ),
         # huo-mobile-batch 票 02：庞统移动版【涅槃】——濒死的是我（NEAR_DEATH 帧的 target）。
         "hero.pangtong_mobile.niepan": (_HookFrame(target=ME),),
         # lukang-mobile 票 01：陆抗移动版【破势】——**我的**准备阶段（帧的 source 是我）。
@@ -3987,6 +4043,10 @@ SKILL_SHAPE: dict[str, str] = {
     # ⇒ 「触发技能」格。
     "hero.maliang.zishu": "锁定技",
     "hero.maliang.yingyuan": "触发技能",
+    # zhugejin-sp-mou 票 01：诸葛瑾两条。【弘援】= `PHASE_DRAW` 钩子 + 一步选座流水线 ⇒
+    # 「触发技能」；【明哲】= D 族 `MoveAfterSkill` 的零步流水线（逐张触发）⇒ 「零步技能」。
+    "hero.zhugejin.hongyuan": "触发技能",
+    "hero.zhugejin.mingzhe": "零步技能",
     # sp1-sunshangxiang-maliang 票 02：SP孙尚香三条。【良助】= 帧外时机钩子（`RECOVER_AFTER`）
     # + 一步选项流水线 ⇒ 「触发技能」；【返乡】= 觉醒技（零步流水线，按类型单列）；☆【枭姬】=
     # 「零步技能」（与标准 / 界同一条流水线）。
@@ -4118,7 +4178,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # xiuli-qiankun-1 票 02：孙茹【影箭】（准备阶段钩子 + 一步座位流水线）⇒ 47 → 48。
     # yijiang-2013-manchong-caochong 票 01：满宠【御策】（`DAMAGE_AFTER_TAKE` 钩子 + 一步
     # 展示流水线）⇒ 48 → 49；票 02：曹冲【仁心】（`DAMAGE_TAKE` 钩子 + 一步装备牌流水线）⇒ 49 → 50。
-    "触发技能": 50,
+    # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（`PHASE_DRAW` 钩子 + 一步选座流水线）⇒ 50 → 51。
+    "触发技能": 51,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -4155,7 +4216,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 票 03：留赞【奋音】（`USE_ON_USE` 零步流水线 + 两条簿记钩子）⇒ 60 → 61。
     # yijiang-2013-manchong-caochong 票 02：曹冲【称象】（受伤后钩子 + 零步流水线，手写多选面
     # 住 effect）⇒ 62 → 63。
-    "零步技能": 63,
+    # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
+    "零步技能": 64,
     "排列技能": 6,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -4432,7 +4494,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 背水批·票 02 / 03：谋田豫两条（震袭 / 扬师）⇒ 275 → 276（武将技 237 → 238）。
     # xiuli-qiankun-1 票 01：凌操【独进】（零步技能）⇒ 284 → 285。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技）⇒ 288 → 289。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 297
+    # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（触发）/【明哲】（零步）⇒ 297 → 299。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 299
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4705,7 +4768,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（主动技能）/【御策】（触发技能）都带
     # 流水线 ⇒ 内 167 → 169（外 126 不变）；票 02：曹冲【称象】（零步）/【仁心】（触发）也在
     # 步骤语言内 ⇒ 内 169 → 171。
-    assert len(inside) == 171
+    # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（一步选座）/【明哲】（零步）都在步骤语言内
+    # ⇒ 内 171 → 173（外 126 不变）。
+    assert len(inside) == 173
     assert len(outside) == 126
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)

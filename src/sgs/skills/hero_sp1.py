@@ -62,12 +62,16 @@ __all__ = [
     "XIAOJI_SP",
     "ZISHU",
     "ZISHU_TAG",
+    "ZHUGEXUN_SKILL_DEFS",
     "YINGYUAN",
     "YINGYUAN_FLOW",
+    "HONGYUAN",
+    "HONGYUAN_FLOW",
     "liangzhu_used_on",
     "maliang_skill_definitions",
     "sp1_skill_definitions",
     "sunshangxiang_sp_skill_definitions",
+    "zhugejin_skill_definitions",
 ]
 
 ZISHU = hero_skill_id("maliang", "zishu")
@@ -692,6 +696,115 @@ SUNSHANGXIANG_SP_SKILL_DEFS: tuple[SkillDef, ...] = (_LIANGZHU_DEF, _FANXIANG_DE
 """SP孙尚香的技能定义（☆【枭姬】住 :mod:`sgs.skills.move_after`）。"""
 
 
+# ---------------------------------------------------------------------------
+# SP武将组1·诸葛瑾【弘援】（zhugejin-sp-mou 票 01；用户 2026-12-05 签 Q1 / Q2）
+#
+#     摸牌阶段，你可以少摸一张牌，令至多两名其他角色各摸一张牌。
+#
+# 三条口径：
+#
+# - **形状** = 阶段体入口（`PHASE_DRAW` 上的一条钩子 + 一步选座流水线），样板 = 界张辽
+#   【突袭】（`phase_body.py` 的 `JIE_TUXI_FLOW`）：钩子跑在**基础摸牌之前**，故"少摸"
+#   改的是本阶段将要摸的张数；
+# - **代价闸**（用户 Q2）：「少摸」类技能要支付 cost，**本阶段摸牌数付得起才可发动**——
+#   摸牌数 < 1 时连"是否发动"都不问。仓内 `draw_phase_count` 是阶段体帧外的状态，故这一
+#   闸只能落在 `Hook.condition`（拿得到 ``host``）而不是 ``PhaseBodySkill.available``；
+# - **目标池**（用户 Q1「至少1人至多2人」）= 除自己外的存活角色，1–2 名、可少选
+#   （``lo=1, hi=2, optional=True``；第一问放弃 ⇒ 整条流水线取消 = 没发动）。
+# ---------------------------------------------------------------------------
+
+HONGYUAN = hero_skill_id("zhugejin", "hongyuan")
+"""SP诸葛瑾【弘援】的全限定技能 id。"""
+
+_HONGYUAN_PAID = "hongyuan_paid"
+"""帧私有：这一发动已经把"少摸一张"付掉（摸牌内联挂起后续跑不重复付）。"""
+
+_HONGYUAN_DRAWN = "hongyuan_drawn"
+"""帧私有：已经摸过的座位（逐座摸牌逐个走；挂起续跑不重摸同一人）。"""
+
+_REQUIREMENT_HONGYUAN = "摸牌阶段，你可以少摸一张牌，令至多两名其他角色各摸一张牌"
+
+
+def _hongyuan_pool(
+    state: GameState, frame: Frame, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """``PickSeats`` 的池：**其他**存活角色（「其他角色」不含自己，默认读法（二）②）。"""
+    del frame
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and player.seat != owner and player.seat not in chosen
+    )
+
+
+def _hongyuan_condition(host: Any, frame: Frame) -> bool:
+    """触发条件：自己的摸牌阶段 ∧ 摸牌数 ≥ 1（付得起"少摸一张"）∧ 至少一名其他角色。
+
+    第一条是"这条阶段体技能属于谁"的自校（派发环会遍历每个存活实例）；第二条就是用户
+    2026-12-05 Q2 的 cost 闸——摸牌数被别的"少摸 / 改为"扣到 0 时，这一问**不出现**。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    state = host.state
+    if state.turn_seat != owner:
+        return False
+    if host.draw_phase_count() < 1:
+        return False
+    return bool(_hongyuan_pool(state, frame, owner, ()))
+
+
+def _hongyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
+    """提交点：先付"少摸一张"，再令每个被选角色各摸一张（逐座，座位序）。
+
+    两段各一个帧私有游标：支付只做一次（``_HONGYUAN_PAID``）、逐座摸牌的进度住
+    ``_HONGYUAN_DRAWN``（摸牌会内联派发"获得牌后"的钩子并挂起，续跑既不重付也不重摸）。
+    已选座位在途中阵亡 ⇒ 跳过（给死者摸牌没有意义，G9 / G11）。
+    """
+    owner = int(frame.data["skill_owner"])
+    if not frame.data.get(_HONGYUAN_PAID):
+        frame.data[_HONGYUAN_PAID] = True
+        host.reduce_draw_phase_by(owner, 1)
+    drawn: list[int] = frame.data.setdefault(_HONGYUAN_DRAWN, [])
+    for raw in tuple(answers["seat"]):
+        seat = int(raw)
+        if seat in drawn:
+            continue
+        drawn.append(seat)
+        if not host.state.player(seat).alive:
+            continue
+        if host.draw_for_hand(frame, seat, 1) == "stay":
+            return "stay"
+    return None
+
+
+HONGYUAN_FLOW = SkillFlow(
+    name="hongyuan",
+    steps=(
+        # 「至多两名其他角色」：1–2 名、可少选（``optional=True`` ⇒ 第二问起有 ``Pass``；
+        # 第一问就放弃 ⇒ 整条流水线取消，"少摸一张"还没付，零副作用）。
+        PickSeats(lo=1, hi=2, pool=_hongyuan_pool, optional=True),
+    ),
+    effect=_hongyuan_effect,
+)
+"""【弘援】的一步流水线：选 1–2 名其他角色 → 少摸一张 + 各自摸一张。"""
+
+_HONGYUAN_DEF = SkillDef(
+    skill_id=HONGYUAN,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(Hook(Timing.PHASE_DRAW, flow=HONGYUAN_FLOW, condition=_hongyuan_condition),),
+    requirement=_REQUIREMENT_HONGYUAN,
+    step_requirements={"seat": "选择至多两名其他角色，各摸一张牌"},
+)
+"""【弘援】：摸牌阶段的阶段体入口（代价闸住 ``Hook.condition``）。"""
+
+ZHUGEXUN_SKILL_DEFS: tuple[SkillDef, ...] = (_HONGYUAN_DEF,)
+"""SP诸葛瑾的技能定义（【明哲】是 D 族声明，住 :mod:`sgs.skills.move_after`；
+【缓释】按用户 2026-12-05 D1① 摘出，等改判窗口框架票，尚未声明）。"""
+
+
 MALIANG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZISHU_DEF, _YINGYUAN_DEF)
 """马良的全部技能定义。"""
 
@@ -706,6 +819,15 @@ def sunshangxiang_sp_skill_definitions() -> tuple[SkillDef, ...]:
     return SUNSHANGXIANG_SP_SKILL_DEFS
 
 
+def zhugejin_skill_definitions() -> tuple[SkillDef, ...]:
+    """诸葛瑾的技能定义（zhugejin-sp-mou 票 01 落地；由 :func:`sp1_skill_definitions` 汇总）。"""
+    return ZHUGEXUN_SKILL_DEFS
+
+
 def sp1_skill_definitions() -> tuple[SkillDef, ...]:
     """SP武将组1 的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
-    return (*maliang_skill_definitions(), *sunshangxiang_sp_skill_definitions())
+    return (
+        *maliang_skill_definitions(),
+        *sunshangxiang_sp_skill_definitions(),
+        *zhugejin_skill_definitions(),
+    )

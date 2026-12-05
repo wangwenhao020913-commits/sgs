@@ -66,9 +66,10 @@ def test_the_catalog_is_the_242_implemented_hero_skills_plus_the_npc_skills() ->
     # shiji-yan-shenjiangwei 票 01：神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 238 → **242**，
     # 目录 242 → **246**。上一轮只跑了 content / engine 档，web 档的这两条没跑到。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 246 → **247**（目录 250 → **251**）。
-    assert len(hero_ids) == 259, f"武将牌上已实现的技能应为 251 条：{len(hero_ids)}"
+    # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 259 → **261**（目录 263 → **265**）。
+    assert len(hero_ids) == 261, f"武将牌上已实现的技能条数不对：{len(hero_ids)}"
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 263, f"技能目录应为 255 条（251 + 4）：{len(rows)}"
+    assert len(rows) == 265, f"技能目录条数不对：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -189,7 +190,8 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
     assert status == 200
     assert body["skills"] == skill_catalog(), "这几行的形状一个字节都不动"
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
-    assert len(body["skills"]) == 263
+    # zhugejin-sp-mou 票 01：诸葛瑾两条 ⇒ 263 → 265。
+    assert len(body["skills"]) == 265
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"

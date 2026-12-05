@@ -980,6 +980,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.zhugejin.hongyuan": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhugejin.mingzhe": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.zhugeliang.guanxing": {
       "enabled": true,
       "rarity": "common"

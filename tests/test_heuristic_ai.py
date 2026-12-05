@@ -3026,8 +3026,12 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # `.scratch/yijiang-2013-manchong-caochong/parity_probe.py` 报 violations = 0）——这是**名录
 # 改动**，不是打分重构。票 02：同批再进一名曹冲 ⇒ 4569 → 4893、摘要再录；同一探针
 # violations = 0（同样是名录改动）。
-PARITY_CANDIDATES = 4893
-PARITY_DIGEST = "6e3ead1e8290d416404b349b90107ea44834dd0c60372c0f982f8c1d327a3c8c"
+# zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾进池（新包内追加、被加在包并集**末位**）⇒ 8 个固定
+# 种子的配将面变化 ⇒ 候选批 4893 → 4784、摘要重录；分项自洽 violations = 0（复核脚本
+# `.scratch/zhugejin-sp-mou/parity_probe.py`，与 `_scored_batch` 逐字同口径）——名录改动，
+# 不是打分重构。
+PARITY_CANDIDATES = 4784
+PARITY_DIGEST = "6e60509e71ce373813a9e10163674959059773cc2c8c1b9a53cb2d4c3febd2e0"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、

@@ -51,6 +51,28 @@
           "granted_by": "fanxiang"
         }
       ]
+    },
+    {
+      "id": "zhugejin",
+      "name": "诸葛瑾",
+      "true_name": "诸葛瑾",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "sp1",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "hongyuan",
+          "name": "弘援",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "mingzhe",
+          "name": "明哲",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

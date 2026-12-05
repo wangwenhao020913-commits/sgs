@@ -37,6 +37,7 @@ from sgs.state import (
     Pass,
     Phase,
     SelectOption,
+    SelectOptions,
     UseCard,
     Zone,
     ZoneRef,
@@ -695,3 +696,392 @@ def test_yingyuan_never_hands_over_a_card_another_seat_played_in_response():
     assert dodge in engine.state.discard or dodge in engine.state.processing, (
         "那张【闪】留在弃牌堆（或结算收尾的中间态）"
     )
+
+
+# ---------------------------------------------------------------------------
+# SP武将组1·诸葛瑾：【弘援】/【明哲】（zhugejin-sp-mou 票 01；用户 2026-12-05 签 Q1–Q6）
+#
+# 【弘援】= 摸牌阶段的阶段体入口 + 一步选座流水线（1–2 名**其他**角色）；「少摸一张」是代价，
+# 本阶段摸牌数 < 1 时连"是否发动"都不问（Q2）。【明哲】= D 族零步流水线（逐张触发）：只在
+# **回合外**、原因只认使用 / 打出（同 `USE`）与弃置、且失去的是**红色**牌。
+# ---------------------------------------------------------------------------
+
+ZHUGEXIN = "zhugejin"
+HONGYUAN = hero_skill_id(ZHUGEXIN, "hongyuan")
+MINGZHE = hero_skill_id(ZHUGEXIN, "mingzhe")
+
+
+def _red_card() -> int:
+    """牌堆里第一张红色牌的 ``card_id``（按花色派生颜色，不手抄牌名）。"""
+    from sgs.data import color_of_suit
+
+    return next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if color_of_suit(card.suit).value == "red"
+    )
+
+
+def _black_card() -> int:
+    from sgs.data import color_of_suit
+
+    return next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if color_of_suit(card.suit).value == "black"
+    )
+
+
+def test_zhugejin_lands_in_the_sp1_table_with_two_skills():
+    """数据面：``sp1`` 表里一条诸葛瑾（吴 / 男 / 3 体力 / 真名诸葛瑾），两条已实现技能。
+
+    【缓释】按用户 2026-12-05 D1① **摘出**（改判窗口框架票 `03-huanshi-rejudge-window.md`），
+    故数据行与 CATALOG 里都只有两条——它落地时补一行。
+    """
+    from sgs.data import load_heroes
+
+    table = load_heroes("sp1")
+    heroes = [hero for hero in table.heroes if hero.id == ZHUGEXIN]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert (hero.kingdom.value, hero.gender.value, hero.hp_max) == ("wu", "male", 3)
+    assert hero.name == "诸葛瑾" and hero.true_name == "诸葛瑾"
+    assert hero.version == "sp1"
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == ["hongyuan", "mingzhe"]
+    assert all(hero_skill_id(ZHUGEXIN, skill.id) in CATALOG for skill in hero.skills)
+
+
+def test_hongyuan_declares_the_card_text_verbatim_with_one_seat_step():
+    """`requirement` 逐字 + 一步选座流水线 + `step_requirements["seat"]`。"""
+    definition = CATALOG[HONGYUAN]
+    assert definition.requirement == (
+        "摸牌阶段，你可以少摸一张牌，令至多两名其他角色各摸一张牌"
+    )
+    assert definition.locked is False
+    assert definition.preactivated is False, "首步是座位步：按【突袭】那一档不翻"
+    assert definition.step_requirements == {"seat": "选择至多两名其他角色，各摸一张牌"}
+    (hook,) = definition.hooks
+    assert hook.timing is Timing.PHASE_DRAW
+    assert hook.flow is not None and hook.condition is not None, "代价闸住在 condition 里"
+    assert [type(step).__name__ for step in hook.flow.steps] == ["PickSeats"]
+
+
+def test_mingzhe_reuses_the_d_family_zero_step_flow():
+    """【明哲】= D 族声明（逐张触发），与【枭姬】同一条零步流水线形状。"""
+    definition = CATALOG[MINGZHE]
+    assert definition.locked is False
+    assert definition.requirement == "摸一张牌"
+    (hook,) = definition.hooks
+    assert hook.timing is Timing.MOVE_AFTER
+    assert hook.flow is not None and hook.flow.steps == ()
+
+
+class _HongyuanPlayer:
+    """【弘援】脚本玩家：发动 + 一次座位多选（``seats`` 里的座位）。"""
+
+    def __init__(self, *, seats: tuple[int, ...] = (1, 2), activate: bool = True) -> None:
+        self.seats = seats
+        self.activate = activate
+        self.queries: list = []
+
+    def respond(self, query):
+        if query.kind == "SKILL_ACTIVATION" and query.skill_id == HONGYUAN:
+            self.queries.append(query)
+            if self.activate:
+                for action in query.legal_actions:
+                    if getattr(action, "kind", None) == "ActivateSkill":
+                        return action
+            return next(a for a in query.legal_actions if isinstance(a, Pass))
+        if query.kind == "SELECT_OPTIONS" and str(query.skill_id).startswith("hongyuan:"):
+            choices = tuple(f"seat:{seat}" for seat in self.seats if f"seat:{seat}" in query.options)
+            if choices:
+                return SelectOptions(choices=choices, answers_seq=query.seq)
+            return next(a for a in query.legal_actions if isinstance(a, Pass))
+        if query.kind == "PLAY_PHASE":
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        return _pass(query)
+
+
+def _hongyuan_state(*, deck: tuple[int, ...]) -> object:
+    return build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN), SeatSpec(), SeatSpec()],
+        deck=deck,
+        turn_seat=0,
+    )
+
+
+def test_hongyuan_shaves_one_draw_and_gives_two_others_one_card_each():
+    """正例：自己少摸一张（2 → 1）、两名其他角色各摸一张。"""
+    from support import ran_timing
+
+    deck = tuple(range(20, 40))
+    engine = Engine.from_state(_hongyuan_state(deck=deck), seed=7)
+    player = _HongyuanPlayer(seats=(1, 2))
+    run_queries(
+        engine,
+        [player, PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_END),
+    )
+
+    assert len(player.queries) == 1, "问一次「是否发动」"
+    assert len(engine.state.player(0).hand) == 1, "少摸一张 ⇒ 本阶段只摸到 1 张"
+    assert len(engine.state.player(1).hand) == 1
+    assert len(engine.state.player(2).hand) == 1
+
+
+def test_hongyuan_can_pick_a_single_other_character():
+    """「至多两名」⇒ 只选 1 名也合法（照常少摸一张）。"""
+    from support import ran_timing
+
+    deck = tuple(range(20, 40))
+    engine = Engine.from_state(_hongyuan_state(deck=deck), seed=7)
+    player = _HongyuanPlayer(seats=(1,))
+    run_queries(
+        engine,
+        [player, PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_END),
+    )
+    assert len(engine.state.player(0).hand) == 1
+    assert len(engine.state.player(1).hand) == 1
+    assert engine.state.player(2).hand == []
+
+
+def test_declining_hongyuan_draws_two_cards():
+    """反例：答"不发动"⇒ 正常摸两张、别人手牌不动。"""
+    from support import ran_timing
+
+    deck = tuple(range(20, 40))
+    engine = Engine.from_state(_hongyuan_state(deck=deck), seed=7)
+    player = _HongyuanPlayer(activate=False)
+    run_queries(
+        engine,
+        [player, PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_END),
+    )
+    assert player.queries, "先问过、被拒绝"
+    assert list(engine.state.player(0).hand) == list(deck[:2])
+    assert engine.state.player(1).hand == [] and engine.state.player(2).hand == []
+
+
+def test_hongyuan_is_not_offered_when_the_draw_count_is_zero():
+    """代价闸（用户 Q2）：「少摸」付不起（本阶段摸牌数 0）⇒ 连"是否发动"都不问。
+
+    这条是**界突袭（少摸任意张）之后**的局面——`set_draw_phase_count(0)` 把本阶段摸牌数
+    扣到 0，弘援的 cost 因此付不出。
+    """
+    from support import ran_timing
+
+    deck = tuple(range(20, 40))
+    engine = Engine.from_state(_hongyuan_state(deck=deck), seed=7)
+    engine.set_draw_phase_count(0, 0)
+    player = _HongyuanPlayer(seats=(1, 2))
+    run_queries(
+        engine,
+        [player, PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_END),
+    )
+    assert player.queries == [], "付不起 cost ⇒ 不问"
+    assert engine.state.player(0).hand == [], "摸牌数 0 ⇒ 本阶段一张都不摸"
+    assert engine.state.player(1).hand == [] and engine.state.player(2).hand == []
+
+
+class _MingzhePlayer:
+    """【明哲】脚本玩家：每次触发都发动（第 2 张起走「再发动一次」）。"""
+
+    def __init__(self) -> None:
+        self.queries: list = []
+
+    def respond(self, query):
+        if query.kind == "SKILL_ACTIVATION" and query.skill_id == MINGZHE:
+            self.queries.append(query)
+            for action in query.legal_actions:
+                if getattr(action, "kind", None) == "ActivateSkill":
+                    return action
+        if query.kind == "SELECT_OPTION" and str(query.skill_id).startswith(MINGZHE):
+            self.queries.append(query)
+            for action in query.legal_actions:
+                if not isinstance(action, Pass):
+                    return action
+        if query.kind == "PLAY_PHASE":
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        return _pass(query)
+
+
+def _lose_from_hand(engine, cards: tuple[int, ...], *, reason: MoveReason) -> None:
+    """把座位 0 的这几张手牌移进牌堆（走移动入口 ⇒ 会派发「失去牌后」）。"""
+    engine.move_in_frame(
+        None,
+        engine.state.refs(cards),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=reason,
+        owner=0,
+        actor=0,
+    )
+
+
+def _mingzhe_state(*, hand: tuple[int, ...], turn_seat: int) -> object:
+    return build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN, hand=hand), SeatSpec()],
+        deck=_deck_excluding(*hand),
+        turn_seat=turn_seat,
+    )
+
+
+def test_mingzhe_draws_when_a_red_card_leaves_outside_my_turn():
+    """正例：回合外（当前回合角色是座位 1）弃置一张红牌 ⇒ 问一次、摸一张。"""
+    red = _red_card()
+    engine = Engine.from_state(_mingzhe_state(hand=(red,), turn_seat=1), seed=7)
+    player = _MingzhePlayer()
+    _lose_from_hand(engine, (red,), reason=MoveReason.DISCARD)
+    run_queries(
+        engine,
+        [player, PassPlayer()],
+        lambda e: len(e.state.player(0).hand) == 1,
+    )
+    assert len(player.queries) == 1
+    assert len(engine.state.player(0).hand) == 1
+
+
+def test_mingzhe_is_silent_inside_its_own_turn():
+    """反例：「于回合外」——自己的回合里失去红牌**不触发**。"""
+    red = _red_card()
+    engine = Engine.from_state(_mingzhe_state(hand=(red,), turn_seat=0), seed=7)
+    player = _MingzhePlayer()
+    _lose_from_hand(engine, (red,), reason=MoveReason.DISCARD)
+    run_queries(engine, [player, PassPlayer()], lambda e: red in e.state.discard)
+    assert player.queries == []
+    assert engine.state.player(0).hand == []
+
+
+def test_mingzhe_ignores_black_cards_and_reforge():
+    """反例：黑色牌 / 重铸（`REFORGE` 不是使用 / 打出 / 弃置）都不触发。"""
+    black = _black_card()
+    engine = Engine.from_state(_mingzhe_state(hand=(black,), turn_seat=1), seed=7)
+    player = _MingzhePlayer()
+    _lose_from_hand(engine, (black,), reason=MoveReason.DISCARD)
+    run_queries(engine, [player, PassPlayer()], lambda e: black in e.state.discard)
+    assert player.queries == [], "黑色牌不触发"
+
+    red = _red_card()
+    engine = Engine.from_state(_mingzhe_state(hand=(red,), turn_seat=1), seed=7)
+    player = _MingzhePlayer()
+    _lose_from_hand(engine, (red,), reason=MoveReason.REFORGE)
+    run_queries(engine, [player, PassPlayer()], lambda e: red in e.state.discard)
+    assert player.queries == [], "重铸不是弃置"
+
+
+def test_mingzhe_triggers_once_per_red_card():
+    """「失去**一张**红色牌」⇒ 一次失去两张红牌可发动两次，各摸一张。"""
+    first, second = _red_card(), None
+    for index in range(first + 1, len(PACK.deck.cards)):
+        from sgs.data import color_of_suit
+
+        if color_of_suit(PACK.deck.cards[index].suit).value == "red":
+            second = index
+            break
+    assert second is not None
+    engine = Engine.from_state(_mingzhe_state(hand=(first, second), turn_seat=1), seed=7)
+    player = _MingzhePlayer()
+    _lose_from_hand(engine, (first, second), reason=MoveReason.DISCARD)
+    run_queries(engine, [player, PassPlayer()], lambda e: len(e.state.player(0).hand) == 2)
+    assert len(engine.state.player(0).hand) == 2
+
+
+def test_discard_loss_covers_direct_discards_and_dismantlement_but_not_replacement():
+    """``discard_loss`` 的三档判据（用户 2026-12-05 实机报障：「被弃置也是弃置」）。
+
+    - 直接弃置（``DISCARD``）⇒ 算；
+    - 【过河拆桥】一类（``LOSE`` + 落点弃牌堆 + 有操使者）⇒ 算；
+    - 【顺手牵羊】/ 借刀交武器（``LOSE`` + 落点别人的手牌）⇒ 不算；
+    - 顶替（``LOSE`` + 落点弃牌堆 + **没有**操使者）⇒ 不算；
+    - 重铸 / 拼点各有独立原因 ⇒ 不算。
+    """
+    from sgs.skills.move_after import MoveEvent, discard_loss
+
+    def event(*, reason, to_zone, actor):
+        return MoveEvent(
+            cards=(),
+            from_zone=ZoneRef(Zone.HAND, 0),
+            to_zone=to_zone,
+            reason=reason,
+            owner=1,
+            after_holder=None,
+            actor=actor,
+        )
+
+    assert discard_loss(event(reason=MoveReason.DISCARD, to_zone=ZoneRef(Zone.DISCARD), actor=1))
+    assert discard_loss(event(reason=MoveReason.LOSE, to_zone=ZoneRef(Zone.DISCARD), actor=1))
+    assert not discard_loss(
+        event(reason=MoveReason.LOSE, to_zone=ZoneRef(Zone.HAND, 1), actor=1)
+    ), "顺手牵羊（获得）不是弃置"
+    assert not discard_loss(event(reason=MoveReason.LOSE, to_zone=ZoneRef(Zone.DISCARD), actor=None)), (
+        "顶替没有操使者（旧装备进弃牌堆）⇒ 不算弃置"
+    )
+    assert not discard_loss(event(reason=MoveReason.REFORGE, to_zone=ZoneRef(Zone.DISCARD), actor=0))
+    assert not discard_loss(event(reason=MoveReason.PINDIAN, to_zone=ZoneRef(Zone.DISCARD), actor=0))
+    assert not discard_loss(None)
+
+
+class _DismantleScript:
+    """座位 1 的脚本：出牌阶段用【过河拆桥】指定座位 0，选牌面第一项（对手只剩一张手牌）。"""
+
+    def __init__(self, *, dismantle: int, target: int = 0) -> None:
+        self.dismantle = dismantle
+        self.target = target
+        self.used = False
+
+    def respond(self, query):
+        if query.kind == "PLAY_PHASE":
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if (
+                    isinstance(action, UseCard)
+                    and getattr(card, "card_id", None) == self.dismantle
+                ):
+                    self.used = True
+                    return action
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        if query.kind == "SELECT_CARDS":
+            # 【过河拆桥】的选牌面 = 目标的那一张手牌（隐藏槽只有一张 ⇒ 位置唯一）。
+            return query.legal_actions[0]
+        return _pass(query)
+
+
+def test_mingzhe_triggers_when_a_dismantlement_discards_a_red_card():
+    """实机报障复现：别人的【过河拆桥】拆掉诸葛瑾的红色【闪】⇒【明哲】必须问、并摸一张。
+
+    这条走**真实使用链**（不是直接搬牌）：拆的弃置是 ``LOSE`` + 操使者，旧判据只认
+    ``DISCARD`` 会漏掉它（用户 2026-12-05 的截图就是这个局面）。
+    """
+    from sgs.data import color_of_suit
+
+    red = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.type == "dodge" and color_of_suit(card.suit).value == "red"
+    )
+    dismantle = _cards("dismantlement")[0]
+    from sgs.data import RuleConfig
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=ZHUGEXIN, hand=(red,)), SeatSpec(hand=(dismantle,)), SeatSpec()],
+        deck=_deck_excluding(red, dismantle),
+        turn_seat=1,
+        rule_config=RuleConfig(first_seat=1),
+    )
+    engine = Engine.from_state(state, seed=11)
+    script = _DismantleScript(dismantle=dismantle)
+    zhu = _MingzhePlayer()
+    run_queries(
+        engine,
+        [zhu, script, PassPlayer()],
+        lambda e: red in e.state.discard and len(e.state.player(0).hand) == 1,
+    )
+    assert script.used, "座位 1 真的用出了【过河拆桥】"
+    assert red in engine.state.discard, "那张红【闪】已经进弃牌堆"
+    assert zhu.queries, "【明哲】被问过（不能静默漏掉）"
+    assert len(engine.state.player(0).hand) == 1, "【明哲】摸了一张"

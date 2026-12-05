@@ -54,7 +54,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from sgs.data import SkillType, card_category
+from sgs.data import Color, SkillType, card_category, hero_skill_id
 from sgs.effects import CarrierKind, locate
 from sgs.resolution import Control
 from sgs.state import CardRef, GameState, MoveReason, Pass, Phase, Zone, ZoneRef
@@ -80,11 +80,14 @@ __all__ = [
     "JIE_QINGJIAN",
     "LIANYING_FLOW",
     "MOVE_AFTER_SKILLS",
+    "MINGZHE",
+    "MINGZHE_FLOW",
     "MOVE_EVENT_KEY",
     "MoveAfterSkill",
     "MoveEvent",
     "QINGJIAN_FLOW",
     "XIAOJI_FLOW",
+    "discard_loss",
     "dispatch_move_after",
     "gains_card",
     "lost_equipment_instances",
@@ -657,17 +660,109 @@ _SUNSHANGXIANG_SP_XIAOJI = MoveAfterSkill(
     trigger_count=_lost_equipment_count,
 )
 
+
+# ---------------------------------------------------------------------------
+# SP武将组1·诸葛瑾【明哲】（zhugejin-sp-mou 票 01；用户 2026-12-05 签 Q3 / Q4）
+#
+#     当你于回合外因使用、打出或弃置而失去一张红色牌时，你可以摸一张牌。
+#
+# 三条判据（每条一个 `文件:行` 依据，账本行由本期提案）：
+#
+# - **失去** = :func:`loses_card`（自己的手牌 / 装备区离开，去向不限）；
+# - **原因** = 使用 / 打出（本引擎同为 ``USE``）+ **弃置**（判据 = :func:`discard_loss`：
+#   直接弃置走 ``DISCARD``、【过河拆桥】一类"别人动手弃置你的牌"走 ``LOSE`` 且带操使者）；
+#   重铸 / 拼点 / **顶替** / 置入 / 摸牌 / 判定一律不算（用户 2026-12-05 Q4；同日实机报障
+#   「过河拆桥拆掉了闪却不触发」⇒ 弃置判据补上 LOSE 那一档）；
+# - **回合外** = 这次失去牌**不发生在自己的回合里**（用户 Q3 的措辞：持有者失去牌时
+#   "如果是其回合外"才成立）；
+# - **逐张**：「一张红色牌」有限定词 ⇒ 一次失去两张红牌触发两次（默认读法（三））。
+# ---------------------------------------------------------------------------
+
+MINGZHE = hero_skill_id("zhugejin", "mingzhe")
+"""SP诸葛瑾【明哲】的全限定技能 id。"""
+
+
+def discard_loss(move: MoveEvent | None) -> bool:
+    """这次失去牌算不算**弃置**（用户 2026-12-05：「被弃置也是弃置」）。
+
+    判据分两档，因为引擎里"弃置"落在**两个** ``MoveReason`` 上：
+
+    - ``DISCARD``——**直接弃置**（弃牌阶段的弃牌、【寒冰剑】弃其两张、【刚烈】自己弃
+      两张、【峻刑】弃其手牌……所有效果型弃置都走这一档）；
+    - ``LOSE`` + **落点弃牌堆** + **有操使者**——**【过河拆桥】这类"别人动手"的弃置**：
+      它在 ``effects/ops._move_lost_cards`` 里搬牌（``owner = actor = 锦囊使用者``）。
+
+    **不算**的 ``LOSE``：① **顶替**（旧装备进弃牌堆，`game.move_used_card_to_equip_zone`
+    搬牌时**不给** ``actor``）；② **【顺手牵羊】/ 借刀交武器**（落点是别人的手牌，不是
+    弃牌堆）；③ 判定区 → 处理区、改判替换（区域不对，``loses_card`` 已经先挡掉）。
+    重铸 / 拼点各有独立 ``MoveReason``，天然不算。
+    """
+    if move is None:
+        return False
+    if move.reason is MoveReason.DISCARD:
+        return True
+    if move.reason is MoveReason.LOSE:
+        return move.to_zone.zone is Zone.DISCARD and move.actor is not None
+    return False
+
+
+def _mingzhe_red(state: GameState, card: CardRef) -> bool:
+    """这张牌是不是红色（实体牌的 ``color``；虚拟牌没有实体面，调用方拿不到它）。"""
+    face = state.card(card.card_id)
+    return face.color is Color.RED
+
+
+def _mingzhe_trigger(state: GameState, move: MoveEvent, owner: int) -> bool:
+    """【明哲】的布尔判据（:class:`MoveAfterSkill` 的 ``trigger``）。"""
+    if not loses_card(move, owner):
+        return False
+    if move.reason is not MoveReason.USE and not discard_loss(move):
+        return False
+    if state.turn_seat == owner:
+        # 「于回合外」：这次失去牌发生在我自己的回合里 ⇒ 条件不成立。
+        return False
+    return any(_mingzhe_red(state, card) for card in move.cards)
+
+
+def _mingzhe_count(state: GameState, move: MoveEvent, owner: int) -> int:
+    """【明哲】这次移动触发**几次** = 这批牌里的**红色**牌张数（「一张」⇒ 逐张）。"""
+    if not _mingzhe_trigger(state, move, owner):
+        return 0
+    return sum(1 for card in move.cards if _mingzhe_red(state, card))
+
+
+def _mingzhe_delegate(host: Any, frame: Any) -> Any:
+    """【明哲】的旧回调（``_MINGZHE`` 在下方定义 ⇒ 取绑定方法要晚一步）。"""
+    return _MINGZHE.handle(host, frame)
+
+
+MINGZHE_FLOW = SkillFlow(name="mingzhe", steps=(), effect=zero_step_effect(_mingzhe_delegate))
+"""【明哲】的零步流水线：[是否发动] → 摸一张牌（无步骤）。"""
+
+
+_MINGZHE = MoveAfterSkill(
+    # SP诸葛瑾【明哲】：当你于回合外因使用、打出或弃置而失去一张红色牌时，你可以摸一张牌。
+    hero_id="zhugejin",
+    short_id="mingzhe",
+    draws=1,
+    trigger=_mingzhe_trigger,
+    flow=MINGZHE_FLOW,
+    trigger_count=_mingzhe_count,
+)
+
 MOVE_AFTER_SKILLS: tuple[MoveAfterSkill, ...] = (
     _LIANYING,
     _XIAOJI,
     _JIE_XIAOJI,
     _SUNSHANGXIANG_SP_XIAOJI,
+    _MINGZHE,
 )
-"""D 族四条技能的逐字声明（票 07 §要做什么 6 的表 + 界 / SP 两条同形【枭姬】）。"""
+"""D 族五条技能的逐字声明（票 07 §要做什么 6 的表 + 界 / SP 两条同形【枭姬】+【明哲】）。"""
 
 _REQUIREMENTS: dict[str, str] = {
     "lianying": "摸一张牌",
     "xiaoji": "摸两张牌",
+    "mingzhe": "摸一张牌",
 }
 """D 族两条技能的"需要做什么"文案（item 4）；键 = 短 id，与声明同处。"""
 

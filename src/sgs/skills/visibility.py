@@ -218,6 +218,8 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.lukang_mobile.duanyan": {"column": StepVisibility.PUBLIC},
     "hero.lukang_mobile.huairou": {"card": StepVisibility.PUBLIC},
     "hero.maliang.yingyuan": {"seat": StepVisibility.PUBLIC},
+    # zhugejin-sp-mou 票 01：诸葛瑾【弘援】的一步座位（选 1–2 名其他角色）——公开。
+    "hero.zhugejin.hongyuan": {"seat": StepVisibility.PUBLIC},
     "hero.mayunlu.fengpo": {"option": StepVisibility.PUBLIC},
     "hero.pangde_mobile.mengjin": {"card": StepVisibility.PUBLIC},
     "hero.pangtong_sp.guolun": {
