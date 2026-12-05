@@ -41,7 +41,9 @@ from sgs.data import Category, SkillType, card_category, hero_skill_id
 from sgs.effects import (
     CarrierKind,
     Modifier,
+    ModifierContext,
     ModifierPoint,
+    ModifierRole,
     PriorityClass,
     behavior_for,
     damage_base_amount,
@@ -955,6 +957,43 @@ def _zhichi_effectiveness(state: GameState, ctx: Any, current: Any) -> Any:
     return current
 
 
+def _zhichi_cancels_this_card(host: Any, frame: Any) -> bool:
+    """``RESOLVE_START`` 的**纯表现条件**：这一张牌会被【智迟】判无效吗（票 10 / R11）。
+
+    背景：智迟的"无效"是一条 ``EFFECTIVENESS`` 修饰器，决议点是 ``steps.resolve_start`` 的
+    ``target_is_effective``——纯谓词、不写记录、没有钩子 ⇒ 每次"取消一张牌"都没有字、没有声，
+    只有**触发那一刻**（受伤后）公告过一次。用户裁定（R11 方案 A）：在同一个「使用结算开始时」
+    再挂一条**只公告**的强制钩子，把这一帧的事实重新喂给**同一条谓词**问"你会改吗"；条件为真
+    ⇒ ``announce=True`` ⇒ 一条 ``skill_activations``（墨字 = 技能中文名 + 语音）。
+
+    ``RESOLVE_START`` 的 emit 在真检查**之前**（``steps.py:665-674``），所以这一次求值与随后
+    的决议读的是同一帧的同一批事实（卡牌 / 目标 / 持有者 / `zhichi_active`），不是第二份规则。
+    ``MATCH_OWNER_KEY`` 由派发环在条件求值期写下（这是"这条技能实例归谁"）。
+
+    只读：不写状态、不落记录、不提问。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    card = frame.data.get("card")
+    targets = tuple(frame.data.get("targets") or ())
+    if owner is None or card is None or not targets:
+        return False
+    cursor = int(frame.data.get("cursor", 0) or 0)
+    if not 0 <= cursor < len(targets):
+        return False
+    target = int(targets[cursor])
+    if target != int(owner):
+        # `_zhichi_effectiveness` 自己会判 `ctx.owner == ctx.target`；先省一次链。
+        return False
+    ctx = ModifierContext(
+        subject=int(frame.data.get("source", -1)),
+        target=target,
+        role=ModifierRole.TARGET,
+        card=card,
+        owner=int(owner),
+    )
+    return _zhichi_effectiveness(host.state, ctx, True) is False
+
+
 _ZHICHI_DEF = SkillDef(
     skill_id=CHENGONG_ZHICHI,
     locked=True,
@@ -965,15 +1004,25 @@ _ZHICHI_DEF = SkillDef(
             condition=_zhichi_condition,
             handler=_zhichi,
             # 锁定技的强制段默认静默，但这次效果是**可见的**（牌打过来没效果）⇒ 显式公告，
-            # 与【父荫】同一条先例。
+            # 与【父荫】同一条先例。**保留**（R11）：触发那一刻的公告不是"每次取消"那一档。
             announce=True,
+        ),
+        # 票 10 / R11：**每次取消都有字**。纯表现段（空 handler）⇒ `announce_only`；
+        # 条件复用同一谓词 ⇒ 只有这一张牌**真的会**被智迟判无效时才公告。
+        Hook(
+            Timing.RESOLVE_START,
+            condition=_zhichi_cancels_this_card,
+            handler=lambda host, frame: None,
+            forced=True,
+            announce=True,
+            announce_only=True,
         ),
     ),
     modifiers=(Modifier(ModifierPoint.EFFECTIVENESS, _zhichi_effectiveness),),
     badge=BadgeKind.WINDOW,
     requirement=_ZHICHI_REQUIREMENT,
 )
-"""【智迟】的声明（锁定技：一个伤害后强制钩子 + 一个目标级无效修饰器 + 座位标签）。"""
+"""【智迟】的声明（锁定技：伤害后强制钩子 + 每次取消的只公告钩子 + 目标级无效修饰器 + 座位标签）。"""
 
 CHENGONG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZHICHI_DEF,)
 """陈宫【智迟】（【明策】是 A 族，声明在 ``active.py`` 的 ``ACTIVE_SKILLS``）。"""

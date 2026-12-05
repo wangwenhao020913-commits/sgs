@@ -30420,6 +30420,27 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     check("U-SKILLVOICE-03c 从关到开：下一条照常自起一路（开关只拦「建」，不改排播）",
       builtSince(mark03b).length === 1, `built=${builtSince(mark03b).length}`);
 
+    /* ---- U-SKILLVOICE-09（bug-batch 2026q5 票 10 / R11）：同 120ms 内两条 ⇒
+     * 1 条墨字 + **2 次语音**（"墨字保持同窗合并、语音逐张"，用户 Q8）。此前合并会把语音
+     * 一起丢掉（智迟"每次取消都有字"于是只有第一张有声）。 */
+    open();
+    const mergeMark = audioLog.length;
+    const mergeInkBefore = floatCount();
+    batch(
+      [query(1, 1), action(2, 1), query(3, 1), action(4, 1)],
+      [skillEvent(2, 1, "反间"), skillEvent(4, 1, "反间")],
+    );
+    step(4);
+    const mergeBuilt = builtSince(mergeMark);
+    check("U-SKILLVOICE-09a 同窗两条：墨字只一条（画面合并）",
+      floatCount() === mergeInkBefore + 1,
+      `inks=${floatCount() - mergeInkBefore}`);
+    check("U-SKILLVOICE-09b 同窗两条：台词**逐条**（两条独立 Audio，各自 play 一次）",
+      mergeBuilt.length === 2
+        && mergeBuilt.every((audio) => /^\/art\/周瑜\/周瑜\/voice\/反间\//.test(pathOf(audio)))
+        && mergeBuilt.every((audio) => audio.playCalls === 1),
+      `built=${JSON.stringify(mergeBuilt.map(pathOf))}`);
+
     /* ---- U-SKILLVOICE-04：阵亡 —— 谁死念谁（fx-death.js 起动那一刻）---- */
     open();
     const mark04 = audioLog.length;

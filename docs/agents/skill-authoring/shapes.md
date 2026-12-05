@@ -156,6 +156,7 @@
 | `ROUND_START` | **每轮开始时**（自制包·锋·于禁【定乱】= 首个载体，feng-yujin 票 02）：轮边界（本轮第一个自然回合的「回合开始前」之前），帧外派发点 `Engine._dispatch_round_start`，座位环从**本轮起始座位**起；**惰性**——没有载体时一条记录都不落（标准 47 条金录像逐字节不变）。额外回合不推进轮次 ⇒ 不触发。 |
 | `PLAY_ON_PLAY` | 打出牌时（界护驾/界激将 ②） |
 | `RESOLVE_EFFECT` | 生效时（界谦逊） |
+| `RESOLVE_START` | **使用结算开始时**（RESOLVE 帧的第一孔；陈宫【智迟】的"取消这张牌"是首个**纯表现**载体，bug-batch-2026q5 票 10）：`emit` 在真检查 `target_is_effective` **之前**，故挂在上面的钩子与那次判定是**同一谓词的两次求值**（`forced=True` 的纯表现段：`handler` 空、`announce_only` 出墨字 + 语音；条件里复用同一谓词，不另起一份判据）。**它不取代** `RESOLVE_EFFECT`（生效时）与逐目标的 `RESOLVE_END`：前者是"生效"的时机、本行是"结算开始"的时机。装备牌没有 RESOLVE 帧（`final_zone = EQUIP`），故挂在它上面的效果对装备牌天然不派发 |
 | `RESOLVE_AFTER_END` | **使用结算结束后**（界黄忠移动版【烈弓】② 的「本次使用 + 该目标 +1」记账清扫 = 首个载体，jie-feng-batch 票 01）：USE 帧的**最后一步** `use_after_end` 派发一次（多目标也只有一个 USE 帧，故它是"本次使用结束"的准确落点）；与逐目标的 `RESOLVE_END` / `RESOLVE_AFTER_END`（RESOLVE 帧里逐目标）不是同一个时点 |
 | `JUDGE_CARD_EFFECT` | **判定牌生效时**（皇甫嵩【讨乱】= 首个载体，huangfusong 票 02）：夹在改判窗口（`JUDGE_CARD_BEFORE_EFFECT`）与「生效后」之间，是「终止此次判定」的唯一落点（钩子调 `Engine.terminate_judgment`：跳过生效后与后果 op、判定结果不生效、延时锦囊回判定区）。**惰性**派发——没有载体时连记录都不落（47 条金录像逐字节不变） |
 | `JUDGE_CARD_AFTER_EFFECT` | 判定牌生效后（天妒） |

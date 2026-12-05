@@ -946,10 +946,18 @@ def test_chengong_is_in_the_ol_table_with_mingce_and_zhichi() -> None:
     assert [skill.id for skill in hero.skills] == ["mingce", "zhichi"]
 
 
-def test_zhichi_declares_a_damage_after_hook_an_effectiveness_modifier_and_a_badge() -> None:
+def test_zhichi_declares_a_damage_after_hook_a_resolve_start_announce_hook_a_modifier_and_a_badge() -> None:
+    """两条钩子：触发那一刻的公告（keep，R11）+ **每次取消的只公告钩子**（票 10 / R11 方案 A）。"""
     definition = CATALOG[CHENGONG_ZHICHI]
     assert definition.locked is True, "锁定技：不问「是否发动」"
-    assert [hook.timing for hook in definition.hooks] == [Timing.DAMAGE_AFTER_TAKE]
+    assert [hook.timing for hook in definition.hooks] == [
+        Timing.DAMAGE_AFTER_TAKE,
+        Timing.RESOLVE_START,
+    ]
+    announce_hook = definition.hooks[1]
+    assert announce_hook.forced is True and announce_hook.announce is True
+    assert announce_hook.announce_only is True, "纯表现段：空 handler + 只公告"
+    assert announce_hook.condition is not None, "条件必须复用「这张牌会被智迟判无效」"
     assert [modifier.point.name for modifier in definition.modifiers] == ["EFFECTIVENESS"]
     assert definition.badge is not None and definition.badge.value == "window"
 
@@ -1080,6 +1088,111 @@ def test_mingce_is_not_offered_without_an_equipment_card_or_slash() -> None:
         hand=(cards_of_type(PACK, "peach")[0], cards_of_type(PACK, "dodge")[0]),
     )
     assert preactivation_for(state, 0, MINGCE) == (), "付不起 ⇒ 清单渲不出来 ⇒ 不出现"
+
+
+# ---------------------------------------------------------------------------
+# 票 10 / R11：智迟「每次取消都有字」——只公告的 RESOLVE_START 钩子
+# ---------------------------------------------------------------------------
+
+
+def test_zhichi_announces_every_cancelled_card():
+    """两张牌各结算一次 ⇒ **两条** ``skill_activations``，锚在各自那条 ``RESOLVE_START`` 上。
+
+    【杀】与普通锦囊都在智迟的无效范围内；两条公告的墨字 = 技能中文名（前端从
+    ``skill_events`` 的 ``name`` 读），语音由前端按事件逐条播（票 10 的合并闸门）。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    duel = cards_of_type(PACK, "duel")[0]
+    state = _chengong_state(other_hand=(slash, duel), turn_seat=1, first_seat=1)
+    state.player(0).zhichi_active = True
+    engine = Engine.from_state(state, seed=1)
+
+    class _UseBoth:
+        def __init__(self) -> None:
+            self.used: list[int] = []
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE":
+                for wanted in (slash, duel):
+                    if wanted in self.used:
+                        continue
+                    for action in query.legal_actions:
+                        if isinstance(action, UseCard) and action.card.card_id == wanted:
+                            self.used.append(wanted)
+                            return action
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            return _pass_or_first(query)
+
+    driver = _UseBoth()
+    run_queries(
+        engine,
+        [PassPlayer(), driver],
+        lambda e: len(driver.used) == 2 and duel in e.state.discard and slash in e.state.discard,
+    )
+
+    assert engine.state.player(0).hp == 3, "两张牌都被智迟取消：陈宫不掉血"
+    activations = [
+        activation
+        for activation in engine.skill_activations
+        if activation.skill_id == CHENGONG_ZHICHI
+    ]
+    assert len(activations) == 2, (
+        f"每次取消一条公告（触发那一次公告也在这条缓冲里，但本局没有触发伤害）：{activations}"
+    )
+    assert all(activation.seat == 0 for activation in activations)
+    assert all(activation.ink is True for activation in activations), "墨字要亮"
+    anchors = [
+        record.seq
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.RESOLVE_START
+        and record.actor == 1
+        and tuple(record.targets) == (0,)
+    ]
+    assert [activation.seq for activation in activations] == anchors, (
+        "公告锚在那张牌自己的「使用结算开始时」记录上（前端回放到它才出字）"
+    )
+
+
+def test_zhichi_announce_condition_reuses_the_same_predicate():
+    """条件复用 ``_zhichi_effectiveness``：【杀】/普通锦囊成立，【桃】/延时锦囊不成立。
+
+    ``RESOLVE_START`` 的 emit 在真检查**之前**，条件与随后那次决议读的是同一帧事实。
+    这是"零条公告"那一半的机械锚（【桃】/延时锦囊各一条）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills.catalog import MATCH_OWNER_KEY
+    from sgs.skills.hero_yijiang_2011 import _zhichi_cancels_this_card
+
+    state = _chengong_state()
+    state.player(0).zhichi_active = True
+    host = SimpleNamespace(state=state)
+
+    def frame(card, *, targets=(0,)):
+        return SimpleNamespace(
+            data={
+                MATCH_OWNER_KEY: 0,
+                "source": 1,
+                "targets": targets,
+                "card": card,
+            }
+        )
+
+    slash = state.card(cards_of_type(PACK, "slash")[0])
+    duel = state.card(cards_of_type(PACK, "duel")[0])
+    peach = state.card(cards_of_type(PACK, "peach")[0])
+    indulgence = state.card(cards_of_type(PACK, "indulgence")[0])
+
+    assert _zhichi_cancels_this_card(host, frame(slash)) is True
+    assert _zhichi_cancels_this_card(host, frame(duel)) is True
+    assert _zhichi_cancels_this_card(host, frame(peach)) is False, "桃不是杀、也不是锦囊"
+    assert _zhichi_cancels_this_card(host, frame(indulgence)) is False, "延时锦囊不在范围内"
+    assert _zhichi_cancels_this_card(host, frame(slash, targets=(1,))) is False, (
+        "这张牌没打在我身上：不公告"
+    )
+    state.player(0).zhichi_active = False
+    assert _zhichi_cancels_this_card(host, frame(slash)) is False, "没挂上智迟：一条都不公告"
 
 
 def _park_at_mingce_play_phase(state):

@@ -2362,6 +2362,12 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             seats=[SeatSpec(hand=(_PROBE_SOURCE_CARD,)), SeatSpec(hp=1), SeatSpec()],
             processing=(_PROBE_PROCESSING_SLASH,),
         )
+    if skill_id == "hero.chengong.zhichi":
+        # bug-batch 2026q5 票 10：第二条钩子（每次取消）要求「智迟已挂上」；第一条
+        # （受伤后触发）不看这一位 ⇒ 同一个局面能同时作两条的正面对照。
+        state = _probe_state()
+        state.player(ME).zhichi_active = True
+        return state
     return _probe_state()
 
 
@@ -2937,8 +2943,11 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.shen_ganning.jieying_mark": (_HookFrame(source=ME),),
         # yijiang-2011-chengong-masu 票 01：陈宫【智迟】——"受伤的是持有者"；"于回合外"由
         # 探针局面（没有回合角色）满足，故只带 target=ME。
+        # bug-batch 2026q5 票 10：第二条是「每次取消」的只公告钩子——条件读"这一张牌会被
+        # 智迟判无效"，探针帧因此要给**牌**（普通【杀】）与当前目标；局面里挂了智迟。
         "hero.chengong.zhichi": (
             _HookFrame(target=ME),
+            _HookFrame(source=0, targets=(ME,), card=_probe_state().card(_PROBE_CHANNEL_SLASH)),
         ),
         # yijiang-2011-chengong-masu 票 02：马谡【制蛮】——"造成伤害的是持有者"且受伤者不是
         # 自己（探针局面没有"已防止"标签）。

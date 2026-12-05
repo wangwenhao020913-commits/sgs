@@ -447,6 +447,11 @@ function playSkillEvent(event, now = stageNow()) {
  * **同窗合并**（票 06 / R5-⑤）：同一 `(skill_id, seat)` 在 :data:`SKILL_EVENT_MERGE_MS`
  * 内只演第一条。它是**去重**，不是节流——窗口外照常演，也不改变"该不该公告"的语义。
  * `now` 可注入（烟测用 `㉿FX-01` 把墙钟停在窗口内外两侧）。
+ *
+ * **合并只丢画面、不丢声音**（bug-batch 2026q5 票 10 / R11 / 用户 Q8）：同窗内的第二条
+ * 跳过墨字 / 白光 / 线，**语音照播**（"墨字保持 120ms 同窗合并、语音逐张"）。此前整条
+ * `continue` 把语音一起丢了，智迟"每次取消都有字"就变成"每次取消都有字，但只有第一张有
+ * 声"——实测口径的偏差，按用户原文改。
  */
 function fireSkillEventsThrough(seq = Infinity, now = stageNow()) {
   const events = state.skillEvents || [];
@@ -466,7 +471,12 @@ function fireSkillEventsThrough(seq = Infinity, now = stageNow()) {
     const key = skillEventMergeKey(event);
     if (key !== null) {
       const previous = skillEventPlayedAt.get(key);
-      if (previous !== undefined && at - previous < SKILL_EVENT_MERGE_MS) continue;
+      if (previous !== undefined && at - previous < SKILL_EVENT_MERGE_MS) {
+        // 同窗：画面丢、语音留。`event.ink === false` 是既有的"只关亮字 / 白光 / 线、
+        // 语音照播"轴（票 04 / spec §4）——同窗那一档借它，不新造第二个开关。
+        playSkillEvent({ ...event, ink: false }, at);
+        continue;
+      }
       skillEventPlayedAt.set(key, at);
     }
     playSkillEvent(event, at);
