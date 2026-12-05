@@ -241,6 +241,12 @@ function isWatchChoiceStep(pending) {
   if (!pending || pending.kind !== "SELECT_OPTION") return false;
   if (!Array.isArray(pending.revealed) || !pending.revealed.length) return false;
   if (pending.option_seats && Object.keys(pending.option_seats).length) return false;
+  // zhugejin-sp-mou 票 05（验收窗口③ 报障）：**单选项确认**（唯一选项 + 放弃）不算这一档。
+  // 【缓释】第 ③ 问就是它：`revealed` 是**自己手里**那张被挑中的牌，不是"看着一堆牌选一项"
+  // ——牌面由牌桌承担（`card-face.js:cardFace` 按 `revealed` 高亮那张手牌），出口仍是
+  // 提示条右端的「提交 / 放弃」。尸计（单选项但**不可**放弃）与【义起】（三选项）都不是
+  // 这个形状，判据不变。
+  if (isSingleOptionalOption(pending)) return false;
   return true;
 }
 

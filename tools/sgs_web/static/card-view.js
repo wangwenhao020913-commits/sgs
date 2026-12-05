@@ -367,7 +367,11 @@ function cardFaceNode(card, opts = {}) {
   if (opts.selected) node.classList.add("sel");
   if (opts.picked) node.classList.add("picked");
   if (opts.static) node.classList.add("static");
-  if (!opts.static && opts.usable === false) node.classList.add("dis");
+  // 已选态**不置灰**（zhugejin-sp-mou 票 05：【缓释】第 ③ 问把"被判定者挑中的那张手牌"
+  // 画成只读的 `.picked`——它不可点，但正是这一刻要看的那张；`.dis` 的 0.42 透明会把绿框
+  // 和 ✓ 一起压暗）。其余 `picked && !usable` 的组合在既有形态里不存在（弃牌 / 提供 B /
+  // 预发动选中的牌本来就可点）。
+  if (!opts.static && opts.usable === false && !opts.picked) node.classList.add("dis");
   if (card.attribute === "火焰") node.classList.add("attr-fire");
   if (card.attribute === "雷电") node.classList.add("attr-thunder");
   node.setAttribute("data-card-id", String(card.card_id));

@@ -45,6 +45,20 @@ function provideSlotIndex(pending, cardId) {
   return -1;
 }
 
+/** 服务端在这一问里**授予观看 / 点名**、且就是自家手牌的那张牌（zhugejin-sp-mou 票 05）。
+ *
+ * 判据只读载荷形状：`SELECT_OPTION` ∧ `revealed` 里含这张牌。当前唯一生产者 = 改判窗口
+ * SUBJECT 档的第 ③ 问（引擎 `_rejudge_subject_offer` 把被判定者挑中的那张随 `revealed`
+ * 下发）：投影按查看者收口（`_mask_watched_faces` 对非应答者把 `revealed` 抹空）⇒ 只有
+ * 被问的那个人看得到这一格。别的 `revealed`（【遗计】的牌堆顶、【义起】的弃牌堆顶、
+ * 【尸计】看别人的手牌）都不是**自家手牌**里的牌，命中不了这张。
+ */
+function watchedOwnHandCard(pending, cardId) {
+  if (!pending || pending.kind !== "SELECT_OPTION") return false;
+  const cards = pending.revealed || [];
+  return cards.some((card) => card && String(card.card_id) === String(cardId));
+}
+
 /** 这张牌此刻的 ``{selectable, selected, picked, slotIndex}``——**唯一**的置灰 / 选中派生
  *  （票 14 §D）。``selected`` = 焦点牌；``picked`` = 已收进待弃置 / 面内已选 / 预发动已选。
  *
@@ -96,6 +110,13 @@ function cardFace(pending, card) {
       selectable: picked || state.picks.length < (pending.count || 0),
       selected: false, picked, slotIndex: -1,
     };
+  }
+  if (watchedOwnHandCard(pending, card.card_id)) {
+    // 服务端在**选项确认步**里点名的那张**自家手牌**（zhugejin-sp-mou 票 05：【缓释】第 ③
+    // 问把被判定者挑中的那张随 `revealed` 下发）——只读高亮，画成「已选」的绿框 + ✓：
+    // 这一步问的是"用不用这张牌"，持有者必须一眼看出是哪一张。它**不是候选**（点它无效：
+    // `toggleFocus` 只在手选面里生效）。
+    return { selectable: false, selected: false, picked: true, slotIndex: -1 };
   }
   if (state.preactivation) {
     const pa = state.preactivation;

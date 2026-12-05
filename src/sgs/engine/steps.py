@@ -2464,6 +2464,12 @@ def _rejudge_subject_offer(
         skill_id=f"{offer.skill_id}:{REJUDGE_CONFIRM_OPTION}",
         options=(REJUDGE_CONFIRM_OPTION,),
         optional=True,
+        # 让持有者**看清**被挑中的是哪一张（验收窗口③ 报障：③ 只问"是否用这张"，牌桌上
+        # 却看不出是哪张手牌）。牌面随这一问下发 `revealed`：投影把它送进持有者的载荷
+        # （非应答者由 `_mask_watched_faces` 抹掉），界面把那张手牌高亮
+        # （`static/card-face.js:cardFace` 的 `SELECT_OPTION` + `revealed` 分支）。
+        # 持有者本来就看得到自己的手牌，这一格只是"哪一张被挑中"的展示事实。
+        revealed=(host.state.card(int(picked[0])),),
     )
     if host.suspended(confirmed):
         return "stay", None
