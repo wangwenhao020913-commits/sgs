@@ -58,6 +58,7 @@ from sgs.skills import (
     SEAT_PREFIX,
     YIJUE,
     YIYUN,
+    fenyin_record,
     ModifierPoint,
     SkillSourceKind,
     BadgeScope,
@@ -1683,8 +1684,6 @@ def _fenyin_badge(state: Any, seat: int) -> dict[str, Any] | None:
     - **无色与红黑是三个值**（用户 R3 = 值语义）：``无色`` 单独一档，不与"无"混用。
     - ``parts`` 只在红 / 黑时出现（要上色），拼接恒等于 ``label``。
     """
-    from sgs.skills.hero_xiuli import fenyin_record
-
     if state.turn_seat != seat:
         return None
     record = fenyin_record(state, seat)

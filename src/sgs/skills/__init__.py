@@ -329,6 +329,9 @@ from .hero_guanyu import (  # noqa: E402  （接入层的公开读口：义云�
     YIYUN,
     yiyun_recorded_suits,
 )
+from .hero_xiuli import (  # noqa: E402  （接入层的公开读口：奋音的座位标签记录）
+    fenyin_record,
+)
 from .awakening import (
     LVMENG_GONGXIN,
     LVMENG_QINXUE,
@@ -651,6 +654,7 @@ __all__ = (
     "seat_choice",
     "yiyun_recorded_suits",
     "YIYUN",
+    "fenyin_record",
 )
 
 
