@@ -79,6 +79,7 @@ from sgs.skills import (
     limited_skill_used,
     lord_skill_allowed,
     resolve_instances,
+    skill_level,
     skill_used_this_turn,
 )
 from sgs.state import (
@@ -543,6 +544,8 @@ def _skill_entry(
     skill_type: str | None = None,
     star: bool = False,
     state: str = "active",
+    game_state: Any | None = None,
+    seat: int | None = None,
 ) -> dict[str, Any]:
     """技能条目的**公共只读键**（可操作清单 / 详情清单共用，避免两边各抄一份）。
 
@@ -554,10 +557,17 @@ def _skill_entry(
     「本仓实现 / 本仓裁定…」及其后全部在服务端截掉）。详情清单与可操作清单共用这一条
     ——首页右栏（``serve.hero_catalog``）早就读同一个函数，"首页裁切 / 详情全文"的历史差异
     到此为止；前端零正则、零第二份裁切规则。
+
+    **等级**（bingshi-shi-zhonghui 票 05；用户 2026-12-06 Q15 = B）：``game_state`` /
+    ``seat`` 给定时，**只有** ``level_max > 1`` 的技能才加 ``level`` / ``level_max`` 两个键
+    （值由 :func:`sgs.skills.skill_level` 现算，缺键 = 1）。默认 1/1 的既有技能因此载荷逐
+    字节不变；等级是**公开事实**（技能明置、等级画在详情技能行上），可对任意座位下发。
+    两处清单（:func:`seat_skill_display` / :func:`build_skills`）必须**同源**——都走本函数，
+    不许各算一份。
     """
     if state not in SKILL_STATES:  # pragma: no cover - 闭集，防御性守卫
         raise ValueError(f"未知的技能状态 {state!r}（可选 {SKILL_STATES}）")
-    return {
+    entry = {
         "skill_id": definition.skill_id,
         "name": name,
         "skill_type": skill_type
@@ -568,6 +578,10 @@ def _skill_entry(
         "state": state,
         "description": display_skill_description(definition.skill_id),
     }
+    if game_state is not None and seat is not None and int(definition.level_max) > 1:
+        entry["level"] = skill_level(game_state, int(seat), definition.skill_id)
+        entry["level_max"] = int(definition.level_max)
+    return entry
 
 
 def _card_tag_payloads(state: Any, card_id: Any, viewer: int | None) -> list[dict[str, str]]:
@@ -2337,7 +2351,12 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
             return
         seen.add(definition.skill_id)
         entry = _skill_entry(
-            definition, name, star=star, state=state_of(definition.skill_id)
+            definition,
+            name,
+            star=star,
+            state=state_of(definition.skill_id),
+            game_state=state,
+            seat=seat,
         )
         entry["ui"] = {"passive": _is_passive_skill(definition)}
         # 限定 / 觉醒的整局状态：与 `build_skills` 同一份引擎只读口、同一组键名。详情窗
@@ -2554,6 +2573,10 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
             skill_type=skill_type,
             star=star,
             state="suppressed" if suppressed else "active",
+            # 等级跟着**实例持有者**走（票 05 的「每座位一份」）：跨座位授予的【黄天】在
+            # 同势力座位的按钮区照列，但"这条技能几级"问的是持有者那份状态。
+            game_state=state,
+            seat=int(instance.owner),
         )
         ui = _skill_ui(definition, actions, hand, virtual)
         if suppressed:

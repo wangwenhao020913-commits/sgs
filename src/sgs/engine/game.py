@@ -203,6 +203,7 @@ from sgs.state import (
     SkillActivationContext,
     SkillActivationQuery,
     SkillGainDelta,
+    SkillLevelChangeDelta,
     SkillLoseDelta,
     SkillSuppressDelta,
     SkillSuppression,
@@ -7027,6 +7028,140 @@ class Engine:
             return False
         return satisfy_awakening_condition(self.state, seat, skill_id)
 
+    # -- 技能等级（bingshi-shi-zhonghui 票 05；用户 2026-12-06 Q15 = B）-------------
+
+    def skill_level(self, seat: int, skill_id: str) -> int:
+        """``seat`` 的 ``skill_id`` 这条技能**当前是几级**（FrameHost 转发；缺键 = 1）。
+
+        技能回调只认 ``host.skill_level(seat, skill_id)`` 这个读口（与
+        :meth:`gain_charge` / :meth:`grant_skill` 同一条纪律）：实现转给
+        :func:`sgs.skills.skill_level`，不在引擎里另算一份。
+        """
+        from sgs.skills import skill_level as _skill_level
+
+        return _skill_level(self.state, seat, skill_id)
+
+    def upgrade_skill(
+        self,
+        seat: int | Frame | None,
+        skill_id: str | int,
+        amount: int | str = 1,
+        frame: Frame | int | None = None,
+    ) -> bool:
+        """把 ``seat`` 的 ``skill_id`` 升 ``amount`` 级（票 05 的唯一升级写入口）。
+
+        **两种调用形态**（票面 §3.2 同时给了两个签名，而技能回调拿到的 ``host`` 就是引擎
+        本身，故两种都由本方法收——区分靠第二个位置参数的类型，技能 id 恒为 ``str``）：
+
+        - 外部 / 测试 / 投影：``upgrade_skill(seat, skill_id, amount=1, *, frame=...)``；
+        - 技能回调 / FrameHost（票 11 的 ``host.upgrade_skill(frame, owner, KECHANG, 1)``）：
+          ``upgrade_skill(frame, seat, skill_id, amount=1)``。
+
+        前提（任一不成立 ⇒ ``False``、零变化、不发 delta）：
+        目标座位在 ``resolve_instances(include_suppressed=True)`` 里有这条实例（**失效 ≠
+        失去**，失效可升；失去不可）；该定义 ``level_max > level_min``（否则不可升降）。
+        夹取 = ``clamp(当前 ± amount, level_min, level_max)``；``新的 == 当前`` ⇒ ``False``。
+        成功 ⇒ 写 :attr:`~sgs.state.Player.skill_levels` + 发公开的
+        :class:`~sgs.state.SkillLevelChangeDelta`。``amount <= 0`` ⇒ ``ValueError``。
+        """
+        if not isinstance(amount, (int, str)):
+            raise TypeError("upgrade_skill 的 amount 必须是正整数")
+        target_seat, target_skill, shift, call_frame = self._level_call_args(
+            seat, skill_id, amount, frame, method="upgrade_skill"
+        )
+        if shift <= 0:
+            raise ValueError(f"upgrade_skill 的 amount 必须是正整数（实得 {shift!r}）")
+        return self._shift_skill_level(
+            target_seat, target_skill, +shift, frame=call_frame
+        )
+
+    def downgrade_skill(
+        self,
+        seat: int | Frame | None,
+        skill_id: str | int,
+        amount: int | str = 1,
+        frame: Frame | int | None = None,
+    ) -> bool:
+        """把 ``seat`` 的 ``skill_id`` 降 ``amount`` 级（票 05 的唯一降级写入口）。
+
+        与 :meth:`upgrade_skill` 完全对称：同一道 clamp（``level_min`` 那端），同两种调用
+        形态，同一返回值语义。``level_min=1`` 的正常技能因此**降不到 0**；
+        ``level_min=0`` 的技能可以降到 0（票面 §6 的判据）。
+        """
+        if not isinstance(amount, (int, str)):
+            raise TypeError("downgrade_skill 的 amount 必须是正整数")
+        target_seat, target_skill, shift, call_frame = self._level_call_args(
+            seat, skill_id, amount, frame, method="downgrade_skill"
+        )
+        if shift <= 0:
+            raise ValueError(f"downgrade_skill 的 amount 必须是正整数（实得 {shift!r}）")
+        return self._shift_skill_level(
+            target_seat, target_skill, -shift, frame=call_frame
+        )
+
+    def _level_call_args(
+        self,
+        first: int | Frame | None,
+        second: str | int,
+        third: int | str,
+        fourth: Frame | int | None,
+        *,
+        method: str,
+    ) -> tuple[int, str, int, Frame | None]:
+        """把 :meth:`upgrade_skill` / :meth:`downgrade_skill` 的**两种调用形态**归一化。
+
+        frame-first 的第二个位置参数是**座位号**（``int``），seat-first 的是**技能 id**
+        （``str``）——这就是唯一的判别式，故不存在"哪个参数算 frame"的猜测：
+        ``(frame, seat, skill_id[, amount])`` ⇒ ``(seat, skill_id, amount, frame)``；
+        ``(seat, skill_id[, amount])`` ⇒ ``frame`` 由第 4 个位置参数 / 关键字给出。
+        """
+        if isinstance(second, int):
+            if not isinstance(third, str):
+                raise TypeError(f"{method}: frame-first 形态的第三个参数必须是技能 id")
+            call_frame = first if isinstance(first, Frame) else None
+            return second, third, fourth if isinstance(fourth, int) else 1, call_frame
+        if not isinstance(first, int):
+            raise TypeError(f"{method}: 第一个参数必须是有该技能的座位号或承载帧")
+        if not isinstance(second, str):
+            raise TypeError(f"{method}: 技能 id 必须是全限定字符串")
+        if not isinstance(third, int):
+            raise TypeError(f"{method}: amount 必须是正整数")
+        if fourth is not None and not isinstance(fourth, Frame):
+            raise TypeError(f"{method}: frame 必须是 Frame 或 None")
+        return first, second, third, fourth
+
+    def _shift_skill_level(
+        self, seat: int, skill_id: str, delta: int, *, frame: Frame | None
+    ) -> bool:
+        """``upgrade_skill`` / ``downgrade_skill`` 共用的**同一道 clamp 与同一个写入面**。
+
+        判据次序（票 05 §3.2）：目标座位有存活实例（含失效）→ 定义可升降（``level_max >
+        level_min``）→ ``clamp`` 后在边界上零变化。**只有真的变化**才写状态、发 delta、
+        返回 ``True``；其余一律 ``False`` 且状态一个字节都不动。
+        """
+        for instance in resolve_instances(self.state, include_suppressed=True):
+            if instance.owner != seat or instance.skill_id != skill_id:
+                continue
+            definition = instance.definition
+            low, high = int(definition.level_min), int(definition.level_max)
+            if high <= low:
+                return False
+            player = self.state.player(seat)
+            before = int(player.skill_levels.get(skill_id, 1))
+            after = max(low, min(before + int(delta), high))
+            if after == before:
+                return False
+            player.skill_levels[skill_id] = after
+            self.emit_delta(
+                SkillLevelChangeDelta(
+                    seat=seat, skill_id=skill_id, before=before, after=after
+                ),
+                frame_id=(frame.frame_id if frame is not None else 0),
+                depth=self.stack.depth,
+            )
+            return True
+        return False
+
     def grant_skill(self, seat: int, skill_id: str, *, frame: Frame | None = None) -> bool:
         """写一个座位的**获得**技能记录并落一条 ``skill_gain``（M6 票 04 的唯一写入口）。
 
@@ -7156,12 +7291,15 @@ class Engine:
     def _skill_gone(self, seat: int, skill_id: str, frame: Frame | None) -> None:
         """**"这条技能不再存在"的标准后果链**（票 01 抽出来的共用段）。
 
-        四步固定次序：清 per-instance 状态（``prune_skill_state``）→ 清随来源消失的牌标签
-        （``_prune_card_tags``）→ 移除它产生的标记 → 把它放在自己武将牌上的牌置入弃牌堆。
-        永久失去（:meth:`lose_skill`）走这里；shan-baozuoci 票 02 的**可逆**失去（左慈换
-        化身）也走同一条链，故以后要给"技能消失"加特例，只改这里一处。
+        五步固定次序：清 per-instance 状态（``prune_skill_state``）→ 弹掉它的**技能等级**
+        （bingshi-shi-zhonghui 票 05：等级是技能的状态，失去即清；失效**不**清，失效 ≠
+        失去）→ 清随来源消失的牌标签（``_prune_card_tags``）→ 移除它产生的标记 → 把它放在
+        自己武将牌上的牌置入弃牌堆。永久失去（:meth:`lose_skill`）走这里；shan-baozuoci
+        票 02 的**可逆**失去（左慈换化身）也走同一条链，故以后要给"技能消失"加特例，只改
+        这里一处。
         """
         prune_skill_state(self.state)
+        self.state.player(seat).skill_levels.pop(skill_id, None)
         # 牌标签的第四项声明（M6 票 09）：来源实例真的消失 ⇒ 随来源消失的标签一并清掉。
         self._prune_card_tags()
         self._drop_markers_of_lost_skill(frame, seat, skill_id)

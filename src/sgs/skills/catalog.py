@@ -176,6 +176,7 @@ __all__ = [
     "reset_phase_skill_state",
     "resolve_instances",
     "same_kingdom",
+    "skill_level",
     "skill_used_this_turn",
     "state_change",
     "step_visibility_of",
@@ -929,6 +930,28 @@ class SkillDef:
     - **AI 不消费**（纯显示）⇒ 不进 ``_AI_READ_POINTS``（`docs/agents/ai-adaptation.md` §5）。
     """
 
+    level_min: int = 1
+    """这条技能的**最低等级**（bingshi-shi-zhonghui 票 05；用户 2026-12-06 Q15 = B）。
+
+    技能等级是**技能的状态**、不是新的技能类型：`0 <= level_min <= level_max` 是结构判据，
+    ``level_max > level_min`` ⇒ 这条技能**可升级 / 降级**，否则 :meth:`~sgs.engine.Engine.
+    upgrade_skill` / ``downgrade_skill`` 恒返回 ``False``（零变化，不是抛错）。
+
+    缺省 1/1 ⇒ **既有技能零变化**（没有新的读取方被触发）。不同等级的效果**没有通用
+    模板**：本字段只声明"这条技能有几档"，效果由每条技能自己读
+    :func:`skill_level` 后按等级分叉。数据侧的另一半住 ``HeroSkill.level_min`` /
+    ``level_max``（加载期逐值对账，只对启用的武将强制）。
+    """
+
+    level_max: int = 1
+    """这条技能的**最高等级**（缺省 1 = 不可升级）。语义见 :attr:`level_min`。
+
+    当前等级住 :attr:`~sgs.state.Player.skill_levels`（按座位 + 全限定技能 id，
+    **缺键 = 1**），写入口唯一 = :meth:`~sgs.engine.Engine.upgrade_skill` /
+    ``downgrade_skill``，读口唯一 = :func:`skill_level`。``SkillDef`` 不被序列化 ⇒
+    本字段不进记录流，47 条标准金录像逐字节不变。
+    """
+
     step_visibility: Mapping[str, StepVisibility] | None = None
     """**每一步答案**进不进公开面（ai-view 票 05；缺省 ``None`` = 没有流式步骤）。
 
@@ -950,6 +973,18 @@ class SkillDef:
     本字段**还没有读取方**：票 05 只登记边界，裁剪公开面是票 06 的事。``SkillDef`` 不被
     序列化 ⇒ 不进记录流，47 条金录像逐字节不变。
     """
+
+    def __post_init__(self) -> None:
+        """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。"""
+        if self.level_min < 0:
+            raise ValueError(
+                f"{self.skill_id} 的 level_min 必须 >= 0（实得 {self.level_min}）"
+            )
+        if self.level_max < self.level_min:
+            raise ValueError(
+                f"{self.skill_id} 的等级区间非法：level_max={self.level_max} < "
+                f"level_min={self.level_min}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2179,6 +2214,25 @@ def satisfy_awakening_condition(state: GameState, seat: int, skill_id: str) -> b
             state.skill_state[key] = flags | _CONDITION_SATISFIED
             return True
     return False
+
+
+def skill_level(state: GameState, seat: int, skill_id: str) -> int:
+    """``seat`` 的 ``skill_id`` 这条技能**当前是几级**（bingshi-shi-zhonghui 票 05 的唯一读口）。
+
+    用户 2026-12-06 裁 Q15 = B：「可升级技能有个通用属性“等级”」——等级是**技能**的状态，
+    不是技能类型、不是失效、也不是获得；它按**座位 + 全限定技能 id** 存一份
+    （:attr:`~sgs.state.Player.skill_levels`），武将牌实例与获得（GRANTED）实例共用同一个键
+    （克昌在主公身上是武将牌实例、在非主公身上是获得实例，问的都是"这条技能几级"）。
+
+    **缺键 = 1**：开局不预写等级（``Engine.grant_skill`` 也不写），只有真的升 / 降过才落键；
+    非可升级技能因此恒读 1。失效**不**清零（失效 ≠ 失去），失去技能时由
+    :meth:`~sgs.engine.Engine._skill_gone` 把键弹掉。
+
+    读口**只此一处**：技能回调写 ``host.skill_level(seat, skill_id)``（引擎侧转发）、投影与
+    测试直接调本函数。写口另一处（``Engine.upgrade_skill`` / ``downgrade_skill``）是唯一
+    写入面；技能回调**不得**直接改 ``Player.skill_levels``。
+    """
+    return int(state.player(seat).skill_levels.get(skill_id, 1))
 
 
 def same_kingdom(state: GameState, a: int, b: int) -> bool:

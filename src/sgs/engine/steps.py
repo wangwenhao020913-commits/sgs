@@ -441,6 +441,33 @@ class FrameHost(StepHost, Protocol):
         """
         ...
 
+    def skill_level(self, seat: int, skill_id: str) -> int:
+        """``seat`` 的 ``skill_id`` 这条技能**当前是几级**（bingshi-shi-zhonghui 票 05）。
+
+        缺键 = 1；技能回调只认这个读口（或 ``sgs.skills.skill_level(state, seat, id)``），
+        不直接读 ``Player.skill_levels``。
+        """
+        ...
+
+    def upgrade_skill(
+        self, frame: Frame | None, seat: int, skill_id: str, amount: int = 1
+    ) -> bool:
+        """把 ``seat`` 的 ``skill_id`` 升 ``amount`` 级（票 05 的唯一升级写入口）。
+
+        ``frame`` = 承载帧（帧外写状态时为 ``None``，记录坐标 ``frame_id = 0``）。不可升降 /
+        已到 ``level_max`` / 目标座位没有该实例 ⇒ ``False``、零变化、不发 delta。
+        """
+        ...
+
+    def downgrade_skill(
+        self, frame: Frame | None, seat: int, skill_id: str, amount: int = 1
+    ) -> bool:
+        """把 ``seat`` 的 ``skill_id`` 降 ``amount`` 级（票 05 的唯一降级写入口）。
+
+        与 :meth:`upgrade_skill` 完全对称（同一道 clamp、同一返回值语义）。
+        """
+        ...
+
 
     def set_draw_phase_count(self, seat: int, count: int) -> None: ...
 

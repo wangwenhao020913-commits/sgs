@@ -134,6 +134,7 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     "pindian": _PayloadRule.PUBLIC,
     "skill_gain": _PayloadRule.PUBLIC,
     "skill_lose": _PayloadRule.PUBLIC,
+    "skill_level_change": _PayloadRule.PUBLIC,
     "skill_suppress": _PayloadRule.PUBLIC,
     "turn_change": _PayloadRule.PUBLIC,
     "wine_change": _PayloadRule.PUBLIC,

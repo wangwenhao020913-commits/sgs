@@ -1376,6 +1376,8 @@
 #table-shell .hero-detail .skill-life.limited-used { border-color: rgba(120, 94, 58, .3); color: #8a7b66; background: #f2e9d8; text-decoration: line-through; }
 #table-shell .hero-detail .skill-life.dormant { border-color: #8d6aa5; color: #5c426f; background: #f4ecf9; }
 #table-shell .hero-detail .skill-life.awakened { border-color: #b08a4a; color: #6f4a00; background: #f7e7c6; font-weight: 700; }
+/* 可升级技能的「N级」（bingshi-shi-zhonghui 票 05）：与上面三档同一个徽标位，只是配色独立。 */
+#table-shell .hero-detail .skill-life.level { border-color: #6b8a5a; color: #33502a; background: #edf3e4; }
 #table-shell .hero-detail .skill-state { margin-left: 0; }
 
 

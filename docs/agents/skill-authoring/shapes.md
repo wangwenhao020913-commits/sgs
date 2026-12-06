@@ -517,6 +517,25 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 - **K1 裁定**（spec §7）：按步骤名登记、不按步序；**不**写进 `SkillFlow`（执行结构与事实面
   结构随不同原因变化，绑死会让每次改动互相牵扯）。
 
+### 3.14 技能等级 `SkillDef.level_min` / `level_max`（bingshi-shi-zhonghui 票 05）
+
+可升级技能的**状态属性**（用户 2026-12-06 裁 Q15 = B）：「可升级技能有个通用属性“等级”，
+不同等级效果不同，具体没有通用模板，还是根据每个技能而定」。等级**不是**技能类型、**不是**
+失效、**不是**获得；框架只给**声明 / 状态 / 读写口 / 详情显示**四件事，加一条可升级技能要落齐：
+
+| 面 | 落点 | 说明 |
+|---|---|---|
+| 代码声明 | `src/sgs/skills/catalog.py:SkillDef` | `level_min` / `level_max` 缺省 1/1；`level_max > level_min` 才可升降；`0 <= level_min <= level_max` 是构造期结构判据。缺省 1/1 ⇒ 既有技能零变化 |
+| 数据声明 | `src/sgs/data/models.py:HeroSkill` | 同两个字段（缺省 1/1）；加载期与定义**逐值对账**（只对**启用的**武将强制，disabled 不静默错：区间结构对全体都查） |
+| 状态 | `src/sgs/state/models.py:Player` | `skill_levels`：全限定技能 id → 当前等级，**缺键 = 1**；每座位一份；武将牌实例 / 获得实例**共用同一个键** |
+| 写口 / 读口 | `src/sgs/engine/game.py:upgrade_skill`、`src/sgs/skills/catalog.py:skill_level` | 写口 = `upgrade_skill` / `downgrade_skill`（共用同一道 clamp；边界零变化返回 `False`），成功发公开的 `SkillLevelChangeDelta`；技能回调只认 `host.skill_level` / `host.upgrade_skill` / `host.downgrade_skill`，不直接改 `Player.skill_levels`；**失去技能时等级随实例一起清掉**（失效不清） |
+| 变化事实 | `src/sgs/state/deltas.py:SkillLevelChangeDelta` | **公开**事实（同 `skill_gain` / `skill_lose`）；登记 `_DELTA_PAYLOAD_RULES` / `_DELTA_SUBJECT_FIELD` / `ENGINE_LEVEL_FACT_CLASSES` / `tests/test_m5_no_leak.py` |
+| 显示 | `tools/sgs_web/projection.py:_skill_entry` + `tools/sgs_web/static/hero-detail.js:detailSkillLifecycle` | 两处清单（详情 / 牌桌技能格）**同源**：只有 `level_max > 1` 才带 `level` / `level_max`；前端把「N级」画在既有 `.skill-life` 徽标位（与「已用 / 未用」「已觉醒 / 未觉醒」同一行），不新增 DOM |
+
+**首个载体 = 势钟会【克昌】**（1/2 级；数据半在票 08、`SkillDef` 半在票 11）。不同等级的
+**效果**不进通用模板：克昌自己读 `skill_level(...) >= 2` 分叉（1 级 = 无距离限制，
+2 级 = 另加不可响应）。断言 = `tests/test_skill_level.py` 的 12 条。
+
 ## 4. UI 触点（每项必须落到一个已存在的测试垫片）
 
 | 触点 | 位置 | 判据 |
@@ -532,6 +551,7 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 | 舞台 / 动效 | `session.js` / `effects.js` | 见 `docs/agents/frontend-map.md` |
 | 牌面标签 | `card-view.js:cardTagsNode` | 标签类型必须在 `CARD_TAG_TYPES` 登记 |
 | 武将详情 / 被封锁技能图标 | `hero-detail.js` / `table.js` | |
+| 可升级技能的「N级」徽标（详情技能行） | `hero-detail.js:detailSkillLifecycle` | `level_max > 1` ⇒ 复用既有 `.skill-life` 徽标位出「N级」；载荷只读服务端 `level` / `level_max`（缺 `level` 按 1 级）；垫片 = `tests/test_skill_level.py` 的 `seat_skill_display` 载荷 + `hero-detail.js` 源码判据（§3.14） |
 | 座位常驻状态标签 | `players[].hero_tags`（服务端 `seat_hero_tags`，前端 `seat-view.js:fillHeroTags`） | 判据 = `SkillDef.badge` 已声明**且** `BADGE_PROVIDERS` 有该 skill id（两条都齐才画；分类见 §3.11） |
 | **带解释的选项步**（弹窗） | `modal.js`：`isDescribedChoiceStep` → `stepDialogKind` 的 `choice` 外壳 → `renderDescribedChoiceBody`（复用 `.hero-card` + `heroCardRowNode`） | 判据只读载荷：`SELECT_OPTION` ∧ 无 `option_seats` ∧ 无 `hero_card` ∧ `option_details` 至少一行有非空 `description`（服务端按 `SkillDef.option_descriptions` 下发）；行文本回落 `options.js:optionText`；标题读 `pending.context.requirement`；垫片 = `tests/test_web_static.py` 的源码判据 + `tests/support/ui_smoke.mjs` 的合成载荷（U1-08k / U1-08l）；首个载体 = 整肃三选一（皇甫嵩【整军】/ 朱儁【厚俸】） |
 

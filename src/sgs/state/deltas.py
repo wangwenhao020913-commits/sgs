@@ -1,7 +1,7 @@
 """变化事件（delta）的载荷类型：一次状态变化的纯事实（票 06 §2 / §3）。
 
 ``delta_type`` 是记录流 schema 的一部分，后补会动事件版本，所以即使 M1 的骨架期只用得到
-``card_move`` 也先建位。现有 19 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
+``card_move`` 也先建位。现有 21 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
 ``chained_change`` / ``wine_change`` / ``card_reveal`` / ``deck_shuffle`` /
 ``identity_deal`` / ``identity_reveal``）之后，``chained_change``（M5-03 横置）、
 ``wine_change``（M5-04 酒）与 ``card_reveal``（M5-06 火攻亮牌）都是就地追加；M6 票 04 再
@@ -47,6 +47,7 @@ __all__ = [
     "PindianDelta",
     "SkillGainDelta",
     "SkillLoseDelta",
+    "SkillLevelChangeDelta",
     "SkillSuppressDelta",
     "TagAddDelta",
     "TagRemoveDelta",
@@ -344,6 +345,27 @@ class SkillLoseDelta(_FrozenModel):
     skill_id: str
 
 
+class SkillLevelChangeDelta(_FrozenModel):
+    """一个座位的一条技能被**升降到某一级**（bingshi-shi-zhonghui 票 05；用户 Q15 = B）。
+
+    写入口唯一 = :meth:`~sgs.engine.Engine.upgrade_skill` / ``downgrade_skill``（两者共用
+    同一道 clamp）；``before`` / ``after`` 是**绝对值**，足够重建
+    :attr:`~sgs.state.Player.skill_levels`（不需要另存 ``amount``）。``skill_id`` 是
+    **全限定**技能 id（等级按座位 + 技能 id 存一份，武将牌实例 / 获得实例共用同一个键）。
+
+    **公开事实**（同 ``skill_gain`` / ``skill_lose``）：技能在武将面或获得清单上明置，
+    等级是技能条目上的只读字段（详情页画「N级」），故载荷原样下发、不进
+    ``PlayerView`` / ``PlayerPublic``。只有真的升降时才落这一条——默认 1/1 的既有技能
+    一条都不产生，47 条标准金录像逐字节不变。
+    """
+
+    delta_type: Literal["skill_level_change"] = "skill_level_change"
+    seat: int
+    skill_id: str
+    before: int
+    after: int
+
+
 class SkillSuppressDelta(_FrozenModel):
     """一个座位的**失效**记录被加上 / 撤掉（M6 票 04）。
 
@@ -436,6 +458,7 @@ Delta = Annotated[
     | IdentityRevealDelta
     | SkillGainDelta
     | SkillLoseDelta
+    | SkillLevelChangeDelta
     | SkillSuppressDelta
     | TagAddDelta
     | TagRemoveDelta

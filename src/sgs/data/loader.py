@@ -1098,6 +1098,31 @@ def _hero_semantic_errors(file: str, table: HeroTable) -> list[LoadError]:
                         rule_id="heroes.charge_mismatch",
                     )
                 )
+            # bingshi-shi-zhonghui 票 05：技能等级同样是**两半**——数据条目写
+            # ``level_min`` / ``level_max``（缺省 1/1），技能定义写
+            # ``SkillDef.level_min`` / ``level_max``。两半逐值对账，与 ``charge`` 同一姿态；
+            # 缺省值相等 ⇒ 既有数据一个字段都不用改。**只对启用的武将**强制（disabled 的
+            # 武将技能可能还没实现，不能因两半不一致拦住整张表）；区间结构
+            # ``0 <= level_min <= level_max`` 由 ``HeroSkill`` 的模型校验对全部武将查。
+            declared_levels = (skill.level_min, skill.level_max)
+            definition_levels = (definition.level_min, definition.level_max)
+            if declared_levels != definition_levels:
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/skills/{skill_index}/level_min",
+                        expected=(
+                            "与 SkillDef 逐值相同（skills[*].level_min/max）："
+                            f"level_min={definition_levels[0]} / "
+                            f"level_max={definition_levels[1]}"
+                        ),
+                        got=(
+                            f"level_min={declared_levels[0]} / "
+                            f"level_max={declared_levels[1]}"
+                        ),
+                        rule_id="heroes.level_mismatch",
+                    )
+                )
 
         # M6 票 06：☆ 的 ``granted_by`` 必须指向**同一武将**的一条**一次性的技能**
         # （觉醒技**或**限定技；sp5-pangtong-liuqi 票 03 用户 2026-11-12 签）。判据是

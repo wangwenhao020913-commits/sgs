@@ -1111,6 +1111,23 @@ class Player(BaseModel):
     :meth:`Engine.lose_skill`（断肠 / 义起一类）；**可逆的失去**走
     :meth:`Engine.revoke_skill`，它不碰本表（shan-baozuoci 票 02）。
     """
+    skill_levels: dict[str, int] = Field(default_factory=dict)
+    """**技能等级**：全限定技能 id → 该座位这条技能的当前等级（bingshi-shi-zhonghui 票 05）。
+
+    技能等级是**技能的状态**（用户 2026-12-06 Q15 = B）：不是技能类型、不是失效、不是获得。
+    ``SkillDef.level_min`` / ``level_max`` 声明这条技能有几档（缺省 1/1 = 不可升级）；
+    **缺键 = 1**——开局不预写，只有真的升级 / 降级过才落键，故非可升级技能与既有对局
+    一个字节都不多。每座位一份：同一个技能 id 在两名角色身上是两份互不影响的等级。
+
+    键用**全限定技能 id**（不是 ``instance_key``）：同一座位上的武将牌实例与获得
+    （GRANTED）实例共用同一个键——问的都是"这条技能几级"。
+
+    写入口唯一 = :meth:`Engine.upgrade_skill` / :meth:`Engine.downgrade_skill`（同一道
+    clamp，成功才发公开的 ``skill_level_change`` delta）；读口唯一 =
+    :func:`sgs.skills.skill_level`。失去技能时 :meth:`Engine._skill_gone` 把键弹掉
+    （失效**不**弹：失效 ≠ 失去）。**不进** ``PlayerView`` / ``PlayerPublic`` 与记录流——
+    它是技能条目上的只读字段，按座位由投影现算下发。
+    """
     relics: list[str] = Field(default_factory=list)
     """**遗物栏**里的遗物 id（M7 票 09；`GLOSSARY.md`「遗物」）。
 
@@ -1638,6 +1655,7 @@ _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
     "identity_reveal": "seat",
     "skill_gain": "seat",
     "skill_lose": "seat",
+    "skill_level_change": "seat",
     "skill_suppress": "seat",
     "tag_add": "owner",
     "tag_remove": "owner",
@@ -1713,6 +1731,7 @@ ENGINE_LEVEL_FACT_CLASSES: frozenset[str] = frozenset(
         "delta:pindian",
         "delta:skill_gain",
         "delta:skill_lose",
+        "delta:skill_level_change",
         "delta:skill_suppress",
         "delta:tag_add",
         "delta:tag_remove",

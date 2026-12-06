@@ -9511,12 +9511,19 @@ _NON_TABLE_ENTRY = re.compile(r'"(?P<name>[a-z_]+)"')
 _SERVER_DELTA_TYPE = re.compile(r'delta_type: Literal\["(?P<name>[a-z_]+)"\]')
 """服务端 delta 类型的**闭集**（`src/sgs/state/deltas.py` 的判别字段声明）。"""
 
-REBUILD_ONLY_DELTAS = frozenset({"skill_gain", "skill_lose", "skill_suppress"})
-"""**只触发保守重建**的 delta：技能三态（获得 / 失去 / 失效）不从 delta 派生。
+REBUILD_ONLY_DELTAS = frozenset(
+    {"skill_gain", "skill_lose", "skill_suppress", "skill_level_change"}
+)
+"""**只触发保守重建**的 delta：技能三态（获得 / 失去 / 失效）与技能等级变化不从 delta 派生。
 
-`applyLiveDelta` 的口径是"不可派生的字段一律不猜"（技能可用性只在快照里），故这三条既不
+`applyLiveDelta` 的口径是"不可派生的字段一律不猜"（技能可用性只在快照里），故这四条既不
 进 `NON_TABLE_DELTAS`（它们**要**重建）、也没有 live 分支；其余 delta 必须二选一地落在
 `applyLiveDelta`（派生进 live view）或 `NON_TABLE_DELTAS`（不写快照，纯展示）里。
+
+`skill_level_change`（bingshi-shi-zhonghui 票 05）与技能三态同一族：等级是**技能条目**
+上的只读字段，由服务端 `seat_skill_display` / `build_skills` 每帧现算、随快照整份重建；
+在 JS 里派生它等于把"这条技能几级"做成第二份真源（而且前端拿不到 `level_max`），故按
+"登记为只重建"处理 —— 与 `skill_gain` / `skill_lose` 完全同一条纪律。
 """
 
 
