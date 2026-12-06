@@ -59,6 +59,27 @@ function watchedOwnHandCard(pending, cardId) {
   return cards.some((card) => card && String(card.card_id) === String(cardId));
 }
 
+/** 弃牌询问的**可弃池**（hand-stack 票 02）：服务端下发的 ``pending.pickable``；
+ *  ``null`` = 这一问没有这份保证。
+ *
+ * 投影只对 ``DISCARD``、且只在查看者就是应答者时下发（`projection.py:pending_payload`）。
+ * **键的缺席是保证**：合成载荷 / 旧载荷 / 别人的面都读不到它 ⇒ 两个读取方（本文件的
+ * `cardFace` 与 `interaction.js:toggleDiscardPick`）都退回今天的行为（不灰、点了就收）。
+ */
+function discardPickable(pending) {
+  const ids = pending && pending.pickable;
+  return Array.isArray(ids) ? new Set(ids.map(String)) : null;
+}
+
+/** 这张手牌在这一问里**可不可以被弃**——唯一判据，置灰 / 已选 / 收牌三处同读。
+ *
+ * ``pending.pickable`` 缺席（合成 / 旧载荷）⇒ 一律可以：不新增任何约束。
+ */
+function discardPickAllowed(pending, cardId) {
+  const pool = discardPickable(pending);
+  return pool === null || pool.has(String(cardId));
+}
+
 /** 这张牌此刻的 ``{selectable, selected, picked, slotIndex}``——**唯一**的置灰 / 选中派生
  *  （票 14 §D）。``selected`` = 焦点牌；``picked`` = 已收进待弃置 / 面内已选 / 预发动已选。
  *
@@ -105,9 +126,14 @@ function cardFace(pending, card) {
     };
   }
   if (isDiscardPick(pending)) {
-    const picked = state.picks.includes(card.card_id);
+    // hand-stack 票 02：`selectable` 再与**可弃池**（`pending.pickable`）取交——池外的牌
+    // 不可点、**即使载荷里已经在 `picks` 里也不画 `.picked`**（它本来就选不进去）。
+    // 键缺席 ⇒ 池 = null ⇒ 与今天逐字节一致（合成 / 旧载荷不受影响）。置灰沿用 `.dis`，
+    // 不新增半透明 / 去色类（spec §2 Q15）。
+    const allowed = discardPickAllowed(pending, card.card_id);
+    const picked = allowed && state.picks.includes(card.card_id);
     return {
-      selectable: picked || state.picks.length < (pending.count || 0),
+      selectable: allowed && (picked || state.picks.length < (pending.count || 0)),
       selected: false, picked, slotIndex: -1,
     };
   }

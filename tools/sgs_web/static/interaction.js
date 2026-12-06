@@ -46,6 +46,11 @@ function cardChip(
 function toggleDiscardPick(cardId) {
   const pending = state.view ? state.view.pending : null;
   if (!selectionEnabled() || !isDiscardPick(pending)) return;
+  // hand-stack 票 02：收牌前再判一次**可弃池**（`pending.pickable`，与服务端候选同一份；
+  // 置灰是同一判据的另一半，见 `card-face.js:cardFace`）。`.dis` 只改外观，真 DOM 里灰着的
+  // 牌照样派发 click，键盘 / 烟测也会直接调进来 ⇒ 这道闸不能省。`pending.pickable` 缺席
+  // （合成 / 旧载荷）⇒ 一律照收：退回今天的行为，不新增约束。
+  if (!discardPickAllowed(pending, cardId)) return;
   const at = state.picks.indexOf(cardId);
   if (at >= 0) state.picks.splice(at, 1);
   else if (state.picks.length < (pending.count || 0)) state.picks.push(cardId);

@@ -21051,3 +21051,114 @@ def test_a_zhengsu_badge_disappears_once_the_task_can_no_longer_succeed() -> Non
         "标记本身不清：它仍是授予者那条效果的载体（闸门看的是座位级成功）"
     )
     assert not succeeded(player.markers[0])
+
+
+# ---------------------------------------------------------------------------
+# hand-stack 票 02：弃牌询问下发**可弃池**（`pending.pickable`）
+#
+# spec §3.3 / §2 Q10：弃牌候选只从 `counts_toward_hand` 的牌里枚举（`effects.actions._discard`），
+# 而 `DiscardQuery` 只有 `count` ⇒ 界面不知道哪张不可弃，点了只得到"这个组合不在合法候选里"。
+# 投影**只转发**候选生成期那份池（不重算规则、不加询问字段），与 `structural` / `preview` /
+# `pick_preview` 同一姿态：**键的缺席是保证**（其余询问、非应答者视角都不带它）。
+# ---------------------------------------------------------------------------
+
+
+def _discard_pending_engine(*, hand_size: int = 6):
+    """2 人局，座位 0 是界甄姬、手牌第 1 张带【洛神】的「不计入上限」标签；停在 DISCARD。
+
+    返回 ``(engine, tagged)``：``tagged`` = 那张**不可弃**的牌（弃牌候选只从
+    ``counts_toward_hand`` 的牌枚举，故它落在候选池外）。标签的来源实例是界甄姬的
+    【洛神】——没有这个武将时 ``_prune_card_tags`` 会把标签当"来源已消失"清掉。
+    """
+    from sgs.data import CardTagType
+    from sgs.state import CardTag
+
+    pack = load_content_pack(deck_profile="standard_108")
+    hand = tuple(cards_of_type(pack, "slash")[:hand_size])
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hp=3, hp_max=3, hand=hand, hero="jie_zhenji"),
+            SeatSpec(hp=4),
+        ],
+        deck=deck_excluding(pack, *hand),
+        turn_seat=0,
+    )
+    tagged = hand[0]
+    state.card_tags[tagged] = (
+        CardTag(
+            tag_type=CardTagType.LUOSHEN_HAND,
+            owner=0,
+            skill_id="hero.jie_zhenji.luoshen",
+        ),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.DISCARD,
+    )
+    return engine, tagged
+
+
+def _discard_session(engine, *, human_seat: int = 0):
+    """把"已停在 DISCARD"的引擎挂到会话上（``pending_payload(Session)`` = 线上真路径）。"""
+    session = Session(seed=1, ai="random", timeout_seconds=None, player_count=2)
+    session.engine = engine
+    session.human_seat = human_seat
+    return session
+
+
+def test_the_discard_payload_carries_the_candidate_pool_as_pickable() -> None:
+    """投影把**候选生成期那份池**原样转发成 ``pickable``（不重算 ``counts_toward_hand``）。
+
+    期望值取规则函数 ``counts_toward_hand``（独立于投影实现）而不是候选里出现过的牌：
+    候选是池的 ``C(池, count)`` 全枚举，两者应当一致；不一致就说明投影自己算了一份池、
+    或者漏了一张。``pickable`` 是**网页载荷字段**，不进询问模型。
+    """
+    from sgs.effects import counts_toward_hand
+
+    engine, tagged = _discard_pending_engine()
+    pending = engine.pending
+    assert pending is not None and str(pending.kind) == "DISCARD"
+    player = engine.state.player(0)
+    pool = sorted(card for card in player.hand if counts_toward_hand(engine.state, card))
+    assert tagged in player.hand and tagged not in pool, "构造前提：那张洛神牌不计入手牌"
+
+    payload = pending_payload(_discard_session(engine))
+
+    assert payload["pickable"] == pool, (
+        "pickable = 候选生成期那份池（`_discard` 的 counts_toward_hand 过滤），升序 card_id"
+    )
+    assert tagged not in payload["pickable"], "带「不计入上限」标签的牌不可弃 ⇒ 不在池里"
+    assert "pickable" not in pending.model_dump(mode="json"), (
+        "网页载荷字段：询问模型 / 记录流 / 金录像 / _AI_READ_POINTS 一个字节不动"
+    )
+
+
+def test_the_pickable_key_is_absent_for_non_responders_and_for_other_queries() -> None:
+    """**键的缺席是保证**（与 ``structural`` / ``pick_preview`` 同一姿态）。
+
+    不是 ``DISCARD``，或者查看者不是应答者（含 409 裸 ``Query`` 与没声明查看者）⇒ 载荷里
+    没有这个键，前端 fail-closed 退回今天的行为（合成 / 旧载荷不受影响）。
+    """
+    engine, _ = _discard_pending_engine()
+    pending = engine.pending
+    assert pending is not None and str(pending.kind) == "DISCARD"
+
+    assert "pickable" in pending_payload(_discard_session(engine)), "前提：应答者视角带它"
+    assert "pickable" not in pending_payload(_discard_session(engine, human_seat=1)), (
+        "非应答者视角不带（键的缺席是保证）"
+    )
+    assert "pickable" not in pending_payload(pending, human_seat=1), "409 那条裸 Query 路径同理"
+    assert "pickable" not in pending_payload(pending), "没声明查看者 ⇒ fail-closed 不带"
+
+    play = [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and str(record.query.kind) == "PLAY_PHASE"
+    ]
+    assert play, "前提：这一局真的发过出牌阶段询问"
+    assert "pickable" not in pending_payload(play[-1], human_seat=0), (
+        "其它询问不带这个键（键的缺席是保证）"
+    )

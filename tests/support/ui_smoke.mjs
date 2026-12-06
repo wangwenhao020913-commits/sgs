@@ -10515,6 +10515,82 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS} page=${typeof ui.handPageStep === "function" ? ui.handPageStep() : "undefined"}`);
   }
 
+  /* ---- 2026-12-07 弃牌可弃池（hand-stack 票 02）：哪几张弃不掉 ----
+   *
+   * 投影只对 `DISCARD`、且只在应答者视角下发 `pickable`（= 候选生成期那份
+   * `counts_toward_hand` 池）；前端按它把池外的牌画常规置灰（沿用 `.dis`，不新增
+   * 半透明 / 去色类）并拒绝收进 `state.picks`。**键缺席 = 合成 / 旧载荷** ⇒ fail-closed
+   * 退回今天的行为（一律可点、点了就收）。这里不看堆叠步长，故不依赖票 01 的宽度夹具。
+   */
+  {
+    const hand = $("t-hand");
+    const discardPending = (pickable) => {
+      const pending = {
+        kind: "DISCARD", actor: 0, seq: 50, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 2 张手牌。", count: 2,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 50, cards: [synthCard(1, "杀")] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      if (pickable !== null) pending.pickable = pickable;
+      return pending;
+    };
+    const showDiscardHand = (pickable) => {
+      const view = synthView(discardPending(pickable));
+      view.snapshot.self_hand = [1, 2, 3, 4].map((id) => synthCard(id, "杀"));
+      ui.state.view = view;
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+    };
+    const chipOf = (cardId) => Array.from(hand.children).find(
+      (chip) => chip.getAttribute("data-card-id") === String(cardId));
+    const clickCard = (chip) => (chip.listeners.click || []).forEach((fn) => fn({ target: chip }));
+    const classesOf = (chip) => Array.from(chip.classList.set).join(" ");
+    const savedView = ui.state.view;
+    try {
+      showDiscardHand([1, 2, 4]);
+      check("U-HS-05 弃牌询问：池外的牌画常规置灰（.dis），池内的不灰、仍挂 .is-pickable（Q16 不变）",
+        hand.children.length === 4
+          && chipOf(3).classList.contains("dis")
+          && !chipOf(3).classList.contains("is-pickable")
+          && [1, 2, 4].every((id) => !chipOf(id).classList.contains("dis")
+            && chipOf(id).classList.contains("is-pickable")),
+        `池外=${classesOf(chipOf(3))} 池内=${classesOf(chipOf(1))}`);
+
+      clickCard(chipOf(3));
+      check("U-HS-06 点不可弃的牌：state.picks 不变、也不画 .picked",
+        JSON.stringify(ui.state.picks) === "[]"
+          && !chipOf(3).classList.contains("picked"),
+        `picks=${JSON.stringify(ui.state.picks)} picked=${chipOf(3).classList.contains("picked")}`);
+
+      clickCard(chipOf(2));
+      check("U-HS-07 点可弃的牌：照旧收进 state.picks 并画 .picked（灰 / 拒点只针对池外）",
+        JSON.stringify(ui.state.picks) === "[2]"
+          && chipOf(2).classList.contains("picked")
+          && !chipOf(2).classList.contains("dis"),
+        `picks=${JSON.stringify(ui.state.picks)} 类=${classesOf(chipOf(2))}`);
+
+      // 池外的牌**即使已经在 picks 里**也不画已选：它本来就选不进去（契约 = 永不 `.picked`）。
+      ui.state.picks = [3];
+      ui.renderTable();
+      check("U-HS-08 池外的牌即使在 picks 里也不画 .picked（仍是 .dis）",
+        !chipOf(3).classList.contains("picked") && chipOf(3).classList.contains("dis"),
+        `类=${classesOf(chipOf(3))}`);
+
+      showDiscardHand(null);
+      clickCard(chipOf(3));
+      check("U-HS-09 pickable 缺席（合成 / 旧载荷）：fail-closed 与今天一致（不灰、点了就收）",
+        JSON.stringify(ui.state.picks) === "[3]"
+          && !chipOf(3).classList.contains("dis")
+          && chipOf(3).classList.contains("picked"),
+        `picks=${JSON.stringify(ui.state.picks)} 类=${classesOf(chipOf(3))}`);
+    } finally {
+      ui.state.view = savedView;
+      ui.resetSelection();
+      if (savedView) ui.renderTable();
+    }
+  }
+
   check("U1-02c15 牌面印**全名**；3 字起让开左上玉牌、按 62÷字数 收字号（用户 2026-12-04 第二/三轮）",
     (() => {
       const long = ui.cardFaceNode(synthCard(1, "雌雄双股剑"));
