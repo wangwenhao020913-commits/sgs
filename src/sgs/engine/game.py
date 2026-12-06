@@ -255,6 +255,7 @@ from .rng import (
 from .steps import (
     CHAIN_TRIGGER_KEY,
     JUDGE_TERMINATED,
+    MAXLIFE_DECREASE,
     MAXLIFE_INCREASE,
     RANK_COMPARE_BOOST,
     build_steps,
@@ -6002,49 +6003,53 @@ class Engine:
         player.charge_cap_halvings = int(player.charge_cap_halvings) + 1
         return self._trim_charge_pool(frame, seat)
 
-    def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> HpMaxChangeDelta:
-        """**减体力上限**（M6 票 06 的唯一写入口；觉醒技"减 1 点体力上限"）。
+    def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> Control:
+        """**减体力上限**（唯一入口；bingshi-shi-zhonghui 票 06 起是**压帧**入口）。
+
+        推一个 ``FrameKind.MAXLIFE`` **事件帧**（帧私有 ``direction = MAXLIFE_DECREASE``、
+        ``amount``、``before_hp`` / ``before_max`` 快照、``source`` = 调用帧的来源），
+        三步见 :data:`~sgs.engine.steps.MAXLIFE_STEPS`：① 派发
+        ``MAXLIFE_DECREASE_BEFORE`` → ② 落上限 + ``hp_max_change`` + 夹体力 / 0 档直接死亡
+        → ③ 派发 ``MAXLIFE_DECREASE_AFTER``（**在 DEATH 帧之前**）。
 
         规则（§四 4.15「体力上限变化」）：
         - 减上限**不会**自动回血（体力值不因上限变小而上升）；
-        - 若减上限前体力值**等于**上限，则减上限的同时**须把体力值调整至**新上限
-          （`L436–437`）。因此"满体力觉醒"会同时落两条 delta：``hp_max_change`` 与
-          ``hp_change``，而"已受伤觉醒"只有前一条；
-        - **上限减为 0**（`L431–433`）：其体力值**调整为 0**（不看减之前是否满），**不进入
-          濒死**、不能进行濒死结算，而是**直接死亡**。0 档因此落 ``hp_max_change`` +
-          ``hp_change`` 两条 delta，再压一个 ``DEATH`` 帧（走 :meth:`pass_away`：无伤害来源、
-          无 killer、无死亡奖惩，与【武魂】②的"技能直接致死"同一入口）。
+        - 体力**始终不得超过体力上限**：减上限后若体力高于新上限，同步下调到新上限
+          （规则 L436–437 只写了"减上限前满体力"那一档；用户 2026-11-14 裁定任何情况都夹）；
+        - **上限减为 0**（L431–433）：体力值**调整为 0**（不看减之前是否满），**不进入濒死**、
+          不能进行濒死结算，而是**直接死亡**（走 :meth:`pass_away`：无伤害来源、无 killer、
+          无死亡奖惩）。**不兜底**（用户 2026-11-07）：兜底只允许来自牌面**明写的前置条件**。
 
-        **不兜底**（用户 2026-11-07 裁定）：上限已经是 1 时照减到 0、照死；兜底只允许来自
-        牌面**明写的前置条件**（例：神孙策【英霸】"体力值上限**大于 1** 的角色减少 1 点
-        体力上限"），引擎侧不替任何效果"避免"0 档。**调用方要在减死之后收尾**：角色此时已
-        ``alive = False``、``DEATH`` 帧已压栈，常规做法是 ``return "stay"`` 让死亡帧先跑、
-        重入时再跳过残余段（见【魄袭】0 档与【勤学】的提交点）。
+        **返回值 = ``Control``，不再是 delta**：压了帧 ⇒ ``"stay"``（调用方必须让出，
+        帧跑完后再重入剩余段）；目标已阵亡 ⇒ ``None``（不压帧、零变化）。delta 由帧的
+        ``maxlife_apply`` 发，``hp_max_change`` 的 ``frame_id`` 因此指向 ``MAXLIFE`` 帧
+        （既有减上限技能的记录坐标变化 = E1）。
 
-        返回值 = 这条 ``hp_max_change`` 事件；``frame`` 是承载帧（技能帧），记录坐标与
-        同帧的 ``skill_gain`` 一致。
+        **调用点的两条纪律**（`CODING_STANDARDS.md` §3 / §3.1）：帧私有游标必须**先落**，
+        再调本方法；返回 ``"stay"`` 就 ``return "stay"``——否则续跑会重复减上限。
+        ``MAXLIFE_HP_LOSS_KEY``（实际掉了几点）由帧写在**子帧**上，调用方读不到，
+        要读它的钩子挂 ``MAXLIFE_DECREASE_AFTER``。
         """
+        if amount < 1:
+            raise ValueError(f"减体力上限的幅度必须是正整数，收到 {amount!r}")
         player = self.state.player(seat)
-        before_max = player.hp_max
-        before_hp = player.hp
-        after_max = max(0, before_max - amount)
-        player.hp_max = after_max
-        delta = HpMaxChangeDelta(
-            seat=seat, before=before_max, after=after_max, amount=amount
+        if not player.alive:
+            # 已阵亡者不写上限（授予口，dead-actor-in-flight 票 01）：不压帧、零变化。
+            return None
+        self.push_frame(
+            FrameKind.MAXLIFE,
+            {
+                "target": seat,
+                "targets": (seat,),
+                "direction": MAXLIFE_DECREASE,
+                "amount": int(amount),
+                "before_hp": int(player.hp),
+                "before_max": int(player.hp_max),
+                "source": frame.data.get("source"),
+            },
+            timing=Timing.MAXLIFE_DECREASE_BEFORE,
         )
-        self.emit_delta(delta, frame_id=frame.frame_id, depth=self.stack.depth)
-        if after_max == 0:
-            # 规则 L431–433：上限减为 0 ⇒ 体力值调整为 0（不看减之前是否满）⇒ 直接死亡。
-            self.apply_hp_change(frame, seat, 0)
-            self.pass_away(frame, seat)
-            return delta
-        if before_hp > after_max:
-            # 体力**始终不得超过体力上限**：减上限后若体力高于新上限，同步下调到新上限
-            # （**不回血**，只下调）。规则 L436–437 只写了"减上限前满体力"的那一档，
-            # 用户 2026-11-14 实机裁定按"任何情况都夹住"（神郭嘉【辉逝】3/4 一次 -2
-            # ⇒ 期望 2/2；【慧识】的 -1 同理）。
-            self.apply_hp_change(frame, seat, after_max)
-        return delta
+        return "stay"
 
     def apply_hp_max_change(
         self, frame: Frame, seat: int, value: int
@@ -6052,15 +6057,16 @@ class Engine:
         """把座位 ``seat`` 的**体力上限**写成 ``value`` 并落一条 ``hp_max_change``（票 04）。
 
         这是 ``FrameKind.MAXLIFE`` 帧的**唯一写入口**（步骤函数经它写，见
-        :func:`~sgs.engine.steps.maxlife_apply`）。与 :meth:`apply_hp_change` 同姿态：
-        目标值由调用帧算好（加 / 减在步骤里按 ``direction`` 算），本方法只负责写与记录。
+        :func:`~sgs.engine.steps.maxlife_apply` / :func:`~sgs.engine.steps._apply_hp_max_decrease`）。
+        与 :meth:`apply_hp_change` 同姿态：目标值由调用帧算好（加 / 减在步骤里按
+        ``direction`` 算），本方法只负责写与记录。
 
-        ``amount`` = **幅度**（恒正），方向由 ``before`` / ``after`` 读出——与
-        :meth:`reduce_hp_max` 的 ``HpMaxChangeDelta`` 语义一致，故那个入口一字不改。
+        ``amount`` = **幅度**（恒正），方向由 ``before`` / ``after`` 读出。
 
-        **不动体力**：加 / 减上限本身都不回血；减上限后体力若高于新上限，由调用方
-        （:meth:`reduce_hp_max`）另发一条 ``hp_change`` 夹到新上限（用户 2026-11-14 裁定：
-        任何情况都夹，不再限于"减上限前满体力"那一档；规则 §4.15 只写了后者）。
+        **不动体力**：加 / 减上限本身都不回血；减上限后体力若高于新上限，由减侧的内部
+        步骤（``steps._apply_hp_max_decrease``）另发一条 ``hp_change`` 夹到新上限
+        （用户 2026-11-14 裁定：任何情况都夹，不再限于"减上限前满体力"那一档；
+        规则 §4.15 只写了后者）。
 
         **已阵亡者不写上限**（授予口，dead-actor-in-flight 票 01）：返回 ``None``、
         不发 delta。``steps.maxlife_apply`` 不看返回值（写完即可），故零副作用。
@@ -6083,7 +6089,8 @@ class Engine:
         三步见 :data:`~sgs.engine.steps.MAXLIFE_STEPS`：① 派发
         ``MAXLIFE_INCREASE_BEFORE`` → ② 落上限 + ``hp_max_change`` → ③ 派发
         ``MAXLIFE_INCREASE_AFTER``。方向由**入口**（本方法）决定，幅度只能是正整数——
-        别用负值绕进减侧（：meth:`reduce_hp_max` 钉的是"减"，今天不迁进本帧）。
+        别用负值绕进减侧（减侧入口是 :meth:`reduce_hp_max`，它也压同一张帧，但返回
+        ``Control`` 而不是帧）。
 
         **不同步体力**（只有减侧会在体力高于新上限时夹到新上限）："增加上限并回复一点体力"
         的回复是技能的第二段，走既有回复原语（``RECOVER`` 帧），本方法不替调用方回血。

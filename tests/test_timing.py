@@ -114,7 +114,7 @@ def test_implemented_and_enum_only_partition_the_whole_table():
     implemented = set(IMPLEMENTED)
     enum_only = set(ENUM_ONLY)
 
-    assert len(implemented) == 76, (
+    assert len(implemented) == 78, (
         "M2 已实现类 64 + M3 解封的 1 个（票 07）+ wuming 票 04 解封的 2 个"
         " + huo-taishici-xunyu 票 03 解封的拼点二时机"
         " + tao-caocao 票 03 解封的 `RANK_COMPARE_PLACED`"
@@ -122,14 +122,16 @@ def test_implemented_and_enum_only_partition_the_whole_table():
         " + chenqun-guyong 票 03 解封的 `STATE_FLIPPED` / `STATE_CHAINED`"
         " + yijiang-2011-xusheng-chunhua 票 90 解封的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
         " + huangfusong 票 02 新增的 `JUDGE_CARD_EFFECT`"
+        " + bingshi-shi-zhonghui 票 06 解封的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
     )
-    assert len(enum_only) == 10, (
+    assert len(enum_only) == 8, (
         "枚举位 19 − M3 的 `MOVE_AFTER` − wuming 票 04 的加体力上限二时机"
         " − 票 03 的拼点二时机 − tao-caocao 的拼点三时机 + 该票新增的 1 个"
         "（feng-yujin 票 02 的 `ROUND_START` 是新成员、直接进已实现类）"
         " − chenqun-guyong 票 03 的状态位二时机"
         " − yijiang-2011-xusheng-chunhua 票 90 的 L7 帧首二时机"
         " − huangfusong 票 02 解封的 `JUDGE_CARD_EFFECT`"
+        " − bingshi-shi-zhonghui 票 06 解封的减体力上限二时机"
     )
     assert implemented | enum_only == set(Timing)
     assert implemented & enum_only == set()
@@ -139,17 +141,18 @@ def test_the_dispatch_whitelist_and_empty_log_nodes_partition_the_implemented_se
     dispatch = set(DISPATCH_WHITELIST)
     empty_log = set(EMPTY_LOG)
 
-    assert len(dispatch) == 65, (
+    assert len(dispatch) == 67, (
         "M2 dispatch 白名单 53 + M3 的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + 票 03 的拼点二时机 + tao-caocao 票 03 的 `RANK_COMPARE_PLACED`"
         " + feng-yujin 票 02 的 `ROUND_START`"
         " + chenqun-guyong 票 03 的 `STATE_FLIPPED` / `STATE_CHAINED`"
         " + yijiang-2011-xusheng-chunhua 票 90 的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
         " + huangfusong 票 02 的 `JUDGE_CARD_EFFECT`"
+        " + bingshi-shi-zhonghui 票 06 的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
     )
     assert len(empty_log) == 11, "空日志 L2 节点恰 11 个"
     assert dispatch.isdisjoint(empty_log)
-    assert dispatch | empty_log == set(IMPLEMENTED), "65 + 11 复原 76 个已实现类"
+    assert dispatch | empty_log == set(IMPLEMENTED), "67 + 11 复原 78 个已实现类"
     assert dispatch | empty_log | set(ENUM_ONLY) == set(Timing)
 
 
@@ -188,20 +191,45 @@ def test_the_m3_unseal_is_exactly_move_after():
 
 
 def test_the_wuming_unseal_is_exactly_the_two_maxlife_increase_nodes():
-    """wuming 票 04 C3 + C4：解封的恰是「加体力上限」二时机；**减侧两个继续留枚举位**。
+    """wuming 票 04 C3 + C4：解封的恰是「加体力上限」二时机。
 
-    减侧不解封是**有意**的：既有 `reduce_hp_max`（界徐庶【潜心】/ 界吕蒙【勤学】）今天
-    走自己的写入口，迁进帧会改它的 `hp_max_change.frame_id` 并多两条时机记录 ⇒ 金录像
-    字节变化（E1）。加 / 减是规则 §4.15 的两个独立流程，各只有「前 / 后」。
+    减侧两个（`MAXLIFE_DECREASE_*`）当时**有意**不解封：既有 `reduce_hp_max` 走自己的
+    写入口，迁进帧会改它的 `hp_max_change.frame_id` 并多两条时机记录 ⇒ 金录像字节变化
+    （E1）。bingshi-shi-zhonghui 票 06 把这笔 E1 落下了 ⇒ 减侧二时机现在**也**解封，
+    本文件由 :func:`test_the_timing_axes_count_the_two_new_timings` 与
+    ``tests/test_maxlife_decrease.py`` 接住。加 / 减仍是规则 §4.15 的两个独立流程，各只有
+    「前 / 后」。
     """
     for timing in (Timing.MAXLIFE_INCREASE_BEFORE, Timing.MAXLIFE_INCREASE_AFTER):
         assert timing in IMPLEMENTED, "解封 = 引擎真的会 dispatch 它（由 MAXLIFE 帧兑现）"
         assert timing in DISPATCH_WHITELIST
         assert timing not in ENUM_ONLY
     for timing in (Timing.MAXLIFE_DECREASE_BEFORE, Timing.MAXLIFE_DECREASE_AFTER):
-        assert timing in ENUM_ONLY, "减侧暂不解封（不迁 reduce_hp_max，见票 04 C4）"
-        assert timing not in IMPLEMENTED
-        assert timing not in DISPATCH_WHITELIST
+        assert timing in IMPLEMENTED, "票 06 起减侧也由 MAXLIFE 帧派发"
+        assert timing in DISPATCH_WHITELIST
+        assert timing not in ENUM_ONLY
+
+
+def test_the_timing_axes_count_the_two_new_timings():
+    """bingshi-shi-zhonghui 票 06：减体力上限二时机进 IMPLEMENTED / dispatch 白名单。
+
+    四轴计数的机械面：枚举 86 不变（**没有新增节点**，只是解封），`已实现类` 76 → 78、
+    `dispatch 白名单` 65 → 67、`枚举位` 10 → 8、`空日志节点` 11 不动。账本
+    （`开发文档/06-里程碑与风险.md` §5 的时机四轴计数段）由
+    :func:`test_glossary_timing_counts_track_the_enum_partitions` 与这里同一次改动对齐。
+    """
+    for timing in (Timing.MAXLIFE_DECREASE_BEFORE, Timing.MAXLIFE_DECREASE_AFTER):
+        assert timing in IMPLEMENTED, "解封 = 引擎真的会 dispatch 它（MAXLIFE 帧的步骤表）"
+        assert timing in DISPATCH_WHITELIST
+        assert timing not in ENUM_ONLY
+
+    assert len(Timing) == 86, "没有新增枚举位"
+    assert len(IMPLEMENTED) == 78, "76 + 减侧二时机"
+    assert len(DISPATCH_WHITELIST) == 67, "65 + 减侧二时机"
+    assert len(ENUM_ONLY) == 8, "10 − 减侧二时机"
+    assert len(EMPTY_LOG) == 11, "空日志节点不动"
+    assert set(DISPATCH_WHITELIST) | set(EMPTY_LOG) == set(IMPLEMENTED)
+    assert set(DISPATCH_WHITELIST) | set(EMPTY_LOG) | set(ENUM_ONLY) == set(Timing)
 
 
 def test_the_six_m2_nodes_are_dispatchable():
@@ -439,12 +467,14 @@ def test_raise_hp_max_carries_the_positive_magnitude_and_does_not_touch_the_hp(m
     assert [(record.before, record.after, record.amount) for record in deltas] == [(3, 6, 3)]
 
 
-def test_reduce_hp_max_stays_out_of_the_maxlife_frame():
-    """C4 的边界：减上限仍走**自己的**写入口（界徐庶【潜心】/ 界吕蒙【勤学】在用）。
+def test_reduce_hp_max_pushes_a_maxlife_frame_and_dispatches_the_decrease_timings():
+    """bingshi-shi-zhonghui 票 06：减上限也走 ``MAXLIFE`` 帧（**E1** 的来源）。
 
-    调用它不推 ``MAXLIFE`` 帧、不落任何 ``MAXLIFE_*`` 时机记录，且"减上限前满体力 ⇒
-    体力值同步下调到新上限"（规则 L436–437）照旧落第二条 ``hp_change``。
-    既有觉醒技的记录流因此逐字节不变（字节级判据 = 金录像 57 / 59 的回放比对）。
+    ``Engine.reduce_hp_max`` 从"同步写 + 返回 delta"改成"压帧 + 返回 ``Control``"：
+    调用它推一个 ``MAXLIFE`` 帧、落 ``MAXLIFE_DECREASE_BEFORE`` → ``hp_max_change`` →
+    ``hp_change``（夹取）→ ``MAXLIFE_DECREASE_AFTER``；``hp_max_change`` 的 ``frame_id``
+    由**调用帧**改为这张 ``MAXLIFE`` 帧——既有减上限技能的记录流因此变化（金录像按预期红，
+    重录要用户签；本文件只钉形状）。
     """
     state = build_state(
         pack=PACK,
@@ -452,30 +482,42 @@ def test_reduce_hp_max_stays_out_of_the_maxlife_frame():
         deck=tuple(range(10)),
     )
     engine = Engine.from_state(state, seed=7)
+    engine._step()  # L0「游戏开始时」先跑掉，帧才压在"游戏内"的时点上
     carrier = Frame(kind=FrameKind.SKILL, frame_id=0)
 
-    engine.reduce_hp_max(carrier, 0, 1)
+    assert engine.reduce_hp_max(carrier, 0, 1) == "stay", "压帧 ⇒ 调用方必须让出"
+    _step_until_the_maxlife_frame_closes(engine)
 
     player = engine.state.player(0)
-    assert (player.hp, player.hp_max) == (3, 3), "满体力减上限 ⇒ 体力同步下调（减侧的规则）"
-    assert not [
-        record
-        for record in _records_of(engine, kind="frame")
-        if record.frame_kind is FrameKind.MAXLIFE
-    ], "reduce_hp_max 不推 MAXLIFE 帧"
-    assert not [
+    assert (player.hp, player.hp_max) == (3, 3), "满体力减上限 ⇒ 体力夹到新上限"
+    frame_id = _maxlife_frame_id(engine)
+    timings = [
         record
         for record in _records_of(engine, kind="timing")
         if record.timing.value.startswith("MAXLIFE_")
-    ], "减侧时机不解封：一条记录都不许落"
-    assert [
-        (record.delta_type, record.before, record.after, record.amount)
+    ]
+    assert [record.timing for record in timings] == [
+        Timing.MAXLIFE_DECREASE_BEFORE,
+        Timing.MAXLIFE_DECREASE_AFTER,
+    ], "减侧二时机各一次（「加」侧时机一条都不落）"
+    assert [record.frame_id for record in timings] == [frame_id, frame_id]
+    deltas = [
+        record
         for record in _records_of(engine, kind="delta")
-    ] == [("hp_max_change", 4, 3, 1), ("hp_change", 4, 3, -1)]
+        if record.delta_type in ("hp_max_change", "hp_change")
+    ]
+    assert [(record.delta_type, record.before, record.after, record.amount) for record in deltas] == [
+        ("hp_max_change", 4, 3, 1),
+        ("hp_change", 4, 3, -1),
+    ], "上限先落、体力随后夹到新上限"
+    assert [record.frame_id for record in deltas] == [frame_id, frame_id], (
+        "两条 delta 都指向 MAXLIFE 帧（hp_max_change 的坐标变化 = E1）"
+    )
+    assert timings[0].seq < deltas[0].seq < deltas[1].seq < timings[1].seq
 
 
 def test_a_max_hp_drop_to_zero_kills_without_going_through_near_death():
-    """票 04 的 0 档：上限减到 0 ⇒ 体力值**调整为 0**、**不进濒死**、直接死亡（规则 L431–433）。
+    """票 04 的 0 档 + 票 06 的次序：上限归零 ⇒ 体力置 0、不进濒死、直接死亡。
 
     两个取值的组合都在这里钉住：
 
@@ -483,9 +525,10 @@ def test_a_max_hp_drop_to_zero_kills_without_going_through_near_death():
     - **非满体力**（hp 1 / hp_max 2）减 2 ⇒ 上限 0、体力**照样置 0**（规则不看减之前是否满；
       这是 0 档与"满体力同步下调"那条（L436–437）的分界）。
 
-    记录流 = ``hp_max_change`` → ``hp_change``（按序）+ DEATH 帧；**没有** NEAR_DEATH 帧、
-    也没有任何一个 ``NEAR_DEATH_*`` 时机被经过。**不兜底**（用户 2026-11-07）：
-    `reduce_hp_max` 不再因"减后为 0"抛错。
+    记录流 = ``hp_max_change`` → ``hp_change``（按序）+ ``MAXLIFE_DECREASE_AFTER`` +
+    DEATH 帧；「后」**排在 DEATH 帧之前**（死亡若结束对局，``finish()`` 会清栈）——
+    两人局里 MAXLIFE 帧因此是 ``discard`` 而不是 ``pop``。**没有** NEAR_DEATH 帧 /
+    时机；**不兜底**（用户 2026-11-07）。
     """
     for hp in (2, 1):
         state = build_state(
@@ -494,9 +537,15 @@ def test_a_max_hp_drop_to_zero_kills_without_going_through_near_death():
             deck=tuple(range(10)),
         )
         engine = Engine.from_state(state, seed=7)
+        engine._step()  # L0
         carrier = Frame(kind=FrameKind.SKILL, frame_id=0)
 
-        engine.reduce_hp_max(carrier, 0, 2)
+        assert engine.reduce_hp_max(carrier, 0, 2) == "stay"
+        for _ in range(50):
+            if engine.finished:
+                break
+            engine._step()
+        assert engine.finished, "两人局：0 档死亡结束对局"
 
         player = engine.state.player(0)
         assert (player.alive, player.hp, player.hp_max) == (False, 0, 0), (
@@ -505,6 +554,7 @@ def test_a_max_hp_drop_to_zero_kills_without_going_through_near_death():
         assert [
             (record.delta_type, record.before, record.after, record.amount)
             for record in _records_of(engine, kind="delta")
+            if record.delta_type in ("hp_max_change", "hp_change")
         ] == [
             ("hp_max_change", 2, 0, 2),
             ("hp_change", hp, 0, -hp),
@@ -514,20 +564,26 @@ def test_a_max_hp_drop_to_zero_kills_without_going_through_near_death():
             for record in _records_of(engine, kind="frame")
             if record.frame_kind is FrameKind.NEAR_DEATH
         ], "0 档不进濒死"
-        assert [
-            record.frame_kind
+        death_zones = [
+            record
             for record in _records_of(engine, kind="frame")
-        ].count(FrameKind.DEATH) == 1, "直接死亡：DEATH 帧压了一次"
+            if record.frame_kind is FrameKind.DEATH and record.op == "push"
+        ]
+        assert len(death_zones) == 1, "直接死亡：DEATH 帧压了一次"
+        after = [
+            record
+            for record in _records_of(engine, kind="timing")
+            if record.timing is Timing.MAXLIFE_DECREASE_AFTER
+        ]
+        assert len(after) == 1
+        assert after[0].seq < death_zones[0].seq, (
+            "「后」抢在 DEATH 帧之前（死亡结束对局时 DEATH 下面的步骤会被清栈吞掉）"
+        )
         assert not [
             record
             for record in _records_of(engine, kind="timing")
             if record.timing.value.startswith("NEAR_DEATH")
         ], "没有一个濒死时机节点被经过"
-        assert not [
-            record
-            for record in _records_of(engine, kind="timing")
-            if record.timing.value.startswith("MAXLIFE_")
-        ], "减侧时机仍不解封（0 档也不例外）"
 
 
 # ---------------------------------------------------------------------------

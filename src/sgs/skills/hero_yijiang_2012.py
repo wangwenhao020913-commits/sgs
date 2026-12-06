@@ -333,8 +333,8 @@ def _zili_effect_for(zili_id: str, paiyi_id: str):
     """造【自立】的提交点：选项 → 减上限 → 授予 ☆【排异】（段机住帧私有游标）。
 
     次序 = 牌面「你选择一项：…。若如此做，你减1点体力上限，获得技能“排异”」。
-    "减死即收尾"：上限减到 0 ⇒ 体力置 0、直接死亡（不兜底），``return "stay"`` 让 ``DEATH``
-    帧先跑；重入时已阵亡 ⇒ 不再授予（同【潜心】/【破势】）。
+    "减死即收尾"：0 档 ⇒ 角色在 ``MAXLIFE`` 帧里直接死亡（bingshi-shi-zhonghui 票 06 起
+    减上限走该帧，``DEATH`` 帧已跑完）⇒ 续跑时已阵亡 ⇒ 不再授予（同【潜心】/【破势】）。
     """
 
     def effect(host: Any, frame: Any, answers: Any) -> Any:
@@ -380,9 +380,8 @@ def _zili_effect_for(zili_id: str, paiyi_id: str):
             if control is False:
                 return None  # 短摸即平局
         if not frame.data.get(_ZILI_HP_MAX_DONE):
-            frame.data[_ZILI_HP_MAX_DONE] = True
-            host.reduce_hp_max(frame, owner, 1)
-            if not host.state.player(owner).alive:
+            frame.data[_ZILI_HP_MAX_DONE] = True  # 游标先落、再压帧（§3.1）
+            if host.reduce_hp_max(frame, owner, 1) == "stay":
                 return "stay"
         if not host.state.player(owner).alive:
             return None

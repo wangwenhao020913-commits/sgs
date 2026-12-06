@@ -1,8 +1,7 @@
 """时机覆盖清单（票 25 / 票 12 §5）：节点 → 覆盖它的基准或用例，连同来源的记录流。
 
 清单的键集必须**恰等于** dispatch 白名单（``sgs.timing.DISPATCH_WHITELIST``，
-56 个可从记录流观测的节点：M2 定格 53 + M3 解封的 ``MOVE_AFTER`` + wuming 票 04 解封的
-加体力上限二时机）。每个值是一组来源 id：
+67 个可从记录流观测的节点：M2 定格 53 + 逐批解封）。每个值是一组来源 id：
 
 - ``baseline:<slug>``：``tests/replays/<slug>.jsonl`` 这条 Golden Replay 的记录流
   （它的字节已由 ``tests/test_replays.py`` 用当前引擎回放验证）；
@@ -27,17 +26,22 @@
   落到 ``position:maxlife``。首个真实载体 = 票 01 的【天成】（`src/sgs/skills/start.py`）；
   这里仍用直接调唯一写入口 ``Engine.raise_hp_max`` 的构造局面（
   `tests/support/positions.py:maxlife_engine`），因为它给出最小帧 + 两条时机记录的定长流
-  （【天成】的流还混着展示 / 询问 / 回复）；减侧两个 ``MAXLIFE_DECREASE_*`` **不解封**，
-  仍留枚举位。
+  （【天成】的流还混着展示 / 询问 / 回复）。
+- bingshi-shi-zhonghui 票 06：L11 的**减体力上限**二时机（``MAXLIFE_DECREASE_BEFORE/AFTER``）
+  解封，落到 ``position:maxlife-decrease``（`tests/support/positions.py:maxlife_decrease_engine`）：
+  直接调 ``Engine.reduce_hp_max`` 的构造局面给出最小定长流。首个「后」载体 = 票 10 的【挟志】。
+  既有减上限技能现在也会派发它们（`hp_max_change.frame_id` 因此改为 ``MAXLIFE`` 帧 = E1，
+  47 条金录像按预期变红、重录待用户签）。
 
 **不进清单的节点与理由**（票 12 §5"实战不可达者写明理由"）：
 
 - ``sgs.timing.EMPTY_LOG``（11）：L2 边界 / 阶段间节点，流程结构上不 dispatch
   （票 18 承票 06 §7 的登记），记录流里不出现，故无来源可挂；
-- ``sgs.timing.ENUM_ONLY``（12）：触发它们的前提机制（**失去体力**、**减**体力上限、
-  **移动前**、L17 里没有写入口的 ``HERO_REVEALED`` / ``HERO_REMOVED`` / ``CARD_SHOWN``…）
-  仍被排除，只留枚举位——"加"体力上限已于 wuming 票 04 解封、拼点三时机于
-  huo-taishici-xunyu / tao-caocao 解封、状态位二时机于 chenqun-guyong 票 03 解封。
+- ``sgs.timing.ENUM_ONLY``（8）：触发它们的前提机制（**失去体力**、**移动前**、
+  L17 里没有写入口的 ``HERO_REVEALED`` / ``HERO_REMOVED`` / ``CARD_SHOWN``…）
+  仍被排除，只留枚举位——"加 / 减"体力上限均已解封（wuming 票 04 / bingshi-shi-zhonghui
+  票 06）、拼点三时机于 huo-taishici-xunyu / tao-caocao 解封、状态位二时机于
+  chenqun-guyong 票 03 解封。
 
 另：基准 ``06-deck-reshuffle`` 不作为来源——重洗没有专属时机节点，它 dispatch 的与
 01–05 相同；它自己的回归断言（重洗可观测）由 ``tests/test_deck_shuffle.py`` 与
@@ -54,6 +58,7 @@ from sgs.timing import Timing
 
 from .positions import (
     damage_window_engine,
+    maxlife_decrease_engine,
     maxlife_engine,
     judge_effective_engine,
     move_after_engine,
@@ -72,6 +77,9 @@ TURN_LOOP = "position:turn-loop"
 PLAY_PHASE_PEACH = "position:play-phase-peach"
 MOVE_AFTER_SCENE = "position:move-after"
 MAXLIFE_SCENE = "position:maxlife"
+MAXLIFE_DECREASE_SCENE = "position:maxlife-decrease"
+"""bingshi-shi-zhonghui 票 06：L11 的减体力上限二时机（``MAXLIFE_DECREASE_BEFORE/AFTER``）；
+``Engine.reduce_hp_max`` 推 ``MAXLIFE`` 帧的最小构造局面。"""
 PINDIAN_SCENE = "position:pindian"
 ROUND_START_SCENE = "position:round-start"
 DAMAGE_WINDOW_SCENE = "position:damage-window"
@@ -170,9 +178,11 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.JUDGE_CARD_AFTER_EFFECT: (B14,),
     # ---- L16 牌移动：票 07 解封的 `MOVE_AFTER`，来源是 D 族的构造局面单测 ----
     Timing.MOVE_AFTER: (MOVE_AFTER_SCENE,),
-    # ---- L11 体力上限：wuming 票 04 解封**加**侧二时机，来源是构造局面单测 ----
+    # ---- L11 体力上限：wuming 票 04 解封**加**侧、票 06 解封**减**侧，来源是构造局面单测 ----
     Timing.MAXLIFE_INCREASE_BEFORE: (MAXLIFE_SCENE,),
     Timing.MAXLIFE_INCREASE_AFTER: (MAXLIFE_SCENE,),
+    Timing.MAXLIFE_DECREASE_BEFORE: (MAXLIFE_DECREASE_SCENE,),
+    Timing.MAXLIFE_DECREASE_AFTER: (MAXLIFE_DECREASE_SCENE,),
     # ---- L15 拼点：huo-taishici-xunyu 票 03 解封二时机 + tao-caocao 票 03 的扣置后时机 ----
     Timing.RANK_COMPARE_ON: (PINDIAN_SCENE,),
     Timing.RANK_COMPARE_PLACED: (PINDIAN_SCENE,),
@@ -181,7 +191,7 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.STATE_FLIPPED: (STATE_SCENE,),
     Timing.STATE_CHAINED: (STATE_SCENE,),
 }
-"""65 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
+"""67 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
 
 
 @lru_cache(maxsize=None)
@@ -198,6 +208,8 @@ def stream_records(source_id: str):
         return move_after_engine().records
     if source_id == MAXLIFE_SCENE:
         return maxlife_engine().records
+    if source_id == MAXLIFE_DECREASE_SCENE:
+        return maxlife_decrease_engine().records
     if source_id == PINDIAN_SCENE:
         return pindian_engine().records
     if source_id == ROUND_START_SCENE:

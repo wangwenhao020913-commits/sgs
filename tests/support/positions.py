@@ -57,6 +57,7 @@ __all__ = [
     "judge_effective_engine",
     "JUDGE_EFFECTIVE_SCENE_SKILL",
     "maxlife_engine",
+    "maxlife_decrease_engine",
     "round_start_engine",
     "play_phase_peach_engine",
     "play_standard",
@@ -383,6 +384,40 @@ def maxlife_engine(seed: int = 7):
         record.kind == "timing" and record.timing is Timing.MAXLIFE_INCREASE_AFTER
         for record in engine.records
     ), "场景没跑完 MAXLIFE 帧：加体力上限后的时机必须真的落进记录流"
+    return engine
+
+
+def maxlife_decrease_engine(seed: int = 7):
+    """场景 9b（bingshi-shi-zhonghui 票 06）：``Engine.reduce_hp_max`` 推 ``MAXLIFE`` 帧并跑完。
+
+    与 :func:`maxlife_engine` 同姿态：直接调**唯一写入口**的构造局面给出最小定长记录流
+    （一次减上限 = 一条 ``MAXLIFE`` 帧、``MAXLIFE_DECREASE_BEFORE`` / ``_AFTER`` 各一条 +
+    ``hp_max_change`` + 夹取那条 ``hp_change``），正好当 dispatch 白名单里那两个节点的
+    **实测来源**（既有减上限技能都混着伤害 / 觉醒 / 询问，不是最小证据）。座位 0 = 4 上限 /
+    4 体力（满），减 1 点 ⇒ 上限 3、体力夹到 3（``MAXLIFE_HP_LOSS_KEY == 1``）。
+
+    先跑 L0「游戏开始时」派发再调写入口（与 ``maxlife_engine`` 同一条理由）：帧因此压在
+    "游戏内"的时点上，不抢在开局记录之前。
+    """
+    state = build_state(
+        pack=load_content_pack(deck_profile=M1_DECK_PROFILE),
+        seats=[SeatSpec(hp=4, hp_max=4), SeatSpec()],
+        deck=tuple(range(10)),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+    )
+    engine = Engine.from_state(state, seed=seed)
+    engine._step()  # L0 派发（GAME_START）：开局那一步，不碰结算栈
+    carrier = Frame(kind=FrameKind.SKILL, frame_id=0)
+    assert engine.reduce_hp_max(carrier, 0, 1) == "stay", "reduce_hp_max 压帧后必须让出"
+    for _ in range(20):
+        if not engine.stack:
+            break
+        engine._step()
+    assert any(
+        record.kind == "timing" and record.timing is Timing.MAXLIFE_DECREASE_AFTER
+        for record in engine.records
+    ), "场景没跑完 MAXLIFE 帧：减体力上限后的时机必须真的落进记录流"
     return engine
 
 

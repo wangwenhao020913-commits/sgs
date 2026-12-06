@@ -34,6 +34,7 @@ __all__ = [
     "HeroCardZone",
     "LIFE_DECREASE_DAMAGE_KEY",
     "LIFE_DECREASE_HP_LOSS_KEY",
+    "MAXLIFE_HP_LOSS_KEY",
     "Marker",
     "MoveReason",
     "PUBLIC_SURFACE_RECENT_LIMIT",
@@ -506,6 +507,23 @@ LIFE_DECREASE_HP_LOSS_KEY = "life_decrease_hp_loss"
 
 读它的是张春华移动版【伤逝】（``src/sgs/skills/hero_yijiang_2011.py``）：它按"体力真的降了"
 决定要不要问"是否发动"。
+"""
+
+MAXLIFE_HP_LOSS_KEY = "maxlife_hp_loss"
+"""``FrameKind.MAXLIFE`` 帧（**减侧**）的**体力真的降了几点**（bingshi-shi-zhonghui 票 06）。
+
+由 :func:`~sgs.engine.steps._apply_hp_max_decrease` 在"上限已落、体力已夹"之后写进帧私有
+（``hp_loss = before_hp − after_hp``，读的是**两次实际体力**，不是上限幅度）：
+
+- 减上限但体力在新上限之内 ⇒ ``hp_loss == 0``（键**存在**、值为 0：时机在、delta 可以没有）；
+- 满体力 / 体力高于新上限 ⇒ ``hp_loss == before_hp − after_max``（夹掉的点数）；
+- **上限减为 0（0 档直接死亡）⇒ 不写这个键**——那一档不经过濒死、角色的体力是"置 0"而不是
+  "被夹掉几点"；`MAXLIFE_DECREASE_AFTER` 的读者按"读不到 ⇒ 这次不触发"处理。
+
+帧私有载荷不进记录流，故记录流与 47 条金录像不受它影响。读它的是势钟会【挟志】
+（``src/sgs/skills/hero_bingshi_shi.py``，bingshi-shi-zhonghui 票 10）的
+``MAXLIFE_DECREASE_AFTER`` 钩子；`MAXLIFE_DECREASE_AFTER` 在 DEATH 帧之前派发，
+钩子读它判"实际掉了几点"，0 / 缺键都不触发。
 """
 
 ARMOR_CAP = 5

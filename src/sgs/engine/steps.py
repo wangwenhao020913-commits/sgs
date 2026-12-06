@@ -87,6 +87,7 @@ from sgs.state import (
     DAMAGE_REWRITTEN_KEY,
     LIFE_DECREASE_DAMAGE_KEY,
     LIFE_DECREASE_HP_LOSS_KEY,
+    MAXLIFE_HP_LOSS_KEY,
     RESPONSE_SUITS_KEY,
     ActivateSkill,
     CardRef,
@@ -402,7 +403,11 @@ class FrameHost(StepHost, Protocol):
         ...
 
     def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> Any:
-        """减体力上限的唯一实现（含"上限减为 0 ⇒ 体力置 0 + 直接死亡"，票 04）。"""
+        """减体力上限的唯一入口：压 ``MAXLIFE``（减侧）帧并让出（bingshi-shi-zhonghui 票 06）。
+
+        返回 ``Control``：压了帧 ⇒ ``"stay"``（调用方必须让出）；目标已阵亡 ⇒ ``None``
+        （不压帧、零变化）。``hp_max_change`` / 夹取 / 0 档死亡都由帧的步骤发出。
+        """
         ...
 
     def move_in_frame(
@@ -2849,25 +2854,32 @@ RECOVER_STEPS = (
 )
 
 
-# ---- MAXLIFE 帧：L11 的加 / 减体力上限（wuming 票 04）------------------------
+# ---- MAXLIFE 帧：L11 的加 / 减体力上限（wuming 票 04；减侧 = bingshi-shi-zhonghui 票 06）--
 #
 # 规则 §4.15 L429–L439：**加体力上限**与**减体力上限**是**两个独立流程**，各只有
 # 「前 / 后」两个时机，没有「增减体力上限时」。故帧私有带 `direction` + `amount`，
 # 步骤表按方向选时机对，`build_steps` 只登记一张表：
 #
-#   ① 派发 `MAXLIFE_INCREASE_BEFORE` → ② 落上限 + `hp_max_change` →
-#   ③ 派发 `MAXLIFE_INCREASE_AFTER`（减侧换成 `MAXLIFE_DECREASE_*`，其余同形）。
+#   ① 派发「前」→ ② 落上限 + `hp_max_change`（减侧再夹体力 / 0 档直接死亡）→
+#   ③ 派发「后」（减侧换成 `MAXLIFE_DECREASE_*`，其余同形）。
 #
-# **本票只接"加"**（唯一入口 `Engine.raise_hp_max`）：减侧分支写好但**暂无调用者**——
-# 既有 `Engine.reduce_hp_max`（界徐庶【潜心】/ 界吕蒙【勤学】）不迁进来，
-# `MAXLIFE_DECREASE_*` 也**不解封**（迁会改既有 `hp_max_change.frame_id` 并多两条时机
-# 记录 ⇒ 金录像字节变化）。将来迁移时**只换调用点**，本表不必再动。
-# 票 04 起减侧**直接委托** `Engine.reduce_hp_max`（上限减为 0 ⇒ 体力置 0 + 直接死亡也一并
-# 跟上），本表仍不派发 ``MAXLIFE_DECREASE_*``。
+# 增侧唯一入口 = `Engine.raise_hp_max`（wuming 票 04）；减侧唯一入口 =
+# `Engine.reduce_hp_max`（bingshi-shi-zhonghui 票 06：压帧 + 返回 `"stay"`，不再同步写）。
+# **减侧 0 档的 DEATH 帧排在「后」派发之后**：0 档直接死亡一旦结束对局，`finish()` 会清栈，
+# 排在 DEATH 下面的步骤**永远不会再跑**——「后」必须抢在它前面（见 `maxlife_after`）。
 
 MAXLIFE_INCREASE = "increase"
 MAXLIFE_DECREASE = "decrease"
 """``FrameKind.MAXLIFE`` 帧私有的 ``direction`` 取值（加 / 减是两个独立流程，§4.15）。"""
+
+MAXLIFE_DEATH_PENDING_KEY = "maxlife:death-pending"
+"""帧私有：减侧 0 档已经 ``alive = False``，`DEATH` 帧要等「后」派发完再压（票 06）。
+
+`_apply_hp_max_decrease` 在 0 档置位、`maxlife_after` 在派发完 ``MAXLIFE_DECREASE_AFTER``
+之后**弹出并压 DEATH**：次序 = 「后」在死亡帧之前，DEATH 帧仍在 MAXLIFE 帧出栈之前。
+尸体在「后」派发时已是 ``alive = False``（自己的技能实例因此不再解析，不把死者当活目标）。
+帧私有键不进记录流。
+"""
 
 
 def _maxlife_timings(direction: str) -> tuple[Timing, Timing]:
@@ -2885,33 +2897,74 @@ def maxlife_before(host: FrameHost, frame: Frame) -> Control:
     return _emit(host, frame, before, actor=frame.data["target"])
 
 
-def maxlife_apply(host: FrameHost, frame: Frame) -> None:
+def _apply_hp_max_decrease(
+    host: FrameHost, frame: Frame, seat: int, amount: int
+) -> None:
+    """② 减侧的写入口：落上限 + 夹体力（`maxlife_apply` 的**内部实现**，不压帧 / 不递归）。
+
+    次序 = 写 ``hp_max`` + ``hp_max_change`` → 0 档 ``apply_hp_change(0)`` + 直接死亡 →
+    夹 HP ``apply_hp_change(after_max)``。三条规则口径：
+
+    - **夹取**：体力始终不得超过体力上限（用户 2026-11-14：任何情况都夹；规则 L436–437
+      只写了"减上限前满体力"那一档）；
+    - **0 档**：上限减为 0 ⇒ 体力值调整为 0（不看减之前是否满）、**不进濒死**、
+      直接死亡（规则 L431–433；用户 2026-11-07 裁定不兜底）。``alive`` 在这一步就置假
+      （「后」的钩子看到的是尸体），DEATH 帧由 :func:`maxlife_after` 在派发完「后」之后压；
+    - **实际 HP 损失**写帧私有 :data:`~sgs.state.MAXLIFE_HP_LOSS_KEY`
+      （``before_hp − after_hp``）：0 档是"置 0"而不是"夹掉几点" ⇒ **不写这个键**。
+    """
+    player = host.state.player(seat)
+    if not player.alive:
+        # 前时机把目标杀死了（理论路径）：不把尸体当活目标，零写入。
+        return None
+    before_hp = int(player.hp)
+    before_max = int(player.hp_max)
+    after_max = max(0, before_max - int(amount))
+    host.apply_hp_max_change(frame, seat, after_max)
+    if after_max == 0:
+        host.apply_hp_change(frame, seat, 0)
+        player.alive = False
+        frame.data[MAXLIFE_DEATH_PENDING_KEY] = True
+        return None
+    if before_hp > after_max:
+        host.apply_hp_change(frame, seat, after_max)
+    frame.data[MAXLIFE_HP_LOSS_KEY] = before_hp - int(player.hp)
+    return None
+
+
+def maxlife_apply(host: FrameHost, frame: Frame) -> Control:
     """② 落体力上限并落一条 ``hp_max_change``（``amount`` = 幅度，恒正）。
 
     **加上限不同步体力**：规则只有减侧的"减上限前体力值等于上限 ⇒ 同步调整到新上限"
     （L436–437；只下调、不回血）；"增加上限并回复 1 点"的回复是技能的第二段，走既有
     回复原语（``RECOVER`` 帧），本帧不替调用方回血（票 04 C5）。
 
-    **减侧委托** :meth:`~sgs.engine.Engine.reduce_hp_max`：那是减上限的唯一实现，含
-    "减上限后体力高于新上限 ⇒ 夹到新上限"（用户 2026-11-14 裁定：任何情况都夹）与
-    "上限减为 0 ⇒ 体力置 0 + 直接死亡"（票 04；用户 2026-11-07 裁定不兜底）。
-    今天这条分支**没有调用者**，故"减死之后 ``MAXLIFE_DECREASE_AFTER`` 照旧派发"这个次序
-    问题暂时无处可观察；将来真有载体时按帧内游标收尾。
+    **减侧**走内部实现 :func:`_apply_hp_max_decrease`（继续压帧会递归）：0 档只把
+    ``alive`` 置假并登记 DEATH 帧的延迟，死亡帧由 :func:`maxlife_after` 在「后」之后压。
     """
     seat = frame.data["target"]
     amount = int(frame.data["amount"])
     if frame.data["direction"] == MAXLIFE_DECREASE:
-        host.reduce_hp_max(frame, seat, amount)
-        return None
+        return _apply_hp_max_decrease(host, frame, seat, amount)
     player = host.state.player(seat)
     host.apply_hp_max_change(frame, seat, player.hp_max + amount)
-
+    return None
 
 
 def maxlife_after(host: FrameHost, frame: Frame) -> Control:
-    """③ 派发「加 / 减体力上限后」（规则 L430–L439 的"后"：结算【伤逝】【威重】等技能）。"""
+    """③ 派发「加 / 减体力上限后」（规则 L430–L439 的"后"：结算【伤逝】【威重】等技能）。
+
+    减侧 0 档：先派发完「后」再压 ``DEATH`` 帧（:data:`MAXLIFE_DEATH_PENDING_KEY`）。
+    顺序不能反——死亡帧若先出栈且对局被判胜，``finish()`` 会清栈，夹在 MAXLIFE 帧里、
+    排在 DEATH 下面的「后」派发就永远不会发生。
+    """
     _, after = _maxlife_timings(frame.data["direction"])
-    return _emit(host, frame, after, actor=frame.data["target"])
+    control = _emit(host, frame, after, actor=frame.data["target"])
+    if control is not None:
+        return control
+    if frame.data.pop(MAXLIFE_DEATH_PENDING_KEY, False):
+        host.pass_away(frame, int(frame.data["target"]))
+    return None
 
 
 MAXLIFE_STEPS = (
@@ -2919,8 +2972,11 @@ MAXLIFE_STEPS = (
     Step(maxlife_apply, None),
     Step(maxlife_after, Timing.MAXLIFE_INCREASE_AFTER),
 )
-"""L11 事件帧：前 → 落上限 → 后三格（``timing`` 只是子帧 ``return_to`` 的标签；
-真正派发哪个时机由帧私有 ``direction`` 决定，减侧两个时机今天不解封）。"""
+"""L11 事件帧：前 → 落上限 → 后三格。
+
+``Step.timing`` 只是注解（真正派发哪个时机由帧私有 ``direction`` 在步骤里选）；表里写的是
+增侧的两个时机，因为一格只能存一个枚举值。0 档死亡在第三格派发完之后才压 DEATH。
+"""
 
 
 # ---- PLAY 帧：L6 两个时机（票 19 §2：打出必须独立）---------------------------

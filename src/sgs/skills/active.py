@@ -6821,15 +6821,14 @@ def _poxi_tier(host: Any, frame: Any, owner: int, count: int) -> Any:
     """「你以此法被弃置的牌数」→ 分档效果（**2 档无效果**：牌面没有【2】，什么都不做）。
 
     游标在**效果之前**落（`_POXI_SETTLED`）：3 档压子帧、4 档摸牌都可能挂起，重入时不得
-    再结算一次。
+    再结算一次。0 档的减上限走 ``MAXLIFE`` 帧（bingshi-shi-zhonghui 票 06）：``reduce_hp_max``
+    返回 ``"stay"`` ⇒ 本段让出，重入由 ``_POXI_SETTLED`` 直接收尾（0 档减死时 ``DEATH``
+    帧已在帧里跑完，不再另作收尾）。
     """
-    state = host.state
     if count == 0:
         # 上限**照减**（用户 2026-11-07：不兜底）；上限已经是 1 时减到 0 ⇒ 直接死亡
-        # （票 04 的 0 档：体力置 0、不进濒死）。DEATH 帧已压栈 ⇒ 本效果到此结束，
-        # 重入由 `_POXI_SETTLED` 收尾。
-        host.reduce_hp_max(frame, owner, 1)
-        if not state.player(owner).alive:
+        # （票 04 的 0 档：体力置 0、不进濒死；票 06 起在 MAXLIFE 帧内收口）。
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
             return "stay"
         return None
     if count == 1:
@@ -9149,9 +9148,10 @@ def _huishi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             ]
             frame.data[_HUISHI_STAGE] = "done"
             if counts and len(host.state.player(receiver).hand) >= max(counts):
-                host.reduce_hp_max(frame, owner, 1)
-                if not host.state.player(owner).alive:
-                    return "stay"  # DEATH 帧先跑，回来时本段已收尾
+                # 减上限走 MAXLIFE 帧（bingshi-shi-zhonghui 票 06）：段游标已置 done ⇒
+                # 续跑不再重入本段（0 档减死也由死帧收尾）。
+                if host.reduce_hp_max(frame, owner, 1) == "stay":
+                    return "stay"
             continue
         return None
 
@@ -9270,9 +9270,10 @@ def _hui_shi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         stage = "reduce"
     if stage == "reduce":
         frame.data[_HUI_SHI_STAGE] = "done"
-        host.reduce_hp_max(frame, owner, 2)
-        if not host.state.player(owner).alive:
-            return "stay"  # DEATH 帧先跑
+        # 减上限走 MAXLIFE 帧（bingshi-shi-zhonghui 票 06）：段游标已置 done ⇒ 续跑不再
+        # 重入本段；0 档减死时 DEATH 帧已在帧里跑完，本段随后收尾。
+        if host.reduce_hp_max(frame, owner, 2) == "stay":
+            return "stay"
     return None
 
 
@@ -9342,7 +9343,10 @@ def _zuoxing_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             return None
         frame.data[_ZUOXING_STAGE] = "name"
         # 代价（「你可以令神郭嘉减1点体力上限」= 发动即付；阶段指针先写再付 ⇒ 重入不重付）。
-        host.reduce_hp_max(frame, guojia, 1)
+        # 减上限走 MAXLIFE 帧（bingshi-shi-zhonghui 票 06）：返回 stay ⇒ 让出，续跑按
+        # 已在 frame.data 里的 "name" 段继续选牌名。
+        if host.reduce_hp_max(frame, guojia, 1) == "stay":
+            return "stay"
         stage = "name"
     if stage == "name":
         names = _zuoxing_trick_names(host.state)
