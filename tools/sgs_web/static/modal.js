@@ -96,11 +96,13 @@ function activationFaceSurface(pending) {
   return !state.preactivation && isActivationFace(pending);
 }
 
-/** 这几类弹窗步骤**没有「放弃」**（spec D3 / 票 08 / 09 / 11）：即便引擎给了 `Pass`，
- *  界面也不读它——选择型、未知区域、亮牌三类都是"点内容即完成 / 必答"。
+/** 这几类弹窗步骤**默认没有「放弃」**（spec D3 / 票 08 / 09 / 11）：选择型、未知区域、
+ *  亮牌三类都是"点内容即完成 / 必答"。这条只服务**右端按钮的显隐**（`renderRightActions`）
+ *  与提交可点态（`refreshSubmit`）；左端「取消 / 清空选择」不读它——`cancelAction` 对
+ *  弹窗一律返回 null，取消永远只清本地选择，不替玩家送 Pass。
  *
- *  `renderRightActions` / `cancelAction` / `refreshSubmit` 三处原先各写一遍同一条析取；
- *  抽成这里是为了改一处即三处一致（评审 Standards：重复谓词）。
+ *  `renderRightActions` / `refreshSubmit` 两处原先各写一遍同一条析取；抽成这里是为了改
+ *  一处即两处一致（评审 Standards：重复谓词）。
  *
  *  例外（用户裁定 2026-10-31）：①洛神连续判定；②**亮牌步的候选里真有 `Pass`**——
  *  【攻心】的"然后你可以展示其中一张♥️牌"里的「可以」就是放弃出口（技能描述里带

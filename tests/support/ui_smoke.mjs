@@ -612,6 +612,10 @@ let nextGetPending = null;      // 下一次 `GET /api/sessions` 把 `pending` �
 let nextGetPendingSticky = false; // true = 这份注入一直有效到显式清掉（409 刷新窗口用）
 /* bug-batch 票 05：下一次 `GET /api/sessions` 回包的 `session_id` 换成这个（旧局回包）。 */
 let nextGetSessionId = null;
+/* 文案覆盖层的**服务端层**（bug-batch 票 14）：烟测在内存里模拟真服务端的整表替换
+ * （`serve.py` 的 `state/prompts-overlay.json` —— POST 落、GET 读），这样"清掉本地覆盖层 +
+ * 重新载入"才等价于真重开页面；同时**不碰**用户的真存档 `state/`。缺省空表 = 只有文件层。 */
+let promptServerSaved = {};
 /* table-ux-overhaul 票 10：空转轮询的**快照指纹**用例要"服务端只重算投影、不记新记录"的
  * 那一类响应——用一次性的整份 body 改写注入（`(body) => {…}`），用完即清，姿态同
  * `nextGetPending`。用例只动 `body.snapshot`（游标 / 询问序号保持原样 = 空转）。 */
@@ -691,16 +695,14 @@ globalThis.fetch = async (path, options) => {
       method: (options && options.method) || "GET",
     });
     if (path === "/api/prompts") {
-      /* bug-batch 票 14：文案覆盖层的**服务端层**。烟测不碰用户的真存档 `state/`：
-       * GET 默认回空表（= 只有文件层，既有模板断言不受影响），POST 把报文原样回显
-       * （前端据此把"服务端已认下"的那份换成它）。 */
+      /* bug-batch 票 14：文案覆盖层的**服务端层**。烟测不碰用户的真存档 `state/`：在内存里
+       * 模拟真服务端的整表替换语义（POST 落表、GET 读回同一份），于是"清本地覆盖层 +
+       * promptLoadTemplates()"就是真重开页面；缺省空表 = 只有文件层。 */
       if ((options && options.method) === "POST") {
-        const saved = options.body ? JSON.parse(options.body) : {};
-        const text = JSON.stringify(saved);
-        return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+        promptServerSaved = options.body ? JSON.parse(options.body) : {};
       }
-      const text = "{}";
-      return { ok: true, status: 200, text: async () => text, json: async () => ({}) };
+      const text = JSON.stringify(promptServerSaved);
+      return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
     }
     if (failNextGets > 0 && !(options && options.method) && path.startsWith("/api/sessions/")) {
       failNextGets -= 1;
@@ -5846,6 +5848,9 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
 
   // ② 步 2：**目标**猜花色（`pending.actor` 是别人 ⇒ 文案必须写出归属）。
   // 颜色 / 中文名 / 符号都是服务端 `option_labels` 下发的（票 08 / D10）。
+  // 本条载荷**故意带一条 `Pass`**（可选步的形状）：bug-batch-2026q5 票 05（`966b6a5`）
+  // 把"选择型弹窗的候选里真有 Pass ⇒ 右端「放弃」可见"接进了 `dialogDisablesPass`，
+  // 这里钉的正是这条现行口径；左端取消键不跟着变成提交（V4）。
   const suitView = synthView({
     kind: "SELECT_OPTION", actor: 1, seq: 961, prompt: "请选择一项。",
     options: ["heart", "diamond", "spade", "club"],
@@ -5883,7 +5888,7 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
 
   check("㉿V2 步 2 的文案写明归属 =「由目标选择一种花色」",
     $("t-prompt").textContent === "由目标选择一种花色", `"${$("t-prompt").textContent}"`);
-  check("㉿V2b 花色步走选择型弹窗：四个中文按钮 + 服务端符号 / 红黑，无「放弃」",
+  check("㉿V2b 花色步走选择型弹窗：四个中文按钮 + 服务端符号 / 红黑；候选带 Pass ⇒ 右端「放弃」可见",
     ui.stepDialogKind(suitView.pending) === "choice"
       && $("t-dialog").hidden === false
       && $("t-options").children.length === 4
@@ -5891,7 +5896,7 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
         === "♥红桃,♦方块,♠黑桃,♣梅花"
       && Array.from($("t-options").children).map((node) => node.getAttribute("data-color")).join(",")
         === "red,red,black,black"
-      && $("btn-pass").hidden === true
+      && $("btn-pass").hidden === false
       && !/heart|diamond|spade|club/.test($("t-options").text()),
     `kind=${ui.stepDialogKind(suitView.pending)} 选项=${JSON.stringify(Array.from($("t-options").children).map((node) => node.textContent))} passHidden=${$("btn-pass").hidden}`);
 
@@ -5910,12 +5915,16 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && /提交被拒/.test($("t-choice").textContent),
     `answers=${suitAnswers.length} action=${JSON.stringify(suitAnswers[0] && suitAnswers[0].body.action)}`);
 
+  // 右端「放弃」是这条 Pass 的唯一出口（U2-03：放弃只在 Pass 合法时出现、一击即提交）；
+  // 左端「清空选择」只清本地选择，不替玩家送 Pass（bug-batch-2026q5 票 05 只改了右端的
+  // 可见性，`pending.js:cancelAction` 对弹窗表面仍返回 null）。取消之后窗还得开着。
   const beforeCancel = calls.length;
   await clickAndWait($("btn-cancel"));
   const cancelAnswers = calls.slice(beforeCancel).filter((call) => call.path.includes("/answer"));
-  check("㉿V4 花色步的取消键不送 Pass（没有隐藏的「放弃」）",
-    $("btn-pass").hidden === true && cancelAnswers.length === 0,
-    `passHidden=${$("btn-pass").hidden} answers=${cancelAnswers.length}`);
+  check("㉿V4 花色步的取消键只清本地选择、不送 Pass（Pass 走右端「放弃」）",
+    $("btn-pass").hidden === false && $("t-dialog").hidden === false
+      && cancelAnswers.length === 0,
+    `passHidden=${$("btn-pass").hidden} dialogHidden=${$("t-dialog").hidden} answers=${cancelAnswers.length}`);
 
   // ③ 步 3：**目标**从**发动者**手里盲挑一张（槽位只有位置、没有牌面）。
   const fanCardView = synthView({
@@ -6010,6 +6019,12 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   };
   $("t-log").innerHTML = "";
   ui.state.logRecords = [];
+  // 本段要断"起播前效果区 = 上一份视图的处理区"，而上一份视图是下面的 `before`（处理区
+  // 为空）。直接 `state.view = null` 不够：前面某段可能留下**在飞的批次**，`applyView` 开头
+  // 会先 `flushPlayback()`，flush 又把 `state.view` 从 null 拉回那份真视图 ⇒ 本次 `before`
+  // 被当成"同一会话的纯刷新"，`state.effectCards` 不随换会话清空，舞台带着旧批的牌（本条
+  // 曾经因此红）。先显式收尾，再清会话锚点，让 `before` 真的按"新会话第一份视图"落地。
+  ui.flushPlayback();
   ui.state.view = null;
   ui.applyViewRaw(before);
   // 步长按钮：默认 0.1s（U4-02 / D7），点一下在 0.03→0.3 五档之间循环（不记住，刷新回默认）。
@@ -11261,13 +11276,17 @@ const actionButtonsState = () => ["btn-submit", "btn-cancel", "btn-end-phase", "
         spade: { name: "黑桃", symbol: "♠", color: "black" },
         club: { name: "梅花", symbol: "♣", color: "black" },
       },
-      // 真引擎在这一步给了一条 Pass（流水线语义的"取消这一步"）；界面必须把它藏起来。
+      // 【反间】花色是**强制步**：`active.py` 的 `FANJIAN_FLOW` 写的是
+      // `PickOption(..., optional=False)`（盲挑那一步同样是 `optional=False`），而
+      // `effects/actions.py:_select_option` 只对 `optional=True` 追加 `Pass` ⇒ 真引擎
+      // 这一问**没有** Pass。旧夹具凭空加了一条，bug-batch-2026q5 票 05（`966b6a5`）起
+      // 选择型弹窗"候选里真有 Pass ⇒ 右端放弃可见"，那条假 Pass 自然把它点亮了。
+      // 强制步的判据照旧：没有 Pass 就没有「放弃」。
       legal_actions: [
         { kind: "SelectOption", choice: "heart", answers_seq: 9407 },
         { kind: "SelectOption", choice: "diamond", answers_seq: 9407 },
         { kind: "SelectOption", choice: "spade", answers_seq: 9407 },
         { kind: "SelectOption", choice: "club", answers_seq: 9407 },
-        { kind: "Pass", answers_seq: 9407 },
       ],
       candidate_index: {}, option_seats: {}, context: null,
       preactivations: {}, preactivation: [],
@@ -15008,9 +15027,17 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
  *
  * 两个模板都住在 06 的同一个 `#t-dialog` 容器里：标题 + 步骤提示 + 正文（`#t-options`
  * 搬进 `#t-dialog-body`）+ 折叠；没有关闭 / ESC / 点背景出口；内容按钮一击即提交
- * （送出的动作原样取自 `legal_actions`）；弹窗里没有「放弃」，引擎给的 `Pass` 也不读。
+ * （送出的动作原样取自 `legal_actions`）。
+ *
+ * 「放弃」的现行口径分两半（本段两个夹具都是【反间】的**强制步**）：
+ *  - 右端按钮：候选里真有 `Pass` 才出现（U2-03）。选择型 / 亮牌步在票 05（`966b6a5`）/
+ *    票 01 起是例外——候选里真有 Pass 时右端可见；本段的【反间】两步都是
+ *    `PickOption(..., optional=False)` / `PickCards(..., optional=False)`（`active.py`），
+ *    引擎不追加 Pass，故右端照旧没有「放弃」。
+ *  - 左端取消：弹窗表面一律只清本地选择，不送 Pass（`pending.js:cancelAction`）。
+ *
  * 合成载荷与真会话响应同形（`option_labels` / `slots[].card=None` 的字段名见
- * `tests/test_web.py` 的真会话断言）。
+ * `tests/test_web.py` 的真会话断言）；**不**再给强制步凭空补一条 `Pass`。
  */
 {
   const STYLE = readFileSync("tools/sgs_web/static/style.css", "utf8");
@@ -15028,7 +15055,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     legal_actions: [
       ...["heart", "diamond", "spade", "club"].map(
         (choice) => ({ kind: "SelectOption", choice, answers_seq: seq })),
-      { kind: "Pass", answers_seq: seq },
     ],
     candidate_index: {}, virtual_index: {}, option_seats: {},
     context: {
@@ -15043,7 +15069,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     kind: "SELECT_CARDS", actor: 1, seq, prompt: "请从选择面里选择一张牌。",
     legal_actions: [
       ...[0, 1, 2, 3, 4].map((index) => ({ kind: "SelectCards", answers_seq: seq, picks: [index] })),
-      { kind: "Pass", answers_seq: seq },
     ],
     candidate_index: {}, virtual_index: {}, option_seats: {},
     slots: [0, 1, 2, 3, 4].map(() => ({ ref: { seat: 0, zone: "hand" }, card: null })),
@@ -15100,7 +15125,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && !/heart|diamond|spade|club|选项：/.test(dialogText())
       && candidateRowButtons().length === 0,
     `kind=${ui.stepDialogKind(suitView.pending)} 选项=${JSON.stringify(Array.from($("t-options").children).map((node) => node.textContent))} text=${dialogText()}`);
-  check("U2-08b 花色步没有「放弃」（引擎给了 Pass 也不显示）；提交 / 清空都不抢跑",
+  check("U2-08b 花色步没有「放弃」（【反间】花色是强制步，引擎不给 Pass）；提交 / 清空都不抢跑",
     $("btn-pass").hidden === true
       && $("btn-cancel").disabled === true
       && $("btn-submit").disabled === true
@@ -15187,7 +15212,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && !/heart|diamond|spade|club/.test(dialogText())
       && candidateRowButtons().length === 0,
     `块=${$("t-options").children.length} 槽=${blindSlots.length} 文本=${$("t-options").text()}`);
-  check("U2-08i 盲挑步没有「放弃」（引擎给了 Pass 也不显示）；取消键不送 Pass",
+  check("U2-08i 盲挑步没有「放弃」（【反间】盲挑同样是强制步）；取消键不送 Pass",
     $("btn-pass").hidden === true
       && $("btn-cancel").disabled === true
       && $("t-choice").textContent.includes("点一张牌即提交"),
@@ -18716,12 +18741,20 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // ♣杀 90（有使用候选的那张）/ ♣借刀杀人 106（清单 + ♣重铸）/ ♠杀 43 / ♥杀 20。
   // sp5-mayunlu-panjun 票 01 / 02 把默认池加到 100 / 66 之后，**启发式**档在种子 4 的
   // 六张曾是 ♣借刀杀人 106 / ♥桃 16 / ♥爪黄飞电 26 / ♣诸葛连弩 82 / ♦顺手牵羊 61 /
-  // ♠顺手牵羊 35；`ai-view` 票 01 起这一段改用 `random` 档（与 AI 改动解耦），种子 4 给的
-  // 就是**票 05 §5 原文那一手**——判据「一张♣牌同时有牌名级预发动与【连环】重铸」仍成立
-  // （106 = 借刀的清单 + ♣重铸；82 = 另一张 ♣重铸）。
-  const TICKET05_SEED = 178;
+  // ♠顺手牵羊 35；`ai-view` 票 01 起这一段改用 `random` 档（与 AI 改动解耦），当时种子 4
+  // 给的又是**票 05 §5 原文那一手**——判据「一张♣牌同时有牌名级预发动与【连环】重铸」仍
+  // 成立（106 = 借刀的清单 + ♣重铸；82 = 另一张 ♣重铸）。
+  //
+  // 收口（2026-12-06，implement/bingshi-shi-zhonghui）：后续合入的将池扩容（本分支已能在
+  // 基线 05c2c1b 上同样复现）让 178 不再命中并存局面，上面的扫描按 `pangtongSeeds` 顺序
+  // 落回**票面原种子 4**。当前六张 = ♣K 借刀杀人 106 / ♥9 桃 16 / ♥K 爪黄飞电 26 /
+  // ♣A 诸葛连弩 82 / ♥3 桃 4 / ♦10 闪 73（两张 ♣：106 = 清单 + 重铸，82 = 另一张可重铸；
+  // 判据「一张♣牌同时有牌名级预发动与【连环】重铸」仍成立）。锚点跟着扫描的实际落点走，
+  // 语义不变：种子 + 逐张手牌都显式写死，换池后再漂会当场红。
+  const TICKET05_SEED = 4;
   const TICKET05_HAND = [
-    [86, "♣杀"], [90, "♣杀"], [106, "♣借刀杀人"], [43, "♠杀"], [20, "♥杀"],
+    [106, "♣借刀杀人"], [16, "♥桃"], [26, "♥爪黄飞电"], [82, "♣诸葛连弩"],
+    [4, "♥桃"], [73, "♦闪"],
   ];
   const settledHand = hand().map((card) => Number(card.card_id));
   const settledIds = settledHand.slice().sort((a, b) => a - b);
@@ -31901,12 +31934,21 @@ const clearAsk = () => {
       && promptPosts[0].body["hero.jie_diaochan.lijian"].steps.user.ask
         === "选择一名男性角色对【{seat}】使用决斗（改）",
     `posts=${promptPosts.length} body=${JSON.stringify(promptPosts[0] && promptPosts[0].body)}`);
-  // 保存后：本地层清掉，**服务端层还在**——这正是"换端口 / 重开页面文案还在"的口径。
+  // 保存后：本地层清掉，**服务端层还在**——这正是"换端口 / 重开页面文案还在"的口径
+  // （bug-batch-2026q5 票 14 / `72ed10f` 把这一条从"回到文件层"改成"服务端层仍在"）。
+  // T9 的期望句必须用**编辑面写进去的那一张**（`（改）` 句是 `选择一名…`，见上面的
+  // `windowShim.prompt` 返回值），不能拿 T1–T3 的文件层第三句（`选择1名…`）去拼——两处
+  // 逐字不同，旧写法因此在服务端层**正确生效**时反而红（服务端保存 / 读取链没坏）。
+  // 再 `promptLoadTemplates()` 一次 = 真重开页面：文件层 + GET 服务端覆盖层重新合并。
   ui.promptClearOverlay();
-  check("票 07-T9 清掉本地覆盖层 ⇒ 已保存到服务端的那句仍在（重开页面读的是服务端层）",
-    composedNow() === "弃置一张【桃♥7】，选择1名男性角色对【3号位陆逊】使用决斗（改）"
+  await ui.promptLoadTemplates();
+  check("票 07-T9 清掉本地覆盖层（并重新载入） ⇒ 已保存到服务端的那句仍在（重开页面读的是服务端层）",
+    composedNow() === "弃置一张【桃♥7】，选择一名男性角色对【3号位陆逊】使用决斗（改）"
       && !storage.has("sgs.prompts"),
     `composed=${JSON.stringify(composedNow())} stored=${storage.has("sgs.prompts")}`);
+  // 收尾：把烟测的服务端层恢复成缺省空表，后面 W1（窗口模板）与磁盘上一模一样的加载
+  // 不受这一条保存影响。
+  promptServerSaved = {};
   delete windowShim.prompt;
 
   /* --------------------------------------- 窗口式询问的一句问法（window:<cause>） */
