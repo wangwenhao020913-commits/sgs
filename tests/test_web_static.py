@@ -13807,3 +13807,113 @@ def test_the_rank_sum_pick_face_does_not_keep_a_result_overlay_after_submit() ->
     assert "state.suitResult = { ...suitSettle" in answer, (
         "断言读的是真正的定格语句（不是注释 / 失效分支）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-06 手牌堆叠（hand-stack 票 01）：密度律是运行时量、层级阶梯次序固定
+# ---------------------------------------------------------------------------
+
+
+def test_the_hand_stack_step_is_measured_at_runtime_not_a_card_count_breakpoint() -> None:
+    """步长是**运行时量**：可用宽 = `#t-hand.clientWidth − padding`，卡宽取首张牌面的 rect。
+
+    spec §6-2 的机械锚：8 张 → 120（不重叠）/ 20 张 → 连续压缩 / >39 张 → 下限 22 全靠
+    **同一道公式**，不许写死"8 张起重叠"这类分界——日志键是固定 px、其余是 dsu，窄壳
+    （<≈1215px）只放得下 7 张。行为读数归 `ui_smoke.mjs` 的 U-HS-01..03 / U1-02c12。
+    """
+    table = _strip_js_comments(_TABLE_JS.read_text(encoding="utf-8"))
+
+    step = _js_function(table, "handStackStep")
+    assert "Math.min(" in step and "Math.max(" in step and "MIN_STEP" in step, (
+        f"步长律 = min(卡宽 + 缝, max(MIN_STEP, (可用宽 − 卡宽) / (张数 − 1)))：{step}"
+    )
+    assert "cardWidth" in step and "available" in step, step
+    assert not re.search(r"\bcount\b\s*[<>=]=?\s*\d+", step), (
+        "步长函数里不许出现按张数分界的比较（阈值必须是量出来的宽度）：" + step
+    )
+
+    measure = _js_function(table, "handStackMeasure")
+    assert "clientWidth" in measure, f"可用宽读运行时量：{measure}"
+    assert "getBoundingClientRect" in measure, f"卡宽取首张牌面的 rect：{measure}"
+    assert "paddingLeft" in measure and "paddingRight" in measure, (
+        f"可用宽 = clientWidth − padding（padding 也来自运行时）：{measure}"
+    )
+
+    apply_stack = _js_function(table, "applyHandStack")
+    assert "handStackMeasure()" in apply_stack, apply_stack
+    assert "handStackStep(" in apply_stack, apply_stack
+    assert 'setAttribute("data-hand-step"' in apply_stack, (
+        "烟测 / 实机共用的读数口 = `#t-hand[data-hand-step]`（dsu，1 位小数）"
+    )
+
+    # 步长公式里的两个常数是 `style.css` 参数表的**显示副本**（前端没有构建步骤）：卡宽跟着
+    # `--card-w`、缝跟着旧 `.hand` 的 gap 走。改参数表时两处必须同批改，否则 px → dsu 的
+    # 反解会把整条步长律算歪。
+    card_w = re.search(r"--card-w:\s*(\d+)\s*;", _CSS_TEXT)
+    assert card_w is not None, "style.css 的 `:root` 里找不到 --card-w"
+    js_card_w = re.search(r"const HAND_CARD_W = (\d+);", table)
+    assert js_card_w is not None and js_card_w.group(1) == card_w.group(1), (
+        f"table.js:HAND_CARD_W 与 style.css:--card-w 漂移："
+        f"{js_card_w.group(1) if js_card_w else '缺件'} / {card_w.group(1)}"
+    )
+    hand_gap = re.search(r"\.hand\s*\{[^}]*gap:\s*calc\((\d+) \* var\(--dsu\)\)", _CSS_TEXT)
+    assert hand_gap is not None, "style.css 的 `.hand` 找不到 gap"
+    js_gap = re.search(r"const HAND_GAP = (\d+);", table)
+    assert js_gap is not None and js_gap.group(1) == hand_gap.group(1), (
+        "table.js:HAND_GAP 与 style.css 的 `.hand` gap 漂移："
+        f"{js_gap.group(1) if js_gap else '缺件'} / {hand_gap.group(1)}"
+    )
+
+
+def test_the_hand_stack_keeps_the_z_ladder_and_the_one_row_layout() -> None:
+    """堆叠的落法与层级阶梯（spec §3.1 / Q2 / Q3 / Q12）。
+
+    三条 z 选择器**存在且源码次序正确**：悬停与已选同特异度，靠"悬停在后"才赢得过已选；
+    未选 1 < 已选 2 < 悬停 3 < 翻页键 6（控件优先）。相邻牌的外边距 = `(step − 114) × --dsu`，
+    `gap` 归零 ⇒ `step = 120` 时与旧排版逐像素一致（8 张以内零变化）。
+    """
+    rules = _css_rules()
+    ladder = ["#t-hand .card.face", "#t-hand .card.face.picked", "#t-hand .card.face:hover"]
+    found = [
+        (index, selector, body)
+        for index, (selector, body) in enumerate(rules)
+        if selector in ladder
+    ]
+    assert [selector for _index, selector, _body in found] == ladder, (
+        "z 阶梯的三条规则缺失或次序不对（同特异度的悬停要排在已选之后）："
+        f"{[selector for _index, selector, _body in found]}"
+    )
+    z_of: dict[str, int] = {}
+    for _index, selector, body in found:
+        match = re.search(r"z-index:\s*(\d+)", body)
+        assert match is not None, f"{selector} 缺 z-index：{body}"
+        z_of[selector] = int(match.group(1))
+    assert (
+        z_of["#t-hand .card.face"],
+        z_of["#t-hand .card.face.picked"],
+        z_of["#t-hand .card.face:hover"],
+    ) == (1, 2, 3), f"层级阶梯 = 未选 1 / 已选 2 / 悬停 3：{z_of}"
+
+    margin = next(
+        (body for selector, body in rules if selector == "#t-hand .card.face + .card.face"),
+        "",
+    )
+    assert "margin-left: calc((var(--hand-step, 120) - var(--card-w)) * var(--dsu))" in margin, (
+        "相邻两张的外边距 = (step − 114) × dsu（step = 120 时与旧 gap: 6 逐像素一致）：" + margin
+    )
+    gap = next((body for selector, body in rules if selector == "#t-hand.is-overlap"), "")
+    assert re.search(r"\bgap:\s*0\s*;", gap), f"堆叠落法要把 `.hand` 的 gap 归零：{gap}"
+
+    nav = _css_rule(".hand-nav")
+    assert re.search(r"bottom:\s*calc\(\(var\(--card-h\)", nav), (
+        "翻页键的 bottom 仍读 --card-h（跟着卡高走，不写死）：" + nav
+    )
+    assert re.search(r"z-index:\s*6\s*;", nav), f"翻页键层级 6（控件优先）：{nav}"
+
+    # 牌桌皮肤（battle-ui.css）覆盖 style.css 的 bottom 值，但同样是"卡高的一半 + 偏移"。
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    battle_nav = re.search(r"#table-shell \.hand-nav\s*\{(?P<body>[^}]*)\}", battle)
+    assert battle_nav is not None, "battle-ui.css 里找不到 #table-shell .hand-nav"
+    assert re.search(r"bottom:\s*calc\(\(var\(--card-h\)", battle_nav.group("body")), (
+        "牌桌上的翻页键 bottom 同样读 --card-h：" + battle_nav.group("body")
+    )

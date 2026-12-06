@@ -219,8 +219,10 @@
     "avatarModalIsOpen", "avatarAppearanceOfSkill", "openAvatarAppearance",
     "closeAvatarAppearance", "syncAvatarAppearance", "syncAvatarModalChrome",
     "skillAppearanceButton", "skillOffer",
-    // 2026-11-30：手牌两侧翻页（时长 / 张数 / 步宽 / 显隐同步 / 滚动入口）。
-    "HAND_SCROLL_MS", "HAND_SCROLL_CARDS", "handScrollStepWidth", "syncHandNav", "scrollHand",
+    // 2026-12-06 手牌堆叠（hand-stack 票 01）：步长纯函数（dsu 口径）+ 下限 + 一页的宽度。
+    // 烟测直接喂运行时量（可用宽 / 卡宽）断"8 张不重叠 / 20 张压缩 / 60 张触底 / 一页一屏"；
+    // 显隐同步与滚动入口仍是同两个口（`HAND_SCROLL_MS` 那套 1s / 3 张牌距已随旧翻页撤掉）。
+    "handStackStep", "MIN_STEP", "handPageStep", "syncHandNav", "scrollHand",
     // 2026-12-05：牌桌特写的源图封顶——有效倍率与面板读数都是纯函数，烟测直接喂数。
     "heroCropEffectiveZoom", "heroCropReadoutText",
   ];

@@ -10357,10 +10357,21 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && /\.hand-nav\.next\s*\{[^}]*right:/s.test(css),
     `prompt=${/height:\s*calc\(90 \* var\(--dsu\)\)/.test(css)} main=${/\.promptbar \.prompt-main\s*\{[^}]*overflow-y:\s*auto/s.test(css)} bar=${/\.hand\s*\{[^}]*scrollbar-width:\s*none/s.test(css)} nav=${/\.hand-nav\s*\{[^}]*position:\s*absolute/s.test(css)}`);
 
+  /* ---- 2026-12-06 手牌堆叠（hand-stack 票 01）：密度律 / 悬停置顶 / 一页 / 滚位保留 ----
+   *
+   * 垫片不排版 ⇒ 把 `table.js:handStackMeasure()` 要读的两个**运行时量**钉成夹具：
+   * `#t-hand` 的 `clientWidth` 与首张 `.card.face` 的 rect。966 / 114 / 6 是 spec §1-1 的
+   * 实测值（底栏内容 1571 − 三道缝 − 日志键 38 − 技能格 ≈204 − 自己座位 330）；夹具里
+   * 一个 dsu = 1px，于是 `data-hand-step` 的读数直接就是 dsu，不用再乘系数。
+   * 卡宽 / 可用宽**故意一起变**：窄壳那一条（U1-02c12）就是靠这个证明阈值不是写死的张数。
+   */
   {
     const hand = $("t-hand");
     const prev = $("t-hand-prev");
     const next = $("t-hand-next");
+    const HAND_AVAIL = 966;   // 手牌区可用宽（dsu）
+    const CARD_W = 114;       // style.css:--card-w
+    const CARD_GAP = 6;       // 落堆叠前的 `.hand` gap（"不重叠"时的天然步长 − 卡宽）
     check("U1-02c6 手牌翻页键：节点常驻、缺省隐藏、各挂 1 个 click",
       !!prev && !!next && prev.hidden === true && next.hidden === true
         && (prev.listeners.click || []).length === 1
@@ -10368,53 +10379,140 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       `prev=${!!prev} next=${!!next} hidden=${prev && prev.hidden}/${next && next.hidden} clicks=${(prev && prev.listeners.click || []).length}/${(next && next.listeners.click || []).length}`);
 
     const saved = {
-      scrollWidth: hand.scrollWidth, clientWidth: hand.clientWidth, scrollLeft: hand.scrollLeft,
+      clientWidth: hand.clientWidth, scrollWidth: hand.scrollWidth, scrollLeft: hand.scrollLeft,
       querySelector: hand.querySelector,
+      ownQuerySelector: Object.prototype.hasOwnProperty.call(hand, "querySelector"),
     };
-    const rect = { left: 0, top: 0, right: 40, bottom: 60, width: 40, height: 60 };
-    hand.scrollWidth = 900; hand.clientWidth = 400; hand.scrollLeft = 0;
-    hand.querySelector = () => ({ getBoundingClientRect: () => rect });
+    const pinHand = (available = HAND_AVAIL, cardWidth = CARD_W) => {
+      hand.clientWidth = available;
+      hand.querySelector = () => ({ getBoundingClientRect: () => rectOfBox(0, 0, cardWidth, 161) });
+    };
+    const showHand = (count, pending = null) => {
+      const view = synthView(pending);
+      view.snapshot.self_hand = Array.from({ length: count }, (_, i) => synthCard(i + 1, "杀"));
+      ui.state.view = view;
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+      return view;
+    };
+    const stepOf = () => Number(hand.getAttribute("data-hand-step"));
     try {
+      pinHand();
+      showHand(8);
+      check("U-HS-01 8 张不重叠：step = 120（= 牌宽 114 + 旧缝 6），与旧排版逐像素同宽",
+        hand.children.length === 8 && stepOf() === 120
+          && typeof ui.handStackStep === "function"
+          && ui.handStackStep({ count: 8, available: HAND_AVAIL, cardWidth: CARD_W, gap: CARD_GAP }) === 120
+          // step 120 反解出的总宽 = 8×114 + 7×6（旧的 gap 排版），故 8 张仍在一屏内
+          && CARD_W + 7 * 120 === 8 * CARD_W + 7 * CARD_GAP
+          && 8 * CARD_W + 7 * CARD_GAP <= HAND_AVAIL,
+        `step=${hand.getAttribute("data-hand-step")} 张数=${hand.children.length}`);
+
+      showHand(20);
+      const step20 = (HAND_AVAIL - CARD_W) / 19;
+      check("U-HS-02 20 张连续压缩：step = (可用宽 − 卡宽) / 19 ≈ 44.8（纯重叠、不缩放）",
+        hand.children.length === 20
+          && Math.abs(stepOf() - step20) < 0.06
+          && stepOf() > ui.MIN_STEP && stepOf() < 120,
+        `step=${hand.getAttribute("data-hand-step")} 期望=${step20.toFixed(2)}`);
+
+      showHand(60);
+      const content60 = CARD_W + 59 * ui.MIN_STEP;
+      hand.scrollWidth = content60;
+      hand.scrollLeft = 0;
       ui.syncHandNav();
-      check("U1-02c7 溢出时两侧键出现；到头置灰（左键初始就灰）",
-        prev.hidden === false && next.hidden === false
-          && prev.disabled === true && next.disabled === false,
-        `hidden=${prev.hidden}/${next.hidden} disabled=${prev.disabled}/${next.disabled}`);
-      const t0 = shimClock;
+      check("U-HS-03 60 张走下限 22：溢出、翻页键出现，一页 = 可用宽 − 一张牌宽（留一张做锚点）",
+        hand.children.length === 60 && stepOf() === ui.MIN_STEP
+          && typeof ui.handStackStep === "function"
+          && ui.handStackStep({ count: 60, available: HAND_AVAIL, cardWidth: CARD_W, gap: CARD_GAP }) === ui.MIN_STEP
+          && content60 > HAND_AVAIL
+          && prev.hidden === false && next.hidden === false
+          && prev.disabled === true && next.disabled === false
+          && typeof ui.handPageStep === "function"
+          && ui.handPageStep() === HAND_AVAIL - CARD_W,
+        `step=${hand.getAttribute("data-hand-step")} page=${typeof ui.handPageStep === "function" ? ui.handPageStep() : "undefined"} 内容=${content60}`);
+
       ui.scrollHand(1);
-      runFrame(t0);
-      check("U1-02c8 翻页起点不动（t=0 仍是原来的 scrollLeft）",
-        Math.round(hand.scrollLeft) === 0, `left=${hand.scrollLeft}`);
-      runFrame(t0 + 500);
-      check("U1-02c9 1s 匀减速：走到一半时间已走 87.5%（easeOutCubic 的 3×(40+0)=120 牌距）",
-        Math.abs(hand.scrollLeft - 105) < 1.5, `left=${hand.scrollLeft.toFixed(2)}`);
-      runFrame(t0 + 1000);
-      check("U1-02c10 到点正好停在 3 张牌距（120 = 3 × 40）",
-        Math.abs(hand.scrollLeft - 120) < 0.01, `left=${hand.scrollLeft}`);
       ui.syncHandNav();
-      check("U1-02c11 滚到中间：两侧都可点",
+      check("U1-02c8 一次点 = 一页；60 张一页（852）超过最大滚动（446）⇒ 停在最右端",
+        hand.scrollLeft === Math.min(content60 - HAND_AVAIL, HAND_AVAIL - CARD_W)
+          && prev.disabled === false && next.disabled === true,
+        `left=${hand.scrollLeft} page=${HAND_AVAIL - CARD_W} max=${content60 - HAND_AVAIL}`);
+
+      hand.scrollLeft = 200;
+      ui.syncHandNav();
+      check("U1-02c9 滚到中间：两侧都可点",
         prev.disabled === false && next.disabled === false,
         `disabled=${prev.disabled}/${next.disabled}`);
-      hand.scrollLeft = 500;
+
+      hand.scrollWidth = HAND_AVAIL;
+      hand.scrollLeft = 0;
       ui.syncHandNav();
-      check("U1-02c12 滚到底：右键置灰",
-        next.disabled === true && prev.disabled === false,
-        `disabled=${prev.disabled}/${next.disabled}`);
-      hand.scrollWidth = 400;
-      ui.syncHandNav();
-      check("U1-02c13 不溢出：两侧都隐藏（浮层不占位）",
+      check("U1-02c10 不溢出：两侧都隐藏（浮层不占位）",
         prev.hidden === true && next.hidden === true,
         `hidden=${prev.hidden}/${next.hidden}`);
+
+      showHand(20);
+      hand.scrollWidth = 2000;
+      hand.scrollLeft = 0;
+      ui.syncHandNav();
+      check("U1-02c11 步长未触底（20 张）时不出翻页键：叠堆已把这一屏放下，不该退回翻页",
+        stepOf() > ui.MIN_STEP && prev.hidden === true && next.hidden === true,
+        `step=${hand.getAttribute("data-hand-step")} hidden=${prev.hidden}/${next.hidden}`);
+
+      pinHand(500);
+      showHand(20);
+      hand.scrollWidth = CARD_W + 19 * ui.MIN_STEP;
+      hand.scrollLeft = 0;
+      ui.syncHandNav();
+      check("U1-02c12 同一 20 张：宽壳（966）不翻页、窄壳（500）触底 22 才出现（阈值是运行时量）",
+        stepOf() === ui.MIN_STEP && prev.hidden === false && next.hidden === false
+          && typeof ui.handStackStep === "function"
+          && ui.handStackStep({ count: 20, available: 500, cardWidth: CARD_W, gap: CARD_GAP }) === ui.MIN_STEP
+          && ui.handStackStep({ count: 20, available: HAND_AVAIL, cardWidth: CARD_W, gap: CARD_GAP }) > ui.MIN_STEP,
+        `窄壳 step=${hand.getAttribute("data-hand-step")} hidden=${prev.hidden}/${next.hidden}`);
+
+      pinHand();
+      // 真浏览器里 `hand.innerHTML = ""` 清空内容时 `scrollLeft` 会被夹回 0（垫片不排版 ⇒
+      // 必须显式模拟这一步，否则 U-HS-04 在垫片里恒绿，量不出"重绘会不会跳位"）。
+      const innerHtml = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(hand), "innerHTML");
+      Object.defineProperty(hand, "innerHTML", {
+        configurable: true,
+        get() { return innerHtml.get.call(this); },
+        set(value) {
+          innerHtml.set.call(this, value);
+          if (value === "") this.scrollLeft = 0;
+        },
+      });
+      showHand(20, {
+        kind: "DISCARD", actor: 0, seq: 50, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 1 张手牌。", count: 1,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 50, cards: [synthCard(1, "杀")] }],
+        candidate_index: {}, context: null, option_seats: {},
+      });
+      hand.scrollWidth = CARD_W + 19 * ui.MIN_STEP;
+      hand.scrollLeft = 320;
+      const fourth = hand.children[3];
+      (fourth.listeners.click || []).forEach((fn) => fn({ target: fourth }));
+      check("U-HS-04 9 张以上点一张牌：重绘后 scrollLeft 仍是 320（同一问内滚位保留）",
+        hand.scrollLeft === 320 && JSON.stringify(ui.state.picks) === "[4]",
+        `left=${hand.scrollLeft} picks=${JSON.stringify(ui.state.picks)}`);
     } finally {
-      hand.scrollWidth = saved.scrollWidth;
-      hand.clientWidth = saved.clientWidth;
-      hand.scrollLeft = saved.scrollLeft;
-      hand.querySelector = saved.querySelector;
+      delete hand.innerHTML;
+      if (saved.ownQuerySelector) hand.querySelector = saved.querySelector;
+      else delete hand.querySelector;
+      for (const key of ["clientWidth", "scrollWidth", "scrollLeft"]) {
+        if (saved[key] === undefined) delete hand[key];
+        else hand[key] = saved[key];
+      }
       ui.syncHandNav();
     }
-    check("U1-02c14 翻页常量 = 1s / 3 张（用户口径）",
-      ui.HAND_SCROLL_MS === 1000 && ui.HAND_SCROLL_CARDS === 3,
-      `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS}`);
+    check("U1-02c14 旧的「3 张牌距 / 1s 匀减速」已撤：一页只由 handPageStep（可用宽 − 一张牌）给",
+      ui.HAND_SCROLL_MS === undefined && ui.HAND_SCROLL_CARDS === undefined
+        && ui.handScrollStepWidth === undefined
+        && typeof ui.handPageStep === "function" && ui.handPageStep() !== undefined,
+      `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS} page=${typeof ui.handPageStep === "function" ? ui.handPageStep() : "undefined"}`);
   }
 
   check("U1-02c15 牌面印**全名**；3 字起让开左上玉牌、按 62÷字数 收字号（用户 2026-12-04 第二/三轮）",

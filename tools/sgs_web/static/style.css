@@ -1975,6 +1975,26 @@ button.mini-slot { cursor: pointer; }
 /* 用户 2026-11-30：手牌区**取消原生横向滚动条**（改两侧按钮，见 `.hand-nav`）。 */
 .hand { scrollbar-width: none; -ms-overflow-style: none; }
 .hand::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* 手牌堆叠（hand-stack 票 01，用户 2026-12-06）：一屏放不下时改成**越叠越密的单行**
+ * （spec §2 Q2 / Q11）。步长律 `--hand-step = min(120, max(22, (可用宽 − 114) / (张数 − 1)))`
+ * （单位 dsu）由 `table.js:applyHandStack()` 按运行时量到的宽度写在这里。
+ *
+ * 反解成相邻两张的外边距：中心距 = step ⇒ margin-left = step − 114。不重叠时
+ * step = 120 = 牌宽 114 + 缝 6，于是这一条同时覆盖两种形态——8 张以内与旧 `gap: 6`
+ * 排版逐像素一致（spec §7 的硬要求）。**缺省值 120** 让 JS 还没量到（或量不到）时
+ * 退回旧排版，绝不把牌叠成一坨。
+ */
+#t-hand .card.face { position: relative; z-index: 1; }
+#t-hand .card.face + .card.face {
+  margin-left: calc((var(--hand-step, 120) - var(--card-w)) * var(--dsu));
+}
+#t-hand.is-overlap { gap: 0; }
+/* 层级阶梯（spec §2 Q12）：未选 1 < 已选 2 < 悬停 3；翻页键仍是 `.hand-nav` 的 6
+ * （控件优先）。悬停与已选同特异度 ⇒ 悬停写在后，悬停的牌才压得过已选牌。
+ * 悬停**只新增 z**（不新增位移 / 缩放）：整张牌（含中间 `card-tags`）因此压过邻牌；
+ * `.hand` 是 overflow-y: hidden，牌出不了本行。 */
+#t-hand .card.face.picked { z-index: 2; }
+#t-hand .card.face:hover { z-index: 3; }
 /* 两侧翻页键：浮层，`bottom` 落在牌面竖向中线上（卡高的一半 + `.hand` 的下内边距 2 与
  * 负外边距 −6 的净差 4）；`translateY(50%)` 把盒子抬成「底边在牌面中线」。 */
 .hand-nav {
