@@ -2128,6 +2128,9 @@ function resetSelection() {
   state.selectedTargets = [];
   state.selectedOption = null;
   state.picks = [];
+  // hand-stack 票 03：保留模式与 `picks` 同生共死——换询问 / 提交成功 / 清空选择都回到
+  // 弃置模式（`picks` 被清空却留着"点 = 留下"的模式，会让下一次点击的含义反掉）。
+  state.keepMode = false;
   state.arrange = null;
   state.preactivation = null;
   state.convertSkill = null;

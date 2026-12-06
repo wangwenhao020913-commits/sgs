@@ -314,6 +314,60 @@ function releaseActionButtons(restore) {
   }
 }
 
+/** 这一问此刻**实际**处于保留模式吗（hand-stack 票 03）。
+ *
+ *  `state.keepMode` 只是"玩家按过那个键"；保留模式还要**入口成立**——`pending.pickable`
+ *  在场且 `0 < 留 < 弃`（`card-face.js:discardKeepCap`）。不成立（键缺席 / 合成 / 旧载荷 /
+ *  这一问根本不该给这个档）⇒ 一律按弃置模式算，与 `discardPickAllowed` 同一条 fail-closed 口径。
+ */
+function discardKeepActive(pending) {
+  return Boolean(state.keepMode) && discardKeepCap(pending) !== null;
+}
+
+/** 弃牌询问的**唯一派生**（hand-stack 票 03 / spec §3.2、§6-3）：两种模式都归到
+ *  "最终要弃置的集合"，并给出这一模式的封顶 / 还差几张 / 能不能交。
+ *
+ *  - **弃置模式**（今天的行为）：`discard = picks ∩ 可弃池`，`cap = pending.count`
+ *    （还要弃几张）；
+ *  - **保留模式**：`discard = 可弃池 − picks`，`cap = 可弃数 − pending.count`
+ *    （= 手牌上限，也就是要留下几张）。
+ *
+ *  `keep` = 这一模式里"留下"的集合：保留模式 = 点过的那些（∩ 池）；弃置模式 = 池 − 点过
+ *  的那些。`ok` = 这一模式凑齐了没有（保留模式还要求补集正好 = count，派生算错时提交键
+ *  灰着而不是交错）。`pending.pickable` 缺席 ⇒ 没有保留模式：按弃置模式算、池不设约束
+ *  （键的缺席是保证，与票 02 同一口径）。
+ *
+ *  **三个消费者同读**：`card-face.js:cardFace`（可点 / 已选）、
+ *  `interaction.js:toggleDiscardPick`（收放 + 封顶）、本文件 `buildAction`（送哪一条）。
+ *  改判据只改这一处（照 `preactivationSubmitAllowed` 的单实现先例）。
+ */
+function discardPlan(pending, picks, keepMode) {
+  const count = Math.max(0, Number((pending && pending.count) || 0));
+  const pool = discardPickable(pending);
+  const clicked = Array.isArray(picks) ? picks : [];
+  const clickedSet = new Set(clicked.map((id) => String(id)));
+  const keep = Boolean(keepMode) && pool !== null;
+  // 池保持服务端下发的顺序（票 02：升序 card_id）；保留模式的补集只在这里成集，
+  // 上行顺序由 `buildAction` 按 `self_hand` 重排（`DiscardCards.cards` 的顺序有义）。
+  const poolIds = pool === null
+    ? null
+    : (Array.isArray(pending.pickable) ? pending.pickable.slice() : Array.from(pool));
+  const discard = keep
+    ? poolIds.filter((id) => !clickedSet.has(String(id)))
+    : clicked.filter((id) => pool === null || pool.has(String(id)));
+  const kept = keep
+    ? clicked.filter((id) => pool.has(String(id)))
+    : (poolIds === null ? [] : poolIds.filter((id) => !clickedSet.has(String(id))));
+  const cap = keep ? Math.max(0, poolIds.length - count) : count;
+  return {
+    discard,
+    keep: kept,
+    cap,
+    need: Math.max(0, cap - clicked.length),
+    ok: keep ? clicked.length === cap && discard.length === count : discard.length === count,
+  };
+}
+
 function buildAction() {
   const pending = state.view.pending;
   if (!pending) return null;
@@ -350,29 +404,31 @@ function buildAction() {
   // 这条必须在 `directAction` **之前**：弃牌可能恰好只有一条候选（必须全弃），
   // 但那也不该在玩家点牌之前就显示成"将提交"。
   if (isDiscardPick(pending)) {
-    if (!state.picks.length) return null;
+    // hand-stack 票 03：两种模式（点要弃的 / 点要留的）都先归到**同一份** `discardPlan`；
+    // 没凑齐（含"要弃的那一档没点够 count"）⇒ 不造动作（提交键灰着、交不出去，绝不交错）。
+    const plan = discardPlan(pending, state.picks, discardKeepActive(pending));
+    if (!plan.ok) return null;
     // hand-stack 票 05：线上候选只有一副**骨架**（`pending.structural`，cards 为空），
     // 集合由界面按 `snapshot.self_hand` 自己拼、服务端在收答案时按**成员判定**裁决。
     // `DiscardCards.cards` 是 tuple，**顺序有义**：`_discard` 按 `player.hand` 顺序枚举
     // `combinations`，而 `self_hand` 是同一份手牌顺序 ⇒ 这里必须**按 self_hand 顺序**过滤
     // （不能按点击顺序 / card_id 排序：那样拼出来的是另一条，不在候选里、提交被拒）。
+    // 保留模式送的是 `plan.discard`（池 − 点过的）——同样只在这个顺序下成一条。
     // 每张只带 `core.js:CARD_REF_KEYS` 九个键（`bareCardRef`）：服务端 `CardRef` 是
     // `extra="forbid"`，多一个展示字段就被拒。手牌面先建**一次** Map，不逐张 find。
     if (pending.structural === true) {
-      // 只交"刚好要弃的张数"：与既有候选的 affordance 一致（选够 count 张才可提交）。
-      if (state.picks.length !== (pending.count || 0)) return null;
       const hand = (state.view && state.view.snapshot && state.view.snapshot.self_hand) || [];
       const byId = new Map(hand.map((card) => [card.card_id, card]));
-      const picked = new Set(state.picks);
+      const chosen = new Set(plan.discard.map((id) => String(id)));
       const cards = hand
-        .filter((card) => picked.has(card.card_id))
+        .filter((card) => chosen.has(String(card.card_id)))
         .map((card) => bareCardRef(byId.get(card.card_id)));
-      // 点过的牌不在手牌里（旧快照 / 时钟错位）⇒ fail-closed，不送半截集合。
-      if (cards.length !== state.picks.length) return null;
+      // 派生里的牌不在手牌里（旧快照 / 时钟错位）⇒ fail-closed，不送半截集合。
+      if (cards.length !== plan.discard.length) return null;
       return { kind: "DiscardCards", cards, answers_seq: pending.seq };
     }
     // 合成 / 没有 `structural` 的旧载荷：保持今天的"在候选里按集合反查"，一个字不变。
-    const mine = state.picks.slice().sort((a, b) => a - b).join(",");
+    const mine = plan.discard.slice().sort((a, b) => a - b).join(",");
     return actions.find(
       (candidate) =>
         candidate.kind === "DiscardCards"

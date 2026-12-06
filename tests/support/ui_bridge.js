@@ -223,6 +223,9 @@
     // 烟测直接喂运行时量（可用宽 / 卡宽）断"8 张不重叠 / 20 张压缩 / 60 张触底 / 一页一屏"；
     // 显隐同步与滚动入口仍是同两个口（`HAND_SCROLL_MS` 那套 1s / 3 张牌距已随旧翻页撤掉）。
     "handStackStep", "MIN_STEP", "handPageStep", "syncHandNav", "scrollHand",
+    // 2026-12-07 弃牌保留模式（hand-stack 票 03）：`discardPlan` 是两种模式的**唯一派生**
+    // （`{discard, keep, cap, need, ok}`）；烟测直接喂合成载荷断两种模式的集合与封顶。
+    "discardPlan",
     // 2026-12-05：牌桌特写的源图封顶——有效倍率与面板读数都是纯函数，烟测直接喂数。
     "heroCropEffectiveZoom", "heroCropReadoutText",
   ];

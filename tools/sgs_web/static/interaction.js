@@ -35,13 +35,26 @@ function cardChip(
   // 卡牌也要画高亮，尤其场上的）。类名与牌桌槽位的 `.is-pickable` 同一个；`usable` 就是
   // `cardFace().selectable`，与 `.dis` 的置灰是同一判据的两个结论。置灰项 / 静态牌不加。
   if (!isStatic && usable !== false) node.classList.add("is-pickable");
+  // hand-stack 票 03（spec §2 Q15 / §3.2）：保留模式下"不计入上限、自动留下"的牌，牌面
+  // 底部挂一行 9 号小字。判据只认 `card-face.js` 那**唯一**一条理由串（不认牌名、不按
+  // 模式猜）；文案与位置都住 `style.css`，这里只加一个节点。
+  if (note === DISCARD_AUTO_KEEP_NOTE) {
+    const mark = document.createElement("span");
+    mark.className = "discard-auto-mark";
+    mark.textContent = DISCARD_AUTO_KEEP_MARK;
+    node.appendChild(mark);
+  }
   return node;
 }
 
-/** 弃牌阶段：点手牌 = 收进 / 移出待弃置集合；收够 `pending.count` 张后不再多收。
+/** 弃牌阶段：点手牌 = 收进 / 移出待弃置集合；收够这一模式的封顶后不再多收。
  *
  * 选择入口：只读态（D8，当前步骤的表面是弹窗）里 no-op——判据与点牌 / 点座共用
  * :func:`selectionEnabled`，不在这里另写一份。
+ *
+ * hand-stack 票 03：`state.picks` 只表示"我点过的牌"；`cap` 随模式走——弃置模式 = 还要
+ * 弃几张（`pending.count`），保留模式 = 还要留几张（`discardPlan(...).cap`，= 可弃数 −
+ * count）。封顶只由那份唯一派生回答，这里不再写第二个算式。
  */
 function toggleDiscardPick(cardId) {
   const pending = state.view ? state.view.pending : null;
@@ -51,9 +64,10 @@ function toggleDiscardPick(cardId) {
   // 牌照样派发 click，键盘 / 烟测也会直接调进来 ⇒ 这道闸不能省。`pending.pickable` 缺席
   // （合成 / 旧载荷）⇒ 一律照收：退回今天的行为，不新增约束。
   if (!discardPickAllowed(pending, cardId)) return;
+  const plan = discardPlan(pending, state.picks, discardKeepActive(pending));
   const at = state.picks.indexOf(cardId);
   if (at >= 0) state.picks.splice(at, 1);
-  else if (state.picks.length < (pending.count || 0)) state.picks.push(cardId);
+  else if (state.picks.length < plan.cap) state.picks.push(cardId);
   state.lastRejectReason = "";
   renderTable();
   renderPending(state.view);

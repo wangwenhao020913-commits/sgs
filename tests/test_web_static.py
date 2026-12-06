@@ -13917,3 +13917,179 @@ def test_the_hand_stack_keeps_the_z_ladder_and_the_one_row_layout() -> None:
     assert re.search(r"bottom:\s*calc\(\(var\(--card-h\)", battle_nav.group("body")), (
         "牌桌上的翻页键 bottom 同样读 --card-h：" + battle_nav.group("body")
     )
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-07 弃牌保留模式（hand-stack 票 03）：唯一派生 / 选项位入口 / 常规置灰
+# ---------------------------------------------------------------------------
+
+_ANSWER_JS = STATIC_DIR / "answer.js"
+_CARD_FACE_JS = STATIC_DIR / "card-face.js"
+_INTERACTION_JS = STATIC_DIR / "interaction.js"
+
+
+def _css_specificity(selector: str) -> tuple[int, int, int]:
+    """选择器特异度（id, class/属性/伪类, 元素）——只够比较本文件里这几条简单选择器。"""
+    ids = len(re.findall(r"#[\w-]+", selector))
+    classes = len(re.findall(r"\.[\w-]+", selector)) + len(
+        re.findall(r":[\w-]+(?:\([^)]*\))?", selector)
+    )
+    elements = len(
+        re.findall(r"(?:^|[\s>+~])([a-zA-Z][\w-]*)", selector)
+    )
+    return ids, classes, elements
+
+
+def test_the_discard_keep_plan_has_one_implementation_and_three_readers() -> None:
+    """`discardPlan` 是两种模式的**唯一派生**，三个消费者同读（spec §3.2 / §6-3，Q8 / Q9-1）。
+
+    弃置模式 `discard = picks ∩ 可弃池`、`cap = count`；保留模式 `discard = 可弃池 − picks`、
+    `cap = 可弃数 − count`（= 手牌上限）。若再长出第二份"留几张 / 送哪几条"的算术，
+    置灰、封顶、提交三处就会各说一套——照 `preactivationSubmitAllowed` 的单实现先例钉住。
+    """
+    answer = _ANSWER_JS.read_text(encoding="utf-8")
+    card_face = _CARD_FACE_JS.read_text(encoding="utf-8")
+    interaction = _INTERACTION_JS.read_text(encoding="utf-8")
+    core = _strip_js_comments(_CORE_JS.read_text(encoding="utf-8"))
+    session = _SESSION_JS.read_text(encoding="utf-8")
+
+    definitions = sum(
+        path.read_text(encoding="utf-8").count("function discardPlan(")
+        for path in STATIC_DIR.glob("*.js")
+    )
+    assert definitions == 1, "`discardPlan` 只能有**一个**实现（三个消费者同读这一份）"
+
+    plan = _js_function_body(answer, "discardPlan")
+    assert "discardPickable(pending)" in plan, (
+        f"池只认票 02 的 `pending.pickable`（键缺席 = 没有保证）：{plan}"
+    )
+    # 两种模式的集合派生都在这一处：弃置 = 已选 ∩ 池；保留 = 池 − 已选。
+    assert "clickedSet.has" in plan and "!clickedSet.has" in plan, (
+        "两种模式都必须归到「最终要弃置的集合」：" + plan
+    )
+    # 封顶：弃置 = count；保留 = 可弃数 − count。
+    assert "poolIds.length - count" in plan, f"保留模式的 cap = 可弃数 − count：{plan}"
+    assert re.search(r"\bcap\b", plan) and "need:" in plan and "ok:" in plan, plan
+
+    for source, name in (
+        (card_face, "cardFace"),
+        (interaction, "toggleDiscardPick"),
+        (answer, "buildAction"),
+    ):
+        body = _js_function_body(source, name)
+        assert body.count("discardPlan(") == 1, (
+            f"{name} 必须读同一份派生（恰好一次 `discardPlan(`）：{name} 里出现 "
+            f"{body.count('discardPlan(')} 次"
+        )
+
+    # 状态：keepMode 住 core.js 的 state，resetSelection 里与 picks 同生共死。
+    assert re.search(r"\bkeepMode:\s*false\b", core), "core.js 的 state 必须新增 `keepMode: false`"
+    reset = _js_function_body(session, "resetSelection")
+    assert re.search(r"state\.keepMode\s*=\s*false", reset), (
+        "resetSelection 必须清掉 state.keepMode（换询问 / 提交成功 / 清空选择都复位）"
+    )
+
+
+def test_the_discard_keep_button_lives_in_the_options_slot_with_both_counts() -> None:
+    """入口住在提示区选项位 `#t-options`（不是右端按钮堆），条件 = `0 < 留 < 弃`。
+
+    `pending.pickable` 缺席 ⇒ **不出按钮**（fail-closed，行为与今天逐字一致）。
+    两种文案的张数都取自同一份派生（`discardPlan(...).cap`），不另算。
+    """
+    pending = _PENDING_JS.read_text(encoding="utf-8")
+    card_face = _CARD_FACE_JS.read_text(encoding="utf-8")
+    render = _js_function_body(pending, "renderDiscard")
+
+    assert 'const box = $("t-options")' in render, (
+        "保留按钮必须挂在提示区的选项格 `#t-options`（与选项按钮同组）：" + render
+    )
+    assert "box.appendChild(button)" in render, render
+    assert "prompt-actions" not in render, "保留按钮不是右端按钮堆（spec §2 Q9-3）"
+    assert "proto-keep" in render, render
+    assert "改为选要保留的牌（${keepers} 张）" in render, render
+    assert "改为选要弃置的牌（${count} 张）" in render, render
+    assert "state.keepMode = !state.keepMode" in render, (
+        "点按钮 = 切换模式；切换模式必须清空已选（4 张「留下」不能原地变成 4 张「弃置」）"
+    )
+    assert re.search(r"state\.picks\s*=\s*\[\]", render), render
+    assert "discardKeepCap(" in render, render
+
+    offer = _js_function_body(card_face, "discardKeepCap")
+    assert "discardPickable(pending) === null" in offer, (
+        "`pending.pickable` 缺席 ⇒ 不提供保留模式（键的缺席是保证）：" + offer
+    )
+    assert re.search(r"cap\s*>\s*0\s*&&\s*cap\s*<\s*count", offer), (
+        f"出现条件 = `0 < 留 < 弃`（spec §2 Q9-1）：{offer}"
+    )
+    assert "discardPlan(" in offer, "「留几张」也走同一份派生（不另算 pickable.length − count）"
+
+
+def test_the_discard_keep_button_inverts_over_the_prompt_options_without_important() -> None:
+    """反白必须压过 `#table-shell .promptbar .options > .opt`（提高特异度，不用 `!important`）。"""
+    base_selector = "#table-shell .promptbar .options > .opt"
+    battle_css = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    base_match = re.search(
+        rf"{re.escape(base_selector)}\s*\{{(?P<body>[^}}]*)\}}", battle_css
+    )
+    assert base_match is not None, f"battle-ui.css 里找不到基础规则 {base_selector}"
+    base = base_match.group("body")
+    assert base
+
+    matches = [
+        (selector, body)
+        for selector, body in _css_rules()
+        if "proto-keep.is-on" in selector and ":hover" not in selector
+    ]
+    assert len(matches) == 1, f"保留模式的反白规则缺件或重复：{[s for s, _b in matches]}"
+    selector, body = matches[0]
+    assert "#table-shell" in selector and "#t-options" in selector, (
+        f"反白选择器要同时锚定牌桌壳与选项格（才压得过 battle-ui 的基础档）：{selector}"
+    )
+    assert "!important" not in body, "不许用 !important 压样式"
+    assert _css_specificity(selector) > _css_specificity(base_selector), (
+        f"特异度不足：{selector} {_css_specificity(selector)} "
+        f"vs {base_selector} {_css_specificity(base_selector)}"
+    )
+    hover = [s for s, _b in _css_rules() if "proto-keep.is-on:hover" in s]
+    assert hover, "反白态也要有 hover 档（否则 hover 被基础档的 hover 规则整键改回浅色）"
+    base_hover = "#table-shell .promptbar .options > .opt:hover:not(.dis)"
+    assert _css_specificity(hover[0]) > _css_specificity(base_hover), hover[0]
+
+
+def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None:
+    """保留模式下"不计入上限、自动留下"的牌：**常规** `.dis` + 底部 9 号小字 + 悬停理由。
+
+    spec §2 Q15：只画常规 `.dis`，不要半透明 / 不要额外去色（原型变体 A 的灰牌面不搬）。
+    小字只住 `style.css` 一条规则：绝对定位贴牌面底部（不盖左上花色点数与牌名）、9 号字、
+    `pointer-events: none`；文案由 `interaction.js:cardChip` 按**唯一判据**（理由串）挂上。
+    """
+    card_face = _CARD_FACE_JS.read_text(encoding="utf-8")
+    interaction = _INTERACTION_JS.read_text(encoding="utf-8")
+
+    assert "DISCARD_AUTO_KEEP_NOTE" in card_face, "悬停理由要有唯一定义（不在两处各写一句）"
+    face = _js_function_body(card_face, "cardFace")
+    assert "const autoKept = keep && !allowed" in face, (
+        "只有保留模式下池外的牌才挂理由（弃置模式仍是常规 `.dis`）：" + face
+    )
+    assert "note: autoKept ? DISCARD_AUTO_KEEP_NOTE : \"\"" in face, face
+    chip = _js_function_body(interaction, "cardChip")
+    assert "discard-auto-mark" in chip and "DISCARD_AUTO_KEEP_MARK" in chip, (
+        "底部小字由 `cardChip` 按同一判据挂上：" + chip
+    )
+    assert "proto-auto" not in interaction and "grayscale" not in interaction, (
+        "不要搬原型的变体 A（灰牌面 + 去色），Q15 只要常规 `.dis`"
+    )
+
+    rules = _css_rules()
+    mark = [body for selector, body in rules if selector.endswith(".discard-auto-mark")]
+    assert len(mark) == 1, f"`.discard-auto-mark` 只能有一条规则：{mark}"
+    body = mark[0]
+    assert "position: absolute" in body, body
+    assert re.search(r"font-size:\s*calc\(9 \* var\(--dsu\)\)", body), f"9 号字：{body}"
+    assert re.search(r"bottom:\s*calc\(22 \* var\(--dsu\)\)", body), (
+        f"贴牌面底部（底行上方，不盖左上花色点数 / 牌名）：{body}"
+    )
+    assert "pointer-events: none" in body, body
+    assert "opacity" not in body and "filter" not in body, (
+        "Q15：不新增半透明 / 去色；小字本身也不该被压暗：" + body
+    )

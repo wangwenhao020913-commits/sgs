@@ -10702,6 +10702,243 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     }
   }
 
+  /* ---- 2026-12-07 弃牌保留模式（hand-stack 票 03）：点手牌 = "这张留下" ----
+   *
+   * 合成 12 张 / `count=8` / `pickable=12`（留 4、弃 8）：提示区选项位出现保留按钮，
+   * 进入后按钮整键反白、提示行切"选要保留"；点 4 张 → 提交送出的 `DiscardCards.cards`
+   * 恰是**其余 8 张**（按 self_hand 顺序、只带九键）。切换模式清空已选；已选牌仍是
+   * 同一套 `.picked` + z 阶梯（Q9-2 / Q12）。
+   *
+   * 额外一条（spec §5-5）：可弃池比手牌短（12 张 / pickable=10 / count=8 ⇒ 留 2）时，
+   * 那 2 张自动留下的牌在两种模式下都不可点、画常规 `.dis`；保留模式另带底部
+   * 「不计入上限」小字 + 悬停 title，提示行点名（≤3 个名字）。
+   */
+  {
+    const hand = $("t-hand");
+    const savedView = ui.state.view;
+    const savedTemplates = { ...ui.promptFileTemplates };
+    const NAMES = {
+      1: "杀", 2: "闪", 3: "桃", 4: "酒", 5: "决斗", 6: "过河拆桥",
+      7: "顺手牵羊", 8: "五谷丰登", 9: "桃园结义", 10: "南蛮入侵",
+      11: "无中生有", 12: "无懈可击",
+    };
+    const cardOf = (id) => ({
+      ...synthCard(id, NAMES[id] || `牌${id}`),
+      display_name: NAMES[id] || `牌${id}`,
+      description: `${NAMES[id] || id}的描述`,
+      kind: "normal", attribute: "普通", source_cards: [],
+    });
+    const discardPending = (options = {}) => {
+      const count = options.count === undefined ? 8 : options.count;
+      const seq = options.seq || 61;
+      const pending = {
+        kind: "DISCARD", actor: 0, seq, timing: "PHASE_DISCARD",
+        prompt: `弃牌阶段：请弃置 ${count} 张手牌。`, count,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: seq, cards: [] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      if (options.pickable !== undefined) pending.pickable = options.pickable;
+      if (options.structural !== false) pending.structural = true;
+      if (options.skillId) pending.skill_id = options.skillId;
+      return pending;
+    };
+    const showDiscard = (ids, options = {}) => {
+      const view = synthView(discardPending(options));
+      view.snapshot.self_hand = ids.map(cardOf);
+      ui.state.view = view;
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+      return view;
+    };
+    const keepButton = () => Array.from($("t-options").children)
+      .find((node) => hasClassText(node, "proto-keep"));
+    const chipOf = (id) => Array.from(hand.children).find(
+      (chip) => chip.getAttribute("data-card-id") === String(id));
+    const clickCard = (id) => {
+      const chip = chipOf(id);
+      if (chip) (chip.listeners.click || []).forEach((fn) => fn({ target: chip }));
+    };
+    const clickKeep = () => {
+      const button = keepButton();
+      if (button) (button.listeners.click || []).forEach((fn) => fn({ target: button }));
+    };
+    const classesOf = (chip) => Array.from(chip.classList.set).join(" ");
+    const nineKeys = JSON.stringify(Object.keys(ui.bareCardRef(cardOf(1))).sort());
+    const IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    try {
+      showDiscard(IDS, { pickable: IDS });
+      const button = keepButton();
+      check("U-KEEP-01 12 张 / 弃 8 / 留 4：提示区选项位出现「改为选要保留的牌（4 张）」",
+        Boolean(button) && button.textContent === "改为选要保留的牌（4 张）"
+          && button.parentNode === $("t-options")
+          && button.classList.contains("opt") && button.type === "button",
+        `按钮=${button && button.textContent} 父=${button && button.parentNode && button.parentNode.className}`);
+
+      clickKeep();
+      const onButton = keepButton();
+      check("U-KEEP-02 进入保留模式：整键反白（.is-on）、文案改「改为选要弃置的牌（8 张）」、提示行切「选要保留」",
+        ui.state.keepMode === true
+          && Boolean(onButton) && onButton.classList.contains("is-on")
+          && onButton.textContent === "改为选要弃置的牌（8 张）"
+          && $("t-target-hint").textContent
+            === "点手牌选要保留的牌：共 4 张（已选 0 张），其余 8 张提交时弃置。",
+        `mode=${ui.state.keepMode} 按钮=${onButton && onButton.textContent} 提示="${$("t-target-hint").textContent}"`);
+
+      /* 主提示行归 `prompts.js` 的模板层管（有模板就覆盖服务端那句）。保留模式的提示行
+       * 必须**不**跟着被冲掉：它住在 `#t-target-hint`，渲染器写完模板层再碰不到它。 */
+      ui.promptFileTemplates["hero.demo.keepprompt"] = { ask: "模板覆盖的主提示行" };
+      showDiscard(IDS, { pickable: IDS, seq: 62, skillId: "hero.demo.keepprompt" });
+      clickKeep();
+      check("U-KEEP-02b 文案模板覆盖主提示行时，保留模式的提示行仍完整（不被 prompts.js 冲掉）",
+        $("t-prompt").textContent === "模板覆盖的主提示行"
+          && $("t-target-hint").textContent.startsWith("点手牌选要保留的牌：共 4 张（已选 0 张）"),
+        `主提示="${$("t-prompt").textContent}" 提示行="${$("t-target-hint").textContent}"`);
+      delete ui.promptFileTemplates["hero.demo.keepprompt"];
+
+      showDiscard(IDS, { pickable: IDS, seq: 63 });
+      clickKeep();
+      clickCard(12); clickCard(5); clickCard(2);
+      check("U-KEEP-03a 保留模式：还差 1 张时页脚写「还要选 1 张手牌保留。」",
+        ui.state.picks.length === 3
+          && $("t-choice").textContent === "还要选 1 张手牌保留。",
+        `picks=${JSON.stringify(ui.state.picks)} 页脚="${$("t-choice").textContent}"`);
+      clickCard(9);
+      const keepAction = ui.buildAction();
+      check("U-KEEP-03 保留模式点 4 张 → 提交送出的正是其余 8 张（self_hand 顺序、只带九键）",
+        keepAction !== null && keepAction.kind === "DiscardCards"
+          && keepAction.answers_seq === 63
+          && JSON.stringify(keepAction.cards.map((card) => card.card_id)) === "[1,3,4,6,7,8,10,11]"
+          && keepAction.cards.every(
+            (card) => JSON.stringify(Object.keys(card).sort()) === nineKeys)
+          && keepAction.cards.every(
+            (card) => card.display_name === undefined && card.description === undefined)
+          && $("t-choice").textContent === "可以提交（弃置其余 8 张）。",
+        `action=${JSON.stringify(keepAction && keepAction.cards.map((card) => card.card_id))} 页脚="${$("t-choice").textContent}"`);
+
+      clickKeep();
+      check("U-KEEP-04 切换模式即清空已选：回到弃置模式后 picks=[]、按钮/提示行都回到弃置档",
+        ui.state.keepMode === false && ui.state.picks.length === 0
+          && keepButton().textContent === "改为选要保留的牌（4 张）"
+          && $("t-target-hint").textContent
+            === "点手牌选要弃置的牌：共 8 张（已选 0 张）。",
+        `mode=${ui.state.keepMode} picks=${JSON.stringify(ui.state.picks)} 按钮=${keepButton() && keepButton().textContent}`);
+
+      clickKeep();
+      clickCard(2); clickCard(5);
+      check("U-KEEP-05 已选牌画 .picked 且 z 高于未选（同一套 z 阶梯；不是第二套标记）",
+        [2, 5].every((id) => chipOf(id).classList.contains("picked")
+          && !chipOf(id).classList.contains("dis"))
+          && !chipOf(1).classList.contains("picked")
+          && /#t-hand \.card\.face\s*\{[^}]*z-index:\s*1\s*;/.test(css)
+          && /#t-hand \.card\.face\.picked\s*\{[^}]*z-index:\s*2\s*;/.test(css),
+        `已选=${[2, 5].map((id) => classesOf(chipOf(id))).join(" | ")} 未选=${classesOf(chipOf(1))}`);
+      clickCard(9); clickCard(12);
+      clickCard(1);
+      check("U-KEEP-05b 保留模式封顶 = 要留的张数（4 张已满后再点第 5 张不进）",
+        ui.state.picks.length === 4
+          && JSON.stringify(ui.state.picks) === "[2,5,9,12]"
+          && !chipOf(1).classList.contains("picked"),
+        `picks=${JSON.stringify(ui.state.picks)}`);
+
+      /* spec §5-5：可弃池比手牌短 ⇒ 池外的牌自动留下。两种模式下都不可点；保留模式
+       * 画**常规** `.dis`（不搬变体 A 的灰牌面 / 去色）+ 底部「不计入上限」+ 悬停理由，
+       * 提示行点名（最多 3 个）。 */
+      const PICKABLE10 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+      const autoMark = (chip) => Array.from(chip.children)
+        .find((child) => hasClassText(child, "discard-auto-mark"));
+      showDiscard(IDS, { pickable: PICKABLE10, seq: 64 });
+      check("U-KEEP-06a 可弃池 10 / 弃 8 / 留 2：按钮「改为选要保留的牌（2 张）」；弃置模式下提示行也点名这 2 张",
+        Boolean(keepButton()) && keepButton().textContent === "改为选要保留的牌（2 张）"
+          && $("t-target-hint").textContent.includes(
+            "另有 2 张不计入上限、自动留下（无中生有、无懈可击）。"),
+        `提示="${$("t-target-hint").textContent}"`);
+      clickKeep();
+      const autoChips = [11, 12].map((id) => chipOf(id));
+      check("U-KEEP-06b 保留模式：2 张自动留下的牌点不动、画常规 .dis、底部「不计入上限」、悬停 title、提示行点名",
+        autoChips.every((chip) => chip.classList.contains("dis")
+          && !chip.classList.contains("is-pickable")
+          && !chip.classList.contains("picked")
+          && !chip.classList.contains("static")
+          && String(chip.getAttribute("title") || "").includes("不计入手牌上限")
+          && Boolean(autoMark(chip)) && autoMark(chip).textContent === "不计入上限")
+          && $("t-target-hint").textContent.startsWith("点手牌选要保留的牌：共 2 张（已选 0 张）")
+          && $("t-target-hint").textContent.includes(
+            "另有 2 张不计入上限、自动留下（无中生有、无懈可击）。"),
+        `提示="${$("t-target-hint").textContent}" 类=${autoChips.map(classesOf).join(" | ")}`);
+      clickCard(11); clickCard(12);
+      clickCard(3); clickCard(7);
+      const poolShortAction = ui.buildAction();
+      check("U-KEEP-06c 保留模式点 2 张 → 送补集 8 张；自动留下的 2 张不入 cards、也点不进 picks",
+        ui.state.picks.length === 2
+          && poolShortAction !== null
+          && JSON.stringify(poolShortAction.cards.map((card) => card.card_id))
+            === "[1,2,4,5,6,8,9,10]",
+        `picks=${JSON.stringify(ui.state.picks)} action=${JSON.stringify(poolShortAction && poolShortAction.cards.map((card) => card.card_id))}`);
+      clickKeep();
+      check("U-KEEP-06d 同一局面在弃置模式：那 2 张仍是 .dis、点不动、不画「不计入上限」小字",
+        [11, 12].every((id) => chipOf(id).classList.contains("dis")
+          && !chipOf(id).classList.contains("is-pickable")
+          && !chipOf(id).classList.contains("picked")
+          && !autoMark(chipOf(id)))
+          && [11, 12].every((id) => {
+            clickCard(id);
+            return !ui.state.picks.includes(id);
+          }),
+        `类=${[11, 12].map((id) => classesOf(chipOf(id))).join(" | ")} picks=${JSON.stringify(ui.state.picks)}`);
+
+      // 点名最多 3 个，多出来的收成「……」。
+      showDiscard([...IDS, 13, 14], { pickable: PICKABLE10, seq: 68 });
+      check("U-KEEP-06e 提示行点名最多 3 个名字，多出来的收成「……」",
+        $("t-target-hint").textContent.includes(
+          "另有 4 张不计入上限、自动留下（无中生有、无懈可击、牌13……）。"),
+        `提示="${$("t-target-hint").textContent}"`);
+
+      // 出现条件 = `0 < 留 < 弃`，且 `pending.pickable` 的**缺席是保证**（fail-closed）。
+      showDiscard(IDS, { pickable: undefined, seq: 65 });
+      check("U-KEEP-07 pending.pickable 缺席（合成 / 旧载荷）：没有保留按钮，行为与今天一致",
+        keepButton() === undefined && ui.state.keepMode === false,
+        `按钮=${Boolean(keepButton())} mode=${ui.state.keepMode}`);
+      showDiscard(IDS, { pickable: IDS, count: 12, seq: 66 });
+      check("U-KEEP-08a 留 0 张（12 张全弃）⇒ 不出现保留按钮（0 < 留 不成立）",
+        keepButton() === undefined,
+        `按钮=${Boolean(keepButton())}`);
+      showDiscard([1, 2, 3, 4, 5, 6, 7, 8], { pickable: [1, 2, 3, 4, 5, 6, 7, 8], count: 4, seq: 67 });
+      check("U-KEEP-08b 留 = 弃（8 张弃 4、留 4）⇒ 不出现保留按钮（留 < 弃 不成立）",
+        keepButton() === undefined,
+        `按钮=${Boolean(keepButton())}`);
+
+      const planKeep = ui.discardPlan(discardPending({ pickable: IDS }), [2, 5], true);
+      const planDiscard = ui.discardPlan(discardPending({ pickable: IDS }), [2, 5], false);
+      const planLegacy = ui.discardPlan(discardPending({ pickable: undefined }), [2, 5], false);
+      check("U-KEEP-09 discardPlan 是两种模式的同一份派生：弃 = 池 − 已选 / 已选 ∩ 池，cap/need 同源",
+        planKeep.cap === 4 && planKeep.need === 2 && planKeep.ok === false
+          && JSON.stringify(planKeep.discard) === "[1,3,4,6,7,8,9,10,11,12]"
+          && JSON.stringify(planKeep.keep) === "[2,5]"
+          && planDiscard.cap === 8 && planDiscard.need === 6 && planDiscard.ok === false
+          && JSON.stringify(planDiscard.discard) === "[2,5]"
+          && planLegacy.cap === 8 && planLegacy.need === 6
+          && JSON.stringify(planLegacy.discard) === "[2,5]",
+        `keep=${JSON.stringify(planKeep)} discard=${JSON.stringify(planDiscard)} legacy=${JSON.stringify(planLegacy)}`);
+
+      ui.state.keepMode = true;
+      ui.state.picks = [1];
+      ui.resetSelection();
+      check("U-KEEP-10 resetSelection 清掉 state.keepMode（与 picks 同生共死）",
+        ui.state.keepMode === false && ui.state.picks.length === 0,
+        `mode=${ui.state.keepMode} picks=${JSON.stringify(ui.state.picks)}`);
+    } finally {
+      ui.state.view = savedView;
+      for (const key of Object.keys(ui.promptFileTemplates)) delete ui.promptFileTemplates[key];
+      Object.assign(ui.promptFileTemplates, savedTemplates);
+      ui.resetSelection();
+      if (savedView) {
+        ui.renderTable();
+        ui.renderPending(savedView);
+      }
+    }
+  }
+
   check("U1-02c15 牌面印**全名**；3 字起让开左上玉牌、按 62÷字数 收字号（用户 2026-12-04 第二/三轮）",
     (() => {
       const long = ui.cardFaceNode(synthCard(1, "雌雄双股剑"));
