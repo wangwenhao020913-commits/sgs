@@ -5668,3 +5668,77 @@ def test_the_ai_answers_the_zhangwu_colour_question():
     engine.submit(action)
     run_queries(engine, [ai, PassPlayer()], lambda current: current.finished)
     assert zhangwu_colours(engine.state, 0) == frozenset({action.choice.split(":")[1]})
+
+
+# ---------------------------------------------------------------------------
+# bingshi-shi-zhonghui 票 09：势钟会【肆恣】的两条"别犯蠢"
+#
+# 1. **0 点不点技能**：蓄力点 0 ⇒ A 族候选里根本没有这条技能（付不起的死入口，Q3）⇒
+#    AI 连"是否发动"都看不到，不可能空点一次；
+# 2. **满血不把池子花光**：4/4 体力、4 点蓄力 —— 额外分支要求 `X > 体力`（4 点打不过 4 血），
+#    第 4 点只买到一个额外回合、却把池子清空（蓄力点还是【挟志】的兑换材料）⇒ X 选「3 点」、
+#    池里留 1 点。
+# ---------------------------------------------------------------------------
+
+SIZI = "hero.shi_zhonghui.sizi"
+"""势钟会【肆恣】的全限定技能 id。"""
+
+
+def _sizi_case(*, hp: int, points: int):
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_zhonghui", hp=hp, hp_max=4), SeatSpec()],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=11)
+    engine._step()  # GAME_START（蓄力点在这里播种 4 点）
+    state.player(0).charge_points = points
+    return state, engine
+
+
+def test_sizi_ai_skips_a_zero_pool_and_never_empties_a_full_one():
+    """票 09 §7：0 点不点技能；满血 4 点也不把点数全花光。"""
+    ai = HeuristicPlayer(ai_stream(11, 0))
+
+    state0, engine0 = _sizi_case(hp=4, points=0)
+    run_queries(
+        engine0,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "PLAY_PHASE",
+    )
+    query0 = engine0.pending
+    assert query0 is not None
+    offered = [
+        action
+        for action in query0.legal_actions
+        if isinstance(action, ActivateSkill) and action.skill_id == SIZI
+    ]
+    assert offered == [], "0 点 ⇒ 候选不产出（AI 看不到、也点不了）"
+    action0 = ai.respond(query0)
+    assert not (isinstance(action0, ActivateSkill) and action0.skill_id == SIZI), (
+        f"0 点不该点这条技能，实得 {action0!r}"
+    )
+
+    state, engine = _sizi_case(hp=4, points=4)
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and getattr(current.pending, "skill_id", None) == f"{SIZI}:amount",
+    )
+    query = engine.pending
+    assert query is not None, "满血 4 点时 AI 仍该点开【肆恣】（持续期收益为正）"
+
+    action = ai.respond(query)
+    assert isinstance(action, SelectOption), f"X 那一问该答一个选项，实得 {action!r}"
+    assert action.choice == "3 点", f"满血时不该把点数全花光，实得 {action.choice!r}"
+
+    engine.submit(action)
+    # 提交只推进到"待跑"：点数在随后的几步里付掉（出牌阶段会再一次挂起）。
+    for _ in range(50):
+        engine._step()
+        if engine.pending is not None:
+            break
+    assert state.player(0).charge_points == 1, "池子里留 1 点"

@@ -2992,6 +2992,15 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 收益在选牌步（`_HUANSHI_PICK_SKILLS` 分支）。
         "activate": 0.5,
         "confirm": 0.5,
+        # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：X 的四个档位（选项 id =
+        # 显示文本「N 点」，前端零改动读到中文）。分值随 X 递增、**峰值在 3 点**：额外分支
+        # 要求 X > 体力（体力上限 4 ⇒ 满血时 4 点买不到它），而第 4 点会把池子清空
+        # （蓄力点的机会价见 `_SIZI_AI_POINT_COST`）⇒ 「4 点」低于「3 点」，AI 不会在满血时
+        # 把点数全花光。没登记 ⇒ 四档同 0 分、与「放弃」打平（ai-adaptation §1.2 已知坑一）。
+        "1 点": 1.0,
+        "2 点": 2.0,
+        "3 点": 3.0,
+        "4 点": 2.4,
     }
 )
 
@@ -5620,6 +5629,57 @@ def _score_guixin(query: Query, action: Action, view: PlayerView) -> float:
     return total.finish()
 
 
+_SIZI_AI_MAX_POINTS = 3
+"""【肆恣】AI 默认最多花几点（与 `_OPTION_VALUES` 的峰值档同一格）。
+
+第 4 点只买到一个额外回合的持续时间：额外分支要求 ``X > 体力``，而 4 点只在体力上限 4 的
+满池出现（``4 > 4`` 不成立）；同时它会**清空**池子——那几点的机会价见
+:data:`_SIZI_AI_POINT_COST`。
+"""
+
+_SIZI_AI_TURN_VALUE = 1.2
+"""一个回合末的持续期收益：摸两张 + 全场用杀者各失 1 点（含自己的回合末）。"""
+
+_SIZI_AI_EXTRA_VALUE = 1.0
+"""额外分支（``points > 体力`` 时才可能选到）的加价：无人用杀的回合末逼当前回合角色失 1 点。"""
+
+_SIZI_AI_POINT_COST = 0.6
+"""每点蓄力点的机会价（【挟志】把"获得蓄力点"的溢出变成永久加成 ⇒ 点数稀缺）。"""
+
+
+def _score_sizi(query: Query, action: Action, view: PlayerView) -> float:
+    """势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：**形状档**——按局面读四项公开面。
+
+    ``SkillActivationQuery`` 只回答"值不值得发动"；挑哪个 X 由 ``_OPTION_VALUES`` 的
+    「N 点」几档决定（``sizi:*`` 那一组），故这里先按 AI 会挑的档位估持续期：
+
+    - ``charge_points`` = 现在还有几点（能撑到哪一档；0 点根本不会有候选，这里兜底保守）；
+    - ``hp`` / ``hp_max`` = 额外分支的门槛（``points > hp`` 才可能定格出效果 3）；
+    - ``turn_seat`` = A 族只在自己的出牌阶段出现（防"读错面"，读不到就中性）。
+
+    数值口径 = **持续期收益 − 蓄力点的机会价**：``X`` 个回合末各摸两张、全场用杀者各失
+    1 点；额外分支再加一档。读的全是公开面（体力 / 蓄力点是座位卡上的公开数），不碰
+    隐藏信息。
+    """
+    assert isinstance(action, ActivateSkill)
+    del query
+    me = next((player for player in view.players if player.seat == view.seat), None)
+    if me is None or not me.alive:
+        return _item_score("读不到自己（保守）", _UNKNOWN_SKILL_VALUE)
+    points = int(me.charge_points)
+    if points <= 0:
+        return _item_score("没有蓄力点（付不起）", _UNKNOWN_SKILL_VALUE)
+    if view.turn_seat is not None and int(view.turn_seat) != int(view.seat):
+        return _item_score("不是自己的出牌阶段", _UNKNOWN_SKILL_VALUE)
+    duration = min(points, _SIZI_AI_MAX_POINTS)
+    total = Score()
+    total.add("每回合末摸两张", _SIZI_AI_TURN_VALUE * float(duration))
+    if points > int(me.hp):
+        total.add("额外失体力", _SIZI_AI_EXTRA_VALUE)
+    total.add("蓄力点代价", -_SIZI_AI_POINT_COST * float(duration))
+    return total.finish()
+
+
 SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]] = {
     # SP武将组5（sp5-mayunlu-panjun 票 01 / 02）：马术 / 公清是锁定技（没有「是否发动」，
     # 按纪律写 0.0 + 说明）；凤魄 / 观微按收益给正分。
@@ -6987,6 +7047,25 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
     "hero.jie_zhong_hui.paiyi": (
         _constant(3.0),
         "同钟会【排异】：移去一张“权”令一名角色摸两张，若其手牌数大于你再造成 1 点伤害",
+    ),
+    # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：**形状档**（Q19 A）。
+    # 读蓄力点 / 体力 / 体力上限 / 当前回合座位；持续期收益 − 蓄力点机会价，
+    # X 的档位由 —— `_OPTION_VALUES` 的「1 点」「2 点」「3 点」「4 点」决定（峰值在 3 点：
+    # 满血时第 4 点买不到额外分支、还会把池子清空）。
+    "hero.shi_zhonghui.sizi": (
+        _score_sizi,
+        "出牌阶段限一次，消耗任意点蓄力点（X ∈ [1, 当前点数]）：X 个回合内全场【杀】伤害+1、"
+        "每个回合末摸两张且本回合用杀者各失 1 点；X 大于体力时再逼无人用杀的一方失 1 点。"
+        "读 `charge_points` / `hp` / `hp_max` / `turn_seat`（形状档，不是常量档 ⇒ 键表里读到 "
+        "`unregistered_anchor()`）",
+    ),
+    # 兵势篇-势包·势钟会【迂难】（bingshi-shi-zhonghui 票 11）：**觉醒技强制发动**、
+    # 不出"是否发动"询问 ⇒ 与【自立】/【天翊】同姿态的常量档；条目只满足三向同步
+    # （克昌是锁定技，按纪律**不登记**）。
+    "hero.shi_zhonghui.yunan": (
+        _constant(2.0),
+        "觉醒技**强制发动**（引擎不出示『是否发动』询问）：势力变更为群 + 获得 / 升级"
+        "【克昌】——没有可选形态、也没有可读的收益差，条目只满足三向同步，打分不被读取",
     ),
 }
 """技能 id → ``(打分函数, 默认策略说明)``（`map.md` R4-Q6 的统一签名）。

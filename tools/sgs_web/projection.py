@@ -49,8 +49,11 @@ from sgs.effects import (
 from sgs.engine import record_json
 from sgs.skills import (
     JIJIANG_MOU,
+    SIZI,
+    XIEZHI,
     ZHANGWU,
     jijiang_mou_pending_seats,
+    xiezhi_slash_bonus,
     zhangwu_colours,
     zhangwu_slash_count,
     CATALOG,
@@ -2124,6 +2127,49 @@ def _zhengsu_badge_for(effect_id: str) -> Callable[[Any, int], dict[str, Any] | 
     return builder
 
 
+def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """势钟会【肆恣】的座位标签「肆恣 X」（bingshi-shi-zhonghui 票 09；用户 Q18 点名要）。
+
+    X = **剩余回合数**（发动时 = 选定的蓄力点数，每个回合末 -1）；额外分支（发动时
+    ``X > 体力``，Q2 A）成立时后缀「（额外）」。判据一字不改地取技能侧的公开读口
+    :func:`sgs.skills.sizi_window`（``skill_state`` 的 per-instance 位段），投影**不重算
+    位段**、也不按技能 id 猜。
+
+    **未激活 ⇒ 不画**（``None``）：与【裸衣】/【智迟】同一档——窗口不在就没有这条 chip。
+    可见性 = **公开**：回合数由公开的蓄力点消耗推出，载荷只有 ``{tag, label}``（没有
+    ``parts``，不需要逐段上色；也没有 ``description``）。失效期间由 ``SELF`` 档的实例闸
+    兜住（实例不进 ``resolve_instances`` ⇒ 构造器不被调用），恢复后原样画回来。
+    """
+    from sgs.skills import sizi_window
+
+    remaining, extra = sizi_window(state, int(seat))
+    if remaining <= 0:
+        return None
+    return {
+        "tag": "sizi",
+        "label": f"肆恣 {remaining}" + ("（额外）" if extra else ""),
+    }
+
+
+def _xiezhi_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """势钟会【挟志】的座位标签「挟志：出杀次数 +N」（bingshi-shi-zhonghui 票 10 / Q18）。
+
+    N = 累计的**永久**「使用【杀】的次数」加成（``Player.xiezhi_slash_bonus``，每次总量溢出
+    各 +1）。判据一字不改地取技能侧的公开读口 :func:`sgs.skills.xiezhi_slash_bonus`，投影
+    **不重算**、也不按技能 id 猜。
+
+    **N = 0 ⇒ 不画**（``None``）：与【章武】的「出【杀】次数永久+N」同一档（fail-closed；
+    它不是【勤政】/【武翊】那种"含 0 的分母"）。可见性 = **公开**：N 由公开的体力变化推出，
+    载荷只有 ``{tag, label}``。手牌上限那半**不在这里画**——既有的通用派生量
+    「手牌上限永久+N」（``seat_hero_tags`` 的第一段）已经覆盖，重复画会让同一事实出现两次。
+    失效 / 失去由 ``SELF`` 档的实例闸兜住（实例不进 ``resolve_instances`` ⇒ 不画）。
+    """
+    bonus = xiezhi_slash_bonus(state, int(seat))
+    if bonus <= 0:
+        return None
+    return {"tag": "xiezhi", "label": f"挟志：出杀次数 +{bonus}"}
+
+
 BADGE_PROVIDERS: Mapping[
     str, tuple[tuple[BadgeScope, Callable[[Any, int], dict[str, Any] | None]], ...]
 ] = MappingProxyType(
@@ -2175,6 +2221,15 @@ BADGE_PROVIDERS: Mapping[
             (BadgeScope.SELF, _zhangwu_slash_count_badge),
             (BadgeScope.SELF, _zhangwu_colour_badge),
         ),
+        # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09；用户 Q18）：自己座位上的
+        # 「肆恣 X」（X = 剩余回合；额外分支加「（额外）」），未激活不画。判据 = 技能侧的
+        # `sizi_window`（public 读口），`SELF` 档的实例闸兜住 "失效 / 失去 ⇒ 不画"。
+        SIZI: ((BadgeScope.SELF, _sizi_badge),),
+        # 兵势篇-势包·势钟会【挟志】（bingshi-shi-zhonghui 票 10 / Q18）：自己座位上的
+        # 「挟志：出杀次数 +N」（N = 累计永久加成；N=0 不画）。手牌上限那半由既有的通用
+        # 派生量「手牌上限永久+N」画一次，**不重复登记**。判据 = 技能侧的
+        # `xiezhi_slash_bonus`（public 读口），`SELF` 档的实例闸兜住"失效 / 失去 ⇒ 不画"。
+        XIEZHI: ((BadgeScope.SELF, _xiezhi_badge),),
         _XIONGLUAN_SKILL_ID: ((BadgeScope.ANY_SEAT, _xiongluan_badge),),
         # 【义绝】同一条纪律（spec §5 第 08 行 / Q8 / Q12a）⇒ 与【雄乱】**同一个判据**（禁令
         # 来源里有这条 id），故两条同时命中一个座位时两个标签并列；红色分支没有持续状态

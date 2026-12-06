@@ -3035,6 +3035,9 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # （4705 != 4784，用 `tools/baseline-worktree.sh 05c2c1b` 的独立 worktree 复核）。这不是本
 # effort 的打分改动；分项自洽仍是 violations = 0、`Score` 累加次序回归用例全绿，故按名录
 # 改动重录（4705 条，摘要见下）。复核脚本 = `.scratch/bingshi-shi-zhonghui/recompute_digests.py`。
+# **同一次收口，池 142 的第二次读数（2026-12-06，同一签字）**：票 12 启用势钟会（默认池
+# 141 → 142）后按同一脚本重扫 8 个 parity 种子（1–8，5 人）⇒ 配将面未变，候选批仍是
+# **4705**、摘要仍是 `5fdc578a…`（分项自洽 violations = 0）；本条无需改数字，只记这次复核。
 PARITY_CANDIDATES = 4705
 PARITY_DIGEST = "5fdc578a733f053622a1d5b3f2f472b3946341a4348c53ef3d5663a38a1adaa0"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
@@ -4479,6 +4482,28 @@ def _coverage_mou_rende():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_sizi():
+    """势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：2 血 + 3 点蓄力 ⇒ 点技能、X 选「3 点」。
+
+    A 族**零步**流水线（骨架候选直接进出牌阶段候选面，不是预发动清单）+ 发动后手写的 X
+    询问。局面按票面 §7 给：体力 2（⇒ ``X=3 > 2`` 解锁额外分支）、蓄力点 3（⇒ 选项
+    「1 点」..「3 点」）。`_COVERAGE_CASES` 只钉"AI 点得动技能"；X 选到 3 由
+    `test_sizi_ai_spends_three_points_with_two_hp` 单独钉（同一局面，读真询问）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_zhonghui", hp=2, hp_max=4), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+    )
+    state.player(0).charge_points = 3
+    return state, _play_phase_with_preactivations(state), None
+
+
+_SIZI = "hero.shi_zhonghui.sizi"
+"""势钟会【肆恣】的全限定技能 id（数据面 = `heroes.bingshi_shi.json`，票 08 已落）。"""
+
+
 def _coverage_jie_rende():
     low = tuple(_ids("lightning")[:2])
     state = build_state(
@@ -5134,6 +5159,8 @@ _COVERAGE_CASES = {
     "hero.jie_jushou_mobile.jianying": _coverage_jie_jianying,
     # bingshi-jie 票 01：势赵云【武翊】（已翻预发动，一步清单：选视为使用【杀】的目标）。
     "hero.shi_zhaoyun.wuyi": _coverage_wuyi,
+    # bingshi-shi-zhonghui 票 09：势钟会【肆恣】（A 族零步 + 发动后手写的 X 询问）。
+    _SIZI: _coverage_sizi,
     # jie-yijiang-2014-mobile 票 01：界陈群移动版【定品】（已翻预发动，两步清单）。
     "hero.jie_chenqun_mobile.dingpin": _coverage_dingpin,
     # jie-yijiang-2014-mobile 票 02：界顾雍移动版【慎行】（已翻预发动，单步清单）。
@@ -5186,7 +5213,25 @@ def _coverage_required() -> frozenset[str]:
     要求集里的每一条都必须由**真的发动**钉住：有流（清单）的技能必须交出复合动作并
     过校验器；没有流的装备技（雌雄 / 寒冰）的**全部交互形态**就是骨架候选本身。
     """
-    return frozenset(preactivated_skill_ids()) | frozenset(_activatable_equipment())
+    return (
+        frozenset(preactivated_skill_ids())
+        | frozenset(_activatable_equipment())
+        | _MANUAL_ASK_SKELETON_SKILLS
+    )
+
+
+_MANUAL_ASK_SKELETON_SKILLS: frozenset[str] = frozenset({"hero.shi_zhonghui.sizi"})
+"""**骨架候选 + 手写询问**那一档的显式清单（bingshi-shi-zhonghui 票 09 起）。
+
+前两档盖的是"有清单可填"（预发动）与"会问是否发动"（装备）的技能；A 族里 ``steps=()``
+的技能不走清单——它的交互面是**骨架候选 + 发动之后手写的那一问**（【苦肉】【业炎】
+【乱武】【奇谋】【星魂】……）。那一批老技能没有确定性场景（本票不改它们的范围），故这张
+清单是**逐条点名**的：新加一条"骨架 + 手写询问"的技能时，把它的 id 加进来、并补一条
+``_COVERAGE_CASES`` 场景——"AI 点得动它"从此有回归网。
+
+首个成员 = 【肆恣】：它的那一问还是**有真实决策**的（X 的档位由 ``_OPTION_VALUES`` 定，
+见 `test_sizi_ai_spends_three_points_with_two_hp`）。
+"""
 
 
 def _coverage_gaps(cases) -> list[str]:
@@ -8088,3 +8133,92 @@ def test_the_luanwu_skill_value_is_positive_and_registered():
     query = _luanwu_window(_luanwu_ai_state(), 1, 0)
     activation = ActivateSkill(skill_id=LUANWU_ID, answers_seq=1)
     assert scorer(query, activation, query.view) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# bingshi-shi-zhonghui 票 09：势钟会【肆恣】的 AI 适配
+#
+# 语义条目是**形状档**（读蓄力点 / 体力 / 体力上限 / 当前回合座位），X 的档位由
+# `_OPTION_VALUES` 的「N 点」几档决定。两条判据分开落：
+# - 覆盖表（上面 `_COVERAGE_CASES`）只钉"AI 点得动技能"；
+# - 这里钉票面 §7 的**同一局面**（2 血 / 3 点蓄力）下 AI 把 X 选到「3 点」——额外分支
+#   因此生效（``X=3 > 体力 2``，Q2 A）。
+# ---------------------------------------------------------------------------
+
+
+def _sizi_ai_state(*, hp: int = 2, points: int = 3):
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_zhonghui", hp=hp, hp_max=4), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=11)
+    engine._step()  # GAME_START（蓄力点在这里播种 4 点）
+    state.player(0).charge_points = points
+    return state, engine
+
+
+def _settle_sizi(engine, state) -> None:
+    """把 X 的答案结算完（``submit`` 只推进到"待跑"；窗口在随后的几步里落下）。"""
+    from sgs.skills import sizi_window
+
+    for _ in range(50):
+        if sizi_window(state, 0)[0] > 0:
+            return
+        engine._step()
+    raise AssertionError("X 的答案提交后窗口没有落下")
+
+
+def _sizi_amount_query(engine, players):
+    def answered(running) -> bool:
+        pending = running.pending
+        return (
+            pending is not None
+            and pending.kind == QueryKind.SELECT_OPTION
+            and pending.skill_id == f"{_SIZI}:amount"
+        )
+
+    run_until(engine, players, answered)
+    return engine.pending
+
+
+def test_sizi_ai_spends_three_points_with_two_hp():
+    """2 血、3 点蓄力 ⇒ AI 点【肆恣】并把 X 选到「3 点」，额外分支生效（Q2 A）。"""
+    state, engine = _sizi_ai_state()
+    players = [HeuristicPlayer(_stream(11, seat)) for seat in range(2)]
+
+    query = _sizi_amount_query(engine, players)
+
+    assert query is not None, "AI 该点开【肆恣】并走到 X 那一问"
+    action = players[0].respond(query)
+    assert isinstance(action, SelectOption), f"X 那一问该答一个选项，实得 {action!r}"
+    assert action.choice == "3 点", f"2 血 3 点 ⇒ 选满「3 点」，实得 {action.choice!r}"
+
+    engine.submit(action)
+    _settle_sizi(engine, state)
+    from sgs.skills import sizi_window
+
+    assert sizi_window(state, 0) == (3, True), "X=3 > 体力 2 ⇒ 额外分支定格生效"
+    assert state.player(0).charge_points == 0, "3 点全部付掉"
+
+
+def test_sizi_ai_does_not_empty_a_full_pool():
+    """满血（4/4）4 点 ⇒ AI 仍只花 3 点（第 4 点买不到额外分支、还会把池子清空）。"""
+    state, engine = _sizi_ai_state(hp=4, points=4)
+    players = [HeuristicPlayer(_stream(11, seat)) for seat in range(2)]
+
+    query = _sizi_amount_query(engine, players)
+
+    assert query is not None
+    action = players[0].respond(query)
+    assert isinstance(action, SelectOption)
+    assert action.choice == "3 点", f"满血不该把点数全花光，实得 {action.choice!r}"
+
+    engine.submit(action)
+    _settle_sizi(engine, state)
+    assert state.player(0).charge_points == 1, "池子里留 1 点（蓄力点是稀缺资源）"
+
+    from sgs.skills import sizi_window
+
+    assert sizi_window(state, 0) == (3, False), "X=3 不大于体力 4 ⇒ 没有额外分支"

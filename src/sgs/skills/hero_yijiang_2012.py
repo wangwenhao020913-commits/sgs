@@ -90,6 +90,10 @@ JIE_ZHONGHUI_PAIYI = hero_skill_id(JIE_ZHONG_HUI, "paiyi")
 _QUANJI_DRAWN_KEY = "quanji_drawn"
 """帧私有槽名前缀：本次触发的"摸一张"已经做过（槽名再带伤害点号）。"""
 
+_ASK_QUANJI_CARD = "quanji:card"
+"""手写询问位置（选一张手牌置为「权」）：`tests/test_ask_points.py` ② 要求 ``owner=``
+用模块级 ``_ASK_*`` 常量（closeout 轮把原来的字符串字面量登记成常量；值逐字不变）。"""
+
 _QUANJI_PLACED_KEY = "quanji_placed"
 """帧私有槽名前缀：本次触发的牌已经搬到武将牌上（重入不重搬）。"""
 
@@ -223,7 +227,7 @@ def _quanji_effect(host: Any, frame: Any, answers: Any) -> Any:
         return None
     picked = host.ask_selection(
         frame,
-        owner="quanji:card",
+        owner=_ASK_QUANJI_CARD,
         key=f"quanji:card{suffix}",
         actor=owner,
         timing=_quanji_ask_timing(frame),
@@ -404,8 +408,22 @@ def _zili_flow_for(hero_id: str, zili_id: str, paiyi_id: str) -> SkillFlow:
     )
 
 
-def _zili_definition(hero_id: str, zili_id: str, quanji_id: str, paiyi_id: str) -> SkillDef:
-    """造一条【自立】声明（标 / 界各一条，共用条件与段机的形状）。"""
+# 两条流水线必须是**模块级具名常量**：`tests/test_ask_points.py` ① 只机械发现模块级
+# `SkillFlow` 实例，工厂里现造的实例无法被"名字两两不同"那条断言覆盖（会判"登记处引用了
+# 非模块级流水线"）。`SkillFlow` 是无状态 dataclass ⇒ 提前到 import 期构造不改变行为。
+_ZHONG_HUI_ZILI_FLOW = _zili_flow_for(ZHONG_HUI, ZHONGHUI_ZILI, ZHONGHUI_PAIYI)
+_JIE_ZHONG_HUI_ZILI_FLOW = _zili_flow_for(
+    JIE_ZHONG_HUI, JIE_ZHONGHUI_ZILI, JIE_ZHONGHUI_PAIYI
+)
+
+
+def _zili_definition(zili_id: str, quanji_id: str, flow: SkillFlow) -> SkillDef:
+    """造一条【自立】声明（标 / 界各一条，共用条件与段机的形状）。
+
+    ``flow`` 由调用方给上面那两条**模块级具名常量**：``tests/test_ask_points.py`` ①
+    只机械发现模块级 ``SkillFlow`` 实例，工厂里现造的流水线会被当成"登记处引用了
+    非模块级流水线"判红。
+    """
     return SkillDef(
         skill_id=zili_id,
         locked=False,
@@ -415,7 +433,7 @@ def _zili_definition(hero_id: str, zili_id: str, quanji_id: str, paiyi_id: str) 
         hooks=(
             Hook(
                 Timing.PHASE_PREPARE,
-                flow=_zili_flow_for(hero_id, zili_id, paiyi_id),
+                flow=flow,
                 condition=_zili_condition_for(quanji_id, zili_id),
             ),
         ),
@@ -441,7 +459,7 @@ def zhonghui_skill_definitions() -> tuple[SkillDef, ...]:
     """
     return (
         _quanji_definition(ZHONGHUI_QUANJI, _QUANJI_DRAW_SIDE, play_phase_end=False),
-        _zili_definition(ZHONG_HUI, ZHONGHUI_ZILI, ZHONGHUI_QUANJI, ZHONGHUI_PAIYI),
+        _zili_definition(ZHONGHUI_ZILI, ZHONGHUI_QUANJI, _ZHONG_HUI_ZILI_FLOW),
     )
 
 
@@ -453,7 +471,5 @@ def jie_zhonghui_skill_definitions() -> tuple[SkillDef, ...]:
     """
     return (
         _quanji_definition(JIE_ZHONGHUI_QUANJI, _JIE_QUANJI_REQUIREMENT, play_phase_end=True),
-        _zili_definition(
-            JIE_ZHONG_HUI, JIE_ZHONGHUI_ZILI, JIE_ZHONGHUI_QUANJI, JIE_ZHONGHUI_PAIYI
-        ),
+        _zili_definition(JIE_ZHONGHUI_ZILI, JIE_ZHONGHUI_QUANJI, _JIE_ZHONG_HUI_ZILI_FLOW),
     )

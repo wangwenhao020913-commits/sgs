@@ -94,13 +94,14 @@ REAL_HERO = "jie_guanyu"
 WUSHENG = "hero.jie_guanyu.wusheng"
 YIJUE = "hero.jie_guanyu.yijue"
 
-KNOWN_UPGRADEABLE: frozenset[str] = frozenset()
+KNOWN_UPGRADEABLE: frozenset[str] = frozenset({"hero.shi_zhonghui.kechang"})
 """**已登记的可升级技能**（全限定 id）。默认 1/1 是框架的铁律，例外必须**显式**登记。
 
-**票 11 必须把 `hero.shi_zhonghui.kechang` 加进来**：它的数据半（`HeroSkill.level_min=1,
-level_max=2`）在票 08 落、`SkillDef` 半在票 11 落。本文件的"缺省 1/1"判据允许这个集合里
-的技能例外，但仍然要求例外恰好是 ``(1, 2)``（不是"随便什么区间都行"）——所以漏登记会让
-票 08 的数据行**红**，这正是本集合存在的意义：没有技能能静默多出一个可升级面。
+`hero.shi_zhonghui.kechang` = 首个载体（bingshi-shi-zhonghui 票 08 的数据行 + 票 11 的
+``SkillDef``）：它的数据半（`HeroSkill.level_min=1, level_max=2`）在票 08 落、``SkillDef``
+半在票 11 落。本文件的"缺省 1/1"判据允许这个集合里的技能例外，但仍然要求例外恰好是
+``(1, 2)``（不是"随便什么区间都行"）——所以漏登记会让数据行**红**，这正是本集合存在的
+意义：没有技能能静默多出一个可升级面。
 """
 
 

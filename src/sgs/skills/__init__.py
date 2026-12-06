@@ -192,6 +192,8 @@ from .active import (
     JIANYAN_FLOW,
     JIANYAN_OPTIONS,
     JIE_LIJIAN,
+    SHI_ZHONGHUI,
+    SIZI,
     YIJUE,
     YIJUE_FLOW,
     YIJUE_HEAL,
@@ -210,6 +212,10 @@ from .active import (
     run_flow,
     shanjia_discard_count,
     shanjia_pick_count,
+    # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：接入层的座位标签读 `sizi_window`
+    # （剩余回合 / 额外分支），**必须**经本入口导出——`tools/sgs_web/` 不许深层导入引擎实现
+    # （`tests/test_dod_m4.py`）。同一条纪律的先例 = 上面 `shanjia_discard_count`。
+    sizi_window,
 )
 # 谋攻篇-知包·谋刘备（mou-gong-zhi-mouliubei 票 01 / 03）：接入层（`sgs_web.projection`）要读
 # 座位标签的判据，**必须**经本入口导出——`tools/sgs_web/` 不许深层导入引擎实现
@@ -222,6 +228,10 @@ from .hero_mou_gong_zhi import (
     zhangwu_colours,
     zhangwu_slash_count,
 )
+# 兵势篇-势包·势钟会【挟志】（bingshi-shi-zhonghui 票 10）：接入层的座位标签读
+# `xiezhi_slash_bonus`（永久出杀次数），**必须**经本入口导出——`tools/sgs_web/` 不许
+# 深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面的 `zhangwu_slash_count`。
+from .hero_bingshi_shi import XIEZHI, xiezhi_slash_bonus
 from .flow import (
     FREE_SPLIT,
     SEAT_PREFIX,
@@ -689,6 +699,11 @@ __all__ = (
     "fenyin_record",
     "shanjia_discard_count",
     "shanjia_pick_count",
+    "SHI_ZHONGHUI",
+    "SIZI",
+    "sizi_window",
+    "XIEZHI",
+    "xiezhi_slash_bonus",
 )
 
 

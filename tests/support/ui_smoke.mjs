@@ -1291,7 +1291,9 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操（新真名「凌操」）⇒ 真名 88、版本 130。
   // zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 真名 93 → 94、版本 136 → 137。
   // mou-gong-zhi-mouliubei 票 01：谋刘备（真名「刘备」已在池里）⇒ 真名 94 不变、版本 138 → 139。
-  ui.state.heroCatalog.length === 95 && catalogVersions.length === 141,
+  // bingshi-shi-zhonghui 票 12：兵势篇-势包·势钟会（真名「钟会」已在池里：一将成名-2012 /
+  // 界版一局只出一个）⇒ 真名 95 不变、版本 141 → 142。
+  ui.state.heroCatalog.length === 95 && catalogVersions.length === 142,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -22114,6 +22116,50 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
         + ` class=${JSON.stringify(selfQinzhengChip.className)}`
       : "没有 qinzheng chip");
 
+  /* bingshi-shi-zhonghui 票 09：势钟会【肆恣】的座位标签「肆恣 X」走**同一条** `hero_tags`
+   * 通道（服务端取值由 `tests/test_hero_bingshi_shi.py::test_sizi_badge_shows_remaining_turns`
+   * 从真投影钉住：X = 剩余回合、额外分支加「（额外）」、未激活不画；公开）。这里只钉界面
+   * 读法（复用 `hero-tags` 那一格，本票零前端改动）：纯文本 chip、画在持有者自己的武将块
+   * 上、未激活那一格为空时不画。 */
+  const siziView = synthView({
+    kind: "PLAY_PHASE", actor: 0, seq: 9413,
+    prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
+    prompt_display: { text: "出牌阶段：使用一张牌，或结束出牌阶段。", default_label: "超时会自动结束出牌阶段" },
+    legal_actions: [{ kind: "EndPhase", answers_seq: 9413 }],
+    candidate_index: {}, option_seats: {}, context: null,
+    preactivations: {}, preactivation: [],
+  });
+  siziView.snapshot.players[0].hero_tags = [{ tag: "sizi", label: "肆恣 3（额外）" }];
+  siziView.snapshot.players[1].hero_tags = [];
+  siziView.snapshot.players[2].hero_tags = [];
+  ui.state.view = siziView;
+  ui.resetSelection();
+  ui.renderTable();
+  const siziChipIn = (seat) => {
+    const box = Number(seat) === Number(siziView.snapshot.seat)
+      ? $("t-self-hero-tags")
+      : (() => {
+        const seatNode = seatBox(seat);
+        return seatNode ? boxSkills(seatNode).find((node) => hasClass(node, "hero-tags")) : null;
+      })();
+    return box
+      ? Array.from(box.children).find((node) => hasClass(node, "hero-tag")) || null
+      : null;
+  };
+  const siziChip = siziChipIn(0);
+  check("SIZI-BADGE-01 「肆恣 X」是一个纯文本 chip（没有逐段上色、没有元素子节点）",
+    !!siziChip && siziChip.textContent === "肆恣 3（额外）"
+      && siziChip.getAttribute("data-tag") === "sizi"
+      && siziChip.children.length === 0 && siziChip.className === "hero-tag",
+    siziChip
+      ? `文本=${JSON.stringify(siziChip.textContent)}`
+        + ` tag=${JSON.stringify(siziChip.getAttribute("data-tag"))}`
+        + ` 元素子节点=${siziChip.children.length}`
+      : "没有 sizi chip");
+  check("SIZI-BADGE-02 未激活（hero_tags 为空）时一格都不画",
+    siziChipIn(1) === null && siziChipIn(2) === null,
+    `seat1=${siziChipIn(1) ? "有" : "无"} seat2=${siziChipIn(2) ? "有" : "无"}`);
+
   /* skill-display 票 04：沮授两版【渐营】的座位标签（服务端取值由
    * `tests/test_web.py::test_the_jianying_badge_tracks_the_last_card_of_the_play_phase` /
    * `::test_the_jianying_badge_omits_what_the_card_does_not_have` 从真投影钉住：读
@@ -25286,6 +25332,38 @@ const clearAsk = () => {
     optionTexts.some((text) => text.includes("弃置此牌"))
       && optionTexts.some((text) => text.includes("置于牌堆顶")),
     JSON.stringify(optionTexts));
+
+  // bingshi-shi-zhonghui 票 09：势钟会【肆恣】的 X 那一问（手写 `ask_option`，选项 id 就是
+  // 中文「N 点」）。服务端取值由 `tests/test_hero_bingshi_shi.py::
+  // test_sizi_spends_one_to_four_charge_points` / `tests/test_heuristic_ai.py::
+  // test_sizi_ai_spends_three_points_with_two_hp` 从真询问钉住；这里只钉界面读法：
+  // 选择型按钮读的是 `OPTION_LABELS[option] || option`，故「N 点」这种 id 原样显示成中文，
+  // 前端零改动（引擎的 `option_texts` 只进弹窗的 `option_details` 行）。
+  const siziAmountPending = {
+    kind: "SELECT_OPTION", actor: 0, seq: 9604, prompt: "请选择一项。",
+    skill_id: "hero.shi_zhonghui.sizi:amount",
+    legal_actions: [
+      { kind: "SelectOption", choice: "1 点", answers_seq: 9604 },
+      { kind: "SelectOption", choice: "2 点", answers_seq: 9604 },
+      { kind: "SelectOption", choice: "3 点", answers_seq: 9604 },
+      { kind: "Pass", answers_seq: 9604 },
+    ],
+    candidate_index: {}, option_seats: {},
+    options: ["1 点", "2 点", "3 点"],
+    option_texts: { "1 点": "1 点", "2 点": "2 点", "3 点": "3 点" },
+    context: { requirement: "选择消耗的蓄力点数（1~3）", skill_hints: [] },
+    preactivations: {}, preactivation: [],
+  };
+  const siziAmountView = synthView(siziAmountPending);
+  ui.state.view = siziAmountView;
+  ui.renderTable();
+  ui.renderPending(siziAmountView);
+  const siziAmountTexts = findAll($("t-options"), (node) => node.tagName === "BUTTON")
+    .map((node) => String(node.textContent || "").trim());
+  check("SIZI-01 蓄力点数三档写成中文「N 点」（选项 id = 显示文本，前端零改动）",
+    JSON.stringify(siziAmountTexts) === JSON.stringify(["1 点", "2 点", "3 点"])
+      && $("t-dialog").hidden === true,
+    `options=${JSON.stringify(siziAmountTexts)} hidden=${$("t-dialog").hidden}`);
 
   // 票 01（自制包）：韬·刘备自制版【义起】= **一问**：选项步带着观看授予。
   // 牌面画在弹窗里（只读、仅自己可见），3 个类型按钮也在同一个弹窗里（点一个即提交）。
@@ -34045,8 +34123,9 @@ edSkillSearch("武圣");
 const edWusheng = edSkillResults();
 check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
   edCatalogGets.length === 1
-  // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250）。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 250
+  // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250；
+  // 2026-12-07 closeout 对齐当前真值 282：势钟会四条 + 早期合并漏同步）。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 282
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -34261,9 +34340,10 @@ const edRosterIds = () => (ui.state.script.editor.draft || {}).roster || [];
 const edRawHeroInputs = walkTree($("script-editor-form")).filter(
   (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
 /* 名数 = `/api/hero-catalog` 的条目数（启用武将 + 未启用的），加武将 ⇒ 跟一次：
- * huangfusong 票 01 / zhujun 票 01 各 +1。这一格不在 `pool_census` 的站点表里。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（130 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 130
+ * huangfusong 票 01 / zhujun 票 01 各 +1。这一格不在 `pool_census` 的站点表里。
+ * 2026-12-07 closeout 对齐当前真值 143（势钟会 +1 + 早期合并漏同步）。 */
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（143 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 143
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -37221,7 +37301,7 @@ const svGETs = (from) => calls.slice(from).filter(
 const svPOSTs = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path === "/api/script-values/preset");
 
-// ---- VT-01：入口 → 一条 GET → 242 格 + 6 遗物格、★ 在 active 槽 ----
+// ---- VT-01：入口 → 一条 GET → 278 格 + 6 遗物格、★ 在 active 槽 ----
 const svMark = calls.length;
 await scriptClick($("btn-script-values"));
 const svLoadGets = svGETs(svMark);
@@ -37231,14 +37311,15 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
   (index) => String(svSlot(index).textContent).includes("★"));
 /* 技能格数 = `skill-values.json` 的武将技能段条数（加武将 ⇒ +1/将）。
  * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）、
- * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）——这一格**不在** `pool_census` 的
- * 站点表里，靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 246 格技能 + 6 格遗物、★ 在 active 槽",
+ * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）、2026-12-07 的势钟会四条
+ * （+4）+ 早期合并漏同步（+32）⇒ 278——这一格**不在** `pool_census` 的站点表里，
+ * 靠这条注释提醒。 */
+check("VT-01 入口 → 一条 GET /api/script-values → 278 格技能 + 6 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 246
+  && (svFirstPayload.rows || []).length === 278
   && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 246 && svRelicCells().length === 6
+  && svCells().length === 278 && svRelicCells().length === 6
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -37390,12 +37471,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 242 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 278 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 246 格技能全部回来（筛选态不落盘）",
-  svCells().length === 246
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 278 格技能全部回来（筛选态不落盘）",
+  svCells().length === 278
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -37444,7 +37525,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 246
+  && Object.keys(svPostedSkills).length === 278
   && Object.keys(svPostedTable.table.relics || {}).length === 6
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"
@@ -37455,7 +37536,7 @@ const svSaveOkay = svSavePosts.length === 1
   && svPayload().active === 2 && sv().slot === 2
   && String(svSlot(2).textContent).includes("★")
   && !String(svSlot(0).textContent).includes("★");
-check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 246 + 6 的全量表）；文件只落差异；★ 移到 2",
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 278 + 6 的全量表）；文件只落差异；★ 移到 2",
   svSaveOkay,
   `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
     + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`

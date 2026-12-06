@@ -5988,6 +5988,11 @@ from .hero_xiuli import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_yijiang_2013 import (  # noqa: E402  （末尾 import 是刻意的）
     yijiang_2013_skill_definitions,
 )
+# 兵势篇-势包·势钟会（bingshi-shi-zhonghui 票 09）：【肆恣】是 A 族、定义在
+# `active_skill_definitions()` 里；本模块只并这一张（当前空）表——票 10 的【挟志】与
+# 票 11 的【迂难】/【克昌】落进 `hero_bingshi_shi_skill_definitions()`。
+# 位段分配（三票共用）见该模块的 docstring。
+from .hero_bingshi_shi import bingshi_shi_skill_definitions  # noqa: E402
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -6117,6 +6122,9 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *xiuli_skill_definitions(),
             # yijiang-2013-manchong-caochong 票 01：一将成名-2013（满宠【御策】；【峻刑】在 A 族）。
             *yijiang_2013_skill_definitions(),
+            # bingshi-shi-zhonghui 票 09：兵势篇-势包（势钟会的非 A 族技能；当前为空，
+            # 10 落【挟志】、11 落【迂难】/【克昌】；【肆恣】在 A 族那一份里）。
+            *bingshi_shi_skill_definitions(),
         )
     }
 )

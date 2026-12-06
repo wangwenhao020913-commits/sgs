@@ -159,6 +159,10 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # yijiang-2012-zhonghui 票 02：**界**一将成名-2012 的 OL 表（界钟会）。新包，追加在末位
     # ⇒ 既有包的并集位置不变、固定种子配将结果不动（同前几条先例）。
     "jie_yijiang_2012",
+    # bingshi-shi-zhonghui 票 08：兵势篇-势包的**新包**（势钟会；四条技能的定义住 09/10/11，
+    # 故先 enabled:false，12 才启用）。同样追加在**末位** ⇒ 既有包的并集位置不变、
+    # 固定种子配将结果不动（同 sp1 / bingshi_jie / jie_yijiang_2012 的先例）。
+    "bingshi_shi",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 

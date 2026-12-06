@@ -866,7 +866,8 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 136 → 137 / 93 → 94。
-    assert len(flat) == 141 and len(catalog) == 95, (
+    # bingshi-shi-zhonghui 票 12：势包·势钟会（真名「钟会」已在池）⇒ 141 → 142 / 95 不变。
+    assert len(flat) == 142 and len(catalog) == 95, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -11682,6 +11683,74 @@ def test_the_qinzheng_badge_shows_the_game_long_used_or_played_count() -> None:
     )
 
 
+SIZI = "hero.shi_zhonghui.sizi"
+"""势钟会【肆恣】的全限定技能 id（bingshi-shi-zhonghui 票 09）。"""
+
+
+def test_the_sizi_badge_shows_the_remaining_turns() -> None:
+    """势钟会【肆恣】的座位标签「肆恣 X」（bingshi-shi-zhonghui 票 09；用户 Q18 点名要）。
+
+    三条口径（票面 §4）：
+
+    - **X = 剩余回合数**：发动时 = 选定的蓄力点数，之后每个回合末 -1；额外分支（发动时
+      ``X > 体力``，Q2 A）成立时后缀「（额外）」；
+    - **未激活不画**（与【裸衣】/【智迟】同一档，不是【勤政】/【武翊】的"含 0"例外）；
+    - **公开 + 派生式**：回合数由公开的蓄力点消耗推出，标签画在**持有者**自己的座位上、
+      别的查看者也看得见；刷新走既有的 ``("player", "hero_tags")`` fact 通道。
+
+    判据走**真产出路径**（``visible_snapshot`` → ``players[].hero_tags``），不直调构造器；
+    状态由技能自己的写口（``sgs.skills.active:_sizi_begin``，即 ``_sizi_effect`` 用的那一个）
+    落下。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import CATALOG, BadgeKind, BadgeScope, sizi_window
+    from sgs.skills.active import _sizi_begin
+    from sgs.state import PlayerView
+
+    from sgs_web.projection import BADGE_PROVIDERS, PAYLOAD_KEYS, visible_snapshot
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hero="shi_zhonghui", hp=2, hp_max=4),
+            SeatSpec(hp=4, hero="zhenji"),
+        ],
+        deck=deck_excluding(pack),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=11)
+    owner = SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+    observer = SimpleNamespace(engine=engine, human_seat=1, pack=pack)
+
+    assert CATALOG[SIZI].badge is BadgeKind.WINDOW, "声明面：座位常驻标签"
+    assert BADGE_PROVIDERS[SIZI][0][0] is BadgeScope.SELF, "SELF 档：画在持有者自己的座位上"
+
+    def hero_tags(session, seat: int) -> list[dict]:
+        return visible_snapshot(session)["players"][seat]["hero_tags"]
+
+    assert hero_tags(owner, 0) == [], "未激活：整条不画（不是「肆恣 0」）"
+
+    _sizi_begin(state, 0, 3)
+    assert sizi_window(state, 0) == (3, True), "前置：X=3 > 体力 2 ⇒ 额外分支"
+    assert hero_tags(owner, 0) == [{"tag": "sizi", "label": "肆恣 3（额外）"}]
+    assert hero_tags(owner, 1) == [], "SELF 档只画在持有者座位上"
+    assert hero_tags(observer, 0) == [{"tag": "sizi", "label": "肆恣 3（额外）"}], (
+        "公开：别的座位也看得见（回合数由公开的蓄力点消耗推出）"
+    )
+
+    _sizi_begin(state, 0, 2)
+    assert sizi_window(state, 0) == (2, False), "前置：X=2 不大于体力 2 ⇒ 没有额外分支"
+    assert hero_tags(owner, 0) == [{"tag": "sizi", "label": "肆恣 2"}], "没有额外分支时不写后缀"
+
+    # 刷新通道：`("player","hero_tags")` 是既有的 fact 键 ⇒ 标签随 `display_facts` 逐步骤刷新，
+    # 不需要为本组件新加 delta（§3.11 第 ⑥ 条）。
+    assert PAYLOAD_KEYS[("player", "hero_tags")].channels == ("fact",)
+    assert "hero_tags" not in PlayerView.model_fields, "标签是网页显示字段，不进记录流"
+
+
 def test_the_shanjia_badge_shows_the_remaining_discard_count() -> None:
     """曹纯【缮甲】的座位标签 = **此刻发动需要弃置几张**（caochun-jie-wolong 票 01）。
 
@@ -13796,7 +13865,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 票 05：诸葛瑾【缓释】⇒ 299 → 300。
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 300 → 302（章武先摘出）；
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306。
-    assert len(expected_skills) == 312, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # bingshi-shi-zhonghui 票 12：势钟会四条（肆恣 / 挟志 / 迂难 / 克昌）⇒ 312 → 316。
+    assert len(expected_skills) == 316, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

@@ -159,6 +159,11 @@ from .use_after import JIANYING_FLOW, _jianying_condition
 # `catalog` 末尾 import 之前就已定义的声明面，不依赖本模块 ⇒ 不回环。
 from .move_after import gains_card, loses_card, move_event
 
+# 兵势篇-势包·势钟会（bingshi-shi-zhonghui 票 09）：势钟会的武将 id 与三票共用的位段表住
+# `hero_bingshi_shi`（10 / 11 也在那里加技能），本模块只取那一个常量。单向依赖：
+# `hero_bingshi_shi` 只 import `catalog` 的声明面，不 import 本模块。
+from .hero_bingshi_shi import SHI_ZHONGHUI
+
 # 一将成名-2012·钟会 / 界钟会（yijiang-2012-zhonghui 票 01 / 02）：☆【排异】是 A 族声明，
 # 只能住本模块；「权」的 id 与区键由 `hero_yijiang_2012` 一处定义（**单向**依赖：那边不 import
 # 本模块，故不绕回半初始化的 `active`——与上面 `use_after` / `move_after` 两行同姿态）。
@@ -175,6 +180,9 @@ __all__ = [
     "ACTIVE_SKILLS",
     "CANDIDATE_CAP",
     "SHEJIAN",
+    "SHI_ZHONGHUI",
+    "SIZI",
+    "sizi_window",
     "shejian_provider",
     "DIMENG",
     "DIMENG_FLOW",
@@ -12746,6 +12754,10 @@ _PAIYI_QUANJI: Mapping[str, str] = MappingProxyType(
 _PAIYI_PICKED = "paiyi_picked"
 """帧私有：付代价时选中的那张「权」（第二次进 effect 不重问）。"""
 
+_ASK_PAIYI_CARD = "paiyi:card"
+"""手写询问位置（选「权」）：`tests/test_ask_points.py` ② 要求 ``owner=`` 用模块级
+``_ASK_*`` 常量（closeout 轮把原来的字符串字面量登记成常量；值逐字不变）。"""
+
 _PAIYI_TARGET = "paiyi_target"
 """帧私有：选中的目标座位（第二次进 effect 不重问）。"""
 
@@ -12822,8 +12834,8 @@ def _paiyi_effect(host: Any, frame: Any, answers: Any) -> Any:
     if _PAIYI_PICKED not in frame.data:
         picked = host.ask_selection(
             frame,
-            owner="paiyi:card",
-            key="paiyi:card",
+            owner=_ASK_PAIYI_CARD,
+            key=_ASK_PAIYI_CARD,
             actor=owner,
             timing=Timing.PHASE_PLAY_IDLE,
             spec=SelectionSpec(zones=(Zone.HERO,), total=(1, 1), optional=False),
@@ -12912,7 +12924,541 @@ _JIE_ZHONGHUI_PAIYI = ActiveSkill(
 """界钟会 ☆【排异】的声明（与标版共用实现；A4 的文案各自一份）。"""
 
 
+# ---------------------------------------------------------------------------
+# 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09；用户 2026-12-06 签 Q1–Q6）
+#
+# 牌面（用户 `技能.txt` 逐字；BWiki 一致）：
+#
+#   肆恣
+#     蓄力技，（4/4）。出牌阶段限一次，你可消耗至多X个蓄力点，然后执行以下效果直至X个回合
+#     结束后或者你的回合开始时（X为你消耗的蓄力点数）：
+#     1.所有角色使用【杀】造成的伤害+1；
+#     2.一名角色的回合结束时，你摸两张牌且于本回合内使用过【杀】的角色各失去1点体力。
+#     若X大于你的体力值，执行一个额外效果：
+#     3.一名角色的回合结束时，若没有角色于本回合内使用过【杀】，当前回合角色失去1点体力。
+#
+# 用户改写的一处文本（Q3）：「你可消耗**任意点**蓄力点，X ∈ [1, 当前点数]」——
+# `ChargeDecl(4,4,1)` 的 `cost=1` 只是"付得起"的最小消耗，不是固定消耗。
+#
+# 六条落地口径（`issues/01-shi-zhonghui.md` §8；读法见 `issues/02-sizi.md` 的 Answer）：
+#
+# - **Q1 = A**：X 个回合**含发动的那一个回合的回合末**（X=1 ⇒ 本回合末触发一次后结束）；
+# - **Q2 = A**：效果 3 的「X 大于你的体力值」在**发动时定格**（之后掉血不解锁、回血不取消）；
+# - **Q3 = A**：X ∈ [1, 当前点数]；0 点不给入口（候选不产出），取消 = 整条不发动；
+# - **Q4 = A**：效果 2/3 的「使用过【杀】」只算**使用**（``USE_ON_USE``），不算打出
+#   （``PLAY_ON_PLAY``）——本条声明上刻意**没有**打出侧的钩子；
+# - **Q5 = A**：先摸 2 张，再从**当前回合角色**起按逆时针逐个失 1 点（座位环读法 = 既有的
+#   ``seats_from``：当前回合角色起、座位号 +1、绕环）；
+# - **Q6 = A**：失效期间暂停（钩子 / 修饰器随实例失效）；你死亡 ⇒ 结束；额外回合的
+#   「你的回合开始」照样结束。
+#
+# 形状 = `shapes.md` §2「选项步（闭集，可动态）」+「帧外时机钩子（``TURN_END`` /
+# ``TURN_START`` / ``DAMAGE_AFTER_TAKE``）」+「纯修饰器（``DAMAGE_BASE_AMOUNT``）」+
+# 「状态位」。**不是 C1**。
+#
+# 三条纪律（票面 §3）：
+#
+# - **一条声明装齐** A 族流水线 / 三条钩子 / 一个修饰器 / 座位标签（同 id 的两条 ``SkillDef``
+#   会被 ``CATALOG`` 的字典推导静默覆盖，`shapes.md` §3.9）；
+# - **状态住 `skill_state`**（per-instance 位段，布局见下），**不建标记**（Q6 A：失效暂停、
+#   死亡结束——标记的寿命是另一套语义）；
+# - **帧内游标**（``sizi_drawn`` / ``sizi_hit`` / ``sizi_extra_hit`` / ``sizi_announced``）
+#   保证 ``TURN_END`` 的重入不重摸、不重扣、不重公告（失体力会压 ``LIFE_DECREASE`` → 濒死
+#   → 死亡，处理器会被重入）。
+#
+# 演出（用户验收第一窗的报障）：三类效果各要墨字 + 语音，全部走
+# :meth:`~sgs.engine.Engine.announce_skill`（帧外只增缓冲：不进记录流、不消耗随机数 ⇒
+# 金录像逐字节不变）。① 挂在 ``DAMAGE_AFTER_TAKE`` 的**纯表现段**（``announce_only``，
+# 数值定稿之后 ⇒ 判据是"这次【杀】伤害里 +1 真的加上了"）；② / ③ 住 :func:`_sizi_turn_end`
+# 里按效果现落（② 每次结算一条、③ 触发时一条）。
+# ---------------------------------------------------------------------------
+
+SIZI = hero_skill_id(SHI_ZHONGHUI, "sizi")
+"""【肆恣】的全限定技能 id。"""
+
+_SIZI_CHARGE = ChargeDecl(x=4, y=4, cost=1)
+"""蓄力技（4/4）：初值 4 / 上限 4；``cost=1`` 只作最小消耗（Q3 的「任意点」不由框架表达）。"""
+
+_SIZI_REMAINING_SHIFT = 86
+"""`skill_state` 里**剩余回合数**的起始位（位 86..88 = 0..7；0 = 未激活）。
+
+为什么从 86 起：既有位段到 85 为止（``hero_mou_gong_zhi._ZHANGWU_COUNT_SHIFT`` = 82..85），
+位分配总表见 :mod:`sgs.skills.hero_bingshi_shi` 的模块 docstring（10 / 11 从 101 起）。
+四段（剩余回合 / X / 额外 / 本回合用杀集）**不进** ``_PHASE_STATE_MASK`` / ``_TURN_USED``：
+它们的复位点是 ``TURN_START``（用杀集）与「结束」本身（其余三段），不是出牌阶段 / 回合末。
+"""
+
+_SIZI_X_SHIFT = 89
+"""`skill_state` 里**发动时选定的 X**（位 89..91 = 1..4）：效果 1/2/3 都不断言它，
+保留它是为了"额外分支定格于哪一次 X"能在同一条记法里读出来（排障 / 回放用）。"""
+
+_SIZI_EXTRA_BIT = 1 << 92
+"""效果 3 的**额外分支开关**（1 位）：发动时 ``X > 体力`` 定格（Q2 A），整个持续期不变。"""
+
+_SIZI_USED_SLASH_SHIFT = 93
+"""「**本回合**使用过【杀】的座位」位段起始位（位 93..100 = 座位 0..7）。
+
+作用域 = 一个回合（每个 ``TURN_START`` 清，**不是**只清自己的）；内建上限 8 座
+（``RuleConfig.player_count`` 的闭集 2/4/5/6/7/8），与既有座位位段一致。
+"""
+
+_SIZI_REMAINING_MASK = 0b111 << _SIZI_REMAINING_SHIFT
+_SIZI_X_MASK = 0b111 << _SIZI_X_SHIFT
+_SIZI_USED_SLASH_MASK = 0xFF << _SIZI_USED_SLASH_SHIFT
+"""三段位掩码（读 / 写都只碰自己那几位，不整段重写 ``skill_state``）。"""
+
+_SIZI_ASK_AMOUNT = f"{SIZI}:amount"
+"""手写询问位置（``ask_option`` 的 ``skill_id``）：X 那一问「选择消耗的蓄力点数（1~N）」。
+
+投影按 `SELECT_OPTION` 的 ``skill_id`` 冒号后那段取逐步文案 ⇒ 键 = ``amount``
+（``SkillDef.step_requirements`` 的同一行）。
+"""
+
+_SIZI_AMOUNT_SUFFIX = " 点"
+_SIZI_AMOUNT_TEXT = "{}" + _SIZI_AMOUNT_SUFFIX
+"""选项文本模板（Q3 的「N 点」）。
+
+**选项 id 与显示文本是同一句**：本仓前端的选择型按钮读 ``options.js:OPTION_LABELS[option] ||
+option``（引擎的 ``option_texts`` 只进弹窗的 ``option_details`` 行），像【奇谋】那样把中文
+直接当选项 id，界面就**零改动**读到「N 点」；``option_texts`` 仍逐项下发同一句（弹窗路径读它）。
+"""
+
+_SIZI_DONE = "sizi_done"
+"""帧私有：这一次发动的点数已经付掉、激活状态已经落下（重入不重复付 / 不重复落）。"""
+
+_SIZI_DRAWN = "sizi_drawn"
+"""帧私有：本回合末的两张已经摸过（``draw_for_hand`` 会内联派发「获得牌后」而挂起）。"""
+
+_SIZI_HIT = "sizi_hit"
+"""帧私有：**已经失过 1 点**的座位位集（位 = 座位号）。
+
+**必须在压帧之前落位**：``LIFE_DECREASE`` 子帧会跑濒死 / 死亡，重入后重新收集候选时
+"用杀集"是同一份（位段只在 ``TURN_START`` 清），没有这个游标就会重复扣同一个座位。
+"""
+
+_SIZI_EXTRA_HIT = "sizi_extra_hit"
+"""帧私有：效果 3 的那 1 点已经结算过（同一次回合末只结算一次）。"""
+
+_SIZI_ANNOUNCED = "sizi_announced"
+"""帧私有：效果 2 的那条公告已经落过（``draw_for_hand`` 会内联派发「获得牌后」而挂起，
+处理器重入时不许再公告一次——与 ``_SIZI_DRAWN`` 的寿命同源，但要分开记：摸牌段可能
+因短摸**不**公告，公告的位置又在摸牌完成之后）。"""
+
+
+def _sizi_state_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的【肆恣】实例键；没有这条技能 ⇒ ``None``。
+
+    用 ``include_suppressed=True`` 找键：**失效 ≠ 失去**——暂停期结束要接着读同一份窗口
+    （与 ``skill_used_this_turn`` / ``limited_skill_used`` 同一条解析口径）。
+    """
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == SIZI:
+            return instance_key(instance)
+    return None
+
+
+def _sizi_flags(state: GameState, seat: int) -> int:
+    """``seat`` 的【肆恣】实例位（没有实例 / 没有状态 ⇒ ``0``）。"""
+    key = _sizi_state_key(state, seat)
+    return 0 if key is None else int(state.skill_state.get(key, 0))
+
+
+def _sizi_write(
+    state: GameState, seat: int, *, set_mask: int = 0, clear_mask: int = 0
+) -> None:
+    """按位写一次（先清 ``clear_mask``、再或上 ``set_mask``；实例不在 ⇒ 零动作）。"""
+    key = _sizi_state_key(state, seat)
+    if key is None:
+        return
+    value = int(state.skill_state.get(key, 0))
+    state.skill_state[key] = (value & ~int(clear_mask)) | int(set_mask)
+
+
+def sizi_window(state: GameState, seat: int) -> tuple[int, bool]:
+    """【肆恣】的持续窗口 ``(剩余回合数, 额外分支是否生效)``；未激活 ⇒ ``(0, False)``。
+
+    **座位标签的唯一读口**（``tools/sgs_web/projection.py`` 的 ``_sizi_badge`` 直接调它，
+    投影不重算位段）；也是本模块内部的"生效了吗"判据（修饰器 / 回合末都用它）。
+    """
+    flags = _sizi_flags(state, seat)
+    remaining = (flags & _SIZI_REMAINING_MASK) >> _SIZI_REMAINING_SHIFT
+    return remaining, bool(flags & _SIZI_EXTRA_BIT)
+
+
+def _sizi_active(state: GameState, seat: int) -> bool:
+    """窗口是否生效（``remaining > 0``）。"""
+    return sizi_window(state, seat)[0] > 0
+
+
+def _sizi_begin(state: GameState, seat: int, x: int) -> None:
+    """落激活状态（**代价已由调用方付掉**）：剩余 = X、X = X、额外 = ``X > 体力``。
+
+    ``extra`` 在这里**定格**（Q2 A）：之后体力怎么变都不再重算——效果 3 的开关是一次判定，
+    不是每回合末的条件。
+
+    **不碰**「本回合使用过【杀】」位集（窗口 1 的报障）：那是**回合级**事实，发动前本回合
+    用过的也算（票面的「刻意的读数 7」），唯一复位点是每个 ``TURN_START``。旧实现在这里
+    顺手清它 ⇒ 用户复现次序（先用【杀】→ 再发动 → 本回合不再出杀）回合末读成"无人用杀"，
+    用杀者不掉血、额外分支反而误触发。
+    """
+    extra = int(x) > int(state.player(seat).hp)
+    _sizi_write(
+        state,
+        seat,
+        clear_mask=(_SIZI_REMAINING_MASK | _SIZI_X_MASK | _SIZI_EXTRA_BIT),
+        set_mask=(
+            ((int(x) & 0b111) << _SIZI_REMAINING_SHIFT)
+            | ((int(x) & 0b111) << _SIZI_X_SHIFT)
+            | (_SIZI_EXTRA_BIT if extra else 0)
+        ),
+    )
+
+
+def _sizi_end(state: GameState, seat: int) -> None:
+    """清窗口（"结束"的唯一写口：X 用完 / 你的回合开始 / 你死亡）。
+
+    同样**不碰**用杀集：窗口结束不是回合结束，位集留到下一个 ``TURN_START`` 自然清掉
+    （多留几个位没有读者——效果 2/3 只在窗口生效时才读它）。
+    """
+    _sizi_write(
+        state,
+        seat,
+        clear_mask=(_SIZI_REMAINING_MASK | _SIZI_X_MASK | _SIZI_EXTRA_BIT),
+    )
+
+
+def _sizi_used_slash(state: GameState, seat: int) -> frozenset[int]:
+    """本回合**使用过【杀】**的座位集合（效果 2/3 的集合面）。"""
+    bits = (_sizi_flags(state, seat) & _SIZI_USED_SLASH_MASK) >> _SIZI_USED_SLASH_SHIFT
+    return frozenset(index for index in range(8) if bits >> index & 1)
+
+
+def _sizi_announce(host: Any, seat: int, targets: tuple[int, ...] = ()) -> None:
+    """公告一次**可见效果**（墨字 + 语音）：帧外只增缓冲，不写状态、不落记录、不取随机数。
+
+    窗口 1 的报障（用户：「恣肆的效果发生时（①增伤、②失去体力、③失去体力）都要有演出」）：
+    三个效果各按"这一次效果**真的发生了**"现落一条，不走 ``Hook.announce``（那是"这条强制
+    段被派发过"的声明面，判据不同）。
+
+    ``targets`` = 这次效果作用到的座位：① 挨打的人 / ② 本回合用过【杀】的人 / ③ 当前回合
+    角色；② 的摸牌段没人用杀时是空目标（前端只飘字 + 白光，不画线）。
+
+    引擎之外的测试替身没有这条入口时静默跳过（与 ``catalog._note_activation`` / 【整军】
+    的 ``getattr`` 兜底同一姿态）。
+    """
+    announce = getattr(host, "announce_skill", None)
+    if announce is None:
+        return None
+    announce(int(seat), SIZI, targets=tuple(int(target) for target in targets))
+    return None
+
+
+def _sizi_amount_choices(points: int) -> tuple[str, ...]:
+    """X 的选项闭集：``1..points`` 逐档，每档的 id / 文本都是「N 点」（Q3）。"""
+    return tuple(_SIZI_AMOUNT_TEXT.format(n) for n in range(1, int(points) + 1))
+
+
+def _sizi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """A 族候选：出牌阶段限一次 ∧ **付得起 1 点**（Q3：0 点不给入口）。"""
+    if not _can_offer(state, ctx):
+        return current
+    pool = charge_capability(state, ctx.owner)
+    if pool is None or not pool.can_pay(1):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _sizi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：问 X（手写 ``ask_option``、可取消）→ 付点数 → 落窗口。
+
+    ``steps=()`` 是**必需的**（票面 §3）：出牌阶段那一问已经由 A 族按钮回答，X 这一问是
+    "发动之后的第一步"，住 ``effect``。取消 = 整条不发动、**代价还没付**（Q3 的兜底）。
+
+    重入：``ask_option`` 的答案按 ``(skill_id, actor)`` 帧内缓存 ⇒ 不会重问；付点数与落窗口
+    之间没有挂起点，故只需 ``_sizi_done`` 挡住"整段重跑时再付一次"。
+    """
+    del answers
+    owner = int(frame.data["source"])
+    state = host.state
+    if frame.data.get(_SIZI_DONE):
+        return None
+    pool = host.charge_pool(owner)
+    if pool is None:
+        return None
+    # 上限夹一道：种子 / 失去技能后的余额可能大于当前上限（gain / spend 各自夹过，
+    # 这里只是让选项面与"付得起"的判断同源）。
+    points = min(int(pool.points), int(pool.cap))
+    if points <= 0:
+        return None
+    choices = _sizi_amount_choices(points)
+    answer = host.ask_option(
+        frame,
+        owner,
+        Timing.PHASE_PLAY_IDLE,
+        skill_id=_SIZI_ASK_AMOUNT,
+        options=choices,
+        optional=True,
+        option_texts={choice: choice for choice in choices},
+    )
+    if host.suspended(answer):
+        return "stay"
+    if host.cancelled(answer):
+        # 发起者在窗口外已阵亡 / 已失效（dead-actor-in-flight 票 01）：这一问没有发生。
+        return None
+    if isinstance(answer, Pass):
+        return None
+    choice = str(answer.choice)
+    if choice not in choices:
+        return None
+    x = int(choice.removesuffix(_SIZI_AMOUNT_SUFFIX))
+    if not host.spend_charge(frame, owner, x):
+        return None
+    frame.data[_SIZI_DONE] = True
+    _sizi_begin(state, owner, x)
+    return None
+
+
+SIZI_FLOW = SkillFlow(name="sizi", steps=(), effect=_sizi_effect)
+"""【肆恣】的零步流水线：[是否发动] → 问 X → 付点数 → 落窗口（Q3）。"""
+
+
+def _sizi_use_condition(host: Any, frame: Any) -> bool:
+    """计数条件：**任何人**使用中的牌是【杀】**族**（属性 / 转化 / 虚拟产物同族）。
+
+    **刻意不**自校 ``MATCH_OWNER_KEY``：效果 2/3 要的是全场的【杀】。也不自校"窗口已开"——
+    记录的是"**本回合**使用过【杀】"这个回合级事实（与牌面同口径：发动前本回合用过的也算），
+    用杀集在每个 ``TURN_START`` 清一次。
+    """
+    del host
+    card = frame.data.get("card")
+    return card is not None and is_slash(behavior_for(card))
+
+
+def _sizi_note_use(host: Any, frame: Any) -> None:
+    """簿记：把这次使用的**座位**记进"本回合使用过【杀】"位集。"""
+    owner = int(frame.data["skill_owner"])
+    source = frame.data.get("source")
+    if source is None:
+        return None
+    _sizi_write(host.state, owner, set_mask=1 << (_SIZI_USED_SLASH_SHIFT + int(source)))
+    return None
+
+
+def _sizi_turn_start(host: Any, frame: Any) -> None:
+    """``TURN_START`` 强制簿记：每回合清"使用过【杀】"位集；**你的**回合开始 ⇒ 先到者结束。
+
+    两段的作用域不同（Q6 A）：用杀集是"一个回合"，每个座位的回合开始都清；窗口是"你的回合
+    开始"，只认 ``source == 持有者``。额外回合不豁免——它同样走 ``TURN_START``（票面 Q6）。
+    """
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    _sizi_write(state, owner, clear_mask=_SIZI_USED_SLASH_MASK)
+    if frame.data.get("source") == owner:
+        _sizi_end(state, owner)
+    return None
+
+
+def _sizi_turn_end_condition(host: Any, frame: Any) -> bool:
+    """触发条件：窗口生效中 ∧ 持有者还活着（你死亡 ⇒ 结束，Q6 A）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    state = host.state
+    return _sizi_active(state, int(owner)) and state.player(int(owner)).alive
+
+
+def _push_sizi_life_loss(host: Any, frame: Any, seat: int) -> None:
+    """压一条**失去体力**子帧（``source=None``：不是伤害、没有来源；规则 §4.15）。"""
+    del frame
+    host.push_frame(
+        FrameKind.LIFE_DECREASE,
+        {"target": int(seat), "source": None, "amount": 1},
+        timing=Timing.LIFE_DECREASE_BEFORE,
+    )
+
+
+def _sizi_turn_end(host: Any, frame: Any) -> Any:
+    """``TURN_END`` 强制结算（Q5 A 的次序）：先摸 2 张 → 从当前回合角色起逆时针逐个失 1 点
+    → （额外分支）无人用杀则当前回合角色失 1 点 → 剩余回合数 -1，到 0 结束。
+
+    重入纪律：``LIFE_DECREASE`` 子帧会跑濒死 / 死亡，处理器会被重入，故三个帧私有游标
+    （:data:`_SIZI_DRAWN` / :data:`_SIZI_HIT` / :data:`_SIZI_EXTRA_HIT`）**先落位再压帧**。
+    失体力走无来源的 ``LIFE_DECREASE``（`06` 的既有口径；不是伤害 ⇒ 不触发伤害类技能）。
+
+    **演出**（窗口 1）：② 每次结算一条（目标 = 用杀集），③ 触发时再来一条（目标 = 当前
+    回合角色）。两条都走 :func:`_sizi_announce`（帧外只增缓冲），游标各自先落位 ⇒ 重入
+    不重复公告。
+    """
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    turn = frame.data.get("source")
+    if not _sizi_active(state, owner):
+        return None
+    if not state.player(owner).alive:
+        # 你死亡 ⇒ 结束（Q6 A）。死者的实例已不解析（钩子不会派发到这里），这一行是兜底。
+        _sizi_end(state, owner)
+        return None
+    # ① 先摸两张（短摸 ⇒ 平局并终止，G10）。
+    if not frame.data.get(_SIZI_DRAWN):
+        frame.data[_SIZI_DRAWN] = True
+        control = host.draw_for_hand(frame, owner, 2)
+        if control == "stay":
+            return "stay"
+        if control is False:
+            return None
+    # ② 从**当前回合角色**起逆时针逐个失 1 点（Q5 A；每个角色一回合至多 1 点）。
+    used = _sizi_used_slash(state, owner)
+    # ② 的演出：摸两张这一步真的发生了（短摸 / 平局在上一段就返回，走不到这里）⇒ 公告一次。
+    # 目标 = 本回合用过【杀】的座位；没人用杀时是空目标（摸牌本身仍是可见效果）。
+    if not frame.data.get(_SIZI_ANNOUNCED):
+        frame.data[_SIZI_ANNOUNCED] = True
+        _sizi_announce(host, owner, tuple(sorted(used)))
+    origin = owner if turn is None else int(turn)
+    processed = int(frame.data.get(_SIZI_HIT, 0))
+    for seat in seats_from(state, origin, len(state.players)):
+        if seat not in used or processed >> seat & 1:
+            continue
+        frame.data[_SIZI_HIT] = processed | (1 << seat)
+        _push_sizi_life_loss(host, frame, seat)
+        return "stay"
+    # ③ 额外分支：整个本回合**无人**使用过【杀】⇒ 当前回合角色失 1 点（Q2 的定格开关）。
+    extra = sizi_window(state, owner)[1]
+    if extra and turn is not None and not used and not frame.data.get(_SIZI_EXTRA_HIT):
+        frame.data[_SIZI_EXTRA_HIT] = True
+        # ③ 的演出：目标 = **当前回合角色**（游标先落位 ⇒ 重入不会再公告一次）。
+        _sizi_announce(host, owner, (int(turn),))
+        _push_sizi_life_loss(host, frame, int(turn))
+        return "stay"
+    # ④ 剩余回合数 -1；到 0 结束。
+    remaining = sizi_window(state, owner)[0]
+    if remaining <= 1:
+        _sizi_end(state, owner)
+    else:
+        _sizi_write(
+            state,
+            owner,
+            set_mask=(remaining - 1) << _SIZI_REMAINING_SHIFT,
+            clear_mask=_SIZI_REMAINING_MASK,
+        )
+    return None
+
+
+def _sizi_damage_bonus(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """``DAMAGE_BASE_AMOUNT``：效果 1「**所有角色**使用【杀】造成的伤害+1」（卡牌级）。
+
+    ``ctx.owner`` = 这条修饰器属于谁（= 肆恣的持有者），``ctx.subject`` = 伤害来源——**刻意
+    不比较二者**：牌面写"所有角色"，别人的【杀】同样 +1（对照【裸衣】写"你为伤害来源"，
+    故它有 ``ctx.owner == ctx.subject`` 那一条）。传导帧不派发本挂点（``damage_amount`` 的
+    既有口径），因此连环传导不会重复加。
+    """
+    if ctx.card is None:
+        return current
+    if not _sizi_active(state, ctx.owner):
+        return current
+    if not is_slash(behavior_for(ctx.card)):
+        return current
+    return current + 1
+
+
+def _sizi_bonus_applies(frame: Any) -> bool:
+    """这次伤害是不是**源头**的【杀】族伤害（效果 1 的适用面，与修饰器同一条判据）。
+
+    与 :func:`_sizi_damage_bonus` 逐条对齐：有渠道牌 ∧ 牌族是【杀】∧ 不是传导帧
+    （传导帧的 ``chain`` 为真，``damage_amount`` **不**派发 ``DAMAGE_BASE_AMOUNT``）。
+    """
+    channel = frame.data.get("channel")
+    if channel is None or bool(frame.data.get("chain")):
+        return False
+    return is_slash(behavior_for(channel))
+
+
+def _sizi_bonus_announce_condition(host: Any, frame: Any) -> bool:
+    """效果 1 的公告条件：窗口生效中 ∧ 这一次伤害真的来自一张【杀】。
+
+    挂点选 ``DAMAGE_AFTER_TAKE``（**数值定稿之后**、逐点派发的第 1 轮）：这正是
+    ``DAMAGE_BASE_AMOUNT`` 的 +1 已经烘进 ``frame.data["amount"]`` 的位置，故公告的是
+    "这一次【杀】伤害里 +1 真的加上去了"，不是"这张牌是【杀】"。两条兜底：被防止的伤害
+    引擎根本不派发本时机（``emit_frame_timing`` 的 ``Tag.PREVENTED`` 早退），数值 ≤ 0 的
+    那一次只落记录、条件再挡一道。
+
+    ``per_point=False``（缺省）：一次伤害事件只公告**一次**——【杀】+1 后是 2 点伤害，
+    逐点派发会跑两轮，第 2 轮起这条钩子没有机会。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or not _sizi_active(host.state, int(owner)):
+        return False
+    if int(frame.data.get("amount", 0)) <= 0:
+        return False
+    return _sizi_bonus_applies(frame)
+
+
+def _sizi_bonus_announce(host: Any, frame: Any) -> None:
+    """效果 1 的演出：每挨一次**加成之后**的【杀】伤害公告一次（座位 = 持有者，目标 = 承受者）。
+
+    纯表现段（``announce_only=True``）：只写帧外缓冲（``Engine.skill_activations``），
+    不写状态、不落记录、不取随机数 ⇒ 47 条金录像逐字节不变。
+    """
+    _sizi_announce(host, int(frame.data["skill_owner"]), (int(frame.data["target"]),))
+    return None
+
+
+_SIZI = ActiveSkill(
+    SHI_ZHONGHUI,
+    "sizi",
+    _sizi_offers,
+    flow=SIZI_FLOW,
+    charge=_SIZI_CHARGE,
+    hooks=(
+        # 效果 2/3 的集合面：全场每一张**使用**的【杀】（簿记段，静默跑、不进任何面）。
+        Hook(
+            Timing.USE_ON_USE,
+            handler=_sizi_note_use,
+            condition=_sizi_use_condition,
+            forced=True,
+            bookkeeping=True,
+        ),
+        # 效果 2/3 的结算：每个座位的回合末（强制段——牌面没有「可以」）。
+        Hook(
+            Timing.TURN_END,
+            handler=_sizi_turn_end,
+            condition=_sizi_turn_end_condition,
+            forced=True,
+        ),
+        # 两个复位：每回合清"使用过【杀】"位集；你的回合开始结束窗口（Q6 A）。
+        Hook(Timing.TURN_START, handler=_sizi_turn_start, forced=True, bookkeeping=True),
+        # 效果 1 的演出（窗口 1）：+1 已经烘进这次【杀】伤害的数值里时公告一次。
+        # 纯表现段（`announce_only`）——只写帧外缓冲，不改任何结算，也不让这条时机多落记录。
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            handler=_sizi_bonus_announce,
+            condition=_sizi_bonus_announce_condition,
+            forced=True,
+            announce_only=True,
+        ),
+    ),
+    extra_modifiers=(Modifier(ModifierPoint.DAMAGE_BASE_AMOUNT, _sizi_damage_bonus),),
+    requirement=(
+        "出牌阶段限一次，你可消耗任意点蓄力点，然后执行以下效果直至X个回合结束后或者"
+        "你的回合开始时（X为你消耗的蓄力点数）：1.所有角色使用【杀】造成的伤害+1；"
+        "2.一名角色的回合结束时，你摸两张牌且于本回合内使用过【杀】的角色各失去1点体力。"
+        "若X大于你的体力值，执行一个额外效果：3.一名角色的回合结束时，若没有角色于本回合内"
+        "使用过【杀】，当前回合角色失去1点体力。"
+    ),
+    step_requirements={"amount": "选择消耗的蓄力点数（1~N）"},
+    # skill-display 的既有登记面：座位常驻标签「肆恣 X」（数据在 `BADGE_PROVIDERS`）。
+    badge=BadgeKind.WINDOW,
+)
+"""势钟会【肆恣】的完整声明（A 族流水线 + 三条钩子 + 一个卡牌级加伤 + 座位标签）。
+
+``preactivated`` 保持缺省 ``False``：``steps=()`` 时清单恒空，翻了等于把技能按钮关掉
+（`shapes.md` §4 的准入表；先例 = 【苦肉】【业炎】【乱武】【星魂】）。
+"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
+    # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：A 族第一条
+    # 「帧外钩子 + 卡牌级加伤 + 座位标签」全装在同一条声明上的蓄力技。
+    _SIZI,
     # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）。
     _SHANJIA,
     # 一将成名-2013·满宠【峻刑】（yijiang-2013-manchong-caochong 票 01）。

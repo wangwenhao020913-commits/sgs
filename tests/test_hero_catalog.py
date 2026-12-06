@@ -36,10 +36,11 @@ from sgs.data import (
 from sgs.effects import DamageNature, ModifierPoint
 from sgs.engine import DRAW_COUNT, Engine
 from sgs.skills import CATALOG, PROVIDERS, flow_for
-from sgs.skills.catalog import MATCH_ACTOR_KEY, MATCH_OWNER_KEY
+from sgs.skills.catalog import MATCH_ACTOR_KEY, MATCH_OWNER_KEY, RECOVERED_AMOUNT_KEY
 from sgs.skills.move_after import MOVE_EVENT_KEY, MoveEvent
 from sgs.state import (
     LIFE_DECREASE_HP_LOSS_KEY,
+    MAXLIFE_HP_LOSS_KEY,
     HeroCardZone,
     CardRef,
     EndPhase,
@@ -152,6 +153,15 @@ YIJIANG_2011_MOBILE_HEROES = load_heroes("yijiang_2011_mobile")
 BINGSHI_JIE_HEROES = load_heroes("bingshi_jie")
 """**兵势篇-节包**那一份（bingshi-jie 票 01 起）：独立系列包，版本字段 ``bingshi-jie``、
 显示名用系列前缀「势赵云」（真名赵云，与标准 / 界赵云版本并存）。"""
+
+BINGSHI_SHI_HEROES = load_heroes("bingshi_shi")
+"""**兵势篇-势包**那一份（bingshi-shi-zhonghui 票 12 起）：独立系列包，版本字段
+``bingshi-shi``、显示名用系列前缀「势钟会」（真名钟会，与一将成名-2012 / 界版并存）。"""
+
+BINGSHI_SHI_ENABLED = tuple(
+    hero.id for hero in BINGSHI_SHI_HEROES.heroes if hero.enabled
+)
+"""**兵势篇-势包**的启用名册（票 12 启用后 = 势钟会一名）。"""
 
 QUNYING_HEROES = load_heroes("qunying")
 """**群英包**那一份（qunying 票 01 起）：网友 DIY 系列合包，版本字段 ``qunying``、显示名带
@@ -448,9 +458,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 299 → 300（武将技 261 → 262）；装备 22 不变。
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 303 → 305（武将技 265 → 267，
     # 章武摘出、不入表）；票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306（武将技 267 → 268）。
-    assert len(CATALOG) == 312
+    # bingshi-shi-zhonghui 票 12：势包·势钟会启用，四条技能进表 ⇒ 312 → 316
+    # （武将技 274 → 278；装备 22 不变）。
+    assert len(CATALOG) == 316
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 274
+    assert len(heroes) == 278
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -493,6 +505,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             YIJIANG_2013_HEROES,
             YIJIANG_2012_HEROES,
             JIE_YIJIANG_2012_HEROES,
+            # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
+            BINGSHI_SHI_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -526,7 +540,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】（能力位）⇒ 261 → 262。
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 265 → 267（章武摘出、不入表）。
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
-    assert len(expected) == 274
+    # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
+    assert len(expected) == 278
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -566,6 +581,8 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(YIJIANG_2013_ENABLED)
         | set(YIJIANG_2012_ENABLED)
         | set(JIE_YIJIANG_2012_ENABLED)
+        # bingshi-shi-zhonghui 票 12：势包·势钟会启用（四条技能的武将 id 必须进这份名册）。
+        | set(BINGSHI_SHI_ENABLED)
     )
     for definition in CATALOG.values():
         if definition.carrier.value != "HERO":
@@ -1549,6 +1566,11 @@ SKILL_FILES: dict[str, str] = {
     # xiuli-qiankun-1 票 02：孙茹两条（同一份族级单测文件）。
     "hero.sunru.yingjian": "test_hero_xiuli.py",
     "hero.sunru.shixin": "test_hero_xiuli.py",
+    # bingshi-shi-zhonghui 票 12：兵势篇-势包·势钟会四条（同一份族级单测文件）。
+    "hero.shi_zhonghui.sizi": "test_hero_bingshi_shi.py",
+    "hero.shi_zhonghui.xiezhi": "test_hero_bingshi_shi.py",
+    "hero.shi_zhonghui.yunan": "test_hero_bingshi_shi.py",
+    "hero.shi_zhonghui.kechang": "test_hero_bingshi_shi.py",
 }
 """启用技能 → **点名它的族级单测文件**（票 14 §1 的机械覆盖表；M6 票 01 加 3 条、
 票 02 加 5 条、票 03 加 3 条、票 04 加 4 条界将技能、票 05 加界张飞 2 条、票 06 加界徐庶 /
@@ -1581,6 +1603,8 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             YIJIANG_2013_HEROES,
             YIJIANG_2012_HEROES,
             JIE_YIJIANG_2012_HEROES,
+            # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
+            BINGSHI_SHI_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -2299,6 +2323,27 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id == "hero.shi_zhonghui.yunan":
+        from sgs.skills.hero_bingshi_shi import _yunan_note_round_death
+
+        # bingshi-shi-zhonghui 票 11：【迂难】的两条钩子。
+        # - ① `NEAR_DEATH_ENTER`：时机 = 濒死的 ``damage_source`` 是我（觉醒条件"本轮已有
+        #   角色死亡"在合成局面上直接置位）；
+        # - ② `DEATH_AFTER` 簿记段：只往**自己**的实例位上记 ⇒ 我必须有这条技能（武将牌）。
+        state = _probe_state()
+        state.player(ME).hero = "shi_zhonghui"
+        if index == 0:
+            _yunan_note_round_death(state, ME)
+        return state
+
+    if skill_id == "hero.shi_zhonghui.kechang":
+        # 票 11：【克昌】2 级「你使用的【杀】不可被响应」的等级读通用读口（缺键 = 1）；
+        # 合成局面直接写 2 级（武将牌在非主公身份下没有主公技实例，但等级键是座位事实）。
+        state = _probe_state()
+        state.player(ME).hero = "shi_zhonghui"
+        state.player(ME).skill_levels["hero.shi_zhonghui.kechang"] = 2
+        return state
+
     if skill_id == "hero.jie_zhong_hui.quanji" and index == 0:
         # 同票 02：界【权计】的第一个触发面是「出牌阶段结束时，手牌数 > 体力值」⇒ ME 的手牌
         # 要比体力多（基准局面 ME 的手牌刻意是空的）。
@@ -3572,6 +3617,29 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 },
             ),
         ),
+        # bingshi-shi-zhonghui 票 11：势钟会【迂难】/【克昌】。
+        # - 【迂难】① 觉醒段：濒死帧没有 `source`，标准判定的时机回退读 `damage_source`
+        #   （= ME，Q12B / 票 07），觉醒条件"本轮已有角色死亡"的正面局面见
+        #   :func:`_probe_state_for`；② `DEATH_AFTER` 簿记段：任何角色死亡都记，但只往
+        #   **自己**的实例位上记（任何角色死都记，但换成没这条技能的座位 2 就无处可记 ⇒ 假）。
+        # - 【克昌】2 级：本次使用的 source 是我 ∧ 牌是【杀】∧ 等级 ≥ 2（正面局面写 2 级）。
+        "hero.shi_zhonghui.yunan": (
+            _HookFrame(damage_source=ME),
+            _HookFrame(target=OTHER),
+        ),
+        "hero.shi_zhonghui.kechang": (
+            _HookFrame(source=ME, card=state.card(_PROBE_CHANNEL_SLASH)),
+        ),
+        # bingshi-shi-zhonghui 票 10：势钟会【挟志】的三条体力变化钩子（Q7–Q11）都
+        # **自校持有者**——目标 / 回复者必须是持有者本人；帧私有的实际变化量 > 0。
+        #  ① `LIFE_DECREASE_AFTER`：受伤 / 失去体力的是我（护甲全吸收 = 0 不触发）；
+        #  ② `RECOVER_AFTER`：回复的是我，且真的回复了 ≥1 点；
+        #  ③ `MAXLIFE_DECREASE_AFTER`：被减上限的是我，且体力被夹掉了 ≥1 点。
+        "hero.shi_zhonghui.xiezhi": (
+            _HookFrame(target=ME, **{LIFE_DECREASE_HP_LOSS_KEY: 1}),
+            _HookFrame(targets=(ME,), **{RECOVERED_AMOUNT_KEY: 1}),
+            _HookFrame(target=ME, **{MAXLIFE_HP_LOSS_KEY: 1}),
+        ),
     }
 
 
@@ -3583,6 +3651,17 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "同一技能里另外两条带条件钩子（`TURN_END` 的发动、`RESOLVE_AFTER_END` 的清账）**是**"
         "自校持有者的，处置见 `tests/test_hero_bingshi_jie.py` 的两条专测"
         "（自己回合末不提供候选 / 别人的记账不清我的渠道牌）"
+    ),
+    "hero.shi_zhonghui.sizi": (
+        "bingshi-shi-zhonghui 票 09（用户 2026-12-06 裁 Q4 / Q5）【肆恣】的 `USE_ON_USE` 计数"
+        "钩子记的是「**本回合**使用过【杀】的角色」——效果 2/3 的面写「所有角色 / 一名角色」，"
+        "自校持有者就看不见别人的【杀】、两条效果全失效（与【摧锋】的 `PLAY_ON_PLAY` 计数同一类"
+        "『不关于我』；该计数也不因窗口未开而停，记的是回合级事实）。同一技能里另一条带条件钩子"
+        "（`TURN_END` 的结算）**是**自校持有者的（`_sizi_active(owner)` + 持有者存活），"
+        "正 / 反两面见 `tests/test_hero_bingshi_shi.py` 的 "
+        "`test_sizi_draws_two_at_every_turn_end_including_own` / "
+        "`test_sizi_suspension_pauses_the_effect`；机械探针在这里给不出『正面对照』"
+        "（同一局里只有一个座位的武将牌带这条技能，把持有者换成座位 2 时那份窗口不存在）"
     ),
     "hero.jie_ganning.fenwei": (
         "M6 票 07：触发条件关于**这张牌**（锦囊 ∧ ≥2 个目标），不关于持有者——"
@@ -3686,6 +3765,8 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.panjun.guanwei",
         # bingshi-jie 票 01：势赵云【摧锋】的 `PLAY_ON_PLAY` 计数钩子（全场打出【杀】）。
         "hero.shi_zhaoyun.cuifeng",
+        # bingshi-shi-zhonghui 票 09：势钟会【肆恣】的 `USE_ON_USE` 计数钩子（全场**使用**【杀】）。
+        "hero.shi_zhonghui.sizi",
         # zhujun 票 01：拒降 / 厚俸的条件都关于**别人**（脱离濒死的那个 / 开始出牌阶段的那
         # 个），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
         # yijiang-2013-manchong-caochong 票 02：曹冲【仁心】同理（挨打的是别人）。
@@ -4366,6 +4447,16 @@ SKILL_SHAPE: dict[str, str] = {
     # 【仁心】= `DAMAGE_TAKE` 钩子 + 一步装备牌流水线 ⇒「触发技能」。
     "hero.caochong.chengxiang": "零步技能",
     "hero.caochong.renxin": "触发技能",
+    # bingshi-shi-zhonghui 票 12：兵势篇-势包·势钟会四条（09/10/11 的定义，启用后进表）。
+    # 【肆恣】= A 族蓄力技 + **零步**流水线（问 X / 付点数 / 落窗口全住 effect，另带三条帧外
+    # 钩子与卡牌级加伤）⇒ 与【霆威】【独进】同格「零步技能」；【挟志】= 锁定技 + 三条强制
+    # 体力变化钩子 + `COUNT_LIMIT` 修饰器（无流水线）⇒「锁定技」；【迂难】= `AWAKENING` 类型
+    # （濒死进入的觉醒段 + 本轮死亡位两条簿记钩子）⇒「觉醒技」；【克昌】= 主公技 / 锁定技
+    # （1 级距离豁免修饰器 + 2 级不可响应强制段，无流水线）⇒「锁定技」。
+    "hero.shi_zhonghui.sizi": "零步技能",
+    "hero.shi_zhonghui.xiezhi": "锁定技",
+    "hero.shi_zhonghui.yunan": "觉醒技",
+    "hero.shi_zhonghui.kechang": "锁定技",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -4471,7 +4562,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2013-manchong-caochong 票 02：曹冲【称象】（受伤后钩子 + 零步流水线，手写多选面
     # 住 effect）⇒ 62 → 63。
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
-    "零步技能": 68,
+    # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
+    "零步技能": 69,
     "排列技能": 6,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -4526,7 +4618,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 68 → 69。
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半）
     # ⇒ 按机械判据落「转化技」格，**不进**本格（与【武神】同姿态）。
-    "锁定技": 71,
+    # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
+    "锁定技": 73,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     "转化技": 23,
@@ -4537,7 +4630,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # shiji-zhi 票 01：神郭嘉【天翊】（觉醒技 + 零步流水线）⇒ 3 → 4。
     # sp1-sunshangxiang-maliang 票 02：SP孙尚香【返乡】⇒ 4 → 5。
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
-    "觉醒技": 8,
+    # bingshi-shi-zhonghui 票 12：势钟会【迂难】（觉醒技、NEAR_DEATH_ENTER 首个载体）⇒ 8 → 9。
+    "觉醒技": 9,
 }
 """每格的条数（spec §4.4；M6 票 18 后
 17 + 13 + 26 + 3 + 13 + 30 + 13 + 2 + 1 + 5 + 2 = 125）。
@@ -4575,26 +4669,28 @@ SHAPE_COUNTS: dict[str, int] = {
 STEP_LANGUAGE_SHAPES: frozenset[str] = frozenset(
     {"主动技能", "触发技能", "零步技能", "排列技能", "觉醒技"}
 )
-"""在步骤语言内的五个形态（69 条 = 22 + 15 + 27 + 3 + 2）。觉醒技也走 ``SkillFlow``
-（【潜心】零步、【勤学】一步选项），故"内 == 有 ``flow_for``"仍成立。"""
+"""在步骤语言内的五个形态（票 12 后 183 条 = 46 + 53 + 69 + 6 + 9）。觉醒技通常也走
+``SkillFlow``（【潜心】零步、【勤学】一步选项）；首个例外 = 【迂难】（票 11：`NEAR_DEATH_ENTER`
+觉醒段 + 两条簿记钩子，效果即时、全程不问 ⇒ 无流水线），边界判据里显式对齐。"""
 
 IN_STEP_LANGUAGE: frozenset[str] = frozenset(
     skill_id
     for skill_id, shape in SKILL_SHAPE.items()
     if shape in STEP_LANGUAGE_SHAPES
 )
-"""在步骤语言内（68）：**派生**自 :data:`SKILL_SHAPE` 的五个步骤语言形态。
+"""在步骤语言内（票 12 后 183）：**派生**自 :data:`SKILL_SHAPE` 的五个步骤语言形态。
 
 W6-07 / 评审 J7：这里原先手抄了 19 个 id，与 `SKILL_SHAPE` 是同一份事实的两份拷贝——
 形态表一改，第二份名单就悄悄过期。现在它只是那张表的一个投影；真正的判据留在
 :func:`test_the_step_language_boundary_is_exactly_the_flow_backed_skills`（"内 == 有
-`flow_for`"），不是这行的规模。
+`flow_for`"，扣除"觉醒技但无流水线"那一类），不是这行的规模。
 """
 
 OUTSIDE_STEP_LANGUAGE: frozenset[str] = frozenset(SKILL_SHAPE) - IN_STEP_LANGUAGE
-"""不在步骤语言内（67）：多轮 14 + 锁定 31 + 转化 13 + 能力位 3 + 候选生成器 1 + 候选提供者 5。
+"""不在步骤语言内（票 12 后 133）：多轮 27 + 锁定 73 + 转化 23 + 能力位 6 + 候选生成器 1 +
+候选提供者 3。
 
-同样**派生**（:data:`SKILL_SHAPE` 减 :data:`IN_STEP_LANGUAGE`）；66 这个数由
+同样**派生**（:data:`SKILL_SHAPE` 减 :data:`IN_STEP_LANGUAGE`）；133 这个数由
 `SHAPE_COUNTS` 的其余六格加出来，测试里另有一条规模断言。
 """
 
@@ -4757,7 +4853,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】（能力位）⇒ 299 → 300。
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】（锁定技 + 两条 `DEATH_AFTER` 强制钩子 +
     # 三个修饰器，无流水线）⇒ 305 → 306。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 312
+    # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 316
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4942,6 +5039,10 @@ def test_the_range_exempt_point_carries_the_six_no_distance_consumers() -> None:
 
     界武圣② / 武神② 不在票面的六条名单里，但它们是同一个缺陷类（旧落点
     ``TARGET_POOL`` 并集）⇒ 票面第 3 条"``TARGET_POOL`` 只留合法性增删"要求一并迁移。
+
+    bingshi-shi-zhonghui 票 11 追加势钟会【克昌】1 级（**群势力角色**使用【杀】无距离
+    限制，读 ``ctx.subject``）：它是"无距离限制"的同一形状，故挂本挂点；名单总数 / 测试名
+    里的"六"由票 12 的统一收口改（本票只落消费者本体）。
     """
     assert _modifier_carriers(ModifierPoint.TARGET_RANGE_EXEMPT) == {
         "hero.taishici.tianyi",  # 【天义】赢 ⇒ 使用【杀】无距离限制
@@ -4955,6 +5056,9 @@ def test_the_range_exempt_point_carries_the_six_no_distance_consumers() -> None:
         "hero.shi_zhaoyun.wuyi",  # 【武翊】③ X ≥ 3 ⇒ 使用基本牌无距离限制（追加全部存活座位）
         "hero.qunying_luxun.lianying",  # 【连营】① 下一张牌无距离限制（qunying 票 01）
         "hero.caochun.shanjia",  # 【缮甲】"你此阶段使用牌无距离限制"（caochun-jie-wolong 票 01）
+        # bingshi-shi-zhonghui 票 11：势钟会【克昌】1 级——**群势力角色**（含别人）使用
+        # 【杀】无距离限制，读 `ctx.subject` 而不是持有者（Q17A）。
+        "hero.shi_zhonghui.kechang",
     }
 
 
@@ -5040,8 +5144,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】（两档预发动流水线）⇒ 内 174 → 175；
     # 【激将】（钩子 + 手写段机、无流水线）⇒ 外 129 → 130。
     # 票 03：【章武】（锁定技 + 两条强制钩子 + 三个修饰器、无流水线）⇒ 外 130 → 131。
-    assert len(inside) == 181
-    assert len(outside) == 131
+    # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（零步）/【迂难】（觉醒）在步骤语言内 ⇒ 内 +2；
+    # 【挟志】/【克昌】（锁定技、无流水线）在步骤语言外 ⇒ 外 +2。
+    assert len(inside) == 183
+    assert len(outside) == 133
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉
@@ -5063,9 +5169,27 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     conversions = {
         skill_id for skill_id in CATALOG if CATALOG[skill_id].virtual_type_ids
     }
-    assert flow_backed - locked - providers - conversions == inside
+    # bingshi-shi-zhonghui 票 11 / 12：【迂难】是首个**纯钩子**觉醒技（`NEAR_DEATH_ENTER`
+    # 的觉醒段 + 两条簿记钩子，效果即时写势力 / 授予，全程不问 ⇒ 没有 `SkillFlow`）。
+    # 形态表按**类型**把它列进「觉醒技」格（`_shape_members("觉醒技") == awakening` 仍成立），
+    # 而步骤语言是**执行路径**：没有流水线就不在步骤语言内。故这条边界显式按"觉醒技但
+    # 无流水线"对齐；`inside` / `outside` 的字面量仍是**形态投影**（`pool_census` 按同一
+    # 口径重算），免得把两张人签表改成 flow 派生。
+    hook_only_awakenings = {
+        skill_id
+        for skill_id in CATALOG
+        if CATALOG[skill_id].skill_type is SkillType.AWAKENING
+        and flow_for(skill_id) is None
+    }
     assert (
-        {skill_id for skill_id in CATALOG if flow_for(skill_id) is None}
+        flow_backed - locked - providers - conversions
+        == inside - hook_only_awakenings
+    )
+    assert (
+        (
+            {skill_id for skill_id in CATALOG if flow_for(skill_id) is None}
+            - hook_only_awakenings
+        )
         | (flow_backed & (locked | providers | conversions))
     ) == outside
     assert ZERO_STEP_SKILL_IDS and set(ZERO_STEP_SKILL_IDS) <= inside

@@ -1479,7 +1479,20 @@ class Player(BaseModel):
     只抹临时那一格）。读取方是 :func:`sgs.effects.hand_limit` 的加式段（两格相加后再夹
     下限 0）⇒ 「临时 + 永久」在同一个查询里合成一个值，弃牌阶段与网页的「手牌：张数 / 上限」
     都自动吃它。**不发 delta / 不进视图**：与 ``hand_limit_bonus`` 同姿态（回放按同一条
-    技能动作重建）。今天**零载体**——本票只落词条与座位组件，等首个载体。
+    技能动作重建）。首个载体 = 势钟会【挟志】（bingshi-shi-zhonghui 票 10）。
+    """
+    xiezhi_slash_bonus: int = 0
+    """**永久的**「使用【杀】的次数 +N」（势钟会【挟志】；bingshi-shi-zhonghui 票 10 / Q10A）。
+
+    写入点 = 挟志的三条体力变化钩子：每次**总量溢出**（``当前蓄力点 + X > 上限``）各 +1。
+    **永久**：不进 :meth:`Engine._clear_turn_effects`，``Engine.lose_skill`` / ``revoke_skill``
+    也**不**清它（与 :attr:`permanent_hand_limit_bonus` 同姿态——牌面写"永久"）。
+
+    **效果随技能**：读取方是挟志自己的 ``ModifierPoint.COUNT_LIMIT`` 修饰器
+    （:func:`sgs.skills.hero_bingshi_shi._xiezhi_count_limit`）⇒ 失去 / 失效挟志时字段还在、
+    加成不再生效。**不发 delta / 不进 ``PlayerView`` / ``PlayerPublic``**：与
+    ``permanent_hand_limit_bonus`` 同姿态（回放按同一条技能动作重建）；缺省 0 ⇒ 既有对局与
+    47 条金录像逐字节不变。
     """
     attack_range_bonus: int = 0
     """**永久的**攻击范围加式增量（票 03；【扬师】「你的攻击范围+1」是首个载体）。

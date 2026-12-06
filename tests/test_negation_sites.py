@@ -296,7 +296,7 @@ def audit(hits: Counter[Site], sites: dict[Site, Rule]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# 登记表（当前全树 16 处 / 14 组；jie-feng-batch 票 01 之后的真实状态）
+# 登记表（当前全树 28 处 / 26 组；jie-feng-batch 票 01 之后逐票刷新，bingshi-shi-zhonghui 票 12）
 # ---------------------------------------------------------------------------
 
 SITES: dict[Site, Rule] = {
@@ -516,6 +516,17 @@ SITES: dict[Site, Rule] = {
         "SP庞统 / 刘琦【问计】：本回合使用与此牌牌名相同的牌不能被其他角色响应"
         "（全场档；sp5-pangtong-liuqi 票 02；窗口覆盖口径 = 账本 L936）",
     ),
+    (
+        "src/sgs/skills/hero_bingshi_shi.py",
+        "_kechang_unresponsive",
+        UNRESPONSIVE_TOKEN,
+        "add_tag(frame, Tag.UNRESPONSIVE)",
+    ): Rule(
+        "response-window-not-produced",
+        1,
+        "势钟会【克昌】2 级：自己使用的【杀】不可被响应（全场档、不传 target；"
+        "bingshi-shi-zhonghui 票 12，样板 = 界黄盖【诈降】）",
+    ),
     # ---- 机制读取方（不是新站点：引擎按层消费符号的那几处）----
     (
         "src/sgs/effects/actions.py",
@@ -570,7 +581,7 @@ SITES: dict[Site, Rule] = {
         "【青釭剑】无视防具 = 让对方的『无效』不生效（否定之否定），不是四层里的否定站点",
     ),
 }
-"""当前全树的否定站点登记（16 处出现 / 14 组）。"""
+"""当前全树的否定站点登记（28 处出现 / 26 组）。"""
 
 
 # ---------------------------------------------------------------------------

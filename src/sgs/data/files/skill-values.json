@@ -845,6 +845,22 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.shi_zhonghui.kechang": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shi_zhonghui.sizi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shi_zhonghui.xiezhi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shi_zhonghui.yunan": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.simayi.fankui": {
       "enabled": true,
       "rarity": "common"
