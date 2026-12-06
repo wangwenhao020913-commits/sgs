@@ -39,6 +39,7 @@ from sgs.state import (
     Query,
     SkillGainDelta,
     SkillLoseDelta,
+    SkillLevelChangeDelta,
     SkillSuppressDelta,
     TagAddDelta,
     TagRemoveDelta,
@@ -75,6 +76,7 @@ __all__ = [
     "QueryRecord",
     "SkillGainRecord",
     "SkillLoseRecord",
+    "SkillLevelChangeRecord",
     "SkillSuppressRecord",
     "TagAddRecord",
     "TagRemoveRecord",
@@ -234,6 +236,19 @@ class SkillLoseRecord(SkillLoseDelta):
     depth: int
 
 
+class SkillLevelChangeRecord(SkillLevelChangeDelta):
+    """一次**技能等级变化**（bingshi-shi-zhonghui 票 05）：升级 / 降级到某一级。
+
+    ``before`` / ``after`` 是绝对值，记录流按 delta 序列即可重建
+    ``Player.skill_levels``；只有真的升降时才落这一条（默认 1/1 的技能一条都没有）。
+    """
+
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
 class SkillSuppressRecord(SkillSuppressDelta):
     """一次**技能失效 / 恢复**（M6 票 04）：座位级记录被加上或撤掉。"""
 
@@ -339,6 +354,7 @@ DeltaRecord = Annotated[
     | IdentityRevealRecord
     | SkillGainRecord
     | SkillLoseRecord
+    | SkillLevelChangeRecord
     | SkillSuppressRecord
     | TagAddRecord
     | TagRemoveRecord
@@ -482,6 +498,8 @@ def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRec
         return SkillGainRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, SkillLoseDelta):
         return SkillLoseRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
+    if isinstance(delta, SkillLevelChangeDelta):
+        return SkillLevelChangeRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, SkillSuppressDelta):
         return SkillSuppressRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, TagAddDelta):

@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from enum import Enum
 from types import MappingProxyType
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
     "CARD_TAG_TYPES",
@@ -258,6 +258,17 @@ class HeroSkill(_FrozenModel):
     """
 
     granted_by: str | None = None
+    level_min: int = Field(default=1, ge=0)
+    """这条技能**最低等级**的数据侧声明（bingshi-shi-zhonghui 票 05；缺省 1）。
+
+    与 :attr:`charge` 同姿态：数据侧声明、加载期与 ``skills.CATALOG`` 里那份定义的
+    ``SkillDef.level_min`` 交叉核对（两半必同时成立且逐值相同，不一致即 fail-closed；
+    **只对启用的武将强制**——未启用的技能还没实现也不该拦住整张表）。结构判据
+    ``0 <= level_min <= level_max`` 对**所有**武将都查（含 disabled，不静默错）。
+    """
+
+    level_max: int = Field(default=1, ge=0)
+    """这条技能**最高等级**的数据侧声明（缺省 1 = 不可升级）；语义见 :attr:`level_min`。"""
     charge: ChargeDecl | None = None
     """**蓄力技**的 X/Y 声明（zhugejin-sp-mou 票 00；``None`` = 不是蓄力技）。
 
@@ -272,6 +283,21 @@ class HeroSkill(_FrozenModel):
     （代码上的 ``SkillDef.places_on_hero_card`` 是另一半）。三项缺一项是**结构错误**；
     代码与数据不一致是**语义错误**——登记表检查因此不空转。
     """
+
+    @model_validator(mode="after")
+    def _check_level_range(self) -> "HeroSkill":
+        """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。
+
+        与 :func:`~sgs.data.loader.validate_heroes` 的"数据 ↔ 代码对账"分工不同：这里只判
+        **本条数据自己**的区间（对全部武将、含 disabled——不静默错），对账那条只对启用武将
+        强制（未启用武将的技能可能还没实现，不能让两边值不一致拦住整张表）。
+        """
+        if self.level_max < self.level_min:
+            raise ValueError(
+                f"技能的等级区间非法：level_max={self.level_max} < "
+                f"level_min={self.level_min}（skills[*].level_min/max）"
+            )
+        return self
 
 
 class Hero(_FrozenModel):

@@ -203,6 +203,7 @@ from sgs.state import (
     SkillActivationContext,
     SkillActivationQuery,
     SkillGainDelta,
+    SkillLevelChangeDelta,
     SkillLoseDelta,
     SkillSuppressDelta,
     SkillSuppression,
@@ -254,6 +255,7 @@ from .rng import (
 from .steps import (
     CHAIN_TRIGGER_KEY,
     JUDGE_TERMINATED,
+    MAXLIFE_DECREASE,
     MAXLIFE_INCREASE,
     RANK_COMPARE_BOOST,
     build_steps,
@@ -6001,49 +6003,53 @@ class Engine:
         player.charge_cap_halvings = int(player.charge_cap_halvings) + 1
         return self._trim_charge_pool(frame, seat)
 
-    def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> HpMaxChangeDelta:
-        """**减体力上限**（M6 票 06 的唯一写入口；觉醒技"减 1 点体力上限"）。
+    def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> Control:
+        """**减体力上限**（唯一入口；bingshi-shi-zhonghui 票 06 起是**压帧**入口）。
+
+        推一个 ``FrameKind.MAXLIFE`` **事件帧**（帧私有 ``direction = MAXLIFE_DECREASE``、
+        ``amount``、``before_hp`` / ``before_max`` 快照、``source`` = 调用帧的来源），
+        三步见 :data:`~sgs.engine.steps.MAXLIFE_STEPS`：① 派发
+        ``MAXLIFE_DECREASE_BEFORE`` → ② 落上限 + ``hp_max_change`` + 夹体力 / 0 档直接死亡
+        → ③ 派发 ``MAXLIFE_DECREASE_AFTER``（**在 DEATH 帧之前**）。
 
         规则（§四 4.15「体力上限变化」）：
         - 减上限**不会**自动回血（体力值不因上限变小而上升）；
-        - 若减上限前体力值**等于**上限，则减上限的同时**须把体力值调整至**新上限
-          （`L436–437`）。因此"满体力觉醒"会同时落两条 delta：``hp_max_change`` 与
-          ``hp_change``，而"已受伤觉醒"只有前一条；
-        - **上限减为 0**（`L431–433`）：其体力值**调整为 0**（不看减之前是否满），**不进入
-          濒死**、不能进行濒死结算，而是**直接死亡**。0 档因此落 ``hp_max_change`` +
-          ``hp_change`` 两条 delta，再压一个 ``DEATH`` 帧（走 :meth:`pass_away`：无伤害来源、
-          无 killer、无死亡奖惩，与【武魂】②的"技能直接致死"同一入口）。
+        - 体力**始终不得超过体力上限**：减上限后若体力高于新上限，同步下调到新上限
+          （规则 L436–437 只写了"减上限前满体力"那一档；用户 2026-11-14 裁定任何情况都夹）；
+        - **上限减为 0**（L431–433）：体力值**调整为 0**（不看减之前是否满），**不进入濒死**、
+          不能进行濒死结算，而是**直接死亡**（走 :meth:`pass_away`：无伤害来源、无 killer、
+          无死亡奖惩）。**不兜底**（用户 2026-11-07）：兜底只允许来自牌面**明写的前置条件**。
 
-        **不兜底**（用户 2026-11-07 裁定）：上限已经是 1 时照减到 0、照死；兜底只允许来自
-        牌面**明写的前置条件**（例：神孙策【英霸】"体力值上限**大于 1** 的角色减少 1 点
-        体力上限"），引擎侧不替任何效果"避免"0 档。**调用方要在减死之后收尾**：角色此时已
-        ``alive = False``、``DEATH`` 帧已压栈，常规做法是 ``return "stay"`` 让死亡帧先跑、
-        重入时再跳过残余段（见【魄袭】0 档与【勤学】的提交点）。
+        **返回值 = ``Control``，不再是 delta**：压了帧 ⇒ ``"stay"``（调用方必须让出，
+        帧跑完后再重入剩余段）；目标已阵亡 ⇒ ``None``（不压帧、零变化）。delta 由帧的
+        ``maxlife_apply`` 发，``hp_max_change`` 的 ``frame_id`` 因此指向 ``MAXLIFE`` 帧
+        （既有减上限技能的记录坐标变化 = E1）。
 
-        返回值 = 这条 ``hp_max_change`` 事件；``frame`` 是承载帧（技能帧），记录坐标与
-        同帧的 ``skill_gain`` 一致。
+        **调用点的两条纪律**（`CODING_STANDARDS.md` §3 / §3.1）：帧私有游标必须**先落**，
+        再调本方法；返回 ``"stay"`` 就 ``return "stay"``——否则续跑会重复减上限。
+        ``MAXLIFE_HP_LOSS_KEY``（实际掉了几点）由帧写在**子帧**上，调用方读不到，
+        要读它的钩子挂 ``MAXLIFE_DECREASE_AFTER``。
         """
+        if amount < 1:
+            raise ValueError(f"减体力上限的幅度必须是正整数，收到 {amount!r}")
         player = self.state.player(seat)
-        before_max = player.hp_max
-        before_hp = player.hp
-        after_max = max(0, before_max - amount)
-        player.hp_max = after_max
-        delta = HpMaxChangeDelta(
-            seat=seat, before=before_max, after=after_max, amount=amount
+        if not player.alive:
+            # 已阵亡者不写上限（授予口，dead-actor-in-flight 票 01）：不压帧、零变化。
+            return None
+        self.push_frame(
+            FrameKind.MAXLIFE,
+            {
+                "target": seat,
+                "targets": (seat,),
+                "direction": MAXLIFE_DECREASE,
+                "amount": int(amount),
+                "before_hp": int(player.hp),
+                "before_max": int(player.hp_max),
+                "source": frame.data.get("source"),
+            },
+            timing=Timing.MAXLIFE_DECREASE_BEFORE,
         )
-        self.emit_delta(delta, frame_id=frame.frame_id, depth=self.stack.depth)
-        if after_max == 0:
-            # 规则 L431–433：上限减为 0 ⇒ 体力值调整为 0（不看减之前是否满）⇒ 直接死亡。
-            self.apply_hp_change(frame, seat, 0)
-            self.pass_away(frame, seat)
-            return delta
-        if before_hp > after_max:
-            # 体力**始终不得超过体力上限**：减上限后若体力高于新上限，同步下调到新上限
-            # （**不回血**，只下调）。规则 L436–437 只写了"减上限前满体力"的那一档，
-            # 用户 2026-11-14 实机裁定按"任何情况都夹住"（神郭嘉【辉逝】3/4 一次 -2
-            # ⇒ 期望 2/2；【慧识】的 -1 同理）。
-            self.apply_hp_change(frame, seat, after_max)
-        return delta
+        return "stay"
 
     def apply_hp_max_change(
         self, frame: Frame, seat: int, value: int
@@ -6051,15 +6057,16 @@ class Engine:
         """把座位 ``seat`` 的**体力上限**写成 ``value`` 并落一条 ``hp_max_change``（票 04）。
 
         这是 ``FrameKind.MAXLIFE`` 帧的**唯一写入口**（步骤函数经它写，见
-        :func:`~sgs.engine.steps.maxlife_apply`）。与 :meth:`apply_hp_change` 同姿态：
-        目标值由调用帧算好（加 / 减在步骤里按 ``direction`` 算），本方法只负责写与记录。
+        :func:`~sgs.engine.steps.maxlife_apply` / :func:`~sgs.engine.steps._apply_hp_max_decrease`）。
+        与 :meth:`apply_hp_change` 同姿态：目标值由调用帧算好（加 / 减在步骤里按
+        ``direction`` 算），本方法只负责写与记录。
 
-        ``amount`` = **幅度**（恒正），方向由 ``before`` / ``after`` 读出——与
-        :meth:`reduce_hp_max` 的 ``HpMaxChangeDelta`` 语义一致，故那个入口一字不改。
+        ``amount`` = **幅度**（恒正），方向由 ``before`` / ``after`` 读出。
 
-        **不动体力**：加 / 减上限本身都不回血；减上限后体力若高于新上限，由调用方
-        （:meth:`reduce_hp_max`）另发一条 ``hp_change`` 夹到新上限（用户 2026-11-14 裁定：
-        任何情况都夹，不再限于"减上限前满体力"那一档；规则 §4.15 只写了后者）。
+        **不动体力**：加 / 减上限本身都不回血；减上限后体力若高于新上限，由减侧的内部
+        步骤（``steps._apply_hp_max_decrease``）另发一条 ``hp_change`` 夹到新上限
+        （用户 2026-11-14 裁定：任何情况都夹，不再限于"减上限前满体力"那一档；
+        规则 §4.15 只写了后者）。
 
         **已阵亡者不写上限**（授予口，dead-actor-in-flight 票 01）：返回 ``None``、
         不发 delta。``steps.maxlife_apply`` 不看返回值（写完即可），故零副作用。
@@ -6082,7 +6089,8 @@ class Engine:
         三步见 :data:`~sgs.engine.steps.MAXLIFE_STEPS`：① 派发
         ``MAXLIFE_INCREASE_BEFORE`` → ② 落上限 + ``hp_max_change`` → ③ 派发
         ``MAXLIFE_INCREASE_AFTER``。方向由**入口**（本方法）决定，幅度只能是正整数——
-        别用负值绕进减侧（：meth:`reduce_hp_max` 钉的是"减"，今天不迁进本帧）。
+        别用负值绕进减侧（减侧入口是 :meth:`reduce_hp_max`，它也压同一张帧，但返回
+        ``Control`` 而不是帧）。
 
         **不同步体力**（只有减侧会在体力高于新上限时夹到新上限）："增加上限并回复一点体力"
         的回复是技能的第二段，走既有回复原语（``RECOVER`` 帧），本方法不替调用方回血。
@@ -7027,6 +7035,140 @@ class Engine:
             return False
         return satisfy_awakening_condition(self.state, seat, skill_id)
 
+    # -- 技能等级（bingshi-shi-zhonghui 票 05；用户 2026-12-06 Q15 = B）-------------
+
+    def skill_level(self, seat: int, skill_id: str) -> int:
+        """``seat`` 的 ``skill_id`` 这条技能**当前是几级**（FrameHost 转发；缺键 = 1）。
+
+        技能回调只认 ``host.skill_level(seat, skill_id)`` 这个读口（与
+        :meth:`gain_charge` / :meth:`grant_skill` 同一条纪律）：实现转给
+        :func:`sgs.skills.skill_level`，不在引擎里另算一份。
+        """
+        from sgs.skills import skill_level as _skill_level
+
+        return _skill_level(self.state, seat, skill_id)
+
+    def upgrade_skill(
+        self,
+        seat: int | Frame | None,
+        skill_id: str | int,
+        amount: int | str = 1,
+        frame: Frame | int | None = None,
+    ) -> bool:
+        """把 ``seat`` 的 ``skill_id`` 升 ``amount`` 级（票 05 的唯一升级写入口）。
+
+        **两种调用形态**（票面 §3.2 同时给了两个签名，而技能回调拿到的 ``host`` 就是引擎
+        本身，故两种都由本方法收——区分靠第二个位置参数的类型，技能 id 恒为 ``str``）：
+
+        - 外部 / 测试 / 投影：``upgrade_skill(seat, skill_id, amount=1, *, frame=...)``；
+        - 技能回调 / FrameHost（票 11 的 ``host.upgrade_skill(frame, owner, KECHANG, 1)``）：
+          ``upgrade_skill(frame, seat, skill_id, amount=1)``。
+
+        前提（任一不成立 ⇒ ``False``、零变化、不发 delta）：
+        目标座位在 ``resolve_instances(include_suppressed=True)`` 里有这条实例（**失效 ≠
+        失去**，失效可升；失去不可）；该定义 ``level_max > level_min``（否则不可升降）。
+        夹取 = ``clamp(当前 ± amount, level_min, level_max)``；``新的 == 当前`` ⇒ ``False``。
+        成功 ⇒ 写 :attr:`~sgs.state.Player.skill_levels` + 发公开的
+        :class:`~sgs.state.SkillLevelChangeDelta`。``amount <= 0`` ⇒ ``ValueError``。
+        """
+        if not isinstance(amount, (int, str)):
+            raise TypeError("upgrade_skill 的 amount 必须是正整数")
+        target_seat, target_skill, shift, call_frame = self._level_call_args(
+            seat, skill_id, amount, frame, method="upgrade_skill"
+        )
+        if shift <= 0:
+            raise ValueError(f"upgrade_skill 的 amount 必须是正整数（实得 {shift!r}）")
+        return self._shift_skill_level(
+            target_seat, target_skill, +shift, frame=call_frame
+        )
+
+    def downgrade_skill(
+        self,
+        seat: int | Frame | None,
+        skill_id: str | int,
+        amount: int | str = 1,
+        frame: Frame | int | None = None,
+    ) -> bool:
+        """把 ``seat`` 的 ``skill_id`` 降 ``amount`` 级（票 05 的唯一降级写入口）。
+
+        与 :meth:`upgrade_skill` 完全对称：同一道 clamp（``level_min`` 那端），同两种调用
+        形态，同一返回值语义。``level_min=1`` 的正常技能因此**降不到 0**；
+        ``level_min=0`` 的技能可以降到 0（票面 §6 的判据）。
+        """
+        if not isinstance(amount, (int, str)):
+            raise TypeError("downgrade_skill 的 amount 必须是正整数")
+        target_seat, target_skill, shift, call_frame = self._level_call_args(
+            seat, skill_id, amount, frame, method="downgrade_skill"
+        )
+        if shift <= 0:
+            raise ValueError(f"downgrade_skill 的 amount 必须是正整数（实得 {shift!r}）")
+        return self._shift_skill_level(
+            target_seat, target_skill, -shift, frame=call_frame
+        )
+
+    def _level_call_args(
+        self,
+        first: int | Frame | None,
+        second: str | int,
+        third: int | str,
+        fourth: Frame | int | None,
+        *,
+        method: str,
+    ) -> tuple[int, str, int, Frame | None]:
+        """把 :meth:`upgrade_skill` / :meth:`downgrade_skill` 的**两种调用形态**归一化。
+
+        frame-first 的第二个位置参数是**座位号**（``int``），seat-first 的是**技能 id**
+        （``str``）——这就是唯一的判别式，故不存在"哪个参数算 frame"的猜测：
+        ``(frame, seat, skill_id[, amount])`` ⇒ ``(seat, skill_id, amount, frame)``；
+        ``(seat, skill_id[, amount])`` ⇒ ``frame`` 由第 4 个位置参数 / 关键字给出。
+        """
+        if isinstance(second, int):
+            if not isinstance(third, str):
+                raise TypeError(f"{method}: frame-first 形态的第三个参数必须是技能 id")
+            call_frame = first if isinstance(first, Frame) else None
+            return second, third, fourth if isinstance(fourth, int) else 1, call_frame
+        if not isinstance(first, int):
+            raise TypeError(f"{method}: 第一个参数必须是有该技能的座位号或承载帧")
+        if not isinstance(second, str):
+            raise TypeError(f"{method}: 技能 id 必须是全限定字符串")
+        if not isinstance(third, int):
+            raise TypeError(f"{method}: amount 必须是正整数")
+        if fourth is not None and not isinstance(fourth, Frame):
+            raise TypeError(f"{method}: frame 必须是 Frame 或 None")
+        return first, second, third, fourth
+
+    def _shift_skill_level(
+        self, seat: int, skill_id: str, delta: int, *, frame: Frame | None
+    ) -> bool:
+        """``upgrade_skill`` / ``downgrade_skill`` 共用的**同一道 clamp 与同一个写入面**。
+
+        判据次序（票 05 §3.2）：目标座位有存活实例（含失效）→ 定义可升降（``level_max >
+        level_min``）→ ``clamp`` 后在边界上零变化。**只有真的变化**才写状态、发 delta、
+        返回 ``True``；其余一律 ``False`` 且状态一个字节都不动。
+        """
+        for instance in resolve_instances(self.state, include_suppressed=True):
+            if instance.owner != seat or instance.skill_id != skill_id:
+                continue
+            definition = instance.definition
+            low, high = int(definition.level_min), int(definition.level_max)
+            if high <= low:
+                return False
+            player = self.state.player(seat)
+            before = int(player.skill_levels.get(skill_id, 1))
+            after = max(low, min(before + int(delta), high))
+            if after == before:
+                return False
+            player.skill_levels[skill_id] = after
+            self.emit_delta(
+                SkillLevelChangeDelta(
+                    seat=seat, skill_id=skill_id, before=before, after=after
+                ),
+                frame_id=(frame.frame_id if frame is not None else 0),
+                depth=self.stack.depth,
+            )
+            return True
+        return False
+
     def grant_skill(self, seat: int, skill_id: str, *, frame: Frame | None = None) -> bool:
         """写一个座位的**获得**技能记录并落一条 ``skill_gain``（M6 票 04 的唯一写入口）。
 
@@ -7156,12 +7298,15 @@ class Engine:
     def _skill_gone(self, seat: int, skill_id: str, frame: Frame | None) -> None:
         """**"这条技能不再存在"的标准后果链**（票 01 抽出来的共用段）。
 
-        四步固定次序：清 per-instance 状态（``prune_skill_state``）→ 清随来源消失的牌标签
-        （``_prune_card_tags``）→ 移除它产生的标记 → 把它放在自己武将牌上的牌置入弃牌堆。
-        永久失去（:meth:`lose_skill`）走这里；shan-baozuoci 票 02 的**可逆**失去（左慈换
-        化身）也走同一条链，故以后要给"技能消失"加特例，只改这里一处。
+        五步固定次序：清 per-instance 状态（``prune_skill_state``）→ 弹掉它的**技能等级**
+        （bingshi-shi-zhonghui 票 05：等级是技能的状态，失去即清；失效**不**清，失效 ≠
+        失去）→ 清随来源消失的牌标签（``_prune_card_tags``）→ 移除它产生的标记 → 把它放在
+        自己武将牌上的牌置入弃牌堆。永久失去（:meth:`lose_skill`）走这里；shan-baozuoci
+        票 02 的**可逆**失去（左慈换化身）也走同一条链，故以后要给"技能消失"加特例，只改
+        这里一处。
         """
         prune_skill_state(self.state)
+        self.state.player(seat).skill_levels.pop(skill_id, None)
         # 牌标签的第四项声明（M6 票 09）：来源实例真的消失 ⇒ 随来源消失的标签一并清掉。
         self._prune_card_tags()
         self._drop_markers_of_lost_skill(frame, seat, skill_id)

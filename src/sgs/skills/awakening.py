@@ -106,8 +106,11 @@ _AWAKENING_COMMITTED = "awakening_committed"
 记在这里，:func:`_qianxue_condition` / :func:`_qinxue_condition` 见到它就直接放行
 （"在飞帧继续"的局部落点，见 spec D10）。帧私有数据不进记录流。"""
 
-_QIANXUE_DONE = "qianxue_done"
-"""帧私有：本次觉醒的两步（上限 / 授予）已经走过（重入不重复）。"""
+_QIANXUE_REDUCED = "qianxue_reduced"
+"""帧私有：【潜心】的"减 1 点体力上限"已经压过帧（重入不重复减）。"""
+
+_QIANXUE_GRANTED = "qianxue_granted"
+"""帧私有：☆【荐言】已经授予（上限帧出栈后的续跑不再授予）。"""
 
 _QINXUE_HP_MAX_DONE = "qinxue_hp_max_done"
 """帧私有：【勤学】的"减 1 点体力上限"已经做过（重入不重复）。"""
@@ -130,6 +133,9 @@ def _awakening_verdict(host: Any, frame: Any, skill_id: str) -> bool | None:
     - **时机**：帧事件的来源座位是不是**持有者本人**。阶段体帧的 ``source`` 是当前回合角色
       ⇒ "自己的准备 / 结束阶段"；伤害帧的 ``source`` 是**伤害来源** ⇒ "自己造成伤害后"。
       时机不符一律 ``False``：辉逝置过位也一样（它满足的是**条件**，不是时机）；
+      ``source`` 缺省时回退读 ``damage_source``——濒死帧没有 ``source`` 键，只有这次伤害的
+      来源座位（bingshi-shi-zhonghui 票 07；Q12B 只认伤害 = 失去体力 / 上限减少的
+      ``damage_source`` 是 ``None``，回退自然判假）；
     - **觉醒条件**：在飞（:data:`_AWAKENING_COMMITTED`，effect 已提交、重入不再按新状态
       重算）或已被"视为满足"（:func:`~sgs.skills.catalog.awakening_condition_satisfied`，
       辉逝置位）⇒ **``True``**；否则 **``None``**，由调用方按状态现算。
@@ -140,7 +146,12 @@ def _awakening_verdict(host: Any, frame: Any, skill_id: str) -> bool | None:
     触发——用户 2026-11-14 报障）。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
-    if owner is None or frame.data.get("source") != owner:
+    source = frame.data.get("source")
+    if source is None:
+        # 濒死帧的时机来源（bingshi-shi-zhonghui 票 07）：NEAR_DEATH 帧没有 ``source``，
+        # 只有 ``damage_source``。既有觉醒时机的帧都带 ``source``，回退不生效 ⇒ 语义不变。
+        source = frame.data.get("damage_source")
+    if owner is None or source != owner:
         return False
     if frame.data.get(_AWAKENING_COMMITTED) == owner:
         return True  # 在飞：effect 已经提交，重入不再重算觉醒条件
@@ -184,19 +195,22 @@ def _qianxue_condition(host: Any, frame: Any) -> bool:
 def _qianxue_effect(host: Any, frame: Any, answers: Any) -> Any:
     """提交点：上限 -1 → 获得 ☆【荐言】（"然后"的次序；两件事都只做一次）。
 
-    **减死即收尾**（票 04）：上限照减（不兜底）；若减到 0 ⇒ 角色直接死亡、``DEATH`` 帧已
-    压栈 ⇒ 本段 ``return "stay"`` 让死亡帧先跑，重入时 ``_QIANXUE_DONE`` 已落 ⇒ 不再授予。
-    （【潜心】的条件是 ``hp < hp_max``，故上限 1 时触发不了；这道守卫是给票 04 之后的口径
-    兜底，不是"上限大于 1 才减"那种兜底。）
+    **减上限已迁进 ``MAXLIFE`` 帧**（bingshi-shi-zhonghui 票 06）：``reduce_hp_max`` 返回
+    ``"stay"`` ⇒ 本段先落帧私有游标（``_QIANXUE_REDUCED``）再让出；帧出栈后续跑只补授予。
+    **减死即收尾**（票 04）：上限照减（不兜底）；0 档 ⇒ 角色在 MAXLIFE 帧里直接死亡
+    （``DEATH`` 帧已跑完）⇒ 续跑时已阵亡，不再授予。
     """
     del answers
     owner = frame.data["skill_owner"]
     frame.data[_AWAKENING_COMMITTED] = owner
-    if not frame.data.get(_QIANXUE_DONE):
-        host.reduce_hp_max(frame, owner, 1)
-        frame.data[_QIANXUE_DONE] = True
-        if not host.state.player(owner).alive:
+    if not frame.data.get(_QIANXUE_REDUCED):
+        frame.data[_QIANXUE_REDUCED] = True  # 游标先落、再压帧（§3.1）
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
             return "stay"
+    if not host.state.player(owner).alive:
+        return None  # 0 档：减死之后不再授予（规则 4.18）
+    if not frame.data.get(_QIANXUE_GRANTED):
+        frame.data[_QIANXUE_GRANTED] = True
         host.grant_skill(owner, XUSHU_JIANYAN, frame=frame)
     return None
 
@@ -267,16 +281,19 @@ def _qinxue_effect(host: Any, frame: Any, answers: Any) -> Any:
     重入纪律（帧私有键）：上限只减一次；选项答案由 ``ask_option`` 的帧内缓存给出，重入不再
     问；回复帧出栈后跳过选项效果、只补授予；授予只做一次。
 
-    **减死即收尾**（票 04）：上限照减（不兜底）；减到 0 ⇒ 直接死亡、``DEATH`` 帧已压栈 ⇒
-    ``return "stay"``，重入时已阵亡 ⇒ 不再问选项、不再回复、不再授予。
+    **减死即收尾**（票 04）：上限照减（不兜底）；0 档 ⇒ 角色在 MAXLIFE 帧里直接死亡
+    （``DEATH`` 帧已跑完）⇒ 续跑时已阵亡 ⇒ 不再问选项、不再回复、不再授予。
+
+    **减上限已迁进 ``MAXLIFE`` 帧**（bingshi-shi-zhonghui 票 06）：游标
+    ``_QINXUE_HP_MAX_DONE`` 在压帧**之前**落，``reduce_hp_max`` 返回 ``"stay"`` 就原样让出；
+    帧出栈后续跑跳过减上限、接着问选项。
     """
     del answers  # 零步流水线：答案全部来自 effect 里的手写询问
     owner = frame.data["skill_owner"]
     frame.data[_AWAKENING_COMMITTED] = owner
     if not frame.data.get(_QINXUE_HP_MAX_DONE):
-        host.reduce_hp_max(frame, owner, 1)
-        frame.data[_QINXUE_HP_MAX_DONE] = True
-        if not host.state.player(owner).alive:
+        frame.data[_QINXUE_HP_MAX_DONE] = True  # 游标先落、再压帧（§3.1）
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
             return "stay"
     if not host.state.player(owner).alive:
         # 减上限把持有者减死之后的残余段：选项 / 回复 / 授予都不再结算（规则 4.18）。
@@ -367,17 +384,20 @@ def _poshi_effect(host: Any, frame: Any, answers: Any) -> Any:
     """提交点：减上限 → 摸至体力上限 → 失去【决堰】→ 获得 ☆【怀柔】。
 
     行序 = 牌面「你减1点体力上限并将手牌摸至体力上限，然后你失去…并获得…」。
-    "减死即收尾"（票 04）：上限照减（不兜底）；减到 0 ⇒ 角色直接死亡、``DEATH`` 帧已压栈
-    ⇒ ``return "stay"``，重入时已阵亡 ⇒ 其余段不再结算。
+    "减死即收尾"（票 04）：上限照减（不兜底）；0 档 ⇒ 角色在 MAXLIFE 帧里直接死亡
+    （``DEATH`` 帧已跑完）⇒ 续跑时已阵亡 ⇒ 其余段不再结算。
+
+    **减上限已迁进 ``MAXLIFE`` 帧**（bingshi-shi-zhonghui 票 06）：游标
+    ``_POSHI_HP_MAX`` 在压帧**之前**落，``reduce_hp_max`` 返回 ``"stay"`` 就原样让出；
+    续跑跳过减上限，摸至按**减之后**的 ``hp_max`` 现算。
     """
     del answers
     owner = frame.data["skill_owner"]
     frame.data[_AWAKENING_COMMITTED] = owner
     state = host.state
     if not frame.data.get(_POSHI_HP_MAX):
-        frame.data[_POSHI_HP_MAX] = True
-        host.reduce_hp_max(frame, owner, 1)
-        if not state.player(owner).alive:
+        frame.data[_POSHI_HP_MAX] = True  # 游标先落、再压帧（§3.1）
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
             return "stay"
     player = state.player(owner)
     if not player.alive:

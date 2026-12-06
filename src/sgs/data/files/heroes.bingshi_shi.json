@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "pack_id": "bingshi_shi",
+  "heroes": [
+    {
+      "id": "shi_zhonghui",
+      "name": "势钟会",
+      "true_name": "钟会",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "bingshi-shi",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "sizi",
+          "name": "肆恣",
+          "skill_type": "NORMAL",
+          "charge": {
+            "x": 4,
+            "y": 4,
+            "cost": 1
+          }
+        },
+        {
+          "id": "xiezhi",
+          "name": "挟志",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "yunan",
+          "name": "迂难",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "kechang",
+          "name": "克昌",
+          "skill_type": "LORD",
+          "level_min": 1,
+          "level_max": 2
+        }
+      ]
+    }
+  ]
+}

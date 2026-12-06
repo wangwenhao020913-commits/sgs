@@ -2558,7 +2558,9 @@ def test_poxi_zero_cards_at_a_max_hp_of_one_now_kills():
     run_queries(
         engine,
         [player, PassPlayer()],
-        lambda e: not e.state.player(0).alive or len(_moves(e, reason=MoveReason.DISCARD)) == 1,
+        # bingshi-shi-zhonghui 票 06：减上限走 MAXLIFE 帧，弃置那一步之后 delta / DEATH 帧
+        # 还要再走两步 ⇒ 停条件从"弃置了一条"改成"死亡结算收口（两人局 = 终局）"。
+        lambda e: e.finished,
     )
     assert set(cards) <= set(engine.state.discard), "弃置照常发生（在减上限之前）"
     dead = engine.state.player(0)

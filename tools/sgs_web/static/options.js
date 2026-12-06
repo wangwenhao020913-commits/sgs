@@ -690,16 +690,17 @@ function rightActionIndex(pending, kind) {
 
 /** 提示条右端：结束出牌 / 放弃只在**自己的**询问里、且候选真有那一条时出现。
  *
- * 选择型 / 未知区域 / 亮牌弹窗（票 08 / 09 / 11）**没有「放弃」**：引擎给这几步的候选可能
- * 带 `Pass`（流水线语义的"取消这一步"），但界面上弹窗内不可放弃——右端放弃一并藏起，
- * `cancelAction` 也不再读它（见 `pending.js`）。放弃只留在**发动询问**那一步
- * （反馈 / 寒冰剑的"是否发动"、拆 / 顺是普通用牌）。
+ * 弹窗步骤默认**没有「放弃」**（未知区域 / 排列 / 分配…）；例外是候选里真有 `Pass` 的
+ * **选择型**与**亮牌步**（bug-batch-2026q5 票 05 / 风包神吕蒙票 01：技能描述里的「可以」
+ * 必含放弃，见 `modal.js:dialogDisablesPass`）。这条只决定**右端按钮**的显隐：左端
+ * 「取消 / 清空选择」不跟着变成提交（`pending.js:cancelAction` 对弹窗一律返回 null）。
+ * 放弃只留在**候选里真有 Pass** 的那一步（发动询问、可选亮牌 / 选择型、涉猎的提交同义）。
  */
 function renderRightActions(pending, view = state.view) {
   const own = isOwnPending(pending, view);
   const dialogKind = pending ? stepDialogKind(pending) : null;
-  // 弹窗步骤没有「放弃」：判据与 `cancelAction` / `refreshSubmit` 共用一处
-  // （`modal.js:dialogDisablesPass`，评审 Standards：重复谓词）。
+  // 弹窗步骤默认没有「放弃」；例外（候选里真有 Pass 的选择型 / 亮牌步）由同一处判据放行
+  // （`modal.js:dialogDisablesPass`，评审 Standards：重复谓词）。该判据**只**管右端。
   const dialogWithoutPass = dialogDisablesPass(dialogKind, pending);
   const endIndex = own ? rightActionIndex(pending, RIGHT_ACTION_KINDS.endPhase) : -1;
   // 票 01：涉猎的「放弃」不是一条 `Pass` 候选，而是"提交当前选择"的第二个出口（与「提交」

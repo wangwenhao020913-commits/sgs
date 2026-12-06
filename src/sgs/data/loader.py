@@ -159,6 +159,10 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # yijiang-2012-zhonghui 票 02：**界**一将成名-2012 的 OL 表（界钟会）。新包，追加在末位
     # ⇒ 既有包的并集位置不变、固定种子配将结果不动（同前几条先例）。
     "jie_yijiang_2012",
+    # bingshi-shi-zhonghui 票 08：兵势篇-势包的**新包**（势钟会；四条技能的定义住 09/10/11，
+    # 故先 enabled:false，12 才启用）。同样追加在**末位** ⇒ 既有包的并集位置不变、
+    # 固定种子配将结果不动（同 sp1 / bingshi_jie / jie_yijiang_2012 的先例）。
+    "bingshi_shi",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 
@@ -1096,6 +1100,31 @@ def _hero_semantic_errors(file: str, table: HeroTable) -> list[LoadError]:
                             f"cost={skill.charge.cost}"
                         ),
                         rule_id="heroes.charge_mismatch",
+                    )
+                )
+            # bingshi-shi-zhonghui 票 05：技能等级同样是**两半**——数据条目写
+            # ``level_min`` / ``level_max``（缺省 1/1），技能定义写
+            # ``SkillDef.level_min`` / ``level_max``。两半逐值对账，与 ``charge`` 同一姿态；
+            # 缺省值相等 ⇒ 既有数据一个字段都不用改。**只对启用的武将**强制（disabled 的
+            # 武将技能可能还没实现，不能因两半不一致拦住整张表）；区间结构
+            # ``0 <= level_min <= level_max`` 由 ``HeroSkill`` 的模型校验对全部武将查。
+            declared_levels = (skill.level_min, skill.level_max)
+            definition_levels = (definition.level_min, definition.level_max)
+            if declared_levels != definition_levels:
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/skills/{skill_index}/level_min",
+                        expected=(
+                            "与 SkillDef 逐值相同（skills[*].level_min/max）："
+                            f"level_min={definition_levels[0]} / "
+                            f"level_max={definition_levels[1]}"
+                        ),
+                        got=(
+                            f"level_min={declared_levels[0]} / "
+                            f"level_max={declared_levels[1]}"
+                        ),
+                        rule_id="heroes.level_mismatch",
                     )
                 )
 

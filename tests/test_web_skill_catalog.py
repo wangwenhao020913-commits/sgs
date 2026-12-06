@@ -1,15 +1,16 @@
-"""技能目录端点（M7 票 01）：``GET /api/skill-catalog`` 的 255 条与只读保证。
+"""技能目录端点（M7 票 01）：``GET /api/skill-catalog`` 的 282 条与只读保证。
 
 判据全部落在**数据面的真实产出**上（``load_hero_tables`` / ``CATALOG`` / ``npc_skill_ids``），
-不抄一份 251 条名单：
+不抄一份 278 条名单：
 
-- 255 = 251 条**武将牌上已实现**的技能 + 4 条 NPC 技能（载体判据，不是 id 前缀）；
+- 282 = 278 条**武将牌上已实现**的技能 + 4 条 NPC 技能（载体判据，不是 id 前缀）；
   数字随每一票加武将往后长（huangfusong 票 01 的 3 条、zhujun 票 01 的 3 条各进一格；
   神马超 3 条；背水批 4 条——陈武董袭 2 + 谋田豫 2（震袭 / 扬师）。这个文件**不在任何
   门禁票档里**，故它的数字要手工跟——别以它为真源，真源是 `tests/test_hero_catalog.py`
-  的规模；神姜维四条 2026-12-04 起计入，陆抗【谦节】2026-12-05 起计入）；
+  的规模；神姜维四条 2026-12-04 起计入，陆抗【谦节】2026-12-05 起计入；
+  势钟会四条（挟志 / 迂难 / 克昌 / 肆恣）2026-12-07 起计入）；
 - M8 票 13：回包多一栏 ``non_hero_skill_names``（6 条遗物 + 全部副本全局技能的显示名），
-  **这 251 行的形状不变**（遗物 / 全局技能不进武将目录）；
+  **这 278 行的形状不变**（遗物 / 全局技能不进武将目录）；
 - 每条的 ``id`` 在 ``CATALOG`` 里，``name`` / ``owner`` 非空；
 - ``desc`` 逐字等于 :func:`sgs_web.descriptions.display_skill_description`（服务端裁过的那份），
   且不含「本仓」；装备 / 遗物 / 标记 / 牌标签一个都不进；
@@ -45,8 +46,8 @@ def _implemented_hero_skill_ids() -> frozenset[str]:
     """「武将牌上已实现的技能」——测试侧独立从武将表派生（不复用被测模块的私有集合）。
 
     与 ``sgs.data.values`` 的语义门同一条：武将表里出现、且 ``CATALOG`` 里有定义的技能。
-    今天恰好 225 条；若哪天有武将引用未实现的 id，这条派生会跟着变、目录断言因此会红
-    （不是抄一份 225 的固定名单）。
+    今天恰好 278 条；若哪天有武将引用未实现的 id，这条派生会跟着变、目录断言因此会红
+    （不是抄一份 278 的固定名单）。
     """
     found: set[str] = set()
     for table in load_hero_tables():
@@ -71,9 +72,12 @@ def test_the_catalog_is_the_242_implemented_hero_skills_plus_the_npc_skills() ->
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 262 → **264**（目录 266 → **268**）；
     # 票 03：【章武】收编 ⇒ 264 → **265**（目录 268 → **269**）——**本行上一轮漏同步**：
     # 那两条谋技能是 content / engine 档跑的，web 档没跑到（与上面两段同型）。
-    assert len(hero_ids) == 268, f"武将牌上已实现的技能条数不对：{len(hero_ids)}"
+    # bingshi-shi-zhonghui 票 12：势钟会四条（挟志 / 迂难 / 克昌 / 肆恣）⇒ +4；
+    # 本文件记的 268 在 base 上已比真值（274）少 6 条（早期合并从未同步：它不在任何门禁
+    # 票档里，只有全量档才跑到）⇒ 当前真值 **278**（目录 **282**）。closeout 轮一次对齐。
+    assert len(hero_ids) == 278, f"武将牌上已实现的技能条数不对：{len(hero_ids)}"
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 272, f"技能目录条数不对：{len(rows)}"
+    assert len(rows) == 282, f"技能目录条数不对：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -175,7 +179,7 @@ def _get(registry, path: str) -> tuple[int, dict]:
 def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Path) -> None:
     """M8 票 07 的真源 + 票 13 的下发：6 条遗物 + 全部副本全局技能各给**显示名**。
 
-    位置约定：``skills`` 仍是 246 行武将 / NPC 技能（**遗物一条都不进**）；非武将技能的
+    位置约定：``skills`` 仍是 278 行武将 / NPC 技能（**遗物一条都不进**）；非武将技能的
     显示名另放 ``non_hero_skill_names`` 一栏（``{id: 显示名}``），由
     :func:`sgs_web.display.script_skill_names` 拼（遗物短名 = ``descriptions.json`` 的
     ``skill_names`` 段；全局技能名 = 库实体自己的 ``GlobalSkill.name``，**不读价值表**）。
@@ -197,7 +201,9 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
     # zhugejin-sp-mou 票 01：诸葛瑾两条 ⇒ 263 → 265；票 05：缓释 ⇒ 265 → 266；
     # 票 02：谋诸葛瑾三条 ⇒ 266 → 269。
     # mou-gong-zhi-mouliubei 票 01：谋刘备两条 ⇒ 269 → 271；票 03：【章武】⇒ 271 → **272**。
-    assert len(body["skills"]) == 272
+    # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ +4；另 6 条早期合并漏同步（同上一条测试）
+    # ⇒ 当前真值 **282**。
+    assert len(body["skills"]) == 282
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"
@@ -211,7 +217,7 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
             "全局技能名是作者内容（GlobalSkill.name），显示层不另编一份"
         )
     assert not set(names) & {row["id"] for row in body["skills"]}, (
-        "遗物 / 全局技能**不进**武将技能目录（246 行仍是那 246 条）"
+        "遗物 / 全局技能**不进**武将技能目录（278 行仍是那 278 条）"
     )
 
 

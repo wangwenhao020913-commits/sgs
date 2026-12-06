@@ -34,6 +34,7 @@ __all__ = [
     "HeroCardZone",
     "LIFE_DECREASE_DAMAGE_KEY",
     "LIFE_DECREASE_HP_LOSS_KEY",
+    "MAXLIFE_HP_LOSS_KEY",
     "Marker",
     "MoveReason",
     "PUBLIC_SURFACE_RECENT_LIMIT",
@@ -506,6 +507,23 @@ LIFE_DECREASE_HP_LOSS_KEY = "life_decrease_hp_loss"
 
 读它的是张春华移动版【伤逝】（``src/sgs/skills/hero_yijiang_2011.py``）：它按"体力真的降了"
 决定要不要问"是否发动"。
+"""
+
+MAXLIFE_HP_LOSS_KEY = "maxlife_hp_loss"
+"""``FrameKind.MAXLIFE`` 帧（**减侧**）的**体力真的降了几点**（bingshi-shi-zhonghui 票 06）。
+
+由 :func:`~sgs.engine.steps._apply_hp_max_decrease` 在"上限已落、体力已夹"之后写进帧私有
+（``hp_loss = before_hp − after_hp``，读的是**两次实际体力**，不是上限幅度）：
+
+- 减上限但体力在新上限之内 ⇒ ``hp_loss == 0``（键**存在**、值为 0：时机在、delta 可以没有）；
+- 满体力 / 体力高于新上限 ⇒ ``hp_loss == before_hp − after_max``（夹掉的点数）；
+- **上限减为 0（0 档直接死亡）⇒ 不写这个键**——那一档不经过濒死、角色的体力是"置 0"而不是
+  "被夹掉几点"；`MAXLIFE_DECREASE_AFTER` 的读者按"读不到 ⇒ 这次不触发"处理。
+
+帧私有载荷不进记录流，故记录流与 47 条金录像不受它影响。读它的是势钟会【挟志】
+（``src/sgs/skills/hero_bingshi_shi.py``，bingshi-shi-zhonghui 票 10）的
+``MAXLIFE_DECREASE_AFTER`` 钩子；`MAXLIFE_DECREASE_AFTER` 在 DEATH 帧之前派发，
+钩子读它判"实际掉了几点"，0 / 缺键都不触发。
 """
 
 ARMOR_CAP = 5
@@ -1111,6 +1129,23 @@ class Player(BaseModel):
     :meth:`Engine.lose_skill`（断肠 / 义起一类）；**可逆的失去**走
     :meth:`Engine.revoke_skill`，它不碰本表（shan-baozuoci 票 02）。
     """
+    skill_levels: dict[str, int] = Field(default_factory=dict)
+    """**技能等级**：全限定技能 id → 该座位这条技能的当前等级（bingshi-shi-zhonghui 票 05）。
+
+    技能等级是**技能的状态**（用户 2026-12-06 Q15 = B）：不是技能类型、不是失效、不是获得。
+    ``SkillDef.level_min`` / ``level_max`` 声明这条技能有几档（缺省 1/1 = 不可升级）；
+    **缺键 = 1**——开局不预写，只有真的升级 / 降级过才落键，故非可升级技能与既有对局
+    一个字节都不多。每座位一份：同一个技能 id 在两名角色身上是两份互不影响的等级。
+
+    键用**全限定技能 id**（不是 ``instance_key``）：同一座位上的武将牌实例与获得
+    （GRANTED）实例共用同一个键——问的都是"这条技能几级"。
+
+    写入口唯一 = :meth:`Engine.upgrade_skill` / :meth:`Engine.downgrade_skill`（同一道
+    clamp，成功才发公开的 ``skill_level_change`` delta）；读口唯一 =
+    :func:`sgs.skills.skill_level`。失去技能时 :meth:`Engine._skill_gone` 把键弹掉
+    （失效**不**弹：失效 ≠ 失去）。**不进** ``PlayerView`` / ``PlayerPublic`` 与记录流——
+    它是技能条目上的只读字段，按座位由投影现算下发。
+    """
     relics: list[str] = Field(default_factory=list)
     """**遗物栏**里的遗物 id（M7 票 09；`GLOSSARY.md`「遗物」）。
 
@@ -1444,7 +1479,20 @@ class Player(BaseModel):
     只抹临时那一格）。读取方是 :func:`sgs.effects.hand_limit` 的加式段（两格相加后再夹
     下限 0）⇒ 「临时 + 永久」在同一个查询里合成一个值，弃牌阶段与网页的「手牌：张数 / 上限」
     都自动吃它。**不发 delta / 不进视图**：与 ``hand_limit_bonus`` 同姿态（回放按同一条
-    技能动作重建）。今天**零载体**——本票只落词条与座位组件，等首个载体。
+    技能动作重建）。首个载体 = 势钟会【挟志】（bingshi-shi-zhonghui 票 10）。
+    """
+    xiezhi_slash_bonus: int = 0
+    """**永久的**「使用【杀】的次数 +N」（势钟会【挟志】；bingshi-shi-zhonghui 票 10 / Q10A）。
+
+    写入点 = 挟志的三条体力变化钩子：每次**总量溢出**（``当前蓄力点 + X > 上限``）各 +1。
+    **永久**：不进 :meth:`Engine._clear_turn_effects`，``Engine.lose_skill`` / ``revoke_skill``
+    也**不**清它（与 :attr:`permanent_hand_limit_bonus` 同姿态——牌面写"永久"）。
+
+    **效果随技能**：读取方是挟志自己的 ``ModifierPoint.COUNT_LIMIT`` 修饰器
+    （:func:`sgs.skills.hero_bingshi_shi._xiezhi_count_limit`）⇒ 失去 / 失效挟志时字段还在、
+    加成不再生效。**不发 delta / 不进 ``PlayerView`` / ``PlayerPublic``**：与
+    ``permanent_hand_limit_bonus`` 同姿态（回放按同一条技能动作重建）；缺省 0 ⇒ 既有对局与
+    47 条金录像逐字节不变。
     """
     attack_range_bonus: int = 0
     """**永久的**攻击范围加式增量（票 03；【扬师】「你的攻击范围+1」是首个载体）。
@@ -1638,6 +1686,7 @@ _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
     "identity_reveal": "seat",
     "skill_gain": "seat",
     "skill_lose": "seat",
+    "skill_level_change": "seat",
     "skill_suppress": "seat",
     "tag_add": "owner",
     "tag_remove": "owner",
@@ -1713,6 +1762,7 @@ ENGINE_LEVEL_FACT_CLASSES: frozenset[str] = frozenset(
         "delta:pindian",
         "delta:skill_gain",
         "delta:skill_lose",
+        "delta:skill_level_change",
         "delta:skill_suppress",
         "delta:tag_add",
         "delta:tag_remove",

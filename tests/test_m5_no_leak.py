@@ -58,6 +58,7 @@ from sgs.engine import (  # noqa: E402
     MarkerChangeRecord,
     SkillGainRecord,
     SkillLoseRecord,
+    SkillLevelChangeRecord,
     SkillSuppressRecord,
     TagAddRecord,
     TagRemoveRecord,
@@ -743,6 +744,16 @@ def _delta_records() -> dict[str, object]:
             seat=1,
             skill_id="hero.machao.mashu",
         ),
+        # bingshi-shi-zhonghui 票 05：技能等级变化（公开事实，座位 + 技能 id + 前后等级）。
+        "skill_level_change": SkillLevelChangeRecord(
+            seq=121,
+            frame_id=0,
+            depth=0,
+            seat=1,
+            skill_id="hero.shi_zhonghui.kechang",
+            before=1,
+            after=2,
+        ),
         "skill_lose": SkillLoseRecord(
             seq=110,
             frame_id=0,
@@ -811,8 +822,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 20, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 20 种写）："
+    assert len(schema_types) == 21, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 21 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -874,14 +885,16 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
             "skill_gain",
             "skill_lose",
             "skill_suppress",
+            "skill_level_change",
             "hp_max_change",
             "turn_change",
             "armor_change",
             "charge_point",
         ):
-            # 技能三态（M6 票 04）/ 体力上限变化（M6 票 06）/ 回合边界（M6 票 11）/
-            # 护甲值（W7）：座位 + 技能 id / 数值 / 轮次都是公开事实（体力上限与轮次本来就在
-            # 投影 / 顶栏里，护甲画在座位卡的血条上），没有可裁的隐藏面。
+            # 技能三态（M6 票 04）/ 技能等级（bingshi-shi-zhonghui 票 05）/
+            # 体力上限变化（M6 票 06）/ 回合边界（M6 票 11）/ 护甲值（W7）：座位 + 技能 id /
+            # 数值 / 轮次都是公开事实（体力上限与轮次本来就在投影 / 顶栏里，护甲画在座位卡
+            # 的血条上），没有可裁的隐藏面。
             assert payload == raw, f"{delta_type} 是公开事实，不该被裁剪：{payload}"
             assert payload["seat"] == 1
         else:

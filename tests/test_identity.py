@@ -331,6 +331,8 @@ def test_the_lord_skill_ids_are_now_derived_from_the_m3_definitions():
             "hero.jie_zhangjiao_mobile.huangtian",
             # mou-gong-zhi-mouliubei 票 01：谋刘备【激将】（主公技）
             "hero.mou_liubei.jijiang",
+            # bingshi-shi-zhonghui 票 12：势钟会【克昌】（主公技 / 锁定技，数据 + 定义在 08 / 11）。
+            "hero.shi_zhonghui.kechang",
         }
     )
 

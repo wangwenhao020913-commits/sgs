@@ -124,6 +124,11 @@ UNADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/active.py", "_jieyue_damage_branch", 1),
     ("src/sgs/skills/active.py", "_jieyue_effect", 1),
     ("src/sgs/skills/active.py", "_jieyue_mark_branch", 1),
+    # 2026-12-07 重生成补登记（closeout 轮；**不是**本 effort 的站点）：三条都是 base
+    # 上的旧欠账，判据从"模块级同名"改成函数域配对后只在 web / 全量档才跑到。
+    # 【排异】的零步流水线两问（选「权」+ 选人）只读了 ``host.suspended``；
+    # 【权计】/【自立】各一问，同样只读挂起哨兵（与"盲区 1"同形：登记 = 显式承认）。
+    ("src/sgs/skills/active.py", "_paiyi_effect", 2),
     ("src/sgs/skills/active.py", "_pick_window_source_card", 1),
     ("src/sgs/skills/active.py", "_poxi_effect", 1),
     ("src/sgs/skills/active.py", "_qiangxi_effect", 2),
@@ -165,6 +170,8 @@ UNADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/hero_mou_gong.py", "_finish_effect", 2),
     ("src/sgs/skills/hero_yan.py", "_shiji", 1),
     ("src/sgs/skills/hero_yijiang_2011.py", "_pojun_effect", 1),
+    ("src/sgs/skills/hero_yijiang_2012.py", "_quanji_effect", 1),
+    ("src/sgs/skills/hero_yijiang_2012.py", "_zili_effect_for.effect", 1),
     ("src/sgs/skills/hero_yujin.py", "_dingluan", 2),
     ("src/sgs/skills/hero_zone.py", "_lianying", 1),
     ("src/sgs/skills/judgment_loop.py", "_luoshen", 1),
@@ -209,6 +216,7 @@ ADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/active.py", "_jieyue_damage_branch", 0),
     ("src/sgs/skills/active.py", "_jieyue_effect", 0),
     ("src/sgs/skills/active.py", "_jieyue_mark_branch", 0),
+    ("src/sgs/skills/active.py", "_paiyi_effect", 0),
     ("src/sgs/skills/active.py", "_pick_window_source_card", 0),
     ("src/sgs/skills/active.py", "_poxi_effect", 0),
     ("src/sgs/skills/active.py", "_qiangxi_effect", 0),
@@ -250,6 +258,8 @@ ADAPTED: tuple[tuple[str, str, int], ...] = (
     ("src/sgs/skills/hero_mou_gong.py", "_finish_effect", 0),
     ("src/sgs/skills/hero_yan.py", "_shiji", 0),
     ("src/sgs/skills/hero_yijiang_2011.py", "_pojun_effect", 0),
+    ("src/sgs/skills/hero_yijiang_2012.py", "_quanji_effect", 0),
+    ("src/sgs/skills/hero_yijiang_2012.py", "_zili_effect_for.effect", 0),
     ("src/sgs/skills/hero_yujin.py", "_dingluan", 0),
     ("src/sgs/skills/hero_zone.py", "_lianying", 0),
     ("src/sgs/skills/judgment_loop.py", "_luoshen", 0),

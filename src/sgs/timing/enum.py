@@ -15,7 +15,8 @@ dispatch、不记）：
 
 以上三个数字是 **M2 定格**。此后逐批解封：M3 的 ``MOVE_AFTER``（票 07）、wuming 票 04
 的 ``MAXLIFE_INCREASE_BEFORE/AFTER``（加体力上限一侧）、huo-taishici-xunyu 票 03 的拼点
-二时机，以及 tao-caocao 票 03 的 ``RANK_COMPARE_PLACED``（拼点牌扣置后、亮出前）——今天的
+二时机、tao-caocao 票 03 的 ``RANK_COMPARE_PLACED``（拼点牌扣置后、亮出前），以及
+bingshi-shi-zhonghui 票 06 的 ``MAXLIFE_DECREASE_BEFORE/AFTER``（减体力上限一侧）——今天的
 实测计数见 :data:`IMPLEMENTED` / :data:`DISPATCH_WHITELIST` / :data:`ENUM_ONLY` 的
 docstring，账本在 ``06`` §5「程序化约定与偏离一手」的"时机四轴计数"段。
 
@@ -258,7 +259,10 @@ IMPLEMENTED: tuple[Timing, ...] = (
     # L10：回复体力二时机
     Timing.RECOVER_VALUE,
     Timing.RECOVER_AFTER,
-    # L11：加体力上限二时机（wuming 票 04 解封**加**侧；减侧 `MAXLIFE_DECREASE_*` 继续留枚举位）
+    # L11：加 / 减体力上限各二时机（wuming 票 04 解封**加**侧；bingshi-shi-zhonghui 票 06
+    # 解封**减**侧：`Engine.reduce_hp_max` 也迁进 `FrameKind.MAXLIFE` 帧）
+    Timing.MAXLIFE_DECREASE_BEFORE,
+    Timing.MAXLIFE_DECREASE_AFTER,
     Timing.MAXLIFE_INCREASE_BEFORE,
     Timing.MAXLIFE_INCREASE_AFTER,
     # L12：濒死三时机
@@ -292,7 +296,8 @@ IMPLEMENTED: tuple[Timing, ...] = (
 )
 """已实现类（M2 定格 64 + M3 解封 1 + wuming 票 04 解封 2 + huo-taishici-xunyu 票 03 解封 2
 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1 + chenqun-guyong 票 03 解封 2
-+ yijiang-2011-xusheng-chunhua 票 90 解封 2 + huangfusong 票 02 新增 1 = 76）：
++ yijiang-2011-xusheng-chunhua 票 90 解封 2 + huangfusong 票 02 新增 1
++ bingshi-shi-zhonghui 票 06 解封 2 = 78）：
 流程真的会走到（允许空实现 / 空日志）。
 
 huangfusong 票 02 的增量是 L14 的 **``JUDGE_CARD_EFFECT``（判定牌生效时）**：它夹在改判
@@ -316,10 +321,12 @@ L7 的 ``DAMAGE_AFTER_END`` 仍留枚举位（今天没有载体）。
 wuming 票 04 的增量是 L11 的**加体力上限**二时机（``MAXLIFE_INCREASE_BEFORE/AFTER``）：
 由 ``FrameKind.MAXLIFE`` 事件帧的步骤表派发（唯一入口 ``Engine.raise_hp_max``，首个调用者 =
 票 01 的【天成】，``src/sgs/skills/start.py``）。**减**侧两个
-（``MAXLIFE_DECREASE_*``）继续留枚举位：既有
-``Engine.reduce_hp_max``（界徐庶【潜心】/ 界吕蒙【勤学】）不迁进帧，迁会改既有
-``hp_max_change.frame_id`` 并多两条时机记录（E1）。lukang-mobile 票 04 只给那个
-写入口补上"上限减到 0 ⇒ 体力置 0 + 直接死亡"（规则 §4.15 L431–433），**不**动本枚举。
+（``MAXLIFE_DECREASE_BEFORE/AFTER``）曾继续留枚举位（既有
+``Engine.reduce_hp_max`` 不迁进帧，迁会改既有 ``hp_max_change.frame_id`` 并多两条时机记录
+= E1）。**bingshi-shi-zhonghui 票 06 把这笔 E1 落下了**：``Engine.reduce_hp_max`` 变成压
+同一张 ``MAXLIFE`` 帧的入口（``direction = MAXLIFE_DECREASE``，返回 ``Control``），
+减侧二时机因此解封；``hp_max_change`` 的 ``frame_id`` 随之指向 ``MAXLIFE`` 帧、既有减上限
+技能的记录流多两条时机记录 —— 用户签重录前 47 条金录像按预期变红（票 06 的 E1 硬停）。
 
 chenqun-guyong 票 03 的增量是 L17 的**两个状态位写入口**时机（``STATE_FLIPPED`` /
 ``STATE_CHAINED``；用户 2026-11-09 签 Q-W2 = 读法一）：口径 = **值真的变了**才是一次事件
@@ -335,17 +342,19 @@ _IMPLEMENTED_MEMBERS = frozenset(IMPLEMENTED)
 ENUM_ONLY: tuple[Timing, ...] = tuple(
     timing for timing in Timing if timing not in _IMPLEMENTED_MEMBERS
 )
-"""只留枚举位类（M2 定格 19 − M3 解封 1 − wuming 票 04 解封 2 − huo-taishici-xunyu 票 03
-解封 2 − tao-caocao 票 03 解封 1 + 该票新增 1 个 − chenqun-guyong 票 03 解封 2
-− yijiang-2011-xusheng-chunhua 票 90 解封 2 − huangfusong 票 02 解封 1 = 9）：
+"""只留枚举位类（**本票之后 8 个**）：M2 定格 19 → 逐批解封（M3 的 ``MOVE_AFTER``、
+wuming 票 04 的加体力上限二时机、拼点三时机、状态位二时机、L7 帧首二时机、
+``JUDGE_CARD_EFFECT``）→ **bingshi-shi-zhonghui 票 06 再解封减体力上限二时机**后余 8 个：
 不 dispatch（遍历 ``Timing`` 保证顺序确定）。
 
 M3 只从中移走 :attr:`Timing.MOVE_AFTER` 一个（票 07）；wuming 票 04 再移走
-``MAXLIFE_INCREASE_BEFORE/AFTER`` 两个（"加"侧真的 dispatch，"减"侧仍无载体）；huo-taishici-xunyu
+``MAXLIFE_INCREASE_BEFORE/AFTER`` 两个（"加"侧真的 dispatch）；huo-taishici-xunyu
 票 03 再移走 L15 的 ``RANK_COMPARE_ON`` / ``RANK_COMPARE_RESULT_AFTER``（``RANK_COMPARE`` 帧的
 步骤表 dispatch）；chenqun-guyong 票 03 再移走 ``STATE_FLIPPED`` / ``STATE_CHAINED``（状态位
 写入口的惰性事件，见 :data:`IMPLEMENTED` 的 docstring）；yijiang-2011-xusheng-chunhua 票 90
-再移走 L7 帧首的 ``DAMAGE_BEFORE_START`` / ``DAMAGE_START``。其余 10 个仍无载体。
+再移走 L7 帧首的 ``DAMAGE_BEFORE_START`` / ``DAMAGE_START``；bingshi-shi-zhonghui 票 06
+最后移走 ``MAXLIFE_DECREASE_BEFORE/AFTER``（``Engine.reduce_hp_max`` 压 MAXLIFE 帧）。
+其余 8 个仍无载体。
 """
 
 EMPTY_LOG: tuple[Timing, ...] = (
@@ -386,9 +395,10 @@ DISPATCH_WHITELIST: tuple[Timing, ...] = tuple(
 """**dispatch 白名单**（M2 定格 53 + M3 解封 1 + wuming 票 04 解封 2
 + huo-taishici-xunyu 票 03 解封 2 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1
 + chenqun-guyong 票 03 解封 2 + yijiang-2011-xusheng-chunhua 票 90 解封 2
-+ huangfusong 票 02 新增 1 = 65）：真的会 dispatch、可在记录流里观测的节点。
++ huangfusong 票 02 新增 1 + bingshi-shi-zhonghui 票 06 解封 2 = 67）：
+真的会 dispatch、可在记录流里观测的节点。
 
-= 76 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
+= 78 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
 （``tests/support/timing_coverage.py``）的键集必须**恰等于**本集合，且每个节点都要在
 它声明的基准 / 用例产出的记录流里实测出现。
 """

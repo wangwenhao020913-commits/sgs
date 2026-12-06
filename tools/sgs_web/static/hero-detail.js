@@ -113,7 +113,13 @@ function detailSkillRow(skill) {
   return row;
 }
 
-/** 限定 / 觉醒的整局状态徽标；其余技能（含普通主动 / 被动）返回 `null`（不出字）。 */
+/** 限定 / 觉醒 / 可升级 的**整局状态**徽标；其余技能（含普通主动 / 被动）返回 `null`（不出字）。
+ *
+ * 可升级技能（bingshi-shi-zhonghui 票 05；用户 2026-12-06 Q15 = B）：与「已用 / 未用」
+ * 「已觉醒 / 未觉醒」同处一行、同一个 `.skill-life` 徽标位，只是文字换成「N级」——用户原话
+ * 「像觉醒技显示是否觉醒那样」。判据只读服务端下发的 `level_max` / `level`（缺 `level`
+ * 按 1 级，旧载荷不带这两个键）；前端**不猜**"这条技能能不能升级"。
+ */
 function detailSkillLifecycle(skill) {
   if (!skill || skill.state === "lost") return null;
   if (skill.skill_type === "LIMITED") {
@@ -130,6 +136,14 @@ function detailSkillLifecycle(skill) {
       key: awakened ? "awakened" : "dormant",
       text: awakened ? "已觉醒" : "未觉醒",
       title: awakened ? "觉醒技：本局已经觉醒" : "觉醒技：本局尚未觉醒",
+    };
+  }
+  if (Number(skill.level_max) > 1) {
+    const lv = Number(skill.level) || 1;
+    return {
+      key: "level",
+      text: `${lv}级`,
+      title: `可升级技能：当前 ${lv} 级（最高 ${Number(skill.level_max)} 级）`,
     };
   }
   return null;

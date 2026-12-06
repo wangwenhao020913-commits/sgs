@@ -418,12 +418,12 @@ def _bengkuai_condition(host: Any, frame: Frame) -> bool:
 
 
 def _bengkuai_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
-    """提交点：按选项压 `LIFE_DECREASE` 子帧 / 走 ``reduce_hp_max`` 唯一写入口。
+    """提交点：按选项压 `LIFE_DECREASE` 子帧 / 走 ``reduce_hp_max`` 唯一入口。
 
     两段都没有询问，故重入只靠帧私有 ``bengkuai_done``：它在压帧**之前**落位，子帧
-    出栈后重入直接收尾（不重压第二份失体力 / 第二次减上限）。上限减到 0 时
-    :meth:`Engine.reduce_hp_max` 已压 ``DEATH`` 帧、座位已 ``alive = False`` ⇒ 返回
-    ``"stay"`` 让死亡帧先跑（不兜底，账本 L950）。
+    出栈后重入直接收尾（不重压第二份失体力 / 第二次减上限）。上限减到 0 时减上限帧
+    （``MAXLIFE``，bingshi-shi-zhonghui 票 06 起）已把角色减死并跑完 ``DEATH`` 帧 ⇒
+    ``reduce_hp_max`` 返回 ``"stay"``（让出），重入由 ``bengkuai_done`` 收尾（不兜底，账本 L950）。
     """
     if frame.data.get(_BENGKUAI_DONE_KEY):
         return None
@@ -437,8 +437,7 @@ def _bengkuai_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
             timing=Timing.LIFE_DECREASE_BEFORE,
         )
         return "stay"
-    host.reduce_hp_max(frame, owner, 1)
-    if not host.state.player(owner).alive:
+    if host.reduce_hp_max(frame, owner, 1) == "stay":
         return "stay"
     return None
 

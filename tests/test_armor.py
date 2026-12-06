@@ -334,7 +334,19 @@ def test_hp_max_changes_do_not_touch_armor():
     frame = Frame(kind=FrameKind.MAXLIFE, data={}, frame_id=0)
 
     engine.apply_hp_max_change(frame, 1, 5)
-    engine.reduce_hp_max(frame, 1)
+    # bingshi-shi-zhonghui 票 06：``reduce_hp_max`` 是**压帧**入口（返回 ``"stay"``），
+    # 上限在 ``MAXLIFE`` 帧的第二步才落 —— 先驱动帧跑完再判状态（与其他 MAXLIFE
+    # 单测的推进姿势一致，见 ``tests/test_maxlife_decrease.py`` / ``tests/test_timing.py``）。
+    assert engine.reduce_hp_max(frame, 1) == "stay"
+    _advance(
+        engine,
+        lambda e: any(
+            record.kind == "frame"
+            and record.frame_kind is FrameKind.MAXLIFE
+            and record.op == "pop"
+            for record in e.records
+        ),
+    )
 
     assert engine.state.player(1).hp_max == 4
     assert engine.state.player(1).armor == 2, "护甲与体力上限是两条轴（Q-A4）"

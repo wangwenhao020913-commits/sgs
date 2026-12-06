@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "c543cbdbcb2c534cf43acaf8365e92725a236c0f703b3fd510f486ec4d26ce23"
+FRAME_DIGEST = "1fa062edca4687207863cd84ae2e50976bb6549aafed89ab8a99420eef8b6f9b"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -75,6 +75,18 @@ FRAME_DIGEST = "c543cbdbcb2c534cf43acaf8365e92725a236c0f703b3fd510f486ec4d26ce23
 （手牌 ⇒ 进手牌 / 牌堆顶 ⇒ 进弃牌堆）⇒ AI 的挑牌分支按来源给牌价账（手牌多 `+原牌价`），
 摘要再变到 `dedf777…`。
 两次都是**行为改动**带出来的候选分变化，B 族项名一个没加（复用「判定收益」与「牌价」）。
+
+**bingshi-shi-zhonghui 收口（用户 2026-12-06 签「重录摘要」）**：本判据在**原始基线
+`05c2c1b` 上就已红**（期望 `c543cbdb…`、实测 `434a0ebf…`；`tools/baseline-worktree.sh
+05c2c1b` 的独立 worktree 复核）——`4010493` 之后进池的武将没跟着重录。特征层的自洽判据全绿
+（`violations = 0`、`linear_breaks = 0`、`position_instability = 0`，批次 1736 询问 / 3611
+候选 / 9 类），故按名录改动重录。复核脚本 = `.scratch/bingshi-shi-zhonghui/recompute_digests.py`。
+
+**同一次收口，池 142 的第二次读数（2026-12-06，同一签字）**：票 12 把势钟会 `enabled: true`
+（默认池 141 → 142）⇒ 4 个固定种子（7008–7011）的配将面变化，特征帧从 `434a0ebf…` 变到
+`1fa062ed…`（批次 1736 → **1882 询问**、3611 → **3987 候选**，仍是 9 类 / 34 个 B 族键）。
+三条自洽判据仍**零违规**（violations / linear_breaks / position_instability = 0）；这是
+**名录改动**，不是提取层漂移，逐项对得上的那条断言仍然绿。复核脚本同上。
 
 **`ai-view` 票 14 的重录**：拆 / 顺按装备的**效果**定价 ⇒ 选位 / 选牌换人 ⇒ 后续候选集合变化
 （5529 → 4506 那条 parity 批同源），逐字节摘要因此从 `679c0883…` 变到 `c918d410…`（拆 / 顺

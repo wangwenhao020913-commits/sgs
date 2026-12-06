@@ -582,18 +582,22 @@ function optionSeatChoice(pending, seat) {
  * 与「清空选择」的区别：清空只动界面本地状态；取消要**送出一条合法候选**，服务端据此
  * 中止这一步（选中的牌不会被搬走、技能使用次数不消耗）。故只有候选里真有 `Pass` 时，
  * 取消按钮才接到提交上——其余情形仍是原来的"清空选择"，既有询问一字不改。
+ *
+ * **弹窗表面一律走"清空"（返回 null），即便候选里有 `Pass`**：右端「放弃」才是那条 Pass
+ * 的出口（U2-03：放弃只在 Pass 合法时出现、一击即提交）。bug-batch-2026q5 票 05
+ * （`966b6a5`）把"选择型弹窗的候选里真有 Pass ⇒ 右端放弃可见"这条接进了
+ * `modal.js:dialogDisablesPass`，判据是**给右端用的**；左端「清空选择」仍是本文件的本地
+ * 清空语义（spec D3 / 票 08 / 09 / 11 / 93），不能因为同一份候选里多了一条 Pass 就变成
+ * 第二个提交点——那会让"取消了这一步"变成"偷偷替玩家把 Pass 交出去"。
  */
 function cancelAction(pending) {
   if (!pending) return null;
   if (pending.kind !== "SELECT_CARDS" && pending.kind !== "SELECT_OPTION") return null;
-  // 弹窗表面**没有「放弃」**（spec D3 / 票 08 / 09 / 11）：选择型、未知区域与亮牌步骤
-  // 即便引擎给了 Pass，界面也不读它——右端放弃被藏起，取消键因此只剩"清空本地选择"
-  // （这里的 null 让 `cancelOrClear` 走清空分支，而不是偷偷替玩家送出一条 Pass）。
+  // 弹窗表面（选择型 / 未知区域 / 亮牌 / 排列 / 分配 / 武将牌上选牌 / 两行观看…）：取消键
+  // = 清空本地选择，**不**替玩家送 Pass。`stepDialogKind` 是"这一步的表面是不是弹窗"的
+  // 唯一判据源（含票 93 的两行观看面），故这里只问它一次，不再按种类逐个列。
   const kind = stepDialogKind(pending);
-  if (dialogDisablesPass(kind, pending)) return null;
-  // 票 93：两行观看面的「放弃」只住**右端**（它送出候选里那条 `Pass`）；左端取消键仍是
-  // "清空本地选择"（`cancelOrClear` 的既有语义），不替玩家送 Pass。
-  if (kind === DIALOG_KINDS.watchTwoRows) return null;
+  if (kind !== null) return null;
   return (pending.legal_actions || []).find((action) => action.kind === "Pass") || null;
 }
 
