@@ -367,11 +367,18 @@ function cardFaceNode(card, opts = {}) {
   if (opts.selected) node.classList.add("sel");
   if (opts.picked) node.classList.add("picked");
   if (opts.static) node.classList.add("static");
+  // hand-stack 票 01 验收修复（用户 2026-12-07 报障）：**回放期间的暂不可操作**是独立一态，
+  // 不是"这张牌不可用"。`.dis` 表示牌本身用不出 / 弃不掉（永久置灰）；回放只是这一帧还在播
+  // 事件，牌面上不该看起来像废牌，更不该每帧闪一次灰。`inactive` 也不挂 `.static`（那会把
+  // 悬停抬升一起压掉）：它只让点击不接、指针改默认，滚动 / 悬停照旧。
+  if (opts.inactive) node.classList.add("inactive");
   // 已选态**不置灰**（zhugejin-sp-mou 票 05：【缓释】第 ③ 问把"被判定者挑中的那张手牌"
   // 画成只读的 `.picked`——它不可点，但正是这一刻要看的那张；`.dis` 的 0.42 透明会把绿框
   // 和 ✓ 一起压暗）。其余 `picked && !usable` 的组合在既有形态里不存在（弃牌 / 提供 B /
-  // 预发动选中的牌本来就可点）。
-  if (!opts.static && opts.usable === false && !opts.picked) node.classList.add("dis");
+  // 预发动选中的牌本来就可点）。`inactive`（回放）另有自己的态，不混进 `.dis`。
+  if (!opts.static && !opts.inactive && opts.usable === false && !opts.picked) {
+    node.classList.add("dis");
+  }
   if (card.attribute === "火焰") node.classList.add("attr-fire");
   if (card.attribute === "雷电") node.classList.add("attr-thunder");
   node.setAttribute("data-card-id", String(card.card_id));
@@ -461,7 +468,8 @@ function cardFaceNode(card, opts = {}) {
   node.setAttribute(
     "title", [cardHoverText(card), opts.note].filter(Boolean).join("\n"),
   );
-  if (!opts.static) {
+  // 回放期（`inactive`）连监听都不接：点了没有提交路径，也不该冒出一颗 pointer 指针。
+  if (!opts.static && !opts.inactive) {
     node.addEventListener("click", (event) => {
       if (event && event.stopPropagation) event.stopPropagation();
       if (opts.onClick) opts.onClick();

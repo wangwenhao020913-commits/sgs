@@ -10626,6 +10626,63 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS} page=${typeof ui.handPageStep === "function" ? ui.handPageStep() : "undefined"}`);
   }
 
+  /* ---- hand-stack 票 01 验收修复（2026-12-07 用户报障）：回放期间手牌**不是** `.dis` ----
+   *
+   * 用户原话：「现在出牌、技能、各种操作后，所有手牌会短暂全部置灰，而且不会增加 z 轴，
+   * 我记得以前不是这样。」根因：回放期 `renderTable` 给每张牌 `selectable: false`，
+   * `cardChip` 于是把它们画成 `.dis`；票 03 起 `.dis` 是不透明灰度，于是每个动作之后回放
+   * 的每一帧都闪一次灰。而且 `.dis` 被悬停选择器 `:not(.dis)` 排除 ⇒ 牌也不再抬起来。
+   * 新合同：回放期 = `.inactive`（无 `.dis` / `.is-pickable` / `.static`、不派发 click），
+   * 悬停的 z / 抬升照旧；**真实询问**里不可用的牌仍是 `.dis`（永久置灰不动）。
+   */
+  {
+    const hand = $("t-hand");
+    const playbackView = synthView(null);
+    playbackView.snapshot.self_hand = [synthCard(31, "杀"), synthCard(32, "闪")];
+    ui.state.view = playbackView;
+    ui.state.liveView = playbackView;
+    ui.resetSelection();
+    ui.state.playback = { body: playbackView, records: [], index: 0, live: false };
+    try {
+      ui.renderTable();
+      const chips = Array.from(hand.children);
+      check("U-PLAY-01 回放期间手牌不置灰：无 .dis / .is-pickable / .static，画成 .inactive 且不派发 click",
+        chips.length === 2
+          && chips.every((chip) => !chip.classList.contains("dis")
+            && !chip.classList.contains("is-pickable")
+            && !chip.classList.contains("static")
+            && chip.classList.contains("inactive"))
+          && chips.every((chip) => !(chip.listeners.click || []).length),
+        `classes=${chips.map((chip) => chip.className).join(" | ")}`);
+    } finally {
+      ui.state.playback = null;
+      ui.state.liveView = null;
+    }
+
+    const unusable = synthCard(31, "杀");
+    const usable = synthCard(32, "闪");
+    const askView = synthView({
+      kind: "PLAY_PHASE", actor: 0, seq: 100, prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
+      legal_actions: [{ kind: "UseCard", answers_seq: 100, card: usable, targets: [] }],
+      candidate_index: {
+        "32": { card: usable, pool: [], combos: [[]], min_targets: 0, max_targets: 0 },
+      },
+      virtual_index: {}, option_seats: {}, context: null,
+    });
+    askView.snapshot.self_hand = [unusable, usable];
+    ui.state.view = askView;
+    ui.resetSelection();
+    ui.renderTable();
+    ui.renderPending(askView);
+    const askChips = Array.from(hand.children);
+    check("U-PLAY-02 真实询问里不可用的牌仍置灰（永久 .dis 不动；灰度值归票 03 的测试）",
+      askChips.length === 2
+        && askChips[0].classList.contains("dis")
+        && !askChips[0].classList.contains("inactive")
+        && !askChips[1].classList.contains("dis"),
+      `dis=${askChips.map((chip) => chip.classList.contains("dis")).join(",")}`);
+  }
+
   /* ---- 2026-12-07 弃牌可弃池（hand-stack 票 02）：哪几张弃不掉 ----
    *
    * 投影只对 `DISCARD`、且只在应答者视角下发 `pickable`（= 候选生成期那份

@@ -19,9 +19,15 @@ function identityLabel(identity) {
  * 悬停全文。置灰 / 选中 / 已选只由调用方给（手牌走 `cardFace` 的纯函数结果）；`usable`
  * （= `face.selectable`）还决定**可点高亮** `.is-pickable`（qunying 票 08，与牌桌槽位
  * 同一个类，样式只住 `style.css`）。
+ *
+ * `inactive`（hand-stack 票 01 验收修复）：**回放期间的暂不可操作**，不是"这张牌不可用"。
+ * 由 `cardFaceNode` 画成 `.inactive`（不挂 `.dis` / `.static`、不接 click），悬停的
+ * z / 抬升照旧。调用方同时把 `usable` 传 `false` ⇒ 与 `.dis` 一样不挂 `.is-pickable`，
+ * 但 `.dis` 那一条挂载点的源码事实（qunying 票 08）仍只有这一处。
  */
 function cardChip(
   card, selected, isStatic, usable = true, onClick = null, picked = false, note = "",
+  inactive = false,
 ) {
   const node = cardFaceNode(card, {
     selected,
@@ -29,6 +35,7 @@ function cardChip(
     static: isStatic,
     usable,
     note,
+    inactive,
     onClick: onClick || (() => toggleFocus(card.card_id)),
   });
   // qunying 票 08：自己的手牌面上**此刻能用的那张**要高亮（用户 2026-11-22 第三轮：能选择的

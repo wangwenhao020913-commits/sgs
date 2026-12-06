@@ -668,6 +668,10 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 }
 .card.face.static { cursor: default; }
 .card.face.static:hover { transform: none; box-shadow: 0 2px 5px rgba(43, 36, 28, .12); }
+/* hand-stack 票 01 验收修复（用户 2026-12-07 报障）：回放期间的**暂不可操作**态，不是废牌。
+ * 只把指针改默认——不动灰度 / 透明度 / 阴影，也不压悬停：`:not(.dis):not(.static)` 的悬停
+ * 抬升与 `#t-hand .card.face:hover` 的 z 照常生效。 */
+.card.face.inactive { cursor: default; }
 /* 迷你行（装备 / 判定 / 回放区）里的卡面按小一号画，不参与手牌的 88×124 版式。 */
 .cards.mini .card.face {
   flex-basis: calc(44 * var(--dsu)); width: calc(44 * var(--dsu)); height: calc(62 * var(--dsu));

@@ -478,6 +478,10 @@ function renderTable() {
       cardChip(
         form ? { ...form, card_id: card.card_id } : card, face.selected, false, face.selectable,
         () => activateCard(pendingNow, card, face), face.picked, face.note || "",
+        // hand-stack 票 01 验收修复（用户 2026-12-07 报障）：回放期的手牌是**暂不可操作**
+        // （`inactive`），不是"这张牌不可用"——不画 `.dis`、不挂 `.is-pickable`、不接 click，
+        // 悬停的 z / 抬升照旧。上一版传 `usable: false` 会把整行手牌画成永久置灰。
+        Boolean(state.playback),
       ),
     );
   }
