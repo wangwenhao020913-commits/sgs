@@ -10,8 +10,8 @@
       "hp": 20,
       "hp_max": 20,
       "hand": [
-        "slash", "slash", "slash", "slash", "slash", "slash",
-        "dodge", "dodge", "dodge", "dodge",
+        "slash", "slash", "slash", "slash", "slash",
+        "dodge", "dodge", "dodge",
         "peach", "peach", "peach",
         "duel", "duel",
         "ex_nihilo", "nullify", "dismantlement", "snatch", "crossbow"
