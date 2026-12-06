@@ -225,7 +225,9 @@
     "handStackStep", "MIN_STEP", "handPageStep", "syncHandNav", "scrollHand",
     // 2026-12-07 弃牌保留模式（hand-stack 票 03）：`discardPlan` 是两种模式的**唯一派生**
     // （`{discard, keep, cap, need, ok}`）；烟测直接喂合成载荷断两种模式的集合与封顶。
-    "discardPlan",
+    // 验收修复：`selectionError` 是 `submitAction` 的无条件前置闸——保留模式送补集时它若
+    // 还在拿 `picks.length` 比 `action.cards.length`，点「提交」会在发请求前被拦下。
+    "discardPlan", "selectionError",
     // 2026-12-05：牌桌特写的源图封顶——有效倍率与面板读数都是纯函数，烟测直接喂数。
     "heroCropEffectiveZoom", "heroCropReadoutText",
   ];

@@ -1780,13 +1780,33 @@ def test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand() ->
         f"可点卡面还要有外晕（不能只改底色）：{card_pickable}"
     )
 
-    # 既有置灰原样：不可点仍是降透明度的 `.dis`（用户第三轮的"不可选择的卡牌都置灰了"）。
-    assert re.search(r"opacity:\s*\.4\b", _css_rule(".mini-slot.dis")), (
-        "槽位置灰必须保持 .dis 的降透明度"
-    )
-    assert re.search(r"opacity:\s*\.42\b", _css_rule(".card.face.dis")), (
-        "卡面置灰必须保持 .dis 的降透明度"
-    )
+    # 用户 2026-12-07 验收口径（hand-stack 票 03）：不可用 = **不透明置灰**。
+    # `.dis` 用灰度滤镜压掉颜色，但**不再降透明度**（半透明的牌面在实机上读不清）；
+    # 仍是 `.dis` 这一个机制，不新增类。
+    for selector in (".mini-slot.dis", ".card.face.dis"):
+        body = _css_rule(selector)
+        assert re.search(r"filter:\s*grayscale\(1\)", body), (
+            f"{selector} 置灰必须用 filter: grayscale(1)（不透明灰度）：{body}"
+        )
+        opacity = re.search(r"opacity:\s*([0-9.]+)", body)
+        assert opacity is None or float(opacity.group(1)) == 1.0, (
+            f"{selector} 不许半透明（opacity 缺失或 1）：{body}"
+        )
+        assert re.search(r"cursor:\s*not-allowed", body), body
+
+    # 牌桌皮肤（battle-ui.css）覆盖同名规则：真正生效的那两条也必须是不透明灰度。
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    for selector in ("#table-shell .mini-slot.dis", "#table-shell .card.face.dis"):
+        match = re.search(rf"{re.escape(selector)}\s*\{{(?P<body>[^}}]*)\}}", battle)
+        assert match is not None, f"battle-ui.css 里找不到 {selector}"
+        body = match.group("body")
+        assert re.search(r"filter:\s*grayscale\(1\)", body), (
+            f"{selector} 必须 filter: grayscale(1)：{body}"
+        )
+        opacity = re.search(r"opacity:\s*([0-9.]+)", body)
+        assert opacity is None or float(opacity.group(1)) == 1.0, (
+            f"{selector} 不许半透明（opacity 缺失或 1）：{body}"
+        )
 
     # 次序：可点态是**常亮底**，选中 / 已选（`.sel` / `.picked`）必须排在它后面压过去。
     order = [selector for selector, _body in _css_rules()]
@@ -13941,15 +13961,19 @@ def _css_specificity(selector: str) -> tuple[int, int, int]:
 
 
 def test_the_discard_keep_plan_has_one_implementation_and_three_readers() -> None:
-    """`discardPlan` 是两种模式的**唯一派生**，三个消费者同读（spec §3.2 / §6-3，Q8 / Q9-1）。
+    """`discardPlan` 是两种模式的**唯一派生**，三个消费者 + 提交前置闸同读
+    （spec §3.2 / §6-3，Q8 / Q9-1）。
 
     弃置模式 `discard = picks ∩ 可弃池`、`cap = count`；保留模式 `discard = 可弃池 − picks`、
     `cap = 可弃数 − count`（= 手牌上限）。若再长出第二份"留几张 / 送哪几条"的算术，
     置灰、封顶、提交三处就会各说一套——照 `preactivationSubmitAllowed` 的单实现先例钉住。
+    验收修复（2026-12-07）：`submitAction` 的前置闸 `selectionError` 也是读取方（保留模式
+    送补集时它若另数 `picks.length`，点「提交」会在发请求前被拦下）。
     """
     answer = _ANSWER_JS.read_text(encoding="utf-8")
     card_face = _CARD_FACE_JS.read_text(encoding="utf-8")
     interaction = _INTERACTION_JS.read_text(encoding="utf-8")
+    options = _OPTIONS_JS.read_text(encoding="utf-8")
     core = _strip_js_comments(_CORE_JS.read_text(encoding="utf-8"))
     session = _SESSION_JS.read_text(encoding="utf-8")
 
@@ -13975,12 +13999,24 @@ def test_the_discard_keep_plan_has_one_implementation_and_three_readers() -> Non
         (card_face, "cardFace"),
         (interaction, "toggleDiscardPick"),
         (answer, "buildAction"),
+        # 验收修复（2026-12-07）：`submitAction` 会**无条件**先问 `selectionError`。它若是
+        # 另拿 `picks.length` 比 `action.cards.length`，保留模式（补集 8 / 已留 4）会在
+        # 发请求前被判"要弃 8 张牌（已选 4）"——点「提交」毫无反应。它也读同一份派生。
+        (options, "selectionError"),
     ):
         body = _js_function_body(source, name)
         assert body.count("discardPlan(") == 1, (
             f"{name} 必须读同一份派生（恰好一次 `discardPlan(`）：{name} 里出现 "
             f"{body.count('discardPlan(')} 次"
         )
+
+    # 旧实现的两句（按 action.cards 长度另数一遍）不许长回来。
+    verdict = _js_function_body(options, "selectionError")
+    assert "plan.ok" in verdict, f"selectionError 的弃牌分支必须读 plan.ok：{verdict}"
+    assert "chosen !== need" not in verdict and "const chosen = state.picks.length" not in verdict, (
+        "不许再拿 picks.length 与 action.cards.length 另数一遍（保留模式送的是补集）："
+        + verdict
+    )
 
     # 状态：keepMode 住 core.js 的 state，resetSelection 里与 picks 同生共死。
     assert re.search(r"\bkeepMode:\s*false\b", core), "core.js 的 state 必须新增 `keepMode: false`"
@@ -14059,7 +14095,10 @@ def test_the_discard_keep_button_inverts_over_the_prompt_options_without_importa
 def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None:
     """保留模式下"不计入上限、自动留下"的牌：**常规** `.dis` + 底部 9 号小字 + 悬停理由。
 
-    spec §2 Q15：只画常规 `.dis`，不要半透明 / 不要额外去色（原型变体 A 的灰牌面不搬）。
+    spec §2 Q15：只画常规 `.dis`，不叠加第二套"自动留下"的表达（原型变体 A 的灰牌面 +
+    说明条不搬）。用户 2026-12-07 验收口径：`.dis` 本身 = **不透明灰度**（由
+    `test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand` 钉住）；
+    这里钉的是额外那一行**不被压暗**的小字，以及 JS 侧不新增类 / 滤镜。
     小字只住 `style.css` 一条规则：绝对定位贴牌面底部（不盖左上花色点数与牌名）、9 号字、
     `pointer-events: none`；文案由 `interaction.js:cardChip` 按**唯一判据**（理由串）挂上。
     """
@@ -14077,7 +14116,8 @@ def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None
         "底部小字由 `cardChip` 按同一判据挂上：" + chip
     )
     assert "proto-auto" not in interaction and "grayscale" not in interaction, (
-        "不要搬原型的变体 A（灰牌面 + 去色），Q15 只要常规 `.dis`"
+        "不要搬原型变体 A 的第二套表达（灰牌面 + 说明条）；`.dis` 本身是不透明灰度，"
+        "JS 不额外加类 / 滤镜：" + chip
     )
 
     rules = _css_rules()
@@ -14091,5 +14131,6 @@ def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None
     )
     assert "pointer-events: none" in body, body
     assert "opacity" not in body and "filter" not in body, (
-        "Q15：不新增半透明 / 去色；小字本身也不该被压暗：" + body
+        "小字这一条不参与 `.dis` 的置灰（不透明灰度在牌面规则上），本身也不该被压暗："
+        + body
     )

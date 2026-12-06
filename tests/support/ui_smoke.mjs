@@ -10815,6 +10815,15 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
             (card) => card.display_name === undefined && card.description === undefined)
           && $("t-choice").textContent === "可以提交（弃置其余 8 张）。",
         `action=${JSON.stringify(keepAction && keepAction.cards.map((card) => card.card_id))} 页脚="${$("t-choice").textContent}"`);
+      /* 验收修复（2026-12-07）：保留模式造的是**补集**（8 张），而 `picks` 是留下的 4 张。
+       * `submitAction` 会**无条件**先问 `selectionError`——旧实现拿 `picks.length` 比
+       * `action.cards.length`（4 !== 8），于是点「提交」在发请求前就被拦成「要弃 8 张牌
+       * （已选 4）」（`refreshSubmit` 算的是 `buildAction()`，按钮本身是亮的 ⇒ 表面症状是
+       * "按钮亮着但没反应"）。这条断言直接钉那个前置闸，不许它再另数一遍张数。 */
+      const keepBlocked = ui.selectionError(keepAction, ui.state.view.pending);
+      check("U-KEEP-03c 保留模式的补集能过 selectionError（提交键不被旧 count 比较锁死）",
+        keepAction !== null && keepBlocked === null,
+        `blocked="${keepBlocked}" cards=${keepAction && keepAction.cards.length} picks=${ui.state.picks.length}`);
 
       clickKeep();
       check("U-KEEP-04 切换模式即清空已选：回到弃置模式后 picks=[]、按钮/提示行都回到弃置档",
