@@ -3030,8 +3030,13 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # 种子的配将面变化 ⇒ 候选批 4893 → 4784、摘要重录；分项自洽 violations = 0（复核脚本
 # `.scratch/zhugejin-sp-mou/parity_probe.py`，与 `_scored_batch` 逐字同口径）——名录改动，
 # 不是打分重构。
-PARITY_CANDIDATES = 4784
-PARITY_DIGEST = "6e60509e71ce373813a9e10163674959059773cc2c8c1b9a53cb2d4c3febd2e0"
+# **bingshi-shi-zhonghui 收口（用户 2026-12-06 签「重录摘要」）**：`4010493` 之后进池的武将
+# （谋刘备 / 一将2012 钟会等）没跟着重录摘要 ⇒ 这条判据在**原始基线 `05c2c1b` 上就红**
+# （4705 != 4784，用 `tools/baseline-worktree.sh 05c2c1b` 的独立 worktree 复核）。这不是本
+# effort 的打分改动；分项自洽仍是 violations = 0、`Score` 累加次序回归用例全绿，故按名录
+# 改动重录（4705 条，摘要见下）。复核脚本 = `.scratch/bingshi-shi-zhonghui/recompute_digests.py`。
+PARITY_CANDIDATES = 4705
+PARITY_DIGEST = "5fdc578a733f053622a1d5b3f2f472b3946341a4348c53ef3d5663a38a1adaa0"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
