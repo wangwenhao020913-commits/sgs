@@ -640,13 +640,13 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   display: grid; place-items: center; border-radius: 50%;
   background: var(--ok); color: #fff; font-size: calc(10 * var(--dsu)); font-weight: 700;
 }
-/* 用户 2026-12-07 验收口径（hand-stack 票 03）：不可用 = **不透明置灰**。
- * 灰度滤镜压掉颜色、但**不再降透明度**（半透明的牌面在实机上读不清）；`.dis` 仍是唯一机制。 */
-.card.face.dis { filter: grayscale(1); opacity: 1; cursor: not-allowed; }
+/* 用户 2026-12-07 验收口径（hand-stack 票 03）：不可用 = **不透明置灰**，灰度用
+ * **改动前那一档**（`grayscale(.4) contrast(.92)`，不是全黑白）；半透明（opacity .42）去掉。 */
+.card.face.dis { opacity: 1; filter: grayscale(.4) contrast(.92); cursor: not-allowed; }
 /* hand-stack 票 03（spec §2 Q15 / §3.2）：保留模式下"不计入上限、自动留下"的牌，牌面底部
  * 一行 9 号小字。**不**改牌面本身的灰（仍是常规 `.dis`；用户 2026-12-07 口径：`.dis` 本身 =
- * 不透明灰度，不搬原型变体 A 的灰牌面 + 说明条），也不新增类去表达"自动留下"（Q15 只要
- * 常规置灰 + 这一行字）。
+ * 之前那档灰度、不半透明，不搬原型变体 A 的灰牌面 + 说明条），也不新增类去表达"自动留下"
+ * （Q15 只要常规置灰 + 这一行字）。
  * 位置贴底行上方（bottom 22）、左右各让 3：不盖左上花色点数与顶部牌名；堆叠时它大多被
  * 右邻盖住——那没关系，提示行会点名。文案由 `interaction.js:cardChip` 挂，这里只管版式。 */
 .card.face .discard-auto-mark {
@@ -1285,8 +1285,9 @@ button.mini-slot { cursor: pointer; }
 }
 .mini-slot.sel { border-color: var(--accent); background: var(--accent-soft); }
 .mini-slot.picked { border-color: var(--ok); background: #e7f5ec; box-shadow: inset 0 0 0 2px var(--ok); }
-/* 用户 2026-12-07 验收口径：不可用槽位同样**不透明置灰**（灰度滤镜 + opacity: 1）。 */
-.mini-slot.dis { filter: grayscale(1); opacity: 1; cursor: not-allowed; }
+/* 用户 2026-12-07 验收口径：不可用槽位与牌面同口径——**不半透明**、用改动前那一档灰度
+ * （`grayscale(.4)`；槽位原先没有 filter，这里按"不透明 + 同一档灰度"补齐）。 */
+.mini-slot.dis { opacity: 1; filter: grayscale(.4); cursor: not-allowed; }
 
 /* lei 票 05：被废除（封印）的判定 / 装备区。视觉语言与「技能失效」同一套
   （`.skill.suppressed` 的 `.skill-ban` svg，见 `table.js: applySkillState`）：

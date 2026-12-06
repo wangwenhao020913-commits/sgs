@@ -1780,29 +1780,37 @@ def test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand() ->
         f"可点卡面还要有外晕（不能只改底色）：{card_pickable}"
     )
 
-    # 用户 2026-12-07 验收口径（hand-stack 票 03）：不可用 = **不透明置灰**。
-    # `.dis` 用灰度滤镜压掉颜色，但**不再降透明度**（半透明的牌面在实机上读不清）；
-    # 仍是 `.dis` 这一个机制，不新增类。
+    # 用户 2026-12-07 验收口径（hand-stack 票 03）：不可用 = **不透明置灰**，但灰度档
+    # 用**改动前那一档**（卡面 `grayscale(.4) contrast(.92)`，不是全黑白 `grayscale(1)`）；
+    # 半透明（opacity .42 / .4）去掉。仍是 `.dis` 这一个机制，不新增类。
     for selector in (".mini-slot.dis", ".card.face.dis"):
         body = _css_rule(selector)
-        assert re.search(r"filter:\s*grayscale\(1\)", body), (
-            f"{selector} 置灰必须用 filter: grayscale(1)（不透明灰度）：{body}"
+        assert re.search(r"filter:\s*grayscale\(\.4\)", body), (
+            f"{selector} 置灰必须用改动前那一档 filter: grayscale(.4)：{body}"
         )
+        if selector == ".card.face.dis":
+            assert re.search(r"contrast\(\.92\)", body), (
+                f"{selector} 的灰度档还要带 contrast(.92)（原样）：{body}"
+            )
         opacity = re.search(r"opacity:\s*([0-9.]+)", body)
         assert opacity is None or float(opacity.group(1)) == 1.0, (
             f"{selector} 不许半透明（opacity 缺失或 1）：{body}"
         )
         assert re.search(r"cursor:\s*not-allowed", body), body
 
-    # 牌桌皮肤（battle-ui.css）覆盖同名规则：真正生效的那两条也必须是不透明灰度。
+    # 牌桌皮肤（battle-ui.css）覆盖同名规则：真正生效的那两条也必须同一档灰度、不半透明。
     battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
     for selector in ("#table-shell .mini-slot.dis", "#table-shell .card.face.dis"):
         match = re.search(rf"{re.escape(selector)}\s*\{{(?P<body>[^}}]*)\}}", battle)
         assert match is not None, f"battle-ui.css 里找不到 {selector}"
         body = match.group("body")
-        assert re.search(r"filter:\s*grayscale\(1\)", body), (
-            f"{selector} 必须 filter: grayscale(1)：{body}"
+        assert re.search(r"filter:\s*grayscale\(\.4\)", body), (
+            f"{selector} 必须 filter: grayscale(.4)（改动前那一档）：{body}"
         )
+        if selector.endswith(".card.face.dis"):
+            assert re.search(r"contrast\(\.92\)", body), (
+                f"{selector} 的灰度档还要带 contrast(.92)（原样）：{body}"
+            )
         opacity = re.search(r"opacity:\s*([0-9.]+)", body)
         assert opacity is None or float(opacity.group(1)) == 1.0, (
             f"{selector} 不许半透明（opacity 缺失或 1）：{body}"
@@ -14096,7 +14104,8 @@ def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None
     """保留模式下"不计入上限、自动留下"的牌：**常规** `.dis` + 底部 9 号小字 + 悬停理由。
 
     spec §2 Q15：只画常规 `.dis`，不叠加第二套"自动留下"的表达（原型变体 A 的灰牌面 +
-    说明条不搬）。用户 2026-12-07 验收口径：`.dis` 本身 = **不透明灰度**（由
+    说明条不搬）。用户 2026-12-07 验收口径：`.dis` 本身 = **改动前那档灰度**
+    （`grayscale(.4) contrast(.92)`）、**不半透明**（由
     `test_selectable_cards_share_one_pickable_class_on_the_table_and_in_hand` 钉住）；
     这里钉的是额外那一行**不被压暗**的小字，以及 JS 侧不新增类 / 滤镜。
     小字只住 `style.css` 一条规则：绝对定位贴牌面底部（不盖左上花色点数与牌名）、9 号字、
@@ -14116,8 +14125,8 @@ def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None
         "底部小字由 `cardChip` 按同一判据挂上：" + chip
     )
     assert "proto-auto" not in interaction and "grayscale" not in interaction, (
-        "不要搬原型变体 A 的第二套表达（灰牌面 + 说明条）；`.dis` 本身是不透明灰度，"
-        "JS 不额外加类 / 滤镜：" + chip
+        "不要搬原型变体 A 的第二套表达（灰牌面 + 说明条）；`.dis` 本身是改动前那档灰度、"
+        "不半透明，JS 不额外加类 / 滤镜：" + chip
     )
 
     rules = _css_rules()
@@ -14131,6 +14140,6 @@ def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None
     )
     assert "pointer-events: none" in body, body
     assert "opacity" not in body and "filter" not in body, (
-        "小字这一条不参与 `.dis` 的置灰（不透明灰度在牌面规则上），本身也不该被压暗："
-        + body
+        "小字这一条不参与 `.dis` 的置灰（牌面规则是改动前那档灰度、不半透明），"
+        "本身也不该被压暗：" + body
     )
