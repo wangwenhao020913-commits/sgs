@@ -14416,13 +14416,25 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       if (ui.state.view.pending === before) break; // 这一轮没推进 ⇒ 别死循环
     }
     const legal = (disc && disc.legal_actions) || [];
-    check("U-HS-10 真会话弃牌阶段：线上是一副骨架（1 条空 cards 的 DiscardCards + structural + count）",
+    // hand-stack 票 02 评审修复：读取方断言走**真实产出路径**——`pickable` 由投影
+    // （`projection.pending_payload`）从候选生成期那份池转发，上面 U-HS-05..09 是合成的面；
+    // 这里读真会话真载荷。本局座位 0 = 关羽、手里没有「不计入上限」的牌 ⇒ 池 = 全部手牌，
+    // 故 `pickable` 必须与**同一份真视图的** `self_hand` 等长且覆盖每一张。
+    const discHand = disc
+      ? (ui.state.view.snapshot.self_hand || []).map((card) => card.card_id)
+      : [];
+    const discPickable = (disc && disc.pickable) || null;
+    const pickableCoversHand = Array.isArray(discPickable)
+      && discPickable.length === discHand.length
+      && discHand.every((id) => discPickable.map(String).includes(String(id)));
+    check("U-HS-10 真会话弃牌阶段：线上是一副骨架（1 条空 cards 的 DiscardCards + structural + count），且投影下发 pickable = 全部手牌",
       Boolean(disc) && disc.structural === true
         && legal.length === 1 && legal[0].kind === "DiscardCards"
         && (legal[0].cards || []).length === 0
         && Number(disc.count) > 0
-        && disc.seq === legal[0].answers_seq,
-      `discard=${Boolean(disc)} structural=${disc && disc.structural} legal=${legal.length} cards=${legal[0] && (legal[0].cards || []).length} count=${disc && disc.count}`);
+        && disc.seq === legal[0].answers_seq
+        && pickableCoversHand,
+      `discard=${Boolean(disc)} structural=${disc && disc.structural} legal=${legal.length} cards=${legal[0] && (legal[0].cards || []).length} count=${disc && disc.count} pickable=${Array.isArray(discPickable) ? discPickable.length : JSON.stringify(discPickable)} hand=${discHand.length} covers=${pickableCoversHand}`);
 
     const submitted = Boolean(disc) && await discardPhase();
     const run = discardRuns[discardRuns.length - 1];
