@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import pytest
 
-from sgs.data import load_content_pack
+from sgs.data import hero_skill_id, load_content_pack
 from sgs.effects import UseContext, behavior_for, legal_actions_for
 from sgs.engine import Engine, IllegalActionError
+from sgs.resolution import Frame
+from sgs.skills.awakening import awakening_skill_verdict
+from sgs.skills.catalog import MATCH_OWNER_KEY
 from sgs.state import EndPhase, FrameKind, MoveReason, Pass, PlayerView, QueryKind, UseCard
 from sgs.timing import Timing
 
@@ -29,6 +32,7 @@ from support import (
     SeatSpec,
     build_state,
     cards_of_type,
+    deck_excluding,
     play_phase_peach_engine,
     run_turns,
 )
@@ -832,3 +836,146 @@ def test_an_illegal_peach_answer_is_rejected_without_touching_the_state():
         )
 
     assert [player.hp for player in engine.state.players] == before
+
+
+# ---------------------------------------------------------------------------
+# 觉醒技在 `NEAR_DEATH_ENTER` 上读 `damage_source`（bingshi-shi-zhonghui 票 07）
+# ---------------------------------------------------------------------------
+#
+# 濒死帧没有 `source` 键，只有 `damage_source`（`life_decrease_trigger_near_death` 的
+# 推送载荷）。标准觉醒判定 `awakening_skill_verdict` 的**时机**因此要在 `source` 缺省时
+# 回退读 `damage_source`；`source` 存在时（所有既有觉醒时机）语义逐字节不变。
+#
+# 这里借【潜心】的实例做"条件视为满足"的载体（票 11 的【迂难】在票 11 才落地）；
+# 觉醒判定是**共享**的，`skill_id` 只用于查 `skill_state` 的条件位，不影响时机读法。
+
+QIANXUE = hero_skill_id("jie_xushu", "qianxue")
+QINXUE = hero_skill_id("jie_lvmeng", "qinxue")
+POSHI = hero_skill_id("lukang_mobile", "poshi")
+XINHAN = hero_skill_id("feng_guanyu", "xinhan")
+
+
+def _near_death_enter_frame(
+    owner: int, damage_source: int | None, *, include_key: bool = True
+) -> Frame:
+    """合成一个濒死帧：载荷形状与 `life_decrease_trigger_near_death` 一致。
+
+    ``MATCH_OWNER_KEY`` 平时由派发环在回调前写进帧；本文件直接调判定，故自己写。
+    """
+    data = {MATCH_OWNER_KEY: owner, "target": 0, "dying": True}
+    if include_key:
+        data["damage_source"] = damage_source
+    return Frame(kind=FrameKind.NEAR_DEATH, data=data)
+
+
+def _awakening_engine(hero_id: str) -> Engine:
+    """两人局：座位 0 = ``hero_id``（带该武将的觉醒技实例），座位 1 无武将。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=hero_id), SeatSpec()],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def test_an_awakening_on_near_death_enter_sees_the_damage_source():
+    """真实伤害链：座位 0 把座位 1 打进濒死 ⇒ 栈上的濒死帧带 `damage_source=0`。
+
+    票 07 之前判定读 ``source``（濒死帧没有这个键）⇒ 恒 ``False``；回退读之后时机命中，
+    verdict 返回 ``None``（觉醒条件留给调用方现算），这正是【迂难】在票 11 需要的形态。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4, hand=(SLASH[0],), hero="jie_xushu"),
+            SeatSpec(hp=1, hand=(PEACH[0], PEACH[1])),
+        ],
+        deck=DECK,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    reached = _advance_to_first_peach(
+        engine, players=[_ScriptedPlayer(0, slash_budget=1), _ScriptedPlayer(1)]
+    )
+    assert reached and engine.pending is not None
+    near_death = next(
+        frame for frame in engine.stack.frames if frame.kind is FrameKind.NEAR_DEATH
+    )
+    assert near_death.data.get("damage_source") == 0, "濒死帧带这次伤害的来源座位"
+    assert "source" not in near_death.data, "濒死帧本来就没有 `source` 键"
+
+    near_death.data[MATCH_OWNER_KEY] = 0
+    assert awakening_skill_verdict(engine, near_death, QIANXUE) is None, (
+        "时机 = 造成濒死的伤害来源是持有者自己"
+    )
+
+
+def test_a_near_death_without_a_damage_source_does_not_match_the_owner():
+    """失去体力 / 上限减少的濒死没有来源（规则 §4.15）⇒ 不认作"你造成的"。"""
+    engine = _awakening_engine("jie_xushu")
+
+    assert awakening_skill_verdict(
+        engine, _near_death_enter_frame(0, None), QIANXUE
+    ) is False, "`damage_source=None` 不匹配持有者"
+    assert awakening_skill_verdict(
+        engine, _near_death_enter_frame(0, None, include_key=False), QIANXUE
+    ) is False, "没有 `damage_source` 键同样不匹配"
+
+
+def test_a_near_death_caused_by_another_seat_does_not_match_the_owner():
+    engine = _awakening_engine("jie_xushu")
+
+    assert awakening_skill_verdict(
+        engine, _near_death_enter_frame(0, 1), QIANXUE
+    ) is False, "濒死是别人造成的 ⇒ 不是持有者的时机"
+
+
+def test_the_satisfied_condition_bypass_still_works_on_near_death():
+    """模拟【辉逝】：条件视为满足后，濒死时机一到就放行；时机（归属）仍恒判。"""
+    engine = _awakening_engine("jie_xushu")
+    assert engine.satisfy_awakening_condition(0, QIANXUE) is True
+
+    assert awakening_skill_verdict(
+        engine, _near_death_enter_frame(0, 0), QIANXUE
+    ) is True, "条件已被视为满足 ⇒ 时机一到就触发"
+    assert awakening_skill_verdict(
+        engine, _near_death_enter_frame(0, 1), QIANXUE
+    ) is False, "辉逝只满足条件；别人造成的濒死仍不是它的时机"
+
+
+@pytest.mark.parametrize(
+    ("hero_id", "skill_id"),
+    [
+        ("jie_xushu", QIANXUE),
+        ("jie_lvmeng", QINXUE),
+        # 票面的「决堰」指陆抗移动版这条觉醒（【破势】以【决堰】为代价 / 载体）。
+        ("lukang_mobile", POSHI),
+        ("feng_guanyu", XINHAN),
+    ],
+    ids=["qianxue", "qinxue", "poshi", "xinhan"],
+)
+def test_existing_awakening_timings_are_unchanged(hero_id: str, skill_id: str):
+    """四条既有觉醒技的时机帧都带 `source` ⇒ 回退不生效，`source` 仍是唯一判据。
+
+    这一条钉两半：① 同时带一个**不匹配**的 `damage_source`，`source` 命中就照旧放行；
+    ② 只有 `damage_source` 命中、`source` 不命中 ⇒ 照旧拒绝（回退只在 `source` 缺省时读，
+    不会把既有觉醒时机改成读 `damage_source`）。四条技能的真实结算行为由各自的单文件兜底。
+    """
+    engine = _awakening_engine(hero_id)
+
+    own = Frame(
+        kind=FrameKind.DAMAGE,
+        data={MATCH_OWNER_KEY: 0, "source": 0, "damage_source": 1},
+    )
+    assert awakening_skill_verdict(engine, own, skill_id) is None, (
+        "`source` 命中 ⇒ 时机成立（`damage_source` 不参与）"
+    )
+
+    decoy = Frame(
+        kind=FrameKind.DAMAGE,
+        data={MATCH_OWNER_KEY: 0, "source": 1, "damage_source": 0},
+    )
+    assert awakening_skill_verdict(engine, decoy, skill_id) is False, (
+        "`source` 不命中 ⇒ 拒绝；回退不会让 `damage_source` 顶替既有时机"
+    )

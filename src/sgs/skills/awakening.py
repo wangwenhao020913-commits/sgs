@@ -130,6 +130,9 @@ def _awakening_verdict(host: Any, frame: Any, skill_id: str) -> bool | None:
     - **时机**：帧事件的来源座位是不是**持有者本人**。阶段体帧的 ``source`` 是当前回合角色
       ⇒ "自己的准备 / 结束阶段"；伤害帧的 ``source`` 是**伤害来源** ⇒ "自己造成伤害后"。
       时机不符一律 ``False``：辉逝置过位也一样（它满足的是**条件**，不是时机）；
+      ``source`` 缺省时回退读 ``damage_source``——濒死帧没有 ``source`` 键，只有这次伤害的
+      来源座位（bingshi-shi-zhonghui 票 07；Q12B 只认伤害 = 失去体力 / 上限减少的
+      ``damage_source`` 是 ``None``，回退自然判假）；
     - **觉醒条件**：在飞（:data:`_AWAKENING_COMMITTED`，effect 已提交、重入不再按新状态
       重算）或已被"视为满足"（:func:`~sgs.skills.catalog.awakening_condition_satisfied`，
       辉逝置位）⇒ **``True``**；否则 **``None``**，由调用方按状态现算。
@@ -140,7 +143,12 @@ def _awakening_verdict(host: Any, frame: Any, skill_id: str) -> bool | None:
     触发——用户 2026-11-14 报障）。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
-    if owner is None or frame.data.get("source") != owner:
+    source = frame.data.get("source")
+    if source is None:
+        # 濒死帧的时机来源（bingshi-shi-zhonghui 票 07）：NEAR_DEATH 帧没有 ``source``，
+        # 只有 ``damage_source``。既有觉醒时机的帧都带 ``source``，回退不生效 ⇒ 语义不变。
+        source = frame.data.get("damage_source")
+    if owner is None or source != owner:
         return False
     if frame.data.get(_AWAKENING_COMMITTED) == owner:
         return True  # 在飞：effect 已经提交，重入不再重算觉醒条件
