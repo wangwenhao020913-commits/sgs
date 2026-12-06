@@ -462,7 +462,7 @@ def test_static_content_types_cover_png_and_jpeg(
 
 
 # ---------------------------------------------------------------------------
-# 3. 生成工具：A+B+C 匹配、幂等、作者文件跨重建保留
+# 3. 生成工具：A+B+C 匹配、幂等、作者文件跨重建保留、默认只增不删 / --prune（票 09）
 # ---------------------------------------------------------------------------
 
 
@@ -475,6 +475,8 @@ def _load_build_portraits():
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # 先登记再执行：模块里的 ``@dataclass`` 要按 ``cls.__module__`` 回查 ``sys.modules``。
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -564,3 +566,151 @@ def test_a_missing_resource_pack_does_not_wipe_the_existing_tree(
 
     assert module.main(["--pack", str(tmp_path / "no-such-pack")]) == 1
     assert existing.read_bytes() == JPEG_BYTES
+
+
+def test_a_hero_the_pack_cannot_match_keeps_the_portrait_already_in_the_repo(
+    tmp_path: Path,
+) -> None:
+    """源盘没有这个武将的形象图 ⇒ 仓里已有那张**保留**（旧实现先 ``rmtree``，等于按源盘删仓）。
+
+    票面实测（2026-12-06）：那时它并不只增不删——一次跑掉 35 张「界X」立绘，因为当前素材盘里
+    没有 ``界X/形象.jpg``，而仓里那张是历史素材盘落的、已验收过。源盘没图**不等于**仓里该删。
+    """
+    import json
+
+    module = _load_build_portraits()
+    pack = tmp_path / "pack"
+    _fake_pack(pack)
+    out = tmp_path / "pic" / "portraits"
+    module.OUT = out
+    committed = out / "关羽" / "界关羽" / "界关羽.jpg"
+    committed.parent.mkdir(parents=True)
+    committed.write_bytes(PNG_BYTES)
+
+    assert module.main(["--pack", str(pack)]) == 0
+    assert module.main(["--pack", str(pack)]) == 0  # 幂等：第二跑照样不删
+
+    assert committed.read_bytes() == PNG_BYTES, "默认只管新增，源盘没图不等于仓里该删"
+    rows = {
+        row["name"]: row
+        for row in json.loads((out / "index.json").read_text(encoding="utf-8"))["heroes"]
+    }
+    assert (rows["界关羽"]["rule"], rows["界关羽"]["portrait"]) == (
+        "-",
+        "关羽/界关羽/界关羽.jpg",
+    )
+    assert rows["界关羽"]["portrait_from"] == "repo"
+
+
+def test_a_byte_different_portrait_is_kept_until_forced(tmp_path: Path) -> None:
+    """源盘那张与仓内那张**字节不同** ⇒ 默认不覆盖（不静默换掉已验收的立绘），``--force`` 才换。"""
+    module = _load_build_portraits()
+    pack = tmp_path / "pack"
+    _fake_pack(pack)
+    out = tmp_path / "pic" / "portraits"
+    module.OUT = out
+    committed = out / "关羽" / "关羽" / "关羽.jpg"
+    committed.parent.mkdir(parents=True)
+    committed.write_bytes(PNG_BYTES)
+
+    assert module.main(["--pack", str(pack)]) == 0
+    assert committed.read_bytes() == PNG_BYTES, "字节不同 ⇒ 默认保留仓内那张"
+
+    assert module.main(["--pack", str(pack), "--force"]) == 0
+    assert committed.read_bytes() == JPEG_BYTES
+
+
+def test_prune_prints_the_list_and_deletes_only_when_forced(
+    tmp_path: Path, capsys
+) -> None:
+    """删除是显式动作：``--prune`` 只打印清单，``--prune --force`` 才落删（可审计）。"""
+    module = _load_build_portraits()
+    pack = tmp_path / "pack"
+    _fake_pack(pack)
+    out = tmp_path / "pic" / "portraits"
+    module.OUT = out
+    assert module.main(["--pack", str(pack)]) == 0
+    orphan = out / "关羽" / "界关羽" / "界关羽.jpg"
+    orphan.write_bytes(PNG_BYTES)  # 仓里那张：源盘没有，只存在于 git 里
+
+    assert module.main(["--pack", str(pack)]) == 0
+    assert orphan.exists(), "默认跑一次不许删"
+
+    assert module.main(["--pack", str(pack), "--prune"]) == 0
+    printed = capsys.readouterr().out
+    assert "将删除 1 张立绘" in printed
+    assert "关羽/界关羽/界关羽.jpg" in printed
+    assert "未删除任何文件" in printed
+    assert orphan.exists(), "--prune 不带 --force 只打印清单"
+
+    assert module.main(["--pack", str(pack), "--prune", "--force"]) == 0
+    assert not orphan.exists()
+
+
+def test_pruning_never_touches_the_voice_tree_or_the_author_file(
+    tmp_path: Path,
+) -> None:
+    """``voice/**`` 归 ``build-skill-voices.py``、``作者.txt`` 归用户手编：
+
+    连 ``--prune --force`` 也只碰 ``<显示名称>.<jpg|jpeg|png>``（票 09 的 C 档）——两个工具
+    因此互不清场，跑的顺序不影响结果。
+    """
+    module = _load_build_portraits()
+    pack = tmp_path / "pack"
+    _fake_pack(pack)
+    out = tmp_path / "pic" / "portraits"
+    module.OUT = out
+    assert module.main(["--pack", str(pack)]) == 0
+
+    hero_dir = out / "关羽" / "界关羽"
+    (hero_dir / "界关羽.jpg").write_bytes(PNG_BYTES)
+    author = hero_dir / "作者.txt"
+    author.write_bytes("画师：甲\n".encode("utf-8"))
+    voice = hero_dir / "voice" / "武圣" / "界关羽_武圣_1.mp3"
+    voice.parent.mkdir(parents=True)
+    voice.write_bytes(b"ID3fake-mp3")
+    before = set(_tree_snapshot(out))
+
+    assert module.main(["--pack", str(pack), "--prune", "--force"]) == 0
+
+    assert not (hero_dir / "界关羽.jpg").exists()
+    assert author.read_bytes() == "画师：甲\n".encode("utf-8")
+    assert voice.read_bytes() == b"ID3fake-mp3"
+    assert set(_tree_snapshot(out)) == before - {"关羽/界关羽/界关羽.jpg"}
+
+
+def test_the_index_snapshot_names_the_same_portrait_the_server_serves(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """同目录里有 ``X.jpg`` 与 ``X.png`` 两张时，服务端按 ``.jpg → .jpeg → .png`` 取第一张。
+
+    快照记的是**服务端实际会发的那张**（这里是被保留下来的旧图），并把"刚写的这张被遮住"
+    报出来——否则"快照说有图"与"界面发出去的是另一张"各说各话。
+    """
+    import json
+
+    from sgs_web.portraits import portrait_index
+
+    module = _load_build_portraits()
+    pack = tmp_path / "pack"
+    _fake_pack(pack)
+    (pack / "组三" / "于禁" / "形象.jpg").write_bytes(PNG_BYTES)  # 源盘那张是 PNG 容器
+    out = tmp_path / "pic" / "portraits"
+    module.OUT = out
+    old = out / "于禁" / "锋·于禁" / "锋·于禁.jpg"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(JPEG_BYTES)
+
+    assert module.main(["--pack", str(pack)]) == 0
+    printed = capsys.readouterr().out
+
+    assert (old.parent / "锋·于禁.png").is_file(), "按魔数落 .png（只增，不删旧 .jpg）"
+    monkeypatch.setenv("SGS_ART_DIR", str(out))
+    served = portrait_index()["锋·于禁"]["portrait"]
+    rows = {
+        row["name"]: row
+        for row in json.loads((out / "index.json").read_text(encoding="utf-8"))["heroes"]
+    }
+    assert rows["锋·于禁"]["portrait"] == served == "于禁/锋·于禁/锋·于禁.jpg"
+    assert rows["锋·于禁"]["portrait_from"] == "repo"
+    assert "遮罩 1" in printed and "于禁/锋·于禁/锋·于禁.jpg" in printed
