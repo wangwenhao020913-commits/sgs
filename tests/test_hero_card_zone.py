@@ -285,6 +285,11 @@ def test_every_placement_skill_declares_the_three_facts():
         SIDI,
         XUSHENG_POJUN,
         JIE_XUSHENG_POJUN,
+        # yijiang-2012-zhonghui 票 01：钟会【权计】的「权」= 放**自己**武将牌上、永不自动归还
+        # （由 ☆【排异】自己消费）、同时加手牌上限（`extra_effect=True`）。
+        "hero.zhong_hui.quanji",
+        # 同票 02：界钟会的同一条技能（独立武将、独立区键）。
+        "hero.jie_zhong_hui.quanji",
     }
     for skill_id, decl in declared.items():
         definition = CATALOG[skill_id]

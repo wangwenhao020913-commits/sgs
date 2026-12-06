@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "pack_id": "jie_yijiang_2012",
+  "heroes": [
+    {
+      "id": "jie_zhong_hui",
+      "name": "界钟会",
+      "true_name": "钟会",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "jie-yijiang-2012",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "quanji",
+          "name": "权计",
+          "skill_type": "NORMAL",
+          "placement": {
+            "visibility": "public",
+            "return_timing": "never",
+            "extra_effect": true
+          }
+        },
+        {
+          "id": "zili",
+          "name": "自立",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "paiyi",
+          "name": "排异",
+          "skill_type": "NORMAL",
+          "granted_by": "zili"
+        }
+      ]
+    }
+  ]
+}

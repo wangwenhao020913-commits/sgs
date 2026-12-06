@@ -159,6 +159,17 @@ from .use_after import JIANYING_FLOW, _jianying_condition
 # `catalog` 末尾 import 之前就已定义的声明面，不依赖本模块 ⇒ 不回环。
 from .move_after import gains_card, loses_card, move_event
 
+# 一将成名-2012·钟会 / 界钟会（yijiang-2012-zhonghui 票 01 / 02）：☆【排异】是 A 族声明，
+# 只能住本模块；「权」的 id 与区键由 `hero_yijiang_2012` 一处定义（**单向**依赖：那边不 import
+# 本模块，故不绕回半初始化的 `active`——与上面 `use_after` / `move_after` 两行同姿态）。
+from .hero_yijiang_2012 import (
+    JIE_ZHONGHUI_PAIYI,
+    JIE_ZHONGHUI_QUANJI,
+    ZHONGHUI_PAIYI,
+    ZHONGHUI_QUANJI,
+    quanji_zone_key,
+)
+
 __all__ = [
     "ACTIVATIONS",
     "ACTIVE_SKILLS",
@@ -12702,11 +12713,210 @@ _JUNXING = ActiveSkill(
 """【峻刑】的声明（A 族；两步都问自己的牌 / 场上的座位 ⇒ 清单渲得出，翻预发动）。"""
 
 
+# ---------------------------------------------------------------------------
+# 一将成名-2012·钟会 ☆【排异】（yijiang-2012-zhonghui 票 01；用户 2026-12-06 一次签）
+#
+#     排异　出牌阶段限一次，你可以移去一张“权”，令一名角色摸两张牌，然后若该角色的手牌数
+#           大于你，你对其造成1点伤害。
+#
+# 五处读法（票面 §3）：
+#
+# - **代价** = 移去一张「权」⇒ 武将牌上的牌**置入弃牌堆**（`三国杀详细规则.txt` §15.2 L1522–L1538；
+#   `MoveReason.PUT`，样板 = 曹真【司敌】②）。**由玩家自选哪一张**（牌面没写"第一张"；
+#   先例 = `.scratch/yijiang-2014-round3/issues/03-caozhen.md` §0.2 Q2 的用户裁定）⇒ 它是
+#   流水线的第 1 步（`PickCards(zones=(Zone.HERO,), hero_zone=…)`；前端落既有 `heroPick` 弹窗）。
+# - **目标** = 一名角色（**含自己**；默认读法（二）① / 账本 L1259）⇒ 池 = 全部存活座位，恒非空。
+# - **「然后若」的比较时点** = 目标摸完两张之后**现算**（"然后"把比较放在摸牌之后）。
+# - **伤害** = 来源钟会、无渠道牌、1 点普通伤害（`_push_damage`；不继承任何外层帧的渠道牌）。
+# - **目标是自己** ⇒ 两边手牌数就是同一个数，恒不满足「大于」⇒ 只摸两张、不造成伤害。
+# ---------------------------------------------------------------------------
+
+_PAIYI_QUANJI: Mapping[str, str] = MappingProxyType(
+    {
+        ZHONGHUI_PAIYI: ZHONGHUI_QUANJI,
+        JIE_ZHONGHUI_PAIYI: JIE_ZHONGHUI_QUANJI,
+    }
+)
+"""☆【排异】→ 它读的那条【权计】id（标 / 界各一条，区的实例键不同）。"""
+
+_PAIYI_PICKED = "paiyi_picked"
+"""帧私有：付代价时选中的那张「权」（第二次进 effect 不重问）。"""
+
+_PAIYI_TARGET = "paiyi_target"
+"""帧私有：选中的目标座位（第二次进 effect 不重问）。"""
+
+_PAIYI_MOVED = "paiyi_moved"
+"""帧私有：那张「权」已经移去（搬牌挂起后续跑不重移）。"""
+
+_PAIYI_DRAWN = "paiyi_drawn"
+"""帧私有：摸两张已经发起（摸牌内联钩子挂起后不重摸）。"""
+
+_PAIYI_DAMAGED = "paiyi_damaged"
+"""帧私有：条件伤害已经压帧（重入不压第二个 DAMAGE 帧）。"""
+
+_PAIYI_REQUIREMENT = (
+    "出牌阶段限一次，你可以移去一张“权”，令一名角色摸两张牌，然后若该角色的手牌数大于你，"
+    "你对其造成1点伤害。"
+)
+"""【排异】的牌面逐字（``requirement`` 槽位）。"""
+
+_PAIYI_STEP_REQUIREMENTS: Mapping[str, str] = MappingProxyType(
+    {
+        "card": "移去一张“权”（武将牌上的牌）",
+        "seat": "选择一名角色（可以是自己），令其摸两张牌",
+    }
+)
+"""【排异】逐步文案（键 = 手写询问 ``skill_id`` 冒号后那段；``SELECT_CARDS`` 恒读 ``card``）。"""
+
+
+def _paiyi_seats(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """目标池 = **全部存活角色**（「一名角色」含自己 ⇒ 不排除持有者；池恒 ≥ 1）。"""
+    del frame, owner, chosen
+    return tuple(player.seat for player in state.players if player.alive)
+
+
+def _paiyi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选恒一条骨架：出牌阶段限一次 ∧ **自己武将牌上有「权」** 才产出。"""
+    if not _can_offer(state, ctx):
+        return current
+    quanji_id = _PAIYI_QUANJI[str(ctx.skill_id)]
+    if not state.hero_zone(ctx.subject, quanji_zone_key(ctx.subject, quanji_id)):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _paiyi_hero_face(host: Any, owner: int, quanji_id: str) -> Any:
+    """「权」区的选牌面：**只有弹窗渲得出来**（`heroPick`）。
+
+    区键要带实例维度（`ZoneRef(HERO, seat, owner:权计 id)`），`selection_face` 收
+    ``ZoneRef`` 才认得出这是哪一个放置区；只传 ``Zone.HERO`` 会落到"缺实例键直接
+    fail-closed"那条路上。
+    """
+    return host.selection_face(
+        owner,
+        (ZoneRef(Zone.HERO, owner, quanji_zone_key(owner, quanji_id)),),
+    )
+
+
+def _paiyi_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：**问**一张「权」→ **问**一名角色 → 移去 / 摸两张 / 条件伤害。
+
+    两问都住这里（``steps=()`）：第一步"移去哪一张「权」"是**武将牌上的牌**，那张面只有
+    `heroPick` 弹窗渲得出来；而清单模式把选牌步一律当**牌桌表面**（`preactivation.js`：
+    "座位步 / 选牌步到此为止"），武将牌上的牌在牌桌上点不动 ⇒ 当步骤写就是死路
+    （2026-12-06 窗口报障）。**次序仍按牌面**：先付代价、再选人。
+
+    三段各自一个帧私有游标：搬牌会内联派发"失去牌后"、摸牌会内联派发"获得牌后"（【清俭】）
+    ——重入既不重问、不重移也不重摸；伤害只在三段都成立之后压一次帧。
+    """
+    del answers  # 零步流水线：两问都由这里手写
+    state = host.state
+    owner = int(frame.data["source"])
+    quanji_id = _PAIYI_QUANJI[str(frame.data["skill_id"])]
+    if _PAIYI_PICKED not in frame.data:
+        picked = host.ask_selection(
+            frame,
+            owner="paiyi:card",
+            key="paiyi:card",
+            actor=owner,
+            timing=Timing.PHASE_PLAY_IDLE,
+            spec=SelectionSpec(zones=(Zone.HERO,), total=(1, 1), optional=False),
+            build_face=lambda: _paiyi_hero_face(host, owner, quanji_id),
+        )
+        if host.suspended(picked):
+            return "stay"
+        if not picked:
+            return None
+        frame.data[_PAIYI_PICKED] = int(tuple(picked)[0])
+    if _PAIYI_TARGET not in frame.data:
+        pool = _paiyi_seats(state, frame, owner, ())
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id="paiyi:seat",
+            options=tuple(_seat_choice(seat) for seat in pool),
+        )
+        if host.suspended(answer):
+            return "stay"
+        frame.data[_PAIYI_TARGET] = int(_option_seat(answer))
+    target = int(frame.data[_PAIYI_TARGET])
+    card = int(frame.data[_PAIYI_PICKED])
+    if not frame.data.get(_PAIYI_MOVED):
+        frame.data[_PAIYI_MOVED] = True
+        control = host.move_in_frame(
+            frame,
+            state.refs((card,)),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.PUT,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    if not frame.data.get(_PAIYI_DRAWN):
+        frame.data[_PAIYI_DRAWN] = True
+        control = host.draw_for_hand(frame, target, 2)
+        if control == "stay":
+            return "stay"
+        if control is False:
+            return None  # 短摸即平局
+    if frame.data.get(_PAIYI_DAMAGED):
+        return None
+    if not state.player(owner).alive or not state.player(target).alive:
+        return None
+    if len(state.player(target).hand) <= len(state.player(owner).hand):
+        return None
+    frame.data[_PAIYI_DAMAGED] = True
+    _push_damage(host, frame, source=owner, target=target)
+    return "stay"
+
+
+PAIYI_FLOW = SkillFlow(name="paiyi", steps=(), effect=_paiyi_effect)
+"""【排异】的零步流水线：两问都住 effect（移去一张「权」→ 选一名角色 → 摸两张 → 条件伤害）。
+
+``steps=()` 是**必需的**：见 :func:`_paiyi_effect` 的 docstring。零步 + 手写询问的 A 族
+先例 = 【苦肉】【业炎】【乱武】【慧识】【左幸】【星魂】（`active.py` 各段；`steps=()` 的
+技能**不能**翻 ``preactivated``：清单为空时翻了等于把技能按钮关掉）。
+"""
+
+
+_ZHONGHUI_PAIYI = ActiveSkill(
+    "zhong_hui",
+    "paiyi",
+    _paiyi_offers,
+    flow=PAIYI_FLOW,
+    preactivated=False,
+    requirement=_PAIYI_REQUIREMENT,
+    step_requirements=_PAIYI_STEP_REQUIREMENTS,
+)
+"""钟会 ☆【排异】的声明（A 族；零步流水线：选「权」与选人都住 effect）。"""
+
+_JIE_ZHONGHUI_PAIYI = ActiveSkill(
+    "jie_zhong_hui",
+    "paiyi",
+    _paiyi_offers,
+    # 与钟会**同一份流水线 / 回调**：两版【排异】逐字相同，差别只在它读哪一条【权计】的区
+    # （`_PAIYI_QUANJI` 按 skill id 查）。
+    flow=PAIYI_FLOW,
+    preactivated=False,
+    requirement=_PAIYI_REQUIREMENT,
+    step_requirements=_PAIYI_STEP_REQUIREMENTS,
+)
+"""界钟会 ☆【排异】的声明（与标版共用实现；A4 的文案各自一份）。"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）。
     _SHANJIA,
     # 一将成名-2013·满宠【峻刑】（yijiang-2013-manchong-caochong 票 01）。
     _JUNXING,
+    # 一将成名-2012·钟会 ☆【排异】（yijiang-2012-zhonghui 票 01；觉醒后被授予的 A 族技）。
+    _ZHONGHUI_PAIYI,
+    # 界一将成名-2012·界钟会 ☆【排异】（同票 02；与标版同一份实现、区键不同）。
+    _JIE_ZHONGHUI_PAIYI,
     # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）/ 马谡【散谣】（票 02）。
     _MINGCE,
     _SANYAO,

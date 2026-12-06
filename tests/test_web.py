@@ -866,7 +866,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # bingshi-jie 票 01：兵势篇-节包·势赵云（真名「赵云」已在池里：与标准 / 界赵云同真名，
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 136 → 137 / 93 → 94。
-    assert len(flat) == 139 and len(catalog) == 94, (
+    assert len(flat) == 141 and len(catalog) == 95, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -13796,7 +13796,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 票 05：诸葛瑾【缓释】⇒ 299 → 300。
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 300 → 302（章武先摘出）；
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306。
-    assert len(expected_skills) == 306, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 312, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

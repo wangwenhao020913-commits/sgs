@@ -383,6 +383,9 @@ const OPTION_LABELS = Object.freeze({
   "zhengjun:bianzhen": "变阵",
   "zhengjun:mingzhi": "鸣止",
   "zhengjun:draw_two": "摸两张牌",
+  // 一将成名-2012·钟会【自立】（yijiang-2012-zhonghui 票 01）：觉醒的两项，逐字取牌面。
+  "zili:recover_one": "回复1点体力",
+  "zili:draw_two": "摸两张牌",
   "zhengjun:recover_one": "回复 1 点体力",
   "zhengjun:give": "令一名其他角色也获得奖励",
   "shiji:ok": "观看完毕",

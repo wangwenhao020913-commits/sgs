@@ -313,6 +313,8 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "suit": StepVisibility.PUBLIC,
     },
     "hero.zhugeliang.guanxing": {"cards": StepVisibility.HIDDEN},
+    # yijiang-2012-zhonghui 票 01：钟会【权计】/ ☆【排异】都是**零步**流水线（两问都住
+    # effect、由技能自己手写，选牌面只有 `heroPick` 弹窗渲得出来），故两条都不在本表。
     "hero.zhugezhan.zuilun": {"cards": StepVisibility.HIDDEN},
     "hero.zuoci.huashen": {"skill": StepVisibility.PUBLIC},
 }

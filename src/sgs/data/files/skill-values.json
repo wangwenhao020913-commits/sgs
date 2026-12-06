@@ -497,6 +497,18 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.jie_zhong_hui.paiyi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_zhong_hui.quanji": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_zhong_hui.zili": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.jie_zhouyu.fanjian": {
       "enabled": true,
       "rarity": "common"
@@ -1014,6 +1026,18 @@
       "rarity": "common"
     },
     "hero.zhenji.qingguo": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhong_hui.paiyi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhong_hui.quanji": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhong_hui.zili": {
       "enabled": true,
       "rarity": "common"
     },

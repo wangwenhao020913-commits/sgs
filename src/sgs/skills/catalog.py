@@ -5841,6 +5841,10 @@ from .negation import negation_skill_definitions  # noqa: E402  （末尾 import
 from .hero_zone import (  # noqa: E402  （末尾 import 是刻意的）
     hero_zone_skill_definitions,
 )
+from .hero_yijiang_2012 import (  # noqa: E402  （末尾 import 是刻意的）
+    jie_zhonghui_skill_definitions,
+    zhonghui_skill_definitions,
+)
 from .life_after import (  # noqa: E402  （末尾 import 是刻意的）
     life_after_skill_definitions,
 )
@@ -6017,6 +6021,8 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *awakening_skill_definitions(),
             *negation_skill_definitions(),
             *hero_zone_skill_definitions(),
+            *zhonghui_skill_definitions(),
+            *jie_zhonghui_skill_definitions(),
             *life_after_skill_definitions(),
             *death_after_skill_definitions(),
             *near_death_skill_definitions(),
