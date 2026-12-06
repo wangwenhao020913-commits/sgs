@@ -185,7 +185,6 @@ def _structural_discard(pending: dict[str, Any], action: Any) -> bool:
         and isinstance(action, dict)
         and action.get("kind") == "DiscardCards"
     )
-    return None
 
 
 def play(

@@ -48,7 +48,7 @@ def _bootstrap() -> None:
 _bootstrap()
 
 from sgs.data import Identity, Kingdom, RuleConfig, color_of_suit, load_content_pack  # noqa: E402
-from sgs.engine import Engine  # noqa: E402
+from sgs.engine import Engine, IllegalActionError  # noqa: E402
 from sgs.effects import is_legal_option_set, legal_actions_for  # noqa: E402
 from sgs.state import (  # noqa: E402
     ActivateSkill,
@@ -1185,11 +1185,24 @@ def test_the_ui_assembled_skeleton_discard_matches_the_engine_enumeration() -> N
     # 反例：同一组牌按 card_id 升序（= 点击顺序恰好升序时的形状）⇒ 不是成员。
     ascending = sorted(cards, key=lambda card: card["card_id"])
     assert ascending != cards, "构造前提：升序与手牌序不同"
-    assert parse_action({**built, "cards": ascending}) not in query.legal_actions, (
+    ascending_action = parse_action({**built, "cards": ascending})
+    assert ascending_action not in query.legal_actions, (
         "顺序错就不是候选 ⇒ 界面不能按 card_id 排序 / 按点击顺序出牌"
     )
 
+    # **服务端拒答**（spec §3.2 的安全网）：不在候选里的集合必须由引擎的**成员判定**拒收，
+    # 而不是"界面自己比对没找到"。拒收前后手牌 / 弃牌堆一个字节不动、同一问原样挂着。
     hand_before = list(engine.state.player(0).hand)
+    pile_before = list(engine.state.discard)
+    with pytest.raises(IllegalActionError, match="不在候选集合内") as rejected:
+        engine.submit(ascending_action)
+    assert rejected.value.expected == "候选集合的成员之一", (
+        f"引擎按成员判定拒收（不是结构 / 序号错误）：{rejected.value}"
+    )
+    assert list(engine.state.player(0).hand) == hand_before, "被拒的应答不改手牌"
+    assert list(engine.state.discard) == pile_before, "被拒的应答不改弃牌堆"
+    assert engine.pending is query, "被拒的应答让同一问原样挂着"
+
     engine.submit(parsed)
     run_queries(
         engine,
@@ -1197,9 +1210,11 @@ def test_the_ui_assembled_skeleton_discard_matches_the_engine_enumeration() -> N
         lambda e: e.finished or len(e.state.player(0).hand) < len(hand_before),
     )
     moved = [card for card in hand_before if card not in engine.state.player(0).hand]
-    assert sorted(moved) == sorted(chosen_ids), (
-        "引擎接受并真的弃掉了界面拼的那两张（成员判定通过，不是被形状谓词放行）"
+    assert moved == chosen_ids, (
+        "引擎接受并真的按**手牌顺序**弃掉了界面拼的那两张（`moved` 与候选同序）："
+        f"{moved} vs {chosen_ids}"
     )
-    assert sorted(engine.state.discard)[-2:] == sorted(chosen_ids), (
-        f"那两张进了弃牌堆：{engine.state.discard}"
+    assert engine.state.discard[len(pile_before):] == chosen_ids, (
+        "那两张按候选顺序追加进弃牌堆："
+        f"{engine.state.discard[len(pile_before):]} vs {chosen_ids}"
     )
