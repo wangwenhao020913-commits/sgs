@@ -52,6 +52,7 @@ from sgs.engine import Engine  # noqa: E402
 from sgs.effects import is_legal_option_set, legal_actions_for  # noqa: E402
 from sgs.state import (  # noqa: E402
     ActivateSkill,
+    DiscardCards,
     EndPhase,
     Pass,
     PlayCard,
@@ -65,7 +66,8 @@ from sgs.state import (  # noqa: E402
 )
 from sgs.state.protocol import parse_action  # noqa: E402
 from sgs.timing import Timing  # noqa: E402
-from sgs_web.projection import option_seats, pending_payload  # noqa: E402
+from sgs_web.projection import option_seats, pending_payload, visible_snapshot  # noqa: E402
+from sgs_web.session import Session  # noqa: E402
 from support import (  # noqa: E402
     SeatSpec,
     build_state,
@@ -1072,4 +1074,132 @@ def test_the_window_provider_loop_clicks_the_skill_then_picks_a_source_card() ->
     )
     assert state.player(1).hp == 1 and state.player(1).alive, (
         "求桃窗口把濒死者拉回 1 点（产物由**窗口**消费，技能自己不 start_use）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# hand-stack 票 05：DISCARD 候选只在**线上**收成一副骨架 —— 等值性探针（先验风险）
+#
+# spec §2 Q5 / §4：`_discard` 的 `C(池, count)` 全枚举仍留在**记录流 / 金录像 / AI 读的
+# 那一份**；线上只发 `{"kind": "DiscardCards", "cards": [], "answers_seq": seq}` 一条骨架，
+# 集合由界面按 `bareCardRef(self_hand[k])` 拼出来。服务端**没有**给 DiscardCards 开结构
+# 旁路（`submit` 的不枚举档只认 ArrangeCards / SelectOptions）⇒ 引擎收下它当且仅当它与
+# 全枚举里的某一条**逐字段相等**。`DiscardCards.cards` 是 **tuple，顺序有义**：`_discard`
+# 按 `player.hand` 顺序枚举 `combinations`，而 `PlayerView.self_hand` 是**同一份手牌顺序**
+# 的 `state.refs` ⇒ 界面必须按 `self_hand` 顺序出牌，不能按点击顺序 / card_id 排序。
+# ---------------------------------------------------------------------------
+
+
+def _discard_probe_engine() -> tuple[Engine, Session]:
+    """真引擎停在 **DISCARD**：座位 0 四张【杀】、hp 2 ⇒ 弃 2；手牌顺序**故意不是**升序。
+
+    手牌 = 4 张【杀】按 ``(第 4, 第 1, 第 3, 第 2)`` 的 card_id 顺序摆——于是
+    "按 card_id 升序出的牌"与"按手牌顺序出的牌"是两条**不同**的 ``DiscardCards``
+    （前者不在候选里），探针因此不会空转。摸牌阶段改成 0：手牌就是夹具给的那四张。
+    """
+    slashes = cards_of_type(PACK, "slash")[:4]
+    assert len(slashes) == 4, "standard_108 里至少要有四张【杀】"
+    hand = (slashes[3], slashes[0], slashes[2], slashes[1])
+    assert list(hand) != sorted(hand), "构造前提：手牌顺序不是 card_id 升序"
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hp=2, hp_max=2, hand=hand), SeatSpec()],
+        deck=deck_excluding(PACK, *hand),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.set_draw_phase_count(0, 0)
+    run_queries(
+        engine,
+        (_EndPlayPhaseSeat(), _EndPlayPhaseSeat()),
+        lambda e: getattr(e.pending, "kind", None) == "DISCARD",
+    )
+    session = Session(seed=1, ai="random", timeout_seconds=None, player_count=2)
+    session.engine = engine
+    session.human_seat = 0
+    return engine, session
+
+
+def test_the_ui_assembled_skeleton_discard_matches_the_engine_enumeration() -> None:
+    """**等价性探针**（hand-stack 票 05 的 stop-condition）：界面按骨架拼的弃牌必须被接受。
+
+    客户端那半就是本测试的组装（与 `answer.js:buildAction` 的新分支逐条同形）：
+
+    1. 手牌面取**线上那一份** ``visible_snapshot(session)["self_hand"]``（展示字段已追加）；
+    2. 每张只留 ``CARD_REF_KEYS`` 九键（= `core.js:bareCardRef`；服务端 `_FrozenModel`
+       是 ``extra="forbid"``，多一个 `display_name` 就被拒）；
+    3. 按 **`self_hand` 顺序**过滤掉没点的牌，拼 ``DiscardCards``；
+    4. ``parse_action`` 之后必须**逐字段等于**引擎全枚举里的那一条（`tuple` 顺序也相等），
+       并且**真的被 `engine.submit` 接受**（成员判定，不是形状谓词）。
+
+    反例（同一条测试里）：把同样的牌按 card_id 升序 / 点击顺序送上去 ⇒ 不在候选里。
+    这不是"假设"——它证明顺序确实有义，探针不是空转。
+    """
+    engine, session = _discard_probe_engine()
+    query = engine.pending
+    assert query is not None and str(query.kind) == "DISCARD"
+    assert query.count == 2, "构造前提：四张手牌 / hp 2 ⇒ 弃 2"
+    candidates = [
+        action for action in query.legal_actions if isinstance(action, DiscardCards)
+    ]
+    assert len(candidates) == 6, "全枚举仍在**询问模型**里（记录流 / 金录像那一份）"
+
+    # 挑一条**非首条**、且顺序不是 card_id 升序的候选（最后一条 = 手牌后两位的组合）。
+    chosen = candidates[-1]
+    chosen_ids = [card.card_id for card in chosen.cards]
+    assert chosen_ids != sorted(chosen_ids), (
+        f"构造前提：候选的 cards 按手牌序（不是 card_id 升序）：{chosen_ids}"
+    )
+
+    snapshot = visible_snapshot(session)
+    wire_hand = snapshot["self_hand"]
+    assert [card["card_id"] for card in wire_hand] == [
+        card.card_id for card in query.view.self_hand
+    ], "线上手牌面与询问视角同序（同一份 state.refs(player.hand)）"
+    assert all("display_name" in card for card in wire_hand), (
+        "前提：线上手牌面带展示字段（bareCardRef 因此不是恒等映射）"
+    )
+
+    picked = set(chosen_ids)
+    cards = [
+        {key: card[key] for key in CARD_REF_KEYS if key in card}
+        for card in wire_hand
+        if card["card_id"] in picked
+    ]
+    assert [card["card_id"] for card in cards] == chosen_ids, (
+        "按 self_hand 顺序过滤 ⇒ 与候选的 cards 同序"
+    )
+    assert all(set(card) == CARD_REF_KEYS for card in cards), (
+        f"只许九键上行：{sorted(cards[0])}"
+    )
+
+    built = {"kind": "DiscardCards", "cards": cards, "answers_seq": query.seq}
+    parsed = parse_action(built)
+    assert parsed == chosen, (
+        "界面拼的那条必须与全枚举里的那一条**逐字段相等**（含 tuple 顺序）："
+        f"{parsed.cards} vs {chosen.cards}"
+    )
+    assert parsed in query.legal_actions
+
+    # 反例：同一组牌按 card_id 升序（= 点击顺序恰好升序时的形状）⇒ 不是成员。
+    ascending = sorted(cards, key=lambda card: card["card_id"])
+    assert ascending != cards, "构造前提：升序与手牌序不同"
+    assert parse_action({**built, "cards": ascending}) not in query.legal_actions, (
+        "顺序错就不是候选 ⇒ 界面不能按 card_id 排序 / 按点击顺序出牌"
+    )
+
+    hand_before = list(engine.state.player(0).hand)
+    engine.submit(parsed)
+    run_queries(
+        engine,
+        (_EndPlayPhaseSeat(), _EndPlayPhaseSeat()),
+        lambda e: e.finished or len(e.state.player(0).hand) < len(hand_before),
+    )
+    moved = [card for card in hand_before if card not in engine.state.player(0).hand]
+    assert sorted(moved) == sorted(chosen_ids), (
+        "引擎接受并真的弃掉了界面拼的那两张（成员判定通过，不是被形状谓词放行）"
+    )
+    assert sorted(engine.state.discard)[-2:] == sorted(chosen_ids), (
+        f"那两张进了弃牌堆：{engine.state.discard}"
     )

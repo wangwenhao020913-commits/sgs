@@ -1094,6 +1094,9 @@ const walkHumanToPlayPhase = async () => {
     const pending = ui.state.view && ui.state.view.pending;
     if (!pending) return null;
     if (pending.kind === "PLAY_PHASE" && Number(pending.actor) === 0) return pending;
+    // hand-stack 票 05：DISCARD 的候选只有骨架，`passFirstIndex` 指到的第一条不是答案；
+    // 按 `pending.count` 拼一幅手牌把它答掉（与界面同一条路），再继续走向人类出牌阶段。
+    if (pending.kind === "DISCARD" && await submitDiscardOnce()) continue;
     if ($("btn-pass").hidden === false
         && (pending.legal_actions || []).some((action) => action.kind === "Pass")) {
       await clickAndWait($("btn-pass"));
@@ -2412,15 +2415,48 @@ check("M7-21ae 收尾干净：无档、用户库撤掉、棋盘体清空",
   && ui.state.script.board === null,
   `status=${scriptStatus()} 库在=${existsSync(SCRIPT_BOARD_LIBRARY)}`);
 
+/** 弃牌阶段的线上骨架答案（hand-stack 票 05）：按 `pending.count` 从 `self_hand` 前 N 张拼。
+ *
+ * 线上 `legal_actions` 只剩一副空 cards 的骨架 ⇒ 裸驱动不能再"直接提交第一条候选"；
+ * 需要推进对局的夹具得像界面一样自己拼（`answer.js:buildAction` 的 structural 分支）。
+ * 张数只读 `pending.count`（不是候选的 `cards.length`）。返回 null = 凑不出合法张数。
+ */
+const discardActionFromView = (pending, view) => {
+  const need = Number((pending && pending.count) || 0);
+  const hand = ((view && view.snapshot && view.snapshot.self_hand) || []).slice(0, need);
+  if (!need || hand.length < need) return null;
+  return { kind: "DiscardCards", cards: hand.map((card) => ui.bareCardRef(card)), answers_seq: pending.seq };
+};
+
+/** 用界面那条路把弃牌阶段答掉（合成 picks → `buildAction` → `submitAction`）。 */
+const submitDiscardOnce = async () => {
+  const pending = ui.state.view.pending;
+  const action = discardActionFromView(pending, ui.state.view);
+  if (!pending || pending.kind !== "DISCARD" || !action) return false;
+  ui.resetSelection();
+  ui.state.picks = action.cards.map((card) => card.card_id);
+  ui.renderTable();
+  ui.renderPending(ui.state.view);
+  if (ui.buildAction() === null) return false;
+  await ui.submitAction();
+  return true;
+};
+
 /** 推进一条对局到一个干净局面。
  *
  * 取**第一条候选**（`legal_actions[0]`）：这是"与引擎扫描路径一致"的那条路——
  * 界面里那些前置（【南蛮入侵】落入人类手里这类）只在同一条路径上才出现，
  * 走"结束阶段优先"会让对局完全长成另一个样子，前置就永远扫不到。
  * 只有"界面本就要显示将提交什么"时才退到 `selectedOption`。
+ *
+ * hand-stack 票 05：DISCARD 的候选只有骨架（`legal_actions[0]` 不再是可提交的答案），
+ * 故这一档先走 `submitDiscardOnce`，其余询问照旧。
  */
 const advanceOnce = async () => {
   const p = ui.state.view.pending;
+  if (p && p.kind === "DISCARD") {
+    if (await submitDiscardOnce()) return;
+  }
   if (p && ui.isHandPick(p)) {
     // 手选询问：界面**只**允许"点一张牌"这条路，所以驱动方也走那条路，
     // 否则重放回不到同一局面（点哪张牌会改变对局，前置就漂了）。
@@ -3273,9 +3309,11 @@ while (!ui.state.view.finished && steps < 4000) {
     ui.state.picks = Array.from({ length: least }, (_, i) => i);
   }
   if (chosen.kind === "DiscardCards") {
-    // 弃牌没有"手选"路径（spec D10），由旧候选列表路径处理；`picks` 装的是**手牌下标**，
-    // 与提交时用来比对的 `card_id` 在同一个秩序里（`self_hand` 就是按 `hand` 顺序投影的）。
-    const need = (chosen.cards || []).length;
+    // 弃牌没有"手选"路径（spec D10）；`picks` 装的是**手牌下标**，与提交时用来比对的
+    // `card_id` 在同一个秩序里（`self_hand` 就是按 `hand` 顺序投影的）。
+    // hand-stack 票 05：线上候选只有一副骨架（`cards` 恒空）⇒ 张数只能读 `pending.count`；
+    // 没有 `structural` 的合成 / 旧载荷仍从候选的 `cards.length` 读（老路不回归）。
+    const need = p.structural === true ? Number(p.count || 0) : (chosen.cards || []).length;
     ui.state.picks = [];
     const hand = ui.state.view.snapshot.self_hand.map((c) => c.card_id);
     ui.state.picks = hand.slice(0, need);
@@ -3285,7 +3323,10 @@ while (!ui.state.view.finished && steps < 4000) {
   }
   const action = ui.buildAction();
   if (!action) { renderErrors.push(`${p.kind}: buildAction() 返回 null`); break; }
-  if (!p.legal_actions.some((a) => JSON.stringify(a) === JSON.stringify(action))) {
+  // 不枚举档的骨架（hand-stack 票 05 的 DISCARD）本来就不在候选里：集合由界面拼、
+  // 服务端在收答案时按成员判定裁决。其余询问仍做逐字段自检。
+  const structuralAnswer = action.kind === "DiscardCards" && p.structural === true;
+  if (!structuralAnswer && !p.legal_actions.some((a) => JSON.stringify(a) === JSON.stringify(action))) {
     renderErrors.push(`${p.kind}: buildAction() 造出了不在候选里的 Action [built=${JSON.stringify(action)} legal=${JSON.stringify(p.legal_actions.map((a) => a.kind + ":" + JSON.stringify(a.picks || a.cards || a.choice || "")))}]`);
     break;
   }
@@ -3342,6 +3383,14 @@ check("有时限时倒计时已显示", /剩余|时限/.test($("t-timer").textCo
         },
       });
       submitted = true;
+      continue;
+    }
+    // hand-stack 票 05：DISCARD 的线上下发只有一副骨架，`legal_actions[0]` 不再是可提交的
+    // 答案（空 cards 不是候选）⇒ 按 `pending.count` + `self_hand` 拼一条（与界面同形）。
+    if (pending.kind === "DISCARD") {
+      const discard = discardActionFromView(pending, prepView);
+      if (!discard) break;
+      prepView = await post(`/api/sessions/${prepId}/answer`, { action: discard });
       continue;
     }
     const acts = pending.legal_actions || [];
@@ -10498,6 +10547,68 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       check("U-HS-04 9 张以上点一张牌：重绘后 scrollLeft 仍是 320（同一问内滚位保留）",
         hand.scrollLeft === 320 && JSON.stringify(ui.state.picks) === "[4]",
         `left=${hand.scrollLeft} picks=${JSON.stringify(ui.state.picks)}`);
+
+      /* hand-stack 票 05：`pending.structural` 的弃牌分支 —— 线上候选只有一副骨架，
+       * 集合由界面按 `snapshot.self_hand` 拼（九键 / 手牌顺序）；合成 / 旧载荷（没有
+       * `structural`）仍走"在 legal_actions 里按集合反查"的老路（回归）。
+       *
+       * 合成手牌故意**带展示字段**（服务端 `visible_snapshot` 会给每张牌追加
+       * `display_name` / `attribute` / `description` / `kind` / `source_cards`）——
+       * `DiscardCards.cards` 必须只有九键（`_FrozenModel` 是 extra="forbid"）。
+       * 点击顺序 = 桃(9) → 杀(7)：与手牌顺序相反 ⇒ 送出的 cards 仍按 self_hand 顺序
+       * （`_discard` 的 `combinations` 也是手牌顺序；顺序是成员判定的一部分）。 */
+      const decorated = (id, name) => ({
+        ...synthCard(id, name),
+        display_name: name, attribute: "普通", description: `${name}的描述`,
+        kind: "normal", source_cards: [],
+      });
+      const decoratedHand = [decorated(7, "杀"), decorated(3, "闪"), decorated(9, "桃")];
+      const skeletonPending = {
+        kind: "DISCARD", actor: 0, seq: 51, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 2 张手牌。", count: 2, structural: true,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 51, cards: [] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      const skeletonView = synthView(skeletonPending);
+      skeletonView.snapshot.self_hand = decoratedHand;
+      const viewBefore = ui.state.view;
+      ui.state.view = skeletonView;
+      ui.resetSelection();
+      ui.state.picks = [9, 7]; // 点击顺序：桃 → 杀（与手牌顺序相反）
+      const skeletonAction = ui.buildAction();
+      const nineKeys = JSON.stringify(Object.keys(ui.bareCardRef(decoratedHand[0])).sort());
+      check("U-HS-12 structural 弃牌：按 self_hand 顺序拼 cards（点击顺序不上行）、只带九键",
+        skeletonAction !== null && skeletonAction.kind === "DiscardCards"
+          && skeletonAction.answers_seq === 51
+          && JSON.stringify(skeletonAction.cards.map((card) => card.card_id)) === "[7,9]"
+          && skeletonAction.cards.every((card) => JSON.stringify(Object.keys(card).sort()) === nineKeys)
+          && skeletonAction.cards.every(
+            (card) => card.display_name === undefined && card.description === undefined),
+        `action=${JSON.stringify(skeletonAction && skeletonAction.cards.map((card) => card && card.card_id))} keys=${JSON.stringify(skeletonAction && skeletonAction.cards.map((card) => Object.keys(card).sort()))}`);
+
+      ui.state.picks = [7];
+      check("U-HS-13 structural 弃牌：没选够 pending.count 张 ⇒ 不可提交（维持今天的 affordance）",
+        ui.buildAction() === null, `picks=${JSON.stringify(ui.state.picks)}`);
+
+      // 回归：合成 / 旧载荷（**没有** structural）仍是"在 legal_actions 里反查那一条"。
+      const oldPending = { ...skeletonPending, seq: 52, count: 1 };
+      delete oldPending.structural;
+      oldPending.legal_actions = [
+        { kind: "DiscardCards", answers_seq: 52, cards: [synthCard(7, "杀")] },
+        { kind: "DiscardCards", answers_seq: 52, cards: [synthCard(3, "闪")] },
+      ];
+      const oldView = synthView(oldPending);
+      oldView.snapshot.self_hand = decoratedHand;
+      ui.state.view = oldView;
+      ui.resetSelection();
+      ui.state.picks = [3];
+      const oldAction = ui.buildAction();
+      check("U-HS-14 没有 structural 的旧载荷：仍按集合反查候选（老路径不回归）",
+        oldAction !== null
+          && JSON.stringify(oldAction) === JSON.stringify(oldPending.legal_actions[1]),
+        `action=${JSON.stringify(oldAction)}`);
+      ui.state.view = viewBefore;
+      ui.resetSelection();
     } finally {
       delete hand.innerHTML;
       if (saved.ownQuerySelector) hand.querySelector = saved.querySelector;
@@ -13852,21 +13963,38 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     await ui.submitAction();
     return true;
   };
-  /** 弃牌阶段：界面没有手选路径（spec D10），按"前 N 张手牌"补 picks 再提交。 */
+  /** 弃牌阶段：界面没有手选路径（spec D10），按 `pending.count` 补 picks 再提交。
+   *
+   * hand-stack 票 05：线上候选只有一副**骨架**（`legal_actions[0].cards` 恒为空），故张数
+   * 只能读 `pending.count`；picks 取 `self_hand` 的前 N 张（按手牌顺序——`buildAction` 的
+   * 骨架分支也按同一顺序拼 `DiscardCards.cards`，顺序即成员判定的一个字段）。
+   * 每次提交留一份读数（`discardRuns`），给下面 U-HS-10/11 的真会话断言。
+   */
+  const discardRuns = [];
   const discardPhase = async () => {
     const pending = ui.state.view.pending;
     if (!pending || pending.kind !== "DISCARD") return false;
-    const first = (pending.legal_actions || []).find((action) => action.kind === "DiscardCards");
-    if (!first) return false;
-    const need = (first.cards || []).length;
+    const need = Number(pending.count || 0);
     const hand = (ui.state.view.snapshot.self_hand || []).map((card) => card.card_id);
-    if (hand.length < need) return false;
+    if (need <= 0 || hand.length < need) return false;
     ui.resetSelection();
     ui.state.picks = hand.slice(0, need);
     ui.renderTable();
     ui.renderPending(ui.state.view);
     if (ui.buildAction() === null) return false;
+    const seq = pending.seq;
+    const cursor = ui.state.cursor;
     await ui.submitAction();
+    const after = ui.state.view.pending;
+    discardRuns.push({
+      seq,
+      need,
+      skeleton: (pending.legal_actions || []).length === 1
+        && (((pending.legal_actions || [])[0] || {}).cards || []).length === 0,
+      structural: pending.structural === true,
+      accepted: ui.state.cursor > cursor
+        && !(after && after.kind === "DISCARD" && after.seq === seq),
+    });
     return true;
   };
 
@@ -14026,6 +14154,47 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     baguaIndex >= 0 && ui.state.lastRejectReason === ""
       && Boolean(ui.state.view && (ui.state.view.finished || ui.state.view.pending)),
     `index=${baguaIndex} reject="${ui.state.lastRejectReason}" pending=${ui.state.view && (ui.state.view.pending && ui.state.view.pending.kind)}`);
+
+  /* ---- hand-stack 票 05：真会话的弃牌阶段 —— 线上骨架 + 提交成功 ----
+   *
+   * 座位 0 = 关羽（4 hp、无摸牌 / 弃牌相关技能）：自己的第一个回合摸两张后手牌 6 > 4 ⇒
+   * 弃牌阶段**必然**到来（把出牌阶段直接结束即可）。三条事实：
+   *   ① 线上 `pending` 只有一副空 cards 的骨架（不再是 C(池, count) 全枚举）；
+   *   ② `discardPhase()` 按 `pending.count` 选牌（不是从候选的 `cards.length` 读张数）；
+   *   ③ 提交被服务端**接受**（视图前进：cursor 变大、同一 seq 的 DISCARD 不再挂着）。
+   */
+  {
+    const runsBefore = discardRuns.length;
+    await newSession(11, { player_count: 2, my_hero: "guanyu" });
+    let disc = null;
+    for (let step = 0; step < 80; step += 1) {
+      const pending = ui.state.view.pending;
+      if (!pending) break;
+      if (pending.actor === 0 && pending.kind === "DISCARD") { disc = pending; break; }
+      const before = pending;
+      let moved = false;
+      if (pending.actor === 0 && pending.kind === "PLAY_PHASE") moved = await endPlayPhase();
+      if (!moved) moved = await passResponse();
+      if (!moved) await advanceOnce();
+      if (ui.state.view.pending === before) break; // 这一轮没推进 ⇒ 别死循环
+    }
+    const legal = (disc && disc.legal_actions) || [];
+    check("U-HS-10 真会话弃牌阶段：线上是一副骨架（1 条空 cards 的 DiscardCards + structural + count）",
+      Boolean(disc) && disc.structural === true
+        && legal.length === 1 && legal[0].kind === "DiscardCards"
+        && (legal[0].cards || []).length === 0
+        && Number(disc.count) > 0
+        && disc.seq === legal[0].answers_seq,
+      `discard=${Boolean(disc)} structural=${disc && disc.structural} legal=${legal.length} cards=${legal[0] && (legal[0].cards || []).length} count=${disc && disc.count}`);
+
+    const submitted = Boolean(disc) && await discardPhase();
+    const run = discardRuns[discardRuns.length - 1];
+    check("U-HS-11 真会话弃牌：按 pending.count 选牌 → 骨架提交被服务端接受（cursor 前进 / 同一问不再挂着）",
+      submitted && discardRuns.length === runsBefore + 1
+        && run.need === Number(disc.count)
+        && run.structural === true && run.skeleton === true && run.accepted === true,
+      `submitted=${submitted} runs=${discardRuns.length - runsBefore} run=${JSON.stringify(run)}`);
+  }
 
   ui.state.view = faceView;
   ui.resetSelection();
@@ -33917,9 +34086,14 @@ check("M7-23i 打到终局之前没有「回棋盘结算」的出口（出口只
   ui.state.view.finished === false && pveReturn().hidden === true,
   `finished=${ui.state.view.finished} hidden=${pveReturn().hidden}`);
 
-const fallbackActionOf = (pending) => pending.legal_actions.find(
-  (action) => action.kind === "pass" || action.kind === "end_phase",
-) || pending.legal_actions[0];
+const fallbackActionOf = (pending) => {
+  // hand-stack 票 05：DISCARD 的线上下发只有一副骨架（`legal_actions[0]` 是空 cards 的
+  // DiscardCards，直接提交会被引擎按成员判定拒）⇒ 按 `pending.count` + `self_hand` 拼。
+  if (pending.kind === "DISCARD") return discardActionFromView(pending, ui.state.view);
+  return pending.legal_actions.find(
+    (action) => action.kind === "pass" || action.kind === "end_phase",
+  ) || pending.legal_actions[0];
+};
 let battleSteps = 0;
 while (!ui.state.view.finished && battleSteps < 200) {
   const pending = ui.state.view.pending;

@@ -87,6 +87,7 @@ from sgs.skills import (
 )
 from sgs.state import (
     CardRef,
+    DiscardCards,
     FrameKind,
     MoveReason,
     Query,
@@ -4724,16 +4725,30 @@ def pending_payload(
         or (skill_id_now in _TWO_STAGE_ACTIVATION_SKILLS and not has_manifest)
     ):
         payload["default_choice"] = "activate"
+    # **弃牌候选的线上骨架**（hand-stack 票 05，spec §2 Q5 / §4）：``_discard`` 的
+    # ``C(可弃池, count)`` 全枚举**只**服务询问模型 / 记录流 / 金录像 / AI 读的那一份
+    # （20 张弃 16 = 4845 条 ≈11.6 MB，每 2s 轮询重发）；线上换成**一条空 cards 的骨架**，
+    # 集合由界面按 ``snapshot.self_hand`` 的九键 ``bareCardRef`` 拼出，服务端在收答案时按
+    # **成员判定**裁决（`submit` 没给 DiscardCards 开结构旁路）。骨架由**模型**生成，
+    # 不手写字典——形状 / 键序 / 缺省值都归 ``sgs.state`` 那一份冻结模型。
+    # 排在 ``pickable`` 之后：票 02 的池从**询问模型**的候选派生，不受这次下发重排影响；
+    # 本块只换 ``payload``，询问模型 / 记录流 / 金录像一个字节不动。
+    if str(getattr(query, "kind", "")) == "DISCARD":
+        payload["legal_actions"] = [
+            DiscardCards(cards=(), answers_seq=query.seq).model_dump(mode="json")
+        ]
     if foreign:
         _mask_foreign_preactivations(payload)
     # **不枚举档**多选（yijiang-2014-round2 票 21）：询问上的 ``structural`` 是 ``exclude=True``
     # 的本地面（不进记录流 / 金录像），前端看不到它；投影显式下发一个 ``structural: true``
     # 让 ``answer.js`` 知道"候选只有骨架、集合由界面自己拼"。与 ``default_choice`` 同一姿态：
     # **只有这一档才带这个键**，其余多选面（界神速）的载荷逐字节不变（键的缺席就是那个保证）。
+    # hand-stack 票 05 把同一档扩到 **DISCARD**：候选也只有一副骨架，集合由界面按手牌拼；
+    # 其余询问的键缺席不变。
     if (
         str(getattr(query, "kind", "")) == "SELECT_OPTIONS"
         and bool(getattr(query, "structural", False))
-    ):
+    ) or str(getattr(query, "kind", "")) == "DISCARD":
         payload["structural"] = True
     # 询问窗口的"谁对谁做了什么"：从**结算栈顶帧 + 询问本身**派生的表现层事实。
     # 只有拿得到 ``Session``（= 拿得到引擎）时才算；409 里附带的那份现状（裸 ``Query``）为 None。

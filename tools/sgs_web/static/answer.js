@@ -351,6 +351,27 @@ function buildAction() {
   // 但那也不该在玩家点牌之前就显示成"将提交"。
   if (isDiscardPick(pending)) {
     if (!state.picks.length) return null;
+    // hand-stack 票 05：线上候选只有一副**骨架**（`pending.structural`，cards 为空），
+    // 集合由界面按 `snapshot.self_hand` 自己拼、服务端在收答案时按**成员判定**裁决。
+    // `DiscardCards.cards` 是 tuple，**顺序有义**：`_discard` 按 `player.hand` 顺序枚举
+    // `combinations`，而 `self_hand` 是同一份手牌顺序 ⇒ 这里必须**按 self_hand 顺序**过滤
+    // （不能按点击顺序 / card_id 排序：那样拼出来的是另一条，不在候选里、提交被拒）。
+    // 每张只带 `core.js:CARD_REF_KEYS` 九个键（`bareCardRef`）：服务端 `CardRef` 是
+    // `extra="forbid"`，多一个展示字段就被拒。手牌面先建**一次** Map，不逐张 find。
+    if (pending.structural === true) {
+      // 只交"刚好要弃的张数"：与既有候选的 affordance 一致（选够 count 张才可提交）。
+      if (state.picks.length !== (pending.count || 0)) return null;
+      const hand = (state.view && state.view.snapshot && state.view.snapshot.self_hand) || [];
+      const byId = new Map(hand.map((card) => [card.card_id, card]));
+      const picked = new Set(state.picks);
+      const cards = hand
+        .filter((card) => picked.has(card.card_id))
+        .map((card) => bareCardRef(byId.get(card.card_id)));
+      // 点过的牌不在手牌里（旧快照 / 时钟错位）⇒ fail-closed，不送半截集合。
+      if (cards.length !== state.picks.length) return null;
+      return { kind: "DiscardCards", cards, answers_seq: pending.seq };
+    }
+    // 合成 / 没有 `structural` 的旧载荷：保持今天的"在候选里按集合反查"，一个字不变。
     const mine = state.picks.slice().sort((a, b) => a - b).join(",");
     return actions.find(
       (candidate) =>
@@ -489,14 +510,17 @@ async function submitAction(restoreSelection = null) {
   const cardEntry = Boolean(state.preactivation && state.preactivation.cardEntry);
   const composite = state.preactivation !== null
     && (action.kind === "ActivateSkill" || (cardEntry && action.kind === "UseCard"));
-  // **不枚举档**的两处让开（`ARRANGE` = huo-shenzhugeliang 票 02，`SELECT_OPTIONS` =
-  // yijiang-2014-round2 票 21）：候选只有一条兜底（恒等排列 / 最小骨架），答案由界面按
-  // 本地布局 / 本地选择拼出来 —— 服务端在收答案时做形状校验（排列是排列、切分与声明一致；
-  // 多选集合池内 / 无重复 / 无置灰 / 长度在区间内）。
+  // **不枚举档**的三处让开（`ARRANGE` = huo-shenzhugeliang 票 02，`SELECT_OPTIONS` =
+  // yijiang-2014-round2 票 21，`DISCARD` = hand-stack 票 05）：候选只有一条兜底
+  // （恒等排列 / 最小骨架 / 一副空 cards 的骨架），答案由界面按本地布局 / 本地选择 / 本地
+  // 手牌拼出来 —— 服务端在收答案时裁决（排列是排列、切分与声明一致；多选集合池内 / 无重复
+  // / 无置灰 / 长度在区间内；弃牌按**成员判定**比对全枚举里那一条）。
+  // 弃牌只放 `DiscardCards` 这一种 kind：其余动作仍走下面的逐字段自检。
   const structuralAnswer = !composite && (
     (action.kind === "ArrangeCards"
       && Boolean(pending.arrange && pending.arrange.enumerate === false))
     || (action.kind === "SelectOptions" && pending.structural === true)
+    || (action.kind === "DiscardCards" && pending.structural === true)
   );
   if (
     !composite
