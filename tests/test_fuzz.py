@@ -1216,7 +1216,10 @@ def test_the_live_checker_allows_the_paired_clamp_after_a_hp_max_reduction():
     from sgs.engine import HpMaxChangeRecord
 
     engine = _play(1)
-    player = engine.state.players[0]
+    # **必须是活着的座位**（2026-12-06 全量门禁）：这一局打到终局，座位 0 可能已经阵亡，
+    # 而 `_check_live_invariants` 的 dead-actor 判据会把"给死者发 hp_max_change"判红。
+    # 本用例测的是"减上限的瞬态夹取"，与死活无关 ⇒ 取第一个存活座位。
+    player = next(p for p in engine.state.players if p.alive)
 
     # ① 满体力：4/4 减 1 ⇒ 先写上限 3、体力仍 4（待夹）。
     player.hp = 4

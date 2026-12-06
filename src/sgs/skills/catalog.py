@@ -770,6 +770,21 @@ class SkillDef:
     ``group_size``），这里只是把它暴露出来，不是第二份判据。
     """
 
+    forced_conversion: bool = False
+    """这条技能的转化产物是不是**"只能"型**——手牌区把源牌**画成产物**（mou-gong-zhi-mouliubei 票 03）。
+
+    这是 H 族 :attr:`~sgs.skills.heroes.ConversionSkill.forced` 的**散装版**：有些技能的转化
+    产物按局面现算（谋刘备【章武】②：黑 → 雷【杀】、红 → 火【杀】），塞不进
+    ``ConversionSkill.target_type_id`` 那个静态字符串，只能走声明上的 ``CANDIDATES`` 回调；
+    但"手牌照产物画"这条展示语义与 H 族完全一样，故把它提成 ``SkillDef`` 上的一格。
+
+    读口唯一 = :func:`~sgs.skills.heroes.is_forced_conversion`（与 ``ConversionSkill.forced``
+    取**并集**再交给 ``transform_products[*].forced``）；它只影响**展示**（源牌画成产物、
+    点它直接进转化清单），不影响合法性——原用途的封禁仍由该技能自己的 ``FORBIDDEN`` 承担，
+    与 :attr:`locked` **正交**（锁定技是另一条规则类型，别用 ``locked`` 推它）。
+    缺省 ``False`` ⇒ 既有定义一字不改。
+    """
+
     shared: bool = False
     """这条技能是不是**共享技**（feng-yujin 票 02；【定乱】是首个载体，默认 ``False``）。
 
@@ -1843,7 +1858,10 @@ _QIANXUN_EFFECT_SHIFT = 52
 
 位 52..54 = 效果 ①②③ 各一位，作用域 = **一个游戏回合**（牌面写"本回合未被选择过的一项"）
 ⇒ 不进 `_PHASE_STATE_MASK`，由 :func:`reset_turn_skill_state` 清（与 `_TURN_USED` 同一
-复位点）。52 起：48..50 是代价位，51 = 效果事件窗口（见下），55 起空闲。
+复位点）。52 起：48..50 是代价位，51 = 效果事件窗口（见下），**55..57 奋音
+（`hero_xiuli._FENYIN_COLOR_SHIFT = 56`）、58..63 空闲（放不下一个座位位段）、64..71 激将
+（`hero_mou_gong_zhi._JIJIANG_MOU_SKIP_SHIFT`）、72..85 章武
+（`hero_mou_gong_zhi._ZHANGWU_RECORD_SHIFT` = 72..79 受益者 / 80..81 颜色 / 82..85 出杀次数）**。
 """
 
 _QIANXUN_EFFECT_MASK = 0b111 << _QIANXUN_EFFECT_SHIFT
@@ -5499,16 +5517,19 @@ CARD_REQUEST_WINDOWS: tuple[CardRequestWindow, ...] = (
         axis=None,
         providers=False,
         sites=(
+            # 站点 owner 随 cancelled-reads-red 票 01（2026-12-06）的搬迁：改判窗口的
+            # `ask_respond` 从 `_rejudge_window`（现在只是窗口调度）挪进了
+            # `_rejudge_plain_offers`（普通档：问应答者"要不要改判"），指纹未变。
             CardRequestSite(
                 kind="preview",
                 path="src/sgs/engine/steps.py",
-                owner="_rejudge_window",
+                owner="_rejudge_plain_offers",
                 fingerprint="cause=<default> required=<default> mode=<default>",
             ),
             CardRequestSite(
                 kind="ask",
                 path="src/sgs/engine/steps.py",
-                owner="_rejudge_window",
+                owner="_rejudge_plain_offers",
                 fingerprint=(
                     "cause=WindowCause.REJUDGE required=<default> mode=RespondMode.REJUDGE"
                 ),

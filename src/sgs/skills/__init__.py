@@ -210,6 +210,17 @@ from .active import (
     shanjia_discard_count,
     shanjia_pick_count,
 )
+# 谋攻篇-知包·谋刘备（mou-gong-zhi-mouliubei 票 01 / 03）：接入层（`sgs_web.projection`）要读
+# 座位标签的判据，**必须**经本入口导出——`tools/sgs_web/` 不许深层导入引擎实现
+# （`tests/test_dod_m4.py`）。票 01 当时在 projection 里直接
+# `from sgs.skills.hero_mou_gong_zhi import …`，全量门禁因此红；票 03 收编时补上这组公开面。
+from .hero_mou_gong_zhi import (
+    JIJIANG_MOU,
+    ZHANGWU,
+    jijiang_mou_pending_seats,
+    zhangwu_colours,
+    zhangwu_slash_count,
+)
 from .flow import (
     FREE_SPLIT,
     SEAT_PREFIX,
@@ -413,6 +424,11 @@ REJUDGE_SKILL_IDS: frozenset[str] = rejudge_skill_ids()
 """
 
 __all__ = (
+    "JIJIANG_MOU",
+    "ZHANGWU",
+    "jijiang_mou_pending_seats",
+    "zhangwu_colours",
+    "zhangwu_slash_count",
     "ACTIVATIONS",
     "ACTIVATE_TRIGGER",
     "ACTIVATION_PLANS",

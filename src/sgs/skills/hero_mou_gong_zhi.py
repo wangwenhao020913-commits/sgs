@@ -55,9 +55,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.data import Kingdom, SkillType, hero_skill_id
+from sgs.data import Color, Kingdom, SkillType, hero_skill_id
 from sgs.effects import (
+    CandidateScope,
     CarrierKind,
+    Modifier,
+    ModifierPoint,
     attack_range,
     behavior_for,
     distance,
@@ -89,17 +92,23 @@ from .catalog import (
     skill_used_this_turn,
 )
 from .flow import SkillFlow, zero_step_effect
-from .virtual import pure_virtual_card
+from .virtual import pure_virtual_card, single_conversion
 
 __all__ = [
+    "MOU_LIUBEI",
     "MOU_TIANYU",
     "YANGSHI",
+    "ZHANGWU",
     "ZHENXI",
     "ZHENXI_BEISHUI",
     "ZHENXI_DISCARD",
     "ZHENXI_MOVE",
     "ZHENXI_OPTIONS",
     "mou_gong_zhi_skill_definitions",
+    "zhangwu_colours",
+    "zhangwu_recipients",
+    "zhangwu_record_recipient",
+    "zhangwu_slash_count",
 ]
 
 MOU_TIANYU = "mou_tianyu"
@@ -646,9 +655,10 @@ JIJIANG_MOU = hero_skill_id("mou_liubei", "jijiang")
 _JIJIANG_MOU_SKIP_SHIFT = 64
 """`skill_state` 里"欠一次跳过出牌阶段"的座位位段起始位（位 64..71 = 座位 0..7）。
 
-既有位段到 56（`:data:`~sgs.skills.hero_xiuli._FENYIN_COLOR_SHIFT`）为止，57..63 留给
-本批的【章武】记录位段（框架票落地时登记），故从 64 起。作用域 = **整局**（不进
-`_PHASE_STATE_MASK` / `_TURN_USED`），与"下一个回合"的语义一致。
+既有位段到 57（奋音 56..57，`:data:`~sgs.skills.hero_xiuli._FENYIN_COLOR_SHIFT`）为止；
+58..63 是夹在两个座位位段之间的空闲位，放不下 8 位座位位段 ⇒ 本技能从 64 起，**72 起是
+【章武】**（`:data:`_ZHANGWU_RECORD_SHIFT` = 72..79 受益者 / 80..81 颜色 / 82..85 出杀次数，
+票 03）。作用域 = **整局**（不进 `_PHASE_STATE_MASK` / `_TURN_USED`），与"下一个回合"的语义一致。
 """
 
 _JIJIANG_MOU_SKIP_BITS = 0xFF << _JIJIANG_MOU_SKIP_SHIFT
@@ -887,6 +897,338 @@ _JIJIANG_MOU = SkillDef(
 )
 
 
+# ---------------------------------------------------------------------------
+# 谋攻篇-知包·谋刘备【章武】（锁定技，mou-gong-zhi-mouliubei 票 03）
+#
+# 牌面（用户 `技能.txt` 逐字；OL 现行文本）：
+#
+#   章武
+#     锁定技，①你或一名因“仁德”获得过牌的角色杀死角色后，你摸三张牌。
+#     ②一名因“仁德”获得过牌的角色死亡后，你的蓄力点上限减半（向上取整）且你的出【杀】次数
+#       和攻击范围+1，然后你选择一种颜色，本局游戏你此颜色的手牌只能当作【杀】（黑色为
+#       雷【杀】，红色为火【杀】）使用或打出。
+#
+# 用户 2026-12-06 的裁定（`03-zhangwu.md` §0 后那张表）：
+#   - Q2「杀死」= `killer`（致死伤害的来源 ∧ 来源 ≠ 死者）：失去体力 / 技能直接致死 /
+#     自杀 / 无来源伤害都不算（F2 已把 `killer` 抬成全模式）；
+#   - Q3 颜色句三条作用面全认：只手牌、连响应窗口的原用途一起封、**手牌里的装备牌**也不能
+#     置入装备区（= 只封"原用途"，不挡弃置 / 重铸 / 交给别人）；
+#   - Q4 产物**逐张**：每张同色手牌各当一张【杀】（单源转化，继承源牌花色 / 点数）；
+#   - Q5 产物牌名**不要求**当前牌堆有实体牌（`standard_108` 没有火 / 雷杀实体牌，照样产出）；
+#   - Q6 两色都选过仍照问；**可重复选同一色**（用户逐字：「连续选 3 次红色，选 0 次黑色也是
+#     可以的」）；
+#   - Q7 两张座位标签都要（「出【杀】次数永久+N」/「章武：红 / 黑手牌只能当作火 / 雷【杀】」）；
+#   - Q8 AI 两色同值、按闭集序。
+#
+# 两条 `DEATH_AFTER` 钩子（同一 `SkillDef`）在派发环里是**同一个候选的两条 item**，按声明序
+# 跑（`catalog._run_items`）——同一次死亡里 ①② 都成立时不会出现"先结哪一条"的面。
+# ---------------------------------------------------------------------------
+
+MOU_LIUBEI = "mou_liubei"
+"""谋刘备的武将 id（数据面 = `heroes.mou_gong_zhi.json`）。"""
+
+ZHANGWU = hero_skill_id(MOU_LIUBEI, "zhangwu")
+"""【章武】的全限定技能 id。"""
+
+_ZHANGWU_RECORD_SHIFT = 72
+"""`skill_state` 里"仁德受益者"座位位段的起始位（位 72..79 = 座位 0..7，**本局不清**）。
+
+为什么从 72 起：既有位段到 57（奋音 56..57，`hero_xiuli._FENYIN_COLOR_SHIFT`），58..63 是夹在
+两个座位位段之间的空闲位（放不下 8 位），64..71 是【激将】的"欠跳过"（`_JIJIANG_MOU_SKIP_SHIFT`）
+⇒ 只能往后放；`int` 无位宽上限，先例 = 慎行（位 32 起）/ 良助（36 起）的"段不够就往后挪"。
+
+**作用域 = 整局**：不进 `_PHASE_STATE_MASK`、也不进 `_TURN_USED`（牌面是「获得过牌」不是
+「本阶段获得过牌」，用户 2026-12-06 裁 D3）。
+"""
+
+_ZHANGWU_COLOUR_SHIFT = 80
+"""已选颜色的两位（位 80 = 黑、81 = 红）。**可重复选同一色**（用户 Q6 逐字补充）。"""
+
+_ZHANGWU_BLACK_BIT = 1 << _ZHANGWU_COLOUR_SHIFT
+_ZHANGWU_RED_BIT = 1 << (_ZHANGWU_COLOUR_SHIFT + 1)
+
+_ZHANGWU_COUNT_SHIFT = 82
+"""「出【杀】次数 +N」的计数位段（位 82..85 = 0..15 次）。本局累计、回合末不清。"""
+
+_ZHANGWU_COUNT_BITS = 0b1111 << _ZHANGWU_COUNT_SHIFT
+
+ZHANGWU_BLACK = "zhangwu:black"
+ZHANGWU_RED = "zhangwu:red"
+"""选颜色那一步的两个选项 id（文案住 `tools/sgs_web/static/options.js:OPTION_LABELS`）。"""
+
+_ZHANGWU_ASK_COLOUR = f"{ZHANGWU}.color"
+"""手写询问位置：② 的「然后你选择一种颜色」（2 项按钮组；`step_requirements["color"]` 取它）。"""
+
+_ZHANGWU_DREW_KEY = "zhangwu:drew"
+_ZHANGWU_HALVED_KEY = "zhangwu:halved"
+_ZHANGWU_COUNTED_KEY = "zhangwu:counted"
+_ZHANGWU_RANGED_KEY = "zhangwu:ranged"
+_ZHANGWU_COLOUR_KEY = "zhangwu:colour"
+"""帧私有游标：① 的"已摸" + ② 的四步各一个（挂起续跑既不重做、也不漏做）。"""
+
+_ZHANGWU_REQUIREMENT = (
+    "锁定技，①你或一名因“仁德”获得过牌的角色杀死角色后，你摸三张牌。"
+    "②一名因“仁德”获得过牌的角色死亡后，你的蓄力点上限减半（向上取整）且你的出【杀】次数"
+    "和攻击范围+1，然后你选择一种颜色，本局游戏你此颜色的手牌只能当作【杀】（黑色为雷【杀】，"
+    "红色为火【杀】）使用或打出。"
+)
+
+
+def _zhangwu_state_key(state: GameState, owner: int) -> str | None:
+    """【章武】实例的 `skill_state` 键（**含失效实例**：失效 ≠ 失去，记录不该被清）。"""
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == owner and instance.skill_id == ZHANGWU:
+            return instance_key(instance)
+    return None
+
+
+def _zhangwu_flags(state: GameState, owner: int) -> int:
+    key = _zhangwu_state_key(state, owner)
+    return 0 if key is None else int(state.skill_state.get(key, 0))
+
+
+def zhangwu_record_recipient(state: GameState, owner: int, seat: int) -> None:
+    """记一位"因仁德获得过牌的角色"（**写入者是【仁德】②**，位住章武实例、本局不清）。
+
+    用户 2026-12-06 裁 D3：记录住技能侧。失效的章武也照样记（键在 `include_suppressed`
+    口径下仍找得到）；章武**真的失去**时键不存在 ⇒ 静默不记。
+    """
+    if not 0 <= int(seat) < 8:
+        return
+    key = _zhangwu_state_key(state, owner)
+    if key is None:
+        return
+    state.skill_state[key] = int(state.skill_state.get(key, 0)) | (
+        1 << (_ZHANGWU_RECORD_SHIFT + int(seat))
+    )
+
+
+def zhangwu_recipients(state: GameState, owner: int) -> frozenset[int]:
+    """本局从谋【仁德】②收到过牌的座位集合（①② 的条件都读它）。"""
+    flags = _zhangwu_flags(state, owner)
+    return frozenset(
+        seat for seat in range(8) if flags >> (_ZHANGWU_RECORD_SHIFT + seat) & 1
+    )
+
+
+def zhangwu_colours(state: GameState, owner: int) -> frozenset[str]:
+    """已选过的颜色（`"black"` / `"red"`；两色都选过 = 都在集合里）。"""
+    flags = _zhangwu_flags(state, owner)
+    found = set()
+    if flags & _ZHANGWU_BLACK_BIT:
+        found.add("black")
+    if flags & _ZHANGWU_RED_BIT:
+        found.add("red")
+    return frozenset(found)
+
+
+def zhangwu_slash_count(state: GameState, owner: int) -> int:
+    """② 累计的「出【杀】次数 +N」（本局）。"""
+    return (int(_zhangwu_flags(state, owner)) & _ZHANGWU_COUNT_BITS) >> _ZHANGWU_COUNT_SHIFT
+
+
+def _zhangwu_add_colour(state: GameState, owner: int, choice: str) -> None:
+    """置颜色位（**OR**：可重复选同一色；两色都选过 = 全手牌受限）。"""
+    key = _zhangwu_state_key(state, owner)
+    if key is None:
+        return
+    bit = _ZHANGWU_BLACK_BIT if choice == ZHANGWU_BLACK else _ZHANGWU_RED_BIT
+    state.skill_state[key] = int(state.skill_state.get(key, 0)) | bit
+
+
+def _zhangwu_bump_slash_count(state: GameState, owner: int) -> None:
+    """本局计数 +1（4 位封顶 15；牌面最多触发 8 次，不会溢出）。"""
+    key = _zhangwu_state_key(state, owner)
+    if key is None:
+        return
+    flags = int(state.skill_state.get(key, 0))
+    count = min(15, (flags & _ZHANGWU_COUNT_BITS) >> _ZHANGWU_COUNT_SHIFT) + 1
+    state.skill_state[key] = (flags & ~_ZHANGWU_COUNT_BITS) | (count << _ZHANGWU_COUNT_SHIFT)
+
+
+def _zhangwu_kill_condition(host: Any, frame: Frame) -> bool:
+    """①：杀死者 = 我本人 **或** 一名仁德受益者（无 killer ⇒ 不是"杀死"）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    killer = frame.data.get("killer")
+    if owner is None or killer is None:
+        return False
+    killer_seat = int(killer)
+    return killer_seat == int(owner) or killer_seat in zhangwu_recipients(
+        host.state, int(owner)
+    )
+
+
+def _zhangwu_death_condition(host: Any, frame: Frame) -> bool:
+    """②：死者 ∈ 仁德受益者记录（死者永远不是持有者本人：仁德只给别人）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    dead = frame.data.get("target")
+    if owner is None or dead is None or int(dead) == int(owner):
+        return False
+    return int(dead) in zhangwu_recipients(host.state, int(owner))
+
+
+def _zhangwu_kill(host: Any, frame: Frame) -> Any:
+    """①：摸三张（**游标先落、再摸**：摸牌会内联派发「获得牌后」并可能挂起）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    if frame.data.get(_ZHANGWU_DREW_KEY):
+        return None
+    frame.data[_ZHANGWU_DREW_KEY] = True
+    if host.draw_for_hand(frame, owner, 3) == "stay":
+        return "stay"
+    return None
+
+
+def _zhangwu_death(host: Any, frame: Frame) -> Any:
+    """②：上限减半 → 出【杀】次数 +1 → 攻击范围 +1 → 选一种颜色（牌面序，各带帧私有游标）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    state = host.state
+    if not frame.data.get(_ZHANGWU_HALVED_KEY):
+        host.reduce_charge_cap(frame, owner)
+        frame.data[_ZHANGWU_HALVED_KEY] = True
+    if not frame.data.get(_ZHANGWU_COUNTED_KEY):
+        _zhangwu_bump_slash_count(state, owner)
+        frame.data[_ZHANGWU_COUNTED_KEY] = True
+    if not frame.data.get(_ZHANGWU_RANGED_KEY):
+        host.add_attack_range_bonus(owner, 1)
+        frame.data[_ZHANGWU_RANGED_KEY] = True
+    if frame.data.get(_ZHANGWU_COLOUR_KEY) is None:
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.DEATH_AFTER,
+            skill_id=_ZHANGWU_ASK_COLOUR,
+            options=(ZHANGWU_BLACK, ZHANGWU_RED),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            # 持有者已阵亡、窗口外：这一问没有发生 ⇒ 不记颜色（前面三步已按牌面序落定）。
+            return None
+        choice = str(answer.choice)
+        frame.data[_ZHANGWU_COLOUR_KEY] = choice
+        _zhangwu_add_colour(state, owner, choice)
+    return None
+
+
+def _zhangwu_forbidden(state: GameState, ctx: Any, current: Any) -> Any:
+    """颜色句的**禁令**半：已选颜色的**手牌**不能按原用途使用 / 打出（含响应窗口）。
+
+    只管"使用 / 打出"这一路（`check_forbidden` 的读取面）：弃置 / 重铸 / 技能成本 /
+    交给别人（仁德）都不经过它——用户 Q3 的三条作用面全按字面。
+    """
+    if ctx.owner != ctx.subject or ctx.card is None:
+        return current
+    colours = zhangwu_colours(state, ctx.subject)
+    if not colours:
+        return current
+    if int(ctx.card.card_id) not in state.player(ctx.subject).hand:
+        return current
+    color = ctx.card.color
+    if color is None:
+        return current
+    return True if color.value in colours else current
+
+
+def _zhangwu_candidates(state: GameState, ctx: Any, current: Any) -> Any:
+    """颜色句的**转化**半：已选颜色的手牌**逐张**当【杀】（黑 → 雷【杀】、红 → 火【杀】）。"""
+    if ctx.card is not None or ctx.owner != ctx.subject:
+        return current
+    colours = zhangwu_colours(state, ctx.subject)
+    if not colours:
+        return current
+    hand = tuple(state.player(ctx.subject).hand)
+    scopes = (CandidateScope.PLAY, CandidateScope.RESPOND)
+    found = list(current)
+    by_colour: dict[str, list[int]] = {"black": [], "red": []}
+    for card_id in hand:
+        color = state.card(card_id).color
+        if color is not None and color.value in by_colour:
+            by_colour[color.value].append(card_id)
+    if "red" in colours:
+        found.extend(
+            single_conversion(
+                state,
+                ctx,
+                target_type_id="fire_slash",
+                cards=tuple(by_colour["red"]),
+                scopes=scopes,
+            )
+        )
+    if "black" in colours:
+        found.extend(
+            single_conversion(
+                state,
+                ctx,
+                target_type_id="thunder_slash",
+                cards=tuple(by_colour["black"]),
+                scopes=scopes,
+            )
+        )
+    return tuple(found)
+
+
+def _zhangwu_slash_count_limit(state: GameState, ctx: Any, current: Any) -> Any:
+    """② 的「出【杀】次数 +N」：只给【杀】族加、加在链值上（`None` = 无限制 ⇒ 原样放过）。"""
+    if current is None or ctx.owner != ctx.subject or ctx.card is None:
+        return current
+    if not is_slash(behavior_for(ctx.card)):
+        return current
+    bonus = zhangwu_slash_count(state, ctx.subject)
+    if bonus <= 0:
+        return current
+    return int(current) + bonus
+
+
+_ZHANGWU = SkillDef(
+    skill_id=ZHANGWU,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.DEATH_AFTER,
+            condition=_zhangwu_kill_condition,
+            handler=_zhangwu_kill,
+            forced=True,
+        ),
+        Hook(
+            Timing.DEATH_AFTER,
+            condition=_zhangwu_death_condition,
+            handler=_zhangwu_death,
+            forced=True,
+        ),
+    ),
+    modifiers=(
+        Modifier(ModifierPoint.FORBIDDEN, _zhangwu_forbidden),
+        Modifier(ModifierPoint.CANDIDATES, _zhangwu_candidates),
+        Modifier(ModifierPoint.COUNT_LIMIT, _zhangwu_slash_count_limit),
+    ),
+    badge=BadgeKind.WINDOW,
+    requirement=_ZHANGWU_REQUIREMENT,
+    step_requirements={
+        "color": "选择一种颜色（黑色为雷【杀】，红色为火【杀】）",
+    },
+    virtual_type_ids=("thunder_slash", "fire_slash"),
+    forced_conversion=True,
+)
+"""谋刘备【章武】：锁定技 + 两条 `DEATH_AFTER` 强制段 + 三条连续型修饰器（无 `SkillFlow`）。
+
+**声明 `virtual_type_ids`**（2026-12-06 窗口报障后的修复）：引擎的 W4-fix-2 把**所有**转化
+候选（`card.virtual_sources` 非空）从 `legal_actions` 里收回，只经"**声明了 `virtual_type_ids`
+的技能的转化清单**"露出（`heroes.conversion_preactivations` 按
+`_candidate_skill_ids` 分组，而后者对单源 bespoke 转化读的就是这个字段）。漏了它 ⇒ 候选在内部
+池里存在、界面上**一条都点不到**，而 `FORBIDDEN` 已经按 Q3 把原用途封了 ⇒ 症状正是"选了颜色
+之后这些手牌直接用不了"（实机报障）。
+
+**声明 `forced_conversion=True`**（2026-12-06 用户追加裁定：「能否做成强制转化？像【武神】那样
+在手牌显示转化后的样子」）：这条是"只能"型转化 ⇒ 手牌区把源牌**画成产物**（黑牌画成雷【杀】、
+红牌画成火【杀】），点它就是走转化清单。它就是 H 族 `ConversionSkill.forced` 的散装版——本技能
+的产物按牌色现算、塞不进那个静态的 `target_type_id`，故落 `SkillDef.forced_conversion`。
+合法性不受它影响：原用途的封禁仍由上面的 `FORBIDDEN` 承担（用户 Q3 的三条作用面照旧）。
+"""
+
+
 def mou_gong_zhi_skill_definitions() -> tuple[SkillDef, ...]:
-    """谋攻篇-知包的声明：【震袭】（票 02）+【扬师】（票 03）+ 谋刘备【激将】（票 01）。"""
-    return (_ZHENXI, _YANGSHI, _JIJIANG_MOU)
+    """谋攻篇-知包的声明：【震袭】（票 02）+【扬师】（票 03）+ 谋刘备【激将】/【章武】（票 01 / 03）。"""
+    return (_ZHENXI, _YANGSHI, _JIJIANG_MOU, _ZHANGWU)

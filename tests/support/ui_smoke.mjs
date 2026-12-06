@@ -24974,25 +24974,31 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
  *
  * 判据只读**外部可观察**的东西：弹窗 `hidden`、`#t-options` 的子节点数、提示条文本。
  */
+/* 询问面的**整块让位** helper：**模块级**定义（2026-12-06 全量门禁）。
+ *
+ * 它原先只定义在下面那个 `{ … }` 块里，而文件末尾的「称象」段（另一个块）也调它
+ * ⇒ `ReferenceError: clearAsk is not defined`，`test_web.sh` 只在**全量档**跑，
+ * 于是这条红一直没被看见。作用域上提到模块级后两个块共用同一份（`ui` / `$` 都是模块级）。
+ */
+const clearAsk = () => {
+  ui.flushPlayback();
+  ui.state.playback = null;
+  ui.state.view = null;
+  ui.state.liveView = null;
+  ui.state.logRecords = [];
+  ui.state.narrative = [];
+  ui.state.narrativeShown = 0;
+  ui.state.cursor = 0;
+  ui.state.logSeq = 0;
+  ui.resetSelection();
+  $("t-log").innerHTML = "";
+  $("t-options").innerHTML = "";
+  ui.renderPending(null);
+};
 {
   ui.state.sessionId = null;
   ui.show("table");
 
-  const clearAsk = () => {
-    ui.flushPlayback();
-    ui.state.playback = null;
-    ui.state.view = null;
-    ui.state.liveView = null;
-    ui.state.logRecords = [];
-    ui.state.narrative = [];
-    ui.state.narrativeShown = 0;
-    ui.state.cursor = 0;
-    ui.state.logSeq = 0;
-    ui.resetSelection();
-    $("t-log").innerHTML = "";
-    $("t-options").innerHTML = "";
-    ui.renderPending(null);
-  };
   const batchRecord = (seq) => ({ seq, kind: "timing", timing: "PHASE_PLAY", actor: 0 });
   const askState = () => ({
     dialog: $("t-dialog").hidden !== true,

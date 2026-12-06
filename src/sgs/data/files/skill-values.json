@@ -645,6 +645,10 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.mou_liubei.zhangwu": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.mou_liucheng.lveying": {
       "enabled": true,
       "rarity": "common"

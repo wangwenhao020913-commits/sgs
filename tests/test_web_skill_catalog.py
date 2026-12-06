@@ -68,9 +68,12 @@ def test_the_catalog_is_the_242_implemented_hero_skills_plus_the_npc_skills() ->
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 246 → **247**（目录 250 → **251**）。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 259 → **261**（目录 263 → **265**）；
     # 票 05：诸葛瑾【缓释】⇒ 261 → **262**（目录 265 → **266**）。
-    assert len(hero_ids) == 265, f"武将牌上已实现的技能条数不对：{len(hero_ids)}"
+    # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 262 → **264**（目录 266 → **268**）；
+    # 票 03：【章武】收编 ⇒ 264 → **265**（目录 268 → **269**）——**本行上一轮漏同步**：
+    # 那两条谋技能是 content / engine 档跑的，web 档没跑到（与上面两段同型）。
+    assert len(hero_ids) == 268, f"武将牌上已实现的技能条数不对：{len(hero_ids)}"
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 269, f"技能目录条数不对：{len(rows)}"
+    assert len(rows) == 272, f"技能目录条数不对：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -193,7 +196,8 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 250 → 251。
     # zhugejin-sp-mou 票 01：诸葛瑾两条 ⇒ 263 → 265；票 05：缓释 ⇒ 265 → 266；
     # 票 02：谋诸葛瑾三条 ⇒ 266 → 269。
-    assert len(body["skills"]) == 269
+    # mou-gong-zhi-mouliubei 票 01：谋刘备两条 ⇒ 269 → 271；票 03：【章武】⇒ 271 → **272**。
+    assert len(body["skills"]) == 272
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"

@@ -1222,12 +1222,27 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
     )
 
 
-def is_forced_conversion(state: GameState, owner: int, card: Any) -> bool:
-    """这张虚拟牌候选是不是**强制转化**（‘只能’型，如【武神】）转出来的产物。
+def _declares_forced_conversion(skill_id: str) -> bool:
+    """这条技能是不是把"画成产物"声明在 **``SkillDef``** 上（bespoke `CANDIDATES` 转化）。
 
-    归属仍读 :func:`_candidate_skill_ids`（与清单 / 确认**同一份**判据），再问声明上的
-    :attr:`ConversionSkill.forced` —— **不读** ``SkillDef.locked``：锁定技是另一条规则
-    类型（失效 / 形态表），"只能 / 可以"是效果类型，二者正交。
+    与 :data:`_FORCED_CONVERSION_SKILL_IDS`（H 族声明的派生）取**并集**；``CATALOG`` 用**延迟
+    导入**（`heroes` ↔ `catalog` 互相 import，模块顶层取不到），且每次现取 ⇒ 测试里替换
+    ``CATALOG`` 的探针照样命中。判据只读声明字段，不给"哪些技能画产物"留第二份名单。
+    """
+    from sgs.skills import CATALOG
+
+    definition = CATALOG.get(skill_id)
+    return bool(definition is not None and definition.forced_conversion)
+
+
+def is_forced_conversion(state: GameState, owner: int, card: Any) -> bool:
+    """这张虚拟牌候选是不是**强制转化**（‘只能’型，如【武神】/【章武】）转出来的产物。
+
+    归属仍读 :func:`_candidate_skill_ids`（与清单 / 确认**同一份**判据），再问两处声明：
+    H 族的 :attr:`ConversionSkill.forced`（:data:`_FORCED_CONVERSION_SKILL_IDS`）与
+    ``SkillDef.forced_conversion``（产物按局面现算的 bespoke 转化，首个载体 = 谋刘备【章武】）。
+    **不读** ``SkillDef.locked``：锁定技是另一条规则类型（失效 / 形态表），"只能 / 可以"是效果
+    类型，二者正交。
 
     纯虚拟牌（``virtual_sources`` 为空，如八卦阵的视为【闪】）不属于任何转化技 ⇒ ``False``。
     展示层（``sgs_web.projection``）用它给 ``transform_products[*].forced``：手牌区只把
@@ -1237,6 +1252,7 @@ def is_forced_conversion(state: GameState, owner: int, card: Any) -> bool:
         return False
     return any(
         skill_id in _FORCED_CONVERSION_SKILL_IDS
+        or _declares_forced_conversion(skill_id)
         for skill_id in _candidate_skill_ids(state, owner, card)
     )
 

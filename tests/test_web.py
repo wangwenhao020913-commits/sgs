@@ -13794,7 +13794,9 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】⇒ 288 → 289。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 297 → 299；
     # 票 05：诸葛瑾【缓释】⇒ 299 → 300。
-    assert len(expected_skills) == 305, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 300 → 302（章武先摘出）；
+    # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306。
+    assert len(expected_skills) == 306, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

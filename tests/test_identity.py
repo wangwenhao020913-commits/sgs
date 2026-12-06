@@ -329,6 +329,8 @@ def test_the_lord_skill_ids_are_now_derived_from_the_m3_definitions():
             "hero.dongzhuo_mobile.baonue",
             # jie-feng-batch2 票 02：界张角移动版【黄天】（主公技）
             "hero.jie_zhangjiao_mobile.huangtian",
+            # mou-gong-zhi-mouliubei 票 01：谋刘备【激将】（主公技）
+            "hero.mou_liubei.jijiang",
         }
     )
 

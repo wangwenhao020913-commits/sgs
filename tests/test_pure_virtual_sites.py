@@ -44,6 +44,14 @@ PURE_VIRTUAL_SITES: dict[tuple[str, str], tuple[str, str]] = {
     ("skills/active.py", "_shejian_slash"): ("produce", "祢衡【舌剑】"),
     ("skills/active.py", "wuyi_provider"): ("produce", "【武翊】的提供者面"),
     ("skills/active.py", "shejian_provider"): ("produce", "【舌剑】的提供者面"),
+    # mou-gong-zhi-mouliubei 票 01 / 03：谋刘备【仁德】③ 的两个入口 + 【激将】选项 1。
+    # （票 01 当时只跑了 engine 档，这张表的机械闸只在全量档跑 ⇒ 漏登记到票 03 才补。）
+    ("skills/active.py", "_rende_mou_use_basic"): ("produce", "谋【仁德】③ 主动档的虚拟基本牌"),
+    ("skills/active.py", "rende_mou_provider"): ("produce", "谋【仁德】③ 的提供者面"),
+    ("skills/active.py", "_rende_mou_can_pay"): ("judge", "谋【仁德】③ 提供者的『付得起』判据"),
+    ("skills/hero_mou_gong_zhi.py", "_jijiang_mou_end"): ("produce", "谋【激将】选项 1 的虚拟【杀】"),
+    # 背水批·票 01（曹纯【缮甲】）：条件①的虚拟普通【杀】（漏登记，随本票补齐）。
+    ("skills/active.py", "_shanjia_effect"): ("produce", "曹纯【缮甲】条件①的虚拟普通【杀】"),
     ("skills/damage_after.py", "_liyu_effect"): ("produce", "界吕布【利驭】"),
     ("skills/hero_bingshi.py", "_cuifeng_effect"): ("produce", "势赵云【摧锋】"),
     ("skills/hero_mou_gong.py", "_finish_effect"): ("produce", "谋刘赪【莺舞】①"),
@@ -122,15 +130,20 @@ def test_every_pure_virtual_construction_site_is_registered() -> None:
     )
 
 
-def test_the_registry_holds_the_twenty_production_points_and_their_verdicts() -> None:
-    """20 个**技能**产生点（八卦阵 / 八阵共用一处 ⇒ 19 个代码站点），其余是判据 / 替换。"""
+def test_the_registry_holds_every_production_point_and_its_verdict() -> None:
+    """24 个**技能**产生点（八卦阵 / 八阵共用一处 ⇒ 23 个代码站点），其余是判据 / 替换。
+
+    mou-gong-zhi-mouliubei 票 03 起 +4（谋【仁德】③ 主动档 / ③ 提供者 / 谋【激将】选项 1 /
+    曹纯【缮甲】条件①——前三条是票 01 漏登记、最后一条是背水批漏登记；这三张表的机械闸都只在
+    全量档跑）。
+    """
     produce = {
         key: label
         for key, (verdict, label) in PURE_VIRTUAL_SITES.items()
         if verdict == "produce"
     }
-    assert len(produce) == 19, (
-        f"产生点代码站点应为 19（20 个技能点里八卦阵 / 八阵共用 `_dodge_window`）：{sorted(produce)}"
+    assert len(produce) == 23, (
+        f"产生点代码站点应为 23（24 个技能点里八卦阵 / 八阵共用 `_dodge_window`）：{sorted(produce)}"
     )
     assert all(label.strip() for label in produce.values()), "每个产生点都要写清是哪个技能"
     # 技能名清单（票面 20 条）：漏一个 / 写错一个都在这里红。
@@ -138,6 +151,7 @@ def test_the_registry_holds_the_twenty_production_points_and_their_verdicts() ->
     for wanted in (
         "八卦阵", "八阵", "仁德", "势斩", "离间", "佯解", "明策", "佐幸", "武翊", "谦逊",
         "舌剑", "利驭", "摧锋", "莺舞", "影箭", "讨乱", "神速", "提供者面",
+        "谋【仁德】", "谋【激将】", "【缮甲】",
     ):
         assert wanted in names, f"登记表漏了「{wanted}」这一行"
     replace = [

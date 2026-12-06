@@ -2755,6 +2755,11 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "mou_rende:basic": 2.0,
         "jijiang_mou:slash": 2.0,
         "jijiang_mou:skip": 2.0,
+        # 谋刘备【章武】② 的「选择一种颜色」（mou-gong-zhi-mouliubei 票 03 / 用户 Q8）：
+        # 两色的**代价对称**（都只把该色手牌锁成【杀】），静态估值读不到"哪色手牌更值钱"⇒
+        # 同值 0.0，AI 按闭集序取第一个（`zhangwu:black`）。动态估值要动 AI 适配面，另开票。
+        "zhangwu:black": 0.0,
+        "zhangwu:red": 0.0,
         # jie-yijiang-2014-wuyi-caozhen 票 03：界曹真【司敌】② 的二选一（两项都是净收益）。
         # 「取消之 + 对其 1 点伤害」= 一张对手的牌 + 1 点伤害（≈ 伤害牌本身的价值），
         # 「摸两张牌」= 两张牌 ≈ 2.0 ⇒ 伤害那一档略高（还能顺带废掉对手那一次使用）。
@@ -6065,6 +6070,12 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(_RESPOND_VALUE),
         "主公技：出牌阶段结束时令一名蜀势力盟友二选一（视为对其使用【杀】 / 跳过其下个"
         "出牌阶段）——免费，价值取决于是不是敌人，按固定值「愿意发动」（目标是先选定的）。",
+    ),
+    "hero.mou_liubei.zhangwu": (
+        _constant(0.0),
+        "锁定技：①② 都只在死亡时强制跑、没有『是否发动』；颜色句是连续型禁令 + 转化白名单，"
+        "不产生可打分动作（照【马术】/【公清】的锁定技口径。唯一要答的一问是『选择一种颜色』，"
+        "分值见 _OPTION_VALUES 的 zhangwu:*）",
     ),
     "hero.jie_zhaoyun.longdan": (
         _constant(2.0),

@@ -83,7 +83,7 @@ def _tampered_run(tmp_path: Path) -> Path:
     return runs
 
 
-def _save_full_ai_run(runs_dir: Path, *, seed: int = 4245, players: int = 5) -> str:
+def _save_full_ai_run(runs_dir: Path, *, seed: int = 4248, players: int = 5) -> str:
     """现场录一局全 AI 对局（不依赖 `.scratch/`，也不把大录像塞进仓）。"""
     pack = load_content_pack(deck_profile="standard_108")
     engine = Engine.new_game(

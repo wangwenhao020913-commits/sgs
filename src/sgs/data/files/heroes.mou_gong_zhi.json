@@ -48,6 +48,11 @@
           "id": "jijiang",
           "name": "激将",
           "skill_type": "LORD"
+        },
+        {
+          "id": "zhangwu",
+          "name": "章武",
+          "skill_type": "NORMAL"
         }
       ]
     }

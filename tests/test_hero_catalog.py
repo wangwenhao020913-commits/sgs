@@ -432,9 +432,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾【弘援】/【明哲】（缓释按 D1① 摘出、不入表）
     # ⇒ 297 → 299（武将技 259 → 261）；装备 22 不变。
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 299 → 300（武将技 261 → 262）；装备 22 不变。
-    assert len(CATALOG) == 305
+    # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 303 → 305（武将技 265 → 267，
+    # 章武摘出、不入表）；票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306（武将技 267 → 268）。
+    assert len(CATALOG) == 306
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 267
+    assert len(heroes) == 268
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -507,7 +509,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】/【明哲】⇒ 259 → 261（缓释摘出、不入表）。
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】（能力位）⇒ 261 → 262。
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 265 → 267（章武摘出、不入表）。
-    assert len(expected) == 267
+    # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
+    assert len(expected) == 268
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1489,6 +1492,7 @@ SKILL_FILES: dict[str, str] = {
     "hero.mou_tianyu.zhenxi": "test_hero_mou_gong_zhi.py",
     "hero.mou_liubei.rende": "test_hero_mou_gong_zhi.py",
     "hero.mou_liubei.jijiang": "test_hero_mou_gong_zhi.py",
+    "hero.mou_liubei.zhangwu": "test_hero_mou_gong_zhi.py",
     "hero.mou_tianyu.yangshi": "test_hero_mou_gong_zhi.py",
     # huangfusong 票 01：始计篇-严包·皇甫嵩（新包 → 新测试文件）。
     "hero.huangfusong.taoluan": "test_hero_yan.py",
@@ -2289,6 +2293,15 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         state.player(ME).identity = Identity.LORD
         jijiang_mou_mark_skip(state, ME, ME)
         return state
+    if skill_id == "hero.mou_liubei.zhangwu":
+        # mou-gong-zhi-mouliubei 票 03：② 的正面要求"死者是我的仁德受益者"（① 只要 killer
+        # 是我，不依赖记录）。
+        from sgs.skills.hero_mou_gong_zhi import zhangwu_record_recipient
+
+        state = _probe_state()
+        state.player(ME).hero = "mou_liubei"
+        zhangwu_record_recipient(state, ME, OTHER)
+        return state
     if skill_id == "hero.mou_zhugejin.hongyuan":
         return _mou_zhugejin_probe_state()
     if skill_id == "hero.mou_zhugejin.mingzhe":
@@ -2647,6 +2660,13 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.mou_liubei.jijiang": (
             _HookFrame(source=ME),
             _HookFrame(source=ME),
+        ),
+        # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】两条带条件钩子——①「杀死角色后」
+        # （帧私有的 killer 是我）、②「受益者死亡后」（死者在我的记录里，正面局面见
+        # `_probe_state_for`）。持有者换成座位 2 后：① killer 对不上、② 它的记录是空 ⇒ 都假。
+        "hero.mou_liubei.zhangwu": (
+            _HookFrame(killer=ME),
+            _HookFrame(target=OTHER),
         ),
         "hero.mou_zhugejin.hongyuan": (
             _HookFrame(
@@ -3702,6 +3722,10 @@ SKILL_SHAPE: dict[str, str] = {
     # ⇒ 与标 / 界【仁德】同格「主动技能」；【激将】= 钩子 + 手写段机 ⇒「触发技能」。
     "hero.mou_liubei.rende": "触发技能",
     "hero.mou_liubei.jijiang": "多轮技能",
+    # 票 03：【章武】= 锁定技 + 两条 `DEATH_AFTER` 强制钩子 + 三个连续型修饰器 + **声明了
+    # `virtual_type_ids`**（颜色句的转化半）⇒ 按机械判据落「转化技」格（与【武神】同姿态：
+    # 锁定 + 转化并存时，一技一格取转化那一格）。
+    "hero.mou_liubei.zhangwu": "转化技",
     "hero.mou_tianyu.yangshi": "锁定技",
     "hero.zhujun.houfeng_mark": "多轮技能",
     # zhujun 票 01：朱儁三技——【佯解】= A 族主动技（一步座位流水线、无钩子）；
@@ -4405,8 +4429,12 @@ SHAPE_COUNTS: dict[str, int] = {
     # 无流水线）⇒ 67 → 68。
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技 + 三个写前 / 资格挂点，无流水线）
     # ⇒ 68 → 69。
+    # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半）
+    # ⇒ 按机械判据落「转化技」格，**不进**本格（与【武神】同姿态）。
     "锁定技": 71,
-    "转化技": 22,
+    # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
+    # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
+    "转化技": 23,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -4632,7 +4660,9 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # bug-batch-2026q5 票 08：陆抗移动版【谦节】（锁定技）⇒ 288 → 289。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（触发）/【明哲】（零步）⇒ 297 → 299。
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】（能力位）⇒ 299 → 300。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 305
+    # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】（锁定技 + 两条 `DEATH_AFTER` 强制钩子 +
+    # 三个修饰器，无流水线）⇒ 305 → 306。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 306
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -4914,8 +4944,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 【明哲】（锁定技、按格单列）与【缓释】（能力位、无流水线）⇒ 外 +2（127 → 129）。
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】（两档预发动流水线）⇒ 内 174 → 175；
     # 【激将】（钩子 + 手写段机、无流水线）⇒ 外 129 → 130。
+    # 票 03：【章武】（锁定技 + 两条强制钩子 + 三个修饰器、无流水线）⇒ 外 130 → 131。
     assert len(inside) == 175
-    assert len(outside) == 130
+    assert len(outside) == 131
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

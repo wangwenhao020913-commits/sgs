@@ -1124,6 +1124,11 @@ def _rende_mou_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             return "stay"
         frame.data[_RENDE_MOU_GIVEN_KEY] = True
         _mark_gave_to(host.state, owner, skill_id, target)
+        # 谋刘备【章武】①② 的"仁德受益者"记录（票 03 / 用户裁 D3：记录住技能侧）：
+        # 位在**章武实例**的 skill_state 上、本局不清；章武真的失去时函数静默不记。
+        from .hero_mou_gong_zhi import zhangwu_record_recipient
+
+        zhangwu_record_recipient(host.state, owner, target)
         # 用户 Q6：牌给出去了就加等量蓄力点（之后才发生的插入结算不回退这一笔）。
         host.gain_charge(frame, owner, len(cards))
     return None

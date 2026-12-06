@@ -5617,3 +5617,54 @@ def test_huanshi_ai_takes_a_helpful_card_even_when_a_cheaper_one_exists():
     assert picked.card_id == heart, (
         "判定收益（红桃）必须压过牌价：不估判定收益时会挑那张更便宜的装备牌"
     )
+
+
+# ---------------------------------------------------------------------------
+# mou-gong-zhi-mouliubei 票 03：谋刘备【章武】② 的「选择一种颜色」
+#
+# 锁定技的强制段里唯一的一问：AI 必须答得出（两个颜色都接受、不许卡死 / 返回 Pass）。
+# `_OPTION_VALUES` 里两个 id 同值 0.0（用户 Q8：两色代价对称、静态估值读不到手牌构成）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_ai_answers_the_zhangwu_colour_question():
+    """【章武】②：AI 打死仁德受益者后，被问颜色时给出两个合法选项之一。"""
+    from sgs.skills.hero_mou_gong_zhi import (
+        ZHANGWU_BLACK,
+        ZHANGWU_RED,
+        zhangwu_colours,
+        zhangwu_record_recipient,
+    )
+
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="mou_liubei", hand=(slash,), hp=4, hp_max=4),
+            SeatSpec(hero="machao", hp=1, hp_max=1),
+        ],
+        deck=deck_excluding(PACK, slash),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=5)
+    # ② 的前提是"死者在仁德受益者记录里"；记录的正常写入点是【仁德】②（另有用例钉那条链）。
+    zhangwu_record_recipient(engine.state, 0, 1)
+    ai = HeuristicPlayer(ai_stream(5, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and getattr(current.pending, "skill_id", None) == "hero.mou_liubei.zhangwu.color",
+    )
+    query = engine.pending
+    assert query is not None, "AI 应当用【杀】打死坐 1 并在 DEATH_AFTER 上被问颜色"
+    assert tuple(query.options) == (ZHANGWU_BLACK, ZHANGWU_RED), "两项恒可选（无置灰）"
+
+    action = ai.respond(query)
+    assert isinstance(action, SelectOption) and action.choice in (ZHANGWU_BLACK, ZHANGWU_RED), (
+        f"颜色二选一必须答得出（不是 Pass / 空选）；实得 {action!r}"
+    )
+    engine.submit(action)
+    run_queries(engine, [ai, PassPlayer()], lambda current: current.finished)
+    assert zhangwu_colours(engine.state, 0) == frozenset({action.choice.split(":")[1]})

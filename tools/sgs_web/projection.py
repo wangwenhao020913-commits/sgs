@@ -48,6 +48,11 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    JIJIANG_MOU,
+    ZHANGWU,
+    jijiang_mou_pending_seats,
+    zhangwu_colours,
+    zhangwu_slash_count,
     CATALOG,
     charge_capability,
     FREE_SPLIT,
@@ -75,10 +80,6 @@ from sgs.skills import (
     lord_skill_allowed,
     resolve_instances,
     skill_used_this_turn,
-)
-from sgs.skills.hero_mou_gong_zhi import (
-    JIJIANG_MOU,
-    jijiang_mou_pending_seats,
 )
 from sgs.state import (
     CardRef,
@@ -1577,9 +1578,42 @@ def _jijiang_mou_skip_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return None
 
 
+_ZHANGWU_COLOUR_LABELS = {"black": "黑", "red": "红"}
+_ZHANGWU_PRODUCT_LABELS = {"black": "雷【杀】", "red": "火【杀】"}
+
+
+def _zhangwu_slash_count_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """谋刘备【章武】② 的「出【杀】次数永久+N」（mou-gong-zhi-mouliubei 票 03 / 用户 Q11 + Q7ⓐ）。
+
+    判据取**技能侧计数**（:func:`~sgs.skills.hero_mou_gong_zhi.zhangwu_slash_count`），投影
+    不按技能名猜、也不自己存一份。N = 0 ⇒ ``None``（不画；与「攻击距离永久+N」同姿态），
+    `SELF` 档的实例闸兜住"失去章武"。
+    """
+    bonus = zhangwu_slash_count(state, seat)
+    if bonus <= 0:
+        return None
+    return {"tag": "zhangwu_slash_count", "label": f"出【杀】次数永久+{bonus}"}
+
+
+def _zhangwu_colour_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """谋刘备【章武】② 的颜色句：**已锁成【杀】的颜色**（用户 Q7ⓐ：要组件）。
+
+    一个都没选过 ⇒ ``None``；两色都选过 ⇒ 一句里并列两段（各自 = 该色手牌能当成的【杀】）。
+    颜色可重复选（用户 Q6），但标签只表达"选过的颜色"（重复选不改变这一句）。
+    """
+    colours = zhangwu_colours(state, seat)
+    if not colours:
+        return None
+    parts = [
+        f"{_ZHANGWU_COLOUR_LABELS[colour]}手牌→{_ZHANGWU_PRODUCT_LABELS[colour]}"
+        for colour in ("black", "red")
+        if colour in colours
+    ]
+    return {"tag": "zhangwu_colour", "label": "章武：" + "/".join(parts)}
+
+
 def _luoyi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """【裸衣】的座位标签（skill-display 票 01 的**迁移产物**；标准 / 界两版共用一份）。
-
     判据一字不改地取既有读口——``Player.luoyi_active``（标准版："本回合"，回合末清）或
     ``Player.luoyi_until_next_turn``（界版："直到你的下个回合开始"）——两个作用域字段同一条
     标签；不给【杀】/【决斗】逐张画"伤害+1"。
@@ -2120,6 +2154,13 @@ BADGE_PROVIDERS: Mapping[
         # 被令的那个座位上（用户 Q9 点名要组件）。判据 = 激将实例的 `skill_state` 座位位段，
         # 构造器按"每个持有者"各查一次（`ANY_SEAT`：投影只取不判）。
         JIJIANG_MOU: ((BadgeScope.ANY_SEAT, _jijiang_mou_skip_badge),),
+        # 谋攻篇-知包·谋刘备【章武】（mou-gong-zhi-mouliubei 票 03 / 用户 Q7ⓐ）：**两张**自己座位
+        # 上的标签——「出【杀】次数永久+N」（N = 0 不画）与「章武：<色>手牌→<雷/火>【杀】」
+        # （一个颜色都没选过不画）。`SELF` 档的实例闸兜住"失去章武"。
+        ZHANGWU: (
+            (BadgeScope.SELF, _zhangwu_slash_count_badge),
+            (BadgeScope.SELF, _zhangwu_colour_badge),
+        ),
         _XIONGLUAN_SKILL_ID: ((BadgeScope.ANY_SEAT, _xiongluan_badge),),
         # 【义绝】同一条纪律（spec §5 第 08 行 / Q8 / Q12a）⇒ 与【雄乱】**同一个判据**（禁令
         # 来源里有这条 id），故两条同时命中一个座位时两个标签并列；红色分支没有持续状态
