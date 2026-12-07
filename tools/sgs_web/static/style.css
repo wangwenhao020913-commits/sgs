@@ -1900,6 +1900,19 @@ button.mini-slot { cursor: pointer; }
   /* 手牌左右滑动的按钮**浮在手牌之上**（绝对定位），不占手牌区的宽度 / 高度。 */
   position: relative;
 }
+/* 星甘宁票 02：手牌行 = 手牌区（滚动的 `#t-hand`）+ 右侧**额外手牌区**。
+ *
+ * 硬约束：`#t-hand` 的 id / 类 / 滚动 / `--hand-step` / `data-hand-step` 语义**一个字
+ * 不改**——它只是可用宽变小了（`handStackMeasure` 读客户端宽自动跟上），所以 hand-stack
+ * 那批票的断言一条都不用改。翻页键跟着 `.hand-main` 走（否则右键会压在额外区上）。 */
+.hand-row {
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; align-items: stretch; gap: calc(6 * var(--dsu));
+}
+.hand-main {
+  position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; justify-content: flex-end;
+}
 .promptbar {
   display: flex; align-items: flex-end; gap: calc(10 * var(--dsu));
   padding: calc(4 * var(--dsu)) calc(9 * var(--dsu));
@@ -2037,6 +2050,50 @@ button.mini-slot { cursor: pointer; }
  * `.hand` 是 overflow-y: hidden，牌出不了本行。 */
 #t-hand .card.face.picked { z-index: 2; }
 #t-hand .card.face:hover { z-index: 3; }
+/* 额外手牌区（星甘宁票 02）：手牌等价区（「铃」）的牌画在手牌行**右侧**。
+ *
+ * 它是 `#t-hand` 的**兄弟**，所以 `#t-hand .card.face + .card.face` 那条外边距规则既命中
+ * 不了它、也不该把两块搅在一起 ⇒ 另写一组、**另用一个变量** `--extra-hand-step`
+ * （与 `--hand-step` 共用会让两块的步长互相覆盖）。步长由 `table.js:applyExtraHandStack()`
+ * 用同一个纯函数 `handStackStep` 写在这里；牌外面那层 `.extra-slot` 才是相邻兄弟。
+ * `max-width: 50%` = 额外区最多占手牌行的一半，超了它自己叠（手牌区至少保半行）。 */
+#t-hand-extra {
+  flex: 0 0 auto; min-height: 0; max-width: 50%;
+  display: flex; flex-wrap: nowrap; align-items: flex-end;
+  gap: calc(6 * var(--dsu));
+  padding: calc(2 * var(--dsu)) 0 calc(2 * var(--dsu)) calc(6 * var(--dsu));
+  margin-bottom: calc(-6 * var(--dsu));
+  /* 两块之间一条 1px 竖线（不加标题行：纵向空间是稀缺资源）。 */
+  border-left: 1px solid var(--line);
+}
+/* 空块 = **零布局成本**（`hidden` 属性是唯一判据，不服挡 `display:flex`）。 */
+#t-hand-extra[hidden] { display: none !important; }
+#t-hand-extra .extra-slot { position: relative; flex: 0 0 auto; }
+#t-hand-extra .card.face { position: relative; z-index: 1; }
+#t-hand-extra .extra-slot + .extra-slot {
+  margin-left: calc((var(--extra-hand-step, 120) - var(--card-w)) * var(--dsu));
+}
+#t-hand-extra.is-overlap { gap: 0; }
+/* 层级阶梯与手牌区同档（未选 1 < 已选 2 < 悬停 3）：丈八两张铃凑一组时要看得见已选的那张。 */
+#t-hand-extra .card.face.picked { z-index: 2; }
+#t-hand-extra .card.face:hover { z-index: 3; }
+/* 每张铃牌**右上角**的**来源标签**（用户点名要的组件）：chip 的样式与武将块里的
+ * `.hero-zone-tag` 是**同一份**（节点同时带两个类，不另立第二套 chip 样式）；
+ * 这里只补"压在牌面右上角 + 不吃点击"两件事。文本 = 服务端下发的 `skill_name`
+ * （前端不查目录；取不到就印 `skill_id`，fail-visible）。
+ *
+ * **为什么是右上、不是左上**（用户 2026-12-07 窗口① 第 1 条："锦帆的标志挂在卡牌右上角吧，
+ * 现在挡住花色了"）：牌面**左上角**是花色 + 点数那枚玉牌（`battle-ui.css` 的
+ * `#table-shell .card.face .cmark`：left 4dsu / top 2.5dsu / 宽 18dsu / 高 35dsu），
+ * 标签压左上正好盖住它；右上角自 2026-12-04 第三轮删掉类别朱印之后**没有常驻图形**
+ * （牌名是顶部居中、按字数收字号）⇒ 用户裁定挂这里。只把定位的 `left` 换成 `right`
+ * （垂直沿用同一档），chip 样式一个字不动。
+ * `test_web_static.py::test_the_extra_tag_does_not_add_a_second_chip_style` 钉住
+ * "只有 right、没有 left"这一条，并对着 `.cmark` 的左上定位交叉核。 */
+.extra-tag {
+  position: absolute; right: calc(2 * var(--dsu)); top: calc(2 * var(--dsu));
+  z-index: 4; pointer-events: none;
+}
 /* 两侧翻页键：浮层，`bottom` 落在牌面竖向中线上（卡高的一半 + `.hand` 的下内边距 2 与
  * 负外边距 −6 的净差 4）；`translateY(50%)` 把盒子抬成「底边在牌面中线」。 */
 .hand-nav {

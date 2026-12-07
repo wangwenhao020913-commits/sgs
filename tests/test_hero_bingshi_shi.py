@@ -57,10 +57,15 @@ def _skill(skill_id: str):
     raise AssertionError(f"{HERO} 的武将牌上应有短 id {skill_id}")
 
 
-def test_the_bingshi_shi_pack_is_registered_at_the_end():
-    """新包**追加在末位**：既有包的并集位置不变，固定种子配将结果不动（§1）。"""
-    assert HERO_SUPPLEMENT_PACK_IDS[-1] == PACK
+def test_the_bingshi_shi_pack_is_registered_before_later_packs():
+    """新包**追加在末位**：既有包的并集位置不变，固定种子配将结果不动（§1）。
+
+    xing-ganning 票 03 起末位是「将星独具武将组2」（``jiangxing``）：本包的并集位置
+    因此必须仍在它之前，且只声明一次（"末位"这条断言随下一个新包下传）。
+    """
     assert HERO_SUPPLEMENT_PACK_IDS.count(PACK) == 1, "同一个包只声明一次"
+    assert HERO_SUPPLEMENT_PACK_IDS.index(PACK) < HERO_SUPPLEMENT_PACK_IDS.index("jiangxing")
+    assert "jiangxing" == HERO_SUPPLEMENT_PACK_IDS[-1], "本票起的末位包 = 将星独具武将组2"
 
     table = load_heroes(PACK)
     assert table.pack_id == PACK

@@ -79,6 +79,7 @@ from sgs.skills import (
     current_avatar_skill,
     skill_name_on,
     is_forced_conversion,
+    is_public_hero_zone,
     limited_skill_used,
     lord_skill_allowed,
     resolve_instances,
@@ -125,6 +126,7 @@ from .session import Session
 from .visibility import (
     cards_visible,
     deck_cards_visible,
+    hero_zone_skill_id,
     identity_visible,
     public_face_card_ids,
     tag_visible,
@@ -1542,8 +1544,14 @@ def seat_hero_zones(
     - **标签全体可见**：每个非空区都下发 ``skill_id`` / ``skill_name`` / ``owner``；
       未登记区没有中文名时退回 ``skill_id``（fail-visible，不猜名字）。
     - **牌默认只有宿主可见**：``cards`` 只在 ``viewer == seat``（宿主）或 ``viewer is None``
-      （全知通道）时填；非宿主拿到空数组——不是把牌发给客户端再用 CSS 藏。旧
-      ``PlacementDecl.visibility`` 不再决定本载荷的牌面可见性（用户口径：只认宿主）。
+      （全知通道）时填；非宿主拿到空数组——不是把牌发给客户端再用 CSS 藏。
+    - **公开的手牌等价区是那条默认的唯一开口**（Q5A / Q7 = B；星甘宁票 02）：声明了
+      ``hand_equivalent_zone`` 的技能开的区，非宿主也拿得到 ``cards``。判据只有一处
+      :func:`sgs.skills.is_public_hero_zone`（静态声明事实），**不读**
+      ``PlacementDecl.visibility``——界陆逊【谦逊】的数据里写着 ``public``，但它没有声明
+      手牌等价 ⇒ 仍只给宿主（``test_qianxun_zone_stays_host_only`` 钉住这条反面）。
+    - ``hand_equivalent: true`` 只为**声明过的区**下发（前端据此把它画进额外手牌区）；它是
+      服务端结论的原样转发，不是第二份判据。其余区不带这个键。
     - **只画有牌的区**：空区在引擎里是合法且被保留的（规则 15.2：失去技能不影响区），
       但界面不需要一行空框。
     - 牌面走**同一份卡面契约**（``display.card_payload``）：牌名 / 属性 / 描述与别处一致。
@@ -1557,8 +1565,9 @@ def seat_hero_zones(
     for zone in player.hero_cards.values():
         if not zone.cards:
             continue
+        public_zone = is_public_hero_zone(zone.skill_id)
         cards: list[dict[str, Any]] = []
-        if host_view:
+        if host_view or public_zone:
             for card_id in zone.cards:
                 try:
                     card = state.card(card_id)
@@ -1567,17 +1576,18 @@ def seat_hero_zones(
                 card_payload_dict = card_payload(card, lookup=lookup)
                 _decorate_card_tags(card_payload_dict, state, viewer)
                 cards.append(card_payload_dict)
-        out.append(
-            {
-                "skill_id": zone.skill_id,
-                "skill_name": (
-                    _skill_display_name(state, zone.skill_id) or zone.skill_id
-                ),
-                "owner": int(zone.owner),
-                "count": len(zone.cards),
-                "cards": cards,
-            }
-        )
+        entry: dict[str, Any] = {
+            "skill_id": zone.skill_id,
+            "skill_name": (
+                _skill_display_name(state, zone.skill_id) or zone.skill_id
+            ),
+            "owner": int(zone.owner),
+            "count": len(zone.cards),
+            "cards": cards,
+        }
+        if public_zone:
+            entry["hand_equivalent"] = True
+        out.append(entry)
     return out
 
 
@@ -5019,6 +5029,30 @@ def _record_payload(record: object) -> dict[str, Any]:
     return json.loads(record_json(record))
 
 
+def _decorate_hero_zone_refs(record: dict[str, Any]) -> None:
+    """给 ``card_move`` 的 HERO 一侧区域引用盖一记**显示事实**（星甘宁票 02）。
+
+    ``"hand_equivalent": true`` = 这个区里是"可以当手牌使用 / 打出"的牌（前端据此画进
+    额外手牌区）。判据只有一处 :func:`sgs.skills.is_public_hero_zone`（静态声明事实），
+    与 :func:`seat_hero_zones` 的那一行同一个谓词、同一份结论——不是第二份判据。
+
+    为什么要随**记录**下发：回放期 live view 是按记录逐条长出来的，空区不进快照
+    （投影只给有牌的区）⇒ 首张牌放上来那一条记录是这一批里唯一的"这个区存在"的事实。
+    快照侧同一个键由 :func:`seat_hero_zones` 给出；两条通道必须同源，否则这一批里
+    额外手牌区看不见它、要等下一份快照才出现。
+
+    只改**网页下发的那份** ``raw``（引擎记录流与金录像零字节变化）；非 HERO 的区、
+    未登记的技能、界陆逊【谦逊】（数据里写着 ``public`` 但没有声明手牌等价）一律不加键。
+    """
+    for side in ("from_zone", "to_zone"):
+        ref = record.get(side)
+        if not isinstance(ref, dict) or ref.get("zone") != "hero":
+            continue
+        skill_id = hero_zone_skill_id(ref.get("skill_instance"))
+        if skill_id is not None and is_public_hero_zone(skill_id):
+            ref["hand_equivalent"] = True
+
+
 def _record_last_seq(records: Iterable[object]) -> int | None:
     """记录流里最大的 ``seq``（``header`` 没有 ``seq``，不参与）。
 
@@ -5092,6 +5126,12 @@ def visible_record(
     raw = _record_payload(record)
     if kind == "delta":
         delta_type = raw.get("delta_type")
+        if delta_type == "card_move":
+            # 星甘宁票 02：武将牌上的牌区的**显示事实**随记录下发。回放期 live view 是按记录
+            # 逐条长出来的（`session.js:applyLiveDelta`），空区不进快照 ⇒ 首张牌放上来那一条
+            # 必须自带"这个区是手牌等价的"，否则这一批里额外手牌区看不见它（要等 commit）。
+            # 判据只有一处 `is_public_hero_zone`；`PlacementDecl.visibility` 仍不读。
+            _decorate_hero_zone_refs(raw)
         if delta_type == "card_reveal":
             # M5-08a：亮牌是公开事实，中央舞台按**同一份卡面契约**画它（牌名 / 属性 / 描述）。
             # 只补展示字段，不移动、不写任何「已知」状态。

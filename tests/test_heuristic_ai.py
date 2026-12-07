@@ -5119,6 +5119,54 @@ def _coverage_vermilion_feather_fan():
     return state, query, frame
 
 
+def _coverage_jinfan():
+    """星甘宁【锦帆】①（xing-ganning 票 03）：已翻预发动 ⇒ 清单一格"选任意张手牌"。
+
+    局面：自己的弃牌阶段开始时（帧 ``source`` = 自己）、手里两张牌（不同花色，避开
+    ``max_per_suit``）⇒ 清单渲得出、AI 填得出一次合法发动（复合动作 = ``picks``）。
+    """
+    first = _ids("slash")[0]
+    second = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="xing_ganning", hand=(first, second)),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(first, second),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(source=0, targets=(), card=None, skill_owner=0)
+    query = _passive_preactivation_query(
+        state, 0, "hero.xing_ganning.jinfan", timing=Timing.PHASE_DISCARD_START, frame=frame
+    )
+    return state, query, frame
+
+
+def _coverage_sheque():
+    """星甘宁【射却】（xing-ganning 票 03）：别人的准备阶段、其装备区有牌 ⇒ 提供一张【杀】。
+
+    局面：座位 1 是当前回合角色且装备区有牌、座位 0 手里有一张【杀】（两人局距离 1 ⇒
+    合法）⇒ 清单渲得出（``PickProvide`` 的候选 = 那张【杀】）、AI 填得出复合动作。
+    """
+    slash = _ids("slash")[0]
+    armor = _ids("eight_diagrams")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="xing_ganning", hand=(slash,)),
+            SeatSpec(equip=(armor,)),
+        ],
+        deck=_deck_excluding(slash, armor),
+        turn_seat=1,
+    )
+    frame = _ActivationFrame(source=1, targets=(), card=None, skill_owner=0)
+    query = _passive_preactivation_query(
+        state, 0, "hero.xing_ganning.sheque", timing=Timing.PHASE_PREPARE, frame=frame
+    )
+    return state, query, frame
+
+
 _COVERAGE_CASES = {
     "hero.sunquan.zhiheng": _coverage_zhiheng,
     "hero.jie_wuyi_mobile.benxi": _coverage_jie_benxi,
@@ -5186,6 +5234,9 @@ _COVERAGE_CASES = {
     "equip.double_sword": _coverage_double_sword,
     "equip.ice_sword": _coverage_ice_sword,
     "equip.vermilion_feather_fan": _coverage_vermilion_feather_fan,
+    # xing-ganning 票 03：星甘宁【锦帆】①（弃牌阶段开始时的选牌）/【射却】（别人准备阶段的提供一张【杀】）。
+    "hero.xing_ganning.jinfan": _coverage_jinfan,
+    "hero.xing_ganning.sheque": _coverage_sheque,
 }
 """``skill_id`` → 构造 ``(state, query, frame)`` 的确定性场景。
 

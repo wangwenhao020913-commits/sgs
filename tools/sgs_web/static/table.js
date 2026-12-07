@@ -297,6 +297,10 @@ function renderSelfSeat(view, ctx) {
     for (const row of sideBlockRows(player, ctx)) zones.appendChild(row);
   }
   // M6 票 19：武将牌上的牌区画在**武将块**里（与对手块同一个渲染口）。
+  // 星甘宁票 02 → 06：**自己座位也画**（用户 2026-12-07 窗口① 裁定，取代 02 票的
+  // "自己座位跳过"）——手牌行右侧的额外手牌区与武将块里这一行**两块并存**：
+  // 区行是公开的「锦帆 N」读数 + 悬停看牌面（`cards` 已在载荷里，Q5A / Q7=B），
+  // 额外手牌区才是"点牌当手牌用"的操作面。其他座位的读法与 02 票完全一致。
   fillHeroZones($("t-self-hero-zones"), player);
   fillHeroTags($("t-self-hero-tags"), player);
   // M7 票 23：剧本战斗（PvE）的显示位（副本全局技能标签 / 只读遗物栏 / 回棋盘结算的出口）。
@@ -485,6 +489,11 @@ function renderTable() {
       ),
     );
   }
+  // 星甘宁票 02：手牌行右侧的**额外手牌区**（手牌等价区的牌，每张带来源标签）。
+  // 渲染必须在两次量宽之前；`renderExtraHand` 自己按有没有牌切 `hidden`。
+  renderExtraHand(view, pendingNow);
+  // 量序**单向**：先额外区（它不依赖手牌区），再手牌区（浏览器排版已经扣掉额外区实宽）。
+  applyExtraHandStack();
   // 手牌一屏放不下时改成"越叠越密的单行"（票 01）：按**这一份**的张数与**量出来的**
   // 可用宽重算步长；量不到就退回 CSS 的缺省步长 120（与旧排版一致，绝不叠成一坨）。
   applyHandStack();
@@ -500,6 +509,70 @@ function renderTable() {
   // ink-table-skin 票 03：座位节点在本次重建里可能被换掉，而墨层的 canvas 不跟着重建。
   // 牌挪了 / 换座 / 阵亡重建 ⇒ 这一场直接作废（不追着牌跑），照 chainFxSync / deathFxSync 的先例。
   if (typeof skillInkFxSync === "function") skillInkFxSync();
+}
+
+
+/* ------------------------------------------- 额外手牌区（星甘宁票 02）
+ *
+ * 手牌等价区（「铃」）的牌画在手牌行**右侧**，每张牌右上角一枚"来自哪个技能"的标签。
+ * 牌走**同一套** `cardChip` / `cardFace` / `activateCard` —— 使用 / 打出 / 转化来源步 /
+ * 提供一张 B 全部白拿（四条交互路径都按 `card_id` 判，不按区判）。
+ *
+ * 判据只读载荷：`players[me].hero_zones[]` 里带 `hand_equivalent: true` 的区。服务端
+ * （`projection.py:seat_hero_zones`）已经按 Q5A / Q7=B 裁好牌面可见性，前端**不重判**——
+ * 那个键只是把服务端的结论原样带过来。
+ *
+ * 用户 2026-12-07 窗口① 第 2 条把这一块**定成与武将块里的区行并存**：这里只负责"点牌用牌"
+ * 的操作面，座位块里那一行 `heroZoneRows` 是公开读数（见 `renderSelfSeat`）。
+ */
+
+/** 把额外手牌区铺出来（`view` = 本帧视图；自己座位由 `snapshot.seat` 认）。 */
+function renderExtraHand(view, pendingNow) {
+  const box = $("t-hand-extra");
+  if (!box) return;
+  const snapshot = (view && view.snapshot) || {};
+  const player = (snapshot.players || []).find(
+    (item) => Number(item.seat) === Number(snapshot.seat));
+  box.innerHTML = "";
+  const entries = [];
+  for (const zone of ((player && player.hero_zones) || [])) {
+    if (!zone || !zone.hand_equivalent) continue;
+    // 文本 = 服务端下发的 `skill_name`；取不到就印 `skill_id`（fail-visible，前端不查目录）。
+    const label = zone.skill_name || zone.skill_id || "";
+    for (const card of (zone.cards || [])) {
+      entries.push({ card, label, skillId: zone.skill_id || "" });
+    }
+  }
+  // 空（0 个区 / 区空）⇒ 整块 `hidden`：零布局成本，手牌区自然拿回整行宽。
+  box.hidden = entries.length === 0;
+  for (const entry of entries) {
+    const card = entry.card;
+    // 回放期与手牌同一档：不画上一问的选择态（那些属于旧询问，D11）。
+    const face = state.playback
+      ? { selectable: false, selected: false, picked: false, slotIndex: -1 }
+      : cardFace(pendingNow, card);
+    const chip = cardChip(
+      card, face.selected, false, face.selectable,
+      () => activateCard(pendingNow, card, face), face.picked,
+      // §8（用户 2026-12-07 口径）：铃**不在** `pending.pickable` 里，照直调 `cardFace`
+      // 会得到 `DISCARD_AUTO_KEEP_NOTE` ⇒ 牌面底部挂一条只属于**手牌**的「不计入上限」
+      // 小字。故这里 `note` **字面传空**（不透传 `face.note`），第 8 个参数照抄手牌那一行
+      //（回放期 = `inactive`，不是 `.dis`）。弃牌询问里铃照常画 `.dis`（`.dis` 是对的）。
+      "", Boolean(state.playback),
+    );
+    const slot = document.createElement("div");
+    slot.className = "extra-slot";
+    slot.setAttribute("data-skill-id", String(entry.skillId));
+    slot.appendChild(chip);
+    const tag = document.createElement("span");
+    // chip 样式与武将块里的 `.hero-zone-tag` **同一份**（不另立第二套）；`.extra-tag`
+    // 只补"压牌面**右上角** + pointer-events:none"（不吃点击，点牌仍然触发 `activateCard`；
+    // 右上 = 让开左上角的玉牌花色 / 点数，用户 2026-12-07 窗口① 第 1 条）。
+    tag.className = "hero-zone-tag extra-tag";
+    tag.textContent = entry.label;
+    slot.appendChild(tag);
+    box.appendChild(slot);
+  }
 }
 
 
@@ -556,9 +629,13 @@ function handStyleClear(hand, prop) {
   else delete style[prop];
 }
 
-/** 量一次手牌区：卡宽 / 这一屏的 dsu / 可用宽（**运行时量**，不写死张数或壳宽）。 */
-function handStackMeasure() {
-  const hand = $("t-hand");
+/** 量一次手牌区：卡宽 / 这一屏的 dsu / 可用宽（**运行时量**，不写死张数或壳宽）。
+ *
+ * 星甘宁票 02：容器可给（缺省 = `#t-hand`）——额外手牌区用**同一份**度量与纯函数算自己的
+ * 步长（不另写第二道公式）。两份的 dsu 都从各自首张牌面的 rect 反解，于是两块在不同缩放
+ * 档下也不会算歪。 */
+function handStackMeasure(container) {
+  const hand = container || $("t-hand");
   if (!hand || typeof hand.querySelector !== "function") return null;
   const card = hand.querySelector(".card.face");
   if (!card || typeof card.getBoundingClientRect !== "function") return null;
@@ -606,6 +683,41 @@ function applyHandStack() {
   handStyleSet(hand, "--hand-step", step.toFixed(2));
   // 烟测 / 实机共用的读数口：**dsu**、1 位小数（8 张 = 120.0、60 张 = 22.0）。
   hand.setAttribute("data-hand-step", step.toFixed(1));
+}
+
+/** 额外手牌区的步长（星甘宁票 02）：**同一道纯函数**、**另一个变量**（`--extra-hand-step`）。
+ *
+ * 量序**单向**：先跑本函数、再跑 `applyHandStack`。额外区是 `#t-hand` 的兄弟，它的宽度与
+ * 手牌区无关（`flex: 0 0 auto` + CSS 的 `max-width: 50%` 封顶），手牌区的可用宽则已经是
+ * "行宽 − 额外区实宽 − 缝"（浏览器排版给的 `clientWidth`）——没有循环依赖，也没有第二道
+ * 步长公式。空块（`hidden`）不量、不写变量（零布局成本）。
+ *
+ * 为什么先清掉上一次的步长：额外区的宽是**内容驱动**的（`flex: 0 0 auto`），留着旧步长
+ * 再量就会让这一次的结果跟着上一次走（自反馈）。清掉 = 回到 CSS 缺省 120 再量。
+ */
+function applyExtraHandStack() {
+  const extra = $("t-hand-extra");
+  if (!extra) return;
+  extra.classList.add("is-overlap");
+  handStyleClear(extra, "--extra-hand-step");
+  if (typeof extra.removeAttribute === "function") extra.removeAttribute("data-extra-hand-step");
+  const count = extra.children ? extra.children.length : 0;
+  if (extra.hidden || count <= 0) return;
+  const measured = handStackMeasure(extra);
+  if (!measured) return;
+  const cardWidth = measured.cardW / measured.dsu;
+  // 一张牌没有"相邻"这回事（`handStackStep` 的分母兜 1 会把它算成下限 22）；天然步长对。
+  const step = count < 2
+    ? cardWidth + HAND_GAP
+    : handStackStep({
+      count,
+      available: measured.avail / measured.dsu,
+      cardWidth,
+      gap: HAND_GAP,
+    });
+  handStyleSet(extra, "--extra-hand-step", step.toFixed(2));
+  // 与 `#t-hand[data-hand-step]` 同口径的读数口（烟测 U-HX-01 / 02）：dsu、1 位小数。
+  extra.setAttribute("data-extra-hand-step", step.toFixed(1));
 }
 
 /** 当前步长的渲染宽（px）：`--hand-step` 是 dsu，乘回这一屏的 dsu 才是滚动距离。 */
@@ -674,6 +786,8 @@ function scrollHand(dir) {
 // 那条 resize 只同步按键态，重排要等下一次 renderTable，窄壳会留下一屏取不到的牌）。
 if (typeof window === "object" && window && typeof window.addEventListener === "function") {
   window.addEventListener("resize", () => {
+    // 量序与 `renderTable` 同一条（先额外区、后手牌区）。
+    applyExtraHandStack();
     applyHandStack();
     syncHandNav();
   });

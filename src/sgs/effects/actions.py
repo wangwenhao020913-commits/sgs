@@ -1843,43 +1843,26 @@ def select_card_picks(
 ) -> tuple[tuple[int, ...], ...]:
     """``spec`` 允许的**全部**选牌组合（面内下标升序 = 枚举顺序）——选牌面的唯一枚举器。
 
-    两个消费者读**同一份**：
+    三个消费者读**同一份**：
 
     - 候选生成（:func:`_select_cards`）把它逐条装成 ``SelectCards``，提交时按成员判定收；
     - 接入层的**选牌预览**（``POST /api/sessions/<id>/preview``，table-ux-overhaul 票 15）
       反过来回答"给定已选的这几张，哪些槽位还出现在**某个合法补全**里"。界面据此置灰
       ——【业炎】的四色上限（``max_per_suit``）因此与"提交会被接受"逐项同源，前端不再
-      自己数花色（spec §6 不变量 1）。
+      自己数花色（spec §6 不变量 1）；
+    - **预发动复合动作的提交校验**（``sgs.skills.flow._assign_walk``）用
+      :func:`selection_admits` 读同一份收窄（星甘宁票 04）：复合答案不经候选枚举，
+      逐牌判据必须与枚举同源，否则"枚举里没有"的组合同样进得来。
 
-    ``max_per_suit`` / ``max_rank_sum`` 是**候选生成期**的收窄（不是提交校验）：前者只枚举
-    "每种花色至多 k 张"的组合，后者只枚举"所选牌点数之和 ≤ N"的组合（曹冲【称象】的加法，
+    ``max_per_suit`` / ``max_rank_sum`` 是**逐牌收窄**（:func:`selection_admits`）：前者
+    只留"每种花色至多 k 张"的组合，后者只留"所选牌点数之和 ≤ N"的组合（曹冲【称象】的加法，
     yijiang-2013-manchong-caochong 票 00）。槽位没有牌面（隐藏槽）时无法判花色 / 点数——
     那种询问不该设这两个字段，故按"不拦"处理（fail-open 只会在配置错误时出现）。
     """
     low, high = spec.total
-    per_suit = spec.max_per_suit
-    rank_sum = spec.max_rank_sum
 
     def allowed(picks: tuple[int, ...]) -> bool:
-        if per_suit is None and rank_sum is None:
-            return True
-        counts: dict[str, int] = {}
-        total_rank = 0
-        for index in picks:
-            card = slots[index].card
-            if per_suit is not None:
-                suit = None if card is None else card.suit
-                if suit is not None:
-                    counts[suit] = counts.get(suit, 0) + 1
-                    if counts[suit] > per_suit:
-                        return False
-            if rank_sum is not None:
-                rank = None if card is None else card.rank
-                if rank is not None:
-                    total_rank += int(rank)
-                    if total_rank > rank_sum:
-                        return False
-        return True
+        return selection_admits([slots[index].card for index in picks], spec)
 
     return tuple(
         picks
@@ -1887,6 +1870,38 @@ def select_card_picks(
         for picks in combinations(range(len(slots)), count)
         if allowed(picks)
     )
+
+
+def selection_admits(cards: Sequence[CardRef | None], spec: SelectionSpec) -> bool:
+    """``spec`` 的**逐牌收窄**（``max_per_suit`` / ``max_rank_sum``）对**这一组牌**成立吗。
+
+    判据只有这一份：:func:`select_card_picks` 的 ``allowed`` 就是它，而预发动**复合动作**
+    的提交校验（``sgs.skills.flow._assign_walk``）与步骤预览也读它（星甘宁票 04）。复合答案
+    不走候选枚举，故这里必须与枚举逐项同源——"每种花色至多 k 张"不能只在枚举期成立。
+
+    槽位没有牌面（``None``，隐藏槽）时无法判花色 / 点数——按"不拦"处理（与
+    :func:`select_card_picks` 同一口径：那种询问不该设这两个字段）。
+    """
+    per_suit = spec.max_per_suit
+    rank_sum = spec.max_rank_sum
+    if per_suit is None and rank_sum is None:
+        return True
+    counts: dict[str, int] = {}
+    total_rank = 0
+    for card in cards:
+        if per_suit is not None:
+            suit = None if card is None else card.suit
+            if suit is not None:
+                counts[suit] = counts.get(suit, 0) + 1
+                if counts[suit] > per_suit:
+                    return False
+        if rank_sum is not None:
+            rank = None if card is None else card.rank
+            if rank is not None:
+                total_rank += int(rank)
+                if total_rank > rank_sum:
+                    return False
+    return True
 
 
 def pick_completions(

@@ -52,6 +52,7 @@ from .actions import (
     reset_need_card_floor,
     seat_distance,
     select_card_picks,
+    selection_admits,
     target_combos,
     filter_target_sets,
     target_is_effective,

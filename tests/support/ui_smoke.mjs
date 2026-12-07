@@ -1298,7 +1298,9 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // mou-gong-zhi-mouliubei 票 01：谋刘备（真名「刘备」已在池里）⇒ 真名 94 不变、版本 138 → 139。
   // bingshi-shi-zhonghui 票 12：兵势篇-势包·势钟会（真名「钟会」已在池里：一将成名-2012 /
   // 界版一局只出一个）⇒ 真名 95 不变、版本 141 → 142。
-  ui.state.heroCatalog.length === 95 && catalogVersions.length === 142,
+  // xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 真名 95 不变、
+  // 版本 142 → 143。
+  ui.state.heroCatalog.length === 95 && catalogVersions.length === 143,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -10681,6 +10683,478 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
         && !askChips[0].classList.contains("inactive")
         && !askChips[1].classList.contains("dis"),
       `dis=${askChips.map((chip) => chip.classList.contains("dis")).join(",")}`);
+  }
+
+  /* ---- 2026-12-07 额外手牌区（星甘宁票 02）：手牌行右侧的手牌等价区「铃」 ----
+   *
+   * 落法见 `.scratch/xing-ganning/issues/02-extra-hand-zone-ui.md`：`#t-hand` 一字不改（只是
+   * 可用宽变小了），额外区是它的兄弟、自己的步长变量 `--extra-hand-step`、空时 `hidden`；
+   * 牌走同一套 `cardChip` / `cardFace` / `activateCard`，每张牌左上角一枚来源标签。
+   *
+   * 垫片不排版 ⇒ 两个**运行时量**钉成夹具（与 U-HS 同一个做法）：`#t-hand.clientWidth` =
+   * 行宽 − 额外区实宽 − 缝（浏览器排版给的那个数），`#t-hand-extra.clientWidth` = 自然宽。
+   * 一个 dsu = 1px（首张牌面的 rect 给 114），故 `data-*-step` 的读数直接就是 dsu。
+   */
+  {
+    const hand = $("t-hand");
+    const extra = $("t-hand-extra");
+    const ROW_W = 966;          // 手牌行可用宽（dsu；与 U-HS 的夹具同一档）
+    const CARD_W = 114;         // style.css:--card-w
+    const HAND_GAP = 6;         // 相邻两块的缝 / 不重叠时的天然步长 − 卡宽
+    const BELL = [21, 22, 23, 24];
+    const JINFAN = {
+      skill_id: "hero.fake_xing_ganning.jinfan", skill_name: "锦帆", owner: 0,
+      hand_equivalent: true,
+    };
+    const zoneOf = (ids, overrides = {}) => ({
+      ...JINFAN,
+      cards: ids.map((id) => synthCard(id, "杀")),
+      count: ids.length,
+      ...overrides,
+    });
+    const viewZones = (zones, { pending = null, handIds = [1, 2, 3, 4, 5, 6, 7, 8], otherZones = null } = {}) => {
+      const view = synthView(pending);
+      view.snapshot.self_hand = handIds.map((id) => synthCard(id, "杀"));
+      view.snapshot.players.find((player) => player.seat === 0).hero_zones = zones;
+      if (otherZones) view.snapshot.players.find((player) => player.seat === 1).hero_zones = otherZones;
+      return view;
+    };
+    const pin = (extraWidth = null) => {
+      hand.clientWidth = extraWidth === null ? ROW_W : ROW_W - extraWidth - HAND_GAP;
+      hand.querySelector = () => ({ getBoundingClientRect: () => rectOfBox(0, 0, CARD_W, 161) });
+      extra.clientWidth = extraWidth;
+      extra.querySelector = () => ({ getBoundingClientRect: () => rectOfBox(0, 0, CARD_W, 161) });
+    };
+    const descendants = (root, predicate) => {
+      const out = [];
+      const walk = (node) => {
+        for (const child of Array.from((node && node.children) || [])) {
+          if (predicate(child)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(root);
+      return out;
+    };
+    const chipOf = (cardId) => descendants(
+      extra, (node) => node.getAttribute("data-card-id") === String(cardId))[0];
+    const tagOf = (cardId) => {
+      const chip = chipOf(cardId);
+      if (!chip || !chip.parentNode) return undefined;
+      return descendants(chip.parentNode, (node) => node.classList.contains("extra-tag"))[0];
+    };
+    const playPending = {
+      kind: "PLAY_PHASE", actor: 0, seq: 100, prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
+      legal_actions: [{ kind: "UseCard", answers_seq: 100, card: synthCard(21, "杀"), targets: [] }],
+      candidate_index: {
+        "21": { card: synthCard(21, "杀"), pool: [], combos: [[]], min_targets: 0, max_targets: 0 },
+      },
+      virtual_index: {}, option_seats: {}, context: null,
+    };
+    const saved = {
+      view: ui.state.view, keepMode: ui.state.keepMode,
+      handClientWidth: hand.clientWidth, handQuery: hand.querySelector,
+      handOwnQuery: Object.prototype.hasOwnProperty.call(hand, "querySelector"),
+      extraClientWidth: extra.clientWidth, extraQuery: extra.querySelector,
+      extraOwnQuery: Object.prototype.hasOwnProperty.call(extra, "querySelector"),
+    };
+    try {
+      // U-HX-01：空额外区 ⇒ `hidden`，手牌区的步长与改前**逐字符相同**（8 张 = 120.0）。
+      pin();
+      ui.state.view = viewZones([]);
+      ui.resetSelection();
+      ui.renderTable();
+      check("U-HX-01 额外区空 ⇒ 整块 hidden（零布局成本）；#t-hand 的 data-hand-step 与改前逐字符相同（8 张 = 120.0）",
+        extra.hidden === true && extra.children.length === 0
+          && hand.getAttribute("data-hand-step") === "120.0"
+          && hand.style["--hand-step"] === "120.00"
+          && extra.getAttribute("data-extra-hand-step") === undefined,
+        `hidden=${extra.hidden} 铃=${extra.children.length} handStep=${hand.getAttribute("data-hand-step")} extraStep=${extra.getAttribute("data-extra-hand-step")}`);
+
+      // U-HX-02：4 张铃 + 8 张手牌 ⇒ 手牌区按"行宽 − 额外区实宽 − 缝"重算；额外区仍 120。
+      const extraContent = BELL.length * CARD_W + (BELL.length - 1) * HAND_GAP;   // 474
+      pin(extraContent);
+      ui.state.view = viewZones([zoneOf(BELL)]);
+      ui.resetSelection();
+      ui.renderTable();
+      const handAvail = ROW_W - extraContent - HAND_GAP;                          // 486
+      const expectHand = (handAvail - CARD_W) / (8 - 1);                          // ≈ 53.143
+      check("U-HX-02 4 张铃 + 8 张手牌：手牌区步长按「行宽 − 额外区实宽」重算、额外区仍是 120（不压缩）",
+        extra.hidden === false && extra.children.length === 4
+          && Number(hand.getAttribute("data-hand-step")) === Number(expectHand.toFixed(1))
+          && Number(hand.getAttribute("data-hand-step")) < 120
+          && extra.getAttribute("data-extra-hand-step") === "120.0"
+          && hand.style["--hand-step"] !== extra.style["--extra-hand-step"],
+        `handStep=${hand.getAttribute("data-hand-step")} 期望=${expectHand.toFixed(1)} extraStep=${extra.getAttribute("data-extra-hand-step")} handVar=${hand.style["--hand-step"]} extraVar=${extra.style["--extra-hand-step"]}`);
+
+      // U-HX-03：每张牌一枚来源标签（文本 = 载荷 `skill_name`；取不到就印 `skill_id`），
+      // 标签不吃点击 ⇒ 点**牌**仍触发 `activateCard`（这里 = 设焦点）。
+      // 位置（用户 2026-12-07 窗口① 第 1 条）：标签挂牌面**右上角**、让开左上角的玉牌
+      // 花色 / 点数。垫片不排版，那条几何判据的机械锚住 `.extra-tag` 的 CSS 规则自身
+      // （`test_web_static.py::test_the_extra_tag_does_not_add_a_second_chip_style`：
+      // 只有 `right`、没有 `left`，并对着 `battle-ui.css` 的 `.cmark` 左上定位交叉核）。
+      ui.state.view = viewZones([zoneOf(BELL), zoneOf([25], { skill_id: "hero.fake.other", skill_name: undefined })], {
+        pending: playPending,
+      });
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(ui.state.view);
+      const tags = BELL.map(tagOf);
+      const bellChip = chipOf(21);
+      (bellChip.listeners.click || []).forEach((fn) => fn({ target: bellChip }));
+      check("U-HX-03 每张铃牌带 .extra-tag、文本 = 载荷里的 skill_name（取不到就印 skill_id）；标签不吃点击（点牌仍触发 activateCard）；位置由 .extra-tag 钉在右上角（源码事实见 test_web_static）",
+        tags.every((tag) => tag && tag.classList.contains("extra-tag") && tag.textContent === "锦帆")
+          && tagOf(25) && tagOf(25).textContent === "hero.fake.other"
+          && tags.every((tag) => !(tag.listeners.click || []).length)
+          && ui.state.focusCardId === 21,
+        `标签=${tags.map((tag) => tag && tag.textContent).join("/")} 回退=${tagOf(25) && tagOf(25).textContent} focus=${ui.state.focusCardId}`);
+
+      // U-HX-04：铃作为**候选**时画 `.is-pickable`（与手牌同一个类）。
+      ui.state.view = viewZones([zoneOf(BELL)], { pending: playPending });
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(ui.state.view);
+      check("U-HX-04 铃牌作为候选时画 .is-pickable（与手牌同一个类，不新增高亮口径）",
+        chipOf(21).classList.contains("is-pickable")
+          && !chipOf(22).classList.contains("is-pickable")
+          && chipOf(22).classList.contains("dis"),
+        `21=${chipOf(21).className} 22=${chipOf(22).className}`);
+
+      // U-HX-05：用户 2026-12-07 窗口① 第 2 条（**取代** 02 票"自己座位跳过"的旧口径）：
+      // 自己座位的武将块**也画那一行**——与手牌行右侧的额外手牌区**两块并存**。行是普通的
+      // `heroZoneRows` 行：`data-cards-visible="true"`（铃是公开区，Q5A / Q7=B ⇒ `cards` 在
+      // 载荷里）⇒ 悬停标签直接出卡面预览（走既有的 `showCardPreview`，不另起一套）。其他
+      // 座位一个字不变。
+      ui.state.view = viewZones([zoneOf(BELL)], { otherZones: [zoneOf(BELL)] });
+      ui.resetSelection();
+      ui.renderTable();
+      const selfRows = descendants(
+        $("t-self-hero-zones"), (node) => node.classList.contains("hero-zone-row"));
+      const seatOne = Array.from($("t-seats").children).find(
+        (node) => node.getAttribute("data-seat") === "1");
+      const otherRows = seatOne
+        ? descendants(seatOne, (node) => node.classList.contains("hero-zone-row")
+          && node.getAttribute("data-skill-id") === JINFAN.skill_id)
+        : [];
+      const selfTag = selfRows.length === 1
+        ? descendants(selfRows[0], (node) => node.classList.contains("hero-zone-tag"))[0]
+        : undefined;
+      (selfTag && selfTag.listeners.mouseenter || []).forEach(
+        (fn) => fn({ target: selfTag, clientX: 0, clientY: 0 }));
+      const previewFaces = Array.from($("t-card-preview").children).filter(
+        (node) => String(node.className || "").split(/\s+/).includes("card"));
+      ui.hideCardPreview();
+      const previewIds = previewFaces.map((node) => node.getAttribute("data-card-id"));
+      check("U-HX-05 自己座位也画那一行（data-cards-visible=true、悬停出 4 张铃的牌面预览）；其他座位不变",
+        selfRows.length === 1 && $("t-self-hero-zones").hidden === false
+          && selfRows[0].getAttribute("data-skill-id") === JINFAN.skill_id
+          && selfRows[0].getAttribute("data-cards-visible") === "true"
+          && selfRows[0].getAttribute("data-count") === String(BELL.length)
+          && previewIds.length === BELL.length
+          && BELL.every((id) => previewIds.includes(String(id)))
+          && otherRows.length === 1
+          && otherRows[0].getAttribute("data-cards-visible") === "true",
+        `自己行=${selfRows.length} 可见=${selfRows[0] && selfRows[0].getAttribute("data-cards-visible")}`
+          + ` 预览=${JSON.stringify(previewIds)} 1号位行=${otherRows.length}`
+          + ` hidden=${$("t-self-hero-zones").hidden}`);
+
+      // U-HX-06：弃牌询问（`pickable` 不含铃）+ 保留模式 ⇒ 铃是**常规置灰**、没有小字、
+      // 点它不改变 `state.picks`（§8；铃根本不进弃牌询问，那条文案只属于手牌）。
+      const discardPending = {
+        kind: "DISCARD", actor: 0, seq: 60, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 6 张手牌。", count: 6,
+        pickable: [1, 2, 3, 4, 5, 6, 7, 8],
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 60, cards: [] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      ui.state.view = viewZones([zoneOf(BELL)], { pending: discardPending });
+      ui.resetSelection();
+      ui.state.keepMode = true;   // 保留模式：照直调 cardFace 会给池外牌回 DISCARD_AUTO_KEEP_NOTE
+      ui.renderTable();
+      ui.renderPending(ui.state.view);
+      const bellDiscard = chipOf(21);
+      (bellDiscard.listeners.click || []).forEach((fn) => fn({ target: bellDiscard }));
+      const autoMark = descendants(bellDiscard, (node) => node.classList.contains("discard-auto-mark"));
+      const discardTitle = String(bellDiscard.getAttribute("title") || "");
+      check("U-HX-06 弃牌询问（pickable 不含铃）⇒ 铃画 .dis、没有「不计入上限」小字（note 为空）、点它 state.picks 不变",
+        bellDiscard.classList.contains("dis")
+          && autoMark.length === 0
+          && !discardTitle.includes("不计入上限")
+          && !discardTitle.includes("不计入手牌上限")
+          && !bellDiscard.classList.contains("is-pickable")
+          && JSON.stringify(ui.state.picks) === "[]",
+        `类=${bellDiscard.className} 小字=${autoMark.length} title=${discardTitle} picks=${JSON.stringify(ui.state.picks)}`);
+
+      // U-HX-07：回放期铃与手牌同一档 = `.inactive`（不画 `.dis`、不挂 `.is-pickable`、不接 click）。
+      const playbackView = viewZones([zoneOf(BELL)], { pending: playPending });
+      ui.state.view = playbackView;
+      ui.state.liveView = playbackView;
+      ui.resetSelection();
+      ui.state.playback = { body: playbackView, records: [], index: 0, live: false };
+      try {
+        ui.renderTable();
+        const bellPlayback = chipOf(21);
+        check("U-HX-07 回放期铃带 inactive、不挂 .is-pickable、不画 .dis（与手牌同一档）",
+          bellPlayback.classList.contains("inactive")
+            && !bellPlayback.classList.contains("dis")
+            && !bellPlayback.classList.contains("is-pickable")
+            && !bellPlayback.classList.contains("static")
+            && !(bellPlayback.listeners.click || []).length,
+          `类=${bellPlayback.className} clicks=${(bellPlayback.listeners.click || []).length}`);
+      } finally {
+        ui.state.playback = null;
+        ui.state.liveView = null;
+      }
+
+      // U-HX-08：回放期 live view **按记录长出来**（空区不进快照）⇒ 首条放置记录必须自带
+      // `hand_equivalent`，否则这一批里额外区看不见新放上去的牌。这里驱动**真的**
+      // `session.js:applyLiveDelta`（记录形状与 `projection.py:_decorate_hero_zone_refs`
+      // 盖出来的那一份一致），再走同一条 `renderTable`。
+      {
+        const live = synthView(null);
+        live.snapshot.players.forEach((player) => { player.skills = []; });
+        live.snapshot.self_hand = [];
+        ui.state.view = live;
+        ui.state.liveView = live;
+        ui.resetSelection();
+        ui.applyLiveDelta({
+          kind: "delta", delta_type: "card_move", seq: 7, reason: "put",
+          from_zone: { zone: "hand", seat: 0 },
+          to_zone: {
+            zone: "hero", seat: 0,
+            skill_instance: `0:${JINFAN.skill_id}`,
+            hand_equivalent: true,
+          },
+          cards: [synthCard(26, "杀")],
+        }, live);
+        ui.state.playback = { body: live, records: [], index: 0, live: true };
+        try {
+          ui.renderTable();
+          const liveBell = chipOf(26);
+          check("U-HX-08 回放期首条放置记录自带 hand_equivalent ⇒ live view 的额外区当场长出这张牌（不用等 commit）",
+            !!liveBell && liveBell.classList.contains("inactive")
+              && (tagOf(26) || {}).textContent === JINFAN.skill_id,
+            `chip=${!!liveBell} 类=${liveBell && liveBell.className} 标签=${(tagOf(26) || {}).textContent}`);
+        } finally {
+          ui.state.playback = null;
+          ui.state.liveView = null;
+        }
+      }
+    } finally {
+      ui.state.view = saved.view;
+      ui.state.keepMode = saved.keepMode;
+      ui.resetSelection();
+      for (const [node, own, query, width] of [
+        [hand, saved.handOwnQuery, saved.handQuery, saved.handClientWidth],
+        [extra, saved.extraOwnQuery, saved.extraQuery, saved.extraClientWidth],
+      ]) {
+        if (own) node.querySelector = query;
+        else delete node.querySelector;
+        if (width === undefined) delete node.clientWidth;
+        else node.clientWidth = width;
+      }
+      if (saved.view) ui.renderTable();
+    }
+  }
+
+  /* ---- 2026-12-07 窗口① bug（星甘宁票 04）：锦帆①「每种花色各一张」 ----
+   *
+   * 用户实机报障：预发动清单里同一批选了两张红桃、一次提交被接受。服务端闸门落在
+   * `SelectionSpec.max_per_suit` 的**同一份**判据上（候选枚举 / 复合动作校验 / 清单预览），
+   * 前端只读预览回包的 `disabled` —— `candidates.js` 起"前端一处都不再数花色"的口径不变。
+   * 合成载荷 + `previewResponder`：合成询问在真服务端上必然 409，预览替身按请求里的
+   * `answers` 回一份**与 `flow.preview_step` 同形**的回包；服务端真产出由
+   * `tests/test_hero_jiangxing.py::test_jinfan_preview_grays_the_second_card_of_a_taken_suit`
+   * 钉住，本节只钉界面读法。
+   */
+  {
+    const JINFAN = "hero.xing_ganning.jinfan";
+    const heartA = { ...synthCard(201, "杀"), suit: "heart" };
+    const heartB = { ...synthCard(202, "杀"), suit: "heart" };
+    const spade = { ...synthCard(203, "杀"), suit: "spade" };
+    const manifest = [{
+      name: "card", kind: "card", zones: ["hand"], min: 1, max: 3, order: 0,
+      pool: [{ when: [], options: ["201", "202", "203"] }],
+      wording: "将所选手牌置于你的武将牌上（每种花色至多一张）",
+    }];
+    const pending = {
+      kind: "SKILL_ACTIVATION", actor: 0, seq: 906, timing: "PHASE_DISCARD_START",
+      prompt: "是否发动该技能？", skill_id: JINFAN,
+      legal_actions: [
+        { kind: "ActivateSkill", skill_id: JINFAN, answers_seq: 906 },
+        { kind: "Pass", answers_seq: 906 },
+      ],
+      activation_preactivations: { [JINFAN]: manifest },
+      preview: true,
+      candidate_index: {}, virtual_index: {}, option_seats: {}, context: null,
+    };
+    const view = synthView(pending);
+    view.skills = [{
+      skill_id: JINFAN, name: "锦帆", skill_type: "NORMAL", locked: false,
+      carrier: "HERO", available: true, preactivated: true,
+      ui: { requirement: "弃牌阶段开始时，你可以将任意张手牌置于你的武将牌上" },
+    }];
+    view.snapshot.self_hand = [heartA, heartB, spade];
+    const savedView = ui.state.view;
+    const savedSession = ui.state.sessionId;
+    previewResponder = (body) => {
+      const values = ((body && body.answers && body.answers[0]
+        && body.answers[0].values) || []).map(String);
+      const pickedHeart = values.includes("201");
+      // 回包与 `StepPreview` 同形：点过红桃 A ⇒ 红桃 B 置灰；两张红桃 = 死路。
+      return {
+        cursor: 0, kind: "card",
+        options: ["201", "202", "203"],
+        disabled: pickedHeart ? ["202"] : [],
+        can_advance: values.length > 0 && values.length <= 1,
+        can_submit: values.length > 0 && values.length <= 1,
+        next: null,
+      };
+    };
+    try {
+      ui.state.view = view;
+      ui.state.sessionId = "smoke-missing-session";
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+      const skillButton = Array.from($("t-skills").children).find(
+        (b) => b.getAttribute("data-skill-id") === JINFAN);
+      const beforeEnter = calls.length;
+      (skillButton.listeners.click || []).forEach((fn) => fn({ target: skillButton }));
+      await flushPreativationPreview();
+      const chipOf = (id) => Array.from($("t-hand").children).find(
+        (node) => node.getAttribute("data-card-id") === String(id));
+      check("U-HX-09a 锦帆① 是预发动清单入口（点技能 = 进入一步清单，不提交）",
+        !!ui.state.preactivation && ui.state.preactivation.steps.length === 1
+          && calls.slice(beforeEnter).every((call) => !call.path.includes("/answer")),
+        `pre=${!!ui.state.preactivation} steps=${ui.state.preactivation && ui.state.preactivation.steps.length}`);
+
+      // 点第一张红桃 ⇒ 收进这一批；服务端预览说第二张红桃置灰。
+      (chipOf(201).listeners.click || []).forEach((fn) => fn({ target: chipOf(201) }));
+      await flushPreativationPreview();
+      const pa = ui.state.preactivation;
+      check("U-HX-09 点 1 张红桃后：第二张红桃画灰 `.dis`、候选里仍列着、已选的那张不灰",
+        JSON.stringify(pa.answers[0].values) === "[201]"
+          && chipOf(202).classList.contains("dis")
+          && !chipOf(202).classList.contains("is-pickable")
+          && !chipOf(201).classList.contains("dis")
+          && (ui.preactivationOptions(pa, 0) || []).includes("202"),
+        `values=${JSON.stringify(pa.answers[0].values)} 202=${chipOf(202).className}`
+          + ` 201=${chipOf(201).className}`);
+
+      // 点那张灰的：界面必须拒收（服务端校验器仍是最后一道闸）。
+      (chipOf(202).listeners.click || []).forEach((fn) => fn({ target: chipOf(202) }));
+      check("U-HX-09b 点第二张红桃点不动：这一批仍是 [201]，state.picks 也没被写",
+        JSON.stringify(ui.state.preactivation.answers[0].values) === "[201]"
+          && JSON.stringify(ui.state.picks) === "[]",
+        `values=${JSON.stringify(ui.state.preactivation.answers[0].values)}`
+          + ` picks=${JSON.stringify(ui.state.picks)}`);
+
+      // 伪造一张把同花色两张都塞进答案的提交（正常界面点不出来）：预览说不能提交，
+      // 提交键灰着、`buildAction()` 拼不出复合动作、按下去一个 POST 都不发。
+      ui.state.preactivation.answers[0].values = [201, 202];
+      ui.togglePreativationCard(203);   // 触发一次预览刷新（点 / 取消同一张，答案复原）
+      ui.togglePreativationCard(203);
+      await flushPreativationPreview();
+      ui.renderPending(ui.state.view);
+      const beforeSubmit = calls.length;
+      check("U-HX-09c 伪造的同花色两张：预览 can_submit=false ⇒ 提交键灰着、buildAction 为空",
+        ui.state.preactivation.preview.can_submit === false
+          && $("btn-submit").disabled === true
+          && ui.buildAction() === null,
+        `preview=${JSON.stringify(ui.state.preactivation.preview)}`
+          + ` submit=${$("btn-submit").disabled}`);
+      await ui.submitAction();
+      check("U-HX-09d 伪造的提交被拒：不发 POST（服务端闸门由 test_hero_jiangxing.py 钉）",
+        calls.length === beforeSubmit && /没有可提交/.test($("t-choice").textContent),
+        `calls=${calls.length - beforeSubmit} choice="${$("t-choice").textContent}"`);
+    } finally {
+      previewResponder = null;
+      ui.state.view = savedView;
+      ui.state.sessionId = savedSession;
+      ui.state.preactivation = null;
+      ui.resetSelection();
+      if (savedView) ui.renderTable();
+    }
+  }
+
+  /* ---- 2026-12-07 窗口① 第 3 条（星甘宁票 06）：锦帆③ 摸牌的演出 ----
+   *
+   * 用户实机口径："触发「锦帆」摸牌时，要有演出"。③ 的「牌堆 → 手牌」本来就是一条常规的
+   * `PUT` ⇒ `gain` 飞行（`anim.js:ANIM_FLIGHT_RULES`）——看不出发生过，是因为**没有技能级
+   * 信号**。服务端按既有的强制段公告通道下发一条 `skill_events`（引擎侧 `_jinfan_gain` 在
+   * 真取到牌时调 `Engine.announce_skill`，产出由 `tests/test_hero_jiangxing.py` 钉），
+   * 前端照旧走 `effects.js:playSkillEvent` ⇒ `skillInkFxPlay` 的墨字 + 语音，**一个字不改**。
+   * 本节只钉界面读法：
+   *   - 墨字层 `#t-skill-ink` 在**那条记录**的步上出现（`data-skill-ink`=1、
+   *     `data-skill-ink-names`=锦帆、`data-skill-ink-seat`=0），更早的记录步不出现；
+   *   - 同批里另一条**没有技能事件**的「获得」不多点亮一条（时长 / 档位仍归 `anim.js`）；
+   *   - 墨字**不登记回放时停**（`playbackHoldReason()` 仍为空）⇒ 不阻断 / 不延迟结算。
+   */
+  {
+    const JINFAN = "hero.xing_ganning.jinfan";
+    const attr = (node, name) => (node ? node.getAttribute(name) : undefined);
+    const inkAttr = (name) => attr($("t-skill-ink"), name);
+    const inkCount = () => Number(inkAttr("data-skill-ink") || 0);
+    const inkNames = () => String(inkAttr("data-skill-ink-names") || "")
+      .split(",").filter((item) => item !== "");
+    const base = synthView(null);
+    base.snapshot.players.forEach((player) => { player.skills = []; });
+    base.snapshot.self_hand = [];
+    const cardMove = (seq, reason, from, to, cardId) => ({
+      kind: "delta", delta_type: "card_move", seq, reason,
+      from_zone: from, to_zone: to, cards: [synthCard(cardId, "杀")],
+    });
+    const JINFAN_ZONE = {
+      zone: "hero", seat: 0, skill_instance: `0:${JINFAN}`, hand_equivalent: true,
+    };
+    const records = [
+      { kind: "query", seq: 1, query: { actor: 0 } },
+      // 铃离开武将牌上（③ 的**触发**记录）：这一步还不该有墨字。
+      cardMove(2, "put", JINFAN_ZONE, { zone: "hand", seat: 0 }, 41),
+      // ③ 检索到的那一张：`reason = PUT`、牌堆 → 手牌 ⇒ `anim.js` 的 `gain` 档。
+      cardMove(3, "put", { zone: "deck", seat: null }, { zone: "hand", seat: 0 }, 42),
+      // 同批里另一条普通「获得」（例如摸牌）：**没有**技能事件 ⇒ 一条墨字都不加。
+      cardMove(4, "draw", { zone: "deck", seat: null }, { zone: "hand", seat: 0 }, 43),
+    ];
+    // 服务端载荷形状（`projection.py:skill_events_after` 的强制段条目）：
+    // 座位 / 技能 id / 中文名 / 原主（语音按原主目录查表）。
+    const events = [
+      { seq: 3, seat: 0, skill_id: JINFAN, name: "锦帆", hero: "星甘宁", targets: [] },
+    ];
+    const batch = (batchRecords, batchEvents) => ({
+      ...base, session_id: "u-hx-10", cursor: batchRecords.length, log_seq: 0,
+      records: batchRecords, skill_events: batchEvents, finished: false,
+    });
+    ui.flushPlayback();
+    ui.applyViewRaw({ ...base, session_id: "u-hx-10", cursor: 0, log_seq: 0,
+      records: [], skill_events: [], finished: false });
+    ui.applyViewRaw(batch(records, events));
+    const atArrival = { ink: inkCount(), pending: (ui.state.skillEvents || []).length };
+    ui.stepPlayback(true);   // query(1)
+    const afterQuery = inkCount();
+    ui.stepPlayback(true);   // 铃离开(2)
+    const afterLeave = inkCount();
+    ui.stepPlayback(true);   // 获得(3) = **③ 的演出**
+    const atGain = {
+      ink: inkCount(), names: inkNames().slice(), seat: inkAttr("data-skill-ink-seat"),
+    };
+    const holdAfterGain = ui.playbackHoldReason();
+    ui.stepPlayback(true);   // 普通获得(4)：没有技能事件，多了也不该出第二条墨字
+    const afterPlainGain = inkCount();
+    check("U-HX-10 锦帆③ 的「获得牌」在**那条记录**的步上出墨字（data-skill-ink-names=锦帆 / 座位 0）：更早不出现、普通获得不点亮、不登记回放时停",
+      atArrival.ink === 0 && atArrival.pending === 1
+        && afterQuery === 0 && afterLeave === 0
+        && atGain.ink === 1
+        && JSON.stringify(atGain.names) === JSON.stringify(["锦帆"])
+        && atGain.seat === "0"
+        && holdAfterGain === ""
+        && afterPlainGain <= 1,
+      `到达=${atArrival.ink} 待播=${atArrival.pending} query后=${afterQuery}`
+        + ` 离开后=${afterLeave} 获得=${JSON.stringify(atGain)}`
+        + ` 时停=${JSON.stringify(holdAfterGain)} 普通获得后=${afterPlainGain}`
+        + ` err=${attr($("t-skill-ink"), "data-skill-ink-error")}`);
+    ui.flushPlayback();
   }
 
   /* ---- 2026-12-07 弃牌可弃池（hand-stack 票 02）：哪几张弃不掉 ----
@@ -34829,8 +35303,9 @@ const edWusheng = edSkillResults();
 check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
   edCatalogGets.length === 1
   // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250；
-  // 2026-12-07 closeout 对齐当前真值 282：势钟会四条 + 早期合并漏同步）。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 282
+  // 2026-12-07 closeout 对齐当时真值 282：势钟会四条 + 早期合并漏同步；
+  // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 当前真值 284）。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 284
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -35044,11 +35519,16 @@ const edHeroSearch = (value) => edInput("script-editor-hero-search", value);
 const edRosterIds = () => (ui.state.script.editor.draft || {}).roster || [];
 const edRawHeroInputs = walkTree($("script-editor-form")).filter(
   (node) => String(node.id || "").startsWith("script-editor-field-roster-"));
-/* 名数 = `/api/hero-catalog` 的条目数（启用武将 + 未启用的），加武将 ⇒ 跟一次：
- * huangfusong 票 01 / zhujun 票 01 各 +1。这一格不在 `pool_census` 的站点表里。
- * 2026-12-07 closeout 对齐当前真值 143（势钟会 +1 + 早期合并漏同步）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（143 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 143
+/* 名数 = `/api/hero-catalog` 的条目数（**跨全部武将表、不看 enabled**），加武将 ⇒ 跟一次：
+ * huangfusong 票 01 / zhujun 票 01 / 星甘宁票 03 各 +1。这一格不在 `pool_census` 的站点表里。
+ * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
+ *
+ * **别与下面那几个数混为一谈**（两套口径）：
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ 144；
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 143
+ *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（144 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 144
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -38006,7 +38486,7 @@ const svGETs = (from) => calls.slice(from).filter(
 const svPOSTs = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path === "/api/script-values/preset");
 
-// ---- VT-01：入口 → 一条 GET → 278 格 + 6 遗物格、★ 在 active 槽 ----
+// ---- VT-01：入口 → 一条 GET → 280 格 + 6 遗物格、★ 在 active 槽 ----
 const svMark = calls.length;
 await scriptClick($("btn-script-values"));
 const svLoadGets = svGETs(svMark);
@@ -38019,12 +38499,12 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
  * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）、2026-12-07 的势钟会四条
  * （+4）+ 早期合并漏同步（+32）⇒ 278——这一格**不在** `pool_census` 的站点表里，
  * 靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 278 格技能 + 6 格遗物、★ 在 active 槽",
+check("VT-01 入口 → 一条 GET /api/script-values → 280 格技能 + 6 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 278
+  && (svFirstPayload.rows || []).length === 280
   && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 278 && svRelicCells().length === 6
+  && svCells().length === 280 && svRelicCells().length === 6
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -38176,12 +38656,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 278 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 280 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 278 格技能全部回来（筛选态不落盘）",
-  svCells().length === 278
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 280 格技能全部回来（筛选态不落盘）",
+  svCells().length === 280
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -38230,7 +38710,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 278
+  && Object.keys(svPostedSkills).length === 280
   && Object.keys(svPostedTable.table.relics || {}).length === 6
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"

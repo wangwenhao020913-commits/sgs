@@ -227,9 +227,11 @@ class SelectionSpec(_FrozenModel):
     字段按"M3 只许增"保留在协议里。
 
     ``max_per_suit``（神吕蒙移动版【涉猎】的加法）：**每种花色至多取几张**（``None`` =
-    不约束）。它约束的是**候选生成**（``effects/actions.py:_select_cards`` 只枚举满足它的
-    组合），不是界面层的灰显——界面读同一个字段把"同花色的其余牌"置灰。缺省 ``None``
-    **不进序列化**（与 ``StepPool.max`` 同姿态）：``SelectionSpec`` 随 ``SelectCardsQuery``
+    不约束）。判据只有一份（``effects/actions.py:selection_admits``）：候选生成只枚举满足
+    它的组合，**预发动复合动作**的提交校验（``skills/flow.py:_assign_walk``）与步骤预览也读
+    它——复合答案不走候选枚举，故必须按同一份裁（星甘宁票 04）。界面读服务端算出的
+    ``disabled`` 把"同花色的其余牌"置灰，前端不自己数花色。缺省 ``None`` **不进序列化**
+    （与 ``StepPool.max`` 同姿态）：``SelectionSpec`` 随 ``SelectCardsQuery``
     落记录流，多一个 ``"max_per_suit": null`` 会让所有带选牌询问的金录像字节变化。
 
     ``seats``（qunying 票 03a 的加法）：选择面铺**哪些座位**的区（``None`` = 老口径"应答者

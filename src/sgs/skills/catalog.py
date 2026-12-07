@@ -6052,6 +6052,12 @@ from .hero_yijiang_2013 import (  # noqa: E402  （末尾 import 是刻意的）
 # 票 11 的【迂难】/【克昌】落进 `hero_bingshi_shi_skill_definitions()`。
 # 位段分配（三票共用）见该模块的 docstring。
 from .hero_bingshi_shi import bingshi_shi_skill_definitions  # noqa: E402
+# 将星独具武将组2·星甘宁（xing-ganning 票 03）：【锦帆】①②③ 与【射却】。
+# ② 的框架（`hand_equivalent_zone`）在票 01，③ 的 `suits=` 在票 01b，本行只并武将层。
+from .hero_jiangxing import (  # noqa: E402  （末尾 import 是刻意的）
+    jiangxing_activation_plans,
+    jiangxing_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -6098,6 +6104,8 @@ ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], Activ
             # shiji-yan-shenjiangwei 票 01：神姜维【天涛】——锁定阶段体的"自己的结束阶段"闸
             # （与 `phase_body_activation_plans` 同一条判据，声明住 `hero_yan`）。
             **shen_jiangwei_activation_plans(),
+            # 将星独具武将组2·星甘宁（xing-ganning 票 03）：两条都是"付不起就不问"。
+            **jiangxing_activation_plans(),
         }
     )
 )
@@ -6184,6 +6192,8 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             # bingshi-shi-zhonghui 票 09：兵势篇-势包（势钟会的非 A 族技能；当前为空，
             # 10 落【挟志】、11 落【迂难】/【克昌】；【肆恣】在 A 族那一份里）。
             *bingshi_shi_skill_definitions(),
+            # xing-ganning 票 03：将星独具武将组2·星甘宁（【锦帆】/【射却】）。
+            *jiangxing_skill_definitions(),
         )
     }
 )

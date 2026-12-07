@@ -961,6 +961,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.xing_ganning.jinfan": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.xing_ganning.sheque": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.xuchu.luoyi": {
       "enabled": true,
       "rarity": "common"

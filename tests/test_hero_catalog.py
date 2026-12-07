@@ -163,6 +163,15 @@ BINGSHI_SHI_ENABLED = tuple(
 )
 """**兵势篇-势包**的启用名册（票 12 启用后 = 势钟会一名）。"""
 
+JIANGXING_HEROES = load_heroes("jiangxing")
+"""**将星独具武将组2** 那一份（xing-ganning 票 03 起）：独立系列包，版本字段 ``jiangxing``、
+显示名不带版本后缀（星甘宁，真名甘宁——与标准 / 界甘宁版本并存）。"""
+
+JIANGXING_ENABLED = tuple(
+    hero.id for hero in JIANGXING_HEROES.heroes if hero.enabled
+)
+"""**将星独具武将组2** 的启用名册（星甘宁一名，【锦帆】/【射却】）。"""
+
 QUNYING_HEROES = load_heroes("qunying")
 """**群英包**那一份（qunying 票 01 起）：网友 DIY 系列合包，版本字段 ``qunying``、显示名带
 书名号前缀「「锋势」陆逊」（真名陆逊，与标准 / 界陆逊版本并存；用户 2026-11-21 签 Q1–Q3）。"""
@@ -460,9 +469,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 章武摘出、不入表）；票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306（武将技 267 → 268）。
     # bingshi-shi-zhonghui 票 12：势包·势钟会启用，四条技能进表 ⇒ 312 → 316
     # （武将技 274 → 278；装备 22 不变）。
-    assert len(CATALOG) == 316
+    # xing-ganning 票 03：将星独具武将组2·星甘宁两条（锦帆 / 射却）⇒ 316 → 318、
+    # 武将技 278 → 280（装备 22 不变）。
+    assert len(CATALOG) == 318
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 278
+    assert len(heroes) == 280
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -507,6 +518,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             JIE_YIJIANG_2012_HEROES,
             # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
             BINGSHI_SHI_HEROES,
+            # xing-ganning 票 03：将星独具武将组2·星甘宁（两条技能）。
+            JIANGXING_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -541,7 +554,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 265 → 267（章武摘出、不入表）。
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
-    assert len(expected) == 278
+    # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
+    assert len(expected) == 280
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -583,6 +597,8 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(JIE_YIJIANG_2012_ENABLED)
         # bingshi-shi-zhonghui 票 12：势包·势钟会启用（四条技能的武将 id 必须进这份名册）。
         | set(BINGSHI_SHI_ENABLED)
+        # xing-ganning 票 03：将星独具武将组2·星甘宁。
+        | set(JIANGXING_ENABLED)
     )
     for definition in CATALOG.values():
         if definition.carrier.value != "HERO":
@@ -1571,6 +1587,9 @@ SKILL_FILES: dict[str, str] = {
     "hero.shi_zhonghui.xiezhi": "test_hero_bingshi_shi.py",
     "hero.shi_zhonghui.yunan": "test_hero_bingshi_shi.py",
     "hero.shi_zhonghui.kechang": "test_hero_bingshi_shi.py",
+    # xing-ganning 票 03：将星独具武将组2·星甘宁【锦帆】【射却】（新包 → 新测试文件）。
+    "hero.xing_ganning.jinfan": "test_hero_jiangxing.py",
+    "hero.xing_ganning.sheque": "test_hero_jiangxing.py",
 }
 """启用技能 → **点名它的族级单测文件**（票 14 §1 的机械覆盖表；M6 票 01 加 3 条、
 票 02 加 5 条、票 03 加 3 条、票 04 加 4 条界将技能、票 05 加界张飞 2 条、票 06 加界徐庶 /
@@ -1605,6 +1624,8 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             JIE_YIJIANG_2012_HEROES,
             # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
             BINGSHI_SHI_HEROES,
+            # xing-ganning 票 03：将星独具武将组2·星甘宁（两条技能）。
+            JIANGXING_HEROES,
         )
         for hero in table.heroes
         if hero.enabled
@@ -2613,6 +2634,24 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         # （受伤后触发）不看这一位 ⇒ 同一个局面能同时作两条的正面对照。
         state = _probe_state()
         state.player(ME).zhichi_active = True
+        return state
+    if skill_id == "hero.xing_ganning.jinfan":
+        # xing-ganning 票 03：③ 的「我的铃离开」要求同技能同持有者的区**真实存在**
+        # （``zone.owner`` 那一维从区对象读）⇒ 给 ME 建一个空区；① 的"自己的弃牌阶段"
+        # 只用帧的 ``source``，同一份局面即可。
+        from sgs.skills.catalog import hero_card_zone_key
+        from sgs.state import HeroCardZone
+
+        state = _probe_state()
+        key = hero_card_zone_key(ME, "hero.xing_ganning.jinfan")
+        state.player(ME).hero_cards[key] = HeroCardZone(
+            skill_id="hero.xing_ganning.jinfan", owner=ME, cards=[]
+        )
+        return state
+    if skill_id == "hero.xing_ganning.sheque":
+        # 「若其装备区里有牌」⇒ 当前回合角色（座位 2 = OTHER）的装备区给一张。
+        state = _probe_state()
+        state.player(OTHER).equip.append(cards_of_type(PACK, "eight_diagrams")[0])
         return state
     return _probe_state()
 
@@ -3640,6 +3679,33 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(targets=(ME,), **{RECOVERED_AMOUNT_KEY: 1}),
             _HookFrame(target=ME, **{MAXLIFE_HP_LOSS_KEY: 1}),
         ),
+        # xing-ganning 票 03：星甘宁两条。
+        # - 【锦帆】① `PHASE_DISCARD_START`：条件 = "这一帧的 source 是我"；
+        # - 【锦帆】③ `MOVE_AFTER`：条件 = "离开的是**我**的【锦帆】区"（区由
+        #   :func:`_probe_state_for` 建在 ME 身上）——帧里的 ``from_zone`` 用 ME 的区键。
+        # - 【射却】`PHASE_PREPARE`：条件 = "当前回合角色是别人 ∧ 其装备区里有牌"。
+        "hero.xing_ganning.jinfan": (
+            _HookFrame(source=ME),
+            _HookFrame(
+                kind=FrameKind.RESOLVE,
+                **{
+                    MOVE_EVENT_KEY: MoveEvent(
+                        cards=(state.card(_PROBE_CHANNEL_SLASH),),
+                        from_zone=ZoneRef(
+                            Zone.HERO,
+                            ME,
+                            "1:hero.xing_ganning.jinfan",
+                        ),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=ME,
+                        after_holder=None,
+                        actor=ME,
+                    )
+                },
+            ),
+        ),
+        "hero.xing_ganning.sheque": (_HookFrame(source=OTHER),),
     }
 
 
@@ -4457,6 +4523,11 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.shi_zhonghui.xiezhi": "锁定技",
     "hero.shi_zhonghui.yunan": "觉醒技",
     "hero.shi_zhonghui.kechang": "锁定技",
+    # xing-ganning 票 03：将星独具武将组2·星甘宁两条。
+    # 【锦帆】= 帧外时机（弃牌阶段开始）钩子 + 单步选牌流水线，外加一条 `MOVE_AFTER` 强制段 ⇒
+    # 「触发技能」；【射却】= `PHASE_PREPARE` 钩子 + 一步 `PickProvide` 流水线 ⇒ 同格。
+    "hero.xing_ganning.jinfan": "触发技能",
+    "hero.xing_ganning.sheque": "触发技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -4524,7 +4595,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2013-manchong-caochong 票 01：满宠【御策】（`DAMAGE_AFTER_TAKE` 钩子 + 一步
     # 展示流水线）⇒ 48 → 49；票 02：曹冲【仁心】（`DAMAGE_TAKE` 钩子 + 一步装备牌流水线）⇒ 49 → 50。
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（`PHASE_DRAW` 钩子 + 一步选座流水线）⇒ 50 → 51。
-    "触发技能": 53,
+    # xing-ganning 票 03：星甘宁【锦帆】（弃牌阶段开始钩子 + 单步选牌，另带一条强制
+    # `MOVE_AFTER` 段）/【射却】（准备阶段钩子 + 一步 `PickProvide`）⇒ 53 → 55。
+    "触发技能": 55,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -4854,7 +4927,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】（锁定技 + 两条 `DEATH_AFTER` 强制钩子 +
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 316
+    # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 318
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5146,7 +5220,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 票 03：【章武】（锁定技 + 两条强制钩子 + 三个修饰器、无流水线）⇒ 外 130 → 131。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（零步）/【迂难】（觉醒）在步骤语言内 ⇒ 内 +2；
     # 【挟志】/【克昌】（锁定技、无流水线）在步骤语言外 ⇒ 外 +2。
-    assert len(inside) == 183
+    # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
+    assert len(inside) == 185
     assert len(outside) == 133
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)

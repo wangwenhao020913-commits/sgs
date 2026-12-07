@@ -507,6 +507,11 @@ function liveHeroZoneMove(players, ref, cards, count, adding) {
       owner: parts ? parts.owner : Number(ref.seat),
       cards: [],
       count: 0,
+      // 星甘宁票 02：`hand_equivalent` 是**静态声明事实**（区里的牌可以当手牌使用 / 打出），
+      // 空区不进快照 ⇒ 首张牌放上来的那一条记录自带这一格（服务端
+      // `projection.py:_decorate_hero_zone_refs` 按 `is_public_hero_zone` 盖的章）。
+      // 不抄就是回放期这一批里额外手牌区看不见这张牌（要等 commit 的下一份快照）。
+      ...(ref.hand_equivalent === true ? { hand_equivalent: true } : {}),
     };
     const next = { ...row, cards: heldCards, count: heldCount };
     if (at >= 0) zones[at] = next;

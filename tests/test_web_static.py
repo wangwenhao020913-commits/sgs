@@ -13948,6 +13948,159 @@ def test_the_hand_stack_keeps_the_z_ladder_and_the_one_row_layout() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 2026-12-07 额外手牌区（星甘宁票 02）：`#t-hand` 一字不改 / 标签同姿 / 弃牌询问不透传小字
+# ---------------------------------------------------------------------------
+
+
+def test_the_extra_hand_zone_keeps_hand_untouched() -> None:
+    """（a）`#t-hand` 仍是 `.hand` 的**滚动容器**，`--hand-step` 的读写点没被搬走。
+
+    本票把 `#t-hand` 套进 `.hand-row` > `.hand-main`、右侧加一个兄弟。硬约束是"手牌区
+    一个字不改"——它只是可用宽变小了（步长读 `clientWidth` 自动跟上）。所以这里钉三件：
+
+    - `index.html`：`#t-hand` 的标签 / 类名逐字未变，且它住在 `.hand-main` 里（翻页键
+      跟着搬，否则右键会压到额外区上）；
+    - `table.js`：`applyHandStack` 仍然操作 `$("t-hand")` 的 `--hand-step` 与
+      `data-hand-step`；`handStackMeasure()` 仍是**手牌区**的度量（clientWidth − padding）；
+    - 额外区**另有一个变量** `--extra-hand-step`（共用会让两块互相覆盖）。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert '<div id="t-hand" class="cards hand"></div>' in html, (
+        "`#t-hand` 的 id / 类必须一字不改（hand-stack 那批断言全靠它）"
+    )
+    row_at = html.index('<div class="hand-row">')
+    main_at = html.index('<div class="hand-main">')
+    hand_at = html.index('<div id="t-hand" class="cards hand"></div>')
+    extra_at = html.index('id="t-hand-extra"')
+    assert row_at < main_at < hand_at < extra_at, (
+        "DOM 次序 = .hand-row > .hand-main > #t-hand，额外区是 .hand-main 的兄弟："
+        f"row={row_at} main={main_at} hand={hand_at} extra={extra_at}"
+    )
+    for nav in ('id="t-hand-prev"', 'id="t-hand-next"'):
+        assert html.index(nav) < extra_at, f"{nav} 要住在 .hand-main 里、额外区之前"
+
+    table = _strip_js_comments(_TABLE_JS.read_text(encoding="utf-8"))
+    apply_stack = _js_function(table, "applyHandStack")
+    assert 'const hand = $("t-hand");' in apply_stack, (
+        f"步长仍写在手牌区上（`#t-hand` 的读取口没被搬走）：{apply_stack}"
+    )
+    assert 'handStyleSet(hand, "--hand-step", step.toFixed(2))' in apply_stack
+    assert 'setAttribute("data-hand-step"' in apply_stack
+    assert "--extra-hand-step" not in apply_stack, (
+        "额外区的步长不许写在手牌区（两个变量分开）"
+    )
+    measure = _js_function(table, "handStackMeasure")
+    assert 'const hand = container || $("t-hand");' in measure, (
+        f"度量缺省仍量手牌区（额外区才传容器）：{measure}"
+    )
+
+    extra_apply = _js_function(table, "applyExtraHandStack")
+    assert 'handStyleSet(extra, "--extra-hand-step"' in extra_apply, (
+        f"额外区用自己的变量：{extra_apply}"
+    )
+    assert '"--hand-step"' not in extra_apply, "额外区不许碰 --hand-step（会覆盖手牌区）"
+    extra_margin = _css_rule("#t-hand-extra .extra-slot + .extra-slot")
+    assert "var(--extra-hand-step, 120)" in extra_margin, (
+        "额外区的相邻外边距读自己的变量、缺省 120：" + extra_margin
+    )
+    overlap = _css_rule("#t-hand-extra.is-overlap")
+    assert re.search(r"\bgap:\s*0\s*;", overlap), f"额外区也要把 gap 归零：{overlap}"
+
+    # 牌桌皮肤把 `.hand` 的负下边距撤成 0 ⇒ 额外区必须跟着撤（两块同一个底沿）。
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    battle_hand = re.search(r"#table-shell \.hand\s*\{(?P<body>[^}]*)\}", battle)
+    assert battle_hand is not None and re.search(
+        r"margin-bottom:\s*0", battle_hand.group("body")), "battle-ui 的 .hand 仍是 margin-bottom: 0"
+    battle_extra = re.search(r"#table-shell #t-hand-extra\s*\{(?P<body>[^}]*)\}", battle)
+    assert battle_extra is not None and re.search(
+        r"margin-bottom:\s*0", battle_extra.group("body")), (
+        "牌桌皮肤要给 #t-hand-extra 同一条 margin-bottom: 0（否则铃比手牌低 6dsu）"
+    )
+
+
+def test_the_extra_tag_does_not_add_a_second_chip_style() -> None:
+    """（b）`.extra-tag` 与 `.hero-zone-tag` **同姿态**：chip 样式一份、定位只补「右上角」。
+
+    落法 = 节点同时带两个类（`hero-zone-tag extra-tag`）：chip 的边框 / 底色 / 字号全部
+    来自既有的 `.hero-zone-tag`，`.extra-tag` 只补"压牌面**右上角** + 不吃点击"两件事。这样
+    "第二套 chip 样式"在源码里根本无从写起；改回裸 `.extra-tag` 就会红。
+
+    **右上角**是用户 2026-12-07 窗口① 第 1 条（"现在挡住花色了"）：牌面左上角是花色 + 点数
+    那枚玉牌（`.cmark`，`battle-ui.css` 钉在 `left: 4dsu` / `top: 2.5dsu`），标签压左上正好
+    盖住它 ⇒ 只改定位（`left` → `right`，垂直沿用同一档），chip 样式一个字不动。
+
+    机械锚选**CSS 规则断言**、不选 `getBoundingClientRect` 几何断言：烟测垫片
+    （`tests/support/ui_smoke.mjs`）**不排版**——矩形来自 `RECT_TABLE` 里写死的夹具，
+    `.extra-tag` 根本不在那张表里，在那里比较标签与玉牌的矩形只能拿编出来的数作证；
+    而"标签只写 `right`、不写 `left`"+"玉牌钉在左上"这两条源码事实**就是**布局契约本身。
+    """
+    table = _strip_js_comments(_TABLE_JS.read_text(encoding="utf-8"))
+    render = _js_function(table, "renderExtraHand")
+    assert 'tag.className = "hero-zone-tag extra-tag"' in render, (
+        "来源标签要复用既有的 `.hero-zone-tag` chip 样式（节点同时带两个类）：" + render
+    )
+
+    chip = _css_rule(".hero-zone-tag")
+    assert re.search(r"border:\s*1px solid", chip), f"chip 的框来自 .hero-zone-tag：{chip}"
+    assert re.search(r"background:", chip) and re.search(r"font-size:", chip), chip
+
+    extra = _css_rule(".extra-tag")
+    assert re.search(r"position:\s*absolute", extra), f"标签压牌面（定位）：{extra}"
+    # 用户 2026-12-07 窗口① 第 1 条：挂**右上角**（左上是玉牌花色 / 点数）。
+    assert re.search(r"right:\s*calc\(2 \* var\(--dsu\)\)", extra), (
+        "标签要钉在牌面右上角（压左上会盖住花色 / 点数）：" + extra
+    )
+    assert re.search(r"top:\s*calc\(2 \* var\(--dsu\)\)", extra), (
+        "垂直沿用同一档（只把 left 换成 right，不动上下）：" + extra
+    )
+    assert not re.search(r"(?<![\w-])left:", extra), (
+        "左定位必须撤掉——它正是盖住左上玉牌的那一条：" + extra
+    )
+    assert re.search(r"pointer-events:\s*none", extra), f"标签不吃点击：{extra}"
+    for forbidden in ("border:", "background:", "font-size:", "padding:", "border-radius:"):
+        assert forbidden not in extra, (
+            f".extra-tag 不许再写一套 chip 样式（{forbidden} 会与 .hero-zone-tag 打架）：{extra}"
+        )
+
+    # 交叉核（这条让"右上"不是随口一说）：花色 / 点数的玉牌**钉在左上角**，牌桌皮肤里
+    # 明写 `left: 4dsu` / `top: 2.5dsu` / 宽 18dsu / 高 35dsu —— 标签只要回到左边就会命中它。
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+    cmark = re.search(r"#table-shell \.card\.face \.cmark\s*\{(?P<body>[^}]*)\}", battle)
+    assert cmark is not None, "battle-ui.css 里找不到左上玉牌 `#table-shell .card.face .cmark`"
+    cmark_body = cmark.group("body")
+    assert re.search(r"\bleft:\s*calc\(4 \* var\(--dsu\)\)", cmark_body), (
+        "花色 / 点数玉牌仍钉在牌面左上角（标签因此不许回到左边）：" + cmark_body
+    )
+    assert re.search(r"\btop:\s*calc\(2\.5 \* var\(--dsu\)\)", cmark_body), (
+        "玉牌上沿与标签同一行高（这正是「挡花色」的几何理由）：" + cmark_body
+    )
+
+
+def test_the_extra_hand_cards_do_not_inherit_the_discard_keep_note() -> None:
+    """（c）额外区的 `cardChip` 传了 `inactive`，且 `note` 是**字面空串**（不透传 `face.note`）。
+
+    铃**不在** `pending.pickable` 里（它根本不进弃牌询问）⇒ `cardFace` 的 DISCARD 分支会把
+    它算成"自动留下"并回 `DISCARD_AUTO_KEEP_NOTE`，照直透传就会给铃挂一条只属于**手牌**的
+    「不计入上限」小字（§8，用户 2026-12-07 口径）。回放期那一档与手牌同一行：第 8 个参数
+    传 `Boolean(state.playback)` ⇒ `.inactive`（不画 `.dis`、不挂 `.is-pickable`）。
+    """
+    table = _strip_js_comments(_TABLE_JS.read_text(encoding="utf-8"))
+    render = _js_function(table, "renderExtraHand")
+    call = re.search(r"cardChip\((?P<args>.*?)\);", render, re.S)
+    assert call is not None, f"额外区要调 cardChip：{render}"
+    args = call.group("args")
+    assert "face.note" not in args and "face.note" not in render, (
+        "note 不许透传 face.note（弃牌询问会给铃挂上「不计入上限」小字）：" + args
+    )
+    assert re.search(r'"",\s*Boolean\(state\.playback\),?\s*$', args.strip()), (
+        "第 8 个参数（inactive）传 Boolean(state.playback)，note 是字面空串：" + args
+    )
+    assert "DISCARD_AUTO_KEEP_NOTE" not in render, (
+        "额外区不认那条理由串（它只属于手牌）"
+    )
+
+
+# ---------------------------------------------------------------------------
 # 2026-12-07 弃牌保留模式（hand-stack 票 03）：唯一派生 / 选项位入口 / 常规置灰
 # ---------------------------------------------------------------------------
 

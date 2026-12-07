@@ -290,6 +290,10 @@ def test_every_placement_skill_declares_the_three_facts():
         "hero.zhong_hui.quanji",
         # 同票 02：界钟会的同一条技能（独立武将、独立区键）。
         "hero.jie_zhong_hui.quanji",
+        # xing-ganning 票 03：星甘宁【锦帆】（"铃"= 放自己武将牌上、永不自动归还、
+        # `extra_effect=True`：离开时检索同花色一张；如手牌般使用 / 打出走
+        # `hand_equivalent_zone`，不改变放置事实）。
+        "hero.xing_ganning.jinfan",
     }
     for skill_id, decl in declared.items():
         definition = CATALOG[skill_id]
