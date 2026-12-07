@@ -110,6 +110,53 @@ Human: 待（收口前改成 `过` 或 `不适用:<理由>`；见 `docs/agents/m
 - [ ] 「AI 打分登记」四行齐（打分档 / 新项名 / 覆盖 / 回归）
 - [ ] 账本写入（若有新裁定）——**只提案，等用户签**
 - [ ] `docs/agents/frontend-map.md` / `AGENTS.md` 若有触点变化已同步
+- [ ] **下面的「加武将收口站点」逐行打勾**（2026-12-07 从 xing-ganning 的返工里固化；
+      漏一行的症状是「票档绿、全量档红」或「加了将但 PvE 打不赢」）
+
+### 加武将收口站点（逐行打勾，一遍过）
+
+**数据 / 注册**
+
+- [ ] `src/sgs/data/files/heroes.<pack>.json` 新条目（`enabled: true`；放置技写 `placement` 三项）
+- [ ] `src/sgs/data/loader.py` 扩展包元组**末位**追加（位置一改，固定种子的配将就动）
+- [ ] `src/sgs/skills/<hero>.py` + `catalog.py` 末尾晚 import + `*<pack>_skill_definitions()`
+- [ ] `tools/sgs_web/descriptions.json` 每条技能一条（缺了前端印 id）
+- [ ] `tests/test_hero_card_zone.py` 放置技能登记表（放置类技能）
+
+**PvE / 剧本（最常漏）**
+
+- [ ] `src/sgs/data/files/skill-values.json` 每条启用技能一条（`test_script_growth.py` 的集合相等）
+      ⇒ 它是**出厂奖励池**：加完先跑 `tests/test_script_content.py` 的可胜断言与 `tests/test_script_e2e.py`
+- [ ] 可胜断言红了 ⇒ 按「只换失效的那一颗」换种子（`WIN_SEEDS` + `tests/test_script_e2e.py::SEED`），
+      探针写法见 `.scratch/xing-ganning/scan_win_seed.py`（判据 = 逐场 `_heuristic_battle_side == "ally"`）
+
+**计数站点 / 测试替身**
+
+- [ ] `pool_census --check`（15 处站点 + 7 张登记表）
+- [ ] **它不覆盖的三处**：`tests/test_web_script.py`（技能目录条数）、`tests/test_web_skill_catalog.py`
+      （278/282 两处）、`tests/support/ui_smoke.mjs`（`heroCatalog` / `catalogVersions` / `skill-values` 格数）
+- [ ] 新字段被合成实例读到的读点：实现里用 `getattr(..., 默认)`，否则
+      `grep -rn "SimpleNamespace(definition=" tests/` 会命中（只在**全量档**红）
+
+**AI / 登记表**
+
+- [ ] `ai-adaptation.md` §1 六条逐条写：`SKILL_VALUES`（常量档的说明必须写「不读任何字段」）、
+      `_COVERAGE_CASES`、`tests/test_ai_cases.py` 回归、信息通道变则 §3.2 读点表一起改
+- [ ] `tests/test_card_family_sites.py`（新判族站点：该拦 / 不该拦各一条）
+- [ ] `tests/test_m5_no_leak.py`（新 delta / 新可见性通道：公开区与仍隐藏的区各一条）
+
+**文档 / 素材**
+
+- [ ] `docs/agents/skill-authoring/shapes.md` §2 新形状行（若出现新形状）
+- [ ] `开发文档/06` §5 新增小节（标 `**提案，待用户签**`；落地位置写到「做这件事的那几行」，
+      跨线字段两侧都写——`CODING_STANDARDS.md` §1）
+- [ ] `pic/portraits/<真名>/<显示名>/`：立绘 + `voice/<技能>/`；先 `build-skill-voices.py --check`
+      核差集（无参运行会把**全仓**缺口一起补，只提交本将的），缺素材在票面说人话
+
+**门禁顺序（省掉一轮返工）**
+
+- [ ] 批提交**前**先跑一次全量档（`bash tests/run_all.sh`，≈12 min）把只在全量档出现的红抓完；
+      绿了再提交（提交时 hook 只跑票档）。顺序反了就会出现「提交→票档红→修→再提交→全量红→再修」
 
 ## Answer
 <收口结论：实现了什么、摘出了什么、门禁结果、遗留>
