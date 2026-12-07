@@ -471,9 +471,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 274 → 278；装备 22 不变）。
     # xing-ganning 票 03：将星独具武将组2·星甘宁两条（锦帆 / 射却）⇒ 316 → 318、
     # 武将技 278 → 280（装备 22 不变）。
-    assert len(CATALOG) == 318
+    assert len(CATALOG) == 322
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 280
+    assert len(heroes) == 284
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -555,7 +555,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
-    assert len(expected) == 280
+    assert len(expected) == 284
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -3792,6 +3792,24 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "不关于持有者，换成别人当持有者后条件仍然成立，没有『我』可自校。条目单独登记是按"
         "机械闸的键（技能 id）走——每个带条件的技能各一格，不是第二份理由"
     ),
+    "hero.feng_simayi.yingshi": (
+        "feng-simayi 票 01（用户 2026-12-07 签 Q1）【鹰视】的两条条件都是**每个座位各自的"
+        "实例事实**：②「这张伤害打的是不是**我**」读 `hook_owner` 与帧 `target`，①的演出段"
+        "读「这张牌是不是**我**的牌堆顶那几张」。把持有者换成别人在真实派发里不会出现——那"
+        "等于换成**别人的实例**，`deck_top_cards` 读的也是那个座位的可见面（他通常一张都"
+        "看不见）。逐条正 / 反断言在 `tests/test_hero_feng_simayi.py`"
+    ),
+    "hero.feng_simayi.fengzang": (
+        "feng-simayi 票 01【锋藏】的条件全是**本技能自己的 per-instance 位段**（本轮是否用过"
+        "手牌 / 是否武装『下次翻面』）与『这次翻面的是不是我』；派发环按座位环逐个问、读的是"
+        "**那个实例主人**的位段。换成别人当持有者 = 换成别人的位段（通常是 0），不构成"
+        "『不关于我』的漏判。翻面降级 / 两段轮结束的正反断言见 `tests/test_hero_feng_simayi.py`"
+    ),
+    "hero.feng_simayi.fuchao": (
+        "feng-simayi 票 01【覆朝】的条件是觉醒四条件的合取（未受伤 / 受过伤 / 翻面过 / 全场"
+        "最少）、『翻面过』住在**本技能自己的位段**；换成别人当持有者等于换成别人的觉醒实例。"
+        "四条件的逐条正 / 反断言（含并列最少）见 `tests/test_hero_feng_simayi.py`"
+    ),
 }
 """**豁免表**：技能 id → "为什么它的条件不需要持有者判据"。
 
@@ -3839,6 +3857,14 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.caochong.renxin",
         "hero.zhujun.jujiang",
         "hero.zhujun.houfeng",
+        # feng-simayi 票 01：锋·司马懿【鹰视】/【锋藏】/【覆朝】的条件是**每个座位各自的
+        # 实例事实**（我的牌堆顶 / 我的本轮手牌簿记 / 我的翻面位 / 我的觉醒条件）——派发环
+        # 按座位环逐个问、读的是**那个实例主人**的位段；把 `hook_owner` 换成别人在真实派发里
+        # 不会出现（那等于换成别人的实例，读的也是别人的位）。逐条的正 / 反断言在
+        # `tests/test_hero_feng_simayi.py`（受伤升级 / 觉醒四条件 / 分配二选一）。
+        "hero.feng_simayi.yingshi",
+        "hero.feng_simayi.fengzang",
+        "hero.feng_simayi.fuchao",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
     for skill_id, reason in EXEMPT_OWNER_SELF_CHECK.items():
         assert reason.strip(), f"{skill_id} 的豁免理由不能为空"
@@ -4528,6 +4554,16 @@ SKILL_SHAPE: dict[str, str] = {
     # 「触发技能」；【射却】= `PHASE_PREPARE` 钩子 + 一步 `PickProvide` 流水线 ⇒ 同格。
     "hero.xing_ganning.jinfan": "触发技能",
     "hero.xing_ganning.sheque": "触发技能",
+    # feng-simayi 票 01：锋·司马懿四条。【鹰视】= 两条钩子（受到伤害后 / 使用牌时的纯表现段）
+    # + 牌堆顶的可见 / 可用声明（`SkillDef.deck_top`）、无流水线 ⇒ 机械谓词落「多轮技能」格
+    # （触发技能要求**非空流水线**）；【锋藏】= 六条钩子、无流水线 ⇒ 同格；
+    # 【覆朝】按 `skill_type = AWAKENING` 归「觉醒技」（强制段 + 一条翻面簿记）；
+    # ☆【威临】= A 族主动技：座位步走流水线（`PickSeats` 1..3），分配 / 交付 / 二选一住
+    # `effect`（用户 Q11 的六步交互）⇒「主动技能」。
+    "hero.feng_simayi.yingshi": "多轮技能",
+    "hero.feng_simayi.fengzang": "多轮技能",
+    "hero.feng_simayi.fuchao": "觉醒技",
+    "hero.feng_simayi.weilin": "主动技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -4569,7 +4605,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2011-chengong-masu 票 01：陈宫【明策】（A 族 + 两步预发动流水线、无钩子）
     # ⇒ 43 → 44；票 02：马谡【散谣】（A 族 + 两步预发动流水线、无钩子）⇒ 44 → 45。
     # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族 + 两步流水线、无钩子）⇒ 45 → 46。
-    "主动技能": 46,
+    # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
+    "主动技能": 47,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -4658,7 +4695,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhujun 票 02：整肃的两条**标记自身效果**（标记载体、手写强制钩子、无流水线）
     # ⇒ 23 → 25。
     # yijiang-2011-chengong-masu 票 02：马谡【制蛮】（手写伤害时钩子、无流水线）⇒ 25 → 26。
-    "多轮技能": 27,
+    # feng-simayi 票 01：【鹰视】/【锋藏】（钩子族、无流水线）⇒ 27 → 29。
+    "多轮技能": 29,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -4704,7 +4742,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp1-sunshangxiang-maliang 票 02：SP孙尚香【返乡】⇒ 4 → 5。
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
     # bingshi-shi-zhonghui 票 12：势钟会【迂难】（觉醒技、NEAR_DEATH_ENTER 首个载体）⇒ 8 → 9。
-    "觉醒技": 9,
+    # feng-simayi 票 01：【覆朝】（觉醒技）⇒ 9 → 10。
+    "觉醒技": 10,
 }
 """每格的条数（spec §4.4；M6 票 18 后
 17 + 13 + 26 + 3 + 13 + 30 + 13 + 2 + 1 + 5 + 2 = 125）。
@@ -4928,7 +4967,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 318
+    assert len(SKILL_SHAPE) == len(CATALOG) == 322
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5038,7 +5077,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # bug-batch 2026q4 票 03：界【遗计】迁预发动流水线（移出本格）⇒ 24 → 23。
     # zhujun 票 02：整肃的两条标记自身效果（手写强制钩子、无流水线）⇒ 23 → 25。
     # yijiang-2011-chengong-masu 票 02：马谡【制蛮】（手写伤害时钩子、无流水线）⇒ 25 → 26。
-    assert len(multi_round) == 27
+    # feng-simayi 票 01：锋·司马懿【鹰视】/【锋藏】（手写钩子、无流水线）⇒ 27 → 29。
+    assert len(multi_round) == 29
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -5221,8 +5261,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（零步）/【迂难】（觉醒）在步骤语言内 ⇒ 内 +2；
     # 【挟志】/【克昌】（锁定技、无流水线）在步骤语言外 ⇒ 外 +2。
     # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
-    assert len(inside) == 185
-    assert len(outside) == 133
+    # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
+    # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
+    assert len(inside) == 187
+    assert len(outside) == 135
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

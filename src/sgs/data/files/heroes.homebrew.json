@@ -123,6 +123,41 @@
       "enabled": false,
       "bare": true,
       "skills": []
+    },
+    {
+      "id": "feng_simayi",
+      "name": "锋·司马懿",
+      "true_name": "司马懿",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "homebrew",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yingshi",
+          "name": "鹰视",
+          "skill_type": "NORMAL",
+          "level_min": 1,
+          "level_max": 3
+        },
+        {
+          "id": "fengzang",
+          "name": "锋藏",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "fuchao",
+          "name": "覆朝",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "weilin",
+          "name": "威临",
+          "skill_type": "LIMITED",
+          "granted_by": "fuchao"
+        }
+      ]
     }
   ]
 }

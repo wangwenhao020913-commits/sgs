@@ -6121,6 +6121,11 @@ from .hero_jiangxing import (  # noqa: E402  （末尾 import 是刻意的）
     jiangxing_activation_plans,
     jiangxing_skill_definitions,
 )
+# 自制包·锋·司马懿（feng-simayi 票 01）：【鹰视】/【锋藏】/【覆朝】三条钩子族定义
+# （☆【威临】是 A 族，声明住 `active.py` 的 `ACTIVE_SKILLS`）。
+from .hero_feng_simayi import (  # noqa: E402  （末尾 import 是刻意的）
+    feng_simayi_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -6257,6 +6262,8 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *bingshi_shi_skill_definitions(),
             # xing-ganning 票 03：将星独具武将组2·星甘宁（【锦帆】/【射却】）。
             *jiangxing_skill_definitions(),
+            # 自制包·锋·司马懿（feng-simayi 票 01）：【鹰视】/【锋藏】/【覆朝】。
+            *feng_simayi_skill_definitions(),
         )
     }
 )

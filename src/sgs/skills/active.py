@@ -13475,6 +13475,38 @@ _SIZI = ActiveSkill(
 """
 
 
+def _weilin_offers(state: Any, ctx: Any, current: Any) -> Any:
+    """☆【威临】的候选（feng-simayi 票 01）：主体住 ``hero_feng_simayi``，此处只做惰性转发。
+
+    惰性 import 是刻意的：``catalog`` 在末尾 import 本模块的 ``ACTIVE_SKILLS``，而武将模块
+    又 import ``catalog`` —— 模块级 import 会成环。
+    """
+    from sgs.skills.hero_feng_simayi import weilin_offers
+
+    return weilin_offers(state, ctx, current)
+
+
+def _weilin_pool(state: Any, frame: Any, owner: int, answers: Any) -> tuple[int, ...]:
+    """☆【威临】座位步的池（惰性转发到武将模块）。"""
+    from sgs.skills.hero_feng_simayi import weilin_seat_pool
+
+    return weilin_seat_pool(state, owner)
+
+
+def _weilin_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """☆【威临】的提交点（用户 Q11 的六步；惰性转发）。"""
+    from sgs.skills.hero_feng_simayi import weilin_effect
+
+    return weilin_effect(host, frame, answers)
+
+
+WEILIN_FLOW = SkillFlow(
+    name="weilin",
+    steps=(PickSeats(lo=1, hi=3, pool=_weilin_pool, key="seat"),),
+    effect=_weilin_effect,
+)
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：A 族第一条
     # 「帧外钩子 + 卡牌级加伤 + 座位标签」全装在同一条声明上的蓄力技。
@@ -13610,6 +13642,27 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
                 "观看弃牌堆顶的 x 张牌（只有你能看），选择一种类型：获得其中该类型的"
                 "所有牌（必须选一项）"
             ),
+        },
+    ),
+    # 自制包·锋·司马懿 ☆【威临】（feng-simayi 票 01）：**手写主体**的限定主动技。
+    # 用户 Q11 的六步交互（复选座位 → 逐张选牌 → 选人 → 已分配置灰 → 自动提交 → 逐张交出并
+    # 立刻插入二选一）塞不进流水线（本语言没有"逐轮提交 + 弹窗↔牌桌往返"），故走 `activate=`。
+    ActiveSkill(
+        "feng_simayi",
+        "weilin",
+        _weilin_offers,
+        flow=WEILIN_FLOW,
+        skill_type=SkillType.LIMITED,
+        requirement=(
+            "限定技：选择至多3名其他角色，将牌堆顶等量张牌依次分配给他们；他们以此法获得牌时"
+            "须选择：1.展示自己所有牌，然后将相同颜色的所有牌交给你；2.翻面并失去一点体力"
+        ),
+        # 逐段文案（用户 Q11 的六步）：``seat`` = 第 1 步复选座位；``card`` = 逐张选牌；
+        # ``assign`` = 每张牌各问一次"交给谁"（缓存键带序号 ``:<n>``，投影会剥掉它）。
+        step_requirements={
+            "seat": "选择至多3名其他角色（牌堆顶等量张牌逐张分配给他们）",
+            "card": "选择要分配的一张牌（已分配过的牌置灰）",
+            "assign": "分配给谁（一人一张：已经拿到牌的角色不再可选）",
         },
     ),
     # 孙权【制衡】：弃任意张（手牌 + 装备区）→ 摸等量（规则 1009）；票 04 的单步流水线。

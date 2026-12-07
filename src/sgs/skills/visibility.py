@@ -111,6 +111,8 @@ STEP_VISIBILITY: StepVisibilityTable = {
     },
     "hero.dongzhuo_mobile.bengkuai": {"option": StepVisibility.PUBLIC},
     "hero.feng_guanyu.danqi": {"choice": StepVisibility.PUBLIC},
+    # feng-simayi 票 01：☆【威临】的座位步（至多 3 名其他存活角色，公开选择）。
+    "hero.feng_simayi.weilin": {"seat": StepVisibility.PUBLIC},
     "hero.feng_yujin.jieyue": {
         "give": StepVisibility.HIDDEN,
         "seat": StepVisibility.PUBLIC,

@@ -94,14 +94,19 @@ REAL_HERO = "jie_guanyu"
 WUSHENG = "hero.jie_guanyu.wusheng"
 YIJUE = "hero.jie_guanyu.yijue"
 
-KNOWN_UPGRADEABLE: frozenset[str] = frozenset({"hero.shi_zhonghui.kechang"})
+KNOWN_UPGRADEABLE: dict[str, tuple[int, int]] = {
+    "hero.shi_zhonghui.kechang": (1, 2),
+    # feng-simayi 票 01：锋·司马懿【鹰视】是**三级**技能（牌面一级 / 二级 / 三级各一段），
+    # 故例外区间是 1/3 而不是 1/2——本表存在意义不变（例外仍必须显式登记）。
+    "hero.feng_simayi.yingshi": (1, 3),
+}
 """**已登记的可升级技能**（全限定 id）。默认 1/1 是框架的铁律，例外必须**显式**登记。
 
 `hero.shi_zhonghui.kechang` = 首个载体（bingshi-shi-zhonghui 票 08 的数据行 + 票 11 的
 ``SkillDef``）：它的数据半（`HeroSkill.level_min=1, level_max=2`）在票 08 落、``SkillDef``
-半在票 11 落。本文件的"缺省 1/1"判据允许这个集合里的技能例外，但仍然要求例外恰好是
-``(1, 2)``（不是"随便什么区间都行"）——所以漏登记会让数据行**红**，这正是本集合存在的
-意义：没有技能能静默多出一个可升级面。
+半在票 11 落。本文件的"缺省 1/1"判据允许这张表里的技能例外，但**例外区间也显式登记**
+（feng-simayi 票 01 的【鹰视】是 1/3，不是"随便什么区间都行"）——漏登记会让数据行**红**，
+这正是本表存在的意义：没有技能能静默多出一个可升级面。
 """
 
 
@@ -192,9 +197,9 @@ def test_defaults_are_one_and_existing_skills_are_not_upgradeable() -> None:
 
     for definition in CATALOG.values():
         if definition.skill_id in KNOWN_UPGRADEABLE:
-            assert (definition.level_min, definition.level_max) == (1, 2), (
-                f"{definition.skill_id} 是登记在案的可升级技能，但区间不是 1/2"
-            )
+            assert (definition.level_min, definition.level_max) == KNOWN_UPGRADEABLE[
+                definition.skill_id
+            ], f"{definition.skill_id} 的区间与登记表不符"
             continue
         assert (definition.level_min, definition.level_max) == (1, 1), (
             f"{definition.skill_id} 的默认等级不是 1/1——没有技能能静默多出可升级面"
@@ -214,8 +219,8 @@ def test_defaults_are_one_and_existing_skills_are_not_upgradeable() -> None:
             for skill in hero.skills:
                 key = f"hero.{hero.id}.{skill.id}"
                 if key in KNOWN_UPGRADEABLE:
-                    assert (skill.level_min, skill.level_max) == (1, 2), (
-                        f"{key} 的数据侧是可升级技能，但区间不是 1/2"
+                    assert (skill.level_min, skill.level_max) == KNOWN_UPGRADEABLE[key], (
+                        f"{key} 的数据侧区间与登记表不符"
                     )
                     continue
                 assert (skill.level_min, skill.level_max) == (1, 1), (
