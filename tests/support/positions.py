@@ -59,6 +59,8 @@ __all__ = [
     "maxlife_engine",
     "maxlife_decrease_engine",
     "round_start_engine",
+    "round_end_engine",
+    "ROUND_END_SCENE_SKILL",
     "play_phase_peach_engine",
     "play_standard",
     "run_turns",
@@ -801,9 +803,79 @@ def judge_effective_engine(seed: int = 7):
     return engine
 
 
+ROUND_END_SCENE_SKILL = "hero.fake.round_end"
+"""场景 15 用的合成技能 id（只活在 ``CATALOG`` 的**临时**注入里，随场景结束恢复）。"""
+
+
+def round_end_engine(seed: int = 7):
+    """场景 15（feng-simayi 票 03）：``ROUND_END``（**每轮结束时**）的实测来源。
+
+    新时点的派发是**惰性**的（``timing_hooks_present`` 为假 ⇒ 连时机记录都不落，47 条
+    标准金录像因此逐字节不变）⇒ 来源必须临时注入一条挂在它上面的合成技能。做法与
+    :func:`judge_effective_engine` 逐字同形（不 monkeypatch：本函数被
+    ``tests/support/timing_coverage.py`` 的 ``lru_cache`` 直接调用，故用 ``try/finally``
+    临时替换 ``CATALOG``）。
+
+    脚本：两人局、座位 0 拿到合成锁定技（**不问发动** ⇒ 场景里没有它的询问），两个座位都用
+    :class:`_RoundStartPlayer`（能结束阶段就结束阶段）。第 1 圈走完（座位 1 的回合结束后、
+    轮次 +1 之前）派发一次 ``ROUND_END``，记录流里因此恰有一条。
+    """
+    from types import MappingProxyType
+
+    from sgs.effects import CarrierKind
+    from sgs.skills import Hook, SkillDef
+    from sgs.skills import catalog as catalog_module
+
+    def handler(host, frame):
+        del host
+        # 读一次帧：被解封的是"钩子真的在轮边界被叫醒"，不只是记录。
+        frame.data.get("source")
+        return None
+
+    definition = SkillDef(
+        skill_id=ROUND_END_SCENE_SKILL,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.ROUND_END, handler=handler),),
+    )
+    saved = catalog_module.CATALOG
+    catalog_module.CATALOG = MappingProxyType(
+        {**saved, ROUND_END_SCENE_SKILL: definition}
+    )
+    try:
+        state = build_state(
+            pack=load_content_pack(deck_profile=M1_DECK_PROFILE),
+            seats=[SeatSpec(), SeatSpec()],
+            deck=tuple(range(20)),
+            turn_seat=0,
+            rule_config=RuleConfig(player_count=2, first_seat=0),
+        )
+        engine = Engine.from_state(state, seed=seed)
+        engine.grant_skill(0, ROUND_END_SCENE_SKILL)
+        players = (_RoundStartPlayer(), _RoundStartPlayer())
+        for _ in range(2_000):
+            if any(
+                record.kind == "timing" and record.timing is Timing.ROUND_END
+                for record in engine.records
+            ):
+                break
+            if engine.finished:
+                break
+            if engine.pending is None:
+                engine._step()
+                continue
+            query = engine.pending
+            engine.submit(players[query.actor].respond(query))
+        assert any(
+            record.kind == "timing" and record.timing is Timing.ROUND_END
+            for record in engine.records
+        ), "场景没走完一圈：每轮结束时的时机必须真的落进记录流"
+    finally:
+        catalog_module.CATALOG = saved
+    return engine
+
+
 # ---------------------------------------------------------------------------
-# D4「古锭刀先手」局面（`ai-train` 票 03）：测试与训练**共用**的唯一构造器
-#
 # 票 03 选项 A 把 D4 写成 fit 的线性约束；约束向量必须从**同一个**局面构造器生成，
 # 不许在训练脚本里手抄一份特征。故构造器住这里（测试支撑），`test_ai_cases.py` 与
 # `tools/sgs_train/semantic_constraints.py` 都调它。

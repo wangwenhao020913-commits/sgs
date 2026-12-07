@@ -406,6 +406,10 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
       **不读**——"付不起"由技能计划的 ``available``（引擎侧）挡住；"有没有蓄力技"是
       ``charge_capability`` 的目录查询，点数 0 区分不出来。票 00 的交待里写的是"读"，
       落地时按引擎事实改成"不读"（见票 02 的 AI 登记）。
+    - ``PlayerView.deck_top``（feng-simayi 票 02，用户 2026-12-07 裁 Q3 = A「给 AI 看」）：
+      牌堆顶对我可见的那几张进自见视图、登记为**读**——``_score_card_use`` 据此给"用牌堆顶
+      那张"加价（它不消耗手牌）；**不进** ``_visible_card_faces`` / 守恒量（还在牌堆里，
+      ``deck_count`` 已含它）。
     """
     table = heuristic._AI_READ_POINTS
     shape = {bucket: tuple(sorted(entries)) for bucket, entries in table.items()}
@@ -413,6 +417,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     assert shape == {
         "PlayerView": (
             "deck_count",
+            "deck_top",
             "discard",
             "hero_zone_cards",
             "phase",
@@ -513,7 +518,10 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 81 = 80 + zhugejin-sp-mou 票 00 的 ``PlayerPublic.charge_points``：蓄力点池进公开
     # 视图（``exclude=True``、座位卡画 X/Y），登记为「不读」——付不起由技能计划挡住，
     # "有没有蓄力技"是目录查询，点数 0 区分不出来。
-    assert sum(len(entries) for entries in table.values()) == 81, (
+    # 82 = 81 + feng-simayi 票 02 的 ``PlayerView.deck_top``：牌堆顶对我可见的那几张进
+    # **自见**视图（``exclude=True``），登记为「读」——`_score_card_use` 据此给"用牌堆顶
+    # 那张"加价（不消耗手牌）；不进 ``_visible_card_faces``（还在牌堆里）。
+    assert sum(len(entries) for entries in table.values()) == 82, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

@@ -64,6 +64,7 @@ from sgs.effects import (
     UseContext,
     behavior_for,
     check_usable,
+    deck_top_playable_cards,
     forbidden_as_slash,
     is_slash,
     locate,
@@ -167,12 +168,22 @@ def _hand_equip(state: GameState, seat: int) -> tuple[int, ...]:
     :func:`_hand`（只有手牌），不套用本默认——区域默认是"牌面没写区域"时的那一档，
     不是统一强制。
     """
-    return card_ids(state, seat, Zone.HAND) + card_ids(state, seat, Zone.EQUIP)
+    # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障）：【鹰视】二级起"如手牌般
+    # 使用 / 打出"，故它也是**转化来源**（【丈八蛇矛】/【武圣】/【龙胆】/【乱击】一律照收）。
+    return (
+        *card_ids(state, seat, Zone.HAND),
+        *card_ids(state, seat, Zone.EQUIP),
+        *deck_top_playable_cards(state, seat),
+    )
 
 
 def _hand(state: GameState, seat: int) -> tuple[int, ...]:
-    """**手牌**（牌面明写"手牌"时的区域谓词；【倾国】是第一个消费者，§九 L978）。"""
-    return card_ids(state, seat, Zone.HAND)
+    """**手牌**（牌面明写"手牌"时的区域谓词；【倾国】是第一个消费者，§九 L978）。
+
+    牌堆顶上"如手牌般使用 / 打出"的那几张也并进来（feng-simayi 票 01）：牌面写"手牌"
+    的技能（【倾国】）因此同样认它们——用户 2026-12-07 的口径是"这一区就是手牌的等价".
+    """
+    return (*card_ids(state, seat, Zone.HAND), *deck_top_playable_cards(state, seat))
 
 
 # ---------------------------------------------------------------------------

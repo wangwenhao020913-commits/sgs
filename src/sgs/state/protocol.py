@@ -257,6 +257,18 @@ class SelectionSpec(_FrozenModel):
     max_per_suit: int | None = None
     max_rank_sum: int | None = None
     seats: tuple[int, ...] | None = None
+    exclude_cards: tuple[int, ...] | None = None
+    """**列出来但点不动**的牌（feng-simayi 票 01 的加法；缺省 ``None`` = 不排除）。
+
+    与 ``PickCards.exclude_cards``（流水线步骤）**不是**同一件事：那个把牌从面里**删掉**，
+    这个把牌**留在面里**、只从**合法枚举**里剔出去——界面据此把已分配的牌画成置灰
+    （选牌预览的 ``disabled`` 读同一个枚举器，故前端零改动）。首个载体 = 锋·司马懿【威临】
+    的分配面（"已分配的牌置灰"是用户 2026-12-07 Q11 的逐字要求）。
+
+    判据只有一处：``effects.actions.selection_admits``；候选枚举 / 复合动作校验 / 选牌预览
+    三处同源。缺省 ``None`` **不进序列化**（与 ``max_per_suit`` 同姿态）：既有载荷与
+    47 条金录像逐字节不变。
+    """
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> Any:
@@ -267,6 +279,8 @@ class SelectionSpec(_FrozenModel):
             data.pop("max_rank_sum", None)
         if data.get("seats") is None:
             data.pop("seats", None)
+        if data.get("exclude_cards") is None:
+            data.pop("exclude_cards", None)
         return data
 
 
@@ -939,6 +953,18 @@ class PlayerView(_FrozenModel):
     实例），同一座位可有多个区；跨座位的区只有在查看者是宿主、或该技能声明了手牌等价时才
     进本字段。``exclude``：不进记录流（47 条金录像逐字节不变），但进询问、是 AI 记牌的
     "已出现的牌"之一。
+    """
+    deck_top: tuple[CardRef, ...] = Field(default=(), exclude=True)
+    """**对我可见的牌堆顶**那几张（feng-simayi 票 02；自见面，别的人拿到空元组）。
+
+    来源 = ``SkillDef.deck_top`` 的现算结果（技能按自己的等级回答可见几张）；顺序 = 牌堆顶
+    到下的原序；牌堆不够 ⇒ 有几张给几张。它是**常驻派生面**，与 ``GLOSSARY.md`` 的
+    「观看牌堆顶」（逐次授予、询问结束即失效）是两件事，两条并存、各自登记。
+
+    ``exclude``：不进记录流（47 条金录像逐字节不变），但**进询问**——AI 的读点登记在
+    ``_AI_READ_POINTS``（用户 2026-12-07 裁 Q3 = A：AI 与人类同权能看）。
+    "能不能用"不在这里（``SkillDef.deck_top`` 的可用张数由
+    :func:`~sgs.effects.deck_top_playable_cards` 回答）。
     """
     processing_concealed: tuple[int, ...] = Field(default=(), exclude=True)
     """处理区里**牌面不公开**的牌 id（ai-view 票 12）。

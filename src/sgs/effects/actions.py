@@ -249,6 +249,54 @@ def hand_like_cards(state: GameState, seat: int) -> tuple[int, ...]:
     return tuple(card_id for _key, zone in zones for card_id in zone.cards)
 
 
+def _deck_top_shape(state: GameState, seat: int) -> tuple[int, int]:
+    """``seat`` 此刻的 ``(牌堆顶可见张数, 可用张数)``（feng-simayi 票 02 的唯一判据）。
+
+    取**存活实例**里声明的最大值（``SkillDef.deck_top`` 现算，技能自己按等级回答）；
+    可用张数夹到可见张数以内。**纯读**：不搬牌、不消耗随机数。
+    """
+    from sgs.skills import resolve_instances
+
+    visible = playable = 0
+    for instance in resolve_instances(state):
+        if instance.owner != seat:
+            continue
+        resolver = getattr(instance.definition, "deck_top", None)
+        if resolver is None:
+            continue
+        seen, usable = resolver(state, seat)
+        visible = max(visible, int(seen))
+        playable = max(playable, int(usable))
+    if visible <= 0:
+        return 0, 0
+    return visible, max(0, min(playable, visible))
+
+
+def deck_top_cards(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` **可见**的牌堆顶那几张牌 id（feng-simayi 票 02）。
+
+    顺序 = 牌堆顶到下的原序；牌堆不够 ⇒ 有几张给几张（**不**补、**不**判平局：这只是显示 /
+    候选来源，不是"操作 N 张"）。与 :func:`hand_like_cards` 同一姿态：**不是手牌**。
+    """
+    visible, _playable = _deck_top_shape(state, seat)
+    if visible <= 0:
+        return ()
+    return tuple(state.deck[:visible])
+
+
+def deck_top_playable_cards(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` 能**如手牌般使用 / 打出**的牌堆顶牌 id（feng-simayi 票 02）。
+
+    只扩"使用 / 打出"的候选来源（出牌阶段 / 四扇需要牌窗口 / 求桃走同一个
+    :func:`_usable_hand`），**不**扩"将手牌置于武将牌上"这类动作；用掉时从牌堆顶离场
+    （``DECK → PROCESSING``），不入手牌。
+    """
+    _visible, playable = _deck_top_shape(state, seat)
+    if playable <= 0:
+        return ()
+    return tuple(state.deck[:playable])
+
+
 def counts_toward_hand(state: GameState, card_id: int) -> bool:
     """这张牌算不算进**手牌计数**（`hand_count` 的唯一逐张判据）。
 
@@ -1896,8 +1944,16 @@ def selection_admits(cards: Sequence[CardRef | None], spec: SelectionSpec) -> bo
     """
     per_suit = spec.max_per_suit
     rank_sum = spec.max_rank_sum
-    if per_suit is None and rank_sum is None:
+    excluded = spec.exclude_cards
+    if per_suit is None and rank_sum is None and not excluded:
         return True
+    if excluded:
+        # **列出来但点不动**（feng-simayi 票 01）：被排除的牌留在选择面里，只是不进任何
+        # 合法组合 —— 选牌预览的 ``disabled`` 与候选枚举读的就是这一份判据。
+        banned = set(excluded)
+        for card in cards:
+            if card is not None and int(card.card_id) in banned:
+                return False
     counts: dict[str, int] = {}
     total_rank = 0
     for card in cards:
@@ -2400,13 +2456,20 @@ def _distribute(answers_seq: int, ctx: DistributeContext) -> list[Action]:
 def _hand_like_sources(
     state: GameState, seat: int, zones: tuple[Zone, ...]
 ) -> tuple[int, ...]:
-    """窗口的 ``zones`` 收手牌时，**手牌等价区**也是候选来源（星甘宁票 01）；否则不追加。
+    """窗口的 ``zones`` 收手牌时，**手牌等价区 + 可用的牌堆顶**也是候选来源。
 
-    铃是**手牌的等价来源**：只有本来就收手牌的窗口才把它并进来（改判的"打出一张牌"
-    不在本票的消费点里）。``tuple[Zone, ...]`` 这一维表达不了 ``skill_instance``，故
-    不扩形参、只追加一串牌 id——它随后走 :func:`_required_cards` 的**同一道**逐张闸门。
+    - 手牌等价区（星甘宁票 01）：铃是**手牌的等价来源**，只有本来就收手牌的窗口才并进来；
+    - **可用的牌堆顶**（feng-simayi 票 01 / 02；用户 2026-12-07 报障）：【鹰视】二级起
+      "如手牌般使用 / 打出牌堆顶那张"——五扇**响应窗口**（【闪】/ 南蛮 / 万箭 / 决斗 /
+      借刀 / 无懈）与求桃都从本函数取额外来源，故它必须和出牌阶段一样追加在这里，
+      否则"出牌阶段能用、响应窗口点不出来"（实机报障：二级鹰视挡不住南蛮 / 闪）。
+
+    ``tuple[Zone, ...]`` 这一维表达不了 ``skill_instance``，故不扩形参、只追加一串牌 id
+    ——它们随后走 :func:`_required_cards` 的**同一道**逐张闸门（牌名 / 花色 / 需求都照判）。
     """
-    return hand_like_cards(state, seat) if Zone.HAND in zones else ()
+    if Zone.HAND not in zones:
+        return ()
+    return (*hand_like_cards(state, seat), *deck_top_playable_cards(state, seat))
 
 
 def _required_hand(
@@ -2503,14 +2566,18 @@ def _required_card_refs(
 def _usable_hand(
     state: GameState, seat: int, context: UseContext, timing: Timing | None = None
 ) -> list[CardRef]:
-    """手牌（+ **手牌等价区**）里在 ``context`` 下可用、且未被 L3.1 禁止的牌。
+    """手牌（+ **手牌等价区** + **可用的牌堆顶**）里在 ``context`` 下可用、且未被 L3.1 禁止的牌。
 
-    顺序 = 手牌原序，其后是等价区的区键序（星甘宁票 01）；两条来源过**同一条**过滤链
-    （``_usable_in`` / ``check_forbidden`` / ``forbidden_as_slash``），故"铃能不能当这张牌
-    用"与手牌不可能给出相反回答。没有铃时追加 0 条。
+    顺序 = 手牌原序 → 等价区的区键序（星甘宁票 01）→ **牌堆顶由顶到下**（feng-simayi 票 02）；
+    三条来源过**同一条**过滤链（``_usable_in`` / ``check_forbidden`` / ``forbidden_as_slash``），
+    故"铃 / 牌堆顶那张能不能当这张牌用"与手牌不可能给出相反回答。没有声明时后两段追加 0 条。
     """
     usable: list[CardRef] = []
-    for card_id in (*state.player(seat).hand, *hand_like_cards(state, seat)):
+    for card_id in (
+        *state.player(seat).hand,
+        *hand_like_cards(state, seat),
+        *deck_top_playable_cards(state, seat),
+    ):
         card = state.card(card_id)
         behavior = behavior_for(card)
         if not _usable_in(behavior, context, timing):

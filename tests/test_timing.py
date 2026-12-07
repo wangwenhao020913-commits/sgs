@@ -96,7 +96,8 @@ PACK = load_content_pack(deck_profile="basic_53")
 
 
 def test_enum_has_exactly_86_nodes():
-    assert len(Timing) == 86
+    # 名字里的 86 是历史（M3 收口时的节点数）；feng-simayi 票 03 新增 `ROUND_END` ⇒ 今天 87。
+    assert len(Timing) == 87
 
 
 def test_value_is_the_bare_identifier_so_layer_never_lands_on_disk():
@@ -114,7 +115,7 @@ def test_implemented_and_enum_only_partition_the_whole_table():
     implemented = set(IMPLEMENTED)
     enum_only = set(ENUM_ONLY)
 
-    assert len(implemented) == 78, (
+    assert len(implemented) == 79, (
         "M2 已实现类 64 + M3 解封的 1 个（票 07）+ wuming 票 04 解封的 2 个"
         " + huo-taishici-xunyu 票 03 解封的拼点二时机"
         " + tao-caocao 票 03 解封的 `RANK_COMPARE_PLACED`"
@@ -123,6 +124,7 @@ def test_implemented_and_enum_only_partition_the_whole_table():
         " + yijiang-2011-xusheng-chunhua 票 90 解封的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
         " + huangfusong 票 02 新增的 `JUDGE_CARD_EFFECT`"
         " + bingshi-shi-zhonghui 票 06 解封的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
+        " + feng-simayi 票 03 新增的 `ROUND_END`"
     )
     assert len(enum_only) == 8, (
         "枚举位 19 − M3 的 `MOVE_AFTER` − wuming 票 04 的加体力上限二时机"
@@ -141,7 +143,7 @@ def test_the_dispatch_whitelist_and_empty_log_nodes_partition_the_implemented_se
     dispatch = set(DISPATCH_WHITELIST)
     empty_log = set(EMPTY_LOG)
 
-    assert len(dispatch) == 67, (
+    assert len(dispatch) == 68, (
         "M2 dispatch 白名单 53 + M3 的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + 票 03 的拼点二时机 + tao-caocao 票 03 的 `RANK_COMPARE_PLACED`"
         " + feng-yujin 票 02 的 `ROUND_START`"
@@ -149,10 +151,11 @@ def test_the_dispatch_whitelist_and_empty_log_nodes_partition_the_implemented_se
         " + yijiang-2011-xusheng-chunhua 票 90 的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
         " + huangfusong 票 02 的 `JUDGE_CARD_EFFECT`"
         " + bingshi-shi-zhonghui 票 06 的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
+        " + feng-simayi 票 03 的 `ROUND_END`"
     )
     assert len(empty_log) == 11, "空日志 L2 节点恰 11 个"
     assert dispatch.isdisjoint(empty_log)
-    assert dispatch | empty_log == set(IMPLEMENTED), "67 + 11 复原 78 个已实现类"
+    assert dispatch | empty_log == set(IMPLEMENTED), "68 + 11 复原 79 个已实现类"
     assert dispatch | empty_log | set(ENUM_ONLY) == set(Timing)
 
 
@@ -223,9 +226,9 @@ def test_the_timing_axes_count_the_two_new_timings():
         assert timing in DISPATCH_WHITELIST
         assert timing not in ENUM_ONLY
 
-    assert len(Timing) == 86, "没有新增枚举位"
-    assert len(IMPLEMENTED) == 78, "76 + 减侧二时机"
-    assert len(DISPATCH_WHITELIST) == 67, "65 + 减侧二时机"
+    assert len(Timing) == 87, "feng-simayi 票 03 新增一个节点（`ROUND_END`）"
+    assert len(IMPLEMENTED) == 79, "76 + 减侧二时机 + 轮收尾"
+    assert len(DISPATCH_WHITELIST) == 68, "65 + 减侧二时机 + 轮收尾"
     assert len(ENUM_ONLY) == 8, "10 − 减侧二时机"
     assert len(EMPTY_LOG) == 11, "空日志节点不动"
     assert set(DISPATCH_WHITELIST) | set(EMPTY_LOG) == set(IMPLEMENTED)

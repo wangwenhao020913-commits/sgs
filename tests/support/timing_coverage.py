@@ -64,6 +64,7 @@ from .positions import (
     move_after_engine,
     pindian_engine,
     play_phase_peach_engine,
+    round_end_engine,
     round_start_engine,
     state_engine,
     turn_loop_engine,
@@ -90,6 +91,8 @@ STATE_SCENE = "position:state"
 JUDGE_EFFECTIVE_SCENE = "position:judge-effective"
 """huangfusong 票 02：L14 第四时机 ``JUDGE_CARD_EFFECT``（判定牌**生效时**）的惰性派发
 （合成技能 + 一条最小 JUDGE 帧）。"""
+ROUND_END_SCENE = "position:round-end"
+"""feng-simayi 票 03：「每轮结束时」（``ROUND_END``）的惰性派发（合成锁定技 + 两人局走完一圈）。"""
 
 
 def _baseline(slug: str) -> str:
@@ -113,6 +116,8 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     # ---- L1 / L2：构造局面单测 8（回合阶段轮换，含判定阶段空过） ----
     # feng-yujin 票 02：轮边界是新成员（「每轮开始时」），首个载体 = 锋·于禁【定乱】。
     Timing.ROUND_START: (ROUND_START_SCENE,),
+    # feng-simayi 票 03：轮收尾同样是新成员（「每轮结束时」），首个载体 = 锋·司马懿【锋藏】②。
+    Timing.ROUND_END: (ROUND_END_SCENE,),
     Timing.TURN_BEFORE_START: (TURN_LOOP,),
     Timing.TURN_START: (TURN_LOOP,),
     Timing.PHASE_PREPARE: (TURN_LOOP,),
@@ -191,7 +196,7 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.STATE_FLIPPED: (STATE_SCENE,),
     Timing.STATE_CHAINED: (STATE_SCENE,),
 }
-"""67 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
+"""68 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
 
 
 @lru_cache(maxsize=None)
@@ -214,6 +219,8 @@ def stream_records(source_id: str):
         return pindian_engine().records
     if source_id == ROUND_START_SCENE:
         return round_start_engine().records
+    if source_id == ROUND_END_SCENE:
+        return round_end_engine().records
     if source_id == STATE_SCENE:
         return state_engine().records
     if source_id == DAMAGE_WINDOW_SCENE:

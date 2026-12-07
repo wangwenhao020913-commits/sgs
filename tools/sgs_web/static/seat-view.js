@@ -449,13 +449,24 @@ function miniSlotNode(options) {
  */
 function heroZoneRows(player) {
   const rows = [];
+  // feng-simayi 票 02：牌堆顶的**自见**组件与区条目同构（`skill_id` / `skill_name` / `count` /
+  // `cards`），只是服务端**只给持有者**下发牌面（其余座位 `deck_top` 为 `null`）。它与
+  // 「舌剑」的公开标签不是一回事：那个全世界都能看，这个只有他。
+  const entries = [];
   for (const zone of (player && player.hero_zones) || []) {
+    entries.push({ zone, kind: "hero" });
+  }
+  const deckTop = player && player.deck_top;
+  if (deckTop) {
+    entries.push({ zone: deckTop, kind: "deck" });
+  }
+  for (const { zone, kind } of entries) {
     const cards = zone.cards || [];
     const hostVisible = cards.length > 0;
     const zoneCount = Number(zone.count ?? cards.length) || 0;
     const row = document.createElement("div");
     row.className = "hero-zone-row";
-    row.setAttribute("data-zone", "hero");
+    row.setAttribute("data-zone", kind);
     row.setAttribute("data-seat", String(player.seat));
     row.setAttribute("data-skill-id", zone.skill_id || "");
     row.setAttribute("data-cards-visible", hostVisible ? "true" : "false");

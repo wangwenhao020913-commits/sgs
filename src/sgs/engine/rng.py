@@ -25,12 +25,14 @@ __all__ = [
     "DECK_SEARCH_SUBSTREAM",
     "HERO_CARDS_SUBSTREAM",
     "RANDOM_DISCARD_SUBSTREAM",
+    "RANDOM_SKILL_SUBSTREAM",
     "SUBSTREAM_DOMAIN",
     "RandomSource",
     "ai_stream",
     "deck_search_stream",
     "hero_cards_stream",
     "random_discard_stream",
+    "random_skill_stream",
     "new_seed",
 ]
 
@@ -187,3 +189,18 @@ def random_discard_stream(seed: int) -> RandomSource:
     任何一条的位置。
     """
     return RandomSource(seed).substream(RANDOM_DISCARD_SUBSTREAM)
+
+
+RANDOM_SKILL_SUBSTREAM = "random_skill"
+"""**随机一个技能**的专用子流名（feng-simayi 票 01 / 03；锋·司马懿【锋藏】② 的首个消费者）。
+
+与 ``random_discard`` 同姿态：用途不同（"身上可降级的技能里随机降哪一个"），共用既有子流
+会平移整局的洗牌 / 摸牌位置。**懒取**——只有 :meth:`~sgs.engine.game.Engine.random_skill`
+首次真的抽技能时才派生，不调该入口的对局一个随机数都不从这里取。
+"""
+
+
+def random_skill_stream(seed: int) -> RandomSource:
+    """随机技能的子流：调用方 = ``Engine.random_skill``（只做名字派生）。"""
+    return RandomSource(seed).substream(RANDOM_SKILL_SUBSTREAM)
+

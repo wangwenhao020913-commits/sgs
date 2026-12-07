@@ -1,6 +1,7 @@
 """权威时机表（票 01 研究产物的枚举落地）。
 
-83 个节点一次建全（tao-caocao 票 03 追加 ``RANK_COMPARE_PLACED`` ⇒ 今天 84）。**M2 定格**
+83 个节点一次建全（tao-caocao 票 03 追加 ``RANK_COMPARE_PLACED`` ⇒ 今天 84；
+feng-simayi 票 03 追加 ``ROUND_END`` ⇒ 今天 85）。**M2 定格**
 （票 17 §3 / 票 32）：**64 个**是已实现类（其中若干是**空实现**：dispatch 了但无效果），
 **19 个**是只留枚举位类。
 
@@ -66,6 +67,12 @@ class Timing(str, Enum):
     # 落成 L1.0：**回合级的最前一项**（本轮第一个自然回合的「回合开始前」之前）——
     # 轮次 +1 的那一刻（``Engine._finish_round_and_advance``），额外回合不推进轮次。
     ROUND_START = ("ROUND_START", 1, 0)
+
+    # ---- L2.26 轮级收尾（feng-simayi 票 03） ---------------------------------
+    # 「每轮结束时」同样不在官方节点表里，但自制牌面会写（锋·司马懿【锋藏】②）。
+    # 落成 L2.26：**紧随 ``TURN_AFTER_END``**（本轮最后一个自然回合的回合结束后）、
+    # **轮次 +1 之前**；额外回合仍属本轮，故它们走完之后才轮到本节点。
+    ROUND_END = ("ROUND_END", 2, 26)
 
     # ---- L1 回合级 -----------------------------------------------------------
     TURN_BEFORE_START = ("TURN_BEFORE_START", 1, 1)
@@ -228,6 +235,8 @@ IMPLEMENTED: tuple[Timing, ...] = (
     Timing.PHASE_FINISH_END,
     Timing.TURN_END,
     Timing.TURN_AFTER_END,
+    # L2.26：轮级收尾（feng-simayi 票 03 新增；首个载体 = 锋·司马懿【锋藏】②）
+    Timing.ROUND_END,
     # L4 / L5：使用流程六 + 六时机
     Timing.USE_CHOOSE_TARGET,
     Timing.USE_ON_USE,
@@ -297,7 +306,7 @@ IMPLEMENTED: tuple[Timing, ...] = (
 """已实现类（M2 定格 64 + M3 解封 1 + wuming 票 04 解封 2 + huo-taishici-xunyu 票 03 解封 2
 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1 + chenqun-guyong 票 03 解封 2
 + yijiang-2011-xusheng-chunhua 票 90 解封 2 + huangfusong 票 02 新增 1
-+ bingshi-shi-zhonghui 票 06 解封 2 = 78）：
++ bingshi-shi-zhonghui 票 06 解封 2 + feng-simayi 票 03 新增 1 = 79）：
 流程真的会走到（允许空实现 / 空日志）。
 
 huangfusong 票 02 的增量是 L14 的 **``JUDGE_CARD_EFFECT``（判定牌生效时）**：它夹在改判
@@ -395,10 +404,11 @@ DISPATCH_WHITELIST: tuple[Timing, ...] = tuple(
 """**dispatch 白名单**（M2 定格 53 + M3 解封 1 + wuming 票 04 解封 2
 + huo-taishici-xunyu 票 03 解封 2 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1
 + chenqun-guyong 票 03 解封 2 + yijiang-2011-xusheng-chunhua 票 90 解封 2
-+ huangfusong 票 02 新增 1 + bingshi-shi-zhonghui 票 06 解封 2 = 67）：
++ huangfusong 票 02 新增 1 + bingshi-shi-zhonghui 票 06 解封 2
++ feng-simayi 票 03 新增 1 = 68）：
 真的会 dispatch、可在记录流里观测的节点。
 
-= 78 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
+= 79 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
 （``tests/support/timing_coverage.py``）的键集必须**恰等于**本集合，且每个节点都要在
 它声明的基准 / 用例产出的记录流里实测出现。
 """

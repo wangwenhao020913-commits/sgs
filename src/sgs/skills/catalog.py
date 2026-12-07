@@ -57,6 +57,7 @@ from sgs.effects import (
     activation_allowed,
     behavior_for,
     check_targets,
+    deck_top_playable_cards,
     hand_like_cards,
     is_slash,
     locate,
@@ -600,6 +601,22 @@ class BadgeScope(str, Enum):
     ANY_SEAT = "any_seat"
 
 
+DeckTopShape: TypeAlias = tuple[int, int]
+"""牌堆顶的 ``(可见张数, 可用张数)``（feng-simayi 票 02 的声明面）。
+
+**可见** = 「牌堆顶的牌对你始终可见」的张数；**可用** = 其中能"如手牌般使用 / 打出"的
+张数（由框架夹到可见张数以内，越界的声明不会让玩家用到他看不见的牌）。两个数都是**动态**
+（可升级技能的等级会变），故由技能侧的函数现算，不落静态常量。
+"""
+
+DeckTopResolver: TypeAlias = Callable[[GameState, int], DeckTopShape]
+"""``(state, seat) -> (可见, 可用)``；技能按**自己的等级**现算，框架只取**最大值**。
+
+与 :attr:`SkillDef.flow_resolver` 同一姿态：声明面上挂一个纯函数（可重入、无副作用——
+它会被候选生成 / 投影 / AI 视图**反复调用**）。返回 ``(0, 0)`` 与"没声明"等价。
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class SkillDef:
     """一张技能定义（票 07 §6 的冻结形状，票 30 / 票 01 只加可选字段）。
@@ -784,6 +801,30 @@ class SkillDef:
 
     缺省 ``False`` ⇒ 既有全部定义一字不改，:func:`~sgs.effects.hand_like_cards` 恒空
     ⇒ 五个消费点各追加 0 条 ⇒ 47 条金录像逐字节不变。
+    """
+
+    deck_top: DeckTopResolver | None = None
+    """这条技能让**牌堆顶的牌**对持有者可见 / 可当手牌使用（feng-simayi 票 02）。
+
+    用户 2026-12-07 签字的口径（Q1 = A / Q2 = A / Q3 = A）：
+
+    - **可见 ≠ 观看**：``GLOSSARY.md`` 的「观看牌堆顶」是**逐次授予**（询问结束即失效），
+      本字段是**常驻**派生面（每帧现算，牌堆顶一换就跟着换）；两者并存、各自登记；
+    - **可用 ≠ 手牌**：用掉的那张从**牌堆顶离场**（``move_card`` 的 ``DECK → PROCESSING``），
+      **不入手牌**——手牌数 / 上限 / 弃牌阶段 / 拆顺 / ``from_hand`` 帧戳全都不变，也**不算**
+      "使用 / 打出手牌"（锋藏② 的判据因此不受它影响）；
+    - **只扩使用 / 打出**：候选来源走 :func:`~sgs.effects.deck_top_playable_cards`（与
+      :func:`~sgs.effects.hand_like_cards` 同姿态），不碰"将手牌置于武将牌上"那类动作。
+
+    读取方三处、判据只有一处（本字段）：
+
+    - :func:`~sgs.effects.deck_top_cards` / :func:`~sgs.effects.deck_top_playable_cards`：
+      按**存活实例**算（失效 / 失去 ⇒ 不可见也不用），张数由本函数现算；
+    - ``PlayerView.deck_top``（自见面；AI 读点登记在 ``_AI_READ_POINTS``）；
+    - ``tools/sgs_web/projection`` 的 ``players[].deck_top``（**只给持有者**下发牌面）。
+
+    缺省 ``None`` ⇒ 既有全部定义一字不改，两个读口恒空 ⇒ 候选 / 视图 / 载荷逐字节不变。
+    构造期 fail-closed：``playable`` 超过 ``visible`` 的部分由读口夹掉（不让玩家用到看不见的牌）。
     """
 
     virtual_source_count: int = 1
@@ -4335,6 +4376,9 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
             cards=(
                 *card_ids(state, ctx.subject, Zone.HAND),
                 *hand_like_cards(state, ctx.subject),
+                # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障：丈八蛇矛点不出
+                # 牌堆顶那几张）——"如手牌般使用 / 打出"包含**当转化来源**。
+                *deck_top_playable_cards(state, ctx.subject),
             ),
             group_size=2,
             scopes=(CandidateScope.PLAY, CandidateScope.RESPOND),

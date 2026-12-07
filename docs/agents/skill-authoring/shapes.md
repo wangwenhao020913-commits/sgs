@@ -154,12 +154,14 @@
 | `DAMAGE_AFTER_DEAL` | 造成伤害后（忘隙、潜心、狂骨）——**注意 `per_point`** |
 | `LIFE_DECREASE_AFTER` | 失去体力后（诈降；势钟会【挟志】读帧私有 `LIFE_DECREASE_HP_LOSS_KEY`，护甲全吸收 = 0 不触发、`per_point=False` 逐事件一次，票 10） |
 | `MOVE_AFTER` | 失去牌后（连营、枭姬、清俭） |
+| `USE_CHOOSE_TARGET` | **使用牌时选择目标**（L4.1；规则 §17.4 的目标选择步）：这一问在`start_use` 之前、牌**仍在手里**，故它是"这一次使用 / 打出的是不是**手牌**"最可靠的读点。首个**武将簿记**载体 = 自制包·锋·司马懿【锋藏】②（`forced=True` + `bookkeeping=True`：只记"本轮用过手牌"，静默、不进玩家可见面；与 `PLAY_ON_PLAY` 同一份记账，两处都判**来源实体牌当时是否真在手里**，故转化牌按来源牌算、牌堆顶那几张不算） |
 | `USE_ON_USE` | 使用牌时（集智） |
 | `USE_DESIGNATE_TARGET` | **指定目标时**（规则 §17.4 的 ①，在「成为目标时」之前）。该时机**一次使用只派发一次**（`targets` 是整表，不像「成为目标时」那样逐目标循环）⇒ 需要逐目标效果的技能在 handler 里按目标数 / 游标自己推进。首个载体 = 谋攻篇-同包·谋刘赪【掠影】② / 【莺舞】②（`mou-gong-tong` 票 01） |
 | `USE_AFTER_DESIGNATE_TARGET` | 使用并指定目标后（铁骑、奋威、无双类） |
 | `USE_BECOME_TARGET` | 成为目标时（流离） |
 | `USE_AFTER_BECOME_TARGET` | **成为目标后**（B6；目标已定、不会再被转移）：诸葛瞻【父荫】是首个载体（「此牌对你无效」= 目标级无效，逐目标派发、`MATCH_ACTOR_KEY` = 这一次的目标） |
 | `ROUND_START` | **每轮开始时**（自制包·锋·于禁【定乱】= 首个载体，feng-yujin 票 02）：轮边界（本轮第一个自然回合的「回合开始前」之前），帧外派发点 `Engine._dispatch_round_start`，座位环从**本轮起始座位**起；**惰性**——没有载体时一条记录都不落（标准 47 条金录像逐字节不变）。额外回合不推进轮次 ⇒ 不触发。 |
+| `ROUND_END` | **每轮结束时**（feng-simayi 票 03 新增的 L2.26；首个载体 = 自制包·锋·司马懿【锋藏】②）：紧随 `TURN_AFTER_END`（本轮最后一个自然回合的回合结束后）、**轮次 +1 之前**；额外回合仍属本轮，故它们全部走完才轮到本节点。帧外派发点 = `_dispatch_phase_body` 的又一个调用者（`_dispatch_round_end`），**惰性**——没有载体时一条记录都不落（标准 47 条金录像逐字节不变）。它不是 `TURN_END`：`TURN_END` 每个回合一次、本时机**每轮一次**（引擎用"这一圈是不是真的走完"（`_round_would_advance`）判，否则 8 人局一轮会问 8 次） |
 | `PLAY_ON_PLAY` | 打出牌时（界护驾/界激将 ②） |
 | `RESOLVE_EFFECT` | 生效时（界谦逊） |
 | `RESOLVE_START` | **使用结算开始时**（RESOLVE 帧的第一孔；陈宫【智迟】的"取消这张牌"是首个**纯表现**载体，bug-batch-2026q5 票 10）：`emit` 在真检查 `target_is_effective` **之前**，故挂在上面的钩子与那次判定是**同一谓词的两次求值**（`forced=True` 的纯表现段：`handler` 空、`announce_only` 出墨字 + 语音；条件里复用同一谓词，不另起一份判据）。**它不取代** `RESOLVE_EFFECT`（生效时）与逐目标的 `RESOLVE_END`：前者是"生效"的时机、本行是"结算开始"的时机。装备牌没有 RESOLVE 帧（`final_zone = EQUIP`），故挂在它上面的效果对装备牌天然不派发 |
@@ -538,6 +540,24 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 **首个载体 = 势钟会【克昌】**（1/2 级；数据半在票 08、`SkillDef` 半在票 11）。不同等级的
 **效果**不进通用模板：克昌自己读 `skill_level(...) >= 2` 分叉（1 级 = 无距离限制，
 2 级 = 另加不可响应）。断言 = `tests/test_skill_level.py` 的 12 条。
+
+### 3.15 牌堆顶：**可见**（自见）与**可当手牌使用 / 打出**（feng-simayi 票 02）
+
+用户 2026-12-07 裁 Q1 = A / Q2 = A / Q3 = A：牌堆顶的牌可以**常驻对持有者可见**、并"如手牌般
+使用 / 打出"。它是**声明级**能力（不是新原语），判据只有一处：`SkillDef.deck_top`
+（`src/sgs/skills/catalog.py`）—— 一个纯函数 `(state, seat) -> (可见张数, 可用张数)`，技能按
+**自己的等级**现算，框架取存活实例的最大值并把"可用"夹到"可见"以内。
+
+| 面 | 落点 | 口径 |
+|---|---|---|
+| 读口 | `src/sgs/effects/actions.py:deck_top_cards` / `:deck_top_playable_cards` | **存活实例**判据（失效 / 失去 ⇒ 不可见也不用）；纯读 |
+| 消费点 | `_usable_hand`（出牌阶段 + 四扇需要牌窗口 + 求桃共用的**唯一**来源池） | 顺序 = 手牌 → 手牌等价区 → 牌堆顶（由顶到下）；三条来源过同一条过滤链 |
+| 用掉的搬牌 | `Engine.move_used_card_to_processing`（既有唯一路径） | `DECK → PROCESSING`；**不入手牌**、不改手牌数 / 上限 / 拆顺 / `from_hand` 帧戳，也**不算**"使用 / 打出手牌" |
+| 自见视图 | `PlayerView.deck_top`（`exclude=True`，AI 读点登记为**读**）+ 网页 `players[].deck_top`（**只给持有者**下发牌面，其余 `null`） | 与「观看牌堆顶」不是一回事：那个是逐次授予、询问结束即失效（`GLOSSARY.md`） |
+| 前端 | `seat-view.js:heroZoneRows`（武将块一行 + 悬停卡面）+ `table.js:renderExtraHand`（**额外手牌区**，与星甘宁【锦帆】的「铃」同一块） | 判据只读载荷：`hand_equivalent` 为真才进额外手牌区 |
+
+**缺省 `None` ⇒ 两个读口恒空**，候选 / 视图 / 载荷逐字节不变（47 条金录像不受影响）。
+首个载体 = 自制包·锋·司马懿【鹰视】（1/2/3 级：可见 1 / 1 / 2，可用 0 / 1 / 2）。
 
 ## 4. UI 触点（每项必须落到一个已存在的测试垫片）
 

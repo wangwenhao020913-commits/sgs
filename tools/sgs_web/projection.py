@@ -40,6 +40,8 @@ from sgs.data import (
 from sgs.effects import (
     DistanceBonus,
     behavior_for,
+    deck_top_cards,
+    deck_top_playable_cards,
     distance_bonus,
     hand_limit,
     is_own_play_phase,
@@ -1400,6 +1402,11 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
         player_payload["hero_zones"] = seat_hero_zones(
             session, player.seat, viewer=session.human_seat
         )
+        # feng-simayi 票 02：牌堆顶的**自见**组件（武将块一行 + 额外手牌区）。与 hero_zones
+        # 同姿态：可见性只在服务端裁（非持有者拿 null，牌面根本不下发）。
+        player_payload["deck_top"] = seat_deck_top(
+            session, player.seat, viewer=session.human_seat
+        )
         # B：武将块上的状态标签（手牌上限加式 + 登记表产物）。纯网页显示字段，不进 PlayerView。
         player_payload["hero_tags"] = seat_hero_tags(
             state, player.seat, badges=badge_tags.get(int(player.seat), ())
@@ -1594,6 +1601,59 @@ def seat_hero_zones(
             entry["hand_equivalent"] = True
         out.append(entry)
     return out
+
+
+def seat_deck_top(
+    session: Session, seat: int, *, viewer: int | None
+) -> dict[str, Any] | None:
+    """一个座位**对我可见的牌堆顶**（feng-simayi 票 02；自见组件，与「舌剑」公开标签不同）。
+
+    口径（用户 2026-12-07 Q2 / Q22 签字）：
+
+    - **只发给持有者**：``viewer != seat`` ⇒ ``None``（键仍下发、值为 ``null``——前端据此
+      不画；不是"发过去再用 CSS 藏"，牌面根本不出服务端）。
+    - 形状与 :func:`seat_hero_zones` 的区条目同构（``skill_id`` / ``skill_name`` / ``count`` /
+      ``cards`` / ``hand_equivalent``），前端因此复用同一套行 / 悬停预览 / 额外手牌区渲染；
+    - ``hand_equivalent`` 只在**可用张数 > 0** 时为真（一级只有"看得见"，不进额外手牌区）；
+    - 牌面走同一份 :func:`card_payload` 契约（牌名 / 花色点数 / 描述）；
+    - 牌堆空 / 没有载体 ⇒ ``None``（不画一行空框）。
+    """
+    if viewer is not None and int(viewer) != int(seat):
+        return None
+    state = session.engine.state
+    cards = deck_top_cards(state, seat)
+    if not cards:
+        return None
+    playable = len(deck_top_playable_cards(state, seat))
+    skill_id = ""
+    for instance in resolve_instances(state):
+        if instance.owner != seat:
+            continue
+        if getattr(instance.definition, "deck_top", None) is None:
+            continue
+        skill_id = instance.skill_id
+        break
+    if not skill_id:
+        return None
+    lookup = _card_lookup(state)
+    faces: list[dict[str, Any]] = []
+    for card_id in cards:
+        try:
+            card = state.card(card_id)
+        except (KeyError, IndexError):  # pragma: no cover - 牌守恒由引擎保证
+            continue
+        payload = card_payload(card, lookup=lookup)
+        _decorate_card_tags(payload, state, viewer)
+        faces.append(payload)
+    entry: dict[str, Any] = {
+        "skill_id": skill_id,
+        "skill_name": _skill_display_name(state, skill_id) or skill_id,
+        "count": len(cards),
+        "cards": faces,
+    }
+    if playable > 0:
+        entry["hand_equivalent"] = True
+    return entry
 
 
 def _jijiang_mou_skip_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -5701,6 +5761,18 @@ def _hand_limit_fact(session: Session, seat: int, shared: dict[str, Any]) -> int
     return hand_limit(state, state.player(seat))
 
 
+def _deck_top_fact(
+    session: Session, seat: int, shared: dict[str, Any]
+) -> dict[str, Any] | None:
+    """牌堆顶的**自见**组件（feng-simayi 票 02；与 `seat_deck_top` 同一个构造器）。
+
+    逐座位采样：只有持有者拿到那份（``viewer = human_seat``），其余座位恒 ``None`` ——
+    "牌堆顶的牌对你始终可见"是**只对他**的信息，不是公开面。
+    """
+    del shared
+    return seat_deck_top(session, seat, viewer=session.human_seat)
+
+
 def _awakened_fact(session: Session, seat: int, shared: dict[str, Any]) -> bool:
     """这张武将牌本局**觉醒过没有**（homebrew-voice-awakened 票 03）。
 
@@ -5883,6 +5955,12 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             ("fact",),
             "武将块上的状态标签：派生式（每帧现算、没有清除事件）",
             build=_hero_tags_fact,
+        ),
+        ("player", "deck_top"): PayloadKey(
+            "player",
+            ("fact",),
+            "牌堆顶的自见组件（feng-simayi 票 02）：派生式（每帧现算、没有清除事件）",
+            build=_deck_top_fact,
         ),
         ("player", "charge"): PayloadKey(
             "player",

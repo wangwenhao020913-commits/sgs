@@ -2055,6 +2055,14 @@ def _equipment_denial(action: Action, view: PlayerView) -> float:
     return best
 
 
+_DECK_TOP_USE_VALUE = 0.4
+"""用**牌堆顶那张**的加价（feng-simayi 票 02；用户 2026-12-07 裁 Q3 = A）。
+
+用掉的牌堆顶牌**不消耗手牌**（它从牌堆顶离场，不入手牌）——同样的牌面，从牌堆顶用比从手牌
+用便宜。只在 ``view.deck_top`` 里有这张牌时加，故没有【鹰视】载体的对局逐值不变。
+"""
+
+
 def _score_card_use(query: Query, action: Action) -> float:
     """出牌阶段使用一张牌的局部收益（伤害 ＞ 装备 ＞ 过牌；【桃】只在受伤时用）。
 
@@ -2080,6 +2088,9 @@ def _score_card_use(query: Query, action: Action) -> float:
     view = query.view
     card = action.card
     total = Score()
+    # 牌堆顶那张用掉**不花手牌**（feng-simayi 票 02；Q3 = A）：同一张牌面从牌堆顶用更便宜。
+    if any(item.card_id == card.card_id for item in view.deck_top):
+        total.add("牌堆顶可用", _DECK_TOP_USE_VALUE)
     if _damage_card(card):
         total.add("伤害牌", _score_attack(action, view))
     elif card.type == "wine":
@@ -4663,6 +4674,13 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "声明 hand_equivalent_zone 的公开区，Q5A / Q7=B）：_visible_card_faces 把"
                     "它算进'已出现的牌'，守恒量因此完整、记牌在【谦逊】放置期间仍可用；"
                     "**其余**他人区不在本字段里（张数走 PlayerPublic.hero_zone_count）",
+                ),
+                "deck_top": (
+                    True,
+                    "对我可见的牌堆顶（feng-simayi 票 02；用户 2026-12-07 裁 Q3 = A）："
+                    "_score_card_use 按它给'用牌堆顶那张'加价（用掉不消耗手牌）；"
+                    "**不进** _visible_card_faces / 守恒量——那几张还在牌堆里、deck_count 已含"
+                    "它们，算进来会重复计。别的座位拿到空元组",
                 ),
                 "deck_count": (
                     True,

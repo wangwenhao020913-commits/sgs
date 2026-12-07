@@ -42,6 +42,7 @@ from sgs.effects import (
     ModifierPoint,
     apply_modifiers,
     behavior_for,
+    deck_top_playable_cards,
     forbidden_as_slash,
     hand_like_cards,
     is_slash,
@@ -1445,7 +1446,7 @@ def provide_face(
                 continue
             slots.append(Slot(ref=ZoneRef(zone, seat), card=card))
             card_ids.append(card_id)
-    for card_id in hand_like_cards(state, seat):
+    for card_id in (*hand_like_cards(state, seat), *deck_top_playable_cards(state, seat)):
         # 手牌等价区（星甘宁票 01）：与上面同一个牌名 / 【定乱】判据；坐标按牌的**实际
         # 区域**给（HERO 区必须带 skill_instance，`zones` 那一维表达不了）。
         card = state.card(card_id)

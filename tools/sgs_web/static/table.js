@@ -543,6 +543,16 @@ function renderExtraHand(view, pendingNow) {
       entries.push({ card, label, skillId: zone.skill_id || "" });
     }
   }
+  // feng-simayi 票 02：牌堆顶那几张"如手牌般使用 / 打出"的牌走**同一块**额外手牌区
+  // （用户 2026-12-07 原话："以额外手牌区的形式显示到手牌区里"）。判据只读载荷：
+  // 服务端在 `deck_top.hand_equivalent` 为真时才给这个形状；牌面只对持有者下发。
+  const deckTop = player && player.deck_top;
+  if (deckTop && deckTop.hand_equivalent) {
+    const label = deckTop.skill_name || deckTop.skill_id || "";
+    for (const card of (deckTop.cards || [])) {
+      entries.push({ card, label, skillId: deckTop.skill_id || "" });
+    }
+  }
   // 空（0 个区 / 区空）⇒ 整块 `hidden`：零布局成本，手牌区自然拿回整行宽。
   box.hidden = entries.length === 0;
   for (const entry of entries) {

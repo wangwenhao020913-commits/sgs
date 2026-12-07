@@ -251,6 +251,7 @@ from .rng import (
     deck_search_stream,
     hero_cards_stream,
     random_discard_stream,
+    random_skill_stream,
 )
 from .steps import (
     CHAIN_TRIGGER_KEY,
@@ -451,6 +452,24 @@ _LORD_PENALTY_MOVED = "lord_penalty_moved"
 
 重入**尚未前进的那一组**时，搬牌由 :data:`_MOVE_DONE` 的"这次移动已经搬完"判据挡掉
 （卡组不变、牌已在弃牌堆），故那一组只需把游标推进一格。
+"""
+
+_VIRTUAL_SOURCE_MOVES = "virtual_source_moves"
+"""使用帧私有槽名：转化牌来源实体牌的**分组 + 游标**，按目的地各一份（feng-simayi 票 01）。
+
+形如 ``{(zone 值, 座位): [((ZoneRef, (card_id, ...)), ...), 已搬组数]}``。两件事各有前置：
+
+- **分组**：来源可以**跨区**（一张手牌 + 一张牌堆顶 / 手牌等价区），而 ``move_card`` 只认同
+  一个来源区域 ⇒ 必须按**当前所在区**分组逐条搬；分组在**首次进入** :meth:`Engine.
+  _move_virtual_sources` 时定格（顺序 = 来源牌序里首次出现的先后），挂起续跑时"搬哪些牌、
+  分几组"保持不变；
+- **按目的地分开**：一次使用会进本方法两次——来源 → 处理区，处理区 → 弃牌堆（同一条
+  ``reason = USE``）——一份游标管不了两次，第二次会被上一轮的"已搬完"挡掉（实测：来源牌
+  永远留在处理区）。
+
+与 :data:`_LORD_PENALTY_MOVED` 同一姿态：组移动会内联派发 ``MOVE_AFTER``，钩子提问 ⇒ 本步
+返回 ``"stay"``、应答后整步重入；游标挡住"前面的组再搬一遍"，尚未前进的那一组由
+:data:`_MOVE_DONE` 挡掉。
 """
 
 
@@ -1172,6 +1191,13 @@ class Engine:
         故不调该入口的对局一个随机数都不从这里取（47 条金录像逐字节不变）。
         """
 
+        self._random_skill: Randomness | None = None
+        """**随机一个技能**的子流（feng-simayi 票 01 / 03；锋·司马懿【锋藏】②）。
+
+        ``None`` = 本局还没调过 :meth:`random_skill`（或池为空、一个随机位都没取）。
+        与 ``_random_discard`` 逐字同姿态：懒派生、不消耗任何既有子流。
+        """
+
         self.stack = ResolutionStack()
         self.steps: StepTable = build_steps(state.rule_config.mode)
         """帧类型 → 步骤表：使用 / 结算的步骤在 :mod:`sgs.engine.steps`。
@@ -1404,6 +1430,14 @@ class Engine:
         :meth:`_finish_round_and_advance` 的"轮次 +1"处重新置真。**没有载体时不落任何
         记录**（:meth:`_dispatch_round_start` 先探 ``timing_hooks_present``），标准对局的
         记录流因此逐字节不变。
+        """
+        self._round_end_pending: tuple[int, int] | None = None
+        """「每轮结束时」押下的一次轮次推进（feng-simayi 票 03；首个载体 = 锋·司马懿【锋藏】②）。
+
+        :meth:`_advance_turn` 想兑现 `_round_advance_owed` 时，若有 ``ROUND_END`` 载体 ⇒
+        先把欠账搬到这里、原样返回；下一次 :meth:`_step_turn` 的顶部派发该时机（它能提问 /
+        挂起），派发完才真正 ``_finish_round_and_advance`` —— 于是"轮次 +1 之前"这条次序
+        与"钩子可以暂停"同时成立。**没有载体时这个字段恒 ``None``**、轮次推进逐字节不变。
         """
         self._phase_entry_steps: frozenset[Callable[[], Any]] = frozenset(
             (
@@ -3453,18 +3487,58 @@ class Engine:
             owner=frame.data["source"],
         )
 
-    def _move_virtual_sources(self, frame: Frame, *, to_zone: ZoneRef) -> None:
-        """把转化牌的来源实体牌从当前位置搬到 ``to_zone``（虚拟牌自己不动）。"""
+    def _move_virtual_sources(self, frame: Frame, *, to_zone: ZoneRef) -> Control:
+        """把转化牌的来源实体牌从当前位置搬到 ``to_zone``（虚拟牌自己不动）。
+
+        **逐来源区各一条 ``card_move``**（feng-simayi 票 01 报障修复）：来源实体牌可以**跨区**
+        ——丈八蛇矛的两张来源可以是"一张手牌 + 一张牌堆顶（【鹰视】如手牌般使用）"、星甘宁的
+        手牌等价区同理。:func:`~sgs.effects.move_card` 只认**同一个**来源区域（
+        ``一次 move_card 只能有一个来源区域``），故这里先把来源按**当前所在区**分组
+        （顺序 = 来源牌序里首次出现的先后，确定性），再逐组搬。
+
+        重入按"定格的分组 + 游标"续搬（:data:`_VIRTUAL_SOURCE_MOVES`，**按目的地**各记一份），
+        与主公弃牌（:data:`_LORD_PENALTY_GROUPS`）同一姿态：
+        每组移动都会内联派发 ``MOVE_AFTER``，钩子提问时本步返回 ``"stay"``、应答后整步重入，
+        已经搬完的组不能再来一遍；**尚未前进的那一组**由 :data:`_MOVE_DONE` 的"这次移动已经
+        搬完"判据挡掉。同区来源（绝大多数技能）仍然只有**一组** ⇒ 记录流逐字节不变。
+        """
         sources = tuple(getattr(frame.data["card"], "virtual_sources", ()))
         if not sources:
-            return
-        self.move_in_frame(
-            frame,
-            self.state.refs(sources),
-            to_zone=to_zone,
-            reason=MoveReason.USE,
-            owner=frame.data["source"],
-        )
+            return None
+        # 一次使用会按**目的地**进本方法不止一次（来源 → 处理区，之后处理区 → 弃牌堆），
+        # 故冻结的分组与游标按目的地分开记，否则第二次进来会被上一轮的游标挡掉。
+        moves = frame.data.get(_VIRTUAL_SOURCE_MOVES)
+        if moves is None:
+            moves = {}
+            frame.data[_VIRTUAL_SOURCE_MOVES] = moves
+        entry = moves.get((to_zone.zone.value, to_zone.seat))
+        if entry is None:
+            found: list[tuple[ZoneRef, list[int]]] = []
+            for card_id in sources:
+                source_ref = locate(self.state, int(card_id))
+                for known_ref, ids in found:
+                    if known_ref == source_ref:
+                        ids.append(int(card_id))
+                        break
+                else:
+                    found.append((source_ref, [int(card_id)]))
+            entry = [[(source_ref, tuple(ids)) for source_ref, ids in found], 0]
+            moves[(to_zone.zone.value, to_zone.seat)] = entry
+        groups, moved = entry[0], int(entry[1])
+        while moved < len(groups):
+            _source_ref, card_ids = groups[moved]
+            control = self.move_in_frame(
+                frame,
+                self.state.refs(card_ids),
+                to_zone=to_zone,
+                reason=MoveReason.USE,
+                owner=frame.data["source"],
+            )
+            if control == "stay":
+                return "stay"
+            moved += 1
+            entry[1] = moved
+        return None
 
     def move_used_card_to_judge_zone(self, frame: Frame) -> None:
         """处理区 → 目标座位的判定区（``reason = PUT``、归属 = 使用者）。
@@ -3862,6 +3936,25 @@ class Engine:
         if self._random_discard is None:
             self._random_discard = random_discard_stream(self._seed)
         return candidates[self._random_discard.randbelow(len(candidates))]
+
+    def random_skill(self, skill_ids: Sequence[str]) -> str | None:
+        """**均匀随机**返回 ``skill_ids`` 里的一个技能 id（feng-simayi 票 01 / 03）。
+
+        引擎里"随机挑一个技能"的唯一入口（首个消费者 = 锋·司马懿【锋藏】②「降级你的一个
+        随机技能」）。它**只选不做**：降级由技能侧调 :meth:`downgrade_skill` 完成，故
+        「抽到了哪个」必须由调用方先存进帧私有数据再降（重入不重抽，与 :meth:`random_card_of`
+        同一条游标纪律）。
+
+        候选序 = 调用方给的顺序（确定性要求：池的构造顺序不能进随机序列）。随机源 =
+        专用子流 :data:`~sgs.engine.rng.RANDOM_SKILL_SUBSTREAM`，**懒取**；池空 ⇒ ``None``、
+        **不派生、不消耗随机位**。
+        """
+        items = tuple(str(item) for item in skill_ids)
+        if not items:
+            return None
+        if self._random_skill is None:
+            self._random_skill = random_skill_stream(self._seed)
+        return items[self._random_skill.randbelow(len(items))]
 
     def has_zone_cards(self, seat: int) -> bool:
         """``seat`` 的三区里是否至少有一张牌（拆 / 顺的第 0 层前提）。
@@ -9089,6 +9182,17 @@ class Engine:
         raise RuntimeError("身份局必须先发出一个主公座位（票 13 §4）")
 
     def _step_turn(self) -> None:
+        if self._round_end_pending is not None:
+            # 「每轮结束时」（feng-simayi 票 03）：本轮最后一个自然回合之后、**轮次 +1 之前**。
+            # 派发可能提问（"是否回复 / 是否降级"）⇒ 必须能 ``"stay"`` 原地重入：帧与应答
+            # 缓存住在 ``_turn_data["round_end"]``（与 ``_dispatch_round_start`` 同一条形状）。
+            # 派发完才兑现轮次推进——下一步的 ``_round_start_pending`` 再派发「每轮开始时」。
+            if self._dispatch_round_end() == "stay":
+                return
+            owed = self._round_end_pending
+            self._round_end_pending = None
+            self._finish_round_and_advance(*owed)
+            return
         if self._round_start_pending:
             # 「每轮开始时」（feng-yujin 票 02）：落在**本轮第一个自然回合的回合开始前**
             # 之前。派发完也收在这里（与 ``_start`` 同姿态）：下一次 ``_step`` 才起跑本回合。
@@ -9182,6 +9286,12 @@ class Engine:
         if owed is not None:
             # 额外回合栈已空：现在才真正进入下一个自然回合 —— 兑现欠下的轮次推进。
             self._round_advance_owed = None
+            if self._round_end_dispatch_needed(owed):
+                # 「每轮结束时」（feng-simayi 票 03）：轮次 +1 **之前**、且钩子可能提问 ——
+                # 本方法不是可挂起的步骤，故把欠账押到下一次 ``_step_turn`` 的顶部派发。
+                # 没有载体时这条分支不进（``ROUND_END`` 载体探测为假）⇒ 轮次推进逐字节不变。
+                self._round_end_pending = owed
+                return
             self._finish_round_and_advance(*owed)
 
     def _round_limit_reached(self, finished: int, nxt: int) -> bool:
@@ -9359,6 +9469,72 @@ class Engine:
         start = self.state.round_start_seat
         ring = seats_from(self.state, start, len(self.state.players))
         control = dispatch_timing(self, frame, Timing.ROUND_START, ring=ring)
+        if control == "stay":
+            return "stay"
+        return None
+
+    def _round_end_dispatch_needed(self, owed: tuple[int, int]) -> bool:
+        """此刻要不要为「每轮结束时」押一次派发（feng-simayi 票 03）。
+
+        判据 = **有 ``ROUND_END`` 载体** ∧ **这一圈真的走完了**。
+
+        第二条判据不能省（实机报障，2026-12-07）：``_round_advance_owed`` 在**每一个**自然
+        回合结束时都会被记下（它表示"额外回合栈空后要兑现的轮次推进"，不是"这一圈结束"）——
+        只看"有没有载体"会让「每轮结束时」在**每个回合**末尾都派发一次（4 人局一轮一次、
+        8 人局一圈 8 次）。圈是否走完的判据与 :meth:`_finish_round_and_advance` **同一份**：
+        ``round_start_seat`` 已定 ∧ 环位置越过本轮起点（``pos(nxt) <= pos(finished)``）。
+        没有载体的对局**连一条记录都不落**、轮次推进也不改时序（与 ``ROUND_START`` 同一条
+        惰性纪律）⇒ 47 条标准金录像逐字节不变。
+        """
+        from sgs.skills import timing_hooks_present
+
+        if not timing_hooks_present(self.state, Timing.ROUND_END):
+            return False
+        return self._round_would_advance(owed)
+
+    def _round_would_advance(self, owed: tuple[int, int]) -> bool:
+        """``_finish_round_and_advance`` 会不会**真的推进轮次**（判据与它逐字同一份）。
+
+        ``start is None``（人为局面从轮中途起跑）⇒ 那一步只补起点、不推进；环位置没越过
+        起点 ⇒ 这一圈还没走完。
+        """
+        state = self.state
+        start = state.round_start_seat
+        if start is None:
+            return False
+        finished, nxt = owed
+        size = len(state.players)
+        return (nxt - start) % size <= (finished - start) % size
+
+    def _dispatch_round_end(self) -> Control:
+        """「每轮结束时」的帧外派发（feng-simayi 票 03；首个载体 = 锋·司马懿【锋藏】②）。
+
+        与 :meth:`_dispatch_round_start` 同一个形状（不压栈的持久帧、可提问、可 ``"stay"``
+        原地重入），差别只三处：
+
+        - 派发点 = **本轮最后一个自然回合之后、轮次 +1 之前**（:meth:`_advance_turn` 把欠账
+          押进 :attr:`_round_end_pending`，本方法在 :meth:`_step_turn` 顶部兑现）；
+        - 座位环从**本轮起始座位**（``round_start_seat``）起，与 ``ROUND_START`` 同一条；
+        - 它**先于** ``_finish_round_and_advance``（后者会置 ``_round_start_pending``，
+          于是下一步派发「每轮开始时」）——两个轮级时点的先后由 ``_step_turn`` 的次序钉住。
+        """
+        from sgs.skills import dispatch_timing, timing_hooks_present
+
+        if not timing_hooks_present(self.state, Timing.ROUND_END):
+            self._turn_data.pop("round_end", None)
+            return None
+        store = self._turn_data
+        if "round_end" not in store:
+            self.emit_timing(Timing.ROUND_END, actor=None)
+            store["round_end"] = Frame(
+                kind=FrameKind.RESOLVE,
+                data={"source": None, "targets": (), "card": None},
+                frame_id=0,
+            )
+        frame = store["round_end"]
+        start = self.state.round_start_seat
+        ring = seats_from(self.state, start, len(self.state.players))
+        control = dispatch_timing(self, frame, Timing.ROUND_END, ring=ring)
         if control == "stay":
             return "stay"
         return None

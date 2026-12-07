@@ -86,6 +86,9 @@ TAOCAOCAO_UNSEALED: frozenset[str] = frozenset({Timing.RANK_COMPARE_PLACED.value
 FENGYUJIN_UNSEALED: frozenset[str] = frozenset({Timing.ROUND_START.value})
 """feng-yujin 票 02 的增量：L1.0 **新增**的「每轮开始时」（轮边界；首个载体 = 锋·于禁【定乱】）。"""
 
+FENGSIMAYI_UNSEALED: frozenset[str] = frozenset({Timing.ROUND_END.value})
+"""feng-simayi 票 03 的增量：L2.26 **新增**的「每轮结束时」（首个载体 = 锋·司马懿【锋藏】②）。"""
+
 STATE_UNSEALED: frozenset[str] = frozenset(
     {Timing.STATE_FLIPPED.value, Timing.STATE_CHAINED.value}
 )
@@ -120,6 +123,7 @@ M2_DISPATCH_WHITELIST = frozenset(
     if timing.value
     not in M3_UNSEALED | WUMING_UNSEALED | PINDIAN_UNSEALED | TAOCAOCAO_UNSEALED
     | FENGYUJIN_UNSEALED
+    | FENGSIMAYI_UNSEALED
     | STATE_UNSEALED
     | YIJIANG2011_UNSEALED
     | HUANGFUSONG_UNSEALED
@@ -145,6 +149,7 @@ def test_the_unsealed_set_is_exactly_the_move_after_node():
         - PINDIAN_UNSEALED
         - TAOCAOCAO_UNSEALED
         - FENGYUJIN_UNSEALED
+        - FENGSIMAYI_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
@@ -172,6 +177,7 @@ def test_the_wuming_unseal_adds_exactly_the_two_maxlife_increase_nodes():
         - PINDIAN_UNSEALED
         - TAOCAOCAO_UNSEALED
         - FENGYUJIN_UNSEALED
+        - FENGSIMAYI_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
@@ -199,6 +205,7 @@ def test_the_j06_unseal_adds_exactly_the_two_maxlife_decrease_nodes():
         - PINDIAN_UNSEALED
         - TAOCAOCAO_UNSEALED
         - FENGYUJIN_UNSEALED
+        - FENGSIMAYI_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
@@ -229,6 +236,7 @@ def test_the_taocaocao_unseal_is_exactly_the_pindian_placed_node():
         - WUMING_UNSEALED
         - PINDIAN_UNSEALED
         - FENGYUJIN_UNSEALED
+        - FENGSIMAYI_UNSEALED
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
@@ -299,6 +307,7 @@ def test_the_state_unseal_adds_exactly_the_two_l17_write_entry_nodes():
         - PINDIAN_UNSEALED
         - TAOCAOCAO_UNSEALED
         - FENGYUJIN_UNSEALED
+        - FENGSIMAYI_UNSEALED
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
         - J06_UNSEALED
@@ -316,7 +325,7 @@ def test_the_state_unseal_adds_exactly_the_two_l17_write_entry_nodes():
 
 
 def test_the_dispatch_whitelist_and_the_empty_log_nodes_restate_the_implemented_set():
-    assert len(WHITELIST) == 67, (
+    assert len(WHITELIST) == 68, (
         "M2 的 53 + M3 解封的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + huo-taishici-xunyu 票 03 的拼点二时机 + tao-caocao 票 03 的拼点扣置时机"
         " + feng-yujin 票 02 新增的 `ROUND_START`（轮边界）"
@@ -324,6 +333,7 @@ def test_the_dispatch_whitelist_and_the_empty_log_nodes_restate_the_implemented_
         " + yijiang-2011-xusheng-chunhua 票 90 解封的 `DAMAGE_BEFORE_START` / `DAMAGE_START`"
         " + huangfusong 票 02 新增的 `JUDGE_CARD_EFFECT`"
         " + bingshi-shi-zhonghui 票 06 解封的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
+        " + feng-simayi 票 03 新增的 `ROUND_END`（轮收尾）"
     )
     assert len(EMPTY_LOG) == 11
     assert WHITELIST | {timing.value for timing in EMPTY_LOG} == {

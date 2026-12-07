@@ -73,6 +73,18 @@ def _is_public_hero_zone(skill_id: str) -> bool:
     return is_public_hero_zone(skill_id)
 
 
+def _deck_top_card_ids(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` 此刻**可见**的牌堆顶牌 id（feng-simayi 票 02）。
+
+    唯一真源 = :func:`sgs.effects.deck_top_cards`（读存活实例的 ``SkillDef.deck_top``）；
+    本模块只消费，不另写一份张数判据。同样取**函数级惰性 import**（``sgs.effects`` 在模块级
+    import ``sgs.state``，方向不能倒）。
+    """
+    from sgs.effects import deck_top_cards
+
+    return deck_top_cards(state, seat)
+
+
 def _hero_zone_facts(
     state: GameState, player: Player, *, with_faces: bool
 ) -> tuple[int, tuple[CardRef, ...]]:
@@ -463,6 +475,9 @@ def project(
                 for card in hero_zone_facts[player.seat][1]
             ),
         ),
+        # 牌堆顶**对我可见**的那几张（feng-simayi 票 02）：`SkillDef.deck_top` 现算，
+        # 常驻派生面——与「观看牌堆顶」的逐次授予是两件事。没有载体时恒空 ⇒ 与既有逐字节相同。
+        deck_top=state.refs(_deck_top_card_ids(state, seat)),
         processing_concealed=processing_concealed,
         public_counts=tuple(surface.counts),
         public_history=tuple(
