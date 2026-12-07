@@ -77,6 +77,11 @@ if [ "$(git -C "$ROOT" config --get core.hooksPath || true)" != ".githooks" ]; t
   echo
 fi
 
+# fuzz 的**墙钟预算**（2026-12-07 用户裁定）：100 局在本机实测 105–113 s，原默认 120 s
+# 在两片并行 + 别的工作负载下必红（而同一颗种子单独跑 < 2 s，不是逻辑错）。300 s 仍跑满
+# 100 局，只是不再被并行噪声判红；要更严就显式覆盖：`SGS_FUZZ_SECONDS=150 bash tests/run_all.sh`。
+export SGS_FUZZ_SECONDS="${SGS_FUZZ_SECONDS:-300}"
+
 fail=0
 
 shards="${SGS_GATE_SHARDS:-2}"
