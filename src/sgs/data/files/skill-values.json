@@ -113,6 +113,22 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.feng_simayi.fengzang": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.feng_simayi.fuchao": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.feng_simayi.weilin": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.feng_simayi.yingshi": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.feng_yujin.dingluan": {
       "enabled": true,
       "rarity": "common"
@@ -649,6 +665,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.mou_gongsunzan.qiaomeng": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mou_gongsunzan.yicong": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.mou_liubei.jijiang": {
       "enabled": true,
       "rarity": "common"
@@ -834,6 +858,14 @@
       "rarity": "common"
     },
     "hero.shen_zhugeliang.qixing": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shi_lu_yusheng.runwei": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.shi_lu_yusheng.shuanghuai": {
       "enabled": true,
       "rarity": "common"
     },
