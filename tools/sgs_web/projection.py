@@ -83,6 +83,7 @@ from sgs.skills import (
     limited_skill_used,
     lord_skill_allowed,
     resolve_instances,
+    seat_awakened,
     skill_level,
     skill_used_this_turn,
 )
@@ -1414,6 +1415,10 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
         # `exclude=True`（不进记录流）⇒ 与 `hero_zones` / `hand_limit` 同姿态在这里补进
         # 网页载荷；值**原样**取自投影（不重算、不另造名单），座位卡据此叠红色禁止角标。
         player_payload["sealed_zones"] = list(player.sealed_zones)
+        # homebrew-voice-awakened 票 03：这张武将牌本局觉醒过没有（明置事实）。与 `hand_limit`
+        # 同姿态只补进网页载荷——阵亡台词按它选 `觉醒前` / `觉醒后`，不拿"势力是不是蜀"或
+        # `skills[].awakened`（后者只在技能 delta 时刷新，觉醒不增删技能 ⇒ 回放期会是旧值）去猜。
+        player_payload["awakened"] = _awakened_fact(session, player.seat, {})
     # 终局亮身份（用户 2026-11-23 直接提）：身份在对局期是隐藏信息，**引擎 `finished` 之后**
     # 才补进这份网页载荷——`project()` 的可见性、记录流与 `identity_deal` / `identity_reveal`
     # 的逐条亮身份一字不动（47 条金录像与回放因此零字节变化），局中仍然一个未知座位都不露。
@@ -5696,6 +5701,17 @@ def _hand_limit_fact(session: Session, seat: int, shared: dict[str, Any]) -> int
     return hand_limit(state, state.player(seat))
 
 
+def _awakened_fact(session: Session, seat: int, shared: dict[str, Any]) -> bool:
+    """这张武将牌本局**觉醒过没有**（homebrew-voice-awakened 票 03）。
+
+    判据只走引擎只读口 `sgs.skills.seat_awakened`（任一觉醒技的 `_AWAKENED` 位），
+    `visible_snapshot` 与显示事实共用这一份——前端拿它选阵亡台词的 `觉醒前` / `觉醒后`
+    变体（`sfx-skill-voice.js`）。**觉醒是明置事实**，进逐座位载荷不泄露任何暗置信息。
+    """
+    del shared
+    return seat_awakened(session.engine.state, seat)
+
+
 def _charge_fact(
     session: Session, seat: int, shared: dict[str, Any]
 ) -> dict[str, int] | None:
@@ -5889,6 +5905,17 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             # 整桌现算 ≈0.3 ms：每步都付不值当，先用廉价脏签名（`distance_fact_inputs`）
             # 判"输入可能变了吗"，变了才现算（bug-batch 票 01 / R10）。
             cadence="change",
+        ),
+        ("player", "awakened"): PayloadKey(
+            "player",
+            ("fact",),
+            "这张武将牌本局觉醒过没有（阵亡台词的觉醒前 / 觉醒后变体据此选）",
+            build=_awakened_fact,
+            # **每步都采**（不是 `view` 档）：口径是"觉醒那一刻就翻"，因为觉醒与阵亡可能落在
+            # **同一批**记录里（AI 连着跑完一个回合才把控制权交回来）——按批采的话事实会挂到
+            # 批尾，回放到死亡那一步还是旧值，觉醒后的阵亡就会念成觉醒前。成本只有一次
+            # `resolve_instances`（内容键缓存）＋ 逐实例读一个位，与 `hero_tags` 同档。
+            cadence="step",
         ),
         ("player", "hero_name"): PayloadKey(
             "player",

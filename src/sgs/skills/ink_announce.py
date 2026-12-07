@@ -41,6 +41,9 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         # 回天② 是**强制致死段**（每轮开始时"发动过就死"）——两条都在"真的跑了"时亮字。
         "hero.shen_jiangwei.tiantao",  # 天涛
         "hero.shen_jiangwei.huitian",  # 回天（② 每轮开始时的死亡）
+        # 自制包·锋·关羽（homebrew-voice-awakened 票 05）：觉醒技的强制段（条件满足不问即跑）
+        # 本来一条事件都不产 ⇒【心汉】的三条台词永远是哑的。用户 2026-12-07 签"觉醒那句要出声"。
+        "hero.feng_guanyu.xinhan",  # 心汉（觉醒）
         "hero.qunying_luxun.lianying",  # 连营（「锋势」陆逊）
         "hero.shen_ganning.jieying_mark",  # 劫营（「营」标记段）
         "hero.shen_guanyu_mobile.wuhun",  # 武魂
@@ -57,7 +60,8 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         "relic.extra_start_hand",  # 起始手牌+1
     }
 )
-"""27 条强制段的全限定技能 id（用户 2026-12-04 终裁：全部亮字；整军改挂新锚点）。"""
+"""28 条强制段的全限定技能 id（用户 2026-12-04 终裁：全部亮字；整军改挂新锚点；
+2026-12-07 追加锋·关羽【心汉】）。"""
 
 
 def forced_ink(skill_id: str) -> bool:

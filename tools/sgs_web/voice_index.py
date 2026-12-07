@@ -1,10 +1,10 @@
-"""武将技能语音的目录索引与音频魔数（skills-voice 票 03）。
+"""武将技能语音的目录索引与音频魔数（skills-voice 票 03 / homebrew-voice-awakened 票 02）。
 
 形状（``.scratch/skills-voice/spec.md`` §3）::
 
     pic/portraits/<真名>/<显示名>/voice/<技能>/[<变体>/]<文件>.mp3
-    pic/portraits/<真名>/<显示名>/voice/阵亡/<文件>.mp3
-    pic/portraits/<真名>/<显示名>/voice/胜利/<文件>.mp3
+    pic/portraits/<真名>/<显示名>/voice/阵亡/[<变体>/]<文件>.mp3
+    pic/portraits/<真名>/<显示名>/voice/胜利/[<变体>/]<文件>.mp3
 
 三条口径：
 
@@ -18,8 +18,8 @@
 
     {"heroes": {"<显示名>": {
         "skills": {"<技能中文名>": {"": ["关羽/关羽/voice/武圣/a.mp3"], "成功": ["…/b.mp3"]}},
-        "阵亡": ["关羽/关羽/voice/阵亡/c.mp3"],
-        "胜利": [],
+        "阵亡": {"": ["…/c.mp3"], "觉醒前": ["…/d.mp3"], "觉醒后": ["…/e.mp3"]},
+        "胜利": {"": ["…/f.mp3"]},
     }}}
 
 文件值一律是**相对立绘根的 posix 路径**（前端直接拼 ``/art/`` + 逐段编码）——前端只拿得到
@@ -29,7 +29,10 @@
 前端按座位拿得到它，故引擎侧的 ``hero_id`` 不必再透传一层。
 
 ``skills`` 的键是**技能中文名**（素材目录名），值的第一层是**变体目录名**：``""`` = 不分变体
-（``voice/<技能>/`` 里的文件），其余是子目录名（今天的唯一变体 = 【整军】的 ``成功`` / ``失败``）。
+（``voice/<技能>/`` 里的文件），其余是子目录名（【整军】的 ``成功`` / ``失败``；阵亡的
+``觉醒前`` / ``觉醒后``——homebrew-voice-awakened 票 02 起类别目录与技能**同形**，
+前端按同一个"变体缺失回退 ``""``"的规则查表）。``阵亡`` / ``胜利`` 是**类别目录**（不是技能），
+与 ``skills`` 同级、不混进去。
 """
 
 from __future__ import annotations
@@ -104,8 +107,12 @@ def _audio_files(folder: Path, root: Path) -> list[str]:
     ]
 
 
-def _scan_skill(folder: Path, root: Path) -> dict[str, list[str]]:
-    """一条技能目录 → ``{变体名: [相对路径]}``；``""`` 是"平铺在这一层"的那一组。"""
+def _scan_groups(folder: Path, root: Path) -> dict[str, list[str]]:
+    """一条技能 / 类别目录 → ``{变体名: [相对路径]}``；``""`` 是"平铺在这一层"的那一组。
+
+    技能与类别（``阵亡`` / ``胜利``）走**同一份**扫描：它们的形状本来就是同一个（一个目录，
+    下面可选一层变体目录），homebrew-voice-awakened 票 02 起连载荷形状也统一了。
+    """
     groups: dict[str, list[str]] = {}
     flat = _audio_files(folder, root)
     if flat:
@@ -127,7 +134,8 @@ def voice_index() -> dict[str, dict[str, Any]]:
     """现扫立绘根下的 ``voice/`` ⇒ ``{显示名: {"skills": …, "阵亡": …, "胜利": …}}``。
 
     **只要有文件的条目**：没语音的武将不出现在载荷里（前端"查不到 = 没声音"，与卡牌语音表
-    "显式 ``null``" 是同一种"不猜"）。
+    "显式 ``null``" 是同一种"不猜"）。``阵亡`` / ``胜利`` 的值与技能同形（变体 → 文件表），
+    故 ``voice/阵亡/觉醒前/`` 与 ``voice/整军/成功/`` 是同一套读法。
     """
     root = portraits_root()
     index: dict[str, dict[str, Any]] = {}
@@ -148,14 +156,13 @@ def voice_index() -> dict[str, dict[str, Any]]:
         for child in children:
             if not child.is_dir():
                 continue
-            if child.name in VOICE_CATEGORIES:
-                files = _audio_files(child, root)
-                if files:
-                    entry[child.name] = files
+            groups = _scan_groups(child, root)
+            if not groups:
                 continue
-            groups = _scan_skill(child, root)
-            if groups:
-                skills[child.name] = groups
+            if child.name in VOICE_CATEGORIES:
+                entry[child.name] = groups
+                continue
+            skills[child.name] = groups
         if skills:
             entry["skills"] = skills
         if entry:

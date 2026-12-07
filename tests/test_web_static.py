@@ -6177,8 +6177,15 @@ const INDEX = {
           "关羽/关羽/voice/武圣/关羽_武圣_2.mp3",
         ] },
       },
-      "阵亡": ["关羽/关羽/voice/阵亡/关羽_阵亡_1.mp3"],
-      "胜利": ["关羽/关羽/voice/胜利/关羽_胜利_1.mp3"],
+      "阵亡": { "": ["关羽/关羽/voice/阵亡/关羽_阵亡_1.mp3"] },
+      "胜利": { "": ["关羽/关羽/voice/胜利/关羽_胜利_1.mp3"] },
+    },
+    "锋·关羽": {
+      skills: {},
+      "阵亡": {
+        "觉醒前": ["关羽/锋·关羽/voice/阵亡/觉醒前/锋·关羽_阵亡_1.mp3"],
+        "觉醒后": ["关羽/锋·关羽/voice/阵亡/觉醒后/锋·关羽_阵亡_2.mp3"],
+      },
     },
     "皇甫嵩": {
       skills: {
@@ -6304,6 +6311,11 @@ const variants = JSON.parse(vm.runInContext(`(() => {
   const unknown = V.play({seat: 1, hero: "皇甫嵩", skill: "没有这个技能"});
   const death = V.play({seat: 0, hero: "关羽", skill: "阵亡"});
   const victory = V.play({seat: 0, hero: "关羽", skill: "胜利"});
+  // homebrew-voice-awakened 票 04：阵亡按座位的 awakened 选组；没有该组 ⇒ 回退 ""。
+  const deathBefore = V.play({seat: 2, hero: "锋·关羽", skill: "阵亡", awakened: false});
+  const deathAfter = V.play({seat: 2, hero: "锋·关羽", skill: "阵亡", awakened: true});
+  const deathNoFlag = V.play({seat: 2, hero: "锋·关羽", skill: "阵亡"});
+  const deathMissingGroup = V.play({seat: 0, hero: "关羽", skill: "阵亡", awakened: true});
   return JSON.stringify({
     ok: ok && ok.src,
     missingNull: missing === null,
@@ -6311,6 +6323,10 @@ const variants = JSON.parse(vm.runInContext(`(() => {
     unknownNull: unknown === null,
     death: death && death.src,
     victory: victory && victory.src,
+    deathBefore: deathBefore && deathBefore.src,
+    deathAfter: deathAfter && deathAfter.src,
+    deathNoFlagNull: deathNoFlag === null,
+    deathMissingGroupFallback: deathMissingGroup && deathMissingGroup.src,
     last: V.last(),
     count: V.count(),
     diag: V.diag(),
@@ -6493,6 +6509,22 @@ def test_the_skill_voice_plays_one_line_per_event_with_a_seeded_pick(
         "/voice/%E8%83%9C%E5%88%A9/%E5%85%B3%E7%BE%BD_%E8%83%9C%E5%88%A9_1.mp3"
     ), f"胜利走同一条 play（skill=胜利）：{variants['victory']}"
 
+    # homebrew-voice-awakened 票 04：`awakened` 翻成 `觉醒前` / `觉醒后` 去查同一张表。
+    assert variants["deathBefore"].endswith(
+        "/voice/%E9%98%B5%E4%BA%A1/%E8%A7%89%E9%86%92%E5%89%8D/"
+        "%E9%94%8B%C2%B7%E5%85%B3%E7%BE%BD_%E9%98%B5%E4%BA%A1_1.mp3"
+    ), f"未觉醒 ⇒ 阵亡走 觉醒前 那一层：{variants['deathBefore']}"
+    assert variants["deathAfter"].endswith(
+        "/voice/%E9%98%B5%E4%BA%A1/%E8%A7%89%E9%86%92%E5%90%8E/"
+        "%E9%94%8B%C2%B7%E5%85%B3%E7%BE%BD_%E9%98%B5%E4%BA%A1_2.mp3"
+    ), f"已觉醒 ⇒ 阵亡走 觉醒后 那一层：{variants['deathAfter']}"
+    assert variants["deathNoFlagNull"] is True, (
+        "没给 awakened、也没有 \"\" 层 ⇒ 一声不出（不猜是觉醒前还是后）"
+    )
+    assert variants["deathMissingGroupFallback"].endswith(
+        "/voice/%E9%98%B5%E4%BA%A1/%E5%85%B3%E7%BE%BD_%E9%98%B5%E4%BA%A1_1.mp3"
+    ), f"给了觉醒变体但那一层没有 ⇒ 回退 \"\" 那一层：{variants['deathMissingGroupFallback']}"
+
     muted_after = happy["mutedAfter"]
     assert muted_after["silentNull"] is True, "关「♪」⇒ 一条都不建"
     assert muted_after["liveAfterMute"] == 0, "关「♪」⇒ 停掉全部存活台词"
@@ -6541,6 +6573,16 @@ def test_the_ink_branch_death_and_victory_are_wired_one_way() -> None:
         "fx-death.js 只念阵亡；胜利在 session.js"
     )
     assert "hero_name" in death, "阵亡语音的键 = 该座位 hero_name"
+    # homebrew-voice-awakened 票 04：阵亡必须带上座位的觉醒位（觉醒前 / 觉醒后分声），
+    # 且它读的是**显示事实** `player.awakened`，不是 `skills[].awakened`（后者只在技能 delta
+    # 时刷新，觉醒不增删技能 ⇒ 回放期会是旧值）。
+    assert "awakened: deathSeatAwakened(seat)" in death, (
+        "阵亡语音要按座位觉醒位选变体"
+    )
+    awakened_fn = _js_function(death, "deathSeatAwakened")
+    assert "players[i].awakened === true" in awakened_fn, (
+        "觉醒位取自快照的 `players[].awakened`（缺键按未觉醒）"
+    )
 
     # 4. 胜利：消费 game_end 记录，只在本地位于 winners 时播；换局 stopAll + setSeed。
     victory = _js_function(session, "fireVictoryVoice")

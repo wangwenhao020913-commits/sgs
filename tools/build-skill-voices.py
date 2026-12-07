@@ -9,6 +9,12 @@
   ``<技能>_<n>_<台词文本>.mp3``（标了 √ 的目录名去掉角标再匹配）。这一档只**补空档**：
   同一 ``<武将>_<技能>_<n>`` 已在 ``skill_audio`` 里有 ⇒ 以它为准，不重复搬、不覆盖。
   落点文件名统一成 ``<显示名>_<技能>_<n>.mp3``（与 ``skill_audio`` 那一档同形）。
+- **整段录音**（自制包，homebrew-voice-awakened 票 01，用户 2026-12-07）：同一 ``台词/`` 目录里
+  还可能是 ``<武将>_<技能>_<n>[_<标签>].mp3``（``锋于禁_定乱_01.mp3``；标签段可缺省）。
+  它与散装 ``<技能>_<n>_<文本>`` 的区别是**武将段写在文件名里**（归档的是"这个武将的整套嗓"），
+  故对它另立两条口径：① 落点同样是 ``<显示名>_<技能>_<n>.mp3``，整段录音**优先于** ``skill_audio``
+  的同技能旧录音（换嗓就整份换掉，不许新旧混播）；② 标签段是 ``觉醒前`` / ``觉醒后`` 时落
+  ``voice/<技能>/<变体>/``（锋·关羽【心汉】觉醒后阵亡换一句，用户 2026-12-07 签）。
 - 武将匹配：显示名优先、``true_name`` 回退，**大小写不敏感**（素材盘里是
   ``sp庞统_展骥_1.mp3``，仓里的显示名是 ``SP庞统``）。真名复用不算借嗓
   （``吕布_无双`` 同时喂界吕布）。
@@ -57,7 +63,20 @@ HERO_LINES_DIR = "台词"
 """武将素材目录里的台词子目录名（``<素材盘>/<包>/<武将>/台词/``）。"""
 
 HERO_LINES = re.compile(r"^(?P<skill>[^_]+)_(?P<index>\d+)(?:_[^.]*)?\.mp3$")
-"""武将素材目录的命名：``<技能>_<n>_<台词文本>.mp3``（文本段可缺省）。"""
+"""武将素材目录的**散装**命名：``<技能>_<n>_<台词文本>.mp3``（文本段可缺省）。"""
+
+RECORDED = re.compile(
+    r"^(?P<hero>[^_]+)_(?P<skill>[^_]+)_(?P<index>\d+)(?:_(?P<tag>[^.]*))?\.mp3$"
+)
+"""武将素材目录的**整段录音**命名：``<武将>_<技能>_<n>[_<标签>].mp3``（``锋于禁_定乱_01.mp3``）。
+
+武将段只给人看：归属仍然是**目录名**（与 ``voice_index`` 的"目录即归属"同一条口径），
+所以这里不拿它去匹配武将、也不要求它和目录名逐字相同（``锋·于禁`` vs ``锋于禁``）。
+标签段只有 :data:`AWAKENED_VARIANTS` 里的两个词进变体目录，其余当台词文本忽略。
+"""
+
+AWAKENED_VARIANTS: frozenset[str] = frozenset({"觉醒前", "觉醒后"})
+"""标签段里算**变体目录**的词：``voice/<技能>/<变体>/``。其余标签是台词文本，忽略。"""
 
 DONE_MARKERS: tuple[str, ...] = ("√", "✓", "✅")
 """用户给"这个武将填完了"打的角标（``神姜维√``）——匹配前去掉。"""
@@ -83,6 +102,23 @@ class Plan:
     target: Path
     via: str = "显示名"
     """文件是按哪个名字匹配到的：``显示名`` / ``真名``（后者 = 真名复用，值得人核对一眼）。"""
+
+
+@dataclass(frozen=True)
+class FolderLine:
+    """武将素材目录 ``台词/`` 下的一条台词（homebrew-voice-awakened 票 01）。
+
+    ``skill`` = 技能中文名（``阵亡`` / ``胜利`` 也是这一栏的取值）；``index`` = 序号；
+    ``variant`` = 变体目录名（``觉醒前`` / ``觉醒后``）或 ``None``；``recorded`` = 是不是
+    **整段录音**命名（``<武将>_<技能>_<n>``）——只有它为真时才**压过** ``skill_audio`` 的同技能
+    旧录音，散装 ``<技能>_<n>_<文本>`` 仍只补空档（其它 116 个武将的搬法因此一字不变）。
+    """
+
+    skill: str
+    index: int
+    path: Path
+    variant: str | None = None
+    recorded: bool = False
 
 
 def load_heroes() -> list[dict]:
@@ -138,14 +174,18 @@ def _folder_hero_name(name: str) -> str:
     return cleaned
 
 
-def scan_hero_folders(root: Path) -> dict[str, dict[str, list[tuple[int, Path]]]]:
-    """武将素材目录 → ``{武将 casefold: {技能: [(序号, 文件)]}}``。
+def scan_hero_folders(root: Path) -> dict[str, dict[str, list[FolderLine]]]:
+    """武将素材目录 → ``{武将 casefold: {技能: [FolderLine]}}``。
 
-    目录形状 = ``<素材盘>/<包>/<武将>√/台词/<技能>_<n>_<台词文本>.mp3``。只收**台词**子目录
-    （立绘在同一个武将目录里、由 `build-portraits.py` 管）。序号取整数，落点文件名按
-    ``<显示名>_<技能>_<n>.mp3`` 重新拼（与 ``skill_audio`` 那一档同形，才能按同一格去重）。
+    目录形状 = ``<素材盘>/<包>/<武将>√/台词/<文件>``。只收**台词**子目录（立绘在同一个武将
+    目录里、由 `build-portraits.py` 管）。本函数认两种命名，返回的 :class:`FolderLine` 把
+    "是哪一种"记在 ``recorded`` 里、把觉醒标签记在 ``variant`` 里：
+
+    - ``<技能>_<n>_<台词文本>.mp3``（其它包）：``recorded=False``，只补 ``skill_audio`` 的空档；
+    - ``<武将>_<技能>_<n>[_<标签>].mp3``（自制包的整段录音）：``recorded=True``，同技能压过
+      ``skill_audio``；标签是 ``觉醒前`` / ``觉醒后`` 时 ``variant`` = 那个词。
     """
-    table: dict[str, dict[str, list[tuple[int, Path]]]] = {}
+    table: dict[str, dict[str, list[FolderLine]]] = {}
     if not root.is_dir():
         return table
     for pack_dir in sorted(root.iterdir()):
@@ -159,25 +199,53 @@ def scan_hero_folders(root: Path) -> dict[str, dict[str, list[tuple[int, Path]]]
             if not hero_key:
                 continue
             for path in sorted(lines_dir.glob("*.mp3")):
-                matched = HERO_LINES.match(path.name)
-                if matched is None:
+                line = _folder_line(path)
+                if line is None:
                     continue
-                table.setdefault(hero_key, {}).setdefault(
-                    matched.group("skill"), []
-                ).append((int(matched.group("index")), path))
+                table.setdefault(hero_key, {}).setdefault(line.skill, []).append(line)
     return table
+
+
+def _folder_line(path: Path) -> FolderLine | None:
+    """一条台词文件 → :class:`FolderLine`（两种命名都认；都不匹配 ⇒ ``None``）。
+
+    先试散装命名：它更严格（第三段必须是台词文本），整段录音的文件永远不会被它误吃——
+    ``锋于禁_定乱_01.mp3`` 在它眼里是"技能 锋于禁 + 序号 定乱"，序号不是数字，匹配失败。
+    """
+    matched = HERO_LINES.match(path.name)
+    if matched is not None:
+        return FolderLine(
+            skill=matched.group("skill"),
+            index=int(matched.group("index")),
+            path=path,
+        )
+    matched = RECORDED.match(path.name)
+    if matched is None:
+        return None
+    tag = matched.group("tag")
+    return FolderLine(
+        skill=matched.group("skill"),
+        index=int(matched.group("index")),
+        path=path,
+        variant=tag if tag in AWAKENED_VARIANTS else None,
+        recorded=True,
+    )
 
 
 def plan_for(
     heroes: list[dict],
     source: dict[str, dict[str, list[Path]]],
     skins: dict[str, dict[str, list[tuple[str, Path]]]] | None = None,
-    folder_source: dict[str, dict[str, list[tuple[int, Path]]]] | None = None,
+    folder_source: dict[str, dict[str, list[FolderLine]]] | None = None,
 ) -> list[Plan]:
     """按"显示名 → 真名"**逐技能**匹配出全部待搬文件。
 
     两个名字的素材表要**合并**而不是二选一：素材盘里 `界华雄` 目录存在（只有恃勇），
     而「耀武」的台词挂在 `华雄` 名下（真名复用）——按"显示名命中就整个用它"会把耀武漏掉。
+
+    **优先级**（homebrew-voice-awakened 票 01）：某一格（技能 / 阵亡 / 胜利）只要有"整段录音"
+    （:attr:`FolderLine.recorded`），就整格用素材目录、不再看 ``skill_audio``（换嗓 = 整份换，
+    不许新旧两条混着随机抽）；没有整段录音时照旧是 ``skill_audio`` 优先、散装台词补空档。
     """
     plans: list[Plan] = []
     for hero in heroes:
@@ -211,49 +279,67 @@ def plan_for(
                         return [path for _skin, path in sorted(hit)], f"皮肤兜底（{skin_name}）"
             return [], "显示名"
 
-        def fill_from_folders(key: str, category_label: str) -> list[Plan]:
-            """武将素材目录的**空档补**：只有这一格在 ``skill_audio`` 里一条都没有时才用。"""
+        def folder_rows(key: str) -> list[FolderLine]:
+            """这一格在武将素材目录里的全部台词（显示名 → 去版字尾 → 真名的顺序，先命中先用）。"""
             if not folder_source:
                 return []
             for _label, hero_key in candidates:
                 rows = (folder_source.get(hero_key.casefold()) or {}).get(key)
                 if rows:
-                    folder = OUT / true_name / name / "voice" / category_label
-                    return [
-                        Plan(
-                            name,
-                            true_name,
-                            category_label,
-                            path,
-                            folder / f"{name}_{key}_{index}.mp3",
-                            "武将素材目录",
-                        )
-                        for index, path in sorted(rows)
-                    ]
+                    return list(rows)
             return []
 
+        def folder_plans(key: str, rows: list[FolderLine]) -> list[Plan]:
+            """素材目录的台词 → 计划行（``variant`` 有值就落 ``voice/<技能>/<变体>/``）。"""
+            base = OUT / true_name / name / "voice" / key
+            return [
+                Plan(
+                    name,
+                    true_name,
+                    key,
+                    row.path,
+                    (base / row.variant if row.variant else base)
+                    / f"{name}_{key}_{row.index}.mp3",
+                    "整段录音" if row.recorded else "武将素材目录",
+                )
+                for row in sorted(rows, key=lambda item: (item.variant or "", item.index))
+            ]
+
+        def recorded_only(key: str) -> list[FolderLine]:
+            """整段录音（有则整格压过 ``skill_audio``；同格里散装那些不再参与）。"""
+            return [row for row in folder_rows(key) if row.recorded]
+
         for category in CATEGORIES:
+            recorded = recorded_only(category)
+            if recorded:
+                plans.extend(folder_plans(category, recorded))
+                continue
             files, via = pick(category)
             folder = OUT / true_name / name / "voice" / category
             if files:
                 for path in files:
                     plans.append(Plan(name, true_name, category, path, folder / path.name, via))
             else:
-                plans.extend(fill_from_folders(category, category))
+                plans.extend(folder_plans(category, folder_rows(category)))
         for skill in hero.get("skills") or []:
-            files, via = pick(str(skill["name"]))
-            if not files:
-                # `skill_audio` 里没有 ⇒ 看武将素材目录（只补空档，见 docstring）。
-                plans.extend(fill_from_folders(str(skill["name"]), str(skill["name"])))
+            skill_name = str(skill["name"])
+            recorded = recorded_only(skill_name)
+            if recorded:
+                plans.extend(folder_plans(skill_name, recorded))
                 continue
-            folder = OUT / true_name / name / "voice" / str(skill["name"])
+            files, via = pick(skill_name)
+            if not files:
+                # `skill_audio` 里没有 ⇒ 看武将素材目录（散装台词只补空档，见 docstring）。
+                plans.extend(folder_plans(skill_name, folder_rows(skill_name)))
+                continue
+            folder = OUT / true_name / name / "voice" / skill_name
             variants = VARIANTS.get(f"hero.{hero['id']}.{skill['id']}") or {}
             for path in files:
                 matched = ORIGINAL.match(path.name)
                 index = int(matched.group("index")) if matched else 0
                 variant = variants.get(index)
                 target = folder / variant / path.name if variant else folder / path.name
-                plans.append(Plan(name, true_name, str(skill["name"]), path, target, via))
+                plans.append(Plan(name, true_name, skill_name, path, target, via))
     return plans
 
 

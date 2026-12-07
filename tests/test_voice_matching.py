@@ -126,3 +126,107 @@ def test_a_case_folded_key_still_matches(tmp_path: Path) -> None:
     plans = tool.plan_for([_hero("pangtong_sp", "SP庞统", "庞统", ("展骥",))], original, skins)
 
     assert [plan.source.name for plan in plans] == ["sp庞统_展骥_1.mp3"]
+
+
+# ---------------------------------------------------------------------------
+# homebrew-voice-awakened 票 01：自制包的"整段录音"命名 + 觉醒变体 + 优先级
+# ---------------------------------------------------------------------------
+
+
+def _folder_lines(tmp_path: Path, hero_dir: str, names: tuple[str, ...]) -> Path:
+    """造一个 ``<包>/<武将>√/台词/`` 素材目录（与用户素材盘同形）。"""
+    pack = tmp_path / "包"
+    lines = pack / hero_dir / "台词"
+    lines.mkdir(parents=True)
+    for name in names:
+        (lines / name).write_bytes(b"ID3fake")
+    return pack
+
+
+def test_hero_folder_lines_parse_both_namings_and_the_awakened_tag(tmp_path: Path) -> None:
+    """两种命名都认；``觉醒前`` / ``觉醒后`` 落变体、其它标签当台词文本忽略；整段录音打标。"""
+    tool = _load_tool()
+    pack = _folder_lines(
+        tmp_path,
+        "锋·关羽√",
+        (
+            "锋关羽_阵亡_01_觉醒前.mp3",
+            "锋关羽_阵亡_02_觉醒后.mp3",
+            "锋关羽_单骑_01.mp3",
+            "单骑_02_我台词里的标签.mp3",
+        ),
+    )
+
+    table = tool.scan_hero_folders(tmp_path)
+    rows = table["锋·关羽"]["阵亡"]
+    assert [(row.index, row.variant, row.recorded) for row in rows] == [
+        (1, "觉醒前", True),
+        (2, "觉醒后", True),
+    ]
+    # 整段录音不带标签 ⇒ 平铺（variant 为空）；散装那条 `recorded=False`（只补空档）。
+    # 行序 = 文件名的字典序（扫描口径），故按序号比内容、不比扫描顺序。
+    assert sorted(
+        (row.index, row.variant, row.recorded) for row in table["锋·关羽"]["单骑"]
+    ) == [(1, None, True), (2, None, False)]
+    assert pack.is_dir()
+
+
+def test_recorded_lines_override_skill_audio_and_fall_into_variant_dirs(tmp_path: Path) -> None:
+    """整段录音**压过** ``skill_audio`` 的同技能旧录音（换嗓 = 整份换，不许新旧混播）。
+
+    落点 = ``<显示名>/voice/<技能>/<变体>/<显示名>_<技能>_<n>.mp3``；``真名``（关羽）那一条旧录音
+    因此**不再出现在计划里**——这正是"删掉 6 个过期旧文件"的机械判据。
+    """
+    tool = _load_tool()
+    src = _source(tmp_path, ("关羽_阵亡_1.mp3", "关羽_单骑_1.mp3"))
+    original, skins = tool.scan_source(src)
+    _folder_lines(
+        tmp_path,
+        "锋·关羽√",
+        ("锋关羽_阵亡_01_觉醒前.mp3", "锋关羽_阵亡_02_觉醒后.mp3", "锋关羽_单骑_01.mp3"),
+    )
+    folders = tool.scan_hero_folders(tmp_path)
+
+    plans = tool.plan_for(
+        [_hero("feng_guanyu", "锋·关羽", "关羽", ("单骑",))], original, skins, folders
+    )
+
+    assert [(plan.skill, plan.via, plan.source.name, plan.target.relative_to(tool.OUT).as_posix()) for plan in plans] == [
+        (
+            "阵亡",
+            "整段录音",
+            "锋关羽_阵亡_01_觉醒前.mp3",
+            "关羽/锋·关羽/voice/阵亡/觉醒前/锋·关羽_阵亡_1.mp3",
+        ),
+        (
+            "阵亡",
+            "整段录音",
+            "锋关羽_阵亡_02_觉醒后.mp3",
+            "关羽/锋·关羽/voice/阵亡/觉醒后/锋·关羽_阵亡_2.mp3",
+        ),
+        (
+            "单骑",
+            "整段录音",
+            "锋关羽_单骑_01.mp3",
+            "关羽/锋·关羽/voice/单骑/锋·关羽_单骑_1.mp3",
+        ),
+    ]
+    assert not [plan for plan in plans if plan.via == "真名"], "整段录音在 ⇐ 旧录音必须整格让位"
+
+
+def test_scattered_folder_lines_still_only_fill_the_gap(tmp_path: Path) -> None:
+    """散装 ``<技能>_<n>_<文本>``（其它 116 个武将）**不**抢 ``skill_audio`` 的位（搬法不变）。"""
+    tool = _load_tool()
+    src = _source(tmp_path, ("黄忠_烈弓_1.mp3",))
+    original, skins = tool.scan_source(src)
+    _folder_lines(tmp_path, "黄忠√", ("烈弓_02_看我射穿他.mp3", "阵亡_01_死亦无妨.mp3"))
+    folders = tool.scan_hero_folders(tmp_path)
+
+    plans = tool.plan_for([_hero("huangzhong", "黄忠", "黄忠", ("烈弓",))], original, skins, folders)
+
+    assert [(plan.skill, plan.via, plan.source.name) for plan in plans] == [
+        # 阵亡：skill_audio 没有 ⇒ 素材目录兜底（老口径；计划行按类别在前、技能在后）。
+        ("阵亡", "武将素材目录", "阵亡_01_死亦无妨.mp3"),
+        # 烈弓：skill_audio 那条照旧优先（素材目录那条只补空档，这里已被占）。
+        ("烈弓", "显示名", "黄忠_烈弓_1.mp3"),
+    ]

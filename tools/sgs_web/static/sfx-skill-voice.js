@@ -13,10 +13,15 @@
  * 2. **可重叠、不打断**：每条新语音**自起一路** `new Audio(...)`，后一条**从不**停前一条；
  *    存活的那几路记在 `live` 里，`ended` / `error` 时摘掉。换局 / 关「♪」才 `stopAll`。
  * 3. **查不到 = 没声音**：索引里没有该武将 / 技能 / 变体 ⇒ 一声不出；给了变体而那一层
- *    没有 ⇒ 回退 `""` 那一层（今天只有【整军】有变体）；**不探测 404、不猜文件名**。
+ *    没有 ⇒ 回退 `""` 那一层（【整军】的 `成功` / `失败`、阵亡的 `觉醒前` / `觉醒后`）；
+ *    **不探测 404、不猜文件名**。
  * 4. **种子随机**：同一录像重放听感一致。种子 = 局种子（`session.js` 换局时 `setSeed` 灌入；
  *    没有就是固定常数 :data:`DEFAULT_SEED`）+ `(seat, skill)` 的播放计数，经确定性哈希
  *    （FNV-1a）选一条。**不用 `Math.random()`**。
+ *
+ * **觉醒变体**（homebrew-voice-awakened 票 04）：调用方可以不带 `variant`、改带座位级布尔
+ * `awakened`——本模块把它翻成 `觉醒后` / `觉醒前` 再查表（缺失即回退 `""`）。今天只有阵亡传
+ * 这个键（锋·关羽【心汉】觉醒后换一种死法），技能台词不传。
  *
  * 索引**惰性拉取一次**：首次手势 `unlock()`（`sfx-ui.js` 在同一 tick 里调）或首次 `play()`
  * 触发；没有 `fetch` / 请求失败 / 响应不是 `{heroes: {...}}` ⇒ 静默降级（记 `failed`，
@@ -52,7 +57,8 @@
   /** 局种子：`session.js` 换局时 `setSeed()` 灌一次；换局同时把播放计数归零。 */
   var gameSeed = DEFAULT_SEED;
 
-  /** 索引：`{武将显示名: {skills: {...}, 阵亡: [...], 胜利: [...]}}`；`null` = 还没拿到。 */
+  /** 索引：`{武将显示名: {skills: {技能: {变体: [路径]}}, 阵亡: {变体: [路径]}, 胜利: {变体: [路径]}}}`；
+   *  `null` = 还没拿到。阵亡 / 胜利与技能**同形**（homebrew-voice-awakened 票 02）。 */
   var index = null;
 
   /** 索引状态：`idle` / `loading` / `ready` / `failed`（只取一次，失败即静默）。 */
@@ -188,23 +194,22 @@
    * 查一条可用文件列表；查不到返回 `null`（不猜、不回退别的技能）。
    *
    * - 技能：`entry.skills[技能名]` 是 `{变体名: [路径]}`；给了变体而那一层没有 ⇒ 回退
-   *   `""` 那一层（今天唯一带变体的是【整军】的 `成功` / `失败`）。
+   *   `""` 那一层（【整军】的 `成功` / `失败`、阵亡的 `觉醒前` / `觉醒后` 都走这条）。
    * - 阵亡 / 胜利：服务端把这两栏放在技能表**之外**（`voice/阵亡/` 是类别目录，不是技能），
-   *   同一函数按"技能表里没有、武将条目里是数组"认出来。
+   *   但**形状与技能同形**（homebrew-voice-awakened 票 02 起）：`{变体名: [路径]}` ⇒ 同一个
+   *   查表 / 同一条回退，不认"是数组还是对象"。
    */
   function filesFor(hero, skill, variant) {
     if (!index || !hero || !skill) return null;
     var entry = index[hero];
     if (!entry || typeof entry !== "object") return null;
     var groups = entry.skills && typeof entry.skills === "object" ? entry.skills[skill] : null;
-    if (groups && typeof groups === "object") {
-      var wanted = variant ? String(variant) : "";
-      var files = groups[wanted];
-      if ((!Array.isArray(files) || !files.length) && wanted) files = groups[""];
-      return Array.isArray(files) && files.length ? files : null;
-    }
-    var flat = entry[skill];
-    return Array.isArray(flat) && flat.length ? flat : null;
+    if (!groups || typeof groups !== "object") groups = entry[skill];
+    if (!groups || typeof groups !== "object") return null;
+    var wanted = variant ? String(variant) : "";
+    var files = groups[wanted];
+    if ((!Array.isArray(files) || !files.length) && wanted) files = groups[""];
+    return Array.isArray(files) && files.length ? files : null;
   }
 
   /**
@@ -327,6 +332,13 @@
       event && event.variant !== undefined && event.variant !== null
         ? String(event.variant)
         : "";
+    /* 觉醒变体（homebrew-voice-awakened 票 04）：没给显式变体时，按座位的 `awakened` 取
+     * `觉醒后` / `觉醒前`；那一层没有文件 ⇒ `filesFor` 回退 `""`（今天只有阵亡分了两版，
+     * 其它台词一律走平铺那一层，故这条分支对它们是零变化）。调用方只在自己的武将牌上
+     * 传这个布尔（借来的技能不按座位觉醒翻）。 */
+    if (!variant && event && typeof event.awakened === "boolean") {
+      variant = event.awakened ? "觉醒后" : "觉醒前";
+    }
     var files = filesFor(hero, skill, variant);
     if (!files) {
       diagCounts.noFiles += 1;

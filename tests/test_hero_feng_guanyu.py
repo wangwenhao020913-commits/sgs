@@ -20,6 +20,7 @@ from sgs.effects import DamageNature
 from sgs.skills import (
     awakening_skill_awakened,
     reset_turn_skill_state,
+    seat_awakened,
     yiyun_recorded_suits,
 )
 from sgs.state import (
@@ -844,3 +845,40 @@ def test_xinhan_awakens_at_six_points_and_changes_the_kingdom_to_shu():
     assert [
         a.choice for a in first.legal_actions if isinstance(a, SelectOption)
     ] == ["yiyun:draw_two", "yiyun:recover_one", "yiyun:suppress", "yiyun:damage_one"]
+
+
+def test_seat_awakened_flips_only_after_the_awakening():
+    """座位级只读口（homebrew-voice-awakened 票 03）：觉醒前 ``False``、觉醒后 ``True``。
+
+    表现层拿它选阵亡台词的 `觉醒前` / `觉醒后` 变体（`sfx-skill-voice.js`），故判据必须与
+    :func:`awakening_skill_awakened` **同源**：只看 `_AWAKENED` 位，`include_suppressed=True`
+    解析。**没有觉醒技的座位恒 ``False``**——不能把"势力被改成蜀"之类的副作用当成觉醒。
+    """
+    engine = _engine(
+        seats=[
+            SeatSpec(hero="feng_guanyu"),
+            SeatSpec(hero="machao"),
+            SeatSpec(hero="guanyu"),
+            SeatSpec(hero="caocao"),
+        ],
+        turn_seat=0,
+        phase=Phase.PREPARE,
+    )
+    assert seat_awakened(engine.state, 0) is False, "开局未觉醒"
+    assert [seat_awakened(engine.state, seat) for seat in range(1, 4)] == [False, False, False], (
+        "没有觉醒技的武将恒为 False"
+    )
+
+    engine.state.player(0).xinhan_damage_points = 6
+    driver = _Driver(option="yiyun:draw_two", seat=1)
+    run_until(
+        engine,
+        [driver, _Driver(), _Driver(), _Driver()][: len(engine.state.players)],
+        lambda e: seat_awakened(e.state, 0),
+    )
+
+    assert seat_awakened(engine.state, 0) is True, "心汉觉醒之后座位级为 True"
+    assert awakening_skill_awakened(engine.state, 0, XINHAN) is True, "与逐技能只读口同一份真源"
+    assert [seat_awakened(engine.state, seat) for seat in range(1, 4)] == [False, False, False], (
+        "觉醒是每个座位各自的事，不会串到别人身上"
+    )

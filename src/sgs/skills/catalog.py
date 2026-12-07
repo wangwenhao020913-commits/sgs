@@ -177,6 +177,7 @@ __all__ = [
     "reset_phase_skill_state",
     "resolve_instances",
     "same_kingdom",
+    "seat_awakened",
     "skill_level",
     "skill_used_this_turn",
     "state_change",
@@ -2229,6 +2230,24 @@ def awakening_skill_awakened(state: GameState, seat: int, skill_id: str) -> bool
             if instance.definition.skill_type is not SkillType.AWAKENING:
                 return False
             return _instance_awakened(state, instance)
+    return False
+
+
+def seat_awakened(state: GameState, seat: int) -> bool:
+    """``seat`` 是否有**任一觉醒技**已经觉醒过（座位级只读面；homebrew-voice-awakened 票 03）。
+
+    与 :func:`awakening_skill_awakened` 同一份判据（同样的 ``include_suppressed=True`` 解析、
+    同样的 :data:`_AWAKENED` 位），只是把"哪条技能"抹掉——表现层问的是"这张武将牌**变过身**
+    没有"（阵亡台词按觉醒前 / 觉醒后分声，用户 2026-12-07 签）。**没有觉醒技的武将恒
+    ``False``**，故它天然不会把"势力改蜀"之类的效果误当成觉醒。
+    """
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner != seat:
+            continue
+        if instance.definition.skill_type is not SkillType.AWAKENING:
+            continue
+        if _instance_awakened(state, instance):
+            return True
     return False
 
 

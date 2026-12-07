@@ -1680,14 +1680,35 @@
     return "";
   }
 
+  /* homebrew-voice-awakened 票 04：这一座**觉醒过没有** = `snapshot.players[].awakened`
+   * （服务端显示事实 `player.awakened`，与 `deathHeroName` 同一个快照、同一个座位）。
+   * 缺这个键（老载荷 / 合成视图）⇒ 按未觉醒 ——宁可用觉醒前那一版，也不要一声不出。 */
+  function deathSeatAwakened(seat) {
+    var view = typeof tableViewForRender === "function" ? tableViewForRender() : null;
+    var fallback = null;
+    if (!view && typeof state !== "undefined" && state) fallback = state.view;
+    var snapshot = (view && view.snapshot) || (fallback && fallback.snapshot) || null;
+    var players = (snapshot && snapshot.players) || [];
+    for (var i = 0; i < players.length; i++) {
+      if (Number(players[i].seat) === Number(seat)) return players[i].awakened === true;
+    }
+    return false;
+  }
+
   /* 一次阵亡一条台词：`skill: "阵亡"` 直接命中索引的 `阵亡` 栏（服务端按目录分类）。
+   * `awakened` 让语音模块去取 `觉醒前` / `觉醒后` 那一层（没有这一层就回退平铺的 `""`）。
    * 「♪」开着才建 `Audio`（语音模块自己记开关），这里不碰开关状态。 */
   function deathVoicePlay(seat) {
     var voice = global.SgsSkillVoice;
     if (!voice || typeof voice.play !== "function") return null;
     var hero = deathHeroName(seat);
     if (!hero) return null;
-    return voice.play({ seat: seat, hero: hero, skill: "阵亡" });
+    return voice.play({
+      seat: seat,
+      hero: hero,
+      skill: "阵亡",
+      awakened: deathSeatAwakened(seat)
+    });
   }
 
   function startDeathPlay(event) {

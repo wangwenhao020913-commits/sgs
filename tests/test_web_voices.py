@@ -72,7 +72,28 @@ def test_index_groups_skills_variants_and_the_two_categories(
                 "失败": ["皇甫嵩/皇甫嵩/voice/整军/失败/皇甫嵩_整军_3.mp3"],
             }
         },
-        "阵亡": ["皇甫嵩/皇甫嵩/voice/阵亡/皇甫嵩_阵亡_1.mp3"],
+        # homebrew-voice-awakened 票 02：类别目录与技能**同形**（变体 → 文件表），平铺那层是 ""。
+        "阵亡": {"": ["皇甫嵩/皇甫嵩/voice/阵亡/皇甫嵩_阵亡_1.mp3"]},
+    }
+
+
+def test_index_groups_the_awakened_death_variants(tmp_path: Path, monkeypatch) -> None:
+    """``voice/阵亡/觉醒前/`` 与 ``觉醒后/`` 与【整军】同一种形状（用户 2026-12-07 签）。
+
+    这是"觉醒前、觉醒后播不同语音"的**目录侧**判据：两个子目录各成一组，前端按座位的
+    `awakened` 选组、没有这一组就回退 `""`。
+    """
+    from sgs_web.voice_index import voice_index
+
+    root = tmp_path / "portraits"
+    voice = _voice_dir(root, "关羽", "锋·关羽")
+    _write(voice / "阵亡" / "觉醒前", "锋·关羽_阵亡_1.mp3")
+    _write(voice / "阵亡" / "觉醒后", "锋·关羽_阵亡_2.mp3")
+    monkeypatch.setenv("SGS_ART_DIR", str(root))
+
+    assert voice_index()["锋·关羽"]["阵亡"] == {
+        "觉醒前": ["关羽/锋·关羽/voice/阵亡/觉醒前/锋·关羽_阵亡_1.mp3"],
+        "觉醒后": ["关羽/锋·关羽/voice/阵亡/觉醒后/锋·关羽_阵亡_2.mp3"],
     }
 
 
@@ -133,6 +154,22 @@ def test_index_rescans_on_every_call_so_a_dropped_file_shows_up(
     assert voice_index()["关羽"]["skills"]["武圣"] == {
         "": ["关羽/关羽/voice/武圣/关羽_武圣_1.mp3", "关羽/关羽/voice/武圣/关羽_武圣_2.mp3"]
     }
+
+
+def test_the_awakened_payload_key_is_sampled_every_step() -> None:
+    """``player.awakened`` 必须按**每步**采样（homebrew-voice-awakened 票 03）。
+
+    为什么不是更便宜的 ``view`` 档：觉醒与阵亡可能落在**同一批**记录里（AI 把整个回合跑完
+    才把控制权交回来）。按批采的话事实会挂到批尾，回放到死亡那一步读到的还是旧值 ⇒
+    "觉醒后的阵亡"会念成觉醒前那一版。这条用例钉住档位，防止有人按"觉醒一局只翻一次、
+    不必每步问"把它降回 ``view``。
+    """
+    from sgs_web.projection import PAYLOAD_KEYS
+
+    spec = PAYLOAD_KEYS[("player", "awakened")]
+    assert spec.channels == ("fact",), "觉醒位是派生显示事实（没有 delta）"
+    assert spec.cadence == "step", "觉醒位要每步采：同一批里可能先觉醒、后阵亡"
+    assert spec.build is not None, "声明了 fact 就必须给构造器"
 
 
 def test_audio_mime_follows_the_magic_bytes(tmp_path: Path) -> None:
