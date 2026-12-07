@@ -3876,6 +3876,67 @@ class Engine:
         )
         return card
 
+    def place_named_card_from_deck(
+        self,
+        frame: Frame | None,
+        *,
+        names: Collection[str],
+        suits: Collection[str] = (),
+        owner: int,
+        skill_id: str,
+    ) -> CardRef | None:
+        """按**牌名集合**（可再按**花色**收窄）从牌堆取一张，**直接置于武将牌上**
+        （mou-gongsunzan 票 01 / 框架票 F1；首个载体 = 谋公孙瓒【义从】①）。
+
+        牌面：「然后你将牌堆中的X张【杀】置于武将牌上」「…X张【闪】…」。它要求的两件事
+        分别已经有主，缺的只是**合起来的那一步**：
+
+        - **按牌名从牌堆检索一张** = :meth:`take_named_card_from_deck` 的判据（候选集合 /
+          牌堆序 / ``DECK_SEARCH_SUBSTREAM`` 均匀随机 / 无候选不耗随机位）——这里逐条照抄，
+          连**同一条** ``_deck_search`` 子流都不另立：两个入口服务的是同一个概念
+          （"按牌名检索一个牌堆"），多一条子流只会让同一局的两处检索各自漂移；
+        - **落到武将牌上** = :meth:`place_on_hero_card`（区键 / ``places_on_hero_card`` 的
+          fail-closed / 失去技能时的清区都归它）。
+
+        **为什么不走"先获得进手牌、再放在武将牌上"两步**：那会把这张牌**短暂变成手牌**——
+        `gains_card` 判据（进自己的手牌区）会点亮【清俭】一类"获得牌后"钩子、手牌数 / 手牌
+        上限 / 拆顺都会在中间那一刻看见它。牌面写的是"**置于**武将牌上"，从来没有"获得"
+        这一步，故两步走是另一条结算链，不是同一个效果的两种写法。
+
+        **为什么不让技能层自己写检索循环**：与 :meth:`take_named_card_from_deck` 同一条
+        纪律（候选 / 牌堆序 / 均匀随机 / 无候选不耗随机位四条判据只许有一处）。技能层照抄
+        一份 = 多一份"要不要洗牌 / 判不判平局 / 耗不耗随机位"的漂移面。
+
+        **不幂等**：每调一次就抽一次签、搬一张牌（同 :meth:`take_named_card_from_deck`）；
+        调用方必须把"这次取到了哪张"写进帧私有数据，重入时读它而不是再调一次。
+
+        搬牌走 :meth:`place_on_hero_card` ⇒ 只记 ``card_move``（``reason = PUT``），
+        ``from_zone`` = ``DECK``、``to_zone`` = 武将牌上：``gains_card`` / ``loses_card``
+        两条判据对它**都不成立**（既不进手牌、也不从谁的区离开），故不点亮任何"获得 / 失去
+        牌后"钩子——与牌面一致。挂起（``place_on_hero_card`` 内联派发的钩子提问）由
+        :meth:`_flush_pending_move` 接管，本入口只回牌面事实。
+        """
+        candidates = [
+            card_id
+            for card_id in self.state.deck
+            if self.state.card(card_id).name in names
+            and (not suits or self.state.card(card_id).suit in suits)
+        ]
+        if not candidates:
+            return None
+        if self._deck_search is None:
+            self._deck_search = deck_search_stream(self._seed)
+        pick = candidates[self._deck_search.randbelow(len(candidates))]
+        card = self.state.card(pick)
+        self.place_on_hero_card(
+            frame,
+            owner=owner,
+            skill_id=skill_id,
+            holder=owner,
+            cards=(card,),
+        )
+        return card
+
     def take_named_card_from_discard(
         self,
         frame: Frame | None,
