@@ -154,14 +154,17 @@ def _jinfan_plan(state: GameState, frame: Any, instance: Any) -> ActivationPlan:
     而 ``ACTIVATION_PLANS`` 按**技能 id** 登记、对同一条技能的所有钩子生效。帧上带着
     ``MoveEvent`` ⇒ 这一轮是 ③ 的派发，恒 ``available=True``——否则"手牌全被占"会把
     "铃离开时检索一张"也一起挡掉（③ 与手牌无关）。
+
+    **"自己的弃牌阶段"只判一次**：那条判据住在钩子的 ``condition``
+    （:func:`_jinfan_own_phase`）。``_activation_candidates`` 先用 condition 过滤、只有
+    通过的钩子才轮到本函数，故这里不再重判 ``frame.data["source"] == owner``（同一事实写
+    两遍，将来改一处就会两处漂移）。
     """
     if move_event(frame) is not None:
         return ActivationPlan(optional=True, available=True)
     owner = int(instance.owner)
     excluded = set(_suits_already_in_zone(state, frame, owner, {}))
-    available = frame.data.get("source") == owner and any(
-        card_id not in excluded for card_id in state.player(owner).hand
-    )
+    available = any(card_id not in excluded for card_id in state.player(owner).hand)
     return ActivationPlan(optional=True, available=available)
 
 
@@ -219,9 +222,12 @@ JINFAN_FLOW = SkillFlow(
 def _any_card_names(state: GameState) -> tuple[str, ...]:
     """牌堆检索用的**全部牌名**集合（"同花色"不看牌名，故牌名维度不收窄）。
 
-    ``take_named_card_from_deck`` 的 ``names`` 是必填的牌名集合，本技能只按花色收窄
-    （``suits=``，票 01b），故这里给**当前内容包**的全部牌名（去重、按数据序）。
-    不手抄牌名：新牌 / 属性牌自动并入，与【扬师】的 ``_yangshi_slash_names`` 同姿态。
+    ``take_named_card_from_deck`` 的 ``names`` 是**必填**的牌名集合——入口现状只有"按牌名
+    （可再按花色）收窄"这一种形态，空集合 = 没有候选，没有"仅按花色"的 ``names=None`` 档。
+    本技能只按花色收窄（``suits=``，票 01b），故这里给**当前内容包**的全部牌名（去重、按
+    数据序）。不手抄牌名：新牌 / 属性牌自动并入，与【扬师】的 ``_yangshi_slash_names`` 同
+    姿态。**把入口收窄成"``names`` 可选"**（少建这一份 108 个名字的元组）要改
+    ``Engine.take_named_card_from_deck`` 的签名与两个既有消费者，属新票，不在本修复批里做。
     """
     return tuple(dict.fromkeys(card.name for card in state.cards))
 
@@ -279,7 +285,7 @@ def _jinfan_gain(host: Any, frame: Any) -> Any:
         return None
     owner = int(frame.data["skill_owner"])
     gained: list[int] = frame.data.setdefault(_JINFAN_GAINED, [])
-    for card in event.cards:
+    for index, card in enumerate(event.cards):
         card_id = int(card.card_id)
         if card_id in gained:
             continue
@@ -296,8 +302,10 @@ def _jinfan_gain(host: Any, frame: Any) -> Any:
             announcer = getattr(host, "announce_skill", None)
             if announcer is not None:
                 announcer(owner, JINFAN)
-        if len(gained) < len(event.cards):
-            # 还有下一张：让「获得牌后」一类子帧先把这一次结算完（挂起可跨重入）。
+        if index + 1 < len(event.cards):
+            # 按**事件内下标**判"还有没有下一张"（与帧私有游标 ``gained`` 是两个单位：
+            # 游标记的是"已检索过的牌 id"，可以跨重入累积，不能拿来跟本次事件长度比）。
+            # 还有下一张 ⇒ 让「获得牌后」一类子帧先把这一次结算完（挂起可跨重入）。
             return "stay"
     return None
 
@@ -328,24 +336,44 @@ def _sheque_condition(host: Any, frame: Any) -> bool:
     return bool(host.state.player(target).equip)
 
 
+def _sheque_card_legal(state: GameState, owner: int, target: int, card: Any) -> bool:
+    """这张牌此刻算不算【射却】的一张**合法【杀】**（候选期与提交点共用的一条判据）。
+
+    三维缺一不可：
+
+    - **在面里**：``card`` 是 :func:`~sgs.skills.flow.provide_face` 此刻铺得出来的一张
+      （手牌 / 铃 / 单来源转化）——提交一张面里根本没有的牌（例如玩家手搓的非【杀】）
+      不算合法；
+    - **次数**：``check_count`` 不超额；
+    - **目标**：目标在该牌的 ``check_targets`` 里（距离照常，牌面没写"无距离限制"）。
+
+    判据只此一处：``available``（:func:`_sheque_legal_providers`）与提交复核
+    （:func:`_sheque_effect`）读同一个函数，故"发得出问"与"提交得进"不可能各说一套。
+    """
+    slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))
+    if not any(
+        slot.card is not None and int(slot.card.card_id) == int(card.card_id)
+        for slot in slots
+    ):
+        return False
+    if check_count(state, owner, card):
+        return False
+    return target in check_targets(state, owner, card)
+
+
 def _sheque_legal_providers(state: GameState, owner: int, target: int) -> tuple[bool, Any]:
     """面里有没有**合法**的【杀】；``(有没有, 第一个合法槽的牌面)``。
 
-    合法 = 与【诛害】同一条判据（距离 / 次数照常）：``check_count`` 不超额 ∧ 目标在
-    ``check_targets`` 里。候选面读 :func:`~sgs.skills.flow.provide_face`——与
-    ``PickProvide`` 的那一步**同一份**（手牌 / 铃 / 单来源转化，"不看区域"），故"付得起"
+    合法 = :func:`_sheque_card_legal`（在面里 ∧ 次数不超额 ∧ 目标在 ``check_targets`` 里，
+    与【诛害】同一条距离 / 次数判据）。候选面读 :func:`~sgs.skills.flow.provide_face`——
+    与 ``PickProvide`` 的那一步**同一份**（手牌 / 铃 / 单来源转化，"不看区域"），故"付得起"
     与"选择面列得出来"同源（先例 = 青龙的 ``_green_dragon_plan``）。
     """
     slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))
     for slot in slots:
         card = slot.card
-        if card is None:
-            continue
-        if check_count(state, owner, card):
-            continue
-        if target not in check_targets(state, owner, card):
-            continue
-        return True, card
+        if card is not None and _sheque_card_legal(state, owner, target, card):
+            return True, card
     return False, None
 
 
@@ -353,7 +381,7 @@ def _sheque_plan(state: GameState, frame: Any, instance: Any) -> ActivationPlan:
     """发动形态：手里 / 铃里**至少有一张合法【杀】**才问（G1：付不起不发问）。"""
     owner = int(instance.owner)
     target = _sheque_target(frame)
-    if target is None or frame.data.get("source") != target:
+    if target is None:
         return ActivationPlan(optional=True, available=False)
     available, _card = _sheque_legal_providers(state, owner, target)
     return ActivationPlan(optional=True, available=available)
@@ -366,9 +394,9 @@ def _sheque_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     当前回合角色一个人，不是玩家再选。
 
     **距离照常**（牌面没写"无距离限制"）：``PickProvide`` 的面只按牌名铺（那一步没有
-    ``exclude_cards`` 那一维），故提交时用 :func:`_sheque_legal_providers` 的**同一条**
-    判据复核选中的那张；不合法 ⇒ 这一次不发起使用（不会"用了却打不到"）。"付不起就不
-    发问"仍由 :func:`_sheque_plan` 在候选期挡住。
+    ``exclude_cards`` 那一维），故提交时用 :func:`_sheque_card_legal` 的**同一条**判据复核
+    选中的那张（面里的成员 / 次数 / 目标三维都读它）；不合法 ⇒ 这一次不发起使用（不会
+    "用了却打不到"）。"付不起就不发问"仍由 :func:`_sheque_plan` 在候选期挡住。
 
     ``Tag.ARMOR_IGNORED`` 是**逐目标**档（先例 = ``target_change.py:_benxi_ignore_armor_tag``
     / 青釭剑）：随 ``use_push_resolve`` 的 ``dict(frame.data)`` 继承进 RESOLVE 帧，
@@ -380,9 +408,7 @@ def _sheque_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if not picks or target is None or frame.data.get(_SHECUE_STARTED):
         return None
     card = picks[0]
-    if check_count(host.state, owner, card):
-        return None
-    if target not in check_targets(host.state, owner, card):
+    if not _sheque_card_legal(host.state, owner, target, card):
         return None
     frame.data[_SHECUE_STARTED] = True
     use_frame = host.start_use(

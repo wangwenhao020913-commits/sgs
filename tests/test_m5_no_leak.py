@@ -14,8 +14,9 @@
    仍公开。同一局也是「他人摸到的牌面」既有的泄露面（09a 当时没查）。
 
 M6 票 20 把**新增的 delta 类型**（标签增删）补进逐类判据表，并给**武将牌上的牌区**
-（HERO 区域）补一条区域行：区可见性读 ``PlacementDecl.visibility``，不是"HERO 一律
-隐藏"——数据里【谦逊】是公开区，原先按隐藏区裁是**过度隐藏**。
+（HERO 区域）补一条区域行：区可见性按 ``sgs_web.visibility.hero_zone_ref_visible``
+回答——**宿主本人 ∨ 声明了 ``hand_equivalent_zone`` 的公开区**（星甘宁票 02 的 Q5A /
+Q7=B；``PlacementDecl.visibility`` 仍不读，「谦逊」的显示不变），不是"HERO 一律隐藏"。
 
 口径与 M4 的 ``test_the_snapshot_never_exposes_other_hands_or_hidden_identity`` 同源，
 只是 M5 把「逐次询问」「火攻亮牌」「日志记录」三维补满。
@@ -219,13 +220,17 @@ def _card_move_visible_to(card_move: dict, viewer: int) -> bool:
     """一张牌移动的牌面**是否该**对 ``viewer`` 可见（spec §6 A3 的判据，独立写一遍）。"""
     source = card_move["from_zone"]
     target = card_move["to_zone"]
-    # 武将牌上的牌（M6 票 10 / huo-shenzhugeliang 票 01）：**牌面只给宿主**（用户 2026-10
-    # 口径，`tools/sgs_web/visibility.py::hero_zone_ref_visible`）⇒ 宿主本人看得见自己的
-    # 「星」/【谦逊】的牌，别人只拿张数。这一档**优先于**"公开区"（服务端 `cards_visible`
-    # 的先手分支：只要移动任一侧是 hero，就按宿主判，不再让"来源/去向是公开区"绕开裁剪）。
+    # 武将牌上的牌（M6 票 10 / huo-shenzhugeliang 票 01，星甘宁票 02 加开口）：宿主本人看得见
+    # 自己的「星」/【谦逊】的牌；**声明了 ``hand_equivalent_zone`` 的公开区**（「铃」）对所有人
+    # 公开（Q5A / Q7=B），其余人只拿张数。这一档**优先于**"公开区"（服务端 `cards_visible`
+    # 的先手分支：只要移动任一侧是 hero，就按区引用判，不再让"来源/去向是公开区"绕开裁剪）。
+    # 公开那一档读**服务端盖的显示事实** ``hand_equivalent``（`projection._decorate_hero_zone_refs`
+    # 按 `is_public_hero_zone` 判），而不是在本函数里再抄一份技能名单。
     if source["zone"] == "hero" or target["zone"] == "hero":
         hero_ref = target if target["zone"] == "hero" else source
-        return hero_ref.get("seat") == viewer
+        if hero_ref.get("seat") == viewer:
+            return True
+        return hero_ref.get("hand_equivalent") is True
     if source["zone"] in LOG_PUBLIC_ZONES or target["zone"] in LOG_PUBLIC_ZONES:
         return True
     if target["zone"] == "hand" and target.get("seat") == viewer:
@@ -1097,6 +1102,9 @@ def test_hidden_card_tags_never_reach_the_human_record_stream() -> None:
 _QIANXUN_ZONE_KEY = "1:hero.jie_luxun.qianxun"
 """【谦逊】的放置区键 = ``{owner}:{skill_id}``（owner = 放置技能实例的持有者）。"""
 
+_JINFAN_ZONE_KEY = "1:hero.xing_ganning.jinfan"
+"""【锦帆】的放置区键：唯一声明了 ``hand_equivalent_zone`` 的区（Q5A / Q7=B 的公开通道）。"""
+
 
 def _hero_zone_move(from_zone: ZoneRef, to_zone: ZoneRef) -> CardMoveRecord:
     return CardMoveRecord(
@@ -1140,6 +1148,40 @@ def test_a_hero_card_zone_move_is_host_only() -> None:
     _assert_card_faces_absent(visible_record(unregistered, viewer=0), (HIDDEN_CARD,))
     assert visible_record(unregistered, viewer=1)["cards"], (
         "未登记区的宿主仍看得见（不是整块 fail-closed）"
+    )
+
+
+def test_a_declared_hand_equivalent_zone_move_is_public_and_qianxun_stays_host_only() -> None:
+    """HERO 移动的牌面可见性 = **宿主 ∨ 声明了 ``hand_equivalent_zone`` 的公开区**（星甘宁票 02）。
+
+    本文件是 AGENTS 注意事项 6 指定的登记文件：新开的公开通道必须在这里有一档判据，且判据在
+    **测试侧独立写**（不 import ``sgs_web.visibility``）。两条对照：
+
+    - **铃可见**：区引用带 ``hand_equivalent: true``——那一格由**服务端**
+      ``projection._decorate_hero_zone_refs`` 按 ``is_public_hero_zone`` 盖，故"下发的那条
+      记录真的带了这个键"本身就是产品路径的证据；非宿主因此拿得到牌面（Q5A）。
+    - **【谦逊】不可见**：数据里 ``PlacementDecl.visibility`` 写着 ``public``，但那条技能没有
+      声明 ``hand_equivalent_zone`` ⇒ 同一形状下非宿主仍只拿张数、``hand_equivalent`` 键不出现
+      （Q7=B 继续不读那份数据声明）。
+    """
+    public_move = _hero_zone_move(
+        ZoneRef(Zone.HERO, 1, _JINFAN_ZONE_KEY), ZoneRef(Zone.HAND, 1)
+    )
+    shown = visible_record(public_move, viewer=0)
+    assert shown["from_zone"]["hand_equivalent"] is True, (
+        f"公开手牌等价区的区引用必须由服务端盖 `hand_equivalent`：{shown['from_zone']}"
+    )
+    assert [card["card_id"] for card in shown["cards"]] == [HIDDEN_CARD.card_id], (
+        "声明了 hand_equivalent_zone 的区 ⇒ 非宿主也看得到牌面（Q5A）"
+    )
+
+    private_move = _hero_zone_move(
+        ZoneRef(Zone.HERO, 1, _QIANXUN_ZONE_KEY), ZoneRef(Zone.HAND, 1)
+    )
+    hidden = visible_record(private_move, viewer=0)
+    _assert_card_faces_absent(hidden, (HIDDEN_CARD,))
+    assert "hand_equivalent" not in hidden["from_zone"], (
+        "【谦逊】没有声明 hand_equivalent_zone ⇒ 不开口（PlacementDecl.visibility 仍不读）"
     )
 
 

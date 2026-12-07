@@ -458,9 +458,10 @@ function animAnchorFor(ref, card) {
     return empty || row;
   }
   if (zone === "hero") {
-    // 星甘宁票 02：手牌等价区（「铃」）画在手牌行右侧的**额外手牌区**里，自己座位不再有那
-    // 一行武将牌区。故自己的按 `data-card-id` 找那张牌、找不到退回容器；其他座位仍按区键
-    // 找那一行，落点取 `.hero-zone-tag` 标签节点（牌面只在悬停预览里画）。
+    // 星甘宁票 02 / 06：「铃」（手牌等价区）在**两处**并存——手牌行右侧的额外手牌区，与自己
+    // 座位武将块里的「锦帆 N」区行（用户 2026-12-07 窗口② 裁定：两块都画）。故自己的先按
+    // `data-card-id` 在 `#t-hand-extra` 里找那张牌、找不到退回容器；其他座位按区键找那一行，
+    // 落点取 `.hero-zone-tag` 标签节点（牌面只在悬停预览里画）。
     const own = seat === null || seat === animMySeat();
     const extra = own ? $("t-hand-extra") : null;
     if (extra && card && card.card_id !== undefined && card.card_id !== null) {

@@ -194,6 +194,7 @@ def _state(
     other_equip: tuple[int, ...] = (),
     other_hero: str | None = None,
     turn_seat: int = 0,
+    phase: Phase | None = None,
     hp: int = 4,
     seats: int = 2,
 ):
@@ -204,6 +205,8 @@ def _state(
 
     3 人以上是**身份局**（``RuleConfig`` 按座位数派生），故把主公放在 ``turn_seat``
     （= 当前回合角色；"先手 = 主公"由 :meth:`Engine._first_seat` 读状态事实，不读配置）。
+    ``phase`` 缺省 ``None`` = 从准备阶段起跑；传 ``Phase.PLAY`` 让 ``turn_seat`` 直接
+    停在出牌阶段（借刀窗口的用例：座位 1 要出牌，不必先把座位 0 的回合跑完）。
     """
     used = (*hand, *zone, *equip, *other_hand, *other_equip)
     specs = [
@@ -228,6 +231,7 @@ def _state(
         seats=specs,
         deck=deck_excluding(PACK, *used),
         turn_seat=turn_seat,
+        phase=phase,
         rule_config=RuleConfig(player_count=seats),
     )
     if zone:
@@ -596,6 +600,86 @@ def test_a_ling_card_can_be_used_and_played() -> None:
     )
 
 
+def test_a_ling_card_is_a_borrowed_sword_candidate() -> None:
+    """② 消费点 2 的第五扇窗口：**借刀**（``RespondMode.USE``）里铃也能提供那张【杀】。
+
+    走**真引擎**（不是手搓 action 列表）：座位 1 在出牌阶段对座位 0（持刀者，装备区有武器）
+    使用【借刀杀人】，并把 Bn = 座位 2 烘进附带指定；``resolve_borrowed_sword`` 据此开一扇
+    ``cause=BORROWED_SWORD`` / ``RespondMode.USE`` 的响应窗口。持刀者的候选由窗口给定的
+    Bn 现算，铃（座位 0 的【锦帆】区）必须与手牌同一条判据进候选；选中它 ⇒ 这张【杀】
+    打向 Bn、铃离区。座位 0 手里没有牌，故候选里那张只可能是铃里的。
+    """
+    weapon = _cards("qinggang_sword")[0]  # 射程 2 ⇒ 四人局里座位 0 够得着座位 2
+    borrowed = _cards("borrowed_sword")[0]
+    slash = _cards("slash")[0]
+    state = _state(
+        zone=(slash,),
+        equip=(weapon,),
+        other_hand=(borrowed,),
+        turn_seat=1,
+        phase=Phase.PLAY,
+        seats=4,
+    )
+    engine = Engine.from_state(state, seed=7)
+    windows: list[Any] = []
+
+    def hold_the_sword(query):
+        """座位 0（持刀者）：借刀窗口里用铃里的【杀】打 Bn；别的询问不接。"""
+        if (
+            query.kind != QueryKind.RESPOND
+            or getattr(query, "cause", None) is not WindowCause.BORROWED_SWORD
+        ):
+            return None
+        windows.append(query)
+        return _find(
+            query,
+            lambda action: isinstance(action, UseCard)
+            and action.card.card_id == slash
+            and action.targets == (2,),
+        )
+
+    def play_borrowed_sword(query):
+        """座位 1（使用者）：出牌阶段把【借刀杀人】打向座位 0，附带指定 Bn = 座位 2。"""
+        if query.kind != QueryKind.PLAY_PHASE:
+            return None
+        for action in getattr(query, "designation_actions", ()):
+            if (
+                isinstance(action, UseCard)
+                and action.card.card_id == borrowed
+                and action.targets == (0,)
+                and action.designations == (2,)
+            ):
+                return action
+        return _find(query, lambda action: action.kind == "EndPhase")
+
+    run_until(
+        engine,
+        [
+            Scripted(hold_the_sword),
+            Scripted(play_borrowed_sword),
+            PassPlayer(),
+            PassPlayer(),
+        ],
+        lambda e: e.state.player(2).hp == 3,
+    )
+
+    assert len(windows) == 1, "借刀窗口只问持刀者一次"
+    candidate = next(
+        action
+        for action in windows[0].legal_actions
+        if isinstance(action, UseCard) and action.card.card_id == slash
+    )
+    assert candidate.targets == (2,), "窗口固定了 Bn ⇒ 候选的目标就是那一个座位"
+    assert not [
+        action
+        for action in windows[0].legal_actions
+        if isinstance(action, PlayCard) and action.card.card_id == slash
+    ], "借刀窗口要的是**使用**（RespondMode.USE），不是打出"
+    assert engine.state.player(2).hp == 3, "铃里的【杀】按窗口给定的目标真的落地"
+    assert slash in engine.state.discard, "这张铃用完照常进弃牌堆"
+    assert engine.state.hero_zone(0, hero_card_zone_key(0, JINFAN)) == (), "那张铃离区"
+
+
 def test_two_ling_make_a_serpent_spear_slash() -> None:
     """与 01 票的联调：丈八蛇矛的源池 = 手牌 ∪ 铃（两张铃也能凑一张【杀】）。"""
     spear = _cards("serpent_spear")[0]
@@ -646,10 +730,13 @@ def test_jinfan_gains_one_card_per_leaving_ling() -> None:
         card_id for card_id in engine.state.player(0).hand if card_id not in hand_before
     ]
     assert len(gained) == 2, "逐张触发：两张离开 ⇒ 两次检索"
-    assert sorted(PACK.deck.cards[card_id].suit for card_id in gained) == [
-        "heart",
-        "spade",
-    ], "每张各按它自己的花色检索"
+    # 按**牌 id 配对自己的花色**（Q3A）：只断"两个花色各出现一次"会让"红桃那张取回黑桃、
+    # 黑桃那张取回红桃"的换位实现照样绿。``gained`` 是手牌追加序 = 事件内逐张的取回序，
+    # 与 ``(heart, spade)`` 的离开序一一对应。
+    assert [
+        (PACK.deck.cards[leaving].suit, PACK.deck.cards[gain].suit)
+        for leaving, gain in zip((heart, spade), gained)
+    ] == [("heart", "heart"), ("spade", "spade")], "每张各按它自己的花色检索"
     assert len(_deck_to_hand_moves(engine)) == 2
     assert engine.state.hero_zone(0, hero_card_zone_key(0, JINFAN)) == ()
 

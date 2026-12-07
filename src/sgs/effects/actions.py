@@ -221,10 +221,15 @@ def hand_like_cards(state: GameState, seat: int) -> tuple[int, ...]:
     """
     from sgs.skills import resolve_instances
 
+    # 合成定义（测试替身 / 未入 ``CATALOG`` 的形状）没有这一格 = **没声明**，与
+    # :func:`~sgs.skills.is_public_hero_zone` 读 ``CATALOG.get`` 的兜底同姿态：声明面缺省
+    # 即"不开口"。若把缺字段判成错，每个只关心修饰器的替身都得背一条本票的声明，
+    # 而"没声明"在生产里本来就恒等于"不是手牌等价区"。
     skill_ids = {
         instance.skill_id
         for instance in resolve_instances(state)
-        if instance.owner == seat and instance.definition.hand_equivalent_zone
+        if instance.owner == seat
+        and getattr(instance.definition, "hand_equivalent_zone", False)
     }
     if not skill_ids:
         return ()

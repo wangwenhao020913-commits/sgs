@@ -10858,6 +10858,35 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
           + ` 预览=${JSON.stringify(previewIds)} 1号位行=${otherRows.length}`
           + ` hidden=${$("t-self-hero-zones").hidden}`);
 
+      // U-HX-11（spec §4.6 / 星甘宁票 02）：`animAnchorFor` 的 `hero` 分支两条座位读法。
+      // 走桥上挂的**真源码**（`anim.js:animAnchorFor`，不在这里抄一份判据）：
+      // - 自己座位 ⇒ `#t-hand-extra` 里 `data-card-id` 那张牌；区行找不到时退回该容器；
+      // - 其他座位 ⇒ 该座 `.hero-zone-row[data-skill-id=…]` 的 `.hero-zone-tag`（牌面只在
+      //   悬停预览里画，落点取标签节点而不是牌面）。
+      {
+        const ownAnchor = ui.animAnchorFor(
+          { zone: "hero", seat: 0, skill_instance: `0:${JINFAN.skill_id}` },
+          { card_id: BELL[0] });
+        const ownFallback = ui.animAnchorFor(
+          { zone: "hero", seat: 0, skill_instance: "0:hero.not.this.skill" },
+          { card_id: 9999 });
+        const otherTag = ui.animAnchorFor(
+          { zone: "hero", seat: 1, skill_instance: `1:${JINFAN.skill_id}` },
+          { card_id: BELL[0] });
+        const otherRow = otherTag && otherTag.parentNode ? otherTag.parentNode : null;
+        check("U-HX-11 animAnchorFor 的 hero 分支：自己座位 = 额外区里 data-card-id 那张牌（区行缺失时退回容器）、其他座位 = 该区的 .hero-zone-tag（data-skill-id 对上）",
+          ownAnchor === chipOf(BELL[0])
+            && String(ownAnchor.getAttribute("data-card-id")) === String(BELL[0])
+            && ownFallback === extra
+            && !!otherRow
+            && otherTag.classList.contains("hero-zone-tag")
+            && otherRow.getAttribute("data-skill-id") === JINFAN.skill_id
+            && otherRow.getAttribute("data-seat") === "1",
+          `own=${ownAnchor && ownAnchor.getAttribute("data-card-id")}`
+            + ` fallback=${ownFallback === extra} other=${otherTag && otherTag.className}`
+            + ` row=${otherRow && otherRow.getAttribute("data-skill-id")}`);
+      }
+
       // U-HX-06：弃牌询问（`pickable` 不含铃）+ 保留模式 ⇒ 铃是**常规置灰**、没有小字、
       // 点它不改变 `state.picks`（§8；铃根本不进弃牌询问，那条文案只属于手牌）。
       const discardPending = {

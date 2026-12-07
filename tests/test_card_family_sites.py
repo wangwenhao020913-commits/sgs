@@ -613,9 +613,14 @@ ALLOWLIST: dict[Site, Rule] = {
     ): Rule(FAMILY, 1, "【射却】的 PickProvide 请求名 = 【杀】**族**（provide_face 内按 satisfies_required 判族：火 / 雷 / 转化 / 虚拟杀都收）"),
     (
         "src/sgs/skills/hero_jiangxing.py",
+        "_sheque_card_legal",
+        'slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))',
+    ): Rule(FAMILY, 1, "「提交复核」的成员维：同一个 provide_face 按 satisfies_required 判族"),
+    (
+        "src/sgs/skills/hero_jiangxing.py",
         "_sheque_legal_providers",
         'slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))',
-    ): Rule(FAMILY, 1, "「付得起」与选择面同源：同一个 provide_face 按 satisfies_required 判族"),
+    ): Rule(FAMILY, 1, "「付得起」遍历同一份 provide_face 的面：两条读同一条 family-aware 判据"),
 }
 
 

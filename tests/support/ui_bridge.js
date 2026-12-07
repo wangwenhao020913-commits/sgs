@@ -179,6 +179,9 @@
     // U4-01（D1/D2/D3/D5/D6）：飞行层——分类表时长 / ini 载入 / 起飞前量源 / 重绘后起飞。
     "animDefaults", "animConfig", "animParseIni", "animLoadConfig",
     "animReady", "animOnConfig", "animPlanFlight", "animLaunchFlight", "durationOf",
+    // 星甘宁票 02 / spec §4.6：HERO 区引用的落点（`hero` 分支的两条座位读法）。烟测直接调它
+    // 断"自己座位 = 额外区那张牌 / 其他座位 = 那一行的标签节点"，不经过飞行层。
+    "animAnchorFor",
     // fx-layer-merge 票 01：三张特效层合并后的**合成次序**读数（`["damage", "vital", "ink"]`，
     // = 合并前的 DOM 次序；烟测据此钉"不按注册顺序"）。
     "fxStageOrder",
