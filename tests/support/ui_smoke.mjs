@@ -35333,8 +35333,9 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   edCatalogGets.length === 1
   // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250；
   // 2026-12-07 closeout 对齐当时真值 282：势钟会四条 + 早期合并漏同步；
-  // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 当前真值 284）。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 284
+  // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 284；
+  // 2026-12-08 谋公孙瓒两条 / 势陆郁生两条 ⇒ 当前真值 292）。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 292
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -35553,11 +35554,11 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ 144；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 143
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ 147；
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 146
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（144 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 144
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（147 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 147
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -38526,14 +38527,14 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
 /* 技能格数 = `skill-values.json` 的武将技能段条数（加武将 ⇒ +1/将）。
  * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）、
  * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）、2026-12-07 的势钟会四条
- * （+4）+ 早期合并漏同步（+32）⇒ 278——这一格**不在** `pool_census` 的站点表里，
- * 靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 280 格技能 + 6 格遗物、★ 在 active 槽",
+ * （+4）+ 早期合并漏同步（+32）⇒ 278；2026-12-08 把没进 PvE 的八条技能一次补齐 ⇒ 288
+ * ——这一格**不在** `pool_census` 的站点表里，靠这条注释提醒。 */
+check("VT-01 入口 → 一条 GET /api/script-values → 288 格技能 + 6 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 280
+  && (svFirstPayload.rows || []).length === 288
   && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 280 && svRelicCells().length === 6
+  && svCells().length === 288 && svRelicCells().length === 6
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -38689,8 +38690,8 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 280 格技能全部回来（筛选态不落盘）",
-  svCells().length === 280
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 288 格技能全部回来（筛选态不落盘）",
+  svCells().length === 288
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -38739,7 +38740,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 280
+  && Object.keys(svPostedSkills).length === 288
   && Object.keys(svPostedTable.table.relics || {}).length === 6
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"
@@ -38750,7 +38751,7 @@ const svSaveOkay = svSavePosts.length === 1
   && svPayload().active === 2 && sv().slot === 2
   && String(svSlot(2).textContent).includes("★")
   && !String(svSlot(0).textContent).includes("★");
-check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 278 + 6 的全量表）；文件只落差异；★ 移到 2",
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 288 + 6 的全量表）；文件只落差异；★ 移到 2",
   svSaveOkay,
   `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
     + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`
