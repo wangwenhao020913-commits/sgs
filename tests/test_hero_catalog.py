@@ -1590,6 +1590,13 @@ SKILL_FILES: dict[str, str] = {
     # xing-ganning 票 03：将星独具武将组2·星甘宁【锦帆】【射却】（新包 → 新测试文件）。
     "hero.xing_ganning.jinfan": "test_hero_jiangxing.py",
     "hero.xing_ganning.sheque": "test_hero_jiangxing.py",
+    # mou-gongsunzan 票 01：谋攻篇-能包的五条技能一次补齐（本包 2026-12-08 才接进这张表；
+    # 首张牌谋诸葛瑾的三条此前一直缺登记，见上面表集里的注）。
+    "hero.mou_zhugejin.huanshi": "test_hero_mou_gong_neng.py",
+    "hero.mou_zhugejin.hongyuan": "test_hero_mou_gong_neng.py",
+    "hero.mou_zhugejin.mingzhe": "test_hero_mou_gong_neng.py",
+    "hero.mou_gongsunzan.yicong": "test_hero_mou_gong_neng.py",
+    "hero.mou_gongsunzan.qiaomeng": "test_hero_mou_gong_neng.py",
 }
 """启用技能 → **点名它的族级单测文件**（票 14 §1 的机械覆盖表；M6 票 01 加 3 条、
 票 02 加 5 条、票 03 加 3 条、票 04 加 4 条界将技能、票 05 加界张飞 2 条、票 06 加界徐庶 /
@@ -1626,6 +1633,9 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             BINGSHI_SHI_HEROES,
             # xing-ganning 票 03：将星独具武将组2·星甘宁（两条技能）。
             JIANGXING_HEROES,
+            # mou-gongsunzan 票 01：谋攻篇-能包（zhugejin-sp-mou 票 02 建的包，当时没接进
+            # 这张表 ⇒ 谋诸葛瑾三条也一直缺登记；本票按用户 2026-12-08「顺手做掉」一次补齐）。
+            MOU_GONG_NENG_HEROES,
         )
         for hero in table.heroes
         if hero.enabled

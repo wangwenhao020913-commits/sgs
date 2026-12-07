@@ -637,6 +637,17 @@ _WEILIN_DONE = "weilin_done"
 _WEILIN_OPTIONS: tuple[str, ...] = ("交牌", "翻面")
 """用户 Q11 第 6 步的二选一：1. 展示所有牌、把同色牌交给你；2. 翻面并失去 1 点体力。"""
 
+_ASK_WEILIN_PICK = "hero.feng_simayi.weilin.pick"
+"""**询问位置**（``ask_selection`` 的 ``owner=``）：分配循环里"选一张交给谁"的那一步。
+
+`test_ask_points.py` 要求每个 ``ask_selection`` 调用点的 ``owner=`` 静态解析到模块级
+``_ASK_*`` **字符串字面量**常量（询问位置逐处唯一，且与 ``key`` 是两件事）。**这里原本写的是
+内联的 ``f"{WEILIN}:pick"``**——机制上完全正确（每一轮的身份由 ``key=weilin:pick:<n>``
+承担，见用法处那段说明），但那个机械闸只认常量名 ⇒ 2026-12-08 按用户"顺手做掉"提成常量。
+``owner`` 只是**帧内缓存**的分桶键（不进记录流、不上界面），故值从
+``hero.feng_simayi.weilin:pick`` 变成本常量**不改任何可观测行为**。
+"""
+
 
 def _weilin_can_activate(state: GameState, owner: int) -> bool:
     if limited_skill_used(state, owner, WEILIN):
@@ -699,7 +710,7 @@ def _weilin_assign_step(host: Any, frame: Any, owner: int) -> Any:
         face_cards = seen
         picked = host.ask_selection(
             frame,
-            owner=f"{WEILIN}:pick",
+            owner=_ASK_WEILIN_PICK,
             key=f"weilin:pick:{len(assigned)}",
             actor=owner,
             timing=Timing.PHASE_PLAY_IDLE,

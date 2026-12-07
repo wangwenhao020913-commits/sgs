@@ -867,8 +867,14 @@ _QM_GAIN = 3
 _QM_ASK_OPTION = f"{QIAOMENG}:opt"
 """手写询问位置：「选择一项」（逐步文案键 = ``opt``）。"""
 
-_QM_ASK_CARD = f"{QIAOMENG}:card"
-"""手写询问位置：选项 1 的选牌面（逐步文案走 ``SELECT_CARDS`` 的固定键 ``card``）。"""
+_ASK_QIAOMENG_CARD = "hero.mou_gongsunzan.qiaomeng.card"
+"""**手写询问位置**（``ask_selection`` 的 ``owner=``）：选项 1 的选牌面。
+
+名字必须以 ``_ASK_`` 开头、值是**字符串字面量**——`tests/test_ask_points.py` 的机械闸只认
+这一种形状（它双向核"调用点解析出的常量" == "源码里声明的 `_ASK_*`"，f-string 会判红）。
+``owner`` 只作帧内缓存的分桶键（不进记录流、不上界面）；这一问的**逐步文案**走
+``SELECT_CARDS`` 的固定键 ``card``，与本常量无关。
+"""
 
 _QM_OPTION_KEY = "qiaomeng_option"
 """帧私有：这次选定的一项（重入不重问）。"""
@@ -978,7 +984,7 @@ def _qiaomeng_effect(host: Any, frame: Frame) -> Any:
     if not frame.data.get(_QM_DISCARDED):
         picked = host.ask_selection(
             frame,
-            owner=_QM_ASK_CARD,
+            owner=_ASK_QIAOMENG_CARD,
             key=f"qiaomeng:card:{owner}",
             actor=owner,
             timing=Timing.DAMAGE_AFTER_DEAL,
