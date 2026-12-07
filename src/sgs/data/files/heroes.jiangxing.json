@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "pack_id": "jiangxing",
+  "heroes": [
+    {
+      "id": "xing_ganning",
+      "name": "星甘宁",
+      "true_name": "甘宁",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "jiangxing",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "jinfan",
+          "name": "锦帆",
+          "skill_type": "NORMAL",
+          "placement": {
+            "visibility": "public",
+            "return_timing": "never",
+            "extra_effect": true
+          }
+        },
+        {
+          "id": "sheque",
+          "name": "射却",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

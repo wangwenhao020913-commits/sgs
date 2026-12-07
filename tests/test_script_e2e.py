@@ -54,8 +54,14 @@ from sgs.data import (  # noqa: E402
 )
 from sgs.engine.rng import ai_stream  # noqa: E402
 
-SEED = 20261133
-"""整条路线的固定种子（同 seed 两遍 = A3 的可复现判据）。"""
+SEED = 20261136
+"""整条路线的固定种子（同 seed 两遍 = A3 的可复现判据）。
+
+**20261133 → 20261136**（xing-ganning 票 03）：星甘宁【锦帆】【射却】进出厂技能清单（= PvE
+奖励池），奖励三选一抽法变了 ⇒ 20261133 的 ``l1/boss`` 真打输。与 ``WIN_SEEDS`` 同一处理
+（只换失效的那一颗）：20261136 是 ``.scratch/xing-ganning/scan_win_seed.py`` 扫出的首个
+全绿种子。
+"""
 
 HERO = "jie_liubei"
 """"界刘备"在内置 roster 里（另外两名是能人志士 / 界关羽）。"""

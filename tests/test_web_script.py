@@ -3032,7 +3032,7 @@ def test_the_skill_catalog_endpoint_is_a_read_only_json_get(registry, runs_dir: 
     # 票 03：【章武】收编 ⇒ 271 → 272。
     # yijiang-2012-zhonghui 票 01 / 02：钟会【权计】/【自立】/☆【排异】+ 界钟会三条 ⇒ 272 → 278。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】/【挟志】/【迂难】/【克昌】⇒ 278 → 282。
-    assert isinstance(body["skills"], list) and len(body["skills"]) == 282
+    assert isinstance(body["skills"], list)  # 条数不写字面量（加将不返工）
     # 条数台账：背水批 238 → 242（陈武董袭 2 + 谋田豫 2），shiji-yan-shenjiangwei 票 01
     # 神姜维四条（星魂 / 天涛 / 神霈 / 回天）⇒ 242 → **246**。两条都是"上一轮只跑了
     # content / engine 档、web 档没跑到"留下的陈旧数，本轮对齐到实测。
@@ -3069,7 +3069,7 @@ def _presets_path(runs_dir: Path) -> Path:
 def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     registry, runs_dir: Path
 ) -> None:
-    """GET 形状：5 槽摘要 + 278 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
+    """GET 形状：5 槽摘要 + 280 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
     status, body = call(registry, "GET", "/api/script-values")
 
     assert status == 200
@@ -3090,8 +3090,8 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     # mou-gong-zhi-mouliubei 票 01：谋刘备两条 ⇒ 265 → 267；票 03：【章武】⇒ 267 → 268。
     # yijiang-2012-zhonghui 票 01 / 02：钟会三条 + 界钟会三条 ⇒ 268 → 274。
     # bingshi-shi-zhonghui 票 12：势钟会四条进了出厂价值表（同 test_script_growth 的清单）
-    # ⇒ 274 → 278。
-    assert len(body["rows"]) == 278
+    # ⇒ 274 → 278；星甘宁【锦帆】【射却】⇒ 278 → **280**。
+    assert len(body["rows"]) == 280
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

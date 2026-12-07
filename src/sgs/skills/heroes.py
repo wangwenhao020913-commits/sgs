@@ -1257,8 +1257,13 @@ def is_forced_conversion(state: GameState, owner: int, card: Any) -> bool:
     )
 
 
-_SOURCE_ZONE_ORDER: tuple[Zone, ...] = (Zone.HAND, Zone.EQUIP, Zone.JUDGE)
-"""清单 ``Step.zones`` 的规范化次序（与 :func:`_hand_equip` 的区序一致，判定区垫底）。"""
+_SOURCE_ZONE_ORDER: tuple[Zone, ...] = (Zone.HAND, Zone.EQUIP, Zone.JUDGE, Zone.HERO)
+"""清单 ``Step.zones`` 的规范化次序（与 :func:`_hand_equip` 的区序一致，判定区垫底）。
+
+``Zone.HERO`` 在末尾（星甘宁票 01）：**漏了就是死路**——``_manifest_steps`` 用
+``tuple(z for z in _SOURCE_ZONE_ORDER if z in zones_used)`` 生成 ``Step.zones``，手牌等价区
+的源牌会进 ``options`` 却不在 ``zones`` 里，前端座位槽那一路会拒绝点击。没有铃时
+``zones_used`` 里没有 ``HERO``，故既有清单逐字节不变。"""
 
 
 def is_transformed_action(action: Any) -> bool:

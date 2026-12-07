@@ -265,12 +265,24 @@
           </div>
         </div>
         <!-- 手牌区**不留标题行**（票 23 报障）：那行「手牌 N 张」把提示条挤到压住牌面
-             顶部的花色 / 点数上；张数在别处已经有了（自己的武将块 `#t-self-hand`）。 -->
-        <div id="t-hand" class="cards hand"></div>
-        <!-- 手牌左右翻页（用户 2026-11-30）：绝对定位的浮层，出现 / 消失不改变手牌区布局；
-             只在溢出时出现，一次 3 张牌距、1s 匀减速（`table.js:scrollHand`）。 -->
-        <button id="t-hand-prev" type="button" class="hand-nav prev" hidden aria-label="手牌向左">‹</button>
-        <button id="t-hand-next" type="button" class="hand-nav next" hidden aria-label="手牌向右">›</button>
+             顶部的花色 / 点数上；张数在别处已经有了（自己的武将块 `#t-self-hand`）。
+             星甘宁票 02：手牌行 = 手牌区 + 右侧额外手牌区（两个兄弟）。`#t-hand` 的
+             id / 类 / 滚动 / `--hand-step` / `data-hand-step` 语义**一个字不改**——它只是
+             可用宽变小了（`handStackMeasure` 读 `clientWidth` 自动跟上）。翻页键搬进
+             `.hand-main`（否则右键会压在额外区上）。 -->
+        <div class="hand-row">
+          <div class="hand-main">
+            <div id="t-hand" class="cards hand"></div>
+            <!-- 手牌左右翻页（用户 2026-11-30）：绝对定位的浮层，出现 / 消失不改变手牌区布局；
+                 只在溢出时出现，一次 3 张牌距、1s 匀减速（`table.js:scrollHand`）。 -->
+            <button id="t-hand-prev" type="button" class="hand-nav prev" hidden aria-label="手牌向左">‹</button>
+            <button id="t-hand-next" type="button" class="hand-nav next" hidden aria-label="手牌向右">›</button>
+          </div>
+          <!-- 额外手牌区（星甘宁票 02）：手牌等价区（「铃」）的牌画在这里，每张牌左上角一枚
+               "来自哪个技能"的标签。空时整块 hidden（零布局成本）；不滚动、不参与手牌区的
+               压缩，自己超宽时用自己的步长（`--extra-hand-step`）叠。 -->
+          <div id="t-hand-extra" class="cards" hidden></div>
+        </div>
       </div>
       <div id="t-skills" class="skills"></div>
       <div id="t-self-seat" class="seat self">

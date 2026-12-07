@@ -95,16 +95,18 @@ def _raw_table() -> dict:
 def test_the_shipped_table_lists_exactly_every_enabled_hero_skill() -> None:
     """默认清单 = 武将牌上**已实现**技能的**逐条枚举**（出厂默认启用、稀有度全「普通」）。
 
-    这是"新技能默认普通 + PVE 禁用"的另一半：清单外的技能由
-    :func:`sgs.data.skill_value` 兜底成"普通 + 禁用"；清单里则一条不落地把现有技能
-    登记成启用。**数字不手抄**——期望值来自武将表的派生，加一条武将技能而忘了登记，
-    这条会红（提醒做决定），不会静默变成"新技能默认启用"。
+    清单外的技能由 :func:`sgs.data.skill_value` 兜底成"普通 + 禁用"；清单里的是
+    **出厂启用**那一批。**加武将不强制进 PvE 奖励池**（用户 2026-12-07 裁定：新武将
+    按批次由用户统一加入 PvE，实现者不必为"没登记"付一轮门禁）——故这里只要求
+    **清单 ⊆ 武将牌上已实现技能**（不许出现幽灵条目），不要求反向覆盖。
     """
     table = load_skill_values()
     derived = _derived_hero_skills()
 
     assert len(set(derived)) == len(derived), "派生里不该有重复的技能 id"
-    assert set(table.skills) == set(derived)
+    assert set(table.skills) <= set(derived), (
+        "清单只许登记真实存在的武将技能（幽灵条目仍判红）；缺的新武将按批次由用户统一加"
+    )
     assert set(table.skills) <= set(CATALOG), "清单里的每条都要在 CATALOG 里闭合"
     assert list(table.skills) == sorted(table.skills), (
         "仓内清单按 id 排序：学习池的顺序由此稳定（新增条目按排序插入）"

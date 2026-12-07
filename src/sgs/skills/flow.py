@@ -43,9 +43,11 @@ from sgs.effects import (
     apply_modifiers,
     behavior_for,
     forbidden_as_slash,
+    hand_like_cards,
     is_slash,
     locate,
     satisfies_required,
+    selection_admits,
 )
 from sgs.resolution import Frame
 from sgs.state import (
@@ -303,6 +305,17 @@ class PickCards:
     与界大乔【国色】①「一张方块牌」：牌名白名单表达不了花色，而槽位种类也不够。
 
     取值 = 后端的 ``Suit`` 值（``diamond`` / ``heart`` / ``spade`` / ``club``）。
+    """
+    max_per_suit: int | None = None
+    """**每种花色至多取几张**（星甘宁票 03 的加法；缺省 ``None`` = 不约束）。
+
+    与 ``suits``（静态白名单）是两条轴：白名单说"只许哪几种花色"，本字段说"同一花色
+    在这一批里最多出现几次"。它**透传**进 :class:`~sgs.state.SelectionSpec.max_per_suit`，
+    引擎的候选枚举器（``effects/actions.py:select_card_picks``）与前端置灰读同一格。
+
+    首个载体 = 星甘宁【锦帆】①「每种花色的"铃"至多各一张」：**这一批**的上限由本字段
+    管，**已经存在的**「铃」由 ``exclude_cards`` 的可调用档收窄（两条合起来才等于牌面）。
+    缺省 ``None`` ⇒ 既有 145 条技能逐字节不变。
     """
     exclude_cards: (
         tuple[int, ...]
@@ -1265,6 +1278,38 @@ def _flow_selection_face(
     return host.selection_face(face, step.zones, reveal_hand=step.reveal_hand, seats=seats)
 
 
+def _step_selection_spec(
+    step: PickCards, total: tuple[int, int], seats: tuple[int, ...] | None = None
+) -> SelectionSpec:
+    """这一步落到 :class:`~sgs.state.SelectionSpec` 的那一份声明（两处读者读**同一份**）。
+
+    字段只来自 ``PickCards``：``zones`` / ``total`` / ``optional`` / ``seats`` /
+    ``max_per_suit``。执行器把它交给 ``ask_selection``（候选生成期）；复合动作的提交校验
+    把它交给 :func:`sgs.effects.selection_admits`（星甘宁票 04）。两处不是两份收窄：
+    新增的逐牌约束只加在这个构造器里，候选枚举与提交裁决同时读到。
+    """
+    return SelectionSpec(
+        zones=step.zones,
+        total=total,
+        optional=step.optional,
+        seats=seats,
+        max_per_suit=step.max_per_suit,
+    )
+
+
+def _cards_admitted(step: PickCards, state: GameState, card_ids: Sequence[int]) -> bool:
+    """这几张牌满足这一步的逐牌收窄吗（候选枚举 / 提交校验 / 预览**同一份**判据）。
+
+    ``total`` 取"就是这几张"（``(n, n)``）：本函数只回答逐牌约束，张数由调用方各自判
+    （枚举按 ``lo..hi``、校验器按 ``lo`` / ``hi``）。判据本体在
+    :func:`sgs.effects.selection_admits`，这里只把声明翻成 ``SelectionSpec``。
+    """
+    return selection_admits(
+        [state.card(card_id) for card_id in card_ids],
+        _step_selection_spec(step, (len(card_ids), len(card_ids))),
+    )
+
+
 def _flow_step_cards(
     host: Any,
     frame: Any,
@@ -1334,12 +1379,10 @@ def _flow_step_cards(
         key=cache_key,
         actor=actor,
         timing=timing,
-        spec=SelectionSpec(
-            zones=step.zones,
-            total=(step.lo, hi),
-            optional=step.optional,
-            seats=seats,
-        ),
+        # 星甘宁票 03：【锦帆】① 的「每种花色各至多一张」。缺省 ``None`` 不进载荷
+        # （`SelectionSpec._serialize` 的同一姿态）⇒ 既有 145 条技能逐字节不变。
+        # 票 04：这份 spec 也是复合动作校验器读的那一份（见 :func:`_step_selection_spec`）。
+        spec=_step_selection_spec(step, (step.lo, hi), seats),
         build_face=lambda: _filter_face(
             # 没有 ``hero_zone`` 时把**原始声明**交给铺面口（145 条既有技能与测试里的
             # 铺面夹具都按 ``Zone`` 枚举实现）；只有武将牌上的牌才需要坐标那一维。多座位
@@ -1384,6 +1427,11 @@ def provide_face(
     虚拟槽的 ``ref`` 指向**来源实体牌**所在的区（判定 / 装备区的红牌因此也点得到），
     牌面是那张虚拟 B（``card_id < 0``）。**只读状态、不抽随机数**：本函数因此也能当
     "付得起"的判据（【青龙】的 ``available`` 与这一步的候选面**同源**）。
+
+    **手牌等价区**（星甘宁票 01）：实体 B 那一趟之后按**同一份**判据追加
+    (:func:`~sgs.effects.hand_like_cards`)——铃里的牌也能"提供一张 B"。槽的 ``ref`` 取
+    :func:`~sgs.effects.locate`（HERO 坐标带 ``skill_instance``），不改 ``zones`` 形参
+    （``tuple[Zone, ...]`` 表达不了那一维）。没有铃时追加 0 条。
     """
     slots: list[Slot] = []
     card_ids: list[int] = []
@@ -1397,6 +1445,16 @@ def provide_face(
                 continue
             slots.append(Slot(ref=ZoneRef(zone, seat), card=card))
             card_ids.append(card_id)
+    for card_id in hand_like_cards(state, seat):
+        # 手牌等价区（星甘宁票 01）：与上面同一个牌名 / 【定乱】判据；坐标按牌的**实际
+        # 区域**给（HERO 区必须带 skill_instance，`zones` 那一维表达不了）。
+        card = state.card(card_id)
+        if not satisfies_required(card, type_id):
+            continue
+        if is_slash(behavior_for(card)) and forbidden_as_slash(state, card):
+            continue
+        slots.append(Slot(ref=locate(state, card_id), card=card))
+        card_ids.append(card_id)
     seen = {int(card_id) for card_id in card_ids}
     for action in apply_modifiers(
         ModifierPoint.CANDIDATES,
@@ -2827,7 +2885,12 @@ def _preview_answer(
             () if face == () else _card_options(state, int(face), step, framed, owner, prior)
         )
         hi = step.hi if step.hi is not None else len(options)
-        return answer, step.lo <= len(answer) <= hi, True
+        # 逐牌收窄（``max_per_suit``）也参与"这一步填完了没有"：同花色两张是**填完了但
+        # 不合法**，不能让预览说 ``can_submit``（星甘宁票 04 的窗口①）。
+        admitted = all(card_id in options for card_id in answer) and _cards_admitted(
+            step, state, answer
+        )
+        return answer, step.lo <= len(answer) <= hi and admitted, True
     if isinstance(step, PickProvide):
         ids = _preview_ids(raw)
         refs = _provide_refs(state, _flow_actor(step, state, framed, owner, prior), step)
@@ -2993,6 +3056,11 @@ def preview_step(
     # 本步已选的座位只对**座位步**是座位答案：选牌 / 选项 / 提供步的 values 是牌 id 与
     # 选项文本，按座位解析会把它们判成"座位文本损坏"（一个 400，界面 fail-closed）。
     chosen = _preview_seats(given[cursor][1]) if cursor < len(given) and isinstance(step, PickSeats) else ()
+    picked = (
+        _preview_ids(given[cursor][1])
+        if cursor < len(given) and isinstance(step, PickCards)
+        else ()
+    )
     nxt = next(
         (later.name for later in steps[cursor + 1 :] if active(_manifest_flow_step(flow, later))),
         None,
@@ -3019,16 +3087,22 @@ def preview_step(
             )
         elif isinstance(step, PickCards):
             face = _resolve_face(step.face, state, framed, owner, cursor_prior)
-            options = (
+            option_ids = (
                 ()
                 if face == ()
-                else tuple(
-                    str(card_id)
-                    for card_id in _card_options(
-                        state, int(face), step, framed, owner, cursor_prior
-                    )
-                )
+                else _card_options(state, int(face), step, framed, owner, cursor_prior)
             )
+            options = tuple(str(card_id) for card_id in option_ids)
+            if step.max_per_suit is not None:
+                # 这一步**已经选过的花色**里再点一张就凑不出合法答案 ⇒ 画灰、拒点
+                # （星甘宁票 04 的窗口①）。判据 = 与候选枚举 / 提交校验**同一份**
+                # ``SelectionSpec`` 收窄，前端不自己数花色；已选中的牌不置灰（再点 = 取消）。
+                disabled = tuple(
+                    str(card_id)
+                    for card_id in option_ids
+                    if card_id not in picked
+                    and not _cards_admitted(step, state, (*picked, card_id))
+                )
         elif isinstance(step, PickProvide):
             actor = _flow_actor(step, state, framed, owner, cursor_prior)
             options = tuple(
@@ -3248,6 +3322,15 @@ def _assign_walk(
                 for card_id in chunk:
                     if card_id not in options:
                         return answers, f"步骤 {step.key} 的牌 {card_id} 不在可选范围内"
+                # 逐牌收窄（``max_per_suit``）与候选枚举**同源**（星甘宁票 04）：复合动作不
+                # 经 ``SelectCards`` 的成员判定，故这里补读同一份 ``SelectionSpec``——否则
+                # "枚举里凑不出"的两张同花色会从这条提交路径混进来（窗口① bug）。
+                if step.max_per_suit is not None and not _cards_admitted(
+                    step, state, chunk
+                ):
+                    return answers, (
+                        f"步骤 {step.key} 同一花色超过 {step.max_per_suit} 张"
+                    )
             answers[step.key] = chunk
 
         elif isinstance(step, PickSeats):

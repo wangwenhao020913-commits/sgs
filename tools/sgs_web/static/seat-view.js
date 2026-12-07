@@ -442,6 +442,10 @@ function miniSlotNode(options) {
  * DOM 形状：`.hero-zone-row[data-zone=hero][data-seat][data-skill-id][data-cards-visible]`
  * + `.hero-zone-tag`（宿主 / 非宿主同为 `<span>`；牌面只在预览层里画，行内不再挂牌节点）。
  * 空区不下发（服务端只给有牌的区），故这里不需要空占位。
+ *
+ * **每一个座位都画**（含自己）：用户 2026-12-07 窗口① 裁定 —— 手牌行右侧的额外手牌区与
+ * 座位块里这一行**两块并存**（位块那行是公开的「锦帆 N」读数 + 悬停看牌面）。02 票原来的
+ * "自己座位跳过手牌等价区"（`skipHandEquivalent`）因此整个撤掉，不是回归。
  */
 function heroZoneRows(player) {
   const rows = [];
@@ -541,7 +545,11 @@ function chargeRow(player) {
   return row;
 }
 
-/** 把武将牌上的牌区、蓄力点与标记铺进一个容器；都空就整块隐藏（不占布局）。 */
+/** 把武将牌上的牌区、蓄力点与标记铺进一个容器；都空就整块隐藏（不占布局）。
+ *
+ * **自己座位与对手座位同一条路**（用户 2026-12-07 窗口①：额外手牌区在右侧、区行照画，
+ * 两块并存）。02 票的 `skipHandEquivalent` 已整个撤掉——没有调用方再需要那一档。
+ */
 function fillHeroZones(box, player) {
   if (!box) return;
   box.innerHTML = "";

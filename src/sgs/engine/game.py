@@ -3715,15 +3715,33 @@ class Engine:
         frame: Frame | None,
         *,
         names: Collection[str],
+        suits: Collection[str] = (),
         to_seat: int,
     ) -> CardRef | None:
-        """按**牌名集合**从牌堆取一张到 ``to_seat`` 的手牌（框架票 03；骆统【勤政】）。
+        """按**牌名集合**（可再按**花色**收窄）从牌堆取一张到 ``to_seat`` 的手牌（框架票 03；
+        骆统【勤政】/ 谋田豫【扬师】；花色维度 = 星甘宁票 01b）。
 
         候选 = ``state.deck`` 里**牌面名**（``CardRef.name``）落在 ``names`` 里的那些牌，
         按**牌堆顺序**排定；抽哪一张由专用子流
         :data:`~sgs.engine.rng.DECK_SEARCH_SUBSTREAM` 的 ``randbelow(len(候选))`` 决定
         （用户 2026-11-14 签 Q4 = **均匀随机**：观星 / 五谷之后玩家**不能**靠已知牌堆顶
         把想要的牌钉给自己）。候选按牌堆序排是确定性要求——牌名集合的迭代序不能进随机序列。
+
+        ``suits`` = **花色白名单**（星甘宁票 01b；用户 2026-12-07 签 spec.md §2 Q4A）：
+        候选 = 牌名命中 **且**（``suits`` 为空 或 ``card.suit in suits``）。取值是 ``Suit``
+        的**值**（``diamond`` / ``heart`` / ``spade`` / ``club``）——与 ``PickCards.suits`` /
+        ``Engine.start_use(response_suits=…)`` 同一条口径。空集合 = 不收窄，**逐字节等于**
+        加这个形参之前：同一份候选列表、同一牌堆序、同一子流、同一次 ``randbelow``。
+        非空 ⇒ 候选集合变小、抽签结果随之改变，这是**规则上的正确**（不是漂移）：不排序、
+        不另开子流、不为"保持既有录像"特判（既有两个消费者都不传 ``suits``）。
+
+        **为什么花色筛选落在这一个入口、不让技能层自己写牌堆检索循环**：牌堆的读法只有一处
+        ——同一条纪律的既有断言 = ``tests/test_hero_lei.py::
+        test_every_watch_the_top_site_refills_or_declares_a_draw``（每个"观看 / 亮出牌堆顶"
+        的站点都走引擎入口 ``need_deck_cards`` / ``need_open_cards``，补牌与平局在那一个
+        入口里收口，站点不许自己切 ``state.deck``）：候选集合、牌堆序、均匀随机、无候选不耗
+        随机位这四条判据都只在这里判一次。技能层多写一份自己的循环，就多一份"要不要洗牌 /
+        要不要耗随机位 / 无牌时算不算发生"的漂移面；花色只是候选集合的又一条闸门。
 
         搬牌**只经** :meth:`move_in_frame`（``reason = PUT``）：
         ``src/sgs/skills/virtual.py`` 记着实测事故——就地 ``move_card`` 不落记录，会让记录流
@@ -3732,7 +3750,8 @@ class Engine:
 
         **无候选 ⇒ 返回 ``None``、不落记录、不消耗随机位**（用户 2026-11-14 签 Q3 =
         「该次不发生」：不洗牌堆、不取弃牌堆、不判平局）。"不消耗随机位"是硬保证：候选为
-        空时连子流都不派生，故一条空调用不会平移任何后续取牌。
+        空时连子流都不派生，故一条空调用不会平移任何后续取牌——花色收窄到空集时同一条保证
+        照旧（有同名、没有该花色 ⇒ 一个字都不动）。
 
         子流**懒取**（:attr:`_deck_search`）：本局第一次真的取牌时才派生，派生是名字哈希的
         纯函数、不消耗任何既有子流 ⇒ 不调本入口的对局一个随机数都不从这里取（47 条金录像
@@ -3749,6 +3768,7 @@ class Engine:
             card_id
             for card_id in self.state.deck
             if self.state.card(card_id).name in names
+            and (not suits or self.state.card(card_id).suit in suits)
         ]
         if not candidates:
             return None

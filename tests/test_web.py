@@ -869,7 +869,8 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # 一局只出一个）⇒ 版本 111 → 112、真名分组 75 **不变**。
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 136 → 137 / 93 → 94。
     # bingshi-shi-zhonghui 票 12：势包·势钟会（真名「钟会」已在池）⇒ 141 → 142 / 95 不变。
-    assert len(flat) == 142 and len(catalog) == 95, (
+    # xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 142 → 143 / 95 不变。
+    assert len(flat) == 143 and len(catalog) == 95, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -9417,6 +9418,177 @@ def test_the_hero_zone_visibility_predicate_is_host_only() -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# 星甘宁票 02：额外手牌区（Q5A / Q7=B）——载荷侧
+# ---------------------------------------------------------------------------
+
+JINFAN_ZONE = "hero.fake_xing_ganning.jinfan"
+"""合成的手牌等价区载体（真载体是 03 票的星甘宁【锦帆】；本票只测框架）。
+
+与 `tests/test_hand_equivalent_zone.py` 的 `_zone_skill` / `zone_catalog` 同一个做法：
+把一条**只声明了 `hand_equivalent_zone`** 的合成定义注入 `CATALOG`（缓存按表对象身份整批
+失效）。区本身仍由**产品写入路径** `Engine.place_on_hero_card` 建出来——那条入口读的是
+`sgs.engine.game.CATALOG` 的模块级绑定，故夹具两处一起注入。
+"""
+
+
+@pytest.fixture
+def hand_equivalent_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把合成的手牌等价区定义注入两处 `CATALOG`（`is_public_hero_zone` 与放置入口的读面）。"""
+    from types import MappingProxyType
+
+    from sgs.effects import CarrierKind
+    from sgs.engine import game as game_module
+    from sgs.skills import CATALOG, SkillDef
+    from sgs.skills import catalog as catalog_module
+
+    table = {
+        **CATALOG,
+        JINFAN_ZONE: SkillDef(
+            skill_id=JINFAN_ZONE,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            places_on_hero_card=True,
+            hand_equivalent_zone=True,
+        ),
+    }
+    patched = MappingProxyType(table)
+    monkeypatch.setattr(catalog_module, "CATALOG", patched)
+    # `Engine.place_on_hero_card` 的入口闸读 `sgs.engine.game.CATALOG`（import 期绑定）——
+    # 不补这一处，合成定义就进不了**真的**写入路径，测试只能手写区（那正是 §6 说的合成夹具）。
+    monkeypatch.setattr(game_module, "CATALOG", patched)
+
+
+def _hand_equivalent_session(zone_cards: tuple[int, ...], *, seat_count: int = 2):
+    """0 号位把 ``zone_cards`` 置于**自己的**武将牌上（真写入路径）；返回 session。"""
+    from types import SimpleNamespace
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=4, hero="zhaoyun", hand=zone_cards)]
+        + [SeatSpec(hp=4, hero="zhaoyun") for _ in range(seat_count - 1)],
+        deck=tuple(range(40, 50)),
+    )
+    engine = Engine.from_state(state, seed=1)
+    assert engine.place_on_hero_card(
+        None,
+        owner=0,
+        skill_id=JINFAN_ZONE,
+        holder=0,
+        cards=engine.state.refs(zone_cards),
+    ) is None, "放置路径不该挂起（本夹具没有失去牌后的钩子）"
+    return SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+
+
+def test_the_hand_equivalent_zone_payload_carries_the_flag_and_faces_for_others(
+    hand_equivalent_catalog: None,
+) -> None:
+    """Q5A / Q7=B 的载荷面（星甘宁票 02）。
+
+    三件事一起断：
+
+    1. `hand_equivalent: true` **只为声明过的区**下发（其余区不带这个键）——前端据此把牌
+       画进额外手牌区；它是服务端结论的原样转发，不是第二份判据。
+    2. 非宿主也拿得到 `cards`（Q5A：铃是公开的）；
+    3. 同一条 HERO 移动的**网页记录**自带同一个显示事实（`visible_record` 盖章）——回放期
+       live view 是按记录长出来的，空区不进快照，缺这一格就会让这一批里的额外手牌区
+       看不见新放上去的牌。
+    """
+    from sgs.state import Zone
+
+    zone_cards = tuple(cards_of_type(load_content_pack(deck_profile="standard_108"), "slash")[:2])
+    session = _hand_equivalent_session(zone_cards)
+
+    host = seat_hero_zones(session, 0, viewer=0)
+    foreign = seat_hero_zones(session, 0, viewer=1)
+    assert host and foreign, "两个视角都要下发这个区"
+    assert host[0]["hand_equivalent"] is True, f"声明过的区带 hand_equivalent：{host[0]}"
+    assert foreign[0]["hand_equivalent"] is True, "这个键不是只给宿主看的"
+    assert [card["card_id"] for card in foreign[0]["cards"]] == list(zone_cards), (
+        f"非宿主也要拿得到公开区的牌面（Q5A）：{foreign[0]}"
+    )
+
+    # 非 HERO 记录不带键；HERO 记录的决定性一格里才有（同一条判据的另一半）。
+    move = next(
+        record
+        for record in session.engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and getattr(getattr(record, "to_zone", None), "zone", None) is Zone.HERO
+    )
+    shown = visible_record(move, viewer=1)
+    assert shown["to_zone"]["hand_equivalent"] is True, (
+        f"网页记录要随记录下发这个显示事实：{shown['to_zone']}"
+    )
+    assert [card["card_id"] for card in shown["cards"]] == list(zone_cards), (
+        "同一份记录对非宿主也要给牌面（与 hero_zone_ref_visible 同源）"
+    )
+
+
+def test_qianxun_zone_stays_host_only() -> None:
+    """界陆逊【谦逊】的**反面钉子**（Q7=B；星甘宁票 02）。
+
+    数据里 `PlacementDecl.visibility` 写着 `public`，但本票**不恢复那个读取方**：可见性只
+    认"宿主 ∨ `is_public_hero_zone`"，而谦逊没有声明 `hand_equivalent_zone` ⇒ 非宿主仍拿
+    空 `cards`、载荷上也没有 `hand_equivalent` 键。这条与
+    `tests/test_hand_equivalent_zone.py` 的引擎侧断言分居两侧，钉的是同一句"显示不变"。
+    """
+    from types import SimpleNamespace
+
+    from sgs.data import hero_placement_decls
+
+    zone_cards = tuple(cards_of_type(load_content_pack(deck_profile="standard_108"), "slash")[:2])
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hp=4, hero="jie_luxun"),
+            SeatSpec(hp=4, hero="zhaoyun", hand=zone_cards),
+        ],
+        deck=tuple(range(40, 50)),
+    )
+    engine = Engine.from_state(state, seed=1)
+    assert engine.place_on_hero_card(
+        None,
+        owner=1,
+        skill_id="hero.jie_luxun.qianxun",
+        holder=0,
+        cards=engine.state.refs(zone_cards),
+    ) is None, "放置路径不该挂起（本夹具没有失去牌后的钩子）"
+    session = SimpleNamespace(engine=engine, human_seat=1, pack=pack)
+
+    decl = hero_placement_decls()["hero.jie_luxun.qianxun"]
+    assert getattr(decl.visibility, "value", decl.visibility) == "public", (
+        "数据声明仍是 public（本票不读它；这条只说明钉子钉的是'数据有、实际不读'）"
+    )
+    host = seat_hero_zones(session, 0, viewer=0)
+    foreign = seat_hero_zones(session, 0, viewer=1)
+    assert host and host[0]["skill_name"] == "谦逊"
+    assert [card["card_id"] for card in host[0]["cards"]] == list(zone_cards), (
+        "宿主照旧看得见（2026-10 口径不变）"
+    )
+    assert foreign and foreign[0]["skill_name"] == "谦逊"
+    assert foreign[0]["cards"] == [], "界陆逊【谦逊】非宿主仍是空 cards（显示一个字不变）"
+    assert "hand_equivalent" not in foreign[0], "没有声明手牌等价 ⇒ 载荷不带这个键"
+
+
+def test_the_extra_hand_zone_does_not_add_a_payload_key() -> None:
+    """`hand_equivalent` 挂在 `players[].hero_zones[]` 的**条目**里 ⇒ 不新增 `PAYLOAD_KEYS`。
+
+    `test_every_web_payload_key_declares_its_refresh_channel` 逐**顶层键**核登记表；本票
+    只往已登记（`delta`）的那一格加字段，刷新通道因此天然覆盖。这条把"不用碰登记表"
+    变成一条能读的断言（改法一旦变成新增顶层键就会红）。
+    """
+    from sgs_web import projection
+
+    keys = {key for (level, key) in projection.PAYLOAD_KEYS if level == "player"}
+    assert "hero_zones" in keys
+    assert "hand_equivalent" not in keys, (
+        "hand_equivalent 是 hero_zones 条目里的字段，不是玩家载荷的顶层键"
+    )
+    assert projection.PAYLOAD_KEYS[("player", "hero_zones")].channels == ("delta",)
+
+
 def test_the_replay_all_knowing_view_still_sees_hero_zone_cards() -> None:
     """回放 / 全知日志不被这次宿主裁剪影响：``viewer=None`` 仍拿完整卡面。"""
     from types import SimpleNamespace
@@ -13868,7 +14040,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # mou-gong-zhi-mouliubei 票 01：谋刘备【仁德】/【激将】⇒ 300 → 302（章武先摘出）；
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（肆恣 / 挟志 / 迂难 / 克昌）⇒ 312 → 316。
-    assert len(expected_skills) == 316, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # xing-ganning 票 03：星甘宁两条（锦帆 / 射却）⇒ 316 → 318。
+    assert len(expected_skills) == 318, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

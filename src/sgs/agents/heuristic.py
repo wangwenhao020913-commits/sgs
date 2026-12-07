@@ -1032,12 +1032,13 @@ def _conserved_card_count(view: PlayerView) -> int:
 
 
 def _visible_card_faces(view: PlayerView) -> list[CardRef]:
-    """本视角里**看得到牌面**的牌：自己手牌 + **本人武将牌上的牌** + 弃牌堆 + 处理区 +
+    """本视角里**看得到牌面**的牌：自己手牌 + **牌面可见的武将牌上的牌** + 弃牌堆 + 处理区 +
     全部装备 / 判定区。
 
     与 :func:`_visible_cards` 的区别：那张表是选牌步的"可指认集合"（不含两个共享区），
-    这张表是记牌的"已出现的牌"（共享区恰恰是最主要的来源）。他人武将牌上的牌**不在**这里：
-    投影只给张数（票 27 与 M6 的 2026-10 口径一致——牌面只给宿主）。
+    这张表是记牌的"已出现的牌"（共享区恰恰是最主要的来源）。"牌面可见的武将牌上的牌"
+    = 本人当宿主的区 ∨ 他人声明了 ``hand_equivalent_zone`` 的公开区（Q5A / Q7=B；星甘宁
+    票 01）；**其余**他人武将牌上的牌**不在**这里：投影只给张数（票 27 的宿主口径不变）。
     """
     cards = [*view.self_hand, *view.hero_zone_cards, *view.discard, *view.processing]
     for player in view.players:
@@ -1160,9 +1161,10 @@ def _has_card_probability(
     ``types`` 用**元组**而不是集合：这里要逐项求和，而集合的迭代序逐进程变化
     （``tests/test_source_discipline.py`` ③）；调用方按固定字面量给。
 
-    **武将牌上的牌（票 27）**：本人武将牌上的牌面在 ``view.hero_zone_cards`` 里（已出现），
-    每个座位的张数在 ``hero_zone_count`` 里（守恒量）；**他人**武将牌上的牌只给张数、牌面
-    留在未知池里——与投影的宿主可见口径一致，不是全知读取。
+    **武将牌上的牌（票 27；星甘宁票 01 扩可见面）**：牌面可见的区（本人当宿主的 ∨ 他人
+    声明了 ``hand_equivalent_zone`` 的公开区，Q5A / Q7=B）都在 ``view.hero_zone_cards``
+    里（已出现），每个座位的张数在 ``hero_zone_count`` 里（守恒量）；**其余**他人武将牌上的
+    牌只给张数、牌面留在未知池里——与投影的可见口径一致，不是全知读取。
     """
     if not 0 <= seat < len(view.players):
         return None
@@ -4657,9 +4659,10 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                 ),
                 "hero_zone_cards": (
                     True,
-                    "本人武将牌上的牌面（票 27）：_visible_card_faces 把它算进'已出现的牌'，"
-                    "守恒量因此完整、记牌在【谦逊】放置期间仍可用；他人区不在本字段里"
-                    "（张数走 PlayerPublic.hero_zone_count）",
+                    "牌面可见的武将牌上的牌（票 27；星甘宁票 01 起 = 本人当宿主的区 ∨ 他人"
+                    "声明 hand_equivalent_zone 的公开区，Q5A / Q7=B）：_visible_card_faces 把"
+                    "它算进'已出现的牌'，守恒量因此完整、记牌在【谦逊】放置期间仍可用；"
+                    "**其余**他人区不在本字段里（张数走 PlayerPublic.hero_zone_count）",
                 ),
                 "deck_count": (
                     True,
@@ -4738,7 +4741,8 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                 "hero_zone_count": (
                     True,
                     "武将牌上的公开张数（票 27）：_conserved_card_count 按座位求和，是记牌"
-                    "守恒量的一项；本人区里的牌面另由 view.hero_zone_cards 进可见面",
+                    "守恒量的一项；牌面可见的区另由 view.hero_zone_cards 进可见面"
+                    "（本人区 ∨ 他座公开的 hand_equivalent_zone 区，Q5A / Q7=B）",
                 ),
                 "alive": (
                     True,
@@ -7066,6 +7070,25 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(2.0),
         "觉醒技**强制发动**（引擎不出示『是否发动』询问）：势力变更为群 + 获得 / 升级"
         "【克昌】——没有可选形态、也没有可读的收益差，条目只满足三向同步，打分不被读取",
+    ),
+    # 将星独具武将组2·星甘宁（xing-ganning 票 03）：两条都是**常量档**（票面「AI 打分登记」）。
+    # 【锦帆】① **有代价**（放上去的牌不能用于交出手牌 / 弃置成本），收益 = 每张离开武将牌时
+    # 检索一张同花色 + 这些牌不被弃牌阶段弃置。打分器是 `_constant` ⇒ **不读任何字段**；
+    # "放几张"由 SELECT_CARDS 的通用打分器按牌面处理（放最便宜的牌），故常量正分足够让
+    # AI 每次发动。
+    "hero.xing_ganning.jinfan": (
+        _constant(5.0),
+        "弃牌阶段开始时把任意张手牌置于武将牌上称为“铃”：有代价（铃不能用于交出手牌 / "
+        "弃置成本），收益 = 每张离开时检索一张同花色 + 不被弃牌阶段弃置；"
+        "`_constant` **不读任何字段**（放几张由 SELECT_CARDS 的通用打分器按牌面处理）",
+    ),
+    # 【射却】= "别人的准备阶段、其装备区有牌 ⇒ 对其使用一张【杀】（无视防具）"，与
+    # 【诛害】同档的"回合外一刀"；代价 = 手里 / 铃里的一张【杀】。常量 2.0 与【诛害】同价
+    # （两条都是"回合外的一刀"，射却多一个无视防具、少一个造成过伤害的前置）。
+    "hero.xing_ganning.sheque": (
+        _constant(2.0),
+        "其他角色的准备阶段（其装备区有牌）对其使用一张【杀】，此【杀】无视防具：与"
+        "【诛害】同档的回合外一刀（代价 = 一张【杀】）；`_constant` 不读任何字段",
     ),
 }
 """技能 id → ``(打分函数, 默认策略说明)``（`map.md` R4-Q6 的统一签名）。

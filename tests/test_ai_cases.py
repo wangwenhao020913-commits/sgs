@@ -33,15 +33,18 @@ from sgs.data import (
     load_content_pack,
 )
 from sgs.engine import Engine, ai_stream
-from sgs.effects import behavior_for, is_slash
+from sgs.effects import behavior_for, discard_count, is_slash, legal_actions_for
 from sgs.skills import hero_card_zone_key
 from sgs.state import (
     ActivateSkill,
+    DiscardQuery,
     EndPhase,
+    HeroCardZone,
     FrameKind,
     MoveReason,
     Pass,
     Phase,
+    QueryKind,
     SelectCards,
     SelectOption,
     SkillActivationQuery,
@@ -68,6 +71,7 @@ from support import (
     ran_timing,
     run_queries,
     run_turns,
+    run_until,
 )
 
 PACK = load_content_pack(deck_profile="standard_108")
@@ -5742,3 +5746,139 @@ def test_sizi_ai_skips_a_zero_pool_and_never_empties_a_full_one():
         if engine.pending is not None:
             break
     assert state.player(0).charge_points == 1, "池子里留 1 点"
+
+
+# ---------------------------------------------------------------------------
+# xing-ganning 票 03：星甘宁【锦帆】/【射却】的两条"不犯已知的蠢"回归
+# ---------------------------------------------------------------------------
+
+
+XING_GANNING = "xing_ganning"
+JINFAN = hero_skill_id(XING_GANNING, "jinfan")
+SHECUE = hero_skill_id(XING_GANNING, "sheque")
+
+
+def _xing_ganning_discard_query(*, with_ling: bool):
+    """座位 0 = 星甘宁、体力 1（手牌上限 1）、手里【桃】+【杀】+【闪电】⇒ 要弃 2 张。
+
+    ``with_ling`` 时在武将牌上预置一张铃（区里的牌**不是**手牌、也不该进弃置池）。
+    """
+    peach = cards_of_type(PACK, "peach")[0]
+    slash = cards_of_type(PACK, "slash")[0]
+    lightning = cards_of_type(PACK, "lightning")[0]
+    ling = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XING_GANNING, hp=1, hp_max=4, hand=(peach, slash, lightning)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, peach, slash, lightning, ling),
+        turn_seat=0,
+    )
+    if with_ling:
+        state.player(0).hero_cards[hero_card_zone_key(0, JINFAN)] = HeroCardZone(
+            skill_id=JINFAN, owner=0, cards=[ling]
+        )
+    actions = legal_actions_for(state, 0, QueryKind.DISCARD, answers_seq=1)
+    query = DiscardQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_DISCARD,
+        prompt="弃牌。",
+        legal_actions=actions,
+        view=project(state, 0),
+        count=discard_count(state, state.player(0)),
+    )
+    return state, query, ling
+
+
+def test_jinfan_ling_is_never_a_hand_card_in_the_discard_step():
+    """铃**不是手牌**（Q1A）：弃牌阶段的池里没有它，AI 的弃牌决策一字不变。
+
+    已知的蠢 = 把区里的铃当成（或当成可以顶替）手牌、为了让 AI 少弃一张而改弃牌选择；
+    判据落在"有铃 / 无铃两局的 AI 弃牌动作逐字相同"，且那两局都先弃最便宜的【闪电】、
+    留下【桃】——"最后一张手牌"（这里 = 手里最后留下的那张【桃】）不因铃的存在被丢掉。
+    """
+    _, plain, _ = _xing_ganning_discard_query(with_ling=False)
+    state, with_ling, ling = _xing_ganning_discard_query(with_ling=True)
+
+    assert ling not in {card.card_id for card in with_ling.view.self_hand}, (
+        "铃不投影成手牌（与 self_hand 分开）"
+    )
+    assert ling in {card.card_id for card in with_ling.view.hero_zone_cards}, (
+        "铃在自己的公开放置区里（AI 记牌走 hero_zone_cards）"
+    )
+    for action in with_ling.legal_actions:
+        assert ling not in {card.card_id for card in action.cards}, (
+            "弃牌池里不得出现铃（它不在手牌区 ⇒ 引擎不该把它当弃置候选）"
+        )
+
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    without = ai.respond(plain)
+    with_zone = ai.respond(with_ling)
+
+    assert {card.card_id for card in without.cards} == {
+        card.card_id for card in with_zone.cards
+    }, "有铃 / 无铃两局的弃牌集合必须逐字相同（铃不参与这条决策）"
+    assert cards_of_type(PACK, "peach")[0] not in {card.card_id for card in with_zone.cards}, (
+        "【桃】最后弃：最后留下来的那张手牌不因铃的存在被丢掉"
+    )
+    assert state.hero_zone(0, hero_card_zone_key(0, JINFAN)) == (ling,), "弃牌阶段不碰铃"
+
+
+def _sheque_distance_state(*, turn_seat: int):
+    """4 人环：座位 0 = 星甘宁（手里一张【杀】），``turn_seat`` 的装备区有【八卦阵】。
+
+    4 人环里座位 0 与座位 2 的距离是 2（座位 0 没有武器 ⇒ 攻击范围 1）⇒【射却】够不着。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    identities = [Identity.REBEL] * 4
+    identities[turn_seat] = Identity.LORD
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XING_GANNING, hand=(slash,), identity=identities[0]),
+            SeatSpec(equip=(armor,) if turn_seat == 1 else (), identity=identities[1]),
+            SeatSpec(equip=(armor,) if turn_seat == 2 else (), identity=identities[2]),
+            SeatSpec(identity=identities[3]),
+        ],
+        deck=deck_excluding(PACK, slash, armor),
+        turn_seat=turn_seat,
+        rule_config=RuleConfig(player_count=4),
+    )
+    return state
+
+
+def _sheque_prompts(engine: Engine) -> list:
+    return [
+        record.query
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION.value
+        and getattr(record.query, "skill_id", None) == SHECUE
+    ]
+
+
+def test_sheque_never_forces_a_slash_beyond_the_owners_range():
+    """距离照常（G1）：够不着时连"是否发动"都不问——AI 没有硬出的机会。
+
+    正例对照（座位 1 的回合 = 距离 1）：同一套 AI 真的会发动【射却】并命中。
+    """
+    def players():
+        return [HeuristicPlayer(ai_stream(11, seat)) for seat in range(4)]
+
+    far = Engine.from_state(_sheque_distance_state(turn_seat=2), seed=11)
+    run_turns(far, players(), turns=1)
+    assert _sheque_prompts(far) == [], (
+        "座位 0 到座位 2 的距离是 2 > 攻击范围 1 ⇒ 付不起 ⇒ 候选期就不发问"
+    )
+
+    near = Engine.from_state(_sheque_distance_state(turn_seat=1), seed=11)
+    run_until(near, players(), lambda current: current.state.player(1).hp == 3)
+    assert _sheque_prompts(near), "距离 1 ⇒ 问一次；AI 的常量正分让它发动"
+    assert near.state.player(1).hp == 3, (
+        "无视防具的【杀】命中（目标此刻手里没有【闪】；本回合稍后的【桃园结义】会回满，"
+        "故停在受伤那一刻断言）"
+    )

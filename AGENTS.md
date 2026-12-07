@@ -34,7 +34,7 @@
    | 纯前端 `tools/sgs_web/static/*`、文档、`.scratch/` | **跳过** |
    | 未登记的新顶层目录 | 全量档（fail-closed） |
 
-   全量档 ≈8 min，**只在合并提交跑**。门禁红了一定不能提交。
+   全量档 ≈12 min，**不再阻塞合并**（2026-12-07 用户裁定）：由用户按批次 / 夜间点名跑；日常提交只跑票档。出厂价值表（`src/sgs/data/files/skill-values.json`）同样**按批次由用户统一补**，加武将不强制进 PvE 奖励池（`tests/test_script_growth.py` 已按此放宽）。门禁红了一定不能提交。
 
 ## 注意事项
 

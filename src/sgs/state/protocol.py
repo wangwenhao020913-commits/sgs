@@ -227,9 +227,11 @@ class SelectionSpec(_FrozenModel):
     字段按"M3 只许增"保留在协议里。
 
     ``max_per_suit``（神吕蒙移动版【涉猎】的加法）：**每种花色至多取几张**（``None`` =
-    不约束）。它约束的是**候选生成**（``effects/actions.py:_select_cards`` 只枚举满足它的
-    组合），不是界面层的灰显——界面读同一个字段把"同花色的其余牌"置灰。缺省 ``None``
-    **不进序列化**（与 ``StepPool.max`` 同姿态）：``SelectionSpec`` 随 ``SelectCardsQuery``
+    不约束）。判据只有一份（``effects/actions.py:selection_admits``）：候选生成只枚举满足
+    它的组合，**预发动复合动作**的提交校验（``skills/flow.py:_assign_walk``）与步骤预览也读
+    它——复合答案不走候选枚举，故必须按同一份裁（星甘宁票 04）。界面读服务端算出的
+    ``disabled`` 把"同花色的其余牌"置灰，前端不自己数花色。缺省 ``None`` **不进序列化**
+    （与 ``StepPool.max`` 同姿态）：``SelectionSpec`` 随 ``SelectCardsQuery``
     落记录流，多一个 ``"max_per_suit": null`` 会让所有带选牌询问的金录像字节变化。
 
     ``seats``（qunying 票 03a 的加法）：选择面铺**哪些座位**的区（``None`` = 老口径"应答者
@@ -821,7 +823,8 @@ class PlayerPublic(_FrozenModel):
     ``sum(len(zone.cards) for zone in player.hero_cards.values())``。一个座位可能同时挂着
     多个放置技能实例的区（【谦逊】/ 将来的【破军】/【七星】），因此是**求和**而不是逐个实例
     各报一份；跨座位的区算在**宿主**（武将牌的主人）这一行，不是放置技能的持有者。牌面
-    只有宿主本人拿得到（``PlayerView.hero_zone_cards``），他人只拿张数。
+    给宿主本人 **∨** 声明了 ``hand_equivalent_zone`` 的公开区（Q5A / Q7=B；星甘宁票 01），
+    其余他人区只拿张数。
     """
 
     seat: int
@@ -867,8 +870,8 @@ class PlayerPublic(_FrozenModel):
     """这个座位的**武将牌上有几张牌**（票 27；跨座位的区算宿主）。
 
     与 ``chained`` / ``hero`` 同一条纪律：``exclude`` **不进记录流**，标准 47 条金录像
-    逐字节不变。区的**牌面**只给宿主本人（:attr:`PlayerView.hero_zone_cards`），张数
-    则是公开信息（守恒量的一项，AI 记牌读它）。
+    逐字节不变。张数则是公开信息（守恒量的一项，AI 记牌读它）；牌面给宿主本人 ∨ 公开的
+    手牌等价区（:attr:`PlayerView.hero_zone_cards` / Q5A / Q7=B），其余他人区只给张数。
     """
     chained: bool = Field(default=False, exclude=True)
     """横置状态（U1-04 下发的座位事实；M5-03 起由铁索连环 / 传导重置真实写入）。
@@ -914,10 +917,10 @@ class PlayerView(_FrozenModel):
     牌堆只给**剩余数量**、不给顺序；``discard`` 按置入序（先入在前）；
     ``processing``（处理区）是公开区，按置入序（票 07 §3）。
 
-    ``hero_zone_cards``（票 27）是**本人武将牌上的牌面**，与 ``self_hand`` 对称：只有自己
-    当宿主的区（``Player.hero_cards``）会进来，他人武将牌上的牌只经
-    :attr:`PlayerPublic.hero_zone_count` 给张数。与 M6 的 2026-10 口径一致——牌面只给宿主，
-    未登记 / 畸形的区同一默认（不是整块 fail-closed）。``exclude``：不进记录流，金录像不变。
+    ``hero_zone_cards``（票 27）是**本人当宿主的区**的牌面（与 ``self_hand`` 对称），外加
+    **他人**声明了 ``hand_equivalent_zone`` 的公开区（Q5A / Q7=B；星甘宁票 01）——其余他人
+    武将牌上的牌仍只经 :attr:`PlayerPublic.hero_zone_count` 给张数。未登记 / 畸形的区同一
+    默认（只给宿主，不是整块 fail-closed）。``exclude``：不进记录流，金录像不变。
     """
 
     seat: int
@@ -929,12 +932,13 @@ class PlayerView(_FrozenModel):
     turn_seat: int | None
     phase: Phase | None
     hero_zone_cards: tuple[CardRef, ...] = Field(default=(), exclude=True)
-    """**本人**武将牌上的牌面（票 27）。
+    """**本人当宿主的区**的牌面（票 27），外加**他人**的公开手牌等价区（Q5A / Q7=B；星甘宁票 01）。
 
-    与 ``self_hand`` 对称，是本人视角的"本人区里的牌"；他人武将牌上的牌不在任何
-    ``PlayerView`` 里（张数走 :attr:`PlayerPublic.hero_zone_count`）。区键 = （座位, 技能
-    实例），同一座位可有多个区；跨座位的区只有在查看者是宿主时才进来。``exclude``：不进
-    记录流（47 条金录像逐字节不变），但进询问、是 AI 记牌的"已出现的牌"之一。
+    与 ``self_hand`` 对称：本人当宿主的区全给；他人区只给声明了 ``hand_equivalent_zone``
+    的那些（其余仍走 :attr:`PlayerPublic.hero_zone_count` 的张数）。区键 = （座位, 技能
+    实例），同一座位可有多个区；跨座位的区只有在查看者是宿主、或该技能声明了手牌等价时才
+    进本字段。``exclude``：不进记录流（47 条金录像逐字节不变），但进询问、是 AI 记牌的
+    "已出现的牌"之一。
     """
     processing_concealed: tuple[int, ...] = Field(default=(), exclude=True)
     """处理区里**牌面不公开**的牌 id（ai-view 票 12）。

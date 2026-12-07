@@ -293,6 +293,12 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.taishici.tianyi": {"seat": StepVisibility.PUBLIC},
     "hero.tao_liubei.yiqi": {"type": StepVisibility.PUBLIC},
     "hero.xiahouyuan.shensu": {"items": StepVisibility.PUBLIC},
+    # xing-ganning 票 03：星甘宁两条。
+    # 【锦帆】① 选的是**自己的手牌**，但选完就置于**公开放置区**（Q5A / Q7=B）⇒ 答案随
+    # 放置一起公开（与【制衡】/【青囊】的"选自己的手牌、结果公开"同一条口径）；
+    # 【射却】提供一张【杀】并立即对其使用 ⇒ 与【诛害】同档。
+    "hero.xing_ganning.jinfan": {"card": StepVisibility.PUBLIC},
+    "hero.xing_ganning.sheque": {"card": StepVisibility.PUBLIC},
     "hero.xunyu.jieming": {"seat": StepVisibility.PUBLIC},
     "hero.xunyu.quhu": {"seat": StepVisibility.PUBLIC},
     "hero.yuji_mobile.guohuo": {

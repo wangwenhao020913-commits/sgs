@@ -144,9 +144,14 @@
 `docs/agents/ai-versions.md` 的 `ai-v7` 口径说明读那几条**收窄**（只数目标本人 / 逐座位独立
 超几何 / 多目标与延时锦囊不打折），别只看"它还读 `deck_count`"。票 27 补的两个读取面是
 同一类的**后续**：`PlayerPublic.hero_zone_count` 进 `_conserved_card_count`（守恒量完整）、
-`PlayerView.hero_zone_cards` 进 `_visible_card_faces`（已出现的牌），他人区的牌面仍留在未知池；
-两条登记同为"读"。评审同样问"守恒量 / 未知池的输入变没变"，不能只看金录像（字段
-`exclude=True`，不触发字节告警）。**W7 的护甲**是同一条纪律下的第三处：`PlayerPublic.armor`
+`PlayerView.hero_zone_cards` 进 `_visible_card_faces`（已出现的牌）；两条登记同为"读"。
+**星甘宁票 01 起后一条的输入变了**（Q5A / Q7=B，用户 2026-12-07 裁）：声明了
+`SkillDef.hand_equivalent_zone` 的区（今天的唯一实例 = 星甘宁【锦帆】的「铃」）牌面对**所有人**
+公开 ⇒ 这些牌进 `_visible_card_faces` 的"已出现"一档、**离开未知池**（未知池因此变小）；**其余**
+武将牌区仍只给宿主，`PlacementDecl.visibility` 仍不读（界陆逊【谦逊】的区在数据里写着 `public`
+也不开口）。评审这一格问的是"未知池的输入变没变"：**变的就是 `_visible_card_faces` 这一处**，
+守恒量的求和口径（`hero_zone_count`）没变。评审仍应问"守恒量 / 未知池的输入变没变"，不能只看
+金录像（字段 `exclude=True`，不触发字节告警）。**W7 的护甲**是同一条纪律下的第三处：`PlayerPublic.armor`
 （`exclude=True`，画在座位卡的血条上）进 `_lethal_to` 的斩杀判据（`hp + armor` 才是一条命
 的全部厚度），登记为"读"；但 `_wounded` 仍只看 `hp < hp_max`——**两条判据刻意分开**，
 评审时别把"读护甲"误读成"护甲影响是否已受伤"（那会污染【定品】类目标池）。
@@ -285,9 +290,11 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
 
 - **不重评既有 `CATALOG`**：契约只管新进门；123 条既有技能的语义不因为这张表而"重新登记一遍"。
 - **`Victory.side` 三值不补课**：值域怎么扩由新模式票裁，不在这里先钉。
-- **武将牌上的牌已补进 `view`（票 27）**：张数公开（`PlayerPublic.hero_zone_count`）、牌面只给
-  宿主（`PlayerView.hero_zone_cards`），两者 `exclude=True`、不进记录流；记牌读它们。这条不再是
-  "已知近似"——真再加一个移出可数区域的区时，守恒量 / 未知池要同票回答，别留静默缺口。
+- **武将牌上的牌已补进 `view`（票 27）**：张数公开（`PlayerPublic.hero_zone_count`）、牌面给
+  **宿主 ∨ 声明了 `hand_equivalent_zone` 的公开区**（`PlayerView.hero_zone_cards`；星甘宁票 01 的
+  Q5A / Q7=B 把「铃」开口，其余区仍只给宿主、`PlacementDecl.visibility` 仍不读），两者
+  `exclude=True`、不进记录流；记牌读它们。这条不再是"已知近似"——真再加一个移出可数区域的区时，
+  守恒量 / 未知池要同票回答，别留静默缺口。
 - **不塞进 `docs/agents/skill-authoring.md`**：那份被"六问 + 硬停判据表 + 一将一票"绑着，且只覆盖
   武将技能，新模式无处安放。两边的交叉点只有指针（`batch-ticket.md` 的「AI 打分登记」+ 本节）。
 - **不加"`SKILL_VALUES` 条目必须非零"**：不可机械判，还会误杀 0.0 的觉醒技先例。

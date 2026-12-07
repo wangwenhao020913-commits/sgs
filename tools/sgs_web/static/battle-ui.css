@@ -602,6 +602,13 @@
   margin-bottom: 0;
   padding-bottom: calc(2 * var(--dsu));
 }
+/* 星甘宁票 02：额外手牌区与手牌区**同一行同一个底沿**。基础档里两块都靠
+ * `margin-bottom: -6dsu` 往下压；牌桌皮肤把 `.hand` 的那一条撤成 0，额外区必须跟着撤，
+ * 否则铃的牌会比手牌低 6 个设计单位。 */
+#table-shell #t-hand-extra {
+  margin-bottom: 0;
+  padding-bottom: calc(2 * var(--dsu));
+}
 #table-shell .hand-nav {
   border: 1px solid rgba(120, 94, 58, .4);
   border-radius: 2px;

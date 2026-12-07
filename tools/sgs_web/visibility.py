@@ -9,11 +9,12 @@ A3 的口径按**记录类型**各有一条，全部只读记录字典：
 - **身份发放**（``identity_deal``）：A3 的「本人 / 主公 / 已亮明 / 阵亡」——发放是**开局
   暗发**，故只有本人与主公可见；"已亮明 / 阵亡"由**公开的** ``identity_reveal`` 记录承载
   （同一份记录流里的下一条），本判据不需要回读引擎状态。
-- **武将牌上的牌区**（M6 票 19 / spec §区域）：整个区给不给看由放置技能的数据声明回答
-  （``PlacementDecl.visibility``）——``public`` 谁都能看；``hidden`` 只给**放置技能的
-  持有者**与**被扣牌的宿主本人**；未登记的取值一律不可见（fail-closed）。M6 票 20 把这
-  条判据接进 ``card_move`` 的牌面可见性（``hero_zone_ref_visible``）：区域引用里的
-  ``skill_instance`` 就是放置技能的全限定 id，故由数据声明回答、不在此处另抄名单。
+- **武将牌上的牌区**（M6 票 19 / spec §区域；2026-12-07 星甘宁票 02 修订）：整个区给不给看
+  由 :func:`hero_zone_ref_visible` 回答——**宿主本人**照旧看得见；宿主之外只有**公开的手牌
+  等价区**开口（判据唯一 = :func:`sgs.skills.is_public_hero_zone`，Q5A / Q7=B）。
+  ``PlacementDecl.visibility`` **不决定牌面可见性**（继续维持 2026-10 的"只认宿主"，
+  界陆逊【谦逊】的显示不变）。M6 票 20 把这条判据接进 ``card_move`` 的牌面可见性：
+  区域引用里的 ``skill_instance`` 就是放置技能的 id，故由声明表回答、不在此处另抄名单。
 - **牌标签**（M6 票 20 / D12 第三项声明）：增删 delta 的可见性读标签类型的登记表——
   ``PUBLIC`` 照发；``HIDDEN`` 对**任何**玩家载荷（含本人）都不下发；``FACE_VISIBLE``
   只在调用方已确认**牌面可见**时下发（网页载荷）；**记录流仍不下发**（本判据默认
@@ -44,12 +45,14 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from sgs.data import CardTagType, hero_placement_decls
+from sgs.skills import is_public_hero_zone
 
 __all__ = [
     "PUBLIC_ZONES",
     "cards_visible",
     "deck_cards_visible",
     "hero_zone_ref_visible",
+    "hero_zone_skill_id",
     "hero_zone_visible",
     "identity_visible",
     "placement_visibility",
@@ -199,16 +202,35 @@ def cards_visible(
     )) == len(ids)
 
 
+def hero_zone_skill_id(skill_instance: Any) -> str | None:
+    """区键 ``{owner}:{skill_id}`` 的第二段（放置技能 id）；不合形 / 缺键 ⇒ ``None``。
+
+    :func:`sgs.skills.catalog.hero_card_zone_key` 的规范文本只有一个冒号分隔符，故这里
+    按第一个冒号切。``owner`` 那一段是数值座位，不参与本解析（记录 / 快照里两个消费者都
+    只需要技能 id：``is_public_hero_zone`` 与 ``hero-zones`` 的行键）。
+    """
+    if not isinstance(skill_instance, str):
+        return None
+    owner, sep, skill_id = skill_instance.partition(":")
+    if not sep or not owner or not skill_id:
+        return None
+    return skill_id
+
+
 def placement_visibility(skill_instance: str | None) -> str | None:
     """一个**武将牌上牌区**的可见性声明（``{owner}:{skill_id}`` → ``PlacementDecl.visibility``）。
 
     区键的第二段是放置技能的**全限定 id**（:func:`sgs.skills.catalog.hero_card_zone_key`
     的规范文本），故这里只读数据层的三项声明；键不合形、技能不在数据里、或技能没有
     placement 声明，一律返回 ``None``（调用方 fail-closed：不可见）。
+
+    **本函数今天没有读取方**（Q7 = B，2026-12-07 用户裁定）：牌面可见性走
+    :func:`hero_zone_ref_visible` 的"宿主 ∨ :func:`is_public_hero_zone`"，不看这份数据声明。
+    保留它只为"数据里写着 public、实际不读"这条既成事实可被机械核对（界陆逊【谦逊】）。
     """
-    if not isinstance(skill_instance, str) or ":" not in skill_instance:
+    skill_id = hero_zone_skill_id(skill_instance)
+    if skill_id is None:
         return None
-    _owner, _, skill_id = skill_instance.partition(":")
     decl = hero_placement_decls().get(skill_id)
     if decl is None:
         return None
@@ -219,9 +241,16 @@ def hero_zone_ref_visible(zone_ref: Mapping[str, Any], viewer: int | None) -> bo
     """一个 HERO 区域引用对 ``viewer`` 是否可见（牌面级别；``viewer=None`` = 全知）。
 
     ``zone_ref`` 是记录里的 ``from_zone`` / ``to_zone``：``seat`` = 武将牌的**宿主**。
-    2026-10 用户口径：**只有宿主本人**看得见区里的牌；``viewer=None``（内部 / 回放 / 全知
-    日志）不裁剪。未登记 / 缺 ``skill_instance`` 的区同一默认——宿主按 ``seat`` 认，不看
-    ``PlacementDecl.visibility``（该声明不再决定本载荷的牌面可见性）。
+    ``viewer=None``（内部 / 回放 / 全知日志）不裁剪。
+
+    可见性 = **宿主本人 ∨ 公开的手牌等价区**（Q5A / Q7 = B；星甘宁票 02）：
+
+    - 宿主按 ``seat`` 认（2026-10 用户口径不变）；
+    - 非宿主看得到**声明了 ``hand_equivalent_zone`` 的技能**开的区——判据只有一处
+      :func:`sgs.skills.is_public_hero_zone`（静态声明事实，不看实例存活）。``owner``
+      那半段不参与判定，``PlacementDecl.visibility`` 也不读（继续维持"只认宿主"，故
+      界陆逊【谦逊】的显示一个字不变）；
+    - 未登记 / 缺 ``skill_instance`` 的区同一默认：宿主之外不可见（fail-closed）。
     """
     if viewer is None:
         return True
@@ -229,9 +258,13 @@ def hero_zone_ref_visible(zone_ref: Mapping[str, Any], viewer: int | None) -> bo
     if host is None:
         return False
     try:
-        return int(host) == int(viewer)
+        if int(host) == int(viewer):
+            return True
     except (TypeError, ValueError):
         return False
+    # 宿主之外：只有**公开的手牌等价区**开口（不读 `PlacementDecl.visibility`）。
+    skill_id = hero_zone_skill_id(zone_ref.get("skill_instance"))
+    return skill_id is not None and is_public_hero_zone(skill_id)
 
 
 def deck_cards_visible(viewer: int | None) -> bool:
@@ -291,12 +324,13 @@ def tag_visible(
 def hero_zone_visible(
     visibility: str, *, owner: int | None, host: int | None, viewer: int | None
 ) -> bool:
-    """一个**武将牌上牌区**对 ``viewer`` 是否可见（2026-10 用户口径）。
+    """**2026-10 那一版**的武将牌上牌区可见性（只认宿主）。
 
-    新口径：**只认宿主**——``host`` = 武将牌的主人，只有 ``viewer == host`` 看得见区里的
-    牌；``viewer is None``（内部 / 回放 / 全知日志）不裁剪。``visibility`` 与 ``owner``
-    保留在签名里供旧调用方兼容，但**不再参与判定**：未登记的区同一默认（牌只给宿主），
-    放置技能的持有者不是宿主时也拿不到牌。
+    ⚠️ **今天没有产品调用方**（星甘宁票 02 起，牌面可见性的唯一读取方是
+    :func:`hero_zone_ref_visible`：宿主 ∨ :func:`sgs.skills.is_public_hero_zone`）。
+    本函数保留下来只作"旧口径"的对照实现（真值表住在
+    ``tests/test_web.py::test_the_hero_zone_visibility_predicate_is_host_only``）；
+    **不要**接回产品路径——那样会绕过公开的手牌等价区开口，成为第二份判据。
 
     ``viewer is None`` = 全知通道：不裁剪（与 :func:`cards_visible` 同一条口径）。
     """

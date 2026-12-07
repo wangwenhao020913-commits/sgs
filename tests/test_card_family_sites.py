@@ -604,6 +604,23 @@ ALLOWLIST: dict[Site, Rule] = {
         "transformed_slash",
         'return transformed_card(state, sources, "slash")',
     ): Rule(NORMAL, 1, "丈八的**产物**是普通杀牌型（有意 normal-only 产物）"),
+    # xing-ganning 票 03：星甘宁【射却】的两处 "slash" 都是**窗口请求牌名**（要【杀】**族**），
+    # 判族走同一份 provide_face → satisfies_required（与【青龙】/【诛害】同一口径）⇒ family-aware。
+    (
+        "src/sgs/skills/hero_jiangxing.py",
+        "SHECUE_FLOW",
+        'type_id="slash",',
+    ): Rule(FAMILY, 1, "【射却】的 PickProvide 请求名 = 【杀】**族**（provide_face 内按 satisfies_required 判族：火 / 雷 / 转化 / 虚拟杀都收）"),
+    (
+        "src/sgs/skills/hero_jiangxing.py",
+        "_sheque_card_legal",
+        'slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))',
+    ): Rule(FAMILY, 1, "「提交复核」的成员维：同一个 provide_face 按 satisfies_required 判族"),
+    (
+        "src/sgs/skills/hero_jiangxing.py",
+        "_sheque_legal_providers",
+        'slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))',
+    ): Rule(FAMILY, 1, "「付得起」遍历同一份 provide_face 的面：两条读同一条 family-aware 判据"),
 }
 
 

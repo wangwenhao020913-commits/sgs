@@ -368,8 +368,12 @@ function animSeatNode(seat) {
   ) || null;
 }
 
-/** 一个座位的装备 / 判定 / 武将牌上的牌区行（``data-zone`` 落在行上）。 */
-function animZoneRow(seat, zone) {
+/** 一个座位的装备 / 判定 / 武将牌上的牌区行（``data-zone`` 落在行上）。
+ *
+ * `skillId`（可选）只给武将牌上的牌区用：一个座位可以有多行，区引用里的
+ * ``skill_instance`` = ``owner:skill_id`` 已经指明了是哪一行（`hero_zone_skill_id`）。
+ */
+function animZoneRow(seat, zone, skillId = "") {
   const number = Number(seat);
   let root;
   if (number === animMySeat()) {
@@ -382,8 +386,16 @@ function animZoneRow(seat, zone) {
   return animFind(
     root,
     (node) => animAttr(node, "data-zone") === zone
-      && animAttr(node, "data-seat") === String(number),
+      && animAttr(node, "data-seat") === String(number)
+      && (!skillId || animAttr(node, "data-skill-id") === skillId),
   );
+}
+
+/** 武将牌上牌区的区引用 → ``skill_id``（``owner:skill_id`` 的第二段；不合形 = 空串）。 */
+function animHeroZoneSkillId(ref) {
+  const text = String((ref && ref.skill_instance) || "");
+  const at = text.indexOf(":");
+  return at >= 0 ? text.slice(at + 1) : "";
 }
 
 /** 手牌区的锚点：自己 = 手牌行；他人 = 武将块底部的「手牌 N」计数。 */
@@ -446,8 +458,21 @@ function animAnchorFor(ref, card) {
     return empty || row;
   }
   if (zone === "hero") {
-    const row = animZoneRow(seat, "hero");
-    return row || animSeatNode(seat);
+    // 星甘宁票 02 / 06：「铃」（手牌等价区）在**两处**并存——手牌行右侧的额外手牌区，与自己
+    // 座位武将块里的「锦帆 N」区行（用户 2026-12-07 窗口② 裁定：两块都画）。故自己的先按
+    // `data-card-id` 在 `#t-hand-extra` 里找那张牌、找不到退回容器；其他座位按区键找那一行，
+    // 落点取 `.hero-zone-tag` 标签节点（牌面只在悬停预览里画）。
+    const own = seat === null || seat === animMySeat();
+    const extra = own ? $("t-hand-extra") : null;
+    if (extra && card && card.card_id !== undefined && card.card_id !== null) {
+      const exact = animFind(
+        extra, (node) => animAttr(node, "data-card-id") === String(card.card_id));
+      if (exact) return exact;
+    }
+    const row = animZoneRow(seat, "hero", animHeroZoneSkillId(ref));
+    if (row) return animFind(row, (node) => nodeHasClass(node, "hero-zone-tag")) || row;
+    // 自己座位：找不到那张也退回额外区容器（牌可能是刚被移走的，容器仍在）。
+    return extra || animSeatNode(seat);
   }
   return null;
 }
