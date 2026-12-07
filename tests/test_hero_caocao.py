@@ -457,6 +457,86 @@ def test_changyi_is_limited_to_once_per_round():
 
 
 # ---------------------------------------------------------------------------
+# 技能演出锚点（skill-fx-anchors 票 02）：每段选项效果落地时公告一条「倡义」
+# ---------------------------------------------------------------------------
+
+
+def _changyi_announcements(engine: Engine) -> list[tuple[int, tuple[int, ...]]]:
+    """``skill_activations`` 里【倡义】的公告（``(seat, targets)``，按发生顺序）。"""
+    return [
+        (int(activation.seat), tuple(activation.targets))
+        for activation in engine.skill_activations
+        if activation.skill_id == CHANGYI
+    ]
+
+
+def test_changyi_announces_the_grant_segment_on_the_opponent():
+    """段 3「令其获得【倡义】」真的授予之后 ⇒ 一条公告，``targets`` = 对手。
+
+    用户 2026-12-07 签："执行倡义选项效果时演出倡义"（Q2 = 段 3 也演）。发动那一刻那一条
+    来自记录流的 ``ActivateSkill``（不在这个缓冲里），故这里**只有**效果这一条。
+    """
+    engine = _changyi_engine(hand0=(_by_rank(13),), hand1=(_by_rank(2),))
+    caocao = _Driver(pick_rank=13, grant=True)
+
+    run_queries(engine, [caocao, _Driver(seat=1, pick_rank=2), PASS], _settled)
+
+    assert _changyi_announcements(engine) == [(0, (1,))], (
+        "授予段落地 ⇒ 恰好一条带对手的公告"
+    )
+
+
+def test_changyi_announces_the_punish_segment_on_the_damage_target():
+    """段 4-1「弃置并造成伤害」⇒ 一条公告，``targets`` = 挨伤害的那名角色。"""
+    engine = _changyi_engine(
+        hand0=(_by_rank(5), _by_rank(3), _by_rank(7), _by_rank(8)),
+        hand1=(_by_rank(9),),
+    )
+    caocao = _Driver(pick_rank=5, choice="changyi:punish", discard=2, target=2)
+
+    run_queries(engine, [caocao, _Driver(seat=1, pick_rank=9), PASS], _settled)
+
+    assert _changyi_announcements(engine) == [(0, (2,))], (
+        "弃牌伤害段落地 ⇒ 恰好一条指向伤害目标的公告"
+    )
+
+
+def test_changyi_announces_the_draw_segment_without_a_target():
+    """段 4-2「摸 X 张并失去此技能」⇒ 一条公告（没有别人受作用 ⇒ 空目标）。"""
+    engine = _changyi_engine(hand0=(_by_rank(5),), hand1=(_by_rank(9),))
+    caocao = _Driver(pick_rank=5, choice="changyi:draw")
+
+    run_queries(engine, [caocao, _Driver(seat=1, pick_rank=9), PASS], _settled)
+
+    assert _changyi_announcements(engine) == [(0, ())], (
+        "摸牌段落地 ⇒ 恰好一条空目标的公告"
+    )
+
+
+def test_changyi_tie_announces_both_segments_one_each():
+    """平点 ⇒ 段 3 + 段 4 都跑：两段各一条（与"墨字几次台词就几次"同一口径）。"""
+    engine = _changyi_engine(hand0=(_by_rank(5), _by_rank(3)), hand1=(_by_rank(5),))
+    caocao = _Driver(pick_rank=5, grant=True, choice="changyi:draw")
+
+    run_queries(engine, [caocao, _Driver(seat=1, pick_rank=5), PASS], _settled)
+
+    assert _changyi_announcements(engine) == [(0, (1,)), (0, ())], (
+        f"先授予（对手）后摸牌（无目标）：{_changyi_announcements(engine)}"
+    )
+
+
+def test_changyi_point_boost_does_not_announce():
+    """「点数 +X」是拼点环节、不是倡义的选项效果 ⇒ 不公告（用户 2026-12-07 Q2）。"""
+    engine = _changyi_engine(hand0=(_by_rank(5),), hand1=(_by_rank(6),))
+    caocao = _Driver(pick_rank=5, boost=True)
+
+    run_queries(engine, [caocao, _Driver(seat=1, pick_rank=6), PASS], _settled)
+
+    assert _pindian_delta(engine).ranks == (7, 6), "前置：加点确实生效了"
+    assert _changyi_announcements(engine) == [], "加点那一段零公告"
+
+
+# ---------------------------------------------------------------------------
 # §3 数据面
 # ---------------------------------------------------------------------------
 

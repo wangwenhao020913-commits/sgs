@@ -319,6 +319,22 @@ def _changyi_opponent(frame: Any, owner: int) -> int | None:
     return int(turn)
 
 
+def _announce(host: Any, owner: int, targets: tuple[int, ...] = ()) -> None:
+    """一段**选项效果落地**时给一条「倡义」公告（skill-fx-anchors 票 02；用户 2026-12-07）。
+
+    走 :meth:`~sgs.engine.Engine.announce_skill`（帧外只增缓冲 ⇒ 不进记录流、不耗随机数，
+    金录像逐字节不变）：前端据此画墨字 + 白光 + 目标线并念一句台词。``targets`` = 这一段
+    作用到谁（授予 = 对手；弃牌伤害 = 伤害目标；摸牌并失去技能 = 没有别人 ⇒ 空）。
+
+    与"是否发动那一刻"的那一条（记录流的 ``ActivateSkill``）**并存**（签的口径）：那条是
+    "发动了"，这几条是"某一项效果真的发生了"。拼点的「点数+X」不公告（用户 2026-12-07：
+    那是拼点环节，不是倡义的选项效果）。
+    """
+    announcer = getattr(host, "announce_skill", None)
+    if announcer is not None:
+        announcer(owner, CHANGYI, targets)
+
+
 def _changyi_condition(host: Any, frame: Any) -> bool:
     """【倡义】的触发条件：别人的出牌阶段结束时，双方都有手牌，且本轮还没发动过。
 
@@ -445,6 +461,8 @@ def _changyi(host: Any, frame: Any) -> Any:
                 return "stay"
             if not isinstance(answer, Pass):
                 host.grant_skill(opponent, CHANGYI, frame=frame)
+                # 演出（skill-fx-anchors 票 02）：授予真的发生了才公告（Pass ⇒ 一声不响）。
+                _announce(host, owner, (opponent,))
             frame.data[_CHANGYI_GRANTED] = True
     # 段 4：你没赢 ⇒ 须二选一。
     if owner_did_not_win:
@@ -571,6 +589,9 @@ def _changyi_punish(host: Any, frame: Any, owner: int) -> Any:
         frame.data[_CHANGYI_PUNISHED] = True
         return None
     frame.data[_CHANGYI_PUNISHED] = True
+    # 演出（skill-fx-anchors 票 02）：弃牌已付、伤害就要落到这名角色头上 ⇒ 一条公告。
+    # 目标池在飞期间变空 / 目标已死的那两条早退不公告（没有可见效果）。
+    _announce(host, owner, (int(target),))
     _push_changyi_damage(host, frame, source=owner, target=int(target))
     return "stay"
 
@@ -586,6 +607,9 @@ def _changyi_draw(host: Any, frame: Any, owner: int) -> Any:
         if host.draw_for_hand(frame, owner, changyi_x(state)) == "stay":
             return "stay"
         frame.data[_CHANGYI_DRAWN] = True
+        # 演出（skill-fx-anchors 票 02）：摸牌真到账之后公告一条（摸牌挂起时重入不重复：
+        # 游标在公告**之前**已落，重入直接跳过这一整块）。这一段没有别人受作用 ⇒ targets 空。
+        _announce(host, owner)
     if not frame.data.get(_CHANGYI_LOST):
         host.lose_skill(owner, CHANGYI, frame=frame)
         frame.data[_CHANGYI_LOST] = True

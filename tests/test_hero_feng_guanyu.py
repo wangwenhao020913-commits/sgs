@@ -664,6 +664,57 @@ def test_yiyun_damage_option_carries_no_channel_into_the_bow_or_the_ice_sword() 
 SANYAO = "hero.masu.sanyao"
 
 
+def test_yiyun_announces_each_executed_option_with_its_target() -> None:
+    """skill-fx-anchors 票 01（用户 2026-12-07）：甲乙丙丁**每执行一项**公告一条「义云」。
+
+    判据落在引擎的只增缓冲 ``Engine.skill_activations``（``announce_skill`` 的落点，接入层
+    ``skill_events`` → 前端墨字 / 白光 / 目标线 / 台词同源）：一条**带目标**的公告，``targets``
+    = 这一项作用到的那名角色；同时"造成伤害触发那一刻"那条**不带目标**的仍在（签的口径：
+    Q1 = 保留，两条并存）。一条公告都不该有第二次（同一次发动只执行一项时）。
+    """
+    for color, option in (
+        (Color.RED, "yiyun:draw_two"),
+        (Color.RED, "yiyun:recover_one"),
+        (Color.BLACK, "yiyun:suppress"),
+        (Color.BLACK, "yiyun:damage_one"),
+    ):
+        probe = build_state(pack=PACK, seats=[SeatSpec(), SeatSpec()])
+        hand = tuple(c.card_id for c in probe.cards if c.color is color)[:1]
+        assert hand, f"牌堆里没有 {color} 的牌"
+        engine = _yiyun_engine(hand)
+        target = 1
+        driver = _Driver(option=option, seat=target, optional=True)
+        _damage(engine, source=0)
+        # 停在整个伤害 / 义云帧都跑完、回到出牌阶段那一刻：**触发**那一条公告要等效果体
+        # 返回之后才落（`_note_activation` 在 `_run_candidate` 收尾），只等选项公告会太早。
+        run_until(
+            engine,
+            [driver, _Driver(), _Driver(), _Driver()][: len(engine.state.players)],
+            lambda e: e.pending is not None and str(e.pending.kind) == "PLAY_PHASE",
+        )
+
+        effects = [
+            activation
+            for activation in engine.skill_activations
+            if activation.skill_id == YIYUN and activation.targets == (target,)
+        ]
+        trigger = [
+            activation
+            for activation in engine.skill_activations
+            if activation.skill_id == YIYUN and activation.targets == ()
+        ]
+        assert len(effects) == 1, (
+            f"{option}：这一项落地只公告一条，实得 "
+            f"{[(a.skill_id, a.targets) for a in engine.skill_activations]}"
+        )
+        assert effects[0].ink is True, "公告要亮字（墨字 + 语音同一条事实）"
+        assert effects[0].seat == 0, "座位 = 技能持有者"
+        assert len(trigger) == 1, (
+            f"{option}：触发那一刻那条仍在（Q1 = 保留），实得 "
+            f"{[(a.skill_id, a.targets) for a in engine.skill_activations]}"
+        )
+
+
 class _SanyaoDriver:
     """座位 0（马谡）的应答：提交【散谣】的复合动作（选一张牌 + 选一名角色）。"""
 

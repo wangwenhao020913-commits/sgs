@@ -7023,6 +7023,21 @@ def _jieyue_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     return _jieyue_damage_branch(host, frame, owner, target)
 
 
+def _announce_jieyue(host: Any, owner: int, target: int) -> None:
+    """一支**选项效果落地**时给一条「节钺」公告（skill-fx-anchors 票 03；用户 2026-12-07）。
+
+    走 :meth:`~sgs.engine.Engine.announce_skill`（帧外只增缓冲 ⇒ 不进记录流、不耗随机数，
+    金录像逐字节不变）：前端据此画墨字 + 白光 + 目标线并念一句台词。``target`` = 被
+    「令其交牌」的那名角色（选项 1 收牌、选项 2 挨伤害）。
+
+    与"是否发动那一刻"那一问自带的公告（记录流的 ``ActivateSkill``）**并存**（签的口径）：
+    那条是"发动了"，这条是"对目标的那一支效果真的发生了"。兜底 ``Pass`` 收尾不公告。
+    """
+    announcer = getattr(host, "announce_skill", None)
+    if announcer is not None:
+        announcer(owner, JIEYUE, (int(target),))
+
+
 def _jieyue_mark_branch(host: Any, frame: Any, owner: int, target: int) -> Any:
     """选项 1：选至多 2 张**自己的**牌（1..2）→ 标记【定乱】→ 展示 → 交给目标（R9 / R8）。"""
     state = host.state
@@ -7062,6 +7077,9 @@ def _jieyue_mark_branch(host: Any, frame: Any, owner: int, target: int) -> Any:
         frame.data[_JIEYUE_TAGGED] = True
     if not frame.data.get(_JIEYUE_GIFTED):
         frame.data[_JIEYUE_GIFTED] = True
+        # 演出（skill-fx-anchors 票 03）：标记 + 展示已落地、牌正要交给该角色 ⇒ 一条公告
+        # （目标线指到他身上）。游标先落：搬牌挂起后重入不会再公告一次。
+        _announce_jieyue(host, owner, target)
         control = _move_by_source(
             host,
             frame,
@@ -7115,6 +7133,8 @@ def _jieyue_damage_branch(host: Any, frame: Any, owner: int, target: int) -> Any
             return "stay"
     if not frame.data.get(_JIEYUE_DAMAGED):
         frame.data[_JIEYUE_DAMAGED] = True
+        # 演出（skill-fx-anchors 票 03）：弃置已付、伤害正要落到该角色 ⇒ 一条公告。
+        _announce_jieyue(host, owner, target)
         _push_damage(host, frame, source=owner, target=target, amount=1)
         return "stay"
     return None

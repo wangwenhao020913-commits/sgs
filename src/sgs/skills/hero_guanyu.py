@@ -288,6 +288,21 @@ def _push_damage(host: Any, frame: Any, *, source: int, target: int, amount: int
     )
 
 
+def _announce_option(host: Any, owner: int, target: int) -> None:
+    """一项**真的落地**时给一条「义云」公告（skill-fx-anchors 票 01；用户 2026-12-07）。
+
+    走 :meth:`~sgs.engine.Engine.announce_skill`（帧外只增缓冲 ⇒ 不进记录流、不耗随机数，
+    金录像逐字节不变）：接入层把它派生成 ``skill_events``，前端据此画墨字 + 白光 + 目标线
+    并念一句台词。目标 = 这一项作用到的那名角色（甲 / 乙 受牌、丙 失效、丁 受伤害）。
+
+    与"造成伤害触发那一刻"的那一条（``INK_FORCED``）**并存**：那条是"义云发动了"，
+    这条是"某一项效果落地了"——签的口径是两条都留（Q1 = 保留）。
+    """
+    announcer = getattr(host, "announce_skill", None)
+    if announcer is not None:
+        announcer(owner, YIYUN, (int(target),))
+
+
 def _run_option(
     host: Any,
     frame: Any,
@@ -303,20 +318,27 @@ def _run_option(
     四个选项的效果都是"一次性落座位状态"（失效记录）或"压子帧"（回复 / 伤害）或
     "摸牌"，故游标只需"这一项做没做过"一个布尔（**先置游标再动手**：
     ``draw_for_hand`` 挂起时重入不重摸，与【定品】的 ``_DINGPIN_DRAWN_KEY`` 同一条纪律）。
+
+    **演出**（skill-fx-anchors 票 01）：每落地一项公告一条（同色再让另一人执行另一项 ⇒
+    再一条）。公告的位置钉在"游标已落、效果就要发生"那一行；丙 / 丁 还要过"目标还活着"
+    这一关——死了就没有效果，不公告（判据 = 可见效果真的发生了）。
     """
     if frame.data.get(done_key):
         return None
     if option == YIYUN_DRAW_TWO:
         frame.data[done_key] = True
+        _announce_option(host, actor, target)
         control = host.draw_for_hand(frame, target, 2)
         return "stay" if control == "stay" else None
     if option == YIYUN_RECOVER_ONE:
         frame.data[done_key] = True
+        _announce_option(host, actor, target)
         _push_recover(host, frame, source=actor, target=target, amount=1)
         return "stay"
     if option == YIYUN_SUPPRESS:
         frame.data[done_key] = True
         if host.state.player(target).alive:
+            _announce_option(host, actor, target)
             # 作用域 = 本回合内**直到有黑色牌进入弃牌堆**（票 05 的框架件）。
             host.suppress_skills(
                 target,
@@ -328,6 +350,7 @@ def _run_option(
     if option == YIYUN_DAMAGE_ONE:
         frame.data[done_key] = True
         if host.state.player(target).alive:
+            _announce_option(host, actor, target)
             _push_damage(host, frame, source=actor, target=target, amount=1)
             return "stay"
         return None

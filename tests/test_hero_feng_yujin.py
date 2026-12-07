@@ -934,3 +934,73 @@ def test_jieyue_offers_a_fallback_pass_when_neither_branch_can_run():
     assert any(isinstance(action, Pass) for action in engine.pending.legal_actions), (
         "留一条兜底 Pass"
     )
+
+
+# ---------------------------------------------------------------------------
+# 技能演出锚点（skill-fx-anchors 票 03）：选项落地时公告一条「节钺」
+# ---------------------------------------------------------------------------
+
+
+def _jieyue_announcements(engine: Engine) -> list[tuple[int, tuple[int, ...], bool]]:
+    """``skill_activations`` 里【节钺】的公告（``(seat, targets, ink)``，按发生顺序）。"""
+    return [
+        (int(activation.seat), tuple(activation.targets), bool(activation.ink))
+        for activation in engine.skill_activations
+        if activation.skill_id == JIEYUE
+    ]
+
+
+def test_jieyue_announces_the_mark_branch_on_its_target():
+    """选项 1：标记并交给目标**那一刻**公告一条，``targets`` = 被令交牌的那名角色。
+
+    用户 2026-12-07 签："执行目标节钺效果时演出节钺"。判据 = 引擎的只增缓冲（接入层的
+    ``skill_events`` → 墨字 / 白光 / 目标线 / 台词同源）。发动那一刻的公告来自记录流的
+    ``ActivateSkill``（不在这个缓冲里），故这里**只有**效果这一条。
+    """
+    own = (_cards("peach")[0], _cards("dodge")[0])
+    engine = _jieyue_engine(own, (_cards("slash")[0],))
+    driver = _Driver(jieyue=True, choice="jieyue_mark", pick=2)
+    players = [driver, _Driver()]
+    _play_phase(engine, players)
+    engine.submit(
+        next(
+            action
+            for action in engine.pending.legal_actions
+            if isinstance(action, ActivateSkill) and action.skill_id == JIEYUE
+        )
+    )
+    run_queries(
+        engine,
+        players,
+        lambda current: len(engine.state.player(1).hand) == 2,
+    )
+
+    assert _jieyue_announcements(engine) == [(0, (1,), True)], (
+        "选项 1 落地 ⇒ 恰好一条带目标的公告（座位 0、目标 1、亮字）"
+    )
+
+
+def test_jieyue_announces_the_damage_branch_on_its_target():
+    """选项 2：弃置并造成伤害**那一刻**公告一条，``targets`` = 挨伤害的那名角色。"""
+    own = (_cards("peach")[0], _cards("dodge")[0])
+    engine = _jieyue_engine(own, (_cards("slash")[0],))
+    driver = _Driver(jieyue=True, choice="jieyue_damage", pick=1)
+    players = [driver, _Driver()]
+    _play_phase(engine, players)
+    engine.submit(
+        next(
+            action
+            for action in engine.pending.legal_actions
+            if isinstance(action, ActivateSkill) and action.skill_id == JIEYUE
+        )
+    )
+    before_hp = engine.state.player(1).hp
+    run_queries(
+        engine,
+        players,
+        lambda current: engine.state.player(1).hp < before_hp,
+    )
+
+    assert _jieyue_announcements(engine) == [(0, (1,), True)], (
+        "选项 2 落地 ⇒ 恰好一条带目标的公告（座位 0、目标 1、亮字）"
+    )
