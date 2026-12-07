@@ -78,6 +78,7 @@ from sgs.effects import (
     record_need_card_choice,
     record_need_card_floor,
     targets_within_attack_range,
+    usable_options,
 )
 from sgs.resolution import (
     Control,
@@ -452,6 +453,21 @@ _LORD_PENALTY_MOVED = "lord_penalty_moved"
 
 重入**尚未前进的那一组**时，搬牌由 :data:`_MOVE_DONE` 的"这次移动已经搬完"判据挡掉
 （卡组不变、牌已在弃牌堆），故那一组只需把游标推进一格。
+"""
+
+_MOVE_ZONE_BATCHES = "move_zone_batches"
+"""帧私有槽名：**跨来源区**的一批牌按区分的组 + 游标（2026-12-08 retro 票 03）。
+
+形如 ``{(目标区, 原因, 这批牌的 id 元组): [((ZoneRef, (card_id, ...)), ...), 已搬组数]}``。
+:meth:`Engine.move_in_frame` 收下一批跨区的牌时（手牌 + 装备区、手牌 + 牌堆顶 / 手牌等价区），
+先按**当前所在区**分组、逐组搬——``move_card`` 只认同一个来源区域，不分组就是
+``ValueError: 一次 move_card 只能有一个来源区域``（2026-12-07 两次实机报障：蛇矛的
+"手牌 + 牌堆顶"、威临①的"手牌 + 装备区"）。
+
+按"目标区 + 原因 + 这批牌"分桶：同一帧里可以有多次跨区移动，各自要一份游标。分组在
+**首次进入**时定格（顺序 = 首次出现的先后），挂起续跑时"搬哪些牌、分几组"不变；已经搬完的
+组由游标挡住，尚未前进的那一组由 :data:`_MOVE_DONE` 挡住。**同区批量不走这条路径**
+（原样一次搬完，记录逐字节不变）。
 """
 
 _VIRTUAL_SOURCE_MOVES = "virtual_source_moves"
@@ -4696,6 +4712,81 @@ class Engine:
             return None
         return answers.get(_option_answer_key(frame, skill_id, actor))
 
+    def _require_legal_option(
+        self,
+        cached: Any,
+        *,
+        skill_id: str,
+        actor: int,
+        where: str,
+        options: tuple[str, ...],
+        disabled: tuple[str, ...],
+    ) -> None:
+        """帧内答案**缓存命中**的单选复核（2026-12-08 retro 票 02）。
+
+        缓存键 = ``(skill_id, actor, 派发范围)``。同一条技能在**同一个流程里问多遍**（"逐张
+        分配"一类）时，第 2 问会与第 1 问撞键 ⇒ 直接读回旧答案，**连问都不问**，而且绕过本次
+        选项面的成员校验。实机代价（用户 2026-12-07 报障）：【威临】"一人一张"变成了"同一名角色
+        拿多张"，且那个旧答案不合法也不报错。
+
+        这里把"命中即返回"升级为"命中先按**当前**面复核"：不合法 ⇒ 抛编程错误（静默的规则 bug
+        变成响亮的失败）。合法但选项集不同照旧放行——重入同一个 op 时选项面本来就会重算。
+        """
+        if isinstance(cached, Pass):
+            return  # "取消 / 不发动"是合法答案，与选项面无关
+        choice = getattr(cached, "choice", None)
+        if choice is None:  # pragma: no cover - 防御：缓存里只可能是 SelectOption / Pass
+            raise RuntimeError(f"{where}：缓存里的答案没有 choice 字段（{skill_id!r}）")
+        if str(choice) not in options:
+            raise RuntimeError(
+                f"{where}：答案缓存命中，但缓存的选项 {choice!r} 不在本次选项里"
+                f"（skill_id={skill_id!r} actor={actor}；本次选项 = {list(options)!r}）。"
+                "同一个流程里问多遍时，每一问的 skill_id 要高一个序号（例："
+                "`f\"{WEILIN}:assign:{n}\"`），否则第 2 问会读回第 1 问的答案。"
+            )
+        if str(choice) in disabled:
+            raise RuntimeError(
+                f"{where}：答案缓存命中，但缓存的选项 {choice!r} 本次是置灰项"
+                f"（skill_id={skill_id!r}）；复核 skill_id 是否该带序号"
+            )
+
+    def _require_legal_option_set(
+        self,
+        cached: Any,
+        *,
+        skill_id: str,
+        actor: int,
+        where: str,
+        options: tuple[str, ...],
+        disabled: tuple[str, ...],
+        min_selected: int,
+        max_selected: int | None,
+    ) -> None:
+        """帧内答案**缓存命中**的多选复核（多选版的 :meth:`_check_cached_option`）。
+
+        判据复用**唯一那份**合法性谓词 :func:`~sgs.effects.is_legal_option_set`（池内 / 无重复 /
+        无置灰 / 长度在区间内），不另写第二份。
+        """
+        if isinstance(cached, Pass):
+            return
+        choices = tuple(getattr(cached, "choices", ()) or ())
+        face = SelectOptionsContext(
+            skill_id=skill_id,
+            options=options,
+            disabled=disabled,
+            min_selected=min_selected,
+            max_selected=max_selected,
+        )
+        if is_legal_option_set(face, choices):
+            return
+        raise RuntimeError(
+            f"{where}：答案缓存命中，但缓存的组合 {list(choices)!r} 对本次的面不合法"
+            f"（skill_id={skill_id!r} actor={actor}；本次可选项 = {list(usable_options(face))!r}，"
+            f"区间 = [{min_selected}, {max_selected}]）。同一个流程里问多遍时，每一问的 skill_id "
+            "要高一个序号（例：`f\"{WEILIN}:assign:{n}\"`），否则第 2 问会读回第 1 问的答案，"
+            "那条答案还会绕过本问的池。"
+        )
+
     def ask_option(
         self,
         frame: Frame,
@@ -4743,8 +4834,17 @@ class Engine:
         # 范围键不变，仍然命中缓存（重入不重发）。键只此一处拼（:func:`_option_answer_key`），
         # ``accepted_option`` 读的是同一个槽。
         answer_key = _option_answer_key(frame, skill_id, actor)
-        if answer_key in answers:
-            return answers[answer_key]
+        cached = answers.get(answer_key)
+        if cached is not None:
+            self._require_legal_option(
+                cached,
+                skill_id=skill_id,
+                actor=actor,
+                where="ask_option",
+                options=tuple(options),
+                disabled=tuple(disabled),
+            )
+            return cached
         texts = dict(option_texts or {})
         unknown = [option for option in disabled if option not in options]
         if unknown:
@@ -4778,6 +4878,17 @@ class Engine:
         if action is SUSPEND:
             return SUSPEND
         assert isinstance(action, (SelectOption, Pass))
+        # **拿到的答案必须对本问的面合法**（2026-12-08 retro 票 02）：``ask`` 可能从引擎的
+        # 应答积压里取回**另一问**的答案（积压键 = `(kind, actor, 发问帧身份)`，同一帧里
+        # 同 kind + 同 actor 的两问共用一个身份），那条答案不会经过本问的候选校验。
+        self._require_legal_option(
+            action,
+            skill_id=skill_id,
+            actor=actor,
+            where="ask_option",
+            options=tuple(options),
+            disabled=tuple(disabled),
+        )
         answers[answer_key] = action
         return action
 
@@ -4823,8 +4934,19 @@ class Engine:
             return Cancelled
         answers = frame.data.setdefault("ask_answers", {})
         answer_key = _option_answer_key(frame, skill_id, actor)
-        if answer_key in answers:
-            return answers[answer_key]
+        cached = answers.get(answer_key)
+        if cached is not None:
+            self._require_legal_option_set(
+                cached,
+                skill_id=skill_id,
+                actor=actor,
+                where="ask_options",
+                options=tuple(options),
+                disabled=tuple(disabled),
+                min_selected=int(min_selected),
+                max_selected=max_selected,
+            )
+            return cached
         texts = dict(option_texts or {})
         unknown = [option for option in disabled if option not in options]
         if unknown:
@@ -4860,6 +4982,18 @@ class Engine:
         if action is SUSPEND:
             return SUSPEND
         assert isinstance(action, (SelectOptions, Pass))
+        # 同上：积压里取回的旧组合也必须对本问的面合法（【威临】"一人一张"的实机 bug
+        # 就是这条缺口的产物——座位 1 已拿过牌，第 2 问池里只剩座位 2，旧答案照样落地）。
+        self._require_legal_option_set(
+            action,
+            skill_id=skill_id,
+            actor=actor,
+            where="ask_options",
+            options=tuple(options),
+            disabled=tuple(disabled),
+            min_selected=int(min_selected),
+            max_selected=max_selected,
+        )
         answers[answer_key] = action
         return action
 
@@ -5472,6 +5606,17 @@ class Engine:
         if self._refuse_grant_zone(to_zone):
             return None
         card_ids = tuple(card.card_id for card in cards)
+        if len(card_ids) > 1 and len({locate(self.state, card_id) for card_id in card_ids}) > 1:
+            # **跨来源区**的一批牌：分组逐条搬（见 :data:`_MOVE_ZONE_BATCHES`）。
+            return self._move_in_frame_by_zone(
+                frame,
+                cards,
+                to_zone=to_zone,
+                reason=reason,
+                owner=owner,
+                actor=actor,
+                to_top=to_top,
+            )
         # 这次移动的**身份** = "哪个技能、把哪些牌、搬到哪里、落在哪里"。
         head = (
             frame.data.get(RUNNING_SKILL_KEY) if frame is not None else None,
@@ -5589,6 +5734,66 @@ class Engine:
             # 之后**（标签自身效果要先读到它）。挂起的那一趟由续跑点补做。
             self._clear_enter_discard_tags(cards)
         return "stay" if control == "stay" else None
+
+    def _move_in_frame_by_zone(
+        self,
+        frame: Frame | None,
+        cards: tuple[CardRef, ...],
+        *,
+        to_zone: ZoneRef,
+        reason: MoveReason,
+        owner: int | None,
+        actor: int | None,
+        to_top: bool,
+    ) -> Control:
+        """跨来源区的一批牌：按**当前所在区**分组、逐组搬（:data:`_MOVE_ZONE_BATCHES`）。
+
+        分组顺序 = 来源牌序里首次出现的先后（确定性）；每组一条 ``card_move``、各自的
+        ``MOVE_AFTER`` 派发（与"逐来源区各一条"的既有记录口径一致）。挂起（``"stay"``）照原样
+        透传，重入按游标续搬。
+
+        ``to_top`` + 跨区 = 拒绝：多组逐次"置于顶"会把组的先后翻过来，顺序语义表达不了；
+        这种调用方应自己分组并按顺序各调一次。
+        """
+        if to_top:
+            raise ValueError(
+                "跨来源区的一批牌不能一次置于牌堆顶（分组后顺序会反转）；"
+                "请调用方按自己的顺序分组后各调一次 move_in_frame"
+            )
+        card_ids = tuple(card.card_id for card in cards)
+        batches = frame.data.setdefault(_MOVE_ZONE_BATCHES, {}) if frame is not None else {}
+        identity = (to_zone, reason, card_ids)
+        entry = batches.get(identity)
+        if entry is None:
+            found: list[tuple[ZoneRef, list[int]]] = []
+            for card_id in card_ids:
+                source_ref = locate(self.state, int(card_id))
+                for known_ref, ids in found:
+                    if known_ref == source_ref:
+                        ids.append(int(card_id))
+                        break
+                else:
+                    found.append((source_ref, [int(card_id)]))
+            entry = [[(source_ref, tuple(ids)) for source_ref, ids in found], 0]
+            if frame is not None:
+                batches[identity] = entry
+        groups, moved = entry[0], int(entry[1])
+        by_id = {card.card_id: card for card in cards}
+        while moved < len(groups):
+            _source_ref, group_ids = groups[moved]
+            control = self.move_in_frame(
+                frame,
+                tuple(by_id[card_id] for card_id in group_ids),
+                to_zone=to_zone,
+                reason=reason,
+                owner=owner,
+                actor=actor,
+            )
+            if control == "stay":
+                return "stay"
+            moved += 1
+            entry[1] = moved
+        return None
 
     @staticmethod
     def _move_causer(frame: Frame) -> int | None:

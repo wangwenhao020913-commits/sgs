@@ -279,3 +279,58 @@ def test_the_counter_stays_out_of_the_projection_and_the_journal():
         [record.model_dump(mode="json") for record in engine.records], ensure_ascii=False
     )
     assert "lost_equipment_ever" not in journal, "也不进记录流（回放按动作重建）"
+
+
+# ---------------------------------------------------------------------------
+# 跨来源区的一批牌（2026-12-08 retro 票 03）
+# ---------------------------------------------------------------------------
+
+
+def test_a_batch_spanning_two_source_zones_moves_as_two_card_moves():
+    """``move_in_frame`` 收下一批**跨区**的牌时按来源区分组，逐组一条 ``card_move``。
+
+    用户 2026-12-07 两次实机报障都撞在这一条上（丈八蛇矛的"手牌 + 牌堆顶"、威临①的
+    "手牌 + 装备区"）：``move_card`` 只认同一个来源区域，调用方拿一批跨区的牌去搬就是
+    ``ValueError: 一次 move_card 只能有一个来源区域``。修法在**唯一搬牌入口**上：分组逐条搬，
+    每条各记一次（与"逐来源区各一条"的既有记录口径一致），同区批量保持一次搬完。
+    """
+    engine, state = _engine(
+        [SeatSpec(equip=(CROSSBOW,), hand=(SLASH,)), SeatSpec()],
+        hand=(CROSSBOW, SLASH),
+    )
+
+    engine.move_in_frame(
+        None,
+        state.refs((SLASH, CROSSBOW)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+    )
+
+    moves = [
+        (record.from_zone.zone.value, tuple(card.card_id for card in record.cards))
+        for record in engine.records
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "card_move"
+    ]
+    assert moves == [("hand", (SLASH,)), ("equip", (CROSSBOW,))], (
+        "分组序 = 来源牌序里首次出现的先后；每组一条 card_move"
+    )
+    assert sorted(engine.state.discard) == sorted((SLASH, CROSSBOW))
+    assert _lost(engine) == 1, "装备区那张离开装备区的座位事实照记"
+
+
+def test_a_mixed_batch_cannot_go_on_top_of_the_deck():
+    """跨区 + ``to_top`` 是编程错误：分组后逐次置顶会把组的先后翻过来。"""
+    engine, state = _engine(
+        [SeatSpec(equip=(CROSSBOW,), hand=(SLASH,)), SeatSpec()],
+        hand=(CROSSBOW, SLASH),
+    )
+    with pytest.raises(ValueError, match="跨来源区的"):
+        engine.move_in_frame(
+            None,
+            state.refs((SLASH, CROSSBOW)),
+            to_zone=ZoneRef(Zone.DECK),
+            reason=MoveReason.PUT,
+            owner=0,
+            to_top=True,
+        )

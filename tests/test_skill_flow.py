@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sgs.data import load_content_pack
+from sgs.data import RuleConfig, load_content_pack
 from sgs.engine import Engine
 from sgs.effects import EffectContext, legal_actions_for, move_card
 from sgs.skills import Hook, Seam, catalog as catalog_module
@@ -60,6 +60,7 @@ from sgs.state import (
     QueryKind,
     SelectCards,
     SelectCardsQuery,
+    SelectOptions,
     Slot,
     SlotKind,
     Step,
@@ -667,6 +668,57 @@ def test_a_provide_step_recomputes_its_face_when_the_ask_name_changes():
 # ---------------------------------------------------------------------------
 # ⑨ 票 22：同帧两个步骤共用 cache_key 也不得串答案（引擎按**询问位置**分桶）
 # ---------------------------------------------------------------------------
+
+
+def test_a_cached_option_answer_must_still_pass_the_current_face():
+    """2026-12-08 retro 票 02：帧内答案缓存**命中先复核**当前选项面。
+
+    ``ask_options`` / ``ask_option`` 的缓存键是 ``(skill_id, actor, 派发范围)``——同一条技能在
+    **同一个流程里问多遍**（【威临】的"逐张分配"）时第 2 问会撞键、直接读回第 1 问的答案，
+    而且绕过本次 pool 的成员校验。修复前实测：座位 1 已拿过牌、第 2 问池里只剩座位 2，
+    却仍然把座位 1 记下来（"同一角色拿多张"）。
+
+    这里直接钉引擎那条复核：同一帧、同一 ``skill_id``，先问一个宽池、再问一个窄池 ⇒
+    第二次命中缓存、答案不合法 ⇒ **抛编程错误**（而不是静默用旧答案）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=6)
+    frame = engine.push_frame(
+        FrameKind.USE, {"source": 0, "targets": ()}, timing=Timing.PHASE_PLAY_IDLE
+    )
+
+    first = engine.ask_options(
+        frame,
+        0,
+        Timing.PHASE_PLAY_IDLE,
+        skill_id="probe:assign",
+        options=("seat:1", "seat:2"),
+        min_selected=1,
+        max_selected=1,
+        enumerate_candidates=False,
+    )
+    assert engine.suspended(first), "第一问必须真的发出去"
+    engine.submit(SelectOptions(answers_seq=engine.pending.seq, choices=("seat:1",)))
+    engine._step()
+
+    with pytest.raises(RuntimeError, match="答案缓存命中"):
+        engine.ask_options(
+            frame,
+            0,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id="probe:assign",
+            options=("seat:2",),
+            min_selected=1,
+            max_selected=1,
+            enumerate_candidates=False,
+        )
+
 
 
 def test_two_flow_steps_sharing_a_cache_name_ask_their_own_questions():
