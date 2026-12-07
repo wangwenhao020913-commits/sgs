@@ -76,7 +76,9 @@ from sgs.timing import Timing
 from support import RecordingPlayer, SeatSpec, build_state, cards_of_type
 
 DEFAULT_GAMES: Final = 100
-DEFAULT_SECONDS: Final = 120.0
+DEFAULT_SECONDS: Final = 180.0
+"""100 局的墙钟预算（2026-12-07 用户裁定：本机实测 105–113 s，原 120 s 在两片并行下
+经常假红；180 s 留出并行余量，又不至于把"真卡死"放过去。要更严/更宽用 ``SGS_FUZZ_SECONDS``。）"""
 PLAYER_ROTATION: Final = (2, 4, 5, 6, 7, 8)
 """票 17 §2：六档人数确定性轮转；2 人档是无身份 1v1，护住 ADR-007 的分支。"""
 GAMES_ENV: Final = "SGS_FUZZ_GAMES"
