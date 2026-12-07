@@ -135,7 +135,56 @@ def _identity_win_failure(
             return f"内奸胜方的已知身份不是内奸：{identity}"
     else:
         return f"未知的 side：{side!r}"
-    return None
+
+
+_DISCARD_CARD_KEYS = (
+    "card_id",
+    "type",
+    "name",
+    "suit",
+    "rank",
+    "slot",
+    "attack_range",
+    "color",
+    "virtual_sources",
+)
+"""与 ``core.js:CARD_REF_KEYS`` 逐字一致（展示字段绝不随动作上行：``CardRef`` 是 extra=forbid）。"""
+
+
+def _discard_action(pending: dict[str, Any], self_hand: Any) -> dict[str, Any] | None:
+    """弃牌阶段的应答（hand-stack 票 05：线上候选只有一副**骨架**）。
+
+    票 05 起 ``pending.legal_actions`` 只有一条 ``{"kind": "DiscardCards", "cards": [],
+    "answers_seq": seq}`` 骨架（全枚举留在记录流 / 金录像 / AI 读的那一份）⇒ 裸 HTTP 驱动
+    不能再"取第一条候选"。集合按界面同一条口径自己拼：``pending.count`` 张、取
+    ``snapshot.self_hand`` 的**前 count 张**（手牌顺序 = 引擎 ``combinations`` 的第一条，
+    也是 ``DiscardCards.cards`` 的顺序），每张只带九键。凑不出张数 ⇒ ``None``。
+    """
+    if not isinstance(pending, dict) or pending.get("kind") != "DISCARD":
+        return None
+    need = int(pending.get("count") or 0)
+    hand = [card for card in (self_hand or []) if isinstance(card, dict)]
+    if need <= 0 or len(hand) < need:
+        return None
+    return {
+        "kind": "DiscardCards",
+        "cards": [
+            {key: card[key] for key in _DISCARD_CARD_KEYS if key in card}
+            for card in hand[:need]
+        ],
+        "answers_seq": pending.get("seq"),
+    }
+
+
+def _structural_discard(pending: dict[str, Any], action: Any) -> bool:
+    """这条动作是界面自己拼的弃牌骨架答案（**不在** ``legal_actions`` 里，由成员判定裁决）。"""
+    return (
+        isinstance(pending, dict)
+        and pending.get("structural") is True
+        and pending.get("kind") == "DISCARD"
+        and isinstance(action, dict)
+        and action.get("kind") == "DiscardCards"
+    )
 
 
 def play(
@@ -205,7 +254,10 @@ def play(
             continue
         queries += 1
         # 从候选里取第一个**合法**候选——前端也是这么做的（原样取自 legal_actions）。
-        action = pending["legal_actions"][0]
+        # hand-stack 票 05：DISCARD 的线上候选只有一副骨架 ⇒ 按 `count` + `self_hand` 拼。
+        action = _discard_action(pending, (body.get("snapshot") or {}).get("self_hand"))
+        if action is None:
+            action = pending["legal_actions"][0]
         status, body = call(
             f"{base}/api/sessions/{session_id}/answer?after={cursor}&logs={log_seq}",
             {"action": action},
@@ -569,8 +621,18 @@ def fire_attack_tape(base: str) -> int:
                 cursor = body["cursor"]
                 log_seq = body["log_seq"]
                 continue
-            action, step = _fire_choice(pending, target_self=target_self, fa_used=fa_used)
-            if not any(action == candidate for candidate in pending["legal_actions"]):
+            # hand-stack 票 05：弃牌阶段的线上候选只有骨架（`legal_actions[0]` 不是答案）。
+            discard_phase = _discard_action(
+                pending, (body.get("snapshot") or {}).get("self_hand")
+            )
+            if discard_phase is not None:
+                action, step = discard_phase, "discard_phase"
+            else:
+                action, step = _fire_choice(pending, target_self=target_self, fa_used=fa_used)
+            if (
+                not _structural_discard(pending, action)
+                and not any(action == candidate for candidate in pending["legal_actions"])
+            ):
                 print(f"FAIL 火攻 tape {label}：提交动作不在 legal_actions 里：{action}")
                 failures += 1
                 break
@@ -992,7 +1054,10 @@ def _wine_tape_near_death(base: str) -> int:
             )
             return 0
         action = None
-        if pending.get("kind") == "PLAY_PHASE":
+        if pending.get("kind") == "DISCARD":
+            # hand-stack 票 05：弃牌阶段的线上候选只有骨架 ⇒ 按 `count` + `self_hand` 拼。
+            action = _discard_action(pending, (body.get("snapshot") or {}).get("self_hand"))
+        if action is None and pending.get("kind") == "PLAY_PHASE":
             action = next(
                 (item for item in pending.get("legal_actions") or [] if item.get("kind") == "EndPhase"),
                 None,
@@ -1138,11 +1203,17 @@ def _m5_play(
             continue
         if observe is not None and not observe("pending", body, pending, state):
             return 1
-        action = choose(pending, state)
+        # hand-stack 票 05：弃牌阶段的线上候选只有骨架 ⇒ 所有固定 tape 共用这一口拼法
+        # （按 `count` + `self_hand` 的前 count 张；`self_hand` 从同一份视图快照取）。
+        action = _discard_action(pending, (body.get("snapshot") or {}).get("self_hand"))
+        if action is None:
+            action = choose(pending, state)
         if action is None:
             print(f"FAIL 固定 tape（{fixture}）：这一步没有固定策略可选的候选：{pending.get('kind')}")
             return 1
-        if not any(action == candidate for candidate in pending.get("legal_actions") or []):
+        if not _structural_discard(pending, action) and not any(
+            action == candidate for candidate in pending.get("legal_actions") or []
+        ):
             print(f"FAIL 固定 tape（{fixture}）：提交动作不在 legal_actions 里：{action}")
             return 1
         status, body = call(
@@ -1717,12 +1788,30 @@ M6_TAPE_FAILURES: dict[str, dict[str, str]] = {
 
 
 def m6_tape_handlers(name: str):
-    """一条 M6 tape 的 ``(choose, observe)``；HTTP 客户端与 pytest 共用同一份计划。"""
-    return {
+    """一条 M6 tape 的 ``(choose, observe)``；HTTP 客户端与 pytest 共用同一份计划。
+
+    hand-stack 票 05：弃牌阶段的线上候选只有一副骨架 ⇒ 两半都补一层：
+
+    - ``observe`` 把**这一份视图**的 ``snapshot.self_hand`` 存进 ``state``（骨架答案要按
+      手牌顺序拼；pending 载荷本身不带手牌面）；
+    - ``choose`` 遇到 DISCARD 时按 ``count`` + 那份手牌拼（不在 ``legal_actions`` 里，
+      pytest 那条真处理器回环与 ``_m5_play`` 共用同一口）。
+    """
+    choose, observe = {
         "awakening": _awakening_handlers,
         "extra_turn": _extra_turn_handlers,
         "hero_zone": _hero_zone_handlers,
     }[name]()
+
+    def choose_wire(pending, state):  # noqa: ANN001
+        action = _discard_action(pending, state.get("self_hand"))
+        return action if action is not None else choose(pending, state)
+
+    def observe_wire(kind, body, pending, state):  # noqa: ANN001
+        state["self_hand"] = (body.get("snapshot") or {}).get("self_hand") or []
+        return observe(kind, body, pending, state)
+
+    return choose_wire, observe_wire
 
 
 def _run_m6_tape(base: str, name: str) -> int:

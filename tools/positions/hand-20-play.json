@@ -1,0 +1,47 @@
+{
+  "deck_profile": "standard_108",
+  "seed": 4909,
+  "human_seat": 0,
+  "turn_seat": 0,
+  "phase": "play",
+  "seats": [
+    {
+      "hero": "zhangchunhua_mobile",
+      "hp": 20,
+      "hp_max": 20,
+      "hand": [
+        "slash", "slash", "slash", "slash", "slash",
+        "dodge", "dodge", "dodge",
+        "peach", "peach", "peach",
+        "duel", "duel",
+        "ex_nihilo", "nullify", "dismantlement", "snatch", "crossbow"
+      ],
+      "kingdom": "wei",
+      "identity": "lord"
+    },
+    {
+      "hero": "xusheng_mobile",
+      "hp": 4,
+      "hp_max": 4,
+      "hand": ["dodge", "peach"],
+      "kingdom": "wu",
+      "identity": "loyalist"
+    },
+    {
+      "hero": "zhouyu",
+      "hp": 4,
+      "hp_max": 4,
+      "hand": ["dodge"],
+      "kingdom": "wu",
+      "identity": "rebel"
+    },
+    {
+      "hero": "guanyu",
+      "hp": 4,
+      "hp_max": 4,
+      "hand": ["slash"],
+      "kingdom": "shu",
+      "identity": "renegade"
+    }
+  ]
+}

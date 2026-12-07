@@ -87,6 +87,7 @@ from sgs.skills import (
 )
 from sgs.state import (
     CardRef,
+    DiscardCards,
     FrameKind,
     MoveReason,
     Query,
@@ -4586,6 +4587,28 @@ def _two_row_watch_face(query: Query) -> bool:
     return int(query.actor) in seats
 
 
+def _discard_pickable(query: Query) -> list[int] | None:
+    """弃牌询问的**可弃池**：候选（``DiscardCards``）里出现过的全部 ``card_id``（升序）。
+
+    数据来源是**候选生成期**那份池：``effects.actions._discard`` 从
+    ``counts_toward_hand`` 的牌里**全枚举** ``C(池, count)`` ⇒ ``count >= 1`` 且
+    ``len(池) >= count`` 时，每个池成员必然出现在至少一条候选里，于是"候选里出现过的
+    牌"就是那份池。投影只做集合化（**转发**），不重算 ``counts_toward_hand``，
+    也不改 ``DiscardQuery``（记录流 / 金录像 / ``_AI_READ_POINTS`` 一个字节不动）。
+
+    读的是**询问模型**的 ``legal_actions``（不是下发用的 ``payload`` 那一份）：票 05 会把
+    线上的 DISCARD 候选换成一副骨架，逐条集合那时读不到了，``pickable`` 必须在此之前
+    定下来（票 05 只重排下发，不碰询问模型）。
+    """
+    pool: set[int] = set()
+    for action in query.legal_actions:
+        if getattr(action, "kind", "") != "DiscardCards":
+            continue
+        for card in getattr(action, "cards", ()):
+            pool.add(int(card.card_id))
+    return sorted(pool) if pool else None
+
+
 def pending_payload(
     session: Session | Query | None, *, human_seat: int | None = None
 ) -> dict[str, Any] | None:
@@ -4623,6 +4646,18 @@ def pending_payload(
         _mask_watched_faces(payload)
     payload["legal_actions"] = [action.model_dump(mode="json") for action in query.legal_actions]
     payload["candidate_index"] = candidate_index(query)
+    # **弃牌询问的可弃池**（hand-stack 票 02，spec §3.3 / §2 Q10）：``pending.pickable`` =
+    # 候选生成期那份池（``effects.actions._discard`` 的 ``counts_toward_hand`` 过滤），投影
+    # **原样转发**——界面据此把池外的牌画常规置灰、拒绝收进 ``state.picks``（今天点了池外的
+    # 牌只会得到"这个组合不在合法候选里"）。只对 ``DISCARD``、且只在**查看者就是应答者**时
+    # 出现：**键的缺席是保证**（与 ``structural`` / ``preview`` / ``pick_preview`` 同一姿态）
+    # ——其余询问、别人的面、合成 / 旧载荷都不带它，前端 fail-closed 退回今天的行为。
+    # 它是**网页载荷字段**、不是 ``Query`` 模型字段 ⇒ 不进记录流、金录像逐字节不变。
+    # 派生自询问模型的候选、且排在下发重排之前（票 05 会换掉 ``payload`` 里的骨架）。
+    if str(getattr(query, "kind", "")) == "DISCARD" and not foreign:
+        pickable = _discard_pickable(query)
+        if pickable is not None:
+            payload["pickable"] = pickable
     # 次序即语义（bug-batch 票 13）：`ordered` 与 `structural` 同一姿态（`exclude=True`），
     # `model_dump` 不带它 ⇒ 接入层显式下发。**只在真的时候加键**（缺省询问的载荷逐键不变）。
     # 读方 = `pending.js:seatMultiChoices`：按 `state.selectedTargets` 的点击序输出 `seat:N`。
@@ -4690,16 +4725,30 @@ def pending_payload(
         or (skill_id_now in _TWO_STAGE_ACTIVATION_SKILLS and not has_manifest)
     ):
         payload["default_choice"] = "activate"
+    # **弃牌候选的线上骨架**（hand-stack 票 05，spec §2 Q5 / §4）：``_discard`` 的
+    # ``C(可弃池, count)`` 全枚举**只**服务询问模型 / 记录流 / 金录像 / AI 读的那一份
+    # （20 张弃 16 = 4845 条 ≈11.6 MB，每 2s 轮询重发）；线上换成**一条空 cards 的骨架**，
+    # 集合由界面按 ``snapshot.self_hand`` 的九键 ``bareCardRef`` 拼出，服务端在收答案时按
+    # **成员判定**裁决（`submit` 没给 DiscardCards 开结构旁路）。骨架由**模型**生成，
+    # 不手写字典——形状 / 键序 / 缺省值都归 ``sgs.state`` 那一份冻结模型。
+    # 排在 ``pickable`` 之后：票 02 的池从**询问模型**的候选派生，不受这次下发重排影响；
+    # 本块只换 ``payload``，询问模型 / 记录流 / 金录像一个字节不动。
+    if str(getattr(query, "kind", "")) == "DISCARD":
+        payload["legal_actions"] = [
+            DiscardCards(cards=(), answers_seq=query.seq).model_dump(mode="json")
+        ]
     if foreign:
         _mask_foreign_preactivations(payload)
     # **不枚举档**多选（yijiang-2014-round2 票 21）：询问上的 ``structural`` 是 ``exclude=True``
     # 的本地面（不进记录流 / 金录像），前端看不到它；投影显式下发一个 ``structural: true``
     # 让 ``answer.js`` 知道"候选只有骨架、集合由界面自己拼"。与 ``default_choice`` 同一姿态：
     # **只有这一档才带这个键**，其余多选面（界神速）的载荷逐字节不变（键的缺席就是那个保证）。
+    # hand-stack 票 05 把同一档扩到 **DISCARD**：候选也只有一副骨架，集合由界面按手牌拼；
+    # 其余询问的键缺席不变。
     if (
         str(getattr(query, "kind", "")) == "SELECT_OPTIONS"
         and bool(getattr(query, "structural", False))
-    ):
+    ) or str(getattr(query, "kind", "")) == "DISCARD":
         payload["structural"] = True
     # 询问窗口的"谁对谁做了什么"：从**结算栈顶帧 + 询问本身**派生的表现层事实。
     # 只有拿得到 ``Session``（= 拿得到引擎）时才算；409 里附带的那份现状（裸 ``Query``）为 None。

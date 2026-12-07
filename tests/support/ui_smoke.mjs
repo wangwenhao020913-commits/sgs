@@ -1094,6 +1094,9 @@ const walkHumanToPlayPhase = async () => {
     const pending = ui.state.view && ui.state.view.pending;
     if (!pending) return null;
     if (pending.kind === "PLAY_PHASE" && Number(pending.actor) === 0) return pending;
+    // hand-stack 票 05：DISCARD 的候选只有骨架，`passFirstIndex` 指到的第一条不是答案；
+    // 按 `pending.count` 拼一幅手牌把它答掉（与界面同一条路），再继续走向人类出牌阶段。
+    if (pending.kind === "DISCARD" && await submitDiscardOnce()) continue;
     if ($("btn-pass").hidden === false
         && (pending.legal_actions || []).some((action) => action.kind === "Pass")) {
       await clickAndWait($("btn-pass"));
@@ -2412,15 +2415,48 @@ check("M7-21ae 收尾干净：无档、用户库撤掉、棋盘体清空",
   && ui.state.script.board === null,
   `status=${scriptStatus()} 库在=${existsSync(SCRIPT_BOARD_LIBRARY)}`);
 
+/** 弃牌阶段的线上骨架答案（hand-stack 票 05）：按 `pending.count` 从 `self_hand` 前 N 张拼。
+ *
+ * 线上 `legal_actions` 只剩一副空 cards 的骨架 ⇒ 裸驱动不能再"直接提交第一条候选"；
+ * 需要推进对局的夹具得像界面一样自己拼（`answer.js:buildAction` 的 structural 分支）。
+ * 张数只读 `pending.count`（不是候选的 `cards.length`）。返回 null = 凑不出合法张数。
+ */
+const discardActionFromView = (pending, view) => {
+  const need = Number((pending && pending.count) || 0);
+  const hand = ((view && view.snapshot && view.snapshot.self_hand) || []).slice(0, need);
+  if (!need || hand.length < need) return null;
+  return { kind: "DiscardCards", cards: hand.map((card) => ui.bareCardRef(card)), answers_seq: pending.seq };
+};
+
+/** 用界面那条路把弃牌阶段答掉（合成 picks → `buildAction` → `submitAction`）。 */
+const submitDiscardOnce = async () => {
+  const pending = ui.state.view.pending;
+  const action = discardActionFromView(pending, ui.state.view);
+  if (!pending || pending.kind !== "DISCARD" || !action) return false;
+  ui.resetSelection();
+  ui.state.picks = action.cards.map((card) => card.card_id);
+  ui.renderTable();
+  ui.renderPending(ui.state.view);
+  if (ui.buildAction() === null) return false;
+  await ui.submitAction();
+  return true;
+};
+
 /** 推进一条对局到一个干净局面。
  *
  * 取**第一条候选**（`legal_actions[0]`）：这是"与引擎扫描路径一致"的那条路——
  * 界面里那些前置（【南蛮入侵】落入人类手里这类）只在同一条路径上才出现，
  * 走"结束阶段优先"会让对局完全长成另一个样子，前置就永远扫不到。
  * 只有"界面本就要显示将提交什么"时才退到 `selectedOption`。
+ *
+ * hand-stack 票 05：DISCARD 的候选只有骨架（`legal_actions[0]` 不再是可提交的答案），
+ * 故这一档先走 `submitDiscardOnce`，其余询问照旧。
  */
 const advanceOnce = async () => {
   const p = ui.state.view.pending;
+  if (p && p.kind === "DISCARD") {
+    if (await submitDiscardOnce()) return;
+  }
   if (p && ui.isHandPick(p)) {
     // 手选询问：界面**只**允许"点一张牌"这条路，所以驱动方也走那条路，
     // 否则重放回不到同一局面（点哪张牌会改变对局，前置就漂了）。
@@ -3273,9 +3309,11 @@ while (!ui.state.view.finished && steps < 4000) {
     ui.state.picks = Array.from({ length: least }, (_, i) => i);
   }
   if (chosen.kind === "DiscardCards") {
-    // 弃牌没有"手选"路径（spec D10），由旧候选列表路径处理；`picks` 装的是**手牌下标**，
-    // 与提交时用来比对的 `card_id` 在同一个秩序里（`self_hand` 就是按 `hand` 顺序投影的）。
-    const need = (chosen.cards || []).length;
+    // 弃牌没有"手选"路径（spec D10）；`picks` 装的是**手牌下标**，与提交时用来比对的
+    // `card_id` 在同一个秩序里（`self_hand` 就是按 `hand` 顺序投影的）。
+    // hand-stack 票 05：线上候选只有一副骨架（`cards` 恒空）⇒ 张数只能读 `pending.count`；
+    // 没有 `structural` 的合成 / 旧载荷仍从候选的 `cards.length` 读（老路不回归）。
+    const need = p.structural === true ? Number(p.count || 0) : (chosen.cards || []).length;
     ui.state.picks = [];
     const hand = ui.state.view.snapshot.self_hand.map((c) => c.card_id);
     ui.state.picks = hand.slice(0, need);
@@ -3285,7 +3323,10 @@ while (!ui.state.view.finished && steps < 4000) {
   }
   const action = ui.buildAction();
   if (!action) { renderErrors.push(`${p.kind}: buildAction() 返回 null`); break; }
-  if (!p.legal_actions.some((a) => JSON.stringify(a) === JSON.stringify(action))) {
+  // 不枚举档的骨架（hand-stack 票 05 的 DISCARD）本来就不在候选里：集合由界面拼、
+  // 服务端在收答案时按成员判定裁决。其余询问仍做逐字段自检。
+  const structuralAnswer = action.kind === "DiscardCards" && p.structural === true;
+  if (!structuralAnswer && !p.legal_actions.some((a) => JSON.stringify(a) === JSON.stringify(action))) {
     renderErrors.push(`${p.kind}: buildAction() 造出了不在候选里的 Action [built=${JSON.stringify(action)} legal=${JSON.stringify(p.legal_actions.map((a) => a.kind + ":" + JSON.stringify(a.picks || a.cards || a.choice || "")))}]`);
     break;
   }
@@ -3342,6 +3383,14 @@ check("有时限时倒计时已显示", /剩余|时限/.test($("t-timer").textCo
         },
       });
       submitted = true;
+      continue;
+    }
+    // hand-stack 票 05：DISCARD 的线上下发只有一副骨架，`legal_actions[0]` 不再是可提交的
+    // 答案（空 cards 不是候选）⇒ 按 `pending.count` + `self_hand` 拼一条（与界面同形）。
+    if (pending.kind === "DISCARD") {
+      const discard = discardActionFromView(pending, prepView);
+      if (!discard) break;
+      prepView = await post(`/api/sessions/${prepId}/answer`, { action: discard });
       continue;
     }
     const acts = pending.legal_actions || [];
@@ -10357,10 +10406,21 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && /\.hand-nav\.next\s*\{[^}]*right:/s.test(css),
     `prompt=${/height:\s*calc\(90 \* var\(--dsu\)\)/.test(css)} main=${/\.promptbar \.prompt-main\s*\{[^}]*overflow-y:\s*auto/s.test(css)} bar=${/\.hand\s*\{[^}]*scrollbar-width:\s*none/s.test(css)} nav=${/\.hand-nav\s*\{[^}]*position:\s*absolute/s.test(css)}`);
 
+  /* ---- 2026-12-06 手牌堆叠（hand-stack 票 01）：密度律 / 悬停置顶 / 一页 / 滚位保留 ----
+   *
+   * 垫片不排版 ⇒ 把 `table.js:handStackMeasure()` 要读的两个**运行时量**钉成夹具：
+   * `#t-hand` 的 `clientWidth` 与首张 `.card.face` 的 rect。966 / 114 / 6 是 spec §1-1 的
+   * 实测值（底栏内容 1571 − 三道缝 − 日志键 38 − 技能格 ≈204 − 自己座位 330）；夹具里
+   * 一个 dsu = 1px，于是 `data-hand-step` 的读数直接就是 dsu，不用再乘系数。
+   * 卡宽 / 可用宽**故意一起变**：窄壳那一条（U1-02c12）就是靠这个证明阈值不是写死的张数。
+   */
   {
     const hand = $("t-hand");
     const prev = $("t-hand-prev");
     const next = $("t-hand-next");
+    const HAND_AVAIL = 966;   // 手牌区可用宽（dsu）
+    const CARD_W = 114;       // style.css:--card-w
+    const CARD_GAP = 6;       // 落堆叠前的 `.hand` gap（"不重叠"时的天然步长 − 卡宽）
     check("U1-02c6 手牌翻页键：节点常驻、缺省隐藏、各挂 1 个 click",
       !!prev && !!next && prev.hidden === true && next.hidden === true
         && (prev.listeners.click || []).length === 1
@@ -10368,53 +10428,581 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       `prev=${!!prev} next=${!!next} hidden=${prev && prev.hidden}/${next && next.hidden} clicks=${(prev && prev.listeners.click || []).length}/${(next && next.listeners.click || []).length}`);
 
     const saved = {
-      scrollWidth: hand.scrollWidth, clientWidth: hand.clientWidth, scrollLeft: hand.scrollLeft,
+      clientWidth: hand.clientWidth, scrollWidth: hand.scrollWidth, scrollLeft: hand.scrollLeft,
       querySelector: hand.querySelector,
+      ownQuerySelector: Object.prototype.hasOwnProperty.call(hand, "querySelector"),
     };
-    const rect = { left: 0, top: 0, right: 40, bottom: 60, width: 40, height: 60 };
-    hand.scrollWidth = 900; hand.clientWidth = 400; hand.scrollLeft = 0;
-    hand.querySelector = () => ({ getBoundingClientRect: () => rect });
+    const pinHand = (available = HAND_AVAIL, cardWidth = CARD_W) => {
+      hand.clientWidth = available;
+      hand.querySelector = () => ({ getBoundingClientRect: () => rectOfBox(0, 0, cardWidth, 161) });
+    };
+    const showHand = (count, pending = null) => {
+      const view = synthView(pending);
+      view.snapshot.self_hand = Array.from({ length: count }, (_, i) => synthCard(i + 1, "杀"));
+      ui.state.view = view;
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+      return view;
+    };
+    const stepOf = () => Number(hand.getAttribute("data-hand-step"));
     try {
+      pinHand();
+      showHand(8);
+      check("U-HS-01 8 张不重叠：step = 120（= 牌宽 114 + 旧缝 6），与旧排版逐像素同宽",
+        hand.children.length === 8 && stepOf() === 120
+          && typeof ui.handStackStep === "function"
+          && ui.handStackStep({ count: 8, available: HAND_AVAIL, cardWidth: CARD_W, gap: CARD_GAP }) === 120
+          // step 120 反解出的总宽 = 8×114 + 7×6（旧的 gap 排版），故 8 张仍在一屏内
+          && CARD_W + 7 * 120 === 8 * CARD_W + 7 * CARD_GAP
+          && 8 * CARD_W + 7 * CARD_GAP <= HAND_AVAIL,
+        `step=${hand.getAttribute("data-hand-step")} 张数=${hand.children.length}`);
+
+      showHand(20);
+      const step20 = (HAND_AVAIL - CARD_W) / 19;
+      check("U-HS-02 20 张连续压缩：step = (可用宽 − 卡宽) / 19 ≈ 44.8（纯重叠、不缩放）",
+        hand.children.length === 20
+          && Math.abs(stepOf() - step20) < 0.06
+          && stepOf() > ui.MIN_STEP && stepOf() < 120,
+        `step=${hand.getAttribute("data-hand-step")} 期望=${step20.toFixed(2)}`);
+
+      showHand(60);
+      const content60 = CARD_W + 59 * ui.MIN_STEP;
+      hand.scrollWidth = content60;
+      hand.scrollLeft = 0;
       ui.syncHandNav();
-      check("U1-02c7 溢出时两侧键出现；到头置灰（左键初始就灰）",
-        prev.hidden === false && next.hidden === false
-          && prev.disabled === true && next.disabled === false,
-        `hidden=${prev.hidden}/${next.hidden} disabled=${prev.disabled}/${next.disabled}`);
-      const t0 = shimClock;
+      check("U-HS-03 60 张走下限 22：溢出、翻页键出现，一页 = 可用宽 − 一张牌宽（留一张做锚点）",
+        hand.children.length === 60 && stepOf() === ui.MIN_STEP
+          && typeof ui.handStackStep === "function"
+          && ui.handStackStep({ count: 60, available: HAND_AVAIL, cardWidth: CARD_W, gap: CARD_GAP }) === ui.MIN_STEP
+          && content60 > HAND_AVAIL
+          && prev.hidden === false && next.hidden === false
+          && prev.disabled === true && next.disabled === false
+          && typeof ui.handPageStep === "function"
+          && ui.handPageStep() === HAND_AVAIL - CARD_W,
+        `step=${hand.getAttribute("data-hand-step")} page=${typeof ui.handPageStep === "function" ? ui.handPageStep() : "undefined"} 内容=${content60}`);
+
       ui.scrollHand(1);
-      runFrame(t0);
-      check("U1-02c8 翻页起点不动（t=0 仍是原来的 scrollLeft）",
-        Math.round(hand.scrollLeft) === 0, `left=${hand.scrollLeft}`);
-      runFrame(t0 + 500);
-      check("U1-02c9 1s 匀减速：走到一半时间已走 87.5%（easeOutCubic 的 3×(40+0)=120 牌距）",
-        Math.abs(hand.scrollLeft - 105) < 1.5, `left=${hand.scrollLeft.toFixed(2)}`);
-      runFrame(t0 + 1000);
-      check("U1-02c10 到点正好停在 3 张牌距（120 = 3 × 40）",
-        Math.abs(hand.scrollLeft - 120) < 0.01, `left=${hand.scrollLeft}`);
       ui.syncHandNav();
-      check("U1-02c11 滚到中间：两侧都可点",
+      check("U1-02c8 一次点 = 一页；60 张一页（852）超过最大滚动（446）⇒ 停在最右端",
+        hand.scrollLeft === Math.min(content60 - HAND_AVAIL, HAND_AVAIL - CARD_W)
+          && prev.disabled === false && next.disabled === true,
+        `left=${hand.scrollLeft} page=${HAND_AVAIL - CARD_W} max=${content60 - HAND_AVAIL}`);
+
+      hand.scrollLeft = 200;
+      ui.syncHandNav();
+      check("U1-02c9 滚到中间：两侧都可点",
         prev.disabled === false && next.disabled === false,
         `disabled=${prev.disabled}/${next.disabled}`);
-      hand.scrollLeft = 500;
+
+      hand.scrollWidth = HAND_AVAIL;
+      hand.scrollLeft = 0;
       ui.syncHandNav();
-      check("U1-02c12 滚到底：右键置灰",
-        next.disabled === true && prev.disabled === false,
-        `disabled=${prev.disabled}/${next.disabled}`);
-      hand.scrollWidth = 400;
-      ui.syncHandNav();
-      check("U1-02c13 不溢出：两侧都隐藏（浮层不占位）",
+      check("U1-02c10 不溢出：两侧都隐藏（浮层不占位）",
         prev.hidden === true && next.hidden === true,
         `hidden=${prev.hidden}/${next.hidden}`);
+
+      showHand(20);
+      hand.scrollWidth = 2000;
+      hand.scrollLeft = 0;
+      ui.syncHandNav();
+      check("U1-02c11 步长未触底（20 张）时不出翻页键：叠堆已把这一屏放下，不该退回翻页",
+        stepOf() > ui.MIN_STEP && prev.hidden === true && next.hidden === true,
+        `step=${hand.getAttribute("data-hand-step")} hidden=${prev.hidden}/${next.hidden}`);
+
+      pinHand(500);
+      showHand(20);
+      hand.scrollWidth = CARD_W + 19 * ui.MIN_STEP;
+      hand.scrollLeft = 0;
+      ui.syncHandNav();
+      check("U1-02c12 同一 20 张：宽壳（966）不翻页、窄壳（500）触底 22 才出现（阈值是运行时量）",
+        stepOf() === ui.MIN_STEP && prev.hidden === false && next.hidden === false
+          && typeof ui.handStackStep === "function"
+          && ui.handStackStep({ count: 20, available: 500, cardWidth: CARD_W, gap: CARD_GAP }) === ui.MIN_STEP
+          && ui.handStackStep({ count: 20, available: HAND_AVAIL, cardWidth: CARD_W, gap: CARD_GAP }) > ui.MIN_STEP,
+        `窄壳 step=${hand.getAttribute("data-hand-step")} hidden=${prev.hidden}/${next.hidden}`);
+
+      pinHand();
+      // 真浏览器里 `hand.innerHTML = ""` 清空内容时 `scrollLeft` 会被夹回 0（垫片不排版 ⇒
+      // 必须显式模拟这一步，否则 U-HS-04 在垫片里恒绿，量不出"重绘会不会跳位"）。
+      const innerHtml = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(hand), "innerHTML");
+      Object.defineProperty(hand, "innerHTML", {
+        configurable: true,
+        get() { return innerHtml.get.call(this); },
+        set(value) {
+          innerHtml.set.call(this, value);
+          if (value === "") this.scrollLeft = 0;
+        },
+      });
+      showHand(20, {
+        kind: "DISCARD", actor: 0, seq: 50, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 1 张手牌。", count: 1,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 50, cards: [synthCard(1, "杀")] }],
+        candidate_index: {}, context: null, option_seats: {},
+      });
+      hand.scrollWidth = CARD_W + 19 * ui.MIN_STEP;
+      hand.scrollLeft = 320;
+      const fourth = hand.children[3];
+      (fourth.listeners.click || []).forEach((fn) => fn({ target: fourth }));
+      check("U-HS-04 9 张以上点一张牌：重绘后 scrollLeft 仍是 320（同一问内滚位保留）",
+        hand.scrollLeft === 320 && JSON.stringify(ui.state.picks) === "[4]",
+        `left=${hand.scrollLeft} picks=${JSON.stringify(ui.state.picks)}`);
+
+      /* hand-stack 票 05：`pending.structural` 的弃牌分支 —— 线上候选只有一副骨架，
+       * 集合由界面按 `snapshot.self_hand` 拼（九键 / 手牌顺序）；合成 / 旧载荷（没有
+       * `structural`）仍走"在 legal_actions 里按集合反查"的老路（回归）。
+       *
+       * 合成手牌故意**带展示字段**（服务端 `visible_snapshot` 会给每张牌追加
+       * `display_name` / `attribute` / `description` / `kind` / `source_cards`）——
+       * `DiscardCards.cards` 必须只有九键（`_FrozenModel` 是 extra="forbid"）。
+       * 点击顺序 = 桃(9) → 杀(7)：与手牌顺序相反 ⇒ 送出的 cards 仍按 self_hand 顺序
+       * （`_discard` 的 `combinations` 也是手牌顺序；顺序是成员判定的一部分）。 */
+      const decorated = (id, name) => ({
+        ...synthCard(id, name),
+        display_name: name, attribute: "普通", description: `${name}的描述`,
+        kind: "normal", source_cards: [],
+      });
+      const decoratedHand = [decorated(7, "杀"), decorated(3, "闪"), decorated(9, "桃")];
+      const skeletonPending = {
+        kind: "DISCARD", actor: 0, seq: 51, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 2 张手牌。", count: 2, structural: true,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 51, cards: [] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      const skeletonView = synthView(skeletonPending);
+      skeletonView.snapshot.self_hand = decoratedHand;
+      const viewBefore = ui.state.view;
+      ui.state.view = skeletonView;
+      ui.resetSelection();
+      ui.state.picks = [9, 7]; // 点击顺序：桃 → 杀（与手牌顺序相反）
+      const skeletonAction = ui.buildAction();
+      const nineKeys = JSON.stringify(Object.keys(ui.bareCardRef(decoratedHand[0])).sort());
+      check("U-HS-12 structural 弃牌：按 self_hand 顺序拼 cards（点击顺序不上行）、只带九键",
+        skeletonAction !== null && skeletonAction.kind === "DiscardCards"
+          && skeletonAction.answers_seq === 51
+          && JSON.stringify(skeletonAction.cards.map((card) => card.card_id)) === "[7,9]"
+          && skeletonAction.cards.every((card) => JSON.stringify(Object.keys(card).sort()) === nineKeys)
+          && skeletonAction.cards.every(
+            (card) => card.display_name === undefined && card.description === undefined),
+        `action=${JSON.stringify(skeletonAction && skeletonAction.cards.map((card) => card && card.card_id))} keys=${JSON.stringify(skeletonAction && skeletonAction.cards.map((card) => Object.keys(card).sort()))}`);
+
+      ui.state.picks = [7];
+      check("U-HS-13 structural 弃牌：没选够 pending.count 张 ⇒ 不可提交（维持今天的 affordance）",
+        ui.buildAction() === null, `picks=${JSON.stringify(ui.state.picks)}`);
+
+      // 回归：合成 / 旧载荷（**没有** structural）仍是"在 legal_actions 里反查那一条"。
+      const oldPending = { ...skeletonPending, seq: 52, count: 1 };
+      delete oldPending.structural;
+      oldPending.legal_actions = [
+        { kind: "DiscardCards", answers_seq: 52, cards: [synthCard(7, "杀")] },
+        { kind: "DiscardCards", answers_seq: 52, cards: [synthCard(3, "闪")] },
+      ];
+      const oldView = synthView(oldPending);
+      oldView.snapshot.self_hand = decoratedHand;
+      ui.state.view = oldView;
+      ui.resetSelection();
+      ui.state.picks = [3];
+      const oldAction = ui.buildAction();
+      check("U-HS-14 没有 structural 的旧载荷：仍按集合反查候选（老路径不回归）",
+        oldAction !== null
+          && JSON.stringify(oldAction) === JSON.stringify(oldPending.legal_actions[1]),
+        `action=${JSON.stringify(oldAction)}`);
+      ui.state.view = viewBefore;
+      ui.resetSelection();
     } finally {
-      hand.scrollWidth = saved.scrollWidth;
-      hand.clientWidth = saved.clientWidth;
-      hand.scrollLeft = saved.scrollLeft;
-      hand.querySelector = saved.querySelector;
+      delete hand.innerHTML;
+      if (saved.ownQuerySelector) hand.querySelector = saved.querySelector;
+      else delete hand.querySelector;
+      for (const key of ["clientWidth", "scrollWidth", "scrollLeft"]) {
+        if (saved[key] === undefined) delete hand[key];
+        else hand[key] = saved[key];
+      }
       ui.syncHandNav();
     }
-    check("U1-02c14 翻页常量 = 1s / 3 张（用户口径）",
-      ui.HAND_SCROLL_MS === 1000 && ui.HAND_SCROLL_CARDS === 3,
-      `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS}`);
+    check("U1-02c14 旧的「3 张牌距 / 1s 匀减速」已撤：一页只由 handPageStep（可用宽 − 一张牌）给",
+      ui.HAND_SCROLL_MS === undefined && ui.HAND_SCROLL_CARDS === undefined
+        && ui.handScrollStepWidth === undefined
+        && typeof ui.handPageStep === "function" && ui.handPageStep() !== undefined,
+      `ms=${ui.HAND_SCROLL_MS} cards=${ui.HAND_SCROLL_CARDS} page=${typeof ui.handPageStep === "function" ? ui.handPageStep() : "undefined"}`);
+  }
+
+  /* ---- hand-stack 票 01 验收修复（2026-12-07 用户报障）：回放期间手牌**不是** `.dis` ----
+   *
+   * 用户原话：「现在出牌、技能、各种操作后，所有手牌会短暂全部置灰，而且不会增加 z 轴，
+   * 我记得以前不是这样。」根因：回放期 `renderTable` 给每张牌 `selectable: false`，
+   * `cardChip` 于是把它们画成 `.dis`；票 03 起 `.dis` 是不透明灰度，于是每个动作之后回放
+   * 的每一帧都闪一次灰。而且 `.dis` 被悬停选择器 `:not(.dis)` 排除 ⇒ 牌也不再抬起来。
+   * 新合同：回放期 = `.inactive`（无 `.dis` / `.is-pickable` / `.static`、不派发 click），
+   * 悬停的 z / 抬升照旧；**真实询问**里不可用的牌仍是 `.dis`（永久置灰不动）。
+   */
+  {
+    const hand = $("t-hand");
+    const playbackView = synthView(null);
+    playbackView.snapshot.self_hand = [synthCard(31, "杀"), synthCard(32, "闪")];
+    ui.state.view = playbackView;
+    ui.state.liveView = playbackView;
+    ui.resetSelection();
+    ui.state.playback = { body: playbackView, records: [], index: 0, live: false };
+    try {
+      ui.renderTable();
+      const chips = Array.from(hand.children);
+      check("U-PLAY-01 回放期间手牌不置灰：无 .dis / .is-pickable / .static，画成 .inactive 且不派发 click",
+        chips.length === 2
+          && chips.every((chip) => !chip.classList.contains("dis")
+            && !chip.classList.contains("is-pickable")
+            && !chip.classList.contains("static")
+            && chip.classList.contains("inactive"))
+          && chips.every((chip) => !(chip.listeners.click || []).length),
+        `classes=${chips.map((chip) => chip.className).join(" | ")}`);
+    } finally {
+      ui.state.playback = null;
+      ui.state.liveView = null;
+    }
+
+    const unusable = synthCard(31, "杀");
+    const usable = synthCard(32, "闪");
+    const askView = synthView({
+      kind: "PLAY_PHASE", actor: 0, seq: 100, prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
+      legal_actions: [{ kind: "UseCard", answers_seq: 100, card: usable, targets: [] }],
+      candidate_index: {
+        "32": { card: usable, pool: [], combos: [[]], min_targets: 0, max_targets: 0 },
+      },
+      virtual_index: {}, option_seats: {}, context: null,
+    });
+    askView.snapshot.self_hand = [unusable, usable];
+    ui.state.view = askView;
+    ui.resetSelection();
+    ui.renderTable();
+    ui.renderPending(askView);
+    const askChips = Array.from(hand.children);
+    check("U-PLAY-02 真实询问里不可用的牌仍置灰（永久 .dis 不动；灰度值归票 03 的测试）",
+      askChips.length === 2
+        && askChips[0].classList.contains("dis")
+        && !askChips[0].classList.contains("inactive")
+        && !askChips[1].classList.contains("dis"),
+      `dis=${askChips.map((chip) => chip.classList.contains("dis")).join(",")}`);
+  }
+
+  /* ---- 2026-12-07 弃牌可弃池（hand-stack 票 02）：哪几张弃不掉 ----
+   *
+   * 投影只对 `DISCARD`、且只在应答者视角下发 `pickable`（= 候选生成期那份
+   * `counts_toward_hand` 池）；前端按它把池外的牌画常规置灰（沿用 `.dis`，不新增
+   * 半透明 / 去色类）并拒绝收进 `state.picks`。**键缺席 = 合成 / 旧载荷** ⇒ fail-closed
+   * 退回今天的行为（一律可点、点了就收）。这里不看堆叠步长，故不依赖票 01 的宽度夹具。
+   */
+  {
+    const hand = $("t-hand");
+    const discardPending = (pickable) => {
+      const pending = {
+        kind: "DISCARD", actor: 0, seq: 50, timing: "PHASE_DISCARD",
+        prompt: "弃牌阶段：请弃置 2 张手牌。", count: 2,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: 50, cards: [synthCard(1, "杀")] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      if (pickable !== null) pending.pickable = pickable;
+      return pending;
+    };
+    const showDiscardHand = (pickable) => {
+      const view = synthView(discardPending(pickable));
+      view.snapshot.self_hand = [1, 2, 3, 4].map((id) => synthCard(id, "杀"));
+      ui.state.view = view;
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+    };
+    const chipOf = (cardId) => Array.from(hand.children).find(
+      (chip) => chip.getAttribute("data-card-id") === String(cardId));
+    const clickCard = (chip) => (chip.listeners.click || []).forEach((fn) => fn({ target: chip }));
+    const classesOf = (chip) => Array.from(chip.classList.set).join(" ");
+    const savedView = ui.state.view;
+    try {
+      showDiscardHand([1, 2, 4]);
+      check("U-HS-05 弃牌询问：池外的牌画常规置灰（.dis），池内的不灰、仍挂 .is-pickable（Q16 不变）",
+        hand.children.length === 4
+          && chipOf(3).classList.contains("dis")
+          && !chipOf(3).classList.contains("is-pickable")
+          && [1, 2, 4].every((id) => !chipOf(id).classList.contains("dis")
+            && chipOf(id).classList.contains("is-pickable")),
+        `池外=${classesOf(chipOf(3))} 池内=${classesOf(chipOf(1))}`);
+
+      clickCard(chipOf(3));
+      check("U-HS-06 点不可弃的牌：state.picks 不变、也不画 .picked",
+        JSON.stringify(ui.state.picks) === "[]"
+          && !chipOf(3).classList.contains("picked"),
+        `picks=${JSON.stringify(ui.state.picks)} picked=${chipOf(3).classList.contains("picked")}`);
+
+      clickCard(chipOf(2));
+      check("U-HS-07 点可弃的牌：照旧收进 state.picks 并画 .picked（灰 / 拒点只针对池外）",
+        JSON.stringify(ui.state.picks) === "[2]"
+          && chipOf(2).classList.contains("picked")
+          && !chipOf(2).classList.contains("dis"),
+        `picks=${JSON.stringify(ui.state.picks)} 类=${classesOf(chipOf(2))}`);
+
+      // 池外的牌**即使已经在 picks 里**也不画已选：它本来就选不进去（契约 = 永不 `.picked`）。
+      ui.state.picks = [3];
+      ui.renderTable();
+      check("U-HS-08 池外的牌即使在 picks 里也不画 .picked（仍是 .dis）",
+        !chipOf(3).classList.contains("picked") && chipOf(3).classList.contains("dis"),
+        `类=${classesOf(chipOf(3))}`);
+
+      showDiscardHand(null);
+      clickCard(chipOf(3));
+      check("U-HS-09 pickable 缺席（合成 / 旧载荷）：fail-closed 与今天一致（不灰、点了就收）",
+        JSON.stringify(ui.state.picks) === "[3]"
+          && !chipOf(3).classList.contains("dis")
+          && chipOf(3).classList.contains("picked"),
+        `picks=${JSON.stringify(ui.state.picks)} 类=${classesOf(chipOf(3))}`);
+    } finally {
+      ui.state.view = savedView;
+      ui.resetSelection();
+      if (savedView) ui.renderTable();
+    }
+  }
+
+  /* ---- 2026-12-07 弃牌保留模式（hand-stack 票 03）：点手牌 = "这张留下" ----
+   *
+   * 合成 12 张 / `count=8` / `pickable=12`（留 4、弃 8）：提示区选项位出现保留按钮，
+   * 进入后按钮整键反白、提示行切"选要保留"；点 4 张 → 提交送出的 `DiscardCards.cards`
+   * 恰是**其余 8 张**（按 self_hand 顺序、只带九键）。切换模式清空已选；已选牌仍是
+   * 同一套 `.picked` + z 阶梯（Q9-2 / Q12）。
+   *
+   * 额外一条（spec §5-5）：可弃池比手牌短（12 张 / pickable=10 / count=8 ⇒ 留 2）时，
+   * 那 2 张自动留下的牌在两种模式下都不可点、画常规 `.dis`；保留模式另带底部
+   * 「不计入上限」小字 + 悬停 title，提示行点名（≤3 个名字）。
+   */
+  {
+    const hand = $("t-hand");
+    const savedView = ui.state.view;
+    const savedTemplates = { ...ui.promptFileTemplates };
+    const NAMES = {
+      1: "杀", 2: "闪", 3: "桃", 4: "酒", 5: "决斗", 6: "过河拆桥",
+      7: "顺手牵羊", 8: "五谷丰登", 9: "桃园结义", 10: "南蛮入侵",
+      11: "无中生有", 12: "无懈可击",
+    };
+    const cardOf = (id) => ({
+      ...synthCard(id, NAMES[id] || `牌${id}`),
+      display_name: NAMES[id] || `牌${id}`,
+      description: `${NAMES[id] || id}的描述`,
+      kind: "normal", attribute: "普通", source_cards: [],
+    });
+    const discardPending = (options = {}) => {
+      const count = options.count === undefined ? 8 : options.count;
+      const seq = options.seq || 61;
+      const pending = {
+        kind: "DISCARD", actor: 0, seq, timing: "PHASE_DISCARD",
+        prompt: `弃牌阶段：请弃置 ${count} 张手牌。`, count,
+        legal_actions: [{ kind: "DiscardCards", answers_seq: seq, cards: [] }],
+        candidate_index: {}, context: null, option_seats: {},
+      };
+      if (options.pickable !== undefined) pending.pickable = options.pickable;
+      if (options.structural !== false) pending.structural = true;
+      if (options.skillId) pending.skill_id = options.skillId;
+      return pending;
+    };
+    const showDiscard = (ids, options = {}) => {
+      const view = synthView(discardPending(options));
+      view.snapshot.self_hand = ids.map(cardOf);
+      ui.state.view = view;
+      ui.resetSelection();
+      ui.renderTable();
+      ui.renderPending(view);
+      return view;
+    };
+    const keepButton = () => Array.from($("t-options").children)
+      .find((node) => hasClassText(node, "proto-keep"));
+    const chipOf = (id) => Array.from(hand.children).find(
+      (chip) => chip.getAttribute("data-card-id") === String(id));
+    const clickCard = (id) => {
+      const chip = chipOf(id);
+      if (chip) (chip.listeners.click || []).forEach((fn) => fn({ target: chip }));
+    };
+    const clickKeep = () => {
+      const button = keepButton();
+      if (button) (button.listeners.click || []).forEach((fn) => fn({ target: button }));
+    };
+    const classesOf = (chip) => Array.from(chip.classList.set).join(" ");
+    const nineKeys = JSON.stringify(Object.keys(ui.bareCardRef(cardOf(1))).sort());
+    const IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    try {
+      showDiscard(IDS, { pickable: IDS });
+      const button = keepButton();
+      check("U-KEEP-01 12 张 / 弃 8 / 留 4：提示区选项位出现「改为选要保留的牌（4 张）」",
+        Boolean(button) && button.textContent === "改为选要保留的牌（4 张）"
+          && button.parentNode === $("t-options")
+          && button.classList.contains("opt") && button.type === "button",
+        `按钮=${button && button.textContent} 父=${button && button.parentNode && button.parentNode.className}`);
+
+      clickKeep();
+      const onButton = keepButton();
+      check("U-KEEP-02 进入保留模式：整键反白（.is-on）、文案改「改为选要弃置的牌（8 张）」、提示行切「选要保留」",
+        ui.state.keepMode === true
+          && Boolean(onButton) && onButton.classList.contains("is-on")
+          && onButton.textContent === "改为选要弃置的牌（8 张）"
+          && $("t-target-hint").textContent
+            === "点手牌选要保留的牌：共 4 张（已选 0 张），其余 8 张提交时弃置。",
+        `mode=${ui.state.keepMode} 按钮=${onButton && onButton.textContent} 提示="${$("t-target-hint").textContent}"`);
+
+      /* 主提示行归 `prompts.js` 的模板层管（有模板就覆盖服务端那句）。保留模式的提示行
+       * 必须**不**跟着被冲掉：它住在 `#t-target-hint`，渲染器写完模板层再碰不到它。 */
+      ui.promptFileTemplates["hero.demo.keepprompt"] = { ask: "模板覆盖的主提示行" };
+      showDiscard(IDS, { pickable: IDS, seq: 62, skillId: "hero.demo.keepprompt" });
+      clickKeep();
+      check("U-KEEP-02b 文案模板覆盖主提示行时，保留模式的提示行仍完整（不被 prompts.js 冲掉）",
+        $("t-prompt").textContent === "模板覆盖的主提示行"
+          && $("t-target-hint").textContent.startsWith("点手牌选要保留的牌：共 4 张（已选 0 张）"),
+        `主提示="${$("t-prompt").textContent}" 提示行="${$("t-target-hint").textContent}"`);
+      delete ui.promptFileTemplates["hero.demo.keepprompt"];
+
+      showDiscard(IDS, { pickable: IDS, seq: 63 });
+      clickKeep();
+      clickCard(12); clickCard(5); clickCard(2);
+      check("U-KEEP-03a 保留模式：还差 1 张时页脚写「还要选 1 张手牌保留。」",
+        ui.state.picks.length === 3
+          && $("t-choice").textContent === "还要选 1 张手牌保留。",
+        `picks=${JSON.stringify(ui.state.picks)} 页脚="${$("t-choice").textContent}"`);
+      clickCard(9);
+      const keepAction = ui.buildAction();
+      check("U-KEEP-03 保留模式点 4 张 → 提交送出的正是其余 8 张（self_hand 顺序、只带九键）",
+        keepAction !== null && keepAction.kind === "DiscardCards"
+          && keepAction.answers_seq === 63
+          && JSON.stringify(keepAction.cards.map((card) => card.card_id)) === "[1,3,4,6,7,8,10,11]"
+          && keepAction.cards.every(
+            (card) => JSON.stringify(Object.keys(card).sort()) === nineKeys)
+          && keepAction.cards.every(
+            (card) => card.display_name === undefined && card.description === undefined)
+          && $("t-choice").textContent === "可以提交（弃置其余 8 张）。",
+        `action=${JSON.stringify(keepAction && keepAction.cards.map((card) => card.card_id))} 页脚="${$("t-choice").textContent}"`);
+      /* 验收修复（2026-12-07）：保留模式造的是**补集**（8 张），而 `picks` 是留下的 4 张。
+       * `submitAction` 会**无条件**先问 `selectionError`——旧实现拿 `picks.length` 比
+       * `action.cards.length`（4 !== 8），于是点「提交」在发请求前就被拦成「要弃 8 张牌
+       * （已选 4）」（`refreshSubmit` 算的是 `buildAction()`，按钮本身是亮的 ⇒ 表面症状是
+       * "按钮亮着但没反应"）。这条断言直接钉那个前置闸，不许它再另数一遍张数。 */
+      const keepBlocked = ui.selectionError(keepAction, ui.state.view.pending);
+      check("U-KEEP-03c 保留模式的补集能过 selectionError（提交键不被旧 count 比较锁死）",
+        keepAction !== null && keepBlocked === null,
+        `blocked="${keepBlocked}" cards=${keepAction && keepAction.cards.length} picks=${ui.state.picks.length}`);
+
+      clickKeep();
+      check("U-KEEP-04 切换模式即清空已选：回到弃置模式后 picks=[]、按钮/提示行都回到弃置档",
+        ui.state.keepMode === false && ui.state.picks.length === 0
+          && keepButton().textContent === "改为选要保留的牌（4 张）"
+          && $("t-target-hint").textContent
+            === "点手牌选要弃置的牌：共 8 张（已选 0 张）。",
+        `mode=${ui.state.keepMode} picks=${JSON.stringify(ui.state.picks)} 按钮=${keepButton() && keepButton().textContent}`);
+
+      clickKeep();
+      clickCard(2); clickCard(5);
+      check("U-KEEP-05 已选牌画 .picked 且 z 高于未选（同一套 z 阶梯；不是第二套标记）",
+        [2, 5].every((id) => chipOf(id).classList.contains("picked")
+          && !chipOf(id).classList.contains("dis"))
+          && !chipOf(1).classList.contains("picked")
+          && /#t-hand \.card\.face\s*\{[^}]*z-index:\s*1\s*;/.test(css)
+          && /#t-hand \.card\.face\.picked\s*\{[^}]*z-index:\s*2\s*;/.test(css),
+        `已选=${[2, 5].map((id) => classesOf(chipOf(id))).join(" | ")} 未选=${classesOf(chipOf(1))}`);
+      clickCard(9); clickCard(12);
+      clickCard(1);
+      check("U-KEEP-05b 保留模式封顶 = 要留的张数（4 张已满后再点第 5 张不进）",
+        ui.state.picks.length === 4
+          && JSON.stringify(ui.state.picks) === "[2,5,9,12]"
+          && !chipOf(1).classList.contains("picked"),
+        `picks=${JSON.stringify(ui.state.picks)}`);
+
+      /* spec §5-5：可弃池比手牌短 ⇒ 池外的牌自动留下。两种模式下都不可点；保留模式
+       * 画**常规** `.dis`（不搬变体 A 的灰牌面 / 去色）+ 底部「不计入上限」+ 悬停理由，
+       * 提示行点名（最多 3 个）。 */
+      const PICKABLE10 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+      const autoMark = (chip) => Array.from(chip.children)
+        .find((child) => hasClassText(child, "discard-auto-mark"));
+      showDiscard(IDS, { pickable: PICKABLE10, seq: 64 });
+      check("U-KEEP-06a 可弃池 10 / 弃 8 / 留 2：按钮「改为选要保留的牌（2 张）」；弃置模式下提示行也点名这 2 张",
+        Boolean(keepButton()) && keepButton().textContent === "改为选要保留的牌（2 张）"
+          && $("t-target-hint").textContent.includes(
+            "另有 2 张不计入上限、自动留下（无中生有、无懈可击）。"),
+        `提示="${$("t-target-hint").textContent}"`);
+      clickKeep();
+      const autoChips = [11, 12].map((id) => chipOf(id));
+      check("U-KEEP-06b 保留模式：2 张自动留下的牌点不动、画常规 .dis、底部「不计入上限」、悬停 title、提示行点名",
+        autoChips.every((chip) => chip.classList.contains("dis")
+          && !chip.classList.contains("is-pickable")
+          && !chip.classList.contains("picked")
+          && !chip.classList.contains("static")
+          && String(chip.getAttribute("title") || "").includes("不计入手牌上限")
+          && Boolean(autoMark(chip)) && autoMark(chip).textContent === "不计入上限")
+          && $("t-target-hint").textContent.startsWith("点手牌选要保留的牌：共 2 张（已选 0 张）")
+          && $("t-target-hint").textContent.includes(
+            "另有 2 张不计入上限、自动留下（无中生有、无懈可击）。"),
+        `提示="${$("t-target-hint").textContent}" 类=${autoChips.map(classesOf).join(" | ")}`);
+      clickCard(11); clickCard(12);
+      clickCard(3); clickCard(7);
+      const poolShortAction = ui.buildAction();
+      check("U-KEEP-06c 保留模式点 2 张 → 送补集 8 张；自动留下的 2 张不入 cards、也点不进 picks",
+        ui.state.picks.length === 2
+          && poolShortAction !== null
+          && JSON.stringify(poolShortAction.cards.map((card) => card.card_id))
+            === "[1,2,4,5,6,8,9,10]",
+        `picks=${JSON.stringify(ui.state.picks)} action=${JSON.stringify(poolShortAction && poolShortAction.cards.map((card) => card.card_id))}`);
+      clickKeep();
+      check("U-KEEP-06d 同一局面在弃置模式：那 2 张仍是 .dis、点不动、不画「不计入上限」小字",
+        [11, 12].every((id) => chipOf(id).classList.contains("dis")
+          && !chipOf(id).classList.contains("is-pickable")
+          && !chipOf(id).classList.contains("picked")
+          && !autoMark(chipOf(id)))
+          && [11, 12].every((id) => {
+            clickCard(id);
+            return !ui.state.picks.includes(id);
+          }),
+        `类=${[11, 12].map((id) => classesOf(chipOf(id))).join(" | ")} picks=${JSON.stringify(ui.state.picks)}`);
+
+      // 点名最多 3 个，多出来的收成「……」。
+      showDiscard([...IDS, 13, 14], { pickable: PICKABLE10, seq: 68 });
+      check("U-KEEP-06e 提示行点名最多 3 个名字，多出来的收成「……」",
+        $("t-target-hint").textContent.includes(
+          "另有 4 张不计入上限、自动留下（无中生有、无懈可击、牌13……）。"),
+        `提示="${$("t-target-hint").textContent}"`);
+
+      // 出现条件 = `0 < 留 < 弃`，且 `pending.pickable` 的**缺席是保证**（fail-closed）。
+      showDiscard(IDS, { pickable: undefined, seq: 65 });
+      check("U-KEEP-07 pending.pickable 缺席（合成 / 旧载荷）：没有保留按钮，行为与今天一致",
+        keepButton() === undefined && ui.state.keepMode === false,
+        `按钮=${Boolean(keepButton())} mode=${ui.state.keepMode}`);
+      showDiscard(IDS, { pickable: IDS, count: 12, seq: 66 });
+      check("U-KEEP-08a 留 0 张（12 张全弃）⇒ 不出现保留按钮（0 < 留 不成立）",
+        keepButton() === undefined,
+        `按钮=${Boolean(keepButton())}`);
+      showDiscard([1, 2, 3, 4, 5, 6, 7, 8], { pickable: [1, 2, 3, 4, 5, 6, 7, 8], count: 4, seq: 67 });
+      check("U-KEEP-08b 留 = 弃（8 张弃 4、留 4）⇒ 不出现保留按钮（留 < 弃 不成立）",
+        keepButton() === undefined,
+        `按钮=${Boolean(keepButton())}`);
+
+      const planKeep = ui.discardPlan(discardPending({ pickable: IDS }), [2, 5], true);
+      const planDiscard = ui.discardPlan(discardPending({ pickable: IDS }), [2, 5], false);
+      const planLegacy = ui.discardPlan(discardPending({ pickable: undefined }), [2, 5], false);
+      check("U-KEEP-09 discardPlan 是两种模式的同一份派生：弃 = 池 − 已选 / 已选 ∩ 池，cap/need 同源",
+        planKeep.cap === 4 && planKeep.need === 2 && planKeep.ok === false
+          && JSON.stringify(planKeep.discard) === "[1,3,4,6,7,8,9,10,11,12]"
+          && JSON.stringify(planKeep.keep) === "[2,5]"
+          && planDiscard.cap === 8 && planDiscard.need === 6 && planDiscard.ok === false
+          && JSON.stringify(planDiscard.discard) === "[2,5]"
+          && planLegacy.cap === 8 && planLegacy.need === 6
+          && JSON.stringify(planLegacy.discard) === "[2,5]",
+        `keep=${JSON.stringify(planKeep)} discard=${JSON.stringify(planDiscard)} legacy=${JSON.stringify(planLegacy)}`);
+
+      ui.state.keepMode = true;
+      ui.state.picks = [1];
+      ui.resetSelection();
+      check("U-KEEP-10 resetSelection 清掉 state.keepMode（与 picks 同生共死）",
+        ui.state.keepMode === false && ui.state.picks.length === 0,
+        `mode=${ui.state.keepMode} picks=${JSON.stringify(ui.state.picks)}`);
+    } finally {
+      ui.state.view = savedView;
+      for (const key of Object.keys(ui.promptFileTemplates)) delete ui.promptFileTemplates[key];
+      Object.assign(ui.promptFileTemplates, savedTemplates);
+      ui.resetSelection();
+      if (savedView) {
+        ui.renderTable();
+        ui.renderPending(savedView);
+      }
+    }
   }
 
   check("U1-02c15 牌面印**全名**；3 字起让开左上玉牌、按 62÷字数 收字号（用户 2026-12-04 第二/三轮）",
@@ -13678,21 +14266,38 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     await ui.submitAction();
     return true;
   };
-  /** 弃牌阶段：界面没有手选路径（spec D10），按"前 N 张手牌"补 picks 再提交。 */
+  /** 弃牌阶段：界面没有手选路径（spec D10），按 `pending.count` 补 picks 再提交。
+   *
+   * hand-stack 票 05：线上候选只有一副**骨架**（`legal_actions[0].cards` 恒为空），故张数
+   * 只能读 `pending.count`；picks 取 `self_hand` 的前 N 张（按手牌顺序——`buildAction` 的
+   * 骨架分支也按同一顺序拼 `DiscardCards.cards`，顺序即成员判定的一个字段）。
+   * 每次提交留一份读数（`discardRuns`），给下面 U-HS-10/11 的真会话断言。
+   */
+  const discardRuns = [];
   const discardPhase = async () => {
     const pending = ui.state.view.pending;
     if (!pending || pending.kind !== "DISCARD") return false;
-    const first = (pending.legal_actions || []).find((action) => action.kind === "DiscardCards");
-    if (!first) return false;
-    const need = (first.cards || []).length;
+    const need = Number(pending.count || 0);
     const hand = (ui.state.view.snapshot.self_hand || []).map((card) => card.card_id);
-    if (hand.length < need) return false;
+    if (need <= 0 || hand.length < need) return false;
     ui.resetSelection();
     ui.state.picks = hand.slice(0, need);
     ui.renderTable();
     ui.renderPending(ui.state.view);
     if (ui.buildAction() === null) return false;
+    const seq = pending.seq;
+    const cursor = ui.state.cursor;
     await ui.submitAction();
+    const after = ui.state.view.pending;
+    discardRuns.push({
+      seq,
+      need,
+      skeleton: (pending.legal_actions || []).length === 1
+        && (((pending.legal_actions || [])[0] || {}).cards || []).length === 0,
+      structural: pending.structural === true,
+      accepted: ui.state.cursor > cursor
+        && !(after && after.kind === "DISCARD" && after.seq === seq),
+    });
     return true;
   };
 
@@ -13852,6 +14457,59 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     baguaIndex >= 0 && ui.state.lastRejectReason === ""
       && Boolean(ui.state.view && (ui.state.view.finished || ui.state.view.pending)),
     `index=${baguaIndex} reject="${ui.state.lastRejectReason}" pending=${ui.state.view && (ui.state.view.pending && ui.state.view.pending.kind)}`);
+
+  /* ---- hand-stack 票 05：真会话的弃牌阶段 —— 线上骨架 + 提交成功 ----
+   *
+   * 座位 0 = 关羽（4 hp、无摸牌 / 弃牌相关技能）：自己的第一个回合摸两张后手牌 6 > 4 ⇒
+   * 弃牌阶段**必然**到来（把出牌阶段直接结束即可）。三条事实：
+   *   ① 线上 `pending` 只有一副空 cards 的骨架（不再是 C(池, count) 全枚举）；
+   *   ② `discardPhase()` 按 `pending.count` 选牌（不是从候选的 `cards.length` 读张数）；
+   *   ③ 提交被服务端**接受**（视图前进：cursor 变大、同一 seq 的 DISCARD 不再挂着）。
+   */
+  {
+    const runsBefore = discardRuns.length;
+    await newSession(11, { player_count: 2, my_hero: "guanyu" });
+    let disc = null;
+    for (let step = 0; step < 80; step += 1) {
+      const pending = ui.state.view.pending;
+      if (!pending) break;
+      if (pending.actor === 0 && pending.kind === "DISCARD") { disc = pending; break; }
+      const before = pending;
+      let moved = false;
+      if (pending.actor === 0 && pending.kind === "PLAY_PHASE") moved = await endPlayPhase();
+      if (!moved) moved = await passResponse();
+      if (!moved) await advanceOnce();
+      if (ui.state.view.pending === before) break; // 这一轮没推进 ⇒ 别死循环
+    }
+    const legal = (disc && disc.legal_actions) || [];
+    // hand-stack 票 02 评审修复：读取方断言走**真实产出路径**——`pickable` 由投影
+    // （`projection.pending_payload`）从候选生成期那份池转发，上面 U-HS-05..09 是合成的面；
+    // 这里读真会话真载荷。本局座位 0 = 关羽、手里没有「不计入上限」的牌 ⇒ 池 = 全部手牌，
+    // 故 `pickable` 必须与**同一份真视图的** `self_hand` 等长且覆盖每一张。
+    const discHand = disc
+      ? (ui.state.view.snapshot.self_hand || []).map((card) => card.card_id)
+      : [];
+    const discPickable = (disc && disc.pickable) || null;
+    const pickableCoversHand = Array.isArray(discPickable)
+      && discPickable.length === discHand.length
+      && discHand.every((id) => discPickable.map(String).includes(String(id)));
+    check("U-HS-10 真会话弃牌阶段：线上是一副骨架（1 条空 cards 的 DiscardCards + structural + count），且投影下发 pickable = 全部手牌",
+      Boolean(disc) && disc.structural === true
+        && legal.length === 1 && legal[0].kind === "DiscardCards"
+        && (legal[0].cards || []).length === 0
+        && Number(disc.count) > 0
+        && disc.seq === legal[0].answers_seq
+        && pickableCoversHand,
+      `discard=${Boolean(disc)} structural=${disc && disc.structural} legal=${legal.length} cards=${legal[0] && (legal[0].cards || []).length} count=${disc && disc.count} pickable=${Array.isArray(discPickable) ? discPickable.length : JSON.stringify(discPickable)} hand=${discHand.length} covers=${pickableCoversHand}`);
+
+    const submitted = Boolean(disc) && await discardPhase();
+    const run = discardRuns[discardRuns.length - 1];
+    check("U-HS-11 真会话弃牌：按 pending.count 选牌 → 骨架提交被服务端接受（cursor 前进 / 同一问不再挂着）",
+      submitted && discardRuns.length === runsBefore + 1
+        && run.need === Number(disc.count)
+        && run.structural === true && run.skeleton === true && run.accepted === true,
+      `submitted=${submitted} runs=${discardRuns.length - runsBefore} run=${JSON.stringify(run)}`);
+  }
 
   ui.state.view = faceView;
   ui.resetSelection();
@@ -33743,9 +34401,14 @@ check("M7-23i 打到终局之前没有「回棋盘结算」的出口（出口只
   ui.state.view.finished === false && pveReturn().hidden === true,
   `finished=${ui.state.view.finished} hidden=${pveReturn().hidden}`);
 
-const fallbackActionOf = (pending) => pending.legal_actions.find(
-  (action) => action.kind === "pass" || action.kind === "end_phase",
-) || pending.legal_actions[0];
+const fallbackActionOf = (pending) => {
+  // hand-stack 票 05：DISCARD 的线上下发只有一副骨架（`legal_actions[0]` 是空 cards 的
+  // DiscardCards，直接提交会被引擎按成员判定拒）⇒ 按 `pending.count` + `self_hand` 拼。
+  if (pending.kind === "DISCARD") return discardActionFromView(pending, ui.state.view);
+  return pending.legal_actions.find(
+    (action) => action.kind === "pass" || action.kind === "end_phase",
+  ) || pending.legal_actions[0];
+};
 let battleSteps = 0;
 while (!ui.state.view.finished && battleSteps < 200) {
   const pending = ui.state.view.pending;

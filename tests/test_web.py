@@ -14,6 +14,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from math import comb
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,7 @@ from sgs.state import (  # noqa: E402
     ActivateSkill,
     ArrangeQuery,
     AskPolicy,
+    DiscardCards,
     EndPhase,
     FrameKind,
     Pass,
@@ -21051,3 +21053,242 @@ def test_a_zhengsu_badge_disappears_once_the_task_can_no_longer_succeed() -> Non
         "标记本身不清：它仍是授予者那条效果的载体（闸门看的是座位级成功）"
     )
     assert not succeeded(player.markers[0])
+
+
+# ---------------------------------------------------------------------------
+# hand-stack 票 02：弃牌询问下发**可弃池**（`pending.pickable`）
+#
+# spec §3.3 / §2 Q10：弃牌候选只从 `counts_toward_hand` 的牌里枚举（`effects.actions._discard`），
+# 而 `DiscardQuery` 只有 `count` ⇒ 界面不知道哪张不可弃，点了只得到"这个组合不在合法候选里"。
+# 投影**只转发**候选生成期那份池（不重算规则、不加询问字段），与 `structural` / `preview` /
+# `pick_preview` 同一姿态：**键的缺席是保证**（其余询问、非应答者视角都不带它）。
+# ---------------------------------------------------------------------------
+
+
+def _discard_pending_engine(*, hand_size: int = 6):
+    """2 人局，座位 0 是界甄姬、手牌第 1 张带【洛神】的「不计入上限」标签；停在 DISCARD。
+
+    返回 ``(engine, tagged)``：``tagged`` = 那张**不可弃**的牌（弃牌候选只从
+    ``counts_toward_hand`` 的牌枚举，故它落在候选池外）。标签的来源实例是界甄姬的
+    【洛神】——没有这个武将时 ``_prune_card_tags`` 会把标签当"来源已消失"清掉。
+    """
+    from sgs.data import CardTagType
+    from sgs.state import CardTag
+
+    pack = load_content_pack(deck_profile="standard_108")
+    hand = tuple(cards_of_type(pack, "slash")[:hand_size])
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hp=3, hp_max=3, hand=hand, hero="jie_zhenji"),
+            SeatSpec(hp=4),
+        ],
+        deck=deck_excluding(pack, *hand),
+        turn_seat=0,
+    )
+    tagged = hand[0]
+    state.card_tags[tagged] = (
+        CardTag(
+            tag_type=CardTagType.LUOSHEN_HAND,
+            owner=0,
+            skill_id="hero.jie_zhenji.luoshen",
+        ),
+    )
+    engine = Engine.from_state(state, seed=1)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.DISCARD,
+    )
+    return engine, tagged
+
+
+def _discard_session(engine, *, human_seat: int = 0):
+    """把"已停在 DISCARD"的引擎挂到会话上（``pending_payload(Session)`` = 线上真路径）。"""
+    session = Session(seed=1, ai="random", timeout_seconds=None, player_count=2)
+    session.engine = engine
+    session.human_seat = human_seat
+    return session
+
+
+def test_the_discard_payload_carries_the_candidate_pool_as_pickable() -> None:
+    """投影把**候选生成期那份池**原样转发成 ``pickable``（不重算 ``counts_toward_hand``）。
+
+    期望值取规则函数 ``counts_toward_hand``（独立于投影实现）而不是候选里出现过的牌：
+    候选是池的 ``C(池, count)`` 全枚举，两者应当一致；不一致就说明投影自己算了一份池、
+    或者漏了一张。``pickable`` 是**网页载荷字段**，不进询问模型。
+    """
+    from sgs.effects import counts_toward_hand
+
+    engine, tagged = _discard_pending_engine()
+    pending = engine.pending
+    assert pending is not None and str(pending.kind) == "DISCARD"
+    player = engine.state.player(0)
+    pool = sorted(card for card in player.hand if counts_toward_hand(engine.state, card))
+    assert tagged in player.hand and tagged not in pool, "构造前提：那张洛神牌不计入手牌"
+
+    payload = pending_payload(_discard_session(engine))
+
+    assert payload["pickable"] == pool, (
+        "pickable = 候选生成期那份池（`_discard` 的 counts_toward_hand 过滤），升序 card_id"
+    )
+    assert tagged not in payload["pickable"], "带「不计入上限」标签的牌不可弃 ⇒ 不在池里"
+    assert "pickable" not in pending.model_dump(mode="json"), (
+        "网页载荷字段：询问模型 / 记录流 / 金录像 / _AI_READ_POINTS 一个字节不动"
+    )
+
+
+def test_the_pickable_key_is_absent_for_non_responders_and_for_other_queries() -> None:
+    """**键的缺席是保证**（与 ``structural`` / ``pick_preview`` 同一姿态）。
+
+    不是 ``DISCARD``，或者查看者不是应答者（含 409 裸 ``Query`` 与没声明查看者）⇒ 载荷里
+    没有这个键，前端 fail-closed 退回今天的行为（合成 / 旧载荷不受影响）。
+    """
+    engine, _ = _discard_pending_engine()
+    pending = engine.pending
+    assert pending is not None and str(pending.kind) == "DISCARD"
+
+    assert "pickable" in pending_payload(_discard_session(engine)), "前提：应答者视角带它"
+    assert "pickable" not in pending_payload(_discard_session(engine, human_seat=1)), (
+        "非应答者视角不带（键的缺席是保证）"
+    )
+    assert "pickable" not in pending_payload(pending, human_seat=1), "409 那条裸 Query 路径同理"
+    assert "pickable" not in pending_payload(pending), "没声明查看者 ⇒ fail-closed 不带"
+
+    play = [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and str(record.query.kind) == "PLAY_PHASE"
+    ]
+    assert play, "前提：这一局真的发过出牌阶段询问"
+    assert "pickable" not in pending_payload(play[-1], human_seat=0), (
+        "其它询问不带这个键（键的缺席是保证）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# hand-stack 票 05：DISCARD 候选**只在线上**收成一副骨架（spec §2 Q5 / §4）
+#
+# `_discard` 的 `C(池, count)` 全枚举仍留在询问模型 / 记录流 / 金录像 / AI 读的那一份；
+# `pending_payload` 只换**下发**的那一条：`legal_actions` = 一条空 cards 的 DiscardCards
+# 骨架 + `structural: true`（复用"不枚举档"语义），集合由界面按 self_hand 拼。
+# 键的缺席是保证：其余询问（与票 02 的 `pickable` 同一姿态）一个键都不多。
+# ---------------------------------------------------------------------------
+
+
+def _discard_20_engine():
+    """2 人局，座位 0 手牌 20 张、hp 4、摸牌阶段 0 张 ⇒ 停在 DISCARD 且要弃 **16** 张。
+
+    ``set_draw_phase_count(0, 0)``：本票的量级夹具要的是"20 张 / 弃 16"，摸牌阶段再摸两张
+    就变成 18 张了。`PassPlayer` 出牌阶段直接结束 —— 手牌不被用掉（构造前提）。
+    """
+    pack = load_content_pack(deck_profile="standard_108")
+    hand = tuple(cards_of_type(pack, "slash")[:20])
+    assert len(hand) == 20, "standard_108 里至少要有二十张【杀】"
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=4, hp_max=4, hand=hand), SeatSpec(hp=4)],
+        deck=deck_excluding(pack, *hand),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.set_draw_phase_count(0, 0)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.DISCARD,
+    )
+    return engine
+
+
+def test_the_discard_payload_is_one_skeleton_and_marks_itself_structural() -> None:
+    """线上只发**一条骨架** + ``structural``；询问模型（记录流 / AI 那一份）仍是全枚举。
+
+    骨架由**模型**生成（``DiscardCards(cards=(), answers_seq=query.seq).model_dump``），
+    不是手写字典——形状 / 键序 / 缺省值都由 ``sgs.state`` 那一份冻结模型说了算。
+    票 02 的 ``pickable`` 必须还在（它排在下发重排**之前**，从询问模型派生）。
+    """
+    from sgs.effects import counts_toward_hand
+
+    engine, _tagged = _discard_pending_engine()
+    query = engine.pending
+    assert query is not None and str(query.kind) == "DISCARD"
+    session = _discard_session(engine)
+
+    payload = pending_payload(session)
+
+    skeleton = DiscardCards(cards=(), answers_seq=query.seq).model_dump(mode="json")
+    assert payload["legal_actions"] == [skeleton], (
+        "线上下发只有一副骨架（cards 为空、answers_seq = 询问序号）："
+        f"{len(payload['legal_actions'])} 条 / 首条 cards={payload['legal_actions'][0]['cards']}"
+    )
+    assert payload["legal_actions"][0]["cards"] == []
+    assert payload["structural"] is True, (
+        "复用「不枚举档」语义：候选只有骨架、集合由界面拼、服务端在收答案时裁决"
+    )
+    assert payload["candidate_index"] == {}, "DISCARD 的候选索引原本就是空的（没有 action.card）"
+
+    # 票 02 的 pickable 从**询问模型**派生，排在下发重排之前 ⇒ 换骨架不影响它。
+    player = engine.state.player(0)
+    pool = sorted(card for card in player.hand if counts_toward_hand(engine.state, card))
+    assert payload["pickable"] == pool, (
+        "pickable 仍是候选生成期那份池（票 02 不回归）"
+    )
+
+    # 记录流 / 金录像 / AI 读的那一份：询问模型的 legal_actions 一条不少。
+    assert len(query.legal_actions) == comb(len(pool), query.count), (
+        "询问模型仍是 C(可弃池, count) 的全枚举："
+        f"C({len(pool)}, {query.count}) != {len(query.legal_actions)}"
+    )
+    assert len(query.model_dump(mode="json")["legal_actions"]) == len(query.legal_actions), (
+        "记录流内联的是**完整 Query**（含全枚举）——本票只动线上"
+    )
+    assert "structural" not in query.model_dump(mode="json"), (
+        "structural 是本地面（exclude=True）/ 网页载荷字段：不进记录流、金录像逐字节不变"
+    )
+    play = [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and str(record.query.kind) == "PLAY_PHASE"
+    ]
+    assert play, "前提：这一局真的发过出牌阶段询问"
+    against = pending_payload(play[-1], human_seat=0)
+    assert "structural" not in against, "其余询问不带 structural（键的缺席是保证）"
+    assert against["legal_actions"], "其余询问的候选照旧逐条下发（没有被误收成骨架）"
+
+
+def test_a_twenty_card_discard_payload_is_under_fifty_kilobytes() -> None:
+    """20 张弃 16（4845 条 / 今天 ≈11.6 MB）⇒ 线上载荷 < 50 KB；记录流那一份不动。
+
+    量级夹具（spec §1-7 的实测档）：构造 20 张手牌 / hp 4 / 摸牌 0 ⇒ ``count == 16``、
+    候选 = ``C(20, 16) = 4845``。期望的"今天多大"读**询问模型自己的 dump**（同一份候选、
+    同一个模型），不抄一个手算数字。
+    """
+    engine = _discard_20_engine()
+    query = engine.pending
+    assert query is not None and str(query.kind) == "DISCARD"
+    assert query.count == 16, f"20 张 / hp 4 ⇒ 弃 16：{query.count}"
+    assert len(query.legal_actions) == comb(20, 16) == 4845, (
+        f"引擎仍是 C(20, 16) 全枚举：{len(query.legal_actions)}"
+    )
+
+    payload = pending_payload(_discard_session(engine))
+
+    assert payload["legal_actions"] == [
+        DiscardCards(cards=(), answers_seq=query.seq).model_dump(mode="json")
+    ]
+    assert payload["structural"] is True
+    assert payload["pickable"] == sorted(engine.state.player(0).hand), (
+        "20 张全部计入上限 ⇒ 可弃池就是整副手牌"
+    )
+    wire = len(json.dumps(payload))
+    assert wire < 50_000, f"线上载荷 {wire} 字节（今天同局 11.6 MB）"
+
+    # 对照：记录流 / 金录像那一份**仍是**几百 KB 级的全枚举（本票只动投影）。
+    record_side = len(json.dumps(query.model_dump(mode="json")))
+    assert record_side > 1_000_000, (
+        f"询问模型的全枚举仍在（记录流内联它）：{record_side} 字节"
+    )
+    assert record_side > wire * 100, (
+        f"线上骨架与记录流全枚举之间必须差两个数量级：{wire} vs {record_side}"
+    )

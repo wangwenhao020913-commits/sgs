@@ -352,6 +352,11 @@ const state = {
   selectedTargets: [], // 已选目标座位
   selectedOption: null,// 内部选中态：选中的 legal_action 下标（技能 / 小选项 / 右端动作）
   picks: [],           // 手选槽位下标 / 弃牌 card_id / 提供面的面内位置
+  // hand-stack 票 03（spec §3.2）：弃牌阶段的**保留模式**。false = 点手牌 = 选要弃置的牌
+  // （今天的行为）；true = 点手牌 = 我要留下这张，提交时送补集。只在 `pending.pickable`
+  // 在场且 `0 < 留 < 弃` 时出现入口；`picks` 永远只表示"我点过的牌"，**切换模式即清空**。
+  // 与 `picks` 同生共死：`session.js:resetSelection` 一处清掉。
+  keepMode: false,
   // 排列（W6-03 / 票 01）：{key,cards,count,free,fixed,top,bottom,selected,dragging,
   // dragNode,nodes,preview,geometry}；后四个是拖拽期的纯 DOM 引用 / 折叠几何，不进载荷。
   arrange: null,

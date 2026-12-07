@@ -731,15 +731,73 @@ function renderPicker(pending) {
   renderReforgeEntry(pending);
 }
 
+/** 弃牌询问里"不计入上限、自动留下"的那几张牌的名字（spec §5-5 的提示行点名；最多列 3 个）。
+ *
+ * 池 = `pending.pickable`（票 02；键缺席 ⇒ 没有这份保证 ⇒ 不点名）；名单取自己手牌里
+ * **不在池里**的那些——服务端只转发候选生成期那份池，界面不重算 `counts_toward_hand`。
+ */
+function discardAutoKeptNames(pending) {
+  const pool = discardPickable(pending);
+  if (pool === null) return [];
+  const hand = (state.view && state.view.snapshot && state.view.snapshot.self_hand) || [];
+  return hand
+    .filter((card) => !pool.has(String(card.card_id)))
+    .map((card) => cardName(card));
+}
+
+/** 提示行里点名自动留下的那几张：`另有 2 张不计入上限、自动留下（无中生有、无懈可击）。`
+ *  （最多列 3 个名字，多出来的收成「……」；与原型同一句）。 */
+function discardAutoKeptNote(pending) {
+  const names = discardAutoKeptNames(pending);
+  if (!names.length) return "";
+  const more = names.length > 3 ? "……" : "";
+  return `另有 ${names.length} 张不计入上限、自动留下（${names.slice(0, 3).join("、")}${more}）。`;
+}
+
 /** 弃牌阶段：不铺候选按钮（引擎按 C(n,k) 枚举组合，会铺出几十个「弃牌（N张）」），
  * 只提示"还要弃几张"，实际交互是 `renderTable` 里手牌的点选（`toggleDiscardPick`）。
- * 提交态由 :func:`refreshSubmit` 统一算——`buildAction` 按 `picks` 反查那条候选。
+ * 提交态由 :func:`refreshSubmit` 统一算——`buildAction` 读唯一派生 `discardPlan`。
+ *
+ * hand-stack 票 03：提示区左侧的选项位 `#t-options` 加一个保留模式开关（不是右端按钮堆，
+ * spec §2 Q9-3）。出现条件 = `pending.pickable` 在场且 `0 < 留 < 弃`（Q9-1）；文案自带
+ * 张数、**按钮永不灰**（Q8：反选按钮的补集必须选满才亮，那是可发现性问题）。进入后整键
+ * 反白（`.is-on`，样式在 `style.css`）；两种模式共用同一套"已选 = 绿框 + √"（Q9-2）。
  */
 function renderDiscard(pending) {
   const hint = $("t-target-hint");
+  const keepers = discardKeepCap(pending);
+  const keep = discardKeepActive(pending);
+  const count = Math.max(0, Number(pending.count || 0));
+  // 池外那几张在两种模式下都自动留下：提示行点名（spec §5-5；最多 3 个名字）。
+  const autoNote = discardAutoKeptNote(pending);
   if (hint) {
-    const need = pending.count || 0;
-    hint.textContent = `点手牌选要弃置的牌：共 ${need} 张（已选 ${state.picks.length} 张）。`;
+    hint.textContent = keep
+      ? `点手牌选要保留的牌：共 ${keepers} 张（已选 ${state.picks.length} 张），其余 ${count} 张提交时弃置。${autoNote}`
+      : `点手牌选要弃置的牌：共 ${count} 张（已选 ${state.picks.length} 张）。${autoNote}`;
+  }
+  const box = $("t-options");
+  if (box && keepers !== null) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `opt proto-keep${keep ? " is-on" : ""}`;
+    button.textContent = keep
+      ? `改为选要弃置的牌（${count} 张）`
+      : `改为选要保留的牌（${keepers} 张）`;
+    button.title = keep
+      ? "回到默认：点手牌 = 选要弃置的牌"
+      : `改为点手牌 = 选要保留的牌；其余 ${count} 张提交时弃置`;
+    button.addEventListener("click", () => {
+      // 只读态（D8：回放 / 当前步骤的表面是弹窗）里不切模式——与点牌 / 点座共用
+      // `selectionEnabled` 这一条判据，不在这里另写一份。
+      if (!selectionEnabled()) return;
+      state.keepMode = !state.keepMode;
+      // 切换模式即清空：4 张"留下"不能原地变成 4 张"弃置"（spec §3.2）。
+      state.picks = [];
+      state.lastRejectReason = "";
+      renderTable();
+      renderPending(state.view);
+    });
+    box.appendChild(button);
   }
   $("btn-cancel").disabled = state.picks.length === 0;
 }
@@ -1327,10 +1385,18 @@ function refreshSubmit(pending) {
     return;
   }
   if (isDiscardPick(pending)) {
-    const need = pending.count || 0;
-    setAskChoice(ready
-      ? "可以提交。"
-      : `还要选 ${Math.max(0, need - state.picks.length)} 张手牌弃置。`);
+    // hand-stack 票 03：两种模式的"还差几张 / 能不能交"都读唯一派生 `discardPlan`——
+    // 保留模式的页脚说"还要选 N 张手牌保留 / 可以提交（弃置其余 count 张）"。
+    const keep = discardKeepActive(pending);
+    const plan = discardPlan(pending, state.picks, keep);
+    const count = Math.max(0, Number(pending.count || 0));
+    if (keep) {
+      setAskChoice(ready
+        ? `可以提交（弃置其余 ${count} 张）。`
+        : `还要选 ${plan.need} 张手牌保留。`);
+    } else {
+      setAskChoice(ready ? "可以提交。" : `还要选 ${plan.need} 张手牌弃置。`);
+    }
     return;
   }
   if (state.focusCardId !== null && isHandPick(pending)) {

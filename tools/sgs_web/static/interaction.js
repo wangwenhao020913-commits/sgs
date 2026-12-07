@@ -19,9 +19,15 @@ function identityLabel(identity) {
  * 悬停全文。置灰 / 选中 / 已选只由调用方给（手牌走 `cardFace` 的纯函数结果）；`usable`
  * （= `face.selectable`）还决定**可点高亮** `.is-pickable`（qunying 票 08，与牌桌槽位
  * 同一个类，样式只住 `style.css`）。
+ *
+ * `inactive`（hand-stack 票 01 验收修复）：**回放期间的暂不可操作**，不是"这张牌不可用"。
+ * 由 `cardFaceNode` 画成 `.inactive`（不挂 `.dis` / `.static`、不接 click），悬停的
+ * z / 抬升照旧。调用方同时把 `usable` 传 `false` ⇒ 与 `.dis` 一样不挂 `.is-pickable`，
+ * 但 `.dis` 那一条挂载点的源码事实（qunying 票 08）仍只有这一处。
  */
 function cardChip(
   card, selected, isStatic, usable = true, onClick = null, picked = false, note = "",
+  inactive = false,
 ) {
   const node = cardFaceNode(card, {
     selected,
@@ -29,26 +35,46 @@ function cardChip(
     static: isStatic,
     usable,
     note,
+    inactive,
     onClick: onClick || (() => toggleFocus(card.card_id)),
   });
   // qunying 票 08：自己的手牌面上**此刻能用的那张**要高亮（用户 2026-11-22 第三轮：能选择的
   // 卡牌也要画高亮，尤其场上的）。类名与牌桌槽位的 `.is-pickable` 同一个；`usable` 就是
   // `cardFace().selectable`，与 `.dis` 的置灰是同一判据的两个结论。置灰项 / 静态牌不加。
   if (!isStatic && usable !== false) node.classList.add("is-pickable");
+  // hand-stack 票 03（spec §2 Q15 / §3.2）：保留模式下"不计入上限、自动留下"的牌，牌面
+  // 底部挂一行 9 号小字。判据只认 `card-face.js` 那**唯一**一条理由串（不认牌名、不按
+  // 模式猜）；文案与位置都住 `style.css`，这里只加一个节点。
+  if (note === DISCARD_AUTO_KEEP_NOTE) {
+    const mark = document.createElement("span");
+    mark.className = "discard-auto-mark";
+    mark.textContent = DISCARD_AUTO_KEEP_MARK;
+    node.appendChild(mark);
+  }
   return node;
 }
 
-/** 弃牌阶段：点手牌 = 收进 / 移出待弃置集合；收够 `pending.count` 张后不再多收。
+/** 弃牌阶段：点手牌 = 收进 / 移出待弃置集合；收够这一模式的封顶后不再多收。
  *
  * 选择入口：只读态（D8，当前步骤的表面是弹窗）里 no-op——判据与点牌 / 点座共用
  * :func:`selectionEnabled`，不在这里另写一份。
+ *
+ * hand-stack 票 03：`state.picks` 只表示"我点过的牌"；`cap` 随模式走——弃置模式 = 还要
+ * 弃几张（`pending.count`），保留模式 = 还要留几张（`discardPlan(...).cap`，= 可弃数 −
+ * count）。封顶只由那份唯一派生回答，这里不再写第二个算式。
  */
 function toggleDiscardPick(cardId) {
   const pending = state.view ? state.view.pending : null;
   if (!selectionEnabled() || !isDiscardPick(pending)) return;
+  // hand-stack 票 02：收牌前再判一次**可弃池**（`pending.pickable`，与服务端候选同一份；
+  // 置灰是同一判据的另一半，见 `card-face.js:cardFace`）。`.dis` 只改外观，真 DOM 里灰着的
+  // 牌照样派发 click，键盘 / 烟测也会直接调进来 ⇒ 这道闸不能省。`pending.pickable` 缺席
+  // （合成 / 旧载荷）⇒ 一律照收：退回今天的行为，不新增约束。
+  if (!discardPickAllowed(pending, cardId)) return;
+  const plan = discardPlan(pending, state.picks, discardKeepActive(pending));
   const at = state.picks.indexOf(cardId);
   if (at >= 0) state.picks.splice(at, 1);
-  else if (state.picks.length < (pending.count || 0)) state.picks.push(cardId);
+  else if (state.picks.length < plan.cap) state.picks.push(cardId);
   state.lastRejectReason = "";
   renderTable();
   renderPending(state.view);

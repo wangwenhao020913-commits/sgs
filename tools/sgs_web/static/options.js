@@ -580,7 +580,8 @@ function optionText(choice, pending) {
 /** 这次选择的**未就绪原因**；``null`` = 可以提交。
  *
  * 判据全部来自 `legal_actions` 里的那一条候选（`spec.total` / `cards` 长度 / `order` 长度），
- * 不自己发明规则。
+ * 不自己发明规则。弃牌是例外：线上候选只有一副骨架，张数在 `pending.count` 里；两种模式
+ * （弃置 / 保留）同读唯一派生 `discardPlan`（与 `buildAction` / `refreshSubmit` 同源）。
  */
 function selectionError(action, pending) {
   if (state.preactivation && action.kind === "ActivateSkill") {
@@ -601,10 +602,18 @@ function selectionError(action, pending) {
     return null;
   }
   if (action.kind === "DiscardCards") {
-    const need = (action.cards || []).length;
-    const chosen = state.picks.length;
-    if (chosen !== need) return `要弃 ${need} 张牌（已选 ${chosen}）。`;
-    return null;
+    // hand-stack 票 03 验收修复：保留模式 `buildAction` 造的是**补集**（弃 8 张），而
+    // `state.picks` 是留下的 4 张——不能再拿 `picks.length` 去比 `action.cards.length`
+    // （4 !== 8 会把提交拦成「要弃 8 张牌（已选 4）」，点「提交」什么都不发）。
+    // 两种模式同读唯一派生 `discardPlan`（与 `buildAction` / `refreshSubmit` 同源）：
+    // `pending.pickable` 缺席时它退回弃置模式，`plan.ok` 就是 `picks.length === count`，
+    // 与旧行为一致。
+    const keep = discardKeepActive(pending);
+    const plan = discardPlan(pending, state.picks, keep);
+    if (plan.ok) return null;
+    return keep
+      ? `还要选 ${plan.need} 张手牌保留。`
+      : `要弃 ${plan.cap} 张牌（已选 ${state.picks.length}）。`;
   }
   if (action.kind === "ArrangeCards") {
     const need = (action.order || []).length;

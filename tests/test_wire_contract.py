@@ -119,8 +119,27 @@ def _check_payload(payload: dict[str, Any], *, where: str) -> tuple[dict[str, An
 
 
 def _check_actions(raw: dict[str, Any], actions: Any, *, where: str) -> None:
-    """往返后的候选动作经 ``parse_action`` 必须还原成**同一个**动作。"""
+    """往返后的候选动作经 ``parse_action`` 必须还原成**同一个**动作。
+
+    hand-stack 票 05 的**唯一例外**：``DISCARD`` 的线上载荷只发一副骨架（``cards: []``，
+    全枚举留在询问模型 / 记录流 / 金录像 / AI 读的那一份）。这一档不再逐条比对，改为钉
+    骨架本身的形状（一条、kind 对、cards 空、answers_seq = 询问序号）并证明它经 JSON →
+    ``parse_action`` 可解析——**成员判定**由引擎收答案时做（票 05 的等值性探针
+    `tests/test_action_contract.py::test_the_ui_assembled_skeleton_discard_matches_the_engine_enumeration`）。
+    """
     entries = raw["legal_actions"]
+    if raw.get("kind") == "DISCARD" and raw.get("structural") is True:
+        assert len(entries) == 1, f"{where}: 线上骨架必须恰一条：{entries}"
+        skeleton = entries[0]
+        assert skeleton["kind"] == "DiscardCards" and skeleton["cards"] == [], (
+            f"{where}: DISCARD 的骨架是空的 DiscardCards（集合由界面按手牌拼）：{skeleton}"
+        )
+        assert skeleton["answers_seq"] == raw["seq"], (
+            f"{where}: 骨架的 answers_seq 必须就是这一次询问：{skeleton}"
+        )
+        parsed_skeleton = parse_action(json.loads(json.dumps(skeleton)))
+        assert parsed_skeleton.kind == "DiscardCards" and parsed_skeleton.cards == ()
+        return
     assert len(entries) == len(actions), (
         f"{where}: legal_actions 条数变了（{len(entries)} != {len(actions)}）"
     )

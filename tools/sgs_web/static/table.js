@@ -459,6 +459,10 @@ function renderTable() {
   // 越长越压住牌面顶部的花色 / 点数。手牌张数照旧看自己的武将块（`#t-self-hand`，
   // 由座位渲染写入 `hand_count`），这里不再重复一遍。
   const hand = $("t-hand");
+  // hand-stack 票 01：重建手牌会清空内容 ⇒ 浏览器把 `scrollLeft` 夹回 0；点一张牌
+  // （`interaction.js` 的 `toggleFocus` / `toggleDiscardPick` 都重绘整表）就跳回最左端，
+  // 9 张以上每选一张都要重新翻页。重建前后存 / 取一次，同一问内的重绘不跳位。
+  const handScrollLeft = hand.scrollLeft || 0;
   hand.innerHTML = "";
   for (const card of snapshot.self_hand) {
     // 置灰 / 选中**只**由 :func:`cardFace` 从"当前询问 + 这张牌"算出（票 14 §D）：
@@ -474,9 +478,18 @@ function renderTable() {
       cardChip(
         form ? { ...form, card_id: card.card_id } : card, face.selected, false, face.selectable,
         () => activateCard(pendingNow, card, face), face.picked, face.note || "",
+        // hand-stack 票 01 验收修复（用户 2026-12-07 报障）：回放期的手牌是**暂不可操作**
+        // （`inactive`），不是"这张牌不可用"——不画 `.dis`、不挂 `.is-pickable`、不接 click，
+        // 悬停的 z / 抬升照旧。上一版传 `usable: false` 会把整行手牌画成永久置灰。
+        Boolean(state.playback),
       ),
     );
   }
+  // 手牌一屏放不下时改成"越叠越密的单行"（票 01）：按**这一份**的张数与**量出来的**
+  // 可用宽重算步长；量不到就退回 CSS 的缺省步长 120（与旧排版一致，绝不叠成一坨）。
+  applyHandStack();
+  // 宽度变过之后再放回滚位：旧值超出新上限时由浏览器夹住（同一问内不跳位）。
+  if (handScrollLeft) hand.scrollLeft = handScrollLeft;
   renderSkills(view);
   // 手牌溢出时两侧的翻页键跟着这一份手牌重算显隐 / 置灰（不占位，见 `.hand-nav`）。
   syncHandNav();
@@ -490,37 +503,126 @@ function renderTable() {
 }
 
 
-/* --------------------------------------------------- 手牌区左右翻页（用户 2026-11-30）
+/* ------------------------------------------- 手牌堆叠（hand-stack 票 01，用户 2026-12-06）
  *
- * 用户口径：**去掉原生横向滚动条**，改手牌区两侧各一颗浮动按钮；一次点 = **3 张牌距**
- * （卡宽 + 缝，跟着 `--card-w` 走，不写死），**1s 匀减速**（easeOutCubic）；连点从当前位置
- * 接着走、不排队。按钮是绝对定位的浮层：出现 / 消失**不改变手牌区的宽度与高度**。
+ * 一屏放不下时不再靠"一次 3 张牌距"的横向翻页，改成**越叠越密的单行**：第 9 张起开始
+ * 重叠，步长随张数连续压缩到下限 22（正好露出左上玉牌 x4..22）；触底仍溢出才退回翻页，
+ * 且**一次翻一页**。用户裁定见 spec §2 Q2 / Q3 / Q11 / Q12 / Q16。
+ *
+ * 步长律（单位 dsu，**只压缩不展开**）：
+ *   step = min(114 + 6, max(22, (可用宽 − 114) / (张数 − 1)))
+ * 落法（style.css）：`--hand-step` 写在 `#t-hand` 上，相邻两张 margin-left =
+ * (step − 114) × --dsu、`.hand` 的 gap 归零。step = 120 时总宽 = 8 × 114 + 7 × 6，
+ * 与旧的 gap: 6 排版**逐像素一致** ⇒ 8 张以内零变化（spec §7 的硬要求）。
+ *
+ * **可用宽必须是运行时量**：日志键是固定 px、其余是 dsu ⇒ 窄壳（<≈1215px）只放得下 7 张，
+ * 写死"8 张"必错。卡宽同样取首张牌面的 rect（取真实布局，不另抄一份卡宽）。
  */
 
-/** 一次翻页的时长（用户口径 1s）与张数。 */
-const HAND_SCROLL_MS = 1000;
-const HAND_SCROLL_CARDS = 3;
+/** 相邻两张牌的最小中心距（dsu）= 左上玉牌宽（`style.css` 的 `--card-*` 参数表）。 */
+const MIN_STEP = 22;
+/** 牌宽（dsu，= `style.css:--card-w`）：只用来把量到的 px 反解成这一屏的 dsu。 */
+const HAND_CARD_W = 114;
+/** `.hand` 的列间距（dsu）。落堆叠后 gap 归零，这个数只用来算"不重叠"的天然步长。 */
+const HAND_GAP = 6;
 
-/** 正在跑的翻页帧；连点先取消上一段，从眼下这个 `scrollLeft` 重启。 */
-let handScrollFrame = 0;
+/** 手牌张数 → 相邻两张牌的中心距（dsu）。纯函数：调用方给**量出来的**可用宽与卡宽。 */
+function handStackStep({ count, available, cardWidth, gap }) {
+  const natural = cardWidth + gap;
+  // 一张牌没有"相邻"这回事；分母兜住 1，免得除零把 step 算成 Infinity。
+  const span = Math.max(1, Number(count) - 1);
+  const fit = (available - cardWidth) / span;
+  // 量不到可用宽（NaN）时退回天然步长：宁可多占一屏，也不把牌叠成一坨。
+  if (!Number.isFinite(fit)) return natural;
+  return Math.min(natural, Math.max(MIN_STEP, fit));
+}
 
-/** 一张牌距 = 首张卡的渲染宽 + `.hand` 的列间距（取真实布局，不另抄一份卡宽）。 */
-function handScrollStepWidth() {
+/** 最近一次量到的步长（dsu）；0 = 还没量到 ⇒ 翻页键 fail-closed 不出现。 */
+let handStepNow = 0;
+
+/** 给 `#t-hand` 写一个 CSS 变量：真 DOM 走 `setProperty`；DOM 垫片的 `style` 是普通对象。 */
+function handStyleSet(hand, prop, value) {
+  const style = hand && hand.style;
+  if (!style) return;
+  if (typeof style.setProperty === "function") style.setProperty(prop, value);
+  else style[prop] = value;
+}
+
+/** 撤掉堆叠步长：CSS 的 `--hand-step` 缺省值 120 重新生效（旧排版，不重叠）。 */
+function handStyleClear(hand, prop) {
+  const style = hand && hand.style;
+  if (!style) return;
+  if (typeof style.removeProperty === "function") style.removeProperty(prop);
+  else delete style[prop];
+}
+
+/** 量一次手牌区：卡宽 / 这一屏的 dsu / 可用宽（**运行时量**，不写死张数或壳宽）。 */
+function handStackMeasure() {
   const hand = $("t-hand");
-  if (!hand) return 0;
-  let width = 0;
-  if (typeof hand.querySelector === "function") {
-    const card = hand.querySelector(".card");
-    if (card && typeof card.getBoundingClientRect === "function") {
-      width = card.getBoundingClientRect().width || 0;
-    }
+  if (!hand || typeof hand.querySelector !== "function") return null;
+  const card = hand.querySelector(".card.face");
+  if (!card || typeof card.getBoundingClientRect !== "function") return null;
+  const cardW = Number(card.getBoundingClientRect().width);
+  if (!(cardW > 0)) return null;
+  const dsu = cardW / HAND_CARD_W;
+  const style = typeof getComputedStyle === "function" ? getComputedStyle(hand) : null;
+  const padL = parseFloat((style && style.paddingLeft) || "0") || 0;
+  const padR = parseFloat((style && style.paddingRight) || "0") || 0;
+  // `clientWidth` 含 padding（不含边框 / 滚动条）⇒ 内容宽 = clientWidth − 左右内边距。
+  let boxW = Number(hand.clientWidth);
+  if (!Number.isFinite(boxW) || boxW <= 0) {
+    const rect = typeof hand.getBoundingClientRect === "function"
+      ? hand.getBoundingClientRect()
+      : null;
+    boxW = Number(rect && rect.width) || 0;
   }
-  let gap = 0;
-  if (typeof getComputedStyle === "function") {
-    const style = getComputedStyle(hand);
-    gap = parseFloat((style && (style.columnGap || style.gap)) || "0") || 0;
+  if (!(boxW > 0)) return null;
+  return { cardW, dsu, avail: boxW - padL - padR };
+}
+
+/** 把这一份手牌重新排一次：量宽 → 算步长 → 写 `--hand-step`（读数口 `data-hand-step`）。 */
+function applyHandStack() {
+  const hand = $("t-hand");
+  if (!hand) return;
+  // 量不到宽度时也换成"无 gap + 外边距"的落法：`--hand-step` 的 CSS 缺省值 120 正好 =
+  // 牌宽 114 + 旧缝 6，排版与旧版一致（不许出现"量不到就变窄"）。
+  hand.classList.add("is-overlap");
+  const measured = handStackMeasure();
+  handStepNow = 0;
+  if (!measured) {
+    // 量不到（页面隐藏 / 还没布局）时把上一次的步长也撤掉：否则换了一份更少的手牌、
+    // 又恰好在隐藏页上重绘时，旧的小步长会把新牌叠成一坨；撤掉即回到 CSS 缺省 120。
+    handStyleClear(hand, "--hand-step");
+    if (typeof hand.removeAttribute === "function") hand.removeAttribute("data-hand-step");
+    return;
   }
-  return width + gap;
+  const step = handStackStep({
+    count: hand.children.length,
+    available: measured.avail / measured.dsu,
+    cardWidth: measured.cardW / measured.dsu,
+    gap: HAND_GAP,
+  });
+  handStepNow = step;
+  handStyleSet(hand, "--hand-step", step.toFixed(2));
+  // 烟测 / 实机共用的读数口：**dsu**、1 位小数（8 张 = 120.0、60 张 = 22.0）。
+  hand.setAttribute("data-hand-step", step.toFixed(1));
+}
+
+/** 当前步长的渲染宽（px）：`--hand-step` 是 dsu，乘回这一屏的 dsu 才是滚动距离。 */
+function handStackPx() {
+  const measured = handStackMeasure();
+  if (!measured) return 0;
+  return (handStepNow || HAND_CARD_W + HAND_GAP) * measured.dsu;
+}
+
+/** 一次翻一"页"：滚过一屏、留一张牌做锚点（`可用宽 − 一张牌宽`）。
+ *
+ * 叠得密时旧的"3 张牌距"几乎不动（22 × 3 = 66），所以改成按屏翻；`max(3 张牌距, …)`
+ * 只是兜住"极窄壳的可用宽还不如 3 张牌"的退化情形，真页面上后一项恒更大。 */
+function handPageStep() {
+  const measured = handStackMeasure();
+  if (!measured) return 0;
+  return Math.max(handStackPx() * 3, measured.avail - measured.cardW);
 }
 
 function handScrollMax() {
@@ -529,14 +631,19 @@ function handScrollMax() {
   return Math.max(0, (hand.scrollWidth || 0) - (hand.clientWidth || 0));
 }
 
-/** 两侧键的显隐 / 置灰：**只在溢出时出现**，到头置灰；不占手牌区任何布局空间。 */
+/** 两侧键的显隐 / 置灰：**只有步长触底 22 且仍溢出**才出现（8~39 张靠叠堆一屏放下，
+ *  不该出现翻页键）；到头置灰；不占手牌区任何布局空间。 */
 function syncHandNav() {
   const hand = $("t-hand");
   const prev = $("t-hand-prev");
   const next = $("t-hand-next");
   if (!hand || !prev || !next) return;
+  // 上一次渲染若发生在隐藏页上（量不到宽度 ⇒ 步长被撤掉），这里补量一次：resize / scroll
+  // 都是"页面已经可见"的时机；量到之后按键态就按新步长算。
+  if (handStepNow <= 0) applyHandStack();
   const max = handScrollMax();
-  const overflow = max > 1;
+  const atFloor = handStepNow > 0 && handStepNow <= MIN_STEP + 0.01;
+  const overflow = max > 1 && atFloor;
   const at = hand.scrollLeft || 0;
   prev.hidden = !overflow;
   next.hidden = !overflow;
@@ -544,40 +651,32 @@ function syncHandNav() {
   next.disabled = !overflow || at >= max - 1;
 }
 
-/** 点一下：朝 `dir`（-1 左 / +1 右）滚 3 张牌距，1s 匀减速。 */
+/** 点一下：朝 `dir`（-1 左 / +1 右）翻**一页**，走到头就停。 */
 function scrollHand(dir) {
   const hand = $("t-hand");
   if (!hand) return;
-  const step = handScrollStepWidth() * HAND_SCROLL_CARDS;
-  if (!step) return;
+  const page = handPageStep();
+  if (!page) return;
   const from = hand.scrollLeft || 0;
-  const to = Math.max(0, Math.min(handScrollMax(), from + dir * step));
+  const to = Math.max(0, Math.min(handScrollMax(), from + dir * page));
   if (Math.abs(to - from) < 1) return;
-  // 与 damage-fx / fx-chain / ink-bg 同一个写法：**裸** `requestAnimationFrame` 在垫片里
-  // 不存在（只有 `window.*`），真页面上两者同一个。
-  if (typeof window.requestAnimationFrame !== "function") {
-    hand.scrollLeft = to;
-    syncHandNav();
+  if (typeof hand.scrollTo === "function") {
+    hand.scrollTo({ left: to, behavior: "smooth" });
+    // 原生平滑滚动的收尾不保证有事件（末帧才对齐的浏览器）⇒ 稍后再同步一次按键态。
+    window.setTimeout(syncHandNav, 320);
     return;
   }
-  if (handScrollFrame && typeof window.cancelAnimationFrame === "function") {
-    window.cancelAnimationFrame(handScrollFrame);
-  }
-  const start = (window.performance && window.performance.now)
-    ? window.performance.now()
-    : Date.now();
-  const ease = (t) => 1 - Math.pow(1 - t, 3);  // 匀减速：起步快、收尾慢
-  const stepFrame = (now) => {
-    const t = Math.min(1, (now - start) / HAND_SCROLL_MS);
-    hand.scrollLeft = from + (to - from) * ease(t);
-    if (t < 1) {
-      handScrollFrame = window.requestAnimationFrame(stepFrame);
-      return;
-    }
-    handScrollFrame = 0;
+  hand.scrollLeft = to;
+  syncHandNav();
+}
+
+// 壳宽变了 ⇒ 可用宽与 dsu 一起变，步长必须重新量（原型同样在 resize 时重排；main.js 的
+// 那条 resize 只同步按键态，重排要等下一次 renderTable，窄壳会留下一屏取不到的牌）。
+if (typeof window === "object" && window && typeof window.addEventListener === "function") {
+  window.addEventListener("resize", () => {
+    applyHandStack();
     syncHandNav();
-  };
-  handScrollFrame = window.requestAnimationFrame(stepFrame);
+  });
 }
 
 /* --------------------------------------------------- 弃牌堆面板（U4-05 / D11） */

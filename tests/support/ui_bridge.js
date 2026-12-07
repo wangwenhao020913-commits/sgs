@@ -219,8 +219,15 @@
     "avatarModalIsOpen", "avatarAppearanceOfSkill", "openAvatarAppearance",
     "closeAvatarAppearance", "syncAvatarAppearance", "syncAvatarModalChrome",
     "skillAppearanceButton", "skillOffer",
-    // 2026-11-30：手牌两侧翻页（时长 / 张数 / 步宽 / 显隐同步 / 滚动入口）。
-    "HAND_SCROLL_MS", "HAND_SCROLL_CARDS", "handScrollStepWidth", "syncHandNav", "scrollHand",
+    // 2026-12-06 手牌堆叠（hand-stack 票 01）：步长纯函数（dsu 口径）+ 下限 + 一页的宽度。
+    // 烟测直接喂运行时量（可用宽 / 卡宽）断"8 张不重叠 / 20 张压缩 / 60 张触底 / 一页一屏"；
+    // 显隐同步与滚动入口仍是同两个口（`HAND_SCROLL_MS` 那套 1s / 3 张牌距已随旧翻页撤掉）。
+    "handStackStep", "MIN_STEP", "handPageStep", "syncHandNav", "scrollHand",
+    // 2026-12-07 弃牌保留模式（hand-stack 票 03）：`discardPlan` 是两种模式的**唯一派生**
+    // （`{discard, keep, cap, need, ok}`）；烟测直接喂合成载荷断两种模式的集合与封顶。
+    // 验收修复：`selectionError` 是 `submitAction` 的无条件前置闸——保留模式送补集时它若
+    // 还在拿 `picks.length` 比 `action.cards.length`，点「提交」会在发请求前被拦下。
+    "discardPlan", "selectionError",
     // 2026-12-05：牌桌特写的源图封顶——有效倍率与面板读数都是纯函数，烟测直接喂数。
     "heroCropEffectiveZoom", "heroCropReadoutText",
   ];
