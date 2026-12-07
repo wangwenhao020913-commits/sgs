@@ -221,6 +221,13 @@ def hand_like_cards(state: GameState, seat: int) -> tuple[int, ...]:
     """
     from sgs.skills import resolve_instances
 
+    # **快速路**（票 07：全量档 fuzz 的墙钟兜底）：全场没有任何「武将牌上的牌区」⇒ 本函数
+    # 必空。它挂在使用 / 打出的**每个候选窗口**上，7 人局里 ``resolve_instances`` 的常数会
+    # 被放大到吃掉 fuzz 的 120 s 预算；而绝大多数对局一张牌都不放区。只看区在不在（空区也
+    # 算在场，与 ``HeroCardZone`` 的"失效不清区"同一口径），不看技能声明。
+    if not any(player.hero_cards for player in state.players):
+        return ()
+
     # 合成定义（测试替身 / 未入 ``CATALOG`` 的形状）没有这一格 = **没声明**，与
     # :func:`~sgs.skills.is_public_hero_zone` 读 ``CATALOG.get`` 的兜底同姿态：声明面缺省
     # 即"不开口"。若把缺字段判成错，每个只关心修饰器的替身都得背一条本票的声明，
