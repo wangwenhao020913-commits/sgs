@@ -103,6 +103,12 @@ Human: 待（收口前改成 `过` 或 `不适用:<理由>`；见 `docs/agents/m
 
 ## 收口
 
+> 收口前先跑**本票的票头校验**（亚秒级，别等提交门禁把整轮打回）：
+> `bash tests/test_agent_skills.sh --only .scratch/<effort>/issues/*.md`
+> （`--only` 支持 glob / 逗号列表；全票扫描 ≈40 s，只在门禁里跑）
+
+- [ ] 票头 `Status:` 已置 `resolved`，且 `Human:` **不是** `待`（`过` / `不适用:<理由>`）
+- [ ] 新时机 / 新步骤 / 新接缝已在 `shapes.md` 的封闭集表里登记（`tests/test_skill_authoring_docs.py` 会红）
 - [ ] 票头 `规范确认:` 已填日期（「询问剧本」已由用户签）
 - [ ] 批内每条技能：已实现（带回归）或已摘出（附票）
 - [ ] 窗口结论已回填（`过` / `不过 + 现象`）
@@ -120,6 +126,9 @@ Human: 待（收口前改成 `过` 或 `不适用:<理由>`；见 `docs/agents/m
 - [ ] `src/sgs/data/files/heroes.<pack>.json` 新条目（`enabled: true`；放置技写 `placement` 三项）
 - [ ] `src/sgs/data/loader.py` 扩展包元组**末位**追加（位置一改，固定种子的配将就动）
 - [ ] `src/sgs/skills/<hero>.py` + `catalog.py` 末尾晚 import + `*<pack>_skill_definitions()`
+- [ ] 技能要"记住一件事"（`skill_state` 位段）⇒ 登记 `tests/test_hero_skill_state_bits.py` 的
+      `_BITS` 一行，并从**下一个空位**起（今天 118；shapes.md §3 有指针）——位段撞号不会报错，
+      只会让"该记住的事"在某个时刻被静默抹掉
 - [ ] `tools/sgs_web/descriptions.json` 每条技能一条（缺了前端印 id）
 - [ ] `tests/test_hero_card_zone.py` 放置技能登记表（放置类技能）
 

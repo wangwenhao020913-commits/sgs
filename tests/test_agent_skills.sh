@@ -5,6 +5,70 @@ cd "$(dirname "$0")/.."
 
 fail=0
 
+# `--only <票路径>[,<票路径>]`（2026-12-08 retro 票 05）：只校验这几张票。
+#
+# 为什么需要：全票扫描（`find .scratch` × 4 个 scanner）在 856 张票上要 ≈40 s，而作者收口时
+# 只关心**自己刚改的那几张**。把它压到亚秒级，票头写错就能在提交前当场发现（而不是等提交
+# 门禁把整轮打回）。`.scratch/` 是 gitignored 的，所以"改过哪些票"没法从 `git status` 推，
+# 由调用方显式点名。
+#
+# 用法：`bash tests/test_agent_skills.sh --only .scratch/<effort>/issues/01-foo.md`
+ONLY_TICKETS=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --only)
+      # 收下 `--only` 之后所有**非参数**项（支持 shell glob 直接展开成多个票路径），
+      # 每项再按逗号拆一层（`--only a,b` 也成立）。
+      shift
+      if [ "$#" -eq 0 ] || [ "${1#-}" != "$1" ]; then
+        echo "FAIL: --only 后面没有票路径" >&2
+        exit 2
+      fi
+      while [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; do
+        IFS=',' read -r -a _only <<< "$1"
+        for _p in "${_only[@]}"; do [ -n "$_p" ] && ONLY_TICKETS+=("$_p"); done
+        shift
+      done
+      ;;
+    --help | -h)
+      sed -n '1,12p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "未知参数：$1（可用：--only <票路径>...）" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# 票文件清单的唯一选择口：全部扫描器都经这里（`--only` 与全量两种模式的差异只此一处）。
+ticket_files() { # $1=仓库根（绝对路径）；stdout=票文件清单（每行一个）
+  local root="$1"
+  if [ "${#ONLY_TICKETS[@]}" -gt 0 ]; then
+    local item path
+    for item in "${ONLY_TICKETS[@]}"; do
+      case "$item" in
+        /*) path="$item" ;;
+        *) path="$root/$item" ;;
+      esac
+      case "$path" in
+        "$root"/.scratch/*/issues/*.md) ;;
+        *)
+          echo "FAIL: --only 只收 \`.scratch/<effort>/issues/NN-slug.md\`（仓内相对或绝对路径），实得：$item" >&2
+          return 1
+          ;;
+      esac
+      if [ ! -f "$path" ]; then
+        echo "FAIL: --only 指向的票不存在：$item" >&2
+        return 1
+      fi
+      printf '%s\n' "$path"
+    done
+    return 0
+  fi
+  find "$root/.scratch" -mindepth 3 -maxdepth 3 -type f -path '*/issues/*.md' 2>/dev/null | sort
+}
+
 # 合成反例探针纪律（票 05）：探针目录只在 $TMPDIR；跑完证明没动过仓库树。
 # shellcheck source=tests/support/probe.sh
 source tests/support/probe.sh
@@ -159,9 +223,7 @@ scan_issue_status() { # $1=仓库根；返回 1 = 有错
     while IFS= read -r _d; do dirs=$((dirs+1)); done < <(
       find "$root/.scratch" -mindepth 2 -maxdepth 2 -type d -name issues 2>/dev/null
     )
-    while IFS= read -r f; do files+=("$f"); done < <(
-      find "$root/.scratch" -mindepth 3 -maxdepth 3 -type f -path '*/issues/*.md' 2>/dev/null | sort
-    )
+    while IFS= read -r f; do files+=("$f"); done < <(ticket_files "$root")
   fi
   if [ "$dirs" -eq 0 ]; then
     echo "PASS: 无 .scratch/*/issues/，工单 Status 检查 skip（干净 clone 全绿）"
@@ -200,6 +262,8 @@ scan_issue_status() { # $1=仓库根；返回 1 = 有错
 
 # 合成反例：词表外的值、追加别的词、加粗写法必须变红；词表内（含行尾空格）必须变绿。
 issue_status_probe() { # $1=工单正文 $2=red|green
+  # 合成反例走**全量**口径：`--only` 只作用于本仓的票。
+  local ONLY_TICKETS=()
   local probe out
   probe="$(probe_mktemp)" || return 1
   mkdir -p "$probe/.scratch/demo/issues"
@@ -239,7 +303,12 @@ scan_issue_answers() { # $1=仓库根；返回 1 = 有错
   local dirs=() d f body marker
   if [ -d "$root/.scratch" ]; then
     while IFS= read -r d; do dirs+=("$d"); done < <(
-      find "$root/.scratch" -mindepth 2 -maxdepth 2 -type d -name issues 2>/dev/null | sort
+      if [ "${#ONLY_TICKETS[@]}" -gt 0 ]; then
+        # `--only` 只给票文件；Answer 契约按 effort 目录查，故折算成 `issues/` 的父目录。
+        for item in "${ONLY_TICKETS[@]}"; do dirname "$(dirname "$item")/issues"; done | sort -u
+      else
+        find "$root/.scratch" -mindepth 2 -maxdepth 2 -type d -name issues 2>/dev/null | sort
+      fi
     )
   fi
   if [ "${#dirs[@]}" -eq 0 ]; then
@@ -290,9 +359,7 @@ scan_issue_human() { # $1=仓库根；返回 1 = 有错
   local root="$1" errors=0 declared=0 resolved_ok=0
   local files=() f line value
   if [ -d "$root/.scratch" ]; then
-    while IFS= read -r f; do files+=("$f"); done < <(
-      find "$root/.scratch" -mindepth 3 -maxdepth 3 -type f -path '*/issues/*.md' 2>/dev/null | sort
-    )
+    while IFS= read -r f; do files+=("$f"); done < <(ticket_files "$root")
   fi
   if [ "${#files[@]}" -eq 0 ]; then
     echo "PASS: 无 .scratch/*/issues/，工单 Human: 检查 skip（干净 clone 全绿）"
@@ -340,9 +407,7 @@ scan_issue_touches() { # $1=仓库根；返回 1 = 有错
   local root="$1" errors=0 declared=0
   local files=() f line item status modules count
   if [ -d "$root/.scratch" ]; then
-    while IFS= read -r f; do files+=("$f"); done < <(
-      find "$root/.scratch" -mindepth 3 -maxdepth 3 -type f -path '*/issues/*.md' 2>/dev/null | sort
-    )
+    while IFS= read -r f; do files+=("$f"); done < <(ticket_files "$root")
   fi
   for f in "${files[@]}"; do
     line="$(grep -m1 '^Touches:' "$f" || true)"
@@ -418,6 +483,8 @@ fi
 # 工单 Answer 契约的合成反例（正反两面 + grandfather 面）。
 # $1 = 对照票正文（带 Answer），$2 = 被测的 resolved 票正文，$3 = red|green
 answer_probe() { # $1=对照票 $2=被测 resolved 票 $3=red|green $4=on|off（是否写自选标记）
+  # 合成反例走**全量**口径：`--only` 只作用于本仓的票。
+  local ONLY_TICKETS=()
   local probe out
   probe="$(probe_mktemp)" || return 1
   mkdir -p "$probe/.scratch/demo/issues"
@@ -456,6 +523,8 @@ if ! scan_issue_answers "$PWD"; then fail=1; fi
 
 # 人工档签字的合成反例（ADR-030）：词表外 / resolved 挂待 都要红，合法值要绿。
 human_probe() { # $1=要测的票头正文；返回 red|green
+  # 合成反例走**全量**口径：`--only` 只作用于本仓的票。
+  local ONLY_TICKETS=()
   local probe out
   probe="$(probe_mktemp)" || return 1
   mkdir -p "$probe/.scratch/demo/issues"
@@ -489,6 +558,8 @@ if ! scan_issue_human "$PWD"; then fail=1; fi
 
 # `Touches:` 声明可解析的合成反例（正反两面）。
 touches_probe() { # $1=red|green
+  # 合成反例走**全量**口径：`--only` 只作用于本仓的票。
+  local ONLY_TICKETS=()
   local probe out
   probe="$(probe_mktemp)" || return 1
   mkdir -p "$probe/.scratch/demo/issues" "$probe/src"
@@ -515,6 +586,8 @@ fi
 
 # 票宽警告的合成反例（M5 retro）：宽票要 WARN 但**不许** FAIL；窄票 / 历史 resolved 静默。
 touches_width_probe() { # $1=Status $2=warn|quiet $3=Touches 值
+  # 合成反例走**全量**口径：`--only` 只作用于本仓的票。
+  local ONLY_TICKETS=()
   local probe out
   probe="$(probe_mktemp)" || return 1
   mkdir -p "$probe/.scratch/demo/issues" "$probe/src" "$probe/tests" "$probe/tools"

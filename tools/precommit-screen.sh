@@ -15,6 +15,8 @@
 #   bash tools/precommit-screen.sh            # 快档（≈47 s）
 #   bash tools/precommit-screen.sh --full     # 加 `test_fuzz`（≈2 min）：动 AI 随机流 /
 #                                             # 共享原语（时机 / 结算 / 修饰点）时必跑
+#   bash tools/precommit-screen.sh --tickets <票路径>...
+#                                             # 另跑票头校验（只查点名的这几张，亚秒级）
 #   bash tools/precommit-screen.sh --list     # 只打印清单（`tests/test_screen_targets.sh` 用）
 #
 # 实测（2026-11-20，8 核 / 2.5 GB 可用）：
@@ -52,16 +54,27 @@ FULL_TESTS=(
 )
 
 MODE="fast"
-for arg in "$@"; do
-  case "$arg" in
-    --full) MODE="full" ;;
-    --list) MODE="list" ;;
+TICKETS=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --full) MODE="full"; shift ;;
+    --list) MODE="list"; shift ;;
+    --tickets)
+      # 收口前把**改过的票头**一起校（2026-12-08 retro 票 05：全票扫描 ≈40 s，改过的几张
+      # 亚秒）。直接透传给 `tests/test_agent_skills.sh --only`。
+      shift
+      if [ "$#" -eq 0 ] || [ "${1#-}" != "$1" ]; then
+        echo "FAIL: --tickets 后面没有票路径" >&2
+        exit 2
+      fi
+      while [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; do TICKETS+=("$1"); shift; done
+      ;;
     -h | --help)
-      sed -n '1,20p' "$0"
+      sed -n '1,22p' "$0"
       exit 0
       ;;
     *)
-      echo "未知参数：$arg（可用：--full / --list）" >&2
+      echo "未知参数：$1（可用：--full / --list / --tickets <票路径>...）" >&2
       exit 2
       ;;
   esac
@@ -72,6 +85,9 @@ if [ "$MODE" = "list" ]; then
   printf '%s\n' "${FULL_TESTS[@]}"
   printf '%s\n' "tools/check_goldens.sh"
   printf '%s\n' "tools/pool_census.py"
+  if [ "${#TICKETS[@]}" -gt 0 ]; then
+    printf '%s\n' "tests/test_agent_skills.sh --only（票头，仅 --tickets 时）"
+  fi
   exit 0
 fi
 
@@ -113,6 +129,12 @@ fi
 run_stage "pytest(${#FAST_TESTS[@]} 族$([ "$MODE" = "full" ] && echo " + fuzz"))" "${pytest_cmd[@]}" || true
 
 run_stage "pool_census --check" "$PYTHON" "$CENSUS" --check || true
+
+# 收口票头（2026-12-08 retro 票 05）：只在校验方**点名**的票上跑（`--tickets`），全票扫描
+# （≈40 s）留在门禁里。亚秒级 ⇒ 票头写错（`Human: 待` / 缺 `Status:`）当场可见。
+if [ "${#TICKETS[@]}" -gt 0 ]; then
+  run_stage "tickets(${#TICKETS[@]} 张)" bash "$ROOT/tests/test_agent_skills.sh" --only "${TICKETS[@]}" || true
+fi
 
 printf '%s\n' '---'
 if [ "$fail" -eq 0 ]; then

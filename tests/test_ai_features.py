@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "1fa062edca4687207863cd84ae2e50976bb6549aafed89ab8a99420eef8b6f9b"
+FRAME_DIGEST = "9ce5815da58d38597b2e8e50f02b6458450b6ec7362f8eea912c668b1288b053"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -87,6 +87,17 @@ FRAME_DIGEST = "1fa062edca4687207863cd84ae2e50976bb6549aafed89ab8a99420eef8b6f9b
 `1fa062ed…`（批次 1736 → **1882 询问**、3611 → **3987 候选**，仍是 9 类 / 34 个 B 族键）。
 三条自洽判据仍**零违规**（violations / linear_breaks / position_instability = 0）；这是
 **名录改动**，不是提取层漂移，逐项对得上的那条断言仍然绿。复核脚本同上。
+
+**2026-12-08 retro 票 07 的重录（选项分值补齐）**：`_OPTION_VALUES` 补了 9 条——
+锋·司马懿的 6 条中文选项 id（交牌 / 翻面 / 恢复体力 / 不恢复 / 增加体力上限并降级 / 跳过，
+它们此前记 0 分 ⇒ AI 按闭集序取第一个）与审计顺手抓到的 3 条**存量**未登记
+（`shiji:ok` / `zili:recover_one` / `zili:draw_two`）。AI 因此在那些问句上有真实偏好 ⇒
+轨迹变 ⇒ 特征帧变：`1fa062ed…` → `9ce5815d…`（2035 询问 / 4499 候选 / 9 类；B 族项名
+**观察覆盖** 34 → 33，是不同轨迹少撞到一项，不是键空间收缩）。
+
+**这是行为改动，不是特征层漂移**：三条自洽判据全零（`violations` / `linear_breaks` /
+`position_instability` = 0），`test_the_breakdown_is_the_existing_breakdown_item_for_item`
+仍逐项对得上。复核脚本 = `.scratch/recompute_frame_digest.py`。
 
 **`ai-view` 票 14 的重录**：拆 / 顺按装备的**效果**定价 ⇒ 选位 / 选牌换人 ⇒ 后续候选集合变化
 （5529 → 4506 那条 parity 批同源），逐字节摘要因此从 `679c0883…` 变到 `c918d410…`（拆 / 顺
