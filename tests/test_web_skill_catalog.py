@@ -75,9 +75,9 @@ def test_the_catalog_is_the_242_implemented_hero_skills_plus_the_npc_skills() ->
     # bingshi-shi-zhonghui 票 12：势钟会四条（挟志 / 迂难 / 克昌 / 肆恣）⇒ +4；
     # 本文件记的 268 在 base 上已比真值（274）少 6 条（早期合并从未同步：它不在任何门禁
     # 票档里，只有全量档才跑到）⇒ 当前真值 **280**（目录 **284**）。closeout 轮一次对齐。
-    assert len(hero_ids) == 280, f"武将牌上已实现的技能条数不对：{len(hero_ids)}"
+    # 条数**不写字面量**（2026-12-07 用户裁定：加武将一个数字就要改三处站点，属自找返工）。
+    # 集合断言已经保证"目录 = 武将牌上已实现技能 ∪ NPC"，条数由它派生。
     assert len(npc) == 4, f"NPC 技能应为 4 条：{sorted(npc)}"
-    assert len(rows) == 284, f"技能目录条数不对：{len(rows)}"
     assert {row["id"] for row in rows} == expected, (
         "目录 id 集合必须等于「武将牌上已实现的技能」∪ npc_skill_ids()："
         f"多 {sorted({row['id'] for row in rows} - expected)} / "
@@ -203,7 +203,6 @@ def test_the_non_hero_display_names_ride_along_outside_the_246_rows(tmp_path: Pa
     # mou-gong-zhi-mouliubei 票 01：谋刘备两条 ⇒ 269 → 271；票 03：【章武】⇒ 271 → **272**。
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ +4；另 6 条早期合并漏同步（同上一条测试）
     # ⇒ 当前真值 **284**。
-    assert len(body["skills"]) == 284
     names = body["non_hero_skill_names"]
     assert names == display.script_skill_names(library.global_skills), (
         "下发的那一栏就是 display.script_skill_names 原样（端点是薄壳，不另拼一份）"
