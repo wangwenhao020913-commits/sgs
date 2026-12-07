@@ -294,6 +294,9 @@ def test_every_placement_skill_declares_the_three_facts():
         # `extra_effect=True`：离开时检索同花色一张；如手牌般使用 / 打出走
         # `hand_equivalent_zone`，不改变放置事实）。
         "hero.xing_ganning.jinfan",
+        # mou-gongsunzan 票 01：谋公孙瓒【义从】的「扈」（放自己武将牌上、永不自动归还、
+        # `extra_effect=True`：① 还带本轮距离；如手牌般使用 / 打出同样走 `hand_equivalent_zone`）。
+        "hero.mou_gongsunzan.yicong",
     }
     for skill_id, decl in declared.items():
         definition = CATALOG[skill_id]

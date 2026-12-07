@@ -1,4 +1,5 @@
-r"""谋攻篇-能包·谋诸葛瑾【缓释】【弘援】【明哲】（zhugejin-sp-mou 票 02）。
+r"""谋攻篇-能包·谋诸葛瑾【缓释】【弘援】【明哲】（zhugejin-sp-mou 票 02）
++ 谋公孙瓒【义从】【趫猛】（mou-gongsunzan 票 01）。
 
 数据面住 ``heroes.mou_gong_neng.json``（``pack_id = mou_gong_neng``，本票新建的包）。
 牌面权威 = 用户素材 ``/mnt/d/SGS_HEROS/谋攻篇-能包/谋诸葛瑾/技能.txt``（2026-12-06 现读）：
@@ -37,9 +38,24 @@ from __future__ import annotations
 from typing import Any
 
 from sgs.data import Category, ChargeDecl, SkillType, card_category, hero_skill_id
-from sgs.effects import CarrierKind
+from sgs.effects import (
+    CarrierKind,
+    Modifier,
+    ModifierContext,
+    ModifierPoint,
+    behavior_for,
+    is_slash,
+)
 from sgs.resolution import Control, Frame
-from sgs.state import GameState, RejudgeSource, Zone
+from sgs.state import (
+    GameState,
+    MoveReason,
+    Pass,
+    RejudgeSource,
+    SelectionSpec,
+    Zone,
+    ZoneRef,
+)
 from sgs.timing import Timing
 
 from .catalog import (
@@ -48,9 +64,16 @@ from .catalog import (
     RejudgeOriginal,
     SkillDef,
     charge_capability,
+    hero_card_zone_key,
+    instance_key,
     mark_round_skill_used,
+    resolve_instances,
     round_skill_uses,
 )
+# 界【趫猛】的**前半句判据**（"我用【杀】对一名角色造成伤害后"）与谋版逐字同形，复用同一份
+# 判据而不是另写一遍：来源是我 ∧ 渠道牌是【杀】族 ∧ 受伤者是别人（P3）。私有名跨模块 import
+# 是刻意的——两版行为必须同进退，抄一份就会各改各的。
+from .damage_after import _slash_damage_target
 from .flow import PickOption, PickSeats, SkillFlow
 from .move_after import gains_card, loses_card, move_event
 
@@ -58,7 +81,11 @@ __all__ = [
     "HUANSHI",
     "HONGYUAN",
     "MINGZHE",
+    "MOU_GONG_NENG_SKILL_DEFS",
+    "MOU_GONGSUNZAN",
     "MOU_ZHUGEXIN",
+    "QIAOMENG",
+    "YICONG",
     "mou_gong_neng_skill_definitions",
 ]
 
@@ -466,10 +493,559 @@ _MINGZHE_DEF = SkillDef(
 """【明哲】：锁定技 + ``MOVE_AFTER`` 强制钩子 + 必选一名角色 + ①② 并列。"""
 
 
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋公孙瓒（mou-gongsunzan 票 01）：【义从】①②③ 与【趫猛】
+#
+# 牌面（用户素材 `/mnt/d/SGS_HEROS/谋攻篇-能包/谋公孙瓒/技能.txt` 逐字；旁证 = 移动版
+# BWiki 现行版，两条技能都逐字相同）：
+#
+#     义从
+#       蓄力技，（2/4）
+#       ①每轮开始时，你可以消耗任意点“蓄力”点并选择一项：1.直至本轮结束，你计算与其他
+#         角色的距离-1（X为你消耗的“蓄力”点的数量），然后你将牌堆中的X张【杀】置于武将
+#         牌上（X为你本次消耗的蓄力点数）；2.直至本轮结束，其他角色计算与你的距离+1，
+#         然后你将牌堆中的X张【闪】置于武将牌上。
+#       ②你以此法置于武将牌上的牌称为“扈”，且你至多拥有四张“扈”。
+#       ③你可以将“扈”当做你的手牌使用或打出。
+#
+#     趫猛
+#       当你使用【杀】对一名角色造成伤害后，若你拥有技能“义从”，你可以选择一项：
+#       1.弃置其区域里的一张牌并摸一张牌；2.获得3点“蓄力”点。
+#
+# 用户 2026-12-07 签的口径（`.scratch/mou-gongsunzan/issues/01-mou-gongsunzan.md` §0）：
+#
+# - **P1 = 距离恒 -1**：牌面括注「（X为你消耗的“蓄力”点的数量）」是**测试版 `-X` 的残句**，
+#   按用户裁定**删掉不看**；X 只决定置几张「扈」。故距离是**常数**、不是动态量 ⇒
+#   ``DISTANCE`` 回调里一个字都不读 X；
+# - **P2 = X ∈ [1, 蓄力点]**：置牌时按"至多四张"封顶（多出来的点只为距离花掉），封顶**不是**
+#   消耗上限 ⇒ 「扈」满 4 张时照样能发动（只拿距离那半）；
+# - **P3 = 趫猛不含自己**（沿用界【趫猛】的 ``_slash_damage_target``：来源是我 ∧ 渠道牌是
+#   【杀】族 ∧ 受伤者是别人）；
+# - **P4 = 其区域无牌时选项 1 不进候选**（收窄，不置灰）；
+# - **P5 = 牌堆里没有该牌名 ⇒ 该张不发生**（不洗牌堆、不取弃牌堆、不判平局、不耗随机位；
+#   与星甘宁【锦帆】③ 同一条口径）；
+# - **P6 =「直至本轮结束」= 记 `round + 1` 的位段**：DISTANCE 回调只读"这一段是不是本轮"
+#   （``_yicong_round_active``），**不需要清位**——轮次 +1 之后旧值自然对不上。额外回合不
+#   推进轮次 ⇒ 效果延续到额外回合之后（账本 L1233）。
+#
+# 三条技能的落点：
+#
+# - **义从①** = ``ROUND_START`` 帧外钩子（样板 = 锋·于禁【定乱】）+ 手写两问（X 的「N 点」
+#   闭集照抄势钟会【肆恣】，选项两档走 ``ask_option``）+ 逐张 ``place_named_card_from_deck``
+#   （框架票 F1：牌名检索 + 落点在武将牌上）；
+# - **义从②** = 放置封顶（数区里的牌），不是新形状；
+# - **义从③** = **无代码**：``hand_equivalent_zone=True``（框架 = 星甘宁票 01）——「扈」当手牌
+#   使用 / 打出、公开可见、前端武将块行 / 额外手牌区全都由这一个声明驱动；
+# - **趫猛** = ``DAMAGE_AFTER_DEAL`` 钩子 + 手写"选择一项"（样板 = 界魏延移动版【狂骨】）+
+#   选项 1 的选牌面（样板 = 界【趫猛】的 ``PickCards``：三区、他人手牌盲选）。
+# ---------------------------------------------------------------------------
+
+MOU_GONGSUNZAN = "mou_gongsunzan"
+"""谋公孙瓒的武将 id（``heroes.mou_gong_neng.json`` 的条目）。"""
+
+YICONG = hero_skill_id(MOU_GONGSUNZAN, "yicong")
+"""【义从】的全限定技能 id（① 本轮距离 + 置「扈」；② 封顶；③ 手牌等价）。"""
+
+QIAOMENG = hero_skill_id(MOU_GONGSUNZAN, "qiaomeng")
+"""【趫猛】的全限定技能 id（造伤后二选一）。"""
+
+_YC_CHARGE = ChargeDecl(x=2, y=4, cost=1)
+"""蓄力技（2/4）：开局播种 2 点、为座位上限贡献 4 点、``cost=1`` 只作"付得起"的最小消耗。
+
+「任意点」不由 ``ChargeDecl`` 表达（与势钟会【肆恣】同一条口径：``cost`` 是**最小**消耗，
+不是固定消耗）；数据侧 ``heroes.mou_gong_neng.json`` 的 ``charge`` 三项与这里**逐值对账**。
+"""
+
+YC_MAX_HU = 4
+"""「扈」的持有限额（② 的「你至多拥有四张“扈”」）。"""
+
+_YC_ROUND_SHIFT = 119
+_YC_ROUND_WIDTH = 10
+"""位段：**本轮已发动**时记 ``round + 1``（0 = 本轮没发动）。
+
+为什么从 **119** 起：``skill_state`` 的位段是全仓共用的一张表，102..117 已分给
+锋·司马懿（102..115）/【回天】116 /【驭雳】② 117，下一段起点 = 118；118 留给选项位。
+**不进** ``_PHASE_STATE_MASK`` / ``_TURN_USED``：它的作用域是**一个轮次**
+（额外回合不推进轮次 ⇒ 位保留），既不是出牌阶段也不是回合。宽度 10 位写 ``round + 1``，
+游戏最多 ``ROUND_LIMIT`` 轮，够用。
+
+登记表 = `tests/test_hero_skill_state_bits.py` 的 ``_BITS``（不登记即红）。
+"""
+
+_YC_DEFENSE_BIT = 1 << 118
+"""位 118：本轮选的是**第 2 项**（置位 = "其他角色计算与你的距离 +1"；清位 = 选 1）。
+
+只有 :func:`_yicong_round_active` 为真时才有意义（同一个位段里"本轮没发动"用 0 表示）。
+"""
+
+_YC_AMOUNT_TEXT = "{} 点"
+"""X 的显示文本模板（选项 id 与显示文本同一句，与【肆恣】的「N 点」同形）。"""
+
+_YC_AMOUNT_SUFFIX = " 点"
+
+_YC_ASK_AMOUNT = f"{YICONG}:amount"
+"""手写询问位置：X「消耗几点蓄力点（1~N）」（逐步文案键 = ``amount``）。"""
+
+_YC_ASK_CHOICE = f"{YICONG}:choice"
+"""手写询问位置：① 的「选择一项」（逐步文案键 = ``choice``）。"""
+
+_YC_ATTACK = "yicong:attack"
+"""选项 1 的 id（"直至本轮结束，你计算与其他角色的距离 -1，然后置 X 张【杀】"）。"""
+
+_YC_DEFENSE = "yicong:defense"
+"""选项 2 的 id（"直至本轮结束，其他角色计算与你的距离 +1，然后置 X 张【闪】"）。"""
+
+_YC_AMOUNT_KEY = "yicong_amount"
+"""帧私有：这次选定的 X（重入不重问）。"""
+
+_YC_CHOICE_KEY = "yicong_choice"
+"""帧私有：这次选定的一项（重入不重问）。"""
+
+_YC_PAID_KEY = "yicong_paid"
+"""帧私有：点数已付、位段已落（付点数与写位段之间没有挂起点，仍需标记挡住重入）。"""
+
+_YC_TARGET_KEY = "yicong_target"
+"""帧私有：这一趟要凑到的「扈」总数（首跑定格 = ``min(已有 + X, 4)``）。
+
+**置几张不需要另记游标**：区里已有的张数就是进度（逐张放置、每张一次搬牌），重入时
+``len(zone)`` 已经长过，循环从下一张接着走（与界陆逊【谦逊】"已经搬完就跳过"同一条重入手法）。
+"""
+
+
+def _yicong_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的【义从】实例键；没有这条技能 ⇒ ``None``。
+
+    用 ``include_suppressed=True`` 找键：**失效 ≠ 失去**（失效期间修饰器不生效，但位段要留着，
+    恢复后接着读——与【迂难】/ 锋藏同一条口径）。
+    """
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == YICONG:
+            return instance_key(instance)
+    return None
+
+
+def _yicong_state(state: GameState, seat: int) -> int:
+    """``seat`` 的【义从】位段（没有实例 ⇒ 0）。"""
+    key = _yicong_key(state, seat)
+    if key is None:
+        return 0
+    return int(state.skill_state.get(key, 0))
+
+
+def _yicong_round_active(state: GameState, seat: int) -> bool:
+    """本轮的【义从】① 是否已经发动过（位段 == ``round + 1``）。"""
+    return (
+        _yicong_state(state, seat) >> _YC_ROUND_SHIFT
+    ) & ((1 << _YC_ROUND_WIDTH) - 1) == int(state.round) + 1
+
+
+def _yicong_defense(state: GameState, seat: int) -> bool:
+    """本轮选的是不是第 2 项（距离 +1 那一侧）。"""
+    return bool(_yicong_state(state, seat) & _YC_DEFENSE_BIT)
+
+
+def _yicong_activate(state: GameState, seat: int, *, defense: bool) -> None:
+    """落「本轮」位段：``round + 1`` 记本轮 + 选项位（其余位不动）。
+
+    **不在别处清位**：轮次 +1 之后 ``round + 1`` 自然对不上，旧值读出来就是"没发动"
+    （P6）。这样"玩家这一轮放弃了"也不需要任何清位动作——放弃 = 位段还是上一轮的值。
+    """
+    key = _yicong_key(state, seat)
+    if key is None:  # pragma: no cover - 条件已挡（实例在才会有候选）
+        return
+    round_mask = ((1 << _YC_ROUND_WIDTH) - 1) << _YC_ROUND_SHIFT
+    value = int(state.skill_state.get(key, 0)) & ~round_mask & ~_YC_DEFENSE_BIT
+    value |= ((int(state.round) + 1) << _YC_ROUND_SHIFT) & round_mask
+    if defense:
+        value |= _YC_DEFENSE_BIT
+    state.skill_state[key] = value
+
+
+def _yicong_zone(state: GameState, owner: int) -> tuple[int, ...]:
+    """``owner`` 的【义从】放置区里的「扈」（区键 = ``owner:hero.mou_gongsunzan.yicong``）。"""
+    return tuple(state.hero_zone(owner, hero_card_zone_key(owner, YICONG)))
+
+
+def _slash_card_names(state: GameState) -> tuple[str, ...]:
+    """牌堆检索用的**【杀】族牌名集合**：按行为表派生（普通 / 火 / 雷），不手抄牌名。
+
+    与谋田豫【扬师】的 ``_yangshi_slash_names`` 同一判据（`tests/test_card_family_sites.py`）：
+    「是不是【杀】」只读 :func:`sgs.effects.is_slash`，牌名取当前内容包的 ``CardRef.name``
+    （取牌入口按显示名匹配）。**没有**提公用到共享模块：今天只有这两处 3 行同形代码，
+    为它开一张框架票不划算（本票注释里点名，谁先加第三处谁提案）。
+    """
+    return tuple(
+        dict.fromkeys(card.name for card in state.cards if is_slash(behavior_for(card)))
+    )
+
+
+def _dodge_card_names(state: GameState) -> tuple[str, ...]:
+    """牌堆检索用的**【闪】牌名集合**（按牌的 ``type`` 派生，不写死"闪"这个字）。"""
+    return tuple(
+        dict.fromkeys(card.name for card in state.cards if str(card.type) == "dodge")
+    )
+
+
+def _yicong_pool_points(host: Any, owner: int) -> int:
+    """这一问的 X 上限：``min(点数, 上限)``（种子 / 上限修正之后余额可能越界，夹一道）。"""
+    pool = host.charge_pool(owner)
+    if pool is None:
+        return 0
+    return max(0, min(int(pool.points), int(pool.cap)))
+
+
+def _yicong_condition(host: Any, frame: Frame) -> bool:
+    """触发条件：**我**的每轮开始时 ∧ 我有【义从】实例 ∧ 付得起 1 点蓄力。
+
+    「付不起就不问」（`edge-cases.md` G1）：0 点连"是否发动"都不发。**不判**「扈」是否已满
+    （P2：满 4 张仍可发动——只拿距离那半），也不判"牌堆里还剩几张对应牌名"（P5：取不到就是
+    该张不发生，不构成不可发动）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    if not host.state.player(owner).alive:
+        return False
+    return _yicong_pool_points(host, owner) >= _YC_CHARGE.cost
+
+
+def _yicong_effect(host: Any, frame: Frame) -> Any:
+    """①：问 X（「N 点」）→ 问一项 → 付点数 / 落本轮位段 → 逐张置「扈」。
+
+    重入纪律（`edge-cases.md` G7）：
+
+    - 两问的答案各自落**帧私有**（``ask_option`` 本身也按 ``(skill_id, actor)`` 帧内缓存，
+      但仍先读自己的键：语义键与缓存键是两件事，读自己的那份不依赖引擎的内部记忆）；
+    - 付点数与落位段之间**没有挂起点**，``_YC_PAID_KEY`` 只挡"整段重跑时再付一次"；
+    - 逐张放置**不需要额外游标**：区里的张数就是进度（见 :data:`_YC_TARGET_KEY`）；
+    - ``place_named_card_from_deck`` **不幂等**（每调一次抽一次签、搬一张牌），故一次 handler
+      只走到"下一张该取"之前就 ``return "stay"``，让这一次搬牌压出的子帧先结算。
+    """
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    amount = frame.data.get(_YC_AMOUNT_KEY)
+    if amount is None:
+        points = _yicong_pool_points(host, owner)
+        if points <= 0:  # pragma: no cover - 条件已挡
+            return None
+        choices = tuple(_YC_AMOUNT_TEXT.format(n) for n in range(1, points + 1))
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.ROUND_START,
+            skill_id=_YC_ASK_AMOUNT,
+            options=choices,
+            optional=True,
+            option_texts={choice: choice for choice in choices},
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            # 发起者在窗口外已阵亡 / 已失效：这一问没有发生（不是 `Pass`）。
+            return None
+        if isinstance(answer, Pass):
+            # 「放弃」= 整条不发动，代价**未付**（Q3 的兜底与【肆恣】同一句）。
+            return None
+        text = str(answer.choice)
+        if text not in choices:
+            return None
+        amount = int(text.removesuffix(_YC_AMOUNT_SUFFIX))
+        frame.data[_YC_AMOUNT_KEY] = amount
+    amount = int(amount)
+    choice = frame.data.get(_YC_CHOICE_KEY)
+    if choice is None:
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.ROUND_START,
+            skill_id=_YC_ASK_CHOICE,
+            options=(_YC_ATTACK, _YC_DEFENSE),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        choice = str(answer.choice)
+        if choice not in (_YC_ATTACK, _YC_DEFENSE):
+            return None
+        frame.data[_YC_CHOICE_KEY] = choice
+    choice = str(choice)
+    if not frame.data.get(_YC_PAID_KEY):
+        if not host.spend_charge(frame, owner, amount):
+            return None
+        frame.data[_YC_PAID_KEY] = True
+        _yicong_activate(state, owner, defense=choice == _YC_DEFENSE)
+    target = frame.data.get(_YC_TARGET_KEY)
+    if target is None:
+        target = min(len(_yicong_zone(state, owner)) + amount, YC_MAX_HU)
+        frame.data[_YC_TARGET_KEY] = target
+    target = int(target)
+    names = (
+        _dodge_card_names(state) if choice == _YC_DEFENSE else _slash_card_names(state)
+    )
+    while len(_yicong_zone(state, owner)) < target:
+        placed = host.place_named_card_from_deck(
+            frame, names=names, owner=owner, skill_id=YICONG
+        )
+        if placed is None:
+            # 牌堆里没有该牌名 ⇒ 该张不发生（P5：不洗牌堆、不取弃牌堆、不判平局）。
+            break
+        if len(_yicong_zone(state, owner)) < target:
+            # 还有下一张：先让这一次搬牌压出的子帧结算（挂起可跨重入）。
+            return "stay"
+    return None
+
+
+def _yicong_distance(
+    state: GameState, ctx: ModifierContext, current: Any
+) -> Any:
+    """``DISTANCE`` 回调：本轮已发动时，按选项修正一端（与界【义从】同一两条判据）。
+
+    - 选项 1「**你**计算与其他角色的距离 -1」⇒ 持有者是**主体**时 −1；
+    - 选项 2「**其他角色**计算与你的距离 +1」⇒ 持有者是**客体**时 +1。
+
+    两个方向**互斥**（主体与客体不可能同时是同一人，自己到自己的距离也不进这条链）。
+    与界版的差别只有一处：本版是**本轮条件生效**（读位段），界版是锁定技恒常。
+    """
+    if ctx.owner != ctx.subject and ctx.owner != ctx.target:
+        return current
+    if not _yicong_round_active(state, int(ctx.owner)):
+        return current
+    if _yicong_defense(state, int(ctx.owner)):
+        return current + 1 if ctx.owner == ctx.target else current
+    return current - 1 if ctx.owner == ctx.subject else current
+
+
+_YICONG_DEF = SkillDef(
+    skill_id=YICONG,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        # ① 每轮开始时问一次（非共享 ⇒ 派发环只在持有者自己那一格给候选）。
+        Hook(
+            Timing.ROUND_START,
+            handler=_yicong_effect,
+            condition=_yicong_condition,
+        ),
+    ),
+    modifiers=(Modifier(ModifierPoint.DISTANCE, _yicong_distance),),
+    places_on_hero_card=True,
+    # ③ 的**全部实现** = 这一个声明（框架 = 星甘宁票 01）：使用 / 打出的候选来源、公开可见、
+    # 前端武将块行 / 额外手牌区都读它。手牌数 / 上限 / 弃牌阶段 / 拆顺 / `from_hand` 全不变。
+    hand_equivalent_zone=True,
+    charge=_YC_CHARGE,
+    requirement=(
+        "蓄力技，（2/4）①每轮开始时，你可以消耗任意点“蓄力”点并选择一项："
+        "1.直至本轮结束，你计算与其他角色的距离-1，然后你将牌堆中的X张【杀】置于武将牌上；"
+        "2.直至本轮结束，其他角色计算与你的距离+1，然后你将牌堆中的X张【闪】置于武将牌上。"
+        "②你以此法置于武将牌上的牌称为“扈”，且你至多拥有四张“扈”。"
+        "③你可以将“扈”当做你的手牌使用或打出。"
+    ),
+    step_requirements={
+        "amount": "消耗几点“蓄力”点？（1~N；X = 你本次消耗的点数）",
+        "choice": (
+            "选择一项：1.直至本轮结束，你计算与其他角色的距离-1，然后置X张【杀】为“扈”；"
+            "2.直至本轮结束，其他角色计算与你的距离+1，然后置X张【闪】为“扈”"
+        ),
+    },
+)
+"""【义从】：``ROUND_START`` 钩子（非锁定 ⇒ 问是否发动）+ ``DISTANCE`` 修饰器 + 放置区。"""
+
+
+_QM_DISCARD = "qiaomeng:discard"
+"""选项 1 的 id（弃置其区域里的一张牌并摸一张牌）。"""
+
+_QM_CHARGE = "qiaomeng:charge"
+"""选项 2 的 id（获得 3 点蓄力点）。"""
+
+_QM_GAIN = 3
+"""选项 2 获得的蓄力点数（超过上限的部分由 ``gain_charge`` 夹掉）。"""
+
+_QM_ASK_OPTION = f"{QIAOMENG}:opt"
+"""手写询问位置：「选择一项」（逐步文案键 = ``opt``）。"""
+
+_QM_ASK_CARD = f"{QIAOMENG}:card"
+"""手写询问位置：选项 1 的选牌面（逐步文案走 ``SELECT_CARDS`` 的固定键 ``card``）。"""
+
+_QM_OPTION_KEY = "qiaomeng_option"
+"""帧私有：这次选定的一项（重入不重问）。"""
+
+_QM_DISCARDED = "qiaomeng_discarded"
+"""帧私有：选项 1 的那张牌已经弃置（搬牌可能挂起，重入不重搬）。"""
+
+_QM_DRAWN = "qiaomeng_drawn"
+"""帧私有：选项 1 的摸一张已经结算（摸牌会内联派发钩子并可能挂起）。"""
+
+_QM_MATCHED = "qiaomeng_matched"
+"""帧私有：本帧上【趫猛】已经过闸（条件求值在每次重入都重跑）。
+
+与界【趫猛】的同名标记同一理由：选项 1 会把受伤者的那张牌搬走，重入时"其区域里有牌"不再
+成立——不认这个标记，选牌 / 弃置之后的摸牌那一段会被条件挡回去、整条效果静默丢掉。
+"""
+
+
+def _qiaomeng_has_cards(state: GameState, target: int) -> bool:
+    """受伤者的**区域**（手牌 + 装备 + 判定）里有没有牌可选（P4 的收窄判据）。"""
+    if not state.player(target).alive:
+        return False
+    player = state.player(target)
+    return bool(player.hand or player.equip or player.judge)
+
+
+def _qiaomeng_owns_yicong(state: GameState, owner: int) -> bool:
+    """「若你拥有技能“义从”」：按**实例**判（失效仍算拥有：失效 ≠ 失去）。
+
+    读目录而不是读"趫猛自己在不在"——两条技能是分开的实例，义从被别的技能夺走时
+    （``lose_skill``）本技能必须停摆，而失效（``suppress_skills``）不停。
+    """
+    return _yicong_key(state, owner) is not None
+
+
+def _qiaomeng_condition(host: Any, frame: Frame) -> bool:
+    """触发条件：**我用【杀】**对一名其他角色造成伤害 ∧ 我拥有【义从】。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    if frame.data.get(_QM_MATCHED) == owner:
+        # 重入：这条钩子本帧已经过闸（前半段可能已经把受伤者的牌搬走了）。
+        return True
+    if not host.state.player(owner).alive:
+        return False
+    if _slash_damage_target(host.state, frame, owner) is None:
+        return False
+    if not _qiaomeng_owns_yicong(host.state, owner):
+        return False
+    frame.data[_QM_MATCHED] = owner
+    return True
+
+
+def _qiaomeng_card_spec(target: int) -> SelectionSpec:
+    """选牌规格：受伤者的**手牌 + 装备 + 判定**、恰好一张、不可放弃。
+
+    ``seats=(target,)`` 是硬要求（`skill-authoring.md` §3.2①）：同座位三区里有**公开区**
+    （装备 / 判定），声明座位维之后前端才走 ``isPublicZonePick``、牌桌上点得动；手牌仍是
+    隐藏槽（``reveal_hand=False``），由未知区域弹窗铺位置。
+    """
+    return SelectionSpec(
+        zones=(Zone.HAND, Zone.EQUIP, Zone.JUDGE),
+        total=(1, 1),
+        optional=False,
+        seats=(target,),
+    )
+
+
+def _qiaomeng_effect(host: Any, frame: Frame) -> Any:
+    """趫猛：问一项 → 选项 1（选其一张牌 → 弃置 → 摸一张）/ 选项 2（获得 3 点蓄力）。
+
+    次序按牌面：「弃置…**并**摸一张牌」（弃置先、摸牌后）；选项 2 是一次加点。
+    选项 1 的可用性在**发问时**现算（P4）：其区域里没牌 ⇒ 只给选项 2（不铺一个点了
+    必被拒的按钮）。选牌面本身仍 fail-closed（面空 ⇒ 整条取消）。
+    """
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    option = frame.data.get(_QM_OPTION_KEY)
+    if option is None:
+        target = _slash_damage_target(state, frame, owner)
+        can_discard = target is not None and _qiaomeng_has_cards(state, target)
+        options = (_QM_DISCARD, _QM_CHARGE) if can_discard else (_QM_CHARGE,)
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.DAMAGE_AFTER_DEAL,
+            skill_id=_QM_ASK_OPTION,
+            options=options,
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        option = str(answer.choice)
+        if option not in options:
+            return None
+        frame.data[_QM_OPTION_KEY] = option
+    option = str(option)
+    if option == _QM_CHARGE:
+        host.gain_charge(frame, owner, _QM_GAIN)
+        return None
+    target = _slash_damage_target(state, frame, owner)
+    if target is None:  # pragma: no cover - 条件与发问都已挡
+        return None
+    if not frame.data.get(_QM_DISCARDED):
+        picked = host.ask_selection(
+            frame,
+            owner=_QM_ASK_CARD,
+            key=f"qiaomeng:card:{owner}",
+            actor=owner,
+            timing=Timing.DAMAGE_AFTER_DEAL,
+            spec=_qiaomeng_card_spec(target),
+            build_face=lambda: host.selection_face(
+                target,
+                (Zone.HAND, Zone.EQUIP, Zone.JUDGE),
+                reveal_hand=False,
+                seats=(target,),
+            ),
+        )
+        if host.suspended(picked):
+            return "stay"
+        cards = tuple(int(card_id) for card_id in picked)
+        if not cards:
+            return None
+        frame.data[_QM_DISCARDED] = True
+        control = host.move_in_frame(
+            frame,
+            state.refs(cards),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=target,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    if not frame.data.get(_QM_DRAWN):
+        drawn = host.draw_for_hand(frame, owner, 1)
+        if drawn == "stay":
+            return "stay"
+        frame.data[_QM_DRAWN] = True
+        if drawn is False:  # 短摸 ⇒ 已判平局并终止
+            return None
+    return None
+
+
+_QIAOMENG_DEF = SkillDef(
+    skill_id=QIAOMENG,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_AFTER_DEAL,
+            handler=_qiaomeng_effect,
+            condition=_qiaomeng_condition,
+        ),
+    ),
+    requirement=(
+        "当你使用【杀】对一名角色造成伤害后，若你拥有技能“义从”，你可以选择一项："
+        "1.弃置其区域里的一张牌并摸一张牌；2.获得3点“蓄力”点。"
+    ),
+    step_requirements={
+        "opt": "选择一项：1.弃置其区域里的一张牌并摸一张牌；2.获得3点“蓄力”点",
+        "card": "选择其区域里的一张牌（手牌 + 装备 + 判定；其手牌看不到牌面，按位置盲选）",
+    },
+)
+"""【趫猛】：``DAMAGE_AFTER_DEAL`` 钩子（非锁定 ⇒ 问是否发动）+ 手写二选一。"""
+
+
 MOU_GONG_NENG_SKILL_DEFS: tuple[SkillDef, ...] = (
     _HUANSHI_DEF,
     _HONGYUAN_DEF,
     _MINGZHE_DEF,
+    _YICONG_DEF,
+    _QIAOMENG_DEF,
 )
 """谋诸葛瑾的三条技能（顺序 = 数据文件里的技能顺序）。"""
 

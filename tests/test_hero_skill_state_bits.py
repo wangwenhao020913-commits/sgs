@@ -62,6 +62,8 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     ("hero_feng_simayi.py", "_FZ_HAND_SHIFT"): (105, 114),
     ("hero_feng_simayi.py", "_FC_FLIPPED_EVER"): (115, 115),
     ("hero_guanyu.py", "_YIYUN_SUIT_BITS"): (44, 47),
+    ("hero_mou_gong_neng.py", "_YC_DEFENSE_BIT"): (118, 118),
+    ("hero_mou_gong_neng.py", "_YC_ROUND_SHIFT"): (119, 128),
     ("hero_mou_gong_zhi.py", "_JIJIANG_MOU_SKIP_BITS"): (64, 71),
     ("hero_mou_gong_zhi.py", "_ZHANGWU_BLACK_BIT"): (80, 80),
     ("hero_mou_gong_zhi.py", "_ZHANGWU_COUNT_BITS"): (82, 85),
@@ -75,7 +77,8 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
 """位段登记表（**唯一位分配真源**）：``(模块文件名, 常量名) -> 闭区间 [起, 止]``。
 
 新增一条"要记住一件事"的技能位，就在这里加一行（并在模块里写清为什么从这一位起）。
-**下一段的起点 = 118**（102..117 已用：锋·司马懿 102..115 / 【回天】116 / 【驭雳】② 117）。
+**下一段的起点 = 129**（102..117 已用：锋·司马懿 102..115 / 【回天】116 / 【驭雳】② 117；
+118..128 = 谋公孙瓒【义从】的"本轮"位段 + 选项位）。
 """
 
 _NOT_SKILL_STATE: dict[tuple[str, str], str] = {}

@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "9ce5815da58d38597b2e8e50f02b6458450b6ec7362f8eea912c668b1288b053"
+FRAME_DIGEST = "9509a6b542a0e65dc1e9a5079bfc9ca1112ef7fefd30f85a8f15e2314043bd23"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -98,6 +98,15 @@ FRAME_DIGEST = "9ce5815da58d38597b2e8e50f02b6458450b6ec7362f8eea912c668b1288b053
 **这是行为改动，不是特征层漂移**：三条自洽判据全零（`violations` / `linear_breaks` /
 `position_instability` = 0），`test_the_breakdown_is_the_existing_breakdown_item_for_item`
 仍逐项对得上。复核脚本 = `.scratch/recompute_frame_digest.py`。
+
+**mou-gongsunzan 票 01 的重录（谋公孙瓒进池）**：谋攻篇-能包加第二张武将牌
+（谋公孙瓒【义从】【趫猛】，`enabled: true`）⇒ 默认池配将面变化 + 两条新 `SKILL_VALUES`
+与四条新 `_OPTION_VALUES` 只在他在场时有消费者 ⇒ 特征帧从 `9ce5815d…` 变到 `9509a6b5…`
+（1986 询问 / 4365 候选 / 9 类 / 34 个 B 族键里观察到 33 个）。**没有新增 B 族项名**
+（两条技能都是常量档 + 选项表，`Score.add` 的项名一个字未动）⇒ 这是**名录 + 行为改动**，
+不是提取层漂移；三条自洽判据仍**零违规**（violations / linear_breaks /
+position_instability = 0），`test_the_breakdown_is_the_existing_breakdown_item_for_item`
+仍逐项对得上。
 
 **`ai-view` 票 14 的重录**：拆 / 顺按装备的**效果**定价 ⇒ 选位 / 选牌换人 ⇒ 后续候选集合变化
 （5529 → 4506 那条 parity 批同源），逐字节摘要因此从 `679c0883…` 变到 `c918d410…`（拆 / 顺

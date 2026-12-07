@@ -21,8 +21,11 @@ from __future__ import annotations
 
 from sgs.data import Color, color_of_suit, load_content_pack
 from sgs.engine import Engine
+from sgs.skills import hero_card_zone_key
 from sgs.state import (
+    ActivateSkill,
     EndPhase,
+    HeroCardZone,
     MoveReason,
     ZoneRef,
     Pass,
@@ -493,3 +496,403 @@ def test_mingzhe_is_locked_and_grants_a_charge_point_to_a_charge_skill_holder() 
     assert chose[0].kind == "SELECT_OPTION"
     assert chose[0].options == ("seat:0", "seat:1"), "池含自己（Q8）"
     assert engine.state.player(1).charge_points == 2, "① 给有蓄力技的自己 +1 点"
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋公孙瓒（mou-gongsunzan 票 01）：【义从】①②③ 与【趫猛】
+#
+# 用户 2026-12-07 签的口径（票面 §0）：P1 = 距离恒 **-1**（牌面那句 `（X为你消耗的…）`
+# 是测试版 `-X` 的残句，删掉不看）；P2 = X ∈ [1, 蓄力点] + 置牌时按 4 张封顶；P3 = 趫猛
+# 不含自己；P4 = 其区域无牌时选项 1 不进候选；P5 = 牌堆里没有该牌名 ⇒ 该张不发生；
+# P6 =「直至本轮结束」= 记 `round + 1` 的位段（轮次推进后自然失效，不需要清位）。
+# ---------------------------------------------------------------------------
+
+GSZ = "mou_gongsunzan"
+YICONG = "hero.mou_gongsunzan.yicong"
+QIAOMENG = "hero.mou_gongsunzan.qiaomeng"
+
+
+def _gongsunzan_state(*, seats: int = 4, zone: tuple[int, ...] = ()):
+    """4 人环（座位距离 2 = 对角）：便于看出 ∓1 的效果；其余座位是白板。"""
+    specs = [SeatSpec(hero=GSZ)] + [SeatSpec() for _ in range(seats - 1)]
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=tuple(
+            card_id
+            for card_id in range(len(PACK.deck.cards))
+            if card_id not in zone
+        ),
+        turn_seat=0,
+    )
+    if zone:
+        key = hero_card_zone_key(0, YICONG)
+        state.player(0).hero_cards[key] = HeroCardZone(
+            skill_id=YICONG, owner=0, cards=list(zone)
+        )
+    return state
+
+
+def _zone_cards(state, seat: int = 0) -> tuple[int, ...]:
+    return tuple(state.hero_zone(seat, hero_card_zone_key(seat, YICONG)))
+
+
+def _option(query, *, skill: str, choice: str):
+    if query.kind != "SELECT_OPTION":
+        return None
+    if str(getattr(query, "skill_id", "")) != skill:
+        return None
+    return _find(
+        query, lambda action: isinstance(action, SelectOption) and action.choice == choice
+    )
+
+
+def _yicong_handler(*, points: str | None = "2 点", option: str | None = "yicong:attack"):
+    """义从的三问：发动 → 几点 → 哪一项（``None`` = 该问交回缺省应答）。"""
+
+    def handle(query):
+        if query.kind == "SKILL_ACTIVATION":
+            return _find(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == YICONG,
+            )
+        if points is not None:
+            action = _option(query, skill=f"{YICONG}:amount", choice=points)
+            if action is not None:
+                return action
+        if option is not None:
+            action = _option(query, skill=f"{YICONG}:choice", choice=option)
+            if action is not None:
+                return action
+        return None
+
+    return handle
+
+
+def test_mou_gongsunzan_is_registered_as_a_charge_placement_hero() -> None:
+    """注册面：义从 = 蓄力技 2/4 + 放置类 + 手牌等价；趫猛不是蓄力技。"""
+    from sgs.data import PlacementReturn, PlacementVisibility, hero_placement_decl
+    from sgs.skills import CATALOG
+
+    yicong = CATALOG[YICONG]
+    assert yicong.charge is not None
+    assert (yicong.charge.x, yicong.charge.y, yicong.charge.cost) == (2, 4, 1)
+    assert yicong.places_on_hero_card is True
+    assert yicong.hand_equivalent_zone is True, "③ 的全部实现 = 这一个声明"
+    assert yicong.locked is False, "蓄力技写「可以」⇒ 不是锁定技"
+    assert CATALOG[QIAOMENG].charge is None
+    decl = hero_placement_decl(YICONG, pack_id="mou_gong_neng")
+    assert decl is not None
+    assert decl.visibility is PlacementVisibility.PUBLIC, "「扈」公开"
+    assert decl.return_timing is PlacementReturn.NEVER, "永不自动归还"
+    assert decl.extra_effect is True, "放置之外还有距离那半"
+
+
+def test_yicong_asks_points_then_the_option_and_places_slash_hu() -> None:
+    """正例：轮首 → 是否发动 → 「2 点」→ 选项 1 ⇒ 花 2 点、两张【杀】成为「扈」。"""
+    state = _gongsunzan_state()
+    holder = Scripted(_yicong_handler())
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted(), Scripted(), Scripted()], turns=1)
+
+    amounts = [
+        q for q in holder.seen if str(getattr(q, "skill_id", "")) == f"{YICONG}:amount"
+    ]
+    assert amounts, "轮首先问「消耗几点」"
+    assert amounts[0].options == ("1 点", "2 点"), "蓄力技（2/4）⇒ 开局 2 点"
+    choices = [
+        q for q in holder.seen if str(getattr(q, "skill_id", "")) == f"{YICONG}:choice"
+    ]
+    assert choices and choices[0].options == ("yicong:attack", "yicong:defense")
+    assert engine.state.player(0).charge_points == 0, "花掉 2 点"
+    zone = _zone_cards(engine.state)
+    assert len(zone) == 2, "X = 2 ⇒ 两张「扈」"
+    assert all(str(engine.state.card(card_id).type) == "slash" for card_id in zone)
+    assert engine.state.round == 1
+
+
+def test_yicong_option_two_lengthens_others_distance_to_you_this_round() -> None:
+    """选项 2：别人算你 +1、你算别人不变；置的是【闪】。"""
+    from sgs.effects import distance
+
+    state = _gongsunzan_state()
+    holder = Scripted(
+        _yicong_handler(points="1 点", option="yicong:defense")
+    )
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted(), Scripted(), Scripted()], turns=1)
+
+    assert distance(engine.state, 2, 0) == 3, "对角 2 + 1"
+    assert distance(engine.state, 0, 2) == 2, "选项 2 不改主体侧"
+    zone = _zone_cards(engine.state)
+    assert len(zone) == 1
+    assert all(str(engine.state.card(card_id).type) == "dodge" for card_id in zone)
+
+
+def test_yicong_option_one_shortens_your_distance_only_this_round() -> None:
+    """选项 1：你算别人 -1、别人算你不变；**下一轮**（位段对不上）自动失效。"""
+    from sgs.effects import distance
+
+    state = _gongsunzan_state()
+    holder = Scripted(_yicong_handler(points="1 点", option="yicong:attack"))
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted(), Scripted(), Scripted()], turns=1)
+    assert distance(engine.state, 0, 2) == 1, "2 - 1"
+
+    # 轮次推进 ⇒ 同一个技能被**重新问**（第二轮的轮首），旧效果不叠加、也不残留。
+    engine.state.round += 1
+    assert distance(engine.state, 0, 2) == 2, "本轮没发动 ⇒ 没有修正"
+
+
+def test_yicong_is_not_offered_without_a_charge_point() -> None:
+    """G1：第一轮花光 2 点 ⇒ 第二轮的轮首连「是否发动」都不发。"""
+    state = _gongsunzan_state(seats=2)
+    holder = Scripted(_yicong_handler(points="2 点", option="yicong:attack"))
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted()], turns=3)
+
+    asked = [
+        q
+        for q in holder.seen
+        if q.kind == "SKILL_ACTIVATION" and str(getattr(q, "skill_id", "")) == YICONG
+    ]
+    assert len(asked) == 1, "只有第一轮付得起"
+    assert engine.state.player(0).charge_points == 0
+
+
+def test_declining_yicong_spends_nothing() -> None:
+    """X 那一问点「放弃」⇒ 整条不发动、**代价未付**、一张「扈」都不置。"""
+    from sgs.effects import distance
+
+    state = _gongsunzan_state()
+
+    def handler(query):
+        if query.kind == "SKILL_ACTIVATION":
+            return _find(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == YICONG,
+            )
+        if str(getattr(query, "skill_id", "")) == f"{YICONG}:amount":
+            return _find(query, lambda action: isinstance(action, Pass))
+        return None
+
+    holder = Scripted(handler)
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted(), Scripted(), Scripted()], turns=1)
+
+    assert engine.state.player(0).charge_points == 2, "放弃 ≠ 花点"
+    assert _zone_cards(engine.state) == ()
+    assert distance(engine.state, 0, 2) == 2, "没有距离修正"
+
+
+def test_yicong_stops_placing_at_four_hu_but_still_sells_the_distance() -> None:
+    """P2：已有 4 张「扈」时再发动 ⇒ 不再置牌，但距离那半照常（点数照付）。"""
+    from sgs.effects import distance
+
+    slashes = tuple(cards_of_type(PACK, "slash")[:4])
+    state = _gongsunzan_state(zone=slashes)
+    holder = Scripted(_yicong_handler(points="2 点", option="yicong:attack"))
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted(), Scripted(), Scripted()], turns=1)
+
+    assert _zone_cards(engine.state) == slashes, "封顶 4：一张都不再进"
+    assert engine.state.player(0).charge_points == 0, "点数照样花"
+    assert distance(engine.state, 0, 2) == 1, "距离那半仍然生效"
+
+
+def test_hu_can_be_used_and_played_as_hand_cards() -> None:
+    """③：区里的牌进 `hand_like_cards`、出牌阶段是普通 `UseCard` 候选（不是特判）。"""
+    from sgs.effects import hand_like_cards, legal_actions_for
+    from sgs.state import QueryKind
+
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    state = _gongsunzan_state(seats=2, zone=(slash, dodge))
+
+    assert hand_like_cards(state, 0) == (slash, dodge), "存活实例 ⇒ 「扈」可当手牌用"
+
+    play = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    assert [
+        action.targets
+        for action in play
+        if isinstance(action, UseCard) and action.card.card_id == slash
+    ] == [(1,)], "「扈」里的【杀】是出牌阶段候选"
+    assert not state.player(0).hand, "「扈」不是手牌（手牌区仍是空的）"
+
+
+def test_losing_yicong_drops_the_distance_and_the_zone() -> None:
+    """失去技能（≠ 失效）：距离修正停摆，且它放在自己武将牌上的「扈」进弃牌堆。"""
+    from sgs.effects import distance
+
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _gongsunzan_state(zone=(slash,))
+    holder = Scripted(_yicong_handler(points="1 点", option="yicong:attack"))
+    engine = Engine.from_state(state, seed=7)
+    run_turns(engine, [holder, Scripted(), Scripted(), Scripted()], turns=1)
+    assert distance(engine.state, 0, 2) == 1
+
+    engine.lose_skill(0, YICONG)
+    assert distance(engine.state, 0, 2) == 2, "实例不在 ⇒ 修饰器不解析"
+    assert _zone_cards(engine.state) == (), "失去技能的清区"
+    assert slash in engine.state.discard or slash in _zone_cards(engine.state)
+
+
+# ------------------------------------------------------------------ 趫猛 -----
+
+
+def _qiaomeng_engine(*, target: SeatSpec, card_type: str = "slash"):
+    """把一条伤害帧压在栈上：来源 = 座位 0（谋公孙瓒）、渠道牌 = ``card_type``。"""
+    from sgs.state import FrameKind
+
+    card = cards_of_type(PACK, card_type)[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=GSZ), target],
+        deck=_deck(exclude=(card, *target.hand, *target.equip, *target.judge)),
+        processing=(card,),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "card": state.card(card),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": state.card(card),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    return engine, state
+
+
+def _run_damage_frame(engine, state, players):
+    from support import run_queries
+
+    run_queries(
+        engine,
+        players + [Scripted()] * (len(state.players) - len(players)),
+        lambda e: not e.stack,
+    )
+    return engine
+
+
+def _qiaomeng_players(*, choice: str, pick=None):
+    """公孙瓒（0）：答发动 + 选项 + 选牌；其余放弃。"""
+    activations: list = []
+    options: list = []
+    selections: list = []
+
+    def respond(query):
+        if query.actor != 0:
+            return None
+        if query.kind == "SKILL_ACTIVATION":
+            activations.append(query)
+            return _find(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == QIAOMENG,
+            )
+        if str(getattr(query, "skill_id", "")) == f"{QIAOMENG}:opt":
+            options.append(query)
+            return _option(query, skill=f"{QIAOMENG}:opt", choice=choice)
+        if query.kind == "SELECT_CARDS":
+            # 钩子回调里的选牌面没有 SKILL 帧 ⇒ 询问的 `skill_id` 缺省（同【定乱】）。
+            selections.append(query)
+            return pick(query) if pick is not None else query.legal_actions[0]
+        return None
+
+    return Scripted(respond), activations, options, selections
+
+
+def test_qiaomeng_discards_a_card_from_the_damaged_area_and_draws_one() -> None:
+    """选项 1：选其区域里的一张牌 ⇒ 弃置（弃置者 = 公孙瓒）⇒ 自己摸一张。"""
+    peach = cards_of_type(PACK, "peach")[0]
+    engine, state = _qiaomeng_engine(target=SeatSpec(hand=(peach,)))
+    before_hand = len(state.player(0).hand)
+
+    player, _activations, options, selections = _qiaomeng_players(
+        choice="qiaomeng:discard"
+    )
+    _run_damage_frame(engine, state, [player])
+
+    assert options and options[0].options == ("qiaomeng:discard", "qiaomeng:charge")
+    assert selections, "选项 1 才有选牌步"
+    assert peach in engine.state.discard, "选了其手牌（看不到牌面 ⇒ 按位置盲选）"
+    assert len(engine.state.player(0).hand) == before_hand + 1, "弃其一张 + 自己摸一张"
+
+
+def test_qiaomeng_gains_three_charge_points() -> None:
+    """选项 2：获得 3 点「蓄力」点（上限 4 处截断）。"""
+    engine, state = _qiaomeng_engine(target=SeatSpec(hand=()))
+    player, _activations, _options, selections = _qiaomeng_players(
+        choice="qiaomeng:charge"
+    )
+    _run_damage_frame(engine, state, [player])
+
+    assert selections == [], "选项 2 没有选牌步"
+    # 开局播种 2 点（x=2）+ 3 点 ⇒ 在**上限 4** 处截断（gain_charge 的既有夹取）。
+    assert engine.state.player(0).charge_points == 4
+
+
+def test_qiaomeng_hides_the_discard_option_when_the_area_is_empty() -> None:
+    """P4：受伤者区域没有牌 ⇒ 只剩选项 2（不铺一个点了必被拒的按钮）。"""
+    engine, state = _qiaomeng_engine(target=SeatSpec())
+    player, _activations, options, _selections = _qiaomeng_players(
+        choice="qiaomeng:charge"
+    )
+    _run_damage_frame(engine, state, [player])
+
+    assert options and options[0].options == ("qiaomeng:charge",)
+
+
+def test_qiaomeng_needs_yicong() -> None:
+    """「若你拥有技能“义从”」：义从不在了 ⇒ 连「是否发动」都不问。"""
+    engine, state = _qiaomeng_engine(target=SeatSpec(hand=(cards_of_type(PACK, "peach")[0],)))
+    engine.lose_skill(0, YICONG)
+
+    player, activations, _options, _selections = _qiaomeng_players(
+        choice="qiaomeng:charge"
+    )
+    _run_damage_frame(engine, state, [player])
+
+    assert activations == []
+
+
+def test_qiaomeng_does_not_trigger_off_a_non_slash_damage() -> None:
+    """反例（前半句）：渠道牌不是【杀】族 ⇒ 不触发。"""
+    engine, state = _qiaomeng_engine(
+        target=SeatSpec(hand=(cards_of_type(PACK, "peach")[0],)), card_type="duel"
+    )
+    player, activations, _options, _selections = _qiaomeng_players(
+        choice="qiaomeng:charge"
+    )
+    _run_damage_frame(engine, state, [player])
+
+    assert activations == []
+
+
+def test_qiaomeng_selection_declares_the_target_seat_so_the_table_is_clickable() -> None:
+    """`skill-authoring.md` §3.2①：公开区选牌面必须声明 `SelectionSpec.seats`。"""
+    peach = cards_of_type(PACK, "peach")[0]
+    engine, state = _qiaomeng_engine(target=SeatSpec(hand=(peach,)))
+    player, _activations, _options, selections = _qiaomeng_players(
+        choice="qiaomeng:discard"
+    )
+    _run_damage_frame(engine, state, [player])
+
+    assert selections, "选项 1 才有选牌步"
+    spec = selections[0].spec
+    assert spec.seats == (1,), "声明了受伤者那一座 ⇒ 前端走 isPublicZonePick"
+    assert spec.zones == (Zone.HAND, Zone.EQUIP, Zone.JUDGE), "区域 = 手牌 + 装备 + 判定"
+    assert spec.total == (1, 1) and spec.optional is False
+    assert {slot.ref.zone for slot in selections[0].slots} >= {Zone.HAND}
+    assert all(slot.card is None for slot in selections[0].slots if slot.ref.zone is Zone.HAND), (
+        "其手牌是隐藏槽（只有位置）"
+    )

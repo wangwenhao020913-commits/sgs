@@ -471,9 +471,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 274 → 278；装备 22 不变）。
     # xing-ganning 票 03：将星独具武将组2·星甘宁两条（锦帆 / 射却）⇒ 316 → 318、
     # 武将技 278 → 280（装备 22 不变）。
-    assert len(CATALOG) == 322
+    assert len(CATALOG) == 324
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 284
+    assert len(heroes) == 286
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -555,7 +555,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
-    assert len(expected) == 284
+    assert len(expected) == 286
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2344,6 +2344,15 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id in ("hero.mou_gongsunzan.yicong", "hero.mou_gongsunzan.qiaomeng"):
+        # mou-gongsunzan 票 01：【义从】的条件要"付得起 1 点蓄力"（合成局面不跑 `_start`，
+        # 播种不会发生 ⇒ 直接给 1 点）；【趫猛】的前置"若你拥有技能义从"要那**一个**实例
+        # （两张武将技同在 ME 的武将牌上，故一次都给）。
+        state = _probe_state()
+        state.player(ME).hero = "mou_gongsunzan"
+        state.player(ME).charge_points = 1
+        return state
+
     if skill_id == "hero.shi_zhonghui.yunan":
         from sgs.skills.hero_bingshi_shi import _yunan_note_round_death
 
@@ -3679,7 +3688,7 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(targets=(ME,), **{RECOVERED_AMOUNT_KEY: 1}),
             _HookFrame(target=ME, **{MAXLIFE_HP_LOSS_KEY: 1}),
         ),
-        # xing-ganning 票 03：星甘宁两条。
+    # xing-ganning 票 03：星甘宁两条。
         # - 【锦帆】① `PHASE_DISCARD_START`：条件 = "这一帧的 source 是我"；
         # - 【锦帆】③ `MOVE_AFTER`：条件 = "离开的是**我**的【锦帆】区"（区由
         #   :func:`_probe_state_for` 建在 ME 身上）——帧里的 ``from_zone`` 用 ME 的区键。
@@ -3706,6 +3715,16 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             ),
         ),
         "hero.xing_ganning.sheque": (_HookFrame(source=OTHER),),
+        # mou-gongsunzan 票 01：谋公孙瓒两条。
+        # - 【义从】`ROUND_START`：条件 = "这一问的持有者是我" ∧ 我还活着 ∧ 付得起 1 点蓄力
+        #   （合成宿主的 `charge_pool` 转发给 `charge_capability`，故 :func:`_probe_state_for`
+        #   把武将牌与 1 点蓄力都摆好）；
+        # - 【趫猛】`DAMAGE_AFTER_DEAL`：条件 = "我用【杀】造伤（source 是我、card 是【杀】、
+        #   target 是别人）∧ 我拥有【义从】"。
+        "hero.mou_gongsunzan.yicong": (_HookFrame(),),
+        "hero.mou_gongsunzan.qiaomeng": (
+            _HookFrame(source=ME, card=state.card(_PROBE_CHANNEL_SLASH), target=OTHER),
+        ),
     }
 
 
@@ -4347,6 +4366,10 @@ SKILL_SHAPE: dict[str, str] = {
     # 共用**同一条零步流水线**（「是否发动」→ 摸至 X 张）⇒ 零步技能格（同【枭姬】）。
     "hero.zhangchunhua_mobile.jueqing": "锁定技",
     "hero.zhangchunhua_mobile.shangshi": "零步技能",
+    # mou-gongsunzan 票 01：谋公孙瓒【义从】（轮首钩子 + 手写三问：X / 一项 / 置「扈」，
+    # 无 SkillFlow）/【趫猛】（造伤后钩子 + 手写二选一 + 选牌面，无 SkillFlow）⇒「多轮技能」格。
+    "hero.mou_gongsunzan.yicong": "多轮技能",
+    "hero.mou_gongsunzan.qiaomeng": "多轮技能",
     # feng-yujin 票 01：自制包·锋·于禁【节钺】= A 族主动技（两步流水线 + 手写二选一）；
     # 【定乱】= 帧外时机（ROUND_START）上的可选技（票 07 起**非共享**：只问持有者）、
     # 手写主体（无 SkillFlow）⇒ 多轮格；
@@ -4696,7 +4719,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 23 → 25。
     # yijiang-2011-chengong-masu 票 02：马谡【制蛮】（手写伤害时钩子、无流水线）⇒ 25 → 26。
     # feng-simayi 票 01：【鹰视】/【锋藏】（钩子族、无流水线）⇒ 27 → 29。
-    "多轮技能": 29,
+    # mou-gongsunzan 票 01：谋公孙瓒【义从】/【趫猛】（钩子族、手写询问、无流水线）⇒ 29 → 31。
+    "多轮技能": 31,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -4967,7 +4991,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 322
+    assert len(SKILL_SHAPE) == len(CATALOG) == 324
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5078,7 +5102,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # zhujun 票 02：整肃的两条标记自身效果（手写强制钩子、无流水线）⇒ 23 → 25。
     # yijiang-2011-chengong-masu 票 02：马谡【制蛮】（手写伤害时钩子、无流水线）⇒ 25 → 26。
     # feng-simayi 票 01：锋·司马懿【鹰视】/【锋藏】（手写钩子、无流水线）⇒ 27 → 29。
-    assert len(multi_round) == 29
+    # mou-gongsunzan 票 01：谋公孙瓒【义从】/【趫猛】（手写钩子、无流水线）⇒ 29 → 31。
+    assert len(multi_round) == 31
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -5264,7 +5289,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
     assert len(inside) == 187
-    assert len(outside) == 135
+    assert len(outside) == 137
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

@@ -5882,3 +5882,147 @@ def test_sheque_never_forces_a_slash_beyond_the_owners_range():
         "无视防具的【杀】命中（目标此刻手里没有【闪】；本回合稍后的【桃园结义】会回满，"
         "故停在受伤那一刻断言）"
     )
+
+
+# ---------------------------------------------------------------------------
+# mou-gongsunzan 票 01：谋公孙瓒【义从】/【趫猛】的两条"不犯已知的蠢"回归
+# ---------------------------------------------------------------------------
+
+MOU_GONGSUNZAN = "mou_gongsunzan"
+YC = hero_skill_id(MOU_GONGSUNZAN, "yicong")
+QM = hero_skill_id(MOU_GONGSUNZAN, "qiaomeng")
+
+
+def _gongsunzan_case(*, seats: int = 2):
+    """谋公孙瓒 + 白板：``_step`` 一次跑完 GAME_START（蓄力点在这里播种 2 点）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=MOU_GONGSUNZAN)] + [SeatSpec() for _ in range(seats - 1)],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=11)
+    engine._step()
+    return state, engine
+
+
+def test_yicong_ai_activates_at_round_start_and_never_declines():
+    """轮首必须点开【义从】（常量 3.6 压过 0），X 与一项都由 `_OPTION_VALUES` 定。
+
+    已知的蠢 = 把「放弃」当最优（X 那一问与 `Pass` 同分就随机放弃 ⇒ 一整轮白板）；
+    判据落在"AI 交出的第一问是 ActivateSkill、第二问是 `N 点`、第三问是两项之一"，
+    并且提交之后点数真的少了、「扈」真的进了区。
+    """
+    ai = HeuristicPlayer(ai_stream(11, 0))
+    state, engine = _gongsunzan_case()
+
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SKILL_ACTIVATION",
+    )
+    start = engine.pending
+    assert start is not None
+    assert any(
+        isinstance(action, ActivateSkill) and action.skill_id == YC
+        for action in start.legal_actions
+    ), "付得起 1 点 ⇒ 轮首有候选"
+    first = ai.respond(start)
+    assert isinstance(first, ActivateSkill) and first.skill_id == YC, (
+        f"轮首该发动【义从】，实得 {first!r}"
+    )
+    engine.submit(first)
+
+    for _ in range(50):
+        engine._step()
+        if engine.pending is not None:
+            break
+    amount = engine.pending
+    assert amount is not None
+    assert str(getattr(amount, "skill_id", "")) == f"{YC}:amount"
+    picked = ai.respond(amount)
+    assert isinstance(picked, SelectOption) and picked.choice.endswith(" 点"), (
+        f"X 那一问该答「N 点」，实得 {picked!r}"
+    )
+    engine.submit(picked)
+
+    for _ in range(50):
+        engine._step()
+        if engine.pending is not None:
+            break
+    option = engine.pending
+    assert option is not None
+    assert str(getattr(option, "skill_id", "")) == f"{YC}:choice"
+    chosen = ai.respond(option)
+    assert isinstance(chosen, SelectOption) and chosen.choice in (
+        "yicong:attack",
+        "yicong:defense",
+    ), f"两项之一该被选中，实得 {chosen!r}"
+    engine.submit(chosen)
+
+    for _ in range(200):
+        engine._step()
+        if engine.pending is not None and engine.pending.kind == "PLAY_PHASE":
+            break
+    assert state.player(0).charge_points < 2, "AI 真的付了点数"
+    assert state.hero_zone(0, hero_card_zone_key(0, YC)), "AI 真的置了「扈」"
+
+
+def test_qiaomeng_ai_takes_an_option_instead_of_silently_skipping():
+    """造伤后必须点开【趫猛】并选一项（两档都净收益，常量 2.6）。
+
+    已知的蠢 = 「是否发动」答放弃（`_constant` 若被写成 0 就会与 Pass 打平、随机放弃）。
+    """
+    ai = HeuristicPlayer(ai_stream(11, 0))
+    slash = SLASH_ID
+    peach = cards_of_type(PACK, "peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=MOU_GONGSUNZAN), SeatSpec(hand=(peach,))],
+        deck=deck_excluding(PACK, slash, peach),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=11)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "card": state.card(slash),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": state.card(slash),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SKILL_ACTIVATION",
+    )
+    start = engine.pending
+    assert start is not None
+    first = ai.respond(start)
+    assert isinstance(first, ActivateSkill) and first.skill_id == QM, (
+        f"造伤后该发动【趫猛】，实得 {first!r}"
+    )
+    engine.submit(first)
+
+    for _ in range(50):
+        engine._step()
+        if engine.pending is not None:
+            break
+    option = engine.pending
+    assert option is not None
+    assert str(getattr(option, "skill_id", "")) == f"{QM}:opt"
+    chosen = ai.respond(option)
+    assert isinstance(chosen, SelectOption) and chosen.choice in (
+        "qiaomeng:discard",
+        "qiaomeng:charge",
+    ), f"两项之一该被选中，实得 {chosen!r}"

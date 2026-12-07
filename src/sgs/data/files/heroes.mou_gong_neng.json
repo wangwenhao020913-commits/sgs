@@ -33,6 +33,38 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "mou_gongsunzan",
+      "name": "谋公孙瓒",
+      "true_name": "公孙瓒",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "mou-gong-neng",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yicong",
+          "name": "义从",
+          "skill_type": "NORMAL",
+          "charge": {
+            "x": 2,
+            "y": 4,
+            "cost": 1
+          },
+          "placement": {
+            "visibility": "public",
+            "return_timing": "never",
+            "extra_effect": true
+          }
+        },
+        {
+          "id": "qiaomeng",
+          "name": "趫猛",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }
