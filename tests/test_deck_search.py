@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from sgs.data import load_content_pack
+from sgs.data import ContentPack, Suit, load_content_pack
 from sgs.engine import Engine
 from sgs.state import FrameKind
 from sgs.timing import Timing
@@ -151,3 +151,120 @@ def test_take_named_card_returns_none_and_records_nothing_when_no_name_matches()
     empty, _ = _engine(deck=(), seed=7)
     assert empty.take_named_card_from_deck(None, names={SLASH}, to_seat=0) is None
     assert empty.state.discard == [], "Q3=A 的另一半：没有「把弃牌堆洗进牌堆再找」这种兜底"
+
+
+# ---------------------------------------------------------------------------
+# 花色收窄（票 01b；spec.md §2 Q4A）：候选 = 牌名 ∧ 花色，空 = 不收窄
+# ---------------------------------------------------------------------------
+
+SUIT_ORDER = (Suit.DIAMOND.value, Suit.HEART.value, Suit.SPADE.value, Suit.CLUB.value)
+"""四花色的 ``Suit`` **值**——与 ``PickCards.suits`` / ``Engine.start_use(response_suits=…)``
+同一条取值口径（后端认字符串值，不认枚举成员）。"""
+
+
+def _ids_of(pack: ContentPack, *, type_id: str, suit: str) -> list[int]:
+    """某牌名（``type_id``）+ 某花色的全部 ``card_id``，按数据表顺序。"""
+    return [
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card.type == type_id and card.suit.value == suit
+    ]
+
+
+def _four_suit_slash_groups(pack: ContentPack) -> tuple[tuple[int, ...], ...]:
+    """四花色各 2 张【杀】，顺序与 :data:`SUIT_ORDER` 对齐（标准 108 档的实牌 id）。"""
+    groups = tuple(
+        tuple(_ids_of(pack, type_id="slash", suit=suit)[:2]) for suit in SUIT_ORDER
+    )
+    assert all(len(group) == 2 for group in groups), (
+        "前置：标准 108 档每种花色都有 ≥2 张【杀】"
+    )
+    return groups
+
+
+def _interleaved(groups: tuple[tuple[int, ...], ...]) -> tuple[int, ...]:
+    """把分组牌交错过成牌堆序——候选序必须仍由**牌堆序**定，不能跟花色分组沾边。"""
+    return tuple(card_id for row in zip(*groups) for card_id in row)
+
+
+def test_a_suit_filter_restricts_the_candidates():
+    groups = _four_suit_slash_groups(PACK)
+    deck = _interleaved(groups)  # 四花色各 2 张【杀】，牌堆序与花色分组无关
+    for suit, expected_ids in zip(SUIT_ORDER, groups):
+        picks = set()
+        for seed in range(64):
+            engine, _ = _engine(deck=deck, seed=seed)
+            card = engine.take_named_card_from_deck(
+                None, names={SLASH}, suits={suit}, to_seat=0
+            )
+            assert card is not None, f"牌堆里有 {suit} 的【杀】，不该取不到"
+            assert card.suit == suit, f"只要 {suit}，取到了 {card.suit}（候选没收窄）"
+            assert card.card_id in expected_ids, "取到的必须是该花色的那两张【杀】之一"
+            picks.add(card.card_id)
+        assert len(picks) >= 2, (
+            f"{suit} 的 64 个种子只取到 {len(picks)} 种结果：这是钉死一张，不是均匀随机"
+        )
+
+    # 多花色 = **并集**（`suits` 是集合，不是"只看第一个"）。
+    wanted = {Suit.DIAMOND.value, Suit.HEART.value}
+    seen = set()
+    for seed in range(64):
+        engine, _ = _engine(deck=deck, seed=seed)
+        card = engine.take_named_card_from_deck(
+            None, names={SLASH}, suits=wanted, to_seat=0
+        )
+        assert card is not None and card.suit in wanted, f"并集候选之外取到了 {card}"
+        seen.add(card.suit)
+    assert seen == wanted, f"64 个种子只覆盖 {sorted(seen)}：多花色没有取并集"
+
+
+def test_an_empty_suit_filter_keeps_the_old_draw():
+    # 字面值 = **加 `suits` 之前**（HEAD 2d481e5 的引擎）在标准 108 全堆、names={杀} 下
+    # 实测的 `card_id`。它是外部参照（不是把实现重算一遍），故本断言才真的钉得住"逐字节"。
+    before_the_filter = {7: 94, 11: 102}
+    for seed, expected in before_the_filter.items():
+        legacy, _ = _engine(seed=seed)
+        legacy_card = legacy.take_named_card_from_deck(None, names={SLASH}, to_seat=0)
+        assert legacy_card is not None and legacy_card.card_id == expected, (
+            "不传 suits 的取牌已经与加 suits 之前不同了"
+        )
+        for suits in ((), frozenset(), set()):
+            engine, _ = _engine(seed=seed)
+            card = engine.take_named_card_from_deck(
+                None, names={SLASH}, suits=suits, to_seat=0
+            )
+            assert card is not None and card.card_id == expected, (
+                f"suits={suits!r} 改变了空筛选的抽签结果"
+            )
+            assert engine.state == legacy.state, "空筛选连局面都不许有差别"
+            assert engine.records == legacy.records, "空筛选连记录流都不许有差别"
+
+
+def test_no_card_of_that_suit_means_nothing_happens():
+    groups = _four_suit_slash_groups(PACK)
+    # 牌堆里只剩 diamond / club 的【杀】⇒ 要 spade 就是「有同名、没有该花色」，
+    # 与上一条「没有该牌名」是两种不同的空候选。
+    deck = _interleaved((groups[0], groups[3]))
+    engine, state = _engine(deck=deck, seed=7)
+    records_before = engine.records
+    hand_before = list(state.player(0).hand)
+    deck_before = list(state.deck)
+
+    assert (
+        engine.take_named_card_from_deck(
+            None, names={SLASH}, suits={Suit.SPADE.value}, to_seat=0
+        )
+        is None
+    ), "牌堆里没有该花色的同名牌 ⇒ Q4=A 的「该次不发生」"
+
+    assert engine.records == records_before, "不落记录（连 timing / 空 delta 都没有）"
+    assert state.player(0).hand == hand_before, "手牌不动"
+    assert state.deck == deck_before, "牌堆不动（不洗牌堆、不取弃牌堆 —— Q3=A 同一口径）"
+    assert engine._deck_search is None, "连子流都没派生 ⇒ 一个随机位都没取"
+
+    # "不消耗随机位"的实测：空转之后第一次取牌，与从未空转过的对照局逐值相同。
+    card = engine.take_named_card_from_deck(None, names={SLASH}, to_seat=0)
+    control, _ = _engine(deck=deck, seed=7)
+    assert card is not None and card.card_id == control.take_named_card_from_deck(
+        None, names={SLASH}, to_seat=0
+    ).card_id, "空转挪动了 deck_search 子流的位置"
