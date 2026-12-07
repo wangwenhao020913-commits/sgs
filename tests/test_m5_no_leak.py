@@ -47,6 +47,7 @@ from sgs.engine import (  # noqa: E402
     ArmorChangeRecord,
     ChargePointRecord,
     CardRevealRecord,
+    DeckRevealRecord,
     PindianRecord,
     ChainedChangeRecord,
     FlippedChangeRecord,
@@ -721,6 +722,15 @@ def _delta_records() -> dict[str, object]:
         "card_reveal": CardRevealRecord(
             seq=106, frame_id=0, depth=0, seat=1, card=REVEALED_CARD
         ),
+        # bingshi-jie-lu-yusheng 票 02：牌堆顶的**公开展示**（不移动、不动牌序）——
+        # 牌面是公开事实，几张都必须照发；它不是隐藏区之间的移动。
+        "deck_reveal": DeckRevealRecord(
+            seq=123,
+            frame_id=0,
+            depth=0,
+            seat=1,
+            cards=(REVEALED_CARD, HIDDEN_CARD),
+        ),
         # huo-taishici-xunyu 票 03 的拼点揭晓：**公开事实**（揭晓后牌面即公开），
         # 两张牌的面都必须照发——被顺手藏掉反而是错。
         "pindian": PindianRecord(
@@ -827,8 +837,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 21, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 21 种写）："
+    assert len(schema_types) == 22, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 22 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -874,6 +884,12 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
             # 公开事实：亮出的那一张照发，且按既有展示契约补好牌名。
             assert payload["card"]["card_id"] == raw["card"]["card_id"]
             assert payload["card"].get("display_name")
+        elif delta_type == "deck_reveal":
+            # 牌堆顶的公开展示：几张的牌面都照发（展示本身即公开），且补好牌名。
+            assert [card["card_id"] for card in payload["cards"]] == [
+                card["card_id"] for card in raw["cards"]
+            ]
+            assert all(card.get("display_name") for card in payload["cards"])
         elif delta_type == "pindian":
             # 拼点揭晓是公开事实：两张牌的面与结果都照发。
             assert [card["card_id"] for card in payload["cards"]] == [

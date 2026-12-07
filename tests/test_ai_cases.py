@@ -6026,3 +6026,62 @@ def test_qiaomeng_ai_takes_an_option_instead_of_silently_skipping():
         "qiaomeng:discard",
         "qiaomeng:charge",
     ), f"两项之一该被选中，实得 {chosen!r}"
+
+
+# ---------------------------------------------------------------------------
+# bingshi-jie-lu-yusheng 票 01：势陆郁生【霜怀】的"不犯已知的蠢"回归。
+#
+# 已知的蠢 = 「是否发动」答放弃（`_constant` 若被写成 0 就会与 Pass 打平、随机放弃）；
+# 第二层蠢 = 两项打平（`_OPTION_VALUES` 没登记 ⇒ 与放弃同分、随机选）。这里钉住：
+# 造伤后 AI 必须点开【霜怀】、并且选「防止此伤害」（1.5 > 0.8）。
+# 【润微】的 AI 回归 = `tests/test_heuristic_ai.py` 的 `_COVERAGE_CASES` 场景
+# （`_assert_skill_activation_covers` 会红：AI 不发动 / 复合动作不合校验器）。
+# ---------------------------------------------------------------------------
+
+SHI_LU_YUSHENG = "shi_lu_yusheng"
+SHUANGHUAI = "hero.shi_lu_yusheng.shuanghuai"
+
+
+def test_shuanghuai_ai_prevents_the_damage_instead_of_silently_skipping():
+    """造伤后必须点开【霜怀】并选「防止此伤害」（两项都正分；防 1 点 1.5 > 桃 0.8）。"""
+    ai = HeuristicPlayer(ai_stream(31, 0))
+    peaches = cards_of_type(PACK, "peach")
+    hand_peach, pile_peach = peaches[0], peaches[1]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=SHI_LU_YUSHENG), SeatSpec(hand=(hand_peach,))],
+        deck=deck_excluding(PACK, hand_peach, pile_peach),
+        discard=(pile_peach,),
+    )
+    engine = Engine.from_state(state, seed=31)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (1,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": None,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SKILL_ACTIVATION",
+    )
+    start = engine.pending
+    assert start is not None
+    first = ai.respond(start)
+    assert isinstance(first, ActivateSkill) and first.skill_id == SHUANGHUAI, (
+        f"受伤后该发动【霜怀】，实得 {first!r}"
+    )
+    assert "shuanghuai:prevent" in tuple(first.choices), (
+        f"AI 该选「防止此伤害」（1.5 > 0.8），实得 {tuple(first.choices)!r}"
+    )

@@ -38,19 +38,30 @@ from __future__ import annotations
 from typing import Any
 
 from sgs.data import SkillType, hero_skill_id
-from sgs.effects import CarrierKind, Modifier, ModifierPoint, behavior_for, is_slash
-from sgs.resolution import Frame
-from sgs.state import GameState
+from sgs.effects import (
+    CarrierKind,
+    Modifier,
+    ModifierPoint,
+    behavior_for,
+    distance,
+    is_slash,
+)
+from sgs.resolution import Control, Frame, Tag, add_tag
+from sgs.state import FrameKind, GameState, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
     MATCH_OWNER_KEY,
     Hook,
     SkillDef,
+    instance_key,
     mark_round_skill_used,
+    mark_skill_used_this_turn,
+    resolve_instances,
     round_skill_uses,
+    skill_used_this_turn,
 )
-from .flow import SkillFlow
+from .flow import PickOption, SkillFlow
 from .virtual import pure_virtual_card
 
 __all__ = [
@@ -198,6 +209,202 @@ def _cuifeng_damage_bonus(
     return current + state.player(ctx.owner).cui_feng_plays
 
 
+# ---------------------------------------------------------------------------
+# 兵势篇-节包·势陆郁生【霜怀】（bingshi-jie-lu-yusheng 票 01；用户 2026-12-08 签 Q9–Q15 / D1–D11）
+#
+# 牌面（移动版官网 hero-detail-619 逐字，= 用户 `技能.txt`）：
+#
+#     每回合限一次，当与你距离1以内的其他角色受到伤害时，你可以选择一项：1.防止此伤害；
+#     2.令其从弃牌堆中获得一张【桃】。
+#     若该角色与你上一次发动时：相同，你与其各摸一张牌；不同，你失去1点体力。
+#
+# 用户签的口径：
+# - **其他角色**（Q12 = A，移动版；台服"角色"差异只记账）；
+# - **受到伤害时** = `DAMAGE_TAKE`（扣减体力前最后一个派发点）；**整次伤害一起防止**（多点也整次）；
+# - **无【桃】**时第 2 项**列出但置灰**（Q10 = A）；
+# - **首次发动无"上一次"** ⇒ 不比较、无额外效果（Q9 = A）；
+# - 选项效果**先结算**，再判"相同 / 不同"（Q11；相同 ⇒ 你与其各摸一张、不同 ⇒ 你失去 1 点体力）；
+# - 「上一次发动时的角色」记在**技能侧**：`skill_state` 的 4 位段（0 = 无；座位 + 1）。
+# ---------------------------------------------------------------------------
+
+SHUANGHUAI = hero_skill_id("shi_lu_yusheng", "shuanghuai")
+"""势陆郁生【霜怀】的全限定技能 id。"""
+
+_OPT_PREVENT = "shuanghuai:prevent"
+_OPT_PEACH = "shuanghuai:peach"
+
+_SH_LAST_SHIFT = 144
+"""【霜怀】"上一次发动时的角色"的位段起始位（4 位 = 座位 + 1；0 = 还没有上一次）。
+
+作用域 = **整局**（随实例；失去技能时 `prune_skill_state` 清掉）。**不**进
+`catalog._PHASE_STATE_MASK`；也不进 `reset_turn_skill_state`（跨回合保留）。
+"""
+
+_SH_LAST_MASK = 0xF << _SH_LAST_SHIFT
+"""【霜怀】上一次目标的位段。"""
+
+_SH_MARKED = "shuanghuai_marked"
+"""帧私有：本回合的"已发动"位已落（重入不重复）。"""
+
+_SH_PREVENTED = "shuanghuai_prevented"
+"""帧私有：`Tag.PREVENTED` 已经写过（幂等）。"""
+
+_SH_TAKEN = "shuanghuai_taken"
+"""帧私有：那张【桃】已经取过（重入不重复取）。"""
+
+_SH_COMPARED = "shuanghuai_compared"
+"""帧私有：相同 / 不同的判定已经做过。"""
+
+_SH_SAME = "shuanghuai_same"
+"""帧私有：这一次是"相同"（只有 `_SH_COMPARED` 之后才读）。"""
+
+_SH_HAS_LAST = "shuanghuai_has_last"
+"""帧私有：这一次有"上一次"（首次发动 ⇒ 无额外效果）。"""
+
+_SH_DRAW_OWNER = "shuanghuai_draw_owner"
+"""帧私有：相同分支里"你摸一张"已经做过。"""
+
+_SH_DRAW_TARGET = "shuanghuai_draw_target"
+"""帧私有：相同分支里"其摸一张"已经做过。"""
+
+_SH_LIFE = "shuanghuai_life"
+"""帧私有：不同分支的失体力子帧已经压过。"""
+
+
+def _shuanghuai_state_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的【霜怀】实例键（没有实例 ⇒ ``None``）。"""
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == SHUANGHUAI:
+            return instance_key(instance)
+    return None
+
+
+def _shuanghuai_flags(state: GameState, seat: int) -> int:
+    """``seat`` 的【霜怀】实例位（实例不在 ⇒ ``0``）。"""
+    key = _shuanghuai_state_key(state, seat)
+    return 0 if key is None else int(state.skill_state.get(key, 0))
+
+
+def _shuanghuai_last(state: GameState, seat: int) -> int | None:
+    """上一次发动时的受伤角色（``None`` = 还没有上一次）。"""
+    value = (_shuanghuai_flags(state, seat) & _SH_LAST_MASK) >> _SH_LAST_SHIFT
+    return None if value == 0 else value - 1
+
+
+def _shuanghuai_set_last(state: GameState, seat: int, target: int) -> None:
+    """把"上一次发动时的角色"写成 ``target``（覆盖式）。"""
+    key = _shuanghuai_state_key(state, seat)
+    if key is None:
+        return
+    flags = int(state.skill_state.get(key, 0)) & ~_SH_LAST_MASK
+    state.skill_state[key] = flags | (((int(target) + 1) & 0xF) << _SH_LAST_SHIFT)
+
+
+def _shuanghuai_condition(host: Any, frame: Any) -> bool:
+    """触发条件：**其他**存活角色受到伤害 ∧ 与你距离 ≤ 1 ∧ 本回合还没发动过。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    target = frame.data.get("target")
+    if owner is None or target is None:
+        return False
+    owner = int(owner)
+    target = int(target)
+    if target == owner:
+        return False
+    state = host.state
+    if not state.player(target).alive:
+        return False
+    if distance(state, owner, target) > 1:
+        return False
+    return not skill_used_this_turn(state, owner, SHUANGHUAI)
+
+
+def _shuanghuai_options(
+    state: GameState, frame: Any, owner: int, answers: Any
+) -> tuple[str, ...]:
+    """两项恒列出（无【桃】时第 2 项由 ``disabled`` 置灰，Q10 = A）。"""
+    del state, frame, owner, answers
+    return (_OPT_PREVENT, _OPT_PEACH)
+
+
+def _shuanghuai_disabled(
+    state: GameState, frame: Any, owner: int, answers: Any
+) -> tuple[str, ...]:
+    """此刻**没有【桃】可给** ⇒ 第 2 项列出但置灰（`PickOption.disabled`）。"""
+    del frame, owner, answers
+    if any(state.card(card_id).name == "桃" for card_id in state.discard):
+        return ()
+    return (_OPT_PEACH,)
+
+
+def _shuanghuai_effect(host: Any, frame: Any, answers: Any) -> Control:
+    """提交点：选项效果 → 相同 / 不同（先结算选项，再判；Q11）。
+
+    重入：每个子段一个帧私有游标（标记 / 防止 / 取桃 / 判定 / 两次摸牌 / 失体力）。
+    """
+    state = host.state
+    owner = int(frame.data["skill_owner"])
+    target = int(frame.data["target"])
+    if not frame.data.get(_SH_MARKED):
+        frame.data[_SH_MARKED] = True
+        mark_skill_used_this_turn(state, owner, SHUANGHUAI)
+
+    choice = str(answers.get("choice") or "")
+    if choice == _OPT_PREVENT:
+        if not frame.data.get(_SH_PREVENTED):
+            frame.data[_SH_PREVENTED] = True
+            add_tag(frame, Tag.PREVENTED)
+    elif choice == _OPT_PEACH:
+        if not frame.data.get(_SH_TAKEN):
+            frame.data[_SH_TAKEN] = True
+            host.take_named_card_from_discard(frame, names=("桃",), to_seat=target)
+
+    if not frame.data.get(_SH_COMPARED):
+        frame.data[_SH_COMPARED] = True
+        last = _shuanghuai_last(state, owner)
+        frame.data[_SH_HAS_LAST] = last is not None
+        frame.data[_SH_SAME] = last is not None and last == target
+        _shuanghuai_set_last(state, owner, target)
+
+    if not frame.data.get(_SH_HAS_LAST):
+        return None
+    if frame.data.get(_SH_SAME):
+        if not frame.data.get(_SH_DRAW_OWNER):
+            frame.data[_SH_DRAW_OWNER] = True
+            control = host.draw_for_hand(frame, owner, 1)
+            if control == "stay":
+                return "stay"
+        if not frame.data.get(_SH_DRAW_TARGET):
+            frame.data[_SH_DRAW_TARGET] = True
+            control = host.draw_for_hand(frame, target, 1)
+            if control == "stay":
+                return "stay"
+        return None
+    if not frame.data.get(_SH_LIFE):
+        frame.data[_SH_LIFE] = True
+        host.push_frame(
+            FrameKind.LIFE_DECREASE,
+            {"target": owner, "source": None, "amount": 1},
+            timing=Timing.LIFE_DECREASE_BEFORE,
+        )
+        return "stay"
+    return None
+
+
+SHUANGHUAI_FLOW = SkillFlow(
+    name="shuanghuai",
+    steps=(
+        PickOption(
+            options=_shuanghuai_options,
+            disabled=_shuanghuai_disabled,
+            show_disabled=True,
+            key="choice",
+        ),
+    ),
+    effect=_shuanghuai_effect,
+)
+"""【霜怀】的一步流水线：两项（无【桃】时第 2 项置灰）→ 效果 + 相同 / 不同。"""
+
+
 _CUIFENG = SkillDef(
     skill_id=CUIFENG,
     locked=False,
@@ -241,6 +448,33 @@ _CUIFENG = SkillDef(
 """势赵云【摧锋】的完整声明（一条技能、四条钩子、一个卡牌级加伤修饰器）。"""
 
 
+_SHUANGHUAI_DEF = SkillDef(
+    skill_id=SHUANGHUAI,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        # 「受到伤害时」= `DAMAGE_TAKE`（扣减体力前最后一个派发点）：整次伤害一起防止。
+        Hook(
+            Timing.DAMAGE_TAKE,
+            condition=_shuanghuai_condition,
+            flow=SHUANGHUAI_FLOW,
+        ),
+    ),
+    requirement=(
+        "每回合限一次，当与你距离1以内的其他角色受到伤害时，你可以选择一项："
+        "1.防止此伤害；2.令其从弃牌堆中获得一张【桃】。"
+        "若该角色与你上一次发动时：相同，你与其各摸一张牌；不同，你失去1点体力"
+    ),
+    step_requirements={
+        "choice": "选择一项：防止此伤害 / 令其从弃牌堆中获得一张【桃】",
+    },
+    # 首步是选项步（闭集恒非空）⇒ 清单渲得出（`shapes.md` §4 的准入表"选项步"）。
+    preactivated=True,
+)
+"""【霜怀】：`DAMAGE_TAKE` 钩子 + 一步选项 + 手写收尾（各摸一张 / 失 1 点体力）。"""
+
+
 def bingshi_jie_skill_definitions() -> tuple[SkillDef, ...]:
-    """兵势篇-节包的非 A 族技能定义（当前只有【摧锋】一条）。"""
-    return (_CUIFENG,)
+    """兵势篇-节包的非 A 族技能定义（【摧锋】+【霜怀】）。"""
+    return (_CUIFENG, _SHUANGHUAI_DEF)

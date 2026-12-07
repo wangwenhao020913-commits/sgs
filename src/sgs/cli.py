@@ -182,6 +182,9 @@ def render(record: JournalRecord) -> str:
         if record.delta_type == "card_reveal":
             # 火攻亮牌（M5-06）：公开事实；面向玩家的措辞归 M5-08a。
             return f"#{record.seq:<4} 亮牌 座位={record.seat} {_cards((record.card,))}"
+        if record.delta_type == "deck_reveal":
+            # 牌堆顶展示（bingshi-jie-lu-yusheng 票 02）：不移动、不动牌序。
+            return f"#{record.seq:<4} 展示牌堆顶 座位={record.seat} {_cards(tuple(record.cards))}"
         if record.delta_type == "identity_deal":
             return (
                 f"#{record.seq:<4} 身份 座位={record.seat} "

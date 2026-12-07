@@ -179,6 +179,15 @@ class FrameHost(StepHost, Protocol):
         """
         ...
 
+    def reveal_deck_cards(
+        self, frame: Frame | None, *, seat: int, count: int
+    ) -> tuple[CardRef, ...] | None:
+        """**公开展示**牌堆顶 ``count`` 张（不移动、不动牌序；bingshi-jie-lu-yusheng 票 02）。
+
+        短牌与 :meth:`need_deck_cards` 同一条口径（补足 / 平局）；只落一条 ``deck_reveal``。
+        """
+        ...
+
     def move_judge_card_to_processing(self, frame: Frame) -> None: ...
 
     def discard_judge_card(self, frame: Frame, *, force: bool = False) -> None: ...

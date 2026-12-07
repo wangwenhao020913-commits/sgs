@@ -63,7 +63,7 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "9509a6b542a0e65dc1e9a5079bfc9ca1112ef7fefd30f85a8f15e2314043bd23"
+FRAME_DIGEST = "3f1f4219ec0996e649b203fb093811de98646390fc8e717aabb07b9f1d98bafb"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），

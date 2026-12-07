@@ -2008,6 +2008,28 @@ _QIANXUN_WINDOW = 1 << 51
 效果不成立只是"无事发生"，不回退技能；这个效果事件已经用掉，不再重复提供。
 """
 
+_RUNWEI_EXTRA = 1 << 129
+"""**本出牌阶段【润微】的再次发动已解锁**位（bingshi-jie-lu-yusheng 票 01；用户 2026-12-08
+签 Q3 = A / Q6 = A）。
+
+作用域 = 本出牌阶段（:func:`reset_phase_skill_state` 清）。写入 = 【1】的 `MOVE_AFTER`
+簿记段（持有者失去牌、累计达到 X 时置位）；读取 = 润微的候选闸（`count == 1 ∧ 这一位`
+⇒ 再次可发动）。**位 129 起**：102..117 已用、118..128 = 谋公孙瓒【义从】、129 是下一段。
+"""
+
+_RUNWEI_LAST_GAIN_SHIFT = 130
+"""【润微】"上次目标因此获得几张"（X）的位段起始位（3 位，0..5 够用）。"""
+
+_RUNWEI_LAST_GAIN_MASK = 0b111 << _RUNWEI_LAST_GAIN_SHIFT
+"""【润微】X 的位段（值 = 上次发动目标获得的张数；0 = 本阶段还没发动过）。"""
+
+_RUNWEI_LOST_SHIFT = 133
+"""【润微】"自上次发动以来持有者已失去几张"的位段起始位（3 位，0..7）。"""
+
+_RUNWEI_LOST_MASK = 0b111 << _RUNWEI_LOST_SHIFT
+"""【润微】已失去张数的位段（达到 :data:`_RUNWEI_LAST_GAIN_MASK` 的 X ⇒ 置
+:data:`_RUNWEI_EXTRA`）。"""
+
 _PHASE_STATE_MASK = (
     0b111
     | _GIVEN_TO_MASK
@@ -2015,6 +2037,9 @@ _PHASE_STATE_MASK = (
     | _HUANGTIAN_MASK
     | _PHASE_USE_MASK
     | _QIANXUN_COST_MASK
+    | _RUNWEI_EXTRA
+    | _RUNWEI_LAST_GAIN_MASK
+    | _RUNWEI_LOST_MASK
 )
 """``skill_state`` 里属于**本出牌阶段**的位（A 族的 ``_USED`` / ``_RECOVERED`` /
 ``_GAVE_ANY`` + 界刘备【仁德】的目标座位位段 + 界华雄【势斩】的"第二次已用"位 +

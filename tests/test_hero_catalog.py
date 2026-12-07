@@ -471,9 +471,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 274 → 278；装备 22 不变）。
     # xing-ganning 票 03：将星独具武将组2·星甘宁两条（锦帆 / 射却）⇒ 316 → 318、
     # 武将技 278 → 280（装备 22 不变）。
-    assert len(CATALOG) == 324
+    assert len(CATALOG) == 326
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 286
+    assert len(heroes) == 288
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -555,7 +555,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
-    assert len(expected) == 286
+    assert len(expected) == 288
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -3739,7 +3739,21 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
 
 
 EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
-    "hero.shi_zhaoyun.cuifeng": (
+    "hero.shi_lu_yusheng.runwei": (
+        "bingshi-jie-lu-yusheng 票 01（用户 2026-12-08 签 Q4 = 严格）【润微】的 `MOVE_AFTER`"
+        "钩子记的是**任何座位**的「进手牌」（本回合获得过牌的座位掩码，含摸牌）+ 任何座位上"
+        "带我的「润微」标记的牌离手——自校持有者就看不见别人的获得 / 离手，与【摧锋】的"
+        "`PLAY_ON_PLAY` 计数钩子同一类『不关于我』。同一技能里另一条带条件钩子"
+        "（`PHASE_PLAY_END` 的『我的阶段末』）**是**自校持有者的，正 / 反两面见 "
+        "`_owner_probes` 的 `hero.shi_lu_yusheng.runwei` 探针"
+    ),
+    "hero.shi_lu_yusheng.shuanghuai": (
+        "bingshi-jie-lu-yusheng 票 01【霜怀】：「当与你距离1以内的**其他角色**受到伤害时」"
+        "与【仁心】/【行殇】逐字同形——条件写的是『挨打者 ≠ 我自己』与『距离 ≤ 1』；把持有者"
+        "换成别人时**距离判据也跟着变**（机械探针无法同时满足『我是持有者 ⇒ 真』与"
+        "『换成别人 ⇒ 假』），与【仁心】同一类。逐条的正 / 反断言在 "
+        "`tests/test_hero_bingshi_jie.py`（距离 2 不触发 / 自己受伤不触发）"
+    ),    "hero.shi_zhaoyun.cuifeng": (
         "bingshi-jie 票 01（用户 2026-11-18 签 Q7）【摧锋】的 X = 「本回合**所有人**打出【杀】"
         "的次数」：那条 `PLAY_ON_PLAY` 计数钩子的条件**只能**关于这张牌（是不是【杀】族），"
         "自校持有者就看不见别人的打出、技能直接失效——与【奋威】/【定乱】同一类『不关于我』。"
@@ -3880,6 +3894,10 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.shi_zhaoyun.cuifeng",
         # bingshi-shi-zhonghui 票 09：势钟会【肆恣】的 `USE_ON_USE` 计数钩子（全场**使用**【杀】）。
         "hero.shi_zhonghui.sizi",
+        # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】的全场获得掩码 / 标记离手；【霜怀】的
+        # 「其他角色受到伤害」（与【仁心】同形）。理由见 :data:`EXEMPT_OWNER_SELF_CHECK`。
+        "hero.shi_lu_yusheng.runwei",
+        "hero.shi_lu_yusheng.shuanghuai",
         # zhujun 票 01：拒降 / 厚俸的条件都关于**别人**（脱离濒死的那个 / 开始出牌阶段的那
         # 个），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
         # yijiang-2013-manchong-caochong 票 02：曹冲【仁心】同理（挨打的是别人）。
@@ -4109,6 +4127,11 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.shi_zhaoyun.wuyi": "触发技能",
     # 【摧锋】= 四条钩子 + **零步**流水线（目标由回合角色定死，没有步骤）⇒ 「零步技能」格。
     "hero.shi_zhaoyun.cuifeng": "零步技能",
+    # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】= A 族 + 一条张数步流水线，但同一条声明
+    # 还带三条钩子（获得掩码 / 阶段末 / 回合初）⇒ 与【武翊】同形，落「触发技能」格。
+    "hero.shi_lu_yusheng.runwei": "触发技能",
+    # 【霜怀】= `DAMAGE_TAKE` 钩子 + 一步选项流水线 ⇒ 「触发技能」格。
+    "hero.shi_lu_yusheng.shuanghuai": "触发技能",
     # 零步技能 12（SkillFlow(steps=())；执行路径统一，preactivated 不翻）
     "hero.luxun.lianying": "零步技能",
     "hero.sunshangxiang.xiaoji": "零步技能",
@@ -4667,7 +4690,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（`PHASE_DRAW` 钩子 + 一步选座流水线）⇒ 50 → 51。
     # xing-ganning 票 03：星甘宁【锦帆】（弃牌阶段开始钩子 + 单步选牌，另带一条强制
     # `MOVE_AFTER` 段）/【射却】（准备阶段钩子 + 一步 `PickProvide`）⇒ 53 → 55。
-    "触发技能": 55,
+    "触发技能": 57,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5001,7 +5024,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 324
+    assert len(SKILL_SHAPE) == len(CATALOG) == 326
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5298,7 +5321,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
     # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
-    assert len(inside) == 187
+    assert len(inside) == 189
     assert len(outside) == 137
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)

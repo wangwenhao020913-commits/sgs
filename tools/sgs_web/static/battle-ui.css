@@ -1069,13 +1069,15 @@
 }
 #table-shell .card.face .card-tag {
   max-width: 100%;
-  padding: 0 calc(3 * var(--dsu));
+  /* 用户 2026-12-08：卡牌 UI 里的标记太小 ⇒ 8 → 11（与 style.css 的 --card-tag-fs 对齐），
+   * 左右留白同步 3 → 4。观感项，由验收窗口一并看。 */
+  padding: 0 calc(4 * var(--dsu));
   border: 1px solid rgba(176, 138, 74, .55);
   border-radius: 1px;
   background: rgba(250, 244, 232, .88);
   color: #6b4a1f;
   font-family: var(--bui-serif);
-  font-size: calc(8 * var(--dsu));
+  font-size: calc(11 * var(--dsu));
   line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;

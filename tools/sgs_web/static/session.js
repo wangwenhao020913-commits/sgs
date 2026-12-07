@@ -1235,8 +1235,9 @@ function stepPlaybackWhenFree() {
  *  不改 DOM 形状：跳过的只是"重建"，其余入口一个不动。
  */
 const NON_TABLE_DELTAS = new Set([
-  // 纯展示：亮牌进舞台展示组、拼点进拼点弹窗，都不写快照。
+  // 纯展示：亮牌进舞台展示组、拼点进拼点弹窗、牌堆顶展示进同一展示组，都不写快照。
   "card_reveal",
+  "deck_reveal",
   "pindian",
 ]);
 /** 只在**表体**之外留痕的时机：其余的时机都会改快照（回合 / 阶段 / 阵亡），必须重建。 */
@@ -1709,30 +1710,39 @@ function applyRevealDelta(record, cards = state.revealedCards, now = stageNow())
     if (record.op === "pop") stageStartFade(held, record.frame_id, now);
     return held;
   }
-  if (record.kind !== "delta" || record.delta_type !== "card_reveal" || !record.card) return held;
-  const card = record.card;
+  if (record.kind !== "delta") return held;
+  // 两种公开揭示都进展示组：`card_reveal` = 一张手牌（火攻），`deck_reveal` =
+  // 牌堆顶的一批（势陆郁生【润微】，bingshi-jie-lu-yusheng 票 02；不移动、不动牌序）。
+  const isDeck = record.delta_type === "deck_reveal";
+  if (!isDeck && record.delta_type !== "card_reveal") return held;
+  const shown = isDeck
+    ? (Array.isArray(record.cards) ? record.cards : [])
+    : (record.card ? [record.card] : []);
+  if (!shown.length) return held;
   const frameId = stageFrameOf(record);
-  const existing = held.find((item) => String(item.card_id) === String(card.card_id));
-  if (existing) {
-    if (String(existing.stage && existing.stage.frameId) === String(frameId)) return held;
-    // 同一张牌在另一帧再次亮出：撤旧项，新项重新落位（D5.6）。
-    held.splice(held.indexOf(existing), 1);
+  const fromZone = isDeck ? { zone: "deck" } : { seat: record.seat, zone: "hand" };
+  // D9：展示项也记下产生它的这条揭示记录的牌数（一条 `card_reveal` 一张、`deck_reveal`
+  // 一批），换组 / 跨 commit 不重算。
+  const batch = shown.length;
+  for (const card of shown) {
+    const existing = held.find((item) => String(item.card_id) === String(card.card_id));
+    if (existing) {
+      if (String(existing.stage && existing.stage.frameId) === String(frameId)) continue;
+      // 同一张牌在另一帧再次亮出：撤旧项，新项重新落位（D5.6）。
+      held.splice(held.indexOf(existing), 1);
+    }
+    stageRememberFromZone(held, card.card_id, fromZone);
+    held.push({
+      ...stageItem(card, {
+        lane: "showcase",
+        frameId,
+        batch,
+        enteredAt: now,
+        fromZone,
+      }),
+      revealedBy: record.seat,
+    });
   }
-  const fromZone = { seat: record.seat, zone: "hand" };
-  stageRememberFromZone(held, card.card_id, fromZone);
-  // D9：展示项也记下产生它的这条亮牌记录的牌数（今天一条 `card_reveal` 记录一张），
-  // 换组 / 跨 commit 不重算。
-  const batch = Array.isArray(record.cards) && record.cards.length ? record.cards.length : 1;
-  held.push({
-    ...stageItem(card, {
-      lane: "showcase",
-      frameId,
-      batch,
-      enteredAt: now,
-      fromZone,
-    }),
-    revealedBy: record.seat,
-  });
   return held;
 }
 

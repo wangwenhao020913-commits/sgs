@@ -582,6 +582,10 @@ class CardTagType(str, Enum):
       ``LEAVE_ZONE``（那会在 ``hand → processing`` 那一刻清掉）；牌被使用 / 打出后本来就在
       公开区，进弃牌堆时随标签清除。**本票只落读写接缝**：写入方 = ``Engine.mark_card_face_public``
       （明置技能 / 界面入口另票），故 ``carrier`` 为 ``None``。
+    - ``RUNWEI``：**「润微」牌**（bingshi-jie-lu-yusheng 票 01，用户 2026-12-08 签 Q5）：
+      势陆郁生【润微】"以此法获得"的牌的逐张标记；寿命 = **离开手牌即清** + **本阶段结束
+      即清**（两条都由载体自己的钩子兑现：``MOVE_AFTER`` / ``PHASE_PLAY_END``）。
+      活载体 = ``hero.shi_lu_yusheng.runwei``。
     """
 
     LUOSHEN_HAND = "luoshen_hand"
@@ -590,6 +594,7 @@ class CardTagType(str, Enum):
     DINGLUAN = "dingluan"
     ZISHU = "zishu"
     PUBLIC_FACE = "public_face"
+    RUNWEI = "runwei"
 
 
 class CardTagSpec(_FrozenModel):
@@ -684,6 +689,20 @@ CARD_TAG_TYPES: Mapping[CardTagType, CardTagSpec] = MappingProxyType(
             clear_trigger=CardTagClear.ENTER_DISCARD,
             visibility=CardTagVisibility.HIDDEN,
             disappears_with_source=False,
+        ),
+        # 「润微」牌（bingshi-jie-lu-yusheng 票 01；用户 2026-12-08 签 Q5）：
+        # 势陆郁生【润微】"以此法获得"的牌——逐张标记。寿命两条都由**载体自己**兑现：
+        # ① 离开手牌即清（LEAVE_ZONE，载体在 MOVE_AFTER 里按"这批牌带我的标记"清）；
+        # ② 本阶段结束即清（载体自己的 PHASE_PLAY_END 钩子，先弃置我手里的、再清全场的）。
+        # reader 取 `SKILL_LOCAL`（没有引擎读点，只有润微自己的钩子读）。
+        # 可见性 `FACE_VISIBLE`（看得到牌面才看得到徽章，与自书同档）。
+        # 随来源消失：失去 / 失效【润微】时标记一并清（与自书同姿态）。
+        CardTagType.RUNWEI: CardTagSpec(
+            reader=CardTagReader.SKILL_LOCAL,
+            clear_trigger=CardTagClear.LEAVE_ZONE,
+            visibility=CardTagVisibility.FACE_VISIBLE,
+            disappears_with_source=True,
+            carrier="hero.shi_lu_yusheng.runwei",
         ),
     }
 )

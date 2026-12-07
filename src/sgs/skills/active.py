@@ -42,6 +42,8 @@ from types import MappingProxyType
 from typing import Any
 
 from sgs.data import (
+    CardTagClear,
+    CardTagType,
     Category,
     ChargeDecl,
     Color,
@@ -88,6 +90,7 @@ from sgs.resolution import Control, Tag, add_tag
 from sgs.state import (
     ActivateSkill,
     CardRef,
+    CardTag,
     FrameKind,
     GameState,
     MoveReason,
@@ -130,6 +133,11 @@ from .catalog import (
     _QIANXUN_EFFECT_MASK,
     _QIANXUN_EFFECT_SHIFT,
     _QIANXUN_WINDOW,
+    _RUNWEI_EXTRA,
+    _RUNWEI_LAST_GAIN_MASK,
+    _RUNWEI_LAST_GAIN_SHIFT,
+    _RUNWEI_LOST_MASK,
+    _RUNWEI_LOST_SHIFT,
     _USED_SECOND,
     _move_by_source,
     charge_capability,
@@ -13507,7 +13515,514 @@ WEILIN_FLOW = SkillFlow(
 )
 
 
+# ---------------------------------------------------------------------------
+# 兵势篇-节包·势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01；用户 2026-12-08 签 Q1–Q15 / D1–D11）
+#
+# 牌面（移动版官网 hero-detail-619 逐字，= 用户 `技能.txt`）：
+#
+#     出牌阶段限一次，你可以展示牌堆顶至多五张牌，令一名角色获得其中一种颜色的所有牌。
+#     若如此做：
+#     【1】每阶段限一次，你失去X张牌后（X为其因此获得的牌数），该技能可以再次发动且
+#          不能指定本回合获得过牌的角色为目标；
+#     【2】本阶段结束时，你弃置以此法获得的手牌。
+#
+# 用户签的口径：
+# - **展示 = 不移动**（Q2 = B）：牌留在牌堆顶、牌序不变（`deck_reveal` 公开事实，框架票 02）；
+#   亮出才进处理区。故本技能**不**走 `need_open_cards` / `draw_open`。
+# - **张数**由玩家在 1..min(5, 牌堆 + 弃牌堆) 里选（Q1 = A）；张数步进流水线（Q6 = A，
+#   取消不耗本阶段一次）。
+# - **颜色**只列展示牌里出现过的（Q8 = A；只有一种时直接选、不问），**先目标后颜色**（Q7 = A）。
+# - **再次发动**：每阶段至多一次；`MOVE_AFTER` 累计"你失去的牌"达到 X（Q3 = A）；
+#   第二次的目标池 = 存活角色 − **本回合任何获得过牌**的角色（Q4 = 严格，含摸牌；
+#   账本「获得牌」= 进入自己的手牌区）。故一般情况第二次不能给自己（自己摸过牌）；
+#   只有摸牌阶段被跳过（如【兵粮寸断】）时自己不在掩码里。
+# - **标记**（Q5）：以此法获得的牌挂「润微」牌标签（`CardTagType.RUNWEI`，自书同形）；
+#   离手即失、本阶段结束即清；阶段末弃置**此刻在我手里**的润微牌。
+# - 发动的次数用 `_PHASE_USE_MASK`（0/1/2）自管（与【谦逊】同姿态：`once_per_phase=False`）。
+# ---------------------------------------------------------------------------
+
+SHI_LU_YUSHENG = "shi_lu_yusheng"
+"""势陆郁生的武将 id（`heroes.bingshi_jie.json`）。"""
+
+RUNWEI = hero_skill_id(SHI_LU_YUSHENG, "runwei")
+"""势陆郁生【润微】的全限定技能 id。"""
+
+RUNWEI_REVEAL_LIMIT = 5
+"""「至多五张」的那个 5。"""
+
+_RUNWEI_ASK_COUNT = f"{RUNWEI}:count"
+_RUNWEI_ASK_COLOR = f"{RUNWEI}:color"
+_RUNWEI_ASK_SEAT = f"{RUNWEI}:seat"
+
+_RUNWEI_COUNTED = "runwei_counted"
+"""帧私有：本次发动次数的 +1 已落（重入不重复）。"""
+
+_RUNWEI_SHOWN = "runwei_shown"
+"""帧私有：本次展示的牌 id（自顶向下；重入不重复展示）。"""
+
+_RUNWEI_COLOR = "runwei_color"
+"""帧私有：本次选定的颜色（重入不重问）。"""
+
+_RUNWEI_TARGET = "runwei_target"
+"""帧私有：本次的目标座位（重入不重问）。"""
+
+_RUNWEI_MOVED = "runwei_moved"
+"""帧私有：这批牌已经搬给目标（重入不重搬）。"""
+
+_RUNWEI_END_BATCH = "runwei_end_batch"
+"""帧私有：本阶段末要弃置的那批牌（定格，挂起续跑不重算）。"""
+
+_RUNWEI_END_DONE = "runwei_end_done"
+"""帧私有：本阶段末的"清掉全场剩余标记"已经做过。"""
+
+_RUNWEI_GAINED_SHIFT = 136
+"""【润微】"本回合获得过牌的角色"座位掩码的起始位（8 位，136..143）。
+
+作用域 = **一个游戏回合**（不是出牌阶段）⇒ **不**进 `catalog._PHASE_STATE_MASK`；由本模块的
+`TURN_START` 簿记钩子清。Q4 的严格读法：**任何**进入手牌的移动（含摸牌）都置位。
+"""
+
+_RUNWEI_GAINED_MASK = 0xFF << _RUNWEI_GAINED_SHIFT
+"""【润微】"本回合获得过牌的角色"位段（座位号 = 位序号 - ``_RUNWEI_GAINED_SHIFT``）。"""
+
+_RUNWEI_COLOR_IDS = {Color.RED: "runwei:red", Color.BLACK: "runwei:black"}
+_RUNWEI_COLOR_BY_ID = {option: color for color, option in _RUNWEI_COLOR_IDS.items()}
+
+
+def _runwei_state_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的【润微】实例键（没有实例 ⇒ ``None``）。"""
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == RUNWEI:
+            return instance_key(instance)
+    return None
+
+
+def _runwei_flags(state: GameState, seat: int) -> int:
+    """``seat`` 的【润微】实例位（实例不在 ⇒ ``0``）。"""
+    key = _runwei_state_key(state, seat)
+    return 0 if key is None else int(state.skill_state.get(key, 0))
+
+
+def _runwei_write(state: GameState, seat: int, value: int) -> None:
+    """覆盖写【润微】实例位（实例不在 ⇒ 零动作）。"""
+    key = _runwei_state_key(state, seat)
+    if key is not None:
+        state.skill_state[key] = int(value)
+
+
+def _runwei_activation_count(state: GameState, seat: int) -> int:
+    """本出牌阶段【润微】已经发动几次（`_PHASE_USE_MASK`，0/1/2）。"""
+    return (_runwei_flags(state, seat) & _PHASE_USE_MASK) >> _PHASE_USE_SHIFT
+
+
+def _runwei_bump_activation(state: GameState, seat: int) -> None:
+    """本次发动 +1（封顶 15；候选闸只放 0/1 进来）。"""
+    flags = _runwei_flags(state, seat)
+    count = ((flags & _PHASE_USE_MASK) >> _PHASE_USE_SHIFT) + 1
+    _runwei_write(state, seat, (flags & ~_PHASE_USE_MASK) | (count << _PHASE_USE_SHIFT))
+
+
+def _runwei_gained_seats(state: GameState, seat: int) -> frozenset[int]:
+    """本回合已经获得过牌的座位（Q4 严格；含摸牌）。"""
+    bits = (_runwei_flags(state, seat) & _RUNWEI_GAINED_MASK) >> _RUNWEI_GAINED_SHIFT
+    return frozenset(index for index in range(8) if bits & (1 << index))
+
+
+def _runwei_mark_gained(state: GameState, seat: int, gained: int) -> None:
+    """把 ``gained`` 记进本回合"获得过牌"的掩码（幂等）。"""
+    flags = _runwei_flags(state, seat)
+    bits = (flags & _RUNWEI_GAINED_MASK) >> _RUNWEI_GAINED_SHIFT
+    bits |= 1 << int(gained)
+    _runwei_write(
+        state,
+        seat,
+        (flags & ~_RUNWEI_GAINED_MASK) | ((bits & 0xFF) << _RUNWEI_GAINED_SHIFT),
+    )
+
+
+def _runwei_tag_owner(state: GameState, card_id: int) -> int | None:
+    """这张牌上的「润微」标记属于哪个座位（没有 ⇒ ``None``）。"""
+    for tag in state.tags_of(int(card_id)):
+        if tag.tag_type is CardTagType.RUNWEI and tag.skill_id == RUNWEI:
+            return int(tag.owner)
+    return None
+
+
+def _runwei_tagged_hand(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` **手牌里**带他自己的「润微」标记的牌（按手牌序）。"""
+    return tuple(
+        card_id
+        for card_id in state.player(seat).hand
+        if _runwei_tag_owner(state, card_id) == seat
+    )
+
+
+def _runwei_all_tagged(state: GameState, seat: int) -> tuple[int, ...]:
+    """全场带 ``seat`` 的「润微」标记的牌 id（含别人手里的）。"""
+    return tuple(
+        card_id
+        for card_id in state.card_tags
+        if _runwei_tag_owner(state, card_id) == seat
+    )
+
+
+def _runwei_available_card_count(state: GameState) -> int:
+    """牌堆顶此刻"可展示"的张数上限（= 牌堆 + 弃牌堆；短牌走既有 Z1 补足）。"""
+    return len(state.deck) + len(state.discard)
+
+
+def _runwei_count_options(
+    state: GameState, frame: Any, owner: int, answers: Any
+) -> tuple[str, ...]:
+    """张数步的闭集：``1..min(5, 牌堆 + 弃牌堆)``（至少 1；0 张时候选闸已不出）。"""
+    del frame, owner, answers
+    limit = min(RUNWEI_REVEAL_LIMIT, _runwei_available_card_count(state))
+    # 选项 id 用**短前缀**（`runwei:N`）：`options.js:OPTION_LABELS` 的键与 AI 的
+    # `_OPTION_VALUES` 都是短 id；长 id（全限定技能名）在清单里会显示成一长串英文
+    # （用户 2026-12-08 实机报障）。
+    return tuple(f"runwei:{count}" for count in range(1, max(1, limit) + 1))
+
+
+def _runwei_target_pool(
+    state: GameState, owner: int, *, second: bool
+) -> tuple[int, ...]:
+    """目标池：第一次 = 任一存活角色（含自己）；第二次 = 排除本回合获得过牌的座位。"""
+    gained = _runwei_gained_seats(state, owner) if second else frozenset()
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and player.seat not in gained
+    )
+
+
+def _runwei_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """A 族候选：首次（`count == 0`）或【1】已解锁的再次发动（`count == 1 ∧ EXTRA`）。
+
+    `once_per_phase=False`：次数由 `_PHASE_USE_MASK` 自己数（与【谦逊】同姿态）。
+    """
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    flags = _runwei_flags(state, ctx.owner)
+    count = (flags & _PHASE_USE_MASK) >> _PHASE_USE_SHIFT
+    if count >= 2:
+        return current
+    if _runwei_available_card_count(state) <= 0:
+        return current
+    if count == 1:
+        if not (flags & _RUNWEI_EXTRA):
+            return current
+        if not _runwei_target_pool(state, ctx.owner, second=True):
+            return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _runwei_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：展示（不移动）→ 颜色 → 目标 → 搬牌 + 挂标 → 记账。
+
+    重入：每段都有自己的帧私有游标（展示 / 颜色 / 目标 / 搬牌 / 次数 +1）。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    if not frame.data.get(_RUNWEI_COUNTED):
+        frame.data[_RUNWEI_COUNTED] = True
+        _runwei_bump_activation(state, owner)
+    count_before = max(0, _runwei_activation_count(state, owner) - 1)
+    second = count_before >= 1
+
+    raw_count = answers.get("count")
+    shown_count = 1
+    if isinstance(raw_count, str) and raw_count.startswith("runwei:"):
+        try:
+            shown_count = int(raw_count.rsplit(":", 1)[1])
+        except ValueError:
+            shown_count = 1
+    limit = min(RUNWEI_REVEAL_LIMIT, _runwei_available_card_count(state))
+    shown_count = max(1, min(shown_count, max(1, limit)))
+
+    shown = frame.data.get(_RUNWEI_SHOWN)
+    if shown is None:
+        cards = host.reveal_deck_cards(frame, seat=owner, count=shown_count)
+        if cards is None:
+            return None
+        shown = tuple(card.card_id for card in cards)
+        frame.data[_RUNWEI_SHOWN] = shown
+    shown = tuple(int(card_id) for card_id in shown)
+
+    present: list[Color] = []
+    for card_id in shown:
+        color = color_of_suit(state.card(card_id).suit)
+        if color not in present:
+            present.append(color)
+    chosen = frame.data.get(_RUNWEI_COLOR)
+    if chosen is None:
+        chosen = _RUNWEI_COLOR_IDS[present[0]] if len(present) == 1 else None
+        if chosen is None:
+            options = tuple(_RUNWEI_COLOR_IDS[color] for color in present)
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_RUNWEI_ASK_COLOR,
+                options=options,
+                revealed=state.refs(shown),
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                return None
+            chosen = str(answer.choice) if hasattr(answer, "choice") else str(answer)
+            if chosen not in _RUNWEI_COLOR_BY_ID:
+                return None
+        frame.data[_RUNWEI_COLOR] = chosen
+    color = _RUNWEI_COLOR_BY_ID[str(chosen)]
+
+    target = frame.data.get(_RUNWEI_TARGET)
+    if target is None:
+        pool = _runwei_target_pool(state, owner, second=second)
+        if not pool:
+            return None
+        if len(pool) == 1:
+            target = pool[0]
+        else:
+            options = tuple(_seat_choice(seat) for seat in pool)
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.PHASE_PLAY_IDLE,
+                skill_id=_RUNWEI_ASK_SEAT,
+                options=options,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                return None
+            target = _option_seat(answer)
+            if target not in pool:
+                return None
+        frame.data[_RUNWEI_TARGET] = int(target)
+    target = int(target)
+
+    gained = tuple(
+        card_id for card_id in shown if color_of_suit(state.card(card_id).suit) is color
+    )
+    if not gained:
+        return None
+    if not frame.data.get(_RUNWEI_MOVED):
+        control = host.move_in_frame(
+            frame,
+            state.refs(gained),
+            to_zone=ZoneRef(Zone.HAND, target),
+            reason=MoveReason.PUT,
+            owner=target,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+        frame.data[_RUNWEI_MOVED] = True
+    for card_id in gained:
+        host.add_card_tag(
+            int(card_id),
+            CardTag(tag_type=CardTagType.RUNWEI, owner=owner, skill_id=RUNWEI),
+        )
+    if not frame.data.get(_RUNWEI_RECORDED):
+        frame.data[_RUNWEI_RECORDED] = True
+        flags = _runwei_flags(state, owner)
+        flags = (flags & ~_RUNWEI_LAST_GAIN_MASK) | (
+            (len(gained) & 0b111) << _RUNWEI_LAST_GAIN_SHIFT
+        )
+        flags = flags & ~_RUNWEI_LOST_MASK
+        _runwei_write(state, owner, flags)
+        _runwei_mark_gained(state, owner, target)
+    return None
+
+
+_RUNWEI_RECORDED = "runwei_recorded"
+"""帧私有：本次的 X / 目标已记账（重入不重复）。"""
+
+
+RUNWEI_FLOW = SkillFlow(
+    name="runwei",
+    steps=(
+        PickOption(
+            options=_runwei_count_options,
+            key="count",
+            optional=True,
+        ),
+    ),
+    effect=_runwei_effect,
+    once_per_phase=False,
+)
+"""【润微】的一步流水线：张数（1..min(5, 可用)，`Pass` = 整条取消、不耗本阶段一次）。
+
+颜色 / 目标 / 搬牌住在 ``effect`` 里（颜色依赖"亮出来的牌"，静态步骤表达不了）。
+"""
+
+
+def _runwei_move_condition(host: Any, frame: Any) -> bool:
+    """`MOVE_AFTER`：三种用例共用一问——有牌进手牌（记"本回合获得过牌"）、
+    带我的「润微」标记的牌离开手牌（寿命①）、或我失去牌（累计 X 解锁再次发动）。
+
+    **刻意不自校 `MATCH_OWNER_KEY` 的"关于我"**：前两条是关于**任何座位**的获得 / 离手，
+    自校持有者就看不见别人的获得（Q4 严格），与【摧锋】的 `PLAY_ON_PLAY` 计数同一类
+    "不关于我"——审计豁免见 `tests/test_hero_catalog.py:EXEMPT_OWNER_SELF_CHECK`。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    event = move_event(frame)
+    if owner is None or event is None:
+        return False
+    owner = int(owner)
+    state = host.state
+    if event.to_zone.zone is Zone.HAND and event.to_zone.seat is not None:
+        return True
+    if event.from_zone.zone is Zone.HAND:
+        if any(_runwei_tag_owner(state, card_id) == owner for card_id in event.card_ids):
+            return True
+    return loses_card(event, owner)
+
+
+def _runwei_move(host: Any, frame: Any) -> Any:
+    """`MOVE_AFTER` 的三段（互斥 / 并存都按事件判）。"""
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    event = move_event(frame)
+    if event is None:
+        return None
+    if event.from_zone.zone is Zone.HAND:
+        mine = tuple(
+            card_id
+            for card_id in event.card_ids
+            if _runwei_tag_owner(state, card_id) == owner
+        )
+        if mine:
+            host.clear_card_tags(
+                CardTagClear.LEAVE_ZONE,
+                cards=mine,
+                tag_types=(CardTagType.RUNWEI,),
+            )
+    if event.to_zone.zone is Zone.HAND and event.to_zone.seat is not None:
+        _runwei_mark_gained(state, owner, int(event.to_zone.seat))
+    flags = _runwei_flags(state, owner)
+    if flags & _RUNWEI_EXTRA:
+        return None
+    last_gain = (flags & _RUNWEI_LAST_GAIN_MASK) >> _RUNWEI_LAST_GAIN_SHIFT
+    if last_gain <= 0:
+        return None
+    if (_runwei_flags(state, owner) & _PHASE_USE_MASK) >> _PHASE_USE_SHIFT != 1:
+        return None
+    if not loses_card(event, owner):
+        return None
+    lost = (flags & _RUNWEI_LOST_MASK) >> _RUNWEI_LOST_SHIFT
+    lost = min(7, lost + len(event.cards))
+    flags = (flags & ~_RUNWEI_LOST_MASK) | (lost << _RUNWEI_LOST_SHIFT)
+    if lost >= last_gain:
+        flags |= _RUNWEI_EXTRA
+    _runwei_write(state, owner, flags)
+    return None
+
+
+def _runwei_phase_end_condition(host: Any, frame: Any) -> bool:
+    """【2】的条件：**我的**出牌阶段结束时（有没有标记由处理段自己判，零动作很便宜）。
+
+    条件只写"这一问是不是我的阶段末"（`source == MATCH_OWNER_KEY`）：这样机械探针
+    （把持有者换成别人 ⇒ 条件假）成立；"手里 / 全场还有没有「润微」标记"是处理段的
+    fail-closed，不放进条件（否则合成探针需要先造一个带标签的局面）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    turn = frame.data.get("source")
+    return owner is not None and turn is not None and int(turn) == int(owner)
+
+
+def _runwei_phase_end(host: Any, frame: Any) -> Any:
+    """【2】：弃置**我手里**的润微牌 → 清掉全场剩余的润微标记（"本阶段结束后消失"）。
+
+    弃置走 `DISCARD`；那批牌离手时，`MOVE_AFTER` 的寿命①会先清掉它们的标记。清扫只清
+    `CardTagType.RUNWEI`（`tag_types` 过滤），不动同一张牌上的「自书」标记（D2 = A）。
+    """
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    batch = frame.data.get(_RUNWEI_END_BATCH)
+    if batch is None:
+        batch = _runwei_tagged_hand(state, owner)
+        frame.data[_RUNWEI_END_BATCH] = batch
+    if batch:
+        control = host.move_in_frame(
+            frame,
+            state.refs(batch),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    if not frame.data.get(_RUNWEI_END_DONE):
+        frame.data[_RUNWEI_END_DONE] = True
+        rest = _runwei_all_tagged(state, owner)
+        if rest:
+            host.clear_card_tags(
+                CardTagClear.LEAVE_ZONE,
+                cards=rest,
+                tag_types=(CardTagType.RUNWEI,),
+            )
+    return None
+
+
+def _runwei_turn_start(host: Any, frame: Any) -> None:
+    """`TURN_START` 簿记段：清「本回合获得过牌」的座位掩码（一个游戏回合的作用域）。"""
+    owner = int(frame.data["skill_owner"])
+    flags = _runwei_flags(host.state, owner)
+    if flags & _RUNWEI_GAINED_MASK:
+        _runwei_write(host.state, owner, flags & ~_RUNWEI_GAINED_MASK)
+    return None
+
+
+_RUNWEI = ActiveSkill(
+    SHI_LU_YUSHENG,
+    "runwei",
+    _runwei_offers,
+    flow=RUNWEI_FLOW,
+    preactivated=True,
+    hooks=(
+        # 记"本回合获得过牌"（Q4 严格；含摸牌）+ 「润微」标记的离手寿命 + 失去 X 张解锁。
+        Hook(
+            Timing.MOVE_AFTER,
+            handler=_runwei_move,
+            condition=_runwei_move_condition,
+            forced=True,
+            bookkeeping=True,
+        ),
+        # 【2】本阶段结束：弃置我手里的润微牌 + 清掉全场剩余的润微标记。
+        Hook(
+            Timing.PHASE_PLAY_END,
+            handler=_runwei_phase_end,
+            condition=_runwei_phase_end_condition,
+            forced=True,
+        ),
+        # 「本回合获得过牌」掩码的复位（一个游戏回合）。
+        Hook(
+            Timing.TURN_START,
+            handler=_runwei_turn_start,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    requirement=(
+        "出牌阶段限一次，你可以展示牌堆顶至多五张牌，令一名角色获得其中一种颜色的所有牌。"
+        "若如此做：1.每阶段限一次，你失去X张牌后（X为其因此获得的牌数），该技能可以再次"
+        "发动且不能指定本回合获得过牌的角色为目标；2.本阶段结束时，你弃置以此法获得的手牌"
+    ),
+    step_requirements={
+        "count": "展示牌堆顶至多五张牌",
+    },
+)
+"""【润微】：A 族 + 一步张数清单 + 三条钩子（获得掩码 / 阶段末 / 回合初），次数自管。"""
+
+
 ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
+    # 兵势篇-节包·势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01）：A 族 + 一步张数 +
+    # 「展示不移动」原语 + 牌标签 + 全场获得掩码。
+    _RUNWEI,
     # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：A 族第一条
     # 「帧外钩子 + 卡牌级加伤 + 座位标签」全装在同一条声明上的蓄力技。
     _SIZI,

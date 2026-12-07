@@ -280,6 +280,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "seat": StepVisibility.PUBLIC,
     },
     "hero.shen_zhugeliang.qixing": {"cards": StepVisibility.HIDDEN},
+    # bingshi-jie-lu-yusheng 票 01：势陆郁生——润微的张数选择（展示张数由亮牌本身成为公开
+    # 事实）/ 霜怀的两项（防止此伤害 / 从弃牌堆取【桃】，选哪一项公开）。
+    "hero.shi_lu_yusheng.runwei": {"count": StepVisibility.PUBLIC},
+    "hero.shi_lu_yusheng.shuanghuai": {"choice": StepVisibility.PUBLIC},
     "hero.shi_zhaoyun.wuyi": {"seat": StepVisibility.PUBLIC},
     "hero.simayi.fankui": {"card": StepVisibility.HIDDEN},
     "hero.sunjian_mobile.yinghun": {

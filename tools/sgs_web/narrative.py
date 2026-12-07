@@ -373,6 +373,8 @@ class _Narrator:
             self._card_move(record, seq)
         elif delta_type == "card_reveal":
             self._card_reveal(record, seq)
+        elif delta_type == "deck_reveal":
+            self._deck_reveal(record, seq)
         elif delta_type == "chained_change":
             self._chained_change(record, seq)
         elif delta_type == "flipped_change":
@@ -466,6 +468,21 @@ class _Narrator:
         frame_id = record.get("frame_id")
         if isinstance(frame_id, int):
             self.reveal_frames[frame_id] = {"passed": False, "discarded": False}
+
+    def _deck_reveal(self, record: dict[str, Any], seq: int) -> None:
+        """牌堆顶的公开展示（bingshi-jie-lu-yusheng 票 02）：写一行「展示牌堆顶 …」。
+
+        与 :meth:`_card_reveal` 不同：展示的是**牌堆顶**（不移动、不动牌序），故不登记
+        ``reveal_frames``（那个表服务"亮出后有没有弃牌 / 放弃"的结算叙事，火攻专用）。
+        """
+        if not self.started:
+            return
+        seat = record.get("seat")
+        cards = record.get("cards")
+        if seat is None or not isinstance(cards, list):
+            return
+        shown = tuple(card for card in cards if isinstance(card, dict))
+        self._line(seq, [*self._seat(seat), _act(" 展示牌堆顶 "), *_cards(shown)])
 
     def _charge_point(self, record: dict[str, Any], seq: int) -> None:
         """蓄力点变化（zhugejin-sp-mou 票 00）：加点 / 花点各一行中文。"""

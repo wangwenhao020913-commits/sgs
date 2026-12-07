@@ -161,6 +161,7 @@ from sgs.state import (
     CardRevealDelta,
     CardTag,
     ChainedChangeDelta,
+    DeckRevealDelta,
     FactKind,
     FlippedChangeDelta,
     DiscardQuery,
@@ -5781,7 +5782,7 @@ class Engine:
             # 这次移动的**持久事实**落在承载帧私有；重入时同一份身份 + "牌已在目标区"即认出。
             frame.data[_MOVE_DONE] = head
             frame.data[_MOVE_EVENTS] = count
-        event = self._move_event(delta, actor=actor)
+        event = self._move_event(delta, actor=actor, frame=frame)
         key = self._move_key(event, count)
         control = self._dispatch_move_after(
             frame,
@@ -5870,12 +5871,25 @@ class Engine:
         source = frame.data.get("source")
         return None if source is None else int(source)
 
-    def _move_event(self, delta: Any, *, actor: int | None) -> MoveEvent:
+    def _move_event(
+        self, delta: Any, *, actor: int | None, frame: Frame | None = None
+    ) -> MoveEvent:
         """把一条 ``card_move`` 的形状装成 :class:`~sgs.skills.MoveEvent`（派发载荷）。
 
         落点（``to_top``）一并透传：钩子读到的"这次移动"要与它落进记录的那条 delta 同形，
         否则"牌已经在牌堆顶"这件事在钩子侧只能靠读 ``state.deck`` 才看得出来。
+
+        ``use_card``（2026-12-08 专有规则）：只在 ``reason = USE`` 时从承载帧的 ``card``
+        取——它就是"这次使用的那张牌"。使用装备牌时 = 那张装备牌本身，故
+        :func:`~sgs.skills.move_after.loses_card` 能认出"处理区只是途经点、真正的落点是
+        自己的装备区"；转化使用（【武圣】）时 = 虚拟牌，与来源实体牌 id 不同 ⇒ 照算失去。
+        帧私有事实，不进记录流。
         """
+        use_card: CardRef | None = None
+        if frame is not None and delta.reason is MoveReason.USE:
+            used = frame.data.get("card")
+            if isinstance(used, CardRef):
+                use_card = used
         return MoveEvent(
             cards=tuple(delta.cards),
             from_zone=delta.from_zone,
@@ -5885,6 +5899,7 @@ class Engine:
             after_holder=delta.to_zone.seat,
             actor=actor,
             to_top=delta.to_top,
+            use_card=use_card,
         )
 
     @staticmethod
@@ -8139,7 +8154,11 @@ class Engine:
         )
 
     def clear_card_tags(
-        self, trigger: CardTagClear, *, cards: tuple[int, ...] | None = None
+        self,
+        trigger: CardTagClear,
+        *,
+        cards: tuple[int, ...] | None = None,
+        tag_types: tuple[CardTagType, ...] | None = None,
     ) -> int:
         """按**清除触发**清标签（M6 票 09；D12 的"生存期"唯一执行入口）。
 
@@ -8152,6 +8171,12 @@ class Engine:
         ``cards``（feng-yujin 票 03）：**只清这批牌**。``ENTER_DISCARD`` 走这一档——它逐张
         按"这张牌进入了弃牌堆"判，不能按 trigger 全局清（还有别的牌带着同类标签在手牌 /
         装备区）。缺省 ``None`` = 既有行为（按 trigger 清全部）。
+
+        ``tag_types``（bingshi-jie-lu-yusheng 票 01；用户 2026-12-08 裁 D2 = A）：**只清这几
+        种标签**。二轮发现的跨技能风险：`自书` 与 `润微` 都用 `LEAVE_ZONE`，而本入口是按
+        触发清、不按类型——润微的阶段末清扫会把同一张牌上的自书标签一起清掉（自书少弃一次
+        牌）。缺省 ``None`` = 既有行为（按 trigger 清这类触发下的**全部**标签），故既有两个
+        调用点逐字节不变。
         """
         if not self.state.card_tags:
             return 0
@@ -8167,6 +8192,7 @@ class Engine:
                 tag
                 for tag in tags
                 if card_tag_spec(tag.tag_type).clear_trigger is trigger
+                and (tag_types is None or tag.tag_type in tag_types)
             )
             kept = tuple(tag for tag in tags if tag not in gone)
             removed += len(gone)
@@ -8368,6 +8394,29 @@ class Engine:
             frame_id=(frame.frame_id if frame is not None else 0),
             depth=self.stack.depth,
         )
+
+    def reveal_deck_cards(
+        self, frame: Frame | None, *, seat: int, count: int
+    ) -> tuple[CardRef, ...] | None:
+        """把牌堆顶 ``count`` 张**公开展示**并落一条 ``deck_reveal``（bingshi-jie-lu-yusheng 票 02）。
+
+        **只揭示、不移动、不动牌序**：展示的牌仍留在牌堆顶；与
+        :meth:`need_deck_cards` 的"私下观看"、:meth:`draw_open` 的"亮出进处理区"
+        是三个不同的事实。候选 / 验收：短牌走 :meth:`need_deck_cards` 的同一条口径
+        （弃牌堆洗混补足；两堆皆空 ⇒ 平局并返回 ``None``，调用方不再发询问）。
+
+        ``seat`` = **展示者**（牌堆没有持有者）；``frame`` 是承载帧，记录坐标与那次结算的
+        其它 delta 同帧。**不写任何"已知"状态**：记录流里的这一条就是全部公开事实。
+        """
+        cards = self.need_deck_cards(frame, count)
+        if cards is None:
+            return None
+        self.emit_delta(
+            DeckRevealDelta(seat=int(seat), cards=cards),
+            frame_id=(frame.frame_id if frame is not None else 0),
+            depth=self.stack.depth,
+        )
+        return cards
 
     # -- 询问 ---------------------------------------------------------------
 

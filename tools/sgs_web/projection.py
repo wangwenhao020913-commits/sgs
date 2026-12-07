@@ -878,7 +878,7 @@ def stage_caption(
     targets = tuple(getattr(cause, "targets", ()) or ())
     delta_type = record.get("delta_type")
 
-    if delta_type == "card_reveal":
+    if delta_type in ("card_reveal", "deck_reveal"):
         return _assemble_caption(
             state=state,
             heroes=heroes,
@@ -1216,6 +1216,10 @@ def decorate_records_card_tags(
             card = record.get("card")
             _decorate_card_tags(card, state, viewer)
             _decorate_judge_product(card, virtual, lookup)
+        elif delta_type == "deck_reveal":
+            for card in record.get("cards") or []:
+                _decorate_card_tags(card, state, viewer)
+                _decorate_judge_product(card, virtual, lookup)
 
 
 def _live_record_value(record: Any, name: str, default: Any = None) -> Any:
@@ -5203,6 +5207,23 @@ def visible_record(
             card = raw.get("card")
             if isinstance(card, dict):
                 raw["card"] = card_payload(CardRef.model_validate(card))
+        elif delta_type == "deck_reveal":
+            # bingshi-jie-lu-yusheng 票 02：牌堆顶的公开展示是公开事实（不移动、不动牌序）。
+            # 每张牌按同一份卡面契约下发；牌上**有标签**时一并带上（标签本身可能挂在
+            # 牌堆里的牌上）。没有 state（裸询问 / 单测）时不猜、不造空键。
+            cards = raw.get("cards")
+            if isinstance(cards, list):
+                lookup = _card_lookup(state) if state is not None else None
+                upgraded: list[Any] = []
+                for card in cards:
+                    if not isinstance(card, dict):
+                        upgraded.append(card)
+                        continue
+                    payload = card_payload(CardRef.model_validate(card), lookup=lookup)
+                    if state is not None:
+                        _decorate_card_tags(payload, state, viewer)
+                    upgraded.append(payload)
+                raw["cards"] = upgraded
         elif delta_type == "pindian":
             # 拼点揭晓是公开事实（huo-taishici-xunyu 票 03 / 04）：两张牌按**正常卡面**
             # 下发——补展示字段（牌名 / 属性 / 转化来源 / 描述），牌上**有标签**时一并带上。

@@ -12,7 +12,9 @@
 五谷丰登（处理区 → 手牌）      ✓         —        处理区 → 手牌是获得
 顺手牵羊 / 反馈               ✓         ✓        获得方进手牌；失去方离开手牌 / 装备区
 交给别人（我手牌 → 他手牌）    —         ✓        **Q2：交给别人算失去手牌**
-置入装备区（手牌 → 装备区）   —         ✓        Q3：获得只指进手牌；失去看离开的区域
+置入装备区（手牌 → 装备区）   —         —        2026-12-08 专有规则：仍在本人的装备区里
+使用装备牌（手牌 → 处理区）    —         —        处理区只是途经点，真正的落点是自己的装备区
+使用 / 打出非装备牌（→ 弃牌堆） —         ✓        真正的落点在弃牌堆 / 判定区（【明哲】读这一档）
 谦逊扣牌（手牌 → 武将牌上）    —         ✓        离开手牌区
 武将牌上 → 手牌              ✓         —        进手牌区
 武将牌上 → 弃牌堆             —         —        Q5：不算失去
@@ -21,8 +23,10 @@
 =========================  ========  ========  ======================================
 
 判据只有两句：**获得 = 进我的手牌区**（来源不限，牌堆也算 —— Q1）；
-**失去 = 从我的手牌区或装备区离开**（去向不限，交给别人也算 —— Q2；判定区 / 武将牌上的牌
-不算 —— Q4 / Q5）。登记表是这两句的**逐效果样本**，不是第三份实现。
+**失去 = 牌离开我的手牌区或装备区、且没有再回到这两区**（2026-12-08 专有规则：上装备 /
+装备回手 / 区内重排都不算；**使用装备牌**的处理区只是途经点，真正的落点仍在自己装备区；
+交给别人、弃置、重铸照算 —— Q2；判定区 / 武将牌上的牌不算 —— Q4 / Q5）。登记表是这两句的
+**逐效果样本**，不是第三份实现。
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from __future__ import annotations
 import pytest
 
 from sgs.skills.move_after import MoveEvent, gains_card, loses_card
-from sgs.state import MoveReason, Zone, ZoneRef
+from sgs.state import CardRef, MoveReason, SlotKind, Zone, ZoneRef
 
 ME = 0
 OTHER = 1
@@ -60,11 +64,15 @@ CASES: dict[str, tuple[Move, bool, bool]] = {
     "顺手牵羊（拿走别人的手牌）": ((Zone.HAND, OTHER), (Zone.HAND, ME), True, False),
     "别人顺手牵羊拿走我的牌": ((Zone.HAND, ME), (Zone.HAND, OTHER), False, True),
     "交给别人（仁德 / 清俭给牌）": ((Zone.HAND, ME), (Zone.HAND, OTHER), False, True),
-    "使用 / 打出（进处理区）": ((Zone.HAND, ME), (Zone.PROCESSING, None), False, True),
+    "手牌 → 处理区（拼点扣置一类，不是使用）": (
+        (Zone.HAND, ME), (Zone.PROCESSING, None), False, True,
+    ),
     "弃牌阶段弃牌": ((Zone.HAND, ME), (Zone.DISCARD, None), False, True),
     "过河拆桥（弃置我的手牌）": ((Zone.HAND, ME), (Zone.DISCARD, None), False, True),
     "重铸（铁索连环）": ((Zone.HAND, ME), (Zone.DISCARD, None), False, True),
-    "装备一张手牌（手牌 → 装备区）": ((Zone.HAND, ME), (Zone.EQUIP, ME), False, True),
+    # 2026-12-08 专有规则：上装备**不算**失去（去向仍在本人的手牌 / 装备区里）。
+    "装备一张手牌（手牌 → 装备区）": ((Zone.HAND, ME), (Zone.EQUIP, ME), False, False),
+    "从装备区收回手牌（装备区 → 手牌）": ((Zone.EQUIP, ME), (Zone.HAND, ME), True, False),
     "顶替装备（旧装备进弃牌堆）": ((Zone.EQUIP, ME), (Zone.DISCARD, None), False, True),
     "装备被顺手牵羊拿走": ((Zone.EQUIP, ME), (Zone.HAND, OTHER), False, True),
     "谦逊扣牌（手牌 → 武将牌上）": ((Zone.HAND, ME), (Zone.HERO, ME), False, True),
@@ -111,13 +119,16 @@ def test_gain_is_any_move_into_my_hand_regardless_of_the_source() -> None:
     )
 
 
-def test_loss_is_any_move_out_of_my_hand_or_equipment_regardless_of_target() -> None:
-    """Q2 + Q3：**去向不限**——弃牌堆 / 处理区 / 别人手牌 / 装备区 / 武将牌上，离开就算。"""
+def test_loss_is_a_move_out_of_my_hand_and_equipment_together() -> None:
+    """2026-12-08 专有规则：去向在**别人 / 公共区**才叫失去（上装备 / 装备回手不算）。
+
+    去向集合里**没有**「自己的手牌 / 自己的装备区」——那两格是**不算失去**的一侧，见
+    :func:`test_staying_inside_my_own_hand_and_equipment_is_not_a_loss`。
+    """
     targets: tuple[tuple[Zone, int | None], ...] = (
         (Zone.DISCARD, None),
         (Zone.PROCESSING, None),
         (Zone.HAND, OTHER),
-        (Zone.EQUIP, ME),
         (Zone.EQUIP, OTHER),
         (Zone.HERO, ME),
         (Zone.JUDGE, OTHER),
@@ -131,15 +142,80 @@ def test_loss_is_any_move_out_of_my_hand_or_equipment_regardless_of_target() -> 
         )
 
 
-def test_a_rearrangement_inside_my_own_hand_is_not_a_loss() -> None:
-    """但书（票 07 收敛后的唯一边界）：手牌 → **自己的**手牌没有离开，不算失去。
+def test_staying_inside_my_own_hand_and_equipment_is_not_a_loss() -> None:
+    """2026-12-08 用户裁定（专有规则，账本 = `开发文档/06` §5.53）：
 
-    去向是手牌时只有"座位仍是我"才不算；交给**别人**的手牌照算（同一判据的两侧，见
-    :func:`test_loss_is_any_move_out_of_my_hand_or_equipment_regardless_of_target`）。
-    界【连营】在票 07 接到这条判据上后，靠这条但书挡住"任何手牌去向都算失去"的误读。
+    **失去牌 ≠ 离开手牌 ∪ 离开装备区**，而是牌移动到「其手牌区和装备区」**以外**的区域。
+    故「手牌 → 自己的装备区（上装备）」「装备区 → 自己的手牌」「区内重排」都不算失去。
     """
-    assert not loses_card(_move((Zone.HAND, ME), (Zone.HAND, ME)), ME), (
-        "手牌 → 自己的手牌（重排一类）没有离开 ⇒ 不算失去"
+    for source in ((Zone.HAND, ME), (Zone.EQUIP, ME)):
+        for target in ((Zone.HAND, ME), (Zone.EQUIP, ME)):
+            assert not loses_card(_move(source, target), ME), (
+                f"{source} → {target} 仍在本人的手牌 / 装备区里 ⇒ 不算失去"
+            )
+    # 界【连营】/ 【伤逝】/ 【润微】的旧口径「上装备算失去」由此被取代。
+    assert not loses_card(_move((Zone.HAND, ME), (Zone.EQUIP, ME)), ME)
+
+
+def _use(
+    *,
+    use_card: CardRef | None,
+    cards: tuple[CardRef, ...],
+    to_zone: tuple[Zone, int | None] = (Zone.PROCESSING, None),
+) -> MoveEvent:
+    """造一次「使用」的移动载荷（带 :attr:`MoveEvent.use_card`，其余字段无关紧要）。"""
+    return MoveEvent(
+        cards=cards,
+        from_zone=ZoneRef(Zone.HAND, ME),
+        to_zone=ZoneRef(*to_zone),
+        reason=MoveReason.USE,
+        owner=ME,
+        after_holder=to_zone[1],
+        actor=ME,
+        use_card=use_card,
+    )
+
+
+def test_using_an_equipment_card_is_not_a_loss() -> None:
+    """2026-12-08 专有规则（第二窗报障）：**使用装备牌**不算失去。
+
+    使用装备牌的真实链是「手牌 → 处理区 → 使用者的装备区」：处理区只是途经点，牌真正的
+    落点仍在其装备区。只按第一跳的去向判，每一次上装备都会被算成失去——润微的 X 因此被
+    提前凑满（实机报障：3 件装备 + 1 次顶替 + 1 次重铸 = 5 ≥ X = 4）。
+
+    判据读 ``use_card``（引擎从承载帧的 ``card`` 填），**不按卡牌类型猜**：转化使用
+    （【武圣】把红色装备当【杀】）的 ``use_card`` 是虚拟牌、与来源实体牌不同 id ⇒ 照算。
+    """
+    armor = CardRef(card_id=201, type="eight_diagrams", name="八卦阵", slot=SlotKind.ARMOR)
+    assert not loses_card(_use(use_card=armor, cards=(armor,)), ME), (
+        "使用装备牌：真正的落点是自己的装备区 ⇒ 不算失去"
+    )
+    # 处理区 → 装备区那一步（reason = PUT）同样不算：来源不是手牌 / 装备区。
+    put = MoveEvent(
+        cards=(armor,),
+        from_zone=ZoneRef(Zone.PROCESSING, None),
+        to_zone=ZoneRef(Zone.EQUIP, ME),
+        reason=MoveReason.PUT,
+        owner=ME,
+        after_holder=ME,
+        actor=ME,
+        use_card=armor,
+    )
+    assert not loses_card(put, ME)
+
+
+def test_using_a_non_equipment_card_is_still_a_loss() -> None:
+    """使用 / 打出**非装备牌**照算失去（【明哲】牌面「因使用、打出或弃置而失去」）。
+
+    杀 / 闪 / 锦囊真正的落点是弃牌堆（延时锦囊是判定区），都在本人的手牌 / 装备区之外。
+    """
+    slash = CardRef(card_id=202, type="slash", name="杀")
+    assert loses_card(_use(use_card=slash, cards=(slash,)), ME), "使用【杀】的落脚点是弃牌堆"
+    # 转化使用：使用的那张是虚拟牌，来源实体牌才是移动的牌 ⇒ 照算（不能按实体牌的槽位吞掉）。
+    red_armor = CardRef(card_id=203, type="eight_diagrams", name="八卦阵", slot=SlotKind.ARMOR)
+    virtual = CardRef(card_id=-1, type="slash", name="杀", virtual_sources=(203,))
+    assert loses_card(_use(use_card=virtual, cards=(red_armor,)), ME), (
+        "【武圣】把红装备当【杀】：真正的落点是弃牌堆，照算失去"
     )
 
 

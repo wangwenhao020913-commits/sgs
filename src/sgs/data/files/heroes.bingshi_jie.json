@@ -23,6 +23,28 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "shi_lu_yusheng",
+      "name": "势陆郁生",
+      "true_name": "陆郁生",
+      "kingdom": "wu",
+      "gender": "female",
+      "hp_max": 3,
+      "version": "bingshi-jie",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "runwei",
+          "name": "润微",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shuanghuai",
+          "name": "霜怀",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

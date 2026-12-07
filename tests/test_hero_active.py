@@ -472,9 +472,23 @@ def test_the_phase_reset_mask_covers_every_phase_bit_and_nothing_else():
         & (catalog_module._QIANXUN_COST_MASK | catalog_module._QIANXUN_EFFECT_MASK)
     ), "窗口位不得与代价 / 效果位重叠"
 
+    # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】的"再次发动已解锁"位 + X / 已失去
+    # 两个 3 位段（129..135；118..128 = 谋公孙瓒【义从】）。
+    runwei_bits = (
+        catalog_module._RUNWEI_EXTRA
+        | catalog_module._RUNWEI_LAST_GAIN_MASK
+        | catalog_module._RUNWEI_LOST_MASK
+    )
+    assert catalog_module._RUNWEI_EXTRA == 1 << 129
+    assert catalog_module._RUNWEI_LAST_GAIN_MASK == 0b111 << 130
+    assert catalog_module._RUNWEI_LOST_MASK == 0b111 << 133
+    assert not (runwei_bits & (phase_bits | given_bits | huangtian_bits | phase_use_bits | qianxun_cost_bits)), (
+        "润微的位段不得与既有阶段位重叠"
+    )
+
     assert (
         catalog_module._PHASE_STATE_MASK
-        == phase_bits | given_bits | huangtian_bits | phase_use_bits | qianxun_cost_bits
+        == phase_bits | given_bits | huangtian_bits | phase_use_bits | qianxun_cost_bits | runwei_bits
     )
     assert catalog_module._USED_SECOND == active_module._USED_SECOND, (
         "位布局的唯一真源在 catalog；active 只是转发同一个常量"

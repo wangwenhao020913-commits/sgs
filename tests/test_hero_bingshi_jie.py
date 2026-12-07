@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from sgs.data import RuleConfig, hero_skill_id, load_content_pack
+from sgs.data import CardTagType, RuleConfig, hero_skill_id, load_content_pack
 from sgs.effects import (
     CandidateScope,
     ModifierContext,
@@ -39,8 +39,11 @@ from sgs.state import (
     ActivateSkill,
     RespondMode,
     CardRef,
+    CardTag,
     EndPhase,
+    FrameKind,
     GameState,
+    MoveReason,
     Pass,
     Phase,
     PlayCard,
@@ -48,10 +51,22 @@ from sgs.state import (
     Reforge,
     SelectCards,
     UseCard,
+    Zone,
+    ZoneRef,
 )
+from sgs.resolution import Frame, Tag, has_tag
+from sgs.skills.catalog import MATCH_OWNER_KEY
+from sgs.skills.move_after import MOVE_EVENT_KEY, MoveEvent
 from sgs.timing import Timing
 
-from support import SeatSpec, build_state, cards_of_type, deck_excluding, run_queries
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_queries,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 PACK_160 = load_content_pack(deck_profile="standard_ex_160")
@@ -730,3 +745,367 @@ def test_the_wuyi_badge_shows_the_unlocked_name_count() -> None:
     assert builder(state, 0) == {"tag": "wuyi", "label": "武翊 0"}
     state.player(0).wuyi_names = ("slash", "dodge")
     assert builder(state, 0) == {"tag": "wuyi", "label": "武翊 2"}
+
+
+# ---------------------------------------------------------------------------
+# 兵势篇-节包·势陆郁生（bingshi-jie-lu-yusheng 票 01）：【润微】【霜怀】
+# ---------------------------------------------------------------------------
+
+LU_YUSHENG = "shi_lu_yusheng"
+RUNWEI = hero_skill_id(LU_YUSHENG, "runwei")
+SHUANGHUAI = hero_skill_id(LU_YUSHENG, "shuanghuai")
+
+
+def _lu_engine(*, hand=(), hand1=(), discard=(), tally=3):
+    """三座局面：0 = 势陆郁生、1/2 = 别人；``hand1`` 是 1 号的手牌。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=LU_YUSHENG, hand=hand),
+            SeatSpec(hand=hand1),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, *hand, *hand1, *discard),
+        discard=discard,
+        turn_seat=0,
+    )
+    del tally
+    return state, Engine.from_state(state, seed=1)
+
+
+def test_the_pack_ships_lu_yusheng_with_both_skills() -> None:
+    """数据面：势陆郁生（真名陆郁生、吴、女、3 体力）两条技能都在 CATALOG 里。"""
+    from sgs.data import hero_by_id, hero_skill_ids
+
+    hero = hero_by_id(LU_YUSHENG)
+    assert hero is not None
+    assert hero.name == "势陆郁生"
+    assert hero.true_name == "陆郁生"
+    assert hero.kingdom == "wu"
+    assert hero.hp_max == 3
+    assert hero_skill_ids(LU_YUSHENG) == (RUNWEI, SHUANGHUAI)
+    assert RUNWEI in CATALOG and SHUANGHUAI in CATALOG
+
+
+def test_runwei_declares_the_preactivation_and_the_three_hooks() -> None:
+    """润微：A 族 + 预发动 + `MOVE_AFTER` / `PHASE_PLAY_END` / `TURN_START` 三条钩子。"""
+    definition = CATALOG[RUNWEI]
+    assert definition.preactivated is True
+    assert [hook.timing for hook in definition.hooks] == [
+        Timing.MOVE_AFTER,
+        Timing.PHASE_PLAY_END,
+        Timing.TURN_START,
+    ]
+    assert definition.hooks[0].forced and definition.hooks[0].bookkeeping
+    assert definition.hooks[1].forced and not definition.hooks[1].bookkeeping
+    assert definition.hooks[2].forced and definition.hooks[2].bookkeeping
+
+
+def test_shuanghuai_declares_the_damage_take_hook_and_the_option_step() -> None:
+    """霜怀：`DAMAGE_TAKE` 钩子 + 一步选项；预发动（清单渲得出）。"""
+    definition = CATALOG[SHUANGHUAI]
+    assert definition.preactivated is True
+    assert [hook.timing for hook in definition.hooks] == [Timing.DAMAGE_TAKE]
+    assert definition.hooks[0].condition is not None
+    assert definition.hooks[0].flow is not None
+    assert len(definition.hooks[0].flow.steps) == 1
+
+
+def test_runwei_marks_every_seat_that_gained_a_card_this_turn() -> None:
+    """Q4 严格：**任何**进手牌的移动（含摸牌）都记进「本回合获得过牌」掩码。"""
+    from sgs.skills.active import (
+        _runwei_gained_seats,
+        _runwei_mark_gained,
+        _runwei_move,
+    )
+    from sgs.skills.move_after import MOVE_EVENT_KEY, MoveEvent
+
+    state, engine = _lu_engine(hand1=cards_of_type(PACK, "dodge")[:1])
+    card_id = int(state.player(1).hand[0])
+    frame = Frame(
+        kind=FrameKind.SKILL,
+        data={
+            MATCH_OWNER_KEY: 0,
+            "skill_owner": 0,
+            MOVE_EVENT_KEY: MoveEvent(
+                cards=(state.card(card_id),),
+                from_zone=ZoneRef(Zone.DECK),
+                to_zone=ZoneRef(Zone.HAND, 2),
+                reason=MoveReason.DRAW,
+                owner=2,
+                after_holder=2,
+                actor=2,
+            ),
+        },
+    )
+    _runwei_move(engine, frame)
+    assert _runwei_gained_seats(state, 0) == frozenset({2})
+
+    # 自己的摸牌同样计入（兵粮寸断跳摸牌才有区别——那是"没发生获得"，不是特判）。
+    _runwei_mark_gained(state, 0, 0)
+    assert _runwei_gained_seats(state, 0) == frozenset({0, 2})
+
+
+def test_runwei_tag_follows_the_card_and_is_cleared_when_it_leaves_the_hand() -> None:
+    """Q5：标记随牌；牌离开手牌 ⇒ 标记立刻消失（不是等阶段末）。"""
+    from sgs.skills.active import _runwei_move
+
+    hand = cards_of_type(PACK, "dodge")[:1]
+    state, engine = _lu_engine(hand1=hand)
+    card_id = int(state.player(1).hand[0])
+    engine.add_card_tag(
+        card_id,
+        CardTag(tag_type=CardTagType.RUNWEI, owner=0, skill_id=RUNWEI),
+    )
+    assert state.has_card_tag(card_id, CardTagType.RUNWEI)
+
+    frame = Frame(
+        kind=FrameKind.SKILL,
+        data={
+            MATCH_OWNER_KEY: 0,
+            "skill_owner": 0,
+            MOVE_EVENT_KEY: MoveEvent(
+                cards=(state.card(card_id),),
+                from_zone=ZoneRef(Zone.HAND, 1),
+                to_zone=ZoneRef(Zone.DISCARD),
+                reason=MoveReason.DISCARD,
+                owner=1,
+                after_holder=None,
+                actor=1,
+            ),
+        },
+    )
+    _runwei_move(engine, frame)
+    assert not state.has_card_tag(card_id, CardTagType.RUNWEI), "离手即失标"
+
+
+def test_runwei_phase_end_discards_my_tagged_cards_and_clears_the_rest() -> None:
+    """Q5 寿命②：本阶段末弃置**我手里**的润微牌；别人手里的标记一并清掉。"""
+    from sgs.skills.active import _runwei_phase_end
+
+    mine = cards_of_type(PACK, "dodge")[:2]
+    theirs = cards_of_type(PACK, "peach")[:1]
+    state, engine = _lu_engine(hand=mine, hand1=theirs)
+    for card_id in (*mine, *state.player(1).hand):
+        engine.add_card_tag(
+            int(card_id),
+            CardTag(tag_type=CardTagType.RUNWEI, owner=0, skill_id=RUNWEI),
+        )
+    frame = Frame(
+        kind=FrameKind.SKILL,
+        data={MATCH_OWNER_KEY: 0, "skill_owner": 0, "source": 0},
+    )
+    _runwei_phase_end(engine, frame)
+
+    assert not state.player(0).hand or all(
+        card_id not in state.player(0).hand for card_id in mine
+    ), "我手里的润微牌被弃置"
+    assert all(int(card_id) in state.discard for card_id in mine)
+    assert not any(
+        state.has_card_tag(int(card_id), CardTagType.RUNWEI)
+        for card_id in state.player(1).hand
+    ), "别人手里的润微标记也在本阶段末清掉"
+
+
+def test_runwei_second_activation_is_gated_by_the_extra_bit_and_the_strict_pool() -> None:
+    """Q3/Q4：失去 X 张后解锁再次发动；目标池排除本回合获得过牌的座位。"""
+    from sgs.effects import ModifierContext
+    from sgs.skills.active import (
+        _runwei_bump_activation,
+        _runwei_mark_gained,
+        _runwei_offers,
+        _runwei_write,
+    )
+    from sgs.skills.catalog import _RUNWEI_EXTRA
+
+    state, _engine = _lu_engine()
+    ctx = ModifierContext(
+        owner=0, subject=0, scope=CandidateScope.PLAY, skill_id=RUNWEI
+    )
+    assert _runwei_offers(state, ctx, ()) != (), "首次发动有候选"
+
+    _runwei_bump_activation(state, 0)
+    assert _runwei_offers(state, ctx, ()) == (), "用掉首次、未解锁 ⇒ 无候选"
+
+    _runwei_write(state, 0, (state.skill_state[_key(state)] | _RUNWEI_EXTRA))
+    assert _runwei_offers(state, ctx, ()) != (), "解锁后再次可发动"
+
+    _runwei_mark_gained(state, 0, 0)
+    _runwei_mark_gained(state, 0, 1)
+    _runwei_mark_gained(state, 0, 2)
+    assert _runwei_offers(state, ctx, ()) == (), "全场都获得过牌 ⇒ 目标池空、不提供候选"
+
+
+def _key(state: GameState) -> str:
+    from sgs.skills.active import _runwei_state_key
+
+    key = _runwei_state_key(state, 0)
+    assert key is not None
+    return key
+
+
+def test_shuanghuai_option_two_is_greyed_without_a_peach() -> None:
+    """Q10 = A：弃牌堆没有【桃】⇒ 第 2 项列出但置灰；有【桃】⇒ 两项都亮。"""
+    from sgs.skills.hero_bingshi import _shuanghuai_disabled
+
+    peach = cards_of_type(PACK, "peach")[0]
+    state, _engine = _lu_engine(discard=(peach,))
+    assert _shuanghuai_disabled(state, None, 0, {}) == ()
+    state.discard.clear()
+    assert _shuanghuai_disabled(state, None, 0, {}) == ("shuanghuai:peach",)
+
+
+def test_shuanghuai_first_activation_has_no_follow_up_and_prevents_the_whole_damage() -> None:
+    """Q9 = A：首次无"上一次"⇒ 不比较、无额外效果；Q11：选项效果先结算（防止整次伤害）。"""
+    from sgs.skills.hero_bingshi import _shuanghuai_effect, _shuanghuai_last
+
+    state, engine = _lu_engine()
+    hand_before = len(state.player(0).hand)
+    frame = Frame(
+        kind=FrameKind.DAMAGE,
+        data={"target": 1, "skill_owner": 0, "source": 0, "targets": (1,), "amount": 1},
+    )
+    engine.stack.push(frame)
+    _shuanghuai_effect(engine, frame, {"choice": "shuanghuai:prevent"})
+
+    from sgs.resolution import has_tag
+
+    assert has_tag(frame, Tag.PREVENTED), "整次伤害被防止"
+    assert _shuanghuai_last(state, 0) == 1, "记下这一次的受伤角色"
+    assert len(state.player(0).hand) == hand_before, "首次没有各摸一张"
+    assert len(state.player(1).hand) == 0, "首次没有各摸一张"
+
+
+def test_shuanghuai_same_character_draws_for_both_and_different_loses_one_hp() -> None:
+    """Q11：相同 ⇒ 你与其各摸一张；不同 ⇒ 你失去 1 点体力（压 LIFE_DECREASE 子帧）。"""
+    from sgs.skills.hero_bingshi import _shuanghuai_effect, _shuanghuai_set_last
+
+    state, engine = _lu_engine()
+    _shuanghuai_set_last(state, 0, 1)
+    hand0, hand1 = len(state.player(0).hand), len(state.player(1).hand)
+    frame = Frame(
+        kind=FrameKind.DAMAGE,
+        data={"target": 1, "skill_owner": 0, "source": 2, "targets": (1,), "amount": 1},
+    )
+    engine.stack.push(frame)
+    _shuanghuai_effect(engine, frame, {"choice": "shuanghuai:prevent"})
+    assert len(state.player(0).hand) == hand0 + 1
+    assert len(state.player(1).hand) == hand1 + 1
+
+    _shuanghuai_set_last(state, 0, 2)
+    other = Frame(
+        kind=FrameKind.DAMAGE,
+        data={"target": 1, "skill_owner": 0, "source": 2, "targets": (1,), "amount": 1},
+    )
+    engine.stack.push(other)
+    control = _shuanghuai_effect(engine, other, {"choice": "shuanghuai:prevent"})
+    assert control == "stay"
+    assert engine.stack.top.kind is FrameKind.LIFE_DECREASE
+    assert engine.stack.top.data["target"] == 0 and engine.stack.top.data["amount"] == 1
+
+
+def test_shuanghuai_condition_checks_other_seat_distance_and_the_turn_limit() -> None:
+    """触发面：其他角色、距离 ≤ 1、每回合一次；自己受伤 / 距离 2 都不触发。"""
+    from sgs.skills.hero_bingshi import _shuanghuai_condition
+
+    state, engine = _lu_engine()
+    state.player(1).hp = 3
+    frame = Frame(
+        kind=FrameKind.DAMAGE,
+        data={MATCH_OWNER_KEY: 0, "target": 1, "source": 2, "targets": (1,), "amount": 1},
+    )
+    assert _shuanghuai_condition(engine, frame) is True
+    frame.data["target"] = 0
+    assert _shuanghuai_condition(engine, frame) is False, "其他角色（不含自己）"
+
+    frame.data["target"] = 2
+    state.player(2).hp = 3
+    # 三座局里 0↔2 的座位距离 = 1（相邻）；把 2 号改到"距离 2"需要第四座。
+    state4, engine4 = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=LU_YUSHENG), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+    ), None
+    # 四座局里 0↔2 = 2 ⇒ 不触发；0↔1 = 1 ⇒ 触发。
+    engine4 = Engine.from_state(state4, seed=2)
+    frame4 = Frame(
+        kind=FrameKind.DAMAGE,
+        data={MATCH_OWNER_KEY: 0, "target": 2, "source": 1, "targets": (2,), "amount": 1},
+    )
+    assert _shuanghuai_condition(engine4, frame4) is False, "距离 2 不触发"
+    frame4.data["target"] = 1
+    assert _shuanghuai_condition(engine4, frame4) is True
+
+
+def test_using_equipment_cards_through_the_engine_does_not_count_as_losing() -> None:
+    """2026-12-08 专有规则（第二窗报障修复）：**走真实的使用链**上装备不算失去。
+
+    使用装备牌的真实形状是「手牌 → 处理区 → 自己的装备区」（``move_used_card_to_processing``
+    然后 ``move_used_card_to_equip_zone``）。只按第一跳的去向判，每一次上装备都会被算成
+    「失去一张」——那次报障就是 3 件装备 + 1 次顶替 + 1 次重铸 = 5 ≥ X（4），第二次润微
+    提前解锁。判据必须读 ``MoveEvent.use_card``（引擎从承载帧的 ``card`` 填），不能按卡牌
+    类型猜，否则【武圣】把红色装备当【杀】使用的那些移动也会被吞掉。
+
+    同一条真实链上，**被顶替的旧装备**仍要算失去（它离开的是装备区、进的是弃牌堆）。
+    """
+    from sgs.skills.active import (
+        _runwei_bump_activation,
+        _runwei_flags,
+        _runwei_write,
+    )
+    from sgs.skills.catalog import (
+        _RUNWEI_EXTRA,
+        _RUNWEI_LAST_GAIN_MASK,
+        _RUNWEI_LAST_GAIN_SHIFT,
+        _RUNWEI_LOST_MASK,
+        _RUNWEI_LOST_SHIFT,
+    )
+
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    armor2 = cards_of_type(PACK, "renwang_shield")[0]
+    weapon = cards_of_type(PACK, "serpent_spear")[0]
+    slash = cards_of_type(PACK, "slash")[0]
+    state, engine = _lu_engine(hand=(armor, armor2, weapon, slash))
+
+    def at_play_phase(candidate: Any) -> bool:
+        return candidate.pending is not None and str(
+            getattr(candidate.pending.kind, "value", candidate.pending.kind)
+        ) == "PLAY_PHASE"
+
+    players = [PassPlayer(), PassPlayer(), PassPlayer()]
+    run_queries(engine, players, at_play_phase)
+    # 阶段位要在**进入出牌阶段之后**写：阶段初的 reset 会清掉 _RUNWEI_* 那几位。
+    _runwei_bump_activation(state, 0)
+    flags = _runwei_flags(state, 0)
+    _runwei_write(
+        state,
+        0,
+        (flags & ~_RUNWEI_LAST_GAIN_MASK) | (2 << _RUNWEI_LAST_GAIN_SHIFT),
+    )
+
+    def lost() -> int:
+        return (_runwei_flags(state, 0) & _RUNWEI_LOST_MASK) >> _RUNWEI_LOST_SHIFT
+
+    def use(card_id: int) -> None:
+        action = next(
+            candidate
+            for candidate in engine.pending.legal_actions
+            if isinstance(candidate, UseCard) and candidate.card.card_id == card_id
+        )
+        engine.submit(action)
+        run_queries(engine, players, at_play_phase)
+
+    use(armor)
+    assert lost() == 0, "上装备（真实使用链：手牌 → 处理区 → 自己的装备区）不算失去"
+    use(weapon)
+    assert lost() == 0, "第二件装备同样不算"
+    assert not (_runwei_flags(state, 0) & _RUNWEI_EXTRA), "X = 2 还没解锁"
+    use(armor2)
+    assert lost() == 1, "被顶替的旧装备算失去；顶上来的那件仍不算"
+    assert armor in state.discard and armor2 in state.player(0).equip
+    assert not (_runwei_flags(state, 0) & _RUNWEI_EXTRA), "只失去 1 张，仍未解锁"
+    # 使用【杀】/ 锦囊仍算失去（真正的落点是弃牌堆）——累计到 X 才解锁第二次。
+    use(slash)
+    assert lost() == 2, "使用【杀】算失去"
+    assert _runwei_flags(state, 0) & _RUNWEI_EXTRA, "失去 X = 2 张 ⇒ 第二次发动解锁"

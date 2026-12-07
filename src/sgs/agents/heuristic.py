@@ -3050,6 +3050,19 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # （一点换一张「扈」+ 距离）⇒ 弃牌档略高（它同时拆掉对手的防具 / 坐骑）。
         "qiaomeng:discard": 1.2,
         "qiaomeng:charge": 1.0,
+        # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】的张数 / 颜色，【霜怀】的两项。
+        # 张数：多展示 = 多候选（"展示不移动"，未拿走的还在牌堆顶）⇒ 递增、但幅度小
+        # （多展示并不强制多给）。颜色：静态常量读不到亮出来的牌 ⇒ 红黑同 0，AI 按闭集序取。
+        "runwei:1": 0.2,
+        "runwei:2": 0.4,
+        "runwei:3": 0.6,
+        "runwei:4": 0.8,
+        "runwei:5": 1.0,
+        "runwei:red": 0.0,
+        "runwei:black": 0.0,
+        # 【霜怀】：防 1 点伤害 ≈ 救人（1.5）；让受伤者获得一张【桃】（0.8，含花色）。
+        "shuanghuai:prevent": 1.5,
+        "shuanghuai:peach": 0.8,
     }
 )
 
@@ -6838,6 +6851,21 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.0),
         "每回合末无代价的虚拟【决斗】（伤害 1+X）：X 高时是收割手段，X 低时略亏（反伤）"
         "⇒ 温和正分；`_constant` 不读任何字段",
+    ),
+    # 兵势篇-节包·势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01）：无体力 / 牌成本，白嫖
+    # "展示牌堆顶 → 一种颜色整批给一名角色"；AI 读不到牌堆顶，取常量正分。再次发动要多付
+    # "失去 X 张牌"，但那是玩家自己的节奏，不额外加价（与【摧锋】的静态常量同一条纪律）。
+    "hero.shi_lu_yusheng.runwei": (
+        _constant(2.5),
+        "无成本的展示 + 给牌（每阶段 1 次、可再发动 1 次）：过牌 / 喂队友，恒为正；"
+        "`_constant` 不读任何字段",
+    ),
+    # 【霜怀】每回合一次、无成本：防止 1 点伤害或给一张【桃】（恒为正）；「不同 ⇒ 你失 1 点
+    # 体力」把常量压到低于纯过牌。AI 读不到"受伤者是不是盟友 / 是不是上一次那个"。
+    "hero.shi_lu_yusheng.shuanghuai": (
+        _constant(2.0),
+        "每回合一次、无成本：防止 1 点伤害 / 让受伤者从弃牌堆获得一张【桃】；"
+        "「不同 ⇒ 你失 1 点体力」压低分；`_constant` 不读任何字段",
     ),
     # 始计篇-严包·皇甫嵩（huangfusong 票 01）。
     # 【讨乱】的"是否发动"只在 ♠ 判定生效时出现（plan 的 available 已挡花色与每回合一次）；

@@ -117,7 +117,8 @@ def _hand_became_empty(host: Any, frame: Frame) -> bool:
     ⇒ 条件恒假，不会每张牌都响一次。
 
     判据复用 :func:`~sgs.skills.move_after.loses_card`（"失去牌"的唯一判据）⇒ 交给别人 /
-    弃置 / 使用 / 被拿走都算，手牌 → **自己的**手牌（重排一类）不算。**只读**：只读
+    弃置 / 使用非装备牌 / 被拿走都算；手牌 → **自己的**手牌（重排一类）、**使用装备牌**
+    （真正的落点是自己的装备区）不算（2026-12-08 专有规则）。**只读**：只读
     移动载荷与移动后的手牌数，不写状态、不落记录。
     """
     from .move_after import loses_card, move_event

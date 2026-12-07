@@ -1,7 +1,7 @@
 """变化事件（delta）的载荷类型：一次状态变化的纯事实（票 06 §2 / §3）。
 
 ``delta_type`` 是记录流 schema 的一部分，后补会动事件版本，所以即使 M1 的骨架期只用得到
-``card_move`` 也先建位。现有 21 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
+``card_move`` 也先建位。现有 22 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
 ``chained_change`` / ``wine_change`` / ``card_reveal`` / ``deck_shuffle`` /
 ``identity_deal`` / ``identity_reveal``）之后，``chained_change``（M5-03 横置）、
 ``wine_change``（M5-04 酒）与 ``card_reveal``（M5-06 火攻亮牌）都是就地追加；M6 票 04 再
@@ -36,6 +36,7 @@ __all__ = [
     "CardRevealDelta",
     "ChainedChangeDelta",
     "ChargePointDelta",
+    "DeckRevealDelta",
     "FlippedChangeDelta",
     "MarkerChangeDelta",
     "DeckShuffleDelta",
@@ -242,6 +243,24 @@ class CardRevealDelta(_FrozenModel):
     delta_type: Literal["card_reveal"] = "card_reveal"
     seat: int
     card: CardRef
+
+
+class DeckRevealDelta(_FrozenModel):
+    """牌堆顶的若干张牌成为**公开事实**（bingshi-jie-lu-yusheng 票 02；势陆郁生【润微】）。
+
+    只揭示、**不移动、不动牌序**：展示的牌仍留在牌堆顶，``cards`` 按牌堆顶序。
+    因此它**不是** ``card_move``——不进牌守恒的搬运记账，只回答"哪几张此刻被公开了"。
+    ``seat`` = **展示者**（牌堆没有持有者，故不是"手牌持有者"；舞台按"从牌堆顶展示"画
+    来源、日志写「座位 N 展示牌堆顶 …」）。
+
+    **不持久**：不写任何"已知"状态（牌堆不留标记），记录流里的这一条就是全部公开事实。
+    与 :class:`CardRevealDelta` 分开的理由：后者是"一张**手牌**"成为公开事实，舞台 / 日志
+    的来源写死手牌；把牌堆顶塞进同一个类型会画成"从手牌亮出"。
+    """
+
+    delta_type: Literal["deck_reveal"] = "deck_reveal"
+    seat: int
+    cards: tuple[CardRef, ...]
 
 
 class PindianDelta(_FrozenModel):
@@ -452,6 +471,7 @@ Delta = Annotated[
     | MarkerChangeDelta
     | WineChangeDelta
     | CardRevealDelta
+    | DeckRevealDelta
     | PindianDelta
     | DeckShuffleDelta
     | IdentityDealDelta

@@ -54,6 +54,11 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     ("catalog.py", "_QIANXUN_COST_MASK"): (48, 50),
     ("catalog.py", "_QIANXUN_EFFECT_MASK"): (52, 54),
     ("catalog.py", "_QIANXUN_WINDOW"): (51, 51),
+    ("catalog.py", "_RUNWEI_EXTRA"): (129, 129),
+    ("catalog.py", "_RUNWEI_LAST_GAIN_MASK"): (130, 132),
+    ("catalog.py", "_RUNWEI_LOST_MASK"): (133, 135),
+    ("active.py", "_RUNWEI_GAINED_MASK"): (136, 143),
+    ("hero_bingshi.py", "_SH_LAST_MASK"): (144, 147),
     ("catalog.py", "_CONDITION_SATISFIED"): (23, 23),
     ("hero_bingshi_shi.py", "_YUNAN_ROUND_DEATH"): (101, 101),
     ("hero_feng_simayi.py", "_FZ_PENDING"): (102, 102),
@@ -77,8 +82,9 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
 """位段登记表（**唯一位分配真源**）：``(模块文件名, 常量名) -> 闭区间 [起, 止]``。
 
 新增一条"要记住一件事"的技能位，就在这里加一行（并在模块里写清为什么从这一位起）。
-**下一段的起点 = 129**（102..117 已用：锋·司马懿 102..115 / 【回天】116 / 【驭雳】② 117；
-118..128 = 谋公孙瓒【义从】的"本轮"位段 + 选项位）。
+**下一段的起点 = 148**（102..117 已用：锋·司马懿 102..115 / 【回天】116 / 【驭雳】② 117；
+118..128 = 谋公孙瓒【义从】的"本轮"位段 + 选项位；129..147 = 势陆郁生【润微】的再次发动 /
+X / 已失去三段 + 本回合获得掩码 + 霜怀的上一次目标段）。
 """
 
 _NOT_SKILL_STATE: dict[tuple[str, str], str] = {}
@@ -96,6 +102,9 @@ _PHASE_MASK_OWNERS: frozenset[tuple[str, str]] = frozenset(
         ("catalog.py", "_HUANGTIAN_MASK"),
         ("catalog.py", "_PHASE_USE_MASK"),
         ("catalog.py", "_QIANXUN_COST_MASK"),
+        ("catalog.py", "_RUNWEI_EXTRA"),
+        ("catalog.py", "_RUNWEI_LAST_GAIN_MASK"),
+        ("catalog.py", "_RUNWEI_LOST_MASK"),
     }
 )
 """**允许**落在 ``_PHASE_STATE_MASK`` 里的位段（= 那个掩码自己的分量）。

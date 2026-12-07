@@ -426,6 +426,19 @@ const OPTION_LABELS = Object.freeze({
   "zhenxi:1": "弃置其至多X张手牌（X为你与其的距离）",
   "zhenxi:2": "移动其场上的一张牌",
   "zhenxi:beishui": "背水",
+  // 兵势篇-节包·势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01）：张数（1..5，展示不移动）
+  // 与「其中一种颜色」的二选一。文案逐字取牌面。
+  // 张数按钮只显示**数字**（用户 2026-12-08 实机报障：之前显示成一长串选项 id）。
+  "runwei:1": "1",
+  "runwei:2": "2",
+  "runwei:3": "3",
+  "runwei:4": "4",
+  "runwei:5": "5",
+  "runwei:red": "红色",
+  "runwei:black": "黑色",
+  // 【霜怀】的两项（无【桃】时第 2 项置灰）。文案逐字取牌面。
+  "shuanghuai:prevent": "防止此伤害",
+  "shuanghuai:peach": "令其从弃牌堆中获得一张【桃】",
   discard_one: "弃置 1 张手牌",
   draw_one: "令其摸一张牌",
   // 界许褚【裸衣】（用户裁定）：亮出三张后的「获得 / 不获得」。

@@ -156,24 +156,26 @@ def test_reading_an_unregistered_tag_type_fails_closed() -> None:
 def test_every_tag_shape_is_registered_and_its_carrier_anchor_is_live() -> None:
     """spec §标签：M6 三类 + feng-yujin 票 03 的【定乱】+ sp1 票 01 的【自书】
 
-    + ai-view 票 12 的**明置**（6 类 / 3 个活载体）。"""
+    + ai-view 票 12 的**明置** + bingshi-jie-lu-yusheng 票 01 的【润微】（7 类 / 4 个活载体）。"""
     specs = {tag_type: CARD_TAG_TYPES[tag_type] for tag_type in TAG_TYPES}
     carriers = {tag_type: spec.carrier for tag_type, spec in specs.items()}
     live = [tag_type for tag_type, carrier in carriers.items() if carrier is not None]
 
-    assert len(specs) == 6, sorted(specs)
+    assert len(specs) == 7, sorted(specs)
     assert set(live) == {
         CardTagType.LUOSHEN_HAND,
         CardTagType.DINGLUAN,
         CardTagType.ZISHU,
+        CardTagType.RUNWEI,
     }, (
-        "三个活载体：界甄姬【洛神】（本回合不计入）、锋·于禁【定乱】（禁令 + 进入弃牌堆）"
-        "与马良【自书】（逐张标记 + 离手 / 回合开始清除）；明置（票 12）只有引擎级写入口、"
-        "没有技能载体"
+        "四个活载体：界甄姬【洛神】（本回合不计入）、锋·于禁【定乱】（禁令 + 进入弃牌堆）、"
+        "马良【自书】（逐张标记 + 离手 / 回合开始清除）与势陆郁生【润微】（逐张标记 + 离手 / "
+        "本阶段结束清除）；明置（票 12）只有引擎级写入口、没有技能载体"
     )
     assert carriers[CardTagType.LUOSHEN_HAND] == "hero.jie_zhenji.luoshen"
     assert carriers[CardTagType.DINGLUAN] == "hero.feng_yujin.dingluan"
     assert carriers[CardTagType.ZISHU] == "hero.maliang.zishu"
+    assert carriers[CardTagType.RUNWEI] == "hero.shi_lu_yusheng.runwei"
 
     turned = specs[CardTagType.LUOSHEN_HAND]
     assert turned.clear_trigger is CardTagClear.TURN_END
@@ -207,6 +209,16 @@ def test_every_tag_shape_is_registered_and_its_carrier_anchor_is_live() -> None:
     assert zishu.visibility is CardTagVisibility.FACE_VISIBLE
     assert zishu.disappears_with_source is True, "马良阵亡 / 失去【自书】时标记一并清"
     assert zishu.effect is None, "自书标记没有独立效果（结算由【自书】自己的钩子做）"
+
+    # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】的「润微」牌——与自书同形
+    # （`SKILL_LOCAL` / `LEAVE_ZONE` / `FACE_VISIBLE` / 随来源消失），但第二条寿命是
+    # **本阶段结束**（载体自己的 `PHASE_PLAY_END` 钩子清扫，仍按 `LEAVE_ZONE` 触发清）。
+    runwei = specs[CardTagType.RUNWEI]
+    assert runwei.reader is CardTagReader.SKILL_LOCAL, "只有润微自己的钩子读"
+    assert runwei.clear_trigger is CardTagClear.LEAVE_ZONE, "离开手牌即清（第一条寿命）"
+    assert runwei.visibility is CardTagVisibility.FACE_VISIBLE
+    assert runwei.disappears_with_source is True, "失去 / 失效【润微】时标记一并清"
+    assert runwei.effect is None, "阶段末弃置由【润微】自己的钩子做"
 
     # ai-view 票 12：明置 = **逐牌牌面公开**的持久事实。读取方是**可见性判据**
     # （`visibility.cards_visible` / `project` 的 `processing_concealed`），不是手牌计数 /
@@ -414,6 +426,25 @@ def test_a_zone_tag_keeps_excluding_while_in_hand_and_is_cleared_on_leaving_the_
     assert hand_count(state, state.player(0)) == 4, "剩下四张照常计数"
     assert engine.clear_card_tags(CardTagClear.LEAVE_ZONE) == 1
     assert state.tags_of(TAGGED) == (), "离开声明区域即清"
+
+
+def test_clearing_one_tag_type_leaves_another_leave_zone_tag_on_the_same_card() -> None:
+    """D2：润微的阶段末清扫**只清自己的类型**，不把同一张牌上的「自书」一起清掉。"""
+    engine, state = _count_engine()
+    engine.add_card_tag(TAGGED, _tag(CardTagType.ZISHU, skill_id="hero.maliang.zishu"))
+    engine.add_card_tag(
+        TAGGED, _tag(CardTagType.RUNWEI, skill_id="hero.shi_lu_yusheng.runwei")
+    )
+
+    removed = engine.clear_card_tags(
+        CardTagClear.LEAVE_ZONE, cards=(TAGGED,), tag_types=(CardTagType.RUNWEI,)
+    )
+
+    assert removed == 1
+    assert state.has_card_tag(TAGGED, CardTagType.RUNWEI) is False
+    assert state.has_card_tag(TAGGED, CardTagType.ZISHU) is True, (
+        "两个同为 LEAVE_ZONE 的标签：按类型清，自书必须留着"
+    )
 
 
 def test_an_until_played_tag_lasts_until_the_card_is_used_or_played() -> None:

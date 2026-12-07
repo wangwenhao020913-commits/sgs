@@ -4631,6 +4631,48 @@ def _coverage_renxin():
     return state, query, frame
 
 
+def _coverage_lu_yusheng_runwei():
+    """势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01）：预发动，清单 = 一步张数（1..5）。
+
+    局面：0 号 = 陆郁生、牌堆非空 ⇒ 张数步渲得出（"展示不移动"，不需要手牌 / 装备）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_lu_yusheng"), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
+def _coverage_lu_yusheng_shuanghuai():
+    """势陆郁生【霜怀】（bingshi-jie-lu-yusheng 票 01）：``DAMAGE_TAKE`` 钩子 + 一步选项。
+
+    局面：0 号 = 陆郁生、1 号 = 距离 1 的挨打者（``target=1``）、弃牌堆放一张【桃】⇒
+    两项都列出来（第 2 项不置灰）、清单渲得出。
+    """
+    peach = _ids("peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shi_lu_yusheng", hp=3, hp_max=3),
+            SeatSpec(hp=3, hp_max=4),
+        ],
+        deck=_deck_excluding(peach),
+        discard=(peach,),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(source=1, target=1, skill_owner=0)
+    query = _passive_preactivation_query(
+        state,
+        0,
+        "hero.shi_lu_yusheng.shuanghuai",
+        timing=Timing.DAMAGE_TAKE,
+        frame=frame,
+    )
+    return state, query, frame
+
+
 def _coverage_shameng():
     """陈震【歃盟】（shiji-zhi-luotong-chenzhen 票 02）：已翻预发动，清单 = 两次选牌 + 选座。
 
@@ -5209,6 +5251,9 @@ _COVERAGE_CASES = {
     "hero.shi_zhaoyun.wuyi": _coverage_wuyi,
     # bingshi-shi-zhonghui 票 09：势钟会【肆恣】（A 族零步 + 发动后手写的 X 询问）。
     _SIZI: _coverage_sizi,
+    # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】（预发动，一步张数）/【霜怀】（预发动，一步选项）。
+    "hero.shi_lu_yusheng.runwei": _coverage_lu_yusheng_runwei,
+    "hero.shi_lu_yusheng.shuanghuai": _coverage_lu_yusheng_shuanghuai,
     # jie-yijiang-2014-mobile 票 01：界陈群移动版【定品】（已翻预发动，两步清单）。
     "hero.jie_chenqun_mobile.dingpin": _coverage_dingpin,
     # jie-yijiang-2014-mobile 票 02：界顾雍移动版【慎行】（已翻预发动，单步清单）。

@@ -21,6 +21,9 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
   M5-03 的 ``MoveReason.REFORGE``（铁索重铸）因此
   照常触发【连营】/【枭姬】：本族**不按原因过滤**，也不新增"弃置触发"的第二条通道——
   将来若出现弃置类触发，它必须显式比较 ``MoveEvent.reason``、把 REFORGE 排除在外。
+  **唯一的例外是"使用装备牌"**（2026-12-08 专有规则）：它的第一跳落点是处理区，但牌真正
+  的落点仍是使用者的装备区 ⇒ 不算失去；判据 :func:`_used_as_equipment` 读
+  ``MoveEvent.use_card``（引擎从承载帧的 ``card`` 取），不是按牌面类型猜。
 
 两条技能的逐字语义（票 07 §要做什么 6 的表 + 票 23 的触发粒度）：
 
@@ -37,9 +40,10 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
 **最后的手牌**"（无限定词）⇒ 一次失去只触发**一次**（D-9，布尔判据 :func:`_emptied_hand`）。
 
 **失去判据只有一份**（票 07）：标版 :func:`_emptied_hand` 与界版
-``hero_zone._lost_last_hand`` 都读 :func:`loses_card`——去向不限，
-"交给别人"算失去，唯一但书是手牌 → **自己的**手牌（重排一类）。界版原先自己写了一份
-"去向是手牌就排除"的判据，与标版相反（漏触发），已按用户 2026-11-03 的裁定收敛。
+``hero_zone._lost_last_hand`` 都读 :func:`loses_card`——**2026-12-08 的专有规则**：
+目的地仍在本人的手牌区 / 装备区（上装备、装备回手、区内重排）**不算失去**；**使用装备牌**
+（处理区只是途经点、真正落点是其装备区）同样不算；去别人的手牌 / 装备区、弃牌堆、处理区、
+牌堆、判定区、武将牌上才算（账本 §5.53）。
 
 两条都是**非锁定技**（技能面写了"你可以"）⇒ 发动是询问出来的，故 :func:`_dispatch` 会
 先发一次 ``SKILL_ACTIVATION`` 询问。钩子**可以**提问并挂起：``move_in_frame`` 返回
@@ -147,6 +151,17 @@ class MoveEvent:
     """
     to_top: bool = False
     """落点（票 02 的加法；缺省 ``False``）：这次移动是否把牌写进了牌堆**顶**。"""
+
+    use_card: CardRef | None = None
+    """这次移动在"使用"里对应**哪张牌**（只有 ``reason = USE`` 的移动可能带）。
+
+    唯一用途：认出「**使用装备牌**本身」。使用装备牌的整条链是「手牌 → 处理区 → 使用者的
+    装备区」——第一步的落点（处理区）在手牌 / 装备区之外，可牌真正的落点仍在**其装备区**，
+    按 2026-12-08 的专有规则（`开发文档/06` §5.53）**不算失去**。转化使用（【武圣】把红色
+    装备当【杀】）的 ``use_card`` 是**虚拟牌**，与 ``cards`` 里的来源实体牌不同 id，故照算。
+
+    引擎在 :meth:`Engine.move_in_frame` 里从承载帧的 ``card`` 取它（帧私有，不进记录流）。
+    """
 
     @property
     def card_ids(self) -> tuple[int, ...]:
@@ -343,19 +358,62 @@ def gains_card(event: MoveEvent | None, seat: int) -> bool:
 def loses_card(event: MoveEvent | None, seat: int) -> bool:
     """这张牌这次移动对 ``seat`` 算不算**失去牌**（票 24 的唯一判据）。
 
-    仅一句：**从自己的手牌区或装备区离开**。去向不限、原因不限 —— 弃牌堆 / 处理区 /
-    别人手牌 / 别人的装备区 / 武将牌上全算（用户裁定 Q2：**交给别人的手牌也算失去**；
-    重铸同样算，见 :class:`~sgs.state.MoveReason.REFORGE`）。**判定区、武将牌上的牌、
-    处理区的判定牌离开都不算**（Q4 / Q5）。
+    **2026-12-08 用户裁定的专有规则（改口径）**：失去牌 ≠ 离开手牌 ∪ 离开装备区，
+    而是 **牌移动到「其手牌区和装备区」以外的区域**。故：
+
+    - 手牌 → **自己的**装备区（上装备）、装备区 → **自己的**手牌、自己区内的重排
+      **都不算**失去；
+    - **使用装备牌**也不算：它的链是「手牌 → 处理区 → 使用者的装备区」，处理区只是
+      **使用途中**，真正的落点仍在其装备区（判据见 :func:`_used_as_equipment`）。这条
+      是 2026-12-08 第二窗的报障修复：只按"去向 ≠ 我的手牌 / 装备区"判，第一步的
+      处理区会把每一次上装备都算成失去；
+    - 手牌 / 装备区 → 弃牌堆 / 处理区 / 牌堆 / 判定区 / 武将牌上 / **别人的**手牌或
+      装备区，照算（「交给别人的手牌也算失去」仍是 Q2 的既有裁定）；**使用 / 打出
+      非装备牌**（杀 / 闪 / 锦囊，最终进弃牌堆 / 判定区）同样照算——【明哲】牌面
+      「因使用、打出或弃置而失去」读的就是这一档（唯一差别：使用**装备牌**不再触发它，
+      因为那张牌进的是自己的装备区）；
+    - 判定区、武将牌上、处理区的判定牌离开不算（Q4 / Q5，来源侧不变）。
+
+    用户原话（2026-12-08）：「失去牌这个概念很特殊，失去牌不等于失去手牌∪失去装备区的牌，
+    而是指角色的牌移动到除其手牌区和装备区外的区域。也就是自己上装备不算失去」。
+    账本行 = `开发文档/06` §5.53。**偏差**：旧口径「从装备区离开一律算失去」被本条取代。
     """
     if event is None or event.from_zone.seat != seat:
         return False
-    if event.from_zone.zone is Zone.EQUIP:
-        return True
-    if event.from_zone.zone is not Zone.HAND:
+    if event.from_zone.zone is not Zone.HAND and event.from_zone.zone is not Zone.EQUIP:
         return False
-    # 手牌 → 自己的手牌（重排一类）没有离开，不算失去；其余去向都算。
-    return not (event.to_zone.zone is Zone.HAND and event.to_zone.seat == seat)
+    if _used_as_equipment(event):
+        return False
+    # 目的地仍在本人的手牌区 / 装备区 ⇒ 没有"失去"（上装备 / 装备回手 / 区内重排）。
+    return not (
+        event.to_zone.seat == seat
+        and event.to_zone.zone in (Zone.HAND, Zone.EQUIP)
+    )
+
+
+def _used_as_equipment(event: MoveEvent) -> bool:
+    """这次 ``USE`` 移动是不是**使用一张装备牌**本身（而不是把别的牌转化后使用）。
+
+    使用装备牌的链是「手牌 → 处理区 → 使用者的装备区」：第一跳的落点是处理区，但它只是
+    使用途中的落脚点，牌真正的落点在**其装备区** ⇒ 按 2026-12-08 的专有规则不算失去。
+
+    判据三条，缺一不可：
+
+    - ``reason = USE``（只有"使用"有这一跳；摸牌 / 弃置 / 置入各走各的原因）；
+    - ``use_card`` 是**实体装备牌**（``slot is not None`` 且不是虚拟牌）；
+    - 这次搬的就是**那张牌本身**（``cards`` 恰好一张且 id 相同）——转化使用（【武圣】把
+      红装备当【杀】）的 ``use_card`` 是虚拟牌、或与 ``cards`` 的来源实体牌不同 id，
+      故不落进这一档，照算失去。
+    """
+    card = event.use_card
+    return (
+        event.reason is MoveReason.USE
+        and card is not None
+        and not card.is_virtual
+        and card.slot is not None
+        and len(event.cards) == 1
+        and event.cards[0].card_id == card.card_id
+    )
 
 
 def _qingjian_condition(host: Any, frame: Any) -> bool:
@@ -546,8 +604,8 @@ class MoveAfterSkill(HeroSkillDecl):
 def _emptied_hand(state: GameState, move: MoveEvent, owner: int) -> bool:
     """陆逊【连营】的触发条件（票 07 §要做什么 6 的表，第一行）。
 
-    :func:`loses_card`（来源是自己的手牌区、去向不是**自己的**手牌——交给别人的手牌照算）
-    ∧ **移动后** ``hand`` 为空。判定读移动后的状态：``move_card`` 已经在派发之前跑完，
+    :func:`loses_card`（来源是自己的手牌区；去向仍在本人的手牌区 ⇒ 不算——重排 / 上装备；
+    交给别人的手牌照算）∧ **移动后** ``hand`` 为空。判定读移动后的状态：``move_card`` 已经在派发之前跑完，
     故"手牌为空"就是移动后的手牌。
 
     **只认技能持有者本人**（票 14 §2）：失去牌的那个座位取 ``move.from_zone.seat``
@@ -668,7 +726,9 @@ _SUNSHANGXIANG_SP_XIAOJI = MoveAfterSkill(
 #
 # 三条判据（每条一个 `文件:行` 依据，账本行由本期提案）：
 #
-# - **失去** = :func:`loses_card`（自己的手牌 / 装备区离开，去向不限）；
+# - **失去** = :func:`loses_card`（2026-12-08 专有规则：牌真正离开自己的手牌 / 装备区才算；
+#   **使用装备牌**不算（真正的落点是自己装备区）⇒ 红色装备**当装备上**不再触发【明哲】，
+#   而使用 / 打出的红色**非装备牌**照旧触发）；
 # - **原因** = 使用 / 打出（本引擎同为 ``USE``）+ **弃置**（判据 = :func:`discard_loss`：
 #   直接弃置走 ``DISCARD``、【过河拆桥】一类"别人动手弃置你的牌"走 ``LOSE`` 且带操使者）；
 #   重铸 / 拼点 / **顶替** / 置入 / 摸牌 / 判定一律不算（用户 2026-12-05 Q4；同日实机报障

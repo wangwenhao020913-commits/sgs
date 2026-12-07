@@ -170,6 +170,7 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     "armor_change": _PayloadRule.PUBLIC,
     "charge_point": _PayloadRule.PUBLIC,
     "card_reveal": _PayloadRule.PUBLIC,
+    "deck_reveal": _PayloadRule.PUBLIC,
     "chained_change": _PayloadRule.PUBLIC,
     "flipped_change": _PayloadRule.PUBLIC,
     "hp_change": _PayloadRule.PUBLIC,

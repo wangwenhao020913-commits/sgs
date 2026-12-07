@@ -328,6 +328,9 @@ function describeRecord(record) {
     if (record.delta_type === "card_reveal") {
       return `<span class="k">#${record.seq}</span> 亮牌 座位 ${record.seat}${record.card ? cardsLabel([record.card]) : ""}`;
     }
+    if (record.delta_type === "deck_reveal") {
+      return `<span class="k">#${record.seq}</span> 展示牌堆顶 座位 ${record.seat}${record.cards ? cardsLabel(record.cards) : ""}`;
+    }
     if (record.delta_type === "identity_deal") return `<span class="k">#${record.seq}</span> 身份 座位 ${record.seat}（只有自己 / 主公 / 阵亡者公开）`;
     if (record.delta_type === "identity_reveal") return `<span class="k">#${record.seq}</span> 亮明身份 座位 ${record.seat}`;
     return `<span class="k">#${record.seq}</span> 洗牌`;

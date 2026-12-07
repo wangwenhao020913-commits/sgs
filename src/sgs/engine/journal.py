@@ -28,6 +28,7 @@ from sgs.state import (
     ChainedChangeDelta,
     PindianDelta,
     FlippedChangeDelta,
+    DeckRevealDelta,
     DeckShuffleDelta,
     Delta,
     FrameKind,
@@ -58,6 +59,7 @@ __all__ = [
     "ArmorChangeRecord",
     "CardMoveRecord",
     "CardRevealRecord",
+    "DeckRevealRecord",
     "PindianRecord",
     "ChainedChangeRecord",
     "FlippedChangeRecord",
@@ -304,6 +306,15 @@ class CardRevealRecord(CardRevealDelta):
     depth: int
 
 
+class DeckRevealRecord(DeckRevealDelta):
+    """牌堆顶的若干张成为公开事实（bingshi-jie-lu-yusheng 票 02）：展示不移动、不动牌序。"""
+
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
 class PindianRecord(PindianDelta):
     """一次拼点的揭晓（huo-taishici-xunyu 票 03）：拼点弹窗与结果展示的数据面。
 
@@ -348,6 +359,7 @@ DeltaRecord = Annotated[
     | MarkerChangeRecord
     | WineChangeRecord
     | CardRevealRecord
+    | DeckRevealRecord
     | PindianRecord
     | DeckShuffleRecord
     | IdentityDealRecord
@@ -488,6 +500,8 @@ def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRec
         return WineChangeRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, CardRevealDelta):
         return CardRevealRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
+    if isinstance(delta, DeckRevealDelta):
+        return DeckRevealRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, PindianDelta):
         return PindianRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, IdentityDealDelta):
