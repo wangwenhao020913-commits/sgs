@@ -60,39 +60,72 @@ def _visible_identity(player: Player, *, viewer: int) -> Identity | None:
     return None
 
 
+def _is_public_hero_zone(skill_id: str) -> bool:
+    """``is_public_hero_zone`` 的投影侧入口（Q5A / Q7=B；星甘宁票 01）。
+
+    判据的**唯一真源**住 ``sgs.skills.catalog``；本模块只消费它，不另写一份字段判据。
+    取**函数级惰性 import**：``sgs.state`` 是 ``sgs.skills`` 的下层（``skills`` 在模块级
+    import ``sgs.state``），故模块级反向 import 会把依赖方向倒过来；与
+    :func:`_answer_is_hidden` 那条"读表住引擎"同一条纪律的另一面。
+    """
+    from sgs.skills import is_public_hero_zone
+
+    return is_public_hero_zone(skill_id)
+
+
 def _hero_zone_facts(
     state: GameState, player: Player, *, with_faces: bool
 ) -> tuple[int, tuple[CardRef, ...]]:
-    """一个座位武将牌上的 ``(公开张数, 本人牌面)``（票 27）。
+    """一个座位武将牌上的 ``(公开张数, 这个视角看得到的牌面)``（票 27；星甘宁票 01 扩可见面）。
 
     - **张数公开**：同一座位多个放置技能实例的区**求和**（跨座位的区算宿主）；
-    - **牌面只给宿主**：与 M6 的 2026-10 口径一致
-      （``tools/sgs_web/visibility.py::hero_zone_ref_visible``），未登记 / 畸形的区同一默认；
-      他人视角只拿张数（``with_faces=False``，不构造 ``CardRef``）。
-    - 区之间**没有规则先后**：这里按区键排序只为可重现，顺序不是契约（AI 只数张数）。
+    - **牌面 = 宿主 ∨ 公开区**：``with_faces``（查看者是宿主）⇒ 该座位的全部区都给面；
+      否则只给**公开的手牌等价区**（:func:`_is_public_hero_zone` / Q5A / Q7=B），其余区
+      仍只给张数（M6 的 2026-10 口径，``tools/sgs_web/visibility.py::hero_zone_ref_visible``
+      的宿主判据不变）。未登记 / 畸形区同一默认（不可见）；
+    - 区之间**没有规则先后**：这里按区键排序只为可重现，顺序不是契约（AI 按张数记守恒量、
+      按 ``PlayerView.hero_zone_cards`` 读牌面）。
     """
     count = 0
     cards: list[CardRef] = []
     for skill_instance in sorted(player.hero_cards):
-        zone = state.hero_zone(player.seat, skill_instance)
-        count += len(zone)
-        if with_faces:
-            cards.extend(state.refs(zone))
+        zone = player.hero_cards[skill_instance]
+        count += len(zone.cards)
+        if with_faces or _is_public_hero_zone(zone.skill_id):
+            cards.extend(state.refs(zone.cards))
     return count, tuple(cards)
 
 
 _PUBLIC_MOVE_ZONES = frozenset({Zone.DISCARD, Zone.EQUIP, Zone.JUDGE})
 """**牌面进出即公开**的区域（区域规则，不是新规则）：弃牌堆 / 装备区 / 判定区。
 
-牌堆 / 手牌 / 武将牌上的牌区都不是公开区：前两个只给张数，第三个只给宿主
-（2026-10 口径，见 ``tools/sgs_web/visibility.py::hero_zone_ref_visible`` 与本模块的
-``_hero_zone_facts``）。``processing`` 也不是"一律公开"：扣置进去的牌由票 12 的持久公开
-事实回答（见 :func:`_move_faces_public`）。
+牌堆 / 手牌不是公开区（只给张数）。**武将牌上的牌区**按区逐判（星甘宁票 01）：声明了
+``hand_equivalent_zone`` 的区（:func:`_is_public_hero_zone` / Q5A / Q7=B）随
+:func:`_public_zone_ref` 一并公开，其余仍只给宿主（2026-10 口径，见
+``tools/sgs_web/visibility.py::hero_zone_ref_visible`` 与本模块的 ``_hero_zone_facts``）。
+``processing`` 也不是"一律公开"：扣置进去的牌由票 12 的持久公开事实回答（见
+:func:`_move_faces_public`）。
 
 这一档是**状态侧**的区域规则（与接入层那份同源、但**不含查看者洞**）：公开面是"场面
 上所有人都能感知的事实"，不是"某个座位看得到什么"，故本人手牌 / 宿主视角那两档只活在
 ``tools/sgs_web/visibility.py``（网页下发）与 ``self_hand`` / ``hero_zone_cards``。
 """
+
+
+def _public_zone_ref(ref: ZoneRef) -> bool:
+    """这个区域坐标的牌面进出是不是**公开**的（``_PUBLIC_MOVE_ZONES`` ∪ 公开的铃区）。
+
+    ``Zone.HERO`` 的公开性按**区键里的技能**逐区回答（Q5A / Q7=B），区枚举集合表达不了
+    这一维；区键的第二段 = 放置技能的全限定 id（:func:`~sgs.skills.catalog.hero_card_zone_key`
+    的规范文本）。``skill_instance`` 缺失 / 畸形 ⇒ 不公开（fail-closed，与投影的
+    "未登记同一默认"一致）。
+    """
+    if ref.zone is not Zone.HERO:
+        return ref.zone in _PUBLIC_MOVE_ZONES
+    if ref.skill_instance is None:
+        return False
+    _owner, sep, skill_id = ref.skill_instance.partition(":")
+    return bool(sep and skill_id) and _is_public_hero_zone(skill_id)
 
 
 class _PayloadRule(str, Enum):
@@ -166,6 +199,8 @@ def _move_faces_public(
        进处理区的其余入口（使用 / 装备 / 判定 / 亮牌）是公开的；**扣置**的那几张按
        :attr:`PlayerView.processing_concealed`（引擎按移动形状维护的同一份事实）。
        离开处理区时若公开性读不到（集合在离开那一刻就清了），**fail-closed**：不给牌面。
+       "公开区"的判据只有一处：:func:`_public_zone_ref`——武将牌上的牌区**逐区**按
+       ``hand_equivalent_zone`` 判（Q5A / Q7=B；星甘宁票 01），其余区仍是既有三区。
 
     与接入层的**已知差别**（方向是"少给"，不是"多给"）：票 12 的回手腿在接入层读
     ``processing_entry_faces``（记录流重建的"进区那刻是否公开"，含"在处理区里被
@@ -183,13 +218,13 @@ def _move_faces_public(
         if from_zone.zone is Zone.HAND and reason is MoveReason.LOSE:
             return card_id in public_faces
         return card_id not in concealed
-    if to_zone.zone in _PUBLIC_MOVE_ZONES:
+    if _public_zone_ref(to_zone):
         return True
     if from_zone.zone is Zone.PROCESSING:
         if to_zone.zone is Zone.HAND and reason is MoveReason.PUT:
             return card_id in public_faces
         return False
-    return from_zone.zone in _PUBLIC_MOVE_ZONES
+    return _public_zone_ref(from_zone)
 
 
 def _move_public_cards(
@@ -333,9 +368,10 @@ def project(
     武将 id 与势力是**公开信息**（标准版武将牌明置；`04`（§2「信息可见性」）），故逐座位照搬；
     ``identity`` 仍走 :func:`_visible_identity` 的过滤（票 02 §可见性 8：过滤逻辑一字不改）。
 
-    武将牌上的牌（票 27）：逐座位给**张数**（公开，守恒量的一项）；牌面只给查看者自己当
-    宿主的区（:func:`_hero_zone_facts`），与 M6 的 2026-10 口径一致。两者都 ``exclude``，
-    不进记录流。
+    武将牌上的牌（票 27；可见面按星甘宁票 01 扩到公开区）：逐座位给**张数**（公开，守恒量
+    的一项）；牌面 = 查看者本人当宿主的区 **∨** 公开的手牌等价区
+    （:func:`_hero_zone_facts` / :func:`_is_public_hero_zone`，Q5A / Q7=B）。两者都
+    ``exclude``，不进记录流。
 
     被废除的区域（lei 票 05）：``sealed_zones`` 照搬状态里的闭集（公开事实，不做可见性
     过滤）；它同样 ``exclude``，由 ``sgs_web.projection.visible_snapshot`` 补进网页载荷。
@@ -415,7 +451,18 @@ def project(
         processing=state.refs(state.processing),
         turn_seat=state.turn_seat,
         phase=state.phase,
-        hero_zone_cards=hero_zone_facts[seat][1],
+        # 牌面 = 本人当宿主的区（原序）在前，其后是**他人**的公开手牌等价区（Q5A / Q7=B；
+        # 星甘宁票 01）。`with_faces` 只对本人座位为真，故他人那几份 facts 的第二格
+        # 天然只剩公开区；没有铃时其余座位的第二格恒空 ⇒ 与既有逐字节相同。
+        hero_zone_cards=(
+            *hero_zone_facts[seat][1],
+            *(
+                card
+                for player in state.players
+                if player.seat != seat
+                for card in hero_zone_facts[player.seat][1]
+            ),
+        ),
         processing_concealed=processing_concealed,
         public_counts=tuple(surface.counts),
         public_history=tuple(

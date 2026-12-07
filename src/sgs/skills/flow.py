@@ -43,6 +43,7 @@ from sgs.effects import (
     apply_modifiers,
     behavior_for,
     forbidden_as_slash,
+    hand_like_cards,
     is_slash,
     locate,
     satisfies_required,
@@ -1384,6 +1385,11 @@ def provide_face(
     虚拟槽的 ``ref`` 指向**来源实体牌**所在的区（判定 / 装备区的红牌因此也点得到），
     牌面是那张虚拟 B（``card_id < 0``）。**只读状态、不抽随机数**：本函数因此也能当
     "付得起"的判据（【青龙】的 ``available`` 与这一步的候选面**同源**）。
+
+    **手牌等价区**（星甘宁票 01）：实体 B 那一趟之后按**同一份**判据追加
+    (:func:`~sgs.effects.hand_like_cards`)——铃里的牌也能"提供一张 B"。槽的 ``ref`` 取
+    :func:`~sgs.effects.locate`（HERO 坐标带 ``skill_instance``），不改 ``zones`` 形参
+    （``tuple[Zone, ...]`` 表达不了那一维）。没有铃时追加 0 条。
     """
     slots: list[Slot] = []
     card_ids: list[int] = []
@@ -1397,6 +1403,16 @@ def provide_face(
                 continue
             slots.append(Slot(ref=ZoneRef(zone, seat), card=card))
             card_ids.append(card_id)
+    for card_id in hand_like_cards(state, seat):
+        # 手牌等价区（星甘宁票 01）：与上面同一个牌名 / 【定乱】判据；坐标按牌的**实际
+        # 区域**给（HERO 区必须带 skill_instance，`zones` 那一维表达不了）。
+        card = state.card(card_id)
+        if not satisfies_required(card, type_id):
+            continue
+        if is_slash(behavior_for(card)) and forbidden_as_slash(state, card):
+            continue
+        slots.append(Slot(ref=locate(state, card_id), card=card))
+        card_ids.append(card_id)
     seen = {int(card_id) for card_id in card_ids}
     for action in apply_modifiers(
         ModifierPoint.CANDIDATES,

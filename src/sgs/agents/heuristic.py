@@ -1032,12 +1032,13 @@ def _conserved_card_count(view: PlayerView) -> int:
 
 
 def _visible_card_faces(view: PlayerView) -> list[CardRef]:
-    """本视角里**看得到牌面**的牌：自己手牌 + **本人武将牌上的牌** + 弃牌堆 + 处理区 +
+    """本视角里**看得到牌面**的牌：自己手牌 + **牌面可见的武将牌上的牌** + 弃牌堆 + 处理区 +
     全部装备 / 判定区。
 
     与 :func:`_visible_cards` 的区别：那张表是选牌步的"可指认集合"（不含两个共享区），
-    这张表是记牌的"已出现的牌"（共享区恰恰是最主要的来源）。他人武将牌上的牌**不在**这里：
-    投影只给张数（票 27 与 M6 的 2026-10 口径一致——牌面只给宿主）。
+    这张表是记牌的"已出现的牌"（共享区恰恰是最主要的来源）。"牌面可见的武将牌上的牌"
+    = 本人当宿主的区 ∨ 他人声明了 ``hand_equivalent_zone`` 的公开区（Q5A / Q7=B；星甘宁
+    票 01）；**其余**他人武将牌上的牌**不在**这里：投影只给张数（票 27 的宿主口径不变）。
     """
     cards = [*view.self_hand, *view.hero_zone_cards, *view.discard, *view.processing]
     for player in view.players:
@@ -1160,9 +1161,10 @@ def _has_card_probability(
     ``types`` 用**元组**而不是集合：这里要逐项求和，而集合的迭代序逐进程变化
     （``tests/test_source_discipline.py`` ③）；调用方按固定字面量给。
 
-    **武将牌上的牌（票 27）**：本人武将牌上的牌面在 ``view.hero_zone_cards`` 里（已出现），
-    每个座位的张数在 ``hero_zone_count`` 里（守恒量）；**他人**武将牌上的牌只给张数、牌面
-    留在未知池里——与投影的宿主可见口径一致，不是全知读取。
+    **武将牌上的牌（票 27；星甘宁票 01 扩可见面）**：牌面可见的区（本人当宿主的 ∨ 他人
+    声明了 ``hand_equivalent_zone`` 的公开区，Q5A / Q7=B）都在 ``view.hero_zone_cards``
+    里（已出现），每个座位的张数在 ``hero_zone_count`` 里（守恒量）；**其余**他人武将牌上的
+    牌只给张数、牌面留在未知池里——与投影的可见口径一致，不是全知读取。
     """
     if not 0 <= seat < len(view.players):
         return None
@@ -4657,9 +4659,10 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                 ),
                 "hero_zone_cards": (
                     True,
-                    "本人武将牌上的牌面（票 27）：_visible_card_faces 把它算进'已出现的牌'，"
-                    "守恒量因此完整、记牌在【谦逊】放置期间仍可用；他人区不在本字段里"
-                    "（张数走 PlayerPublic.hero_zone_count）",
+                    "牌面可见的武将牌上的牌（票 27；星甘宁票 01 起 = 本人当宿主的区 ∨ 他人"
+                    "声明 hand_equivalent_zone 的公开区，Q5A / Q7=B）：_visible_card_faces 把"
+                    "它算进'已出现的牌'，守恒量因此完整、记牌在【谦逊】放置期间仍可用；"
+                    "**其余**他人区不在本字段里（张数走 PlayerPublic.hero_zone_count）",
                 ),
                 "deck_count": (
                     True,
@@ -4738,7 +4741,8 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                 "hero_zone_count": (
                     True,
                     "武将牌上的公开张数（票 27）：_conserved_card_count 按座位求和，是记牌"
-                    "守恒量的一项；本人区里的牌面另由 view.hero_zone_cards 进可见面",
+                    "守恒量的一项；牌面可见的区另由 view.hero_zone_cards 进可见面"
+                    "（本人区 ∨ 他座公开的 hand_equivalent_zone 区，Q5A / Q7=B）",
                 ),
                 "alive": (
                     True,

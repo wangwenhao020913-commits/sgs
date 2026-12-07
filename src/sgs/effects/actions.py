@@ -197,6 +197,46 @@ def fixed_hand_count(state: GameState, seat: int) -> int | None:
     return None
 
 
+def hand_like_cards(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` 的**手牌等价区**里的牌 id（如手牌般使用 / 打出的候选来源；星甘宁票 01）。
+
+    读口唯一 = :attr:`~sgs.skills.SkillDef.hand_equivalent_zone`（声明事实）+
+    :func:`~sgs.skills.resolve_instances`（**存活实例**）。三个判据缺一不可：
+
+    - 该技能此刻在 ``seat`` 名下有**存活实例**（``instance.owner == seat``）——失去 / 失效
+      ⇒ 区里的牌不可用（区与牌都还在；``HeroCardZone`` 的账本：失效不清区）；
+    - 区的 ``owner``（**放置技能的持有者**，不是宿主座位）== ``seat``——别人的技能扣在
+      我武将牌上的牌不算"我的手牌"（与 ``hero_card_zone_key`` 的 ``owner`` 同一口径）；
+    - 区按**区键序**拼接（``{owner}:{skill_id}`` 的规范文本）——同一座位的多个等价区
+      有确定的先后，且与宿主座位无关（跨座位的区也照区键排）。
+
+    **漏了 ``include_suppressed`` 是有意的**：失效期间铃还在牌上，但"如手牌般"是技能
+    效果 ⇒ 失效即不可用（票面 §1「只认存活实例」）。另一条判据（可见性）**不看**存活，
+    见 :func:`~sgs.skills.is_public_hero_zone`——"看不看得见"与"能不能用"是两件事。
+
+    **不是手牌**（Q1A / Q2A）：本函数只扩大**使用 / 打出**的候选来源；手牌数 / 上限 /
+    弃牌阶段 / 拆顺 / ``from_hand`` 帧戳都不读它。**纯读**：不搬牌、不建区、不消耗随机数。
+    惰性 import ``sgs.skills``（模块级会成环：``skills/catalog.py`` 已经 import ``sgs.effects``，
+    与 :func:`fixed_hand_count` 同一姿态）。
+    """
+    from sgs.skills import resolve_instances
+
+    skill_ids = {
+        instance.skill_id
+        for instance in resolve_instances(state)
+        if instance.owner == seat and instance.definition.hand_equivalent_zone
+    }
+    if not skill_ids:
+        return ()
+    zones = sorted(
+        (key, zone)
+        for player in state.players
+        for key, zone in player.hero_cards.items()
+        if zone.owner == seat and zone.skill_id in skill_ids
+    )
+    return tuple(card_id for _key, zone in zones for card_id in zone.cards)
+
+
 def counts_toward_hand(state: GameState, card_id: int) -> bool:
     """这张牌算不算进**手牌计数**（`hand_count` 的唯一逐张判据）。
 
@@ -1672,6 +1712,10 @@ def _respond(
 
     手上没有所需牌者候选只有 ``Pass``——**仍发询问**（票 19 §9.2 的"各获一次机会"）。
 
+    **手牌等价区**（星甘宁票 01）：``ctx.zones`` 收手牌时铃一并算来源
+    (:func:`_hand_like_sources`)，走 :func:`_required_cards` 的**同一条**逐张闸门；
+    ``mode = REJUDGE`` 在进入本段之前就返回，故改判窗口不在本票的消费点里。
+
     **"这一次只许某花色的牌响应"不在这一层过滤**（need-card-supply 票 02）：真牌 / 转化 /
     提供者一律先造出来，再由 :func:`_actions_for` 的**供需闸门**按
     :func:`~sgs.effects.supply.supply_is_legal` 收窄（票 02 §1b）。
@@ -1693,7 +1737,14 @@ def _respond(
         rejudge.append(Pass(answers_seq=answers_seq))
         return rejudge
     actions: list[Action] = []
-    for card in _required_cards(state, seat, ctx.required, ctx.zones):
+    for card in _required_cards(
+        state,
+        seat,
+        ctx.required,
+        ctx.zones,
+        # 手牌等价区（星甘宁票 01）：窗口收手牌时铃一并算来源；走下面**同一份**过滤。
+        extra_cards=_hand_like_sources(state, seat, ctx.zones),
+    ):
         if ctx.mode is RespondMode.USE:
             if check_count(state, seat, card):
                 continue
@@ -2319,6 +2370,18 @@ def _distribute(answers_seq: int, ctx: DistributeContext) -> list[Action]:
     return candidates
 
 
+def _hand_like_sources(
+    state: GameState, seat: int, zones: tuple[Zone, ...]
+) -> tuple[int, ...]:
+    """窗口的 ``zones`` 收手牌时，**手牌等价区**也是候选来源（星甘宁票 01）；否则不追加。
+
+    铃是**手牌的等价来源**：只有本来就收手牌的窗口才把它并进来（改判的"打出一张牌"
+    不在本票的消费点里）。``tuple[Zone, ...]`` 这一维表达不了 ``skill_instance``，故
+    不扩形参、只追加一串牌 id——它随后走 :func:`_required_cards` 的**同一道**逐张闸门。
+    """
+    return hand_like_cards(state, seat) if Zone.HAND in zones else ()
+
+
 def _required_hand(
     state: GameState, seat: int, required: str | None
 ) -> list[CardRef]:
@@ -2339,8 +2402,20 @@ def _required_hand(
     ``required`` 仍逐字相等）。
 
     ``required = None`` 是改判窗口（``WindowCause.REJUDGE``）：打出一张**任意**牌。
+
+    **手牌等价区**（星甘宁票 01）：手牌那一趟之后按**同一条**逐张闸门追加
+    (:func:`~sgs.effects.hand_like_cards`)——本函数只服务 ``_dodge``；``_respond`` 的那几扇
+    窗口走 :func:`_required_cards` 的同一个 ``extra_cards`` 参数，两份取牌口因此不会各接
+    一半。不改 ``zones`` 形参（``tuple[Zone, ...]`` 表达不了 ``skill_instance``）；没有铃时
+    追加 0 条。
     """
-    return _required_cards(state, seat, required, (Zone.HAND,))
+    return _required_cards(
+        state,
+        seat,
+        required,
+        (Zone.HAND,),
+        extra_cards=_hand_like_sources(state, seat, (Zone.HAND,)),
+    )
 
 
 def _required_cards(
@@ -2348,6 +2423,8 @@ def _required_cards(
     seat: int,
     required: str | None,
     zones: tuple[Zone, ...],
+    *,
+    extra_cards: tuple[int, ...] = (),
 ) -> list[CardRef]:
     """``zones`` 各区里**能当** ``required`` 牌名的实体牌（区序 = ``zones``，区内保持原序）。
 
@@ -2355,32 +2432,58 @@ def _required_cards(
     【鬼才】（§十九 L2037）"打出一张牌"⇒ 手牌 ∪ 装备区，标准版（§九 L958）"一张手牌"
     ⇒ 只有手牌。区域读 :meth:`~sgs.state.GameState.zone`（唯一入口），不直接摸
     ``Player`` 的字段——将来多一个候选区时只改 payload，不改这里。
+
+    ``extra_cards`` = 区之外的**追加来源**（星甘宁票 01 的手牌等价区：HERO 区坐标要带
+    ``skill_instance``，``zones`` 这一维表达不了）。它走 :func:`_required_card_refs` 的
+    **同一条**逐张闸门，排在 ``zones`` 之后 ⇒ 顺序恒为"区序在前、追加在后"。
     """
     cards: list[CardRef] = []
     for zone in zones:
-        for card_id in state.zone(ZoneRef(zone, seat)):
-            card = state.card(card_id)
-            if required is not None and not satisfies_required(card, required):
-                continue
-            if check_forbidden(state, seat, card):
-                continue
-            if (
-                required is not None
-                and required == SLASH_FAMILY_KEY
-                and forbidden_as_slash(state, card)
-            ):
-                # 【定乱】牌不能作为【杀】打出（南蛮 / 决斗 / 借刀 / 闪以外的响应窗口）。
-                continue
-            cards.append(card)
+        cards.extend(
+            _required_card_refs(state, seat, required, state.zone(ZoneRef(zone, seat)))
+        )
+    cards.extend(_required_card_refs(state, seat, required, extra_cards))
+    return cards
+
+
+def _required_card_refs(
+    state: GameState, seat: int, required: str | None, card_ids: Iterable[int]
+) -> list[CardRef]:
+    """"能当 ``required`` 牌名"的逐张闸门（区里的与区外的来源**共用这一份**）。
+
+    三道判据逐张过：牌名（:func:`satisfies_required`）、L3.1 禁令（``check_forbidden``）、
+    【定乱】式"不能当作【杀】"（``forbidden_as_slash``）。抽出来只为一件事——手牌等价区
+    与各既有区不能各写一份过滤器而漂移。
+    """
+    cards: list[CardRef] = []
+    for card_id in card_ids:
+        card = state.card(card_id)
+        if required is not None and not satisfies_required(card, required):
+            continue
+        if check_forbidden(state, seat, card):
+            continue
+        if (
+            required is not None
+            and required == SLASH_FAMILY_KEY
+            and forbidden_as_slash(state, card)
+        ):
+            # 【定乱】牌不能作为【杀】打出（南蛮 / 决斗 / 借刀 / 闪以外的响应窗口）。
+            continue
+        cards.append(card)
     return cards
 
 
 def _usable_hand(
     state: GameState, seat: int, context: UseContext, timing: Timing | None = None
 ) -> list[CardRef]:
-    """手牌里在 ``context`` 下可用、且未被 L3.1 禁止的牌（按手牌序）。"""
+    """手牌（+ **手牌等价区**）里在 ``context`` 下可用、且未被 L3.1 禁止的牌。
+
+    顺序 = 手牌原序，其后是等价区的区键序（星甘宁票 01）；两条来源过**同一条**过滤链
+    （``_usable_in`` / ``check_forbidden`` / ``forbidden_as_slash``），故"铃能不能当这张牌
+    用"与手牌不可能给出相反回答。没有铃时追加 0 条。
+    """
     usable: list[CardRef] = []
-    for card_id in state.player(seat).hand:
+    for card_id in (*state.player(seat).hand, *hand_like_cards(state, seat)):
         card = state.card(card_id)
         behavior = behavior_for(card)
         if not _usable_in(behavior, context, timing):

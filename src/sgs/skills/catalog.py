@@ -57,6 +57,7 @@ from sgs.effects import (
     activation_allowed,
     behavior_for,
     check_targets,
+    hand_like_cards,
     is_slash,
     locate,
     priority_class_of,
@@ -763,6 +764,27 @@ class SkillDef:
     缺省 ``False``：既有 88 条定义一字不改；M6 唯一载体是界陆逊【谦逊】。
     """
 
+    hand_equivalent_zone: bool = False
+    """这条技能的放置区里的牌可以**当手牌使用 / 打出**（星甘宁票 01；Q1A / Q2A）。
+
+    只扩大**使用 / 打出**的候选来源（出牌阶段 / 四扇需要牌窗口 / 「提供一张 B」/ 丈八蛇矛
+    源池 / 转化清单的区序）：铃里的牌**不是手牌**——手牌数 / 上限 / 弃牌阶段 / 拆顺 /
+    ``from_hand`` 帧戳全都不变，【义绝】/【雄乱】也挡不住它（读法见
+    ``.scratch/xing-ganning/spec.md`` §2 Q1A / Q2A）。
+
+    三处读取方，判据只有一处（本字段）：
+
+    - :func:`~sgs.effects.hand_like_cards`：按**存活实例**取该座位的等价区（失效 / 失去
+      即不可用）；
+    - :func:`is_public_hero_zone`：**静态声明事实**（不看实例存活）——区里的牌面对所有人
+      公开（Q5A / Q7=B）。``PlacementDecl.visibility`` **不参与**这条判据；
+    - 构造期 fail-closed：声明它必须同时 ``places_on_hero_card=True``（没有区就无从
+      "如手牌般使用"）。
+
+    缺省 ``False`` ⇒ 既有全部定义一字不改，:func:`~sgs.effects.hand_like_cards` 恒空
+    ⇒ 五个消费点各追加 0 条 ⇒ 47 条金录像逐字节不变。
+    """
+
     virtual_source_count: int = 1
     """这条技能的虚拟牌候选**每次消耗几张来源牌**（W4-3 的清单归属判据）。
 
@@ -975,7 +997,12 @@ class SkillDef:
     """
 
     def __post_init__(self) -> None:
-        """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。"""
+        """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。
+
+        另加星甘宁票 01 的一条：``hand_equivalent_zone=True`` 必须 ``places_on_hero_card=True``
+        ——"如手牌般使用 / 打出"是**那个放置区**的性质，没有区就无从谈起（fail-closed，
+        不静默按"没有区"处理成恒空读口）。
+        """
         if self.level_min < 0:
             raise ValueError(
                 f"{self.skill_id} 的 level_min 必须 >= 0（实得 {self.level_min}）"
@@ -984,6 +1011,11 @@ class SkillDef:
             raise ValueError(
                 f"{self.skill_id} 的等级区间非法：level_max={self.level_max} < "
                 f"level_min={self.level_min}"
+            )
+        if self.hand_equivalent_zone and not self.places_on_hero_card:
+            raise ValueError(
+                f"{self.skill_id} 声明了 hand_equivalent_zone=True，但没有 "
+                "places_on_hero_card=True（手牌等价区必须是该技能开的放置区）"
             )
 
 
@@ -1183,6 +1215,26 @@ def placement_skill_ids(catalog: Mapping[str, SkillDef] | None = None) -> frozen
         for definition in source.values()
         if definition.places_on_hero_card
     )
+
+
+def is_public_hero_zone(skill_id: str) -> bool:
+    """这条技能开的武将牌上牌区是不是**公开**的（Q5A / Q7 = B；星甘宁票 01）。
+
+    判据**只有一个**：:attr:`SkillDef.hand_equivalent_zone`（"可以当手牌使用 / 打出"的
+    那些区对所有人公开）。与 :func:`placement_skill_ids` 同构，只是问题不同——"放不放牌"
+    与"牌面对不对别人公开"是两件事。
+
+    **静态声明事实，不看实例存活**：失效 / 失去技能时铃还在牌上、还是明置的，失效只是
+    "不能用"（可用性走 :func:`~sgs.effects.hand_like_cards` 的存活实例判据）。两条判据
+    因此必须分开，不能合并成"能不能用"。
+
+    ``PlacementDecl.visibility`` **不是**本谓词的来源：2026-10 的"只认宿主"对别人仍然
+    成立——界陆逊【谦逊】的区在数据里写着 ``public``，显示口径一字不改（`06`
+    §5「程序化约定与偏离一手」的「手牌等价区」行写明了这条既成事实）。未知 ``skill_id``
+    （未登记 / 合成）恒 ``False``。
+    """
+    definition = CATALOG.get(skill_id)
+    return bool(definition is not None and definition.hand_equivalent_zone)
 
 
 def npc_skill_ids(catalog: Mapping[str, SkillDef] | None = None) -> frozenset[str]:
@@ -4250,6 +4302,10 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
     票 03 起本回调只是**共享候选构造器**的一组参数（两张手牌、目标牌名【杀】、
     ``PLAY`` + ``RESPOND``）——组合、目标池、次数链都在 ``skills/virtual.py`` 里，
     与 H 族四技能共用同一份，故"转化牌算不算有距离限制"这类判据不可能两处各写一份。
+
+    **源池 = 手牌 ∪ 手牌等价区**（星甘宁票 01）：手牌在前（原序）、等价区在后
+    （区键序，见 :func:`~sgs.effects.hand_like_cards`）——没有技能声明
+    ``hand_equivalent_zone`` 时后者恒空，既有候选逐字节不变。
     """
     return (
         *current,
@@ -4257,7 +4313,10 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
             state,
             ctx,
             target_type_id="slash",
-            cards=card_ids(state, ctx.subject, Zone.HAND),
+            cards=(
+                *card_ids(state, ctx.subject, Zone.HAND),
+                *hand_like_cards(state, ctx.subject),
+            ),
             group_size=2,
             scopes=(CandidateScope.PLAY, CandidateScope.RESPOND),
         ),
