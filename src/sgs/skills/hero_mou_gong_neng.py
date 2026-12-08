@@ -74,10 +74,18 @@ from .catalog import (
 # 判据而不是另写一遍：来源是我 ∧ 渠道牌是【杀】族 ∧ 受伤者是别人（P3）。私有名跨模块 import
 # 是刻意的——两版行为必须同进退，抄一份就会各改各的。
 from .damage_after import _slash_damage_target
+from .awakening import awakening_skill_verdict
 from .flow import PickOption, PickSeats, SkillFlow
 from .move_after import gains_card, loses_card, move_event
 
 __all__ = [
+    "BEIFA_EFFECT",
+    "BEIFA_MARK",
+    "BEIFA_MARK_DEF",
+    "MOU_JIANGWEI",
+    "MOU_JIANGWEI_ZHIJI",
+    "ZHIJI_FLOW",
+    "mou_jiangwei_skill_definitions",
     "HUANSHI",
     "HONGYUAN",
     "MINGZHE",
@@ -1061,3 +1069,211 @@ MOU_GONG_NENG_SKILL_DEFS: tuple[SkillDef, ...] = (
 def mou_gong_neng_skill_definitions() -> tuple[SkillDef, ...]:
     """谋攻篇-能包的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
     return MOU_GONG_NENG_SKILL_DEFS
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋姜维【志继】（觉醒技）+「北伐」标记自身效果（mou-jiangwei 票 01）
+#
+#     志继　觉醒技，准备阶段，若你发动“挑衅”选择过至少四名角色，你减1点体力上限，令任意名
+#           角色获得“北伐”标记直到你的下回合开始（拥有“北伐”标记的角色只能对你或自己使用牌）。
+#
+# 用户 2026-12-08 的 D1 口径：计数 = **整局累计·人次**（D1-1，写在
+# `Player.taoxin_selected_ever`）；「任意名角色」下限 **1**（D1-2，含自己 / 含姜维）；
+# 北伐遇目标集合固定的牌 ⇒ **过滤目标池**（D1-3，`TARGET_POOL` 的剔除语义）；
+# 到期清扫挂**标记自身效果**（D1-7，永不受技能失效影响）；双来源 = 每枚各要求（D1-8）；
+# 限制**不管打出**（D1-9，`TARGET_POOL` 只在 `check_targets`）。
+# ---------------------------------------------------------------------------
+
+MOU_JIANGWEI = "mou_jiangwei"
+"""谋姜维的武将 id（`files/heroes.mou_gong_neng.json`）。"""
+
+MOU_JIANGWEI_ZHIJI = hero_skill_id(MOU_JIANGWEI, "zhiji")
+"""【志继】的全限定技能 id。"""
+
+BEIFA_EFFECT = hero_skill_id(MOU_JIANGWEI, "beifa")
+"""「北伐」标记**自身效果**的定义 id（`Marker.effect` 指向它，`carrier = MARKER`）。"""
+
+BEIFA_MARK = "北伐"
+"""标记名（中文，与「营」「创」同一写法；投影按它画 chip）。"""
+
+_ZHIJI_TAOXIN_SELECTED = 4
+"""觉醒条件：「发动“挑衅”选择过**至少四名**角色」（整局累计·人次，D1-1）。"""
+
+_ZHIJI_HP_MAX_DONE = "mou_zhiji_hp_max_done"
+_ZHIJI_PICKED = "mou_zhiji_picked"
+_ZHIJI_MARKED = "mou_zhiji_marked"
+_ZHIJI_ASK = "zhiji:seats"
+"""帧私有游标 / 手写询问位置（`ask_seats` 的 ``skill_id``）。"""
+
+
+def _zhiji_condition(host: Any, frame: Any) -> bool:
+    """觉醒条件：**自己的**准备阶段 ∧ 本局「挑衅」累计选过 ≥ 4 人次。
+
+    时机那一半由 :func:`~sgs.skills.awakening.awakening_skill_verdict` 恒判。
+    """
+    verdict = awakening_skill_verdict(host, frame, MOU_JIANGWEI_ZHIJI)
+    if verdict is not None:
+        return verdict
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    return int(host.state.player(int(owner)).taoxin_selected_ever) >= _ZHIJI_TAOXIN_SELECTED
+
+
+def _zhiji_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：减 1 点体力上限 → 选任意名角色 → 每人一枚「北伐」（来源 = 持有者）。"""
+    del answers
+    owner = int(frame.data["skill_owner"])
+    if not frame.data.get(_ZHIJI_HP_MAX_DONE):
+        frame.data[_ZHIJI_HP_MAX_DONE] = True  # 游标先落、再压帧（§3.1）
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
+            return "stay"
+    if not host.state.player(owner).alive:
+        return None  # 减死即收尾
+    chosen = tuple(frame.data.get(_ZHIJI_PICKED, ()))
+    if not frame.data.get(_ZHIJI_PICKED):
+        pool = tuple(player.seat for player in host.state.players if player.alive)
+        if not pool:
+            return None
+        answer = host.ask_seats(
+            frame,
+            owner,
+            Timing.PHASE_PREPARE,
+            skill_id=_ZHIJI_ASK,
+            pool=pool,
+            lo=1,  # D1-2：「任意名角色」下限 1
+            hi=len(pool),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        chosen = tuple(int(seat) for seat in answer)
+        frame.data[_ZHIJI_PICKED] = chosen
+    marked = set(frame.data.get(_ZHIJI_MARKED, ()))
+    for target in chosen:
+        if target in marked:
+            continue
+        host.add_marker(
+            frame,
+            int(target),
+            name=BEIFA_MARK,
+            source_seat=owner,
+            source_skill_id=MOU_JIANGWEI_ZHIJI,
+            count=1,
+            effect=BEIFA_EFFECT,
+            description="拥有“北伐”标记的角色只能对其施加者或自己使用牌",
+        )
+        marked.add(int(target))
+        frame.data[_ZHIJI_MARKED] = tuple(sorted(marked))
+    return None
+
+
+ZHIJI_FLOW = SkillFlow(name="mou_zhiji", steps=(), effect=_zhiji_effect)
+"""【志继】的零步流水线：减上限 → 选任意名角色 → 授「北伐」（与【自立】/【勤学】同一形状）。"""
+
+
+def _beifa_sources(state: GameState, seat: int) -> set[int]:
+    """这个座位身上**全部**「北伐」标记的来源座位（同一来源合并成一条，座位集合即可）。"""
+    return {
+        int(marker.source_seat)
+        for marker in state.player(int(seat)).markers
+        if marker.name == BEIFA_MARK and marker.source_seat >= 0
+    }
+
+
+def _beifa_pool(state: GameState, ctx: Any, current: Any) -> Any:
+    """「北伐」的限制：持标者使用牌时，目标只能是**该枚标记的来源**或自己。
+
+    - 只作用于**持标者自己**使用牌（``ctx.subject == ctx.owner``）；别人用牌不受影响；
+    - **D1-8**：身上有多枚不同来源的北伐 ⇒ 每枚各要求"只能对该枚来源或自己"⇒ 交集，
+      只剩"自己"（同一来源的多枚合并成一条）；
+    - 只做**剔除**（`TARGET_POOL` 的既定语义），空池由 `check_usable` 判"这张牌不可用"；
+    - **D1-9**：打出不经过 `check_targets` ⇒ 天然不受限（牌面写的是"使用牌"）。
+    """
+    if ctx.subject != ctx.owner:
+        return current
+    sources = _beifa_sources(state, int(ctx.owner))
+    if not sources:
+        return current
+    allowed = {int(ctx.owner)}
+    if len(sources) == 1:
+        allowed |= sources
+    return tuple(seat for seat in current if seat in allowed)
+
+
+def _beifa_expire_condition(host: Any, frame: Frame) -> bool:
+    """到期条件：**来源的下个回合开始**（当前回合角色 == 某枚标记的来源）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    turn_seat = host.state.turn_seat
+    if turn_seat is None:
+        return False
+    return int(turn_seat) in _beifa_sources(host.state, int(owner))
+
+
+def _beifa_expire(host: Any, frame: Frame) -> Any:
+    """来源的下个回合开始时，清掉**该来源**的全部北伐标记（簿记段，不问）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    if host.state.turn_seat is None:
+        return None
+    source = int(host.state.turn_seat)
+    for marker in tuple(host.state.player(owner).markers):
+        if marker.name != BEIFA_MARK or marker.source_seat != source:
+            continue
+        host.remove_marker(
+            frame,
+            owner,
+            name=BEIFA_MARK,
+            source_seat=source,
+            source_skill_id=MOU_JIANGWEI_ZHIJI,
+        )
+    return None
+
+
+BEIFA_MARK_DEF = SkillDef(
+    skill_id=BEIFA_EFFECT,
+    locked=False,
+    # 载体单列一档：它不是任何角色"拥有"的技能（见 `CarrierKind.MARKER` 的 docstring）。
+    carrier=CarrierKind.MARKER,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.TURN_START,
+            handler=_beifa_expire,
+            condition=_beifa_expire_condition,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    modifiers=(Modifier(ModifierPoint.TARGET_POOL, _beifa_pool),),
+    requirement="拥有“北伐”标记的角色只能对其施加者或自己使用牌",
+)
+"""「北伐」的自身效果：目标池限制 + 到期清扫（`Marker.effect` 指向这里）。"""
+
+
+_MOU_JIANGWEI_ZHIJI_DEF = SkillDef(
+    skill_id=MOU_JIANGWEI_ZHIJI,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.AWAKENING,
+    hooks=(
+        Hook(
+            Timing.PHASE_PREPARE,
+            flow=ZHIJI_FLOW,
+            condition=_zhiji_condition,
+        ),
+    ),
+    requirement=(
+        "觉醒技，准备阶段，若你发动“挑衅”选择过至少四名角色，你减1点体力上限，令任意名"
+        "角色获得“北伐”标记直到你的下回合开始（拥有“北伐”标记的角色只能对你或自己使用牌）"
+    ),
+    step_requirements={"give": "令任意名角色获得“北伐”标记"},
+)
+"""【志继】：`PHASE_PREPARE` 觉醒（强制）；减上限 + 授标记住零步流水线。"""
+
+
+def mou_jiangwei_skill_definitions() -> tuple[SkillDef, ...]:
+    """谋姜维住本模块的两条（【挑衅】在 A 族 `active.py`）+「北伐」标记效果。"""
+    return (_MOU_JIANGWEI_ZHIJI_DEF, BEIFA_MARK_DEF)
+

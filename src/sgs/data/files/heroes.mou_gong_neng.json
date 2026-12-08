@@ -65,6 +65,33 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "mou_jiangwei",
+      "name": "谋姜维",
+      "true_name": "姜维",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "mou-gong-neng",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "taoxin",
+          "name": "挑衅",
+          "skill_type": "NORMAL",
+          "charge": {
+            "x": 4,
+            "y": 4,
+            "cost": 1
+          }
+        },
+        {
+          "id": "zhiji",
+          "name": "志继",
+          "skill_type": "AWAKENING"
+        }
+      ]
     }
   ]
 }

@@ -1076,6 +1076,11 @@ function alternativeLabel(pending, action) {
   if (action.kind === "Pass" && pending && pending.cause === "TAOXIN") {
     return "令其弃置你的一张牌";
   }
+  // MOU_TAOXIN（mou-jiangwei 票 01，谋姜维【挑衅】①）：牌面「1.对你使用一张无距离限制的
+  // 【杀】；2.交给你一张牌」⇒ 从被挑衅者的视角写「交给其一张牌」。
+  if (action.kind === "Pass" && pending && pending.cause === "MOU_TAOXIN") {
+    return "交给其一张牌";
+  }
   return actionLabel(action);
 }
 

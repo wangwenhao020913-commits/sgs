@@ -5233,6 +5233,27 @@ def _coverage_taoxin():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_mou_taoxin():
+    """谋姜维【挑衅】（mou-jiangwei 票 01）：蓄力 4 点、座位 1 在攻击范围内。
+
+    座位步的上限 = 当前蓄力点 ⇒ 清单渲得出（``preactivated=True``）。
+    """
+    own = _ids("dodge")[0]
+    slash = _ids("slash")[1]
+    other = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="mou_jiangwei", hand=(own,)),
+            SeatSpec(hand=(slash, other)),
+        ],
+        deck=_deck_excluding(own, slash, other),
+        turn_seat=0,
+    )
+    state.player(0).charge_points = 4
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_jiangwei_taoxin():
     """姜维【挑衅】（shanbao-jiangwei 票 01）：座位 1 在攻击范围内、自己手里有牌。
 
@@ -5261,6 +5282,9 @@ _COVERAGE_CASES = {
     # shanbao-jiangwei 票 01：神话再临-山包·姜维【挑衅】——与夏侯霸 ☆【挑衅】同一份段机，
     # 覆盖场景同形（座位池只看距离；自己手里留一张牌 ⇒ 【志继】不觉醒）。
     "hero.jiangwei.taoxin": _coverage_jiangwei_taoxin,
+    # mou-jiangwei 票 01：谋姜维【挑衅】——蓄力 4 点、座位 1 在攻击范围内；覆盖的是
+    # "座位多选 + 逐座位二选一"这一面（AI 要能填出复合动作并通过校验）。
+    "hero.mou_jiangwei.taoxin": _coverage_mou_taoxin,
     "hero.jie_wuyi_mobile.benxi": _coverage_jie_benxi,
     "hero.liubei.rende": _coverage_rende,
     "hero.jie_liubei.rende": _coverage_jie_rende,

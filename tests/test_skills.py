@@ -2010,6 +2010,10 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         # 奖励段与该座位的武将技能段同档（`dispatch_tier=HERO`）由玩家选先后。
         "hero.huangfusong.zhengjun_mark",
         "hero.zhujun.houfeng_mark",
+        # mou-jiangwei 票 01：谋姜维【志继】授出的「北伐」**标记自身效果**——目标池限制 +
+        # 来源的下个回合开始时清扫。界面归属：标记 chip（`players[].markers`，与「营」同格），
+        # 不是技能按钮，故不进任何武将的技能面。
+        "hero.mou_jiangwei.beifa",
     }, (
         "标记自身效果的定义（「营」/【破军】的归还段）；新增一条要同时想清楚它在界面上的归属"
     )

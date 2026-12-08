@@ -166,6 +166,9 @@ from .use_after import JIANYING_FLOW, _jianying_condition
 # 不在技能里抄第二份。import 方向与上面 `use_after` 那一行同姿态：`move_after` 只反向依赖
 # `catalog` 末尾 import 之前就已定义的声明面，不依赖本模块 ⇒ 不回环。
 from .move_after import gains_card, loses_card, move_event
+# 【琴音】的帧私有键（本局弃牌步实际弃置的张数）：谋姜维【挑衅】② 读同一份计数
+# （`PHASE_DISCARD_END` 的阶段体帧上由 `_phase_discard_end` 并进）。
+from .phase_body import QINYIN_HAND_DISCARDS_KEY
 
 # 兵势篇-势包·势钟会（bingshi-shi-zhonghui 票 09）：势钟会的武将 id 与三票共用的位段表住
 # `hero_bingshi_shi`（10 / 11 也在那里加技能），本模块只取那一个常量。单向依赖：
@@ -8060,6 +8063,309 @@ _JIANGWEI_TAOXIN = ActiveSkill(
 
 
 # ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋姜维【挑衅】（蓄力技 4/4；mou-jiangwei 票 01）
+#
+#     挑衅　蓄力技，（4/4）
+#     　①出牌阶段限一次，你可以选择任意名其他角色并消耗等量的“蓄力”点，令这些角色依次
+#       选择一项：1.对你使用一张无距离限制的【杀】；2.交给你一张牌。
+#     　②当你于弃牌阶段弃置牌后，你获得X点“蓄力”点（X为你此次弃置的牌数）。
+#
+# 用户 2026-12-08 的 D1 口径（票 01 §硬停）：计数 = 整局累计·人次（D1-1）；「任意名」下限 1
+# （D1-2）；目标无杀无牌 ⇒ 跳过该座位（D1-4）；「依次」= 行动顺序（D1-5）；② 只认弃牌步
+# （D1-6）。距离豁免走 F1（票 02）的 `RespondContext.distance_exempt` —— 窗口级声明，
+# 真牌与转化牌同一条判据。
+# ---------------------------------------------------------------------------
+
+MOU_TAOXIN = hero_skill_id("mou_jiangwei", "taoxin")
+"""谋姜维【挑衅】的全限定技能 id。"""
+
+MOU_TAOXIN_CHARGE = ChargeDecl(x=4, y=4, cost=1)
+"""蓄力技（4/4）：``cost`` 只作"付得起"的最小消耗（账本 L2062 / L2174）。"""
+
+MOU_ZHIZHI = hero_skill_id("mou_jiangwei", "zhiji")
+"""谋姜维【志继】的全限定技能 id（觉醒技；声明住 :mod:`sgs.skills.hero_mou_gong_neng`）。"""
+
+_ASK_MOU_TAOXIN_GIVE = "hero.mou_jiangwei.taoxin.give"
+"""手写询问位置：被挑衅者「交给你一张牌」（`ask_selection` 的询问位置，逐处唯一）。"""
+
+_MOU_TAOXIN_SEATS = "mou_taoxin_seats"
+"""帧私有：本次选定的座位（首次进入时定格）。"""
+
+_MOU_TAOXIN_INDEX = "mou_taoxin_index"
+"""帧私有：逐座位循环处理到第几个。"""
+
+_MOU_TAOXIN_DONE = "mou_taoxin_done"
+"""帧私有：已经结算过的座位（元组）。"""
+
+_MOU_TAOXIN_PICKED = "mou_taoxin_picked"
+"""帧私有：选项 2 已经选定要交出的那张牌（挂起续跑不重问）。"""
+
+_MOU_TAOXIN_STAGE = "mou_taoxin_stage"
+"""帧私有：逐座位的动作阶段（``{座位: "use" | "given"}``）。
+
+**先落位、再动手**（夏侯霸 ☆【挑衅】的 `_TAOXIN_DONE` 同一条纪律）：`start_use` / 搬牌都会压
+子帧，出栈后本段会被**重入**；不认这个阶段位就会把同一张【杀】再打一遍（用户 2026-12-08 实机
+报障：挑衅目标能一直出【杀】，出完还能再交牌）。
+"""
+
+_MOU_TAOXIN_PROVIDERS = "mou_taoxin_providers"
+"""帧私有前缀：这一扇窗口已经用过的提供者 id（与乱武 / 挑衅同一套）。"""
+
+
+def _mou_taoxin_pool(
+    state: GameState, frame: Any = None, owner: int = 0, answers: Any = None
+) -> tuple[int, ...]:
+    """「其他角色」= 存活且不是持有者（座位序）。
+
+    可调用档的两处消费面签名不同：`PickSeats.pool` 给 ``(state, frame, owner, answers)``，
+    候选期 `_mou_taoxin_offers` 只给 ``(state, owner)`` ⇒ 后两个参数留缺省。
+    """
+    del frame, answers
+    return tuple(
+        player.seat for player in state.players if player.alive and player.seat != int(owner)
+    )
+
+
+def _mou_taoxin_hi(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> int:
+    """座位步的上限：``min(当前蓄力点, 其他存活角色数)``（点数 0 时不会走到这里——候选期已挡）。"""
+    del frame, answers
+    others = len(_mou_taoxin_pool(state, owner))
+    points = int(state.player(int(owner)).charge_points)
+    return max(1, min(points, others))
+
+
+def _mou_taoxin_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选恒一条骨架（出牌阶段限一次）；点数 < 1 / 池空 ⇒ 不产出入口。"""
+    if not _can_offer(state, ctx):
+        return current
+    if int(state.player(ctx.subject).charge_points) < 1:
+        return current
+    if not _mou_taoxin_pool(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _mou_taoxin_has_cards(state: GameState, seat: int) -> bool:
+    """这个座位手里 / 装备区里有没有牌（选项 2「交给你一张牌」付得起吗）。"""
+    player = state.player(int(seat))
+    return bool(player.hand) or bool(player.equip)
+
+
+def _mou_taoxin_give(host: Any, frame: Any, *, owner: int, target: int) -> Any:
+    """选项 2：目标**交给你**一张牌（其手牌 + 装备区，由目标自己挑）。"""
+    state = host.state
+    zones = (Zone.HAND, Zone.EQUIP)
+    stages = frame.data.setdefault(_MOU_TAOXIN_STAGE, {})
+    if stages.get(int(target)) == "given":
+        return None
+    picked = frame.data.get(_MOU_TAOXIN_PICKED)
+    if picked is None:
+        face = host.selection_face(int(target), zones)
+        if not face[1]:
+            stages[int(target)] = "given"
+            return None
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_MOU_TAOXIN_GIVE,
+            key=f"mou_taoxin:give:{int(target)}",
+            actor=int(target),
+            timing=Timing.PHASE_PLAY_IDLE,
+            spec=SelectionSpec(zones=zones, total=(1, 1), optional=False),
+            face=face,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        picked = tuple(int(card_id) for card_id in answer)
+        frame.data[_MOU_TAOXIN_PICKED] = picked
+    if not picked:
+        stages[int(target)] = "given"
+        return None
+    stages[int(target)] = "given"
+    control = host.move_in_frame(
+        frame,
+        state.refs(picked),
+        to_zone=ZoneRef(Zone.HAND, int(owner)),
+        reason=MoveReason.PUT,
+        owner=int(target),
+        actor=int(target),
+    )
+    if control == "stay":
+        return "stay"
+    return None
+
+
+def _mou_taoxin_seat(
+    host: Any, frame: Any, *, owner: int, target: int, timing: Timing
+) -> Any:
+    """一个座位的二选一：使用一张无距离限制的【杀】（真牌 / 转化 / 提供者）或交出一张牌。
+
+    返回 ``"stay"``（挂起）/ ``None``（这一座位收尾或跳过）。
+    """
+    state = host.state
+    target = int(target)
+    stages = frame.data.setdefault(_MOU_TAOXIN_STAGE, {})
+    if stages.get(target) in ("use", "given"):
+        # 这个座位的动作已经发起过（子帧出栈后的重入）⇒ 不再问、不再动。
+        return None
+    if not state.player(target).alive:
+        return None
+    # 提供者（【蛊惑】一类）展开中 ⇒ 先续跑它（乱武 / 挑衅同一姿态）。
+    control, satisfied, produced = host.advance_provider(frame, timing)
+    if control is not None:
+        return control
+    if satisfied is not None:
+        if satisfied and produced is not None:
+            host.start_use(produced, source=target, targets=(owner,))
+            return "stay"
+    ctx = host.respond_context(
+        frame,
+        target,
+        cause=WindowCause.MOU_TAOXIN,
+        required=SLASH_FAMILY_KEY,
+        target=owner,
+        mode=RespondMode.USE,
+        use_targets=(owner,),
+        providers_used=tuple(frame.data.get(_MOU_TAOXIN_PROVIDERS, ())),
+        # F1（票 02）：这一次被迫的使用**无视距离**——真牌与转化牌同一条判据。
+        distance_exempt=True,
+    )
+    # D1-4：既没有合法【杀】**又**没有牌可交 ⇒ 跳过这个座位（不发没有出路的询问）。
+    if not _mou_taoxin_has_cards(state, target):
+        if not any(
+            isinstance(action, UseCard) for action in host.respond_candidates(target, ctx)
+        ):
+            return None
+    action = host.ask_respond(frame, target, timing, ctx)
+    if host.suspended(action):
+        return "stay"
+    if host.cancelled(action):
+        return None
+    if isinstance(action, ActivateSkill):
+        frame.data.setdefault(_MOU_TAOXIN_PROVIDERS, []).append(action.skill_id)
+        if not host.provider_registered(action.skill_id):
+            raise NotImplementedError(
+                f"谋姜维【挑衅】窗口没有判定式提供者：{action.skill_id!r}"
+            )
+        from .lord_request import LORD_REQUEST_DELIVER_KEY, carry_payer
+
+        frame.data[LORD_REQUEST_DELIVER_KEY] = True
+        control, satisfied, produced = host.start_provider(
+            frame, action.skill_id, target, timing, required=SLASH_FAMILY_KEY
+        )
+        if control is not None:
+            return control
+        if satisfied and produced is not None:
+            stages = frame.data.setdefault(_MOU_TAOXIN_STAGE, {})
+            stages[target] = "use"
+            use = host.start_use(produced, source=target, targets=(owner,))
+            carry_payer(frame, use)
+        return "stay"
+    if isinstance(action, UseCard):
+        stages[target] = "use"
+        host.start_use(action.card, source=target, targets=action.targets)
+        return "stay"
+    # Pass = 选项 2：交给你一张牌。
+    return _mou_taoxin_give(host, frame, owner=owner, target=target)
+
+
+def _mou_taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：付 N 点蓄力 → 按**行动顺序**逐座位二选一（D1-5）。
+
+    重入纪律：名单 / 已付点数 / 已结算座位都住帧私有；每个座位的子帧出栈后从下一个座位继续。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    timing = Timing.PHASE_PLAY_IDLE
+    seats = frame.data.get(_MOU_TAOXIN_SEATS)
+    if seats is None:
+        seats = tuple(int(seat) for seat in (answers.get("seat") or ()))
+        if not seats:
+            return None
+        frame.data[_MOU_TAOXIN_SEATS] = seats
+        if not host.spend_charge(frame, owner, len(seats)):
+            return None
+        # D1-1：整局累计·人次（同一角色被选两次算两次）。
+        state.player(owner).taoxin_selected_ever += len(seats)
+    seats = tuple(int(seat) for seat in seats)
+    index = int(frame.data.get(_MOU_TAOXIN_INDEX, 0))
+    while index < len(seats):
+        target = seats[index]
+        if target in tuple(frame.data.get(_MOU_TAOXIN_DONE, ())):
+            index += 1
+            continue
+        control = _mou_taoxin_seat(host, frame, owner=owner, target=target, timing=timing)
+        if control == "stay":
+            return "stay"
+        frame.data[_MOU_TAOXIN_DONE] = (*frame.data.get(_MOU_TAOXIN_DONE, ()), target)
+        frame.data.pop(_MOU_TAOXIN_PICKED, None)
+        index += 1
+        frame.data[_MOU_TAOXIN_INDEX] = index
+    return None
+
+
+MOU_TAOXIN_FLOW = SkillFlow(
+    name="mou_taoxin",
+    steps=(
+        PickSeats(lo=1, hi=_mou_taoxin_hi, pool=_mou_taoxin_pool, key="seat", optional=False),
+    ),
+    effect=_mou_taoxin_effect,
+    once_per_phase=True,
+)
+"""【挑衅】① 的一步流水线：选任意名其他角色（上限 = 蓄力点）→ 逐座位二选一。"""
+
+
+def _mou_taoxin_gain_charge(host: Any, frame: Any) -> Any:
+    """② 弃牌阶段弃置牌后：获得 X 点蓄力（X = 本阶段弃置步实际弃置的牌数）。"""
+    owner = int(frame.data["skill_owner"])
+    amount = int(frame.data.get(QINYIN_HAND_DISCARDS_KEY, 0))
+    if amount <= 0:
+        return None
+    host.gain_charge(frame, owner, amount)
+    return None
+
+
+def _mou_taoxin_discard_phase_condition(host: Any, frame: Any) -> bool:
+    """② 的条件：**我的**弃牌阶段 ∧ 本阶段真的弃置过牌（= 帧私有大列表 > 0）。"""
+    del host
+    owner = frame.data.get("source")
+    matched = frame.data.get(MATCH_OWNER_KEY)
+    if matched is not None and owner != matched:
+        return False
+    return int(frame.data.get(QINYIN_HAND_DISCARDS_KEY, 0)) > 0
+
+
+_MOU_JIANGWEI_TAOXIN = ActiveSkill(
+    "mou_jiangwei",
+    "taoxin",
+    _mou_taoxin_offers,
+    flow=MOU_TAOXIN_FLOW,
+    charge=MOU_TAOXIN_CHARGE,
+    hooks=(
+        # ② 是**强制段**（牌面没有「可以」）：弃牌阶段弃置牌后自动获得蓄力点。
+        Hook(
+            Timing.PHASE_DISCARD_END,
+            handler=_mou_taoxin_gain_charge,
+            condition=_mou_taoxin_discard_phase_condition,
+            forced=True,
+            bookkeeping=False,
+        ),
+    ),
+    requirement="选择任意名其他角色并消耗等量的“蓄力”点",
+    step_requirements={
+        "seat": "选择任意名其他角色（每选一名消耗 1 点“蓄力”点）",
+        "give": "交给你一张牌",
+    },
+    preactivated=True,
+)
+"""谋姜维【挑衅】：蓄力技（4/4）① 主动 + ② 弃牌阶段回蓄力（强制段）。"""
+
+
+
+# ---------------------------------------------------------------------------
 # 鲁肃【缔盟】（神话再临·林包·移动版；jushou-lusu 票 02，用户 2026-11-08 签 Q3 / Q5）
 #
 # 规则原文（用户 `技能.txt` 逐字，口径 = **移动版**）：
@@ -14331,6 +14637,8 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     _XIAHOUBA_TAOXIN,
     # 神话再临-山包·姜维【挑衅】（shanbao-jiangwei 票 01）：与夏侯霸逐字同文、同一份段机。
     _JIANGWEI_TAOXIN,
+    # 谋攻篇-能包·谋姜维【挑衅】（mou-jiangwei 票 01）：蓄力技 4/4，① 主动 + ② 弃牌阶段。
+    _MOU_JIANGWEI_TAOXIN,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；
     # 票 10 起按用户 2026-11-22 的第三轮裁定拆成**代价 / 效果两个事件**）。
     ActiveSkill(

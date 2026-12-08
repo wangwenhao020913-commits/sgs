@@ -344,6 +344,9 @@ def test_the_card_request_windows_are_registered_without_touching_the_query_face
         "REJUDGE",
         "LUANWU",
         "TAOXIN",
+        # mou-jiangwei 票 01：谋姜维【挑衅】① 的目标二选一（Pass = 交出牌，且窗口声明
+        # `distance_exempt`）⇒ 与夏侯霸的 TAOXIN **分列**（Pass 后果与文案都不同）。
+        "MOU_TAOXIN",
     }, (
         "要牌窗口的成因闭集变了：新窗口必须先在 "
         "sgs.skills.catalog.CARD_REQUEST_WINDOWS 登记（含 AI 打分口径），"

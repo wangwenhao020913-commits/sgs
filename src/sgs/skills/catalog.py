@@ -5593,6 +5593,48 @@ CARD_REQUEST_WINDOWS: tuple[CardRequestWindow, ...] = (
         ),
     ),
     CardRequestWindow(
+        key="mou_taoxin",
+        kind=REQUEST_WINDOW,
+        label="谋姜维【挑衅】①的「对你使用一张无距离限制的【杀】或交给其一张牌」",
+        scope=CandidateScope.RESPOND,
+        causes=(WindowCause.MOU_TAOXIN,),
+        modes=(RespondMode.USE,),
+        required="【杀】族 / SLASH_FAMILY_KEY",
+        axis=RequestAxis.OPTIONAL,
+        providers=True,
+        sites=(
+            _RESPOND_DISPATCH,
+            CardRequestSite(
+                kind="ask",
+                path="src/sgs/skills/active.py",
+                owner="_mou_taoxin_seat",
+                fingerprint=(
+                    "cause=WindowCause.MOU_TAOXIN required=SLASH_FAMILY_KEY "
+                    "mode=RespondMode.USE"
+                ),
+            ),
+            CardRequestSite(
+                kind="accept",
+                path="src/sgs/skills/active.py",
+                owner="_mou_taoxin_seat",
+                fingerprint="required=SLASH_FAMILY_KEY",
+            ),
+            CardRequestSite(
+                kind="preview",
+                path="src/sgs/skills/active.py",
+                owner="_mou_taoxin_seat",
+                fingerprint="cause=<default> required=<default> mode=<default>",
+            ),
+        ),
+        reason=(
+            "可以：这是「使用一张无距离限制的【杀】或交给其一张牌」的二选一，放弃 = 选项 2；"
+            "与夏侯霸 ☆【挑衅】同一扇 `RESPOND` + `USE` 面，差别两处：① `Pass` 的后果是"
+            "**被挑衅者交出**一张牌（不是持有者去弃置）；② 窗口声明 `distance_exempt`（F1），"
+            "故候选生成会跳过距离两条判据。转化【杀】与提供者同窗参与，产物由本窗口 "
+            "`start_use` 到姜维。"
+        ),
+    ),
+    CardRequestWindow(
         key="duel",
         kind=REQUEST_WINDOW,
         label="【决斗】轮流打出【杀】（未打出者受 1 点伤害）",
@@ -6229,6 +6271,9 @@ from .hero_yijiang_2012 import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_shan import (  # noqa: E402  （末尾 import 是刻意的）
     shan_skill_definitions,
 )
+from .hero_mou_gong_neng import (  # noqa: E402  （末尾 import 是刻意的）
+    mou_jiangwei_skill_definitions,
+)
 from .life_after import (  # noqa: E402  （末尾 import 是刻意的）
     life_after_skill_definitions,
 )
@@ -6484,6 +6529,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *mou_gong_zhi_skill_definitions(),
             # zhugejin-sp-mou 票 02：谋诸葛瑾【缓释】【弘援】【明哲】。
             *mou_gong_neng_skill_definitions(),
+            # 谋攻篇-能包·谋姜维（mou-jiangwei 票 01）：【志继】+「北伐」标记自身效果；
+            # 【挑衅】在 A 族（`ACTIVE_SKILLS`）。
+            *mou_jiangwei_skill_definitions(),
             # 整肃的两条**标记自身效果**（zhujun 票 02）：不是任何武将的技能，载体是
             # `MARKER`；从 `Marker.effect` 产出实例 ⇒ 定义必须在 CATALOG 里。
             *zhengsu_skill_definitions(),

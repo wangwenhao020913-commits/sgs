@@ -55,6 +55,10 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         "hero.zhangchunhua_mobile.jueqing",  # 绝情
         "hero.zhujun.houfeng_mark",  # 厚俸（奖励段）
         "hero.zuoci.huashen",  # 化身
+        # 谋攻篇-能包·谋姜维【挑衅】②（mou-jiangwei 票 01）：弃牌阶段弃置牌后**自动**获得蓄力点
+        # 的强制段（牌面没有「可以」）——用户 2026-12-08 窗口口径：「增加蓄力点时播放墨字语音」。
+        # ①（出牌阶段的主动段）本来就由发动记录亮字，同一个 id 进名单不影响它。
+        "hero.mou_jiangwei.taoxin",
         # 非武将（无武将块，同上）
         "npc.wrath",  # 嗜血
         "relic.extra_start_hand",  # 起始手牌+1

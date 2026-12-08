@@ -2266,9 +2266,17 @@ def _luanwu_respond_value(query: Query, action: Action) -> float | None:
     使用一张【杀】/ ``Pass`` = 让其弃置你一张牌"。`Pass` 同样记 0（弃一张牌的损失相对
     ``_RESPOND_VALUE`` 更小），"打敌人 / 打盟友"由 ``action.targets`` 的敌我关系决定。
 
+    **谋姜维【挑衅】①**（mou-jiangwei 票 01）同形复用：出口 = "对姜维使用一张无距离限制的
+    【杀】/ ``Pass`` = **交给姜维一张牌**"⇒ 对**敌人**优先出【杀】（+5）、对**盟友**优先交牌
+    （0 > −5），正是用户 2026-12-08 的口径（"敌对值高的优先选出杀，友方优先交出牌"）。
+
     不是这两扇窗口 ⇒ ``None``（调用方走既有分支）。
     """
-    if getattr(query, "cause", None) not in (WindowCause.LUANWU, WindowCause.TAOXIN):
+    if getattr(query, "cause", None) not in (
+        WindowCause.LUANWU,
+        WindowCause.TAOXIN,
+        WindowCause.MOU_TAOXIN,
+    ):
         return None
     if isinstance(action, Pass):
         return 0.0
@@ -5999,6 +6007,20 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(0.0),
         "觉醒技**强制发动**（引擎不出示『是否发动』询问；选项之前自动演出墨字 + 语音）："
         "回复 1 点 / 摸两张，随后减 1 点上限并获得 ☆【观星】",
+    ),
+    # mou-jiangwei 票 01：谋攻篇-能包·谋姜维两条。
+    # 【挑衅】蓄力技：**有代价**（每选一名扣 1 点蓄力），收益方向随目标有没有【杀】翻转；
+    # 保守给与夏侯霸【挑衅】同档的正分（"有合法目标就发动"），说明写清有代价。
+    "hero.mou_jiangwei.taoxin": (
+        _constant(2.0),
+        "出牌阶段限一次：选任意名其他角色（每名扣 1 点蓄力点），令其对你出一张无距离限制的"
+        "【杀】或交给你一张牌；有代价（蓄力点），但换到的牌 / 逼出的【杀】都值 ⇒ 有目标就发动",
+    ),
+    # 【志继】觉醒技：强制发动、不出「是否发动」询问 ⇒ 语义表条目（与【自立】同姿态）。
+    "hero.mou_jiangwei.zhiji": (
+        _constant(0.0),
+        "觉醒技**强制发动**（引擎不出示『是否发动』询问）：减 1 点体力上限，令任意名角色"
+        "获得「北伐」（持标者只能对施加者或自己使用牌，直到施加者的下个回合开始）",
     ),
     # ☆【观星】（觉醒后才有实例）：与诸葛亮【观星】同值（同一份实现）。
     "hero.jiangwei.guanxing": (

@@ -19,11 +19,14 @@
 
 from __future__ import annotations
 
-from sgs.data import Color, color_of_suit, load_content_pack
+from sgs.data import Color, Identity, RuleConfig, color_of_suit, load_content_pack
 from sgs.engine import Engine
 from sgs.skills import hero_card_zone_key
 from sgs.state import (
     ActivateSkill,
+    Phase,
+    QueryKind,
+    WindowCause,
     EndPhase,
     HeroCardZone,
     MoveReason,
@@ -37,7 +40,14 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from support import SeatSpec, build_state, cards_of_type, run_turns
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_turns,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 HERO = "mou_zhugejin"
@@ -896,3 +906,280 @@ def test_qiaomeng_selection_declares_the_target_seat_so_the_table_is_clickable()
     assert all(slot.card is None for slot in selections[0].slots if slot.ref.zone is Zone.HAND), (
         "其手牌是隐藏槽（只有位置）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋姜维（mou-jiangwei 票 01）：【挑衅】（蓄力技 4/4）/【志继】/「北伐」
+#
+# 牌面（用户资产 `/mnt/d/SGS_HEROS/谋攻篇-能包/谋姜维/技能.txt` 逐字）：
+#
+#     挑衅　蓄力技，（4/4）
+#     　①出牌阶段限一次，你可以选择任意名其他角色并消耗等量的“蓄力”点，令这些角色依次
+#       选择一项：1.对你使用一张无距离限制的【杀】；2.交给你一张牌。
+#     　②当你于弃牌阶段弃置牌后，你获得X点“蓄力”点（X为你此次弃置的牌数）。
+#     志继　觉醒技，准备阶段，若你发动“挑衅”选择过至少四名角色，你减1点体力上限，令任意名
+#           角色获得“北伐”标记直到你的下回合开始（拥有“北伐”标记的角色只能对你或自己使用牌）。
+#
+# 用户 2026-12-08 的 D1 口径见 `.scratch/mou-jiangwei/issues/01-mou-jiangwei.md`。
+# ---------------------------------------------------------------------------
+
+MOU_JIANGWEI = "mou_jiangwei"
+MOU_TAOXIN = "hero.mou_jiangwei.taoxin"
+MOU_ZHIJI = "hero.mou_jiangwei.zhiji"
+
+
+class _MouPlayer:
+    """谋姜维方：确认【挑衅】（选指定座位）、答【志继】的座位多选；对面按 ``use_slash`` 应答。"""
+
+    def __init__(self, *, seats=(1,), use_slash: bool = False, give: bool = True) -> None:
+        self.seats = tuple(seats)
+        self.use_slash = use_slash
+        self.give = give
+        self.queries: list = []
+        self._fallback = PassPlayer()
+
+    def respond(self, query):
+        self.queries.append(query)
+        kind = query.kind
+        if kind == QueryKind.PLAY_PHASE and query.actor == 0:
+            if MOU_TAOXIN in (getattr(query, "preactivations", None) or {}):
+                return ActivateSkill(
+                    skill_id=MOU_TAOXIN,
+                    answers_seq=query.seq,
+                    choices=tuple(f"seat:{seat}" for seat in self.seats),
+                )
+        if kind == QueryKind.RESPOND and query.cause is WindowCause.MOU_TAOXIN:
+            if self.use_slash:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard):
+                        return action
+            for action in query.legal_actions:
+                if isinstance(action, Pass):
+                    return action
+        return self._fallback.respond(query)
+
+
+def _mou_state(*, hand=(), foe_hand=(), seats=2, charge=4, phase=Phase.PLAY):
+    """座位 0 = 谋姜维（蓄力 ``charge`` 点），其余是敌人；自己在出牌阶段。"""
+    specs = [SeatSpec(hero=MOU_JIANGWEI, hand=hand, identity=Identity.LORD)]
+    for index in range(seats - 1):
+        specs.append(SeatSpec(hand=foe_hand if index == 0 else ()))
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *hand, *foe_hand),
+        turn_seat=0,
+        phase=phase,
+        rule_config=RuleConfig(player_count=seats),
+    )
+    engine = Engine.from_state(state, seed=7)
+    # 开局播种（`_start` 的 `_seed_charge_pools`）会把点数写成 Σx（= 4）⇒ 先让它跑完
+    # （把引擎推到第一问），再把蓄力点调成这一条要测的档位。
+    _prime(engine)
+    engine.state.player(0).charge_points = charge
+    return engine
+
+
+def test_mou_taoxin_is_not_offered_without_charge_points():
+    """蓄力 0 点 ⇒ 候选阶段就不产出入口（不是"点了必被拒"）。"""
+    engine = _mou_state(charge=0)
+    player = _MouPlayer()
+    _drive_to_play_phase(engine, player)
+
+    assert MOU_TAOXIN not in {
+        skill_id
+        for query in player.queries
+        if query.kind == QueryKind.PLAY_PHASE
+        for skill_id in (getattr(query, "preactivations", None) or {})
+    }
+
+
+def test_mou_taoxin_spends_one_charge_point_per_selected_seat():
+    """选 1 名 ⇒ 消耗 1 点蓄力；目标选「交给你一张牌」那张牌进姜维手牌。"""
+    gift = cards_of_type(PACK, "dodge")[0]
+    engine = _mou_state(foe_hand=(gift,), charge=3)
+    player = _MouPlayer(seats=(1,), use_slash=False)
+    _drive(
+        engine,
+        [_MouScripted(player.respond), _MouScripted(player.respond)],
+        lambda e: gift in e.state.player(0).hand,
+    )
+
+    assert engine.state.player(0).charge_points == 2, "选 1 名 ⇒ 消耗 1 点"
+    assert gift in engine.state.player(0).hand, "「交给你一张牌」进姜维手牌"
+    assert engine.state.player(0).taoxin_selected_ever == 1, "人次计数 +1（D1-1）"
+
+
+def test_mou_taoxin_slash_ignores_distance():
+    """4 人局：座位 2 到姜维的距离是 2（> 攻击范围 1），照样能对姜维出【杀】（F1）。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine = _mou_state_seats(foe_hand=(slash, dodge), target_seat=2)
+    player = _MouPlayer(seats=(2,), use_slash=True)
+    _drive(
+        engine,
+        [_MouScripted(player.respond) for _ in range(4)],
+        lambda e: e.state.player(0).hp < 4,
+    )
+
+    assert engine.state.player(0).hp == 3, "那张【杀】真的打到了姜维（无视距离）"
+
+
+def test_mou_taoxin_gains_charge_after_the_discard_phase():
+    """② 弃牌阶段弃置牌后，获得 X 点蓄力（X = 本次弃置的张数）。"""
+    hand = tuple(cards_of_type(PACK, "dodge")[:2])
+    engine = _mou_state(hand=hand, charge=0, phase=Phase.DISCARD)
+    player = _MouPlayer()
+    players = [_MouScripted(player.respond), _MouScripted()]
+    players[0].respond = _discard_all(player.respond)
+
+    _drive(engine, players, lambda e: e.state.player(0).charge_points >= 2)
+
+    assert engine.state.player(0).charge_points >= 2, "弃两张 ⇒ 至少 2 点蓄力"
+
+
+def test_zhiji_grants_beifa_markers_that_restrict_targets():
+    """觉醒（累计 ≥ 4 人次）：减上限 + 授「北伐」；持标者只能对来源或自己用牌。"""
+    engine = _mou_state(charge=4, phase=Phase.PREPARE)
+    engine.state.player(0).taoxin_selected_ever = 4
+    engine.state.player(0).hp_max = 4
+    player = _MouPlayer()
+    players = [_MouScripted(_answer_beifa(player.respond))] + [_MouScripted() for _ in range(3)]
+    engine.run(
+        players,
+        stop_when=lambda: bool(engine.state.player(0).markers)
+        or not engine.state.player(0).alive,
+    )
+
+    assert engine.state.player(0).hp_max == 3, "觉醒减 1 点体力上限"
+    markers = [m for m in engine.state.player(0).markers if m.name == "北伐"]
+    assert markers and markers[0].source_seat == 0, "标记记来源（D1-8 的口径）"
+
+
+# --- 上面几条用的公共垫片（与 test_hero_shan.py 同一形状）-------------------------
+
+
+class _MouScripted:
+    """先跑 ``handler``，返回 ``None`` 时退到最小应答；记下每一次询问。"""
+
+    def __init__(self, handler=None) -> None:
+        self._handler = handler
+        self._fallback = PassPlayer()
+        self.queries: list = []
+
+    def respond(self, query):
+        self.queries.append(query)
+        if self._handler is not None:
+            action = self._handler(query)
+            if action is not None:
+                return action
+        return self._fallback.respond(query)
+
+
+def _prime(engine) -> Engine:
+    """把引擎推到第一问（开局播种 / 游戏开始时的派发都跑完，此后点数不再被覆盖）。"""
+    for _ in range(1_000):
+        if engine.pending is not None or engine.finished:
+            return engine
+        engine._step()
+    raise AssertionError("步数上限内没有到达第一问")
+
+
+def _drive(engine, players, stop) -> Engine:
+    for _ in range(5_000):
+        if stop(engine):
+            return engine
+        if engine.pending is None:
+            engine._step()
+            if engine.finished:
+                return engine
+            continue
+        query = engine.pending
+        engine.submit(players[query.actor].respond(query))
+    raise AssertionError("步数上限内没有到达停止条件")
+
+
+def _drive_to_play_phase(engine, player) -> None:
+    """推进到第一个出牌阶段询问（不关心结局）。"""
+    _drive(
+        engine,
+        [_MouScripted(player.respond), _MouScripted(player.respond)],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.PLAY_PHASE,
+    )
+
+
+def _mou_state_seats(*, foe_hand=(), target_seat: int = 2):
+    """4 人局：座位 ``target_seat`` 手里有 ``foe_hand``（它与座位 0 的距离 = 2）。"""
+    specs = [SeatSpec(hero=MOU_JIANGWEI, identity=Identity.LORD)] + [
+        SeatSpec(hand=foe_hand if index + 1 == target_seat else ()) for index in range(3)
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *foe_hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    _prime(engine)
+    engine.state.player(0).charge_points = 4
+    return engine
+
+
+def _discard_all(inner):
+    """弃牌阶段：把自己该弃的牌全弃掉（取数量最大的那条候选）。"""
+
+    def handler(query):
+        if query.kind == QueryKind.DISCARD:
+            picks = [
+                action for action in query.legal_actions if isinstance(action, SelectCards)
+            ]
+            if picks:
+                return max(picks, key=lambda action: len(action.cards))
+            return query.legal_actions[0]
+        return inner(query)
+
+    return handler
+
+
+def _answer_beifa(inner):
+    """答【志继】的座位多选：选自己（至少 1 名）。"""
+
+    def handler(query):
+        if query.kind == QueryKind.SELECT_OPTIONS and "zhiji" in str(
+            getattr(query, "skill_id", "")
+        ):
+            for action in query.legal_actions:
+                if isinstance(action, SelectOptions) and tuple(action.choices) == ("seat:0",):
+                    return action
+        return inner(query)
+
+    return handler
+
+
+def test_mou_taoxin_asks_each_seat_only_once_and_settles_a_single_branch():
+    """**回归（用户 2026-12-08 实机报障）**：一个座位只结算一次、只走一个出口。
+
+    旧实现把"逐座位游标"写在动作**之后** ⇒ `start_use` 压的子帧出栈重入时，同一座位被再问
+    一遍（缓存答案原样返回），于是【杀】能一直打、打完还能再交牌。判据：目标手里两张【杀】
+    只少一张、姜维只挨 1 点、也没收到"交给你一张牌"。
+    """
+    first, second = cards_of_type(PACK, "slash")[:2]
+    engine = _mou_state(foe_hand=(first, second), charge=4)
+    player = _MouPlayer(seats=(1,), use_slash=True)
+    _drive(
+        engine,
+        [_MouScripted(player.respond), _MouScripted(player.respond)],
+        lambda e: e.state.player(0).hp < 4,
+    )
+    # 再推进几步，确认没有第二次结算。
+    for _ in range(40):
+        if engine.pending is None:
+            engine._step()
+        else:
+            engine.submit(_MouScripted(player.respond).respond(engine.pending))
+
+    hand = engine.state.player(1).hand
+    assert first not in hand and second in hand, "只交出一张【杀】（另一张还在手里）"
+    assert engine.state.player(0).hp == 3, "只挨 1 点（没有第二张【杀】）"

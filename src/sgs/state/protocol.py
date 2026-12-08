@@ -137,6 +137,12 @@ class WindowCause(str, Enum):
     同一扇窗 / 同一条 `Pass` 语义（`Pass` = 选项 2），只换固定的目标与 `Pass` 的后果
     （前端把按钮写成「令其弃置你的一张牌」）。
 
+    ``MOU_TAOXIN``（mou-jiangwei 票 01）：**谋姜维【挑衅】①** 的目标二选一——「对你使用一张
+    **无距离限制**的【杀】，或**交给你一张牌**」。与 ``TAOXIN`` 分列的两个理由：① `Pass` 的
+    后果不同（这里是被挑衅者**交出**一张牌，不是夏侯霸去**弃置**它）；② 这一扇窗口声明
+    ``distance_exempt``（F1），UI 文案要按成因分派。同样复用既有的 ``RESPOND`` +
+    ``RespondMode.USE`` 面。
+
     **本枚举是"要牌窗口"的成因闭集**（yijiang-2014-round2 票 16）：每个成员都必须被
     :data:`sgs.skills.catalog.CARD_REQUEST_WINDOWS` 的某一行认领（写清那扇窗口的 scope /
     mode / 要的牌 / 需要还是可以 / 谁可以参与）。新加一个成员 = 新加一扇窗口，
@@ -154,6 +160,7 @@ class WindowCause(str, Enum):
     REJUDGE = "REJUDGE"
     LUANWU = "LUANWU"
     TAOXIN = "TAOXIN"
+    MOU_TAOXIN = "MOU_TAOXIN"
 
 
 class RespondMode(str, Enum):

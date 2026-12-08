@@ -310,6 +310,8 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # （与诸葛亮 / 界诸葛亮【观星】同档）。
     "hero.jiangwei.taoxin": {"seat": StepVisibility.PUBLIC},
     "hero.jiangwei.guanxing": {"cards": StepVisibility.HIDDEN},
+    # mou-jiangwei 票 01：谋姜维【挑衅】① 的座位步选的是**其他角色**（公开目标）⇒ PUBLIC。
+    "hero.mou_jiangwei.taoxin": {"seat": StepVisibility.PUBLIC},
     # xing-ganning 票 03：星甘宁两条。
     # 【锦帆】① 选的是**自己的手牌**，但选完就置于**公开放置区**（Q5A / Q7=B）⇒ 答案随
     # 放置一起公开（与【制衡】/【青囊】的"选自己的手牌、结果公开"同一条口径）；
