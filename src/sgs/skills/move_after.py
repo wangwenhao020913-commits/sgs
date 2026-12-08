@@ -27,9 +27,10 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
   M5-03 的 ``MoveReason.REFORGE``（铁索重铸）因此
   照常触发【连营】/【枭姬】：本族**不按原因过滤**，也不新增"弃置触发"的第二条通道——
   将来若出现弃置类触发，它必须显式比较 ``MoveEvent.reason``、把 REFORGE 排除在外。
-  **唯一的例外是"使用装备牌"**（2026-12-08 专有规则）：它的第一跳落点是处理区，但牌真正
-  的落点仍是使用者的装备区 ⇒ 不算失去；判据 :func:`_used_as_equipment` 读
-  ``MoveEvent.use_card``（引擎从承载帧的 ``card`` 取），不是按牌面类型猜。
+- **失去判据 = 操作末态**（spec D4，shan-shenzhaoyun 票 04）：一次操作结束后，这张牌是否仍
+  在其主人的手牌区 / 装备区；不在 ⇒ 算失去。**"使用装备牌"不再有特判**——使用装备牌的整条
+  链（手牌 → 处理区 → 装备区）是**一个操作**，末态在装备区，判据自己就得出"不算"；顶替的
+  旧装备末态在弃牌堆 ⇒ 算；跨区来源按张数算。读法见 :func:`lost_cards`。
 
 两条技能的逐字语义（票 07 §要做什么 6 的表 + 票 23 的触发粒度）：
 
@@ -45,11 +46,10 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
 （:attr:`MoveAfterSkill.trigger_count` / :func:`_lost_equipment_count`）；【连营】写"失去
 **最后的手牌**"（无限定词）⇒ 一次失去只触发**一次**（D-9，布尔判据 :func:`_emptied_hand`）。
 
-**失去判据只有一份**（票 07）：标版 :func:`_emptied_hand` 与界版
-``hero_zone._lost_last_hand`` 都读 :func:`loses_card`——**2026-12-08 的专有规则**：
-目的地仍在本人的手牌区 / 装备区（上装备、装备回手、区内重排）**不算失去**；**使用装备牌**
-（处理区只是途经点、真正落点是其装备区）同样不算；去别人的手牌 / 装备区、弃牌堆、处理区、
-牌堆、判定区、武将牌上才算（账本 §5.53）。
+**失去判据只有一份**（票 07；票 04 起读**操作末态**）：标版 :func:`_emptied_hand` 与界版
+``hero_zone._lost_last_hand`` 都读 :func:`loses_card`——这条操作结束后牌仍在本人的手牌区 /
+装备区（上装备、装备回手、区内重排、**使用装备牌**）**不算失去**；去别人的手牌 / 装备区、
+弃牌堆、处理区、牌堆、判定区、武将牌上才算（账本 §5.53）。
 
 两条都是**非锁定技**（技能面写了"你可以"）⇒ 发动是询问出来的，故 :func:`_dispatch` 会
 先发一次 ``SKILL_ACTIVATION`` 询问。钩子**可以**提问并挂起：``move_in_frame`` 返回
@@ -101,9 +101,11 @@ __all__ = [
     "XIAOJI_FLOW",
     "discard_loss",
     "dispatch_move_after",
+    "gained_cards",
     "gains_card",
     "lost_equipment_instances",
     "loses_card",
+    "lost_cards",
     "move_after_dispatchable",
     "move_after_providers",
     "move_after_skill_definitions",
@@ -164,9 +166,10 @@ class MoveOperation:
     ``None``），``actor`` = 这次操作的操使者（``begin_operation`` 收到的那一个），
     ``moves`` = 全部移动（发生序：跨区分组按来源区首次出现的先后、顶替先旧后新）。
 
-    它是"一次失去 N 张"的载体（票 04 的 ``loses_card`` 读**操作末态**）：每个判据都应当
-    遍历 ``moves``，而不是只看 ``MoveEvent`` 的首条兼容字段。今天读全部步骤的判据只有
-    :func:`lost_equipment_instances`（"刚离开装备区的装备"要按整个操作认领）。
+    它是"一次失去 N 张"的载体（票 04 的 ``loses_card`` 读**操作末态**）：判据遍历
+    :func:`operation_steps`，而不是只看 ``MoveEvent`` 的首条兼容字段。今天读全部步骤的判据：
+    :func:`lost_equipment_instances`、:func:`lost_cards` / :func:`gained_cards` 与
+    :func:`discard_loss`。
     """
 
     cause: Cause | None
@@ -249,17 +252,6 @@ class MoveEvent:
     是**首条**移动的兼容字段（单移动操作 ⇒ 与票 07 逐字段相同），整条操作读这里。
 
     票 04 起 ``loses_card`` 按**操作末态**判失去，它读的就是 ``operation.moves``。
-    """
-
-    use_card: CardRef | None = None
-    """这次移动在"使用"里对应**哪张牌**（只有 ``reason = USE`` 的移动可能带）。
-
-    唯一用途：认出「**使用装备牌**本身」。使用装备牌的整条链是「手牌 → 处理区 → 使用者的
-    装备区」——第一步的落点（处理区）在手牌 / 装备区之外，可牌真正的落点仍在**其装备区**，
-    按 2026-12-08 的专有规则（`开发文档/06` §5.53）**不算失去**。转化使用（【武圣】把红色
-    装备当【杀】）的 ``use_card`` 是**虚拟牌**，与 ``cards`` 里的来源实体牌不同 id，故照算。
-
-    引擎在 :meth:`Engine.move_in_frame` 里从承载帧的 ``card`` 取它（帧私有，不进记录流）。
     """
 
     @property
@@ -446,79 +438,120 @@ def _other_alive_seats(
     return tuple(p.seat for p in state.players if p.alive and p.seat != owner)
 
 
-def gains_card(event: MoveEvent | None, seat: int) -> bool:
-    """这张牌这次移动对 ``seat`` 算不算**获得牌**（票 24 的唯一判据）。
+def gained_cards(event: MoveEvent | None, seat: int) -> tuple[CardRef, ...]:
+    """这条操作里 ``seat`` **获得的牌**（票 24 的唯一判据；票 04 起读整条操作）。
 
     仅一句：**进入了自己的手牌区**（来源不限）。别人的手牌 / 装备区 / 判定区、处理区、
     弃牌堆、牌堆、武将牌上的牌，进手牌都算；**进装备区不算获得**（Q3：置入装备区是"置入"）。
+    多步操作里"后面的步骤获得"也算（票 03 的过渡态：只读首条会漏）。
 
     **来源不限**：牌堆（摸牌）也算——用户在票 24 裁定 Q1"摸牌也算获得"，票 25 把嵌套
     挂起改成栈之后落地，故【清俭】吃【重铸】/【无中生有】/【连营】的摸牌。
     """
-    if event is None:
-        return False
-    return event.to_zone.zone is Zone.HAND and event.to_zone.seat == seat
+    found: list[CardRef] = []
+    seen: set[int] = set()
+    for step in operation_steps(event):
+        if step.to_zone.zone is not Zone.HAND or step.to_zone.seat != seat:
+            continue
+        for card in step.cards:
+            if card.card_id in seen:
+                continue
+            seen.add(card.card_id)
+            found.append(card)
+    return tuple(found)
+
+
+def gains_card(event: MoveEvent | None, seat: int) -> bool:
+    """这条操作对 ``seat`` 算不算**获得牌**（布尔版；判据见 :func:`gained_cards`）。"""
+    return bool(gained_cards(event, seat))
+
+
+def _loss_sources(
+    event: MoveEvent | None, seat: int
+) -> tuple[tuple[CardRef, MoveStep], ...]:
+    """这条操作对 ``seat`` 构成的每一次「失去」：``(牌, 它离开手牌 / 装备区的那一步)``。
+
+    **判据 = 操作末态**（spec D4；shan-shenzhaoyun 票 04）。一张牌算失去，当且仅当：
+
+    ① 它在这条操作里的**来源步骤**是从 ``seat`` 的**手牌区 / 装备区**离开——判定区、
+       武将牌上、处理区的判定牌离开不算（Q4 / Q5），别人的牌也不算；
+    ② 操作结束时它**不在** ``seat`` 的手牌区 / 装备区。末态 = **含这张牌的最后一步**的
+       ``to_zone``：同一张牌在一条操作里可以出现两次（顶替的新装备是「手牌 → 处理区 →
+       装备区」），取最后一步才是"操作结束后它在哪"。
+
+    本函数不读 :func:`~sgs.effects.locate`：派发发生在整条操作**全部落地之后**，每一步的
+    ``to_zone`` 就是那一刻的落点，故"最后一步的去向"与"此刻 locate"是同一件事；这也是
+    ``loses_card`` 能保持 ``(event, seat)`` 签名（不额外要 ``GameState``）的原因。
+
+    返回的步骤用于按来源区分类（【枭姬】数装备张数、界【连营】数手牌张数、【弘援】② 数
+    一次失去的总张数）。
+    """
+    steps = operation_steps(event)
+    if not steps:
+        return ()
+    # 每张牌在这条操作里的**末态**（含它的最后一步的 to_zone）。
+    final: dict[int, ZoneRef] = {}
+    for step in steps:
+        for card in step.cards:
+            final[card.card_id] = step.to_zone
+    found: list[tuple[CardRef, MoveStep]] = []
+    seen: set[int] = set()
+    for step in steps:
+        if step.from_zone.seat != seat:
+            continue
+        if step.from_zone.zone is not Zone.HAND and step.from_zone.zone is not Zone.EQUIP:
+            continue
+        for card in step.cards:
+            if card.card_id in seen:
+                continue
+            seen.add(card.card_id)
+            end = final.get(card.card_id, step.to_zone)
+            if end.seat == seat and end.zone in (Zone.HAND, Zone.EQUIP):
+                continue
+            found.append((card, step))
+    return tuple(found)
+
+
+def lost_cards(
+    event: MoveEvent | None, seat: int, *, zone: Zone | None = None
+) -> tuple[CardRef, ...]:
+    """这条操作结束后 ``seat`` **失去的牌**（每张一次；``zone`` 可收窄到某个来源区）。
+
+    判据逐字见 :func:`_loss_sources`。``zone`` 是**来源侧**的过滤：【枭姬】要
+    ``Zone.EQUIP``（失去装备区里的一张）、界【连营】要 ``Zone.HAND``。
+    """
+    return tuple(
+        card
+        for card, step in _loss_sources(event, seat)
+        if zone is None or step.from_zone.zone is zone
+    )
 
 
 def loses_card(event: MoveEvent | None, seat: int) -> bool:
-    """这张牌这次移动对 ``seat`` 算不算**失去牌**（票 24 的唯一判据）。
+    """这条操作对 ``seat`` 算不算有**失去牌**（票 24 的唯一判据；票 04 起读**操作末态**）。
 
-    **2026-12-08 用户裁定的专有规则（改口径）**：失去牌 ≠ 离开手牌 ∪ 离开装备区，
-    而是 **牌移动到「其手牌区和装备区」以外的区域**。故：
+    **2026-12-08 用户裁定的专有规则**：失去牌 ≠ 离开手牌 ∪ 离开装备区，而是 **一次操作
+    结束后，牌不在「其手牌区和装备区」**。故：
 
     - 手牌 → **自己的**装备区（上装备）、装备区 → **自己的**手牌、自己区内的重排
       **都不算**失去；
-    - **使用装备牌**也不算：它的链是「手牌 → 处理区 → 使用者的装备区」，处理区只是
-      **使用途中**，真正的落点仍在其装备区（判据见 :func:`_used_as_equipment`）。这条
-      是 2026-12-08 第二窗的报障修复：只按"去向 ≠ 我的手牌 / 装备区"判，第一步的
-      处理区会把每一次上装备都算成失去；
+    - **使用装备牌**也不算：整条使用链是一个操作，处理区只是途经点，**末态仍在其装备区**
+      （票 04 删掉了 `MoveEvent.use_card` 的特判，这是末态读法的自然结论）；
     - 手牌 / 装备区 → 弃牌堆 / 处理区 / 牌堆 / 判定区 / 武将牌上 / **别人的**手牌或
       装备区，照算（「交给别人的手牌也算失去」仍是 Q2 的既有裁定）；**使用 / 打出
       非装备牌**（杀 / 闪 / 锦囊，最终进弃牌堆 / 判定区）同样照算——【明哲】牌面
       「因使用、打出或弃置而失去」读的就是这一档（唯一差别：使用**装备牌**不再触发它，
-      因为那张牌进的是自己的装备区）；
+      因为那张牌末态在自己的装备区）；
     - 判定区、武将牌上、处理区的判定牌离开不算（Q4 / Q5，来源侧不变）。
+
+    **一张牌一次**：一次操作的每一次失去都按**张**计（:func:`lost_cards`），故跨区的两张
+    是"一次性失去 2 张"（spec §4 验收 5）。
 
     用户原话（2026-12-08）：「失去牌这个概念很特殊，失去牌不等于失去手牌∪失去装备区的牌，
     而是指角色的牌移动到除其手牌区和装备区外的区域。也就是自己上装备不算失去」。
     账本行 = `开发文档/06` §5.53。**偏差**：旧口径「从装备区离开一律算失去」被本条取代。
     """
-    if event is None or event.from_zone.seat != seat:
-        return False
-    if event.from_zone.zone is not Zone.HAND and event.from_zone.zone is not Zone.EQUIP:
-        return False
-    if _used_as_equipment(event):
-        return False
-    # 目的地仍在本人的手牌区 / 装备区 ⇒ 没有"失去"（上装备 / 装备回手 / 区内重排）。
-    return not (
-        event.to_zone.seat == seat
-        and event.to_zone.zone in (Zone.HAND, Zone.EQUIP)
-    )
-
-
-def _used_as_equipment(event: MoveEvent) -> bool:
-    """这次 ``USE`` 移动是不是**使用一张装备牌**本身（而不是把别的牌转化后使用）。
-
-    使用装备牌的链是「手牌 → 处理区 → 使用者的装备区」：第一跳的落点是处理区，但它只是
-    使用途中的落脚点，牌真正的落点在**其装备区** ⇒ 按 2026-12-08 的专有规则不算失去。
-
-    判据三条，缺一不可：
-
-    - ``reason = USE``（只有"使用"有这一跳；摸牌 / 弃置 / 置入各走各的原因）；
-    - ``use_card`` 是**实体装备牌**（``slot is not None`` 且不是虚拟牌）；
-    - 这次搬的就是**那张牌本身**（``cards`` 恰好一张且 id 相同）——转化使用（【武圣】把
-      红装备当【杀】）的 ``use_card`` 是虚拟牌、或与 ``cards`` 的来源实体牌不同 id，
-      故不落进这一档，照算失去。
-    """
-    card = event.use_card
-    return (
-        event.reason is MoveReason.USE
-        and card is not None
-        and not card.is_virtual
-        and card.slot is not None
-        and len(event.cards) == 1
-        and event.cards[0].card_id == card.card_id
-    )
+    return bool(lost_cards(event, seat))
 
 
 def _qingjian_condition(host: Any, frame: Any) -> bool:
@@ -707,55 +740,52 @@ class MoveAfterSkill(HeroSkillDecl):
 
 
 def _emptied_hand(state: GameState, move: MoveEvent, owner: int) -> bool:
-    """陆逊【连营】的触发条件（票 07 §要做什么 6 的表，第一行）。
+    """陆逊【连营】的触发条件（票 07 §要做什么 6 的表，第一行；票 04 起读整条操作）。
 
-    :func:`loses_card`（来源是自己的手牌区；去向仍在本人的手牌区 ⇒ 不算——重排 / 上装备；
-    交给别人的手牌照算）∧ **移动后** ``hand`` 为空。判定读移动后的状态：``move_card`` 已经在派发之前跑完，
-    故"手牌为空"就是移动后的手牌。
+    这条操作里有**从 ``owner`` 的手牌区失去**的牌（:func:`lost_cards` 的 ``HAND`` 档：
+    去向仍在本人的手牌区 ⇒ 不算——重排 / 上装备；交给别人的手牌照算）∧ **操作结束后**
+    ``hand`` 为空。判定读操作末态：全部移动已经在派发之前跑完，故"手牌为空"就是操作末态。
 
-    **只认技能持有者本人**（票 14 §2）：失去牌的那个座位取 ``move.from_zone.seat``
-    （"归属" ``move.owner`` 在【顺手牵羊】一类里写的是**拿走牌的人**），它必须等于
-    ``owner``——否则别人掉光手牌会把陆逊的【连营】点亮。
+    **只认技能持有者本人**（票 14 §2）：来源座位取 ``step.from_zone.seat``（"归属"
+    ``owner`` 在【顺手牵羊】一类里写的是**拿走牌的人**），它必须等于 ``owner``——否则别人
+    掉光手牌会把陆逊的【连营】点亮。
     """
-    if not loses_card(move, owner):
-        return False
-    if move.from_zone.zone is not Zone.HAND:
+    if not lost_cards(move, owner, zone=Zone.HAND):
         return False
     return not state.player(owner).hand
 
 
 def _lost_equipment(state: GameState, move: MoveEvent, owner: int) -> bool:
-    """孙尚香【枭姬】的触发条件（票 07 §要做什么 6 的表，第二行）。
+    """孙尚香【枭姬】的触发条件（票 07 §要做什么 6 的表，第二行；票 04 起读整条操作）。
 
-    只看 ``from_zone == EQUIP``：与去向、与 :class:`~sgs.state.MoveReason` 都无关——
-    弃置 / 被【顺手牵羊】拿走 / **顶替**（同槽先旧后新的旧装备那条移动）都算失去。
-    "装备从牌堆进入装备区"是 ``from_zone != EQUIP``，天然不触发。
+    只看**来源区** ``EQUIP``：与去向、与 :class:`~sgs.state.MoveReason` 都无关——弃置 /
+    被【顺手牵羊】拿走 / **顶替**（同槽先旧后新的旧装备那条移动）都算失去；而走向仍在自己
+    的装备区（操作末态没离开）不算。"装备从牌堆进入装备区"的来源不是装备区，天然不触发。
 
-    **只认技能持有者本人**（票 14 §2）：``from_zone.seat == owner``（同【连营】，
-    不用"归属" ``move.owner``——拆 / 顺写的是操使者）。
+    **只认技能持有者本人**（票 14 §2）：``step.from_zone.seat == owner``（同【连营】，
+    不用"归属" ``step.owner``——拆 / 顺写的是操使者）。
 
     逐张触发的**次数**见 :func:`_lost_equipment_count`；本函数是它的布尔版，两者共用
-    同一句区域判据。
+    同一份 :func:`lost_cards`。
     """
     del state
-    return move.from_zone.zone is Zone.EQUIP and loses_card(move, owner)
+    return bool(lost_cards(move, owner, zone=Zone.EQUIP))
 
 
 def _lost_equipment_count(state: GameState, move: MoveEvent, owner: int) -> int:
-    """【枭姬】这次移动触发**几次** = 从**自己的装备区**失去的**张数**（D-8，官方明确）。
+    """【枭姬】这次操作触发**几次** = 从**自己的装备区**失去的**张数**（D-8，官方明确）。
 
-    牌面是"当你失去装备区里的**一张**牌后"⇒ 逐张触发；而一次弃置 / 一次【寒冰剑】都只搬
-    **一批**牌（一次 ``move_card``），故次数要数 ``len(move.cards)``，不能把"一次移动"当成
-    "一次失去"。《官方规则集》「依次」条的原文举例就是「装备区里有 X 张牌的主公孙尚香……
-    一次性弃置所有的牌，然后至多可以发动 X 次【枭姬】摸 2X 张牌」。
+    牌面是"当你失去装备区里的**一张**牌后"⇒ 逐张触发；一次弃置 / 一次【寒冰剑】都只搬
+    **一批**牌，而票 04 起一批还可能跨区（手牌 + 装备区）——次数 = 这条操作里**从装备区
+    失去的牌数**（不是首条移动的 ``len(cards)``）。《官方规则集》「依次」条的原文举例就是
+    「装备区里有 X 张牌的主公孙尚香……一次性弃置所有的牌，然后至多可以发动 X 次【枭姬】
+    摸 2X 张牌」。
 
     反面对照：陆逊【连营】问的是"失去**最后的手牌**"这**一个**事实（D-9：一次失去只触发
     一次），故它用布尔判据 :func:`_emptied_hand`，不走本函数——同一批移动对两条技能是
     "N 次"与"1 次"的差别，这正是 :attr:`MoveAfterSkill.trigger_count` 存在的理由。
     """
-    if not _lost_equipment(state, move, owner):
-        return 0
-    return len(move.cards)
+    return len(lost_cards(move, owner, zone=Zone.EQUIP))
 
 
 # W6-01 / W6-07：零步流水线的 effect 由 :func:`sgs.skills.flow.zero_step_effect` 生成，
@@ -847,8 +877,20 @@ MINGZHE = hero_skill_id("zhugejin", "mingzhe")
 """SP诸葛瑾【明哲】的全限定技能 id。"""
 
 
+def _discard_step(step: MoveStep) -> bool:
+    """这一步移动算不算**弃置**（判据分两档，见 :func:`discard_loss`）。"""
+    if step.reason is MoveReason.DISCARD:
+        return True
+    # ``LOSE`` + 落点弃牌堆 + **有操使者** = 【过河拆桥】这类"别人动手"的弃置。
+    return (
+        step.reason is MoveReason.LOSE
+        and step.to_zone.zone is Zone.DISCARD
+        and step.actor is not None
+    )
+
+
 def discard_loss(move: MoveEvent | None) -> bool:
-    """这次失去牌算不算**弃置**（用户 2026-12-05：「被弃置也是弃置」）。
+    """这条操作里有没有**弃置**形态的失去步骤（用户 2026-12-05：「被弃置也是弃置」）。
 
     判据分两档，因为引擎里"弃置"落在**两个** ``MoveReason`` 上：
 
@@ -861,14 +903,10 @@ def discard_loss(move: MoveEvent | None) -> bool:
     搬牌时**不给** ``actor``）；② **【顺手牵羊】/ 借刀交武器**（落点是别人的手牌，不是
     弃牌堆）；③ 判定区 → 处理区、改判替换（区域不对，``loses_card`` 已经先挡掉）。
     重铸 / 拼点各有独立 ``MoveReason``，天然不算。
+
+    票 04 起读**整条操作**（票 03 的过渡态：多步操作里弃置组不在首条就会漏）。
     """
-    if move is None:
-        return False
-    if move.reason is MoveReason.DISCARD:
-        return True
-    if move.reason is MoveReason.LOSE:
-        return move.to_zone.zone is Zone.DISCARD and move.actor is not None
-    return False
+    return any(_discard_step(step) for step in operation_steps(move))
 
 
 def _mingzhe_red(state: GameState, card: CardRef) -> bool:
@@ -877,23 +915,34 @@ def _mingzhe_red(state: GameState, card: CardRef) -> bool:
     return face.color is Color.RED
 
 
+def _mingzhe_red_lost(
+    state: GameState, move: MoveEvent, owner: int
+) -> tuple[CardRef, ...]:
+    """【明哲】这次操作里"因使用、打出或弃置而**失去**的红色牌**。
+
+    逐条读操作的失去（:func:`_loss_sources`）：来源步骤的原因必须是 ``USE``（使用 / 打出
+    在本引擎同为一档）或弃置（:func:`_discard_step`）；"一张" ⇒ 按**张**数（逐张触发），
+    故读的是**失去的牌**（不是首条移动的 ``cards``）。
+    """
+    return tuple(
+        card
+        for card, step in _loss_sources(move, owner)
+        if (step.reason is MoveReason.USE or _discard_step(step))
+        and _mingzhe_red(state, card)
+    )
+
+
 def _mingzhe_trigger(state: GameState, move: MoveEvent, owner: int) -> bool:
     """【明哲】的布尔判据（:class:`MoveAfterSkill` 的 ``trigger``）。"""
-    if not loses_card(move, owner):
+    if not _mingzhe_red_lost(state, move, owner):
         return False
-    if move.reason is not MoveReason.USE and not discard_loss(move):
-        return False
-    if state.turn_seat == owner:
-        # 「于回合外」：这次失去牌发生在我自己的回合里 ⇒ 条件不成立。
-        return False
-    return any(_mingzhe_red(state, card) for card in move.cards)
+    # 「于回合外」：这次失去牌发生在我自己的回合里 ⇒ 条件不成立。
+    return state.turn_seat != owner
 
 
 def _mingzhe_count(state: GameState, move: MoveEvent, owner: int) -> int:
-    """【明哲】这次移动触发**几次** = 这批牌里的**红色**牌张数（「一张」⇒ 逐张）。"""
-    if not _mingzhe_trigger(state, move, owner):
-        return 0
-    return sum(1 for card in move.cards if _mingzhe_red(state, card))
+    """【明哲】这次操作触发**几次** = 失去的**红色**牌张数（「一张」⇒ 逐张）。"""
+    return len(_mingzhe_red_lost(state, move, owner))
 
 
 def _mingzhe_delegate(host: Any, frame: Any) -> Any:

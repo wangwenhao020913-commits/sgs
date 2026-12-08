@@ -88,7 +88,18 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # `answers_seq`（**记录坐标**）顺移。**决策与特征值一个字都没变**：基线 worktree（HEAD 20b74ee）
 # 与新树的 3458 个候选**逐行完全相同**（去掉 `answers_seq` 后逐字段相等；35 个 `b|` 键逐行
 # 相同；复核脚本同上），故按同一做法重录摘要。
-FRAME_DIGEST = "b8a538ee076818eb695ed1a7ae8eec2923b37ca6ec974afb5e5dea8bdd65e704"
+# shan-shenzhaoyun 票 04a（失去判据 = 操作末态 + 整条使用链开成一条操作，spec D4）：
+# 一次**应援**的座位步在旧形状里被问了两次（旧派发在"使用结算结束"的挂起 / 续跑里重入了那
+# 一步），新形状只问一次 ⇒ 那个座位（seed 7009、actor 2）的随机流少消费一次，之后**决策
+# 轨迹随之不同**。（时机派发期间的钩子搬牌仍按**独立操作**派发——见
+# ``Engine.emit_frame_timing`` / ``dispatch_seam`` 的外层游标边界——它们不并入使用链操作，
+# 故与"把钩子也并进去"的中间形状相比，本批的记录序又不同。）结构核对（基线 worktree
+# HEAD db03f0d vs 新树）：**唯一**的询问计数差是 `SELECT_OPTION` 69→68；
+# `PLAY_PHASE` / `RESPOND` / `SKILL_ACTIVATION` / `DISCARD` / `DODGE` / `PEACH` /
+# `SELECT_CARDS` / `SELECT_OPTIONS` 逐类相同；35 个 `b|` 键与 A / C 键形状不变，
+# `violations` / `linear_breaks` / `position_instability` 全零。故按 sp1-fuwan-dingfeng 批
+# 同一做法重录摘要（特征提取未变，变的是那一局的询问流）。
+FRAME_DIGEST = "2aa801ce40e79f0bf69a8773b4a1349fa59d52ebcb4c11e072a4642f780191e1"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），

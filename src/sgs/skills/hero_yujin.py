@@ -52,7 +52,7 @@ from sgs.skills.catalog import (
     resolve_instances,
 )
 from sgs.skills.flow import seat_choice
-from sgs.skills.move_after import move_event
+from sgs.skills.move_after import move_event, operation_steps
 from sgs.state import CardTag, GameState, MoveReason, Zone
 from sgs.timing import Timing
 
@@ -307,49 +307,67 @@ def _is_tagged(state: GameState, card_id: int, writer: int) -> bool:
 def _mark_condition(host: Any, frame: Any) -> bool:
     """「非因使用 / 打出而进入弃牌堆」的触发条件（标签自身效果，**强制段**）。
 
-    ``MoveEvent`` 的 ``reason`` / ``to_zone`` 是唯一判据（使用与打出的移动都记
+    ``MoveStep`` 的 ``reason`` / ``to_zone`` 是唯一判据（使用与打出的移动都记
     ``MoveReason.USE``）；"关于我"按 ``tag.owner`` 与 ``MATCH_OWNER_KEY`` 认领——同一张
     牌若被两名持有者的标签同时覆盖，各认各的（正常局面只有于禁一条实例）。
+
+    **票 04b：读整条操作**（``operation_steps``）。一次跨区分组的操作里，"带标记的牌进
+    弃牌堆"那一步可能不是首条移动；只读 ``MoveEvent`` 的兼容字段会在首条不是弃牌步时
+    静默不触发。
     """
     event = move_event(frame)
-    if event is None or event.to_zone.zone is not Zone.DISCARD:
-        return False
-    if event.reason is MoveReason.USE:
+    if event is None:
         return False
     writer = frame.data.get(MATCH_OWNER_KEY)
     if writer is None:
         return False
-    return any(_is_tagged(host.state, card.card_id, int(writer)) for card in event.cards)
+    for step in operation_steps(event):
+        if step.to_zone.zone is not Zone.DISCARD:
+            continue
+        if step.reason is MoveReason.USE:
+            continue
+        if any(_is_tagged(host.state, card.card_id, int(writer)) for card in step.cards):
+            return True
+    return False
 
 
 def _mark_draw(host: Any, frame: Any) -> Any:
-    """拥有者摸牌：这批移动里**每张**【定乱】牌各摸 1 张（R5：只看手牌 / 装备区）。
+    """拥有者摸牌：这条操作里**每张**【定乱】牌各摸 1 张（R5：只看手牌 / 装备区）。
 
     用户 2026-11-07 改判（覆盖票 03 / 04 的"一次移动只摸一张"）：同一批移动里带 N 张
-    【定乱】牌 ⇒ 摸 N 张，每张独立结算一次。派发环"每技能一次"保证本回调每次移动最多
-    跑一遍，故计数只按**这一批**的 ``event.cards`` 来；同批里未带标记的牌不额外摸。
+    【定乱】牌 ⇒ 摸 N 张，每张独立结算一次。派发环"每技能一次"保证本回调每次操作最多
+    跑一遍，故计数按**整条操作**逐步来：只有"进弃牌堆 ∧ 非使用"的那几步、且来源是手牌 /
+    装备区的牌才计入（与 :func:`_mark_condition` 同一判据）；同批里未带标记的牌不额外摸。
+
+    票 04b：逐步读（``operation_steps``），不再只取首条移动的 ``from_zone`` / ``cards``。
+    一条操作正常只失去一个座位的牌；若真跨了座位，按座位各摸各自的那份（逐座位一次摸牌）。
     """
     state = host.state
     event = move_event(frame)
     if event is None:
         return None
-    if event.from_zone.zone not in (Zone.HAND, Zone.EQUIP):
-        return None
-    seat = event.from_zone.seat
-    if seat is None:
-        return None
-    seat = int(seat)
-    if not state.player(seat).alive:
-        return None
     writer = frame.data.get(MATCH_OWNER_KEY)
     if writer is None:
         return None
-    marked = sum(
-        1 for card in event.cards if _is_tagged(state, card.card_id, int(writer))
-    )
-    if marked <= 0:
-        return None
-    host.draw_for_hand(frame, seat, marked)
+    writer = int(writer)
+    per_seat: dict[int, int] = {}
+    for step in operation_steps(event):
+        if step.to_zone.zone is not Zone.DISCARD:
+            continue
+        if step.reason is MoveReason.USE:
+            continue
+        if step.from_zone.zone not in (Zone.HAND, Zone.EQUIP):
+            continue
+        seat = step.from_zone.seat
+        if seat is None or not state.player(int(seat)).alive:
+            continue
+        marked = sum(
+            1 for card in step.cards if _is_tagged(state, card.card_id, writer)
+        )
+        if marked > 0:
+            per_seat[int(seat)] = per_seat.get(int(seat), 0) + marked
+    for seat, marked in per_seat.items():
+        host.draw_for_hand(frame, seat, marked)
     return None
 
 

@@ -4367,6 +4367,11 @@ def _lost_this_equipment(card_type_id: str) -> HookCondition:
     ``from_zone == EQUIP`` ∧ 失去者 = 技能持有者（:data:`MATCH_OWNER_KEY`）∧
     **这批被移动的牌里就有这张牌**（按牌名 id 判——它决定了"失去的是不是它自己"）。
 
+    **票 04 起读整条操作**：一次操作可以有多条移动（顶替 = 使用链的「手牌 → 处理区」+
+    「旧装备 → 弃牌堆」+「新装备 → 装备区」），只读首条兼容字段会让"失去的是不是它自己"
+    在顶替上永远为假（首条是新手牌那条）。故逐条 :func:`~sgs.skills.move_after.
+    operation_steps` 找**从装备区离开、且含这张牌名**的那一步。
+
     这是装备技能与【枭姬】的关键差别：枭姬是"失去**任意**装备"，白银狮子只认**它自己**
     这一张。牌名 id 是装备技能 id 的派生源（``equip.<牌名 id>``），故这里与载体解析同键。
     """
@@ -4374,15 +4379,20 @@ def _lost_this_equipment(card_type_id: str) -> HookCondition:
     def condition(host: Any, frame: Frame) -> bool:
         del host
         # 延迟导入：``move_after`` 在 catalog **文件末尾**才并入技能表（模块级循环）。
-        from .move_after import move_event
+        from .move_after import move_event, operation_steps
 
         move = move_event(frame)
-        if move is None or move.from_zone.zone is not Zone.EQUIP:
+        if move is None:
             return False
         owner = frame.data.get(MATCH_OWNER_KEY)
-        if owner is None or move.from_zone.seat != owner:
+        if owner is None:
             return False
-        return any(card.type == card_type_id for card in move.cards)
+        return any(
+            step.from_zone.zone is Zone.EQUIP
+            and step.from_zone.seat == owner
+            and any(card.type == card_type_id for card in step.cards)
+            for step in operation_steps(move)
+        )
 
     return condition
 

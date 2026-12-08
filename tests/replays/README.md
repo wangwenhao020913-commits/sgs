@@ -389,3 +389,36 @@ delta 类型仍留在判别联合里**只读旧录像**。
 `tests/test_replays.py` 同批 PASS。复核脚本（**不进仓库**）：
 `.scratch/shan-shenzhaoyun/verify_op_rerecord.py`（把 `seq` / `answers_seq` 剥掉后逐行比，
 输出只有"少一条派发 + 一条移动前移"）。重录入口仍是 `pytest tests/test_replays.py --update-golden`。
+
+## 重录登记：失去判据 = 操作末态（shan-shenzhaoyun 票 04）
+
+**行为有意改变**（spec §1 D4 / §2.4 已签；E1 重录已签）：`loses_card` 改读**操作末态**
+（票 04a），且整条使用链（手牌 → 处理区 → 最终落点）开成**一条操作**（票 03 的 (a)/(b)/(c)），
+`MOVE_AFTER` 因此**每次使用只派发一次**、且发生在最终落点之后（原先"手牌 → 处理区"与
+"处理区 → 弃牌堆"各派发一次）。`MoveEvent.use_card` 与 `_used_as_equipment` 删除。
+
+重录 `pytest tests/test_replays.py --update-golden`，**只有 9 条变**
+（`35 / 36 / 38 / 39 / 40 / 41 / 43 / 50 / 58`），其中 7 条在 `STANDARD_108_REPLAY_BYTES`
+冻结表里（`50 / 58` 不在表里、由逐文件比对覆盖）。逐条核对（剥 `seq` / `answers_seq` /
+`check_seq` 后比对）：**query / action / card_move / 其它 delta / frame 一条不差**，变化的
+只有 `MOVE_AFTER` 时机记录的**条数与位置**——每次使用少一条（两条合成一条、挪到
+`processing → 弃牌堆` 之后），外加 `39` 少一条**重复的** `USE_CHOOSE_TARGET`（旧形状里
+"手牌 → 处理区"的派发在 `use_choose_target` 内挂起，续跑重入那一步时会补记一次；派发挪走
+之后这条重入不存在了）。另外，**时机派发期间的钩子搬牌仍是独立操作**（`emit_frame_timing` /
+`dispatch_seam` 在派发期间摘掉外层操作游标，与 `MOVE_AFTER` 的既有姿态一致）：43 的
+【雌雄双股剑】弃牌那一步因此保留自己的派发（43 的 `MOVE_AFTER` 比"钩子并入外层"的形状
+多 1 条）。
+
+| 基准 | 变了什么 |
+|---|---|
+| `35` / `36` / `38` / `40` / `41` / `50` / `58` | 每次使用少一条 `MOVE_AFTER`（两条合成一条、挪到最终落点之后）：35 59→42、36 64→46、38 96→71、40 24→14、41 63→40、50 10→7、58 11→9 |
+| `39-hero-target-pool` | 同形（202→142），另少一条重复的 `USE_CHOOSE_TARGET`（59→58） |
+| `43-double-sword-opposite-gender` | 同形（47→34）；【雌雄双股剑】钩子自己的弃牌派发保留（钩子搬牌不入外层操作） |
+
+`goals.py` 判据一条未改、一条未放宽，种子一个也没重选；`M1_FROZEN_TRAJECTORIES`（6 条）
+同批复核（六条决策轨迹不变）。体积只减不增（35 −4,502 / 36 −4,750 / 38 −6,679 / 39 −16,866 /
+40 −2,663 / 41 −6,110 / 43 −3,356 / 50 −773 / 58 −527），预算未动。
+
+**票 04b（第二段）零重录**：伤逝 / 谋清俭 / 自书 / 定乱 / 润微累计 / 谋突袭 六处读点改读
+**整条操作**，单移动操作上与旧形状同解 ⇒ `tools/check_goldens.sh` 复跑仍 `PASS`（47 条逐字节
+不变），`STANDARD_108_REPLAY_BYTES` 不动。重录入口仍是 `pytest tests/test_replays.py --update-golden`。

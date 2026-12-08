@@ -45,7 +45,7 @@ from .catalog import (
     hero_card_zone_key,
 )
 from .flow import FlowAnswers, PickCards, SkillFlow, zero_step_effect
-from .move_after import MoveEvent, loses_card, move_event
+from .move_after import MoveEvent, loses_card, lost_cards, move_event
 
 __all__ = [
     "JIE_LIANYING",
@@ -147,27 +147,25 @@ QIANXUN_FLOW = SkillFlow(name="qianxun", steps=(), effect=zero_step_effect(_qian
 
 
 def _lost_hand_cards(move: MoveEvent | None, owner: int) -> int:
-    """这次移动里 ``owner`` 从**手牌**失去的张数（= 【连营】的 X）。
+    """这条操作里 ``owner`` 从**手牌**失去的张数（= 【连营】的 X；票 04 起读整条操作）。
 
-    ``move_card`` 保证一次移动只有一个来源区，故来源是 `HAND` 时 ``cards`` 全是手牌；
-    来源不是手牌 ⇒ 0（没有"失去手牌"这回事；"X 可为 0"的裁定在这里落地）。
+    判据是 :func:`~sgs.skills.move_after.lost_cards` 的 ``HAND`` 档：来源是 ``owner`` 的
+    手牌区、且**操作末态**不在其手牌 / 装备区（交给别人 / 弃置 / 使用非装备牌都算；上装备、
+    装备回手、区内重排、使用装备牌都不算）。来源不是手牌的步骤 ⇒ 0（"X 可为 0"的裁定）。
+    多步操作（制衡一次弃手牌 + 装备、跨区转化）里手牌那一步不在首条也照样数得到。
     """
-    if move is None:
-        return 0
-    if move.from_zone.zone is not Zone.HAND or move.from_zone.seat != owner:
-        return 0
-    return len(move.cards)
+    return len(lost_cards(move, owner, zone=Zone.HAND))
 
 
 def _lost_last_hand(move: MoveEvent | None, owner: int) -> int:
     """【连营】的触发判据：失去的是**最后**的手牌；返回 X（0 = 不发动）。
 
-    **失去判据只有一份**（票 07）：与标准版【连营】同读
-    :func:`~sgs.skills.move_after.loses_card`——按 **2026-12-08 专有规则**判：牌真正离开
-    自己的手牌区 / 装备区才算失去（去别人的区 / 弃牌堆 / 处理区 / 判定区 / 武将牌上）；
-    上装备、装备收回手牌、区内重排、**使用装备牌**都不算（账本 `开发文档/06` §5.53）。
-    界版在它之上只加自己那一半：**X = 本次从手牌失去的张数**；
-    "移动后手牌为空"由 :func:`_lianying_condition` 读移动后的状态判。
+    **失去判据只有一份**（票 04 起读**操作末态**）：与标准版【连营】同读
+    :func:`~sgs.skills.move_after.loses_card`——牌真正离开自己的手牌区 / 装备区才算失去
+    （去别人的区 / 弃牌堆 / 处理区 / 判定区 / 武将牌上）；上装备、装备收回手牌、区内重排、
+    **使用装备牌**都不算（账本 `开发文档/06` §5.53）。
+    界版在它之上只加自己那一半：**X = 这条操作里从手牌失去的张数**；
+    "操作结束后手牌为空"由 :func:`_lianying_condition` 读操作末态判。
     """
     if not loses_card(move, owner):
         return 0

@@ -2778,8 +2778,10 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
     受伤者（【奸雄】【遗计】【刚烈】【矢北】）、受伤者 + 拿来源牌的持有者（【反馈】）、
     本次【杀】的目标（【流离】）、刚失去最后一张手牌 / 装备的失主（【连营】【枭姬】）。
     """
+    # 票 04：判据读**操作末态**，是**逐张**的（``lost_cards``）⇒ 探针也带一张真牌面
+    # （空批是构造不出来的局面：``move_card`` 至少要搬一张）。牌面无关紧要，用一张【杀】。
     move_lianying = MoveEvent(
-        cards=(),
+        cards=(CardRef(card_id=0, type="slash", name="杀", suit="spade", rank=7),),
         from_zone=ZoneRef(Zone.HAND, ME),
         to_zone=ZoneRef(Zone.DISCARD),
         reason=MoveReason.DISCARD,
@@ -3274,7 +3276,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(
                 **{
                     MOVE_EVENT_KEY: MoveEvent(
-                        cards=(),
+                        # 票 04：获得的判据逐张（``gained_cards``）⇒ 探针带一张真牌面
+                        # （空批是构造不出来的局面：``move_card`` 至少要搬一张）。
+                        cards=(CardRef(card_id=0, type="slash", name="杀", suit="spade", rank=7),),
                         from_zone=ZoneRef(Zone.PROCESSING),
                         to_zone=ZoneRef(Zone.HAND, ME),
                         reason=MoveReason.PUT,
@@ -3663,7 +3667,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(
                 **{
                     MOVE_EVENT_KEY: MoveEvent(
-                        cards=(),
+                        # 票 04：失去 / 获得都逐张判 ⇒ 探针带一张真牌面
+                        # （空批是构造不出来的局面：``move_card`` 至少要搬一张）。
+                        cards=(CardRef(card_id=0, type="slash", name="杀", suit="spade", rank=7),),
                         from_zone=ZoneRef(Zone.HAND, ME),
                         to_zone=ZoneRef(Zone.DISCARD),
                         reason=MoveReason.DISCARD,

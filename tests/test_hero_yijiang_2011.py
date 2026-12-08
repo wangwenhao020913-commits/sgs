@@ -48,6 +48,7 @@ from sgs.state import (
     ActivateSkill,
     EndPhase,
     FrameKind,
+    MoveReason,
     Pass,
     Phase,
     PlayCard,
@@ -740,6 +741,64 @@ def test_shangshi_draws_up_to_the_lost_hp_after_losing_a_hand_card() -> None:
     assert len(state.player(ME).hand) == 1, "摸至 X = 1 张"
 
 
+def _drive_pending(engine: Engine, player: _Zhangchunhua, *, limit: int = 200) -> Engine:
+    """把一次挂起的**移动派发**跑到收口（``end_operation`` 返回 ``"stay"`` 之后用）。
+
+    与 :func:`_run_until_idle` 的分工：这里的承载帧是帧外操作（``engine._move_pending``），
+    栈可能已经出空、只剩这一条待续跑的派发，故循环条件必须看它。
+    """
+    for _ in range(limit):
+        if engine.pending is not None:
+            engine.submit(player.respond(engine.pending))
+            continue
+        if not engine._move_pending:
+            return engine
+        engine._step()
+    raise AssertionError("挂起的移动没有跑完")
+
+
+def test_shangshi_reads_a_hand_loss_that_is_not_the_first_step() -> None:
+    """票 04b：一条操作里"离开手牌"那一步不是首条移动时，伤逝照样被问、照样摸至 X。
+
+    构造（引擎的 ``begin_operation`` / ``end_operation``，与票 03 的多步操作同形）：一条操作
+    两条移动——先把自己的装备送进弃牌堆，再把手牌送进弃牌堆。操作末态手牌 0 < X = 1 ⇒
+    条件成立。旧读法取 ``MoveEvent.from_zone``（首条 = 装备区）⇒ 这一问静默丢掉。
+    """
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    hand_card = SLASH[0]
+    state = _zc_state(
+        SeatSpec(hp=2, hp_max=3, hand=(hand_card,), equip=(armor,)),
+        SeatSpec(hp=4),
+    )
+    engine = Engine(state, seed=7)
+    player = _Zhangchunhua()
+    engine.begin_operation(None, ME)
+    engine.move_in_frame(
+        None,
+        state.refs((armor,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=ME,
+        actor=ME,
+    )
+    engine.move_in_frame(
+        None,
+        state.refs((hand_card,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=ME,
+        actor=ME,
+    )
+    assert engine.end_operation() == "stay", "伤逝的「是否发动」把这条操作的派发挂起"
+
+    _drive_pending(engine, player)
+
+    assert any(SHANGSHI in offer for offer in player.offers), (
+        "跨区分组的操作里手牌那一组也要问伤逝"
+    )
+    assert len(state.player(ME).hand) == 1, "摸至 X = 1 张"
+
+
 def test_shangshi_no_offer_when_hand_reaches_x() -> None:
     """G1：失去一张后手牌数仍 ≥ X ⇒ **候选阶段就不问**（`edge-cases.md` 总纪律 1）。"""
     state = _zc_state(
@@ -806,10 +865,20 @@ def test_shangshi_triggers_after_maxlife_increase() -> None:
 
 
 def test_shangshi_deck_out_draw() -> None:
-    """G10：牌堆见底 ⇒ 摸牌短摸即平局（既有 ``draw_for_hand`` 语义，不另造判据）。"""
+    """G10：牌堆见底 ⇒ 摸牌短摸即平局（既有 ``draw_for_hand`` 语义，不另造判据）。
+
+    **票 04a 的形状订正（用例的场景，不是判据）**：整条使用链是**一条操作**，「失去手牌」
+    的 ``MOVE_AFTER`` 因此挪到**最终落点之后**。用【杀】时那张牌已经进了弃牌堆，伤逝的
+    摸牌会把弃牌堆洗回牌堆 ⇒ 两堆不再皆空、平局不发生（旧形状在"手牌 → 处理区"就派发，
+    那时两堆确实空）。要保持这条判据测的"两堆皆空的短摸"，用具名延时锦囊（终落点是判定区、
+    弃牌堆仍空）走同一条真实使用链；断言一字未改。
+    """
     state = build_state(
         pack=PACK,
-        seats=[SeatSpec(hp=2, hp_max=3, hand=(SLASH[0],), hero=ZHANGCHUNHUA), SeatSpec()],
+        seats=[
+            SeatSpec(hp=2, hp_max=3, hand=(INDULGENCE,), hero=ZHANGCHUNHUA),
+            SeatSpec(),
+        ],
         deck=(),
         turn_seat=ME,
         phase=Phase.PLAY,
@@ -817,7 +886,7 @@ def test_shangshi_deck_out_draw() -> None:
     )
     engine = Engine(state, seed=7)
     player = _Zhangchunhua()
-    engine.start_use(state.card(SLASH[0]), source=ME, targets=(TARGET,))
+    engine.start_use(state.card(INDULGENCE), source=ME, targets=(TARGET,))
 
     _run_until_idle(engine, player)
 

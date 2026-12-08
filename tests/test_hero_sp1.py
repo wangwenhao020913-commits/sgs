@@ -243,6 +243,72 @@ def test_zishu_marks_are_cleared_when_the_card_leaves_the_hand():
     assert not _has_tag(engine.state, card)
 
 
+def test_zishu_tags_the_cards_gained_anywhere_in_the_operation():
+    """票 04b：跨区分组的操作里"获得"不是首条移动 ⇒ 标记落在**真正获得的那张**上。
+
+    构造：一条操作两条移动——先把我的一张手牌弃进弃牌堆，再从牌堆获得一张（回合外）。
+    旧读法按首条移动的 ``event.card_ids`` 打标记 ⇒ 标记落在那张**刚弃掉**的牌上，真正获得
+    的那张反而没有标记。
+    """
+    leaving = _cards("peach")[0]
+    gained = _cards("dodge")[0]
+    engine, _ = _state(hand=(leaving,), turn_seat=0)
+    engine.begin_operation(None, ME)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((leaving,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=ME,
+        actor=ME,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((gained,)),
+        to_zone=ZoneRef(Zone.HAND, ME),
+        reason=MoveReason.DRAW,
+        owner=ME,
+        actor=ME,
+    )
+    engine.end_operation()
+    assert _has_tag(engine.state, gained), "真正获得的那张带「自书」标记"
+    assert leaving not in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, leaving), "没获得的那张不该被打标"
+
+
+def test_zishu_clears_the_mark_when_the_hand_group_is_not_the_first_step():
+    """票 04b：寿命②读整条操作——"离开手牌"不是首条移动时，带标记的那张照样清标记。
+
+    构造：一条操作两条移动——先从牌堆获得一张（回合外），再把带标记的那张手牌弃掉。
+    旧读法只看首条移动（来源 = 牌堆）⇒ ``_leaves_my_hand`` 为假，弃掉的那张留着过期标记。
+    """
+    tagged = _cards("peach")[0]
+    gained = _cards("dodge")[0]
+    engine, _ = _state(hand=(tagged,), turn_seat=0)
+    _tag(engine, tagged)
+    engine.begin_operation(None, ME)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((gained,)),
+        to_zone=ZoneRef(Zone.HAND, ME),
+        reason=MoveReason.DRAW,
+        owner=ME,
+        actor=ME,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((tagged,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=ME,
+        actor=ME,
+    )
+    engine.end_operation()
+    assert tagged in engine.state.discard
+    assert not _has_tag(engine.state, tagged), "离开手牌即清标记（首条不是手牌那组）"
+    assert _has_tag(engine.state, gained), "同一条操作里获得的牌照常打标"
+
+
 def test_zishu_marks_are_swept_at_the_next_turn_start():
     """寿命①：**回合开始时清除**（`TURN_START` 簿记钩子）——牌留在手里、标记消失。
 

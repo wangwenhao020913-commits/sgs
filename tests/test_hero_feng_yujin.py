@@ -419,6 +419,77 @@ def test_no_draw_when_the_marked_card_enters_discard_from_another_zone():
     assert not engine.state.tags_of(card)
 
 
+def test_the_owner_draws_when_the_marked_discard_is_not_the_first_step() -> None:
+    """票 04b：一条操作里"带标记的牌进弃牌堆"不是首条移动 ⇒ 标签效果照样触发、照样摸 1 张。
+
+    构造：先把手里的【赤兔】置入自己的装备区（不是弃牌步），再把带【定乱】标记的牌弃进
+    弃牌堆。旧读法只看首条移动（去向 = 装备区）⇒ 条件恒假，摸牌静默丢掉。
+    """
+    marked = _cards("peach")[0]
+    horse = _cards("chitu")[0]
+    engine = _engine(seats=[SeatSpec(hero=YUJIN, hand=(marked, horse)), SeatSpec()])
+    _tag(engine, marked)
+    before = len(engine.state.player(0).hand)
+    engine.begin_operation(None, 0)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((horse,)),
+        to_zone=ZoneRef(Zone.EQUIP, 0),
+        reason=MoveReason.PUT,
+        owner=0,
+        actor=0,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((marked,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+    engine.end_operation()
+    assert marked in [int(card) for card in engine.state.discard]
+    assert len(engine.state.player(0).hand) == before - 2 + 1, (
+        "带标记的那张各摸 1 张（首条不是弃牌步）"
+    )
+
+
+def test_only_the_discard_step_pays_when_an_operation_mixes_use_and_discard() -> None:
+    """票 04b：一条操作里既有"使用进弃牌堆"又有"弃置进弃牌堆" ⇒ **只有弃置那步**摸 1 张。
+
+    两张都带【定乱】标记。旧读法按首条移动判（``reason = USE``）⇒ 整条不触发、一张都不摸。
+    """
+    used = _cards("slash")[0]
+    discarded = _cards("slash")[1]
+    engine = _engine(
+        seats=[SeatSpec(hero=YUJIN, hand=(used, discarded)), SeatSpec()]
+    )
+    _tag(engine, used)
+    _tag(engine, discarded)
+    before = len(engine.state.player(0).hand)
+    engine.begin_operation(None, 0)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((used,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.USE,
+        owner=0,
+        actor=0,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((discarded,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+    engine.end_operation()
+    assert len(engine.state.player(0).hand) == before - 2 + 1, (
+        "使用进弃牌堆不算触发、弃置那张摸 1 张"
+    )
+
+
 # ---------------------------------------------------------------------------
 # §定乱：轮边界派发，只问持有者 + 目标侧限次（框架票 02 + feng-yujin 票 07 / 08）
 # ---------------------------------------------------------------------------

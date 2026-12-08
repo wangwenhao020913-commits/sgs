@@ -321,7 +321,11 @@ class _OperationCursor:
       留在帧上，续跑完、承载帧重入时被 :meth:`Engine.move_in_frame` /
       :meth:`Engine.end_operation` **消费**；
     - ``first_to_top`` / ``first_actor``：``MoveEvent`` 的首条兼容字段（``to_top`` / ``actor``）
-      来自**首条移动**，与票 07 的单移动载荷逐字段相同。
+      来自**首条移动**，与票 07 的单移动载荷逐字段相同；
+    - ``frame``：**开这条操作的那条帧**（票 04 的加法）。游标住帧私有槽，而子帧的数据是
+      ``dict(父帧.data)`` 的**浅拷贝**（``use_push_resolve`` 把 USE 帧整个抄给 RESOLVE 帧），
+      所以一条游标可以同时出现在两条帧的 ``data`` 里。据此判"这条游标属不属于我"：不属
+      就当作没有（子帧的移动各自开操作，不能登记进外层的使用链操作）。
     """
 
     cause: Cause | None
@@ -331,6 +335,7 @@ class _OperationCursor:
     first_to_top: bool = False
     first_actor: int | None = None
     dispatched: bool = False
+    frame: Frame | None = None
 
 
 _EQUIP_SLOT_SCANNED = "equip_slot_scanned"
@@ -2950,6 +2955,14 @@ class Engine:
         prior_actor = frame.data.get(MATCH_ACTOR_KEY)
         had_actor = MATCH_ACTOR_KEY in frame.data
         frame.data[MATCH_ACTOR_KEY] = actor
+        # **外层的操作游标要在派发期间摘掉**（票 04）：整条使用链开成一条操作之后，USE 帧上
+        # 会一直挂着它的游标；本时机里的钩子搬牌（【勤政】的取牌一类）是**另一次**因果操作，
+        # 不能登记进外层操作——否则它们落地时不派发、还要等使用结算结束才一起派发
+        # （`_dispatch_move_after` 对 `MOVE_AFTER` 的钩子已经是这个姿态，这里补上其它时机）。
+        # 还原会把外层游标放回去；钩子自己开的操作在它的调用里收口。
+        prior_done = frame.data.get(_MOVE_DONE)
+        had_done = _MOVE_DONE in frame.data
+        frame.data.pop(_MOVE_DONE, None)
         try:
             control = dispatch_timing(self, frame, timing)
         finally:
@@ -2957,6 +2970,10 @@ class Engine:
                 frame.data[MATCH_ACTOR_KEY] = prior_actor
             else:
                 frame.data.pop(MATCH_ACTOR_KEY, None)
+            if had_done:
+                frame.data[_MOVE_DONE] = prior_done
+            else:
+                frame.data.pop(_MOVE_DONE, None)
         if control == "stay":
             frame.data["_pending_timing"] = key
         else:
@@ -2964,8 +2981,21 @@ class Engine:
         return control
 
     def dispatch_seam(self, frame: Frame, kind: SeamKind) -> Control:
-        """派发一个**帧内接缝**（票 12 §Q12 / 票 30）：键不是 ``Timing``。"""
-        return dispatch_seam(self, frame, kind)
+        """派发一个**帧内接缝**（票 12 §Q12 / 票 30）：键不是 ``Timing``。
+
+        与外层**操作游标**的关系同 :meth:`emit_frame_timing`（票 04）：接缝里的钩子搬牌是
+        另一次因果操作，派发期间把外层游标摘掉、派发后还原。
+        """
+        prior_done = frame.data.get(_MOVE_DONE)
+        had_done = _MOVE_DONE in frame.data
+        frame.data.pop(_MOVE_DONE, None)
+        try:
+            return dispatch_seam(self, frame, kind)
+        finally:
+            if had_done:
+                frame.data[_MOVE_DONE] = prior_done
+            else:
+                frame.data.pop(_MOVE_DONE, None)
 
     def provider_registered(self, skill_id: str) -> bool:
         """技能层有没有登记这条 ``skill_id`` 的**提供者回调**（票 09）。
@@ -6051,6 +6081,7 @@ class Engine:
             _OperationCursor(
                 cause=self._active_cause() if cause is None else cause,
                 actor=actor,
+                frame=frame,
             ),
         )
 
@@ -6080,6 +6111,7 @@ class Engine:
         cursor = _OperationCursor(
             cause=self._active_cause() if cause is None else cause,
             actor=actor,
+            frame=frame,
         )
         self._set_operation_cursor(frame, cursor)
         return cursor
@@ -6131,9 +6163,19 @@ class Engine:
         return frame
 
     def _operation_cursor(self, frame: Frame | None) -> _OperationCursor | None:
-        """当前操作的游标（帧私有槽；帧外移动回落引擎实例槽）。"""
+        """当前操作的游标（帧私有槽；帧外移动回落引擎实例槽）。
+
+        **只认自己那条帧的游标**（票 04）：子帧的数据是父帧 ``data`` 的浅拷贝
+        （``steps.use_push_resolve`` 把 USE 帧整个抄给 RESOLVE 帧），一条游标因此可能出现在
+        两条帧的 ``data`` 里。若不做身份核对，RESOLVE 子帧里的每一次搬牌都会登记进外层
+        "使用牌"那条操作——它们落地时既不派发、又要等使用结算结束才一起派发。游标上记着
+        开它的帧（:attr:`_OperationCursor.frame`），身份不符就当没有。
+        """
         if frame is not None:
-            return frame.data.get(_MOVE_DONE)
+            cursor = frame.data.get(_MOVE_DONE)
+            if cursor is None or cursor.frame is not frame:
+                return None
+            return cursor
         return self._move_operation
 
     def _set_operation_cursor(
@@ -6155,18 +6197,10 @@ class Engine:
         ``after_holder`` / ``actor`` / ``to_top``）取**首条移动**，单移动操作因此与票 07
         逐字段相同；整条操作（全部 ``MoveStep`` + 起因 + 操使者）挂在 ``operation`` 上。
 
-        ``use_card``（2026-12-08 专有规则，票 04 删除）：只在首条移动是 ``reason = USE``
-        时从承载帧的 ``card`` 取——它就是"这次使用的那张牌"。使用装备牌时 = 那张装备牌
-        本身，故 :func:`~sgs.skills.move_after.loses_card` 能认出"处理区只是途经点、真正的
-        落点是自己装备区"；转化使用时 = 虚拟牌，与来源实体牌 id 不同 ⇒ 照算失去。
-        帧私有事实，不进记录流。
+        票 04 删掉了 ``use_card``：失去判据改读**操作末态**，"使用装备牌不算失去"由
+        "末态仍在其装备区"自然得出，不再需要从承载帧的 ``card`` 特认那张牌。
         """
         first = cursor.steps[0]
-        use_card: CardRef | None = None
-        if frame is not None and first.reason is MoveReason.USE:
-            used = frame.data.get("card")
-            if isinstance(used, CardRef):
-                use_card = used
         return MoveEvent(
             cards=first.cards,
             from_zone=first.from_zone,
@@ -6176,7 +6210,6 @@ class Engine:
             after_holder=first.to_zone.seat,
             actor=cursor.first_actor,
             to_top=cursor.first_to_top,
-            use_card=use_card,
             operation=MoveOperation(
                 cause=cursor.cause,
                 actor=cursor.actor,

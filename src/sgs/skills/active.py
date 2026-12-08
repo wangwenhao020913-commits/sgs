@@ -165,7 +165,7 @@ from .use_after import JIANYING_FLOW, _jianying_condition
 # 算不算获得 / 失去手牌"——那是 :mod:`sgs.skills.move_after` 的**唯一**判据（票 24 的口径），
 # 不在技能里抄第二份。import 方向与上面 `use_after` 那一行同姿态：`move_after` 只反向依赖
 # `catalog` 末尾 import 之前就已定义的声明面，不依赖本模块 ⇒ 不回环。
-from .move_after import gains_card, loses_card, move_event
+from .move_after import gains_card, loses_card, lost_cards, move_event
 # 【琴音】的帧私有键（本局弃牌步实际弃置的张数）：谋姜维【挑衅】② 读同一份计数
 # （`PHASE_DISCARD_END` 的阶段体帧上由 `_phase_discard_end` 并进）。
 from .phase_body import QINYIN_HAND_DISCARDS_KEY
@@ -14539,7 +14539,11 @@ def _runwei_move_condition(host: Any, frame: Any) -> bool:
 
 
 def _runwei_move(host: Any, frame: Any) -> Any:
-    """`MOVE_AFTER` 的三段（互斥 / 并存都按事件判）。"""
+    """`MOVE_AFTER` 的三段（互斥 / 并存都按事件判）。
+
+    **票 04b**：累计段读**整条操作里失去的牌数**（``lost_cards``，操作末态），不再取首条
+    移动的 ``len(event.cards)`` —— 跨区分组的一条操作（手牌 + 装备区）里首条只是其中一组。
+    """
     owner = int(frame.data["skill_owner"])
     state = host.state
     event = move_event(frame)
@@ -14567,10 +14571,11 @@ def _runwei_move(host: Any, frame: Any) -> Any:
         return None
     if (_runwei_flags(state, owner) & _PHASE_USE_MASK) >> _PHASE_USE_SHIFT != 1:
         return None
-    if not loses_card(event, owner):
+    lost_cards_here = lost_cards(event, owner)
+    if not lost_cards_here:
         return None
     lost = (flags & _RUNWEI_LOST_MASK) >> _RUNWEI_LOST_SHIFT
-    lost = min(7, lost + len(event.cards))
+    lost = min(7, lost + len(lost_cards_here))
     flags = (flags & ~_RUNWEI_LOST_MASK) | (lost << _RUNWEI_LOST_SHIFT)
     if lost >= last_gain:
         flags |= _RUNWEI_EXTRA

@@ -1287,15 +1287,15 @@ STANDARD_108_REPLAY_BYTES: dict[str, tuple[int, str]] = {
     "32-five-grains-selection": (616627, "763abe5dd5d45903dadec8221f685426fa8ef3a30c75b17f64be7d983e438756"),
     "33-borrowed-sword-use-slash": (1153754, "66bdd294511737d3f0f4b862764c1cd69a7e42e3c56534ee453b278684ff28e2"),
     "34-dismantle-or-snatch-equip-judge": (387270, "76fd5edd7e342ce1247ec4423d1a5a8ea90b7710cd3f89619852bbe43c3ed404"),
-    "35-hero-damage-points": (539134, "392a8482eef78bc1798eb394618da634d6ef747dad794c23601a2875244f984b"),
-    "36-hero-rejudge-cycle": (450456, "1213a410e5432c3cb4482acdfe3673c1783da1694e08cb27ee4f8c181e36103a"),
+    "35-hero-damage-points": (534632, "832ef631a6353a366e588e1274b7c00b9d2341b61aaed2d5e4a77efc1f5c935a"),
+    "36-hero-rejudge-cycle": (445706, "fedd24cd3ca641772cea9008de1e543c73975c937e2ecefa5be35d430cdf9df1"),
     "37-hero-lord-request": (635405, "33b5254f41ce1cdc337dcee8aaa116cdb825c19348ce9661267e161aa70f2853"),
-    "38-hero-lost-cards": (875897, "82bd79f11cc5e49637b47df8fae85993e02a9e48ee60fabb7b9366797155979e"),
-    "39-hero-target-pool": (2628033, "bc06ad3fcce3c66f48a641bb44955f21acf363f2403b11e2c7af053fc08326c5"),
-    "40-hero-wushuang": (368758, "042936292458f22bd4934a1a9b9368418bf30aa80f45314e8a7b7d71db6342da"),
-    "41-hero-guanxing": (833739, "4485f5e7989e8b9c8e11f0b09257d14b8cc80128b143bf4bfe0a9ca7a92ac6ed"),
+    "38-hero-lost-cards": (869218, "0603e2ce83ad6776ed901592ccdfce40e90e08fc5cf6d4eb074e376dc4cb4d8b"),
+    "39-hero-target-pool": (2611167, "890be7ae9e4ff004d06989ebd65aa43baee484e7cf56604ff56e11809c766617"),
+    "40-hero-wushuang": (366095, "b518864b530934d0bc78239d82e029510c54e49650b9ef4530bf6868cb0d2d36"),
+    "41-hero-guanxing": (827629, "740792e7128e8f54511e684c8048868dc764ad348daa145ed4c9ebf3a2237c15"),
     "42-hero-transform": (846531, "0a1ab588756eb81e552fd003abdacf139d460407ffd9935a7ae2f4f98c8bbddb"),
-    "43-double-sword-opposite-gender": (399066, "236def7050b9363a16a75c8a2f8d044b496a8196e14ba903dff166c142440f9d"),
+    "43-double-sword-opposite-gender": (395710, "ee721249a5b21f42b59b51cf34bf002a592e114db0fcca303b07831b8abccb02"),
     "44-preactivation-cancel-no-side-effect": (200292, "db97749ca177b122f937f89faf79520c9102083cf011169d28109e25bcb1a072"),
     "45-borrowed-sword-auto-handover": (493681, "ff6e46389b9c29e6165c9a2b2410ba45284c9b8f4e02c1cd945d8898f0026667"),
     "46-borrowed-sword-transform-slash": (1150944, "b39186d0c659f881e1b9f6f948f6c7bcc1267ae61d9903f654a1b924eb074df3"),
@@ -1370,6 +1370,25 @@ M5 的 8 条与 M6 的 5 条同一批重录（它们不在 47 条冻结表里，
 换序；合计新增 1,436 条 `card_event`）。`goals.py` 判据一条未改、一条未放宽，种子一个也没
 重选；`M1_FROZEN_TRAJECTORIES` 同批重算（六条 tape 去掉 `answers_seq` 后逐条相同）。
 体积 51,694,572 字节 ≈ 49.30 MiB / 单文件最大 3,364,005 字节，**没有越预算**。
+
+**第六次显式重基线（2026-12-09，shan-shenzhaoyun 票 04a，用户 E1 已签）**：失去判据改成
+**操作末态**，且整条使用链（手牌 → 处理区 → 最终落点）开成**一条操作**（票 03 的
+(a)/(b)/(c)），`MOVE_AFTER` 因此**每次使用只派发一次**、且发生在最终落点之后（原先
+"手牌 → 处理区"与"处理区 → 弃牌堆"各派发一次）。重录 `pytest tests/test_replays.py
+--update-golden`，**只有 9 条变**（`35 / 36 / 38 / 39 / 40 / 41 / 43 / 50 / 58`），其中 7 条
+在本表（`50 / 58` 不在表里、由逐文件比对覆盖）。逐条核对（剥 `seq` / `answers_seq` /
+`check_seq` 后比对）：**query / action / card_move / 其它 delta / frame 一条不差**，变化的
+只有 `MOVE_AFTER` 时机记录的**条数与位置**——每次使用少一条（两条合成一条、挪到
+`processing → 弃牌堆` 之后），外加 `39` 少一条**重复的** `USE_CHOOSE_TARGET`（旧形状里
+"手牌 → 处理区"的派发在 `use_choose_target` 内挂起，续跑重入那一步时会补记一次；派发挪走
+之后这条重入不存在了）。另外，**时机派发期间的钩子搬牌仍是独立操作**（`emit_frame_timing` /
+`dispatch_seam` 在派发期间摘掉外层操作游标，与 `MOVE_AFTER` 的既有姿态一致）：43 的
+【雌雄双股剑】弃牌那一步因此保留自己的派发（43 的 `MOVE_AFTER` 比"钩子并入外层"的形状
+多 1 条）。合计 `MOVE_AFTER`：35 59→42、36 64→46、38 96→71、39 202→142、40 24→14、
+41 63→40、43 47→34、50 10→7、58 11→9；`39` 另有一条 `USE_CHOOSE_TARGET`（59→58）。
+`goals.py` 判据一条未改、一条未放宽，种子一个也没重选；`M1_FROZEN_TRAJECTORIES`
+同批复核（六条决策轨迹不变）。体积只减不增（35 −4,502 / 36 −4,750 / 38 −6,679 /
+39 −16,866 / 40 −2,663 / 41 −6,110 / 43 −3,356 / 50 −773 / 58 −527），预算未动。
 """
 
 

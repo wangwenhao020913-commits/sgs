@@ -69,7 +69,7 @@ from .catalog import (
 # 受伤者自校、可结算来源、无渠道牌的 1 点伤害子帧。`hero_mou_gong_neng.py` 已有同姿态的
 # 跨模块私有 import（它取 `_slash_damage_target`），不是本模块新开的先例。
 from .damage_after import _ganglie_source, _hurt_owner, _push_ganglie_damage
-from .move_after import discard_loss, loses_card, move_event
+from .move_after import discard_loss, lost_cards, move_event
 from .virtual import pure_virtual_card
 
 __all__ = [
@@ -451,8 +451,9 @@ def _yingwu_finish(host: Any, frame: Any) -> Any:
 #   :func:`sgs.skills.damage_after._ganglie_source`（账本 L1932 的同一判据）。
 # - **链的终止**：不加人为轮数上限；"执行选项 1 时两侧都没牌"⇒ 该段不执行、链收口；
 #   "执行选项 2 时来源已阵亡"⇒ 不压帧、链收口（L1824 的"无合法目标 ⇒ 该段不执行"）。
-# - **【清俭】的「仅一张」= 这批恰好一张**（用户裁「这批恰好一张」）：`len(move.cards) == 1`，
-#   一次弃 2 张（弃牌阶段 / 缔盟 / 寒冰剑）整条不触发。
+# - **【清俭】的「仅一张」= 这条操作里恰好一张失去**（用户裁「这批恰好一张」；票 04b 起读
+#   **整条操作**的 ``lost_cards``，不是首条移动的 ``len(move.cards)``）：一次弃 2 张（弃牌
+#   阶段 / 缔盟 / 寒冰剑）整条不触发；跨区分组的一条操作里"被弃置的那张"不是首条时照常问。
 # - **【清俭】的"是否发动"是手写确认**（不走引擎的 `SKILL_ACTIVATION`）：引擎那一问的
 #   答案缓存不含"这次派发的范围"（账本 L1255），同一帧里第二次弃置会复用第一次的 Pass；
 #   `ask_option` 的缓存带范围键（M6 票 20）⇒ 每次移动各问一次（用户 2026-12-08 窗口报障）。
@@ -460,7 +461,7 @@ def _yingwu_finish(host: Any, frame: Any) -> Any:
 #   （``round_use_counts`` 的组合键 = 实例键 + 角色 id），复位点 = 引擎的
 #   ``reset_round_skill_state``（轮次 +1 那一刻清空，即"每轮结束后"——新轮第一次发动读到 0，
 #   故"每轮开始时技能弃牌"不会被上一轮的记录挡住）。用户 2026-12-08 逐条裁定。
-# - 「被弃置」= :func:`~sgs.skills.move_after.loses_card` + :func:`~sgs.skills.move_after.discard_loss`
+# - 「被弃置」= :func:`~sgs.skills.move_after.lost_cards`（操作末态的失去）+ :func:`~sgs.skills.move_after.discard_loss`
 #   （重铸 / 拼点 / 顶替 / 置入弃牌堆 / 判定区离场都不算）。
 # ---------------------------------------------------------------------------
 
@@ -729,23 +730,29 @@ def _mark_qingjian_used(state: GameState, owner: int, seat: int) -> None:
 
 
 def _mou_qingjian_condition(host: Any, frame: Any) -> bool:
-    """触发条件：某角色**恰好一张**牌被弃置（这批恰好一张）∧ 本轮还没对他用过。
+    """触发条件：某角色**恰好一张**牌被弃置（这条操作里恰好一张失去）∧ 本轮还没对他用过。
 
-    弃置判据 = :func:`loses_card`（牌真正离开其手牌 / 装备区）+ :func:`discard_loss`
-    （直接弃置 / 别人动手弃置）；重铸、拼点、顶替、置入弃牌堆、判定区离场都不算。
+    弃置判据 = :func:`discard_loss`（直接弃置 / 别人动手弃置）；重铸、拼点、顶替、置入
+    弃牌堆、判定区离场都不算。**「仅一张」= 整条操作里失去的牌恰好一张**（票 04b）：
+    旧读法取首条移动的 ``len(move.cards)``，跨区 / 多步操作里"那一步"不是首条就会读错
+    张数（首条是别的一组 ⇒ 或误判成一张、或漏掉真正被弃置的那张）。
+
+    这一条同时是"哪张"的判据：:func:`_mou_qingjian` 取的就是这条操作里唯一失去的那张。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
     state = host.state
     move = move_event(frame)
-    if move is None or len(move.cards) != 1 or move.from_zone.seat is None:
+    if move is None or move.from_zone.seat is None:
         return False
     seat = int(move.from_zone.seat)
     if not state.player(seat).alive:
         # 不向死者授予（dead-actor-in-flight 票 01 的入口闸）；死者区域清空本来也不派发。
         return False
-    if not loses_card(move, seat) or not discard_loss(move):
+    if not discard_loss(move):
+        return False
+    if len(lost_cards(move, seat)) != 1:
         return False
     return not _qingjian_used(state, int(owner), seat)
 
@@ -755,6 +762,10 @@ def _mou_qingjian(host: Any, frame: Any) -> Any:
 
     两段各一个帧私有游标（**先落再动手**）：搬牌会内联派发"失去牌后"、摸牌会内联派发
     "获得牌后"，两处都可能挂起。
+
+    票 04b："哪张"读**整条操作里唯一失去的那张**（``lost_cards``），不是首条移动的
+    ``move.cards[0]``——跨区分组的操作里首条可能是一张**没有被弃置**的牌（例如手牌上装备
+    的那一组），拿它去弃牌堆里找会静默落空。
     """
     state = host.state
     owner = int(frame.data["skill_owner"])
@@ -762,7 +773,10 @@ def _mou_qingjian(host: Any, frame: Any) -> Any:
     if move is None or move.from_zone.seat is None:
         return None
     seat = int(move.from_zone.seat)
-    card_id = int(move.cards[0].card_id)
+    lost = lost_cards(move, seat)
+    if len(lost) != 1:
+        return None
+    card_id = int(lost[0].card_id)
     # **逐次移动各问一次**：「是否发动」走**手写** `ask_option`，不走引擎的
     # `SKILL_ACTIVATION`——后者的答案缓存键只按 `(时机, 派发键, 层号, 座位, 轮次)` 取槽、
     # **不含这次派发的范围**（账本 L1255 的既有裁定），于是同一帧里第二次"恰好一张被弃置"
