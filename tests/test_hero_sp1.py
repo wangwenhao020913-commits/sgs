@@ -26,8 +26,19 @@ from __future__ import annotations
 
 from sgs.data import CardTagType, RuleConfig, Suit, load_content_pack, hero_skill_id
 from sgs.engine import Engine
-from sgs.skills import CATALOG, RejudgeChooser
-from sgs.skills.hero_sp1 import FANXIANG, HUANSHI, LIANGZHU, XIAOJI_SP, ZISHU, YINGYUAN
+from sgs.skills import CATALOG, RejudgeChooser, SkillSourceKind, resolve_instances
+from sgs.skills.hero_sp1 import (
+    BAOBIAN,
+    FANXIANG,
+    HUANSHI,
+    LIANGZHU,
+    XIAHOUBA_PAOXIAO,
+    XIAHOUBA_SHENSU,
+    XIAHOUBA_TAOXIN,
+    XIAOJI_SP,
+    ZISHU,
+    YINGYUAN,
+)
 from sgs.state import (
     ActivateSkill,
     CardTag,
@@ -39,6 +50,7 @@ from sgs.state import (
     SelectCards,
     SelectOption,
     SelectOptions,
+    QueryKind,
     SubstituteJudgeCard,
     UseCard,
     WindowCause,
@@ -47,7 +59,15 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from support import PassPlayer, SeatSpec, build_state, cards_of_type, run_queries, run_turns
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    ran_timing,
+    run_queries,
+    run_turns,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 
@@ -1504,3 +1524,334 @@ def test_huanshi_resumes_the_rejudge_without_moving_twice():
     assert judge_card not in engine.state.processing, "原判定牌不得滞留处理区"
     assert heart in engine.state.discard, "新判定牌结算后进弃牌堆"
     assert Timing.PHASE_PLAY_START in _timings(engine), "红桃 ⇒ 不跳过出牌阶段"
+
+
+# ---------------------------------------------------------------------------
+# 夏侯霸（sp1-xiahouba 票 01/02）：【豹变】的派生 + 三条 ☆ 技能
+#
+# 牌面（用户素材 `/mnt/d/SGS_HEROS/SP武将组1/夏侯霸/技能.txt` L11–L24）：
+#
+#     豹变　锁定技，若你的体力值：不大于3，你视为拥有技能“挑衅”；不大于2，你视为拥有
+#           技能“咆哮”；为1，你视为拥有技能“神速”。
+#
+# 用户 2026-12-08 签的口径 = 「视为拥有」是普通实例（可单独失效 / 失去），A 被失效 /
+# 失去 ⇒ B 直接失去（不是失效）；派生层的引擎级合成反例住 `tests/test_engine_derived.py`。
+# ---------------------------------------------------------------------------
+
+XIAHOUBA = "xiahouba"
+
+
+def _xiahouba_state(
+    *,
+    hp: int = 4,
+    own_hand: tuple[int, ...] = (),
+    foe_hand: tuple[int, ...] = (),
+    seats: int = 2,
+    turn_seat: int = 0,
+):
+    specs = [SeatSpec(hero=XIAHOUBA, hp=hp, hp_max=4, hand=own_hand), SeatSpec(hand=foe_hand)]
+    specs.extend(SeatSpec() for _ in range(seats - 2))
+    used = (*own_hand, *foe_hand)
+    return build_state(
+        pack=PACK,
+        seats=specs,
+        deck=_deck_excluding(*used),
+        turn_seat=turn_seat,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=seats),
+    )
+
+
+def _owned(state, seat: int = 0) -> set[str]:
+    return {
+        instance.skill_id
+        for instance in resolve_instances(state)
+        if instance.owner == seat
+    }
+
+
+def _drive_engine(engine: Engine, driver, stop, *, limit: int = 4000) -> Engine:
+    """逐步推进：没有挂起询问就 `_step`，有就交给脚本应答；到 ``stop`` 停。"""
+    for _ in range(limit):
+        if stop(engine):
+            return engine
+        if engine.pending is None:
+            engine._step()
+            if engine.finished:
+                return engine
+            continue
+        engine.submit(driver.respond(engine.pending))
+    raise AssertionError("步数上限内没有到达停止条件")
+
+
+def test_xiahouba_lands_in_sp1_with_four_skills():
+    """数据面：sp1 表里一条夏侯霸（蜀 / 男 / 4 体力），三条 ☆ 都由【豹变】派生。"""
+    from sgs.data import load_heroes
+
+    table = load_heroes("sp1")
+    hero = next(item for item in table.heroes if item.id == XIAHOUBA)
+    assert (hero.kingdom.value, hero.gender.value, hero.hp_max) == ("shu", "male", 4)
+    assert hero.true_name == "夏侯霸"
+    assert hero.version == "sp1"
+    assert hero.enabled is True
+    assert [(skill.id, skill.granted_by) for skill in hero.skills] == [
+        ("baobian", None),
+        ("taoxin", "baobian"),
+        ("paoxiao", "baobian"),
+        ("shensu", "baobian"),
+    ]
+    assert all(
+        hero_skill_id(XIAHOUBA, skill.id) in CATALOG for skill in hero.skills
+    )
+
+
+def test_baobian_derives_the_star_skills_by_hp():
+    """阈值逐值：4 ⇒ 无；3 ⇒ 挑衅；2 ⇒ +咆哮；1 ⇒ +神速（来源 = 派生实例）。"""
+    state = _xiahouba_state(hp=4)
+    assert _owned(state) == {BAOBIAN}
+
+    state.player(0).hp = 3
+    assert _owned(state) == {BAOBIAN, XIAHOUBA_TAOXIN}
+
+    state.player(0).hp = 2
+    assert _owned(state) == {BAOBIAN, XIAHOUBA_TAOXIN, XIAHOUBA_PAOXIAO}
+
+    state.player(0).hp = 1
+    assert _owned(state) == {
+        BAOBIAN,
+        XIAHOUBA_TAOXIN,
+        XIAHOUBA_PAOXIAO,
+        XIAHOUBA_SHENSU,
+    }
+
+    instance = next(
+        item for item in resolve_instances(state) if item.skill_id == XIAHOUBA_SHENSU
+    )
+    assert instance.source.kind is SkillSourceKind.DERIVED, "视为拥有 = 真实例（派生来源）"
+
+
+def test_baobian_star_skills_are_not_on_the_hero_card():
+    """数据侧的 `granted_by` 让三条 ☆ 不进武将牌载体；它们只由派生层产出。"""
+    from sgs.data import hero_card_skill_ids
+
+    assert set(hero_card_skill_ids(XIAHOUBA, pack_id="sp1")) == {BAOBIAN}
+
+
+def test_baobian_source_loss_takes_the_star_skills_with_it():
+    """【豹变】失去 ⇒ 三条 ☆ 一并失去（不是失效；`include_suppressed` 里也不在）。"""
+    state = _xiahouba_state(hp=1)
+    engine = Engine.from_state(state, seed=7)
+    assert XIAHOUBA_SHENSU in _owned(state)
+
+    assert engine.lose_skill(0, BAOBIAN) is True
+
+    assert _owned(state) == set()
+    assert not any(
+        instance.skill_id
+        in (XIAHOUBA_TAOXIN, XIAHOUBA_PAOXIAO, XIAHOUBA_SHENSU)
+        for instance in resolve_instances(state, include_suppressed=True)
+    )
+
+
+def test_baobian_star_skill_can_be_suppressed_and_lost_on_its_own():
+    """B 是普通实例：座位级失效只挡 B（A 是锁定技）；`lose_skill(B)` 永久删除它。"""
+    state = _xiahouba_state(hp=3)
+    engine = Engine.from_state(state, seed=7)
+    assert XIAHOUBA_TAOXIN in _owned(state)
+
+    assert engine.suppress_skills(0, "test.suppressor") is True
+    assert XIAHOUBA_TAOXIN not in _owned(state), "B 被无效"
+    assert XIAHOUBA_TAOXIN in {
+        instance.skill_id
+        for instance in resolve_instances(state, include_suppressed=True)
+        if instance.owner == 0
+    }, "无效 ≠ 失去：实例还在"
+
+    assert engine.clear_suppression(0, "test.suppressor") is True
+    assert XIAHOUBA_TAOXIN in _owned(state)
+
+    assert engine.lose_skill(0, XIAHOUBA_TAOXIN) is True
+    assert XIAHOUBA_TAOXIN not in _owned(state)
+    assert not any(
+        instance.skill_id == XIAHOUBA_TAOXIN
+        for instance in resolve_instances(state, include_suppressed=True)
+    ), "被单独删除 ⇒ 即使【豹变】仍在、体力仍 ≤3，也不再产出"
+
+
+class _XiahoubaDriver:
+    """夏侯霸方脚本：确认【挑衅】的预发动、答【神速】的各问；对面按 ``use_slash`` 应答。"""
+
+    def __init__(self, *, use_slash: bool = True, shensu_items: str | None = None):
+        self.use_slash = use_slash
+        self.shensu_items = shensu_items
+
+    def respond(self, query):
+        kind = query.kind
+        if kind == QueryKind.PLAY_PHASE and query.actor == 0:
+            if XIAHOUBA_TAOXIN in (getattr(query, "preactivations", None) or {}):
+                return ActivateSkill(
+                    skill_id=XIAHOUBA_TAOXIN,
+                    answers_seq=query.seq,
+                    choices=("seat:1",),
+                )
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+        if kind == QueryKind.SKILL_ACTIVATION and getattr(query, "skill_id", None) == XIAHOUBA_SHENSU:
+            return query.legal_actions[0]
+        if kind == QueryKind.SELECT_OPTION:
+            skill_id = str(getattr(query, "skill_id", ""))
+            if skill_id.endswith(":items") and self.shensu_items is not None:
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == self.shensu_items:
+                        return action
+            if ":target:" in skill_id:
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and str(action.choice).startswith("seat:"):
+                        return action
+        if (
+            kind == QueryKind.RESPOND
+            and query.actor == 1
+            and query.cause is WindowCause.TAOXIN
+        ):
+            if self.use_slash:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard):
+                        return action
+            for action in query.legal_actions:
+                if isinstance(action, Pass):
+                    return action
+        if kind == QueryKind.SELECT_CARDS:
+            return query.legal_actions[0]
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        for action in query.legal_actions:
+            if isinstance(action, EndPhase):
+                return action
+        return query.legal_actions[0]
+
+
+def test_taoxin_target_uses_a_slash_on_xiahouba():
+    """目标选选项 1：对夏侯霸使用一张【杀】（伤害照常结算）。"""
+    slash = _cards("slash")[0]
+    dodge = _cards("dodge")[0]
+    state = _xiahouba_state(hp=3, foe_hand=(slash, dodge))
+    engine = Engine.from_state(state, seed=7)
+    driver = _XiahoubaDriver(use_slash=True)
+
+    _drive_engine(engine, driver, lambda running: running.state.player(0).hp == 2)
+
+    assert slash not in engine.state.player(1).hand, "对面交出了那张【杀】"
+    assert engine.state.player(0).hp == 2, "夏侯霸没有【闪】⇒ 受到 1 点伤害"
+
+
+def test_taoxin_without_slash_falls_back_to_the_discard_branch():
+    """目标没有可用【杀】⇒ 窗口里只剩 Pass（选项 2）：夏侯霸弃其一张牌。"""
+    dodge = _cards("dodge")[0]
+    state = _xiahouba_state(hp=3, foe_hand=(dodge,))
+    engine = Engine.from_state(state, seed=7)
+    driver = _XiahoubaDriver(use_slash=False)
+
+    _drive_engine(engine, driver, lambda running: dodge in running.state.discard)
+
+    assert dodge not in engine.state.player(1).hand
+    assert dodge in engine.state.discard
+    assert engine.state.player(0).hp == 3, "没有【杀】被打出"
+
+
+def test_taoxin_has_no_offer_without_a_legal_target():
+    """目标池空（没有座位能把夏侯霸当作【杀】目标）⇒ 不产出候选（S4）。"""
+    from sgs.effects import legal_actions_for
+    from sgs.state import QueryKind as _QK
+
+    # 只有夏侯霸一人存活 ⇒ 没有"其他角色"，池必空。
+    state = _xiahouba_state(hp=3)
+    state.player(1).alive = False
+    actions = legal_actions_for(state, 0, _QK.PLAY_PHASE, answers_seq=1)
+    assert not any(
+        isinstance(action, ActivateSkill) and action.skill_id == XIAHOUBA_TAOXIN
+        for action in actions
+    )
+
+
+def test_xiahouba_star_shensu_at_hp_one_skips_judge_and_draw_and_uses_a_slash():
+    """体力 1 ⇒ 派生 ☆【神速】；回合开始选【1】⇒ 跳判定 / 摸牌 + 一张虚拟【杀】。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=XIAHOUBA, hp=1, hp_max=4), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _XiahoubaDriver(shensu_items="shensu_skip_judge_draw")
+
+    _drive_engine(engine, driver, lambda running: running.state.player(1).hp == 3)
+
+    assert not ran_timing(engine, Timing.PHASE_JUDGE), "判定阶段被跳过"
+    assert not ran_timing(engine, Timing.PHASE_DRAW), "摸牌阶段被跳过"
+    assert engine.state.player(1).hp == 3, "虚拟【杀】造成 1 点伤害"
+    assert any(
+        getattr(query, "skill_id", None) == XIAHOUBA_SHENSU
+        for record in engine.records
+        if record.kind == "query"
+        for query in (record.query,)
+    ), "这一问来自夏侯霸的 ☆【神速】（询问身份跟着实例走）"
+
+
+def test_granted_by_only_accepts_a_declared_derived_source(monkeypatch):
+    """数据面：☆ 的 `granted_by` 指向一条 NORMAL 技能时，只有**显式派生**才被接受。
+
+    正例 = 真实数据（【豹变】的 `derived_skills` 包含三条 ☆）；反例 = 把那条声明摘掉 ⇒
+    加载期 fail-closed（`heroes.granted_by_not_awakening`），不是静默放行。
+    """
+    from dataclasses import replace
+    from types import MappingProxyType
+
+    import pytest
+
+    from sgs.data import DataLoadError, load_heroes, validate_heroes
+    from sgs.skills import CATALOG as SKILL_CATALOG
+    from sgs.skills import catalog as catalog_module
+
+    raw = load_heroes("sp1").model_dump(mode="json")
+    validate_heroes(raw, file="heroes.sp1.json")  # 正例：不抛
+
+    stripped = replace(SKILL_CATALOG[BAOBIAN], derived_skills=())
+    patched = MappingProxyType({**SKILL_CATALOG, BAOBIAN: stripped})
+    monkeypatch.setattr(catalog_module, "CATALOG", patched)
+    monkeypatch.setattr("sgs.skills.CATALOG", patched)
+
+    with pytest.raises(DataLoadError) as excinfo:
+        validate_heroes(raw, file="heroes.sp1.json")
+
+    rules = [error.rule_id for error in excinfo.value.errors]
+    assert rules == ["heroes.granted_by_not_awakening"] * 3, (
+        f"摘掉派生声明后三条 ☆ 都要 fail-closed，实得 {rules}"
+    )
+
+
+def test_taoxin_pool_is_attack_range_only_not_target_legality():
+    """【空城】只让选项 1 没有合法牌，**不**把目标移出【挑衅】的目标池。
+
+    用户 2026-12-08 口径：「挑衅可选攻击范围内有你的任意目标，不管他能不能对你出杀」。
+    目标池 = 攻击范围（距离）一条；「不能成为【杀】目标」只收窄**选项 1 的候选**，
+    没有合法【杀】时响应窗口只剩 `Pass`（选项 2，已由无【杀】用例覆盖）。
+    """
+    from sgs.effects import check_targets
+    from sgs.skills.active import _taoxin_pool
+
+    slash = _cards("slash")[0]
+    state = _xiahouba_state(hp=3, foe_hand=(slash,))
+    engine = Engine.from_state(state, seed=7)
+    assert engine.grant_skill(0, "hero.zhugeliang.kongcheng") is True, (
+        "前提：夏侯霸空手 + 空城（被授予的锁定技）"
+    )
+    assert check_targets(state, 1, state.card(slash)) == (), (
+        "空城让选项 1 没有合法【杀】（候选面的前提成立）"
+    )
+    assert _taoxin_pool(state, 0) == (1,), (
+        "目标池 = 攻击范围内含你：不因空城 / 谦逊一类「不能成为目标」而排除目标"
+    )

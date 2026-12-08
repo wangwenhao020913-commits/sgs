@@ -7819,6 +7819,10 @@ class Engine:
         )
         # 失效也算"来源实例不再解析"：随来源消失的牌标签立刻清掉（票 09 验收）。
         self._prune_card_tags()
+        # **派生技能**（夏侯霸票 02）：A 被失效 ⇒ B 直接**失去**（不是失效），它的
+        # per-instance 状态必须现在清掉；`prune_skill_state` 用 include_suppressed=True，
+        # 被失效的 A 本身仍算活着，故只清 B 的那些键（A 恢复后 B 是新实例）。
+        prune_skill_state(self.state)
         return True
 
     def clear_suppression(

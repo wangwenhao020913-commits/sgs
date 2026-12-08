@@ -471,9 +471,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 274 → 278；装备 22 不变）。
     # xing-ganning 票 03：将星独具武将组2·星甘宁两条（锦帆 / 射却）⇒ 316 → 318、
     # 武将技 278 → 280（装备 22 不变）。
-    assert len(CATALOG) == 326
+    # sp1-xiahouba 票 01：SP武将组1·夏侯霸四条（豹变 + ☆挑衅 / ☆咆哮 / ☆神速）⇒ 326 → 330
+    # （武将技 288 → 292；装备 22 不变）。
+    assert len(CATALOG) == 330
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 288
+    assert len(heroes) == 292
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -555,7 +557,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 267 → 268。
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
-    assert len(expected) == 288
+    # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
+    assert len(expected) == 292
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -3641,6 +3644,15 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 card=state.card(_PROBE_CHANNEL_SLASH),
             ),
         ),
+        # 夏侯霸 ☆【咆哮】（sp1-xiahouba 票 01）：与张飞【咆哮】共用同一个只公告谓词
+        # （`_paoxiao_announces_own_slash`）⇒ 同一帧形状。
+        "hero.xiahouba.paoxiao": (
+            _HookFrame(
+                kind=FrameKind.USE,
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+            ),
+        ),
         # 【空城】/ 界【空城】：这次移动从 ME 的手牌区搬走 ≥1 张 ∧ ME 此刻手牌为空
         # （``_probe_state()`` 的 ME 手牌本来就空 ⇒ 一搬就是"非空 → 空"的边沿）。
         "hero.zhugeliang.kongcheng": (
@@ -4620,6 +4632,15 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.feng_simayi.fengzang": "多轮技能",
     "hero.feng_simayi.fuchao": "觉醒技",
     "hero.feng_simayi.weilin": "主动技能",
+    # sp1-xiahouba 票 01：SP武将组1·夏侯霸四条。
+    # 【豹变】= 锁定技 + 派生技能声明（无流水线）⇒「锁定技」；☆【咆哮】= 锁定技 +
+    # `COUNT_LIMIT` + 只公告钩子（无流水线）⇒「锁定技」；☆【挑衅】= A 族 + 一步座位流水线
+    # （无钩子）⇒「主动技能」；☆【神速】= `TURN_START` 阶段体钩子 + 一步选项流水线 ⇒
+    # 「触发技能」（与夏侯渊【神速】同一格）。
+    "hero.xiahouba.baobian": "锁定技",
+    "hero.xiahouba.taoxin": "主动技能",
+    "hero.xiahouba.paoxiao": "锁定技",
+    "hero.xiahouba.shensu": "触发技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -4662,7 +4683,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 43 → 44；票 02：马谡【散谣】（A 族 + 两步预发动流水线、无钩子）⇒ 44 → 45。
     # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族 + 两步流水线、无钩子）⇒ 45 → 46。
     # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
-    "主动技能": 47,
+    # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
+    "主动技能": 48,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -4690,7 +4712,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】（`PHASE_DRAW` 钩子 + 一步选座流水线）⇒ 50 → 51。
     # xing-ganning 票 03：星甘宁【锦帆】（弃牌阶段开始钩子 + 单步选牌，另带一条强制
     # `MOVE_AFTER` 段）/【射却】（准备阶段钩子 + 一步 `PickProvide`）⇒ 53 → 55。
-    "触发技能": 57,
+    # sp1-xiahouba 票 01：夏侯霸 ☆【神速】⇒ 57 → 58。
+    "触发技能": 58,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -4787,7 +4810,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半）
     # ⇒ 按机械判据落「转化技」格，**不进**本格（与【武神】同姿态）。
     # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
-    "锁定技": 73,
+    # sp1-xiahouba 票 01：夏侯霸【豹变】/ ☆【咆哮】⇒ 73 → 75。
+    "锁定技": 75,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     "转化技": 23,
@@ -5024,7 +5048,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 326
+    assert len(SKILL_SHAPE) == len(CATALOG) == 330
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5321,8 +5345,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
     # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
-    assert len(inside) == 189
-    assert len(outside) == 137
+    assert len(inside) == 191
+    assert len(outside) == 139
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

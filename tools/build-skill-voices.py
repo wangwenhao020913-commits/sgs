@@ -55,6 +55,17 @@ VARIANTS: dict[str, dict[int, str]] = {
     "hero.huangfusong.zhengjun": {1: "成功", 2: "成功", 3: "失败"},
 }
 
+SOURCE_ALIASES: dict[str, str] = {
+    # 夏侯霸【豹变】（sp1-xiahouba 票 01）：素材盘里这条嗓子记在「豹烈」名下（用户
+    # 2026-12-08 确认"豹烈就是豹变"）。**只改从 `skill_audio` 取文件的键**，落点目录仍用
+    # 武将数据里的技能名「豹变」。
+    "hero.xiahouba.baobian": "豹烈",
+}
+"""``skill_audio`` 那一档的**源名覆盖**（键 = 全限定技能 id，值 = 素材盘里用的技能名）。
+
+只服务"素材盘的技能名与牌面 / 数据里的技能名不一致"的情形（今天唯一一条 = 夏侯霸
+【豹变】↔「豹烈」）；不在表里的技能照旧按数据里的技能名匹配。"""
+
 SUFFIXES: tuple[str, ...] = ("移动版", "标准版", "自制版", "OL版", "版")
 """版字尾（与 ``tools/build-portraits.py`` 同一份）：素材盘的键是**去版字尾**的 OL 武将名
 （``界徐盛`` / ``神关羽`` / ``势赵云``），而仓里的显示名常带 ``移动版``（``界徐盛移动版``）。"""
@@ -323,14 +334,17 @@ def plan_for(
                 plans.extend(folder_plans(category, folder_rows(category)))
         for skill in hero.get("skills") or []:
             skill_name = str(skill["name"])
-            recorded = recorded_only(skill_name)
+            source_name = SOURCE_ALIASES.get(
+                f"hero.{hero['id']}.{skill['id']}", skill_name
+            )
+            recorded = recorded_only(source_name)
             if recorded:
                 plans.extend(folder_plans(skill_name, recorded))
                 continue
-            files, via = pick(skill_name)
+            files, via = pick(source_name)
             if not files:
                 # `skill_audio` 里没有 ⇒ 看武将素材目录（散装台词只补空档，见 docstring）。
-                plans.extend(folder_plans(skill_name, folder_rows(skill_name)))
+                plans.extend(folder_plans(skill_name, folder_rows(source_name)))
                 continue
             folder = OUT / true_name / name / "voice" / skill_name
             variants = VARIANTS.get(f"hero.{hero['id']}.{skill['id']}") or {}

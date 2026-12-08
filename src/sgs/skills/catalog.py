@@ -131,6 +131,7 @@ __all__ = [
     "ActivationPlan",
     "CardRequestSite",
     "CardRequestWindow",
+    "DerivedSkill",
     "Hook",
     "HookCondition",
     "HeroSkillDecl",
@@ -244,6 +245,12 @@ class SkillSourceKind(str, Enum):
     同样不是牌、同样**不受技能失效影响**。v1 只做属性缩放（缩放数值由剧本层物化进
     ``PveConfig.seats``，票 10 / 票 17），本来源先落"能解析、能登记"。
 
+    ``DERIVED``（sp1-xiahouba 票 02）是**视为拥有**的技能：实例由
+    ``SkillDef.derived_skills`` 在解析期从"来源技能的存活实例 + 纯谓词"产出，
+    ``skill_id`` 记被派生的那条技能（B）。它**按武将技能处理**（非锁定技可被座位级失效
+    单独挡住），但**不在** ``Player.granted_skills`` 里——"A 在不在 / 有没有被失效"由
+    派生层每次现算，故没有生命周期回调。
+
     **不受技能失效影响的来源逐条登记在** :data:`_NEVER_SUPPRESSED_SOURCES`（``MARKER`` /
     ``CARD_TAG`` / ``EQUIPMENT_CARD`` / ``RELIC`` / ``GLOBAL``）——那是这条规则的代码侧
     真源，不是"唯一一种"的例外句。
@@ -257,6 +264,7 @@ class SkillSourceKind(str, Enum):
     CARD_TAG = "CARD_TAG"
     RELIC = "RELIC"
     GLOBAL = "GLOBAL"
+    DERIVED = "DERIVED"
 
 
 _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
@@ -615,6 +623,29 @@ DeckTopResolver: TypeAlias = Callable[[GameState, int], DeckTopShape]
 与 :attr:`SkillDef.flow_resolver` 同一姿态：声明面上挂一个纯函数（可重入、无副作用——
 它会被候选生成 / 投影 / AI 视图**反复调用**）。返回 ``(0, 0)`` 与"没声明"等价。
 """
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedSkill:
+    """一条**派生技能**声明（「视为拥有技能」，sp1-xiahouba 票 02）。
+
+    判据 = 牌面写「若…你**视为拥有**技能 B」。``skill_id`` = B 的全限定 id；
+    ``condition`` = ``(state, seat) -> bool`` 的**纯谓词**（可重入、无副作用——派生层
+    每次解析都会调用它，故它读的局面位**不进**解析缓存键，见 :func:`resolve_instances`）。
+    缺省 ``None`` = A 的实例在、且未被失效时恒派生。
+
+    语义（用户 2026-12-08 口径）：B 是**普通实例**——可被座位级失效单独挡住、可被
+    ``lose_skill`` 单独删除、可被 ``resolve_instances`` 的读者枚举 / 复制；A 被失效 /
+    失去 ⇒ B **不产出**（= 失去，per-instance 状态随 ``prune_skill_state`` 清掉）；
+    A 恢复 / 重新获得 ⇒ B 自动重新产出。
+
+    约束：派生目标**不许**再声明 ``derived_skills``（一层即止；构造期
+    :func:`_validate_derived_targets` fail-closed，避免链式与环）。``SkillDef`` 不被
+    序列化 ⇒ 本字段不进记录流。
+    """
+
+    skill_id: str
+    condition: Callable[[GameState, int], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1038,6 +1069,17 @@ class SkillDef:
     序列化 ⇒ 不进记录流，47 条金录像逐字节不变。
     """
 
+    derived_skills: tuple[DerivedSkill, ...] = ()
+    """这条技能**视为拥有**哪些技能（夏侯霸票 02；缺省空 = 不派生）。
+
+    判据 = 牌面写「若…你视为拥有技能 B」。派生实例由 :func:`resolve_instances` 的
+    **派生层**产出（``SkillSourceKind.DERIVED``）：A 的实例存在、未被失效、且该项的
+    ``condition`` 成立时，B 按普通实例出现。语义与约束见 :class:`DerivedSkill` /
+    `GLOSSARY.md`「技能来源」；派生目标不许再派生（一层即止，构造期 fail-closed）。
+
+    缺省空元组 ⇒ 既有全部定义一字不改，解析结果逐字节不变（47 条金录像不受影响）。
+    """
+
     def __post_init__(self) -> None:
         """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。
 
@@ -1354,7 +1396,9 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
 
     **来源过滤**（用户裁定，票 09）：失效不作用于**装备牌带来的技能**——实体装备
     （``EQUIPMENT_CARD``）与虚拟装备（``VIRTUAL_GRANT`` 且定义是装备技能）都免疫；
-    武将牌（``HERO_CARD``）与运行时获得（``GRANTED``，含觉醒 ☆ 技）照常失效。
+    武将牌（``HERO_CARD``）与运行时获得（``GRANTED``，含觉醒 ☆ 技）照常失效；
+    ``DERIVED``（视为拥有，夏侯霸票 02）同样按武将技能处理——B 是普通实例，A 仍在时
+    它可被单独失效；A 被失效 / 失去 ⇒ B 在派生层里直接**不产出**（= 失去，不在这里判）。
 
     **逐条登记**：``EQUIPMENT_CARD`` / ``MARKER`` / ``CARD_TAG`` / ``RELIC`` / ``GLOBAL``
     在 :data:`_NEVER_SUPPRESSED_SOURCES` 里各占一行，本函数只做一次集合查询——新增来源
@@ -1380,7 +1424,11 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
         ):
             return False
         # 非装备的虚拟授予：不是"装备牌带来的技能"，继续按武将技能处理。
-    elif source not in (SkillSourceKind.HERO_CARD, SkillSourceKind.GRANTED):
+    elif source not in (
+        SkillSourceKind.HERO_CARD,
+        SkillSourceKind.GRANTED,
+        SkillSourceKind.DERIVED,
+    ):
         return False
     return any(
         record.predicate is SkillSuppressionPredicate.ALL_NON_LOCKED
@@ -1531,17 +1579,22 @@ def resolve_instances(
     （:func:`_chain_order`，唯一实现）。解析结果的消费者按集合 / 按座位内部次序读，故
     两者不冲突；**不要**把回合座位读进这里（那会把 ``turn_seat`` 拉进内容键）。
 
-    解析口径逐字见 :func:`_resolve_instances_uncached`（载体并集 → 去重 → 减失去 →
-    过失效谓词 → 排序，身份门控同处兑现）；本函数只加一层**语义不变**的缓存（票 16）：
+    解析口径逐字见 :func:`_resolve_base_instances`（载体并集 → 去重 → 减失去 → 过失效谓词 →
+    排序，身份门控同处兑现）；本函数在它之上**先过缓存、再套派生层**（夏侯霸票 02）：
 
-    - 键 = :func:`_resolve_key`，覆盖解析读到的**全部状态位**；命中返回同一个冻结 tuple
+    - **基础层**（:func:`_resolve_base_instances`）走内容键缓存（票 16）：键 =
+      :func:`_resolve_key`，覆盖基础层读到的**全部状态位**；命中返回同一个冻结 tuple
       （``SkillInstance`` 是 frozen + slots），未命中走原实现。
+    - **派生层**（:func:`_with_derived_instances`）**不进缓存**：``derived_skills`` 的谓词
+      是技能侧纯函数，它可以读任何局面位（今天的载体读体力值，而体力值**不进**内容键——
+      进键会让每次掉血都打穿缓存）。故派生层每次现算，读到的局面位不要求进键。
     - 缓存进程级、固定 :data:`_RESOLVE_CACHE_LIMIT` 条、按插入序淘汰；不新增
       ``GameState`` 字段、不在写入口 bump——正确性靠"键覆盖读点"的构造。
     - :data:`CATALOG` 被整体替换（测试注入合成定义）时整批作废。
 
-    **新增读点必须同步加入键**：这里多读一个状态位，就把它加进
-    :func:`_player_key_values` / :func:`_resolve_key`，否则两个不同局面会共用一条缓存。
+    **新增读点必须同步加入键**——只对**基础层**成立：基础层多读一个状态位，就把它加进
+    :func:`_player_key_values` / :func:`_resolve_key`，否则两个不同局面会共用一条缓存；
+    派生层的读点是技能自己的谓词，**不进键**（它本来就不走缓存）。
     """
     global _RESOLVE_CACHE_TABLE, _RESOLVE_CACHE_HITS, _RESOLVE_CACHE_MISSES
     if _RESOLVE_CACHE_TABLE is not CATALOG:
@@ -1549,13 +1602,15 @@ def resolve_instances(
         _RESOLVE_CACHE_TABLE = CATALOG
     key = _resolve_key(state, include_suppressed)
     cached = _RESOLVE_CACHE.get(key)
-    if cached is not None:
+    if cached is None:
+        _RESOLVE_CACHE_MISSES += 1
+        cached = _resolve_base_instances(state, include_suppressed=include_suppressed)
+        _cache_resolved(key, cached)
+    else:
         _RESOLVE_CACHE_HITS += 1
-        return cached
-    _RESOLVE_CACHE_MISSES += 1
-    resolved = _resolve_instances_uncached(state, include_suppressed=include_suppressed)
-    _cache_resolved(key, resolved)
-    return resolved
+    return _with_derived_instances(
+        state, cached, include_suppressed=include_suppressed
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1644,7 +1699,7 @@ def charge_initial(state: GameState, seat: int) -> int:
     )
 
 
-def _resolve_instances_uncached(
+def _resolve_base_instances(
     state: GameState, *, include_suppressed: bool = False
 ) -> tuple[SkillInstance, ...]:
     """解析全部**存活实例**，按**解析序** ``(priority_class, skill_id, owner)`` 全序。
@@ -1681,8 +1736,10 @@ def _resolve_instances_uncached(
     :func:`_identity_gates_out`）。``player.hero is None``（无武将模式）时**根本不查武将
     数据**，故 M2 的输出逐字节不变。
 
-    本函数是**无缓存**实现（缓存未命中的唯一落点，也是键覆盖单测的对照臂）；对外入口是
-    :func:`resolve_instances`——两者结果必须逐条相同，这正是票 16 的差分判据。
+    本函数是**基础层**（缓存未命中的唯一落点）；派生层（``DERIVED``）由
+    :func:`_with_derived_instances` 在其上再套一层。对外入口是 :func:`resolve_instances`
+    （基础层缓存 + 派生层）；键覆盖单测拿 :func:`_resolve_instances_uncached`（基础 + 派生）
+    当对照臂，故两者结果必须逐条相同，这正是票 16 的差分判据。
     """
     found: list[SkillInstance] = []
     for player in state.players:
@@ -1811,6 +1868,94 @@ def _resolve_instances_uncached(
     # :func:`_chain_order` 在派发环里排。这里不读 ``state.turn_seat``，内容键因此不含它。
     alive.sort(key=lambda item: (int(item.definition.priority_class), item.skill_id, item.owner))
     return tuple(alive)
+
+
+def _with_derived_instances(
+    state: GameState,
+    base: tuple[SkillInstance, ...],
+    *,
+    include_suppressed: bool = False,
+) -> tuple[SkillInstance, ...]:
+    """在基础层之上套**派生技能**层（夏侯霸票 02）：A 的存活实例 ⇒ 产出 B 的实例。
+
+    三条判据（用户 2026-12-08 的口径）：
+
+    1. **A 在、且未被失效**：``include_suppressed=True``（``prune_skill_state`` 用）时
+       基础层会放进被失效的 A，但派生层**必须**显式再判一次——A 被失效 ⇒ B **不产出**
+       （= 失去），这样 B 的 per-instance 状态才会被 prune 清掉；A 的失效解除 ⇒ B 自动
+       重新产出。
+    2. **逐技能谓词**：``DerivedSkill.condition(state, owner)`` 为假 ⇒ 这一项不产出。
+    3. **B 自己仍是普通实例**：过了上面的来源判据后，B 照常减 ``lost_skills``、过座位级
+       失效谓词（非锁定技可被单独失效）；``base`` 里已有同 ``(owner, skill_id)`` 时
+       **基础层优先**（"武将牌上 / 获得来的"那一份更早，与既有去重口径一致）。
+
+    派生层**不进缓存**（谓词可以读任何局面位，如体力值）；``base`` 是缓存里的冻结 tuple，
+    本函数只返回新的冻结 tuple，不改它。
+    """
+    derived: list[SkillInstance] = []
+    for instance in base:
+        declarations = instance.definition.derived_skills
+        if not declarations:
+            continue
+        player = state.player(instance.owner)
+        if _skill_is_suppressed(player, instance):
+            continue
+        for declaration in declarations:
+            definition = CATALOG.get(declaration.skill_id)
+            if definition is None:
+                continue
+            if declaration.condition is not None and not declaration.condition(
+                state, instance.owner
+            ):
+                continue
+            _add_instance(
+                derived,
+                instance.owner,
+                definition,
+                SkillSource(SkillSourceKind.DERIVED, skill_id=declaration.skill_id),
+            )
+    if not derived:
+        return base
+    seen = {(instance.owner, instance.skill_id) for instance in base}
+    kept: list[SkillInstance] = []
+    for instance in derived:
+        key = (instance.owner, instance.skill_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        player = state.player(instance.owner)
+        if instance.skill_id in player.lost_skills:
+            continue
+        if not include_suppressed and _skill_is_suppressed(player, instance):
+            continue
+        kept.append(instance)
+    if not kept:
+        return base
+    return tuple(
+        sorted(
+            (*base, *kept),
+            key=lambda item: (
+                int(item.definition.priority_class),
+                item.skill_id,
+                item.owner,
+            ),
+        )
+    )
+
+
+def _resolve_instances_uncached(
+    state: GameState, *, include_suppressed: bool = False
+) -> tuple[SkillInstance, ...]:
+    """**无缓存**的完整解析：基础层 + 派生层（键覆盖单测的对照臂）。
+
+    与 :func:`resolve_instances` 的**唯一**差别是不读 / 不写解析缓存；两者结果必须逐条
+    相同（票 16 的差分判据）。派生层本来就不进缓存，故本函数与缓存入口的差别只在基础层。
+    """
+    return _with_derived_instances(
+        state,
+        _resolve_base_instances(state, include_suppressed=include_suppressed),
+        include_suppressed=include_suppressed,
+    )
 
 
 def timing_hooks_present(state: GameState, timing: Timing) -> bool:
@@ -5578,6 +5723,41 @@ CARD_REQUEST_WINDOWS: tuple[CardRequestWindow, ...] = (
         ),
     ),
     CardRequestWindow(
+        key="taoxin",
+        kind=REQUEST_WINDOW,
+        label="夏侯霸 ☆【挑衅】的「对夏侯霸使用【杀】或让其弃置你一张牌」",
+        scope=CandidateScope.RESPOND,
+        causes=(WindowCause.TAOXIN,),
+        modes=(RespondMode.USE,),
+        required="【杀】族 / SLASH_FAMILY_KEY",
+        axis=RequestAxis.OPTIONAL,
+        providers=True,
+        sites=(
+            _RESPOND_DISPATCH,
+            CardRequestSite(
+                kind="ask",
+                path="src/sgs/skills/active.py",
+                owner="_taoxin_effect",
+                fingerprint=(
+                    "cause=WindowCause.TAOXIN required=SLASH_FAMILY_KEY "
+                    "mode=RespondMode.USE"
+                ),
+            ),
+            CardRequestSite(
+                kind="accept",
+                path="src/sgs/skills/active.py",
+                owner="_taoxin_effect",
+                fingerprint="required=SLASH_FAMILY_KEY",
+            ),
+        ),
+        reason=(
+            "可以：这是「使用【杀】或让其弃置你一张牌」的二选一，放弃 = 走选项 2"
+            "（夏侯霸弃置目标一张牌）。与【乱武】同一扇 `RESPOND` + `USE` 面，只换固定"
+            "目标（夏侯霸）与 `Pass` 的后果；提供者（【蛊惑】等）与转化【杀】同窗参与，"
+            "产物由本窗口 `start_use` 到夏侯霸。"
+        ),
+    ),
+    CardRequestWindow(
         key="nullify",
         kind=REQUEST_WINDOW,
         label="【无懈可击】的收集式窗口（先声明、赢家才使用）",
@@ -6217,10 +6397,33 @@ def _with_step_visibility(definition: SkillDef) -> SkillDef:
     return definition if row is None else replace(definition, step_visibility=row)
 
 
-CATALOG: Mapping[str, SkillDef] = MappingProxyType(
-    {
-        definition.skill_id: _with_step_visibility(definition)
-        for definition in (
+def _validate_derived_targets(
+    definitions: tuple[SkillDef, ...],
+) -> tuple[SkillDef, ...]:
+    """派生技能的目标必须存在、且自己不再派生（夏侯霸票 02；构造期 fail-closed）。
+
+    一层即止：A 视为拥有 B 可以，B 再视为拥有 C 会引入链式 / 环，而派生层只扫**基础层**
+    实例、不会迭代派生实例——静默忽略 B 的声明比报错更糟。目标不在表里同样是编程错误
+    （构造器自己写错了 id），一起在这里炸。
+    """
+    table = {definition.skill_id: definition for definition in definitions}
+    for definition in definitions:
+        for derived in definition.derived_skills:
+            target = table.get(derived.skill_id)
+            if target is None:
+                raise ValueError(
+                    f"{definition.skill_id} 派生的技能 {derived.skill_id!r} 不在 CATALOG 里"
+                )
+            if target.derived_skills:
+                raise ValueError(
+                    f"{definition.skill_id} 派生的 {derived.skill_id} 自己也声明了 "
+                    "derived_skills：派生只支持一层（避免链式 / 环）"
+                )
+    return definitions
+
+
+_ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
+    (
             *_SKILL_DEFS,
             *conversion_skill_definitions(),
             *wolong_zhugeliang_skill_definitions(),
@@ -6289,7 +6492,13 @@ CATALOG: Mapping[str, SkillDef] = MappingProxyType(
             *jiangxing_skill_definitions(),
             # 自制包·锋·司马懿（feng-simayi 票 01）：【鹰视】/【锋藏】/【覆朝】。
             *feng_simayi_skill_definitions(),
-        )
+    )
+)
+
+CATALOG: Mapping[str, SkillDef] = MappingProxyType(
+    {
+        definition.skill_id: _with_step_visibility(definition)
+        for definition in _ALL_SKILL_DEFINITIONS
     }
 )
 """定义目录：``skill_id`` → :class:`SkillDef`，**模块级不可变**（票 07 §1 / §6）。

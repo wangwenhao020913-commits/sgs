@@ -78,6 +78,41 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "xiahouba",
+      "name": "夏侯霸",
+      "true_name": "夏侯霸",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "sp1",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "baobian",
+          "name": "豹变",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "taoxin",
+          "name": "挑衅",
+          "skill_type": "NORMAL",
+          "granted_by": "baobian"
+        },
+        {
+          "id": "paoxiao",
+          "name": "咆哮",
+          "skill_type": "NORMAL",
+          "granted_by": "baobian"
+        },
+        {
+          "id": "shensu",
+          "name": "神速",
+          "skill_type": "NORMAL",
+          "granted_by": "baobian"
+        }
+      ]
     }
   ]
 }

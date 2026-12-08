@@ -1344,6 +1344,38 @@ _DISTANCE_FACT_KEY: Final[str] = "distance_bonus"
 """按变化采样的那一条显示事实（脏签名只在 `Session.sample_display` 里比对）。"""
 
 
+def _distance_fact_signature(session: Session) -> tuple[Any, ...]:
+    """距离表的**廉价脏签名**（整桌距离输入，≈10 µs；变了才现算整张表）。"""
+    return distance_fact_inputs(session.engine.state)
+
+
+def _skills_fact(session: Session, seat: int, shared: dict[str, Any] | None = None) -> Any:
+    """人类座位的**技能清单**（视为拥有的派生技能随体力 / 来源状态增减的那一格）。
+
+    **不**在每步采样里白付 `build_skills`（≈3.3 ms）：它只在
+    :func:`_skills_fact_signature` 变了之后才被调用一次（见 `PayloadKey.signature`）。
+    """
+    del shared
+    return build_skills(session, seat)
+
+
+def _skills_fact_signature(session: Session) -> tuple[str, ...]:
+    """本人**派生**技能 id 集（≈10 µs；`resolve_instances` 已是内容键缓存）。
+
+    它只回答"视为拥有的技能变了吗"：非派生技能的增删仍走 `skill_gain` / `skill_lose`
+    的 delta 通道（批首装终态），不需要在这条签名里重复。
+    """
+    state = session.engine.state
+    return tuple(
+        sorted(
+            instance.skill_id
+            for instance in resolve_instances(state)
+            if instance.owner == session.human_seat
+            and instance.source.kind is SkillSourceKind.DERIVED
+        )
+    )
+
+
 def visible_snapshot(session: Session) -> dict[str, Any]:
     """人类座位的**玩家视角**快照（每次现算、不缓存）。
 
@@ -2444,9 +2476,10 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
     - **武将技能**读公开武将面（``Hero.skills``），**不**经 ``resolve_instances``——
       后者只解析**存活实例**（死者不能发动技能），而阵亡武将的详情仍要开得出来；
       主公技照旧按 ``player.identity`` 门控（非主公的武将牌上没有它）。
-    - **☆ 技能**（``HeroSkill.granted_by`` 非空）**觉醒后才出现**：它的实例只来自
-      "获得"（``Player.granted_skills``），未获得时武将牌上根本没有它——这不是"有但
-      不生效"，故这里按 ``granted_skills`` 决定列不列，而不是把武将面的三条全铺出来。
+    - **☆ 技能**（``HeroSkill.granted_by`` 非空）**获得 / 视为拥有后才出现**：它的实例
+      来自"获得"（``Player.granted_skills``）或"派生"（``SkillSourceKind.DERIVED``），
+      未获得时武将牌上根本没有它——这不是"有但不生效"，故这里按解析序（含失效的实例）
+      决定列不列，而不是把武将面的全铺出来。
     - **三态**（M6 票 19）：``lost`` = 在 ``Player.lost_skills`` 里（武将面不删，故仍列）；
       ``suppressed`` = 实例还在、但被座位级失效记录挡在解析之外（锁定技不受影响）——
       判据与引擎同源：``resolve_instances`` 解析两次（含 / 不含失效）再作差。
@@ -2518,8 +2551,15 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
                 player.identity, skill_id
             ):
                 continue
-            # ☆ 技能只来自"获得"：未获得时武将牌上没有它（载体解析的结构事实）。
-            if skill.granted_by is not None and skill_id not in granted:
+            # ☆ 技能只来自"获得 / 视为拥有"：未获得时武将牌上没有它（载体解析的结构事实）。
+            # 派生技能（``DERIVED``，夏侯霸票 02）不在 `granted_skills` 里，但它在解析序里
+            # ——`with_suppressed` 有它（含被单独失效的）就列出来；A 被失效 / 失去时
+            # 派生层不产出它，这里自然也不列（= 失去）。
+            if (
+                skill.granted_by is not None
+                and skill_id not in granted
+                and skill_id not in with_suppressed
+            ):
                 continue
             add(definition, skill.name, star=skill.granted_by is not None)
     # 武将面之外的**获得**技能（如将来"获得别人的技能"）：名字只能从数据表反查。
@@ -5739,6 +5779,13 @@ class PayloadKey:
     channels: tuple[str, ...]
     why: str
     build: Callable[..., Any] | None = None
+    signature: Callable[[Any], Any] | None = None
+    """``change`` 档的**廉价脏签名**（`Session.sample_display(cadence="change")` 比对它）。
+
+    只有 ``cadence="change"`` 的键需要：签名没变 ⇒ 这一拍不调 ``build``（值本来也不会变）。
+    签名必须是**纯函数 + 便宜**（今天的两个：`distance_fact_inputs` 的整桌距离输入、
+    `_skills_fact_signature` 的"本人派生的技能 id 集"）。缺省 ``None`` = 每次都算。
+    """
     cadence: str = "step"
     """采样节奏（只对 ``fact`` 有意义的键）——三档，**包含关系** ``step ⊆ change ⊆ view``：
 
@@ -5890,9 +5937,12 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
         ("view", "snapshot"): PayloadKey("view", ("own",), "容器：内容逐键登记在 snapshot 层"),
         ("view", "skills"): PayloadKey(
             "view",
-            ("delta",),
-            "技能清单：增删 / 可用性走 skill_gain / skill_lose 批首装终态；"
-            "外观组件是条目里的**另一格**（`skill` 层 appearance，走 fact）",
+            ("delta", "fact"),
+            "技能清单：增删 / 可用性走 skill_gain / skill_lose 批首装终态；**视为拥有**的"
+            "派生技能没有 delta ⇒ 另走 fact（脏签名 = 本人派生的技能 id 集，变了才现算）",
+            build=_skills_fact,
+            signature=_skills_fact_signature,
+            cadence="change",
         ),
         ("view", "pending"): PayloadKey(
             "view", ("own",), "自带通道：`pollIsIdle` 比询问序号，新询问走 commitView"
@@ -6003,6 +6053,7 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             build=_distance_bonus_fact,
             # 整桌现算 ≈0.3 ms：每步都付不值当，先用廉价脏签名（`distance_fact_inputs`）
             # 判"输入可能变了吗"，变了才现算（bug-batch 票 01 / R10）。
+            signature=_distance_fact_signature,
             cadence="change",
         ),
         ("player", "awakened"): PayloadKey(
@@ -6055,7 +6106,10 @@ CADENCE_ORDER: Final[Mapping[str, int]] = MappingProxyType(
 
 
 def display_fact_values(
-    session: Session, *, cadence: str = "view", recompute_distance: bool = True
+    session: Session,
+    *,
+    cadence: str = "view",
+    dirty: frozenset[str] | None = None,
 ) -> list[tuple[str, int | None, str, Any]]:
     """一次**显示事实**采样：``[(level, seat, key, value), …]``（ui-live-refresh 票 02）。
 
@@ -6067,11 +6121,12 @@ def display_fact_values(
 
     - ``"step"``：只采 ``cadence="step"`` 的键（驱动每步一次，必须便宜）；
     - ``"change"``：采 ``step`` + ``change`` 两档。``change`` 档的键由调用方先做**廉价脏
-      签名**判断，判"没变"时传 ``recompute_distance=False`` 跳过它（bug-batch 票 01 / R10）；
+      签名**判断，把"这一拍该现算的键"放进 ``dirty``，没变的整份跳过（bug-batch 票 01 /
+      R10；泛化见 :attr:`PayloadKey.signature`）；
     - ``"view"``：采全部（每次响应一次）。
 
-    ``recompute_distance`` 只作用于 :data:`_DISTANCE_FACT_KEY`（今天唯一的 `change` 键）：
-    ``False`` = 调用方刚比过脏签名、这一拍**不必**整桌现算，那条事实整份不出现在结果里
+    ``dirty`` 只作用于**声明了** :attr:`PayloadKey.signature` 的 ``change`` 键：
+    ``None`` = 调用方不筛（测试 / 采全档）；否则键不在 ``dirty`` 里就整份跳过
     （值没变 ⇒ `Session.sample_display` 也不会追加，所以"少一条"与"值相同"是同一件事）。
 
     **成本纪律（ui-live-refresh 修复 1）**：这一步在 `Engine.run` 的循环里，每 `_step` 一次
@@ -6096,8 +6151,12 @@ def display_fact_values(
         and "fact" in spec.channels
         and CADENCE_ORDER[spec.cadence] <= limit
     ]
-    if not recompute_distance:
-        wanted = [entry for entry in wanted if entry[1] != _DISTANCE_FACT_KEY]
+    if dirty is not None:
+        wanted = [
+            entry
+            for entry in wanted
+            if entry[2].signature is None or entry[1] in dirty
+        ]
     shared: dict[str, Any] = {}
     keys = {key for _level, key, _spec in wanted}
     if "hero_tags" in keys:

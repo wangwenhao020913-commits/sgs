@@ -42,7 +42,7 @@ from __future__ import annotations
 from typing import Any
 
 from sgs.data import CardTagClear, CardTagType, SkillType, hero_skill_id
-from sgs.effects import CarrierKind, is_own_play_phase, locate
+from sgs.effects import CarrierKind, Modifier, ModifierPoint, is_own_play_phase, locate
 from sgs.resolution import Control, Frame
 from sgs.state import CardTag, FrameKind, GameState, MoveReason, Zone, ZoneRef, alive_seats
 from sgs.timing import Timing
@@ -51,21 +51,28 @@ from .awakening import _AWAKENING_COMMITTED, _awakening_verdict
 from .catalog import (
     MATCH_OWNER_KEY,
     RECOVERED_AMOUNT_KEY,
+    DerivedSkill,
     Hook,
     RejudgeChooser,
     SkillDef,
     instance_key,
 )
 from .flow import PickOption, PickSeats, SkillFlow
+from .limits import _paoxiao_announces_own_slash, _paoxiao_count_limit
 from .move_after import gains_card, move_event
 
 __all__ = [
+    "BAOBIAN",
     "FANXIANG",
     "FANXIANG_FLOW",
     "LIANGZHU",
     "LIANGZHU_FLOW",
     "MALIANG_SKILL_DEFS",
     "SUNSHANGXIANG_SP_SKILL_DEFS",
+    "XIAHOUBA_PAOXIAO",
+    "XIAHOUBA_SKILL_DEFS",
+    "XIAHOUBA_TAOXIN",
+    "XIAHOUBA_SHENSU",
     "XIAOJI_SP",
     "ZISHU",
     "ZISHU_TAG",
@@ -77,6 +84,7 @@ __all__ = [
     "HUANSHI",
     "liangzhu_used_on",
     "maliang_skill_definitions",
+    "xiahouba_skill_definitions",
     "sp1_skill_definitions",
     "sunshangxiang_sp_skill_definitions",
     "zhugejin_skill_definitions",
@@ -859,8 +867,89 @@ ZHUGEXUN_SKILL_DEFS: tuple[SkillDef, ...] = (_HUANSHI_DEF, _HONGYUAN_DEF)
 """
 
 
+# ---------------------------------------------------------------------------
+# 夏侯霸（SP武将组1；sp1-xiahouba 票 01/02）
+#
+#     豹变　锁定技，若你的体力值：不大于3，你视为拥有技能“挑衅”；不大于2，你视为拥有
+#           技能“咆哮”；为1，你视为拥有技能“神速”。
+#     ☆挑衅（A 族）/ ☆咆哮（P 族）/ ☆神速（L 族）三条 ☆ 技能住各自的族模块；本模块只放
+#     **豹变**（派生源）与 **☆咆哮**（P 族的纯修饰器 + 只公告钩子，与张飞【咆哮】共用
+#     回调）。
+#
+# 用户 2026-12-08 的口径：视为拥有的技能是**普通实例**（可删除 / 无效 / 复制），A 被失效 /
+# 失去 ⇒ B 直接**失去**（不是失效），A 恢复 / 重新获得 ⇒ B 自动重新获得。落点 =
+# `SkillDef.derived_skills` + `SkillSourceKind.DERIVED`（票 02 的框架）。
+# ---------------------------------------------------------------------------
+
+BAOBIAN = hero_skill_id("xiahouba", "baobian")
+"""夏侯霸【豹变】的全限定技能 id（派生源）。"""
+
+XIAHOUBA_TAOXIN = hero_skill_id("xiahouba", "taoxin")
+"""夏侯霸 ☆【挑衅】的全限定技能 id（A 族，住 :mod:`sgs.skills.active`）。"""
+
+XIAHOUBA_PAOXIAO = hero_skill_id("xiahouba", "paoxiao")
+"""夏侯霸 ☆【咆哮】的全限定技能 id。"""
+
+XIAHOUBA_SHENSU = hero_skill_id("xiahouba", "shensu")
+"""夏侯霸 ☆【神速】的全限定技能 id（L 族，住 :mod:`sgs.skills.phase_body`）。"""
+
+
+def _baobian_hp_at_most(limit: int):
+    """【豹变】的派生命题：**当前**体力值 ≤ ``limit``（派生层每次解析现算，不读缓存）。"""
+    def _condition(state: GameState, seat: int) -> bool:
+        return int(state.player(int(seat)).hp) <= int(limit)
+
+    return _condition
+
+
+_REQUIREMENT_BAOBIAN = (
+    "锁定技，若你的体力值：不大于3，你视为拥有技能“挑衅”；"
+    "不大于2，你视为拥有技能“咆哮”；为1，你视为拥有技能“神速”"
+)
+
+_BAOBIAN_DEF = SkillDef(
+    skill_id=BAOBIAN,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    derived_skills=(
+        DerivedSkill(XIAHOUBA_TAOXIN, _baobian_hp_at_most(3)),
+        DerivedSkill(XIAHOUBA_PAOXIAO, _baobian_hp_at_most(2)),
+        DerivedSkill(XIAHOUBA_SHENSU, _baobian_hp_at_most(1)),
+    ),
+    requirement=_REQUIREMENT_BAOBIAN,
+)
+"""【豹变】：锁定技 + 三条派生技能（阈值 ≤3 / ≤2 / =1）。"""
+
+_XIAHOUBA_PAOXIAO_DEF = SkillDef(
+    skill_id=XIAHOUBA_PAOXIAO,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    # 与张飞【咆哮】① 逐字相同：共用 `COUNT_LIMIT` 回调 + 只公告钩子（skills-voice 票 02 的
+    # 同一份谓词）。本 ☆ 版**没有**界版 ②（被【闪】抵消后的加伤），不抄。
+    hooks=(
+        Hook(
+            Timing.USE_ON_USE,
+            handler=lambda host, frame: None,
+            condition=_paoxiao_announces_own_slash,
+            forced=True,
+            announce=True,
+            announce_only=True,
+        ),
+    ),
+    modifiers=(Modifier(ModifierPoint.COUNT_LIMIT, _paoxiao_count_limit),),
+    requirement="锁定技，你使用【杀】无次数限制",
+)
+"""☆【咆哮】：锁定技 + `COUNT_LIMIT` 无上限（与张飞【咆哮】共用回调）。"""
+
+
 MALIANG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZISHU_DEF, _YINGYUAN_DEF)
 """马良的全部技能定义。"""
+
+
+XIAHOUBA_SKILL_DEFS: tuple[SkillDef, ...] = (_BAOBIAN_DEF, _XIAHOUBA_PAOXIAO_DEF)
+"""夏侯霸住本模块的两条（☆挑衅 / ☆神速 住各自族模块，由 CATALOG 末尾并入）。"""
 
 
 def maliang_skill_definitions() -> tuple[SkillDef, ...]:
@@ -878,10 +967,16 @@ def zhugejin_skill_definitions() -> tuple[SkillDef, ...]:
     return ZHUGEXUN_SKILL_DEFS
 
 
+def xiahouba_skill_definitions() -> tuple[SkillDef, ...]:
+    """夏侯霸的**本模块**技能定义（【豹变】+ ☆【咆哮】；☆挑衅 / ☆神速 住各自的族模块）。"""
+    return XIAHOUBA_SKILL_DEFS
+
+
 def sp1_skill_definitions() -> tuple[SkillDef, ...]:
     """SP武将组1 的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
     return (
         *maliang_skill_definitions(),
         *sunshangxiang_sp_skill_definitions(),
         *zhugejin_skill_definitions(),
+        *xiahouba_skill_definitions(),
     )

@@ -1151,17 +1151,21 @@ def _hero_semantic_errors(file: str, table: HeroTable) -> list[LoadError]:
                         rule_id="heroes.granted_by_unknown",
                     )
                 )
-            elif target.skill_type not in (SkillType.AWAKENING, SkillType.LIMITED):
+            elif (
+                target.skill_type not in (SkillType.AWAKENING, SkillType.LIMITED)
+                and not _grants_as_derived(hero, target, skill)
+            ):
                 errors.append(
                     LoadError(
                         file=file,
                         loc=f"{base}/skills/{skill_index}/granted_by",
                         expected=(
-                            f"「{skill.granted_by}」是觉醒技或限定技"
-                            "（☆ 只能由一次性的技能获得）"
+                            f"「{skill.granted_by}」是觉醒技或限定技，"
+                            "或它的技能定义声明 derived_skills 包含本技能"
+                            "（☆ 只能由一次性技能 / 视为拥有获得）"
                         ),
                         got=target.skill_type.value,
-                        # rule_id 保持旧名（既有红行的指纹；语义已放宽成"一次性技能"，
+                        # rule_id 保持旧名（既有红行的指纹；语义已放宽成"一次性技能 / 派生"，
                         # 改名会让既有断言与文档引用一起失效——票 03 §4.1 的裁定）。
                         rule_id="heroes.granted_by_not_awakening",
                     )
@@ -1172,6 +1176,29 @@ def _hero_semantic_errors(file: str, table: HeroTable) -> list[LoadError]:
     # 单表这里查一次（loc 精确到第二条）；**跨表**的同一条判据在 `hero_placement_decls`。
     errors.extend(_placement_conflict_errors(((file, table),)))
     return errors
+
+
+def _grants_as_derived(hero: Hero, target: HeroSkill, skill: HeroSkill) -> bool:
+    """``target`` 的技能定义是否把它声明为**派生技能**（夏侯霸票 02）。
+
+    判据 = 定义上的 ``SkillDef.derived_skills`` 里有一条 ``skill_id`` 等于本技能的解析后 id
+    ——"豹变视为拥有 ☆挑衅"就是这一条。它把 ☆ 的 ``granted_by`` 从"只能指向一次性技能"
+    放宽成"一次性技能**或**显式派生"；目标定义不在 ``CATALOG`` 时 fail-closed（非一次性
+    技能照旧报 ``heroes.granted_by_not_awakening``）。
+
+    ``CATALOG`` 在函数体内导入（与 :func:`validate_heroes` 同一条惰性导入，避免
+    ``sgs.skills`` ↔ ``sgs.data`` 的模块级环）。
+    """
+    from sgs.skills import CATALOG
+
+    definition = CATALOG.get(hero_card_skill_id(hero, target))
+    if definition is None:
+        return False
+    dependent_id = hero_card_skill_id(hero, skill)
+    return any(
+        declaration.skill_id == dependent_id
+        for declaration in definition.derived_skills
+    )
 
 
 def _placement_conflict_errors(

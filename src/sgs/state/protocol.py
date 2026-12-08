@@ -132,6 +132,10 @@ class WindowCause(str, Enum):
     1 点体力」。它复用既有的 ``RESPOND`` + ``RespondMode.USE`` 面（与借刀同一扇窗），
     只多一个成因值，使记录流与界面文案都读得出"这次询问来自乱武"（借用
     ``BORROWED_SWORD`` 会让提示条与 ``Pass`` 按钮说谎成"交出武器"）。
+    ``TAOXIN``（sp1-xiahouba 票 01，用户 2026-12-08 签 P2）：夏侯霸 ☆【挑衅】的目标
+    **二选一**窗口——「对夏侯霸使用一张【杀】，或让其弃置你的一张牌」。与 ``LUANWU``
+    同一扇窗 / 同一条 `Pass` 语义（`Pass` = 选项 2），只换固定的目标与 `Pass` 的后果
+    （前端把按钮写成「令其弃置你的一张牌」）。
 
     **本枚举是"要牌窗口"的成因闭集**（yijiang-2014-round2 票 16）：每个成员都必须被
     :data:`sgs.skills.catalog.CARD_REQUEST_WINDOWS` 的某一行认领（写清那扇窗口的 scope /
@@ -149,6 +153,7 @@ class WindowCause(str, Enum):
     LORD_REQUEST = "LORD_REQUEST"
     REJUDGE = "REJUDGE"
     LUANWU = "LUANWU"
+    TAOXIN = "TAOXIN"
 
 
 class RespondMode(str, Enum):

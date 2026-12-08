@@ -312,10 +312,16 @@ class Session:
         # **不进记录流**、不进侧车，金录像逐字节不变。
         self.display_facts: list[dict[str, Any]] = []
         self._display_state: dict[tuple[str, int | None, str], Any] = {}
-        # **按变化采样的脏签名基线**（bug-batch 票 01 / R10）：`distance_bonus` 的输入签名
-        # （`projection.distance_fact_inputs`）上一次采样时的值。每步采一次，只有它变了才整桌
-        # 现算距离表。`None` = 还没采过（第一拍必现算）。
-        self._distance_seen: tuple[Any, ...] | None = None
+        # **按变化采样的脏签名基线**（bug-batch 票 01 / R10；sp1-xiahouba 票 03 泛化）：
+        # 键 = `PayloadKey.signature` 所属的载荷键（今天的两个：`distance_bonus` 的整桌
+        # 距离输入、`skills` 的"本人派生技能 id 集"）。每步采一次，只有变了的键才现算。
+        # 缺键 = 还没采过（第一拍必现算）。
+        self._fact_signatures: dict[str, Any] = {}
+        # 「视为拥有」的**派生技能集** + 派生 id → 来源技能 id（sp1-xiahouba 票 04）：
+        # 每步采一次、与上一拍比对；集合变了就用**来源技能**公告一次（墨字 + 语音）。
+        # 只活在接入层显示侧：不改引擎状态、不发 delta、不进记录流。
+        self._derived_sets: dict[int, frozenset[str]] = {}
+        self._derived_sources: dict[int, dict[str, str]] = {}
 
         content = pack if pack is not None else load_content_pack()
         self.pack = content
@@ -528,33 +534,46 @@ class Session:
         - ``value`` = 载荷里的那一格**原样的值**（与 :func:`projection.visible_snapshot` /
           ``build_skills`` 同一批构造器）。
 
-        ``"change"`` 档的**脏签名**（bug-batch 票 01 / R10）：每步仍采一次，但整桌距离表
-        （≈0.3 ms）只在 :func:`projection.distance_fact_inputs` 变了之后才现算——"距离输入
-        可能变了"由那份只读签名回答，没变就整份跳过（值本来也没变，追不追加是同一件事）。
-        ``change`` / ``view`` 两档都会刷新基线（``view`` 档反正整份现算），故 ``view`` 拍之后
-        的第一次 ``change`` 不会白算一遍；``step`` 档不采距离，也就**不动**基线。
+        ``"change"`` 档的**脏签名**（bug-batch 票 01 / R10；sp1-xiahouba 票 03 泛化）：每步
+        仍采一次，但每个声明了 ``PayloadKey.signature`` 的 ``change`` 键只在**它自己的签名**
+        变了之后才现算——今天两个：距离表的整桌输入（≈0.3 ms）与"本人派生技能 id 集"
+        （≈10 µs，变了才 `build_skills`）。没变就整份跳过（值本来也没变）。``change`` /
+        ``view`` 两档都会刷新签名基线（``view`` 档反正整份现算），故 ``view`` 拍之后的第一次
+        ``change`` 不会白算一遍；``step`` 档不采这些键，也就**不动**基线。
 
-        成本 ≈ 0.2 ms / 次（4 人局）＋ 脏签名 ≈10 µs / 步；只读、不进记录流、不进侧车。
+        成本 ≈ 0.2 ms / 次（4 人局）＋ 每个 `change` 键的脏签名（≈10 µs / 步）；只读、
+        不进记录流、不进侧车。
         """
         if not self.track_display:
             return
         # 延迟导入：`projection` 在模块级反向依赖本模块（`Session` 的类型注解）。
-        from sgs_web.projection import display_fact_values, distance_fact_inputs
+        from sgs_web.projection import PAYLOAD_KEYS, display_fact_values
 
-        recompute_distance = True
+        dirty: set[str] | None = None
         if cadence == "change":
-            inputs = distance_fact_inputs(self.engine.state)
-            recompute_distance = inputs != self._distance_seen
-            self._distance_seen = inputs
+            dirty = set()
+            for (_level, key), spec in PAYLOAD_KEYS.items():
+                if spec.signature is None or spec.cadence != "change":
+                    continue
+                value = spec.signature(self)
+                if self._fact_signatures.get(key) != value:
+                    dirty.add(key)
+                self._fact_signatures[key] = value
+            # 「视为拥有」的技能集变了 ⇒ 用**来源技能**（夏侯霸 = 豹变）公告一次：
+            # 与技能栏的 `skills` 事实同一拍，墨字 / 语音落在体力变化那条记录上。
+            try:
+                self._announce_derived_changes()
+            except Exception as error:  # noqa: BLE001 - 显示通道不许毁掉一局
+                print(f"[derived-announce] 公告失败，本拍跳过：{error}", flush=True)
         elif cadence == "view":
-            # `view` 档整份采：距离表照算，顺手把脏签名的基线挪到这一刻。
-            self._distance_seen = distance_fact_inputs(self.engine.state)
+            # `view` 档整份采：签名基线挪到这一刻（下一次 `change` 不会白算一遍）。
+            for (_level, key), spec in PAYLOAD_KEYS.items():
+                if spec.signature is not None:
+                    self._fact_signatures[key] = spec.signature(self)
         records = self.engine.records
         seq = int(getattr(records[-1], "seq", 0) or 0) if records else 0
         try:
-            values = display_fact_values(
-                self, cadence=cadence, recompute_distance=recompute_distance
-            )
+            values = display_fact_values(self, cadence=cadence, dirty=dirty)
         except Exception as error:  # noqa: BLE001 - 显示事实是**刷新优化**，不许毁掉一局
             # 采样跑在 `Engine.run` 的 `stop_when` 里（每步一次）：这里抛出来会把驱动中断在
             # 一步中间，结算栈随即被破坏（实机踩到过：一条状态标签的构造器抛错，之后每个
@@ -571,6 +590,46 @@ class Session:
             self.display_facts.append(
                 {"seq": seq, "scope": scope, "seat": seat, "key": key, "value": value}
             )
+
+    def _announce_derived_changes(self) -> None:
+        """「视为拥有」的技能增删时，用**来源技能**公告一次（墨字 + 语音）。
+
+        判据 = 解析层的**派生实例集**真的变了（体力跨阈值 / 来源被失效 / 失去都会走到）；
+        来源 = `SkillDef.derived_skills` 的持有者——来源这一拍已不在解析序里时用**上一拍**
+        的映射兜底（那次"失去"本来就该公告它）。4→1 一跳只公告一次（一次变化一次演出）。
+
+        与 `Engine.announce_skill` / 【咆哮】的只公告钩子共用**同一条显示缓冲**：不进记录流、
+        不发 delta、不耗随机数 ⇒ 47 条金录像逐字节不变。座位已阵亡则跳过（死亡不该再播
+        “获得/失去技能”的墨字）。
+        """
+        from sgs.skills import SkillSourceKind, resolve_instances
+
+        state = self.engine.state
+        current_sets: dict[int, set[str]] = {}
+        current_sources: dict[int, dict[str, str]] = {}
+        for instance in resolve_instances(state):
+            if instance.source.kind is SkillSourceKind.DERIVED:
+                current_sets.setdefault(instance.owner, set()).add(instance.skill_id)
+            for declaration in instance.definition.derived_skills:
+                current_sources.setdefault(instance.owner, {})[
+                    declaration.skill_id
+                ] = instance.skill_id
+        for seat in sorted(set(self._derived_sets) | set(current_sets)):
+            before = self._derived_sets.get(seat, frozenset())
+            after = frozenset(current_sets.get(seat, ()))
+            if before == after or not state.player(seat).alive:
+                continue
+            sources = {
+                current_sources.get(seat, {}).get(skill_id)
+                or self._derived_sources.get(seat, {}).get(skill_id)
+                for skill_id in before ^ after
+            }
+            for source in sorted(item for item in sources if item):
+                self.engine.announce_skill(seat, source)
+        self._derived_sets = {
+            seat: frozenset(skills) for seat, skills in current_sets.items()
+        }
+        self._derived_sources = current_sources
 
     def display_facts_after(self, count: int) -> list[dict[str, Any]]:
         """还没交给浏览器的显示事实（按**投递计数**切片，不按记录序号）。

@@ -299,6 +299,11 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.taishici.tianyi": {"seat": StepVisibility.PUBLIC},
     "hero.tao_liubei.yiqi": {"type": StepVisibility.PUBLIC},
     "hero.xiahouyuan.shensu": {"items": StepVisibility.PUBLIC},
+    # sp1-xiahouba 票 01：夏侯霸的两条流水线步骤。
+    # ☆神速与夏侯渊【神速】逐字同形 ⇒ 选项步（items）同档 PUBLIC；
+    # ☆挑衅的座位步选的是"被挑衅的人"（公开目标）⇒ PUBLIC。
+    "hero.xiahouba.shensu": {"items": StepVisibility.PUBLIC},
+    "hero.xiahouba.taoxin": {"seat": StepVisibility.PUBLIC},
     # xing-ganning 票 03：星甘宁两条。
     # 【锦帆】① 选的是**自己的手牌**，但选完就置于**公开放置区**（Q5A / Q7=B）⇒ 答案随
     # 放置一起公开（与【制衡】/【青囊】的"选自己的手牌、结果公开"同一条口径）；

@@ -870,7 +870,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 136 → 137 / 93 → 94。
     # bingshi-shi-zhonghui 票 12：势包·势钟会（真名「钟会」已在池）⇒ 141 → 142 / 95 不变。
     # xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 142 → 143 / 95 不变。
-    assert len(flat) == 146 and len(catalog) == 96, (
+    assert len(flat) == 147 and len(catalog) == 97, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -11118,9 +11118,10 @@ def test_the_step_cadence_keeps_the_expensive_display_facts_out() -> None:
     三档（bug-batch 票 01 §要做什么 5 把中间那一档加进来）：
 
     - `cadence="step"`：只采**便宜**的键——**不含** `distance_bonus`（整桌现算）；
-    - `cadence="change"`：每步采一次，但整桌距离表只在**廉价脏签名变了**时现算
-      （`distance_bonus` 的 `cadence`）——`display_fact_values` 本身不含这条判断，
-      它由 `Session.sample_display` 的 `recompute_distance` 回答；
+    - `cadence="change"`：每步采一次，但每个键只在**它自己的廉价脏签名**变了之后才现算
+      （`PayloadKey.signature`；今天两个：`distance_bonus` 的整桌距离输入、`skills` 的
+      "本人派生技能 id 集"）——`display_fact_values` 本身不含这条判断，它由
+      `Session.sample_display` 比对签名后把 `dirty` 集合传进来；
     - `cadence="view"`：每次响应采全部。三档是**包含关系**（step ⊆ change ⊆ view）。
 
     新增一个"整桌现算"的显示字段时，把它声明成 `change` / `view`，否则这条会红。
@@ -11229,6 +11230,128 @@ def test_the_distance_bonus_fact_lands_on_the_record_that_changed_it() -> None:
     assert [fact["seq"] for fact in moved_facts] == [moved_seq], (
         f"同值不重复下发，事实停在换马那条记录上：{moved_facts}"
     )
+
+
+def test_a_derived_skill_change_announces_baobian_once() -> None:
+    """体力跨阈值时用**来源技能**【豹变】公告（墨字 + 语音）；4→1 一跳只公告一次。
+
+    判据面 = `Engine.announce_skill` 的同一条显示缓冲（与【咆哮】的只公告钩子同姿态）：
+    不进记录流 / 不发 delta ⇒ 金录像不变；前端 `skill_events` 带中文名「豹变」，
+    墨字与 `voice/豹变/夏侯霸_豹烈_*.mp3` 都按这一条播。
+    """
+    session = Session(
+        seed=12,
+        ai="random",
+        timeout_seconds=None,
+        track_display=True,
+        rule_config=RuleConfig(player_count=4),
+        my_hero="xiahouba",
+    )
+    engine = session.engine
+    state = engine.state
+    assert state.player(0).hero == "xiahouba", "前提：本人是夏侯霸"
+    session.sample_display(cadence="step")
+    before = len(engine.skill_activations)
+
+    # 4 → 1（一跳跨三档）：只公告一次，落在体力变化那条记录上。
+    state.player(0).hp = 1
+    engine.add_marker(
+        None, 0, name="探针", source_seat=0, source_skill_id="hero.probe.marker"
+    )
+    seq = engine.records[-1].seq
+    session.sample_display(cadence="change")
+    first = [
+        activation
+        for activation in engine.skill_activations[before:]
+        if activation.skill_id == "hero.xiahouba.baobian"
+    ]
+    assert len(first) == 1, f"4→1 一跳只该有一条【豹变】公告：{first}"
+    assert (first[0].seat, first[0].seq) == (0, seq)
+
+    # 1 → 4（反向跨三档）：再公告一次。
+    state.player(0).hp = 4
+    engine.add_marker(
+        None, 0, name="探针2", source_seat=0, source_skill_id="hero.probe.marker"
+    )
+    session.sample_display(cadence="change")
+    both = [
+        activation
+        for activation in engine.skill_activations[before:]
+        if activation.skill_id == "hero.xiahouba.baobian"
+    ]
+    assert len(both) == 2, f"回血跨阈值也要公告（获得 / 失去对称）：{both}"
+
+    # 同一步再采一次（派生集不变）⇒ 不重复公告。
+    session.sample_display(cadence="change")
+    assert len(
+        [
+            activation
+            for activation in engine.skill_activations[before:]
+            if activation.skill_id == "hero.xiahouba.baobian"
+        ]
+    ) == 2
+
+    # 事件通道带中文名（前端按它查墨字文本与语音索引）。
+    from sgs_web import projection
+
+    events = projection.skill_events_after(
+        engine.records,
+        after=seq - 1,
+        state=state,
+        activations=engine.skill_activations,
+    )
+    baobian = [
+        event for event in events if event["skill_id"] == "hero.xiahouba.baobian"
+    ]
+    assert baobian and baobian[-1]["name"] == "豹变"
+    assert baobian[-1]["hero"] == "夏侯霸"
+
+
+def test_the_derived_skill_fact_lands_on_the_step_that_changes_it() -> None:
+    """**视为拥有**的派生技能：过阈值的那一步之后马上下发 `skills` 显示事实。
+
+    用户 2026-12-08 实机报障：回合外被打到 1 血，技能栏没有及时出现【神速】，等到自己的
+    回合才出现。根因 = AI 的整回合是**一批**，而 `skills` 只走 `skill_gain` / `skill_lose`
+    的"批首装终态"；派生技能的增减**没有 delta**，于是只能等批尾（下一问 = 自己的回合）
+    的 commit。修法 = `("view","skills")` 另走 fact，脏签名 = 本人派生技能 id 集：体力变化
+    那一步的采样就把它下发给前端（`applyDisplayFact` 的 `view` 落点整份替换）。
+    """
+    session = Session(
+        seed=12,
+        ai="random",
+        timeout_seconds=None,
+        track_display=True,
+        rule_config=RuleConfig(player_count=4),
+        my_hero="xiahouba",
+    )
+    engine = session.engine
+    state = engine.state
+    assert state.player(0).hero == "xiahouba", "前提：本人是夏侯霸"
+
+    session.sample_display(cadence="step")
+    before = len(session.display_facts)
+    # 直接把体力改成 1（判据只读派生技能集，不认体力是怎么变的），再造一条记录当采样点。
+    state.player(0).hp = 1
+    engine.add_marker(
+        None, 0, name="探针", source_seat=0, source_skill_id="hero.probe.marker"
+    )
+    seq = engine.records[-1].seq
+    session.sample_display(cadence="change")
+
+    facts = [
+        fact for fact in session.display_facts[before:] if fact["key"] == "skills"
+    ]
+    assert facts, "体力过阈值后 `skills` 必须作为显示事实下发（不是等下一次 commit）"
+    assert facts[-1]["scope"] == "view" and facts[-1]["seat"] is None
+    assert facts[-1]["seq"] == seq, "事实落在体力变化那一步之后"
+    ids = {entry["skill_id"] for entry in facts[-1]["value"]}
+    assert "hero.xiahouba.shensu" in ids, "【神速】出现在这一份清单里"
+    assert {"hero.xiahouba.baobian", "hero.xiahouba.taoxin"} <= ids
+
+    # 同一步再采一次（派生集不变）⇒ 不重复下发。
+    count = len(session.display_facts)
+    session.sample_display(cadence="change")
+    assert len(session.display_facts) == count, "签名没变就不该再追加 skills 事实"
 
 
 def test_a_hp_max_change_is_applied_to_the_live_view_ceiling() -> None:
@@ -14041,7 +14164,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（肆恣 / 挟志 / 迂难 / 克昌）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（锦帆 / 射却）⇒ 316 → 318。
-    assert len(expected_skills) == 326, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 330, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -19032,9 +19155,10 @@ def test_every_non_modifier_catalog_skill_has_an_activation_channel() -> None:
     - 在 ``ACTIVATION_PLANS`` 里 ⇒ 出牌阶段的主动技（``ActivateSkill`` 记录）。
 
     只有 ``modifiers`` 的**纯修饰器**技能没有独立的"发动瞬间"（用户口径允许不画），故
-    豁免——它们从不经过派发环，缓冲也不会记到它们。将来若出现**第六种载体机制**而没接上
-    上面四条通道之一，这条会红：那时必须同时补上"它怎么产出发动事实"，否则新技能会静默
-    没有特效。
+    豁免——它们从不经过派发环，缓冲也不会记到它们。**只有 ``derived_skills`` 的派生源**
+    同样豁免（夏侯霸【豹变】，sp1-xiahouba 票 02）：它自己不发动，发包出去的是 B 的实例，
+    发动事实由 B 各自的载体产出。将来若出现**第六种载体机制**而没接上上面四条通道之一，
+    这条会红：那时必须同时补上"它怎么产出发动事实"，否则新技能会静默没有特效。
     """
     from sgs.skills import ACTIVATION_PLANS, CATALOG
 
@@ -19055,7 +19179,9 @@ def test_every_non_modifier_catalog_skill_has_an_activation_channel() -> None:
     uncovered = {
         skill_id: definition
         for skill_id, definition in CATALOG.items()
-        if not channels[skill_id] and not definition.modifiers
+        if not channels[skill_id]
+        and not definition.modifiers
+        and not definition.derived_skills
     }
     assert not uncovered, (
         "这些技能既没有发动载体、也不是纯修饰器 ⇒ 它们的发动**没有**任何公共事实可派生：\n"

@@ -6085,3 +6085,107 @@ def test_shuanghuai_ai_prevents_the_damage_instead_of_silently_skipping():
     assert "shuanghuai:prevent" in tuple(first.choices), (
         f"AI 该选「防止此伤害」（1.5 > 0.8），实得 {tuple(first.choices)!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 夏侯霸（sp1-xiahouba 票 01）：【挑衅】的两侧决策
+#
+# 语义：出牌阶段限一次，令一名攻击范围内含你的其他角色选择「对你使用一张【杀】」或
+# 「让你弃置其一张牌」。AI 这一侧要有两条回归：
+# ① 夏侯霸自己会点这条（派生实例在场 + 复合动作过校验器）；
+# ② 被挑衅的座位会**用【杀】**而不是白丢一张牌（`_luanwu_respond_value` 的 TAOXIN 分支）。
+# ---------------------------------------------------------------------------
+
+XIAHOUBA = "xiahouba"
+TAOXIN = "hero.xiahouba.taoxin"
+
+
+class _TaoxinScript:
+    """夏侯霸方脚本：出牌阶段确认【挑衅】的预发动；其余询问取最小合法应答。"""
+
+    def respond(self, query):
+        if query.kind == QueryKind.PLAY_PHASE and query.actor == 0:
+            if TAOXIN in (getattr(query, "preactivations", None) or {}):
+                return ActivateSkill(
+                    skill_id=TAOXIN,
+                    answers_seq=query.seq,
+                    choices=("seat:1",),
+                )
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        for action in query.legal_actions:
+            if isinstance(action, EndPhase):
+                return action
+        return query.legal_actions[0]
+
+
+def _xiahouba_play_engine(*, hp: int, hand=(), foe_hand=()):
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XIAHOUBA, hp=hp, hp_max=4, hand=tuple(hand)),
+            SeatSpec(hand=tuple(foe_hand)),
+        ],
+        deck=deck_excluding(PACK, *hand, *foe_hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    return Engine.from_state(state, seed=23)
+
+
+def test_xiahouba_ai_activates_taoxin_in_the_play_phase():
+    """① 派生实例在场 ⇒ AI 会点【挑衅】，而且交的是复合动作（不是骨架候选）。
+
+    手牌 / 摸到的两张都放【闪】（出牌阶段用不出去）⇒ AI 的正分动作只剩那条发动。
+    """
+    dodges = cards_of_type(PACK, "dodge")
+    dodge, first, second = dodges[0], dodges[1], dodges[2]
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XIAHOUBA, hp=3, hp_max=4, hand=(dodge,)),
+            SeatSpec(hand=(slash,)),
+        ],
+        deck=(first, second, *deck_excluding(PACK, dodge, first, second, slash)),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=23)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda running: running.pending is not None
+        and running.pending.kind == "PLAY_PHASE"
+        and running.pending.actor == 0,
+    )
+    query = engine.pending
+    action = HeuristicPlayer(ai_stream(23, 0)).respond(query)
+
+    assert isinstance(action, ActivateSkill), f"该点【挑衅】，实得 {action!r}"
+    assert action.skill_id == TAOXIN
+    assert action not in query.legal_actions, "有清单 ⇒ 必须是复合动作，不是骨架候选"
+
+
+def test_xiahouba_taoxin_target_ai_uses_the_slash_instead_of_passing():
+    """② 被挑衅的座位宁可对夏侯霸使用一张【杀】，也不白丢一张牌。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine = _xiahouba_play_engine(hp=3, foe_hand=(slash, dodge))
+    script = _TaoxinScript()
+    run_queries(
+        engine,
+        [script, script],
+        lambda running: running.pending is not None
+        and running.pending.kind == "RESPOND"
+        and running.pending.actor == 1
+        and running.pending.cause is WindowCause.TAOXIN,
+    )
+    query = engine.pending
+    action = HeuristicPlayer(ai_stream(23, 1)).respond(query)
+
+    assert isinstance(action, UseCard), f"该用【杀】（Pass = 丢一张牌），实得 {action!r}"

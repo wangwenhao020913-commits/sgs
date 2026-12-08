@@ -1056,6 +1056,8 @@ async function submitPublicZonePick(pending, slotIndex) {
  * 只看窗口成因这一条公开事实，不改 `actionLabel` 的通用语义（同一个 `Pass` 在别的窗口
  * 仍是"放弃"）。`LUANWU`（lin-batch2 票 03，贾诩移动版【乱武】）的 `Pass` = 选项 2
  * ——牌面「1.对距离最近的另一名角色使用一张【杀】；2.失去1点体力」⇒ 按钮写「失去1点体力」。
+ * `TAOXIN`（sp1-xiahouba 票 01，夏侯霸 ☆【挑衅】）的 `Pass` = 选项 2——牌面「1.对你使用
+ * 一张【杀】；2.令你弃置其一张牌」⇒ 从**被挑衅者**的视角写「令其弃置你的一张牌」。
  */
 function alternativeLabel(pending, action) {
   // 技能外观组件（票 05 / Q2）：化身② 的「放弃」= "不重新进行"，文案由组件自己给。
@@ -1070,6 +1072,9 @@ function alternativeLabel(pending, action) {
   }
   if (action.kind === "Pass" && pending && pending.cause === "LUANWU") {
     return "失去1点体力";
+  }
+  if (action.kind === "Pass" && pending && pending.cause === "TAOXIN") {
+    return "令其弃置你的一张牌";
   }
   return actionLabel(action);
 }

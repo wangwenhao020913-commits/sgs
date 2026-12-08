@@ -7772,6 +7772,217 @@ _LUANWU = ActiveSkill(
 
 
 # ---------------------------------------------------------------------------
+# 夏侯霸 ☆【挑衅】（SP武将组1；sp1-xiahouba 票 01/02）
+#
+#     挑衅　出牌阶段限一次，你可以令一名攻击范围内含你的其他角色选择一项：
+#           1.对你使用一张【杀】；2.令你弃置其一张牌。
+#
+# 用户 2026-12-08 签的四处口径（票 01 §0）：
+# - **目标池只看距离 / 规则类**（"其能指定夏侯霸为【杀】的目标"），**不看目标有没有【杀】**
+#   ——与【乱武】同一姿态，固定目标从"距离最近"换成"你"（P3）；
+# - **目标二选一走响应窗口**：牌候选 = 对夏侯霸使用的【杀】；`Pass` = 选项 2，前端按新成因
+#   `TAOXIN` 把按钮写成「令其弃置你的一张牌」（P2）；
+# - **弃置面 = 其手牌 + 装备区**，走未知区域弹窗（P4）；没有牌 ⇒ 选项 2 弃 0 张、无事发生；
+# - 座位池要求非空才产出候选（`S4`）。
+# ---------------------------------------------------------------------------
+
+TAOXIN = hero_skill_id("xiahouba", "taoxin")
+"""夏侯霸 ☆【挑衅】的全限定技能 id。"""
+
+_ASK_TAOXIN_DISCARD = "hero.xiahouba.taoxin.card"
+"""手写询问位置：弃置目标一张牌（`ask_selection` 的询问位置，逐处唯一）。"""
+
+_TAOXIN_PROVIDERS = "taoxin_providers"
+"""帧私有前缀：这一扇窗口已经用过的提供者 id（与乱武同一套"每提供者只问一次"）。"""
+
+_TAOXIN_PICKED = "taoxin_picked"
+"""帧私有：选项 2 已经选定的那张牌（挂起续跑不重问）。"""
+
+_TAOXIN_DONE = "taoxin_done"
+"""帧私有：这一次发动的动作已经落位（在动作**之前**写；子帧出栈后重入不重做）。"""
+
+
+def _taoxin_pool(state: GameState, owner: int) -> tuple[int, ...]:
+    """目标池：其他存活角色里，**攻击范围内含夏侯霸**的那些（P3）。
+
+    判据只有"距离 / 攻击范围"这一条（:func:`~sgs.effects.targets_within_attack_range`）：
+    **不查目标有没有【杀】**，也**不查夏侯霸自己能不能被【杀】指定**——【空城】/【谦逊】
+    这类「不能成为目标」只作用在**选项 1** 的候选上（目标没有合法【杀】可出 ⇒ 响应窗口
+    只剩 `Pass` = 选项 2），不把目标移出【挑衅】的目标池（用户 2026-12-08 实机口径：
+    "挑衅可选攻击范围内有你的任意目标，不管他能不能对你出杀"）。
+    """
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive
+        and player.seat != int(owner)
+        and int(owner) in targets_within_attack_range(state, player.seat)
+    )
+
+
+def _taoxin_targets(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[int, ...]:
+    """流水线座位步的池（`PickSeats` 的可调用档）。"""
+    del frame, answers
+    return _taoxin_pool(state, int(owner))
+
+
+def _taoxin_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选恒一条骨架（出牌阶段限一次）；目标池空 ⇒ 不产出入口。"""
+    if not _can_offer(state, ctx):
+        return current
+    if not _taoxin_pool(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _taoxin_discard(host: Any, frame: Any, *, owner: int, target: int) -> Any:
+    """选项 2：夏侯霸弃置目标一张牌（手牌 + 装备区；没有牌 ⇒ 无事发生，不发空询问）。"""
+    state = host.state
+    zones = (Zone.HAND, Zone.EQUIP)
+    picked = frame.data.get(_TAOXIN_PICKED)
+    if picked is None:
+        face = host.selection_face(target, zones)
+        if not face[1]:
+            frame.data[_TAOXIN_DONE] = True
+            return None
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_TAOXIN_DISCARD,
+            key=f"taoxin:card:{target}",
+            actor=owner,
+            timing=Timing.PHASE_PLAY_IDLE,
+            spec=SelectionSpec(zones=zones, total=(1, 1), optional=False),
+            face=face,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        picked = tuple(int(card_id) for card_id in answer)
+        frame.data[_TAOXIN_PICKED] = picked
+    frame.data[_TAOXIN_DONE] = True
+    if not picked:
+        return None
+    control = host.move_in_frame(
+        frame,
+        state.refs(picked),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=target,
+        actor=owner,
+    )
+    if control == "stay":
+        return "stay"
+    return None
+
+
+def _taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：目标二选一（使用【杀】 / 让夏侯霸弃其一张牌）。
+
+    与【乱武】同一段窗口展开（真牌 / 转化 / 提供者三种候选；提供者的产物由**本窗口**交付），
+    只是固定目标 = 夏侯霸、`Pass` = 选项 2（弃一张牌）。帧私有游标 ``_TAOXIN_DONE`` 在动作
+    **之前**落位：子帧（USE / MOVE / 提供者窗口）出栈后重入既不重做、也不重复 `start_use`。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    seats = tuple(int(seat) for seat in (answers.get("seat") or ()))
+    if not seats:
+        return None
+    target = seats[0]
+    if frame.data.get(_TAOXIN_DONE):
+        return None
+    timing = Timing.PHASE_PLAY_IDLE
+
+    # 提供者（【蛊惑】扣置一张手牌当【杀】）展开中 ⇒ 先续跑它（乱武 / 借刀同一姿态）。
+    control, satisfied, produced = host.advance_provider(frame, timing)
+    if control is not None:
+        return control
+    if satisfied is not None:
+        if satisfied and produced is not None:
+            frame.data[_TAOXIN_DONE] = True
+            from .lord_request import carry_payer
+
+            use = host.start_use(produced, source=target, targets=(owner,))
+            carry_payer(frame, use)
+            return "stay"
+        # 作废（质疑 / 假牌）⇒ 回到真牌窗口；该提供者已进 providers_used、不会再出现。
+
+    action = host.ask_respond(
+        frame,
+        target,
+        timing,
+        host.respond_context(
+            frame,
+            target,
+            cause=WindowCause.TAOXIN,
+            required=SLASH_FAMILY_KEY,
+            target=target,
+            mode=RespondMode.USE,
+            use_targets=(owner,),
+            providers_used=tuple(frame.data.get(_TAOXIN_PROVIDERS, ())),
+        ),
+    )
+    if host.suspended(action):
+        return "stay"
+    if host.cancelled(action):
+        # 目标已阵亡 / 窗口外 ⇒ 取消不是 Pass：不派生弃牌。
+        return None
+    if isinstance(action, ActivateSkill):
+        frame.data.setdefault(_TAOXIN_PROVIDERS, []).append(action.skill_id)
+        if not host.provider_registered(action.skill_id):
+            raise NotImplementedError(
+                f"挑衅窗口没有判定式提供者：{action.skill_id!r}（与乱武同一段展开）"
+            )
+        from .lord_request import LORD_REQUEST_DELIVER_KEY, carry_payer
+
+        frame.data[LORD_REQUEST_DELIVER_KEY] = True
+        control, satisfied, produced = host.start_provider(
+            frame, action.skill_id, target, timing, required=SLASH_FAMILY_KEY
+        )
+        if control is not None:
+            return control
+        if satisfied and produced is not None:
+            frame.data[_TAOXIN_DONE] = True
+            use = host.start_use(produced, source=target, targets=(owner,))
+            carry_payer(frame, use)
+        return "stay"
+    if isinstance(action, UseCard):
+        # 使用【杀】：真牌与转化牌同一条交付（`counts=True` 照常记账，与乱武 / 借刀同口径）。
+        frame.data[_TAOXIN_DONE] = True
+        host.start_use(action.card, source=target, targets=action.targets)
+        return "stay"
+    # Pass = 选项 2：夏侯霸弃置其一张牌。
+    return _taoxin_discard(host, frame, owner=owner, target=target)
+
+
+TAOXIN_FLOW = SkillFlow(
+    name="taoxin",
+    steps=(PickSeats(lo=1, hi=1, pool=_taoxin_targets, key="seat", optional=False),),
+    effect=_taoxin_effect,
+    once_per_phase=True,
+)
+"""【挑衅】的一步流水线：选目标 → 目标二选一（段机住 ``effect``）。"""
+
+_XIAHOUBA_TAOXIN = ActiveSkill(
+    "xiahouba",
+    "taoxin",
+    _taoxin_offers,
+    flow=TAOXIN_FLOW,
+    requirement="令一名攻击范围内含你的其他角色选择一项",
+    step_requirements={
+        "seat": "选择一名攻击范围内含你的其他角色",
+        "card": "弃置其一张牌",
+    },
+    # 座位池 = 距离 / 规则类（P3：**不读**目标有没有【杀】）⇒ 清单渲得出，翻预发动。
+    preactivated=True,
+)
+"""夏侯霸 ☆【挑衅】的完整声明（A 族；不翻预发动——座位池读目标的隐藏手牌？不读，
+但"有没有可用【杀】"只在窗口里回答，清单渲不出，故按直提态 + 逐步问）。"""
+
+
+# ---------------------------------------------------------------------------
 # 鲁肃【缔盟】（神话再临·林包·移动版；jushou-lusu 票 02，用户 2026-11-08 签 Q3 / Q5）
 #
 # 规则原文（用户 `技能.txt` 逐字，口径 = **移动版**）：
@@ -14039,6 +14250,8 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     _SANYAO,
     # 背水批·票 01：陈武董袭【奋命】（出牌阶段限一次，选一名体力值不大于你的角色）。
     _FENMING,
+    # 夏侯霸 ☆【挑衅】（sp1-xiahouba 票 01/02）。
+    _XIAHOUBA_TAOXIN,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；
     # 票 10 起按用户 2026-11-22 的第三轮裁定拆成**代价 / 效果两个事件**）。
     ActiveSkill(

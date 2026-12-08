@@ -134,6 +134,8 @@ __all__ = [
     "SHENSU",
     "SHENSU_BOTH",
     "SHENSU_FLOW",
+    "XIAHOUBA_SHENSU",
+    "XIAHOUBA_SHENSU_FLOW",
     "SHENSU_OPTIONS",
     "SHENSU_SKIP_JUDGE_DRAW",
     "SHENSU_SKIP_PLAY_EQUIP",
@@ -1253,9 +1255,6 @@ SHENSU_OPTIONS: tuple[str, ...] = (
 SHENSU_TARGET_WORDING = "选择一张无距离限制的普通【杀】的目标"
 """手写选目标询问的逐步文案（`step_requirements["target"]`）。"""
 
-_ASK_SHENSU_EQUIP = "hero.xiahouyuan.shensu.equip"
-"""手写询问位置：弃置一张装备牌（`ask_selection` 的询问位置，逐处唯一）。"""
-
 _SHENSU_ITEM1 = "shensu_item1"
 """帧私有：【1】的跳过阶段已置位（续跑不重置）。"""
 
@@ -1319,8 +1318,14 @@ def _shensu_target_pool(state: GameState, owner: int, card: Any) -> tuple[int, .
     return check_targets(state, owner, card, distance_exempt=True)
 
 
-def _shensu_use_slash(host: Any, frame: Frame, owner: int, index: int) -> Control:
-    """发起第 ``index`` 张虚拟【杀】：选目标 → ``start_use``，返回 ``"stay"`` / ``None``。"""
+def _shensu_use_slash(
+    host: Any, frame: Frame, owner: int, index: int, skill_id: str
+) -> Control:
+    """发起第 ``index`` 张虚拟【杀】：选目标 → ``start_use``，返回 ``"stay"`` / ``None``。
+
+    ``skill_id`` = 跑这条流水线的**全限定技能 id**（夏侯渊【神速】与 ☆神速共用同一份实现，
+    询问身份必须跟着各自的实例走；sp1-xiahouba 票 02）。
+    """
     used_key = f"{_SHENSU_USED}:{index}"
     if frame.data.get(used_key):
         return None
@@ -1338,7 +1343,7 @@ def _shensu_use_slash(host: Any, frame: Frame, owner: int, index: int) -> Contro
             frame,
             owner,
             Timing.TURN_START,
-            skill_id=f"{SHENSU}:target:{index}",
+            skill_id=f"{skill_id}:target:{index}",
             options=tuple(f"seat:{seat}" for seat in pool),
             optional=False,
         )
@@ -1360,7 +1365,9 @@ def _shensu_use_slash(host: Any, frame: Frame, owner: int, index: int) -> Contro
     return "stay"
 
 
-def _shensu_pay_equipment(host: Any, frame: Frame, owner: int) -> Any:
+def _shensu_pay_equipment(
+    host: Any, frame: Frame, owner: int, skill_id: str
+) -> Any:
     """【2】的**代价步**：弃一张装备牌。
 
     牌面「跳过出牌阶段**并弃置一张装备牌**」里的弃牌是**这项选择的代价**，不是结果：
@@ -1377,7 +1384,7 @@ def _shensu_pay_equipment(host: Any, frame: Frame, owner: int) -> Any:
         return None
     picked = host.ask_selection(
         frame,
-        owner=_ASK_SHENSU_EQUIP,
+        owner=f"{skill_id}.equip",
         key="shensu:equip",
         actor=owner,
         timing=Timing.TURN_START,
@@ -1404,7 +1411,9 @@ def _shensu_pay_equipment(host: Any, frame: Frame, owner: int) -> Any:
     return "paid"
 
 
-def _shensu_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
+def _shensu_effect(
+    host: Any, frame: Frame, answers: FlowAnswers, skill_id: str
+) -> Any:
     """提交点：**先付【2】的代价**，再按【1】→【2】依次执行各项结果。
 
     次序是用户裁定的（2026-11-01）：「两个选项都是在回合开始时选择，第 2 个选项需要**立刻**
@@ -1418,7 +1427,7 @@ def _shensu_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
     want_one = items in (SHENSU_SKIP_JUDGE_DRAW, SHENSU_BOTH)
     want_two = items in (SHENSU_SKIP_PLAY_EQUIP, SHENSU_BOTH)
     if want_two:
-        paid = _shensu_pay_equipment(host, frame, owner)
+        paid = _shensu_pay_equipment(host, frame, owner, skill_id)
         if paid == "stay":
             return "stay"
         want_two = paid == "paid"
@@ -1427,20 +1436,27 @@ def _shensu_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
             host.skip_judge_phase(owner)
             host.skip_draw_phase(owner)
             frame.data[_SHENSU_ITEM1] = True
-        if _shensu_use_slash(host, frame, owner, 0) == "stay":
+        if _shensu_use_slash(host, frame, owner, 0, skill_id) == "stay":
             return "stay"
     if want_two:
         host.skip_play_phase(owner)
-        if _shensu_use_slash(host, frame, owner, 1) == "stay":
+        if _shensu_use_slash(host, frame, owner, 1, skill_id) == "stay":
             return "stay"
     return None
 
 
-SHENSU_FLOW = SkillFlow(
-    name="shensu",
-    steps=(PickOption(options=_shensu_options, optional=False, key="items"),),
-    effect=_shensu_effect,
-)
+def _make_shensu_flow(skill_id: str) -> SkillFlow:
+    """按全限定技能 id 造一份【神速】流水线（夏侯渊与 ☆神速共用实现，只换询问身份）。"""
+    return SkillFlow(
+        name="shensu",
+        steps=(PickOption(options=_shensu_options, optional=False, key="items"),),
+        effect=lambda host, frame, answers: _shensu_effect(
+            host, frame, answers, skill_id
+        ),
+    )
+
+
+SHENSU_FLOW = _make_shensu_flow(SHENSU)
 """【神速】的一步流水线：选一至两项（三档单选项）→ 按项结算（两张【杀】各自选目标）。"""
 
 
@@ -1449,6 +1465,23 @@ _SHENSU = PhaseBodySkill(
     short_id="shensu",
     timing=Timing.TURN_START,
     flow=SHENSU_FLOW,
+)
+
+
+# 夏侯霸 ☆【神速】（sp1-xiahouba 票 01/02）：牌面与夏侯渊【神速】逐字相同 ⇒ **复用同一份
+# 实现**（`_make_shensu_flow` 只换询问身份）。实例只由【豹变】的 `derived_skills` 产出
+# （数据侧 `granted_by: "baobian"`），武将牌载体不产出它。
+XIAHOUBA_SHENSU = hero_skill_id("xiahouba", "shensu")
+"""夏侯霸 ☆【神速】的全限定技能 id。"""
+
+XIAHOUBA_SHENSU_FLOW = _make_shensu_flow(XIAHOUBA_SHENSU)
+"""☆【神速】的流水线：与标版同一份实现、询问身份换成 `hero.xiahouba.shensu`。"""
+
+_XIAOHOUBA_SHENSU = PhaseBodySkill(
+    hero_id="xiahouba",
+    short_id="shensu",
+    timing=Timing.TURN_START,
+    flow=XIAHOUBA_SHENSU_FLOW,
 )
 
 
@@ -2236,6 +2269,7 @@ PHASE_BODY_SKILLS: tuple[PhaseBodySkill, ...] = (
     _SHELIE,
     _SHENSU,
     _JIE_SHENSU,
+    _XIAOHOUBA_SHENSU,
     _QINYIN,
     _SHUANGXIONG,
     _GUYONG_BINGYI,

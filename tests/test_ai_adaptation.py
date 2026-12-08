@@ -343,6 +343,7 @@ def test_the_card_request_windows_are_registered_without_touching_the_query_face
         "LORD_REQUEST",
         "REJUDGE",
         "LUANWU",
+        "TAOXIN",
     }, (
         "要牌窗口的成因闭集变了：新窗口必须先在 "
         "sgs.skills.catalog.CARD_REQUEST_WINDOWS 登记（含 AI 打分口径），"

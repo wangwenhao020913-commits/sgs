@@ -5209,8 +5209,30 @@ def _coverage_sheque():
     return state, query, frame
 
 
+def _coverage_taoxin():
+    """夏侯霸 ☆【挑衅】（sp1-xiahouba 票 01）：体力 3 ⇒ 【豹变】派生；座位 1 在攻击范围内。
+
+    座位池只看距离 / 规则类（P3：不读目标有没有【杀】）⇒ 清单渲得出、AI 填得出复合动作。
+    """
+    own = _ids("dodge")[0]
+    slash = _ids("slash")[1]
+    other = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="xiahouba", hp=3, hand=(own,)),
+            SeatSpec(hand=(slash, other)),
+        ],
+        deck=_deck_excluding(own, slash, other),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 _COVERAGE_CASES = {
     "hero.sunquan.zhiheng": _coverage_zhiheng,
+    # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】（已翻预发动，单步座位清单）。
+    "hero.xiahouba.taoxin": _coverage_taoxin,
     "hero.jie_wuyi_mobile.benxi": _coverage_jie_benxi,
     "hero.liubei.rende": _coverage_rende,
     "hero.jie_liubei.rende": _coverage_jie_rende,

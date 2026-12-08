@@ -2262,9 +2262,13 @@ def _luanwu_respond_value(query: Query, action: Action) -> float | None:
     ``-_RESPOND_VALUE``（**低于** ``Pass`` 的 0）、算不出 ⇒ 0（与 ``Pass`` 打平，由候选
     次序决定，不硬判）。
 
-    不是乱武窗口 ⇒ ``None``（调用方走既有分支）。
+    **夏侯霸 ☆【挑衅】**（sp1-xiahouba 票 01）复用同一条判断：它的两条出口也是"对夏侯霸
+    使用一张【杀】/ ``Pass`` = 让其弃置你一张牌"。`Pass` 同样记 0（弃一张牌的损失相对
+    ``_RESPOND_VALUE`` 更小），"打敌人 / 打盟友"由 ``action.targets`` 的敌我关系决定。
+
+    不是这两扇窗口 ⇒ ``None``（调用方走既有分支）。
     """
-    if getattr(query, "cause", None) is not WindowCause.LUANWU:
+    if getattr(query, "cause", None) not in (WindowCause.LUANWU, WindowCause.TAOXIN):
         return None
     if isinstance(action, Pass):
         return 0.0
@@ -3661,6 +3665,12 @@ _HOSTILE_SEAT_STEPS = (
     # 界夏侯渊【神速】（jie-feng-batch2 票 01）：同一手写询问、同一前缀陷阱
     # （``hero.jie_xiahouyuan_mobile.shensu:target:<项号>``）。
     "hero.jie_xiahouyuan_mobile.shensu:",
+    # 夏侯霸 ☆【神速】（sp1-xiahouba 票 01）：与夏侯渊同一份手写选目标询问，全限定 id
+    # 换成 ``hero.xiahouba.shensu:target:0/1``。
+    "hero.xiahouba.shensu:",
+    # 夏侯霸 ☆【挑衅】（sp1-xiahouba 票 01）：流水线座位步选的是「被挑衅的人」（他要么
+    # 挨一张【杀】、要么丢一张牌），询问名 = 短 id 前缀（``taoxin:seat``）。不登记会落进
+    # "帮盟友"的缺省分支。
     # 张角移动版【雷击】（feng-zhangjiao 票 01）：座位步选的是**被判定者**（也就是挨 2 点
     # 雷电伤害的人）——不登记会落进"帮盟友"的缺省分支，AI 会给队友判一次、白打队友。
     "hero.zhangjiao_mobile.leiji:",
@@ -5954,6 +5964,21 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "同标版：敌方 1 血能补刀才发动；发动后在多选面里只勾【1】（【2】多付装备+让出"
         "出牌阶段、【3】翻面白丢一个回合，都是负分）",
     ),
+    # sp1-xiahouba 票 01：夏侯霸 ☆【神速】（与标版逐字相同、同一份实现；只由【豹变】在
+    # 体力 =1 时派生，免费）。
+    "hero.xiahouba.shensu": (
+        _score_shensu,
+        "同标版：敌方 1 血能补刀才发动；派生自【豹变】（体力 =1）⇒ 没有额外代价；"
+        "读 `view` 的目标体力 / 距离（`_score_shensu`）",
+    ),
+    # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】（派生自【豹变】，体力 ≤3）。
+    "hero.xiahouba.taoxin": (
+        _constant(2.0),
+        "出牌阶段限一次：令一名攻击范围内含你的其他角色二选一（对你使用一张【杀】/ 让你"
+        "弃置其一张牌）；不花自己的牌，免费、有合法目标就发动。目标窗口的敌我估值另住 "
+        "`_luanwu_respond_value` 的 TAOXIN 分支",
+    ),
+    # sp1-xiahouba 票 01：夏侯霸 ☆【神速】（与标版同一份判据 + 同一份实现）。
     "hero.xuchu.luoyi": (
         _constant(2.0),
         "少摸一张换本回合【杀】/【决斗】+1：进攻回合值得",
