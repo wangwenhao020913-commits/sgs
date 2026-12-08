@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -101,6 +101,8 @@ from sgs.skills import (
     ACTIVATE_TRIGGER,
     ActivationCandidate,
     MoveEvent,
+    MoveOperation,
+    MoveStep,
     SeamKind,
     SeatModifierKind,
     StateChange,
@@ -120,6 +122,7 @@ from sgs.skills import (
     is_transformed_action,
     move_after_dispatchable,
     move_after_providers,
+    operation_steps,
     owned_conversion_skill_ids,
     preactivation_for,
     preactivated_skill_ids,
@@ -287,13 +290,48 @@ _RESPONSE_CANCELED = "response_canceled"
 在 :meth:`Engine._propagate_cancel` 标记父帧时一并写入，子帧出栈时据此决定是否传播。"""
 
 _MOVE_DONE = "move_done"
-"""帧私有槽名：本帧**已经搬完的移动**的身份（code-review 复核的重入判据）。
+"""帧私有槽名：本帧**当前这次移动操作**的游标（票 03 起；旧名保留，语义升级）。
 
-身份 = ``(正在执行的技能 id, 这批牌, 目标区域)``。判据 = "身份相同 **且** 这批牌此刻真的
-在目标区域"：重入（``MOVE_AFTER`` 钩子提问把自己挂起、应答消费后承载帧原地重跑同一个
-op）两条都成立——那条 ``card_move`` 已记过、牌已在目标区；而同一帧里真正的新移动要么
-换了技能身份，要么牌还在来源区，故不会被误吞。
+票 03 之前这里是"本帧**已经搬完的移动**的身份" = ``(正在执行的技能 id, 这批牌, 目标区域)``。
+一次操作 = 一个事件 = 一次派发（spec D3）之后，一次派发要等**整条操作**的全部移动落地，
+故"已经搬过的是哪几条"不能再只有一个槽：这里改存 :class:`_OperationCursor`——它的
+``heads`` 是**已登记步骤**的身份列表、``dispatched`` 是"这条操作已经派发过"。重入判据因此
+按**操作身份**判：
+
+- ``head in cursor.heads`` ∧ 操作还没派发 ⇒ 这是同一条操作里已经登记过的移动，**不重搬**；
+- ``head in cursor.heads`` ∧ 操作已派发（挂起中 / 刚跑完）⇒ 承载帧原地重入那一次：交出
+  控制权并**消费**游标（与旧 ``_MOVE_DONE`` 的 ``pop`` 逐字同姿态）；
+- 别的身份 ⇒ 这是**新的**一次移动：开一条新操作（旧游标作废，故"同参数、不同次"的新移动
+  照搬）。
+
+单移动操作的判据与票 07 逐字段相同：``heads`` 恰一条、``dispatched`` 在派发之前落位。
 """
+
+
+@dataclass(slots=True)
+class _OperationCursor:
+    """帧私有：**本帧正在组装的移动操作**（票 03；帧私有数据不进记录流）。
+
+    一次 ``move_in_frame`` 调用（含跨区分组）自动构成一个操作；``begin_operation`` /
+    ``end_operation`` 把**多次**调用登记进同一个。游标必须跨挂起存活：
+
+    - ``steps`` / ``heads``：按发生序累加的 :class:`~sgs.skills.MoveStep` 与它们的身份
+      （身份 = 旧的 ``_MOVE_DONE`` 键，见 :data:`_MOVE_DONE`）——重入既不重搬、也不重登记；
+    - ``dispatched``：派发**之前**置真（同一趟里两个调用点都别想再派一次）；挂起时游标
+      留在帧上，续跑完、承载帧重入时被 :meth:`Engine.move_in_frame` /
+      :meth:`Engine.end_operation` **消费**；
+    - ``first_to_top`` / ``first_actor``：``MoveEvent`` 的首条兼容字段（``to_top`` / ``actor``）
+      来自**首条移动**，与票 07 的单移动载荷逐字段相同。
+    """
+
+    cause: Cause | None
+    actor: int | None
+    steps: list[MoveStep] = field(default_factory=list)
+    heads: list[tuple] = field(default_factory=list)
+    first_to_top: bool = False
+    first_actor: int | None = None
+    dispatched: bool = False
+
 
 _EQUIP_SLOT_SCANNED = "equip_slot_scanned"
 """帧私有槽名：本帧入槽时的**同槽扫描**已经做过（票 06；复审改名，见下）。
@@ -1394,6 +1432,13 @@ class Engine:
 
         帧外移动没有 ``frame.data`` 可挂"记录过了"的标记，故这个判据住引擎上；
         重入同一批牌时不再重复落 ``MOVE_AFTER`` 记录。
+        """
+        self._move_operation: _OperationCursor | None = None
+        """**无承载帧**移动的操作游标（票 03 的帧私有游标在 ``frame is None`` 时的落点）。
+
+        ``move_in_frame(None, ...)``（弃牌阶段的弃置、判定阶段收尾）没有帧可挂
+        :data:`_MOVE_DONE`，故那份游标住引擎实例上；有承载帧的移动一律用帧私有槽。
+        两者不共存：一次移动只走其中一条。回放重跑引擎时按同一份动作重建，不进记录流。
         """
         self._move_pending: list[_PendingMove] = []
         """被钩子挂起的 ``MOVE_AFTER`` **栈**（票 07 的单槽 → M6 票 25 的栈）。
@@ -2512,6 +2557,13 @@ class Engine:
         :func:`~sgs.engine.steps.death_settle_cards` 里与"可能挂起"的奖惩同一步，故续跑会
         再进一次。帧私有 :data:`_DEAD_CARDS_CLEARED` 让第二次直接返回——不靠"死者的区恰好
         是空的"这种**状态巧合**当守卫（死者的区里若被钩子放过牌，那也不属于这一次 Ⅰ.a）。
+
+        **整段 Ⅰ.a = 一个操作里的 N 条移动**（票 03 的四处多段站点之一）：逐区清点的每一条
+        ``card_move`` 都登记进**同一条** :class:`~sgs.skills.MoveOperation`（手牌 / 装备区 /
+        判定区 / 武将牌上的牌区各一条）。但这条操作**不关、也不派发**——"死者自己的区域
+        清空不派发失去牌后"是票 33 的登记缺口（见上），故组装完就摘掉游标；将来那扇门开
+        的时候，这里改成 ``self._close_operation(frame, operation)`` 就是"一次操作一次派发"，
+        逐区的 delta 与坐标一个字节都不用动。
         """
         if frame.data.get(_DEAD_CARDS_CLEARED):
             return
@@ -2523,6 +2575,7 @@ class Engine:
             frame_id=frame.frame_id,
             depth=self.stack.depth,
         )
+        operation = self._open_operation(frame, cause=None, actor=seat)
         for source_ref in (
             ZoneRef(Zone.HAND, seat),
             ZoneRef(Zone.EQUIP, seat),
@@ -2544,9 +2597,13 @@ class Engine:
                 owner=seat,
             )
             self.emit_delta(delta, frame_id=frame.frame_id, depth=self.stack.depth)
+            self._register_step(operation, delta, actor=seat)
             # 阵亡清区**不派发** MOVE_AFTER（票 33 的有意缺口）⇒ 标签自身效果不触发；
             # 但"进入弃牌堆即止"的寿命仍要兑现（否则牌重洗后还带着【定乱】）。
             self._clear_enter_discard_tags(delta.cards)
+        # 组装完就摘掉游标：**不派发**（票 33 的裁定，见上）。摘掉而不是留在帧上，
+        # 是因为后面的死亡奖惩（主公杀忠臣的弃置）走的是**另一次**因果操作。
+        self._set_operation_cursor(frame, None)
         # 死者手里的**武将牌**（左慈的化身牌）回堆 + 解除禁用（官方规则集 2018.3-16 死亡流程
         # Ⅰ.d"將其所有武將牌置入武將牌堆"；shan-baozuoci 票 04）。没有化身牌的座位是零动作。
         self.clear_avatar_cards(seat)
@@ -3585,10 +3642,14 @@ class Engine:
         （顺序 = 来源牌序里首次出现的先后，确定性），再逐组搬。
 
         重入按"定格的分组 + 游标"续搬（:data:`_VIRTUAL_SOURCE_MOVES`，**按目的地**各记一份），
-        与主公弃牌（:data:`_LORD_PENALTY_GROUPS`）同一姿态：
-        每组移动都会内联派发 ``MOVE_AFTER``，钩子提问时本步返回 ``"stay"``、应答后整步重入，
-        已经搬完的组不能再来一遍；**尚未前进的那一组**由 :data:`_MOVE_DONE` 的"这次移动已经
-        搬完"判据挡掉。同区来源（绝大多数技能）仍然只有**一组** ⇒ 记录流逐字节不变。
+        与主公弃牌（:data:`_LORD_PENALTY_GROUPS`）同一姿态：搬牌接缝与本步的派发都可能让出
+        （钩子提问 ⇒ 本步返回 ``"stay"``、应答后整步重入），已经搬完的组不能再来一遍；
+        **尚未前进的那一组**由 :data:`_MOVE_DONE` 的操作游标挡掉。同区来源（绝大多数技能）
+        仍然只有**一组** ⇒ 记录流逐字节不变。
+
+        **跨区的来源 = 一个操作**（票 03）：这些分组移动全部登记进同一条操作，
+        ``MOVE_AFTER`` 在**全部来源落地之后只派发一次**（载荷的 ``operation.moves`` 带全部
+        分组；票 03 之前是每组各派发一次）。
         """
         sources = tuple(getattr(frame.data["card"], "virtual_sources", ()))
         if not sources:
@@ -3613,6 +3674,8 @@ class Engine:
             entry = [[(source_ref, tuple(ids)) for source_ref, ids in found], 0]
             moves[(to_zone.zone.value, to_zone.seat)] = entry
         groups, moved = entry[0], int(entry[1])
+        # 跨区的来源全部登记进**同一条操作**（票 03）：判据 / 载荷读整条操作，派发一次。
+        self.begin_operation(None, None, frame=frame)
         while moved < len(groups):
             _source_ref, card_ids = groups[moved]
             control = self.move_in_frame(
@@ -3626,7 +3689,7 @@ class Engine:
                 return "stay"
             moved += 1
             entry[1] = moved
-        return None
+        return self.end_operation(frame=frame)
 
     def move_used_card_to_judge_zone(self, frame: Frame) -> None:
         """处理区 → 目标座位的判定区（``reason = PUT``、归属 = 使用者）。
@@ -3670,15 +3733,22 @@ class Engine:
         这条路径能替换，故两条移动的次序必须是**先旧后新**——先 ``PUT`` 新牌会立刻撞上
         那条兜底（"先新后旧"是票 12 §Q3 自己撤销掉的提案）。
 
-        **返回 ``"stay"`` = 这次调用让出了**（票 06）：来源可以是旧装备那次移动的
-        ``MOVE_AFTER`` 钩子压了子帧（顶替白银狮子 ⇒ ``RECOVER``），也可以是末尾 ``PUT``
-        新牌那次移动的钩子让出（今天没有这样的钩子，故只是形状上的可能）。调用方必须原样
-        透传，子帧才会先于新装备入槽结算——否则同一趟里接着 ``PUT`` 新牌，记录流里的次序
-        就变成"新装备入场 → 回复"。
+        **返回 ``"stay"`` = 这次调用让出了**：来源是这条操作的 ``MOVE_AFTER`` 派发（钩子
+        提问 / 压子帧，例如顶替白银狮子 ⇒ 失去装备后的 ``RECOVER``），或搬牌前的事件帧
+        接缝。调用方必须原样透传，子帧才会先于后续步骤结算。票 03 之后两条移动已经**同时
+        落地**、派发在它们之后：不再存在"旧装备的失去后夹在新装备入槽之前"这一幕（那正是
+        spec §5 登记要改掉的旧行为）。
 
         **同槽扫描落帧私有游标，且写在搬牌之前**（``CODING_STANDARDS.md`` §3.1）：续跑会
         重入本方法，没有游标就会重扫一遍"同槽已有牌"——若那时新牌已经入了槽，扫到的就是
         **玩家刚装上的那张**，于是把这次顶替又做一遍（旧牌进弃牌堆两次、新牌跟着离场）。
+
+        **顶替 = 一个操作里的两条移动**（票 03 / spec D5）：旧牌 ``LOSE`` → 弃牌堆 + 新牌
+        ``PUT`` → 装备区登记进**同一条**操作，``MOVE_AFTER`` **只派发一次**（票 03 之前是
+        每条移动各派发一次）。物理次序仍是**先旧后新**（先 ``PUT`` 新牌会立刻撞上"同槽
+        已占"的编程错误兜底），故记录流里两条 ``card_move`` 的先后一字不改；变的只是
+        "旧装备的失去后"与"新装备的置入"现在**同一次派发**（同一张选先面，见票 04 的
+        "一次失去 2 张"与【枭姬】的逐张触发）。
         """
         card = frame.data["card"]
         seat = frame.data["source"]
@@ -3698,6 +3768,8 @@ class Engine:
                 reason=MoveReason.PUT,
                 owner=seat,
             )
+        # 一个操作两条移动（票 03）：旧装备的 LOSE 与新装备的 PUT 同属这次"置入装备区"。
+        self.begin_operation(None, None, frame=frame)
         if frame.data.get(_EQUIP_SLOT_SCANNED) != card.card_id:
             # 同槽扫描的游标在**压帧之前**落位（§3.1）：这次扫描只做一次，续跑只补搬还没搬完的步。
             frame.data[_EQUIP_SLOT_SCANNED] = card.card_id
@@ -3714,13 +3786,16 @@ class Engine:
                         == "stay"
                     ):
                         return "stay"
-        return self.move_in_frame(
+        control = self.move_in_frame(
             frame,
             (card,),
             to_zone=ZoneRef(Zone.EQUIP, seat),
             reason=MoveReason.PUT,
             owner=seat,
         )
+        if control == "stay":
+            return "stay"
+        return self.end_operation(frame=frame)
 
     def put_equipment_card(
         self, frame: Frame, *, holder: int, card: CardRef, actor: int
@@ -5701,6 +5776,16 @@ class Engine:
     ) -> Control:
         """移动一批牌、记一条 delta，并在 ``move_card`` 之后内联派发 ``MOVE_AFTER``。
 
+        **一次操作 = 一个事件 = 一次派发**（票 03 / spec D3），本方法有**两种入口形态**：
+
+        - **一次调用 = 一个操作**（默认；含跨区分组——:meth:`_move_in_frame_by_zone` 的每条
+          分组移动是操作里的**一条** :class:`~sgs.skills.MoveStep`）：开游标 → 落一步 →
+          关游标派发一次。只有一步时与票 07 的单移动**逐字节相同**（载荷、时机记录、坐标）；
+        - **多段**：调用点先用 :meth:`begin_operation` 开一条操作，随后**多次**调本方法
+          （各自登记成一步、都不派发），最后由 :meth:`end_operation` 关掉并派发**一次**。
+          游标是帧私有的（:data:`_MOVE_DONE`），承载帧因挂起原地重入时认得出"还是同一条
+          操作"：已搬过的步骤不重搬、已派发的操作不重派。
+
         判定路径的"无角色主体"移动（判定牌的两次移动、延时锦囊本体）主体是**被判定者**，
         与 ``source``（可能为 ``None``）分列，故调用点可显式给 ``actor``。
 
@@ -5754,16 +5839,20 @@ class Engine:
                 actor=actor,
                 to_top=to_top,
             )
-        # 这次移动的**身份** = "哪个技能、把哪些牌、搬到哪里、落在哪里"。
+        # 这次移动的**身份** = "哪个技能、把哪些牌、搬到哪里、落在哪里"。它是**步骤**的
+        # 身份，不是操作的身份：一条操作里可能有多条参数相同的步骤（顶替换同槽的另一张），
+        # 也可能有多条参数不同的步骤（手牌 + 装备区各一组）。
         head = (
             frame.data.get(RUNNING_SKILL_KEY) if frame is not None else None,
             card_ids,
             to_zone,
             to_top,
         )
-        if frame is not None and frame.data.get(_MOVE_DONE) == head:
-            # 同一次移动的**重入**：牌已搬完、delta 已记，只是钩子的派发还没续跑。
-            # 不再搬第二遍（牌已不在来源区），把控制权交回驱动循环去消费那条应答。
+        cursor = self._operation_cursor(frame)
+        if cursor is not None and head in cursor.heads:
+            # 同一次操作里**已经搬过**的一条移动（票 03：判据 = 操作身份 + 步骤身份）。
+            # 牌已搬完、delta 已记，只是这条操作的派发还没续跑（或刚续跑完）：不再搬
+            # 第二遍（牌已不在来源区），把控制权交回驱动循环去消费那条应答。
             #
             # 判据挂在"这次移动**已经发生**"这个持久事实上——它写在**承载帧私有**的
             # :data:`_MOVE_DONE` 里，而不是挂在"``_move_pending`` 还在"上：
@@ -5776,18 +5865,76 @@ class Engine:
             # 从弃牌堆捡回去、【界清俭】把刚摸到的牌置于牌堆顶、【连营】的摸牌……）。旧判据
             # 额外要求"每张牌都还在目标区"，那是**状态巧合**而不是身份：钩子一挪走，重入就
             # 认不出来 ⇒ 整条 op 重放，牌被第二次搬走（【过河拆桥】拆掉一张【杀】、清俭把它
-            # 还给原主，紧接着又被"弃置"一遍）。仓库里 ``_REWARD_MOVED`` 的注释已经记过同一
-            # 根因（当时的处理是逐点加游标），这里改在唯一的搬牌入口上。
+            # 还给原主，紧接着又被"弃置"一遍）。
             #
-            # **标记只被消费一次**（下面 ``pop``）：同参数、不同次的**新**移动因此照搬；
-            # 而"这次移动已经发生"这件事由 :meth:`_dispatch_move_after` 在钩子派发前后
+            # **单步操作的游标只被消费一次**（``_set_operation_cursor(None)``）：派发已发生
+            # （挂起中 / 刚跑完）时把它从帧上摘掉，同参数、不同次的**新**移动因此照搬
+            # ——与旧 ``_MOVE_DONE`` 的 ``pop`` 逐字同姿态。多步操作**不**在这里消费：
+            # 操作里的后续步骤也可能被承载帧重新呈上一次（那正是重入），摘掉游标会让它们
+            # 变成"新移动"而重搬；多步操作统一由 :meth:`end_operation` 消费。
+            #
+            # "这次移动已经发生"这件事由 :meth:`_dispatch_move_after` 在钩子派发前后
             # **保存 / 还原**本槽，故钩子里的嵌套搬牌不会顶掉外层的身份。
             #
             # 返回 ``None`` 而不是 ``"stay"``：重入的调用点看到的是"这次移动已经完成"，
             # 若回 ``"stay"``，把返回值透传出去的 op（``use_choose_target`` 一类）会认为
             # 自己还没跑完、把游标留在原处，驱动循环于是原地空转。
-            frame.data.pop(_MOVE_DONE, None)
+            if cursor.dispatched and len(cursor.steps) == 1:
+                self._set_operation_cursor(frame, None)
             return None
+        if cursor is not None and not cursor.dispatched:
+            # **票 03 的入口 b**（``begin_operation`` 已经开了操作）：登记成这条操作里的
+            # 一条步骤，派发推迟到 ``end_operation`` 之后**一次**。
+            return self._apply_move_step(
+                frame,
+                cards,
+                to_zone=to_zone,
+                reason=reason,
+                owner=owner,
+                actor=actor,
+                to_top=to_top,
+                head=head,
+                cursor=cursor,
+            )
+        # **票 03 的入口 a**：一次调用 = 一个操作（含跨区分组）。开游标 → 落一步 → 关游标 +
+        # 派发。没有第二段时它与票 07 的单移动**逐字节相同**：载荷、时机记录、坐标都不变。
+        cursor = self._open_operation(frame, cause=None, actor=actor)
+        control = self._apply_move_step(
+            frame,
+            cards,
+            to_zone=to_zone,
+            reason=reason,
+            owner=owner,
+            actor=actor,
+            to_top=to_top,
+            head=head,
+            cursor=cursor,
+        )
+        if control == "stay":
+            return "stay"
+        return self._close_operation(frame, cursor)
+
+    def _apply_move_step(
+        self,
+        frame: Frame | None,
+        cards: tuple[CardRef, ...],
+        *,
+        to_zone: ZoneRef,
+        reason: MoveReason,
+        owner: int | None,
+        actor: int | None,
+        to_top: bool,
+        head: tuple,
+        cursor: _OperationCursor,
+    ) -> Control:
+        """把一条移动**落进当前操作**：接缝 → ``move_card`` → delta → 登记步骤（票 03）。
+
+        搬牌本体与票 07 的 ``move_in_frame`` 逐字相同（副作用、记录、坐标都不动），差别只有
+        两处：① 派发不在这里发生（操作的全部移动落地后由 :meth:`_close_operation` 派一次）；
+        ② 牌落地后把这条移动登记成操作里的一条 :class:`~sgs.skills.MoveStep`，并把它的
+        身份记进游标的 ``heads``（重入据此不重搬、不重登记）。
+        """
+        card_ids = tuple(card.card_id for card in cards)
         # huangfusong 票 03：整肃（鸣止）记**弃牌阶段的弃置**——来源不限（用户 2026-12-02
         # 第 6 条），故挂在唯一的搬牌入口上，不只看"手牌上限弃牌"那一条调用点。
         if reason is MoveReason.DISCARD and to_zone.zone is Zone.DISCARD:
@@ -5849,12 +5996,112 @@ class Engine:
         # 牌移动后同样核一次来源：装备 / 获得来源离场时，随来源消失的标签立刻清掉
         # （M6 票 09；武将技能失去 / 失效另走各自写入口的同一次清理）。
         self._prune_card_tags()
-        count = frame.data.get(_MOVE_EVENTS, 0) + 1 if frame is not None else 0
+        # 登记成**这条操作**里的一条移动（票 03）：全部步骤落地之后才派发一次。
+        self._register_step(cursor, delta, actor=actor)
+        cursor.heads.append(head)
+        return None
+
+    @staticmethod
+    def _register_step(
+        cursor: _OperationCursor, delta: Any, *, actor: int | None
+    ) -> MoveStep:
+        """把一条已经落地的 ``card_move`` 登记成操作里的一步（首步顺带定格兼容字段）。"""
+        if not cursor.steps:
+            cursor.first_to_top = delta.to_top
+            cursor.first_actor = actor
+        step = MoveStep(
+            cards=tuple(delta.cards),
+            from_zone=delta.from_zone,
+            to_zone=delta.to_zone,
+            reason=delta.reason,
+            owner=delta.owner,
+            actor=actor,
+        )
+        cursor.steps.append(step)
+        return step
+
+    # -- 移动操作（票 03）：一次操作 = 一个事件 = 一次 `MOVE_AFTER` 派发 ----------
+
+    def begin_operation(
+        self,
+        cause: Cause | None = None,
+        actor: int | None = None,
+        *,
+        frame: Frame | None = None,
+    ) -> None:
+        """开一次**移动操作**（票 03 的入口 b）：之后几次 ``move_in_frame`` 登记进同一条。
+
+        ``cause`` = 这次操作的起因（``None`` = 取当前生效的起因：帧 / 钩子作用域）；
+        ``actor`` = 操使者；``frame`` = 承载帧——**必须与随后的 ``move_in_frame(frame, ...)``
+        是同一条帧**（或缺省 = 同一个帧外落点），游标才挂得上；帧外操作住引擎实例槽，
+        有承载帧的操作住帧私有槽（见 :data:`_MOVE_DONE`）。
+
+        **重入安全**：帧上还挂着游标就加入它——承载帧因挂起原地重入时，调用点会再调一次
+        本方法，那一次必须认得出"还是同一条操作"（``dispatched`` 为假 = 还在组建；
+        为真 = 派发挂起 / 刚跑完、正等这一次重入把它消费掉）。**派发成功的操作不留游标**
+        （:meth:`_close_operation` 摘掉它），故帧上不会有"上一个操作的陈旧游标"混进来；
+        唯一的例外是某个调用点吞掉了 ``"stay"``（契约上不许，见 ``CODING_STANDARDS.md``
+        §3）——那时后续操作会加入那条陈旧操作、静默不派发，是可知的失败方向。
+        """
+        frame = self._operation_frame(frame)
+        if self._operation_cursor(frame) is not None:
+            return
+        self._set_operation_cursor(
+            frame,
+            _OperationCursor(
+                cause=self._active_cause() if cause is None else cause,
+                actor=actor,
+            ),
+        )
+
+    def end_operation(self, *, frame: Frame | None = None) -> Control:
+        """关掉当前**移动操作**并派发**一次** ``MOVE_AFTER``（票 03 的入口 b）。
+
+        - 操作里没有任何移动（全部被拒授 / 全部取消了）⇒ 零派发，摘掉游标；
+        - 还没派发过 ⇒ 派发一次；钩子提问就挂起，游标留在帧上等续跑；
+        - 已经派发过（挂起后承载帧原地重入）⇒ **不再派发**，只消费游标。
+
+        返回 ``"stay"`` = 这次派发让出了（调用点必须原样透传）；``None`` = 这一趟跑完。
+        """
+        frame = self._operation_frame(frame)
+        cursor = self._operation_cursor(frame)
+        if cursor is None:
+            return None
+        if cursor.dispatched:
+            # 派发已经发生过（挂起期间 / 刚跑完）：承载帧原地重入那一次只消费游标。
+            self._set_operation_cursor(frame, None)
+            return None
+        return self._close_operation(frame, cursor)
+
+    def _open_operation(
+        self, frame: Frame | None, *, cause: Cause | None, actor: int | None
+    ) -> _OperationCursor:
+        """开一条新操作并把游标挂到帧私有槽（旧的、已派发的游标直接作废）。"""
+        cursor = _OperationCursor(
+            cause=self._active_cause() if cause is None else cause,
+            actor=actor,
+        )
+        self._set_operation_cursor(frame, cursor)
+        return cursor
+
+    def _close_operation(self, frame: Frame | None, cursor: _OperationCursor) -> Control:
+        """关掉操作并**派发一次** ``MOVE_AFTER``（票 03 的唯一派发点）。
+
+        ``dispatched`` 在派发**之前**置真：挂起期间承载帧若被别的原因重入（或同一步里
+        有第二个 ``end_operation``），都不会再派一次。派发成功 ⇒ 清掉"进入弃牌堆即止"
+        的标签寿命（整条操作的全部进弃牌堆步骤）并消费游标；挂起 ⇒ 游标留着，标签寿命
+        由 :meth:`_flush_pending_move` 在续跑跑完时补做。
+        """
+        if not cursor.steps:
+            self._set_operation_cursor(frame, None)
+            return None
+        cursor.dispatched = True
+        # 帧内第几次**派发**（幂等键 / 询问作用域的一部分）。帧外移动没有帧可计数，
+        # 与票 07 同姿态记为 0。
+        count = (frame.data.get(_MOVE_EVENTS, 0) + 1) if frame is not None else 0
         if frame is not None:
-            # 这次移动的**持久事实**落在承载帧私有；重入时同一份身份 + "牌已在目标区"即认出。
-            frame.data[_MOVE_DONE] = head
             frame.data[_MOVE_EVENTS] = count
-        event = self._move_event(delta, actor=actor, frame=frame)
+        event = self._operation_event(cursor, frame=frame)
         key = self._move_key(event, count)
         control = self._dispatch_move_after(
             frame,
@@ -5863,15 +6110,79 @@ class Engine:
             key=key,
             frame_id=frame.frame_id if frame is not None else 0,
         )
-        if control != "stay" and to_zone.zone is Zone.DISCARD:
-            # 标签的"进入弃牌堆即止"（feng-yujin 票 03）：排在本批的 MOVE_AFTER **整条派发
-            # 之后**（标签自身效果要先读到它）。挂起的那一趟由续跑点补做。
-            self._clear_enter_discard_tags(cards)
-        if frame is not None and control != "stay":
-            # 没有挂起 ⇒ 不会有重入；身份标记到此为止。不清它，同参数的下一次**新**移动
-            # （例如【刚烈】把同一张牌弃掉、清俭还回去、下一轮再弃掉）会被误当重入吞掉。
-            frame.data.pop(_MOVE_DONE, None)
-        return "stay" if control == "stay" else None
+        if control == "stay":
+            return "stay"
+        for step in cursor.steps:
+            if step.to_zone.zone is Zone.DISCARD:
+                # 标签的"进入弃牌堆即止"（feng-yujin 票 03）：排在本条操作的 MOVE_AFTER
+                # **整条派发之后**（标签自身效果要先读到它）。挂起的那一趟由续跑点补做。
+                self._clear_enter_discard_tags(step.cards)
+        self._set_operation_cursor(frame, None)
+        return None
+
+    def _operation_frame(self, frame: Frame | None) -> Frame | None:
+        """操作游标挂在哪条帧上：**就是调用点给的那条**（``None`` = 帧外移动，游标住引擎）。
+
+        这里刻意**不**回落到结算栈顶：帧外移动（``move_in_frame(None, ...)``）的判据是
+        "没有承载帧"，若把游标挂到栈顶帧上，随后的 ``move_in_frame(None, ...)`` 根本看不见
+        它——开出来的操作永远关不上。故"帧外"与"有帧"是两条平行的落点，调用点必须显式给
+        ``frame``（缺省 = 帧外操作）。
+        """
+        return frame
+
+    def _operation_cursor(self, frame: Frame | None) -> _OperationCursor | None:
+        """当前操作的游标（帧私有槽；帧外移动回落引擎实例槽）。"""
+        if frame is not None:
+            return frame.data.get(_MOVE_DONE)
+        return self._move_operation
+
+    def _set_operation_cursor(
+        self, frame: Frame | None, cursor: _OperationCursor | None
+    ) -> None:
+        """写 / 清当前操作的游标（``None`` = 清）。"""
+        if frame is not None:
+            if cursor is None:
+                frame.data.pop(_MOVE_DONE, None)
+            else:
+                frame.data[_MOVE_DONE] = cursor
+        else:
+            self._move_operation = cursor
+
+    def _operation_event(self, cursor: _OperationCursor, *, frame: Frame | None) -> MoveEvent:
+        """把一条操作装成 ``MOVE_AFTER`` 的载荷：首条移动的兼容字段 + 整条操作（票 03）。
+
+        兼容字段（``cards`` / ``from_zone`` / ``to_zone`` / ``reason`` / ``owner`` /
+        ``after_holder`` / ``actor`` / ``to_top``）取**首条移动**，单移动操作因此与票 07
+        逐字段相同；整条操作（全部 ``MoveStep`` + 起因 + 操使者）挂在 ``operation`` 上。
+
+        ``use_card``（2026-12-08 专有规则，票 04 删除）：只在首条移动是 ``reason = USE``
+        时从承载帧的 ``card`` 取——它就是"这次使用的那张牌"。使用装备牌时 = 那张装备牌
+        本身，故 :func:`~sgs.skills.move_after.loses_card` 能认出"处理区只是途经点、真正的
+        落点是自己装备区"；转化使用时 = 虚拟牌，与来源实体牌 id 不同 ⇒ 照算失去。
+        帧私有事实，不进记录流。
+        """
+        first = cursor.steps[0]
+        use_card: CardRef | None = None
+        if frame is not None and first.reason is MoveReason.USE:
+            used = frame.data.get("card")
+            if isinstance(used, CardRef):
+                use_card = used
+        return MoveEvent(
+            cards=first.cards,
+            from_zone=first.from_zone,
+            to_zone=first.to_zone,
+            reason=first.reason,
+            owner=first.owner,
+            after_holder=first.to_zone.seat,
+            actor=cursor.first_actor,
+            to_top=cursor.first_to_top,
+            use_card=use_card,
+            operation=MoveOperation(
+                cause=cursor.cause,
+                actor=cursor.actor,
+                moves=tuple(cursor.steps),
+            ),
+        )
 
     def _move_in_frame_by_zone(
         self,
@@ -5886,9 +6197,13 @@ class Engine:
     ) -> Control:
         """跨来源区的一批牌：按**当前所在区**分组、逐组搬（:data:`_MOVE_ZONE_BATCHES`）。
 
-        分组顺序 = 来源牌序里首次出现的先后（确定性）；每组一条 ``card_move``、各自的
-        ``MOVE_AFTER`` 派发（与"逐来源区各一条"的既有记录口径一致）。挂起（``"stay"``）照原样
-        透传，重入按游标续搬。
+        分组顺序 = 来源牌序里首次出现的先后（确定性）；每组一条 ``card_move``——但**整批是
+        一个操作**（票 03）：这些分组移动全部登记进同一条 :class:`~sgs.skills.MoveOperation`，
+        全部落地之后 ``MOVE_AFTER`` **只派发一次**（载荷的 ``operation.moves`` 带全部分组）。
+        票 03 之前是"每组各派发一次"。
+
+        挂起（``"stay"``）照原样透传：搬牌接缝与操作派发都可能让出，重入按
+        :data:`_MOVE_ZONE_BATCHES` 的游标续搬、不重搬已完成的组。
 
         ``to_top`` + 跨区 = 拒绝：多组逐次"置于顶"会把组的先后翻过来，顺序语义表达不了；
         这种调用方应自己分组并按顺序各调一次。
@@ -5917,6 +6232,8 @@ class Engine:
                 batches[identity] = entry
         groups, moved = entry[0], int(entry[1])
         by_id = {card.card_id: card for card in cards}
+        # 整批 = 一个操作（票 03 的入口 a 的跨区形态）：开游标 → 逐组登记 → 关游标派发一次。
+        self.begin_operation(None, actor, frame=frame)
         while moved < len(groups):
             _source_ref, group_ids = groups[moved]
             control = self.move_in_frame(
@@ -5931,7 +6248,7 @@ class Engine:
                 return "stay"
             moved += 1
             entry[1] = moved
-        return None
+        return self.end_operation(frame=frame)
 
     @staticmethod
     def _move_causer(frame: Frame) -> int | None:
@@ -5946,37 +6263,6 @@ class Engine:
             return int(frame.data["skill_owner"])
         source = frame.data.get("source")
         return None if source is None else int(source)
-
-    def _move_event(
-        self, delta: Any, *, actor: int | None, frame: Frame | None = None
-    ) -> MoveEvent:
-        """把一条 ``card_move`` 的形状装成 :class:`~sgs.skills.MoveEvent`（派发载荷）。
-
-        落点（``to_top``）一并透传：钩子读到的"这次移动"要与它落进记录的那条 delta 同形，
-        否则"牌已经在牌堆顶"这件事在钩子侧只能靠读 ``state.deck`` 才看得出来。
-
-        ``use_card``（2026-12-08 专有规则）：只在 ``reason = USE`` 时从承载帧的 ``card``
-        取——它就是"这次使用的那张牌"。使用装备牌时 = 那张装备牌本身，故
-        :func:`~sgs.skills.move_after.loses_card` 能认出"处理区只是途经点、真正的落点是
-        自己的装备区"；转化使用（【武圣】）时 = 虚拟牌，与来源实体牌 id 不同 ⇒ 照算失去。
-        帧私有事实，不进记录流。
-        """
-        use_card: CardRef | None = None
-        if frame is not None and delta.reason is MoveReason.USE:
-            used = frame.data.get("card")
-            if isinstance(used, CardRef):
-                use_card = used
-        return MoveEvent(
-            cards=tuple(delta.cards),
-            from_zone=delta.from_zone,
-            to_zone=delta.to_zone,
-            reason=delta.reason,
-            owner=delta.owner,
-            after_holder=delta.to_zone.seat,
-            actor=actor,
-            to_top=delta.to_top,
-            use_card=use_card,
-        )
 
     @staticmethod
     def _resume_frame(dispatch_frame: Frame, event: MoveEvent) -> Frame:
@@ -6087,11 +6373,14 @@ class Engine:
             prior_event = dispatch_frame.data.get(MOVE_EVENT_KEY)
             prior_had_event = MOVE_EVENT_KEY in dispatch_frame.data
             dispatch_frame.data[MOVE_EVENT_KEY] = event
-            # **外层的移动身份**（`_MOVE_DONE`）同样要在派发期间保存 / 还原：钩子里的搬牌
-            # （【清俭】的"获得之"、摸牌一类）会写这一槽，不还原就把外层那次移动的身份顶掉，
-            # 承载帧重入时认不出来、整条 op 重放（用户 2026-12-09 的【过河拆桥】报障链）。
+            # **外层的操作游标**（`_MOVE_DONE`）同样要在派发期间保存 / **摘掉** / 还原：
+            # ① 钩子里的搬牌（【清俭】的"获得之"、摸牌一类）会写这一槽，不还原就把外层
+            # 那条操作的身份顶掉，承载帧重入时认不出来、整条 op 重放（用户 2026-12-09 的
+            # 【过河拆桥】报障链）；② 派发期间**不能**让钩子的移动加入外层操作（它们是
+            # 另一次因果操作，各自派发），故先摘掉、派发完再放回。
             prior_done = dispatch_frame.data.get(_MOVE_DONE)
             prior_had_done = _MOVE_DONE in dispatch_frame.data
+            dispatch_frame.data.pop(_MOVE_DONE, None)
             # 这次派发的范围键（M6 票 20）：本次移动的幂等键。同一帧里的下一次移动是下一个
             # 范围，故同一技能第二次触发会重新发问；挂起续跑用的临时帧从派发帧继承它。
             # **嵌套派发要还原**：效果里的搬牌（内联 MOVE_AFTER）会把范围改掉，而外层钩子
@@ -9495,9 +9784,11 @@ class Engine:
             if carrying is not None:
                 carrying.data.pop("_pending_move_timing", None)
             self._move_pending.pop()
-            if event.to_zone.zone is Zone.DISCARD:
-                # 挂起那一趟的"进入弃牌堆即止"（feng-yujin 票 03）：派发跑完才清。
-                self._clear_enter_discard_tags(event.cards)
+            for step in operation_steps(event):
+                if step.to_zone.zone is Zone.DISCARD:
+                    # 挂起那一趟的"进入弃牌堆即止"（feng-yujin 票 03）：派发跑完才清。
+                    # 一条操作的全部步骤都要清（票 03：多步操作挂起时只清首条会漏标签）。
+                    self._clear_enter_discard_tags(step.cards)
 
     def _step(self) -> None:
         if self.finished:

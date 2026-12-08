@@ -6115,7 +6115,13 @@ def test_dimeng_reentry_after_the_cost_is_paid_does_not_recheck_affordability():
         }
     )
     host = SimpleNamespace(
-        state=state, move_in_frame=lambda *args, **kwargs: None, suspended=lambda answer: False
+        state=state,
+        move_in_frame=lambda *args, **kwargs: None,
+        # 票 03 起「一次按来源区搬一批牌」= 一条操作（``_move_by_source`` 会开 / 关它）：
+        # 这里的 host 是**手工替身**，补齐引擎的同名入口（零动作，断言与本票无关）。
+        begin_operation=lambda *args, **kwargs: None,
+        end_operation=lambda *args, **kwargs: None,
+        suspended=lambda answer: False,
     )
     assert _dimeng_effect(host, frame, {}) is None, "重入照常把交换走完，不误抛"
 

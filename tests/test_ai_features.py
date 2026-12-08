@@ -83,7 +83,12 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 相同）、**决策也没变**：基线 worktree（HEAD 3867112）与新树的 3458 个候选逐条 action 相同
 # （只特征值变；复核脚本 `.scratch/shan-shenzhaoyun/feature_rows.py`），故按 sp1-fuwan-dingfeng
 # 批同一做法重录摘要。
-FRAME_DIGEST = "ebc76f22737ef50aaddca6d3daa78f2ffde8cf8e4af830b241775d6742caa102"
+# shan-shenzhaoyun 票 03（一次操作 = 一次 `MOVE_AFTER` 派发，spec D3）：顶替的两次派发合成
+# 一次 ⇒ 记录流少一条 `timing` 记录、新装备的 `PUT` 前移一位 ⇒ 行里的 `query.seq` /
+# `answers_seq`（**记录坐标**）顺移。**决策与特征值一个字都没变**：基线 worktree（HEAD 20b74ee）
+# 与新树的 3458 个候选**逐行完全相同**（去掉 `answers_seq` 后逐字段相等；35 个 `b|` 键逐行
+# 相同；复核脚本同上），故按同一做法重录摘要。
+FRAME_DIGEST = "b8a538ee076818eb695ed1a7ae8eec2923b37ca6ec974afb5e5dea8bdd65e704"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -193,6 +198,15 @@ linear_breaks = 0、position_instability = 0）；新增的两条 ``SKILL_VALUES
 **牌桌表面**，而武将牌上的牌只有 `heroPick` 弹窗渲得出来 ⇒ 当步骤写就是死路。逐问式的
 询问序列因此变长一轮（`SELECT_CARDS` + `SELECT_OPTION` 各一问，AI 分别作答），一批里的
 候选行随之增加；摘要重录为 ``c543cbdb…``。分项自洽 / 线性拆分 / 局面项稳定性仍**零违规**。
+
+**shan-shenzhaoyun 票 03 的重录（记录坐标顺移，不是特征层漂移）**：一次操作 = 一个事件 =
+一次 ``MOVE_AFTER`` 派发（spec D3）⇒ 顶替这类多段站点少一条 ``timing`` 记录、新装备的
+``PUT`` 前移一位，行里的 ``query.seq`` / ``answers_seq`` 随之顺移：``ebc76f22…`` →
+``b8a538ee…``（1678 询问 / 3458 候选 / 9 类 / 35 个 B 族键）。**决策与特征值一个字都没变**：
+基线 worktree（HEAD ``20b74ee``）与新树的 3458 行去掉 ``answers_seq`` 后**逐行相同**
+（复核脚本 ``.scratch/shan-shenzhaoyun/feature_rows.py``）；三条自洽判据仍**零违规**
+（violations / linear_breaks / position_instability = 0），
+``test_the_breakdown_is_the_existing_breakdown_item_for_item`` 仍逐项对得上。
 """
 
 

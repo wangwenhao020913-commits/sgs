@@ -61,6 +61,15 @@ JIE_XIAOJI = "hero.jie_sunshangxiang.xiaoji"
 
 MOVE_AFTER = Timing.MOVE_AFTER
 
+ZHIHENG = "hero.sunquan.zhiheng"
+"""孙权【制衡】：跨来源区（手牌 + 装备区）一次弃置的多段站点（票 03）。"""
+
+CAPTURE = "hero.fake.capture_move_operation"
+"""**test-only** 的锁定 ``MOVE_AFTER`` 钩子：把每次派发的载荷记进列表。"""
+
+PLACEMENT = "hero.fake.placement_composite"
+"""**test-only** 的非锁定 ``MOVE_AFTER`` 钩子：条件 = 这次操作里有"置入我的装备区"。"""
+
 
 def _cards(type_id: str) -> list[int]:
     return cards_of_type(PACK, type_id)
@@ -615,10 +624,11 @@ def test_xiaoji_fires_on_replacement_even_though_the_equipment_is_not_discarded(
     座位 0 的装备区已有一匹进攻马，自己再使用同槽的另一匹进攻马 ⇒ 旧装备**先失去**、
     新装备再置入。旧装备那条移动的 ``reason`` 是 ``LOSE``（不是弃置），判定仍只看区域。
 
-    **新装备入槽排在旧装备的"失去后"之后**（票 06）：旧装备那条移动内联派发了【枭姬】，
-    钩子提问让出 ⇒ 新装备的 ``PUT`` 要等【枭姬】结算完才跑（记录流里那张摸牌因此夹在
-    两条 ``card_move`` 中间）。故这里不再在"旧装备刚进弃牌堆"这一微步上断言新装备已入槽，
-    而是驱动到新装备入槽后再一起读三条终局事实。
+    **两条移动同时落地、派发只一次**（票 03 / spec D5）：票 03 之前新装备的 ``PUT`` 要等
+    旧装备的"失去后"（【枭姬】的提问）结算完才跑，记录流里那张摸牌因此夹在两条
+    ``card_move`` 中间；现在它们同属一个操作 ⇒ 走到"旧装备进弃牌堆"那一刻时**新装备
+    已经入槽**，【枭姬】的提问发生在两条移动之后。两条移动的**物理次序仍是先旧后新**，
+    见 ``test_replacing_an_equipment_is_one_operation_of_two_moves_and_one_dispatch``。
     """
     old_horse, new_horse = _cards("chitu")[0], _cards("dawan")[0]
     state = build_state(
@@ -640,11 +650,13 @@ def test_xiaoji_fires_on_replacement_even_though_the_equipment_is_not_discarded(
 
     assert ("equip", "discard", "LOSE") in _moves_of(engine, old_horse), "顶替 = 旧装备失去"
     assert old_horse in engine.state.discard, "旧装备进了弃牌堆"
-    assert new_horse in engine.state.processing, "此刻新装备还在处理区（PUT 让给【枭姬】）"
+    assert new_horse in engine.state.player(0).equip, (
+        "票 03：两条移动同时落地 —— 旧装备失去时新装备已在装备区（派发在它们之后）"
+    )
     _advance(
         engine,
         [Scripted(), Scripted()],
-        lambda e: new_horse in e.state.player(0).equip,
+        lambda e: new_horse in e.state.player(0).equip and not e._move_pending,
     )
     assert new_horse in engine.state.player(0).equip, "新装备置入"
     assert len(_drawn_to(_after(engine, old_horse), 0)) == 2, "枭姬摸 2 张"
@@ -1234,3 +1246,452 @@ def test_the_penalty_moves_every_frozen_group_once_when_a_later_group_suspends()
     assert len(engine.state.player(0).hand) == 2, "手牌 = 【枭姬】摸回来的那两张"
 
 
+# ---------------------------------------------------------------------------
+# 票 03：一次操作 = 一个事件 = 一次 `MOVE_AFTER` 派发
+#
+# 入口有两种：一次 ``move_in_frame`` 调用（含跨区分组）自动是一个操作；
+# ``Engine.begin_operation`` / ``end_operation`` 把**多次**调用登记进同一条操作。
+# 单移动操作与票 07 逐字段相同，多段站点（制衡 / 丈八 / 顶替 / 阵亡清区）只派发一次。
+# ---------------------------------------------------------------------------
+
+
+def _inject_move_after_skill(skill_id: str, handler, *, locked: bool, condition=None):
+    """注入一条 **test-only** 的 ``MOVE_AFTER`` 技能，返回 restore。
+
+    样板 = ``tests/test_hero_jie_qun.py`` 的 ``_kill_on_discard``：整体替换 ``CATALOG``
+    （实例解析的内容键缓存按表身份作废），恢复时再换回去。产品代码不为测试加分支。
+    """
+    from types import MappingProxyType
+
+    from sgs.effects import CarrierKind
+    from sgs.skills import Hook, SkillDef
+    from sgs.skills import catalog as catalog_module
+
+    definition = SkillDef(
+        skill_id=skill_id,
+        locked=locked,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.MOVE_AFTER, handler=handler, condition=condition),),
+    )
+    saved = catalog_module.CATALOG
+    catalog_module.CATALOG = MappingProxyType({**saved, skill_id: definition})
+
+    def restore() -> None:
+        catalog_module.CATALOG = saved
+
+    return restore
+
+
+def _capture_payloads() -> tuple[list, object]:
+    """grant 一条只记录载荷的锁定钩子：返回 ``(captured, restore)``。"""
+    from sgs.skills import move_event
+
+    captured: list = []
+
+    def handler(host, frame):
+        event = move_event(frame)
+        if event is not None:
+            captured.append(event)
+        return None
+
+    return captured, _inject_move_after_skill(CAPTURE, handler, locked=True)
+
+
+def _drain(engine) -> None:
+    """把内联派发的挂起全部跑完（构造局面里没有脚本玩家，直接续跑）。"""
+    while engine._move_pending:
+        engine._flush_pending_move()
+
+
+def test_a_single_move_keeps_the_same_payload_fields_and_gains_one_operation_step():
+    """单移动 = 一个操作一条移动：既有字段逐字段不变，新载荷另带 ``operation``。
+
+    票 03 的硬约束：单移动操作与票 07 **逐字节相同**。故这里钉两件事：
+    ① ``MoveEvent`` 的七个兼容字段（``cards`` / ``from_zone`` / ``to_zone`` / ``reason`` /
+    ``owner`` / ``after_holder`` / ``actor`` / ``to_top``）与那次移动的实参一致；
+    ② ``operation.moves`` 恰一条、逐字段等于这些兼容字段（新键是额外帧私有）。
+    """
+    card = _cards("peach")[0]
+    captured, restore = _capture_payloads()
+    try:
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(hand=(card,)), SeatSpec()],
+            deck=_deck_excluding(card),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(CAPTURE)
+        engine = Engine.from_state(state, seed=7)
+        engine.move_in_frame(
+            None,
+            engine.state.refs((card,)),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=0,
+            actor=0,
+        )
+        _drain(engine)
+    finally:
+        restore()
+
+    assert len(captured) == 1, f"一次移动恰一次派发：{captured}"
+    event = captured[0]
+    assert event.cards == (engine.state.card(card),)
+    assert event.from_zone == ZoneRef(Zone.HAND, 0)
+    assert event.to_zone == ZoneRef(Zone.DISCARD)
+    assert event.reason is MoveReason.DISCARD
+    assert event.owner == 0
+    assert event.after_holder is None
+    assert event.actor == 0
+    assert event.to_top is False
+
+    operation = event.operation
+    assert operation is not None, "引擎必须填操作载荷（票 03）"
+    assert len(operation.moves) == 1, "单移动操作恰一条 MoveStep"
+    step = operation.moves[0]
+    assert (step.cards, step.from_zone, step.to_zone, step.reason, step.owner) == (
+        event.cards,
+        event.from_zone,
+        event.to_zone,
+        event.reason,
+        event.owner,
+    ), "首条移动的兼容字段与 MoveStep 同源"
+    assert (step.actor, operation.actor) == (event.actor, event.actor)
+    assert [record.cards[0].card_id for record in _move_after_records(engine)] == [card], (
+        "单移动仍恰一条 MOVE_AFTER 时机记录，载荷仍是那张牌"
+    )
+
+
+def test_a_move_call_across_two_source_zones_is_one_operation_of_two_steps():
+    """跨来源区（手牌 + 装备区）**一次调用** ⇒ 一个操作、两条移动、一次派发。
+
+    票 03 的入口 a：``_move_in_frame_by_zone`` 的每条分组移动是操作里的**一条**
+    ``MoveStep``；载荷的 ``operation.moves`` 两条都在，``MOVE_AFTER`` 只派发一次
+    （首条兼容字段 = 第一组的牌）。
+    """
+    hand_card, equip_card = _cards("peach")[0], _cards("chitu")[0]
+    captured, restore = _capture_payloads()
+    try:
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(hand=(hand_card,), equip=(equip_card,)), SeatSpec()],
+            deck=_deck_excluding(hand_card, equip_card),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(CAPTURE)
+        engine = Engine.from_state(state, seed=7)
+        control = engine.move_in_frame(
+            None,
+            engine.state.refs((hand_card, equip_card)),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=0,
+            actor=0,
+        )
+        _drain(engine)
+    finally:
+        restore()
+
+    assert control is None, "一次调用跑完就返回 None"
+    assert hand_card in engine.state.discard and equip_card in engine.state.discard
+    assert len(captured) == 1, f"跨区两批 = 一个操作、一次派发：{captured}"
+    event = captured[0]
+    steps = event.operation.moves
+    assert [step.card_ids for step in steps] == [(hand_card,), (equip_card,)], (
+        "载荷里两条移动都在（来源区首次出现的先后）"
+    )
+    assert [step.from_zone.zone for step in steps] == [Zone.HAND, Zone.EQUIP]
+    assert event.cards == (engine.state.card(hand_card),), "首条兼容字段 = 第一组"
+    assert [record.cards[0].card_id for record in _move_after_records(engine)] == [hand_card]
+
+
+def test_zhiheng_discarding_a_hand_card_and_an_equipment_is_one_operation_of_two_steps():
+    """**制衡**弃"一张手牌 + 一张装备" ⇒ 一个操作、两条移动、一次派发（不是两次"各 1 张"）。
+
+    多段站点 = ``_move_by_source``（票 03 点名）：它按来源区逐组搬，票 03 之前每组各派发
+    一次，钩子会把"弃一张手牌"与"弃一张装备"读成两次失去。
+    """
+    hand_card, equip_card = _cards("peach")[0], _cards("chitu")[0]
+    captured, restore = _capture_payloads()
+    try:
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(hand_card,), equip=(equip_card,), hero="sunquan"),
+                SeatSpec(),
+            ],
+            deck=_deck_excluding(hand_card, equip_card),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(CAPTURE)
+
+        def driver(query):
+            if query.kind == QueryKind.PLAY_PHASE and query.actor == 0:
+                # 预发动清单的复合动作：一次提交"弃哪两张"（W4-2）。
+                return ActivateSkill(
+                    skill_id=ZHIHENG,
+                    picks=(hand_card, equip_card),
+                    choices=(),
+                    answers_seq=query.seq,
+                )
+            return None
+
+        engine = Engine.from_state(state, seed=7)
+        _advance(
+            engine,
+            [Scripted(driver), Scripted()],
+            lambda e: hand_card in e.state.discard
+            and equip_card in e.state.discard
+            and not e.stack,
+        )
+    finally:
+        restore()
+
+    hits = [event for event in captured if event.reason is MoveReason.DISCARD]
+    assert len(hits) == 1, f"两个来源区 = 一个操作；实得 {len(hits)} 次派发"
+    event = hits[0]
+    steps = event.operation.moves
+    assert [step.from_zone.zone for step in steps] == [Zone.HAND, Zone.EQUIP]
+    assert [step.card_ids for step in steps] == [(hand_card,), (equip_card,)]
+    touching = [
+        record
+        for record in _move_after_records(engine)
+        if [card.card_id for card in record.cards] in ([hand_card], [equip_card])
+    ]
+    assert len(touching) == 1, f"制衡这一次弃置恰一条 MOVE_AFTER 记录：{touching}"
+
+
+def test_a_serpent_spear_use_from_hand_and_ling_is_one_operation():
+    """**丈八 + 锦帆**：一张手牌 + 一张「铃」当【杀】⇒ 来源跨区、但**同一个操作**。
+
+    ``_move_virtual_sources`` 按来源区分组（手牌一组、武将牌上的铃一组），票 03 之前每组
+    各派发一次；现在两条分组移动登记进同一条操作、派发一次（载荷里两条都在）。
+
+    **牌的 id 是刻意挑的**：``virtual_sources`` 按 id 排序，故这里让**手牌那一组排在前面**
+    （``peach[0]=4 < dodge[2]=25``）——于是"铃离开武将牌上"那一步是操作的**第二条**移动，
+    【锦帆】③ 因此必须按**整条操作**读才看得见（票 03 的回归：只读首条兼容字段会漏掉这一步，
+    检索同花色牌的强制段静默不发生）。这条用例把"一个操作、一次派发"与"③ 仍触发一次"
+    一起钉住。
+    """
+    from sgs.skills import hero_card_zone_key
+    from sgs.state import HeroCardZone
+
+    spear = _cards("serpent_spear")[0]
+    hand_card, ling = _cards("peach")[0], _cards("dodge")[2]
+    assert hand_card < ling, "刻意的牌序：手牌那一组必须是操作的首条移动"
+    captured, restore = _capture_payloads()
+    try:
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(hand_card,), equip=(spear,), hero="xing_ganning"),
+                SeatSpec(),
+            ],
+            deck=_deck_excluding(spear, hand_card, ling),
+            turn_seat=0,
+        )
+        key = hero_card_zone_key(0, "hero.xing_ganning.jinfan")
+        state.player(0).hero_cards[key] = HeroCardZone(
+            skill_id="hero.xing_ganning.jinfan", owner=0, cards=[ling]
+        )
+        state.player(0).granted_skills.append(CAPTURE)
+
+        def attacker(query):
+            if query.kind == QueryKind.PLAY_PHASE and query.actor == 0:
+                # 转化候选已从 legal_actions 收回，按**清单**确认（W4-fix-2）。
+                steps = query.transform_preactivations.get("equip.serpent_spear")
+                if steps:
+                    target = steps[-1].pool[0].options[0].removeprefix("seat:")
+                    return ActivateSkill(
+                        skill_id="equip.serpent_spear",
+                        picks=(hand_card, ling),
+                        choices=(f"seat:{target}",),
+                        answers_seq=query.seq,
+                    )
+            return None
+
+        engine = Engine.from_state(state, seed=7)
+        _advance(
+            engine,
+            [Scripted(attacker), Scripted()],
+            lambda e: hand_card in e.state.discard and ling in e.state.discard and not e.stack,
+        )
+    finally:
+        restore()
+
+    legs = [
+        event
+        for event in captured
+        if len(event.operation.moves) == 2
+        and {step.to_zone.zone for step in event.operation.moves} == {Zone.PROCESSING}
+    ]
+    assert len(legs) == 1, f"来源 → 处理区这一趟 = 一个操作、一次派发：{captured}"
+    steps = legs[0].operation.moves
+    assert [step.from_zone.zone for step in steps] == [Zone.HAND, Zone.HERO], (
+        "来源跨手牌与手牌等价区（铃），按区分组但归属同一个操作（手牌那组在前）"
+    )
+    assert [step.card_ids for step in steps] == [(hand_card,), (ling,)], "载荷里两条来源都在"
+
+    # 【锦帆】③ 按**整条操作**读：铃那一步虽排在第二条，仍要检索一张同花色的牌（恰好一次）。
+    gains = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.PUT
+        and record.from_zone.zone is Zone.DECK
+        and record.to_zone.zone is Zone.HAND
+        and record.to_zone.seat == 0
+    ]
+    assert len(gains) == 1, f"锦帆③ 恰触发一次（不是零次、也不是每步各一次）：{gains}"
+    assert gains[0].cards[0].suit == engine.state.card(ling).suit, (
+        "检索的那张按**铃自己的花色**取"
+    )
+    assert gains[0].cards[0].card_id != ling
+
+
+def test_replacing_an_equipment_is_one_operation_of_two_moves_and_one_dispatch():
+    """**顶替** = 一个操作里的两条移动（旧 ``LOSE`` → 弃牌堆 + 新 ``PUT`` → 装备区）。
+
+    票 03 / spec D5：物理次序仍是**先旧后新**（记录流里两条 ``card_move`` 的先后不变），
+    但 ``MOVE_AFTER`` 只派发一次、载荷带两条；这次派发会被【枭姬】的问句**挂起**，
+    承载帧（``use_after_end``）续跑时**既不重派发、也不重搬**。
+    """
+    old_horse, new_horse = _cards("chitu")[0], _cards("dawan")[0]
+    captured, restore = _capture_payloads()
+    try:
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(new_horse,), equip=(old_horse,), hero="sunshangxiang"),
+                SeatSpec(),
+            ],
+            deck=_deck_excluding(old_horse, new_horse),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(CAPTURE)
+        engine = Engine.from_state(state, seed=7)
+        _advance(
+            engine,
+            [Scripted(_play_phase_player(new_horse, seat=0)), Scripted()],
+            lambda e: new_horse in e.state.player(0).equip and not e._move_pending,
+        )
+    finally:
+        restore()
+
+    ops = [event for event in captured if len(event.operation.moves) == 2]
+    assert len(ops) == 1, f"顶替 = 一个操作：{[[s.to_zone for s in e.operation.moves] for e in captured]}"
+    event = ops[0]
+    assert [
+        (step.card_ids, step.from_zone.zone, step.to_zone.zone, step.reason)
+        for step in event.operation.moves
+    ] == [
+        ((old_horse,), Zone.EQUIP, Zone.DISCARD, MoveReason.LOSE),
+        ((new_horse,), Zone.PROCESSING, Zone.EQUIP, MoveReason.PUT),
+    ], "先旧后新、两条都在载荷里"
+    assert event.cards == (engine.state.card(old_horse),), "首条兼容字段 = 旧装备那条"
+
+    # 记录流的次序仍是先旧后新（两条 card_move 各自一条）。
+    assert _moves_of(engine, old_horse) == [("equip", "discard", "LOSE")]
+    assert _moves_of(engine, new_horse) == [
+        ("hand", "processing", "USE"),
+        ("processing", "equip", "PUT"),
+    ]
+    old_move = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and [card.card_id for card in record.cards] == [old_horse]
+        and record.reason is MoveReason.LOSE
+    ]
+    new_move = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and [card.card_id for card in record.cards] == [new_horse]
+        and record.reason is MoveReason.PUT
+    ]
+    assert old_move and new_move and old_move[0].seq < new_move[0].seq, "物理次序先旧后新"
+
+    # 挂起续跑：不重搬、不重派发。
+    assert _same_zone_moves(engine) == [], "重入不得留下同区幻影 delta"
+    assert len(old_move) == 1 and len(new_move) == 1, "两条移动各搬恰一次"
+    touching = [
+        record
+        for record in _move_after_records(engine)
+        if [card.card_id for card in record.cards] == [old_horse]
+    ]
+    assert len(touching) == 1, f"这次操作恰一条 MOVE_AFTER 记录（不是两次）：{touching}"
+    assert len(_drawn_to(_after(engine, old_horse), 0)) == 2, "【枭姬】仍摸 2 张（派发被问句挂起后跑完）"
+
+
+def test_the_placement_composite_hook_and_xiaoji_share_one_selection_face():
+    """"置入我的装备区"的**合成钩子**与【枭姬】在**同一张选先面**（票 03 的构造测试）。
+
+    顶替的两条移动在同一个操作里：(a) 旧装备离开装备区（【枭姬】的触发面）、(b) 新装备
+    置入**我的**装备区（合成钩子的触发面）。票 03 之前它们是两次派发、两张面各一条候选；
+    一次操作一次派发之后，两条条件成立的可选项合成**一张面**（``_dispatch`` 的同档面），
+    故玩家在这一步同时看到两条——票 04 的"一次失去 2 张 ⇒ 同一张选先面"就靠它。
+    """
+    from sgs.skills import move_event, operation_steps
+    from sgs.skills.catalog import MATCH_OWNER_KEY
+
+    old_horse, new_horse = _cards("chitu")[0], _cards("dawan")[0]
+    seen: list = []
+
+    def placement_handler(host, frame):
+        seen.append(move_event(frame))
+        return None
+
+    def placed_into_my_equip(host, frame):
+        owner = frame.data.get(MATCH_OWNER_KEY)
+        if owner is None:
+            return False
+        return any(
+            step.to_zone.zone is Zone.EQUIP and step.to_zone.seat == owner
+            for step in operation_steps(move_event(frame))
+        )
+
+    restore = _inject_move_after_skill(
+        PLACEMENT, placement_handler, locked=False, condition=placed_into_my_equip
+    )
+    try:
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(new_horse,), equip=(old_horse,), hero="sunshangxiang"),
+                SeatSpec(),
+            ],
+            deck=_deck_excluding(old_horse, new_horse),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(PLACEMENT)
+        engine = Engine.from_state(state, seed=7)
+        _advance(
+            engine,
+            [Scripted(_play_phase_player(new_horse, seat=0)), Scripted()],
+            lambda e: new_horse in e.state.player(0).equip and not e._move_pending,
+        )
+    finally:
+        restore()
+
+    faces = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == "SKILL_ACTIVATION"
+        and {
+            action.skill_id
+            for action in record.query.legal_actions
+            if isinstance(action, ActivateSkill)
+        }
+        >= {XIAOJI, PLACEMENT}
+    ]
+    assert len(faces) == 1, (
+        "顶替的两条触发条件必须合成**同一张**选先面（一次操作一次派发）："
+        f"{[record.query.legal_actions for record in engine.records if record.kind == 'query']}"
+    )
+    assert seen, "合成钩子真的跑了（它的条件读的是整条操作的 to_zone）"
+    assert len(seen[0].operation.moves) == 2, "它看到的载荷带顶替的两条移动"

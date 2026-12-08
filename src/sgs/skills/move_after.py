@@ -12,6 +12,12 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
   ``owner`` / ``after_holder`` / ``actor``）装进 :class:`MoveEvent`，由引擎写进当前帧的
   ``frame.data`` 私有槽 :data:`MOVE_EVENT_KEY`——帧私有数据**不进记录流**（票 07 的
   两条代码事实之一），故这一步不动任何既有基准；
+- **一次操作 = 一个事件 = 一次派发**（shan-shenzhaoyun 票 03 / spec D3）：``MOVE_AFTER``
+  按**操作**（:class:`MoveOperation`）派发，一次因果操作里的多条移动（跨区的一条搬运、
+  顶替的先旧后新）装成同一条载荷的 ``moves``。``MoveEvent`` 的七要素仍是**首条移动**的
+  兼容字段（单移动操作 ⇒ 载荷与票 07 逐字段相同），整条操作另挂在
+  :attr:`MoveEvent.operation` 上；``cause`` / ``actor`` 是这次操作的起因与操使者，
+  逐条移动的字段在 :class:`MoveStep` 里各记一份；
 - **惰性守卫**：只有当前局面**存在注册在 ``MOVE_AFTER`` 上的实例**时才派发
   （:func:`move_after_providers`）。无武将模式 ⇒ 零派发 ⇒ M2 的 34 条基准一行不变
   （与【八卦阵】"选中才惰性压判定帧"同款先例）；
@@ -61,7 +67,7 @@ from typing import Any
 from sgs.data import Color, SkillType, card_category, hero_skill_id
 from sgs.effects import CarrierKind, locate
 from sgs.resolution import Control
-from sgs.state import CardRef, GameState, MoveReason, Pass, Phase, Zone, ZoneRef
+from sgs.state import Cause, CardRef, GameState, MoveReason, Pass, Phase, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
@@ -89,6 +95,8 @@ __all__ = [
     "MOVE_EVENT_KEY",
     "MoveAfterSkill",
     "MoveEvent",
+    "MoveOperation",
+    "MoveStep",
     "QINGJIAN_FLOW",
     "XIAOJI_FLOW",
     "discard_loss",
@@ -100,6 +108,7 @@ __all__ = [
     "move_after_providers",
     "move_after_skill_definitions",
     "move_event",
+    "operation_steps",
 ]
 
 _AGAIN_OPTION = "skill_again"
@@ -121,8 +130,88 @@ MOVE_EVENT_KEY = "move_event"
 
 
 @dataclass(frozen=True, slots=True)
+class MoveStep:
+    """**一次操作里的一条移动**（shan-shenzhaoyun 票 03；帧私有，不进记录流）。
+
+    字段与记录流里那条 ``card_move`` 同形（``cards`` / ``from_zone`` / ``to_zone`` /
+    ``reason`` / ``owner``），另加 ``actor`` = 这条移动的操使者（调用点显式给的那一个，
+    缺省 ``None`` = 未声明，结算主体由承载帧的 ``source`` 给出——与
+    :attr:`MoveEvent.actor` 同一口径）。
+
+    一次操作 = 一个事件 = 一次派发（spec D3）：跨区分组的一条搬运（「手牌 + 装备区」）、
+    顶替的「旧装备 ``LOSE`` → 弃牌堆 + 新装备 ``PUT`` → 装备区」都是**多条** ``MoveStep``；
+    单移动操作恰好一条，故那边的载荷与票 07 逐字段相同。
+    """
+
+    cards: tuple[CardRef, ...]
+    from_zone: ZoneRef
+    to_zone: ZoneRef
+    reason: MoveReason
+    owner: int | None
+    actor: int | None
+
+    @property
+    def card_ids(self) -> tuple[int, ...]:
+        """这条移动的实体牌 id。"""
+        return tuple(card.card_id for card in self.cards)
+
+
+@dataclass(frozen=True, slots=True)
+class MoveOperation:
+    """**一次移动操作**（shan-shenzhaoyun 票 03 / spec §2.3）：帧私有，不进记录流。
+
+    ``cause`` = 这次操作**发出时**的起因（引擎的 ``_active_cause``；没有起因时为
+    ``None``），``actor`` = 这次操作的操使者（``begin_operation`` 收到的那一个），
+    ``moves`` = 全部移动（发生序：跨区分组按来源区首次出现的先后、顶替先旧后新）。
+
+    它是"一次失去 N 张"的载体（票 04 的 ``loses_card`` 读**操作末态**）：每个判据都应当
+    遍历 ``moves``，而不是只看 ``MoveEvent`` 的首条兼容字段。今天读全部步骤的判据只有
+    :func:`lost_equipment_instances`（"刚离开装备区的装备"要按整个操作认领）。
+    """
+
+    cause: Cause | None
+    actor: int | None
+    moves: tuple[MoveStep, ...]
+
+    @property
+    def card_ids(self) -> tuple[int, ...]:
+        """全部步骤涉及的实体牌 id（发生序、去重前——同一张牌在操作里只会出现一次）。"""
+        return tuple(card_id for step in self.moves for card_id in step.card_ids)
+
+    @property
+    def first(self) -> MoveStep | None:
+        """首条移动（空操作 = ``None``；引擎不派发空操作，故实际恒非空）。"""
+        return self.moves[0] if self.moves else None
+
+
+def operation_steps(event: MoveEvent | None) -> tuple[MoveStep, ...]:
+    """这次派发对应的**全部移动**（票 03：一次操作的全部步骤）。
+
+    ``operation`` 缺省（直接构造的 ``MoveEvent``、票 03 之前的旧载荷）时退回"一条移动"，
+    判据因此不必为"有没有操作载荷"分两支。
+    """
+    if event is None:
+        return ()
+    if event.operation is not None and event.operation.moves:
+        return event.operation.moves
+    return (
+        MoveStep(
+            cards=event.cards,
+            from_zone=event.from_zone,
+            to_zone=event.to_zone,
+            reason=event.reason,
+            owner=event.owner,
+            actor=event.actor,
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class MoveEvent:
-    """**一次移动**的帧私有载荷（票 07 §要做什么 4）。
+    """**一次 ``MOVE_AFTER`` 派发**（= 一次操作）的帧私有载荷（票 07 §要做什么 4 + 票 03）。
+
+    下面的七要素是**首条移动**的兼容字段（单移动操作与票 07 逐字段相同），整条操作
+    （全部移动 + 起因 + 操使者）在 :attr:`operation` 上。
 
     ``from_zone`` / ``to_zone`` 是 :class:`~sgs.state.ZoneRef`（区域坐标），
     ``owner`` = 这次移动的**归属角色**（判定牌 = 被判定者、弃置 / 使用 = 弃置者 / 使用者、
@@ -151,6 +240,16 @@ class MoveEvent:
     """
     to_top: bool = False
     """落点（票 02 的加法；缺省 ``False``）：这次移动是否把牌写进了牌堆**顶**。"""
+
+    operation: MoveOperation | None = None
+    """**这次派发对应的整个操作**（票 03 的加法；缺省 ``None`` = 直接构造的单条载荷）。
+
+    引擎在 ``MOVE_AFTER`` 的载荷里恒填它：一次操作的全部移动 + 起因 + 操使者。上面的
+    ``cards`` / ``from_zone`` / ``to_zone`` / ``reason`` / ``owner`` / ``after_holder``
+    是**首条**移动的兼容字段（单移动操作 ⇒ 与票 07 逐字段相同），整条操作读这里。
+
+    票 04 起 ``loses_card`` 按**操作末态**判失去，它读的就是 ``operation.moves``。
+    """
 
     use_card: CardRef | None = None
     """这次移动在"使用"里对应**哪张牌**（只有 ``reason = USE`` 的移动可能带）。
@@ -192,28 +291,34 @@ def lost_equipment_instances(
     这些实例**只在这一次派发里存在**（引擎不写 ``skill_state``，`prune_skill_state` 已经
     在搬牌后跑过），故不会在别处变成"幽灵装备"。
     """
-    if event is None or event.from_zone.zone is not Zone.EQUIP:
-        return ()
-    seat = event.from_zone.seat
-    if seat is None:
+    if event is None:
         return ()
     # 延迟导入 ``CATALOG``：它在 catalog 模块**末尾**才装配（本模块在那一行被 import），
     # 模块级取会在半初始化时撞上"没有 CATALOG"。
     from .catalog import CATALOG
 
     found: list[SkillInstance] = []
-    for card in event.cards:
-        definition = CATALOG.get(f"equip.{card.type}")
-        if definition is None:
+    # **整个操作**的每一步都要看（票 03）：跨区分组 / 顶替这类多步操作里，"失去装备"
+    # 可能不是首条移动（顶替恰好是首条，但「手牌 + 装备」一次弃置的顺序不保证）——
+    # 只读兼容字段会让装备自己的"失去装备时"钩子静默丢掉。
+    for step in operation_steps(event):
+        if step.from_zone.zone is not Zone.EQUIP:
             continue
-        found.append(
-            SkillInstance(
-                owner=seat,
-                skill_id=definition.skill_id,
-                source=SkillSource(SkillSourceKind.EQUIPMENT_CARD, card_id=card.card_id),
-                definition=definition,
+        seat = step.from_zone.seat
+        if seat is None:
+            continue
+        for card in step.cards:
+            definition = CATALOG.get(f"equip.{card.type}")
+            if definition is None:
+                continue
+            found.append(
+                SkillInstance(
+                    owner=seat,
+                    skill_id=definition.skill_id,
+                    source=SkillSource(SkillSourceKind.EQUIPMENT_CARD, card_id=card.card_id),
+                    definition=definition,
+                )
             )
-        )
     return tuple(found)
 
 

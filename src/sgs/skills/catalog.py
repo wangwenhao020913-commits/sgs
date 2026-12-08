@@ -5052,6 +5052,18 @@ def _move_by_source(
     ``reason`` / ``actor``（feng-yujin 票 01 的加法，缺省 = 既有的"弃置 / 操使者 = 归属者"
     一字不改）：【节钺】选项 1 把跨来源区的**若干张自己的牌交给目标**（``PUT``、
     ``owner`` = 目标、``actor`` = 发动者）——同一个"按来源区分组"的实现，不必抄第二份。
+
+    **整批 = 一个操作、一次派发**（shan-shenzhaoyun 票 03 / spec D3）：手牌 + 装备区一次
+    弃置（【制衡】/【贯石斧】）/ 一次交（【节钺】）是**一次因果操作里的两条移动**，
+    ``MOVE_AFTER`` 在两条都落地之后只派发一次——票 03 之前是每组各派发一次，钩子会把
+    "弃一张手牌"与"弃一张装备"读成两次失去。故这里用 ``begin_operation`` /
+    ``end_operation`` 把循环里的每次 ``move_in_frame`` 登记进同一条操作（见
+    ``Engine.begin_operation``）。
+
+    **游标要活到 ``end_operation`` 之后**：``plan`` / ``done`` 两个帧私有键在**派发成功之前
+    都留着**——派发挂起时本函数返回 ``"stay"``，承载帧会原地重入，那一次若看不到游标就会
+    从头再搬一遍（``move_in_frame`` 的操作身份只兜得住"这次操作里的步骤"，兜不住"键没了
+    就重算计划"）。
     """
     if not card_ids:
         return None
@@ -5065,6 +5077,7 @@ def _move_by_source(
         plan = tuple(tuple(ids) for ids in groups.values())
         frame.data[plan_key] = plan
     index = frame.data.get(done_key, 0)
+    host.begin_operation(None, owner if actor is None else actor, frame=frame)
     while index < len(plan):
         frame.data[done_key] = index + 1
         control = host.move_in_frame(
@@ -5078,6 +5091,8 @@ def _move_by_source(
         if control == "stay":
             return "stay"
         index += 1
+    if host.end_operation(frame=frame) == "stay":
+        return "stay"
     frame.data.pop(plan_key, None)
     frame.data.pop(done_key, None)
     return None

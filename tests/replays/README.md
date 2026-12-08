@@ -363,3 +363,29 @@ delta 类型仍留在判别联合里**只读旧录像**。
 （47 条）与 `M1_FROZEN_TRAJECTORIES`（6 条）因此**无需重算**（两条变化的基准都不在两张表里）；
 `tools/check_goldens.sh` 与 `tests/test_replays.py` 同批 PASS。重录入口仍是
 `pytest tests/test_replays.py --update-golden`。
+
+## 重录登记：一次操作 = 一次 `MOVE_AFTER` 派发（shan-shenzhaoyun 票 03）
+
+**行为有意改变**（spec §1 D3 / D5 已签；E1 重录已签）：顶替这类多段站点的两条移动现在属于
+**同一条操作**，`MOVE_AFTER` 只派发一次（票 03 之前是每条移动各一次）。单移动操作与票 03
+之前逐字节相同，故变化只落在真有顶替的局上。
+
+差异**只有两件事**（逐文件核过，其余 64 条逐字节不变）：
+
+- 旧装备 `LOSE` 那条派发与新装备 `PUT` 那条派发合成**一条** ⇒ 少一条 `timing` 记录
+  （`cards` = 首条移动 = 旧装备那张，与票 03 之前旧装备那条记录同形）；
+- 新装备的 `processing → equip` 那条 `card_move` **前移**一位（两条移动同时落地、派发在
+  它们之后）⇒ 其后记录的 `seq` / `answers_seq` 顺移。
+  **没有任何查询 / 应答 / 摸牌的增减**：`38` 里【枭姬】那一问的 `legal_actions` 与答案一字
+  未变，只是位置从"两条移动之间"移到"两条移动之后"。
+
+| 基准 | 变了什么 |
+|---|---|
+| `38-hero-lost-cards`（1243–1250 行） | 顶替：旧装备 36 的 `LOSE` 与新装备 29 的 `PUT` 相邻落地，一条 `MOVE_AFTER`（`cards=[36]`），【枭姬】那一问与它的摸牌 2 张不变 |
+| `39-hero-target-pool`（1400–1403 / 2313–2315 / 2337–2339 / 2418–2420 行） | 四处同样的形变（这四张 `equip → discard` 与 `processing → equip` 同属一次顶替），各少一条 `timing` 记录 |
+
+`STANDARD_108_REPLAY_BYTES`（47 条，两条都在表里）同批重算（只这两条）；`M1_FROZEN_TRAJECTORIES`
+（6 条）**无需重算**（38 / 39 不在那 6 条里，摘要不动）。`tools/check_goldens.sh` 与
+`tests/test_replays.py` 同批 PASS。复核脚本（**不进仓库**）：
+`.scratch/shan-shenzhaoyun/verify_op_rerecord.py`（把 `seq` / `answers_seq` 剥掉后逐行比，
+输出只有"少一条派发 + 一条移动前移"）。重录入口仍是 `pytest tests/test_replays.py --update-golden`。
