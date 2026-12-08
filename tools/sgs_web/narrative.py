@@ -375,6 +375,8 @@ class _Narrator:
             self._card_reveal(record, seq)
         elif delta_type == "deck_reveal":
             self._deck_reveal(record, seq)
+        elif delta_type == "show":
+            self._show(record, seq)
         elif delta_type == "chained_change":
             self._chained_change(record, seq)
         elif delta_type == "flipped_change":
@@ -439,6 +441,14 @@ class _Narrator:
                 if card_id in self.processing_faces:
                     self.processing_faces[card_id] = True
             return
+        if delta_type == "show":
+            # 票 02：展示统一成一条（旧档 ``card_reveal`` / ``deck_reveal`` 各走上面两支）。
+            for card in record.get("cards") or ():
+                if isinstance(card, dict) and card.get("card_id") is not None:
+                    card_id = int(card["card_id"])
+                    if card_id in self.processing_faces:
+                        self.processing_faces[card_id] = True
+            return
         if delta_type != "card_move":
             return
         to_zone = record.get("to_zone") or {}
@@ -483,6 +493,36 @@ class _Narrator:
             return
         shown = tuple(card for card in cards if isinstance(card, dict))
         self._line(seq, [*self._seat(seat), _act(" 展示牌堆顶 "), *_cards(shown)])
+
+    def _show(self, record: dict[str, Any], seq: int) -> None:
+        """一次展示（票 02）：按 ``from_zone`` 分两档，行文与旧两类的产出一字不改。
+
+        ``spec`` 的 D2 只改**记录**（``card_reveal`` / ``deck_reveal`` 统一成 ``show``），
+        叙事里「展示 / 亮出」的分开归票 07，故这里保持既有措辞：
+
+        - 牌堆档（``from_zone.zone == "deck"``）⇒ 一条「展示牌堆顶 …」，不登记
+          ``reveal_frames``；
+        - 其余（手牌 / 装备 / 处理区）⇒ 逐张一条「亮出 …」，并登记 ``reveal_frames``
+          （火攻「亮出后有没有弃牌 / 放弃」的结算叙事表）。
+
+        旧档仍走 :meth:`_card_reveal` / :meth:`_deck_reveal`（两个旧分支一字未动）。
+        """
+        if not self.started:
+            return
+        from_zone = record.get("from_zone") or {}
+        if from_zone.get("zone") == "deck":
+            self._deck_reveal(record, seq)
+            return
+        seat = record.get("seat")
+        cards = record.get("cards")
+        if seat is None or not isinstance(cards, list):
+            return
+        shown = [card for card in cards if isinstance(card, dict)]
+        for card in shown:
+            self._line(seq, [*self._seat(seat), _act(" 亮出"), *_cards((card,))])
+        frame_id = record.get("frame_id")
+        if shown and isinstance(frame_id, int):
+            self.reveal_frames[frame_id] = {"passed": False, "discarded": False}
 
     def _charge_point(self, record: dict[str, Any], seq: int) -> None:
         """蓄力点变化（zhugejin-sp-mou 票 00）：加点 / 花点各一行中文。"""

@@ -324,8 +324,8 @@ def test_double_sword_does_not_trigger_on_fire_attack():
         if getattr(query, "skill_id", None) == "equip.double_sword"
     ]
     assert option_queries == [], "火攻不得开出「弃一张 / 令使用者摸一张」的选择"
-    reveals = _delta_records(engine, "card_reveal")
-    assert [(record.seat, record.card.card_id) for record in reveals] == [(1, spade_b)], (
+    reveals = _delta_records(engine, "show")
+    assert [(record.seat, record.cards[0].card_id) for record in reveals] == [(1, spade_b)], (
         "火攻照常结算：目标亮出那张手牌"
     )
     assert [(record.seat, record.before, record.after) for record in _delta_records(engine, "hp_change")] == [

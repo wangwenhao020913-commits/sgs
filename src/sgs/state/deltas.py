@@ -1,7 +1,7 @@
 """变化事件（delta）的载荷类型：一次状态变化的纯事实（票 06 §2 / §3）。
 
 ``delta_type`` 是记录流 schema 的一部分，后补会动事件版本，所以即使 M1 的骨架期只用得到
-``card_move`` 也先建位。现有 23 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
+``card_move`` 也先建位。现有 24 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
 ``chained_change`` / ``wine_change`` / ``card_reveal`` / ``deck_shuffle`` /
 ``identity_deal`` / ``identity_reveal``）之后，``chained_change``（M5-03 横置）、
 ``wine_change``（M5-04 酒）与 ``card_reveal``（M5-06 火攻亮牌）都是就地追加；M6 票 04 再
@@ -9,7 +9,9 @@
 失效），M6 票 11 追加 ``turn_change``（额外回合 / 轮次变化），M6 票 20 追加标签增删的
 ``tag_add`` / ``tag_remove``（spec §投影与记录流），W7 追加 ``armor_change``（护甲值：
 第二条体力轴，``before`` / ``after``），shan-shenzhaoyun 票 01 追加 ``card_event``（一次
-使用 / 打出的完整事实：产物 / 来源 / 技能归属，记录流 schema 随之升 4）。记录层
+使用 / 打出的完整事实：产物 / 来源 / 技能归属，记录流 schema 随之升 4），票 02 追加
+``show``（手牌 / 牌堆顶的**展示**统一成一条：``seat`` / ``cards`` / ``from_zone``；
+``card_reveal`` / ``deck_reveal`` 自此**只读旧录像**、新代码不再 emit）。记录层
 （``engine``）在这些模型上**继承**出带 ``seq`` / ``frame_id`` / ``depth`` 的记录子类，
 从而 JSON 是平铺的。
 """
@@ -52,6 +54,7 @@ __all__ = [
     "SkillLoseDelta",
     "SkillLevelChangeDelta",
     "SkillSuppressDelta",
+    "ShowEventDelta",
     "TagAddDelta",
     "TagRemoveDelta",
     "TurnChangeDelta",
@@ -286,6 +289,9 @@ class WineChangeDelta(_FrozenModel):
 class CardRevealDelta(_FrozenModel):
     """一张**手牌**成为公开事实（M5-06 的【火攻】亮牌 / 决策 D10）。
 
+    **只读旧录像**（shan-shenzhaoyun 票 02；spec D2）：新代码不再 emit 它，手牌展示统一落
+    :class:`ShowEventDelta`（``from_zone = hand@持有者``）。保留类型只为判别联合能读回旧档。
+
     只揭示、不移动：亮出的牌仍留在原区（火攻亮出的手牌留在手里，不离开手牌区）。
     因此它**不是** ``card_move``——不进牌守恒的搬运记账，只回答"哪张牌此刻被公开了"。
     ``seat`` = 亮出者（手牌持有者），``card`` = 被公开的那一张。
@@ -303,6 +309,9 @@ class CardRevealDelta(_FrozenModel):
 class DeckRevealDelta(_FrozenModel):
     """牌堆顶的若干张牌成为**公开事实**（bingshi-jie-lu-yusheng 票 02；势陆郁生【润微】）。
 
+    **只读旧录像**（shan-shenzhaoyun 票 02；spec D2）：新代码不再 emit 它，牌堆顶展示统一落
+    :class:`ShowEventDelta`（``from_zone = deck``）。保留类型只为判别联合能读回旧档。
+
     只揭示、**不移动、不动牌序**：展示的牌仍留在牌堆顶，``cards`` 按牌堆顶序。
     因此它**不是** ``card_move``——不进牌守恒的搬运记账，只回答"哪几张此刻被公开了"。
     ``seat`` = **展示者**（牌堆没有持有者，故不是"手牌持有者"；舞台按"从牌堆顶展示"画
@@ -310,12 +319,41 @@ class DeckRevealDelta(_FrozenModel):
 
     **不持久**：不写任何"已知"状态（牌堆不留标记），记录流里的这一条就是全部公开事实。
     与 :class:`CardRevealDelta` 分开的理由：后者是"一张**手牌**"成为公开事实，舞台 / 日志
-    的来源写死手牌；把牌堆顶塞进同一个类型会画成"从手牌亮出"。
+    的来源写死手牌；把牌堆顶塞进同一个类型会画成"从手牌亮出"。（票 02 起这一区分改由
+    :class:`ShowEventDelta` 的 ``from_zone`` 承载。）
     """
 
     delta_type: Literal["deck_reveal"] = "deck_reveal"
     seat: int
     cards: tuple[CardRef, ...]
+
+
+class ShowEventDelta(_FrozenModel):
+    """一次**展示**：若干张牌在桌面上成为公开事实（shan-shenzhaoyun 票 02；spec §2.2 D2）。
+
+    票 02 把此前分居两类的"公开揭示"统一成这一条：
+
+    - ``Engine.reveal_card``（【火攻】亮牌 / 【义绝】/【攻心】/【御策】…）= 一张手牌，
+      ``from_zone = hand@持有者``；
+    - ``Engine.reveal_deck_cards``（势陆郁生【润微】）= 牌堆顶 N 张，
+      ``from_zone = deck``。
+
+    **只揭示、不移动牌、不动牌序**：展示的牌仍留在原区，故它**不是** ``card_move``、不进
+    牌守恒的搬运记账，只回答"哪几张此刻被公开了"。**亮出**（五谷 / 涉猎 / 判定牌 /
+    蛊惑验明）仍是 ``card_move`` 到 ``processing``——两件事不混用（规则 §16.1 L1575–1588）。
+    ``seat`` = 展示者（手牌档 = 持有者；牌堆档 = 发起展示的座位）。
+
+    **不持久**：不写任何"已知"状态 / 标签，记录流里的这一条就是全部公开事实。
+
+    ``card_reveal`` / ``deck_reveal`` 两个旧类型保留在判别联合里**只为了读旧录像**：票 02
+    起新代码不再 emit 它们（同一份公开事实不再有两条形状）。``from_zone`` 让读者按区
+    分辨两档（手牌档带座位、牌堆档无座位），不必再靠 delta_type 分叉。
+    """
+
+    delta_type: Literal["show"] = "show"
+    seat: int
+    cards: tuple[CardRef, ...]
+    from_zone: ZoneRefField
 
 
 class PindianDelta(_FrozenModel):
@@ -528,6 +566,7 @@ Delta = Annotated[
     | WineChangeDelta
     | CardRevealDelta
     | DeckRevealDelta
+    | ShowEventDelta
     | PindianDelta
     | DeckShuffleDelta
     | IdentityDealDelta

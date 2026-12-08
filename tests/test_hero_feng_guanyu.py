@@ -1,7 +1,7 @@
 """自制包·锋·关羽：【单骑】/【义云】/【心汉】（feng-guanyu 票 01；用户 2026-11-20 逐条签）。
 
 判据一律走**外部缝**：询问种类与载荷（``SKILL_ACTIVATION`` / ``SELECT_OPTION`` /
-``SELECT_CARDS`` / ``DODGE`` / ``RESPOND``）、候选集合、``card_reveal`` / ``card_move`` /
+``SELECT_CARDS`` / ``DODGE`` / ``RESPOND``）、候选集合、``show`` / ``card_move`` /
 ``skill_suppress`` 记录、引擎公开读口（``sgs.skills.yiyun_recorded_suits``）与终局状态
 （手牌 / 弃牌堆 / 势力 / 失效记录）；不读回调内部结构。
 
@@ -426,9 +426,9 @@ def test_yiyun_reveals_and_records_suits_and_asks_the_red_branch():
         engine.state.card(red_hand[0]).suit,
     ), "记录 = 本次展示的牌的花色（集合）"
     assert any(
-        getattr(record, "delta_type", None) == "card_reveal"
+        getattr(record, "delta_type", None) == "show"
         for record in engine.records
-    ), "展示走 card_reveal（不移动牌）"
+    ), "展示走 show（不移动牌）"
     query = engine.pending
     assert [a.choice for a in query.legal_actions if isinstance(a, SelectOption)] == [
         "yiyun:draw_two",
@@ -573,7 +573,7 @@ def test_yiyun_triggers_once_per_turn():
     reveals_before = sum(
         1
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     )
     _damage(engine, source=0)
     run_until(
@@ -584,7 +584,7 @@ def test_yiyun_triggers_once_per_turn():
     reveals_after = sum(
         1
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     )
     assert reveals_after == reveals_before, "本回合第二次伤害不再展示 / 记录"
 

@@ -1,7 +1,7 @@
 """自制包·锋·于禁：【定乱】/【节钺】+「【定乱】牌」的标签语义（feng-yujin 票 01）。
 
 判据一律走**外部缝**：询问载荷（``kind`` / ``actor`` / ``spec`` / ``skill_id``）、
-``legal_actions`` 的候选集合、``card_reveal`` / ``tag_add`` 记录、技能实例与牌标签状态；
+``legal_actions`` 的候选集合、``show`` / ``tag_add`` 记录、技能实例与牌标签状态；
 不读回调内部结构。
 
 本文件同时钉住框架票 ``02``（``Timing.ROUND_START`` 轮边界派发）与 ``03``
@@ -489,7 +489,7 @@ def test_the_owner_passing_leaves_no_tag_and_no_reveal():
     """B2（票 07）：「放弃 = 无事发生」的正面断言。
 
     座位 1 的 driver **愿意**发动（旧读法下它会被问、并自行亮牌）——放弃之后桌上不该
-    出现任何【定乱】牌，也不该有任何 ``card_reveal`` 记录。
+    出现任何【定乱】牌，也不该有任何 ``show`` 记录（票 02 起展示的 delta）。
     """
     target_card = _cards("dodge")[0]
     engine = _engine(
@@ -507,7 +507,7 @@ def test_the_owner_passing_leaves_no_tag_and_no_reveal():
     reveals = [
         record
         for record in engine.records
-        if record.kind == "delta" and getattr(record, "delta_type", "") == "card_reveal"
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
     ]
     assert reveals == [], "放弃之后没有任何牌被展示"
 
@@ -526,7 +526,7 @@ def test_dingluan_is_asked_only_at_the_owners_seat_every_round_start():
 
 
 def test_dingluan_markers_are_public_and_the_cards_are_revealed():
-    """标记 = 公开事实；展示走 `card_reveal`（不移动牌）。"""
+    """标记 = 公开事实；展示走 `show`（不移动牌；票 02 起统一）。"""
     target_card = _cards("dodge")[0]
     engine = _engine(
         seats=[SeatSpec(hero=YUJIN, hand=(_cards("slash")[0],)), SeatSpec(hand=(target_card,))],
@@ -544,11 +544,11 @@ def test_dingluan_markers_are_public_and_the_cards_are_revealed():
     reveals = [
         record
         for record in engine.records
-        if record.kind == "delta" and getattr(record, "delta_type", "") == "card_reveal"
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
     ]
-    assert any(int(record.card.card_id) == target_card for record in reveals), (
-        "展示 = card_reveal（不移动牌）"
-    )
+    assert any(
+        int(record.cards[0].card_id) == target_card for record in reveals
+    ), "展示 = show（不移动牌）"
     assert target_card in [int(c) for c in engine.state.player(1).hand], "展示不移动牌"
 
 

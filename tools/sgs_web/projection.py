@@ -256,7 +256,8 @@ def concealed_guohuo_cards(engine: Any) -> dict[int, str]:
     - ``guohuo_name``（声明段）：它**被声明成**什么牌 —— 这是可以公开的那部分；
     - ``guohuo_revealed``（验明段）：``True`` = 已经亮过，牌面从此公开。
 
-    验明之后本函数不再返回这一张，于是"公开"照旧从 ``card_reveal`` 那一刻开始。
+    验明之后本函数不再返回这一张，于是"公开"照旧从 ``show``（旧档 ``card_reveal``）
+    那一刻开始。
 
     **"谁扣的"不再是这份判据的输入**（用户 2026-11-02 口径）：舞台与事件流对**任何人**
     （含扣置者自己）都只公开"声明的牌名"，故这里只回答"这张牌验明了没有、它被声明成
@@ -313,13 +314,21 @@ def concealed_by_later_reveal(records: Iterable[object], state: Any = None) -> d
                 declared[int(card_id)] = type_id
     revealed_at: dict[int, int] = {}
     for record in records:
-        if getattr(record, "delta_type", None) != "card_reveal":
-            continue
-        card = getattr(record, "card", None)
+        delta_type = getattr(record, "delta_type", None)
         seq = getattr(record, "seq", None)
-        if card is None or not isinstance(seq, int):
+        if not isinstance(seq, int):
             continue
-        revealed_at[int(card.card_id)] = seq
+        if delta_type == "card_reveal":
+            # 旧录像（票 02 前）：一条一张。
+            card = getattr(record, "card", None)
+            cards = () if card is None else (card,)
+        elif delta_type == "show":
+            # 票 02：展示统一成一条（手牌 1 张 / 牌堆顶 N 张）。
+            cards = tuple(getattr(record, "cards", ()) or ())
+        else:
+            continue
+        for card in cards:
+            revealed_at[int(card.card_id)] = seq
     out: dict[int, str] = {}
     for record in records:
         if getattr(record, "delta_type", None) != "card_move":
@@ -358,9 +367,9 @@ def processing_entry_faces(records: Iterable[object], state: Any = None) -> dict
       :func:`sgs_web.visibility.public_face_card_ids`）；
     - 其余入口（装备 / 判定区 / 牌堆亮牌 / 使用）都是公开事实 ⇒ ``True``。
 
-    **一次性 ``card_reveal`` 在进区之前不算公开事实**（票面的口径：明置是持久逐牌事实，
-    亮牌不是）：一张被【展示】过的手牌再进处理区仍是普通的"扣置"。但牌**已经在处理区里**
-    被亮出 / 标成明置时，它的牌面从那一刻起公开（引擎侧
+    **一次性 ``show``（旧档 ``card_reveal``）在进区之前不算公开事实**（票面的口径：明置是
+    持久逐牌事实，展示不是）：一张被【展示】过的手牌再进处理区仍是普通的"扣置"。但牌
+    **已经在处理区里**被亮出 / 标成明置时，它的牌面从那一刻起公开（引擎侧
     ``Engine.processing_concealed`` 与叙事侧 `_Narrator` 在同一时刻做同一件事）——回手腿
     因此照发，四处的"当前公开性"同一个答案。
 
@@ -409,12 +418,18 @@ def processing_entry_faces(records: Iterable[object], state: Any = None) -> dict
             else:
                 public.discard(card_id)
             continue
-        if delta_type == "card_reveal":
-            card = getattr(record, "card", None)
-            if card is not None and int(card.card_id) in faces:
-                # 处理区里被亮出（【蛊惑】验明）：此刻起公开；进区**之前**的亮牌
-                # 不会制造这里面的键，故不改变"交换前是否公开"。
-                faces[int(card.card_id)] = True
+        if delta_type in ("card_reveal", "show"):
+            if delta_type == "card_reveal":
+                # 旧录像（票 02 前）：一条一张。
+                card = getattr(record, "card", None)
+                cards = () if card is None else (card,)
+            else:
+                cards = tuple(getattr(record, "cards", ()) or ())
+            for card in cards:
+                if int(card.card_id) in faces:
+                    # 处理区里被展示（【蛊惑】验明）：此刻起公开；进区**之前**的展示
+                    # 不会制造这里面的键，故不改变"交换前是否公开"。
+                    faces[int(card.card_id)] = True
             continue
         if delta_type != "card_move":
             continue
@@ -880,7 +895,7 @@ def stage_caption(
     targets = tuple(getattr(cause, "targets", ()) or ())
     delta_type = record.get("delta_type")
 
-    if delta_type in ("card_reveal", "deck_reveal"):
+    if delta_type in ("card_reveal", "deck_reveal", "show"):
         return _assemble_caption(
             state=state,
             heroes=heroes,
@@ -1059,13 +1074,14 @@ def decorate_records_captions(
         if not isinstance(record, dict) or record.get("kind") != "delta":
             continue
         delta_type = record.get("delta_type")
-        if delta_type not in ("card_move", "card_reveal"):
+        if delta_type not in ("card_move", "card_reveal", "show"):
             continue
         cause = by_seq.get(int(record.get("seq") or -1))
         caption = stage_caption(record, cause, state=state, heroes=heroes)
         if not caption:
             continue
-        if delta_type == "card_move":
+        if delta_type in ("card_move", "show"):
+            # 一条记录可带多张牌（card_move / show）；票 02 起展示也是 ``cards``。
             for card in record.get("cards") or []:
                 if isinstance(card, dict):
                     card["caption"] = caption
@@ -1174,8 +1190,9 @@ def _snapshot_caption(
     to_zone = getattr(cause, "to_zone", None)
     owner = getattr(cause, "owner", None)
     if from_zone is None and to_zone is None:
-        # `card_reveal`：起因戳只有主体（记录里的 `seat`）。
-        record: dict[str, Any] = {"delta_type": "card_reveal", "seat": owner}
+        # 展示（票 02 起是 ``show``）：起因戳只有主体（记录里的 ``seat``）；老档的
+        # ``card_reveal`` 也走这一支（:func:`stage_caption` 两者同款）。
+        record: dict[str, Any] = {"delta_type": "show", "seat": owner}
     else:
         record = {
             "delta_type": "card_move",
@@ -1218,7 +1235,7 @@ def decorate_records_card_tags(
             card = record.get("card")
             _decorate_card_tags(card, state, viewer)
             _decorate_judge_product(card, virtual, lookup)
-        elif delta_type == "deck_reveal":
+        elif delta_type in ("show", "deck_reveal"):
             for card in record.get("cards") or []:
                 _decorate_card_tags(card, state, viewer)
                 _decorate_judge_product(card, virtual, lookup)
@@ -5266,7 +5283,7 @@ def visible_record(
       "已亮明 / 阵亡"由公开的 ``identity_reveal`` 承载，故不需要回读引擎状态。
 
     **只过滤这一份下发**：引擎记录流保持全信息（回放 / 裁判需要），本函数不写任何状态、
-    不改 schema、不碰金录像。``card_reveal``（M5-06 火攻亮牌）是公开事实，额外补展示字段。
+    不改 schema、不碰金录像。``show``（票 02 前是 ``card_reveal``）是公开事实，额外补展示字段。
     """
     kind = getattr(record, "kind", None)
     if kind == "query":
@@ -5283,10 +5300,26 @@ def visible_record(
             _decorate_hero_zone_refs(raw)
         if delta_type == "card_reveal":
             # M5-08a：亮牌是公开事实，中央舞台按**同一份卡面契约**画它（牌名 / 属性 / 描述）。
-            # 只补展示字段，不移动、不写任何「已知」状态。
+            # 只补展示字段，不移动、不写任何「已知」状态。旧录像（票 02 前）走这一支。
             card = raw.get("card")
             if isinstance(card, dict):
                 raw["card"] = card_payload(CardRef.model_validate(card))
+        elif delta_type == "show":
+            # 票 02：展示统一成一条（火攻 1 张手牌 / 润微牌堆顶 N 张）。两档都按同一份卡面
+            # 契约下发并带标签（展开牌堆里的牌也可能挂着标签）；没有 state 时不猜、不造空键。
+            cards = raw.get("cards")
+            if isinstance(cards, list):
+                lookup = _card_lookup(state) if state is not None else None
+                upgraded = []
+                for card in cards:
+                    if not isinstance(card, dict):
+                        upgraded.append(card)
+                        continue
+                    payload = card_payload(CardRef.model_validate(card), lookup=lookup)
+                    if state is not None:
+                        _decorate_card_tags(payload, state, viewer)
+                    upgraded.append(payload)
+                raw["cards"] = upgraded
         elif delta_type == "deck_reveal":
             # bingshi-jie-lu-yusheng 票 02：牌堆顶的公开展示是公开事实（不移动、不动牌序）。
             # 每张牌按同一份卡面契约下发；牌上**有标签**时一并带上（标签本身可能挂在

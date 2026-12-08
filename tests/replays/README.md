@@ -128,12 +128,12 @@ golden + 更快的回放）；候选最少的基准先做贪心去重。**人数
 | `48-fire-slash-vine-armor` | 火【杀】× 藤甲 | 军争机制 | `standard_ex_160` | 2 | 属性【杀】是独立牌型（火 / 雷）；普通【杀】对藤甲无效（零伤害）而火【杀】+1（`hp_change.amount = -2`）——两条 `UseCard` 各自落账，装备经 `PUT → EQUIP` 记录 |
 | `49-iron-chain-thunder-conduction` | 铁索连环 · 雷【杀】传导 | 军争机制 | `standard_ex_160` | 2 | 【铁索连环】的 1–2 目标横置（两次 `chained_change=true`）；雷【杀】的属性伤害沿连环传导到另一横置角色，命中后各座 `chained_change=false`（同一伤害事件内重置） |
 | `50-wine-silver-lion-cap` | 【酒】+【白银狮子】上限 | 军争机制 | `standard_ex_160` | 2 | 【酒】把伤害 +1（`wine_change=true`，兑现后 `false`）；【白银狮子】把这次伤害压回 1（只有一条 `hp_change=-1`），装备经 `PUT → EQUIP` 记录 |
-| `51-fire-attack-reveal-discard` | 【火攻】亮牌 + 同花色弃牌 | 军争机制 | `standard_ex_160` | 2 | 目标亮出 1 张手牌（`card_reveal` 公开 delta，牌不移动）；使用者弃一张**同花色**手牌 ⇒ 1 点火焰伤害；未亮出的手牌不进记录流 |
+| `51-fire-attack-reveal-discard` | 【火攻】亮牌 + 同花色弃牌 | 军争机制 | `standard_ex_160` | 2 | 目标亮出 1 张手牌（`show` 公开 delta，`from_zone=hand`，牌不移动）；使用者弃一张**同花色**手牌 ⇒ 1 点火焰伤害；未亮出的手牌不进记录流 |
 | `52-scimitar-empty-hand-hualiu` | 【古锭刀】+【骅骝】+【兵粮寸断】 | 军争机制 | `standard_ex_160` | 2 | 【兵粮寸断】判定非梅花 ⇒ 跳过摸牌阶段（该回合零 DRAW）；目标因此空手牌 ⇒ 【古锭刀】+1（2 点伤害）；【骅骝】的 +1 距离（2）仍被攻击范围 2 够到 |
 | `53-supply-shortage-skips-draw` | 【兵粮寸断】跳过摸牌阶段 | 军争机制 | `standard_ex_160` | 2 | 延时锦囊 `PUT → JUDGE(座位 1)`；判定牌非梅花 ⇒ `hp` 不变但该回合没有该角色的 DRAW 移动（跳过摸牌阶段） |
 | `54-reforge-iron-chain` | 【铁索连环】重铸 | 军争机制 | `standard_ex_160` | 2 | 重铸是独立 `Reforge` Action（不是 `UseCard`）：牌按 `reason=REFORGE` 进弃牌堆、随后摸一张，且**不开**无懈窗口、不占使用次数 |
 | `55-fan-converts-normal-slash` | 【朱雀羽扇】转化火【杀】 | 军争机制 | `standard_ex_160` | 2 | 票 09 起改为**询问式**（"当你使用普通【杀】时，可以将其转化为火【杀】"）：先装扇（`PUT → EQUIP`）、再用普通【杀】⇒ 引擎开一次「是否发动」（零步流水线，骨架 `ActivateSkill`）+ 确认后这次使用按**虚拟火【杀】**结算并造成火焰伤害（记录流里的 `UseCard` 仍是玩家选的那张普通【杀】） |
-| `56-jie-guanyu-yijue-suppress` | 【义绝】施加技能失效 → 回合末到期 | 界局机制 | `standard_108` | 2 | 界关羽【义绝】弃一张牌 ⇒ 目标展示黑牌 ⇒ 座位级失效落一条 `skill_suppress`（`suppressed=true`，`scope=turn`），同一回合末落一条 `suppressed=false`；目标手里那张牌只以 `card_reveal` 公开、不移动 |
+| `56-jie-guanyu-yijue-suppress` | 【义绝】施加技能失效 → 回合末到期 | 界局机制 | `standard_108` | 2 | 界关羽【义绝】弃一张牌 ⇒ 目标展示黑牌 ⇒ 座位级失效落一条 `skill_suppress`（`suppressed=true`，`scope=turn`），同一回合末落一条 `suppressed=false`；目标手里那张牌只以 `show` 公开、不移动 |
 | `57-jie-xushu-awakening` | 【潜心】觉醒 → ☆【荐言】 | 界局机制 | `standard_108` | 2 | 觉醒技强制发动：造成伤害后（来源是自己、且自己已受伤）落 `hp_max_change`（4 → 3）与 `skill_gain`（☆【荐言】），两者之间没有「是否发动」询问；随后 ☆ 技能作为 `PLAY_PHASE` 的裸 `ActivateSkill` 候选真的被发动 |
 | `58-jie-luxun-hero-zone` | 【谦逊】武将牌上的牌区 · 放置与归还 | 界局机制 | `standard_108` | 2 | 一张延时 / 普通锦囊唯一指向界陆逊 ⇒ 【谦逊】把**全部手牌**置于 `Zone.HERO`（区键 `0:hero.jie_luxun.qianxun`，`card_move` 的 `to_zone.skill_instance` 非空）并触发【连营】——「令至多 X 名角色各摸一张」是**一次**座位多选（`SELECT_OPTIONS` + 不枚举档，`lianying:seat`，一次点齐座位 0 / 1）；当前回合结束时整批归还（`HERO → HAND`）。同一帧里【连营】第二次触发**重新发问**（答案缓存按派发范围分桶） |
 | `59-jie-lvmeng-extra-turn` | 【博图】额外回合 + 轮次变化 | 界局机制 | `standard_108` | 2 | 弃牌阶段弃出四花色 ⇒ 回合结束时【博图】给一个额外回合：`TURN_START` 序列出现同座位连着的两个回合，`turn_change` 先落 `extra=true`（轮次不变）；额外回合不推进自然指针、也不刷新「每轮限 X 次」，回到座位 0 的自然回合时落 `extra=false` 且 `round=2` |
@@ -339,4 +339,27 @@ re-freeze：票 09 / 10 往 `pve` 里填语义时，标准局仍是 `pve: null`�
 `STANDARD_108_REPLAY_BYTES`（47 条）与 `M1_FROZEN_TRAJECTORIES`（6 条）同批重算——
 后者摘要的是**带 `answers_seq` 的动作序列**，记录一换排布锚点就变，但决策序列未变。
 `tools/check_goldens.sh` 与 `tests/test_replays.py` 同批 PASS。免费的重录入口仍是
+`pytest tests/test_replays.py --update-golden`。
+
+## 重录登记：展示 delta `show`（shan-shenzhaoyun 票 02）
+
+**行为有意改变**（spec §1 D2 已签；E1 重录已签）：手牌 / 牌堆顶的**展示**不再落
+`card_reveal` / `deck_reveal`，统一落 `show`（`seat` / `cards` / `from_zone`）。旧两个
+delta 类型仍留在判别联合里**只读旧录像**。
+
+差异**只有两件事**（逐文件核过，其余 64 条逐字节不变）：`card_reveal` 一条换成等价的
+`show` 一条——`card` 一格变成 `cards: [同一张牌]`，并补上 `from_zone`（`hand@展示者`）。
+**记录条数不变 ⇒ `seq` 一条都不顺移**；`event_schema_version` 仍是 4（新增 delta 类型不
+升版）；`goals.py` 的判据只改了那处 delta 名（`_m5_fire_attack`），一条未放宽。
+
+| 基准 | 变了什么 |
+|---|---|
+| `51-fire-attack-reveal-discard`（第 35 行） | 【火攻】目标亮 1 张：`card_reveal` → `show`，补 `from_zone: {hand, seat 1}` |
+| `56-jie-guanyu-yijue-suppress`（第 23 行） | 界【义绝】目标展示黑牌：同形（`from_zone: {hand, seat 1}`） |
+
+**万箭的转化闪（D10：`UseCard` → `PlayCard` / USE+RESOLVE 帧 → PLAY 帧）在现有 66 条基准里
+一次都没出现**——没有哪一局在【万箭齐发】窗口里用转化技打出【闪】，故这条改动在本批金录像
+上没有字节表现（由 `tests/test_hero_transform.py` 的定向用例覆盖）。`STANDARD_108_REPLAY_BYTES`
+（47 条）与 `M1_FROZEN_TRAJECTORIES`（6 条）因此**无需重算**（两条变化的基准都不在两张表里）；
+`tools/check_goldens.sh` 与 `tests/test_replays.py` 同批 PASS。重录入口仍是
 `pytest tests/test_replays.py --update-golden`。

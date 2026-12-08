@@ -1436,9 +1436,9 @@ def _skill_popped(engine: Engine) -> bool:
 
 def _reveals(engine: Engine) -> list[int]:
     return [
-        record.card.card_id
+        record.cards[0].card_id
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
     ]
 
 
@@ -1592,7 +1592,7 @@ def test_xinghun_reveals_in_position_order_then_uses_its_slashes() -> None:
     assert all(
         record.seat == 0
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
     ), "Q10：展示的记录主体 = 技能持有者（座位 0）"
 
     # 摸牌后手牌 = [SLASH_1, SLASH_2, *DRAW_FILLERS]（摸到的两张按序追加在手牌尾）——

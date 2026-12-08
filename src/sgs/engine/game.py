@@ -159,10 +159,9 @@ from sgs.state import (
     Distribute,
     DistributeContext,
     DistributeQuery,
-    CardRevealDelta,
     CardTag,
     ChainedChangeDelta,
-    DeckRevealDelta,
+    ShowEventDelta,
     FactKind,
     FlippedChangeDelta,
     DiscardQuery,
@@ -853,7 +852,8 @@ class StageCause:
     """
 
     seq: int
-    """锚点 = 这条 ``card_move`` / ``card_reveal`` 记录自己的 ``seq``（前端回放到它时出题名）。"""
+    """锚点 = 这条 ``card_move`` / ``show``（旧档 ``card_reveal``）记录自己的 ``seq``
+    （前端回放到它时出题名）。"""
 
     skill_id: str | None
     """**技能实例 id**（起因是技能时；``None`` = 起因是牌或引擎级事实）。"""
@@ -866,7 +866,8 @@ class StageCause:
 
     reason: str | None
     """移动原因（``USE`` / ``DISCARD`` / ``LOSE`` / ``PUT`` / ``JUDGE`` / ``REFORGE`` /
-    ``PINDIAN``；``card_reveal`` 为 ``None``）。快照路径靠它回答"这是哪种动作"。"""
+    ``PINDIAN``；展示档（``show`` / 旧 ``card_reveal``）为 ``None``）。快照路径靠它回答
+    "这是哪种动作"。"""
 
     from_zone: str | None
     """来源区名（快照路径要判"拆别人的牌"与"装备顶替"这两档）。"""
@@ -878,7 +879,7 @@ class StageCause:
     """去向区名（``processing`` / ``discard`` 才出题名）。"""
 
     owner: int | None
-    """这次移动的**主体座位**（记录里的 ``owner``；亮牌取 ``card_reveal.seat``）。
+    """这次移动的**主体座位**（记录里的 ``owner``；展示档取 ``show.seat``）。
 
     题名的第一段就是它；快照路径（没有那条记录）全靠这份戳回答"这是谁的牌在动"。
     """
@@ -1285,7 +1286,7 @@ class Engine:
         self._stage_causes: list[StageCause] = []
         """**牌移动起因**的只增缓冲（stage-caption 票 01；表现层专用，不进记录流）。
 
-        唯一追加点 = :meth:`emit_delta`（只认 ``card_move`` / ``card_reveal``），起因取
+        唯一追加点 = :meth:`emit_delta`（只认 ``card_move`` / ``show``），起因取
         :meth:`_active_cause`、"正在结算的牌"取最内层帧的 ``card``。与 :attr:`_card_events`
         同一姿态：不耗随机数、不改状态、不进记录 ⇒ 47 条金录像逐字节不变。
         """
@@ -1816,7 +1817,7 @@ class Engine:
         return self._stage_cause_by_card.get(int(card_id))
 
     def note_stage_cause(self, record: Any, cause: Cause | None) -> None:
-        """给一条 ``card_move`` / ``card_reveal`` 盖上**起因戳**（stage-caption 票 01）。
+        """给一条 ``card_move`` / ``show`` 盖上**起因戳**（stage-caption 票 01）。
 
         形状 = 谁（``cause.owner`` 由投影从记录读）、哪条技能（``cause.skill_id``）、
         哪张牌正在结算（:meth:`_resolving_card`）、打给谁（最内层帧的 ``targets``）。
@@ -1875,7 +1876,7 @@ class Engine:
 
     def _stage_cause_owner(self, record: Any) -> int | None:
         """这次移动的**主体**：``card_move.owner``（使用 / 判定 / 弃置的归属）；
-        ``card_reveal`` 没有 ``owner``，主体 = 亮牌的那名角色（``seat``）。"""
+        ``show``（旧 ``card_reveal``）没有 ``owner``，主体 = 展示的那名角色（``seat``）。"""
         owner = getattr(record, "owner", None)
         if owner is None:
             owner = getattr(record, "seat", None)
@@ -2362,9 +2363,10 @@ class Engine:
         record = wrap_delta(delta, seq=self._next_seq(), frame_id=frame_id, depth=depth)
         self._emit(record)
         self._note_public_delta(record, cause)
-        # stage-caption 票 01：牌移动 / 亮牌另外盖一条**题名起因**戳——记录流里没有技能身份，
-        # 也没有"正在结算的那张牌"（帧私有）。只进引擎侧缓冲，不进记录。
-        if getattr(delta, "delta_type", None) in ("card_move", "card_reveal"):
+        # stage-caption 票 01：牌移动 / 展示另外盖一条**题名起因**戳——记录流里没有技能身份，
+        # 也没有"正在结算的那张牌"（帧私有）。只进引擎侧缓冲，不进记录。票 02 起展示的
+        # delta 是 ``show``（旧 ``card_reveal`` 仍认，旧录像的读取路径不因此丢题名）。
+        if getattr(delta, "delta_type", None) in ("card_move", "card_reveal", "show"):
             self.note_stage_cause(record, cause)
 
     def _emit_frame(self, op: str, frame: Frame) -> None:
@@ -8496,20 +8498,25 @@ class Engine:
         reset_turn_skill_state(self.state)
 
     def reveal_card(self, frame: Frame | None, seat: int, card: CardRef) -> None:
-        """把 ``seat`` 的一张**手牌**标成公开事实并落一条 ``card_reveal``（M5-06）。
+        """把 ``seat`` 的一张**手牌**标成公开事实并落一条 ``show``（M5-06 / shan-shenzhaoyun 票 02）。
 
-        唯一写入口：目前只有【火攻】的"目标亮 1 张"调它。**只揭示、不移动**——牌仍留在
-        原区（所以不是 ``card_move``、不进牌守恒），也**不写任何"已知"状态**：亮牌不是
-        持久知识，记录流里的这一条就是全部公开事实（spec §5.1.4 / D10）。``frame`` 是承载
-        帧（【火攻】的 RESOLVE 帧），记录坐标因此与那次结算的其它 delta 同帧。
+        写入口：所有"展示一张手牌"的技能都调它（【火攻】的目标亮 1 张 / 【义绝】/【攻心】/
+        【御策】/界【反间】…）。**只揭示、不移动**——牌仍留在原区（所以不是 ``card_move``、
+        不进牌守恒），也**不写任何"已知"状态**：展示不是持久知识，记录流里的这一条就是
+        全部公开事实（spec §5.1.4 / D10）。``frame`` 是承载帧（【火攻】的 RESOLVE 帧），
+        记录坐标因此与那次结算的其它 delta 同帧。
+
+        票 02（spec D2）：落 :class:`ShowEventDelta`（``from_zone = hand@seat``），**不再**
+        写旧的 ``card_reveal``——旧类只留给旧录像。**亮出**（五谷 / 涉猎 / 判定牌）是
+        ``card_move`` 到 ``processing``，两件事仍分开。
 
         票 12：亮出即"这张牌对场上公开了"——若它此刻在处理区，从
         :attr:`_processing_concealed` 移出（【蛊惑】验明后的舞台 / 视图立即按正面画）；
-        持久公开性仍**不**写标签（``card_reveal`` 是一次性的，明置是持久事实，两件事）。
+        持久公开性仍**不**写标签（``show`` 是一次性的，明置是持久事实，两件事）。
         """
         self._processing_concealed.discard(int(card.card_id))
         self.emit_delta(
-            CardRevealDelta(seat=seat, card=card),
+            ShowEventDelta(seat=seat, cards=(card,), from_zone=ZoneRef(Zone.HAND, seat)),
             frame_id=(frame.frame_id if frame is not None else 0),
             depth=self.stack.depth,
         )
@@ -8517,7 +8524,7 @@ class Engine:
     def reveal_deck_cards(
         self, frame: Frame | None, *, seat: int, count: int
     ) -> tuple[CardRef, ...] | None:
-        """把牌堆顶 ``count`` 张**公开展示**并落一条 ``deck_reveal``（bingshi-jie-lu-yusheng 票 02）。
+        """把牌堆顶 ``count`` 张**公开展示**并落一条 ``show``（bingshi-jie-lu-yusheng 票 02）。
 
         **只揭示、不移动、不动牌序**：展示的牌仍留在牌堆顶；与
         :meth:`need_deck_cards` 的"私下观看"、:meth:`draw_open` 的"亮出进处理区"
@@ -8526,12 +8533,15 @@ class Engine:
 
         ``seat`` = **展示者**（牌堆没有持有者）；``frame`` 是承载帧，记录坐标与那次结算的
         其它 delta 同帧。**不写任何"已知"状态**：记录流里的这一条就是全部公开事实。
+
+        票 02（spec D2）：与 :meth:`reveal_card` 统一落 :class:`ShowEventDelta`
+        （``from_zone = deck``，无座位）；旧 ``deck_reveal`` 只留给旧录像。
         """
         cards = self.need_deck_cards(frame, count)
         if cards is None:
             return None
         self.emit_delta(
-            DeckRevealDelta(seat=int(seat), cards=cards),
+            ShowEventDelta(seat=int(seat), cards=cards, from_zone=ZoneRef(Zone.DECK)),
             frame_id=(frame.frame_id if frame is not None else 0),
             depth=self.stack.depth,
         )

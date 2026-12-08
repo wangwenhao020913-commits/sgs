@@ -3225,8 +3225,8 @@ def test_gongxin_mobile_watches_the_whole_hand_and_discards_the_shown_heart():
     assert {card.card_id for card in player.watch[0].revealed} == {black, heart}
     assert [slot.card.card_id for slot in player.watch[0].slots if slot.card] == [heart]
     assert [
-        (delta.seat, delta.card.card_id)
-        for delta in _deltas(engine, "card_reveal")
+        (delta.seat, delta.cards[0].card_id)
+        for delta in _deltas(engine, "show")
     ] == [(1, heart)], "展示是公开事实"
     assert heart in engine.state.discard
     assert heart not in engine.state.player(1).hand
@@ -3257,7 +3257,7 @@ def test_gongxin_mobile_views_the_hand_even_without_a_heart():
     assert query.slots == (), "没有红桃 ⇒ 可选槽为空"
     assert {card.card_id for card in query.revealed} == set(black_cards), "整副手牌仍授予"
     assert [a.kind for a in query.legal_actions] == ["Pass"], "唯一出口 = 放弃"
-    assert _deltas(engine, "card_reveal") == []
+    assert _deltas(engine, "show") == []
 
 
 def test_gongxin_mobile_may_pass_with_a_heart_and_keeps_the_card():
@@ -3266,7 +3266,7 @@ def test_gongxin_mobile_may_pass_with_a_heart_and_keeps_the_card():
     player = _GongxinPlayer(heart=None, option=None)
     run_until(engine, [player, PassPlayer()], lambda e: e.state.turn_seat == 1)
     assert heart in engine.state.player(1).hand, "放弃 ⇒ 不展示、不动目标的牌"
-    assert _deltas(engine, "card_reveal") == []
+    assert _deltas(engine, "show") == []
 
 
 def test_gongxin_mobile_timeout_defaults_to_the_first_option():
@@ -4220,10 +4220,10 @@ def test_a_no_target_declaration_never_ships_the_source_card_in_the_record_windo
     reveal = [
         record
         for record in payload["records"]
-        if record.get("kind") == "delta" and record.get("delta_type") == "card_reveal"
+        if record.get("kind") == "delta" and record.get("delta_type") == "show"
     ]
-    assert reveal and reveal[0]["card"]["card_id"] == slash, (
-        "同一批记录里紧接着就是公开亮出——那一张从此是公开事实，照常下发"
+    assert reveal and reveal[0]["cards"][0]["card_id"] == slash, (
+        "同一批记录里紧接着就是公开展示——那一张从此是公开事实，照常下发"
     )
 
 

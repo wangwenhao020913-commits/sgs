@@ -2981,7 +2981,7 @@ def test_jie_chenqun_wording_is_its_own_row():
 # （`02-guyong.md` Q3 = A）、「至多 N 名」= 上限 + 可放弃（N = 展示那一刻的手牌数、含自己）。
 #
 # 判据全走**外部缝**：询问（`SKILL_ACTIVATION` / `SELECT_OPTIONS` 与其 `skill_id`）、
-# 记录流里的 `card_reveal` / `card_move`、座位上的手牌。不断言内部结构，也不 mock。
+# 记录流里的 `show` / `card_move`、座位上的手牌。不断言内部结构，也不 mock。
 # ===========================================================================
 
 JIE_BINGYI = "hero.jie_guyong_mobile.bingyi"
@@ -3074,10 +3074,10 @@ def _bingyi_seat_queries(engine) -> list:
 
 
 def _bingyi_reveals(engine) -> list[tuple[int, int]]:
-    """记录流里的 ``card_reveal``（``(座位, 牌 id)``，按出现顺序）。"""
+    """记录流里的 ``show``（``(座位, 牌 id)``，按出现顺序）。"""
     return [
-        (record.seat, record.card.card_id)
-        for record in _jie_deltas(engine, "card_reveal")
+        (record.seat, record.cards[0].card_id)
+        for record in _jie_deltas(engine, "show")
     ]
 
 

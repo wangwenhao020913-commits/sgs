@@ -2613,7 +2613,7 @@ def test_shenxing_short_deck_ends_in_a_draw():
 # optional=True)`——`option_seats` 非空 ⇒ 界面进牌桌多选、一次提交；「至多」的放弃出口是
 # 候选里那条 `Pass`。本票**不碰** `tools/sgs_web/static/`。
 #
-# 判据全走**外部缝**：记录流里的 `card_reveal` / `card_move`（DRAW）/ 询问、座位上的手牌。
+# 判据全走**外部缝**：记录流里的 `show` / `card_move`（DRAW）/ 询问、座位上的手牌。
 # 不断言内部结构，也不 mock。
 # ===========================================================================
 
@@ -2706,18 +2706,18 @@ def _turn_over(seat: int = 0):
 
 
 def _reveals(engine) -> list[tuple[int, int]]:
-    """记录流里的 ``card_reveal``（``(座位, 牌 id)``，按出现顺序）。"""
+    """记录流里的 ``show``（``(座位, 牌 id)``，按出现顺序）。"""
     return [
-        (record.seat, record.card.card_id)
+        (record.seat, record.cards[0].card_id)
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
     ]
 
 
 def test_bingyi_reveals_every_hand_card_once():
-    """效果第 1 段：**逐张** `card_reveal` 亮出全部手牌，且只亮一次（展示不搬牌）。
+    """效果第 1 段：**逐张** `show` 亮出全部手牌，且只亮一次（展示不搬牌）。
 
-    票面 §2.5 第 2 行：展示段没有第二问，走既有 `card_reveal` 通道（与【火攻】/界【清俭】
+    票面 §2.5 第 2 行：展示段没有第二问，走既有 `show` 通道（与【火攻】/界【清俭】
     同一条）；重入不重复亮（帧私有游标，与界【清俭】的展示段同姿态）。
     """
     mine = _bingyi_hand("red", "red")

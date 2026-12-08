@@ -179,11 +179,16 @@ def render(record: JournalRecord) -> str:
             # 【酒】加伤（M5-04）：只作调试转写；面向玩家的措辞归 M5-08d。
             state = "加伤生效" if record.active else "加伤解除"
             return f"#{record.seq:<4} 酒 座位={record.seat} {state}"
+        if record.delta_type == "show":
+            # 展示（票 02；火攻 1 张 / 润微牌堆顶 N 张）：公开事实、牌不移动。
+            # 旧录像的 ``card_reveal`` / ``deck_reveal`` 仍按下面两条转写。
+            where = "展示牌堆顶" if record.from_zone.zone.value == "deck" else "亮牌"
+            return f"#{record.seq:<4} {where} 座位={record.seat} {_cards(tuple(record.cards))}"
         if record.delta_type == "card_reveal":
-            # 火攻亮牌（M5-06）：公开事实；面向玩家的措辞归 M5-08a。
+            # 火攻亮牌（M5-06，票 02 前的旧录像）：公开事实；面向玩家的措辞归 M5-08a。
             return f"#{record.seq:<4} 亮牌 座位={record.seat} {_cards((record.card,))}"
         if record.delta_type == "deck_reveal":
-            # 牌堆顶展示（bingshi-jie-lu-yusheng 票 02）：不移动、不动牌序。
+            # 牌堆顶展示（bingshi-jie-lu-yusheng 票 02，票 02 前的旧录像）：不移动、不动牌序。
             return f"#{record.seq:<4} 展示牌堆顶 座位={record.seat} {_cards(tuple(record.cards))}"
         if record.delta_type == "identity_deal":
             return (

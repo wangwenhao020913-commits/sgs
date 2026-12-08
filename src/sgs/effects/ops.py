@@ -421,7 +421,8 @@ def resolve_fire_attack(host: Any, frame: Frame) -> Any:
     - **结算时目标没有手牌** ⇒ 无事发生（连亮牌步都不压；火攻随后按行为表的
       ``final_zone``（缺省 ``DISCARD``）从处理区进弃牌堆）；
     - 亮牌由**目标自己**选 1 张（``reveal_hand=True``：挑的是自己的手牌），并以
-      ``card_reveal`` 落成**公开事实**——牌不移动、也不写任何"已知"状态；
+      ``show``（票 02 前是 ``card_reveal``）落成**公开事实**——牌不移动、也不写任何
+      "已知"状态；
     - 使用者**可以弃**一张同花色手牌造成 1 点火焰伤害（:func:`_push_damage` 统一入口：
       来源 = 使用者、属性 = 火焰、渠道 = 火攻本体），**也可以放弃**——``optional``
       候选里恒有一条 ``Pass``；没有同花色 ⇒ 选择面为空、直接放弃（"只能放弃"）；
@@ -901,10 +902,16 @@ def _resist_or_damage(
         host.play_card(action.card, source=target, timing=Timing.PLAY_DECLARE)
         return None
     if isinstance(action, UseCard):
-        # W4-fix-6：转化【闪】由 ``CandidateScope.DODGE`` 产出（候选是 ``UseCard``，无目标）。
-        # 与 :func:`_dodge_window` 的"视为使用【闪】"同一条使用链：用掉它即满足需要、免伤。
-        host.start_use(action.card, source=target, targets=())
-        return None
+        # shan-shenzhaoyun 票 02（spec D10）：**不可达**。这扇窗口（南蛮 / 万箭）的
+        # ``respond_mode`` 是 ``PLAY`` ⇒ 真牌候选（``_respond``）与转化候选
+        # （``virtual_card_use`` 的 DODGE 分支）都造 ``PlayCard``，提供者产物由
+        # :func:`_play_produced` 交付；DODGE 语境里仍造 ``UseCard`` 的只剩**杀的目标**那条
+        # ``_dodge`` 窗口，而它不走本函数。保留一行 fail-closed：将来若又有人从这里交回
+        # ``UseCard``，必须显式决定它算使用还是打出，而不是静默落进下面的伤害。
+        raise NotImplementedError(
+            "【南蛮】/【万箭】的响应窗口只受理 PlayCard（打出），收到 UseCard："
+            f"{action.card.name!r}——候选构造口径回退了（spec D10）"
+        )
     _push_damage(host, frame, source=frame.data["source"], target=target, amount=amount)
     return None
 

@@ -1883,10 +1883,14 @@ def test_the_dodge_window_hides_the_longdan_candidate_but_still_carries_the_mani
 def test_the_arrow_barrage_window_keeps_the_longdan_manifest_and_waives_the_damage():
     """【万箭齐发】：转化【闪】仍是**内部**候选，入口只剩龙胆清单，确认后伤害被免除。
 
-    W4-fix-6 的 A 项：这扇窗口的候选由 ``CandidateScope.DODGE`` 产出（``UseCard(闪)``），
-    旧判据按 ``QueryKind.RESPOND`` 只收 ``PlayCard``，于是候选被删、清单也没了——
-    赵云的【杀】→【闪】能力**整个消失**。修法按 ``RespondContext`` 区分：只有借刀杀人
+    W4-fix-6 的 A 项：这扇窗口的候选由 ``CandidateScope.DODGE`` 产出，旧判据按
+    ``QueryKind.RESPOND`` 只收 ``PlayCard``，于是候选被删、清单也没了——赵云的
+    【杀】→【闪】能力**整个消失**。修法按 ``RespondContext`` 区分：只有借刀杀人
     的"被迫使用"排除，其余响应窗口的转化候选照旧进内部池。
+
+    **D10（票 02）**：万箭要求**打出**【闪】（``RespondMode.PLAY``）⇒ 转化候选是
+    ``PlayCard``、产物走 ``play_card``（PLAY 帧），与真【闪】同形；它**不是**一次使用
+    ——不触发 ``USE_ON_USE``、不写 `turn_card_entries` / `turn_card_suits`。
     """
     state = build_state(
         pack=PACK,
@@ -1916,15 +1920,36 @@ def test_the_arrow_barrage_window_keeps_the_longdan_manifest_and_waives_the_dama
     assert _transformed_uses(query.legal_actions, "dodge") == [], (
         f"【万箭】窗口的候选里不得再有转化【闪】：{query.legal_actions}"
     )
-    assert _transformed_uses(query.transform_actions, "dodge"), (
-        "内部池必须保留那条转化【闪】——清单与确认都从它派生"
+    inner = _transformed_uses(query.transform_actions, "dodge")
+    assert inner, "内部池必须保留那条转化【闪】——清单与确认都从它派生"
+    assert isinstance(inner[0], PlayCard), (
+        "D10：打出窗口（respond_mode=PLAY）里的转化【闪】必须造 PlayCard："
+        f"{inner[0]!r}"
     )
+    product = inner[0].card
     assert ZHAOYUN_SLASH in query.transform_preactivations, (
         f"【万箭】窗口必须下发龙胆清单：{query.transform_preactivations}"
     )
     assert [step.name for step in query.transform_preactivations[ZHAOYUN_SLASH]] == ["card"], (
         "目标由窗口固定 ⇒ 清单只有来源步"
     )
+
+    # 快照：这一答之前的状态事实 / 帧数（万箭自己是那一次 USE，已在快照里）。
+    seat_entries = tuple(engine.state.player(1).turn_card_entries)
+    seat_suits = tuple(engine.state.player(1).turn_card_suits)
+    use_frames = [
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.USE
+    ]
+    assert len(use_frames) == 1, "快照里只有【万箭齐发】自己那一次使用"
+    use_on_use_before = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.USE_ON_USE
+    ]
 
     confirm = ActivateSkill(skill_id=ZHAOYUN_SLASH, picks=(SLASH,), answers_seq=query.seq)
     assert confirm not in query.legal_actions
@@ -1933,6 +1958,46 @@ def test_the_arrow_barrage_window_keeps_the_longdan_manifest_and_waives_the_dama
 
     assert engine.state.player(1).hp == 4, "按清单确认的转化【闪】免除了【万箭】的伤害"
     assert SLASH in engine.state.discard, "来源【杀】走正常使用路径进弃牌堆"
+
+    play_frames = [
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.PLAY
+    ]
+    assert len(play_frames) == 1, "转化【闪】压的是 PLAY 帧（打出），不是 USE + RESOLVE"
+    use_frames_after = [
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.USE
+    ]
+    assert len(use_frames_after) == 1, "万箭窗口里没有再压第二条 USE 帧（转化闪不是使用）"
+    use_on_use_after = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.USE_ON_USE
+    ]
+    assert use_on_use_after == use_on_use_before, (
+        "打出不触发 USE_ON_USE（快照里那一条是【万箭齐发】自己的使用）"
+    )
+    assert tuple(engine.state.player(1).turn_card_entries) == seat_entries, (
+        "打出不记「本回合使用过的牌」（turn_card_entries）"
+    )
+    assert tuple(engine.state.player(1).turn_card_suits) == seat_suits, (
+        "打出不记「本回合使用过的牌花色」（turn_card_suits）"
+    )
+    events = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_event"
+        and record.product.card_id == product.card_id
+    ]
+    assert len(events) == 1, "这次打出恰好一条 card_event"
+    assert events[0].mode == "PLAY", "万箭窗口的转化【闪】在记录流里是打出（PLAY）"
 
 
 def _borrowed_play_query(engine):
@@ -2186,7 +2251,13 @@ def test_a_wusheng_confirmation_from_the_manifest_uses_the_slash_normally():
 
 
 def test_a_longdan_confirmation_from_the_manifest_cancels_the_slash():
-    """龙胆（【杀】→【闪】方向）：清单确认 ⇒ 服务端解析成普通的转化【闪】使用。"""
+    """龙胆（【杀】→【闪】方向）：清单确认 ⇒ 服务端解析成普通的转化【闪】使用。
+
+    与万箭的对照（票 02 / D10）：**杀的目标**那条【闪】步**不带** ``respond_mode``
+    （``actions._dodge``），转化【闪】因此仍是 ``UseCard`` / USE 帧——它是"使用一张【闪】
+    响应"，不是"打出"。万箭窗口的转化【闪】才是打出（见
+    :func:`test_the_arrow_barrage_window_keeps_the_longdan_manifest_and_waives_the_damage`）。
+    """
     state = build_state(
         pack=PACK,
         seats=[SeatSpec(hand=(SLASH,)), SeatSpec(hand=(RED_SLASH,), hero="zhaoyun")],
@@ -2210,6 +2281,13 @@ def test_a_longdan_confirmation_from_the_manifest_cancels_the_slash():
 
     assert engine.state.player(1).hp == 4, "转化【闪】抵消了这次【杀】"
     assert RED_SLASH in engine.state.discard, "来源【杀】走正常使用路径进弃牌堆"
+    pushes = [
+        record.frame_kind
+        for record in engine.records
+        if record.kind == "frame" and record.op == "push"
+    ]
+    assert pushes.count(FrameKind.USE) == 2, "【杀】与转化【闪】各一次使用（USE 帧 ×2）"
+    assert FrameKind.PLAY not in pushes, "杀的目标窗口不是打出（没有 PLAY 帧）"
 
 
 def test_a_longdan_confirmation_from_the_manifest_uses_the_slash_normally():

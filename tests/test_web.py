@@ -16516,8 +16516,8 @@ def test_harvest_state_is_none_when_no_harvest_frame_is_on_the_stack() -> None:
 # ---------------------------------------------------------------------------
 # M5-08a：火攻界面（真会话 / 记录流 / 投影 / 叙事）
 #
-# 引擎侧（M5-06）已经保证：目标过滤 `has_hand_cards`、目标亮 1 张（`card_reveal` 公开
-# delta）、同花色弃牌可选（`Pass`）、无同花色时**不发询问**（自动放弃）。本段钉的是
+# 引擎侧（M5-06）已经保证：目标过滤 `has_hand_cards`、目标亮 1 张（票 02 起是 `show`
+# 公开 delta）、同花色弃牌可选（`Pass`）、无同花色时**不发询问**（自动放弃）。本段钉的是
 # **界面读取方**：目标过滤只出现在有手牌的角色上（含自己）、亮牌走 U2 的亮牌模板、
 # 亮出的那一张才公开、弃一张同花色 = 1 点火焰伤害、放弃 / 无同花色 = 0 伤害且事件流
 # 可读、手牌区不残留「已知」。
@@ -16699,7 +16699,7 @@ def _reveal_deltas(session: Session) -> list[dict]:
     out = []
     for record in session.records():
         payload = _record_payload(record)
-        if payload.get("kind") == "delta" and payload.get("delta_type") == "card_reveal":
+        if payload.get("kind") == "delta" and payload.get("delta_type") == "show":
             out.append(payload)
     return out
 
@@ -16927,9 +16927,9 @@ def test_the_human_targets_reveal_is_public_and_leaves_no_known_marker() -> None
     _step_until(session, lambda p: p.kind == QueryKind.SELECT_CARDS and p.actor == 0)
 
     reveals = _reveal_deltas(session)
-    assert len(reveals) == 1, "亮牌只落一条 card_reveal"
-    assert reveals[0]["seat"] == 0 and reveals[0]["card"]["card_id"] == spade
-    assert reveals[0]["card"]["name"] == session.engine.state.card(spade).name
+    assert len(reveals) == 1, "亮牌只落一条 show"
+    assert reveals[0]["seat"] == 0 and reveals[0]["cards"][0]["card_id"] == spade
+    assert reveals[0]["cards"][0]["name"] == session.engine.state.card(spade).name
 
     snapshot = visible_snapshot(session)
     for player in snapshot["players"]:
@@ -16941,10 +16941,10 @@ def test_the_human_targets_reveal_is_public_and_leaves_no_known_marker() -> None
     shown = visible_record(next(
         record
         for record in session.records()
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     ))
-    assert shown["card"]["display_name"] == session.engine.state.card(spade).name
-    assert shown["card"]["description"], "中央舞台的牌面沿展示契约（悬停可读）"
+    assert shown["cards"][0]["display_name"] == session.engine.state.card(spade).name
+    assert shown["cards"][0]["description"], "中央舞台的牌面沿展示契约（悬停可读）"
 
 
 def test_fire_attack_same_suit_discard_deals_one_fire_damage() -> None:
@@ -18027,7 +18027,7 @@ def test_m5_narrative_reads_chain_reset_reveal_wine_and_reforge_in_chinese() -> 
 
     # 亮牌：火攻亮出的那一张，事件流写「亮出【牌名】」。
     fire_attack, _target = _fire_attack_damage_session()
-    reveals = _delta_records(fire_attack, "card_reveal")
+    reveals = _delta_records(fire_attack, "show")
     assert len(reveals) == 1, "前置：火攻恰好公开一张"
     entries = _narrative(
         fire_attack.records(),
@@ -18038,7 +18038,7 @@ def test_m5_narrative_reads_chain_reset_reveal_wine_and_reforge_in_chinese() -> 
     reveal_line = _line_at(entries, reveals[0]["seq"])
     assert reveal_line is not None and "亮出" in reveal_line["text"], reveal_line
     assert "【" in reveal_line["text"] and "】" in reveal_line["text"], reveal_line
-    assert "card_reveal" not in _line_text(entries)
+    assert "show" not in _line_text(entries) and "card_reveal" not in _line_text(entries)
 
     # 酒：状态变化有中文行（置位 / 加伤消失），且不落 wine / wine_change 英文。
     wine = _wine_session()

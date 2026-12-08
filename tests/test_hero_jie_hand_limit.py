@@ -34,6 +34,7 @@ from sgs.state import (
     SelectOption,
     UseCard,
     Zone,
+    ZoneRef,
 )
 from sgs.timing import Timing
 
@@ -1071,18 +1072,36 @@ def test_jie_fanjian_choice_two_loses_one_hp_and_keeps_the_cards():
 
 
 def test_jie_fanjian_reveals_the_given_card_and_the_targets_hand():
-    """"展示一张手牌" + 选①时"展示所有手牌"：都用公开的 ``card_reveal`` 落账。"""
+    """"展示一张手牌" + 选①时"展示所有手牌"：都用公开的 ``show`` 落账（票 02）。
+
+    展示与随后的「获得」是**两条**记录、不合并：先一条 ``show``（``from_zone`` = 发动者的
+    手牌），再由交出那一步落 ``card_move`` 进目标手牌。牌面因此只在展示那一刻公开，
+    移动本身仍按既有搬运口径记账。
+    """
     engine, _driver, given, same_suit, _different = _jie_fanjian_engine(
         choice="discard_suit"
     )
 
-    revealed = [
-        record.card.card_id
+    shows = [
+        record
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
     ]
+    revealed = [card.card_id for record in shows for card in record.cards]
     assert given in revealed, "交出的那张是展示的"
     assert same_suit in revealed, "目标展示所有手牌"
+
+    given_show = next(record for record in shows if record.cards[0].card_id == given)
+    assert given_show.from_zone == ZoneRef(Zone.HAND, 0), "展示的是发动者的那张手牌"
+    given_move = next(
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and any(card.card_id == given for card in record.cards)
+        and record.to_zone == ZoneRef(Zone.HAND, 1)
+    )
+    assert given_move.seq > given_show.seq, "show 在前、「获得」的 card_move 在后，两者不合并"
 
 
 def test_jie_fanjian_gives_card_id_zero_only_once_when_its_target_dies_from_choice_two():
@@ -1152,9 +1171,10 @@ def test_jie_fanjian_gives_card_id_zero_only_once_when_its_target_dies_from_choi
     assert engine.state.player(1).hand == [], "阵亡者手牌必须被清空"
     assert given in engine.state.discard, "交出去的那张随死亡进弃牌堆，而不是回到死者手里"
     reveals = [
-        record.card.card_id
+        card.card_id
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
+        for card in record.cards
     ]
     assert reveals == [given], "展示也只发生一次"
 

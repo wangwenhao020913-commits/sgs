@@ -43,6 +43,7 @@ from sgs.state import (
     SkillLoseDelta,
     SkillLevelChangeDelta,
     SkillSuppressDelta,
+    ShowEventDelta,
     TagAddDelta,
     TagRemoveDelta,
     TurnChangeDelta,
@@ -62,6 +63,7 @@ __all__ = [
     "CardMoveRecord",
     "CardRevealRecord",
     "DeckRevealRecord",
+    "ShowEventRecord",
     "PindianRecord",
     "ChainedChangeRecord",
     "FlippedChangeRecord",
@@ -110,6 +112,11 @@ shan-shenzhaoyun 票 01 升 v4：记录流多了一种 ``delta_type`` = ``card_e
 v3 的旧档里一条 ``card_event`` 都没有，``Delta`` 判别联合对它们的行为与升版前逐字相同，
 故旧档仍靠"缺省 / 无该类型"兼容，不需要独立读取器。v3 → v4 的既有金录像变化 = 首行版本号
 + 每次使用 / 打出多一条 ``card_event``（其后记录的 ``seq`` 顺移）。
+
+shan-shenzhaoyun 票 02 **不再升版**：同属 v4 的**新增 delta 类型**——``show``（一次展示：
+手牌 1 张或牌堆顶 N 张，牌不移动，spec D2）。``card_reveal`` / ``deck_reveal`` 两个旧类型
+仍在判别联合里，旧档继续逐字节读得回；新档不再写它们。版本不升的理由与票 01 同一条：
+v4 的读取器只要认得更多类型就能读旧档，而旧档里没有 ``show`` ⇒ 不需要按版本分支。
 """
 
 SUPPORTED_EVENT_VERSIONS: frozenset[int] = frozenset({2, 3, EVENT_SCHEMA_VERSION})
@@ -322,7 +329,11 @@ class DeckShuffleRecord(DeckShuffleDelta):
 
 
 class CardRevealRecord(CardRevealDelta):
-    """一张手牌成为公开事实（M5-06）：【火攻】亮出的那一张，牌仍留在手里。"""
+    """一张手牌成为公开事实（M5-06）：【火攻】亮出的那一张，牌仍留在手里。
+
+    **只读旧录像**（shan-shenzhaoyun 票 02）：v4 之后的新档不再写它，手牌展示统一落
+    :class:`ShowEventRecord`；判别联合保留本类，旧档逐字节仍读得回。
+    """
 
     kind: Literal["delta"] = "delta"
     seq: int
@@ -331,7 +342,24 @@ class CardRevealRecord(CardRevealDelta):
 
 
 class DeckRevealRecord(DeckRevealDelta):
-    """牌堆顶的若干张成为公开事实（bingshi-jie-lu-yusheng 票 02）：展示不移动、不动牌序。"""
+    """牌堆顶的若干张成为公开事实（bingshi-jie-lu-yusheng 票 02）：展示不移动、不动牌序。
+
+    **只读旧录像**（shan-shenzhaoyun 票 02）：同 :class:`CardRevealRecord`，新档写
+    :class:`ShowEventRecord`（``from_zone = deck``）。
+    """
+
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
+class ShowEventRecord(ShowEventDelta):
+    """一次展示（shan-shenzhaoyun 票 02）：手牌 1 张或牌堆顶 N 张，牌不移动。
+
+    ``from_zone`` 分辨两档（``hand@seat`` / ``deck``）；``card_reveal`` / ``deck_reveal``
+    两个旧记录类自此**只读旧档**。
+    """
 
     kind: Literal["delta"] = "delta"
     seq: int
@@ -385,6 +413,7 @@ DeltaRecord = Annotated[
     | WineChangeRecord
     | CardRevealRecord
     | DeckRevealRecord
+    | ShowEventRecord
     | PindianRecord
     | DeckShuffleRecord
     | IdentityDealRecord
@@ -529,6 +558,8 @@ def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRec
         return CardRevealRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, DeckRevealDelta):
         return DeckRevealRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
+    if isinstance(delta, ShowEventDelta):
+        return ShowEventRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, PindianDelta):
         return PindianRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, IdentityDealDelta):

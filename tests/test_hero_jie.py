@@ -509,8 +509,8 @@ def test_yijue_black_reveal_suppresses_skills_prohibits_hand_cards_and_boosts_he
     assert state.player(1).hp == 2
 
     # 展示是公开事实（牌留在对方手里：黑色分支不获得）。
-    reveals = _deltas(engine, "card_reveal")
-    assert [(record.seat, record.card.card_id) for record in reveals] == [(1, black)]
+    reveals = _deltas(engine, "show")
+    assert [(record.seat, record.cards[0].card_id) for record in reveals] == [(1, black)]
     assert black in state.player(1).hand
 
 
@@ -1998,7 +1998,7 @@ def test_gongxin_watches_the_whole_hand_and_discards_the_shown_heart():
     assert len(watch) == 1
     assert {card.card_id for card in watch[0].revealed} == {black, heart}, "整副手牌都在这次询问里授予"
     assert [slot.card.card_id for slot in watch[0].slots if slot.card] == [heart], "可选槽只铺红桃"
-    assert [(delta.seat, delta.card.card_id) for delta in _deltas(engine, "card_reveal")] == [
+    assert [(delta.seat, delta.cards[0].card_id) for delta in _deltas(engine, "show")] == [
         (1, heart)
     ], "展示是公开事实"
     assert heart in engine.state.discard
@@ -2153,7 +2153,7 @@ def test_gongxin_may_pass_on_the_heart_and_handles_a_hand_without_hearts():
         lambda e: e.state.turn_seat == 1,
     )
     assert heart in engine.state.player(1).hand, "不展示就不动目标的牌"
-    assert _deltas(engine, "card_reveal") == []
+    assert _deltas(engine, "show") == []
 
     all_black = tuple(
         card_id

@@ -801,7 +801,9 @@ def virtual_card_use(
       再拿**完整** :func:`check_targets` 池 + :func:`target_combos` 造
       ``(Bn,) + 0..2`` 个其它目标的组合（W7-02：与 ``_respond`` 的 USE 趟同形，
       ``TARGET_COUNT`` 链读在同一处）；空预选集 = 无目标的响应使用（无懈一类的形状）；
-    - ``DODGE``：无目标的 ``UseCard``（真实【闪】的候选正是这么生成的）；
+    - ``DODGE``：无目标的 ``UseCard``（真实【闪】的候选正是这么生成的）；**但**
+      ``respond_mode = PLAY`` 的那一档（【万箭齐发】的"打出【闪】"，spec D10）造
+      ``PlayCard``——与真牌同形，由窗口走 ``play_card``（PLAY 帧），不是一次使用；
     - ``NULLIFY``：**无懈的收集式窗口**里的无目标 ``UseCard``（huo-wolong-yanliang 票 03
       读法 A）：真实【无懈可击】的候选正是这么生成的，转化牌只在窗口里记一条**声明**，
       由赢家分支统一使用。牌名闸门 = :func:`~sgs.effects.satisfies_required`。
@@ -847,6 +849,13 @@ def virtual_card_use(
             )
         ]
     if ctx.scope is CandidateScope.DODGE:
+        if ctx.respond_mode is RespondMode.PLAY:
+            # shan-shenzhaoyun 票 02（spec §5 偏差表 / D10）：【万箭齐发】要"**打出**【闪】"，
+            # 与真【闪】同形 ⇒ 转化牌造 ``PlayCard``（打出、无目标、不占次数）。窗口据此走
+            # ``play_card`` 压 PLAY 帧，而不是 ``start_use`` 的 USE + RESOLVE 两帧。
+            # **只认显式 ``PLAY``**：杀的目标那条 ``_dodge`` 窗口**不带** mode（``None``），
+            # 那里的转化【闪】仍是"使用"，走下面的 ``UseCard`` 分支。
+            return [PlayCard(card=card, answers_seq=ctx.answers_seq)]
         targets = tuple((target,) for target in check_targets(state, seat, card)) or ((),)
         return [
             UseCard(card=card, targets=combo, answers_seq=ctx.answers_seq)

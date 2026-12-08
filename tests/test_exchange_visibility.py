@@ -698,7 +698,8 @@ def test_a_one_shot_reveal_is_not_the_persistent_public_fact() -> None:
     """【展示】/【火攻】亮牌是一**次性**事件，不是明置事实：交换时仍按背面（票面口径）。
 
     这正是本票与 ``reveal_card`` 的边界：持久事实 = ``PUBLIC_FACE`` 标签；记录流里的
-    ``card_reveal`` 只让那一帧的牌面公开。引擎的 ``processing_concealed`` 与下发表
+    ``show``（票 02 前的旧档 ``card_reveal``）只让那一帧的牌面公开。引擎的
+    ``processing_concealed`` 与下发表
     （``processing_entry_faces``）因此对同一形状给同一个答案。
     """
     card = _card("peach")

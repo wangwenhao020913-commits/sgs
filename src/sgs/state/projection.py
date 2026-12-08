@@ -175,6 +175,10 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     "card_event": _PayloadRule.PUBLIC,
     "armor_change": _PayloadRule.PUBLIC,
     "charge_point": _PayloadRule.PUBLIC,
+    # ``show``（shan-shenzhaoyun 票 02 / spec D2）：展示 = **公开事实**（展示本身即公开，
+    # 手牌 / 牌堆顶两档都一样照发）。旧 ``card_reveal`` / ``deck_reveal`` 留在表里只为读
+    # 旧录像——同一档公开口径，不退化成隐藏。
+    "show": _PayloadRule.PUBLIC,
     "card_reveal": _PayloadRule.PUBLIC,
     "deck_reveal": _PayloadRule.PUBLIC,
     "chained_change": _PayloadRule.PUBLIC,

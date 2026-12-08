@@ -10,8 +10,9 @@
 1. 真跑一局 **160 张 / 8 人**，逐次询问检查快照与挂起载荷（不是只看终局那一次）；
 2. 构造局面里放一张【火攻】+ 目标两张手牌（只亮一张），逐条检查亮牌 / 弃牌两步；
 3. **日志 / 记录流**（09c）：``card_move`` 的牌面按区域可见性裁剪——他人摸牌 / 隐藏
-   手牌移动只给数量（``card_count``），公开区与自己的移动照发牌面；``card_reveal``
-   仍公开。同一局也是「他人摸到的牌面」既有的泄露面（09a 当时没查）。
+   手牌移动只给数量（``card_count``），公开区与自己的移动照发牌面；``show``（票 02
+   前是 ``card_reveal`` / ``deck_reveal``）仍公开。同一局也是「他人摸到的牌面」既有的
+   泄露面（09a 当时没查）。
 
 M6 票 20 把**新增的 delta 类型**（标签增删）补进逐类判据表，并给**武将牌上的牌区**
 （HERO 区域）补一条区域行：区可见性按 ``sgs_web.visibility.hero_zone_ref_visible``
@@ -63,6 +64,7 @@ from sgs.engine import (  # noqa: E402
     SkillLoseRecord,
     SkillLevelChangeRecord,
     SkillSuppressRecord,
+    ShowEventRecord,
     TagAddRecord,
     TagRemoveRecord,
     TurnChangeRecord,
@@ -531,7 +533,7 @@ def _reveal_deltas(session: Session) -> list[dict]:
     return [
         json.loads(record.model_dump_json())
         for record in session.records()
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     ]
 
 
@@ -550,8 +552,10 @@ def test_the_fire_attack_reveal_is_public_but_the_unrevealed_hand_never_leaks() 
         session.submit_answer(_human_action(query))
     assert query is not None and query.kind == QueryKind.SELECT_CARDS
     reveals = _reveal_deltas(session)
-    assert len(reveals) == 1, "亮牌只落一条 card_reveal"
-    shown = reveals[0]["card"]["card_id"]
+    assert len(reveals) == 1, "亮牌只落一条 show"
+    assert reveals[0]["from_zone"]["zone"] == "hand", "手牌展示的 from_zone = hand"
+    assert reveals[0]["from_zone"]["seat"] == 1, "from_zone 带持有者座位"
+    shown = reveals[0]["cards"][0]["card_id"]
     assert shown == reveal, "目标亮出的就是那张牌"
     assert shown != hidden
 
@@ -595,7 +599,7 @@ def test_the_fire_attack_reveal_is_public_in_the_log_records_but_the_other_hand_
     """M5-09c：``visible_record`` 的裁剪不得把 ``card_reveal`` 也藏掉。
 
     亮出的那一张是**公开事实**（08a 的中央舞台读它），目标的**另一张**手牌仍未亮出，
-    既不出现在 ``card_reveal`` 里，也不得被任何下发记录带出来。
+    既不出现在 ``show`` 里，也不得被任何下发记录带出来。
     """
     session, fire, discard, reveal, hidden = _fire_attack_session()
     viewer = session.human_seat
@@ -613,10 +617,11 @@ def test_the_fire_attack_reveal_is_public_in_the_log_records_but_the_other_hand_
     reveals = [
         payload
         for payload in payloads
-        if payload is not None and payload.get("delta_type") == "card_reveal"
+        if payload is not None and payload.get("delta_type") == "show"
     ]
-    assert len(reveals) == 1, "亮牌只落一条 card_reveal，且必须下发"
-    shown = reveals[0]["card"]
+    assert len(reveals) == 1, "亮牌只落一条 show，且必须下发"
+    assert reveals[0]["from_zone"]["zone"] == "hand"
+    shown = reveals[0]["cards"][0]
     assert shown["card_id"] == reveal, "下发的是目标亮出的那一张"
     assert shown.get("display_name"), "亮牌仍按展示契约补好牌名（08a 中央舞台读它）"
 
@@ -640,7 +645,7 @@ def test_the_fire_attack_reveal_is_public_in_the_log_records_but_the_other_hand_
 #
 # - ``deck_shuffle``：整副牌序 → 只给 ``card_count``；
 # - ``identity_deal``：A3 可见性（本人 / 主公 / 已由 ``identity_reveal`` 亮明 / 阵亡）；
-# - ``card_reveal``：**公开事实**，不得被顺手藏掉；
+# - ``show``（票 02 前是 ``card_reveal`` / ``deck_reveal``）：**公开事实**，不得被顺手藏掉；
 # - ``tag_add`` / ``tag_remove``：**标签类型**的可见性声明说了算（M6 三类全是
 #   ``HIDDEN`` ⇒ 整条裁掉，牌面与标签类型都不下发）；
 # - 其余（体力 / 横置 / 酒 / 牌移动 / 身份亮明）各按既有口径。
@@ -748,13 +753,26 @@ def _delta_records() -> dict[str, object]:
             seq=106, frame_id=0, depth=0, seat=1, card=REVEALED_CARD
         ),
         # bingshi-jie-lu-yusheng 票 02：牌堆顶的**公开展示**（不移动、不动牌序）——
-        # 牌面是公开事实，几张都必须照发；它不是隐藏区之间的移动。
+        # 牌面是公开事实，几张都必须照发；它不是隐藏区之间的移动。票 02 起新档改落
+        # ``show``（下面一条），本类型只为旧录像保留。
         "deck_reveal": DeckRevealRecord(
             seq=123,
             frame_id=0,
             depth=0,
             seat=1,
             cards=(REVEALED_CARD, HIDDEN_CARD),
+        ),
+        # shan-shenzhaoyun 票 02：展示（手牌 / 牌堆顶统一）。夹具故意让 ``cards`` 里既有
+        # 公开的那张、也有**仍是隐藏区**的那张（牌堆顶的另一张 / 他人手牌）：展示本身即
+        # 公开，故两张的面都必须照发——被顺手藏掉反而是错。``from_zone`` 带座位时是
+        # 手牌档（这里是座位 1 的展示）。
+        "show": ShowEventRecord(
+            seq=125,
+            frame_id=0,
+            depth=0,
+            seat=1,
+            cards=(REVEALED_CARD, HIDDEN_CARD),
+            from_zone=ZoneRef(Zone.HAND, 1),
         ),
         # huo-taishici-xunyu 票 03 的拼点揭晓：**公开事实**（揭晓后牌面即公开），
         # 两张牌的面都必须照发——被顺手藏掉反而是错。
@@ -862,8 +880,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 23, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 23 种写）："
+    assert len(schema_types) == 24, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 24 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -906,9 +924,17 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
             assert payload["seat"] == 1
             _assert_identity_hidden(payload, "rebel")
         elif delta_type == "card_reveal":
-            # 公开事实：亮出的那一张照发，且按既有展示契约补好牌名。
+            # 公开事实：亮出的那一张照发，且按既有展示契约补好牌名（旧录像档）。
             assert payload["card"]["card_id"] == raw["card"]["card_id"]
             assert payload["card"].get("display_name")
+        elif delta_type == "show":
+            # 票 02 的展示：几张的牌面都照发（展示本身即公开），且补好牌名；
+            # ``from_zone`` 原样下发（手牌档带座位、牌堆档不带）。
+            assert [card["card_id"] for card in payload["cards"]] == [
+                card["card_id"] for card in raw["cards"]
+            ], "展示的牌面照发（含仍在隐藏区的那一张）"
+            assert all(card.get("display_name") for card in payload["cards"])
+            assert payload["from_zone"] == raw["from_zone"], "展示的来源区是公开事实"
         elif delta_type == "deck_reveal":
             # 牌堆顶的公开展示：几张的牌面都照发（展示本身即公开），且补好牌名。
             assert [card["card_id"] for card in payload["cards"]] == [

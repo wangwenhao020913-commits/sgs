@@ -2024,7 +2024,7 @@ def test_fire_attack_a_dead_user_after_the_reveal_cancels_the_discard_and_deals_
         die_at=_DeathAt(on_seat=1, victim=0, kind=QueryKind.SELECT_CARDS),
     )
 
-    reveals = [delta for delta in _deltas(engine, "card_reveal")]
+    reveals = [delta for delta in _deltas(engine, "show")]
     assert len(reveals) == 1 and reveals[0].seat == 1, "目标照常亮牌（公开信息）"
     selections = _queries(engine, QueryKind.SELECT_CARDS)
     assert [query.actor for query in selections] == [1], (

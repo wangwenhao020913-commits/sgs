@@ -666,7 +666,7 @@ def fire_attack_tape(base: str) -> int:
             for record in body["records"]:
                 if record["kind"] == "action" and not record.get("accepted"):
                     rejected += 1
-                if record.get("delta_type") == "card_reveal":
+                if record.get("delta_type") == "show":
                     reveal_records.append(record)
                 if (
                     resolving
@@ -699,11 +699,11 @@ def fire_attack_tape(base: str) -> int:
             failures += 1
             continue
         if not reveal_records:
-            print(f"FAIL 火攻 tape {label}：没有 card_reveal 公开记录")
+            print(f"FAIL 火攻 tape {label}：没有 show 公开记录")
             failures += 1
             continue
-        revealed_ids = [record["card"]["card_id"] for record in reveal_records]
-        if any("display_name" not in record["card"] for record in reveal_records):
+        revealed_ids = [record["cards"][0]["card_id"] for record in reveal_records]
+        if any("display_name" not in record["cards"][0] for record in reveal_records):
             print(f"FAIL 火攻 tape {label}：亮牌记录没有展示字段（中央舞台画不出牌面）")
             failures += 1
             continue
@@ -1329,13 +1329,13 @@ def _fire_attack_fixed(base: str) -> int:
         records = body.get("records") or []
         if kind == "answer":
             for record in records:
-                if record.get("delta_type") == "card_reveal":
-                    state["reveal"] = record.get("card") or {}
+                if record.get("delta_type") == "show":
+                    state["reveal"] = (record.get("cards") or [{}])[0]
                     state["reveal_count"] = state.get("reveal_count", 0) + 1
                     state["reveal_seat"] = record.get("seat")
             if pending is not None and _fire_reveal_step(pending):
                 # A2：亮牌必须是一条**人类**的 SelectCards POST（不是 AI 亮牌）：人类座位
-                # 自己的应答记录 + 紧接着的 card_reveal 公开 delta 都落在这一次 POST 的响应里。
+                # 自己的应答记录 + 紧接着的 show 公开 delta 都落在这一次 POST 的响应里。
                 # 票 09 ②：亮牌步是**牌桌直选**——牌面在 `slots[].card` 里（不再是 `revealed`
                 # 授予），`dialog` 为空；本段顺带钉住这两条。
                 accepted = accepted_actions(records, pending.get("seq"))
@@ -1353,9 +1353,9 @@ def _fire_attack_fixed(base: str) -> int:
                     for slot in pending.get("slots") or []
                 }
                 revealed = [
-                    (record.get("card") or {}).get("card_id")
+                    ((record.get("cards") or [{}])[0]).get("card_id")
                     for record in records
-                    if record.get("delta_type") == "card_reveal"
+                    if record.get("delta_type") == "show"
                 ]
                 if len(revealed) != 1 or revealed[0] not in faces:
                     print(
@@ -1451,10 +1451,10 @@ def _fire_attack_fixed(base: str) -> int:
                 state["discard_pending"] = True
         if kind == "end":
             if not state.get("reveal"):
-                print("FAIL 火攻固定 tape：整局没有 card_reveal 公开记录")
+                print("FAIL 火攻固定 tape：整局没有 show 公开记录")
                 return False
             if state.get("reveal_count") != 1:
-                print(f"FAIL 火攻固定 tape：card_reveal 不是恰一条：{state.get('reveal_count')}")
+                print(f"FAIL 火攻固定 tape：show 不是恰一条：{state.get('reveal_count')}")
                 return False
             if state.get("reveal_seat") != 0:
                 print(f"FAIL 火攻固定 tape：亮牌者不是人类座位：{state.get('reveal_seat')}")
