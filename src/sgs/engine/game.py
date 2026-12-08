@@ -5690,11 +5690,7 @@ class Engine:
             to_zone,
             to_top,
         )
-        if (
-            frame is not None
-            and frame.data.get(_MOVE_DONE) == head
-            and all(locate(self.state, card_id) == to_zone for card_id in card_ids)
-        ):
+        if frame is not None and frame.data.get(_MOVE_DONE) == head:
             # 同一次移动的**重入**：牌已搬完、delta 已记，只是钩子的派发还没续跑。
             # 不再搬第二遍（牌已不在来源区），把控制权交回驱动循环去消费那条应答。
             #
@@ -5704,21 +5700,22 @@ class Engine:
             # 同一个 op，若把重入与挂起混为一谈，第二遍 ``move_card`` 会照记一条
             # ``processing → processing`` 的幻影 delta。
             #
-            # 两个条件都必需，且各自挡住一种误判：
+            # **身份只看 ``head``，不看"牌现在在哪"**（用户 2026-12-09 窗口报障的根因）：
+            # ``MOVE_AFTER`` 的钩子**本来就可以把刚搬的牌再挪走**（【清俭】"令其获得之"把手牌
+            # 从弃牌堆捡回去、【界清俭】把刚摸到的牌置于牌堆顶、【连营】的摸牌……）。旧判据
+            # 额外要求"每张牌都还在目标区"，那是**状态巧合**而不是身份：钩子一挪走，重入就
+            # 认不出来 ⇒ 整条 op 重放，牌被第二次搬走（【过河拆桥】拆掉一张【杀】、清俭把它
+            # 还给原主，紧接着又被"弃置"一遍）。仓库里 ``_REWARD_MOVED`` 的注释已经记过同一
+            # 根因（当时的处理是逐点加游标），这里改在唯一的搬牌入口上。
             #
-            # - **身份带技能**（:data:`RUNNING_SKILL_KEY`）挡住"同帧里另一次参数相同的移动"
-            #   被当成重入：多点伤害里两个提供者可以把同一张牌搬向同一个区域（【遗计】交给
-            #   郭嘉、【反馈】再拿郭嘉那张），此时牌 + 目标逐字段相同，但技能不同。
-            # - **牌真的在目标区**挡住"同技能、同牌、同目标的**新**移动"被当成重入：真正的
-            #   新移动发生在来源区（牌还没搬），而重入时那条 delta 已经记过、牌已在目标区。
-            #
-            # **判据按帧私有存储**：续跑的钩子可能在**临时帧**上搬牌（【连营】的摸牌就走
-            #   :meth:`_dispatch_move_after` 的临时帧），状态挂在引擎上会被那次搬牌覆盖，
-            #   于是这次重入认不出来。
+            # **标记只被消费一次**（下面 ``pop``）：同参数、不同次的**新**移动因此照搬；
+            # 而"这次移动已经发生"这件事由 :meth:`_dispatch_move_after` 在钩子派发前后
+            # **保存 / 还原**本槽，故钩子里的嵌套搬牌不会顶掉外层的身份。
             #
             # 返回 ``None`` 而不是 ``"stay"``：重入的调用点看到的是"这次移动已经完成"，
             # 若回 ``"stay"``，把返回值透传出去的 op（``use_choose_target`` 一类）会认为
             # 自己还没跑完、把游标留在原处，驱动循环于是原地空转。
+            frame.data.pop(_MOVE_DONE, None)
             return None
         # huangfusong 票 03：整肃（鸣止）记**弃牌阶段的弃置**——来源不限（用户 2026-12-02
         # 第 6 条），故挂在唯一的搬牌入口上，不只看"手牌上限弃牌"那一条调用点。
@@ -5799,6 +5796,10 @@ class Engine:
             # 标签的"进入弃牌堆即止"（feng-yujin 票 03）：排在本批的 MOVE_AFTER **整条派发
             # 之后**（标签自身效果要先读到它）。挂起的那一趟由续跑点补做。
             self._clear_enter_discard_tags(cards)
+        if frame is not None and control != "stay":
+            # 没有挂起 ⇒ 不会有重入；身份标记到此为止。不清它，同参数的下一次**新**移动
+            # （例如【刚烈】把同一张牌弃掉、清俭还回去、下一轮再弃掉）会被误当重入吞掉。
+            frame.data.pop(_MOVE_DONE, None)
         return "stay" if control == "stay" else None
 
     def _move_in_frame_by_zone(
@@ -6015,6 +6016,11 @@ class Engine:
             prior_event = dispatch_frame.data.get(MOVE_EVENT_KEY)
             prior_had_event = MOVE_EVENT_KEY in dispatch_frame.data
             dispatch_frame.data[MOVE_EVENT_KEY] = event
+            # **外层的移动身份**（`_MOVE_DONE`）同样要在派发期间保存 / 还原：钩子里的搬牌
+            # （【清俭】的"获得之"、摸牌一类）会写这一槽，不还原就把外层那次移动的身份顶掉，
+            # 承载帧重入时认不出来、整条 op 重放（用户 2026-12-09 的【过河拆桥】报障链）。
+            prior_done = dispatch_frame.data.get(_MOVE_DONE)
+            prior_had_done = _MOVE_DONE in dispatch_frame.data
             # 这次派发的范围键（M6 票 20）：本次移动的幂等键。同一帧里的下一次移动是下一个
             # 范围，故同一技能第二次触发会重新发问；挂起续跑用的临时帧从派发帧继承它。
             # **嵌套派发要还原**：效果里的搬牌（内联 MOVE_AFTER）会把范围改掉，而外层钩子
@@ -6043,6 +6049,10 @@ class Engine:
                 frame.data[RUNNING_SKILL_KEY] = prior_skill
             else:
                 frame.data.pop(RUNNING_SKILL_KEY, None)
+            if prior_had_done:
+                dispatch_frame.data[_MOVE_DONE] = prior_done
+            else:
+                dispatch_frame.data.pop(_MOVE_DONE, None)
             if result == "stay":
                 frame.data["_pending_move_timing"] = key
                 # 挂起时把"这一问归哪条技能"留给投影（`RUNNING_SKILL_KEY` 马上会被还原，
