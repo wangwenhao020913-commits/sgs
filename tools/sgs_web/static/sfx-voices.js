@@ -14,9 +14,15 @@
  *    `unlock()` 只记"手势已发生"（浏览器的自动播放策略；首次点击「开始对局」后即满足）。
  *
  * 读数（实机 / 烟测用，**不写 DOM**）：`SgsCardVoice.last()`（最近一条真的出了声的事实
- * `{type, gender, name, virtual, src, at}`——`name` / `virtual` 让"这一次是哪张产物牌、
+ * `{source, type, gender, name, virtual, src, at}`——`source` 是"哪一路"（票 06 起：
+ * `"card"` 卡牌语音 / `"equip"` 装备置入音效），`name` / `virtual` 让"这一次是哪张产物牌、
  * 是不是转化 / 虚拟牌"在读数里就是事实，不必只靠载荷用例验；触发仍只按 `type` / `gender`
- * 查表）与 `SgsCardVoice.count()`（累计真的出了声的条数）。
+ * 查表）与 `SgsCardVoice.count(source?)`（累计真的出了声的条数；不带参 = 合计，
+ * 带 `"card"` / `"equip"` = 只看那一路）。
+ *
+ * **装备置入音效**（票 06 / spec D9）：`playPlaceEquip()` 读 `voices/equip.mp3`，与卡牌语音
+ * **同一套开关 / 手势 / 音量**，但**不是卡牌语音**——不进 `CARD_VOICES` 的 43 类表，
+ * 调用点只有一处（`anim.js:animLaunchFlight` 的落位飞行发起处）。
  *
  * 没有 `Audio`（node 垫片 / 关掉媒体能力的浏览器）⇒ 静默降级：返回 `null`，不抛错。
  *
@@ -89,6 +95,12 @@
   /** 素材目录（相对 `index.html`：`static/` 下的一层子目录）。 */
   var BASE = "voices/";
 
+  /** **装备置入音效**（shan-shenzhaoyun 票 06 / spec D9）：装备牌落进装备区那一刻响一声。
+   *
+   * 它**不是卡牌语音**——没有 `<type>_<gender>.mp3` 口径、不进 `CARD_VOICES` 的 43 类表，
+   * 也不参与"按产物牌型查表"。同一个开关（`mute`）、同一次手势（`unlock`）、同一个音量。 */
+  var EQUIP_SRC = BASE + "equip.mp3";
+
   /** 手势已发生（`unlock()` 只记这一件事；本模块不据此拦播放）。 */
   var gestureSeen = false;
 
@@ -103,6 +115,9 @@
 
   /** 累计真的出了声的条数（`count()` 的读数）。 */
   var triggered = 0;
+
+  /** 按来源分开计数（票 06 起两个来源：`card` = 卡牌语音、`equip` = 装备置入音效）。 */
+  var triggeredBy = { card: 0, equip: 0 };
 
   /** 构造器：浏览器的 `Audio`；没有就返回 `null`（静默降级）。 */
   function audioCtor() {
@@ -184,11 +199,69 @@
       return null;
     }
     triggered += 1;
+    triggeredBy.card += 1;
     lastEvent = {
+      source: "card",
       type: String(type),
       gender: gender,
       name: cardName,
       virtual: virtual,
+      src: src,
+      at: typeof Date !== "undefined" && Date.now ? Date.now() : 0
+    };
+    return audio;
+  }
+
+  /** **装备置入音效**（票 06 / spec D9）：装备牌落进装备区那一刻响一声 `voices/equip.mp3`。
+   *
+   * 与 :func:`play` **同一套纪律**（不另造一套）：
+   *
+   * - 开关 / 手势仍由 `sfx-ui.js` **单向**灌进来（`mute(on)` / `unlock()`）：本模块不读开关的
+   *   内部状态，关「♪」时**连 `Audio` 都不建**（零请求）、`stopAll()` 照常收掉存活的那一路；
+   * - 自起一路、不打断任何一条（与卡牌语音同为"可以重复、不会被打断"）；
+   * - 没有 `Audio` / 被自动播放策略拒绝 ⇒ 静默降级，返回 `null`。
+   *
+   * 调用点**只有一处**：`anim.js:animLaunchFlight` 的落位飞行发起处（置入装备区那一条），
+   * 一次落位 = 一声；取消 / 无效的收尾不调它（不播）。
+   */
+  function playPlaceEquip() {
+    if (muted) return null;
+    var Ctor = audioCtor();
+    if (!Ctor) return null;
+    var src = EQUIP_SRC;
+    var audio = new Ctor(src);
+    try {
+      audio.volume = VOLUME;
+    } catch (error) {
+      // 只读 `volume` 的垫片：静默降级。
+    }
+    live.push(audio);
+    var release = function () {
+      drop(audio);
+    };
+    if (typeof audio.addEventListener === "function") {
+      audio.addEventListener("ended", release);
+      audio.addEventListener("error", release);
+    } else {
+      audio.onended = release;
+      audio.onerror = release;
+    }
+    try {
+      var pending = audio.play();
+      // 自动播放策略 / 用户没交互：`play()` 返回被拒的 Promise，静默吞掉（画面照旧）。
+      if (pending && typeof pending.catch === "function") pending.catch(function () {});
+    } catch (error) {
+      drop(audio);
+      return null;
+    }
+    triggered += 1;
+    triggeredBy.equip += 1;
+    lastEvent = {
+      source: "equip",
+      type: "equip",
+      gender: null,
+      name: "装备置入",
+      virtual: false,
       src: src,
       at: typeof Date !== "undefined" && Date.now ? Date.now() : 0
     };
@@ -215,10 +288,15 @@
     return gestureSeen;
   }
 
-  /** 读数：最近一条真的出了声的事实（没有则 `null`）。 */
+  /** 读数：最近一条真的出了声的事实（没有则 `null`）。
+   *
+   * 票 06 起多一格 `source`：`"card"` = 卡牌语音（按牌型 / 性别查表那条），
+   * `"equip"` = 装备置入音效（`playPlaceEquip`，`type` 恒为 `"equip"`、`gender` 恒为 `null`）。
+   */
   function last() {
     if (!lastEvent) return null;
     return {
+      source: lastEvent.source,
       type: lastEvent.type,
       gender: lastEvent.gender,
       name: lastEvent.name,
@@ -228,9 +306,13 @@
     };
   }
 
-  /** 读数：累计真的出了声的条数（静音 / 未知 / `null` 表项都不计数）。 */
-  function count() {
-    return triggered;
+  /** 读数：累计真的出了声的条数（静音 / 未知 / `null` 表项都不计数）。
+   *
+   * 不带参 = 两个来源的合计；带 `"card"` / `"equip"` = 只看那一路（票 06 的第二格读数）。
+   */
+  function count(source) {
+    if (source === undefined || source === null) return triggered;
+    return triggeredBy[String(source)] || 0;
   }
 
   /** 读数：手势是否已发生（浏览器自动播放策略的唯一事实）。 */
@@ -241,7 +323,9 @@
   global.SgsCardVoice = {
     CARD_VOICES: CARD_VOICES,
     VOLUME: VOLUME,
+    EQUIP_SRC: EQUIP_SRC,
     play: play,
+    playPlaceEquip: playPlaceEquip,
     stopAll: stopAll,
     mute: mute,
     unlock: unlock,

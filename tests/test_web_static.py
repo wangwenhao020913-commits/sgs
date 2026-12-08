@@ -5818,6 +5818,9 @@ def test_the_new_families_never_touch_the_full_screen_flash() -> None:
 _SFX_VOICES_JS = STATIC_DIR / "sfx-voices.js"
 _VOICES_DIR = STATIC_DIR / "voices"
 
+# 目录里唯一一条**不是卡牌语音**的素材（票 06 的装备置入音效：不进 `CARD_VOICES` 的 43 类表）。
+_EQUIP_SOUND_ASSET = "equip.mp3"
+
 # 期望牌型清单**从数据读**（`sgs.data` 的牌型表 + 各牌堆档的 `expect.by_type`），不在测试里
 # 手抄一份 43 行的名单——漂了就是这条用例红，而不是"测试跟着抄"。
 _DECK_PROFILES = ("standard_108", "standard_ex_160")
@@ -5897,11 +5900,25 @@ const report = vm.runInContext(`(() => {
   const silentRow = V.play({ card_type: "peach", gender: "male" });
   const unknownType = V.play({ card_type: "no_such_card_type" });
   const counted = V.count();
+  /* 票 06：装备置入音效——与卡牌语音同一条开关纪律；读数多一格来源（last().source /
+   * count("equip")）。这里在**同一份模块实例**上真的驱动一次，再关「♪」验一次静默。 */
+  const equipAudio = V.playPlaceEquip();
+  const equipSrc = equipAudio && equipAudio.src;
+  const equipLast = V.last();
+  const equipVolume = equipAudio && equipAudio.volume;
+  const equipTotal = V.count();
+  const equipCount = V.count("equip");
+  V.mute(true);
+  const equipMuted = V.playPlaceEquip() === null;
+  V.mute(false);
   V.mute(true);
   return JSON.stringify({
     table: V.CARD_VOICES,
     types: Object.keys(V.CARD_VOICES),
+    volume: V.VOLUME,
     api: ["play", "stopAll", "mute", "unlock", "last", "count"].map((k) => typeof V[k]),
+    apiAll: ["play", "playPlaceEquip", "stopAll", "mute", "unlock", "last", "count"]
+      .map((k) => typeof V[k]),
     bareGlobal: typeof SgsCardVoice,
     fallback: {
       mutedByDefault: mutedByDefault,
@@ -5915,6 +5932,18 @@ const report = vm.runInContext(`(() => {
       src: productSrc,
       last: last,
       lastKeys: last ? Object.keys(last).sort() : [],
+    },
+    equip: {
+      src: equipSrc,
+      volume: equipVolume,
+      last: equipLast,
+      lastKeys: equipLast ? Object.keys(equipLast).sort() : [],
+      total: equipTotal,
+      count: equipCount,
+      muted: equipMuted,
+      inCardVoices: Object.keys(V.CARD_VOICES).some(
+        (key) => V.CARD_VOICES[key]
+          && (V.CARD_VOICES[key].male === "equip.mp3" || V.CARD_VOICES[key].female === "equip.mp3")),
     },
   });
 })()`, context);
@@ -6003,15 +6032,26 @@ def test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it(
         )
 
     # 资产对表：表里每个文件名都存在；目录里没有孤儿（每条 mp3 都被表引用）。
+    # 票 06 起目录里多一个**不是卡牌语音**的 `equip.mp3`（装备置入音效）：它不进 `CARD_VOICES`，
+    # 由 `test_the_place_equip_sound_is_a_separate_source_behind_the_same_switch` 单独钉。
     referenced = {
         row[gender] for row in table.values() for gender in ("male", "female") if row[gender]
     }
     on_disk = {path.name for path in _VOICES_DIR.glob("*.mp3")}
-    assert referenced <= on_disk, (
-        f"映射表引用了不存在的素材：{sorted(referenced - on_disk)}"
+    assert _EQUIP_SOUND_ASSET in on_disk, (
+        f"装备置入音效素材必须在 {_VOICES_DIR.name}/ 下：{sorted(on_disk)}"
     )
-    assert on_disk <= referenced, f"目录里的孤儿素材（没被表引用）：{sorted(on_disk - referenced)}"
-    assert len(on_disk) == 40, f"素材必须恰好 40 条（20 类 × 男 / 女）：{len(on_disk)}"
+    card_voice_assets = on_disk - {_EQUIP_SOUND_ASSET}
+    assert referenced <= card_voice_assets, (
+        f"映射表引用了不存在的素材：{sorted(referenced - card_voice_assets)}"
+    )
+    assert card_voice_assets <= referenced, (
+        f"目录里的孤儿素材（没被表引用）：{sorted(card_voice_assets - referenced)}"
+    )
+    assert len(card_voice_assets) == 40, (
+        f"卡牌语音素材必须恰好 40 条（20 类 × 男 / 女；另加 1 条装备置入音效）："
+        f"{len(card_voice_assets)}"
+    )
 
     # README 是同一张表（逐键比对，漂移即红）。
     readme = _readme_voices()
@@ -6068,13 +6108,18 @@ def test_the_card_voice_module_plays_each_asset_on_its_own_behind_the_switch(
     )
 
     # 评审修复 FIX 6：`card_name` / `virtual` 的**读取方**就是 `last()` 读数（不再只是载荷
-    # 测试在读）；形状即 `{type, gender, name, virtual, src, at}`，触发仍只按 type / gender。
+    # 测试在读）；形状即 `{source, type, gender, name, virtual, src, at}`（票 06 多了 `source`
+    # 一格：卡牌语音 `"card"` / 装备置入音效 `"equip"`），触发仍只按 type / gender。
     product = card_voice_probe["product"]
     assert product["src"] == "voices/slash_male.mp3", (
         f"产物那条按产物牌型 + 性别查表（不读来源）：{product['src']}"
     )
-    assert product["lastKeys"] == ["at", "gender", "name", "src", "type", "virtual"], (
-        f"last() 的读数形状必须是 {{type, gender, name, virtual, src, at}}：{product['lastKeys']}"
+    assert product["lastKeys"] == ["at", "gender", "name", "source", "src", "type", "virtual"], (
+        f"last() 的读数形状必须是 {{source, type, gender, name, virtual, src, at}}："
+        f"{product['lastKeys']}"
+    )
+    assert product["last"]["source"] == "card", (
+        f"卡牌语音那条的 last().source 是 \"card\"：{product['last']}"
     )
     assert (product["last"]["type"], product["last"]["gender"]) == ("slash", "male")
     assert product["last"]["name"] == "杀（龙胆）", (
@@ -6145,6 +6190,169 @@ def test_the_card_voice_wiring_is_one_way_from_sfx_ui_and_rides_the_same_seq_cur
         assert leaked not in _strip_js_comments(voices), (
             f"语音模块不许读 sfx-ui.js 的内部状态（{leaked}）：缝只朝一个方向"
         )
+
+
+# ---------------------------------------------------------------------------
+# shan-shenzhaoyun 票 06（spec D9）：装备牌表现——不飞处理区 + 置入播 `equip.mp3`
+#
+# 机械的三半：
+# 1. **判据是载荷牌面**（`CardRef.slot` 非空 = 装备，且不是转化来源组），**不是牌名名单**：
+#    `anim.js:animEquipmentUse` 只读这两个事实；`session.js:stageSuppressedUse` 读同一条裁定
+#    （分类表的顺序与抑制由 `tests/test_anim_registry.py` 核）。
+# 2. **起点记忆**：被抑制的那一段记下"手牌锚点 + 座位"（`card_id → anchor`），置入装备区
+#    与取消收尾那一条用它起跑，落位 / 弃置即清；寿命只按会话 / `seq` 判，不读墙钟。
+# 3. **装备置入音效**：`playPlaceEquip()` 读 `voices/equip.mp3`、与卡牌语音同一套开关纪律、
+#    **不进** `CARD_VOICES` 的 43 类表；调用点只有 `anim.js` 的落位飞行发起处**一处**。
+# ---------------------------------------------------------------------------
+
+
+def _equipment_card_types() -> list[str]:
+    """牌型表里的大类 = 装备（22 种）；期望面从 `sgs.data` 读，不在测试里手抄。"""
+    from sgs.data import load_content_pack
+
+    pack = load_content_pack(deck_profile="standard_108")
+    return [
+        card_type.id
+        for card_type in pack.card_types
+        if str(getattr(card_type.category, "value", card_type.category)) == "equipment"
+    ]
+
+
+def test_the_place_equip_sound_is_a_separate_source_behind_the_same_switch(
+    card_voice_probe: dict,
+) -> None:
+    """票 06 §4：`playPlaceEquip()` 与卡牌语音同一套开关 / 手势纪律，读数多一格来源。"""
+    assert card_voice_probe["apiAll"] == ["function"] * 7, (
+        f"语音模块的入口要含 playPlaceEquip：{card_voice_probe['apiAll']}"
+    )
+    equip = card_voice_probe["equip"]
+    assert equip["src"] == f"voices/{_EQUIP_SOUND_ASSET}", (
+        f"playPlaceEquip() 必须读 voices/{_EQUIP_SOUND_ASSET}：{equip['src']}"
+    )
+    assert equip["volume"] == card_voice_probe["volume"], "与卡牌语音同一个音量数"
+    assert equip["inCardVoices"] is False, (
+        "装备置入音效**不是卡牌语音**：不许进 CARD_VOICES 的 43 类表"
+    )
+    assert equip["lastKeys"] == ["at", "gender", "name", "source", "src", "type", "virtual"], (
+        f"last() 的读数形状与卡牌语音同一份（多一格 source）：{equip['lastKeys']}"
+    )
+    assert equip["last"]["source"] == "equip" and equip["last"]["type"] == "equip", (
+        f"last().source = \"equip\"：{equip['last']}"
+    )
+    assert equip["last"]["gender"] is None, "装备置入音效没有性别变体（不看武将性别）"
+    assert equip["last"]["name"] == "装备置入", f"读数里的名字：{equip['last']['name']}"
+    assert equip["last"]["virtual"] is False
+    assert equip["last"]["src"] == f"voices/{_EQUIP_SOUND_ASSET}"
+    assert isinstance(equip["last"]["at"], int) and equip["last"]["at"] > 0, (
+        f"last().at 仍是毫秒时间戳：{equip['last']}"
+    )
+    assert equip["count"] == 1, f"count('equip') 只数装备置入那一声：{equip['count']}"
+    assert equip["total"] == 4, (
+        "count() 合计两个来源（3 条卡牌语音 + 1 条装备置入）："
+        f"{equip['total']}"
+    )
+    assert equip["muted"] is True, "关「♪」⇒ playPlaceEquip() 返回 null（连 Audio 都不建）"
+
+    voices = _SFX_VOICES_JS.read_text(encoding="utf-8")
+    place = _inner_js_function(voices, "playPlaceEquip")
+    muted_at = place.index("if (muted) return null;")
+    build_at = place.index("new Ctor(src)")
+    assert muted_at < build_at, "静音检查必须在建 Audio 之前（关「♪」⇒ 零请求）"
+    assert "EQUIP_SRC" in place, "素材路径只住 EQUIP_SRC 一处（与 CARD_VOICES 分离）"
+    assert "stopAudio" not in place and "stopAll" not in place, (
+        "与 play 同一姿态：播放里不自停、不打断任何一条"
+    )
+    assert "pending.catch(function () {})" in place, "自动播放被拒的 Promise 要静默吞掉"
+    assert re.search(r'^  var EQUIP_SRC = BASE \+ "equip\.mp3";$', voices, re.M), (
+        "EQUIP_SRC 必须是 voices/equip.mp3（与 BASE 同一个目录口径）"
+    )
+    table_body = re.search(r"var CARD_VOICES = \{(?P<body>.*?)\n  \};", voices, re.S)
+    assert table_body is not None, "sfx-voices.js 顶部必须有一张 `var CARD_VOICES = { … }`"
+    assert _EQUIP_SOUND_ASSET not in table_body.group("body"), (
+        "equip.mp3 **不**进 CARD_VOICES（它不是卡牌语音）"
+    )
+
+
+def test_the_place_equip_sound_has_exactly_one_call_site_at_the_landing_flight() -> None:
+    """票 06 §4：调用点**只一处** = 落位飞行发起处（`animLaunchFlight`），一次落位 = 一声。"""
+    bearers = [
+        path.name
+        for path in sorted(STATIC_DIR.glob("*.js"))
+        if "SgsCardVoice.playPlaceEquip(" in path.read_text(encoding="utf-8")
+    ]
+    assert bearers == ["anim.js"], f"只有 anim.js 的落位飞行发起处调它：{bearers}"
+    anim = (STATIC_DIR / "anim.js").read_text(encoding="utf-8")
+    assert anim.count("SgsCardVoice.playPlaceEquip(") == 1, "调用点只能出现一次"
+    launch = _js_function(anim, "animLaunchFlight")
+    assert "if (spawned > 0) animPlayPlaceEquip(plan);" in launch, (
+        "那一处必须住在 `animLaunchFlight`：重绘之后、那颗牌真的起飞了才响（一次一声）"
+    )
+    helper = _js_function(anim, "animPlayPlaceEquip")
+    assert 'plan.kind !== "place_equip"' in helper and 'to !== "equip"' in helper, (
+        "只有落点是**装备区**的那一条才播（武将牌上的放置区 / 取消收尾都不播）"
+    )
+
+
+def test_the_voices_readme_says_the_equip_sound_is_not_a_card_voice() -> None:
+    """票 06 §5：README 加一行——"装备置入音效"，不是卡牌语音，不进 43 类表。"""
+    readme = (_VOICES_DIR / "README.md").read_text(encoding="utf-8")
+    assert _EQUIP_SOUND_ASSET in readme, "README 要提到 equip.mp3"
+    assert "装备置入音效" in readme, "README 要写明它是「装备置入音效」"
+    assert "CARD_VOICES" in readme and "43" in readme, (
+        "README 要写明它**不**进 `CARD_VOICES` 的 43 类表"
+    )
+    # 覆盖表仍是 43 行卡牌语音（说明行不混进表里）。
+    assert len(_readme_voices()) == 43, "README 的覆盖表仍是 43 类卡牌语音"
+
+
+def test_the_equipment_use_criterion_reads_the_payload_card_face_not_a_name_list() -> None:
+    """票 06 §1–3：判据 = 载荷牌面（`CardRef.slot` 非空，且不是转化来源组），**不按牌名**。"""
+    anim = (STATIC_DIR / "anim.js").read_text(encoding="utf-8")
+    session = _SESSION_JS.read_text(encoding="utf-8")
+
+    # 1. 判据住在 anim.js 的唯一一处：牌面 + 转化来源组，两个事实都来自载荷。
+    criterion = _js_function(anim, "animEquipmentUse")
+    assert "card.slot" in criterion, (
+        "判据必须读载荷的牌面（`CardRef.slot` 非空 = 装备），不是牌名名单"
+    )
+    assert "processingProductFor" in criterion, (
+        "同一条判据还要排除转化来源组（装备牌当虚拟牌的来源不是『使用装备牌』）"
+    )
+    equipment_types = _equipment_card_types()
+    assert len(equipment_types) == 22, f"装备牌型应为 22 种：{sorted(equipment_types)}"
+    for name in ("anim.js", "session.js"):
+        text = _strip_js_comments((STATIC_DIR / name).read_text(encoding="utf-8"))
+        hit = [
+            type_id
+            for type_id in equipment_types
+            if re.search(rf"[\"']{re.escape(type_id)}[\"']", text)
+        ]
+        assert not hit, f"{name} 里出现了装备牌型名（= 按牌名名单特判）：{hit}"
+
+    # 2. 舞台侧：同一判据（问飞行层那张裁定表），真的挡在"进处理区"的建项之前。
+    stage = _js_function(session, "stageSuppressedUse")
+    assert "animRuleForRecord" in stage, "舞台侧必须读同一条裁定（不另抄一份牌面判据）"
+    assert "rule.kind === null" in stage and "rule.equipment === true" in stage
+    # `applyEffectDelta` 的签名带 `stageNow()`（`_js_function` 取不到带调用的默认参数），
+    # 直接在整份源码上钉那一个建项闸门。
+    assert 'to.zone === "processing" && !stageSuppressedUse(record, products)' in session, (
+        "装备牌的使用段不许建处理中舞台项（其余牌的舞台项照旧）"
+    )
+
+    # 3. 起点记忆（票 06 §3）：量出来的手牌锚点 + 座位；取一次就消费；寿命不读墙钟。
+    remember = _js_function(anim, "animRememberHandAnchor")
+    assert "animHandAnchor" in remember and "animRect" in remember, (
+        "记忆里存的是**量出来的**手牌锚点（+ 座位），不是牌名"
+    )
+    take = _js_function(anim, "animTakeHandAnchor")
+    assert "ANIM_HAND_ANCHORS.delete(key)" in take, "落位 / 弃置后要清（取一次就消费）"
+    plan = _js_function(anim, "animPlanFlight")
+    assert "animRememberHandAnchor(record)" in plan, "被抑制的那一段要记下锚点"
+    assert "animTakeHandAnchor(record)" in plan, (
+        "置入装备区 / 取消收尾那一条要从记忆里的手牌锚点起跑"
+    )
+    for name in ("animRememberHandAnchor", "animTakeHandAnchor", "animHandAnchorFresh"):
+        assert "Date.now" not in _js_function(anim, name), f"{name} 不读墙钟"
 
 
 # ---------------------------------------------------------------------------

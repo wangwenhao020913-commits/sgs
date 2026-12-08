@@ -9,10 +9,16 @@
  * `session.js:stepPlayback`，本文件不再 monkey-patch 任何全局函数。
  *
  * 分类表 :data:`ANIM_FLIGHT_RULES` 按 `(reason, to_zone, from_zone)` 首条命中给裁定：
- * ``kind: null`` = 不飞（D3 只有 ``processing -> discard`` 一条）。表由
+ * ``kind: null`` = 不飞（D3 的 ``processing -> discard`` 与票 06 的装备使用段）。表由
  * ``tests/test_anim_registry.py`` 对着 ``MoveReason`` / ``Zone`` / 47 条标准录像核——
  * 引擎多出一个 reason / 去向区而没登记，测试就红；运行期遇到未登记的组合，层上留
  * ``data-anim-unregistered``。起 / 落点任一缺失：静默跳过 + ``data-anim-missing``。
+ *
+ * 票 06（spec D9）在这张表上多了一条判据轴 ``equipment``：它只回答"这条移动的载荷牌面
+ * 是不是装备牌自己的使用"（``CardRef.slot`` 非空、且不是转化来源组），**不是牌名名单**。
+ * 装备牌的使用段因此不飞、也不建舞台项（`session.js:stageSuppressedUse` 读同一条裁定）；
+ * 那一刻把该牌的手牌锚点记进短命表 :data:`ANIM_HAND_ANCHORS`，置入装备区与取消
+ * （处理区 → 弃牌堆）那一条从它起跑，落位那一条再响一声 ``voices/equip.mp3``。
  *
  * 时长表在同目录 ``anim.ini``：缺键 / 非法值退回内置默认，并在 ``#t-anim-note`` 留
  * **一行**提示。``state.eventDelayMs``（D7 的节奏公式）不是本文件的职责（票 02）。
@@ -199,6 +205,18 @@ function animLoadConfig() {
  *   显式裁定，不新增时长键（沿用最接近的一条 D8 时长）。
  */
 const ANIM_FLIGHT_RULES = [
+  /* 装备牌的两段（shan-shenzhaoyun 票 06 / spec D9）——判据是**载荷的牌面**
+   * （`CardRef.slot` 非空 = 装备，见 :func:`animEquipmentUse`），**不按牌名名单**：
+   *
+   * ① 使用段（手牌 → 处理区）**不飞**：装备牌进入装备区之前不经过舞台，这一段没有
+   *    可见飞行。这一刻把该牌的**手牌锚点**记进短命表（:data:`ANIM_HAND_ANCHORS`），
+   *    供下面那两段当起点。
+   * ② 取消 / 无效的收尾（处理区 → 弃牌堆，引擎原因仍是 `USE`）**飞**：装备牌没有处理区
+   *    舞台项可淡出，"从手牌飞弃牌堆"才看得见离场。它必须排在
+   *    `* → discard from processing` 那条"不飞"通配**之前**。
+   */
+  { reason: "USE", to: "processing", equipment: true, kind: null },
+  { reason: "USE", to: "discard", from: "processing", equipment: true, kind: "discard" },
   /* 处理区 → 弃牌堆：使用 / 判定收尾**不飞**（D3 最后一行；舞台淡出已表达离场）。 */
   { reason: "*", to: "discard", from: "processing", kind: null },
   /* 顶替出去的旧装备：装备槽 → 弃牌堆另飞一只，起跑比落位晚半拍（见 replaceDelay）。 */
@@ -233,8 +251,12 @@ const ANIM_FLIGHT_RULES = [
 /** 顶替旧装备的起跑延迟 = 半条自身飞行时长（"错开半拍"；见 D3 与票 01 的 Answer）。 */
 const ANIM_REPLACE_OUT_DELAY = 0.5;
 
-/** 首条命中的裁定；没有登记返回 ``null``（运行期据此标"未登记"，不飞）。 */
-function animRuleFor(reason, toZone, fromZone) {
+/** 首条命中的裁定；没有登记返回 ``null``（运行期据此标"未登记"，不飞）。
+ *
+ * ``equipment`` = 这条移动的载荷牌面是不是装备（:func:`animEquipmentUse` 的布尔轴）：
+ * 带 ``equipment: true`` 的规则只在这一轴为真时命中（票 06）；其余规则不看它。
+ */
+function animRuleFor(reason, toZone, fromZone, equipment = false) {
   const wantedReason = String(reason || "");
   const wantedTo = String(toZone || "");
   const wantedFrom = String(fromZone || "");
@@ -242,9 +264,45 @@ function animRuleFor(reason, toZone, fromZone) {
     if (rule.reason !== "*" && rule.reason !== wantedReason) continue;
     if (rule.to !== wantedTo) continue;
     if (rule.from && rule.from !== wantedFrom) continue;
+    if (rule.equipment === true && !equipment) continue;
     return rule;
   }
   return null;
+}
+
+/** 这条移动的牌面是不是**一张装备牌自己的使用**（票 06 的唯一判据）。
+ *
+ * 两个事实都来自载荷，**没有牌名名单**：
+ *
+ * 1. **牌面**：`CardRef.slot` 非空 ⇒ 装备（引擎在实例化时按 `CardType.subcategory` 一次
+ *    派生，非装备恒为 `null`）；
+ * 2. **不是转化来源组**：同一组来源牌在 `state.processingProducts` 里有产物（丈八蛇矛 /
+ *    龙魂 这类"装备牌当【杀】/【桃】的来源"）⇒ 那是在用虚拟牌，不是"使用装备牌"，
+ *    飞行 / 舞台都照旧，不被这条抑制吞掉。调用方可以显式给一份产物映射（回放页传
+ *    `null`），缺省读 `state.processingProducts`；没有产物派生时这一条退化成"按牌面判"。
+ */
+function animEquipmentUse(record, products) {
+  const cards = (record && record.cards) || [];
+  if (!cards.some((card) => card && card.slot !== null && card.slot !== undefined)) {
+    return false;
+  }
+  if (typeof processingProductFor === "function") {
+    const known = products === undefined
+      ? (typeof state !== "undefined" && state ? state.processingProducts : null)
+      : products;
+    if (processingProductFor(cards, known)) return false;
+  }
+  return true;
+}
+
+/** 一条牌移动的裁定（按记录取 reason / 去向 / 来源 + 载荷的装备轴）。 */
+function animRuleForRecord(record, products) {
+  return animRuleFor(
+    record && record.reason,
+    record && record.to_zone && record.to_zone.zone,
+    record && record.from_zone && record.from_zone.zone,
+    animEquipmentUse(record, products),
+  );
 }
 
 function animRawDuration(kind) {
@@ -278,11 +336,7 @@ function animCountOf(record) {
  */
 function durationOf(record) {
   if (!record || record.kind !== "delta" || record.delta_type !== "card_move") return 0;
-  const rule = animRuleFor(
-    record.reason,
-    record.to_zone && record.to_zone.zone,
-    record.from_zone && record.from_zone.zone,
-  );
+  const rule = animRuleForRecord(record);
   if (!rule || rule.kind === null) return 0;
   const base = animRawDuration(rule.kind);
   if (base <= 0) return 0;
@@ -407,6 +461,91 @@ function animHandAnchor(seat) {
   const foot = animFind(seatNode, (node) => nodeHasClass(node, "seat-foot"));
   const count = foot ? Array.from(foot.children || [])[0] : null;
   return count || seatNode;
+}
+
+/* ---- 手牌锚点的短命记忆（票 06 §3） -------------------------------------- */
+
+/** 被抑制的「使用装备牌」那一段记下的**手牌锚点**：`card_id → {seat, rect, sessionId, seq}`。
+ *
+ * 为什么要记：装备牌的使用段不飞、也不建舞台项 ⇒ 置入装备区（`PUT processing → equip`）
+ * 与取消 / 无效的收尾（`USE processing → discard`）这两条记录里的来源区是 `processing`，
+ * 而那一刻手牌卡已经不在 DOM 里、处理区又没有这张牌的舞台卡。记忆提供"从手牌起跑"的起点。
+ *
+ * 寿命（票 06 的交付口径）：**落位 / 弃置后清**——:func:`animTakeHandAnchor` 取一次就删；
+ * 另有三条兜底：换会话（`sessionId` 不同）作废、序号窗口（:data:`ANIM_HAND_ANCHOR_SEQ_WINDOW`
+ * 条记录）之外作废、表长封顶 :data:`ANIM_HAND_ANCHOR_MAX` 条（丢最旧的）。全部只读记录里的
+ * `seq`，**不读墙钟**（与舞台寿命同一姿态：测试喂确定的 `seq`，不等真实时间）。
+ */
+const ANIM_HAND_ANCHORS = new Map();
+const ANIM_HAND_ANCHOR_SEQ_WINDOW = 400;
+const ANIM_HAND_ANCHOR_MAX = 16;
+
+/** 记忆所属的会话（与 `state.sessionId` 同一份；缺省 `null` = 合成载荷 / 首屏）。 */
+function animAnchorSessionId() {
+  return typeof state !== "undefined" && state && state.sessionId !== undefined
+    ? state.sessionId
+    : null;
+}
+
+/** 记录的序号（引擎给的 `seq`）；没有 / 非法返回 `null`（只按会话判新鲜度）。 */
+function animRecordSeq(record) {
+  const seq = Number(record && record.seq);
+  return Number.isFinite(seq) ? seq : null;
+}
+
+/** 记住一条被抑制的使用段的那几张牌（手牌锚点 + 座位）。量不到锚点就什么都不记。 */
+function animRememberHandAnchor(record) {
+  const from = (record && record.from_zone) || {};
+  const rawSeat = from.seat === null || from.seat === undefined
+    ? (record && record.owner)
+    : from.seat;
+  const seat = rawSeat === null || rawSeat === undefined ? animMySeat() : Number(rawSeat);
+  const rect = animRect(animHandAnchor(seat));
+  if (!rect) return 0;
+  const sessionId = animAnchorSessionId();
+  const seq = animRecordSeq(record);
+  let remembered = 0;
+  for (const card of (record && record.cards) || []) {
+    if (!card || card.card_id === undefined || card.card_id === null) continue;
+    const key = String(card.card_id);
+    // 同一张牌再记一次 = 刷新（删了重插，保持"最旧在前"的淘汰顺序）。
+    ANIM_HAND_ANCHORS.delete(key);
+    ANIM_HAND_ANCHORS.set(key, { seat, rect, sessionId, seq });
+    remembered += 1;
+  }
+  while (ANIM_HAND_ANCHORS.size > ANIM_HAND_ANCHOR_MAX) {
+    const oldest = ANIM_HAND_ANCHORS.keys().next().value;
+    if (oldest === undefined) break;
+    ANIM_HAND_ANCHORS.delete(oldest);
+  }
+  return remembered;
+}
+
+/** 记忆还能不能用：换会话 / 序号倒退（新局）/ 超出窗口 ⇒ 作废。 */
+function animHandAnchorFresh(entry, sessionId, seq) {
+  if (!entry) return false;
+  if (String(entry.sessionId) !== String(sessionId)) return false;
+  if (entry.seq === null || seq === null) return true;
+  return seq >= entry.seq && seq - entry.seq <= ANIM_HAND_ANCHOR_SEQ_WINDOW;
+}
+
+/** 这一条记录从**记忆里的手牌锚点**起跑吗？取到就消费（落位 / 弃置后再也不复用）。 */
+function animTakeHandAnchor(record) {
+  const sessionId = animAnchorSessionId();
+  const seq = animRecordSeq(record);
+  for (const card of (record && record.cards) || []) {
+    if (!card || card.card_id === undefined || card.card_id === null) continue;
+    const key = String(card.card_id);
+    const entry = ANIM_HAND_ANCHORS.get(key);
+    if (!entry) continue;
+    if (!animHandAnchorFresh(entry, sessionId, seq)) {
+      ANIM_HAND_ANCHORS.delete(key);
+      continue;
+    }
+    ANIM_HAND_ANCHORS.delete(key);
+    return entry;
+  }
+  return null;
 }
 
 /** 处理区里这张牌的舞台卡（转化牌是产物、card_id 不同：调用方退回处理区容器）。 */
@@ -836,20 +975,24 @@ function animPlanFlight(record, base = 100) {
     // 读法只对**牌移动**重置：一条缺失 / 未登记的读法留给下一次牌移动（与烟测），
     // 不被夹在中间的时机 / 帧记录顺手抹掉。
     animResetReadings();
-    const rule = animRuleFor(
-      record.reason,
-      record.to_zone && record.to_zone.zone,
-      record.from_zone && record.from_zone.zone,
-    );
+    const rule = animRuleForRecord(record);
     if (!rule) {
       animMarkUnregistered(record);
       return null;
     }
-    if (rule.kind === null) return null;
+    if (rule.kind === null) {
+      // 装备牌的使用段（票 06）：这一刻还没重绘，牌还在手牌里 ⇒ 记下手牌锚点；
+      // 置入装备区 / 取消收尾那一条从它起跑（见 animTakeHandAnchor）。
+      if (rule.equipment === true) animRememberHandAnchor(record);
+      return null;
+    }
     const count = animCountOf(record);
     const duration = animRawDuration(rule.kind);
     if (duration <= 0 || count <= 0) return null;
-    const sourceRect = animRect(animSourceNode(record));
+    // 起点（票 06 §3）：接在被抑制的装备使用段之后的那条移动，从**记忆里的手牌锚点**
+    // 起跑（落位 / 弃置即消费）；否则照旧取"起飞那一刻真实所在的位置"（D2）。
+    const remembered = animTakeHandAnchor(record);
+    const sourceRect = remembered ? remembered.rect : animRect(animSourceNode(record));
     if (!sourceRect) {
       animMarkMissing("source");
       return null;
@@ -877,6 +1020,21 @@ function animPlanFlight(record, base = 100) {
   }
 }
 
+/** 落位飞行发起处的那一声「装备置入音效」（票 06 / spec D9）。
+ *
+ * 调用点**只有这一处**（`tests/test_web_static.py` 钉）：置入**装备区**的那条飞行真的起飞了
+ * （`spawned > 0`）才响，一次落位 = 一声（同一条记录 N 张也只响一次；顶替时旧装备那条
+ * `replace_out` 不响）。播不播由 `SgsCardVoice` 自己按「♪」开关判——开关状态由
+ * `sfx-ui.js` 单向灌进语音模块，本文件不读它（单向缝）。
+ */
+function animPlayPlaceEquip(plan) {
+  const to = plan && plan.record && plan.record.to_zone ? plan.record.to_zone.zone : "";
+  if (plan.kind !== "place_equip" || to !== "equip") return;
+  if (typeof SgsCardVoice === "undefined" || !SgsCardVoice) return;
+  if (typeof SgsCardVoice.playPlaceEquip !== "function") return;
+  SgsCardVoice.playPlaceEquip();
+}
+
 /** 重绘之后调用：量落点并**同步**起飞。返回实际出生的飞行器数量。 */
 function animLaunchFlight(plan) {
   if (!plan) return 0;
@@ -901,6 +1059,8 @@ function animLaunchFlight(plan) {
         /* 单只失败不影响其余牌，也不影响播放时钟。 */
       }
     }
+    // 落位那一条：飞行真的起飞了才响「装备置入音效」（票 06 的唯一调用点）。
+    if (spawned > 0) animPlayPlaceEquip(plan);
     return spawned;
   } catch (error) {
     return 0;

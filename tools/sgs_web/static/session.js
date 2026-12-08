@@ -178,6 +178,25 @@ function stageLane(item, now) {
   return "visible";
 }
 
+/** 这条「进处理区」是不是**装备牌自己的使用段**（shan-shenzhaoyun 票 06 / spec D9）。
+ *
+ * "同一判据"：直接问飞行层那张裁定表（`anim.js:animRuleForRecord`），不在这里另抄一份
+ * 牌面判据——命中 = 规则表第一条 `{ reason: "USE", to: "processing", equipment: true,
+ * kind: null }` 的**专用抑制**（载荷牌面是装备：`CardRef.slot` 非空，且不是转化来源组）。
+ * 装备牌的使用段因此**不建舞台项**：它不经过处理区的展示（引擎的 `USE → processing`
+ * `card_move` 照常存在，物理路线与记录流都不改）。
+ *
+ * `products` 是这份牌组的产物映射（`applyEffectDelta` 的参数；回放页传 `null`）：
+ * 有产物 ⇒ 那是"装备牌当虚拟牌的来源"，不是使用装备牌，舞台项照旧。
+ */
+function stageSuppressedUse(record, products = state.processingProducts) {
+  if (!record || record.kind !== "delta" || record.delta_type !== "card_move") return false;
+  if (!record.to_zone || String(record.to_zone.zone) !== "processing") return false;
+  if (typeof animRuleForRecord !== "function") return false;
+  const rule = animRuleForRecord(record, products);
+  return Boolean(rule && rule.kind === null && rule.equipment === true);
+}
+
 /** 承载帧 `pop` 到了（D9）：挂在这帧上的舞台项从 pop 起停 `0.5(N+1)` 秒，到点再 1s 淡出
  *  （已排定的保持原锚点）。停留按各舞台项**自己的 batch** 算：同一帧里来自不同记录的项
  *  可以停不一样久；同一条记录的 N 张同刻入台 ⇒ 同刻 pop ⇒ 同刻开始淡出。
@@ -1863,7 +1882,9 @@ function applyEffectDelta(
     }
   }
 
-  if (to.zone === "processing") {
+  // 装备牌自己的使用段**不进处理中组**（票 06 / spec D9）：判据与飞行层同一条
+  // （`stageSuppressedUse` → `anim.js:ANIM_FLIGHT_RULES` 的专用抑制）。其余牌的舞台项照旧。
+  if (to.zone === "processing" && !stageSuppressedUse(record, products)) {
     const product = processingProductFor(cards, products);
     const added = product ? [product] : cards;
     for (const card of added) {

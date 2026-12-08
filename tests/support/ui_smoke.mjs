@@ -24511,8 +24511,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   /** 舞台卡 / 手牌卡的节点（D2 的源锚点判据：上装备的落点那一步必须从舞台卡起飞）。 */
   const stageCardNode = (id) => Array.from($("t-processing").children).find(
     (node) => node.getAttribute && node.getAttribute("data-stage-key") === String(id)) || null;
-  const handCardNode = (id) => Array.from($("t-hand").children).find(
-    (node) => node.getAttribute && node.getAttribute("data-card-id") === String(id)) || null;
   // 真 DOM 的 getAttribute 缺省返回 null，垫片返回 undefined：读法统一成 null。
   const missing = () => layer.getAttribute("data-anim-missing") ?? null;
   const unregistered = () => layer.getAttribute("data-anim-unregistered") ?? null;
@@ -24695,7 +24693,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     okFlight("U4-01-d 判定亮牌：牌堆 → 舞台处理区", nodes, 1, "judge_reveal");
   }
 
-  /* ---- D3-3 上装备：舞台卡 → 目标槽（含顶替的旧装备错开半拍） ---- */
+  /* ---- D3-3 上装备（票 06 改判）：使用段不飞 / 不进舞台；置入段从**手牌**起跑 ---- */
   {
     const weapon = flightCard(11, "寒冰剑", { slot: "weapon", attack_range: 2, type: "equip" });
     const before = snapshotFor(playersBase(), [weapon]);
@@ -24703,28 +24701,80 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       moveRecord(5, "USE", zoneRef("hand", 0), zoneRef("processing"), [weapon]),
       moveRecord(6, "PUT", zoneRef("processing"), zoneRef("equip", 0), [weapon]),
     ], before);
+    const handRect = $("t-hand").getBoundingClientRect();
+    const processingRect = $("t-processing").getBoundingClientRect();
+    const first = stepFlights();
+    // 舞台：没有这张牌的处理中项（`state.effectCards` 与 DOM 两处都读），说明行也没有「处理中」。
+    const staged = (ui.state.effectCards || []).some(
+      (item) => String(item.card_id) === "11");
+    const contextText = String($("t-context").textContent || "");
+    const second = stepFlights();
+    const node = second[0];
+    const flightLeft = node ? parseFloat(node.style.left) : Number.NaN;
+    const flightTop = node ? parseFloat(node.style.top) : Number.NaN;
+    // `animSpawn` 的起点算式：源矩形中心 − 牌宽/2（垫片矩形是确定性的，直接按公式比）。
+    const own = node ? node.getBoundingClientRect() : null;
+    const fromHand = Boolean(own)
+      && Math.abs(flightLeft - (handRect.left + handRect.width / 2 - own.width / 2)) < 0.5
+      && Math.abs(flightTop - (handRect.top + handRect.height / 2 - own.height / 2)) < 0.5;
+    const fromProcessing = Boolean(own)
+      && Math.abs(flightLeft - (processingRect.left + processingRect.width / 2 - own.width / 2)) < 0.5
+      && Math.abs(flightTop - (processingRect.top + processingRect.height / 2 - own.height / 2)) < 0.5;
+    check("U4-01-e 装备牌（票 06）：使用段 0 个飞行器、舞台无「处理中」项；"
+      + "置入段 1 个 place_equip 且从**手牌**起跑（不是处理区）",
+      first.length === 0 && !staged && !stageCardNode(11)
+        && !/处理中 \d+ 张/.test(contextText)
+        && second.length === 1 && kindOf(node) === "place_equip"
+        && fromHand && !fromProcessing
+        && missing() === null && unregistered() === null,
+      `${summary(first)} / ${summary(second)} staged=${staged} stageNode=${Boolean(stageCardNode(11))}`
+        + ` context="${contextText}" hand=${handRect.left},${handRect.top}`
+        + ` flight=${flightLeft},${flightTop} fromHand=${fromHand}`
+        + ` fromProcessing=${fromProcessing}`);
+  }
+  {
+    // 取消 / 无效（引擎原因仍是 `USE`）：处理区 → 弃牌堆**从手牌起跑**（票 06 §3）。
+    const weapon = flightCard(31, "寒冰剑", { slot: "weapon", attack_range: 2, type: "equip" });
+    const before = snapshotFor(playersBase(), [weapon]);
+    feed([
+      moveRecord(25, "USE", zoneRef("hand", 0), zoneRef("processing"), [weapon]),
+      moveRecord(26, "USE", zoneRef("processing"), zoneRef("discard"), [weapon]),
+    ], before);
+    const handRect = $("t-hand").getBoundingClientRect();
     const first = stepFlights();
     const second = stepFlights();
-    // D2：PUT 那一步的源必须是**舞台卡**（手牌行即使还在 DOM 里也不能当源）。
-    const stageRect = stageCardNode(11) ? stageCardNode(11).getBoundingClientRect() : null;
-    const handRect = handCardNode(11) ? handCardNode(11).getBoundingClientRect() : null;
-    const flightLeft = second[0] ? parseFloat(second[0].style.left) : Number.NaN;
-    const flightTop = second[0] ? parseFloat(second[0].style.top) : Number.NaN;
-    const fromStage = Boolean(stageRect)
-      && Math.abs(flightLeft - stageRect.left) < 0.5
-      && Math.abs(flightTop - stageRect.top) < 0.5;
-    const fromHandInstead = Boolean(handRect)
-      && Math.abs(flightLeft - handRect.left) < 0.5
-      && Math.abs(flightTop - handRect.top) < 0.5;
-    check("U4-01-e 上装备：舞台卡 → 武器槽（两条记录各一只飞行器，源不是手牌）",
-      first.length === 1 && kindOf(first[0]) === "use"
-        && second.length === 1 && kindOf(second[0]) === "place_equip"
-        && fromStage && !fromHandInstead
-        && missing() === null,
-      `${summary(first)} / ${summary(second)}`
-        + ` stage=${stageRect && stageRect.left},${stageRect && stageRect.top}`
-        + ` hand=${handRect && handRect.left},${handRect && handRect.top}`
-        + ` flight=${flightLeft},${flightTop} fromStage=${fromStage} fromHand=${fromHandInstead}`);
+    const node = second[0];
+    const own = node ? node.getBoundingClientRect() : null;
+    const flightLeft = node ? parseFloat(node.style.left) : Number.NaN;
+    const flightTop = node ? parseFloat(node.style.top) : Number.NaN;
+    const fromHand = Boolean(own)
+      && Math.abs(flightLeft - (handRect.left + handRect.width / 2 - own.width / 2)) < 0.5
+      && Math.abs(flightTop - (handRect.top + handRect.height / 2 - own.height / 2)) < 0.5;
+    check("U4-01-e2 装备牌的取消 / 无效收尾（USE processing → discard）：从**手牌**飞弃牌堆",
+      first.length === 0 && second.length === 1
+        && kindOf(node) === "discard" && fromHand
+        && missing() === null && unregistered() === null,
+      `${summary(first)} / ${summary(second)} hand=${handRect.left},${handRect.top}`
+        + ` flight=${flightLeft},${flightTop} fromHand=${fromHand}`);
+  }
+  {
+    // 转化来源组（装备牌当【杀】的来源）**不是**「使用装备牌」：使用段照旧飞、舞台照旧。
+    const lance = flightCard(32, "诸葛连弩", { slot: "weapon", attack_range: 1, type: "crossbow" });
+    const shield = flightCard(33, "仁王盾", { slot: "armor", type: "renwang_shield" });
+    const product = {
+      ...flightCard(-9024, "杀"), virtual_sources: [32, 33],
+    };
+    const before = snapshotFor(playersBase(), [lance, shield]);
+    before.processing = [product];
+    feed([
+      moveRecord(27, "USE", zoneRef("hand", 0), zoneRef("processing"), [lance, shield]),
+    ], before);
+    const nodes = stepFlights();
+    check("U4-01-e3 装备牌当转化来源（丈八 / 龙魂 的形状）仍照常飞："
+      + "有产物 ⇒ 不是「使用装备牌」，2 张来源各一只 use 飞行",
+      nodes.length === 2 && nodes.every((item) => kindOf(item) === "use")
+        && missing() === null && unregistered() === null,
+      summary(nodes));
   }
   {
     const oldWeapon = flightCard(17, "青釭剑", { slot: "weapon", attack_range: 2, type: "equip" });
@@ -31590,6 +31640,178 @@ const clearAsk = () => {
       `built=${builtSince(mark06).length} last=${JSON.stringify(moduleOf().last())}`);
   } finally {
     // 还回去：没有假 Audio 的垫片 + 原来的开关状态 + 干净的会话。
+    delete windowShim.Audio;
+    vm.runInContext(`damageSfxSetEnabled(${sfxWasOn ? "true" : "false"})`, context);
+    ui.flushPlayback();
+    ui.state.view = null;
+    ui.state.sessionId = null;
+    ui.resetSelection();
+  }
+}
+
+/* ============ shan-shenzhaoyun 票 06：装备置入音效（U-EQUIP-01..03）============
+ *
+ * 判据来自票面 §验收与 spec D9：装备牌**置入装备区**的那一条从手牌起跑并播 `voices/equip.mp3`
+ * （一声）；取消 / 无效的收尾**不播**；关「♪」⇒ `equip.mp3` 不出声、**不建 `Audio`**。
+ *
+ * 载荷走真回放路径（`applyViewRaw` + `stepPlayback(true)`，与 U4-01 的飞行入口同一条）；
+ * 断言只落在假 `Audio` 的读数上（建了几个、`src` 是什么）与语音模块自己的 `last()` / `count()`。
+ */
+{
+  const audioLog = [];
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.paused = false;
+      this.playCalls = 0;
+      this.listeners = {};
+      audioLog.push(this);
+    }
+
+    play() {
+      this.playCalls += 1;
+      return Promise.resolve();
+    }
+
+    pause() {
+      this.paused = true;
+    }
+
+    addEventListener(name, fn) {
+      (this.listeners[name] = this.listeners[name] || []).push(fn);
+    }
+  }
+  windowShim.Audio = FakeAudio;
+  const builtSince = (mark) => audioLog.slice(mark);
+  const moduleOf = () => windowShim.SgsCardVoice;
+
+  const weapon = {
+    card_id: 41, name: "寒冰剑", suit: "spade", rank: 7, type: "cold_sword",
+    slot: "weapon", attack_range: 2, color: "black", virtual_sources: [],
+  };
+  const equipMove = (seq, reason, from, to, card = weapon) => ({
+    kind: "delta", delta_type: "card_move", seq, frame_id: 3, depth: 1, reason,
+    owner: 0, from_zone: from, to_zone: to, cards: [card],
+  });
+  const useLeg = (seq) => equipMove(
+    seq, "USE", { seat: 0, zone: "hand" }, { seat: null, zone: "processing" });
+  const placeLeg = (seq) => equipMove(
+    seq, "PUT", { seat: null, zone: "processing" }, { seat: 0, zone: "equip" });
+  const cancelLeg = (seq) => equipMove(
+    seq, "USE", { seat: null, zone: "processing" }, { seat: null, zone: "discard" });
+
+  let equipSerial = 0;
+  let equipSession = "";
+  const openEquipSession = () => {
+    ui.flushPlayback();
+    equipSerial += 1;
+    equipSession = `u-equip-${equipSerial}`;
+    ui.applyViewRaw({
+      ...synthView(null), session_id: equipSession, cursor: 0, log_seq: 0,
+      records: [], card_events: [], finished: false,
+    });
+  };
+  const equipBatch = (records) => {
+    const cursor = records.reduce((max, record) => Math.max(max, Number(record.seq) || 0), 0);
+    ui.applyViewRaw({
+      ...synthView(null), session_id: equipSession, cursor, log_seq: 0,
+      records, card_events: [], finished: false,
+    });
+  };
+  const step = (count = 1) => {
+    for (let index = 0; index < count; index += 1) ui.stepPlayback(true);
+  };
+
+  const sfxWasOn = Boolean(vm.runInContext("damageSfxOn", context));
+  try {
+    /* ---- U-EQUIP-01：置入装备区 ⇒ 一声 equip.mp3（使用段不出声）---- */
+    vm.runInContext("damageSfxSetEnabled(true)", context);
+    openEquipSession();
+    const mark01 = audioLog.length;
+    const countBefore = moduleOf().count("equip");
+    // 语音模块跨整个烟测是同一个实例：卡牌语音那一路的累计数只比增量（不是从 0 起）。
+    const cardCountBefore = moduleOf().count("card");
+    equipBatch([useLeg(10), placeLeg(11)]);
+    step();
+    check("U-EQUIP-01a 被抑制的装备使用段（手牌 → 处理区）不建任何 Audio",
+      builtSince(mark01).length === 0,
+      `built=${builtSince(mark01).length}`);
+    step();
+    const built01 = builtSince(mark01);
+    const last01 = moduleOf().last();
+    check("U-EQUIP-01b 置入段的落位飞行发起处 ⇒ 恰好一条 Audio，src = voices/equip.mp3"
+      + "（一次落位 = 一声）",
+      built01.length === 1 && built01[0].src === "voices/equip.mp3"
+        && built01[0].playCalls === 1 && built01[0].volume === moduleOf().VOLUME,
+      `built=${JSON.stringify(built01.map((audio) => audio.src))}`
+        + ` play=${built01[0] && built01[0].playCalls}`);
+    check("U-EQUIP-01c 读数多一格来源：last().source=equip、type=equip、gender=null、"
+      + "count('equip') 记 1（卡牌语音那一路不动）",
+      Boolean(last01) && last01.source === "equip" && last01.type === "equip"
+        && last01.gender === null && last01.src === "voices/equip.mp3"
+        && moduleOf().count("equip") === countBefore + 1
+        && moduleOf().count("card") === cardCountBefore,
+      `last=${JSON.stringify(last01)} equipCount=${moduleOf().count("equip")}`
+        + ` cardCount=${moduleOf().count("card")} (was ${cardCountBefore})`);
+    // 素材真的下发了（并且是 audio/mpeg，同 U-VOICE-01f 的口径）。
+    const asset = await fetch(`${BASE}/voices/equip.mp3`);
+    const assetType = String(asset.headers.get("content-type") || "");
+    const assetBytes = (await asset.arrayBuffer()).byteLength;
+    check("U-EQUIP-01d GET /voices/equip.mp3 ⇒ 200 + audio/mpeg（新素材真的服务得出去）",
+      asset.status === 200 && assetType.startsWith("audio/mpeg") && assetBytes > 1024,
+      `status=${asset.status} type="${assetType}" bytes=${assetBytes}`);
+
+    /* ---- U-EQUIP-01e（顶替）：旧装备 replace_out + 新装备落位，equip 音仍只一声 ---- */
+    {
+      const oldWeapon = {
+        ...weapon, card_id: 42, name: "青釭剑", type: "qinggang_sword",
+        attack_range: 2,
+      };
+      openEquipSession();
+      $("t-anim-flights").innerHTML = "";
+      const mark = audioLog.length;
+      const countBefore = moduleOf().count("equip");
+      equipBatch([
+        useLeg(10),
+        equipMove(11, "LOSE", { seat: 0, zone: "equip" }, { seat: null, zone: "discard" }, oldWeapon),
+        placeLeg(12),
+      ]);
+      step(3);
+      const kinds = Array.from($("t-anim-flights").children || []).map(
+        (node) => node.getAttribute("data-anim-kind"));
+      check("U-EQUIP-01e 顶替：旧装备 replace_out 与新装备 place_equip 各一条飞行"
+        + "（旧→新的记录次序照旧），equip 音**一次**",
+        kinds.length === 2 && kinds[0] === "replace_out" && kinds[1] === "place_equip"
+          && builtSince(mark).length === 1
+          && builtSince(mark)[0].src === "voices/equip.mp3"
+          && moduleOf().count("equip") === countBefore + 1,
+        `kinds=${JSON.stringify(kinds)}`
+          + ` built=${JSON.stringify(builtSince(mark).map((audio) => audio.src))}`);
+    }
+
+    /* ---- U-EQUIP-02：关「♪」⇒ 不出声、不建 Audio（连请求都不发）---- */
+    vm.runInContext("damageSfxSetEnabled(false)", context);
+    openEquipSession();
+    const mark02 = audioLog.length;
+    const countBefore02 = moduleOf().count("equip");
+    equipBatch([useLeg(10), placeLeg(11)]);
+    step(2);
+    check("U-EQUIP-02 关掉 ♪：equip.mp3 不出声、一个 Audio 都不建，count('equip') 不动",
+      builtSince(mark02).length === 0 && moduleOf().count("equip") === countBefore02,
+      `built=${builtSince(mark02).length} count=${moduleOf().count("equip")}`);
+
+    /* ---- U-EQUIP-03：取消 / 无效的收尾不播（飞行照飞，见 U4-01-e2）---- */
+    vm.runInContext("damageSfxSetEnabled(true)", context);
+    openEquipSession();
+    const mark03 = audioLog.length;
+    const countBefore03 = moduleOf().count("equip");
+    equipBatch([useLeg(10), cancelLeg(11)]);
+    step(2);
+    check("U-EQUIP-03 取消 / 无效的收尾（USE processing → discard）不播 equip 音",
+      builtSince(mark03).length === 0 && moduleOf().count("equip") === countBefore03,
+      `built=${builtSince(mark03).length} count=${moduleOf().count("equip")}`);
+  } finally {
     delete windowShim.Audio;
     vm.runInContext(`damageSfxSetEnabled(${sfxWasOn ? "true" : "false"})`, context);
     ui.flushPlayback();
