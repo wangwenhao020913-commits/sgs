@@ -336,7 +336,14 @@ def distance(state: GameState, a: int, b: int) -> int:
         return 0
     base = seat_distance(state, a, b)
     ctx = ModifierContext(subject=a, target=b, role=ModifierRole.TARGET)
-    return max(apply_modifiers(ModifierPoint.DISTANCE, state, ctx, base), 1)
+    value = apply_modifiers(ModifierPoint.DISTANCE, state, ctx, base)
+    # **覆盖最终值**（sp1-fuwan-dingfeng 票 04）：与加式链分两条，空链恒 ``None`` ⇒ 既有局面
+    # 逐字节不变。它排在加式链**之后**，故"视为 1"不会被坐骑 / 其它 ±N 改掉（见
+    # `ModifierPoint.DISTANCE_OVERRIDE` 的注释）。
+    override = apply_modifiers(ModifierPoint.DISTANCE_OVERRIDE, state, ctx, None)
+    if override is not None:
+        value = override
+    return max(value, 1)
 
 
 DISTANCE_NO_TARGET = -1

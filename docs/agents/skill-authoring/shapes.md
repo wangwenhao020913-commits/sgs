@@ -240,6 +240,7 @@ owner, skill_id)`（mou-gongsunzan 票 01 的框架票 F1；首个载体 = 谋�
 | `TARGET_SET_FILTER` | **组合级**目标资格（yijiang-2014-wuyi-caozhen 票 05）：一次使用的**整组目标**在枚举期逐组过链，`current` 从 `True` 起、回调**只许收窄**；`ctx.use_targets` = 这一组。求值点 = `sgs.effects.filter_target_sets`（`target_combos` 之后、`CANDIDATES` 之前，四个候选站点共用）。**今天没有启用技能的消费者**（首个消费者 = 界吴懿移动版【奔袭】②，随 `01-wuyi.md` 落地）；不注册 ⇒ 不派发 ⇒ 既有四个多目标载体逐字节不变。它表达的是"同一个组合里基础目标与额外目标资格不同"，另外三个碰目标的挂点都表达不了 |
 | `TARGET_COUNT` | 额定目标数（方天画戟类） |
 | `DISTANCE` | 座位距离（马术、义从、坐骑） |
+| `DISTANCE_OVERRIDE` | **覆盖距离的最终值**（sp1-fuwan-dingfeng 票 04；首个载体 = 丁奉【奋迅】「计算与其距离**视为1**」）。`current` 从 `None` 起、回调不认领返回 `None`；`sgs.effects.distance` 在加式链之后读它，非 `None` 即取代（随后仍夹到下限 1、自身恒 0）。**空链恒 `None` ⇒ 既有局面逐字节不变**。不要往 `DISTANCE` 里塞「视为」：那条链按载体档折叠，武将档排在坐骑之前，值会被坐骑再改 |
 | `DISTANCE_LIMIT` | 额定距离上限（奇才） |
 | `COUNT_LIMIT` | 使用次数上限（咆哮、诈降、酒；势钟会【挟志】读座位字段 `Player.xiezhi_slash_bonus`，票 10） |
 | `COUNT_EXEMPT` | **按目标集合**豁免次数上限（雄乱「你对其使用牌无次数限制」）：`current` 从 `False` 起，回调把"这一次使用不受上限约束"写成 `True`；**只在 `check_count(..., targets=...)` 时派发**（`ModifierContext.use_targets` = 这一次使用已定下的目标集合），候选生成器的第一次询问（"整张牌还准不准用"）不派发它——超额时由 `_play_phase` 把目标池收窄到被豁免的角色 |

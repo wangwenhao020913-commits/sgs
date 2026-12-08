@@ -208,6 +208,14 @@ class ModifierPoint(str, Enum):
     - ``TARGET_COUNT``：本牌**最大目标数**（方天画戟 +2；只对 ``TargetCount.RATED``
       的牌查链，见下）；
     - ``DISTANCE``：座位距离（六坐骑：客体 +1 / 主体 −1）；
+    - ``DISTANCE_OVERRIDE``：**覆盖距离的最终值**（sp1-fuwan-dingfeng 票 04 的加法；首个载体 =
+      丁奉【奋迅】「令你本回合计算与一名其他角色的距离**视为1**」）。与 ``DISTANCE`` 的加式
+      折叠**分两条链**：``current`` 从 ``None`` 起，回调不认领就原样返回 ``None``、认领就返回
+      该值；:func:`~sgs.effects.distance` 在加式链**之后**读它——非 ``None`` 就**取代**加式链
+      的结果（随后仍统一下限夹到 1，自身恒 0）。空链恒 ``None`` ⇒ 既有局面逐字节不变。
+      为什么不能挤进 ``DISTANCE``：那条链按解析序 `(priority_class, skill_id, owner)` 折叠，
+      武将档（0）排在**坐骑档（装备 1）之前**——武将回调把值改成 1 之后，坐骑还会在 1 上加 +1，
+      "视为"就失效了；
     - ``EFFECTIVENESS``：第 2 层"无效"（仁王盾）；
     - ``FORBIDDEN``：L3.1"这张牌不能按原用途使用 / 打出"（票 05；神关羽【武神】①）。
       ``current`` 从 ``False`` 起，回调把"这一张此刻必须被禁"写成 ``True``；空链恒
@@ -292,6 +300,7 @@ class ModifierPoint(str, Enum):
     TARGET_COUNT = "TARGET_COUNT"
     TARGET_SET_FILTER = "TARGET_SET_FILTER"
     DISTANCE = "DISTANCE"
+    DISTANCE_OVERRIDE = "DISTANCE_OVERRIDE"
     EFFECTIVENESS = "EFFECTIVENESS"
     FORBIDDEN = "FORBIDDEN"
     CANDIDATES = "CANDIDATES"
