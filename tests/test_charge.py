@@ -39,6 +39,9 @@ CHARGE_B = "hero.fake.charge_b"
 CHARGE_C = "hero.fake.charge_c"
 """合成蓄力技 C：x=1 / y=1 / cost=2（更贵的消耗：池的 ``cost`` 取最小值）。"""
 
+CHARGE_ZERO = "hero.fake.charge_zero"
+"""合成蓄力技：x=0 / y=4 / cost=1（首个真实载体 = 谋刘备【仁德】；授予以 0 点为 no-op）。"""
+
 PLAIN = "hero.fake.plain"
 """合成普通技：没有 ``charge`` 声明。"""
 
@@ -46,6 +49,7 @@ _DECLS = {
     CHARGE_A: (1, 3, 1),
     CHARGE_B: (2, 2, 1),
     CHARGE_C: (1, 1, 2),
+    CHARGE_ZERO: (0, 4, 1),
 }
 
 
@@ -281,3 +285,17 @@ def test_gaining_a_charge_skill_after_halving_still_uses_the_scale():
         assert engine.grant_skill(1, CHARGE_B) is True  # Σy = 3 + 2 = 5
         pool = charge_capability(engine.state, 1)
         assert pool is not None and pool.cap == 3, "ceil(5 / 2) = 3（同一个 k = 1）"
+
+
+def test_granting_a_charge_skill_whose_x_is_zero_does_not_raise():
+    """``x = 0`` 的蓄力技被授予时拿 **0** 点（不是抛 `ValueError`）。
+
+    sp1-fuwan-dingfeng 票 05 的报障：左慈【化身】复制到谋刘备【仁德】（``ChargeDecl(x=0)``）
+    时，``grant_skill`` 无条件 ``gain_charge(x)`` ⇒ 引擎抛错、整局崩。上限照常 +y。
+    """
+    with _with_skills(CHARGE_ZERO):
+        engine = _engine(skills=(CHARGE_ZERO,))
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None
+        assert (pool.points, pool.cap) == (0, 4), "拿 0 点、上限照常 +4"
+        assert _charge_deltas(engine) == [], "0 点不落 delta"

@@ -7616,7 +7616,14 @@ class Engine:
         from sgs.skills import CATALOG as _SKILL_CATALOG
 
         definition = _SKILL_CATALOG.get(skill_id)
-        if definition is not None and definition.charge is not None:
+        # ``x == 0`` 的蓄力技（首个载体 = 谋刘备【仁德】）授予时**不拿点**：`gain_charge`
+        # 只收正整数（它同时是"加蓄力点"的唯一写入口，0 不是一次加）。不写这道 guard 的
+        # 症状是左慈【化身】复制到仁德时直接抛 `ValueError`（sp1-fuwan-dingfeng 票 05）。
+        if (
+            definition is not None
+            and definition.charge is not None
+            and int(definition.charge.x) > 0
+        ):
             self.gain_charge(frame, seat, definition.charge.x)
         self.emit_delta(
             SkillGainDelta(seat=seat, skill_id=skill_id),
