@@ -4133,7 +4133,9 @@ def _model_card_picks(
 
     ``fill_to_max``（票 09）：跳过"取总和最高的 ``count``"这一档，按 ``upper`` 填满。
     只给声明过的分配步用（:data:`_FILL_TO_MAX_CARD_STEPS`）——那里的张数不是"顺手多给
-    一点"的可选代价，而是玩家已经声明过的分配。
+    一点"的可选代价，而是玩家已经声明过的分配。票 05 起**可变张数的转化来源步**也走它
+    （``min != max``：产物由整组来源决定，见 :func:`_fill_activation`）；``min == max`` 时
+    ``upper == lower``，两种填法逐字节同解。
     """
     lower = max(0, step.min)
     upper = len(entries) if step.max is None else min(step.max, len(entries))
@@ -4368,6 +4370,10 @@ def _conversion_sources_within_pool(
     目标集由池唯一给出。判据因此退化成"来源组在不在池里"——两张不同花色的牌照样被换掉。
 
     判据仍是询问自带的公开候选面（``transform_actions``），引擎的确认仍是最终裁判。
+
+    **可变张数**（shan-shenzhaoyun 票 05：来源步 ``min != max``）：池里的来源组不必与 AI
+    首选的张数相同——按 ``min..max`` 收进池里真实存在的那一组（优先保持 AI 选的张数，
+    再按同一打分模型挑）。判据仍只读池成员：一个张数都不在池里 ⇒ ``None``（不交半成品）。
     """
     pool = tuple(getattr(query, "transform_actions", ()) or ())
     if not pool:
@@ -4378,6 +4384,11 @@ def _conversion_sources_within_pool(
         for text in choices
         if str(text).startswith(_SEAT_PREFIX)
     )
+    lower = max(0, int(step.min))
+    upper = len(wanted) if step.max is None else int(step.max)
+    if upper < lower:
+        upper = lower
+    sizes = range(lower, upper + 1)
 
     def sources_of(action: object) -> tuple[int, ...]:
         card = getattr(action, "card", None)
@@ -4392,7 +4403,7 @@ def _conversion_sources_within_pool(
         sources_of(action)
         for action in pool
         if sources_of(action)
-        and len(sources_of(action)) == len(wanted)
+        and len(sources_of(action)) in sizes
         # 无目标步（``targets`` 为空）⇒ 不比目标：池里的来源组自己就是判据。
         and (not targets or target_sets_match(targets, targets_of(action)))
     }
@@ -4413,7 +4424,14 @@ def _conversion_sources_within_pool(
     for card_id in option_ids:
         card, owner = cards.get(card_id, (None, view.seat))
         scored[card_id] = _step_card_score(card, owner, view.seat, short, view=view)
-    best = max(allowed, key=lambda group: (sum(scored[cid] for cid in group), tuple(-cid for cid in group)))
+    best = max(
+        allowed,
+        key=lambda group: (
+            len(group) == len(wanted),
+            sum(scored[cid] for cid in group),
+            tuple(-cid for cid in group),
+        ),
+    )
     return best
 
 
@@ -4443,6 +4461,12 @@ def _fill_activation(
     【万箭齐发】= 全体其他存活），清单只有来源步，``choices`` 因此为空；多源转化填出的
     来源组仍要过 :func:`_conversion_sources_within_pool` 的池成员校验（那一形状下判据退化成
     "来源组在不在池里"）。
+
+    **可变张数的来源步**（shan-shenzhaoyun 票 05：``min != max``）：按清单的 ``max`` 填满
+    （产物由整组来源共同决定，打分器看不到这一层），并在**这一步**就把来源组收进池
+    （:func:`_conversion_sources_within_pool`；目标尚未选 ⇒ 只判"这组来源存不存在"）——
+    后面的目标 / 产物行按来源组（``when``）分列，池外组合会让整条清单落空。``min == max``
+    的既有转化因此逐字节不变（它们仍只在张数固定的多源路径上、带目标集做末尾复核）。
     """
     picks: list[int] = []
     choices: list[str] = []
@@ -4508,17 +4532,46 @@ def _fill_activation(
             choices.extend(chosen)
             prior.extend(chosen)
         elif all(text.isdigit() for text in options):
+            # 可变张数的转化来源步（票 05 的 `min=1 / max=2`）：**按上限填**。清单给的
+            # 张数区间就是规则允许的支付范围，"多带一张"在转化里从来不是可省的代价——
+            # 产物由这一组来源共同决定（【龙魂】的 2 张红 / 黑才带附加段），而打分器看不到
+            # 产物；故与 `_FILL_TO_MAX_CARD_STEPS` 同一条填法。`min == max` 的既有转化
+            # （单源 / 丈八 / 乱击）不受影响：那时 `upper == lower`，填法逐字节不变。
+            fill_to_max = (str(skill_id), str(step.name)) in _FILL_TO_MAX_CARD_STEPS or (
+                conversion and step.min != step.max
+            )
             picked = _pick_card_ids(
                 step,
                 options,
                 cards,
                 query.view,
                 short,
-                fill_to_max=(str(skill_id), str(step.name)) in _FILL_TO_MAX_CARD_STEPS,
+                fill_to_max=fill_to_max,
             )
             if picked is None:
                 return None
-            if conversion and len(picked) > 1:
+            if conversion and step.min != step.max:
+                # **就地**把来源组收进池（目标还没选 ⇒ ``choices=()``，只判"这组来源
+                # 存不存在"）：本步是多选，AI 按分值填出的那组可能不在池里（【龙魂】的
+                # 同花色约束），而后续的目标 / 产物行按来源组（``when``）分列——留着池外
+                # 组合会让 `_pool_row_for` 整步落空、AI 干脆交不出这次转化。
+                # 池里换一组后，后面每一步的 `when` 都对得上；目标集仍由末尾的
+                # `_conversion_sources_within_pool`（带真实 choices）复核。
+                fixed = _conversion_sources_within_pool(
+                    query,
+                    picked,
+                    (),
+                    step=step,
+                    options=options,
+                    cards=cards,
+                    short=short,
+                    view=query.view,
+                )
+                if fixed is None:
+                    return None
+                picked = fixed
+            elif conversion and len(picked) > 1:
+                # 张数固定的多源转化（丈八 / 乱击）：池成员校验在末尾带目标集一起做。
                 source_step, source_options = step, options
             picks.extend(picked)
             prior.extend(str(card_id) for card_id in picked)

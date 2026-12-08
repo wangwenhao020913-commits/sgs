@@ -1850,7 +1850,7 @@ def test_duanliang_is_a_single_source_conversion_with_a_distance_limit_modifier(
     definition = CATALOG[DUANLIANG]
 
     assert definition.virtual_type_ids == ("supply_shortage",), "产物牌名 =【兵粮寸断】"
-    assert definition.virtual_source_count == 1, "单源（恒 1 张）"
+    assert definition.virtual_source_counts == (1,), "单源（恒 1 张）"
     assert definition.locked is False and definition.preactivated is False
     assert {modifier.point for modifier in definition.modifiers} == {
         ModifierPoint.CANDIDATES,
@@ -3282,7 +3282,7 @@ def test_jiuchi_is_a_single_source_wine_conversion():
     assert definition.locked is False, "牌面写「可以」⇒ 非锁定"
     assert definition.hooks == () and flow_for(JIUCHI) is None
     assert definition.virtual_type_ids == ("wine",)
-    assert definition.virtual_source_count == 1
+    assert definition.virtual_source_counts == (1,)
 
 
 def test_jiuchi_requirement_is_the_card_text():

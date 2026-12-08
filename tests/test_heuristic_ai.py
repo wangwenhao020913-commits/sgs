@@ -4133,6 +4133,155 @@ def test_the_play_phase_shrink_keeps_the_manifests_first_target():
     assert resolved.targets == (3, 1)
 
 
+VARIABLE_AI_CONVERSION = "test.ticket05.ai_variable_sources"
+
+
+def _install_ai_variable_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """票 05 的合成 1–2 张转化（与 `test_hero_transform.py` 同形）。
+
+    候选 = 每张手牌单用 + 同花色的每一对（``grouped_candidates`` 的 1 / 2 两次调用）；
+    归属读声明上的 ``virtual_source_counts=(1, 2)``。另给这条合成技能一条语义表条目——
+    ``SKILL_VALUES`` 缺省是"未登记技能不发动"，而本用例测的是**填表**。
+    """
+    from sgs.effects import CandidateScope, ModifierPoint
+    from sgs.skills import CarrierKind, Modifier, SkillDef
+    from sgs.skills import catalog as catalog_module
+    from sgs.skills.virtual import grouped_candidates
+
+    def _candidates(state, ctx, current):  # noqa: ANN001 - CANDIDATES 回调协议
+        if ctx.card is not None or ctx.owner != ctx.subject:
+            return current
+        hand = tuple(state.player(ctx.subject).hand)
+        singles = grouped_candidates(
+            state,
+            ctx,
+            target_type_id="slash",
+            cards=hand,
+            group_size=1,
+            scopes=(CandidateScope.PLAY,),
+        )
+        pairs = [
+            action
+            for action in grouped_candidates(
+                state,
+                ctx,
+                target_type_id="slash",
+                cards=hand,
+                group_size=2,
+                scopes=(CandidateScope.PLAY,),
+            )
+            if len({state.card(card_id).suit for card_id in action.card.virtual_sources}) == 1
+        ]
+        return (*current, *singles, *pairs)
+
+    definitions = dict(catalog_module.CATALOG)
+    definitions[VARIABLE_AI_CONVERSION] = SkillDef(
+        skill_id=VARIABLE_AI_CONVERSION,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        modifiers=(Modifier(ModifierPoint.CANDIDATES, _candidates),),
+        virtual_type_ids=("slash",),
+        virtual_source_counts=(1, 2),
+        requirement="选择一至两张花色相同的牌当【杀】使用",
+    )
+    monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
+
+    def _always(query, action, view):  # noqa: ANN001 - 语义表打分协议
+        # 与 `SKILL_VALUES` 的常量档同一形状：分项走 trace（带权打分只认 `Score` 分项）。
+        del query, action, view
+        return heuristic_scoring._item_score("票 05 测试用", 2.0)
+
+    monkeypatch.setattr(
+        heuristic_scoring,
+        "SKILL_VALUES",
+        MappingProxyType(
+            {
+                **SKILL_VALUES,
+                VARIABLE_AI_CONVERSION: (_always, "票 05 测试用：1–2 张转化，填表即发动"),
+            }
+        ),
+    )
+
+
+def test_the_ai_submits_both_one_and_two_source_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """票 05：可变张数的来源步，AI 能填出 1 张与 2 张两种，且都被确认解析放行。
+
+    判据全在清单 / 候选池上（AI 不新造判据）：
+
+    - 手里只有一张 ⇒ 清单 ``min=max=1`` ⇒ 填 1 张（产物 = 虚拟【杀】）；
+    - 手里两张同花色 ⇒ 清单 ``min=1 / max=2`` ⇒ 按上限填 2 张（票 05 的填法：
+      产物由整组来源决定，打分器看不到这一层）。
+    """
+    _install_ai_variable_conversion(monkeypatch)
+    hearts = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].suit == "heart"
+    )[:2]
+
+    def fill(hand: tuple[int, ...]) -> tuple[Step, ActivateSkill]:
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(hand=hand), SeatSpec()],
+            deck=_deck_excluding(*hand),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(VARIABLE_AI_CONVERSION)
+        query = _play_phase_with_preactivations(state)
+        # 只留转化清单这一个选项（与 W7-03 的合成用例同一姿态）：本用例测的是**填表**，
+        # 不让手上那张牌的直用分值参与比较。
+        query = query.model_copy(update={"legal_actions": (EndPhase(answers_seq=1),)})
+        steps = query.transform_preactivations[VARIABLE_AI_CONVERSION]
+        action = HeuristicPlayer(_stream(0)).respond(query)
+        assert isinstance(action, ActivateSkill), f"该填转化清单，实得 {action!r}"
+        assert action.skill_id == VARIABLE_AI_CONVERSION
+        resolved = resolve_conversion_confirmation(
+            state,
+            0,
+            VARIABLE_AI_CONVERSION,
+            action.picks,
+            action.choices,
+            query.transform_actions,
+            steps=steps,
+        )
+        assert not isinstance(resolved, str), f"AI 提交的组合被确认拒绝：{resolved}"
+        assert resolved.card.virtual_sources == tuple(sorted(action.picks))
+        return steps[0], action
+
+    single_step, single = fill((hearts[0],))
+    assert (single_step.min, single_step.max) == (1, 1), (
+        "只有一张来源时清单退回单值步（`min=max=1`）"
+    )
+    assert single.picks == (hearts[0],)
+
+    variable_step, pair = fill(hearts)
+    assert (variable_step.min, variable_step.max) == (1, 2), "两张同花色 ⇒ 来源步 1..2"
+    assert len(pair.picks) == 2 and set(pair.picks) == set(hearts), (
+        f"可变张数的来源步按上限填满：{pair.picks}"
+    )
+
+    # 池成员校验（`_conversion_sources_within_pool`）：按牌值最便宜的两张若不同花色
+    # （这里 = ♠【杀】3.0 + ♥【桃】6.0），就在池里换一组同花色的两张——AI 不交池外组合，
+    # 也不因此整条清单落空。
+    peaches = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].type == "peach"
+        and PACK.deck.cards[card_id].suit == "heart"
+    )[:2]
+    spade_slash = next(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].type == "slash"
+        and PACK.deck.cards[card_id].suit == "spade"
+    )
+    swapped_step, swapped = fill((*peaches, spade_slash))
+    assert (swapped_step.min, swapped_step.max) == (1, 2)
+    assert set(swapped.picks) == set(peaches) and len(swapped.picks) == 2, (
+        f"最便宜的两张不同花色 ⇒ 换成池里那一对同花色：{swapped.picks}"
+    )
+
+
 def test_an_optional_pick_outside_the_play_phase_may_still_be_declined():
     """对照面：别的时机（【遗计】伤害后看牌那类）仍可放弃 —— 惩罚只落在"已发动的技能步骤"。"""
     state, slash = _committed_step_state()

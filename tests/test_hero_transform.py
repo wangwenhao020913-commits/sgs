@@ -23,6 +23,7 @@ import pytest
 
 from sgs.data import Color, Identity, RuleConfig, color_of_suit
 from sgs.effects import (
+    CandidateScope,
     DamageNature,
     ModifierContext,
     ModifierPoint,
@@ -3512,3 +3513,256 @@ def test_every_transform_source_is_checked_against_the_engine_predicate():
     assert disabled == set(unusable_transform_sources(state, 0, ZHAOYUN_SLASH)) - (
         offered_sources
     )
+
+
+# ---------------------------------------------------------------------------
+# shan-shenzhaoyun 票 05：同一问里的 1 张 / 2 张来源候选（`virtual_source_counts`）
+#
+# 声明面 = `SkillDef.virtual_source_counts`（缺省 `(1,)`）；本票的载体是**一条合成转化**：
+# 每张手牌都能单独转、同花色的两张也能一起转（票 08【龙魂】的形状）。三件事各钉一次：
+#
+# 1. 同一问里**同时**有 1 张与 2 张候选；清单来源步 `min=1 / max=2`；
+# 2. 确认 1 张与 2 张都能解析成候选池里的那条 `UseCard`，池外的一对（不同花色）被拒；
+# 3. 与票 01 的接口：2 张同花色的虚拟牌，`conversion_skill_ids` 归属到这条技能
+#    （`card_event.sources[].skill_id` 的唯一来源）。
+# ---------------------------------------------------------------------------
+
+VARIABLE_CONVERSION = "test.ticket05.variable_sources"
+"""合成 1–2 张转化技的 id（声明 `virtual_source_counts=(1, 2)`，产物 = 虚拟【杀】）。"""
+
+
+def _install_variable_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把这条合成转化放进 ``CATALOG``（按 `granted_skills` 授予座位 0）。
+
+    候选 = ``grouped_candidates(group_size=1)`` 的每张手牌 + ``grouped_candidates(
+    group_size=2)`` 里**花色相同**的每一对——两个张数各调一次就是票 05 要核对的形状
+    （票 08【龙魂】的 `_longhun_candidate` 同形）。
+    """
+    from types import MappingProxyType
+
+    from sgs.skills import CarrierKind, Modifier, SkillDef
+    from sgs.skills import catalog as catalog_module
+    from sgs.skills.virtual import grouped_candidates
+
+    def _candidates(state, ctx, current):  # noqa: ANN001 - CANDIDATES 回调协议
+        if ctx.card is not None or ctx.owner != ctx.subject:
+            return current
+        hand = tuple(state.player(ctx.subject).hand)
+        singles = grouped_candidates(
+            state,
+            ctx,
+            target_type_id="slash",
+            cards=hand,
+            group_size=1,
+            scopes=(CandidateScope.PLAY,),
+        )
+        pairs = [
+            action
+            for action in grouped_candidates(
+                state,
+                ctx,
+                target_type_id="slash",
+                cards=hand,
+                group_size=2,
+                scopes=(CandidateScope.PLAY,),
+            )
+            if len({state.card(card_id).suit for card_id in action.card.virtual_sources}) == 1
+        ]
+        return (*current, *singles, *pairs)
+
+    definitions = dict(catalog_module.CATALOG)
+    definitions[VARIABLE_CONVERSION] = SkillDef(
+        skill_id=VARIABLE_CONVERSION,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        modifiers=(Modifier(ModifierPoint.CANDIDATES, _candidates),),
+        virtual_type_ids=("slash",),
+        virtual_source_counts=(1, 2),
+        requirement="选择一至两张花色相同的牌当【杀】使用",
+    )
+    monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
+
+
+def _variable_conversion_state(monkeypatch: pytest.MonkeyPatch):
+    """手牌 = ♥×2 + ♠×1（两张♥可配成一对，♠只能单用），出牌阶段且轮到座位 0。"""
+    _install_variable_conversion(monkeypatch)
+    hearts = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].suit == "heart"
+    )[:2]
+    spade = next(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].suit == "spade"
+    )
+    # 摸牌阶段的固定 2 张：不同花色、也不同手上的花色 ⇒ 它们只作**单张**候选出现
+    # （多出来的同花色搭档会改动 `groups` 的期望，那是别的用例的事）。
+    drawn = tuple(
+        next(
+            card_id
+            for card_id in range(len(PACK.deck.cards))
+            if PACK.deck.cards[card_id].suit == suit
+        )
+        for suit in ("diamond", "club")
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(*hearts, spade)), SeatSpec()],
+        deck=drawn,
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    state.player(0).granted_skills.append(VARIABLE_CONVERSION)
+    return state, hearts, spade
+
+
+def test_a_synthetic_one_to_two_conversion_offers_both_source_counts_in_one_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同一问：候选里同时有 1 张与 2 张；清单来源步 ``min=1 / max=2``、`groups` 按张数分组。"""
+    state, hearts, spade = _variable_conversion_state(monkeypatch)
+    engine = _parked_at(state, QueryKind.PLAY_PHASE)
+    query = engine.pending
+    hand = tuple(engine.state.player(0).hand)
+    actions = tuple(query.transform_actions)
+
+    assert len(hand) == 5, f"手牌 = 开局三张 + 摸两张（各花色一张）：{hand}"
+    assert {len(action.card.virtual_sources) for action in actions} == {1, 2}, (
+        f"同一问里要同时有 1 张与 2 张候选：{[a.card.virtual_sources for a in actions]}"
+    )
+    steps = query.transform_preactivations[VARIABLE_CONVERSION]
+    assert [step.name for step in steps] == ["card", "seat"]
+    source = steps[0]
+    assert (source.min, source.max) == (1, 2), "来源步 = 1..2 张（不再退回 `min=max`）"
+    assert set(source.pool[0].options) == {str(card_id) for card_id in hand}, (
+        f"来源候选 = 每张手牌都能单用：{source.pool[0].options}"
+    )
+    # 多张数清单的 `groups` = **每个张数各自的合法组合**（单张也必须列出：否则配不成对的
+    # 合法单张会被前端判成"落不进任何一组"而画灰）；不同花色的一对不在任何一组里。
+    assert {frozenset(group) for group in source.groups} == {
+        *(frozenset({str(card_id)}) for card_id in hand),
+        frozenset({str(hearts[0]), str(hearts[1])}),
+    }, f"合法组合 = 五张单张 + 那一对同花色：{source.groups}"
+    assert steps[1].name == "seat" and (steps[1].min, steps[1].max) == (1, 1)
+
+
+def test_a_synthetic_one_to_two_conversion_confirms_one_and_two_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """确认：1 张 / 2 张各解析成候选池里那条 ``UseCard``；不同花色的一对 ⇒「来源牌不合法」。"""
+    from sgs.skills import resolve_conversion_confirmation
+
+    state, hearts, spade = _variable_conversion_state(monkeypatch)
+    query = _parked_at(state, QueryKind.PLAY_PHASE).pending
+    actions = tuple(query.transform_actions)
+    steps = query.transform_preactivations[VARIABLE_CONVERSION]
+
+    single = resolve_conversion_confirmation(
+        state, 0, VARIABLE_CONVERSION, (spade,), ("seat:1",), actions, steps=steps
+    )
+    assert isinstance(single, UseCard), f"1 张来源要能解析（配不成对的那张）：{single!r}"
+    assert single.card.virtual_sources == (spade,) and single.targets == (1,)
+
+    pair = resolve_conversion_confirmation(
+        state, 0, VARIABLE_CONVERSION, hearts, ("seat:1",), actions, steps=steps
+    )
+    assert isinstance(pair, UseCard), f"2 张同花色来源要能解析：{pair!r}"
+    assert pair.card.virtual_sources == tuple(sorted(hearts)) and pair.targets == (1,)
+
+    rejected = resolve_conversion_confirmation(
+        state,
+        0,
+        VARIABLE_CONVERSION,
+        (hearts[0], spade),
+        ("seat:1",),
+        actions,
+        steps=steps,
+    )
+    assert isinstance(rejected, str) and "来源牌不合法" in rejected, (
+        f"池外组合（不同花色的一对）必须被拒，实得 {rejected!r}"
+    )
+
+
+def test_two_same_suit_virtual_sources_are_attributed_to_their_variable_count_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """与票 01 的接口：2 张同花色的虚拟牌，``conversion_skill_ids`` 归属到这条技能。
+
+    ``card_event.skill_id`` / ``sources[].skill_id`` 的唯一来源就是它（票 01 的 Answer
+    把多源归属留给本票）；单张来源同样归属同一条技能。
+    """
+    from sgs.skills import conversion_skill_ids
+
+    state, hearts, spade = _variable_conversion_state(monkeypatch)
+
+    pair = transformed_card(state, tuple(sorted(hearts)), "slash")
+    assert conversion_skill_ids(state, 0, pair) == (VARIABLE_CONVERSION,), (
+        "2 张同花色来源的虚拟牌要归属到声明了 (1, 2) 的那条技能"
+    )
+    single = transformed_card(state, (spade,), "slash")
+    assert conversion_skill_ids(state, 0, single) == (VARIABLE_CONVERSION,)
+
+
+def test_a_variable_count_source_step_groups_each_count_and_keeps_the_omission_narrowing():
+    """`_source_groups` 的多张数读法（票面未逐字规定，本票定的口径）。
+
+    口径 = **按张数分组**：每个张数列出它自己的**合法组合**（`per_source` 的键，按张数
+    升序、同张数保持候选序）；**全部**张数都"任意组合都合法"时才整格省略。只要有一个
+    张数需要约束，就**每个**张数都列——单张组不能省：前端按"已选 ⊆ 某一组"判可点，
+    省掉单张组会把"配不成对的合法单张"画灰。
+
+    单张数清单因此**逐字节不变**：`min=max=1` ⇒ 空；`min=max=2` 且全合法 ⇒ 空；否则
+    = 原来的 `per_source` 键序。
+    """
+    from sgs.skills.heroes import _manifest_steps
+
+    zones = {card_id: Zone.HAND for card_id in (1, 2, 3, 4)}
+    all_alive = {TargetRule(count=TargetCount.ALL_ALIVE)}
+
+    def source_step(per_source):
+        steps = _manifest_steps(per_source, zones, all_alive)
+        assert steps is not None
+        return steps[0]
+
+    # 1–2 张：单张全合法、两张只有 (1, 2) / (2, 3) 两对 ⇒ 单张组 + 两张的合法对。
+    mixed = source_step(
+        {
+            (1,): [(1,)],
+            (2,): [(1,)],
+            (3,): [(1,)],
+            (4,): [(1,)],
+            (1, 2): [(1,)],
+            (2, 3): [(1,)],
+        }
+    )
+    assert (mixed.min, mixed.max) == (1, 2)
+    assert mixed.groups == (
+        ("1",),
+        ("2",),
+        ("3",),
+        ("4",),
+        ("1", "2"),
+        ("2", "3"),
+    ), f"按张数分组（升序、组内按候选序）：{mixed.groups}"
+
+    # 每个张数都"任意组合都合法"（1 张：四张全在；2 张：C(4,2) 全在）⇒ 整格省略。
+    every_combination = source_step(
+        {
+            (1,): [(1,)],
+            (2,): [(1,)],
+            (3,): [(1,)],
+            (4,): [(1,)],
+            **{(left, right): [(1,)] for left in (1, 2, 3, 4) for right in (1, 2, 3, 4) if left < right},
+        }
+    )
+    assert (every_combination.min, every_combination.max) == (1, 2)
+    assert every_combination.groups == (), "任意张数都能配 ⇒ 不下发 groups"
+
+    # 单张数清单：逐字节保持旧形状（全合法 ⇒ 空；有非法组合 ⇒ 原键序）。
+    restricted_pair = source_step({(1, 2): [(1,)], (2, 3): [(1,)]})
+    assert (restricted_pair.min, restricted_pair.max) == (2, 2)
+    assert restricted_pair.groups == (("1", "2"), ("2", "3"))
+    every_pair = source_step({(1, 2): [(1,)], (1, 3): [(1,)], (2, 3): [(1,)]})
+    assert every_pair.groups == ()
+

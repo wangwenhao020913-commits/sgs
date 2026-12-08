@@ -205,8 +205,12 @@ class PhaseBodySkill(HeroSkillDecl):
     ``_candidate_skill_ids``）读它，故带转化那一半的阶段体技能（【双雄】）必须声明。
     """
 
-    virtual_source_count: int = 1
-    """这条阶段体技能的虚拟牌**每次消耗几张来源牌**（缺省 1 = 单源转化）。"""
+    virtual_source_counts: tuple[int, ...] = (1,)
+    """这条阶段体技能的虚拟牌**每次消耗几张来源牌**（缺省 ``(1,)`` = 单源转化）。
+
+    shan-shenzhaoyun 票 05 起与 :attr:`~sgs.skills.catalog.SkillDef.virtual_source_counts`
+    同一形状（集合）：可变张数用 ``(1, 2)`` 这类多元素元组声明。
+    """
 
     per_round_limit: bool = False
     """这条技能有没有**每轮限 X 次**（M6 票 11；缺省 ``False`` ⇒ 既有九条声明一字不改）。
@@ -2422,7 +2426,7 @@ def phase_body_skill_definitions() -> tuple[SkillDef, ...]:
             or _STEP_REQUIREMENTS.get(skill.short_id),
             per_round_limit=skill.per_round_limit,
             virtual_type_ids=skill.virtual_type_ids,
-            virtual_source_count=skill.virtual_source_count,
+            virtual_source_counts=skill.virtual_source_counts,
             badge=skill.badge,
         )
         for skill in PHASE_BODY_SKILLS

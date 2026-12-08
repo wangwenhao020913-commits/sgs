@@ -858,12 +858,18 @@ class SkillDef:
     构造期 fail-closed：``playable`` 超过 ``visible`` 的部分由读口夹掉（不让玩家用到看不见的牌）。
     """
 
-    virtual_source_count: int = 1
+    virtual_source_counts: tuple[int, ...] = (1,)
     """这条技能的虚拟牌候选**每次消耗几张来源牌**（W4-3 的清单归属判据）。
 
-    H 族单源转化恒 1；【丈八蛇矛】是 2。候选本身不带技能归属，故"这两张来源的虚拟牌是
-    谁转出来的"只能由声明回答——张数本来就是候选构造的参数（``grouped_candidates`` 的
-    ``group_size``），这里只是把它暴露出来，不是第二份判据。
+    H 族单源转化恒 ``(1,)``；【丈八蛇矛】/【乱击】是 ``(2,)``。**可变张数**（shan-shenzhaoyun
+    票 05）用集合声明："这条技能能产出 1 张与 2 张两种来源的候选"= ``(1, 2)``（首个载体 =
+    票 08【龙魂】）。候选本身不带技能归属，故"这几张来源的虚拟牌是谁转出来的"只能由声明
+    回答——张数本来就是候选构造的参数（``grouped_candidates`` 的 ``group_size``），这里只是
+    把它暴露出来，不是第二份判据。
+
+    读点唯一 = :func:`~sgs.skills.heroes._candidate_skill_ids` 的 ``len(sources) in counts``；
+    清单的来源步取候选里**实际出现**的张数区间（``min..max``），不必按集合重算。
+    **不留** ``virtual_source_count`` 同义别名：两处真源迟早漂移（票面原文）。
     """
 
     forced_conversion: bool = False
@@ -5117,7 +5123,7 @@ def _equip(
     hooks: tuple[Hook, ...] = (),
     seams: tuple[Seam, ...] = (),
     virtual_type_ids: tuple[str, ...] = (),
-    virtual_source_count: int = 1,
+    virtual_source_counts: tuple[int, ...] = (1,),
     step_requirements: Mapping[str, str] | None = None,
     preactivated: bool = False,
     virtual_slot: SlotKind | None = None,
@@ -5130,8 +5136,9 @@ def _equip(
     一字不改）。``preactivated``（W4-2）：已迁到预发动的接缝技（【青龙偃月刀】/【贯石斧】）
     翻这个位——被动入口的清单随 ``SkillActivationQuery.preactivation`` 下发，成本由
     复合动作一次提交（骨架候选是"是否发动"那一问，保留）。
-    ``virtual_source_count``（W4-3）：虚拟牌候选每次消耗几张来源牌——【丈八蛇矛】是 2，
-    其余（含一切非转化技）恒 1；清单归属据此区分"两张来源的【杀】是谁转出来的"。
+    ``virtual_source_counts``（W4-3 / shan-shenzhaoyun 票 05）：虚拟牌候选每次消耗几张来源
+    牌——【丈八蛇矛】是 ``(2,)``，其余（含一切非转化技）恒 ``(1,)``；可变张数用多元素元组
+    （票 08【龙魂】的 ``(1, 2)``）。清单归属据此区分"两张来源的【杀】是谁转出来的"。
     ``supply``（need-card-supply 票 01）：这张装备作为"需要牌"提供者时能提供什么
     （【八卦阵】= 无色无点数的虚拟【闪】；其余装备没有这一面 ⇒ 缺省 ``None``）。
     ``virtual_slot``（huo-wolong-yanliang 票 01）：这张装备**被"视为装备"时占哪个槽位**
@@ -5148,7 +5155,7 @@ def _equip(
         requirement=requirement or None,
         step_requirements=step_requirements,
         virtual_type_ids=virtual_type_ids,
-        virtual_source_count=virtual_source_count,
+        virtual_source_counts=virtual_source_counts,
         preactivated=preactivated,
         virtual_slot=virtual_slot,
         supply=supply,
@@ -5206,7 +5213,7 @@ _SKILL_DEFS: tuple[SkillDef, ...] = (
         requirement="选择两张手牌当【杀】使用或打出",
         modifiers=(Modifier(ModifierPoint.CANDIDATES, _serpent_spear_candidate),),
         virtual_type_ids=("slash",),
-        virtual_source_count=2,
+        virtual_source_counts=(2,),
     ),
     _equip(
         "axe",

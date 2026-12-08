@@ -861,10 +861,12 @@ _LUANJI_DEF = SkillDef(
     skill_type=SkillType.NORMAL,
     modifiers=(Modifier(ModifierPoint.CANDIDATES, _luanji_candidate),),
     virtual_type_ids=("arrow_barrage",),
-    virtual_source_count=2,
+    virtual_source_counts=(2,),
     requirement="选择两张花色相同的手牌当【万箭齐发】使用",
 )
-"""袁绍移动版【乱击】的独立定义（多源转化：两张同花色手牌 → 虚拟【万箭齐发】）。"""
+"""袁绍移动版【乱击】的独立定义（多源转化：两张同花色手牌 → 虚拟【万箭齐发】）。
+
+``virtual_source_counts=(2,)``（shan-shenzhaoyun 票 05 起是元组；本票之前是单个 ``int``）。"""
 
 
 BAZHEN = hero_skill_id("wolong_zhugeliang", "bazhen")
@@ -1167,6 +1169,12 @@ def unusable_transform_sources(
 
     规模 = 源牌数 × 产物数（≤ 20 × 6 条纯谓词，询问时算一次）：源牌集与已选无关，
     故它住在**清单派生**里，不走预览往返。
+
+    **只覆盖单来源产物**（shan-shenzhaoyun 票 05）：读的是
+    :func:`conversion_sources_by_product` 那份**单源**声明表，故可变张数的技能（``(1, 2)``）
+    这里只判"这张牌有没有能单用的产物"；它在 2 张组里的可用性由候选 / 清单的 ``groups``
+    回答（多源组此刻能不能转，候选存在本身已经说明）。这条边界写在这里，是为了将来给
+    多源也画灰时先看见它——不是第二份判据。
     """
     out: list[int] = []
     declared = conversion_sources_by_product(state, owner, skill_id)
@@ -1204,8 +1212,10 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
       **装备转化技**（M5-05b 的朱雀羽扇）不在 H 族声明表里，另按"载体 = 装备区实体牌 +
       产物牌名 + 单来源"归属（见下方内联注释）；
     - **多来源**（【丈八蛇矛】）：单源声明表不覆盖它，改按定义上的
-      :attr:`~sgs.skills.catalog.SkillDef.virtual_source_count` + ``virtual_type_ids``
-      归属——两张来源的虚拟【杀】只有张数是 2 的那条技能能转出来。
+      :attr:`~sgs.skills.catalog.SkillDef.virtual_source_counts` + ``virtual_type_ids``
+      归属——张数集合里有 ``len(sources)`` 的那条技能才转得出这一组（票 05 起是集合：
+      声明 ``(1, 2)`` 的技能对单源与双源都归属）。单来源那一半同样读集合，故"声明了可
+      变张数"的技能不会因为一条 1 张的候选而漏掉归属。
     """
     sources = tuple(int(source) for source in card.virtual_sources)
     if len(sources) == 1:
@@ -1221,7 +1231,7 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
             if instance.owner == owner
             and instance.skill_id not in _H_FAMILY_SKILL_IDS
             and card.type in instance.definition.virtual_type_ids
-            and instance.definition.virtual_source_count == 1
+            and 1 in instance.definition.virtual_source_counts
         )
         return tuple(dict.fromkeys((*offered, *declared)))
     return tuple(
@@ -1229,7 +1239,7 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
         for instance in resolve_instances(state)
         if instance.owner == owner
         and card.type in instance.definition.virtual_type_ids
-        and instance.definition.virtual_source_count == len(sources)
+        and len(sources) in instance.definition.virtual_source_counts
     )
 
 
@@ -1463,8 +1473,9 @@ def conversion_preactivations(
     接入层给它一个"点技能 → 选源牌 → 选目标 → 确认"的本地入口。故清单不描述"复合动作"，
     而是描述**这次询问里已经存在的那些候选**：
 
-    - **来源步**（``name="card"``）：候选的 ``virtual_sources`` 就是来源组；每组的张数
-      （单源 1 / 丈八 2）⇒ ``min = max = 组大小``。``zones`` = 这些来源**此刻**所在的区
+    - **来源步**（``name="card"``）：候选的 ``virtual_sources`` 就是来源组；步的张数区间
+      = 候选里**实际出现**的来源张数（单源 ⇒ ``1..1``、丈八 ⇒ ``2..2``、票 05 的可变张数
+      ⇒ ``1..2``），不是从技能声明重算的第二份判据。``zones`` = 这些来源**此刻**所在的区
       （判定区永不出现——区域默认不包含它）；
     - **目标步**（``name="seat"``，W7-01b）：``min = 1``、``max`` = 本次候选组合的最长
       目标数；``pool`` 按前序来源逐行给该来源组**全部组合的全部目标**（``seat:N``）。
@@ -1606,8 +1617,9 @@ def _manifest_steps(
 ) -> tuple[Step, ...] | None:
     """一个技能的"来源组 → 目标组合"表 → 清单步骤；不可表达的形状返回 ``None``。
 
-    - **来源步**：``min = max`` = 组大小（单源 1 / 丈八 2）。同一个技能出现不同张数的
-      来源组是**不可表达**的形状（不猜），返回 ``None``；
+    - **来源步**：``min..max`` = 候选里**实际出现**的来源张数区间（单源 ⇒ ``1..1``；丈八 ⇒
+      ``2..2``；票 05 的可变张数 ⇒ ``1..2``）。同一个技能混有不同张数**不再**是不可表达的
+      形状（票 05 之前 ``return None`` ⇒ 候选被收回后一个都点不出来）；
     - **目标步**（W7-01b / W7-03）：``min = 1``、``max = 该技能候选组合的最长目标数``；
       ``pool`` 仍按来源组（``when`` = 来源答案）分列，但每行 options = 该来源组**全部组合
       的全部目标**（并集、按候选顺序去重），不再只列"每个组合的首目标"——否则额外目标在
@@ -1627,10 +1639,10 @@ def _manifest_steps(
       （:func:`_targets_are_decided_by_the_card`）⇒ 清单只有来源步。只要有一个产物
       方向要玩家选目标（界【龙胆】的【闪】当【杀】与【桃】当【酒】可在同一问并存），
       目标步照旧下发——一条步骤表达不了"按方向分叉"的清单；
-    - **合法来源组合**（huo-mobile-batch 票 10）：多来源步（``count > 1``）的来源步带出
-      ``Step.groups`` = ``per_source`` 的键（"哪几张能配成一组"），且只在**存在非法组合**
-      时才下发（任意 ``count`` 张都能配 ⇒ 省略，见 :func:`_source_groups`）。判据只读候选池
-      ——不看技能 id / 牌名，界面也不必自己判花色；
+    - **合法来源组合**（huo-mobile-batch 票 10 / shan-shenzhaoyun 票 05）：来源步带出
+      ``Step.groups`` = **每个张数各自的**合法组合（"哪几张能配成一组"），且只在**存在非法
+      组合**时才下发（每个张数的任意组合都合法 ⇒ 整格省略，见 :func:`_source_groups`）。
+      判据只读候选池——不看技能 id / 牌名，界面也不必自己判花色；
     - **源牌级置灰**（table-ux-overhaul 票 12 / spec §2 Q20）：``disabled`` = 这条技能
       **全部产物都不可用**的源牌（判据见 :func:`unusable_transform_sources`），它们
       **仍进** ``options``（``options`` 从"能点的来源"升级成"这一步列出的来源"，可点集合
@@ -1644,9 +1656,8 @@ def _manifest_steps(
       各行候选相同则并成一行 ``when=()``（来源不同但产物集合相同时不必逐行）。
     """
     sizes = {len(sources) for sources in per_source}
-    if len(sizes) != 1:
+    if not sizes:
         return None
-    count = sizes.pop()
     zones_used = {
         source_zones[source] for sources in per_source for source in sources
     }
@@ -1659,13 +1670,13 @@ def _manifest_steps(
             name="card",
             kind="card",
             zones=tuple(zone for zone in _SOURCE_ZONE_ORDER if zone in zones_used),
-            min=count,
-            max=count,
+            min=min(sizes),
+            max=max(sizes),
             pool=(StepPool(when=(), options=(*candidates, *grey), disabled=grey),),
             order=0,
             # 合法来源组合只按**候选**来源算：灰的源牌此刻一个产物都用不上，把它们并进
             # "哪几张能配成一组"会让界面以为它们还能搭。
-            groups=_source_groups(per_source, count, candidates),
+            groups=_source_groups(per_source, sizes, candidates),
         )
     ]
     product_step = _product_step(products)
@@ -1718,7 +1729,7 @@ def _manifest_steps(
 
 def _source_groups(
     per_source: dict[tuple[int, ...], list[tuple[int, ...]]],
-    count: int,
+    counts: Iterable[int],
     options: tuple[str, ...],
 ) -> tuple[tuple[str, ...], ...]:
     """来源步的**合法来源组合**（huo-mobile-batch 票 10；``Step.groups`` 的唯一写方）。
@@ -1727,26 +1738,44 @@ def _source_groups(
     谓词分组时，键 = 组内那几张实体牌），这里原样转成文本 id（与 ``StepPool.options`` 同一
     口径），故"同花色的一对"这类规则**不在界面 / 不按技能 id 特判**。
 
-    两条收窄：
+    **按张数分组**（shan-shenzhaoyun 票 05：一条技能可以同时有 1 张与 2 张候选）：输出 =
+    每个张数**各自的**合法组合，张数升序、同张数保持 ``per_source`` 的键序。两张收窄：
 
-    - ``count <= 1`` ⇒ 空：单来源步没有"组合"可言（缺省 = 全组合合法，旧载荷逐字段不变）；
-    - 任意 ``count`` 张都能配（案例 = 【丈八蛇矛】的"任意两张"，``per_source`` 里 C(n,2) 个
-      键全在）⇒ 空：下发一串"每一对都在里面"的数据没有信息量，界面退回旧行为。
+    - ``counts == {1}`` ⇒ 空：单来源步没有"组合"可言（缺省 = 全组合合法，旧载荷逐字段不变）；
+    - **每个**张数的任意组合都合法（案例 = 【丈八蛇矛】的"任意两张"，``per_source`` 里
+      C(n,2) 个键全在）⇒ 空：下发一串"每一个都在里面"的数据没有信息量，界面退回旧行为。
+      **不是逐张数省略**——只要有一个张数需要约束，每个张数的合法组合都要列（含单张组）：
+      界面按"已选 ⊆ 某一组"判可点，省掉某个张数的组会把该张数的合法选择判成落不进任何一组
+      （例：1–2 张的【龙魂】里那张配不成对的单牌会被画灰）。
 
-    ``options`` 是全组合的参照集：它的 ``count`` 元子集 = "这些候选里所有可能的搭配"。
+    单张数清单因此**逐字节不变**：旧实现就是"``count <= 1`` ⇒ 空；否则全合法 ⇒ 空；
+    否则原键序"，这里在 ``len(counts) == 1`` 时与它逐元素相同。
+
+    ``options`` 是全组合的参照集：它的每个张数元子集 = "这些候选里所有可能的搭配"。
     """
-    if count <= 1:
+    counts = tuple(sorted(set(counts)))
+    if counts == (1,):
         return ()
-    legal = {frozenset(sources) for sources in per_source}
-    everything = {
-        frozenset(combo)
-        for combo in combinations(
-            tuple(int(option) for option in options), count
-        )
+    option_ids = tuple(int(option) for option in options)
+    by_count = {
+        count: [sources for sources in per_source if len(sources) == count]
+        for count in counts
     }
-    if legal == everything:
+    restricted = any(
+        {frozenset(sources) for sources in by_count[count]}
+        != {
+            frozenset(combo)
+            for combo in combinations(option_ids, count)
+        }
+        for count in counts
+    )
+    if not restricted:
         return ()
-    return tuple(tuple(str(source) for source in sources) for sources in per_source)
+    return tuple(
+        tuple(str(source) for source in sources)
+        for count in counts
+        for sources in by_count[count]
+    )
 
 
 def _targets_are_decided_by_the_card(target_rule: TargetRule) -> bool:

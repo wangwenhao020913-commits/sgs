@@ -7897,6 +7897,59 @@ def test_the_source_groups_are_masked_for_a_foreign_viewer() -> None:
     assert "groups" not in masked_seat, "座位 / 选项支路兜底也抹（组合只该在选牌步上）"
 
 
+def test_the_pending_payload_forwards_a_variable_count_source_step() -> None:
+    """票 05 跨线契约：来源步的张数区间 ``1..2`` 与按张数分组的 ``groups`` 原样下发。
+
+    写方 = ``_manifest_steps``（候选里同时有 1 张与 2 张来源组——票 08【龙魂】的形状），
+    读方 = ``preactivation.js`` 的来源步上下限（``Step.min`` / ``Step.max``）+ 合法组合
+    （``Step.groups``，界面不自己判"选几张"）。接入层不重算张数、不改键。
+    """
+    from sgs.effects import TargetCount, TargetRule
+    from sgs.skills.heroes import _manifest_steps
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(), SeatSpec()],
+        deck=tuple(range(len(pack.deck.cards))),
+        turn_seat=0,
+    )
+    first, second, third = cards_of_type(pack, "dodge")[:3]
+    steps = _manifest_steps(
+        # 每张都能单用；只有 first/second 能配成一对（第三张配不出同花色对）。
+        {(first,): [(1,)], (second,): [(1,)], (third,): [(1,)], (first, second): [(1,)]},
+        {first: Zone.HAND, second: Zone.HAND, third: Zone.HAND},
+        {TargetRule(count=TargetCount.ALL_ALIVE)},
+    )
+    assert steps is not None and len(steps) == 1, "目标由牌本身决定 ⇒ 只有来源步"
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段：使用一张牌，或结束出牌阶段。",
+        legal_actions=(),
+        view=project(state, 0),
+        transform_preactivations={"hero.shen_zhaoyun.longhun": steps},
+    )
+
+    payload = pending_payload(query, human_seat=0)
+
+    assert payload is not None
+    forwarded = payload["preactivations"]["hero.shen_zhaoyun.longhun"]
+    assert forwarded == [step.model_dump(mode="json") for step in steps], (
+        "接入层原样转发：不重算张数 / 组合、不改键"
+    )
+    source = forwarded[0]
+    assert (source["min"], source["max"]) == (1, 2), "来源步的张数区间 = 1..2"
+    assert set(source["pool"][0]["options"]) == {str(first), str(second), str(third)}
+    assert source["groups"] == [
+        [str(first)],
+        [str(second)],
+        [str(third)],
+        [str(first), str(second)],
+    ], "合法组合按张数分组、原样下发（界面只读它，不自己判张数）"
+
+
 # ---------------------------------------------------------------------------
 # W7-02：方天 × 转化【杀】的接入层面（清单 1..3 原样转发 / 借刀窗口的候选索引）
 # ---------------------------------------------------------------------------
