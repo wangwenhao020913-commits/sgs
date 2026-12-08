@@ -364,12 +364,18 @@ def test_the_gender_is_none_in_a_hero_less_game():
 
 
 # ---------------------------------------------------------------------------
-# 不进记录流：金录像逐字节不变
+# 缓冲本身不进记录流：金录像只按卡片事件的 delta 变
 # ---------------------------------------------------------------------------
 
 
-def test_the_channel_never_touches_the_record_stream():
-    """派生通道的硬约束：记录流与没有读者时**逐字节**一致。"""
+def test_the_buffer_never_becomes_a_record_of_its_own():
+    """派生通道的硬约束：``Engine.card_events`` **不是**记录流的一种记录。
+
+    shan-shenzhaoyun 票 01（spec D1）之后记录流里有了 ``card_event`` **delta**——那是"这次
+    使用是什么"的事实，不是这条表现缓冲。缓冲自己的字段（``card_use`` / ``card_name`` /
+    ``gender``…）一个字节都不进记录流；同种子 + 同动作重放仍逐字节相同（这条缓冲不消耗
+    随机数、也不改记录流）。
+    """
     engine, state = _engine(
         [SeatSpec(hand=(SLASH,), gender=Gender.MALE), SeatSpec(hp=4)], hand=SLASH
     )
@@ -378,8 +384,11 @@ def test_the_channel_never_touches_the_record_stream():
 
     assert engine.card_events, "先确认这一局真的记了事实"
     journal = dump_journal(engine.records)
-    assert "card_event" not in journal and "card_use" not in journal, (
-        "卡牌事实不是记录流的一条记录（进了就会改 47 条金录像的字节）"
+    assert "card_use" not in journal and "card_name" not in journal, (
+        "缓冲不是记录类型：它的字段一个都不进记录流（记录流里的 card_event 是另一条事实）"
+    )
+    assert '"delta_type":"card_event"' in journal, (
+        "前置：票 01 之后记录流确实多了卡片事件的 delta（判据不是空转）"
     )
     replayed = Engine.from_state(
         build_state(

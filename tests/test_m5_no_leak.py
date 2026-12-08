@@ -43,6 +43,7 @@ _bootstrap()
 
 from sgs.data import Identity, RuleConfig, load_content_pack  # noqa: E402
 from sgs.engine import (  # noqa: E402
+    CardEventRecord,
     CardMoveRecord,
     ArmorChangeRecord,
     ChargePointRecord,
@@ -78,6 +79,7 @@ from sgs.state import (  # noqa: E402
     QueryKind,
     SelectCards,
     SelectOption,
+    SourceRef,
     UseCard,
     Zone,
     ZoneRef,
@@ -711,6 +713,29 @@ def _delta_records() -> dict[str, object]:
             source_skill_id="hero.shen_guanyu_mobile.wuhun",
             count=2,
         ),
+        # shan-shenzhaoyun 票 01：一次使用 / 打出的产物 / 来源 / 技能归属。夹具故意让
+        # 来源**跨两种区**：一张从公开的处理区出手，一张从**仍属隐藏区**的手牌出手。
+        "card_event": CardEventRecord(
+            seq=124,
+            frame_id=0,
+            depth=0,
+            seat=1,
+            mode="USE",
+            product=REVEALED_CARD,
+            sources=(
+                SourceRef(
+                    card=REVEALED_CARD,
+                    from_zone=ZoneRef(Zone.PROCESSING),
+                    skill_id="hero.guanyu.wusheng",
+                ),
+                SourceRef(
+                    card=HIDDEN_CARD,
+                    from_zone=ZoneRef(Zone.HAND, 1),
+                    skill_id="hero.guanyu.wusheng",
+                ),
+            ),
+            skill_id="hero.guanyu.wusheng",
+        ),
         "deck_shuffle": DeckShuffleRecord(
             seq=105,
             frame_id=0,
@@ -837,8 +862,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 22, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 22 种写）："
+    assert len(schema_types) == 23, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 23 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -900,6 +925,24 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
         elif delta_type == "identity_reveal":
             # 阵亡亮明身份是公开事实（A3 的 revealed / dead 那一支）。
             assert payload["identity"] == "rebel"
+        elif delta_type == "card_event":
+            # 票 01 / spec §2.1：产物与来源在**使用 / 打出时**已经公开 ⇒ 载荷原样下发。
+            # 两条判据分别钉住两档来源区：
+            #   - 「公开区」：从处理区 / 装备区 / 弃牌堆出手的来源，牌面本来就在明面上；
+            #   - 「仍在隐藏的区」：从**手牌**出手的来源（``from_zone`` 带座位）——牌离手
+            #     即明示，故这一档也照发。将来有"未验明就被使用"的来源（蛊惑类）时，收口点
+            #     就是 ``sgs.state.projection._DELTA_PAYLOAD_RULES["card_event"]`` 这一行；
+            #     本票只留注释，不预造一条今天没人走的裁剪路径。
+            assert payload == raw, f"card_event 是公开事实，不该被裁剪：{payload}"
+            assert [source["from_zone"]["zone"] for source in payload["sources"]] == [
+                "processing",
+                "hand",
+            ], "公开区 / 仍隐藏区的两档来源都原样下发"
+            assert payload["sources"][1]["card"]["card_id"] == HIDDEN_CARD.card_id, (
+                "手牌来源在使用时已公开：牌面照发（这是本票签下的口径）"
+            )
+            assert payload["product"]["card_id"] == REVEALED_CARD.card_id, "产物照发"
+            assert payload["skill_id"] == "hero.guanyu.wusheng", "单源转化的归属照发"
         elif delta_type == "card_move":
             _assert_card_faces_absent(payload, tuple(raw["cards"]))
         elif delta_type in (

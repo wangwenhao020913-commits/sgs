@@ -76,7 +76,14 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 版本 +1）⇒ 固定种子的配将轨迹随局面变 ⇒ 按 sp1-fuwan-dingfeng 批同一做法重录。
 # B 族项名 / 累加次序与 A / C 的键形状都没动（`test_the_breakdown_is_the_existing_breakdown_item_for_item`
 # 与 parity 仍绿）。
-FRAME_DIGEST = "ef62cdd94d7b0a751619f5fbea627dd6199167c46ffa178b9983525a8fbf802a"
+# shan-shenzhaoyun 票 01（`card_event` 进记录流 + 登记为公开面事实类，spec D1）：① 行里的
+# `query.seq` 与 `action!r` 的 `answers_seq` 是**记录坐标**，插入 delta 必然顺移；② 公开窗口
+# 多了一类事实（`delta:card_event`），身份推断的证据面随之变 ⇒ 关系类 B 项（敌我关系 / 救人 /
+# 无懈的期望…）在后几位有效数字上变。**B 族项名 / 累加次序一个都没动**（35 个 `b|` 键逐行
+# 相同）、**决策也没变**：基线 worktree（HEAD 3867112）与新树的 3458 个候选逐条 action 相同
+# （只特征值变；复核脚本 `.scratch/shan-shenzhaoyun/feature_rows.py`），故按 sp1-fuwan-dingfeng
+# 批同一做法重录摘要。
+FRAME_DIGEST = "ebc76f22737ef50aaddca6d3daa78f2ffde8cf8e4af830b241775d6742caa102"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），

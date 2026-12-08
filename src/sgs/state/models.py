@@ -1701,6 +1701,7 @@ class _DeltaSubject(str, Enum):
 
 _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
     "card_move": _DeltaSubject.ZONE_COORDS,
+    "card_event": "seat",
     "hp_change": "seat",
     "armor_change": "seat",
     "charge_point": "seat",
@@ -1780,6 +1781,7 @@ def fact_class(fact: PublicFact) -> str:
 ENGINE_LEVEL_FACT_CLASSES: frozenset[str] = frozenset(
     {
         "delta:armor_change",
+        "delta:card_event",
         "delta:charge_point",
         "delta:card_reveal",
         "delta:chained_change",

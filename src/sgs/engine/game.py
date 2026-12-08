@@ -153,6 +153,7 @@ from sgs.state import (
     ArmorChangeDelta,
     ChargePointDelta,
     AskPolicy,
+    CardEventDelta,
     CardRef,
     Cause,
     Distribute,
@@ -212,6 +213,7 @@ from sgs.state import (
     SkillSuppressionScope,
     Slot,
     SlotKind,
+    SourceRef,
     Step,
     TagAddDelta,
     TagRemoveDelta,
@@ -1953,6 +1955,59 @@ class Engine:
         """
         return tuple(self._card_events)
 
+    def _card_event_delta(
+        self, card: CardRef, *, seat: int, mode: Literal["USE", "PLAY"]
+    ) -> CardEventDelta:
+        """把"这次使用 / 打出是什么"定格成一条 ``card_event``（shan-shenzhaoyun 票 01）。
+
+        三个判据都只住这里：
+
+        - ``mode`` 由**入口**给（``start_use`` = ``USE`` / ``play_card`` = ``PLAY``），
+          **不**从 ``CardRef`` 或候选构造子推：同一张产物在【万箭齐发】的转化闪里是打出、
+          在杀 / 借刀 / 无懈里是使用（spec D10），按牌面推会推错；
+        - ``sources`` 在**搬牌之前**逐张 ``locate()`` 定格：来源牌随后由使用结算搬进处理区、
+          再进弃牌堆，晚一步读到的只是"已经搬走了"（甚至"不在任何区域"）。纯虚拟牌没有
+          来源 ⇒ ``()``；真牌 ⇒ 自身一张、``from_zone`` = 出手前所在区。
+        - ``skill_id`` = :func:`~sgs.skills.conversion_skill_ids` 的**单元素**结果（真牌 /
+          纯虚拟 = ``None``）。多来源（2 张）的逐张归属依赖 shan-shenzhaoyun 票 05，本票
+          沿用同一条规则、不另立分支。
+
+        只构造、不落盘：两个调用点都在 ``note_card_use`` **之后** ``emit_delta``，于是这条
+        记录与本次 ``USE`` / ``PLAY`` 的帧 push 记录**相邻**（``seq = push.seq + 1``）——
+        锚点若被 ``note_card_use`` 之前发出去，帧那一格就不再是它的紧邻居。
+        """
+        source_ids = tuple(int(source) for source in card.virtual_sources)
+        skill_id: str | None = None
+        sources: tuple[SourceRef, ...]
+        if source_ids:
+            skill_ids = conversion_skill_ids(self.state, seat, card)
+            skill_id = skill_ids[0] if len(skill_ids) == 1 else None
+            sources = tuple(
+                SourceRef(
+                    card=self.state.card(source_id),
+                    from_zone=locate(self.state, source_id),
+                    skill_id=skill_id,
+                )
+                for source_id in source_ids
+            )
+        elif card.is_virtual:
+            sources = ()
+        else:
+            sources = (
+                SourceRef(
+                    card=card,
+                    from_zone=locate(self.state, card.card_id),
+                    skill_id=None,
+                ),
+            )
+        return CardEventDelta(
+            seat=int(seat),
+            mode=mode,
+            product=card,
+            sources=sources,
+            skill_id=skill_id,
+        )
+
     def note_card_use(self, *, seat: int, card: CardRef, frame: Frame | None = None) -> None:
         """记一次**卡牌使用 / 打出**（chain-death-voices 票 03；表现层专用）。
 
@@ -3318,6 +3373,14 @@ class Engine:
         # chain-death-voices 票 03：卡牌事实锚在**刚压上的 USE 帧记录**上（必须在
         # `set_wine_active` 之前——那条会再发一条记录、锚点就漂到它上面去了）。
         self.note_card_use(seat=source, card=card, frame=frame)
+        # shan-shenzhaoyun 票 01（spec D1 / §2.1）：这次使用的完整事实进记录流。位置与
+        # `note_card_use` 同一处、且在它**之后**：来源牌此刻还没被搬走（`from_zone` 才是
+        # 出手前的区），本条记录也正好紧邻 USE 帧的 push 记录（`seq = push.seq + 1`）。
+        self.emit_delta(
+            self._card_event_delta(card, seat=source, mode="USE"),
+            frame_id=frame.frame_id,
+            depth=self.stack.depth,
+        )
         # 框架票 03：整局「使用 / 打出牌张数」的座位事实（骆统【勤政】的 X）。
         # 与 `play_card` 是**互斥的两入口**，故一次动作恰好 +1；多源转化 / 纯虚拟都是
         # 一次 `start_use` ⇒ 也只 +1（用户 2026-11-14 签 Q5）。不发 delta、不进投影。
@@ -3355,6 +3418,12 @@ class Engine:
         )
         # chain-death-voices 票 03：打出与使用是**互斥的两个入口**，各记一条（锚在 PLAY 帧上）。
         self.note_card_use(seat=source, card=card, frame=frame)
+        # shan-shenzhaoyun 票 01：打出同样是"一次牌事件"，`mode` 取入口名（不复用 USE）。
+        self.emit_delta(
+            self._card_event_delta(card, seat=source, mode="PLAY"),
+            frame_id=frame.frame_id,
+            depth=self.stack.depth,
+        )
         # 框架票 03：打出算 1 张（与 `start_use` 同一格计数、同一姿态）。
         self.state.player(source).used_or_played_ever += 1
         return frame

@@ -10229,16 +10229,21 @@ def test_a_real_pure_virtual_use_reaches_the_stage_and_flies_from_the_hero_block
         and any(card.card_id == virtual.card_id for card in record.cards)
     ], "纯虚拟牌没有任何 card_move"
 
-    # **逐字节**横切：这一局的 `dump_journal` 与改动前完全一致（哈希在 HEAD 67ab6a8 上用
-    # `tools/baseline-worktree.sh` 的基线树跑同一条流程取下来）。票 09 只往表现缓冲里加字段，
-    # 记录流一个字节都不许动。
+    # **逐字节**横切：这一局的 `dump_journal` 与"当前记录 schema"完全一致。哈希原先在
+    # HEAD 67ab6a8 上用 `tools/baseline-worktree.sh` 的基线树跑同一条流程取下来（票 09 只往
+    # 表现缓冲里加字段，记录流一个字节都不许动）。
+    # shan-shenzhaoyun 票 01（spec D1）**有意**动了记录面：每次使用 / 打出一条 `card_event`，
+    # 这一局两次使用（真【杀】+ 八卦阵的虚拟【闪】）⇒ 多两条、`event_schema_version` 3 → 4、
+    # 其后序号顺移，11326 → 12066 字节。用基线树按同一条流程逐行核过：除这两条 `card_event`
+    # 与序号外**没有**别的字节变化（无改行 / 删行 / 换序）。故这里把它重钉成 post-D1 的字节，
+    # 仍钉"这一局的记录面不许再变"——钉的是**本测试这条流程**的回归，不是"记录面永不增长"。
     import hashlib
 
     journal = dump_journal(engine.records)
-    assert len(journal.encode("utf-8")) == 11326
+    assert len(journal.encode("utf-8")) == 12066
     assert hashlib.sha256(journal.encode("utf-8")).hexdigest() == (
-        "1ccb056766b6f46d10aaca4d968b3effd144ed416a38474a0494cfbd2807b067"
-    ), "记录流与改动前逐字节不一致（票 09 不允许动记录面）"
+        "3b0bca49c8a4b258a4ae68f8265dfbbe4c0c10967ea30908993fda0842038a91"
+    ), "记录流与 post-D1 基线逐字节不一致（票 01 之后只许有这一条新 delta）"
 
     payload = _bazhen_stage_payload(engine)
     events = payload["cardEvents"]

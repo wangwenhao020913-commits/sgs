@@ -22,6 +22,7 @@ from sgs.state import (
     Action,
     ArmorChangeDelta,
     ChargePointDelta,
+    CardEventDelta,
     CardMoveDelta,
     CardRef,
     CardRevealDelta,
@@ -57,6 +58,7 @@ __all__ = [
     "SUPPORTED_EVENT_VERSIONS",
     "ActionRecord",
     "ArmorChangeRecord",
+    "CardEventRecord",
     "CardMoveRecord",
     "CardRevealRecord",
     "DeckRevealRecord",
@@ -91,7 +93,7 @@ __all__ = [
     "wrap_delta",
 ]
 
-EVENT_SCHEMA_VERSION = 3
+EVENT_SCHEMA_VERSION = 4
 """记录流结构版本；与数据版本 ``schema_version`` 字段名不同、各自升版（票 15 / 票 16）。
 
 M2 集体一升：区域引用升 ``ZoneRef``、``owner`` 改义、``PlayerPublic`` 增公开区字段……
@@ -102,15 +104,24 @@ M7 票 07 升 v3：``rule_config`` 里多了 ``mode`` 与 ``pve`` 两个键（�
 差别**只有**这两个键：``mode`` 缺省时按座位数派生、``pve`` 缺省为 ``None``，故 v2 档不需要
 独立的读取器（见 :data:`SUPPORTED_EVENT_VERSIONS`）。记录类型、``delta_type`` 与
 ``Header`` 的六键**一个都没动**。
+
+shan-shenzhaoyun 票 01 升 v4：记录流多了一种 ``delta_type`` = ``card_event``（每次使用 /
+打出的产物 / 来源 / 技能归属，spec D1），这是**新增记录内容**而不是 Header 改形状——v2 /
+v3 的旧档里一条 ``card_event`` 都没有，``Delta`` 判别联合对它们的行为与升版前逐字相同，
+故旧档仍靠"缺省 / 无该类型"兼容，不需要独立读取器。v3 → v4 的既有金录像变化 = 首行版本号
++ 每次使用 / 打出多一条 ``card_event``（其后记录的 ``seq`` 顺移）。
 """
 
-SUPPORTED_EVENT_VERSIONS: frozenset[int] = frozenset({2, EVENT_SCHEMA_VERSION})
+SUPPORTED_EVENT_VERSIONS: frozenset[int] = frozenset({2, 3, EVENT_SCHEMA_VERSION})
 """本引擎读得懂的记录流版本集合。
 
 M2 起只有 2（**不建** v1 兼容读取器，票 16 §4）；M7 票 07 起是 ``{2, 3}``：v2 的 header
 缺 ``mode`` / ``pve``，而 :class:`~sgs.data.RuleConfig` 的两个缺省值恰好把它们补成派生结果
 （2 人 / 无身份局、``pve: None``），所以"老录像继续可播"是**一段缺省值**而不是一套读取分支。
 旧 ``runs/`` 下的局因此不用迁移；写回去时按当前形状 dump（版本号不静默改写）。
+
+shan-shenzhaoyun 票 01（D11）起是 ``{2, 3, 4}``：v4 只是**多了一种 delta 类型**，旧档里
+没有它，故 2 / 3 两档继续按同一条解析路径读（不需要按版本分支）。
 """
 
 
@@ -144,6 +155,19 @@ class TimingRecord(_FrozenModel):
 
 
 class CardMoveRecord(CardMoveDelta):
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
+class CardEventRecord(CardEventDelta):
+    """一次**使用 / 打出**的完整事实（shan-shenzhaoyun 票 01）：产物 / 来源 / 技能归属。
+
+    ``kind = "delta"``，与其它 delta 共用同一个 ``seq`` 流；锚点紧跟本次 ``USE`` / ``PLAY``
+    的帧 push 记录（``seq = push.seq + 1``），读者按帧配对即可，不必从候选构造子反推。
+    """
+
     kind: Literal["delta"] = "delta"
     seq: int
     frame_id: int
@@ -347,7 +371,8 @@ class IdentityRevealRecord(IdentityRevealDelta):
 
 
 DeltaRecord = Annotated[
-    CardMoveRecord
+    CardEventRecord
+    | CardMoveRecord
     # W7 的第二条体力轴：``armor_change`` 一直由写入口落盘，但**读取面**此前漏了这个成员
     # （``read_journal`` 遇到带护甲的局就整条读不动）。sp5 批的烟测自造局暴露了它。
     | ArmorChangeRecord
@@ -480,6 +505,8 @@ JournalRecord = (
 def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRecord:
     """把叶子原语返回的纯 delta 包成带 ``seq`` / ``frame_id`` / ``depth`` 的记录。"""
     payload = delta.model_dump()
+    if isinstance(delta, CardEventDelta):
+        return CardEventRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, CardMoveDelta):
         return CardMoveRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, HpChangeDelta):

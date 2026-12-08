@@ -158,6 +158,15 @@ dd029e5..HEAD -- 'tests/replays/*.jsonl'`` 为空即证（README / 生成器按�
 ``git status --porcelain tests/replays/`` 只报 6 个新 ``*.jsonl`` + ``pve.py``，既有 60 条
 逐字节不变（47 条冻结表的 ``(字节数, sha256)`` 一条未改，``tools/check_goldens.sh`` 同批 PASS）。
 六条的种子 / 终局类 / 座位见 :data:`PVE_OUTCOME_CLASSES`。
+
+**shan-shenzhaoyun 票 01（牌事件 ``card_event`` 进记录流；2026-12-09，E1 已签）后的实测**：
+66 条合计 **51,694,572 字节 ≈ 49.30 MiB**，最大单文件 **3,364,005 字节 ≈ 3.21 MiB**
+（``10-identity-7p-lord-win.jsonl``）——仍在 52 MiB 总预算与 4 MiB 单文件上限之内，故**不动
+预算**。这一次全部 66 条都变（合计新增 1,436 条 ``card_event``），但**变化只有三类**：
+①首行 ``event_schema_version`` 3 → 4；②每次使用 / 打出多一条 ``card_event``；③其后记录的
+``seq`` / ``answers_seq`` / ``check_seq`` 按"它之前插入了几条"顺移。脚本化前后比对已核过：
+归一化序号后旧流是新流的子序列、多出来的每一条都是 ``card_event``、每个序号恰好 +插入条数
+（没有改行 / 删行 / 换序）。
 """
 
 
@@ -198,8 +207,9 @@ def test_read_journal_rejects_an_unknown_event_schema_version_and_reports_both(t
         read_journal(path)
 
     assert caught.value.file_version == 99
-    assert caught.value.supported_versions == (2, EVENT_SCHEMA_VERSION), (
-        "支持集合是 {2, 3}：v2 档继续可播（M7 票 07），更旧 / 更新的档一律拒"
+    assert caught.value.supported_versions == (2, 3, EVENT_SCHEMA_VERSION), (
+        "支持集合是 {2, 3, 4}：v2 / v3 档继续可播（M7 票 07 / shan-shenzhaoyun D11），"
+        "更旧 / 更新的档一律拒"
     )
     message = str(caught.value)
     assert "99" in message and str(EVENT_SCHEMA_VERSION) in message, "拒绝时必须报双方版本"
@@ -967,32 +977,32 @@ M1_FROZEN_TRAJECTORIES: dict[str, tuple[int, int, str]] = {
     "01-slash-dodge-cancel": (
         101,
         77,
-        "a42aa191b3e74ac8be9be0f4e88d159e6a22a3b90672fe43aca6586687006e86",
+        "6668a5bb40b0f085a80925f90e05dbcdcd74716e9169e9f77a72f6e456647d78",
     ),
     "02-slash-hit-damage": (
         4,
         78,
-        "e798214e3887658eed1c950a4814c0411146459f557dc4b585c98a866a68e8a2",
+        "3d64755f04af0e7609c172ffeba5e313e040f4ac565177f669486a556979b9b7",
     ),
     "03-near-death-self-peach": (
         28,
         113,
-        "b020c476cda9a42c69d761519c29dc77d6ca843812b5375b8acf3d2949b096b8",
+        "ba64a41d4e8c7a0c401a5e6e2031de2c90214e7ca15a82f53cf9f42795098fed",
     ),
     "04-near-death-other-peach": (
         9,
         78,
-        "9414bb5e81c0d66964144bf3587c3b6ff89636a442f86818bb0047d2ea54b297",
+        "b781e640a36b9c94d6b79dadf929d02aed3e07c255e414c29968c716290c38f1",
     ),
     "05-near-death-death": (
         1,
         39,
-        "e690d5cf915107abd277042d02bb6b7245cf71e2bb1210f656baf2ba2cd2037c",
+        "7803fe7821ce18c246c5ba7db3a6dd8dd4184a28f574e2835124da2fe393a80e",
     ),
     "06-deck-reshuffle": (
         2026,
         84,
-        "270aa4a47892799bff31966f2b5da8dd03fa2d4dd03430b863e18d6083847ac1",
+        "13a899bdd4fd94b8f1684de1ec8ce6d08694130eb7cbbda9fc9e7d71a4f48f0f",
     ),
 }
 """M1 六条基准的**决策轨迹**摘要 ``(seed, len(tape), sha256(tape))``（票 16 §3）。
@@ -1008,7 +1018,13 @@ delta 是它的确定性函数，冻结 tape 即冻结语义；hash 定义 = ``j
 ``ensure_ascii=False, sort_keys=True, separators=(",", ":")`` 后取 sha256。
 
 值在**重录前**从 v1 文件算定并冻结；重录后逐条相等才说明升级没改语义。
-失败诊断先比对 git 历史里的 v1 文件，而不是放宽这里的常量。"""
+失败诊断先比对 git 历史里的 v1 文件，而不是放宽这里的常量。
+
+**shan-shenzhaoyun 票 01（2026-12-09，E1 已签）重算过一次**：``card_event`` 进记录流之后
+``seq`` 整体顺移，摘要里的 ``answers_seq`` 随之全变。**动作序列本身逐条相同**（脚本比对过：
+六条 tape 去掉 ``answers_seq`` 后与重录前逐字段相等，长度 77 / 78 / 113 / 78 / 39 / 84 也
+未变），故"升版不得改语义"这条仍然成立——它管的是决策，不是记录坐标（与票 93 那一次同型）。
+"""
 
 V2_CARD_FACE_ADDITIONS = ("slot", "attack_range", "color", "virtual_sources")
 """v2 给 ``CardRef`` 新增的**牌面事实**字段；进记录流但不承载任何决策。
@@ -1237,53 +1253,53 @@ def test_the_golden_replays_fit_within_their_size_budget() -> None:
 
 
 STANDARD_108_REPLAY_BYTES: dict[str, tuple[int, str]] = {
-    "01-slash-dodge-cancel": (579763, "60141e822957b8baf8c917b60dcb029d3c51afcec818c8ea97254cfa1b434c22"),
-    "02-slash-hit-damage": (593949, "1b047f5983e226f715513df713c6d5326058a00c413828708ea7083f2ad9e9eb"),
-    "03-near-death-self-peach": (746189, "3068ef7cd9e3224729b83574c41c15a9ab879a5097331a8a0b5640cb15f315e6"),
-    "04-near-death-other-peach": (559372, "9e22a87333be5a5533f0edfa04c54c75dab3774b5bc8a4f9c7172c08045b0620"),
-    "05-near-death-death": (237314, "4a382dea6a41a8c0789cbca5d4cad9ae2a97012d7ba4e5dd366e46d940b6946f"),
-    "06-deck-reshuffle": (616118, "d5da7ae46b1013c32a1ab552a63a0110a7c1d92b73f7f2e6ddf5b6eccc1c4412"),
-    "07-identity-4p-rebel-win": (416164, "d268c872072cd78a2a220ffd0bc0e6b720c28931b41eb357925111239138e64a"),
-    "08-identity-5p-lord-win": (1089595, "9433b741e8ee29d16f4091e5d351f77575627d47cce0120d0688c452a7111a7b"),
-    "09-identity-6p-renegade-win": (2936170, "2dc9c417f01ed5b97e7f7a114bfb27ba98311534a6e986ad5ab772dc69461255"),
-    "10-identity-7p-lord-win": (3334202, "6d7c503bdacc6a63e31e013d721b2325156f2bbf7773be4da126defa4cbace28"),
-    "11-identity-8p-rebel-win": (1883495, "4e433b5385742385494cd1fe49af0a0428088c67e7f8758fe43b7a518ae85765"),
-    "12-indulgence-skips-play": (1217851, "c0399bef899f97715a23686eb83a0860646c9c4f0c2ccc14a963ba2839033dd4"),
-    "13-indulgence-heart-misses": (2371262, "2aa79720dac62e9bc07f41a5ce8c13fd01f18a4343dfcfac361ba5375b10ff4e"),
-    "14-lightning-thunder-damage": (531051, "d01a169539c19219c37319056133b3fc29f8ed829d8703bf458f6c728ffb1193"),
-    "15-lightning-defers-next-seat": (576188, "cf655f33839a2a1909d62b606722140e32dd2a65f5ff8685c3fcaaa91b9589aa"),
-    "16-nullify-cancels-a-trick": (1701335, "52390418de497d804007480add8591140dfc99d19701d49fadf1b41d258908d4"),
-    "17-nullify-nested-two": (724323, "29028e630c51960bf0a4b5109a809657cdf8eb7c2157b76d24a9522aafc8e617"),
-    "18-nullify-nested-three": (2087830, "414d7999de1ea0a212b8f78be89fe9be3ea7f988f5f1aa22f192036707212b39"),
-    "19-nullify-on-multi-target": (708392, "7f3e4296cff293d9838bdabdfd9ff104fb028924ffc8214e629c21aad4c84356"),
-    "20-nullify-lightning-defers": (780263, "30d0c5065f190b29c7fee7aea92e819952bdd0641b30eb62eb87ae6813f3b2b8"),
-    "21-rebel-killed-reward": (1178795, "29cd0ee5cd3159fd92fef49a32565abd555c596b0b7a268b6ff06bee25add95d"),
-    "22-lord-kills-loyalist": (1589118, "39f7390903866442d02dbff196bc3f04748805df302fb201d7e411c4e337085e"),
-    "23-two-deaths-revealed": (1483504, "868f43403ec0dabcfe35835e4df4d01215915c03b79043351335d8b5400120a7"),
-    "24-multi-player-peach-window": (1042474, "d6021cb333f18bf573cb8e56b18ac64a0c4e37de6effddd6827c74f858ca7120"),
-    "25-rollback-same-start": (305970, "ff54254c3e0df445d807fb4791bddaf19cfa740e4ce4c443375ebb38ce9c374e"),
-    "26-rollback-start-advances": (750646, "ca54c5ed53b28a9bac041050d9219597815623d91d283fc21c911b5ccb691590"),
-    "27-slash-beyond-adjacent": (805281, "deaccaf112365904f34f768b06b938a5d918c50ecca930c8b2cc2c57ed547e99"),
-    "28-equipment-replacement": (687007, "cc4e97653d1384af2c38f55c78da894aafc40a710580c657dd0801e834fbbb71"),
-    "29-serpent-spear-virtual-slash": (361266, "c9c20659a4b8f77f147f6bf905f570e9a67ee7f78b0f0b5052f31bfb08971e69"),
-    "30-halberd-three-targets": (3324778, "472508691dd4d3a39b3e338a757350cffe05885d75d5d1f1915c088257a58652"),
-    "31-play-card-response": (2651576, "6852cb2a09af8e2b6bd6a8c8e84b7087bd6e4368adb0fa7c427582efca58e18a"),
-    "32-five-grains-selection": (605348, "2dcdbb4ae59255a4de72c17bba9474eac4696d5a8d87e7d710d96f831fb02ef5"),
-    "33-borrowed-sword-use-slash": (1149409, "0f10cf725d9d0c899f1385698037d8dea67c7fd0da750e9e58c94a6a4c8869ac"),
-    "34-dismantle-or-snatch-equip-judge": (378977, "d4fb456c3d9d4be2e605b84e033301a5aa5ef54f6f2d00213992cfcb6665047f"),
-    "35-hero-damage-points": (530858, "cc146250c2cbf32cb837a59f8d42a4c338551e0d3c51fe75f567601538f0a62f"),
-    "36-hero-rejudge-cycle": (441726, "fd81696b013ed0fbae9cd7c95d17a5218e4de4c218f20f0da1f58dcab3d0a216"),
-    "37-hero-lord-request": (625226, "103cfbd4e8cd1d431bd587670e9cf42db40b37b15cae574e8d71262ca3d0f10a"),
-    "38-hero-lost-cards": (863467, "103a19f1685116a1ba76399c21eeaed7c289a8d99bbbaaadcda28e5234809406"),
-    "39-hero-target-pool": (2600917, "be7009c2284cddfde2fa01b465d273a12135fbeae296db02a85726627db11f8d"),
-    "40-hero-wushuang": (361421, "2bd60b9c3f018063f2ea20b12cd765178d6d41ab4a582de5df0bac6b246ca43b"),
-    "41-hero-guanxing": (818627, "ba2b1abb56953374e921c8795a276cda07daaabb2da08ac87fb74222480b5246"),
-    "42-hero-transform": (835248, "ac52b138412959c41fadc7080c65f8dc7e92dade0449b64d6018f47ec46da7b9"),
-    "43-double-sword-opposite-gender": (392910, "87a1d1228cecd1d5c66761d00efca9907e16b8880cee858e84faf62086df6e9d"),
-    "44-preactivation-cancel-no-side-effect": (193712, "52b83b1b01c34d499c762fac62f04e13a1b66bfcf09c58862a9adac1d3c9d9f4"),
-    "45-borrowed-sword-auto-handover": (485144, "ddcb3c7d8ef2f770b2cd3cef7bb02e84c9c4449e2443cfae0dde02e0f7e97bdd"),
-    "46-borrowed-sword-transform-slash": (1146558, "00bc56d369e0fffb393f0cf60bbc79720c5f913aa1759f7c9b57827c0b4866a9"),
-    "47-halberd-borrowed-sword": (850838, "5912ddd668abe8caf1e7f4932e728cea9bf282de6efd7aa28c3cea891517aae9"),
+    "01-slash-dodge-cancel": (594376, "c267d0c5cef53081611182eec8afb712a547744f86d4849cba930f8abae40ef3"),
+    "02-slash-hit-damage": (610451, "ea966e7147efe1081241fd3abc9606c1560871bd3b053d2ad249160c0b43227b"),
+    "03-near-death-self-peach": (769284, "b062c8e9185da313f1e76b077a4cb14ebbea8e7bac3c44318e0652477922cd8b"),
+    "04-near-death-other-peach": (576334, "72b3c7ee22a9f554af4c8bc9e9530c0dacb900e0d5ee62d16f9cee13e5c83299"),
+    "05-near-death-death": (242943, "2fe57c9ae9bb84fb1d5f4f7014bc93d59dfa21fa244510efc705b76b5fae2f4e"),
+    "06-deck-reshuffle": (623662, "950be6334c5d3bcc8ab58ae8a910630c45d8fb60f0b2ee56ac62f92b13b3223d"),
+    "07-identity-4p-rebel-win": (424937, "a0df66e531391cb580bc97e58283cee539d83b9bccb0180bd4f57efe995132e8"),
+    "08-identity-5p-lord-win": (1108409, "e541609a7d03dd9f81850bc88c645eac813f7b5d4f433f9c782ebc9685b60262"),
+    "09-identity-6p-renegade-win": (2959667, "3752d6b679d72317b567f1d03c20fd6ce70c97d394d89be937750fc68ac43f63"),
+    "10-identity-7p-lord-win": (3364005, "6180f2f8e39fcf6fe91f9bef6bdbe9f14c333798d553782650e996940bd96da7"),
+    "11-identity-8p-rebel-win": (1901942, "741db16c0f97fa1865d6660bd5a36efc8028c9a3c59c0d900a06402d2d183d5d"),
+    "12-indulgence-skips-play": (1233014, "1c47270a3454ff0970112e65781f3c6d44fbb636ff28a6e076c5a38e1ff7ccb9"),
+    "13-indulgence-heart-misses": (2397982, "e74c1d484e37c6a11e419e6c882a12eccb89d8524fe646881557b74c2169234a"),
+    "14-lightning-thunder-damage": (540377, "36189d0d24ec36394bc05e3b68ff0baaf9c5b42021cc92f2e93f618f5f1a039e"),
+    "15-lightning-defers-next-seat": (584987, "d826e97e60d41110c4fac77bd0e76ce0e883dd2192bdf651af0ab937af035eac"),
+    "16-nullify-cancels-a-trick": (1718948, "2aa225547e731aaa984a9a16a02e4617d1dd47f1e672a24663c1966b34561738"),
+    "17-nullify-nested-two": (735579, "dc432df16e3ceabecf81b0d063908a52764ba3c292ce2999f141ec1f6c0f133c"),
+    "18-nullify-nested-three": (2115470, "fb299e700148c57ab7fe8de6c4ed0f08fc72d4f16cab5aa19a0ee7aaec9827df"),
+    "19-nullify-on-multi-target": (719582, "50c78237ae216795d100b821b3ce3c6c3988cb1db0adb8d2b6b95878b4b215b9"),
+    "20-nullify-lightning-defers": (795242, "92955404add0794c8d14180cb9d59a909fa03b80e8e2213ab0a9d24841db7da0"),
+    "21-rebel-killed-reward": (1192092, "699860675f4e95c0ccf7fe59d7f98a5ad149bab757105dac6ca480108265336d"),
+    "22-lord-kills-loyalist": (1611000, "efe714cc870c1dc81210a5d6834c71ceec657cbc069823bd9c04736b60db7445"),
+    "23-two-deaths-revealed": (1505868, "e5534a01a8ef3deb10899593f36e7f7b1167d041b07a429f29530845b1b3031f"),
+    "24-multi-player-peach-window": (1055184, "b23a936f154208718f2ee9a8bbe288c355a293c1d851750cb6791c7b4022963f"),
+    "25-rollback-same-start": (313282, "842df3dbad48d4ad40828c0962f2aeafd3497af0d9e8a97a40cbfe2cbdea31ba"),
+    "26-rollback-start-advances": (763881, "92fdd9b616b5412516054ba2ecc79df9c846178ac2c0ed465b8ca5518b501a90"),
+    "27-slash-beyond-adjacent": (818433, "70ddacba32bf269178d8b2de21d92ca5488cc535f48a7b37da8c584b1cfeff0c"),
+    "28-equipment-replacement": (699752, "2092e9f160850943cd1fd7edb6abc92e4ede57c5c42184330d199e9e5b304bb5"),
+    "29-serpent-spear-virtual-slash": (366758, "4c329d27ecddc0ee10f6d6559fe2fffe170720f44632f24f1472316e9c94b2dc"),
+    "30-halberd-three-targets": (3355947, "b23f26e53f06c5a69113d7868e614e1774ecc916693f3d2f3f91173a54a04c40"),
+    "31-play-card-response": (2688969, "68dbf3abf88e65684e1c13a7d74cb15cf58c2e07c11e88b75f830fc0b80cfbca"),
+    "32-five-grains-selection": (616627, "763abe5dd5d45903dadec8221f685426fa8ef3a30c75b17f64be7d983e438756"),
+    "33-borrowed-sword-use-slash": (1153754, "66bdd294511737d3f0f4b862764c1cd69a7e42e3c56534ee453b278684ff28e2"),
+    "34-dismantle-or-snatch-equip-judge": (387270, "76fd5edd7e342ce1247ec4423d1a5a8ea90b7710cd3f89619852bbe43c3ed404"),
+    "35-hero-damage-points": (539134, "392a8482eef78bc1798eb394618da634d6ef747dad794c23601a2875244f984b"),
+    "36-hero-rejudge-cycle": (450456, "1213a410e5432c3cb4482acdfe3673c1783da1694e08cb27ee4f8c181e36103a"),
+    "37-hero-lord-request": (635405, "33b5254f41ce1cdc337dcee8aaa116cdb825c19348ce9661267e161aa70f2853"),
+    "38-hero-lost-cards": (876175, "653b761112e68886a03ee75f83dbfed1a66ee9642d8530f69ef4d87b313ca2d8"),
+    "39-hero-target-pool": (2629124, "5284e37a4e4eb4c8c83ac0f0b27b4dee73c85ea689c0994cad78f3d4ad104985"),
+    "40-hero-wushuang": (368758, "042936292458f22bd4934a1a9b9368418bf30aa80f45314e8a7b7d71db6342da"),
+    "41-hero-guanxing": (833739, "4485f5e7989e8b9c8e11f0b09257d14b8cc80128b143bf4bfe0a9ca7a92ac6ed"),
+    "42-hero-transform": (846531, "0a1ab588756eb81e552fd003abdacf139d460407ffd9935a7ae2f4f98c8bbddb"),
+    "43-double-sword-opposite-gender": (399066, "236def7050b9363a16a75c8a2f8d044b496a8196e14ba903dff166c142440f9d"),
+    "44-preactivation-cancel-no-side-effect": (200292, "db97749ca177b122f937f89faf79520c9102083cf011169d28109e25bcb1a072"),
+    "45-borrowed-sword-auto-handover": (493681, "ff6e46389b9c29e6165c9a2b2410ba45284c9b8f4e02c1cd945d8898f0026667"),
+    "46-borrowed-sword-transform-slash": (1150944, "b39186d0c659f881e1b9f6f948f6c7bcc1267ae61d9903f654a1b924eb074df3"),
+    "47-halberd-borrowed-sword": (862285, "5469e442536ab7320953f30f13d56004f9b9be5dfc8842f58485fcfb792d414a"),
 }
 """标准 108 的 **47 条金录像**逐文件 ``(字节数, sha256)``（spec D14 / M5-09a）。
 
@@ -1346,6 +1362,14 @@ M5 的 8 条与 M6 的 5 条同一批重录（它们不在 47 条冻结表里，
 4 MiB 单文件上限之内，故**不动预算**。这就是票 01 §2 说的"唯一一次 re-freeze"：
 ``mode`` 只进 header 一次，票 09 / 10 往 ``pve`` 里填语义时标准局仍是 ``pve: null``。
 重录清单见 `tests/replays/README.md` 的「重录登记：header v3（mode / pve）」一节。
+
+**第五次显式重基线（2026-12-09，shan-shenzhaoyun 票 01，用户 E1 已签）**：`card_event` 进
+记录流 ⇒ 47 条的 `(字节数, sha256)` 全部重算。逐文件前后比对证明变化**只有**：首行
+`event_schema_version` 3 → 4、每次使用 / 打出多一条 `card_event` delta、其后记录的
+`seq` / `answers_seq` / `check_seq` 顺移（归一化序号后旧流是新流的子序列，无改行 / 删行 /
+换序；合计新增 1,436 条 `card_event`）。`goals.py` 判据一条未改、一条未放宽，种子一个也没
+重选；`M1_FROZEN_TRAJECTORIES` 同批重算（六条 tape 去掉 `answers_seq` 后逐条相同）。
+体积 51,694,572 字节 ≈ 49.30 MiB / 单文件最大 3,364,005 字节，**没有越预算**。
 """
 
 

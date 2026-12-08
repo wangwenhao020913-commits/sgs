@@ -1,14 +1,15 @@
 """变化事件（delta）的载荷类型：一次状态变化的纯事实（票 06 §2 / §3）。
 
 ``delta_type`` 是记录流 schema 的一部分，后补会动事件版本，所以即使 M1 的骨架期只用得到
-``card_move`` 也先建位。现有 22 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
+``card_move`` 也先建位。现有 23 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
 ``chained_change`` / ``wine_change`` / ``card_reveal`` / ``deck_shuffle`` /
 ``identity_deal`` / ``identity_reveal``）之后，``chained_change``（M5-03 横置）、
 ``wine_change``（M5-04 酒）与 ``card_reveal``（M5-06 火攻亮牌）都是就地追加；M6 票 04 再
 追加技能三态的 ``skill_gain`` / ``skill_lose`` / ``skill_suppress``（技能获得 / 失去 /
 失效），M6 票 11 追加 ``turn_change``（额外回合 / 轮次变化），M6 票 20 追加标签增删的
 ``tag_add`` / ``tag_remove``（spec §投影与记录流），W7 追加 ``armor_change``（护甲值：
-第二条体力轴，``before`` / ``after``）。记录流仍为事件版本 2。记录层
+第二条体力轴，``before`` / ``after``），shan-shenzhaoyun 票 01 追加 ``card_event``（一次
+使用 / 打出的完整事实：产物 / 来源 / 技能归属，记录流 schema 随之升 4）。记录层
 （``engine``）在这些模型上**继承**出带 ``seq`` / ``frame_id`` / ``depth`` 的记录子类，
 从而 JSON 是平铺的。
 """
@@ -32,6 +33,7 @@ from .models import (
 
 __all__ = [
     "ArmorChangeDelta",
+    "CardEventDelta",
     "CardMoveDelta",
     "CardRevealDelta",
     "ChainedChangeDelta",
@@ -95,6 +97,59 @@ class CardMoveDelta(_FrozenModel):
         if not data.get("to_top"):
             data.pop("to_top", None)
         return data
+
+
+class SourceRef(_FrozenModel):
+    """这次使用 / 打出的一张**来源实体牌**：哪张牌、从哪个区出手、归哪条转化技。
+
+    ``from_zone`` 是**搬牌之前**的坐标：来源牌随后由使用结算搬进处理区、再进弃牌堆，
+    事后 ``locate()`` 只会得到"已经搬走了"（或直接抛"不在任何区域"）。故这一格只能在
+    两个入口（``Engine.start_use`` / ``Engine.play_card``）里逐张定格，delta 自身就是它
+    的唯一事实。
+
+    ``skill_id`` = 把这张牌转成产物的**那条转化技**（单源归属 = 事件级同一格）；真牌 /
+    纯虚拟没有来源，自然也不在这里出现。多来源的逐张归属依赖 shan-shenzhaoyun 票 05，
+    本类先按"事件级归属"填（同一条技能）。
+    """
+
+    card: CardRef
+    from_zone: ZoneRefField
+    skill_id: str | None
+
+
+class CardEventDelta(_FrozenModel):
+    """一次**使用 / 打出**的完整事实（shan-shenzhaoyun 票 01；spec §1 D1 / §2.1）。
+
+    这是"这次使用是什么"的**唯一事实**：产物 ↔ 来源 ↔ 技能 ↔ 使用还是打出，此前散在
+    ``card_move`` / 帧 / 引擎缓冲三处，回放页（``replay.load_run``）不跑引擎，缓冲那一半
+    永远看不到。落进记录流之后，读者只读这一条就够。
+
+    - ``mode`` **由入口决定**，不从 ``CardRef`` 或候选构造子推：``start_use`` = ``USE``、
+      ``play_card`` = ``PLAY``。同一个产物在【万箭齐发】的转化闪里是打出、在杀 / 借刀 /
+      无懈里是使用（spec D10），按牌面推会推错。
+    - ``product`` = 入口收到的那个 ``CardRef``（"当成什么牌"）；虚拟牌不落任何区域，它的
+      牌面事实也只在这条 delta 里（``card_id < 0`` 是虚拟判据）。
+    - ``sources`` **在搬牌之前定格**（见 :class:`SourceRef`）：真牌 = 自身一张；单源转化
+      = 那张来源实体牌；纯虚拟 = 空元组。牌序 = 产物 ``virtual_sources`` 的牌序。
+    - ``skill_id`` = ``conversion_skill_ids`` 的**单元素**结果（真牌 / 纯虚拟 = ``None``）；
+      多源（2 张）的归属依赖票 05，本票按同一条规则记，不另立分支。
+
+    **不带表现字段**（spec §1 D8 / 既有"表现字段不进记录流"纪律）：没有文案、没有
+    ``hold_ms``、没有动画参数——那些由接入层按规范现算。
+
+    **公开事实**：使用 / 打出时来源牌面已经公开（离手 / 离区即明示），故载荷按
+    ``PUBLIC`` 下发。**已知边界**：若将来有来源在**未公开**状态就被使用（蛊惑类未验明
+    牌的实体来源），要在这里按查看者收口——那一天的收口点住
+    ``sgs.state.projection._DELTA_PAYLOAD_RULES`` 的 ``card_event`` 一条（本票只留注释，
+    不预造一条今天没人走的裁剪路径）。
+    """
+
+    delta_type: Literal["card_event"] = "card_event"
+    seat: int
+    mode: Literal["USE", "PLAY"]
+    product: CardRef
+    sources: tuple[SourceRef, ...]
+    skill_id: str | None
 
 
 class HpChangeDelta(_FrozenModel):
@@ -462,6 +517,7 @@ class TurnChangeDelta(_FrozenModel):
 
 Delta = Annotated[
     CardMoveDelta
+    | CardEventDelta
     | ArmorChangeDelta
     | ChargePointDelta
     | HpChangeDelta

@@ -5,6 +5,7 @@
 
 from .deltas import (
     ArmorChangeDelta,
+    CardEventDelta,
     CardMoveDelta,
     CardRevealDelta,
     ChainedChangeDelta,
@@ -23,6 +24,7 @@ from .deltas import (
     SkillLoseDelta,
     SkillLevelChangeDelta,
     SkillSuppressDelta,
+    SourceRef,
     TagAddDelta,
     TagRemoveDelta,
     TurnChangeDelta,
@@ -152,6 +154,7 @@ __all__ = (
     "DistributeContext",
     "DistributeQuery",
     "FactKind",
+    "CardEventDelta",
     "CardMoveDelta",
     "CardRef",
     "CardRevealDelta",
@@ -241,6 +244,7 @@ __all__ = (
     "Step",
     "StepPool",
     "SlotKind",
+    "SourceRef",
     "SubstituteJudgeCard",
     "TagAddDelta",
     "TagRemoveDelta",
