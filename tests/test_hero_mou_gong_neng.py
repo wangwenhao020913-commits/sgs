@@ -47,6 +47,7 @@ from support import (
     cards_of_type,
     deck_excluding,
     run_turns,
+    run_until,
 )
 
 PACK = load_content_pack(deck_profile="standard_108")
@@ -1608,3 +1609,414 @@ def test_mou_dengfeng_is_not_asked_outside_my_prepare_phase() -> None:
 
     run_turns(engine, [Scripted(user), Scripted()], turns=1)
     assert not asked, "别人的准备阶段不问我的【登锋】"
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋关羽（mou-gong-neng-zhangliao-guanyu 票 04）：【武圣】【义绝】
+#
+# 用户 2026-12-08 签的口径：① 素材文本、不做模式分支（武圣① 三种产物 / 武圣② 任何模式
+# 摸两张 / 义绝整局每名角色一次）；② 武圣② 的选定角色与用杀数住 `Player` 字段；③「取消之」
+# = 目标级无效（A 层、其它目标不受影响）；④「会令其进濒死」按最终伤害值；⑤无主公不排除。
+# ---------------------------------------------------------------------------
+
+GUANYU = "mou_guanyu"
+MOU_WUSHENG = "hero.mou_guanyu.wusheng"
+MOU_YIJUE = "hero.mou_guanyu.yijue"
+
+_WUSHENG_PRODUCTS = {"slash", "fire_slash", "thunder_slash"}
+
+
+def _gy_state(
+    *,
+    hand: tuple[int, ...],
+    foes: tuple[tuple[int, ...], ...],
+    deck: tuple[int, ...] = (),
+    turn_seat: int = 0,
+    foe_hp: int = 4,
+):
+    """座位 0 = 谋关羽（其余座位按 ``foes`` 的手牌排序；默认无身份局）。"""
+    excluded = {*hand, *(card for foe in foes for card in foe), *deck}
+    seats = [SeatSpec(hero=GUANYU, hp=4, hp_max=4, hand=hand)]
+    seats += [
+        SeatSpec(hp=foe_hp, hp_max=4, hand=foe) for foe in foes
+    ]
+    return build_state(
+        pack=PACK,
+        seats=seats,
+        deck=tuple(
+            card_id
+            for card_id in range(len(PACK.deck.cards))
+            if card_id not in excluded
+        ),
+        turn_seat=turn_seat,
+        rule_config=RuleConfig(player_count=len(seats)),
+    )
+
+
+def test_mou_wusheng_offers_three_products_and_uses_the_chosen_one() -> None:
+    """【武圣】①：任意手牌 → 普通 / 火 / 雷三选一（产物步），按选的产物结算。"""
+    peach = _zl_card("peach")
+    state = _gy_state(hand=(peach,), foes=((_zl_card("dodge"),),))
+    engine = Engine.from_state(state, seed=31)
+    steps_seen: list[list[str]] = []
+    products_seen: list[tuple[str, ...]] = []
+    submitted: list = []
+
+    def user(query):
+        if query.kind != QueryKind.PLAY_PHASE:
+            return None
+        if submitted:
+            return _find(query, lambda a: isinstance(a, EndPhase))
+        steps = (query.transform_preactivations or {}).get(MOU_WUSHENG)
+        if not steps:
+            return None
+        steps_seen.append([str(step.name) for step in steps])
+        product_step = next((step for step in steps if step.name == "product"), None)
+        assert product_step is not None, "多产物转化必须下发产物步"
+        products_seen.append(tuple(product_step.pool[0].options))
+        action = ActivateSkill(
+            skill_id=MOU_WUSHENG,
+            picks=(peach,),
+            choices=("fire_slash", "seat:1"),
+            answers_seq=query.seq,
+        )
+        submitted.append(action)
+        return action
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert steps_seen == [["card", "product", "seat"]]
+    assert set(products_seen[0]) == _WUSHENG_PRODUCTS, f"三种产物（实得 {products_seen}）"
+    used = [
+        record.action
+        for record in engine.records
+        if record.kind == "action"
+        and isinstance(record.action, UseCard)
+        and record.action.card.is_virtual
+        and record.action.card.virtual_sources
+    ]
+    assert used, "至少有一次转化使用"
+    assert used[0].card.type == "fire_slash", f"选火【杀】就按火【杀】结算（实得 {used[0].card.type}）"
+    assert used[0].targets == (1,)
+
+
+def test_mou_wusheng_second_part_draws_two_and_locks_after_three_slashes() -> None:
+    """【武圣】②：指定选定角色为【杀】目标后摸两张；三张之后它不再是【杀】的合法目标。"""
+    first, second, third = (_zl_card("slash") for _ in range(3))
+    state = _gy_state(hand=(first, second, third), foes=((_zl_card("dodge"),),))
+    engine = Engine.from_state(state, seed=32)
+
+    def user(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_WUSHENG:
+            return _find(query, lambda a: isinstance(a, ActivateSkill))
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "wusheng:seat":
+            return _find(
+                query, lambda a: isinstance(a, SelectOption) and a.choice == "seat:1"
+            )
+        if query.kind == QueryKind.PLAY_PHASE:
+            slash = _find(
+                query,
+                lambda a: isinstance(a, UseCard)
+                and a.card.type == "slash"
+                and a.targets == (1,),
+            )
+            return slash or _find(query, lambda a: isinstance(a, EndPhase))
+        return None
+
+    # 跑到"第三张【杀】结算完"就停（出牌阶段一结束字段就会被清，那是设计）。
+    run_until(
+        engine,
+        [Scripted(user), Scripted()],
+        lambda e: e.state.player(0).mou_wusheng_slash_count >= 3,
+    )
+    player = engine.state.player(0)
+    assert player.mou_wusheng_target == 1, "② 的选定角色落在座位字段里"
+    assert player.mou_wusheng_slash_count == 3, "三张【杀】都记到"
+    # 三张之后：赛场上唯一对手不再是【杀】的合法目标（第三张之前每张都还要能点）。
+    slash_card = next(
+        card for card in engine.state.cards if card.type == "slash"
+    )
+    from sgs.effects.actions import check_targets
+
+    assert check_targets(engine.state, 0, slash_card) == (), (
+        "三张之后【杀】的合法目标集合为空（只收窄、不加回）"
+    )
+    # 摸两张：三次指定、每次摸两张 ⇒ 手牌里除了三张【杀】还多出六张。
+    assert len(player.hand) >= 6
+
+
+def test_mou_yijue_prevents_the_lethal_damage_once_per_character() -> None:
+    """【义绝】：把目标打进濒死的伤害被防止（目标不掉血），且同一角色整局只一次。"""
+    slash = _zl_card("slash")
+    # 目标手里放【桃】（不能当【闪】响应）⇒ 这一刀真的会命中。
+    state = _gy_state(hand=(slash,), foes=((_zl_card("peach"),),), foe_hp=1)
+    engine = Engine.from_state(state, seed=33)
+
+    def user(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            return _find(
+                query,
+                lambda a: isinstance(a, UseCard)
+                and a.card.type == "slash"
+                and a.targets == (1,),
+            ) or _find(query, lambda a: isinstance(a, EndPhase))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    # 座 1 之后会摸牌 / 自己的回合，故只钉"没被打死、义绝已记过"。
+    assert engine.state.player(1).alive, "致命伤害被防止（目标没进濒死 / 没死）"
+    from sgs.skills.hero_mou_gong_neng import _yijue_used
+
+    assert _yijue_used(engine.state, 0, 1), "该角色整局已触发过义绝"
+
+
+def test_mou_yijue_cancels_this_turns_later_cards_against_that_seat() -> None:
+    """【义绝】②：本回合之内的牌指定被取消的座位 ⇒ **对该目标**无效（整段结算跳过）。
+
+    用户 2026-12-08 签的 Q6-A：「取消指定其为目标。其它目标不影响」⇒ 牌照常使用、
+    目标照常被指定，只是轮到它结算时终止——所以那张【决斗】既不问【杀】也不掉体力。
+    """
+    slash = _zl_card("slash")
+    duel = _zl_card("duel")
+    peach = _zl_card("peach")
+    state = _gy_state(hand=(slash, duel), foes=((peach,),), foe_hp=1)
+    engine = Engine.from_state(state, seed=34)
+    played: list[int] = []
+
+    def user(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            for card_id, card_type in ((slash, "slash"), (duel, "duel")):
+                if card_id in played:
+                    continue
+                action = _find(
+                    query,
+                    lambda a: isinstance(a, UseCard)
+                    and a.card.card_id == card_id
+                    and a.card.type == card_type
+                    and a.targets == (1,),
+                )
+                if action is not None:
+                    played.append(card_id)
+                    return action
+            return _find(query, lambda a: isinstance(a, EndPhase))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+
+    assert played == [slash, duel], f"两张都打出去了（实得 {played}）——取消不挡出牌"
+    assert engine.state.player(1).hp == 1, "被取消的目标一点体力都没掉"
+    # 两个座位掩码的寿命不同（跑满一轮后正好各露一次）：整局"已触发"位**不清**，
+    # 本回合"取消"位在 `TURN_END` 簿记段清掉。
+    from sgs.skills.hero_mou_gong_neng import (
+        _yijue_cancel_active,
+        _yijue_used,
+    )
+
+    assert _yijue_used(engine.state, 0, 1), "整局限一次位留到局末"
+    assert not _yijue_cancel_active(engine.state, 0, 1), "本回合的取消位在回合末清掉"
+
+
+def test_mou_yijue_cancel_writes_only_the_cancelled_seats_into_the_frame() -> None:
+    """「取消之」是**逐目标**的（Q6-A）：同一次使用的其它目标不跟着无效。
+
+    引擎级行为上面那条钉"被取消的整段跳过"；这条钉写入面——``_yijue_cancel`` 只把
+    本回合取消位上的那些座位交给 ``mark_targets_ineffective``（读回面是同一份判据）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills.hero_mou_gong_neng import (
+        _yijue_cancel,
+        _yijue_mark_cancel,
+    )
+    from sgs.skills.negation import target_is_ineffective
+
+    peach = _zl_card("peach")
+    state = _gy_state(hand=(peach,), foes=((),))
+    _yijue_mark_cancel(state, 0, 1)
+    frame = SimpleNamespace(
+        data={
+            "skill_owner": 0,
+            "card": state.card(peach),
+            "targets": (0, 1),
+        }
+    )
+    _yijue_cancel(SimpleNamespace(state=state), frame)
+
+    assert target_is_ineffective(frame, 1) is True, "取消位上的座位被写入无效目标"
+    assert target_is_ineffective(frame, 0) is False, "同一次使用里的其它目标不跟着无效"
+
+
+
+def test_mou_wusheng_does_not_draw_when_yijue_cancelled_the_target() -> None:
+    """窗口 1 报障的口径（用户 2026-12-08）：被义绝取消的座位**没有**"指定为目标后"这个时点。
+
+    义绝写的是「你使用牌指定其为目标时，取消之」——指定那一刻就取消了，武圣② 的
+    「指定其为目标后摸两张」因此**不触发**（"现在是能摸牌（bug），预期为不能摸牌"），
+    而且第三项的"用了几张"也不该记（那张【杀】对它而言没有生效）。
+    """
+    from sgs.skills.hero_mou_gong_neng import _yijue_mark_cancel
+
+    slash = cards_of_type(PACK, "slash")[0]
+    spare = cards_of_type(PACK, "dodge")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+
+    def run_once(*, cancelled: bool) -> tuple[int, int]:
+        state = _gy_state(hand=(slash, spare), foes=((peach,),))
+        if cancelled:
+            _yijue_mark_cancel(state, 0, 1)
+        state.player(0).mou_wusheng_target = 1
+        engine = Engine.from_state(state, seed=35)
+
+        def user(query):
+            if query.kind == QueryKind.PLAY_PHASE:
+                return _find(
+                    query,
+                    lambda a: isinstance(a, UseCard)
+                    and a.card.card_id == slash
+                    and a.card.type == "slash"
+                    and a.targets == (1,),
+                ) or _find(query, lambda a: isinstance(a, EndPhase))
+            return None
+
+        # 停在"那张【杀】已经打完"这一刻：出牌阶段一结束字段 / 手牌上限都会介入，
+        # 读到的就不是"摸没摸两张"了。
+        run_until(
+            engine,
+            [Scripted(user), Scripted()],
+            lambda e: any(
+                isinstance(getattr(record, "action", None), UseCard)
+                and int(getattr(record.action.card, "card_id", -1)) == slash
+                for record in e.records
+            ),
+        )
+        announced = {
+            (event.seat, event.skill_id) for event in engine.skill_activations
+        }
+        return (0, MOU_WUSHENG) in announced, len(engine.state.player(0).hand)
+
+    cancelled_announced, cancelled_hand = run_once(cancelled=True)
+    live_announced, live_hand = run_once(cancelled=False)
+    assert cancelled_announced is False, "取消的指定不触发武圣②（连演出都不该有）"
+    assert live_announced is True, "没被取消的同一张【杀】照常触发（对照组）"
+    # 两次只差"那一次指定触不触发武圣②"：摸两张 ⇒ 手牌数差 2。
+    assert live_hand - cancelled_hand == 2, "武圣② 的摸两张不触发（对照组差两张）"
+
+
+def test_mou_yijue_badge_counts_recorded_seats_and_lists_their_names() -> None:
+    """座位标签「义绝：N」（窗口 1 点名要组件）：N = 整局已记录人数，悬浮列出名字。"""
+    # 投影（`sgs_web`）只在 ``tools/`` 下：与 ``tests/test_web.py`` 同一手法先插路径。
+    import sys
+    from pathlib import Path
+
+    for _entry in (
+        Path(__file__).resolve().parent.parent / "tools",
+        Path(__file__).resolve().parent.parent / "src",
+    ):
+        if str(_entry) not in sys.path:
+            sys.path.insert(0, str(_entry))
+
+    from sgs.skills.hero_mou_gong_neng import _yijue_mark_used
+    from sgs_web.projection import seat_hero_tags
+
+    state = build_state(
+        pack=load_content_pack(deck_profile="standard_108"),
+        seats=[
+            SeatSpec(hero="mou_guanyu", hp=4, hp_max=4),
+            SeatSpec(hero="caocao", hp=4, hp_max=4),
+            SeatSpec(hero="liubei", hp=4, hp_max=4),
+        ],
+        rule_config=RuleConfig(player_count=4),
+    )
+
+    def tag() -> dict:
+        return next(
+            (entry for entry in seat_hero_tags(state, 0) if entry.get("tag") == "义绝"),
+            None,
+        )
+
+    assert tag() is None, "一次都没记录过 ⇒ 不画"
+    _yijue_mark_used(state, 0, 1)
+    first = tag()
+    assert first["label"] == "义绝：1"
+    assert "曹操" in first["description"], "悬浮说明带上被记录的角色名"
+    _yijue_mark_used(state, 0, 0)  # 座位 0 = 谋关羽自己（记录面按座位，不按敌我）
+    second = tag()
+    assert second["label"] == "义绝：2"
+    assert "谋关羽" in second["description"] and "曹操" in second["description"]
+
+
+def test_mou_yijue_prevent_and_wusheng_draw_announce_the_skill() -> None:
+    """窗口 1 的演出口径：义绝防止伤害时、武圣② 摸两张时，都要进 ``skill_activations``
+    （接入层据此亮墨字 + 播语音）。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _gy_state(
+        hand=(slash,), foes=((cards_of_type(PACK, "peach")[0],),), foe_hp=1
+    )
+    engine = Engine.from_state(state, seed=36)
+
+    def user(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            return _find(
+                query,
+                lambda a: isinstance(a, UseCard)
+                and a.card.type == "slash"
+                and a.targets == (1,),
+            ) or _find(query, lambda a: isinstance(a, EndPhase))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    announced = {(event.seat, event.skill_id) for event in engine.skill_activations}
+    assert (0, MOU_YIJUE) in announced, "义绝防止伤害时要公告（墨字 + 语音）"
+    assert (0, MOU_WUSHENG) in announced, "武圣② 摸两张时要公告（墨字 + 语音）"
+
+
+def test_mou_wusheng_draw_announce_is_not_duplicated_for_a_converted_slash() -> None:
+    """转化出来的那张【杀】只公告**一次**（用户 2026-12-08 的"演出两遍"纪律）。
+
+    转化候选被接受时引擎已经记过一次发动；②的摸牌若再公告就是同一个技能在同一瞬间
+    连播两遍。普通【杀】则只由②公告一次。
+    """
+    peach = cards_of_type(PACK, "peach")[0]
+    state = _gy_state(hand=(peach,), foes=((_zl_card("dodge"),),))
+    engine = Engine.from_state(state, seed=37)
+    submitted: list = []
+
+    def user(query):
+        # 第一步：出牌阶段开始时选定座 1（②的三项效果都收窄到它）。
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_WUSHENG:
+            return _find(query, lambda a: isinstance(a, ActivateSkill))
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "wusheng:seat":
+            return _find(
+                query, lambda a: isinstance(a, SelectOption) and a.choice == "seat:1"
+            )
+        if query.kind != QueryKind.PLAY_PHASE:
+            return None
+        steps = (query.transform_preactivations or {}).get(MOU_WUSHENG)
+        if not steps:
+            return _find(query, lambda a: isinstance(a, EndPhase)) if submitted else None
+        if submitted:
+            return _find(query, lambda a: isinstance(a, EndPhase))
+        # 第二步：把【桃】转成普通【杀】打向已选定的座 1（②的摸两张会触发）。
+        action = ActivateSkill(
+            skill_id=MOU_WUSHENG,
+            picks=(peach,),
+            choices=("slash", "seat:1"),
+            answers_seq=query.seq,
+        )
+        submitted.append(action)
+        return action
+
+    # 停在"②的摸两张真的跑了"这一刻（出牌阶段一结束计数就清），再数公告条数。
+    run_until(
+        engine,
+        [Scripted(user), Scripted()],
+        lambda e: e.state.player(0).mou_wusheng_slash_count >= 1,
+    )
+    assert engine.state.player(0).mou_wusheng_slash_count == 1, "②的摸两张确实触发了"
+    events = [
+        event for event in engine.skill_activations if event.skill_id == MOU_WUSHENG
+    ]
+    assert len(events) == 1, f"同一次转化使用只公告一次（实得 {len(events)} 次）"

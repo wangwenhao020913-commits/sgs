@@ -398,6 +398,14 @@ ALLOWLIST: dict[Site, Rule] = {
         "_rende_mou_response_names",
         'if required == "slash" or required in _RENDE_MOU_SLASH_NAMES:',
     ): Rule(NORMAL, 1, "窗口的 `required` 是**窗口事实**（要【杀】族时窗口自己给 `slash`）；这里只决定「哪些名字给玩家挑」，产物族判据走 `pure_virtual_card` 的行为表"),
+    # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】① 的**产物闭集**（一张手牌当
+    # "任意一种【杀】"⇒ 普通 / 火 / 雷三选一）。与【仁德】③ 同一姿态：这是"让玩家挑哪个
+    # 产物名"的清单，判族（这张牌是不是杀族）走产物行为表，不在这里判。
+    (
+        "src/sgs/skills/hero_mou_gong_neng.py",
+        "_WUSHENG_PRODUCTS",
+        '_WUSHENG_PRODUCTS: tuple[str, ...] = ("slash", "fire_slash", "thunder_slash")',
+    ): Rule(NORMAL, 1, "【武圣】① 的产物名字闭集（三选一），不是判族；产物族判据走 `CANDIDATES` / 产物行为表"),
     # 【激将】选项 1 的产物：牌面写「视为对其使用一张【杀】」⇒ 纯虚拟**普通**【杀】
     # （无属性），有意 normal-only。
     (

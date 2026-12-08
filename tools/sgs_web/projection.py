@@ -51,6 +51,7 @@ from sgs.effects import (
 from sgs.engine import record_json
 from sgs.skills import (
     JIJIANG_MOU,
+    MOU_YIJUE,
     SIZI,
     XIEZHI,
     ZHANGWU,
@@ -75,6 +76,7 @@ from sgs.skills import (
     SkillSourceKind,
     BadgeScope,
     yiyun_recorded_suits,
+    yijue_recorded_seats,
     avatar_skill_rows,
     awakening_skill_awakened,
     conversion_offers_by_source,
@@ -2263,6 +2265,32 @@ def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+def _mou_yijue_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """谋关羽【义绝】的座位标签「义绝：N」+ 悬浮列出记录过的名字
+    （mou-gong-neng-zhangliao-guanyu 票 04；用户 2026-12-08 窗口 1 点名要组件）。
+
+    N = **整局**已经防止过濒死伤害的角色数（这些角色此后不会再触发义绝，也因此在
+    本回合结束前不能再被谋关羽以牌指定）。判据一字不改地取技能侧的公开读口
+    :func:`sgs.skills.yijue_recorded_seats`：投影**不重算位段**，也不按技能 id 猜。
+
+    **N = 0 ⇒ 不画**（``None``）：与【肆恣】/【章武】的"未激活不画"同一档；``SELF`` 档的
+    实例闸兜住"失去 / 失效 ⇒ 不画"。名字按座位现取（``_seat_name``），没有武将时退成
+    ``N号位``——与 ``_seat_label`` 同一口径，不编名字。
+    """
+    seats = yijue_recorded_seats(state, int(seat))
+    if not seats:
+        return None
+    names = []
+    for target in seats:
+        name = _seat_name(state, int(target))
+        names.append(f"{name}（{target}号位）" if name else f"{target}号位")
+    return {
+        "tag": "义绝",
+        "label": f"义绝：{len(seats)}",
+        "description": "已防止过濒死伤害（义绝不再对其生效）：" + "、".join(names),
+    }
+
+
 def _xiezhi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """势钟会【挟志】的座位标签「挟志：出杀次数 +N」（bingshi-shi-zhonghui 票 10 / Q18）。
 
@@ -2337,6 +2365,10 @@ BADGE_PROVIDERS: Mapping[
         # 「肆恣 X」（X = 剩余回合；额外分支加「（额外）」），未激活不画。判据 = 技能侧的
         # `sizi_window`（public 读口），`SELF` 档的实例闸兜住 "失效 / 失去 ⇒ 不画"。
         SIZI: ((BadgeScope.SELF, _sizi_badge),),
+        # 谋攻篇-能包·谋关羽【义绝】（mou-gong-neng-zhangliao-guanyu 票 04；用户 2026-12-08
+        # 窗口 1 点名要组件）：「义绝：N」（N = 整局已记录的人数），悬浮列出这些名字。
+        # 判据 = 技能侧的 `yijue_recorded_seats`（整局位段，public 读口）；N = 0 不画。
+        MOU_YIJUE: ((BadgeScope.SELF, _mou_yijue_badge),),
         # 兵势篇-势包·势钟会【挟志】（bingshi-shi-zhonghui 票 10 / Q18）：自己座位上的
         # 「挟志：出杀次数 +N」（N = 累计永久加成；N=0 不画）。手牌上限那半由既有的通用
         # 派生量「手牌上限永久+N」画一次，**不重复登记**。判据 = 技能侧的
@@ -4107,15 +4139,23 @@ def _preview_supported(query: Any) -> bool:
     清单），整问都不声明，界面照旧读各步的静态池。曾经写成 any ⇒ 点【丈八蛇矛】就发一次
     预览、端点按"没有预发动清单"拒掉、界面落到「取不到候选，请重试」（用户 2026-11-18
     实机报障）。
+
+    **转化清单（``transform_preactivations``）一律不算**，即使这条技能的 id 另有一条流水线：
+    转化清单由**转化提供者**现算（来源组 → 产物 → 目标），不是 ``SkillFlow`` 渲染出来的，
+    预览端点拿 ``Step.order`` 回指流水线只会指到别的步骤。谋关羽【武圣】是第一条"转化清单
+    + 出牌阶段开头的座位步流水线"同 id 并存的技能：``flow_for`` 会返回那条座位流水线，
+    于是整问声明了 ``preview``，玩家一点转化清单就落到「取不到候选，请重试」（用户
+    2026-12-08 窗口 1 实机报障）。判据按**清单来源**（这张表本身）而不是按技能 id。
     """
     from sgs.skills import flow_for
 
+    if getattr(query, "transform_preactivations", None):
+        return False
     timing = getattr(query, "timing", None)
     issued: list[str] = []
     for attribute in (
         "activation_preactivations",
         "preactivations",
-        "transform_preactivations",
     ):
         for skill_id, steps in (getattr(query, attribute, None) or {}).items():
             if steps:

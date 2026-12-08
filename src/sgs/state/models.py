@@ -829,6 +829,22 @@ class Player(BaseModel):
     落下（``sgs.skills.beishui.run_beishui`` 的"同一 pass"）。**不发 delta**：与
     ``zhaxiang_active`` 同姿态。
     """
+    mou_wusheng_target: int | None = None
+    """谋关羽【武圣】②的**本阶段**选定角色（mou-gong-neng-zhangliao-guanyu 票 04）。
+
+    牌面「出牌阶段开始时…你获得以下效果直至此阶段结束」——三项效果都按这个座位收窄
+    （对其出【杀】无距离 / 无次数、指定其为目标后摸两张、三张之后把它移出目标池）。
+    写入唯一入口 = :meth:`Engine.set_mou_wusheng_target`；清理点 = 该座位的
+    ``_phase_play_end``（"本阶段"的右界）与 ``_clear_turn_effects`` 兜底。
+    **不发 delta**（与 ``yilie_*`` / ``xiongluan_target`` 同姿态：没有 JSON 读者，
+    回放按同一次发动重建）。
+    """
+    mou_wusheng_slash_count: int = 0
+    """本阶段**已经对其使用过几张【杀】**（"三张之后不再成为目标"的计数器）。
+
+    写入唯一入口 = :meth:`Engine.note_mou_wusheng_slash`（``USE_AFTER_DESIGNATE_TARGET``
+    的钩子调）；与 :attr:`mou_wusheng_target` 同一条清理点。**不发 delta**。
+    """
     shejian_slash_card: int | None = None
     shejian_slash_targets: tuple[int, ...] = ()
     """群英包·「锋势」祢衡【舌剑】的「正在结算的舌剑之【杀】」标记（qunying 票 05）。

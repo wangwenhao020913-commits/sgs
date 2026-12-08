@@ -1303,7 +1303,9 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 真名 95 不变、
   // 版本 142 → 143。
   // shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 真名 97 → 98、版本 147 → 148。
-  ui.state.heroCatalog.length === 98 && catalogVersions.length === 150,
+  // mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池里：
+  // 标准版 / 界版 / 锋版同真名一局只出一个）⇒ 真名 98 不变、版本 150 → 151。
+  ui.state.heroCatalog.length === 98 && catalogVersions.length === 151,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -1432,11 +1434,13 @@ check("⓪22 将池按真名分组渲染（一行一个真名、行内 1–3 个
     $("hero-pool").children[at].getAttribute("data-true-name") === group.true_name
     && $("hero-pool").children[at].children.length === group.versions.length + 1),
   `行 ${$("hero-pool").children.length} / 真名 ${ui.state.heroCatalog.length}`);
-check("⓪23 同一真名的各版本在同一行（关羽 / 界关羽 / 锋·关羽）",
-  poolCells("关羽").length === 3
+// mou-gong-neng-zhangliao-guanyu 票 04：谋关羽（真名「关羽」已在池）⇒ 同一行 3 → 4 版。
+check("⓪23 同一真名的各版本在同一行（关羽 / 界关羽 / 锋·关羽 / 谋关羽）",
+  poolCells("关羽").length === 4
   && poolCells("关羽")[0].getAttribute("data-hero-id") === "guanyu"
   && poolCells("关羽")[1].getAttribute("data-hero-id") === "jie_guanyu"
-  && poolCells("关羽")[2].getAttribute("data-hero-id") === "feng_guanyu",
+  && poolCells("关羽")[2].getAttribute("data-hero-id") === "feng_guanyu"
+  && poolCells("关羽")[3].getAttribute("data-hero-id") === "mou_guanyu",
   poolCells("关羽").map((cell) => cell.getAttribute("data-hero-id")).join(","));
 
 // 点一格 = 禁掉这一版（灰 + aria-pressed=false）；同真名的另一版仍是可用（粒度是版本）。
@@ -35335,22 +35339,24 @@ const edDescriptionTable = JSON.parse(
 const edCatalogGets = calls.filter(
   (call) => call.method === "GET" && call.path === "/api/skill-catalog");
 
-// SPC-01：进页一条目录请求 + 「武圣」命中两条同名的不同拥有者。
+// SPC-01：进页一条目录请求 + 「武圣」命中三条同名的不同拥有者。
 edSkillSearch("武圣");
 const edWusheng = edSkillResults();
-check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 两条（关羽 / 界关羽），行里带拥有者",
+check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣」⇒ 三条（关羽 / 界关羽 / 谋关羽），行里带拥有者",
   edCatalogGets.length === 1
   // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250；
   // 2026-12-07 closeout 对齐当时真值 282：势钟会四条 + 早期合并漏同步；
   // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 284；
   // 2026-12-08 谋公孙瓒两条 / 势陆郁生两条 ⇒ 292；同日谋姜维两条 + 谋张辽两条（本票）
-  // ⇒ 当前真值 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 303
-  && edWusheng.length === 2
+  // ⇒ 当前真值 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）；
+  // 同日谋关羽两条（武圣 / 义绝）⇒ 303 → 305。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 305
+  && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
-    ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
+    ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
   && String(edWusheng[0].textContent).includes("关羽")
-  && String(edWusheng[1].textContent).includes("界关羽"),
+  && String(edWusheng[1].textContent).includes("界关羽")
+  && String(edWusheng[2].textContent).includes("谋关羽"),
   `GET=${edCatalogGets.length} 目录=${Object.keys(ui.state.script.catalog || {}).length}`
     + ` 结果=${edWusheng.map((node) => node.textContent).join(" | ")}`);
 
@@ -35381,8 +35387,9 @@ await scriptClick(edSkillResult("hero.zhangfei.paoxiao"));
 edSkillSearch("武圣");
 const edFullResults = edSkillResults();
 const edFullHint = byClass($("script-editor-form"), "script-editor-skill-full");
+// 谋关羽【武圣】进目录后，「武圣」检索 = 3 行（关羽 / 界关羽 / 谋关羽），三条一起置灰。
 check("SPC-03 加满 4 条 ⇒ 结果行全置灰 + 提示（initial_skills 上限 4）",
-  edSkillRows().length === 4 && edFullResults.length === 2
+  edSkillRows().length === 4 && edFullResults.length === 3
   && edFullResults.every((node) => node.disabled === true)
   && edFullHint.length === 1 && String(edFullHint[0].textContent).includes("4"),
   `行=${edSkillRows().length} 结果=${edFullResults.length}`
@@ -35564,11 +35571,11 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ 151（谋张辽进池，2026-12-08）；
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **152**（谋张辽 / 谋关羽进池，2026-12-08）；
  *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 146
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（151 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 151
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（152 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 152
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -35586,8 +35593,9 @@ edHeroSearch("jie_guanyu");
 const edByIdIds = edHeroResults().map((node) => node.getAttribute("data-hero-id"));
 edHeroSearch("能人");
 const edNengren = edHeroResults();
-check("RSP-02 检索「关羽」⇒ 四个版本一起出来；检索 id / 未启用武将也能命中（目录跨全部武将表）",
-  setEquals(edGuanyuIds, ["guanyu", "jie_guanyu", "shen_guanyu_mobile", "feng_guanyu"])
+// mou-gong-neng-zhangliao-guanyu 票 04：谋关羽 ⇒ 四个版本 → 五个版本。
+check("RSP-02 检索「关羽」⇒ 五个版本一起出来；检索 id / 未启用武将也能命中（目录跨全部武将表）",
+  setEquals(edGuanyuIds, ["guanyu", "jie_guanyu", "shen_guanyu_mobile", "feng_guanyu", "mou_guanyu"])
   && setEquals(edByIdIds, ["jie_guanyu"])
   && edNengren.length === 1
   && edNengren[0].getAttribute("data-hero-id") === "nengren"

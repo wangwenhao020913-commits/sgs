@@ -248,6 +248,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "option": StepVisibility.PUBLIC,
         "card": StepVisibility.PUBLIC,
     },
+    # 谋攻篇-能包·谋关羽（mou-gong-neng-zhangliao-guanyu 票 04）：【武圣】② 的选人是座位
+    # 事实（公开）。①的转化产物是"手牌当【杀】"，清单里的来源牌本身就是手牌 ⇒ 由
+    # `CARD_RESOLUTION_VISIBILITY` 一类的既有口径管，不在这里重复登记。
+    "hero.mou_guanyu.wusheng": {"seat": StepVisibility.PUBLIC},
     "hero.mayunlu.fengpo": {"option": StepVisibility.PUBLIC},
     "hero.pangde_mobile.mengjin": {"card": StepVisibility.PUBLIC},
     "hero.pangtong_sp.guolun": {

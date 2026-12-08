@@ -37,16 +37,25 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.data import Category, ChargeDecl, SkillType, card_category, hero_skill_id
+from sgs.data import (
+    Category,
+    ChargeDecl,
+    Identity,
+    SkillType,
+    card_category,
+    hero_skill_id,
+)
 from sgs.effects import (
+    CandidateScope,
     CarrierKind,
     Modifier,
     ModifierContext,
     ModifierPoint,
     behavior_for,
+    damage_amount,
     is_slash,
 )
-from sgs.resolution import Control, Frame
+from sgs.resolution import Control, Frame, Tag, add_tag, has_tag
 from sgs.state import (
     FrameKind,
     GameState,
@@ -61,6 +70,7 @@ from sgs.timing import Timing
 
 from .catalog import (
     MATCH_OWNER_KEY,
+    BadgeKind,
     Hook,
     RejudgeOriginal,
     SkillDef,
@@ -79,6 +89,8 @@ from .awakening import awakening_skill_verdict
 from .beishui import BEISHUI_SUFFIX, beishui_id, beishui_options, run_beishui
 from .flow import PickCards, PickOption, PickSeats, SkillFlow
 from .move_after import gains_card, loses_card, move_event
+from .negation import mark_targets_ineffective
+from .virtual import single_conversion
 
 __all__ = [
     "BEIFA_EFFECT",
@@ -107,6 +119,11 @@ __all__ = [
     "MOU_TUXI_FLOW",
     "MOU_ZHANGLIAO",
     "mou_zhangliao_skill_definitions",
+    "MOU_GUANYU",
+    "MOU_WUSHENG",
+    "MOU_YIJUE",
+    "mou_guanyu_skill_definitions",
+    "yijue_recorded_seats",
 ]
 
 MOU_ZHUGEXIN = "mou_zhugejin"
@@ -1875,3 +1892,500 @@ _MOU_DENGFENG_DEF = SkillDef(
 def mou_zhangliao_skill_definitions() -> tuple[SkillDef, ...]:
     """谋张辽住本模块的两条（【突袭】【登锋】）。"""
     return (_MOU_TUXI_DEF, _MOU_DENGFENG_DEF)
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋关羽【武圣】【义绝】（mou-gong-neng-zhangliao-guanyu 票 04）
+#
+# 牌面（用户素材 `/mnt/d/SGS_HEROS/谋攻篇-能包/谋关羽/技能.txt` 逐字）：
+#
+#     武圣
+#     　①你可以将一张手牌当任意一种【杀】使用或打出；
+#     　②出牌阶段开始时，你可以选择一名主公以外的其他角色，然后你获得以下效果直至此阶段结束：
+#     　　1.你对其使用【杀】无距离无次数限制；2.你使用【杀】指定其为目标后，你摸两张牌；
+#     　　3.你对其使用三张【杀】后，其不再成为你使用【杀】指定的目标。
+#
+#     义绝
+#     　锁定技，当一名其他角色于你的回合内受到你造成的伤害时，若此伤害会令其进入濒死状态，
+#     　则你防止之（每名角色限一次）。若如此做，直至本回合结束，你使用牌指定其为目标时，
+#     　取消之。
+#
+# 用户 2026-12-08 签的口径：① 一律按素材文本（**不做模式分支**）：武圣① 三种产物、
+# 武圣② **任何模式统一摸两张**、义绝**一整局**每名角色限一次；② 武圣② 的选定角色与
+# 用杀数住 `Player` 字段（`mou_wusheng_*`）；③「取消之」= **目标级无效**（A 层：牌照常
+# 指定、轮到该目标时终止结算，**其它目标不受影响**）；④「会令其进入濒死」取**最终伤害值**
+# （过完四段修饰器链，与【驭雳】② 同一读法）；⑤「主公以外」在无身份 / PvE（没有主公）时
+# **不排除任何人**。
+# ---------------------------------------------------------------------------
+
+MOU_GUANYU = "mou_guanyu"
+"""谋关羽的武将 id（`files/heroes.mou_gong_neng.json`）。"""
+
+MOU_WUSHENG = hero_skill_id(MOU_GUANYU, "wusheng")
+"""【武圣】的全限定技能 id（短 id 已有标 / 界两版，本票是第三版 ⇒ 一切前缀用 `mou_`）。"""
+
+MOU_YIJUE = hero_skill_id(MOU_GUANYU, "yijue")
+"""【义绝】的全限定技能 id。"""
+
+_WUSHENG_PRODUCTS: tuple[str, ...] = ("slash", "fire_slash", "thunder_slash")
+"""「任意一种【杀】」的三种产物（普通 / 火 / 雷；牌名 id 由数据层给）。"""
+
+_WUSHENG_SCOPES: tuple[CandidateScope, ...] = (
+    CandidateScope.PLAY,
+    CandidateScope.RESPOND,
+)
+"""使用（出牌阶段）与打出（响应窗口）两档——牌面写「使用**或打出**」。"""
+
+_WUSHENG_LOCK_AFTER = 3
+"""「你对其使用**三张**【杀】后，其不再成为你使用【杀】指定的目标」的那个 3。"""
+
+_WUSHENG_DRAWN = "mou_wusheng_drawn"
+"""帧私有：这一次"指定其为目标"的摸两张已经结算（重入不重摸）。"""
+
+
+def _mou_wusheng_lord(state: GameState) -> int | None:
+    """当前的主公座位（无身份局 / PvE 没有主公 ⇒ ``None``）。"""
+    for player in state.players:
+        if player.identity is Identity.LORD:
+            return player.seat
+    return None
+
+
+def _mou_wusheng_seat_pool(
+    state: GameState, frame: Frame, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """「一名**主公以外**的**其他**角色」：不含自己、不含主公（没有主公 ⇒ 只排除自己）。"""
+    del frame, chosen
+    lord = _mou_wusheng_lord(state)
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and player.seat != owner and player.seat != lord
+    )
+
+
+def _mou_wusheng_condition(host: Any, frame: Frame) -> bool:
+    """「出牌阶段开始时」= **我的**出牌阶段（本时机对每个座位各派发一次）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    return bool(_mou_wusheng_seat_pool(host.state, frame, int(owner), ()))
+
+
+def _mou_wusheng_effect(host: Any, frame: Frame, answers: Any) -> Control:
+    """提交点：把选定角色写进 `Player.mou_wusheng_target`（本阶段三项效果的收窄面）。
+
+    **不在这里公告**（与【鹰视】/【覆朝】同一条纪律，用户 2026-12-08 窗口 1 的"演出"口径）：
+    这一支是可选段，接入层已从记录流里那条已接受的 ``ActivateSkill`` 派生了一次演出
+    （``skill_events_after`` 通道 ①），再 ``announce_skill`` 就是两遍。
+    """
+    owner = int(frame.data["skill_owner"])
+    target = int(answers["seat"][0])
+    host.set_mou_wusheng_target(owner, target)
+    return None
+
+
+MOU_WUSHENG_FLOW = SkillFlow(
+    name="mou_wusheng",
+    steps=(
+        PickSeats(
+            lo=1,
+            hi=1,
+            pool=_mou_wusheng_seat_pool,
+            optional=False,
+            key="seat",
+        ),
+    ),
+    effect=_mou_wusheng_effect,
+)
+"""【武圣】②的第一步：选一名主公以外的其他角色（无主公 ⇒ 其他存活角色）。"""
+
+
+def _mou_wusheng_candidates(state: GameState, ctx: Any, current: Any) -> Any:
+    """【武圣】①：**每张手牌 × 三种【杀】**各一条候选（清单由"产物步"让玩家挑）。
+
+    与【章武】同一构造器（`single_conversion`）：散装转化的产物按声明现算，塞不进 H 族
+    静态 `target_type_id`。**声明 `virtual_type_ids` 是硬要件**：漏了它候选会在内部池里
+    存在、界面上一条都点不到（章武票的实机报障）。
+    """
+    if ctx.card is not None or ctx.owner != ctx.subject:
+        return current
+    cards = tuple(state.player(ctx.subject).hand)
+    if not cards:
+        return current
+    found = list(current)
+    for product in _WUSHENG_PRODUCTS:
+        found.extend(
+            single_conversion(
+                state,
+                ctx,
+                target_type_id=product,
+                cards=cards,
+                scopes=_WUSHENG_SCOPES,
+            )
+        )
+    return tuple(found)
+
+
+def _mou_wusheng_designate_condition(host: Any, frame: Frame) -> bool:
+    """「你使用【杀】指定其为目标后」：这次使用是我、牌是【杀】族、目标含选定座位。
+
+    **被【义绝】取消的座位不触发**（用户 2026-12-08 窗口 1 报障的口径）：义绝写的是
+    「你使用牌指定其为目标时，**取消之**」——指定那一刻就取消了，故这一座位的
+    「指定其为目标**后**」时点根本不存在，武圣② 的摸两张 / 记一张都不发生。
+    其它目标不受影响（Q6-A）：本条件只看**选定座位**这一位。
+    """
+    # **条件**里读 `MATCH_OWNER_KEY`（派发环求值条件时 `skill_owner` 还没写；那两个键由
+    # `_enter_skill_keys` 在**回调前**才落，见 `catalog._run_item`）。
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    state = host.state
+    target = state.player(int(owner)).mou_wusheng_target
+    if target is None or not state.player(target).alive:
+        return False
+    if _yijue_cancel_active(state, int(owner), target):
+        return False
+    card = frame.data.get("card")
+    if card is None or not is_slash(behavior_for(card)):
+        return False
+    return target in tuple(int(seat) for seat in (frame.data.get("targets") or ()))
+
+
+def _mou_wusheng_draw_announce(state: GameState, frame: Frame) -> bool:
+    """②效果 2 的摸牌要不要公告（`Hook.announce` 的谓词形态）。
+
+    **这张【杀】本身就是我用【武圣】①转化出来的** ⇒ 不重复公告：转化候选被接受的那一刻
+    引擎已经记过一次发动（`note_skill_activation`，同一个技能、同一瞬），再公告一次就是
+    同一条语音连播两遍（用户 2026-12-08 报障"演出两遍"那条纪律）。
+    普通【杀】/ 别的技能转出来的【杀】照常公告。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    card = frame.data.get("card")
+    if owner is None or card is None or not getattr(card, "virtual_sources", ()):
+        return True
+    from .heroes import conversion_skill_ids
+
+    return MOU_WUSHENG not in conversion_skill_ids(state, int(owner), card)
+
+
+def _mou_wusheng_designate(host: Any, frame: Frame) -> Control:
+    """指定其为目标后：**记一张**（第三项）并摸**两张**（第二项；任何模式统一两张）。
+
+    帧私有完成位**先落再摸**：摸牌会内联派发"获得牌后"钩子并可能挂起，重入不重摸。
+    """
+    if frame.data.get(_WUSHENG_DRAWN):
+        return None
+    frame.data[_WUSHENG_DRAWN] = True
+    owner = int(frame.data["skill_owner"])
+    host.note_mou_wusheng_slash(owner)
+    return host.draw_for_hand(frame, owner, 2)
+
+
+def _mou_wusheng_range_exempt(state: GameState, ctx: Any, current: Any) -> Any:
+    """效果 1（距离）：我对其使用【杀】**无距离限制**（只跳过距离两条判据）。"""
+    if ctx.owner != ctx.subject or ctx.card is None:
+        return current
+    if not is_slash(behavior_for(ctx.card)):
+        return current
+    target = state.player(ctx.subject).mou_wusheng_target
+    if target is None or not state.player(target).alive:
+        return current
+    return (*current, target)
+
+
+def _mou_wusheng_count_exempt(state: GameState, ctx: Any, current: Any) -> Any:
+    """效果 1（次数）：这一次使用的目标集合 ⊆ {其} ⇒ 不受次数上限。"""
+    if ctx.owner != ctx.subject or not ctx.use_targets or ctx.card is None:
+        return current
+    if not is_slash(behavior_for(ctx.card)):
+        return current
+    target = state.player(ctx.subject).mou_wusheng_target
+    if target is None or not state.player(target).alive:
+        return current
+    if any(int(seat) != target for seat in ctx.use_targets):
+        return current
+    return True
+
+
+def _mou_wusheng_target_pool(state: GameState, ctx: Any, current: Any) -> Any:
+    """效果 3：对其使用三张【杀】之后，**把它从我使用【杀】的目标池里剔掉**（只收窄）。"""
+    if ctx.owner != ctx.subject or ctx.card is None:
+        return current
+    if not is_slash(behavior_for(ctx.card)):
+        return current
+    player = state.player(ctx.subject)
+    target = player.mou_wusheng_target
+    if target is None or player.mou_wusheng_slash_count < _WUSHENG_LOCK_AFTER:
+        return current
+    return tuple(seat for seat in current if int(seat) != target)
+
+
+_MOU_WUSHENG_DEF = SkillDef(
+    skill_id=MOU_WUSHENG,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.PHASE_PLAY_START,
+            flow=MOU_WUSHENG_FLOW,
+            condition=_mou_wusheng_condition,
+        ),
+        # 「指定其为目标后你摸两张」——牌面没有「可以」⇒ 强制段（不问）。
+        # `announce=True`：强制段默认静默，用户 2026-12-08 窗口 1 点名"②效果 2 摸牌时也要
+        # 演出（语音 + 墨字）" ⇒ 这一钩子运行即公告一次（`skill_events_after` 通道 ②）。
+        Hook(
+            Timing.USE_AFTER_DESIGNATE_TARGET,
+            handler=_mou_wusheng_designate,
+            condition=_mou_wusheng_designate_condition,
+            forced=True,
+            announce=_mou_wusheng_draw_announce,
+        ),
+    ),
+    modifiers=(
+        Modifier(ModifierPoint.CANDIDATES, _mou_wusheng_candidates),
+        Modifier(ModifierPoint.TARGET_RANGE_EXEMPT, _mou_wusheng_range_exempt),
+        Modifier(ModifierPoint.COUNT_EXEMPT, _mou_wusheng_count_exempt),
+        Modifier(ModifierPoint.TARGET_POOL, _mou_wusheng_target_pool),
+    ),
+    virtual_type_ids=_WUSHENG_PRODUCTS,
+    requirement=(
+        "①你可以将一张手牌当任意一种【杀】使用或打出；②出牌阶段开始时，你可以选择一名"
+        "主公以外的其他角色，然后你获得以下效果直至此阶段结束：1.你对其使用【杀】无距离"
+        "无次数限制；2.你使用【杀】指定其为目标后，你摸两张牌；3.你对其使用三张【杀】后，"
+        "其不再成为你使用【杀】指定的目标"
+    ),
+    step_requirements={"seat": "选择一名主公以外的其他角色"},
+)
+"""【武圣】：散装三产物转化（`CANDIDATES`）+ 阶段钩子 + 三条连续型修饰器。
+
+**一条声明装齐**：①②必须同一条 `SkillDef`（同 id 的两条会被 `CATALOG` 的字典推导静默
+覆盖，见 shapes §3.9）；转化那一半走 `CANDIDATES`（章武形状），②的选定角色住
+`Player.mou_wusheng_target`（用户 2026-12-08 裁 Q4）。
+"""
+
+_YIJUE_USED_SHIFT = 150
+"""【义绝】"本局每个角色限一次"的**已触发**座位掩码起点（8 位，座位 0..7）。
+
+作用域 = **整局**（用户 2026-12-08 口径；官方移动版文本「本局游戏每名角色限一次」）⇒ 住
+技能位段、回合末**不清**；失去技能时随实例 `prune_skill_state` 清掉。
+"""
+
+_YIJUE_CANCEL_SHIFT = 158
+"""【义绝】"直至本回合结束取消其为目标"的**本回合**座位掩码起点（8 位）。
+
+与 :data:`_YIJUE_USED_SHIFT` 分列：这一格**回合末清**（`TURN_END` 簿记段）。
+"""
+
+_YIJUE_USED_MASK = 0xFF << _YIJUE_USED_SHIFT
+"""「本局已触发」掩码（8 个座位）。"""
+
+_YIJUE_CANCEL_MASK = 0xFF << _YIJUE_CANCEL_SHIFT
+"""「本回合取消」掩码（8 个座位）。"""
+
+
+def _yijue_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的【义绝】实例键（含失效：失效 ≠ 失去）。"""
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == MOU_YIJUE:
+            return instance_key(instance)
+    return None
+
+
+def _yijue_flags(state: GameState, seat: int) -> int:
+    key = _yijue_key(state, seat)
+    if key is None:
+        return 0
+    return int(state.skill_state.get(key, 0))
+
+
+def _yijue_used(state: GameState, owner: int, target: int) -> bool:
+    return bool(
+        (_yijue_flags(state, owner) >> _YIJUE_USED_SHIFT) & (1 << target)
+    )
+
+
+def yijue_recorded_seats(state: GameState, owner: int) -> tuple[int, ...]:
+    """【义绝】**整局已记录**的座位（升序）。
+
+    公开读口，只读技能位段：网页座位的「义绝：N」标签读它（``sgs_web.projection`` 的
+    ``BADGE_PROVIDERS``），悬浮说明里的名字也由调用方按座位自己取。
+    """
+    flags = _yijue_flags(state, owner)
+    return tuple(
+        seat
+        for seat in range(len(state.players))
+        if (flags >> _YIJUE_USED_SHIFT) & (1 << seat)
+    )
+
+
+def _yijue_cancel_active(state: GameState, owner: int, target: int) -> bool:
+    return bool(
+        (_yijue_flags(state, owner) >> _YIJUE_CANCEL_SHIFT) & (1 << target)
+    )
+
+
+def _yijue_set_flag(state: GameState, owner: int, shift: int, target: int) -> None:
+    key = _yijue_key(state, owner)
+    if key is None:  # pragma: no cover - 条件已挡（实例在才有触发）
+        return
+    state.skill_state[key] = int(state.skill_state.get(key, 0)) | (
+        (1 << target) << shift
+    )
+
+
+def _yijue_mark_used(state: GameState, owner: int, target: int) -> None:
+    _yijue_set_flag(state, owner, _YIJUE_USED_SHIFT, target)
+
+
+def _yijue_mark_cancel(state: GameState, owner: int, target: int) -> None:
+    _yijue_set_flag(state, owner, _YIJUE_CANCEL_SHIFT, target)
+
+
+def _yijue_clear_cancel(state: GameState, owner: int) -> None:
+    """清"本回合取消"掩码（回合末）；整局"已触发"位**不动**。"""
+    key = _yijue_key(state, owner)
+    if key is None:
+        return
+    remaining = int(state.skill_state.get(key, 0)) & _YIJUE_USED_MASK
+    if remaining:
+        state.skill_state[key] = remaining
+    else:
+        state.skill_state.pop(key, None)
+
+
+def _yijue_final_amount(state: GameState, frame: Frame) -> int:
+    """本次伤害的**最终数值**（过完四段修饰器链；与【驭雳】② 同一读法）。
+
+    `DAMAGE_TAKE` 在 `damage_finalize_amount` **之前**，故这里替它算一次——同一个共享
+    读口（`damage_amount`）、同一条修饰器链，不另写一份判据。
+    """
+    return damage_amount(
+        state,
+        source=frame.data.get("source"),
+        target=int(frame.data["target"]),
+        card=frame.data.get("channel"),
+        base=int(frame.data.get("amount", 0)),
+        chain=bool(frame.data.get("chain")),
+        deal_bonus=int(frame.data.get("deal_bonus", 0)),
+        nature=frame.data.get("nature"),
+    )
+
+
+def _yijue_condition(host: Any, frame: Frame) -> bool:
+    """「一名其他角色于**你的回合内**受到**你造成的**伤害时，若此伤害会令其进入濒死状态」。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    state = host.state
+    if state.turn_seat != owner:
+        return False
+    if frame.data.get("source") != owner:
+        return False
+    target = frame.data.get("target")
+    if target is None or int(target) == owner:
+        return False
+    target = int(target)
+    if not state.player(target).alive:
+        return False
+    if has_tag(frame, Tag.PREVENTED):
+        return False
+    if _yijue_used(state, owner, target):
+        return False
+    amount = _yijue_final_amount(state, frame)
+    # 护甲先吸收：扣完护甲后剩余的伤害 ≥ 体力 ⇒ 会进入濒死。
+    return amount > 0 and amount >= state.player(target).hp + state.player(target).armor
+
+
+def _yijue_prevent(host: Any, frame: Frame) -> None:
+    """防止这次伤害（数值减 0、事件仍在），并记"本局已触发"与"本回合取消"两枚座位位。"""
+    owner = int(frame.data["skill_owner"])
+    target = int(frame.data["target"])
+    add_tag(frame, Tag.PREVENTED)
+    _yijue_mark_used(host.state, owner, target)
+    _yijue_mark_cancel(host.state, owner, target)
+
+
+def _yijue_cancel_condition(host: Any, frame: Frame) -> bool:
+    """「直至本回合结束，你使用牌指定其为目标时」：这次使用是我、目标里有本回合被取消的座位。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    if frame.data.get("card") is None:
+        return False
+    for target in frame.data.get("targets") or ():
+        if _yijue_cancel_active(host.state, int(owner), int(target)):
+            return True
+    return False
+
+
+def _yijue_cancel(host: Any, frame: Frame) -> None:
+    """**A 层**（目标级无效）：牌照常指定、轮到该目标时终止结算；**其它目标不受影响**。"""
+    owner = int(frame.data["skill_owner"])
+    targets = tuple(
+        int(target)
+        for target in (frame.data.get("targets") or ())
+        if _yijue_cancel_active(host.state, owner, int(target))
+    )
+    if targets and not frame.data.get("_yijue_cancelled"):
+        frame.data["_yijue_cancelled"] = True
+        mark_targets_ineffective(frame, targets)
+
+
+def _yijue_turn_end_condition(host: Any, frame: Frame) -> bool:
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    return owner is not None and host.state.turn_seat == int(owner)
+
+
+def _yijue_turn_end(host: Any, frame: Frame) -> None:
+    """「直至本回合结束」的右界：清"本回合取消"掩码（簿记段、不问、不公告）。"""
+    _yijue_clear_cancel(host.state, int(frame.data[MATCH_OWNER_KEY]))
+
+
+_MOU_YIJUE_DEF = SkillDef(
+    skill_id=MOU_YIJUE,
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        # `announce=True`：锁定技的强制段默认静默，用户 2026-12-08 窗口 1 点名"义绝防止
+        # 伤害时也要演出（语音 + 墨字）" ⇒ 这一钩子运行即公告一次。取消段 / 回合末簿记段
+        # **不**公告（前者不是"防止"，后者是纯簿记）。
+        Hook(
+            Timing.DAMAGE_TAKE,
+            condition=_yijue_condition,
+            handler=_yijue_prevent,
+            forced=True,
+            announce=True,
+        ),
+        Hook(
+            Timing.USE_AFTER_DESIGNATE_TARGET,
+            condition=_yijue_cancel_condition,
+            handler=_yijue_cancel,
+            forced=True,
+        ),
+        Hook(
+            Timing.TURN_END,
+            condition=_yijue_turn_end_condition,
+            handler=_yijue_turn_end,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    requirement=(
+        "锁定技，当一名其他角色于你的回合内受到你造成的伤害时，若此伤害会令其进入濒死状态，"
+        "则你防止之（每名角色限一次）。若如此做，直至本回合结束，你使用牌指定其为目标时，取消之"
+    ),
+    # 座位常驻标签「义绝：N」（用户 2026-12-08 窗口 1 点名要组件）：声明 ⇔ 登记强相等，
+    # 数据构造器在 `sgs_web.projection.BADGE_PROVIDERS`。
+    badge=BadgeKind.WINDOW,
+)
+"""【义绝】：`DAMAGE_TAKE` 防止（锁定、不问）+ 目标级无效（`mark_targets_ineffective`）+
+`TURN_END` 清"本回合取消"位。"""
+
+
+def mou_guanyu_skill_definitions() -> tuple[SkillDef, ...]:
+    """谋关羽住本模块的两条（【武圣】【义绝】）。"""
+    return (_MOU_WUSHENG_DEF, _MOU_YIJUE_DEF)

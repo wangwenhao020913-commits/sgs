@@ -235,6 +235,10 @@ from .hero_mou_gong_zhi import (
 # `xiezhi_slash_bonus`（永久出杀次数），**必须**经本入口导出——`tools/sgs_web/` 不许
 # 深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面的 `zhangwu_slash_count`。
 from .hero_bingshi_shi import XIEZHI, xiezhi_slash_bonus
+# 谋攻篇-能包·谋关羽（mou-gong-neng-zhangliao-guanyu 票 04）：接入层的座位标签「义绝：N」
+# 读 `yijue_recorded_seats`（整局已记录的座位），**必须**经本入口导出——`tools/sgs_web/`
+# 不许深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面的 `xiezhi_slash_bonus`。
+from .hero_mou_gong_neng import MOU_YIJUE, yijue_recorded_seats
 from .flow import (
     FREE_SPLIT,
     SEAT_PREFIX,
@@ -710,6 +714,8 @@ __all__ = (
     "sizi_window",
     "XIEZHI",
     "xiezhi_slash_bonus",
+    "MOU_YIJUE",
+    "yijue_recorded_seats",
 )
 
 

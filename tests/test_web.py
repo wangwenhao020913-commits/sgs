@@ -871,7 +871,8 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # bingshi-shi-zhonghui 票 12：势包·势钟会（真名「钟会」已在池）⇒ 141 → 142 / 95 不变。
     # xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 142 → 143 / 95 不变。
     # shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 147 → 148 / 97 → 98。
-    assert len(flat) == 150 and len(catalog) == 98, (
+    # mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池）⇒ 150 → 151 / 98 不变。
+    assert len(flat) == 151 and len(catalog) == 98, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -910,12 +911,15 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
             assert version["name"] == hero.name and version["version"] == hero.version
 
     by_name = {group["true_name"]: group["versions"] for group in catalog}
+    # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽（真名「关羽」已在池）⇒ 四版真名。
     assert [version["id"] for version in by_name["关羽"]] == [
         "guanyu",
         "jie_guanyu",
         "feng_guanyu",
+        "mou_guanyu",
     ], (
-        "标准版在前、界版在后、自制包最后（数据文件顺序）；feng-guanyu 票 01 起关羽是三版真名"
+        "标准版在前、界版在后、自制包最后、谋攻篇殿后（数据文件顺序）；"
+        "feng-guanyu 票 01 起关羽是三版真名，谋关羽票 04 起四版"
     )
     assert len(by_name["徐庶"]) == 1, "只有界版的真名也自成一行"
 
@@ -6681,6 +6685,46 @@ def test_the_pending_payload_forwards_a_passive_activation_manifest() -> None:
     assert payload["preactivations"] == {}, "被动入口没有「技能 id → 清单」那张表"
     assert payload["preview"] is True, (
         "【青釭剑】有流水线 ⇒ 这一问声明**步骤预览**可用（票 11 的新信息通道）"
+    )
+
+
+def test_a_conversion_manifest_never_declares_step_preview() -> None:
+    """转化清单**不是**流水线渲染出来的 ⇒ 整问都不声明 ``preview``（用户 2026-12-08 报障）。
+
+    谋关羽【武圣】是第一条"转化清单 + 出牌阶段开头的座位步流水线"同 id 并存的技能：
+    旧判据只看 ``flow_for(skill_id)``，会拿到那条**座位**流水线并声明 ``preview``，玩家一点
+    转化清单就发预览、端点拿 ``Step.order`` 回指到座位步 ⇒「取不到候选，请重试」。
+    判据因此按**清单来源**（``transform_preactivations`` 这张表）fail-closed。
+    """
+    from sgs.state import PlayPhaseQuery, Step
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hand=(), hero="mou_guanyu"), SeatSpec()],
+        turn_seat=0,
+    )
+    steps = (
+        Step(name="card", zones=(Zone.HAND,), min=1, max=1,
+             pool=(), order=0, kind="card"),
+        Step(name="product", min=1, max=1, pool=(), order=1, kind="option"),
+        Step(name="seat", min=1, max=1, pool=(), order=2, kind="seat"),
+    )
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段：使用一张牌，或结束出牌阶段。",
+        legal_actions=(),
+        view=project(state, 0),
+        transform_preactivations={"hero.mou_guanyu.wusheng": steps},
+    )
+
+    payload = pending_payload(query, human_seat=0)
+
+    assert payload is not None
+    assert "preview" not in payload, (
+        "转化清单由转化提供者现算、没有可回指的流水线 ⇒ 整问都不声明预览"
     )
 
 
@@ -14189,7 +14233,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # bingshi-shi-zhonghui 票 12：势钟会四条（肆恣 / 挟志 / 迂难 / 克昌）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（锦帆 / 射却）⇒ 316 → 318。
     # shanbao-jiangwei 票 01：姜维三条 ⇒ 330 → 333。
-    assert len(expected_skills) == 338, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 336 → 338；票 04：谋关羽两条 ⇒ 338 → 340。
+    assert len(expected_skills) == 340, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

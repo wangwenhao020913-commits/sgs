@@ -296,7 +296,8 @@ def audit(hits: Counter[Site], sites: dict[Site, Rule]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# 登记表（当前全树 28 处 / 26 组；jie-feng-batch 票 01 之后逐票刷新，bingshi-shi-zhonghui 票 12）
+# 登记表（当前全树 29 处 / 27 组；jie-feng-batch 票 01 之后逐票刷新，bingshi-shi-zhonghui 票 12；
+# mou-gong-neng-zhangliao-guanyu 票 04：【义绝】② 的逐目标「取消之」⇒ +1 处）
 # ---------------------------------------------------------------------------
 
 SITES: dict[Site, Rule] = {
@@ -399,6 +400,18 @@ SITES: dict[Site, Rule] = {
         "界曹真【司敌】②『取消之』（jie-yijiang-2014-wuyi-caozhen 票 03）：触发条件保证"
         "它是一张**唯一目标**的牌 ⇒ 令那一个目标无效 = 整张牌不结算（与【奋威】同一写入口，"
         "写入时机在 B5、随 use_push_resolve 继承进 RESOLVE 帧）",
+    ),
+    (
+        "src/sgs/skills/hero_mou_gong_neng.py",
+        "_yijue_cancel",
+        TARGET_INVALID_WRITE_TOKEN,
+        "mark_targets_ineffective(frame, targets)",
+    ): Rule(
+        "target-level-invalid",
+        1,
+        "谋关羽【义绝】②『直至本回合结束，你使用牌指定其为目标时，取消之』"
+        "（mou-gong-neng-zhangliao-guanyu 票 04）：**逐目标**写入本回合被取消的座位"
+        "（不是整张牌）⇒ 其它目标照常结算；与【奋威】同一写入口、同一 B 层时机",
     ),
     (
         "src/sgs/engine/steps.py",

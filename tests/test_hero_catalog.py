@@ -474,10 +474,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp1-xiahouba 票 01：SP武将组1·夏侯霸四条（豹变 + ☆挑衅 / ☆咆哮 / ☆神速）⇒ 326 → 330
     # （武将技 288 → 292；装备 22 不变）。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋攻篇-能包·谋张辽两条（突袭 / 登锋）
-    # ⇒ 336 → 338（武将技 297 → 299；装备 22 不变）。
-    assert len(CATALOG) == 338
+    # ⇒ 336 → 338（武将技 297 → 299；装备 22 不变）；票 04：谋关羽两条 ⇒ 338 → 340
+    # （武将技 299 → 301）。
+    assert len(CATALOG) == 340
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 299
+    assert len(heroes) == 301
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -560,8 +561,9 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
-    # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299。
-    assert len(expected) == 299
+    # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
+    # 票 04：谋关羽两条 ⇒ 299 → 301。
+    assert len(expected) == 301
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1605,6 +1607,8 @@ SKILL_FILES: dict[str, str] = {
     "hero.mou_gongsunzan.qiaomeng": "test_hero_mou_gong_neng.py",
     "hero.mou_zhangliao.tuxi": "test_hero_mou_gong_neng.py",
     "hero.mou_zhangliao.dengfeng": "test_hero_mou_gong_neng.py",
+    "hero.mou_guanyu.wusheng": "test_hero_mou_gong_neng.py",
+    "hero.mou_guanyu.yijue": "test_hero_mou_gong_neng.py",
     # mou-jiangwei 票 01：谋姜维两条（【挑衅】住 A 族 `active.py`、【志继】住
     # `hero_mou_gong_neng.py`，单测都在同一个文件）。
     "hero.mou_jiangwei.taoxin": "test_hero_mou_gong_neng.py",
@@ -2366,6 +2370,30 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id in ("hero.mou_guanyu.wusheng", "hero.mou_guanyu.yijue"):
+        # mou-gong-neng-zhangliao-guanyu 票 04：两条的正面对照都要"我在自己的回合里"；
+        # 【义绝】的两条钩子还要**技能实例真的挂在 ME 上**（"本局已触发" / "本回合取消"
+        # 两枚座位掩码读 `skill_state`，没有实例时掩码写不进去），故合成局面直接让 ME 持有
+        # 谋关羽；【武圣】② 另要"已经选定了一个人"（座位字段），【义绝】的取消钩子还要
+        # 本回合的取消位已落（`index == 1` 那条钩子）。
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(_PROBE_SOURCE_CARD,)),
+                SeatSpec(hero="mou_guanyu"),
+                SeatSpec(),
+            ],
+            processing=(_PROBE_PROCESSING_SLASH,),
+            turn_seat=ME,
+        )
+        if skill_id == "hero.mou_guanyu.wusheng":
+            state.player(ME).mou_wusheng_target = 0
+        elif index == 1:
+            from sgs.skills.hero_mou_gong_neng import _yijue_mark_cancel
+
+            _yijue_mark_cancel(state, ME, 0)
+        return state
+
     if skill_id in ("hero.mou_zhangliao.tuxi", "hero.mou_zhangliao.dengfeng"):
         # mou-gong-neng-zhangliao-guanyu 票 01：两条技能的条件都要求"**我**是当前回合角色"
         # （【突袭】的「你的回合内」/【登锋】的"自己的准备阶段"读的是帧 source）⇒ 合成局面把
@@ -2953,6 +2981,28 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         ),
         # 【登锋】的条件 = 「**我的**准备阶段」（帧 source = 当前回合角色）⇒ 换成座位 2 后假。
         "hero.mou_zhangliao.dengfeng": (_HookFrame(source=ME),),
+        # 谋关羽【武圣】（票 04）：① 出牌阶段开始的选人（帧 source = 当前回合角色）；② 指定
+        # 其为目标后的摸两张（source = 我、牌是【杀】、目标含已选定的座位）。换成座位 2 后
+        # 两条都因 source / 回合不匹配而假。
+        "hero.mou_guanyu.wusheng": (
+            _HookFrame(source=ME),
+            _HookFrame(
+                source=ME,
+                card=state.card(_PROBE_PROCESSING_SLASH),
+                targets=(0,),
+            ),
+        ),
+        # 【义绝】三条带条件钩子：① 受到伤害时（我造成的、目标会进濒死：最终伤害 4 ≥ 体力 4）；
+        # ② 本回合指定其为目标时（取消位已落）；③ 回合结束时清取消位（只读"当前回合是不是我"）。
+        "hero.mou_guanyu.yijue": (
+            _HookFrame(source=ME, target=0, amount=4),
+            _HookFrame(
+                source=ME,
+                card=state.card(_PROBE_PROCESSING_SLASH),
+                targets=(0,),
+            ),
+            _HookFrame(),
+        ),
         # 谋诸葛瑾【明哲】：回合外失去牌（帧的 from_zone 是我的手牌）。持有者换成座位 2 后
         # "失去的是不是它"对不上 ⇒ 假。
         "hero.mou_zhugejin.mingzhe": (
@@ -4099,6 +4149,11 @@ SKILL_SHAPE: dict[str, str] = {
     # 流水线 + 手写选座）与【登锋】（`PHASE_PREPARE` 钩子 + 三步流水线）⇒ 都是「触发技能」。
     "hero.mou_zhangliao.tuxi": "触发技能",
     "hero.mou_zhangliao.dengfeng": "触发技能",
+    # 谋关羽（mou-gong-neng-zhangliao-guanyu 票 04）：【武圣】是**转化**（声明了
+    # `virtual_type_ids`）⇒ 落「转化技」格（与【双雄】同姿态：转化是主格，阶段钩子只是
+    # 它的执行形状）；【义绝】= 锁定技 + 三条强制钩子、没有流水线 ⇒ 按类型单列「锁定技」格。
+    "hero.mou_guanyu.wusheng": "转化技",
+    "hero.mou_guanyu.yijue": "锁定技",
     "hero.zhong_hui.quanji": "零步技能",
     "hero.zhong_hui.zili": "觉醒技",
     "hero.zhong_hui.paiyi": "零步技能",
@@ -4910,10 +4965,10 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 按机械判据落「转化技」格，**不进**本格（与【武神】同姿态）。
     # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
     # sp1-xiahouba 票 01：夏侯霸【豹变】/ ☆【咆哮】⇒ 73 → 75。
-    "锁定技": 75,
+    "锁定技": 76,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
-    "转化技": 23,
+    "转化技": 24,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -5044,6 +5099,11 @@ def _triggered_ids() -> frozenset[str]:
     把它从「候选提供者」那一格扣掉（界【护驾】的 ② 钩子是**零步**、不命中"非空流水线"，
     仍按「候选提供者」列格）。标准 / 界【激将】（yijiang-2014-round2 票 20）同理：出牌阶段
     主动使用【杀】的声明级流水线让它们进了本格，候选提供者那一格因此扣掉它们。
+
+    **转化那一半带非空流水线的**同样扣掉（mou-gong-neng-zhangliao-guanyu 票 04：谋关羽
+    【武圣】= `CANDIDATES` 三产物 + 出牌阶段开头的座位步流水线）——与锁定 / 觉醒 / 排列
+    同一条"一格一技"互斥纪律：转化是主格（【双雄】姿态），非空流水线只是它的执行形状。
+    与「锁定技」那条排除同形：`virtual_type_ids` 一旦声明，本格就不认领它。
     """
     return frozenset(
         skill_id
@@ -5054,6 +5114,7 @@ def _triggered_ids() -> frozenset[str]:
         and definition.deck_arrange is None
         and definition.skill_type is not SkillType.AWAKENING
         and not definition.locked
+        and not definition.virtual_type_ids
     )
 
 
@@ -5147,7 +5208,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 338
+    assert len(SKILL_SHAPE) == len(CATALOG) == 340
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5326,6 +5387,10 @@ def test_the_target_pool_point_only_carries_legality_add_and_remove() -> None:
         # 「北伐」（mou-jiangwei 票 01）：持标者使用牌时只能指定**该枚标记的来源**或自己
         # （剔除语义；D1-3 / D1-8 / D1-9 见 `06` 账本）。不是"放宽距离"那一半。
         "hero.mou_jiangwei.beifa",
+        # 谋关羽【武圣】③（mou-gong-neng-zhangliao-guanyu 票 04）：「你对其使用三张【杀】后，
+        # 其不再成为你使用【杀】指定的目标」= 纯**剔除**（hold 该座位），不复活任何被 ③④
+        # 挡掉的座位；放宽距离在下面那份名单里（② 的同一个技能、另一个挂点）。
+        "hero.mou_guanyu.wusheng",
     }, "TARGET_POOL 只许放合法性增删；'放宽距离'请挂 TARGET_RANGE_EXEMPT"
 
 
@@ -5358,6 +5423,10 @@ def test_the_range_exempt_point_carries_the_six_no_distance_consumers() -> None:
         # bingshi-shi-zhonghui 票 11：势钟会【克昌】1 级——**群势力角色**（含别人）使用
         # 【杀】无距离限制，读 `ctx.subject` 而不是持有者（Q17A）。
         "hero.shi_zhonghui.kechang",
+        # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】②「你对其使用【杀】无距离
+        # 无次数限制」（选定主公里以外的其他角色后、直至此阶段结束）——距离半边挂本挂点，
+        # 次数半边挂 `COUNT_EXEMPT`；③ 的"不再成为目标"是剔除，住 `TARGET_POOL`。
+        "hero.mou_guanyu.wusheng",
     }
 
 
@@ -5448,8 +5517,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
     # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
+    # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】（转化技）/【义绝】（锁定技）都按
+    # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
     assert len(inside) == 198
-    assert len(outside) == 140
+    assert len(outside) == 142
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉
