@@ -1380,15 +1380,30 @@ def resolve_conversion_confirmation(
     """
     wanted_sources = tuple(sorted(int(card_id) for card_id in picks))
     needs_target = any(step.name == "seat" and step.min > 0 for step in steps)
+    # **产物步**（mou-gong-neng-zhangliao-guanyu 票 03 / 甲）：清单里多出的一步，答案混在
+    # ``choices`` 里（与座位步同一个字段：界面按步骤顺序把选项文本摊进去）。没有这一步的
+    # 技能保持原样——`choices` 里只可能是 ``seat:N``。
+    product_step = next((step for step in steps if step.name == "product"), None)
+    product_names: set[str] = set()
+    if product_step is not None:
+        for row in product_step.pool:
+            product_names.update(row.options)
+    wanted_product: str | None = None
     wanted_targets: list[int] = []
     for choice in choices:
         text = str(choice)
-        if not text.startswith("seat:"):
-            return f"清单外的选项：{text}"
-        try:
-            wanted_targets.append(int(text[len("seat:") :]))
-        except ValueError:
-            return f"清单外的选项：{text}"
+        if text.startswith("seat:"):
+            try:
+                wanted_targets.append(int(text[len("seat:") :]))
+            except ValueError:
+                return f"清单外的选项：{text}"
+            continue
+        if product_step is not None and text in product_names and wanted_product is None:
+            wanted_product = text
+            continue
+        return f"清单外的选项：{text}"
+    if product_step is not None and wanted_product is None:
+        return "这次转化缺少产物"
     if wanted_targets and not needs_target:
         return "这次转化没有目标步：来源之外的答案不被接受"
     source_matched = False
@@ -1398,6 +1413,8 @@ def resolve_conversion_confirmation(
         if card is None or not card.virtual_sources:
             continue
         if skill_id not in _candidate_skill_ids(state, owner, card):
+            continue
+        if wanted_product is not None and str(card.type) != wanted_product:
             continue
         if tuple(sorted(int(source) for source in card.virtual_sources)) != wanted_sources:
             continue
@@ -1479,6 +1496,9 @@ def conversion_preactivations(
     （既有调用方与直接构造清单的测试因此逐字不变）。
     """
     groups: dict[str, dict[tuple[int, ...], list[tuple[int, ...]]]] = {}
+    # **产物维**（mou-gong-neng-zhangliao-guanyu 票 03 / 甲）：同一组来源能转出几种产物。
+    # 只有 >1 种时清单才多出"选产物"那一步；单产物（既有全部转化技）逐字节不变。
+    products: dict[str, dict[tuple[int, ...], set[str]]] = {}
     source_zones: dict[int, Zone] = {}
     target_rules: dict[str, set[TargetRule]] = {}
     for action in actions:
@@ -1498,6 +1518,9 @@ def conversion_preactivations(
             rows = groups.setdefault(skill_id, {}).setdefault(sources, [])
             if targets not in rows:
                 rows.append(targets)
+            products.setdefault(skill_id, {}).setdefault(sources, set()).add(
+                str(card.type)
+            )
             target_rules.setdefault(skill_id, set()).add(rule)
         for source in sources:
             source_zones.setdefault(source, locate(state, source).zone)
@@ -1524,10 +1547,49 @@ def conversion_preactivations(
             target_rules[skill_id],
             fixed_target=fixed_target,
             disabled=disabled,
+            products=products[skill_id],
         )
         if steps is not None:
             out[skill_id] = steps
     return out
+
+
+def _product_step(
+    products: dict[tuple[int, ...], set[str]] | None,
+) -> Step | None:
+    """产物步（同一组来源能转出 ≥2 种产物时）。``None`` = 这条技能只有一个产物。
+
+    行 = ``(来源组 → 该组全部产物名)``；各行候选**相同**时并成一行 ``when=()``（来源不同、
+    产物集合相同时不必逐行——谋关羽【武圣】①正是这种：任何手牌都能当三种【杀】）。
+    """
+    if not products:
+        return None
+    rows: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    for sources, names in products.items():
+        if len(names) < 2:
+            continue
+        rows.append(
+            (
+                tuple(str(source) for source in sorted(sources)),
+                tuple(sorted(names)),
+            )
+        )
+    if not rows:
+        return None
+    if len({options for _when, options in rows}) == 1:
+        pool = (StepPool(when=(), options=rows[0][1]),)
+    else:
+        pool = tuple(
+            StepPool(when=when, options=options) for when, options in rows
+        )
+    return Step(
+        name="product",
+        kind="option",
+        min=1,
+        max=1,
+        pool=pool,
+        order=1,
+    )
 
 
 def _manifest_steps(
@@ -1537,6 +1599,7 @@ def _manifest_steps(
     *,
     fixed_target: bool = False,
     disabled: tuple[int, ...] = (),
+    products: dict[tuple[int, ...], set[str]] | None = None,
 ) -> tuple[Step, ...] | None:
     """一个技能的"来源组 → 目标组合"表 → 清单步骤；不可表达的形状返回 ``None``。
 
@@ -1571,6 +1634,11 @@ def _manifest_steps(
       = ``options − disabled``），并同时进 ``StepPool.disabled`` 让界面画灰 + 悬停说明。
       **不删**行是硬要求：直接删掉会让玩家以为清单漏牌。``groups`` 仍只按**候选**来源算
       （合法组合 = 引擎认的组合，灰牌不参与组合）。
+    - **产物步**（``products``；mou-gong-neng-zhangliao-guanyu 票 03 / 甲）：同一组来源能
+      转出**两种以上**产物时（谋关羽【武圣】①的"任意一种【杀】"），来源步之后多一步
+      ``name="product"`` / ``kind="option"``。单产物技能的 ``products`` 里每组只有 1 个名字
+      ⇒ 这一步**不出现**，既有清单逐字节不变。行按来源组给（``when`` = 来源 id 文本），
+      各行候选相同则并成一行 ``when=()``（来源不同但产物集合相同时不必逐行）。
     """
     sizes = {len(sources) for sources in per_source}
     if len(sizes) != 1:
@@ -1597,6 +1665,9 @@ def _manifest_steps(
             groups=_source_groups(per_source, count, candidates),
         )
     ]
+    product_step = _product_step(products)
+    if product_step is not None:
+        steps.append(product_step)
     combos = [targets for rows in per_source.values() for targets in rows]
     if not combos or all(not targets for targets in combos):
         return tuple(steps)
@@ -1636,7 +1707,7 @@ def _manifest_steps(
                 StepPool(when=when, options=row_options, max=row_max)
                 for when, row_options, row_max in rows
             ),
-            order=1,
+            order=2 if product_step is not None else 1,
         )
     )
     return tuple(steps)
