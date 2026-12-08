@@ -386,6 +386,10 @@ const OPTION_LABELS = Object.freeze({
   // 一将成名-2012·钟会【自立】（yijiang-2012-zhonghui 票 01）：觉醒的两项，逐字取牌面。
   "zili:recover_one": "回复1点体力",
   "zili:draw_two": "摸两张牌",
+  // 神话再临-山包·姜维【志继】（shanbao-jiangwei 票 01）：与【自立】同文的两项，
+  // 逐字取姜维盘上那一版（牌面次序也是 1 回复 / 2 摸两张）。
+  "zhiji:recover_one": "回复1点体力",
+  "zhiji:draw_two": "摸两张牌",
   "zhengjun:recover_one": "回复 1 点体力",
   "zhengjun:give": "令一名其他角色也获得奖励",
   "shiji:ok": "观看完毕",

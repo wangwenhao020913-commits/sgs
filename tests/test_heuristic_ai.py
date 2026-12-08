@@ -3038,8 +3038,12 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # **同一次收口，池 142 的第二次读数（2026-12-06，同一签字）**：票 12 启用势钟会（默认池
 # 141 → 142）后按同一脚本重扫 8 个 parity 种子（1–8，5 人）⇒ 配将面未变，候选批仍是
 # **4705**、摘要仍是 `5fdc578a…`（分项自洽 violations = 0）；本条无需改数字，只记这次复核。
-PARITY_CANDIDATES = 4705
-PARITY_DIGEST = "5fdc578a733f053622a1d5b3f2f472b3946341a4348c53ef3d5663a38a1adaa0"
+# shanbao-jiangwei 票 01：神话再临-山包·姜维进启用池（147 → 148）+ `_HOSTILE_SEAT_STEPS`
+# 补 `"taoxin:"`（夏侯霸 / 姜维【挑衅】的座位步从"帮盟友"归位到"敌对"）⇒ 8 个固定种子的
+# 配将面与决策路径都变 ⇒ 候选批 4705 → 7374、摘要重录。**名录 / 行为改动，不是打分重构**：
+# 分项自洽 violations = 0（与上一轮同一口径的复核读数）。
+PARITY_CANDIDATES = 7374
+PARITY_DIGEST = "b525380d9f7d7c0e85d4b29e31ec9cffee3e79f164b6c2483dd19d59f90e9d8e"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -5229,10 +5233,34 @@ def _coverage_taoxin():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_jiangwei_taoxin():
+    """姜维【挑衅】（shanbao-jiangwei 票 01）：座位 1 在攻击范围内、自己手里有牌。
+
+    与夏侯霸那条同一份段机；差别只有武将 id 与体力（4 ⇒ 【志继】的"没有手牌"不成立，
+    准备阶段不插问）。
+    """
+    own = _ids("dodge")[0]
+    slash = _ids("slash")[1]
+    other = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangwei", hand=(own,)),
+            SeatSpec(hand=(slash, other)),
+        ],
+        deck=_deck_excluding(own, slash, other),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 _COVERAGE_CASES = {
     "hero.sunquan.zhiheng": _coverage_zhiheng,
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】（已翻预发动，单步座位清单）。
     "hero.xiahouba.taoxin": _coverage_taoxin,
+    # shanbao-jiangwei 票 01：神话再临-山包·姜维【挑衅】——与夏侯霸 ☆【挑衅】同一份段机，
+    # 覆盖场景同形（座位池只看距离；自己手里留一张牌 ⇒ 【志继】不觉醒）。
+    "hero.jiangwei.taoxin": _coverage_jiangwei_taoxin,
     "hero.jie_wuyi_mobile.benxi": _coverage_jie_benxi,
     "hero.liubei.rende": _coverage_rende,
     "hero.jie_liubei.rende": _coverage_jie_rende,

@@ -473,9 +473,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 武将技 278 → 280（装备 22 不变）。
     # sp1-xiahouba 票 01：SP武将组1·夏侯霸四条（豹变 + ☆挑衅 / ☆咆哮 / ☆神速）⇒ 326 → 330
     # （武将技 288 → 292；装备 22 不变）。
-    assert len(CATALOG) == 330
+    assert len(CATALOG) == 333
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 292
+    assert len(heroes) == 295
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -558,7 +558,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
-    assert len(expected) == 292
+    assert len(expected) == 295
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2949,6 +2949,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # :func:`_probe_state_for`）。
         "hero.zhong_hui.quanji": (_HookFrame(target=ME),),
         "hero.zhong_hui.zili": (_HookFrame(source=ME),),
+        # shanbao-jiangwei 票 01：姜维【志继】= 我的准备阶段（阶段体帧的 source = 我）+ 手牌
+        # 为空（基准局面 ME 的手牌刻意是空的 ⇒ 正面帧直接成立）。
+        "hero.jiangwei.zhiji": (_HookFrame(source=ME),),
         # 同票 02：界【权计】两个带条件的钩子（① 出牌阶段结束时 = 我的阶段 ∧ 手牌多于体力；
         # ② 受伤后 = 打在我身上），界【自立】= 我的准备阶段 + 三张「权」（正面局面见
         # :func:`_probe_state_for`）。
@@ -4641,6 +4644,13 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.xiahouba.taoxin": "主动技能",
     "hero.xiahouba.paoxiao": "锁定技",
     "hero.xiahouba.shensu": "触发技能",
+    # shanbao-jiangwei 票 01：神话再临-山包·姜维三条——【挑衅】= A 族 + 一步座位流水线
+    # （无钩子）⇒「主动技能」（与夏侯霸 ☆【挑衅】同一格）；【志继】= 觉醒技（准备阶段钩子
+    # + 零步流水线）⇒「觉醒技」（与【自立】同格）；☆【观星】= 单步 `Arrange` 流水线
+    # ⇒「排列技能」（与诸葛亮【观星】同格）。
+    "hero.jiangwei.taoxin": "主动技能",
+    "hero.jiangwei.zhiji": "觉醒技",
+    "hero.jiangwei.guanxing": "排列技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -4684,7 +4694,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族 + 两步流水线、无钩子）⇒ 45 → 46。
     # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
-    "主动技能": 48,
+    "主动技能": 49,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -4753,7 +4763,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     "零步技能": 69,
-    "排列技能": 6,
+    "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
     # huo-wolong-yanliang 票 01：卧龙诸葛【八阵】（锁定技 + 候选生成器）⇒ 锁定技 36 → 37；
@@ -4824,7 +4834,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
     # bingshi-shi-zhonghui 票 12：势钟会【迂难】（觉醒技、NEAR_DEATH_ENTER 首个载体）⇒ 8 → 9。
     # feng-simayi 票 01：【覆朝】（觉醒技）⇒ 9 → 10。
-    "觉醒技": 10,
+    "觉醒技": 11,
 }
 """每格的条数（spec §4.4；M6 票 18 后
 17 + 13 + 26 + 3 + 13 + 30 + 13 + 2 + 1 + 5 + 2 = 125）。
@@ -5048,7 +5058,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 330
+    assert len(SKILL_SHAPE) == len(CATALOG) == 333
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5345,7 +5355,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
     # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
-    assert len(inside) == 191
+    assert len(inside) == 194
     assert len(outside) == 139
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)

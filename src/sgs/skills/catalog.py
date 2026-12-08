@@ -6226,6 +6226,9 @@ from .hero_yijiang_2012 import (  # noqa: E402  （末尾 import 是刻意的）
     jie_zhonghui_skill_definitions,
     zhonghui_skill_definitions,
 )
+from .hero_shan import (  # noqa: E402  （末尾 import 是刻意的）
+    shan_skill_definitions,
+)
 from .life_after import (  # noqa: E402  （末尾 import 是刻意的）
     life_after_skill_definitions,
 )
@@ -6445,6 +6448,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *hero_zone_skill_definitions(),
             *zhonghui_skill_definitions(),
             *jie_zhonghui_skill_definitions(),
+            # 神话再临-山包·姜维（shanbao-jiangwei 票 01）：【志继】住本族模块；
+            # 【挑衅】在 A 族（`ACTIVE_SKILLS`）、☆【观星】在 G 族（`arrange.py`）。
+            *shan_skill_definitions(),
             *life_after_skill_definitions(),
             *death_after_skill_definitions(),
             *near_death_skill_definitions(),

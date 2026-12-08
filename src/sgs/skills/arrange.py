@@ -71,6 +71,7 @@ __all__ = [
     "GUANXING_ARRANGE",
     "GUANXING_FLOW",
     "GUANXING_MAX",
+    "JIANGWEI_GUANXING",
     "JIE_GUANXING",
     "JIE_GUANXING_ARRANGE",
     "JIE_GUANXING_FLOW",
@@ -82,6 +83,14 @@ __all__ = [
 
 GUANXING = hero_skill_id("zhugeliang", "guanxing")
 """诸葛亮【观星】的全限定技能 id（前缀派生走 :func:`sgs.data.hero_skill_id`）。"""
+
+JIANGWEI_GUANXING = hero_skill_id("jiangwei", "guanxing")
+"""神话再临-山包·姜维 ☆【观星】的全限定技能 id（shiji 票外的新载体，shanbao-jiangwei 票 01）。
+
+姜维的 ☆【观星】牌面与诸葛亮【观星】**同结算**（X = `min(存活数, 5)`、自由切分），只由
+【志继】觉醒后 ``grant_skill`` 授予 ⇒ 声明与诸葛亮那条共用**同一份** ``GUANXING_FLOW`` /
+``GUANXING_ARRANGE`` / ``_guanxing_plan``，本模块只多一行声明（不复制任何实现）。
+"""
 
 GUANXING_MAX = 5
 """观星的 X 封顶（规则 991 的"至多为 5"），是**技能的参数**、不是排列类型的字段。"""
@@ -107,7 +116,13 @@ def _guanxing_plan(state: GameState, frame: Frame, instance: Any) -> ActivationP
 
 def arrange_activation_plans() -> dict[str, Any]:
     """G 族的发动形态注册表（由 :data:`sgs.skills.catalog.ACTIVATION_PLANS` 末尾并入）。"""
-    return {GUANXING: _guanxing_plan, JIE_GUANXING: _jie_guanxing_plan}
+    return {
+        GUANXING: _guanxing_plan,
+        JIE_GUANXING: _jie_guanxing_plan,
+        # 姜维 ☆【观星】（shanbao-jiangwei 票 01）：与诸葛亮**同一条**前提（自己的准备阶段），
+        # 只是 id 另一条、由【志继】觉醒授予（`granted_by`）。
+        JIANGWEI_GUANXING: _guanxing_plan,
+    }
 
 
 def _guanxing_count(state: GameState, frame: Frame) -> int:
@@ -272,7 +287,7 @@ def _jie_guanxing_plan(state: GameState, frame: Frame, instance: Any) -> Activat
 
 
 def arrange_skill_definitions() -> tuple[SkillDef, ...]:
-    """G 族的技能定义（【观星】标准 + 界两版；【遗计】归票 05 并复用同一通道）。
+    """G 族的技能定义（【观星】标准 + 界两版 + 姜维 ☆ 一版；【遗计】归票 05 并复用同一通道）。
 
     非锁定（技能面写了"你可以"）、``carrier = HERO``（优先级档由载体派生）、
     ``skill_type = NORMAL``（不是主公技）。``deck_arrange`` 与流水线里的 ``Arrange`` 步
@@ -301,6 +316,23 @@ def arrange_skill_definitions() -> tuple[SkillDef, ...]:
             requirement=(
                 "观看牌堆顶五张牌（存活角色数小于 4 时改为三张），以任意顺序置于牌堆顶 / "
                 "牌堆底；若均置于牌堆底，可以于结束阶段再次观星"
+            ),
+        ),
+        # 神话再临-山包·姜维 ☆【观星】（shanbao-jiangwei 票 01）：与诸葛亮**同结算**（X =
+        # min(存活数, 5)、自由切分），故三个对象全部复用；本行只提供 id 与姜维盘上逐字的
+        # ``requirement``（用户 2026-12-08 签：措辞取姜维盘上那一版，不改诸葛亮那条）。
+        # 它不是武将牌上的初始技能：数据里 ``granted_by = "zhiji"``，由【志继】觉醒时
+        # ``grant_skill`` 授予。
+        SkillDef(
+            skill_id=JIANGWEI_GUANXING,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            hooks=(Hook(Timing.PHASE_PREPARE, flow=GUANXING_FLOW),),
+            deck_arrange=GUANXING_ARRANGE,
+            requirement=(
+                "准备阶段，你可以观看牌堆顶的X张牌（X为存活角色数且至多为5），"
+                "然后将这些牌以任意顺序置于牌堆顶或牌堆底"
             ),
         ),
     )

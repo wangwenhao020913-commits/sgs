@@ -1366,13 +1366,18 @@ def _shensu_use_slash(
 
 
 def _shensu_pay_equipment(
-    host: Any, frame: Frame, owner: int, skill_id: str
+    host: Any, frame: Frame, owner: int, skill_id: str, ask_owner: str
 ) -> Any:
     """【2】的**代价步**：弃一张装备牌。
 
     牌面「跳过出牌阶段**并弃置一张装备牌**」里的弃牌是**这项选择的代价**，不是结果：
     选项一交出去就立刻付（用户裁定 2026-11-01），付不起这一项就不成立——故这一步排在
     **任何结果（跳阶段 / 第一张【杀】）之前**，不是"先选目标出杀、再回头弃牌"。
+
+    ``ask_owner`` = 询问位置常量的转发形参（`tests/test_ask_points.py` 的约定）：标版与
+    ☆【神速】共用本段机，但询问位置必须**逐处唯一**（shanbao-jiangwei 票 01 补：
+    sp1-xiahouba 批原先写的是 `f"{skill_id}.equip"`，那不是模块级 `_ASK_*` 常量，
+    全局审计一直红）。
 
     返回 ``"paid"``（已付）/ ``"stay"``（挂起）/ ``None``（付不起 ⇒ 这一项不成立）。
     最后一种是防御分支：选项步的候选已按"有没有装备牌"收窄，选完到付款之间没有任何结算，
@@ -1384,7 +1389,7 @@ def _shensu_pay_equipment(
         return None
     picked = host.ask_selection(
         frame,
-        owner=f"{skill_id}.equip",
+        owner=ask_owner,
         key="shensu:equip",
         actor=owner,
         timing=Timing.TURN_START,
@@ -1412,13 +1417,14 @@ def _shensu_pay_equipment(
 
 
 def _shensu_effect(
-    host: Any, frame: Frame, answers: FlowAnswers, skill_id: str
+    host: Any, frame: Frame, answers: FlowAnswers, skill_id: str, *, pay: Any
 ) -> Any:
     """提交点：**先付【2】的代价**，再按【1】→【2】依次执行各项结果。
 
     次序是用户裁定的（2026-11-01）：「两个选项都是在回合开始时选择，第 2 个选项需要**立刻**
     付出代价才能选择成功；选择完毕后依次执行跳过对应阶段」。故：
-    ① 选了两项 ⇒ **立刻**弃一张装备牌（`_shensu_pay_equipment`），付不起就【2】不成立；
+    ① 选了两项 ⇒ **立刻**弃一张装备牌（`pay` = `_shensu_pay_equipment` 的薄包装，
+       只有询问位置不同），付不起就【2】不成立；
     ② 然后执行结果：先【1】（跳判定 + 摸牌 → 一张【杀】），再【2】（跳出牌 → 一张【杀】）。
     每段一个帧私有游标：跳过阶段只置一次、装备只弃一次、第 n 张【杀】只发起一次。
     """
@@ -1427,7 +1433,7 @@ def _shensu_effect(
     want_one = items in (SHENSU_SKIP_JUDGE_DRAW, SHENSU_BOTH)
     want_two = items in (SHENSU_SKIP_PLAY_EQUIP, SHENSU_BOTH)
     if want_two:
-        paid = _shensu_pay_equipment(host, frame, owner, skill_id)
+        paid = pay(host, frame, owner, skill_id)
         if paid == "stay":
             return "stay"
         want_two = paid == "paid"
@@ -1445,18 +1451,47 @@ def _shensu_effect(
     return None
 
 
-def _make_shensu_flow(skill_id: str) -> SkillFlow:
-    """按全限定技能 id 造一份【神速】流水线（夏侯渊与 ☆神速共用实现，只换询问身份）。"""
+_ASK_SHENSU_EQUIP = "hero.xiahouyuan.shensu.equip"
+"""手写询问位置：夏侯渊【神速】【2】的代价步（弃一张装备牌）。"""
+
+_ASK_XIAHOUBA_SHENSU_EQUIP = "hero.xiahouba.shensu.equip"
+"""手写询问位置：夏侯霸 ☆【神速】【2】的代价步（与标版**逐处唯一**）。
+
+shanbao-jiangwei 票 01 补：sp1-xiahouba 批原先写的是 `f"{skill_id}.equip"`（不是模块级
+`_ASK_*` 常量），`tests/test_ask_points.py` 的全局审计因此一直红。
+"""
+
+
+def _shensu_pay_xiahouyuan(host: Any, frame: Frame, owner: int, skill_id: str) -> Any:
+    """夏侯渊【神速】的代价步（询问位置 = ``_ASK_SHENSU_EQUIP``）。"""
+    return _shensu_pay_equipment(
+        host, frame, owner, skill_id, ask_owner=_ASK_SHENSU_EQUIP
+    )
+
+
+def _shensu_pay_xiahouba(host: Any, frame: Frame, owner: int, skill_id: str) -> Any:
+    """夏侯霸 ☆【神速】的代价步（询问位置 = ``_ASK_XIAHOUBA_SHENSU_EQUIP``）。"""
+    return _shensu_pay_equipment(
+        host, frame, owner, skill_id, ask_owner=_ASK_XIAHOUBA_SHENSU_EQUIP
+    )
+
+
+def _make_shensu_flow(skill_id: str, name: str, pay: Any) -> SkillFlow:
+    """按全限定技能 id 造一份【神速】流水线（夏侯渊与 ☆神速共用实现，只换询问身份）。
+
+    ``name`` 必须**逐流程唯一**（`tests/test_ask_points.py`）：sp1-xiahouba 批两条流水线
+    都叫 ``shensu``，全局审计因此一直红；`pay` = 代价步的薄包装（只差询问位置常量）。
+    """
     return SkillFlow(
-        name="shensu",
+        name=name,
         steps=(PickOption(options=_shensu_options, optional=False, key="items"),),
         effect=lambda host, frame, answers: _shensu_effect(
-            host, frame, answers, skill_id
+            host, frame, answers, skill_id, pay=pay
         ),
     )
 
 
-SHENSU_FLOW = _make_shensu_flow(SHENSU)
+SHENSU_FLOW = _make_shensu_flow(SHENSU, "shensu", _shensu_pay_xiahouyuan)
 """【神速】的一步流水线：选一至两项（三档单选项）→ 按项结算（两张【杀】各自选目标）。"""
 
 
@@ -1474,7 +1509,9 @@ _SHENSU = PhaseBodySkill(
 XIAHOUBA_SHENSU = hero_skill_id("xiahouba", "shensu")
 """夏侯霸 ☆【神速】的全限定技能 id。"""
 
-XIAHOUBA_SHENSU_FLOW = _make_shensu_flow(XIAHOUBA_SHENSU)
+XIAHOUBA_SHENSU_FLOW = _make_shensu_flow(
+    XIAHOUBA_SHENSU, "xiahouba_shensu", _shensu_pay_xiahouba
+)
 """☆【神速】的流水线：与标版同一份实现、询问身份换成 `hero.xiahouba.shensu`。"""
 
 _XIAOHOUBA_SHENSU = PhaseBodySkill(

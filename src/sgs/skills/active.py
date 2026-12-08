@@ -7789,8 +7789,26 @@ _LUANWU = ActiveSkill(
 TAOXIN = hero_skill_id("xiahouba", "taoxin")
 """夏侯霸 ☆【挑衅】的全限定技能 id。"""
 
+JIANGWEI_TAOXIN = hero_skill_id("jiangwei", "taoxin")
+"""神话再临-山包·姜维【挑衅】的全限定技能 id（shanbao-jiangwei 票 01）。
+
+牌面与夏侯霸 ☆【挑衅】**逐字相同**（用户 2026-12-08 签"现成的技能：挑衅…直接复用"）⇒
+整段段机 / 目标池 / 响应窗口 / `Pass` 语义全部复用，本处只多一条声明、多一个询问位置常量。
+两条技能短 id 相同 ⇒ 逐步文案 `_REQUIREMENTS` / `_STEP_REQUIREMENTS` 的 `taoxin` 那一格
+两版共用（文案恰好同文）；实现上仍在各自 `ActiveSkill` 上显式写 `requirement=`，避免
+"改了一条、另一条跟着变"的隐性耦合。
+"""
+
 _ASK_TAOXIN_DISCARD = "hero.xiahouba.taoxin.card"
 """手写询问位置：弃置目标一张牌（`ask_selection` 的询问位置，逐处唯一）。"""
+
+_ASK_JIANGWEI_TAOXIN_DISCARD = "hero.jiangwei.taoxin.card"
+"""手写询问位置：姜维【挑衅】选项 2「令你弃置其一张牌」（与夏侯霸那条**逐处唯一**）。
+
+`tests/test_ask_points.py` 的机械闸要求每个 `ask_selection` 的 `owner=` 静态解析到模块级
+`_ASK_*` 常量、且常量集合与调用点集合逐项相等 ⇒ 共用段机时必须把位置当**转发形参**
+（`ask_owner=`）下传，不能两条技能共用同一个常量。
+"""
 
 _TAOXIN_PROVIDERS = "taoxin_providers"
 """帧私有前缀：这一扇窗口已经用过的提供者 id（与乱武同一套"每提供者只问一次"）。"""
@@ -7837,8 +7855,14 @@ def _taoxin_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
 
 
-def _taoxin_discard(host: Any, frame: Any, *, owner: int, target: int) -> Any:
-    """选项 2：夏侯霸弃置目标一张牌（手牌 + 装备区；没有牌 ⇒ 无事发生，不发空询问）。"""
+def _taoxin_discard(
+    host: Any, frame: Any, *, owner: int, target: int, ask_owner: str
+) -> Any:
+    """选项 2：持有者弃置目标一张牌（手牌 + 装备区；没有牌 ⇒ 无事发生，不发空询问）。
+
+    ``ask_owner`` 是**询问位置常量**的转发形参（`tests/test_ask_points.py` 的唯一约定）：
+    夏侯霸 / 姜维两条【挑衅】共用本段机，但各自的询问位置必须逐处唯一。
+    """
     state = host.state
     zones = (Zone.HAND, Zone.EQUIP)
     picked = frame.data.get(_TAOXIN_PICKED)
@@ -7849,7 +7873,7 @@ def _taoxin_discard(host: Any, frame: Any, *, owner: int, target: int) -> Any:
             return None
         answer = host.ask_selection(
             frame,
-            owner=_ASK_TAOXIN_DISCARD,
+            owner=ask_owner,
             key=f"taoxin:card:{target}",
             actor=owner,
             timing=Timing.PHASE_PLAY_IDLE,
@@ -7878,12 +7902,17 @@ def _taoxin_discard(host: Any, frame: Any, *, owner: int, target: int) -> Any:
     return None
 
 
-def _taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
-    """提交点：目标二选一（使用【杀】 / 让夏侯霸弃其一张牌）。
+def _taoxin_effect(
+    host: Any, frame: Any, answers: FlowAnswers, *, discard: Any
+) -> Any:
+    """提交点：目标二选一（使用【杀】 / 让持有者弃其一张牌）。
 
     与【乱武】同一段窗口展开（真牌 / 转化 / 提供者三种候选；提供者的产物由**本窗口**交付），
-    只是固定目标 = 夏侯霸、`Pass` = 选项 2（弃一张牌）。帧私有游标 ``_TAOXIN_DONE`` 在动作
+    只是固定目标 = 技能持有者、`Pass` = 选项 2（弃一张牌）。帧私有游标 ``_TAOXIN_DONE`` 在动作
     **之前**落位：子帧（USE / MOVE / 提供者窗口）出栈后重入既不重做、也不重复 `start_use`。
+
+    ``discard`` = 选项 2 的落地函数（夏侯霸 / 姜维各一个薄包装）：唯一的差别是**询问位置**
+    常量（`tests/test_ask_points.py` 要求逐处唯一），段机本身共用。
     """
     state = host.state
     owner = int(frame.data["source"])
@@ -7953,17 +7982,49 @@ def _taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         frame.data[_TAOXIN_DONE] = True
         host.start_use(action.card, source=target, targets=action.targets)
         return "stay"
-    # Pass = 选项 2：夏侯霸弃置其一张牌。
-    return _taoxin_discard(host, frame, owner=owner, target=target)
+    # Pass = 选项 2：持有者弃置其一张牌（询问位置按武将分：见两个薄包装）。
+    return discard(host, frame, owner=owner, target=target)
+
+
+def _taoxin_discard_xiahouba(host: Any, frame: Any, *, owner: int, target: int) -> Any:
+    """夏侯霸那一份「弃置其一张牌」（询问位置 = ``_ASK_TAOXIN_DISCARD``）。"""
+    return _taoxin_discard(
+        host, frame, owner=owner, target=target, ask_owner=_ASK_TAOXIN_DISCARD
+    )
+
+
+def _taoxin_discard_jiangwei(host: Any, frame: Any, *, owner: int, target: int) -> Any:
+    """姜维那一份「弃置其一张牌」（询问位置 = ``_ASK_JIANGWEI_TAOXIN_DISCARD``）。"""
+    return _taoxin_discard(
+        host, frame, owner=owner, target=target, ask_owner=_ASK_JIANGWEI_TAOXIN_DISCARD
+    )
+
+
+def _xiahouba_taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """夏侯霸 ☆【挑衅】的提交点（选项 2 = 弃置其一张牌）。"""
+    return _taoxin_effect(host, frame, answers, discard=_taoxin_discard_xiahouba)
+
+
+def _jiangwei_taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """姜维【挑衅】的提交点（牌面与夏侯霸逐字相同；选项 2 = 弃置其一张牌）。"""
+    return _taoxin_effect(host, frame, answers, discard=_taoxin_discard_jiangwei)
 
 
 TAOXIN_FLOW = SkillFlow(
     name="taoxin",
     steps=(PickSeats(lo=1, hi=1, pool=_taoxin_targets, key="seat", optional=False),),
-    effect=_taoxin_effect,
+    effect=_xiahouba_taoxin_effect,
     once_per_phase=True,
 )
 """【挑衅】的一步流水线：选目标 → 目标二选一（段机住 ``effect``）。"""
+
+JIANGWEI_TAOXIN_FLOW = SkillFlow(
+    name="jiangwei_taoxin",
+    steps=(PickSeats(lo=1, hi=1, pool=_taoxin_targets, key="seat", optional=False),),
+    effect=_jiangwei_taoxin_effect,
+    once_per_phase=True,
+)
+"""姜维【挑衅】的一步流水线（与夏侯霸同一步骤 / 同一段机；流程名必须**逐流程唯一**）。"""
 
 _XIAHOUBA_TAOXIN = ActiveSkill(
     "xiahouba",
@@ -7980,6 +8041,22 @@ _XIAHOUBA_TAOXIN = ActiveSkill(
 )
 """夏侯霸 ☆【挑衅】的完整声明（A 族；不翻预发动——座位池读目标的隐藏手牌？不读，
 但"有没有可用【杀】"只在窗口里回答，清单渲不出，故按直提态 + 逐步问）。"""
+
+_JIANGWEI_TAOXIN = ActiveSkill(
+    "jiangwei",
+    "taoxin",
+    _taoxin_offers,
+    flow=JIANGWEI_TAOXIN_FLOW,
+    # 文案与夏侯霸**逐字相同**（牌面同文），但仍显式写一遍：短 id 表按 `taoxin` 索引，
+    # 两条技能共用同一格，显式声明免得"改了一条、另一条跟着变"的隐性耦合。
+    requirement="令一名攻击范围内含你的其他角色选择一项",
+    step_requirements={
+        "seat": "选择一名攻击范围内含你的其他角色",
+        "card": "弃置其一张牌",
+    },
+    preactivated=True,
+)
+"""神话再临-山包·姜维【挑衅】的完整声明（A 族；与夏侯霸 ☆【挑衅】同一份实现）。"""
 
 
 # ---------------------------------------------------------------------------
@@ -14252,6 +14329,8 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     _FENMING,
     # 夏侯霸 ☆【挑衅】（sp1-xiahouba 票 01/02）。
     _XIAHOUBA_TAOXIN,
+    # 神话再临-山包·姜维【挑衅】（shanbao-jiangwei 票 01）：与夏侯霸逐字同文、同一份段机。
+    _JIANGWEI_TAOXIN,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；
     # 票 10 起按用户 2026-11-22 的第三轮裁定拆成**代价 / 效果两个事件**）。
     ActiveSkill(

@@ -304,6 +304,12 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # ☆挑衅的座位步选的是"被挑衅的人"（公开目标）⇒ PUBLIC。
     "hero.xiahouba.shensu": {"items": StepVisibility.PUBLIC},
     "hero.xiahouba.taoxin": {"seat": StepVisibility.PUBLIC},
+    # shanbao-jiangwei 票 01：神话再临-山包·姜维的两条流水线步骤。
+    # 【挑衅】的座位步选的是"被挑衅的人"（公开目标）⇒ PUBLIC（与夏侯霸 ☆挑衅同档）；
+    # ☆【观星】的排列步看的是**牌堆顶的牌**（只有持有者看得到）⇒ HIDDEN
+    # （与诸葛亮 / 界诸葛亮【观星】同档）。
+    "hero.jiangwei.taoxin": {"seat": StepVisibility.PUBLIC},
+    "hero.jiangwei.guanxing": {"cards": StepVisibility.HIDDEN},
     # xing-ganning 票 03：星甘宁两条。
     # 【锦帆】① 选的是**自己的手牌**，但选完就置于**公开放置区**（Q5A / Q7=B）⇒ 答案随
     # 放置一起公开（与【制衡】/【青囊】的"选自己的手牌、结果公开"同一条口径）；

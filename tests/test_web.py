@@ -870,7 +870,8 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # zhugejin-sp-mou 票 01：SP武将组1·诸葛瑾（新真名「诸葛瑾」）⇒ 136 → 137 / 93 → 94。
     # bingshi-shi-zhonghui 票 12：势包·势钟会（真名「钟会」已在池）⇒ 141 → 142 / 95 不变。
     # xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 142 → 143 / 95 不变。
-    assert len(flat) == 147 and len(catalog) == 97, (
+    # shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 147 → 148 / 97 → 98。
+    assert len(flat) == 148 and len(catalog) == 98, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -2009,11 +2010,16 @@ def test_an_idle_poll_is_silent_until_the_deadline_answers_for_you() -> None:
 _LONG_BATCH_SESSION = {
     "player_count": 4,
     "ai": "random",
-    "seed": 20261014,
+    "seed": 20261017,
     "timeout_seconds": 10.0,
 }
-"""长批夹具：4 人 / random / 种子 20261014 的开局批 = 176 条记录（≥ 60），
-停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。"""
+"""长批夹具：4 人 / random / 种子 20261017 的开局批 = 80 条记录（≥ 60），
+停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。
+
+shanbao-jiangwei 票 01：神话再临-山包·姜维进启用池 ⇒ 固定种子的配将整盘换了人，
+种子 20261014 的第一问变成了 `SKILL_ACTIVATION`（落在别人的准备阶段技上）。
+按既有做法**只换失效的那一颗种子**（`WIN_SEEDS` 同一口径）：逐种子扫到第一个
+"第一问 = 出牌阶段且开局批 ≥ 60 条"的种子（20261017）。"""
 
 
 def _long_batch_session(registry) -> tuple[object, dict]:
@@ -5304,7 +5310,11 @@ def _avatar_session(seed: int = 7) -> Session:
     化身①是**强制段**（不问"是否发动"，直接发选择询问），故建局响应里已经有这一问。
     """
     session = Session(
-        seed=seed, ai="random", timeout_seconds=None, player_count=2, my_hero="zuoci"
+        seed=seed,
+        ai="random",
+        timeout_seconds=None,
+        player_count=2,
+        my_hero="zuoci",
     )
     pending = session.pending
     assert pending is not None, "开局停在 GAME_START：化身① 的选择询问应当挂起"
@@ -5375,6 +5385,17 @@ def test_the_avatar_appearance_lists_every_held_card_and_its_skills() -> None:
         ), "武将详情是公开只读面，不带外观组件的自见数据"
 
 
+def _pending_until(session, predicate, *, limit: int = 50):
+    """推进到第一个满足 ``predicate`` 的挂起询问（中间的询问按第一个合法动作答掉）。"""
+    for _ in range(limit):
+        query = session.pending
+        assert query is not None, "引擎应当停在人类询问上"
+        if predicate(query):
+            return query
+        session.submit_answer(query.legal_actions[0])
+    raise AssertionError("步数上限内没有等到目标询问")
+
+
 def test_the_avatar_appearance_payload_reaches_only_its_owner() -> None:
     """化身询问的载荷：**挂起者就是查看者**时才带外观组件，别人连选项文本也不给。
 
@@ -5404,9 +5425,12 @@ def test_the_avatar_appearance_payload_reaches_only_its_owner() -> None:
     session.submit_answer(
         next(action for action in pending.legal_actions if action.kind == "SelectOption")
     )
-    again = session.pending
-    assert again is not None, "答完化身① 后引擎推进到了下一问"
-    assert str(again.skill_id).endswith(":skill"), again.skill_id
+    # shanbao-jiangwei 票 01：化身牌从**启用池**里抽 ⇒ 加武将就会换一批化身牌，答完化身①
+    # 之后可能先插进别的询问（例如抄到 ☆【观星】后的排列、或别的阶段技）。本测试只关心
+    # 化身② 的载荷，故**推进到下一个 ``:skill`` 询问**，不假设"下一问就是它"。
+    again = _pending_until(
+        session, lambda query: str(getattr(query, "skill_id", "") or "").endswith(":skill")
+    )
     again_payload = pending_payload(session)
     again_appearance = again_payload["appearance"]
     chosen = session.engine.state.player(seat).granted_skills[-1]
@@ -14164,7 +14188,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 票 03：【章武】随框架件 F1 / F2 收编 ⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（肆恣 / 挟志 / 迂难 / 克昌）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（锦帆 / 射却）⇒ 316 → 318。
-    assert len(expected_skills) == 330, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # shanbao-jiangwei 票 01：姜维三条 ⇒ 330 → 333。
+    assert len(expected_skills) == 333, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -14873,7 +14898,9 @@ def test_the_replay_payload_uses_the_same_observer_filtered_narrative(tmp_path: 
     """录像接口也下发叙事（同一份生成器）；按人类座位过滤，不把对手手牌写进条目。"""
     from sgs_web.replay import load_run, save_run
 
-    session = Session(seed=11, ai="random", timeout_seconds=None, player_count=4)
+    # shanbao-jiangwei 票 01：姜维进启用池 ⇒ 固定种子的配将变了，种子 11 的「对手摸牌」
+    # 只剩 3 条（< 5，覆盖断言失效）。按既有做法只换失效的那一颗：种子 18 = 62 条。
+    session = Session(seed=18, ai="random", timeout_seconds=None, player_count=4)
     _play_to_end(session)
     save_run(tmp_path, session)
     run = load_run(tmp_path, next(path.stem for path in tmp_path.glob("*.jsonl")))

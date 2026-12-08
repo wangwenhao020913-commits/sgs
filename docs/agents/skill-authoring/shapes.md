@@ -96,6 +96,7 @@
 | 觉醒 / 限定（一次性转变） | 「觉醒技 / 限定技，…」 | `hero.jie_xushu.qianxue`、`hero.jie_zhangfei.tishen`；**A 族（主动技）的限定技** = `ActiveSkill(skill_type=LIMITED)`，样板 `hero.tao_liubei.yiqi`；**昂扬（可刷新的限定技）**= 同一个 `LIMITED` + 技能侧记"何时刷新" + `refresh_limited_skill`，样板 `hero.shen_machao.jimie` |
 | 阶段体（阶段里改摸牌/弃牌） | 「摸牌阶段，你可以多摸一张牌」 | `hero.zhouyu.yingzi` |
 | 阶段体 + 亮出牌堆顶、按花色取 0~k（一行式） | 「摸牌阶段，你可以改为亮出牌堆顶的五张牌，然后获得其中每种花色的牌各一张」 | `hero.shen_lvmeng_mobile.shelie` |
+| **牌堆顶排列**（单步 `Arrange` → 按答案放回顶 / 底） | 「准备阶段，你可以观看牌堆顶的X张牌（X为存活角色数且至多为5），然后将这些牌以任意顺序置于牌堆顶或牌堆底」 | `hero.zhugeliang.guanxing`（W6-02 / W6-04：`DeckTopArrange(count=…, FREE_SPLIT)` + `Arrange` 步 + `SkillDef.deck_arrange` 引用**同一个**规格对象；含 `Arrange` 的流水线**不下发预发动清单**）。**同对象复用**的先例 = 姜维 ☆【观星】`hero.jiangwei.guanxing`（shanbao-jiangwei 票 01：牌面同结算 ⇒ 三个对象全复用，只多一条声明与 `granted_by`） |
 | **帧外时机**钩子 + 单步选项（回合开始时 / 回合结束时） | 「回合开始时，你可以选择一至两项…」「回合结束时…执行一个额外的回合」 | `hero.xiahouyuan.shensu`（`TURN_START`）、`hero.jie_lvmeng.botu`（`TURN_END`） |
 | **计数式分配**（新询问形态） | 「对这些角色造成共计至多3点伤害」——一张弹窗里逐座位点计数 | `hero.shen_zhouyu_mobile.yeyan`（huo-shenzhouyu-mobile 票 05；`QueryKind.DISTRIBUTE` + `Action.Distribute`） |
 | 帧外时机 + 单步选项（**弃牌阶段结束时**） | 「弃牌阶段结束时，若你于此阶段内弃置过…你可以选择一项」 | `hero.shen_zhouyu_mobile.qinyin`（huo-shenzhouyu-mobile 票 01/03） |

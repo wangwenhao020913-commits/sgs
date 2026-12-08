@@ -23,6 +23,34 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "jiangwei",
+      "name": "姜维",
+      "true_name": "姜维",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "taoxin",
+          "name": "挑衅",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhiji",
+          "name": "志继",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "guanxing",
+          "name": "观星",
+          "skill_type": "NORMAL",
+          "granted_by": "zhiji"
+        }
+      ]
     }
   ]
 }

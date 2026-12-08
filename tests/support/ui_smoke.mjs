@@ -1300,7 +1300,8 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // 界版一局只出一个）⇒ 真名 95 不变、版本 141 → 142。
   // xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 真名 95 不变、
   // 版本 142 → 143。
-  ui.state.heroCatalog.length === 97 && catalogVersions.length === 147,
+  // shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 真名 97 → 98、版本 147 → 148。
+  ui.state.heroCatalog.length === 98 && catalogVersions.length === 148,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

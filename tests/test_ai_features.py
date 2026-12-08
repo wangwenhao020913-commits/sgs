@@ -63,7 +63,12 @@ PACK = load_content_pack(deck_profile="standard_108")
 SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 """parity 批次：4 个 5 人全启发式种子（实测覆盖九类询问、A / C 三族都有货）。"""
 
-FRAME_DIGEST = "7d2809ba0a9ab6171c7c52444e4111a8d905e2982a7e695209a75528d7e63f2e"
+# shanbao-jiangwei 票 01：神话再临-山包·姜维进启用池（默认配将的真名池 +1）⇒ 四个种子的
+# 配将整盘换了人，轨迹随局面变；同一批还补了 `_HOSTILE_SEAT_STEPS` 的 `"taoxin:"`（夏侯霸
+# 【挑衅】的座位步从"帮盟友"归位到"敌对"）⇒ 决策路径也变。B 族项名 / 累加次序与 A / C 的
+# 键形状都没动（`test_the_batch_actually_reached_the_scorers` 的 30+ 项与逐项 parity 仍绿），
+# 故按 sp1-xiahouba 批同一做法重录摘要。
+FRAME_DIGEST = "d1c7650ef5e14be9cb33acbb651af20a1176417e69428571bfa554537c884af3"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
