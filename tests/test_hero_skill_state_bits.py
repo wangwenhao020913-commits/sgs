@@ -69,6 +69,7 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     ("hero_guanyu.py", "_YIYUN_SUIT_BITS"): (44, 47),
     ("hero_mou_gong_neng.py", "_YC_DEFENSE_BIT"): (118, 118),
     ("hero_mou_gong_neng.py", "_YC_ROUND_SHIFT"): (119, 128),
+    ("hero_mou_gong_neng.py", "_MOU_TUXI_USES_MASK"): (148, 149),
     ("hero_mou_gong_zhi.py", "_JIJIANG_MOU_SKIP_BITS"): (64, 71),
     ("hero_mou_gong_zhi.py", "_ZHANGWU_BLACK_BIT"): (80, 80),
     ("hero_mou_gong_zhi.py", "_ZHANGWU_COUNT_BITS"): (82, 85),

@@ -238,6 +238,16 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "seat": StepVisibility.PUBLIC,
     },
     "hero.mou_zhugejin.mingzhe": {"seat": StepVisibility.PUBLIC},
+    # 谋攻篇-能包·谋张辽（mou-gong-neng-zhangliao-guanyu 票 01）：
+    # 【突袭】选的是**本次获得的牌**、随后置入弃牌堆（去向公开）⇒ PUBLIC；
+    # 【登锋】的三步都公开——选人是座位事实，选项是闭集，选中的是目标**装备区**里的牌
+    # （公开区，随后进其手牌，去向也公开）。
+    "hero.mou_zhangliao.tuxi": {"card": StepVisibility.PUBLIC},
+    "hero.mou_zhangliao.dengfeng": {
+        "seat": StepVisibility.PUBLIC,
+        "option": StepVisibility.PUBLIC,
+        "card": StepVisibility.PUBLIC,
+    },
     "hero.mayunlu.fengpo": {"option": StepVisibility.PUBLIC},
     "hero.pangde_mobile.mengjin": {"card": StepVisibility.PUBLIC},
     "hero.pangtong_sp.guolun": {

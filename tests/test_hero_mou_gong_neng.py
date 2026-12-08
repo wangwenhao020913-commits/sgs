@@ -1183,3 +1183,428 @@ def test_mou_taoxin_asks_each_seat_only_once_and_settles_a_single_branch():
     hand = engine.state.player(1).hand
     assert first not in hand and second in hand, "只交出一张【杀】（另一张还在手里）"
     assert engine.state.player(0).hp == 3, "只挨 1 点（没有第二张【杀】）"
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋张辽（mou-gong-neng-zhangliao-guanyu 票 01）：【突袭】【登锋】
+#
+# 用户 2026-12-08 签字口径（票 01 §0）：全模式两次 / 「其」= 该其他角色 / 牌堆无【杀】算
+# 可执行 / 无装备删项且背水一并消失 / 阵亡语音接真名回退。
+# ---------------------------------------------------------------------------
+
+ZHANGLIAO = "mou_zhangliao"
+MOU_TUXI = "hero.mou_zhangliao.tuxi"
+MOU_DENGFENG = "hero.mou_zhangliao.dengfeng"
+
+_ZL_USED: set[int] = set()
+
+
+def _zl_card(type_id: str) -> int:
+    """本文件里**每次调用都不同**的一张牌（避免同一张牌被两个座位各拿一份）。"""
+    for card_id in cards_of_type(PACK, type_id):
+        if card_id not in _ZL_USED:
+            _ZL_USED.add(card_id)
+            return card_id
+    raise AssertionError(f"牌堆里没有多余的 {type_id}")
+
+
+def _zl_spare(*used: int) -> int:
+    """一张不出现在任何断言里的填充牌（保证"旧手牌"与"本次获得的牌"可区分）。"""
+    for card_id in range(len(PACK.deck.cards)):
+        if card_id not in _ZL_USED and card_id not in used:
+            _ZL_USED.add(card_id)
+            return card_id
+    raise AssertionError("没有可用的填充牌")
+
+
+def _zl_state(
+    *,
+    hand: tuple[int, ...],
+    foes: tuple[tuple[int, ...], ...],
+    deck: tuple[int, ...] = (),
+    turn_seat: int = 0,
+):
+    """座位 0 = 谋张辽，其余座位按 ``foes`` 的手牌排序（默认无身份局）。"""
+    excluded = {*hand, *(card for foe in foes for card in foe), *deck}
+    seats = [SeatSpec(hero=ZHANGLIAO, hp=4, hp_max=4, hand=hand)]
+    seats += [SeatSpec(hp=4, hp_max=4, hand=foe) for foe in foes]
+    return build_state(
+        pack=PACK,
+        seats=seats,
+        deck=tuple(
+            card_id
+            for card_id in range(len(PACK.deck.cards))
+            if card_id not in excluded
+        ),
+        turn_seat=turn_seat,
+        rule_config=RuleConfig(player_count=len(seats)),
+    )
+
+
+def _zl_seat_set(query, seats: tuple[int, ...]):
+    choices = tuple(f"seat:{seat}" for seat in seats)
+    assert set(choices) <= set(query.options), "服务端没下发这些座位"
+    return SelectOptions(choices=choices, answers_seq=query.seq)
+
+
+def test_mou_tuxi_discards_only_the_cards_gained_this_time_and_takes_a_hidden_hand_card() -> None:
+    """【突袭】主链：摸牌阶段获得两张 → 只铺本次获得的牌 → 弃 1 张 → 取对手一张**暗**手牌。
+
+    钉三件事：① 选牌面**不含旧手牌**（C2 / C4 的补集收窄）；② 弃的那张进弃牌堆；
+    ③ 对手**少一张**、我**多一张**（暗牌，玩家不挑具体那张）。
+    """
+    old = _zl_spare()
+    foe_hand = (_zl_card("slash"), _zl_card("dodge"))
+    state = _zl_state(hand=(old,), foes=(foe_hand,))
+    drawn = tuple(state.deck[:2])  # 摸牌阶段摸牌堆顶两张
+    engine = Engine.from_state(state, seed=5)
+
+    card_faces: list[tuple[int, ...]] = []
+    activations: list = []
+    seat_asks: list = []
+
+    def user(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_DENGFENG:
+            return _find(query, lambda a: isinstance(a, Pass))
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            activations.append(query)
+            return _find(
+                query, lambda a: isinstance(a, ActivateSkill) and a.skill_id == MOU_TUXI
+            )
+        if query.kind == QueryKind.SELECT_CARDS:
+            card_faces.append(
+                tuple(slot.card.card_id for slot in query.slots if slot.card is not None)
+            )
+            index = next(
+                i
+                for i, slot in enumerate(query.slots)
+                if slot.card is not None and slot.card.card_id == drawn[0]
+            )
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectCards) and a.picks == (index,),
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS and str(
+            getattr(query, "skill_id", "")
+        ).startswith("mou_tuxi:seat"):
+            seat_asks.append(query)
+            return _zl_seat_set(query, (1,))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+
+    assert activations, "自己回合里获得牌 ⇒ 问一次是否发动"
+    assert card_faces == [drawn], "选牌面只铺本次获得的那两张（旧手牌一张都不在）"
+    assert seat_asks and seat_asks[0].min_selected == 1 and seat_asks[0].max_selected == 1, (
+        "弃 1 张 ⇒ X = 1（至多 1 名）"
+    )
+    assert drawn[0] in engine.state.discard, "被选中的那张进了弃牌堆"
+    assert drawn[1] in engine.state.player(0).hand, "没选中的那张还在手里"
+    stolen = [c for c in engine.state.player(0).hand if c not in (old, *drawn)]
+    assert len(stolen) == 1, "我从对手手里拿到一张（暗牌）"
+    assert stolen[0] in foe_hand, "拿到的必须是对方手里的牌"
+    assert [c for c in foe_hand if c in engine.state.player(0).hand] == stolen
+
+
+def test_mou_tuxi_never_offers_the_whole_hand() -> None:
+    """「其中」= 本批：摸两张时选牌面的槽位**恰好**是这两张（不是全手牌）。"""
+    old = (_zl_spare(), _zl_spare())
+    state = _zl_state(hand=old, foes=((_zl_card("slash"),),))
+    drawn = tuple(state.deck[:2])
+    engine = Engine.from_state(state, seed=6)
+    faces: list[tuple[int, ...]] = []
+
+    def user(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_DENGFENG:
+            return _find(query, lambda a: isinstance(a, Pass))
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            return _find(query, lambda a: isinstance(a, ActivateSkill))
+        if query.kind == QueryKind.SELECT_CARDS:
+            faces.append(
+                tuple(slot.card.card_id for slot in query.slots if slot.card is not None)
+            )
+            return _find(
+                query, lambda a: isinstance(a, SelectCards) and len(a.picks) == 2
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS and str(
+            getattr(query, "skill_id", "")
+        ).startswith("mou_tuxi:seat"):
+            return _zl_seat_set(query, (1,))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert faces == [drawn], "面 = 两张摸到的牌，旧手牌不在面里"
+    assert faces and set(faces[0]) != set(engine.state.player(0).hand), "面不是全手牌"
+
+
+def test_mou_tuxi_stops_after_two_activations_in_my_turn() -> None:
+    """「你的回合内限两次」：前两次发动之后再有获得牌，连"是否发动"都不问。
+
+    两次分别来自【登锋】选项 2（牌堆取【杀】）与摸牌阶段（摸两张）；随后的两张
+    【无中生有】再获得两次牌也不问。
+    """
+    ex1 = _zl_card("ex_nihilo")
+    ex2 = _zl_card("ex_nihilo")
+    state = _zl_state(
+        hand=(ex1, ex2),
+        foes=((_zl_card("dodge"), _zl_card("peach"), _zl_card("nullify")),),
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    accepted = {"n": 0}
+    asks = {"n": 0}
+
+    def user(query):
+        if str(getattr(query, "skill_id", "")) == MOU_TUXI:
+            asks["n"] += 1
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_DENGFENG:
+            return _find(query, lambda a: isinstance(a, ActivateSkill))
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "dengfeng:seat":
+            return _find(
+                query, lambda a: isinstance(a, SelectOption) and a.choice == "seat:1"
+            )
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "dengfeng:option":
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectOption) and a.choice == "dengfeng:2",
+            )
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            if accepted["n"] >= 2:
+                return _find(query, lambda a: isinstance(a, Pass))
+            return _find(query, lambda a: isinstance(a, ActivateSkill))
+        if query.kind == QueryKind.SELECT_CARDS:
+            return _find(query, lambda a: isinstance(a, SelectCards) and len(a.picks) == 1)
+        if query.kind == QueryKind.SELECT_OPTIONS and str(
+            getattr(query, "skill_id", "")
+        ).startswith("mou_tuxi:seat"):
+            accepted["n"] += 1
+            return _zl_seat_set(query, (1,))
+        if query.kind == QueryKind.PLAY_PHASE:
+            return _find(
+                query,
+                lambda a: isinstance(a, UseCard) and a.card.card_id in (ex1, ex2),
+            ) or _find(query, lambda a: isinstance(a, EndPhase))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert accepted["n"] == 2, "本回合只发动了两次"
+    assert asks["n"] == 2, f"两次之后连问都不问（实得 {asks['n']} 次询问）"
+
+
+def _zl_deng_answers(*, option: str, seat: int = 1):
+    """【登锋】三个逐步询问的应答：选人 → 选一项 →（选项 1 才有的）选牌。"""
+
+    def handler(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_DENGFENG:
+            return _find(query, lambda a: isinstance(a, ActivateSkill))
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "dengfeng:seat":
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectOption) and a.choice == f"seat:{seat}",
+            )
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "dengfeng:option":
+            return _find(
+                query, lambda a: isinstance(a, SelectOption) and a.choice == option
+            )
+        if query.kind == QueryKind.SELECT_CARDS:
+            return _find(
+                query, lambda a: isinstance(a, SelectCards) and len(a.picks) == 2
+            )
+        return None
+
+    return handler
+
+
+def test_mou_dengfeng_option_two_takes_a_slash_from_the_deck() -> None:
+    """选项 2「你从牌堆中获得一张【杀】」：牌堆里真有【杀】⇒ 手牌里多一张【杀】族。"""
+    spare = _zl_spare()
+    state = _zl_state(hand=(spare,), foes=((_zl_card("dodge"),),))
+    engine = Engine.from_state(state, seed=11)
+
+    def user(query):
+        action = _zl_deng_answers(option="dengfeng:2")(query)
+        if action is not None:
+            return action
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            return _find(query, lambda a: isinstance(a, Pass))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    hand = engine.state.player(0).hand
+    slashes = {card_id for card_id in cards_of_type(PACK, "slash")}
+    assert spare in hand
+    assert any(card_id in slashes for card_id in hand), "选项 2 从牌堆里拿了一张【杀】"
+
+
+def test_mou_dengfeng_option_one_lets_the_target_gain_its_own_equipment() -> None:
+    """选项 1「令**其**获得之」= 卸装：装备牌进**目标自己的**手牌（用户 2026-12-08 裁）。"""
+    armor = _zl_card("eight_diagrams")
+    state = _zl_state(hand=(_zl_spare(),), foes=((_zl_card("dodge"),),))
+    # 把那张装备塞进座 1 的装备区。
+    state.player(1).equip.append(armor)
+    state.deck.remove(armor)
+    state.player(1).hand = [c for c in state.player(1).hand if c != armor]
+    engine = Engine.from_state(state, seed=12)
+    before = tuple(state.player(1).hand)
+
+    def user(query):
+        action = _zl_deng_answers(option="dengfeng:1")(query)
+        if action is not None:
+            return action
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            return _find(query, lambda a: isinstance(a, Pass))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    # 座 1 之后的回合会摸牌，故只断言"那张装备在它手里、且不在装备区"。
+    assert armor not in engine.state.player(1).equip, "装备被卸下"
+    assert armor in engine.state.player(1).hand, "那张牌进了**其**手牌（不是我的）"
+    assert armor not in engine.state.player(0).hand, "不是我获得"
+    assert before and before[0] in engine.state.player(1).hand
+
+
+def test_mou_dengfeng_option_one_may_take_both_equipment_cards() -> None:
+    """「至多**两**张」：目标装备区有两张时，一步里可以选两张（2026-12-08 窗口报障的引擎侧）。"""
+    first = _zl_card("axe")
+    second = _zl_card("crossbow")
+    state = _zl_state(hand=(_zl_spare(),), foes=((_zl_card("dodge"),),))
+    state.player(1).equip.extend((first, second))
+    for card_id in (first, second):
+        if card_id in state.deck:
+            state.deck.remove(card_id)
+    engine = Engine.from_state(state, seed=17)
+    faces: list[tuple[int, ...]] = []
+
+    def user(query):
+        if query.kind == QueryKind.SELECT_CARDS:
+            faces.append(
+                tuple(slot.card.card_id for slot in query.slots if slot.card is not None)
+            )
+            return _find(
+                query, lambda a: isinstance(a, SelectCards) and len(a.picks) == 2
+            )
+        return _zl_deng_answers(option="dengfeng:1")(query)
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert faces and set(faces[0]) == {first, second}, "面里两张装备都在"
+    hand = engine.state.player(1).hand
+    assert first in hand and second in hand, "两张都进其手牌"
+    assert not engine.state.player(1).equip, "装备区被清空"
+
+
+def test_mou_dengfeng_hides_option_one_and_beishui_without_equipment() -> None:
+    """目标装备区为空 ⇒ **删掉**选项 1，且「背水」一并消失（用户 2026-12-08 裁）。"""
+    state = _zl_state(hand=(_zl_spare(),), foes=((_zl_card("dodge"),),))
+    engine = Engine.from_state(state, seed=13)
+    options: list[tuple[str, ...]] = []
+
+    def user(query):
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "")
+        ) == "dengfeng:option":
+            options.append(tuple(query.options))
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectOption) and a.choice == "dengfeng:2",
+            )
+        return _zl_deng_answers(option="dengfeng:2")(query)
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert options == [("dengfeng:2",)], f"只剩选项 2、没有背水（实得 {options}）"
+
+
+def test_mou_dengfeng_beishui_pays_one_hp_and_runs_both_options() -> None:
+    """「背水」= 先失去 1 点体力，再执行选项 1 与选项 2（两项都落地）。"""
+    armor = _zl_card("eight_diagrams")
+    state = _zl_state(hand=(_zl_spare(),), foes=((_zl_card("dodge"),),))
+    state.player(1).equip.append(armor)
+    state.deck.remove(armor)
+    engine = Engine.from_state(state, seed=14)
+
+    def user(query):
+        action = _zl_deng_answers(option="dengfeng:beishui")(query)
+        if action is not None:
+            return action
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            return _find(query, lambda a: isinstance(a, Pass))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert engine.state.player(0).hp == 3, "背水的代价：失去 1 点体力"
+    assert armor not in engine.state.player(1).equip and armor in engine.state.player(1).hand, (
+        "选项 1 照常结算"
+    )
+    slashes = {card_id for card_id in cards_of_type(PACK, "slash")}
+    assert any(card_id in slashes for card_id in engine.state.player(0).hand), (
+        "选项 2 照常结算"
+    )
+
+    # **结算序**（用户 2026-12-08 窗口口径）：背水的体力先落地，两项可见效果后落地。
+    # 判据读记录流：`hp_change`（我失去 1 点）必须排在"装备 → 其手牌"那条 `card_move` 之前。
+    hp_seqs = [
+        record.seq
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "hp_change"
+        and record.seat == 0
+    ]
+    strip_seqs = [
+        record.seq
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone == ZoneRef(Zone.HAND, 1)
+        and any(card.card_id == armor for card in record.cards)
+    ]
+    assert hp_seqs, "背水必须真的扣体力"
+    assert strip_seqs, "选项 1 的搬牌要有记录"
+    assert hp_seqs[0] < strip_seqs[0], (
+        f"背水的体力必须先于选项效果落地（hp={hp_seqs} strip={strip_seqs}）"
+    )
+
+
+def test_mou_dengfeng_option_two_does_nothing_when_the_deck_has_no_slash() -> None:
+    """牌堆里没有【杀】⇒ 选项 2 仍可执行（算"可执行"），该次不发生：不洗牌、不判平局。"""
+    spare = _zl_spare()
+    no_slash = tuple(cards_of_type(PACK, "slash"))
+    state = _zl_state(hand=(spare,), foes=((_zl_card("dodge"),),), deck=no_slash)
+    engine = Engine.from_state(state, seed=15)
+    hand_size = len(state.player(0).hand)
+
+    def user(query):
+        action = _zl_deng_answers(option="dengfeng:2")(query)
+        if action is not None:
+            return action
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            return _find(query, lambda a: isinstance(a, Pass))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert not engine.finished, "取不到【杀】不判平局"
+    assert engine.state.player(0).hand.count(spare) == 1
+    slashes = {card_id for card_id in cards_of_type(PACK, "slash")}
+    assert not [c for c in engine.state.player(0).hand if c in slashes], "一张【杀】都没拿到"
+
+
+def test_mou_dengfeng_is_not_asked_outside_my_prepare_phase() -> None:
+    """准备阶段是**每个座位**都派发的时机：别人当回合角色时，张辽不问【登锋】。"""
+    state = _zl_state(hand=(_zl_spare(),), foes=((_zl_card("dodge"),),), turn_seat=1)
+    state.rule_config = RuleConfig(player_count=2, first_seat=1)
+    engine = Engine.from_state(state, seed=16)
+    asked: list = []
+
+    def user(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_DENGFENG:
+            asked.append(query)
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+    assert not asked, "别人的准备阶段不问我的【登锋】"

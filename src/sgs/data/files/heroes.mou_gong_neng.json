@@ -92,6 +92,28 @@
           "skill_type": "AWAKENING"
         }
       ]
+    },
+    {
+      "id": "mou_zhangliao",
+      "name": "谋张辽",
+      "true_name": "张辽",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "mou-gong-neng",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "tuxi",
+          "name": "突袭",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "dengfeng",
+          "name": "登锋",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

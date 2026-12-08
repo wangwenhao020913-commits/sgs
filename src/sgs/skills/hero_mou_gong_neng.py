@@ -48,6 +48,7 @@ from sgs.effects import (
 )
 from sgs.resolution import Control, Frame
 from sgs.state import (
+    FrameKind,
     GameState,
     MoveReason,
     Pass,
@@ -75,7 +76,8 @@ from .catalog import (
 # 是刻意的——两版行为必须同进退，抄一份就会各改各的。
 from .damage_after import _slash_damage_target
 from .awakening import awakening_skill_verdict
-from .flow import PickOption, PickSeats, SkillFlow
+from .beishui import BEISHUI_SUFFIX, beishui_id, beishui_options, run_beishui
+from .flow import PickCards, PickOption, PickSeats, SkillFlow
 from .move_after import gains_card, loses_card, move_event
 
 __all__ = [
@@ -95,6 +97,16 @@ __all__ = [
     "QIAOMENG",
     "YICONG",
     "mou_gong_neng_skill_definitions",
+    "DENGFENG_BEISHUI",
+    "DENGFENG_OPTIONS",
+    "DENGFENG_SLASH",
+    "DENGFENG_STRIP",
+    "MOU_DENGFENG",
+    "MOU_DENGFENG_FLOW",
+    "MOU_TUXI",
+    "MOU_TUXI_FLOW",
+    "MOU_ZHANGLIAO",
+    "mou_zhangliao_skill_definitions",
 ]
 
 MOU_ZHUGEXIN = "mou_zhugejin"
@@ -1277,3 +1289,589 @@ def mou_jiangwei_skill_definitions() -> tuple[SkillDef, ...]:
     """谋姜维住本模块的两条（【挑衅】在 A 族 `active.py`）+「北伐」标记效果。"""
     return (_MOU_JIANGWEI_ZHIJI_DEF, BEIFA_MARK_DEF)
 
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-能包·谋张辽【突袭】【登锋】（mou-gong-neng-zhangliao-guanyu 票 01）
+#
+# 牌面（用户素材 `/mnt/d/SGS_HEROS/谋攻篇-能包/谋张辽/技能.txt` 逐字；旁证 = 台服官方公告
+# <https://sanguosha.com.tw/newsinfo_1439.html>，措辞逐字相同）：
+#
+#     突袭
+#     　你的回合内限两次，当你不因此技能获得牌后，你可以将其中任意张牌置入弃牌堆，
+#       然后你获得至多X名其他角色各一张手牌（X为你此次以此法置入弃牌堆的牌数）。
+#
+#     登锋
+#     　准备阶段，你可以选择一名其他角色并选择一项：1.选择其装备区里至多两张牌，
+#       令其获得之；2.你从牌堆中获得一张【杀】。背水：失去1点体力。
+#
+# 用户 2026-12-08 的口径（票 01 §0 已签）：①【突袭】**全模式两次**；②【登锋】第二个「其」
+# = **该其他角色**（卸装：牌从对方装备区进**对方手牌**）；③牌堆没有【杀】算"可执行"
+# （背水是否出现只取决于选项 1）；④目标装备区为空 ⇒ 删掉选项 1、背水一并消失。
+# ---------------------------------------------------------------------------
+
+MOU_ZHANGLIAO = "mou_zhangliao"
+"""谋张辽的武将 id（`files/heroes.mou_gong_neng.json`）。"""
+
+MOU_TUXI = hero_skill_id(MOU_ZHANGLIAO, "tuxi")
+"""【突袭】的全限定技能 id（短 id 已有标 / 界两版，本票是第三版 ⇒ 一切前缀用 `mou_`）。"""
+
+MOU_DENGFENG = hero_skill_id(MOU_ZHANGLIAO, "dengfeng")
+"""【登锋】的全限定技能 id。"""
+
+_MOU_TUXI_USES_SHIFT = 148
+"""【突袭】"本回合已发动几次"的位段起点（2 位；只用 0..2）。
+
+**不进共享复位**：`reset_turn_skill_state` 只清它自己那几个掩码，往里加 = 改共享原语
+（E2）。这里由**自己的** `TURN_START` 簿记段清位——段体是模块级函数、不问玩家
+（`bookkeeping=True`），清理点 = 自己回合的回合开始。
+"""
+
+_MOU_TUXI_USES_MASK = 0b11 << _MOU_TUXI_USES_SHIFT
+_MOU_TUXI_LIMIT = 2
+"""「你的回合内限两次」的那个 2（用户 2026-12-08 裁：全模式两次，不读 `Mode`）。"""
+
+_MOU_TUXI_GUARD = "mou_tuxi_self"
+"""帧私有：本技能自己的结算期间置位（"**不因此技能**获得牌"的唯一判据）。
+
+引擎**没有**"这次移动是某技能造成的"的通用判据（`MoveEvent.causer` 只在"装备区 → 弃牌堆"
+那条接缝由引擎填），故按【展骥】/【自书】② 的同一手法：自己的 effect 一进来就置位、
+跑完才清；嵌套派发的 `MOVE_AFTER` 看到它就闭嘴。不置位 ⇒ 本技能"各一张手牌"那一步会再
+触发自己（递归拿牌，直到次数用尽）。
+"""
+
+_MOU_TUXI_COUNTED = "mou_tuxi_counted"
+"""帧私有：本次发动已经记过一次数（重入不重复记、也不重复公告）。"""
+
+_MOU_TUXI_HELD = "mou_tuxi_held"
+"""帧私有：这一次要置入弃牌堆的牌 id（首跑定格，重入读同一份）。"""
+
+_MOU_TUXI_HELD_DONE = "mou_tuxi_held_done"
+"""帧私有：那批牌已经搬完（重入不重搬）。"""
+
+_MOU_TUXI_TAKEN = "mou_tuxi_taken"
+"""帧私有：已经取过牌的座位（重入不重复取）。"""
+
+
+def _mou_tuxi_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的【突袭】实例键；没有这条技能 ⇒ ``None``。
+
+    ``include_suppressed=True``：「失效 ≠ 失去」——失效期间位段要留着，恢复后接着数。
+    """
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == MOU_TUXI:
+            return instance_key(instance)
+    return None
+
+
+def _mou_tuxi_uses(state: GameState, seat: int) -> int:
+    """``seat`` 本回合已经发动过几次【突袭】（0/1/2）。"""
+    key = _mou_tuxi_key(state, seat)
+    if key is None:
+        return 0
+    return (int(state.skill_state.get(key, 0)) & _MOU_TUXI_USES_MASK) >> _MOU_TUXI_USES_SHIFT
+
+
+def _mou_tuxi_mark_used(state: GameState, seat: int) -> None:
+    """记一次发动（上限夹在 2；不动位段里的其它位）。"""
+    key = _mou_tuxi_key(state, seat)
+    if key is None:  # pragma: no cover - 条件已挡（实例在才有候选）
+        return
+    uses = min(_mou_tuxi_uses(state, seat) + 1, _MOU_TUXI_LIMIT)
+    value = (int(state.skill_state.get(key, 0)) & ~_MOU_TUXI_USES_MASK) | (
+        uses << _MOU_TUXI_USES_SHIFT
+    )
+    state.skill_state[key] = value
+
+
+def _mou_tuxi_clear_uses(state: GameState, seat: int) -> None:
+    """清本回合计数（自己的回合开始时调用）；位段清空时把键也删掉（与共享复位同姿态）。"""
+    key = _mou_tuxi_key(state, seat)
+    if key is None:
+        return
+    remaining = int(state.skill_state.get(key, 0)) & ~_MOU_TUXI_USES_MASK
+    if remaining:
+        state.skill_state[key] = remaining
+    else:
+        state.skill_state.pop(key, None)
+
+
+def _mou_tuxi_others(state: GameState, owner: int) -> tuple[int, ...]:
+    """「其他角色」候选：除我以外、**存活且有手牌**的角色（没牌可拿的不进池）。"""
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and player.seat != owner and player.hand
+    )
+
+
+def _mou_tuxi_gained(frame: Frame) -> tuple[int, ...]:
+    """本次移动里**进了我手牌**的那批牌（= 牌面的「其中」）。"""
+    event = move_event(frame)
+    if event is None:
+        return ()
+    return tuple(int(card.card_id) for card in event.cards)
+
+
+def _mou_tuxi_exclude(
+    state: GameState, frame: Frame, owner: int, answers: Any
+) -> tuple[int, ...]:
+    """选牌面只铺**本次获得的那批**：把"手牌里不属于这批的"交补集排除。
+
+    `PickCards` 没有"只许这几张"的白名单（`exclude_cards` 是唯一收窄口，edge-cases C4），
+    故这里交**补集**（先例 = 沙摩柯第 2 步 / 界遗计按帧私有批次收窄）。
+    """
+    del answers
+    batch = set(_mou_tuxi_gained(frame))
+    return tuple(
+        int(card_id)
+        for card_id in state.player(owner).hand
+        if int(card_id) not in batch
+    )
+
+
+def _mou_tuxi_condition(host: Any, frame: Frame) -> bool:
+    """「你的回合内限两次，当你不因此技能获得牌后」——四条的合取。
+
+    ① ``state.turn_seat == owner``（「你的回合内」是**作用域 + 上限**，用户 2026-12-08 口径）；
+    ② 本次移动是**进我手牌**（``gains_card``：来源不限，**摸牌也算**，账本 L1585）；
+    ③ 不是本技能自己搬的（``_MOU_TUXI_GUARD``）；
+    ④ 本回合未满两次，且场上**还有其他角色有手牌**（没牌可拿 ⇒ 不发入口，G1 / S4）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    state = host.state
+    if not state.player(owner).alive:
+        return False
+    if state.turn_seat != owner:
+        return False
+    if frame.data.get(_MOU_TUXI_GUARD):
+        return False
+    if _mou_tuxi_uses(state, owner) >= _MOU_TUXI_LIMIT:
+        return False
+    event = move_event(frame)
+    if event is None or not gains_card(event, owner) or not event.cards:
+        return False
+    return bool(_mou_tuxi_others(state, owner))
+
+
+def _mou_tuxi_turn_reset_condition(host: Any, frame: Frame) -> bool:
+    """自己的回合开始 ⇒ 清本次数（别人的回合开始不动我的计数）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    return owner is not None and host.state.turn_seat == int(owner)
+
+
+def _mou_tuxi_turn_reset(host: Any, frame: Frame) -> None:
+    """簿记段：把本回合的【突袭】计数清零（静默、不公告、不进玩家可见面）。"""
+    _mou_tuxi_clear_uses(host.state, int(frame.data[MATCH_OWNER_KEY]))
+
+
+def _announce_mou_tuxi(host: Any, owner: int) -> None:
+    """表现层公告一次可见效果（测试替身没有这条入口时静默跳过）。"""
+    announce = getattr(host, "announce_skill", None)
+    if announce is not None:
+        announce(owner, MOU_TUXI)
+
+
+def _mou_tuxi_effect(host: Any, frame: Frame, answers: Any) -> Control:
+    """提交点：记数 → 把那批牌置入弃牌堆 → 逐座取一张**暗手牌**。
+
+    三段各一个帧私有游标：
+
+    - 记数在**效果开始**时落（先落再结算：搬牌会内联派发"失去 / 获得牌后"并可能挂起，
+      重入不能再记一次、也不能再公告一次）；
+    - 「其中任意张」的 id 首跑定格进 ``_MOU_TUXI_HELD``（面已收窄成这批，玩家的答案就是它）；
+    - 取牌逐座推进：``_MOU_TUXI_TAKEN`` 记已取过的座位，重入既不重取也不漏取
+      （与标张辽【突袭】的 ``tuxi_taken`` 同形）。
+    """
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    if not frame.data.get(_MOU_TUXI_COUNTED):
+        frame.data[_MOU_TUXI_COUNTED] = True
+        _mou_tuxi_mark_used(state, owner)
+        _announce_mou_tuxi(host, owner)
+    # 本技能的整段结算期间闭嘴（"不因此技能获得牌"）：嵌套派发的 MOVE_AFTER 看这一位。
+    frame.data[_MOU_TUXI_GUARD] = True
+    if not frame.data.get(_MOU_TUXI_HELD):
+        frame.data[_MOU_TUXI_HELD] = tuple(int(card_id) for card_id in answers["card"])
+    held = tuple(int(card_id) for card_id in frame.data[_MOU_TUXI_HELD])
+    if not frame.data.get(_MOU_TUXI_HELD_DONE):
+        if held:
+            # 「置入弃牌堆」（不是「弃置」）：本仓没有按 MoveReason 判"弃置"的触发，
+            # 与荐言的"其余置入弃牌堆"同一口径（`MoveReason.DISCARD`，去向 = 弃牌堆）。
+            control = host.move_in_frame(
+                frame,
+                state.refs(held),
+                to_zone=ZoneRef(Zone.DISCARD),
+                reason=MoveReason.DISCARD,
+                owner=owner,
+                actor=owner,
+            )
+            if control == "stay":
+                return "stay"
+        frame.data[_MOU_TUXI_HELD_DONE] = True
+    seats = frame.data.get(_MOU_TUXI_SEATS)
+    if seats is None:
+        # 「至多 X 名」：X = 置入弃牌堆的张数（**发问时现算**，用户 2026-12-08 口径）。
+        # 池 = 其他存活且有手牌的角色；至少 1 名（「至多」不含 0）。
+        answer = host.ask_seats(
+            frame,
+            owner,
+            Timing.MOVE_AFTER,
+            skill_id=_MOU_TUXI_ASK_SEATS,
+            pool=_mou_tuxi_others(state, owner),
+            lo=1,
+            hi=max(1, len(held)),
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            # 询问在飞时持有者已阵亡（dead-actor-in-flight 票 01）：停本段、不派生。
+            frame.data.pop(_MOU_TUXI_GUARD, None)
+            return None
+        seats = tuple(int(seat) for seat in answer)
+        frame.data[_MOU_TUXI_SEATS] = seats
+    taken: list[int] = frame.data.setdefault(_MOU_TUXI_TAKEN, [])
+    for seat in (int(seat) for seat in seats):
+        if seat in taken:
+            continue
+        # 「各一张手牌」：隐藏槽只给"位置"，取打乱后的第一张（玩家不挑具体那张）。
+        _slots, card_ids = host.selection_face(seat, (Zone.HAND,), reveal_hand=False)
+        taken.append(seat)
+        if not card_ids:
+            continue
+        control = host.move_in_frame(
+            frame,
+            state.refs((card_ids[0],)),
+            to_zone=ZoneRef(Zone.HAND, owner),
+            reason=MoveReason.PUT,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    frame.data.pop(_MOU_TUXI_GUARD, None)
+    return None
+
+
+MOU_TUXI_FLOW = SkillFlow(
+    # `mou_` 前缀：流水线 `name` 是**询问位置**的一半（`run_flow` 按 `(name, index)` 发问），
+    # 标 / 界【突袭】与本技能同短 id ⇒ 必须全仓唯一（口径同【明哲】的 `mou_mingzhe`）。
+    name="mou_tuxi",
+    steps=(
+        # 「将**其中**任意张牌置入弃牌堆」：只铺本次获得的那批（补集收窄），1 张起、可全弃。
+        PickCards(
+            zones=(Zone.HAND,),
+            lo=1,
+            hi=None,
+            optional=True,
+            key="card",
+            exclude_cards=_mou_tuxi_exclude,
+        ),
+    ),
+    effect=_mou_tuxi_effect,
+)
+"""【突袭】的预发动 = 只填"弃哪几张"；座位那一问在效果里由 ``ask_seats`` 发。
+
+**为什么座位步不在流水线里**（与票面 §1「两步流水线」的偏差，评审请核这一条）：
+「至多 X 名」的 X = **前一步多选答案的张数**。`PickSeats.hi` 的可调用档确实能表达它，
+但 `flow.manifest` 对"前序是多选步"有一条**既定退化**（`multi_prior`：逐选项行与"选中的
+那几张"对不上 ⇒ 该步的行收成空候选，`flow.py:2597-2611`），实测后果 = 预发动清单里座位步
+一个候选都没有（整条技能点不动）。座位那一问改由 effect 里的
+:meth:`Engine.ask_seats` 发（与界甘宁【奋威】同一入口、同一 `seat-multi` 面），
+X 在发问时**现算**——清单不会退化，引擎的 `min_selected/max_selected` 仍由这一处裁决。
+"""
+
+_MOU_TUXI_SEATS = "mou_tuxi_seats"
+"""帧私有：这一次选定的人（首跑定格；重入不重问——`ask_seats` 自身也按帧缓存）。"""
+
+_MOU_TUXI_ASK_SEATS = "mou_tuxi:seat"
+"""座位那一问的询问位置（`ask_seats` 的 ``skill_id``，与清单里的步名区分开）。"""
+
+_MOU_TUXI_DEF = SkillDef(
+    skill_id=MOU_TUXI,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.MOVE_AFTER,
+            flow=MOU_TUXI_FLOW,
+            condition=_mou_tuxi_condition,
+        ),
+        # 自己的回合开始清计数（簿记段：静默、不进面、不公告）。
+        Hook(
+            Timing.TURN_START,
+            handler=_mou_tuxi_turn_reset,
+            condition=_mou_tuxi_turn_reset_condition,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    # **不翻 `preactivated`**（走"直提态 + 逐步问"）：本技能的选牌面必须只铺**本次获得的
+    # 那批**，而清单在"确认复核"时会**再铺一次面**（`validate_activation` 读
+    # `self.stack.top`，那时 `MOVE_EVENT_KEY` 已被派发收尾还原/弹掉 ⇒ 面退化成"全部手牌"，
+    # 正常提交会被判"牌不在可选范围"）。逐步问在**同一次派发**里铺面，载荷还在。
+    # 同档先例 = 标【突袭】/【明哲】（shapes §4 准入表的"座位步 ⇒ 直提态 + 逐步问"）。
+    requirement=(
+        "你的回合内限两次，当你不因此技能获得牌后，你可以将其中任意张牌置入弃牌堆，"
+        "然后你获得至多X名其他角色各一张手牌（X为你此次以此法置入弃牌堆的牌数）"
+    ),
+    step_requirements={
+        "card": "将其中任意张牌置入弃牌堆",
+        "seat": "获得至多X名其他角色各一张手牌（X为你此次以此法置入弃牌堆的牌数）",
+    },
+)
+"""【突袭】：`MOVE_AFTER` 钩子 + 两步流水线 + 自有位段（回合内两次）。"""
+
+# —— 登锋（准备阶段 / 二选一 + 背水） ---------------------------------------
+
+DENGFENG_STRIP = "dengfeng:1"
+"""选项 1：选择其装备区里至多两张牌，令其获得之。"""
+
+DENGFENG_SLASH = "dengfeng:2"
+"""选项 2：你从牌堆中获得一张【杀】。"""
+
+DENGFENG_BEISHUI = beishui_id("dengfeng")
+"""关键词「背水」的选项 id（代价 = 失去 1 点体力）。"""
+
+DENGFENG_OPTIONS: tuple[str, ...] = (DENGFENG_STRIP, DENGFENG_SLASH)
+"""两项的选项 id（顺序 = 牌面序 = 背水时的结算序）。"""
+
+_DENG_TARGET = "mou_dengfeng_target"
+"""帧私有：这一步选定的角色（选项面 / 选牌面 / 段体都读它）。"""
+
+_DENG_PICK = "mou_dengfeng_pick"
+"""帧私有：选项 1 选中的牌 id（首跑定格）。"""
+
+_DENG_PICKED = "mou_dengfeng_picked"
+"""帧私有：那批牌已经交给其（重入不重搬）。"""
+
+_DENG_DECK_DONE = "mou_dengfeng_deck_done"
+"""帧私有：牌堆检索已经跑过（`take_named_card_from_deck` **不幂等** ⇒ 先落位再取）。"""
+
+_DENG_COST_PAID = "mou_dengfeng_cost_paid"
+"""帧私有：背水的 1 点体力已经压帧（重入不再压第二帧）。"""
+
+_DENG_ANNOUNCED = "mou_dengfeng_announced"
+"""帧私有：这一趟已经公告过（代价让出后重入不重复发音）。"""
+
+
+def _mou_deng_others(
+    state: GameState, frame: Frame, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """「一名其他角色」：除我以外的存活角色（不看手牌 / 装备 —— 没有装备也能选，选项 1 会消失）。"""
+    del frame, chosen
+    return tuple(player.seat for player in state.players if player.alive and player.seat != owner)
+
+
+def _mou_deng_target(answers: Any) -> int | None:
+    """前序座位步选定的角色（没有 ⇒ ``None``）。"""
+    seats = answers.get("seat") or ()
+    seats = tuple(seats)
+    if not seats:
+        return None
+    return int(seats[0])
+
+
+def _mou_deng_options(
+    state: GameState, frame: Frame, owner: int, answers: Any
+) -> tuple[str, ...]:
+    """选项闭集**现算**（B1）：目标装备区为空 ⇒ 删掉选项 1，且「背水」一并消失。
+
+    用户 2026-12-08 的口径：牌堆里没有【杀】**不**算"不可执行"（该次不发生 = 既有口径，
+    账本 L1836），故背水是否出现只取决于选项 1。
+    """
+    del frame, owner
+    target = _mou_deng_target(answers)
+    if target is None:
+        return DENGFENG_OPTIONS
+    plain = (DENGFENG_STRIP,) if state.player(target).equip else ()
+    return beishui_options(
+        (*plain, DENGFENG_SLASH),
+        beishui=DENGFENG_BEISHUI,
+        all_available=bool(plain),
+    )
+
+
+def _mou_deng_needs_pick(
+    state: GameState, frame: Frame, owner: int, answers: Any
+) -> bool:
+    """选牌步只在"选项 1 在这一次里"时存在（选背水 ⇒ 选项 1 也在）。"""
+    del frame, owner
+    chosen = str(answers.get("option", ""))
+    if chosen == DENGFENG_SLASH:
+        return False
+    target = _mou_deng_target(answers)
+    return target is not None and bool(state.player(target).equip)
+
+
+def _mou_deng_seats(
+    state: GameState, frame: Frame, owner: int, answers: Any
+) -> tuple[int, ...]:
+    """选牌面铺**谁**的装备区（公开区直选：`SelectionSpec.seats` 的同一份声明）。"""
+    del state, frame, owner
+    target = _mou_deng_target(answers)
+    return () if target is None else (target,)
+
+
+def _mou_deng_condition(host: Any, frame: Frame) -> bool:
+    """「准备阶段」= **自己的**准备阶段（本时机对每个座位各派发一次，必须自校）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    return bool(_mou_deng_others(host.state, frame, int(owner), ()))
+
+
+def _mou_deng_cost(host: Any, frame: Frame) -> Any:
+    """背水代价：失去 1 点体力（压 ``LIFE_DECREASE`` 帧，无来源、非伤害）。"""
+    owner = int(frame.data["skill_owner"])
+    host.push_frame(
+        FrameKind.LIFE_DECREASE,
+        {"target": owner, "source": None, "amount": 1},
+        timing=Timing.LIFE_DECREASE_BEFORE,
+    )
+    return "stay"
+
+
+def _mou_deng_strip(host: Any, frame: Frame) -> Any:
+    """选项 1：把选中的装备牌**交给其**（装备区 → **该角色手牌**，卸装）。
+
+    「令**其**获得之」的「其」= 被选的那名其他角色（用户 2026-12-08 裁；台服公告逐字同）。
+    本仓 2026-12-08 的专有规则：装备区 → **自己的**手牌**不算失去牌**（`loses_card`）⇒
+    不触发枭姬一类；它**算获得**（进其手牌）⇒ 其的"获得牌后"钩子照常（可能挂起，故先落位）。
+    """
+    if frame.data.get(_DENG_PICKED):
+        return None
+    cards = tuple(int(card_id) for card_id in frame.data.get(_DENG_PICK, ()))
+    if not cards:
+        frame.data[_DENG_PICKED] = True
+        return None
+    owner = int(frame.data["skill_owner"])
+    target = int(frame.data[_DENG_TARGET])
+    control = host.move_in_frame(
+        frame,
+        host.state.refs(cards),
+        to_zone=ZoneRef(Zone.HAND, target),
+        reason=MoveReason.PUT,
+        owner=target,
+        actor=owner,
+    )
+    if control == "stay":
+        return "stay"
+    frame.data[_DENG_PICKED] = True
+    return None
+
+
+def _mou_deng_slash(host: Any, frame: Frame) -> Any:
+    """选项 2：从**牌堆**中获得一张【杀】（无候选 ⇒ 该次不发生：不洗牌堆、不判平局）。"""
+    if frame.data.get(_DENG_DECK_DONE):
+        return None
+    owner = int(frame.data["skill_owner"])
+    frame.data[_DENG_DECK_DONE] = True
+    host.take_named_card_from_deck(
+        frame, names=_slash_card_names(host.state), to_seat=owner
+    )
+    return None
+
+
+def _mou_deng_effect(host: Any, frame: Frame, answers: Any) -> Any:
+    """提交点：**背水代价先结算完**，再跑选项 1 / 选项 2。
+
+    代价与效果的次序（用户 2026-12-08 窗口报障 = 验收口径）：背水的 1 点体力必须**先**
+    落地，两项可见效果（卸装 / 从牌堆取【杀】）**后**落地。故这里不套 `run_beishui` 的
+    "代价与段序同一 pass"写法（那一种会先把两项效果写完、再让代价帧结算）——代价压
+    ``LIFE_DECREASE`` 帧后**立即让出**，等它结算完再重入本段跑两项。
+
+    已知取舍（与 `beishui` 模块的 B3 相反、按用户口径选择）：若这 1 点体力把操作者打进
+    濒死并阵亡，帧外时机（准备阶段）的承载帧会随回合收尾清掉 ⇒ 两项效果**不发生**。
+    """
+    owner = int(frame.data["skill_owner"])
+    target = _mou_deng_target(answers)
+    if target is not None:
+        frame.data[_DENG_TARGET] = target
+    frame.data[_DENG_PICK] = tuple(int(card_id) for card_id in (answers.get("card") or ()))
+    if not frame.data.get(_DENG_ANNOUNCED):
+        frame.data[_DENG_ANNOUNCED] = True
+        announce = getattr(host, "announce_skill", None)
+        if announce is not None:
+            announce(owner, MOU_DENGFENG)
+    chosen = str(answers["option"])
+    if chosen.endswith(BEISHUI_SUFFIX) and not frame.data.get(_DENG_COST_PAID):
+        # 代价先行：压帧 + 让出；重入时这一位已落 ⇒ 直接跑两项效果。
+        frame.data[_DENG_COST_PAID] = True
+        _mou_deng_cost(host, frame)
+        return "stay"
+    plain = (
+        (DENGFENG_STRIP, DENGFENG_SLASH)
+        if target is not None and host.state.player(target).equip
+        else (DENGFENG_SLASH,)
+    )
+    return run_beishui(
+        host,
+        frame,
+        chosen=chosen,
+        options=plain,
+        cost=None,
+        effects={
+            DENGFENG_STRIP: _mou_deng_strip,
+            DENGFENG_SLASH: _mou_deng_slash,
+        },
+    )
+
+
+MOU_DENGFENG_FLOW = SkillFlow(
+    name="mou_dengfeng",
+    steps=(
+        # 「选择一名其他角色」
+        PickSeats(lo=1, hi=1, pool=_mou_deng_others, optional=False, key="seat"),
+        # 「并选择一项」：闭集现算（选项 1 不可执行 ⇒ 删掉，背水一并消失）
+        PickOption(options=_mou_deng_options, optional=False, key="option"),
+        # 「选择其装备区里至多两张牌」：公开区直选（`seats` = 目标的座位），只在选项 1 在时出场
+        PickCards(
+            zones=(Zone.EQUIP,),
+            lo=1,
+            hi=2,
+            optional=False,
+            key="card",
+            seats=_mou_deng_seats,
+            when=_mou_deng_needs_pick,
+        ),
+    ),
+    effect=_mou_deng_effect,
+)
+"""【登锋】的三步流水线：选人 → 选一项 → （选项 1）选其装备区的至多两张牌。"""
+
+_MOU_DENGFENG_DEF = SkillDef(
+    skill_id=MOU_DENGFENG,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.PHASE_PREPARE,
+            flow=MOU_DENGFENG_FLOW,
+            condition=_mou_deng_condition,
+        ),
+    ),
+    requirement=(
+        "准备阶段，你可以选择一名其他角色并选择一项：1.选择其装备区里至多两张牌，"
+        "令其获得之；2.你从牌堆中获得一张【杀】。背水：失去1点体力"
+    ),
+    step_requirements={
+        "seat": "选择一名其他角色",
+        "option": (
+            "选择一项：1.选择其装备区里至多两张牌，令其获得之；"
+            "2.你从牌堆中获得一张【杀】；背水：失去1点体力"
+        ),
+        "card": "选择其装备区里至多两张牌（令其获得之）",
+    },
+)
+"""【登锋】：准备阶段钩子 + 三步流水线 + 背水公共件（代价 = 失去 1 点体力）。"""
+
+
+def mou_zhangliao_skill_definitions() -> tuple[SkillDef, ...]:
+    """谋张辽住本模块的两条（【突袭】【登锋】）。"""
+    return (_MOU_TUXI_DEF, _MOU_DENGFENG_DEF)

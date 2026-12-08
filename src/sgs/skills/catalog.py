@@ -6357,6 +6357,9 @@ from .hero_mou_gong_zhi import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_mou_gong_neng import (  # noqa: E402  （末尾 import 是刻意的）
     mou_gong_neng_skill_definitions,
 )
+from .hero_mou_gong_neng import (  # noqa: E402  （末尾 import 是刻意的）
+    mou_zhangliao_skill_definitions,
+)
 from .hero_xiuli import (  # noqa: E402  （末尾 import 是刻意的）
     xiuli_skill_definitions,
 )
@@ -6532,6 +6535,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # 谋攻篇-能包·谋姜维（mou-jiangwei 票 01）：【志继】+「北伐」标记自身效果；
             # 【挑衅】在 A 族（`ACTIVE_SKILLS`）。
             *mou_jiangwei_skill_definitions(),
+            # 谋攻篇-能包·谋张辽（mou-gong-neng-zhangliao-guanyu 票 01）：【突袭】【登锋】。
+            *mou_zhangliao_skill_definitions(),
             # 整肃的两条**标记自身效果**（zhujun 票 02）：不是任何武将的技能，载体是
             # `MARKER`；从 `Marker.effect` 产出实例 ⇒ 定义必须在 CATALOG 里。
             *zhengsu_skill_definitions(),

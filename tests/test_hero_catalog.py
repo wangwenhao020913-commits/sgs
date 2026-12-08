@@ -473,9 +473,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # 武将技 278 → 280（装备 22 不变）。
     # sp1-xiahouba 票 01：SP武将组1·夏侯霸四条（豹变 + ☆挑衅 / ☆咆哮 / ☆神速）⇒ 326 → 330
     # （武将技 288 → 292；装备 22 不变）。
-    assert len(CATALOG) == 336
+    # mou-gong-neng-zhangliao-guanyu 票 01：谋攻篇-能包·谋张辽两条（突袭 / 登锋）
+    # ⇒ 336 → 338（武将技 297 → 299；装备 22 不变）。
+    assert len(CATALOG) == 338
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 297
+    assert len(heroes) == 299
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -558,7 +560,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # bingshi-shi-zhonghui 票 12：势钟会四条 ⇒ 274 → 278。
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
-    assert len(expected) == 297
+    # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299。
+    assert len(expected) == 299
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1600,6 +1603,8 @@ SKILL_FILES: dict[str, str] = {
     "hero.mou_zhugejin.mingzhe": "test_hero_mou_gong_neng.py",
     "hero.mou_gongsunzan.yicong": "test_hero_mou_gong_neng.py",
     "hero.mou_gongsunzan.qiaomeng": "test_hero_mou_gong_neng.py",
+    "hero.mou_zhangliao.tuxi": "test_hero_mou_gong_neng.py",
+    "hero.mou_zhangliao.dengfeng": "test_hero_mou_gong_neng.py",
     # mou-jiangwei 票 01：谋姜维两条（【挑衅】住 A 族 `active.py`、【志继】住
     # `hero_mou_gong_neng.py`，单测都在同一个文件）。
     "hero.mou_jiangwei.taoxin": "test_hero_mou_gong_neng.py",
@@ -2361,6 +2366,14 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id in ("hero.mou_zhangliao.tuxi", "hero.mou_zhangliao.dengfeng"):
+        # mou-gong-neng-zhangliao-guanyu 票 01：两条技能的条件都要求"**我**是当前回合角色"
+        # （【突袭】的「你的回合内」/【登锋】的"自己的准备阶段"读的是帧 source）⇒ 合成局面把
+        # 回合交给 ME。
+        state = _probe_state()
+        state.turn_seat = ME
+        return state
+
     if skill_id == "hero.mou_jiangwei.beifa":
         # mou-jiangwei 票 01：「北伐」的到期清扫 = 当前回合角色是**某枚标记的来源** ⇒ 合成
         # 局面在 ME 身上挂一枚来源 = ME 的北伐，并把回合交给 ME。
@@ -2913,6 +2926,33 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 }
             ),
         ),
+        # 谋攻篇-能包·谋张辽（mou-gong-neng-zhangliao-guanyu 票 01）：
+        # 【突袭】两条带条件钩子——① `MOVE_AFTER`：这次移动**进的是我的手牌**（正面载荷 =
+        # 牌堆 → 我的手牌，牌面 = 一张【杀】；`state.turn_seat` 由 `_probe_state_for` 交给
+        # ME），持有者换成座位 2 后「你的回合内」与"进的是谁的手牌"都对不上 ⇒ 假；
+        # ② `TURN_START` 簿记段：条件只读"当前回合是不是我" ⇒ 正面对照空帧即可。
+        "hero.mou_zhangliao.tuxi": (
+            _HookFrame(
+                **{
+                    MOVE_EVENT_KEY: MoveEvent(
+                        cards=(
+                            CardRef(
+                                card_id=0, type="slash", name="杀", suit="spade", rank=7
+                            ),
+                        ),
+                        from_zone=ZoneRef(Zone.DECK),
+                        to_zone=ZoneRef(Zone.HAND, ME),
+                        reason=MoveReason.DRAW,
+                        owner=ME,
+                        after_holder=ME,
+                        actor=ME,
+                    )
+                }
+            ),
+            _HookFrame(),
+        ),
+        # 【登锋】的条件 = 「**我的**准备阶段」（帧 source = 当前回合角色）⇒ 换成座位 2 后假。
+        "hero.mou_zhangliao.dengfeng": (_HookFrame(source=ME),),
         # 谋诸葛瑾【明哲】：回合外失去牌（帧的 from_zone 是我的手牌）。持有者换成座位 2 后
         # "失去的是不是它"对不上 ⇒ 假。
         "hero.mou_zhugejin.mingzhe": (
@@ -4055,6 +4095,10 @@ SKILL_SHAPE: dict[str, str] = {
     # 【自立】= 觉醒技（准备阶段钩子 + 零步流水线）⇒ 「觉醒技」；
     # ☆【排异】= A 族主动技，但流水线是**零步**（两问都住 effect：武将牌上的牌只有
     # `heroPick` 弹窗渲得出来）⇒ 机械判据落「零步技能」（与【业炎】【乱武】【慧识】同格）。
+    # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽【突袭】（`MOVE_AFTER` 钩子 + 一步选牌
+    # 流水线 + 手写选座）与【登锋】（`PHASE_PREPARE` 钩子 + 三步流水线）⇒ 都是「触发技能」。
+    "hero.mou_zhangliao.tuxi": "触发技能",
+    "hero.mou_zhangliao.dengfeng": "触发技能",
     "hero.zhong_hui.quanji": "零步技能",
     "hero.zhong_hui.zili": "觉醒技",
     "hero.zhong_hui.paiyi": "零步技能",
@@ -4768,7 +4812,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # xing-ganning 票 03：星甘宁【锦帆】（弃牌阶段开始钩子 + 单步选牌，另带一条强制
     # `MOVE_AFTER` 段）/【射却】（准备阶段钩子 + 一步 `PickProvide`）⇒ 53 → 55。
     # sp1-xiahouba 票 01：夏侯霸 ☆【神速】⇒ 57 → 58。
-    "触发技能": 59,
+    "触发技能": 61,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5103,7 +5147,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 336
+    assert len(SKILL_SHAPE) == len(CATALOG) == 338
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5404,7 +5448,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # xing-ganning 票 03：星甘宁【锦帆】/【射却】各带一条流水线 ⇒ 内 183 → 185（外 133 不变）。
     # feng-simayi 票 01：【覆朝】（觉醒技）/ ☆【威临】（主动技、带座位步流水线）落在步骤语言内
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
-    assert len(inside) == 196
+    assert len(inside) == 198
     assert len(outside) == 140
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)

@@ -1017,8 +1017,12 @@ function renderPublicZonePick(pending) {
   if (index >= 0) state.selectedOption = index;
   const requirement = (pending.context && pending.context.requirement) || "选择一张牌";
   const hint = $("t-target-hint");
+  const cap = selectionCap(pending);
   if (hint) {
-    hint.textContent = `${requirement}：点一张场上亮起的装备 / 判定牌即提交。`;
+    hint.textContent = cap <= 1
+      ? `${requirement}：点一张场上亮起的装备 / 判定牌即提交。`
+      : `${requirement}：点场上亮起的装备 / 判定牌（已选 ${state.picks.length} 张，`
+        + `至多 ${cap} 张），选好后点右下角「提交」。`;
   }
   $("btn-submit").disabled = true;
   $("btn-cancel").disabled = !cancelAction(pending);
@@ -1037,6 +1041,15 @@ async function submitPublicZonePick(pending, slotIndex) {
   const actions = pending.legal_actions || [];
   const at = actions.findIndex((action) => action.kind === "SelectCards");
   if (at < 0) return;
+  // **多选档**（`spec.total` 上限 > 1，谋张辽【登锋】的"至多两张"是首个载体）：
+  // 点牌只切换选中态，「提交」是唯一出口——与"自己的区域多选"（`toggleSlotPick`）同一姿态。
+  // 单选档（既有全部载体，如【谦逊】/【麒麟弓】）保持"点一张即提交"逐字节不变。
+  if (selectionCap(pending) > 1) {
+    toggleSlotPick(pending, slotIndex);
+    renderTable();
+    renderPending(state.view);
+    return;
+  }
   const before = selectionSnapshot();
   state.selectedOption = at;
   state.focusCardId = null;
@@ -1296,12 +1309,27 @@ function refreshSubmit(pending) {
       || (ready ? "可以提交。" : `点选${where}（已选 ${state.picks.length} 张）。`));
     return;
   }
-  // 跨座位公开区直选（qunying 票 03a）：单张面点一张即提交，提交键恒灰；候选里的 Pass
-  // （若有）留在右端。页脚只说"点哪里"，不替玩家挑牌。
+  // 跨座位公开区直选（qunying 票 03a）：**单张面**点一张即提交、提交键恒灰；
+  // **多选面**（`spec.total` 上限 > 1）点牌只切换选中态，「提交」是唯一出口
+  // （判据与"自己的区域多选"同一份 `selectionReady` / `buildAction`）。
   if (isPublicZonePick(pending)) {
-    $("btn-submit").disabled = true;
+    const cap = selectionCap(pending);
+    if (cap <= 1) {
+      $("btn-submit").disabled = true;
+      setAskChoice(state.lastRejectReason
+        || "点一张场上亮起的装备 / 判定牌即提交。");
+      return;
+    }
+    const { blocked, ready } = selectionReady(pending);
+    const [least, most] = selectionRange(pending);
+    const howMany = least === most ? `${least} 张` : `${least}~${most} 张`;
+    $("btn-submit").disabled = !ready;
     setAskChoice(state.lastRejectReason
-      || "点一张场上亮起的装备 / 判定牌即提交。");
+      || blocked
+      || (ready
+        ? "可以提交。"
+        : `点选场上亮起的装备 / 判定牌（已选 ${state.picks.length} 张，${howMany}），`
+          + "再点「提交」。"));
     return;
   }
   if (state.lastRejectReason) { setAskChoice(state.lastRejectReason); return; }

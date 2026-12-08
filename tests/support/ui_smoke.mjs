@@ -824,8 +824,10 @@ const skillVoiceIndexPayload = {
   heroes: {
     "郭嘉": {
       skills: { "遗计": { "": ["郭嘉/郭嘉/voice/遗计/郭嘉_遗计_1.mp3"] } },
-      "阵亡": ["郭嘉/郭嘉/voice/阵亡/郭嘉_阵亡_1.mp3"],
-      "胜利": ["郭嘉/郭嘉/voice/胜利/郭嘉_胜利_1.mp3"],
+      // 阵亡 / 胜利与技能**同形**（服务端 `/api/skill_voices` 的实响应是
+      // `{"": [..]}`；写裸数组时 `filesFor` 取 `groups[""]` 得 undefined ⇒ 查不到）。
+      "阵亡": { "": ["郭嘉/郭嘉/voice/阵亡/郭嘉_阵亡_1.mp3"] },
+      "胜利": { "": ["郭嘉/郭嘉/voice/胜利/郭嘉_胜利_1.mp3"] },
     },
     "周瑜": {
       skills: {
@@ -840,8 +842,8 @@ const skillVoiceIndexPayload = {
     "貂蝉": { skills: { "武圣": { "": ["貂蝉/貂蝉/voice/武圣/貂蝉_武圣_1.mp3"] } } },
     "张飞": {
       skills: { "咆哮": { "": ["张飞/张飞/voice/咆哮/张飞_咆哮_1.mp3"] } },
-      "阵亡": ["张飞/张飞/voice/阵亡/张飞_阵亡_1.mp3"],
-      "胜利": ["张飞/张飞/voice/胜利/张飞_胜利_1.mp3"],
+      "阵亡": { "": ["张飞/张飞/voice/阵亡/张飞_阵亡_1.mp3"] },
+      "胜利": { "": ["张飞/张飞/voice/胜利/张飞_胜利_1.mp3"] },
     },
   },
 };
@@ -1301,7 +1303,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // xing-ganning 票 03：将星独具武将组2·星甘宁（真名「甘宁」已在池）⇒ 真名 95 不变、
   // 版本 142 → 143。
   // shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 真名 97 → 98、版本 147 → 148。
-  ui.state.heroCatalog.length === 98 && catalogVersions.length === 149,
+  ui.state.heroCatalog.length === 98 && catalogVersions.length === 150,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -19863,7 +19865,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   };
 
   let scenario = null;
-  const pangtongSeeds = [178, 4, 6, 8, 9, 12, 13, 17, 21];
+  // 2026-12-08：谋张辽进池后 178 / 4 / … / 21 全都不再命中并存局面，按同一条判据
+  // （Pass 优先的走法，与界面同一路）重扫，落在 **29**（手牌见下面的锚点注释）。
+  const pangtongSeeds = [178, 4, 6, 8, 9, 12, 13, 17, 21, 29];
   const pangtongDiag = [];
   for (const seed of pangtongSeeds) {
     await openPangtongSession(seed);
@@ -19913,10 +19917,14 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // ♣A 诸葛连弩 82 / ♥3 桃 4 / ♦10 闪 73（两张 ♣：106 = 清单 + 重铸，82 = 另一张可重铸；
   // 判据「一张♣牌同时有牌名级预发动与【连环】重铸」仍成立）。锚点跟着扫描的实际落点走，
   // 语义不变：种子 + 逐张手牌都显式写死，换池后再漂会当场红。
-  const TICKET05_SEED = 4;
+  // 2026-12-08（谋张辽进池）：4 号种子不再是并存局面，扫描落到 **29**；当前六张 =
+  // ♥4 桃 10 / ♣8 八卦阵 84 / ♣K 决斗 81 / ♠10 闪电 28 / ♣J 借刀杀人 106 / ♦Q 顺手牵羊 61
+  // （两张 ♣：106 = 清单 + 重铸，81/84 = 另一张可重铸）。锚点跟着扫描的实际落点走，
+  // 语义不变：种子 + 逐张手牌都显式写死，换池后再漂会当场红。
+  const TICKET05_SEED = 29;
   const TICKET05_HAND = [
-    [106, "♣借刀杀人"], [16, "♥桃"], [26, "♥爪黄飞电"], [82, "♣诸葛连弩"],
-    [4, "♥桃"], [73, "♦闪"],
+    [10, "♥桃"], [84, "♣八卦阵"], [81, "♣决斗"], [28, "♠闪电"],
+    [106, "♣借刀杀人"], [61, "♦顺手牵羊"],
   ];
   const settledHand = hand().map((card) => Number(card.card_id));
   const settledIds = settledHand.slice().sort((a, b) => a - b);
@@ -35335,8 +35343,9 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // 目录条数 = 服务端 `/api/skill-catalog` 的条目数快照（2026-12-04 陈宫 + 马谡四条后 250；
   // 2026-12-07 closeout 对齐当时真值 282：势钟会四条 + 早期合并漏同步；
   // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 284；
-  // 2026-12-08 谋公孙瓒两条 / 势陆郁生两条 ⇒ 当前真值 292）。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 292
+  // 2026-12-08 谋公孙瓒两条 / 势陆郁生两条 ⇒ 292；同日谋姜维两条 + 谋张辽两条（本票）
+  // ⇒ 当前真值 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 303
   && edWusheng.length === 2
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng"])
@@ -35555,11 +35564,11 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ 147；
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ 151（谋张辽进池，2026-12-08）；
  *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 146
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（147 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 147
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（151 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 151
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -37722,6 +37731,116 @@ await clickAndWait($("btn-lobby-pool"));
         === JSON.stringify(pubPending.legal_actions[2]),
     `answers=${pubAnswers.length}`
       + ` action=${JSON.stringify(pubAnswers[0] && pubAnswers[0].body.action)}`);
+
+  ui.state.sessionId = null;
+  ui.state.view = null;
+  ui.resetSelection();
+}
+
+/* ============ 谋张辽【登锋】：跨座位公开区**多选**（至多两张，2026-12-08 窗口报障） ===
+ *
+ * 报障：选项 1「选择其装备区里至多两张牌」只能点 1 张——`submitPublicZonePick` 原先
+ * **点一张即提交**（单选面），`spec.total` 上限 > 1 时玩家点不了第二张。判据扩展成：
+ * 多选档点牌只切换选中态，「提交」是唯一出口（与"自己的区域多选"同一份 `buildAction`）。
+ * 单选档（【谦逊】/【麒麟弓】等既有全部载体）行为逐字节不变（U-PUB-01c 仍钉着）。
+ */
+{
+  const dzWeapon = {
+    ...synthCard(4601, "青釭剑"), type: "qinggang_sword", slot: "weapon",
+    attack_range: 2, kind: "normal",
+  };
+  const dzArmor = {
+    ...synthCard(4602, "八卦阵"), type: "eight_diagram", slot: "armor",
+    attack_range: null, kind: "normal",
+  };
+  const dzPending = {
+    kind: "SELECT_CARDS", actor: 0, seq: 2501,
+    prompt: "请从选择面里选择至多两张牌。",
+    legal_actions: [
+      { kind: "SelectCards", answers_seq: 2501, picks: [0] },
+      { kind: "SelectCards", answers_seq: 2501, picks: [0, 1] },
+      { kind: "SelectCards", answers_seq: 2501, picks: [1] },
+    ],
+    candidate_index: {}, virtual_index: {}, option_seats: {},
+    slots: [
+      { ref: { seat: 1, zone: "equip" }, card: dzWeapon },
+      { ref: { seat: 1, zone: "equip" }, card: dzArmor },
+    ],
+    spec: { zones: ["equip"], total: [1, 2], seats: [1] },
+    revealed: null, dialog: null, harvest: null, reveal: null,
+    context: {
+      actor: 0, name: "登锋", targets: [0],
+      label: "0号位发动登锋", requirement: "选择其装备区里至多两张牌", skill_hints: [],
+    },
+    prompt_display: {
+      text: "请从选择面里选择至多两张牌。",
+      default_action: { kind: "SelectCards", answers_seq: 2501, picks: [0] },
+      default_label: "超时将自动选择第一张牌",
+    },
+    preactivations: {}, preactivation: [],
+  };
+  const dzSession = await post("/api/sessions", {
+    player_count: 4, ai: "random", human_seat: 0, timeout_seconds: null, seed: 20261019,
+  });
+  const dzView = synthView(dzPending);
+  dzView.snapshot.players[1].equip = [dzWeapon, dzArmor];
+  ui.state.view = dzView;
+  ui.state.sessionId = dzSession.session_id;
+  ui.resetSelection();
+  ui.renderTable();
+  ui.renderPending(dzView);
+
+  const dzAttr = (node, name) => (node && node.getAttribute
+    ? node.getAttribute(name)
+    : undefined);
+  const dzSlots = () => byClass(seatBox(1), "mini-slot")
+    .filter((node) => dzAttr(node, "data-card-id"));
+  const dzClick = async (node) => {
+    for (const fn of node.listeners.click || []) {
+      await fn({ target: node, stopPropagation() {} });
+    }
+  };
+  const dzSettle = async () => {
+    for (let i = 0; i < 400 && ui.state.submitBusy; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  check("U-DZ-01a 公开区**多选**面走 public-zone-pick：提示写「至多 2 张 + 提交」",
+    ui.renderKind(dzPending, dzPending.legal_actions) === "public-zone-pick"
+      && $("t-target-hint").textContent.includes("至多 2 张")
+      && $("t-target-hint").textContent.includes("提交"),
+    `hint="${$("t-target-hint").textContent}"`);
+
+  const dzBefore = calls.length;
+  await dzClick(dzSlots()[0]);
+  await dzSettle();
+  check("U-DZ-01b 多选档点第 1 张**不提交**：本地收进 picks、牌画成已选、「提交」可点",
+    calls.slice(dzBefore).filter((call) => call.path.includes("/answer")).length === 0
+      && ui.state.picks.length === 1
+      && dzSlots()[0].classList.contains("picked")
+      && $("btn-submit").disabled === false,
+    `answers=${JSON.stringify(calls.slice(dzBefore).map((c) => c.path))}`
+      + ` picks=${JSON.stringify(ui.state.picks)} disabled=${$("btn-submit").disabled}`);
+
+  await dzClick(dzSlots()[1]);
+  await dzSettle();
+  check("U-DZ-01c 再点第 2 张仍不提交：两张都在 picks 里",
+    calls.slice(dzBefore).filter((call) => call.path.includes("/answer")).length === 0
+      && ui.state.picks.length === 2,
+    `picks=${JSON.stringify(ui.state.picks)}`);
+
+  const dzSubmitBefore = calls.length;
+  await dzClick($("btn-submit"));
+  await dzSettle();
+  const dzAnswers = calls.slice(dzSubmitBefore)
+    .filter((call) => call.path.includes("/answer"));
+  check("U-DZ-01d 点「提交」= 恰一条 SelectCards（两张一起，面内位置升序）",
+    dzAnswers.length === 1
+      && JSON.stringify(dzAnswers[0].body.action)
+        === JSON.stringify(dzPending.legal_actions[1]),
+    `answers=${dzAnswers.length}`
+      + ` action=${JSON.stringify(dzAnswers[0] && dzAnswers[0].body.action)}`);
 
   ui.state.sessionId = null;
   ui.state.view = null;
