@@ -374,6 +374,11 @@ class ModifierContext:
     respond_required: str | None = None
     respond_mode: RespondMode | None = None
     respond_targets: tuple[int, ...] = ()
+    respond_distance_exempt: bool = False
+    """这一次被迫使用**无视距离**（mou-jiangwei 票 02 / F1）：与
+    :attr:`~sgs.state.RespondContext.distance_exempt` 同一个事实，转发给转化候选的
+    `check_targets` / `forced_use_targets`。缺省 ``False`` ⇒ 既有转化候选逐字节不变。
+    """
     respond_declared: bool = False
     """这扇**收集式**窗口已经收到过一条声明（票 03）：赢家已定，提供者的产物不会进结算。
 

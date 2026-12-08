@@ -337,6 +337,7 @@ class FrameHost(StepHost, Protocol):
         declared: bool = False,
         rejudge_offers: tuple[RejudgeOffer, ...] = (),
         skip_if_empty: bool = False,
+        distance_exempt: bool = False,
     ) -> RespondContext: ...
 
     def ask_respond(

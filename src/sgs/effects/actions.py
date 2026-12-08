@@ -882,7 +882,12 @@ def targets_within_attack_range(
 
 
 def forced_use_targets(
-    state: GameState, seat: int, card: CardRef, allowed: tuple[int, ...]
+    state: GameState,
+    seat: int,
+    card: CardRef,
+    allowed: tuple[int, ...],
+    *,
+    distance_exempt: bool = False,
 ) -> tuple[int, ...]:
     """**被迫使用**（【借刀杀人】迫使的【杀】）的目标池：以 :func:`check_targets` 为准。
 
@@ -900,7 +905,7 @@ def forced_use_targets(
     ``TARGET_COUNT`` 额外目标挡在门外）。持刀者的【杀】候选池是**完整**
     :func:`check_targets`，组合由 :func:`target_combos` 恒含 Bn 地生成。
     """
-    pool = check_targets(state, seat, card)
+    pool = check_targets(state, seat, card, distance_exempt=distance_exempt)
     if allowed:
         permitted = set(allowed)
         pool = tuple(target for target in pool if target in permitted)
@@ -1811,12 +1816,16 @@ def _respond(
             if ctx.use_targets:
                 # a 可达性（W5-02b）：forced_use_targets 只作"够不够得着固定 Bn"的判据，
                 # **不再作枚举池**（W7-01）——否则池至多 {Bn}，额外目标永远进不来。
-                if not forced_use_targets(state, seat, card, ctx.use_targets):
+                if not forced_use_targets(
+                    state, seat, card, ctx.use_targets, distance_exempt=ctx.distance_exempt
+                ):
                     continue
                 # 固定目标是**唯一**的 Bn（`ctx.use_targets[0]`，W5-02b 的附带指定）：
                 # 预选集里可能还有别的座位（M2 的合成姿态），它们不是本次的目标。
                 bn = ctx.use_targets[0]
-                pool = check_targets(state, seat, card)
+                pool = check_targets(
+                    state, seat, card, distance_exempt=ctx.distance_exempt
+                )
                 if bn not in pool:
                     # **不是**上面那条的重复（D2）：forced_use_targets 只证明预选集里
                     # **有**一个座位够得着；多座位载荷下它可能不是 Bn。Bn 自己仍须在池里：
@@ -1840,7 +1849,9 @@ def _respond(
                     )
                 combos = target_combos(pool, count, high, required=(bn,))
             else:
-                pool = check_targets(state, seat, card)
+                pool = check_targets(
+                    state, seat, card, distance_exempt=ctx.distance_exempt
+                )
                 combos = tuple((target,) for target in pool) if pool else ((),)
             combos = filter_target_sets(state, seat, card, combos)
             for combo in combos:
@@ -1866,6 +1877,7 @@ def _respond(
                 respond_mode=ctx.mode,
                 respond_targets=tuple(ctx.use_targets),
                 respond_declared=ctx.declared,
+                respond_distance_exempt=ctx.distance_exempt,
             ),
             tuple(actions),
         )

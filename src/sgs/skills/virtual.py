@@ -859,12 +859,20 @@ def virtual_card_use(
             if ctx.respond_targets:
                 # a 可达性（W5-02b）：forced_use_targets 只作"够不够得着固定 Bn"的判据，
                 # **不再作枚举池**（W7-01）——否则池至多 {Bn}，额外目标永远进不来。
-                if not forced_use_targets(state, seat, card, ctx.respond_targets):
+                if not forced_use_targets(
+                    state,
+                    seat,
+                    card,
+                    ctx.respond_targets,
+                    distance_exempt=ctx.respond_distance_exempt,
+                ):
                     # 目标已由窗口固定（借刀的 Bn）而这次转化够不着它 ⇒ 没有候选；
                     # 不退回"无目标使用"——那是无懈一类的形状，会造出一条打向空气的【杀】。
                     return []
                 bn = ctx.respond_targets[0]
-                pool = check_targets(state, seat, card)
+                pool = check_targets(
+                    state, seat, card, distance_exempt=ctx.respond_distance_exempt
+                )
                 if bn not in pool:
                     # **不是**上面那条的重复（D2）：forced_use_targets 只证明预选集里
                     # **有**一个座位够得着，多座位载荷下它可能不是 Bn；Bn 自己仍须在池里。
@@ -887,7 +895,9 @@ def virtual_card_use(
                     )
                 combos = target_combos(pool, count, high, required=(bn,))
             else:
-                pool = check_targets(state, seat, card)
+                pool = check_targets(
+                    state, seat, card, distance_exempt=ctx.respond_distance_exempt
+                )
                 combos = tuple((target,) for target in pool) if pool else ((),)
             return [
                 UseCard(card=card, targets=combo, answers_seq=ctx.answers_seq)

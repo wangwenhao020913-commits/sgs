@@ -502,6 +502,19 @@ class RespondContext:
     rejudge_offers: tuple[RejudgeOffer, ...] = ()
     floor: int = 0
     skip_if_empty: bool = False
+    distance_exempt: bool = False
+    """**这一次被迫使用**是否**无视距离 / 攻击范围**（mou-jiangwei 票 02 / F1；缺省 ``False``）。
+
+    读者 = ``effects.actions._respond`` 的两条候选生成路（真牌）与 ``skills.virtual`` 的
+    ``RESPOND`` + ``USE`` 分支（转化牌）：它们把这一位交给
+    ``check_targets(..., distance_exempt=…)``——**只跳过距离两条判据**，延时封印 / 附加谓词 /
+    ``TARGET_POOL`` 链照常跑 ⇒ 它**不能**复活任何被后面几层判非法的座位（与票 03 的
+    ``TARGET_RANGE_EXEMPT`` 同一条口径）。与 ``cause`` / ``required`` 同为候选生成载荷，
+    **不进记录流**。
+
+    首个（也是今天唯一）声明者 = 谋姜维【挑衅】① 的「对你使用一张**无距离限制**的【杀】」。
+    """
+
     response_suits: tuple[str, ...] | None = None
     """**这一次使用**只许哪些花色的牌响应（feng-guanyu 票 04；缺省 ``None`` = 不限）。
 

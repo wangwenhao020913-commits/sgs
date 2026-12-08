@@ -4273,6 +4273,7 @@ class Engine:
         declared: bool = False,
         rejudge_offers: tuple[RejudgeOffer, ...] = (),
         skip_if_empty: bool = False,
+        distance_exempt: bool = False,
     ) -> RespondContext:
         """**一扇响应窗口的同一份载荷**：预筛口、预览与真询问共用这一个对象。
 
@@ -4311,6 +4312,9 @@ class Engine:
                 else need_card_floor(frame, actor)
             ),
             skip_if_empty=skip_if_empty,
+            # mou-jiangwei 票 02（F1）：这一次被迫使用**无视距离**（缺省 False ⇒ 既有窗口
+            # 逐字节不变）。读者 = `_respond` 的候选生成与转化候选（同一条判据）。
+            distance_exempt=distance_exempt,
             # feng-guanyu 票 04：承载帧上的"本次使用响应牌面收窄"（USE → RESOLVE 继承；
             # 缺键 ⇒ None = 不限）。改判窗口不读它（不是使用 / 打出）。
             response_suits=_response_suits_of(frame),
