@@ -1305,7 +1305,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 真名 97 → 98、版本 147 → 148。
   // mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池里：
   // 标准版 / 界版 / 锋版同真名一局只出一个）⇒ 真名 98 不变、版本 150 → 151。
-  ui.state.heroCatalog.length === 100 && catalogVersions.length === 153,
+  ui.state.heroCatalog.length === 100 && catalogVersions.length === 154,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -35571,11 +35571,11 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **152**（谋张辽 / 谋关羽进池，2026-12-08）；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 146
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **153**（谋夏侯惇进池，2026-12-08）；
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 154
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（152 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 152
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（153 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 153
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")

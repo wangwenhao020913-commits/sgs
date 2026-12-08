@@ -2979,6 +2979,14 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # ⇒ 正分、高于"放弃"（0）；座位步另由 `_HOSTILE_SEAT_STEPS` 登记。
         "lveying:use": 1.2,
         "yingwu:use": 1.4,
+        # 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）：【刚烈】的选项步两项都无代价、都为正分。
+        # 「弃置一张牌」可以接链（黑色 ⇒ 立刻执行选项 2）⇒ 略高于稳定的 1 点伤害；两项都远高于
+        # 0（放弃 = 白挨一下）。选项 id 就是中文（前端 `optionText` 原样显示）。
+        "弃置一张牌": 1.5,
+        "对伤害来源造成1点伤害": 1.2,
+        # 谋夏侯惇【清俭】的发动确认是**手写**的单选项 + Pass（不走 `SKILL_ACTIVATION`，
+        # 见 `hero_mou_gong._mou_qingjian`）：不登记 ⇒ 0 分与放弃打平、AI 随机发动。
+        "qingjian:yes": 1.0,
         # 始计篇-勇包·神马超【霆威】（shiji-yong-shenmachao 票 01）：**应答者是挨打的一方**
         # （目标自己勾"执行哪几项"），四项都是损失 ⇒ 除【4】外一律负分。多选面的估值是
         # **逐项相加**，故只给最便宜的那一项一个小的正分：「随机弃置一张牌」是"花一张牌换掉
@@ -3671,6 +3679,10 @@ _HOSTILE_SEAT_STEPS = (
     # （``hero.mou_liucheng.lveying:target`` / ``...yingwu:target``），不登记会落进"帮盟友"。
     "hero.mou_liucheng.lveying:",
     "hero.mou_liucheng.yingwu:",
+    # 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）：【刚烈】选项 1 的"选谁"——弃置**这个座位**的
+    # 一张牌（你或伤害来源），故选敌人；不登记会落进"帮盟友"的缺省分支（弃自己的牌）。
+    # 询问 id 带链轮号（``ganglie:whose:<k>``），前缀取短 id。
+    "ganglie:",
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01）：座位步都指向**别人**——
     # 「②移动场上一张牌」的**目的地**放到另一名角色那里；「①视为使用」的目标同样是敌人。
     # 不登记会落进"帮盟友"的缺省分支。
@@ -7156,6 +7168,19 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.0),
         "强制触发（不问「是否发动」）：攒「椎」换成摸一张 + 无次数限制的虚拟【杀】，没有代价 "
         "⇒ 温和正分；`_constant` 不读任何字段",
+    ),
+    # 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）：【刚烈】受伤后二选一（弃一张牌 / 打来源 1 点），
+    # 两条分支都为自己创造价值、没有代价；接链还会继续 ⇒ 与标准【刚烈】同档。
+    "hero.mou_xiahoudun.ganglie": (
+        _constant(4.0),
+        "受伤后二选一：拆来源一张牌（黑色还能接选项 2）或直接打来源 1 点，两条都为正、无代价；"
+        "`_constant` 不读任何字段",
+    ),
+    # 【清俭】：把刚到弃牌堆的那一张还给原主、自己摸一张（净 +1），每轮每名角色各一次。
+    "hero.mou_xiahoudun.qingjian": (
+        _constant(2.5),
+        "别人的牌恰好一张被弃置后令其获得之、然后自己摸一张（净 +1 张），无代价、有每轮额度；"
+        "`_constant` 不读任何字段",
     ),
     # 群英包·「锋势」陆逊（qunying 票 01）【谦逊】：A 族主动技（一步选代价 + 手写段机）。
     # 代价轻重由 `_OPTION_VALUES` 分档（弃光手牌最贵、掉 1 点血最便宜）；这里只回答

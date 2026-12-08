@@ -51,6 +51,7 @@ from sgs.state import (
     UseCard,
     WindowCause,
     Zone,
+    ZoneRef,
     project,
 )
 from sgs.timing import Timing
@@ -6308,3 +6309,145 @@ def test_dingfeng_fenxun_ai_lowers_the_distance():
         ),
     )
     assert engine.state.player(0).hp == 4
+
+
+# ---------------------------------------------------------------------------
+# 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）：【刚烈】【清俭】AI 该发动
+# ---------------------------------------------------------------------------
+
+MOU_XIAHOUDUN = "mou_xiahoudun"
+MOU_GANGLIE = "hero.mou_xiahoudun.ganglie"
+MOU_QINGJIAN = "hero.mou_xiahoudun.qingjian"
+
+
+def _mou_advance(engine, players, stop):
+    """推进到 ``stop(engine)``（手压伤害帧 / 手搬牌的局面，`run_turns` 不适用）。"""
+    for _ in range(4_000):
+        if stop(engine):
+            return engine
+        if engine.pending is None:
+            engine._step()
+            if engine.finished:
+                return engine
+            continue
+        query = engine.pending
+        engine.submit(players[query.actor].respond(query))
+    raise AssertionError("步数上限内没有到达停止条件")
+
+
+def _mou_settled(engine) -> bool:
+    return not engine.stack and engine.pending is None and not engine._move_pending
+
+
+class _Recorder:
+    """把 AI 的每个（询问 → 应答）记下来（座位步的答案只能这样读：记录流不带 skill_id）。"""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.seen: list[tuple[Any, Any]] = []
+
+    def respond(self, query):
+        action = self.inner.respond(query)
+        self.seen.append((query, action))
+        return action
+
+
+def _activated(engine, skill_id: str) -> bool:
+    return any(
+        record.kind == "action"
+        and getattr(record.action, "kind", None) == "ActivateSkill"
+        and getattr(record.action, "skill_id", None) == skill_id
+        for record in engine.records
+    )
+
+
+def test_mou_xiahoudun_ai_activates_ganglie_and_aims_the_enemy():
+    """受伤后 AI 该发动【刚烈】，并在"弃谁的牌"那一问里点**敌人**（不是自己）。
+
+    三个判据对应票面 `## AI 打分登记`：① `SKILL_VALUES[刚烈]` 正分 ⇒ 发动；
+    ② 选项 1（1.5）压过选项 2（1.2）⇒ 走"弃一张牌"那一支；
+    ③ 座位步登记在 `_HOSTILE_SEAT_STEPS`（前缀 `ganglie:`）⇒ 点敌人而不是自己。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="guojia"), SeatSpec(hero=MOU_XIAHOUDUN)],
+        deck=deck_excluding(PACK),
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    black = tuple(
+        card.card_id for card in state.cards if card.color is Color.BLACK
+    )
+    state.player(0).hand.append(black[0])
+    state.player(1).hand.append(black[1])
+    state.deck[:] = [card_id for card_id in state.deck if card_id not in black[:2]]
+    engine = Engine.from_state(state, seed=1)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 0,
+            "targets": (1,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": None,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    recorder = _Recorder(HeuristicPlayer(ai_stream(1, 1)))
+    players = [HeuristicPlayer(ai_stream(1, 0)), recorder]
+    _mou_advance(engine, players, _mou_settled)
+
+    assert _activated(engine, MOU_GANGLIE), "AI 该发动【刚烈】"
+    # 座位步的答案读**询问**（记录流里的 SelectOption 不带 skill_id）：那一问的池是
+    # (自己, 来源)，AI 必须点来源 `seat:0`。
+    whose = [
+        (query, action)
+        for query, action in recorder.seen
+        if str(getattr(query, "skill_id", "")).startswith("ganglie:whose:")
+    ]
+    assert [action.choice for _query, action in whose] == ["seat:0"], (
+        f"座位步该点敌人（来源），实得 {[action.choice for _query, action in whose]}"
+    )
+    assert engine.state.player(0).hp == 3, "来源那张黑牌被弃 ⇒ 选项 2 打中 1 点"
+
+
+def test_mou_xiahoudun_ai_activates_qingjian_and_draws():
+    """恰好一张牌被弃置时 AI 该发动【清俭】：牌还回去、自己摸一张。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=MOU_XIAHOUDUN), SeatSpec(hero="guojia")],
+        deck=deck_excluding(PACK),
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    black = tuple(
+        card.card_id for card in state.cards if card.color is Color.BLACK
+    )
+    state.player(1).hand.append(black[0])
+    state.deck[:] = [card_id for card_id in state.deck if card_id != black[0]]
+    engine = Engine.from_state(state, seed=1)
+    engine.move_in_frame(
+        None,
+        state.refs((black[0],)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=1,
+        actor=0,
+    )
+    players = [
+        HeuristicPlayer(ai_stream(1, 0)),
+        HeuristicPlayer(ai_stream(1, 1)),
+    ]
+    _mou_advance(engine, players, _mou_settled)
+
+    # 清俭的发动确认是**手写**的单选项（`qingjian:yes` + Pass），记录流里是一条 SelectOption。
+    assert any(
+        record.kind == "action"
+        and getattr(record.action, "kind", None) == "SelectOption"
+        and getattr(record.action, "choice", None) == "qingjian:yes"
+        for record in engine.records
+    ), "AI 该发动【清俭】"
+    assert black[0] in engine.state.player(1).hand, "那张牌还给了原主"
+    assert len(engine.state.player(0).hand) == 1, "然后谋夏侯惇摸一张"

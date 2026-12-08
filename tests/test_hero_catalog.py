@@ -476,9 +476,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋攻篇-能包·谋张辽两条（突袭 / 登锋）
     # ⇒ 336 → 338（武将技 297 → 299；装备 22 不变）；票 04：谋关羽两条 ⇒ 338 → 340
     # （武将技 299 → 301）。
-    assert len(CATALOG) == 343
+    assert len(CATALOG) == 345
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 304
+    assert len(heroes) == 306
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -563,7 +563,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301。
-    assert len(expected) == 304
+    assert len(expected) == 306
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1547,6 +1547,9 @@ SKILL_FILES: dict[str, str] = {
     # mou-gong-tong 票 01：谋攻篇-同包·谋刘赪【掠影】【莺舞】（新包 → 新测试文件）。
     "hero.mou_liucheng.lveying": "test_hero_mou_gong_tong.py",
     "hero.mou_liucheng.yingwu": "test_hero_mou_gong_tong.py",
+    # 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）的两条技能同住这个测试文件。
+    "hero.mou_xiahoudun.ganglie": "test_hero_mou_gong_tong.py",
+    "hero.mou_xiahoudun.qingjian": "test_hero_mou_gong_tong.py",
     # qunying 票 01：群英包·「锋势」陆逊【谦逊】【连营】（新包 → 新测试文件）。
     "hero.qunying_luxun.qianxun": "test_hero_qunying.py",
     "hero.qunying_luxun.lianying": "test_hero_qunying.py",
@@ -3134,6 +3137,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         ),
         # M6 票 01【刚烈】：受伤的是我、伤害来源是座位 0（活着、不是自己）。
         "hero.xiahoudun.ganglie": (_HookFrame(target=ME, source=0),),
+        # 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）【刚烈】：与标准版同形——受伤的是我、
+        # 伤害来源是座位 0（活着、不是自己）。
+        "hero.mou_xiahoudun.ganglie": (_HookFrame(target=ME, source=0),),
         "hero.daqiao.liuli": (
             _HookFrame(
                 source=0, actor=ME, targets=(ME,), card=state.card(_PROBE_CHANNEL_SLASH)
@@ -3902,6 +3908,13 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
 
 
 EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
+    "hero.mou_xiahoudun.qingjian": (
+        "mou-xiahoudun 票 01（用户 2026-12-08 签）【清俭】的 `MOVE_AFTER` 条件写的是"
+        "『**某个角色**的恰好一张牌被弃置』∧ 本轮额度未用——不关于持有者；持有者身份只决定"
+        "额度记在谁那一格的技能侧（换成别的持有者，同一次弃置照样该问另一个持有者）。"
+        "正 / 反面见 `tests/test_hero_mou_gong_tong.py`（弃一张触发 / 弃两张不触发 / "
+        "每轮每名角色一次）"
+    ),
     "hero.shi_lu_yusheng.runwei": (
         "bingshi-jie-lu-yusheng 票 01（用户 2026-12-08 签 Q4 = 严格）【润微】的 `MOVE_AFTER`"
         "钩子记的是**任何座位**的「进手牌」（本回合获得过牌的座位掩码，含摸牌）+ 任何座位上"
@@ -4061,6 +4074,9 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         # 「其他角色受到伤害」（与【仁心】同形）。理由见 :data:`EXEMPT_OWNER_SELF_CHECK`。
         "hero.shi_lu_yusheng.runwei",
         "hero.shi_lu_yusheng.shuanghuai",
+        # mou-xiahoudun 票 01：谋夏侯惇【清俭】的条件是"**某个角色**的恰好一张牌被弃置" +
+        # 本轮额度未用——不关于持有者；持有者身份只决定额度记在哪一格的技能侧。
+        "hero.mou_xiahoudun.qingjian",
         # zhujun 票 01：拒降 / 厚俸的条件都关于**别人**（脱离濒死的那个 / 开始出牌阶段的那
         # 个），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
         # yijiang-2013-manchong-caochong 票 02：曹冲【仁心】同理（挨打的是别人）。
@@ -4750,6 +4766,11 @@ SKILL_SHAPE: dict[str, str] = {
     # （与【镇骨】【从讨】同一条判据：手写段机、无流水线）。
     "hero.mou_liucheng.lveying": "多轮技能",
     "hero.mou_liucheng.yingwu": "多轮技能",
+    # 谋攻篇-同包·谋夏侯惇（mou-xiahoudun 票 01）：【刚烈】= `DAMAGE_AFTER_TAKE` 上的手写段机
+    # （逐事件 + 链式续跑、没有流水线）⇒「多轮技能」（与标准【刚烈】同格）；
+    # 【清俭】= `MOVE_AFTER` 上的手写回调（零询问、没有流水线）⇒「触发技能」。
+    "hero.mou_xiahoudun.ganglie": "多轮技能",
+    "hero.mou_xiahoudun.qingjian": "多轮技能",
     # xiuli-qiankun-1 票 01：袖里乾坤-武将组1·凌操【独进】= 一条 `PHASE_DRAW` 钩子 +
     # 零步流水线（效果只改基础摸牌数，不选牌 / 不选人）⇒ 「零步技能」格。
     "hero.lingcao.dujin": "零步技能",
@@ -4961,7 +4982,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # mou-gongsunzan 票 01：谋公孙瓒【义从】/【趫猛】（钩子族、手写询问、无流水线）⇒ 29 → 31。
     # sp1-fuwan-dingfeng 票 01：伏完【谋溃】（逐目标手写钩子 + 被【闪】抵消的强制接缝、
     # 无流水线）⇒ 32 → 33。
-    "多轮技能": 33,
+    "多轮技能": 35,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -5239,7 +5260,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 343
+    assert len(SKILL_SHAPE) == len(CATALOG) == 345
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5354,7 +5375,7 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # mou-jiangwei 票 01：谋姜维「北伐」（标记自身效果：手写到期钩子 + 一个 `TARGET_POOL`）⇒ 32。
     # sp1-fuwan-dingfeng 票 01：伏完【谋溃】（逐目标手写钩子 + 被【闪】抵消的强制接缝、
     # 无流水线）⇒ 32 → 33。
-    assert len(multi_round) == 33
+    assert len(multi_round) == 35
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -5553,7 +5574,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】（转化技）/【义绝】（锁定技）都按
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
     assert len(inside) == 200
-    assert len(outside) == 143
+    assert len(outside) == 145
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

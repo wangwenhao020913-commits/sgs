@@ -352,7 +352,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋攻篇-能包·谋张辽（真名「张辽」已在池 ⇒ 真名
     # 集合不变，但本行的 expected 是**武将 id** 集合）⇒ 149 → 150；票 04：谋关羽（真名
     # 「关羽」已在池）⇒ 150 → 151。
-    assert len(expected) == 153
+    assert len(expected) == 154
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -433,7 +433,7 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # mou-gong-neng-zhangliao-guanyu 票 01：加谋张辽（真名「张辽」已在池 ⇒ 真名集合不变，
     # 武将 id 数 +1）⇒ 149 → 150；票 04：加谋关羽（真名「关羽」已在池）⇒ 150 → 151。
     ids = enabled_hero_ids()
-    assert len(ids) == 153
+    assert len(ids) == 154
 
     for hero_id in ids:
         heroes = _heroes_of(

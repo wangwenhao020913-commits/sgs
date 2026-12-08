@@ -23,6 +23,28 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "mou_xiahoudun",
+      "name": "谋夏侯惇",
+      "true_name": "夏侯惇",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "mou-gong-tong",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "ganglie",
+          "name": "刚烈",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "qingjian",
+          "name": "清俭",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }
