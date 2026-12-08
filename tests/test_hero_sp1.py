@@ -26,7 +26,13 @@ from __future__ import annotations
 
 from sgs.data import CardTagType, RuleConfig, Suit, load_content_pack, hero_skill_id
 from sgs.engine import Engine
-from sgs.skills import CATALOG, RejudgeChooser, SkillSourceKind, resolve_instances
+from sgs.skills import (
+    CATALOG,
+    RejudgeChooser,
+    SeamKind,
+    SkillSourceKind,
+    resolve_instances,
+)
 from sgs.skills.hero_sp1 import (
     BAOBIAN,
     FANXIANG,
@@ -67,6 +73,7 @@ from support import (
     ran_timing,
     run_queries,
     run_turns,
+    run_until,
 )
 
 PACK = load_content_pack(deck_profile="standard_108")
@@ -1855,3 +1862,658 @@ def test_taoxin_pool_is_attack_range_only_not_target_legality():
     assert _taoxin_pool(state, 0) == (1,), (
         "目标池 = 攻击范围内含你：不因空城 / 谦逊一类「不能成为目标」而排除目标"
     )
+
+
+# ---------------------------------------------------------------------------
+# SP武将组1·伏完【谋溃】（sp1-fuwan-dingfeng 票 01；用户 2026-12-08 签）
+#
+# 座位约定：0 = 伏完（持有者 / 使用者），1 = 这张【杀】的目标，2 = 第三个角色。
+# 局面统一"开到出牌阶段开始、再摆手牌"（与界【铁骑】的 `_park_and_seed` 同一姿态），
+# 于是摸牌阶段的随机性不参与断言。
+# ---------------------------------------------------------------------------
+
+FUWAN = "fuwan"
+MOUKUI = "hero.fuwan.moukui"
+
+
+def _advance(engine, players, stop):
+    """逐步推进到 ``stop(engine)`` 成立；可在**两次步骤之间**停（此时 ``pending is None``）。
+
+    与 ``tests/test_hero_jie.py`` 的同名小工具一致：出牌阶段的询问必须在**摆手牌之后**才
+    构造，否则拿到的是旧手牌算出来的候选面。
+    """
+    for _ in range(20_000):
+        if stop(engine):
+            return engine
+        if engine.pending is None:
+            engine._step()
+            if engine.finished:
+                return engine
+            continue
+        query = engine.pending
+        engine.submit(players[query.actor].respond(query))
+    raise AssertionError("步数上限内没有到达停止条件")
+
+
+def _park(
+    *,
+    owner_hand: tuple[int, ...],
+    target_hand: tuple[int, ...] = (),
+    target_equip: tuple[int, ...] = (),
+    owner_equip: tuple[int, ...] = (),
+    third_hand: tuple[int, ...] = (),
+    seats: int = 3,
+):
+    """开到座位 0 的**出牌阶段开始**，再摆各座位的牌；返回 ``(engine, 那张【杀】的 id)``。"""
+    slash = _cards("slash")[0]
+    specs = [SeatSpec() for _ in range(seats)]
+    specs[0] = SeatSpec(hero=FUWAN)
+    used = (slash, *owner_hand, *target_hand, *target_equip, *owner_equip, *third_hand)
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=_deck_excluding(*used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=11)
+    _advance(
+        engine,
+        [PassPlayer() for _ in range(seats)],
+        lambda e: ran_timing(e, Timing.PHASE_PLAY_START),
+    )
+    engine.state.player(0).hand[:] = [slash, *owner_hand]
+    engine.state.player(0).equip[:] = list(owner_equip)
+    engine.state.player(1).hand[:] = list(target_hand)
+    engine.state.player(1).equip[:] = list(target_equip)
+    if seats > 2:
+        engine.state.player(2).hand[:] = list(third_hand)
+    return engine, slash
+
+
+class _Script:
+    """脚本：出【杀】→（可选）打【闪】→ 逐目标的「是否发动」/「二选一」/ 选牌。"""
+
+    def __init__(self, *, use=None, dodge=None, choices=(), pick=0) -> None:
+        self._use = use
+        self._dodge = dodge
+        self._choices = list(choices)
+        self._pick = pick
+        self.used = False
+        self.asked: list[str] = []
+        self.options_seen: list[tuple[str, ...]] = []
+        self.picks_asked = 0
+
+    def respond(self, query):
+        from sgs.state import EndPhase, SelectOption, UseCard
+
+        if query.kind == "PLAY_PHASE" and self._use is not None:
+            if not self.used:
+                self.used = True
+                return self._use(query)
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+            return _pass(query)
+        if query.kind == "DODGE" and self._dodge is not None:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and action.card.card_id == self._dodge:
+                    return action
+            return _pass(query)
+        if query.kind == "SELECT_OPTION":
+            skill = str(query.skill_id or "")
+            self.asked.append(skill)
+            self.options_seen.append(tuple(query.options or ()))
+            if ":option" in skill:
+                choice = self._choices.pop(0) if self._choices else None
+            else:
+                choice = "moukui:yes" if (self._choices and self._choices[0] is not None) else None
+                if choice is None and self._choices:
+                    self._choices.pop(0)
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == choice:
+                    return action
+            return _pass(query)
+        if query.kind == "SELECT_CARDS":
+            self.picks_asked += 1
+            return SelectCards(picks=(self._pick,), answers_seq=query.seq)
+        return _pass(query)
+
+
+def _use_slash(slash: int, targets: tuple[int, ...]):
+    """出牌阶段的应答：把那张【杀】按**指定目标**打出去。"""
+
+    def handler(query):
+        from sgs.state import UseCard
+
+        for action in query.legal_actions:
+            if (
+                isinstance(action, UseCard)
+                and action.card.card_id == slash
+                and action.targets == targets
+            ):
+                return action
+        raise AssertionError(f"没有 targets={targets} 的【杀】候选：{query.legal_actions}")
+
+    return handler
+
+
+def test_fuwan_lands_in_the_sp1_table_with_one_skill():
+    """数据面：``sp1`` 表里一条伏完（群 / 男 / 4 体力），【谋溃】在 CATALOG 里。"""
+    from sgs.data import load_heroes
+
+    table = load_heroes("sp1")
+    heroes = [hero for hero in table.heroes if hero.id == FUWAN]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert (hero.kingdom.value, hero.gender.value, hero.hp_max) == ("qun", "male", 4)
+    assert hero.true_name == "伏完"
+    assert hero.version == "sp1"
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == ["moukui"]
+    assert hero_skill_id(FUWAN, "moukui") in CATALOG
+
+
+def test_moukui_declares_the_card_text_verbatim_and_two_timing_entries():
+    """`requirement` 逐字 + 指定目标后的强制钩子 + 被【闪】抵消的强制接缝。"""
+    definition = CATALOG[MOUKUI]
+    assert definition.requirement == (
+        "当你使用【杀】指定一名角色为目标后，你可以选择一项：1.摸一张牌；"
+        "2.弃置该角色的一张牌。若如此做，当此【杀】被该角色的【闪】抵消时，其弃置你的一张牌。"
+    )
+    assert definition.locked is False
+    assert definition.preactivated is False
+    (hook,) = definition.hooks
+    assert hook.timing is Timing.USE_AFTER_DESIGNATE_TARGET
+    assert hook.forced is True, "逐目标的『是否发动』住 handler 里，派发环那一道不问"
+    assert hook.flow is None
+    (seam,) = definition.seams
+    assert seam.kind is SeamKind.SLASH_CANCELED
+    assert seam.forced is True, "触发句没有『可以』：不问是否发动"
+
+
+def test_moukui_draws_one_when_option_one_is_chosen():
+    """选项 1 = 伏完摸一张牌；【杀】照常结算。"""
+    engine, slash = _park(owner_hand=())
+    owner = _Script(use=_use_slash(slash, (1,)), choices=("moukui:draw",))
+    _advance(engine, [owner, PassPlayer(), PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    assert len(engine.state.player(0).hand) == 1, "只摸一张"
+    assert not engine.state.player(1).hand, "选项 1 不碰目标的牌"
+    assert engine.state.player(1).hp == 3, "目标没出【闪】⇒ 照常掉 1 点"
+
+
+def test_moukui_discards_one_card_of_the_target_for_option_two():
+    """选项 2 = 伏完在目标的区里挑一张弃置（手牌 ∪ 装备区）。"""
+    victim = _cards("peach")[0]
+    engine, slash = _park(owner_hand=(), target_hand=(victim,))
+    owner = _Script(use=_use_slash(slash, (1,)), choices=("moukui:discard",), pick=0)
+    _advance(engine, [owner, PassPlayer(), PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    assert not engine.state.player(1).hand, "目标的那张被弃掉了"
+    assert victim in engine.state.discard, "落点在弃牌堆"
+    assert not engine.state.player(0).hand, "选项 2 不摸牌"
+    assert engine.state.player(1).hp == 3, "杀照常结算"
+
+
+def test_moukui_drops_the_discard_option_when_the_target_has_no_cards():
+    """目标没有牌 ⇒ 闭集只剩「摸一张牌」（选项 2 **删掉**，不是置灰）。"""
+    engine, slash = _park(owner_hand=())
+    owner = _Script(use=_use_slash(slash, (1,)), choices=("moukui:draw",))
+    _advance(engine, [owner, PassPlayer(), PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    option_rows = [
+        options
+        for skill, options in zip(owner.asked, owner.options_seen)
+        if ":option" in skill
+    ]
+    assert option_rows == [("moukui:draw",)], option_rows
+
+
+def test_moukui_backlash_makes_the_target_discard_one_of_the_owners_cards():
+    """「若如此做」+ 目标出【闪】⇒ **该目标**从伏完的手牌 / 装备区挑一张弃置。"""
+    dodge = _cards("dodge")[0]
+    spare = _cards("peach")[0]
+    engine, slash = _park(owner_hand=(spare,), target_hand=(dodge,))
+    # 选项 1（摸一张）：伏完在回打那一刻手里 = 备用那张 + 刚摸的那张。
+    owner = _Script(use=_use_slash(slash, (1,)), choices=("moukui:draw",))
+    target = _Script(dodge=dodge, pick=0)
+    _advance(engine, [owner, target, PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    assert target.picks_asked == 1, "回打那一问问的是**目标**，不是伏完"
+    assert len(engine.state.player(0).hand) == 1, "两张里被其弃掉一张"
+    discarded = [card for card in (spare,) if card in engine.state.discard]
+    assert discarded == [spare]
+    assert engine.state.player(1).hp == 4, "出【闪】⇒ 没有伤害"
+
+
+def test_moukui_backlash_never_asks_when_the_owner_has_no_cards():
+    """伏完没牌 ⇒ 回打整段不发生（**不发**一条只有 Pass 的询问）。"""
+    dodge = _cards("dodge")[0]
+    spare = _cards("peach")[0]
+    # 选项 2（弃置其一张牌）不给自己补牌 ⇒ 伏完在这一刀之后仍是**空手**；
+    # 槽位 0 = 手牌（打乱隐藏）、槽位 1 = 装备区那张 ⇒ 弃掉装备、目标手里仍留着【闪】。
+    engine, slash = _park(owner_hand=(), target_hand=(dodge,), target_equip=(spare,))
+    owner = _Script(use=_use_slash(slash, (1,)), choices=("moukui:discard",), pick=1)
+    target = _Script(dodge=dodge, pick=0)
+    _advance(engine, [owner, target, PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    assert spare in engine.state.discard, "构造：目标装备区那张确实被弃了"
+    assert not engine.state.player(0).hand
+    assert target.picks_asked == 0, "没有牌可弃 ⇒ 连问都不问"
+    assert engine.state.player(1).hp == 4, "【闪】照常生效"
+
+
+def test_moukui_backlash_does_not_fire_after_declining():
+    """放弃发动 ⇒ 出【闪】之后也没有回打。"""
+    dodge = _cards("dodge")[0]
+    spare = _cards("peach")[0]
+    engine, slash = _park(owner_hand=(spare,), target_hand=(dodge,))
+    owner = _Script(use=_use_slash(slash, (1,)), choices=(None,))
+    target = _Script(dodge=dodge, pick=0)
+    _advance(engine, [owner, target, PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    assert target.picks_asked == 0
+    assert engine.state.player(0).hand == [spare], "放弃 ⇒ 那张牌还在手里"
+    assert engine.state.player(1).hp == 4
+
+
+def test_moukui_asks_once_per_target_of_a_multi_target_slash():
+    """多目标【杀】（方天画戟：最后的手牌）⇒ **每名目标各问一次**，各自独立决定。"""
+    halberd = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.type == "halberd"
+    )
+    engine, slash = _park(owner_hand=(), owner_equip=(halberd,))
+    owner = _Script(
+        use=_use_slash(slash, (1, 2)), choices=("moukui:draw", None)
+    )
+    _advance(engine, [owner, PassPlayer(), PassPlayer()], lambda e: slash in e.state.discard or e.finished)
+
+    activation = [skill for skill in owner.asked if ":option" not in skill]
+    assert activation == ["hero.fuwan.moukui:1", "hero.fuwan.moukui:2"], activation
+    assert engine.state.player(1).hp == 3 and engine.state.player(2).hp == 3, (
+        "两人都吃这一刀的伤害；第二名只是**放弃**了谋溃（不是没被指定）"
+    )
+    assert engine.state.player(0).hand, "第一名目标选了摸牌 ⇒ 伏完手里多一张"
+
+
+def test_moukui_condition_only_fires_for_the_owner_and_a_slash():
+    """条件自校：别人的【杀】/ 不是【杀】的牌 ⇒ 条件为假（`test_hero_catalog` 的机械检查同源）。"""
+    from types import SimpleNamespace
+
+    from sgs.skills.catalog import MATCH_OWNER_KEY
+    from sgs.skills.hero_sp1 import _moukui_condition
+
+    engine, slash = _park(owner_hand=())
+    trick = _cards("dismantlement")[0]
+    host = SimpleNamespace(state=engine.state)
+    good = SimpleNamespace(
+        kind=FrameKind.USE,
+        data={
+            MATCH_OWNER_KEY: 0,
+            "source": 0,
+            "card": engine.state.card(slash),
+            "targets": (1,),
+        },
+    )
+    assert _moukui_condition(host, good) is True
+
+    other = SimpleNamespace(kind=FrameKind.USE, data=dict(good.data, **{"source": 1}))
+    assert _moukui_condition(host, other) is False, "别人的【杀】不触发"
+    wrong_card = SimpleNamespace(
+        kind=FrameKind.USE,
+        data={
+            MATCH_OWNER_KEY: 0,
+            "source": 0,
+            "card": engine.state.card(trick),
+            "targets": (1,),
+        },
+    )
+    assert _moukui_condition(host, wrong_card) is False, "不是【杀】族"
+
+
+# ---------------------------------------------------------------------------
+# SP武将组1·丁奉【短兵】【奋迅】（sp1-fuwan-dingfeng 票 02 / 04；用户 2026-12-08 签）
+# ---------------------------------------------------------------------------
+
+DINGFENG = "dingfeng"
+DUANBING = "hero.dingfeng.duanbing"
+FENXUN = "hero.dingfeng.fenxun"
+
+
+def _dingfeng_state(
+    *,
+    owner_hand: tuple[int, ...] = (),
+    owner_equip: tuple[int, ...] = (),
+    target_hand: tuple[int, ...] = (),
+    target_equip: tuple[int, ...] = (),
+    third_hand: tuple[int, ...] = (),
+    third_equip: tuple[int, ...] = (),
+    fourth_hand: tuple[int, ...] = (),
+    seats: int = 3,
+):
+    """丁奉在座位 0、出牌阶段；返回 ``(state, 那张【杀】的 id)``。"""
+    slash = _cards("slash")[0]
+    specs = [SeatSpec() for _ in range(seats)]
+    specs[0] = SeatSpec(hero=DINGFENG, hand=(slash, *owner_hand), equip=owner_equip)
+    specs[1] = SeatSpec(hand=target_hand, equip=target_equip)
+    if seats > 2:
+        specs[2] = SeatSpec(hand=third_hand, equip=third_equip)
+    if seats > 3:
+        specs[3] = SeatSpec(hand=fourth_hand)
+    used = (
+        slash,
+        *owner_hand,
+        *owner_equip,
+        *target_hand,
+        *target_equip,
+        *third_hand,
+        *third_equip,
+        *fourth_hand,
+    )
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=_deck_excluding(*used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    return state, slash
+
+
+class _DuanbingScript:
+    """丁奉一侧：出【杀】→ 是否发动短兵 → 点场上那一名角色。"""
+
+    def __init__(self, state, slash, *, targets=(1,), seat=None, activate=True) -> None:
+        self._state = state
+        self._slash = slash
+        self._targets = targets
+        self._seat = seat
+        self._activate = activate
+        self.used = False
+        self.asked: list[str] = []
+        self.seats_seen: list[tuple[str, ...]] = []
+
+    def respond(self, query):
+        from sgs.state import EndPhase, SelectOption, UseCard
+
+        if query.kind == "PLAY_PHASE":
+            if not self.used:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, UseCard)
+                        and action.card.card_id == self._slash
+                        and action.targets == self._targets
+                    ):
+                        self.used = True
+                        return action
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+            return _pass(query)
+        if query.kind == "SKILL_ACTIVATION":
+            self.asked.append(str(query.skill_id or ""))
+            if self._activate:
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == DUANBING:
+                        return action
+            return _pass(query)
+        if query.kind == "SELECT_OPTION":
+            self.asked.append(str(query.skill_id or ""))
+            self.seats_seen.append(tuple(query.options or ()))
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == f"seat:{self._seat}":
+                    return action
+            return _pass(query)
+        return _pass(query)
+
+
+def test_dingfeng_lands_in_the_sp1_table_with_two_skills():
+    """数据面：``sp1`` 表里一条丁奉（吴 / 男 / 4 体力），两条技能都在 CATALOG 里。"""
+    from sgs.data import load_heroes
+
+    table = load_heroes("sp1")
+    heroes = [hero for hero in table.heroes if hero.id == DINGFENG]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert (hero.kingdom.value, hero.gender.value, hero.hp_max) == ("wu", "male", 4)
+    assert hero.true_name == "丁奉"
+    assert hero.version == "sp1"
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == ["duanbing", "fenxun"]
+    assert all(hero_skill_id(DINGFENG, skill.id) in CATALOG for skill in hero.skills)
+
+
+def test_duanbing_declares_the_card_text_and_one_seat_step():
+    """`requirement` 逐字 + `USE_DESIGNATE_TARGET` 钩子 + 单步座位流水线 + 预发动。"""
+    definition = CATALOG[DUANBING]
+    assert definition.requirement == "你使用【杀】时可以多选择一名距离为1的角色为目标。"
+    assert definition.locked is False
+    assert definition.preactivated is True, "首步是座位步、池由条件保证非空 ⇒ 可以翻"
+    (hook,) = definition.hooks
+    assert hook.timing is Timing.USE_DESIGNATE_TARGET
+    assert hook.forced is False, "牌面有「可以」⇒ 问"
+    assert [type(step).__name__ for step in hook.flow.steps] == ["PickSeats"]
+    assert "额外目标" in definition.step_requirements["seat"]
+
+
+def test_duanbing_adds_a_distance_one_seat_as_an_extra_target():
+    """点一名"距离 1、尚不是目标"的角色 ⇒ 它成为**完整的**目标（有自己的结算）。"""
+    state, slash = _dingfeng_state()
+    engine = Engine.from_state(state, seed=7)
+    owner = _DuanbingScript(state, slash, targets=(1,), seat=2)
+    run_queries(
+        engine,
+        [owner, PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(1).hp < 4 and e.state.player(2).hp < 4,
+    )
+
+    assert engine.state.player(1).hp == 3 and engine.state.player(2).hp == 3, (
+        "追加的那一名也照常结算（不是只挂个名字）"
+    )
+    assert "hero.dingfeng.duanbing" in owner.asked
+
+
+def test_duanbing_never_offers_a_seat_that_is_already_a_target():
+    """两名角色 ⇒ 没有"尚不是目标"的座位 ⇒ 连"是否发动"都不问。"""
+    state, slash = _dingfeng_state(seats=2)
+    engine = Engine.from_state(state, seed=7)
+    owner = _DuanbingScript(state, slash, targets=(1,), seat=None)
+    run_queries(engine, [owner, PassPlayer()], lambda e: e.state.player(1).hp < 4)
+
+    assert DUANBING not in owner.asked, "没有候选 ⇒ 不提供入口"
+
+
+def test_duanbing_never_offers_a_seat_at_distance_two():
+    """4 人局：座位 2 距离 2（隔一人）⇒ 只给座位 3。"""
+    state, slash = _dingfeng_state(seats=4)
+    engine = Engine.from_state(state, seed=7)
+    owner = _DuanbingScript(state, slash, targets=(1,), seat=3)
+    run_queries(
+        engine,
+        [owner, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(1).hp < 4 and e.state.player(3).hp < 4,
+    )
+
+    assert ("seat:3",) == owner.seats_seen[0], "池里只有距离 1 的那一名"
+    assert engine.state.player(2).hp == 4, "距离 2 的座位没被波及"
+
+
+def test_duanbing_extra_target_still_passes_the_cards_own_legality():
+    """【空城】：手牌为空的角色不能被指定为【杀】的目标 ⇒ 池里没有它、连问都不问。"""
+    state, slash = _dingfeng_state(seats=3)
+    engine = Engine.from_state(state, seed=7)
+    assert engine.grant_skill(2, "hero.zhugeliang.kongcheng") is True
+    from sgs.effects import check_targets
+
+    assert check_targets(engine.state, 0, engine.state.card(slash)) == (1,), (
+        "构造：空城把座位 2 从这张【杀】的合法目标里剔除"
+    )
+    owner = _DuanbingScript(state, slash, targets=(1,), seat=None)
+    run_queries(engine, [owner, PassPlayer(), PassPlayer()], lambda e: e.state.player(1).hp < 4)
+
+    assert DUANBING not in owner.asked, "唯一的候选被空城挡掉 ⇒ 不提供入口"
+
+
+def test_duanbing_adds_nothing_when_declined():
+    """放弃 ⇒ 只打原来的目标。"""
+    state, slash = _dingfeng_state()
+    engine = Engine.from_state(state, seed=7)
+    owner = _DuanbingScript(state, slash, targets=(1,), seat=2, activate=False)
+    run_queries(engine, [owner, PassPlayer(), PassPlayer()], lambda e: e.state.player(1).hp < 4)
+
+    assert engine.state.player(2).hp == 4, "放弃 ⇒ 没有额外目标"
+    assert DUANBING in owner.asked, "问过（只是拒了）"
+
+
+def test_duanbing_extra_target_gets_its_own_dodge_window():
+    """追加的目标照常进「成为目标时 → 结算」：它能用自己的【闪】响应这一刀。"""
+    dodge = _cards("dodge")[0]
+    state, slash = _dingfeng_state(third_hand=(dodge,))
+    engine = Engine.from_state(state, seed=7)
+    owner = _DuanbingScript(state, slash, targets=(1,), seat=2)
+
+    class _Dodger:
+        def __init__(self) -> None:
+            self.asked = 0
+
+        def respond(self, query):
+            from sgs.state import UseCard
+
+            if query.kind == "DODGE":
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.card.card_id == dodge:
+                        self.asked += 1
+                        return action
+            return _pass(query)
+
+    dodger = _Dodger()
+    run_queries(
+        engine,
+        [owner, PassPlayer(), dodger],
+        lambda e: e.state.player(1).hp < 4 and e.state.player(2).hp == 4 and dodger.asked,
+    )
+
+    assert dodger.asked == 1, "追加的目标有自己的【闪】窗口"
+    assert engine.state.player(2).hp == 4, "【闪】抵消 ⇒ 它没有受伤"
+
+
+def _fenxun_state(
+    *, owner_hand: tuple[int, ...], target_equip: tuple[int, ...] = (), seats: int = 3
+):
+    """丁奉（座位 0）在出牌阶段、手里只有给定的牌；返回 ``(state, engine)``。"""
+    specs = [SeatSpec(hero=DINGFENG, hand=tuple(owner_hand)), SeatSpec(equip=target_equip)]
+    specs.extend(SeatSpec() for _ in range(seats - len(specs)))
+    used = (*owner_hand, *target_equip)
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=_deck_excluding(*used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    return state, Engine.from_state(state, seed=7)
+
+
+def test_fenxun_declares_two_steps_and_the_distance_override():
+    """`requirement` 逐字 + 两步流水线 + `DISTANCE_OVERRIDE` 修饰器 + 回合末簿记段。"""
+    from sgs.effects import ModifierPoint
+
+    definition = CATALOG[FENXUN]
+    assert definition.requirement == (
+        "出牌阶段限一次，你可以弃置一张牌，令你本回合计算与一名其他角色的距离视为1"
+    )
+    assert definition.locked is False
+    assert definition.preactivated is True
+    from sgs.skills import flow_for
+
+    flow = flow_for(FENXUN, Timing.PHASE_PLAY_IDLE)
+    assert flow is not None
+    assert [type(step).__name__ for step in flow.steps] == ["PickCards", "PickSeats"]
+    assert ModifierPoint.DISTANCE_OVERRIDE in {
+        modifier.point for modifier in definition.modifiers
+    }
+    (hook,) = definition.hooks
+    assert hook.timing is Timing.TURN_END
+    assert hook.forced is True and hook.bookkeeping is True
+
+
+def test_fenxun_makes_the_distance_one_even_past_a_defensive_horse():
+    """「视为1」覆盖最终值：对方有 +1 马（距离 2）⇒ 发动后仍是 1。"""
+    from sgs.effects import distance
+    from sgs.skills.hero_sp1 import fenxun_target
+
+    horse = next(
+        card_id for card_id, card in enumerate(PACK.deck.cards) if card.type == "jueying"
+    )
+    state, engine = _fenxun_state(
+        owner_hand=(_cards("peach")[0],), target_equip=(horse,), seats=5
+    )
+    assert distance(engine.state, 0, 1) == 2, "构造：+1 马把距离抬到 2"
+    run_queries(
+        engine,
+        [_FenxunScript(seat=1), PassPlayer(), PassPlayer()],
+        lambda e: fenxun_target(e.state, 0) == 1,
+    )
+
+    assert distance(engine.state, 0, 1) == 1, "「视为1」覆盖了坐骑"
+    assert distance(engine.state, 0, 2) == 2, "只改那一名：座位 2 的距离原样"
+    assert distance(engine.state, 1, 0) == 1, "反向（别人算到我）不受影响"
+
+
+def test_fenxun_expires_when_the_owners_turn_ends():
+    """「本回合」⇒ 回合末清位（簿记段），下一圈从没落位开始。"""
+    from sgs.skills.hero_sp1 import fenxun_target
+
+    state, engine = _fenxun_state(owner_hand=(_cards("peach")[0],))
+    run_queries(
+        engine,
+        [_FenxunScript(seat=1), PassPlayer(), PassPlayer()],
+        lambda e: fenxun_target(e.state, 0) == 1,
+    )
+    assert fenxun_target(engine.state, 0) == 1
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) and fenxun_target(e.state, 0) is None,
+    )
+    assert fenxun_target(engine.state, 0) is None, "回合末簿记段清位"
+
+
+class _FenxunScript:
+    """丁奉一侧：从**预发动清单**一次提交复合动作（弃哪张 + 选谁）。"""
+
+    def __init__(self, *, seat: int, pick: int | None = None) -> None:
+        self._seat = seat
+        self._pick = pick
+        self.used = False
+
+    def respond(self, query):
+        from sgs.state import ActivateSkill, EndPhase, SelectOption
+
+        if query.kind == "PLAY_PHASE":
+            manifest = (query.preactivations or {}).get(FENXUN)
+            if manifest and not self.used:
+                self.used = True
+                card = self._pick
+                if card is None:
+                    for row in manifest[0].pool:
+                        if row.options:
+                            card = int(row.options[0])
+                            break
+                return ActivateSkill(
+                    skill_id=FENXUN,
+                    picks=(card,),
+                    choices=(f"seat:{self._seat}",),
+                    answers_seq=query.seq,
+                )
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+        if query.kind == "SELECT_OPTION":
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == f"seat:{self._seat}":
+                    return action
+        return _pass(query)

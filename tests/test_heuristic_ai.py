@@ -3042,8 +3042,11 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # 补 `"taoxin:"`（夏侯霸 / 姜维【挑衅】的座位步从"帮盟友"归位到"敌对"）⇒ 8 个固定种子的
 # 配将面与决策路径都变 ⇒ 候选批 4705 → 7374、摘要重录。**名录 / 行为改动，不是打分重构**：
 # 分项自洽 violations = 0（与上一轮同一口径的复核读数）。
-PARITY_CANDIDATES = 7374
-PARITY_DIGEST = "b525380d9f7d7c0e85d4b29e31ec9cffee3e79f164b6c2483dd19d59f90e9d8e"
+# sp1-fuwan-dingfeng 票 01 / 02：SP武将组1 的伏完 / 丁奉进池（追加在包并集末位）⇒ 8 个固定
+# 种子的配将面变化 ⇒ 候选批 7374 → 5689、摘要重录。**名录改动，不是打分重构**：分项自洽
+# violations == 0（同一探针 `_scored_batch` 的读数），打分器一行没动。
+PARITY_CANDIDATES = 5689
+PARITY_DIGEST = "3519b7c5454c757cda2c46ce4228c62d902e50947e66bd85d7293349c2dc473b"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -5068,6 +5071,45 @@ def _coverage_congjian():
     return state, query, frame
 
 
+DUANBING = "hero.dingfeng.duanbing"
+FENXUN = "hero.dingfeng.fenxun"
+"""SP武将组1·丁奉两条（sp1-fuwan-dingfeng 票 02）。"""
+
+
+def _coverage_duanbing():
+    """SP武将组1·丁奉【短兵】（sp1-fuwan-dingfeng 票 02）：预发动清单 = 一步座位。
+
+    池 = "距离 1 且尚不是目标"的合法座位（这里座位 2）；AI 按 `_HOSTILE_SEAT_STEPS` 的
+    ``duanbing:`` 选敌人。
+    """
+    slash = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="dingfeng", hand=(slash,)), SeatSpec(), SeatSpec()],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(
+        card=state.card(slash), targets=(1,), source=0, skill_owner=0
+    )
+    query = _passive_preactivation_query(
+        state, 0, DUANBING, timing=Timing.USE_DESIGNATE_TARGET, frame=frame
+    )
+    return state, query, frame
+
+
+def _coverage_fenxun():
+    """SP武将组1·丁奉【奋迅】（票 02 / 04）：A 族两步清单（弃一张牌 → 一名其他角色）。"""
+    peach = _ids("peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="dingfeng", hand=(peach,)), SeatSpec(), SeatSpec()],
+        deck=_deck_excluding(peach),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_jie_qingjian():
     """M6 票 23 报障：界夏侯惇【清俭】补翻预发动——两步都落在**自己**区域。
 
@@ -5311,6 +5353,9 @@ _COVERAGE_CASES = {
     "hero.yuji_mobile.guohuo": _coverage_guohuo,
     # M6 票 23 报障：界夏侯惇【清俭】补翻预发动（首步选**自己**的手牌 / 装备 ⇒ 清单恒渲得出）。
     "hero.jie_xiahoudun.qingjian": _coverage_jie_qingjian,
+    # sp1-fuwan-dingfeng 票 02：丁奉【短兵】（指定目标时的单步座位清单）/【奋迅】（A 族两步清单）。
+    "hero.dingfeng.duanbing": _coverage_duanbing,
+    "hero.dingfeng.fenxun": _coverage_fenxun,
     # bug-batch 2026q4 票 03：界郭嘉【遗计】翻预发动（选项 + 两轮「选牌 → 选人」）。
     "hero.jie_guojia.yiji": _coverage_jie_yiji,
     # lei-batch 票 02：张绣【雄乱】（A 族限定技，已翻预发动）/【从谏】（触发技，已翻预发动）。

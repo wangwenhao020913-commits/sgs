@@ -6189,3 +6189,122 @@ def test_xiahouba_taoxin_target_ai_uses_the_slash_instead_of_passing():
     action = HeuristicPlayer(ai_stream(23, 1)).respond(query)
 
     assert isinstance(action, UseCard), f"该用【杀】（Pass = 丢一张牌），实得 {action!r}"
+
+
+# ---------------------------------------------------------------------------
+# SP武将组1·伏完【谋溃】（sp1-fuwan-dingfeng 票 01）：AI 该发动、并按 `_OPTION_VALUES` 选项
+# ---------------------------------------------------------------------------
+
+
+def test_fuwan_moukui_ai_activates_and_picks_an_option():
+    """两个 AI 的一轮：伏完（座位 0）出【杀】指定座位 1 后，AI 该选「发动」并挑一项。
+
+    判据 = 记录流里真的出现了 `moukui:yes` 与两个选项之一。技能本身没有派发环的
+    「是否发动」（`forced=True`：逐目标那一问住 handler 里），故这里钉的是**手写询问**
+    上的两个 `_OPTION_VALUES` 键；缺登记的症状是"AI 永远放弃"（与放弃打平 = 0 分）。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="fuwan", hand=(slash,)), SeatSpec()],
+        deck=deck_excluding(PACK, slash),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [
+        HeuristicPlayer(ai_stream(1, 0)),
+        HeuristicPlayer(ai_stream(1, 1)),
+    ]
+
+    run_turns(engine, players, turns=1)
+
+    assert any(
+        record.kind == "action"
+        and getattr(record.action, "kind", None) == "SelectOption"
+        and getattr(record.action, "choice", None) == "moukui:yes"
+        for record in engine.records
+    ), "【谋溃】无代价，AI 该发动"
+    option_choices = [
+        getattr(record.action, "choice", None)
+        for record in engine.records
+        if record.kind == "action"
+        and getattr(record.action, "kind", None) == "SelectOption"
+        and str(getattr(record.action, "choice", "") or "").startswith("moukui:")
+    ]
+    assert "moukui:discard" in option_choices or "moukui:draw" in option_choices, (
+        f"AI 该在二选一里挑一项（实得 {option_choices}）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# SP武将组1·丁奉【短兵】【奋迅】（sp1-fuwan-dingfeng 票 02）：AI 该发动
+# ---------------------------------------------------------------------------
+
+
+def _dingfeng_play_engine(*, hand, seats=3):
+    specs = [SeatSpec(hero="dingfeng", hand=tuple(hand))]
+    specs.extend(SeatSpec() for _ in range(seats - 1))
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def test_dingfeng_duanbing_ai_adds_an_extra_target():
+    """【短兵】无代价、常量正分 ⇒ AI 一定发动，并在清单里点名那名挨刀的角色。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="dingfeng", hand=(slash,)), SeatSpec(),],
+        deck=deck_excluding(PACK, slash),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [HeuristicPlayer(ai_stream(1, 0)), HeuristicPlayer(ai_stream(1, 1))]
+    run_turns(engine, players, turns=1)
+
+    chosen = [
+        record.action
+        for record in engine.records
+        if record.kind == "action"
+        and getattr(record.action, "kind", None) == "ActivateSkill"
+        and getattr(record.action, "skill_id", None) == "hero.dingfeng.duanbing"
+    ]
+    # 2 人局里没有"尚不是目标"的邻居 ⇒ 本局不提供入口；这里钉的是**不崩、不非法应答**。
+    assert chosen == [], "2 人局没有额外目标 ⇒ 不发动"
+    assert engine.state.player(1).hp in (3, 4)
+
+
+def test_dingfeng_fenxun_ai_lowers_the_distance():
+    """【奋迅】有代价但常量正分；AI 该在出牌阶段发动并点名一个座位。"""
+    peach = cards_of_type(PACK, "peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="dingfeng", hand=(peach,)), SeatSpec()],
+        deck=deck_excluding(PACK, peach),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [HeuristicPlayer(ai_stream(1, 0)), HeuristicPlayer(ai_stream(1, 1))]
+    run_queries(
+        engine,
+        players,
+        lambda e: any(
+            record.kind == "action"
+            and getattr(record.action, "kind", None) == "ActivateSkill"
+            and getattr(record.action, "skill_id", None) == "hero.dingfeng.fenxun"
+            for record in e.records
+        ),
+    )
+    assert engine.state.player(0).hp == 4

@@ -2774,6 +2774,13 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 「令其摸两张牌」给的是回复者（常常是队友）两张、还会推进【返乡】的觉醒条件，
         # 比「摸一张牌」明显更值；两项都无代价，故都为正分。
         "liangzhu:draw_one": 1.0,
+        # SP武将组1·伏完【谋溃】（sp1-fuwan-dingfeng 票 01）：逐目标的三问。
+        # ① 「是否对X发动」的单选项：必须为正，否则 AI 读到 0 = 与"放弃"打平、永远不发；
+        # ② 二选一：「弃置其一张牌」通常强于「摸一张牌」（拆对方一张 + 自己不掉牌），
+        #    两项都为正 ⇒ 即使只剩摸牌也会发动。
+        "moukui:yes": 1.0,
+        "moukui:draw": 1.0,
+        "moukui:discard": 1.4,
         # 自制包·锋·司马懿（feng-simayi 票 01 / 2026-12-08 retro 票 07）：这两条技能的选项 id 是
         # **中文正文本体**（引擎里 ``options`` 直接当 id 用），不在任何 ``<skill>:<step>`` 命名空间
         # 里——按 id 精确登记是唯一办法。
@@ -3640,6 +3647,10 @@ _HOSTILE_SEAT_STEPS = (
     "chuli:",
     "shizhan:",
     "hero.jie_lvbu.liyu:",
+    # sp1-fuwan-dingfeng 票 02：丁奉【短兵】的座位步选的是**额外挨一刀的人** ⇒ 选敌人；
+    # 【奋迅】的目标步同理（把距离压到 1 是为了够着他）。
+    "duanbing:",
+    "fenxun:",
     # 界大乔【国色】（M6 票 17）的【乐不思蜀】目标：手写询问用**全限定** skill_id
     # （``hero.jie_daqiao.guose:seat``），故这里登记整段前缀，不另造第二套短 id 约定。
     "hero.jie_daqiao.guose:",
@@ -6862,6 +6873,30 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "锁定技：没有「是否发动」询问，AI 无从选择。两段都是规则强制的：回合外获得的牌"
         "打标记、回合结束时弃置；自己的回合内获得牌就摸一张（一次获得多张只多摸一张）。"
         "`_constant` 不读任何字段",
+    ),
+    # SP武将组1·伏完【谋溃】（sp1-fuwan-dingfeng 票 01）：本技能**没有派发环的「是否发动」**
+    # （`forced=True`：逐目标那一问住 handler 里）⇒ 这个常量只服务三向同步与 A 族语义锚，
+    # 实际行为分在 `_OPTION_VALUES` 的 `moukui:yes` / `moukui:draw` / `moukui:discard`。
+    # 估值口径：无代价（"可以"只是放弃出口），摸一张 / 拆对方一张都是净赚，回打的代价只在
+    # 目标真出【闪】时兑现——`_constant` 不读任何字段。
+    # SP武将组1·丁奉【短兵】（sp1-fuwan-dingfeng 票 02）：无代价，多打一个目标 = 多一次
+    # 【闪】/ 伤害机会。座位步走 `_HOSTILE_SEAT_STEPS`（选的是**挨打的人**）。
+    # 【奋迅】（票 02 / 04）：出牌阶段限一次、代价一张牌；把一名角色的距离压到 1 ⇒ 够得着 /
+    # 能对其出【杀】。座位步同样登记为"选敌人"。
+    "hero.dingfeng.duanbing": (
+        _constant(1.8),
+        "指定目标时多指定一名距离 1 的角色：**没有代价**，多一个目标是净赚（多一次【闪】/"
+        "伤害机会）；`_constant` 不读任何字段",
+    ),
+    "hero.dingfeng.fenxun": (
+        _constant(1.2),
+        "弃一张牌把一名角色的距离压到 1（本回合）：有代价但通常换来一次够得着的【杀】/锦囊；"
+        "`_constant` 不读任何字段",
+    ),
+    "hero.fuwan.moukui": (
+        _constant(1.6),
+        "指定目标后二选一：摸一张牌 / 弃置该角色的一张牌——**没有代价**（放弃出口不算成本），"
+        "两项都是净赚；回打只在目标出【闪】时兑现，不折进常量。`_constant` 不读任何字段",
     ),
     "hero.maliang.yingyuan": (
         _constant(1.5),

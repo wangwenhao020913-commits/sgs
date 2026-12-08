@@ -80,6 +80,23 @@
       ]
     },
     {
+      "id": "fuwan",
+      "name": "伏完",
+      "true_name": "伏完",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "sp1",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "moukui",
+          "name": "谋溃",
+          "skill_type": "NORMAL"
+        }
+      ]
+    },
+    {
       "id": "xiahouba",
       "name": "夏侯霸",
       "true_name": "夏侯霸",
@@ -111,6 +128,28 @@
           "name": "神速",
           "skill_type": "NORMAL",
           "granted_by": "baobian"
+        }
+      ]
+    },
+    {
+      "id": "dingfeng",
+      "name": "丁奉",
+      "true_name": "丁奉",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "sp1",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "duanbing",
+          "name": "短兵",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "fenxun",
+          "name": "奋迅",
+          "skill_type": "NORMAL"
         }
       ]
     }

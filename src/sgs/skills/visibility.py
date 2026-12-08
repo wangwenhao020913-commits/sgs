@@ -230,6 +230,13 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.maliang.yingyuan": {"seat": StepVisibility.PUBLIC},
     # zhugejin-sp-mou 票 01：诸葛瑾【弘援】的一步座位（选 1–2 名其他角色）——公开。
     "hero.zhugejin.hongyuan": {"seat": StepVisibility.PUBLIC},
+    # sp1-fuwan-dingfeng 票 02：丁奉两条都在**牌桌上点人/点牌**，答案本就公开。
+    # 【短兵】= 一步座位（追加的额外目标）；【奋迅】= 弃一张牌 + 一名其他角色。
+    "hero.dingfeng.duanbing": {"seat": StepVisibility.PUBLIC},
+    "hero.dingfeng.fenxun": {
+        "card": StepVisibility.PUBLIC,
+        "seat": StepVisibility.PUBLIC,
+    },
     # zhugejin-sp-mou 票 02：谋诸葛瑾。弘援两条子句各自先问"是否发动"（公开选择）、① 再选
     # 座位（公开）；明哲锁定技不问发动、只选一名角色（公开）。
     "hero.mou_zhugejin.hongyuan": {

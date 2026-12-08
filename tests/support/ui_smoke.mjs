@@ -1305,7 +1305,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 真名 97 → 98、版本 147 → 148。
   // mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池里：
   // 标准版 / 界版 / 锋版同真名一局只出一个）⇒ 真名 98 不变、版本 150 → 151。
-  ui.state.heroCatalog.length === 98 && catalogVersions.length === 151,
+  ui.state.heroCatalog.length === 100 && catalogVersions.length === 153,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

@@ -42,18 +42,42 @@ from __future__ import annotations
 from typing import Any
 
 from sgs.data import CardTagClear, CardTagType, SkillType, hero_skill_id
-from sgs.effects import CarrierKind, Modifier, ModifierPoint, is_own_play_phase, locate
+from sgs.effects import (
+    CarrierKind,
+    Modifier,
+    ModifierPoint,
+    behavior_for,
+    check_targets,
+    distance,
+    is_own_play_phase,
+    is_slash,
+    locate,
+)
 from sgs.resolution import Control, Frame
-from sgs.state import CardTag, FrameKind, GameState, MoveReason, Zone, ZoneRef, alive_seats
+from sgs.state import (
+    CardTag,
+    FrameKind,
+    GameState,
+    MoveReason,
+    Pass,
+    SelectionSpec,
+    Zone,
+    ZoneRef,
+    alive_seats,
+    order_targets,
+)
 from sgs.timing import Timing
 
 from .awakening import _AWAKENING_COMMITTED, _awakening_verdict
 from .catalog import (
     MATCH_OWNER_KEY,
+    _move_by_source,
     RECOVERED_AMOUNT_KEY,
     DerivedSkill,
     Hook,
     RejudgeChooser,
+    Seam,
+    SeamKind,
     SkillDef,
     instance_key,
 )
@@ -65,6 +89,12 @@ __all__ = [
     "BAOBIAN",
     "FANXIANG",
     "FANXIANG_FLOW",
+    "DINGFENG_DUANBING",
+    "DINGFENG_FENXUN",
+    "DINGFENG_SKILL_DEFS",
+    "DUANBING_FLOW",
+    "FUWAN_MOUKUI",
+    "FUWAN_SKILL_DEFS",
     "LIANGZHU",
     "LIANGZHU_FLOW",
     "MALIANG_SKILL_DEFS",
@@ -84,6 +114,14 @@ __all__ = [
     "HUANSHI",
     "liangzhu_used_on",
     "maliang_skill_definitions",
+    "dingfeng_skill_definitions",
+    "fenxun_distance",
+    "fenxun_effect",
+    "fenxun_offers",
+    "fenxun_target_seats",
+    "fenxun_turn_end",
+    "fenxun_turn_end_condition",
+    "fuwan_skill_definitions",
     "xiahouba_skill_definitions",
     "sp1_skill_definitions",
     "sunshangxiang_sp_skill_definitions",
@@ -944,6 +982,587 @@ _XIAHOUBA_PAOXIAO_DEF = SkillDef(
 """☆【咆哮】：锁定技 + `COUNT_LIMIT` 无上限（与张飞【咆哮】共用回调）。"""
 
 
+# ---------------------------------------------------------------------------
+# 伏完（SP武将组1；sp1-fuwan-dingfeng 票 01；用户 2026-12-08 签）
+#
+#     谋溃　当你使用【杀】指定一名角色为目标后，你可以选择一项：1.摸一张牌；2.弃置该角色
+#           的一张牌。若如此做，当此【杀】被该角色的【闪】抵消时，其弃置你的一张牌。
+#
+# 三段落点（`shapes.md` §2「手写询问（循环 / 逐目标）」+「接缝」）：
+#
+# - **时机** = `USE_AFTER_DESIGNATE_TARGET`（指定目标后 = 规则 §17.4 的 ③）。该时机
+#   **一次使用只派发一次**（`targets` 是整表）⇒ 逐目标由帧内游标推进（与界【铁骑】同一
+#   姿态）。牌面写「指定**一名**角色为目标后」⇒ **逐目标**（用户 2026-12-08 签 Q1）。
+# - **"是否发动"也逐目标**（同日签 Q2）：派发环那一道问**不发**（`forced=True`），两问都由
+#   本段的 handler 按目标序号手写——「是否对X发动」+「选择一项」。只对其中一名目标发动因此
+#   是合法的。
+# - **回打** = `SeamKind.SLASH_CANCELED`（`Timing` 里没有"杀被抵消时"这个节点）。
+#   **强制段**（`forced=True`：触发句没有「可以」），判据 = 这一名目标**记了"若如此做"**；
+#   由**该目标**（不是伏完）从伏完的手牌 ∪ 装备区挑一张弃置（手牌是隐藏槽）。
+#
+# 用户 2026-12-08 签的其余口径：选项 2 在目标没牌时**删掉**（Q3）；「若如此做」绑**这一名
+# 目标**的这一次发动（Q4）；【闪】的判据 = 该目标的响应窗口被满足（实体闪 / 八卦阵的视为闪 /
+# 护驾代付**一律算**，Q5）；伏完没牌 ⇒ 回打整段不发生（Q6）。
+# ---------------------------------------------------------------------------
+
+FUWAN_MOUKUI = hero_skill_id("fuwan", "moukui")
+"""伏完【谋溃】的全限定技能 id。"""
+
+_MOUKUI_YES = "moukui:yes"
+_MOUKUI_DRAW = "moukui:draw"
+_MOUKUI_DISCARD = "moukui:discard"
+"""三个选项 id：发动确认 + 二选一（`options.js:OPTION_LABELS` 与 `_OPTION_VALUES` 同键）。"""
+
+_ASK_MOUKUI = "hero.fuwan.moukui"
+"""手写询问位置：「是否对<目标名>发动【谋溃】？」（逐目标；`skill_id` 带目标序号，G8）。"""
+
+_ASK_MOUKUI_OPTION = "hero.fuwan.moukui:option"
+"""手写询问位置：该目标的二选一（逐目标）。"""
+
+_ASK_MOUKUI_DISCARD = "hero.fuwan.moukui.discard"
+"""手写询问位置：选项 2 —— 伏完从该目标的区里挑一张弃置。"""
+
+_ASK_MOUKUI_BACKLASH = "hero.fuwan.moukui.backlash"
+"""手写询问位置：回打 —— **该目标**从伏完的区里挑一张弃置（`actor` ≠ 持有者）。"""
+
+_MOUKUI_PLAN = "moukui_plan"
+"""帧私有：逐目标的决定（座位 → 「摸牌」/「弃牌」/`None` = 放弃；重入不重问）。"""
+
+_MOUKUI_DONE = "moukui_done"
+"""帧私有：已经处理完的目标座位（推进游标）。"""
+
+_MOUKUI_TAKEN = "moukui_taken"
+"""帧私有：记了"若如此做"的座位（随 `dict(frame.data)` 继承进 RESOLVE 帧）。"""
+
+_MOUKUI_MOVED = "moukui_moved"
+"""帧私有：效果已经兑现过的座位（摸牌 / 弃牌都可能内联挂起，重入不重做）。"""
+
+_MOUKUI_PICK = "moukui_pick"
+"""帧私有：逐目标选中的那张牌（座位 → 牌 id 元组）。"""
+
+_MOUKUI_BACKLASH_PICK = "moukui_backlash_pick"
+"""帧私有：回打选中的牌（座位 → 牌 id 元组）；逐目标分槽，不跨目标串味。"""
+
+_MOUKUI_BACKLASH_DONE = "moukui_backlash_done"
+"""帧私有：已经回打过的座位。"""
+
+_MOUKUI_REQUIREMENT = (
+    "当你使用【杀】指定一名角色为目标后，你可以选择一项：1.摸一张牌；"
+    "2.弃置该角色的一张牌。若如此做，当此【杀】被该角色的【闪】抵消时，其弃置你的一张牌。"
+)
+
+
+def _moukui_condition(host: Any, frame: Frame) -> bool:
+    """条件：**我**使用的【杀】指定目标后（其余判据由 handler 逐目标现算）。
+
+    自校两件（`tests/test_hero_catalog.py` 的机械检查）：``MATCH_OWNER_KEY`` 指向我、
+    帧的 ``source`` 是我；另要渠道牌是【杀】族（含火 / 雷 / 转化 / 虚拟产物）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    card = frame.data.get("card")
+    return card is not None and is_slash(behavior_for(card))
+
+
+def _moukui_can_draw(state: GameState) -> bool:
+    """「摸一张牌」此刻可不可执行：两堆合计一张都没有 ⇒ 摸了就是平局，不算候选。
+
+    （`Engine.draw_for_hand` 的短摸出口本来就会判平局；这里先一步不让它成为**唯一**的选项，
+    否则会发一条"只能摸牌然后平局"的询问。）
+    """
+    return bool(state.deck) or bool(state.discard)
+
+
+def _moukui_options(state: GameState, seat: int) -> tuple[str, ...]:
+    """该目标此刻能执行的项（牌面序）：`1.摸一张牌`，目标**有牌**时再加 `2.弃置其一张牌`。"""
+    options: list[str] = []
+    if _moukui_can_draw(state):
+        options.append(_MOUKUI_DRAW)
+    player = state.player(int(seat))
+    if player.hand or player.equip:
+        options.append(_MOUKUI_DISCARD)
+    return tuple(options)
+
+
+def _moukui_effect(
+    host: Any, frame: Frame, owner: int, seat: int, choice: str
+) -> Control:
+    """选项 1 = 伏完摸一张；选项 2 = 伏完在该目标的区里挑一张弃置。"""
+    if choice == _MOUKUI_DRAW:
+        control = host.draw_for_hand(frame, owner, 1)
+        return "stay" if control == "stay" else None
+    picks: dict[int, tuple[int, ...]] = frame.data.setdefault(_MOUKUI_PICK, {})
+    picked = picks.get(seat)
+    if picked is None:
+        slots, cards = host.selection_face(
+            seat, (Zone.HAND, Zone.EQUIP), reveal_hand=False
+        )
+        if not cards:
+            return None
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_MOUKUI_DISCARD,
+            key=f"moukui:discard:{seat}",
+            actor=owner,
+            timing=Timing.USE_AFTER_DESIGNATE_TARGET,
+            spec=SelectionSpec(
+                zones=(Zone.HAND, Zone.EQUIP), total=(1, 1), optional=False
+            ),
+            face=(slots, cards),
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer) or not answer:
+            return None
+        picked = tuple(int(card) for card in answer)
+        picks[seat] = picked
+    control = host.move_in_frame(
+        frame,
+        host.state.refs(picked),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=seat,
+        actor=owner,
+    )
+    return "stay" if control == "stay" else None
+
+
+def _moukui(host: Any, frame: Frame) -> Control:
+    """段机：逐目标问「是否对X发动」→「选择一项」→ 立刻兑现，并记下"若如此做"。
+
+    **逐目标**是牌面的读法（「指定**一名**角色为目标后」）：多目标【杀】里每名目标各一次
+    独立的发动机会，放弃其中一名不影响其余。三件事都住帧私有游标里（``_MOUKUI_PLAN`` /
+    ``_MOUKUI_DONE`` / ``_MOUKUI_MOVED``），故摸牌或弃牌内联挂起后重入既不重问也不重做。
+    """
+    state = host.state
+    owner = int(frame.data["skill_owner"])
+    targets = tuple(int(seat) for seat in frame.data.get("targets", ()))
+    if not targets:
+        return None
+    plan: dict[int, str | None] = frame.data.setdefault(_MOUKUI_PLAN, {})
+    done: list[int] = frame.data.setdefault(_MOUKUI_DONE, [])
+    for seat in targets:
+        if seat in done:
+            continue
+        if not state.player(seat).alive:
+            done.append(seat)
+            continue
+        options = _moukui_options(state, seat)
+        if not options:
+            # 两项此刻都不可执行 ⇒ 这名目标整段不出现（不发没有候选的询问）。
+            done.append(seat)
+            continue
+        if seat not in plan:
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.USE_AFTER_DESIGNATE_TARGET,
+                skill_id=f"{_ASK_MOUKUI}:{seat}",
+                options=(_MOUKUI_YES,),
+                optional=True,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                done.append(seat)
+                continue
+            if isinstance(answer, Pass):
+                plan[seat] = None
+                done.append(seat)
+                continue
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.USE_AFTER_DESIGNATE_TARGET,
+                skill_id=f"{_ASK_MOUKUI_OPTION}:{seat}",
+                options=options,
+                optional=False,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer):
+                done.append(seat)
+                continue
+            plan[seat] = str(answer.choice)
+            frame.data.setdefault(_MOUKUI_TAKEN, []).append(seat)
+            announce = getattr(host, "announce_skill", None)
+            if announce is not None:
+                announce(owner, FUWAN_MOUKUI, (seat,))
+        choice = plan.get(seat)
+        if choice is None:
+            done.append(seat)
+            continue
+        moved: list[int] = frame.data.setdefault(_MOUKUI_MOVED, [])
+        if seat not in moved:
+            control = _moukui_effect(host, frame, owner, seat, choice)
+            if control == "stay":
+                return "stay"
+            moved.append(seat)
+        done.append(seat)
+    return None
+
+
+def _moukui_backlash(host: Any, frame: Frame) -> Control:
+    """接缝：此【杀】被**该角色**的【闪】抵消 ⇒ 其弃置伏完的一张牌。
+
+    强制段（触发句没有「可以」）：不问"是否发动"。三段判据都读**别处写下的事实**，不现算：
+
+    - 「该角色」= RESOLVE 帧的**当前目标**（`current_target`，就是刚出【闪】的那一名）；
+    - 「若如此做」= 这次使用指定目标后，**这一名**目标记下的 `_MOUKUI_TAKEN`；
+    - 伏完没牌 / 已阵亡 ⇒ 整段不发生（阵亡清区后它就是"没牌"）。
+    """
+    state = host.state
+    taken = tuple(frame.data.get(_MOUKUI_TAKEN) or ())
+    if not taken:
+        return None
+    owner = int(frame.data["skill_owner"])
+    seat = int(host.current_target(frame))
+    if seat not in taken:
+        return None
+    done: list[int] = frame.data.setdefault(_MOUKUI_BACKLASH_DONE, [])
+    if seat in done:
+        return None
+    holder = state.player(owner)
+    if not holder.hand and not holder.equip:
+        done.append(seat)
+        return None
+    picks: dict[int, tuple[int, ...]] = frame.data.setdefault(_MOUKUI_BACKLASH_PICK, {})
+    picked = picks.get(seat)
+    if picked is None:
+        slots, cards = host.selection_face(
+            owner, (Zone.HAND, Zone.EQUIP), reveal_hand=False
+        )
+        if not cards:
+            done.append(seat)
+            return None
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_MOUKUI_BACKLASH,
+            key=f"moukui:backlash:{seat}",
+            actor=seat,
+            timing=Timing.RESOLVE_BEFORE_EFFECT,
+            spec=SelectionSpec(
+                zones=(Zone.HAND, Zone.EQUIP), total=(1, 1), optional=False
+            ),
+            face=(slots, cards),
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer) or not answer:
+            done.append(seat)
+            return None
+        picked = tuple(int(card) for card in answer)
+        picks[seat] = picked
+    control = host.move_in_frame(
+        frame,
+        state.refs(picked),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=owner,
+        actor=seat,
+    )
+    if control == "stay":
+        return "stay"
+    done.append(seat)
+    return None
+
+
+_MOUKUI_DEF = SkillDef(
+    skill_id=FUWAN_MOUKUI,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    # **强制段**：这一条没有派发环的"是否发动"询问——逐目标那一问住在 handler 里
+    # （用户 2026-12-08 签 Q2）。`announce` 不置：公告由 handler 在**真的选了一项**时
+    # 自己飘（效果级，账本 L1395）。
+    hooks=(
+        Hook(
+            Timing.USE_AFTER_DESIGNATE_TARGET,
+            handler=_moukui,
+            condition=_moukui_condition,
+            forced=True,
+        ),
+    ),
+    seams=(Seam(SeamKind.SLASH_CANCELED, handler=_moukui_backlash, forced=True),),
+    requirement=_MOUKUI_REQUIREMENT,
+)
+"""【谋溃】：逐目标二选一 + 「若如此做」的回打（接缝）。"""
+
+
+FUWAN_SKILL_DEFS: tuple[SkillDef, ...] = (_MOUKUI_DEF,)
+"""伏完的全部技能定义。"""
+
+
+# ---------------------------------------------------------------------------
+# 丁奉（SP武将组1；sp1-fuwan-dingfeng 票 02；用户 2026-12-08 签）
+#
+#     短兵　你使用【杀】时可以多选择一名距离为1的角色为目标。
+#     奋迅　出牌阶段限一次，你可以弃置一张牌，令你本回合计算与一名其他角色的距离视为1。
+#           （A 族：声明住 `active.py`，本模块给候选 / 流水线 / 距离覆盖）
+#
+# 【短兵】的落点 = `USE_DESIGNATE_TARGET`（指定目标时 = 规则 §17.4 的 ①，**早于**「成为
+# 目标时」）。追加进 `frame.data["targets"]` 的那一名因此照常吃 ②③④ 与逐目标结算。
+# 规则书 §17.4 逐字把【短兵】列进「①指定目标时」类，并写明"增加的目标一般必须满足该牌原本
+# 的合法目标条件" ⇒ 池 = `check_targets` 出池 ∧ 你计算距离恰为 1 ∧ 不是已有目标。
+#
+# 【奋迅】的落点 = A 族两步流水线（弃一张牌 → 一名其他角色）+ `DISTANCE_OVERRIDE`
+# （本仓第一条"覆盖最终值"的修饰器；框架见 `ModifierPoint.DISTANCE_OVERRIDE`）+
+# 一条 `TURN_END` 簿记段（"本回合"到期清位）。座位住 `skill_state` 的位段 166..173
+# （值 = 座位 + 1，0 = 未落位）。
+# ---------------------------------------------------------------------------
+
+DINGFENG_DUANBING = hero_skill_id("dingfeng", "duanbing")
+DINGFENG_FENXUN = hero_skill_id("dingfeng", "fenxun")
+
+_REQUIREMENT_DUANBING = "你使用【杀】时可以多选择一名距离为1的角色为目标。"
+_REQUIREMENT_FENXUN = (
+    "出牌阶段限一次，你可以弃置一张牌，令你本回合计算与一名其他角色的距离视为1。"
+)
+
+_FENXUN_SHIFT = 166
+"""【奋迅】"本回合视为 1 的那个座位"位段的起始位。
+
+**为什么从 166 起**：`skill_state` 是全仓共用的一个 `int`，登记表（
+`tests/test_hero_skill_state_bits.py::_BITS`）里最高的一段到 165（谋关羽【义绝】的取消段
+158..165）⇒ 本段取 166..173（8 位够 8 人局；值 = 座位 + 1，0 = 本回合没落位）。
+"""
+
+_FENXUN_SEAT_BITS = 0xFF << _FENXUN_SHIFT
+"""座位位段：bit 166..173 = "本回合我计算与其距离视为 1 的那个座位 + 1"。"""
+
+
+def _duanbing_pool(
+    state: GameState, frame: Frame, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """可选座位：`check_targets` 出池 ∧ 距离 1（你到它）∧ 不是已有目标。
+
+    ``chosen`` 恒为空（只选一名）。池空 ⇒ 这一步不存在（清单渲不出、整条取消）。
+    """
+    del chosen
+    card = frame.data.get("card")
+    if card is None:
+        return ()
+    existing = {int(seat) for seat in frame.data.get("targets", ())}
+    return tuple(
+        int(seat)
+        for seat in check_targets(state, int(owner), card)
+        if int(seat) not in existing and distance(state, int(owner), int(seat)) == 1
+    )
+
+
+def _duanbing_condition(host: Any, frame: Frame) -> bool:
+    """条件：**我**使用的【杀】指定目标时 ∧ 至少有一名"距离 1、尚不是目标"的合法座位。
+
+    自校两件（`tests/test_hero_catalog.py` 的机械检查）：``MATCH_OWNER_KEY`` 指向我、
+    帧的 ``source`` 是我；牌面按**族**判（火 / 雷 / 转化 / 虚拟【杀】一视同仁）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    card = frame.data.get("card")
+    if card is None or not is_slash(behavior_for(card)):
+        return False
+    return bool(_duanbing_pool(host.state, frame, int(owner), ()))
+
+
+def _duanbing_effect(host: Any, frame: Frame, answers: Any) -> Control:
+    """提交点：把选中的座位**追加**为本次使用的目标（并重排目标序）。
+
+    只写帧私有事实、不搬牌：次数已在 `start_use` 记过，追加的目标在 ②成为目标时 之后照常
+    拿到自己的 RESOLVE 帧（`steps.use_push_resolve` 用**当时**的 `targets` 压栈）。
+    """
+    owner = int(frame.data["skill_owner"])
+    picked = tuple(int(seat) for seat in answers.get("seat", ()))
+    if not picked:
+        return None
+    seat = int(picked[0])
+    if seat not in _duanbing_pool(host.state, frame, owner, ()):
+        return None
+    targets = tuple(int(seat_id) for seat_id in frame.data.get("targets", ()))
+    if seat in targets:
+        return None
+    frame.data["targets"] = order_targets(host.state, (*targets, seat))
+    return None
+
+
+DUANBING_FLOW = SkillFlow(
+    name="duanbing",
+    steps=(PickSeats(lo=1, hi=1, pool=_duanbing_pool, key="seat"),),
+    effect=_duanbing_effect,
+)
+"""【短兵】的单步流水线：点场上那一名"距离 1、尚不是目标"的角色 → 追加为额外目标。"""
+
+_DUANBING_DEF = SkillDef(
+    skill_id=DINGFENG_DUANBING,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.USE_DESIGNATE_TARGET,
+            flow=DUANBING_FLOW,
+            condition=_duanbing_condition,
+        ),
+    ),
+    # 首步是**座位步**、池由条件保证非空 ⇒ 按 `shapes.md` §4 的准入表可以翻（点场上武将）。
+    preactivated=True,
+    requirement=_REQUIREMENT_DUANBING,
+    step_requirements={
+        "seat": "选择一名你计算与其距离为 1 的其他角色，令其成为此【杀】的额外目标"
+    },
+)
+"""【短兵】：指定目标时的钩子 + 单步座位流水线（追加目标）。"""
+
+
+# ---------------------------------------------------------------------------
+# 【奋迅】：A 族（声明住 active.py）+ 距离最终值覆盖 + 回合末清位
+# ---------------------------------------------------------------------------
+
+
+def _fenxun_instance(state: GameState, owner: int) -> Any:
+    """``owner`` 名下的【奋迅】实例（不在场 = ``None``）。"""
+    from .catalog import resolve_instances
+
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == owner and instance.skill_id == DINGFENG_FENXUN:
+            return instance
+    return None
+
+
+def fenxun_target(state: GameState, owner: int) -> int | None:
+    """本回合"视为 1"的那名角色（唯一读点）；没落位 = ``None``。"""
+    instance = _fenxun_instance(state, owner)
+    if instance is None:
+        return None
+    bits = int(state.skill_state.get(instance_key(instance), 0))
+    stored = (bits & _FENXUN_SEAT_BITS) >> _FENXUN_SHIFT
+    return None if stored == 0 else int(stored) - 1
+
+
+def _mark_fenxun_target(state: GameState, owner: int, seat: int) -> None:
+    """落位（唯一写入口；实例不在场时零动作）。"""
+    instance = _fenxun_instance(state, owner)
+    if instance is None:
+        return None
+    key = instance_key(instance)
+    bits = int(state.skill_state.get(key, 0)) & ~_FENXUN_SEAT_BITS
+    state.skill_state[key] = bits | ((int(seat) + 1) << _FENXUN_SHIFT)
+    return None
+
+
+def _clear_fenxun_target(state: GameState, owner: int) -> None:
+    """清位（"本回合"到期的唯一出口）。"""
+    instance = _fenxun_instance(state, owner)
+    if instance is None:
+        return None
+    key = instance_key(instance)
+    state.skill_state[key] = int(state.skill_state.get(key, 0)) & ~_FENXUN_SEAT_BITS
+    return None
+
+
+def fenxun_offers(state: GameState, ctx: Any, current: Any) -> Any:
+    """候选：**出牌阶段**的 PLAY 池 ∧ 本阶段没用过 ∧ 付得起 ∧ 有目标（与【青囊】同姿态）。
+
+    闸门读 :func:`sgs.skills.active._can_offer` 那**一份**（本人 / 追加段 / `PLAY` 上下文 /
+    `_USED` 位）——缺了它，`CANDIDATES` 会在**每一扇要牌窗口**里把这条主动技塞进去
+    （症状 = 无懈窗口里出现一条 `ActivateSkill`，引擎按提供者去解析它 ⇒ 报错）。
+    """
+    from sgs.state import ActivateSkill
+
+    from .active import _can_offer
+
+    if not _can_offer(state, ctx):
+        return current
+    if not _fenxun_ready(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _fenxun_ready(state: GameState, seat: int) -> bool:
+    """付得起 ∧ 有目标：自己还有牌，且场上还有别的存活角色。"""
+    player = state.player(int(seat))
+    if not player.hand and not player.equip:
+        return False
+    return any(other.alive and int(other.seat) != int(seat) for other in state.players)
+
+
+def fenxun_target_seats(
+    state: GameState, frame: Frame, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """目标池：其他存活角色（含装备 / 判定区的判定不需要，只按座位）。"""
+    del frame, chosen
+    return tuple(
+        int(other.seat)
+        for other in state.players
+        if other.alive and int(other.seat) != int(owner)
+    )
+
+
+def fenxun_effect(host: Any, frame: Frame, answers: Any) -> Control:
+    """提交点：先弃成本（游标），再把"本回合的座位"落位。"""
+    owner = int(frame.data["source"])
+    seats = tuple(int(seat) for seat in answers.get("seat", ()))
+    cards = tuple(int(card) for card in answers.get("card", ()))
+    if not seats or not cards:
+        return None
+    if not frame.data.get("fenxun:cost"):
+        control = _move_by_source(
+            host,
+            frame,
+            cards,
+            to_zone=ZoneRef(Zone.DISCARD),
+            owner=owner,
+            key="fenxun:cost",
+        )
+        if control == "stay":
+            return "stay"
+        frame.data["fenxun:cost"] = True
+    if not frame.data.get("fenxun:armed"):
+        frame.data["fenxun:armed"] = True
+        _mark_fenxun_target(host.state, owner, int(seats[0]))
+        announce = getattr(host, "announce_skill", None)
+        if announce is not None:
+            announce(owner, DINGFENG_FENXUN, (int(seats[0]),))
+    return None
+
+
+def fenxun_distance(state: GameState, ctx: Any, current: Any) -> Any:
+    """``DISTANCE_OVERRIDE``：本回合"我计算与其的距离"= 1（覆盖坐骑与其它距离修正）。
+
+    只认**主体侧**（``ctx.owner == ctx.subject``：我在算距离）且只在该座位对；先看"现在是
+    不是我的回合"（连续型，无需清位就自然失效），再读落位。
+    """
+    if ctx.owner != ctx.subject or ctx.target is None:
+        return current
+    if state.turn_seat != ctx.owner:
+        return current
+    target = fenxun_target(state, int(ctx.owner))
+    if target is None or int(ctx.target) != target:
+        return current
+    return 1
+
+
+def fenxun_turn_end_condition(host: Any, frame: Frame) -> bool:
+    """簿记段的条件：**我的**回合结束了（别人回合末不动这位段）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    return owner is not None and frame.data.get("source") == owner
+
+
+def fenxun_turn_end(host: Any, frame: Frame) -> None:
+    """``TURN_END`` 簿记段：「本回合」到期 ⇒ 清掉座位位段（静默，不进任何面）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return None
+    _clear_fenxun_target(host.state, int(owner))
+    return None
+
+
+DINGFENG_SKILL_DEFS: tuple[SkillDef, ...] = (_DUANBING_DEF,)
+"""丁奉住本模块的技能定义（【奋迅】是 A 族，由 `active.py` 的 `ACTIVE_SKILLS` 声明）。"""
+
+
 MALIANG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZISHU_DEF, _YINGYUAN_DEF)
 """马良的全部技能定义。"""
 
@@ -972,6 +1591,16 @@ def xiahouba_skill_definitions() -> tuple[SkillDef, ...]:
     return XIAHOUBA_SKILL_DEFS
 
 
+def fuwan_skill_definitions() -> tuple[SkillDef, ...]:
+    """伏完的技能定义（sp1-fuwan-dingfeng 票 01 落地；由 :func:`sp1_skill_definitions` 汇总）。"""
+    return FUWAN_SKILL_DEFS
+
+
+def dingfeng_skill_definitions() -> tuple[SkillDef, ...]:
+    """丁奉住本模块的技能定义（【短兵】；【奋迅】是 A 族，声明住 :mod:`sgs.skills.active`）。"""
+    return DINGFENG_SKILL_DEFS
+
+
 def sp1_skill_definitions() -> tuple[SkillDef, ...]:
     """SP武将组1 的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
     return (
@@ -979,4 +1608,6 @@ def sp1_skill_definitions() -> tuple[SkillDef, ...]:
         *sunshangxiang_sp_skill_definitions(),
         *zhugejin_skill_definitions(),
         *xiahouba_skill_definitions(),
+        *fuwan_skill_definitions(),
+        *dingfeng_skill_definitions(),
     )

@@ -78,6 +78,7 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     ("hero_shiji_yong.py", "_YULI_DEAL_BIT"): (55, 55),
     ("hero_shiji_yong.py", "_YULI_TAKE_BIT"): (117, 117),
     ("hero_sp1.py", "_LIANGZHU_SEAT_BITS"): (36, 43),
+    ("hero_sp1.py", "_FENXUN_SEAT_BITS"): (166, 173),
     ("hero_xiuli.py", "_FENYIN_COLOR_BITS"): (56, 57),
     ("hero_yan.py", "_HUITIAN_FIRED"): (116, 116),
     ("hero_yujin.py", "_SEAT_BITS"): (24, 31),
@@ -85,7 +86,7 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
 """位段登记表（**唯一位分配真源**）：``(模块文件名, 常量名) -> 闭区间 [起, 止]``。
 
 新增一条"要记住一件事"的技能位，就在这里加一行（并在模块里写清为什么从这一位起）。
-**下一段的起点 = 148**（102..117 已用：锋·司马懿 102..115 / 【回天】116 / 【驭雳】② 117；
+**下一段的起点 = 174**（102..117 已用：锋·司马懿 102..115 / 【回天】116 / 【驭雳】② 117；
 118..128 = 谋公孙瓒【义从】的"本轮"位段 + 选项位；129..147 = 势陆郁生【润微】的再次发动 /
 X / 已失去三段 + 本回合获得掩码 + 霜怀的上一次目标段）。
 """

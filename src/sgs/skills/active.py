@@ -14102,6 +14102,70 @@ def _weilin_effect(host: Any, frame: Any, answers: Any) -> Any:
     return weilin_effect(host, frame, answers)
 
 
+# ---------------------------------------------------------------------------
+# SP武将组1·丁奉【奋迅】（sp1-fuwan-dingfeng 票 02；用户 2026-12-08 签 Q1/Q6）
+#
+#     出牌阶段限一次，你可以弃置一张牌，令你本回合计算与一名其他角色的距离视为1。
+#
+# A 族两步流水线（弃一张牌 → 一名其他角色）+ 一条 `DISTANCE_OVERRIDE`（本仓第一条"覆盖最终
+# 值"的距离修饰器，框架 = sp1-fuwan-dingfeng 票 04）+ 一条 `TURN_END` 簿记段清位。
+# 回调住 `hero_sp1.py`，这里只做惰性转发（与 ☆【威临】同一姿态：模块级 import 会成环）。
+# ---------------------------------------------------------------------------
+
+
+def _fenxun_offers(state: Any, ctx: Any, current: Any) -> Any:
+    """【奋迅】的候选（惰性转发到武将模块）。"""
+    from sgs.skills.hero_sp1 import fenxun_offers
+
+    return fenxun_offers(state, ctx, current)
+
+
+def _fenxun_pool(state: Any, frame: Any, owner: int, chosen: Any) -> tuple[int, ...]:
+    """【奋迅】座位步的池（惰性转发）。"""
+    from sgs.skills.hero_sp1 import fenxun_target_seats
+
+    return fenxun_target_seats(state, frame, owner, chosen)
+
+
+def _fenxun_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """【奋迅】的提交点：弃成本 → 落位本回合的座位（惰性转发）。"""
+    from sgs.skills.hero_sp1 import fenxun_effect
+
+    return fenxun_effect(host, frame, answers)
+
+
+def _fenxun_distance(state: Any, ctx: Any, current: Any) -> Any:
+    """`DISTANCE_OVERRIDE`：本回合"我计算与其距离"= 1（惰性转发）。"""
+    from sgs.skills.hero_sp1 import fenxun_distance
+
+    return fenxun_distance(state, ctx, current)
+
+
+def _fenxun_turn_end(host: Any, frame: Any) -> Any:
+    """`TURN_END` 簿记段：本回合到期清位（惰性转发）。"""
+    from sgs.skills.hero_sp1 import fenxun_turn_end
+
+    return fenxun_turn_end(host, frame)
+
+
+def _fenxun_turn_end_condition(host: Any, frame: Any) -> bool:
+    """`TURN_END` 簿记段的条件：**我的**回合结束（惰性转发）。"""
+    from sgs.skills.hero_sp1 import fenxun_turn_end_condition
+
+    return fenxun_turn_end_condition(host, frame)
+
+
+FENXUN_FLOW = SkillFlow(
+    name="fenxun",
+    steps=(
+        PickCards(zones=(Zone.HAND, Zone.EQUIP), lo=1, hi=1, key="card"),
+        PickSeats(lo=1, hi=1, pool=_fenxun_pool, key="seat"),
+    ),
+    effect=_fenxun_effect,
+)
+"""【奋迅】的两步流水线：弃一张牌（手牌 ∪ 装备区）→ 一名其他角色。"""
+
+
 WEILIN_FLOW = SkillFlow(
     name="weilin",
     steps=(PickSeats(lo=1, hi=3, pool=_weilin_pool, key="seat"),),
@@ -14757,6 +14821,35 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
                 "观看弃牌堆顶的 x 张牌（只有你能看），选择一种类型：获得其中该类型的"
                 "所有牌（必须选一项）"
             ),
+        },
+    ),
+    # SP武将组1·丁奉【奋迅】（sp1-fuwan-dingfeng 票 02）：两步流水线 + 距离最终值覆盖 +
+    # 一条回合末簿记段（"本回合"到期）。
+    ActiveSkill(
+        "dingfeng",
+        "fenxun",
+        _fenxun_offers,
+        flow=FENXUN_FLOW,
+        preactivated=True,
+        extra_modifiers=(
+            Modifier(ModifierPoint.DISTANCE_OVERRIDE, _fenxun_distance),
+        ),
+        hooks=(
+            Hook(
+                Timing.TURN_END,
+                handler=_fenxun_turn_end,
+                condition=_fenxun_turn_end_condition,
+                forced=True,
+                bookkeeping=True,
+            ),
+        ),
+        requirement=(
+            "出牌阶段限一次，你可以弃置一张牌，"
+            "令你本回合计算与一名其他角色的距离视为1"
+        ),
+        step_requirements={
+            "card": "弃置一张牌（手牌 / 装备区）",
+            "seat": "选择一名其他角色（本回合你计算与其的距离视为 1）",
         },
     ),
     # 自制包·锋·司马懿 ☆【威临】（feng-simayi 票 01）：**手写主体**的限定主动技。

@@ -68,7 +68,11 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 【挑衅】的座位步从"帮盟友"归位到"敌对"）⇒ 决策路径也变。B 族项名 / 累加次序与 A / C 的
 # 键形状都没动（`test_the_batch_actually_reached_the_scorers` 的 30+ 项与逐项 parity 仍绿），
 # 故按 sp1-xiahouba 批同一做法重录摘要。
-FRAME_DIGEST = "d1c7650ef5e14be9cb33acbb651af20a1176417e69428571bfa554537c884af3"
+# sp1-fuwan-dingfeng 票 01 / 02：SP武将组1 的伏完 / 丁奉进启用池（默认配将的真名池 +2）⇒
+# 四个固定种子的配将整盘换了人、轨迹随局面变 ⇒ 重录摘要。B 族项名 / 累加次序与 A / C 的
+# 键形状都没动（`test_the_batch_actually_reached_the_scorers` 的逐项 parity 仍绿），
+# 故按 shanbao-jiangwei / sp1-xiahouba 批同一做法重录。
+FRAME_DIGEST = "2977e9ede28fcf920aca92a940d5369be6db3870505f1cd62373d96d8c83745d"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
