@@ -66,8 +66,10 @@ __all__ = [
     "plan_for",
 ]
 
-PVE_DECK_PROFILE = "standard_108"
-"""PvE 基准走标准 108：被覆盖的是**逐场胜负**，与军争牌名无关，标准表就够（且录像更小）。"""
+PVE_DECK_PROFILE = "standard_ex_160"
+"""PvE 基准走**军争 160**：剧本战斗自 script-batch-2 票 04 起固定 160 档
+（`tools/sgs_web/serve.py:SCRIPT_BATTLE_DECK_PROFILE`，用户 2026-12-09 裁 Q8）⇒ 基准跟着走，
+让这 6 条覆盖的就是玩家实际拿到的牌堆。身份局那 47 条仍是 `standard_108`，不动。"""
 
 _ALLY = Identity.ALLY
 _ENEMY = Identity.ENEMY
