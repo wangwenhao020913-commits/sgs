@@ -1305,7 +1305,9 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 真名 97 → 98、版本 147 → 148。
   // mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池里：
   // 标准版 / 界版 / 锋版同真名一局只出一个）⇒ 真名 98 不变、版本 150 → 151。
-  ui.state.heroCatalog.length === 100 && catalogVersions.length === 154,
+  // shan-shenzhaoyun 票 08a：神话再临-山包·神赵云（新真名「神赵云」）⇒ 真名 100 → 101、
+  // 版本 154 → 155。
+  ui.state.heroCatalog.length === 101 && catalogVersions.length === 155,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -2554,8 +2556,16 @@ const scanCases = async () => {
 // （8 席全是标准版 + 该局仍有复合 `ActivateSkill` 应答）重扫到 20273291。
 // sp5-mayunlu-panjun 票 01 / 02（池 98 → 100）：20273291 的开局批不再含 RESPOND 询问
 // （㉿1c 的前提），按同一判据（开局批里有 RESPOND + 停在人类的 PLAY_PHASE）重扫到 20273298。
+// shan-shenzhaoyun 票 08（神赵云进池，启用池 154 → 155）：20273298 的开局批现在停在人类的
+// DODGE（不是 PLAY_PHASE），且一条对手 RESPOND 都没有——㉿1c 的前提没了。按同一判据重扫：
+// **开局批里有对手 RESPOND（query.actor != 0）+ 停在人类的 PLAY_PHASE**；区间
+// 20273298–20274200 从低位逐号扫，首个命中 = **20273309**（该局三条对手 RESPOND：座位 2
+// 两条 / 座位 4 一条；待答 = 座位 0 的 PLAY_PHASE）。
+// 判据未放宽（2026-12-09 注）：旧注释的「8 席全是标准版」是 M6 票 19 之前对界将
+// hero_name / 详情名称解析的顾虑；那两处解析已合入，故这一格按可观察的读数判——本局 8 席
+// 的 hero_name / kingdom_label 都在（U1-02s 的读法不会退回引擎 id）。
 const created = await post("/api/sessions", {
-  player_count: 8, ai: "heuristic", human_seat: 0, timeout_seconds: null, seed: 20273298,
+  player_count: 8, ai: "heuristic", human_seat: 0, timeout_seconds: null, seed: 20273309,
 });
 ui.state.sessionId = created.session_id;
 ui.applyView(created);
@@ -3468,8 +3478,21 @@ check("回放位置指示到末尾", $("r-pos").textContent.includes(String(ui.s
  * 断言全部落在**真的前端脚本 + 真的录像**上。挑哪条记录来看，由这里一份**独立的**
  * 增量重建决定（不是调前端的派生函数）——否则"界面画了什么"与"测试算了什么"
  * 是同一份实现，断言会自证。
+ *
+ * **唯一例外 = 票 06 的装备使用段抑制**（shan-shenzhaoyun 票 13）：产品在
+ * `applyEffectDelta` 里按 `stageSuppressedUse` 决定"进处理区建不建舞台项"，期望侧必须读
+ * **同一条**判据，否则录像里一旦出现装备使用段就一边收一边不收（这条检查此前正是这样
+ * 数据相关地抖）。产品脚本已按 index.html 的清单加载进同一个 VM 上下文，这里直接取那个
+ * 函数；取不到就抛——判据缺失必须打红，不能让期望侧退化成"照单全收"。
+ * 回放页 `applyEffectDelta(record, cards, null, at)` 传的产物表是 `null`，这里同口径。
  */
 const replayRecords = ui.state.replay.records;
+const stageSuppressedUseProduct = vm.runInContext(
+  'typeof stageSuppressedUse === "function" ? stageSuppressedUse : null', context);
+if (typeof stageSuppressedUseProduct !== "function") {
+  throw new Error("前端脚本没有 session.js:stageSuppressedUse，回放处理区的期望侧无法与产品同源");
+}
+const stageSuppressedUse = (record) => stageSuppressedUseProduct(record, null);
 const replayDerivedAt = (records, upto, count) => {
   const zones = Array.from({ length: count }, () => ({ hand: [], equip: [], judge: [] }));
   const processing = new Map();
@@ -3491,7 +3514,8 @@ const replayDerivedAt = (records, upto, count) => {
     if (to) for (const card of cards) {
       if (!to.some((held) => held.card_id === card.card_id)) to.push(card);
     }
-    if ((record.to_zone || {}).zone === "processing") {
+    // 票 06 / 13：装备牌自己的使用段不建舞台项 ⇒ 期望侧也不收（同一条产品判据）。
+    if ((record.to_zone || {}).zone === "processing" && !stageSuppressedUse(record)) {
       for (const card of cards) processing.set(card.card_id, card);
     }
     if ((record.from_zone || {}).zone === "processing") {
@@ -3550,6 +3574,11 @@ const cardParts = (child) => {
   };
 };
 const rowCards = (row) => cardsIn(row).map(cardParts);
+/** 回放页的「处理中」组（U3-01：淡出中的已不在处理区）；既有比对与新正面断言共用。 */
+const processingCards = () => cardsIn($("r-processing")).filter(
+  (node) => node.getAttribute("data-stage-lane") === "processing"
+    && !node.classList.contains("fading"),
+).map(cardParts);
 const expectedCards = (cards) => cards.map(cardText);
 
 check("录像里有一段同时有手牌 / 装备 / 判定 / 处理区（W4-6 断言的前置）",
@@ -3577,10 +3606,6 @@ if (allZonesIndex >= 0) {
     `座位=${opponent} 手牌=${opponent >= 0 ? rowCards(zoneRow(opponent, "hand")).map((card) => card.name).join("|") : "—"}`);
   const expectedProcessing = [...expected.processing.values()].map(cardText);
   // U3-01：回放页的舞台也是三组同流——处理区只比**处理中**那一组（淡出中的已不在处理区）。
-  const processingCards = () => cardsIn($("r-processing")).filter(
-    (node) => node.getAttribute("data-stage-lane") === "processing"
-      && !node.classList.contains("fading"),
-  ).map(cardParts);
   check("回放页处理区 / 效果区 = 从 card_move 重建的结果（名称 / 花色 / 点数 / id）",
     JSON.stringify(processingCards()) === JSON.stringify(expectedProcessing),
     `面板=${JSON.stringify(processingCards())} / 记录=${JSON.stringify(expectedProcessing)}`);
@@ -3589,6 +3614,68 @@ if (allZonesIndex >= 0) {
     stageLanes.every((lane) => ["processing", "showcase", "discard"].includes(lane))
       && stageLanes.length >= expectedProcessing.length,
     `lanes=${stageLanes.join(",")}`);
+}
+
+/* shan-shenzhaoyun 票 13 / 票 06：**装备牌自己的使用段不进处理中组**（正面钉住）。
+ *
+ * 停在那条 `USE → processing` 上，处理中组里没有它；它随后落位装备区才可见——抑制吞掉的
+ * 只是"使用段"，实体路线与落位一个不少。
+ *
+ * 认哪条记录：记录面形状 = `USE → processing`，且同一张实体牌的**下一次移动**落在装备区
+ * （装备区只收装备牌）。优先选产品判据 `stageSuppressedUse` 认得的那一条（与舞台 / 期望侧
+ * 同源）；判据被临时拿掉时退回记录面候选——正面断言仍然真的去读面板，于是红在 DOM 上。
+ * 收尾只看装备区：取消 / 无效的收尾去弃牌堆，而回放页不画弃牌堆（`replay.js` 没有弃牌面）。
+ */
+const equipmentUseLeg = (() => {
+  const isCardMove = (record) => Boolean(record) && record.kind === "delta"
+    && record.delta_type === "card_move";
+  const legs = [];
+  for (let index = 0; index < replayRecords.length; index += 1) {
+    const record = replayRecords[index];
+    if (!isCardMove(record)) continue;
+    if (String(record.reason || "") !== "USE") continue;
+    if (String((record.to_zone || {}).zone) !== "processing") continue;
+    for (const card of record.cards || []) {
+      for (let later = index + 1; later < replayRecords.length; later += 1) {
+        const next = replayRecords[later];
+        if (!isCardMove(next)) continue;
+        if (!(next.cards || []).some((held) => String(held.card_id) === String(card.card_id))) continue;
+        // 同一张实体牌的下一次移动定去向；不是装备区就不是"使用装备牌"的收尾。
+        if (String((next.to_zone || {}).zone) === "equip") {
+          legs.push({ index, record, card, landingIndex: later, landing: next });
+        }
+        break;
+      }
+    }
+  }
+  return legs.find((leg) => stageSuppressedUse(leg.record)) || legs[0] || null;
+})();
+check("录像里有装备牌自己的使用段 + 随后落位装备区（票 06 正面断言的前置）",
+  equipmentUseLeg !== null,
+  equipmentUseLeg
+    ? `${equipmentUseLeg.card.name}(id=${equipmentUseLeg.card.card_id}) 使用段 #${equipmentUseLeg.index}`
+      + ` → 落位 #${equipmentUseLeg.landingIndex}`
+    : "记录流里没有 USE→processing 后同牌落位装备区的序列");
+ui.state.replay.index = equipmentUseLeg ? equipmentUseLeg.index : 0;
+ui.renderReplay();
+const useLane = processingCards();
+const equipmentCardId = equipmentUseLeg ? String(equipmentUseLeg.card.card_id) : "";
+check("装备牌自己的使用段（票 06）：处理中组**没有**它（不建舞台项）",
+  equipmentUseLeg !== null && useLane.every((shown) => shown.id !== equipmentCardId),
+  equipmentUseLeg
+    ? `#${equipmentUseLeg.index} ${equipmentUseLeg.card.name}(id=${equipmentCardId})`
+      + ` 面板=${JSON.stringify(useLane)}`
+    : "没有找到装备牌使用段（前置已红）");
+if (equipmentUseLeg) {
+  const { landing, landingIndex, card } = equipmentUseLeg;
+  ui.state.replay.index = landingIndex;
+  ui.renderReplay();
+  const seat = (landing.to_zone || {}).seat;
+  const equipRow = rowCards(zoneRow(seat, "equip"));
+  check("装备牌使用段的落位：那一张在装备区可见（抑制只吞处理中那一段）",
+    equipRow.some((shown) => shown.id === String(card.card_id)
+      && shown.name === cardLabel(card.name)),
+    `#${landingIndex} ${card.name}(id=${card.card_id}) 座位${seat} 装备区=${JSON.stringify(equipRow)}`);
 }
 
 const queryIndex = replayRecords.findIndex((record) => record.kind === "query"
@@ -5008,6 +5095,102 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     legacyPeach.cursor === legacyPeach.steps.length,
     `cursor=${legacyPeach.cursor}/${legacyPeach.steps.length}`
       + ` kind=${ui.preactivationStepKind(legacyPeach.steps[2])}`);
+  ui.state.sessionId = null;
+}
+
+/* ============ 【龙魂】转化清单（合成载荷）：`max: 0` 的一行不再要求点自己 ============
+ *
+ * 服务端形状 = `conversion_preactivations`（`pending_payload` 把它转成
+ * `preactivations[skill_id]`）：来源步 + 座位步；同一问里 ♥→【桃】（目标由牌本身决定）与
+ * ♦→火【杀】（要玩家选）并存 ⇒ 座位步保留，但 ♥ 那一行下发 `options: []` / `max: 0`
+ * （票 18 的既有语义），♦ 那一行仍列 `seat:1`。用户 2026-12-09 报障：转化【桃】以前要
+ * 手动点自己（♥ 行列了 `seat:0`）。
+ *
+ * 三条读法：① 选 ♥ ⇒ 目标步自动跳过、直接可确认且 `choices` 为空；② 选 ♦ ⇒ 仍停在
+ * 目标步、候选只有 `seat:1`（自己不在候选里）；③ 选 ♦ 的目标后确认带 `seat:1`。
+ */
+{
+  const longhun = "hero.shen_zhaoyun.longhun";
+  const heart = { ...synthCard(60, "闪"), suit: "heart", type: "dodge" };
+  const diamond = { ...synthCard(61, "闪"), suit: "diamond", type: "dodge" };
+  const steps = [
+    { name: "card", kind: "card", zones: ["hand"], min: 1, max: 1, order: 0,
+      pool: [{ when: [], options: ["60", "61"] }] },
+    { name: "seat", kind: "seat", min: 1, max: 1, order: 1,
+      pool: [
+        { when: ["60"], options: [], max: 0 },
+        { when: ["61"], options: ["seat:1"], max: 1 },
+      ] },
+  ];
+  const pending = {
+    kind: "PLAY_PHASE", actor: 0, seq: 906,
+    prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
+    legal_actions: [{ kind: "EndPhase", answers_seq: 906 }],
+    preactivations: { [longhun]: steps },
+    preactivation: [],
+    candidate_index: {}, virtual_index: {}, option_seats: {}, context: null,
+  };
+  const skillRow = {
+    skill_id: longhun, name: "龙魂", skill_type: "NORMAL", locked: false,
+    carrier: "HERO", available: false, preactivated: false,
+    ui: { requirement: "你可以将一至两张花色相同的牌当对应牌使用或打出" },
+  };
+  const open = () => {
+    const view = synthView(pending);
+    view.skills = [skillRow];
+    view.snapshot.self_hand = [heart, diamond];
+    ui.state.view = view;
+    ui.state.sessionId = "smoke-missing-session";
+    ui.resetSelection();
+    ui.renderTable();
+    ui.renderPending(view);
+    const button = Array.from($("t-skills").children).find(
+      (b) => b.getAttribute("data-skill-id") === longhun);
+    (button.listeners.click || []).forEach((fn) => fn({ target: button }));
+  };
+  const handChip = (index) => $("t-hand").children[index];
+  const seatBoxOf = (seat) => Array.from($("t-seats").children).find(
+    (c) => c.getAttribute("data-seat") === String(seat));
+
+  open();
+  check("㉿LH1 龙魂的转化清单是两步（来源 → 目标）、技能按钮可点",
+    !!ui.state.preactivation && ui.state.preactivation.steps.length === 2,
+    `steps=${ui.state.preactivation && ui.state.preactivation.steps.length}`);
+
+  (handChip(0).listeners.click || []).forEach((fn) => fn({ target: handChip(0) }));
+  const peach = ui.state.preactivation;
+  check("㉿LH2 选 ♥（`max: 0` 行）⇒ 目标步自动跳过、光标到底、「确认」可点",
+    peach.cursor === peach.steps.length && $("btn-submit").disabled === false,
+    `cursor=${peach.cursor}/${peach.steps.length} submit=${$("btn-submit").disabled}`);
+  const peachAction = ui.buildAction();
+  check("㉿LH3 ♥ 的确认不带目标（choices 为空；不再要求点自己）",
+    !!peachAction && peachAction.kind === "ActivateSkill"
+      && peachAction.skill_id === longhun
+      && JSON.stringify(peachAction.picks) === "[60]"
+      && (peachAction.choices || []).length === 0
+      && $("btn-submit").disabled === false,
+    JSON.stringify(peachAction));
+
+  open();
+  (handChip(1).listeners.click || []).forEach((fn) => fn({ target: handChip(1) }));
+  const slash = ui.state.preactivation;
+  check("㉿LH4 选 ♦（`max: 1` 行）⇒ 仍停在目标步，候选只有 seat:1（不列自己）",
+    slash.cursor === 1
+      && (ui.preactivationOptions(slash, 1) || []).join(",") === "seat:1",
+    `cursor=${slash.cursor} options=${(ui.preactivationOptions(slash, 1) || []).join(",")}`);
+  const target = seatBoxOf(1);
+  check("㉿LH5 ♦ 行的目标座位画成可点（座位 0 = 自己不在候选里）",
+    !!target && target.classList.contains("targetable")
+      && !(seatBoxOf(0) && seatBoxOf(0).classList.contains("targetable")),
+    `seat1=${target && target.classList.contains("targetable")}`
+      + ` seat0=${seatBoxOf(0) && seatBoxOf(0).classList.contains("targetable")}`);
+  (target.listeners.click || []).forEach((fn) => fn({ target }));
+  const slashAction = ui.buildAction();
+  check("㉿LH6 ♦ 的确认仍带目标 seat:1",
+    !!slashAction && slashAction.kind === "ActivateSkill"
+      && JSON.stringify(slashAction.picks) === "[61]"
+      && JSON.stringify(slashAction.choices) === '["seat:1"]',
+    JSON.stringify(slashAction));
   ui.state.sessionId = null;
 }
 
@@ -19925,10 +20108,18 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // ♥4 桃 10 / ♣8 八卦阵 84 / ♣K 决斗 81 / ♠10 闪电 28 / ♣J 借刀杀人 106 / ♦Q 顺手牵羊 61
   // （两张 ♣：106 = 清单 + 重铸，81/84 = 另一张可重铸）。锚点跟着扫描的实际落点走，
   // 语义不变：种子 + 逐张手牌都显式写死，换池后再漂会当场红。
-  const TICKET05_SEED = 29;
+  // 2026-12-09（shan-shenzhaoyun 票 08，神赵云进池、启用池 154 → 155）：按同一判据
+  // （**一张♣牌同时有牌名级预发动与【连环】重铸**；Pass 优先的走法，与界面同一路）重扫；
+  // 扫描范围 = 上面 `pangtongSeeds` 的候选序 [178, 4, 6, 8, 9, 12, 13, 17, 21, 29]，按序取
+  // 首个命中：178 不再命中 ⇒ **4 号命中**（= 票面 §5 的原种子；29 已不是落点）。当前六张 =
+  // ♣K 借刀杀人 106 / ♥9 桃 16 / ♥K 爪黄飞电 26 / ♣A 诸葛连弩 82 / ♠5 绝影 37 / ♥3 桃 4
+  // （两张 ♣：106 = 清单 + 重铸，82 = 另一张可重铸；106 的候选条目 combos=[] /
+  // max_targets=0，票 05-A3 的读法逐字不变）。锚点跟着扫描的实际落点走，语义不变：种子 +
+  // 逐张手牌都显式写死，换池后再漂会当场红。
+  const TICKET05_SEED = 4;
   const TICKET05_HAND = [
-    [10, "♥桃"], [84, "♣八卦阵"], [81, "♣决斗"], [28, "♠闪电"],
-    [106, "♣借刀杀人"], [61, "♦顺手牵羊"],
+    [106, "♣借刀杀人"], [16, "♥桃"], [26, "♥爪黄飞电"], [82, "♣诸葛连弩"],
+    [37, "♠绝影"], [4, "♥桃"],
   ];
   const settledHand = hand().map((card) => Number(card.card_id));
   const settledIds = settledHand.slice().sort((a, b) => a - b);
@@ -24276,10 +24467,13 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const fadeAt = reveals[0] && reveals[0].stage.fadeAt;
   const fadingAfterAnswer = reveals.length === 3 && Number.isFinite(fadeAt)
     && reveals.every((item) => ui.stageLane(item, fadeAt) === "fading");
-  // D9：pop 后先停 0.5(N+1)（亮牌记录 N=1 ⇒ 1s），到点才 fading；淡出仍 1s。
+  // D9：pop 后先停 0.5(N+1)；bug2 起"亮出三张"是**一批一条** show（N=3）⇒ 停 2s，
+  // 到点才 fading；淡出仍 1s。
+  const revealHoldMs = 500 * (3 + 1);
   const dwellAfterAnswer = reveals.length === 3 && Number.isFinite(fadeAt)
-    && fadeAt >= answerFlushBefore + 1000 && fadeAt <= answerFlushAfter + 1000;
-  check("U3-01ac 答完「获得」收到承载帧 pop 后先停留 1s、到点 fading（D9；淡出仍 1s）",
+    && fadeAt >= answerFlushBefore + revealHoldMs
+    && fadeAt <= answerFlushAfter + revealHoldMs;
+  check("U3-01ac 答完「获得」收到承载帧 pop 后先停留 2s（一批 3 张）、到点 fading（D9；淡出仍 1s）",
     fadingAfterAnswer && dwellAfterAnswer,
     `fadeAt=${fadeAt} flush=${answerFlushBefore}..${answerFlushAfter}`
       + ` lanes=${reveals.map((item) => ui.stageLane(item, fadeAt)).join(",")}`);
@@ -24511,8 +24705,6 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   /** 舞台卡 / 手牌卡的节点（D2 的源锚点判据：上装备的落点那一步必须从舞台卡起飞）。 */
   const stageCardNode = (id) => Array.from($("t-processing").children).find(
     (node) => node.getAttribute && node.getAttribute("data-stage-key") === String(id)) || null;
-  const handCardNode = (id) => Array.from($("t-hand").children).find(
-    (node) => node.getAttribute && node.getAttribute("data-card-id") === String(id)) || null;
   // 真 DOM 的 getAttribute 缺省返回 null，垫片返回 undefined：读法统一成 null。
   const missing = () => layer.getAttribute("data-anim-missing") ?? null;
   const unregistered = () => layer.getAttribute("data-anim-unregistered") ?? null;
@@ -24574,6 +24766,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     "flight_stage_out", "fan_ms", "fan_px", "phase_float_ms",
     // 2026-12-02：剧本棋盘进节点的墨圈 / 渐黑 / 黑场保持（同一份 anim.ini）。
     "script_map_fade_ms", "script_map_enso_ms", "script_map_hold_ms",
+    // shan-shenzhaoyun 票 07：展示 / 亮出硬停的速率因子（同一份 anim.ini）。
+    "hold_rate",
   ];
   const defaults = ui.animDefaults;
   check("U4-01-init 内置默认含 D8 全部键、没有 debug_scale",
@@ -24695,7 +24889,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     okFlight("U4-01-d 判定亮牌：牌堆 → 舞台处理区", nodes, 1, "judge_reveal");
   }
 
-  /* ---- D3-3 上装备：舞台卡 → 目标槽（含顶替的旧装备错开半拍） ---- */
+  /* ---- D3-3 上装备（票 06 改判）：使用段不飞 / 不进舞台；置入段从**手牌**起跑 ---- */
   {
     const weapon = flightCard(11, "寒冰剑", { slot: "weapon", attack_range: 2, type: "equip" });
     const before = snapshotFor(playersBase(), [weapon]);
@@ -24703,28 +24897,80 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       moveRecord(5, "USE", zoneRef("hand", 0), zoneRef("processing"), [weapon]),
       moveRecord(6, "PUT", zoneRef("processing"), zoneRef("equip", 0), [weapon]),
     ], before);
+    const handRect = $("t-hand").getBoundingClientRect();
+    const processingRect = $("t-processing").getBoundingClientRect();
+    const first = stepFlights();
+    // 舞台：没有这张牌的处理中项（`state.effectCards` 与 DOM 两处都读），说明行也没有「处理中」。
+    const staged = (ui.state.effectCards || []).some(
+      (item) => String(item.card_id) === "11");
+    const contextText = String($("t-context").textContent || "");
+    const second = stepFlights();
+    const node = second[0];
+    const flightLeft = node ? parseFloat(node.style.left) : Number.NaN;
+    const flightTop = node ? parseFloat(node.style.top) : Number.NaN;
+    // `animSpawn` 的起点算式：源矩形中心 − 牌宽/2（垫片矩形是确定性的，直接按公式比）。
+    const own = node ? node.getBoundingClientRect() : null;
+    const fromHand = Boolean(own)
+      && Math.abs(flightLeft - (handRect.left + handRect.width / 2 - own.width / 2)) < 0.5
+      && Math.abs(flightTop - (handRect.top + handRect.height / 2 - own.height / 2)) < 0.5;
+    const fromProcessing = Boolean(own)
+      && Math.abs(flightLeft - (processingRect.left + processingRect.width / 2 - own.width / 2)) < 0.5
+      && Math.abs(flightTop - (processingRect.top + processingRect.height / 2 - own.height / 2)) < 0.5;
+    check("U4-01-e 装备牌（票 06）：使用段 0 个飞行器、舞台无「处理中」项；"
+      + "置入段 1 个 place_equip 且从**手牌**起跑（不是处理区）",
+      first.length === 0 && !staged && !stageCardNode(11)
+        && !/处理中 \d+ 张/.test(contextText)
+        && second.length === 1 && kindOf(node) === "place_equip"
+        && fromHand && !fromProcessing
+        && missing() === null && unregistered() === null,
+      `${summary(first)} / ${summary(second)} staged=${staged} stageNode=${Boolean(stageCardNode(11))}`
+        + ` context="${contextText}" hand=${handRect.left},${handRect.top}`
+        + ` flight=${flightLeft},${flightTop} fromHand=${fromHand}`
+        + ` fromProcessing=${fromProcessing}`);
+  }
+  {
+    // 取消 / 无效（引擎原因仍是 `USE`）：处理区 → 弃牌堆**从手牌起跑**（票 06 §3）。
+    const weapon = flightCard(31, "寒冰剑", { slot: "weapon", attack_range: 2, type: "equip" });
+    const before = snapshotFor(playersBase(), [weapon]);
+    feed([
+      moveRecord(25, "USE", zoneRef("hand", 0), zoneRef("processing"), [weapon]),
+      moveRecord(26, "USE", zoneRef("processing"), zoneRef("discard"), [weapon]),
+    ], before);
+    const handRect = $("t-hand").getBoundingClientRect();
     const first = stepFlights();
     const second = stepFlights();
-    // D2：PUT 那一步的源必须是**舞台卡**（手牌行即使还在 DOM 里也不能当源）。
-    const stageRect = stageCardNode(11) ? stageCardNode(11).getBoundingClientRect() : null;
-    const handRect = handCardNode(11) ? handCardNode(11).getBoundingClientRect() : null;
-    const flightLeft = second[0] ? parseFloat(second[0].style.left) : Number.NaN;
-    const flightTop = second[0] ? parseFloat(second[0].style.top) : Number.NaN;
-    const fromStage = Boolean(stageRect)
-      && Math.abs(flightLeft - stageRect.left) < 0.5
-      && Math.abs(flightTop - stageRect.top) < 0.5;
-    const fromHandInstead = Boolean(handRect)
-      && Math.abs(flightLeft - handRect.left) < 0.5
-      && Math.abs(flightTop - handRect.top) < 0.5;
-    check("U4-01-e 上装备：舞台卡 → 武器槽（两条记录各一只飞行器，源不是手牌）",
-      first.length === 1 && kindOf(first[0]) === "use"
-        && second.length === 1 && kindOf(second[0]) === "place_equip"
-        && fromStage && !fromHandInstead
-        && missing() === null,
-      `${summary(first)} / ${summary(second)}`
-        + ` stage=${stageRect && stageRect.left},${stageRect && stageRect.top}`
-        + ` hand=${handRect && handRect.left},${handRect && handRect.top}`
-        + ` flight=${flightLeft},${flightTop} fromStage=${fromStage} fromHand=${fromHandInstead}`);
+    const node = second[0];
+    const own = node ? node.getBoundingClientRect() : null;
+    const flightLeft = node ? parseFloat(node.style.left) : Number.NaN;
+    const flightTop = node ? parseFloat(node.style.top) : Number.NaN;
+    const fromHand = Boolean(own)
+      && Math.abs(flightLeft - (handRect.left + handRect.width / 2 - own.width / 2)) < 0.5
+      && Math.abs(flightTop - (handRect.top + handRect.height / 2 - own.height / 2)) < 0.5;
+    check("U4-01-e2 装备牌的取消 / 无效收尾（USE processing → discard）：从**手牌**飞弃牌堆",
+      first.length === 0 && second.length === 1
+        && kindOf(node) === "discard" && fromHand
+        && missing() === null && unregistered() === null,
+      `${summary(first)} / ${summary(second)} hand=${handRect.left},${handRect.top}`
+        + ` flight=${flightLeft},${flightTop} fromHand=${fromHand}`);
+  }
+  {
+    // 转化来源组（装备牌当【杀】的来源）**不是**「使用装备牌」：使用段照旧飞、舞台照旧。
+    const lance = flightCard(32, "诸葛连弩", { slot: "weapon", attack_range: 1, type: "crossbow" });
+    const shield = flightCard(33, "仁王盾", { slot: "armor", type: "renwang_shield" });
+    const product = {
+      ...flightCard(-9024, "杀"), virtual_sources: [32, 33],
+    };
+    const before = snapshotFor(playersBase(), [lance, shield]);
+    before.processing = [product];
+    feed([
+      moveRecord(27, "USE", zoneRef("hand", 0), zoneRef("processing"), [lance, shield]),
+    ], before);
+    const nodes = stepFlights();
+    check("U4-01-e3 装备牌当转化来源（丈八 / 龙魂 的形状）仍照常飞："
+      + "有产物 ⇒ 不是「使用装备牌」，2 张来源各一只 use 飞行",
+      nodes.length === 2 && nodes.every((item) => kindOf(item) === "use")
+        && missing() === null && unregistered() === null,
+      summary(nodes));
   }
   {
     const oldWeapon = flightCard(17, "青釭剑", { slot: "weapon", attack_range: 2, type: "equip" });
@@ -28597,7 +28843,7 @@ const clearAsk = () => {
  * 第 1 轮开始的【定乱】→ 点技能 + 「提交」（= 发动）→ 目标点座位 1 → 挑牌步
  * （`SELECT_CARDS` + `total=[1,3]`，真载荷）点两张 → **弹窗不消失**、提交键可点 →
  * 点「提交」→ 一条多张 `SelectCards{picks:[0,2]}` 上行 → 两张牌一起被展示
- * （两条 `card_reveal` delta）且一局继续推进。
+ * （两条 `show` delta；票 02 前是 `card_reveal`）且一局继续推进。
  *
  * 判据只读**真载荷**（`spec.total` / `slots` / `legal_actions` 都是引擎现算的），
  * 种子 1 扫得这份局面；换池 / 换 AI 档位后形状变了，下面的循环跳过不匹配的种子。
@@ -28709,7 +28955,7 @@ const clearAsk = () => {
       // 旧行为已经"点一张即提交"了：这个询问没了，提交与展示两条断言都不成立（不是跳过）。
       check("票 06-3 点「提交」= 一条多张 SelectCards（picks=[0,2]），逐字段命中 legal_actions",
         false, `挑牌步在点「提交」之前就被推进了（现在 seq=${ui.state.view && ui.state.view.pending ? ui.state.view.pending.seq : "null"}）`);
-      check("票 06-4 提交后两张牌**一起**被展示（两条 card_reveal），一局继续推进",
+      check("票 06-4 提交后两张牌**一起**被展示（一条 show 带齐两张），一局继续推进",
         false, "同上：询问换了，提交 / 展示不在这一步");
     } else {
       const submitMark = calls.length;
@@ -28727,17 +28973,20 @@ const clearAsk = () => {
             (candidate) => JSON.stringify(candidate) === JSON.stringify(action)),
         `answers=${posted.length} action=${JSON.stringify(action)}`);
 
-      // ⑤ 两张牌一张成果地展示（`card_reveal`）× 2；询问推进到下一步。
+      // ⑤ 两张牌**一次全展示**（bug2：牌面没写"依次" ⇒ 一批一条 `show`，带齐两张）；
+      // 询问推进到下一步。
       const reveals = ui.state.logRecords.slice(recordMark)
-        .filter((record) => record && record.delta_type === "card_reveal"
+        .filter((record) => record && record.delta_type === "show"
           && Number(record.seat) === 1);
       const next = ui.state.view && ui.state.view.pending;
-      check("票 06-4 提交后两张牌**一起**被展示（两条 card_reveal），一局继续推进",
-        reveals.length === 2
-          && reveals.every((record) => record.card && record.card.card_id !== undefined)
+      check("票 06-4 提交后两张牌**一起**被展示（一条 show 带齐两张），一局继续推进",
+        reveals.length === 1
+          && (reveals[0].cards || []).length === 2
+          && reveals[0].cards.every((card) => card.card_id !== undefined)
+          && (reveals[0].from_zone || {}).zone === "hand"
           && (!next || next.seq !== pick.seq),
         `reveals=${reveals.length} `
-          + `cards=${JSON.stringify(reveals.map((record) => record.card && record.card.card_id))} `
+          + `cards=${JSON.stringify(reveals.map((record) => (record.cards || []).map((card) => card.card_id)))} `
           + `seq=${pick.seq}→${next ? next.seq : "null"}`);
     }
   }
@@ -31599,6 +31848,178 @@ const clearAsk = () => {
   }
 }
 
+/* ============ shan-shenzhaoyun 票 06：装备置入音效（U-EQUIP-01..03）============
+ *
+ * 判据来自票面 §验收与 spec D9：装备牌**置入装备区**的那一条从手牌起跑并播 `voices/equip.mp3`
+ * （一声）；取消 / 无效的收尾**不播**；关「♪」⇒ `equip.mp3` 不出声、**不建 `Audio`**。
+ *
+ * 载荷走真回放路径（`applyViewRaw` + `stepPlayback(true)`，与 U4-01 的飞行入口同一条）；
+ * 断言只落在假 `Audio` 的读数上（建了几个、`src` 是什么）与语音模块自己的 `last()` / `count()`。
+ */
+{
+  const audioLog = [];
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.paused = false;
+      this.playCalls = 0;
+      this.listeners = {};
+      audioLog.push(this);
+    }
+
+    play() {
+      this.playCalls += 1;
+      return Promise.resolve();
+    }
+
+    pause() {
+      this.paused = true;
+    }
+
+    addEventListener(name, fn) {
+      (this.listeners[name] = this.listeners[name] || []).push(fn);
+    }
+  }
+  windowShim.Audio = FakeAudio;
+  const builtSince = (mark) => audioLog.slice(mark);
+  const moduleOf = () => windowShim.SgsCardVoice;
+
+  const weapon = {
+    card_id: 41, name: "寒冰剑", suit: "spade", rank: 7, type: "cold_sword",
+    slot: "weapon", attack_range: 2, color: "black", virtual_sources: [],
+  };
+  const equipMove = (seq, reason, from, to, card = weapon) => ({
+    kind: "delta", delta_type: "card_move", seq, frame_id: 3, depth: 1, reason,
+    owner: 0, from_zone: from, to_zone: to, cards: [card],
+  });
+  const useLeg = (seq) => equipMove(
+    seq, "USE", { seat: 0, zone: "hand" }, { seat: null, zone: "processing" });
+  const placeLeg = (seq) => equipMove(
+    seq, "PUT", { seat: null, zone: "processing" }, { seat: 0, zone: "equip" });
+  const cancelLeg = (seq) => equipMove(
+    seq, "USE", { seat: null, zone: "processing" }, { seat: null, zone: "discard" });
+
+  let equipSerial = 0;
+  let equipSession = "";
+  const openEquipSession = () => {
+    ui.flushPlayback();
+    equipSerial += 1;
+    equipSession = `u-equip-${equipSerial}`;
+    ui.applyViewRaw({
+      ...synthView(null), session_id: equipSession, cursor: 0, log_seq: 0,
+      records: [], card_events: [], finished: false,
+    });
+  };
+  const equipBatch = (records) => {
+    const cursor = records.reduce((max, record) => Math.max(max, Number(record.seq) || 0), 0);
+    ui.applyViewRaw({
+      ...synthView(null), session_id: equipSession, cursor, log_seq: 0,
+      records, card_events: [], finished: false,
+    });
+  };
+  const step = (count = 1) => {
+    for (let index = 0; index < count; index += 1) ui.stepPlayback(true);
+  };
+
+  const sfxWasOn = Boolean(vm.runInContext("damageSfxOn", context));
+  try {
+    /* ---- U-EQUIP-01：置入装备区 ⇒ 一声 equip.mp3（使用段不出声）---- */
+    vm.runInContext("damageSfxSetEnabled(true)", context);
+    openEquipSession();
+    const mark01 = audioLog.length;
+    const countBefore = moduleOf().count("equip");
+    // 语音模块跨整个烟测是同一个实例：卡牌语音那一路的累计数只比增量（不是从 0 起）。
+    const cardCountBefore = moduleOf().count("card");
+    equipBatch([useLeg(10), placeLeg(11)]);
+    step();
+    check("U-EQUIP-01a 被抑制的装备使用段（手牌 → 处理区）不建任何 Audio",
+      builtSince(mark01).length === 0,
+      `built=${builtSince(mark01).length}`);
+    step();
+    const built01 = builtSince(mark01);
+    const last01 = moduleOf().last();
+    check("U-EQUIP-01b 置入段的落位飞行发起处 ⇒ 恰好一条 Audio，src = voices/equip.mp3"
+      + "（一次落位 = 一声）",
+      built01.length === 1 && built01[0].src === "voices/equip.mp3"
+        && built01[0].playCalls === 1 && built01[0].volume === moduleOf().VOLUME,
+      `built=${JSON.stringify(built01.map((audio) => audio.src))}`
+        + ` play=${built01[0] && built01[0].playCalls}`);
+    check("U-EQUIP-01c 读数多一格来源：last().source=equip、type=equip、gender=null、"
+      + "count('equip') 记 1（卡牌语音那一路不动）",
+      Boolean(last01) && last01.source === "equip" && last01.type === "equip"
+        && last01.gender === null && last01.src === "voices/equip.mp3"
+        && moduleOf().count("equip") === countBefore + 1
+        && moduleOf().count("card") === cardCountBefore,
+      `last=${JSON.stringify(last01)} equipCount=${moduleOf().count("equip")}`
+        + ` cardCount=${moduleOf().count("card")} (was ${cardCountBefore})`);
+    // 素材真的下发了（并且是 audio/mpeg，同 U-VOICE-01f 的口径）。
+    const asset = await fetch(`${BASE}/voices/equip.mp3`);
+    const assetType = String(asset.headers.get("content-type") || "");
+    const assetBytes = (await asset.arrayBuffer()).byteLength;
+    check("U-EQUIP-01d GET /voices/equip.mp3 ⇒ 200 + audio/mpeg（新素材真的服务得出去）",
+      asset.status === 200 && assetType.startsWith("audio/mpeg") && assetBytes > 1024,
+      `status=${asset.status} type="${assetType}" bytes=${assetBytes}`);
+
+    /* ---- U-EQUIP-01e（顶替）：旧装备 replace_out + 新装备落位，equip 音仍只一声 ---- */
+    {
+      const oldWeapon = {
+        ...weapon, card_id: 42, name: "青釭剑", type: "qinggang_sword",
+        attack_range: 2,
+      };
+      openEquipSession();
+      $("t-anim-flights").innerHTML = "";
+      const mark = audioLog.length;
+      const countBefore = moduleOf().count("equip");
+      equipBatch([
+        useLeg(10),
+        equipMove(11, "LOSE", { seat: 0, zone: "equip" }, { seat: null, zone: "discard" }, oldWeapon),
+        placeLeg(12),
+      ]);
+      step(3);
+      const kinds = Array.from($("t-anim-flights").children || []).map(
+        (node) => node.getAttribute("data-anim-kind"));
+      check("U-EQUIP-01e 顶替：旧装备 replace_out 与新装备 place_equip 各一条飞行"
+        + "（旧→新的记录次序照旧），equip 音**一次**",
+        kinds.length === 2 && kinds[0] === "replace_out" && kinds[1] === "place_equip"
+          && builtSince(mark).length === 1
+          && builtSince(mark)[0].src === "voices/equip.mp3"
+          && moduleOf().count("equip") === countBefore + 1,
+        `kinds=${JSON.stringify(kinds)}`
+          + ` built=${JSON.stringify(builtSince(mark).map((audio) => audio.src))}`);
+    }
+
+    /* ---- U-EQUIP-02：关「♪」⇒ 不出声、不建 Audio（连请求都不发）---- */
+    vm.runInContext("damageSfxSetEnabled(false)", context);
+    openEquipSession();
+    const mark02 = audioLog.length;
+    const countBefore02 = moduleOf().count("equip");
+    equipBatch([useLeg(10), placeLeg(11)]);
+    step(2);
+    check("U-EQUIP-02 关掉 ♪：equip.mp3 不出声、一个 Audio 都不建，count('equip') 不动",
+      builtSince(mark02).length === 0 && moduleOf().count("equip") === countBefore02,
+      `built=${builtSince(mark02).length} count=${moduleOf().count("equip")}`);
+
+    /* ---- U-EQUIP-03：取消 / 无效的收尾不播（飞行照飞，见 U4-01-e2）---- */
+    vm.runInContext("damageSfxSetEnabled(true)", context);
+    openEquipSession();
+    const mark03 = audioLog.length;
+    const countBefore03 = moduleOf().count("equip");
+    equipBatch([useLeg(10), cancelLeg(11)]);
+    step(2);
+    check("U-EQUIP-03 取消 / 无效的收尾（USE processing → discard）不播 equip 音",
+      builtSince(mark03).length === 0 && moduleOf().count("equip") === countBefore03,
+      `built=${builtSince(mark03).length} count=${moduleOf().count("equip")}`);
+  } finally {
+    delete windowShim.Audio;
+    vm.runInContext(`damageSfxSetEnabled(${sfxWasOn ? "true" : "false"})`, context);
+    ui.flushPlayback();
+    ui.state.view = null;
+    ui.state.sessionId = null;
+    ui.resetSelection();
+  }
+}
+
 /* ============ skills-voice 票 04：技能语音（U-SKILLVOICE-01..）============
  *
  * 判据来自票面 §要做什么 1 / 2 / 5 / 6 与 spec Q2 / Q7 / Q13 / Q14。载荷是**与响应体同形**的
@@ -33346,9 +33767,10 @@ const clearAsk = () => {
  *      阶段仍空、回合位显示引擎已定的先手座位——先手是 `_start` 定的**规则事实**，不是
  *      "AI 已经在操作"，玩家的下一帧（立即 refresh 拉回的那份）就停在自己的第一问上。
  *
- * 种子与 ① 同一个（20273291）：这一局的开局批里还带一个 AI 的【游戏开始时】技能（【天成】
- * 的三次「加体力上限」），仍然**一条人类询问都没有** ⇒ `pending` 为 null、"没有等待文案"
- * 都是这一局的局面事实，不是假设。
+ * 种子沿用 20273291（**不是** ① 的种子——① 每换一次池就按自己的判据重扫；这一格只认
+ * "开局批里有一条 AI 的【游戏开始时】技能"这一性质）：这一局的开局批里还带一个
+ * AI 的【游戏开始时】技能（【天成】的三次「加体力上限」），仍然**一条人类询问都没有**
+ * ⇒ `pending` 为 null、"没有等待文案"都是这一局的局面事实，不是假设。
  */
 {
   const raw = await postRaw("/api/sessions", {
@@ -35348,9 +35770,12 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // 2026-12-07 closeout 对齐当时真值 282：势钟会四条 + 早期合并漏同步；
   // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 284；
   // 2026-12-08 谋公孙瓒两条 / 势陆郁生两条 ⇒ 292；同日谋姜维两条 + 谋张辽两条（本票）
-  // ⇒ 当前真值 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）；
+  // ⇒ 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）；
   // 同日谋关羽两条（武圣 / 义绝）⇒ 303 → 305。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 305
+  // 2026-12-09 收尾对齐当时真值：基线 3867112 实测 **310**（305 之后合入的谋夏侯惇
+  // 刚烈 / 清俭 +2、SP 伏完 / 丁奉 谋溃 + 短兵 / 奋迅 +3，这张快照没再同步）；
+  // 本 effort 神赵云两条（绝境 / 龙魂）⇒ 310 → **312**。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 312
   && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
@@ -35571,11 +35996,13 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **153**（谋夏侯惇进池，2026-12-08）；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 154
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **156**（2026-12-09 收尾对齐当时真值：
+ *     基线 3867112 实测 155——153 之后合入的 SP 伏完 / 丁奉两名没同步；shan-shenzhaoyun
+ *     票 08 神赵云进池 ⇒ 155 → 156）；
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 155
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（153 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 153
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（156 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 156
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -37912,6 +38339,13 @@ await clickAndWait($("btn-lobby-pool"));
   const qySession = await post("/api/sessions", {
     player_count: 4, ai: "random", human_seat: 0, timeout_seconds: null, seed: 20261122,
   });
+  // 上一块（U-DZ）提交 409 之后的 refresh 会带回记录（shan-shenzhaoyun 票 08 换池后这条
+  // 路径稳定复现；判据是"这批回放还没播完"，不是某一条记录的种类）：垫片的计时器只排队、
+  // 不自动跑 ⇒ 回放停在 `state.playback` 里（实测 index 0 / 1 条）。回放期间 `renderTable`
+  // 读 `state.liveView`（上一块的真视图）而不是这块刚赋的合成视图，判定区因此读成
+  // "(无判定卡)"。先冲刷到 `state.playback === null`（`openSession` / 桥的 `applyView` 用的
+  // 同一条收尾路径），合成视图才是牌桌的真源。
+  ui.flushPlayback();
   const qyView = synthView(qyPending);
   qyView.snapshot.players[1].judge = [qyProduct];
   qyView.snapshot.players[2].judge = [qyNoSource];
@@ -39091,6 +39525,201 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
     ui.state.picks.length === 2, JSON.stringify(ui.state.picks));
   ui.state.picks = [];
   clearAsk();
+}
+
+/* ============ shan-shenzhaoyun 票 07：展示 / 亮出的硬停（`hold_ms` × `hold_rate`）============
+ *
+ * 判据只看**播放层的推进与输入锁**：带 `hold_ms` 的记录进入展示队列，下一条在
+ * `hold_ms × holdRate()` 到点前不处理；连续两条各停各的（不合并、不丢）；`hold_rate`
+ * 改小后时长成比例；回放页的下一拍读同一个 `recordHoldMs`。
+ *
+ * 时间不靠真实等待：`window.setTimeout` 只排队、`runEarliest` 按虚拟时钟跑最早到期的
+ * 那个，`Date.now` 同步到同一把虚拟钟（hold 队列的 `dueAt` 用它算）。
+ */
+{
+  const realDateNowHold = Date.now;
+  const holdClockBase = Date.now();
+  Date.now = () => holdClockBase + shimClock;
+  const runEarliestHold = () => {
+    for (;;) {
+      const entries = Array.from(timerDue.entries())
+        .sort((left, right) => left[1] - right[1] || left[0] - right[0]);
+      if (!entries.length) return false;
+      const [id, due] = entries[0];
+      if (!pendingTimers.has(id)) {
+        timerDue.delete(id);
+        timerDelays.delete(id);
+        continue;
+      }
+      const fn = pendingTimers.get(id);
+      pendingTimers.delete(id);
+      timerDelays.delete(id);
+      timerDue.delete(id);
+      if (due > shimClock) shimClock = due;
+      if (typeof fn !== "function") return false;
+      fn();
+      runFrame();
+      return true;
+    }
+  };
+  /** 跑到回放索引前进到 `target`；返回虚拟时钟走过的毫秒数。 */
+  const runUntilIndex = (target, limit = 200) => {
+    const startedAt = shimClock;
+    let steps = 0;
+    while (ui.state.playback && Number(ui.state.playback.index) < target && steps < limit) {
+      if (!runEarliestHold()) break;
+      steps += 1;
+    }
+    return shimClock - startedAt;
+  };
+  const drainHoldTimers = (limit = 300) => {
+    let steps = 0;
+    while (steps < limit && runEarliestHold()) steps += 1;
+    return steps;
+  };
+  const holdCard = (id, name) => synthCard(id, name);
+  const showRecord = (seq, cards, hold) => ({
+    kind: "delta", delta_type: "show", seq, frame_id: 0, depth: 1, seat: 0,
+    from_zone: { zone: "hand", seat: 0 }, cards, hold_ms: hold,
+  });
+  const holdFiller = (seq) => ({
+    kind: "delta", delta_type: "hp_change", seq, frame_id: 1, depth: 1,
+    seat: 1, before: 4, after: 4, amount: 0,
+  });
+  let holdSerial = 0;
+  const holdView = (session) => {
+    const out = synthView(null);
+    out.session_id = session;
+    out.snapshot.processing = [];
+    return out;
+  };
+  /** 一份干净会话 + 一批记录（与真服务端同形：`hold_ms` 已贴在 show / 亮出上）。 */
+  const feedHoldBatch = (records) => {
+    ui.flushPlayback();
+    drainHoldTimers();
+    ui.show("table");
+    ui.state.logRecords = [];
+    ui.state.narrative = [];
+    ui.state.narrativeShown = 0;
+    holdSerial += 1;
+    const session = `u-hold-${holdSerial}`;
+    ui.applyViewRaw({
+      ...holdView(session), cursor: 0, log_seq: 0, records: [], finished: false,
+    });
+    const cursor = records.reduce(
+      (max, record) => Math.max(max, Number(record.seq) || 0), 0);
+    ui.applyViewRaw({
+      ...holdView(session), cursor, log_seq: 0, records, finished: false,
+    });
+  };
+
+  const savedDelay = ui.state.eventDelayMs;
+  ui.state.eventDelayMs = 30;
+  try {
+    /* ---- ① 排队、输入锁、到点放行（两条连续 hold：1000 + 2000，各停各的）---- */
+    feedHoldBatch([
+      showRecord(10, [holdCard(11, "杀")], 1000),
+      holdFiller(12),
+      showRecord(13, [holdCard(14, "闪"), holdCard(15, "桃")], 2000),
+      holdFiller(16),
+    ]);
+    check("票 07-H1 首步前仍是回放态、队列未推进（0 条记录已处理）",
+      Boolean(ui.state.playback) && Number(ui.state.playback.index) === 0,
+      `index=${ui.state.playback && ui.state.playback.index}`);
+    runEarliestHold();
+    check("票 07-H2 展示记录处理完 ⇒ 下一步按 hold_ms×1 排（1000ms），输入被禁（牌桌仍可看）",
+      Boolean(ui.state.playback)
+        && Number(ui.state.playback.index) === 1
+        && latestTimerDelay() === 1000
+        && ui.selectionEnabled() === false
+        && $("btn-submit").disabled === true
+        && $("view-table").hidden === false,
+      `index=${ui.state.playback && ui.state.playback.index} delay=${latestTimerDelay()} `
+        + `select=${ui.selectionEnabled()} submit=${$("btn-submit").disabled}`);
+    const heldForFirst = runUntilIndex(2);
+    check("票 07-H3 第一条展示停满 1000ms 才轮到下一条（假时钟，无真实等待）",
+      heldForFirst === 1000 && Number(ui.state.playback.index) === 2,
+      `elapsed=${heldForFirst} index=${ui.state.playback && ui.state.playback.index}`);
+    const fillerStep = runUntilIndex(3);
+    check("票 07-H4 中间的普通记录只吃步长（30ms），不被上一条的展示停并进去",
+      fillerStep === 30 && latestTimerDelay() === 2000,
+      `elapsed=${fillerStep} nextDelay=${latestTimerDelay()}`);
+    const heldForSecond = runUntilIndex(4);
+    check("票 07-H5 第二条展示自己的 2000ms 随后整段生效（不合并、不丢）",
+      heldForSecond === 2000 && Number(ui.state.playback.index) === 4,
+      `elapsed=${heldForSecond} index=${ui.state.playback && ui.state.playback.index}`);
+    runUntilIndex(5);
+    check("票 07-H6 整批收尾也等最后一条的硬停放行后才提交（回放态解除 = 输入锁解除）",
+      ui.state.playback === null && ui.selectionEnabled() === true,
+      `playback=${Boolean(ui.state.playback)} select=${ui.selectionEnabled()}`);
+    check("票 07-H7 两条展示按记录顺序各处理一次（不合并成一条）",
+      ui.state.logRecords.filter((record) => record.delta_type === "show").length === 2
+        && ui.state.logRecords.filter((record) => record.delta_type === "show")
+          .map((record) => record.seq).join(",") === "10,13",
+      `shows=${ui.state.logRecords.filter((record) => record.delta_type === "show")
+        .map((record) => record.seq).join(",")}`);
+
+    /* ---- ② 回放页的下一拍 = 同一个 recordHoldMs（与实时页同一批记录同长）---- */
+    ui.flushPlayback();
+    drainHoldTimers();
+    ui.state.replay = {
+      name: "u-hold-replay",
+      meta: { seed: 1, player_count: 2, heroes: [], human_seat: 0 },
+      records: [
+        showRecord(30, [holdCard(31, "杀")], 1000),
+        showRecord(32, [holdCard(33, "闪")], 2000),
+      ],
+      narrative: [], index: 0, seats: null, query: null,
+      effectCards: [], revealedCards: [], appliedIndex: -1, playing: false, timer: null,
+    };
+    ui.toggleReplayPlay();
+    const replayFirst = latestTimerDelay();
+    runEarliestHold();
+    const replaySecond = latestTimerDelay();
+    check("票 07-H8 回放页复用 recordHoldMs：同一条记录的停留与实时页一致（1000 / 2000）",
+      replayFirst === 1000 && replaySecond === 2000
+        && vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context) === 1000,
+      `first=${replayFirst} second=${replaySecond} `
+        + `hold=${vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context)}`);
+    ui.stopReplayPlay();
+    ui.state.replay = null;
+
+    /* ---- ③ 改 hold_rate 后时长成比例（同一批记录、不改 JS）---- */
+    iniInjection = {
+      ok: true,
+      text: readIniFile().replace(/^hold_rate\s*=.*$/m, "hold_rate = 0.5"),
+    };
+    await ui.animLoadConfig();
+    feedHoldBatch([showRecord(20, [holdCard(21, "杀")], 1000), holdFiller(22)]);
+    runEarliestHold();
+    const halfDelay = latestTimerDelay();
+    const halfElapsed = runUntilIndex(2);
+    check("票 07-H9 hold_rate = 0.5 ⇒ 1000ms 的展示停 500ms（改 ini 刷新即生效）",
+      halfDelay === 500 && halfElapsed === 500,
+      `delay=${halfDelay} elapsed=${halfElapsed}`);
+
+    iniInjection = null;
+    await ui.animLoadConfig();
+    check("票 07-H10 收尾：hold_rate 回到磁盘值（1），不把注入值留给后面的用例",
+      vm.runInContext("holdRate()", context) === 1,
+      `rate=${vm.runInContext("holdRate()", context)}`);
+  } finally {
+    ui.state.eventDelayMs = savedDelay;
+    ui.state.replay = null;
+    ui.stopReplayPlay();
+    ui.flushPlayback();
+    drainHoldTimers();
+    Date.now = realDateNowHold;
+    iniInjection = null;
+    ui.state.sessionId = null;
+    ui.state.view = null;
+    ui.state.logRecords = [];
+    ui.state.narrative = [];
+    ui.state.narrativeShown = 0;
+    ui.state.effectCards = [];
+    ui.state.revealedCards = [];
+    ui.resetSelection();
+  }
 }
 
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

@@ -50,7 +50,7 @@ PYTHONPATH=tools .venv/bin/python -m ai_eval curve --deals 128 --out runs/curve-
   （响应 / 选项 / 选牌窗口不套用出牌阶段的目标规则；Pass / EndPhase 按最高分候选的牌给出
   目标面；转化确认读引擎 `check_targets` 解析后的牌）；score 的真值优先读**阵亡亮明**，
   终局仍暗的幸存者用发牌表兜底；godview 的"真值"按**真实存活局面**求（内奸行动态局面
-  函数，不读静态历史行）。seed=7004 的入仓夹具是前 512 条前缀（全量 ai-v4 录像在 PEACH
+  函数，不读静态历史行）。seed=7004 的入仓夹具是前 526 条前缀（全量 ai-v4 录像在 PEACH
   顺序上与今天引擎分歧），`--explain --seq` 可用；`--score` / `--godview` 要整局，不能用
   那条前缀。票面 / 读数：`.scratch/ai-view/issues/03-replay-console.md`。
 

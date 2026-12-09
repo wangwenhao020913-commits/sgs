@@ -2,7 +2,7 @@
 
 缝 = **`ai_eval replay` 命令 / `run_replay` + `render_replay`** 读一对固定录像
 （`tests/fixtures/ai_replay/7004-5p-prefix`）后的报告与文本。夹具是**实机 seed=7004 那一局
-的前 512 条记录**（到 seq=511「主公对座位 1 出【决斗】」为止；全量记录在 `.scratch/ai-light/runs/`
+的前 526 条记录**（到 seq=525「主公对座位 1 出【决斗】」为止；全量记录在 `.scratch/ai-light/runs/`
 下、被 gitignore）：截断处之后旧引擎（ai-v4）与新引擎有已知分歧，故前缀夹具只服务
 `--explain --seq` 这一条路径；`--score` / `--godview` 要整局，用现场生成的全 AI 局。
 
@@ -64,18 +64,18 @@ def _tampered_run(tmp_path: Path) -> Path:
     runs.mkdir()
     journal = (FIXTURES / f"{STEM}.jsonl").read_text(encoding="utf-8").splitlines()
     last = json.loads(journal[-1])
-    assert last["kind"] == "action" and last["answers_seq"] == 510
-    last["action"] = {"answers_seq": 510, "kind": "EndPhase"}
+    assert last["kind"] == "action" and last["answers_seq"] == 524
+    last["action"] = {"answers_seq": 524, "kind": "EndPhase"}
     journal[-1] = json.dumps(last, ensure_ascii=False, sort_keys=True)
     (runs / f"{STEM}.jsonl").write_text("\n".join(journal) + "\n", encoding="utf-8")
 
     meta = json.loads((FIXTURES / f"{STEM}.meta.json").read_text(encoding="utf-8"))
     for index, action in enumerate(meta["tape"]):
-        if action["answers_seq"] == 510:
-            meta["tape"][index] = {"answers_seq": 510, "kind": "EndPhase"}
+        if action["answers_seq"] == 524:
+            meta["tape"][index] = {"answers_seq": 524, "kind": "EndPhase"}
             break
     else:  # pragma: no cover - 夹具前提
-        raise AssertionError("磁带里没有 seq=510 的应答")
+        raise AssertionError("磁带里没有 seq=524 的应答")
     (runs / f"{STEM}.meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -133,13 +133,13 @@ def _save_full_ai_run(runs_dir: Path, *, seed: int = 4248, players: int = 5) -> 
 
 
 def test_the_seed_7004_replay_explains_the_lord_duel_step() -> None:
-    report = _fixture_report(explain=True, seq=511)
+    report = _fixture_report(explain=True, seq=525)
 
     assert len(report.explained) == 1
     step = report.explained[0]
     assert (step.query_seq, step.record_seq, step.actor, step.kind) == (
-        510,
-        511,
+        524,
+        525,
         3,
         "PLAY_PHASE",
     )
@@ -175,7 +175,7 @@ def test_the_seed_7004_replay_explains_the_lord_duel_step() -> None:
     )
 
     text = render_replay(report)
-    assert "## 询问 seq=510（记录 seq=511）座位 3 · PLAY_PHASE" in text
+    assert "## 询问 seq=524（记录 seq=525）座位 3 · PLAY_PHASE" in text
     # 票 07 起 P(敌) 由行为后验给出，不再是配比均匀的 3/4（精确值住上面那条断言）。
     assert "P(敌)=" in text and "P(友)=" in text
     assert "=3/4" not in text
@@ -184,16 +184,16 @@ def test_the_seed_7004_replay_explains_the_lord_duel_step() -> None:
 
 
 def test_the_query_seq_and_the_record_seq_both_address_the_step() -> None:
-    by_query = _fixture_report(explain=True, seq=510)
-    by_record = _fixture_report(explain=True, seq=511)
+    by_query = _fixture_report(explain=True, seq=524)
+    by_record = _fixture_report(explain=True, seq=525)
 
-    assert [step.query_seq for step in by_query.explained] == [510]
-    assert [step.query_seq for step in by_record.explained] == [510]
+    assert [step.query_seq for step in by_query.explained] == [524]
+    assert [step.query_seq for step in by_record.explained] == [524]
 
 
 def test_explain_output_is_byte_identical_across_two_replays() -> None:
-    first = render_replay(_fixture_report(explain=True, seq=511))
-    second = render_replay(_fixture_report(explain=True, seq=511))
+    first = render_replay(_fixture_report(explain=True, seq=525))
+    second = render_replay(_fixture_report(explain=True, seq=525))
 
     assert first == second
     assert hashlib.sha256(first.encode("utf-8")).hexdigest() == hashlib.sha256(
@@ -250,7 +250,7 @@ def test_a_tampered_record_is_reported_instead_of_passing_silently(
 ) -> None:
     runs = _tampered_run(tmp_path)
     report = run_replay(
-        run=STEM, runs_dir=runs, explain=True, seq=511
+        run=STEM, runs_dir=runs, explain=True, seq=525
     )
 
     assert len(report.mismatches) == 1
@@ -266,7 +266,7 @@ def test_the_replay_cli_exits_1_on_a_tampered_record(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     runs = _tampered_run(tmp_path)
-    code = main(["replay", STEM, "--runs-dir", str(runs), "--explain", "--seq", "511"])
+    code = main(["replay", STEM, "--runs-dir", str(runs), "--explain", "--seq", "525"])
     captured = capsys.readouterr()
 
     assert code == 1, captured.err
@@ -580,11 +580,11 @@ def test_replay_explain_prints_the_step_and_exits_0(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     code = main(
-        ["replay", STEM, "--runs-dir", str(FIXTURES), "--explain", "--seq", "511"]
+        ["replay", STEM, "--runs-dir", str(FIXTURES), "--explain", "--seq", "525"]
     )
     captured = capsys.readouterr()
 
     assert code == 0, captured.err
     assert "P(敌)=" in captured.out
     assert "=3/4" not in captured.out
-    assert "## 询问 seq=510（记录 seq=511）" in captured.out
+    assert "## 询问 seq=524（记录 seq=525）" in captured.out

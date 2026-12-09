@@ -76,7 +76,36 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 版本 +1）⇒ 固定种子的配将轨迹随局面变 ⇒ 按 sp1-fuwan-dingfeng 批同一做法重录。
 # B 族项名 / 累加次序与 A / C 的键形状都没动（`test_the_breakdown_is_the_existing_breakdown_item_for_item`
 # 与 parity 仍绿）。
-FRAME_DIGEST = "ef62cdd94d7b0a751619f5fbea627dd6199167c46ffa178b9983525a8fbf802a"
+# shan-shenzhaoyun 票 01（`card_event` 进记录流 + 登记为公开面事实类，spec D1）：① 行里的
+# `query.seq` 与 `action!r` 的 `answers_seq` 是**记录坐标**，插入 delta 必然顺移；② 公开窗口
+# 多了一类事实（`delta:card_event`），身份推断的证据面随之变 ⇒ 关系类 B 项（敌我关系 / 救人 /
+# 无懈的期望…）在后几位有效数字上变。**B 族项名 / 累加次序一个都没动**（35 个 `b|` 键逐行
+# 相同）、**决策也没变**：基线 worktree（HEAD 3867112）与新树的 3458 个候选逐条 action 相同
+# （只特征值变；复核脚本 `.scratch/shan-shenzhaoyun/feature_rows.py`），故按 sp1-fuwan-dingfeng
+# 批同一做法重录摘要。（票 09 起 `card_event` 不再进公开面，② 那一半被清回；见本 docstring
+# 末尾的票 09 段。）
+# shan-shenzhaoyun 票 03（一次操作 = 一次 `MOVE_AFTER` 派发，spec D3）：顶替的两次派发合成
+# 一次 ⇒ 记录流少一条 `timing` 记录、新装备的 `PUT` 前移一位 ⇒ 行里的 `query.seq` /
+# `answers_seq`（**记录坐标**）顺移。**决策与特征值一个字都没变**：基线 worktree（HEAD 20b74ee）
+# 与新树的 3458 个候选**逐行完全相同**（去掉 `answers_seq` 后逐字段相等；35 个 `b|` 键逐行
+# 相同；复核脚本同上），故按同一做法重录摘要。
+# shan-shenzhaoyun 票 04a（失去判据 = 操作末态 + 整条使用链开成一条操作，spec D4）：
+# 一次**应援**的座位步在旧形状里被问了两次（旧派发在"使用结算结束"的挂起 / 续跑里重入了那
+# 一步），新形状只问一次 ⇒ 那个座位（seed 7009、actor 2）的随机流少消费一次，之后**决策
+# 轨迹随之不同**。（时机派发期间的钩子搬牌仍按**独立操作**派发——见
+# ``Engine.emit_frame_timing`` / ``dispatch_seam`` 的外层游标边界——它们不并入使用链操作，
+# 故与"把钩子也并进去"的中间形状相比，本批的记录序又不同。）结构核对（基线 worktree
+# HEAD db03f0d vs 新树）：**唯一**的询问计数差是 `SELECT_OPTION` 69→68；
+# `PLAY_PHASE` / `RESPOND` / `SKILL_ACTIVATION` / `DISCARD` / `DODGE` / `PEACH` /
+# `SELECT_CARDS` / `SELECT_OPTIONS` 逐类相同；35 个 `b|` 键与 A / C 键形状不变，
+# `violations` / `linear_breaks` / `position_instability` 全零。故按 sp1-fuwan-dingfeng 批
+# 同一做法重录摘要（特征提取未变，变的是那一局的询问流）。
+# shan-shenzhaoyun 票 08a（神赵云进启用池：真名 +1、版本 +1）：固定种子的配将轨迹随局面变
+# ⇒ 四局询问流不同 ⇒ 摘要按 sp1-fuwan-dingfeng 批同一做法重录。**B 族项名 / 累加次序与
+# A / C 键形状都没动**（parity / 逐项 breakdown / linear / position 四条仍绿；本票没有改
+# `features.py` 一行）。注意：票 08b 的 AI 登记（`SKILL_VALUES` 的 `longhun`）会再次移动
+# 决策轨迹 ⇒ 那时还要按同一做法重录一次（这是提取层之外的正常变化）。
+FRAME_DIGEST = "7dfe157c826c8448035caaf7148bcc0b7f1b5a4365b93f043fbfc7467984cb11"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -186,6 +215,28 @@ linear_breaks = 0、position_instability = 0）；新增的两条 ``SKILL_VALUES
 **牌桌表面**，而武将牌上的牌只有 `heroPick` 弹窗渲得出来 ⇒ 当步骤写就是死路。逐问式的
 询问序列因此变长一轮（`SELECT_CARDS` + `SELECT_OPTION` 各一问，AI 分别作答），一批里的
 候选行随之增加；摘要重录为 ``c543cbdb…``。分项自洽 / 线性拆分 / 局面项稳定性仍**零违规**。
+
+**shan-shenzhaoyun 票 03 的重录（记录坐标顺移，不是特征层漂移）**：一次操作 = 一个事件 =
+一次 ``MOVE_AFTER`` 派发（spec D3）⇒ 顶替这类多段站点少一条 ``timing`` 记录、新装备的
+``PUT`` 前移一位，行里的 ``query.seq`` / ``answers_seq`` 随之顺移：``ebc76f22…`` →
+``b8a538ee…``（1678 询问 / 3458 候选 / 9 类 / 35 个 B 族键）。**决策与特征值一个字都没变**：
+基线 worktree（HEAD ``20b74ee``）与新树的 3458 行去掉 ``answers_seq`` 后**逐行相同**
+（复核脚本 ``.scratch/shan-shenzhaoyun/feature_rows.py``）；三条自洽判据仍**零违规**
+（violations / linear_breaks / position_instability = 0），
+``test_the_breakdown_is_the_existing_breakdown_item_for_item`` 仍逐项对得上。
+
+**shan-shenzhaoyun 票 09 的重录（票 01 的身份证据污染被清掉，不是特征层漂移）**：
+``card_event`` 不再进 AI 的公开面缓冲（记录照落，只是不占那 32 条**零和**窗口，见
+``sgs.engine.game.PUBLIC_SURFACE_SKIPPED_DELTAS``）。本批读同一份窗口：批次 3455 行
+**逐行 action 相同**（``kind|actor|seq|action`` 逐条相等 ⇒ 候选集合与决策一字未变），只有
+78 行的**关系类 B 项值**变（``b|敌我关系`` 68 / ``b|无懈可击的期望`` 31 /
+``b|目标装备价值`` 7 / ``b|救人`` 5 / ``b|敌对座位`` 5 / ``b|斩杀`` 4；其中 72 行的总分
+也随之在后几位有效数字上变），**项名 / 次序逐行相同**（这 78 行的 B 项名序列逐行相等）。
+``2aa801ce…`` → ``6456c04f…``。复核脚本 ``.scratch/shan-shenzhaoyun/frame_attr09.py``：
+**同一份代码跑两遍**，只切 ``PUBLIC_SURFACE_SKIPPED_DELTAS``（空集 = 旧行为、单元素 = 新
+行为），两次分别复现旧摘要 / 新摘要。三条自洽判据（violations / linear_breaks /
+position_instability）与逐项对得上的那条仍全绿（27/28，唯一红的就是本 pin）⇒ 这是**读到
+的证据面**变了，不是提取层漂移，也不是打分类改动。
 """
 
 

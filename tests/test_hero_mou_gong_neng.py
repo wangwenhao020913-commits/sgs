@@ -449,6 +449,73 @@ def test_hongyuan_asks_both_clauses_when_the_pool_can_pay_twice() -> None:
     assert engine.state.player(1).charge_points == 0, "两条各花 1 点"
 
 
+def test_hongyuan_second_clause_counts_a_cross_zone_operation_as_one_two_card_loss():
+    """② 「一次性失去至少两张牌」按**整条操作**算：一条操作里弃"一手牌 + 一件装备"。
+
+    票 04（spec §4 验收 5）：跨区来源登记进**同一条操作**（``_move_by_source`` 的分组 /
+    引擎的 ``begin_operation``），一次派发 ⇒ 2 张失去 ⇒ "一次性失去 2 张"成立。票 03 的
+    过渡态只看**首条移动**的 ``len(cards)``（首条 = 手牌组 = 1 张），② 不触发。
+
+    票面原写"一手牌 + 一装备的**转化**"：现行牌册的多源转化（丈八 / 乱击）只收手牌，
+    跨区来源的真实站点是 ``_move_by_source``（制衡 / 贯石斧 / 节钺），故这里按同一条操作
+    形状（引擎的 begin/end 入口，与 ``_transfer_two_cards`` 同姿态）直接构造。
+    """
+    equip_card = cards_of_type(PACK, "chitu")[0]
+    hand_card = _reds(1, exclude=(equip_card,))[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(hand_card,), equip=(equip_card,)),
+            SeatSpec(hp=4, hero=HERO),
+        ],
+        deck=_deck(exclude=(hand_card, equip_card)),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=11)
+    engine._step()  # L0（播种 1 点蓄力）
+    # 一条操作、两条移动（手牌区 + 装备区）：派发推迟到 end_operation 之后一次。
+    engine.begin_operation(None, 0)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((hand_card,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((equip_card,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+    control = engine.end_operation()
+    assert control == "stay", "② 的确认询问把这条操作的派发挂起"
+    assert hand_card in engine.state.discard and equip_card in engine.state.discard, (
+        "手牌与装备都离开了原区（操作末态在弃牌堆）"
+    )
+
+    asked: list[str] = []
+
+    def answer(query):
+        skill_id = str(getattr(query, "skill_id", ""))
+        asked.append(skill_id)
+        if query.kind == "SELECT_OPTION" and skill_id == "hongyuan:activate_loss":
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "activate",
+            )
+        raise AssertionError(f"意外的询问：{query.kind} {skill_id}")
+
+    _drive_pending(engine, answer)
+    assert "hongyuan:activate_loss" in asked, "跨区一次性失去 2 张 ⇒ ② 被问一次"
+    assert engine.state.player(1).charge_points == 0, "② 花了 1 点"
+    assert len(engine.state.player(0).hand) == 2, "② 令失去牌的角色摸两张"
+
+
 # ------------------------------------------------------------------ 明哲 -----
 
 
@@ -1336,6 +1403,71 @@ def test_mou_tuxi_never_offers_the_whole_hand() -> None:
     run_turns(engine, [Scripted(user), Scripted()], turns=1)
     assert faces == [drawn], "面 = 两张摸到的牌，旧手牌不在面里"
     assert faces and set(faces[0]) != set(engine.state.player(0).hand), "面不是全手牌"
+
+
+def test_mou_tuxi_reads_the_cards_gained_anywhere_in_the_operation() -> None:
+    """票 04b：「其中」= **这条操作里真正进我手牌的那批**，不是首条移动的 ``cards``。
+
+    构造（引擎的 ``begin_operation`` / ``end_operation``）：一条操作两条移动——先把旧手牌
+    置入自己的装备区（不是获得），再从对手手里获得一张。旧读法把首条那批当"本次获得"，
+    补集收窄因此排除错牌 ⇒ 选牌面一张都给不出来。
+    """
+    old = cards_of_type(PACK, "chitu")[0]
+    gained = cards_of_type(PACK, "dodge")[0]
+    foe_spare = cards_of_type(PACK, "slash")[0]
+    state = _zl_state(hand=(old,), foes=((gained, foe_spare),))
+    engine = Engine.from_state(state, seed=8)
+    faces: list[tuple[int, ...]] = []
+
+    def answer(query):
+        kind = query.kind
+        if kind == QueryKind.SKILL_ACTIVATION and query.skill_id == MOU_TUXI:
+            return _find(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == MOU_TUXI,
+            )
+        if kind == QueryKind.SELECT_CARDS:
+            faces.append(
+                tuple(slot.card.card_id for slot in query.slots if slot.card is not None)
+            )
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectCards) and len(action.picks) == 1,
+            )
+        if kind == QueryKind.SELECT_OPTIONS and str(
+            getattr(query, "skill_id", "")
+        ).startswith("mou_tuxi:seat"):
+            return _zl_seat_set(query, (1,))
+        raise AssertionError(
+            f"意外的询问：{kind} {getattr(query, 'skill_id', '')}"
+        )
+
+    engine.begin_operation(None, 0)
+    engine.move_in_frame(
+        None,
+        state.refs((old,)),
+        to_zone=ZoneRef(Zone.EQUIP, 0),
+        reason=MoveReason.PUT,
+        owner=0,
+        actor=0,
+    )
+    engine.move_in_frame(
+        None,
+        state.refs((gained,)),
+        to_zone=ZoneRef(Zone.HAND, 0),
+        reason=MoveReason.PUT,
+        owner=0,
+        actor=0,
+    )
+    assert engine.end_operation() == "stay", "「是否发动」把这条操作的派发挂起"
+    _drive_pending(engine, answer)
+
+    assert faces == [(gained,)], "选牌面只铺**真正获得的那张**（首条那批不是获得）"
+    assert gained in engine.state.discard, "选中那张进了弃牌堆"
+    assert old in engine.state.player(0).equip, "旧手牌进了装备区（不是获得）"
+    assert foe_spare in engine.state.player(0).hand, "从对手手里拿到一张（暗牌）"
+    assert not engine.state.player(1).hand
 
 
 def test_mou_tuxi_stops_after_two_activations_in_my_turn() -> None:

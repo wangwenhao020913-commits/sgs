@@ -858,12 +858,18 @@ class SkillDef:
     构造期 fail-closed：``playable`` 超过 ``visible`` 的部分由读口夹掉（不让玩家用到看不见的牌）。
     """
 
-    virtual_source_count: int = 1
+    virtual_source_counts: tuple[int, ...] = (1,)
     """这条技能的虚拟牌候选**每次消耗几张来源牌**（W4-3 的清单归属判据）。
 
-    H 族单源转化恒 1；【丈八蛇矛】是 2。候选本身不带技能归属，故"这两张来源的虚拟牌是
-    谁转出来的"只能由声明回答——张数本来就是候选构造的参数（``grouped_candidates`` 的
-    ``group_size``），这里只是把它暴露出来，不是第二份判据。
+    H 族单源转化恒 ``(1,)``；【丈八蛇矛】/【乱击】是 ``(2,)``。**可变张数**（shan-shenzhaoyun
+    票 05）用集合声明："这条技能能产出 1 张与 2 张两种来源的候选"= ``(1, 2)``（首个载体 =
+    票 08【龙魂】）。候选本身不带技能归属，故"这几张来源的虚拟牌是谁转出来的"只能由声明
+    回答——张数本来就是候选构造的参数（``grouped_candidates`` 的 ``group_size``），这里只是
+    把它暴露出来，不是第二份判据。
+
+    读点唯一 = :func:`~sgs.skills.heroes._candidate_skill_ids` 的 ``len(sources) in counts``；
+    清单的来源步取候选里**实际出现**的张数区间（``min..max``），不必按集合重算。
+    **不留** ``virtual_source_count`` 同义别名：两处真源迟早漂移（票面原文）。
     """
 
     forced_conversion: bool = False
@@ -4367,6 +4373,11 @@ def _lost_this_equipment(card_type_id: str) -> HookCondition:
     ``from_zone == EQUIP`` ∧ 失去者 = 技能持有者（:data:`MATCH_OWNER_KEY`）∧
     **这批被移动的牌里就有这张牌**（按牌名 id 判——它决定了"失去的是不是它自己"）。
 
+    **票 04 起读整条操作**：一次操作可以有多条移动（顶替 = 使用链的「手牌 → 处理区」+
+    「旧装备 → 弃牌堆」+「新装备 → 装备区」），只读首条兼容字段会让"失去的是不是它自己"
+    在顶替上永远为假（首条是新手牌那条）。故逐条 :func:`~sgs.skills.move_after.
+    operation_steps` 找**从装备区离开、且含这张牌名**的那一步。
+
     这是装备技能与【枭姬】的关键差别：枭姬是"失去**任意**装备"，白银狮子只认**它自己**
     这一张。牌名 id 是装备技能 id 的派生源（``equip.<牌名 id>``），故这里与载体解析同键。
     """
@@ -4374,15 +4385,20 @@ def _lost_this_equipment(card_type_id: str) -> HookCondition:
     def condition(host: Any, frame: Frame) -> bool:
         del host
         # 延迟导入：``move_after`` 在 catalog **文件末尾**才并入技能表（模块级循环）。
-        from .move_after import move_event
+        from .move_after import move_event, operation_steps
 
         move = move_event(frame)
-        if move is None or move.from_zone.zone is not Zone.EQUIP:
+        if move is None:
             return False
         owner = frame.data.get(MATCH_OWNER_KEY)
-        if owner is None or move.from_zone.seat != owner:
+        if owner is None:
             return False
-        return any(card.type == card_type_id for card in move.cards)
+        return any(
+            step.from_zone.zone is Zone.EQUIP
+            and step.from_zone.seat == owner
+            and any(card.type == card_type_id for card in step.cards)
+            for step in operation_steps(move)
+        )
 
     return condition
 
@@ -5052,6 +5068,18 @@ def _move_by_source(
     ``reason`` / ``actor``（feng-yujin 票 01 的加法，缺省 = 既有的"弃置 / 操使者 = 归属者"
     一字不改）：【节钺】选项 1 把跨来源区的**若干张自己的牌交给目标**（``PUT``、
     ``owner`` = 目标、``actor`` = 发动者）——同一个"按来源区分组"的实现，不必抄第二份。
+
+    **整批 = 一个操作、一次派发**（shan-shenzhaoyun 票 03 / spec D3）：手牌 + 装备区一次
+    弃置（【制衡】/【贯石斧】）/ 一次交（【节钺】）是**一次因果操作里的两条移动**，
+    ``MOVE_AFTER`` 在两条都落地之后只派发一次——票 03 之前是每组各派发一次，钩子会把
+    "弃一张手牌"与"弃一张装备"读成两次失去。故这里用 ``begin_operation`` /
+    ``end_operation`` 把循环里的每次 ``move_in_frame`` 登记进同一条操作（见
+    ``Engine.begin_operation``）。
+
+    **游标要活到 ``end_operation`` 之后**：``plan`` / ``done`` 两个帧私有键在**派发成功之前
+    都留着**——派发挂起时本函数返回 ``"stay"``，承载帧会原地重入，那一次若看不到游标就会
+    从头再搬一遍（``move_in_frame`` 的操作身份只兜得住"这次操作里的步骤"，兜不住"键没了
+    就重算计划"）。
     """
     if not card_ids:
         return None
@@ -5065,6 +5093,7 @@ def _move_by_source(
         plan = tuple(tuple(ids) for ids in groups.values())
         frame.data[plan_key] = plan
     index = frame.data.get(done_key, 0)
+    host.begin_operation(None, owner if actor is None else actor, frame=frame)
     while index < len(plan):
         frame.data[done_key] = index + 1
         control = host.move_in_frame(
@@ -5078,6 +5107,8 @@ def _move_by_source(
         if control == "stay":
             return "stay"
         index += 1
+    if host.end_operation(frame=frame) == "stay":
+        return "stay"
     frame.data.pop(plan_key, None)
     frame.data.pop(done_key, None)
     return None
@@ -5092,7 +5123,7 @@ def _equip(
     hooks: tuple[Hook, ...] = (),
     seams: tuple[Seam, ...] = (),
     virtual_type_ids: tuple[str, ...] = (),
-    virtual_source_count: int = 1,
+    virtual_source_counts: tuple[int, ...] = (1,),
     step_requirements: Mapping[str, str] | None = None,
     preactivated: bool = False,
     virtual_slot: SlotKind | None = None,
@@ -5105,8 +5136,9 @@ def _equip(
     一字不改）。``preactivated``（W4-2）：已迁到预发动的接缝技（【青龙偃月刀】/【贯石斧】）
     翻这个位——被动入口的清单随 ``SkillActivationQuery.preactivation`` 下发，成本由
     复合动作一次提交（骨架候选是"是否发动"那一问，保留）。
-    ``virtual_source_count``（W4-3）：虚拟牌候选每次消耗几张来源牌——【丈八蛇矛】是 2，
-    其余（含一切非转化技）恒 1；清单归属据此区分"两张来源的【杀】是谁转出来的"。
+    ``virtual_source_counts``（W4-3 / shan-shenzhaoyun 票 05）：虚拟牌候选每次消耗几张来源
+    牌——【丈八蛇矛】是 ``(2,)``，其余（含一切非转化技）恒 ``(1,)``；可变张数用多元素元组
+    （票 08【龙魂】的 ``(1, 2)``）。清单归属据此区分"两张来源的【杀】是谁转出来的"。
     ``supply``（need-card-supply 票 01）：这张装备作为"需要牌"提供者时能提供什么
     （【八卦阵】= 无色无点数的虚拟【闪】；其余装备没有这一面 ⇒ 缺省 ``None``）。
     ``virtual_slot``（huo-wolong-yanliang 票 01）：这张装备**被"视为装备"时占哪个槽位**
@@ -5123,7 +5155,7 @@ def _equip(
         requirement=requirement or None,
         step_requirements=step_requirements,
         virtual_type_ids=virtual_type_ids,
-        virtual_source_count=virtual_source_count,
+        virtual_source_counts=virtual_source_counts,
         preactivated=preactivated,
         virtual_slot=virtual_slot,
         supply=supply,
@@ -5181,7 +5213,7 @@ _SKILL_DEFS: tuple[SkillDef, ...] = (
         requirement="选择两张手牌当【杀】使用或打出",
         modifiers=(Modifier(ModifierPoint.CANDIDATES, _serpent_spear_candidate),),
         virtual_type_ids=("slash",),
-        virtual_source_count=2,
+        virtual_source_counts=(2,),
     ),
     _equip(
         "axe",

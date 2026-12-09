@@ -358,6 +358,13 @@ def test_the_ten_query_kinds_and_the_window_causes_are_defined():
         # ``BORROWED_SWORD`` 的区别是"放弃 = 失去 1 点体力"而不是"交出武器"（投影文案与
         # `pending.js:alternativeLabel` 各有一个分支）。
         "LUANWU",
+        # sp1-xiahouba 票 01（夏侯霸 ☆【挑衅】· 目标二选一）与 mou-jiangwei 票 01
+        # （谋姜维【挑衅】①）各加一个成因值；两者的``Pass``含义不同（前者 = 目标方
+        # 二选一放弃，后者 = 交一张牌或挨一刀），故与 ``LUANWU`` 分列同一条"闭集只许增"
+        # 的纪律。补登记（本 effort 收尾）：HEAD 上这两个值早已进 ``protocol.py``，
+        # 而期望集漏补 ⇒ 这条闭集断言在 master 上就红。
+        "TAOXIN",
+        "MOU_TAOXIN",
     }
 
 
@@ -2024,7 +2031,7 @@ def test_fire_attack_a_dead_user_after_the_reveal_cancels_the_discard_and_deals_
         die_at=_DeathAt(on_seat=1, victim=0, kind=QueryKind.SELECT_CARDS),
     )
 
-    reveals = [delta for delta in _deltas(engine, "card_reveal")]
+    reveals = [delta for delta in _deltas(engine, "show")]
     assert len(reveals) == 1 and reveals[0].seat == 1, "目标照常亮牌（公开信息）"
     selections = _queries(engine, QueryKind.SELECT_CARDS)
     assert [query.actor for query in selections] == [1], (

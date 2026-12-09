@@ -1042,3 +1042,108 @@ def test_each_target_of_an_aoe_is_its_own_fact_with_its_own_damage() -> None:
         if entry.kind == "delta:hp_change"
     ] == [(0, 1, "delta:hp_change"), (0, 2, "delta:hp_change")]
     assert [engine.state.player(seat).hp for seat in (1, 2)] == [3, 3]
+
+
+# ---------------------------------------------------------------------------
+# ⑨ 纯表现 delta 不进公开面（shan-shenzhaoyun 票 09）
+# ---------------------------------------------------------------------------
+
+
+def _slash_use_engine() -> tuple[Engine, int]:
+    """座位 0 手持一张【杀】，停在出牌阶段询问；座位 1 空手（交不出【闪】）。"""
+    slash = _cards("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(slash,)), SeatSpec()],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    engine = _run(
+        state,
+        [_Scripted(), _Scripted()],
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.PLAY_PHASE.value,
+    )
+    return engine, slash
+
+
+def test_a_real_use_lands_its_card_event_in_the_journal_but_not_in_the_public_surface(
+    monkeypatch,
+) -> None:
+    """票 09：``card_event`` 是**纯表现 delta** —— 记录照落，但不占 AI 的 32 条公开窗口。
+
+    公开窗口是**零和**的：票 01 让每条 ``card_event`` 也盖一条公开事实之后，一批 8 种子
+    5 人局里多出 589 条，把行为事实（含 ``delta:hp_change``）挤出窗口 ⇒ 身份推断的证据面
+    被换掉 ⇒ 决策翻转。``card_event`` 的载荷本来就是 ``card_move`` + 产物的重复表述，故
+    这里只对它关掉公开面那一半。判据三档：
+
+    ① 记录流里确实有那条 ``card_event``（跳过的**只是**公开面，不是记录 / 归因）；
+    ② 它没有变成公开事实，``total`` 也没有为它 +1（新增事实数 == 未跳过的事实数）；
+    ③ 对照面照常进窗口：``card_move`` / ``hp_change`` / 步骤答案一条不少。
+    """
+    facts = _collect_facts(monkeypatch)
+    engine, _slash = _slash_use_engine()
+    surface = engine.state.public_surface
+    before_total = surface.total
+    before_facts = len(facts)
+    before_records = len(engine.records)
+
+    query = engine.pending
+    assert query is not None
+    use = next(
+        action
+        for action in query.legal_actions
+        if isinstance(action, UseCard) and action.card.type == "slash"
+    )
+    engine.submit(use)
+    run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: any(
+            record.kind == "delta" and getattr(record, "delta_type", None) == "hp_change"
+            for record in e.records[before_records:]
+        ),
+    )
+
+    deltas = [
+        record for record in engine.records[before_records:] if record.kind == "delta"
+    ]
+    card_events = [
+        record for record in deltas if record.delta_type == "card_event"
+    ]
+    accepted = [
+        record
+        for record in engine.records[before_records:]
+        if record.kind == "action" and record.accepted
+    ]
+    new_facts = facts[before_facts:]
+
+    assert len(card_events) == 1, "前置：这次真实使用确实在**记录流**里落了 card_event"
+    assert not [fact for fact in new_facts if fact_class(fact) == "delta:card_event"], (
+        "card_event 是纯表现 delta，不许进 AI 的公开面缓冲"
+    )
+    assert "delta:card_event" not in {fact_class(fact) for fact in surface.recent}
+    assert surface.total - before_total == len(new_facts), (
+        "公开面只记未跳过的事实：total 不许为 card_event 多 +1"
+    )
+    assert len(new_facts) == len(deltas) - len(card_events) + len(accepted), (
+        "除 card_event 外每条 delta 盖一条事实；步骤答案照旧逐条盖"
+    )
+    # 对照：搬牌 / 伤害 / 答案仍照常进窗口——不是"整个窗口不记了"。
+    kinds = {fact_class(fact) for fact in new_facts}
+    assert {"move:USE", "delta:hp_change", "answer:UseCard"} <= kinds
+    assert "delta:card_event" not in {entry.kind for entry in surface.counts}
+
+
+def test_the_public_surface_skip_set_is_pinned_to_the_presentation_delta() -> None:
+    """变异复核（票 09）：跳过集合**只**装 ``card_event``；去掉它上一条用例必红。
+
+    这条是上一条的**反向**断言：把 ``card_event`` 从集合里删掉，上一条会重新看到
+    ``delta:card_event`` 事实、``total`` 也会多 1，故它红、这条也红。顺手把集合钉成
+    **等于**单元素，防止"再加一类"绕过证据：``show`` 是 ``card_reveal`` 的 1:1 载荷
+    改名，同一批实测对 AI 视图零影响（7 条事实，抑制它不改变任何一行候选），别动它；
+    要扩这个集合，先给出同形的实测（这条 delta 是别的事实的重复表述，且抑制后候选行
+    不变）。
+    """
+    from sgs.engine.game import PUBLIC_SURFACE_SKIPPED_DELTAS
+
+    assert PUBLIC_SURFACE_SKIPPED_DELTAS == frozenset({"card_event"})

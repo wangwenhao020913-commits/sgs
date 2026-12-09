@@ -18,7 +18,8 @@
 
 三条**裁定**（写在代码里，本票不写回文档——写回是票 21 的活）：
 
-1. 【裸衣】的"亮出"走 ``peek_deck`` +  ``card_reveal``：牌**不移动**，没拿走的自然留在
+1. 【裸衣】的"亮出"走 ``peek_deck`` + **一批一条** ``show``（票 02 前是逐张 ``card_reveal``；
+   shan-shenzhaoyun bug2 起三张一次全展示，牌面没写"依次"）：牌**不移动**，没拿走的自然留在
    牌堆顶；"若如此做"的判据 = **真的拿到了至少一张**（一张都没有 ⇒ 照常摸两张、不加伤）。
 2. 【护驾】②的"每回合限一次"= **整回合只触发一次**（不是每个盟友各一次；用户 2026-11-10
    裁定），与【激将】② 同一条口径。与【清俭】同姿态：**真的发动了**才落位，决定者放弃
@@ -58,6 +59,7 @@ from sgs.state import (
     UseCard,
     WindowCause,
     Zone,
+    ZoneRef,
 )
 from sgs.timing import Timing
 
@@ -739,6 +741,18 @@ def test_jie_luoyi_takes_the_qualified_revealed_cards_and_gives_up_the_draw():
     assert all(card_id not in engine.state.deck for card_id in top)
     assert all(card_id not in engine.state.discard for card_id in top), "获得不是置入弃牌堆"
     assert [PACK.deck.cards[card_id].type for card_id in top] == list(_LUOYI_TOP_TYPES)
+    # 票 12：亮出的三张此刻仍在牌堆顶 ⇒ 这条 show 的 from_zone 是 deck（无座位），
+    # 不是"从手牌展示"。牌面「亮出牌堆顶的三张牌」没有"依次" ⇒ **一次**全展示。
+    reveals = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "show"
+    ]
+    assert len(reveals) == 1, "三张一次展示（一批一条 show）"
+    assert {int(card.card_id) for card in reveals[0].cards} == set(top)
+    assert reveals[0].from_zone == ZoneRef(Zone.DECK), (
+        f"牌堆顶亮出 ⇒ from_zone = deck：{reveals[0].from_zone}"
+    )
 
 
 def test_jie_luoyi_declining_the_gain_discards_the_revealed_cards_and_draws_two():
@@ -854,9 +868,10 @@ def test_jie_luoyi_without_a_qualified_card_skips_the_question_and_discards_the_
     revealed = [
         record
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     ]
-    assert len(revealed) == 3, "亮出三张是公开事实（三条 card_reveal）"
+    assert len(revealed) == 1, "亮出三张是**一次**展示（一批一条 show，不拆成三张）"
+    assert {int(card.card_id) for card in revealed[0].cards} == set(top)
 
 
 def test_jie_luoyi_ends_in_a_draw_when_both_decks_are_short():
@@ -889,7 +904,7 @@ def test_jie_luoyi_ends_in_a_draw_when_both_decks_are_short():
     assert not [
         record
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     ], "平局后不亮牌"
 
 
@@ -924,9 +939,12 @@ def test_jie_luoyi_reveals_wait_for_the_gain_question_to_be_answered():
     reveals = [
         record
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     ]
-    assert len(reveals) == 3, "亮出三张是公开事实（三条 card_reveal）"
+    assert len(reveals) == 1, "亮出三张是**一次**展示（一批一条 show）"
+    assert {int(card.card_id) for card in reveals[0].cards} == set(top), (
+        "这一条 show 带齐三张牌"
+    )
     frame_ids = {record.frame_id for record in reveals}
     assert len(frame_ids) == 1, "三张亮牌必须挂在同一个承载帧上"
     frame_id = frame_ids.pop()

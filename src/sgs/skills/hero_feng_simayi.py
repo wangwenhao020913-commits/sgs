@@ -800,13 +800,14 @@ def _weilin_choice_for(host: Any, frame: Any, seat: int, anchor: Any) -> Any:
         revealed_away = frame.data.get("weilin_reveal")
         if not revealed_away:
             frame.data["weilin_reveal"] = True
-            for card_id in (*player.hand, *player.equip):
-                host.reveal_card(frame, seat, state.card(card_id))
+            # 牌面是「展示自己所有牌」、没写"依次展示" ⇒ 一次全展示：手牌 / 装备区各一条
+            # `show`，各带该区全部牌（来源区不同，`Engine.reveal_cards` 按区分组）。
+            host.reveal_cards(frame, seat, state.refs((*player.hand, *player.equip)))
         # 要交的牌在**首次进入**时定格（手牌 + 装备区两个区），并按**来源区**分组：
         # ``move_card`` 只认同一个来源区域，手牌 + 装备区混在一批里会抛
         # ``一次 move_card 只能有一个来源区域``（报障的根因）。分组 + 游标住帧私有，
         # 与 ``Engine._move_virtual_sources`` / 主公弃牌同一姿态：每组各一条 ``card_move``，
-        # 挂起续跑不重搬（尚未前进的那组由 ``_MOVE_DONE`` 挡掉）。
+        # 挂起续跑不重搬（尚未前进的那组由 ``_OPERATION_CURSOR`` 挡掉）。
         groups = frame.data.get(_WEILIN_GROUPS)
         if groups is None:
             found: list[tuple[ZoneRef, tuple[int, ...]]] = []

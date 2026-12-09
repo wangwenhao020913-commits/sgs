@@ -475,10 +475,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 288 → 292；装备 22 不变）。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋攻篇-能包·谋张辽两条（突袭 / 登锋）
     # ⇒ 336 → 338（武将技 297 → 299；装备 22 不变）；票 04：谋关羽两条 ⇒ 338 → 340
-    # （武将技 299 → 301）。
-    assert len(CATALOG) == 345
+    # （武将技 299 → 301）；shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347
+    # （武将技 306 → 308；装备 22 不变）。
+    assert len(CATALOG) == 347
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 306
+    assert len(heroes) == 308
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -562,8 +563,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # xing-ganning 票 03：星甘宁两条 ⇒ 278 → 280。
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
-    # 票 04：谋关羽两条 ⇒ 299 → 301。
-    assert len(expected) == 306
+    # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
+    assert len(expected) == 308
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2397,6 +2398,13 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             _yijue_mark_cancel(state, ME, 0)
         return state
 
+    if skill_id in ("hero.shen_zhaoyun.juejing", "hero.shen_zhaoyun.longhun"):
+        # shan-shenzhaoyun 票 08a：ME 要真的持有神赵云（【龙魂】的归属判据读
+        # `conversion_skill_ids` 的存活实例；【绝境】的濒死条件只要 `hp > 0`）。
+        state = _probe_state()
+        state.player(ME).hero = "shen_zhaoyun"
+        return state
+
     if skill_id in ("hero.mou_zhangliao.tuxi", "hero.mou_zhangliao.dengfeng"):
         # mou-gong-neng-zhangliao-guanyu 票 01：两条技能的条件都要求"**我**是当前回合角色"
         # （【突袭】的「你的回合内」/【登锋】的"自己的准备阶段"读的是帧 source）⇒ 合成局面把
@@ -2778,8 +2786,10 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
     受伤者（【奸雄】【遗计】【刚烈】【矢北】）、受伤者 + 拿来源牌的持有者（【反馈】）、
     本次【杀】的目标（【流离】）、刚失去最后一张手牌 / 装备的失主（【连营】【枭姬】）。
     """
+    # 票 04：判据读**操作末态**，是**逐张**的（``lost_cards``）⇒ 探针也带一张真牌面
+    # （空批是构造不出来的局面：``move_card`` 至少要搬一张）。牌面无关紧要，用一张【杀】。
     move_lianying = MoveEvent(
-        cards=(),
+        cards=(CardRef(card_id=0, type="slash", name="杀", suit="spade", rank=7),),
         from_zone=ZoneRef(Zone.HAND, ME),
         to_zone=ZoneRef(Zone.DISCARD),
         reason=MoveReason.DISCARD,
@@ -2839,6 +2849,22 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         actor=ME,
     )
     return {
+        # shan-shenzhaoyun 票 08a：神赵云的两条带条件钩子。
+        #  - 【绝境】两条濒死钩子：帧的 ``target`` 是我（脱离那条另要 hp > 0，ME 的合成
+        #    局面体力 3）；
+        #  - 【龙魂】`USE_ON_USE`：帧的 ``source`` 是我 + 产物是**两张黑牌**转出的【闪】。
+        "hero.shen_zhaoyun.juejing": (_HookFrame(target=ME), _HookFrame(target=ME)),
+        "hero.shen_zhaoyun.longhun": (
+            _HookFrame(
+                source=ME,
+                card=CardRef(
+                    card_id=-1,
+                    type="dodge",
+                    name="闪",
+                    virtual_sources=(0, 1),
+                ),
+            ),
+        ),
         # shiji-yong-shenmachao 票 01：神马超的带条件钩子。
         #  - 【驭雳】① 造成伤害时（帧的 ``source`` 是持有者）；② 受到雷电伤害时（帧的
         #    ``target`` 是持有者，且帧上的属性是雷电）。
@@ -3274,7 +3300,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(
                 **{
                     MOVE_EVENT_KEY: MoveEvent(
-                        cards=(),
+                        # 票 04：获得的判据逐张（``gained_cards``）⇒ 探针带一张真牌面
+                        # （空批是构造不出来的局面：``move_card`` 至少要搬一张）。
+                        cards=(CardRef(card_id=0, type="slash", name="杀", suit="spade", rank=7),),
                         from_zone=ZoneRef(Zone.PROCESSING),
                         to_zone=ZoneRef(Zone.HAND, ME),
                         reason=MoveReason.PUT,
@@ -3663,7 +3691,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(
                 **{
                     MOVE_EVENT_KEY: MoveEvent(
-                        cards=(),
+                        # 票 04：失去 / 获得都逐张判 ⇒ 探针带一张真牌面
+                        # （空批是构造不出来的局面：``move_card`` 至少要搬一张）。
+                        cards=(CardRef(card_id=0, type="slash", name="杀", suit="spade", rank=7),),
                         from_zone=ZoneRef(Zone.HAND, ME),
                         to_zone=ZoneRef(Zone.DISCARD),
                         reason=MoveReason.DISCARD,
@@ -4845,6 +4875,11 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.mou_jiangwei.beifa": "多轮技能",
     "hero.jiangwei.zhiji": "觉醒技",
     "hero.jiangwei.guanxing": "排列技能",
+    # shan-shenzhaoyun 票 08a：神话再临-山包·神赵云两条——【绝境】= 锁定技 + 手牌上限
+    # 持续加式 + 两条濒死钩子（无流水线）⇒「锁定技」；【龙魂】= 声明了 `virtual_type_ids`
+    # 的散装转化（1–2 张、产物按花色现算）⇒「转化技」（与【章武】【乱击】同姿态）。
+    "hero.shen_zhaoyun.juejing": "锁定技",
+    "hero.shen_zhaoyun.longhun": "转化技",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -5017,10 +5052,12 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 按机械判据落「转化技」格，**不进**本格（与【武神】同姿态）。
     # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
     # sp1-xiahouba 票 01：夏侯霸【豹变】/ ☆【咆哮】⇒ 73 → 75。
-    "锁定技": 76,
+    # shan-shenzhaoyun 票 08a：神赵云【绝境】（锁定技、无流水线）⇒ 76 → 77。
+    "锁定技": 77,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
-    "转化技": 24,
+    # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
+    "转化技": 25,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -5260,7 +5297,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 三个修饰器，无流水线）⇒ 305 → 306。
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 345
+    # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 347
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5574,7 +5612,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】（转化技）/【义绝】（锁定技）都按
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
     assert len(inside) == 200
-    assert len(outside) == 145
+    # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
+    # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
+    assert len(outside) == 147
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

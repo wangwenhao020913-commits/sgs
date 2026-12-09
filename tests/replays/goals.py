@@ -818,7 +818,8 @@ def _m5_wine(engine: Engine) -> list[tuple[int, bool]]:
 
 
 def _m5_reveals(engine: Engine) -> list[JournalRecord]:
-    return _deltas(engine, "card_reveal")
+    # shan-shenzhaoyun 票 02：展示统一落 ``show``（旧 ``card_reveal`` 只用于读旧录像）。
+    return _deltas(engine, "show")
 
 
 def _m5_card_moves(engine: Engine) -> list[JournalRecord]:

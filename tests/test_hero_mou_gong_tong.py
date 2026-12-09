@@ -1020,6 +1020,102 @@ def test_qingjian_is_not_offered_for_a_refoge_or_a_replaced_equipment() -> None:
     ), "别人动手弃置（LOSE + 弃牌堆 + 有操使者）算弃置"
 
 
+def test_qingjian_reads_the_single_lost_card_after_a_non_discard_step() -> None:
+    """票 04b：一条操作里"被弃置的那张"不是首条移动 ⇒ 照常触发，且还回去的正是它。
+
+    构造：同一角色先把手牌里的【赤兔】置入**自己的装备区**（不是失去、也不是弃置），再把
+    另一张手牌弃进弃牌堆。旧读法取首条移动的 ``len(move.cards)`` / ``move.cards[0]`` ⇒
+    把【赤兔】当成"被弃置的那张"（它不在弃牌堆）⇒ 还牌与摸牌都静默落空。
+    """
+    horse = cards_of_type(PACK, "chitu")[0]
+    discarded = next(
+        card_id for card_id in _ids_by_color(Color.BLACK) if card_id != horse
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XIAHOUDUN),
+            SeatSpec(hero="guojia", hand=(horse, discarded)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, horse, discarded),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.begin_operation(None, 1)
+    engine.move_in_frame(
+        None,
+        state.refs((horse,)),
+        to_zone=ZoneRef(Zone.EQUIP, 1),
+        reason=MoveReason.PUT,
+        owner=1,
+        actor=1,
+    )
+    engine.move_in_frame(
+        None,
+        state.refs((discarded,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=1,
+        actor=1,
+    )
+    assert engine.end_operation() == "stay", "清俭的手写确认把这条操作的派发挂起"
+
+    players = [
+        _MouAnswer(activate=(), option=_accept_qingjian),
+        _MouAnswer(activate=()),
+        _MouAnswer(),
+    ]
+    _advance(engine, players, _settled)
+
+    assert discarded in state.player(1).hand, "被弃置的那张还给了原主"
+    assert discarded not in state.discard
+    assert horse in state.player(1).equip, "先置入装备区的那张没有被当成被弃置的牌"
+    assert len(state.player(0).hand) == 1, "然后你摸一张（座位 0 = 谋夏侯惇）"
+    assert any(
+        q.kind == "SELECT_OPTION"
+        and str(getattr(q, "skill_id", "")) == "qingjian:activate"
+        for q in players[0].seen
+    ), "清俭被问过一次"
+
+
+def test_qingjian_does_not_fire_for_a_cross_zone_two_card_operation() -> None:
+    """「仅一张」按**整条操作**算：一条跨区操作弃掉手牌 1 + 装备 1 ⇒ 整条不触发（票 04b）。
+
+    旧读法只看首条移动的张数（跨区分组里恰好 1 张）⇒ 误判成"仅一张"并去还那张牌。
+    """
+    horse = cards_of_type(PACK, "chitu")[0]
+    other = cards_of_type(PACK, "dawan")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XIAHOUDUN),
+            SeatSpec(hero="guojia", hand=(other,), equip=(horse,)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, other, horse),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.begin_operation(None, 1)
+    engine.move_in_frame(
+        None,
+        state.refs((other,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=1,
+        actor=1,
+    )
+    engine.move_in_frame(
+        None,
+        state.refs((horse,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=1,
+        actor=1,
+    )
+    assert engine.end_operation() is None, "一条操作失去 2 张 ⇒ 清俭不该触发、不该发问"
+    assert other in state.discard and horse in state.discard
+
+
 def test_qingjian_round_record_is_keyed_by_the_character_id() -> None:
     """额度按**角色 id**（武将 id）记在技能侧；轮次清空即刷新（轮边界，不按座位位段）。"""
     from sgs.skills.catalog import reset_round_skill_state

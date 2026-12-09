@@ -165,7 +165,7 @@ from .use_after import JIANYING_FLOW, _jianying_condition
 # 算不算获得 / 失去手牌"——那是 :mod:`sgs.skills.move_after` 的**唯一**判据（票 24 的口径），
 # 不在技能里抄第二份。import 方向与上面 `use_after` 那一行同姿态：`move_after` 只反向依赖
 # `catalog` 末尾 import 之前就已定义的声明面，不依赖本模块 ⇒ 不回环。
-from .move_after import gains_card, loses_card, move_event
+from .move_after import gains_card, loses_card, lost_cards, move_event
 # 【琴音】的帧私有键（本局弃牌步实际弃置的张数）：谋姜维【挑衅】② 读同一份计数
 # （`PHASE_DISCARD_END` 的阶段体帧上由 `_phase_discard_end` 并进）。
 from .phase_body import QINYIN_HAND_DISCARDS_KEY
@@ -1575,8 +1575,8 @@ def _jie_fanjian_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if not frame.data.get(_JIE_FANJIAN_DISCARDED):
         frame.data[_JIE_FANJIAN_DISCARDED] = True
         hand = tuple(state.player(target).hand)
-        for card_id in hand:
-            host.reveal_card(frame, target, state.card(card_id))
+        # 选项①的牌面是「展示所有手牌」、没写"依次展示" ⇒ 一次全展示（一批一条 `show`）。
+        host.reveal_cards(frame, target, state.refs(hand))
         same_suit = tuple(
             card_id for card_id in hand if state.card(card_id).suit == card.suit
         )
@@ -7083,8 +7083,9 @@ def _jieyue_mark_branch(host: Any, frame: Any, owner: int, target: int) -> Any:
         from .hero_yujin import mark_dingluan_cards
 
         mark_dingluan_cards(host, owner, marked)
-        for card_id in marked:
-            host.reveal_card(frame, owner, state.card(card_id))
+        # 「选择至多2张牌标记为【定乱】牌后展示之」——没有"依次" ⇒ 这批**一次全展示**
+        # （手牌 + 装备混选时按区分组，各一条 `show`）。
+        host.reveal_cards(frame, owner, state.refs(marked))
         frame.data[_JIEYUE_TAGGED] = True
     if not frame.data.get(_JIEYUE_GIFTED):
         frame.data[_JIEYUE_GIFTED] = True
@@ -10640,7 +10641,7 @@ def _wuyi_fix_hand(host: Any, frame: Any, owner: int) -> Any:
 
     **收敛性**：两条支路都一步到位（一次摸够 / 一次弃够），所以这一次移动的
     ``MOVE_AFTER`` 再派发到本函数时手牌已经是 4 ⇒ 条件不成立、不会递归；重入（挂起续跑）
-    由 ``frame.data[_WUYI_PICKED]`` 与 ``move_in_frame`` 自己的 ``_MOVE_DONE`` 兜住。
+    由 ``frame.data[_WUYI_PICKED]`` 与 ``move_in_frame`` 自己的 ``_OPERATION_CURSOR`` 兜住。
     """
     state = host.state
     if not _wuyi_unlocked(state, owner, WUYI_FIXED_HAND):
@@ -12843,11 +12844,13 @@ def _xinghun_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         frame.data[_XINGHUN_STAGE_KEY] = "reveal"
         stage = "reveal"
     if stage == "reveal":
-        # ⑤ 展示五张：5 条 `card_reveal`（公开事实，**不搬牌**），记录主体 = 技能持有者（Q10）。
+        # ⑤ 展示五张：牌面是「展示你的手牌与牌堆顶共计五张牌」、没写"依次展示" ⇒ **一次
+        # 全展示**：按区各一条 `show`（手牌一条、牌堆顶一条，各带该区全部牌；票 07 的
+        # hold / 舞台按 `show.cards` 一次画完）。记录主体 = 技能持有者（Q10）。
         # 次序 = `_XINGHUN_ORDER_KEY`（位置序），与下面的用杀次序**同一份**。
         if not frame.data.get(_XINGHUN_REVEALED_KEY):
-            for card_id in frame.data.get(_XINGHUN_ORDER_KEY, ()):
-                host.reveal_card(frame, owner, state.card(int(card_id)))
+            order = tuple(frame.data.get(_XINGHUN_ORDER_KEY, ()))
+            host.reveal_cards(frame, owner, state.refs(order))
             frame.data[_XINGHUN_REVEALED_KEY] = True
         frame.data[_XINGHUN_STAGE_KEY] = "use"
         stage = "use"
@@ -14539,7 +14542,11 @@ def _runwei_move_condition(host: Any, frame: Any) -> bool:
 
 
 def _runwei_move(host: Any, frame: Any) -> Any:
-    """`MOVE_AFTER` 的三段（互斥 / 并存都按事件判）。"""
+    """`MOVE_AFTER` 的三段（互斥 / 并存都按事件判）。
+
+    **票 04b**：累计段读**整条操作里失去的牌数**（``lost_cards``，操作末态），不再取首条
+    移动的 ``len(event.cards)`` —— 跨区分组的一条操作（手牌 + 装备区）里首条只是其中一组。
+    """
     owner = int(frame.data["skill_owner"])
     state = host.state
     event = move_event(frame)
@@ -14567,10 +14574,11 @@ def _runwei_move(host: Any, frame: Any) -> Any:
         return None
     if (_runwei_flags(state, owner) & _PHASE_USE_MASK) >> _PHASE_USE_SHIFT != 1:
         return None
-    if not loses_card(event, owner):
+    lost_cards_here = lost_cards(event, owner)
+    if not lost_cards_here:
         return None
     lost = (flags & _RUNWEI_LOST_MASK) >> _RUNWEI_LOST_SHIFT
-    lost = min(7, lost + len(event.cards))
+    lost = min(7, lost + len(lost_cards_here))
     flags = (flags & ~_RUNWEI_LOST_MASK) | (lost << _RUNWEI_LOST_SHIFT)
     if lost >= last_gain:
         flags |= _RUNWEI_EXTRA

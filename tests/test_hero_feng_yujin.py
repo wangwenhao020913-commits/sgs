@@ -1,7 +1,7 @@
 """自制包·锋·于禁：【定乱】/【节钺】+「【定乱】牌」的标签语义（feng-yujin 票 01）。
 
 判据一律走**外部缝**：询问载荷（``kind`` / ``actor`` / ``spec`` / ``skill_id``）、
-``legal_actions`` 的候选集合、``card_reveal`` / ``tag_add`` 记录、技能实例与牌标签状态；
+``legal_actions`` 的候选集合、``show`` / ``tag_add`` 记录、技能实例与牌标签状态；
 不读回调内部结构。
 
 本文件同时钉住框架票 ``02``（``Timing.ROUND_START`` 轮边界派发）与 ``03``
@@ -419,6 +419,77 @@ def test_no_draw_when_the_marked_card_enters_discard_from_another_zone():
     assert not engine.state.tags_of(card)
 
 
+def test_the_owner_draws_when_the_marked_discard_is_not_the_first_step() -> None:
+    """票 04b：一条操作里"带标记的牌进弃牌堆"不是首条移动 ⇒ 标签效果照样触发、照样摸 1 张。
+
+    构造：先把手里的【赤兔】置入自己的装备区（不是弃牌步），再把带【定乱】标记的牌弃进
+    弃牌堆。旧读法只看首条移动（去向 = 装备区）⇒ 条件恒假，摸牌静默丢掉。
+    """
+    marked = _cards("peach")[0]
+    horse = _cards("chitu")[0]
+    engine = _engine(seats=[SeatSpec(hero=YUJIN, hand=(marked, horse)), SeatSpec()])
+    _tag(engine, marked)
+    before = len(engine.state.player(0).hand)
+    engine.begin_operation(None, 0)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((horse,)),
+        to_zone=ZoneRef(Zone.EQUIP, 0),
+        reason=MoveReason.PUT,
+        owner=0,
+        actor=0,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((marked,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+    engine.end_operation()
+    assert marked in [int(card) for card in engine.state.discard]
+    assert len(engine.state.player(0).hand) == before - 2 + 1, (
+        "带标记的那张各摸 1 张（首条不是弃牌步）"
+    )
+
+
+def test_only_the_discard_step_pays_when_an_operation_mixes_use_and_discard() -> None:
+    """票 04b：一条操作里既有"使用进弃牌堆"又有"弃置进弃牌堆" ⇒ **只有弃置那步**摸 1 张。
+
+    两张都带【定乱】标记。旧读法按首条移动判（``reason = USE``）⇒ 整条不触发、一张都不摸。
+    """
+    used = _cards("slash")[0]
+    discarded = _cards("slash")[1]
+    engine = _engine(
+        seats=[SeatSpec(hero=YUJIN, hand=(used, discarded)), SeatSpec()]
+    )
+    _tag(engine, used)
+    _tag(engine, discarded)
+    before = len(engine.state.player(0).hand)
+    engine.begin_operation(None, 0)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((used,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.USE,
+        owner=0,
+        actor=0,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((discarded,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=0,
+    )
+    engine.end_operation()
+    assert len(engine.state.player(0).hand) == before - 2 + 1, (
+        "使用进弃牌堆不算触发、弃置那张摸 1 张"
+    )
+
+
 # ---------------------------------------------------------------------------
 # §定乱：轮边界派发，只问持有者 + 目标侧限次（框架票 02 + feng-yujin 票 07 / 08）
 # ---------------------------------------------------------------------------
@@ -489,7 +560,7 @@ def test_the_owner_passing_leaves_no_tag_and_no_reveal():
     """B2（票 07）：「放弃 = 无事发生」的正面断言。
 
     座位 1 的 driver **愿意**发动（旧读法下它会被问、并自行亮牌）——放弃之后桌上不该
-    出现任何【定乱】牌，也不该有任何 ``card_reveal`` 记录。
+    出现任何【定乱】牌，也不该有任何 ``show`` 记录（票 02 起展示的 delta）。
     """
     target_card = _cards("dodge")[0]
     engine = _engine(
@@ -507,7 +578,7 @@ def test_the_owner_passing_leaves_no_tag_and_no_reveal():
     reveals = [
         record
         for record in engine.records
-        if record.kind == "delta" and getattr(record, "delta_type", "") == "card_reveal"
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
     ]
     assert reveals == [], "放弃之后没有任何牌被展示"
 
@@ -526,7 +597,7 @@ def test_dingluan_is_asked_only_at_the_owners_seat_every_round_start():
 
 
 def test_dingluan_markers_are_public_and_the_cards_are_revealed():
-    """标记 = 公开事实；展示走 `card_reveal`（不移动牌）。"""
+    """标记 = 公开事实；展示走 `show`（不移动牌；票 02 起统一）。"""
     target_card = _cards("dodge")[0]
     engine = _engine(
         seats=[SeatSpec(hero=YUJIN, hand=(_cards("slash")[0],)), SeatSpec(hand=(target_card,))],
@@ -544,12 +615,49 @@ def test_dingluan_markers_are_public_and_the_cards_are_revealed():
     reveals = [
         record
         for record in engine.records
-        if record.kind == "delta" and getattr(record, "delta_type", "") == "card_reveal"
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
     ]
-    assert any(int(record.card.card_id) == target_card for record in reveals), (
-        "展示 = card_reveal（不移动牌）"
-    )
+    assert any(
+        int(record.cards[0].card_id) == target_card for record in reveals
+    ), "展示 = show（不移动牌）"
     assert target_card in [int(c) for c in engine.state.player(1).hand], "展示不移动牌"
+
+
+def test_dingluan_reveals_every_picked_card_in_one_show():
+    """「展示一名角色至多X张牌」没写"依次展示" ⇒ 挑中的三张是**一条** ``show``（bug2）。
+
+    逐张 ``show`` 会让前端一条一条停（报障形状）；这一批全在手牌区 ⇒ 一条带齐三张，
+    ``from_zone`` = 被展示者的 ``hand``（票 12：牌此刻在那）。
+    """
+    picked_cards = (_cards("dodge")[0], _cards("peach")[0], _cards("ex_nihilo")[0])
+    engine = _engine(
+        seats=[
+            SeatSpec(hero=YUJIN, hand=(_cards("slash")[0],)),
+            SeatSpec(hand=picked_cards),
+        ],
+        hand0=(_cards("slash")[0],),
+    )
+    driver = _Driver(activate_dingluan=True, target=1, pick=3)
+    run_queries(
+        engine,
+        [driver, _Driver()],
+        lambda current: len(engine.state.tags_of(picked_cards[0])) > 0,
+    )
+
+    reveals = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
+    ]
+    assert len(reveals) == 1, f"整批一次展示（一条 show）；实得 {len(reveals)} 条"
+    assert reveals[0].seat == 1, "展示者 = 被展示的座位"
+    assert reveals[0].from_zone == ZoneRef(Zone.HAND, 1), "来源 = 被展示者的手牌"
+    assert {int(card.card_id) for card in reveals[0].cards} == set(picked_cards), (
+        "这一条 show 带齐三张（不是一张一条）"
+    )
+    assert set(picked_cards) <= {int(c) for c in engine.state.player(1).hand}, (
+        "展示不移动牌"
+    )
 
 
 def test_dingluan_can_mark_each_character_once_in_a_two_seat_game():
@@ -817,6 +925,19 @@ def test_jieyue_mark_branch_marks_shows_and_gives():
     assert own[0] in target_hand and own[1] in target_hand, "选项 1 把这些牌交给目标"
     for card_id in own:
         assert engine.state.tags_of(card_id), "交出去时仍带着【定乱】标记"
+
+    # 「选择至多2张牌标记为【定乱】牌后展示之」没写"依次展示" ⇒ 两张是**一条** show
+    # （bug2：逐张 show 会让前端一张一张停）。
+    reveals = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
+    ]
+    assert len(reveals) == 1, f"整批一次展示（一条 show）；实得 {len(reveals)} 条"
+    assert reveals[0].from_zone == ZoneRef(Zone.HAND, 0), "两张都从发动者手牌展示"
+    assert {int(card.card_id) for card in reveals[0].cards} == set(own), (
+        "这一条 show 带齐两张"
+    )
 
 
 def test_jieyue_marking_does_not_consume_the_dingluan_limit():

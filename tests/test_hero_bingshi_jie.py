@@ -756,16 +756,16 @@ RUNWEI = hero_skill_id(LU_YUSHENG, "runwei")
 SHUANGHUAI = hero_skill_id(LU_YUSHENG, "shuanghuai")
 
 
-def _lu_engine(*, hand=(), hand1=(), discard=(), tally=3):
+def _lu_engine(*, hand=(), hand1=(), equip=(), discard=(), tally=3):
     """三座局面：0 = 势陆郁生、1/2 = 别人；``hand1`` 是 1 号的手牌。"""
     state = build_state(
         pack=PACK,
         seats=[
-            SeatSpec(hero=LU_YUSHENG, hand=hand),
+            SeatSpec(hero=LU_YUSHENG, hand=hand, equip=equip),
             SeatSpec(hand=hand1),
             SeatSpec(),
         ],
-        deck=deck_excluding(PACK, *hand, *hand1, *discard),
+        deck=deck_excluding(PACK, *hand, *hand1, *equip, *discard),
         discard=discard,
         turn_seat=0,
     )
@@ -877,6 +877,80 @@ def test_runwei_tag_follows_the_card_and_is_cleared_when_it_leaves_the_hand() ->
     )
     _runwei_move(engine, frame)
     assert not state.has_card_tag(card_id, CardTagType.RUNWEI), "离手即失标"
+
+
+def test_runwei_accumulates_every_card_lost_in_one_operation() -> None:
+    """票 04b：累计读**整条操作失去的张数**，不是首条移动的 ``len(event.cards)``。
+
+    构造：X = 2；一次跨区分组的操作弃掉手牌 1 + 装备 1 ⇒ 一次记 2 ⇒ 「每阶段限一次」的
+    再次发动解锁。旧读法取首条移动的 ``len(event.cards)``（跨区分组里恰好 1）⇒ 停在 1。
+    """
+    from sgs.skills.active import (
+        _runwei_bump_activation,
+        _runwei_flags,
+        _runwei_move,
+        _runwei_write,
+    )
+    from sgs.skills.catalog import (
+        _RUNWEI_EXTRA,
+        _RUNWEI_LAST_GAIN_MASK,
+        _RUNWEI_LAST_GAIN_SHIFT,
+        _RUNWEI_LOST_MASK,
+        _RUNWEI_LOST_SHIFT,
+    )
+    from sgs.skills.move_after import MoveOperation, MoveStep
+
+    hand_card = cards_of_type(PACK, "dodge")[0]
+    equip_card = cards_of_type(PACK, "eight_diagrams")[0]
+    state, engine = _lu_engine(hand=(hand_card,), equip=(equip_card,))
+    _runwei_bump_activation(state, 0)
+    flags = _runwei_flags(state, 0)
+    _runwei_write(
+        state,
+        0,
+        (flags & ~_RUNWEI_LAST_GAIN_MASK) | (2 << _RUNWEI_LAST_GAIN_SHIFT),
+    )
+    steps = (
+        MoveStep(
+            cards=(state.card(hand_card),),
+            from_zone=ZoneRef(Zone.HAND, 0),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=0,
+            actor=0,
+        ),
+        MoveStep(
+            cards=(state.card(equip_card),),
+            from_zone=ZoneRef(Zone.EQUIP, 0),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=0,
+            actor=0,
+        ),
+    )
+    frame = Frame(
+        kind=FrameKind.SKILL,
+        data={
+            MATCH_OWNER_KEY: 0,
+            "skill_owner": 0,
+            MOVE_EVENT_KEY: MoveEvent(
+                cards=steps[0].cards,
+                from_zone=steps[0].from_zone,
+                to_zone=steps[0].to_zone,
+                reason=steps[0].reason,
+                owner=0,
+                after_holder=None,
+                actor=0,
+                operation=MoveOperation(cause=None, actor=0, moves=steps),
+            ),
+        },
+    )
+
+    _runwei_move(engine, frame)
+
+    lost = (_runwei_flags(state, 0) & _RUNWEI_LOST_MASK) >> _RUNWEI_LOST_SHIFT
+    assert lost == 2, "一条操作里失去 2 张 ⇒ 累计 +2（不是首条那 1 张）"
+    assert _runwei_flags(state, 0) & _RUNWEI_EXTRA, "累计到 X = 2 ⇒ 第二次发动解锁"
 
 
 def test_runwei_phase_end_discards_my_tagged_cards_and_clears_the_rest() -> None:
@@ -1044,8 +1118,9 @@ def test_using_equipment_cards_through_the_engine_does_not_count_as_losing() -> 
     使用装备牌的真实形状是「手牌 → 处理区 → 自己的装备区」（``move_used_card_to_processing``
     然后 ``move_used_card_to_equip_zone``）。只按第一跳的去向判，每一次上装备都会被算成
     「失去一张」——那次报障就是 3 件装备 + 1 次顶替 + 1 次重铸 = 5 ≥ X（4），第二次润微
-    提前解锁。判据必须读 ``MoveEvent.use_card``（引擎从承载帧的 ``card`` 填），不能按卡牌
-    类型猜，否则【武圣】把红色装备当【杀】使用的那些移动也会被吞掉。
+    提前解锁。**票 04 起判据读操作末态**（``lost_cards``）：整条使用链是一条操作，末态在
+    自己的装备区 ⇒ 不算失去（``MoveEvent.use_card`` 已删除）；不能按卡牌类型猜，否则
+    【武圣】把红色装备当【杀】使用的那种操作（末态在弃牌堆）会被吞掉。
 
     同一条真实链上，**被顶替的旧装备**仍要算失去（它离开的是装备区、进的是弃牌堆）。
     """

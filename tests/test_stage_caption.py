@@ -2,7 +2,8 @@
 
 三层各钉一条线：
 
-1. **引擎**：``Engine.stage_causes`` 在每条 ``card_move`` / ``card_reveal`` 上盖一条戳，
+1. **引擎**：``Engine.stage_causes`` 在每条 ``card_move`` / ``show``（票 02 前的旧档
+   ``card_reveal`` 同款）上盖一条戳，
    ``stage_cause_of`` 按牌号回答"最后一次进处理区的起因"；记录流**逐字节不变**。
 2. **投影**：``stage_caption`` 是封闭集判据表的唯一实现（``decisions.md`` §二 13 行）。
 3. **快照 / 载荷**：``snapshot.processing`` 与 ``records`` 的牌都带上同一个 ``caption``。
@@ -297,17 +298,17 @@ def _play_one_short_game() -> Engine:
 
 
 def test_the_engine_stamps_one_cause_per_card_move_without_touching_the_record_stream() -> None:
-    """引擎事实：每条 ``card_move`` / ``card_reveal`` 恰好一条戳，锚在它自己的 ``seq`` 上。"""
+    """引擎事实：每条 ``card_move`` / ``show`` 恰好一条戳，锚在它自己的 ``seq`` 上。"""
     engine = _play_one_short_game()
     moved = {
         record.seq
         for record in engine.records
         if getattr(record, "kind", None) == "delta"
-        and getattr(record, "delta_type", None) in ("card_move", "card_reveal")
+        and getattr(record, "delta_type", None) in ("card_move", "show")
     }
     stamped = [cause.seq for cause in engine.stage_causes]
     assert stamped and len(stamped) == len(set(stamped)), "一条移动只盖一条戳"
-    assert set(stamped) <= moved, "戳只锚在牌移动 / 亮牌记录上"
+    assert set(stamped) <= moved, "戳只锚在牌移动 / 展示记录上"
     # 记录流仍是原样的七种 kind：缓冲不进记录（金录像逐字节不变的前提）
     kinds = {record.kind for record in engine.records}
     assert kinds <= {"header", "timing", "delta", "query", "action", "frame", "game_end"}

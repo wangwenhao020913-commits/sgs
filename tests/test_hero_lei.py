@@ -396,7 +396,7 @@ class _ReturnOneWhileSuspended(PassPlayer):
 def test_the_discarded_cards_are_not_moved_again_when_the_loss_hook_suspends():
     """票 13（既有缺陷）：失去牌后的钩子挂起、期间有一张牌离开弃牌堆 ⇒ 重入不得再搬。
 
-    改前：重入时 ``move_in_frame`` 的 ``_MOVE_DONE`` 判据要求"每张牌都在弃牌堆"，被放回
+    改前：重入时 ``move_in_frame`` 的 ``_OPERATION_CURSOR`` 判据要求"每张牌都在弃牌堆"，被放回
     手牌的那张让判据认不出"这批已经搬过"，于是重搬一遍 ⇒ 多来源区崩溃（带过滤时则是
     同一张牌被弃两次）。改后：``_ZHENGKU_MOVED`` 在搬牌**之前**落位，重入直接跳过搬牌。
     """

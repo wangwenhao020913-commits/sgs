@@ -209,17 +209,22 @@ def test_a_card_move_carries_the_landing_spot_only_when_it_is_not_the_default(tm
 
 
 # ---------------------------------------------------------------------------
-# header v3：`mode` / `pve` 进 header，v2 档靠缺省值兼容（M7 票 07）
+# header v3：`mode` / `pve` 进 header，v2 档靠缺省值兼容（M7 票 07）；v4：`card_event`
+# 进记录流（shan-shenzhaoyun 票 01），旧档照常读
 # ---------------------------------------------------------------------------
 
 
-def test_the_event_schema_version_is_three_and_reads_the_previous_one():
-    """票 01 §2 / M7 票 07：升到 3，但**读得懂** v2——旧 ``runs/`` 录像继续可播。"""
+def test_the_event_schema_version_is_four_and_reads_the_earlier_ones():
+    """票 01 §2 / M7 票 07 / shan-shenzhaoyun D11：升到 4，但**读得懂** 2 / 3。
+
+    旧 ``runs/`` 录像（v2）与上一代金录像（v3）都继续可播：v4 只是多了一种 delta 类型
+    （``card_event``），旧档里没有它 ⇒ 不需要按版本分支。
+    """
     from sgs.engine import SUPPORTED_EVENT_VERSIONS
 
-    assert EVENT_SCHEMA_VERSION == 3
-    assert SUPPORTED_EVENT_VERSIONS == frozenset({2, 3}), (
-        "v2 必须在支持集合里：仓库外的旧录像与 runs/ 下的旧局都还是 v2"
+    assert EVENT_SCHEMA_VERSION == 4
+    assert SUPPORTED_EVENT_VERSIONS == frozenset({2, 3, 4}), (
+        "2 / 3 必须在支持集合里：仓库外的旧录像与 runs/ 下的旧局都还是旧档"
     )
 
 

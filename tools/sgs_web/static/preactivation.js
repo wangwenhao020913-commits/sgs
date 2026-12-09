@@ -518,6 +518,11 @@ function preactivationSubmitAllowed(pa) {
  *
  * 判据只读**步骤声明**（服务端下发的规则级事实）；"填没填满"由预览回包说 / 本地判据数，
  * 这里不碰。选项步的 `min = max = 1`，故同样算单值步。
+ *
+ * **可变张数的来源步**（票 05 的 `min=1 / max=2`）⇒ 不是单值步：点完第二张也不会自动
+ * 推进，出口是底部「提交」——**选 1 张也走它**（填满下限即可提交）。"选 1 还是 2"是规则
+ * 给的区间，界面不替玩家定；提交合法性只读 `Step.groups`（见 `preactivationStepLegal`），
+ * **不**在这里按 `min` / `max` 重算张数。
  */
 function preactivationStepSingleValue(step) {
   if (!step) return false;
@@ -841,7 +846,13 @@ function preactivationCardPickable(pending, card, zone) {
     || preactivationGroupAccepts(pa, pa.cursor, values, card.card_id);
 }
 
-/** 点一张牌：多选步里点已选 = 取消该张、点新牌 = 追加（用户裁定的重选规则）。 */
+/** 点一张牌：多选步里点已选 = 取消该张、点新牌 = 追加（用户裁定的重选规则）。
+ *
+ * **收住的张数**（票 05）：上限读 `preactivationStepCap`（`Step.max` 与命中行的
+ * `StepPool.max` 取较小）——与"填完了没有"同一份判据；下限不在这里管（没填满的提交由
+ * `preactivationStepFilled` 拒）。来源步的张数区间因此只有一处实现，
+ * `min=1 / max=2` 的可变张数步照常允许点第二张。
+ */
 function togglePreativationCard(cardId) {
   const pending = state.view ? state.view.pending : null;
   const pa = state.preactivation;
@@ -857,8 +868,9 @@ function togglePreativationCard(cardId) {
   // 键盘 / 合成事件 / 陈旧界面走同一条路的第二道（不多算，只读同一份 `groups`）。
   if (at < 0 && !preactivationGroupAccepts(pa, pa.cursor, answer.values, cardId)) return;
   if (at >= 0) answer.values.splice(at, 1);
-  else if (step.max === null || step.max === undefined || answer.values.length < step.max) {
-    answer.values.push(cardId);
+  else {
+    const cap = preactivationStepCap(pa, pa.cursor);
+    if (cap === null || answer.values.length < cap) answer.values.push(cardId);
   }
   answer.texts = preactivationAnswerTexts(step, answer.values);
   pa.touched = true;

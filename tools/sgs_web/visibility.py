@@ -55,6 +55,7 @@ __all__ = [
     "hero_zone_skill_id",
     "hero_zone_visible",
     "identity_visible",
+    "is_reveal_move",
     "placement_visibility",
     "public_face_card_ids",
     "tag_visible",
@@ -67,6 +68,31 @@ PUBLIC_ZONES: Final[frozenset[str]] = frozenset({"discard", "processing", "equip
 票 12 起这条按**区**的判据不是全部：处理区仍算公开区，但**扣置**进去的牌是例外——
 :func:`cards_visible` 的交换规则先回答那一档（形状 + 持久公开事实）。
 """
+
+
+def is_reveal_move(record: Mapping[str, Any]) -> bool:
+    """这条 ``card_move`` 是不是**亮出**（spec §2.2 / shan-shenzhaoyun 票 07）。
+
+    判据只看记录形状：``to_zone.zone == "processing"`` 且 ``reason != "USE"``。
+
+    - **亮出**（五谷 / 涉猎的牌堆顶 N 张 = ``PUT``；判定牌 = ``JUDGE``；判定区里的牌被
+      处理 = ``LOSE``；蛊惑验明）走 ``card_move`` 进处理区——叙事写「亮出」，接入层给它
+      贴展示硬停 ``hold_ms``（:func:`sgs_web.projection.decorate_records_holds`）。
+    - **使用 / 打出**同样是手牌 → 处理区，但 ``reason = USE``：叙事由 ``action`` 记录写
+      「使用 / 打出」，不是亮出；也不该在每张【杀】【桃】后面硬停一下。故这里显式排除。
+
+    只读记录字典，不认牌名 / 技能 id——五谷与普通锦囊的区别只在这条移动的形状上。
+    两个消费者（``narrative._Narrator._card_move`` 与
+    ``projection.decorate_records_holds``）都从这里 import，不各写一份。
+    """
+    if record.get("delta_type") != "card_move":
+        return False
+    to_zone = record.get("to_zone") or {}
+    zone = getattr(to_zone.get("zone"), "value", to_zone.get("zone"))
+    if zone != "processing":
+        return False
+    reason = record.get("reason")
+    return getattr(reason, "value", reason) != "USE"
 
 
 def public_face_card_ids(state: Any) -> frozenset[int]:

@@ -145,11 +145,27 @@ def _draw_condition(host: Any, frame: Any) -> bool:
     return _matches(host, frame, "judge")
 
 
-def _arm(player: Any, field: str) -> None:
+_SETTLED_KEY = "lianying_settled"
+"""帧私有：这次使用**已经兑现过** ①② 的位（值 = ``(兑现帧 id, 兑现时的使用序号)``）。
+
+票 04a 的加法（一次操作 = 一次 ``MOVE_AFTER`` 派发）：整条使用链开成一条操作之后，
+"这张牌离开手牌"（手牌 → 处理区）那次移动的 ``MOVE_AFTER`` 挪到了**最终落点之后**——
+晚于「指定目标时」的兑现点。旧形状里它在兑现**之前**被观察到，于是 `_arm` 的
+"已经待生效时不再置位"吞掉了它。为保住同一结果（本票不改行为），兑现过的这次使用
+在**同一条帧**上留一个标记：这次使用自己的后续手牌数变化不再置位。
+子帧（RESOLVE）里的手牌数变化是**另一次**因果操作（帧 id 不同 ⇒ 不匹配），照常置位。
+"""
+
+
+def _arm(host: Any, frame: Any, field: str) -> None:
     """给一个待生效位记下**此刻的使用序号**（``-1`` 之外的任何值都表示"待生效"）。
 
     **已经待生效时不覆盖**：这两个位是"本回合使用的下一张牌"的**一次性座位态**——较早
     那次触发已经锁定了"下一张牌"是哪一张，在它兑现之前再触发只是同一张牌、同一个位。
+
+    **这次使用已经兑现过 ⇒ 不置位**（票 04a）：兑现之后才被观察到的"同一次使用的手牌数
+    变化"（新形状里它挪到了落点之后）在旧形状里发生在兑现之前、被上面那条"不覆盖"吞掉。
+    判据同时比**帧**与**使用序号**，故子帧 / 别的使用里的变化不受影响。
 
     不保留更早序号的后果（qunying 票 12 的根因）：使用某张牌时，它自己"手牌 → 处理区"
     也是手牌数变化，可能再触发一次 ②（例如手牌 1 + 装备 1 + 判定 0：用掉手牌后 ③ 摸牌，
@@ -158,19 +174,22 @@ def _arm(player: Any, field: str) -> None:
     「指定目标时」的 ``used > serial`` 判据对这张牌本身不成立 ⇒ 位被推到下一张牌，
     这张牌（用户局面里的【酒】/【桃】/装备牌）永远等不到兑现。
     """
+    player = host.state.player(int(frame.data[MATCH_OWNER_KEY]))
     if int(getattr(player, field)) >= 0:
+        return
+    if frame.data.get(_SETTLED_KEY) == (frame.frame_id, int(player.used_or_played_ever)):
         return
     setattr(player, field, int(player.used_or_played_ever))
 
 
 def _unlimited(host: Any, frame: Any) -> None:
     """① 置「下一张牌无距离与次数限制」位（纯写座位态，没有牌移动 ⇒ 不会挂起）。"""
-    _arm(host.state.player(int(frame.data[MATCH_OWNER_KEY])), "lianying_unlimited_after")
+    _arm(host, frame, "lianying_unlimited_after")
 
 
 def _chain_flag(host: Any, frame: Any) -> None:
     """② 置「下一张牌指定目标时连环」位。"""
-    _arm(host.state.player(int(frame.data[MATCH_OWNER_KEY])), "lianying_chain_after")
+    _arm(host, frame, "lianying_chain_after")
 
 
 def _draw(host: Any, frame: Any) -> Any:
@@ -223,6 +242,8 @@ def _settle(host: Any, frame: Any) -> None:
     """
     owner = int(frame.data[MATCH_OWNER_KEY])
     player = host.state.player(owner)
+    # 这次使用已经走到兑现点（票 04a）：同一次使用之后才被观察到的"手牌数变化"不再置位。
+    frame.data[_SETTLED_KEY] = (frame.frame_id, int(player.used_or_played_ever))
     if _owed(frame, host, "lianying_chain_after"):
         player.lianying_chain_after = -1
         for target in tuple(frame.data.get("targets", ())):

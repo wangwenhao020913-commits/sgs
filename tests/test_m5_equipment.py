@@ -559,13 +559,13 @@ def test_losing_silver_lion_recovers_one_through_the_recover_frame():
     ), "RECOVER_VALUE 时机照常派发"
 
 
-def test_replacing_silver_lion_recovers_before_the_new_equipment_enters():
-    """票 06：用**新**装备牌顶替白银狮子时，它"失去装备 ⇒ 回复 1 点"要先结算完。
+def test_replacing_silver_lion_recovers_after_the_new_equipment_enters():
+    """票 06 / 票 11：顶替 = **一个操作、一次派发**（spec §1 D5），回复因此在两条移动之后结算。
 
-    记录流次序必须是：旧装备进弃牌堆 → ``hp x→x+1``（RECOVER 帧的结算）→ 新装备进装备区。
-    修前 ``move_used_card_to_equip_zone`` 丢掉旧装备那次移动的 ``"stay"``，于是同一趟里
-    接着把新装备 ``PUT`` 进槽——记录流里新装备的 ``card_move`` 排在 ``hp_change`` **之前**
-    （``hp`` 数值与帧数都不变，故旧回归看不见）。
+    记录流次序必须是：旧装备进弃牌堆 → 新装备进装备区 → ``hp x→x+1``（RECOVER 帧的结算）。
+    票 03 的 D5 把顶替合成一条操作里的两条移动（官方 2018 逐字「同時對這兩張牌開始移動結算」），
+    【白银狮子】的"失去装备 ⇒ 回复 1 点"只能在整个操作结束后派发一次——**这是 D5 的必然结果，
+    不是回归**。旧断言钉的是合成前逐条派发的次序（旧离场 → 回复 → 新入场），已随 D5 作废。
     """
     engine = _play_cards(
         [
@@ -577,10 +577,10 @@ def test_replacing_silver_lion_recovers_before_the_new_equipment_enters():
 
     assert _equip_replacement_order(engine) == [
         ("leave", (SILVER[0],)),
-        ("hp", 0, 1, 2),
         ("enter", (EIGHT_DIAGRAMS[0],)),
-    ], "次序 = 旧装备离场 → 回复 → 新装备入场（比较序列本身，不排序）"
-    # 本票只修**顺序**：`hp` 的数值与 `RECOVER` 帧数一个是 1 → 2、一个是恰好一张，都不许变。
+        ("hp", 0, 1, 2),
+    ], "次序 = 旧装备离场 → 新装备入场 → 回复（比较序列本身，不排序）"
+    # 次序变了，数值不许变：`hp` 仍是 1 → 2，`RECOVER` 帧恰好一张。
     assert engine.state.player(0).hp == 2
     assert _hp_deltas(engine) == [(0, 1, 2)]
     assert len(_frames(engine, FrameKind.RECOVER)) == 1

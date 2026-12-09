@@ -62,7 +62,7 @@ from .catalog import (
     hero_card_zone_key,
 )
 from .flow import FlowAnswers, PickCards, PickProvide, SkillFlow, provide_face
-from .move_after import MoveEvent, move_event
+from .move_after import move_event, operation_steps
 
 __all__ = [
     "JINFAN",
@@ -232,10 +232,13 @@ def _any_card_names(state: GameState) -> tuple[str, ...]:
     return tuple(dict.fromkeys(card.name for card in state.cards))
 
 
-def _own_zone_left(host: Any, frame: Any) -> bool:
-    """触发条件：这次移动的来源区**就是我的**【锦帆】放置区。
+def _jinfan_zone_steps(host: Any, frame: Any, owner: int) -> tuple[Any, ...]:
+    """这次派发里**离开我的【锦帆】区**的那些步骤（票 03：按**整条操作**读）。
 
-    三段（票面 §1「要做什么」3）：
+    票 03 把"一次因果操作"的多条移动合成一次 ``MOVE_AFTER`` 派发之后，"铃离开武将牌上"
+    那一步不一定是**首条**移动（丈八蛇矛的两张来源可以是一张手牌 + 一张铃，而
+    ``virtual_sources`` 按 id 排序、来源区顺序与它无关）——只读 ``MoveEvent`` 的首条兼容
+    字段会让③静默不触发。故这里遍历 ``operation_steps(move_event(frame))``：
 
     - ``from_zone.zone is Zone.HERO``——铃离开的是武将牌上；
     - ``from_zone.skill_instance == hero_card_zone_key(owner, JINFAN)``——是**这条技能**开的
@@ -243,25 +246,38 @@ def _own_zone_left(host: Any, frame: Any) -> bool:
     - ``zone.owner == owner``——「你的铃」= **你自己放的**牌，不是宿主座位
       （规则 §十五 / `hero_card_zone_key` 的口径；区键的第一段就是放置者）。
 
+    只有 ``from_zone`` 一侧：今天的牌面 / 实现都只把"离开"算触发（置入 / 移入铃区不触发），
+    ``to_zone`` 不参与判据（与票 03 之前逐字相同）。
+    """
+    zone_key = hero_card_zone_key(owner, JINFAN)
+    found: list[Any] = []
+    for step in operation_steps(move_event(frame)):
+        source = step.from_zone
+        if source.zone is not Zone.HERO:
+            continue
+        if source.skill_instance != zone_key:
+            continue
+        if source.seat is None:
+            continue
+        zone = host.state.player(source.seat).hero_cards.get(source.skill_instance)
+        if zone is not None and int(zone.owner) == owner:
+            found.append(step)
+    return tuple(found)
+
+
+def _own_zone_left(host: Any, frame: Any) -> bool:
+    """触发条件：这次派发里**任一步**的来源区就是我的【锦帆】放置区（票 03：按操作读）。
+
+    三段判据见 :func:`_jinfan_zone_steps`（票 03 之前是"这次移动的 ``from_zone``"，
+    多段操作里那只是首条移动，会漏掉铃那一步）。
+
     **不**包含失去技能 / 阵亡清场：那两条发生时本技能的实例已经不在（清区走上层入口），
     钩子不会被派发——这里不写第二份判据（G11）。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
-    owner = int(owner)
-    event = move_event(frame)
-    if event is None:
-        return False
-    source = event.from_zone
-    if source.zone is not Zone.HERO:
-        return False
-    if source.skill_instance != hero_card_zone_key(owner, JINFAN):
-        return False
-    if source.seat is None:
-        return False
-    zone = host.state.player(source.seat).hero_cards.get(source.skill_instance)
-    return zone is not None and int(zone.owner) == owner
+    return bool(_jinfan_zone_steps(host, frame, int(owner)))
 
 
 def _jinfan_gain(host: Any, frame: Any) -> Any:
@@ -280,12 +296,18 @@ def _jinfan_gain(host: Any, frame: Any) -> Any:
     一声不响：公告的判据是"可见效果真的发生了"（``Hook.announce`` 的同一口径），不是
     "钩子跑过了"。
     """
-    event: MoveEvent | None = move_event(frame)
-    if event is None:
+    if move_event(frame) is None:
         return None
     owner = int(frame.data["skill_owner"])
     gained: list[int] = frame.data.setdefault(_JINFAN_GAINED, [])
-    for index, card in enumerate(event.cards):
+    # **离开铃区那一（几）步的牌**，不是"这次派发的首条兼容字段"（票 03）：一次操作可以有
+    # 多条移动，铃那一步可能排在后面（丈八的多源转化按来源 id 排序）。
+    leaving = [
+        card
+        for step in _jinfan_zone_steps(host, frame, owner)
+        for card in step.cards
+    ]
+    for index, card in enumerate(leaving):
         card_id = int(card.card_id)
         if card_id in gained:
             continue
@@ -302,7 +324,7 @@ def _jinfan_gain(host: Any, frame: Any) -> Any:
             announcer = getattr(host, "announce_skill", None)
             if announcer is not None:
                 announcer(owner, JINFAN)
-        if index + 1 < len(event.cards):
+        if index + 1 < len(leaving):
             # 按**事件内下标**判"还有没有下一张"（与帧私有游标 ``gained`` 是两个单位：
             # 游标记的是"已检索过的牌 id"，可以跨重入累积，不能拿来跟本次事件长度比）。
             # 还有下一张 ⇒ 让「获得牌后」一类子帧先把这一次结算完（挂起可跨重入）。

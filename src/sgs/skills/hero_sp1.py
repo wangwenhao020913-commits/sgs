@@ -55,6 +55,7 @@ from sgs.effects import (
 )
 from sgs.resolution import Control, Frame
 from sgs.state import (
+    CardRef,
     CardTag,
     FrameKind,
     GameState,
@@ -83,7 +84,7 @@ from .catalog import (
 )
 from .flow import PickOption, PickSeats, SkillFlow
 from .limits import _paoxiao_announces_own_slash, _paoxiao_count_limit
-from .move_after import gains_card, move_event
+from .move_after import gained_cards, gains_card, move_event, operation_steps
 
 __all__ = [
     "BAOBIAN",
@@ -201,13 +202,31 @@ def _tagged_cards(state: GameState, seat: int, tag_type: CardTagType) -> tuple[i
     )
 
 
+def _hand_leavers(event: Any, owner: int) -> tuple[CardRef, ...]:
+    """这条操作里**离开我的手牌**的牌（寿命②的判据；手牌 → 自己的手牌如重排不算）。
+
+    **票 04b：读整条操作**（``operation_steps``）。一次跨区分组的操作里，"离开手牌"那一步
+    可能不是首条移动（首条 = 装备区那组）；只读 ``MoveEvent`` 的兼容字段会漏清标记。
+    逐条判据不变：来源是 ``(HAND, owner)`` ∧ 去向不是 ``(HAND, owner)``。
+    """
+    found: list[CardRef] = []
+    seen: set[int] = set()
+    for step in operation_steps(event):
+        if step.from_zone.zone is not Zone.HAND or step.from_zone.seat != owner:
+            continue
+        if step.to_zone.zone is Zone.HAND and step.to_zone.seat == owner:
+            continue
+        for card in step.cards:
+            if card.card_id in seen:
+                continue
+            seen.add(card.card_id)
+            found.append(card)
+    return tuple(found)
+
+
 def _leaves_my_hand(event: Any, owner: int) -> bool:
-    """这次移动是不是"牌离开我的手牌"（寿命②的判据；手牌 → 自己的手牌如重排不算）。"""
-    if event.from_zone.zone is not Zone.HAND or event.from_zone.seat != owner:
-        return False
-    return not (
-        event.to_zone.zone is Zone.HAND and event.to_zone.seat == owner
-    )
+    """这次操作里有没有"牌离开我的手牌"（寿命②的布尔版）。"""
+    return bool(_hand_leavers(event, owner))
 
 
 def _zishu_move_condition(host: Any, frame: Frame) -> bool:
@@ -227,29 +246,36 @@ def _zishu_move_condition(host: Any, frame: Frame) -> bool:
 
 
 def _zishu_move(host: Any, frame: Frame) -> Control:
-    """一次移动里的三段（互斥，按事件判）：
+    """一次移动里的三段（互斥，按事件判；**票 04b 起按整条操作判**）：
 
     - **离开我的手牌** ⇒ 寿命②：清掉这批牌上的「自书」标记（``LEAVE_ZONE`` 的触发点由
       载体自己调——登记表不替它接）；
     - **回合外获得** ⇒ ①：给这次获得的**每一张**牌打标记（逐张，用户裁定"给这个牌一个标记"）；
     - **自己的回合内获得** ⇒ ②：摸一张（单独一次摸牌，防自递归）。
+
+    跨区分组的操作里"离开手牌"与"获得"都可能不在首条移动上，故两处都读
+    :func:`~sgs.skills.move_after.operation_steps` / ``gained_cards``，不再读兼容字段。
     """
     owner = int(frame.data["skill_owner"])
     event = move_event(frame)
     if event is None:
         return None
-    if _leaves_my_hand(event, owner):
-        host.clear_card_tags(CardTagClear.LEAVE_ZONE, cards=event.card_ids)
-    if not gains_card(event, owner):
+    leavers = _hand_leavers(event, owner)
+    if leavers:
+        host.clear_card_tags(
+            CardTagClear.LEAVE_ZONE, cards=tuple(card.card_id for card in leavers)
+        )
+    gained = gained_cards(event, owner)
+    if not gained:
         return None
     state = host.state
     if state.turn_seat is None:
         # 没有"当前回合角色"（开局发牌一类）：既不是"其他角色的回合"、也不是"你的回合"。
         return None
     if int(state.turn_seat) != owner:
-        for card_id in event.card_ids:
+        for card in gained:
             host.add_card_tag(
-                int(card_id),
+                int(card.card_id),
                 CardTag(tag_type=ZISHU_TAG, owner=owner, skill_id=ZISHU),
             )
         return None
@@ -280,7 +306,7 @@ def _zishu_discard(host: Any, frame: Frame) -> Control:
     """① 把**本回合获得的那些牌**（= 带标记的手牌）置入弃牌堆。
 
     这批牌在飞帧里定格（``_ZISHU_BATCH``）：弃置会内联派发"失去牌后"并可能挂起，
-    续跑时按同一批牌重入（``move_in_frame`` 用 ``_MOVE_DONE`` 认出"这次移动已搬完"）。
+    续跑时按同一批牌重入（``move_in_frame`` 用 ``_OPERATION_CURSOR`` 认出"这次移动已搬完"）。
     """
     owner = int(frame.data["skill_owner"])
     state = host.state
@@ -325,9 +351,13 @@ def _zishu_sweep(host: Any, frame: Frame) -> None:
     return None
 
 
-def _zishu_event_key(event: Any) -> tuple[Any, ...]:
-    """一次获得事件的帧内去重键（同一个帧会被多次移动复用 ⇒ 不能只看"摸过没有"）。"""
-    return (event.to_zone.seat, event.card_ids)
+def _zishu_event_key(event: Any, owner: int) -> tuple[Any, ...]:
+    """一次获得事件的帧内去重键（同一个帧会被多次移动复用 ⇒ 不能只看"摸过没有"）。
+
+    票 04b：键 = **这条操作里实际进 ``owner`` 手牌的那批牌**（``gained_cards``），不再取
+    首条移动的 ``to_zone`` / ``cards``——跨区分组的操作里"获得"那一步可能不是首条。
+    """
+    return (owner, tuple(int(card.card_id) for card in gained_cards(event, owner)))
 
 
 def _zishu_draw(host: Any, frame: Frame, owner: int, event: Any) -> Control:
@@ -336,7 +366,7 @@ def _zishu_draw(host: Any, frame: Frame, owner: int, event: Any) -> Control:
     重入纪律（照【展骥】`_zhanji`）：``_ZISHU_LAST`` 按事件去重，``_ZISHU_GUARD`` 在嵌套
     派发期间置位（自书自己摸的那一张不再触发自己）。
     """
-    key = _zishu_event_key(event)
+    key = _zishu_event_key(event, owner)
     if frame.data.get(_ZISHU_LAST) == key:
         # 挂起后的续跑：同一次事件已经摸过，收掉 guard 返回（既不重摸也不多问）。
         frame.data.pop(_ZISHU_GUARD, None)
@@ -418,13 +448,38 @@ def _yingyuan_source_ids(card: Any) -> tuple[int, ...]:
     return (int(card.card_id),)
 
 
+def _yingyuan_discard_step(event: Any, card: Any) -> Any:
+    """这条操作里"这张使用牌**落进弃牌堆**"的那一步（票 04：判据读整条操作）。
+
+    票 04 把整条使用链（手牌 → 处理区 → 弃牌堆）装成**一条操作**，``MOVE_AFTER`` 的载荷
+    首条兼容字段因此是"手牌 → 处理区"那一步（``to_zone = 处理区``）——只读首条的话，应援
+    永远不会触发。判据改为遍历 ``operation_steps``：找 ``reason = USE`` ∧ 落点弃牌堆 ∧
+    这批牌正是本次使用的那张（虚拟牌 = 它的来源实体牌）的那一步。
+
+    多源转化（丈八的来源跨手牌 / 牌堆顶）时，来源实体牌可能分在**多条**步骤里；应援只认
+    整批来源都进了弃牌堆的那一步（即最终落点那一步）。
+    """
+    if event is None:
+        return None
+    wanted = _yingyuan_source_ids(card)
+    for step in operation_steps(event):
+        if step.reason is not MoveReason.USE:
+            continue
+        if step.to_zone.zone is not Zone.DISCARD:
+            continue
+        if tuple(step.card_ids) != wanted:
+            continue
+        return step
+    return None
+
+
 def _yingyuan_condition(host: Any, frame: Frame) -> bool:
     """触发条件：**我的回合**里，这张我使用的牌**刚进弃牌堆**，且该牌名还没发动过。
 
     判据全是帧载荷上的事实（不认技能名）：
-    ① ``MoveEvent.reason is USE``（用到弃牌堆，不是弃置 / 判定 / 置入）；
-    ② ``to_zone`` 是弃牌堆；③这批牌就是本次使用的那张（虚拟牌 = 它的来源实体牌）；
-    ④ 回合角色是我；⑤ 场上有其他存活角色；⑥ 该牌名本回合还没发动过。
+    ① 操作里有一步 ``reason = USE`` 且 ``to_zone`` 是弃牌堆（票 04 起读整条操作，不读首条：
+       首条是"手牌 → 处理区"）；②这步的牌就是本次使用的那张（虚拟牌 = 它的来源实体牌）；
+    ③ 回合角色是我；④ 场上有其他存活角色；⑤ 该牌名本回合还没发动过。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
@@ -432,9 +487,7 @@ def _yingyuan_condition(host: Any, frame: Frame) -> bool:
     owner = int(owner)
     state = host.state
     event = move_event(frame)
-    if event is None or event.reason is not MoveReason.USE:
-        return False
-    if event.to_zone.zone is not Zone.DISCARD:
+    if event is None:
         return False
     if state.turn_seat is None or int(state.turn_seat) != owner:
         return False
@@ -446,7 +499,7 @@ def _yingyuan_condition(host: Any, frame: Frame) -> bool:
     card = _yingyuan_used_card(frame)
     if card is None:
         return False
-    if tuple(event.card_ids) != _yingyuan_source_ids(card):
+    if _yingyuan_discard_step(event, card) is None:
         return False
     if not _other_alive_seats(state, frame, owner, ()):
         return False
@@ -457,7 +510,7 @@ def _yingyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
     """提交点：**先占位**（发动即占，用户 2026-11-18 签 Q7），再把那张牌交给目标。
 
     交出的牌必须**仍在弃牌堆**（结算期间可能被别人的技能拿去 —— 那时零副作用返回，
-    占位照旧：这次发动已经发生）。
+    占位照旧：这次发动已经发生）。要交的是**落进弃牌堆那一步**的实体牌（票 04：不读首条）。
     """
     owner = int(frame.data["skill_owner"])
     target = int(answers["seat"][0])
@@ -475,10 +528,15 @@ def _yingyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
                 player.yingyuan_names = (*player.yingyuan_names, name)
     if frame.data.get(_YINGYUAN_MOVED):
         return None
+    card = _yingyuan_used_card(frame)
+    step = _yingyuan_discard_step(event, card) if card is not None else None
+    if step is None:
+        frame.data[_YINGYUAN_MOVED] = True
+        return None
     ids = tuple(
-        int(card_id)
-        for card_id in event.card_ids
-        if locate(state, int(card_id)).zone is Zone.DISCARD
+        int(used.card_id)
+        for used in step.cards
+        if locate(state, int(used.card_id)).zone is Zone.DISCARD
     )
     if not ids:
         frame.data[_YINGYUAN_MOVED] = True

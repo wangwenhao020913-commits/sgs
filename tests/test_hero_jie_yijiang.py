@@ -2981,7 +2981,7 @@ def test_jie_chenqun_wording_is_its_own_row():
 # （`02-guyong.md` Q3 = A）、「至多 N 名」= 上限 + 可放弃（N = 展示那一刻的手牌数、含自己）。
 #
 # 判据全走**外部缝**：询问（`SKILL_ACTIVATION` / `SELECT_OPTIONS` 与其 `skill_id`）、
-# 记录流里的 `card_reveal` / `card_move`、座位上的手牌。不断言内部结构，也不 mock。
+# 记录流里的 `show` / `card_move`、座位上的手牌。不断言内部结构，也不 mock。
 # ===========================================================================
 
 JIE_BINGYI = "hero.jie_guyong_mobile.bingyi"
@@ -3074,10 +3074,15 @@ def _bingyi_seat_queries(engine) -> list:
 
 
 def _bingyi_reveals(engine) -> list[tuple[int, int]]:
-    """记录流里的 ``card_reveal``（``(座位, 牌 id)``，按出现顺序）。"""
+    """记录流里的 ``show`` 摊平后的 ``(座位, 牌 id)``（按出现顺序）。
+
+    一条 ``show`` 可以带**一批**牌（bug2 起「展示所有手牌」是一批一条），故必须摊平
+    ``record.cards``——只看 ``cards[0]`` 会漏掉同一条里的其余牌。
+    """
     return [
-        (record.seat, record.card.card_id)
-        for record in _jie_deltas(engine, "card_reveal")
+        (record.seat, card.card_id)
+        for record in _jie_deltas(engine, "show")
+        for card in record.cards
     ]
 
 
@@ -3127,7 +3132,7 @@ def test_jie_bingyi_accepts_a_hand_that_is_uniform_in_colour_or_in_category():
     assert jie_query is not None, "界版：类别全同 ⇒ 条件成立、出座位多选面"
     assert (jie_query.min_selected, jie_query.max_selected) == (1, 2)
     assert sorted(_bingyi_reveals(jie)) == sorted((0, card_id) for card_id in mine), (
-        f"展示段照旧逐张亮出：{_bingyi_reveals(jie)}"
+        f"展示段整批亮出：{_bingyi_reveals(jie)}"
     )
 
     ol, ol_query = _bingyi_run_uniform(mine, hero=OL_GUYONG)

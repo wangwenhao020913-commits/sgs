@@ -73,7 +73,7 @@ from .catalog import (
     hero_card_zone_key,
 )
 from .flow import SkillFlow, zero_step_effect
-from .move_after import move_event
+from .move_after import move_event, operation_steps
 
 __all__ = [
     "POJUN_FLOW",
@@ -565,19 +565,28 @@ def _shangshi_needs_cards(state: GameState, seat: int) -> bool:
 
 
 def _lost_hand_cards(frame: Frame, seat: int) -> bool:
-    """这次移动让 ``seat`` 的**手牌**变少了吗（装备区 / 判定区不算）。
+    """这条操作让 ``seat`` 的**手牌**变少了吗（装备区 / 判定区不算）。
 
     与 :func:`~sgs.skills.move_after.loses_card` 的分工：那一条把"离开装备区"也算失去
     （【枭姬】要的语义；去向在本人的手牌 / 装备区之外时，2026-12-08 专有规则），而【伤逝】
-    的判据是**手牌数**——X 一直是"已损失体力值"，装备区那张牌离开了也不改变手牌数。故本函数只认 ``from_zone == (HAND, seat)`` 且去向**不是**
-    自己的手牌区（重排 / 整理一类没有离开，账本「交给别人的手牌也算失去」）。
+    的判据是**手牌数**——X 一直是"已损失体力值"，装备区那张牌离开了也不改变手牌数。故本函数只认
+    来源是 ``(HAND, seat)``、去向**不是**自己的手牌区的那一步（重排 / 整理一类没有离开，账本
+    「交给别人的手牌也算失去」）。
+
+    **票 04b：读整条操作**（``operation_steps``）。一次跨区分组的操作里，"离开手牌"那一步
+    可能不是首条移动（首条 = 装备区那组）；只读 ``MoveEvent`` 的兼容字段会漏掉这一问。
+    逐条判据不变（来源 / 去向都按**每一步**判）。
     """
     move = move_event(frame)
     if move is None:
         return False
-    if move.from_zone.zone is not Zone.HAND or move.from_zone.seat != seat:
-        return False
-    return not (move.to_zone.zone is Zone.HAND and move.to_zone.seat == seat)
+    for step in operation_steps(move):
+        if step.from_zone.zone is not Zone.HAND or step.from_zone.seat != seat:
+            continue
+        if step.to_zone.zone is Zone.HAND and step.to_zone.seat == seat:
+            continue
+        return True
+    return False
 
 
 def _shangshi_move_condition(host: Any, frame: Frame) -> bool:
@@ -649,10 +658,20 @@ _SHANGSHI_DONE = "shangshi:done:"
 
 
 def _shangshi_trigger_key(frame: Frame) -> str:
-    """这一次触发的帧内游标键（同一帧的两次"失去手牌"互不干扰）。"""
+    """这一次触发的帧内游标键（同一帧的两次"失去手牌"互不干扰）。
+
+    键里的"这批牌"取**整条操作**的全部实体牌（票 04b）：一次操作 = 一次派发，跨区分组
+    的操作里首条移动的牌不足以标识这次触发（两次派发可能共享首条的那批）。
+    """
     move = move_event(frame)
     cards = (
-        ",".join(str(int(card.card_id)) for card in move.cards) if move is not None else ""
+        ",".join(
+            str(int(card.card_id))
+            for step in operation_steps(move)
+            for card in step.cards
+        )
+        if move is not None
+        else ""
     )
     return f"{_SHANGSHI_DONE}{cards}"
 

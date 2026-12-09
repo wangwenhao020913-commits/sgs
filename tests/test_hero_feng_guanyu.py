@@ -1,7 +1,7 @@
 """自制包·锋·关羽：【单骑】/【义云】/【心汉】（feng-guanyu 票 01；用户 2026-11-20 逐条签）。
 
 判据一律走**外部缝**：询问种类与载荷（``SKILL_ACTIVATION`` / ``SELECT_OPTION`` /
-``SELECT_CARDS`` / ``DODGE`` / ``RESPOND``）、候选集合、``card_reveal`` / ``card_move`` /
+``SELECT_CARDS`` / ``DODGE`` / ``RESPOND``）、候选集合、``show`` / ``card_move`` /
 ``skill_suppress`` 记录、引擎公开读口（``sgs.skills.yiyun_recorded_suits``）与终局状态
 （手牌 / 弃牌堆 / 势力 / 失效记录）；不读回调内部结构。
 
@@ -36,6 +36,8 @@ from sgs.state import (
     SelectOptions,
     SkillSuppressionScope,
     UseCard,
+    Zone,
+    ZoneRef,
 )
 from sgs.timing import Timing
 
@@ -426,9 +428,9 @@ def test_yiyun_reveals_and_records_suits_and_asks_the_red_branch():
         engine.state.card(red_hand[0]).suit,
     ), "记录 = 本次展示的牌的花色（集合）"
     assert any(
-        getattr(record, "delta_type", None) == "card_reveal"
+        getattr(record, "delta_type", None) == "show"
         for record in engine.records
-    ), "展示走 card_reveal（不移动牌）"
+    ), "展示走 show（不移动牌）"
     query = engine.pending
     assert [a.choice for a in query.legal_actions if isinstance(a, SelectOption)] == [
         "yiyun:draw_two",
@@ -438,6 +440,41 @@ def test_yiyun_reveals_and_records_suits_and_asks_the_red_branch():
         "yiyun:draw_two": "甲：摸两张牌",
         "yiyun:recover_one": "乙：回复1点体力",
     }, "按钮文案是中文（用户 2026-11-20 点名；不是选项 id 原文）"
+
+
+def test_yiyun_reveals_all_hand_cards_in_one_show():
+    """「展示所有手牌」没写"依次展示" ⇒ **一条** ``show`` 带齐全部手牌（bug2 的用户规则）。
+
+    用户原话（2026-12-10）：「凡是没说依次展示的，那就是一下子全展示」。逐张 ``show``
+    会让前端展示队列一条一条停 ⇒ 报障的"一张一张展示"。``from_zone`` 仍是 ``hand@0``
+    （票 12：牌此刻在手牌），牌序 = 手牌序（确定性）。
+    """
+    probe = build_state(pack=PACK, seats=[SeatSpec(), SeatSpec()])
+    reds = [card.card_id for card in probe.cards if card.color is Color.RED][:2]
+    black = next(card.card_id for card in probe.cards if card.color is Color.BLACK)
+    hand = (*reds, black)
+    assert len(hand) == 3
+    engine = _yiyun_engine(hand)
+    hand_before = len(engine.state.player(0).hand)
+    _damage(engine, source=0)
+    run_until(
+        engine,
+        [_Driver(), _Driver(), _Driver(), _Driver()][: len(engine.state.players)],
+        # 混色 ⇒ 摸「记录的花色数」张（2 张）后清空；摸完就是判定点。
+        lambda e: len(e.state.player(0).hand) > hand_before,
+    )
+
+    shows = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "show"
+    ]
+    assert len(shows) == 1, f"整批一次展示（一条 show）；实得 {len(shows)} 条"
+    assert shows[0].seat == 0, "展示者 = 义云持有者"
+    assert [int(card.card_id) for card in shows[0].cards] == list(hand), (
+        f"这一条 show 带齐三张、按手牌序；实得 {[c.card_id for c in shows[0].cards]}"
+    )
+    assert shows[0].from_zone == ZoneRef(Zone.HAND, 0), "from_zone = hand@0"
 
 
 def test_yiyun_mixed_record_draws_the_number_of_recorded_suits_and_clears():
@@ -573,7 +610,7 @@ def test_yiyun_triggers_once_per_turn():
     reveals_before = sum(
         1
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     )
     _damage(engine, source=0)
     run_until(
@@ -584,7 +621,7 @@ def test_yiyun_triggers_once_per_turn():
     reveals_after = sum(
         1
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_reveal"
+        if getattr(record, "delta_type", None) == "show"
     )
     assert reveals_after == reveals_before, "本回合第二次伤害不再展示 / 记录"
 

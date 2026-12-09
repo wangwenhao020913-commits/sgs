@@ -126,6 +126,7 @@ from sgs_web.projection import (  # noqa: E402
     decorate_records_card_tags,
     decorate_records_captions,
     decorate_records_designations,
+    decorate_records_holds,
     issued_manifest,
     live_tag_deltas_after,
     life_loss_events_after,
@@ -1074,6 +1075,10 @@ class GameRegistry:
             state=session.engine.state,
             heroes=load_hero_tables(session.pack.pack_id),
         )
+        # 票 07（spec D8）：展示 / 亮出的**硬停**是播放参数（`hold_ms`），只贴网页载荷——
+        # 不进记录流 / 金录像 / 引擎。回放路径（`replay.load_run`）调的是同一个函数，
+        # 实时局与回放页因此算出同一个停留时长。
+        decorate_records_holds(records)
         # 票 12：借刀的 A→B 线。附带指定只活在动作记录（非本人应答被裁掉）与帧私有里，
         # 时机记录自己的 `targets` 只有 A；故扫描**未裁剪**的引擎记录，把最近一条 accepted
         # `UseCard` 的 `designations` 贴到紧随其后的 `USE_DESIGNATE_TARGET` 网页载荷上。

@@ -1850,7 +1850,7 @@ def test_duanliang_is_a_single_source_conversion_with_a_distance_limit_modifier(
     definition = CATALOG[DUANLIANG]
 
     assert definition.virtual_type_ids == ("supply_shortage",), "产物牌名 =【兵粮寸断】"
-    assert definition.virtual_source_count == 1, "单源（恒 1 张）"
+    assert definition.virtual_source_counts == (1,), "单源（恒 1 张）"
     assert definition.locked is False and definition.preactivated is False
     assert {modifier.point for modifier in definition.modifiers} == {
         ModifierPoint.CANDIDATES,
@@ -3282,7 +3282,7 @@ def test_jiuchi_is_a_single_source_wine_conversion():
     assert definition.locked is False, "牌面写「可以」⇒ 非锁定"
     assert definition.hooks == () and flow_for(JIUCHI) is None
     assert definition.virtual_type_ids == ("wine",)
-    assert definition.virtual_source_count == 1
+    assert definition.virtual_source_counts == (1,)
 
 
 def test_jiuchi_requirement_is_the_card_text():
@@ -3525,7 +3525,8 @@ def test_jijiu_still_offers_a_transformed_peach_in_the_near_death_window():
     )
 
     offers = near_death_conversion_offers(state, 0, 1)
-    assert (PEACH_160, "hero.huatuo.jijiu", "peach") in offers
+    # 票 10 起来源是**一组**：单源转化恒 1 张，故这里**逐字**相等（不是"含有一条"）。
+    assert offers == (((PEACH_160,), "hero.huatuo.jijiu", "peach"),)
     actions = _near_death_actions(state, 0, dying=1)
     assert any(
         isinstance(action, UseCard)
@@ -3549,8 +3550,8 @@ def test_jie_longdan_wine_to_peach_still_appears_in_the_near_death_window():
         turn_seat=1,
     )
 
-    assert (WINE_160, "hero.jie_zhaoyun.longdan", "peach") in near_death_conversion_offers(
-        state, 0, 1
+    assert near_death_conversion_offers(state, 0, 1) == (
+        ((WINE_160,), "hero.jie_zhaoyun.longdan", "peach"),
     )
     assert any(
         isinstance(action, UseCard)
@@ -6115,7 +6116,13 @@ def test_dimeng_reentry_after_the_cost_is_paid_does_not_recheck_affordability():
         }
     )
     host = SimpleNamespace(
-        state=state, move_in_frame=lambda *args, **kwargs: None, suspended=lambda answer: False
+        state=state,
+        move_in_frame=lambda *args, **kwargs: None,
+        # 票 03 起「一次按来源区搬一批牌」= 一条操作（``_move_by_source`` 会开 / 关它）：
+        # 这里的 host 是**手工替身**，补齐引擎的同名入口（零动作，断言与本票无关）。
+        begin_operation=lambda *args, **kwargs: None,
+        end_operation=lambda *args, **kwargs: None,
+        suspended=lambda answer: False,
     )
     assert _dimeng_effect(host, frame, {}) is None, "重入照常把交换走完，不误抛"
 

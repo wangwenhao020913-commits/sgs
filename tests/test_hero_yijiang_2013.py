@@ -16,7 +16,7 @@
 3. **峻刑 Q1**：目标那张手牌的大类必须与你弃置的**每一张**都不同（弃基本 ⇒ 目标基本牌不算）；
 4. **峻刑 Q2 / 御策 Q5**：闭集收窄到只剩一项时**仍然问**；
 5. **峻刑 Q3**：等量 = 实际弃置张数（翻面 + 摸 X）；
-6. **御策 Q6**：展示只落 ``card_reveal``，牌不离开手牌；
+6. **御策 Q6**：展示只落 ``show``，牌不离开手牌；
 7. **御策 Q4**：没有伤害来源时整条不触发；
 8. **御策 Q5**：整次伤害一起防止 / 回复 1 点（多点伤害只触发一次）。
 """
@@ -434,8 +434,8 @@ def test_yuce_reveals_a_hand_card_and_the_source_discards_a_different_category()
     source = _YuceSource("yuce:discard")
     _run_yuce(engine, owner=_YuceOwner(card=shown), source=source)
 
-    reveals = [record for record in _deltas(engine, "card_reveal") if record.card.card_id == shown]
-    assert len(reveals) == 1, "展示落一条 card_reveal"
+    reveals = [record for record in _deltas(engine, "show") if record.cards[0].card_id == shown]
+    assert len(reveals) == 1, "展示落一条 show"
     assert shown in engine.state.player(0).hand, "展示不移动牌（Q6）"
     assert tuple(source.choice_queries[0].options) == ("yuce:discard", "yuce:recover")
     assert [slot.card.card_id for slot in source.pick_queries[0].slots] == [equip]

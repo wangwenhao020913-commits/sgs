@@ -1,14 +1,14 @@
 """M5-06：【火攻】——亮牌 / 同花色弃牌 / 火焰伤害（spec D10 / §5.1.4 / §6 A1）。
 
 落点 = 库门面（主缝）：``Engine.from_state`` 的人为局面 + ``legal_actions_for`` 的候选面
-（第 0 层目标过滤）+ 记录流（``card_reveal`` 公开 delta / ``card_move`` / ``hp_change``）
+（第 0 层目标过滤）+ 记录流（``show`` 公开 delta / ``card_move`` / ``hp_change``）
 + ``_FrameSpy``（伤害帧私有事实 ``source`` / ``nature`` / ``channel``）+ 投影（``project``）。
 
 钉住的合同（D10 / §5.1.4）：
 
 1. 目标须**有手牌**才能被指定（新 target filter），**可以指定自己**；无手牌者不在候选内；
 2. 结算时目标没有手牌（例：仅剩一张火攻时对自己使用）⇒ 无亮牌步、无伤害，火攻进弃牌堆；
-3. 目标亮 **1 张**手牌（目标自己选），亮牌是**公开事实**（``card_reveal`` delta），
+3. 目标亮 **1 张**手牌（目标自己选），亮牌是**公开事实**（``show`` delta，``from_zone=hand``），
    牌仍留在手里；未亮出的手牌不进任何公开 delta、投影里只有张数；
 4. 使用者可以弃一张**同花色**手牌造成 1 点火焰伤害（来源 = 使用者、渠道 = 火攻本体；
    进入统一伤害管线）；**即使有同花色也可以放弃**；没有同花色 ⇒ 只能放弃；
@@ -33,6 +33,8 @@ from sgs.state import (
     SelectCards,
     UseCard,
     WindowCause,
+    Zone,
+    ZoneRef,
     project,
 )
 
@@ -355,12 +357,14 @@ def test_fire_attack_reveals_exactly_one_card_as_a_public_record():
     assert reveal_queries[0].actor == 1, "亮牌的选择权在**目标**自己"
     assert _select_queries(user) == [], "使用者没有同花色牌 ⇒ 不问他"
 
-    reveals = _deltas(engine, "card_reveal")
+    reveals = _deltas(engine, "show")
     assert len(reveals) == 1, "亮牌恰好一条公开记录"
     reveal = reveals[0]
-    assert (reveal.seat, reveal.card.card_id) == (1, SPADES[0])
-    assert Suit(reveal.card.suit) is Suit.SPADE
+    assert (reveal.seat, tuple(card.card_id for card in reveal.cards)) == (1, (SPADES[0],))
+    assert reveal.from_zone == ZoneRef(Zone.HAND, 1), "手牌展示的 from_zone 带持有者座位"
+    assert Suit(reveal.cards[0].suit) is Suit.SPADE
     assert reveal.frame_id == _resolution_frame_id(engine), "公开记录属于这次结算帧"
+    assert _deltas(engine, "card_reveal") == [], "旧的 card_reveal 不再由新代码发出"
 
     assert tuple(engine.state.player(1).hand) == before, "亮牌不搬牌：手牌原样留在手里"
 
@@ -397,10 +401,11 @@ def test_the_public_reveal_round_trips_through_the_journal(tmp_path: Path):
     reveals = [
         record
         for record in records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
     ]
     assert len(reveals) == 1
-    assert reveals[0].card.card_id == SPADES[0]
+    assert reveals[0].cards[0].card_id == SPADES[0]
+    assert reveals[0].from_zone == ZoneRef(Zone.HAND, 1)
     assert dump_journal(records) == engine.journal(), "公开亮牌可重放"
 
 
@@ -431,7 +436,7 @@ def test_fire_attack_resolution_without_hand_cards_does_nothing():
 
     assert _select_queries(user) == [], "没有手牌 ⇒ 不压亮牌步、也不问同花色"
     assert _select_queries(target_script) == []
-    assert _deltas(engine, "card_reveal") == []
+    assert _deltas(engine, "show") == []
     assert engine.damage_frames() == []
     assert [player.hp for player in engine.state.players] == [4, 4]
     assert engine.state.player(0).hand == [], "那张火攻已在处理区 → 弃牌堆"
@@ -450,7 +455,7 @@ def test_a_nullified_fire_attack_does_not_reveal_or_damage():
         _Scenario(target=1, reveal=SPADES[0], discard=SPADES[1], nullify=NULLIFY[0]),
     )
 
-    assert _deltas(engine, "card_reveal") == [], "被无懈 ⇒ 不亮牌"
+    assert _deltas(engine, "show") == [], "被无懈 ⇒ 不亮牌"
     assert engine.damage_frames() == []
     assert [player.hp for player in engine.state.players] == [4, 4]
     assert FA in engine.state.discard

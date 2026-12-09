@@ -167,8 +167,18 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     "tag_add": _PayloadRule.WITHHELD,
     "tag_remove": _PayloadRule.WITHHELD,
     # 以下载荷本身是公开事实（亮牌 / 拼点 / 体力 / 护具 / 标记 / 技能三态 / 回合切换…）。
+    # ``card_event``（shan-shenzhaoyun 票 01）：产物与来源在**使用 / 打出时**已经公开
+    # （牌离手 / 离区即明示，来源区只是"出手前在哪"，也是公开事实）⇒ 照发。
+    # **已知边界**：若将来有来源在**未公开**状态就被使用（蛊惑类未验明牌的实体来源），
+    # 收口点就是这一行——改成按查看者裁的档（同 ``_PayloadRule.MOVE`` 的逐张判），
+    # 本票不预造一条今天没人走的裁剪路径。
+    "card_event": _PayloadRule.PUBLIC,
     "armor_change": _PayloadRule.PUBLIC,
     "charge_point": _PayloadRule.PUBLIC,
+    # ``show``（shan-shenzhaoyun 票 02 / spec D2）：展示 = **公开事实**（展示本身即公开，
+    # 手牌 / 牌堆顶两档都一样照发）。旧 ``card_reveal`` / ``deck_reveal`` 留在表里只为读
+    # 旧录像——同一档公开口径，不退化成隐藏。
+    "show": _PayloadRule.PUBLIC,
     "card_reveal": _PayloadRule.PUBLIC,
     "deck_reveal": _PayloadRule.PUBLIC,
     "chained_change": _PayloadRule.PUBLIC,

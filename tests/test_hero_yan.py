@@ -1435,10 +1435,16 @@ def _skill_popped(engine: Engine) -> bool:
 
 
 def _reveals(engine: Engine) -> list[int]:
+    """展示的牌 id（按 ``show`` 的先后摊平：每条 show 带它那一区的**全部**牌）。
+
+    shan-shenzhaoyun bug2 起同一批展示不是一张一条——读法必须摊平 ``record.cards``，
+    不能只看 ``cards[0]``（那会在"一次全展示"之后漏掉同一条里的其余牌）。
+    """
     return [
-        record.card.card_id
+        card.card_id
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
+        for card in record.cards
     ]
 
 
@@ -1588,11 +1594,25 @@ def test_xinghun_reveals_in_position_order_then_uses_its_slashes() -> None:
 
     reveals = _reveals(engine)
     assert len(reveals) == 5, f"展示恰好 5 张；实得 {reveals}"
+    shows = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "show"
+    ]
+    assert len(shows) == 2, (
+        "「展示你的手牌与牌堆顶共计五张牌」没写依次 ⇒ 每区一条 show（手牌 + 牌堆顶），"
+        f"不是五条；实得 {[(s.from_zone, len(s.cards)) for s in shows]}"
+    )
+    assert [record.from_zone for record in shows] == [
+        ZoneRef(Zone.HAND, 0),
+        ZoneRef(Zone.DECK),
+    ], "按来源区分组：手牌那条在前（首次出现序）"
+    assert [len(record.cards) for record in shows] == [4, 1], "每条带齐该区的全部牌"
     assert len(target.card_queries) == 5, "目标被问了 5 次（每次一张）"
     assert all(
         record.seat == 0
         for record in engine.records
-        if record.kind == "delta" and record.delta_type == "card_reveal"
+        if record.kind == "delta" and record.delta_type == "show"
     ), "Q10：展示的记录主体 = 技能持有者（座位 0）"
 
     # 摸牌后手牌 = [SLASH_1, SLASH_2, *DRAW_FILLERS]（摸到的两张按序追加在手牌尾）——

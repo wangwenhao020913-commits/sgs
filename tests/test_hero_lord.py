@@ -389,12 +389,14 @@ def test_hujia_asks_the_same_kingdom_ally_and_the_ally_plays_a_real_dodge():
 
 
 def test_hujia_consumes_a_qingguo_transformed_dodge() -> None:
-    """票 04（bug-batch-2026q5 / 用户 R4）：护驾的应答**不再吞掉 `UseCard`**。
+    """票 04（bug-batch-2026q5 / 用户 R4）：护驾的应答**不再吞掉转化【闪】**。
 
-    甄姬（魏）用【倾国】把一张黑牌当【闪】：响应窗口按 **DODGE 语境**造的转化候选是
-    **无目标的 `UseCard`**（`virtual.py` 的 DODGE 分支），而真【闪】/丈八式打出是
-    `PlayCard`。旧实现只认 `PlayCard` ⇒ 这一答被静默当成 `Pass`：转化牌不消费、曹操
-    照样掉血（实测 4→3）。
+    甄姬（魏）用【倾国】把一张黑牌当【闪】：响应窗口按 **DODGE 语境**造的转化候选由
+    `virtual.py` 的 DODGE 分支给出。真【闪】/丈八式打出是 `PlayCard`；旧实现只认
+    `PlayCard` ⇒ 转化 `UseCard` 被静默当成 `Pass`：转化牌不消费、曹操照样掉血
+    （实测 4→3）。**票 02（spec D10）起**这扇子窗口带 `respond_mode=PLAY`（护驾牌面是
+    "打出【闪】"），转化候选因此**也是 `PlayCard`**——与真【闪】同形，受理面
+    （`_run_lord_request` 的 `(PlayCard, UseCard)` 两支）与"代打 = 真打出"的落点一字未变。
 
     同时钉住**拥有者先问**：曹操那张 DODGE（含【护驾】候选）的 ``seq`` 先于第一条
     ``LORD_REQUEST`` 询问（用户 R4：派发档位不动，只修被吞的应答）。
@@ -417,11 +419,16 @@ def test_hujia_consumes_a_qingguo_transformed_dodge() -> None:
         if query.kind == "RESPOND" and getattr(query, "cause", None) is WindowCause.LORD_REQUEST:
             # 转化候选**不在暴露面**（W4-fix-2 从 ``legal_actions`` 收回），内部池在
             # ``transform_actions``：程序化提交直接取那一条（引擎按成员判定放行）。
+            # 票 02（D10）起这扇窗口的转化候选是 ``PlayCard``；``UseCard`` 仍收，兼容旧读法。
             pool = list(query.legal_actions) + list(
                 getattr(query, "transform_actions", ()) or ()
             )
             for action in pool:
-                if isinstance(action, UseCard) and action.card.type == "dodge":
+                if (
+                    isinstance(action, (PlayCard, UseCard))
+                    and action.card.type == "dodge"
+                    and action.card.card_id < 0
+                ):
                     return action
         return None
 

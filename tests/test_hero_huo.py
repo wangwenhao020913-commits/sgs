@@ -4086,11 +4086,11 @@ def test_huoji_product_goes_through_the_real_fire_attack_chain():
     run_until(
         engine,
         [driver, PassPlayer(), PassPlayer(), PassPlayer()],
-        lambda e: bool(_deltas(e, "card_reveal")),
+        lambda e: bool(_deltas(e, "show")),
     )
 
     assert driver.played is True, "转化确认被接受"
-    assert _deltas(engine, "card_reveal"), "虚拟【火攻】与真牌同一条结算链（目标先亮一张手牌）"
+    assert _deltas(engine, "show"), "虚拟【火攻】与真牌同一条结算链（目标先亮一张手牌）"
     assert red in engine.state.discard, "来源实体牌照常进弃牌堆"
     assert engine.state.player(1).hp == 4, "使用者放弃弃同花色 ⇒ 不造成伤害"
 

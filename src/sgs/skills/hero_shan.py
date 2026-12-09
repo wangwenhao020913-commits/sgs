@@ -1,4 +1,6 @@
-"""神话再临-山包·姜维（龙的衣钵）：**【志继】**（shanbao-jiangwei 票 01）。
+"""神话再临-山包·姜维（龙的衣钵）与神赵云（神威如龙）。
+
+**姜维**（shanbao-jiangwei 票 01）：
 
 牌面（用户素材 ``/mnt/d/SGS_HEROS/神话再临-山包/姜维/技能.txt`` 逐字）：
 
@@ -31,28 +33,64 @@ G 族住 ``arrange.py``），本模块只持有它们的 id。
 - 选项在减上限**之前**问（牌面「你选择一项…若如此做，你减少1点体力上限」）；
 - 满体力选「回复1点体力」回复 0 点**仍算「若如此做」成立**（减上限 / 授予照做）；
 - 摸两张遇两堆皆空 ⇒ 平局 ⇒ 减上限 / 授予都不结算（短摸即平局，既有口径）。
+
+**神赵云**（shan-shenzhaoyun 票 08a；OL 现行文本，用户素材 ``技能.txt`` 逐字）：
+
+    绝境　锁定技，①你的手牌上限+2；
+    　　　②当你进入或脱离濒死状态时，你摸一张牌。
+
+    龙魂　你可以将一至两张花色相同的牌当对应牌使用或打出：♥️当【桃】；♦️当火【杀】；
+    　　　♣️当【闪】；♠️当【无懈可击】。若你以此法转化了两张：红色牌，此牌使用时回复值
+    　　　或伤害值+1；黑色牌，你弃置当前回合角色的一张牌。
+
+两条技能的族归属（`docs/agents/skill-authoring.md` §3「一将一票」与族模块纪律）：
+
+- 【绝境】= 纯修饰器 + 帧外钩子（`HAND_LIMIT_REPLACE` / `NEAR_DEATH_*`）⇒ 住本模块
+  （同姿态：神姜维【神霈】的 `NEAR_DEATH_ENTER`、朱儁【拒降】的 `NEAR_DEATH_AFTER`）；
+- 【龙魂】= **H 族**的散装转化（产物按花色现算、来源张数 1–2 可变，塞不进
+  ``ConversionSkill`` 的单产物 / 单张数声明）⇒ 与谋刘备【章武】②、袁绍【乱击】同一姿态：
+  声明用 ``SkillDef.virtual_type_ids`` + ``virtual_source_counts`` + 一个 ``CANDIDATES``
+  回调，住本模块。H 族声明表（``CONVERSION_SKILLS``）里没有这一行——那张表只表达"一个
+  技能一个产物、固定张数"。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from itertools import combinations
 from typing import Any
 
-from sgs.data import SkillType, hero_skill_id
-from sgs.effects import CarrierKind
-from sgs.state import FrameKind
+from sgs.data import SkillType, Suit, hero_skill_id
+from sgs.effects import (
+    DODGE_RESPONSE_CARD,
+    NULLIFY_RESPONSE_CARD,
+    CandidateScope,
+    CarrierKind,
+    Modifier,
+    ModifierPoint,
+)
+from sgs.state import FrameKind, MoveReason, SelectionSpec, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .arrange import JIANGWEI_GUANXING
 from .awakening import awakening_skill_verdict
 from .catalog import MATCH_OWNER_KEY, Hook, SkillDef
 from .flow import SkillFlow
+from .virtual import virtual_candidates
 
 __all__ = [
     "JIANGWEI",
     "JIANGWEI_ZHIZHI",
+    "JUEJING",
+    "JUEJING_REQUIREMENT",
+    "LONGHUN",
+    "LONGHUN_REQUIREMENT",
+    "PEACH_SOURCE_GROUP_RESOLVERS",
+    "SHEN_ZHAOYUN",
     "ZHIZHI_DRAW",
     "ZHIZHI_FLOW",
     "ZHIZHI_RECOVER",
+    "longhun_suited_groups",
     "shan_skill_definitions",
 ]
 
@@ -201,6 +239,432 @@ def _zhiji_definition() -> SkillDef:
     )
 
 
+# ---------------------------------------------------------------------------
+# 神赵云（神威如龙）：【绝境】+【龙魂】（shan-shenzhaoyun 票 08a）
+# ---------------------------------------------------------------------------
+
+SHEN_ZHAOYUN = "shen_zhaoyun"
+"""神话再临-山包·神赵云的武将 id。"""
+
+JUEJING = hero_skill_id(SHEN_ZHAOYUN, "juejing")
+LONGHUN = hero_skill_id(SHEN_ZHAOYUN, "longhun")
+"""神赵云两条技能的全限定 id。"""
+
+JUEJING_REQUIREMENT = (
+    "锁定技，你的手牌上限+2。当你进入或脱离濒死状态时，你摸一张牌"
+)
+LONGHUN_REQUIREMENT = "选择一至两张花色相同的牌"
+
+# ---- 【绝境】①：手牌上限 +2（HAND_LIMIT_REPLACE 的持续加式）---------------
+
+_JUEJING_HAND_LIMIT = 2
+"""「你的手牌上限+2」的加数（查询期加在链值上，**不写** permanent 字段，Q3）。"""
+
+_JUEJING_ENTER_DRAWN = "juejing_enter_drawn"
+"""帧私有：这一次濒死的**进入**已经摸过（`NEAR_DEATH` 帧跨子帧重入 ⇒ 幂等位）。"""
+
+_JUEJING_LEAVE_DRAWN = "juejing_leave_drawn"
+"""帧私有：这一次濒死的**脱离**已经摸过。"""
+
+
+def _juejing_hand_limit(state: Any, ctx: Any, current: Any) -> Any:
+    """``HAND_LIMIT_REPLACE`` 回调：持有者自己的手牌上限 +2（**持续加式**）。
+
+    与袁绍【血裔】/ 势钟会【权计】同一姿态：``ctx.owner != ctx.subject`` ⇒ 原样返回
+    （修饰器链遍历全体存活实例，缺这一条会给所有人都加上限）；加在 ``current`` 上而不是
+    替换它——界【英姿】② 的替换式与本条按修饰器管道序先后落，两者语义互不覆盖。
+    查询期现算：技能失去 / 武将阵亡 ⇒ 下一次读取立刻回落（没有 permanent 字段可清）。
+    """
+    if ctx.owner != ctx.subject:
+        return current
+    return current + _JUEJING_HAND_LIMIT
+
+
+def _juejing_dying_self(host: Any, frame: Any) -> bool:
+    """「**你**进入或脱离濒死状态」：濒死的是持有者本人（帧 ``target`` = 进入濒死的座位）。
+
+    派发环对每个存活实例求条件，故必须自校 ``MATCH_OWNER_KEY == target``（与神姜维
+    【神霈】的 ``_shenpei_entering`` 同一条判据）；少了它谁濒死都会摸牌。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    target = frame.data.get("target")
+    if owner is None or target is None:
+        return False
+    return int(owner) == int(target)
+
+
+def _juejing_leaving(host: Any, frame: Any) -> bool:
+    """「脱离濒死状态」= ``NEAR_DEATH_AFTER`` ∧ **该角色体力值 > 0**（Q2，账本 L1279）。
+
+    只看 ``alive`` 是错的：没救回的角色在 ``NEAR_DEATH_AFTER`` 这一步仍存活（死亡入口
+    ``enter_death`` 在派发**之后**才落 ``alive=False``），只有 ``hp > 0`` 才是"真的脱离"
+    （与朱儁【拒降】同一条读法）。
+    """
+    if not _juejing_dying_self(host, frame):
+        return False
+    return host.state.player(int(frame.data["target"])).hp > 0
+
+
+def _juejing_draw_once(host: Any, frame: Any, key: str) -> Any:
+    """帧私有游标**先落位、再摸牌**（§3.1 / 边角 G7）：重入不重摸，挂起原样透传。
+
+    ``draw_for_hand`` 的三态：``True`` = 摸到了；``False`` = 两堆皆空、已判平局
+    （不再有"后续效果"可言，返回 ``None`` 让帧正常收尾）；``"stay"`` = 摸牌里内联的钩子
+    挂起了（摸牌算「获得牌」⇒ 可能触发【清俭】一类），必须原样透传。
+    """
+    if frame.data.get(key):
+        return None
+    frame.data[key] = True
+    if host.draw_for_hand(frame, int(frame.data[MATCH_OWNER_KEY]), 1) == "stay":
+        return "stay"
+    return None
+
+
+def _juejing_enter_draw(host: Any, frame: Any) -> Any:
+    """进入濒死：摸一张（`NEAR_DEATH_ENTER`；锁定钩子不问「是否发动」）。"""
+    return _juejing_draw_once(host, frame, _JUEJING_ENTER_DRAWN)
+
+
+def _juejing_leave_draw(host: Any, frame: Any) -> Any:
+    """脱离濒死：摸一张（`NEAR_DEATH_AFTER` ∧ hp > 0；被【拒降】打回后再进 ⇒ 再摸）。"""
+    return _juejing_draw_once(host, frame, _JUEJING_LEAVE_DRAWN)
+
+
+# ---- 【龙魂】①：一至两张同花色牌 → 桃 / 火杀 / 闪 / 无懈（散装转化）---------
+
+_LONGHUN_TWO_SOURCES = 2
+"""「两张」的判据（红色 +1 / 黑色弃牌都只在这一档发生）。"""
+
+_LONGHUN_PRODUCTS: dict[str, tuple[str, tuple[CandidateScope, ...]]] = {
+    # 花色 → (产物牌名, 产出它的候选语境)。语境逐产物不同（`shapes.md` §3.3 的
+    # `CandidateScope`）：桃在出牌阶段 / 濒死求桃；火杀在使用与"要【杀】"的响应窗口；
+    # 闪在【杀】的闪窗口与"要【闪】"的响应窗口；无懈只在**收集式**无懈窗口（它是声明，
+    # 不是直接的打出 / 使用）。
+    Suit.HEART.value: ("peach", (CandidateScope.PLAY, CandidateScope.PEACH)),
+    Suit.DIAMOND.value: ("fire_slash", (CandidateScope.PLAY, CandidateScope.RESPOND)),
+    Suit.CLUB.value: ("dodge", (CandidateScope.DODGE, CandidateScope.RESPOND)),
+    Suit.SPADE.value: ("nullify", (CandidateScope.NULLIFY,)),
+}
+
+
+def _longhun_sources(state: Any, seat: int) -> tuple[int, ...]:
+    """龙魂的来源区 = **区域默认**（手牌 ∪ 装备；牌面没写区域，账本「区域默认」）。
+
+    复用 H 族的 :func:`~sgs.skills.heroes._hand_equip`，不在这里另写一份"手牌 + 装备"
+    （它同时带上「如手牌般使用」的牌堆顶，与武圣 / 龙胆 / 丈八蛇矛同一条区域口径）。
+    延迟 import：`heroes` ↔ `catalog` 在 import 期互相引用，本模块只能在调用期取。
+    """
+    from .heroes import _hand_equip
+
+    return _hand_equip(state, seat)
+
+
+def _longhun_candidate(state: Any, ctx: Any, current: Any) -> Any:
+    """``CANDIDATES`` 回调：逐产物取 :func:`longhun_suited_groups` 的**合法来源组**。
+
+    与票 05 的合成载体逐条同形（`tests/test_hero_transform.py` 的
+    ``VARIABLE_CONVERSION``）：同一问里既有单张、也有同花色的一对，故清单来源步的
+    张数区间是 ``min=1 / max=2``、``groups`` 按张数分组。"哪些牌能当哪个产物"
+    （花色 → 产物、同花色硬条件、来源区）只在 :func:`longhun_suited_groups` 里写一次
+    ——濒死求桃窗口的 offer 层（票 10）读**同一份**判据。
+
+    ``ctx.card is not None or ctx.owner != ctx.subject`` ⇒ 原样返回：前者是逐张牌的
+    第二趟（转化只由技能自己追加），后者是"这条技能不属于被查询的座位"。
+    """
+    if ctx.card is not None or ctx.owner != ctx.subject:
+        return current
+    found = list(current)
+    for product, scopes in _LONGHUN_PRODUCTS.values():
+        found.extend(
+            virtual_candidates(
+                state,
+                ctx,
+                target_type_id=product,
+                sources=longhun_suited_groups(state, ctx.subject, product),
+                scopes=scopes,
+            )
+        )
+    return tuple(found)
+
+
+def longhun_suited_groups(
+    state: Any,
+    seat: int,
+    target_type_id: str,
+    *,
+    scope: CandidateScope | None = None,
+) -> tuple[tuple[int, ...], ...]:
+    """【龙魂】在 ``target_type_id`` 上的**合法来源组**（同花色：1 张、或同花色 2 张）。
+
+    这是龙魂"哪些牌能当哪个产物"的**唯一**判据，两条路径共用（票 10 的收口要求）：
+
+    - ``CANDIDATES`` 回调 :func:`_longhun_candidate`（出牌 / 响应窗口的候选）；
+    - 濒死求桃窗口的 offer 层（:func:`~sgs.skills.heroes.near_death_conversion_offers`
+      经 :data:`PEACH_SOURCE_GROUP_RESOLVERS` 取这一档）——1 张与 2 张的♥【桃】因此
+      都能在求桃窗口声明。
+
+    花色 → 产物读 :data:`_LONGHUN_PRODUCTS`（牌面事实）；来源区读 :func:`_longhun_sources`
+    （区域默认：手牌 ∪ 装备，含"如手牌般使用"的牌堆顶）。「花色相同」是 2 张档的**硬
+    条件**——组合只在**同一花色**那一组牌内部枚举，绝不跨花色配对。次序 = 声明序
+    （♥ / ♦ / ♣ / ♠）内先 1 张、后同花色 2 张，与候选原先的产出次序一致。
+
+    ``scope`` 非空 ⇒ 只收该产物**声明了这一档语境**的（求桃窗口传
+    ``CandidateScope.PEACH``：四行里只有 ♥→【桃】声明了它）；``None`` = 不筛语境。
+    """
+    groups: list[tuple[int, ...]] = []
+    for suit, (product, scopes) in _LONGHUN_PRODUCTS.items():
+        if product != target_type_id:
+            continue
+        if scope is not None and scope not in scopes:
+            continue
+        cards = tuple(
+            card_id
+            for card_id in _longhun_sources(state, seat)
+            if state.card(card_id).suit == suit
+        )
+        for size in range(1, min(len(cards), _LONGHUN_TWO_SOURCES) + 1):
+            groups.extend(combinations(cards, size))
+    return tuple(groups)
+
+
+PEACH_SOURCE_GROUP_RESOLVERS: dict[
+    str, Callable[..., tuple[tuple[int, ...], ...]]
+] = {LONGHUN: longhun_suited_groups}
+"""求桃窗口**多源**来源组的解析器：技能 id → 回调 ``(state, seat, 产物, *, scope)``。
+
+票 10 的 offer 层（:func:`~sgs.skills.heroes.near_death_conversion_offers`）只认这一张表：
+"合法来源组"是**技能自己的**牌面判据，散装转化（``virtual_type_ids`` +
+``virtual_source_counts`` + 一个 ``CANDIDATES`` 回调，塞不进 ``CONVERSION_SKILLS`` 的单源
+声明）在这里登记自己那一份，求桃窗口才摊得出 2 张档。**没登记 ⇒ 只出单源 offer**
+（H 族八条恒 ``(1,)``，一律不进这张表）。
+
+**不是"多源就自动开口"**（本票的边界）：登记一门 = 明确声明"这条技能的来源组可以在濒死
+求桃窗口声明"。今天唯一载体 = 【龙魂】（:func:`longhun_suited_groups`：同花色分组、
+♥→【桃】、来源区 = 手牌 ∪ 装备）。要扩到别的技能，得先在那一处有可复用的来源组判据，
+再在这里加一行。
+"""
+
+
+def _longhun_two_card_product(state: Any, ctx: Any, product: str) -> bool:
+    """这次**使用**的牌是不是"龙魂两张红色牌"转出的 ``product``（值 +1 的共用判据）。
+
+    四条：``ctx.owner == ctx.subject``（这条技能属于这次的使用者）∧ 产物牌名匹配 ∧
+    来源恰两张 ∧ 归属是龙魂（:func:`~sgs.skills.heroes.conversion_skill_ids`，票 05 的
+    集合归属——2 张同花色的虚拟牌因此判得出"是谁转的"）。
+
+    **仅「使用」**：红色 +1 落在伤害基数 / 回复数值两个**结算**点上，而"打出"的牌
+    永远不进这两个点（打出不造伤害、不结算回复）⇒ 这条"仅使用"是结构事实，不需要
+    再读一次 mode；黑色那半"仅使用"由 ``USE_ON_USE`` 承担（票 02 起打出走
+    ``PLAY_ON_PLAY``，不进这个时机）。
+    """
+    card = ctx.card
+    if card is None or ctx.owner != ctx.subject:
+        return False
+    if card.type != product or len(card.virtual_sources) != _LONGHUN_TWO_SOURCES:
+        return False
+    from .heroes import conversion_skill_ids
+
+    return LONGHUN in conversion_skill_ids(state, ctx.owner, card)
+
+
+def _longhun_fire_slash_bonus(state: Any, ctx: Any, current: Any) -> Any:
+    """``DAMAGE_BASE_AMOUNT``：两张♦当火【杀】**使用** ⇒ 伤害值 +1（加在基数档）。"""
+    if not _longhun_two_card_product(state, ctx, "fire_slash"):
+        return current
+    return current + 1
+
+
+def _longhun_peach_bonus(state: Any, ctx: Any, current: Any) -> Any:
+    """``RECOVER_AMOUNT``：两张♥当【桃】**使用** ⇒ 回复值 +1（与【救援】同一个读点）。"""
+    if not _longhun_two_card_product(state, ctx, "peach"):
+        return current
+    return current + 1
+
+
+_ASK_LONGHUN_DISCARD = "hero.shen_zhaoyun.longhun.discard"
+"""黑色附加段的询问位置（`SelectionSpec` 之外的帧内答案 / 选择面分桶键）。
+
+字面量而不是 ``f"{LONGHUN}.discard"``：``tests/test_ask_points.py`` 扫 ``_ASK_*`` 常量时
+要求它是**非空字符串字面量**（fail-closed，见该文件的 ast 判据），值必须与 ``LONGHUN`` 一致。
+"""
+
+_LONGHUN_DISCARD_STEP = f"{LONGHUN}:discard"
+"""这一问的 ``skill_id``：让投影按 ``step_requirements['discard']`` 取逐步文案。"""
+
+
+def _longhun_black_product(state: Any, owner: int, card: Any) -> bool:
+    """两张**黑色**产物（♣闪 / ♠无懈）是不是龙魂转出的（黑色附加段的触发判据）。"""
+    if card is None or len(card.virtual_sources) != _LONGHUN_TWO_SOURCES:
+        return False
+    if card.type not in (DODGE_RESPONSE_CARD, NULLIFY_RESPONSE_CARD):
+        return False
+    from .heroes import conversion_skill_ids
+
+    return LONGHUN in conversion_skill_ids(state, owner, card)
+
+
+def _longhun_black_condition(host: Any, frame: Any) -> bool:
+    """「若你以此法转化了两张黑牌」：**持有者自己**使用的那张产物才触发（不问是否发动）。
+
+    ``USE_ON_USE`` 只在使用这一侧派发（票 02 的 D10：万箭的转化【闪】是**打出**，
+    走 ``PLAY_ON_PLAY``）⇒ "仅使用"由挂点本身承担，条件里不再读 mode。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    return _longhun_black_product(host.state, int(owner), frame.data.get("card"))
+
+
+def _longhun_black_discard(host: Any, frame: Any) -> Any:
+    """黑色附加段：**你**弃置**当前回合角色的一张牌**（手牌 ∪ 装备，由你选）。
+
+    **一张，不是两张**：票面 §2 的要点行写的是「手牌 + 装备区各一张」，但同一张票的
+    **已签**「询问剧本」表与官方 OL 文本（用户素材 ``技能.txt``：「你弃置当前回合角色的
+    **一张**牌」）都读作**一张**——按已签口径实现一张，票面要点行的那句是笔误（交付说明
+    里已登记）。选牌面 = 该角色的 **手牌 ∪ 装备区**：装备是公开区 ⇒ 声明座位维
+    （``seats=(turn,)``）让牌桌直选；手牌是隐藏面 ⇒ 走未知区域弹窗（`shapes.md`
+    §4.1 的两行各取其一，与朱儁【天涛】的选牌面同一姿态）。
+
+    该角色**没有牌** ⇒ 整段不发生、**不提问**（总纪律 1：不发没有候选的询问）。
+    重入：询问答案与选择面都由 ``(owner, key)`` 帧内缓存；搬牌走 ``move_in_frame``
+    自己的操作游标（单步操作重入不重搬），故这里**不再另记**游标。
+    """
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    turn = host.state.turn_seat
+    if turn is None:
+        return None
+    turn = int(turn)
+    player = host.state.player(turn)
+    if not player.alive or not (player.hand or player.equip):
+        return None
+    answer = host.ask_selection(
+        frame,
+        owner=_ASK_LONGHUN_DISCARD,
+        key="card",
+        actor=owner,
+        timing=Timing.USE_ON_USE,
+        spec=SelectionSpec(
+            zones=(Zone.HAND, Zone.EQUIP),
+            total=(1, 1),
+            optional=False,
+            # 公开区（装备）声明座位维 ⇒ `isPublicZonePick` 在场直选；面里含隐藏手牌槽时
+            # 它自然落回未知区域弹窗（`isUnknownZoneStep`），不需要第二套声明。
+            seats=(turn,),
+        ),
+        build_face=lambda: host.selection_face(turn, (Zone.HAND, Zone.EQUIP)),
+        skill_id=_LONGHUN_DISCARD_STEP,
+    )
+    if host.suspended(answer):
+        return "stay"
+    if host.cancelled(answer):
+        return None
+    chosen = tuple(int(card_id) for card_id in answer)
+    if chosen:
+        control = host.move_in_frame(
+            frame,
+            host.state.refs(chosen),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=turn,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    return None
+
+
+def _juejing_definition() -> SkillDef:
+    """【绝境】的声明：锁定技（不问「是否发动」，也不受"非锁定技失效"影响）。
+
+    形状 = 纯修饰器（手牌上限）+ 帧外钩子（濒死两时机）——`shapes.md` §2 的
+    「钩子 + 修饰器」行；样板 = 袁绍移动版【血裔】（加式）+ 神姜维【神霈】/
+    朱儁【拒降】（`NEAR_DEATH_ENTER` / `AFTER` 的自校条件）。
+
+    **两个濒死段各声明 ``announce=True``**（用户 2026-12-09 报障：「绝境补上语音墨字演出，
+    进出濒死触发绝境摸牌时播放」）：锁定技的强制段默认静默，显式声明才产出一条技能公告
+    （墨字 + 语音），先例 = 谋关羽【义绝】的 ``DAMAGE_TAKE`` 段
+    （``hero_mou_gong_neng.py``：锁定技的强制段默认静默）。条件不成立（濒死的不是本人 /
+    脱离时体力仍是 0）⇒ 这一条钩子根本不进候选 ⇒ **不公告**——公告跟着"摸牌真的发生了"
+    走，不是"锁定技就无条件飘字"。**不**进 ``ink_announce.INK_FORCED``：那张表是给
+    "没有声明 ``announce`` 的既有强制段"兜底的名单，新代码显式声明。
+    """
+    return SkillDef(
+        skill_id=JUEJING,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        modifiers=(
+            Modifier(ModifierPoint.HAND_LIMIT_REPLACE, _juejing_hand_limit),
+        ),
+        hooks=(
+            Hook(
+                Timing.NEAR_DEATH_ENTER,
+                handler=_juejing_enter_draw,
+                condition=_juejing_dying_self,
+                announce=True,
+            ),
+            Hook(
+                Timing.NEAR_DEATH_AFTER,
+                handler=_juejing_leave_draw,
+                condition=_juejing_leaving,
+                announce=True,
+            ),
+        ),
+        requirement=JUEJING_REQUIREMENT,
+    )
+
+
+def _longhun_definition() -> SkillDef:
+    """【龙魂】的声明：H 族的**散装转化**（1–2 张、产物按花色现算）。
+
+    声明面三件事缺一不可：
+    ① ``virtual_type_ids``（4 个产物）——引擎的转化候选从 ``legal_actions`` 收回，
+       没有这一格就**一条候选都点不出来**（谋刘备【章武】② 的同款坑）；归属走
+       :func:`~sgs.skills.heroes.conversion_skill_ids` 的"产物牌名 + 张数集合"；
+    ② ``virtual_source_counts=(1, 2)``——票 05 的可变张数声明（清单来源步
+       ``min=1 / max=2`` + 按张数分组的 ``groups``）；
+    ③ ``CANDIDATES`` 回调——产物按花色现算，塞不进 ``ConversionSkill`` 的静态
+       ``target_type_id``。
+
+    两个值修饰器（红 +1）与一条 ``USE_ON_USE`` 钩子（黑弃牌）是同一句牌面的两半；
+    黑色那半是**强制段**（牌面没有"可以"）⇒ ``forced=True``（只影响"问不问"，不改
+    ``locked``，故它仍随实例失效而停摆）。
+    """
+    return SkillDef(
+        skill_id=LONGHUN,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        modifiers=(
+            Modifier(ModifierPoint.CANDIDATES, _longhun_candidate),
+            Modifier(ModifierPoint.DAMAGE_BASE_AMOUNT, _longhun_fire_slash_bonus),
+            Modifier(ModifierPoint.RECOVER_AMOUNT, _longhun_peach_bonus),
+        ),
+        hooks=(
+            Hook(
+                Timing.USE_ON_USE,
+                handler=_longhun_black_discard,
+                condition=_longhun_black_condition,
+                forced=True,
+            ),
+        ),
+        virtual_type_ids=("peach", "fire_slash", "dodge", "nullify"),
+        virtual_source_counts=(1, _LONGHUN_TWO_SOURCES),
+        requirement=LONGHUN_REQUIREMENT,
+        step_requirements={"discard": "弃置当前回合角色的一张牌"},
+    )
+
+
+def _shen_zhaoyun_skill_definitions() -> tuple[SkillDef, ...]:
+    """神赵云的两条技能声明（绝境 / 龙魂）。"""
+    return (_juejing_definition(), _longhun_definition())
+
+
 def shan_skill_definitions() -> tuple[SkillDef, ...]:
-    """山包住本模块的武将技能（今天只有姜维【志继】；挑衅住 A 族、观星住 G 族）。"""
-    return (_zhiji_definition(),)
+    """山包住本模块的武将技能（姜维【志继】+ 神赵云【绝境】/【龙魂】）。
+
+    姜维的另外两条住各自的族模块（A 族【挑衅】、G 族 ☆【观星】）；神赵云的两条都是
+    "钩子 + 修饰器 / 散装转化"⇒ 本模块（族归属见文件头）。
+    """
+    return (_zhiji_definition(), *_shen_zhaoyun_skill_definitions())

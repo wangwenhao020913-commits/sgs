@@ -3045,8 +3045,17 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # sp1-fuwan-dingfeng 票 01 / 02：SP武将组1 的伏完 / 丁奉进池（追加在包并集末位）⇒ 8 个固定
 # 种子的配将面变化 ⇒ 候选批 7374 → 5689、摘要重录。**名录改动，不是打分重构**：分项自洽
 # violations == 0（同一探针 `_scored_batch` 的读数），打分器一行没动。
-PARITY_CANDIDATES = 5689
-PARITY_DIGEST = "3519b7c5454c757cda2c46ce4228c62d902e50947e66bd85d7293349c2dc473b"
+# shan-shenzhaoyun 票 09：`card_event` 不再进 AI 的公开面缓冲 ⇒ 本批从 5820 回到 **5689**
+# （与票 01 之前同数）。摘要按**记录坐标**重钉（归一化后逐行 == base，分数一个没变；
+# 归因见下面的 docstring）。
+# shan-shenzhaoyun bug2（用户实机报障：多张展示被拆成逐张）：`show` 记录从"每张一条"合成
+# "每区一条"⇒ AI 公开面缓冲里的事实**条数**随之变（`delta:show` 与随后的身份后验求和次序）
+# ⇒ 8 个固定种子里有**一条**候选的浮点分末位差 1 ULP（`16.619089281397176` →
+# `16.61908928139718`）。**候选集 / 决策 / 分项结构全不变**，`src/sgs/agents/heuristic.py`
+# 自 `9ae830a` 起一行未改（`git diff 2ffc3bb..HEAD -- src/sgs/agents/heuristic.py` 为空），
+# 归一化记录坐标后逐行 diff 只有这一行 ⇒ 按新读数重钉，不是累加次序回归。
+PARITY_CANDIDATES = 4778
+PARITY_DIGEST = "a3e8d7e0fa37232136add2f8ab55a7fca30bd9ed5fff9e04233b02a0843ae13c"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -3111,6 +3120,29 @@ PARITY_DIGEST = "3519b7c5454c757cda2c46ce4228c62d902e50947e66bd85d7293349c2dc473
 违例 0）。本票**没有**动全局牌价：``_card_value`` 对四个装备槽的逐值不变另由
 ``test_the_denial_table_leaves_the_global_card_value_alone`` 钉住——摘要变的是**决策**，不是
 `_SLOT_VALUES`。
+
+**shan-shenzhaoyun 票 09 的重钉（记录坐标漂移，不是分数变化）**：票 01 的 ``card_event``
+不再进 AI 的公开面缓冲（记录照落，只是不占那 32 条零和窗口）⇒ 本批回到 **5689**（与票 01
+之前同数），但摘要仍必须重录为 ``f554dfd7…``。**两件事要分开读**：
+
+（a）**坐标不是分数**：摘要行是 ``kind|actor|query.seq|action!r|score!r``，其中 ``query.seq``
+与 ``action!r`` 里的 ``answers_seq`` 是**记录坐标**；``card_event`` 记录仍在记录流里（只为
+AI 视图跳过公开面那一半），加上早前 effort 已经让坐标漂过一次 ⇒ 这些坐标在 **branch base
+（``3867112``）上就已经与冻结值不同**（base 实测 ``dcc5b5c5…`` ≠ 冻结 ``3519b7c5…``）。
+**这条 parity 在 master 上本来就红**，不是本轮改坏、也不是打分改动。
+
+（b）**分数一个没变**：把坐标归一化（去掉 ``seq`` 字段与 ``answers_seq=``）之后，本轮逐行
+候选与 **base 逐行相同**。抑制实验只关掉 ``card_event`` 的公开事实就得到 5689 条 /
+``f554dfd7…``，与 base 归一化后逐字节相同（``.scratch/parity-closeout/FINDINGS.md`` §5）。
+故本条重录的是**坐标**，不是任何 ``_score_*`` 的返回值。
+
+**shan-shenzhaoyun 票 08 的重钉（名录改动，不是打分重构）**：神话再临-山包·神赵云进启用池
+（默认池 155 / 101）⇒ 8 个固定种子 5 人 fixture **发到的将变了** ⇒ 候选集整批变，5689 →
+**4778**、摘要重录为 ``97caff0c…``。**评分代码一行未改**：``git diff 9ae830a --
+src/sgs/agents/heuristic.py`` 只有两条 ``SKILL_VALUES`` 登记（+20 行插入），没有 ``_score_*`` /
+``Score`` 累加次序的改动；分项自洽 **violations = 0**；同一局面下的分数未变。**FRAME_DIGEST
+未动**（``tests/test_ai_features.py`` 28 passed）：那批 4 个种子的发将没撞上新增的池尾条目 ⇒
+特征帧逐字节不变——两条摘要读的本来就是两件事（这条按名录重录，不是特征层漂移）。
 """
 
 
@@ -4131,6 +4163,155 @@ def test_the_play_phase_shrink_keeps_the_manifests_first_target():
     )
     assert not isinstance(resolved, str), f"缩出来的目标集被确认拒绝：{resolved}"
     assert resolved.targets == (3, 1)
+
+
+VARIABLE_AI_CONVERSION = "test.ticket05.ai_variable_sources"
+
+
+def _install_ai_variable_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """票 05 的合成 1–2 张转化（与 `test_hero_transform.py` 同形）。
+
+    候选 = 每张手牌单用 + 同花色的每一对（``grouped_candidates`` 的 1 / 2 两次调用）；
+    归属读声明上的 ``virtual_source_counts=(1, 2)``。另给这条合成技能一条语义表条目——
+    ``SKILL_VALUES`` 缺省是"未登记技能不发动"，而本用例测的是**填表**。
+    """
+    from sgs.effects import CandidateScope, ModifierPoint
+    from sgs.skills import CarrierKind, Modifier, SkillDef
+    from sgs.skills import catalog as catalog_module
+    from sgs.skills.virtual import grouped_candidates
+
+    def _candidates(state, ctx, current):  # noqa: ANN001 - CANDIDATES 回调协议
+        if ctx.card is not None or ctx.owner != ctx.subject:
+            return current
+        hand = tuple(state.player(ctx.subject).hand)
+        singles = grouped_candidates(
+            state,
+            ctx,
+            target_type_id="slash",
+            cards=hand,
+            group_size=1,
+            scopes=(CandidateScope.PLAY,),
+        )
+        pairs = [
+            action
+            for action in grouped_candidates(
+                state,
+                ctx,
+                target_type_id="slash",
+                cards=hand,
+                group_size=2,
+                scopes=(CandidateScope.PLAY,),
+            )
+            if len({state.card(card_id).suit for card_id in action.card.virtual_sources}) == 1
+        ]
+        return (*current, *singles, *pairs)
+
+    definitions = dict(catalog_module.CATALOG)
+    definitions[VARIABLE_AI_CONVERSION] = SkillDef(
+        skill_id=VARIABLE_AI_CONVERSION,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        modifiers=(Modifier(ModifierPoint.CANDIDATES, _candidates),),
+        virtual_type_ids=("slash",),
+        virtual_source_counts=(1, 2),
+        requirement="选择一至两张花色相同的牌当【杀】使用",
+    )
+    monkeypatch.setattr(catalog_module, "CATALOG", MappingProxyType(definitions))
+
+    def _always(query, action, view):  # noqa: ANN001 - 语义表打分协议
+        # 与 `SKILL_VALUES` 的常量档同一形状：分项走 trace（带权打分只认 `Score` 分项）。
+        del query, action, view
+        return heuristic_scoring._item_score("票 05 测试用", 2.0)
+
+    monkeypatch.setattr(
+        heuristic_scoring,
+        "SKILL_VALUES",
+        MappingProxyType(
+            {
+                **SKILL_VALUES,
+                VARIABLE_AI_CONVERSION: (_always, "票 05 测试用：1–2 张转化，填表即发动"),
+            }
+        ),
+    )
+
+
+def test_the_ai_submits_both_one_and_two_source_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """票 05：可变张数的来源步，AI 能填出 1 张与 2 张两种，且都被确认解析放行。
+
+    判据全在清单 / 候选池上（AI 不新造判据）：
+
+    - 手里只有一张 ⇒ 清单 ``min=max=1`` ⇒ 填 1 张（产物 = 虚拟【杀】）；
+    - 手里两张同花色 ⇒ 清单 ``min=1 / max=2`` ⇒ 按上限填 2 张（票 05 的填法：
+      产物由整组来源决定，打分器看不到这一层）。
+    """
+    _install_ai_variable_conversion(monkeypatch)
+    hearts = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].suit == "heart"
+    )[:2]
+
+    def fill(hand: tuple[int, ...]) -> tuple[Step, ActivateSkill]:
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(hand=hand), SeatSpec()],
+            deck=_deck_excluding(*hand),
+            turn_seat=0,
+        )
+        state.player(0).granted_skills.append(VARIABLE_AI_CONVERSION)
+        query = _play_phase_with_preactivations(state)
+        # 只留转化清单这一个选项（与 W7-03 的合成用例同一姿态）：本用例测的是**填表**，
+        # 不让手上那张牌的直用分值参与比较。
+        query = query.model_copy(update={"legal_actions": (EndPhase(answers_seq=1),)})
+        steps = query.transform_preactivations[VARIABLE_AI_CONVERSION]
+        action = HeuristicPlayer(_stream(0)).respond(query)
+        assert isinstance(action, ActivateSkill), f"该填转化清单，实得 {action!r}"
+        assert action.skill_id == VARIABLE_AI_CONVERSION
+        resolved = resolve_conversion_confirmation(
+            state,
+            0,
+            VARIABLE_AI_CONVERSION,
+            action.picks,
+            action.choices,
+            query.transform_actions,
+            steps=steps,
+        )
+        assert not isinstance(resolved, str), f"AI 提交的组合被确认拒绝：{resolved}"
+        assert resolved.card.virtual_sources == tuple(sorted(action.picks))
+        return steps[0], action
+
+    single_step, single = fill((hearts[0],))
+    assert (single_step.min, single_step.max) == (1, 1), (
+        "只有一张来源时清单退回单值步（`min=max=1`）"
+    )
+    assert single.picks == (hearts[0],)
+
+    variable_step, pair = fill(hearts)
+    assert (variable_step.min, variable_step.max) == (1, 2), "两张同花色 ⇒ 来源步 1..2"
+    assert len(pair.picks) == 2 and set(pair.picks) == set(hearts), (
+        f"可变张数的来源步按上限填满：{pair.picks}"
+    )
+
+    # 池成员校验（`_conversion_sources_within_pool`）：按牌值最便宜的两张若不同花色
+    # （这里 = ♠【杀】3.0 + ♥【桃】6.0），就在池里换一组同花色的两张——AI 不交池外组合，
+    # 也不因此整条清单落空。
+    peaches = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].type == "peach"
+        and PACK.deck.cards[card_id].suit == "heart"
+    )[:2]
+    spade_slash = next(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].type == "slash"
+        and PACK.deck.cards[card_id].suit == "spade"
+    )
+    swapped_step, swapped = fill((*peaches, spade_slash))
+    assert (swapped_step.min, swapped_step.max) == (1, 2)
+    assert set(swapped.picks) == set(peaches) and len(swapped.picks) == 2, (
+        f"最便宜的两张不同花色 ⇒ 换成池里那一对同花色：{swapped.picks}"
+    )
 
 
 def test_an_optional_pick_outside_the_play_phase_may_still_be_declined():
@@ -5731,6 +5912,54 @@ def _coverage_serpent_spear():
     return state, _play_phase_with_preactivations(state)
 
 
+LONGHUN = "hero.shen_zhaoyun.longhun"
+"""神赵云【龙魂】（shan-shenzhaoyun 票 08）：**散装转化**（4 个产物、来源 1–2 张）。
+
+转化候选已从 ``legal_actions`` 收回 ⇒ AI 只能从 ``transform_preactivations`` 填，覆盖住
+:data:`_TRANSFORM_COVERAGE_CASES`（本表才是转化清单的覆盖表；``_COVERAGE_CASES`` 收的是
+**预发动清单**，龙魂没有 flow、不进那一张）。
+"""
+
+
+def _longhun_hand(count: int) -> tuple[int, ...]:
+    """取 ``count`` 张**出牌阶段用不出去**的 ♥（【闪】）——AI 只能走龙魂把它们转成【桃】。"""
+    hearts = [
+        card_id for card_id in _ids("dodge") if PACK.deck.cards[card_id].suit == "heart"
+    ]
+    assert len(hearts) >= count, f"♥【闪】不足 {count} 张"
+    return tuple(hearts[:count])
+
+
+def _coverage_longhun_one():
+    """龙魂·单源：一张 ♥ 当【桃】（hp 1/3 ⇒ 一张就值得用）。"""
+    heart = _longhun_hand(1)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shen_zhaoyun", hp=1, hp_max=3, hand=heart),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(*heart),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state)
+
+
+def _coverage_longhun_two():
+    """龙魂·双源：两张 ♥ 当【桃】（回复值 +1）——清单来源步 ``min=1 / max=2``。"""
+    hearts = _longhun_hand(2)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shen_zhaoyun", hp=1, hp_max=3, hand=hearts),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(*hearts),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state)
+
+
 _TRANSFORM_COVERAGE_CASES = (
     ("武圣", "hero.guanyu.wusheng", _coverage_wusheng, "slash"),
     ("龙胆（【闪】→【杀】）", "hero.zhaoyun.longdan", _coverage_longdan_as_slash, "slash"),
@@ -5759,6 +5988,10 @@ _TRANSFORM_COVERAGE_CASES = (
         _coverage_jie_huoji,
         "fire_attack",
     ),
+    # shan-shenzhaoyun 票 08：龙魂的**可变张数**转化，单源 / 双源各一条（1 张与 2 张
+    # 都要能被 AI 从清单填出并由引擎的确认解析器放行）。
+    ("龙魂（1 张）", LONGHUN, _coverage_longhun_one, "peach"),
+    ("龙魂（2 张）", LONGHUN, _coverage_longhun_two, "peach"),
 )
 """``(标签, 技能 id, 场景构造, 解析出的虚拟牌名)``：五条转化技（龙胆两方向各一）。"""
 
@@ -5792,6 +6025,46 @@ def test_every_transform_skill_can_be_ai_filled_and_confirmed_at_least_once():
             f"{label}：解析出的虚拟牌名 = {resolved.card.type}"
         )
         assert resolved.card.virtual_sources, f"{label}：解析出的是转化牌"
+
+
+def test_the_ai_fills_longhun_with_one_and_two_sources() -> None:
+    """龙魂：**1 张与 2 张都要能被 AI 从清单填出**（票 05 的可变张数 × 票 08 的覆盖）。
+
+    判据读填出来的**张数**，不是"能解析"：单张场景 ``picks`` 恰好 1 张、双张场景恰好 2 张
+    （``_fill_activation`` 对 ``min != max`` 的来源步按 ``max`` 填满），两次都由引擎的确认
+    解析器放行成【桃】——解析器是最终裁判，故这条同时钉住"清单张数区间"与"AI 真的读它"。
+    """
+    one_state, one_query = _coverage_longhun_one()
+    two_state, two_query = _coverage_longhun_two()
+
+    one = HeuristicPlayer(_stream(0)).respond(one_query)
+    two = HeuristicPlayer(_stream(0)).respond(two_query)
+
+    assert isinstance(one, ActivateSkill) and one.skill_id == LONGHUN, (
+        f"单源场景该填龙魂清单，实得 {one!r}"
+    )
+    assert len(one.picks) == 1, f"单源场景应填 1 张，实得 {one.picks}"
+    assert isinstance(two, ActivateSkill) and two.skill_id == LONGHUN, (
+        f"双源场景该填龙魂清单，实得 {two!r}"
+    )
+    assert len(two.picks) == 2, f"双源场景应填 2 张，实得 {two.picks}"
+
+    for label, state, query, action in (
+        ("1 张", one_state, one_query, one),
+        ("2 张", two_state, two_query, two),
+    ):
+        steps = query.transform_preactivations[LONGHUN]
+        resolved = resolve_conversion_confirmation(
+            state,
+            query.actor,
+            LONGHUN,
+            action.picks,
+            action.choices,
+            query.transform_actions,
+            steps=steps,
+        )
+        assert not isinstance(resolved, str), f"{label}：{resolved}"
+        assert resolved.card.type == "peach", f"{label}：解析成 {resolved.card.type}"
 
 
 def test_the_ai_fills_a_conversion_without_a_target_step_from_the_pool():

@@ -861,10 +861,12 @@ _LUANJI_DEF = SkillDef(
     skill_type=SkillType.NORMAL,
     modifiers=(Modifier(ModifierPoint.CANDIDATES, _luanji_candidate),),
     virtual_type_ids=("arrow_barrage",),
-    virtual_source_count=2,
+    virtual_source_counts=(2,),
     requirement="选择两张花色相同的手牌当【万箭齐发】使用",
 )
-"""袁绍移动版【乱击】的独立定义（多源转化：两张同花色手牌 → 虚拟【万箭齐发】）。"""
+"""袁绍移动版【乱击】的独立定义（多源转化：两张同花色手牌 → 虚拟【万箭齐发】）。
+
+``virtual_source_counts=(2,)``（shan-shenzhaoyun 票 05 起是元组；本票之前是单个 ``int``）。"""
 
 
 BAZHEN = hero_skill_id("wolong_zhugeliang", "bazhen")
@@ -1065,8 +1067,8 @@ _NEAR_DEATH_CONVERSION_PRODUCTS: tuple[str, ...] = tuple(
 
 def near_death_conversion_offers(
     state: GameState, seat: int, dying: int
-) -> tuple[tuple[int, str, str], ...]:
-    """求【桃】窗口的**转化源**候选：``((来源实体牌 id, 技能 id, 产物牌名), …)``。
+) -> tuple[tuple[tuple[int, ...], str, str], ...]:
+    """求【桃】窗口的**转化来源**候选：``((来源牌 id 组, 技能 id, 产物牌名), …)``。
 
     02x 路线 A（用户 2026-11-08 签 Q1 = A / Q2 = A2）：判据从写死的 ``"peach"`` 改为
     「产物牌型可在濒死语境使用」（:data:`_NEAR_DEATH_CONVERSION_PRODUCTS`，与真牌那一趟
@@ -1080,9 +1082,14 @@ def near_death_conversion_offers(
 
     ``near_death_self_only`` 的产物（【酒】）**只在濒死者本人被问时**出现——"濒死时对
     **自己**使用"（规则 §5.5 L605），与 ``_peach`` 的真牌判据同一句；他人的【酒】不当【桃】。
+
+    **来源是一组**（票 10）：1 张（H 族声明表的全部单源转化）或**同花色 2 张**（散装多源
+    转化，见 :func:`_multi_source_near_death_offers`；今天只有【龙魂】的 ♥【桃】）。两趟
+    产出同一个形状，消费点因此只有一条 ``transformed_card(state, sources, product)``——
+    单源路径的载荷与记录逐字节不变（``(source,)`` 与票 10 之前的那张单牌等价）。
     """
-    return tuple(
-        (card_id, skill_id, product)
+    offers: list[tuple[tuple[int, ...], str, str]] = [
+        ((card_id,), skill_id, product)
         for card_id, skill_id, product in _owned_conversion_offers(
             state,
             seat,
@@ -1093,7 +1100,63 @@ def near_death_conversion_offers(
             CARD_BEHAVIORS[product].target_rule.near_death_self_only
             and seat != dying
         )
-    )
+    ]
+    offers.extend(_multi_source_near_death_offers(state, seat, dying))
+    return tuple(offers)
+
+
+def _multi_source_near_death_offers(
+    state: GameState, seat: int, dying: int
+) -> tuple[tuple[tuple[int, ...], str, str], ...]:
+    """求桃窗口的**多源来源组** offer（票 10）：``((来源牌 id 组, 技能 id, 产物), …)``。
+
+    只认**三件事都在声明上写明**的散装转化（H 族声明表 ``CONVERSION_SKILLS`` 只能表达
+    "一个产物、固定张数"，多源 + 产物按花色现算的技能住各自的武将模块）：
+
+    ① ``virtual_source_counts`` 里有 **>1** 的张数（H 族八条恒 ``(1,)`` ⇒ 一律不进这一趟，
+       求桃窗口里的急救 / 界【龙胆】/ 酒池因此仍逐字节走上面那一趟）；
+    ② 产物在 ``virtual_type_ids`` 里、且可在濒死语境使用；``near_death_self_only`` 的产物
+       只在濒死者本人被问时出现（与上面那一趟**同一条**判据，不写第二份）；
+    ③ **合法来源组**由技能自己的判据给出：``PEACH_SOURCE_GROUP_RESOLVERS`` 登记的回调
+       （今天唯一载体 = 龙魂的 :func:`~sgs.skills.hero_shan.longhun_suited_groups`——花色 →
+       产物映射、同花色硬条件、来源区都只在那一处写一次），且只收**声明过的张数**。
+
+    惰性 import：``hero_shan`` 在模块级 import ``.catalog``，而 ``catalog`` 在末尾 import
+    ``hero_shan`` 且更早处 import 本模块 ⇒ 只有调用期取才不成环（与
+    :func:`_declares_forced_conversion` 的 ``CATALOG`` 同一姿态）。
+
+    没有登记的技能 ⇒ 空元组（不是"凡多源都自动开口"）：本票只接通已经在声明里写了
+    PEACH 档的散装转化。
+    """
+    from .hero_shan import PEACH_SOURCE_GROUP_RESOLVERS
+
+    offers: list[tuple[tuple[int, ...], str, str]] = []
+    for instance in resolve_instances(state):
+        if instance.owner != seat:
+            continue
+        definition = instance.definition
+        counts = definition.virtual_source_counts
+        if not any(count > 1 for count in counts):
+            continue
+        resolver = PEACH_SOURCE_GROUP_RESOLVERS.get(instance.skill_id)
+        if resolver is None:
+            continue
+        for product in definition.virtual_type_ids:
+            if product not in _NEAR_DEATH_CONVERSION_PRODUCTS:
+                continue
+            if (
+                CARD_BEHAVIORS[product].target_rule.near_death_self_only
+                and seat != dying
+            ):
+                continue
+            offers.extend(
+                (sources, instance.skill_id, product)
+                for sources in resolver(
+                    state, seat, product, scope=CandidateScope.PEACH
+                )
+                if len(sources) in counts
+            )
+    return tuple(offers)
 
 
 def conversion_offers_by_source(
@@ -1167,6 +1230,12 @@ def unusable_transform_sources(
 
     规模 = 源牌数 × 产物数（≤ 20 × 6 条纯谓词，询问时算一次）：源牌集与已选无关，
     故它住在**清单派生**里，不走预览往返。
+
+    **只覆盖单来源产物**（shan-shenzhaoyun 票 05）：读的是
+    :func:`conversion_sources_by_product` 那份**单源**声明表，故可变张数的技能（``(1, 2)``）
+    这里只判"这张牌有没有能单用的产物"；它在 2 张组里的可用性由候选 / 清单的 ``groups``
+    回答（多源组此刻能不能转，候选存在本身已经说明）。这条边界写在这里，是为了将来给
+    多源也画灰时先看见它——不是第二份判据。
     """
     out: list[int] = []
     declared = conversion_sources_by_product(state, owner, skill_id)
@@ -1204,8 +1273,10 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
       **装备转化技**（M5-05b 的朱雀羽扇）不在 H 族声明表里，另按"载体 = 装备区实体牌 +
       产物牌名 + 单来源"归属（见下方内联注释）；
     - **多来源**（【丈八蛇矛】）：单源声明表不覆盖它，改按定义上的
-      :attr:`~sgs.skills.catalog.SkillDef.virtual_source_count` + ``virtual_type_ids``
-      归属——两张来源的虚拟【杀】只有张数是 2 的那条技能能转出来。
+      :attr:`~sgs.skills.catalog.SkillDef.virtual_source_counts` + ``virtual_type_ids``
+      归属——张数集合里有 ``len(sources)`` 的那条技能才转得出这一组（票 05 起是集合：
+      声明 ``(1, 2)`` 的技能对单源与双源都归属）。单来源那一半同样读集合，故"声明了可
+      变张数"的技能不会因为一条 1 张的候选而漏掉归属。
     """
     sources = tuple(int(source) for source in card.virtual_sources)
     if len(sources) == 1:
@@ -1221,7 +1292,7 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
             if instance.owner == owner
             and instance.skill_id not in _H_FAMILY_SKILL_IDS
             and card.type in instance.definition.virtual_type_ids
-            and instance.definition.virtual_source_count == 1
+            and 1 in instance.definition.virtual_source_counts
         )
         return tuple(dict.fromkeys((*offered, *declared)))
     return tuple(
@@ -1229,7 +1300,7 @@ def _candidate_skill_ids(state: GameState, owner: int, card: Any) -> tuple[str, 
         for instance in resolve_instances(state)
         if instance.owner == owner
         and card.type in instance.definition.virtual_type_ids
-        and instance.definition.virtual_source_count == len(sources)
+        and len(sources) in instance.definition.virtual_source_counts
     )
 
 
@@ -1340,6 +1411,35 @@ def owned_conversion_skill_ids(state: GameState, seat: int) -> frozenset[str]:
     )
 
 
+def _seat_pool_row(step: Step, sources: Sequence[int]) -> StepPool | None:
+    """座位步里**这组来源**对应的那一行（精确 ``when`` 优先，``when=()`` 兜底）。
+
+    取行规则与前端 `preactivation.js:preactivationPoolRow` **逐条同形**（票 18 的
+    "同一条清单里【杀】要选目标、【桃】不要可以并存"）：先按前序来源答案精确定位，
+    找不到再退回合并行（``when=()``）。``None`` = 这一组来源没有行（fail-closed：
+    调用方保持"有目标步"，不替它猜）。
+    """
+    wanted = tuple(str(source) for source in sources)
+    for row in step.pool:
+        if tuple(row.when) == wanted:
+            return row
+    for row in step.pool:
+        if not tuple(row.when):
+            return row
+    return None
+
+
+def _seat_row_has_no_choice(step: Step, sources: Sequence[int]) -> bool:
+    """座位步里这组来源的那一行是否**没有可问的目标**（服务端 ``StepPool.max = 0``）。
+
+    语义唯一真源 = 行上的 ``max == 0``（与前端 `preactivationNoChoiceStep` 读同一格）：
+    产物目标由牌本身决定（【桃】/【酒】固定自己、全体存活牌一类），界面上这一步按"已填"
+    自动跳过，服务端因此也**不再要求**提交目标集。
+    """
+    row = _seat_pool_row(step, sources)
+    return row is not None and row.max == 0
+
+
 def resolve_conversion_confirmation(
     state: GameState,
     owner: int,
@@ -1364,6 +1464,11 @@ def resolve_conversion_confirmation(
       提交里**不该**带目标集，目标改由候选池给出——池是唯一真源，且同一组来源的目标集
       必须**唯一**，否则报「这次转化缺少目标」（过期的那一份不会被替玩家选中）。
       同一条判据也是清单的形状；
+    - **逐行的"没有可问目标"**（shan-shenzhaoyun bug3）：目标步在（同一清单里另一行要选
+      目标），但**本组来源**对应的那一行是 ``StepPool.max == 0``（产物目标由牌本身决定，
+      如【龙魂】♥→【桃】与 ♦→火【杀】在同一问并存）⇒ 这一组来源与"没有目标步"同档处理：
+      提交不带目标，目标集从候选池唯一取值。行的取法与前端 `preactivationPoolRow` 同一套
+      （精确 ``when`` 优先、``when=()`` 兜底）；
     - **点击顺序**（huo-mobile-batch 票 06）：候选牌自己的行为表声明了
       :attr:`~sgs.effects.CardBehavior.preserve_target_order`（当前 =【铁索连环】）时，
       两种点击顺序在候选池里本就是**两条**动作（``_play_phase`` / ``virtual_card_use``
@@ -1379,7 +1484,14 @@ def resolve_conversion_confirmation(
     返回的动作自带本次询问的 ``answers_seq``，调用方把它当普通使用 / 打出动作执行。
     """
     wanted_sources = tuple(sorted(int(card_id) for card_id in picks))
-    needs_target = any(step.name == "seat" and step.min > 0 for step in steps)
+    seat_step = next(
+        (step for step in steps if step.name == "seat" and step.min > 0), None
+    )
+    # 目标步在、但**这一行**没有可问的目标（``StepPool.max == 0``）⇒ 与"没有目标步"同档：
+    # 目标由牌本身决定，提交里不带目标集。
+    needs_target = seat_step is not None and not _seat_row_has_no_choice(
+        seat_step, wanted_sources
+    )
     # **产物步**（mou-gong-neng-zhangliao-guanyu 票 03 / 甲）：清单里多出的一步，答案混在
     # ``choices`` 里（与座位步同一个字段：界面按步骤顺序把选项文本摊进去）。没有这一步的
     # 技能保持原样——`choices` 里只可能是 ``seat:N``。
@@ -1463,8 +1575,9 @@ def conversion_preactivations(
     接入层给它一个"点技能 → 选源牌 → 选目标 → 确认"的本地入口。故清单不描述"复合动作"，
     而是描述**这次询问里已经存在的那些候选**：
 
-    - **来源步**（``name="card"``）：候选的 ``virtual_sources`` 就是来源组；每组的张数
-      （单源 1 / 丈八 2）⇒ ``min = max = 组大小``。``zones`` = 这些来源**此刻**所在的区
+    - **来源步**（``name="card"``）：候选的 ``virtual_sources`` 就是来源组；步的张数区间
+      = 候选里**实际出现**的来源张数（单源 ⇒ ``1..1``、丈八 ⇒ ``2..2``、票 05 的可变张数
+      ⇒ ``1..2``），不是从技能声明重算的第二份判据。``zones`` = 这些来源**此刻**所在的区
       （判定区永不出现——区域默认不包含它）；
     - **目标步**（``name="seat"``，W7-01b）：``min = 1``、``max`` = 本次候选组合的最长
       目标数；``pool`` 按前序来源逐行给该来源组**全部组合的全部目标**（``seat:N``）。
@@ -1477,7 +1590,12 @@ def conversion_preactivations(
       / ``self_only`` / 无目标）⇒ 清单只有来源步，确认只提交来源。判据读行为表，不在
       技能 id 上特判；产物不止一种方向（界【龙胆】的【闪】当【杀】与【桃】当【酒】会在
       同一问并存）时，只要有一个方向要玩家选，目标步就保留——那一步表达不了"按方向
-      分叉的清单形状"。
+      分叉的清单形状"；
+    - **逐行的"没有可问目标"**（shan-shenzhaoyun bug3）：上一条判据**逐来源组**求值。
+      目标步保留（另一组来源要选目标）时，目标由牌本身决定的那几行下发 ``options=()``、
+      ``StepPool.max = 0``（服务端既有协议，读取方 = `preactivation.js:preactivationNoChoiceStep`
+      / :func:`resolve_conversion_confirmation`）⇒ 选了它（例：【龙魂】的 ♥ 当【桃】）
+      不必再点自己，直接可确认。``when`` 键仍按来源组保留（界面按选中来源找行）。
 
     **清单与候选同源**：张数、目标池、次数链（``check_count``）、区域与时机谓词都没有
     在这里重算一次——它们已经体现在"候选存在与否"里。空 dict = 这次询问没有可预发动的
@@ -1500,7 +1618,9 @@ def conversion_preactivations(
     # 只有 >1 种时清单才多出"选产物"那一步；单产物（既有全部转化技）逐字节不变。
     products: dict[str, dict[tuple[int, ...], set[str]]] = {}
     source_zones: dict[int, Zone] = {}
-    target_rules: dict[str, set[TargetRule]] = {}
+    # **逐来源组的目标规则**（shan-shenzhaoyun bug3）：同一问里 ♥→【桃】（目标由牌决定）与
+    # ♦→火【杀】（要玩家选）并存时，目标步必须保留、但 ♥ 那一行不能列出"自己"让玩家点。
+    target_rules: dict[str, dict[tuple[int, ...], set[TargetRule]]] = {}
     for action in actions:
         card = getattr(action, "card", None)
         if card is None or not card.is_virtual:
@@ -1521,7 +1641,7 @@ def conversion_preactivations(
             products.setdefault(skill_id, {}).setdefault(sources, set()).add(
                 str(card.type)
             )
-            target_rules.setdefault(skill_id, set()).add(rule)
+            target_rules.setdefault(skill_id, {}).setdefault(sources, set()).add(rule)
         for source in sources:
             source_zones.setdefault(source, locate(state, source).zone)
 
@@ -1598,7 +1718,7 @@ def _product_step(
 def _manifest_steps(
     per_source: dict[tuple[int, ...], list[tuple[int, ...]]],
     source_zones: dict[int, Zone],
-    target_rules: Iterable[TargetRule],
+    target_rules: dict[tuple[int, ...], set[TargetRule]],
     *,
     fixed_target: bool = False,
     disabled: tuple[int, ...] = (),
@@ -1606,8 +1726,9 @@ def _manifest_steps(
 ) -> tuple[Step, ...] | None:
     """一个技能的"来源组 → 目标组合"表 → 清单步骤；不可表达的形状返回 ``None``。
 
-    - **来源步**：``min = max`` = 组大小（单源 1 / 丈八 2）。同一个技能出现不同张数的
-      来源组是**不可表达**的形状（不猜），返回 ``None``；
+    - **来源步**：``min..max`` = 候选里**实际出现**的来源张数区间（单源 ⇒ ``1..1``；丈八 ⇒
+      ``2..2``；票 05 的可变张数 ⇒ ``1..2``）。同一个技能混有不同张数**不再**是不可表达的
+      形状（票 05 之前 ``return None`` ⇒ 候选被收回后一个都点不出来）；
     - **目标步**（W7-01b / W7-03）：``min = 1``、``max = 该技能候选组合的最长目标数``；
       ``pool`` 仍按来源组（``when`` = 来源答案）分列，但每行 options = 该来源组**全部组合
       的全部目标**（并集、按候选顺序去重），不再只列"每个组合的首目标"——否则额外目标在
@@ -1623,14 +1744,22 @@ def _manifest_steps(
       窗口里出现两份不同目标集时池已不自明，即使行为表判得出"目标由牌决定"也照旧下发
       目标步——否则确认只能报「这次转化缺少目标」；
     - **目标由牌本身决定时不下发目标步**（huo-mobile-batch 票 07）：``target_rules`` 是
-      本技能这次询问全部候选产物的 ``TargetRule``——**每一个**都判为"目标不由玩家选"
+      本技能这次询问**逐来源组**的 ``TargetRule``（``来源组 -> 规则集合``）——**每一组**
+      都判为"目标不由玩家选"
       （:func:`_targets_are_decided_by_the_card`）⇒ 清单只有来源步。只要有一个产物
       方向要玩家选目标（界【龙胆】的【闪】当【杀】与【桃】当【酒】可在同一问并存），
       目标步照旧下发——一条步骤表达不了"按方向分叉"的清单；
-    - **合法来源组合**（huo-mobile-batch 票 10）：多来源步（``count > 1``）的来源步带出
-      ``Step.groups`` = ``per_source`` 的键（"哪几张能配成一组"），且只在**存在非法组合**
-      时才下发（任意 ``count`` 张都能配 ⇒ 省略，见 :func:`_source_groups`）。判据只读候选池
-      ——不看技能 id / 牌名，界面也不必自己判花色；
+    - **逐行的"没有可问目标"**（shan-shenzhaoyun bug3）：目标步保留时，**目标由牌本身
+      决定的那一组来源**那一行下发 ``options=()``、``StepPool.max = 0``（服务端既有协议；
+      读取方 = `preactivation.js:preactivationNoChoiceStep` / :func:`resolve_conversion_confirmation`）。
+      例：【龙魂】的 ♥ 当【桃】（``self_only``）与 ♦ 当火【杀】（要选人）在同一问并存 ⇒
+      ♦ 行仍列 ``seat:N`` 且 ``max = 1``，♥ 行不再把 ``seat:0``（自己）列成可选目标。
+      ``when`` 键按来源组保留（界面按选中来源找行）。``fixed_target`` 语境**不**走这一支：
+      那里的目标是窗口给的，行为表判不出"没有第二步"；
+    - **合法来源组合**（huo-mobile-batch 票 10 / shan-shenzhaoyun 票 05）：来源步带出
+      ``Step.groups`` = **每个张数各自的**合法组合（"哪几张能配成一组"），且只在**存在非法
+      组合**时才下发（每个张数的任意组合都合法 ⇒ 整格省略，见 :func:`_source_groups`）。
+      判据只读候选池——不看技能 id / 牌名，界面也不必自己判花色；
     - **源牌级置灰**（table-ux-overhaul 票 12 / spec §2 Q20）：``disabled`` = 这条技能
       **全部产物都不可用**的源牌（判据见 :func:`unusable_transform_sources`），它们
       **仍进** ``options``（``options`` 从"能点的来源"升级成"这一步列出的来源"，可点集合
@@ -1644,9 +1773,8 @@ def _manifest_steps(
       各行候选相同则并成一行 ``when=()``（来源不同但产物集合相同时不必逐行）。
     """
     sizes = {len(sources) for sources in per_source}
-    if len(sizes) != 1:
+    if not sizes:
         return None
-    count = sizes.pop()
     zones_used = {
         source_zones[source] for sources in per_source for source in sources
     }
@@ -1659,13 +1787,13 @@ def _manifest_steps(
             name="card",
             kind="card",
             zones=tuple(zone for zone in _SOURCE_ZONE_ORDER if zone in zones_used),
-            min=count,
-            max=count,
+            min=min(sizes),
+            max=max(sizes),
             pool=(StepPool(when=(), options=(*candidates, *grey), disabled=grey),),
             order=0,
             # 合法来源组合只按**候选**来源算：灰的源牌此刻一个产物都用不上，把它们并进
             # "哪几张能配成一组"会让界面以为它们还能搭。
-            groups=_source_groups(per_source, count, candidates),
+            groups=_source_groups(per_source, sizes, candidates),
         )
     ]
     product_step = _product_step(products)
@@ -1676,23 +1804,39 @@ def _manifest_steps(
         return tuple(steps)
     # 窗口承载目标的判据**优先**（票 07 之后的次序修正）：``fixed_target`` 语境只认窗口里
     # 的目标集是否唯一。不唯一时池已不自明，**不**走"目标由牌决定"的省步分支——否则确认
-    # 只能报「这次转化缺少目标」，而目标步本来可以让玩家选（票 07 之前的形状）。
+    # 只能报「这次转化缺少目标」，而目标步本来可以让玩家选（票 07 之前的形状）。这一支也
+    # **不**做逐行省步：窗口目标是"谁濒死 / 谁被指定"，行为表判不出它，逐行 max=0 会把
+    # 窗口给的目标一起吞掉（票 07 的合成反例）。
+    decided: frozenset[tuple[int, ...]] = frozenset()
     if fixed_target:
         if _targets_are_truly_unique(combos):
             return tuple(steps)
-    elif all(_targets_are_decided_by_the_card(rule) for rule in target_rules):
+    elif target_rules and all(
+        _group_targets_are_decided_by_the_card(rules) for rules in target_rules.values()
+    ):
         return tuple(steps)
+    else:
+        # 目标步保留（另一组来源要选目标）：逐组决定哪几行"没有可问的目标"。
+        decided = frozenset(
+            sources
+            for sources in per_source
+            if _group_targets_are_decided_by_the_card(target_rules.get(sources, ()))
+        )
     rows = [
         (
             tuple(str(source) for source in sources),
-            tuple(
+            ()
+            if sources in decided
+            else tuple(
                 dict.fromkeys(
                     seat_choice(target)
                     for targets in targets_list
                     for target in targets
                 )
             ),
-            max(len(targets) for targets in targets_list),
+            0
+            if sources in decided
+            else max(len(targets) for targets in targets_list),
         )
         for sources, targets_list in per_source.items()
     ]
@@ -1718,7 +1862,7 @@ def _manifest_steps(
 
 def _source_groups(
     per_source: dict[tuple[int, ...], list[tuple[int, ...]]],
-    count: int,
+    counts: Iterable[int],
     options: tuple[str, ...],
 ) -> tuple[tuple[str, ...], ...]:
     """来源步的**合法来源组合**（huo-mobile-batch 票 10；``Step.groups`` 的唯一写方）。
@@ -1727,26 +1871,44 @@ def _source_groups(
     谓词分组时，键 = 组内那几张实体牌），这里原样转成文本 id（与 ``StepPool.options`` 同一
     口径），故"同花色的一对"这类规则**不在界面 / 不按技能 id 特判**。
 
-    两条收窄：
+    **按张数分组**（shan-shenzhaoyun 票 05：一条技能可以同时有 1 张与 2 张候选）：输出 =
+    每个张数**各自的**合法组合，张数升序、同张数保持 ``per_source`` 的键序。两张收窄：
 
-    - ``count <= 1`` ⇒ 空：单来源步没有"组合"可言（缺省 = 全组合合法，旧载荷逐字段不变）；
-    - 任意 ``count`` 张都能配（案例 = 【丈八蛇矛】的"任意两张"，``per_source`` 里 C(n,2) 个
-      键全在）⇒ 空：下发一串"每一对都在里面"的数据没有信息量，界面退回旧行为。
+    - ``counts == {1}`` ⇒ 空：单来源步没有"组合"可言（缺省 = 全组合合法，旧载荷逐字段不变）；
+    - **每个**张数的任意组合都合法（案例 = 【丈八蛇矛】的"任意两张"，``per_source`` 里
+      C(n,2) 个键全在）⇒ 空：下发一串"每一个都在里面"的数据没有信息量，界面退回旧行为。
+      **不是逐张数省略**——只要有一个张数需要约束，每个张数的合法组合都要列（含单张组）：
+      界面按"已选 ⊆ 某一组"判可点，省掉某个张数的组会把该张数的合法选择判成落不进任何一组
+      （例：1–2 张的【龙魂】里那张配不成对的单牌会被画灰）。
 
-    ``options`` 是全组合的参照集：它的 ``count`` 元子集 = "这些候选里所有可能的搭配"。
+    单张数清单因此**逐字节不变**：旧实现就是"``count <= 1`` ⇒ 空；否则全合法 ⇒ 空；
+    否则原键序"，这里在 ``len(counts) == 1`` 时与它逐元素相同。
+
+    ``options`` 是全组合的参照集：它的每个张数元子集 = "这些候选里所有可能的搭配"。
     """
-    if count <= 1:
+    counts = tuple(sorted(set(counts)))
+    if counts == (1,):
         return ()
-    legal = {frozenset(sources) for sources in per_source}
-    everything = {
-        frozenset(combo)
-        for combo in combinations(
-            tuple(int(option) for option in options), count
-        )
+    option_ids = tuple(int(option) for option in options)
+    by_count = {
+        count: [sources for sources in per_source if len(sources) == count]
+        for count in counts
     }
-    if legal == everything:
+    restricted = any(
+        {frozenset(sources) for sources in by_count[count]}
+        != {
+            frozenset(combo)
+            for combo in combinations(option_ids, count)
+        }
+        for count in counts
+    )
+    if not restricted:
         return ()
-    return tuple(tuple(str(source) for source in sources) for sources in per_source)
+    return tuple(
+        tuple(str(source) for source in sources)
+        for count in counts
+        for sources in by_count[count]
+    )
 
 
 def _targets_are_decided_by_the_card(target_rule: TargetRule) -> bool:
@@ -1779,6 +1941,23 @@ def _targets_are_truly_unique(combos: Iterable[tuple[int, ...]]) -> bool:
     if any(len(targets) > 1 for targets in combos):
         return False
     return len(set(combos)) == 1
+
+
+def _group_targets_are_decided_by_the_card(
+    rules: Iterable[TargetRule],
+) -> bool:
+    """**一组来源**的产物是否每一条都由牌本身决定目标（清单该行没有可选目标）。
+
+    逐来源组求值（shan-shenzhaoyun bug3）：同一问里 ♥→【桃】与 ♦→火【杀】并存时，
+    前者这一行没有第二步、后者仍要玩家选——判据不能按整条技能取并集。
+
+    规则集合为空（坏数据 / 直接构造的调用方漏填）⇒ ``False``（fail-closed：保留目标步，
+    不凭空宣布"没有可问的目标"）。
+    """
+    rules = tuple(rules)
+    return bool(rules) and all(
+        _targets_are_decided_by_the_card(rule) for rule in rules
+    )
 
 
 def conversion_skill_definitions() -> tuple[SkillDef, ...]:

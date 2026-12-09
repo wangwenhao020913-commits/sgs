@@ -312,7 +312,11 @@ function describeRecord(record) {
         && cards.every((card) => Boolean(card) && card.concealed === true);
       const moved = `${cards.length ? cardsLabel(cards) : ""}`
         + `${!declared && record.card_count ? ` · ${record.card_count} 张牌` : ""}`;
-      return `<span class="k">#${record.seq}</span> 牌移动 ${zoneLabel(record.from_zone)} → ${zoneLabel(record.to_zone)}（${reason}）${moved}`;
+      // 票 07（spec §2.2）：进处理区且不是使用段 = **亮出**（五谷 / 判定 / 判定区 / 蛊惑）。
+      // 使用 / 打出的 hand→processing 仍写「牌移动 …（USE）」，与叙事「使用」一行同口径。
+      const to = record.to_zone || {};
+      const verb = to.zone === "processing" && record.reason !== "USE" ? "亮出" : "牌移动";
+      return `<span class="k">#${record.seq}</span> ${verb} ${zoneLabel(record.from_zone)} → ${zoneLabel(record.to_zone)}（${reason}）${moved}`;
     }
     if (record.delta_type === "hp_change") return `<span class="k">#${record.seq}</span> 体力 座位 ${record.seat} ${record.before} → ${record.after}`;
     if (record.delta_type === "chained_change") {
@@ -324,6 +328,12 @@ function describeRecord(record) {
     }
     if (record.delta_type === "wine_change") {
       return `<span class="k">#${record.seq}</span> 座位 ${record.seat} ${record.active ? "进入【酒】状态" : "【酒】加伤消失"}`;
+    }
+    if (record.delta_type === "show") {
+      // 票 07（spec §2.2）：展示统一形状——牌堆档写「展示牌堆顶」，手牌 / 装备 / 处理区
+      // 写「展示」。完整档与简易档（服务端叙事）同一个词，不出现「亮出」。
+      const deck = (record.from_zone || {}).zone === "deck";
+      return `<span class="k">#${record.seq}</span> ${deck ? "展示牌堆顶" : "展示"} 座位 ${record.seat}${record.cards ? cardsLabel(record.cards) : ""}`;
     }
     if (record.delta_type === "card_reveal") {
       return `<span class="k">#${record.seq}</span> 亮牌 座位 ${record.seat}${record.card ? cardsLabel([record.card]) : ""}`;

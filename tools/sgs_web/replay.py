@@ -29,7 +29,7 @@ from sgs.engine import Engine, dump_journal, read_journal
 from sgs.state import AskPolicy
 
 from .narrative import NO_VIEWER, build_narrative
-from .projection import decorate_records_designations
+from .projection import decorate_records_designations, decorate_records_holds
 from .session import Session, parse_ask_policy
 
 __all__ = [
@@ -223,6 +223,9 @@ def load_run(runs_dir: Path, name: str) -> dict[str, Any]:
     # 与帧私有里，时机记录自己的 `targets` 只有持刀者 A；故贴一份 `designations` 供 A→B 线。
     # 只改这份回放载荷，录像文件一个字节都不动。
     decorate_records_designations(payloads, records)
+    # 票 07（spec D8）：展示 / 亮出的硬停与实时局**同源**——同一个 `decorate_records_holds`，
+    # 只改这份回放载荷（录像文件一个字节不动）。回放页因此不必再算一次停留时长。
+    decorate_records_holds(payloads)
     # U1-05：牌桌与回放共用同一个叙事生成器；回放按**录像的人类座位**过滤
     # （U2 的座位选择器 / 上帝视角开关接入时再传具体查看者或 ``None``）。
     # 没有人类座位的录像（全是 AI）不能因为"查不到座位"退化成全知：``NO_VIEWER`` 是一个

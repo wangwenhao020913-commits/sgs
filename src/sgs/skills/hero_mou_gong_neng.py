@@ -88,7 +88,7 @@ from .damage_after import _slash_damage_target
 from .awakening import awakening_skill_verdict
 from .beishui import BEISHUI_SUFFIX, beishui_id, beishui_options, run_beishui
 from .flow import PickCards, PickOption, PickSeats, SkillFlow
-from .move_after import gains_card, loses_card, move_event
+from .move_after import gained_cards, gains_card, loses_card, lost_cards, move_event
 from .negation import mark_targets_ineffective
 from .virtual import single_conversion
 
@@ -205,12 +205,12 @@ def _hongyuan_pool_ok(host: Any, owner: int) -> bool:
 
 
 def _hongyuan_loss_condition(host: Any, frame: Frame) -> bool:
-    """② 「当一名**其他**角色一次性失去至少两张牌时」：一次移动里失去 ≥2 张的**别人**。
+    """② 「当一名**其他**角色一次性失去至少两张牌时」：一条操作里失去 ≥2 张的**别人**。
 
-    ``loses_card`` 是失去的唯一判据（2026-12-08 专有规则：牌**真正离开**其手牌 / 装备区
-    才算，上装备 / 使用装备牌不算）；「其他角色」= 移动的
-    来源座位不是持有者本人；「一次性」= **同一条** ``MoveEvent`` 的 ``cards`` 张数 ≥ 2
-    （同一次移动 = 一次性，引擎已按批记录）。
+    ``loses_card`` 是失去的唯一判据（票 04 起读**操作末态**：牌真正离开其手牌 / 装备区
+    才算，上装备 / 使用装备牌不算）；「其他角色」= 移动的来源座位不是持有者本人；
+    「一次性」= **同一条操作**里失去的张数 ≥ 2（票 04：跨区的一手牌 + 一装备也算一次，
+    不再只看首条移动的 ``len(cards)``）。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
@@ -226,15 +226,16 @@ def _hongyuan_loss_condition(host: Any, frame: Frame) -> bool:
     loser = move.from_zone.seat
     if loser is None or int(loser) == int(owner):
         return False
-    if not loses_card(move, int(loser)) or len(move.cards) < 2:
+    if len(lost_cards(move, int(loser))) < 2:
         return False
     return _hongyuan_pool_ok(host, int(owner))
 
 
 def _hongyuan_gain_condition(host: Any, frame: Frame) -> bool:
-    """① 「当**你**一次性获得至少两张牌时」：进入持有者手牌的一次移动有 ≥2 张。
+    """① 「当**你**一次性获得至少两张牌时」：一条操作里进入持有者手牌 ≥2 张。
 
-    ``gains_card`` 是获得的唯一判据（来源不限：摸牌也算，票 24 的 Q1）。
+    ``gains_card`` 是获得的唯一判据（来源不限：摸牌也算，票 24 的 Q1）；票 04 起按**整条
+    操作**数张数（``gained_cards``）——获得的那一步不在首条时不再漏。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
@@ -245,7 +246,7 @@ def _hongyuan_gain_condition(host: Any, frame: Frame) -> bool:
     move = move_event(frame)
     if move is None:
         return False
-    if not gains_card(move, int(owner)) or len(move.cards) < 2:
+    if len(gained_cards(move, int(owner))) < 2:
         return False
     return _hongyuan_pool_ok(host, int(owner))
 
@@ -447,15 +448,19 @@ def _announce_mingzhe(host: Any, owner: int) -> None:
         announce(owner, MINGZHE)
 
 
-def _mingzhe_has_non_basic(state: GameState, frame: Frame) -> bool:
-    """「你失去的牌中有**非基本牌**」：本次移动的每张牌按数据层的类别判（基本 / 锦囊 / 装备）。"""
+def _mingzhe_has_non_basic(state: GameState, frame: Frame, owner: int) -> bool:
+    """「你失去的牌中有**非基本牌**」：**这条操作里失去的**牌按数据层类别判（基本 / 锦囊 / 装备）。
+
+    票 04 起读整条操作失去的牌（:func:`lost_cards`），不是首条移动的 ``cards``——跨区一次
+    失去（手牌 + 装备）里非基本牌可能不在首条。
+    """
     move = move_event(frame)
     if move is None:
         return False
     return any(
         card_category(state.pack_id, state.card(int(card.card_id)).type)
         is not Category.BASIC
-        for card in move.cards
+        for card in lost_cards(move, owner)
     )
 
 
@@ -478,7 +483,7 @@ def _mingzhe_effect(host: Any, frame: Frame, answers: Any) -> Control:
             acted = True
     # ②「若你失去的牌中有非基本牌，则其摸一张牌」——与 ① 并列，独立判。
     if not frame.data.get(_MINGZHE_DRAWN):
-        if _mingzhe_has_non_basic(state, frame):
+        if _mingzhe_has_non_basic(state, frame, owner):
             if not state.player(target).alive:
                 frame.data[_MINGZHE_DRAWN] = True
             else:
@@ -1422,12 +1427,16 @@ def _mou_tuxi_others(state: GameState, owner: int) -> tuple[int, ...]:
     )
 
 
-def _mou_tuxi_gained(frame: Frame) -> tuple[int, ...]:
-    """本次移动里**进了我手牌**的那批牌（= 牌面的「其中」）。"""
+def _mou_tuxi_gained(frame: Frame, owner: int) -> tuple[int, ...]:
+    """这条操作里**进了 ``owner`` 手牌**的那批牌（= 牌面的「其中」）。
+
+    票 04b：读整条操作（``gained_cards``），不再取首条移动的 ``event.cards`` ——
+    跨区分组的操作里"获得"那一步可能不是首条。
+    """
     event = move_event(frame)
     if event is None:
         return ()
-    return tuple(int(card.card_id) for card in event.cards)
+    return tuple(int(card.card_id) for card in gained_cards(event, owner))
 
 
 def _mou_tuxi_exclude(
@@ -1439,7 +1448,7 @@ def _mou_tuxi_exclude(
     故这里交**补集**（先例 = 沙摩柯第 2 步 / 界遗计按帧私有批次收窄）。
     """
     del answers
-    batch = set(_mou_tuxi_gained(frame))
+    batch = set(_mou_tuxi_gained(frame, owner))
     return tuple(
         int(card_id)
         for card_id in state.player(owner).hand
@@ -1451,7 +1460,7 @@ def _mou_tuxi_condition(host: Any, frame: Frame) -> bool:
     """「你的回合内限两次，当你不因此技能获得牌后」——四条的合取。
 
     ① ``state.turn_seat == owner``（「你的回合内」是**作用域 + 上限**，用户 2026-12-08 口径）；
-    ② 本次移动是**进我手牌**（``gains_card``：来源不限，**摸牌也算**，账本 L1585）；
+    ② 本次操作是**进我手牌**（``gains_card``：来源不限，**摸牌也算**，账本 L1585）；
     ③ 不是本技能自己搬的（``_MOU_TUXI_GUARD``）；
     ④ 本回合未满两次，且场上**还有其他角色有手牌**（没牌可拿 ⇒ 不发入口，G1 / S4）。
     """
@@ -1469,7 +1478,7 @@ def _mou_tuxi_condition(host: Any, frame: Frame) -> bool:
     if _mou_tuxi_uses(state, owner) >= _MOU_TUXI_LIMIT:
         return False
     event = move_event(frame)
-    if event is None or not gains_card(event, owner) or not event.cards:
+    if event is None or not gains_card(event, owner):
         return False
     return bool(_mou_tuxi_others(state, owner))
 
