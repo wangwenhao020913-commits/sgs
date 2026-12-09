@@ -1081,7 +1081,7 @@ _QINZHENG_SETTLED_KEY = "qinzheng:settled"
 ``take_named_card_from_deck`` **不幂等**（每调一次抽一次签、搬一张牌，见该入口的
 docstring）⇒ 同一帧上再跑一遍回调绝不能重取（`CODING_STANDARDS.md` §3；先例 = 【集智】的
 ``_DRAWN_KEY``）。**存"哪一档已结算"而不是"取到哪张牌"**：重入时唯一要回答的是"这一档
-还要不要调入口"，而"同一次搬牌不重放"由 :meth:`Engine.move_in_frame` 的 ``_MOVE_DONE``
+还要不要调入口"，而"同一次搬牌不重放"由 :meth:`Engine.move_in_frame` 的 ``_OPERATION_CURSOR``
 自己认（票 03 的口径 = "别重调入口"；牌面事实没有第二个读者，存它就是死数据）。
 """
 

@@ -10640,7 +10640,7 @@ def _wuyi_fix_hand(host: Any, frame: Any, owner: int) -> Any:
 
     **收敛性**：两条支路都一步到位（一次摸够 / 一次弃够），所以这一次移动的
     ``MOVE_AFTER`` 再派发到本函数时手牌已经是 4 ⇒ 条件不成立、不会递归；重入（挂起续跑）
-    由 ``frame.data[_WUYI_PICKED]`` 与 ``move_in_frame`` 自己的 ``_MOVE_DONE`` 兜住。
+    由 ``frame.data[_WUYI_PICKED]`` 与 ``move_in_frame`` 自己的 ``_OPERATION_CURSOR`` 兜住。
     """
     state = host.state
     if not _wuyi_unlocked(state, owner, WUYI_FIXED_HAND):

@@ -1558,6 +1558,142 @@ def test_two_sources_spanning_hand_and_equip_are_one_two_card_loss(
     assert events[0].skill_id == LONGHUN
 
 
+LANDING_PROBE = "test.shan_shenzhaoyun.landing_probe"
+"""test-only 的 ``MOVE_AFTER`` 钩子：只在"来源牌最终落进弃牌堆"那一次操作上提问。"""
+
+
+def _install_landing_probe(
+    monkeypatch: pytest.MonkeyPatch, *, sources: tuple[int, ...]
+) -> list[MoveEvent]:
+    """装一条**非锁定**的 ``MOVE_AFTER`` 钩子：条件 = 来源牌落进弃牌堆的那次操作。
+
+    提问是真实的挂起（非锁定钩子的"是否发动"）；发动后的回调压一张 ``RECOVER`` 子帧再
+    让出（与白银狮子同一姿态）——于是最终落点那次 ``move_in_frame`` 会**真的**返回
+    ``"stay"``，而不是测试直接调 ``move_in_frame`` 造出来的。``events`` 记下每次派发的
+    载荷（续跑会让回调重入，故可能多于一条）。
+    """
+    events: list[MoveEvent] = []
+    key = "landing_probe:recovered:" + ",".join(str(card) for card in sources)
+
+    def condition(host, frame):
+        event = move_event(frame)
+        if event is None:
+            return False
+        return event.to_zone == ZoneRef(Zone.DISCARD) and {
+            card.card_id for card in event.cards
+        } == set(sources)
+
+    def handler(host, frame):
+        events.append(move_event(frame))
+        # 子帧只压一次：续跑会重入本段（§3.1 的帧私有游标纪律：游标写在压帧之前）。
+        if frame.data.get(key):
+            return None
+        frame.data[key] = True
+        host.push_frame(
+            FrameKind.RECOVER,
+            {"source": 0, "targets": (0,), "card": None, "amount": 1},
+            timing=Timing.RECOVER_VALUE,
+        )
+        return "stay"
+
+    definition = SkillDef(
+        skill_id=LANDING_PROBE,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.MOVE_AFTER, handler=handler, condition=condition),),
+    )
+    from sgs.skills import catalog as catalog_module
+
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType(
+            {**catalog_module.CATALOG, LANDING_PROBE: definition}
+        ),
+    )
+    return events
+
+
+def test_a_final_landing_that_suspends_does_not_emit_resolve_after_end_first(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """§3.1（评审修复）：最终落点搬牌让出后，子帧先结算，``RESOLVE_AFTER_END`` 才派发。
+
+    局面：神赵云用【龙魂】把**装备区**的一张♥当【桃】使用（hp 1 → 3）。来源牌的移动是
+    「装备区 → 处理区（使用链）→ 弃牌堆（最终落点）」；一条 test-only 的 ``MOVE_AFTER``
+    钩子在**落点那一次操作**上提问，并在发动后压一张 ``RECOVER`` 子帧——最终落点因此真的
+    返回 ``"stay"``。修复前 ``use_after_end`` 吞掉它，在同一趟里 ``end_operation`` +
+    ``after_end_done = True`` 并派发 ``RESOLVE_AFTER_END``：回复子帧排在使用结算结束之后
+    （§3.1 的「压子帧 = 让出」）。
+    """
+    heart = _cards_of_suit("heart", 1)[0]
+    engine = _zhaoyun_play_state(hand=(), equip=(heart,), hp=1, hp_max=3)
+    events = _install_landing_probe(monkeypatch, sources=(heart,))
+    engine.grant_skill(0, LANDING_PROBE)
+    query = _park_at_play_phase(engine)
+
+    def respond(pending):
+        if pending.kind == QueryKind.SKILL_ACTIVATION:
+            for action in pending.legal_actions:
+                if (
+                    isinstance(action, ActivateSkill)
+                    and action.skill_id == LANDING_PROBE
+                ):
+                    return action
+        return PassPlayer().respond(pending)
+
+    engine.submit(
+        ActivateSkill(
+            skill_id=LONGHUN, picks=(heart,), choices=(), answers_seq=query.seq
+        )
+    )
+    _drive(
+        engine,
+        [_Scripted(respond), _Scripted()],
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE
+        and e.pending.seq > query.seq,
+    )
+
+    assert events, "落点那一次 MOVE_AFTER 真的派发了（提问 + 子帧）"
+    assert events[0].from_zone == ZoneRef(Zone.PROCESSING), (
+        "最终落点从处理区搬出（装备区来源在使用链第一步已经搬进处理区）"
+    )
+    assert events[0].to_zone == ZoneRef(Zone.DISCARD)
+    landing = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and [card.card_id for card in record.cards] == [heart]
+    ]
+    assert len(landing) == 2, (
+        "这张来源牌恰两次 MOVE_AFTER 派发：来源 → 处理区、处理区 → 弃牌堆"
+    )
+    recover = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "hp_change"
+        and record.seat == 0
+        and record.seq > landing[-1].seq
+    ]
+    assert len(recover) == 1, f"落点挂起后子帧恰回复一次：{recover}"
+    after_end = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.RESOLVE_AFTER_END
+    ]
+    assert len(after_end) == 1, "这一次使用恰一条 RESOLVE_AFTER_END 时机记录"
+    assert recover[0].seq < after_end[0].seq, (
+        "子帧（RECOVER）必须排在使用结算结束**之前**："
+        f"回复 seq={recover[0].seq} / 使用结算结束 seq={after_end[0].seq}"
+    )
+    assert engine.state.discard.count(heart) == 1, "来源牌恰进弃牌堆一次"
+    assert engine.state.processing == [], "落点之后处理区清空"
+    assert engine.state.player(0).hp == 3, "1 点基础回复 + 红色 +1"
+
+
 def test_the_black_clause_does_not_ask_when_the_turn_player_has_no_card():
     """当前回合角色没牌 ⇒ 整段不发生、不提问（总纪律 1：不发没有候选的询问）。"""
     spades = _cards_of_suit("spade", 2)

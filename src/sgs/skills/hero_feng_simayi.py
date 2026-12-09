@@ -806,7 +806,7 @@ def _weilin_choice_for(host: Any, frame: Any, seat: int, anchor: Any) -> Any:
         # ``move_card`` 只认同一个来源区域，手牌 + 装备区混在一批里会抛
         # ``一次 move_card 只能有一个来源区域``（报障的根因）。分组 + 游标住帧私有，
         # 与 ``Engine._move_virtual_sources`` / 主公弃牌同一姿态：每组各一条 ``card_move``，
-        # 挂起续跑不重搬（尚未前进的那组由 ``_MOVE_DONE`` 挡掉）。
+        # 挂起续跑不重搬（尚未前进的那组由 ``_OPERATION_CURSOR`` 挡掉）。
         groups = frame.data.get(_WEILIN_GROUPS)
         if groups is None:
             found: list[tuple[ZoneRef, tuple[int, ...]]] = []

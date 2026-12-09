@@ -194,7 +194,7 @@ def _yinghun_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
 
     - ``yinghun_drawn`` 在**摸牌之前**落位（``draw_for_hand`` 不幂等，重入再摸会多摸一遍）；
     - ``yinghun_discarded`` 在**全部来源组搬完之后**才落位——续跑会再调一次
-      ``move_in_frame``，它按帧私有的 ``_MOVE_DONE`` 认出"同一次移动"、不重搬（询问本身
+      ``move_in_frame``，它按帧私有的 ``_OPERATION_CURSOR`` 认出"同一次移动"、不重搬（询问本身
       也按帧内答案缓存，不会重问）。
 
     弃置张数是 ``min(X, 手牌 + 装备区)``（Q3 = A：不足 X 张则全部弃置），规格恒可满足；
@@ -279,7 +279,7 @@ def _yinghun_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
             actor=target,
         )
         if control == "stay":
-            # 续跑会**再调一次** ``move_in_frame``（它按 ``_MOVE_DONE`` 认出同一次移动、
+            # 续跑会**再调一次** ``move_in_frame``（它按 ``_OPERATION_CURSOR`` 认出同一次移动、
             # 不重搬），故 ``yinghun_discarded`` 只在全部搬完之后落位；询问本身已按帧内
             # 答案缓存，不会重问。
             return "stay"

@@ -1226,7 +1226,7 @@ def test_the_penalty_moves_every_frozen_group_once_when_a_later_group_suspends()
     """**游标承重**的用例（票 33 评审补的）：手牌组先搬完、装备组再挂起 ⇒ 续跑不重搬手牌组。
 
     只有"≥2 组、且挂起发生在**后面**那一组"才让 ``_LORD_PENALTY_MOVED`` 变成承重的：
-    若删掉游标从头再来，手牌组会再搬一遍——而 ``_MOVE_DONE`` 只记**最近一次**移动，兜不住
+    若删掉游标从头再来，手牌组会再搬一遍——而 ``_OPERATION_CURSOR`` 只记**最近一次**移动，兜不住
     更早的组，于是那张牌会在弃牌堆里被"再搬一次"、留下 ``discard → discard`` 的幻影 delta。
     判据 = 手牌恰一条 ``card_move``、无同区 delta、组序仍是 手牌 → 装备区（逐来源区各一条）。
     """

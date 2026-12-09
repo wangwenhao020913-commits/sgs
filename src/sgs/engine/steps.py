@@ -182,11 +182,11 @@ class FrameHost(StepHost, Protocol):
         """关掉当前操作并派发**一次** ``MOVE_AFTER``（票 03）：挂起时原样返回 ``"stay"``。"""
         ...
 
-    def move_used_card_to_judge_zone(self, frame: Frame) -> None: ...
+    def move_used_card_to_judge_zone(self, frame: Frame) -> Control: ...
 
     def move_used_card_to_equip_zone(self, frame: Frame) -> Control: ...
 
-    def move_processing_card_to_discard(self, frame: Frame) -> None: ...
+    def move_processing_card_to_discard(self, frame: Frame) -> Control: ...
 
     def draw_judge_card(self, frame: Frame) -> bool: ...
 
@@ -709,6 +709,14 @@ def use_after_end(host: FrameHost, frame: Frame) -> Control:
     原地重跑；"这次同槽扫描已经做过"由引擎侧帧私有游标 ``_EQUIP_SLOT_SCANNED`` 守住，不会把
     刚入槽的新装备当旧装备再搬一遍。
 
+    **最终落点搬牌的返回值同样必须透传**（评审修复）：弃牌路径的
+    ``move_processing_card_to_discard``（含转化牌的 ``_move_virtual_sources``）与延时锦囊的
+    ``move_used_card_to_judge_zone`` 都可能因内联派发 / 搬牌接缝返回 ``"stay"``。这时
+    **不能**接着 ``end_operation``、更不能落 ``after_end_done``：那条``"stay"`` 的派发仍
+    挂起，操作游标还留在帧上（帧私有、跨挂起存活），必须让驱动循环先把子帧 / 询问收掉。
+    重入时：落点搬牌的帧内幂等（``operation_cursor`` 的 ``heads`` / ``dispatched``）认出
+    "已经搬过"，``end_operation`` 只消费游标；随后才走 ``RESOLVE_AFTER_END``。
+
     **整条使用链 = 一个操作**（票 04）：``use_choose_target`` 在 USE 帧上开了操作，**每一条
     出口**都要在最终落点写完之后关掉它（= 派发一次 ``MOVE_AFTER``）——被取消、被抵消、
     使用者阵亡的收尾同样走这里。装备路径的 ``move_used_card_to_equip_zone`` 内部已经
@@ -719,7 +727,9 @@ def use_after_end(host: FrameHost, frame: Frame) -> Control:
     """
     behavior = behavior_for(frame.data["card"])
     if behavior.is_delayed:
-        host.move_used_card_to_judge_zone(frame)
+        judge_control = host.move_used_card_to_judge_zone(frame)
+        if judge_control is not None:
+            return judge_control
         close_control = host.end_operation(frame=frame)
         if close_control is not None:
             return close_control
@@ -735,7 +745,10 @@ def use_after_end(host: FrameHost, frame: Frame) -> Control:
             if close_control is not None:
                 return close_control
         else:
-            host.move_processing_card_to_discard(frame)
+            # 落点搬牌挂起 ⇒ 先让出（``after_end_done`` 仍为假，重入会原地重跑本段）。
+            landing_control = host.move_processing_card_to_discard(frame)
+            if landing_control is not None:
+                return landing_control
             close_control = host.end_operation(frame=frame)
             if close_control is not None:
                 return close_control

@@ -595,7 +595,7 @@ def _yiji(host: Any, frame: Any) -> Any:
         return "stay"
     receiver = int(choice.choice.split(":", 1)[1])
     # 进度**先落、再搬牌**：``move_in_frame`` 返回 ``"stay"`` 的意思是「牌**已经搬完**了，
-    # 只是『失去牌后』的钩子挂起了」（它的重入守卫 = ``_MOVE_DONE`` + "牌已在目标区"）。
+    # 只是『失去牌后』的钩子挂起了」（它的重入守卫 = ``_OPERATION_CURSOR`` + "牌已在目标区"）。
     # 旧实现等到搬完才记进度，重入时于是又搬一遍——而「失去牌后」的钩子（界【清俭】）可能
     # 已经把其中一张转交给了别人，第二次 ``move_card`` 的两张来源区因此不同 ⇒
     # ``ValueError: 一次 move_card 只能有一个来源区域``（wuming 票 01 实测：郭嘉 + 界夏侯惇

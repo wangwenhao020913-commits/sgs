@@ -306,7 +306,7 @@ def _zishu_discard(host: Any, frame: Frame) -> Control:
     """① 把**本回合获得的那些牌**（= 带标记的手牌）置入弃牌堆。
 
     这批牌在飞帧里定格（``_ZISHU_BATCH``）：弃置会内联派发"失去牌后"并可能挂起，
-    续跑时按同一批牌重入（``move_in_frame`` 用 ``_MOVE_DONE`` 认出"这次移动已搬完"）。
+    续跑时按同一批牌重入（``move_in_frame`` 用 ``_OPERATION_CURSOR`` 认出"这次移动已搬完"）。
     """
     owner = int(frame.data["skill_owner"])
     state = host.state
