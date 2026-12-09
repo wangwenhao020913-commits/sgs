@@ -663,6 +663,23 @@ ROUND_LIMIT = 300
 不变；测试用构造局面把 ``round`` 放在边界上。
 """
 
+PUBLIC_SURFACE_SKIPPED_DELTAS: frozenset[str] = frozenset({"card_event"})
+"""**纯表现 delta**：照落记录流，但**不**进 AI 的公开面缓冲（shan-shenzhaoyun 票 09）。
+
+公开窗口是**零和**的（``PUBLIC_SURFACE_RECENT_LIMIT`` = 32 条，新事实挤掉最旧的）：一批
+8 种子 5 人局的实测里 ``card_event`` 一个人就有 589 条，会把既有行为事实（含
+``delta:hp_change``）挤出窗口 ⇒ 身份推断读到的证据面被换掉 ⇒ 决策翻转（seed 7 第 107
+决策 ``响应 5.0 → -5.0``）。``card_event`` 的载荷本来就是 ``card_move`` + 产物
+（``product`` / ``sources``）的**重复表述**，AI 读 ``card_move`` 已能回答"这次使用搬了
+哪张牌、从哪搬到哪"，故这里只对它关掉公开面那一半。
+
+**跳过的是公开面，不是记录流 / 归因**：``card_event`` 记录照发（金录像 / 前端 /
+``ENGINE_LEVEL_FACT_CLASSES`` 的 ``delta:card_event`` 登记都照旧——那张表服务"无起因的
+引擎级事实"这一封闭集，与公开面缓冲是两个关心点）。``show`` / ``card_reveal`` **不**在
+集合里：前者是后者 1:1 的载荷改名，同一批实测对 AI 视图零影响（7 条事实，抑制它不改变
+任何一行候选）。
+"""
+
 
 class Outcome(BaseModel):
     """终局判定结果；由唯一的 :meth:`Engine.check_game_end` 产出。
@@ -2406,13 +2423,18 @@ class Engine:
 
         盖戳用当前的**起因作用域**；技能结算内拿不到起因 = 归因层 bug，直接 raise
         （fail-closed，见 :meth:`_require_cause`）——不是"记一条无主事实"。
+
+        **纯表现 delta 不盖公开面那条**（:data:`PUBLIC_SURFACE_SKIPPED_DELTAS`，票 09）：
+        记录照发，只是不占 AI 看得见的那个 32 条窗口——它是零和的，``card_event`` 这类
+        "搬牌 + 产物"的重复表述挤掉的正是行为事实。
         """
         cause = self._active_cause()
         if cause is None:
             self._require_cause("变化事实")
         record = wrap_delta(delta, seq=self._next_seq(), frame_id=frame_id, depth=depth)
         self._emit(record)
-        self._note_public_delta(record, cause)
+        if getattr(delta, "delta_type", None) not in PUBLIC_SURFACE_SKIPPED_DELTAS:
+            self._note_public_delta(record, cause)
         # stage-caption 票 01：牌移动 / 展示另外盖一条**题名起因**戳——记录流里没有技能身份，
         # 也没有"正在结算的那张牌"（帧私有）。只进引擎侧缓冲，不进记录。票 02 起展示的
         # delta 是 ``show``（旧 ``card_reveal`` 仍认，旧录像的读取路径不因此丢题名）。

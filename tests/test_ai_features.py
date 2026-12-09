@@ -82,7 +82,8 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 无懈的期望…）在后几位有效数字上变。**B 族项名 / 累加次序一个都没动**（35 个 `b|` 键逐行
 # 相同）、**决策也没变**：基线 worktree（HEAD 3867112）与新树的 3458 个候选逐条 action 相同
 # （只特征值变；复核脚本 `.scratch/shan-shenzhaoyun/feature_rows.py`），故按 sp1-fuwan-dingfeng
-# 批同一做法重录摘要。
+# 批同一做法重录摘要。（票 09 起 `card_event` 不再进公开面，② 那一半被清回；见本 docstring
+# 末尾的票 09 段。）
 # shan-shenzhaoyun 票 03（一次操作 = 一次 `MOVE_AFTER` 派发，spec D3）：顶替的两次派发合成
 # 一次 ⇒ 记录流少一条 `timing` 记录、新装备的 `PUT` 前移一位 ⇒ 行里的 `query.seq` /
 # `answers_seq`（**记录坐标**）顺移。**决策与特征值一个字都没变**：基线 worktree（HEAD 20b74ee）
@@ -99,7 +100,7 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # `SELECT_CARDS` / `SELECT_OPTIONS` 逐类相同；35 个 `b|` 键与 A / C 键形状不变，
 # `violations` / `linear_breaks` / `position_instability` 全零。故按 sp1-fuwan-dingfeng 批
 # 同一做法重录摘要（特征提取未变，变的是那一局的询问流）。
-FRAME_DIGEST = "2aa801ce40e79f0bf69a8773b4a1349fa59d52ebcb4c11e072a4642f780191e1"
+FRAME_DIGEST = "6456c04f64fe8306f27ef12b006eb6b0c109215cbfbcc100ab72844d6e122140"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），
@@ -218,6 +219,19 @@ linear_breaks = 0、position_instability = 0）；新增的两条 ``SKILL_VALUES
 （复核脚本 ``.scratch/shan-shenzhaoyun/feature_rows.py``）；三条自洽判据仍**零违规**
 （violations / linear_breaks / position_instability = 0），
 ``test_the_breakdown_is_the_existing_breakdown_item_for_item`` 仍逐项对得上。
+
+**shan-shenzhaoyun 票 09 的重录（票 01 的身份证据污染被清掉，不是特征层漂移）**：
+``card_event`` 不再进 AI 的公开面缓冲（记录照落，只是不占那 32 条**零和**窗口，见
+``sgs.engine.game.PUBLIC_SURFACE_SKIPPED_DELTAS``）。本批读同一份窗口：批次 3455 行
+**逐行 action 相同**（``kind|actor|seq|action`` 逐条相等 ⇒ 候选集合与决策一字未变），只有
+78 行的**关系类 B 项值**变（``b|敌我关系`` 68 / ``b|无懈可击的期望`` 31 /
+``b|目标装备价值`` 7 / ``b|救人`` 5 / ``b|敌对座位`` 5 / ``b|斩杀`` 4；其中 72 行的总分
+也随之在后几位有效数字上变），**项名 / 次序逐行相同**（这 78 行的 B 项名序列逐行相等）。
+``2aa801ce…`` → ``6456c04f…``。复核脚本 ``.scratch/shan-shenzhaoyun/frame_attr09.py``：
+**同一份代码跑两遍**，只切 ``PUBLIC_SURFACE_SKIPPED_DELTAS``（空集 = 旧行为、单元素 = 新
+行为），两次分别复现旧摘要 / 新摘要。三条自洽判据（violations / linear_breaks /
+position_instability）与逐项对得上的那条仍全绿（27/28，唯一红的就是本 pin）⇒ 这是**读到
+的证据面**变了，不是提取层漂移，也不是打分类改动。
 """
 
 

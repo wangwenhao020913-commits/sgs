@@ -3045,8 +3045,11 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # sp1-fuwan-dingfeng 票 01 / 02：SP武将组1 的伏完 / 丁奉进池（追加在包并集末位）⇒ 8 个固定
 # 种子的配将面变化 ⇒ 候选批 7374 → 5689、摘要重录。**名录改动，不是打分重构**：分项自洽
 # violations == 0（同一探针 `_scored_batch` 的读数），打分器一行没动。
+# shan-shenzhaoyun 票 09：`card_event` 不再进 AI 的公开面缓冲 ⇒ 本批从 5820 回到 **5689**
+# （与票 01 之前同数）。摘要按**记录坐标**重钉（归一化后逐行 == base，分数一个没变；
+# 归因见下面的 docstring）。
 PARITY_CANDIDATES = 5689
-PARITY_DIGEST = "3519b7c5454c757cda2c46ce4228c62d902e50947e66bd85d7293349c2dc473b"
+PARITY_DIGEST = "f554dfd7f86001694b7f60516126f280beb1da6acd1ca7a54e35f7965a7d6fd8"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -3111,6 +3114,21 @@ PARITY_DIGEST = "3519b7c5454c757cda2c46ce4228c62d902e50947e66bd85d7293349c2dc473
 违例 0）。本票**没有**动全局牌价：``_card_value`` 对四个装备槽的逐值不变另由
 ``test_the_denial_table_leaves_the_global_card_value_alone`` 钉住——摘要变的是**决策**，不是
 `_SLOT_VALUES`。
+
+**shan-shenzhaoyun 票 09 的重钉（记录坐标漂移，不是分数变化）**：票 01 的 ``card_event``
+不再进 AI 的公开面缓冲（记录照落，只是不占那 32 条零和窗口）⇒ 本批回到 **5689**（与票 01
+之前同数），但摘要仍必须重录为 ``f554dfd7…``。**两件事要分开读**：
+
+（a）**坐标不是分数**：摘要行是 ``kind|actor|query.seq|action!r|score!r``，其中 ``query.seq``
+与 ``action!r`` 里的 ``answers_seq`` 是**记录坐标**；``card_event`` 记录仍在记录流里（只为
+AI 视图跳过公开面那一半），加上早前 effort 已经让坐标漂过一次 ⇒ 这些坐标在 **branch base
+（``3867112``）上就已经与冻结值不同**（base 实测 ``dcc5b5c5…`` ≠ 冻结 ``3519b7c5…``）。
+**这条 parity 在 master 上本来就红**，不是本轮改坏、也不是打分改动。
+
+（b）**分数一个没变**：把坐标归一化（去掉 ``seq`` 字段与 ``answers_seq=``）之后，本轮逐行
+候选与 **base 逐行相同**。抑制实验只关掉 ``card_event`` 的公开事实就得到 5689 条 /
+``f554dfd7…``，与 base 归一化后逐字节相同（``.scratch/parity-closeout/FINDINGS.md`` §5）。
+故本条重录的是**坐标**，不是任何 ``_score_*`` 的返回值。
 """
 
 
