@@ -1067,8 +1067,8 @@ _NEAR_DEATH_CONVERSION_PRODUCTS: tuple[str, ...] = tuple(
 
 def near_death_conversion_offers(
     state: GameState, seat: int, dying: int
-) -> tuple[tuple[int, str, str], ...]:
-    """求【桃】窗口的**转化源**候选：``((来源实体牌 id, 技能 id, 产物牌名), …)``。
+) -> tuple[tuple[tuple[int, ...], str, str], ...]:
+    """求【桃】窗口的**转化来源**候选：``((来源牌 id 组, 技能 id, 产物牌名), …)``。
 
     02x 路线 A（用户 2026-11-08 签 Q1 = A / Q2 = A2）：判据从写死的 ``"peach"`` 改为
     「产物牌型可在濒死语境使用」（:data:`_NEAR_DEATH_CONVERSION_PRODUCTS`，与真牌那一趟
@@ -1082,9 +1082,14 @@ def near_death_conversion_offers(
 
     ``near_death_self_only`` 的产物（【酒】）**只在濒死者本人被问时**出现——"濒死时对
     **自己**使用"（规则 §5.5 L605），与 ``_peach`` 的真牌判据同一句；他人的【酒】不当【桃】。
+
+    **来源是一组**（票 10）：1 张（H 族声明表的全部单源转化）或**同花色 2 张**（散装多源
+    转化，见 :func:`_multi_source_near_death_offers`；今天只有【龙魂】的 ♥【桃】）。两趟
+    产出同一个形状，消费点因此只有一条 ``transformed_card(state, sources, product)``——
+    单源路径的载荷与记录逐字节不变（``(source,)`` 与票 10 之前的那张单牌等价）。
     """
-    return tuple(
-        (card_id, skill_id, product)
+    offers: list[tuple[tuple[int, ...], str, str]] = [
+        ((card_id,), skill_id, product)
         for card_id, skill_id, product in _owned_conversion_offers(
             state,
             seat,
@@ -1095,7 +1100,63 @@ def near_death_conversion_offers(
             CARD_BEHAVIORS[product].target_rule.near_death_self_only
             and seat != dying
         )
-    )
+    ]
+    offers.extend(_multi_source_near_death_offers(state, seat, dying))
+    return tuple(offers)
+
+
+def _multi_source_near_death_offers(
+    state: GameState, seat: int, dying: int
+) -> tuple[tuple[tuple[int, ...], str, str], ...]:
+    """求桃窗口的**多源来源组** offer（票 10）：``((来源牌 id 组, 技能 id, 产物), …)``。
+
+    只认**三件事都在声明上写明**的散装转化（H 族声明表 ``CONVERSION_SKILLS`` 只能表达
+    "一个产物、固定张数"，多源 + 产物按花色现算的技能住各自的武将模块）：
+
+    ① ``virtual_source_counts`` 里有 **>1** 的张数（H 族八条恒 ``(1,)`` ⇒ 一律不进这一趟，
+       求桃窗口里的急救 / 界【龙胆】/ 酒池因此仍逐字节走上面那一趟）；
+    ② 产物在 ``virtual_type_ids`` 里、且可在濒死语境使用；``near_death_self_only`` 的产物
+       只在濒死者本人被问时出现（与上面那一趟**同一条**判据，不写第二份）；
+    ③ **合法来源组**由技能自己的判据给出：``PEACH_SOURCE_GROUP_RESOLVERS`` 登记的回调
+       （今天唯一载体 = 龙魂的 :func:`~sgs.skills.hero_shan.longhun_suited_groups`——花色 →
+       产物映射、同花色硬条件、来源区都只在那一处写一次），且只收**声明过的张数**。
+
+    惰性 import：``hero_shan`` 在模块级 import ``.catalog``，而 ``catalog`` 在末尾 import
+    ``hero_shan`` 且更早处 import 本模块 ⇒ 只有调用期取才不成环（与
+    :func:`_declares_forced_conversion` 的 ``CATALOG`` 同一姿态）。
+
+    没有登记的技能 ⇒ 空元组（不是"凡多源都自动开口"）：本票只接通已经在声明里写了
+    PEACH 档的散装转化。
+    """
+    from .hero_shan import PEACH_SOURCE_GROUP_RESOLVERS
+
+    offers: list[tuple[tuple[int, ...], str, str]] = []
+    for instance in resolve_instances(state):
+        if instance.owner != seat:
+            continue
+        definition = instance.definition
+        counts = definition.virtual_source_counts
+        if not any(count > 1 for count in counts):
+            continue
+        resolver = PEACH_SOURCE_GROUP_RESOLVERS.get(instance.skill_id)
+        if resolver is None:
+            continue
+        for product in definition.virtual_type_ids:
+            if product not in _NEAR_DEATH_CONVERSION_PRODUCTS:
+                continue
+            if (
+                CARD_BEHAVIORS[product].target_rule.near_death_self_only
+                and seat != dying
+            ):
+                continue
+            offers.extend(
+                (sources, instance.skill_id, product)
+                for sources in resolver(
+                    state, seat, product, scope=CandidateScope.PEACH
+                )
+                if len(sources) in counts
+            )
+    return tuple(offers)
 
 
 def conversion_offers_by_source(

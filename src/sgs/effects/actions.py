@@ -1632,6 +1632,8 @@ def _peach(state: GameState, seat: int, dying: int, answers_seq: int) -> list[Ac
     （:func:`~sgs.skills.near_death_conversion_offers`；该函数同时按
     ``CandidateScope.PEACH`` 收窄每一条声明）。漏掉这条路径，急救就永远进不了任何候选
     （``scopes`` 与"限回合外"互斥），酒池的濒死自救也永远没有入口。
+    票 10 起这条路径也收**同花色 2 张**的散装转化（【龙魂】的 ♥ 当【桃】，回复 2）：
+    来源张数由 offer 回答，候选构造仍只有 :func:`_transformed_peaches` 一处。
     """
     actions: list[Action] = [
         UseCard(card=card, targets=(dying,), answers_seq=answers_seq)
@@ -1690,7 +1692,7 @@ def _peach(state: GameState, seat: int, dying: int, answers_seq: int) -> list[Ac
 def _transformed_peaches(
     state: GameState, seat: int, dying: int, answers_seq: int
 ) -> list[Action]:
-    """求桃窗口的**转化源候选**：每张能当"濒死时可用之牌"的来源牌各一个 ``UseCard``。
+    """求桃窗口的**转化源候选**：每条 offer 一个 ``UseCard``（来源 = offer 给的那 1 / 2 张）。
 
     02x 路线 A（E2 裁定，用户 2026-11-08 签 Q1 = 路线 A / Q2 = A2）把判据从写死的
     ``"peach"`` 泛化成"**产物牌型可在濒死语境使用**"
@@ -1702,6 +1704,11 @@ def _transformed_peaches(
     = "濒死时对**自己**使用"）；目标恒为窗口固定的 ``dying``；**不查次数**（既有口径，
     见 :func:`_peach`）。
 
+    **来源可以是一组**（shan-shenzhaoyun 票 10）：offer 带的就是本次转化的来源组
+    （H 族恒 1 张；【龙魂】的 ♥【桃】另有同花色 2 张那一档），故这里**只有一条**构造
+    ``transformed_card(state, sources, product)``，不为多源另开分支。2 张的 ♥【桃】照走
+    既有 ``RECOVER_AMOUNT`` 修饰器（+1）；单源路径的牌面 / 载荷因此逐字节不变。
+
     惰性 import：``sgs.skills`` 反向依赖本模块（``skills/virtual.py`` 读 ``sgs.effects``
     的 ``check_targets`` 等），模块级 import 会成环。目标由窗口固定成 ``dying``——
     这一点与清单的"无目标步"是同一件事（`spec.md` §2 的急救行）。
@@ -1710,11 +1717,11 @@ def _transformed_peaches(
 
     return [
         UseCard(
-            card=transformed_card(state, (source,), product),
+            card=transformed_card(state, sources, product),
             targets=(dying,),
             answers_seq=answers_seq,
         )
-        for source, _skill_id, product in near_death_conversion_offers(
+        for sources, _skill_id, product in near_death_conversion_offers(
             state, seat, dying
         )
     ]

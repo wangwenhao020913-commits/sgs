@@ -56,6 +56,8 @@ G 族住 ``arrange.py``），本模块只持有它们的 id。
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from itertools import combinations
 from typing import Any
 
 from sgs.data import SkillType, Suit, hero_skill_id
@@ -74,7 +76,7 @@ from .arrange import JIANGWEI_GUANXING
 from .awakening import awakening_skill_verdict
 from .catalog import MATCH_OWNER_KEY, Hook, SkillDef
 from .flow import SkillFlow
-from .virtual import grouped_candidates
+from .virtual import virtual_candidates
 
 __all__ = [
     "JIANGWEI",
@@ -83,10 +85,12 @@ __all__ = [
     "JUEJING_REQUIREMENT",
     "LONGHUN",
     "LONGHUN_REQUIREMENT",
+    "PEACH_SOURCE_GROUP_RESOLVERS",
     "SHEN_ZHAOYUN",
     "ZHIZHI_DRAW",
     "ZHIZHI_FLOW",
     "ZHIZHI_RECOVER",
+    "longhun_suited_groups",
     "shan_skill_definitions",
 ]
 
@@ -357,39 +361,89 @@ def _longhun_sources(state: Any, seat: int) -> tuple[int, ...]:
 
 
 def _longhun_candidate(state: Any, ctx: Any, current: Any) -> Any:
-    """``CANDIDATES`` 回调：按花色分组，每组产出 **1 张**与 **2 张**两档候选。
+    """``CANDIDATES`` 回调：逐产物取 :func:`longhun_suited_groups` 的**合法来源组**。
 
     与票 05 的合成载体逐条同形（`tests/test_hero_transform.py` 的
     ``VARIABLE_CONVERSION``）：同一问里既有单张、也有同花色的一对，故清单来源步的
-    张数区间是 ``min=1 / max=2``、``groups`` 按张数分组。组合枚举交给共享构造器
-    :func:`~sgs.skills.virtual.grouped_candidates`（"每技能一个回调"只是选参数，
-    组合逻辑只有那一份实现）。
+    张数区间是 ``min=1 / max=2``、``groups`` 按张数分组。"哪些牌能当哪个产物"
+    （花色 → 产物、同花色硬条件、来源区）只在 :func:`longhun_suited_groups` 里写一次
+    ——濒死求桃窗口的 offer 层（票 10）读**同一份**判据。
 
     ``ctx.card is not None or ctx.owner != ctx.subject`` ⇒ 原样返回：前者是逐张牌的
     第二趟（转化只由技能自己追加），后者是"这条技能不属于被查询的座位"。
     """
     if ctx.card is not None or ctx.owner != ctx.subject:
         return current
-    by_suit: dict[str | None, list[int]] = {}
-    for card_id in _longhun_sources(state, ctx.subject):
-        by_suit.setdefault(state.card(card_id).suit, []).append(card_id)
     found = list(current)
-    for suit, (target_type_id, scopes) in _LONGHUN_PRODUCTS.items():
-        cards = tuple(by_suit.get(suit, ()))
-        for size in range(1, _LONGHUN_TWO_SOURCES + 1):
-            if len(cards) < size:
-                continue
-            found.extend(
-                grouped_candidates(
-                    state,
-                    ctx,
-                    target_type_id=target_type_id,
-                    cards=cards,
-                    group_size=size,
-                    scopes=scopes,
-                )
+    for product, scopes in _LONGHUN_PRODUCTS.values():
+        found.extend(
+            virtual_candidates(
+                state,
+                ctx,
+                target_type_id=product,
+                sources=longhun_suited_groups(state, ctx.subject, product),
+                scopes=scopes,
             )
+        )
     return tuple(found)
+
+
+def longhun_suited_groups(
+    state: Any,
+    seat: int,
+    target_type_id: str,
+    *,
+    scope: CandidateScope | None = None,
+) -> tuple[tuple[int, ...], ...]:
+    """【龙魂】在 ``target_type_id`` 上的**合法来源组**（同花色：1 张、或同花色 2 张）。
+
+    这是龙魂"哪些牌能当哪个产物"的**唯一**判据，两条路径共用（票 10 的收口要求）：
+
+    - ``CANDIDATES`` 回调 :func:`_longhun_candidate`（出牌 / 响应窗口的候选）；
+    - 濒死求桃窗口的 offer 层（:func:`~sgs.skills.heroes.near_death_conversion_offers`
+      经 :data:`PEACH_SOURCE_GROUP_RESOLVERS` 取这一档）——1 张与 2 张的♥【桃】因此
+      都能在求桃窗口声明。
+
+    花色 → 产物读 :data:`_LONGHUN_PRODUCTS`（牌面事实）；来源区读 :func:`_longhun_sources`
+    （区域默认：手牌 ∪ 装备，含"如手牌般使用"的牌堆顶）。「花色相同」是 2 张档的**硬
+    条件**——组合只在**同一花色**那一组牌内部枚举，绝不跨花色配对。次序 = 声明序
+    （♥ / ♦ / ♣ / ♠）内先 1 张、后同花色 2 张，与候选原先的产出次序一致。
+
+    ``scope`` 非空 ⇒ 只收该产物**声明了这一档语境**的（求桃窗口传
+    ``CandidateScope.PEACH``：四行里只有 ♥→【桃】声明了它）；``None`` = 不筛语境。
+    """
+    groups: list[tuple[int, ...]] = []
+    for suit, (product, scopes) in _LONGHUN_PRODUCTS.items():
+        if product != target_type_id:
+            continue
+        if scope is not None and scope not in scopes:
+            continue
+        cards = tuple(
+            card_id
+            for card_id in _longhun_sources(state, seat)
+            if state.card(card_id).suit == suit
+        )
+        for size in range(1, min(len(cards), _LONGHUN_TWO_SOURCES) + 1):
+            groups.extend(combinations(cards, size))
+    return tuple(groups)
+
+
+PEACH_SOURCE_GROUP_RESOLVERS: dict[
+    str, Callable[..., tuple[tuple[int, ...], ...]]
+] = {LONGHUN: longhun_suited_groups}
+"""求桃窗口**多源**来源组的解析器：技能 id → 回调 ``(state, seat, 产物, *, scope)``。
+
+票 10 的 offer 层（:func:`~sgs.skills.heroes.near_death_conversion_offers`）只认这一张表：
+"合法来源组"是**技能自己的**牌面判据，散装转化（``virtual_type_ids`` +
+``virtual_source_counts`` + 一个 ``CANDIDATES`` 回调，塞不进 ``CONVERSION_SKILLS`` 的单源
+声明）在这里登记自己那一份，求桃窗口才摊得出 2 张档。**没登记 ⇒ 只出单源 offer**
+（H 族八条恒 ``(1,)``，一律不进这张表）。
+
+**不是"多源就自动开口"**（本票的边界）：登记一门 = 明确声明"这条技能的来源组可以在濒死
+求桃窗口声明"。今天唯一载体 = 【龙魂】（:func:`longhun_suited_groups`：同花色分组、
+♥→【桃】、来源区 = 手牌 ∪ 装备）。要扩到别的技能，得先在那一处有可复用的来源组判据，
+再在这里加一行。
+"""
 
 
 def _longhun_two_card_product(state: Any, ctx: Any, product: str) -> bool:

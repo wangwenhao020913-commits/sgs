@@ -28,6 +28,7 @@ from sgs.skills import (
     MoveEvent,
     SkillDef,
     move_event,
+    near_death_conversion_offers,
     resolve_instances,
     transform_candidates,
 )
@@ -1565,3 +1566,272 @@ def test_the_black_clause_does_not_ask_when_the_turn_player_has_no_card():
     assert defender.discard_asks() == [], "没牌可弃 ⇒ 连问都不发"
     assert engine.state.player(0).hand == [], "当前回合角色没有失去任何牌"
     assert engine.state.player(1).hand == [], "无懈的来源牌照常进弃牌堆"
+
+
+# ---------------------------------------------------------------------------
+# 神话再临-山包·神赵云（shan-shenzhaoyun 票 10）：♥【桃】进濒死求桃窗口（1 / 2 张）
+#
+# 牌面「你可以将至多两张花色相同的牌按以下规则使用或打出：♥当【桃】…」——濒死求桃窗口
+# 同样要能声明这一档：1 张♥回复 1、2 张同花色♥回复 2（红色 +1 走既有 `RECOVER_AMOUNT`）。
+# "哪些牌能当【桃】"只有一份判据（`hero_shan.longhun_suited_groups`，`CANDIDATES` 与
+# 求桃窗口的 offer 层共用）；H 族单源转化（急救 / 界龙胆 / 酒池）的 offer 与载荷不变。
+# ---------------------------------------------------------------------------
+
+LONGHUN_PEACH = "peach"
+
+
+def _zhaoyun_peach_window_state(*, hand, dying_self: bool, hp: int = 2, hp_max: int = 2):
+    """座位 0 = 神赵云；``dying_self`` ⇒ 他自己是濒死者，否则座位 1 濒死。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=SHEN_ZHAOYUN,
+                hp=0 if dying_self else hp,
+                hp_max=hp_max,
+                hand=tuple(hand),
+            ),
+            SeatSpec(hp=0 if not dying_self else 4),
+        ],
+        deck=deck_excluding(PACK, *hand),
+        turn_seat=1 if dying_self else 0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    return state, (0 if dying_self else 1)
+
+
+def _longhun_peach_groups(actions) -> set[tuple[int, ...]]:
+    """窗口里**转出来的**【桃】来源组（真牌没有 `virtual_sources`，不收）。"""
+    return {
+        tuple(sorted(int(source) for source in action.card.virtual_sources))
+        for action in actions
+        if isinstance(action, UseCard)
+        and action.card.type == LONGHUN_PEACH
+        and action.card.virtual_sources
+    }
+
+
+def _peach_window_actions(state, seat: int, dying: int):
+    return legal_actions_for(state, seat, QueryKind.PEACH, answers_seq=1, dying=dying)
+
+
+class _LonghunPeachDriver:
+    """座位 0 打出一张【杀】；求桃窗口按【龙魂】的清单确认 ``picks`` 张牌当【桃】。"""
+
+    def __init__(self, *, slash: int, picks: tuple[int, ...]) -> None:
+        self.slash = slash
+        self.picks = tuple(picks)
+        self.played = False
+        self.used = False
+        self.queries: list = []
+
+    def respond(self, query):
+        self.queries.append(query)
+        if query.kind == QueryKind.PLAY_PHASE and not self.played:
+            action = find_action(
+                query,
+                lambda candidate: isinstance(candidate, UseCard)
+                and candidate.card.card_id == self.slash
+                and tuple(candidate.targets) == (1,),
+            )
+            if action is not None:
+                self.played = True
+                return action
+        if query.kind == QueryKind.PEACH and not self.used:
+            steps = (getattr(query, "transform_preactivations", None) or {}).get(LONGHUN)
+            if steps:
+                self.used = True
+                return ActivateSkill(
+                    skill_id=LONGHUN,
+                    picks=self.picks,
+                    choices=(),
+                    answers_seq=query.seq,
+                )
+        return PassPlayer().respond(query)
+
+    def peach_manifest(self) -> tuple:
+        """求桃窗口里【龙魂】的来源步（`(min, max)` 直接说明这一问能选几张）。"""
+        for query in self.queries:
+            steps = (getattr(query, "transform_preactivations", None) or {}).get(LONGHUN)
+            if steps:
+                return steps
+        raise AssertionError("求桃窗口里没有【龙魂】的转化清单")
+
+
+def _longhun_near_death_engine(*, owner_is_dying: bool, hearts):
+    """座位 0 出一张【杀】打中座位 1；神赵云用手里的 ``hearts`` 在求桃窗口救人 / 自救。"""
+    hearts = tuple(hearts)
+    # 【杀】不能是♥：否则它自己也成了龙魂的合法来源（同花色 2 张那一档），张数断言就被污染。
+    slash = next(
+        card_id
+        for card_id in cards_of_type(PACK, "slash")
+        if card_id not in hearts and PACK.deck.cards[card_id].suit != "heart"
+    )
+    if owner_is_dying:
+        seats = [
+            SeatSpec(hand=(slash,)),
+            SeatSpec(hero=SHEN_ZHAOYUN, hp=1, hp_max=2, hand=hearts),
+        ]
+    else:
+        seats = [
+            SeatSpec(hero=SHEN_ZHAOYUN, hp=2, hp_max=2, hand=(slash, *hearts)),
+            SeatSpec(hp=1),
+        ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, slash, *hearts),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    return Engine.from_state(state, seed=7), _LonghunPeachDriver(
+        slash=slash, picks=hearts
+    )
+
+
+def _peach_use_events(engine) -> list:
+    return [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_event"
+        and record.product.type == LONGHUN_PEACH
+    ]
+
+
+def test_longhun_hearts_enter_the_near_death_window_for_the_dying_owner():
+    """濒死者自己是神赵云：1 张♥与 2 张同花色♥**都**摊得出（票 10 的核心档）。"""
+    hearts = _cards_of_suit("heart", 2)
+
+    one, dying = _zhaoyun_peach_window_state(hand=(hearts[0],), dying_self=True)
+    assert near_death_conversion_offers(one, 0, dying) == (
+        ((hearts[0],), LONGHUN, "peach"),
+    )
+    assert _longhun_peach_groups(_peach_window_actions(one, 0, dying)) == {
+        (hearts[0],)
+    }
+
+    two, dying = _zhaoyun_peach_window_state(hand=hearts, dying_self=True)
+    assert near_death_conversion_offers(two, 0, dying) == (
+        ((hearts[0],), LONGHUN, "peach"),
+        ((hearts[1],), LONGHUN, "peach"),
+        (tuple(hearts), LONGHUN, "peach"),
+    ), "2 张档的 offer 带的是**同花色那一对**"
+    assert _longhun_peach_groups(_peach_window_actions(two, 0, dying)) == {
+        (hearts[0],),
+        (hearts[1],),
+        tuple(hearts),
+    }
+
+
+def test_longhun_hearts_enter_the_near_death_window_for_another_seat():
+    """神赵云救**别人**：同一份判据（1 张 / 2 张同花色♥），目标恒为濒死者。"""
+    hearts = _cards_of_suit("heart", 2)
+
+    one, dying = _zhaoyun_peach_window_state(hand=(hearts[0],), dying_self=False)
+    assert near_death_conversion_offers(one, 0, dying) == (
+        ((hearts[0],), LONGHUN, "peach"),
+    )
+    assert [
+        tuple(action.targets)
+        for action in _peach_window_actions(one, 0, dying)
+        if isinstance(action, UseCard) and action.card.virtual_sources
+    ] == [(dying,)], "目标恒为濒死者"
+
+    two, dying = _zhaoyun_peach_window_state(hand=hearts, dying_self=False)
+    assert near_death_conversion_offers(two, 0, dying) == (
+        ((hearts[0],), LONGHUN, "peach"),
+        ((hearts[1],), LONGHUN, "peach"),
+        (tuple(hearts), LONGHUN, "peach"),
+    )
+    assert _longhun_peach_groups(_peach_window_actions(two, 0, dying)) == {
+        (hearts[0],),
+        (hearts[1],),
+        tuple(hearts),
+    }
+
+
+def test_longhun_heart_peach_rescues_its_owner_for_one_and_two_hearts():
+    """濒死者自己：1 张♥回复 1、2 张♥回复 2（红色 +1 走 `RECOVER_AMOUNT`）。"""
+    hearts = _cards_of_suit("heart", 2)
+    for picks, expected in (((hearts[0],), 1), (hearts, 2)):
+        engine, driver = _longhun_near_death_engine(owner_is_dying=True, hearts=picks)
+        _drive_near_death(
+            engine, driver, lambda e: ran_timing(e, Timing.NEAR_DEATH_AFTER)
+        )
+
+        assert driver.used is True, "按【龙魂】的清单确认（不是真牌）"
+        assert engine.state.player(1).hp == expected, (
+            f"{len(picks)} 张♥自救应回复 {expected} 点"
+        )
+        events = _peach_use_events(engine)
+        assert len(events) == 1, "一次使用恰一条 card_event"
+        assert events[0].mode == "USE"
+        assert events[0].skill_id == LONGHUN, "归属 = 龙魂"
+        assert tuple(source.card.card_id for source in events[0].sources) == tuple(
+            sorted(picks)
+        )
+        assert all(card in engine.state.discard for card in picks), "来源牌进弃牌堆"
+
+
+def test_longhun_heart_peach_saves_another_seat_for_one_and_two_hearts():
+    """神赵云救别人：1 张♥回复 1、2 张♥回复 2（同一份 `RECOVER_AMOUNT` 判据）。"""
+    hearts = _cards_of_suit("heart", 2)
+    for picks, expected in (((hearts[0],), 1), (hearts, 2)):
+        engine, driver = _longhun_near_death_engine(owner_is_dying=False, hearts=picks)
+        _drive_near_death(
+            engine, driver, lambda e: ran_timing(e, Timing.NEAR_DEATH_AFTER)
+        )
+
+        assert driver.used is True
+        assert engine.state.player(1).hp == expected, (
+            f"{len(picks)} 张♥救别人应回复 {expected} 点"
+        )
+        steps = driver.peach_manifest()
+        assert steps[0].min == 1, "求桃窗口的来源步从 1 张起（单张档照旧可选）"
+        assert steps[0].max >= len(picks), "选中的那一档确实摊在这一问里"
+        if len(picks) == 2:
+            # 声明上只有 1 / 2 两档 ⇒ 2 张被摊出来时 max 恰为 2（2 张♥进得了求桃清单）。
+            assert steps[0].max == 2, "2 张同花色♥进入求桃窗口的清单"
+        events = _peach_use_events(engine)
+        assert len(events) == 1
+        assert events[0].skill_id == LONGHUN
+        assert tuple(source.card.card_id for source in events[0].sources) == tuple(
+            sorted(picks)
+        )
+
+
+def test_longhun_two_card_peach_needs_two_hearts_of_the_same_suit():
+    """同花色是 2 张档的**硬条件**：只有 1 张♥、或 2 张不同花色 ⇒ 没有 2 张【桃】候选。"""
+    hearts = _cards_of_suit("heart", 2)
+    diamond = _cards_of_suit("diamond", 1, exclude=hearts)[0]
+
+    lone, dying = _zhaoyun_peach_window_state(hand=(hearts[0],), dying_self=False)
+    assert near_death_conversion_offers(lone, 0, dying) == (
+        ((hearts[0],), LONGHUN, "peach"),
+    ), "只有一张♥ ⇒ 只有单张档"
+
+    mixed, dying = _zhaoyun_peach_window_state(
+        hand=(hearts[0], diamond), dying_self=False
+    )
+    offers = near_death_conversion_offers(mixed, 0, dying)
+    assert offers == (((hearts[0],), LONGHUN, "peach"),), (
+        f"♥ + ♦ 不同花色不成组（♦ 只当火【杀】，濒死语境用不上）：{offers}"
+    )
+    assert _longhun_peach_groups(_peach_window_actions(mixed, 0, dying)) == {
+        (hearts[0],)
+    }
+
+
+def test_longhun_has_no_peach_offer_without_a_heart():
+    """没有♥ ⇒ 求桃窗口不产出【龙魂】候选（♦ 只当火【杀】、♣/♠ 也不是濒死可用之牌）。"""
+    diamond = _cards_of_suit("diamond", 2)
+    spade = _cards_of_suit("spade", 1, exclude=diamond)[0]
+
+    for hand in ((diamond[0],), (spade,)):
+        state, dying = _zhaoyun_peach_window_state(hand=hand, dying_self=False)
+
+        assert near_death_conversion_offers(state, 0, dying) == ()
+        assert _longhun_peach_groups(_peach_window_actions(state, 0, dying)) == set()

@@ -3525,7 +3525,8 @@ def test_jijiu_still_offers_a_transformed_peach_in_the_near_death_window():
     )
 
     offers = near_death_conversion_offers(state, 0, 1)
-    assert (PEACH_160, "hero.huatuo.jijiu", "peach") in offers
+    # 票 10 起来源是**一组**：单源转化恒 1 张，故这里**逐字**相等（不是"含有一条"）。
+    assert offers == (((PEACH_160,), "hero.huatuo.jijiu", "peach"),)
     actions = _near_death_actions(state, 0, dying=1)
     assert any(
         isinstance(action, UseCard)
@@ -3549,8 +3550,8 @@ def test_jie_longdan_wine_to_peach_still_appears_in_the_near_death_window():
         turn_seat=1,
     )
 
-    assert (WINE_160, "hero.jie_zhaoyun.longdan", "peach") in near_death_conversion_offers(
-        state, 0, 1
+    assert near_death_conversion_offers(state, 0, 1) == (
+        ((WINE_160,), "hero.jie_zhaoyun.longdan", "peach"),
     )
     assert any(
         isinstance(action, UseCard)
