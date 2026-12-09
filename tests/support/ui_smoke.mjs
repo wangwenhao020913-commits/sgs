@@ -2556,8 +2556,16 @@ const scanCases = async () => {
 // （8 席全是标准版 + 该局仍有复合 `ActivateSkill` 应答）重扫到 20273291。
 // sp5-mayunlu-panjun 票 01 / 02（池 98 → 100）：20273291 的开局批不再含 RESPOND 询问
 // （㉿1c 的前提），按同一判据（开局批里有 RESPOND + 停在人类的 PLAY_PHASE）重扫到 20273298。
+// shan-shenzhaoyun 票 08（神赵云进池，启用池 154 → 155）：20273298 的开局批现在停在人类的
+// DODGE（不是 PLAY_PHASE），且一条对手 RESPOND 都没有——㉿1c 的前提没了。按同一判据重扫：
+// **开局批里有对手 RESPOND（query.actor != 0）+ 停在人类的 PLAY_PHASE**；区间
+// 20273298–20274200 从低位逐号扫，首个命中 = **20273309**（该局三条对手 RESPOND：座位 2
+// 两条 / 座位 4 一条；待答 = 座位 0 的 PLAY_PHASE）。
+// 判据未放宽（2026-12-09 注）：旧注释的「8 席全是标准版」是 M6 票 19 之前对界将
+// hero_name / 详情名称解析的顾虑；那两处解析已合入，故这一格按可观察的读数判——本局 8 席
+// 的 hero_name / kingdom_label 都在（U1-02s 的读法不会退回引擎 id）。
 const created = await post("/api/sessions", {
-  player_count: 8, ai: "heuristic", human_seat: 0, timeout_seconds: null, seed: 20273298,
+  player_count: 8, ai: "heuristic", human_seat: 0, timeout_seconds: null, seed: 20273309,
 });
 ui.state.sessionId = created.session_id;
 ui.applyView(created);
@@ -19927,10 +19935,18 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // ♥4 桃 10 / ♣8 八卦阵 84 / ♣K 决斗 81 / ♠10 闪电 28 / ♣J 借刀杀人 106 / ♦Q 顺手牵羊 61
   // （两张 ♣：106 = 清单 + 重铸，81/84 = 另一张可重铸）。锚点跟着扫描的实际落点走，
   // 语义不变：种子 + 逐张手牌都显式写死，换池后再漂会当场红。
-  const TICKET05_SEED = 29;
+  // 2026-12-09（shan-shenzhaoyun 票 08，神赵云进池、启用池 154 → 155）：按同一判据
+  // （**一张♣牌同时有牌名级预发动与【连环】重铸**；Pass 优先的走法，与界面同一路）重扫；
+  // 扫描范围 = 上面 `pangtongSeeds` 的候选序 [178, 4, 6, 8, 9, 12, 13, 17, 21, 29]，按序取
+  // 首个命中：178 不再命中 ⇒ **4 号命中**（= 票面 §5 的原种子；29 已不是落点）。当前六张 =
+  // ♣K 借刀杀人 106 / ♥9 桃 16 / ♥K 爪黄飞电 26 / ♣A 诸葛连弩 82 / ♠5 绝影 37 / ♥3 桃 4
+  // （两张 ♣：106 = 清单 + 重铸，82 = 另一张可重铸；106 的候选条目 combos=[] /
+  // max_targets=0，票 05-A3 的读法逐字不变）。锚点跟着扫描的实际落点走，语义不变：种子 +
+  // 逐张手牌都显式写死，换池后再漂会当场红。
+  const TICKET05_SEED = 4;
   const TICKET05_HAND = [
-    [10, "♥桃"], [84, "♣八卦阵"], [81, "♣决斗"], [28, "♠闪电"],
-    [106, "♣借刀杀人"], [61, "♦顺手牵羊"],
+    [106, "♣借刀杀人"], [16, "♥桃"], [26, "♥爪黄飞电"], [82, "♣诸葛连弩"],
+    [37, "♠绝影"], [4, "♥桃"],
   ];
   const settledHand = hand().map((card) => Number(card.card_id));
   const settledIds = settledHand.slice().sort((a, b) => a - b);
@@ -33573,9 +33589,10 @@ const clearAsk = () => {
  *      阶段仍空、回合位显示引擎已定的先手座位——先手是 `_start` 定的**规则事实**，不是
  *      "AI 已经在操作"，玩家的下一帧（立即 refresh 拉回的那份）就停在自己的第一问上。
  *
- * 种子与 ① 同一个（20273291）：这一局的开局批里还带一个 AI 的【游戏开始时】技能（【天成】
- * 的三次「加体力上限」），仍然**一条人类询问都没有** ⇒ `pending` 为 null、"没有等待文案"
- * 都是这一局的局面事实，不是假设。
+ * 种子沿用 20273291（**不是** ① 的种子——① 每换一次池就按自己的判据重扫；这一格只认
+ * "开局批里有一条 AI 的【游戏开始时】技能"这一性质）：这一局的开局批里还带一个
+ * AI 的【游戏开始时】技能（【天成】的三次「加体力上限」），仍然**一条人类询问都没有**
+ * ⇒ `pending` 为 null、"没有等待文案"都是这一局的局面事实，不是假设。
  */
 {
   const raw = await postRaw("/api/sessions", {
@@ -38139,6 +38156,13 @@ await clickAndWait($("btn-lobby-pool"));
   const qySession = await post("/api/sessions", {
     player_count: 4, ai: "random", human_seat: 0, timeout_seconds: null, seed: 20261122,
   });
+  // 上一块（U-DZ）提交 409 之后的 refresh 会带回记录（shan-shenzhaoyun 票 08 换池后这条
+  // 路径稳定复现；判据是"这批回放还没播完"，不是某一条记录的种类）：垫片的计时器只排队、
+  // 不自动跑 ⇒ 回放停在 `state.playback` 里（实测 index 0 / 1 条）。回放期间 `renderTable`
+  // 读 `state.liveView`（上一块的真视图）而不是这块刚赋的合成视图，判定区因此读成
+  // "(无判定卡)"。先冲刷到 `state.playback === null`（`openSession` / 桥的 `applyView` 用的
+  // 同一条收尾路径），合成视图才是牌桌的真源。
+  ui.flushPlayback();
   const qyView = synthView(qyPending);
   qyView.snapshot.players[1].judge = [qyProduct];
   qyView.snapshot.players[2].judge = [qyNoSource];
