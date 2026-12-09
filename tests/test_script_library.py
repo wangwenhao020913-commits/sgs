@@ -434,7 +434,7 @@ EVENT_EFFECTS: dict[str, dict[str, Any]] = {
 票 30 从 11 种加到 13 种：``troop_count{delta}``（兵数量增减）与 ``pick_skill``（X 选一；
 票 33 起样例写非缺省的 ``count = 5``，让"候选张数进落盘形状"也在往返里过一遍）。
 票 34 加第 14 种 ``random_tag{mode, count}``（用户 2026-12-01「随机授予 / 失去 X 个标签」）。
-script-batch-2 票 02 加第 15 种 ``set_bagua_slot{count}``（ADR-040），并让 ``pick_skill``
+script-batch-2 票 02 加第 15 种 ``set_bagua_slot{count}``（ADR-041），并让 ``pick_skill``
 样例同时带上具名技能池与稀有度 exact（``pool.mix`` 是 ``_v2_library`` 里唯一的技能池）。
 函数名沿用票 01 的 11 种锚点：``check_acceptance`` 按名字引用它，改名的代价大于留一个
 历史名字（数字由本文件的两条断言钉住）。

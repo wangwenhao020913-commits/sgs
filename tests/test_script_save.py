@@ -343,7 +343,7 @@ def test_a_convert_pending_keeps_the_event_it_opened_from_through_the_save_text(
 
     parsed = json.loads(text)
     assert parsed["script_mode_version"] == SCRIPT_MODE_VERSION == 3, (
-        "script-batch-2 票 02：v3 新增 bagua_slots（ADR-040）"
+        "script-batch-2 票 02：v3 新增 bagua_slots（ADR-041）"
     )
     assert parsed["run"]["pending"]["spec"] == {
         "kind": "convert",
@@ -393,7 +393,7 @@ def test_a_v1_save_is_refused_with_the_no_migration_policy_in_the_reason(
 
     M8 给 ``RunState`` 加了 ``morale`` / ``morale_cap`` / ``troop`` / ``seen_events`` /
     ``reach``，``pending`` 也多了两种形状：v1 档缺这些事实，读进来只能靠默认值猜。script-batch-2
-    票 02 又加了 ``bagua_slots``（ADR-040）⇒ v2 也成了旧档。按纪律认不出就拒，红字要直接告诉
+    票 02 又加了 ``bagua_slots``（ADR-041）⇒ v2 也成了旧档。按纪律认不出就拒，红字要直接告诉
     玩家出口是「从我上一份恢复」或「放弃存档」。
 
     与"完全认不出的 99"分开一条 ``rule_id``：前者是**已知的旧档**（可给迁移政策），后者是

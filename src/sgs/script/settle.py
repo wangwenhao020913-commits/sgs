@@ -699,7 +699,7 @@ def _settle_defeat(
     事件序列就是这条顺序，测试逐条核对。
 
     三条**终局出口**（Boss 败 / 士气归零 / 前路断绝）不落 ``RunState``：它们**不跑**
-    ``room.on_fail``（ADR-041；script-batch-2 票 02 §B）——终局不再有"这一轮之后"的账。
+    ``room.on_fail``（ADR-042；script-batch-2 票 02 §B）——终局不再有"这一轮之后"的账。
     非终局的战败在判完路之后跑失败奖惩，节点照旧 ``closed``、标签照样写进 ``run.flags``。
 
     战败之后**从战败节点继续往前走**（M7 的"只关掉那个节点"）：当前节点钉成这个 ``closed``
@@ -921,7 +921,7 @@ def _apply_event_effects(
                 effect, library=library, node_key=progress_key(layer.id, node.id)
             )
         elif isinstance(effect, SetBaguaSlotEffect):
-            # script-batch-2 票 02（ADR-040）：开辟兵法槽，槽位从背包右下角自动占。
+            # script-batch-2 票 02（ADR-041）：开辟兵法槽，槽位从背包右下角自动占。
             ledger.open_bagua_slots(effect.count)
         elif isinstance(effect, OpenConvertEffect):
             opens_convert = True
@@ -1535,7 +1535,7 @@ def _apply_room_effects(
     library: ScriptLibrary,
     slot: str,
 ) -> None:
-    """跑房间的**完成时 / 失败时**奖惩（ADR-041；script-batch-2 票 02 §B）。
+    """跑房间的**完成时 / 失败时**奖惩（ADR-042；script-batch-2 票 02 §B）。
 
     与事件选项走**同一个** :func:`_apply_event_effects`（一颗效果的执行口径只此一份）。
     房间奖惩是"无条件纯效果"：``start_battle`` / ``pick_skill`` / ``open_convert`` 这三种
@@ -1932,7 +1932,7 @@ class _Ledger:
         self.receipts.append(f"失去标签 {'、'.join(removed)}")
         return removed
 
-    # -- 兵法槽（ADR-040）------------------------------------------------
+    # -- 兵法槽（ADR-041）------------------------------------------------
 
     def open_bagua_slots(self, count: int) -> tuple[int, ...]:
         """开辟 ``count`` 个兵法槽：从背包右下角（索引 :data:`BAGUA_SLOT_START`）往左上占。
@@ -1977,7 +1977,7 @@ class _Ledger:
     def _open_relic_bagua_slots(self, relic_id: str) -> None:
         """遗物获得时兑现它开辟的兵法槽（``relics.RELIC_BAGUA_SLOTS``；孙子兵法 = 1 个）。
 
-        "兵获得兵法槽技能"是**规则**（ADR-040），这里只落"遗物把格子标记成兵法槽"那一半；
+        "兵获得兵法槽技能"是**规则**（ADR-041），这里只落"遗物把格子标记成兵法槽"那一半；
         槽位是背包属性，兵阵亡到 ``troop = None`` 之后照样保留。
         """
         count = RELIC_BAGUA_SLOTS.get(relic_id, 0)

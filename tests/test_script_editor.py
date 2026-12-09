@@ -2700,7 +2700,7 @@ EFFECT_LABELS = {
 """15 种效果在下拉里的中文名（顺序 = `EventEffect` 联合的顺序，也是下拉的顺序）。
 
 第 14 种 `random_tag` 是票 34 的后端效果，票 35 把它补进编辑面（否则作者写不出
-「随机授予 / 失去 X 个标签」）；第 15 种 `set_bagua_slot`（script-batch-2 票 02 / ADR-040）
+「随机授予 / 失去 X 个标签」）；第 15 种 `set_bagua_slot`（script-batch-2 票 02 / ADR-041）
 由票 02 补进编辑面（否则作者写不出兵法槽的奖惩）。"""
 
 _EFFECT_OPS = {
@@ -2918,7 +2918,7 @@ def _editor_probe(workdir: Path) -> dict:
                 "battle": _ELITE_BATTLE,
             },
         },
-        # 房间的两份奖惩（script-batch-2 票 01 §C / ADR-041）：表单铺两列、收集口收两列。
+        # 房间的两份奖惩（script-batch-2 票 01 §C / ADR-042）：表单铺两列、收集口收两列。
         # 事件房当载体（组里已有 `room.event`），`on_fail` 写在非战斗房上只算提醒（不判红）。
         "roomRewards": {
             "kind": "rooms",

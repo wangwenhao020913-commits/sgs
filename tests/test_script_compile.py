@@ -3234,7 +3234,7 @@ def _pack_with_bagua_skill(skill_id: str = SKILL_E):
 
 
 def test_bagua_slot_skills_join_the_troop_seats_grants() -> None:
-    """兵在游戏开始前获得兵法槽里的技能（ADR-040）：接在兵自己的技能之后进 grants。"""
+    """兵在游戏开始前获得兵法槽里的技能（ADR-041）：接在兵自己的技能之后进 grants。"""
     compiled = _compile(
         troop=Troop(count=1, skills=(SKILL_B,)),
         backpack=_pack_with_bagua_skill(SKILL_E),
@@ -3263,7 +3263,7 @@ def test_bagua_skills_are_deduped_against_the_troops_own_skills() -> None:
 def test_a_bagua_skill_over_the_per_seat_cap_is_a_readable_rejection() -> None:
     """兵 6 条 + 兵法槽 1 条 ⇒ 可读拒绝（带 rule_id），不是 pydantic 的裸 ``ValueError``。
 
-    ADR-040 说"兵法槽技能不占兵的预算"，但 header 的每座上限仍按**总条数**判；超出时由
+    ADR-041 说"兵法槽技能不占兵的预算"，但 header 的每座上限仍按**总条数**判；超出时由
     ``compile_battle`` 先报 ``script.compile.too_many_skills``，不让裸错从校验器里冒出来。
     """
     ids = other_hero_skill_ids(7)

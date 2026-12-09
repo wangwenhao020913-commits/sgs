@@ -598,12 +598,12 @@ def compile_battle(
             )
         )
         identities.append(Identity.ALLY)
-        # script-batch-2 票 02 / ADR-040：兵在开局获得**兵法槽**里的全部技能。接在兵自己的
+        # script-batch-2 票 02 / ADR-041：兵在开局获得**兵法槽**里的全部技能。接在兵自己的
         # 技能之后，按 id 去重（同座同 id 两次会被 header 拒）。
         bagua = bagua_skills(run.backpack, run.bagua_slots)
         troop_skills = _merge_skill_ids(run.troop.skills, bagua)
         if len(troop_skills) > MAX_SKILL_GRANTS_PER_SEAT:
-            # "兵法槽技能不占兵的每座预算"是规则（ADR-040），但 header 的每座上限仍按
+            # "兵法槽技能不占兵的每座预算"是规则（ADR-041），但 header 的每座上限仍按
             # **总条数**判（``PveConfig._grants_fit_the_growth_limits``）——超出时给可读拒绝，
             # 不让裸 ``ValueError`` 从 pydantic 里冒出来（script-batch-2 票 02 §C）。
             raise ScriptError(

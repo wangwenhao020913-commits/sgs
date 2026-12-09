@@ -345,7 +345,7 @@ const SCRIPT_EDITOR_EFFECT_KINDS = [
     hint: "抽签走 script.tag:<节点> 子流（同种子同结果）。",
   },
   {
-    // script-batch-2 票 02 的**第 15 种**效果（ADR-040）：遗物 / 事件开辟兵法槽。
+    // script-batch-2 票 02 的**第 15 种**效果（ADR-041）：遗物 / 事件开辟兵法槽。
     value: "set_bagua_slot",
     label: "开辟兵法槽",
     default: { kind: "set_bagua_slot", count: 1 },
@@ -2304,7 +2304,7 @@ function scriptEditorFillRoomForm(body, draft) {
     "script-editor-field-text", draft.text, { path: path("text") })));
   body.appendChild(scriptEditorField("Boss 房", scriptEditorCheckbox(
     "script-editor-field-boss", draft.is_boss, path("is_boss"))));
-  // 完成时 / 失败时两份奖惩（ADR-041）：所有房间种类都铺，失败时在非战斗房上置灰。
+  // 完成时 / 失败时两份奖惩（ADR-042）：所有房间种类都铺，失败时在非战斗房上置灰。
   scriptEditorFillRoomEffects(body, draft, path);
 
   if (draft.kind === "event") {
@@ -3444,7 +3444,7 @@ function scriptEditorFillEventOptionEffects(optionIndex, option, event, path) {
     scriptEditorEventOptionHost(optionIndex, event, path), (option || {}).effects);
 }
 
-/* -- 房间的两份奖惩（script-batch-2 票 01 §C / ADR-041） -------------------------------
+/* -- 房间的两份奖惩（script-batch-2 票 01 §C / ADR-042） -------------------------------
  *
  * 房间（**所有**房间种类，不只战斗房）可以挂两份**无条件纯效果列表**：``on_clear`` =
  * 完成时（战斗房 = 胜利后），``on_fail`` = 战斗房战败时。控件**不另写一套**——与事件选项 /

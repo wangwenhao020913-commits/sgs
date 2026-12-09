@@ -172,6 +172,23 @@ git log -1 --oneline && git status --short   # 把第一行的 hash + 标题记�
   `docs/agents/**` 与 `tools/**` 的行为口径也按 HEAD 重读，不按记忆。
 - 工作树不干净时先停下问（派发前先提交，见 `AGENTS.md` 注意事项 3）。
 
+## 3.3 描述文案：写在哪、套哪句模板（用户 2026-12-09 裁定）
+
+- **写在哪（今天的事实）**：`CATALOG` 技能的描述由 `SkillDef.requirement` 下发（前端只印服务端
+  给的那一句，不自己拼）；副本**全局技能**是剧本库实体，文案写库里的 `text`（缺省由服务端按形态
+  生成）。**别在两处各写一份**——改一处漏一处是这条最常见的坏法。
+  （Q12「描述三档归位」的目标形态是让 `tools/sgs_web/descriptions.json` 成为 `CATALOG` 那档的唯一
+  来源、`requirement` 降级为内部备注；**尚未落地**，落地前照旧写 `requirement`。）
+- **模板**：**开局技 / 遗物 / 全局副本技能**这类"游戏开始前生效"的条目，统一套这一句：
+
+```text
+锁定技，若游戏开始前 <条件>，则获得此效果：<效果>
+```
+
+- **正确落点**：`requirement` 的断言住各武将单测（如
+  `tests/test_hero_bingshi_shi.py::test_the_descriptions_cover_the_four_skills`）；剧本库实体
+  文案的断言住 `tests/test_script_content.py` / `tests/test_script_library.py`。
+
 ## 4. 硬停判据（命中任一条，立即停）
 
 "绝对不要模棱两可"的落地方式：**不确定不是凭感觉，而是命中下面某一条**。命中就停，不实现、

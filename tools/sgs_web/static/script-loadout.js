@@ -226,7 +226,7 @@ function scriptLoadoutEquipped() {
     .filter((value) => Number.isInteger(value) && value >= 0 && value < SCRIPT_BACKPACK_SLOTS);
 }
 
-/** 兵法槽的格号（ADR-040 / script-batch-2 票 02）：遗物开辟的背包格，兵在开局获得这些格的技能。
+/** 兵法槽的格号（ADR-041 / script-batch-2 票 02）：遗物开辟的背包格，兵在开局获得这些格的技能。
  *
  * 服务端从 `run.bagua_slots` 下发；缺省空数组（没有遗物 / 旧载荷）。它只是**格子的标记**——
  * 槽里放什么技能、怎么进兵的 grants 都是服务端的事，这里只负责画出来。
@@ -451,7 +451,7 @@ function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected, bag
     slot.appendChild(empty);
   }
   if (bagua) {
-    // 兵法槽（ADR-040）：与出战签同形、换色；空格子里也画（槽位是格子的标记，不是内容）。
+    // 兵法槽（ADR-041）：与出战签同形、换色；空格子里也画（槽位是格子的标记，不是内容）。
     slot.classList.add("is-bagua");
     slot.appendChild(scriptNode("span", "equip-badge bagua-badge", "兵法"));
   }

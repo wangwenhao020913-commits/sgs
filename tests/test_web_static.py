@@ -10647,7 +10647,7 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         "const SCRIPT_LOADOUT_ROWS = 6;",
         "const SCRIPT_RELIC_SLOTS = 6;",
         'scriptNode("span", "equip-badge", "出战")',
-        # script-batch-2 票 02（ADR-040）：兵法槽的标记（格子是格子的标记，空格也画）。
+        # script-batch-2 票 02（ADR-041）：兵法槽的标记（格子是格子的标记，空格也画）。
         'scriptNode("span", "equip-badge bagua-badge", "兵法")',
         "function scriptLoadoutBagua()",
         "const bagua = scriptLoadoutBagua();",
@@ -15105,7 +15105,7 @@ def test_the_template_form_has_the_three_enemy_attributes() -> None:
 
 
 def test_the_room_form_carries_completion_and_failure_rewards() -> None:
-    """房间两份奖惩（ADR-041）：同一套效果编辑器铺两列；非战斗房的失败时整段置灰。"""
+    """房间两份奖惩（ADR-042）：同一套效果编辑器铺两列；非战斗房的失败时整段置灰。"""
     editor_js = _EDITOR_JS.read_text(encoding="utf-8")
     assert "function scriptEditorFillRoomEffects(" in editor_js
     fill = editor_js[editor_js.index("function scriptEditorFillRoomEffects("):]

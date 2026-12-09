@@ -2028,7 +2028,7 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         "relic.extra_start_hand",
         "relic.hand_limit",
         "relic.peach_heal",
-        # script-batch-2 票 02（ADR-040）：孙子兵法只在剧本层开兵法槽，引擎侧无效果。
+        # script-batch-2 票 02（ADR-041）：孙子兵法只在剧本层开兵法槽，引擎侧无效果。
         "relic.sunzi_bingfa",
     }, "七条遗物（M7 票 26 + script-batch-2 票 02）：载体 RELIC、id 走 relic.* 前缀"
     assert npc_skills == {"npc.fury", "npc.guard", "npc.swift", "npc.wrath"}, (

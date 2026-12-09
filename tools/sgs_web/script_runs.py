@@ -1035,7 +1035,7 @@ class ScriptRuns:
                 "flags": list(run.flags),
                 "coins": run.coins,
                 "backpack": run.backpack.model_dump(mode="json"),
-                # script-batch-2 票 02（ADR-040）：兵法槽的格号（整备面给这些格画「兵法」签）。
+                # script-batch-2 票 02（ADR-041）：兵法槽的格号（整备面给这些格画「兵法」签）。
                 "bagua_slots": list(run.bagua_slots),
                 "relics": list(run.relics),
                 # M8 票 13：遗物与剧本级全局技能**各一栏**（只给名字；棋盘右栏只显示名字）。

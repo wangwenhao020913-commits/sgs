@@ -86,7 +86,7 @@ RELIC_DISTANCE = "relic.distance"
 """距离 −1（双向）。"""
 
 RELIC_SUNZI_BINGFA = "relic.sunzi_bingfa"
-"""孙子兵法（script-batch-2 票 02 / ADR-040）：只在背包**开辟一个兵法槽**。
+"""孙子兵法（script-batch-2 票 02 / ADR-041）：只在背包**开辟一个兵法槽**。
 
 它没有引擎钩子 / 修饰器：槽里的技能由**编译期的规则**进兵座 ``grants``（不是这件遗物的
 效果）。开槽那一半在剧本层兑现——``settle._Ledger._open_relic_bagua_slots`` 读
@@ -107,7 +107,7 @@ RELIC_SKILL_IDS: tuple[str, ...] = (
 RELIC_BAGUA_SLOTS: Mapping[str, int] = MappingProxyType({RELIC_SUNZI_BINGFA: 1})
 """遗物 → 它**开辟**的兵法槽数（script-batch-2 票 02；今天只有孙子兵法 1 个）。
 
-"兵法槽是规则，不是遗物效果"（ADR-040）：这张表只说"哪件遗物把几个背包格标记成兵法槽"，
+"兵法槽是规则，不是遗物效果"（ADR-041）：这张表只说"哪件遗物把几个背包格标记成兵法槽"，
 槽里的技能怎么进兵的 ``grants`` 由 :func:`sgs.script.compile.bagua_skills` 那条规则读。
 """
 

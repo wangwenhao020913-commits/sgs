@@ -19504,7 +19504,7 @@ def test_every_non_modifier_catalog_skill_has_an_activation_channel() -> None:
     豁免——它们从不经过派发环，缓冲也不会记到它们。**只有 ``derived_skills`` 的派生源**
     同样豁免（夏侯霸【豹变】，sp1-xiahouba 票 02）：它自己不发动，发包出去的是 B 的实例，
     发动事实由 B 各自的载体产出。**零引擎效果的剧本层遗物**也豁免（孙子兵法，
-    script-batch-2 票 02 / ADR-040）：它只在剧本结算时开一个兵法槽，引擎侧没有钩子 /
+    script-batch-2 票 02 / ADR-041）：它只在剧本结算时开一个兵法槽，引擎侧没有钩子 /
     修饰器 / 转化 / 改判，也没有"发动瞬间"可言。将来若出现**第六种载体机制**而没接上
     上面四条通道之一，这条会红：那时必须同时补上"它怎么产出发动事实"，否则新技能会静默
     没有特效。
@@ -19525,7 +19525,7 @@ def test_every_non_modifier_catalog_skill_has_an_activation_channel() -> None:
         )
         channels[skill_id] = carried
 
-    # 剧本层遗物：没有引擎效果（ADR-040 的"兵法槽是规则，不是遗物效果"）。
+    # 剧本层遗物：没有引擎效果（ADR-041 的"兵法槽是规则，不是遗物效果"）。
     script_layer_only = {"relic.sunzi_bingfa"}
 
     uncovered = {

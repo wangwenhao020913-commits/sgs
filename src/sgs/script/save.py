@@ -80,7 +80,7 @@ SCRIPT_MODE_VERSION: Final = 3
 M8 票 08 从 1 升到 2：``RunState`` 新增 ``morale`` / ``morale_cap`` / ``troop`` /
 ``seen_events`` / ``reach``，``pending.spec`` 新增 ``convert`` 与"事件内战斗"两种形状
 （spec §11）。script-batch-2 票 02 从 2 升到 3：``RunState`` 新增 ``bagua_slots``
-（ADR-040）。旧档缺这些事实，本仓**不做迁移**（票 03 §7 已裁）：读到旧版一律拒，
+（ADR-041）。旧档缺这些事实，本仓**不做迁移**（票 03 §7 已裁）：读到旧版一律拒，
 红字给「从我上一份恢复 / 放弃存档」两个出口。
 """
 

@@ -369,7 +369,7 @@ def held_skills(backpack: Backpack) -> tuple[str, ...]:
 def bagua_skills(backpack: Backpack, bagua_slots: Sequence[int]) -> tuple[str, ...]:
     """兵法槽里的技能（按格号次序、跳过空格）。
 
-    ADR-040 的"兵在游戏开始前获得背包里所有兵法槽的技能"只经这一处读——编译（报给兵座
+    ADR-041 的"兵在游戏开始前获得背包里所有兵法槽的技能"只经这一处读——编译（报给兵座
     ``grants``）与将来的展示面共用同一读法，免得两处各写一份"哪些格算兵法槽"。
     """
     return tuple(
@@ -790,12 +790,12 @@ class RunState(_Frozen):
     backpack: Backpack
 
     bagua_slots: Annotated[tuple[int, ...], Field(max_length=MAX_BAGUA_SLOTS)] = ()
-    """兵法槽（ADR-040）：背包里被遗物**开辟**成兵法槽的格号（升序、``0..23``）。
+    """兵法槽（ADR-041）：背包里被遗物**开辟**成兵法槽的格号（升序、``0..23``）。
 
     它是背包属性，不随兵存亡：兵阵亡到 ``troop = None`` 之后槽位与槽里的技能都保留。
     写入方只有两处：遗物获得时（``settle._Ledger`` 的 ``offer_relic`` / ``buy_relic`` /
     ``offer_boss_relic``，按 :data:`sgs.skills.relics.RELIC_BAGUA_SLOTS`）与事件效果
-    ``set_bagua_slot``。**"兵获得兵法槽技能"不是效果，是规则**（ADR-040）：编译时读
+    ``set_bagua_slot``。**"兵获得兵法槽技能"不是效果，是规则**（ADR-041）：编译时读
     :func:`bagua_skills` 并进兵座 ``grants``。
 
     缺省空元组：新局没有兵法槽；旧档是 v2（``bagua_slots`` 不存在）⇒ 版本门拒绝续档。

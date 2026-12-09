@@ -179,7 +179,7 @@ RANDOM_TAG_COUNT_MAX: Final = 10
 """
 
 BAGUA_SLOT_COUNT_MAX: Final = 20
-"""事件 ``set_bagua_slot.count`` 的上界（script-batch-2 票 02；ADR-040）。
+"""事件 ``set_bagua_slot.count`` 的上界（script-batch-2 票 02；ADR-041）。
 
 与 :data:`sgs.script.state.MAX_BAGUA_SLOTS` **同一个数**（背包 24 格 − 4 个出战槽），
 数据层不能 import 规则层（跨子包方向），故这里显式写一次；结算侧按背包实际空格再拒
@@ -734,7 +734,7 @@ class RandomTagEffect(_Frozen):
 
 
 class SetBaguaSlotEffect(_Frozen):
-    """事件效果：开辟兵法槽（script-batch-2 票 02；ADR-040）。
+    """事件效果：开辟兵法槽（script-batch-2 票 02；ADR-041）。
 
     ``count`` 是要开辟的槽数（``1..`` :data:`BAGUA_SLOT_COUNT_MAX`，缺省 1）。槽位由结算侧
     **自动**占：从背包最后一格（索引 23）起、按 ``23, 22, …, 0`` 递减取第一个仍空着的
@@ -776,7 +776,7 @@ EventEffect = Annotated[
 可填，script-batch-2 票 02 加"具名技能池 + 稀有度 exact"）。
 票 34 的 ``random_tag{mode, count}``：随机授予 / 失去 X 个标签（``1 <= count <= 10``，
 缺省 1），抽签走 ``script.tag:<节点>``。
-票 02 的 ``set_bagua_slot{count}``：开辟兵法槽（ADR-040），槽位由结算侧从左下往右上
+票 02 的 ``set_bagua_slot{count}``：开辟兵法槽（ADR-041），槽位由结算侧从左下往右上
 自动占（``count`` 缺省 1）。
 """
 
@@ -905,7 +905,7 @@ class Room(_Frozen):
     pool: tuple[QuestionEntry, ...] | None = None
     is_boss: bool = False
     on_clear: tuple[EventEffect, ...] = ()
-    """房间**完成时**的无条件纯效果列表（ADR-041）：战斗房 = 胜利后，其它房 = 结算完。
+    """房间**完成时**的无条件纯效果列表（ADR-042）：战斗房 = 胜利后，其它房 = 结算完。
 
     旧形状 ``{"set_flags": […]}``（含内置黄巾那 6 个房间）由下面的 before 校验器折算，
     库头因此**不升**（票 01 §C）。**整份效果列表**由 :func:`sgs.script.settle._finish`
@@ -914,7 +914,7 @@ class Room(_Frozen):
     """
 
     on_fail: tuple[EventEffect, ...] = ()
-    """战斗房**失败时**的无条件纯效果列表（ADR-041）：只对 ``story`` / ``elite`` 有意义。
+    """战斗房**失败时**的无条件纯效果列表（ADR-042）：只对 ``story`` / ``elite`` 有意义。
 
     其它房间写它是 advisory（:func:`script_library_warnings`），不是红。
     """
@@ -2511,7 +2511,7 @@ def script_library_warnings(
     取，将来加提醒级判据只加规则、不动调用方。版本 / 结构错连模型都建不出来的库仍由
     :func:`validate_script_library` 报，不在这里重复。
 
-    script-batch-2 票 01 起有第一条真规则：``on_fail`` 写在**不会战败**的房间上（ADR-041
+    script-batch-2 票 01 起有第一条真规则：``on_fail`` 写在**不会战败**的房间上（ADR-042
     的"失败时奖惩"只对剧情战 / 精英战有意义）。它是 advisory——作者可能先写奖励再改房间
     种类，判红会把编辑器锁死。
     """
