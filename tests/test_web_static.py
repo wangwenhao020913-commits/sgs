@@ -508,7 +508,9 @@ _ANIM_INI = STATIC_DIR / "anim.ini"
 # 住在同一份 `anim.ini` 里、但**默认值与钳制都不在本文件**的外来键前缀（`anim.js` 只搬数字）：
 # damage-fx 的三族 + chain-death-voices 的铁索。`test_anim_ini_lists_the_d8_durations_...` 用
 # 它把"不属于任何演出家族的键"过滤出来，逐族键表归各自的用例钉。
-_ANIM_FOREIGN_PREFIXES = ("damage_fx_", "chain_fx_", "death_fx_", "hp_loss_fx_", "heal_fx_")
+_ANIM_FOREIGN_PREFIXES = (
+    "damage_fx_", "chain_fx_", "death_fx_", "hp_loss_fx_", "heal_fx_", "immune_fx_",
+)
 
 _D8_INI_KEYS = {
     # 2026-12-02 剧本棋盘 UI 专项：进节点的墨圈 / 渐黑 / 黑场保持（同一份 anim.ini）。
@@ -3620,8 +3622,9 @@ def test_the_damage_playback_module_is_a_one_way_seam_out_of_the_effects_layer()
 # 机械的四半（行为归烟测 `U-FXSTAGE-*`；画面观感归人验收）：
 # 1. **清单**：`fx-stage.js` 在 `session.js` 之前、在三个特效模块之前——三家加载时就要
 #    `fxStageRegister(...)` 登记绘制口；
-# 2. **次序是一张表**：`FX_STAGE_ORDER = ["damage", "vital", "ink"]`（= 合并前的 DOM 次序，
-#    墨字排最后 = 仍压在最上），帧循环**按表走**、不迭代注册表（插入顺序 = 脚本顺序）；
+# 2. **次序是一张表**：`FX_STAGE_ORDER = ["damage", "vital", "immune", "ink"]`（= 合并前的
+#    DOM 次序；immune-fx 票 03 把免疫插在体力与墨字之间，墨字排最后 = 仍压在最上），
+#    帧循环**按表走**、不迭代注册表（插入顺序 = 脚本顺序）；
 # 3. **引用计数式挂 / 摘**：`fxStageAcquire` / `fxStageRelease` + 层上两枚读数；
 # 4. **三家不再自己挂可见画布**：伤害 / 体力的可见 canvas 与 rAF 退役（离屏舞台还在），
 #    墨字也不再往 DOM 里 appendChild 画布。
@@ -3657,8 +3660,10 @@ def test_fx_stage_owns_one_canvas_and_a_fixed_compositing_order() -> None:
     assert not re.search(r"\bdocument\.(?:querySelector|getElementById)\b", body), (
         "fx-stage.js 不自己取 DOM：层用 `$(\"t-fx-stage\")`"
     )
-    assert re.search(r'^const FX_STAGE_ORDER = \["damage", "vital", "ink"\];$', body, re.M), (
-        "合成次序必须是这一行（= 合并前的 DOM 次序：伤害 → 体力 → 墨字，后画的在上）"
+    assert re.search(
+        r'^const FX_STAGE_ORDER = \["damage", "vital", "immune", "ink"\];$', body, re.M
+    ), (
+        "合成次序必须是这一行（= 合并前的 DOM 次序：伤害 → 体力 → 免疫 → 墨字，后画的在上）"
     )
     paint = _js_function(body, "fxStagePaint")
     assert "for (const name of FX_STAGE_ORDER)" in paint, (
@@ -7026,11 +7031,12 @@ def test_the_playback_hooks_fire_in_damage_card_chain_death_order() -> None:
         "fireSkillEventsThrough",
         "fireDamageEventsThrough",
         "fireHpLossEventsThrough",
+        "firePreventedEventsThrough",
         "fireCardEventsThrough",
         "fireChainEventsThrough",
         "fireDeathEventsThrough",
     ], (
-        "stepPlayback 的演出钩子必须依次是 回复 → 技能 → 伤害 → 失去体力 → 卡牌语音 → "
+        "stepPlayback 的演出钩子必须依次是 回复 → 技能 → 伤害 → 失去体力 → 免疫 → 卡牌语音 → "
         f"铁索 → 阵亡，且相邻两条之间不许插别的 `fire*EventsThrough`，实际：{calls}"
     )
 
@@ -7216,6 +7222,167 @@ def test_anim_ini_registers_the_vital_fx_concurrency_keys() -> None:
         assert f'"{prefix}"' in prefixes.group("body"), (
             f"anim.js 必须把 {prefix} 登记成外来键（默认值 / 钳制在票 03 / 04 的模块里）"
         )
+
+
+# ---------------------------------------------------------------------------
+# immune-fx 票 03：「免疫伤害」演出的前端接线（画面 / 排播 / 清单 / anim.ini）
+#
+# 事实面由票 01（引擎只增缓冲）+ 票 02（载荷键 `prevented_events`）定死：形状
+# `{seq, source, target}`，一次免疫恰好一条，`source` 可为 `null`（不猜来源），
+# **不带**伤害值 / 属性（用户裁定 Q4 / Q6：所有免疫同一个画面）。本票只做 UI。
+# 观感归人验收（素材包 `outputs/sgs-immune-fx/`），这里只钉机械锚：
+# 三条事件接线、三个 `Infinity` 冲刷点、`renderTable` / `commitView` 的收尾两行、
+# 合成次序、以及"排播层不借伤害 / 体力的口"。
+# ---------------------------------------------------------------------------
+
+_IMMUNE_FX_JS = STATIC_DIR / "immune-fx.js"
+_IMMUNE_FX_RENDERER = STATIC_DIR / "fx-immune.js"
+_IMMUNE_FX_GLOBALS: dict[str, str] = {
+    "fx-immune.js": "SgsImmuneFX",
+    "sfx-immune.js": "SgsImmuneSfx",
+}
+_IMMUNE_FX_SFX = STATIC_DIR / "sfx-immune.js"
+
+
+def test_the_immune_playback_layer_hangs_off_the_prevented_channel() -> None:
+    """`prevented_events` → `state.preventedEvents` → `firePreventedEventsThrough` → 演出。
+
+    **三个冲刷点一个都不能漏**（票 02 的 UI 契约第 1 条）：纯刷新（`applyView` 的
+    `Infinity`）、批尾兜底（`finishPlayback` 的 `Infinity`）、逐条回放（`stepPlayback`
+    的 `record.seq`）。漏一处就是"第一批与收尾不播"，而且不报错。
+    """
+    srcs = _script_srcs()
+    assert "immune-fx.js" in srcs and "fx-immune.js" in srcs, f"index.html 必须加载两层：{srcs}"
+    assert srcs.index("immune-fx.js") == srcs.index("vital-fx.js") + 1, (
+        f"免疫排播层紧挨体力排播层（同姿态的独立一层）：{srcs}"
+    )
+    assert srcs.index("fx-immune.js") > srcs.index("fx-heal.js"), (
+        "免疫画面模块排在体力画面之后（同一套 create / gameTiming / TIMING_* 形状）"
+    )
+
+    session = _SESSION_JS.read_text(encoding="utf-8")
+    apply_view = _js_function(session, "applyView")
+    assert "if (!Array.isArray(state.preventedEvents)) state.preventedEvents = [];" in apply_view, (
+        "`applyView` 要照 `state.damageEvents` 的姿态惰性初始化队列（静态 jsonl ⇒ 空数组）"
+    )
+    assert (
+        "for (const event of body.prevented_events || []) state.preventedEvents.push(event);"
+        in apply_view
+    ), "`applyView` 必须把载荷里的 `body.prevented_events` 收进队列"
+    assert "state.preventedEvents = [];" in apply_view, "换会话要清空（上一局的事实不属于新局）"
+
+    match = _STEP_PLAYBACK_RE.search(session)
+    assert match is not None, "session.js 里找不到 stepPlayback(immediate) 的函数体"
+    body = _strip_js_comments(match.group("body"))
+    hp_call = "fireHpLossEventsThrough(record.seq);"
+    prevented_call = "firePreventedEventsThrough(record.seq);"
+    assert prevented_call in body, "免疫演出必须挂在同一条 seq 游标上"
+    assert body[body.index(hp_call) + len(hp_call):body.index(prevented_call)].strip() == "", (
+        "`firePreventedEventsThrough(record.seq)` 紧挨 `fireHpLossEventsThrough(record.seq)` 的下一行"
+    )
+    assert "firePreventedEventsThrough(Infinity);" in apply_view, (
+        "纯刷新没有回放时，免疫事实按响应立即消费（三个 Infinity 冲刷点之一）"
+    )
+    finish = _js_function(session, "finishPlayback")
+    assert "firePreventedEventsThrough(Infinity);" in finish, (
+        "批尾兜底同样消费到点的事实（三个 Infinity 冲刷点之二）"
+    )
+
+    commit = _js_function(session, "commitView")
+    assert "clearImmuneFx();" in commit, "换局要清免疫演出的队列 / 画布 / 计时器"
+    assert "state.preventedEvents = [];" in commit, "换局的另一处同样清空事实队列"
+    assert commit.index("clearVitalFx();") < commit.index("clearImmuneFx();"), (
+        "三层各清各的（免疫层挨着体力层那一段）"
+    )
+
+    table = _TABLE_JS.read_text(encoding="utf-8")
+    render = _strip_js_comments(_js_function(table, "renderTable"))
+    assert "immuneDropStalePlays();" in render, "`renderTable` 末尾要按矩形作废免疫在播演出"
+    assert render.index("vitalDropStalePlays();") < render.index("immuneDropStalePlays();"), (
+        "免疫的作废钩子排在体力之后（不挤伤害 / 体力的既有相邻关系）"
+    )
+
+    # 排播层：独立一层、独立 cap 口、没有时停（免疫不是重演出）。
+    text = _IMMUNE_FX_JS.read_text(encoding="utf-8")
+    assert _LEADING_COMMENT.sub("", text, count=1).startswith('"use strict";'), (
+        "immune-fx.js 的首条语句必须是 \"use strict\";"
+    )
+    assert not re.search(r"^\s*(?:import|export)\b", text, re.M), "immune-fx.js 是普通脚本"
+    core = _strip_js_comments(text)
+    assert not re.search(r"\b(?:fetch|XMLHttpRequest)\s*\(", core), "immune-fx.js 不发请求"
+    assert not re.search(r"\bdocument\.(?:querySelector|getElementById)\b", core), (
+        "immune-fx.js 不自己取 DOM：层用 `$(\"t-immune-fx\")`"
+    )
+    for name in ("damageFxNatureKind", "damageFxRendererFor", "damageFxCapFor",
+                 "vitalFxCapFor", "vitalFxFamilyFor"):
+        assert name not in core, f"免疫层不许借 {name}：它是自己的 cap 口 / 家族表"
+    assert 'const IMMUNE_FX_CAP_KEY = "immune_fx_concurrency";' in core, "cap 键只写一处"
+    assert "const IMMUNE_FX_VARIANT = 2;" in core, (
+        "载荷没有伤害值 ⇒ 牌桌档固定一个档位（素材包「交辉」）"
+    )
+    assert 'fxStageRegister("immune"' in core, "要把绘制口登记进共享画布"
+    assert 'registerPlaybackHold' not in core, "免疫不冻回放（没有时停）"
+    assert '$("t-immune-fx")' in core, "层节点按 id 取（`$` 是 core.js 的读取口）"
+
+    renderer = _IMMUNE_FX_RENDERER.read_text(encoding="utf-8")
+    assert re.search(r"global\.SgsImmuneFX\s*=\s*\{", renderer), (
+        "fx-immune.js 必须把入口挂在 window.SgsImmuneFX"
+    )
+    assert 'var TIMING_PREFIX = "immune_fx_";' in renderer, "时间轴前缀与 anim.ini 一致"
+    assert 'text: "免疫"' in renderer or '"免疫"' in renderer, "牌桌档画的是「免疫」二字"
+
+    # 音效：一份车道适配器（`SgsImmuneSfx`）+ 四个单向调用点，与体力同一套开关 / 手势 /
+    # 缺件静默；cue 只读画面时间轴（不在音效里另写秒数）。
+    assert "sfx-immune.js" in srcs, f"index.html 必须加载 sfx-immune.js：{srcs}"
+    assert srcs.index("sfx-heal.js") < srcs.index("sfx-immune.js") < srcs.index("sfx-ui.js"), (
+        f"sfx-immune.js 排在体力音效之后、sfx-ui.js 之前（声道池按名取它）：{srcs}"
+    )
+    sfx = _IMMUNE_FX_SFX.read_text(encoding="utf-8")
+    assert _LEADING_COMMENT.sub("", sfx, count=1).startswith('"use strict";'), (
+        "sfx-immune.js 的首条语句必须是 \"use strict\";"
+    )
+    assert re.search(r"global\.SgsImmuneSfx\s*=\s*\{", sfx), (
+        "sfx-immune.js 必须把入口挂在 window.SgsImmuneSfx"
+    )
+    assert not re.search(r"\b(?:fetch|XMLHttpRequest)\s*\(", sfx), "音效是纯静态脚本：不发请求"
+    assert not re.search(r"\bdocument\.(?:querySelector|getElementById)\b", sfx), (
+        "sfx-immune.js 不接管 DOM"
+    )
+    assert "function create(timeline)" in sfx and "tick: function (t" in sfx, (
+        "音效要与 SgsHealSfx 同形（create(timeline) → start/stop/mute/tick）"
+    )
+    sfx_ui = (STATIC_DIR / "sfx-ui.js").read_text(encoding="utf-8")
+    assert 'const IMMUNE_SFX_ENGINE = { key: "SgsImmuneSfx", fx: "SgsImmuneFX" };' in sfx_ui, (
+        "免疫音效 / 画面模块名只写在 sfx-ui.js 这一张表里"
+    )
+    lanes = _js_function(sfx_ui, "immuneSfxEnsureLanes")
+    assert "damageSfxLanes[key]" in lanes and "immuneFxCapFor()" in lanes, (
+        "复用按模块分桶的声道池；池长 = 免疫层的 cap（唯一读口）"
+    )
+    modules = _js_function(sfx_ui, "damageSfxEnsureModules")
+    assert "immuneSfxEnsureModule()" in modules, "免疫音效要在**同一个手势**里建"
+    mute = _js_function(sfx_ui, "damageSfxMute")
+    assert "immuneSfxMute" in mute, "开关要灌到免疫那一路（同一次静音）"
+    for name in ("immuneSfxStart", "immuneSfxTick", "immuneSfxStop", "immuneSfxStopAll"):
+        assert re.search(rf"^function {name}\(", sfx_ui, re.M), f"sfx-ui.js 缺 {name}()"
+        assert name in core, f"immune-fx.js 要在对应点调 {name}（单向缝：它只接 play 对象）"
+
+    entries = _ini_entries()
+    assert "immune_fx_concurrency" in entries and float(entries["immune_fx_concurrency"]) == 2, (
+        "anim.ini 要登记并发表（缺省 2）"
+    )
+    for field in ("total", "word", "sweep"):
+        assert f"immune_fx_2_{field}" in entries, f"牌桌档唯一活键 immune_fx_2_{field} 必须在 anim.ini"
+    anim_js = _ANIM_JS.read_text(encoding="utf-8")
+    prefixes = re.search(r"^const ANIM_FOREIGN_KEY_PREFIXES = \[(?P<body>[^\]]*)\];$", anim_js, re.M)
+    assert prefixes is not None, "anim.js 里找不到 ANIM_FOREIGN_KEY_PREFIXES"
+    assert '"immune_fx_"' in prefixes.group("body"), (
+        "anim.js 必须把 immune_fx_ 登记成外来键（默认值 / 钳制在画面模块里）"
+    )
+    stage = (STATIC_DIR / "fx-stage.js").read_text(encoding="utf-8")
+    assert re.search(
+        r'^const FX_STAGE_ORDER = \["damage", "vital", "immune", "ink"\];$', stage, re.M
+    ), "合成次序里 immune 排在墨字之前（技能名仍压在整牌光效上）"
 
 
 _VITAL_FX_PROBE = r"""

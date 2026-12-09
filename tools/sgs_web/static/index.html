@@ -477,6 +477,11 @@
          **fx-layer-merge 票 01 起**：可见 canvas 挪进共享层 `#t-fx-stage`，本节点只留读数
          `data-vital-fx*`（节点不再挂 canvas）。 -->
     <div id="t-vital-fx" class="vital-fx-layer" aria-hidden="true"></div>
+    <!-- 免疫演出层（immune-fx 票 03）：一次伤害被免疫时，被免疫的那张武将牌上七色流光 +
+         「免疫」落印。铺满牌桌壳、不吃指针，z 与伤害 / 体力同档（19）、DOM 排在体力层之后。
+         层里**没有**自己的可见 canvas（fx-layer-merge 票 01 起住共享层 `#t-fx-stage`），本节点
+         只留读数 `data-immune-fx*`；排播住 `immune-fx.js`（紧挨 `vital-fx.js` 的下一份脚本）。 -->
+    <div id="t-immune-fx" class="immune-fx-layer" aria-hidden="true"></div>
     <!-- 铁索连环演出层（chain-death-voices 票 01）：入链 / 解锁两条演进各挂**一张**按武将块
          大小的 canvas（位置 = 武将块 + 两侧 `STATIC.overL/overR` 余量），演完摘掉。与伤害层
          **各自独立**（同 z-index 档，`U-DMG-01c` 正向断言伤害层里只有一张 canvas），所以不许
@@ -1263,6 +1268,12 @@
      ⇒ 紧跟 damage-fx.js 之后；`sfx-ui.js` 读它的 `vitalFxCapFor`（声道池长），故也排在它之后。
      两个画面模块（fx-hp-loss.js / fx-heal.js）是票 03 / 04 的文件，按全局名在此之后解析。 -->
 <script src="vital-fx.js"></script>
+<!-- immune-fx 票 03：「免疫伤害」演出的**排播**（队列 / cap / 错开 / 画布生命周期）。与
+     `damage-fx.js` / `vital-fx.js` 同姿态的独立一层：自己的 cap 口 `immuneFxCapFor`
+     （`anim.ini` 的 `immune_fx_concurrency`）、自己的队列与闸门；**没有时停**（不登记
+     `registerPlaybackHold`）。依赖 `effects.js` 的 `rectOf` / `heroBlockFor` 与 `session.js`
+     的 `stageNow`（都在调用时解析）；画面模块 `fx-immune.js` 按全局名在此之后解析。 -->
+<script src="immune-fx.js"></script>
 <script src="preactivation.js"></script>
 <script src="interaction.js"></script>
 <script src="pending.js"></script>
@@ -1308,6 +1319,11 @@
      （家族表的 `holdsAt: 3` 住 vital-fx.js，本文件不登记暂停判据）。素材包
      `outputs/sgs-heal-fx/` 是参考实现。 -->
 <script src="fx-heal.js"></script>
+<!-- immune-fx 票 03：**免疫伤害**家族的画面（SgsImmuneFX）。与回复 / 失去体力逐字同形（同一套
+     create / gameTiming / DEFAULT_TIMING / TIMING_FIELDS / TIMING_KEYS），紧挨体力那两份；
+     牌桌档只读 `anim.ini` 的 `immune_fx_2_*`（本轮**只有一个档位**：载荷没有伤害值，用户裁定
+     Q6 所有免疫同一个画面），**不冻回放**。素材包 `outputs/sgs-immune-fx/` 是参考实现。 -->
+<script src="fx-immune.js"></script>
 <!-- chain-death-voices 票 01：**铁索连环**家族的画面 + 排播（SgsChainFX）与音效（SgsChainSfx）。
      画面紧挨 fx-fire、音效紧挨 sfx-fire；两份都在 sfx-ui.js 之前（它按名惰性建那一路排程器）。
      fx-chain.js 同时是铁索的排播层（与 damage-fx.js 同姿态）：`session.js:stepPlayback` 调它的
@@ -1335,6 +1351,11 @@
      写进声道的 `timeline`（GLOW / GATHER_START / GATHER / HOLD / BURST / NUM / TIER），
      素材页那条「吸气 → 留白 → 落点 → 长余韵」因此跟着 2.2s 的压缩表一起缩，不另写一份秒数。 -->
 <script src="sfx-heal.js"></script>
+<!-- immune-fx 票 03：**免疫伤害**家族的音效（SgsImmuneSfx）。与回复 / 失去体力同一份车道
+     适配器（create(timeline) → start / stop / mute / tick），紧挨 sfx-heal、也在 sfx-ui.js
+     之前（声道池按模块分组、池长读 `immuneFxCapFor`）。cue 时刻全部读排播层写进声道的
+     `timeline`（RIME / WORD / SWEEP_AT / SWEEP / FADE / DURATION），不另写一份时间表。 -->
+<script src="sfx-immune.js"></script>
 <script src="sfx-chain.js"></script>
 <script src="sfx-death.js"></script>
 <!-- chain-death-voices 票 03：**卡牌语音**（SgsCardVoice）。SGS OL 的原声素材（用户提供，

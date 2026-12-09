@@ -237,6 +237,9 @@ function damageSfxEnsureModules() {
   // vital-fx 票 02：体力演出两个模块（票 03 / 04）也在**同一个手势**里建；缺件就跳过，
   // 于是"模块还不存在"与"没有 AudioContext"走同一条静默降级路径。
   live += vitalSfxEnsureModules();
+  // immune-fx 票 03：免疫那一路也是**同一个手势**里建（池长 = immuneFxCapFor）；
+  // 模块缺件 ⇒ 0，不报错。
+  live += immuneSfxEnsureModule();
   // chain-death-voices 票 03：卡牌语音也要在同一次手势里解锁（`Audio.play()` 的自动播放
   // 策略只认手势；语音模块自己没有开关，`unlock()` 只记"手势已发生"）。
   cardVoiceUnlock();
@@ -650,6 +653,113 @@ function vitalSfxMute(muted) {
   }
 }
 
+/* ---------------------------------------------- 免疫演出（immune-fx 票 03） */
+
+/** 免疫只有**一个**音效引擎（`SgsImmuneSfx`），它的画面模块是 `SgsImmuneFX`——时间轴从画面
+ *  `create()` 返回的 `timeline` 取，开演时整份写进声道。与伤害 / 体力同一张 `damageSfxLanes`
+ * 分桶表、同一套手势 / 开关，只是不按属性分家族（免疫没有属性 / 伤害值）。 */
+const IMMUNE_SFX_ENGINE = { key: "SgsImmuneSfx", fx: "SgsImmuneFX" };
+
+/** 本层的在播演出（与伤害 / 体力分开记：`damageSfxStopAll` 不许顺带掐免疫的声道）。 */
+const immuneSfxBound = new Set();
+
+/** 三个**调用时**才解析的全局名（音效 / 画面）；缺件全 null。 */
+function immuneSfxEngineFor() {
+  return {
+    key: IMMUNE_SFX_ENGINE.key,
+    sfx: window[IMMUNE_SFX_ENGINE.key] || null,
+    fx: window[IMMUNE_SFX_ENGINE.fx] || null,
+  };
+}
+
+/** 给免疫音效建声道池（惰性：没有该模块就一条都不建）。
+ *
+ * 池长 = 免疫排播层的 cap（`immuneFxCapFor`，读 `anim.ini` 的 `immune_fx_concurrency`）——
+ * 与伤害 / 体力同一条"cap 只有一处真源"的口径。每条声道持有一份**可变**时间轴，开演时把
+ * 这一条演出的 cue 整份写进去。 */
+function immuneSfxEnsureLanes(need) {
+  const engine = immuneSfxEngineFor();
+  if (!engine.sfx || typeof engine.sfx.create !== "function") return [];
+  const key = engine.key;
+  if (!damageSfxLanes[key]) damageSfxLanes[key] = [];
+  const lanes = damageSfxLanes[key];
+  const cap = immuneFxCapFor();
+  const want = Math.max(cap, Math.round(Number(need) || 0));
+  const base = damageSfxBaseTimeline(engine.fx);
+  while (lanes.length < want) {
+    const timeline = damageSfxTimeline(base);
+    const player = engine.sfx.create(timeline);
+    if (!player || typeof player.tick !== "function") break;
+    const started = typeof player.start === "function" ? player.start() : false;
+    lanes.push({ player, timeline, live: started === true });
+  }
+  damageSfxMute(!damageSfxOn);
+  return lanes;
+}
+
+/** 给页面上已经加载的免疫音效模块建一套声道（缺件 ⇒ 0；手势 / 开关由调用方保证）。 */
+function immuneSfxEnsureModule() {
+  const engine = immuneSfxEngineFor();
+  if (!engine.sfx) return 0;
+  let live = 0;
+  for (const lane of immuneSfxEnsureLanes()) {
+    if (lane.live) live += 1;
+  }
+  return live;
+}
+
+/** 一条免疫开演：取声道槽、把这一条演出的整份时间轴写进声道、`start()` 重置 cue 游标。 */
+function immuneSfxStart(play) {
+  if (!play) return null;
+  const engine = immuneSfxEngineFor();
+  if (!engine.sfx) return null;
+  const slot = Math.max(0, Math.round(Number(play.slot) || 0));
+  let lanes = damageSfxLanes[engine.key];
+  if (lanes && lanes.length <= slot && damageSfxOn) {
+    lanes = immuneSfxEnsureLanes(slot + 1);
+  }
+  if (!lanes || !lanes.length) return null;
+  const lane = lanes[slot];
+  if (!lane || !lane.live) return null;
+  Object.assign(lane.timeline, damageSfxTimeline(play.fx && play.fx.timeline));
+  if (typeof lane.player.start === "function") lane.player.start();
+  if (typeof lane.player.mute === "function") lane.player.mute(!damageSfxOn);
+  play.sfxLane = lane;
+  immuneSfxBound.add(play);
+  return lane;
+}
+
+/** 每帧：喂**演出自己的** `seconds`（与 `fx.draw(t)` 同一个数），不另起墙钟。 */
+function immuneSfxTick(play, seconds) {
+  const lane = play && play.sfxLane;
+  if (!lane || !lane.live || typeof lane.player.tick !== "function") return;
+  lane.player.tick(seconds);
+}
+
+/** 一段演出收尾：这条声道静音并停 cue（下次开演重新 `start()`）。 */
+function immuneSfxStop(play) {
+  if (!play) return;
+  immuneSfxBound.delete(play);
+  const lane = play.sfxLane;
+  if (!lane) return;
+  play.sfxLane = null;
+  if (lane.player && typeof lane.player.stop === "function") lane.player.stop();
+}
+
+/** 换局 / 版式作废：在播的免疫演出全部收声（本层自己记的那几条）。 */
+function immuneSfxStopAll() {
+  for (const play of immuneSfxBound) immuneSfxStop(play);
+}
+
+/** 开关灌到免疫那一路（`damageSfxMute` 顺手调它：同一个开关管所有声音）。 */
+function immuneSfxMute(muted) {
+  const key = IMMUNE_SFX_ENGINE.key;
+  for (const lane of damageSfxLanes[key] || []) {
+    if (!lane || !lane.player || typeof lane.player.mute !== "function") continue;
+    lane.player.mute(Boolean(muted));
+  }
+}
+
 /** 把开关灌到所有声道上（没有声道时只是空转：状态仍由 `damageSfxOn` 记着）。 */
 function damageSfxMute(muted) {
   for (const key of Object.keys(damageSfxLanes)) {
@@ -670,6 +780,8 @@ function damageSfxMute(muted) {
   skillVoiceMute(Boolean(muted));
   // 体力那两路同一个开关（vital-fx 票 02；模块缺件时是空转）。
   vitalSfxMute(Boolean(muted));
+  // 免疫那一路同一个开关（immune-fx 票 03；模块缺件时是空转）。
+  immuneSfxMute(Boolean(muted));
 }
 
 /** 启动时读一次记忆并刷按钮（`main.js:wire()` 里调一次）。 */

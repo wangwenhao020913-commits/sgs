@@ -445,6 +445,10 @@ function renderTable() {
   // 之后比一次矩形，变了就摘掉；矩形没变的普通重绘（回放每步都重绘全表）不打断。两层各判
   // 各的（`vitalDropStalePlays` 不认识伤害层的在播表）。
   vitalDropStalePlays();
+  // immune-fx 票 03：免疫演出的锚点同样只有**目标一块**，判据与上面两行一致（重绘后比一次
+  // 矩形；矩形没变的普通重绘不打断）。排在体力那条之后：`vitalDropStalePlays` 与
+  // `damageDropStalePlays` 的相邻关系是既有的机械锚，免疫层不去挤它们之间。
+  immuneDropStalePlays();
   // chain-death-voices 票 01：横置的常态铁索贴图与"演完才挂"的抑制态都是**贴上去的**，座位节点
   // 每次重绘都会被重建 ⇒ 回放每走一步都要重贴一次（否则一步 `renderTable` 就把它们打回原点）。
   // 同一个钩子还顺手比一次在播演出的武将块矩形：版式变了就摘掉那几条（口径同伤害层）。

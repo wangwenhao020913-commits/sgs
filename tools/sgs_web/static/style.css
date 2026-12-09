@@ -1734,6 +1734,20 @@ button.mini-slot { cursor: pointer; }
   z-index: 19;
 }
 
+/* ---------- 免疫演出层（immune-fx 票 03）：伤害被免疫时的七色流光 + 「免疫」 ---------- */
+
+/* 与伤害 / 体力**各自独立**、同一 z-index 档（DOM 排在 `#t-vital-fx` 之后 ⇒ 同 z 下画在它
+ * 上面）。层里只有**一张**可见 canvas（住共享层 `#t-fx-stage`，fx-layer-merge 票 01），
+ * 本层只留读数 `data-immune-fx*`。**没有整屏闪**：这套演出不挂 `filter`、不碰 `.fx-flash`
+ * ——整牌光效全部裁在目标武将块里（`fx-immune.js` 的圆角 clip），牌外只有一圈柔光。 */
+.immune-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 19;
+}
+
 /* ---------- 铁索连环演出层（chain-death-voices 票 01）：入链 / 解锁 ---------- */
 
 /* 与伤害层**各自独立**（spec §硬约束：不许往 `#t-damage-fx` 里塞画布）、同一 z-index 档：

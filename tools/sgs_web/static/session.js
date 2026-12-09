@@ -1108,6 +1108,9 @@ function applyView(body) {
     // vital-fx 票 01：失去体力事实同理——上一局那条墨不属于新局（消费它的是票 02 的
     // 独立排播层，本票只把事实落进 state）。
     state.lifeLossEvents = [];
+    // immune-fx 票 03：免疫事实同理（与 `state.damageEvents` 同块；换会话后旧的一次免疫
+    // 不属于新局，`commitView` 另清一次演出层）。
+    state.preventedEvents = [];
     // U3-05：live view 是"上一份提交视图的派生副本"，换会话后没有上一份可派生。
     state.liveView = null;
     // 票 05：事件流的「无懈窗口」合并记账按帧号（`window_frame`）索引，帧号跨局会重复
@@ -1132,6 +1135,12 @@ function applyView(body) {
   // 只把事实落进 `state`，由票 02 的独立排播层按记录 `seq` 消费（伤害演出一个字不动）。
   if (!Array.isArray(state.lifeLossEvents)) state.lifeLossEvents = [];
   for (const event of body.life_loss_events || []) state.lifeLossEvents.push(event);
+  // immune-fx 票 03：免疫伤害事实是**第五条派生通道**（服务端在每次伤害被防止 / 被磨到 0 时下发
+  // `{seq, source, target}`，票 02 的 `prevented_events`），与 `damage_events` 同姿态——先收进
+  // 队列，回放走到那条记录的 `seq` 才演「免疫」。`source` 可为 `null`（判定类无来源），**不猜**。
+  // 只喂静态 `.jsonl` 录像的读取方没有这条事实（不重跑引擎）⇒ 空数组、不报错。
+  if (!Array.isArray(state.preventedEvents)) state.preventedEvents = [];
+  for (const event of body.prevented_events || []) state.preventedEvents.push(event);
   // U1-07：快照的处理区已经是**产物**（服务端把转化来源组换成了虚拟牌），回放期间也要
   // 按同一份映射把"来源牌进处理区"渲染成产物，否则用户会先看到两张源牌再被快照纠正。
   // bug-batch 票 01 §要做什么 3：映射还要收**同批 action 记录**——转化响应牌的产物在
@@ -1146,6 +1155,9 @@ function applyView(body) {
     fireDamageEventsThrough(Infinity);
     // vital-fx 票 02：失去体力的事实与伤害事件同姿态——纯刷新也要按响应立即消费。
     fireHpLossEventsThrough(Infinity);
+    // immune-fx 票 03：免疫事实同理——纯刷新没有回放，按响应立即消费（票 02 的 UI 契约
+    // 点名了三个 `Infinity` 冲刷点：这里、`finishPlayback` 的批尾兜底，以及 `stepPlayback`）。
+    firePreventedEventsThrough(Infinity);
     commitView(body);
     return;
   }
@@ -1489,6 +1501,10 @@ function stepPlayback(immediate) {
     // `state.lifeLossEvents` 缓冲，与 `damage_events` 并列）。**永不冻回放**：这里没有任何
     // 时停登记会因它变真（家族的 `holdsAt` 是 `Infinity`），演出与后续记录并行是口径。
     fireHpLossEventsThrough(record.seq);
+    // immune-fx 票 03：免疫演出挂在**同一条 seq 游标**上（事件源是票 02 的
+    // `state.preventedEvents`；`source` 可为 `null`，画面不猜来源）。**无时停**：1.12s 的小
+    // 演出与后续记录并行；三个 `Infinity` 冲刷点也都要接上（票 02 的 UI 契约第 1 条）。
+    firePreventedEventsThrough(record.seq);
     // chain-death-voices 票 03：卡牌语音挂在**同一条 seq 游标**上（到点的事实逐条播，其余
     // 留在 `state.cardEvents` 里等下一批）。**每条自起一路**、可重叠不打断，所以这里既不
     // 排播也不等待——出口只有 `SgsCardVoice.play`。
@@ -1558,6 +1574,7 @@ function finishPlayback() {
   fireSkillEventsThrough(Infinity);
   fireDamageEventsThrough(Infinity);
   fireHpLossEventsThrough(Infinity);
+  firePreventedEventsThrough(Infinity);
   commitView(playback.body);
   // 票 14：**开局批播完、还没有挂起询问** ⇒ 立刻再取一次增量，不等 2 s 轮询。
   // 建局响应止于"游戏开始时"（L0 边界），人类第一问 / AI 的第一回合在下一份增量里；
@@ -2187,6 +2204,10 @@ function commitView(body) {
     clearVitalFx();
     // vital-fx 票 01：失去体力事实的队列同样属于上一局（与 `state.damageEvents` 同块清）。
     state.lifeLossEvents = [];
+    // immune-fx 票 03：免疫演出（自己的覆盖层 `#t-immune-fx`、队列 / 计时器 / 离屏舞台）
+    // 与事实队列同块清——上一局那次免疫不能留到新桌上。
+    clearImmuneFx();
+    state.preventedEvents = [];
   }
   state.view = body;
   // U3-05（D11）：提交即权威——live view 用这份快照整份覆盖（下一批事件从它起算）。
