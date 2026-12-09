@@ -478,9 +478,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 299 → 301）；shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347
     # （武将技 306 → 308；装备 22 不变）。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
-    assert len(CATALOG) == 348
+    assert len(CATALOG) == 358
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 308
+    assert len(heroes) == 318
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -565,7 +565,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
-    assert len(expected) == 308
+    assert len(expected) == 318
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -624,6 +624,22 @@ def test_every_hero_skill_id_is_fully_qualified():
 # ---------------------------------------------------------------------------
 
 
+_SAME_TIMING_ALLOWED: frozenset[str] = frozenset(
+    {
+        # shanbao-sunce 票 02：界孙策【魂姿】（觉醒技 = **强制段**）与 ☆【英魂】
+        # （「你可以…」= **可选段**）同挂 `PHASE_PREPARE`。次序已有裁定：账本 L1361
+        # 「同档内强制段先于可选项」——派发环先把强制段跑完、再给可选项出面，两条互不
+        # 消费对方的答案，不是"两条并列的可选段抢先手"（同形先例 = 山包·姜维【志继】+
+        # ☆【观星】、标孙策【魂姿】+☆【英魂】；那两张表还没并进本条的扫描列表）。
+        "jie_sunce:PHASE_PREPARE",
+    }
+)
+"""同一时机上挂着**两条技能**、但次序**已有账本裁定**的组合（`<武将 id>:<时机>`）。
+
+空集之外新增条目 = 一次重新裁定：理由必须指到账本行或票号，不能只写"没问题"。
+"""
+
+
 def test_the_enabled_heroes_have_no_two_skills_on_the_same_timing():
     """验收 2：25 名里不存在同一 owner 同一时机的两条技能。
 
@@ -672,8 +688,9 @@ def test_the_enabled_heroes_have_no_two_skills_on_the_same_timing():
             # 一条技能自己在一个时机上挂两条钩子是另一回事——**界【激将】**就是这种
             # （yijiang-2014-round2 票 20：② 的收益段与机械锁的解锁观测同一时机，
             # 两者互不消费对方的答案），故按技能 id 去重后再判。
-            if len(set(owners)) > 1:
-                duplicated[f"{hero.id}:{timing.value}"] = list(dict.fromkeys(owners))
+            key = f"{hero.id}:{timing.value}"
+            if len(set(owners)) > 1 and key not in _SAME_TIMING_ALLOWED:
+                duplicated[key] = list(dict.fromkeys(owners))
 
     assert not duplicated, (
         "同一时机上挂着**两条不同的技能**时必须有重新裁定"
@@ -1442,6 +1459,12 @@ SKILL_FILES: dict[str, str] = {
     # 界标准（M6 票 04 起）
     "hero.jie_guanyu.wusheng": "test_hero_jie.py",
     "hero.jie_guanyu.yijue": "test_hero_jie.py",
+    # shanbao-sunce 票 02：界孙策五条（族级单测住 tests/test_hero_shan.py，与本票同文件）。
+    "hero.jie_sunce.jiang": "test_hero_shan.py",
+    "hero.jie_sunce.hunzi": "test_hero_shan.py",
+    "hero.jie_sunce.zhiba": "test_hero_shan.py",
+    "hero.jie_sunce.yingzi": "test_hero_shan.py",
+    "hero.jie_sunce.yinghun": "test_hero_shan.py",
     "hero.jie_machao.mashu": "test_hero_jie.py",
     "hero.jie_machao.tieqi": "test_hero_jie.py",
     "hero.jie_zhangfei.paoxiao": "test_hero_jie.py",
@@ -1693,6 +1716,12 @@ OTHER = 2
 """合成帧里的**别人**——把 ``MATCH_OWNER_KEY`` 换成它，就得到"持有者在别人身上"。"""
 
 _PROBE_PROCESSING_SLASH = cards_of_type(PACK, "slash")[0]
+_PROBE_RED_SLASH = next(
+    card_id
+    for card_id, card in enumerate(PACK.deck.cards)
+    if card.type == "slash" and card.suit in ("heart", "diamond")
+)
+"""一张**红色【杀】**（shanbao-sunce 票 01：【激昂】的「红色【杀】」正面对照）。"""
 _PROBE_CHANNEL_SLASH = cards_of_type(PACK, "slash")[1]
 _PROBE_SOURCE_CARD = cards_of_type(PACK, "peach")[0]
 _PROBE_DODGE_CARD = cards_of_type(PACK, "dodge")[0]
@@ -2406,6 +2435,34 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         state.player(ME).hero = "shen_zhaoyun"
         return state
 
+    if skill_id == "hero.sunce.yinghun":
+        # shanbao-sunce 票 01：☆【英魂】的正面对照要 ME **已受伤**（`hp < hp_max`）。
+        state = _probe_state()
+        state.player(ME).hero = "sunce"
+        state.player(ME).hp = 2
+        return state
+
+    if skill_id == "hero.jie_sunce.hunzi":
+        # shanbao-sunce 票 02：界孙策【魂姿】「体力值小于3」——2 点即满足（不夹下限）。
+        state = _probe_state()
+        state.player(ME).hero = "jie_sunce"
+        state.player(ME).hp = 2
+        return state
+
+    if skill_id == "hero.jie_sunce.yinghun":
+        state = _probe_state()
+        state.player(ME).hero = "jie_sunce"
+        state.player(ME).hp = 2
+        return state
+
+    if skill_id == "hero.sunce.hunzi":
+        # shanbao-sunce 票 01：标孙策【魂姿】的觉醒条件是「体力值为1」；正面对照要让
+        # ME 真的持有孙策且体力 1（时机那一半由 ``source = ME`` 的合成帧给）。
+        state = _probe_state()
+        state.player(ME).hero = "sunce"
+        state.player(ME).hp = 1
+        return state
+
     if skill_id in ("hero.mou_zhangliao.tuxi", "hero.mou_zhangliao.dengfeng"):
         # mou-gong-neng-zhangliao-guanyu 票 01：两条技能的条件都要求"**我**是当前回合角色"
         # （【突袭】的「你的回合内」/【登锋】的"自己的准备阶段"读的是帧 source）⇒ 合成局面把
@@ -2864,6 +2921,40 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                     name="闪",
                     virtual_sources=(0, 1),
                 ),
+            ),
+        ),
+        # shanbao-sunce 票 01：孙策三条带条件钩子。
+        #  - 【激昂】使用侧「**我**使用的牌」= 帧的 ``source`` 是持有者 ∧ 渠道牌是【决斗】/
+        #    红【杀】；成为侧「这一次的目标是我」= ``MATCH_ACTOR_KEY`` 是持有者。
+        #  - 【魂姿】觉醒：时机 = 帧的 ``source`` 是持有者（"自己的准备阶段"），条件 = 体力。
+        #  - 【制霸】获牌：这一次拼点是制霸发起的、目标是我、**发起者没赢**。
+        "hero.sunce.jiang": (
+            _HookFrame(source=ME, card=state.card(_PROBE_RED_SLASH)),
+            _HookFrame(**{MATCH_ACTOR_KEY: ME}, card=state.card(_PROBE_RED_SLASH)),
+        ),
+        "hero.sunce.hunzi": (_HookFrame(source=ME),),
+        # ☆【英魂】（与孙坚移动版同一条条件）：时机 = 帧的 ``source`` 是持有者，条件 =
+        # 已受伤 ∧ 场上有其他存活角色（正面对照局面给 ME 受伤，见 ``_probe_state_for``）。
+        "hero.sunce.yinghun": (_HookFrame(source=ME),),
+        # shanbao-sunce 票 02：界孙策的同四条（段机共用，条件闭包各一份）。
+        "hero.jie_sunce.jiang": (
+            _HookFrame(source=ME, card=state.card(_PROBE_RED_SLASH)),
+            _HookFrame(**{MATCH_ACTOR_KEY: ME}, card=state.card(_PROBE_RED_SLASH)),
+        ),
+        "hero.jie_sunce.hunzi": (_HookFrame(source=ME),),
+        "hero.jie_sunce.yinghun": (_HookFrame(source=ME),),
+        "hero.jie_sunce.zhiba": (
+            _HookFrame(
+                skill_id="hero.jie_sunce.zhiba",
+                targets=(ME,),
+                rank_compare_results=((ME, False),),
+            ),
+        ),
+        "hero.sunce.zhiba": (
+            _HookFrame(
+                skill_id="hero.sunce.zhiba",
+                targets=(ME,),
+                rank_compare_results=((ME, False),),
             ),
         ),
         # shiji-yong-shenmachao 票 01：神马超的带条件钩子。
@@ -4794,6 +4885,24 @@ SKILL_SHAPE: dict[str, str] = {
     "npc.guard": "锁定技",
     "npc.swift": "锁定技",
     "npc.wrath": "锁定技",
+    # shanbao-sunce 票 01：神话再临-山包·孙策五条。形态按机械谓词读（见 :func:`_triggered_ids`
+    # / `zero_step` 判据）：【激昂】（零步流水线 + 两条钩子）与 ☆【英姿】（阶段体零步）落
+    # 「零步技能」；☆【英魂】（两步流水线 + 准备阶段钩子）落「触发技能」；【魂姿】（觉醒技）
+    # 按类型单列「觉醒技」；【制霸】（A 族注入 + **零步**流水线 + 一条
+    # `RANK_COMPARE_RESULT_AFTER` 钩子）的流水线是零步 ⇒ 也落「零步技能」
+    # （与界【渐营】的"非空流水线 + 钩子"不是同一格）。
+    "hero.sunce.jiang": "零步技能",
+    "hero.sunce.hunzi": "觉醒技",
+    "hero.sunce.zhiba": "零步技能",
+    "hero.sunce.yingzi": "零步技能",
+    "hero.sunce.yinghun": "触发技能",
+    # shanbao-sunce 票 02：界孙策五条（与标版同形：激昂 / 制霸 零步、魂姿 觉醒、英魂 触发；
+    # ☆【英姿】是**锁定技** ⇒ 按类型单列「锁定技」格，与界周瑜【英姿】同一条互斥纪律）。
+    "hero.jie_sunce.jiang": "零步技能",
+    "hero.jie_sunce.hunzi": "觉醒技",
+    "hero.jie_sunce.zhiba": "零步技能",
+    "hero.jie_sunce.yingzi": "锁定技",
+    "hero.jie_sunce.yinghun": "触发技能",
     # feng-guanyu 票 01：锋·关羽三条——【单骑】是别人的准备阶段的钩子 + 选项步（触发技能）；
     # 【义云】锁定技 + 零步流水线（按类型归锁定技格）；【心汉】觉醒技 + 零步流水线（觉醒技格）。
     "hero.feng_guanyu.danqi": "触发技能",
@@ -4961,7 +5070,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # xing-ganning 票 03：星甘宁【锦帆】（弃牌阶段开始钩子 + 单步选牌，另带一条强制
     # `MOVE_AFTER` 段）/【射却】（准备阶段钩子 + 一步 `PickProvide`）⇒ 53 → 55。
     # sp1-xiahouba 票 01：夏侯霸 ☆【神速】⇒ 57 → 58。
-    "触发技能": 63,
+    "触发技能": 65,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5000,7 +5109,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # 住 effect）⇒ 62 → 63。
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
-    "零步技能": 69,
+    "零步技能": 74,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -5062,7 +5171,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
     # sp1-xiahouba 票 01：夏侯霸【豹变】/ ☆【咆哮】⇒ 73 → 75。
     # shan-shenzhaoyun 票 08a：神赵云【绝境】（锁定技、无流水线）⇒ 76 → 77。
-    "锁定技": 78,
+    "锁定技": 79,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5076,7 +5185,11 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
     # bingshi-shi-zhonghui 票 12：势钟会【迂难】（觉醒技、NEAR_DEATH_ENTER 首个载体）⇒ 8 → 9。
     # feng-simayi 票 01：【覆朝】（觉醒技）⇒ 9 → 10。
-    "觉醒技": 12,
+    "觉醒技": 14,
+    # shanbao-sunce 票 01：神话再临-山包·孙策五条 ⇒ 零步技能 +3（激昂 / 制霸 / ☆英姿）、
+    # 触发技能 +1（☆英魂）、觉醒技 +1（魂姿）——分类理由见 :data:`SKILL_SHAPE` 尾注。
+    # shanbao-sunce 票 02：界孙策五条 ⇒ 零步技能 +2（激昂 / 制霸）、触发技能 +1（英魂）、
+    # 觉醒技 +1（魂姿）、锁定技 +1（☆英姿 = 锁定 + 手牌上限替换式）。
 }
 """每格的条数（spec §4.4；M6 票 18 后
 17 + 13 + 26 + 3 + 13 + 30 + 13 + 2 + 1 + 5 + 2 = 125）。
@@ -5308,7 +5421,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 348
+    assert len(SKILL_SHAPE) == len(CATALOG) == 358
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5621,11 +5734,11 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
     # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】（转化技）/【义绝】（锁定技）都按
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
-    assert len(inside) == 200
+    assert len(inside) == 209
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
-    assert len(outside) == 148
+    assert len(outside) == 149
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

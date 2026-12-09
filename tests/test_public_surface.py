@@ -41,6 +41,7 @@ from sgs.skills import (
     resolve_instances,
 )
 from sgs.skills.preactivation import FLOWS
+from sgs.timing import Timing
 from sgs.state import (
     ENGINE_LEVEL_FACT_CLASSES,
     PUBLIC_SURFACE_RECENT_LIMIT,
@@ -622,6 +623,62 @@ def test_every_public_fact_of_a_replayed_recording_has_a_declared_cause_or_a_reg
     )
 
 
+_TIMING_TRIGGERS: frozenset[str] = frozenset(timing.value for timing in Timing)
+"""被动技的 ``trigger`` 取值集合（时机名；接缝另以 ``seam:`` 前缀记）。
+
+`Cause.trigger` 的两档口径（`docs/agents/skills` 的「起因」词条 / `sgs.skills.ACTIVATE_TRIGGER`）：
+
+- **主动技** → 流水线名（无流水线 = `ACTIVATE_TRIGGER`，一个非时机名的常量）；
+- **被动技** → 时机名（`Timing.value`）/ `seam:<kind>`。
+"""
+
+
+def _cause_is_hook_derived(cause: Cause) -> bool:
+    """这条起因是不是**被动技**派生的（严格比对据此豁免，与 `_hook_causes` 分支同义）。
+
+    两档情形：
+    1. **正在钩子体里**（引擎的 `_hook_causes` 非空，判据由调用方读同一个 flag）；
+    2. **钩子期间压出的子帧**（本函数）：起因本身是对的（它记的就是那条被动技），但发出它的
+       帧是钩子在跑的时候压出来的（例：神姜维【神霈】的 `NEAR_DEATH_ENTER` 里压 RECOVER /
+       子伤害帧），等子帧的步骤发 delta 时钩子体已经返回 ⇒ 栈上没有它的 `SKILL` 帧，只有
+       **外层**技能（例：典韦【强袭】）的那条 —— 与"栈顶正在跑哪条技能"本来就不同。
+    判据 = `trigger` 落在时机名 / `seam:` 前缀那一档（主动技的流水线名不会撞上它们）。
+    """
+    return cause.trigger in _TIMING_TRIGGERS or cause.trigger.startswith("seam:")
+
+
+def test_the_hook_derived_exemption_does_not_swallow_frame_causes() -> None:
+    """反向断言：豁免只认"被动技派生"的起因，**主动技的帧起因照旧严格比对**。
+
+    两侧各一条合成起因：时机名（被动技）⇒ 豁免；流水线名（主动技）⇒ 不豁免。
+    """
+    hook_cause = Cause(
+        owner=0,
+        skill_id="hero.shen_jiangwei.shenpei",
+        source="HERO_CARD:hero.shen_jiangwei.shenpei",
+        trigger=Timing.NEAR_DEATH_ENTER.value,
+        order=1,
+    )
+    seam_cause = Cause(
+        owner=0,
+        skill_id="hero.caocao.jianxiong",
+        source="HERO_CARD:hero.caocao.jianxiong",
+        trigger="seam:DAMAGE_PREVENTED",
+        order=0,
+    )
+    frame_cause = Cause(
+        owner=1,
+        skill_id="hero.dianwei_mobile.qiangxi",
+        source="HERO_CARD:hero.dianwei_mobile.qiangxi",
+        trigger="qiangxi",
+        order=0,
+    )
+
+    assert _cause_is_hook_derived(hook_cause), "时机名 = 被动技派生 ⇒ 豁免"
+    assert _cause_is_hook_derived(seam_cause), "接缝前缀 = 被动技派生 ⇒ 豁免"
+    assert not _cause_is_hook_derived(frame_cause), "流水线名 = 主动技的帧起因 ⇒ 照旧严格比对"
+
+
 def test_the_in_skill_guard_is_independent_of_the_cause_stack(monkeypatch) -> None:
     """技能结算内的每条 delta 都带起因；且 SKILL 帧在场时起因的 ``skill_id`` 就是它。
 
@@ -644,6 +701,11 @@ def test_the_in_skill_guard_is_independent_of_the_cause_stack(monkeypatch) -> No
                 # 这一档真正要钉的是"**有**起因"（上面那条分支），生产侧的对应守卫是
                 # `_require_cause()` + `cause` 栈本身；与栈顶比对的严格判据只留给下面
                 # "起因来自帧"的那一半。
+                pass
+            elif _cause_is_hook_derived(cause):
+                # **钩子期间压出的子帧**（shanbao-sunce 票 01 的豁免补全）：起因是那条被动技、
+                # 帧是它在跑的时候压的，钩子体此时已返回 ⇒ 栈上只剩外层技能的 `SKILL` 帧。
+                # 与上面那一档同一条理由，故同样不做"等于栈顶技能"的比对。
                 pass
             else:
                 skills = [

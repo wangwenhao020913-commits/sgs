@@ -18,11 +18,12 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from sgs.data import Identity, RuleConfig, hero_by_id, load_content_pack
+from sgs.data import Identity, Kingdom, Mode, RuleConfig, hero_by_id, load_content_pack
 from sgs.effects import hand_limit, legal_actions_for
 from sgs.engine import Engine
 from sgs.resolution import Frame
 from sgs.skills import (
+    CATALOG,
     CarrierKind,
     Hook,
     MoveEvent,
@@ -38,6 +39,11 @@ from sgs.skills.active import JIANGWEI_TAOXIN, _taoxin_pool
 from sgs.skills.arrange import JIANGWEI_GUANXING
 from sgs.skills.catalog import MATCH_OWNER_KEY
 from sgs.skills.move_after import lost_cards
+from sgs.skills.active import ZHIBA_GAIN_OPTION, ZHIBA_REFUSE_OPTION
+from sgs.skills.hero_lin import (
+    YINGHUN_DRAW_X_DISCARD_ONE,
+    YINGHUN_OPTIONS,
+)
 from sgs.skills.hero_shan import (
     JIANGWEI,
     JIANGWEI_ZHIZHI,
@@ -56,6 +62,7 @@ from sgs.state import (
     QueryKind,
     RespondContext,
     RespondMode,
+    SelectCards,
     SelectOption,
     UseCard,
     Zone,
@@ -2179,3 +2186,945 @@ def test_longhun_has_no_peach_offer_without_a_heart():
 
         assert near_death_conversion_offers(state, 0, dying) == ()
         assert _longhun_peach_groups(_peach_window_actions(state, 0, dying)) == set()
+
+
+# ===========================================================================
+# 孙策（shanbao-sunce 票 01）：【激昂】/【魂姿】/【制霸】+ ☆【英姿】/ ☆【英魂】
+#
+# 牌面见 `src/sgs/skills/hero_shan.py` / `active.py` 的模块注释（用户盘上逐字）。
+# 用户 2026-12-10 签的几条关键口径：
+#   ① 激昂的两半挂在**两个派发粒度不同**的时机上（指定目标后 = 一次使用一次；
+#      成为目标后 = 逐目标）；
+#   ② 制霸的拒拼在拼点之前、仅已觉醒时问，拒绝后次数照常消耗；
+#   ③ 制霸的获牌在**弃牌之前**（处理区直接进手牌，不进弃牌堆）；
+#   ④ 魂姿按各自牌面判体力（标 = 恰好 1 点；界 = 小于 3，不设下限）。
+# ===========================================================================
+
+SUNCE = "sunce"
+JIE_SUNCE = "jie_sunce"
+JIE_SUNCE_JIANG = "hero.jie_sunce.jiang"
+JIE_SUNCE_HUNZI = "hero.jie_sunce.hunzi"
+JIE_SUNCE_ZHIBA = "hero.jie_sunce.zhiba"
+JIE_SUNCE_YINGZI = "hero.jie_sunce.yingzi"
+JIE_SUNCE_YINGHUN = "hero.jie_sunce.yinghun"
+SUNCE_JIANG = "hero.sunce.jiang"
+SUNCE_HUNZI = "hero.sunce.hunzi"
+SUNCE_ZHIBA = "hero.sunce.zhiba"
+SUNCE_YINGZI = "hero.sunce.yingzi"
+SUNCE_YINGHUN = "hero.sunce.yinghun"
+
+_WU = Kingdom.WU
+
+
+def _first_slash(*, color: str, exclude: frozenset[int] = frozenset()) -> int:
+    """某颜色的第一张【杀】（``color`` = ``"red"`` / ``"black"``）。"""
+    suits = ("heart", "diamond") if color == "red" else ("spade", "club")
+    for card_id, card in enumerate(PACK.deck.cards):
+        if card.type == "slash" and card.suit in suits and card_id not in exclude:
+            return card_id
+    raise AssertionError(f"牌堆里没有{color}色【杀】")
+
+
+def _same_rank_pair() -> tuple[int, int]:
+    """两张**点数相同**的牌（拼点平点用）。"""
+    by_rank: dict[int, list[int]] = {}
+    for card_id, card in enumerate(PACK.deck.cards):
+        if card.rank is not None:
+            by_rank.setdefault(int(card.rank), []).append(card_id)
+    for ids in by_rank.values():
+        if len(ids) >= 2:
+            return ids[0], ids[1]
+    raise AssertionError("牌堆里没有点数相同的两张牌")
+
+
+class _SunceDriver:
+    """孙策局的脚本参与者：能点技能 / 出牌 / 按牌 id 选牌 / 按询问选选项。"""
+
+    def __init__(self, *, use=None, accept=(), choices=None, picks=None) -> None:
+        self.use = use
+        self.accept = set(accept)
+        self.choices = dict(choices or {})
+        self.picks = dict(picks or {})  # 座位 -> 这一问要选的 card_id
+        self.log: list = []
+        self.used: str | None = None
+        self._fallback = PassPlayer()
+
+    def respond(self, query):
+        self.log.append(query)
+        if query.kind == QueryKind.PLAY_PHASE:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id in self.accept:
+                    self.used = action.skill_id
+                    return action
+            if self.use is not None:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, UseCard)
+                        and getattr(action.card, "card_id", None) == self.use
+                    ):
+                        return action
+                for action in query.legal_actions:
+                    if isinstance(action, EndPhase):
+                        return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for skill_id in self.accept:
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == skill_id:
+                        return action
+        if query.kind == QueryKind.SELECT_OPTION:
+            want = self.choices.get(str(getattr(query, "skill_id", "")))
+            if want == "pass":
+                for action in query.legal_actions:
+                    if isinstance(action, Pass):
+                        return action
+            if want is not None:
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == want:
+                        return action
+        if query.kind == QueryKind.SELECT_CARDS:
+            want = self.picks.get(query.actor)
+            if want is not None:
+                for slot_pos, slot in enumerate(getattr(query, "slots", ())):
+                    card = getattr(slot, "card", None)
+                    if card is not None and card.card_id == want:
+                        return SelectCards(answers_seq=query.seq, picks=(slot_pos,))
+        return self._fallback.respond(query)
+
+
+def _sunce_play_state(
+    *,
+    hand: tuple[int, ...] = (),
+    hp: int = 4,
+    hp_max: int = 4,
+    seats: int = 2,
+    turn_seat: int = 0,
+    phase=Phase.PLAY,
+    others: tuple[tuple[str, tuple[int, ...]], ...] = (),
+    hero: str = SUNCE,
+):
+    """孙策 / 界孙策（座位 0，吴 / 主公）+ 其余座位；``others`` = ``(hero_id, hand)``。"""
+    specs = [
+        SeatSpec(
+            hero=hero,
+            hp=hp,
+            hp_max=hp_max,
+            hand=hand,
+            identity=Identity.LORD,
+            kingdom=_WU,
+        )
+    ]
+    used = list(hand)
+    for hero_id, other_hand in others:
+        used.extend(other_hand)
+        specs.append(SeatSpec(hero=hero_id, hand=other_hand))
+    while len(specs) < seats:
+        specs.append(SeatSpec())
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=turn_seat,
+        phase=phase,
+        rule_config=RuleConfig(player_count=seats),
+    )
+    return Engine.from_state(state, seed=7)
+
+
+def _sunce_prepare_state(*, hp: int = 1, hp_max: int = 4, hero: str = SUNCE) -> Engine:
+    """孙策 / 界孙策自己的准备阶段（觉醒条件由 ``hp`` 决定）。"""
+    return _sunce_play_state(hp=hp, hp_max=hp_max, phase=Phase.PREPARE, hero=hero)
+
+
+def _run_until(engine: Engine, players, stop, *, limit: int = 1200) -> Engine:
+    """推进到 ``stop``；步数用尽直接断言（与 `run_queries` 同一上限口径）。"""
+    return run_queries(engine, players, stop, limit=limit)
+
+
+# ---- 【激昂】 ------------------------------------------------------------
+
+
+def test_jiang_draws_on_using_a_red_slash():
+    """使用红色【杀】指定目标后：一次「是否发动」，答发动 ⇒ 摸一张。"""
+    slash = _first_slash(color="red")
+    engine = _sunce_play_state(hand=(slash,))
+    driver = _SunceDriver(use=slash, accept=(SUNCE_JIANG,))
+    players = [driver, _Scripted()]
+
+    _run_until(
+        engine,
+        players,
+        lambda e: (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and slash in e.state.discard
+        ),
+    )
+
+    # 起始 1 张 → 摸牌阶段 +2 → 出【杀】-1 → 激昂 +1
+    assert len(engine.state.player(0).hand) == 3
+    assert slash not in engine.state.player(0).hand
+    activations = [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == SUNCE_JIANG
+    ]
+    assert len(activations) == 1, "一次使用只问一次「是否发动」"
+
+
+def test_jiang_ignores_a_black_slash():
+    """黑色【杀】不是触发牌：一次「是否发动」都不发。"""
+    slash = _first_slash(color="black")
+    engine = _sunce_play_state(hand=(slash,))
+    driver = _SunceDriver(use=slash, accept=(SUNCE_JIANG,))
+    players = [driver, _Scripted()]
+
+    _run_until(
+        engine,
+        players,
+        lambda e: (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and slash in e.state.discard
+        ),
+    )
+
+    assert len(engine.state.player(0).hand) == 2, "起始 1 + 摸 2 - 出【杀】1（无激昂）"
+    assert not [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == SUNCE_JIANG
+    ], "黑【杀】不触发激昂"
+
+
+def test_jiang_hooks_sit_on_the_two_target_timings():
+    """结构事实（本条的关键读法）：两半分别在「指定目标后」与「成为目标后」两个时机。
+
+    前者**一次使用只派发一次**（多目标也只摸一张），后者**逐目标**——牌面没写「一名角色
+    为目标后」，故不是逐目标（对照富完【谋溃】）。
+    """
+    timings = tuple(hook.timing for hook in CATALOG[SUNCE_JIANG].hooks)
+
+    assert timings == (
+        Timing.USE_AFTER_DESIGNATE_TARGET,
+        Timing.USE_AFTER_BECOME_TARGET,
+    )
+
+
+def test_jiang_draws_once_when_becoming_the_target_of_a_duel():
+    """成为【决斗】的目标后：目标侧的激昂摸一张。"""
+    duel = cards_of_type(PACK, "duel")[0]
+    engine = _sunce_play_state(hand=(duel,), seats=2, turn_seat=1)
+    seat1 = _SunceDriver(use=duel)
+    sunce = _SunceDriver(accept=(SUNCE_JIANG,))
+    players = [sunce, seat1]
+
+    _run_until(engine, players, lambda e: SUNCE_JIANG in {
+        query.skill_id
+        for query in sunce.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+    })
+
+    assert [
+        query
+        for query in sunce.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == SUNCE_JIANG
+    ], "成为【决斗】的目标 ⇒ 问一次激昂"
+
+
+def test_jiang_declining_draws_nothing():
+    """答「放弃」⇒ 零副作用（不摸牌）。"""
+    slash = _first_slash(color="red")
+    engine = _sunce_play_state(hand=(slash,))
+    driver = _SunceDriver(use=slash, choices={SUNCE_JIANG: "pass"})
+    players = [driver, _Scripted()]
+
+    _run_until(
+        engine,
+        players,
+        lambda e: (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and slash in e.state.discard
+        ),
+    )
+
+    assert len(engine.state.player(0).hand) == 2, "放弃 ⇒ 起始 1 + 摸 2 - 出【杀】1"
+
+
+def test_red_slash_judges_the_transformed_product():
+    """「红色【杀】」判据只有一份（`red_slash`）：转化牌按**产物**颜色、非【杀】不算。"""
+    from sgs.skills.life_after import red_slash
+    from sgs.skills.virtual import transformed_card
+
+    red_source = _first_slash(color="red")
+    black_source = _first_slash(color="black")
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(red_source, black_source)), SeatSpec()],
+        deck=deck_excluding(PACK, red_source, black_source),
+        rule_config=RuleConfig(player_count=2),
+    )
+    red_card = transformed_card(state, (red_source,), "slash")
+    black_card = transformed_card(state, (black_source,), "slash")
+
+    assert red_slash(red_card), "红源转出的【杀】是红色【杀】"
+    assert not red_slash(black_card), "黑源转出的【杀】不是红色"
+    peach = cards_of_type(PACK, "peach")[0]
+    assert not red_slash(PACK.deck.cards[peach]), "【桃】不是【杀】"
+
+
+def test_jiang_short_draw_ends_in_a_draw():
+    """摸一张遇两堆皆空 ⇒ 平局（既有口径，不手写 `check_game_end`）。"""
+    slash = _first_slash(color="red")
+    # 牌堆**恰好**两张：摸牌阶段吃光；弃牌堆仍空（【杀】此刻在处理区）⇒ 激昂那一摸
+    # 两堆皆空 ⇒ 短摸平局（既有口径）。
+    deck_only = deck_excluding(PACK, slash)[:2]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=SUNCE, hand=(slash,), identity=Identity.LORD, kingdom=_WU
+            ),
+            SeatSpec(),
+        ],
+        deck=deck_only,
+        discard=(),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _SunceDriver(use=slash, accept=(SUNCE_JIANG,))
+
+    _run_until(engine, [driver, _Scripted()], lambda e: e.finished)
+
+    assert engine.finished, "两堆皆空 ⇒ 平局并终止"
+
+
+# ---- 【魂姿】 ------------------------------------------------------------
+
+
+def test_hunzi_awakens_at_one_hp_and_grants_both_skills():
+    """体力值 = 1 ⇒ 减 1 上限、获得两条 ☆ 技能（牌面次序：英姿在前、英魂在后）。"""
+    engine = _sunce_prepare_state(hp=1)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    player = engine.state.player(0)
+
+    assert (player.hp_max, player.hp) == (3, 1)
+    assert SUNCE_YINGZI in player.granted_skills
+    assert SUNCE_YINGHUN in player.granted_skills
+
+
+def test_hunzi_does_not_awaken_at_two_hp():
+    """标孙策的牌面是「体力值为1」：2 点不觉醒。"""
+    engine = _sunce_prepare_state(hp=2)
+    _run_until(engine, [_Scripted(), _Scripted()], lambda e: e.state.phase is not Phase.PREPARE)
+
+    assert engine.state.player(0).hp_max == 4
+    assert not engine.state.player(0).granted_skills
+
+
+def test_hunzi_does_not_awaken_at_zero_hp():
+    """0 点**不**觉醒（与界版的 `hp < 3` 互为对照）。"""
+    engine = _sunce_prepare_state(hp=0)
+    _run_until(engine, [_Scripted(), _Scripted()], lambda e: e.state.phase is not Phase.PREPARE)
+
+    assert engine.state.player(0).hp_max == 4
+    assert not engine.state.player(0).granted_skills
+
+
+def test_hunzi_is_forced_and_not_offered_for_activation():
+    """觉醒技强制发动：不发「是否发动」询问，只公告 + 结算。"""
+    engine = _sunce_prepare_state(hp=1)
+    driver = _SunceDriver()
+    _run_until(
+        engine, [driver, _Scripted()], lambda e: SUNCE_YINGZI in e.state.player(0).granted_skills
+    )
+
+    assert not [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == SUNCE_HUNZI
+    ], "觉醒技不问「是否发动」"
+    assert [a.skill_id for a in engine.skill_activations if a.skill_id == SUNCE_HUNZI], (
+        "觉醒演出走 announce_skill（墨字 + 语音）"
+    )
+
+
+def test_hunzi_reducing_hp_max_to_zero_kills_without_granting():
+    """上限 1 点再减 1 ⇒ 直接死亡（不进濒死），一条技能都不授予。"""
+    engine = _sunce_prepare_state(hp=1, hp_max=1)
+    _run_until(engine, [_Scripted(), _Scripted()], lambda e: e.finished)
+
+    player = engine.state.player(0)
+    assert not player.alive
+    assert player.hp_max == 0
+    assert not player.granted_skills
+
+
+def test_hunzi_marks_awakened_and_never_fires_twice():
+    """整局一次：觉醒位落下之后，下一次准备阶段不再触发。"""
+    engine = _sunce_prepare_state(hp=1)
+    _run_until(
+        engine, [_Scripted(), _Scripted()], lambda e: SUNCE_YINGZI in e.state.player(0).granted_skills
+    )
+    hp_max_after_first = engine.state.player(0).hp_max
+
+    _run_until(engine, [_Scripted(), _Scripted()], lambda e: e.state.turn_seat == 1 and e.state.phase is Phase.PREPARE)
+    assert engine.state.player(0).hp_max == hp_max_after_first
+
+
+# ---- 【制霸】 ------------------------------------------------------------
+
+
+def _zhiba_state(
+    *, seat1_card: int, sunce_card: int, hp: int = 4, hp_max: int = 4, others=(),
+    hero: str = SUNCE,
+):
+    """四人身份局：座位 0 = 孙策 / 界孙策（主公 / 吴），座位 1 = 孙权（吴），出牌阶段归座位 1。
+
+    用 4 人局是因为身份局没有 3 人布局（``RuleConfig`` 的结构判据）。
+    """
+    specs = [
+        SeatSpec(
+            hero=hero,
+            hp=hp,
+            hp_max=hp_max,
+            hand=(sunce_card,),
+            identity=Identity.LORD,
+            kingdom=_WU,
+        ),
+        SeatSpec(hero="sunquan", hand=(seat1_card,), kingdom=_WU),
+        SeatSpec(hero="caocao", kingdom=Kingdom.WEI),
+        SeatSpec(hero="liubei", kingdom=Kingdom.SHU),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, sunce_card, seat1_card),
+        turn_seat=1,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=4, mode=Mode.IDENTITY),
+    )
+    return Engine.from_state(state, seed=7)
+
+
+def _run_zhiba(
+    *,
+    refuse: bool | None = None,
+    gain: bool = True,
+    seat1_card: int | None = None,
+    sunce_card: int | None = None,
+    hp: int = 4,
+    hp_max: int = 4,
+    awaken: bool = False,
+):
+    """跑一次制霸；返回 (engine, 孙策脚本, 座位 1 脚本, 两张牌)。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    seat1_card = seat1_card if seat1_card is not None else low
+    sunce_card = sunce_card if sunce_card is not None else high
+    if awaken:
+        hp, hp_max = 1, 4
+    engine = _zhiba_state(
+        seat1_card=seat1_card, sunce_card=sunce_card, hp=hp, hp_max=hp_max
+    )
+    choices = {}
+    if refuse is True:
+        choices[f"{SUNCE_ZHIBA}:refuse"] = ZHIBA_REFUSE_OPTION
+    else:
+        choices[f"{SUNCE_ZHIBA}:refuse"] = "pass"
+    choices[f"{SUNCE_ZHIBA}:gain"] = ZHIBA_GAIN_OPTION if gain else "pass"
+    sunce = _SunceDriver(choices=choices, picks={0: sunce_card})
+    seat1 = _SunceDriver(accept=(SUNCE_ZHIBA,), picks={1: seat1_card})
+    players = [sunce, seat1, _Scripted(), _Scripted()]
+    _run_until(engine, players, lambda e: e.state.turn_seat == 2, limit=2000)
+    return engine, sunce, seat1, (seat1_card, sunce_card)
+
+
+def test_zhiba_is_offered_only_to_other_wu_seats():
+    """五道门：出牌阶段 ∧ 非孙策 ∧ 同势力（吴）∧ 本阶段没用过 ∧ 双方都有手牌。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    engine = _zhiba_state(seat1_card=low, sunce_card=high)
+
+    def offers(seat: int) -> bool:
+        actions = legal_actions_for(engine.state, seat, QueryKind.PLAY_PHASE, answers_seq=1)
+        return any(
+            isinstance(action, ActivateSkill) and action.skill_id == SUNCE_ZHIBA
+            for action in actions
+        )
+
+    assert offers(1), "座位 1（吴）在出牌阶段可以制霸"
+    assert not offers(0), "孙策自己不能对自己制霸"
+    assert not offers(2), "魏势力不能制霸"
+    assert not offers(3), "蜀势力不能制霸"
+
+
+def test_zhiba_is_not_offered_without_hand_cards():
+    """拼点双方都必须有手牌（规则 12.1）：孙策空手牌 ⇒ 不产出候选。"""
+    low = _first_slash(color="black")
+    engine = _zhiba_state(seat1_card=low, sunce_card=_first_slash(color="red"))
+    engine.state.player(0).hand.clear()
+
+    actions = legal_actions_for(engine.state, 1, QueryKind.PLAY_PHASE, answers_seq=1)
+
+    assert not [
+        action
+        for action in actions
+        if isinstance(action, ActivateSkill) and action.skill_id == SUNCE_ZHIBA
+    ]
+
+
+def test_zhiba_asks_refusal_only_after_awakening():
+    """未觉醒 ⇒ 没有拒拼一问；已觉醒 ⇒ 先问孙策「是否拒绝此拼点」。"""
+    engine, sunce, _seat1, _cards = _run_zhiba(awaken=False)
+    assert not [
+        query
+        for query in sunce.log
+        if query.kind == QueryKind.SELECT_OPTION
+        and query.skill_id == f"{SUNCE_ZHIBA}:refuse"
+    ]
+
+    engine, sunce, _seat1, _cards = _run_zhiba(awaken=True)
+    refusals = [
+        query
+        for query in sunce.log
+        if query.kind == QueryKind.SELECT_OPTION
+        and query.skill_id == f"{SUNCE_ZHIBA}:refuse"
+    ]
+    assert len(refusals) == 1, "已觉醒 ⇒ 拒绝一问在拼点之前"
+
+
+def test_zhiba_sunce_can_refuse_the_pindian():
+    """答「拒绝」⇒ 拼点不发生（没有选牌问、两张牌都不动），次数照常消耗。"""
+    engine, sunce, seat1, (seat1_card, sunce_card) = _run_zhiba(refuse=True, awaken=True)
+
+    assert not [
+        query for query in sunce.log if query.kind == QueryKind.SELECT_CARDS
+    ], "拒绝 ⇒ 不进拼点"
+    assert sunce_card in engine.state.player(0).hand, "孙策的牌还在手里"
+    assert seat1_card in engine.state.player(1).hand, "发起者的牌还在手里"
+
+
+def test_zhiba_refusal_still_consumes_the_phase_slot():
+    """拒绝之后，「出牌阶段限一次」已消耗（不会因为没拼成就退回）。"""
+    engine, _sunce, seat1, _cards = _run_zhiba(refuse=True, awaken=True)
+
+    actions = legal_actions_for(engine.state, 1, QueryKind.PLAY_PHASE, answers_seq=1)
+
+    assert not [
+        action
+        for action in actions
+        if isinstance(action, ActivateSkill) and action.skill_id == SUNCE_ZHIBA
+    ]
+
+
+def test_zhiba_sunce_takes_both_cards_when_the_initiator_did_not_win():
+    """发起者没赢 ⇒ 孙策可获得那两张：**从处理区直接进手牌、不进弃牌堆**。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    engine, sunce, _seat1, (seat1_card, sunce_card) = _run_zhiba(
+        seat1_card=low, sunce_card=high
+    )
+    player = engine.state.player(0)
+
+    assert seat1_card in player.hand and sunce_card in player.hand
+    assert seat1_card not in engine.state.discard
+    assert sunce_card not in engine.state.discard, "弃牌步跳过已离开处理区的牌"
+    assert any(
+        query.kind == QueryKind.SELECT_OPTION
+        and query.skill_id == f"{SUNCE_ZHIBA}:gain"
+        for query in sunce.log
+    )
+
+
+def test_zhiba_tie_counts_as_not_winning():
+    """平点 = 双方都没赢 ⇒ 「其没赢」成立，孙策照拿两张。"""
+    first, second = _same_rank_pair()
+    engine, sunce, _seat1, _cards = _run_zhiba(seat1_card=first, sunce_card=second)
+    player = engine.state.player(0)
+
+    assert first in player.hand and second in player.hand
+    assert any(
+        query.kind == QueryKind.SELECT_OPTION
+        and query.skill_id == f"{SUNCE_ZHIBA}:gain"
+        for query in sunce.log
+    )
+
+
+def test_zhiba_no_gain_question_when_the_initiator_won():
+    """发起者赢 ⇒ 不问获牌，那两张照常进弃牌堆。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    engine, sunce, _seat1, (seat1_card, sunce_card) = _run_zhiba(
+        seat1_card=high, sunce_card=low
+    )
+
+    assert not [
+        query
+        for query in sunce.log
+        if query.kind == QueryKind.SELECT_OPTION
+        and query.skill_id == f"{SUNCE_ZHIBA}:gain"
+    ]
+    assert seat1_card in engine.state.discard and sunce_card in engine.state.discard
+
+
+def test_zhiba_declining_the_gain_leaves_the_cards_in_the_discard_pile():
+    """答「放弃」⇒ 两张牌留在弃牌堆（处理区 → 弃牌堆的既有路径一动不改）。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    engine, _sunce, _seat1, (seat1_card, sunce_card) = _run_zhiba(
+        seat1_card=low, sunce_card=high, gain=False
+    )
+
+    assert seat1_card in engine.state.discard
+    assert sunce_card in engine.state.discard
+    assert not {seat1_card, sunce_card} & set(engine.state.player(0).hand)
+
+
+def test_zhiba_is_limited_once_per_activator_phase():
+    """用过一次之后，同一名吴势力角色的出牌阶段不再出现制霸。"""
+    engine, _sunce, _seat1, _cards = _run_zhiba()
+    actions = legal_actions_for(engine.state, 1, QueryKind.PLAY_PHASE, answers_seq=1)
+
+    assert not [
+        action
+        for action in actions
+        if isinstance(action, ActivateSkill) and action.skill_id == SUNCE_ZHIBA
+    ]
+
+
+# ---- ☆【英姿】 -----------------------------------------------------------
+
+
+def _awakened_sunce_engine(*, hand: tuple[int, ...] = ()) -> Engine:
+    """已觉醒的孙策（直接跑一次真实的【魂姿】），随后进入「下一次摸牌阶段」前的准备阶段。"""
+    engine = _sunce_play_state(hp=1, hp_max=4, hand=hand, phase=Phase.PREPARE)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    engine.state.player(0).hp = 2  # 离开觉醒条件（1 点）不再重复触发
+    return engine
+
+
+def test_sunce_yingzi_draws_three_in_one_move():
+    """觉醒后的摸牌阶段：基础摸牌数 = 3（一次摸 3 张，不是"摸 2 再摸 1"）。"""
+    engine = _awakened_sunce_engine()
+    driver = _SunceDriver(accept=(SUNCE_YINGZI,))
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: len(e.state.player(0).hand) >= 3,
+    )
+
+    assert len(engine.state.player(0).hand) == 3
+
+
+def test_sunce_yingzi_declining_draws_the_normal_two():
+    """答「放弃」⇒ 按额定 2 张摸。"""
+    engine = _awakened_sunce_engine()
+    driver = _SunceDriver(choices={SUNCE_YINGZI: "pass"})
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: len(e.state.player(0).hand) >= 2,
+    )
+
+    assert len(engine.state.player(0).hand) == 2
+
+
+def test_sunce_yingzi_is_not_offered_before_awakening():
+    """未觉醒时没有 ☆【英姿】的实例 ⇒ 连"是否发动"都不问。"""
+    engine = _sunce_play_state(hp=4, hp_max=4, phase=Phase.PREPARE)
+    driver = _SunceDriver()
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: e.state.phase is Phase.PLAY,
+    )
+
+    assert not [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == SUNCE_YINGZI
+    ]
+
+
+# ---- ☆【英魂】 -----------------------------------------------------------
+
+
+def _yinghun_state(*, hp: int = 3, hand: tuple[int, ...] = ()) -> Engine:
+    """已经觉醒、已受伤的孙策，自己的准备阶段。"""
+    engine = _sunce_play_state(hp=hp, hp_max=4, hand=hand, phase=Phase.PREPARE)
+    status = _Scripted()
+    from sgs.skills.hero_shan import SUNCE_HUNZI as _HUNZI_ID
+    from sgs.skills.catalog import _mark_awakened  # noqa: SLF001 —— 构造"已觉醒"局面
+    from sgs.skills import resolve_instances
+
+    for instance in resolve_instances(engine.state):
+        if instance.skill_id == _HUNZI_ID and instance.owner == 0:
+            _mark_awakened(engine.state, instance)
+    engine.state.player(0).granted_skills = [SUNCE_YINGZI, SUNCE_YINGHUN]
+    return engine
+
+
+def test_sunce_yinghun_is_not_offered_at_full_hp():
+    """「若你已受伤」：满体力不问。"""
+    engine = _yinghun_state(hp=4)
+    driver = _SunceDriver(accept=(SUNCE_YINGHUN,))
+    _run_until(engine, [driver, _Scripted()], lambda e: e.state.phase is Phase.PLAY)
+
+    assert not [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == SUNCE_YINGHUN
+    ]
+
+
+def test_sunce_yinghun_offers_both_items():
+    """两项恒可执行（X = 1 时后果相同是有意重复）：都列出、都给 Pass 之外的出口。"""
+    engine = _yinghun_state(hp=3)
+    driver = _SunceDriver(accept=(SUNCE_YINGHUN,))
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: any(
+            q.kind == QueryKind.SELECT_OPTION and q.skill_id == "yinghun:option"
+            for q in driver.log
+        ),
+    )
+    options = [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SELECT_OPTION
+        and query.skill_id.endswith(":option")
+    ]
+
+    assert options, "选项步必须问到"
+    assert set(options[0].options) == set(YINGHUN_OPTIONS)
+
+
+def test_sunce_yinghun_moves_cards_for_the_chosen_target():
+    """选座位 + 选一项 ⇒ 目标摸 X 张（X = 已损失体力值），随后弃一张。"""
+    engine = _yinghun_state(hp=2)
+    driver = _SunceDriver(
+        accept=(SUNCE_YINGHUN,),
+        choices={"yinghun:option": YINGHUN_DRAW_X_DISCARD_ONE, "yinghun:seat": "seat:1"},
+    )
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and e.state.player(1).hand
+        ),
+    )
+
+    # X = 2 ⇒ 选项 ①：目标摸 2 张、然后自选弃 1 张 ⇒ 手里剩 1 张。
+    assert len(engine.state.player(1).hand) == 1
+    assert len(engine.state.discard) == 1, "弃掉的那一张进弃牌堆"
+
+
+# ---- 界孙策（shanbao-sunce 票 02）-----------------------------------------
+
+
+def test_jie_sunce_jiang_draws_on_using_a_red_slash():
+    """界孙策的【激昂】与标版**同一份段机**：红【杀】触发、摸一张。"""
+    slash = _first_slash(color="red")
+    engine = _sunce_play_state(hand=(slash,), hero=JIE_SUNCE)
+    driver = _SunceDriver(use=slash, accept=(JIE_SUNCE_JIANG,))
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and slash in e.state.discard
+        ),
+    )
+
+    assert len(engine.state.player(0).hand) == 3
+    assert [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == JIE_SUNCE_JIANG
+    ], "界版激昂照样问一次"
+
+
+def test_jie_sunce_hunzi_awaken_at_two_hp():
+    """界版条件是「体力值小于3」：2 点就觉醒（标版 2 点不觉醒）。"""
+    engine = _sunce_prepare_state(hp=2, hero=JIE_SUNCE)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: JIE_SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    player = engine.state.player(0)
+
+    assert (player.hp_max, player.hp) == (3, 2)
+    assert JIE_SUNCE_YINGZI in player.granted_skills
+    assert JIE_SUNCE_YINGHUN in player.granted_skills
+
+
+def test_jie_sunce_hunzi_awaken_at_one_hp():
+    """1 点也觉醒（小于 3 的下半段）。"""
+    engine = _sunce_prepare_state(hp=1, hero=JIE_SUNCE)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: JIE_SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+
+    assert engine.state.player(0).hp_max == 3
+
+
+def test_jie_sunce_hunzi_awakens_at_zero_hp():
+    """**0 点也觉醒**：条件不夹下限（用户 2026-12-10：将来出周泰不屈 / 剧本凑齐时）。"""
+    engine = _sunce_prepare_state(hp=0, hero=JIE_SUNCE)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: JIE_SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    player = engine.state.player(0)
+
+    assert player.hp_max == 3, "0 点体力仍存活时照样觉醒"
+    assert JIE_SUNCE_YINGZI in player.granted_skills
+
+
+def test_jie_sunce_hunzi_does_not_awaken_at_three_hp():
+    """3 点**不**觉醒（牌面是「小于3」）。"""
+    engine = _sunce_prepare_state(hp=3, hero=JIE_SUNCE)
+    _run_until(engine, [_Scripted(), _Scripted()], lambda e: e.state.phase is not Phase.PREPARE)
+
+    assert engine.state.player(0).hp_max == 4
+    assert not engine.state.player(0).granted_skills
+
+
+def test_jie_sunce_hunzi_grants_the_jie_yingzi():
+    """授予的是**界版**英姿（锁定 + 手牌上限）、不是标版。"""
+    engine = _sunce_prepare_state(hp=2, hero=JIE_SUNCE)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: JIE_SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    granted = tuple(engine.state.player(0).granted_skills)
+
+    assert JIE_SUNCE_YINGZI in granted
+    assert SUNCE_YINGZI not in granted, "界版不授予标版英姿"
+
+
+def test_jie_sunce_yingzi_never_asks():
+    """界☆【英姿】是锁定技：摸牌阶段**不问**「是否发动」。"""
+    engine = _sunce_prepare_state(hp=2, hero=JIE_SUNCE)
+    driver = _SunceDriver()
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: JIE_SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    engine.state.player(0).hp = 3
+    _run_until(engine, [driver, _Scripted()], lambda e: len(e.state.player(0).hand) >= 3)
+
+    assert not [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == JIE_SUNCE_YINGZI
+    ], "锁定技不问"
+    assert len(engine.state.player(0).hand) == 3, "锁定技也照常多摸一张"
+
+
+def test_jie_sunce_yingzi_hand_limit_equals_hp_max():
+    """② 手牌上限 = 体力上限（替换式；`hand_limit` 的查询期修正链）。"""
+    from sgs.effects import hand_limit
+
+    engine = _sunce_prepare_state(hp=2, hero=JIE_SUNCE)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: JIE_SUNCE_YINGZI in e.state.player(0).granted_skills,
+    )
+    player = engine.state.player(0)
+    player.hp = 2
+    player.hp_max = 4
+
+    assert hand_limit(engine.state, player) == 4, "上限取体力上限，不取当前体力"
+
+
+def test_jie_sunce_zhiba_is_offered_only_to_other_wu_seats():
+    """界版制霸与标版同一条候选回调：只给**别的**吴势力座位。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    engine = _zhiba_state(seat1_card=low, sunce_card=high, hero=JIE_SUNCE)
+
+    def offers(seat: int) -> bool:
+        actions = legal_actions_for(engine.state, seat, QueryKind.PLAY_PHASE, answers_seq=1)
+        return any(
+            isinstance(action, ActivateSkill) and action.skill_id == JIE_SUNCE_ZHIBA
+            for action in actions
+        )
+
+    assert offers(1)
+    assert not offers(0)
+
+
+def test_jie_sunce_zhiba_takes_both_cards_when_the_initiator_did_not_win():
+    """界版的获牌段同一份钩子：发起者没赢 ⇒ 两张牌从处理区进界孙策手牌、不进弃牌堆。"""
+    low = _first_slash(color="black")
+    high = _first_slash(color="red")
+    engine = _zhiba_state(seat1_card=low, sunce_card=high, hero=JIE_SUNCE)
+    sunce = _SunceDriver(
+        choices={f"{JIE_SUNCE_ZHIBA}:refuse": "pass", f"{JIE_SUNCE_ZHIBA}:gain": ZHIBA_GAIN_OPTION},
+        picks={0: high},
+    )
+    seat1 = _SunceDriver(accept=(JIE_SUNCE_ZHIBA,), picks={1: low})
+    players = [sunce, seat1, _Scripted(), _Scripted()]
+    _run_until(engine, players, lambda e: e.state.turn_seat == 2, limit=2000)
+    player = engine.state.player(0)
+
+    assert low in player.hand and high in player.hand
+    assert low not in engine.state.discard and high not in engine.state.discard
+
+
+def test_jie_sunce_yinghun_offers_both_items():
+    """界☆【英魂】与标版同一份流水线：两项都列出来。"""
+    engine = _sunce_play_state(hp=2, hp_max=4, phase=Phase.PREPARE, hero=JIE_SUNCE)
+    from sgs.skills.catalog import _mark_awakened  # noqa: SLF001
+    from sgs.skills import resolve_instances
+
+    for instance in resolve_instances(engine.state):
+        if instance.skill_id == JIE_SUNCE_HUNZI and instance.owner == 0:
+            _mark_awakened(engine.state, instance)
+    engine.state.player(0).granted_skills = [JIE_SUNCE_YINGZI, JIE_SUNCE_YINGHUN]
+    driver = _SunceDriver(accept=(JIE_SUNCE_YINGHUN,))
+    _run_until(
+        engine,
+        [driver, _Scripted()],
+        lambda e: any(
+            q.kind == QueryKind.SELECT_OPTION and q.skill_id == "yinghun:option"
+            for q in driver.log
+        ),
+    )
+    options = [
+        query
+        for query in driver.log
+        if query.kind == QueryKind.SELECT_OPTION and query.skill_id == "yinghun:option"
+    ]
+
+    assert options and set(options[0].options) == set(YINGHUN_OPTIONS)

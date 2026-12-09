@@ -2516,6 +2516,17 @@ _PINDIAN_LOSE_SKILLS: frozenset[str] = frozenset({"hero.zhujun.yanjie"})
 """
 
 
+_ZHIBA_PINDIAN_SKILLS: frozenset[str] = frozenset(
+    {"hero.sunce.zhiba", "hero.jie_sunce.zhiba"}
+)
+"""孙策【制霸】的拼点（shanbao-sunce 票 01）：方向**按敌对值现算**，不是固定一头。
+
+发起者是**别的座位**（那名吴势力角色），被拼点的是孙策：孙策是盟友时**想输**
+（出小牌，让他赢走拼点的那两张）；已明敌人 / 读不到关系时**想赢**（出大牌阻断）。
+用户 2026-12-10 签：「能让 ai 根据敌对值决定制霸自己出的拼点牌的大小吗」= 能。
+"""
+
+
 def _pindian_direction(query: Query) -> str | None:
     """这一步的拼点方向：``"win"``（想赢）/ ``"lose"``（想输）/ ``None``（不是拼点）。"""
     if not isinstance(query, SelectCardsQuery):
@@ -2523,6 +2534,12 @@ def _pindian_direction(query: Query) -> str | None:
     skill_id = query.skill_id or ""
     if skill_id in _PINDIAN_LOSE_SKILLS:
         return "lose"
+    if skill_id in _ZHIBA_PINDIAN_SKILLS:
+        lord = _huangtian_lord_seat(query.view)
+        if lord is None:
+            return "win"
+        enemy, ally = _identity_relation(query.view, lord)
+        return "lose" if ally > enemy else "win"
     if skill_id in _PINDIAN_SKILLS:
         return "win"
     return None
@@ -2961,6 +2978,10 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # （X ≥ 2 时等于给对手补牌），故只给一点"至少让它丢一张"的残值。
         "yinghun_draw_one_discard_x": 1.5,
         "yinghun_draw_x_discard_one": 0.2,
+        # 孙策【制霸】（shanbao-sunce 票 01）的两问（单选项 + Pass）：拒拼 = 把盟友递过来的
+        # 两张牌推回去（负分，默认不拒绝）；获牌 = 白拿两张（正分，默认要）。
+        "zhiba:refuse": -1.0,
+        "zhiba:gain": 2.0,
         # 界魏延移动版【奇谋】（jie-feng-batch 票 02）：动态 X 的中文选项值。
         # X 越大自伤越重（体力 ≤ 1 时技能本身就不发动）；登记 1..4 四档，X=1 最高 ⇒
         # AI 取最小自伤；> 4 的档位今天不可达（体力上限 4），未登记也仍是 0 < 1.0。
@@ -3908,6 +3929,44 @@ def _score_hero_card_option(query: SelectOptionQuery, choice: str) -> float:
     return _item_score("武将牌上的一条技能", _HERO_CARD_SKILL_VALUE)
 
 
+_YINGHUN_OPTION_SKILLS: frozenset[str] = frozenset(
+    {"hero.sunjian_mobile.yinghun", "hero.sunce.yinghun", "hero.jie_sunce.yinghun"}
+)
+"""【英魂】的选项步（「令其摸X弃一 / 令其摸一弃X」）：估值取决于**上一步选中的目标**。
+
+三个载体（孙坚移动版 / 孙策 ☆ / 界孙策 ☆）共用同一条段机与同一对选项 id，故按**技能 id**
+登记（先例 = :data:`_PINDIAN_SKILLS`）。座位步已登记为敌对（`_HOSTILE_SEAT_STEPS` 的
+``"yinghun:"``），故没有 ``prior`` 时仍按旧常量（选项 2 略高）；有 ``prior`` 时按"目标是谁"
+两向给分（用户 2026-12-10：X ≥ 2 时对友「摸 X 弃一」、对敌「摸一弃 X」）。
+"""
+
+_YINGHUN_DRAW_X = "yinghun_draw_x_discard_one"
+_YINGHUN_DRAW_ONE = "yinghun_draw_one_discard_x"
+
+
+def _yinghun_option_value(query: SelectOptionQuery, choice: str) -> float | None:
+    """按 X 与目标关系给【英魂】的选项打分；``None`` = 这一问读不到前提、交回旧常量表。
+
+    前提三条：``query.prior`` 里有座位步的答案（``"seat"``）、X = 已损失体力值 ≥ 2、
+    这种关系不是"读不到"（敌我都没有明确值 ⇒ 交回旧表 = 保守的控场方向）。
+    X = 1 时两项同后果 ⇒ 也交回旧表（不假装能分辨）。
+    """
+    prior = getattr(query, "prior", None) or {}
+    seated = tuple(prior.get("seat") or ())
+    if not seated:
+        return None
+    me = _me(query.view)
+    x = me.hp_max - me.hp
+    if x < 2:
+        return None
+    enemy, ally = _identity_relation(query.view, int(seated[0]))
+    if ally > enemy:
+        return float(x - 1) if choice == _YINGHUN_DRAW_X else -float(x - 1)
+    if enemy > ally:
+        return float(x - 1) if choice == _YINGHUN_DRAW_ONE else -float(x - 1)
+    return None
+
+
 def _score_select_option(query: Query, action: Action) -> float:
     """``SELECT_OPTION``：座位步按敌我估值、其余按特征表贪心；未知选项一律 0。
 
@@ -3926,6 +3985,10 @@ def _score_select_option(query: Query, action: Action) -> float:
         return _item_score("不选（可能是撤销已发动的技能）", penalty)
     if action.choice.startswith(_SEAT_PREFIX):
         return _score_seat_option(query, action.choice)
+    if query.skill_id in _YINGHUN_OPTION_SKILLS:
+        yinghun = _yinghun_option_value(query, action.choice)
+        if yinghun is not None:
+            return _item_score("英魂：按已损失体力与目标关系", yinghun)
     registered = _OPTION_VALUES.get(action.choice)
     if registered is not None:
         return _item_score("登记过的选项", _option_value(query, action.choice))
@@ -5740,6 +5803,24 @@ def _score_huangtian(query: Query, action: Action, view: PlayerView) -> float:
     return _item_score("把牌交给主公", 2.0 * (1.0 - enemy))
 
 
+def _score_zhiba(query: Query, action: Action, view: PlayerView) -> float:
+    """主公技【制霸】（shanbao-sunce 票 01）：与主公拼点，**没赢**时他可以拿走那两张牌。
+
+    与【黄天】同一条关系口径（`_score_huangtian`）：发动者是**别的座位**，收益归主公、
+    成本（一张手牌）归自己 ⇒ 主公按**未明敌人**处理——只有他**已亮明是敌人**时才不做
+    （−1，白送一张）；明盟友 / 未知给正分（一张手牌换主公两张，牌差 +1）。
+    "出哪张牌"另由 :func:`_pindian_direction` 按这条关系定方向（盟友 ⇒ 出小牌让他赢）。
+    """
+    del query, action
+    lord = _huangtian_lord_seat(view)
+    if lord is None:
+        return _item_score("没有主公", 0.0)
+    enemy, _ally = _identity_relation(view, lord)
+    if enemy >= 1.0:
+        return _item_score("主公是已明敌人", -1.0)
+    return _item_score("与主公拼点让他拿走两张", 2.0 * (1.0 - enemy))
+
+
 def _score_jiuchi(query: Query, action: Action, view: PlayerView) -> float:
     """林包·移动版董卓【酒池】（lin-batch2 票 02，Q7 = A）：黑桃手牌当【酒】。
 
@@ -6180,6 +6261,54 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
     "hero.lvmeng.keji": (_score_keji, "未出过【杀】就跳过弃牌阶段：保住超出上限的手牌"),
     "hero.huanggai.kurou": (_score_kurou, "失去 1 点体力换两张牌；1 点体力时不换（会濒死）"),
     "hero.zhouyu.yingzi": (_constant(2.5), "摸牌阶段多摸一张：净赚一张"),
+    # 神话再临-山包·孙策（shanbao-sunce 票 01）——五条技能的语义表。
+    "hero.sunce.jiang": (
+        _constant(2.5),
+        "钩子：使用【决斗】/红【杀】指定目标后、或成为其目标后摸一张——**无代价**、"
+        "每次事件白拿一张；触发频率高（决斗 / 红杀是常见牌），与【英姿】(2.5) 同档。"
+        "不读任何字段",
+    ),
+    "hero.sunce.hunzi": (
+        _constant(0.0),
+        "觉醒技**强制发动**（引擎不出示『是否发动』）：减 1 点上限、获得 ☆【英姿】/☆【英魂】。"
+        "不读任何字段",
+    ),
+    "hero.sunce.zhiba": (
+        _score_zhiba,
+        "主公技：与主公拼点——他**没赢**时拿走那两张（我成本一张手牌、他净赚两张）。"
+        "按主公的身份关系打分（明敌人不做、其余为正）；出哪张牌由 `_pindian_direction` "
+        "按同一条关系定方向（盟友 ⇒ 出小牌让他赢）",
+    ),
+    "hero.sunce.yingzi": (
+        _constant(2.5),
+        "摸牌阶段多摸一张：净赚一张（与 hero.zhouyu.yingzi 同文同值；觉醒后才有实例）。"
+        "不读任何字段",
+    ),
+    # 界孙策（shanbao-sunce 票 02）：四条非锁定技能各一条；☆【英姿】是**锁定技** ⇒ 不入表
+    # （`_missing_entries` 跳过 `locked=True`，与界周瑜【英姿】同姿态）。
+    "hero.jie_sunce.jiang": (
+        _constant(2.5),
+        "与标孙策【激昂】同文同值：无代价、每次事件白拿一张。不读任何字段",
+    ),
+    "hero.jie_sunce.hunzi": (
+        _constant(0.0),
+        "觉醒技**强制发动**：`hp < 3` 即觉醒，减 1 点上限、获得界☆【英姿】/☆【英魂】。不读任何字段",
+    ),
+    "hero.jie_sunce.zhiba": (
+        _score_zhiba,
+        "与标孙策【制霸】同一份段机与关系口径（主公是已明敌人 ⇒ 不做；否则正分）",
+    ),
+    "hero.jie_sunce.yinghun": (
+        _constant(2.5),
+        "与标孙策 / 孙坚移动版【英魂】同文同值（选项按 X + 敌我另由 `_score_yinghun_option` 定）。"
+        "不读任何字段",
+    ),
+    "hero.sunce.yinghun": (
+        _constant(2.5),
+        "准备阶段且已受伤：①令其摸X张再弃1 ②令其摸1再弃X（X = 已损失体力值，牌数不足弃光）。"
+        "**没有代价**，候选只在「已受伤 + 有其他存活角色」时出现（与孙坚移动版同文同值）。"
+        "不读任何字段",
+    ),
     "hero.zhouyu.fanjian": (_score_fanjian, "交付一张牌令目标猜花色：猜错即受伤"),
     "hero.daqiao.guose": (_constant(2.0), "方块牌当【乐不思蜀】：多一条控制路径"),
     "hero.daqiao.liuli": (_score_liuli, "弃一张牌转移【杀】的目标：避免自己受击"),

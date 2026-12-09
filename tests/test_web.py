@@ -873,7 +873,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 147 → 148 / 97 → 98。
     # mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池）⇒ 150 → 151 / 98 不变。
     # shan-shenzhaoyun 票 08a：神话再临-山包·神赵云（新真名「神赵云」）⇒ 154 → 155 / 100 → 101。
-    assert len(flat) == 155 and len(catalog) == 101, (
+    assert len(flat) == 157 and len(catalog) == 102, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -2015,11 +2015,15 @@ def test_an_idle_poll_is_silent_until_the_deadline_answers_for_you() -> None:
 _LONG_BATCH_SESSION = {
     "player_count": 4,
     "ai": "random",
-    "seed": 20261017,
+    "seed": 20261021,
     "timeout_seconds": 10.0,
 }
-"""长批夹具：4 人 / random / 种子 20261017 的开局批 = 80 条记录（≥ 60），
+"""长批夹具：4 人 / random / 种子 20261021 的开局批 = 397 条记录（≥ 60），
 停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。
+
+**种子重钉（shanbao-sunce 票 01 / 02，名录改动）**：孙策 + 界孙策进启用池 ⇒ 固定种子的配将面
+变了，旧种子 20261017 的人类第一问从出牌阶段变成了「是否发动某技能」（`SKILL_ACTIVATION`）⇒
+本夹具挑一个新的、首问仍是出牌阶段的种子（20261021：397 条记录、`PLAY_PHASE`）。
 
 shanbao-jiangwei 票 01：神话再临-山包·姜维进启用池 ⇒ 固定种子的配将整盘换了人，
 种子 20261014 的第一问变成了 `SKILL_ACTIVATION`（落在别人的准备阶段技上）。
@@ -9081,7 +9085,9 @@ def test_the_prompt_contract_carries_the_text_and_the_timeout_default() -> None:
     from sgs_web.display import prompt_display
     from sgs_web.timeout import fallback_action
 
-    session = Session(seed=5, ai="random", timeout_seconds=None, player_count=4)
+    # 种子重钉（shanbao-sunce 票 01 / 02）：5 号种子的首问在加将后变成 `ARRANGE`
+    # （「超时将按当前排列提交」），本测要的是**普通询问**的提示条契约 ⇒ 换到 6 号。
+    session = Session(seed=6, ai="random", timeout_seconds=None, player_count=4)
     pending = session.pending
     assert pending is not None
 
@@ -9157,7 +9163,8 @@ def test_every_visible_card_carries_the_display_contract() -> None:
 
 
 def test_the_pending_payload_carries_display_fields_and_the_prompt_contract() -> None:
-    session = Session(seed=5, ai="random", timeout_seconds=None, player_count=4)
+    # 种子重钉（shanbao-sunce 票 01 / 02）：同 `test_the_prompt_contract_…`，5 → 6。
+    session = Session(seed=6, ai="random", timeout_seconds=None, player_count=4)
     pending = session.pending
     assert pending is not None
     payload = pending_payload(session)
@@ -14302,7 +14309,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 336 → 338；票 04：谋关羽两条 ⇒ 338 → 340。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348。
-    assert len(expected_skills) == 348, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 358, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

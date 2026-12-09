@@ -58,6 +58,7 @@ __all__ = [
     "JIE_ZHAXIANG",
     "ZHAXIANG_DRAW",
     "life_after_skill_definitions",
+    "red_slash",
 ]
 
 JIE_ZHAXIANG = hero_skill_id("jie_huanggai", "zhaxiang")
@@ -119,8 +120,15 @@ def _zhaxiang_condition(host: Any, frame: Any) -> bool:
     ) >= 1
 
 
-def _zhaxiang_red_slash(state: GameState, card: Any) -> bool:
-    """本次使用的牌是不是**红色【杀】**（族判据 + 花色派生的颜色，转化牌继承来源颜色）。"""
+def red_slash(card: Any) -> bool:
+    """这张牌是不是**红色【杀】**（族判据 + 花色派生的颜色，转化牌继承来源颜色）。
+
+    **唯一一份「红色【杀】」判据**（shanbao-sunce 票 01 起公开）：界黄盖【诈降】的三条效果与
+    孙策【激昂】的两个钩子都读它——不为"再加一条红杀技能"抄第二份。判据本身是牌面事实：
+    族 = ``is_slash(behavior_for(card))``（火【杀】/雷【杀】同族），颜色 = 产物牌的 ``color``
+    （单源转化继承来源牌的颜色、多源只在同色时非 ``None``，见 ``virtual.transformed_card``）。
+    无色的纯虚拟牌因此恒判"不是红色"，与账本「视为使用 = 无色」同向。
+    """
     if card is None or not is_slash(behavior_for(card)):
         return False
     color = card.color
@@ -140,7 +148,7 @@ def _zhaxiang_no_distance(
         return current
     if not _zhaxiang_phase_active(state, ctx.owner):
         return current
-    if not _zhaxiang_red_slash(state, ctx.card):
+    if not red_slash(ctx.card):
         return current
     others = tuple(
         player.seat for player in state.players if player.alive and player.seat != ctx.subject
@@ -173,7 +181,7 @@ def _zhaxiang_unresponsive_condition(host: Any, frame: Any) -> bool:
         return False
     if not _zhaxiang_phase_active(state, owner):
         return False
-    return _zhaxiang_red_slash(state, frame.data.get("card"))
+    return red_slash(frame.data.get("card"))
 
 
 def _zhaxiang_unresponsive(host: Any, frame: Any) -> None:

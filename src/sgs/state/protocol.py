@@ -691,6 +691,8 @@ class SelectOptionContext:
     disabled: tuple[str, ...] = ()
     option_texts: Mapping[str, str] = field(default_factory=dict)
     hero_card: "HeroCardRef | None" = None
+    prior: Mapping[str, object] = field(default_factory=dict)
+    """本流程里已经答过的步骤（见 :attr:`SelectOptionQuery.prior`）；缺省空 = 不传。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1482,6 +1484,19 @@ class SelectOptionQuery(_QueryBase):
     disabled: tuple[str, ...] = ()
     option_texts: dict[str, str] = Field(default_factory=dict)
     hero_card: HeroCardRef | None = None
+    prior: dict[str, object] = Field(default_factory=dict, exclude=True)
+    """**本流程里已经答过的步骤**（shanbao-sunce 票 01 的加法；键 = ``FlowStep.key``）。
+
+    服务的是"这一问的估值取决于上一问的答案"的技能：孙策【英魂】先选一名其他角色、再选
+    一项，而 AI 的选项估值要按**那个目标**是友是敌（对友「摸 X 弃 1」/ 对敌「摸 1 弃 X」）。
+    引擎在发选项问句时把本流程的 ``FlowAnswers`` 快照递进来，参与者因此不必"猜自己刚选过
+    谁"（AI 的硬约束：只取 ``query.view`` 与 action 局部可算的量）。
+
+    **``exclude=True``**（与 ``transform_preactivations`` 同姿态）：帧内快照，不进记录流
+    —— 没有传 ``prior`` 的调用方与既有询问逐字节相同，47 条金录像不受影响。真源仍是帧上的
+    ``ask_answers``（:meth:`~sgs.engine.Engine.accepted_selection` 的同一份），这里只是
+    **本次询问**的一次只读快照。
+    """
 
 
 class SelectOptionsQuery(_QueryBase):

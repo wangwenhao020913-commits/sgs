@@ -97,6 +97,8 @@ __all__ = [
     "JIAXU_MOBILE",
     "LIN_SKILL_DEFS",
     "LU_SU_MOBILE",
+    "JIE_SUNCE_YINGHUN",
+    "SUNCE_YINGHUN",
     "SUNJIAN_MOBILE",
     "WANSHA",
     "WEIMU",
@@ -105,6 +107,8 @@ __all__ = [
     "YINGHUN_DRAW_X_DISCARD_ONE",
     "YINGHUN_FLOW",
     "YINGHUN_OPTIONS",
+    "YINGHUN_REQUIREMENT",
+    "YINGHUN_STEP_REQUIREMENTS",
     "lin_skill_definitions",
 ]
 
@@ -302,38 +306,68 @@ YINGHUN_FLOW = SkillFlow(
 """【英魂】的两步流水线：选一名其他角色 → 二选一 → 目标摸牌 → 目标自选弃置。"""
 
 
-_YINGHUN = SkillDef(
-    skill_id=YINGHUN,
-    locked=False,
-    carrier=CarrierKind.HERO,
-    skill_type=SkillType.NORMAL,
-    # 阶段体时机（不挂 "开始时 / 结束时" 两个边界）：效果挂**准备阶段**本身。
-    hooks=(
-        Hook(
-            Timing.PHASE_PREPARE,
-            flow=YINGHUN_FLOW,
-            condition=_yinghun_condition,
-        ),
-    ),
-    requirement=(
-        "准备阶段，若你已受伤，你可以选择一名其他角色并选择一项："
-        "1.令其摸X张牌，然后其弃置一张牌；2.令其摸一张牌，然后其弃置X张牌。"
-        "（X为你已损失的体力值）"
-    ),
-    step_requirements={
-        "seat": "选择一名其他角色",
-        "option": (
-            "选择一项：1.令其摸X张牌，然后其弃置一张牌；"
-            "2.令其摸一张牌，然后其弃置X张牌"
-        ),
-        # 手写询问的 SELECT_CARDS 逐步文案：投影先试 ``skill_id`` 冒号后那段，取不到再
-        # 回落到 ``"card"``（被动帧不写 ``skill_id``，故真正命中的是 ``"card"``）。
-        # 两个键同文——与【刚烈】的 ``_STEP_REQUIREMENTS["ganglie"]`` 同一姿态。
-        "card": "令其弃置一张牌 / X张牌",
-        "discard": "令其弃置一张牌 / X张牌",
-    },
+YINGHUN_REQUIREMENT = (
+    "准备阶段，若你已受伤，你可以选择一名其他角色并选择一项："
+    "1.令其摸X张牌，然后其弃置一张牌；2.令其摸一张牌，然后其弃置X张牌。"
+    "（X为你已损失的体力值）"
 )
+"""【英魂】的牌面逐字（孙坚移动版 / 孙策 ☆ / 界孙策 ☆ 三条声明**共用同一份**）。"""
+
+YINGHUN_STEP_REQUIREMENTS: dict[str, str] = {
+    "seat": "选择一名其他角色",
+    "option": (
+        "选择一项：1.令其摸X张牌，然后其弃置一张牌；"
+        "2.令其摸一张牌，然后其弃置X张牌"
+    ),
+    # 手写询问的 SELECT_CARDS 逐步文案：投影先试 ``skill_id`` 冒号后那段，取不到再
+    # 回落到 ``"card"``（被动帧不写 ``skill_id``，故真正命中的是 ``"card"``）。
+    # 两个键同文——与【刚烈】的 ``_STEP_REQUIREMENTS["ganglie"]`` 同一姿态。
+    "card": "令其弃置一张牌 / X张牌",
+    "discard": "令其弃置一张牌 / X张牌",
+}
+"""【英魂】的四格逐步文案（三条声明共用；逐字同文是**事实**，不是巧合——牌面相同）。"""
+
+
+def _yinghun_definition(skill_id: str) -> SkillDef:
+    """【英魂】的一条声明（一条准备阶段钩子 + 两步流水线 + 四格逐步文案）。
+
+    `skill_id` 参数化是因为**同一张牌面挂在不同武将身上**（shanbao-sunce 票 01/02）：
+    孙坚移动版（首位载体）、孙策 ☆【英魂】、界孙策 ☆【英魂】——三条声明共用
+    :data:`YINGHUN_FLOW` / :data:`YINGHUN_OPTIONS` / 这两份文案，只有 id 不同。
+    同姿态先例 = 界【天妒】共用 `TIANDU_FLOW`、姜维 ☆【观星】复用诸葛亮那套对象。
+    """
+    return SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        # 阶段体时机（不挂 "开始时 / 结束时" 两个边界）：效果挂**准备阶段**本身。
+        hooks=(
+            Hook(
+                Timing.PHASE_PREPARE,
+                flow=YINGHUN_FLOW,
+                condition=_yinghun_condition,
+            ),
+        ),
+        requirement=YINGHUN_REQUIREMENT,
+        step_requirements=dict(YINGHUN_STEP_REQUIREMENTS),
+    )
+
+
+_YINGHUN = _yinghun_definition(YINGHUN)
 """孙坚移动版【英魂】的完整声明（一条技能、一条准备阶段钩子 + 两步流水线）。"""
+
+SUNCE_YINGHUN = hero_skill_id("sunce", "yinghun")
+"""孙策 ☆【英魂】的全限定技能 id（由【魂姿】授予；牌面与孙坚移动版逐字相同）。"""
+
+_SUNCE_YINGHUN = _yinghun_definition(SUNCE_YINGHUN)
+"""孙策 ☆【英魂】的声明（与孙坚移动版**同一份段机**，只有 id 与来源不同）。"""
+
+JIE_SUNCE_YINGHUN = hero_skill_id("jie_sunce", "yinghun")
+"""界孙策 ☆【英魂】的全限定技能 id（由【魂姿】授予；牌面与标版逐字相同）。"""
+
+_JIE_SUNCE_YINGHUN = _yinghun_definition(JIE_SUNCE_YINGHUN)
+"""界孙策 ☆【英魂】的声明（与标版、孙坚移动版同一份段机）。"""
 
 
 # ===========================================================================
@@ -827,8 +861,19 @@ _HAOSHI = SkillDef(
 """鲁肃移动版【好施】的完整声明（阶段体 + 手写主体）。"""
 
 
-LIN_SKILL_DEFS: tuple[SkillDef, ...] = (_YINGHUN, _BENGKUAI, _WANSHA, _WEIMU, _HAOSHI)
-"""林包·移动版的全部技能定义（逐票追加）。"""
+LIN_SKILL_DEFS: tuple[SkillDef, ...] = (
+    _YINGHUN,
+    _BENGKUAI,
+    _WANSHA,
+    _WEIMU,
+    _HAOSHI,
+    # shanbao-sunce 票 01：孙策 ☆【英魂】与孙坚移动版**同文同段机**，只是 id / 授予来源
+    # 不同。它住本模块的理由 = 族归属（"英魂怎么结算"的唯一实现与唯一文案都在这里）。
+    _SUNCE_YINGHUN,
+    # shanbao-sunce 票 02：界孙策 ☆【英魂】（同上，只有 id 不同）。
+    _JIE_SUNCE_YINGHUN,
+)
+"""林包·移动版的全部技能定义（逐票追加；含跨包复用同一段机的 ☆ 派生声明）。"""
 
 
 def lin_skill_definitions() -> tuple[SkillDef, ...]:

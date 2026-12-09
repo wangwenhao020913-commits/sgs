@@ -73,6 +73,45 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "sunce",
+      "name": "孙策",
+      "true_name": "孙策",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "jiang",
+          "name": "激昂",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "hunzi",
+          "name": "魂姿",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "zhiba",
+          "name": "制霸",
+          "skill_type": "LORD"
+        },
+        {
+          "id": "yingzi",
+          "name": "英姿",
+          "skill_type": "NORMAL",
+          "granted_by": "hunzi"
+        },
+        {
+          "id": "yinghun",
+          "name": "英魂",
+          "skill_type": "NORMAL",
+          "granted_by": "hunzi"
+        }
+      ]
     }
   ]
 }

@@ -58,6 +58,8 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     ("catalog.py", "_RUNWEI_LAST_GAIN_MASK"): (130, 132),
     ("catalog.py", "_RUNWEI_LOST_MASK"): (133, 135),
     ("active.py", "_RUNWEI_GAINED_MASK"): (136, 143),
+    # shanbao-sunce 票 01：孙策【制霸】的"本阶段已用过制霸的座位"位段（座位 0..7）。
+    ("catalog.py", "_ZHIBA_MASK"): (174, 181),
     ("hero_bingshi.py", "_SH_LAST_MASK"): (144, 147),
     ("catalog.py", "_CONDITION_SATISFIED"): (23, 23),
     ("hero_bingshi_shi.py", "_YUNAN_ROUND_DEATH"): (101, 101),
@@ -109,6 +111,9 @@ _PHASE_MASK_OWNERS: frozenset[tuple[str, str]] = frozenset(
         ("catalog.py", "_RUNWEI_EXTRA"),
         ("catalog.py", "_RUNWEI_LAST_GAIN_MASK"),
         ("catalog.py", "_RUNWEI_LOST_MASK"),
+        # shanbao-sunce 票 01：孙策【制霸】的座位位段——作用域 = **本出牌阶段**
+        # （"每名吴势力角色每个出牌阶段一次"），随阶段复位是**对的**。
+        ("catalog.py", "_ZHIBA_MASK"),
     }
 )
 """**允许**落在 ``_PHASE_STATE_MASK`` 里的位段（= 那个掩码自己的分量）。

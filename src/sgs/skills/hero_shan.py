@@ -74,19 +74,38 @@ from sgs.timing import Timing
 
 from .arrange import JIANGWEI_GUANXING
 from .awakening import awakening_skill_verdict
-from .catalog import MATCH_OWNER_KEY, Hook, SkillDef
+from .catalog import (
+    MATCH_ACTOR_KEY,
+    MATCH_OWNER_KEY,
+    RUNNING_SKILL_KEY,
+    Hook,
+    SkillDef,
+)
 from .flow import SkillFlow
+from .hero_lin import JIE_SUNCE_YINGHUN, SUNCE_YINGHUN
+from .phase_body import JIE_SUNCE_YINGZI, SUNCE_YINGZI
 from .virtual import virtual_candidates
 
 __all__ = [
+    "HUNZI_FLOW",
+    "HUNZI_REQUIREMENT",
+    "JIE_HUNZI_REQUIREMENT",
+    "JIE_SUNCE",
+    "JIE_SUNCE_HUNZI",
+    "JIE_SUNCE_JIANG",
     "JIANGWEI",
     "JIANGWEI_ZHIZHI",
+    "JIANG_FLOW",
+    "JIANG_REQUIREMENT",
     "JUEJING",
     "JUEJING_REQUIREMENT",
     "LONGHUN",
     "LONGHUN_REQUIREMENT",
     "PEACH_SOURCE_GROUP_RESOLVERS",
     "SHEN_ZHAOYUN",
+    "SUNCE",
+    "SUNCE_HUNZI",
+    "SUNCE_JIANG",
     "ZHIZHI_DRAW",
     "ZHIZHI_FLOW",
     "ZHIZHI_RECOVER",
@@ -240,6 +259,277 @@ def _zhiji_definition() -> SkillDef:
         step_requirements={
             "choice": "选择一项：1.回复1点体力；2.摸两张牌",
         },
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# 孙策（江东的小霸王）：【激昂】+【魂姿】+ ☆【英姿】/ ☆【英魂】（shanbao-sunce 票 01）
+#
+# 牌面（用户素材 ``/mnt/d/SGS_HEROS/神话再临-山包/孙策/技能.txt`` 逐字）：
+#
+#     激昂
+#     　当你使用【决斗】或红色【杀】指定目标后，或成为【决斗】或红色【杀】的目标后，你可以摸一张牌。
+#
+#     魂姿
+#     　觉醒技，准备阶段，若你的体力值为1，你减1点体力上限，获得技能“英姿”和“英魂”。
+#
+# 两条技能的族归属：都是"钩子"⇒ 住本模块（同姿态 = 姜维【志继】、神赵云【绝境】）。
+# 制霸（主公技·跨座位注入）住 ``active.py`` 的 ``ACTIVE_SKILLS``；☆英姿住
+# ``phase_body.py``（L 族阶段体）、☆英魂住 ``hero_lin.py``（英魂族）——**段机各回各家**。
+#
+# **激昂的两半挂在两个不同的时机上**（这是本条的关键读法，用户 2026-12-10 签、并定为范例）：
+#
+# - 「当你使用…指定目标后」= :attr:`~sgs.timing.Timing.USE_AFTER_DESIGNATE_TARGET`。
+#   引擎**一次使用只派发一次**该时机（``steps.use_after_designate_target`` 不循环目标）⇒
+#   多目标【杀】也只摸一张。牌面写的是「指定目标后」而**不是**「指定一名角色为目标后」
+#   ——后者才逐目标（富完【谋溃】，账本 L2255）。
+# - 「或成为…的目标后」= :attr:`~sgs.timing.Timing.USE_AFTER_BECOME_TARGET`。引擎**逐目标**
+#   派发（``steps.use_after_become_target`` 的 ``for target in targets``），条件读
+#   ``MATCH_ACTOR_KEY``（"这一次的目标是我"）。
+#
+# 判"这一次使用的牌"用 :func:`~sgs.skills.life_after.red_slash`（唯一一份「红色【杀】」
+# 判据，转化牌继承来源颜色）+ 牌名 ``duel``。**不写第二份**。
+#
+# **魂姿与姜维【志继】同段机**（同包、同为"觉醒 → 减上限 → 授予"）：零步流水线 + effect
+# 首行 ``announce_skill``（演出在减上限之前）+ ``reduce_hp_max``（唯一写入口，压 ``MAXLIFE``
+# 帧）+ ``grant_skill``。区别只有两处：没有选项段；授予的是**两条**技能。
+# 觉醒条件按 ``skill_id`` 查表：标 = ``hp == 1``（牌面「体力值为1」）；界版（票 02）= ``hp < 3``
+# **不设下限**（用户 2026-12-10：将来若有不屈一类效果，0 点体力也觉醒）。
+# ---------------------------------------------------------------------------
+
+SUNCE = "sunce"
+"""神话再临-山包·孙策的武将 id。"""
+
+JIE_SUNCE = "jie_sunce"
+"""界限突破-山包·界孙策的武将 id（数据表 ``heroes.jie.json``）。"""
+
+SUNCE_JIANG = hero_skill_id(SUNCE, "jiang")
+SUNCE_HUNZI = hero_skill_id(SUNCE, "hunzi")
+JIE_SUNCE_JIANG = hero_skill_id(JIE_SUNCE, "jiang")
+JIE_SUNCE_HUNZI = hero_skill_id(JIE_SUNCE, "hunzi")
+"""孙策 / 界孙策的【激昂】【魂姿】全限定技能 id（制霸的 id 住 ``active.py``：声明在那里）。"""
+
+JIANG_REQUIREMENT = (
+    "当你使用【决斗】或红色【杀】指定目标后，或成为【决斗】或红色【杀】的目标后，"
+    "你可以摸一张牌"
+)
+"""【激昂】的牌面逐字（`requirement` = 界面显示的那一句）。"""
+
+DUEL_CARD_TYPE = "duel"
+"""【决斗】的牌名 id（与 :mod:`sgs.skills.hero_lei` 的【父荫】同一处牌名事实）。"""
+
+
+def _jiang_triggers(card: Any) -> bool:
+    """这次事件的渠道牌是不是【决斗】或**红色【杀】**（两条钩子共用的唯一判据）。"""
+    if card is None:
+        return False
+    if card.type == DUEL_CARD_TYPE:
+        return True
+    from .life_after import red_slash
+
+    return red_slash(card)
+
+
+def _jiang_used_side(host: Any, frame: Any) -> bool:
+    """「当你**使用**…指定目标后」：使用者 = 持有者，且渠道牌是决斗 / 红色【杀】。
+
+    时机本身已保证"一次使用一次"（见文件头），条件只补"是不是我用的"与"是不是那种牌"。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    return _jiang_triggers(frame.data.get("card"))
+
+
+def _jiang_target_side(host: Any, frame: Any) -> bool:
+    """「或**成为**…的目标后」：这一次成为目标的是持有者（``MATCH_ACTOR_KEY`` 逐目标）。"""
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get(MATCH_ACTOR_KEY) != owner:
+        return False
+    return _jiang_triggers(frame.data.get("card"))
+
+
+def _jiang_draw(host: Any, frame: Any, answers: Any) -> Any:
+    """摸一张（零步流水线的 effect；两条钩子共用）。
+
+    短摸（两堆皆空）⇒ ``draw_for_hand`` 判平局并返回 ``False`` ⇒ 本段收尾；摸牌可能内联
+    派发"获得牌后"的钩子而挂起 ⇒ ``"stay"`` 原样透传（与【绝境】``_juejing_draw_once``
+    同一姿态）。
+    """
+    del answers
+    control = host.draw_for_hand(frame, int(frame.data[MATCH_OWNER_KEY]), 1)
+    if control == "stay":
+        return "stay"
+    return None
+
+
+JIANG_FLOW = SkillFlow(name="jiang", steps=(), effect=_jiang_draw)
+"""【激昂】的零步流水线：[是否发动] → 摸一张牌（无步骤）。"""
+
+HUNZI_REQUIREMENT = "觉醒技，准备阶段，若你的体力值为1，你减1点体力上限，获得技能“英姿”和“英魂”"
+"""【魂姿】的牌面逐字（标孙策）。"""
+
+JIE_HUNZI_REQUIREMENT = (
+    "觉醒技，准备阶段，若你的体力值小于3，你减1点体力上限，获得技能“英姿”和“英魂”"
+)
+"""界孙策【魂姿】的牌面逐字（条件不同：**小于 3**）。"""
+
+_HUNZI_ANNOUNCED = "hunzi_announced"
+"""帧私有：觉醒演出已经放出去（重入不重复念）。"""
+
+_HUNZI_HP_MAX_DONE = "hunzi_hp_max_done"
+"""帧私有：减上限已经压过 ``MAXLIFE`` 帧（游标**先落、再压帧**）。"""
+
+_HUNZI_GRANTED = "hunzi_granted"
+"""帧私有：两条 ☆ 技能已经授予。"""
+
+_HUNZI_HP_OK: dict[str, Callable[[int], bool]] = {
+    # 标孙策：牌面「若你的体力值为1」⇒ **恰好 1 点**（0 点不觉醒，与界版互为对照）。
+    SUNCE_HUNZI: (lambda hp: hp == 1),
+    # 界孙策：牌面「体力值小于3」⇒ **不设下限**（用户 2026-12-10：将来出现不屈一类
+    # "0 点体力仍存活"的效果时，0 点也照常觉醒）。
+    JIE_SUNCE_HUNZI: (lambda hp: hp < 3),
+}
+"""觉醒条件里"体力值"那一半，按技能 id 查表（两版逐字不同、互为对照）。"""
+
+_HUNZI_GRANTS: dict[str, tuple[str, str]] = {
+    # 授予次序 = 牌面次序（「英姿」在前、「英魂」在后）。
+    SUNCE_HUNZI: (SUNCE_YINGZI, SUNCE_YINGHUN),
+    JIE_SUNCE_HUNZI: (JIE_SUNCE_YINGZI, JIE_SUNCE_YINGHUN),
+}
+"""觉醒成功时授予的 ☆ 技能，按技能 id 查表（界版授予的是**界版**英姿 + 同一条英魂）。"""
+
+
+def _running_skill(frame: Any, fallback: str) -> str:
+    """这一问跑的是哪条技能：**主动技的帧**写 ``skill_id``，**被动技的帧**只有
+    ``running_skill``（派发环的既有口径）⇒ 两处都读，缺省用标版那条。
+    """
+    return str(frame.data.get("skill_id") or frame.data.get(RUNNING_SKILL_KEY) or fallback)
+
+
+def _hunzi_condition_for(skill_id: str):
+    """【魂姿】的条件（按技能 id 现建一个闭包：标 / 界两版各一条）。
+
+    条件在**候选收集期**求值，那时派发环还没把 ``running_skill`` 写进帧（它是回调前才写的）
+    ⇒ 版本必须**烘进闭包**，不能读帧。
+
+    **时机**由 :func:`~sgs.skills.awakening.awakening_skill_verdict` 恒判（阶段体帧的
+    ``source`` = 当前回合角色 ⇒ "自己的准备阶段"；辉逝只旁路条件那一半）；**条件**按
+    :data:`_HUNZI_HP_OK` 查本版本的体力判据。任一半不成立就整条不触发——没有"只减上限 /
+    只给技能"的部分效果。
+    """
+
+    def condition(host: Any, frame: Any) -> bool:
+        verdict = awakening_skill_verdict(host, frame, skill_id)
+        if verdict is not None:
+            return verdict
+        owner = frame.data.get(MATCH_OWNER_KEY)
+        if owner is None:
+            return False
+        predicate = _HUNZI_HP_OK.get(skill_id)
+        return predicate is not None and predicate(host.state.player(int(owner)).hp)
+
+    return condition
+
+
+def _hunzi_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：演出 → 减 1 点体力上限 → 授予 ☆【英姿】→ ☆【英魂】。
+
+    次序 = 牌面「你减1点体力上限，获得技能…」；演出（墨字 + 语音）在减上限**之前**
+    （与【志继】同一条口径：觉醒是"演出 → 结算"，不是"结算完再飘字"）。
+
+    **重入纪律**（帧私有键）：演出只念一次；减上限的游标在压帧**之前**落；减死（0 档 ⇒
+    角色在 ``MAXLIFE`` 帧里直接死亡）⇒ 续跑时已阵亡，一条技能都不授予。
+    """
+    del answers
+    owner = int(frame.data["skill_owner"])
+    skill_id = _running_skill(frame, SUNCE_HUNZI)
+    if not frame.data.get(_HUNZI_ANNOUNCED):
+        frame.data[_HUNZI_ANNOUNCED] = True
+        announce = getattr(host, "announce_skill", None)
+        if announce is not None:
+            announce(owner, skill_id)
+    if not frame.data.get(_HUNZI_HP_MAX_DONE):
+        frame.data[_HUNZI_HP_MAX_DONE] = True  # 游标先落、再压帧
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
+            return "stay"
+    if not host.state.player(owner).alive:
+        return None  # 减死即收尾（规则 4.18）：不再授予
+    if not frame.data.get(_HUNZI_GRANTED):
+        frame.data[_HUNZI_GRANTED] = True
+        for granted in _HUNZI_GRANTS.get(skill_id, ()):
+            host.grant_skill(owner, granted, frame=frame)
+    return None
+
+
+HUNZI_FLOW = SkillFlow(name="hunzi", steps=(), effect=_hunzi_effect)
+"""【魂姿】的零步流水线：演出 → 减上限 → 授予两条 ☆ 技能（无步骤、无选项）。
+
+零步是**有意的**（与【志继】/【自立】同一条）：觉醒技走派发环的 ``forced`` 分支，
+强制段没有"步骤"可问。
+"""
+
+
+def _hunzi_definition(skill_id: str, requirement: str) -> SkillDef:
+    """【魂姿】的声明（觉醒技：条件满足时强制发动，不问"是否发动"）。
+
+    `skill_id` / `requirement` 参数化给界版共用段机（票 02）：两版只有觉醒条件与文案不同。
+    """
+    return SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        # 觉醒技：满足条件时**强制**发动（派发环按 `skill_type` 判，不并进 `locked`）。
+        skill_type=SkillType.AWAKENING,
+        hooks=(
+            Hook(
+                Timing.PHASE_PREPARE,
+                flow=HUNZI_FLOW,
+                condition=_hunzi_condition_for(skill_id),
+            ),
+        ),
+        requirement=requirement,
+    )
+
+
+def _jiang_definition(skill_id: str) -> SkillDef:
+    """【激昂】的一条声明（一条声明两条钩子；两版同文、共用同一个流水线）。"""
+    return SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        # 一条声明两条钩子（先例 = 风包魏延【狂骨】）：两个时机、两个条件，效果同一段。
+        hooks=(
+            Hook(
+                Timing.USE_AFTER_DESIGNATE_TARGET,
+                flow=JIANG_FLOW,
+                condition=_jiang_used_side,
+            ),
+            Hook(
+                Timing.USE_AFTER_BECOME_TARGET,
+                flow=JIANG_FLOW,
+                condition=_jiang_target_side,
+            ),
+        ),
+        requirement=JIANG_REQUIREMENT,
+    )
+
+
+def _sunce_skill_definitions() -> tuple[SkillDef, ...]:
+    """孙策（标 / 界）的四条技能声明：激昂 ×2 + 魂姿 ×2。
+
+    两个孙策的**激昂 / 制霸同文**（段机与文案共用），只有【魂姿】的觉醒条件与文案不同，
+    ☆ 英姿 / ☆ 英魂 各回各的族模块（``phase_body.py`` / ``hero_lin.py``）。
+    """
+    return (
+        _jiang_definition(SUNCE_JIANG),
+        _hunzi_definition(SUNCE_HUNZI, HUNZI_REQUIREMENT),
+        _jiang_definition(JIE_SUNCE_JIANG),
+        _hunzi_definition(JIE_SUNCE_HUNZI, JIE_HUNZI_REQUIREMENT),
     )
 
 
@@ -666,9 +956,15 @@ def _shen_zhaoyun_skill_definitions() -> tuple[SkillDef, ...]:
 
 
 def shan_skill_definitions() -> tuple[SkillDef, ...]:
-    """山包住本模块的武将技能（姜维【志继】+ 神赵云【绝境】/【龙魂】）。
+    """山包住本模块的武将技能（姜维【志继】/ 孙策【激昂】【魂姿】/ 神赵云【绝境】【龙魂】）。
 
-    姜维的另外两条住各自的族模块（A 族【挑衅】、G 族 ☆【观星】）；神赵云的两条都是
-    "钩子 + 修饰器 / 散装转化"⇒ 本模块（族归属见文件头）。
+    姜维的另外两条住各自的族模块（A 族【挑衅】、G 族 ☆【观星】）；孙策的另外三条也各回
+    各家（A 族主公技【制霸】住 ``active.py``、L 族 ☆【英姿】住 ``phase_body.py``、
+    英魂族 ☆【英魂】住 ``hero_lin.py``）；神赵云的两条都是"钩子 + 修饰器 / 散装转化"
+    ⇒ 本模块（族归属见文件头）。
     """
-    return (_zhiji_definition(), *_shen_zhaoyun_skill_definitions())
+    return (
+        _zhiji_definition(),
+        *_sunce_skill_definitions(),
+        *_shen_zhaoyun_skill_definitions(),
+    )

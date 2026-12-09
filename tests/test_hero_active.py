@@ -486,9 +486,25 @@ def test_the_phase_reset_mask_covers_every_phase_bit_and_nothing_else():
         "润微的位段不得与既有阶段位重叠"
     )
 
+    # shanbao-sunce 票 01：孙策【制霸】的"本阶段这名吴势力角色已经用过制霸"座位位段
+    # （键在孙策的实例上；位 174..181 —— 136..143 是润微的座位段、144..173 另有归属）。
+    zhiba_bits = catalog_module._ZHIBA_MASK
+    assert zhiba_bits == 0xFF << catalog_module._ZHIBA_SHIFT
+    assert catalog_module._ZHIBA_SHIFT == 174
+    assert not (
+        zhiba_bits
+        & (phase_bits | given_bits | huangtian_bits | phase_use_bits | qianxun_cost_bits | runwei_bits)
+    ), "制霸的座位段不得与既有阶段位重叠"
+
     assert (
         catalog_module._PHASE_STATE_MASK
-        == phase_bits | given_bits | huangtian_bits | phase_use_bits | qianxun_cost_bits | runwei_bits
+        == phase_bits
+        | given_bits
+        | huangtian_bits
+        | phase_use_bits
+        | qianxun_cost_bits
+        | runwei_bits
+        | zhiba_bits
     )
     assert catalog_module._USED_SECOND == active_module._USED_SECOND, (
         "位布局的唯一真源在 catalog；active 只是转发同一个常量"

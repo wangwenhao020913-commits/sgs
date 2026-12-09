@@ -94,6 +94,8 @@ from sgs.state import (
     FrameKind,
     GameState,
     MoveReason,
+    PINDIAN_CARDS_KEY,
+    PINDIAN_RESULTS_KEY,
     Pass,
     Reforge,
     RespondMode,
@@ -125,7 +127,9 @@ from .catalog import (
     ProviderWindows,
     SkillDef,
     _GIVEN_TO_SHIFT,
+    RUNNING_SKILL_KEY,
     _HUANGTIAN_SHIFT,
+    _ZHIBA_SHIFT,
     _PHASE_USE_MASK,
     _PHASE_USE_SHIFT,
     _QIANXUN_COST_MASK,
@@ -178,6 +182,7 @@ from .hero_bingshi_shi import SHI_ZHONGHUI
 # 一将成名-2012·钟会 / 界钟会（yijiang-2012-zhonghui 票 01 / 02）：☆【排异】是 A 族声明，
 # 只能住本模块；「权」的 id 与区键由 `hero_yijiang_2012` 一处定义（**单向**依赖：那边不 import
 # 本模块，故不绕回半初始化的 `active`——与上面 `use_after` / `move_after` 两行同姿态）。
+from .hero_shan import JIE_SUNCE_HUNZI, SUNCE_HUNZI
 from .hero_yijiang_2012 import (
     JIE_ZHONGHUI_PAIYI,
     JIE_ZHONGHUI_QUANJI,
@@ -209,6 +214,13 @@ __all__ = [
     "LIMU_FLOW",
     "POXI_CARDS",
     "POXI_FLOW",
+    # 孙策【制霸】（shanbao-sunce 票 01）：声明 / 流水线 / 两问的选项 id。
+    "JIE_SUNCE_ZHIBA",
+    "SUNCE_ZHIBA",
+    "ZHIBA_FLOW",
+    "ZHIBA_GAIN_OPTION",
+    "ZHIBA_REFUSE_OPTION",
+    "ZHIBA_REQUIREMENT",
     # 始计篇-严包·神姜维【星魂】（shiji-yan-shenjiangwei 票 01）：声明 / 两行规格 / 流水线。
     "XINGHUN",
     "XINGHUN_FLOW",
@@ -5344,6 +5356,269 @@ HUANGTIAN_FLOW = SkillFlow(
 )
 """【黄天】的一步流水线：选一张【闪】/【闪电】（自己的手牌）→ 交给张角。"""
 
+
+# ---------------------------------------------------------------------------
+# 孙策【制霸】（shanbao-sunce 票 01）——**主公技 · 跨座位注入 + 拼点**
+#
+# 牌面（用户素材 ``/mnt/d/SGS_HEROS/神话再临-山包/孙策/技能.txt`` 逐字）：
+#
+#     制霸
+#     　主公技，其他吴势力角色的出牌阶段限一次，该角色可以与你拼点（若你已觉醒，你可以拒绝
+#     　此拼点），若其没赢，你可以获得拼点的两张牌。
+#
+# 形状 = `shapes.md` §2 第 93 行「主公技·跨座位注入」（与张角移动版【黄天】同一条路：
+# `CANDIDATES` 把候选注入**别座位**的出牌阶段，`ctx.owner` = 持有者、`ctx.subject` = 发动者）
+# + 拼点（`Engine.rank_compare`）+ `RANK_COMPARE_RESULT_AFTER` 上的获牌钩子。
+#
+# 三条签过的口径（用户 2026-12-10）：
+#
+# 1. **次数按发动者记**（每名吴势力角色每个出牌阶段一次，不是孙策每阶段一次）⇒ 座位位段
+#    落在**孙策的实例键**上（同【黄天】，理由 = `catalog._HUANGTIAN_SHIFT` 的说明）。
+# 2. **拒拼一问在拼点之前**：只有孙策**已觉醒**才问（`awakening_skill_awakened` 读觉醒位）；
+#    答「拒绝」⇒ 这次拼点不发生、效果结束——**次数已消耗**（技能发动过；账本 L1253
+#    「消耗次数、什么都不发生是合法结局」）。
+# 3. **获牌在弃牌之前**：钩子挂 `RANK_COMPARE_RESULT_AFTER`（`RANK_COMPARE_STEPS` 的
+#    result 步在 discard 步**之前**），两张牌此刻还在**处理区**；钩子问孙策"是否获得"，
+#    获得则从处理区直接搬进手牌，弃牌步逐张判"还在不在处理区"、被搬走的**自动跳过**
+#    ⇒ 那两张**不进弃牌堆**（规则 12.2 L1328「拼点结束后…置入弃牌堆（技能另有约定的除外）」）。
+#
+# 「若其没赢」的「其」= **发起拼点的那名吴势力角色**：`rank_compare_results` 的 `won` 是
+# "发起者赢了目标"，制霸只有一个目标（孙策）⇒ 「其没赢」= `not won`，**平点也算没赢**
+# （账本 L1367 ⑤ / L1353：平点双方都没赢）。
+# ---------------------------------------------------------------------------
+
+SUNCE_ZHIBA = hero_skill_id("sunce", "zhiba")
+"""孙策【制霸】的全限定技能 id。"""
+
+ZHIBA_REQUIREMENT = (
+    "主公技，其他吴势力角色的出牌阶段限一次，该角色可以与你拼点"
+    "（若你已觉醒，你可以拒绝此拼点），若其没赢，你可以获得拼点的两张牌"
+)
+"""【制霸】的牌面逐字。"""
+
+ZHIBA_REFUSE_OPTION = "zhiba:refuse"
+ZHIBA_GAIN_OPTION = "zhiba:gain"
+"""两问的选项 id（单选项 + ``Pass``：「提交」= 拒绝 / 获得，「放弃」= 不拒绝 / 不获得）。
+
+ASCII id 而不是中文：单选项确认形态**读不到** `OPTION_LABELS`（`edge-cases.md` O4），
+中文标题由 ``step_requirements`` 的 ``refuse`` / ``gain`` 两格给。
+"""
+
+JIE_SUNCE_ZHIBA = hero_skill_id("jie_sunce", "zhiba")
+"""界孙策【制霸】的全限定技能 id（牌面与标版逐字相同）。"""
+
+_ZHIBA_HUNZI: dict[str, str] = {
+    # 制霸 → 同武将的【魂姿】id（「若你已觉醒」读的就是它的觉醒位）。
+    SUNCE_ZHIBA: SUNCE_HUNZI,
+    JIE_SUNCE_ZHIBA: JIE_SUNCE_HUNZI,
+}
+"""「若你已觉醒」读哪个觉醒位：按**制霸**的技能 id 查表（两版孙策各一条）。"""
+
+_ZHIBA_SETTLED = "zhiba_settled"
+"""帧私有：拒拼那一问已经有答案（重入不重问）。"""
+
+_ZHIBA_GAIN_ASKED = "zhiba_gain_asked"
+"""帧私有：获牌那一问已经有答案。"""
+
+_ZHIBA_GAIN_TAKEN = "zhiba_gain_taken"
+"""帧私有：孙策答了"要"（这一问的结论；重入据此决定搬不搬）。"""
+
+_ZHIBA_GAIN_CARDS = "zhiba_gain_cards"
+"""帧私有：本次要搬的两张牌（首跑定格——续跑时不能再从处理区重算）。"""
+
+_ZHIBA_GAIN_MOVED = "zhiba_gain_moved"
+"""帧私有：已经搬走的张数（逐张游标：搬牌可能因「失去牌后」钩子挂起）。"""
+
+
+def _zhiba_lord(state: GameState, skill_id: str = SUNCE_ZHIBA) -> int | None:
+    """持有【制霸】的座位（武将牌上是孙策；也可能是**获得**了这条主公技的非主公）。
+
+    读**存活实例**而不是"名字叫孙策的座位"（同 ``_huangtian_lord``）：同一真名可以有两个
+    版本，但武将牌上的主公技只有一个主公 ⇒ 至多一个武将牌实例；找不到（已阵亡 / 构造局面）
+    时返回 ``None``，效果侧整条取消。
+    """
+    for instance in resolve_instances(state):
+        if instance.skill_id == skill_id:
+            return instance.owner
+    return None
+
+
+def _zhiba_given(state: GameState, lord: int, seat: int, skill_id: str) -> bool:
+    """``seat`` 本出牌阶段是否已经对孙策用过制霸（座位位段，键在**孙策**的实例上）。"""
+    key = _skill_key(state, lord, skill_id)
+    if key is None:
+        return True  # 实例不在 ⇒ 记不了"已用过" ⇒ fail-closed，不产出候选
+    return bool(state.skill_state.get(key, 0) & (1 << (_ZHIBA_SHIFT + seat)))
+
+
+def _mark_zhiba_given(state: GameState, lord: int, seat: int, skill_id: str) -> None:
+    """记下"本阶段 ``seat`` 已经用过制霸"（位段随出牌阶段复位）。"""
+    key = _skill_key(state, lord, skill_id)
+    if key is not None and 0 <= seat < 8:
+        state.skill_state[key] = state.skill_state.get(key, 0) | (
+            1 << (_ZHIBA_SHIFT + seat)
+        )
+
+
+def _zhiba_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选：**别座位的出牌阶段**里，让吴势力角色与孙策拼点。
+
+    ``ctx.owner`` = 孙策（实例持有者）、``ctx.subject`` = 正在出牌的那个座位。五道门：
+    作用域必须是出牌阶段、发动者**不是**孙策本人（"其他"）、势力为**吴**（与孙策同势力）、
+    本阶段还没用过、**双方都有手牌**（拼点双方各出一张手牌，规则 12.1 / 12.7）——
+    没有候选就不产出（`edge-cases.md` 总纪律 1）。
+    """
+    lord = ctx.owner
+    seat = ctx.subject
+    if ctx.scope is not CandidateScope.PLAY:
+        return current
+    if seat == lord or not state.player(seat).alive:
+        return current
+    if not same_kingdom(state, lord, seat):
+        return current
+    if _zhiba_given(state, lord, seat, ctx.skill_id):
+        return current
+    if not state.player(lord).hand or not state.player(seat).hand:
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _zhiba_refusal(host: Any, frame: Any, lord: int, skill_id: str) -> Any:
+    """第 1 段：**孙策已觉醒**时问「是否拒绝此拼点」；返回 ``(control, refused)``。
+
+    答「放弃」（= 不拒绝）与未觉醒都继续拼点；答「提交」（= 拒绝）⇒ 调用方整条收尾。
+    这一问是**单选项 + Pass**（`optional=True`）：拒绝是"可以"，不拒绝是默认。
+    """
+    hunzi = _ZHIBA_HUNZI.get(skill_id)
+    if hunzi is None or not awakening_skill_awakened(host.state, lord, hunzi):
+        return None, False
+    answer = host.ask_option(
+        frame,
+        lord,
+        Timing.PHASE_PLAY_IDLE,
+        skill_id=f"{skill_id}:refuse",
+        options=(ZHIBA_REFUSE_OPTION,),
+        optional=True,
+    )
+    if host.suspended(answer):
+        return "stay", False
+    if host.cancelled(answer):
+        # 持有者窗口外已阵亡（dead-actor-in-flight 票 01）：整条取消、零副作用。
+        return None, False
+    return None, not isinstance(answer, Pass)
+
+
+def _zhiba_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：拒拼（仅已觉醒）→ 拼点。获牌不在这里——它在 ``RANK_COMPARE_RESULT_AFTER``
+    的钩子上（见 :func:`_zhiba_gain`：那一步在弃牌**之前**，牌还在处理区）。
+
+    **重入纪律**：拒拼答案是帧内缓存（`ask_option` 按 ``(skill_id, actor)`` 缓存），
+    "已问过"的位在答案回来之后才落；拼点由 ``pindian_result`` 是否已回写判"发起过"。
+    """
+    del answers
+    seat = int(frame.data["source"])
+    skill_id = str(
+        frame.data.get("skill_id") or frame.data.get(RUNNING_SKILL_KEY) or SUNCE_ZHIBA
+    )
+    lord = _zhiba_lord(host.state, skill_id)
+    if lord is None:
+        return None
+    if not frame.data.get(_ZHIBA_SETTLED):
+        control, refused = _zhiba_refusal(host, frame, lord, skill_id)
+        if control == "stay":
+            return "stay"
+        frame.data[_ZHIBA_SETTLED] = True
+        _mark_zhiba_given(host.state, lord, seat, skill_id)
+        if refused:
+            return None  # 拒绝 ⇒ 这次拼点不发生（次数已消耗）
+    if "pindian_result" not in frame.data:
+        host.rank_compare(
+            frame,
+            initiator=seat,
+            targets=(lord,),
+            skill_id=skill_id,
+            title="制霸",
+        )
+        return "stay"
+    return None
+
+
+ZHIBA_FLOW = SkillFlow(name="zhiba", steps=(), effect=_zhiba_effect)
+"""【制霸】的零步流水线：拒拼一问 → 拼点（无步骤：拼点的选牌住在 `RANK_COMPARE` 帧里）。
+
+零步是有意的（与【黄天】同档）：发动入口是"点技能按钮 + 直提态"，之后的两问都是手写询问。
+"""
+
+
+def _zhiba_gain_condition(host: Any, frame: Any) -> bool:
+    """「若其没赢，你可以获得拼点的两张牌」的触发条件（``RANK_COMPARE_RESULT_AFTER``）。
+
+    四条：这一次拼点是【制霸】发起的（``frame.data["skill_id"]``）∧ 被拼点者是持有者
+    （``targets`` 含它）∧ 有结果（中止时为假）∧ **发起者没赢**（平点也算没赢）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    if frame.data.get("skill_id") not in _ZHIBA_HUNZI:
+        return False
+    if int(owner) not in tuple(int(seat) for seat in frame.data.get("targets", ())):
+        return False
+    results = tuple(frame.data.get(PINDIAN_RESULTS_KEY) or ())
+    return bool(results) and not any(bool(won) for _seat, won in results)
+
+
+def _zhiba_gain(host: Any, frame: Any) -> Any:
+    """钩子主体：问孙策「是否获得拼点的两张牌」；获得则从**处理区**逐张搬进手牌。
+
+    牌面在钩子触发时仍在处理区（``RANK_COMPARE_RESULT_AFTER`` 在弃牌步之前），故这里
+    **不改引擎的弃牌步**：弃牌步逐张判 ``card_id not in state.processing`` ⇒ 已搬走的跳过。
+
+    重入：问题答案由 ``ask_option`` 的帧内缓存给出；"要 / 不要"的结论与待搬的两张牌都在
+    **首跑定格**进帧私有（续跑时处理区可能已经少了一张，不能再重算）；搬牌逐张推进游标。
+    """
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    if not frame.data.get(_ZHIBA_GAIN_ASKED):
+        skill_id = str(
+            frame.data.get("skill_id") or frame.data.get(RUNNING_SKILL_KEY) or SUNCE_ZHIBA
+        )
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.RANK_COMPARE_RESULT_AFTER,
+            skill_id=f"{skill_id}:gain",
+            options=(ZHIBA_GAIN_OPTION,),
+            optional=True,
+        )
+        if host.suspended(answer):
+            return "stay"
+        taken = not host.cancelled(answer) and not isinstance(answer, Pass)
+        frame.data[_ZHIBA_GAIN_ASKED] = True
+        frame.data[_ZHIBA_GAIN_TAKEN] = taken
+        picked = frame.data.get(PINDIAN_CARDS_KEY) or {}
+        frame.data[_ZHIBA_GAIN_CARDS] = tuple(
+            int(card_id)
+            for card_id in picked.values()
+            if int(card_id) in host.state.processing
+        )
+    if not frame.data.get(_ZHIBA_GAIN_TAKEN):
+        return None
+    cards = tuple(int(card_id) for card_id in frame.data.get(_ZHIBA_GAIN_CARDS, ()))
+    moved = int(frame.data.get(_ZHIBA_GAIN_MOVED, 0))
+    while moved < len(cards):
+        control = host.move_in_frame(
+            frame,
+            host.state.refs((cards[moved],)),
+            to_zone=ZoneRef(Zone.HAND, owner),
+            reason=MoveReason.PUT,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+        moved += 1
+        frame.data[_ZHIBA_GAIN_MOVED] = moved
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -15159,6 +15434,54 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
         skill_type=SkillType.LORD,
         requirement="主公技，其他群势力角色的出牌阶段限一次，该角色可以交给你一张【闪】或【闪电】",
         step_requirements={"card": "选择一张【闪】或【闪电】交给张角"},
+    ),
+    # 孙策【制霸】（shanbao-sunce 票 01）：主公技 · 跨座位注入 + 拼点 + 弃牌前获牌。
+    # 不翻预发动（`steps=()`：发动 = 点技能按钮 + 直提态，之后两问都是手写询问）。
+    # 一条声明同时带 A 族流水线与一条钩子（`ActiveSkill.hooks` 的既有形态；先例界【渐营】）。
+    ActiveSkill(
+        "sunce",
+        "zhiba",
+        _zhiba_offers,
+        flow=ZHIBA_FLOW,
+        skill_type=SkillType.LORD,
+        hooks=(
+            Hook(
+                Timing.RANK_COMPARE_RESULT_AFTER,
+                handler=_zhiba_gain,
+                condition=_zhiba_gain_condition,
+                # **不问"是否发动"**：条件成立 = 该问的就是「是否获得那两张牌」（"可以"住在
+                # handler 里那一问上）。少了这一位，派发环会先问一遍"是否发动【制霸】"，
+                # 答「放弃」时那两张牌就白留在弃牌堆了（`shapes.md` §2 的"逐条钩子的不问"）。
+                forced=True,
+            ),
+        ),
+        requirement=ZHIBA_REQUIREMENT,
+        step_requirements={
+            "refuse": "若你已觉醒，你可以拒绝此拼点",
+            "gain": "若其没赢，你可以获得拼点的两张牌",
+        },
+    ),
+    # 界孙策【制霸】（shanbao-sunce 票 02）：牌面与标版逐字相同 ⇒ 共用 flow / 候选回调 /
+    # 获牌钩子（先例 = 界【黄天】），只有声明与技能 id 各一份。
+    ActiveSkill(
+        "jie_sunce",
+        "zhiba",
+        _zhiba_offers,
+        flow=ZHIBA_FLOW,
+        skill_type=SkillType.LORD,
+        hooks=(
+            Hook(
+                Timing.RANK_COMPARE_RESULT_AFTER,
+                handler=_zhiba_gain,
+                condition=_zhiba_gain_condition,
+                forced=True,
+            ),
+        ),
+        requirement=ZHIBA_REQUIREMENT,
+        step_requirements={
+            "refuse": "若你已觉醒，你可以拒绝此拼点",
+            "gain": "若其没赢，你可以获得拼点的两张牌",
+        },
     ),
     # 典韦移动版【强袭】（huo-dianwei-mobile 票 01）：出牌阶段限一次，失去 1 点体力或
     # 弃置一张武器牌（二选一）→ 对**代价付掉之后**仍在攻击范围内的一名其他角色造成

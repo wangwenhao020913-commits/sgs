@@ -1792,6 +1792,10 @@ def _flow_step_option(
         "options": options,
         "optional": step.optional,
         "revealed": _revealed_cards(step, host.state, frame, owner, answers),
+        # shanbao-sunce 票 01：把本流程**已经答过的步骤**递给询问（`prior`）——「选项的估值
+        # 取决于上一问答案」的技能才有消费方（孙策【英魂】按选中的目标挑方向）。快照只进
+        # 询问的 `exclude` 字段，不进记录流；没有消费方的技能多带一个空 dict 之外零变化。
+        "prior": dict(answers),
     }
     if step.show_disabled and blocked:
         # 置灰通道（`ask_option(disabled=…)`）：选项全列、只从 `legal_actions` 剔除。

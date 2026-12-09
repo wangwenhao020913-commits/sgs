@@ -5148,8 +5148,14 @@ class Engine:
         disabled: tuple[str, ...] = (),
         option_texts: Mapping[str, str] | None = None,
         hero_card: HeroCardRef | None = None,
+        prior: Mapping[str, Any] | None = None,
     ) -> Any:
         """发一次 ``SELECT_OPTION`` 询问（票 12 §Q6 / 票 30）：选项闭集。
+
+        ``prior``（shanbao-sunce 票 01）：**本流程里已经答过的步骤**的快照（键 = ``FlowStep.key``），
+        只为"选项估值取决于上一问答案"的技能而设（首个消费者 = 孙策【英魂】：按选中的目标
+        是友是敌挑「摸 X 弃 1 / 摸 1 弃 X」）。缺省 ``None`` = 不传，既有询问逐字节不变；
+        它落在询问的 ``exclude`` 字段上，**不进记录流**。
 
         缺省**强制选择**（既有消费者的口径）；``optional=True`` 时候选里多一条 ``Pass``，
         并把它**原样返回**给调用方——"这一步可以取消"的判据由调用方自己定（票 00 / N4）。
@@ -5215,6 +5221,7 @@ class Engine:
                     disabled=tuple(disabled),
                     option_texts=texts,
                     hero_card=hero_card,
+                    prior=dict(prior or {}),
                 ),
                 revealed=revealed,
             ),
@@ -9604,6 +9611,7 @@ class Engine:
                 disabled=payload.disabled,
                 option_texts=dict(payload.option_texts),
                 hero_card=payload.hero_card,
+                prior=dict(payload.prior),
                 revealed=revealed,
             )
         if kind is QueryKind.SELECT_OPTIONS:

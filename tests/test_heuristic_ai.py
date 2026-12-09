@@ -3054,8 +3054,16 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # `16.61908928139718`）。**候选集 / 决策 / 分项结构全不变**，`src/sgs/agents/heuristic.py`
 # 自 `9ae830a` 起一行未改（`git diff 2ffc3bb..HEAD -- src/sgs/agents/heuristic.py` 为空），
 # 归一化记录坐标后逐行 diff 只有这一行 ⇒ 按新读数重钉，不是累加次序回归。
-PARITY_CANDIDATES = 4778
-PARITY_DIGEST = "a3e8d7e0fa37232136add2f8ab55a7fca30bd9ed5fff9e04233b02a0843ae13c"
+# shanbao-sunce 票 01（名录改动，不是打分重构）：神话再临-山包·孙策进启用池 ⇒ 8 个固定种子
+# 5 人 fixture **发到的将变了** ⇒ 候选集整批变，4778 → **5978**、摘要重录为 ``3e873838…``。
+# **评分代码只加不改**：本票新增的是两条 `SKILL_VALUES` 的常量 + `_score_zhiba` / 英魂选项
+# 打分（新技能自己的分支）、`_pindian_direction` 多一个按敌对值现算的方向；既有 `_score_*`
+# 与 `Score` 累加次序一行未动。复核脚本 `.scratch/shanbao-sunce-batch/parity_probe.py`
+# 报 **violations = 0**。FRAME_DIGEST（`tests/test_ai_features.py`）另按它自己的口径复核。
+# shanbao-sunce 票 02（同批第二次名录改动）：界孙策进启用池 ⇒ 8 个固定种子的配将面再变 ⇒
+# 5978 → **6849**、摘要重录为 ``0cda7217…``；评分代码同样只加不改，探针 violations = 0。
+PARITY_CANDIDATES = 6849
+PARITY_DIGEST = "0cda7217db773ffe76edff2d22e0a44a8f2381ad6f5a8837b7e011626b394e96"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -5456,6 +5464,68 @@ def _coverage_taoxin():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_sunce_zhiba():
+    """孙策【制霸】（shanbao-sunce 票 01）：身份局，座位 1（吴 / 忠臣）的出牌阶段。
+
+    主公（孙策，座位 0）是他的**盟友** ⇒ `_score_zhiba` 给正分、AI 点得动「制霸」；
+    拼点出哪张牌另由 `_pindian_direction`（读同一份关系）定方向。四人是身份局的最小档。
+    """
+    own = _ids("dodge")[0]
+    other = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="sunce",
+                hand=(own,),
+                identity=Identity.LORD,
+                kingdom=Kingdom.WU,
+            ),
+            SeatSpec(
+                hero="sunquan",
+                hand=(other,),
+                identity=Identity.LOYALIST,
+                kingdom=Kingdom.WU,
+            ),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=_deck_excluding(own, other),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=4, mode=Mode.IDENTITY),
+    )
+    return state, _play_phase_with_preactivations(state, seat=1), None
+
+
+def _coverage_jie_sunce_zhiba():
+    """界孙策【制霸】（shanbao-sunce 票 02）：与标版同形，只有主公换成了界孙策。"""
+    own = _ids("dodge")[0]
+    other = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="jie_sunce",
+                hand=(own,),
+                identity=Identity.LORD,
+                kingdom=Kingdom.WU,
+            ),
+            SeatSpec(
+                hero="sunquan",
+                hand=(other,),
+                identity=Identity.LOYALIST,
+                kingdom=Kingdom.WU,
+            ),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=_deck_excluding(own, other),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=4, mode=Mode.IDENTITY),
+    )
+    return state, _play_phase_with_preactivations(state, seat=1), None
+
+
 def _coverage_mou_taoxin():
     """谋姜维【挑衅】（mou-jiangwei 票 01）：蓄力 4 点、座位 1 在攻击范围内。
 
@@ -5505,6 +5575,10 @@ _COVERAGE_CASES = {
     # shanbao-jiangwei 票 01：神话再临-山包·姜维【挑衅】——与夏侯霸 ☆【挑衅】同一份段机，
     # 覆盖场景同形（座位池只看距离；自己手里留一张牌 ⇒ 【志继】不觉醒）。
     "hero.jiangwei.taoxin": _coverage_jiangwei_taoxin,
+    # shanbao-sunce 票 01：孙策【制霸】（A 族 + `steps=()` + 手写询问 ⇒ 骨架候选 + 两问）。
+    "hero.sunce.zhiba": _coverage_sunce_zhiba,
+    # shanbao-sunce 票 02：界孙策【制霸】（同一份段机、另一个 id）。
+    "hero.jie_sunce.zhiba": _coverage_jie_sunce_zhiba,
     # mou-jiangwei 票 01：谋姜维【挑衅】——蓄力 4 点、座位 1 在攻击范围内；覆盖的是
     # "座位多选 + 逐座位二选一"这一面（AI 要能填出复合动作并通过校验）。
     "hero.mou_jiangwei.taoxin": _coverage_mou_taoxin,
@@ -5616,7 +5690,16 @@ def _coverage_required() -> frozenset[str]:
     )
 
 
-_MANUAL_ASK_SKELETON_SKILLS: frozenset[str] = frozenset({"hero.shi_zhonghui.sizi"})
+_MANUAL_ASK_SKELETON_SKILLS: frozenset[str] = frozenset(
+    {
+        "hero.shi_zhonghui.sizi",
+        # shanbao-sunce 票 01：孙策【制霸】——A 族注入 + `steps=()`，交互面 = 骨架候选
+        # （点技能按钮）+ 之后手写的"拒拼 / 获牌"两问。
+        "hero.sunce.zhiba",
+        # shanbao-sunce 票 02：界孙策【制霸】（同一形状）。
+        "hero.jie_sunce.zhiba",
+    }
+)
 """**骨架候选 + 手写询问**那一档的显式清单（bingshi-shi-zhonghui 票 09 起）。
 
 前两档盖的是"有清单可填"（预发动）与"会问是否发动"（装备）的技能；A 族里 ``steps=()``

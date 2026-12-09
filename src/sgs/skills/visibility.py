@@ -311,6 +311,16 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "option": StepVisibility.PUBLIC,
         "seat": StepVisibility.PUBLIC,
     },
+    # shanbao-sunce 票 01 / 02：孙策 ☆【英魂】与界孙策 ☆【英魂】与孙坚移动版**同文同段机**
+    # （同一条 `YINGHUN_FLOW`），故可见性同两行——选的人公开、选哪一项公开。
+    "hero.sunce.yinghun": {
+        "option": StepVisibility.PUBLIC,
+        "seat": StepVisibility.PUBLIC,
+    },
+    "hero.jie_sunce.yinghun": {
+        "option": StepVisibility.PUBLIC,
+        "seat": StepVisibility.PUBLIC,
+    },
     "hero.sunquan.zhiheng": {"card": StepVisibility.PUBLIC},
     "hero.sunshangxiang.jieyin": {
         "card": StepVisibility.PUBLIC,

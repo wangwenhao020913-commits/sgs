@@ -1503,8 +1503,9 @@ def test_pick_option_forwards_the_revealed_grant():
         @staticmethod
         def ask_option(
             frame, actor, timing, *, skill_id, options, optional=False, revealed=(),
+            prior=None,
         ):
-            del frame, actor, timing, skill_id, options, optional
+            del frame, actor, timing, skill_id, options, optional, prior
             seen["revealed"] = tuple(card.card_id for card in revealed)
             return _Choice()
 
@@ -1680,8 +1681,9 @@ def test_the_step_by_step_ask_never_offers_a_disabled_option():
             return None  # 夹具不模拟续跑：这一问还没答过
 
         @staticmethod
-        def ask_option(frame, actor, timing, *, skill_id, options, optional=False, revealed=()):
-            del frame, actor, timing, skill_id, optional, revealed
+        def ask_option(frame, actor, timing, *, skill_id, options, optional=False, revealed=(),
+                       prior=None):
+            del frame, actor, timing, skill_id, optional, revealed, prior
             asked["options"] = tuple(options)
             return _Choice()
 

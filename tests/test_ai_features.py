@@ -105,7 +105,13 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # A / C 键形状都没动**（parity / 逐项 breakdown / linear / position 四条仍绿；本票没有改
 # `features.py` 一行）。注意：票 08b 的 AI 登记（`SKILL_VALUES` 的 `longhun`）会再次移动
 # 决策轨迹 ⇒ 那时还要按同一做法重录一次（这是提取层之外的正常变化）。
-FRAME_DIGEST = "7dfe157c826c8448035caaf7148bcc0b7f1b5a4365b93f043fbfc7467984cb11"
+# shanbao-sunce 票 01（名录改动，不是特征层改动）：神话再临-山包·孙策进启用池 ⇒ 4 个固定
+# 种子的配将轨迹变 ⇒ 询问流不同 ⇒ 摘要重录为 ``e0e9e381…``。特征提取一行未改
+# （`violations` / `linear_breaks` / `position_instability` 全零，见
+# `.scratch/shanbao-sunce-batch/frame_probe.py`）。
+# shanbao-sunce 票 02（同批第二次名录改动）：界孙策进启用池 ⇒ 4 个固定种子的询问流再变 ⇒
+# 摘要重录为 ``59406159…``；特征提取一行未改（violations / linear / position 全零）。
+FRAME_DIGEST = "59406159df0ef5e32b10742c48d5715823b8d4dec91a91a91eb9711d1e98c707"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），

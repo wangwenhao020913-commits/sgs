@@ -107,6 +107,7 @@ __all__ = [
     "BOTU_ROUND_LIMIT",
     "GUYONG_BINGYI_FLOW",
     "JIE_BINGYI",
+    "JIE_SUNCE_YINGZI",
     "JIE_BOTU",
     "JIE_GUYONG_BINGYI_FLOW",
     "JIE_LUOYI",
@@ -131,6 +132,7 @@ __all__ = [
     "SHELIE_FLOW",
     "SHUANGXIONG",
     "SHUANGXIONG_FLOW",
+    "SUNCE_YINGZI",
     "SHENSU",
     "SHENSU_BOTH",
     "SHENSU_FLOW",
@@ -301,6 +303,24 @@ _YINGZI = PhaseBodySkill(
 )
 
 
+_SUNCE_YINGZI = PhaseBodySkill(
+    # 孙策 ☆【英姿】（shanbao-sunce 票 01）：与周瑜【英姿】**同结算**（摸牌阶段多摸一张、
+    # 折进基础摸牌数），故流水线与 `draw_phase_bonus` 原样复用；本行只提供 id 与本将盘上
+    # 逐字的 `requirement`（用户 2026-12-10 签：措辞取孙策盘上那一版，不改周瑜那条）。
+    # 它不是武将牌上的初始技能：数据里 `granted_by = "hunzi"`，由【魂姿】觉醒时授予。
+    hero_id="sunce",
+    short_id="yingzi",
+    timing=Timing.PHASE_DRAW,
+    draw_phase_bonus=1,
+    flow=YINGZI_FLOW,
+    requirement="摸牌阶段，你可以多摸一张牌",
+)
+
+SUNCE_YINGZI = _SUNCE_YINGZI.skill_id
+"""孙策 ☆【英姿】的全限定技能 id（供【魂姿】的 ``grant_skill`` 与界版对照读）。"""
+
+
+
 def _jie_yingzi_hand_limit(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     """``HAND_LIMIT_REPLACE`` 回调：界【英姿】②"你的手牌上限等于体力上限"。
 
@@ -325,6 +345,24 @@ _JIE_YINGZI = PhaseBodySkill(
     locked=True,
     requirement="摸牌阶段你多摸一张牌；你的手牌上限等于体力上限",
 )
+_JIE_SUNCE_YINGZI = PhaseBodySkill(
+    # 界孙策 ☆【英姿】（shanbao-sunce 票 02）：**锁定技**，①摸牌阶段多摸一张；②手牌上限 = 体力上限。
+    # 与界周瑜【英姿】同一条判据、同一份修饰器回调，故段机与 `_JIE_YINGZI` 完全同形；本行只提供
+    # 本将的 id 与盘上逐字文案（用户 2026-12-10：「界孙策：复用界英姿 + 英魂」）。
+    hero_id="jie_sunce",
+    short_id="yingzi",
+    timing=Timing.PHASE_DRAW,
+    draw_phase_bonus=1,
+    flow=YINGZI_FLOW,
+    modifiers=(Modifier(ModifierPoint.HAND_LIMIT_REPLACE, _jie_yingzi_hand_limit),),
+    locked=True,
+    requirement="锁定技，①摸牌阶段，你多摸一张牌；②你的手牌上限等于X（X为你的体力上限）",
+)
+
+JIE_SUNCE_YINGZI = _JIE_SUNCE_YINGZI.skill_id
+"""界孙策 ☆【英姿】的全限定技能 id。"""
+
+
 _BIYUE = PhaseBodySkill(
     # 貂蝉【闭月】：结束阶段（回合结束阶段）开始时，你可以摸一张牌（规则 1054）。
     hero_id="diaochan",
@@ -2296,6 +2334,8 @@ _JIE_GUYONG_BINGYI = PhaseBodySkill(
 PHASE_BODY_SKILLS: tuple[PhaseBodySkill, ...] = (
     _YINGZI,
     _JIE_YINGZI,
+    _SUNCE_YINGZI,
+    _JIE_SUNCE_YINGZI,
     _BIYUE,
     _TUXI,
     _JIE_TUXI,

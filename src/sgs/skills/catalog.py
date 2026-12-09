@@ -2192,6 +2192,20 @@ _RUNWEI_LOST_MASK = 0b111 << _RUNWEI_LOST_SHIFT
 """【润微】已失去张数的位段（达到 :data:`_RUNWEI_LAST_GAIN_MASK` 的 X ⇒ 置
 :data:`_RUNWEI_EXTRA`）。"""
 
+_ZHIBA_SHIFT = 174
+"""孙策【制霸】的"本阶段这名**吴势力角色**已经用过制霸"位段的起始位（shanbao-sunce 票 01）。
+
+位 174..181 = 发动座位 0..7。与【黄天】（:data:`_HUANGTIAN_SHIFT` = 15..22）**同形同理由**：
+制霸的次数是"每名吴势力角色每出牌阶段一次"，而键必须落在**孙策的实例**上（发动者名下
+没有制霸实例 ⇒ ``prune_skill_state`` 每次搬牌都会把发动者键上的计数删掉）。
+174 起：136..143 = 势陆郁生【润微】的座位段（``active._RUNWEI_GAINED_MASK``）、144..147 =
+兵势【霜怀】、148..165 = 谋刘赪 / 谋姜维的【义绝】两段、166..173 = SP孙尚香【奋迅】的座位段
+⇒ 174 是下一段空位（以 ``tests/test_hero_skill_state_bits.py`` 的 ``_BITS`` 为准）。
+"""
+
+_ZHIBA_MASK = 0xFF << _ZHIBA_SHIFT
+"""孙策【制霸】的"本阶段已用过制霸的座位"位段（座位号 = 位序号 - ``_ZHIBA_SHIFT``）。"""
+
 _PHASE_STATE_MASK = (
     0b111
     | _GIVEN_TO_MASK
@@ -2202,6 +2216,7 @@ _PHASE_STATE_MASK = (
     | _RUNWEI_EXTRA
     | _RUNWEI_LAST_GAIN_MASK
     | _RUNWEI_LOST_MASK
+    | _ZHIBA_MASK
 )
 """``skill_state`` 里属于**本出牌阶段**的位（A 族的 ``_USED`` / ``_RECOVERED`` /
 ``_GAVE_ANY`` + 界刘备【仁德】的目标座位位段 + 界华雄【势斩】的"第二次已用"位 +

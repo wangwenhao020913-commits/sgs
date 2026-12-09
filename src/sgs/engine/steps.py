@@ -88,6 +88,8 @@ from sgs.state import (
     LIFE_DECREASE_DAMAGE_KEY,
     LIFE_DECREASE_HP_LOSS_KEY,
     MAXLIFE_HP_LOSS_KEY,
+    PINDIAN_CARDS_KEY,
+    PINDIAN_RESULTS_KEY,
     RESPONSE_SUITS_KEY,
     ActivateSkill,
     CardRef,
@@ -3225,8 +3227,13 @@ MOVE_STEPS = (Step(reforge_lose_card, None), Step(reforge_draw, None))
 RANK_COMPARE_ON_EMITTED = "rank_compare_on_emitted"
 """帧私有：``RANK_COMPARE_ON`` 已派发（重入不再发）。"""
 
-RANK_COMPARE_PICKED = "rank_compare_picked"
-"""帧私有：``{座位: 拼点牌 card_id}``；插入序 = 发起者、再按 ``targets`` 序。"""
+RANK_COMPARE_PICKED = PINDIAN_CARDS_KEY
+"""帧私有：``{座位: 拼点牌 card_id}``；插入序 = 发起者、再按 ``targets`` 序。
+
+真源在 :data:`sgs.state.PINDIAN_CARDS_KEY`（shanbao-sunce 票 01 搬家）：技能侧要读它
+（孙策【制霸】在 ``RANK_COMPARE_RESULT_AFTER`` 上取走那两张），而技能模块不能反向 import
+本模块（模块级成环）。本名保留为**引擎内**的短别名，引擎里的读写点一字不改。
+"""
 
 RANK_COMPARE_PLACE_CURSOR = "rank_compare_place_cursor"
 """帧私有：已搬入处理区的参与者个数（搬牌可能因「失去牌后」钩子挂起）。"""
@@ -3250,8 +3257,8 @@ RANK_COMPARE_FLOOR = 1
 RANK_COMPARE_CEIL = 13
 """点数的上限（同上：K = 13，大于 K 视为 K）。"""
 
-RANK_COMPARE_RESULTS = "rank_compare_results"
-"""帧私有：``((target_seat, won), ...)``，与 ``targets`` 对齐；平点 = ``won`` 假。"""
+RANK_COMPARE_RESULTS = PINDIAN_RESULTS_KEY
+"""帧私有：``((target_seat, won), ...)``（真源 = :data:`sgs.state.PINDIAN_RESULTS_KEY`）。"""
 
 RANK_COMPARE_TIES = "rank_compare_ties"
 """帧私有：与 ``targets`` 对齐的**平点**位（tao-caocao 票 03）。
@@ -3436,13 +3443,23 @@ def rank_compare_reveal(host: FrameHost, frame: Frame) -> Control:
 
 
 def rank_compare_result(host: FrameHost, frame: Frame) -> Control:
-    """派发 ``RANK_COMPARE_RESULT_AFTER``（"赢 / 没赢后"，规则 12.3 L1341）一次。"""
+    """派发 ``RANK_COMPARE_RESULT_AFTER``（"赢 / 没赢后"，规则 12.3 L1341）一次。
+
+    **"已派发"位在派发返回之后才置**（shanbao-sunce 票 01 / 框架侧）：这一步的钩子会提问
+    （孙策【制霸】的「若其没赢，你可以获得拼点的两张牌」），挂起重入时本步必须**再派发一次**
+    才能让那条钩子续跑（记录幂等由 ``emit_frame_timing`` 的 ``_pending_timing`` 保证）。
+    与 ``rank_compare_adjust``（``RANK_COMPARE_PLACED`` 的同一个坑）同一条写法；
+    ``RESULT_AFTER`` 上今天除【制霸】外零钩子 ⇒ 既有拼点技能行为逐字节不变。
+    """
     if frame.data.get(RANK_COMPARE_ABORTED) or frame.data.get(RANK_COMPARE_RESULT_EMITTED):
         return None
-    frame.data[RANK_COMPARE_RESULT_EMITTED] = True
-    return host.emit_frame_timing(
+    control = host.emit_frame_timing(
         frame, Timing.RANK_COMPARE_RESULT_AFTER, actor=int(frame.data["initiator"])
     )
+    if control == "stay":
+        return "stay"
+    frame.data[RANK_COMPARE_RESULT_EMITTED] = True
+    return None
 
 
 def rank_compare_discard(host: FrameHost, frame: Frame) -> Control:

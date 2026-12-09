@@ -35,6 +35,8 @@ __all__ = [
     "LIFE_DECREASE_DAMAGE_KEY",
     "LIFE_DECREASE_HP_LOSS_KEY",
     "MAXLIFE_HP_LOSS_KEY",
+    "PINDIAN_CARDS_KEY",
+    "PINDIAN_RESULTS_KEY",
     "Marker",
     "MoveReason",
     "PUBLIC_SURFACE_RECENT_LIMIT",
@@ -524,6 +526,28 @@ MAXLIFE_HP_LOSS_KEY = "maxlife_hp_loss"
 （``src/sgs/skills/hero_bingshi_shi.py``，bingshi-shi-zhonghui 票 10）的
 ``MAXLIFE_DECREASE_AFTER`` 钩子；`MAXLIFE_DECREASE_AFTER` 在 DEATH 帧之前派发，
 钩子读它判"实际掉了几点"，0 / 缺键都不触发。
+"""
+
+PINDIAN_CARDS_KEY = "rank_compare_picked"
+"""``RANK_COMPARE`` 帧的**拼点牌**：``{座位: card_id}``（huo-taishici-xunyu 票 03 起就在
+引擎里，shanbao-sunce 票 01 把这**一个常量**搬进 ``sgs.state``）。
+
+搬家的理由：它是**帧事实键**（与 :data:`MAXLIFE_HP_LOSS_KEY` 同姿态），而技能侧要读它——
+孙策【制霸】的「若其没赢，你可以获得拼点的两张牌」在 ``RANK_COMPARE_RESULT_AFTER``
+（**弃牌之前**）hook 上把这两张从处理区直接搬进手牌；弃牌步逐张判"还在不在处理区"、
+被搬走的自动跳过（规则 12.2 L1328「技能另有约定的除外」）。技能模块不能 ``from
+sgs.engine.steps import …``（``steps.py`` 反向 import ``sgs.skills`` ⇒ 模块级成环），
+故键的真源住本模块、引擎与技能都从 ``sgs.state`` 读同一份。
+
+插入序 = 发起者、再按 ``targets`` 序（拼点的"参与序"，与 ``PindianDelta.cards`` 同一序）。
+帧私有载荷不进记录流，故记录流与 47 条金录像不受它影响。
+"""
+
+PINDIAN_RESULTS_KEY = "rank_compare_results"
+"""``RANK_COMPARE`` 帧的**拼点结果**：``((target_seat, won), ...)``（与 ``targets`` 对齐）。
+
+``won`` 的语义是"**发起者**赢了第 i 个目标"（不是目标赢了）——制霸的「若其没赢」读它。
+与 :data:`PINDIAN_CARDS_KEY` 同一次搬家、同一个理由（技能侧要读、模块级不能反向 import）。
 """
 
 ARMOR_CAP = 5
