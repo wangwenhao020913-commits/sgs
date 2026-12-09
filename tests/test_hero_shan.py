@@ -1534,6 +1534,29 @@ def test_two_sources_spanning_hand_and_equip_are_one_two_card_loss(
     assert engine.state.player(1).equip == [], "装备区的来源牌离场"
     assert engine.state.player(1).hp == 2, "两张♣当【闪】免除了伤害"
 
+    # spec §4 判据 2 的后半句：多源（2 张、**跨区**）的 `card_event.sources` **逐张**带正确
+    # 的 `from_zone` 与 `skill_id`。来源坐标在搬牌**之前**定格，故这条只能读记录流里的
+    # `card_event`（事后 `locate()` 只会看到"已经搬走了"）。
+    # 这一局里还有攻方那次【杀】的 card_event，故按**归属**筛：这条 = 龙魂的转化产物。
+    events = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_event"
+        and record.skill_id == LONGHUN
+    ]
+    assert len(events) == 1, "龙魂这次转化恰一条 card_event"
+    sources = {source.card.card_id: source for source in events[0].sources}
+    assert set(sources) == set(clubs), "两张来源都记在 card_event 里"
+    assert sources[clubs[0]].from_zone == ZoneRef(Zone.HAND, 1), (
+        "手牌来源的出手前坐标 = 手牌区"
+    )
+    assert sources[clubs[1]].from_zone == ZoneRef(Zone.EQUIP, 1), (
+        "装备来源的出手前坐标 = 装备区"
+    )
+    assert {source.skill_id for source in events[0].sources} == {LONGHUN}
+    assert events[0].skill_id == LONGHUN
+
 
 def test_the_black_clause_does_not_ask_when_the_turn_player_has_no_card():
     """当前回合角色没牌 ⇒ 整段不发生、不提问（总纪律 1：不发没有候选的询问）。"""
