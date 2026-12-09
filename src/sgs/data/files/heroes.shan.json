@@ -51,6 +51,28 @@
           "granted_by": "zhiji"
         }
       ]
+    },
+    {
+      "id": "shen_zhaoyun",
+      "name": "神赵云",
+      "true_name": "神赵云",
+      "kingdom": "shen",
+      "gender": "male",
+      "hp_max": 2,
+      "version": "shan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "juejing",
+          "name": "绝境",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "longhun",
+          "name": "龙魂",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

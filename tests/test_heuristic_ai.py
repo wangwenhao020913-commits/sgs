@@ -3048,8 +3048,8 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # shan-shenzhaoyun 票 09：`card_event` 不再进 AI 的公开面缓冲 ⇒ 本批从 5820 回到 **5689**
 # （与票 01 之前同数）。摘要按**记录坐标**重钉（归一化后逐行 == base，分数一个没变；
 # 归因见下面的 docstring）。
-PARITY_CANDIDATES = 5689
-PARITY_DIGEST = "f554dfd7f86001694b7f60516126f280beb1da6acd1ca7a54e35f7965a7d6fd8"
+PARITY_CANDIDATES = 4778
+PARITY_DIGEST = "97caff0ca8ecb7593d0e708f625262259c8a796028f18af402bd70b2dc086899"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -3129,6 +3129,14 @@ AI 视图跳过公开面那一半），加上早前 effort 已经让坐标漂过
 候选与 **base 逐行相同**。抑制实验只关掉 ``card_event`` 的公开事实就得到 5689 条 /
 ``f554dfd7…``，与 base 归一化后逐字节相同（``.scratch/parity-closeout/FINDINGS.md`` §5）。
 故本条重录的是**坐标**，不是任何 ``_score_*`` 的返回值。
+
+**shan-shenzhaoyun 票 08 的重钉（名录改动，不是打分重构）**：神话再临-山包·神赵云进启用池
+（默认池 155 / 101）⇒ 8 个固定种子 5 人 fixture **发到的将变了** ⇒ 候选集整批变，5689 →
+**4778**、摘要重录为 ``97caff0c…``。**评分代码一行未改**：``git diff 9ae830a --
+src/sgs/agents/heuristic.py`` 只有两条 ``SKILL_VALUES`` 登记（+20 行插入），没有 ``_score_*`` /
+``Score`` 累加次序的改动；分项自洽 **violations = 0**；同一局面下的分数未变。**FRAME_DIGEST
+未动**（``tests/test_ai_features.py`` 28 passed）：那批 4 个种子的发将没撞上新增的池尾条目 ⇒
+特征帧逐字节不变——两条摘要读的本来就是两件事（这条按名录重录，不是特征层漂移）。
 """
 
 
@@ -5898,6 +5906,54 @@ def _coverage_serpent_spear():
     return state, _play_phase_with_preactivations(state)
 
 
+LONGHUN = "hero.shen_zhaoyun.longhun"
+"""神赵云【龙魂】（shan-shenzhaoyun 票 08）：**散装转化**（4 个产物、来源 1–2 张）。
+
+转化候选已从 ``legal_actions`` 收回 ⇒ AI 只能从 ``transform_preactivations`` 填，覆盖住
+:data:`_TRANSFORM_COVERAGE_CASES`（本表才是转化清单的覆盖表；``_COVERAGE_CASES`` 收的是
+**预发动清单**，龙魂没有 flow、不进那一张）。
+"""
+
+
+def _longhun_hand(count: int) -> tuple[int, ...]:
+    """取 ``count`` 张**出牌阶段用不出去**的 ♥（【闪】）——AI 只能走龙魂把它们转成【桃】。"""
+    hearts = [
+        card_id for card_id in _ids("dodge") if PACK.deck.cards[card_id].suit == "heart"
+    ]
+    assert len(hearts) >= count, f"♥【闪】不足 {count} 张"
+    return tuple(hearts[:count])
+
+
+def _coverage_longhun_one():
+    """龙魂·单源：一张 ♥ 当【桃】（hp 1/3 ⇒ 一张就值得用）。"""
+    heart = _longhun_hand(1)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shen_zhaoyun", hp=1, hp_max=3, hand=heart),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(*heart),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state)
+
+
+def _coverage_longhun_two():
+    """龙魂·双源：两张 ♥ 当【桃】（回复值 +1）——清单来源步 ``min=1 / max=2``。"""
+    hearts = _longhun_hand(2)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shen_zhaoyun", hp=1, hp_max=3, hand=hearts),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(*hearts),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state)
+
+
 _TRANSFORM_COVERAGE_CASES = (
     ("武圣", "hero.guanyu.wusheng", _coverage_wusheng, "slash"),
     ("龙胆（【闪】→【杀】）", "hero.zhaoyun.longdan", _coverage_longdan_as_slash, "slash"),
@@ -5926,6 +5982,10 @@ _TRANSFORM_COVERAGE_CASES = (
         _coverage_jie_huoji,
         "fire_attack",
     ),
+    # shan-shenzhaoyun 票 08：龙魂的**可变张数**转化，单源 / 双源各一条（1 张与 2 张
+    # 都要能被 AI 从清单填出并由引擎的确认解析器放行）。
+    ("龙魂（1 张）", LONGHUN, _coverage_longhun_one, "peach"),
+    ("龙魂（2 张）", LONGHUN, _coverage_longhun_two, "peach"),
 )
 """``(标签, 技能 id, 场景构造, 解析出的虚拟牌名)``：五条转化技（龙胆两方向各一）。"""
 
@@ -5959,6 +6019,46 @@ def test_every_transform_skill_can_be_ai_filled_and_confirmed_at_least_once():
             f"{label}：解析出的虚拟牌名 = {resolved.card.type}"
         )
         assert resolved.card.virtual_sources, f"{label}：解析出的是转化牌"
+
+
+def test_the_ai_fills_longhun_with_one_and_two_sources() -> None:
+    """龙魂：**1 张与 2 张都要能被 AI 从清单填出**（票 05 的可变张数 × 票 08 的覆盖）。
+
+    判据读填出来的**张数**，不是"能解析"：单张场景 ``picks`` 恰好 1 张、双张场景恰好 2 张
+    （``_fill_activation`` 对 ``min != max`` 的来源步按 ``max`` 填满），两次都由引擎的确认
+    解析器放行成【桃】——解析器是最终裁判，故这条同时钉住"清单张数区间"与"AI 真的读它"。
+    """
+    one_state, one_query = _coverage_longhun_one()
+    two_state, two_query = _coverage_longhun_two()
+
+    one = HeuristicPlayer(_stream(0)).respond(one_query)
+    two = HeuristicPlayer(_stream(0)).respond(two_query)
+
+    assert isinstance(one, ActivateSkill) and one.skill_id == LONGHUN, (
+        f"单源场景该填龙魂清单，实得 {one!r}"
+    )
+    assert len(one.picks) == 1, f"单源场景应填 1 张，实得 {one.picks}"
+    assert isinstance(two, ActivateSkill) and two.skill_id == LONGHUN, (
+        f"双源场景该填龙魂清单，实得 {two!r}"
+    )
+    assert len(two.picks) == 2, f"双源场景应填 2 张，实得 {two.picks}"
+
+    for label, state, query, action in (
+        ("1 张", one_state, one_query, one),
+        ("2 张", two_state, two_query, two),
+    ):
+        steps = query.transform_preactivations[LONGHUN]
+        resolved = resolve_conversion_confirmation(
+            state,
+            query.actor,
+            LONGHUN,
+            action.picks,
+            action.choices,
+            query.transform_actions,
+            steps=steps,
+        )
+        assert not isinstance(resolved, str), f"{label}：{resolved}"
+        assert resolved.card.type == "peach", f"{label}：解析成 {resolved.card.type}"
 
 
 def test_the_ai_fills_a_conversion_without_a_target_step_from_the_pool():

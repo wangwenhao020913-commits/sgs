@@ -100,7 +100,12 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # `SELECT_CARDS` / `SELECT_OPTIONS` 逐类相同；35 个 `b|` 键与 A / C 键形状不变，
 # `violations` / `linear_breaks` / `position_instability` 全零。故按 sp1-fuwan-dingfeng 批
 # 同一做法重录摘要（特征提取未变，变的是那一局的询问流）。
-FRAME_DIGEST = "6456c04f64fe8306f27ef12b006eb6b0c109215cbfbcc100ab72844d6e122140"
+# shan-shenzhaoyun 票 08a（神赵云进启用池：真名 +1、版本 +1）：固定种子的配将轨迹随局面变
+# ⇒ 四局询问流不同 ⇒ 摘要按 sp1-fuwan-dingfeng 批同一做法重录。**B 族项名 / 累加次序与
+# A / C 键形状都没动**（parity / 逐项 breakdown / linear / position 四条仍绿；本票没有改
+# `features.py` 一行）。注意：票 08b 的 AI 登记（`SKILL_VALUES` 的 `longhun`）会再次移动
+# 决策轨迹 ⇒ 那时还要按同一做法重录一次（这是提取层之外的正常变化）。
+FRAME_DIGEST = "7dfe157c826c8448035caaf7148bcc0b7f1b5a4365b93f043fbfc7467984cb11"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 它钉的是**新产物**（特征帧），不是决策：票 08b 会正当地改它（权重变了、候选集合也变了），

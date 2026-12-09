@@ -1234,9 +1234,12 @@ def test_the_stuck_jieyin_seed_finishes_within_a_bounded_run():
     覆盖，按同一支判据（12 000 步内自然终局 ∧ 记录流里出现过含界【结姻】的 preactivation
     清单）重扫 60–399，取首个命中 ``74``（**225 次决策 / 1 810 条记录**；探针
     ``.scratch/xiuli-qiankun-1/scan_jieyin_seed.py 60 400``，判据逐字未改）。
+    shan-shenzhaoyun 票 08a（神话再临-山包·神赵云进池，默认池 154 → 155）⇒ ``74`` 不再
+    覆盖，按同一支判据重扫 60–299，取首个命中 ``111``（**436 次决策 / 4 102 条记录**；
+    探针 ``.scratch/lin-batch/probes/scan_jieyin_seed.py 60 300``，判据逐字未改）。
     上限取 **12 000** ——远低于修复前的 2 万步，真回退了会**断言失败**而不是把 CI 挂死。
     """
-    seed = 74
+    seed = 111
     engine = Engine.new_game(
         seed=seed,
         rule_config=RuleConfig(player_count=5),

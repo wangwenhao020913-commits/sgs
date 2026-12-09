@@ -6451,3 +6451,103 @@ def test_mou_xiahoudun_ai_activates_qingjian_and_draws():
     ), "AI 该发动【清俭】"
     assert black[0] in engine.state.player(1).hand, "那张牌还给了原主"
     assert len(engine.state.player(0).hand) == 1, "然后谋夏侯惇摸一张"
+
+
+# ---------------------------------------------------------------------------
+# shan-shenzhaoyun 票 08：神赵云【龙魂】的一条"不犯已知的蠢"
+# ---------------------------------------------------------------------------
+
+SHEN_ZHAOYUN = "shen_zhaoyun"
+LONGHUN = hero_skill_id(SHEN_ZHAOYUN, "longhun")
+
+
+def _longhun_nullify_query(*, extra: tuple[int, ...] = ()):
+    """座位 0 用【过河拆桥】拆座位 1（神赵云）⇒ 停在神赵云的无懈窗口。
+
+    ``extra`` = 神赵云的手牌（座椅 1）。牌面映射固定：♥ 只当【桃】、♠ 才当【无懈】。
+    返回 ``(state, query)``——后面要用同一份局面过引擎的确认解析器。
+    """
+    trick = cards_of_type(PACK, "dismantlement")[0]
+    hand = tuple(extra)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(trick,)),
+            SeatSpec(hero=SHEN_ZHAOYUN, hand=hand),
+        ],
+        deck=deck_excluding(PACK, trick, *hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _TrickDriver(card_id=trick, targets=(1,), user=0)
+    run_queries(
+        engine,
+        [driver, PassPlayer()],
+        lambda current: _is_nullify_window(current.pending)
+        and current.pending.actor == 1,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 1, "没有停在神赵云的无懈窗口"
+    return state, query
+
+
+def _heart_dodges(count: int = 2) -> tuple[int, ...]:
+    return tuple(
+        card_id
+        for card_id in cards_of_type(PACK, "dodge")
+        if PACK.deck.cards[card_id].suit is Suit.HEART
+    )[:count]
+
+
+def test_longhun_does_not_burn_two_hearts_as_a_nullify() -> None:
+    """♥ 只当【桃】：无懈窗口里 AI **不会**把两张 ♥ 当【无懈可击】烧掉（票 08 的"不犯蠢"）。
+
+    已知的蠢 = 花色映射用错（拿 ♥ 换【无懈】）⇒ 两张牌换一个本来就换不出来的产物。
+    判据分两半：
+
+    - ♥ 两张、没有 ♠：清单里**没有**龙魂（候选面只收该窗口的合法产物）⇒ AI 直接放弃；
+    - ♥ 两张 + 一张 ♠：AI 只填那一张 ♠（单源【无懈】），两张 ♥ 一张都不动。
+
+    这条同时钉住"候选面的花色映射"与"AI 不绕过它"——把 ♥ 塞进【无懈】候选的实现会让报错
+    从"没有候选"变成"AI 烧了两张红牌"，当场红。
+    """
+    from sgs.skills import resolve_conversion_confirmation
+
+    hearts = _heart_dodges(2)
+    _, heart_only = _longhun_nullify_query(extra=hearts)
+
+    assert LONGHUN not in (heart_only.transform_preactivations or {}), (
+        "♥ 不能当【无懈】：这一问里不该有龙魂清单"
+    )
+    action = HeuristicPlayer(ai_stream(7, 1)).respond(heart_only)
+    assert isinstance(action, Pass), f"没有合法的【无懈】⇒ 放弃，实得 {action!r}"
+
+    spade = next(
+        card_id
+        for card_id in cards_of_type(PACK, "duel")
+        if PACK.deck.cards[card_id].suit is Suit.SPADE
+    )
+    state, with_spade = _longhun_nullify_query(extra=(*hearts, spade))
+    steps = with_spade.transform_preactivations[LONGHUN]
+
+    action = HeuristicPlayer(ai_stream(7, 1)).respond(with_spade)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == LONGHUN, (
+        f"♠ 能当【无懈】⇒ AI 该走龙魂，实得 {action!r}"
+    )
+    assert set(action.picks) == {spade}, (
+        f"只烧那一张 ♠；♥ 一张都不动，实得 {action.picks}"
+    )
+    resolved = resolve_conversion_confirmation(
+        state,
+        with_spade.actor,
+        LONGHUN,
+        action.picks,
+        action.choices,
+        with_spade.transform_actions,
+        steps=steps,
+    )
+    assert not isinstance(resolved, str), f"解析失败：{resolved}"
+    assert resolved.card.type == "nullify", f"产物 = {resolved.card.type}"
