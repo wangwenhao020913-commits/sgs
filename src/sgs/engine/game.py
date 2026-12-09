@@ -806,6 +806,38 @@ class DamageEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class DamagePreventedEvent:
+    """一次**免疫伤害事实**的公共面（immune-fx 票 01）：谁朝谁砍的那一刀没落地、锚在哪条记录。
+
+    与 :class:`DamageEvent` 同一姿态（**不是**记录流的一条记录，而是引擎侧只增缓冲
+    :attr:`Engine.damage_prevented_events` 里的一条）：被防止的伤害在记录流里**什么都不留**
+    —— 没有 ``hp_change``、没有 ``damage_events``，只表现为"缺一条记录"。而动画要演"这一下
+    挡下来了"，必须有一个正向事实可用。
+
+    字段面**刻意只有三格**（用户裁定 Q4 / Q6 / Q11）：不区分技能、不带伤害值、不带属性——
+    所有免疫播**同一个**画面；将来想分化再加，今天先不给死数据。
+
+    它**只服务表现层**：规则层一个读者都没有（不进帧私有数据、不参与任何判据），也不消耗
+    随机数 ⇒ 既有金录像逐字节不变。缺省为空元组的读取方（只喂静态 jsonl 录像的回放）因此
+    只少这一路表现，不报错。
+    """
+
+    seq: int
+    """锚点 = 数值定稿那一刻**最后一条记录**的 ``seq``（前端回放到它时演出）。
+
+    与 ``note_damage`` / ``note_skill_activation`` 同一"按记录序号释放"口径：定稿落在
+    ``DAMAGE`` 帧中间，此刻最后一条记录恒在本批里（``seq > after`` 因此恒成立），
+    轮询不会重复下发。
+    """
+
+    source: int | None
+    """造成这次伤害的座位号；``None`` = 无来源伤害（判定类 / 拼点类），前端**不猜来源**。"""
+
+    target: int
+    """这一次免疫落在了哪个座位上（被防止 / 被磨到 0 的那个目标）。"""
+
+
+@dataclass(frozen=True, slots=True)
 class LifeLossEvent:
     """一次**失去体力事实**的公共面（vital-fx 票 01）：谁失去了多少点、锚在哪条记录。
 
@@ -1341,6 +1373,15 @@ class Engine:
         与 :attr:`_skill_activations` 同一姿态：不耗随机数、不改状态、不进记录 ⇒
         47 条金录像逐字节不变。
         """
+        self._damage_prevented_events: list[DamagePreventedEvent] = []
+        """**免疫伤害事实**的只增缓冲（immune-fx 票 01；表现层专用，不进记录流）。
+
+        唯一追加点 = :meth:`note_damage_prevented`，只在 ``DAMAGE`` 帧的数值定稿那一步
+        调用一次，故"一次伤害被免疫 ⇒ 恰好一条"。判据（``Tag.PREVENTED`` 或定稿后
+        ``amount <= 0``）由 :func:`~sgs.engine.steps.damage_is_prevented` 单点回答。
+        与 :attr:`_damage_events` 同一姿态：不耗随机数、不改状态、不进记录 ⇒
+        既有金录像逐字节不变。
+        """
         self._stage_causes: list[StageCause] = []
         """**牌移动起因**的只增缓冲（stage-caption 票 01；表现层专用，不进记录流）。
 
@@ -1832,6 +1873,36 @@ class Engine:
                 target=int(target),
                 amount=int(amount),
                 nature=None if nature is None else DamageNature(nature),
+            )
+        )
+
+    @property
+    def damage_prevented_events(self) -> tuple[DamagePreventedEvent, ...]:
+        """**免疫伤害事实**的派生面（immune-fx 票 01）：只增缓冲的只读视图。
+
+        与 :attr:`damage_events` 同一姿态：不进 ``records``、不消耗随机数 ⇒ 既有金录像逐字节
+        不变。缺省为空元组的读取方（只喂静态 jsonl 录像的回放）因此不抛错、只少这一路。
+        """
+        return tuple(self._damage_prevented_events)
+
+    def note_damage_prevented(self, *, source: int | None, target: int) -> None:
+        """记一次**免疫伤害事件**（immune-fx 票 01；表现层专用）。
+
+        唯一调用点 = ``steps.damage_finalize_amount``（数值定稿那一步）末尾，判据为
+        :func:`~sgs.engine.steps.damage_is_prevented`，故：
+
+        - 一次伤害事件只记一条（那一步每帧只跑一次，且不会挂起 ⇒ 不会重入双记）；
+        - **不区分成因**：帧标签 ``Tag.PREVENTED`` 与"数值被磨到 0"都是它（用户裁定 Q2）；
+        - ``seq`` 取**此刻最后一条记录**的序号，与 ``note_damage`` 同一"按记录序号释放"口径，
+          也保证它一定落在本批记录里（``seq > after`` 恒成立），轮询不重复下发。
+
+        只 ``append``：不写状态、不发记录、不取随机数。
+        """
+        self._damage_prevented_events.append(
+            DamagePreventedEvent(
+                seq=self._last_seq,
+                source=None if source is None else int(source),
+                target=int(target),
             )
         )
 

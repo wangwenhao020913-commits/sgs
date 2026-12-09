@@ -395,7 +395,7 @@ def test_a_relic_instance_comes_from_the_seat_relic_shelf_and_is_never_suppresse
     - ``Player.relics`` 是遗物实例的唯一载体（``source.kind is RELIC``、带 ``skill_id``、
       **不造** ``card_id``——遗物不是牌）；
     - 它**不受**「该角色所有非锁定技失效」影响。判据样本刻意选一条**非锁定**技能：
-      锁定技本来就不在 ``ALL_NON_LOCKED`` 的覆盖面里，拿它当样本证不出"来源免疫"。
+      锁定技本来就不在 ``ALL_NON_LOCKED`` 的覆盖面里，拿它当样本证不出"失效豁免"。
     """
     state = build_state(
         pack=PACK,
@@ -455,7 +455,7 @@ def test_the_never_suppressed_sources_are_registered_one_by_one():
     """「失效谓词逐条登记」的代码侧真源：一张显式集合，不是散落的 if 分支。
 
     票 09 新增的 ``RELIC`` / ``GLOBAL`` 必须**逐条**登记进来（未知来源 fail-closed 的
-    副作用不能当作登记——那是"判断不了"这条兜底，不是"这一种来源免疫"的声明）。
+    副作用不能当作登记——那是"判断不了"这条兜底，不是"这一种来源的失效豁免"的声明）。
     """
     from sgs.skills.catalog import _NEVER_SUPPRESSED_SOURCES
 

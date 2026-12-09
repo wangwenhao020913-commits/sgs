@@ -162,6 +162,10 @@ class FrameHost(StepHost, Protocol):
         """记一条**失去体力事实**（vital-fx 票 01；表现层专用，见 ``Engine.life_loss_events``）."""
         ...
 
+    def note_damage_prevented(self, *, source: int | None, target: int) -> None:
+        """记一条**免疫伤害事实**（immune-fx 票 01；表现层专用，见 ``Engine.damage_prevented_events``）。"""
+        ...
+
     def move_used_card_to_processing(self, frame: Frame) -> Control: ...
 
     def begin_operation(
@@ -1471,6 +1475,25 @@ _ATTRIBUTE_NATURES = (DamageNature.FIRE, DamageNature.THUNDER)
 """会触发连环传导的伤害属性（普通伤害不触发，spec §5.1.1）。"""
 
 
+def damage_is_prevented(frame: Frame) -> bool:
+    """这次伤害是不是**没有落地**（immune-fx 票 01 的唯一判据）。
+
+    两个来源、同一个结论（用户裁定 Q2：被 -1 磨到 0 也算）：
+
+    - 帧标签 ``Tag.PREVENTED``——【寒冰剑】/【制蛮】/【驭雳】②/【大雾】/【释衅】/【仁心】/
+      【霜怀】/【义绝】共 8 个载体走它，语义是"数值减为 0、事件仍在"；
+    - **数值定稿后** ``amount <= 0``——来源侧 / 目标侧修饰器把伤害磨到 0 的那条路。
+
+    ⚠️ **不能只判 ``amount``**：置了 ``PREVENTED`` 时 :func:`damage_finalize_amount` 会整段
+    跳过修饰器链，``frame.data["amount"]`` 停在**名义值**（寒冰剑那一刀是 1），只判 0 会让
+    8 个载体一个都不命中。
+
+    这个"或"不是新语义：``damage_after_deal`` / ``damage_after_take`` 本来就这么写
+    （"伤害被减为 0 ⇒ 不触发"与"被防止"同一条读法），本函数只是把那两处提成一份。
+    """
+    return has_tag(frame, Tag.PREVENTED) or int(frame.data.get("amount", 0)) <= 0
+
+
 def damage_finalize_amount(host: FrameHost, frame: Frame) -> None:
     """**伤害数值定稿**（M5-03）：过伤害修饰器链，并判定横置重置 / 传导触发。
 
@@ -1526,7 +1549,35 @@ def damage_finalize_amount(host: FrameHost, frame: Frame) -> None:
             amount=amount,
             nature=frame.data.get("nature"),
         )
+    if damage_is_prevented(frame):
+        # immune-fx 票 01：把"这一下没落地"记进**帧外**只增缓冲（表现层专用，见
+        # ``Engine.damage_prevented_events``）。位置 = 数值定稿之后、扣减体力之前：
+        # 被防止的（标签）与被磨到 0 的（数值）在这里第一次能一起读到，故"一次免疫
+        # 恰好一条"由本步每帧只跑一次保证；本步不会挂起，因此也没有重入双记。
+        host.note_damage_prevented(
+            source=None if source is None else int(source),
+            target=int(frame.data["target"]),
+        )
     return None
+
+
+def damage_prevented_seam(host: FrameHost, frame: Frame) -> Control:
+    """「免疫伤害时」接缝（immune-fx 票 01）：这次伤害没落地 ⇒ 开一次
+    :data:`~sgs.skills.SeamKind.DAMAGE_PREVENTED`。
+
+    与 :func:`damage_finalize_amount` **分住两步**，理由是重入：``ResolutionStack.step``
+    （``resolution/stack.py``）对返回 ``"stay"`` 的步骤**不推进 pc**，接缝一旦在定稿那一步
+    里挂起（未来的技能在钩子里提问），定稿函数会被整段重跑——三条 ``note_*`` 与
+    :meth:`~sgs.engine.FrameHost.note_damage_prevented` 都会双记。独立成步后，重入由
+    ``dispatch_seam`` 自己的 pass 游标兜住（与 :func:`_slash_canceled_seam` 同一姿态）。
+
+    接缝**不发记录**（与另两条接缝一致）；想观测"这一下被免疫了"读的是
+    :attr:`~sgs.engine.game.Engine.damage_prevented_events`。今天没有任何技能挂它，
+    故对既有基准是零动作。
+    """
+    if not damage_is_prevented(frame):
+        return None
+    return host.dispatch_seam(frame, SeamKind.DAMAGE_PREVENTED)
 
 
 def damage_push_life_decrease(host: FrameHost, frame: Frame) -> None:
@@ -1573,7 +1624,7 @@ def damage_after_deal(host: FrameHost, frame: Frame) -> Control:
       既有语义不变）。
     """
     amount = frame.data["amount"]
-    if amount <= 0 or has_tag(frame, Tag.PREVENTED):
+    if damage_is_prevented(frame):
         return _emit_damage(host, frame, Timing.DAMAGE_AFTER_DEAL, frame.data["source"])
     point = frame.data.get(DAMAGE_DEAL_POINT_KEY, 0)
     while point < amount:
@@ -1616,7 +1667,7 @@ def damage_after_take(host: FrameHost, frame: Frame) -> Control:
     路径的记录流形态）；伤害值本身 ≤ 0 时同样一轮不派发。
     """
     amount = frame.data["amount"]
-    if amount <= 0 or has_tag(frame, Tag.PREVENTED):
+    if damage_is_prevented(frame):
         # **伤害被减为 0 ⇒ B 族一次都不触发**（票 05 §验收 2）：沿用"防止伤害"的既有
         # 语义，时机记录照落一条（M2 的【寒冰剑】路径就是这样），但一个钩子都不派发。
         return _emit_damage(
@@ -1657,6 +1708,10 @@ DAMAGE_STEPS = (
     Step(damage_take, Timing.DAMAGE_TAKE),
     # 数值定稿：非 dispatch（不对应任何时机枚举位）；横置重置 / 传导触发的判据在这里算。
     Step(damage_finalize_amount, None),
+    # immune-fx 票 01：「免疫伤害时」接缝。**必须是独立一步**（定稿那一步不能挂起，见
+    # `damage_prevented_seam` 的 docstring），且必须在扣减体力之前——"免疫"要先于损伤 /
+    # 濒死 / 死亡判定。今天无载体 ⇒ 零记录、基准逐字节不变。
+    Step(damage_prevented_seam, None),
     # 压栈步骤的 `timing` 只作子帧 `return_to` 的可读标签：LIFE_DECREASE_BEFORE
     # 由 LIFE_DECREASE 帧自己 dispatch。
     Step(damage_push_life_decrease, Timing.LIFE_DECREASE_BEFORE),

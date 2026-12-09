@@ -228,6 +228,7 @@ owner, skill_id)`（mou-gongsunzan 票 01 的框架票 F1；首个载体 = 谋�
 | 接缝 | 归属 |
 |---|---|
 | `SLASH_CANCELED` | 【青龙偃月刀】续杀、【贯石斧】弃两张保伤害 |
+| `DAMAGE_PREVENTED` | 「免疫伤害时」（immune-fx 票 01）：伤害**数值定稿之后、扣减体力之前**开一次，判据 = 帧标签 `PREVENTED` **或**定稿后 `amount <= 0`（被 -1 磨到 0 也算）。**今天无载体**——观测这一下的是 `Engine.damage_prevented_events` 那条并列缓冲，接缝本身不发记录 |
 | `EQUIPMENT_DISCARD` | 界【奇才】② 取消其他角色弃置自己防具/宝物（事件帧无效） |
 
 ### 3.3 修饰点 `ModifierPoint`

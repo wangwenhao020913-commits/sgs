@@ -210,6 +210,17 @@ class SeamKind(str, Enum):
     """
 
     SLASH_CANCELED = "SLASH_CANCELED"
+    DAMAGE_PREVENTED = "DAMAGE_PREVENTED"
+    """**这一次伤害被免疫**（immune-fx 票 01）：派发点 = ``steps.damage_prevented_seam``，
+    即 ``DAMAGE`` 帧的**数值定稿之后、扣减体力之前**。
+
+    判据与事实同一份（``steps.damage_is_prevented``：``Tag.PREVENTED`` 或定稿后
+    ``amount <= 0``），故「造成伤害时」与「受到伤害时」两档载体（寒冰剑 / 制蛮 vs 驭雳 /
+    释衅 / 仁心 / 霜怀 / 大雾 / 义绝）共用一个落点。**今天没有载体**：没有任何 ``Seam``
+    挂它，故接缝不产生任何记录、既有基准逐字节不变。接缝**不发记录**（与另两条一致），
+    想观测它的是 :attr:`~sgs.engine.game.Engine.damage_prevented_events` 那条并列缓冲。
+    """
+
     EQUIPMENT_DISCARD = "EQUIPMENT_DISCARD"
     """**装备区 → 弃牌堆**的移动事件（M6 票 08）：界的【奇才】②在它自己的帧里取消它。
 
