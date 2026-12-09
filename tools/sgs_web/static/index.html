@@ -1363,6 +1363,11 @@
 <script src="sfx-enso.js"></script>
 <!-- 剧本商店的六段音效（Tick / 铜钱 / 麻布 / 风铃 / 纸 / 拒绝）：照原型 sfx.js 现场合成。 -->
 <script src="sfx-shop.js"></script>
+<!-- 票 03 D：剧本棋盘的**开幕声**（`SgsBoardOpenSfx.bang()`，素材 `static/voices/start_bang.mp3`）。
+     在**首次进棋盘**的渐入那一刻响一声（`script-board.js:scriptBoardCameraSync`），与黑场 /
+     3s 停顿同起点。与 `sfx-enso.js` / `sfx-shop.js` 同姿态：不经顶栏「♪」开关、没有 `Audio`
+     就静默降级。排在 `sfx-shop.js` 之后（同属棋盘音效那一族）。 -->
+<script src="sfx-board-open.js"></script>
 <script src="fx-streak.js"></script>
 <!-- 入包流光（照原型 `proto.js:flyComet` 整段搬）：X 选 1 / 获得特定技能时那道彗星。
      排在 `skill-card.js` 之后（残影卡要读 `skillCardPaint`），与 `fx-streak.js`（铜钱回流光）并存。 -->

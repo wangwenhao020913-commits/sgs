@@ -423,7 +423,8 @@ const state = {
   // M7 票 20：剧本模式开局页的本地态（`script-lobby.js` 是唯一读写方；票 21 / 22 接着读
   // `board` / `runId`）。`save` = `GET /api/script-save` 的原样回包（三态 + 摘要 + revision），
   // 前端不派生第二份状态；`scripts` = `POST /api/script-roster` 的剧本清单（每项自带
-  // 3 名初始角色候选）。`overwrite` 只记住"这次「新剧本」是在覆盖旧档"（建档要带旧 revision）。
+  // 3 名初始角色候选）。`overwrite` 只记住"这次「新剧本」是在覆盖旧档"（票 03 C 起覆盖 =
+  // 先删档再建档，这个标记只为流程记账，不再进建档载荷）。
   script: {
     save: null,
     scripts: [],

@@ -7,7 +7,7 @@ SGS OL 的**卡牌使用 / 打出**语音（chain-death-voices 票 03）。素�
 
 - **搬进仓**：160 卡牌档（`standard_ex_160`，覆盖 108 档）需要的 **20 类 × 男 / 女 = 40 条**，
   按 `<card_type>_<gender>.mp3` 命名（ASCII，见下表）。合计 40 个文件、约 638 KB；目录里另有
-  1 条**非卡牌语音**的 `equip.mp3`（装备置入音效，见下一条）。
+  **2 条非卡牌语音**的一次性音效：`equip.mp3`（装备置入）与 `start_bang.mp3`（棋盘开幕声）。
 - **没搬**：`国战/` / `特殊/` / `其他/`（78 条，约 1.5 MB）不在 160 档内，留在源目录。
   `其他/` 8 条（`card_11215_1..4` / `card_11223_3_1..2` / `card_20054_1..2`）连映射表都不进——
   文件名认不出牌名，不猜（spec §不做）。
@@ -17,6 +17,10 @@ SGS OL 的**卡牌使用 / 打出**语音（chain-death-voices 票 03）。素�
   shan-shenzhaoyun 票 06 / spec D9），由 `sfx-voices.js:playPlaceEquip()` 播。它**不进**
   `CARD_VOICES` 的 43 类表，也不走 `<card_type>_<gender>.mp3` 的命名口径——下表那 40 条才是
   卡牌语音；第 41 个文件就是它（同一个「♪」开关、同一次手势解锁）。
+- **`start_bang.mp3` 也不是卡牌语音**：它是**剧本棋盘的开幕声**（票 03 D 的渐入表演，
+  用户 2026-12-09 提供），由 `sfx-board-open.js:SgsBoardOpenSfx.bang()` 在**首次进棋盘**的
+  渐入那一刻响一声（与黑场渐亮 / 3s 停顿同起点）。与墨圈 / 商店音效同姿态：**不经**顶栏
+  「♪」开关、没有 `Audio` 就静默降级。静态用例 `test_the_board_opening_fade_in_has_its_own_bang`。
 
 ## 覆盖表（160 档全部 43 类；`—` = 明确静默，`null`）
 

@@ -5978,8 +5978,12 @@ def test_the_new_families_never_touch_the_full_screen_flash() -> None:
 _SFX_VOICES_JS = STATIC_DIR / "sfx-voices.js"
 _VOICES_DIR = STATIC_DIR / "voices"
 
-# 目录里唯一一条**不是卡牌语音**的素材（票 06 的装备置入音效：不进 `CARD_VOICES` 的 43 类表）。
+# 目录里**不是卡牌语音**的两条素材（都不进 `CARD_VOICES` 的 43 类表）：
+#   `equip.mp3`      票 06 的装备置入音效（`sfx-voices.js:playPlaceEquip`）；
+#   `start_bang.mp3` 票 03 D 的棋盘开幕声（`sfx-board-open.js:bang`，用户 2026-12-09 的素材）。
 _EQUIP_SOUND_ASSET = "equip.mp3"
+_BOARD_OPEN_SOUND_ASSET = "start_bang.mp3"
+_NON_VOICE_ASSETS = {_EQUIP_SOUND_ASSET, _BOARD_OPEN_SOUND_ASSET}
 
 # 期望牌型清单**从数据读**（`sgs.data` 的牌型表 + 各牌堆档的 `expect.by_type`），不在测试里
 # 手抄一份 43 行的名单——漂了就是这条用例红，而不是"测试跟着抄"。
@@ -6193,15 +6197,17 @@ def test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it(
 
     # 资产对表：表里每个文件名都存在；目录里没有孤儿（每条 mp3 都被表引用）。
     # 票 06 起目录里多一个**不是卡牌语音**的 `equip.mp3`（装备置入音效）：它不进 `CARD_VOICES`，
-    # 由 `test_the_place_equip_sound_is_a_separate_source_behind_the_same_switch` 单独钉。
+    # 由 `test_the_place_equip_sound_is_a_separate_source_behind_the_same_switch` 单独钉；
+    # 票 03 D 又加一条 `start_bang.mp3`（棋盘开幕声），由
+    # `test_the_board_opening_fade_in_has_its_own_bang` 单独钉。
     referenced = {
         row[gender] for row in table.values() for gender in ("male", "female") if row[gender]
     }
     on_disk = {path.name for path in _VOICES_DIR.glob("*.mp3")}
-    assert _EQUIP_SOUND_ASSET in on_disk, (
-        f"装备置入音效素材必须在 {_VOICES_DIR.name}/ 下：{sorted(on_disk)}"
+    assert _NON_VOICE_ASSETS <= on_disk, (
+        f"非卡牌语音的两条素材必须在 {_VOICES_DIR.name}/ 下：{sorted(on_disk)}"
     )
-    card_voice_assets = on_disk - {_EQUIP_SOUND_ASSET}
+    card_voice_assets = on_disk - _NON_VOICE_ASSETS
     assert referenced <= card_voice_assets, (
         f"映射表引用了不存在的素材：{sorted(referenced - card_voice_assets)}"
     )
@@ -6209,8 +6215,8 @@ def test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it(
         f"目录里的孤儿素材（没被表引用）：{sorted(card_voice_assets - referenced)}"
     )
     assert len(card_voice_assets) == 40, (
-        f"卡牌语音素材必须恰好 40 条（20 类 × 男 / 女；另加 1 条装备置入音效）："
-        f"{len(card_voice_assets)}"
+        f"卡牌语音素材必须恰好 40 条（20 类 × 男 / 女；另加 2 条一次性音效："
+        f"装备置入 / 棋盘开幕）：{len(card_voice_assets)}"
     )
 
     # README 是同一张表（逐键比对，漂移即红）。
@@ -11136,6 +11142,10 @@ def test_the_enso_ring_is_stamped_on_the_node_when_the_brush_lifts() -> None:
 
     判据落在两处：`scriptBoardPlayEnso` 的收尾里有 stamp（`.node-ring` + 烘好的「入」圈）；
     `scriptNodeRingUrl` 能按 `label / opacity` 烘第二种圈（走过的是「过」/0.78）。
+
+    票 03 A（用户 2026-12-09）：**演出画布挂进纸面**（`.script-paper`）而不是舞台——
+    墨圈与节点同一个坐标系，760ms 演出里拖纸 / 居中 / 镜头补间都不需要重算；量的是
+    `paper.getBoundingClientRect()`，舞台的 `scrollLeft` 那一项（恒 0 的假修正）随之删掉。
     """
     board = _BOARD_JS.read_text(encoding="utf-8")
     play = _function_source(board, "scriptBoardPlayEnso")
@@ -11145,12 +11155,296 @@ def test_the_enso_ring_is_stamped_on_the_node_when_the_brush_lifts() -> None:
     assert '"入"' in play and "0.82" in play, (
         f"烙的是原型那一档（朱印「入」、0.82）：{play}"
     )
+    # 票 03 A：画布在纸面容器里，坐标是纸内坐标（一次量完，平移不用重算）。
+    assert 'SgsEnso.play(paper,' in play, (
+        f"演出画布要挂进纸面（`.script-paper`）——挂舞台上拖纸就错位：{play}"
+    )
+    assert "getBoundingClientRect()" in play and "paperRect" in play, (
+        f"墨圈坐标要相对纸面量（`paperRect`）：{play}"
+    )
+    assert "scrollLeft" not in play and "scrollTop" not in play, (
+        f"平移走的是纸的 `transform`，舞台的 `scrollLeft` 项已恒 0（假修正，删掉）：{play}"
+    )
     ring = _function_source(board, "scriptNodeRingUrl")
     assert "label" in ring and "opacity" in ring, (
         f"烘圈要能区分「过」/「入」两档：{ring}"
     )
     assert 'const text = label || "过";' in ring and "0.78" in ring, (
         f"缺省仍是走过的那一档（「过」/0.78）：{ring}"
+    )
+
+
+def test_the_board_camera_homes_to_the_current_node_within_the_map_bounds() -> None:
+    """票 03 D（用户 2026-12-09 两次重述）：镜头 = **当前位置 → 完美位置**的一段归位。
+
+    - **完美位置** = 当前节点居中（点进节点就跟着重设），且**吃地图边界**：抵住边就停在地图
+      边界上，不把最右列的节点硬摆到正中（"右半边屏幕超出地图"是 bug）；
+    - **当前位置** = 首次进入这一轮时定在**最右节点居中**；之后每次进棋盘都保留（玩家拖到哪
+      就在哪）；**退出节点**（上一拍在节点里、这一拍回到地图）时重设为当前节点；
+    - **归位** = 从当前位置**匀减速 2s** 到完美位置；只有**首次进入**先停 **3s**（看全貌），
+      其余时候直接移动；拖纸即停；
+    - 只有**进棋盘**那一拍、且两处相距 **>150px** 才归位。
+
+    观感（速度曲线、停止位置）由用户实机判；这里钉机械事实：一张参数表 + 四条裁决 + 夹取。
+    """
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    table = re.search(r"const SCRIPT_BOARD_CAMERA = \{[^}]*\};", board, re.S)
+    assert table is not None, "镜头的时长 / 缓动 / 阈值要写成一张表（`SCRIPT_BOARD_CAMERA`）"
+    for needle, why in (
+        ("fadeInMs: 2000", "首次进入先**渐入** 2s（整屏由黑转亮）"),
+        ("holdMs: 3000", "首次进入停 3s = 2s 渐亮 + 1s 纯静止"),
+        ("glideMs: 2000", "归位是 2s"),
+        ('"easeOutCubic"', "归位是**匀减速**（ease-out 那一档）"),
+        ("homeMinPx: 150", "只有相距超过 150px 才归位"),
+    ):
+        assert needle in table.group(0), f"{why}：{table.group(0)}"
+
+    sync = _function_source(board, "scriptBoardCameraSync")
+    assert "scriptBoardCameraPerfect" in sync, f"完美位置只有一个算法（当前节点居中）：{sync}"
+    assert "SCRIPT_BOARD_CAMERA.homeMinPx" in sync, (
+        f"4. 相距不超过阈值就不归位：{sync}"
+    )
+    assert "opts.entering" in sync, (
+        f"4. 只有**进棋盘**那一拍才判归位（页内重画 / 刷新不重播）：{sync}"
+    )
+    assert "SCRIPT_BOARD_CAMERA_STATE.runId !== runId" in sync, (
+        f"2. 「首次进入这一轮」按 run 判（换一轮才重新切最右）：{sync}"
+    )
+    assert "scriptBoardCameraRightest" in sync, (
+        f"2. 首次进入时当前位置 = **最右节点**居中：{sync}"
+    )
+    assert "opts.hadPending && !board.pending" in sync, (
+        f"2. 「退出节点」= 上一拍在节点里、这一拍回到地图：{sync}"
+    )
+    assert "first ? SCRIPT_BOARD_CAMERA.holdMs : 0" in sync, (
+        f"3. 只有首次进入才先停 3s，其余时候直接移动：{sync}"
+    )
+    assert "scriptBoardFadeIn" in sync and "SCRIPT_BOARD_CAMERA.fadeInMs" in sync, (
+        f"首次进入那 3s 空档：先渐入（2s 由黑转亮）+ 1s 静止，与镜头的停顿同起点：{sync}"
+    )
+    assert sync.index("scriptBoardFadeIn") < sync.index("scriptBoardCameraHome("), (
+        f"渐入要排在起镜头之前（同一拍开始，2s 渐亮恰好盖住 3s 停顿的前 2s）：{sync}"
+    )
+
+    fade = _function_source(board, "scriptBoardFadeIn")
+    assert "scriptBoardTransitionElement" in fade, (
+        f"渐入用**既有**那层全视口黑场（`#script-transition`），不新增第二层遮罩：{fade}"
+    )
+    assert re.search(r'style\.pointerEvents\s*=\s*"none"', fade), (
+        f"渐入全程不吃指针（不阻任何操作）：{fade}"
+    )
+    assert '"1"' in fade and '"0"' in fade, f"由黑（1）转亮（0）：{fade}"
+    assert "requestAnimationFrame" in fade, (
+        f"先提交一帧黑、再起过渡（同一帧里改两次会直接跳到全亮）：{fade}"
+    )
+
+    home = _function_source(board, "scriptBoardCameraHome")
+    assert "SCRIPT_BOARD_CAMERA.glideMs" in home, f"归位只读那张表的时长：{home}"
+    assert "scriptBoardCameraEase" in home, "匀减速走唯一实现 `scriptBoardCameraEase`"
+    assert "scriptPaperApplyPan" in home, (
+        f"整段只经 `scriptPaperApplyPan` 写 `transform`（拖拽的基准因此一直是最新的）：{home}"
+    )
+    assert "pointer-events" not in home and "overflow" not in home, (
+        f"不阻操作（不挂 `pointer-events`、不锁滚动）：{home}"
+    )
+    assert "requestAnimationFrame" in home, "归位走 rAF，不靠定时器串"
+
+    ease = _function_source(board, "scriptBoardCameraEase")
+    assert "rest * rest * rest" in ease and "1 - " in ease, (
+        f"匀减速就是 `1-(1-t)^3`（收尾慢），别写成线性：{ease}"
+    )
+
+    # 地图边界：完美位置与"最右节点"都过同一道夹取（纸必须盖满舞台）。
+    bounds = _function_source(board, "scriptPaperCameraPanBounds")
+    assert "half - pad" in bounds and "stageW - paperW + half - pad" in bounds, (
+        f"镜头范围 = 纸盖满舞台（两侧各让出一个 `pad`，比手拖范围更紧）：{bounds}"
+    )
+    pan = _function_source(board, "scriptBoardCameraPan")
+    assert "scriptPaperPanToCell" in pan and "scriptPaperCameraPanBounds" in pan, (
+        f"镜头的落点 = 节点居中 → 夹进地图边界：{pan}"
+    )
+    perfect = _function_source(board, "scriptBoardCameraPerfect")
+    assert "scriptBoardCameraPan" in perfect, (
+        f"完美位置也要吃地图边界（最右列不硬摆正中）：{perfect}"
+    )
+    target = _function_source(board, "scriptBoardCameraTargetId")
+    assert "pending" in target and "current" in target, (
+        f"当前节点：`pending.node_id` 优先，没有 pending 读棋盘体的 `current`：{target}"
+    )
+    assert "Number(node.col) === 0" in target, (
+        f"刚开档时服务端没有 `current`（还没进过大节）⇒ 兜底到**开始节点**（第 0 列）：{target}"
+    )
+
+    # 拖纸即停（停在第一件，免得 rAF 和手指抢 `transform`）。
+    grab = _function_source(board, "wireScriptBoardPan")
+    assert "scriptBoardCameraCancel()" in grab, (
+        f"拖纸要停下归位（否则 rAF 会和手指抢 `transform`）：{grab}"
+    )
+    assert grab.index("scriptBoardCameraCancel()") < grab.index("SCRIPT_BOARD_PAN.dragging = true"), (
+        f"停表必须排在 pointerdown 的**第一件事**：{grab}"
+    )
+    cancel = _function_source(board, "scriptBoardCameraCancel")
+    assert "cancelAnimationFrame" in cancel, f"停表要摘掉在跑的 rAF：{cancel}"
+
+    show = _function_source(board, "scriptBoardShow")
+    for needle, why in (
+        ("scriptBoardCameraSync(", "进棋盘要过镜头裁决（排在画完之后——它读 `scriptGraphRender` 的量）"),
+        ("entering", "「进棋盘」= 棋盘页由藏到显"),
+        ("hadPending", "「退出节点」要看上一拍在不在节点里"),
+    ):
+        assert needle in show, f"{why}：{show}"
+
+
+def test_the_board_opening_fade_in_has_its_own_bang() -> None:
+    """票 03 D（用户 2026-12-09）：首次进棋盘的渐入配一声开幕音效（`start_bang.mp3`）。
+
+    判据四段，都是**结构事实**（听感由用户实机判）：
+
+    1. 素材在 `static/voices/` 下（本仓音频文件的白名单目录，与 `equip.mp3` 同一个家）；
+    2. 播放器是单文件 `sfx-board-open.js`，挂 `window.SgsBoardOpenSfx`，`SRC` 就指向那一个文件；
+       与棋盘音效一族同姿态（`sfx-enso.js` / `sfx-shop.js`）：**不经顶栏「♪」开关**、没有
+       `Audio` 就静默降级；
+    3. `scriptBoardCameraSync` 在**首次进入**那一支里、与渐入**同起点**调它（不是每拍都响）；
+    4. 清单：排在 `sfx-shop.js` 之后、`main.js` 之前。
+    """
+    module_path = STATIC_DIR / "sfx-board-open.js"
+    assert module_path.is_file(), f"缺少开幕声模块：{module_path}"
+    srcs = _script_srcs()
+    assert "sfx-board-open.js" in srcs, f"index.html 必须加载 sfx-board-open.js：{srcs}"
+    assert srcs.index("sfx-shop.js") < srcs.index("sfx-board-open.js") < srcs.index("main.js"), (
+        f"sfx-board-open.js 排在棋盘音效（sfx-shop.js）之后、main.js 之前：{srcs}"
+    )
+
+    text = module_path.read_text(encoding="utf-8")
+    assert 'window.SgsBoardOpenSfx = (function (global) {' in text, (
+        "开幕声要把入口挂在 window.SgsBoardOpenSfx（与墨圈 / 商店音效同一姿态）"
+    )
+    assert 'const SRC = "voices/start_bang.mp3";' in text, (
+        f"SRC 必须就是那一条素材：{text[:400]}"
+    )
+    assert (STATIC_DIR / "voices" / _BOARD_OPEN_SOUND_ASSET).is_file(), (
+        f"素材文件必须在 static/voices/ 下：{_BOARD_OPEN_SOUND_ASSET}"
+    )
+    assert "return { SRC, VOLUME, bang, last };" in text, "对外只有 bang()（外加两个读数）"
+    assert not re.search(r"\b(?:fetch|XMLHttpRequest)\s*\(", text), "纯静态脚本：不发请求"
+    assert not re.search(r"\bdocument\.(?:querySelector|getElementById)\b", text), (
+        "不接管 DOM"
+    )
+
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    sync = _function_source(board, "scriptBoardCameraSync")
+    assert "scriptBoardOpenSfx()" in sync, f"首次进入要响一声开幕：{sync}"
+    assert sync.index("scriptBoardFadeIn") < sync.index("scriptBoardOpenSfx()"), (
+        f"声音与渐入同起点（渐入在前一行）：{sync}"
+    )
+    open_sfx = _function_source(board, "scriptBoardOpenSfx")
+    assert "SgsBoardOpenSfx" in open_sfx and "bang" in open_sfx, (
+        f"调用口要按裸全局名取模块、调 bang()（缺件静默）：{open_sfx}"
+    )
+
+
+def test_the_pending_node_can_be_reentered_and_its_window_can_be_closed() -> None:
+    """票 03 B：**「重开这一场」点得动 + 节点窗关得掉**（2026-12-03 实机：卡在弹窗上）。
+
+    根因是两处结构性互锁：① 服务端 `pending` 非空时把 `available` 恒置空，而
+    `scriptBoardEnterNode` 只在 `node.available` 时发请求 ⇒ 待结算节点永远进不去；
+    ② 节点窗 `dismissible: !pending` ⇒ 待结算期间连关都关不掉。判据因此落在三处：
+
+    1. 放行判据是**进度键**（`pending.node_id === "<layer_id>/<node_id>"`），与可到达集无关；
+    2. 「重开这一场」**先关窗再请求**（失败只剩地图 + 一句 toast，不靠成功路径收窗）；
+    3. 节点窗的"能不能关"与"能不能进"**解耦**：不再按 `pending` 决定关闭键。
+    """
+    board = _BOARD_JS.read_text(encoding="utf-8")
+    key = _function_source(board, "scriptBoardNodeKey")
+    assert "layer.id" in key and "node.id" in key, (
+        f"进度键 = `<layer_id>/<node_id>`（服务端 `progress_key` 的同一串）：{key}"
+    )
+    assert "${layerId}/${nodeId}" in key, f"拼法要和服务端逐字一致：{key}"
+
+    pending = _function_source(board, "scriptBoardIsPendingNode")
+    assert "pending.node_id" in pending and "scriptBoardNodeKey" in pending, (
+        f"放行判据 = `pending.node_id` 与进度键相等：{pending}"
+    )
+
+    enter = _function_source(board, "scriptBoardEnterNode")
+    assert "!node.available && !scriptBoardIsPendingNode(node)" in enter, (
+        f"可到达集之外的**唯一放行**是「当前待结算节点」：{enter}"
+    )
+
+    loadout = _loadout_source()
+    reopen = _function_source(loadout, "scriptFaceReopenBattle")
+    assert "scriptBoardWindowClose()" in reopen and "scriptBoardEnterNode(node)" in reopen, (
+        f"「重开这一场」要先关窗再请求：{reopen}"
+    )
+    assert reopen.index("scriptBoardWindowClose()") < reopen.index("scriptBoardEnterNode(node)"), (
+        f"关窗必须排在请求之前（失败路径不再依赖成功收窗）：{reopen}"
+    )
+
+    face = _function_source(board, "scriptBoardFaceWindowOpen")
+    assert re.search(r"dismissible:\s*true", face), (
+        f"待结算期间节点窗也要有关闭出口（能不能进 ≠ 能不能关）：{face}"
+    )
+    assert "!pending" not in face, (
+        f"关闭键不许再由 `pending` 决定（关窗只回地图、不清 `pending`）：{face}"
+    )
+
+
+def test_overwrite_new_script_deletes_the_save_and_then_creates() -> None:
+    """票 03 C：**「覆盖新开」= 删主档 + 备份再建**（用户 2026-12-09 裁定）。
+
+    旧写法拿旧 `revision` 硬造覆盖，而且窗关掉之后只置 `pickerOpen` 不重开 ⇒ 屏幕零变化。
+    判据四段：
+
+    1. 「覆盖新开」走 `scriptOverwriteNewScript`（不再直接 `scriptOpenPicker`）；
+    2. 那两条请求有**固定次序**：先 `scriptAbandonSave`（= 既有删档端点，主档 + `.bak`），
+       再 `scriptOpenPicker`（`POST /api/script-roster` 起的两步）——不另开第二条删档端点；
+    3. 失败即中止，提示落在**刚重开的**窗里；成败都重开开局页 S 窗、都把 `overwrite` 复位；
+    4. 建档载荷里**没有** `expected_revision`（旧档已经不在了），且进棋盘之前先关窗。
+    """
+    lobby = (STATIC_DIR / "script-lobby.js").read_text(encoding="utf-8")
+    new = _function_source(lobby, "scriptNewScript")
+    assert "scriptOverwriteNewScript" in new, (
+        f"「覆盖新开」要换成先删档再建档的那条路：{new}"
+    )
+    assert "state.script.overwrite = true" not in new, (
+        "覆盖不再靠 `overwrite` 标记造 `expected_revision`（那是旧口径）"
+    )
+
+    overwrite = _function_source(lobby, "scriptOverwriteNewScript")
+    assert "scriptAbandonSave" in overwrite, (
+        f"覆盖的第一步是删档（复用「放弃剧本」那一条端点）：{overwrite}"
+    )
+    assert "api/script-save" not in overwrite, (
+        f"删档端点只有一处（`scriptAbandonSave`），别在这里再发一条 DELETE：{overwrite}"
+    )
+    assert "scriptOpenPicker" in overwrite, f"删完之后走「新剧本」那两步：{overwrite}"
+    assert overwrite.index("scriptAbandonSave") < overwrite.index("scriptOpenPicker"), (
+        f"次序是**先删后建**：{overwrite}"
+    )
+    assert "scriptLobbyWindowReopen" in overwrite, (
+        f"收尾要重开开局页 S 窗（否则屏幕零变化）：{overwrite}"
+    )
+    assert overwrite.index("scriptLobbyWindowReopen") < overwrite.index(
+        "覆盖新开已中止"
+    ), "失败提示要写在窗**重开之后**（否则提示落在隐藏的面板里，看不见）"
+    assert overwrite.count("state.script.overwrite = false") >= 2, (
+        f"`overwrite` 无论成败都复位：{overwrite}"
+    )
+
+    reopen = _function_source(lobby, "scriptLobbyWindowReopen")
+    assert 'openLobbyWindow("script")' in reopen, (
+        f"重开的唯一入口是开局页那个开窗口（它顺手重画那一块）：{reopen}"
+    )
+
+    create = _function_source(lobby, "scriptCreateRun")
+    assert "expected_revision" not in create, (
+        f"旧档已经删掉 ⇒ 建档不再带覆盖凭据：{create}"
+    )
+    assert "panelClose()" in create and "restashLobbyWindows()" in create, (
+        f"进棋盘之前要关掉「剧本」S 窗（否则它浮在棋盘上）：{create}"
+    )
+    assert create.index("panelClose()") < create.index("scriptBoardShow(board)"), (
+        f"关窗必须在进棋盘之前：{create}"
     )
 
 

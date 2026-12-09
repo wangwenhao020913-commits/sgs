@@ -2074,10 +2074,17 @@ function scriptFaceRenderBattle(spec) {
   return null;
 }
 
-/** 重开待结算的战斗：重进**同一个**节点（服务端不重抽 `spec`、换一个新会话）。 */
+/** 重开待结算的战斗：重进**同一个**节点（服务端不重抽 `spec`、换一个新会话）。
+ *
+ *  票 03 B2：**先关窗再请求**。旧版把"收窗"押在成功路径上（`scriptBoardEnterNodeApply`
+ *  → 面重画 → 开窗 / 换牌桌），失败时窗还开着、`dismissible` 又是关的 ⇒ 卡在弹窗上。
+ *  现在窗先关掉：成功就换到牌桌（`scriptBoardEnterNode` 的既有收尾），失败只剩地图 +
+ *  一句 toast（纸面提示本身就是可关的），用户还能再点一次当前节点重开。
+ */
 function scriptFaceReopenBattle() {
   const node = scriptLoadoutPendingNode();
   if (!node) return null;
+  if (typeof scriptBoardWindowClose === "function") scriptBoardWindowClose();
   return scriptBoardEnterNode(node);
 }
 

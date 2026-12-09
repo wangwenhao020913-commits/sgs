@@ -853,6 +853,36 @@ function scriptPaperDeckle() {
 
 let SCRIPT_BOARD_PAN = { x: 0, base: 0, dragging: false, startX: 0, wired: false };
 
+/** 进棋盘的**镜头参数表**（票 03 D，用户 2026-12-09 三次裁定）。
+ *
+ *  - `fadeInMs` = **首次进入**时的**渐入**：整屏黑场在 `2000`ms 内淡到 0；
+ *  - `holdMs` = **首次进入这一轮**时先停多久（`3000`）。渐入与它**同起点** ⇒
+ *    「2s 由黑转亮 + 剩 1s 纯静止」正好填满这 3s 空档；
+ *    **其余时候归位不停顿、直接移动**（重进棋盘 / 拖过之后归位都是这一档）；
+ *  - `glideMs` = 归位时长（`2000`），**匀减速**（`easing`，唯一实现 `scriptBoardCameraEase`）；
+ *  - `homeMinPx` = **进棋盘**时「当前位置 ↔ 完美位置」相距超过这个数（CSS px）才归位。
+ *
+ *  三条纪律：① 全程**不阻操作**（不挂 `pointer-events`、不锁滚动，纸只是被 `transform` 挪）；
+ *  ② 用户拖纸即停（`wireScriptBoardPan` 的 pointerdown 走 `scriptBoardCameraCancel`）；
+ *  ③ 地图特效（仙人指路 / 大雾）也要挪纸 ⇒ 特效优先，那一拍不归位。
+ */
+const SCRIPT_BOARD_CAMERA = {
+  fadeInMs: 2000,
+  holdMs: 3000,
+  glideMs: 2000,
+  easing: "easeOutCubic",
+  homeMinPx: 150,
+};
+
+/** 镜头那一拍：rAF 句柄 + 代次（换拍即作废旧回调）+ 停表 + 完美位置 / 已"首次进入"的那一轮。 */
+let SCRIPT_BOARD_CAMERA_STATE = {
+  frame: 0,
+  token: 0,
+  cancelled: false,
+  perfect: null,
+  runId: "",
+};
+
 /** 平移范围：纸（`.script-board-scroll`，宽 114%）比棋盘区宽出来的那一截，左右各半。
  *  初始停在正中（0）——与原型 `.map-scroll { left: -7%; width: 114% }` 同一条。 */
 function scriptPaperPanBounds() {
@@ -873,6 +903,248 @@ function scriptPaperApplyPan(x) {
   SCRIPT_BOARD_PAN.x = value;
   scroll.style.transform = `translateX(${Math.round(value)}px)`;
   return value;
+}
+
+/** 纸内某个 x（节点中心，纸内坐标）摆到舞台正中的平移值；量不到几何时回 `null`（调用方不挪纸）。
+ *
+ *  纸在 scroll 里左右各留 20dsu ⇒ `pan = scrollW/2 - pad - cellX`（`pad` = 撕边内缩）。
+ *  这条公式只有这一份：地图特效（`scriptBoardPanToFx`）与进棋盘的镜头（`scriptBoardCameraStart`）
+ *  都读它，别再各推一次。
+ */
+function scriptPaperPanToCell(cellX) {
+  const stage = $("script-board-stage");
+  const scroll = $("script-board-scroll");
+  const paper = $("script-paper");
+  if (!stage || !scroll) return null;
+  const stageW = Number(stage.clientWidth) || 0;
+  const scrollW = Number(scroll.offsetWidth) || 0;
+  const paperW = Number(paper && paper.offsetWidth) || 0;
+  if (!stageW || !scrollW) return null;
+  const pad = Math.max(0, (scrollW - paperW) / 2);
+  return scrollW / 2 - pad - (Number(cellX) || 0);
+}
+
+/** 把平移值夹进纸的平移范围（唯一的夹取实现：`scriptPaperApplyPan` 与镜头都读它）。 */
+function scriptPaperClampPan(x) {
+  const { min, max } = scriptPaperPanBounds();
+  return Math.max(min, Math.min(max, Number(x) || 0));
+}
+
+function scriptPaperApplyPan(x) {
+  const scroll = $("script-board-scroll");
+  if (!scroll) return null;
+  const value = scriptPaperClampPan(x);
+  SCRIPT_BOARD_PAN.x = value;
+  scroll.style.transform = `translateX(${Math.round(value)}px)`;
+  return value;
+}
+
+/** 纸内某个 x（节点中心，纸内坐标）摆到舞台正中的平移值；量不到几何时回 `null`（调用方不挪纸）。
+ *
+ *  纸在 scroll 里左右各留 20dsu ⇒ `pan = scrollW/2 - pad - cellX`（`pad` = 撕边内缩）。
+ *  这条公式只有这一份：地图特效（`scriptBoardPanToFx`）与镜头（`scriptBoardCameraPan`）都读它。
+ */
+function scriptPaperPanToCell(cellX) {
+  const stage = $("script-board-stage");
+  const scroll = $("script-board-scroll");
+  const paper = $("script-paper");
+  if (!stage || !scroll) return null;
+  const stageW = Number(stage.clientWidth) || 0;
+  const scrollW = Number(scroll.offsetWidth) || 0;
+  const paperW = Number(paper && paper.offsetWidth) || 0;
+  if (!stageW || !scrollW) return null;
+  const pad = Math.max(0, (scrollW - paperW) / 2);
+  return scrollW / 2 - pad - (Number(cellX) || 0);
+}
+
+/** 镜头允许的平移范围：**纸必须盖满舞台**（抵住地图边界就停，不把纸拖出屏幕留半屏空白）。
+ *
+ *  与手拖的 `scriptPaperPanBounds`（±半截纸宽，纸沿还各留 20dsu 撕边）差一个 `pad`：
+ *  镜头是给玩家"看地图"的，最右列的节点**不会**被强行摆到正中——镜头的**中心**按节点算，
+ *  实际落点按这条范围夹（用户 2026-12-09：「实际镜头要考虑地图边界」）。
+ *
+ *  读数与 `scriptGraphLayout` 的纸宽 / `scriptBoardRender` 的 `left/width` 同源：
+ *  scroll 左沿在舞台坐标里是 `-(scrollW-stageW)/2`，纸再内缩 `pad`。
+ *  纸比舞台还窄（极端窄窗）⇒ 只能停在正中（`{min:0, max:0}`），镜头因此不会动。
+ */
+function scriptPaperCameraPanBounds() {
+  const stage = $("script-board-stage");
+  const scroll = $("script-board-scroll");
+  const paper = $("script-paper");
+  if (!stage || !scroll) return null;
+  const stageW = Number(stage.clientWidth) || 0;
+  const scrollW = Number(scroll.offsetWidth) || 0;
+  const paperW = Number(paper && paper.offsetWidth) || 0;
+  if (!stageW || !scrollW || !paperW) return null;
+  const pad = Math.max(0, (scrollW - paperW) / 2);
+  const half = Math.max(0, scrollW - stageW) / 2;
+  const max = half - pad;
+  const min = stageW - paperW + half - pad;
+  if (max < min) return { min: 0, max: 0 };
+  return { min, max };
+}
+
+/** 把纸内某个 x 换算成**镜头**平移值（先把节点摆正中，再夹进地图边界）；量不到几何回 `null`。 */
+function scriptBoardCameraPan(cellX) {
+  const raw = scriptPaperPanToCell(cellX);
+  const bounds = scriptPaperCameraPanBounds();
+  if (raw === null || !bounds) return null;
+  return Math.max(bounds.min, Math.min(bounds.max, raw));
+}
+
+/** 匀减速（ease-out）：`1 - (1-t)^3`——起手最快、收尾最慢，与 `SCRIPT_BOARD_CAMERA.easing` 同档。 */
+function scriptBoardCameraEase(t) {
+  const rest = 1 - Math.max(0, Math.min(1, Number(t) || 0));
+  return 1 - rest * rest * rest;
+}
+
+/** 停下正在跑的归位（拖纸 / 换拍 / 换局都从这里过）。 */
+function scriptBoardCameraCancel() {
+  SCRIPT_BOARD_CAMERA_STATE.cancelled = true;
+  SCRIPT_BOARD_CAMERA_STATE.token += 1;
+  const frame = SCRIPT_BOARD_CAMERA_STATE.frame;
+  SCRIPT_BOARD_CAMERA_STATE.frame = 0;
+  if (frame && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(frame);
+  }
+  return null;
+}
+
+/** 「当前节点」的 id：`pending` → 棋盘体的 `current` → **开始节点**（第 0 列）。
+ *
+ *  刚开档时服务端说"还没进过本大节"（`current_node` 回 `None`，棋盘体里没有一格带
+ *  `current`）——那正是用户口径里的「**开始节点**」：一步都还没走，镜头该归位到入口那一格。
+ *  多入口时取棋盘体载荷顺序的第一格（前端不另挑"最像入口"的那一格）。
+ *
+ *  注意 `pending` 那一格正是棋盘体里 `current: true` 的那一格（服务端 `_board` 同一个判据），
+ *  故待结算期间这里点到的就是玩家脚下那一格。
+ */
+function scriptBoardCameraTargetId(board) {
+  const nodes = (board && board.nodes) || [];
+  const pending = board && board.pending
+    ? String(board.pending.node_id || "").split("/").pop()
+    : "";
+  if (pending) return pending;
+  const current = nodes.find((node) => node && node.current);
+  if (current) return String(current.id || "");
+  const start = nodes.find((node) => node && Number(node.col) === 0) || null;
+  return start ? String(start.id || "") : "";
+}
+
+/** 布局里的**最右**一格（首次进棋盘时当前位置落在这里）。 */
+function scriptBoardCameraRightest(layout) {
+  const boxes = ((layout && layout.nodes) || []).filter((box) => box && Number.isFinite(box.cellX));
+  if (!boxes.length) return null;
+  return boxes.reduce((best, box) => (box.cellX > best.cellX ? box : best), boxes[0]);
+}
+
+/** **镜头完美位置** = 当前节点居中，**夹进地图边界**（抵住边就停在边界上）；量不到几何回 `null`。 */
+function scriptBoardCameraPerfect(layout, board) {
+  const id = scriptBoardCameraTargetId(board);
+  const boxes = ((layout && layout.nodes) || []).filter((box) => box && Number.isFinite(box.cellX));
+  const target = boxes.find((box) => String(box.id) === id) || null;
+  if (!target) return null;
+  return scriptBoardCameraPan(target.cellX);
+}
+
+/** **镜头归位**：从 `from` 匀减速 `glideMs` 走到 `to`；`holdMs > 0` 时先原地停那么久。
+ *
+ *  不阻操作、不锁滚动：整段只改纸的 `transform`。返回读数 `{from, to, holdMs, homing, token}`
+ *  （烟测 / 排障读它，不读墙钟）。
+ */
+function scriptBoardCameraHome(from, to, holdMs) {
+  scriptBoardCameraCancel();
+  SCRIPT_BOARD_CAMERA_STATE.cancelled = false;
+  SCRIPT_BOARD_CAMERA_STATE.token += 1;
+  const token = SCRIPT_BOARD_CAMERA_STATE.token;
+  const hold = Math.max(0, Number(holdMs) || 0);
+  const raf = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+    ? window.requestAnimationFrame.bind(window)
+    : null;
+  if (!raf) {
+    // 没有 rAF 的环境（非浏览器 / 垫片缺件）：直接落在完美位置，不假装补间。
+    scriptPaperApplyPan(to);
+    return { from, to, holdMs: hold, homing: false, token };
+  }
+  const clock = () => (typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now());
+  const started = clock();
+  const frame = () => {
+    if (SCRIPT_BOARD_CAMERA_STATE.token !== token || SCRIPT_BOARD_CAMERA_STATE.cancelled) {
+      SCRIPT_BOARD_CAMERA_STATE.frame = 0;
+      return null;
+    }
+    const elapsed = Math.max(0, clock() - started);
+    if (elapsed >= hold) {
+      const t = Math.min(1, (elapsed - hold) / SCRIPT_BOARD_CAMERA.glideMs);
+      scriptPaperApplyPan(from + (to - from) * scriptBoardCameraEase(t));
+      if (t >= 1) {
+        SCRIPT_BOARD_CAMERA_STATE.frame = 0;
+        return null;
+      }
+    }
+    SCRIPT_BOARD_CAMERA_STATE.frame = raf(frame);
+    return null;
+  };
+  SCRIPT_BOARD_CAMERA_STATE.frame = raf(frame);
+  return { from, to, holdMs: hold, homing: true, token };
+}
+
+/** 一拍棋盘之后的镜头裁决（票 03 D 的四条，用户 2026-12-09 重述）。
+ *
+ *  1. **完美位置** = 当前节点居中；**点击进入节点**（棋盘体带上 `pending`）就跟着重设；
+ *  2. **当前位置**：**首次进入这一轮**时定在**最右节点居中**；之后每次进棋盘都保留
+ *     （玩家拖到哪儿就在哪儿）。**退出节点**（上一拍在节点里、这一拍回到地图）时
+ *     当前位置**重设为当前节点**（= 完美位置）；
+ *  3. **归位** = 从当前位置匀减速 `glideMs` 到完美位置；只有**首次进入**时先停 `holdMs`
+ *     （3s 看全貌），其余时候直接移动；拖纸即停；
+ *  4. 只有**进棋盘**那一拍、且两处相距 **> `homeMinPx`** 才归位（页内重画 / 刷新不归位）。
+ */
+function scriptBoardCameraSync(layout, board, options) {
+  const opts = options || {};
+  const perfect = scriptBoardCameraPerfect(layout, board);
+  if (perfect === null) return null;
+  SCRIPT_BOARD_CAMERA_STATE.perfect = perfect;
+  const runId = String((board && board.run_id) || "");
+  const first = SCRIPT_BOARD_CAMERA_STATE.runId !== runId;
+  SCRIPT_BOARD_CAMERA_STATE.runId = runId;
+  /* 退出节点：上一拍在节点里、这一拍回到地图 ⇒ 当前位置 := 当前节点（不是补间，是重设）。 */
+  if (opts.hadPending && !board.pending) {
+    scriptBoardCameraCancel();
+    scriptPaperApplyPan(perfect);
+    return { perfect, current: SCRIPT_BOARD_PAN.x, homing: false, first };
+  }
+  if (!opts.entering) return { perfect, current: SCRIPT_BOARD_PAN.x, homing: false, first };
+  // 首次进入这一轮：当前位置 = 最右节点居中（同样是"切"，没有补间；同样受地图边界夹取）。
+  if (first) {
+    const rightest = scriptBoardCameraRightest(layout);
+    const right = rightest ? scriptBoardCameraPan(rightest.cellX) : null;
+    if (right !== null) scriptPaperApplyPan(right);
+  }
+  const current = Number(SCRIPT_BOARD_PAN.x) || 0;
+  // 4. 相距不超过 `homeMinPx` 就不归位（玩家拖出来的小偏移要留着）。
+  if (Math.abs(current - perfect) <= SCRIPT_BOARD_CAMERA.homeMinPx) {
+    return { perfect, current, homing: false, first };
+  }
+  // 3. 归位：首次进入先停 3s（渐入 2s + 静止 1s，看全貌），其余时候直接走。
+  const hold = first ? SCRIPT_BOARD_CAMERA.holdMs : 0;
+  if (hold > 0) {
+    scriptBoardFadeIn(SCRIPT_BOARD_CAMERA.fadeInMs);
+    scriptBoardOpenSfx();
+  }
+  return scriptBoardCameraHome(current, perfect, hold);
+}
+
+/** 开幕声（票 03 D / 用户 2026-12-09）：与渐入**同起点**响一声 `voices/start_bang.mp3`。
+ *
+ *  模块缺件 / 没有 `Audio` / 自动播放被拒都静默（`sfx-board-open.js` 自己吞掉）——画面照旧。
+ *  只有**首次进入这一轮**且真的要归位时才响：页内重画、拖过之后重返、退出节点都不响。
+ */
+function scriptBoardOpenSfx() {
+  if (typeof SgsBoardOpenSfx === "undefined" || !SgsBoardOpenSfx) return null;
+  if (typeof SgsBoardOpenSfx.bang !== "function") return null;
+  return SgsBoardOpenSfx.bang();
 }
 
 /** 画完之后把纸摆好：**换了一轮**才停回正中（`pan = 0`），同一轮重画保留玩家拖到的位置。
@@ -898,6 +1170,9 @@ function wireScriptBoardPan() {
   const paper = $("script-paper");
   grab.addEventListener("pointerdown", (event) => {
     if (event.button !== undefined && event.button !== 0) return;
+    /* 票 03 D4：**拖拽地图即取消**进棋盘的镜头补间（并记住"已取消"——本次进棋盘不再自动补间）。
+       放在最前面：用户的手指一旦落下，纸就该听他/她的，不再被 rAF 抢着改 `transform`。 */
+    scriptBoardCameraCancel();
     SCRIPT_BOARD_PAN.dragging = true;
     SCRIPT_BOARD_PAN.startX = Number(event.clientX) || 0;
     SCRIPT_BOARD_PAN.base = Number(SCRIPT_BOARD_PAN.x) || 0;
@@ -1200,10 +1475,6 @@ function scriptBoardPanToFx(geom, fx) {
   const scroll = $("script-board-scroll");
   const paper = $("script-paper");
   if (!stage || !scroll || !paper || !geom || !fx) return null;
-  const stageW = Number(stage.clientWidth) || 0;
-  const scrollW = Number(scroll.offsetWidth) || 0;
-  const paperW = Number(paper.offsetWidth) || 0;
-  if (!stageW || !scrollW) return null;
   const xs = [];
   for (const id of fx.opened || []) {
     const box = geom.get(String(id));
@@ -1213,9 +1484,9 @@ function scriptBoardPanToFx(geom, fx) {
   if (from) xs.push(from.cellX);
   if (!xs.length) return null;
   const target = xs.reduce((sum, x) => sum + x, 0) / xs.length;
-  /* 纸在 scroll 里左右各留 20dsu：scroll 坐标 = 纸内坐标 + pad。 */
-  const pad = Math.max(0, (scrollW - paperW) / 2);
-  return scriptPaperApplyPan(scrollW / 2 - pad - target);
+  /* 落点公式只有一份（`scriptPaperPanToCell`）：与进棋盘的镜头同一条；量不到几何就不挪。 */
+  const pan = scriptPaperPanToCell(target);
+  return pan === null ? null : scriptPaperApplyPan(pan);
 }
 
 /** 画完之后播一遍特效（原型 `applyMapFx` 的后半段）：逐格迸光 → 说明签 →（雾）雾团 + 「雾」印。
@@ -1283,6 +1554,28 @@ function scriptBoardNode(nodeId) {
 function scriptBoardNodeName(node) {
   const room = (node && node.room) || {};
   return String(room.name || (node && node.id) || "");
+}
+
+/** 节点的**进度键**：服务端 `sgs.script.progress_key` 的 `"<layer_id>/<node_id>"`。
+ *
+ *  棋盘体只下发了 `layer.id` 与节点自己的 `id`，拼回来就是 `pending.node_id` 的同一串
+ *  （`script_runs.py:_board` 用的也是这个函数）。前端不猜层名，缺 `layer.id` 时退回裸 id。
+ */
+function scriptBoardNodeKey(node) {
+  const layer = (state.script && state.script.board && state.script.board.layer) || {};
+  const layerId = String(layer.id || "");
+  const nodeId = String((node && node.id) || "");
+  if (!nodeId) return "";
+  return layerId ? `${layerId}/${nodeId}` : nodeId;
+}
+
+/** 这一格是不是**当前待结算的那一格**（票 03 B 的唯一放行判据：进度键相等）。 */
+function scriptBoardIsPendingNode(node) {
+  const board = state.script && state.script.board;
+  const pending = (board && board.pending) || null;
+  if (!pending || !node) return false;
+  const key = scriptBoardNodeKey(node);
+  return Boolean(key) && String(pending.node_id || "") === key;
 }
 
 /** 已进入的节点：`pending.node_id` 是 `<layer_id>/<node_id>`，尾段才是层内 id。 */
@@ -1436,6 +1729,7 @@ function scriptBoardRender() {
  * 只认带 `nodes` 的棋盘体；`run_id` / `revision` 一并对齐到本地态（`state.script`）。
  */
 function scriptBoardShow(body) {
+  const previous = state.script.board;
   if (body && Array.isArray(body.nodes)) {
     state.script.board = body;
     if (body.run_id) state.script.runId = body.run_id;
@@ -1444,8 +1738,22 @@ function scriptBoardShow(body) {
   if (!state.script.board) return null;
   // 票 06：换局 / 换面 ⇒ 技能浮层先收（旧宿主马上要被重铺，别挂着一层过期的浮层）。
   if (typeof skillTipHide === "function") skillTipHide();
+  /* 票 03 D：「进棋盘」= 棋盘页由**藏**到显（从开局页 / 牌桌 / 编辑器回来）。页内重画
+     （结算回来、刷新、换节点）不算"进棋盘"，镜头归位只在进棋盘那一拍判。 */
+  const view = $("view-script-board");
+  const entering = Boolean(view && view.hidden);
+  /* 「退出节点」= 上一拍还在节点里、这一拍已经回到地图（结算 / 放弃之后）。 */
+  const hadPending = Boolean(previous && previous.pending);
+  /* 地图特效（仙人指路 / 大雾）自己也要挪纸（`scriptBoardPanToFx`）：两者抢同一个
+     `transform`，特效优先——那一拍不归位（用户 2026-12-03 的主诉是"特效在屏幕外播完"）。 */
+  const fxPending = Boolean(SCRIPT_BOARD_MAP_FX && SCRIPT_BOARD_MAP_FX.played !== true);
   show("view-script-board");
-  scriptBoardRender();
+  const drawn = scriptBoardRender();
+  /* 票 03 D：镜头排在画完之后——它要的是 `scriptGraphRender` 量出来的节点纸内中心坐标。
+     与墨圈并行、不阻操作：墨圈画布挂在纸面坐标系里，两者都是"纸在动"，不会互相打断。 */
+  if (drawn && !fxPending) {
+    scriptBoardCameraSync(drawn.layout, state.script.board, { entering, hadPending });
+  }
   // 票 22：整备面 / 当前节点的面读同一份棋盘体（`script-loadout.js`；调用时解析）。
   if (typeof scriptLoadoutSync === "function") scriptLoadoutSync();
   // 剧本商店票 02：摊位收起着（刷新 / 续档）时把「行商」木牌摆回来，展开的那一路则收掉它。
@@ -1512,8 +1820,11 @@ async function scriptBoardEnterNode(node) {
   if (SCRIPT_BOARD_ENTERING) return null;
   if (!node) return null;
   /* 点不动的节点（已过 / 在此 / 封路 / 未连通）= 摇晃 + 一句话（原型 `nodeHint`）：
-     **不**发请求、**不**放墨圈、**不**渐黑（旧版对任何节点都播 760ms 墨圈 + 黑屏）。 */
-  if (!node.available) {
+     **不**发请求、**不**放墨圈、**不**渐黑（旧版对任何节点都播 760ms 墨圈 + 黑屏）。
+     **唯一的放行**（票 03 B）：当前**待结算**的那一格——「重开这一场」要从这里进去，服务端
+     本来就不重抽（`script_runs.py` 的 enter 对同一节点复用 `spec`），故判据是
+     `pending.node_id === 进度键(node)`，与可到达集无关。 */
+  if (!node.available && !scriptBoardIsPendingNode(node)) {
     const text = scriptBoardNodeHintText(node);
     scriptBoardNodeShake(node);
     scriptBoardHint(text);
@@ -1588,20 +1899,60 @@ function scriptBoardTransition(target, ms) {
   return scriptBoardSleep(ms + 20);
 }
 
-/** 在节点图标外画一圈墨（84dsu）；找不到节点元素就立即返回。 */
+/** 首次进棋盘的**渐入**（票 03 D，用户 2026-12-09）：整屏**由黑转亮**，再接一段纯静止。
+ *
+ *  用的是**既有**那层全视口黑场 `#script-transition`（进节点的渐黑也用它，见
+ *  `scriptBoardTransition`）——不新增第二层遮罩。与镜头的 `holdMs` **同起点**：
+ *  `fadeInMs`（2s）渐亮 + 剩下的 1s 静止 = 那 3s 空档（首次进入时镜头原地不动）。
+ *
+ *  两条硬约束：① 同一任务里先置黑——玩家看到的第一帧就是黑的，不会先闪一下地图；
+ *  ② 全程 `pointer-events: none`——渐入只是"看得见的过渡"，不阻任何操作。
+ */
+function scriptBoardFadeIn(ms) {
+  const el = scriptBoardTransitionElement();
+  const duration = Math.max(0, Number(ms) || 0);
+  el.style.transition = "none";
+  el.style.opacity = "1";
+  el.style.pointerEvents = "none";
+  const brighten = () => {
+    el.style.transition = `opacity ${duration}ms linear`;
+    el.style.opacity = "0";
+    el.style.pointerEvents = "none";
+  };
+  const raf = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+    ? window.requestAnimationFrame.bind(window)
+    : null;
+  if (!raf) {
+    // 没有 rAF 的环境（非浏览器 / 垫片缺件）：直接亮起，不留一层黑。
+    brighten();
+    return null;
+  }
+  /* 两帧：先把"黑"那一帧提交出去，再从 1 淡到 0（同一帧里改两次会直接跳到 0，看不到渐亮）。 */
+  raf(() => raf(brighten));
+  return null;
+}
+
+/** 在节点图标外画一圈墨（84dsu）；找不到节点元素就立即返回。
+ *
+ *  **画布挂在纸面**（票 03 A / 用户 2026-12-09）：坐标是**纸内坐标**，量一次就够——760ms
+ *  演出里拖纸 / 居中 / 进棋盘的镜头补间都只是纸的 `transform`，墨圈与节点同一个坐标系，
+ *  自然跟手。挂在舞台上（量 `stage.getBoundingClientRect()`）的老写法在演出期间一拖就错位，
+ *  而"每次平移通知重算"又会在补间里读到半帧的布局。
+ */
 function scriptBoardPlayEnso(node, duration) {
   const stage = $("script-board-stage");
-  if (!stage || !node) return Promise.resolve(null);
+  const paper = $("script-paper");
+  if (!stage || !paper || !node) return Promise.resolve(null);
   const graph = $("script-board-graph");
   const button = graph && typeof graph.querySelector === "function"
     ? graph.querySelector(`[data-node-id="${String(node.id)}"] .script-node-button`)
     : null;
   if (!button) return Promise.resolve(null);
-  const stageRect = stage.getBoundingClientRect();
+  const paperRect = paper.getBoundingClientRect();
   const rect = button.getBoundingClientRect();
-  if (!rect.width || !stageRect.width) return Promise.resolve(null);
-  const x = rect.left - stageRect.left + rect.width / 2 + (stage.scrollLeft || 0);
-  const y = rect.top - stageRect.top + rect.height / 2 + (stage.scrollTop || 0);
+  if (!rect.width || !paperRect.width) return Promise.resolve(null);
+  const x = rect.left - paperRect.left + rect.width / 2;
+  const y = rect.top - paperRect.top + rect.height / 2;
   /* 参数照原型 `enterNode`：size 84、label「入」、`seed = hashStr(node.id)`（FNV-1a 的
      uint32 **原值**，不取模——取模会让笔触与原型不同）。另外落一枚「入 + 节点名」的纸签
      （原型 `.map-enter-label`：`<span>入</span><b>名字</b>`，位置由 CSS 给 50% / 45%），
@@ -1618,7 +1969,7 @@ function scriptBoardPlayEnso(node, duration) {
   label.appendChild(seal);
   label.appendChild(name);
   stage.appendChild(label);
-  const done = SgsEnso.play(stage, { x, y, size: 84, label: "入", duration, seed });
+  const done = SgsEnso.play(paper, { x, y, size: 84, label: "入", duration, seed });
   /* 墨圈画完就把**烘好的那一圈烙在节点上**（照原型 `proto.js:enterNode` 1016–1023：先
      `Enso.bake(84, hash, {label:"入", opacity:.82})`，`await Enso.play` 之后把这张图挂成
      `.node-ring`）。不烙的话，画布一撤、渐黑那 400ms 里节点是光的——「墨字落下就不该消失」。 */
@@ -2175,9 +2526,11 @@ function scriptBoardFaceWindowOpen() {
   return scriptBoardWindowOpen("script-face", {
     title: "当前节点",
     hint: node ? `${scriptBoardNodeName(node)}（结算之后回到棋盘）` : "结算之后回到棋盘",
-    // 节点进行中（`pending` 在）= 这一扇是**强制面**：转化台 / 事件 / 商店都只有这一条入口，
-    // 关掉之后没有任何路径会重开它（用户 2026-12-03 实机踩到）。落定之后仍可随手关。
-    dismissible: !pending,
+    /* 票 03 B3：**能不能进**与**能不能关**解耦——待结算期间也给关闭出口（关窗只回地图、
+       不清 `pending`；重开的入口 = 地图上那颗当前节点，`scriptBoardEnterNode` 放行
+       待结算节点）。2026-12-03 的实机卡死是「关闭键按 `pending` 判 + 节点面又进不去」，
+       两件事一起修才有这条路可走。 */
+    dismissible: true,
   });
 }
 

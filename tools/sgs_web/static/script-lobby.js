@@ -110,6 +110,16 @@ function scriptHint(text) {
   return text || "";
 }
 
+/** 提示行的**当前**那句（只读；写入口仍是 `scriptHint`）。
+ *
+ *  票 03 C：重开面板窗会 `scriptRender()` 一遍、把提示行刷成三态那句，故"失败原话"要先读
+ *  出来、重开之后再写回去——否则用户看到的是一句被吞掉原因的三态描述。
+ */
+function scriptHintText() {
+  const node = $("script-hint");
+  return node ? String(node.textContent || "") : "";
+}
+
 /** 三态描述（每次重画都先落这一句，动作回执在重画**之后**覆盖它）。 */
 function scriptStatusHint(view) {
   if (view.broken) return "存档坏了：先「从我上一份恢复」或「放弃存档」。";
@@ -339,9 +349,9 @@ async function scriptNewScript() {
           label: "覆盖新开",
           run: () => {
             scriptCloseConfirm();
-            // 覆盖的凭据 = 刚才那份档的 revision（服务端 revision 对不上就 409）。
-            state.script.overwrite = true;
-            return scriptOpenPicker();
+            // 票 03 C（用户 2026-12-09）：覆盖 = **删主档 + 备份再建**，不再拿旧 revision
+            // 硬造覆盖（那条路要求旧档一字不动地活着，而"删干净再建"才是用户要的事实）。
+            return scriptOverwriteNewScript();
           },
         },
         {
@@ -361,18 +371,64 @@ async function scriptNewScript() {
   return scriptOpenPicker();
 }
 
+/** 把开局页的「剧本」S 窗重新打开（票 03 C：覆盖新开 / 失败提示的落点）。
+ *
+ *  为什么必须显式开：`scriptCloseConfirm()` 会把 `#script-panel` 送回隐藏的寄存格
+ *  （`lobby.js:restashLobbyWindows`），之后 3 选 1 那一段只改本地态 + `scriptRender()`
+ *  ——**不重开窗**，屏幕就一点变化都没有（用户 2026-12-03 的主诉）。开窗口只认
+ *  `lobby.js:openLobbyWindow` 这一份（它顺手重画那一块，故提示也落得进去）。
+ */
+function scriptLobbyWindowReopen() {
+  if (typeof openLobbyWindow === "function") return openLobbyWindow("script");
+  return null;
+}
+
+/** 「覆盖新开」= **先删档、再建档**（票 03 C / 用户 2026-12-09 裁定）。
+ *
+ *  两条请求，各走既有的端点：
+ *   ① `DELETE /api/script-save?expected_revision=N`——与「放弃剧本」**同一条**端点，
+ *      主档与 `.bak` 一起没（服务端 `_delete_files`）；删失败即**中止**（旧档还在，
+ *      覆盖会撞 409），提示落在刚重开的窗里；
+ *   ② `POST /api/script-roster` 起走「新剧本」那两步（选剧本 → 3 选 1 → `POST /api/script-runs`）。
+ *  收尾无论成败都重开开局页 S 窗，并把 `overwrite` 复位。
+ */
+async function scriptOverwriteNewScript() {
+  if (state.script.busy) return null;
+  state.script.overwrite = true;
+  // ① 删旧档（主档 + 备份）。回 null = 删除失败（原话刚写进提示行）。
+  const removed = await scriptAbandonSave();
+  if (!removed) {
+    // 重开会把提示行刷成三态那句 ⇒ 先把失败原话留住，再重开、再写。
+    const reason = scriptHintText();
+    state.script.overwrite = false;
+    scriptLobbyWindowReopen();
+    return scriptHint(reason ? `覆盖新开已中止：${reason}` : "覆盖新开已中止：旧档原样保留。");
+  }
+  // ② 旧档已经没了 ⇒ 建档就是"第一次建档"（不再带 expected_revision）。
+  const body = await scriptOpenPicker();
+  if (!body) {
+    const reason = scriptHintText();
+    state.script.overwrite = false;
+    scriptLobbyWindowReopen();
+    return scriptHint(reason || "剧本清单没读到：旧档已删除，可以再点一次「新剧本」。");
+  }
+  scriptLobbyWindowReopen();
+  state.script.overwrite = false;
+  scriptHint("旧档（连备份）已删除：选一部剧本，开新的一轮。");
+  return body;
+}
+
 /** 「开档」：唯一的一次建档写（`POST /api/script-runs`）。
  *
- * 有旧档（覆盖）时带 `expected_revision`；没有则**不带**（服务端把它当"第一次建档"）。
+ *  载荷**只有** `script_id` + `chosen_hero`：票 03 C 起「覆盖新开」先删档再走这条路，
+ *  到这里旧档已经不存在 ⇒ 服务端一律按"第一次建档"处理（不再有 `expected_revision`
+ *  这种"覆盖凭据"）。
  */
 async function scriptCreateRun() {
   const scriptId = state.script.scriptId;
   const hero = state.script.hero;
   if (!scriptId || !hero || state.script.busy) return null;
   const payload = { script_id: scriptId, chosen_hero: hero };
-  if (state.script.overwrite && Number.isInteger(state.script.revision)) {
-    payload.expected_revision = state.script.revision;
-  }
   state.script.busy = true;
   scriptRender();
   let board = null;
@@ -390,6 +446,11 @@ async function scriptCreateRun() {
     state.script.overwrite = false;
     scriptAdoptBoard(board);
     scriptRender();
+    /* 票 03 C：建档是从「剧本」S 窗里点的（那扇窗占着单槽位）——进棋盘之前先关窗 + 把
+       三块送回寄存格，否则开局页的窗会浮在棋盘上（用户口径「直接进新剧本」= 看见棋盘）。
+       与 `scriptContinueRun` 同一条收尾（那边是 M8 票 37 踩出来的同一个坑）。 */
+    if (typeof panelClose === "function") panelClose();
+    if (typeof restashLobbyWindows === "function") restashLobbyWindows();
     // 票 21：建局成功后直接进棋盘（棋盘体的唯一渲染口在 `script-board.js`）。
     scriptBoardShow(board);
   } else {

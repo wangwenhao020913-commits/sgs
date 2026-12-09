@@ -1582,6 +1582,9 @@ const scriptCall = (name, ...args) => {
 };
 const scriptCreatesSince = (from) =>
   calls.slice(from).filter((call) => call.method === "POST" && call.path === "/api/script-runs");
+/** 删档调用（`DELETE /api/script-save…`）：票 03 C 起「覆盖新开」也走这一条端点。 */
+const scriptSavesDeletedSince = (from) => calls.slice(from)
+  .filter((call) => call.method === "DELETE" && call.path.startsWith("/api/script-save"));
 const scriptRunPostsSince = (from, suffix) =>
   calls.slice(from).filter((call) => call.method === "POST" && call.path.endsWith(suffix));
 const scriptChoice = (attr, value) => Array.from($("script-choices").children)
@@ -1803,25 +1806,38 @@ check("M7-20t 撞旧档「取消」= 什么都不发生（零请求、不删档�
   && existsSync(SCRIPT_SAVE_FILE),
   `零请求=${cancelWasQuiet} revision=${scriptSave().revision}`);
 
-// 「覆盖新开」⇒ 进 3 选 1，建档带 expected_revision（覆盖旧档的唯一凭据）。
+// 「覆盖新开」⇒ 先删旧档（连备份）、再进 3 选 1（票 03 C：不再用 expected_revision 硬造覆盖）。
 scriptMark = calls.length;
 await scriptClick($("btn-script-new"));
 await scriptClick(scriptConfirmAction("覆盖新开"));
-check("M7-20u 「覆盖新开」⇒ 进 3 选 1（只读一次剧本清单，此刻仍没写档）",
-  scriptRunPostsSince(scriptMark, "/api/script-roster").length === 1
+const overwriteDelete = scriptSavesDeletedSince(scriptMark);
+check("M7-20u 「覆盖新开」= 先删旧档再进 3 选 1（删档走既有端点、带旧 revision；主档已消失、此刻仍没写档）",
+  overwriteDelete.length === 1
+  && overwriteDelete[0].path === `/api/script-save?expected_revision=${existing.revision}`
+  && scriptRunPostsSince(scriptMark, "/api/script-roster").length === 1
   && scriptCreatesSince(scriptMark).length === 0
-  && $("script-picker").hidden === false,
-  `roster=${scriptRunPostsSince(scriptMark, "/api/script-roster").length}`);
+  && !existsSync(SCRIPT_SAVE_FILE)
+  && $("script-picker").hidden === false
+  // 窗必须**重新打开**：票 03 C 的根因就是「关窗之后只置 pickerOpen、不重开 ⇒ 屏幕零变化」。
+  && $("script-confirm").hidden === false
+  && $("script-confirm").getAttribute("data-dialog") === "script"
+  && Array.from($("script-confirm-body").children).includes($("script-panel")),
+  `DELETE=${JSON.stringify(overwriteDelete.map((call) => call.path))}`
+    + ` roster=${scriptRunPostsSince(scriptMark, "/api/script-roster").length}`
+    + ` 档在=${existsSync(SCRIPT_SAVE_FILE)} 窗开=${$("script-confirm").hidden === false}`);
 await scriptClick(scriptChoice("data-script-id", chosenScript && chosenScript.id));
 await scriptClick(scriptChoice("data-hero-id", rosterHeroes[1]));
 scriptMark = calls.length;
 await scriptClick($("btn-script-picker-go"));
 const overwriteCalls = scriptCreatesSince(scriptMark);
-check("M7-20v 「覆盖新开」的建档带 expected_revision（旧档 revision），新档换 run_id",
+check("M7-20v 「覆盖新开」的建档**不带** expected_revision（旧档已经删掉），新档换 run_id、直接进棋盘",
   overwriteCalls.length === 1
-  && overwriteCalls[0].body.expected_revision === existing.revision
+  && overwriteCalls[0].body.expected_revision === undefined
   && overwriteCalls[0].body.chosen_hero === rosterHeroes[1]
-  && scriptSave().status === "ok" && scriptSave().run_id !== existing.run_id,
+  && scriptSave().status === "ok" && scriptSave().run_id !== existing.run_id
+  // 进棋盘之前先把「剧本」S 窗关掉（否则开局页的窗会浮在棋盘上）。
+  && $("script-confirm").hidden === true
+  && $("view-script-board").hidden === false,
   JSON.stringify(overwriteCalls[0] && overwriteCalls[0].body));
 
 // 「继续旧档」⇒ 直接续，不建档、不删档。
@@ -2307,6 +2323,22 @@ check("M7-21v 点可到达节点 = 一条 POST …/nodes/a1（expected_revision 
   && stateHost(cellOf("a1")).classList.contains("st-current")
   && $("script-board-hint").textContent.includes("已进入「残破的村庄」"),
   `calls=${enterCalls.length} pending=${ui.state.script.board.pending && ui.state.script.board.pending.node_id}`);
+
+/* 票 03 B：**当前待结算**的那一格也要能进去——「重开这一场」的入口就在地图上（服务端
+ * 同一节点再进不重抽）。旧版这里恒摇晃 + toast：`available` 在 `pending` 非空时为空集。 */
+const reenterRevision = ui.state.script.board.revision;
+scriptMark = calls.length;
+await scriptClick(cellButton(cellOf("a1")));
+const reenterCalls = calls.slice(scriptMark).filter(
+  (call) => call.method === "POST" && call.path === `/api/script-runs/${boardRunId}/nodes/a1`,
+);
+check("M7-21v2 点**当前待结算**节点 = 再进一次（一条 POST …/enter、不摇晃；服务端不重抽、不写档）",
+  reenterCalls.length === 1
+  && !cellOf("a1").classList.contains("shake")
+  && ui.state.script.board.pending.node_id === "b1/a1"
+  && ui.state.script.board.revision === reenterRevision,
+  `enter=${reenterCalls.length} shake=${cellOf("a1").classList.contains("shake")}`
+    + ` revision=${ui.state.script.board.revision}/${reenterRevision}`);
 
 scriptMark = calls.length;
 await scriptClick(cellButton(cellOf("d1")));
@@ -34835,6 +34867,45 @@ check("M7-22t 续档 / 刷新后的待结算战斗（棋盘体没有 session_id�
   && $("script-face-text").textContent.includes("还没开到牌桌上"),
   `action="${faceGo() && faceGo().textContent}"`);
 
+/* 票 03 B：点一下 = **先关窗、再发一条 `POST …/enter`**（旧版这里点不动：待结算节点恒不在
+ * 可到达集，`scriptBoardEnterNode` 在发请求之前就 return，而窗又关不掉 ⇒ 卡在弹窗上）。
+ * 这一格故意把 `run_id` 指到不存在的局：走的是**失败路径**——正好钉住"收窗不押在成功上"
+ * （关窗之后只剩地图 + 一句 toast），也不会改动后文要用的那份真 run。 */
+const reopenBoard = JSON.parse(JSON.stringify(resumedBoard));
+reopenBoard.run_id = "probe-missing-run";
+ui.scriptBoardShow(reopenBoard);
+const reopenWindowOpen = dialog().hidden === false && $("script-confirm-close").hidden === false;
+const reopenToastsBefore = (($("script-board-toasts") || { children: [] }).children || []).length;
+scriptMark = calls.length;
+await scriptClick(faceGo());
+const reopenEnterCalls = calls.slice(scriptMark).filter(
+  (call) => call.method === "POST" && call.path === "/api/script-runs/probe-missing-run/nodes/b1");
+const reopenToastsAfter = (($("script-board-toasts") || { children: [] }).children || []).length;
+const reopenPendingKept = Boolean(ui.state.script.board.pending)
+  && ui.state.script.board.pending.spec.kind === "battle";
+const reopenWindowClosed = dialog().hidden === true;
+ui.scriptBoardShow(resumedBoard);   // 复原：后文（pendingClone / putBackpack）用的是真 run 的棋盘体
+check("M7-22t2 点「重开这一场」= 窗先关 + 一条 POST …/enter；失败只剩地图上的 toast、`pending` 不动",
+  reopenWindowOpen && reopenWindowClosed
+  && reopenEnterCalls.length === 1
+  && reopenPendingKept
+  && reopenToastsAfter > reopenToastsBefore,
+  `窗可关=${reopenWindowOpen} 点后收起=${reopenWindowClosed}`
+    + ` enter=${reopenEnterCalls.length} pending=${reopenPendingKept}`
+    + ` toast=${reopenToastsBefore}->${reopenToastsAfter}`);
+
+/* 票 03 B3：待结算期间节点窗**可以关**（关闭键不再按 `pending` 判）——关窗只回地图、
+ * 不清 `pending`，重开的入口就是地图上那颗当前节点。 */
+const faceWindowOpen = dialog().hidden === false && $("script-confirm-close").hidden === false;
+await scriptClick($("script-confirm-close"));
+check("M7-22t3 待结算期间节点窗有关闭出口：关掉之后 `pending` 不动、棋盘还在（重开入口 = 当前节点）",
+  faceWindowOpen
+  && dialog().hidden === true
+  && Boolean(ui.state.script.board.pending)
+  && $("view-script-board").hidden === false,
+  `可关=${faceWindowOpen} 关=${dialog().hidden === true}`
+    + ` pending=${ui.state.script.board.pending && ui.state.script.board.pending.node_id}`);
+
 // 单轮：同一份克隆、只给一轮候选（弹窗写「第 1/1 轮」）。票 10 起这是**强制选择面**（窗上
 // 没有关闭键），脚本直接走 `scriptCloseConfirm` 收窗 ⇒ 此刻零请求。
 pendingClone(
@@ -36608,6 +36679,35 @@ check("M7-29k 续档后的待结算战斗：面给「重开这一场」（会话
   && builtinSpecSame,
   `face=${$("script-face").getAttribute("data-face")} 重开=${builtinFaceText.includes("重开这一场")} specSame=${builtinSpecSame} text="${builtinFaceText.slice(0, 60)}"`);
 
+/* 票 03 B（用户 2026-12-03 复现配方第 2 条）：**点一下就得进得去**——旧版这里点不动
+ * （待结算节点恒不在可到达集，前端在发请求前就 return），节点窗又关不掉 ⇒ 卡在弹窗上。
+ * 现在：窗先关 → 一条 `POST …/enter` → 服务端换一个新会话 → 落到牌桌。 */
+const builtinReopenMark = calls.length;
+await scriptClick(faceGo());
+const builtinReopenCalls = calls.slice(builtinReopenMark).filter(
+  (call) => call.method === "POST"
+    && call.path === `/api/script-runs/${builtinBoard.run_id}/nodes/entry`);
+const builtinReopenState = {
+  enter: builtinReopenCalls.length,
+  session: typeof ui.state.sessionId === "string" && ui.state.sessionId.length > 0,
+  table: $("view-table").hidden === false,
+  windowClosed: $("script-confirm").hidden === true,
+  pendingKept: !!((ui.state.script.board || {}).pending),
+};
+check("M7-29k2 点「重开这一场」= 窗先关 + 一条 POST …/enter → 落到牌桌（不再摇晃、节点不重抽）",
+  builtinReopenState.enter === 1
+  && builtinReopenState.session
+  && builtinReopenState.table
+  && builtinReopenState.windowClosed
+  && builtinReopenState.pendingKept,
+  `enter=${builtinReopenState.enter} session=${builtinReopenState.session}`
+    + ` table=${builtinReopenState.table} 窗=${builtinReopenState.windowClosed}`
+    + ` pending=${builtinReopenState.pendingKept}`);
+// 收尾：这一场作废（后面几步要用干净的开局页 / 编辑器），内存里的牌桌会话一并摘掉。
+await ui.scriptSuspend(builtinBoard.run_id);
+ui.state.sessionId = null;
+ui.state.script.battle = null;
+
 // ---- ④ 编辑器：同一份内置库、同一个节点图渲染器 ----
 await discardScriptSave();
 await scriptCall("scriptEditorShow");
@@ -37488,20 +37588,21 @@ await clickAndWait($("btn-lobby-pool"));
   const bagLockedDuringNode = bagDuringNode === 1
     && byClass($("script-hud-actions"), "hud-bag")[0].getAttribute("data-locked") === "1";
   const faceOutsideView = html.indexOf('id="script-face"') > html.lastIndexOf("</main>");
-  // 节点进行中这一扇是**强制面**：窗上没有关闭键（2026-12-03 用户实机：转化台关掉之后再
-  // 也打不开——关窗只清 DOM，没有任何入口会重开它）。收窗仍走程序口，两块照旧回寄存格。
-  const faceSealed = $("script-confirm-close").hidden === true;
+  /* 票 03 B3（用户 2026-12-09）：节点进行中这一扇**有关闭键**——「能不能进」与「能不能关」
+     解耦，关窗只回地图、`pending` 不动（重开的入口 = 地图上那颗当前节点）。
+     旧口径（强制面、没有关闭键）是 2026-12-03 卡死的一半原因，本票连另一半一起修掉了。 */
+  const faceClosable = $("script-confirm-close").hidden === false;
   vm.runInContext("scriptBoardWindowClose()", context);
   const backToStash = $("script-face").parentNode === $("board-window-stash")
     && $("script-loadout").parentNode === $("board-window-stash");
   check("UI1-21 进入节点即开面板窗（节点的面在窗里、不在 #view-script-board 正文里）",
     hudReads && bagWindow && bagBack && windowFace && windowShape
     && bagLockedDuringNode
-    && faceOutsideView && faceSealed && backToStash,
+    && faceOutsideView && faceClosable && backToStash,
     `HUD=${hudReads} 背包窗=${bagWindow}/${bagBack} 窗里=${windowFace}`
       + ` 档=${$("script-confirm-window").getAttribute("data-size")}`
       + ` 节点内背包键=${bagDuringNode}/锁=${bagLockedDuringNode} 正文外=${faceOutsideView}`
-      + ` 强制面=${faceSealed}`
+      + ` 有关闭键=${faceClosable}`
       + ` 回寄存格=${backToStash}`);
   await discardScriptSave();
   unlinkSync(`${RUNS_DIR}/script-library.json`);
