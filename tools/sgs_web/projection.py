@@ -133,6 +133,7 @@ from .visibility import (
     deck_cards_visible,
     hero_zone_skill_id,
     identity_visible,
+    is_reveal_move,
     public_face_card_ids,
     tag_visible,
     visible_card_ids,
@@ -161,6 +162,7 @@ __all__ = [
     "STAGE_CAPTION_CLASSES",
     "decorate_records_captions",
     "decorate_records_designations",
+    "decorate_records_holds",
     "processing_entry_faces",
     "window_has_processing_legs",
     "query_context",
@@ -1139,6 +1141,52 @@ def decorate_records_designations(
         designations = by_seq.get(record.get("seq"))
         if designations is not None:
             record["designations"] = designations
+
+
+def decorate_records_holds(records: list[dict[str, Any]]) -> None:
+    """给网页 ``records`` 里的**展示 / 亮出**贴 ``hold_ms = 500 × (N + 1)``（票 07 / spec D8）。
+
+    ``hold_ms`` 是**播放参数**，与 ``tags`` / ``caption`` / ``designations`` 同一条纪律：
+    只改这一份网页载荷，不进记录流、不进引擎、不写录像——引擎 / AI 永不 sleep，播放层按
+    ``hold_ms × hold_rate`` 决定"这条记录在台上停多久才处理下一条"。
+
+    判据（唯一一份，形状判据住 :func:`sgs_web.visibility.is_reveal_move`）：
+
+    - ``show``（火攻 1 张 / 润微牌堆顶 N 张）⇒ 停；
+    - ``card_move`` 且 ``to_zone == processing`` 且 ``reason != USE``（五谷 / 涉猎 / 判定牌 /
+      判定区 / 蛊惑验明 = **亮出**）⇒ 停；
+    - 其余记录（含使用 / 打出的 hand → processing、牌堆 → 手牌、弃置……）**一个键都不加**。
+
+    N = 这条记录要显示的张数：牌面已下发的照数 ``cards``；被裁成张数的（隐藏 / 扣置 /
+    交换的混合移动）加 ``card_count``；【蛊惑】的声明牌面（``cards`` 全是 ``concealed``）
+    本身已是全部张数，不重复相加。N = 0（没有可显示的牌）时也不贴键。
+
+    **两条读取路径共用这一处计算**：实时视图（``serve.GameRegistry.view``）与回放
+    （``replay.load_run``）。回放页因此与实时局同一个停留时长，不必在前端另算一次。
+    """
+    for record in records:
+        if not isinstance(record, dict) or record.get("kind") != "delta":
+            continue
+        delta_type = record.get("delta_type")
+        if delta_type != "show" and not is_reveal_move(record):
+            continue
+        count = _display_card_count(record)
+        if count <= 0:
+            continue
+        record["hold_ms"] = 500 * (count + 1)
+
+
+def _display_card_count(record: Mapping[str, Any]) -> int:
+    """这条记录的**显示张数**（``cards`` + 被裁成张数的 ``card_count``；声明牌面不重复加）。"""
+    cards = [card for card in record.get("cards") or () if isinstance(card, Mapping)]
+    declared = bool(cards) and all(card.get("concealed") is True for card in cards)
+    hidden = 0
+    if not declared:
+        try:
+            hidden = max(0, int(record.get("card_count") or 0))
+        except (TypeError, ValueError):
+            hidden = 0
+    return len(cards) + hidden
 
 
 def snapshot_processing_captions(

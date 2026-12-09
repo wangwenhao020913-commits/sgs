@@ -29,6 +29,9 @@
 /** D8 的键与缺省值（``anim.ini`` 是同一份的磁盘副本；缺键时退回这里）。 */
 const animDefaults = {
   base_step: 100,
+  // shan-shenzhaoyun 票 07（spec D8）：展示 / 亮出硬停的速率因子。缺省 1；钳制
+  // `0.1..5` 在读者侧（`session.js:holdRate`），本文件只搬数字。
+  hold_rate: 1,
   flight_use: 180,
   flight_judge_reveal: 180,
   flight_draw: 220,

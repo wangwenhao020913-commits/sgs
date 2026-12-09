@@ -344,6 +344,11 @@ function stopReplayPlay() {
 function scheduleReplayTick() {
   const replay = state.replay;
   if (!replay || !replay.playing) return;
+  // 票 07（spec D8）：展示 / 亮出的硬停与实时页**同源**——`session.js:recordHoldMs` 读的
+  // 是服务端贴的 `hold_ms` 与 `anim.ini` 的 `hold_rate`（同一个 `holdRate()`），回放页不
+  // 另算一份。步长档是下限：停留比步长还短时仍按步长走（既有节奏不变）。
+  const current = replay.records[replay.index] || {};
+  const delay = Math.max(state.eventDelayMs, recordHoldMs(current));
   replay.timer = window.setTimeout(() => {
     replay.timer = null;
     if (!replay.playing || state.replay !== replay) return;
@@ -353,7 +358,7 @@ function scheduleReplayTick() {
     }
     replayStep(1);
     if (replay.playing) scheduleReplayTick();
-  }, state.eventDelayMs);
+  }, delay);
 }
 
 /** 播放 / 暂停：再点一次就停，**不会**叠出第二个计时器。 */

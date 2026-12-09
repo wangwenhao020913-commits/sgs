@@ -24572,6 +24572,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     "flight_stage_out", "fan_ms", "fan_px", "phase_float_ms",
     // 2026-12-02：剧本棋盘进节点的墨圈 / 渐黑 / 黑场保持（同一份 anim.ini）。
     "script_map_fade_ms", "script_map_enso_ms", "script_map_hold_ms",
+    // shan-shenzhaoyun 票 07：展示 / 亮出硬停的速率因子（同一份 anim.ini）。
+    "hold_rate",
   ];
   const defaults = ui.animDefaults;
   check("U4-01-init 内置默认含 D8 全部键、没有 debug_scale",
@@ -28647,7 +28649,7 @@ const clearAsk = () => {
  * 第 1 轮开始的【定乱】→ 点技能 + 「提交」（= 发动）→ 目标点座位 1 → 挑牌步
  * （`SELECT_CARDS` + `total=[1,3]`，真载荷）点两张 → **弹窗不消失**、提交键可点 →
  * 点「提交」→ 一条多张 `SelectCards{picks:[0,2]}` 上行 → 两张牌一起被展示
- * （两条 `card_reveal` delta）且一局继续推进。
+ * （两条 `show` delta；票 02 前是 `card_reveal`）且一局继续推进。
  *
  * 判据只读**真载荷**（`spec.total` / `slots` / `legal_actions` 都是引擎现算的），
  * 种子 1 扫得这份局面；换池 / 换 AI 档位后形状变了，下面的循环跳过不匹配的种子。
@@ -28759,7 +28761,7 @@ const clearAsk = () => {
       // 旧行为已经"点一张即提交"了：这个询问没了，提交与展示两条断言都不成立（不是跳过）。
       check("票 06-3 点「提交」= 一条多张 SelectCards（picks=[0,2]），逐字段命中 legal_actions",
         false, `挑牌步在点「提交」之前就被推进了（现在 seq=${ui.state.view && ui.state.view.pending ? ui.state.view.pending.seq : "null"}）`);
-      check("票 06-4 提交后两张牌**一起**被展示（两条 card_reveal），一局继续推进",
+      check("票 06-4 提交后两张牌**一起**被展示（两条 show），一局继续推进",
         false, "同上：询问换了，提交 / 展示不在这一步");
     } else {
       const submitMark = calls.length;
@@ -28777,17 +28779,18 @@ const clearAsk = () => {
             (candidate) => JSON.stringify(candidate) === JSON.stringify(action)),
         `answers=${posted.length} action=${JSON.stringify(action)}`);
 
-      // ⑤ 两张牌一张成果地展示（`card_reveal`）× 2；询问推进到下一步。
+      // ⑤ 两张牌一张成果地展示（票 02 起统一成 `show`）× 2；询问推进到下一步。
       const reveals = ui.state.logRecords.slice(recordMark)
-        .filter((record) => record && record.delta_type === "card_reveal"
+        .filter((record) => record && record.delta_type === "show"
           && Number(record.seat) === 1);
       const next = ui.state.view && ui.state.view.pending;
-      check("票 06-4 提交后两张牌**一起**被展示（两条 card_reveal），一局继续推进",
+      check("票 06-4 提交后两张牌**一起**被展示（两条 show），一局继续推进",
         reveals.length === 2
-          && reveals.every((record) => record.card && record.card.card_id !== undefined)
+          && reveals.every((record) => (record.cards || []).length > 0
+            && record.cards[0].card_id !== undefined)
           && (!next || next.seq !== pick.seq),
         `reveals=${reveals.length} `
-          + `cards=${JSON.stringify(reveals.map((record) => record.card && record.card.card_id))} `
+          + `cards=${JSON.stringify(reveals.map((record) => (record.cards || []).map((card) => card.card_id)))} `
           + `seq=${pick.seq}→${next ? next.seq : "null"}`);
     }
   }
@@ -39313,6 +39316,201 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
     ui.state.picks.length === 2, JSON.stringify(ui.state.picks));
   ui.state.picks = [];
   clearAsk();
+}
+
+/* ============ shan-shenzhaoyun 票 07：展示 / 亮出的硬停（`hold_ms` × `hold_rate`）============
+ *
+ * 判据只看**播放层的推进与输入锁**：带 `hold_ms` 的记录进入展示队列，下一条在
+ * `hold_ms × holdRate()` 到点前不处理；连续两条各停各的（不合并、不丢）；`hold_rate`
+ * 改小后时长成比例；回放页的下一拍读同一个 `recordHoldMs`。
+ *
+ * 时间不靠真实等待：`window.setTimeout` 只排队、`runEarliest` 按虚拟时钟跑最早到期的
+ * 那个，`Date.now` 同步到同一把虚拟钟（hold 队列的 `dueAt` 用它算）。
+ */
+{
+  const realDateNowHold = Date.now;
+  const holdClockBase = Date.now();
+  Date.now = () => holdClockBase + shimClock;
+  const runEarliestHold = () => {
+    for (;;) {
+      const entries = Array.from(timerDue.entries())
+        .sort((left, right) => left[1] - right[1] || left[0] - right[0]);
+      if (!entries.length) return false;
+      const [id, due] = entries[0];
+      if (!pendingTimers.has(id)) {
+        timerDue.delete(id);
+        timerDelays.delete(id);
+        continue;
+      }
+      const fn = pendingTimers.get(id);
+      pendingTimers.delete(id);
+      timerDelays.delete(id);
+      timerDue.delete(id);
+      if (due > shimClock) shimClock = due;
+      if (typeof fn !== "function") return false;
+      fn();
+      runFrame();
+      return true;
+    }
+  };
+  /** 跑到回放索引前进到 `target`；返回虚拟时钟走过的毫秒数。 */
+  const runUntilIndex = (target, limit = 200) => {
+    const startedAt = shimClock;
+    let steps = 0;
+    while (ui.state.playback && Number(ui.state.playback.index) < target && steps < limit) {
+      if (!runEarliestHold()) break;
+      steps += 1;
+    }
+    return shimClock - startedAt;
+  };
+  const drainHoldTimers = (limit = 300) => {
+    let steps = 0;
+    while (steps < limit && runEarliestHold()) steps += 1;
+    return steps;
+  };
+  const holdCard = (id, name) => synthCard(id, name);
+  const showRecord = (seq, cards, hold) => ({
+    kind: "delta", delta_type: "show", seq, frame_id: 0, depth: 1, seat: 0,
+    from_zone: { zone: "hand", seat: 0 }, cards, hold_ms: hold,
+  });
+  const holdFiller = (seq) => ({
+    kind: "delta", delta_type: "hp_change", seq, frame_id: 1, depth: 1,
+    seat: 1, before: 4, after: 4, amount: 0,
+  });
+  let holdSerial = 0;
+  const holdView = (session) => {
+    const out = synthView(null);
+    out.session_id = session;
+    out.snapshot.processing = [];
+    return out;
+  };
+  /** 一份干净会话 + 一批记录（与真服务端同形：`hold_ms` 已贴在 show / 亮出上）。 */
+  const feedHoldBatch = (records) => {
+    ui.flushPlayback();
+    drainHoldTimers();
+    ui.show("table");
+    ui.state.logRecords = [];
+    ui.state.narrative = [];
+    ui.state.narrativeShown = 0;
+    holdSerial += 1;
+    const session = `u-hold-${holdSerial}`;
+    ui.applyViewRaw({
+      ...holdView(session), cursor: 0, log_seq: 0, records: [], finished: false,
+    });
+    const cursor = records.reduce(
+      (max, record) => Math.max(max, Number(record.seq) || 0), 0);
+    ui.applyViewRaw({
+      ...holdView(session), cursor, log_seq: 0, records, finished: false,
+    });
+  };
+
+  const savedDelay = ui.state.eventDelayMs;
+  ui.state.eventDelayMs = 30;
+  try {
+    /* ---- ① 排队、输入锁、到点放行（两条连续 hold：1000 + 2000，各停各的）---- */
+    feedHoldBatch([
+      showRecord(10, [holdCard(11, "杀")], 1000),
+      holdFiller(12),
+      showRecord(13, [holdCard(14, "闪"), holdCard(15, "桃")], 2000),
+      holdFiller(16),
+    ]);
+    check("票 07-H1 首步前仍是回放态、队列未推进（0 条记录已处理）",
+      Boolean(ui.state.playback) && Number(ui.state.playback.index) === 0,
+      `index=${ui.state.playback && ui.state.playback.index}`);
+    runEarliestHold();
+    check("票 07-H2 展示记录处理完 ⇒ 下一步按 hold_ms×1 排（1000ms），输入被禁（牌桌仍可看）",
+      Boolean(ui.state.playback)
+        && Number(ui.state.playback.index) === 1
+        && latestTimerDelay() === 1000
+        && ui.selectionEnabled() === false
+        && $("btn-submit").disabled === true
+        && $("view-table").hidden === false,
+      `index=${ui.state.playback && ui.state.playback.index} delay=${latestTimerDelay()} `
+        + `select=${ui.selectionEnabled()} submit=${$("btn-submit").disabled}`);
+    const heldForFirst = runUntilIndex(2);
+    check("票 07-H3 第一条展示停满 1000ms 才轮到下一条（假时钟，无真实等待）",
+      heldForFirst === 1000 && Number(ui.state.playback.index) === 2,
+      `elapsed=${heldForFirst} index=${ui.state.playback && ui.state.playback.index}`);
+    const fillerStep = runUntilIndex(3);
+    check("票 07-H4 中间的普通记录只吃步长（30ms），不被上一条的展示停并进去",
+      fillerStep === 30 && latestTimerDelay() === 2000,
+      `elapsed=${fillerStep} nextDelay=${latestTimerDelay()}`);
+    const heldForSecond = runUntilIndex(4);
+    check("票 07-H5 第二条展示自己的 2000ms 随后整段生效（不合并、不丢）",
+      heldForSecond === 2000 && Number(ui.state.playback.index) === 4,
+      `elapsed=${heldForSecond} index=${ui.state.playback && ui.state.playback.index}`);
+    runUntilIndex(5);
+    check("票 07-H6 整批收尾也等最后一条的硬停放行后才提交（回放态解除 = 输入锁解除）",
+      ui.state.playback === null && ui.selectionEnabled() === true,
+      `playback=${Boolean(ui.state.playback)} select=${ui.selectionEnabled()}`);
+    check("票 07-H7 两条展示按记录顺序各处理一次（不合并成一条）",
+      ui.state.logRecords.filter((record) => record.delta_type === "show").length === 2
+        && ui.state.logRecords.filter((record) => record.delta_type === "show")
+          .map((record) => record.seq).join(",") === "10,13",
+      `shows=${ui.state.logRecords.filter((record) => record.delta_type === "show")
+        .map((record) => record.seq).join(",")}`);
+
+    /* ---- ② 回放页的下一拍 = 同一个 recordHoldMs（与实时页同一批记录同长）---- */
+    ui.flushPlayback();
+    drainHoldTimers();
+    ui.state.replay = {
+      name: "u-hold-replay",
+      meta: { seed: 1, player_count: 2, heroes: [], human_seat: 0 },
+      records: [
+        showRecord(30, [holdCard(31, "杀")], 1000),
+        showRecord(32, [holdCard(33, "闪")], 2000),
+      ],
+      narrative: [], index: 0, seats: null, query: null,
+      effectCards: [], revealedCards: [], appliedIndex: -1, playing: false, timer: null,
+    };
+    ui.toggleReplayPlay();
+    const replayFirst = latestTimerDelay();
+    runEarliestHold();
+    const replaySecond = latestTimerDelay();
+    check("票 07-H8 回放页复用 recordHoldMs：同一条记录的停留与实时页一致（1000 / 2000）",
+      replayFirst === 1000 && replaySecond === 2000
+        && vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context) === 1000,
+      `first=${replayFirst} second=${replaySecond} `
+        + `hold=${vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context)}`);
+    ui.stopReplayPlay();
+    ui.state.replay = null;
+
+    /* ---- ③ 改 hold_rate 后时长成比例（同一批记录、不改 JS）---- */
+    iniInjection = {
+      ok: true,
+      text: readIniFile().replace(/^hold_rate\s*=.*$/m, "hold_rate = 0.5"),
+    };
+    await ui.animLoadConfig();
+    feedHoldBatch([showRecord(20, [holdCard(21, "杀")], 1000), holdFiller(22)]);
+    runEarliestHold();
+    const halfDelay = latestTimerDelay();
+    const halfElapsed = runUntilIndex(2);
+    check("票 07-H9 hold_rate = 0.5 ⇒ 1000ms 的展示停 500ms（改 ini 刷新即生效）",
+      halfDelay === 500 && halfElapsed === 500,
+      `delay=${halfDelay} elapsed=${halfElapsed}`);
+
+    iniInjection = null;
+    await ui.animLoadConfig();
+    check("票 07-H10 收尾：hold_rate 回到磁盘值（1），不把注入值留给后面的用例",
+      vm.runInContext("holdRate()", context) === 1,
+      `rate=${vm.runInContext("holdRate()", context)}`);
+  } finally {
+    ui.state.eventDelayMs = savedDelay;
+    ui.state.replay = null;
+    ui.stopReplayPlay();
+    ui.flushPlayback();
+    drainHoldTimers();
+    Date.now = realDateNowHold;
+    iniInjection = null;
+    ui.state.sessionId = null;
+    ui.state.view = null;
+    ui.state.logRecords = [];
+    ui.state.narrative = [];
+    ui.state.narrativeShown = 0;
+    ui.state.effectCards = [];
+    ui.state.revealedCards = [];
+    ui.resetSelection();
+  }
 }
 
 console.log(failures === 0 ? `\n全部通过（驱动 ${steps} 步对局，覆盖 ${seen.size} 类询问）` : `\n${failures} 项失败`);process.exit(failures === 0 ? 0 : 1);

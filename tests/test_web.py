@@ -14653,6 +14653,209 @@ def test_the_narrative_uses_the_display_contract_for_cards_and_damage_colors() -
     assert any(seg["cls"] == "act" for seg in hurt_fire["segments"]), hurt_fire
 
 
+def test_the_narrative_tells_show_from_reveal_and_reads_old_card_reveal_as_show() -> None:
+    """票 07（spec §2.2 / D8）：展示写「展示」、亮出写「亮出」；旧 `card_reveal` 走同一分支。
+
+    **使用段**（`card_move` 的 `reason = USE`，同样是 hand → processing）既不是展示也不是
+    亮出——它由 action 的「使用 / 打出」一行讲。这条边界钉在叙事与 `hold_ms` 两侧（后者
+    见 `test_live_and_replay_payloads_carry_the_display_hold...`）：以后有人按"进处理区"
+    重写判据，这里会红。
+    """
+    from sgs.state import CardRef
+
+    def card(card_id: int, name: str, type_id: str = "slash") -> dict:
+        return CardRef(card_id=card_id, type=type_id, name=name).model_dump(mode="json")
+
+    def delta(seq: int, delta_type: str, **fields) -> dict:
+        return {
+            "kind": "delta",
+            "seq": seq,
+            "frame_id": 1,
+            "depth": 1,
+            "delta_type": delta_type,
+            **fields,
+        }
+
+    records = [
+        {"kind": "timing", "seq": 1, "timing": "TURN_START", "frame_id": 0, "depth": 0, "actor": 0},
+        delta(
+            2,
+            "show",
+            seat=0,
+            cards=[card(11, "杀"), card(12, "闪", "dodge")],
+            from_zone={"zone": "hand", "seat": 0},
+        ),
+        delta(
+            3,
+            "show",
+            seat=0,
+            cards=[card(13, "桃", "peach")],
+            from_zone={"zone": "deck", "seat": None},
+        ),
+        delta(
+            4,
+            "card_move",
+            reason="JUDGE",
+            owner=0,
+            cards=[card(14, "闪电", "trick")],
+            from_zone={"zone": "deck", "seat": None},
+            to_zone={"zone": "processing", "seat": None},
+        ),
+        delta(
+            5,
+            "card_move",
+            reason="USE",
+            owner=0,
+            cards=[card(15, "桃", "peach")],
+            from_zone={"zone": "hand", "seat": 0},
+            to_zone={"zone": "processing", "seat": None},
+        ),
+        delta(6, "card_reveal", seat=0, card=card(16, "桃", "peach")),
+        delta(7, "deck_reveal", seat=0, cards=[card(17, "闪", "dodge")]),
+    ]
+    entries = _narrative(records, viewer=0, heroes=("guojia",))
+
+    hand_show = _line_at(entries, 2)
+    deck_show = _line_at(entries, 3)
+    reveal = _line_at(entries, 4)
+    assert hand_show is not None and "展示" in hand_show["text"], hand_show
+    assert "亮出" not in hand_show["text"], hand_show
+    assert "【杀】" in hand_show["text"] and "【闪】" in hand_show["text"], hand_show
+    assert deck_show is not None and "展示牌堆顶" in deck_show["text"], deck_show
+    assert reveal is not None and "亮出" in reveal["text"], reveal
+    assert "【闪电】" in reveal["text"], reveal
+    assert _line_at(entries, 5) is None, "使用段（reason=USE）不写「亮出」，它由 action 一行讲"
+
+    old_reveal = _line_at(entries, 6)
+    old_deck = _line_at(entries, 7)
+    assert old_reveal is not None and "展示" in old_reveal["text"], old_reveal
+    assert "亮出" not in old_reveal["text"], old_reveal
+    assert old_deck is not None and "展示牌堆顶" in old_deck["text"], old_deck
+
+
+def test_live_and_replay_payloads_carry_the_display_hold_only_on_show_and_reveal(
+    tmp_path: Path,
+) -> None:
+    """票 07（spec D8）：`hold_ms = 500×(N+1)` 只贴展示 / 亮出，实时与回放**同一个算点**。
+
+    判据走两条真实产出路径：`serve.GameRegistry.view`（实时视图）与 `replay.load_run`
+    （回放载荷）。**不进记录流**：这里只读网页载荷；引擎记录 / 录像文件一个字节都不动
+    （`bash tools/check_goldens.sh` 另核）。使用段的 `card_move` 不得带 `hold_ms`。
+    """
+    from sgs_web.replay import load_run, save_run
+    from sgs_web.serve import GameRegistry
+    from sgs_web.visibility import is_reveal_move
+
+    def holds(records: list[dict]) -> dict[int, int]:
+        expected: dict[int, int] = {}
+        for record in records:
+            if record.get("kind") != "delta":
+                continue
+            if record.get("delta_type") == "show" or is_reveal_move(record):
+                expected[int(record["seq"])] = 500 * (len(record.get("cards") or ()) + 1)
+            else:
+                assert "hold_ms" not in record, f"非展示记录被贴了 hold_ms：{record}"
+        actual = {
+            int(record["seq"]): int(record["hold_ms"])
+            for record in records
+            if "hold_ms" in record
+        }
+        assert actual == expected, (
+            f"hold_ms 只该贴在 show / 亮出上；多 {sorted(set(actual) - set(expected))}；"
+            f"少 {sorted(set(expected) - set(actual))}"
+        )
+        return actual
+
+    session, _target = _fire_attack_damage_session()
+    registry = GameRegistry(runs_dir="/tmp/unused")
+    live = registry.view(session, after=-1, logs_after=0)
+    live_holds = holds(live["records"])
+    assert live_holds, "前置：火攻局至少一条展示（show）"
+    use_moves = [
+        record
+        for record in live["records"]
+        if record.get("delta_type") == "card_move" and record.get("reason") == "USE"
+    ]
+    assert use_moves, "前置：这一局有使用段"
+    assert all("hold_ms" not in record for record in use_moves), (
+        "使用 / 打出（reason=USE）不是亮出，不该硬停"
+    )
+    show_seqs = {
+        int(record["seq"]) for record in live["records"] if record.get("delta_type") == "show"
+    }
+    assert show_seqs <= set(live_holds), "每一条 show 都要带 hold_ms"
+
+    _play_to_end(session)
+    save_run(tmp_path, session)
+    name = next(path.stem for path in tmp_path.glob("*.jsonl"))
+    run = load_run(tmp_path, name)
+    replay_holds = holds(run["records"])
+    shared = set(live_holds) & set(replay_holds)
+    assert shared, "实时与回放必须能在同一条记录上对账（同一局）"
+    assert all(live_holds[seq] == replay_holds[seq] for seq in shared), (
+        "同一条记录在实时与回放里的 hold_ms 必须相同（一处计算、两条路径）"
+    )
+
+
+def test_the_display_hold_is_500_times_cards_plus_one_on_display_records_only() -> None:
+    """票 07 验收的**具体数字**：火攻 1 张 = 1000ms、润微 3 张 = 2000ms、五谷 5 张 = 3000ms。
+
+    `decorate_records_holds` 是唯一的算点（实时 / 回放两条路径都调它）；这里直接喂合成
+    payload，用**字面量**钉公式，不读实现里的同一个算式（防止"测试跟着实现漂"）。使用段 /
+    弃置 / 其它 delta 一个键都不许加。
+    """
+    from sgs.state import CardRef
+    from sgs_web.projection import decorate_records_holds
+
+    def cards(count: int) -> list[dict]:
+        return [
+            CardRef(card_id=100 + index, type="slash", name="杀").model_dump(mode="json")
+            for index in range(count)
+        ]
+
+    def show(seq: int, count: int, zone: str = "hand") -> dict:
+        return {
+            "kind": "delta",
+            "seq": seq,
+            "delta_type": "show",
+            "seat": 0,
+            "cards": cards(count),
+            "from_zone": {"zone": zone, "seat": 0 if zone == "hand" else None},
+        }
+
+    def move(seq: int, count: int, reason: str, to_zone: str = "processing") -> dict:
+        return {
+            "kind": "delta",
+            "seq": seq,
+            "delta_type": "card_move",
+            "frame_id": 1,
+            "depth": 1,
+            "reason": reason,
+            "owner": 0,
+            "cards": cards(count),
+            "from_zone": {"zone": "hand", "seat": 0},
+            "to_zone": {"zone": to_zone, "seat": None},
+        }
+
+    payloads = [
+        show(1, 1),
+        show(2, 3, "deck"),
+        move(3, 5, "PUT"),
+        move(4, 4, "USE"),
+        move(5, 2, "DISCARD", "discard"),
+        {"kind": "delta", "seq": 6, "delta_type": "hp_change", "seat": 0, "amount": -1},
+    ]
+    decorate_records_holds(payloads)
+    assert {
+        payload["seq"]: payload["hold_ms"] for payload in payloads if "hold_ms" in payload
+    } == {1: 1000, 2: 2000, 3: 3000}, (
+        "500×(N+1)：1 张 1000 / 3 张 2000 / 5 张 3000"
+    )
+    assert all("hold_ms" not in payload for payload in payloads[3:]), (
+        "使用段 / 弃置 / 非展示记录不许带 hold_ms"
+    )
+
+
 def test_the_narrative_hides_opponent_hand_and_deck_while_revealing_public_card_moves() -> None:
     """观察者过滤：牌堆 / 对手手牌只给张数，公开区的牌才给牌名；同一份记录换观察者会变。
 
@@ -17067,7 +17270,8 @@ def test_fire_attack_same_suit_discard_deals_one_fire_damage() -> None:
         pack_id=session.pack.pack_id,
     )
     text = _line_text(entries)
-    assert "亮出" in text and "弃置" in text and "受到 1 点伤害" in text
+    # 票 07：展示与亮出分开——火攻的公开牌是「展示」（旧档 card_reveal 也走同一分支）。
+    assert "展示" in text and "弃置" in text and "受到 1 点伤害" in text
 
 
 def test_fire_attack_pass_with_a_same_suit_card_deals_no_damage() -> None:
@@ -17139,7 +17343,8 @@ def test_fire_attack_without_a_same_suit_card_has_no_discard_query_and_narrates_
         pack_id=session.pack.pack_id,
     )
     text = _line_text(entries)
-    assert "亮出" in text
+    # 票 07：火攻的公开牌写「展示」（不是「亮出」）；放弃行仍按帧补。
+    assert "展示" in text
     assert "放弃（无可弃的同花色牌）" in text, text
     assert "受到 1 点伤害" not in text
 
@@ -18078,7 +18283,7 @@ def test_m5_narrative_reads_chain_reset_reveal_wine_and_reforge_in_chinese() -> 
     assert chain_line is not None and "横置" in chain_line["text"], chain_line
     assert "chained_change" not in _line_text(entries)
 
-    # 亮牌：火攻亮出的那一张，事件流写「亮出【牌名】」。
+    # 展示：火攻公开的那一张，事件流写「展示【牌名】」（票 07 起展示与亮出分开）。
     fire_attack, _target = _fire_attack_damage_session()
     reveals = _delta_records(fire_attack, "show")
     assert len(reveals) == 1, "前置：火攻恰好公开一张"
@@ -18089,7 +18294,8 @@ def test_m5_narrative_reads_chain_reset_reveal_wine_and_reforge_in_chinese() -> 
         pack_id=fire_attack.pack.pack_id,
     )
     reveal_line = _line_at(entries, reveals[0]["seq"])
-    assert reveal_line is not None and "亮出" in reveal_line["text"], reveal_line
+    assert reveal_line is not None and "展示" in reveal_line["text"], reveal_line
+    assert "亮出" not in reveal_line["text"], reveal_line
     assert "【" in reveal_line["text"] and "】" in reveal_line["text"], reveal_line
     assert "show" not in _line_text(entries) and "card_reveal" not in _line_text(entries)
 

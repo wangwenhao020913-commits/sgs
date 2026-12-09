@@ -49,7 +49,7 @@ from sgs.engine import record_json
 from sgs.state import CardRef
 
 from .display import card_display
-from .visibility import cards_visible
+from .visibility import cards_visible, is_reveal_move
 
 __all__ = [
     "NARRATIVE_SEGMENT_CLASSES",
@@ -467,61 +467,75 @@ class _Narrator:
             )
 
     def _card_reveal(self, record: dict[str, Any], seq: int) -> None:
-        """一张手牌成为公开事实（M5-06 的【火攻】亮牌）：写一行，并记住它所在帧。"""
-        if not self.started:
-            return
-        seat = record.get("seat")
+        """旧录像的一条手牌亮牌（票 02 前的 ``card_reveal``）：走 :meth:`_show` 同一条分支。
+
+        票 07 起叙事把「展示」与「亮出」分开：展示（``show`` / 旧 ``card_reveal``）写
+        「展示」，亮出（``card_move`` 进处理区）才写「亮出」。旧录像仍要能读，故这里只把
+        旧的单张形状**归一**成 ``show`` 的 ``cards`` + ``from_zone``，行文仍由同一份生成器
+        产出（不另写一套措辞）。旧档没有 ``from_zone`` ⇒ 按手牌档（火攻）处理。
+        """
         card = record.get("card")
-        if seat is None or not isinstance(card, dict):
-            return
-        self._line(seq, [*self._seat(seat), _act(" 亮出"), *_cards((card,))])
-        frame_id = record.get("frame_id")
-        if isinstance(frame_id, int):
-            self.reveal_frames[frame_id] = {"passed": False, "discarded": False}
+        cards = [card] if isinstance(card, dict) else []
+        self._show_cards(
+            seq,
+            record.get("seat"),
+            cards,
+            from_zone={"zone": "hand", "seat": record.get("seat")},
+            frame_id=record.get("frame_id"),
+        )
 
     def _deck_reveal(self, record: dict[str, Any], seq: int) -> None:
-        """牌堆顶的公开展示（bingshi-jie-lu-yusheng 票 02）：写一行「展示牌堆顶 …」。
+        """牌堆顶的公开展示（bingshi-jie-lu-yusheng 票 02 的旧 ``deck_reveal``）。
 
-        与 :meth:`_card_reveal` 不同：展示的是**牌堆顶**（不移动、不动牌序），故不登记
-        ``reveal_frames``（那个表服务"亮出后有没有弃牌 / 放弃"的结算叙事，火攻专用）。
+        票 02 起新记录统一成 ``show``；旧录像的这一条按 :meth:`_show` 的牌堆档讲
+        「展示牌堆顶 …」，不登记 ``reveal_frames``（那个表服务火攻的弃牌 / 放弃结算）。
         """
-        if not self.started:
-            return
-        seat = record.get("seat")
-        cards = record.get("cards")
-        if seat is None or not isinstance(cards, list):
-            return
-        shown = tuple(card for card in cards if isinstance(card, dict))
-        self._line(seq, [*self._seat(seat), _act(" 展示牌堆顶 "), *_cards(shown)])
+        cards = [card for card in record.get("cards") or () if isinstance(card, dict)]
+        self._show_cards(
+            seq,
+            record.get("seat"),
+            cards,
+            from_zone={"zone": "deck"},
+            frame_id=None,
+        )
 
     def _show(self, record: dict[str, Any], seq: int) -> None:
-        """一次展示（票 02）：按 ``from_zone`` 分两档，行文与旧两类的产出一字不改。
+        """一次展示（票 02 的 ``show`` / 票 07 的叙事）：牌堆档「展示牌堆顶」，其余「展示」。
 
-        ``spec`` 的 D2 只改**记录**（``card_reveal`` / ``deck_reveal`` 统一成 ``show``），
-        叙事里「展示 / 亮出」的分开归票 07，故这里保持既有措辞：
+        ``from_zone.zone == "deck"`` ⇒ 一条「座位N 展示牌堆顶 【牌】…」，不登记
+        ``reveal_frames``（牌不移动，火攻的弃牌 / 放弃表与它无关）；
+        其余（手牌 / 装备 / 处理区）⇒ 一条「座位N 展示 【牌】…」，并登记 ``reveal_frames``
+        ——【火攻】结算结束时要按帧补「亮出之后弃置 / 放弃」那一行。
 
-        - 牌堆档（``from_zone.zone == "deck"``）⇒ 一条「展示牌堆顶 …」，不登记
-          ``reveal_frames``；
-        - 其余（手牌 / 装备 / 处理区）⇒ 逐张一条「亮出 …」，并登记 ``reveal_frames``
-          （火攻「亮出后有没有弃牌 / 放弃」的结算叙事表）。
-
-        旧档仍走 :meth:`_card_reveal` / :meth:`_deck_reveal`（两个旧分支一字未动）。
+        旧档 ``card_reveal`` / ``deck_reveal`` 由 :meth:`_card_reveal` / :meth:`_deck_reveal`
+        归一后进同一个 :meth:`_show_cards`：措辞只有这一份。
         """
-        if not self.started:
+        cards = [card for card in record.get("cards") or () if isinstance(card, dict)]
+        self._show_cards(
+            seq,
+            record.get("seat"),
+            cards,
+            from_zone=record.get("from_zone") or {},
+            frame_id=record.get("frame_id"),
+        )
+
+    def _show_cards(
+        self,
+        seq: int,
+        seat: object,
+        cards: Sequence[Mapping[str, Any]],
+        *,
+        from_zone: Mapping[str, Any],
+        frame_id: object,
+    ) -> None:
+        """展示的唯一行文口（旧档两种形状都归一到这里；票 07 起措辞是「展示」）。"""
+        if not self.started or seat is None or not cards:
             return
-        from_zone = record.get("from_zone") or {}
         if from_zone.get("zone") == "deck":
-            self._deck_reveal(record, seq)
+            self._line(seq, [*self._seat(seat), _act(" 展示牌堆顶 "), *_cards(cards)])
             return
-        seat = record.get("seat")
-        cards = record.get("cards")
-        if seat is None or not isinstance(cards, list):
-            return
-        shown = [card for card in cards if isinstance(card, dict)]
-        for card in shown:
-            self._line(seq, [*self._seat(seat), _act(" 亮出"), *_cards((card,))])
-        frame_id = record.get("frame_id")
-        if shown and isinstance(frame_id, int):
+        self._line(seq, [*self._seat(seat), _act(" 展示 "), *_cards(cards)])
+        if isinstance(frame_id, int):
             self.reveal_frames[frame_id] = {"passed": False, "discarded": False}
 
     def _charge_point(self, record: dict[str, Any], seq: int) -> None:
@@ -705,6 +719,16 @@ class _Narrator:
         if to == "hand":
             self._gain(record, seq, cards)
             return
+        if is_reveal_move(record):
+            # 票 07：**亮出**（五谷 / 涉猎的牌堆顶 N 张、判定牌、判定区里的牌、蛊惑验明）
+            # 走 `card_move` 进处理区 ⇒ 一行「座位N 武将 亮出 【牌】…」。使用 / 打出同样是
+            # hand → processing，但 `reason = USE`：那是"使用段"，由上面 `_action` 的
+            # 「使用 / 打出」一行讲，不在这里重复（判据住 `visibility.is_reveal_move`）。
+            subject = record.get("owner")
+            if subject is None:
+                subject = (record.get("from_zone") or {}).get("seat")
+            self._line(seq, [*self._seat(subject), _act(" 亮出 "), *_cards(cards)])
+            return
         if to == "discard":
             # 使用 / 判定牌离开处理区已有各自的行；其余弃置（弃牌阶段、拆牌、死亡清场）
             # 是公开事实，牌名可以写。
@@ -722,7 +746,8 @@ class _Narrator:
                 return
             self._discard(record, seq, cards)
             return
-        # 进处理区 / 装备区 / 判定区 / 牌堆：使用牌那一条 action 已讲，牌堆顺序不公开。
+        # 进处理区（亮出已由上面那一支讲；使用段归 action）/ 装备区 / 判定区 / 牌堆：
+        # 牌堆顺序不公开，其余已有各自的行。
 
     def _gain(
         self, record: dict[str, Any], seq: int, cards: Sequence[Mapping[str, Any]]

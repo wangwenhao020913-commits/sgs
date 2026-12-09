@@ -8,6 +8,71 @@
 
 let playbackTimer = null;
 
+/* ------------------------------------------------ 展示硬停（票 07 / spec D8） */
+
+/** `anim.ini` 的 `hold_rate` → 展示硬停的速率因子（缺省 1，夹 `0.1..5`）。
+ *
+ * **调用时**才解析（`anim.ini` 是页面启动异步载入的；改文件 + 刷新即生效，不改 JS）。
+ * 钳制归读者侧（`anim.js` 只搬数字）：缺键 / 非数字 ⇒ 1；0 或负数 ⇒ 0.1；大于 5 ⇒ 5。
+ */
+function holdRate() {
+  const raw = typeof animTiming === "function" ? Number(animTiming("hold_rate")) : Number.NaN;
+  const value = Number.isFinite(raw) ? raw : 1;
+  return Math.min(5, Math.max(0.1, value));
+}
+
+/** 一条记录要停多久：服务端接入层贴的 `hold_ms`（500×(N+1)）× `holdRate()`；0 = 不停。
+ *
+ * `hold_ms` 是**播放参数**（不进记录流、不进引擎）；前端只乘速率因子，不自己按牌数算。
+ * 回放页（`replay.js:scheduleReplayTick`）也读这一个口——两条路径同一份计算。
+ */
+function recordHoldMs(record) {
+  const raw = record ? Number(record.hold_ms) : Number.NaN;
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.round(raw * holdRate());
+}
+
+/** 展示队列：取到带 `hold_ms` 的记录就**入队一条**，到点前不处理下一条。
+ *
+ * 连续多条按到达顺序各停各的（后一条的起点 = 前一条的终点，时长相加），**不合并、不丢**。
+ * 队列只服务"人眼看"的回放；`stepPlayback(true)`（冲刷 / 烟测快进）不入队。
+ */
+const playbackHoldQueue = [];
+
+/** 把这条记录排进展示队列；返回"从现在起还要等多久"（队列里排在它前面的都算上）。
+ *
+ * `dueAt` 用 `Date.now()` 算（烟测可换假时钟），绝不 sleep：等待仍由 `setTimeout` 排。
+ */
+function queuePlaybackHold(record) {
+  const ms = recordHoldMs(record);
+  if (!ms) return 0;
+  const now = Date.now();
+  const last = playbackHoldQueue[playbackHoldQueue.length - 1];
+  const start = Math.max(now, last ? last.dueAt : now);
+  const dueAt = start + ms;
+  playbackHoldQueue.push({ seq: record.seq, ms, dueAt });
+  return dueAt - now;
+}
+
+/** 到点的队列项出队（已停满的不再拦住下一条）。 */
+function prunePlaybackHolds(now = Date.now()) {
+  while (playbackHoldQueue.length && playbackHoldQueue[0].dueAt <= now) {
+    playbackHoldQueue.shift();
+  }
+}
+
+/** 展示队列还要等多久（0 = 没有硬停）。 */
+function playbackHoldRemaining(now = Date.now()) {
+  prunePlaybackHolds(now);
+  const last = playbackHoldQueue[playbackHoldQueue.length - 1];
+  return last ? Math.max(0, last.dueAt - now) : 0;
+}
+
+/** 收掉展示队列（冲刷 / 换批次 / 收尾；输入锁随之由 `state.playback` 解除）。 */
+function clearPlaybackHolds() {
+  playbackHoldQueue.length = 0;
+}
+
 /* ------------------------------------------------ 中央舞台：三组与寿命（U3-01） */
 
 /** 弃牌组的来源原因（D2 / D7）：弃置 / 重铸 / 装备替换 + 拆顺（LOSE）。
@@ -1233,13 +1298,21 @@ function schedulePlaybackStep(base) {
 function stepPlaybackWhenFree() {
   playbackTimer = null;
   const reason = playbackHoldReason();
-  if (!reason) {
-    resetPlaybackHold();
-    stepPlayback(false);
+  if (reason) {
+    markPlaybackHold(reason);
+    schedulePlaybackStep(PLAYBACK_HOLD_POLL_MS);
     return;
   }
-  markPlaybackHold(reason);
-  schedulePlaybackStep(PLAYBACK_HOLD_POLL_MS);
+  // 演出暂停已放行：先把上一拍的暂停读数收掉，再看展示硬停。
+  resetPlaybackHold();
+  // 票 07：展示 / 亮出的硬停没到点 ⇒ 既不推进记录、也不解除输入锁（`state.playback` 仍
+  // 非空），到点再唤醒。这条分支兜住"演出暂停先放行、硬停还没到"的交错。
+  const holdRemaining = playbackHoldRemaining();
+  if (holdRemaining > 0) {
+    schedulePlaybackStep(holdRemaining);
+    return;
+  }
+  stepPlayback(false);
 }
 
 /** 这一条记录会不会改**表体**（座位 / 手牌 / 舞台以外的那一层）——票 01 的快速判据。
@@ -1258,6 +1331,11 @@ const NON_TABLE_DELTAS = new Set([
   "card_reveal",
   "deck_reveal",
   "pindian",
+  // 票 02 新增的两类：`show`（展示统一形状，进舞台展示组）与 `card_event`（使用 / 打出
+  // 的卡牌语音事实，由 `sfx-voices.js` 的派生通道消费）。两者都只做表现，不写快照——
+  // 漏登记会被当成"要重建的表体记录"白重建一次（`tests/test_web_static.py` 钉这条划分）。
+  "show",
+  "card_event",
 ]);
 /** 只在**表体**之外留痕的时机：其余的时机都会改快照（回合 / 阶段 / 阵亡），必须重建。 */
 const TABLE_TIMINGS = ["TURN_BEFORE_START", "TURN_START", "DEATH_BEFORE_START"];
@@ -1321,6 +1399,9 @@ function stepPlayback(immediate) {
     return;
   }
   const record = playback.records[playback.index];
+  // 票 07：上一条的展示硬停已到点才轮到这里——到期的队列项先出队（仍没到点的会被下面的
+  // `schedulePlaybackStep` 再等一轮，不会提前处理下一条）。
+  prunePlaybackHolds();
   const liveOnly = Boolean(record.live_only);
   let flightPlan = null;
   // bug-batch 2026q5 票 09 / R9：纯虚拟牌的一次使用锚在 USE / PLAY 帧 push 记录上，
@@ -1430,10 +1511,15 @@ function stepPlayback(immediate) {
     scrollLogToBottom();
   }
   playback.index += 1;
-  // 票 07：下一步先过暂停门（登记表里有人要求暂停时记录流冻住，放行后再一次补齐）。
-  // `immediate` 侧不排计时器、也不问判据——flushPlayback 的连跑与烟测的 step() 走那条。
+  // 票 07（spec D8）：展示 / 亮出硬停——这条记录带 `hold_ms` 就入展示队列，下一条（以及
+  // 整批收尾）在 `hold_ms × holdRate()` 到点前不处理：期间 `state.playback` 仍非空，
+  // 牌桌可看不可点（所有输入口本来就以 `state.playback` 为闸）。连续多条各停各的。
+  // `immediate` 侧不入队、也不问判据——flushPlayback 的连跑与烟测的 step() 走那条。
   // 票 09：纯虚拟牌那一趟按**合成记录**的飞行时长等（与 `card_move` 同一条节奏公式）。
-  if (!immediate) schedulePlaybackStep(delayOf(virtualUse || record));
+  if (!immediate) {
+    const holdRemaining = queuePlaybackHold(record);
+    schedulePlaybackStep(Math.max(delayOf(virtualUse || record), holdRemaining));
+  }
 }
 
 /** 把整批回放**立刻**跑完（测试与"收到新视图前先收尾"用）。 */
@@ -1443,6 +1529,8 @@ function flushPlayback() {
     playbackTimer = null;
   }
   resetPlaybackHold();
+  // 票 07：冲刷 = 不等硬停（测试 / 收尾路径），展示队列一并清掉。
+  clearPlaybackHolds();
   let guard = 0;
   while (state.playback && guard < 100000) {
     stepPlayback(true);
@@ -1464,6 +1552,8 @@ function finishPlayback() {
   }
   // 票 07：整批播完就收暂停读数（演出自己的帧与声不受影响，见 `schedulePlaybackStep`）。
   resetPlaybackHold();
+  // 票 07：整批收尾 = 最后一条的硬停也已到点，展示队列清空。
+  clearPlaybackHolds();
   // 兜底：旧录像 / 合成载荷若没有同 seq 的记录，播完立即触发，不让事件跨到下一批。
   fireSkillEventsThrough(Infinity);
   fireDamageEventsThrough(Infinity);
@@ -1707,7 +1797,7 @@ function applyPureVirtualUse(record, effectCards, now) {
   held.push(item);
 }
 
-/** 公开亮牌的逐事件派生（M5-08a / U3-01）：``card_reveal`` 进**展示组**。
+/** 公开亮牌的逐事件派生（M5-08a / U3-01）：`show`（旧档 `card_reveal` / `deck_reveal`）进**展示组**。
  *
  * 亮牌不移动、也不写任何「已知」状态；它只在**中央舞台 + 事件流**留痕。展示项挂到
  * 承载帧（``frame_id``）：``pop`` 到达后开始 1s 淡出（D5），不再瞬删。来源取
@@ -1730,18 +1820,25 @@ function applyRevealDelta(record, cards = state.revealedCards, now = stageNow())
     return held;
   }
   if (record.kind !== "delta") return held;
-  // 两种公开揭示都进展示组：`card_reveal` = 一张手牌（火攻），`deck_reveal` =
-  // 牌堆顶的一批（势陆郁生【润微】，bingshi-jie-lu-yusheng 票 02；不移动、不动牌序）。
-  const isDeck = record.delta_type === "deck_reveal";
-  if (!isDeck && record.delta_type !== "card_reveal") return held;
-  const shown = isDeck
+  // 公开揭示都进展示组：票 02 起 `show` = 统一形状（手牌 1 张 / 牌堆顶 N 张），旧录像的
+  // `card_reveal`（一张手牌）与 `deck_reveal`（牌堆顶的一批）仍照旧读——三条记录面走
+  // **同一段派生**。`from_zone.zone === "deck"` 的那一档来源是牌堆（不移动、不动牌序）。
+  const isShow = record.delta_type === "show";
+  const isDeck = record.delta_type === "deck_reveal"
+    || (isShow && (record.from_zone || {}).zone === "deck");
+  if (!isShow && !isDeck && record.delta_type !== "card_reveal") return held;
+  const shown = (isShow || isDeck)
     ? (Array.isArray(record.cards) ? record.cards : [])
     : (record.card ? [record.card] : []);
   if (!shown.length) return held;
   const frameId = stageFrameOf(record);
-  const fromZone = isDeck ? { zone: "deck" } : { seat: record.seat, zone: "hand" };
-  // D9：展示项也记下产生它的这条揭示记录的牌数（一条 `card_reveal` 一张、`deck_reveal`
-  // 一批），换组 / 跨 commit 不重算。
+  const fromZone = isDeck
+    ? { zone: "deck" }
+    : (isShow
+      ? { seat: record.seat, zone: (record.from_zone || {}).zone || "hand" }
+      : { seat: record.seat, zone: "hand" });
+  // D9：展示项也记下产生它的这条揭示记录的牌数（`show` 一批 / 旧档 `card_reveal` 一张），
+  // 换组 / 跨 commit 不重算。
   const batch = shown.length;
   for (const card of shown) {
     const existing = held.find((item) => String(item.card_id) === String(card.card_id));

@@ -516,6 +516,8 @@ _D8_INI_KEYS = {
     "script_map_enso_ms",
     "script_map_hold_ms",
     "base_step",
+    # shan-shenzhaoyun 票 07：展示 / 亮出硬停的速率因子（同一份 anim.ini）。
+    "hold_rate",
     "flight_use",
     "flight_judge_reveal",
     "flight_draw",
@@ -679,7 +681,7 @@ def _ini_entries() -> dict[str, str]:
 
 
 def test_anim_ini_lists_the_d8_durations_without_debug_scale() -> None:
-    """`anim.ini` = D8 的 13 个键（外加各演出家族的外来键）；`debug_scale` 不进产品。"""
+    """`anim.ini` = D8 的键（含票 07 的 `hold_rate`；外加各演出家族的外来键）；`debug_scale` 不进产品。"""
     text = _ANIM_INI.read_text(encoding="utf-8")
     assert "debug_scale" not in text, "debug_scale 必须从 anim.ini 整体移除（含键与注释）"
     entries = _ini_entries()
@@ -696,6 +698,160 @@ def test_anim_ini_lists_the_d8_durations_without_debug_scale() -> None:
     assert float(entries["flight_stage_out"]) == 0, (
         "处理区 → 弃牌堆不飞：flight_stage_out 必须是 0"
     )
+
+
+_HOLD_RATE_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const staticPath = (name) => `tools/sgs_web/static/${name}`;
+const diskIni = readFileSync(staticPath("anim.ini"), "utf8");
+
+function makeSandbox(iniText) {
+  const noteNode = { textContent: "", hidden: true };
+  const context = vm.createContext({
+    console,
+    setTimeout,
+    clearTimeout,
+    fetch: async () => ({ ok: true, text: async () => iniText }),
+    document: {
+      getElementById: (id) => (id === "t-anim-note" ? noteNode : null),
+      createElement: () => ({
+        style: {},
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        appendChild() {},
+        setAttribute() {},
+      }),
+    },
+  });
+  context.globalThis = context;
+  context.window = context;
+  context.$ = (id) => context.document.getElementById(id);
+  return context;
+}
+
+/* 与页面同一加载方式：每份脚本单独编译、同一 context 的全局词法作用域跨脚本可见。 */
+async function probe(iniText) {
+  const context = makeSandbox(iniText);
+  for (const name of ["anim.js", "session.js"]) {
+    vm.runInContext(readFileSync(staticPath(name), "utf8"), context, { filename: name });
+  }
+  await vm.runInContext("animReady", context);
+  return JSON.parse(await vm.runInContext(
+    `JSON.stringify({
+       rate: holdRate(),
+       hold: recordHoldMs({ hold_ms: 2000 }),
+       noHold: recordHoldMs({}),
+       zeroHold: recordHoldMs({ hold_ms: 0 }),
+       note: $("t-anim-note").textContent,
+     })`,
+    context,
+  ));
+}
+
+const withRate = (value) => diskIni.replace(/^hold_rate\s*=.*$/m, `hold_rate = ${value}`);
+const withoutRate = () => diskIni.replace(/^hold_rate\s*=.*$/m, "");
+
+/* log.js 的完整档叙事（describeRecord）：展示 / 亮出分开，旧 card_reveal 仍读「亮牌」。 */
+const logContext = vm.createContext({ console });
+vm.runInContext(readFileSync(staticPath("log.js"), "utf8"), logContext, { filename: "log.js" });
+const described = JSON.parse(vm.runInContext(
+  `JSON.stringify({
+     handShow: describeRecord({ kind: "delta", delta_type: "show", seq: 5, seat: 0,
+       from_zone: { zone: "hand" },
+       cards: [{ name: "杀" }, { name: "闪" }] }),
+     deckShow: describeRecord({ kind: "delta", delta_type: "show", seq: 6, seat: 0,
+       from_zone: { zone: "deck" }, cards: [{ name: "桃" }] }),
+     revealMove: describeRecord({ kind: "delta", delta_type: "card_move", seq: 7, seat: 0,
+       reason: "JUDGE", from_zone: { zone: "deck" }, to_zone: { zone: "processing" },
+       cards: [{ name: "闪电" }] }),
+     useMove: describeRecord({ kind: "delta", delta_type: "card_move", seq: 8, seat: 0,
+       reason: "USE", from_zone: { zone: "hand" }, to_zone: { zone: "processing" },
+       cards: [{ name: "杀" }] }),
+     oldReveal: describeRecord({ kind: "delta", delta_type: "card_reveal", seq: 9, seat: 0,
+       card: { name: "桃" } }),
+   })`,
+  logContext,
+));
+
+const defaultIni = await probe(diskIni);
+process.stdout.write(JSON.stringify({
+  defaultIni,
+  half: await probe(withRate(0.5)),
+  clampedLow: await probe(withRate(0.01)),
+  clampedHigh: await probe(withRate(99)),
+  junk: await probe(withRate("abc")),
+  missing: await probe(withoutRate()),
+  described,
+}));
+"""
+
+
+def _hold_rate_probe() -> dict:
+    """跑真 `anim.js` + `session.js`（`hold_rate` / `recordHoldMs`）与真 `log.js`（措辞）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "hold_rate_probe.mjs"
+        probe.write_text(_HOLD_RATE_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"hold_rate 探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_display_hold_rate_comes_from_anim_ini_and_clamps_at_the_reader() -> None:
+    """票 07（spec D8）：`hold_rate` 从 `anim.ini` 读、缺省 1、夹 `0.1..5`、坏值退回 1 并提示一行。
+
+    判据走真解析器（`anim.js:animLoadConfig`）与真读者（`session.js:holdRate` /
+    `recordHoldMs`），不是对源码做 grep——用户改文件 + 刷新页面即生效，这一条必须能红。
+    """
+    probed = _hold_rate_probe()
+    default_ini = probed["defaultIni"]
+    assert default_ini["rate"] == 1, f"磁盘 anim.ini 的 hold_rate = 1 必须原样生效：{default_ini}"
+    assert default_ini["hold"] == 2000, f"hold_ms=2000 × 1 = 2000：{default_ini}"
+    assert default_ini["noHold"] == 0 and default_ini["zeroHold"] == 0, (
+        f"没有 hold_ms / 0 的记录不进入展示队列：{default_ini}"
+    )
+    assert default_ini["note"] == "", f"正常 ini 不该有页面提示：{default_ini}"
+
+    assert probed["half"]["rate"] == 0.5, f"改 hold_rate=0.5 ⇒ 速率减半：{probed['half']}"
+    assert probed["half"]["hold"] == 1000, f"2000ms × 0.5 = 1000ms：{probed['half']}"
+    assert probed["clampedLow"]["rate"] == 0.1, f"下界夹 0.1：{probed['clampedLow']}"
+    assert probed["clampedHigh"]["rate"] == 5, f"上界夹 5：{probed['clampedHigh']}"
+    assert probed["junk"]["rate"] == 1, f"解析失败退回 1：{probed['junk']}"
+    assert "不是数字" in probed["junk"]["note"], (
+        f"解析失败要留一行页面提示（与既有缺键同形）：{probed['junk']}"
+    )
+    assert "\n" not in probed["junk"]["note"], "页面提示只占一行"
+    assert probed["missing"]["rate"] == 1, f"缺键退回 1：{probed['missing']}"
+    assert "缺" in probed["missing"]["note"], f"缺键照既有规矩提示缺项：{probed['missing']}"
+
+
+def test_the_full_log_tells_show_from_reveal_and_keeps_old_card_reveal_readable() -> None:
+    """票 07：完整档 `describeRecord`——`show` 写「展示」、进处理区的亮出写「亮出」。
+
+    三条边界：牌堆展示写「展示牌堆顶」；**使用段**（`reason = USE` 的 hand → processing）
+    仍写「牌移动」不是「亮出」（否则每张【杀】【桃】都会多一条亮出）；旧 `card_reveal`
+    照旧读「亮牌」（旧录像不改口径）。
+    """
+    described = _hold_rate_probe()["described"]
+    assert "展示" in described["handShow"] and "亮出" not in described["handShow"], described
+    assert "杀" in described["handShow"] and "闪" in described["handShow"], described
+    assert "展示牌堆顶" in described["deckShow"], described
+    assert "亮出" in described["revealMove"] and "闪电" in described["revealMove"], described
+    assert "亮出" not in described["useMove"] and "牌移动" in described["useMove"], described
+    assert "亮牌" in described["oldReveal"], described
+
 
 
 # ---------------------------------------------------------------------------
@@ -1337,11 +1493,12 @@ def test_delay_steps_are_the_five_step_table_with_a_100ms_default() -> None:
 
 
 def test_playback_schedules_the_next_step_from_delay_of_the_record() -> None:
-    """收尾的**唯一出口**是 `schedulePlaybackStep(delayOf(record))`（票 07 起暂停门就在那儿）。
+    """收尾的**唯一出口**是 `schedulePlaybackStep(...)`（票 07 起暂停门就在那儿）。
 
     票 07 把"排下一步"从 `stepPlayback` 里挪进 `schedulePlaybackStep`（那一步才有机会先问
     "演出要不要冻住记录流"）：这里只钉出口唯一、仍读 `delayOf(record)`、且 `immediate` 分支
-    绕开暂停门。暂停的行为归烟测 `U-DMG-14*`。
+    绕开暂停门。暂停的行为归烟测 `U-DMG-14*`；展示硬停（票 07）与 `delayOf` 取大后仍是同一个
+    出口（`holdRemaining` 来自展示队列，行为归烟测 `票 07-H*`）。
     """
     text = _SESSION_JS.read_text(encoding="utf-8")
     match = _STEP_PLAYBACK_RE.search(text)
@@ -1351,9 +1508,12 @@ def test_playback_schedules_the_next_step_from_delay_of_the_record() -> None:
         line.strip() for line in body.splitlines()
         if "schedulePlaybackStep(" in line and not line.strip().startswith("//")
     ]
-    assert schedule == ["if (!immediate) schedulePlaybackStep(delayOf(virtualUse || record));"], (
-        "stepPlayback 的排程只剩 schedulePlaybackStep(delayOf(record)) 一个出口（票 09：纯虚拟牌按合成记录等）、"
-        f"且只在非 immediate 侧（`immediate === true` 永远不暂停）：{schedule}"
+    assert schedule == [
+        "schedulePlaybackStep(Math.max(delayOf(virtualUse || record), holdRemaining));"
+    ], (
+        "stepPlayback 的排程只剩一个出口：`delayOf(record)`（票 09：纯虚拟牌按合成记录等）"
+        "与展示硬停的 `holdRemaining`（票 07）取大；且只在非 immediate 侧"
+        f"（`immediate === true` 永远不暂停、不等硬停）：{schedule}"
     )
     # `immediate` 路径不许被暂停拖住：flushPlayback 的连跑 / 烟测的 step() 都走这条。
     assert "setTimeout" not in _strip_js_comments(body), (
