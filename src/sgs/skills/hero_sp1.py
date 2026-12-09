@@ -1071,11 +1071,17 @@ _MOUKUI_DRAW = "moukui:draw"
 _MOUKUI_DISCARD = "moukui:discard"
 """三个选项 id：发动确认 + 二选一（`options.js:OPTION_LABELS` 与 `_OPTION_VALUES` 同键）。"""
 
-_ASK_MOUKUI = "hero.fuwan.moukui"
-"""手写询问位置：「是否对<目标名>发动【谋溃】？」（逐目标；`skill_id` 带目标序号，G8）。"""
+_MOUKUI_ASK = "hero.fuwan.moukui"
+"""【谋溃】"是否发动"的 ``skill_id``（逐目标；`ask_option` 按 ``(skill_id, actor)`` 分桶，
+G8 的逐目标序号 `:<seat>` 就拼在它后面）。
 
-_ASK_MOUKUI_OPTION = "hero.fuwan.moukui:option"
-"""手写询问位置：该目标的二选一（逐目标）。"""
+**不是** `ask_selection` 的 ``owner=`` 询问位置：`tests/test_ask_points.py` 把模块级
+``_ASK_*`` 前缀当作"手写询问位置"的登记口径，故本常量改名 `_MOUKUI_ASK`（2026-12-09
+master-reds 修名，值不变 → 记录流 / 界面文案不变）。
+"""
+
+_MOUKUI_ASK_OPTION = "hero.fuwan.moukui:option"
+"""【谋溃】"选择一项"的 ``skill_id``（逐目标；同上，按 ``skill_id`` 分桶、不是 ``owner``）。"""
 
 _ASK_MOUKUI_DISCARD = "hero.fuwan.moukui.discard"
 """手写询问位置：选项 2 —— 伏完从该目标的区里挑一张弃置。"""
@@ -1217,7 +1223,7 @@ def _moukui(host: Any, frame: Frame) -> Control:
                 frame,
                 owner,
                 Timing.USE_AFTER_DESIGNATE_TARGET,
-                skill_id=f"{_ASK_MOUKUI}:{seat}",
+                skill_id=f"{_MOUKUI_ASK}:{seat}",
                 options=(_MOUKUI_YES,),
                 optional=True,
             )
@@ -1234,7 +1240,7 @@ def _moukui(host: Any, frame: Frame) -> Control:
                 frame,
                 owner,
                 Timing.USE_AFTER_DESIGNATE_TARGET,
-                skill_id=f"{_ASK_MOUKUI_OPTION}:{seat}",
+                skill_id=f"{_MOUKUI_ASK_OPTION}:{seat}",
                 options=options,
                 optional=False,
             )

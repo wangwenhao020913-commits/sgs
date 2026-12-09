@@ -6,7 +6,8 @@
    :class:`~sgs.effects.Supply`（候选期的供给描述），以及匹配器
    :func:`~sgs.effects.supply_satisfies`。**无花色 / 无点数**的供给**确定地不满足**
    对应维度的限制（用户 2026-11-20 裁定，spec §3 第 3 条）。
-2. 需求生产者：每个需要牌窗口（``CARD_REQUEST_WINDOWS`` 里 ``providers=True`` 的 8 行）
+2. 需求生产者：每个需要牌窗口（``CARD_REQUEST_WINDOWS`` 里 ``providers=True`` 的 10 行——
+   票面 §0.1-1 点名的 8 扇 + sp1-xiahouba / mou-jiangwei 后加的 ``taoxin`` / ``mou_taoxin``）
    都产出一句需求，且这一问**留在面上的候选**至少有一条满足它（闸门不误删）。
 3. 合法性层（票 02）：供需闸门只删**交给玩家的面**——有声明且满足的供给照常进面，无花色
    供给在花色需求下不进面，**没声明供给**的提供者在需求带收窄维度时失败关闭（票 07 修回：
@@ -232,10 +233,11 @@ _NULLIFIES = cards_of_type(PACK, "nullify")
 
 
 def _window_setup(key: str):
-    """8 扇登记窗口各一份**最小局面 + 候选载荷**（测试样例，不是第二份窗口清单）。
+    """10 扇登记窗口各一份**最小局面 + 候选载荷**（测试样例，不是第二份窗口清单）。
 
-    ``key`` 取自 :data:`sgs.skills.CARD_REQUEST_WINDOWS`（票面 §0.1-1：``providers=True``
-    的全部 8 行），下面这张表只回答"这扇窗口在测试里怎么摆一张能响应的牌"。
+    ``key`` 取自 :data:`sgs.skills.CARD_REQUEST_WINDOWS`（``providers=True`` 的全部 10 行：
+    票面 §0.1-1 点名的 8 行 + ``taoxin`` / ``mou_taoxin``），下面这张表只回答"这扇窗口在
+    测试里怎么摆一张能响应的牌"。
     """
     if key == "dodge":
         return (
@@ -272,8 +274,15 @@ def _window_setup(key: str):
             RespondContext(cause=cause, required="slash", mode=RespondMode.PLAY),
             {},
         )
-    if key in {"borrowed_sword", "luanwu"}:
-        cause = WindowCause.BORROWED_SWORD if key == "borrowed_sword" else WindowCause.LUANWU
+    if key in {"borrowed_sword", "luanwu", "taoxin", "mou_taoxin"}:
+        # 四扇都是 ``RESPOND`` + ``USE`` 的"二选一"（借刀 / 乱武 / 两版【挑衅】），只换成因：
+        # 目标固定（taoxin → 夏侯霸、mou_taoxin → 谋姜维）或由载荷给出，候选都是【杀】族。
+        cause = {
+            "borrowed_sword": WindowCause.BORROWED_SWORD,
+            "luanwu": WindowCause.LUANWU,
+            "taoxin": WindowCause.TAOXIN,
+            "mou_taoxin": WindowCause.MOU_TAOXIN,
+        }[key]
         return (
             _state_with((_SLASHES[0],)),
             QueryKind.RESPOND,
@@ -300,17 +309,21 @@ def _window_setup(key: str):
 
 
 def _registered_need_card_keys() -> tuple[str, ...]:
-    """``providers=True`` 的登记行（票面 §0.1-1 的 8 行；判据来自登记表本身）。"""
+    """``providers=True`` 的登记行（判据来自登记表本身；今天是 10 行）。"""
     from sgs.skills.catalog import CARD_REQUEST_WINDOWS
 
     return tuple(row.key for row in CARD_REQUEST_WINDOWS if row.providers)
 
 
 def test_the_registry_has_the_eight_provider_windows_the_ticket_names():
-    """§0.1-1：``providers=True`` 恰有 8 行（票面点名的 dodge / … / nullify 全在里面）。"""
+    """``providers=True`` 的行数与点名集合：票面 §0.1-1 的 8 行 + 后加 2 扇 = 10 行。
+
+    名字里的 "eight" 是票面当时的定格数，不改名（测试 id 保持不变）；后加的
+    ``taoxin`` / ``mou_taoxin`` 由 sp1-xiahouba / mou-jiangwei 两票引入，一并钉在这里。
+    """
     keys = _registered_need_card_keys()
 
-    assert len(keys) == 8, keys
+    assert len(keys) == 10, keys
     assert {
         "dodge",
         "arrow_barrage",
@@ -320,6 +333,8 @@ def test_the_registry_has_the_eight_provider_windows_the_ticket_names():
         "borrowed_sword",
         "luanwu",
         "nullify",
+        "taoxin",
+        "mou_taoxin",
     } == set(keys)
 
 
@@ -327,8 +342,8 @@ def test_the_registry_has_the_eight_provider_windows_the_ticket_names():
 def test_every_provider_window_yields_a_demand_a_kept_candidate_satisfies(key):
     """§4-1：**每个**需要牌窗口都产出一句需求，且面上的候选至少有一条满足它（逐行一条）。
 
-    这一条是"8 扇窗口都接上了需求生产者、且闸门没有把这一问的唯一候选误删"的端到端钉子：
-    面上的供给都从**真实候选**反推（``supplies_of_action``），不是另摆一份样例。
+    这一条是"10 扇窗口都接上了需求生产者、且闸门没有把这一问的唯一候选误删"的端到端
+    钉子：面上的供给都从**真实候选**反推（``supplies_of_action``），不是另摆一份样例。
     """
     state, kind, payload, extra = _window_setup(key)
     dying = extra.get("dying")

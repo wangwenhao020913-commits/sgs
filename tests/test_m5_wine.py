@@ -1244,9 +1244,12 @@ def test_wine_uses_the_existing_damage_modifier_points_and_no_new_timing():
 
     # M5-04 本身不新增时机节点；「83」是当时的定格数，此后 tao-caocao 票 03 追加了
     # ``RANK_COMPARE_PLACED``（拼点牌扣置后、亮出前）⇒ 84；shiji-yan-huangfusong 票 02
-    # 又追加了 ``JUDGE_CARD_EFFECT``（判定牌**生效时**）⇒ 今天是 86。判据仍是"这条技能
-    # 不新增时机"，故只跟着定格数走、不放宽任何其它断言。
-    assert len(list(Timing)) == 86, "M5-04 不新增时机节点（83 是当时的定格数；皇甫嵩票 02 再 +1）"
+    # 又追加了 ``JUDGE_CARD_EFFECT``（判定牌**生效时**）⇒ 86；feng-simayi 票 03 再追加了
+    # ``ROUND_END``（每轮结束时，commit 5a61d85）⇒ 今天是 87。判据仍是"这条技能不新增
+    # 时机"，故只跟着定格数走、不放宽任何其它断言。
+    assert len(list(Timing)) == 87, (
+        "M5-04 不新增时机节点（83 是当时的定格数；锋·司马懿票 03 追加 ROUND_END 再 +1）"
+    )
     assert not {"nature", "damage_type", "attribute", "element"} & set(CardRef.model_fields), (
         "加伤是效果不是牌面事实（ADR-003）"
     )

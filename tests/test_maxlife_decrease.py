@@ -15,7 +15,7 @@
 
 本文件只走**外部缝**：压帧 / 记录流（帧生命周期、时机、delta 的 `frame_id` 与序）、
 帧私有载荷（经合成技能的 `MAXLIFE_DECREASE_AFTER` 钩子读）、终局状态（体力 / 上限 /
-存活）、以及「提问挂起 → 应答 → 续跑」的副作用次数。9 个调用点的静态覆盖见
+存活）、以及「提问挂起 → 应答 → 续跑」的副作用次数。12 个调用点的静态覆盖见
 :func:`test_every_reduce_hp_max_call_site_handles_stay`，行为面各一条见
 :func:`test_the_existing_awakening_and_active_skills_still_reduce_max_hp`。
 """
@@ -450,11 +450,19 @@ CALL_SITES: frozenset[tuple[str, str]] = frozenset(
         ("awakening.py", "_qianxue_effect"),
         ("awakening.py", "_qinxue_effect"),
         ("awakening.py", "_poshi_effect"),
+        # feng-simayi 票 01：【鹰视】②「受到伤害后，失去 1 点体力上限并升级」——
+        # 先落帧私有游标、再压 ``MAXLIFE`` 帧，``"stay"`` 原样让出（调用点已异步安全）。
+        ("hero_feng_simayi.py", "_yingshi_after_damage"),
         ("hero_lin.py", "_bengkuai_effect"),
+        # mou-jiangwei 票 01 / shanbao-jiangwei 票 01：两版【志继】觉醒的固定减上限段
+        # （「若如此做，你减少 1 点体力上限」）——同样先落游标再压帧、``"stay"`` 让出。
+        ("hero_mou_gong_neng.py", "_zhiji_effect"),
+        ("hero_shan.py", "_zhiji_effect"),
         ("hero_yijiang_2012.py", "_zili_effect_for.effect"),
     }
 )
-"""`grep -rn "reduce_hp_max" src/sgs/skills` 的**权威清单**（本票实测 9 处）。
+"""`grep -rn "reduce_hp_max" src/sgs/skills` 的**权威清单**（本票实测 9 处；feng-simayi /
+mou-jiangwei / shanbao-jiangwei 三个自制包各 +1 ⇒ 今天 12 处）。
 
 新增调用点必须同时改这里——否则下一行的"发现集合 == 清单"判红。
 """
@@ -547,7 +555,7 @@ def _reduce_hp_max_sites() -> list[tuple[str, str, ast.Call, dict, ast.Module]]:
 
 
 def test_every_reduce_hp_max_call_site_handles_stay():
-    """9 个调用点一个不漏，且每处都把 ``reduce_hp_max`` 的 ``"stay"`` 当让出处理。
+    """12 个调用点一个不漏，且每处都把 ``reduce_hp_max`` 的 ``"stay"`` 当让出处理。
 
     ``reduce_hp_max`` 现在压 ``MAXLIFE`` 帧（可能派发会提问的「后」钩子）⇒ 调用方必须先读
     返回值再动下一步副作用；「先落帧私有游标、再压帧」保证续跑不重复减上限。
@@ -569,7 +577,7 @@ def test_every_reduce_hp_max_call_site_handles_stay():
 
 
 # ---------------------------------------------------------------------------
-# 7. 既有减上限技能的行为不回退（9 个调用点各一条真实路径）
+# 7. 既有减上限技能的行为不回退（9 个既有调用点各一条真实路径；新登记的 3 处只有静态覆盖）
 # ---------------------------------------------------------------------------
 
 
@@ -700,7 +708,7 @@ def _zili_engine() -> Engine:
 def test_the_existing_awakening_and_active_skills_still_reduce_max_hp(
     label, builder, expected
 ):
-    """9 个真实调用点各走一条既有路径：上限照减、该夹体力时夹住（不是只写上限）。"""
+    """既有 9 个调用点各走一条既有路径：上限照减、该夹体力时夹住（不是只写上限）。"""
     engine = builder()
     player = engine.state.player(0)
     assert (player.hp, player.hp_max) == expected, f"{label} 的减上限没有落地或落错了"

@@ -501,8 +501,14 @@ _GL_BLACK = "mou_ganglie_black"
 _GL_DONE = "mou_ganglie_done"
 """帧私有：整条刚烈已经收口（重入直接返回）。"""
 
-_ASK_MOU_QINGJIAN = "qingjian:activate"
-"""【清俭】"是否发动"的**手写**询问位置（逐次移动各一问，见 :func:`_mou_qingjian` 的说明）。"""
+_QJ_ASK = "qingjian:activate"
+"""【清俭】"是否发动"的 ``skill_id``（逐次移动；`ask_option` 按 ``(skill_id, actor)`` 分桶，
+见 :func:`_mou_qingjian` 的说明）。
+
+**不是** `ask_selection` 的 ``owner=`` 询问位置：`tests/test_ask_points.py` 把模块级
+``_ASK_*`` 前缀当作"手写询问位置"的登记口径，故本常量改名 `_QJ_ASK`（2026-12-09
+master-reds 修名，值不变 → 记录流 / 界面文案不变）。
+"""
 
 _QJ_YES = "qingjian:yes"
 """【清俭】发动确认的选项 id（单选项 + Pass；先例 = 伏完【谋溃】的 `moukui:yes`）。"""
@@ -788,7 +794,7 @@ def _mou_qingjian(host: Any, frame: Any) -> Any:
             frame,
             owner,
             Timing.MOVE_AFTER,
-            skill_id=_ASK_MOU_QINGJIAN,
+            skill_id=_QJ_ASK,
             options=(_QJ_YES,),
             optional=True,
         )
