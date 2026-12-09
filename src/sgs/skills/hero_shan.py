@@ -482,8 +482,12 @@ def _longhun_peach_bonus(state: Any, ctx: Any, current: Any) -> Any:
     return current + 1
 
 
-_LONGHUN_DISCARD_ASK = f"{LONGHUN}.discard"
-"""黑色附加段的询问位置（`SelectionSpec` 之外的帧内答案 / 选择面分桶键）。"""
+_ASK_LONGHUN_DISCARD = "hero.shen_zhaoyun.longhun.discard"
+"""黑色附加段的询问位置（`SelectionSpec` 之外的帧内答案 / 选择面分桶键）。
+
+字面量而不是 ``f"{LONGHUN}.discard"``：``tests/test_ask_points.py`` 扫 ``_ASK_*`` 常量时
+要求它是**非空字符串字面量**（fail-closed，见该文件的 ast 判据），值必须与 ``LONGHUN`` 一致。
+"""
 
 _LONGHUN_DISCARD_STEP = f"{LONGHUN}:discard"
 """这一问的 ``skill_id``：让投影按 ``step_requirements['discard']`` 取逐步文案。"""
@@ -536,7 +540,7 @@ def _longhun_black_discard(host: Any, frame: Any) -> Any:
         return None
     answer = host.ask_selection(
         frame,
-        owner=_LONGHUN_DISCARD_ASK,
+        owner=_ASK_LONGHUN_DISCARD,
         key="card",
         actor=owner,
         timing=Timing.USE_ON_USE,
