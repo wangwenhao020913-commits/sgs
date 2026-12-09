@@ -3478,8 +3478,21 @@ check("回放位置指示到末尾", $("r-pos").textContent.includes(String(ui.s
  * 断言全部落在**真的前端脚本 + 真的录像**上。挑哪条记录来看，由这里一份**独立的**
  * 增量重建决定（不是调前端的派生函数）——否则"界面画了什么"与"测试算了什么"
  * 是同一份实现，断言会自证。
+ *
+ * **唯一例外 = 票 06 的装备使用段抑制**（shan-shenzhaoyun 票 13）：产品在
+ * `applyEffectDelta` 里按 `stageSuppressedUse` 决定"进处理区建不建舞台项"，期望侧必须读
+ * **同一条**判据，否则录像里一旦出现装备使用段就一边收一边不收（这条检查此前正是这样
+ * 数据相关地抖）。产品脚本已按 index.html 的清单加载进同一个 VM 上下文，这里直接取那个
+ * 函数；取不到就抛——判据缺失必须打红，不能让期望侧退化成"照单全收"。
+ * 回放页 `applyEffectDelta(record, cards, null, at)` 传的产物表是 `null`，这里同口径。
  */
 const replayRecords = ui.state.replay.records;
+const stageSuppressedUseProduct = vm.runInContext(
+  'typeof stageSuppressedUse === "function" ? stageSuppressedUse : null', context);
+if (typeof stageSuppressedUseProduct !== "function") {
+  throw new Error("前端脚本没有 session.js:stageSuppressedUse，回放处理区的期望侧无法与产品同源");
+}
+const stageSuppressedUse = (record) => stageSuppressedUseProduct(record, null);
 const replayDerivedAt = (records, upto, count) => {
   const zones = Array.from({ length: count }, () => ({ hand: [], equip: [], judge: [] }));
   const processing = new Map();
@@ -3501,7 +3514,8 @@ const replayDerivedAt = (records, upto, count) => {
     if (to) for (const card of cards) {
       if (!to.some((held) => held.card_id === card.card_id)) to.push(card);
     }
-    if ((record.to_zone || {}).zone === "processing") {
+    // 票 06 / 13：装备牌自己的使用段不建舞台项 ⇒ 期望侧也不收（同一条产品判据）。
+    if ((record.to_zone || {}).zone === "processing" && !stageSuppressedUse(record)) {
       for (const card of cards) processing.set(card.card_id, card);
     }
     if ((record.from_zone || {}).zone === "processing") {
@@ -3560,6 +3574,11 @@ const cardParts = (child) => {
   };
 };
 const rowCards = (row) => cardsIn(row).map(cardParts);
+/** 回放页的「处理中」组（U3-01：淡出中的已不在处理区）；既有比对与新正面断言共用。 */
+const processingCards = () => cardsIn($("r-processing")).filter(
+  (node) => node.getAttribute("data-stage-lane") === "processing"
+    && !node.classList.contains("fading"),
+).map(cardParts);
 const expectedCards = (cards) => cards.map(cardText);
 
 check("录像里有一段同时有手牌 / 装备 / 判定 / 处理区（W4-6 断言的前置）",
@@ -3587,10 +3606,6 @@ if (allZonesIndex >= 0) {
     `座位=${opponent} 手牌=${opponent >= 0 ? rowCards(zoneRow(opponent, "hand")).map((card) => card.name).join("|") : "—"}`);
   const expectedProcessing = [...expected.processing.values()].map(cardText);
   // U3-01：回放页的舞台也是三组同流——处理区只比**处理中**那一组（淡出中的已不在处理区）。
-  const processingCards = () => cardsIn($("r-processing")).filter(
-    (node) => node.getAttribute("data-stage-lane") === "processing"
-      && !node.classList.contains("fading"),
-  ).map(cardParts);
   check("回放页处理区 / 效果区 = 从 card_move 重建的结果（名称 / 花色 / 点数 / id）",
     JSON.stringify(processingCards()) === JSON.stringify(expectedProcessing),
     `面板=${JSON.stringify(processingCards())} / 记录=${JSON.stringify(expectedProcessing)}`);
@@ -3599,6 +3614,68 @@ if (allZonesIndex >= 0) {
     stageLanes.every((lane) => ["processing", "showcase", "discard"].includes(lane))
       && stageLanes.length >= expectedProcessing.length,
     `lanes=${stageLanes.join(",")}`);
+}
+
+/* shan-shenzhaoyun 票 13 / 票 06：**装备牌自己的使用段不进处理中组**（正面钉住）。
+ *
+ * 停在那条 `USE → processing` 上，处理中组里没有它；它随后落位装备区才可见——抑制吞掉的
+ * 只是"使用段"，实体路线与落位一个不少。
+ *
+ * 认哪条记录：记录面形状 = `USE → processing`，且同一张实体牌的**下一次移动**落在装备区
+ * （装备区只收装备牌）。优先选产品判据 `stageSuppressedUse` 认得的那一条（与舞台 / 期望侧
+ * 同源）；判据被临时拿掉时退回记录面候选——正面断言仍然真的去读面板，于是红在 DOM 上。
+ * 收尾只看装备区：取消 / 无效的收尾去弃牌堆，而回放页不画弃牌堆（`replay.js` 没有弃牌面）。
+ */
+const equipmentUseLeg = (() => {
+  const isCardMove = (record) => Boolean(record) && record.kind === "delta"
+    && record.delta_type === "card_move";
+  const legs = [];
+  for (let index = 0; index < replayRecords.length; index += 1) {
+    const record = replayRecords[index];
+    if (!isCardMove(record)) continue;
+    if (String(record.reason || "") !== "USE") continue;
+    if (String((record.to_zone || {}).zone) !== "processing") continue;
+    for (const card of record.cards || []) {
+      for (let later = index + 1; later < replayRecords.length; later += 1) {
+        const next = replayRecords[later];
+        if (!isCardMove(next)) continue;
+        if (!(next.cards || []).some((held) => String(held.card_id) === String(card.card_id))) continue;
+        // 同一张实体牌的下一次移动定去向；不是装备区就不是"使用装备牌"的收尾。
+        if (String((next.to_zone || {}).zone) === "equip") {
+          legs.push({ index, record, card, landingIndex: later, landing: next });
+        }
+        break;
+      }
+    }
+  }
+  return legs.find((leg) => stageSuppressedUse(leg.record)) || legs[0] || null;
+})();
+check("录像里有装备牌自己的使用段 + 随后落位装备区（票 06 正面断言的前置）",
+  equipmentUseLeg !== null,
+  equipmentUseLeg
+    ? `${equipmentUseLeg.card.name}(id=${equipmentUseLeg.card.card_id}) 使用段 #${equipmentUseLeg.index}`
+      + ` → 落位 #${equipmentUseLeg.landingIndex}`
+    : "记录流里没有 USE→processing 后同牌落位装备区的序列");
+ui.state.replay.index = equipmentUseLeg ? equipmentUseLeg.index : 0;
+ui.renderReplay();
+const useLane = processingCards();
+const equipmentCardId = equipmentUseLeg ? String(equipmentUseLeg.card.card_id) : "";
+check("装备牌自己的使用段（票 06）：处理中组**没有**它（不建舞台项）",
+  equipmentUseLeg !== null && useLane.every((shown) => shown.id !== equipmentCardId),
+  equipmentUseLeg
+    ? `#${equipmentUseLeg.index} ${equipmentUseLeg.card.name}(id=${equipmentCardId})`
+      + ` 面板=${JSON.stringify(useLane)}`
+    : "没有找到装备牌使用段（前置已红）");
+if (equipmentUseLeg) {
+  const { landing, landingIndex, card } = equipmentUseLeg;
+  ui.state.replay.index = landingIndex;
+  ui.renderReplay();
+  const seat = (landing.to_zone || {}).seat;
+  const equipRow = rowCards(zoneRow(seat, "equip"));
+  check("装备牌使用段的落位：那一张在装备区可见（抑制只吞处理中那一段）",
+    equipRow.some((shown) => shown.id === String(card.card_id)
+      && shown.name === cardLabel(card.name)),
+    `#${landingIndex} ${card.name}(id=${card.card_id}) 座位${seat} 装备区=${JSON.stringify(equipRow)}`);
 }
 
 const queryIndex = replayRecords.findIndex((record) => record.kind === "query"
