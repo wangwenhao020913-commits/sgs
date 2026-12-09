@@ -562,6 +562,27 @@ def test_qingjian_shows_any_hand_or_equipment_card():
     assert step.lo == 1 and step.hi is None
 
 
+def test_qingjian_reveals_the_chosen_cards_in_one_show():
+    """「展示任意张牌」没写"依次展示" ⇒ 选中的两张是**一条** ``show``（bug2）。
+
+    两条 ``show`` 会让前端逐条停 ⇒ 报障的"一张一张展示"；这一批同在手牌区，故只有一条，
+    ``cards`` 带齐两张、``from_zone`` = ``hand@清俭持有者``。
+    """
+    engine = _harvest_engine()
+
+    shows = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "show"
+    ]
+    assert len(shows) == 1, f"整批一次展示（一条 show）；实得 {len(shows)} 条"
+    assert shows[0].from_zone == ZoneRef(Zone.HAND, 1), "两张都从清俭持有者的手牌展示"
+    assert {int(card.card_id) for card in shows[0].cards} == {
+        cards_of_type(PACK, "slash")[0],
+        cards_of_type(PACK, "dismantlement")[0],
+    }, "这一条 show 带齐选中的两张"
+
+
 def test_qingjian_gives_cards_and_boosts_the_turn_player_not_itself():
     """正例（跨座位）：清俭在**别人**的回合获得牌 ⇒ +X 落在**当前回合角色**身上。"""
     engine = _harvest_engine()
@@ -1078,7 +1099,7 @@ def test_jie_fanjian_reveals_the_given_card_and_the_targets_hand():
     手牌），再由交出那一步落 ``card_move`` 进目标手牌。牌面因此只在展示那一刻公开，
     移动本身仍按既有搬运口径记账。
     """
-    engine, _driver, given, same_suit, _different = _jie_fanjian_engine(
+    engine, _driver, given, same_suit, different_suit = _jie_fanjian_engine(
         choice="discard_suit"
     )
 
@@ -1093,6 +1114,21 @@ def test_jie_fanjian_reveals_the_given_card_and_the_targets_hand():
 
     given_show = next(record for record in shows if record.cards[0].card_id == given)
     assert given_show.from_zone == ZoneRef(Zone.HAND, 0), "展示的是发动者的那张手牌"
+    assert given_show.cards == (given_show.cards[0],), "交出的那张仍是单张一条 show"
+
+    # 选项①的「展示所有手牌」没写"依次展示" ⇒ 目标的整手牌是**一条** show 带齐。
+    target_shows = [
+        record for record in shows if record.from_zone == ZoneRef(Zone.HAND, 1)
+    ]
+    assert len(target_shows) == 1, (
+        f"目标的全部手牌一次展示（一条 show）；实得 {len(target_shows)} 条"
+    )
+    assert {int(card.card_id) for card in target_shows[0].cards} == {
+        same_suit,
+        different_suit,
+        given,
+    }, "这一条带齐目标此刻的三张手牌（原有的两张 + 刚收到的那张）"
+
     given_move = next(
         record
         for record in engine.records

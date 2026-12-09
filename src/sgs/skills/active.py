@@ -1575,8 +1575,8 @@ def _jie_fanjian_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if not frame.data.get(_JIE_FANJIAN_DISCARDED):
         frame.data[_JIE_FANJIAN_DISCARDED] = True
         hand = tuple(state.player(target).hand)
-        for card_id in hand:
-            host.reveal_card(frame, target, state.card(card_id))
+        # 选项①的牌面是「展示所有手牌」、没写"依次展示" ⇒ 一次全展示（一批一条 `show`）。
+        host.reveal_cards(frame, target, state.refs(hand))
         same_suit = tuple(
             card_id for card_id in hand if state.card(card_id).suit == card.suit
         )
@@ -7083,8 +7083,9 @@ def _jieyue_mark_branch(host: Any, frame: Any, owner: int, target: int) -> Any:
         from .hero_yujin import mark_dingluan_cards
 
         mark_dingluan_cards(host, owner, marked)
-        for card_id in marked:
-            host.reveal_card(frame, owner, state.card(card_id))
+        # 「选择至多2张牌标记为【定乱】牌后展示之」——没有"依次" ⇒ 这批**一次全展示**
+        # （手牌 + 装备混选时按区分组，各一条 `show`）。
+        host.reveal_cards(frame, owner, state.refs(marked))
         frame.data[_JIEYUE_TAGGED] = True
     if not frame.data.get(_JIEYUE_GIFTED):
         frame.data[_JIEYUE_GIFTED] = True
@@ -12843,11 +12844,13 @@ def _xinghun_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         frame.data[_XINGHUN_STAGE_KEY] = "reveal"
         stage = "reveal"
     if stage == "reveal":
-        # ⑤ 展示五张：5 条 `card_reveal`（公开事实，**不搬牌**），记录主体 = 技能持有者（Q10）。
+        # ⑤ 展示五张：牌面是「展示你的手牌与牌堆顶共计五张牌」、没写"依次展示" ⇒ **一次
+        # 全展示**：按区各一条 `show`（手牌一条、牌堆顶一条，各带该区全部牌；票 07 的
+        # hold / 舞台按 `show.cards` 一次画完）。记录主体 = 技能持有者（Q10）。
         # 次序 = `_XINGHUN_ORDER_KEY`（位置序），与下面的用杀次序**同一份**。
         if not frame.data.get(_XINGHUN_REVEALED_KEY):
-            for card_id in frame.data.get(_XINGHUN_ORDER_KEY, ()):
-                host.reveal_card(frame, owner, state.card(int(card_id)))
+            order = tuple(frame.data.get(_XINGHUN_ORDER_KEY, ()))
+            host.reveal_cards(frame, owner, state.refs(order))
             frame.data[_XINGHUN_REVEALED_KEY] = True
         frame.data[_XINGHUN_STAGE_KEY] = "use"
         stage = "use"

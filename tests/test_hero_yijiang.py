@@ -2706,20 +2706,28 @@ def _turn_over(seat: int = 0):
 
 
 def _reveals(engine) -> list[tuple[int, int]]:
-    """记录流里的 ``show``（``(座位, 牌 id)``，按出现顺序）。"""
+    """记录流里的 ``show`` 摊平后的 ``(座位, 牌 id)``（按出现顺序）。
+
+    一条 ``show`` 可以带**一批**牌（bug2 起「展示所有手牌」是一批一条），故必须摊平
+    ``record.cards``——只看 ``cards[0]`` 会漏掉同一条里的其余牌。
+    """
     return [
-        (record.seat, record.cards[0].card_id)
+        (record.seat, card.card_id)
         for record in engine.records
         if record.kind == "delta" and record.delta_type == "show"
+        for card in record.cards
     ]
 
 
 def test_bingyi_reveals_every_hand_card_once():
-    """效果第 1 段：**逐张** `show` 亮出全部手牌，且只亮一次（展示不搬牌）。
+    """效果第 1 段：**整批一条** `show` 亮出全部手牌，且只亮一次（展示不搬牌）。
 
     票面 §2.5 第 2 行：展示段没有第二问，走既有 `show` 通道（与【火攻】/界【清俭】
     同一条）；重入不重复亮（帧私有游标，与界【清俭】的展示段同姿态）。
+    牌面「展示所有手牌」没写"依次展示" ⇒ 一次全展示（bug2 的用户规则）。
     """
+    from sgs.state import Zone, ZoneRef
+
     mine = _bingyi_hand("red", "red")
     engine = _park_bingyi(_bingyi_state(mine=mine))
     _declare_bingyi(engine)
@@ -2727,6 +2735,16 @@ def test_bingyi_reveals_every_hand_card_once():
 
     assert sorted(_reveals(engine)) == sorted((0, card_id) for card_id in mine), (
         f"展示段必须把手里这两张各亮一次：{_reveals(engine)}"
+    )
+    shows = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "show"
+    ]
+    assert len(shows) == 1, f"整批一次展示（一条 show）；实得 {len(shows)} 条"
+    assert shows[0].from_zone == ZoneRef(Zone.HAND, 0), "from_zone = hand@0"
+    assert [int(card.card_id) for card in shows[0].cards] == list(mine), (
+        "这一条带齐两张、按手牌序"
     )
     assert sorted(engine.state.player(0).hand) == sorted(mine), "展示不搬牌（牌仍在手里）"
 

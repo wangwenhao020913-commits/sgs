@@ -623,6 +623,43 @@ def test_dingluan_markers_are_public_and_the_cards_are_revealed():
     assert target_card in [int(c) for c in engine.state.player(1).hand], "展示不移动牌"
 
 
+def test_dingluan_reveals_every_picked_card_in_one_show():
+    """「展示一名角色至多X张牌」没写"依次展示" ⇒ 挑中的三张是**一条** ``show``（bug2）。
+
+    逐张 ``show`` 会让前端一条一条停（报障形状）；这一批全在手牌区 ⇒ 一条带齐三张，
+    ``from_zone`` = 被展示者的 ``hand``（票 12：牌此刻在那）。
+    """
+    picked_cards = (_cards("dodge")[0], _cards("peach")[0], _cards("ex_nihilo")[0])
+    engine = _engine(
+        seats=[
+            SeatSpec(hero=YUJIN, hand=(_cards("slash")[0],)),
+            SeatSpec(hand=picked_cards),
+        ],
+        hand0=(_cards("slash")[0],),
+    )
+    driver = _Driver(activate_dingluan=True, target=1, pick=3)
+    run_queries(
+        engine,
+        [driver, _Driver()],
+        lambda current: len(engine.state.tags_of(picked_cards[0])) > 0,
+    )
+
+    reveals = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
+    ]
+    assert len(reveals) == 1, f"整批一次展示（一条 show）；实得 {len(reveals)} 条"
+    assert reveals[0].seat == 1, "展示者 = 被展示的座位"
+    assert reveals[0].from_zone == ZoneRef(Zone.HAND, 1), "来源 = 被展示者的手牌"
+    assert {int(card.card_id) for card in reveals[0].cards} == set(picked_cards), (
+        "这一条 show 带齐三张（不是一张一条）"
+    )
+    assert set(picked_cards) <= {int(c) for c in engine.state.player(1).hand}, (
+        "展示不移动牌"
+    )
+
+
 def test_dingluan_can_mark_each_character_once_in_a_two_seat_game():
     """D1（票 08）主判据：2 人局「第 1 轮敌方 / 第 2 轮自己」。
 
@@ -888,6 +925,19 @@ def test_jieyue_mark_branch_marks_shows_and_gives():
     assert own[0] in target_hand and own[1] in target_hand, "选项 1 把这些牌交给目标"
     for card_id in own:
         assert engine.state.tags_of(card_id), "交出去时仍带着【定乱】标记"
+
+    # 「选择至多2张牌标记为【定乱】牌后展示之」没写"依次展示" ⇒ 两张是**一条** show
+    # （bug2：逐张 show 会让前端一张一张停）。
+    reveals = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
+    ]
+    assert len(reveals) == 1, f"整批一次展示（一条 show）；实得 {len(reveals)} 条"
+    assert reveals[0].from_zone == ZoneRef(Zone.HAND, 0), "两张都从发动者手牌展示"
+    assert {int(card.card_id) for card in reveals[0].cards} == set(own), (
+        "这一条 show 带齐两张"
+    )
 
 
 def test_jieyue_marking_does_not_consume_the_dingluan_limit():

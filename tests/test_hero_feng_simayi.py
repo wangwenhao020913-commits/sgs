@@ -670,7 +670,8 @@ def test_weilin_option_one_forces_cards_out_of_hand_and_equip() -> None:
     assert ("equip", (red_equip,)) in zones, "装备区那张**另一条** card_move（来源区不同）"
 
     # 票 12：选项①"展示自己所有牌" = 手牌 + 装备区 ⇒ 从装备区亮出的那张记 equip@座位，
-    # 不再被记成"从手牌展示"。
+    # 不再被记成"从手牌展示"。shan-shenzhaoyun bug2：牌面没写"依次展示" ⇒ 每区**一条**
+    # `show` 带该区全部牌（手牌两条 / 装备区一条这种"一张一条"的旧形状不再出现）。
     from sgs.state import Zone, ZoneRef
 
     shows = [
@@ -678,12 +679,22 @@ def test_weilin_option_one_forces_cards_out_of_hand_and_equip() -> None:
         for record in engine.records
         if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
     ]
+    assert len(shows) == 2, (
+        "手牌 + 装备区两个来源区 ⇒ 恰好两条 show；"
+        f"实得 {[(record.from_zone, len(record.cards)) for record in shows]}"
+    )
+    hand_shows = [
+        record for record in shows if record.from_zone == ZoneRef(Zone.HAND, 1)
+    ]
     equip_shows = [
         record for record in shows if record.from_zone == ZoneRef(Zone.EQUIP, 1)
     ]
-    assert [
-        int(card.card_id) for record in equip_shows for card in record.cards
-    ] == [red_equip], (
+    assert len(hand_shows) == 1, "手牌区一条（不是一张一条）"
+    assert len(equip_shows) == 1, "装备区一条"
+    assert {int(card.card_id) for card in hand_shows[0].cards} == {top, red_hand}, (
+        "手牌那条带齐两张（收到的那张 + 手里同色的那张）"
+    )
+    assert [int(card.card_id) for card in equip_shows[0].cards] == [red_equip], (
         "装备区那张亮出 ⇒ from_zone = equip@1："
         f"{[record.from_zone for record in shows]}"
     )

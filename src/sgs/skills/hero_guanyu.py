@@ -523,11 +523,14 @@ def _record_all_of(suits: tuple[str, ...], color: Color) -> bool:
 
 
 def _yiyun_record_stage(host: Any, frame: Any, owner: int) -> None:
-    """展示所有手牌 + 记录这些牌的花色（帧私有快照：结算中手牌会变，判定读快照）。"""
+    """展示所有手牌 + 记录这些牌的花色（帧私有快照：结算中手牌会变，判定读快照）。
+
+    牌面是「展示所有手牌」、没写"依次展示" ⇒ **一批一条** ``show``（用户 2026-12-10：
+    「凡是没说依次展示的，那就是一下子全展示」）。
+    """
     state = host.state
     cards = tuple(state.player(owner).hand)
-    for card_id in cards:
-        host.reveal_card(frame, owner, state.card(card_id))
+    host.reveal_cards(frame, owner, state.refs(cards))
     frame.data[_YIYUN_CARDS] = cards
     suits = tuple(
         sorted(

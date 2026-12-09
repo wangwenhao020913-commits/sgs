@@ -947,9 +947,9 @@ def _jie_luoyi_effect(host: Any, frame: Frame, answers: Any) -> Any:
         # 阶段体帧缺省 frame_id = 0，而 0 号展示项只停留 1s：这次亮牌后面还要问
         # 「是否获得」，必须绑到一条真实的承载帧上，问完由阶段体收尾 pop。
         host.open_phase_body_frame(frame)
-        for card in revealed:
-            # "亮出"= 公开事实（与【火攻】的亮牌同一个记录面），牌本身仍留在牌堆顶。
-            host.reveal_card(frame, owner, card)
+        # "亮出"= 公开事实（与【火攻】的亮牌同一个记录面），牌本身仍留在牌堆顶。
+        # 牌面写的是「亮出牌堆顶的三张牌」（没有"依次"）⇒ 三张**一次全展示**：一批一条 `show`。
+        host.reveal_cards(frame, owner, revealed)
     revealed = state.refs(tuple(frame.data[_LUOYI_REVEALED_KEY]))
     kept = tuple(card for card in revealed if _jie_luoyi_keeps(state, card))
 
@@ -2129,16 +2129,17 @@ def _bingyi_uniform(
 
 
 def _bingyi_reveal(host: Any, frame: Frame, owner: int) -> None:
-    """效果第 1 段：把手牌**逐张**标成公开事实（``card_reveal``），一张都不搬。
+    """效果第 1 段：把手牌**整批**标成公开事实（一条 ``show``），一张都不搬。
 
-    「展示」不是移动（规则 §4.8 / 账本 L775③），故走 :meth:`Engine.reveal_card` 这条既有
-    通道（与【火攻】/界【清俭】同一条）；舞台的「展示组」由它渲染，技能不另造形态。
+    「展示」不是移动（规则 §4.8 / 账本 L775③），故走 :meth:`Engine.reveal_cards` 这条既有
+    通道（与【火攻】/界【清俭】同一条）——牌面是「展示所有手牌」、没写"依次展示" ⇒ 一次
+    全展示；舞台的「展示组」由它渲染，技能不另造形态。
     """
     if frame.data.get(_BINGYI_REVEALED):
         return
     frame.data[_BINGYI_REVEALED] = True
-    for card_id in tuple(host.state.player(owner).hand):
-        host.reveal_card(frame, owner, host.state.card(card_id))
+    hand = tuple(host.state.player(owner).hand)
+    host.reveal_cards(frame, owner, host.state.refs(hand))
 
 
 def _bingyi_seats(host: Any, frame: Frame, owner: int, skill_id: str = BINGYI) -> Any:

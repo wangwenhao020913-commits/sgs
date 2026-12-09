@@ -269,8 +269,9 @@ def _dingluan(host: Any, frame: Any) -> Any:
     done_key = f"dingluan:done:{owner}"
     if not frame.data.get(done_key):
         mark_dingluan_cards(host, owner, picked)
-        for card_id in picked:
-            host.reveal_card(frame, target, state.card(card_id))
+        # 牌面「展示一名角色至多 X 张牌」没写"依次展示" ⇒ 这批牌**一次全展示**（一批一条
+        # `show`；手牌 + 装备混选时按区分组，见 `Engine.reveal_cards`）。
+        host.reveal_cards(frame, target, state.refs(picked))
         _mark_dingluan_used(state, target)
         frame.data[done_key] = True
     return None

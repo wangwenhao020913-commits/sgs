@@ -8848,37 +8848,56 @@ class Engine:
         reset_turn_skill_state(self.state)
 
     def reveal_card(self, frame: Frame | None, seat: int, card: CardRef) -> None:
-        """把 ``seat`` 展示的一张牌标成公开事实并落一条 ``show``（M5-06 / shan-shenzhaoyun 票 02）。
+        """把 ``seat`` 展示的**一张**牌标成公开事实并落一条 ``show``（M5-06 / shan-shenzhaoyun 票 02）。
 
-        写入口：所有"展示"的技能都调它（【火攻】的目标亮 1 张 / 【义绝】/【攻心】/【御策】/
-        界【反间】…；票 12 起还包括牌堆顶的界【裸衣】/【涯角】、【定乱】/【魏林】/【节钺】的
-        "手牌 + 装备"挑牌、以及【蛊惑】验明）。**只揭示、不移动**——牌仍留在原区（所以不是
-        ``card_move``、不进牌守恒），也**不写任何"已知"状态**：展示不是持久知识，记录流里的
-        这一条就是全部公开事实（spec §5.1.4 / D10）。``frame`` 是承载帧（【火攻】的 RESOLVE
-        帧），记录坐标因此与那次结算的其它 delta 同帧。
+        单张展示走这里（【火攻】的目标亮 1 张 / 【义绝】/【攻心】/【御策】/【过论】/【蛊惑】
+        验明 / 【涯角】…）。**一批**展示（"展示所有手牌"这类牌面没写"依次展示"的）走
+        :meth:`reveal_cards`：一批 = 一条 ``show``，不拆成一张一条。
 
-        票 02（spec D2）：落 :class:`ShowEventDelta`，**不再**写旧的 ``card_reveal``——旧类
-        只留给旧录像。**亮出**（五谷 / 涉猎 / 判定牌）是 ``card_move`` 到 ``processing``，
-        两件事仍分开。
-
-        票 12（spec §2.2）：``from_zone`` = **调用这一刻** ``locate(state, card_id)`` 的结果
-        （``hand`` / ``equip`` / ``judge`` 带座位，``deck`` / ``processing`` 无座位），不再
-        恒写 ``hand@seat``：搬牌没有发生，来源区只能由"牌此刻在哪"回答。
-
-        票 12：亮出即"这张牌对场上公开了"——若它此刻在处理区，从
-        :attr:`_processing_concealed` 移出（【蛊惑】验明后的舞台 / 视图立即按正面画）；
-        持久公开性仍**不**写标签（``show`` 是一次性的，明置是持久事实，两件事）。
+        行为与票 12 起的旧实现逐字节一致——它就是 ``reveal_cards(frame, seat, (card,))``
+        的单张特例；``from_zone`` = **调用这一刻** ``locate(state, card_id)`` 的结果
+        （``hand`` / ``equip`` / ``judge`` 带座位，``deck`` / ``processing`` 无座位），
+        并且若这张牌此刻在处理区，从 :attr:`_processing_concealed` 移出（【蛊惑】验明后的
+        舞台 / 视图立即按正面画）。
         """
-        self._processing_concealed.discard(int(card.card_id))
-        self.emit_delta(
-            ShowEventDelta(
-                seat=seat,
-                cards=(card,),
-                from_zone=locate(self.state, int(card.card_id)),
-            ),
-            frame_id=(frame.frame_id if frame is not None else 0),
-            depth=self.stack.depth,
-        )
+        self.reveal_cards(frame, seat, (card,))
+
+    def reveal_cards(
+        self, frame: Frame | None, seat: int, cards: Sequence[CardRef]
+    ) -> None:
+        """把 ``seat`` 展示的**同一批**牌标成公开事实，按区各落**一条** ``show``。
+
+        牌面没写"依次展示"的展示**一次全给**（用户 2026-12-10 的规则：「凡是没说依次展示
+        的，那就是一下子全展示」）。同一批牌按**调用这一刻**的 ``locate(state, card_id)``
+        分组（读在搬牌之前）：每个区一条 :class:`ShowEventDelta`，``cards`` = 该区的**全部**
+        牌——手牌 + 装备的"展示自己所有牌"因此最多两条（``hand@seat`` / ``equip@seat``），
+        各一次全给；牌堆顶的一批仍只有一条（``deck``，无座位）。
+
+        次序是确定性的：组按**首次出现**顺序，组内按传入顺序（调用方给的展示序）。
+        **只揭示、不移动**——牌仍留在原区（所以不是 ``card_move``、不进牌守恒），也**不写
+        任何"已知"状态**：展示不是持久知识，记录流里的这一条就是全部公开事实。
+
+        票 12 的处理区规则对**每一张**照旧：亮出即把它从 :attr:`_processing_concealed`
+        移出（【蛊惑】验明后的舞台 / 视图立即按正面画）；持久公开性仍**不**写标签。
+
+        单张调用与 :meth:`reveal_card` 的记录逐字节相同（``reveal_card`` 就是它的单张
+        特例）。
+        """
+        frame_id = frame.frame_id if frame is not None else 0
+        groups: dict[ZoneRef, list[CardRef]] = {}
+        for card in cards:
+            self._processing_concealed.discard(int(card.card_id))
+            groups.setdefault(locate(self.state, int(card.card_id)), []).append(card)
+        for from_zone, group in groups.items():
+            self.emit_delta(
+                ShowEventDelta(
+                    seat=seat,
+                    cards=tuple(group),
+                    from_zone=from_zone,
+                ),
+                frame_id=frame_id,
+                depth=self.stack.depth,
+            )
 
     def reveal_deck_cards(
         self, frame: Frame | None, *, seat: int, count: int

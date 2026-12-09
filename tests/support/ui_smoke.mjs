@@ -24467,10 +24467,13 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   const fadeAt = reveals[0] && reveals[0].stage.fadeAt;
   const fadingAfterAnswer = reveals.length === 3 && Number.isFinite(fadeAt)
     && reveals.every((item) => ui.stageLane(item, fadeAt) === "fading");
-  // D9：pop 后先停 0.5(N+1)（亮牌记录 N=1 ⇒ 1s），到点才 fading；淡出仍 1s。
+  // D9：pop 后先停 0.5(N+1)；bug2 起"亮出三张"是**一批一条** show（N=3）⇒ 停 2s，
+  // 到点才 fading；淡出仍 1s。
+  const revealHoldMs = 500 * (3 + 1);
   const dwellAfterAnswer = reveals.length === 3 && Number.isFinite(fadeAt)
-    && fadeAt >= answerFlushBefore + 1000 && fadeAt <= answerFlushAfter + 1000;
-  check("U3-01ac 答完「获得」收到承载帧 pop 后先停留 1s、到点 fading（D9；淡出仍 1s）",
+    && fadeAt >= answerFlushBefore + revealHoldMs
+    && fadeAt <= answerFlushAfter + revealHoldMs;
+  check("U3-01ac 答完「获得」收到承载帧 pop 后先停留 2s（一批 3 张）、到点 fading（D9；淡出仍 1s）",
     fadingAfterAnswer && dwellAfterAnswer,
     `fadeAt=${fadeAt} flush=${answerFlushBefore}..${answerFlushAfter}`
       + ` lanes=${reveals.map((item) => ui.stageLane(item, fadeAt)).join(",")}`);
@@ -28952,7 +28955,7 @@ const clearAsk = () => {
       // 旧行为已经"点一张即提交"了：这个询问没了，提交与展示两条断言都不成立（不是跳过）。
       check("票 06-3 点「提交」= 一条多张 SelectCards（picks=[0,2]），逐字段命中 legal_actions",
         false, `挑牌步在点「提交」之前就被推进了（现在 seq=${ui.state.view && ui.state.view.pending ? ui.state.view.pending.seq : "null"}）`);
-      check("票 06-4 提交后两张牌**一起**被展示（两条 show），一局继续推进",
+      check("票 06-4 提交后两张牌**一起**被展示（一条 show 带齐两张），一局继续推进",
         false, "同上：询问换了，提交 / 展示不在这一步");
     } else {
       const submitMark = calls.length;
@@ -28970,15 +28973,17 @@ const clearAsk = () => {
             (candidate) => JSON.stringify(candidate) === JSON.stringify(action)),
         `answers=${posted.length} action=${JSON.stringify(action)}`);
 
-      // ⑤ 两张牌一张成果地展示（票 02 起统一成 `show`）× 2；询问推进到下一步。
+      // ⑤ 两张牌**一次全展示**（bug2：牌面没写"依次" ⇒ 一批一条 `show`，带齐两张）；
+      // 询问推进到下一步。
       const reveals = ui.state.logRecords.slice(recordMark)
         .filter((record) => record && record.delta_type === "show"
           && Number(record.seat) === 1);
       const next = ui.state.view && ui.state.view.pending;
-      check("票 06-4 提交后两张牌**一起**被展示（两条 show），一局继续推进",
-        reveals.length === 2
-          && reveals.every((record) => (record.cards || []).length > 0
-            && record.cards[0].card_id !== undefined)
+      check("票 06-4 提交后两张牌**一起**被展示（一条 show 带齐两张），一局继续推进",
+        reveals.length === 1
+          && (reveals[0].cards || []).length === 2
+          && reveals[0].cards.every((card) => card.card_id !== undefined)
+          && (reveals[0].from_zone || {}).zone === "hand"
           && (!next || next.seq !== pick.seq),
         `reveals=${reveals.length} `
           + `cards=${JSON.stringify(reveals.map((record) => (record.cards || []).map((card) => card.card_id)))} `

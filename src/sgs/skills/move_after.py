@@ -584,8 +584,9 @@ def _qingjian_effect(host: Any, frame: Any, answers: Any) -> Any:
     state = host.state
     if not frame.data.get(_QINGJIAN_REVEALED_KEY):
         frame.data[_QINGJIAN_REVEALED_KEY] = True
-        for card_id in cards:
-            host.reveal_card(frame, owner, state.card(card_id))
+        # 牌面是「展示任意张牌」、没写"依次展示" ⇒ 这批**一次全展示**（一批一条 `show`；
+        # 手牌 + 装备混选时按区分组）。
+        host.reveal_cards(frame, owner, state.refs(cards))
     if not frame.data.get(_QINGJIAN_GIVEN_KEY):
         groups = frame.data.get(_QINGJIAN_GROUPS_KEY)
         if groups is None:

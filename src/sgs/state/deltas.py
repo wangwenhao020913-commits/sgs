@@ -336,6 +336,9 @@ class ShowEventDelta(_FrozenModel):
     - ``Engine.reveal_card``（【火攻】亮牌 / 【义绝】/【攻心】/【御策】…）= 一张牌，
       ``from_zone`` = **调用那一刻**牌所在的区域（票 12 起：``hand`` / ``equip`` /
       ``judge`` 带座位，牌堆顶 / 处理区不带座位）；
+    - ``Engine.reveal_cards``（"展示所有手牌"这类**一批**展示）= 该批里**每个区一条**，
+      ``cards`` 带该区全部牌（hand + equip 的"展示自己所有牌"因此最多两条）；牌面没写
+      "依次展示"的展示一次全给（用户 2026-12-10），逐张一条会让前端展示队列一张一张停；
     - ``Engine.reveal_deck_cards``（势陆郁生【润微】）= 牌堆顶 N 张，
       ``from_zone = deck``。
 
