@@ -59,13 +59,25 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         # 的强制段（牌面没有「可以」）——用户 2026-12-08 窗口口径：「增加蓄力点时播放墨字语音」。
         # ①（出牌阶段的主动段）本来就由发动记录亮字，同一个 id 进名单不影响它。
         "hero.mou_jiangwei.taoxin",
+        # 觉醒技（script-batch-2 票 05）：12 条觉醒技里 6 条一条事件都不产——觉醒技是强制段，
+        # 派发环默认静默（`Hook.announce` 缺省 False），于是台词素材再全也不出声。用户
+        # 2026-12-09 裁定这 6 条全部亮字；语音由接入层按技能原主 + 技能中文名查
+        # `voice/<觉醒技>/`（【潜心】那条素材随本票搬进仓）。另外 6 条在自己的 effect 里
+        # 手调 `announce_skill`（心汉 / 自立×2 / 志继·姜维 / 覆朝 / 迂难），**不进**这张名单
+        # ——否则同一次觉醒会飘两遍（派发环一条 + effect 一条）。
+        "hero.jie_lvmeng.qinxue",  # 勤学（觉醒）
+        "hero.jie_xushu.qianxue",  # 潜心（觉醒）
+        "hero.lukang_mobile.poshi",  # 破势（觉醒）
+        "hero.mou_jiangwei.zhiji",  # 志继（谋姜维觉醒）
+        "hero.shen_guojia.tianyi",  # 天翊（觉醒）
+        "hero.sunshangxiang_sp.fanxiang",  # 返乡（觉醒）
         # 非武将（无武将块，同上）
         "npc.wrath",  # 嗜血
         "relic.extra_start_hand",  # 起始手牌+1
     }
 )
-"""28 条强制段的全限定技能 id（用户 2026-12-04 终裁：全部亮字；整军改挂新锚点；
-2026-12-07 追加锋·关羽【心汉】）。"""
+"""强制段的全限定技能 id（用户 2026-12-04 终裁：首名单 28 条全部亮字；整军改挂新锚点；
+2026-12-07 追加锋·关羽【心汉】；2026-12-09 追加 6 条觉醒技，现 37 条）。"""
 
 
 def forced_ink(skill_id: str) -> bool:

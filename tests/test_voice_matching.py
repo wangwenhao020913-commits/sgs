@@ -230,3 +230,49 @@ def test_scattered_folder_lines_still_only_fill_the_gap(tmp_path: Path) -> None:
         # 烈弓：skill_audio 那条照旧优先（素材目录那条只补空档，这里已被占）。
         ("烈弓", "显示名", "黄忠_烈弓_1.mp3"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# script-batch-2 票 05：素材别名（SP徐庶 → 徐庶）
+# ---------------------------------------------------------------------------
+
+
+def test_the_alias_arm_hangs_off_the_true_name_after_it() -> None:
+    """解析顺序的末档 = **素材别名**：按真名挂、排在真名之后、只服务那一个真名。"""
+    tool = _load_tool()
+
+    assert tool._candidate_keys("界徐庶", "徐庶") == [
+        ("显示名", "界徐庶"),
+        ("真名", "徐庶"),
+        ("素材别名", "SP徐庶"),
+    ]
+    # 别名按**真名**挂：别的武将一点不吃这一档（界徐盛不该被 SP徐庶 沾上）。
+    assert tool._candidate_keys("界徐盛移动版", "徐盛")[-1] == ("真名", "徐盛")
+
+
+def test_the_alias_arm_fills_qianxue_after_the_true_name_misses(tmp_path: Path) -> None:
+    """界徐庶【诛害】走真名、【潜心】落到别名那一条（真名优先，别名只补空档）。
+
+    素材盘把【潜心】归档在 ``SP徐庶`` 名下（用户 2026-12-09 裁定界徐庶照用这一份）；
+    落点目录用**武将数据**里的技能名，文件名沿用源名（``skill_audio`` 那一档的老搬法）。
+    """
+    tool = _load_tool()
+    src = _source(tmp_path, ("SP徐庶_潜心_1.mp3", "徐庶_诛害_1.mp3"))
+    original, skins = tool.scan_source(src)
+
+    plans = tool.plan_for(
+        [_hero("jie_xushu", "界徐庶", "徐庶", ("诛害", "潜心"))], original, skins
+    )
+
+    assert [
+        (plan.skill, plan.via, plan.source.name, plan.target.relative_to(tool.OUT).as_posix())
+        for plan in plans
+    ] == [
+        ("诛害", "真名", "徐庶_诛害_1.mp3", "徐庶/界徐庶/voice/诛害/徐庶_诛害_1.mp3"),
+        (
+            "潜心",
+            "素材别名",
+            "SP徐庶_潜心_1.mp3",
+            "徐庶/界徐庶/voice/潜心/SP徐庶_潜心_1.mp3",
+        ),
+    ]

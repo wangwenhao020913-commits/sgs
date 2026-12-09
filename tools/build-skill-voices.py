@@ -17,7 +17,8 @@
   ``voice/<技能>/<变体>/``（锋·关羽【心汉】觉醒后阵亡换一句，用户 2026-12-07 签）。
 - 武将匹配：显示名优先、``true_name`` 回退，**大小写不敏感**（素材盘里是
   ``sp庞统_展骥_1.mp3``，仓里的显示名是 ``SP庞统``）。真名复用不算借嗓
-  （``吕布_无双`` 同时喂界吕布）。
+  （``吕布_无双`` 同时喂界吕布）。末档是**素材别名**（:data:`HERO_ALIASES`）：素材盘把
+  这条嗓记在另一个武将名下时按别名找（今天只有 ``SP徐庶 → 徐庶``，界徐庶【潜心】）。
 - 落点 ``<真名>/<显示名>/voice/<技能中文名>/<原文件名>``；**文件名不改**，从素材盘直接复制。
 - 幂等：已存在且字节相同 ⇒ 跳过；字节不同 ⇒ 默认**不覆盖**（``--force`` 才覆盖）。
 - ``--check`` 只报差集（缺 / 多 / 不一致），不写盘，不一致即非零退出。
@@ -65,6 +66,19 @@ SOURCE_ALIASES: dict[str, str] = {
 
 只服务"素材盘的技能名与牌面 / 数据里的技能名不一致"的情形（今天唯一一条 = 夏侯霸
 【豹变】↔「豹烈」）；不在表里的技能照旧按数据里的技能名匹配。"""
+
+HERO_ALIASES: dict[str, str] = {
+    # 界徐庶【潜心】（script-batch-2 票 05）：素材盘把这条嗓归档在「SP徐庶」名下
+    # （``SP徐庶_潜心_{1,2}.mp3``），而仓里 ``徐庶/界徐庶/voice/`` 原先只有【诛害】。
+    # 用户 2026-12-09 裁定界徐庶照用这一份 ⇒ 在"显示名 → 去版字尾 → 真名"之后再挂一档。
+    "SP徐庶": "徐庶",
+}
+"""素材盘**武将名别名**（别名 → 仓里的真名；比较大小写不敏感）。
+
+只服务"素材盘用**另一个武将名**归档这条嗓"的情形（今天唯一一条 = 界徐庶【潜心】的素材
+挂在 ``SP徐庶`` 名下）；不在表里的武将照旧按显示名 / 去版字尾 / 真名匹配。别名排在
+**真名之后**：真名自己也有这条台词时仍以真名为准（别名只补空档）。"""
+
 
 SUFFIXES: tuple[str, ...] = ("移动版", "标准版", "自制版", "OL版", "版")
 """版字尾（与 ``tools/build-portraits.py`` 同一份）：素材盘的键是**去版字尾**的 OL 武将名
@@ -358,7 +372,7 @@ def plan_for(
 
 
 def _candidate_keys(name: str, true_name: str) -> list[tuple[str, str]]:
-    """解析顺序：(标签, 键)。**显示名 → 去版字尾 → 真名**，去重保序（全小写比较）。"""
+    """解析顺序：(标签, 键)。**显示名 → 去版字尾 → 真名 → 素材别名**，去重保序（全小写比较）。"""
     ordered: list[tuple[str, str]] = [("显示名", name)]
     stripped = name
     for suffix in SUFFIXES:
@@ -367,6 +381,11 @@ def _candidate_keys(name: str, true_name: str) -> list[tuple[str, str]]:
             ordered.append(("去版字尾", stripped))
             break
     ordered.append(("真名", true_name))
+    # 素材别名（script-batch-2 票 05）排在**真名之后**：真名自己有这条台词时仍以真名为准，
+    # 别名只补"真名下没有"的空档（界徐庶【潜心】的嗓归档在 SP徐庶 名下）。
+    for alias, owner in HERO_ALIASES.items():
+        if owner.casefold() == true_name.casefold():
+            ordered.append(("素材别名", alias))
     seen: set[str] = set()
     unique: list[tuple[str, str]] = []
     for label, key in ordered:

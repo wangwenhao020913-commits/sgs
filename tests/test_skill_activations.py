@@ -20,7 +20,7 @@ from sgs.timing import Timing
 
 
 def test_every_ink_forced_id_exists_in_catalog():
-    """名单里的 28 个 id 必须都在 ``CATALOG`` 里（拼错就是一条永远不响的强制段）。"""
+    """名单里的每个 id 必须都在 ``CATALOG`` 里（拼错就是一条永远不响的强制段）。"""
     missing = sorted(INK_FORCED - set(CATALOG))
     assert missing == [], f"亮字名单里有查不到的技能 id：{missing}"
 
@@ -234,3 +234,139 @@ def test_an_optional_hook_handler_never_announces_by_itself() -> None:
         "与记录流派生的那一次重复。可选段应删掉 handler 里的公告（强制段才由 handler 公告）："
         f"{offenders}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 觉醒技不许静音（script-batch-2 票 05）
+# ---------------------------------------------------------------------------
+"""觉醒技是**强制段**：派发环不问「是否发动」，``Hook.announce`` 缺省 ``False`` ⇒ 默认静默。
+12 条觉醒技里有 6 条因此台词素材再全也不出声（用户 2026-12-09 裁定补上）。
+
+它出声只有两条路，本节的断言两条都认：
+
+1. 进 :data:`~sgs.skills.ink_announce.INK_FORCED` 名单——派发环跑完记一条发动事实；
+2. 自己的 handler / 流水线 effect 里手调 ``announce_skill``（今天 5 条这么写：心汉 /
+   自立×2 / 志继·姜维 / 覆朝 / 迂难）。
+
+判据按**数据侧**枚举（``heroes.*.json`` 里的 ``AWAKENING``），下一批新武将漏接会当场红。
+"""
+
+import inspect
+import json
+from functools import lru_cache
+
+_DATA_FILES = Path(__file__).resolve().parents[1] / "src" / "sgs" / "data" / "files"
+
+
+def _awakening_skills() -> list[tuple[str, str]]:
+    """数据侧的全部觉醒技 ``(全限定技能 id, 中文名)``（排除 ☆ 授予技能：它不是觉醒本体）。"""
+    found: list[tuple[str, str]] = []
+    for path in sorted(_DATA_FILES.glob("heroes.*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        for hero in document.get("heroes") or []:
+            for skill in hero.get("skills") or []:
+                if skill.get("skill_type") != "AWAKENING" or skill.get("granted_by"):
+                    continue
+                found.append((f"hero.{hero['id']}.{skill['id']}", str(skill["name"])))
+    return found
+
+
+@lru_cache(maxsize=None)
+def _parsed_module(path: str) -> tuple[ast.Module, dict[str, ast.AST]]:
+    """一个技能的**定义模块**：整棵 AST + 顶层函数表（按名字；追 helper 调用用）。"""
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    return tree, functions
+
+
+def _node_announces(
+    node: ast.AST | None, functions: dict[str, ast.AST], seen: set[str] | None = None
+) -> bool:
+    """这一段（含它调用的**同模块顶层 helper**）里出现过 ``announce_skill`` 吗。
+
+    追一层 helper 是必须的：迂难在 ``_yunan_effect`` 里调 ``_announce_yunan``，公告藏在
+    后者的 ``getattr(host, "announce_skill", None)`` 里——只看 effect 自己会把它判成静音。
+    """
+    if node is None:
+        return False
+    seen = set() if seen is None else seen
+    for inner in ast.walk(node):
+        # 两种现役写法：直接 ``host.announce_skill(...)``，或 ``getattr(host, "announce_skill")``
+        # （测试替身没有这条入口时要静默跳过，故属性名被写成了字符串常量）。
+        if isinstance(inner, ast.Attribute) and inner.attr == "announce_skill":
+            return True
+        if isinstance(inner, ast.Constant) and inner.value == "announce_skill":
+            return True
+    for inner in ast.walk(node):
+        if not (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)):
+            continue
+        name = inner.func.id
+        callee = functions.get(name)
+        if callee is None or name in seen:
+            continue
+        seen.add(name)
+        if _node_announces(callee, functions, seen):
+            return True
+    return False
+
+
+def _function_announces(function: object) -> bool:
+    """这个回调（handler / 流水线 effect）自己会公告吗。"""
+    try:
+        path = inspect.getsourcefile(function)  # type: ignore[arg-type]
+    except TypeError:
+        return False
+    if not path:
+        return False
+    try:
+        tree, functions = _parsed_module(path)
+    except (OSError, SyntaxError):
+        return False
+    # 先按**行号**定位函数节点（嵌套闭包 = 流水线的 effect 也能命中），再按限定名首段兜底。
+    first = getattr(getattr(function, "__code__", None), "co_firstlineno", None)
+    node = next(
+        (
+            candidate
+            for candidate in ast.walk(tree)
+            if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and candidate.lineno == first
+        ),
+        None,
+    )
+    if node is None:
+        root = str(getattr(function, "__qualname__", "")).split(".", 1)[0]
+        node = functions.get(root)
+    return _node_announces(node, functions)
+
+
+def _speaks(skill_id: str) -> bool:
+    """这条觉醒技会响吗：亮字名单 ∪ （它自己的 handler / 流水线 effect 公告）。"""
+    if forced_ink(skill_id):
+        return True
+    definition = CATALOG.get(skill_id)
+    if definition is None:
+        return False
+    for hook in definition.hooks:
+        flow = getattr(hook, "flow", None)
+        candidates = [getattr(hook, "handler", None)]
+        if flow is not None:
+            candidates.append(getattr(flow, "effect", None))
+        if any(function is not None and _function_announces(function) for function in candidates):
+            return True
+    return False
+
+
+def test_no_awakening_skill_is_silent() -> None:
+    """12 条觉醒技**全部**会响（票 05 DoD；素材全静音 = 实机上听不出来）。
+
+    失败信息逐条列出"名单没有、effect 也不公告"的技能 id。补名单之前先想清楚：那条觉醒技
+    的 effect 是不是已经自己公告过了——两头都写会让同一次觉醒飘两遍（见上一节两条审计）。
+    """
+    skills = _awakening_skills()
+    assert len(skills) >= 12, f"数据侧只枚举到 {len(skills)} 条觉醒技 ⇒ 枚举本身坏了"
+    silent = [f"{skill_id}（{name}）" for skill_id, name in skills if not _speaks(skill_id)]
+    assert silent == [], f"这些觉醒技一条事件都不产（亮字名单与 effect 公告都没有）：{silent}"

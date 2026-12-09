@@ -156,6 +156,29 @@ def test_index_rescans_on_every_call_so_a_dropped_file_shows_up(
     }
 
 
+def test_the_qianxue_lines_are_in_the_repo() -> None:
+    """【潜心】的两条台词进仓（script-batch-2 票 05）：界徐庶【潜心】因此真的能出声。
+
+    素材盘把它们归档在「SP徐庶」名下（``tools/build-skill-voices.py`` 的
+    :data:`HERO_ALIASES` 就是为这条嗓子加的），落点仍按**武将数据**：真名 ``徐庶`` /
+    显示名 ``界徐庶`` / 技能中文名 ``潜心``。**目录即归属**：文件名沿用源名（只给人看），
+    索引只看目录与魔数。
+    """
+    from sgs_web.portraits import PORTRAITS_ROOT
+    from sgs_web.voice_index import audio_mime
+
+    folder = PORTRAITS_ROOT / "徐庶" / "界徐庶" / "voice" / "潜心"
+    files = sorted(folder.glob("*.mp3"))
+    assert [path.name for path in files] == [
+        "SP徐庶_潜心_1.mp3",
+        "SP徐庶_潜心_2.mp3",
+    ], f"【潜心】的两条台词不在位：{[path.name for path in files]}"
+    for path in files:
+        data = path.read_bytes()
+        assert data, f"{path.name} 是空文件"
+        assert audio_mime(data) == "audio/mpeg", f"{path.name} 不是 mp3 魔数"
+
+
 def test_the_awakened_payload_key_is_sampled_every_step() -> None:
     """``player.awakened`` 必须按**每步**采样（homebrew-voice-awakened 票 03）。
 
