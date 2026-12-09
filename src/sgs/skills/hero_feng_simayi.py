@@ -427,6 +427,10 @@ def _fengzang_round_end(host: Any, frame: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 = 这一问没有发生（持有者窗口外已阵亡，dead-actor-in-flight 票 01）：
+            # 不按已接受的动作读 ``answer.choice``，整段收口。
+            return None
         frame.data["fengzang_heal_choice"] = str(answer.choice)
     if frame.data["fengzang_heal_choice"] == _FZ_HEAL_Q and not frame.data.get(_FZ_HEALED):
         frame.data[_FZ_HEALED] = True
@@ -448,6 +452,9 @@ def _fengzang_round_end(host: Any, frame: Any) -> Any:
             )
             if host.suspended(answer):
                 return "stay"
+            if host.cancelled(answer):
+                # 同上一问：取消不是 Pass / 空选，不加上限、不降级（dead-actor-in-flight 票 01）。
+                return None
             frame.data["fengzang_raise_choice"] = str(answer.choice)
         if frame.data["fengzang_raise_choice"] == _FZ_RAISE_Q:
             return _fengzang_downgrade(host, frame)
@@ -724,6 +731,10 @@ def _weilin_assign_step(host: Any, frame: Any, owner: int) -> Any:
         )
         if host.suspended(picked):
             return "stay"
+        if host.cancelled(picked):
+            # 取消 = 这一问没有发生（持有者窗口外已阵亡，dead-actor-in-flight 票 01）：
+            # 停止分配（不索引 ``picked[0]``，也不派生交出段）。
+            return None
         if not picked:
             return None
         picking = int(picked[0])
@@ -750,6 +761,10 @@ def _weilin_assign_step(host: Any, frame: Any, owner: int) -> Any:
     )
     if host.suspended(answer):
         return "stay"
+    if host.cancelled(answer):
+        # 取消 = 这一问没有发生（持有者窗口外已阵亡，dead-actor-in-flight 票 01）：
+        # 不分配、不派生交出段。
+        return None
     if not answer:
         return None
     if int(answer[0]) not in target_pool:
@@ -777,6 +792,10 @@ def _weilin_choice_for(host: Any, frame: Any, seat: int, anchor: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 = 该座位的这一问没有发生（dead-actor-in-flight 票 01）：不读
+            # ``answer.choice``、不翻面、不失体力。
+            return None
         frame.data[_WEILIN_CHOICE] = str(answer.choice)
     if not frame.data.get(_WEILIN_DONE):
         if frame.data[_WEILIN_CHOICE] == _WEILIN_OPTIONS[1]:

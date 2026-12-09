@@ -136,6 +136,10 @@ def _zhiji_effect(host: Any, frame: Any, answers: Any) -> Any:
     )
     if host.suspended(answer):
         return "stay"
+    if host.cancelled(answer):
+        # 取消 = 这一问没有发生（持有者窗口外已阵亡，dead-actor-in-flight 票 01）：
+        # 不读 ``answer.choice``、不回复 / 摸牌、不减上限、不授予 ☆【观星】。
+        return None
     if not frame.data.get(_ZHIZHI_EFFECT_DONE):
         frame.data[_ZHIZHI_EFFECT_DONE] = True
         if answer.choice == ZHIZHI_RECOVER:

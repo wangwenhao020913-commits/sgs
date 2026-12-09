@@ -1037,6 +1037,10 @@ def _qiaomeng_effect(host: Any, frame: Frame) -> Any:
         )
         if host.suspended(picked):
             return "stay"
+        if host.cancelled(picked):
+            # 取消 = 这一问没有发生（持有者窗口外已阵亡，dead-actor-in-flight 票 01）：
+            # 不索引 ``picked``、不弃牌、不摸牌。
+            return None
         cards = tuple(int(card_id) for card_id in picked)
         if not cards:
             return None
@@ -1176,6 +1180,10 @@ def _zhiji_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 = 这一问没有发生（持有者窗口外已阵亡，dead-actor-in-flight 票 01）：
+            # 不选人、不给「北伐」标记。
+            return None
         chosen = tuple(int(seat) for seat in answer)
         frame.data[_ZHIJI_PICKED] = chosen
     marked = set(frame.data.get(_ZHIJI_MARKED, ()))

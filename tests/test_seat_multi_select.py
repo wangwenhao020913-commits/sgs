@@ -59,21 +59,33 @@ SEAT_ENTRY = "def ask_seats("
 """座位多选**唯一入口**的定义（引擎侧一处）。"""
 
 SEAT_CALLERS = (
-    "engine/game.py",  # 定义（同时是唯一写 min_selected / max_selected 的地方）
-    "skills/flow.py",  # 步骤语言：hi > 1 ∧ not ordered
-    "skills/hero_zone.py",  # 界陆逊【连营】
-    "skills/shen_zhugeliang.py",  # 神诸葛亮【大雾】
-    "skills/negation.py",  # 界甘宁【奋威】
-    "skills/phase_body.py",  # 界顾雍【秉壹】（本模板的首个载体）
+    ("engine/game.py", 1),  # 定义（同时是唯一写 min_selected / max_selected 的地方）
+    ("skills/flow.py", 1),  # 步骤语言：hi > 1 ∧ not ordered
+    ("skills/hero_zone.py", 1),  # 界陆逊【连营】
+    ("skills/shen_zhugeliang.py", 1),  # 神诸葛亮【大雾】
+    ("skills/negation.py", 1),  # 界甘宁【奋威】
+    ("skills/phase_body.py", 1),  # 界顾雍【秉壹】（本模板的首个载体）
     # shiji-zhi 票 01：神郭嘉☆【佐幸】——所选普通锦囊是【铁索连环】时按 1~2 名目标多选。
-    "skills/active.py",
+    ("skills/active.py", 1),
     # feng-guanyu 票 01：锋·关羽【义云】的"令一名 / 另一名角色"与【心汉】的"对不同角色"，
     # 都是"一次问一个座位"的单选（lo=hi=1）——仍走同一个 helper，不另拼座位询问。
-    "skills/hero_guanyu.py",
+    ("skills/hero_guanyu.py", 1),
     # bug-batch 票 13：神姜维【天涛】的"依次选该区有牌的其他角色"改成一次点齐（保点击序）。
-    "skills/hero_yan.py",
+    ("skills/hero_yan.py", 1),
+    # feng-simayi 票 01：锋·司马懿【威临】的分配循环"这张交给谁"——一次问齐剩余座位
+    # （lo=hi=1 的单选仍走 helper，与【义云】同一姿态）。
+    ("skills/hero_feng_simayi.py", 1),
+    # mou-jiangwei 票 01 / mou-gong-neng-zhangliao-guanyu 票 01：本包两处**不同技能**——
+    # 谋姜维【志继】的"选任意名角色授『北伐』"（lo=1..hi=全部），
+    # 谋张辽【突袭】的"至多 X 名"（lo=1..hi=X）。两问都走 helper，故本文件出现两次。
+    ("skills/hero_mou_gong_neng.py", 2),
 )
-"""``ask_seats`` 的**全部**出现处（定义 + 各调用点）。多一处 / 少一处都要改这张表。"""
+"""``ask_seats`` 的**全部**出现处（定义 + 各调用点）与每处的出现次数。
+
+多一处 / 少一处 / 同一文件多写一次都要改这张表：次数逐字钉住（不是"至少一次"），
+故"又长出一份手写座位多选"仍会变红。一个文件里两个**不同技能**各问一次
+（本包【志继】/【突袭】）是 helper 的正常复用，记 2。
+"""
 
 
 def _source(relative: str) -> str:
@@ -104,12 +116,10 @@ def test_ask_seats_is_the_only_multi_seat_entry() -> None:
         for path in _python_files()
         if "ask_seats(" in path.read_text(encoding="utf-8")
     }
-    assert set(mentions) == set(SEAT_CALLERS), (
-        "``ask_seats`` 只许这几个消费者：多一处 = 又长出一份手写座位多选；"
-        f"实得 {sorted(mentions)}"
-    )
-    assert all(count == 1 for count in mentions.values()), (
-        f"每个文件恰好一处（定义 / 一次调用）：{mentions}"
+    assert mentions == dict(SEAT_CALLERS), (
+        "``ask_seats`` 只许这几个消费者、且每个文件的出现次数逐字固定"
+        "（多一处 = 又长出一份手写座位多选；少一处 = 登记过期）："
+        f"实得 {mentions}"
     )
 
     for legacy in (
