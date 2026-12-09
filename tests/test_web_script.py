@@ -3073,7 +3073,7 @@ def _presets_path(runs_dir: Path) -> Path:
 def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     registry, runs_dir: Path
 ) -> None:
-    """GET 形状：5 槽摘要 + 288 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
+    """GET 形状：5 槽摘要 + 308 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
     status, body = call(registry, "GET", "/api/script-values")
 
     assert status == 200
@@ -3095,7 +3095,8 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     # yijiang-2012-zhonghui 票 01 / 02：钟会三条 + 界钟会三条 ⇒ 268 → 274。
     # bingshi-shi-zhonghui 票 12：势钟会四条进了出厂价值表（同 test_script_growth 的清单）
     # ⇒ 274 → 278；星甘宁【锦帆】【射却】⇒ 278 → **280**。
-    assert len(body["rows"]) == 288
+    # script-batch-2 票 06：补 20 条漏登记的武将技（288 → **308**，与武将牌上已实现技能收齐）。
+    assert len(body["rows"]) == 308
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )
