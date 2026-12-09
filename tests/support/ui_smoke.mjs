@@ -35181,7 +35181,11 @@ check("TT-01 事件选项开台 ⇒ **直接**是原型那张转化台纸（`.co
   !!(convertBoard && convertBoard.pending) && convertBoard.pending.spec.kind === "convert"
   && dialog().hidden === false
   && dialog().getAttribute("data-dialog") === "script-face"
-  && $("script-confirm-close").hidden === true
+  /* 票 03 B3（2026-12-09）把「能不能进」与「能不能关」解耦：节点进行中这一扇**有**关闭键
+     （关窗只回地图、`pending` 不动；重开入口 = 地图上那颗当前节点）。旧口径"转化台没有关闭
+     出口"是 2026-12-03 卡死的一半原因，已在同票修掉——本格原先钉的 `hidden === true` 随之
+     改为 `false`（同口径见 UI1-21 / M7-22t3）。 */
+  && $("script-confirm-close").hidden === false
   && convertPaper !== null && convertSeal !== null && convertSeal.textContent === "化"
   && !!convertTitle && convertTitle.textContent === "投三条技能，换一条未知"
   && byClass(convertPaper, "convert-kicker")[0].textContent === "转化台 · 三换一"
@@ -37040,6 +37044,11 @@ $("script-confirm-backdrop").hidden = true;
       }), player(2, second),
     ];
     view.snapshot.turn_seat = 0;
+    /* 垫片里的时钟不会自己走：前面某一局「开幕回放」的 playback 会停在 index 0，
+       而 `table.js:tableViewForRender()` 见到 `playback && liveView` 就画 liveView ——
+       本用例合成的这份 view 会一帧都上不了屏（HP3-02/03/05/09 读到的是那一局的座位）。
+       与 U-INIT 收尾那段同一个做法：先清回放态再喂合成 view。 */
+    ui.state.playback = null;
     ui.state.sessionId = "hero-portraits-03";
     ui.state.view = view;
     ui.resetSelection();
@@ -39142,7 +39151,7 @@ await clickAndWait($("btn-lobby-pool"));
 /* ============ M7 票 02：技能价值表编辑面（VT-01…VT-07）============
  *
  * 判据分七半（票面验收逐条）：
- *  VT-01 入口 → 一条 GET → 242 格 + 6 遗物格、★ 在 active 槽；静态标签白名单；
+ *  VT-01 入口 → 一条 GET → 308 格 + 7 遗物格、★ 在 active 槽；静态标签白名单；
  *  VT-02 左键一格 ⇒ 禁用（灰 + 状态翻转），再点 ⇒ 恢复；零请求；
  *  VT-03 右键一格 ⇒ 稀有度四档循环、类名 / 售价跟着变；零请求；
  *  VT-04 搜索「关羽」⇒ 只剩关羽的技能；势力复选 ⇒ 并集；「全关」/「全开」；
@@ -39179,7 +39188,7 @@ const svGETs = (from) => calls.slice(from).filter(
 const svPOSTs = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path === "/api/script-values/preset");
 
-// ---- VT-01：入口 → 一条 GET → 280 格 + 6 遗物格、★ 在 active 槽 ----
+// ---- VT-01：入口 → 一条 GET → 308 格 + 7 遗物格、★ 在 active 槽 ----
 const svMark = calls.length;
 await scriptClick($("btn-script-values"));
 const svLoadGets = svGETs(svMark);
@@ -39190,14 +39199,16 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
 /* 技能格数 = `skill-values.json` 的武将技能段条数（加武将 ⇒ +1/将）。
  * 每次加武将都要跟：huangfusong 票 01（+3 ⇒ 228）、zhujun 票 01（+3 ⇒ 231）、
  * 2026-12-04 的始计勇 / 谋攻知 / 背水批（+11 ⇒ 242）、2026-12-07 的势钟会四条
- * （+4）+ 早期合并漏同步（+32）⇒ 278；2026-12-08 把没进 PvE 的八条技能一次补齐 ⇒ 288
+ * （+4）+ 早期合并漏同步（+32）⇒ 278；2026-12-08 把没进 PvE 的八条技能一次补齐 ⇒ 288；
+ * 2026-12-09 script-batch-2 票 06 的出厂价值表补 20 条武将技 ⇒ 308（遗物同批 +1：孙子兵法
+ * 只开兵法槽，票 02 ⇒ 7 件）
  * ——这一格**不在** `pool_census` 的站点表里，靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 288 格技能 + 6 格遗物、★ 在 active 槽",
+check("VT-01 入口 → 一条 GET /api/script-values → 308 格技能 + 7 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 288
-  && (svFirstPayload.relics || []).length === 6
-  && svCells().length === 288 && svRelicCells().length === 6
+  && (svFirstPayload.rows || []).length === 308
+  && (svFirstPayload.relics || []).length === 7
+  && svCells().length === 308 && svRelicCells().length === 7
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -39349,12 +39360,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 280 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 308 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 288 格技能全部回来（筛选态不落盘）",
-  svCells().length === 288
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 308 格技能全部回来（筛选态不落盘）",
+  svCells().length === 308
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -39403,8 +39414,8 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 288
-  && Object.keys(svPostedTable.table.relics || {}).length === 6
+  && Object.keys(svPostedSkills).length === 308
+  && Object.keys(svPostedTable.table.relics || {}).length === 7
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"
   && svSavedFile.active === 2
@@ -39414,7 +39425,7 @@ const svSaveOkay = svSavePosts.length === 1
   && svPayload().active === 2 && sv().slot === 2
   && String(svSlot(2).textContent).includes("★")
   && !String(svSlot(0).textContent).includes("★");
-check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 288 + 6 的全量表）；文件只落差异；★ 移到 2",
+check("VT-06 「保存到槽位 2」⇒ 一条 POST（body = 308 + 7 的全量表）；文件只落差异；★ 移到 2",
   svSaveOkay,
   `POST=${svSavePosts.length} 行=${Object.keys(svPostedSkills).length}`
     + ` 遗物=${Object.keys(svPostedTable.table.relics || {}).length}`

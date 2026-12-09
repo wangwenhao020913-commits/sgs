@@ -393,6 +393,11 @@ from .life_after import (
     life_after_skill_definitions,
 )
 from .hero_cards import blocked_true_names
+# 剧本层的「遗物开辟兵法槽」读口（script-batch-2 票 02 / ADR-041）：`sgs.script.settle` 的
+# `_open_relic_bagua_slots` 要读这张表，**必须**经本入口导出——子包之外只许 import
+# ``sgs.skills``（`tests/test_scaffold.py` 的跨子包深层导入扫描）。先例 = 上面
+# `zhangwu_slash_count` 那组「接入层要读、只能走包入口」的重导出。
+from .relics import RELIC_BAGUA_SLOTS
 from .start import (
     TIANCHENG,
     TIANCHENG_MAX_HP,
@@ -722,6 +727,7 @@ __all__ = (
     "xiezhi_slash_bonus",
     "MOU_YIJUE",
     "yijue_recorded_seats",
+    "RELIC_BAGUA_SLOTS",
 )
 
 

@@ -176,7 +176,7 @@ from sgs.data import (
     skill_value,
 )
 
-from sgs.skills.relics import RELIC_BAGUA_SLOTS
+from sgs.skills import RELIC_BAGUA_SLOTS
 
 from . import lookup, rewards
 from .board import (
