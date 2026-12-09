@@ -3048,8 +3048,14 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # shan-shenzhaoyun 票 09：`card_event` 不再进 AI 的公开面缓冲 ⇒ 本批从 5820 回到 **5689**
 # （与票 01 之前同数）。摘要按**记录坐标**重钉（归一化后逐行 == base，分数一个没变；
 # 归因见下面的 docstring）。
+# shan-shenzhaoyun bug2（用户实机报障：多张展示被拆成逐张）：`show` 记录从"每张一条"合成
+# "每区一条"⇒ AI 公开面缓冲里的事实**条数**随之变（`delta:show` 与随后的身份后验求和次序）
+# ⇒ 8 个固定种子里有**一条**候选的浮点分末位差 1 ULP（`16.619089281397176` →
+# `16.61908928139718`）。**候选集 / 决策 / 分项结构全不变**，`src/sgs/agents/heuristic.py`
+# 自 `9ae830a` 起一行未改（`git diff 2ffc3bb..HEAD -- src/sgs/agents/heuristic.py` 为空），
+# 归一化记录坐标后逐行 diff 只有这一行 ⇒ 按新读数重钉，不是累加次序回归。
 PARITY_CANDIDATES = 4778
-PARITY_DIGEST = "97caff0ca8ecb7593d0e708f625262259c8a796028f18af402bd70b2dc086899"
+PARITY_DIGEST = "a3e8d7e0fa37232136add2f8ab55a7fca30bd9ed5fff9e04233b02a0843ae13c"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
