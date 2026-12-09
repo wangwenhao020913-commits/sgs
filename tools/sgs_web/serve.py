@@ -123,6 +123,7 @@ from sgs_web.projection import (  # noqa: E402
     concealed_by_later_reveal,
     concealed_guohuo_cards,
     damage_events_after,
+    damage_prevented_events_after,
     decorate_records_card_tags,
     decorate_records_captions,
     decorate_records_designations,
@@ -1174,6 +1175,17 @@ class GameRegistry:
                 after=after,
                 state=session.engine.state,
                 events=session.engine.life_loss_events,
+            ),
+            # immune-fx 票 02：免疫伤害事实是**第五条派生通道**，与前四条同姿态——事实来源是
+            # 引擎的只增缓冲 `Engine.damage_prevented_events`，共用同一个 `after` 游标 ⇒ 轮询
+            # 不重复下发。记录面里被免疫的伤害**什么都不留**（没有 `hp_change`、没有
+            # `damage_events`），"这一下挡下来了"只能从这里读。三格：seq / source / target
+            # ——不区分技能、不带伤害值（用户裁定 Q4 / Q6）。排播 / 画面不在本票（由 UI agent 接）。
+            "prevented_events": damage_prevented_events_after(
+                window,
+                after=after,
+                state=session.engine.state,
+                events=session.engine.damage_prevented_events,
             ),
             # 显示事实（ui-live-refresh 票 02）：派生显示字段的**逐步骤**取值，与
             # `damage_events` 同姿态不进记录流。投递游标是**计数**（`display_seq`），

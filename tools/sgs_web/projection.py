@@ -152,6 +152,7 @@ __all__ = [
     "concealed_by_later_reveal",
     "concealed_guohuo_cards",
     "damage_events_after",
+    "damage_prevented_events_after",
     "decorate_records_card_tags",
     "harvest_state",
     "issued_manifest",
@@ -5730,6 +5731,58 @@ def damage_events_after(
     return out
 
 
+def damage_prevented_events_after(
+    records: Iterable[object],
+    *,
+    after: int,
+    state: Any,
+    events: Iterable[Any] = (),
+) -> list[dict[str, Any]]:
+    """从**未裁剪**的记录流派生**免疫伤害事实**（immune-fx 票 02）：``seq > after`` 的那几条。
+
+    判据、游标、去重口径**与** :func:`damage_events_after` 完全一致，不另造一套：
+
+    - 事实来源是引擎的只增缓冲 ``Engine.damage_prevented_events``（票 01）——被免疫的伤害在
+      记录流里**什么都不留**（没有 ``hp_change``、没有 ``damage_events``），只表现为"缺一条
+      记录"；"这一下挡下来了"这条正向事实只能从这里读；
+    - ``seq`` 是引擎在伤害数值定稿那一刻取的最后一条记录序号，故与 ``records`` 共用同一个
+      ``after`` 游标：``seq > after`` 才下发，轮询因此不会重复下发；超出本批上界的留到下一次
+      轮询（那时 ``after`` 仍小于它的 ``seq``），一条都不会丢；
+    - ``state`` 只用来**夹座位**（``target`` / ``source`` 必须落在本局座位里）：越界条目是坏
+      数据，宁可不下发。
+
+    **不按视角过滤**：一次伤害被免疫是**公开事实**（看不见剑光就是没打中），与技能名同一档。
+    形状**刻意只有三格** ``{seq, source, target}``：不区分技能、不带伤害值 / 属性——所有免疫
+    播同一个画面（用户裁定 Q4 / Q6）；``source`` 可能是 ``None``（无来源伤害），前端**不猜来源**。
+
+    ``events`` 缺省为空：**只喂静态 jsonl 录像**的读取方（不重跑引擎）因此只少这一路表现
+    ——这是缓冲**不进记录流**的必然边界，不是错误。
+    """
+    last_seq = _record_last_seq(records)
+    seat_count = len(getattr(state, "players", ()) or ())
+    out: list[dict[str, Any]] = []
+    for event in events or ():
+        seq = getattr(event, "seq", None)
+        if not isinstance(seq, int) or seq <= after:
+            continue
+        if last_seq is not None and seq > last_seq:
+            continue
+        target = getattr(event, "target", None)
+        if target is None:
+            continue
+        source = getattr(event, "source", None)
+        source = None if source is None else int(source)
+        target = int(target)
+        if seat_count and not (
+            0 <= target < seat_count and (source is None or 0 <= source < seat_count)
+        ):
+            continue
+        out.append({"seq": seq, "source": source, "target": target})
+    # 同一批里多条按记录序号排：前端"逐条播"（与伤害 / 失去体力两条通道同一口径）。
+    out.sort(key=lambda item: item["seq"])
+    return out
+
+
 def life_loss_events_after(
     records: Iterable[object],
     *,
@@ -6078,6 +6131,7 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
         ("view", "damage_events"): PayloadKey("view", ("own",), "传输：伤害演出事实"),
         ("view", "card_events"): PayloadKey("view", ("own",), "传输：卡牌语音事实"),
         ("view", "life_loss_events"): PayloadKey("view", ("own",), "传输：失去体力演出事实"),
+        ("view", "prevented_events"): PayloadKey("view", ("own",), "传输：免疫伤害演出事实"),
         ("view", "display_facts"): PayloadKey("view", ("own",), "本票的显示事实通道（自身）"),
         ("view", "display_seq"): PayloadKey("view", ("own",), "本票的显示事实游标（自身）"),
         ("view", "session_log"): PayloadKey("view", ("own",), "传输：侧车日志增量"),
