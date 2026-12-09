@@ -35592,9 +35592,12 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // 2026-12-07 closeout 对齐当时真值 282：势钟会四条 + 早期合并漏同步；
   // 2026-12-07 星甘宁（锦帆 / 射却）各 +1 ⇒ 284；
   // 2026-12-08 谋公孙瓒两条 / 势陆郁生两条 ⇒ 292；同日谋姜维两条 + 谋张辽两条（本票）
-  // ⇒ 当前真值 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）；
+  // ⇒ 303（这格不在 `pool_census` 的站点表里，web 门禁只在改接入层时才跑）；
   // 同日谋关羽两条（武圣 / 义绝）⇒ 303 → 305。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 305
+  // 2026-12-09 收尾对齐当时真值：基线 3867112 实测 **310**（305 之后合入的谋夏侯惇
+  // 刚烈 / 清俭 +2、SP 伏完 / 丁奉 谋溃 + 短兵 / 奋迅 +3，这张快照没再同步）；
+  // 本 effort 神赵云两条（绝境 / 龙魂）⇒ 310 → **312**。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 312
   && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
@@ -35815,11 +35818,13 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **153**（谋夏侯惇进池，2026-12-08）；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 154
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **156**（2026-12-09 收尾对齐当时真值：
+ *     基线 3867112 实测 155——153 之后合入的 SP 伏完 / 丁奉两名没同步；shan-shenzhaoyun
+ *     票 08 神赵云进池 ⇒ 155 → 156）；
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 155
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（153 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 153
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（156 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 156
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
