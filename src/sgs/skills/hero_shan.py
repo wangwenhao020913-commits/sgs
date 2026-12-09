@@ -576,6 +576,14 @@ def _juejing_definition() -> SkillDef:
     形状 = 纯修饰器（手牌上限）+ 帧外钩子（濒死两时机）——`shapes.md` §2 的
     「钩子 + 修饰器」行；样板 = 袁绍移动版【血裔】（加式）+ 神姜维【神霈】/
     朱儁【拒降】（`NEAR_DEATH_ENTER` / `AFTER` 的自校条件）。
+
+    **两个濒死段各声明 ``announce=True``**（用户 2026-12-09 报障：「绝境补上语音墨字演出，
+    进出濒死触发绝境摸牌时播放」）：锁定技的强制段默认静默，显式声明才产出一条技能公告
+    （墨字 + 语音），先例 = 谋关羽【义绝】的 ``DAMAGE_TAKE`` 段
+    （``hero_mou_gong_neng.py``：锁定技的强制段默认静默）。条件不成立（濒死的不是本人 /
+    脱离时体力仍是 0）⇒ 这一条钩子根本不进候选 ⇒ **不公告**——公告跟着"摸牌真的发生了"
+    走，不是"锁定技就无条件飘字"。**不**进 ``ink_announce.INK_FORCED``：那张表是给
+    "没有声明 ``announce`` 的既有强制段"兜底的名单，新代码显式声明。
     """
     return SkillDef(
         skill_id=JUEJING,
@@ -590,11 +598,13 @@ def _juejing_definition() -> SkillDef:
                 Timing.NEAR_DEATH_ENTER,
                 handler=_juejing_enter_draw,
                 condition=_juejing_dying_self,
+                announce=True,
             ),
             Hook(
                 Timing.NEAR_DEATH_AFTER,
                 handler=_juejing_leave_draw,
                 condition=_juejing_leaving,
+                announce=True,
             ),
         ),
         requirement=JUEJING_REQUIREMENT,

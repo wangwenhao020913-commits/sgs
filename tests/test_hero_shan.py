@@ -931,6 +931,20 @@ def _drive_near_death(engine: Engine, driver, stop) -> Engine:
     return _drive(engine, players, stop)
 
 
+def _juejing_activations(engine: Engine) -> list:
+    """引擎发动缓冲里的【绝境】公告（`announce_skill` / 派发环的只增视图）。
+
+    这是墨字 + 语音的**唯一**载体：接入层 `projection.skill_events_after` 读
+    ``Engine.skill_activations``，前端按 ``name``（绝境）画墨字、按技能原主（神赵云）
+    查 ``voice/绝境/`` 出声。
+    """
+    return [
+        activation
+        for activation in engine.skill_activations
+        if activation.skill_id == JUEJING
+    ]
+
+
 def test_juejing_draws_one_card_when_entering_near_death():
     """② 进入濒死：`NEAR_DEATH_ENTER` 上摸一张（锁定钩子不问「是否发动」）。"""
     engine, driver = _near_death_engine(rescue=False)
@@ -1018,6 +1032,78 @@ def test_juejing_is_a_locked_skill_that_never_asks():
     assert asked == [], "锁定技从不发问"
 
 
+def test_juejing_announces_itself_when_it_draws_on_entering_near_death():
+    """进入濒死触发摸牌 ⇒ **恰一条**公告（墨字 + 语音；用户 2026-12-09 报障）。
+
+    公告缓冲 = ``Engine.skill_activations``：锁定技的强制段默认静默，两条濒死钩子显式
+    ``announce=True`` 才在这里留一条。``ink=True`` = 墨字要亮（语音由接入层按技能名查
+    ``voice/绝境/``，同一条事件）。
+    """
+    engine, driver = _near_death_engine(rescue=False)
+
+    _drive_near_death(engine, driver, lambda e: ran_timing(e, Timing.NEAR_DEATH_AT))
+
+    activations = _juejing_activations(engine)
+    assert len(activations) == 1, f"进入濒死摸一张 ⇒ 恰一条公告：{activations}"
+    assert activations[0].seat == 1, "公告的座位 = 神赵云（濒死者本人）"
+    assert activations[0].ink is True, "墨字要亮（与语音同源的一条事件）"
+
+
+def test_juejing_announces_itself_when_it_draws_on_leaving_near_death():
+    """脱离濒死再摸一张 ⇒ **再一条**公告（进入那条之外恰好多一条）。"""
+    engine, driver = _near_death_engine(rescue=True)
+
+    _drive_near_death(engine, driver, lambda e: ran_timing(e, Timing.NEAR_DEATH_AT))
+    entering = _juejing_activations(engine)
+    assert len(entering) == 1, "前提：进入段已公告一次"
+
+    _drive_near_death(
+        engine, driver, lambda e: ran_timing(e, Timing.NEAR_DEATH_AFTER)
+    )
+
+    leaving = _juejing_activations(engine)
+    assert len(leaving) == 2, f"脱离段再摸一张 ⇒ 公告恰好多一条：{leaving}"
+    assert leaving[-1].seat == 1
+    assert leaving[-1].ink is True
+    assert leaving[-1].activation_id != leaving[0].activation_id, (
+        "进入 / 脱离是两次发动（各自一个号），不是同一条被念两遍"
+    )
+
+
+def test_juejing_announces_only_when_it_actually_draws():
+    """公告跟着"真的摸到"走：濒死的是别人 / 没救回的脱离段 ⇒ 一条都不多飘。"""
+    # (a) 别人的濒死：神赵云在座位 0，濒死的是座位 1 ⇒ 他的钩子条件不成立、不摸牌。
+    slash = cards_of_type(PACK, "slash")[0]
+    keep = cards_of_type(PACK, "peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=SHEN_ZHAOYUN, hp=2, hp_max=2, hand=(slash, keep)),
+            SeatSpec(hp=1),
+        ],
+        deck=deck_excluding(PACK, slash, keep),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    _drive_near_death(
+        engine,
+        _NearDeathDriver(slash=slash),
+        lambda e: ran_timing(e, Timing.NEAR_DEATH_ENTER),
+    )
+    assert _juejing_activations(engine) == [], "别人的濒死不触发绝境 ⇒ 不公告"
+
+    # (b) 自己的濒死但没救回：进入段公告一次；脱离段 `hp > 0` 不成立 ⇒ 不追加。
+    engine, driver = _near_death_engine(rescue=False)
+    _drive_near_death(
+        engine, driver, lambda e: ran_timing(e, Timing.NEAR_DEATH_AFTER)
+    )
+    assert len(_juejing_activations(engine)) == 1, (
+        "没救回时只有进入段那一条公告（脱离段没有摸牌，因此不亮字）"
+    )
+
+
 def test_juejing_draws_only_once_when_the_near_death_step_reenters():
     """同一帧重入不重摸：帧私有游标先落位、再摸牌（§3.1 / G7）。
 
@@ -1087,8 +1173,20 @@ def _cards_of_suit(suit: str, count: int, *, exclude=()) -> tuple[int, ...]:
     return tuple(picked[:count])
 
 
-def _zhaoyun_play_state(*, hand=(), equip=(), hp: int = 2, hp_max: int = 2, foe_hp: int = 4):
-    """座位 0 = 神赵云（自己的出牌阶段），座位 1 = 无武将的敌人。"""
+def _zhaoyun_play_state(
+    *,
+    hand=(),
+    equip=(),
+    hp: int = 2,
+    hp_max: int = 2,
+    foe_hp: int = 4,
+    deck=None,
+):
+    """座位 0 = 神赵云（自己的出牌阶段），座位 1 = 无武将的敌人。
+
+    ``deck`` 非空 ⇒ 原样当牌堆（回合开始还会摸两张：要钉"手心恰是哪几张"的用例用
+    :func:`_deck_after_clubs` 把这两张钉成出牌阶段没有产物的 ♣）。
+    """
     state = build_state(
         pack=PACK,
         seats=[
@@ -1101,12 +1199,22 @@ def _zhaoyun_play_state(*, hand=(), equip=(), hp: int = 2, hp_max: int = 2, foe_
             ),
             SeatSpec(hp=foe_hp),
         ],
-        deck=deck_excluding(PACK, *hand, *equip),
+        deck=deck if deck is not None else deck_excluding(PACK, *hand, *equip),
         turn_seat=0,
         phase=Phase.PLAY,
         rule_config=RuleConfig(player_count=2),
     )
     return Engine.from_state(state, seed=11)
+
+
+def _deck_after_clubs(*hand: int) -> tuple[int, ...]:
+    """牌堆 = 两张 ♣ 开头（回合开始摸走），其余按数据表序。
+
+    ♣ 的产物只在【杀】的闪窗口 / 响应窗口里可用 ⇒ 出牌阶段的转化候选恰是手工发的那几张，
+    于是"1 ♥ + 1 ♦"的清单不会被开局摸牌搅成别的花色组合。
+    """
+    clubs = _cards_of_suit("club", 2)
+    return (*clubs, *deck_excluding(PACK, *hand, *clubs))
 
 
 def _zhaoyun_defender_state(*, attacker_hand=(), defender_hand=(), defender_equip=()):
@@ -1262,6 +1370,83 @@ def test_longhun_offers_one_and_two_source_candidates_in_one_question():
         *(frozenset({str(card)}) for card in (*hearts, diamond)),
         frozenset({str(hearts[0]), str(hearts[1])}),
     }, f"合法组合 = 单张 + 那一对♥：{source.groups}"
+
+
+def _mixed_heart_diamond_engine(*, hp: int = 1, hp_max: int = 3):
+    """手心恰是 1 ♥ + 1 ♦（回合开始那两张摸牌钉成 ♣）、自己已受伤（【桃】可用）。"""
+    heart = _cards_of_suit("heart", 1)[0]
+    diamond = _cards_of_suit("diamond", 1)[0]
+    engine = _zhaoyun_play_state(
+        hand=(heart, diamond),
+        hp=hp,
+        hp_max=hp_max,
+        deck=_deck_after_clubs(heart, diamond),
+    )
+    return engine, heart, diamond
+
+
+def test_longhun_mixed_hand_marks_the_peach_row_as_no_target():
+    """♥→【桃】那一行没有可问的目标；♦→火【杀】那一行照旧选人（用户 2026-12-09 报障）。
+
+    根因 = 目标步原来按**整条技能**取并集（♥ 与 ♦ 并存 ⇒ 保留目标步），而 ♥ 那一行把
+    ``seat:0``（自己）列成可选目标 ⇒ 界面要玩家点自己。修法 = ``target_rules`` 按来源组，
+    "目标由牌本身决定"的组发 ``options=()`` / ``StepPool.max = 0``（前端既有语义 =
+    自动跳过这一行；服务端确认读同一格）。
+    """
+    engine, heart, diamond = _mixed_heart_diamond_engine()
+
+    query = _park_at_play_phase(engine)
+
+    steps = query.transform_preactivations[LONGHUN]
+    assert [step.name for step in steps] == ["card", "seat"], (
+        "♦ 要选人 ⇒ 目标步仍在（不能按整条技能省掉）"
+    )
+    rows = {row.when: (row.options, row.max) for row in steps[1].pool}
+    assert rows[(str(heart),)] == ((), 0), (
+        f"♥ 行 = 没有可问的目标（不再列 seat:0）：{rows.get((str(heart),))}"
+    )
+    assert rows[(str(diamond),)] == (("seat:1",), 1), (
+        f"♦ 行仍要选 1 名目标：{rows.get((str(diamond),))}"
+    )
+    assert (steps[1].min, steps[1].max) == (1, 1), "步级区间仍表达『另一行要选 1 名』"
+
+
+def test_longhun_pure_hearts_manifest_has_no_target_step():
+    """纯 ♥ 手牌：全部产物都由牌本身决定目标 ⇒ 清单只有来源步（既有形状不变）。"""
+    hearts = _cards_of_suit("heart", 2)
+    engine = _zhaoyun_play_state(
+        hand=hearts, hp=1, hp_max=3, deck=_deck_after_clubs(*hearts)
+    )
+
+    query = _park_at_play_phase(engine)
+
+    steps = query.transform_preactivations[LONGHUN]
+    assert [step.name for step in steps] == ["card"], "没有要选的目标 ⇒ 不下发目标步"
+
+
+def test_longhun_heart_peach_on_a_mixed_hand_needs_no_target():
+    """混合手牌选 ♥ 后**直接确认**（``choices`` 为空）：服务端按该行 ``max=0`` 收。
+
+    这是用户报障的实机动作：转化【桃】不再要求点自己（也不许把 ``seat:0`` 塞进提交）。
+    """
+    engine, heart, _diamond = _mixed_heart_diamond_engine()
+    query = _park_at_play_phase(engine)
+
+    engine.submit(
+        ActivateSkill(
+            skill_id=LONGHUN,
+            picks=(heart,),
+            choices=(),
+            answers_seq=query.seq,
+        )
+    )
+    _drive(
+        engine,
+        [_Scripted(), _Scripted()],
+        lambda e: e.state.player(0).hp > 1,
+    )
+
+    assert engine.state.player(0).hp == 2, "♥ 一张当【桃】回复 1 点（不额外要求目标）"
 
 
 def test_two_diamonds_as_a_fire_slash_deal_one_extra_damage():

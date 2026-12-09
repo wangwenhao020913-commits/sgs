@@ -5098,6 +5098,102 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.state.sessionId = null;
 }
 
+/* ============ 【龙魂】转化清单（合成载荷）：`max: 0` 的一行不再要求点自己 ============
+ *
+ * 服务端形状 = `conversion_preactivations`（`pending_payload` 把它转成
+ * `preactivations[skill_id]`）：来源步 + 座位步；同一问里 ♥→【桃】（目标由牌本身决定）与
+ * ♦→火【杀】（要玩家选）并存 ⇒ 座位步保留，但 ♥ 那一行下发 `options: []` / `max: 0`
+ * （票 18 的既有语义），♦ 那一行仍列 `seat:1`。用户 2026-12-09 报障：转化【桃】以前要
+ * 手动点自己（♥ 行列了 `seat:0`）。
+ *
+ * 三条读法：① 选 ♥ ⇒ 目标步自动跳过、直接可确认且 `choices` 为空；② 选 ♦ ⇒ 仍停在
+ * 目标步、候选只有 `seat:1`（自己不在候选里）；③ 选 ♦ 的目标后确认带 `seat:1`。
+ */
+{
+  const longhun = "hero.shen_zhaoyun.longhun";
+  const heart = { ...synthCard(60, "闪"), suit: "heart", type: "dodge" };
+  const diamond = { ...synthCard(61, "闪"), suit: "diamond", type: "dodge" };
+  const steps = [
+    { name: "card", kind: "card", zones: ["hand"], min: 1, max: 1, order: 0,
+      pool: [{ when: [], options: ["60", "61"] }] },
+    { name: "seat", kind: "seat", min: 1, max: 1, order: 1,
+      pool: [
+        { when: ["60"], options: [], max: 0 },
+        { when: ["61"], options: ["seat:1"], max: 1 },
+      ] },
+  ];
+  const pending = {
+    kind: "PLAY_PHASE", actor: 0, seq: 906,
+    prompt: "出牌阶段：使用一张牌，或结束出牌阶段。",
+    legal_actions: [{ kind: "EndPhase", answers_seq: 906 }],
+    preactivations: { [longhun]: steps },
+    preactivation: [],
+    candidate_index: {}, virtual_index: {}, option_seats: {}, context: null,
+  };
+  const skillRow = {
+    skill_id: longhun, name: "龙魂", skill_type: "NORMAL", locked: false,
+    carrier: "HERO", available: false, preactivated: false,
+    ui: { requirement: "你可以将一至两张花色相同的牌当对应牌使用或打出" },
+  };
+  const open = () => {
+    const view = synthView(pending);
+    view.skills = [skillRow];
+    view.snapshot.self_hand = [heart, diamond];
+    ui.state.view = view;
+    ui.state.sessionId = "smoke-missing-session";
+    ui.resetSelection();
+    ui.renderTable();
+    ui.renderPending(view);
+    const button = Array.from($("t-skills").children).find(
+      (b) => b.getAttribute("data-skill-id") === longhun);
+    (button.listeners.click || []).forEach((fn) => fn({ target: button }));
+  };
+  const handChip = (index) => $("t-hand").children[index];
+  const seatBoxOf = (seat) => Array.from($("t-seats").children).find(
+    (c) => c.getAttribute("data-seat") === String(seat));
+
+  open();
+  check("㉿LH1 龙魂的转化清单是两步（来源 → 目标）、技能按钮可点",
+    !!ui.state.preactivation && ui.state.preactivation.steps.length === 2,
+    `steps=${ui.state.preactivation && ui.state.preactivation.steps.length}`);
+
+  (handChip(0).listeners.click || []).forEach((fn) => fn({ target: handChip(0) }));
+  const peach = ui.state.preactivation;
+  check("㉿LH2 选 ♥（`max: 0` 行）⇒ 目标步自动跳过、光标到底、「确认」可点",
+    peach.cursor === peach.steps.length && $("btn-submit").disabled === false,
+    `cursor=${peach.cursor}/${peach.steps.length} submit=${$("btn-submit").disabled}`);
+  const peachAction = ui.buildAction();
+  check("㉿LH3 ♥ 的确认不带目标（choices 为空；不再要求点自己）",
+    !!peachAction && peachAction.kind === "ActivateSkill"
+      && peachAction.skill_id === longhun
+      && JSON.stringify(peachAction.picks) === "[60]"
+      && (peachAction.choices || []).length === 0
+      && $("btn-submit").disabled === false,
+    JSON.stringify(peachAction));
+
+  open();
+  (handChip(1).listeners.click || []).forEach((fn) => fn({ target: handChip(1) }));
+  const slash = ui.state.preactivation;
+  check("㉿LH4 选 ♦（`max: 1` 行）⇒ 仍停在目标步，候选只有 seat:1（不列自己）",
+    slash.cursor === 1
+      && (ui.preactivationOptions(slash, 1) || []).join(",") === "seat:1",
+    `cursor=${slash.cursor} options=${(ui.preactivationOptions(slash, 1) || []).join(",")}`);
+  const target = seatBoxOf(1);
+  check("㉿LH5 ♦ 行的目标座位画成可点（座位 0 = 自己不在候选里）",
+    !!target && target.classList.contains("targetable")
+      && !(seatBoxOf(0) && seatBoxOf(0).classList.contains("targetable")),
+    `seat1=${target && target.classList.contains("targetable")}`
+      + ` seat0=${seatBoxOf(0) && seatBoxOf(0).classList.contains("targetable")}`);
+  (target.listeners.click || []).forEach((fn) => fn({ target }));
+  const slashAction = ui.buildAction();
+  check("㉿LH6 ♦ 的确认仍带目标 seat:1",
+    !!slashAction && slashAction.kind === "ActivateSkill"
+      && JSON.stringify(slashAction.picks) === "[61]"
+      && JSON.stringify(slashAction.choices) === '["seat:1"]',
+    JSON.stringify(slashAction));
+  ui.state.sessionId = null;
+}
+
 /* ============ 票 25 报障（合成局面）：麒麟弓预发动的第一步要点**目标**装备区的坐骑 ============
  *
  * 清单形状来自引擎真实下发的 Step（`PickCards(zones=("equip",), slot_kinds=坐骑)`）：

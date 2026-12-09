@@ -7916,11 +7916,18 @@ def test_the_pending_payload_forwards_a_variable_count_source_step() -> None:
         turn_seat=0,
     )
     first, second, third = cards_of_type(pack, "dodge")[:3]
+    # 每张都能单用；只有 first/second 能配成一对（第三张配不出同花色对）。
+    per_source = {
+        (first,): [(1,)],
+        (second,): [(1,)],
+        (third,): [(1,)],
+        (first, second): [(1,)],
+    }
     steps = _manifest_steps(
-        # 每张都能单用；只有 first/second 能配成一对（第三张配不出同花色对）。
-        {(first,): [(1,)], (second,): [(1,)], (third,): [(1,)], (first, second): [(1,)]},
+        per_source,
         {first: Zone.HAND, second: Zone.HAND, third: Zone.HAND},
-        {TargetRule(count=TargetCount.ALL_ALIVE)},
+        # 目标由牌本身决定（全体存活）⇒ 每一组来源都判"没有可问目标"。
+        {sources: {TargetRule(count=TargetCount.ALL_ALIVE)} for sources in per_source},
     )
     assert steps is not None and len(steps) == 1, "目标由牌本身决定 ⇒ 只有来源步"
     query = PlayPhaseQuery(

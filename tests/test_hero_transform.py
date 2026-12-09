@@ -2583,7 +2583,9 @@ def test_a_synthetic_multi_target_manifest_keeps_the_seat_step_for_a_non_unique_
     steps = _manifest_steps(
         {(source,): [(1, 2, 3), (1, 2)]},
         {source: Zone.HAND},
-        {TargetRule(count=TargetCount.ALL_ALIVE)},
+        # 逐来源组的目标规则（bug3 起按组给）：全体存活 ⇒ 行为表判"目标由牌决定"，
+        # 但 fixed_target 的"窗口目标集不唯一"判据优先，目标步仍须在。
+        {(source,): {TargetRule(count=TargetCount.ALL_ALIVE)}},
         fixed_target=True,
     )
 
@@ -3721,7 +3723,10 @@ def test_a_variable_count_source_step_groups_each_count_and_keeps_the_omission_n
     all_alive = {TargetRule(count=TargetCount.ALL_ALIVE)}
 
     def source_step(per_source):
-        steps = _manifest_steps(per_source, zones, all_alive)
+        # 逐来源组的目标规则（bug3）：这一组用例只关心来源步，每组都给同一条规则。
+        steps = _manifest_steps(
+            per_source, zones, {sources: all_alive for sources in per_source}
+        )
         assert steps is not None
         return steps[0]
 
