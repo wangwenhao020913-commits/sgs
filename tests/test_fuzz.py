@@ -51,6 +51,7 @@ from sgs.engine import (
     TimingRecord,
     ai_stream,
 )
+from sgs.engine.steps import MAXLIFE_DEATH_PENDING_KEY
 from sgs.skills import CANDIDATE_CAP
 from sgs.state import (
     ActivateSkill,
@@ -266,9 +267,16 @@ def _check_live_invariants(engine: _FuzzEngine, record: JournalRecord | None) ->
         # 阵亡者三区为空（票 17 §2 / 票 32 §2）：死亡结算清空手牌 / 装备区 / 判定区。
         # 只在**死亡单元跑完**（DEATH 帧不在栈上）时断言——``alive`` 在压 DEATH 帧之前
         # 就置位，弃牌发生在 ``DEATH_ON``，故濒死→死亡结算中间态仍持有牌是合法的。
+        # **另一处等价的待死窗口 = 减体力上限的 0 档**（bingshi-shi-zhonghui 票 06）：上限归 0
+        # 时 ``alive`` 在 ``_apply_hp_max_decrease`` 里就置假，而 DEATH 帧要等
+        # ``MAXLIFE_DECREASE_AFTER`` 派发完才压（次序不能反：死亡帧先出栈会让 ``finish()``
+        # 清栈、把「后」的钩子整段吞掉）。窗口由帧私有 ``maxlife:death-pending`` 标记、
+        # 到 ``maxlife_after`` 里压 DEATH 为止；DEATH 帧跑完后三区照常清空（回归
+        # ``test_the_maxlife_zero_death_window_still_empties_the_corpse``）。
         if (
             not player.alive
             and not _death_on_stack(engine)
+            and not _maxlife_death_pending(engine)
             and (player.hand or player.equip or player.judge)
         ):
             _fail(
@@ -581,6 +589,19 @@ def _hp_may_be_negative(engine: Engine) -> bool:
 
 def _death_on_stack(engine: Engine) -> bool:
     return any(frame.kind is FrameKind.DEATH for frame in engine.stack.frames)
+
+
+def _maxlife_death_pending(engine: Engine) -> bool:
+    """栈上是否有**减上限 0 档、等「后」派发完再压 DEATH** 的待死窗口（票 06）。
+
+    这个窗口里 ``alive`` 已经置假、牌还没弃——与濒死→死亡那一段同构，不是漏清。
+    只在 **MAXLIFE 帧**上认这个键：别的帧带同名键是编程错误，不替它兜底。
+    """
+    return any(
+        frame.kind is FrameKind.MAXLIFE
+        and bool(frame.data.get(MAXLIFE_DEATH_PENDING_KEY))
+        for frame in engine.stack.frames
+    )
 
 
 def _is_hand_limit_point(record: JournalRecord | None) -> bool:
@@ -961,6 +982,27 @@ def _seed_base() -> int:
 # ---------------------------------------------------------------------------
 # 性质检验
 # ---------------------------------------------------------------------------
+
+
+def test_the_maxlife_zero_death_window_still_empties_the_corpse():
+    """回归（seed=6639304626934900045 / 7 人）：减上限 0 档的**待死窗口**曾被误判成漏清。
+
+    这一局在 ``MAXLIFE_DECREASE_AFTER`` 的时机记录上被判"座位 3 已阵亡仍有手牌 / 判定"。
+    根因不是漏清：0 档的 ``alive`` 在 ``_apply_hp_max_decrease`` 里就置假，DEATH 帧要等
+    「后」派发完才压（bingshi-shi-zhonghui 票 06，帧私有 ``maxlife:death-pending``）——
+    那一段与濒死→死亡同构，属于合法的待死窗口。本测试钉两件事：
+    ① 这一局跑得完（检查器不再把窗口当漏清）；② **死亡单元跑完后**阵亡者三区确实为空
+    （证明上面的豁免没有掩盖真正的漏清）。
+    """
+    engine = _play(6639304626934900045, players=7)
+
+    dead = [player for player in engine.state.players if not player.alive]
+    assert dead, "这一局必须有人阵亡，否则回归失去意义"
+    for player in dead:
+        assert not (player.hand or player.equip or player.judge), (
+            f"座位 {player.seat} 的死亡单元跑完后仍持有牌："
+            f"手牌 {list(player.hand)} / 装备 {list(player.equip)} / 判定 {list(player.judge)}"
+        )
 
 
 def test_random_games_satisfy_the_invariants():
