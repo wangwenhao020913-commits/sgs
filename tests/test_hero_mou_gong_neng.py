@@ -1981,11 +1981,12 @@ def test_mou_yijue_cancel_writes_only_the_cancelled_seats_into_the_frame() -> No
 
 
 def test_mou_wusheng_does_not_draw_when_yijue_cancelled_the_target() -> None:
-    """窗口 1 报障的口径（用户 2026-12-08）：被义绝取消的座位**没有**"指定为目标后"这个时点。
+    """窗口 1 报障的口径（用户 2026-12-08，script-batch-2 票 04 C 复核）：被义绝取消的座位
+    **没有**"指定为目标后"这个时点 ⇒ 武圣② 的摸两张不触发（"现在是能摸牌（bug），预期为
+    不能摸牌"）。
 
-    义绝写的是「你使用牌指定其为目标时，取消之」——指定那一刻就取消了，武圣② 的
-    「指定其为目标后摸两张」因此**不触发**（"现在是能摸牌（bug），预期为不能摸牌"），
-    而且第三项的"用了几张"也不该记（那张【杀】对它而言没有生效）。
+    2026-12-09 的修订只动**计数**：③ 的"用了几张"挪到 B2「使用时」，被取消的那一刀**照记**
+    （见下一条用例）；"摸两张"仍留 B5 并按义绝排除。
     """
     from sgs.skills.hero_mou_gong_neng import _yijue_mark_cancel
 
@@ -1993,7 +1994,7 @@ def test_mou_wusheng_does_not_draw_when_yijue_cancelled_the_target() -> None:
     spare = cards_of_type(PACK, "dodge")[0]
     peach = cards_of_type(PACK, "peach")[0]
 
-    def run_once(*, cancelled: bool) -> tuple[int, int]:
+    def run_once(*, cancelled: bool) -> tuple[bool, int, int]:
         state = _gy_state(hand=(slash, spare), foes=((peach,),))
         if cancelled:
             _yijue_mark_cancel(state, 0, 1)
@@ -2025,14 +2026,71 @@ def test_mou_wusheng_does_not_draw_when_yijue_cancelled_the_target() -> None:
         announced = {
             (event.seat, event.skill_id) for event in engine.skill_activations
         }
-        return (0, MOU_WUSHENG) in announced, len(engine.state.player(0).hand)
+        return (
+            (0, MOU_WUSHENG) in announced,
+            len(engine.state.player(0).hand),
+            engine.state.player(0).mou_wusheng_slash_count,
+        )
 
-    cancelled_announced, cancelled_hand = run_once(cancelled=True)
-    live_announced, live_hand = run_once(cancelled=False)
+    cancelled_announced, cancelled_hand, cancelled_count = run_once(cancelled=True)
+    live_announced, live_hand, live_count = run_once(cancelled=False)
     assert cancelled_announced is False, "取消的指定不触发武圣②（连演出都不该有）"
     assert live_announced is True, "没被取消的同一张【杀】照常触发（对照组）"
     # 两次只差"那一次指定触不触发武圣②"：摸两张 ⇒ 手牌数差 2。
     assert live_hand - cancelled_hand == 2, "武圣② 的摸两张不触发（对照组差两张）"
+    assert cancelled_count == 1 and live_count == 1, (
+        "③ 的计数不受义绝影响：两种情形都记 1 张（用户 2026-12-09）"
+    )
+
+
+def test_mou_wusheng_counts_cancelled_slashes_and_still_locks_after_three() -> None:
+    """义绝取消过的三刀照样计入③ ⇒ 第 4 刀点不到该座位（用户 2026-12-09 的计数口径）。
+
+    旧口径把计数留在 B5 并显式排除被取消的座位：义绝之后永远满不了三张 ⇒ 目标一直留在
+    ``TARGET_POOL`` 里，可以无限杀。计数挪到 B2「使用时」后这条才成立。
+    """
+    from sgs.effects.actions import check_targets
+    from sgs.skills.hero_mou_gong_neng import _yijue_mark_cancel
+
+    first, second, third = (_zl_card("slash") for _ in range(3))
+    state = _gy_state(hand=(first, second, third), foes=((_zl_card("peach"),),))
+    _yijue_mark_cancel(state, 0, 1)
+    state.player(0).mou_wusheng_target = 1
+    engine = Engine.from_state(state, seed=41)
+
+    def user(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            return _find(
+                query,
+                lambda a: isinstance(a, UseCard)
+                and a.card.type == "slash"
+                and a.targets == (1,),
+            ) or _find(query, lambda a: isinstance(a, EndPhase))
+        return None
+
+    run_until(
+        engine,
+        [Scripted(user), Scripted()],
+        lambda e: e.state.player(0).mou_wusheng_slash_count >= 3,
+    )
+    player = engine.state.player(0)
+    assert player.mou_wusheng_slash_count == 3, "义绝取消不掉「用了几张」"
+    slash_card = next(card for card in engine.state.cards if card.type == "slash")
+    assert check_targets(engine.state, 0, slash_card) == (), (
+        "三刀之后第 4 刀点不到它（目标被移出我使用【杀】的目标池）"
+    )
+
+
+def test_the_two_timings_of_the_2026_12_09_revision() -> None:
+    """声明面：武圣③ 的计数在 B2「使用时」，义绝的「取消之」在 B3「指定目标时」。"""
+    from sgs.skills import CATALOG
+
+    wusheng = [hook.timing for hook in CATALOG[MOU_WUSHENG].hooks]
+    assert Timing.USE_ON_USE in wusheng, "③ 的计数挂「使用时」"
+    assert Timing.USE_AFTER_DESIGNATE_TARGET in wusheng, "② 的摸两张仍在「指定目标后」"
+    yijue = [hook.timing for hook in CATALOG[MOU_YIJUE].hooks]
+    assert Timing.USE_DESIGNATE_TARGET in yijue, "「取消之」挂「指定目标时」"
+    assert Timing.USE_AFTER_DESIGNATE_TARGET not in yijue, "不再挂「指定目标后」"
 
 
 def test_mou_yijue_badge_counts_recorded_seats_and_lists_their_names() -> None:

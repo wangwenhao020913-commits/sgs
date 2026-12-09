@@ -399,7 +399,8 @@ SITES: dict[Site, Rule] = {
         1,
         "界曹真【司敌】②『取消之』（jie-yijiang-2014-wuyi-caozhen 票 03）：触发条件保证"
         "它是一张**唯一目标**的牌 ⇒ 令那一个目标无效 = 整张牌不结算（与【奋威】同一写入口，"
-        "写入时机在 B5、随 use_push_resolve 继承进 RESOLVE 帧）",
+        "写入时机在 B3「指定目标时」——script-batch-2 票 04 从 B5 挪来——随 "
+        "use_push_resolve 继承进 RESOLVE 帧）",
     ),
     (
         "src/sgs/skills/hero_mou_gong_neng.py",
@@ -411,7 +412,8 @@ SITES: dict[Site, Rule] = {
         1,
         "谋关羽【义绝】②『直至本回合结束，你使用牌指定其为目标时，取消之』"
         "（mou-gong-neng-zhangliao-guanyu 票 04）：**逐目标**写入本回合被取消的座位"
-        "（不是整张牌）⇒ 其它目标照常结算；与【奋威】同一写入口、同一 B 层时机",
+        "（不是整张牌）⇒ 其它目标照常结算；与【奋威】同一写入口，时机 = B3「指定目标时」"
+        "（script-batch-2 票 04 从 B5 挪来）",
     ),
     (
         "src/sgs/engine/steps.py",

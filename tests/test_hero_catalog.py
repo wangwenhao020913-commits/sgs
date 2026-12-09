@@ -3030,11 +3030,16 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         ),
         # 【登锋】的条件 = 「**我的**准备阶段」（帧 source = 当前回合角色）⇒ 换成座位 2 后假。
         "hero.mou_zhangliao.dengfeng": (_HookFrame(source=ME),),
-        # 谋关羽【武圣】（票 04）：① 出牌阶段开始的选人（帧 source = 当前回合角色）；② 指定
-        # 其为目标后的摸两张（source = 我、牌是【杀】、目标含已选定的座位）。换成座位 2 后
-        # 两条都因 source / 回合不匹配而假。
+        # 谋关羽【武圣】（票 04）：① 出牌阶段开始的选人（帧 source = 当前回合角色）；② B2
+        # 「使用时」的计数（source = 我、牌是【杀】、目标含已选定的座位）；③ 指定其为目标后
+        # 的摸两张（同一帧形状）。换成座位 2 后三条都因 source / 回合不匹配而假。
         "hero.mou_guanyu.wusheng": (
             _HookFrame(source=ME),
+            _HookFrame(
+                source=ME,
+                card=state.card(_PROBE_PROCESSING_SLASH),
+                targets=(0,),
+            ),
             _HookFrame(
                 source=ME,
                 card=state.card(_PROBE_PROCESSING_SLASH),

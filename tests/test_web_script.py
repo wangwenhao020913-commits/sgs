@@ -2299,8 +2299,12 @@ def test_a_fallen_troop_seat_costs_the_troop_on_settle(registry) -> None:
 
 
 def test_a_surviving_troop_seat_keeps_the_troop(registry) -> None:
-    """反向半：兵座没挨打（记录流里一条 ``hp_change`` 都没有）⇒ 不扣兵（``None`` 也不扣）。"""
-    created = _from_create(registry, seed=9)
+    """反向半：兵座没挨打（记录流里一条 ``hp_change`` 都没有）⇒ 不扣兵（``None`` 也不扣）。
+
+    种子 = 27（script-batch-2 票 04 之后，剧本战斗固定 160 档 ⇒ 旧种子 9 这一场兵座会阵亡，
+    反向半就没有载体了；27 在这一档下整场不碰兵座）。
+    """
+    created = _from_create(registry, seed=27)
     entered_body = entered(registry, created["run_id"], "win", created["revision"])[1]
     session = registry.get(entered_body["session_id"])
     drive_to_the_end(session)

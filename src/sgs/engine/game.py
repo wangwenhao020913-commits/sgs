@@ -7847,7 +7847,11 @@ class Engine:
         self.state.player(seat).mou_wusheng_slash_count = 0
 
     def note_mou_wusheng_slash(self, seat: int) -> int:
-        """记一张"本阶段对其使用的【杀】"，返回累计张数（【武圣】② 的第三项读它）。"""
+        """记一张"本阶段对其使用的【杀】"，返回累计张数（【武圣】③ 的第三项读它）。
+
+        调用点 = ``USE_ON_USE``（B2「使用时」；用户 2026-12-09 裁定把它从 B5 挪来）——
+        "使用后"在"指定目标时"之前，故被【义绝】取消的那一刀**照样计数**。
+        """
         player = self.state.player(seat)
         player.mou_wusheng_slash_count += 1
         return player.mou_wusheng_slash_count

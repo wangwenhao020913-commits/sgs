@@ -1933,6 +1933,12 @@ def mou_zhangliao_skill_definitions() -> tuple[SkillDef, ...]:
 # 指定、轮到该目标时终止结算，**其它目标不受影响**）；④「会令其进入濒死」取**最终伤害值**
 # （过完四段修饰器链，与【驭雳】② 同一读法）；⑤「主公以外」在无身份 / PvE（没有主公）时
 # **不排除任何人**。
+#
+# 用户 2026-12-09 的两处修订（script-batch-2 票 04 / Q8；账本 §5 有反转裁定行）：
+# - **义绝的「取消之」挪到 B3「指定目标时」**（牌面写的就是"指定其为目标时"）：语义不变
+#   （目标级无效、其它目标不受影响），只是不再挂在 B5「指定目标后」。
+# - **武圣③ 的"用了几张"计数挪到 B2「使用时」**：「使用后」在「指定目标时」之前，义绝
+#   取消不掉它 ⇒ 被取消的那一刀**照样计数**；只有"摸两张"留在 B5 并保留义绝排除。
 # ---------------------------------------------------------------------------
 
 MOU_GUANYU = "mou_guanyu"
@@ -1958,6 +1964,9 @@ _WUSHENG_LOCK_AFTER = 3
 
 _WUSHENG_DRAWN = "mou_wusheng_drawn"
 """帧私有：这一次"指定其为目标"的摸两张已经结算（重入不重摸）。"""
+
+_WUSHENG_COUNTED = "mou_wusheng_counted"
+"""帧私有：这一次使用的"用了几张【杀】"已经记过（B2 钩子重入不重记）。"""
 
 
 def _mou_wusheng_lord(state: GameState) -> int | None:
@@ -2044,12 +2053,46 @@ def _mou_wusheng_candidates(state: GameState, ctx: Any, current: Any) -> Any:
     return tuple(found)
 
 
+def _mou_wusheng_count_condition(host: Any, frame: Frame) -> bool:
+    """「你对其使用【杀】」的**计数**闸（B2「使用时」；用户 2026-12-09 裁定）。
+
+    只要求"这次使用是我、牌是【杀】族、目标含选定座位"——**不看【义绝】**：
+    "使用后"在"指定目标时"之前，取消目标改不掉"这一刀已经用出去"这件事。
+    ③ 的判据因此是"用了几张"，不是"生效了几张"。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    state = host.state
+    target = state.player(int(owner)).mou_wusheng_target
+    if target is None or not state.player(target).alive:
+        return False
+    card = frame.data.get("card")
+    if card is None or not is_slash(behavior_for(card)):
+        return False
+    return target in tuple(int(seat) for seat in (frame.data.get("targets") or ()))
+
+
+def _mou_wusheng_count(host: Any, frame: Frame) -> Control:
+    """B2「使用时」：记一张（第三项的"用了几张"）；与"摸两张"分住两个时机。
+
+    帧私有完成位**先落再记**：强制段挂起续跑会重入，不重记。
+    """
+    if frame.data.get(_WUSHENG_COUNTED):
+        return None
+    frame.data[_WUSHENG_COUNTED] = True
+    host.note_mou_wusheng_slash(int(frame.data["skill_owner"]))
+    return None
+
+
 def _mou_wusheng_designate_condition(host: Any, frame: Frame) -> bool:
     """「你使用【杀】指定其为目标后」：这次使用是我、牌是【杀】族、目标含选定座位。
 
-    **被【义绝】取消的座位不触发**（用户 2026-12-08 窗口 1 报障的口径）：义绝写的是
-    「你使用牌指定其为目标时，**取消之**」——指定那一刻就取消了，故这一座位的
-    「指定其为目标**后**」时点根本不存在，武圣② 的摸两张 / 记一张都不发生。
+    **被【义绝】取消的座位不触发（只挡"摸两张"）**（用户 2026-12-08 窗口 1 报障的口径）：
+    义绝写的是「你使用牌指定其为目标时，**取消之**」——指定那一刻就取消了，故这一座位的
+    「指定其为目标**后**」时点不存在，武圣② 的摸两张不发生。
+    ③ 的"用了几张"**不**受这条影响（2026-12-09 修订：计数挪到 B2「使用时」，
+    取消目标改不掉"已经用出去"），见 :func:`_mou_wusheng_count_condition`。
     其它目标不受影响（Q6-A）：本条件只看**选定座位**这一位。
     """
     # **条件**里读 `MATCH_OWNER_KEY`（派发环求值条件时 `skill_owner` 还没写；那两个键由
@@ -2087,15 +2130,16 @@ def _mou_wusheng_draw_announce(state: GameState, frame: Frame) -> bool:
 
 
 def _mou_wusheng_designate(host: Any, frame: Frame) -> Control:
-    """指定其为目标后：**记一张**（第三项）并摸**两张**（第二项；任何模式统一两张）。
+    """指定其为目标后：**摸两张**（第二项；任何模式统一两张）。
 
+    计数已挪到 B2「使用时」（:func:`_mou_wusheng_count`）：被【义绝】取消的那一刀照样
+    计入③，但**不摸两张**——牌面写的是「指定其为目标**后**」，被取消的座位没有这个时点。
     帧私有完成位**先落再摸**：摸牌会内联派发"获得牌后"钩子并可能挂起，重入不重摸。
     """
     if frame.data.get(_WUSHENG_DRAWN):
         return None
     frame.data[_WUSHENG_DRAWN] = True
     owner = int(frame.data["skill_owner"])
-    host.note_mou_wusheng_slash(owner)
     return host.draw_for_hand(frame, owner, 2)
 
 
@@ -2148,6 +2192,14 @@ _MOU_WUSHENG_DEF = SkillDef(
             Timing.PHASE_PLAY_START,
             flow=MOU_WUSHENG_FLOW,
             condition=_mou_wusheng_condition,
+        ),
+        # ③ 的"用了几张"计数落在 B2「使用时」（用户 2026-12-09 裁定）：它在「指定目标时」之前，
+        # 被【义绝】取消的那一刀**也算**——否则义绝之后永远满不了三张，目标永远留在目标池里。
+        Hook(
+            Timing.USE_ON_USE,
+            handler=_mou_wusheng_count,
+            condition=_mou_wusheng_count_condition,
+            forced=True,
         ),
         # 「指定其为目标后你摸两张」——牌面没有「可以」⇒ 强制段（不问）。
         # `announce=True`：强制段默认静默，用户 2026-12-08 窗口 1 点名"②效果 2 摸牌时也要
@@ -2326,7 +2378,10 @@ def _yijue_prevent(host: Any, frame: Frame) -> None:
 
 
 def _yijue_cancel_condition(host: Any, frame: Frame) -> bool:
-    """「直至本回合结束，你使用牌指定其为目标时」：这次使用是我、目标里有本回合被取消的座位。"""
+    """「你使用牌指定其为目标时」：这次使用是我、目标里有本回合被取消的座位。
+
+    时机 = ``USE_DESIGNATE_TARGET``（B3；用户 2026-12-09 裁定「指定目标时」，不再挂 B5）。
+    """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None or frame.data.get("source") != owner:
         return False
@@ -2377,8 +2432,10 @@ _MOU_YIJUE_DEF = SkillDef(
             forced=True,
             announce=True,
         ),
+        # 「取消之」落在 B3「指定目标时」（用户 2026-12-09 裁定；牌面逐字就是"指定其为目标时"）：
+        # 语义不变（目标级无效、其它目标不受影响），写入随 `use_push_resolve` 继承进 RESOLVE 帧。
         Hook(
-            Timing.USE_AFTER_DESIGNATE_TARGET,
+            Timing.USE_DESIGNATE_TARGET,
             condition=_yijue_cancel_condition,
             handler=_yijue_cancel,
             forced=True,

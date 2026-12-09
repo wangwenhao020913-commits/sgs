@@ -3490,6 +3490,11 @@ class _SidiTable:
         self.activation_queries = 0
         self.seat_queries = 0
         self.option_queries = 0
+        self.option_timing = None
+        """② 的选项询问发生在哪个时机（script-batch-2 票 04：必须是 B3「指定目标时」）。"""
+        self.last_timing_at_option = None
+        """询问那一刻**最近一条**时机记录（= 这一问是在哪个时机的派发里发出来的）。"""
+        self.engine = None
         self._pass = PassPlayer()
 
     # -- 两个座位各自的出牌阶段 ------------------------------------------------
@@ -3533,6 +3538,14 @@ class _SidiTable:
                     and action.choice == f"seat:{wanted}"
                 )
             self.option_queries += 1
+            self.option_timing = query.timing
+            if self.engine is not None:
+                timings = [
+                    record.timing
+                    for record in self.engine.records
+                    if record.kind == "timing"
+                ]
+                self.last_timing_at_option = timings[-1] if timings else None
             assert self.choice is not None, "没期望 ② 出选项步"
             return next(
                 action
@@ -3562,6 +3575,7 @@ def _sidi_state(*, mine: int, user: int, victim_hand: tuple[int, ...] = ()) -> o
 
 def _run_sidi(engine, table, stop, *, limit=4000):
     players = [table for _ in engine.state.players]
+    table.engine = engine
     return run_queries(engine, players, stop, limit=limit)
 
 
@@ -3729,6 +3743,39 @@ def test_sidi_triggers_on_a_dodge_played_outside_my_turn():
     assert _markers(engine.state, 1) == (SIDI_MARK,)
 
 
+def test_sidi_is_asked_at_designate_target_time_not_after():
+    """script-batch-2 票 04 A：② 改挂 B3「指定目标时」（用户 2026-12-09 裁「当场判」）。
+
+    两条结构判据：① 声明里**只有** B3、没有 B5；② 询问确实发生在 B3 的派发里——
+    发问那一刻最近一条时机记录就是 ``USE_DESIGNATE_TARGET``（B4「成为目标时」与
+    B5「指定目标后」都还没到）。
+    """
+    from sgs.skills import CATALOG
+
+    timings = [hook.timing for hook in CATALOG[SIDI].hooks]
+    assert Timing.USE_DESIGNATE_TARGET in timings, "② 挂「指定目标时」"
+    assert Timing.USE_AFTER_DESIGNATE_TARGET not in timings, "② 不再挂「指定目标后」"
+
+    trick = _non_delayed_trick()
+    slash = cards_of_type(PACK, "slash")[0]
+    state = _sidi_state(mine=trick, user=slash)
+    engine = Engine.from_state(state, seed=33)
+    table = _SidiTable(
+        card=trick,
+        predicted=1,
+        predicted_target=2,
+        user_card=slash,
+        user_target=2,
+        choice=SIDI_DRAW_TWO,
+    )
+    _run_sidi(engine, table, lambda e: table.option_queries >= 1)
+    assert table.option_queries == 1
+    assert table.option_timing is Timing.USE_DESIGNATE_TARGET
+    assert table.last_timing_at_option is Timing.USE_DESIGNATE_TARGET, (
+        "这一问是在「指定目标时」的派发里发出来的（B4 / B5 都还没派发）"
+    )
+
+
 def test_sidi_draws_one_when_the_predicted_target_is_the_owner():
     trick = _non_delayed_trick()
     slash = cards_of_type(PACK, "slash")[0]
@@ -3765,6 +3812,7 @@ def test_sidi_cancels_the_card_and_damages_the_user():
     )
     _run_sidi(engine, table, lambda e: e.state.player(1).hp < 4)
     assert table.option_queries == 1
+    assert table.option_timing is Timing.USE_DESIGNATE_TARGET, "② 的询问落在「指定目标时」"
     assert engine.state.player(2).hp == 4, "取消之 ⇒ 那张【杀】不结算，目标不掉血"
     assert engine.state.player(1).hp == 3, "1 点伤害落在**使用那张牌的角色**身上（Q2）"
     assert engine.state.player(0).sidi_marks == {}
@@ -3796,6 +3844,7 @@ def test_sidi_cancel_keeps_a_canceled_equipment_out_of_the_equip_zone():
         lambda e: e.state.player(1).hp < 4 and sword not in e.state.processing,
     )
     assert table.option_queries == 1, "装备牌指定自己 ⇒ 判中、问一次"
+    assert table.option_timing is Timing.USE_DESIGNATE_TARGET, "B3 的「当场判」对装备牌同样成立"
     assert sword in engine.state.discard, "被取消的装备牌落弃牌堆"
     assert sword not in engine.state.player(1).equip, "不能置入装备区"
     assert engine.state.player(1).hp == 3, "取消之的 1 点伤害照常落在使用者身上"
@@ -3846,6 +3895,7 @@ def test_sidi_draws_two_and_spends_the_prediction():
     )
     assert engine.state.player(0).sidi_marks == {}
     assert _markers(engine.state, 1) == ()
+    assert table.option_timing is Timing.USE_DESIGNATE_TARGET, "摸两张那一支同样在 B3 发问"
     assert engine.state.player(2).hp == 4, "摸两张那一支不取消牌、也不造伤"
     assert engine.state.player(1).hp == 4
 

@@ -34,10 +34,11 @@ r"""界一将成名-2014·移动版 界曹真【司敌】（jie-yijiang-2014-wuy
 
 - ① 用 ``RESOLVE_AFTER_END``（**使用结算结束后**；USE 帧最后一步 ``use_after_end``），
   条件自校"这张牌是我用的"（``MATCH_OWNER_KEY`` + ``frame.data["source"]``）；
-- ② 用 ``USE_AFTER_DESIGNATE_TARGET``（B5「指定目标后」，目标已终局），
+- ② 用 ``USE_DESIGNATE_TARGET``（B3「指定目标时」；用户 2026-12-09 裁定「当场判」），
   ``forced=True``——牌面 ② 没有「可以」，故**不问"是否发动"**，条件成立即跑；
   它必须在 ``use_push_resolve`` 之前把"目标级无效"写进 USE 帧（随帧继承进 RESOLVE 帧），
-  本时机正好在那个窗口里。
+  B3 正好在那个窗口里。B4「成为目标时」的【流离】一类之后仍可改目标，本技能**不回判**
+  ——这是刻意的口径：预测在"指定"那一刻兑现，之后的转移不重算。
 
 **「取消之」= 目标级无效**（否定第 2 层，``sgs.skills.negation``）：② 只在"唯一目标"上成立
 ⇒ 让那一个目标无效 = 整张牌不结算（``resolve_start`` 的 C1 终止，**不进**无懈窗口）。
@@ -185,7 +186,8 @@ def _sidi_predict(host: Any, frame: Frame, answers: Any) -> Any:
 
 
 def _sidi_redeem_condition(host: Any, frame: Frame) -> bool:
-    """② 的条件：**别人的牌**进了 B5、那个人的牌**不是延时锦囊**、且他正在我的预测表里。
+    """② 的条件：**别人的牌**进了 B3「指定目标时」、那个人的牌**不是延时锦囊**、且他正在
+    我的预测表里。
 
     **延时锦囊不锚定**（官方现行文本逐字：「其使用的第一张**除延时锦囊以外的牌**仅指定
     "司敌"目标为唯一目标时（否则清除…）」）⇒ 延时锦囊的那次使用既不判中、也**不**清掉
@@ -227,7 +229,8 @@ def _sidi_damage(host: Any, frame: Frame, *, source: int, target: int) -> Any:
 def _sidi_redeem(host: Any, frame: Frame) -> Any:
     """② 的执行体：判定 → 清除 → 按"是你 / 不是你"兑现（强制段，不问是否发动）。
 
-    判定（Q3）：锚点牌此刻的**最终**目标集合（B5 之后不再改变）**恰等于** ``(预测目标,)``
+    判定（Q3）：锚点牌**此刻**的目标集合（B3「指定目标时」定格；之后 B4 的【流离】一类
+    转移不回判）**恰等于** ``(预测目标,)``
     ⇒ 中；其余一律失败（多目标 / 不含它 / 空目标 / 延时锦囊 / 装备 / 基本牌都走这里）。
     **中与不中都清除**（Q4），且清除**先于**任何兑现（牌面 ② 的"然后若…"）。
 
@@ -278,7 +281,7 @@ def _sidi_redeem(host: Any, frame: Frame) -> Any:
     answer = host.ask_option(
         frame,
         owner,
-        Timing.USE_AFTER_DESIGNATE_TARGET,
+        Timing.USE_DESIGNATE_TARGET,
         skill_id="sidi:choice",
         options=(SIDI_CANCEL, SIDI_DRAW_TWO),
     )
@@ -322,7 +325,7 @@ SIDI_PREDICT_FLOW = SkillFlow(
 def sidi_skill_definitions() -> tuple[SkillDef, ...]:
     """界曹真【司敌】的 :class:`~sgs.skills.catalog.SkillDef`（并入 ``CATALOG``）。
 
-    两条钩子同住一条声明：``RESOLVE_AFTER_END``（① 攒预测）与 ``USE_AFTER_DESIGNATE_TARGET``
+    两条钩子同住一条声明：``RESOLVE_AFTER_END``（① 攒预测）与 ``USE_DESIGNATE_TARGET``
     （② 兑现，``forced=True``）。**不是锁定技**——① 牌面写「可以」，② 牌面把它当成一次"预测
     的兑现"、没有放弃出口（所以只把那一条钩子标成强制段，不影响失效语义）。
     """
@@ -339,7 +342,7 @@ def sidi_skill_definitions() -> tuple[SkillDef, ...]:
                     flow=SIDI_PREDICT_FLOW,
                 ),
                 Hook(
-                    Timing.USE_AFTER_DESIGNATE_TARGET,
+                    Timing.USE_DESIGNATE_TARGET,
                     handler=_sidi_redeem,
                     condition=_sidi_redeem_condition,
                     forced=True,

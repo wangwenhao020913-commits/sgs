@@ -842,8 +842,9 @@ class Player(BaseModel):
     mou_wusheng_slash_count: int = 0
     """本阶段**已经对其使用过几张【杀】**（"三张之后不再成为目标"的计数器）。
 
-    写入唯一入口 = :meth:`Engine.note_mou_wusheng_slash`（``USE_AFTER_DESIGNATE_TARGET``
-    的钩子调）；与 :attr:`mou_wusheng_target` 同一条清理点。**不发 delta**。
+    写入唯一入口 = :meth:`Engine.note_mou_wusheng_slash`（``USE_ON_USE`` 的钩子调；
+    用户 2026-12-09 把它从 B5 挪到 B2「使用时」——【义绝】取消不掉"已经用出去"）；
+    与 :attr:`mou_wusheng_target` 同一条清理点。**不发 delta**。
     """
     shejian_slash_card: int | None = None
     shejian_slash_targets: tuple[int, ...] = ()

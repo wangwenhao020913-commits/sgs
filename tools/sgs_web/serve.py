@@ -679,6 +679,14 @@ DECK_PROFILE_DISPLAY: dict[str, tuple[str, str]] = {
 （``tests/data/test_deck_snapshot.py``），不对人开放，故不在此表。
 """
 
+SCRIPT_BATTLE_DECK_PROFILE: Final = "standard_ex_160"
+"""剧本战斗节点的牌堆档位（用户 2026-12-09 裁定，script-batch-2 票 04 D）。
+
+**固定 160 档**、不读开局页的档位控件（那个控件对剧本入口本来就不生效）：108 档里没有
+【火攻】一类军争牌，火计这类"要求牌堆里有某张牌"的技能在剧本里会恒灰。改这里 =
+改 ``spec.pve`` header 的 ``deck_profile`` ⇒ 6 条 PvE 金录像要重录（用户点名后、单独提交）。
+"""
+
 
 def deck_catalog() -> list[dict[str, object]]:
     """开局页「牌堆档位」的只读面：可选档位 + 服务端文案 + 默认标记。"""
@@ -917,10 +925,15 @@ class GameRegistry:
         与 :meth:`create` 的差别只有"配置从哪来"：那边从 ``player_count`` 现算，这边是档内
         冻结的 ``PveConfig`` + ``battle_seed``（票 04 §3.3）——重打该场因此是同一场。
         其余口径一字不差：先加载内容包、登记会话、打访问戳、再回收中途放弃的局。
+
+        **牌堆固定 160 档**（用户 2026-12-09 裁定，script-batch-2 票 04 D）：剧本战斗不走开局页
+        的牌堆档位控件（那个控件对剧本入口本来就不生效），一律 ``standard_ex_160``——
+        ``standard_108`` 里没有【火攻】一类军争牌，火计这类技能在剧本里会恒灰。
+        连带：``spec.pve`` header 的 ``deck_profile`` 变 ⇒ 6 条 PvE 金录像由用户点名后重录。
         """
         if not isinstance(rule_config, RuleConfig):  # pragma: no cover - 调用方恒传模型
             raise ValueError(f"战斗会话要一份 RuleConfig：{rule_config!r}")
-        pack = load_content_pack()
+        pack = load_content_pack(deck_profile=SCRIPT_BATTLE_DECK_PROFILE)
         # 与 :meth:`create` 同一条口径：编号 / 登记 / 回收都在会话表的锁里，引擎初始化不占锁。
         with self._lock:
             self._counter += 1
