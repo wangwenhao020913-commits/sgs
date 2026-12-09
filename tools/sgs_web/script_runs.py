@@ -51,6 +51,7 @@ from sgs.data import (
     ScriptLibrary,
     SkillValuePresets,
     SkillValueTable,
+    room_clear_flags,
     diff_skill_values,
     hero_by_id,
     hero_skill_name,
@@ -1128,7 +1129,8 @@ class ScriptRuns:
             "event_pool": room.event_pool,
             "events": [],
             "pool": [],
-            "on_clear": {"set_flags": list(room.on_clear.set_flags)},
+            # 棋盘体今天只读"完成时设哪些标签"（票 02 把它换成整份效果列表）。
+            "on_clear": {"set_flags": list(room_clear_flags(room))},
         }
         if room.battle is not None:
             payload["battle"] = self._battle(library, room)

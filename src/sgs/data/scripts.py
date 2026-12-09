@@ -48,10 +48,11 @@ from importlib.resources import files
 from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer
 
 from .errors import DataLoadError, LoadError
 from .loader import _parse_json, _structural_errors, load_hero_tables
+from .models import Gender, Kingdom
 from .rule_config import PveVictory, PveVictoryKind
 
 __all__ = [
@@ -112,6 +113,7 @@ __all__ = [
     "library_digest",
     "load_builtin_script_library",
     "load_script_library",
+    "room_clear_flags",
     "script_digest",
     "script_library_warnings",
     "validate_script_library",
@@ -399,7 +401,13 @@ class QuestionEntry(_Frozen):
 
 
 class RoomClear(_Frozen):
-    """房间完成时的后果（票 03 §2）：v1 只设标签。"""
+    """房间完成时的后果（票 03 §2）：v1 只设标签。
+
+    **旧形状**（script-batch-2 票 01 收口）：``Room.on_clear`` 现在是
+    ``tuple[EventEffect, ...]``，这个类只剩"加载器认得旧文档"的线框——``Room`` 的
+    before 校验器把 ``{"set_flags": […]}`` 折成 ``[{"kind": "set_flags", "flags": […]} ]``，
+    旧的 JSON 文档与旧的测试构造照常进得来。新数据一律写效果列表。
+    """
 
     set_flags: tuple[Id, ...] = ()
 
@@ -439,6 +447,23 @@ class Template(_Frozen):
     name: str
     band: Id
     """档位：**字符串标签**（票 17 备注）；按档抽只在同 band 内抽。"""
+
+    kingdom: Kingdom | None = None
+    """势力（script-batch-2 票 01 §B）：``None`` = 未知，与「没写」同义。
+
+    引擎侧 ``PveSeat.kingdom`` 早就在（雌雄双股剑 / 离间 / 结姻 / 肉林 / 同势力技能都读它），
+    缺的只是模板这一段的编辑面与透传。**缺省 ``None``** ⇒ 内置库与旧档一个字节都不动。
+    """
+
+    gender: Gender | None = None
+    """性别（同上）：``None`` = 未知。``Gender`` 只有男女两档，故"未知"落 ``None``。"""
+
+    armor: int = Field(default=0, ge=0)
+    """开局护甲（0 ~ ``sgs.state.ARMOR_CAP``）：上界在语义门 ``_template_errors`` 判。
+
+    与 ``PveSeat.armor`` 同一个上界，但 ``sgs.data`` 不能模块级 import ``sgs.state``
+    （后者反向依赖前者），故这里只留 ``ge=0``，上界由那个延迟 import 的判据兜。
+    """
 
     hp: int = Field(ge=1)
     hp_max: int = Field(ge=1)
@@ -825,7 +850,54 @@ class Room(_Frozen):
     event_pool: Id | None = None
     pool: tuple[QuestionEntry, ...] | None = None
     is_boss: bool = False
-    on_clear: RoomClear = Field(default_factory=RoomClear)
+    on_clear: tuple[EventEffect, ...] = ()
+    """房间**完成时**的无条件纯效果列表（ADR-041）：战斗房 = 胜利后，其它房 = 结算完。
+
+    旧形状 ``{"set_flags": […]}``（含内置黄巾那 6 个房间）由下面的 before 校验器折算，
+    库头因此**不升**（票 01 §C）。``script-batch-2`` 票 02 才把整份效果列表的执行接上；
+    今天只执行其中的 ``set_flags``（:func:`room_clear_flags`）。
+    """
+
+    on_fail: tuple[EventEffect, ...] = ()
+    """战斗房**失败时**的无条件纯效果列表（ADR-041）：只对 ``story`` / ``elite`` 有意义。
+
+    其它房间写它是 advisory（:func:`script_library_warnings`），不是红。
+    """
+
+    @field_validator("on_clear", "on_fail", mode="before")
+    @classmethod
+    def _fold_the_legacy_clear_shape(cls, value: Any) -> Any:
+        return _fold_room_effects(value)
+
+
+def _fold_room_effects(value: Any) -> Any:
+    """旧 ``{set_flags: […]}` / :class:`RoomClear` ⇒ 效果列表（**唯一**一处折算）。
+
+    空 ``set_flags`` 折成空列表：旧文档"写完又清空"的那一格不该变成一条空效果。
+    ``None``（字段没写）也折成空列表，省掉一处调用方判空。
+    """
+    flags: Any = None
+    if isinstance(value, RoomClear):
+        flags = value.set_flags
+    elif isinstance(value, Mapping) and set(value) == {"set_flags"}:
+        flags = value.get("set_flags") or ()
+    else:
+        return () if value is None else value
+    folded = [{"kind": "set_flags", "flags": list(flags)}] if flags else []
+    return folded
+
+
+def room_clear_flags(room: Room) -> tuple[Id, ...]:
+    """房间 ``on_clear`` 里的**标签**（今天结算侧唯一会执行的那一种效果）。
+
+    ``script-batch-2`` 票 02 之前，``settle`` / ``compile`` / 棋盘体只认"完成时设哪些标签"；
+    效果列表收口之后它们改读这里——**行为零变化**，整份效果执行留给票 02。
+    """
+    flags: list[Id] = []
+    for effect in room.on_clear:
+        if isinstance(effect, SetFlagsEffect):
+            flags.extend(effect.flags)
+    return tuple(flags)
 
 
 class Layer(_Frozen):
@@ -1794,6 +1866,12 @@ def _room_errors(
         )
     if room.battle is not None:
         errors.extend(_battle_errors(file, f"{base}/battle", room.battle, entities))
+    # 完成时 / 失败时两份奖惩：**同一套**效果语义门（票 01 §C，不写第二份）。
+    for slot in ("on_clear", "on_fail"):
+        for effect_index, effect in enumerate(getattr(room, slot)):
+            errors.extend(
+                _effect_errors(file, f"{base}/{slot}/{effect_index}", effect, entities)
+            )
     if room.pool is not None:
         errors.extend(_question_pool_errors(file, f"{base}/pool", room.pool, entities))
     if room.event_pool is not None and room.event_pool not in entities.event_pools:
@@ -1834,6 +1912,20 @@ def _template_errors(
     """
     base = f"/templates/{position}"
     errors: list[LoadError] = []
+    # 护甲上界的**唯一真源**仍是引擎的 ARMOR_CAP；`sgs.state` 反向依赖本模块，
+    # 故与 `PveSeat` 的判据同姿态做一次延迟 import（不在地面写一个 5）。
+    from sgs.state import ARMOR_CAP
+
+    if template.armor > ARMOR_CAP:
+        errors.append(
+            LoadError(
+                file=file,
+                loc=f"{base}/armor",
+                expected=f"0 ~ {ARMOR_CAP}（引擎的护甲上限 ARMOR_CAP）",
+                got=str(template.armor),
+                rule_id="script_library.template_armor",
+            )
+        )
     if template.hp > template.hp_max:
         errors.append(
             LoadError(
@@ -2343,16 +2435,36 @@ def _semantic_errors(file: str, library: ScriptLibrary) -> list[LoadError]:
 def script_library_warnings(
     raw: str | bytes | Mapping[str, Any], *, file: str = "<memory>"
 ) -> tuple[LoadError, ...]:
-    """加载器的**警告级**清单（当前恒空；与 :func:`validate_script_library` 同姿态）。
+    """加载器的**警告级**清单（与 :func:`validate_script_library` 同姿态，从不抛）。
 
     M8 票 25 删掉了这里唯一的一条规则 ``first_column_question_not_events``：第一列问号房
     "只抽事件"改由**引擎**在抽源前过滤（``sgs.script.compile::_revealed_spec``），作者不必
     把池写成纯事件，加载器也就不再为此提醒。接缝保留——编辑器的 ``advisories`` 栏仍从这里
     取，将来加提醒级判据只加规则、不动调用方。版本 / 结构错连模型都建不出来的库仍由
     :func:`validate_script_library` 报，不在这里重复。
+
+    script-batch-2 票 01 起有第一条真规则：``on_fail`` 写在**不会战败**的房间上（ADR-041
+    的"失败时奖惩"只对剧情战 / 精英战有意义）。它是 advisory——作者可能先写奖励再改房间
+    种类，判红会把编辑器锁死。
     """
-    del raw, file
-    return ()
+    try:
+        library = _library_from_mapping(file, _parse_json(file, raw))
+    except DataLoadError:
+        # 连模型都建不出来：红由 validate 那边报，这里不再叠一份。
+        return ()
+    warnings: list[LoadError] = []
+    for index, room in enumerate(library.rooms):
+        if room.on_fail and room.kind not in (RoomKind.STORY, RoomKind.ELITE):
+            warnings.append(
+                LoadError(
+                    file=file,
+                    loc=f"/rooms/{index}/on_fail",
+                    expected="只有剧情战 / 精英战房间会战败（on_fail 的载体）",
+                    got=f"kind={room.kind.value}",
+                    rule_id="script_library.room_on_fail_not_a_battle",
+                )
+            )
+    return tuple(warnings)
 
 
 def validate_script_library(

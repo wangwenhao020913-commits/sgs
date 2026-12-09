@@ -870,7 +870,16 @@
             <select id="script-editor-layer-question-pool" aria-label="大节默认问号池"></select>
             <button id="btn-script-editor-layer-pool-save" type="button" class="ghost">保存默认池</button>
           </div>
-          <div id="script-editor-graph" class="script-editor-graph" data-graph-mode="editor"></div>
+          <!-- script-batch-2 票 01 §A（Q21）：网格外两圈**轨道**——列插入 / 删除在网格顶部同一
+               水平线，行插入 / 删除在左侧同一垂直线。轨道是网格的兄弟节点（同一个 grid 容器），
+               几何只读 `scriptGraphLayout` 的那一份，`scriptGraphRender` 的命中数学一行不改。 -->
+          <div id="script-editor-board" class="script-editor-board">
+            <div id="script-editor-col-track" class="script-editor-track script-editor-col-track"
+              aria-label="列轨道（插入 / 删除）"></div>
+            <div id="script-editor-row-track" class="script-editor-track script-editor-row-track"
+              aria-label="行轨道（插入 / 删除）"></div>
+            <div id="script-editor-graph" class="script-editor-graph" data-graph-mode="editor"></div>
+          </div>
           <h3>连线（from → to · 条件 · 解除）</h3>
           <div class="row">
             <select id="script-editor-edge-from" aria-label="连线起点"></select>

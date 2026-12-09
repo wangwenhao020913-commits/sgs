@@ -48,6 +48,7 @@ from sgs.data import (
     load_script_library,
     load_skill_values,
     load_builtin_script_library,
+    room_clear_flags,
     script_digest,
     script_library_warnings,
     validate_script_library,
@@ -688,7 +689,7 @@ def test_the_flag_gate_is_opened_by_a_cleared_room() -> None:
     produced = {
         flag
         for room in library.rooms
-        for flag in room.on_clear.set_flags
+        for flag in room_clear_flags(room)
     }
     for event in library.events:
         for option in event.options:

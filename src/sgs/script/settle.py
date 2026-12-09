@@ -166,6 +166,7 @@ from sgs.data import (
     RoomKind,
     Script,
     ScriptLibrary,
+    room_clear_flags,
     SetFlagsEffect,
     SkillValueTable,
     StartBattleEffect,
@@ -1435,7 +1436,7 @@ def _finish(*, ledger: "_Ledger", script: Script, layer: Layer, node: Node, room
     """把"这个节点走完了"一次落：``node_status`` / 房间标签 / 覆盖 / 大节推进 / 死路终局。"""
     key = progress_key(layer.id, node.id)
     ledger.status[key] = NodeStatus.COMPLETED
-    ledger.set_flags(room.on_clear.set_flags)
+    ledger.set_flags(room_clear_flags(room))
     following = next_layer_index(
         script, layer_index=ledger.run.layer_index, node_status=ledger.status
     )

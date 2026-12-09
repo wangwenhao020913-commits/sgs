@@ -2401,6 +2401,116 @@ async function runGridCase(spec) {
   return { ...JSON.parse(result), calls };
 }
 
+/* 两圈轨道（script-batch-2 票 01 §A）：点一颗轨道按钮 = 产品自己的处理器 → 一条 PUT 整份大节。
+ *
+ * 几何来自桩 `scriptGraphRender`（真布局函数住在 `script-board.js`，本探针不加载它）——
+ * 判的是**变换与接线**，几何只用来摆按钮，不参与断言。
+ * `spec.layer` 换掉本节（造空列 / 空行用）；`spec.plan` 直接问纯函数（拒绝路径不走按钮——
+ * 置灰的键没有监听器，这正是"点不动也发不出请求"）。 */
+async function runGridTrackCase(spec) {
+  const lib = JSON.parse(JSON.stringify(library));
+  lib.scripts[0].layers[0] = spec.layer || bundle.gridTrackLayer;
+  const context = makeSandbox();
+  const root = context.__doc;
+  const shell = {
+    "script-editor-layer": "div",
+    "script-editor-layer-title": "h3",
+    "script-editor-layer-hint": "span",
+    "script-editor-col-track": "div",
+    "script-editor-row-track": "div",
+    "script-editor-graph": "div",
+    "script-editor-grid-rows": "input",
+    "script-editor-grid-cols": "input",
+    "script-editor-layer-question-pool": "select",
+    "script-editor-edges": "div",
+    "script-editor-edge-from": "select",
+    "script-editor-edge-to": "select",
+    "script-editor-error": "div",
+    "script-editor-hint": "div",
+  };
+  for (const [id, tag] of Object.entries(shell)) {
+    const node = makeElement(tag);
+    node.id = id;
+    root.appendChild(node);
+  }
+  context.scriptGraphRender = () => ({
+    layout: {
+      rows: spec.rows, cols: spec.cols, cellW: 40, cellH: 40,
+      left: 8, top: 12, height: 24 + spec.rows * 40,
+    },
+    edges: [],
+  });
+  context.scriptGraphWidth = () => 0;
+  context.scriptGraphEdgeLabel = () => "";
+  const calls = [];
+  context.__calls = calls;
+  context.api = async (path, options) => {
+    const method = (options || {}).method || "GET";
+    const body = (options || {}).body ? JSON.parse(options.body) : null;
+    calls.push({ path, method, body });
+    return {
+      library: lib, revision: "probe-revision", source: "user",
+      errors: [], warnings: [], advisories: [],
+      entity: body && body.entity ? body.entity : undefined,
+    };
+  };
+  context.state.script.editor = {
+    ...editorState({ kind: "layers", layerId: spec.layerId || "s1" }),
+    library: lib,
+    mode: null,
+    selected: spec.layerId || "s1",
+    tab: "layer",
+  };
+  const payload = JSON.stringify(spec);
+  return JSON.parse(await vm.runInContext(`(async (spec) => {
+    scriptEditorRenderLayerPage();
+    const readTrack = (id) => {
+      const track = $(id);
+      return scriptEditorWalk(track, [])
+        .filter((node) => node.tagName === "BUTTON")
+        .map((node) => ({
+          id: node.id,
+          title: String(node.title || ""),
+          disabled: Boolean(node.disabled),
+          left: node.style.left === undefined ? null : String(node.style.left),
+          top: node.style.top === undefined ? null : String(node.style.top),
+        }));
+    };
+    const before = {
+      cols: readTrack("script-editor-col-track"),
+      rows: readTrack("script-editor-row-track"),
+    };
+    let plan = null;
+    if (spec.plan) {
+      const layer = state.script.editor.library.scripts[0].layers[0];
+      const result = scriptEditorGridShift(layer, spec.plan);
+      plan = {
+        ok: result.ok,
+        reason: String(result.reason || ""),
+        advisory: String(result.advisory || ""),
+        hint: String(result.hint || ""),
+        entity: result.entity || null,
+      };
+    }
+    if (spec.buttonId) {
+      const button = $(spec.buttonId);
+      if (button) await __dispatch(button, "click");
+    }
+    const puts = __calls.filter((call) => call.method === "PUT").map((call) => call.body);
+    return JSON.stringify({
+      before,
+      plan,
+      puts,
+      entity: puts.length ? puts[puts.length - 1].entity : null,
+      hint: String(state.script.editor.hint || ""),
+      after: {
+        cols: readTrack("script-editor-col-track"),
+        rows: readTrack("script-editor-row-track"),
+      },
+    });
+  })(${payload})`, context, { filename: `case-grid-track-${spec.name || "x"}.js` }));
+}
+
 /* 节点表单的静态读数（M8 票 23）：新建时铺「新建一个房间」那颗键、编辑既有节点时不铺
  * （那一格已经有节点，再走一次会建出第二个节点）。 */
 function runNodeFormCase(spec) {
@@ -2463,6 +2573,12 @@ if (bundle.layer) out.layer = await runLayerCase(bundle.layer);
 out.grid = {};
 for (const [name, spec] of Object.entries(bundle.grid || {})) {
   out.grid[name] = await runGridCase(spec);
+}
+
+/* 两圈轨道（script-batch-2 票 01 §A）：插列 / 插行 / 删空列 / 删空行 / 删非空被拒。 */
+out.gridTrack = {};
+for (const [name, spec] of Object.entries(bundle.gridTrack || {})) {
+  out.gridTrack[name] = await runGridTrackCase({ ...spec, name });
 }
 
 /* 节点表单（M8 票 23）：新建 / 编辑两种模式的静态读数（「新建一个房间」这颗键的露面判据）。 */
@@ -2761,6 +2877,16 @@ def _event_effect_cases() -> dict:
     return cases
 
 
+def _grid_track_layer() -> dict:
+    """两圈轨道的本节（票 01 §A 的进料）：存档大节 + 一条两段的默认曲线。"""
+    layer = json.loads(json.dumps(dump(library())["scripts"][0]["layers"][0]))
+    layer["default_scaling"] = [
+        {"from_col": 0, "hp": [0, 0], "draw": [0, 0], "slash": [0, 0]},
+        {"from_col": 2, "hp": [1, 1], "draw": [0, 0], "slash": [1, 1]},
+    ]
+    return layer
+
+
 def _editor_probe(workdir: Path) -> dict:
     """跑一次真的 `script-editor.js`：表单 → `scriptEditorCollect` 的产出（+ 大节页的下拉）。
 
@@ -2781,6 +2907,55 @@ def _editor_probe(workdir: Path) -> dict:
                 "event_pool": None,
                 "pool": None,
                 "battle": _ELITE_BATTLE,
+            },
+        },
+        # 房间的两份奖惩（script-batch-2 票 01 §C / ADR-041）：表单铺两列、收集口收两列。
+        # 事件房当载体（组里已有 `room.event`），`on_fail` 写在非战斗房上只算提醒（不判红）。
+        "roomRewards": {
+            "kind": "rooms",
+            "draft": {
+                "id": "room.event",
+                "name": "村庄",
+                "kind": "event",
+                "text": "完成时给一个标签，战败时退钱。",
+                "is_boss": False,
+                "event_pool": "ep.one",
+                "pool": None,
+                "on_clear": [{"kind": "set_flags", "flags": ["flag.room_done"]}],
+                "on_fail": [
+                    {"kind": "coins", "amount": -2},
+                    {"kind": "morale", "delta": -1},
+                ],
+            },
+        },
+        # 商店房带着一条 `on_fail`（写得出来但没意义）：表单整段置灰，收集口照样收回来。
+        "shopRewards": {
+            "kind": "rooms",
+            "draft": {
+                "id": "room.shop",
+                "name": "行商",
+                "kind": "shop",
+                "text": "",
+                "is_boss": False,
+                "on_clear": [],
+                "on_fail": [{"kind": "coins", "amount": 4}],
+            },
+        },
+        # 敌人模板的势力 / 性别 / 初始护甲（script-batch-2 票 01 §B）。
+        "templateAttrs": {
+            "kind": "templates",
+            "draft": {
+                "id": "tpl.grunt",
+                "name": "黄巾力士",
+                "band": "early",
+                "kingdom": "shu",
+                "gender": "female",
+                "armor": 3,
+                "hp": 3,
+                "hp_max": 3,
+                "initial_skills": [],
+                "random": {"pool": "pool.grunts", "count": [1, 2]},
+                "reward": {"coins": 2, "pick1": 0, "pick2": 0, "pick3": 0},
             },
         },
         "grant": {
@@ -2873,6 +3048,9 @@ def _editor_probe(workdir: Path) -> dict:
     ]
     bundle = {
         "library": library_body,
+        # 两圈轨道的本节：票 14 的存档大节（3×3 / 5 节点 / 6 条边）+ 两段默认曲线。曲线是
+        # 这条用例自己加的（存档大节没有）：插删列时 `from_col` 必须跟着移。
+        "gridTrackLayer": _grid_track_layer(),
         "catalog": _probe_catalog(),
         "relics": _probe_relics(),
         "cases": cases,
@@ -3219,6 +3397,60 @@ def _editor_probe(workdir: Path) -> dict:
             "edit": {
                 "mode": "edit",
                 "draft": {"id": "entry", "row": 0, "col": 0, "room": "room.story"},
+            },
+        },
+        # 两圈轨道（script-batch-2 票 01 §A）：本节 = 票 14 的那张 4×4 图（10 节点 / 13 边 /
+        # `from_col` 两段 0 与 2）。插删之后坐标与 `default_scaling` 都要跟着走；删非空列既
+        # 置灰（按钮 disabled + title 写明 N）也被纯函数拒绝（不发 PUT）。
+        "gridTrack": {
+            "insertCol": {
+                "rows": 3, "cols": 3, "buttonId": "script-editor-col-insert-1",
+            },
+            "insertRow": {
+                "rows": 3, "cols": 3, "buttonId": "script-editor-row-insert-1",
+            },
+            "deleteColTaken": {
+                "rows": 3, "cols": 3,
+                "plan": {"axis": "col", "mode": "delete", "index": 0},
+            },
+            "deleteColEmpty": {
+                "rows": 1, "cols": 3,
+                "layer": {
+                    "id": "s1", "name": "空列", "grid": {"rows": 1, "cols": 3},
+                    "nodes": [
+                        {"id": "a", "row": 0, "col": 0, "room": "room.event"},
+                        {"id": "b", "row": 0, "col": 2, "room": "room.event"},
+                    ],
+                    "edges": [{"from": "a", "to": "b"}],
+                    "default_scaling": [
+                        {"from_col": 0, "hp": [0, 0], "draw": [0, 0], "slash": [0, 0]},
+                        {"from_col": 2, "hp": [1, 1], "draw": [0, 0], "slash": [1, 1]},
+                    ],
+                },
+                "buttonId": "script-editor-col-delete-1",
+            },
+            # 只剩一行时删除键必须点不动：网格至少要留 1 行（服务端的 Grid 也是 `ge=1`）。
+            "deleteLastRow": {
+                "rows": 1, "cols": 1,
+                "layer": {
+                    "id": "s1", "name": "一行", "grid": {"rows": 1, "cols": 1},
+                    "nodes": [{"id": "a", "row": 0, "col": 0, "room": "room.event"}],
+                    "edges": [], "default_scaling": [],
+                },
+                "plan": {"axis": "row", "mode": "delete", "index": 0},
+            },
+            "deleteRowEmpty": {
+                "rows": 3, "cols": 1,
+                "layer": {
+                    "id": "s1", "name": "空行", "grid": {"rows": 3, "cols": 1},
+                    "nodes": [
+                        {"id": "a", "row": 0, "col": 0, "room": "room.event"},
+                        {"id": "b", "row": 2, "col": 0, "room": "room.event"},
+                    ],
+                    "edges": [{"from": "a", "to": "b"}],
+                    "default_scaling": [],
+                },
+                "buttonId": "script-editor-row-delete-1",
             },
         },
         "validation": {
@@ -5217,3 +5449,199 @@ def test_the_effect_kind_dropdown_includes_the_fourteenth_random_tag_kind(
         "value": "random_tag",
         "label": "随机标签（授予 / 失去 X 个）",
     }, options[-1]
+
+
+# ---------------------------------------------------------------------------
+# J. 两圈轨道（script-batch-2 票 01 §A）：行列插删是前端整份变换
+# ---------------------------------------------------------------------------
+#
+# 判据落在**产品自己的纯函数与处理器**上（探针把 `scriptGraphRender` 换成桩，几何只用来摆
+# 按钮）：插列 ⇒ 右侧节点 `col + 1`、`grid.cols + 1`、同层 `default_scaling[].from_col` 跟着
+# 移；删非空列 ⇒ 按钮置灰 + 纯函数拒绝 + 一个 PUT 都不发；边从头到尾不动（引用节点 id）。
+
+
+def _put_layer(registry, entity: dict) -> tuple[int, dict]:
+    return call(
+        registry,
+        "PUT",
+        "/api/script-library/scripts/save/layers/s1",
+        {"expected_revision": revision_of(registry), "entity": entity},
+    )
+
+
+def test_inserting_a_column_shifts_the_nodes_and_the_scaling_curve(
+    editor_probe: dict,
+) -> None:
+    """插在第 2 列边界之前：`col ≥ 1` 的四个节点挪到右边，`from_col 2 → 3`，边一条不少。"""
+    case = editor_probe["gridTrack"]["insertCol"]
+    assert len(case["puts"]) == 1, case["puts"]
+    put = case["puts"][0]
+    assert put["expected_revision"] == "probe-revision", put
+    entity = case["entity"]
+    assert entity["grid"] == {"rows": 3, "cols": 4}, entity["grid"]
+
+    cols = {node["id"]: node["col"] for node in entity["nodes"]}
+    assert cols == {
+        "entry": 0,
+        "event": 2,
+        "shop": 2,
+        "unknown": 2,
+        "exit": 3,
+    }, cols
+    # 边**不动**：`from/to` 引用节点 id，节点移位后自动跟随。
+    original = _grid_track_layer()["edges"]
+    assert entity["edges"] == original, entity["edges"]
+    assert [scale["from_col"] for scale in entity["default_scaling"]] == [0, 3]
+    assert "插入一列" in case["hint"], case["hint"]
+
+
+def test_inserting_a_row_shifts_only_the_rows(editor_probe: dict) -> None:
+    """插在第 2 行边界之前：`row ≥ 1` 的节点 `row + 1`，`grid.rows + 1`，列与曲线都不动。"""
+    case = editor_probe["gridTrack"]["insertRow"]
+    assert len(case["puts"]) == 1, case["puts"]
+    entity = case["entity"]
+    assert entity["grid"] == {"rows": 4, "cols": 3}, entity["grid"]
+    rows = {node["id"]: node["row"] for node in entity["nodes"]}
+    assert rows == {
+        "entry": 0,
+        "event": 0,
+        "shop": 2,
+        "unknown": 3,
+        "exit": 0,
+    }, rows
+    assert [scale["from_col"] for scale in entity["default_scaling"]] == [0, 2]
+    assert entity["edges"] == _grid_track_layer()["edges"], "插行不动边"
+
+
+def test_deleting_a_non_empty_column_is_greyed_out_and_never_sent(
+    editor_probe: dict,
+) -> None:
+    """删非空列：按钮 disabled + title 写明"还有 N 个节点"，纯函数同样拒绝（一个 PUT 都不发）。"""
+    case = editor_probe["gridTrack"]["deleteColTaken"]
+    assert case["puts"] == [], case["puts"]
+    plan = case["plan"]
+    assert plan["ok"] is False, plan
+    assert plan["reason"] == "第 1 列还有 1 个节点，请先挪走或删掉", plan["reason"]
+
+    delete = {button["id"]: button for button in case["before"]["cols"]
+              if "-delete-" in button["id"]}
+    assert delete["script-editor-col-delete-0"]["disabled"] is True, delete
+    assert delete["script-editor-col-delete-0"]["title"] == (
+        "第 1 列还有 1 个节点，请先挪走或删掉"
+    ), delete["script-editor-col-delete-0"]
+
+
+def test_deleting_an_empty_column_pulls_the_right_side_back(editor_probe: dict) -> None:
+    """删空列：`grid.cols − 1`、右侧节点 `col − 1`、`from_col 2 → 1`，边仍在。"""
+    case = editor_probe["gridTrack"]["deleteColEmpty"]
+    assert len(case["puts"]) == 1, case["puts"]
+    entity = case["entity"]
+    assert entity["grid"] == {"rows": 1, "cols": 2}, entity["grid"]
+    assert [node["col"] for node in entity["nodes"]] == [0, 1]
+    assert [scale["from_col"] for scale in entity["default_scaling"]] == [0, 1]
+    assert entity["edges"] == [{"from": "a", "to": "b"}], entity["edges"]
+
+
+def test_deleting_the_last_row_is_refused_and_greyed_out(editor_probe: dict) -> None:
+    """网格至少要留 1 行：只剩一行时删除键置灰，纯函数同样拒绝（不发 PUT）。"""
+    case = editor_probe["gridTrack"]["deleteLastRow"]
+    assert case["puts"] == [], case["puts"]
+    assert case["plan"]["ok"] is False, case["plan"]
+    assert case["plan"]["reason"] == "只剩最后一行，删不了（网格至少要留 1 行）", case["plan"]
+    delete = [button for button in case["before"]["rows"] if "-delete-" in button["id"]]
+    assert [button["disabled"] for button in delete] == [True], delete
+
+
+def test_deleting_an_empty_row_pulls_the_bottom_up(editor_probe: dict) -> None:
+    case = editor_probe["gridTrack"]["deleteRowEmpty"]
+    assert len(case["puts"]) == 1, case["puts"]
+    entity = case["entity"]
+    assert entity["grid"] == {"rows": 2, "cols": 1}, entity["grid"]
+    assert [node["row"] for node in entity["nodes"]] == [0, 1]
+
+
+def test_the_shifted_layer_lands_through_the_real_endpoint(
+    registry, runs_dir: Path, editor_probe: dict
+) -> None:
+    """变换出来的整份大节交给**真的**端点：落盘后再读回，坐标与曲线一个不丢。"""
+    put_library(registry, library(), revision_of(registry))
+    entity = editor_probe["gridTrack"]["insertCol"]["entity"]
+    status, body = _put_layer(registry, entity)
+    assert status == 200, body
+    assert body["errors"] == [], body["errors"]
+
+    status, body = call(registry, "GET", "/api/script-library/scripts/save/layers/s1")
+    assert status == 200, body
+    assert body["entity"]["grid"] == {"rows": 3, "cols": 4}, body["entity"]["grid"]
+    cols = {node["id"]: node["col"] for node in body["entity"]["nodes"]}
+    assert cols["event"] == 2 and cols["exit"] == 3, cols
+    assert [scale["from_col"] for scale in body["entity"]["default_scaling"]] == [0, 3]
+
+
+# ---------------------------------------------------------------------------
+# K. 房间奖惩与敌人模板三属性（script-batch-2 票 01 §B / §C）
+# ---------------------------------------------------------------------------
+
+
+def test_a_room_round_trips_its_completion_and_failure_rewards(
+    registry, runs_dir: Path, editor_probe: dict
+) -> None:
+    """完成时 / 失败时两份奖惩走**同一套**效果编辑器：表单 → 收集 → 真端点 → 读回。"""
+    entity = editor_probe["roomRewards"]
+    assert entity["on_clear"] == [{"kind": "set_flags", "flags": ["flag.room_done"]}], entity
+    assert entity["on_fail"] == [
+        {"kind": "coins", "amount": -2},
+        {"kind": "morale", "delta": -1},
+    ], entity
+
+    status, body = put_library(registry, library(), revision_of(registry))
+    assert status == 200, body
+    status, body = call(
+        registry,
+        "PUT",
+        "/api/script-library/rooms/room.event",
+        {"expected_revision": body["revision"], "entity": entity},
+    )
+    assert status == 200, body
+    assert body["errors"] == [], body["errors"]
+
+    status, body = call(registry, "GET", "/api/script-library/rooms/room.event")
+    assert status == 200, body
+    assert body["entity"]["on_clear"] == entity["on_clear"], body["entity"]
+    assert body["entity"]["on_fail"] == entity["on_fail"], body["entity"]
+
+
+def test_a_shop_room_keeps_an_on_fail_it_was_already_carrying(
+    editor_probe: dict,
+) -> None:
+    """非战斗房的"失败时奖惩"整段**置灰**（票面口径），但收集口不许把它的字吃掉。
+
+    置灰 = `disabled`，不是隐藏；从草稿铺出的行在收集时原样回来（作者写的字不静默消失）。
+    """
+    entity = editor_probe["shopRewards"]
+    assert entity["kind"] == "shop", entity
+    assert entity["on_fail"] == [{"kind": "coins", "amount": 4}], entity
+
+
+def test_a_template_round_trips_its_kingdom_gender_and_armor(
+    registry, runs_dir: Path, editor_probe: dict
+) -> None:
+    """势力 / 性别 / 初始护甲：表单三个控件 → 收集 → 真端点 → 读回，三样都在。"""
+    entity = editor_probe["templateAttrs"]
+    assert (entity["kingdom"], entity["gender"], entity["armor"]) == ("shu", "female", 3), entity
+
+    status, body = put_library(registry, library(), revision_of(registry))
+    assert status == 200, body
+    status, body = call(
+        registry,
+        "PUT",
+        "/api/script-library/templates/tpl.grunt",
+        {"expected_revision": body["revision"], "entity": entity},
+    )
+    assert status == 200, body
+    assert body["errors"] == [], body["errors"]
+
+    status, body = call(registry, "GET", "/api/script-library/templates/tpl.grunt")
+    assert status == 200, body
+    got = body["entity"]
+    assert (got["kingdom"], got["gender"], got["armor"]) == ("shu", "female", 3), got

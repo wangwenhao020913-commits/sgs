@@ -74,6 +74,7 @@ from sgs.data import (
     SkillValueTable,
     Template,
     hero_by_id,
+    room_clear_flags,
 )
 from sgs.engine import RandomSource
 
@@ -385,8 +386,20 @@ def hero_seat(hero_id: str) -> PveSeat:
 
 
 def _template_seat(template: Template) -> PveSeat:
-    """敌人 / 队友模板 → 合成武将座位（``hero=None``：敌人不是武将表记录）。"""
-    return PveSeat(hero=None, name=template.name, hp=template.hp, hp_max=template.hp_max)
+    """敌人 / 队友模板 → 合成武将座位（``hero=None``：敌人不是武将表记录）。
+
+    势力 / 性别 / 护甲三个模板属性原样透传（script-batch-2 票 01 §B）：缺省
+    ``None / None / 0`` ⇒ 没写这三个字段的内置剧本编译出的座位与今天**逐字段相同**。
+    """
+    return PveSeat(
+        hero=None,
+        name=template.name,
+        hp=template.hp,
+        hp_max=template.hp_max,
+        kingdom=template.kingdom,
+        gender=template.gender,
+        armor=template.armor,
+    )
 
 
 def _template_skills(
@@ -1265,7 +1278,7 @@ def _complete_question_with_coins(
     status = dict(run.node_status)
     status[key] = NodeStatus.COMPLETED
     flags = run.flags + tuple(
-        flag for flag in room.on_clear.set_flags if flag not in run.flags
+        flag for flag in room_clear_flags(room) if flag not in run.flags
     )
     following = next_layer_index(script, layer_index=run.layer_index, node_status=status)
     advanced = following is not None and following != run.layer_index

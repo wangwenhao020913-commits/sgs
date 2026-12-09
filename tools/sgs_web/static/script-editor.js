@@ -1302,6 +1302,19 @@ function scriptEditorByClass(root, name) {
   return scriptEditorWalk(root, []).filter((node) => node.classList.contains(name));
 }
 
+/** 把一棵子树里的控件整段置灰（**置灰不是隐藏**：值照样读得回来，收集口不收掉作者的字）。
+
+ * 用在"这一格现在没有意义、但删了会丢数据"的地方（票 01 §C：非战斗房的失败时奖惩）。
+ */
+function scriptEditorDisableTree(root) {
+  if (!root) return root;
+  root.classList.add("is-disabled");
+  for (const node of scriptEditorWalk(root, [])) {
+    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(node.tagName)) node.disabled = true;
+  }
+  return root;
+}
+
 function scriptEditorRow(...children) {
   const row = scriptEditorEl("div", "row");
   for (const child of children) if (child) row.appendChild(child);
@@ -2255,6 +2268,8 @@ function scriptEditorFillRoomForm(body, draft) {
     "script-editor-field-text", draft.text, { path: path("text") })));
   body.appendChild(scriptEditorField("Boss 房", scriptEditorCheckbox(
     "script-editor-field-boss", draft.is_boss, path("is_boss"))));
+  // 完成时 / 失败时两份奖惩（ADR-041）：所有房间种类都铺，失败时在非战斗房上置灰。
+  scriptEditorFillRoomEffects(body, draft, path);
 
   if (draft.kind === "event") {
     // M8 票 19：单条剧情事件与事件池**恰好一个**。与副本全局技能的两形态同一写法——切形态
@@ -2511,6 +2526,27 @@ function scriptEditorFillTemplateForm(body, draft) {
     "script-editor-field-name", draft.name, { path: path("name") })));
   body.appendChild(scriptEditorField("档位", scriptEditorInput(
     "script-editor-field-band", draft.band, { path: path("band") })));
+  /* script-batch-2 票 01 §B：敌人模板的势力 / 性别 / 初始护甲。
+   * 三个都**可选**：空档 = 模型里的 None / 0（与"没写"同义），内置剧本因此一个字节都不动。
+   * 势力中文表复用 `lobby.js:KINGDOM_LABELS`（全仓唯一一份）；性别只有男女两档，
+   * "未知"落 `null` 而不是第三个枚举值。 */
+  body.appendChild(scriptEditorField("势力（雌雄双股剑 / 离间 / 结姻 / 肉林 / 同势力技能读它）",
+    scriptEditorSelect(
+      "script-editor-field-kingdom",
+      [{ value: "", label: "（未知）" }, ...Object.keys(KINGDOM_LABELS)
+        .map((key) => ({ value: key, label: KINGDOM_LABELS[key] }))],
+      draft.kingdom || "", path("kingdom"))));
+  body.appendChild(scriptEditorField("性别", scriptEditorSelect(
+    "script-editor-field-gender",
+    [
+      { value: "", label: "（未知）" },
+      { value: "male", label: "男" },
+      { value: "female", label: "女" },
+    ],
+    draft.gender || "", path("gender"))));
+  body.appendChild(scriptEditorField("初始护甲（0 ~ 5）", scriptEditorInput(
+    "script-editor-field-armor", draft.armor || 0,
+    { number: true, min: 0, max: 5, path: path("armor") })));
   body.appendChild(scriptEditorField("体力", scriptEditorInput(
     "script-editor-field-hp", draft.hp, { number: true, min: 1, path: path("hp") })));
   body.appendChild(scriptEditorField("体力上限", scriptEditorInput(
@@ -3352,6 +3388,48 @@ function scriptEditorFillEventOptionEffects(optionIndex, option, event, path) {
     scriptEditorEventOptionHost(optionIndex, event, path), (option || {}).effects);
 }
 
+/* -- 房间的两份奖惩（script-batch-2 票 01 §C / ADR-041） -------------------------------
+ *
+ * 房间（**所有**房间种类，不只战斗房）可以挂两份**无条件纯效果列表**：``on_clear`` =
+ * 完成时（战斗房 = 胜利后），``on_fail`` = 战斗房战败时。控件**不另写一套**——与事件选项 /
+ * 标签触发器同一个 `scriptEditorEffectHost` + `scriptEditorEffectList`，所以"加一条 / 删这条 /
+ * 换种类 / 上下移"的行为与那两处逐字节一致。
+ *
+ * `slot` 带 `room-` 前缀：同屏两组（完成时 / 失败时）各有一组控件 id，不撞。
+ */
+
+/** 房间某一组奖惩的宿主：`slot = "on_clear" | "on_fail"`。 */
+function scriptEditorRoomEffectsHost(slot, path) {
+  return scriptEditorEffectHost({
+    kind: "rooms",
+    slot: `room-${slot}`,
+    prefix: slot,
+    owner: slot === "on_clear" ? "完成时奖惩" : "失败时奖惩",
+    fieldPath: path,
+    // 房间是**库级实体**、没有锚点节点：close_node 的参照列按 0 算（与标签规则同一条口径）。
+    detail: null,
+    effectsOf: (draft) => (draft || {})[slot],
+  });
+}
+
+/** 一个房间的两组奖惩（表单铺在"Boss 房"之后、种类载荷之前：所有房间种类都看得到）。 */
+function scriptEditorFillRoomEffects(body, draft, path) {
+  const battleRoom = draft.kind === "story" || draft.kind === "elite";
+  body.appendChild(scriptEditorEl("h3", "",
+    "完成时奖惩（on_clear：房间完成时按顺序执行；战斗房 = 胜利后）"));
+  body.appendChild(scriptEditorEffectList(
+    scriptEditorRoomEffectsHost("on_clear", path("on_clear")), draft.on_clear || []));
+  body.appendChild(scriptEditorEl("h3", "",
+    battleRoom
+      ? "失败时奖惩（on_fail：战斗战败时按顺序执行；战败也关节点）"
+      : "失败时奖惩（on_fail：只有剧情战 / 精英战会战败——这个房间写了只算提醒）"));
+  const fail = scriptEditorEffectList(
+    scriptEditorRoomEffectsHost("on_fail", path("on_fail")), draft.on_fail || []);
+  // 非战斗房**置灰**（票面口径）：值照样读得回来，收集口不清空作者已经写的字。
+  if (!battleRoom) scriptEditorDisableTree(fail);
+  body.appendChild(fail);
+}
+
 /* -- 标签规则表单（M8 票 35 / ADR-037）：tag / name / text + 触发列表 -----------------
  *
  * 一条触发器 = 房间种类 `on` + 条件 `requires`（**同一套** `Requirement` 编辑器）+
@@ -4096,6 +4174,11 @@ function scriptEditorRenderLayerPage() {
       graph.innerHTML = "";
       graph.style.height = "0px";
     }
+    // 两圈轨道跟着网格一起收走（票 01 §A）：否则上一节的按钮还挂在空页上。
+    for (const id of ["script-editor-col-track", "script-editor-row-track"]) {
+      const track = $(id);
+      if (track) track.innerHTML = "";
+    }
     return null;
   }
   const script = scriptEditorScript() || {};
@@ -4143,6 +4226,8 @@ function scriptEditorRenderLayerPage() {
     onNodeContext: (node) => scriptEditorRightClickNode(node),
   });
   scriptEditorWireGraph(layer, result ? result.layout : null);
+  // 两圈轨道的几何读的就是上面这同一个 `layout`（票 01 §A）。
+  scriptEditorRenderGridTracks(layer, result ? result.layout : null);
   scriptEditorRenderEdgeControls(layer);
   return result;
 }
@@ -4258,13 +4343,242 @@ async function scriptEditorDropNode(row, col) {
   return body;
 }
 
-/** 网格长宽：一条 PUT 整份大节（节点 / 边原样带回去，不许被默认值冲掉）。 */
+/* -- 行列插删（script-batch-2 票 01 §A / Q4 / Q15 / Q21） -------------------------------
+ *
+ * 插入 / 删除是**前端整份变换**：一条既有的 `PUT …/layers/<lid>` 把 `grid` 与节点坐标一起
+ * 搬走，不新增服务端端点。三条硬口径：
+ *
+ *   - 边**不动**：`Edge.from/to` 引用节点 id，节点移位后自动跟随；
+ *   - 删除**非空**行 / 列一律拒绝（不级联删节点），拒绝文案点名"还有 N 个节点"；
+ *   - 列的三处列语义同步：`grid.cols`、节点 `col`、同层 `default_scaling[].from_col`
+ *     （入口 `col == 0` / 出口 `col == cols-1` 由 grid 与坐标自己长出来，不另存一份）。
+ *
+ * `Event.columns` 是库级、跨节共用的列范围，**本轮不动**（Q18）：插删列之后只给一句
+ * advisory，让作者去事件页自己核对。
+ */
+
+/** 轨道按钮的边长（px）：与 `style.css` 的 `.script-editor-track-button` 同档。 */
+const SCRIPT_EDITOR_TRACK_SIZE = 20;
+
+/** 一行 / 一列上各挂了几个节点（删除键的置灰依据与拒绝文案都读它）。 */
+function scriptEditorGridOccupancy(layer) {
+  const rows = new Map();
+  const cols = new Map();
+  for (const node of (layer && layer.nodes) || []) {
+    const row = Math.max(0, Number(node.row) || 0);
+    const col = Math.max(0, Number(node.col) || 0);
+    rows.set(row, (rows.get(row) || 0) + 1);
+    cols.set(col, (cols.get(col) || 0) + 1);
+  }
+  return { rows, cols };
+}
+
+/** 库里有几条事件写了 `columns`（列号一挪就可能失效的那一批）。 */
+function scriptEditorEventColumnsCount() {
+  const library = scriptEditorLibrary() || {};
+  return (library.events || []).filter((event) => Boolean((event || {}).columns)).length;
+}
+
+/** 本节的行 / 列插入或删除（**纯函数**：只读 `layer`，返回新 entity 或拒绝原因）。
+ *
+ * `spec = {axis: "row" | "col", mode: "insert" | "delete", index}`：
+ * 插入时 `index` 是**边界**（`0 ≤ k ≤ 总数`，"插在第 k 条之前"），删除时是要删的那一条
+ * （`0 ≤ k < 总数`）。行号 / 列号都自 0 起，与 `Node.row/col` 同一个口径。
+ */
+function scriptEditorGridShift(layer, spec) {
+  const axis = spec && spec.axis === "row" ? "row" : "col";
+  const mode = spec && spec.mode === "delete" ? "delete" : "insert";
+  const grid = (layer && layer.grid) || {};
+  const rows = Math.max(1, Math.round(Number(grid.rows) || 1));
+  const cols = Math.max(1, Math.round(Number(grid.cols) || 1));
+  const total = axis === "row" ? rows : cols;
+  const label = axis === "row" ? "行" : "列";
+  const index = Math.round(Number(spec && spec.index));
+  const limit = mode === "insert" ? total : total - 1;
+  if (!Number.isFinite(index) || index < 0 || index > limit) {
+    return {
+      ok: false,
+      reason: `第 ${index} ${label}不在网格里（这个方向共 ${total} ${label}）`,
+    };
+  }
+  if (mode === "delete") {
+    if (total <= 1) {
+      return { ok: false, reason: `只剩最后一${label}，删不了（网格至少要留 1 ${label}）` };
+    }
+    const occupied = ((layer && layer.nodes) || [])
+      .filter((node) => (Number(node[axis]) || 0) === index);
+    if (occupied.length) {
+      return {
+        ok: false,
+        count: occupied.length,
+        reason: `第 ${index + 1} ${label}还有 ${occupied.length} 个节点，请先挪走或删掉`,
+      };
+    }
+  }
+  const entity = scriptEditorCopy(layer);
+  const nodes = entity.nodes || [];
+  let moved = 0;
+  for (const node of nodes) {
+    const at = Number(node[axis]) || 0;
+    if (mode === "insert" ? at >= index : at > index) {
+      node[axis] = at + (mode === "insert" ? 1 : -1);
+      moved += 1;
+    }
+  }
+  if (axis === "col") {
+    for (const scale of entity.default_scaling || []) {
+      const from = Number(scale.from_col) || 0;
+      if (mode === "insert" ? from >= index : from > index) {
+        scale.from_col = from + (mode === "insert" ? 1 : -1);
+      }
+    }
+  }
+  entity.grid = {
+    rows: axis === "row" ? rows + (mode === "insert" ? 1 : -1) : rows,
+    cols: axis === "col" ? cols + (mode === "insert" ? 1 : -1) : cols,
+  };
+  const hint = mode === "insert"
+    ? `在第 ${index + 1} ${label}之前插入一${label}（${moved} 个节点跟着移位）。`
+    : `删掉第 ${index + 1} ${label}（${moved} 个节点跟着回移）。`;
+  const events = scriptEditorEventColumnsCount();
+  const advisory = axis === "col" && events
+    ? `有 ${events} 条事件的列范围可能失效，请到事件页核对。`
+    : "";
+  return { ok: true, entity, hint, advisory };
+}
+
+/** 一条 PUT 落一次插删：拒绝只写提示（不发请求、库文件不动）。 */
+async function scriptEditorShiftGrid(axis, mode, index) {
+  const ed = scriptEditorState();
+  const layer = scriptEditorLayer();
+  if (!layer) return null;
+  const plan = scriptEditorGridShift(layer, { axis, mode, index });
+  if (!plan.ok) {
+    ed.hint = plan.reason;
+    scriptEditorRender();
+    return null;
+  }
+  const body = await scriptEditorSend("PUT", scriptEditorPath("layers", layer.id), {
+    expected_revision: ed.revision,
+    entity: plan.entity,
+  });
+  if (body) {
+    ed.hint = plan.advisory ? `${plan.hint} ${plan.advisory}` : plan.hint;
+    scriptEditorRender();
+  }
+  return body;
+}
+
+/** 两圈轨道的**唯一**渲染口（Q21）：列插入 / 删除在网格顶部同一水平线，行插入 / 删除在
+ *  左侧同一垂直线。
+ *
+ *  几何只读 `scriptGraphLayout` 的 `left / top / cellW / cellH`（与节点同一坐标系），所以
+ *  这里不另立第二套换算，`scriptGraphRender` 与 `scriptEditorWireGraph` 一行都不用改。
+ */
+function scriptEditorRenderGridTracks(layer, layout) {
+  const colTrack = $("script-editor-col-track");
+  const rowTrack = $("script-editor-row-track");
+  if (!colTrack || !rowTrack) return null;
+  colTrack.innerHTML = "";
+  rowTrack.innerHTML = "";
+  const grid = (layer && layer.grid) || {};
+  const rows = Math.max(1, Math.round(Number(grid.rows) || 1));
+  const cols = Math.max(1, Math.round(Number(grid.cols) || 1));
+  const left = Number((layout || {}).left) || 0;
+  const top = Number((layout || {}).top) || 0;
+  const cellW = Number((layout || {}).cellW) || 0;
+  const cellH = Number((layout || {}).cellH) || 0;
+  const counts = scriptEditorGridOccupancy(layer);
+  const size = SCRIPT_EDITOR_TRACK_SIZE;
+  if (layout) {
+    colTrack.style.height = `${size * 2}px`;
+    rowTrack.style.height = `${Number(layout.height) || 0}px`;
+  }
+  const line = (track, kind) => {
+    const box = scriptEditorEl(
+      "div", `script-editor-track-line script-editor-track-line-${kind}`);
+    track.appendChild(box);
+    return box;
+  };
+  const button = (id, label, title, disabled, onPick, position) => {
+    const node = scriptEditorButton(id, label, "ghost script-editor-track-button");
+    node.title = title;
+    node.setAttribute("aria-label", title);
+    node.disabled = Boolean(disabled);
+    if (position.left !== undefined) node.style.left = `${position.left}px`;
+    if (position.top !== undefined) node.style.top = `${position.top}px`;
+    if (!disabled) node.addEventListener("click", onPick);
+    return node;
+  };
+  // 列：插入一共 cols+1 个边界（首列左侧 / 末列右侧都合法），删除一共 cols 个。
+  const colInserts = line(colTrack, "inserts");
+  const colDeletes = line(colTrack, "deletes");
+  for (let k = 0; k <= cols; k += 1) {
+    const title = k < cols
+      ? `在第 ${k + 1} 列之前插入一列`
+      : `在最后一列之后插入一列`;
+    colInserts.appendChild(button(
+      `script-editor-col-insert-${k}`, "＋", title, false,
+      () => scriptEditorShiftGrid("col", "insert", k),
+      { left: left + k * cellW - size / 2 }));
+  }
+  for (let k = 0; k < cols; k += 1) {
+    const count = counts.cols.get(k) || 0;
+    const title = count
+      ? `第 ${k + 1} 列还有 ${count} 个节点，请先挪走或删掉`
+      : cols <= 1
+        ? "只剩最后一列，删不了（网格至少要留 1 列）"
+        : `删除第 ${k + 1} 列（这一列是空的）`;
+    colDeletes.appendChild(button(
+      `script-editor-col-delete-${k}`, "－", title, count > 0 || cols <= 1,
+      () => scriptEditorShiftGrid("col", "delete", k),
+      { left: left + (k + 0.5) * cellW - size / 2 }));
+  }
+  // 行：插入 rows+1 个边界、删除 rows 个；两组各占左侧的一条竖线。
+  const rowInserts = line(rowTrack, "inserts");
+  const rowDeletes = line(rowTrack, "deletes");
+  for (let k = 0; k <= rows; k += 1) {
+    const title = k < rows
+      ? `在第 ${k + 1} 行之前插入一行`
+      : `在最后一行之后插入一行`;
+    rowInserts.appendChild(button(
+      `script-editor-row-insert-${k}`, "＋", title, false,
+      () => scriptEditorShiftGrid("row", "insert", k),
+      { left: 0, top: top + k * cellH - size / 2 }));
+  }
+  for (let k = 0; k < rows; k += 1) {
+    const count = counts.rows.get(k) || 0;
+    const title = count
+      ? `第 ${k + 1} 行还有 ${count} 个节点，请先挪走或删掉`
+      : rows <= 1
+        ? "只剩最后一行，删不了（网格至少要留 1 行）"
+        : `删除第 ${k + 1} 行（这一行是空的）`;
+    rowDeletes.appendChild(button(
+      `script-editor-row-delete-${k}`, "－", title, count > 0 || rows <= 1,
+      () => scriptEditorShiftGrid("row", "delete", k),
+      { left: 0, top: top + (k + 0.5) * cellH - size / 2 }));
+  }
+  return { cols, rows };
+}
+
+/** 网格长宽：一条 PUT 整份大节（节点 / 边原样带回去，不许被默认值冲掉）。
+ *
+ * script-batch-2 票 01 起它**只能变大**：调小等于绕过"删除非空行/列被拒"（会把越界节点
+ * 留在网格外），收窄一律交给两圈轨道——那里有"还有 N 个节点"的判据与拒绝文案。
+ */
 async function scriptEditorSaveGrid() {
   const ed = scriptEditorState();
   const layer = scriptEditorLayer();
   if (!layer) return null;
-  const rows = Math.max(1, Math.round(scriptEditorNumber("script-editor-grid-rows", layer.grid.rows)));
-  const cols = Math.max(1, Math.round(scriptEditorNumber("script-editor-grid-cols", layer.grid.cols)));
+  const typedRows = Math.max(1, Math.round(scriptEditorNumber("script-editor-grid-rows", layer.grid.rows)));
+  const typedCols = Math.max(1, Math.round(scriptEditorNumber("script-editor-grid-cols", layer.grid.cols)));
+  const rows = Math.max(typedRows, Number(layer.grid.rows) || 1);
+  const cols = Math.max(typedCols, Number(layer.grid.cols) || 1);
+  if (rows !== typedRows || cols !== typedCols) {
+    ed.hint = "改网格只能变大：删空行 / 空列请用网格顶部 / 左侧的轨道（非空的行列会被拒绝）。";
+    scriptEditorRender();
+    return null;
+  }
   const entity = scriptEditorCopy(layer);
   entity.grid = { rows, cols };
   const body = await scriptEditorSend("PUT", scriptEditorPath("layers", layer.id), {
@@ -4536,6 +4850,12 @@ function scriptEditorCollect(kind, base) {
     draft.text = value("script-editor-field-text");
     draft.is_boss = scriptEditorChecked("script-editor-field-boss");
     if (ed.mode === "new") draft.id = value("script-editor-field-id").trim();
+    // 两组奖惩（票 01 §C）：与事件选项**同一个**收集口；表单没铺时原样退回草稿。
+    const roomPath = (suffix) => scriptEditorFieldPath("rooms", draft.id, suffix);
+    draft.on_clear = scriptEditorCollectEffects(
+      scriptEditorRoomEffectsHost("on_clear", roomPath("on_clear")), draft.on_clear);
+    draft.on_fail = scriptEditorCollectEffects(
+      scriptEditorRoomEffectsHost("on_fail", roomPath("on_fail")), draft.on_fail);
     if (draft.kind === "event") {
       // M8 票 19：两形态恰好一个。切形态那一刻，另一形态的选择器**还不在 DOM 里**（表单按
       // 草稿的形态重铺），故缺值退到草稿、再缺取该表首行——否则收集会把刚选的形态又判回
@@ -4580,6 +4900,10 @@ function scriptEditorCollect(kind, base) {
   if (kind === "templates") {
     draft.name = value("script-editor-field-name");
     draft.band = value("script-editor-field-band");
+    // 空档 = `null`（票 01 §B：缺省 None/None/0，不写进库就是"没有这一属性"）。
+    draft.kingdom = value("script-editor-field-kingdom") || null;
+    draft.gender = value("script-editor-field-gender") || null;
+    draft.armor = Math.max(0, Math.round(number("script-editor-field-armor", draft.armor || 0)));
     draft.hp = Math.max(1, Math.round(number("script-editor-field-hp", draft.hp)));
     draft.hp_max = Math.max(1, Math.round(number("script-editor-field-hp_max", draft.hp_max)));
     draft.random = {

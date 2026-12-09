@@ -3321,6 +3321,38 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-editor-graph { position: relative; width: 100%; min-height: 120px; margin-top: 8px; }
 .script-editor-graph .script-graph-edges { z-index: 1; }
 .script-editor-graph .script-graph-nodes { z-index: 2; }
+/* script-batch-2 票 01 §A（Q21）：两圈轨道。
+ * 布局：网格在 (2,2)，列轨道在它正上方 (2,1)（同一水平线：插入一层 / 删除一层），
+ * 行轨道在它左侧 (1,2)（同一垂直线：插入一层 / 删除一层）。
+ * 按钮的 left / top 由 `scriptGraphLayout` 的 left|top|cellW|cellH 算（与节点同一坐标系）。 */
+.script-editor-board {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  grid-template-rows: 40px auto;
+  align-items: start;
+  margin-top: 8px;
+}
+/* 轨道与网格**同一个坐标原点**：`.script-editor-graph` 自己那条 `margin-top: 8px` 在有轨道时
+ * 会把网格整体推下去 8px，行轨道的按钮就与格子错开——间距挪到板子外面。 */
+.script-editor-board .script-editor-graph { margin-top: 0; }
+.script-editor-board .script-editor-col-track { grid-column: 2; grid-row: 1; }
+.script-editor-board .script-editor-row-track { grid-column: 1; grid-row: 2; }
+.script-editor-board .script-editor-graph { grid-column: 2; grid-row: 2; }
+.script-editor-track { position: relative; }
+/* 两个子层：插入与删除**各占一条线**（Q21 的"同一水平线 / 同一垂直线"）。 */
+.script-editor-track-line { position: absolute; }
+.script-editor-col-track .script-editor-track-line-inserts { left: 0; right: 0; top: 0; height: 20px; }
+.script-editor-col-track .script-editor-track-line-deletes { left: 0; right: 0; top: 20px; height: 20px; }
+.script-editor-row-track .script-editor-track-line-inserts { top: 0; bottom: 0; left: 0; width: 20px; }
+.script-editor-row-track .script-editor-track-line-deletes { top: 0; bottom: 0; left: 20px; width: 20px; }
+.script-editor-track-button {
+  position: absolute; width: 20px; height: 20px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; line-height: 1; border-radius: 6px;
+}
+.script-editor-track-button:disabled { opacity: .35; cursor: not-allowed; }
+/* 非战斗房的"失败时奖惩"整段置灰（值仍可读、收集口不清空）。 */
+.script-editor-effects.is-disabled { opacity: .5; }
 /* 校验跳转定位到的节点：复用强调色的描边（不新增颜色变量）。 */
 .script-editor-graph .script-node-button.on {
   outline: 2px solid var(--accent); outline-offset: 2px;

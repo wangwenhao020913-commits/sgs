@@ -35,6 +35,7 @@ from pydantic import ValidationError
 
 from sgs.data import (
     CoinsEffect,
+    Gender,
     Event,
     EventColumns,
     EventOption,
@@ -46,6 +47,7 @@ from sgs.data import (
     GrantRelicEffect,
     Grid,
     Identity,
+    Kingdom,
     Layer,
     Node,
     PveSeat,
@@ -3182,3 +3184,36 @@ def test_an_unreachable_node_never_fires_its_tags() -> None:
         _enter_in(lib, "shop2", flags=("flag.baoquan",))
 
     assert caught.value.rule_id == "script.enter.unreachable_node"
+
+
+# ---------------------------------------------------------------------------
+# script-batch-2 票 01 §B：模板的势力 / 性别 / 初始护甲透传到座位
+# ---------------------------------------------------------------------------
+
+
+def test_a_template_carries_its_kingdom_gender_and_armor_into_the_seat() -> None:
+    """写了三属性的模板 ⇒ 合成武将座位带上它们（雌雄双股剑 / 离间 / 同势力技能读的就是这里）。"""
+    lib = _edited_library(
+        templates={
+            "tpl.grunt": {
+                "kingdom": Kingdom.SHU,
+                "gender": Gender.FEMALE,
+                "armor": 2,
+            }
+        }
+    )
+
+    compiled = _compile("room.story", lib=lib)
+
+    subjects = [seat for seat in compiled.pve.seats if seat.name == "黄巾力士"]
+    assert len(subjects) == 1, [seat.name for seat in compiled.pve.seats]
+    seat = subjects[0]
+    assert (seat.kingdom, seat.gender, seat.armor) == (Kingdom.SHU, Gender.FEMALE, 2), seat
+
+
+def test_a_template_without_the_three_attributes_leaves_the_seat_blank() -> None:
+    """缺省 = ``None / None / 0``：没写这三样的模板编译出的座位与今天逐字段相同（不重录）。"""
+    compiled = _compile("room.story")
+
+    grunt = next(seat for seat in compiled.pve.seats if seat.name == "黄巾力士")
+    assert (grunt.kingdom, grunt.gender, grunt.armor) == (None, None, 0), grunt

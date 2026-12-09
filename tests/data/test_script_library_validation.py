@@ -15,7 +15,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.data import LoadError, validate_script_library
+from sgs.data import (
+    LoadError,
+    load_script_library,
+    room_clear_flags,
+    script_library_warnings,
+    validate_script_library,
+)
 
 FILE = "script-library.json"
 """断言里的 ``file`` 恒为这一份（``LoadError.file`` 记录来源文件）。"""
@@ -1002,3 +1008,96 @@ def test_the_lenient_path_still_rejects_what_it_cannot_model() -> None:
 def test_an_empty_library_is_legal_because_the_editor_may_delete_every_script() -> None:
     """空库（只剩库头）是合法的编辑器状态：删光剧本不该让库再也打不开（D30）。"""
     assert _errors({"script_schema_version": 2}) == ()
+
+
+# ---------------------------------------------------------------------------
+# script-batch-2 票 01：敌人模板三属性 / 房间的两份奖惩 / 旧形状折算
+# ---------------------------------------------------------------------------
+
+
+def test_a_template_armor_over_the_engine_cap_is_a_semantic_error() -> None:
+    """``Template.armor`` 的 0 ~ ``ARMOR_CAP`` 是语义门（上界只在引擎那边有一份真源）。"""
+    raw = _base()
+    raw["templates"][0]["armor"] = 9
+
+    errors = _errors(raw)
+
+    assert [(e.loc, e.rule_id) for e in errors] == [
+        ("/templates/0/armor", "script_library.template_armor")
+    ]
+    assert "9" in errors[0].got
+
+
+def test_a_template_kingdom_or_gender_outside_the_enum_is_structurally_rejected() -> None:
+    """势力 / 性别是闭集枚举（``Kingdom`` / ``Gender``）：拼错的值当场红。"""
+    kingdom = _base()
+    kingdom["templates"][0]["kingdom"] = "han"
+    gender = _base()
+    gender["templates"][0]["gender"] = "unknown"
+
+    assert [(e.loc, e.rule_id) for e in _errors(kingdom)] == [
+        ("/templates/0/kingdom", "structure.enum")
+    ]
+    assert [(e.loc, e.rule_id) for e in _errors(gender)] == [
+        ("/templates/0/gender", "structure.enum")
+    ]
+
+
+def test_a_template_without_the_three_attributes_is_still_legal() -> None:
+    """三个字段全可选：不写 = ``None / None / 0``，底座一个字节不改也照常合法。"""
+    raw = _base()
+    assert {"kingdom", "gender", "armor"} - set(raw["templates"][0]) == {
+        "kingdom", "gender", "armor"
+    }
+
+    assert _errors(raw) == ()
+
+
+def test_room_rewards_take_the_same_effect_gate_as_event_options() -> None:
+    """``on_clear`` / ``on_fail`` 的每条效果走**同一份**语义门（引用断了就红，不另写一套）。"""
+    raw = _base()
+    raw["rooms"][1]["on_clear"] = {"set_flags": ["saved"]}
+    raw["rooms"][1]["on_fail"] = [
+        {"kind": "grant_skill", "skill": "hero.missing"},
+        {"kind": "coins", "amount": 1},
+    ]
+
+    errors = _errors(raw)
+
+    assert [(e.loc, e.rule_id) for e in errors] == [
+        ("/rooms/1/on_fail/0/skill", "script_library.unknown_skill")
+    ]
+
+
+def test_the_legacy_set_flags_clear_shape_still_loads_as_an_effect_list() -> None:
+    """旧 ``{"set_flags": […]}` 由加载器折算成效果列表：库头不升，旧文档照常进得来。"""
+    raw = _base()
+    raw["rooms"][1]["on_clear"] = {"set_flags": ["saved", "paid"]}
+
+    library = load_script_library(raw, file=FILE)
+    room = library.rooms[1]
+
+    assert [effect.kind for effect in room.on_clear] == ["set_flags"], room.on_clear
+    assert room.on_clear[0].flags == ("saved", "paid"), room.on_clear
+    assert room_clear_flags(room) == ("saved", "paid")
+
+
+def test_an_empty_legacy_clear_shape_folds_to_an_empty_list() -> None:
+    raw = _base()
+    raw["rooms"][1]["on_clear"] = {"set_flags": []}
+
+    room = load_script_library(raw, file=FILE).rooms[1]
+
+    assert room.on_clear == (), room.on_clear
+
+
+def test_an_on_fail_on_a_room_that_cannot_lose_is_only_an_advisory() -> None:
+    """失败时奖惩只对剧情战 / 精英战有意义：写别处是提醒，不是红（作者会先写再改种类）。"""
+    raw = _base()
+    raw["rooms"][0]["on_fail"] = [{"kind": "coins", "amount": 3}]
+
+    assert _errors(raw) == ()
+    warnings = script_library_warnings(raw, file=FILE)
+    assert [(e.loc, e.rule_id) for e in warnings] == [
+        ("/rooms/0/on_fail", "script_library.room_on_fail_not_a_battle")
+    ]

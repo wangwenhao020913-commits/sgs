@@ -15000,3 +15000,127 @@ def test_the_auto_kept_discard_cards_stay_plain_dis_with_a_bottom_note() -> None
         "小字这一条不参与 `.dis` 的置灰（牌面规则是改动前那档灰度、不半透明），"
         "本身也不该被压暗：" + body
     )
+
+
+# ---------------------------------------------------------------------------
+# script-batch-2 票 01：编辑面三块（轨道 / 模板三属性 / 房间两份奖惩）
+# ---------------------------------------------------------------------------
+
+
+def test_the_col_and_row_tracks_are_siblings_of_the_editor_grid() -> None:
+    """Q21：列插入 / 删除在网格顶部同一水平线，行插入 / 删除在左侧同一垂直线。
+
+    两只轨道是网格的**兄弟节点**（同一个 `.script-editor-board` grid 容器）：`scriptGraphRender`
+    与 `scriptEditorWireGraph` 的命中数学因此一行都不用改（几何仍由 `scriptGraphLayout` 那一份算）。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    board_start = html.index('id="script-editor-board"')
+    graph_start = html.index('id="script-editor-graph"')
+    board = html[board_start:html.index("</div>", html.index('id="script-editor-edges"'))]
+    assert board_start < html.index('id="script-editor-col-track"') < graph_start, (
+        "列轨道要在网格之前、同一个容器里"
+    )
+    assert board_start < html.index('id="script-editor-row-track"') < graph_start, (
+        "行轨道同样在网格之前（左侧那一列）"
+    )
+    assert "script-editor-board" in board
+
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    board_css = css[css.index(".script-editor-board {"):]
+    board_css = board_css[:board_css.index("}")]
+    assert "display: grid" in board_css, board_css
+    assert "grid-template-columns: 40px minmax(0, 1fr)" in board_css, board_css
+    assert "grid-template-rows: 40px auto" in board_css, board_css
+
+    editor_js = _EDITOR_JS.read_text(encoding="utf-8")
+    for needle in (
+        "function scriptEditorRenderGridTracks(",
+        "script-editor-col-insert-",
+        "script-editor-col-delete-",
+        "script-editor-row-insert-",
+        "script-editor-row-delete-",
+    ):
+        assert needle in editor_js, f"轨道渲染口缺 {needle}"
+    assert editor_js.count("scriptEditorRenderGridTracks(layer, result") == 1, (
+        "轨道只在 `scriptEditorRenderLayerPage` 里铺一次（调用点读的就是同一个 layout）"
+    )
+    # 几何只读同一份 layout：不许在轨道里另算一套 cell 宽高（也不许再量一次 DOM）。
+    track_fn = editor_js[editor_js.index("function scriptEditorRenderGridTracks("):]
+    track_fn = track_fn[:track_fn.index("/** 网格长宽")]
+    for needle in ("(layout || {}).left", "(layout || {}).top",
+                   "(layout || {}).cellW", "(layout || {}).cellH"):
+        assert needle in track_fn, f"轨道几何缺 {needle}"
+    assert "getBoundingClientRect" not in track_fn, "轨道不许每帧量 DOM"
+
+
+def test_the_grid_shift_is_a_frontend_transform_with_refusals() -> None:
+    """行列插删 = 前端整份变换（一条既有 PUT），删非空行列在**客户端**就拒绝。"""
+    editor_js = _EDITOR_JS.read_text(encoding="utf-8")
+    shift = editor_js[editor_js.index("function scriptEditorGridShift("):]
+    shift = shift[:shift.index("\nfunction ")]
+    assert "default_scaling" in shift, "插删列要同步同层的 from_col"
+    assert "还有 ${occupied.length} 个节点，请先挪走或删掉" in shift, shift
+    assert "script-editor-layer" not in shift, "纯函数不碰 DOM"
+
+    put = editor_js[editor_js.index("async function scriptEditorShiftGrid("):]
+    put = put[:put.index("\nasync function ")]
+    assert 'scriptEditorPath("layers", layer.id)' in put, put
+    assert "expected_revision" in put, put
+    # 拒绝路径：写提示、不发请求。
+    assert "if (!plan.ok)" in put and "return null" in put, put
+
+
+def test_the_grid_size_inputs_can_only_grow() -> None:
+    """旧「改网格」两个数字框只能变大：调小等于绕过"删除非空行列被拒"（票面签认的第 1 条）。"""
+    editor_js = _EDITOR_JS.read_text(encoding="utf-8")
+    save = editor_js[editor_js.index("async function scriptEditorSaveGrid("):]
+    save = save[:save.index("\nasync function ")]
+    assert "Math.max(typedRows, Number(layer.grid.rows) || 1)" in save, save
+    assert "Math.max(typedCols, Number(layer.grid.cols) || 1)" in save, save
+    assert "删空行 / 空列请用网格顶部 / 左侧的轨道" in save, save
+
+
+def test_the_template_form_has_the_three_enemy_attributes() -> None:
+    """敌人模板三属性：势力（复用 `KINGDOM_LABELS`）、性别三档（"未知"= `null`）、护甲 0~5。"""
+    editor_js = _EDITOR_JS.read_text(encoding="utf-8")
+    for needle in (
+        'script-editor-field-kingdom',
+        'script-editor-field-gender',
+        'script-editor-field-armor',
+        'value: "male"',
+        'value: "female"',
+    ):
+        assert needle in editor_js, f"模板表单缺 {needle}"
+    assert "Object.keys(KINGDOM_LABELS)" in editor_js, "势力下拉要复用 lobby.js 的唯一一张表"
+    for line in (
+        'draft.kingdom = value("script-editor-field-kingdom") || null;',
+        'draft.gender = value("script-editor-field-gender") || null;',
+        'draft.armor = Math.max(0, Math.round(number("script-editor-field-armor"',
+    ):
+        assert line in editor_js, f"模板收集口缺 {line}"
+
+
+def test_the_room_form_carries_completion_and_failure_rewards() -> None:
+    """房间两份奖惩（ADR-041）：同一套效果编辑器铺两列；非战斗房的失败时整段置灰。"""
+    editor_js = _EDITOR_JS.read_text(encoding="utf-8")
+    assert "function scriptEditorFillRoomEffects(" in editor_js
+    fill = editor_js[editor_js.index("function scriptEditorFillRoomEffects("):]
+    fill = fill[:fill.index("\n}")]
+    assert 'scriptEditorRoomEffectsHost("on_clear"' in fill, fill
+    assert 'scriptEditorRoomEffectsHost("on_fail"' in fill, fill
+    assert "scriptEditorDisableTree(fail)" in fill, fill
+    assert 'draft.kind === "story" || draft.kind === "elite"' in fill, fill
+    # 收集口：两组都从**同一个** `scriptEditorCollectEffects` 读回（同一份宿主构造函数）。
+    assert editor_js.count(
+        'draft.on_clear = scriptEditorCollectEffects('
+    ) == 1, "房间完成时奖惩要走同一个效果收集口"
+    assert editor_js.count(
+        'draft.on_fail = scriptEditorCollectEffects('
+    ) == 1, "房间失败时奖惩要走同一个效果收集口"
+    assert editor_js.count('scriptEditorRoomEffectsHost("on_') == 4, (
+        "两组宿主各被表单与收集口用一次（不许只剩摆设）"
+    )
+    # 房间表单里挂上这两组（不是只在 JS 里定义）。
+    room_form = editor_js[editor_js.index("function scriptEditorFillRoomForm("):]
+    room_form = room_form[:room_form.index("\nfunction ")]
+    assert "scriptEditorFillRoomEffects(body, draft, path)" in room_form, room_form
