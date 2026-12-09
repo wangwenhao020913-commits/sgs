@@ -669,6 +669,25 @@ def test_weilin_option_one_forces_cards_out_of_hand_and_equip() -> None:
     assert set(hand_group) == {top, red_hand}, "手牌区一组：收到的那张 + 手里同色的那张"
     assert ("equip", (red_equip,)) in zones, "装备区那张**另一条** card_move（来源区不同）"
 
+    # 票 12：选项①"展示自己所有牌" = 手牌 + 装备区 ⇒ 从装备区亮出的那张记 equip@座位，
+    # 不再被记成"从手牌展示"。
+    from sgs.state import Zone, ZoneRef
+
+    shows = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and getattr(record, "delta_type", "") == "show"
+    ]
+    equip_shows = [
+        record for record in shows if record.from_zone == ZoneRef(Zone.EQUIP, 1)
+    ]
+    assert [
+        int(card.card_id) for record in equip_shows for card in record.cards
+    ] == [red_equip], (
+        "装备区那张亮出 ⇒ from_zone = equip@1："
+        f"{[record.from_zone for record in shows]}"
+    )
+
 
 def test_round_end_fires_once_per_round_not_once_per_turn() -> None:
     """实机报障（用户 2026-12-07）：**每轮**结束 ≠ 每回合结束。

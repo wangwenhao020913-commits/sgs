@@ -4225,6 +4225,11 @@ def test_a_no_target_declaration_never_ships_the_source_card_in_the_record_windo
     assert reveal and reveal[0]["cards"][0]["card_id"] == slash, (
         "同一批记录里紧接着就是公开展示——那一张从此是公开事实，照常下发"
     )
+    # 票 12：验明的就是扣置的那张 ⇒ 此刻在处理区，from_zone 记 processing（无座位），
+    # 不是"从手牌展示"。
+    assert reveal[0]["from_zone"] == {"zone": "processing", "seat": None}, (
+        f"蛊惑验明 ⇒ from_zone = processing：{reveal[0].get('from_zone')}"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -355,10 +355,11 @@ class DeckRevealRecord(DeckRevealDelta):
 
 
 class ShowEventRecord(ShowEventDelta):
-    """一次展示（shan-shenzhaoyun 票 02）：手牌 1 张或牌堆顶 N 张，牌不移动。
+    """一次展示（shan-shenzhaoyun 票 02）：一张或 N 张，牌不移动。
 
-    ``from_zone`` 分辨两档（``hand@seat`` / ``deck``）；``card_reveal`` / ``deck_reveal``
-    两个旧记录类自此**只读旧档**。
+    ``from_zone`` 给出**当时**的区域坐标（票 12：``hand`` / ``equip`` / ``judge`` 带座位，
+    ``deck`` / ``processing`` 无座位）；``card_reveal`` / ``deck_reveal`` 两个旧记录类自此
+    **只读旧档**。
     """
 
     kind: Literal["delta"] = "delta"

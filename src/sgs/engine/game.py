@@ -8848,17 +8848,22 @@ class Engine:
         reset_turn_skill_state(self.state)
 
     def reveal_card(self, frame: Frame | None, seat: int, card: CardRef) -> None:
-        """把 ``seat`` 的一张**手牌**标成公开事实并落一条 ``show``（M5-06 / shan-shenzhaoyun 票 02）。
+        """把 ``seat`` 展示的一张牌标成公开事实并落一条 ``show``（M5-06 / shan-shenzhaoyun 票 02）。
 
-        写入口：所有"展示一张手牌"的技能都调它（【火攻】的目标亮 1 张 / 【义绝】/【攻心】/
-        【御策】/界【反间】…）。**只揭示、不移动**——牌仍留在原区（所以不是 ``card_move``、
-        不进牌守恒），也**不写任何"已知"状态**：展示不是持久知识，记录流里的这一条就是
-        全部公开事实（spec §5.1.4 / D10）。``frame`` 是承载帧（【火攻】的 RESOLVE 帧），
-        记录坐标因此与那次结算的其它 delta 同帧。
+        写入口：所有"展示"的技能都调它（【火攻】的目标亮 1 张 / 【义绝】/【攻心】/【御策】/
+        界【反间】…；票 12 起还包括牌堆顶的界【裸衣】/【涯角】、【定乱】/【魏林】/【节钺】的
+        "手牌 + 装备"挑牌、以及【蛊惑】验明）。**只揭示、不移动**——牌仍留在原区（所以不是
+        ``card_move``、不进牌守恒），也**不写任何"已知"状态**：展示不是持久知识，记录流里的
+        这一条就是全部公开事实（spec §5.1.4 / D10）。``frame`` 是承载帧（【火攻】的 RESOLVE
+        帧），记录坐标因此与那次结算的其它 delta 同帧。
 
-        票 02（spec D2）：落 :class:`ShowEventDelta`（``from_zone = hand@seat``），**不再**
-        写旧的 ``card_reveal``——旧类只留给旧录像。**亮出**（五谷 / 涉猎 / 判定牌）是
-        ``card_move`` 到 ``processing``，两件事仍分开。
+        票 02（spec D2）：落 :class:`ShowEventDelta`，**不再**写旧的 ``card_reveal``——旧类
+        只留给旧录像。**亮出**（五谷 / 涉猎 / 判定牌）是 ``card_move`` 到 ``processing``，
+        两件事仍分开。
+
+        票 12（spec §2.2）：``from_zone`` = **调用这一刻** ``locate(state, card_id)`` 的结果
+        （``hand`` / ``equip`` / ``judge`` 带座位，``deck`` / ``processing`` 无座位），不再
+        恒写 ``hand@seat``：搬牌没有发生，来源区只能由"牌此刻在哪"回答。
 
         票 12：亮出即"这张牌对场上公开了"——若它此刻在处理区，从
         :attr:`_processing_concealed` 移出（【蛊惑】验明后的舞台 / 视图立即按正面画）；
@@ -8866,7 +8871,11 @@ class Engine:
         """
         self._processing_concealed.discard(int(card.card_id))
         self.emit_delta(
-            ShowEventDelta(seat=seat, cards=(card,), from_zone=ZoneRef(Zone.HAND, seat)),
+            ShowEventDelta(
+                seat=seat,
+                cards=(card,),
+                from_zone=locate(self.state, int(card.card_id)),
+            ),
             frame_id=(frame.frame_id if frame is not None else 0),
             depth=self.stack.depth,
         )

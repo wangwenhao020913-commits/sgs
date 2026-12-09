@@ -58,6 +58,7 @@ from sgs.state import (
     UseCard,
     WindowCause,
     Zone,
+    ZoneRef,
 )
 from sgs.timing import Timing
 
@@ -739,6 +740,17 @@ def test_jie_luoyi_takes_the_qualified_revealed_cards_and_gives_up_the_draw():
     assert all(card_id not in engine.state.deck for card_id in top)
     assert all(card_id not in engine.state.discard for card_id in top), "获得不是置入弃牌堆"
     assert [PACK.deck.cards[card_id].type for card_id in top] == list(_LUOYI_TOP_TYPES)
+    # 票 12：亮出的三张此刻仍在牌堆顶 ⇒ 每条 show 的 from_zone 都是 deck（无座位），
+    # 不是"从手牌展示"。
+    reveals = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "show"
+    ]
+    assert {int(card.card_id) for record in reveals for card in record.cards} == set(top)
+    assert all(record.from_zone == ZoneRef(Zone.DECK) for record in reveals), (
+        f"牌堆顶亮出 ⇒ from_zone = deck：{[record.from_zone for record in reveals]}"
+    )
 
 
 def test_jie_luoyi_declining_the_gain_discards_the_revealed_cards_and_draws_two():
