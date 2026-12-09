@@ -102,13 +102,17 @@ keep_log() {
 # content = 内容与账本。**没登记的一律回落到全量档**（gate-staged.sh 的兜底分支）。
 # 统计类（`test_heuristic_ai.py` / `test_all_ai_games.py`）故意不在任何票档里：
 # 它们留在全量档，且在全量档里独立成片、单测上限 600 s。
+#
+# shan-shenzhaoyun 收尾：engine 档的日志类从精确名 `tests/test_journal.py` 改成前缀
+# `tests/test_journal*.py` —— 票 01 新增的 `tests/test_journal_card_event.py` 不在任何票档里，
+# 票档门禁因此永远看不到它（只在全量档跑）。前缀匹配同时收 `test_journal.py` 本身。
 tier_patterns() {
   case "$1" in
     engine)
       printf '%s\n' \
         'tests/test_hero_*.py' \
         'tests/test_replays.py' \
-        'tests/test_journal.py' \
+        'tests/test_journal*.py' \
         'tests/test_engine_*.py' \
         'tests/test_source_discipline.py' \
         'tests/test_ai_features.py' \
