@@ -25,6 +25,7 @@
 ``troop``                     ``null`` 或 ``{count, hp_max, start_hand,  升级 / 结算 / 编译座位
                               armor, skills[]}``
 ``backpack``                  ``{slots[24], equipped_slots = 前 4 格}``    结算 / 背包端点
+``bagua_slots``               ``[int]``（升序去重、0…23、非出战槽）        遗物开辟 / 编译兵座 ``grants``
 ``relics``                    ``[skill_id × ≤6]``                        结算 / 每场开局
 ``node_status``               ``{"<layer_id>/<node_id>": 状态}``          结算 / 可到达集
 ``reach``                     ``null`` 或 ``{col, nodes[], source}``      事件 ``open_reach`` / 可到达集
@@ -52,7 +53,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import Enum
 from typing import Annotated, Any, Final, Literal
 
@@ -71,9 +72,15 @@ from sgs.state import ARMOR_CAP
 from .errors import ScriptError
 
 __all__ = [
+    "BACKPACK_COLS",
     "BACKPACK_SLOTS",
+    "BAGUA_SLOT_DIRECTION",
+    "BAGUA_SLOT_START",
     "CONVERT_PICK_COUNT",
     "EQUIPPED_SLOT_COUNT",
+    "EQUIPPED_SLOT_DIRECTION",
+    "EQUIPPED_SLOT_START",
+    "MAX_BAGUA_SLOTS",
     "MAX_RELICS",
     "MAX_ROSTER_CANDIDATES",
     "MAX_TROOP_SKILLS",
@@ -109,8 +116,26 @@ __all__ = [
 BACKPACK_SLOTS: Final = 24
 """技能背包的格数（票 02 §3）：前 :data:`EQUIPPED_SLOT_COUNT` 格 = 出战槽。"""
 
+BACKPACK_COLS: Final = 4
+"""背包的列数（row-major 4 列 24 格，spec §0.4）：布局参数只住这一处。"""
+
 EQUIPPED_SLOT_COUNT: Final = 4
 """出战槽数：武将牌上的 4 条出战技能由这几格决定（票 02 §3、§8）。"""
+
+EQUIPPED_SLOT_START: Final = 0
+"""出战槽的起点格号：左上角，从左往右、从上往下长（spec §0.4）。"""
+
+EQUIPPED_SLOT_DIRECTION: Final = 1
+"""出战槽的增长方向（+1 = 格号递增）。"""
+
+BAGUA_SLOT_START: Final = BACKPACK_SLOTS - 1
+"""兵法槽的起点格号（spec §0.4）：右下角，从右往左、从下往上长。"""
+
+BAGUA_SLOT_DIRECTION: Final = -1
+"""兵法槽的增长方向（-1 = 格号递减）。"""
+
+MAX_BAGUA_SLOTS: Final = BACKPACK_SLOTS - EQUIPPED_SLOT_COUNT
+"""兵法槽的格数上限：非出战槽的格子数（今天只有孙子兵法 1 件 ⇒ 恒为 1 个）。"""
 
 MAX_RELICS: Final = 6
 """遗物栏上限（票 02 §5）：遗物各自独立生效、不算武将牌上的技能。"""
@@ -339,6 +364,23 @@ def held_skills(backpack: Backpack) -> tuple[str, ...]:
     学习池的减法（票 02 §3 的"背包 ∪ 出战"）读它：出战槽本来就在包里，所以一处就够。
     """
     return tuple(skill_id for skill_id in backpack.slots if skill_id is not None)
+
+
+def bagua_skills(backpack: Backpack, bagua_slots: Sequence[int]) -> tuple[str, ...]:
+    """兵法槽里的技能（按格号次序、跳过空格）。
+
+    ADR-040 的"兵在游戏开始前获得背包里所有兵法槽的技能"只经这一处读——编译（报给兵座
+    ``grants``）与将来的展示面共用同一读法，免得两处各写一份"哪些格算兵法槽"。
+    """
+    return tuple(
+        skill_id
+        for skill_id in (
+            backpack.slots[slot]
+            for slot in bagua_slots
+            if 0 <= slot < BACKPACK_SLOTS
+        )
+        if skill_id is not None
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -746,6 +788,19 @@ class RunState(_Frozen):
     """
 
     backpack: Backpack
+
+    bagua_slots: Annotated[tuple[int, ...], Field(max_length=MAX_BAGUA_SLOTS)] = ()
+    """兵法槽（ADR-040）：背包里被遗物**开辟**成兵法槽的格号（升序、``0..23``）。
+
+    它是背包属性，不随兵存亡：兵阵亡到 ``troop = None`` 之后槽位与槽里的技能都保留。
+    写入方只有两处：遗物获得时（``settle._Ledger`` 的 ``offer_relic`` / ``buy_relic`` /
+    ``offer_boss_relic``，按 :data:`sgs.skills.relics.RELIC_BAGUA_SLOTS`）与事件效果
+    ``set_bagua_slot``。**"兵获得兵法槽技能"不是效果，是规则**（ADR-040）：编译时读
+    :func:`bagua_skills` 并进兵座 ``grants``。
+
+    缺省空元组：新局没有兵法槽；旧档是 v2（``bagua_slots`` 不存在）⇒ 版本门拒绝续档。
+    """
+
     relics: Annotated[tuple[Id, ...], Field(max_length=MAX_RELICS)] = ()
     """遗物栏（≤6）：每场开局按 ``grants`` 的 ``relic`` 生效（票 02 §5）。"""
 
@@ -904,4 +959,26 @@ class RunState(_Frozen):
             raise ValueError(
                 f"morale 不能超过 morale_cap：实得 {self.morale} > {self.morale_cap}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _bagua_slots_are_ascending_distinct_cells(self) -> "RunState":
+        """兵法槽：升序、不重复、落在背包格内、**不与出战槽重叠**（spec §0.3 / §0.4）。
+
+        槽位优先于"格子里有没有技能"——兵法槽是格子的标记，不是内容；空格子也能被开辟
+        （技能放进去是之后的事，见 ``script-loadout.js`` 的拖拽）。
+        """
+        slots = self.bagua_slots
+        if tuple(sorted(set(slots))) != slots:
+            raise ValueError(f"bagua_slots 必须升序且不重复：实得 {list(slots)}")
+        equipped = set(self.backpack.equipped_slots)
+        for slot in slots:
+            if not 0 <= slot < BACKPACK_SLOTS:
+                raise ValueError(
+                    f"bagua_slots 的格号越界：{slot} 不在 [0, {BACKPACK_SLOTS}) 内"
+                )
+            if slot in equipped:
+                raise ValueError(
+                    f"bagua_slots 与出战槽重叠：{slot} 已在 {list(self.backpack.equipped_slots)} 里"
+                )
         return self

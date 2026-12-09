@@ -29,11 +29,14 @@ from sgs.data import (
     RELIC_PRICE,
     RARITY_PRICES,
     EventOption,
+    CoinsEffect,
+    GrantSkillEffect,
     Kingdom,
     Rarity,
     Reward,
     RoomKind,
     ScriptLibrary,
+    SetFlagsEffect,
     TagRule,
     TagTrigger,
     SkillValue,
@@ -41,6 +44,7 @@ from sgs.data import (
     learning_pool,
 )
 from sgs.script import (
+    EMPTY_POOL_COINS,
     REWARD_OPTION_COUNT,
     BattleSpec,
     CoinsGained,
@@ -76,7 +80,7 @@ from sgs.script import (
 )
 from sgs.script.rewards import convert_coin_range, convert_pool, convert_target
 from sgs.script.settle import SkillsConverted
-from sgs.script.state import ConvertSpec, Pending, ShopSpec, Troop
+from sgs.script.state import Backpack, ConvertSpec, Pending, ShopSpec, Troop
 
 from support.script_mode import (
     LAYER_ID,
@@ -2656,3 +2660,307 @@ def test_random_tag_with_no_rules_in_the_library_does_nothing() -> None:
     assert [event.kind for event in result.events] == ["flags"], (
         "只有 on_clear 的那一条：两个 random_tag 都没有可动的标签，不落事件"
     )
+
+
+# ---------------------------------------------------------------------------
+# 十三、X 选一扩池 + 稀有度（script-batch-2 票 02 §A）
+# ---------------------------------------------------------------------------
+
+
+def test_a_named_pool_is_the_candidate_source_and_a_short_pool_gives_what_it_has() -> None:
+    """``pick_skill.pool`` 给了就只从池条目里抽；池 3 条而 X=5 ⇒ 候选 3 张（有几张给几张）。"""
+    lib = _event_library({"kind": "pick_skill", "count": 5, "pool": "pool.grunts"})
+    opened = _open_pick(lib)
+
+    assert opened.run is not None
+    spec = opened.run.pending.spec
+    assert isinstance(spec, PickSpec)
+    assert len(spec.candidates) == 3, "池子不够 5 张：min(X, N)"
+    assert set(spec.candidates) == {SKILL_A, SKILL_B, SKILL_D}, "池内条目一个不少"
+
+
+def test_a_named_pool_dedupes_by_id_and_keeps_duplicates_as_weight() -> None:
+    """池内重复 = 权重、不是重复候选（与模板的随机技能同一套）: 抽出来的仍是 2 条不重复。"""
+    base = _library()
+    pool = next(item for item in base.skill_pools if item.id == "pool.grunts")
+    heavy = pool.model_copy(update={"skills": (SKILL_A, SKILL_A, SKILL_B)})
+    lib = base.model_copy(
+        update={
+            "skill_pools": tuple(
+                heavy if item.id == pool.id else item for item in base.skill_pools
+            )
+        }
+    )
+    lib = _with_village_option(lib, {"kind": "pick_skill", "count": 5, "pool": "pool.grunts"})
+    opened = _open_pick(lib)
+
+    assert opened.run is not None
+    spec = opened.run.pending.spec
+    assert isinstance(spec, PickSpec)
+    assert set(spec.candidates) == {SKILL_A, SKILL_B}, "重复条目去重后只剩两个候选"
+
+
+def test_pick_skill_rarity_exact_filters_the_named_pool() -> None:
+    """``rarity = rare`` 只出稀有档（exact）：``pool.grunts`` 里只有 SKILL_B 是 rare。"""
+    lib = _event_library(
+        {"kind": "pick_skill", "pool": "pool.grunts", "rarity": "rare"}
+    )
+    opened = _open_pick(lib)
+
+    assert opened.run is not None
+    spec = opened.run.pending.spec
+    assert isinstance(spec, PickSpec)
+    assert spec.candidates == (SKILL_B,)
+
+
+def test_an_empty_named_pool_folds_three_coins() -> None:
+    """池子里的技能全已拥有 ⇒ 空池折铜钱（沿用 ``EMPTY_POOL_COINS``），节点照常收尾。"""
+    lib = _event_library({"kind": "pick_skill", "pool": "pool.grunts"})
+    opened = _open_pick(lib, backpack=backpack(SKILL_A, SKILL_B, SKILL_D))
+    assert opened.run is not None
+    spec = opened.run.pending.spec
+    assert isinstance(spec, PickSpec)
+    assert spec.candidates == ()
+
+    result = _settle(opened.run, library=lib)
+
+    assert result.run is not None
+    assert result.run.coins == EMPTY_POOL_COINS
+    pick = next(event for event in result.events if isinstance(event, PickOffered))
+    assert (pick.candidates, pick.chosen, pick.coins) == ((), None, EMPTY_POOL_COINS)
+
+
+# ---------------------------------------------------------------------------
+# 十四、房间奖惩结算（script-batch-2 票 02 §B / ADR-041）
+# ---------------------------------------------------------------------------
+
+
+def _room_with_effects(
+    lib: ScriptLibrary,
+    room_id: str,
+    *,
+    on_clear: tuple[Any, ...] | None = None,
+    on_fail: tuple[Any, ...] | None = None,
+) -> ScriptLibrary:
+    """把某个房间的 ``on_clear`` / ``on_fail`` 换成给定效果（其余房间原样）。"""
+    update: dict[str, Any] = {}
+    if on_clear is not None:
+        update["on_clear"] = on_clear
+    if on_fail is not None:
+        update["on_fail"] = on_fail
+    return lib.model_copy(
+        update={
+            "rooms": tuple(
+                room.model_copy(update=update) if room.id == room_id else room
+                for room in lib.rooms
+            )
+        }
+    )
+
+
+def _with_village_option(lib: ScriptLibrary, *effects: dict[str, Any]) -> ScriptLibrary:
+    """把 ``ev.village`` 的选项换成给定效果（``unknown_village`` 仍只抽到它）。"""
+    option = EventOption.model_validate(
+        {"text": "效果", "requires": {}, "effects": list(effects)}
+    )
+    event = next(item for item in lib.events if item.id == "ev.village").model_copy(
+        update={"options": (option,)}
+    )
+    return lib.model_copy(
+        update={
+            "events": tuple(
+                event if item.id == "ev.village" else item for item in lib.events
+            )
+        }
+    )
+
+
+def test_a_room_on_clear_runs_the_whole_effect_list() -> None:
+    """完成时奖惩不再只认 ``set_flags``：铜钱 / 给技能与标签同一条执行器、按数组顺序落。"""
+    lib = _room_with_effects(
+        _library(),
+        "room.event.village",
+        on_clear=(
+            CoinsEffect(kind="coins", amount=5),
+            GrantSkillEffect(kind="grant_skill", skill=SKILL_E),
+            SetFlagsEffect(kind="set_flags", flags=("flag.cleared",)),
+        ),
+    )
+    lib = _with_village_option(lib, {"kind": "coins", "amount": 1})
+    entered = _enter("unknown_village", library=lib)
+
+    result = _settle(entered, library=lib, option=0)
+
+    assert result.run is not None
+    assert result.run.coins == 1 + 5, "选项的 +1 之后，on_clear 的 +5 也落账"
+    assert SKILL_E in held_skills(result.run.backpack), "on_clear 的 grant_skill 也执行"
+    assert result.run.flags == ("flag.cleared",), "set_flags 仍按效果列表执行"
+    assert _kinds(result) == ["coins", "coins", "skills", "flags"], "按效果数组顺序落"
+
+
+def test_a_defeat_runs_on_fail_after_the_ladder_and_still_closes_the_node() -> None:
+    """战败落 ``on_fail``：在失败阶梯（关节点 → 扣钱 → 扣士气）之后、节点仍是 ``closed``。"""
+    lib = _room_with_effects(
+        _library(),
+        "room.story",
+        on_fail=(
+            CoinsEffect(kind="coins", amount=7),
+            SetFlagsEffect(kind="set_flags", flags=("flag.fail",)),
+        ),
+    )
+    entered = _enter("entry", library=lib, coins=100)
+
+    result = _settle(entered, library=lib, won=False)
+
+    assert result.outcome == "continue" and result.run is not None
+    assert result.run.node_status[ENTRY_KEY] is NodeStatus.CLOSED
+    assert result.run.coins == 80 + 7, "先扣 min(20, 50) = 20，再落 on_fail 的 +7"
+    assert result.run.flags == ("flag.fail",)
+    assert _kinds(result) == ["node_closed", "coins_lost", "morale", "coins", "flags"], (
+        "失败阶梯 → on_fail 的效果顺序"
+    )
+
+
+def test_a_boss_defeat_does_not_run_on_fail() -> None:
+    """三条终局出口之一：Boss 败 ⇒ ``boss_loss``，不落 ``RunState``，``on_fail`` 不跑。"""
+    lib = _room_with_effects(
+        _library(),
+        "room.boss",
+        on_fail=(SetFlagsEffect(kind="set_flags", flags=("flag.fail",)),),
+    )
+    entered = _boss_run(backpack=backpack(SKILL_A), library=lib)
+
+    result = _settle(entered, library=lib, won=False)
+
+    assert result.outcome == "failed" and result.run is None
+    assert _kinds(result) == ["run_ended"]
+    assert result.events[0].reason == "boss_loss"
+
+
+def test_a_morale_loss_defeat_does_not_run_on_fail() -> None:
+    """士气归零也是终局出口：不落 ``RunState`` ⇒ ``on_fail`` 不跑。"""
+    lib = _room_with_effects(
+        _library(),
+        "room.draw",
+        on_fail=(SetFlagsEffect(kind="set_flags", flags=("flag.fail",)),),
+    )
+    entered = _enter("draw", node_status=PLAYED, morale=2, library=lib)
+
+    result = _settle(entered, library=lib, won=False)
+
+    assert result.outcome == "failed" and result.run is None
+    assert _kinds(result) == ["node_closed", "morale", "run_ended"]
+    assert result.events[-1].reason == "morale_loss"
+
+
+def test_a_no_path_defeat_does_not_run_on_fail() -> None:
+    """前路断绝也是终局出口：先判路，没有路就 ``run=None``，``on_fail`` 不跑。"""
+    lib = _deadend_library("room.draw", "draw")
+    entered = _enter("draw", node_status=PLAYED, library=lib)
+
+    result = _settle(entered, library=lib, won=False)
+
+    assert result.outcome == "failed" and result.run is None
+    assert _kinds(result) == ["node_closed", "morale", "run_ended"]
+    assert result.events[-1].reason == "no_path"
+
+
+def _deadend_library(room_id: str, node_id: str) -> ScriptLibrary:
+    """把 ``node_id`` 的出边全剪掉，并给它挂一条 ``on_fail``（其余表照旧）。"""
+    lib = _room_with_effects(
+        _library(),
+        room_id,
+        on_fail=(SetFlagsEffect(kind="set_flags", flags=("flag.fail",)),),
+    )
+    scripts = tuple(
+        script.model_copy(
+            update={
+                "layers": tuple(
+                    layer.model_copy(
+                        update={
+                            "edges": tuple(
+                                edge
+                                for edge in layer.edges
+                                if edge.from_ != node_id
+                            )
+                        }
+                    )
+                    for layer in script.layers
+                )
+            }
+        )
+        for script in lib.scripts
+    )
+    return lib.model_copy(update={"scripts": scripts})
+
+
+# ---------------------------------------------------------------------------
+# 十五、兵法槽与孙子兵法（script-batch-2 票 02 §C / ADR-040）
+# ---------------------------------------------------------------------------
+
+
+def test_the_sunzi_relic_opens_the_bottom_right_bagua_slot() -> None:
+    """孙子兵法获得时开辟 1 个兵法槽：背包右下角（索引 23）。"""
+    lib = _event_library({"kind": "grant_relic", "relic": "relic.sunzi_bingfa"})
+    entered = _enter("unknown_village", library=lib, relics=())
+
+    result = _settle(entered, library=lib, option=0)
+
+    assert result.run is not None
+    assert result.run.relics == ("relic.sunzi_bingfa",)
+    assert result.run.bagua_slots == (23,)
+
+
+def test_a_duplicate_sunzi_relic_does_not_open_a_second_slot() -> None:
+    """重复获得沿用"重复即拒"：遗物栏不变、也不重复开槽。"""
+    lib = _event_library({"kind": "grant_relic", "relic": "relic.sunzi_bingfa"})
+    entered = _enter(
+        "unknown_village", library=lib, relics=("relic.sunzi_bingfa",)
+    )
+
+    result = _settle(entered, library=lib, option=0)
+
+    assert result.run is not None
+    assert result.run.bagua_slots == ()
+    assert result.run.relics == ("relic.sunzi_bingfa",)
+
+
+def test_the_set_bagua_slot_effect_opens_slots_from_the_bottom_right() -> None:
+    """事件 ``set_bagua_slot{count}``：从 23 往 0 递减占，跳过出战槽。"""
+    lib = _event_library({"kind": "set_bagua_slot", "count": 3})
+    entered = _enter("unknown_village", library=lib)
+
+    result = _settle(entered, library=lib, option=0)
+
+    assert result.run is not None
+    assert result.run.bagua_slots == (21, 22, 23)
+
+
+def test_set_bagua_slot_refuses_a_backpack_with_no_free_cell() -> None:
+    """槽位不够 ⇒ 可读拒绝（``script.settle.no_bagua_slot``），不静默丢槽。"""
+    lib = _event_library({"kind": "set_bagua_slot", "count": 1})
+    entered = _enter("unknown_village", library=lib).model_copy(
+        update={"bagua_slots": tuple(range(4, 24))}
+    )
+
+    with pytest.raises(ScriptError) as caught:
+        _settle(entered, library=lib, option=0)
+
+    assert caught.value.rule_id == "script.settle.no_bagua_slot"
+
+
+def test_bagua_slots_survive_the_troop_dying() -> None:
+    """兵阵亡到 ``troop = None``：兵法槽与槽里的技能保留（槽位是背包属性）。"""
+    slots = list(backpack(SKILL_A).slots)
+    slots[23] = SKILL_E
+    state = (
+        _enter("entry", troop=Troop(count=1), backpack=Backpack(slots=tuple(slots)))
+        .model_copy(update={"bagua_slots": (23,)})
+    )
+    assert state.troop is not None
+
+    after = state.after_battle(troop_seat_alive=False)
+
+    assert after.troop is None, "count 1 → 0 ⇒ 兵消失"
+    assert after.bagua_slots == (23,), "槽位是背包属性，不随兵存亡"
+    assert after.backpack.slots[23] == SKILL_E, "槽里的技能也保留"

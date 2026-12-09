@@ -10647,6 +10647,10 @@ def test_the_loadout_panel_lives_in_the_board_view_as_a_three_by_eight_grid() ->
         "const SCRIPT_LOADOUT_ROWS = 6;",
         "const SCRIPT_RELIC_SLOTS = 6;",
         'scriptNode("span", "equip-badge", "出战")',
+        # script-batch-2 票 02（ADR-040）：兵法槽的标记（格子是格子的标记，空格也画）。
+        'scriptNode("span", "equip-badge bagua-badge", "兵法")',
+        "function scriptLoadoutBagua()",
+        "const bagua = scriptLoadoutBagua();",
     ):
         assert needle in source, f"整备面的机械常量 / 出战徽标写法变了：{needle}"
 

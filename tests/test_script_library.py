@@ -420,21 +420,29 @@ EVENT_EFFECTS: dict[str, dict[str, Any]] = {
     "open_convert": {"kind": "open_convert"},
     "start_battle": {"kind": "start_battle", "battle": "room.ambush"},
     "troop_count": {"kind": "troop_count", "delta": 1},
-    "pick_skill": {"kind": "pick_skill", "count": 5},
+    "pick_skill": {
+        "kind": "pick_skill",
+        "count": 5,
+        "pool": "pool.mix",
+        "rarity": "rare",
+    },
     "random_tag": {"kind": "random_tag", "mode": "grant", "count": 3},
+    "set_bagua_slot": {"kind": "set_bagua_slot", "count": 1},
 }
-"""14 种事件效果各一条样例（M8 spec §4 的**封闭集**；加新种必须同时改这里）。
+"""15 种事件效果各一条样例（M8 spec §4 的**封闭集**；加新种必须同时改这里）。
 
 票 30 从 11 种加到 13 种：``troop_count{delta}``（兵数量增减）与 ``pick_skill``（X 选一；
 票 33 起样例写非缺省的 ``count = 5``，让"候选张数进落盘形状"也在往返里过一遍）。
 票 34 加第 14 种 ``random_tag{mode, count}``（用户 2026-12-01「随机授予 / 失去 X 个标签」）。
+script-batch-2 票 02 加第 15 种 ``set_bagua_slot{count}``（ADR-040），并让 ``pick_skill``
+样例同时带上具名技能池与稀有度 exact（``pool.mix`` 是 ``_v2_library`` 里唯一的技能池）。
 函数名沿用票 01 的 11 种锚点：``check_acceptance`` 按名字引用它，改名的代价大于留一个
 历史名字（数字由本文件的两条断言钉住）。
 """
 
 
 def test_the_event_effect_vocabulary_has_eleven_kinds() -> None:
-    """效果词表恰好 13 种（票 01 时 11 种，票 30 加两种）：``kind`` 次序与清单一致。"""
+    """效果词表恰好 15 种（票 01 时 11 种，票 30 加两种，票 34 + script-batch-2 各一种）。"""
     raw = _v2_library()
     raw["events"][0]["options"][0]["effects"] = list(EVENT_EFFECTS.values())
 
@@ -442,7 +450,7 @@ def test_the_event_effect_vocabulary_has_eleven_kinds() -> None:
     kinds = [effect.kind for effect in library.events[0].options[0].effects]
 
     assert kinds == list(EVENT_EFFECTS)
-    assert len(EVENT_EFFECTS) == len(kinds) == 14
+    assert len(EVENT_EFFECTS) == len(kinds) == 15
 
 
 @pytest.mark.parametrize("kind", sorted(EVENT_EFFECTS))
@@ -536,7 +544,7 @@ def test_pick_skill_count_accepts_one_through_ten(count: int) -> None:
     assert effect.model_dump(mode="json", by_alias=True) == {
         "kind": "pick_skill",
         "count": count,
-    }
+    }, "没写的 pool / rarity 不进 JSON（旧形状）"
 
 
 def test_pick_skill_needs_no_fields() -> None:
@@ -556,7 +564,7 @@ def test_pick_skill_needs_no_fields() -> None:
     assert effect.model_dump(mode="json", by_alias=True) == {
         "kind": "pick_skill",
         "count": 3,
-    }
+    }, "没写的 pool / rarity 不进 JSON（旧形状）"
 
     bad = _v2_library()
     bad["events"][0]["options"][0]["effects"] = [
@@ -1164,3 +1172,25 @@ def test_the_catalog_name_table_is_the_relics_plus_every_global_skill() -> None:
         )
     # 没有全局技能时只剩遗物那 6 条（语音：调用方给空表不报错）。
     assert set(display.script_skill_names(())) == set(display.NON_HERO_SKILL_NAMES)
+
+
+def test_pick_skill_with_an_unknown_skill_pool_is_rejected() -> None:
+    """``pick_skill.pool`` 指向库里没有的技能池 ⇒ 断链指向引用方（script-batch-2 票 02 §A）。"""
+    raw = _v2_library()
+    raw["events"][0]["options"][0]["effects"] = [
+        {"kind": "pick_skill", "pool": "pool.nowhere"}
+    ]
+
+    assert [error.rule_id for error in _errors(raw)] == [
+        "script_library.unknown_pool"
+    ]
+
+
+def test_pick_skill_rarity_is_a_four_tier_enum() -> None:
+    """稀有度只收四档（``exact`` 过滤读价值表）；写别的字面量是结构错误。"""
+    raw = _v2_library()
+    raw["events"][0]["options"][0]["effects"] = [
+        {"kind": "pick_skill", "pool": "pool.mix", "rarity": "mythic"}
+    ]
+
+    assert [error.rule_id for error in _errors(raw)] == ["structure.enum"]

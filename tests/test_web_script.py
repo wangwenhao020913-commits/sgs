@@ -911,7 +911,7 @@ def test_creating_a_run_writes_s0_at_revision_zero(registry, runs_dir: Path) -> 
     assert body["save"]["status"] == "ok"
 
     saved = json.loads(save_path(runs_dir).read_text(encoding="utf-8"))
-    assert saved["script_mode_version"] == SCRIPT_MODE_VERSION == 2
+    assert saved["script_mode_version"] == SCRIPT_MODE_VERSION == 3
     assert saved["saved_at"] == body["save"]["saved_at"]
     assert saved["run"]["run_id"] == f"{SEED}-1"
     assert saved["run"]["revision"] == 0
@@ -1254,6 +1254,9 @@ def test_a_new_run_carries_morale_troop_and_the_two_display_name_columns(registr
     assert status == 200, done
     after = done["board"]["run"]
     assert after["relics"] == ["relic.extra_draw"]
+    assert after["bagua_slots"] == [], (
+        "棋盘体下发兵法槽（整备面按它画「兵法」签；这一局没有开槽遗物）"
+    )
     assert after["relic_names"] == ["太平要术"], (
         "遗物栏显示 display.non_hero_skill_name 的短名（6 条遗物各一个主题名）"
     )
@@ -3073,7 +3076,7 @@ def _presets_path(runs_dir: Path) -> Path:
 def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     registry, runs_dir: Path
 ) -> None:
-    """GET 形状：5 槽摘要 + 308 行武将技能 + 6 条遗物 + 服务端价 / 权重常数。"""
+    """GET 形状：5 槽摘要 + 308 行武将技能 + 7 条遗物 + 服务端价 / 权重常数。"""
     status, body = call(registry, "GET", "/api/script-values")
 
     assert status == 200
@@ -3109,7 +3112,7 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
             f"{row['id']} 的价必须由服务端的 skill_price 现算：{row}"
         )
 
-    assert len(body["relics"]) == 6
+    assert len(body["relics"]) == 7
     assert {row["id"] for row in body["relics"]} == set(base.relics)
     for row in body["relics"]:
         assert row["name"] and row["desc"] and "本仓" not in row["desc"]

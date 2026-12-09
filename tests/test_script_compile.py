@@ -50,6 +50,7 @@ from sgs.data import (
     Kingdom,
     Layer,
     Node,
+    OpenReachEffect,
     PveSeat,
     PveVictoryKind,
     QuestionEntry,
@@ -139,6 +140,7 @@ from support.script_mode import (
     completed,
     edge,
     library,
+    other_hero_skill_ids,
     probe_layer,
     run_state,
     value_table,
@@ -3217,3 +3219,145 @@ def test_a_template_without_the_three_attributes_leaves_the_seat_blank() -> None
 
     grunt = next(seat for seat in compiled.pve.seats if seat.name == "黄巾力士")
     assert (grunt.kingdom, grunt.gender, grunt.armor) == (None, None, 0), grunt
+
+
+# ---------------------------------------------------------------------------
+# 八、兵法槽 / 授予顺序 / 最后两列不改路（script-batch-2 票 02 §C–§E）
+# ---------------------------------------------------------------------------
+
+
+def _pack_with_bagua_skill(skill_id: str = SKILL_E):
+    """``backpack`` 的 23 号格放一条技能（兵法槽的右下角起点）。"""
+    slots = list(backpack(SKILL_A).slots)
+    slots[23] = skill_id
+    return Backpack(slots=tuple(slots))
+
+
+def test_bagua_slot_skills_join_the_troop_seats_grants() -> None:
+    """兵在游戏开始前获得兵法槽里的技能（ADR-040）：接在兵自己的技能之后进 grants。"""
+    compiled = _compile(
+        troop=Troop(count=1, skills=(SKILL_B,)),
+        backpack=_pack_with_bagua_skill(SKILL_E),
+        bagua_slots=(23,),
+    )
+    troop_seat = len(compiled.pve.seats) - 1
+
+    assert compiled.pve.seats[troop_seat].name == TROOP_SEAT_NAME
+    assert _skills_by_seat(compiled)[troop_seat] == (SKILL_B, SKILL_E), (
+        "先兵自己的技能、后兵法槽的技能，且都是 kind=skill 的授予"
+    )
+
+
+def test_bagua_skills_are_deduped_against_the_troops_own_skills() -> None:
+    """同一条技能既在兵的升级列表里、又进兵法槽 ⇒ header 只收一次（去重保留首个位置）。"""
+    compiled = _compile(
+        troop=Troop(count=1, skills=(SKILL_E,)),
+        backpack=_pack_with_bagua_skill(SKILL_E),
+        bagua_slots=(23,),
+    )
+    troop_seat = len(compiled.pve.seats) - 1
+
+    assert _skills_by_seat(compiled)[troop_seat] == (SKILL_E,)
+
+
+def test_a_bagua_skill_over_the_per_seat_cap_is_a_readable_rejection() -> None:
+    """兵 6 条 + 兵法槽 1 条 ⇒ 可读拒绝（带 rule_id），不是 pydantic 的裸 ``ValueError``。
+
+    ADR-040 说"兵法槽技能不占兵的预算"，但 header 的每座上限仍按**总条数**判；超出时由
+    ``compile_battle`` 先报 ``script.compile.too_many_skills``，不让裸错从校验器里冒出来。
+    """
+    ids = other_hero_skill_ids(7)
+    with pytest.raises(ScriptError) as caught:
+        _compile(
+            troop=Troop(count=1, skills=ids[:6]),
+            backpack=_pack_with_bagua_skill(ids[6]),
+            bagua_slots=(23,),
+        )
+
+    assert caught.value.rule_id == "script.compile.too_many_skills"
+    assert "兵法槽" in caught.value.reason
+
+
+def _grant_global_library() -> ScriptLibrary:
+    """把一条 **grant 形态**的友方全局技能挂到 ``room.ally_buff``（其余表照旧）。"""
+    base = library()
+    global_skill = GlobalSkill(
+        id="gs.grant.ally",
+        name="全局授予（友）",
+        side=GlobalSkillSide.ALLY,
+        grant=GlobalSkillGrant(skill=SKILL_C),
+    )
+    rooms = tuple(
+        room.model_copy(
+            update={
+                "battle": room.battle.model_copy(
+                    update={
+                        "global_skills": (
+                            *room.battle.global_skills,
+                            GlobalSkillRef(skill="gs.grant.ally"),
+                        )
+                    }
+                )
+            }
+        )
+        if room.id == "room.ally_buff"
+        else room
+        for room in base.rooms
+    )
+    return base.model_copy(
+        update={
+            "rooms": rooms,
+            "global_skills": (*base.global_skills, global_skill),
+        }
+    )
+
+
+def test_the_opening_grants_are_equipped_then_relics_then_global_skills() -> None:
+    """授予顺序（spec §0.2）：① 出战槽 → ② 遗物 → ③ 全局副本技能（座位 0）。"""
+    compiled = _compile(
+        "room.ally_buff",
+        lib=_grant_global_library(),
+        backpack=backpack(SKILL_A),
+        relics=(RELIC_X,),
+    )
+
+    seat_zero = [
+        (grant.kind, grant.id) for grant in compiled.pve.grants if grant.seat == 0
+    ]
+    assert seat_zero == [
+        ("skill", SKILL_A),
+        ("relic", RELIC_X),
+        ("skill", SKILL_C),
+    ], "全局技能排在遗物之后（不是拼进出战技能里）"
+
+
+def test_an_event_that_changes_the_path_is_not_drawn_in_the_last_two_columns() -> None:
+    """最后两列不出改路事件（script-batch-2 票 02 §E / Q18）：效果推断，不改 ``Event.columns``。"""
+    reach = Event(
+        id="ev.reach",
+        name="ev.reach",
+        options=(
+            EventOption(
+                text="改路",
+                effects=(OpenReachEffect(kind="open_reach", scope="all"),),
+            ),
+        ),
+    )
+    plain = _passing_event("ev.plain")
+
+    three = _gated_question_library(
+        events=(reach, plain), pool_events=("ev.reach", "ev.plain"), nodes=3
+    )
+    assert _drawn_event_ids(
+        three, "q1", node_status=completed(LAYER_ID, "q0")
+    ) == {"ev.plain"}, "cols = 3 ⇒ col 1 已在最后两列，ev.reach 被过滤"
+    assert _drawn_event_ids(
+        three, "q2", node_status=completed(LAYER_ID, "q0", "q1")
+    ) == {"ev.plain"}, "col 2 同样在最后两列"
+
+    five = _gated_question_library(
+        events=(reach, plain), pool_events=("ev.reach", "ev.plain"), nodes=5
+    )
+    assert _drawn_event_ids(
+        five, "q1", node_status=completed(LAYER_ID, "q0")
+    ) == {"ev.reach", "ev.plain"}, "cols = 5 ⇒ col 1 不在最后两列，改路事件照常可抽"

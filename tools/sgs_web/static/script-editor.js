@@ -175,8 +175,8 @@ const SCRIPT_EDITOR_EVENT_PAYLOADS = [
 /** 奖惩（`EventEffect`）的**全部种类**：下拉选项、逐效果字段、切换种类的缺省草稿都只从
  *  这一张表派生——**不许**在别处再抄一份种类清单 / 中文名。
  *
- *  M8 票 34 起是 **14 种**（第 14 种 `random_tag` 由票 35 补进编辑面）；顺序 = `EventEffect`
- *  联合的顺序。
+ *  M8 票 34 起是 14 种，script-batch-2 票 02 起 **15 种**（第 14 种 `random_tag` 由票 35
+ *  补进编辑面；第 15 种 `set_bagua_slot` 由票 02 补进编辑面）；顺序 = `EventEffect` 联合的顺序。
  *
  *  每条：`value` = `EventEffect` 联合里的判别键；`label` = 下拉里印的中文名；`default` =
  *  切到这个种类那一刻写进草稿的形状（旧种类的字段一概不带，模型 `extra="forbid"`）；
@@ -293,12 +293,36 @@ const SCRIPT_EDITOR_EFFECT_KINDS = [
     value: "pick_skill",
     label: "技能选择（X 选一）",
     default: { kind: "pick_skill", count: 3 },
-    fields: [{
-      key: "count",
-      label: "X（候选张数，1 ~ 10；1 = 直接给这一条）",
-      type: "number",
-    }],
-    hint: "候选在结算时从奖励子流抽定；X = 候选张数（缺省 3 = 三选一）。",
+    fields: [
+      {
+        key: "count",
+        label: "X（候选张数，1 ~ 10；1 = 直接给这一条）",
+        type: "number",
+      },
+      {
+        // script-batch-2 票 02：候选来源可以是库里的**具名技能池**（池内重复 = 权重）；
+        // 空 = 旧票的学习池（价值表里启用的武将技 − 已拥有）。
+        key: "pool",
+        label: "候选来源（具名技能池；空 = 学习池）",
+        type: "pool",
+        optional: true,
+      },
+      {
+        // 稀有度只做 exact；空 = 不限（四个档位的名字与价值表同一份枚举）。
+        key: "rarity",
+        label: "稀有度（exact；空 = 不限）",
+        type: "choice",
+        optional: true,
+        choices: [
+          { value: "", label: "不限" },
+          { value: "common", label: "普通" },
+          { value: "rare", label: "稀有" },
+          { value: "epic", label: "史诗" },
+          { value: "legendary", label: "传说" },
+        ],
+      },
+    ],
+    hint: "候选在结算时从奖励子流抽定；池子不足 X 就有几张给几张，空池折铜钱。",
   },
   {
     // M8 票 34 的**第 14 种**效果（ADR-037 的用户追加："随机授予 / 失去 X 个标签"）。
@@ -319,6 +343,18 @@ const SCRIPT_EDITOR_EFFECT_KINDS = [
       { key: "count", label: "X（1 ~ 10；不够就全给 / 全去）", type: "number" },
     ],
     hint: "抽签走 script.tag:<节点> 子流（同种子同结果）。",
+  },
+  {
+    // script-batch-2 票 02 的**第 15 种**效果（ADR-040）：遗物 / 事件开辟兵法槽。
+    value: "set_bagua_slot",
+    label: "开辟兵法槽",
+    default: { kind: "set_bagua_slot", count: 1 },
+    fields: [{
+      key: "count",
+      label: "槽数（1 ~ 20；从背包右下角往左上占）",
+      type: "number",
+    }],
+    hint: "槽位自动占（出战槽不参与）；兵在游戏开局获得兵法槽里的技能——这是规则，不是遗物效果。",
   },
 ];
 
@@ -3012,6 +3048,7 @@ function scriptEditorEffectNumberBounds(kind, key) {
   if ((kind === "pick_skill" || kind === "random_tag") && key === "count") {
     return { min: 1, max: 10 };
   }
+  if (kind === "set_bagua_slot" && key === "count") return { min: 1, max: 20 };
   return { min: -9999, max: null };
 }
 
@@ -3110,6 +3147,12 @@ function scriptEditorEffectFieldControl(field, effect, host, effectIndex) {
       skip: (room) => room.kind !== "battle",
       label: scriptEditorRoomOptionLabel,
     });
+    control = scriptEditorSelect(id, options, (effect || {})[field.key], fieldPath);
+  } else if (field.type === "pool") {
+    // script-batch-2 票 02：具名技能池（库里的 `skill_pools` 表）；空选项 = 学习池。
+    const options = [{ value: "", label: "（学习池：价值表启用的武将技 − 已拥有）" }].concat(
+      scriptEditorOptions("skill_pools"),
+    );
     control = scriptEditorSelect(id, options, (effect || {})[field.key], fieldPath);
   } else {
     control = scriptEditorInput(id, "", { path: fieldPath });
@@ -3318,6 +3361,14 @@ function scriptEditorEffectFromRow(row, base, host, effectIndex) {
         } else {
           effect.delta = value;
         }
+      } else if (field.key === "count" && kind === "set_bagua_slot") {
+        // 票 02：槽数 1 ~ 20（与服务端 `BAGUA_SLOT_COUNT_MAX` 同一个数）。
+        if (value === null || value < 1 || value > 20) {
+          problems.push(`兵法槽槽数必须是 1 ~ 20 的整数（实得 ${raw === "" ? "空" : raw}）`);
+          effect.count = value === null ? 0 : value;
+        } else {
+          effect.count = value;
+        }
       } else if (field.key === "count" && (kind === "pick_skill" || kind === "random_tag")) {
         // 票 33 / 票 35：「X 选一」与「随机标签」的 X 都是 1 ~ 10 的整数（与服务端数据门
         // 同一个值域）。坏值原样留在草稿里（空 / 非数字记 0）⇒ 保存那一下还会再判红一次，
@@ -3339,6 +3390,11 @@ function scriptEditorEffectFromRow(row, base, host, effectIndex) {
     } else {
       effect[field.key] = control ? String(control.value === undefined ? "" : control.value) : "";
     }
+  }
+  if (kind === "pick_skill") {
+    // 两个新字段都可选：空串 = 没设（模型 `extra="forbid"` 只认字段名，空串不是合法值）。
+    if (!effect.pool) delete effect.pool;
+    if (!effect.rarity) delete effect.rarity;
   }
   if (kind === "upgrade_troop") {
     const hasNumber = ["d_hp_max", "d_armor", "d_start_hand"]

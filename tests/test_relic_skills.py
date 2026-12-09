@@ -73,11 +73,16 @@ RELIC_IDS = (
     "relic.extra_start_hand",
     "relic.hand_limit",
     "relic.peach_heal",
+    "relic.sunzi_bingfa",
 )
-"""六条遗物的 id（``relic.<短 id>``：**不在** ``hero_skill_id`` 的派生式上）。
+"""七条遗物的 id（``relic.<短 id>``：**不在** ``hero_skill_id`` 的派生式上）。
 
-排序 = 出厂 ``skill-values.json`` 的遗物段顺序（按 id 升序）。
+排序 = 出厂 ``skill-values.json`` 的遗物段顺序（按 id 升序）。script-batch-2 票 02 加
+孙子兵法（``relic.sunzi_bingfa``）：它只在剧本层开兵法槽，引擎侧无钩子 / 修饰器。
 """
+
+EFFECT_RELIC_IDS = tuple(relic_id for relic_id in RELIC_IDS if relic_id != "relic.sunzi_bingfa")
+"""有引擎效果的六条遗物：遗物栏上限 6，故"六件同时授"的边界用例只能拿这六条。"""
 
 
 def _pve_rule(*seats: PveSeat, grants: tuple[tuple[int, str], ...] = ()) -> RuleConfig:
@@ -112,7 +117,9 @@ def _seat(*, hero=None, name="", hp=4, hp_max=4) -> PveSeat:
 
 
 def test_the_six_relics_are_relic_carrier_catalog_definitions():
-    """六条各一个 id、载体是 ``RELIC``、锁定（牌面没有「可以」，每场开局自动生效）。
+    """七条各一个 id、载体是 ``RELIC``、锁定（牌面没有「可以」，每场开局自动生效）。
+
+    函数名是票 26 的历史锚点（``tools/check_acceptance.py`` 按名字引用它）；条数断言在函数体里。
 
     ``CARRIER`` 这一档是票 26 的框架加法（``values.py`` 的语义门早就按**载体名**判遗物）；
     它同时把"遗物不是武将技能"变成结构事实：``dump_catalog`` / 形态表 / 描述表都按载体
@@ -125,7 +132,7 @@ def test_the_six_relics_are_relic_carrier_catalog_definitions():
         for skill_id, definition in CATALOG.items()
         if definition.carrier is CarrierKind.RELIC
     }
-    assert relics == set(RELIC_IDS), "遗物那半 = 恰好这六条（多一条 / 少一条都红）"
+    assert relics == set(RELIC_IDS), "遗物那半 = 恰好这七条（多一条 / 少一条都红）"
     assert set(RELIC_IDS) == {
         RELIC_EXTRA_START_HAND,
         RELIC_EXTRA_DRAW,
@@ -133,7 +140,8 @@ def test_the_six_relics_are_relic_carrier_catalog_definitions():
         RELIC_DAMAGE_DEALT,
         RELIC_PEACH_HEAL,
         RELIC_DISTANCE,
-    }, "六个 id 常量与票面那六类一一对应"
+        "relic.sunzi_bingfa",
+    }, "七个 id 常量与票面的七类一一对应"
 
     for skill_id in RELIC_IDS:
         definition = CATALOG[skill_id]
@@ -144,7 +152,7 @@ def test_the_six_relics_are_relic_carrier_catalog_definitions():
         assert definition.skill_type is SkillType.NORMAL, skill_id
         assert definition.requirement, f"{skill_id} 缺一句人话（提示条 / 描述读它）"
 
-    assert set(table.relics) == set(RELIC_IDS), "价值表遗物段登记这六条"
+    assert set(table.relics) == set(RELIC_IDS), "价值表遗物段登记这七条"
     assert all(value is True for value in table.relics.values()), (
         "出厂全启用（禁用只是开关，不是稀有度语义）"
     )
@@ -444,12 +452,12 @@ def test_all_six_relics_can_be_granted_to_one_seat_at_opening_and_land_on_the_sh
     rule = _pve_rule(
         _seat(hero="guanyu"),
         _seat(name="黄巾力士"),
-        grants=tuple((0, relic_id) for relic_id in RELIC_IDS),
+        grants=tuple((0, relic_id) for relic_id in EFFECT_RELIC_IDS),
     )
     engine = Engine.new_game(seed=2607, rule_config=rule, pack=PACK)
 
-    assert list(engine.state.player(0).relics) == list(RELIC_IDS), (
-        "六件遗物全部写进独立遗物栏（顺序 = grant 顺序）"
+    assert list(engine.state.player(0).relics) == list(EFFECT_RELIC_IDS), (
+        "六件有引擎效果的遗物全部写进独立遗物栏（顺序 = grant 顺序）"
     )
     assert engine.state.player(1).relics == [], "遗物只授主角；别的座位空着"
     assert all(
@@ -471,7 +479,7 @@ def test_all_six_relics_stack_on_the_same_seat():
         phase=Phase.PREPARE,
         rule_config=_pve_rule(*[_seat(name=f"黄巾力士{seat}") for seat in range(5)]),
     )
-    state.player(0).relics = list(RELIC_IDS)
+    state.player(0).relics = list(EFFECT_RELIC_IDS)
     engine = Engine.from_state(state, seed=2608)
     run_turns(engine, [PassPlayer() for _ in range(5)], turns=1)
     after_turn = engine.state
@@ -603,7 +611,7 @@ def test_the_relics_introduce_no_new_query_shape_and_no_dom():
     rule = _pve_rule(
         _seat(hero="guanyu"),
         _seat(name="黄巾力士"),
-        grants=tuple((0, relic_id) for relic_id in RELIC_IDS),
+        grants=tuple((0, relic_id) for relic_id in EFFECT_RELIC_IDS),
     )
     engine = Engine.new_game(seed=2611, rule_config=rule, pack=PACK)
     run_queries(

@@ -54,6 +54,7 @@ from sgs.data import (
     Rarity,
     Room,
     ScriptLibrary,
+    SkillPool,
     SkillValueTable,
     hero_card_skill_id,
     learning_pool,
@@ -95,6 +96,7 @@ __all__ = [
     "draw_candidates",
     "draw_random_relic",
     "enemy_reward",
+    "named_pool_candidates",
     "round_sizes",
     "requirement_unmet_reason",
     "shop_stock",
@@ -183,6 +185,7 @@ def draw_candidates(
     value_table: SkillValueTable,
     seed: int,
     node_key: str,
+    weights: Mapping[str, int] | None = None,
 ) -> tuple[tuple[Id, ...], ...]:
     """按轮次抽候选：第 ``n`` 轮走 ``script.reward:<节点>:<n>``，**整场跨轮不放回**。
 
@@ -190,17 +193,24 @@ def draw_candidates(
     于是玩家不会在第二轮又看到上一轮放弃掉的那张（"重复技能折铜钱"那条兜底因此
     只服务于事件 / 商店这类奖励）。池子不够 ⇒ 后面几轮**有几张给几张**（可以是空轮，
     空轮在结算时折 :data:`EMPTY_POOL_COINS`）。
+
+    ``weights`` 缺省（``None``）⇒ 按稀有度权重（60/25/12/3）抽，是旧票的口径；
+    给了一张表 ⇒ 按它抽（``pick_skill`` 的**具名技能池**：池内重复 = 权重，spec §Q3），
+    ``0`` / 缺项与 :func:`sgs.script.rng.weighted_sample` 同一条读法（永不抽中）。
     """
     remaining = list(pool)
     rounds: list[tuple[Id, ...]] = []
     for index, size in enumerate(sizes):
-        weights = {
-            skill_id: RARITY_WEIGHTS[skill_value(value_table, skill_id).rarity]
-            for skill_id in remaining
-        }
+        if weights is None:
+            round_weights = {
+                skill_id: RARITY_WEIGHTS[skill_value(value_table, skill_id).rarity]
+                for skill_id in remaining
+            }
+        else:
+            round_weights = {skill_id: weights.get(skill_id, 0) for skill_id in remaining}
         drawn = weighted_sample(
             pool=remaining,
-            weights=weights,
+            weights=round_weights,
             count=min(size, len(remaining)),
             source=reward_stream(seed, node_key, index),
         )
@@ -208,6 +218,33 @@ def draw_candidates(
             remaining.remove(skill_id)
         rounds.append(drawn)
     return tuple(rounds)
+
+
+def named_pool_candidates(
+    skill_pool: SkillPool,
+    *,
+    run: RunState,
+    value_table: SkillValueTable,
+    rarity: Rarity | None = None,
+) -> tuple[tuple[Id, ...], dict[str, int]]:
+    """``pick_skill.pool`` 的候选与权重（script-batch-2 票 02 §A）。
+
+    与模板的随机技能同一套读法：池里**重复的 id = 更重的权重**（条目序保留首次出现的位置），
+    再减已拥有（背包 ∪ 出战，:func:`held_skills` 一处读全），按 ``rarity`` 过滤（``exact``）。
+    返回的权重表只含留下来的候选；池子不足 X 张时由 :func:`draw_candidates` 的
+    ``min(size, len(remaining))`` 兜住（有几张给几张）。
+    """
+    order: dict[str, int] = {}
+    for skill_id in skill_pool.skills:
+        order[skill_id] = order.get(skill_id, 0) + 1
+    held = set(held_skills(run.backpack))
+    candidates = tuple(
+        skill_id
+        for skill_id in order
+        if skill_id not in held
+        and (rarity is None or skill_value(value_table, skill_id).rarity is rarity)
+    )
+    return candidates, {skill_id: order[skill_id] for skill_id in candidates}
 
 
 def draw_boss_relic(

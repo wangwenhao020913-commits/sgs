@@ -342,8 +342,8 @@ def test_a_convert_pending_keeps_the_event_it_opened_from_through_the_save_text(
     text = dump_save(original)
 
     parsed = json.loads(text)
-    assert parsed["script_mode_version"] == SCRIPT_MODE_VERSION == 2, (
-        "v2 内新增可选字段，不升版本"
+    assert parsed["script_mode_version"] == SCRIPT_MODE_VERSION == 3, (
+        "script-batch-2 票 02：v3 新增 bagua_slots（ADR-040）"
     )
     assert parsed["run"]["pending"]["spec"] == {
         "kind": "convert",
@@ -385,18 +385,23 @@ def test_an_unknown_script_mode_version_is_refused_with_a_named_error() -> None:
     assert validate_save(text, file=FILE) == errors
 
 
-def test_a_v1_save_is_refused_with_the_no_migration_policy_in_the_reason() -> None:
-    """旧档（``script_mode_version = 1``）⇒ 拒绝续档，**不迁移**（spec §11 / Q32）。
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_v1_save_is_refused_with_the_no_migration_policy_in_the_reason(
+    version: int,
+) -> None:
+    """旧档（``script_mode_version = 1`` / ``2``）⇒ 拒绝续档，**不迁移**（spec §11 / Q32）。
 
     M8 给 ``RunState`` 加了 ``morale`` / ``morale_cap`` / ``troop`` / ``seen_events`` /
-    ``reach``，``pending`` 也多了两种形状：v1 档缺这些事实，读进来只能靠默认值猜。按纪律
-    认不出就拒，红字要直接告诉玩家出口是「放弃存档」。
+    ``reach``，``pending`` 也多了两种形状：v1 档缺这些事实，读进来只能靠默认值猜。script-batch-2
+    票 02 又加了 ``bagua_slots``（ADR-040）⇒ v2 也成了旧档。按纪律认不出就拒，红字要直接告诉
+    玩家出口是「从我上一份恢复」或「放弃存档」。
 
     与"完全认不出的 99"分开一条 ``rule_id``：前者是**已知的旧档**（可给迁移政策），后者是
     未来版本 / 脏数据（只报版本集）。两条都在版本门、都只报这一条。
     """
     text = broken_text(
-        f'"script_mode_version": {SCRIPT_MODE_VERSION}', '"script_mode_version": 1'
+        f'"script_mode_version": {SCRIPT_MODE_VERSION}',
+        f'"script_mode_version": {version}',
     )
 
     errors = validate_save(text, file=FILE)
@@ -405,7 +410,8 @@ def test_a_v1_save_is_refused_with_the_no_migration_policy_in_the_reason() -> No
     assert errors[0].loc == "/script_mode_version"
     assert "不迁移" in errors[0].expected, "红字要写清政策：旧档不迁移"
     assert "放弃存档" in errors[0].expected, "红字要给出出口：放弃存档重开"
-    assert errors[0].got == "1"
+    assert "从我上一份恢复" in errors[0].expected, "另一个出口：从备份恢复"
+    assert errors[0].got == str(version)
     with pytest.raises(DataLoadError):
         load_save(text, file=FILE)
 

@@ -36,6 +36,7 @@ from sgs.script import (
     ShopSpec,
     ShopStock,
     UnknownSpec,
+    bagua_skills,
     progress_key,
 )
 
@@ -56,6 +57,7 @@ FIELD_ORDER = (
     "morale_cap",
     "troop",
     "backpack",
+    "bagua_slots",
     "relics",
     "node_status",
     "reach",
@@ -65,7 +67,9 @@ FIELD_ORDER = (
 """票 04 §1 的 ``run`` 字段表 + M8 的三处新增：``seen_events``（票 03，整轮已见事件，排在
 ``flags`` 之后，同属 run 级事实）、士气两字段（票 02，排在铜钱之后，同属跨战斗资源）、
 ``reach``（票 04，一次性可达性覆盖，排在节点进度之后，同属"下一步能去哪"）、
-``tag_events``（票 34，进节点时刚触发的标签规则回执，与 ``pending`` 同一次落盘故紧挨在它前面）。"""
+``tag_events``（票 34，进节点时刚触发的标签规则回执，与 ``pending`` 同一次落盘故紧挨在它前面）。
+script-batch-2 票 02 加 ``bagua_slots``（ADR-040）：兵法槽是背包属性，排在 ``backpack``
+之后、``relics`` 之前。"""
 
 SLOTS: tuple[str | None, ...] = (
     "hero.liubei.rende",
@@ -468,3 +472,46 @@ def test_the_inner_battle_origin_is_all_or_nothing() -> None:
             remaining=(CoinsEffect(kind="coins", amount=7),),
         )
 
+
+
+# ---------------------------------------------------------------------------
+# 兵法槽（script-batch-2 票 02 / ADR-040）：升序、去重、不占出战槽
+# ---------------------------------------------------------------------------
+
+
+def test_bagua_slots_default_to_none_and_round_trip_through_the_dump() -> None:
+    """缺省空；写进 ``bagua_slots`` 原样往返（存档 v3 的形状）。"""
+    state = _run_state(bagua_slots=(22, 23))
+
+    assert _run_state().bagua_slots == ()
+    dumped = state.model_dump(mode="json")
+    assert dumped["bagua_slots"] == [22, 23]
+    assert RunState.model_validate(dumped).bagua_slots == (22, 23)
+
+
+def test_bagua_slots_must_be_ascending_distinct_and_off_the_equipped_slots() -> None:
+    """槽位是背包属性：越界 / 重复 / 乱序 / 与出战槽重叠都在模型层判红。"""
+    for bad in (
+        (23, 22),
+        (22, 22),
+        (24,),
+        (-1,),
+        (3,),
+    ):
+        with pytest.raises(ValidationError):
+            _run_state(bagua_slots=bad)
+
+
+def test_bagua_skills_reads_only_the_slots_that_hold_a_skill() -> None:
+    """``bagua_skills`` = 槽位里的技能（跳过空格、按槽位次序）；兵法槽不改变背包内容。"""
+    slots = list(SLOTS)
+    slots[23] = "hero.zhaoyun.longdan"
+    slots[22] = "hero.liubei.jijiang"
+    pack = Backpack(slots=tuple(slots))
+
+    assert bagua_skills(pack, (22, 23)) == (
+        "hero.liubei.jijiang",
+        "hero.zhaoyun.longdan",
+    )
+    assert bagua_skills(pack, ()) == ()
+    assert bagua_skills(pack, (21,)) == (), "空槽不算技能"

@@ -477,7 +477,8 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # ⇒ 336 → 338（武将技 297 → 299；装备 22 不变）；票 04：谋关羽两条 ⇒ 338 → 340
     # （武将技 299 → 301）；shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347
     # （武将技 306 → 308；装备 22 不变）。
-    assert len(CATALOG) == 347
+    # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
+    assert len(CATALOG) == 348
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
     assert len(heroes) == 308
 
@@ -4783,6 +4784,9 @@ SKILL_SHAPE: dict[str, str] = {
     "relic.extra_start_hand": "锁定技",
     "relic.hand_limit": "锁定技",
     "relic.peach_heal": "锁定技",
+    # script-batch-2 票 02：孙子兵法（`carrier = RELIC`，锁定、无钩子 / 修饰器 / 流水线）
+    # ⇒ 与其余遗物同一格。
+    "relic.sunzi_bingfa": "锁定技",
     # m7-script-mode 票 27：**NPC 技能**四条（`carrier = NPC`，只授敌方座位）。四条都
     # `locked=True`、无流水线：三条纯修饰器（加伤 / 减伤 / 距离）+ 一条造伤后钩子
     # （`DAMAGE_AFTER_DEAL` + RECOVER 子帧）⇒ 机械谓词全落「锁定技」格（与遗物同一条判据）。
@@ -5058,7 +5062,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
     # sp1-xiahouba 票 01：夏侯霸【豹变】/ ☆【咆哮】⇒ 73 → 75。
     # shan-shenzhaoyun 票 08a：神赵云【绝境】（锁定技、无流水线）⇒ 76 → 77。
-    "锁定技": 77,
+    "锁定技": 78,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5303,7 +5307,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # bingshi-shi-zhonghui 票 12：势钟会四条（零步 1 / 锁定 2 / 觉醒 1）⇒ 312 → 316。
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 347
+    # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 348
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5619,7 +5624,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     assert len(inside) == 200
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
-    assert len(outside) == 147
+    # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
+    assert len(outside) == 148
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

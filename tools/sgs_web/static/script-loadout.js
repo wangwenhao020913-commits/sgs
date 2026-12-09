@@ -226,6 +226,19 @@ function scriptLoadoutEquipped() {
     .filter((value) => Number.isInteger(value) && value >= 0 && value < SCRIPT_BACKPACK_SLOTS);
 }
 
+/** 兵法槽的格号（ADR-040 / script-batch-2 票 02）：遗物开辟的背包格，兵在开局获得这些格的技能。
+ *
+ * 服务端从 `run.bagua_slots` 下发；缺省空数组（没有遗物 / 旧载荷）。它只是**格子的标记**——
+ * 槽里放什么技能、怎么进兵的 grants 都是服务端的事，这里只负责画出来。
+ */
+function scriptLoadoutBagua() {
+  const run = scriptLoadoutRun();
+  const raw = (run && run.bagua_slots) || [];
+  return raw
+    .map((value) => Number(value))
+    .filter((value) => Number.isInteger(value) && value >= 0 && value < SCRIPT_BACKPACK_SLOTS);
+}
+
 /** 出战技能（Boss 结算第一段"自动失去"要念出来的那几条）。 */
 function scriptLoadoutEquippedSkills() {
   const slots = scriptLoadoutSlots();
@@ -413,7 +426,7 @@ function scriptLoadoutHint(text) {
  *  票 22 要的是"编辑入口不存在"，不是"点了无效"。`data-skill` 是浮层宿主挂点（`skill-tip.js`
  *  在 `document` 上委托，不给这一格挂 mouseenter / mouseleave）。
  */
-function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected) {
+function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected, bagua) {
   const slot = document.createElement("div");
   slot.className = "bag-slot";
   slot.setAttribute("data-slot", String(index));
@@ -436,6 +449,11 @@ function scriptLoadoutSlotNode(index, skillId, equipped, editable, selected) {
     empty.appendChild(scriptNode("span", "", "空"));
     // 空格自己不挂 click：点它会冒泡到格子上（格子已有入口；两处都挂 = 一次点击选中又取消）。
     slot.appendChild(empty);
+  }
+  if (bagua) {
+    // 兵法槽（ADR-040）：与出战签同形、换色；空格子里也画（槽位是格子的标记，不是内容）。
+    slot.classList.add("is-bagua");
+    slot.appendChild(scriptNode("span", "equip-badge bagua-badge", "兵法"));
   }
   if (equipped) slot.appendChild(scriptNode("span", "equip-badge", "出战"));
   if (editable) {
@@ -617,6 +635,7 @@ function scriptLoadoutRender() {
   }
   const slots = scriptLoadoutSlots();
   const equipped = scriptLoadoutEquipped();
+  const bagua = scriptLoadoutBagua();
   const used = slots.filter((skillId) => Boolean(skillId)).length;
   const relics = scriptLoadoutRelics();
   const coins = Number(run.coins) || 0;
@@ -655,6 +674,7 @@ function scriptLoadoutRender() {
         equipped.indexOf(index) >= 0,
         editable,
         loot.selected === index,
+        bagua.indexOf(index) >= 0,
       ));
     }
     skillCardMountFx(grid, null);

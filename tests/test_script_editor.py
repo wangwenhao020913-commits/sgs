@@ -2695,11 +2695,13 @@ EFFECT_LABELS = {
     "troop_count": "兵数量",
     "pick_skill": "技能选择（X 选一）",
     "random_tag": "随机标签（授予 / 失去 X 个）",
+    "set_bagua_slot": "开辟兵法槽",
 }
-"""14 种效果在下拉里的中文名（顺序 = `EventEffect` 联合的顺序，也是下拉的顺序）。
+"""15 种效果在下拉里的中文名（顺序 = `EventEffect` 联合的顺序，也是下拉的顺序）。
 
 第 14 种 `random_tag` 是票 34 的后端效果，票 35 把它补进编辑面（否则作者写不出
-「随机授予 / 失去 X 个标签」）。"""
+「随机授予 / 失去 X 个标签」）；第 15 种 `set_bagua_slot`（script-batch-2 票 02 / ADR-040）
+由票 02 补进编辑面（否则作者写不出兵法槽的奖惩）。"""
 
 _EFFECT_OPS = {
     "coins": [{"op": "set", "field": "amount", "value": "-4"}],
@@ -2726,13 +2728,20 @@ _EFFECT_OPS = {
     "open_convert": [],
     "start_battle": [{"op": "set", "field": "battle", "value": EFFECT_BATTLE}],
     # 票 33：「X 选一」的 X 是数字输入框（缺省 3；这里填一个非缺省值，往返才证明真读了）。
-    "pick_skill": [{"op": "set", "field": "count", "value": "6"}],
+    # script-batch-2 票 02：候选来源（具名技能池）与稀有度都是下拉；非缺省值往返。
+    "pick_skill": [
+        {"op": "set", "field": "count", "value": "6"},
+        {"op": "set", "field": "pool", "value": "pool.grunts"},
+        {"op": "set", "field": "rarity", "value": "rare"},
+    ],
     "troop_count": [{"op": "set", "field": "delta", "value": "2"}],
     # 票 35（第 14 种）：随机标签的**方向**是下拉、X 是数字输入框（两个字段都真读）。
     "random_tag": [
         {"op": "set", "field": "mode", "value": "remove"},
         {"op": "set", "field": "count", "value": "4"},
     ],
+    # script-batch-2 票 02（第 15 种）：兵法槽的槽数。
+    "set_bagua_slot": [{"op": "set", "field": "count", "value": "2"}],
 }
 """每种效果「加进来之后怎么填」：只动表单控件（技能走检索 + 点结果）。"""
 
@@ -3705,12 +3714,18 @@ _EFFECT_EXPECTED = {
     "open_reach": {"kind": "open_reach", "scope": "random_one", "column": "next"},
     "close_node": {"kind": "close_node", "node": EFFECT_NODE},
     "open_convert": {"kind": "open_convert"},
-    "pick_skill": {"kind": "pick_skill", "count": 6},
+    "pick_skill": {
+        "kind": "pick_skill",
+        "count": 6,
+        "pool": "pool.grunts",
+        "rarity": "rare",
+    },
     "start_battle": {"kind": "start_battle", "battle": EFFECT_BATTLE},
     "troop_count": {"kind": "troop_count", "delta": 2},
     "random_tag": {"kind": "random_tag", "mode": "remove", "count": 4},
+    "set_bagua_slot": {"kind": "set_bagua_slot", "count": 2},
 }
-"""14 种效果收集出来的 JSON 形状（期望值来自模型字段，不由收集结果反推）。"""
+"""15 种效果收集出来的 JSON 形状（期望值来自模型字段，不由收集结果反推）。"""
 
 _EFFECT_TEXT_FIELDS = {
     "coins": {"amount": "-4"},
@@ -3724,6 +3739,8 @@ _EFFECT_TEXT_FIELDS = {
         "d_armor": "1",
         "d_start_hand": "-1",
     },
+    "pick_skill": {"count": "6"},
+    "set_bagua_slot": {"count": "2"},
     "troop_count": {"delta": "2"},
     "pick_skill": {"count": "6"},
     "random_tag": {"count": "4"},
@@ -3736,6 +3753,7 @@ _EFFECT_SELECT_FIELDS = {
     "close_node": ("node", EFFECT_NODE),
     "start_battle": ("battle", EFFECT_BATTLE),
     "random_tag": ("mode", "remove"),
+    "pick_skill": ("pool", "pool.grunts"),
 }
 """回填时按下拉框读的字段 → 选中的那个值。"""
 
@@ -3745,7 +3763,7 @@ def test_the_effect_kind_dropdown_lists_exactly_the_thirteen_kinds(editor_probe:
 
     函数名里的 `thirteen` 是票 31 的历史名（票 34 加了第 14 种 `random_tag`、票 35 补进
     编辑面）：改名会让票 31 的 `## Answer` 引用悬空（`tools/check_acceptance.py`），故名字
-    保留、判据改成"与 `EFFECT_LABELS` 逐项相等"（票 35 起是 14 项）。
+    保留、判据改成"与 `EFFECT_LABELS` 逐项相等"（票 35 起 14 项，script-batch-2 票 02 起 15 项）。
     """
     options = editor_probe["eventEffects"]["coins"]["kindOptions"]
     assert [option["value"] for option in options] == list(EFFECT_LABELS), (
@@ -3858,9 +3876,19 @@ def test_the_pick_skill_count_round_trips_and_red_lines_out_of_range(
         f"前置：表单上填的 X = 6：{case['edited']}"
     )
     assert case["collected"]["options"][0]["effects"] == [
-        {"kind": "pick_skill", "count": 6}
+        {
+            "kind": "pick_skill",
+            "count": 6,
+            "pool": "pool.grunts",
+            "rarity": "rare",
+        }
     ], f"收集出的 JSON 形状：{case['collected']['options'][0]['effects']}"
     assert case["refilled"][0]["effects"][0]["fields"]["count"] == "6"
+    selects = case["refilled"][0]["effects"][0]["selects"]
+    assert selects["pool"]["value"] == "pool.grunts", (
+        f"具名技能池回填到下拉框：{selects}"
+    )
+    assert selects["rarity"]["value"] == "rare", f"稀有度回填到下拉框：{selects}"
     assert case["errors"] == [], f"合法值不许判红：{case['errors']}"
 
     for name, raw in (
@@ -4096,7 +4124,7 @@ def test_close_node_without_a_bigger_column_offers_an_empty_selector_with_the_re
 def test_an_event_with_awards_saves_and_reads_back_through_the_real_endpoint(
     registry, runs_dir: Path, editor_probe: dict
 ) -> None:
-    """收出来的 14 种效果真的能过加载器并原样读回（不是只在探针 JSON 里长得像）。
+    """收出来的 15 种效果真的能过加载器并原样读回（不是只在探针 JSON 里长得像）。
 
     进料 = 探针里每种效果回填后的收集结果（各一条），拼成一条事件的 13 个选项；保存到用户库
     再 GET 读回。读取方是**真的** `serve._Handler`（加载器同一份语义门），所以字段拼错、多写
@@ -5442,12 +5470,16 @@ def test_a_tag_rule_can_be_created_read_updated_and_deleted_through_the_real_end
 def test_the_effect_kind_dropdown_includes_the_fourteenth_random_tag_kind(
     editor_probe: dict,
 ) -> None:
-    """票 34 的后端第 14 种效果 `random_tag` 进了编辑面（否则作者写不出随机标签奖惩）。"""
+    """票 34 的后端第 14 种效果 `random_tag` 与票 02 的第 15 种 `set_bagua_slot` 进了编辑面。"""
     options = editor_probe["eventEffects"]["coins"]["kindOptions"]
-    assert len(options) == len(EFFECT_LABELS) == 14, options
-    assert options[-1] == {
+    assert len(options) == len(EFFECT_LABELS) == 15, options
+    assert options[-2] == {
         "value": "random_tag",
         "label": "随机标签（授予 / 失去 X 个）",
+    }, options[-2]
+    assert options[-1] == {
+        "value": "set_bagua_slot",
+        "label": "开辟兵法槽",
     }, options[-1]
 
 

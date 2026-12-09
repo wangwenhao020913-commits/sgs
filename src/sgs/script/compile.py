@@ -56,6 +56,7 @@ from sgs.data import (
     MAX_TEMPLATE_INITIAL_SKILLS,
     MAX_TEMPLATE_SKILLS,
     Node,
+    OpenReachEffect,
     PveConfig,
     PveSeat,
     PveVictoryKind,
@@ -104,6 +105,7 @@ from .state import (
     ShopStock,
     TagEvent,
     UnknownSpec,
+    bagua_skills,
     equipped_skills,
     progress_key,
 )
@@ -596,7 +598,25 @@ def compile_battle(
             )
         )
         identities.append(Identity.ALLY)
-        skills.append(run.troop.skills)
+        # script-batch-2 票 02 / ADR-040：兵在开局获得**兵法槽**里的全部技能。接在兵自己的
+        # 技能之后，按 id 去重（同座同 id 两次会被 header 拒）。
+        bagua = bagua_skills(run.backpack, run.bagua_slots)
+        troop_skills = _merge_skill_ids(run.troop.skills, bagua)
+        if len(troop_skills) > MAX_SKILL_GRANTS_PER_SEAT:
+            # "兵法槽技能不占兵的每座预算"是规则（ADR-040），但 header 的每座上限仍按
+            # **总条数**判（``PveConfig._grants_fit_the_growth_limits``）——超出时给可读拒绝，
+            # 不让裸 ``ValueError`` 从 pydantic 里冒出来（script-batch-2 票 02 §C）。
+            raise ScriptError(
+                rule_id="script.compile.too_many_skills",
+                loc=TROOP_SEAT_NAME,
+                reason=(
+                    f"兵的技能 {len(troop_skills)} 条超过每座 {MAX_SKILL_GRANTS_PER_SEAT} 条："
+                    f"兵自己的 {len(run.troop.skills)} 条 + 兵法槽 {len(bagua)} 条（去重后"
+                    f" {len(troop_skills)} 条）。兵法槽技能接在兵技能之后，header 的每座上限"
+                    "仍按总条数判——先腾出兵自己的技能，或收起那件开槽遗物"
+                ),
+            )
+        skills.append(troop_skills)
 
     for resolved in resolve_scaling(
         battle=battle,
@@ -609,6 +629,10 @@ def compile_battle(
         for seat_index in _sides_for(resolved.side, identities):
             seats[seat_index] = _scaled(seats[seat_index], resolved.scale, stream)
 
+    # 全局副本技能（grant 形态）：按 side 收进**逐座**的尾段，等 :func:`_grants` 把它们接在
+    # 该座位已有技能之后（spec §0.2 的授予顺序 = 出战 → 遗物 → 全局）。不能像原来那样直接拼进
+    # ``skills[seat]``：那会让主角的全局技能排到遗物**前**面。
+    global_grants: list[list[str]] = [[] for _ in seats]
     for granted in _resolve_grants(
         battle=battle, library=library, script=script, run=run
     ):
@@ -616,7 +640,7 @@ def compile_battle(
         # 与模板技能 / 兵的技能走同一条 `grants` 通道；预算与去重由 `PveConfig` 的校验矩阵
         # 复核（"与 grants 同一条校验"，这里不另抄一份上限）。
         for seat_index in _sides_for(granted.side, identities):
-            skills[seat_index] = (*skills[seat_index], granted.skill)
+            global_grants[seat_index].append(granted.skill)
 
     if battle.victory.kind is PveVictoryKind.SLAY_BOSS and boss is None:
         raise ScriptError(
@@ -635,7 +659,7 @@ def compile_battle(
             protected_ally=protected_ally,
             victory=battle.victory,
             boss=boss if battle.victory.kind is PveVictoryKind.SLAY_BOSS else None,
-            grants=_grants(run=run, skills=skills),
+            grants=_grants(run=run, skills=skills, global_grants=global_grants),
             seats=tuple(seats),
         ),
         battle_seed=battle_seed,
@@ -643,18 +667,54 @@ def compile_battle(
     )
 
 
-def _grants(*, run: RunState, skills: Sequence[Sequence[str]]) -> tuple[SkillGrant, ...]:
-    """授予：主角的出战技能 + 遗物，随后逐座 AI 座位（**含兵座**）的技能（座位序）。"""
+def _merge_skill_ids(*groups: Sequence[str]) -> tuple[str, ...]:
+    """按次序拼接技能 id、**按 id 去重**（保留首次出现的位置）。
+
+    兵座 = 兵自己的技能 + 兵法槽里的技能：两处可能撞同一条（升级给过、玩家又把它放进兵法槽），
+    而 header 拒同座同 id 两次。去重在这里做，比让 ``PveConfig`` 抛裸 ValueError 更接近现场。
+    """
+    merged: list[str] = []
+    for group in groups:
+        for skill_id in group:
+            if skill_id not in merged:
+                merged.append(skill_id)
+    return tuple(merged)
+
+
+def _grants(
+    *,
+    run: RunState,
+    skills: Sequence[Sequence[str]],
+    global_grants: Sequence[Sequence[str]] = (),
+) -> tuple[SkillGrant, ...]:
+    """授予顺序（spec §0.2）：**① 出战槽 → ② 遗物 → ③ 全局副本技能**，按座位序。
+
+    座位 0（主角）先出战技能、再遗物、最后全局技能；其余座位先模板 / 兵技能、再全局技能
+    （它们没有出战槽与遗物）。这只管**显示序与预算取舍**，不影响派发序——派发序按
+    ``(载体档, skill_id, owner)`` 解析（``resolve_instances``），与这里的顺序无关。
+    """
     grants: list[SkillGrant] = [
         SkillGrant(seat=0, kind="skill", id=skill_id) for skill_id in skills[0]
     ]
     grants.extend(SkillGrant(seat=0, kind="relic", id=relic) for relic in run.relics)
+    grants.extend(
+        SkillGrant(seat=0, kind="skill", id=skill_id) for skill_id in _tail(global_grants, 0)
+    )
     for seat_index in range(1, len(skills)):
         grants.extend(
             SkillGrant(seat=seat_index, kind="skill", id=skill_id)
             for skill_id in skills[seat_index]
         )
+        grants.extend(
+            SkillGrant(seat=seat_index, kind="skill", id=skill_id)
+            for skill_id in _tail(global_grants, seat_index)
+        )
     return tuple(grants)
+
+
+def _tail(global_grants: Sequence[Sequence[str]], seat: int) -> Sequence[str]:
+    """某一座的全局授予（``global_grants`` 只按座位下标给；短表 = 其余座位没有）。"""
+    return global_grants[seat] if seat < len(global_grants) else ()
 
 
 # ---------------------------------------------------------------------------
@@ -1011,7 +1071,12 @@ def _revealed_spec(
 
     if entry.source is QuestionSource.EVENT_POOL:  # 事件源：抽一条事件；抽不到 ⇒ 退化到战斗源
         event_id = _draw_event(
-            entry, run=run, library=library, col=node.col, stream=stream
+            entry,
+            run=run,
+            library=library,
+            col=node.col,
+            cols=layer.grid.cols,
+            stream=stream,
         )
         if event_id is not None:
             event = lookup.event_of(library, event_id)
@@ -1171,14 +1236,21 @@ def _draw_source(
 
 
 def _draw_event(
-    entry: QuestionEntry, *, run: RunState, library: ScriptLibrary, col: int, stream: RandomSource
+    entry: QuestionEntry,
+    *,
+    run: RunState,
+    library: ScriptLibrary,
+    col: int,
+    cols: int,
+    stream: RandomSource,
 ) -> Id | None:
     """事件源这一支：抽一条**没揭晓过**、当前列可出、且前置条件成立的事件。
 
-    过滤三件（spec §2 / Q40 / M8 票 29）：``run.seen_events``（整轮不重复）、
-    ``Event.columns``（按**当前节点列**，如"大雾迷途不出现在倒数两列"）与
-    ``Event.requires``（整份 ``RunState`` 条件，如"神秘商人要背包里至少 3 条技能"）。
-    三者取**交集**；过滤后为空 ⇒ 调用方退化到战斗源。条件判据复用 :func:`_when_holds`
+    过滤四件（spec §2 / Q40 / M8 票 29 / script-batch-2 票 02 §E）：``run.seen_events``
+    （整轮不重复）、``Event.columns``（按**当前节点列**，如"大雾迷途不出现在倒数两列"）、
+    ``Event.requires``（整份 ``RunState`` 条件，如"神秘商人要背包里至少 3 条技能"）与
+    "最后两列不出改路事件"（含 ``open_reach`` 的事件在 ``col >= cols - 2`` 时过滤掉）。
+    四者取**交集**；过滤后为空 ⇒ 调用方退化到战斗源。条件判据复用 :func:`_when_holds`
     ——它读的是 :func:`sgs.script.rewards.requirement_unmet_reason`，与事件选项灰显 /
     结算校验**同一份**，抽取侧不再写第二套阈值判断。
     """
@@ -1188,22 +1260,36 @@ def _draw_event(
     candidates = tuple(
         event.id
         for event in (lookup.event_of(library, event_id) for event_id in pool.events)
-        if _event_is_drawable(event, run=run, col=col)
+        if _event_is_drawable(event, run=run, col=col, cols=cols)
     )
     picked = uniform_sample(pool=candidates, count=1, source=stream)
     return picked[0] if picked else None
 
 
-def _event_is_drawable(event: Event, *, run: RunState, col: int) -> bool:
-    """三个判据的**交集**：没揭晓过、当前列可出、前置条件成立（M8 票 29）。
+def _event_is_drawable(event: Event, *, run: RunState, col: int, cols: int) -> bool:
+    """四个判据的**交集**：没揭晓过、当前列可出、前置条件成立、最后两列不改路（M8 票 29 +
+    script-batch-2 票 02 §E）。
 
     前置条件的判据复用 :func:`_when_holds`（⇒ ``requirement_unmet_reason``），与事件选项
     灰显 / 结算校验同一份；它只读 ``event.requires``，不碰 ``Event.columns`` 的列范围。
+    最后两列的判据是**效果推断**（Q18：不开 ``Event.columns`` 的第三通道）：事件的任一选项
+    里带 ``open_reach`` ⇒ 倒数两列（``col >= cols - 2``）不给它。"第一列问号房只出事件"在
+    :func:`_revealed_spec` 的抽源过滤里（`_event_yielding_entries`）。
     """
     return (
         event.id not in run.seen_events
         and _in_columns(event, col)
         and _when_holds(event.requires, run)
+        and not (_opens_reach(event) and col >= cols - 2)
+    )
+
+
+def _opens_reach(event: Event) -> bool:
+    """事件是否**改路**：任一选项的效果里有 ``open_reach``（最小实现，只看选项效果）。"""
+    return any(
+        isinstance(effect, OpenReachEffect)
+        for option in event.options
+        for effect in option.effects
     )
 
 

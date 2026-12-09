@@ -9,7 +9,7 @@
 ===========================  ==============================================  ================
 字段                          形状                                            谁写 / 谁读
 ===========================  ==============================================  ================
-``script_mode_version``      ``int``（当前 = 2；v1 旧档拒绝续档）     存档 I/O / 读档第一道门
+``script_mode_version``      ``int``（当前 = 3；v1 / v2 旧档拒绝续档）  存档 I/O / 读档第一道门
 ``saved_at``                 ISO-8601 字符串                                 **调用方注入** / 只做展示
 ``run``                      :class:`~sgs.script.RunState`                   状态机 / 棋盘
 ``script_snapshot``          **整份** :class:`~sgs.data.ScriptLibrary`       编译 / 结算 / 审计
@@ -74,22 +74,25 @@ __all__ = [
     "validate_save",
 ]
 
-SCRIPT_MODE_VERSION: Final = 2
+SCRIPT_MODE_VERSION: Final = 3
 """认得的 ``script_mode_version``（**存档格式**版本，票 03 §7 的四件套之一）。
 
 M8 票 08 从 1 升到 2：``RunState`` 新增 ``morale`` / ``morale_cap`` / ``troop`` /
 ``seen_events`` / ``reach``，``pending.spec`` 新增 ``convert`` 与"事件内战斗"两种形状
-（spec §11）。v1 档缺这些事实，本仓**不做迁移**（票 03 §7 已裁）：读 1 一律拒，红字给出口。
+（spec §11）。script-batch-2 票 02 从 2 升到 3：``RunState`` 新增 ``bagua_slots``
+（ADR-040）。旧档缺这些事实，本仓**不做迁移**（票 03 §7 已裁）：读到旧版一律拒，
+红字给「从我上一份恢复 / 放弃存档」两个出口。
 """
 
 KNOWN_SCRIPT_MODE_VERSIONS: frozenset[int] = frozenset({SCRIPT_MODE_VERSION})
 """版本门的合法值集合。认不出 ⇒ **拒绝续档、不做迁移**（票 03 §7 已裁）。"""
 
-_LEGACY_SCRIPT_MODE_VERSIONS: frozenset[int] = frozenset({1})
-"""**已知的旧档**版本（M8 之前）：它们的红字要写迁移政策，而不是"认不出的版本"。
+_LEGACY_SCRIPT_MODE_VERSIONS: frozenset[int] = frozenset({1, 2})
+"""**已知的旧档**版本：它们的红字要写迁移政策，而不是"认不出的版本"。
 
-分成两本账是因为出口不同：``1`` 是"上一版的玩家存档，请「放弃存档」重开"；``99`` 是
-"未来版本 / 脏数据，本机根本不认识"。两者都在版本门、都只报一条、都拒绝续档。"""
+分成两本账是因为出口不同：``1`` / ``2`` 是"上一版的玩家存档，请「从我上一份恢复」或
+「放弃存档」重开"；``99`` 是"未来版本 / 脏数据，本机根本不认识"。两者都在版本门、都只报
+一条、都拒绝续档。"""
 
 _MEMORY_FILE: Final = "<memory>"
 """没有文件名时的报错占位（与 ``sgs.data`` 的加载器同口径）。"""
@@ -195,8 +198,8 @@ def _mode_version_error(file: str, parsed: Mapping[str, object]) -> LoadError | 
             file=file,
             loc="/script_mode_version",
             expected=(
-                f"存档格式版本 {SCRIPT_MODE_VERSION}（M8 起）：v{value} 旧档不迁移，"
-                "请「放弃存档」重开"
+                f"存档格式版本 {SCRIPT_MODE_VERSION}：v{value} 旧档不迁移，"
+                "请「从我上一份恢复」或「放弃存档」重开"
             ),
             got=str(value),
             rule_id="script_save.version.outdated",

@@ -1936,7 +1936,8 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     票 03 之前武将那半是空的，故这条断言当时写作"``CATALOG`` 恰等于装备集合"；
     现在改成按 ``carrier`` 分区（载体是技能定义上的字段），M3 的后续票再往武将那半
     加技能时这条**不会**跟着改。M7 票 26 起多出**第五类**：遗物（``CarrierKind.RELIC``，
-    六条 ``relic.*``）——它住独立遗物栏、不是武将牌上的技能，故与其余四半不相交。
+    六条 ``relic.*``；script-batch-2 票 02 起七条）——它住独立遗物栏、不是武将牌上的技能，
+    故与其余四半不相交。
     M7 票 27 起多出**第六类**：NPC 技能（``CarrierKind.NPC``，四条 ``npc.*``）——只授敌方
     座位、不在任何武将牌上，故与其余五半都不相交。
     """
@@ -2027,7 +2028,9 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         "relic.extra_start_hand",
         "relic.hand_limit",
         "relic.peach_heal",
-    }, "六条遗物（M7 票 26）：载体 RELIC、id 走 relic.* 前缀"
+        # script-batch-2 票 02（ADR-040）：孙子兵法只在剧本层开兵法槽，引擎侧无效果。
+        "relic.sunzi_bingfa",
+    }, "七条遗物（M7 票 26 + script-batch-2 票 02）：载体 RELIC、id 走 relic.* 前缀"
     assert npc_skills == {"npc.fury", "npc.guard", "npc.swift", "npc.wrath"}, (
         "四条 NPC 技能（M7 票 27）：载体 NPC、id 走 npc.* 前缀、只授敌方座位"
     )

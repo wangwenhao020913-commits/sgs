@@ -167,6 +167,7 @@ from sgs.data import (
     Script,
     ScriptLibrary,
     room_clear_flags,
+    SetBaguaSlotEffect,
     SetFlagsEffect,
     SkillValueTable,
     StartBattleEffect,
@@ -174,6 +175,8 @@ from sgs.data import (
     UpgradeTroopEffect,
     skill_value,
 )
+
+from sgs.skills.relics import RELIC_BAGUA_SLOTS
 
 from . import lookup, rewards
 from .board import (
@@ -186,6 +189,8 @@ from .errors import ScriptError
 from .rng import event_stream, relic_stream, tag_stream, uniform_sample
 from .state import (
     BACKPACK_SLOTS,
+    BAGUA_SLOT_DIRECTION,
+    BAGUA_SLOT_START,
     CONVERT_PICK_COUNT,
     MAX_RELICS,
     Backpack,
@@ -557,13 +562,14 @@ def settle_node(
     if isinstance(spec, ShopSpec):
         return _settle_shop(
             ledger=ledger, spec=spec, order=request, script=script,
-            layer=layer, node=node, room=room,
+            layer=layer, node=node, room=room, library=library,
         )
     if isinstance(spec, ConvertSpec):
         # 转化台没有房间种类：房间由 spec 自带（打开它的那个房间，含问号房揭晓出的内层房）。
         return _settle_convert(
             ledger=ledger, spec=spec, order=request, script=script,
             layer=layer, node=node, room=lookup.room_of(library, spec.node_room),
+            library=library,
         )
     if isinstance(spec, PickSpec):
         # 技能三选一同理：没有房间种类，收尾按打开它的那个房间（含问号房揭晓出的内层房）。
@@ -603,7 +609,12 @@ def _settle_battle(
         ledger.run = ledger.run.after_battle(troop_seat_alive=False)
     if not order.won:
         return _settle_defeat(
-            ledger=ledger, room=battle_room, node=node, layer=layer, order=order
+            ledger=ledger,
+            room=battle_room,
+            node=node,
+            layer=layer,
+            order=order,
+            library=library,
         )
 
     battle = battle_room.battle
@@ -644,7 +655,14 @@ def _settle_battle(
         return _resume_event_after_battle(
             ledger=ledger, spec=spec, script=script, layer=layer, node=node, library=library
         )
-    return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+    return _finish(
+        ledger=ledger,
+        script=script,
+        layer=layer,
+        node=node,
+        room=room,
+        library=library,
+    )
 
 
 def _candidates(spec: BattleSpec, index: int) -> tuple[Id, ...]:
@@ -666,13 +684,23 @@ def _choices(picks: Sequence[Id | None], rounds: int) -> tuple[Id | None, ...]:
 
 
 def _settle_defeat(
-    *, ledger: "_Ledger", room: Room, node: Node, layer: Layer, order: SettleOrder
+    *,
+    ledger: "_Ledger",
+    room: Room,
+    node: Node,
+    layer: Layer,
+    order: SettleOrder,
+    library: ScriptLibrary,
 ) -> SettleResult:
     """失败阶梯（M8 票 02 / ADR-033）：Boss ⇒ 终局；其余 ⇒ 关节点 + 扣钱 + 扣士气 + 判路。
 
     顺序**钉死**：节点 ``closed`` → 铜钱 ``min(20, coins // 2)`` → 士气 -2（精英 -3）→
     士气 ≤0 追加 :class:`RunEnded`（``morale_loss``）→ 仍然没路则追加 ``no_path``。
     事件序列就是这条顺序，测试逐条核对。
+
+    三条**终局出口**（Boss 败 / 士气归零 / 前路断绝）不落 ``RunState``：它们**不跑**
+    ``room.on_fail``（ADR-041；script-batch-2 票 02 §B）——终局不再有"这一轮之后"的账。
+    非终局的战败在判完路之后跑失败奖惩，节点照旧 ``closed``、标签照样写进 ``run.flags``。
 
     战败之后**从战败节点继续往前走**（M7 的"只关掉那个节点"）：当前节点钉成这个 ``closed``
     节点（``reach.source``），它的出边照旧是下一步——不是退回上一列重选。
@@ -696,16 +724,28 @@ def _settle_defeat(
     elite = room.kind is RoomKind.ELITE
     ledger.morale_changed(-3 if elite else -2, "elite_defeat" if elite else "defeat")
     ledger.reach = position_override(layer=layer, node=node)
+    if ledger.morale <= 0:
+        ledger.events.append(RunEnded(reason="morale_loss"))
+        return SettleResult(events=tuple(ledger.events), run=None, outcome="failed")
+    if not _has_next(ledger=ledger, layer=layer, node=node):
+        ledger.events.append(RunEnded(reason="no_path"))
+        return SettleResult(events=tuple(ledger.events), run=None, outcome="failed")
+    _apply_room_effects(
+        ledger=ledger,
+        effects=room.on_fail,
+        layer=layer,
+        node=node,
+        library=library,
+        slot="on_fail",
+    )
     run = ledger.run.model_copy(
         update={
-            "node_status": ledger.status,
-            "coins": ledger.coins,
-            "morale": ledger.morale,
-            "reach": ledger.reach,
+            **_pending_fields(ledger),
             "pending": None,
         }
     )
     if ledger.morale <= 0:
+        # on_fail 自己把士气打到 0（事件效果不禁止负士气）：同样是终局，不落 RunState。
         ledger.events.append(RunEnded(reason="morale_loss"))
         return SettleResult(events=tuple(ledger.events), run=None, outcome="failed")
     if not _has_next(ledger=ledger, layer=layer, node=node):
@@ -807,12 +847,20 @@ def _settle_event(
             layer=layer,
             node=node,
             room=room,
+            library=library,
         )
     if opens_convert:
         return _open_convert(
             ledger=ledger, layer=layer, node=node, room=room, event_id=spec.event_id
         )
-    return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+    return _finish(
+        ledger=ledger,
+        script=script,
+        layer=layer,
+        node=node,
+        room=room,
+        library=library,
+    )
 
 
 def _apply_event_effects(
@@ -872,6 +920,9 @@ def _apply_event_effects(
             ledger.apply_random_tag(
                 effect, library=library, node_key=progress_key(layer.id, node.id)
             )
+        elif isinstance(effect, SetBaguaSlotEffect):
+            # script-batch-2 票 02（ADR-040）：开辟兵法槽，槽位从背包右下角自动占。
+            ledger.open_bagua_slots(effect.count)
         elif isinstance(effect, OpenConvertEffect):
             opens_convert = True
     return opens_convert, None
@@ -989,6 +1040,7 @@ def _start_pick(
     layer: Layer,
     node: Node,
     room: Room,
+    library: ScriptLibrary,
 ) -> SettleResult:
     """``pick_skill``：把**同一个节点**推进成一次 X 选一（节点不结算）。
 
@@ -998,19 +1050,31 @@ def _start_pick(
     执行的那半截效果）写回**同一个** ``pending.node_id``。
 
     候选池读**本次结算已经落定的账本**（前置效果可能刚给了技能 / 改了背包）：X 选一不该把
-    玩家刚在同一选项里拿到的技能再抽出来一次。写 ``pending`` 时显式带 ``reach``——与
-    ``_start_event_battle`` / ``_open_convert`` 同一条读法（进节点的清空纪律不适用于同一
-    节点的第二拍）。
+    玩家刚在同一选项里拿到的技能再抽出来一次。给了 ``effect.pool`` ⇒ 从**具名技能池**里
+    抽（池内重复 = 权重，再减已拥有、按 ``effect.rarity`` 过滤）；不给 ⇒ 旧票的学习池。
+    写 ``pending`` 时显式带 ``reach``——与 ``_start_event_battle`` / ``_open_convert``
+    同一条读法（进节点的清空纪律不适用于同一节点的第二拍）。
     """
     key = progress_key(layer.id, node.id)
     staged = ledger.run.model_copy(update=_pending_fields(ledger))
-    pool = rewards.clean_pool(staged, ledger.value_table)
+    if effect.pool is None:
+        pool = rewards.clean_pool(staged, ledger.value_table)
+        weights = None
+    else:
+        skill_pool = lookup.skill_pool_of(library, effect.pool)
+        pool, weights = rewards.named_pool_candidates(
+            skill_pool,
+            run=staged,
+            value_table=ledger.value_table,
+            rarity=effect.rarity,
+        )
     rounds = rewards.draw_candidates(
         sizes=(effect.count,),
         pool=pool,
         value_table=ledger.value_table,
         seed=ledger.run.seed,
         node_key=key,
+        weights=weights,
     )
     candidates = rounds[0] if rounds else ()
     inner = PickSpec(
@@ -1081,7 +1145,14 @@ def _resume_event_remaining(
         return _open_convert(
             ledger=ledger, layer=layer, node=node, room=room, event_id=event_id
         )
-    return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+    return _finish(
+        ledger=ledger,
+        script=script,
+        layer=layer,
+        node=node,
+        room=room,
+        library=library,
+    )
 
 
 def _resume_event_after_battle(
@@ -1195,6 +1266,7 @@ def _settle_convert(
     layer: Layer,
     node: Node,
     room: Room,
+    library: ScriptLibrary,
 ) -> SettleResult:
     """转化台结算（spec §6）：校验三条投入 → 拿走 → 判定 → 产物或铜钱 → 节点走完。
 
@@ -1212,10 +1284,24 @@ def _settle_convert(
     # 放弃这一拍同样要接（它也要 _finish，两边的覆盖行为必须一样）。
     ledger.reach = ledger.run.reach
     if order.abandon:
-        return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+        return _finish(
+            ledger=ledger,
+            script=script,
+            layer=layer,
+            node=node,
+            room=room,
+            library=library,
+        )
     picks = _convert_picks(ledger=ledger, spec=spec, order=order)
     ledger.convert(picks=picks, node_key=progress_key(layer.id, node.id))
-    return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+    return _finish(
+        ledger=ledger,
+        script=script,
+        layer=layer,
+        node=node,
+        room=room,
+        library=library,
+    )
 
 
 def _convert_picks(
@@ -1286,6 +1372,7 @@ def _settle_shop(
     layer: Layer,
     node: Node,
     room: Room,
+    library: ScriptLibrary,
 ) -> SettleResult:
     _reject_foreign_fields(order, purchases=True)
     bought: list[Id] = []
@@ -1307,7 +1394,14 @@ def _settle_shop(
                 reason=f"{item!r} 不在这个商店的库存里（库存进档、售完不补货，票 03 §1）",
             )
         bought.append(item)
-    return _finish(ledger=ledger, script=script, layer=layer, node=node, room=room)
+    return _finish(
+        ledger=ledger,
+        script=script,
+        layer=layer,
+        node=node,
+        room=room,
+        library=library,
+    )
 
 
 def buy_shop_item(
@@ -1432,11 +1526,58 @@ def _open_convert(
     return SettleResult(events=tuple(ledger.events), run=run, outcome="continue")
 
 
-def _finish(*, ledger: "_Ledger", script: Script, layer: Layer, node: Node, room: Room) -> SettleResult:
-    """把"这个节点走完了"一次落：``node_status`` / 房间标签 / 覆盖 / 大节推进 / 死路终局。"""
+def _apply_room_effects(
+    *,
+    ledger: "_Ledger",
+    effects: Sequence[EventEffect],
+    layer: Layer,
+    node: Node,
+    library: ScriptLibrary,
+    slot: str,
+) -> None:
+    """跑房间的**完成时 / 失败时**奖惩（ADR-041；script-batch-2 票 02 §B）。
+
+    与事件选项走**同一个** :func:`_apply_event_effects`（一颗效果的执行口径只此一份）。
+    房间奖惩是"无条件纯效果"：``start_battle`` / ``pick_skill`` / ``open_convert`` 这三种
+    "节点内推进"的下一拍在房间这一层没有续跑点（中间态只记在 ``pending.spec`` 上），
+    载荷里写了就 fail-closed——加载器的效果语义门不拦类别，故由执行口拒。
+    """
+    if not effects:
+        return
+    opens_convert, beat_at = _apply_event_effects(
+        ledger=ledger, effects=effects, layer=layer, node=node, library=library
+    )
+    if opens_convert or beat_at is not None:
+        raise ScriptError(
+            rule_id="script.settle.room_effect_not_applyable",
+            loc=f"{progress_key(layer.id, node.id)}/rooms/{slot}",
+            reason=(
+                "房间奖惩只收无条件纯效果：start_battle / pick_skill / open_convert 是"
+                "'节点内推进'的下一拍，房间这一层没有续跑点可用"
+            ),
+        )
+
+
+def _finish(
+    *,
+    ledger: "_Ledger",
+    script: Script,
+    layer: Layer,
+    node: Node,
+    room: Room,
+    library: ScriptLibrary,
+) -> SettleResult:
+    """把"这个节点走完了"一次落：``node_status`` / 房间效果 / 覆盖 / 大节推进 / 死路终局。"""
     key = progress_key(layer.id, node.id)
     ledger.status[key] = NodeStatus.COMPLETED
-    ledger.set_flags(room_clear_flags(room))
+    _apply_room_effects(
+        ledger=ledger,
+        effects=room.on_clear,
+        layer=layer,
+        node=node,
+        library=library,
+        slot="on_clear",
+    )
     following = next_layer_index(
         script, layer_index=ledger.run.layer_index, node_status=ledger.status
     )
@@ -1791,6 +1932,58 @@ class _Ledger:
         self.receipts.append(f"失去标签 {'、'.join(removed)}")
         return removed
 
+    # -- 兵法槽（ADR-040）------------------------------------------------
+
+    def open_bagua_slots(self, count: int) -> tuple[int, ...]:
+        """开辟 ``count`` 个兵法槽：从背包右下角（索引 :data:`BAGUA_SLOT_START`）往左上占。
+
+        占位只看**槽位**，不看格子里有没有技能（兵法槽是格子的标记，不是内容）；跳过
+        出战槽与已有的兵法槽。槽位不够 ⇒ 可读拒绝（数据写得比背包大，不静默丢弃）。
+        """
+        occupied = set(self.run.bagua_slots)
+        equipped = set(self.run.backpack.equipped_slots)
+        order = range(BAGUA_SLOT_START, -1, BAGUA_SLOT_DIRECTION)
+        opened: list[int] = []
+        for _ in range(count):
+            slot = next(
+                (
+                    index
+                    for index in order
+                    if index not in occupied and index not in equipped
+                ),
+                None,
+            )
+            if slot is None:
+                raise ScriptError(
+                    rule_id="script.settle.no_bagua_slot",
+                    loc="bagua_slots",
+                    reason=(
+                        f"只剩 {len(occupied)} 个可用格：要开辟 {count} 个兵法槽装不下"
+                        "（出战槽 4 格不参与，兵法槽从右下角往左上长）"
+                    ),
+                )
+            occupied.add(slot)
+            opened.append(slot)
+        self.run = self.run.model_copy(
+            update={"bagua_slots": tuple(sorted(occupied))}
+        )
+        self.receipts.append(
+            f"开辟兵法槽 {len(opened)} 个（第 {opened[0] + 1} 格起）"
+            if opened
+            else "兵法槽 +0"
+        )
+        return tuple(opened)
+
+    def _open_relic_bagua_slots(self, relic_id: str) -> None:
+        """遗物获得时兑现它开辟的兵法槽（``relics.RELIC_BAGUA_SLOTS``；孙子兵法 = 1 个）。
+
+        "兵获得兵法槽技能"是**规则**（ADR-040），这里只落"遗物把格子标记成兵法槽"那一半；
+        槽位是背包属性，兵阵亡到 ``troop = None`` 之后照样保留。
+        """
+        count = RELIC_BAGUA_SLOTS.get(relic_id, 0)
+        if count:
+            self.open_bagua_slots(count)
+
     # -- 奖励落袋 ---------------------------------------------------------
 
     def drop_equipped(self) -> None:
@@ -1834,6 +2027,7 @@ class _Ledger:
             self.events.append(RelicOffered(relic=None, coins=RELIC_PRICE))
             return
         self.relics.append(relic)
+        self._open_relic_bagua_slots(relic)
         self.events.append(RelicOffered(relic=relic))
 
     def offer_skill(self, skill_id: str) -> None:
@@ -1926,6 +2120,7 @@ class _Ledger:
         if relic_id in self.relics or len(self.relics) >= MAX_RELICS:
             return
         self.relics.append(relic_id)
+        self._open_relic_bagua_slots(relic_id)
         self.events.append(RelicsGained(relics=(relic_id,)))
         self.receipts.append(f"获得遗物 {relic_id}")
 
@@ -1961,6 +2156,7 @@ class _Ledger:
             )
         self.spend(RELIC_PRICE)
         self.relics.append(relic_id)
+        self._open_relic_bagua_slots(relic_id)
         self.events.append(RelicsGained(relics=(relic_id,)))
 
     # -- 内部 -------------------------------------------------------------

@@ -54,6 +54,7 @@ from .errors import DataLoadError, LoadError
 from .loader import _parse_json, _structural_errors, load_hero_tables
 from .models import Gender, Kingdom
 from .rule_config import PveVictory, PveVictoryKind
+from .values import Rarity
 
 __all__ = [
     "KNOWN_SCRIPT_SCHEMA_VERSIONS",
@@ -175,6 +176,14 @@ RANDOM_TAG_COUNT_MAX: Final = 10
 故各自一个常量：把两个数合成一个会让"标签最多给几个"与"三选一最多几张"改一处动全身。
 值域 ``1..10`` 是字段上的结构门（越界拒绝，不夹取）；库里不够 X 个标签时"有几个给几个"
 是**求值**的边界语义（与 ``pick_skill`` 池子不够时同姿态）。
+"""
+
+BAGUA_SLOT_COUNT_MAX: Final = 20
+"""事件 ``set_bagua_slot.count`` 的上界（script-batch-2 票 02；ADR-040）。
+
+与 :data:`sgs.script.state.MAX_BAGUA_SLOTS` **同一个数**（背包 24 格 − 4 个出战槽），
+数据层不能 import 规则层（跨子包方向），故这里显式写一次；结算侧按背包实际空格再拒
+（槽位不够是**求值**的边界，不是数据错误）。
 """
 
 Id = Annotated[str, Field(min_length=1)]
@@ -637,6 +646,32 @@ class PickSkillEffect(_Frozen):
     count: int = Field(default=3, ge=1, le=PICK_SKILL_COUNT_MAX)
     """候选张数（「X 选一」的 X）：1 ~ :data:`PICK_SKILL_COUNT_MAX`；越界由加载器拒绝。"""
 
+    pool: Id | None = None
+    """候选来源的**具名技能池**（库里的 :class:`SkillPool.id`）；``None`` = 学习池。
+
+    给了它就只从池条目里抽（池内重复 = 权重，与模板的随机技能同一套），再减已拥有；
+    不给则维持旧票的"价值表启用武将技 − 已拥有"学习池。旧库一个字节不用改。
+    """
+
+    rarity: Rarity | None = None
+    """只出这一稀有度（**exact**，spec §Q3）；``None`` = 不限。
+
+    过滤读价值表的稀有度（``skill_value``），与抽取权重同一份口径；池子不足 X 时
+    仍是"有几张给几张"（``min(X, N)``），一张都没有 ⇒ 空池折铜钱。
+    """
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_pool_filters(self, handler: Any) -> Any:
+        """没写的 ``pool`` / ``rarity`` 不进 JSON：旧库与既有编辑器 API 保持 ``{kind, count}``。
+
+        两个字段都是"可选、缺省 = 旧行为"；把它们以 ``null`` 落盘会让每一份旧事件与
+        ``POST /api/script-library/events`` 的回包形状变宽（前端与既有测试按旧形状断言）。
+        空 = 没设，语义等价（与 :meth:`Requirement._drop_unset_thresholds` 同一口径）。
+        """
+        return {
+            key: value for key, value in handler(self).items() if value is not None
+        }
+
 
 class OpenReachEffect(_Frozen):
     """事件效果：写入一次性可达性覆盖（M8 票 04 / ADR-034；spec §3）。
@@ -698,6 +733,21 @@ class RandomTagEffect(_Frozen):
     count: int = Field(default=1, ge=1, le=RANDOM_TAG_COUNT_MAX)
 
 
+class SetBaguaSlotEffect(_Frozen):
+    """事件效果：开辟兵法槽（script-batch-2 票 02；ADR-040）。
+
+    ``count`` 是要开辟的槽数（``1..`` :data:`BAGUA_SLOT_COUNT_MAX`，缺省 1）。槽位由结算侧
+    **自动**占：从背包最后一格（索引 23）起、按 ``23, 22, …, 0`` 递减取第一个仍空着的
+    **非出战槽**格号（spec §0.4 的布局：兵法槽从右下角往左上长）。今天只有孙子兵法用
+    这条效果（1 个槽 ⇒ 恒为 23）；以后再有开辟遗物走同一个入口，不重复授予。
+
+    它是第 15 种 ``EventEffect``，因此**事件选项**、**房间奖惩**与**标签触发器**三处都能写。
+    """
+
+    kind: Literal["set_bagua_slot"]
+    count: int = Field(default=1, ge=1, le=BAGUA_SLOT_COUNT_MAX)
+
+
 EventEffect = Annotated[
     CoinsEffect
     | SetFlagsEffect
@@ -712,18 +762,22 @@ EventEffect = Annotated[
     | StartBattleEffect
     | TroopCountEffect
     | PickSkillEffect
-    | RandomTagEffect,
+    | RandomTagEffect
+    | SetBaguaSlotEffect,
     Field(discriminator="kind"),
 ]
 """效果（事件选项 ``options[].effects`` 与标签触发器 ``tag_rules[].triggers[].effects``
-**同一套**）：按 ``kind`` 判别，M8 票 34 起 **14 种**。
+**同一套**）：按 ``kind`` 判别，M8 票 34 起 14 种，script-batch-2 票 02 起 **15 种**。
 
 封闭集：加第 15 种要同时改这里、``_event_errors``（新引用 / 参数门）与
-``tests/test_script_library.py::EVENT_EFFECTS``（"恰好 14 种"的机械判据）。
+``tests/test_script_library.py::EVENT_EFFECTS``（"恰好 N 种"的机械判据）。
 票 30 的两种：``troop_count{delta}``（兵数量增减，``delta != 0`` 且 ``|delta| <= 3``）与
-``pick_skill{count}``（X 选一，``1 <= count <= 10``，缺省 3；票 33 把 X 变成可填）。
+``pick_skill{count, pool, rarity}``（X 选一，``1 <= count <= 10``，缺省 3；票 33 把 X 变成
+可填，script-batch-2 票 02 加"具名技能池 + 稀有度 exact"）。
 票 34 的 ``random_tag{mode, count}``：随机授予 / 失去 X 个标签（``1 <= count <= 10``，
 缺省 1），抽签走 ``script.tag:<节点>``。
+票 02 的 ``set_bagua_slot{count}``：开辟兵法槽（ADR-040），槽位由结算侧从左下往右上
+自动占（``count`` 缺省 1）。
 """
 
 
@@ -854,8 +908,9 @@ class Room(_Frozen):
     """房间**完成时**的无条件纯效果列表（ADR-041）：战斗房 = 胜利后，其它房 = 结算完。
 
     旧形状 ``{"set_flags": […]}``（含内置黄巾那 6 个房间）由下面的 before 校验器折算，
-    库头因此**不升**（票 01 §C）。``script-batch-2`` 票 02 才把整份效果列表的执行接上；
-    今天只执行其中的 ``set_flags``（:func:`room_clear_flags`）。
+    库头因此**不升**（票 01 §C）。**整份效果列表**由 :func:`sgs.script.settle._finish`
+    用事件效果的同一个执行器逐条跑（script-batch-2 票 02）；:func:`room_clear_flags`
+    只剩"问号池抽空"那条兜底路径在读。
     """
 
     on_fail: tuple[EventEffect, ...] = ()
@@ -888,10 +943,11 @@ def _fold_room_effects(value: Any) -> Any:
 
 
 def room_clear_flags(room: Room) -> tuple[Id, ...]:
-    """房间 ``on_clear`` 里的**标签**（今天结算侧唯一会执行的那一种效果）。
+    """房间 ``on_clear`` 里的**标签**（只给"问号池抽空"那条兜底路径读）。
 
-    ``script-batch-2`` 票 02 之前，``settle`` / ``compile`` / 棋盘体只认"完成时设哪些标签"；
-    效果列表收口之后它们改读这里——**行为零变化**，整份效果执行留给票 02。
+    正常收尾（:func:`sgs.script.settle._finish`）与战败（``_settle_defeat``）在
+    script-batch-2 票 02 之后跑**整份**效果列表；``compile._complete_question_with_coins``
+    仍是"就地标完成"的兜底、手头没有结算账本，故只取标签（与它文档里"同形的两步"一致）。
     """
     flags: list[Id] = []
     for effect in room.on_clear:
@@ -2126,6 +2182,18 @@ def _effect_errors(
                 rule_id="script_library.unknown_relic",
             )
         )
+    if isinstance(effect, PickSkillEffect) and effect.pool is not None:
+        # script-batch-2 票 02：具名技能池（池内重复 = 权重）；``None`` 是旧票的学习池。
+        if effect.pool not in entities.skill_pools:
+            errors.append(
+                LoadError(
+                    file=file,
+                    loc=f"{loc}/pool",
+                    expected="skill_pools 里存在的技能池 id",
+                    got=effect.pool,
+                    rule_id="script_library.unknown_pool",
+                )
+            )
     if isinstance(effect, UpgradeTroopEffect):
         if (
             effect.d_hp_max is None

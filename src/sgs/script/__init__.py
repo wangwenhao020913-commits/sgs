@@ -171,9 +171,13 @@ from .settle import (
     settle_node,
 )
 from .state import (
+    BACKPACK_COLS,
     BACKPACK_SLOTS,
+    BAGUA_SLOT_DIRECTION,
+    BAGUA_SLOT_START,
     CONVERT_PICK_COUNT,
     EQUIPPED_SLOT_COUNT,
+    MAX_BAGUA_SLOTS,
     MAX_RELICS,
     MAX_ROSTER_CANDIDATES,
     REWARD_OPTION_COUNT,
@@ -196,13 +200,17 @@ from .state import (
     TagEvent,
     Troop,
     UnknownSpec,
+    bagua_skills,
     equipped_skills,
     held_skills,
     progress_key,
 )
 
 __all__ = (
+    "BACKPACK_COLS",
     "BACKPACK_SLOTS",
+    "BAGUA_SLOT_DIRECTION",
+    "BAGUA_SLOT_START",
     "BOSS_COINS",
     "BOSS_PICK_ROUNDS",
     "BOSS_PICK_SIZE",
@@ -213,6 +221,7 @@ __all__ = (
     "EMPTY_POOL_COINS",
     "EQUIPPED_SLOT_COUNT",
     "KNOWN_SCRIPT_MODE_VERSIONS",
+    "MAX_BAGUA_SLOTS",
     "MAX_RELICS",
     "MAX_ROSTER_CANDIDATES",
     "RARITY_LADDER",
@@ -288,6 +297,7 @@ __all__ = (
     "enemy_stream",
     "enter_node",
     "entry_nodes",
+    "bagua_skills",
     "equipped_skills",
     "event_of",
     "event_pool_of",

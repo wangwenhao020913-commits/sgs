@@ -1240,6 +1240,7 @@
     "relic.extra_draw": true,
     "relic.extra_start_hand": true,
     "relic.hand_limit": true,
-    "relic.peach_heal": true
+    "relic.peach_heal": true,
+    "relic.sunzi_bingfa": true
   }
 }

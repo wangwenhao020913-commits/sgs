@@ -3050,6 +3050,10 @@ button.avatar-skill:hover { border-color: var(--accent); }
   background: var(--seal); color: #fff3df; font-size: var(--f10); letter-spacing: calc(1 * var(--dsu));
   box-shadow: 0 calc(1 * var(--dsu)) calc(2 * var(--dsu)) rgba(0,0,0,.3);
 }
+/* script-batch-2 票 02（ADR-040）：兵法槽——遗物开辟的格子，右下角起。
+ * 与出战签同形、换蓝（哲学/兵法不是"出战"）；空格子里也画，因为槽位是格子的标记。 */
+.bag-slot.is-bagua { box-shadow: inset 0 0 0 calc(2 * var(--dsu)) rgba(52, 92, 140, .5); }
+.bag-slot .equip-badge.bagua-badge { left: auto; right: calc(5 * var(--dsu)); background: #345c8c; }
 .empty-pocket {
   width: 100%; min-height: var(--card-h);
   border: 1px dashed #c7b590; border-radius: calc(8 * var(--dsu));

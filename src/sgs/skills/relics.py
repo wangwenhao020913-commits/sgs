@@ -39,7 +39,8 @@ r"""遗物技能（M7 票 26；票 02 §6 / §7）：六类各一条，载体 ``
 
 from __future__ import annotations
 
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final, Mapping
 
 from sgs.effects import (
     DISTANCE_SIDE_KEY,
@@ -60,7 +61,9 @@ __all__ = [
     "RELIC_EXTRA_START_HAND",
     "RELIC_HAND_LIMIT",
     "RELIC_PEACH_HEAL",
+    "RELIC_BAGUA_SLOTS",
     "RELIC_SKILL_IDS",
+    "RELIC_SUNZI_BINGFA",
     "relic_skill_definitions",
 ]
 
@@ -82,6 +85,14 @@ RELIC_PEACH_HEAL = "relic.peach_heal"
 RELIC_DISTANCE = "relic.distance"
 """距离 −1（双向）。"""
 
+RELIC_SUNZI_BINGFA = "relic.sunzi_bingfa"
+"""孙子兵法（script-batch-2 票 02 / ADR-040）：只在背包**开辟一个兵法槽**。
+
+它没有引擎钩子 / 修饰器：槽里的技能由**编译期的规则**进兵座 ``grants``（不是这件遗物的
+效果）。开槽那一半在剧本层兑现——``settle._Ledger._open_relic_bagua_slots`` 读
+:data:`RELIC_BAGUA_SLOTS`。
+"""
+
 RELIC_SKILL_IDS: tuple[str, ...] = (
     RELIC_EXTRA_START_HAND,
     RELIC_EXTRA_DRAW,
@@ -89,8 +100,16 @@ RELIC_SKILL_IDS: tuple[str, ...] = (
     RELIC_DAMAGE_DEALT,
     RELIC_PEACH_HEAL,
     RELIC_DISTANCE,
+    RELIC_SUNZI_BINGFA,
 )
-"""六条遗物的 id（出厂顺序 = 票 02 §6 的六类次序；价值表那段按 id 升序另排）。"""
+"""七条遗物的 id（前六条 = 票 02 §6 的六类次序，孙子兵法接在末位；价值表那段按 id 升序另排）。"""
+
+RELIC_BAGUA_SLOTS: Mapping[str, int] = MappingProxyType({RELIC_SUNZI_BINGFA: 1})
+"""遗物 → 它**开辟**的兵法槽数（script-batch-2 票 02；今天只有孙子兵法 1 个）。
+
+"兵法槽是规则，不是遗物效果"（ADR-040）：这张表只说"哪件遗物把几个背包格标记成兵法槽"，
+槽里的技能怎么进兵的 ``grants`` 由 :func:`sgs.script.compile.bagua_skills` 那条规则读。
+"""
 
 
 _START_HAND_DRAWN = "relic.extra_start_hand:drawn"
@@ -255,5 +274,11 @@ def relic_skill_definitions() -> tuple[SkillDef, ...]:
             carrier=CarrierKind.RELIC,
             modifiers=(Modifier(ModifierPoint.DISTANCE, _distance_shortened),),
             requirement="距离 -1",
+        ),
+        SkillDef(
+            skill_id=RELIC_SUNZI_BINGFA,
+            locked=True,
+            carrier=CarrierKind.RELIC,
+            requirement="在背包开辟一个兵法槽（兵在游戏开始前获得槽里的技能）",
         ),
     )
