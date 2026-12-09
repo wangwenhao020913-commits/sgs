@@ -1,7 +1,7 @@
 {
   "ai": "random",
   "deck_profile": "basic_53",
-  "event_schema_version": 2,
+  "event_schema_version": 4,
   "finished_at": "2026-10-29T03:31:59.438123",
   "hero_pool": null,
   "hero_pool_explicit": false,
@@ -39,11 +39,11 @@
       ]
     },
     {
-      "answers_seq": 29,
+      "answers_seq": 30,
       "kind": "Pass"
     },
     {
-      "answers_seq": 51,
+      "answers_seq": 52,
       "card": {
         "attack_range": null,
         "card_id": 19,
@@ -61,11 +61,11 @@
       ]
     },
     {
-      "answers_seq": 64,
+      "answers_seq": 66,
       "kind": "Pass"
     },
     {
-      "answers_seq": 86,
+      "answers_seq": 88,
       "card": {
         "attack_range": null,
         "card_id": 29,
@@ -83,15 +83,15 @@
       ]
     },
     {
-      "answers_seq": 99,
+      "answers_seq": 102,
       "kind": "Pass"
     },
     {
-      "answers_seq": 121,
+      "answers_seq": 124,
       "kind": "EndPhase"
     },
     {
-      "answers_seq": 140,
+      "answers_seq": 143,
       "card": {
         "attack_range": null,
         "card_id": 47,
@@ -109,11 +109,11 @@
       ]
     },
     {
-      "answers_seq": 165,
+      "answers_seq": 169,
       "kind": "EndPhase"
     },
     {
-      "answers_seq": 170,
+      "answers_seq": 174,
       "cards": [
         {
           "attack_range": null,
@@ -152,7 +152,7 @@
       "kind": "DiscardCards"
     },
     {
-      "answers_seq": 187,
+      "answers_seq": 191,
       "card": {
         "attack_range": null,
         "card_id": 12,
@@ -170,11 +170,11 @@
       ]
     },
     {
-      "answers_seq": 200,
+      "answers_seq": 205,
       "kind": "Pass"
     },
     {
-      "answers_seq": 222,
+      "answers_seq": 227,
       "card": {
         "attack_range": null,
         "card_id": 26,
@@ -192,15 +192,15 @@
       ]
     },
     {
-      "answers_seq": 235,
+      "answers_seq": 241,
       "kind": "Pass"
     },
     {
-      "answers_seq": 250,
+      "answers_seq": 256,
       "kind": "Pass"
     },
     {
-      "answers_seq": 252,
+      "answers_seq": 258,
       "kind": "Pass"
     }
   ],

@@ -1,7 +1,7 @@
 {
   "ai": "heuristic",
   "deck_profile": "standard_ex_160",
-  "event_schema_version": 2,
+  "event_schema_version": 4,
   "finished_at": "2026-10-30T04:32:13.815383",
   "hero_pool": [],
   "hero_pool_explicit": true,
@@ -42,7 +42,7 @@
       ]
     },
     {
-      "answers_seq": 37,
+      "answers_seq": 38,
       "card": {
         "attack_range": null,
         "card_id": 62,
@@ -58,11 +58,11 @@
       "targets": []
     },
     {
-      "answers_seq": 57,
+      "answers_seq": 59,
       "kind": "Pass"
     },
     {
-      "answers_seq": 79,
+      "answers_seq": 81,
       "card": {
         "attack_range": null,
         "card_id": 11,
@@ -80,7 +80,7 @@
       ]
     },
     {
-      "answers_seq": 91,
+      "answers_seq": 94,
       "card": {
         "attack_range": 3,
         "card_id": 51,
@@ -98,16 +98,8 @@
       ]
     },
     {
-      "answers_seq": 111,
+      "answers_seq": 115,
       "kind": "EndPhase"
-    },
-    {
-      "answers_seq": 128,
-      "kind": "Pass"
-    },
-    {
-      "answers_seq": 130,
-      "kind": "Pass"
     },
     {
       "answers_seq": 132,
@@ -122,7 +114,15 @@
       "kind": "Pass"
     },
     {
-      "answers_seq": 157,
+      "answers_seq": 138,
+      "kind": "Pass"
+    },
+    {
+      "answers_seq": 140,
+      "kind": "Pass"
+    },
+    {
+      "answers_seq": 161,
       "cards": [
         {
           "attack_range": null,
@@ -150,7 +150,7 @@
       "kind": "DiscardCards"
     },
     {
-      "answers_seq": 174,
+      "answers_seq": 178,
       "card": {
         "attack_range": null,
         "card_id": 93,
@@ -168,7 +168,7 @@
       ]
     },
     {
-      "answers_seq": 186,
+      "answers_seq": 191,
       "card": {
         "attack_range": 2,
         "card_id": 29,
@@ -186,11 +186,11 @@
       ]
     },
     {
-      "answers_seq": 206,
+      "answers_seq": 212,
       "kind": "EndPhase"
     },
     {
-      "answers_seq": 225,
+      "answers_seq": 231,
       "card": {
         "attack_range": null,
         "card_id": 137,
@@ -208,11 +208,11 @@
       ]
     },
     {
-      "answers_seq": 238,
+      "answers_seq": 245,
       "kind": "Pass"
     },
     {
-      "answers_seq": 260,
+      "answers_seq": 267,
       "card": {
         "attack_range": null,
         "card_id": 110,
@@ -230,11 +230,11 @@
       ]
     },
     {
-      "answers_seq": 273,
+      "answers_seq": 281,
       "kind": "Pass"
     },
     {
-      "answers_seq": 275,
+      "answers_seq": 283,
       "card": {
         "attack_range": null,
         "card_id": 107,
@@ -250,39 +250,39 @@
       "targets": []
     },
     {
-      "answers_seq": 277,
+      "answers_seq": 285,
       "kind": "Pass"
     },
     {
-      "answers_seq": 279,
+      "answers_seq": 287,
       "kind": "Pass"
     },
     {
-      "answers_seq": 281,
+      "answers_seq": 289,
       "kind": "Pass"
     },
     {
-      "answers_seq": 294,
+      "answers_seq": 303,
       "kind": "Pass"
     },
     {
-      "answers_seq": 296,
+      "answers_seq": 305,
       "kind": "Pass"
     },
     {
-      "answers_seq": 298,
+      "answers_seq": 307,
       "kind": "Pass"
     },
     {
-      "answers_seq": 300,
+      "answers_seq": 309,
       "kind": "Pass"
     },
     {
-      "answers_seq": 302,
+      "answers_seq": 311,
       "kind": "Pass"
     },
     {
-      "answers_seq": 316,
+      "answers_seq": 325,
       "card": {
         "attack_range": null,
         "card_id": 50,
@@ -300,34 +300,34 @@
       ]
     },
     {
-      "answers_seq": 329,
-      "kind": "Pass"
-    },
-    {
-      "answers_seq": 331,
-      "kind": "Pass"
-    },
-    {
-      "answers_seq": 333,
-      "kind": "Pass"
-    },
-    {
-      "answers_seq": 335,
-      "kind": "Pass"
-    },
-    {
-      "answers_seq": 337,
+      "answers_seq": 339,
       "kind": "Pass"
     },
     {
       "answers_seq": 341,
+      "kind": "Pass"
+    },
+    {
+      "answers_seq": 343,
+      "kind": "Pass"
+    },
+    {
+      "answers_seq": 345,
+      "kind": "Pass"
+    },
+    {
+      "answers_seq": 347,
+      "kind": "Pass"
+    },
+    {
+      "answers_seq": 351,
       "kind": "SelectCards",
       "picks": [
         4
       ]
     },
     {
-      "answers_seq": 349,
+      "answers_seq": 359,
       "card": {
         "attack_range": null,
         "card_id": 85,
@@ -345,7 +345,7 @@
       ]
     },
     {
-      "answers_seq": 369,
+      "answers_seq": 380,
       "card": {
         "attack_range": null,
         "card_id": 122,
@@ -363,7 +363,7 @@
       ]
     },
     {
-      "answers_seq": 390,
+      "answers_seq": 402,
       "card": {
         "attack_range": null,
         "card_id": 0,
@@ -385,31 +385,31 @@
       ]
     },
     {
-      "answers_seq": 412,
+      "answers_seq": 425,
       "kind": "Pass"
     },
     {
-      "answers_seq": 414,
+      "answers_seq": 427,
       "kind": "Pass"
     },
     {
-      "answers_seq": 416,
+      "answers_seq": 429,
       "kind": "Pass"
     },
     {
-      "answers_seq": 418,
+      "answers_seq": 431,
       "kind": "Pass"
     },
     {
-      "answers_seq": 420,
+      "answers_seq": 433,
       "kind": "Pass"
     },
     {
-      "answers_seq": 437,
+      "answers_seq": 450,
       "kind": "EndPhase"
     },
     {
-      "answers_seq": 456,
+      "answers_seq": 469,
       "card": {
         "attack_range": null,
         "card_id": 111,
@@ -427,18 +427,18 @@
       ]
     },
     {
-      "answers_seq": 465,
+      "answers_seq": 479,
       "choices": [],
       "kind": "ActivateSkill",
       "picks": [],
       "skill_id": "hero.huangzhong.liegong"
     },
     {
-      "answers_seq": 491,
+      "answers_seq": 505,
       "kind": "EndPhase"
     },
     {
-      "answers_seq": 510,
+      "answers_seq": 524,
       "card": {
         "attack_range": null,
         "card_id": 81,
