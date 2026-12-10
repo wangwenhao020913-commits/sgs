@@ -171,6 +171,10 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     # 牌移动与身份发放各有一档自己的规则；其余明确"公开"。
     "card_move": _PayloadRule.MOVE,
     "identity_deal": _PayloadRule.IDENTITY,
+    # 交换手牌（bingshi-shi-lusu 票 04）：载荷**只有座位与张数**（类型上没有牌 id），
+    # 公开的事实就是"谁和谁换了、各几张" ⇒ 原样下发。交换内部的四步不落 ``card_move``，
+    # 故本票起「交换会亮出牌面」这一路彻底不存在（见 :func:`_move_faces_public` 的注释）。
+    "hand_swap": _PayloadRule.PUBLIC,
     # 洗牌：载荷是**洗后牌序**，只给引擎（票 04 的 ``deck_shuffle`` 口径）。
     "deck_shuffle": _PayloadRule.WITHHELD,
     # 标签增删：载荷带牌面，而标签可见性是逐类型声明（HIDDEN / FACE_VISIBLE / PUBLIC）；
@@ -228,7 +232,10 @@ def _move_faces_public(
 
     1. 票 12 的**交换两腿**（``HAND → PROCESSING, LOSE`` 扣置 / ``PROCESSING → HAND, PUT``
        回手）读同一份**持久公开事实**（``CardTagType.PUBLIC_FACE``）——交换的牌面公开性
-       不是区域给的，故这里不看不问区；
+       不是区域给的，故这里不看不问区。**票 04 起【缔盟】的交换不再产生这两条腿**（交换是
+       一次原子操作，只落一条 ``hand_swap``，见 :class:`~sgs.state.HandSwapDelta`），本条
+       规则现在服务的是**扣置与回手分离**的其余形状（【蛊惑】的扣置 / 五谷从处理区取牌，
+       以及旧录像里【缔盟】的那个形状）；
     2. 其余按**区域**：进 / 出公开区 ⇒ 牌面公开；只进出隐藏区 ⇒ 只给张数。
        进处理区的其余入口（使用 / 装备 / 判定 / 亮牌）是公开的；**扣置**的那几张按
        :attr:`PlayerView.processing_concealed`（引擎按移动形状维护的同一份事实）。
@@ -411,8 +418,9 @@ def project(
     过滤）；它同样 ``exclude``，由 ``sgs_web.projection.visible_snapshot`` 补进网页载荷。
 
     ``concealed_processing``（ai-view 票 12）是**处理区里牌面不公开**的牌 id，由引擎按
-    **移动形状**维护（``Engine.processing_concealed``）：交换 / 扣置进去的那几张。它只
-    抄成 :attr:`PlayerView.processing_concealed`（``exclude``、不进记录流），
+    **移动形状**维护（``Engine.processing_concealed``）：扣置进去的那几张（交换不再走这条
+    路——票 04 起交换是原子操作、不落 ``card_move``）。它只抄成
+    :attr:`PlayerView.processing_concealed`（``exclude``、不进记录流），
     ``processing`` 本身仍是全量——本票不改 AI 的读点 / 守恒量。纯状态参数：投影不读
     记录流，也不为它做任何判定（形状规则只有一处，住引擎的移动入口）。
 

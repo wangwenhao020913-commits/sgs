@@ -70,6 +70,7 @@ from sgs.timing import Timing
 
 from .catalog import (
     MATCH_OWNER_KEY,
+    MATCH_SUBJECT_KEY,
     BadgeKind,
     Hook,
     RejudgeOriginal,
@@ -185,8 +186,6 @@ _HONGYUAN_GAIN_PAID = "hongyuan_gain_paid"
 _HONGYUAN_GAIN_DRAWN = "hongyuan_gain_drawn"
 """帧私有：① 里已经摸过的座位（逐座摸牌逐个走，重入不重摸）。"""
 
-_HONGYUAN_VICTIM = "hongyuan_victim"
-"""帧私有：② 里那位失去牌的角色（首跑定格，重入不再读移动载荷）。"""
 
 
 _HONGYUAN_CHARGE = ChargeDecl(x=1, y=3, cost=1)
@@ -204,31 +203,76 @@ def _hongyuan_pool_ok(host: Any, owner: int) -> bool:
     return pool is not None and pool.can_pay(_hongyuan_cost())
 
 
-def _hongyuan_loss_condition(host: Any, frame: Frame) -> bool:
-    """② 「当一名**其他**角色一次性失去至少两张牌时」：一条操作里失去 ≥2 张的**别人**。
+def _hongyuan_loss_subjects(host: Any, frame: Frame) -> tuple[int, ...]:
+    """② 「当一名**其他**角色一次性失去至少两张牌时」的**触发主体**（角色 ``uid``，票 06）。
 
-    ``loses_card`` 是失去的唯一判据（票 04 起读**操作末态**：牌真正离开其手牌 / 装备区
-    才算，上装备 / 使用装备牌不算）；「其他角色」= 移动的来源座位不是持有者本人；
-    「一次性」= **同一条操作**里失去的张数 ≥ 2（票 04：跨区的一手牌 + 一装备也算一次，
-    不再只看首条移动的 ``len(cards)``）。
+    用户 2026-12-13 第 2 条：一次失去事件可能有**多个**角色，引擎要能全部知道、逐个触发。
+    主体 = 这条操作里**按规则判据**失去 ≥ 2 张、且不是持有者本人的角色。
+
+    - 判据 = :class:`~sgs.skills.CharacterDelta` 的 ``judged_lost``（票 04 的"操作末态"：
+      手牌 / 装备真正离开才算；判定区 / 武将牌上的区离开只进事实、不算失去）；
+    - 「一次性」= **同一条操作**里（跨区的一手牌 + 一装备也算一次）；
+    - 已阵亡者不再发动（死亡时技能窗口只放开死者**自己的**死亡时技能）；
+    - 付得起蓄力点才产出主体（与 :func:`_hongyuan_confirm_options` 同一条池判据）。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
-        return False
-    # 已阵亡者不再发动（「死亡时技能窗口」只放开死者**自己的死亡时技能**；弘援不是）。
-    # 少了这一条，死亡清区那一串移动会让死者的钩子去问一个已经死掉的应答者（引擎拒答
-    # ⇒ 流水线拿到取消态）——AI 扫 seed 173 的崩溃就是它。
-    if not host.state.player(int(owner)).alive:
-        return False
+        return ()
+    owner = int(owner)
+    if not host.state.player(owner).alive:
+        return ()
     move = move_event(frame)
     if move is None:
-        return False
-    loser = move.from_zone.seat
-    if loser is None or int(loser) == int(owner):
-        return False
-    if len(lost_cards(move, int(loser))) < 2:
-        return False
-    return _hongyuan_pool_ok(host, int(owner))
+        return ()
+    if not _hongyuan_pool_ok(host, owner):
+        return ()
+    owner_uid = host.state.uid_of(owner)
+    operation = getattr(move, "operation", None)
+    if operation is None or not operation.facts:
+        # **兼容**：手工构造的载荷（旧形状 / 测试探针）没有按角色的定格，只有首条兼容
+        # 字段。按操作里的步骤（或那一条移动）现算判据失去——与 ``lost_cards`` 同一条
+        # 口径，不是第二条规则。
+        seats = (
+            {
+                int(step.from_zone.seat)
+                for step in operation.moves
+                if step.from_zone.seat is not None
+            }
+            if operation is not None
+            else (
+                {int(move.from_zone.seat)}
+                if move.from_zone.seat is not None
+                else set()
+            )
+        )
+        victims = []
+        for seat in sorted(seats):
+            if seat == owner or not host.state.player(seat).alive:
+                continue
+            if len(lost_cards(move, seat)) < 2:
+                continue
+            victims.append(host.state.uid_of(seat))
+        return tuple(victims)
+    victims: list[int] = []
+    for delta in operation.facts:
+        if int(delta.uid) == owner_uid:
+            continue
+        if len(delta.judged_lost) < 2:
+            continue
+        seat = host.state.seat_of(int(delta.uid))
+        if seat is None or not host.state.player(seat).alive:
+            continue
+        victims.append(int(delta.uid))
+    return tuple(victims)
+
+
+def _hongyuan_loss_condition(host: Any, frame: Frame) -> bool:
+    """② 的"有没有触发实例"闸门（与 :func:`_hongyuan_loss_subjects` 同一条判据）。
+
+    条件与主体分开声明：条件回答"这一次有没有至少一个失去 ≥2 张的其他角色"（钩子级别的
+    收集闸门，与既有的"条件不成立就别打扰玩家"同一条纪律），主体回答"具体是哪几个角色"。
+    """
+    return bool(_hongyuan_loss_subjects(host, frame))
 
 
 def _hongyuan_gain_condition(host: Any, frame: Frame) -> bool:
@@ -276,34 +320,42 @@ def _announce_hongyuan(host: Any, owner: int) -> None:
 
 
 def _hongyuan_loss_effect(host: Any, frame: Frame, answers: Any) -> Control:
-    """提交点：② 先付 1 点，再令失去牌的那名角色摸**两张**（牌面固定 2 张，无选项步）。
+    """提交点：② 先付 1 点，再令**这一次的失去者**摸**两张**（固定 2 张，无选项步）。
 
-    支付与摸牌各一个帧私有位：摸牌会内联派发「获得牌后」的钩子并挂起，重入既不重付也不
-    重摸。失去牌的角色在途中阵亡 ⇒ 不摸（G11），仍算付过点。
+    失去者读 :data:`~sgs.skills.catalog.MATCH_SUBJECT_KEY`（票 06 的主体；手工构造的载荷
+    没有主体时退回"首条移动的来源座位"）。同一条操作里**两个**失去者各触发一次 ⇒ 支付与
+    摸牌的帧私有位都**按主体**记（``<位>:<uid>``），两条各付各的点、各摸各的人。
     """
     del answers
     owner = int(frame.data["skill_owner"])
-    victim = frame.data.get(_HONGYUAN_VICTIM)
-    if victim is None:
+    subject = frame.data.get(MATCH_SUBJECT_KEY)
+    if subject is None:
+        # 兼容：手工构造的事件（无 facts / 无主体）按旧读法挑唯一的失去者。
         move = move_event(frame)
         if move is None or move.from_zone.seat is None:
             return None
-        victim = int(move.from_zone.seat)
-        frame.data[_HONGYUAN_VICTIM] = victim
-    if not frame.data.get(_HONGYUAN_LOSS_PAID):
-        frame.data[_HONGYUAN_LOSS_PAID] = True
+        victim = int(host.state.uid_of(int(move.from_zone.seat)))
+    else:
+        victim = int(subject)
+    seat = host.state.seat_of(victim)
+    if seat is None:
+        return None
+    paid_key = f"{_HONGYUAN_LOSS_PAID}:{victim}"
+    drawn_key = f"{_HONGYUAN_LOSS_DRAWN}:{victim}"
+    if not frame.data.get(paid_key):
+        frame.data[paid_key] = True
         if not host.spend_charge(frame, owner, _hongyuan_cost()):
             return None
         _announce_hongyuan(host, owner)
-    if frame.data.get(_HONGYUAN_LOSS_DRAWN):
+    if frame.data.get(drawn_key):
         return None
-    if not host.state.player(victim).alive:
-        frame.data[_HONGYUAN_LOSS_DRAWN] = True
+    if not host.state.player(seat).alive:
+        frame.data[drawn_key] = True
         return None
-    result = host.draw_for_hand(frame, victim, 2)
+    result = host.draw_for_hand(frame, seat, 2)
     if result == "stay":
         return "stay"
-    frame.data[_HONGYUAN_LOSS_DRAWN] = True
+    frame.data[drawn_key] = True
     return None
 
 
@@ -384,7 +436,9 @@ _HONGYUAN_DEF = SkillDef(
         Hook(
             Timing.MOVE_AFTER,
             flow=_HONGYUAN_LOSS_FLOW,
+            # 票 06：条件 = "有没有触发实例"，主体 = "具体是哪几个角色"（每个各触发一次）。
             condition=_hongyuan_loss_condition,
+            subjects=_hongyuan_loss_subjects,
             forced=True,
         ),
     ),

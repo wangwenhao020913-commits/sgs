@@ -678,9 +678,40 @@ def test_yiyun_damage_option_carries_no_channel_into_the_bow_or_the_ice_sword() 
         _damage(engine, source=0, card=slash)
         _run_frame(engine, drivers)
 
-        offered = [query.skill_id for query in drivers[0].activations]
-        assert offered.count(skill_id) == 1, (
-            f"{skill_id} 只对外层那一发【杀】的伤害问一次；实得 {offered}"
+        # 票 07 起同一时点是一张面：候选可能先随大面出现、再作为剩下的那张小面出现
+        # （同一次派发内两次上脸是"一次选一条、选完重估"的既有语义），故不能数询问条数。
+        # 判据改成**派发**：按它前面的那条 ``DAMAGE_DEAL`` 时机记录分组——武器的
+        # 候选只许出现在**外层【杀】那一发**的派发里；插入伤害若被认成【杀】伤害，
+        # 会多出一组。
+        dispatches: dict[int | None, int] = {}
+        current: int | None = None
+        for record in engine.records:
+            if getattr(record, "kind", None) == "timing":
+                timing = getattr(getattr(record, "timing", None), "value", "")
+                if timing == "DAMAGE_DEAL":
+                    current = record.seq
+                continue
+            if getattr(record, "kind", None) != "query":
+                continue
+            query = record.query
+            if getattr(query, "kind", None) != "SKILL_ACTIVATION":
+                continue
+            face = {
+                action.skill_id
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill)
+            }
+            if skill_id in face:
+                dispatches[current] = dispatches.get(current, 0) + 1
+        # 票 07 起一次派发最多两面上脸：合并面（义云 + 武器）+ 选完义云后剩下的武器面
+        # （"一次选一条、选完重估"）。插入伤害若被认成【杀】伤害，会在第二发伤害的派发里
+        # **再**摆一次武器面 ⇒ 3。故判据 = 恰好 2 次上脸，且都在同一条伤害派发里。
+        # 本用例选义云（麒麟弓那轮）⇒ 合并面 + 剩下的武器面 = 2；答"放弃"（寒冰剑那轮）
+        # ⇒ 放弃同时收掉武器 ⇒ 1。插入伤害若被认成【杀】伤害，会多一组（+1）。
+        expected = 2 if activate else 1
+        assert sum(dispatches.values()) == expected, (
+            f"{skill_id} 只对外层那一发【杀】的伤害上脸：期望 {expected} 次；"
+            f"实得 {sum(dispatches.values())} 次（{dispatches}）"
         )
         assert [event.amount for event in engine.damage_events] == [1, 1], (
             "外层【杀】1 点 + 义云丁 1 点（数值一个字不动）"

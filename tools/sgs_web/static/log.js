@@ -343,6 +343,15 @@ function describeRecord(record) {
     }
     if (record.delta_type === "identity_deal") return `<span class="k">#${record.seq}</span> 身份 座位 ${record.seat}（只有自己 / 主公 / 阵亡者公开）`;
     if (record.delta_type === "identity_reveal") return `<span class="k">#${record.seq}</span> 亮明身份 座位 ${record.seat}`;
+    if (record.delta_type === "hand_swap") {
+      // bingshi-shi-lusu 票 04：交换 = 一次原子操作 ⇒ 一条摘要、**没有牌面**（记录里本来
+      // 就没有牌 id）。简易档由服务端叙事写同一件事（`narrative.py:_hand_swap`）。
+      const lost = (seat, count) => `座位 ${seat} 失去 ${Number(count) || 0} 张`;
+      const gained = (seat, count) => `座位 ${seat} 获得 ${Number(count) || 0} 张`;
+      return `<span class="k">#${record.seq}</span> 交换手牌 座位 ${record.a} ⇄ 座位 ${record.b}`
+        + `（${lost(record.a, record.a_lost)}、${gained(record.a, record.a_gained)}；`
+        + `${lost(record.b, record.b_lost)}、${gained(record.b, record.b_gained)}）`;
+    }
     return `<span class="k">#${record.seq}</span> 洗牌`;
   }
   return `<span class="k">#${record.seq || ""}</span> ${record.kind}`;

@@ -34,7 +34,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from sgs.effects import (
     CandidateScope,
@@ -69,6 +69,7 @@ from sgs.timing import Timing
 
 __all__ = [
     "FREE_SPLIT",
+    "MATCH_SUBJECT_KEY",
     "SEAT_PREFIX",
     "ActorRef",
     "Arrange",
@@ -1004,6 +1005,15 @@ def ask_key_of(step: PickCards | PickProvide, frame: Any = None) -> str:
     return cache_key
 
 
+MATCH_SUBJECT_KEY: Final = "_match_subject"
+"""帧私有：**这一次触发的主体**（角色 ``uid``；bingshi-shi-lusu 票 06）。
+
+条件说"有哪几个主体"（``Hook.subjects``），派发环为每个主体各跑一遍钩子，跑之前把当前
+主体写进这里；效果只读它，不再回读事件的首条兼容字段。住 flow 层是因为**询问 id 也要带
+上它**（同一条技能的两次同事件触发各自缓存答案），而 flow 不能反向 import catalog。
+"""
+
+
 def _flow_option_id(frame: Any, key: str, index: int, *, multi: bool) -> str:
     """``SELECT_OPTION`` 的 ``skill_id``：既是步骤键、也是 ``ask_answers`` 的缓存键。
 
@@ -1018,10 +1028,21 @@ def _flow_option_id(frame: Any, key: str, index: int, *, multi: bool) -> str:
     ``frame.data["skill_id"]``；被动技**没有**这个键，派发环只写 ``running_skill``
     （见 :func:`~sgs.skills.catalog._dispatch`）。【流离】是第一条带座位步的被动技
     （【反馈】只有选牌步、不经过这里），若不认第二档就会在运行时 ``KeyError``。
-    这里只读帧里的**既有键**，不新增协议字段——故记录流除新询问本身外不变。
+
+    **票 05 的修正：``running_skill`` 先读**。被动钩子跑在**主动技的 SKILL 帧**里时
+    （缔盟效果里触发【明哲】/【弘援】），``frame.data["skill_id"]`` 是**承载技**的 id——
+    旧取序会让这一问记在承载技名下（询问 id、文案、答案缓存、AI 的分步策略全跟着错）。
+    正在跑的那条技能才是这一问的主人；主动技自己的步骤没有 ``running_skill``（
+    ``activate_skill`` 不写它），仍取 ``skill_id``。
     """
-    raw = frame.data.get("skill_id") or frame.data.get("running_skill") or ""
-    return step_option_key(raw, key, index if multi else None)
+    raw = frame.data.get("running_skill") or frame.data.get("skill_id") or ""
+    # **主体**（票 06）：同一条技能在同一个事件里对两个角色各触发一次时，两次的
+    # ``accepted_option`` 缓存键必须不同（否则第二次会拿回第一次的答案）。主体按"再加
+    # 一段序号"的形状拼——与"同一步问多次"的 ``:<序号>`` 同形，``_step_wording`` 会剥掉
+    # 末尾的数字段，逐步文案因此照旧命中。
+    option_id = step_option_key(raw, key, index if multi else None)
+    subject = frame.data.get(MATCH_SUBJECT_KEY)
+    return option_id if subject is None else f"{option_id}:{int(subject)}"
 
 
 def _zone_cards(state: GameState, ref: Any) -> list[int]:
@@ -3468,6 +3489,12 @@ picks（同一张【杀】的 RESOLVE 帧上先后开两次接缝就撞到这个
 
 
 _PREFIX_FLOW_KEY = "__flow__"
+_PREFIX_ANSWERS_KEY = "preactivation_answers"
+"""帧私有：**本次发动**的前序步骤答案（清单渲染与池回调共用的唯一通道，W4-1）。
+
+它属于一次发动，收尾（提交 / 取消）即清；挂起续跑时留着（那次发动还没跑完）。
+"""
+
 """``preactivation_answers`` 里的**流水线归属**键（bug-batch 2026q4 票 13）。
 
 同一帧里先后派发两条流水线时（例：界张绣【从谏】刚跑完，同一张移动帧上又派发界夏侯惇
@@ -3601,7 +3628,7 @@ def run_flow(
         step = line[position]
         # 清单渲染器与执行器共用的通道：池 / 面回调若依赖前序答案，从这里读同一份
         # （预填的复合动作与逐步询问两条路都写它，故声明只写一次）。
-        frame.data["preactivation_answers"] = dict(answers, **{_PREFIX_FLOW_KEY: flow.name})
+        frame.data[_PREFIX_ANSWERS_KEY] = dict(answers, **{_PREFIX_FLOW_KEY: flow.name})
         if not isinstance(step, FlowBranch) and step.key not in _active_step_keys(
             flow, host.state, frame, seat, answers
         ):
@@ -3636,11 +3663,20 @@ def run_flow(
             # 事件不成立只作废它自己，不回退上一个事件已经付掉的代价）。
             if flow.on_cancel is not None:
                 flow.on_cancel(host, frame)
+            # 前序答案的前缀属于**这一次发动**：取消也收尾（否则下一次同一技能的清单
+            # 渲染会拿着旧前缀，把已经答过的步骤整段漏掉——PvE 带测 seed 9026 的
+            # 「界遗计缺 seat1」就是它）。
+            frame.data.pop(_PREFIX_ANSWERS_KEY, None)
             return None
         answers[step.key] = value
         position += 1
     if on_commit is not None:
         on_commit()
+    # "效果真的开跑"的事实（用户 2026-12-13）：步骤里答 Pass 的取消在上面就 return 了，
+    # 到不了这里 ⇒ 到了这里 = 确认发动、成本已付。多候选面上点中的技能靠它出行 / 飘字。
+    note_effect = getattr(host, "note_activation_effect", None)
+    if note_effect is not None:
+        note_effect()
     started.add(flow.name)
     control = flow.effect(host, frame, answers)
     if control != "stay":
@@ -3648,6 +3684,10 @@ def run_flow(
         # （合法：W4-fix-6 的"同一帧同一技能两份载荷"）若真的取消，会被误判成
         # "effect 已经开始"。挂起（``"stay"``）时标记留着 —— 那次发动还没跑完。
         started.discard(flow.name)
+        # **前序答案前缀也收尾**（bingshi-shi-lusu 票 07 的实测）：它只描述这一次发动的
+        # 前缀；留在帧上，下一次同一技能（或同一帧的下一次派发）渲染清单时会把它当成
+        # "已经答过"而漏掉后面的步骤，复合动作因此缺步、提交被校验器拒收。
+        frame.data.pop(_PREFIX_ANSWERS_KEY, None)
     return control
 
 

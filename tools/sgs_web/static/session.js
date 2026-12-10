@@ -808,7 +808,8 @@ function sameFactValue(current, next) {
  *
  * 可派生：体力（`hp_change.after`）与体力上限（`hp_max_change.after`；票 10 补，座位卡的
  * 血条分母读它）、护甲（`armor_change.after`，W7 的第二条体力轴）、
- * 手牌数（`card_move` 的牌面 / `card_count`）、自己的手牌面、装备与判定区（公开区牌面）、
+ * 手牌数（`card_move` 的牌面 / `card_count`；`hand_swap` 的四个计数——票 04 的原子交换
+ * 只给张数、没有牌面）、自己的手牌面、装备与判定区（公开区牌面）、
  * 武将牌上的牌区（`card_move` 的 `hero` 那一侧，按 `skill_instance` 认区、空区删行；票 10）、
  * 牌堆与弃牌数（含 `deck_shuffle` 的重洗）、横置、
  * 酒、亮明身份、阵亡（`DEATH_BEFORE_START` 的 `actor`）、回合 / 阶段（`TURN_*` / `PHASE_*`）。
@@ -923,6 +924,36 @@ function applyLiveDelta(record, view = state.liveView) {
       snapshot.turn_extra = Boolean(record.extra);
       return view;
     }
+    if (record.delta_type === "hand_swap") {
+      // bingshi-shi-lusu 票 04：交换 = **两段各自同时**的一次操作，记录里只有张数与座位
+      // （没有牌 id；`swap_out` / `swap_in` 是服务端**只发给参与交换的本人**的展示补充）⇒
+      // 手牌数立刻按四个计数改；自己的手牌面先把**换出的那几张**拿走（它们正在飞出去），
+      // 换进来的牌由 `revealSwapHand` 在落地那一刻补上（飞行期间是牌背）。
+      const a = playerAt(record.a);
+      const b = playerAt(record.b);
+      const count = (value) => Number(value) || 0;
+      if (a) {
+        a.hand_count = Math.max(
+          0,
+          count(a.hand_count) - count(record.a_lost) + count(record.a_gained),
+        );
+      }
+      if (b) {
+        b.hand_count = Math.max(
+          0,
+          count(b.hand_count) - count(record.b_lost) + count(record.b_gained),
+        );
+      }
+      const me = Number(snapshot.seat);
+      const mine = me === Number(record.a) || me === Number(record.b);
+      const out = record.swap_out;
+      if (mine && Array.isArray(out) && Array.isArray(snapshot.self_hand)) {
+        const gone = new Set(out.map((card) => Number(card && card.card_id)));
+        snapshot.self_hand = snapshot.self_hand
+          .filter((card) => !gone.has(Number(card && card.card_id)));
+      }
+      return view;
+    }
     if (record.delta_type === "identity_deal") {
       // 开局发身份（M6 报障 2 的开局回放）：`identity` 为 null = 这名座位对你不可见。
       // 与下面的 `identity_reveal` 同一条写入口（翻译点仍只有 `identityLabel` 一处）。
@@ -1027,6 +1058,28 @@ function applyLiveDelta(record, view = state.liveView) {
     if (phase) snapshot.phase = phase;
   }
   return view;
+}
+
+/** 交换手牌落地：把换进来的牌补进自己的手牌面（bingshi-shi-lusu 票 04 的"翻开"）。
+ *
+ * 只在**同一条 live view** 上生效：飞行期间可能已经提交 / 换了批，那时的权威快照里手牌
+ * 已经是对的（这条回调晚到就什么都不做）。补进去的牌用服务端只发给本人的 `swap_in`
+ * 牌面——第三人拿不到它，也就不会有这个回调（全程牌背）。
+ *
+ * **追加**而不是覆盖：飞行这几百毫秒里，同一批的后续记录可能又给本人添了牌（连营摸牌
+ * 一类），覆盖会把它们吞掉；重复的 `card_id` 不再加第二遍。
+ */
+function revealSwapHand(view, cards) {
+  if (!view || !view.snapshot || !Array.isArray(cards)) return;
+  if (state.liveView !== view) return;
+  const hand = Array.isArray(view.snapshot.self_hand) ? view.snapshot.self_hand.slice() : [];
+  const known = new Set(hand.map((card) => Number(card && card.card_id)));
+  for (const card of cards) {
+    if (known.has(Number(card && card.card_id))) continue;
+    hand.push(card);
+  }
+  view.snapshot.self_hand = hand;
+  renderTable();
 }
 
 /** 换到一份**新会话**的首屏视图：重置本地态 → 回放／提交 → 切到牌桌（M7 票 23）。
@@ -1421,6 +1474,7 @@ function stepPlayback(immediate) {
   // 复用 `anim.js` 的 `USE → processing` 规则与 `flight_use`）。合成记录只喂飞行层：
   // 不写事件流、不写 live view、不进 `logRecords`。
   let virtualUse = null;
+  let swapPlan = null;
   if (!liveOnly) {
     if (record.kind === "query") {
       playback.querySeat = record.query.actor;
@@ -1452,6 +1506,10 @@ function stepPlayback(immediate) {
     // D7：把当前档位作为**动画缩放因子**交给飞行层；`delayOf` 的等待在末尾用同一个 base，
     // 两处同源，50ms 档才会"动画与间隔一起缩"。
     virtualUse = pureVirtualUseFlight(record);
+    // 交换手牌（bingshi-shi-lusu 票 04）：**一条** `hand_swap` 记录带两条腿（双方同时飞）。
+    // 它不是 `card_move`，走自己的计划器；视角规则住在 `animPlanSwap`（旁观全是牌背、
+    // 参与方自己那一腿是名牌、换入的牌落地才翻开）。非交换记录在这里返回 `null`。
+    swapPlan = animPlanSwap(record, state.eventDelayMs);
     flightPlan = animPlanFlight(virtualUse || record, state.eventDelayMs);
     animPlanPhase(record);
   }
@@ -1478,6 +1536,13 @@ function stepPlayback(immediate) {
   // U4-01（D1 / D2）：重绘之后才量**落点**（新槽位 / 新舞台卡这时才在 DOM 里），并同步
   // 起飞——不排计时器、不改 `state.eventDelayMs`；节奏见末尾的 `delayOf(record)`。
   if (flightPlan) animLaunchFlight(flightPlan);
+  if (swapPlan) {
+    // 落地（飞行到头）之后才把换进来的牌补进手牌区：飞行期间显示牌背，落地翻开。
+    // `revealSwapHand` 认的是**同一条 live view**——期间换过批 / 提交过就交给权威快照。
+    const revealView = state.liveView;
+    swapPlan.onLanded = () => revealSwapHand(revealView, swapPlan.reveal);
+    animLaunchSwap(swapPlan);
+  }
   if (!liveOnly) {
     // U3-03（D8.1 / D13）：决策点高亮、使用牌目标线、体力闪。回放页不走这条路径（D14）。
     // 放在表体重绘**之后**：描边 / 体力闪要落在新座位节点上（`syncTransientEffects` 兜住

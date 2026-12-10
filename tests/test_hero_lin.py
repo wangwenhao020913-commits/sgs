@@ -33,6 +33,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from sgs.data import (
@@ -56,7 +58,7 @@ from sgs.effects import (
     legal_actions_for,
     response_count,
 )
-from sgs.engine import Engine
+from sgs.engine import Engine, record_json
 from sgs.resolution import Tag, add_tag
 from sgs.engine import steps as engine_steps
 from sgs.skills import CATALOG, flow_for, hero_card_zone_key
@@ -75,6 +77,7 @@ from sgs.state import (
     RespondMode,
     SelectCards,
     SelectOption,
+    SelectOptions,
     SkillSuppression,
     SubstituteJudgeCard,
     UseCard,
@@ -5812,6 +5815,15 @@ def _moves(engine, reason: MoveReason) -> list:
     ]
 
 
+def _swaps(engine) -> list:
+    """记录流里全部 ``hand_swap``（票 04：交换 = 一次原子交换，只留这一条摘要）。"""
+    return [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    ]
+
+
 def _lusu_draw_moves(engine) -> list:
     """本批次（鲁肃）的摸牌搬牌记录；**不**复用文件里既有的 ``_draw_moves(engine, seat)``。"""
     return _moves(engine, MoveReason.DRAW)
@@ -5969,10 +5981,20 @@ def test_dimeng_discards_the_hand_count_difference_and_swaps():
     assert state.player(2).hand == list(hand_a), "座位 2 拿到座位 1 的那两张"
     assert len(state.player(0).hand) == len(mine) + 2 - 2, "鲁肃弃掉 X = 2 张（另有摸牌阶段的 2 张）"
     assert state.processing == [], "处理区在结算后清空"
-    loses = _moves(engine, MoveReason.LOSE)
-    puts = [record for record in _moves(engine, MoveReason.PUT) if record.to_zone.zone is Zone.HAND]
-    assert [len(record.cards) for record in loses] == [2], "只有一侧有牌 ⇒ 一次失去"
-    assert [len(record.cards) for record in puts] == [2], "一次获得（处理区 → 对方手牌）"
+    # 票 04：交换 = **一次原子交换** ⇒ 记录流里只有一条摘要，没有交换的四条 card_move。
+    swaps = _swaps(engine)
+    assert len(swaps) == 1, f"一次交换恰一条 hand_swap：{swaps}"
+    swap = swaps[0]
+    assert (swap.a, swap.b) == (1, 2), "顺序 = 鲁肃起逆时针（选人时已排好）"
+    assert (swap.a_lost, swap.a_gained, swap.b_lost, swap.b_gained) == (2, 0, 0, 2), (
+        "座位 1 失去 2 张（= 座位 2 获得 2 张）；座位 2 本来空手牌"
+    )
+    assert _moves(engine, MoveReason.LOSE) == [], "交换不再落「失去」的 card_move"
+    assert [
+        record
+        for record in _moves(engine, MoveReason.PUT)
+        if record.to_zone.zone is Zone.HAND
+    ] == [], "交换不再落「获得」的 card_move"
 
 
 def test_dimeng_zero_difference_discards_nothing_and_swaps():
@@ -6122,13 +6144,26 @@ def test_dimeng_reentry_after_the_cost_is_paid_does_not_recheck_affordability():
         # 这里的 host 是**手工替身**，补齐引擎的同名入口（零动作，断言与本票无关）。
         begin_operation=lambda *args, **kwargs: None,
         end_operation=lambda *args, **kwargs: None,
+        # 票 04 起交换整段交给这个原语（同样的零动作替身）。
+        exchange_hands=lambda *args, **kwargs: None,
         suspended=lambda answer: False,
     )
     assert _dimeng_effect(host, frame, {}) is None, "重入照常把交换走完，不误抛"
 
 
 def test_dimeng_swap_goes_through_the_processing_zone():
-    """交换 = 两次「扣置进处理区」（LOSE）＋两次「从处理区获得」（PUT）。"""
+    """交换 = **一次原子交换**：内部四步仍走处理区，但记录流只留一条摘要（票 04）。
+
+    票 04 之前的形状是四条 ``card_move``（两次「扣置进处理区」+ 两次「从处理区获得」）
+    逐次内联派发。现在四步按**两段各自同时**搬（扣置段 / 获得段各派发一次
+    ``MOVE_AFTER``），且四步都 ``silent``——记录流里一条交换的 card_move 都没有，只有
+    一条 ``hand_swap``：
+
+    - 手牌真的对调；
+    - 恰好一条 ``hand_swap``，计数正确；
+    - 交换的 ``LOSE`` / ``PUT`` 计数为 0（不亮出、也不写牌面）；
+    - 摘要里没有牌 id / 牌面。
+    """
     mine = (_cards("slash")[0], _cards("dodge")[0])
     hand_a = (_cards("ex_nihilo")[0],)
     hand_b = (_cards("duel")[0], _cards("peach")[0])
@@ -6146,21 +6181,464 @@ def test_dimeng_swap_goes_through_the_processing_zone():
     )
     engine, _owner = _run_dimeng(state)
 
-    to_processing = [
+    assert state.player(1).hand == list(hand_b), "座位 1 拿到座位 2 的两张"
+    assert state.player(2).hand == list(hand_a), "座位 2 拿到座位 1 的那一张"
+    assert state.processing == [], "处理区在结算后清空"
+
+    swaps = _swaps(engine)
+    assert len(swaps) == 1, f"一次交换恰一条 hand_swap：{swaps}"
+    swap = swaps[0]
+    assert (swap.a, swap.b) == (1, 2), "顺序 = 鲁肃起逆时针（选人时已排好）"
+    assert (swap.a_lost, swap.a_gained, swap.b_lost, swap.b_gained) == (1, 2, 2, 1), (
+        "a 失去 1 张、获得 2 张；b 失去 2 张、获得 1 张"
+    )
+
+    # **摘要里没有牌 id / 牌面**：载荷的类型上就没有放牌的地方。
+    payload = json.loads(record_json(swap))
+    for key in ("cards", "card", "card_id", "name", "suit", "rank", "virtual_sources"):
+        assert key not in payload, f"摘要泄露了牌面字段 {key}：{payload}"
+
+    # 交换的 card_move 一条都没有（别的移动——摸牌 / 代价弃置——不在此列）。
+    assert [
         record
         for record in _moves(engine, MoveReason.LOSE)
         if record.to_zone.zone is Zone.PROCESSING
-    ]
-    from_processing = [
+    ] == [], "交换不再落「扣置进处理区」的 card_move"
+    assert [
         record
         for record in _moves(engine, MoveReason.PUT)
         if record.from_zone is not None and record.from_zone.zone is Zone.PROCESSING
+    ] == [], "交换不再落「从处理区获得」的 card_move"
+
+
+def test_dimeng_swap_replays_from_actions_and_the_summary_round_trips(tmp_path):
+    """回放（票 04 §4）：``hand_swap`` 进记录流；状态按**动作**重建，新 delta 不参与。
+
+    两件事：
+
+    1. **canonical 序列化**：落盘再读回是同一条记录（``HandSwapRecord`` 在判别联合里），
+       逐字节相同——判据不是"手写的 JSON 恰好读得动"；
+    2. **回放**：同一份初始局面 + ``TapePlayer`` 重跑（种子 / 动作都来自记录流）得到与
+       原局**逐字节相同**的记录流与同一份手牌终态。"重建靠动作、不靠 delta"因此是事实：
+       把 ``hand_swap`` 从判别联合里拿掉也不会影响状态重建（它只是记录，不是输入）。
+    """
+    from sgs.agents import TapePlayer, tape_from_journal
+    from sgs.engine import dump_journal, read_journal
+
+    mine = (_cards("slash")[0], _cards("dodge")[0])
+    hand_a = (_cards("ex_nihilo")[0],)
+    hand_b = (_cards("duel")[0], _cards("peach")[0])
+    seats = [
+        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=mine),
+        SeatSpec(hand=hand_a),
+        SeatSpec(hand=hand_b),
     ]
-    assert len(to_processing) == 2, "双方各一次「扣置入处理区」"
-    assert len(from_processing) == 2, "双方各一次「从处理区获得」"
-    assert state.player(1).hand == list(hand_b)
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *mine, *hand_a, *hand_b),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    initial = state.model_copy(deep=True)
+    engine, _owner = _run_dimeng(state)
+    swaps = _swaps(engine)
+    assert len(swaps) == 1
+
+    # ---- 1) canonical 序列化：落盘 / 读回逐字节相同 -------------------------------
+    path = tmp_path / "dimeng.jsonl"
+    path.write_text(dump_journal(engine.records), encoding="utf-8")
+    records = read_journal(path)
+    reread = [
+        record for record in records if getattr(record, "delta_type", None) == "hand_swap"
+    ]
+    assert len(reread) == 1, "新 delta 必须在记录流的判别联合里"
+    assert record_json(reread[0]) == record_json(swaps[0]), "canonical 序列化逐字节相同"
+
+    # ---- 2) 回放：同一份初始局面 + 磁带 ⇒ 同一份记录流 / 手牌终态 -------------------
+    seed, tape = tape_from_journal(records)
+    replayed = Engine.from_state(initial, seed=seed)
+    # 停下点与原局一致：交换已经发生、出牌阶段的空闲询问再次到达。
+    _drive(
+        replayed,
+        [TapePlayer(tape)] * len(initial.players),
+        lambda e: bool(_swaps(e)) and _play_idle(e, 0),
+    )
+    assert [list(player.hand) for player in replayed.state.players] == [
+        list(player.hand) for player in engine.state.players
+    ], "回放重建出同一份手牌终态（动作是唯一输入）"
+    assert [record_json(record) for record in replayed.records] == [
+        record_json(record) for record in engine.records
+    ], "记录流逐字节相同（包括那条 hand_swap）"
+
+
+class _LianyingSeat:
+    """座位 1 的脚本：同意发动【连营】，并在座位步给自己摸一张（证明触发是**能结算**的）。"""
+
+    def __init__(self) -> None:
+        self.asked: list = []
+
+    def respond(self, query):
+        if (
+            query.kind == QueryKind.SKILL_ACTIVATION
+            and str(query.skill_id) == "hero.jie_luxun.lianying"
+        ):
+            self.asked.append(query)
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill)
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS and str(query.skill_id) == "lianying:seat":
+            return SelectOptions(
+                choices=("seat:1",),
+                answers_seq=query.seq,
+            )
+        return _minimal(query)
+
+
+def test_dimeng_swap_triggers_lianying_while_both_hands_are_empty():
+    """用户 2026-12-12 窗口报障：被【缔盟】交换手牌的界陆逊**必须能发动【连营】**。
+
+    规则面 = 双方先同时把手牌扣置入处理区（此刻**双方手牌都空**）⇒ 「失去牌后」结算 ⇒
+    双方再同时获得对方的牌。旧实现把失去 / 获得并成**一次**派发、按操作末态判「失去最后
+    一张手牌」——界陆逊换进来的牌把手牌填上了，【连营】永远不触发。
+
+    判据：连营的「是否发动」问了一次、**发问时的视角里双方手牌数都是 0**、答应后真的摸了牌。
+    """
+    mine = (_cards("slash")[0],)
+    hand_a = (_cards("ex_nihilo")[0],)  # 座位 1 = 界陆逊，1 张
+    hand_b = (_cards("duel")[0], _cards("peach")[0])  # 座位 2，2 张
+    seats = [
+        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=mine),
+        SeatSpec(hero="jie_luxun", hp=3, hp_max=3, hand=hand_a),
+        SeatSpec(hand=hand_b),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *mine, *hand_a, *hand_b),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    lianying = _LianyingSeat()
+    players = [_LuSuScript(activate=False), lianying, _DeclineAll()]
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+    _submit_dimeng(engine, 1, 2)
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+
+    assert len(lianying.asked) == 1, "交换后【连营】恰问一次（一次失去段）"
+    view = lianying.asked[0].view
+    assert view is not None
+    assert [player.hand_count for player in view.players[1:]] == [0, 0], (
+        "连营发问时双方手牌都是空的（牌都还在处理区）"
+    )
+    # 答应发动后真的摸了一张（座位步选的是自己）⇒ 最终手牌 = 换进来的两张 + 摸的那一张。
+    final = state.player(1).hand
+    assert len(final) == len(hand_b) + 1, f"换进 2 张 + 连营摸 1 张：{final}"
+    assert set(hand_b) <= set(final), f"换进来的牌还在：{final}"
     assert state.player(2).hand == list(hand_a)
-    assert state.processing == []
+    draws = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and record.reason is MoveReason.DRAW
+        and record.to_zone.seat == 1
+    ]
+    assert draws, "答应【连营】后真的摸了牌（触发不是空问）"
+
+
+class _MingzheSeat:
+    """座位 1 = 谋诸葛瑾：**只跑【明哲】**，座位步选座位 2（把刚失去的手牌补回来）。
+
+    【弘援】一律放弃——本组测试要钉的是"前一个座位的钩子插入结算、抢在【连营】前面"，
+    弘援① 在**获得段**，掺进来只会把舞台搅浑（它不在这条因果链上）。
+    """
+
+    def __init__(self) -> None:
+        self.seat_questions: list = []
+
+    def respond(self, query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and "hongyuan" in str(query.skill_id):
+            return next(
+                (action for action in query.legal_actions if isinstance(action, Pass)),
+                _minimal(query),
+            )
+        if query.kind == QueryKind.SELECT_OPTION and str(query.skill_id).endswith(":seat"):
+            # 【明哲】的座位步（询问 id 取承载帧的 skill_id = 缔盟的步骤键，见票 05）。
+            self.seat_questions.append(query)
+            return SelectOption(choice="seat:2", answers_seq=query.seq)
+        return _minimal(query)
+
+
+class _LianyingSeatFor:
+    """座位 2 的脚本：只接【连营】（标 / 界同一套入口），座位步选自己。"""
+
+    def __init__(self, skill_id: str) -> None:
+        self.skill_id = skill_id
+        self.asked: list = []
+
+    def respond(self, query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and str(query.skill_id) == self.skill_id:
+            self.asked.append(query)
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill)
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS and str(query.skill_id) == "lianying:seat":
+            return SelectOptions(choices=("seat:2",), answers_seq=query.seq)
+        return _minimal(query)
+
+
+@pytest.mark.parametrize(
+    ("hero", "skill_id"),
+    [
+        ("jie_luxun", "hero.jie_luxun.lianying"),
+        ("luxun", "hero.luxun.lianying"),
+    ],
+)
+def test_dimeng_swap_still_asks_lianying_after_an_inserted_refill(hero, skill_id):
+    """用户 2026-12-12 窗口报障（补正）：插入结算把牌补回来，【连营】照样要问。
+
+    局面：鲁肃【缔盟】交换 1（谋诸葛瑾）和 2（陆逊）的手牌。扣置段的派发逐座位推进——
+    座位 1 的【明哲】先结算（座位步选座位 2），**给陆逊摸了一张**；等派发轮到座位 2 时他
+    的手牌已经不是空的。旧判据读**活状态**（``not state.player(owner).hand``）⇒ 连"是否
+    发动"都不问。
+
+    规则面：「失去最后一张手牌」是**事件时点**的事实，被之后的插入结算补牌不能翻案。判据 =
+    询问真的发了，且**发问时**陆逊手牌**不为 0**（证明确实是插入结算之后的时点）。
+    """
+    mine = (_cards("slash")[0],)
+    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0])  # 座位 1 = 谋诸葛瑾，2 张
+    hand_b = (_cards("dodge")[0], _cards("peach")[0])  # 座位 2 = 陆逊，2 张
+    seats = [
+        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=mine),
+        SeatSpec(hero="mou_zhugejin", hp=3, hp_max=3, hand=hand_a),
+        SeatSpec(hero=hero, hp=3, hp_max=3, hand=hand_b),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *mine, *hand_a, *hand_b),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    state.player(1).charge_points = 1
+    engine = Engine.from_state(state, seed=7)
+    mingzhe = _MingzheSeat()
+    lianying = _LianyingSeatFor(skill_id)
+    players = [_LuSuScript(activate=False), mingzhe, lianying]
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+    _submit_dimeng(engine, 1, 2)
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+
+    assert mingzhe.seat_questions, "对照：【明哲】的座位步真的问了"
+    assert len(lianying.asked) == 1, "插入结算之后【连营】仍然问了一次"
+    view = lianying.asked[0].view
+    assert view is not None
+    assert view.players[2].hand_count > 0, (
+        "发问时陆逊的手牌已经被插入结算补回来了（判据读的是事件，不是此刻的空手牌）"
+    )
+    draws = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and record.reason is MoveReason.DRAW
+        and record.to_zone.seat == 2
+    ]
+    assert len(draws) >= 1, "【明哲】真的给陆逊摸了牌（插入结算确实发生过）"
+
+
+def test_dimeng_swap_announces_kongcheng_at_the_displace_phase():
+    """用户 2026-12-12 的补正：交换把诸葛亮的手牌搬空 ⇒ 【空城】公告在**扣置段**就播。
+
+    局面同上一组（座位 2 = 诸葛亮，2 张手牌）。派发环逐座位推进，空城若等自己那一轮，
+    公告会在座位 1 的【明哲】之后（那时诸葛亮的手牌已被摸回来）；纯表现段（
+    ``Hook.announce_only``）改为**事件时点**公告（``_announce_display_only``），公告的
+    ``seq`` 因此落在扣置段那条 ``MOVE_AFTER`` 时机记录上，早于【明哲】的摸牌。
+
+    判据 = 恰好一条空城公告、``seq`` 等于那条时机记录、且早于给诸葛亮摸牌的那条记录。
+    """
+    mine = (_cards("slash")[0],)
+    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0])
+    hand_b = (_cards("dodge")[0], _cards("peach")[0])
+    seats = [
+        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=mine),
+        SeatSpec(hero="mou_zhugejin", hp=3, hp_max=3, hand=hand_a),
+        SeatSpec(hero="zhugeliang", hp=3, hp_max=3, hand=hand_b),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *mine, *hand_a, *hand_b),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    state.player(1).charge_points = 1
+    engine = Engine.from_state(state, seed=7)
+    mingzhe = _MingzheSeat()
+    players = [_LuSuScript(activate=False), mingzhe, _DeclineAll()]
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+    _submit_dimeng(engine, 1, 2)
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+
+    kongcheng = [
+        activation
+        for activation in engine.skill_activations
+        if activation.skill_id == "hero.zhugeliang.kongcheng"
+    ]
+    assert len(kongcheng) == 1, f"空城公告恰一次：{engine.skill_activations}"
+    swap = next(
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    )
+    loss_timing = [
+        record
+        for record in engine.records
+        if getattr(record, "kind", None) == "timing"
+        and getattr(record, "timing", None) is Timing.MOVE_AFTER
+        and record.seq > swap.seq
+    ]
+    assert loss_timing, "扣置段的 MOVE_AFTER 时机记录在摘要之后"
+    assert kongcheng[0].seq == loss_timing[0].seq, (
+        "公告落在扣置段的时机记录上（事件时点），不是轮到自己时"
+    )
+    refills = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and record.reason is MoveReason.DRAW
+        and record.to_zone.seat == 2
+    ]
+    assert refills and kongcheng[0].seq < refills[0].seq, (
+        "公告早于【明哲】给诸葛亮摸牌的那条记录"
+    )
+    assert state.player(2).hand, "对照：摸牌真的发生了（手牌被补回来）"
+
+
+class _HongyuanSeat:
+    """谋诸葛瑾的脚本：只接【弘援】的确认步（① / ②），其余按最小合法答。
+
+    票 06 起 ② 按**主体**展开：多次触发的确认步 id 末尾带 ``:<uid>``，故按前缀匹配。
+    """
+
+    def __init__(self) -> None:
+        self.loss_asks: list = []
+        self.gain_asks: list = []
+
+    def respond(self, query):
+        skill_id = str(getattr(query, "skill_id", ""))
+        if query.kind == QueryKind.SELECT_OPTION and skill_id.startswith(
+            "hongyuan:activate_loss"
+        ):
+            self.loss_asks.append(query)
+            return SelectOption(choice="activate", answers_seq=query.seq)
+        if query.kind == QueryKind.SELECT_OPTION and skill_id.startswith(
+            "hongyuan:activate_gain"
+        ):
+            self.gain_asks.append(query)
+            return SelectOption(choice="activate", answers_seq=query.seq)
+        return _minimal(query)
+
+
+@pytest.mark.parametrize("zhuge_seat", [1, 2])
+def test_dimeng_swap_triggers_hongyuan_second_clause_on_either_seat_order(zhuge_seat):
+    """票 06 的根修：弘援② 在交换的**两个座位序**下都触发，且摸给**失去者本人**。
+
+    旧实现只读首条移动的 ``from_zone.seat``：诸葛瑾坐先手（a）时 losing 的是他自己 ⇒
+    条件恒假（**根本不触发**）；坐后手（b）时触发了，但效果仍读首条 ⇒ 摸两张摸给
+    诸葛瑾自己。判据 = 确认步出现、且两条摸牌记录都落在**对方**身上。
+    """
+    mine = (_cards("slash")[0],)
+    hand_z = (_cards("ex_nihilo")[0], _cards("duel")[0])
+    hand_l = (_cards("dodge")[0], _cards("peach")[0])
+    zhuge_hand = hand_z
+    other_hand = hand_l
+    seats = [
+        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=mine),
+        SeatSpec(hero="mou_zhugejin" if zhuge_seat == 1 else "jie_luxun",
+                 hp=3, hp_max=3, hand=zhuge_hand if zhuge_seat == 1 else other_hand),
+        SeatSpec(hero="jie_luxun" if zhuge_seat == 1 else "mou_zhugejin",
+                 hp=3, hp_max=3, hand=other_hand if zhuge_seat == 1 else zhuge_hand),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *mine, *hand_z, *hand_l),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    state.player(zhuge_seat).charge_points = 1
+    engine = Engine.from_state(state, seed=7)
+    holder = _HongyuanSeat()
+    players = [_LuSuScript(activate=False), _DeclineAll(), _DeclineAll()]
+    players[zhuge_seat] = holder
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+    _submit_dimeng(engine, 1, 2)
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+
+    assert len(holder.loss_asks) == 1, "交换把另一人也搬空了 ⇒ 弘援② 必须问一次"
+    victim = 1 if zhuge_seat == 2 else 2
+    draws = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+        and getattr(getattr(record, "reason", None), "value", None) == "DRAW"
+        and record.to_zone.seat == victim
+        and len(record.cards) == 2
+    ]
+    assert draws, f"② 的两张要摸给失去者（座位 {victim}），不是诸葛瑾自己"
+    assert state.player(zhuge_seat).charge_points == 0, "② 花掉 1 点"
+
+
+def test_hongyuan_second_clause_fires_once_per_other_loser():
+    """一次事件里**两个**其他角色各失去 ≥2 张 ⇒ ② 触发**两次**、各付各的点、各摸各的人。
+
+    （用户 2026-12-13 第 2 条：引擎要知道"有几个角色"，不是只认首条移动的那一个。）
+    """
+    mine = (_cards("slash")[0],)
+    hand_a = (_cards("ex_nihilo")[0], _cards("duel")[0])
+    hand_b = (_cards("dodge")[0], _cards("peach")[0])
+    hand_z = (_cards("dismantlement")[0], _cards("snatch")[0])
+    seats = [
+        SeatSpec(hero=LU_SU, hp=3, hp_max=3, hand=mine),
+        SeatSpec(hp=3, hp_max=3, hand=hand_a),
+        SeatSpec(hp=3, hp_max=3, hand=hand_b),
+        SeatSpec(hero="mou_zhugejin", hp=3, hp_max=3, hand=hand_z),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *mine, *hand_a, *hand_b, *hand_z),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    holder = _HongyuanSeat()
+    players = [_LuSuScript(activate=False), _DeclineAll(), _DeclineAll(), holder]
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+    # 开局把蓄力点播种成 1 点；要两条都付得起，进做出牌阶段后补到 2 点（构造局面，不是规则）。
+    state.player(3).charge_points = 2
+    _submit_dimeng(engine, 1, 2)
+    _drive(engine, players, lambda e: _play_idle(e, 0))
+
+    assert len(holder.loss_asks) == 2, "两个失去者 ⇒ ② 各触发一次"
+    ids = {str(query.skill_id) for query in holder.loss_asks}
+    assert len(ids) == 2, f"两次触发各自缓存（id 带主体）：{ids}"
+    for victim in (1, 2):
+        draws = [
+            record
+            for record in engine.records
+            if getattr(record, "delta_type", None) == "card_move"
+            and getattr(getattr(record, "reason", None), "value", None) == "DRAW"
+            and record.to_zone.seat == victim
+            and len(record.cards) == 2
+        ]
+        assert draws, f"座位 {victim} 各摸两张"
+    assert state.player(3).charge_points == 0, "两次各花 1 点"
 
 
 def test_dimeng_empty_hand_target_still_swaps():

@@ -22,6 +22,12 @@
 判据全部走外部缝：真引擎的 ``record_json`` / ``visible_record`` / 真
 ``GameRegistry.view``（网页下发的生产路径）/ ``visible_snapshot`` / 终局牌位。
 不 mock 可见性函数、不旁路候选。
+
+**bingshi-shi-lusu 票 04 起，本文件用 :func:`_swap_legs` 直接造出交换的移动形状**：
+【缔盟】不再产生这个形状（交换 = 一次原子操作，只落一条 ``hand_swap``、四步都不落
+``card_move``——新契约见 ``tests/test_hero_lin.py`` / ``tests/test_engine_exchange.py``）。
+本文件钉的是**读取面**：票 04 之前的旧录像里仍有这两条腿，其它扣置 / 回手技能也仍在
+产生同形移动，故"按形状 + 持久公开事实回答牌面公开性"这条规则必须继续认它。
 """
 
 from __future__ import annotations
@@ -43,21 +49,9 @@ def _bootstrap() -> None:
 _bootstrap()
 
 from sgs.agents import heuristic
-from sgs.data import CardTagType, hero_skill_id, load_content_pack
+from sgs.data import CardTagType, load_content_pack
 from sgs.engine import CardMoveRecord, Engine, record_json
-from sgs.state import (
-    ActivateSkill,
-    EndPhase,
-    MoveReason,
-    Pass,
-    Phase,
-    QueryKind,
-    SelectCards,
-    SelectOption,
-    Zone,
-    ZoneRef,
-    project,
-)
+from sgs.state import MoveReason, Phase, Zone, ZoneRef, project
 from sgs_web.projection import processing_entry_faces, visible_record, visible_snapshot
 from sgs_web.serve import GameRegistry
 from sgs_web.session import Session
@@ -66,8 +60,7 @@ from support import SeatSpec, build_state, cards_of_type, deck_excluding
 
 PACK = load_content_pack(deck_profile="standard_108")
 LU_SU = "lu_su_mobile"
-HAOSHI = hero_skill_id(LU_SU, "haoshi")
-DIMENG = hero_skill_id(LU_SU, "dimeng")
+"""座位 0 的武将（**只是构造局面的一个座位**；交换形状由 :func:`_swap_legs` 直接造出）。"""
 
 
 def _cards(type_id: str) -> list[int]:
@@ -78,77 +71,44 @@ def _card(type_id: str) -> int:
     return _cards(type_id)[0]
 
 
-def _minimal(query):  # noqa: ANN001 - 与 Participant 协议一致
-    """最小合法应答（只用于非交换角色的过路询问）。"""
-    if query.kind == QueryKind.PLAY_PHASE:
-        for action in query.legal_actions:
-            if isinstance(action, EndPhase):
-                return action
-    for action in query.legal_actions:
-        if isinstance(action, Pass):
-            return action
-    if query.kind == QueryKind.SELECT_CARDS:
-        return next(a for a in query.legal_actions if isinstance(a, SelectCards))
-    if query.kind == QueryKind.SELECT_OPTION:
-        return next(a for a in query.legal_actions if isinstance(a, SelectOption))
-    return query.legal_actions[0]
+def _swap_legs(engine: Engine, a: int, b: int) -> None:
+    """直接造出**旧的交换移动形状**：两次（手牌 → 处理区，``LOSE``）+ 两次（处理区 → 对方手牌，``PUT``）。
 
-
-class _LuSu:
-    """座位 0 的脚本：两条技能都放弃；出牌阶段提交给定的【缔盟】两名目标。"""
-
-    def __init__(self, pair: tuple[int, int]) -> None:
-        self.pair = pair
-
-    def respond(self, query):  # noqa: ANN001 - Participant 协议
-        if query.kind == QueryKind.SKILL_ACTIVATION and str(query.skill_id) in (
-            HAOSHI,
-            DIMENG,
-        ):
-            return next(a for a in query.legal_actions if isinstance(a, Pass))
-        if query.kind == QueryKind.PLAY_PHASE and self.pair is not None:
-            first, second = self.pair
-            self.pair = None
-            return ActivateSkill(
-                skill_id=DIMENG,
-                picks=(),
-                choices=(f"seat:{first}", f"seat:{second}"),
-                answers_seq=query.seq,
+    bingshi-shi-lusu 票 04 起【缔盟】不再产生这个形状（交换 = 一次原子操作，只落一条
+    ``hand_swap``、四步都不落 ``card_move``）。本文件钉的是**读取面**的规则——
+    "牌面露不公开"按 ``(from_zone, to_zone, reason)`` + 持久公开事实回答，不认技能 id——
+    而这个形状仍在**旧录像**里（票 04 之前的局）与别的扣置 / 回手技能上：凡要读它的地方
+    都得继续认它。故这里用引擎的公开移动口直接造形状，而不是借【缔盟】。
+    """
+    state = engine.state
+    hands = {a: tuple(state.player(a).hand), b: tuple(state.player(b).hand)}
+    for seat in (a, b):
+        if hands[seat]:
+            engine.move_in_frame(
+                None,
+                state.refs(hands[seat]),
+                to_zone=ZoneRef(Zone.PROCESSING),
+                reason=MoveReason.LOSE,
+                owner=seat,
             )
-        return _minimal(query)
+    for seat, other in ((a, b), (b, a)):
+        if hands[other]:
+            engine.move_in_frame(
+                None,
+                state.refs(hands[other]),
+                to_zone=ZoneRef(Zone.HAND, seat),
+                reason=MoveReason.PUT,
+                owner=seat,
+            )
 
 
-class _Decline:
-    def respond(self, query):  # noqa: ANN001
-        return _minimal(query)
-
-
-def _play_idle(engine: Engine, actor: int = 0) -> bool:
-    return (
-        engine.pending is not None
-        and engine.pending.kind == QueryKind.PLAY_PHASE
-        and engine.pending.actor == actor
-    )
-
-
-def _drive(engine: Engine, players, stop) -> None:  # noqa: ANN001
-    for _ in range(2000):
-        if engine.finished or stop(engine):
-            return
-        if engine.pending is None:
-            engine._step()
-        else:
-            engine.submit(players[engine.pending.actor].respond(engine.pending))
-    raise AssertionError("推进上限内没有到达停止条件")
-
-
-def _dimeng_engine(
+def _exchange_engine(
     *, hand_a: tuple[int, ...], hand_b: tuple[int, ...], prepare=None
 ):
-    """5 座构造局面：座位 0 = 鲁肃，座位 1/2 交换手牌，座位 3 = 人类（第三方）。
+    """5 座构造局面：座位 1/2 交换手牌，座位 3 = 人类（第三方）。
 
-    座位 0 从出牌阶段起步（``phase=PLAY``），故交换只由【缔盟】的 effect 搬牌。
-    ``prepare(engine, state)`` 在提交【缔盟】**之前**跑（明置这类事实必须先在记录流里）。
+    ``prepare(engine, state)`` 在交换**之前**跑（明置这类事实必须先在记录流里）。
+    交换本身由 :func:`_swap_legs` 造出（见它的说明：这是**旧形状**，读取面仍要认）。
     """
     mine = (_card("slash"), _card("dodge"))
     seats = [
@@ -167,21 +127,17 @@ def _dimeng_engine(
         phase=Phase.PLAY,
     )
     engine = Engine.from_state(state, seed=7)
-    players = [_LuSu((1, 2)), _Decline(), _Decline(), _Decline()]
-    _drive(engine, players, _play_idle)
+    # 先让引擎自己走到第一个询问（回合开始 / 阶段时机因此真的落进记录流——叙事只从
+    # 第一个 ``TURN_START`` 之后开讲；这里**不提交**任何应答）。
+    for _ in range(2000):
+        if engine.pending is not None:
+            break
+        engine._step()
+    else:
+        raise AssertionError("推进上限内没有到达第一个询问")
     if prepare is not None:
         prepare(engine, state)
-    query = engine.pending
-    assert query is not None
-    engine.submit(
-        ActivateSkill(
-            skill_id=DIMENG,
-            picks=(),
-            choices=("seat:1", "seat:2"),
-            answers_seq=query.seq,
-        )
-    )
-    _drive(engine, players, _play_idle)
+    _swap_legs(engine, 1, 2)
     return engine, state, mine
 
 
@@ -249,7 +205,7 @@ def _faces_absent(payload: dict, cards) -> None:  # noqa: ANN001
 def test_a_third_party_sees_only_card_counts_while_the_hands_go_through_processing() -> None:
     hand_a = (_card("ex_nihilo"),)
     hand_b = (_card("duel"), _card("peach"))
-    engine, _state, _mine = _dimeng_engine(hand_a=hand_a, hand_b=hand_b)
+    engine, _state, _mine = _exchange_engine(hand_a=hand_a, hand_b=hand_b)
     first, second = _exchange_moves(engine)
     assert len(first) == 2 and len(second) == 2, "交换 = 两次扣置 + 两次回手"
 
@@ -281,7 +237,7 @@ def test_the_giver_does_not_see_their_own_exchanged_card_in_the_effect_area() ->
     """票面「不按查看者身份开洞」：扣置那一腿对**本人也**只给张数；回手腿给收到的人。"""
     hand_a = (_card("ex_nihilo"),)
     hand_b = (_card("duel"), _card("peach"))
-    engine, _state, _mine = _dimeng_engine(hand_a=hand_a, hand_b=hand_b)
+    engine, _state, _mine = _exchange_engine(hand_a=hand_a, hand_b=hand_b)
     first, second = _exchange_moves(engine)
     payload = _view(_session_for(engine, human_seat=1))
     shown = {
@@ -318,7 +274,7 @@ def test_a_public_face_hand_card_stays_face_up_through_the_exchange() -> None:
     revealed = _card("duel")
     hand_a = (revealed,)
     hand_b = (_card("peach"),)
-    engine, state, _mine = _dimeng_engine(
+    engine, state, _mine = _exchange_engine(
         hand_a=hand_a,
         hand_b=hand_b,
         # 生产写入口（不是直接改 state.card_tags）；在交换**之前**落——明置是
@@ -373,7 +329,7 @@ def test_the_event_stream_names_the_public_card_and_counts_the_hidden_one() -> N
     revealed = _card("duel")
     hand_a = (revealed,)
     hand_b = (_card("peach"),)
-    engine, _state, _mine = _dimeng_engine(
+    engine, _state, _mine = _exchange_engine(
         hand_a=hand_a,
         hand_b=hand_b,
         prepare=lambda e, _st: e.mark_card_face_public(revealed, owner=1),
@@ -645,13 +601,13 @@ def _payload_bytes(engine: Engine, *, human_seat: int) -> str:
 def test_replaying_the_same_exchange_twice_is_byte_identical() -> None:
     hand_a = (_card("ex_nihilo"),)
     hand_b = (_card("duel"), _card("peach"))
-    engine, _state, _mine = _dimeng_engine(hand_a=hand_a, hand_b=hand_b)
+    engine, _state, _mine = _exchange_engine(hand_a=hand_a, hand_b=hand_b)
     first = _payload_bytes(engine, human_seat=3)
     second = _payload_bytes(engine, human_seat=3)
     assert first == second, "纯函数：同一条记录流两次下发逐字节一致"
 
     # 从同一份构造局面重跑一遍（不是复用同一个引擎）：交换的落点 / 可见性一致。
-    replay, _state2, _mine2 = _dimeng_engine(hand_a=hand_a, hand_b=hand_b)
+    replay, _state2, _mine2 = _exchange_engine(hand_a=hand_a, hand_b=hand_b)
     assert _payload_bytes(replay, human_seat=3) == first, (
         "同一构造局面重放的下发视图逐字节一致"
     )
@@ -668,7 +624,7 @@ def test_a_mixed_hand_keeps_the_public_card_face_and_counts_the_rest() -> None:
     normal = _cards("slash")[1]  # 与座位 0 的手牌不重（构造局面要求一张牌只在一个区）
     hand_a = (revealed, normal)
     hand_b = (_card("peach"),)
-    engine, _state, _mine = _dimeng_engine(
+    engine, _state, _mine = _exchange_engine(
         hand_a=hand_a,
         hand_b=hand_b,
         prepare=lambda e, st: _mark_public(e, st, revealed, owner=1),
@@ -727,7 +683,7 @@ def test_the_new_view_field_never_reaches_the_record_stream() -> None:
     判据走**真实产出路径**：引擎的 canonical journal（``Engine.journal()``）与询问的
     ``model_dump`` 里都不许出现这个键；同一局的下发视图里它却真的有值（不是空转）。
     """
-    engine, state, _mine = _dimeng_engine(
+    engine, state, _mine = _exchange_engine(
         hand_a=(_card("ex_nihilo"),), hand_b=(_card("duel"),)
     )
     assert "processing_concealed" not in engine.journal(), (

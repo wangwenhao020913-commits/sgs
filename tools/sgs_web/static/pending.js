@@ -866,7 +866,8 @@ function renderActivationFace(pending, actions) {
       label.className = "hero-card-row-name";
       label.textContent = name;
       row.appendChild(label);
-      // 描述是 `descriptions.json` 的原文（服务端下发，界面不裁剪）——缺省时只画技能名。
+      // 描述由服务端下发，且**已裁掉**「本仓实现 / 本仓裁定…」注记（与详情页同一口径）——
+      // 界面不裁剪（`skill_catalog.py`：前端零正则）；缺省时只画技能名。
       const description = (named && named.description) || (skill && skill.description);
       if (description) {
         const body = document.createElement("div");

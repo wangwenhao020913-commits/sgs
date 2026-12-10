@@ -1,7 +1,7 @@
 """变化事件（delta）的载荷类型：一次状态变化的纯事实（票 06 §2 / §3）。
 
 ``delta_type`` 是记录流 schema 的一部分，后补会动事件版本，所以即使 M1 的骨架期只用得到
-``card_move`` 也先建位。现有 24 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
+``card_move`` 也先建位。现有 25 种（M5 时 11 种）：M1 的八种（``card_move`` / ``hp_change`` /
 ``chained_change`` / ``wine_change`` / ``card_reveal`` / ``deck_shuffle`` /
 ``identity_deal`` / ``identity_reveal``）之后，``chained_change``（M5-03 横置）、
 ``wine_change``（M5-04 酒）与 ``card_reveal``（M5-06 火攻亮牌）都是就地追加；M6 票 04 再
@@ -14,6 +14,10 @@
 ``card_reveal`` / ``deck_reveal`` 自此**只读旧录像**、新代码不再 emit）。记录层
 （``engine``）在这些模型上**继承**出带 ``seq`` / ``frame_id`` / ``depth`` 的记录子类，
 从而 JSON 是平铺的。
+
+bingshi-shi-lusu 票 04 追加 ``hand_swap``（**交换手牌**：两名角色的手牌同时离开、同时
+到达的**一次**操作；载荷只有座位与张数，见 :class:`HandSwapDelta`）。它是"一次交换事件"
+的公开事实，**不**替代任何 ``card_move``——交换内部的四步不落 ``card_move``。
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ __all__ = [
     "ChargePointDelta",
     "DeckRevealDelta",
     "FlippedChangeDelta",
+    "HandSwapDelta",
     "MarkerChangeDelta",
     "DeckShuffleDelta",
     "Delta",
@@ -153,6 +158,39 @@ class CardEventDelta(_FrozenModel):
     product: CardRef
     sources: tuple[SourceRef, ...]
     skill_id: str | None
+
+
+class HandSwapDelta(_FrozenModel):
+    """两名角色的手牌**一次原子交换**（bingshi-shi-lusu 票 04；引擎原语
+    :meth:`~sgs.engine.Engine.exchange_hands`）。
+
+    交换的内部仍是四步搬运（a 手牌 → 处理区、b 手牌 → 处理区、a 的手牌 → b 的手牌、
+    b 的手牌 → a 的手牌），并按**两段各自同时**登记成两条操作：扣置段（双方同时失去，
+    此刻双方手牌都空）与获得段（双方同时获得）各派发一次 ``MOVE_AFTER``——【连营】一类
+    「失去牌后」的触发因此能在扣置段结算（用户 2026-12-12 的口径）。四步都
+    **不落 ``card_move``**（票面 §1：交换不亮出任何牌面），这条 delta 是那次交换在记录流
+    里**唯一**的事实。
+
+    **只有计数，没有牌 id / 牌面 / 花色 / 点数**——这是"不泄露"的机械保证（票面 §3.3）：
+    类型上就没有放 ``cards`` 的地方，任何读者都不可能从这一条里读到交换了哪几张牌。
+    公开的是"谁和谁换了、各几张"：``a_lost`` = a 失去的张数 = b 获得的张数；``a_gained``
+    = a 获得的张数 = b 失去的张数（``b_lost`` / ``b_gained`` 是同一份事实的另一侧）。
+    两侧都空手牌 ⇒ 四个计数全 0，照落一条（「交换了但都没牌」是合法事件）。
+
+    与 :class:`CardMoveDelta` 并列而不是复用它：一次移动只有**一个**方向与一个来源区，
+    而交换是"两边同时、双向"；硬塞进 ``card_move`` 就会在载荷里带上牌 id（正是本票要
+    消掉的泄露面），也会让前端把一次交换画成四条飞行。
+    """
+
+    delta_type: Literal["hand_swap"] = "hand_swap"
+    a: int
+    b: int
+    a_lost: int
+    """a 失去的张数（= b 获得的张数）。"""
+    a_gained: int
+    """a 获得的张数（= b 失去的张数）。"""
+    b_lost: int
+    b_gained: int
 
 
 class HpChangeDelta(_FrozenModel):
@@ -560,6 +598,7 @@ class TurnChangeDelta(_FrozenModel):
 Delta = Annotated[
     CardMoveDelta
     | CardEventDelta
+    | HandSwapDelta
     | ArmorChangeDelta
     | ChargePointDelta
     | HpChangeDelta

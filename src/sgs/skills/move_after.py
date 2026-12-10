@@ -159,12 +159,122 @@ class MoveStep:
 
 
 @dataclass(frozen=True, slots=True)
+class ZoneCards:
+    """**一个区里的一批牌**（事件事实的一格；bingshi-shi-lusu 票 06）。
+
+    区 + 牌按发生序；``zone`` 是 :class:`~sgs.state.Zone` 枚举（手牌 / 装备 / 判定 /
+    武将牌上的区都能出现——**事实层记全部区**，"失去"的规则判据另算）。
+    """
+
+    zone: Zone
+    cards: tuple[CardRef, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CharacterDelta:
+    """**一个角色**（按 ``uid``）在这条操作里的得失事实（bingshi-shi-lusu 票 06）。
+
+    用户 2026-12-13 第 2 条：不仅要数"有几个角色"，还要知道**每个角色分别失去了什么**
+    （装备区一张 + 判定区一张 + 手牌一张……），获得同理。
+
+    - ``lost``：来源区属于该角色的每一步，按**来源区**分组（含判定区 / 武将牌上的区）；
+    - ``gained``：目标区属于该角色的每一步，按**目标区**分组；
+    - ``hand_after``：操作末态的手牌数（派发**之前**定格；窗口 #3 的"事件时点"判据）；
+    - 共享区（牌堆 / 弃牌堆 / 处理区）不进任何角色——"进出共享区"由另一侧的区表达。
+
+    ``lost`` 是**事实**，不是"失去"：判定区 / 武将牌上的区离开照记，但
+    :func:`lost_cards` 的判据（手牌 / 装备 ∧ 末态不在自己的手牌 / 装备区）只挑它认得的那几档。
+    """
+
+    uid: int
+    lost: tuple[ZoneCards, ...] = ()
+    gained: tuple[ZoneCards, ...] = ()
+    hand_after: int | None = None
+    judged_lost: tuple[CardRef, ...] = ()
+    """按**规则判据**（手牌 / 装备 ∧ 末态不在自己的手牌 / 装备区）判定的失去牌。
+
+    与 ``lost``（事实：按来源区记全部区）分开：判定区 / 武将牌上的区离开算 ``lost``、
+    不算 ``judged_lost``。弘援② 的"一次性失去 ≥2 张"读这一格。
+    """
+
+    def lost_cards(self, zone: Zone | None = None) -> tuple[CardRef, ...]:
+        """该角色在 ``zone``（缺省 = 全部来源区）失去的牌（事实层，含判定区）。"""
+        return tuple(
+            card
+            for group in self.lost
+            if zone is None or group.zone is zone
+            for card in group.cards
+        )
+
+    def gained_cards(self, zone: Zone | None = None) -> tuple[CardRef, ...]:
+        """该角色在 ``zone``（缺省 = 全部目标区）获得的牌（事实层）。"""
+        return tuple(
+            card
+            for group in self.gained
+            if zone is None or group.zone is zone
+            for card in group.cards
+        )
+
+
+def character_deltas(
+    state: GameState, steps: tuple[MoveStep, ...]
+) -> tuple[CharacterDelta, ...]:
+    """把一条操作的全部步骤折成**按角色（uid）、按区**的事实（bingshi-shi-lusu 票 06）。
+
+    在 ``Engine._operation_event`` 里、派发**之前**算一次：``hand_after`` 因此是"事件时点"
+    的定格，后续插入结算改不动它。座位 → uid 的换算走 :meth:`GameState.uid_of`。
+    """
+    lost: dict[int, dict[Zone, list[CardRef]]] = {}
+    gained: dict[int, dict[Zone, list[CardRef]]] = {}
+    uids: set[int] = set()
+    for step in steps:
+        from_seat = step.from_zone.seat
+        if from_seat is not None:
+            uid = state.uid_of(int(from_seat))
+            uids.add(uid)
+            bucket = lost.setdefault(uid, {})
+            bucket.setdefault(step.from_zone.zone, []).extend(step.cards)
+        to_seat = step.to_zone.seat
+        if to_seat is not None:
+            uid = state.uid_of(int(to_seat))
+            uids.add(uid)
+            bucket = gained.setdefault(uid, {})
+            bucket.setdefault(step.to_zone.zone, []).extend(step.cards)
+    out: list[CharacterDelta] = []
+    for uid in sorted(uids):
+        seat = state.seat_of(uid)
+        hand_after = None if seat is None else len(state.player(seat).hand)
+        judged = (
+            ()
+            if seat is None
+            else tuple(card for card, _step in _loss_sources_seat(steps, seat))
+        )
+        out.append(
+            CharacterDelta(
+                uid=uid,
+                lost=tuple(
+                    ZoneCards(zone=zone, cards=tuple(cards))
+                    for zone, cards in lost.get(uid, {}).items()
+                ),
+                gained=tuple(
+                    ZoneCards(zone=zone, cards=tuple(cards))
+                    for zone, cards in gained.get(uid, {}).items()
+                ),
+                hand_after=hand_after,
+                judged_lost=judged,
+            )
+        )
+    return tuple(out)
+
+
+@dataclass(frozen=True, slots=True)
 class MoveOperation:
     """**一次移动操作**（shan-shenzhaoyun 票 03 / spec §2.3）：帧私有，不进记录流。
 
     ``cause`` = 这次操作**发出时**的起因（引擎的 ``_active_cause``；没有起因时为
     ``None``），``actor`` = 这次操作的操使者（``begin_operation`` 收到的那一个），
-    ``moves`` = 全部移动（发生序：跨区分组按来源区首次出现的先后、顶替先旧后新）。
+    ``moves`` = 全部移动（发生序：跨区分组按来源区首次出现的先后、顶替先旧后新），
+    ``facts`` = **按角色、按区**的得失事实（票 06；见 :class:`CharacterDelta`）。
 
     它是"一次失去 N 张"的载体（票 04 的 ``loses_card`` 读**操作末态**）：判据遍历
     :func:`operation_steps`，而不是只看 ``MoveEvent`` 的首条兼容字段。今天读全部步骤的判据：
@@ -175,11 +285,29 @@ class MoveOperation:
     cause: Cause | None
     actor: int | None
     moves: tuple[MoveStep, ...]
+    facts: tuple[CharacterDelta, ...] = ()
+    """**按角色（uid）、按区**的得失事实（票 06；缺省 ``()`` = 手工构造的载荷没有定格）。
+
+    引擎在派发**之前**算一次（:func:`character_deltas`）。``hand_after`` 是窗口 #3 的
+    "事件时点"手牌定格：派发环逐座位推进，座位 1 的钩子（【弘援】/【明哲】一类）可能把
+    座位 2 的手牌**补回来**，"失去最后一张手牌"这个事实不能因此翻假。
+    """
 
     @property
     def card_ids(self) -> tuple[int, ...]:
         """全部步骤涉及的实体牌 id（发生序、去重前——同一张牌在操作里只会出现一次）。"""
         return tuple(card_id for step in self.moves for card_id in step.card_ids)
+
+    def by_uid(self, uid: int) -> CharacterDelta | None:
+        """按**角色 ID** 取这一格事实（没有该角色 ⇒ ``None``）。"""
+        for delta in self.facts:
+            if int(delta.uid) == int(uid):
+                return delta
+        return None
+
+    def uids(self) -> tuple[int, ...]:
+        """本条操作涉及的全部角色（uid，升序）。"""
+        return tuple(int(delta.uid) for delta in self.facts)
 
     @property
     def first(self) -> MoveStep | None:
@@ -469,6 +597,13 @@ def gains_card(event: MoveEvent | None, seat: int) -> bool:
 def _loss_sources(
     event: MoveEvent | None, seat: int
 ) -> tuple[tuple[CardRef, MoveStep], ...]:
+    """这条操作对 ``seat`` 构成的每一次「失去」（见 :func:`_loss_sources_seat`）。"""
+    return _loss_sources_seat(operation_steps(event), seat)
+
+
+def _loss_sources_seat(
+    steps: tuple[MoveStep, ...], seat: int
+) -> tuple[tuple[CardRef, MoveStep], ...]:
     """这条操作对 ``seat`` 构成的每一次「失去」：``(牌, 它离开手牌 / 装备区的那一步)``。
 
     **判据 = 操作末态**（spec D4；shan-shenzhaoyun 票 04）。一张牌算失去，当且仅当：
@@ -486,7 +621,6 @@ def _loss_sources(
     返回的步骤用于按来源区分类（【枭姬】数装备张数、界【连营】数手牌张数、【弘援】② 数
     一次失去的总张数）。
     """
-    steps = operation_steps(event)
     if not steps:
         return ()
     # 每张牌在这条操作里的**末态**（含它的最后一步的 to_zone）。
@@ -552,6 +686,26 @@ def loses_card(event: MoveEvent | None, seat: int) -> bool:
     账本行 = `开发文档/06` §5.53。**偏差**：旧口径「从装备区离开一律算失去」被本条取代。
     """
     return bool(lost_cards(event, seat))
+
+
+def hand_count_after(event: MoveEvent | None, uid: int) -> int | None:
+    """这条操作**末态**时该角色（**uid**）的手牌数；``None`` = 事件没带定格（手工载荷）。
+
+    "失去最后一张手牌"（【连营】/【空城】一类）是**事件时点**的事实，判据必须读它而不是
+    读活状态：派发环逐座位推进，前一个座位的钩子可以插入结算，把后一个座位的手牌补回来
+    （【弘援】/【明哲】），活状态那时已经不是"失去瞬间"了。
+
+    定格由 ``Engine._operation_event`` 在派发前一次算好（``MoveOperation.facts`` 的
+    ``hand_after``，票 06 起按 **uid** 归位，与事件事实同一份）；缺省载荷返回 ``None``，
+    调用方回落到 :attr:`GameState` 的活状态。
+    """
+    operation = getattr(event, "operation", None)
+    if operation is None:
+        return None
+    delta = operation.by_uid(int(uid))
+    if delta is None:
+        return None
+    return delta.hand_after
 
 
 def _qingjian_condition(host: Any, frame: Any) -> bool:
@@ -747,12 +901,20 @@ def _emptied_hand(state: GameState, move: MoveEvent, owner: int) -> bool:
     去向仍在本人的手牌区 ⇒ 不算——重排 / 上装备；交给别人的手牌照算）∧ **操作结束后**
     ``hand`` 为空。判定读操作末态：全部移动已经在派发之前跑完，故"手牌为空"就是操作末态。
 
+    "末态"取**派发前定格**的那一份（:func:`hand_count_after`，票 04 的补正）：同一个派发里
+    前一个座位的钩子可能插入结算、把这张手牌补回来，而"失去最后一张手牌"是**事件时点**
+    的事实，不随之后的结算翻案（用户 2026-12-12 的【缔盟】报障）。缺省载荷（没有定格）
+    才回落活状态。
+
     **只认技能持有者本人**（票 14 §2）：来源座位取 ``step.from_zone.seat``（"归属"
     ``owner`` 在【顺手牵羊】一类里写的是**拿走牌的人**），它必须等于 ``owner``——否则别人
     掉光手牌会把陆逊的【连营】点亮。
     """
     if not lost_cards(move, owner, zone=Zone.HAND):
         return False
+    frozen = hand_count_after(move, state.uid_of(owner))
+    if frozen is not None:
+        return frozen == 0
     return not state.player(owner).hand
 
 

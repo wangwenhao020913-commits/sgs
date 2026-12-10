@@ -839,6 +839,164 @@ def test_the_display_hold_rate_comes_from_anim_ini_and_clamps_at_the_reader() ->
     assert "缺" in probed["missing"]["note"], f"缺键照既有规矩提示缺项：{probed['missing']}"
 
 
+_SWAP_PLAN_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const staticPath = (name) => `tools/sgs_web/static/${name}`;
+const iniText = readFileSync(staticPath("anim.ini"), "utf8");
+const rect = { left: 100, top: 200, right: 180, bottom: 324, width: 80, height: 124 };
+
+function makeNode(className = "", children = [], attrs = {}) {
+  return {
+    className,
+    children,
+    style: {},
+    textContent: "",
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    classList: {
+      add() {},
+      remove() {},
+      toggle() {},
+      contains: (name) => String(className).split(/\s+/).includes(name),
+    },
+    getBoundingClientRect: () => rect,
+    appendChild() {},
+  };
+}
+
+const nodes = {
+  "t-hand": makeNode("hand"),
+  "t-self-seat": makeNode("seat"),
+  "t-seats": makeNode("seats", [1, 2].map((seat) => makeNode(
+    "seat", [makeNode("seat-foot", [makeNode("small")])], { "data-seat": String(seat) },
+  ))),
+  "t-anim-flights": makeNode("layer"),
+  "t-processing": makeNode("processing"),
+};
+const context = vm.createContext({
+  console,
+  setTimeout,
+  clearTimeout,
+  fetch: async () => ({ ok: true, text: async () => iniText }),
+  document: {
+    getElementById: (id) => nodes[id] || null,
+    createElement: () => makeNode(),
+  },
+});
+context.globalThis = context;
+context.window = context;
+context.$ = (id) => context.document.getElementById(id);
+// `nodeHasClass` 是 `table.js` 的 DOM 小工具（与 `anim.js` 同一全局作用域）；本探针只喂
+// `anim.js`，故按它的实现补一个同语义的：只看 `classList.contains` / `className` 分词。
+context.nodeHasClass = (node, name) => Boolean(
+  node
+  && ((node.classList && node.classList.contains(name))
+    || String(node.className || "").split(/\s+/).includes(name)),
+);
+context.state = { liveView: null, view: null };
+vm.runInContext(readFileSync(staticPath("anim.js"), "utf8"), context, { filename: "anim.js" });
+
+const record = {
+  kind: "delta",
+  delta_type: "hand_swap",
+  seq: 9,
+  a: 1,
+  b: 2,
+  a_lost: 2,
+  a_gained: 1,
+  b_lost: 1,
+  b_gained: 2,
+  swap_out: [{ card_id: 11 }, { card_id: 12 }],
+  swap_in: [{ card_id: 21 }],
+};
+const spectatorRecord = {
+  kind: "delta", delta_type: "hand_swap", seq: 9, a: 1, b: 2,
+  a_lost: 2, a_gained: 1, b_lost: 1, b_gained: 2,
+};
+
+function planFor(seat, payload) {
+  context.state = {
+    liveView: { snapshot: { seat, self_hand: [{ card_id: 11 }, { card_id: 12 }] } },
+    view: null,
+  };
+  return vm.runInContext(`animPlanSwap(${JSON.stringify(payload)}, 100)`, context);
+}
+
+function summarize(plan) {
+  return plan.legs.map((leg) => ({
+    from: leg.fromSeat,
+    to: leg.toSeat,
+    cards: leg.cards.map((card) => card && card.card_id),
+    hidden: leg.hidden,
+    reveals: leg.reveals,
+  }));
+}
+
+const spectator = planFor(0, spectatorRecord);
+process.stdout.write(JSON.stringify({
+  spectator: summarize(spectator),
+  participantA: summarize(planFor(1, record)),
+  participantB: summarize(planFor(2, record)),
+  duration: spectator.duration,
+}));
+"""
+
+
+def _swap_plan_probe() -> dict:
+    """跑真 `anim.js` 的 `animPlanSwap`（三种视角的腿：牌面 / 牌背 / 落地翻开）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "swap_plan_probe.mjs"
+        probe.write_text(_SWAP_PLAN_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"交换飞行探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_swap_flight_shows_faces_only_to_the_two_participants() -> None:
+    """票 04 的交换动画：**严格按可见性**画两条腿（牌面 / 牌背 / 落地翻开）。
+
+    - **旁观者**：两条腿全是牌背（`hidden` 且没有牌面）——"双方未知手牌同时移动到另一方"；
+    - **参与方**：自己交出的那一腿是自己的**名牌**；换进来的那一腿仍是牌背，`reveals`
+      为真（落地那一刻才用服务端只发给本人的 `swap_in` 把牌面补进手牌）；
+    - 第三人拿到的记录里没有 `swap_out` / `swap_in`（服务端裁剪），故连一张正面都画不出。
+    """
+    probed = _swap_plan_probe()
+    spectator = probed["spectator"]
+    assert [(leg["from"], leg["to"]) for leg in spectator] == [(1, 2), (2, 1)], spectator
+    assert all(leg["hidden"] and leg["cards"] == [] for leg in spectator), spectator
+    assert not any(leg["reveals"] for leg in spectator), "旁观者的交换不翻牌"
+
+    for seat, name, outward in ((1, "participantA", (1, 2)), (2, "participantB", (2, 1))):
+        legs = probed[name]
+        assert [(leg["from"], leg["to"]) for leg in legs] == [(1, 2), (2, 1)], legs
+        mine = [leg for leg in legs if leg["from"] == seat][0]
+        theirs = [leg for leg in legs if leg["from"] != seat][0]
+        assert mine["hidden"] is False and mine["cards"] == [11, 12], (
+            f"座位 {seat} 自己交出的牌要画名牌：{mine}"
+        )
+        assert theirs["hidden"] is True and theirs["cards"] == [], (
+            f"对面交出的牌对座位 {seat} 是未知的（牌背）：{theirs}"
+        )
+        assert mine["reveals"] is False and theirs["reveals"] is True, (
+            f"只有换**进**来的那一腿落地翻开：{legs}"
+        )
+
+
 def test_the_full_log_tells_show_from_reveal_and_keeps_old_card_reveal_readable() -> None:
     """票 07：完整档 `describeRecord`——`show` 写「展示」、进处理区的亮出写「亮出」。
 

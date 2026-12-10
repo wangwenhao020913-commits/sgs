@@ -128,6 +128,7 @@ from sgs_web.projection import (  # noqa: E402
     decorate_records_captions,
     decorate_records_designations,
     decorate_records_holds,
+    decorate_records_swap_faces,
     issued_manifest,
     live_tag_deltas_after,
     life_loss_events_after,
@@ -1080,6 +1081,15 @@ class GameRegistry:
         # 标签 delta 仍不进人类记录流（`visible_record` 裁掉）；这张牌的**可见**增删
         # 另走展示通道，前端据此逐事件更新 live view，不必等下一次询问。
         decorate_records_card_tags(records, session.engine.state, session.human_seat)
+        # bingshi-shi-lusu 票 04：交换手牌 = 一次原子操作 ⇒ 给**参与交换的本人**补一份
+        # 「换出 / 换入的是哪几张」（网页载荷专用：引擎记录流里那条 `hand_swap` 仍然只有
+        # 计数；第三人一个键都拿不到 ⇒ 动画只能画牌背，与「不泄露」一致）。
+        decorate_records_swap_faces(
+            records,
+            session.engine.hand_swap_faces,
+            viewer=session.human_seat,
+            state=session.engine.state,
+        )
         # stage-caption 票 02：舞台题名——与 `tags` 同一姿态贴到**网页载荷**的牌上。
         # 事实来源是引擎侧只增缓冲 `Engine.stage_causes`（票 01：技能实例 / 起因牌 /
         # 目标 / 承载帧 kind，记录流里都没有这几样）。键 = 记录自己的 `seq`。
@@ -1143,6 +1153,9 @@ class GameRegistry:
                 activations=session.engine.skill_activations,
                 # 应答指向的询问可能早于本批游标 ⇒ 应答者表取**全量**那一份。
                 query_actors=query_actors,
+                # 排队面上点中的技能还能取消 ⇒ 记录流那条点选不算发动（用户 2026-12-13）；
+                # 真发动由引擎在效果开跑时补记的那一条出事件。
+                queue_face_queries=session.engine.queue_face_queries,
             ),
             # damage-fx 票 02：伤害事实是**第二条派生通道**，与 `skill_events` 同姿态——
             # 事实来源是引擎的只增缓冲 `Engine.damage_events`（票 01），共用同一个 `after`
@@ -1220,6 +1233,14 @@ class GameRegistry:
         才喂**整条**记录流（保住轮次 / 阶段 / 亮牌帧这些跨批上下文），之后只喂尾部窗口。
         """
         cursor = session.narrative_cursor
+        # 票 08：事件流也吃引擎的**技能发动缓冲**（锁定技 / 强制段 / 转化技在记录流里没有
+        # `ActivateSkill`，旧事件流因此整段没有"发动【X】"行）。缓冲只增，游标按**发动号**
+        # 去重，传全量即可。
+        #
+        # 用户 2026-12-13：**排队面**（多候选面）上点中的技能还能在它自己的流程里取消 ⇒
+        # 记录流那条已接受的 `ActivateSkill` 不算"发动"，一并把那些询问的 seq 交给生成器；
+        # 真发动由引擎在效果真的开跑时补记的那一条出行（取消掉的一条都不出）。
+        activations = session.engine.skill_activations
         if not isinstance(cursor, NarrativeCursor) or not cursor.accepts(
             viewer=session.human_seat,
             heroes=session.hero_assignments,
@@ -1230,10 +1251,18 @@ class GameRegistry:
                 heroes=session.hero_assignments,
                 pack_id=session.pack.pack_id,
             )
-            cursor.extend(batch.records)
+            cursor.extend(
+                batch.records,
+                activations=activations,
+                queue_face_queries=session.engine.queue_face_queries,
+            )
             session.narrative_cursor = cursor
         else:
-            cursor.extend(batch.tail)
+            cursor.extend(
+                batch.tail,
+                activations=activations,
+                queue_face_queries=session.engine.queue_face_queries,
+            )
         return cursor.entries_after(after)
 
     # -- 应答 ---------------------------------------------------------------

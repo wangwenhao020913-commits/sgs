@@ -45,7 +45,7 @@ from .catalog import (
     hero_card_zone_key,
 )
 from .flow import FlowAnswers, PickCards, SkillFlow, zero_step_effect
-from .move_after import MoveEvent, loses_card, lost_cards, move_event
+from .move_after import MoveEvent, hand_count_after, loses_card, lost_cards, move_event
 
 __all__ = [
     "JIE_LIANYING",
@@ -173,12 +173,21 @@ def _lost_last_hand(move: MoveEvent | None, owner: int) -> int:
 
 
 def _lianying_condition(host: Any, frame: Any) -> bool:
-    """触发条件：失去最后的手牌后、且 X > 0（X = 0 不发动，连"是否发动"都不问）。"""
+    """触发条件：失去最后的手牌后、且 X > 0（X = 0 不发动，连"是否发动"都不问）。
+
+    "手牌为空"读 :func:`~sgs.skills.move_after.hand_count_after` 的**派发前定格**：同一次
+    派发里前一个座位的钩子（【弘援】/【明哲】）可以插入结算，把刚失去的手牌补回来
+    （用户 2026-12-12 的【缔盟】报障）——"失去最后一张手牌"是事件时点的事实，不因此翻假。
+    """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
-    if _lost_last_hand(move_event(frame), owner) <= 0:
+    move = move_event(frame)
+    if _lost_last_hand(move, owner) <= 0:
         return False
+    frozen = hand_count_after(move, host.state.uid_of(owner))
+    if frozen is not None:
+        return frozen == 0
     return not host.state.player(owner).hand
 
 

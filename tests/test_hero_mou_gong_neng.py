@@ -127,8 +127,15 @@ class Scripted:
 
 
 def _confirm(query, *, skill: str):
-    """确认步（单选项 + 放弃）：``skill`` = ``hongyuan:activate_loss`` 一类。"""
-    if query.kind != "SELECT_OPTION" or str(getattr(query, "skill_id", "")) != skill:
+    """确认步（单选项 + 放弃）：``skill`` = ``hongyuan:activate_loss`` 一类。
+
+    票 06 起按**主体**展开的步骤会在末尾多一段 ``:<uid>``（两次同事件触发各自缓存答案）；
+    匹配按前缀，故两种形状都认。
+    """
+    if query.kind != "SELECT_OPTION":
+        return None
+    actual = str(getattr(query, "skill_id", ""))
+    if actual != skill and not actual.startswith(f"{skill}:"):
         return None
     return _find(query, lambda a: isinstance(a, SelectOption))
 
@@ -301,7 +308,7 @@ def test_hongyuan_second_clause_costs_a_charge_point_and_draws_two_for_the_loser
     query = next(
         q
         for q in holder.seen
-        if str(getattr(q, "skill_id", "")) == "hongyuan:activate_loss"
+        if str(getattr(q, "skill_id", "")).startswith("hongyuan:activate_loss")
     )
     assert query.kind == "SELECT_OPTION" and query.actor == 1
     assert engine.state.player(1).charge_points == 0
@@ -390,7 +397,9 @@ def test_hongyuan_goes_gain_first_and_skips_the_loss_clause_when_the_last_point_
     def answer(query):
         skill_id = str(getattr(query, "skill_id", ""))
         asked.append(skill_id)
-        if query.kind == "SELECT_OPTION" and skill_id == "hongyuan:activate_gain":
+        if query.kind == "SELECT_OPTION" and skill_id.startswith(
+            "hongyuan:activate_gain"
+        ):
             return _find(
                 query,
                 lambda action: isinstance(action, SelectOption)
@@ -424,7 +433,9 @@ def test_hongyuan_asks_both_clauses_when_the_pool_can_pay_twice() -> None:
     def answer(query):
         skill_id = str(getattr(query, "skill_id", ""))
         asked.append(skill_id)
-        if query.kind == "SELECT_OPTION" and skill_id == "hongyuan:activate_gain":
+        if query.kind == "SELECT_OPTION" and skill_id.startswith(
+            "hongyuan:activate_gain"
+        ):
             return _find(
                 query,
                 lambda action: isinstance(action, SelectOption)
@@ -432,7 +443,9 @@ def test_hongyuan_asks_both_clauses_when_the_pool_can_pay_twice() -> None:
             )
         if query.kind == "SELECT_OPTIONS" and skill_id.startswith("hongyuan:seat"):
             return SelectOptions(choices=("seat:1",), answers_seq=query.seq)
-        if query.kind == "SELECT_OPTION" and skill_id == "hongyuan:activate_loss":
+        if query.kind == "SELECT_OPTION" and skill_id.startswith(
+            "hongyuan:activate_loss"
+        ):
             return _find(
                 query,
                 lambda action: isinstance(action, SelectOption)
@@ -444,8 +457,8 @@ def test_hongyuan_asks_both_clauses_when_the_pool_can_pay_twice() -> None:
     _drive_pending(engine, answer)
     assert [item for item in asked if item.startswith("hongyuan:activate")] == [
         "hongyuan:activate_gain",
-        "hongyuan:activate_loss",
-    ], "一个事件、不分先后 ⇒ 按技能文本顺序先①再②"
+        "hongyuan:activate_loss:0",
+    ], "一个事件、不分先后 ⇒ 按技能文本顺序先①再②（② 按主体展开、末尾带 uid）"
     assert engine.state.player(1).charge_points == 0, "两条各花 1 点"
 
 
@@ -502,7 +515,9 @@ def test_hongyuan_second_clause_counts_a_cross_zone_operation_as_one_two_card_lo
     def answer(query):
         skill_id = str(getattr(query, "skill_id", ""))
         asked.append(skill_id)
-        if query.kind == "SELECT_OPTION" and skill_id == "hongyuan:activate_loss":
+        if query.kind == "SELECT_OPTION" and skill_id.startswith(
+            "hongyuan:activate_loss"
+        ):
             return _find(
                 query,
                 lambda action: isinstance(action, SelectOption)
@@ -511,7 +526,9 @@ def test_hongyuan_second_clause_counts_a_cross_zone_operation_as_one_two_card_lo
         raise AssertionError(f"意外的询问：{query.kind} {skill_id}")
 
     _drive_pending(engine, answer)
-    assert "hongyuan:activate_loss" in asked, "跨区一次性失去 2 张 ⇒ ② 被问一次"
+    assert any(item.startswith("hongyuan:activate_loss") for item in asked), (
+        "跨区一次性失去 2 张 ⇒ ② 被问一次"
+    )
     assert engine.state.player(1).charge_points == 0, "② 花了 1 点"
     assert len(engine.state.player(0).hand) == 2, "② 令失去牌的角色摸两张"
 

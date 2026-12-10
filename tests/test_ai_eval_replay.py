@@ -83,8 +83,13 @@ def _tampered_run(tmp_path: Path) -> Path:
     return runs
 
 
-def _save_full_ai_run(runs_dir: Path, *, seed: int = 4248, players: int = 5) -> str:
-    """现场录一局全 AI 对局（不依赖 `.scratch/`，也不把大录像塞进仓）。"""
+def _save_full_ai_run(runs_dir: Path, *, seed: int = 4271, players: int = 5) -> str:
+    """现场录一局全 AI 对局（不依赖 `.scratch/`，也不把大录像塞进仓）。
+
+    种子从 4248 换到 4271（bingshi-shi-lusu 票 07）：同座位同时点的候选合成一张面之后，
+    AI 的决策轨迹变了，旧种子不再产生"复合应答"（转化确认 → 引擎解析）这一档——本用例
+    需要它做对照。4271 是 4240–4289 带里**第一颗**既有复合应答、又零分歧的种子。
+    """
     pack = load_content_pack(deck_profile="standard_108")
     engine = Engine.new_game(
         seed=seed,

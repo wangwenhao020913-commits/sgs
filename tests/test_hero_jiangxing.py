@@ -819,9 +819,13 @@ def test_jinfan_gain_announces_the_draw_for_the_ink_and_the_voice() -> None:
     assert [item.seq for item in activations] == sorted(
         item.seq for item in activations
     ), "公告按发放顺序排列（前端按同一游标逐条释放）"
+    # 用户 2026-12-13：公告的 `seq` = **写这条账那一刻**的最后一条记录（票 08 的"触发点
+    # 定格"已废）：接入层按 `seq > after` 取增量，定格在触发点会让"中间夹了询问"的公告
+    # 被客户端游标吞掉（弘援②/① 的"发动【弘援】"时有时无）。代价是公告排在它自己的效果
+    # 记录之后。故判据：公告不早于产生它的「获得」记录。
     assert all(
-        activation.seq > gain.seq for activation, gain in zip(activations, moves)
-    ), "公告不早于产生它的那条「获得」记录（`announce_skill` 锚在最后一条记录上）"
+        activation.seq >= gain.seq for activation, gain in zip(activations, moves)
+    ), "公告的 seq 是写账那一刻（不早于它自己的效果记录）"
     assert all(
         activation.seq < later.seq
         for activation, later in zip(activations, moves[1:])

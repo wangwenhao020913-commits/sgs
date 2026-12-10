@@ -1274,6 +1274,18 @@ class _QueryBase(_FrozenModel):
     因此一行不改；有授予时牌面只出现在这**一次**询问记录里，不落进任何 delta。
     """
 
+    ask_skill: str | None = Field(default=None, exclude=True)
+    """这一问**归哪条技能**（**全限定** id；bingshi-shi-lusu 票 05 的归属修正）。
+
+    派发层在**提问那一刻**定格（``Engine._ask_skill_of``：正在跑的钩子 → 承载 SKILL 帧），
+    接入层据此解析技能定义 / 逐步文案 / 分步策略——询问自带的 ``skill_id`` 是短 id
+    （``<短>:<步骤>``），76 组短 id 在目录里撞车、且被动钩子跑在主动技帧里时会记成
+    承载技的名字（旧实现的实际表现：明哲/弘援的提示文本变成「缔盟」的）。
+
+    ``exclude=True`` ⇒ **不进记录流**：旧录像没有这一格，接入层按旧判据兜底；新局在进程内
+    读到的是定格值（回放重跑引擎时同样重新定格）。
+    """
+
     transform_preactivations: dict[str, tuple[Step, ...]] = Field(
         default_factory=dict, exclude=True
     )

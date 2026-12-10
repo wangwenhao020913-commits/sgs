@@ -155,7 +155,13 @@ PRESSURE_CLASSES: tuple[str, ...] = (
 """
 
 PRESSURE_KINDS: frozenset[str] = frozenset({"move:LOSE", "move:DISCARD"})
-"""``public_counts`` 里算"拿牌 / 弃牌压力"的机械事实类（唯一真源 = 上文的语义登记）。"""
+"""``public_counts`` 里算"拿牌 / 弃牌压力"的机械事实类（唯一真源 = 上文的语义登记）。
+
+**``delta:hand_swap`` 不在其中**（bingshi-shi-lusu 票 04）：交换手牌是**双向互惠**的一次
+原子操作，不是"谁拿走了你的牌"；票 04 之前它的两条 ``LOSE`` 腿会被读成发起人对**双方**的
+敌意压力，是对身份推断的污染。它仍进 ``public_counts``（新 delta 类由
+``ENGINE_LEVEL_FACT_CLASSES`` 的自动面进 C 族键空间），只是不参与本表。
+"""
 
 HARMFUL_CARD_TYPES: frozenset[str] = frozenset(
     {

@@ -165,6 +165,7 @@ __all__ = [
     "decorate_records_captions",
     "decorate_records_designations",
     "decorate_records_holds",
+    "decorate_records_swap_faces",
     "processing_entry_faces",
     "window_has_processing_legs",
     "query_context",
@@ -1176,6 +1177,54 @@ def decorate_records_holds(records: list[dict[str, Any]]) -> None:
         if count <= 0:
             continue
         record["hold_ms"] = 500 * (count + 1)
+
+
+def decorate_records_swap_faces(
+    records: list[dict[str, Any]],
+    faces: Mapping[int, tuple[tuple[int, ...], tuple[int, ...]]],
+    *,
+    viewer: int | None,
+    state: Any = None,
+) -> None:
+    """给网页 ``records`` 里的 ``hand_swap`` 贴**查看者自己的**换出 / 换入牌面（票 04 的动画）。
+
+    ``faces`` = :attr:`sgs.engine.Engine.hand_swap_faces`（``seq -> (a 的牌, b 的牌)``，引擎
+    侧只增缓冲，不进记录流）。**按查看者裁**，这是本函数存在的唯一理由：
+
+    - ``viewer`` 是交换的 **a** ⇒ ``swap_out`` = a 交出的那几张、``swap_in`` = b 交出的那几张；
+    - ``viewer`` 是 **b** ⇒ 两侧对调；
+    - 其他人 / 没有查看者 ⇒ **一个键都不加**（两个方向都只能画牌背，与"不泄露"一致）。
+
+    牌面走与手牌同一份卡面契约（``card_payload``）：前端拿 ``swap_out`` 画自己的**名牌**
+    飞出、拿 ``swap_in`` 在落地那一刻把对方进来的牌翻成正面。只改这份网页载荷——引擎记录
+    流一个字节都不动（``hand_swap`` 里仍然只有计数）。
+    """
+    if viewer is None or state is None or not faces:
+        return
+    seat = int(viewer)
+    lookup = _card_lookup(state)
+    for record in records:
+        if not isinstance(record, dict) or record.get("delta_type") != "hand_swap":
+            continue
+        seq = record.get("seq")
+        if not isinstance(seq, int):
+            continue
+        entry = faces.get(int(seq))
+        if entry is None:
+            continue
+        a_cards, b_cards = entry
+        if seat == record.get("a"):
+            out_ids, in_ids = a_cards, b_cards
+        elif seat == record.get("b"):
+            out_ids, in_ids = b_cards, a_cards
+        else:
+            continue
+        record["swap_out"] = [
+            card_payload(state.card(int(card_id)), lookup=lookup) for card_id in out_ids
+        ]
+        record["swap_in"] = [
+            card_payload(state.card(int(card_id)), lookup=lookup) for card_id in in_ids
+        ]
 
 
 def _display_card_count(record: Mapping[str, Any]) -> int:
@@ -3611,14 +3660,27 @@ def _definition_of(state: Any, skill_id: str):
 
 
 def _skill_of_query(engine: Any, query: Query, data: dict[str, Any]) -> str | None:
-    """这次询问归**哪条技能**（按可靠度依次）：询问自带 id → 帧 ``running_skill`` →
-    ``SKILL`` 帧的 ``skill_id``（主动技顺序选牌）→ **阶段体**里正在跑的技能（【观星】）。
+    """这次询问归**哪条技能**（按可靠度依次）：帧上的**全限定 id** → 询问自带的短 id →
+    **阶段体**里正在跑的技能（【观星】）。
 
-    都没有 ⇒ ``None``（这是一条纯卡牌窗口，文案走表现层表）。
+    **票 05 的修正**：询问的 ``skill_id`` 是短 id（``<短>:<步骤>``），而目录里同一短 id
+    可能有多版（76 组 / 169 条：SP·谋·标·界·群英），按短 id 扫目录只能"取第一个"——
+    于是谋诸葛瑾的【弘援】会显示成 SP【弘援】的文案、界【连营】会显示成标【连营】的。
+
+    取序：
+
+    1. 询问自带**全限定** id（``SKILL_ACTIVATION`` 一类，``hero.x.y``）⇒ 它就是权威；
+    2. ``query.ask_skill``——引擎在**提问那一刻**定格的归属（票 05 的加格；被动钩子跑在
+       主动技帧里、或挂起续跑把帧键还原之后，只有这一格还认得主人）；
+    3. 旧录像兜底：帧上的 ``running_skill`` / ``suspended_skill`` / ``SKILL`` 帧的
+       ``skill_id``——都没有才按询问的短 id 猜（与改造前同档）。
     """
-    skill_id = getattr(query, "skill_id", None)
-    if skill_id:
-        return str(skill_id)
+    raw = str(getattr(query, "skill_id", "") or "")
+    if raw and "." in raw.split(":", 1)[0]:
+        return raw
+    ask_skill = getattr(query, "ask_skill", None)
+    if ask_skill:
+        return str(ask_skill)
     if data.get("running_skill"):
         return str(data["running_skill"])
     # 挂起中的「失去牌后」：`running_skill` 已被 `move_in_frame` 还原，答案在另一个槽
@@ -3628,6 +3690,9 @@ def _skill_of_query(engine: Any, query: Query, data: dict[str, Any]) -> str | No
     frames = getattr(getattr(engine, "stack", None), "frames", ()) or ()
     if frames and getattr(frames[-1], "kind", None) is FrameKind.SKILL and data.get("skill_id"):
         return str(data["skill_id"])
+    skill_id = getattr(query, "skill_id", None)
+    if skill_id:
+        return str(skill_id)
     phase_body = getattr(engine, "phase_body_skill", None)
     if callable(phase_body):
         running = phase_body()
@@ -3892,7 +3957,11 @@ def _step_requirement(definition: Any, query: Query) -> str | None:
     if raw:
         _head, sep, step = str(raw).partition(":")
         if sep:
-            return _step_wording(steps, step)
+            wording = _step_wording(steps, step)
+            if wording is not None:
+                return wording
+    # 选牌步的兜底键是声明面的 ``"card"``；**先**按询问 id 的步骤段查（票 05 的修正：
+    # 旧实现拿到分段就直接返回 None，``haoshi:give`` 这类手写键连 ``"card"`` 都到不了）。
     if getattr(query, "kind", None) == "SELECT_CARDS":
         return steps.get("card")
     return None
@@ -3977,9 +4046,12 @@ def _activation_face_names(
     一个点不动的幻影技能按钮（lei-shenganning 票 01）。于是界面只能退回 skill id 原文
     （用户 2026-12-02 实机报障：整军 / 厚俸 / 破军那几行全是英文）。
 
-    名字走**同一份** :func:`_skill_display_name`（详情页 / 舞台题名 / 标签同一源），描述取
-    ``descriptions.json`` 的原文（缺省不带）。只在**多候选面**下发（单候选面走直提态，
-    读的是 ``view.skills`` 与 ``skillActionName``）⇒ 既有载荷不多一个键。
+    名字走**同一份** :func:`_skill_display_name`（详情页 / 舞台题名 / 标签同一源），描述走
+    :func:`~sgs_web.descriptions.display_skill_description` 的**裁切版**（``本仓实现 /
+    本仓裁定…`` 注记及其后全部截掉——用户 2026-12-13 实机报障：排队选项里漏出了实现注记；
+    ``skill_catalog.py`` 的「界面零截断」口径同样不许在这里破例，缺省不带）。只在**多候选
+    面**下发（单候选面走直提态，读的是 ``view.skills`` 与 ``skillActionName``）⇒ 既有载荷
+    不多一个键。
 
     不含任何隐藏事实：技能 id 本来就在同一份 ``legal_actions`` 里，名字与描述是公开文案。
     """
@@ -4000,7 +4072,7 @@ def _activation_face_names(
         name = _skill_display_name(state, skill_id)
         if not name:
             continue
-        description = skill_description(skill_id)
+        description = display_skill_description(skill_id)
         if description == DESCRIPTION_FALLBACK:
             description = None
         out[skill_id] = {"name": name, "description": description}
@@ -5669,8 +5741,9 @@ def skill_events_after(
     *,
     after: int,
     state: Any,
-    activations: Iterable[Any] = (),
+    activations: Iterable[Any] | None = None,
     query_actors: Mapping[int, int] | None = None,
+    queue_face_queries: Iterable[int] = (),
 ) -> list[dict[str, Any]]:
     """从**未裁剪**的记录流派生技能发动事件（spec D8.2）：``seq > after`` 的那几条。
 
@@ -5688,6 +5761,12 @@ def skill_events_after(
        被记到（它们没有独立的"发动瞬间"）。
     修饰器（``ModifierPoint``）那类纯规则 / 数值修饰因此**天然**不产事件。
 
+    ``queue_face_queries``（用户 2026-12-13）= **多候选面（排队面）** 的询问 ``seq``。
+    这种面上点中的技能还能在自己的流程里问"是否发动"并取消 ⇒ 记录流那条已接受的
+    ``ActivateSkill`` 是**点选**，不是"发动"：整条跳过，改由引擎在效果真的开跑时补记的
+    那一条（``activations``）出事件。取消掉的那次因此一条都不出（"确认发动、真的成交了
+    才出行"）。
+
     - ``seat`` = **发动者座位**。记录流里取**应答那次询问的 actor**（``ActionRecord`` 不
       自带座位，但它的 ``answers_seq`` 指向产生它的那次 ``query`` 记录——记录流已下发的
       公开事实）；缓冲里由引擎按下发时就记下的技能持有者给。
@@ -5701,13 +5780,17 @@ def skill_events_after(
     形状走同一份派生。**不使用** ``picks``（那是成本牌），技能与目标都是公开事实，
     不需要按查看者过滤。
 
-    ``activations`` 缺省为空：**只喂静态 jsonl 录像**的读取方（不重跑引擎）因此只少这一路
-    表现（锁定技 / 转化技不飘字），记录流那一路照旧——这是缓冲**不进记录流**的必然边界。
+    ``activations`` 缺省 ``None``：**只喂静态 jsonl 录像**的读取方（不重跑引擎）因此只少
+    这一路表现（锁定技 / 转化技不飘字），记录流那一路照旧——这是缓冲**不进记录流**的必然
+    边界。活会话传引擎的只增缓冲（**允许多条同号**：同一次发动里 handler 公告多次 ⇒
+    一条一条发，Q10 = 飘多次；"效果开跑"的那条兜底公告由引擎在 handler 自己公告时撤掉，
+    所以同一次发动不会两条）。
 
     ``query_actors`` = 调用方**已经算好**的应答者表（``Session.window().query_actors``）。
     缺省时从传入的 ``records`` 现算（单测 / 静态录像的用法）；``serve.view`` 传全量表，
     因为本批 ``tail`` 里只有 ``seq > after`` 的记录、而应答指向的询问可能更早。
     """
+    queue_faces = frozenset(int(seq) for seq in queue_face_queries)
     if query_actors is None:
         # 应答者映射与 `GameRegistry.view` 共用同一份实现（记录模型 / 已序列化 JSON 都吃）。
         # 先落成 list：`records` 可能是**一次性迭代器**（生成器），映射那一趟会把它耗掉。
@@ -5740,6 +5823,9 @@ def skill_events_after(
             continue
         skill_id = str(skill_id)
         answers_seq = _action_field(action, "answers_seq")
+        # 排队面上点中的技能还能取消 ⇒ 点选不是发动（效果真开跑时由缓冲补记）。
+        if isinstance(answers_seq, int) and answers_seq in queue_faces:
+            continue
         targets: list[int] = []
         for choice in _action_field(action, "choices") or ():
             if not isinstance(choice, str) or not choice.startswith(SEAT_PREFIX):
@@ -5759,8 +5845,10 @@ def skill_events_after(
         if hero is not None:
             event["hero"] = hero
         events.append(event)
-    # 引擎的发动缓冲（记录面没有技能归属的那两类）：座位是"跑这条技能的人"，seq 锚在
-    # 产生它的那条记录上，两条通道因此可以按同一套回放游标合成一条队列。
+    # 引擎的发动缓冲（记录面没有技能归属的那两类 + 排队面上点中的那一支）：座位是"跑这条
+    # 技能的人"，seq 是引擎写账那一刻的最后一条记录，两条通道因此可以按同一套回放游标合成
+    # 一条队列。一次发动里 handler 公告多次（勤政三档）**照样**一条一条发（Q10 = 飘多次）；
+    # "效果开跑"的兜底公告由引擎在 handler 自己公告时撤掉，所以这里不再按发动号合并。
     for activation in activations or ():
         seq = getattr(activation, "seq", None)
         if not isinstance(seq, int) or seq <= after:
@@ -5768,6 +5856,7 @@ def skill_events_after(
         skill_id = str(getattr(activation, "skill_id", "") or "")
         if not skill_id:
             continue
+        variant = getattr(activation, "variant", None)
         payload: dict[str, Any] = {
             "seq": seq,
             "seat": getattr(activation, "seat", None),
@@ -5782,7 +5871,6 @@ def skill_events_after(
         # skills-voice 票 03：台词变体目录（今天的唯一载体 = 【整军】的「成功 / 失败」）。
         # **只在有变体时才带这个键**——记录流那一路（上面）不带它，既有载荷因此逐字节不变；
         # 前端按"键在不在"决定去 `voice/<技能>/<变体>/` 还是 `voice/<技能>/`。
-        variant = getattr(activation, "variant", None)
         if variant is not None:
             payload["variant"] = str(variant)
         events.append(payload)

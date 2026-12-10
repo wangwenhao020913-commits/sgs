@@ -32,7 +32,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, TypeAlias
+from typing import Any, Final, TypeAlias
 
 from sgs.data import (
     ChargeDecl,
@@ -89,6 +89,7 @@ from sgs.state import (
 from sgs.timing import Timing
 
 from .flow import (
+    MATCH_SUBJECT_KEY,
     DeckTopArrange,
     FlowAnswers,
     PickCards,
@@ -419,6 +420,24 @@ HookCondition: TypeAlias = Callable[[Any, Frame], bool]
 
 
 @dataclass(frozen=True, slots=True)
+class TriggerItem:
+    """**一条触发项** = 钩子 / 接缝 + 它的主体（角色 ``uid``；``None`` = 单数形态）。
+
+    ``Hook.subjects`` 声明了主体时，同一条钩子会按**每个主体**各产出**一份**触发项；
+    候选的 ``items`` 因此可能同时含"无主体的子句"与"按主体展开的子句"（弘援 ① 与 ②）。
+
+    ``__getattr__`` 把声明面的读取（``forced`` / ``flow`` / ``announce`` / ``bookkeeping`` /
+    ``handler`` …）原样转给内层——既有读取方零改动；判据里需要身份的地方用 :attr:`item`。
+    """
+
+    item: Any
+    subject: int | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.item, name)
+
+
+@dataclass(frozen=True, slots=True)
 class Hook:
     """一条时机钩子：键 = :class:`~sgs.timing.Timing` 枚举本身 + 可选触发条件 + 回调。
 
@@ -492,6 +511,18 @@ class Hook:
 
     handler 自己产生的**可见效果**（一次取牌 / 一段结算）不走这里，走
     :meth:`~sgs.engine.Engine.announce_skill`（调几次公告几次，Q10 = 飘多次）。
+    """
+
+    subjects: Callable[[Any, Frame], tuple[int, ...]] | None = None
+    """这条钩子**这一次事件里有哪几个主体**（角色 ``uid``；bingshi-shi-lusu 票 06）。
+
+    缺省 ``None`` = 单数形态（既有技能零变化）。声明后：派发环为**每个主体**各产出一份
+    触发项（:class:`TriggerItem`），效果读 ``frame.data[MATCH_SUBJECT_KEY]``。
+
+    首个载体 = 谋诸葛瑾【弘援】②（"一名**其他**角色一次性失去至少两张牌"）：交换的扣置段
+    是**一条操作、两个失去者**，故主体 = 这条操作里判据失去 ≥2 张、且不是持有者的角色。
+    位置与 ``condition`` 同一档：都只读帧 / 状态；``subjects`` 返回空 ⇒ 这条钩子这次没有
+    触发实例。
     """
 
     announce_only: bool = False
@@ -3053,13 +3084,13 @@ PASS_STATE_KEY = "skill_pass"
 """帧私有：同一时机激活结算的**轮次游标**（票 01 §6），键 = ``(timing.value, key, 层号)``。
 
 每一项是本座位这一趟的进度：``pass_seat``（座位环下标）、``pass_round``（本座位已结算的
-轮数）、``pass_floor``（不升档闸门）、``pass_used``（本座位已跑过的技能 id）、
-``pass_phase``（``start`` / ``forced`` / ``ask`` / ``run`` / ``mandatory``）、``pass_forced``
-（本轮强制段）、``pass_forced_at``（跑到第几条）、``pass_optional``（本轮可选项；``None`` =
-问之前要按活状态重估）、``pass_chosen``（本轮选中的那一条）、``pass_terminated``（R5 收口）
-与 ``pass_mandatory``（``Pass`` 之后还要跑的强制段，每项 = ``(候选, 只跑强制项)``）/
-``pass_mandatory_at``（跑到第几条）/ ``pass_mandatory_next``（跑完之后回哪一相：``"start"``
-= 还有更低优先的档、继续问下一张面；``"seat"`` = 这个座位的时机结束）。
+轮数，答案缓存键的一段）、``pass_used``（本座位已跑过的技能 id）、``pass_phase``
+（``start`` / ``forced`` / ``ask`` / ``run`` / ``mandatory``）、``pass_forced``
+（本轮静默跑的段：簿记 / 纯表现 / 单条强制）、``pass_forced_at``（跑到第几条）、
+``pass_optional``（本轮的**一张面**：同一时点的全部候选，票 07；``None`` = 问之前要按活
+状态重估）、``pass_chosen``（本轮选中的那一条）、``pass_terminated``（R5 收口）
+与 ``pass_mandatory``（``Pass`` 之后还要跑的**混合实例强制项**，每项 = ``(候选, 只跑强制项)``）/
+``pass_mandatory_at``（跑到第几条）/ ``pass_mandatory_next``（跑完之后回 ``"start"``）。
 
 **为什么必须住帧私有**：挂起重入时派发环从头再跑，进度只能由帧里的**显式**游标表达；
 靠"重新算候选集合"隐式表达会在效果结算后答错轮（票 01 §6）。帧私有 ⇒ 不进记录流，
@@ -3130,18 +3161,21 @@ def _new_pass_state() -> dict[str, Any]:
     return {
         "pass_seat": 0,
         "pass_round": 0,
-        "pass_floor": 0,
         "pass_used": (),
         "pass_phase": "start",
         "pass_forced": (),
         "pass_forced_at": 0,
         "pass_optional": None,
         "pass_allow_pass": None,
+        "pass_queue_face": False,
         "pass_chosen": None,
         "pass_terminated": False,
         "pass_mandatory": (),
         "pass_mandatory_at": 0,
         "pass_mandatory_next": "seat",
+        # 本趟已经**在事件时点公告过**的纯表现段 ``(owner, skill_id)``（``MOVE_AFTER``
+        # 的 `_announce_display_only`）：挂起续跑会重入同一趟 pass，靠它不公告第二遍。
+        "pass_display_only": [],
     }
 
 
@@ -3169,7 +3203,6 @@ def _pass_next_seat(state: dict[str, Any]) -> None:
     """本座位这个时机处理完：座位游标 +1，轮次 / 档 / 已用**对下一座位**重新起算。"""
     state["pass_seat"] += 1
     state["pass_round"] = 0
-    state["pass_floor"] = 0
     state["pass_used"] = ()
     state["pass_phase"] = "start"
     state["pass_forced"] = ()
@@ -3252,6 +3285,21 @@ def _activation_candidates(
         items = match(instance)
         if not items:
             continue
+        # **按主体展开**（票 06）：声明了 :attr:`Hook.subjects` 的钩子按每个角色各产出
+        # 一份触发项（弘援②）；其余钩子产出一份无主体的触发项。展开后的数量决定
+        # "这一次事件里有几个触发实例"——同一技能的多条子句仍住在**同一条候选**里，
+        # 按声明序依次跑（用户 2026-12-13 的范例）。
+        expanded: list[TriggerItem] = []
+        for item in items:
+            subjects_fn = getattr(item, "subjects", None)
+            if subjects_fn is None:
+                expanded.append(TriggerItem(item=item))
+                continue
+            for uid in subjects_fn(host, frame):
+                expanded.append(TriggerItem(item=item, subject=int(uid)))
+        if not expanded:
+            continue
+        items = tuple(expanded)
         limited = instance.definition.skill_type is SkillType.LIMITED
         awakening = instance.definition.skill_type is SkillType.AWAKENING
         if limited and _instance_used_once(host.state, instance):
@@ -3316,14 +3364,39 @@ def _run_items(
         # ``MATCH_OWNER_KEY`` 是"这次派发落在谁身上"：候选是**批量**求值条件的，游标最后
         # 停在别的实例上，故跑之前必须按本候选重写一次（条件 / 回调都读它自校持有者）。
         frame.data[MATCH_OWNER_KEY] = candidate.instance.owner
+        # **主体**（票 06）：按主体展开的钩子跑之前写下"这一次是谁"，跑完还原——
+        # 同一条链里 ① 无主体、② 按主体各跑一遍，效果只读这一格。
+        # 每一项都**显式**写：挂起续跑会从头重跑整批项，若只在"有主体"时写，续跑里
+        # 无主体的子句会读到上一项残留的主体（询问 id 跟着变、缓存全落空）。
+        subject = getattr(item, "subject", None)
+        had_subject = MATCH_SUBJECT_KEY in frame.data
+        prior_subject = frame.data.get(MATCH_SUBJECT_KEY)
+        if subject is None:
+            frame.data.pop(MATCH_SUBJECT_KEY, None)
+        else:
+            frame.data[MATCH_SUBJECT_KEY] = int(subject)
         _enter_skill_keys(frame, candidate.instance, key)
         control = _run_item(host, frame, item, candidate.instance, timing)
         if control == "stay":
             return control
         _leave_skill_keys(frame, key)
+        if had_subject:
+            frame.data[MATCH_SUBJECT_KEY] = prior_subject
+        else:
+            frame.data.pop(MATCH_SUBJECT_KEY, None)
         if control is not None:
             return control
     return None
+
+
+def _activation_ran(host: Any) -> bool:
+    """这次发动**效果真的开跑**了吗（用户 2026-12-13）。
+
+    宿主没有这个能力（测试替身 / 老垫片）⇒ 按"跑了"算，与 :func:`_note_activation` 的
+    能力探测同一姿态；流程里答 ``Pass`` 取消的那一次在引擎里没有开跑记录。
+    """
+    ran = getattr(host, "activation_ran", None)
+    return True if ran is None else bool(ran())
 
 
 def _note_activation(
@@ -3333,8 +3406,9 @@ def _note_activation(
 
     判据只有"它跑了、而且这一轮**没有**经 ``SKILL_ACTIVATION`` 应答"这两条公共事实：
     锁定技 / 觉醒技 / ``Hook.forced`` 强制段都是这样跑的（派发环直接调 ``handler``），
-    记录流里因此既没有应答也没有技能归属。经过激活应答的那一支**不**再记——它在记录流里
-    已有已接受的 ``ActivateSkill``，接入层照旧从那份公共事实派生（既有表现逐字不变）。
+    记录流里因此既没有应答也没有技能归属。单候选面上点中的技能照旧由接入层从已接受的
+    ``ActivateSkill`` 派生（既有表现逐字不变）；**多候选面**上点中的那一支不在这里记——
+    它还能取消，由 :func:`_run_candidate` 登记、效果真开跑时补记（用户 2026-12-13）。
 
     ``ink``（skills-voice 票 01）= 要不要亮墨字：``None`` 时按两条声明算——
     :attr:`Hook.announce`（显式"这次要公告"）或 :mod:`sgs.skills.ink_announce` 的强制段名单。
@@ -3402,6 +3476,7 @@ def _run_candidate(
     key: str,
     *,
     forced: bool = False,
+    chosen_on_face: bool = False,
     seat: int = 0,
     round: int = 0,
     depth: int = 0,
@@ -3429,11 +3504,23 @@ def _run_candidate(
     ``seat`` / ``round`` / ``depth``（skills-voice 票 01）只服务"这次是**哪一次发动**"的
     发号键——handler 在效果里调 ``announce_skill`` 时继承同一个号，所以勤政一次发动里
     三条公告不会各自变成一次发动。
+
+    ``chosen_on_face``（用户 2026-12-13）= 这条候选是从**多候选的排队面**上点中的。那种面
+    点中的技能还能在自己的流程里问"是否发动"并取消 ⇒ **不许**在点选时公告；这里只登记
+    "效果真开跑时补记一条"（:meth:`~sgs.engine.Engine.set_activation_note`），由
+    ``run_flow`` / ``_run_item`` 在 ``effect`` / ``handler`` 之前落账。
+
+    **强制段**的公告另加一道"效果真的开跑"闸门（:meth:`~sgs.engine.Engine.activation_ran`）：
+    流程里答 ``Pass`` 取消了就**不算**发动（用户 2026-12-13："确认发动、真的成交了才出行"）。
     """
     scoped = _enter_activation(
         host, frame, candidate, timing, key, seat=seat, round=round, depth=depth
     )
     try:
+        if chosen_on_face and not candidate.bookkeeping:
+            register = getattr(host, "set_activation_note", None)
+            if register is not None:
+                register(seat=candidate.instance.owner, skill_id=candidate.skill_id)
         control = _run_items(host, frame, candidate, candidate.items, timing, key)
         if control == "stay":
             return control
@@ -3441,6 +3528,7 @@ def _run_candidate(
             forced
             and not candidate.bookkeeping
             and (candidate.announce or forced_ink(candidate.skill_id))
+            and _activation_ran(host)
         ):
             _note_activation(host, candidate)
         if control is not None:
@@ -3539,30 +3627,18 @@ def _mandatory_entries(
     return tuple(entries)
 
 
-def _locked_like(candidate: ActivationCandidate) -> bool:
-    """这一项是不是**锁定侧**（锁定技 / 觉醒技）的强制段（lei-shenganning 票 95）。
-
-    排序面按（载体档, 是否锁定）分子队列：锁定侧与非锁定侧**不混在同一张面**上
-    （用户 2026-11-07 口径的前提"同一时间排队的要么都是锁定技、要么都不是"由构造成立）。
-    ``Hook.forced`` 挂在**非锁定**技上时属于非锁定侧。
-    """
-    definition = candidate.instance.definition
-    return definition.locked or definition.skill_type is SkillType.AWAKENING
-
-
 def _face_allows_pass(face: tuple[ActivationCandidate, ...]) -> bool:
-    """这张"顺序 / 发动面"要不要给 ``Pass``（lei-shenganning 票 95 的用户口径）。
+    """这张面要不要给「放弃所有可以放弃的发动」（bingshi-shi-lusu 票 07；用户 2026-12-13）。
 
-    - 面里有**可以放弃的**段 ⇒ 给：``Pass`` 只放弃这些，不可放弃的段随后按默认次序跑完；
-    - 全是不可放弃的段：**锁定侧**给（语义 = 剩下按默认次序跑完），**非锁定侧不给**
-      （劫营③ + 镇骨这种"都得跑、先跑哪个由你定"的面必须选一条）。
+    - 面里有**可以放弃的**技能 ⇒ 给：选它 = 只放弃这些，强制项继续（随后以"无放弃项的
+      面"让玩家选顺序）；
+    - 全是强制 ⇒ **不给**：必须选一条（"全锁定面给 Pass = 剩下按默认次序跑完"的旧口径
+      被本条取代——lei-shenganning 票 95 的那半废弃）。
 
     "可以放弃"= 不是强制段 ∧ 计划里 `optional`；**强制段的 `plan.optional` 是缺省 True**，
-    故不能只看计划（否则劫营③ + 镇骨会被误判成"有可放弃的段"）。
+    故不能只看计划（否则全强制的面会被误判成"有可放弃的段"）。
     """
-    if any((not candidate.forced) and candidate.plan.optional for candidate in face):
-        return True
-    return all(_locked_like(candidate) for candidate in face)
+    return any((not candidate.forced) and candidate.plan.optional for candidate in face)
 
 
 def _candidate_has_prelude(candidate: ActivationCandidate) -> bool:
@@ -3627,6 +3703,81 @@ def _seat_ring(host: Any, extra_instances: tuple[SkillInstance, ...]) -> tuple[i
     return (*ring, *sorted(present - in_ring))
 
 
+def _announce_display_only(
+    host: Any,
+    frame: Frame,
+    match: Any,
+    timing: Timing,
+    key: str,
+    seat_ring: tuple[int, ...],
+    state: dict[str, Any],
+    extra_instances: tuple[SkillInstance, ...],
+    *,
+    depth: int,
+) -> Control:
+    """``MOVE_AFTER`` 的**纯表现**钩子（``Hook.announce_only``）在**事件时点**公告。
+
+    规则（bingshi-shi-lusu 票 04 的补正；用户 2026-12-12 的口径）：纯表现段不改变任何结算，
+    它的公告语义是"**这个时机事件真的发生了**"，故不排在**别的座位**的插入结算之后。派发环
+    逐座位推进，座位靠后的纯表现钩子（今天唯一的产者是【空城】的"手牌变空"）若等自己那一
+    轮，公告既会晚于前面那段摸牌 / 获得的演出，也可能因为条件被改掉而**整条消失**
+    （前一个座位的钩子把刚失去的手牌补了回来）。
+
+    做法：开环之前按座位环扫一遍，把"全部项都是 ``announce_only``"的候选就地跑掉——与环里
+    的强制段同一条路径（:func:`_run_candidate`，只写帧外公告缓冲），并把
+    ``(owner, skill_id)`` 记进本趟 pass 状态（``state["pass_display_only"]``，挂起续跑重入
+    不重播）：调用方据此把它们从本趟的匹配里摘掉，环里不会重复公告（``pass_used`` 每换一个
+    座位就复位，挡不住跨座位重复）。
+
+    其余时机的纯表现钩子**不动**：它们的 handler 可能读别的钩子写下的帧内状态，未逐条核过，
+    搬动不在本票范围内。没有任何纯表现提供者时**零成本退出**（只扫实例，不求值条件）。
+    """
+    instances = _instances_for(host.state, extra_instances)
+    ring = set(seat_ring)
+    if not any(
+        hook.timing is timing and hook.announce_only
+        for instance in instances
+        if instance.definition.shared or instance.owner in ring
+        for hook in instance.definition.hooks
+    ):
+        return None
+    done = state["pass_display_only"]
+    for seat in seat_ring:
+        candidates = _activation_candidates(
+            host,
+            frame,
+            match,
+            seat=seat,
+            extra_instances=extra_instances,
+            floor=0,
+            used=(),
+        )
+        for candidate in candidates:
+            if not candidate.announce:
+                continue
+            if not all(getattr(item, "announce_only", False) for item in candidate.items):
+                continue
+            key_done = (candidate.instance.owner, candidate.skill_id)
+            if key_done in done:
+                # 挂起续跑重入同一趟 pass：这一条已经在**事件时点**公告过。
+                continue
+            done.append(key_done)
+            control = _run_candidate(
+                host,
+                frame,
+                candidate,
+                timing,
+                key,
+                forced=True,
+                seat=seat,
+                round=state["pass_round"],
+                depth=depth,
+            )
+            if control is not None:
+                return control
+    return None
+
+
 def _dispatch(
     host: Any,
     frame: Frame,
@@ -3644,19 +3795,15 @@ def _dispatch(
     逐个实例问"，每实例一条裸 ``ActivateSkill``；票 01 起**每个座位一轮一次询问**，票 04 起
     那张面**只有当前这一档**（Q1 / Q13 的"按档逐档问"）。
 
-    每轮（= 一次"选一条"）的顺序：
+    每轮（= 一次"选一条"）的顺序（**票 07 起：同一时点一张面**）：
 
     1. **重解析**（:func:`_activation_candidates`）：本座位条件成立、付得起、过闸门的候选；
-    2. **强制段按档跑**（``locked`` / 觉醒 / ``Hook.forced``）：不问、不上脸；只跑**当前最高
-       优先档**（``min(tier)``）的那几条——票 01 §4-5「在本档轮到它时」；跑完再重新收集，
-       更低档的强制段留到下一轮（同档内"强制段先于可选项"是本仓的登记口径）；
-    3. **可选项合成一张面**问一次：面里**只有最小档**的那几条（票 04 §2——不同档不混面）；
-       ``Pass`` = **本档不发动** ⟹ 还有更低优先的档就写 ``pass_floor = 下一档`` 再问一张面
-       （本档混合实例的强制项照跑）；已经是最后一档才回到票 01 §4-6 的语义（结束本座位的
-       **选择**，剩下的强制段由 :func:`_mandatory_entries` 接着跑，跑完才轮到下一个座位）。
-       全**不可放弃段**的顺序面（锁定侧）不走"进下一档"：那张面的 ``Pass`` 是"剩下按默认
-       次序跑完"（lei-shenganning 票 95）；
-    4. 派发选中的那一条 → 记 ``pass_used``、``pass_floor`` 落到它的档 → 下一轮。
+    2. **不进面的段先静默跑**：簿记段（``bookkeeping``，纯记账）与纯表现段
+       （``announce_only``，只公告）按链序跑完，跑完回 ``start`` 重估；
+    3. **全部候选合成一张面**问一次（不再按档 / 不再区分锁定、强制、可放弃）：面里有
+       可放弃的 ⇒ 给「放弃所有可以放弃的发动」（选它 = 放弃全部可放弃项，强制项继续）；
+       全是强制 ⇒ 不给放弃项、必须选一条。单条强制候选不问、直接跑；
+    4. 派发选中的那一条 → 记 ``pass_used`` → 下一轮（``pass_round`` +1，答案缓存不撞）。
 
     **重入**（§6）：进度只由 :data:`PASS_STATE_KEY` 的显式游标表达——``"stay"`` 回来时
     既不重发询问、也不重跑已完成的项；**不靠"重算候选集合"外推进度**（候选集合在效果
@@ -3673,6 +3820,43 @@ def _dispatch(
     try:
         state = _pass_state(frame, scope)
         seat_ring = ring if ring is not None else _seat_ring(host, extra_instances)
+        if timing is Timing.MOVE_AFTER:
+            # 纯表现钩子先在**事件时点**公告（见 `_announce_display_only`）：它们不进面、
+            # 不改结算，只是不该排在别人的插入结算之后。公告过的候选从本趟的匹配里摘掉，
+            # 环里不会再公告第二遍（`pass_used` 每换一个座位就复位，挡不住跨座位重复）。
+            control = _announce_display_only(
+                host,
+                frame,
+                match,
+                timing,
+                key,
+                seat_ring,
+                state,
+                extra_instances,
+                depth=scope[2],
+            )
+            if control == "stay":
+                return control
+            if control is not None:
+                _close_pass(frame, scope)
+                return control
+            if state["pass_display_only"]:
+                inner_match = match
+                done = frozenset(state["pass_display_only"])
+
+                def without_display_only(instance: SkillInstance) -> tuple[Hook, ...]:
+                    """公告过的纯表现段从本趟匹配里摘掉（其余项原样）。"""
+                    items = inner_match(instance)
+                    if (instance.owner, instance.definition.skill_id) in done:
+                        items = tuple(
+                            item
+                            for item in items
+                            if not getattr(item, "announce_only", False)
+                        )
+                    return items
+
+                match = without_display_only
+
         while True:
             if state["pass_terminated"] or state["pass_seat"] >= len(seat_ring):
                 # R5 收口 / 全座位处理完：本趟 pass 结束，游标清掉。
@@ -3686,82 +3870,50 @@ def _dispatch(
                     match,
                     seat=seat,
                     extra_instances=extra_instances,
-                    floor=state["pass_floor"],
+                    floor=0,
                     used=state["pass_used"],
                 )
                 if not candidates:
                     # 本座位这个时机没有可发动的了 ⇒ 轮到下一个座位（§4.16 逐角色）。
                     _pass_next_seat(state)
                     continue
-                # 强制段**按档**跑（票 01 §4-5「在本档轮到它时」）：一轮只跑"当前最高优先
-                # 档"的那几条，跑完再重新收集、把可选项按活状态合成一张面（面跨档，§8-3）。
-                #
-                # **同座位同档的多段强制效果由玩家选先后**（lei-shenganning 票 95）：按
-                # （载体档, 是否锁定）分成两个子队列，一个子队列里 ≥2 段就出面——
-                #   · 全锁定（locked / 觉醒）⇒ 面**有** Pass，语义 = "剩下按默认次序跑完"；
-                #   · 全非锁定（`Hook.forced` 段 + 可以放弃的段共面）⇒ 面里有可放弃的段才给
-                #     Pass（Pass 只放弃这些，强制段随后照跑）；全是不可放弃的段 ⇒ **没有**
-                #     Pass，必须选一条（劫营③ + 镇骨）；
-                #   · 单段强制 ⇒ 仍不问、直接跑（与票 01 逐字节同形）。
-                #
-                # **簿记段不进面**（table-ux-overhaul 票 17）：`Hook.bookkeeping` 的强制
-                # 纯回调（标记到期清扫一类）在这一档先按链序静默跑完（与"强制段先于可选项"
-                # 同姿态；票 06 起**不公告**），然后才轮到任何面。它们既不撑起"先结哪
-                # 一条"，也不跟可选项拼面——否则玩家会在**准备阶段**被问"是否发动大雾/狂风"，
-                # 而那两条规则上只在结束阶段发动。
-                tier = min(candidate.tier for candidate in candidates)
-                same_tier = tuple(
-                    candidate for candidate in candidates if candidate.tier == tier
+                # **同时机排队**（bingshi-shi-lusu 票 07；用户 2026-12-13 的新纪律）：
+                # 同一角色、同一时点的全部候选合成**一张面**——不再区分锁定技 / 强制段 /
+                # 可选段，也不再按档切面。书的顺序只剩两类**不进面**的段：
+                #   · 簿记段（`bookkeeping`）：纯记账，按链序静默跑完（不是发动）；
+                #   · 纯表现段（`announce_only`）：只公告，按链序静默跑（`MOVE_AFTER` 的
+                #     那批已在 `_announce_display_only` 里于事件时点处理掉）。
+                # 其余候选才上脸；面里**有可放弃的** ⇒ 给「放弃所有可以放弃的发动」，全是
+                # 强制 ⇒ 不给放弃项、必须选一条。只有一个候选时行为与改造前一致
+                # （单强制 ⇒ 静默跑；单可放弃 ⇒ 既有"是否发动"面）。
+                bookkeeping = tuple(c for c in candidates if c.bookkeeping)
+                display_only = tuple(
+                    c
+                    for c in candidates
+                    if not c.bookkeeping
+                    and all(getattr(item, "announce_only", False) for item in c.items)
                 )
-                bookkeeping = tuple(
-                    candidate for candidate in same_tier if candidate.bookkeeping
+                face = tuple(
+                    c
+                    for c in candidates
+                    if c not in bookkeeping and c not in display_only
                 )
-                locked_mandatory = tuple(
-                    candidate
-                    for candidate in same_tier
-                    if candidate.forced
-                    and _locked_like(candidate)
-                    and not candidate.bookkeeping
-                )
-                open_mandatory = tuple(
-                    candidate
-                    for candidate in same_tier
-                    if candidate.forced
-                    and not _locked_like(candidate)
-                    and not candidate.bookkeeping
-                )
-                # **同一张面 = 同一档**（票 04 / Q13 / Q17）：可选项只收**当前最小档**的那几条。
-                # 改造前面跨档（先点低档就把高档关掉，玩家读成"选了一个另一个没了"）；现在
-                # 档序由引擎给、Pass = 本档不发动、进下一档（见 ``ask`` 相里的那段）。
-                declinable = tuple(
-                    candidate
-                    for candidate in candidates
-                    if not candidate.forced and candidate.tier == tier
-                )
-                if bookkeeping:
-                    # 簿记段：按链序静默跑完（不问、**不公告**），再回 ``ask`` 重估可选项
-                    # —— 票 17 §4 的"簿记段先跑、面后问"；票 06 起 `bookkeeping` 对演出
-                    # 同样生效（`_run_candidate` 里再兜一道）。
-                    state["pass_forced"] = bookkeeping
+                if bookkeeping or display_only:
+                    state["pass_forced"] = (*bookkeeping, *display_only)
                     state["pass_forced_at"] = 0
                     state["pass_optional"] = None
                     state["pass_phase"] = "forced"
                     continue
-                if len(locked_mandatory) >= 2:
-                    state["pass_optional"] = locked_mandatory
-                    state["pass_allow_pass"] = True
-                    state["pass_phase"] = "ask"
+                if not face:
+                    _pass_next_seat(state)
                     continue
-                if locked_mandatory:
-                    state["pass_forced"] = locked_mandatory
-                    state["pass_forced_at"] = 0
-                    state["pass_optional"] = None
-                    state["pass_phase"] = "forced"
-                    continue
-                face = declinable + open_mandatory
-                if open_mandatory and len(face) < 2:
-                    # 只有一段、且它不可放弃 ⇒ 不问（既有"强制段直接跑"）。
-                    state["pass_forced"] = open_mandatory
+                # 同一张面只能有一个应答者（共享技可以让"被问的座位"≠持有者）：多应答者时
+                # 先问链序最前的那一位，其余留到下一轮（各自成面）。
+                face_actor = face[0].actor
+                face = tuple(c for c in face if c.actor == face_actor)
+                if len(face) == 1 and face[0].forced:
+                    # 单条强制候选：不问、直接跑（与票 01 的既有形状逐字节相同）。
+                    state["pass_forced"] = face
                     state["pass_forced_at"] = 0
                     state["pass_optional"] = None
                     state["pass_phase"] = "forced"
@@ -3795,37 +3947,42 @@ def _dispatch(
                         return control
                     state["pass_used"] = (*state["pass_used"], candidate.skill_id)
                     state["pass_forced_at"] += 1
-                # 强制段跑完之后再看可选项：条件在这一刻重判（票 01 §4 的"轮到时判"）。
+                # 静默段跑完 ⇒ 回 ``start`` **重新收集**（票 07 的排队：同一时点的其余候选
+                # 在这一刻重估，条件可能已经变了）。
                 state["pass_optional"] = None
-                state["pass_phase"] = "ask"
+                state["pass_phase"] = "start"
                 continue
             if state["pass_phase"] == "ask":
                 optional = state["pass_optional"]
                 allow_pass = state["pass_allow_pass"]
                 if optional is None:
+                    # 面上没有缓存 ⇒ 重新收集**全部**候选（同一时点一张面，票 07），
+                    # 簿记段 / 纯表现段不进面。
                     rest = _activation_candidates(
                         host,
                         frame,
                         match,
                         seat=seat,
                         extra_instances=extra_instances,
-                        floor=state["pass_floor"],
+                        floor=0,
                         used=state["pass_used"],
                     )
-                    # 重估之后同样**只收最小档**（票 04）：强制段跑完回到这里时，档序不能
-                    # 因为"新出现的更低档"而把两档又混回一张面。
-                    current = min((candidate.tier for candidate in rest), default=0)
                     optional = tuple(
                         candidate
                         for candidate in rest
-                        if not candidate.forced and candidate.tier == current
+                        if not candidate.bookkeeping
+                        and not all(
+                            getattr(item, "announce_only", False)
+                            for item in candidate.items
+                        )
                     )
+                    if optional:
+                        actor = optional[0].actor
+                        optional = tuple(c for c in optional if c.actor == actor)
                     state["pass_optional"] = optional
                     allow_pass = _face_allows_pass(optional)
                 if not optional:
-                    # 本档可选项跑完了，但**更低档的强制段**还没跑（强制段一轮跑一档）：
-                    # 回 ``start`` 重新收集，让它在本轮开头跑；``start`` 无候选时才轮到下一个
-                    # 座位（§4.16 逐角色）。
+                    # 面上没东西了 ⇒ 回 ``start``（幂等：那里没有候选就轮到下一个座位）。
                     state["pass_phase"] = "start"
                     continue
                 # 发动时回调（bug-batch 2026q4 票 10 / 票 12）：**不在询问之前**跑。
@@ -3842,6 +3999,10 @@ def _dispatch(
                     staged_kwargs["skip_preactivation"] = tuple(
                         candidate.skill_id for candidate in two_stage
                     )
+                # 多候选面 = "排队面"（用户 2026-12-13）：面上点中的技能还能在自己的流程
+                # 里取消 ⇒ 记录流那条 `ActivateSkill` 不算发动，接入层改读效果开跑时的那条。
+                queue_face = len(optional) >= 2
+                state["pass_queue_face"] = queue_face
                 active = host.ask_skill_activation(
                     frame,
                     optional,
@@ -3850,9 +4011,10 @@ def _dispatch(
                     depth=scope[2],
                     seat=seat,
                     round=state["pass_round"],
-                    floor=state["pass_floor"],
+                    floor=0,
                     used=state["pass_used"],
                     allow_pass=allow_pass,
+                    queue_face=queue_face,
                     **staged_kwargs,
                 )
                 if host.suspended(active):
@@ -3885,75 +4047,51 @@ def _dispatch(
                             depth=scope[2],
                             seat=seat,
                             round=state["pass_round"],
-                            floor=state["pass_floor"],
+                            floor=0,
                             used=state["pass_used"],
                             allow_pass=allow_pass,
+                            queue_face=queue_face,
                         )
                         if host.suspended(active):
                             return "stay"
                 if not isinstance(active, ActivateSkill):
-                    # ``Pass`` = **本档不发动**（票 04 §2 / Q1）：本座位的这张面上只有当前
-                    # 最小档，Pass 因此是"这一档我不发动"，下面按两种情形分流——
-                    #
-                    # ① 还有更低优先的档 ⇒ 写 ``pass_floor = 下一档``、回 ``start``；
-                    #    当前档里混合实例的 ``Hook.forced`` 项仍按链序照跑（Pass 只放弃
-                    #    "可以"的那半），更高档的强制段留到它自己的档去跑。
-                    # ② 已经最后一档 ⇒ 既有语义（票 01 §4-6）：剩下的强制段按链序跑完，
-                    #    然后轮到下一个座位。
-                    #
-                    # 全是**不可放弃段**的顺序面（锁定侧）不走 ①：那张面的 Pass 是"剩下按
-                    # 默认次序跑完"（lei-shenganning 票 95），不是"这一档不发动"。
+                    # ``Pass``（票 07 的新语义）= **放弃这张面里全部可放弃的发动**：
+                    # 面里的强制项照跑（不是整条技能放弃），可放弃项记进 ``pass_used``。
+                    #   1. 混合实例的 ``Hook.forced`` 项立刻按链序跑（那半不可放弃）；
+                    #   2. 剩下的纯强制候选回 ``start`` 重新收集 —— 它们在下一张面里
+                    #      **没有放弃项**（全部强制 ⇒ 必须选一条），与用户 2026-12-13 的
+                    #      口径一致；只剩一条时按"单强制 ⇒ 静默跑"处理。
                     face = state["pass_optional"] or ()
-                    face_tier = min(
-                        (candidate.tier for candidate in face), default=None
-                    )
-                    higher = (
-                        _activation_candidates(
+                    declined = tuple(c for c in face if not c.forced)
+                    # **先算混合实例的强制项，再记"已放弃"**：``_mandatory_entries`` 走
+                    # "每技能一次"的闸门，先记 used 会把刚放弃的那条一起挡掉——那正是
+                    # "Pass 只跳过可选段、强制项照跑" 要保住的东西。
+                    mixed = tuple(
+                        entry
+                        for entry in _mandatory_entries(
                             host,
                             frame,
                             match,
                             seat=seat,
                             extra_instances=extra_instances,
-                            floor=face_tier + 1,
                             used=state["pass_used"],
                         )
-                        if face_tier is not None and any(not c.forced for c in face)
-                        else ()
+                        if entry[1]
                     )
-                    if higher:
-                        state["pass_floor"] = min(
-                            candidate.tier for candidate in higher
-                        )
-                        state["pass_mandatory"] = tuple(
-                            entry
-                            for entry in _mandatory_entries(
-                                host,
-                                frame,
-                                match,
-                                seat=seat,
-                                extra_instances=extra_instances,
-                                used=state["pass_used"],
-                            )
-                            if entry[0].tier <= face_tier
-                        )
+                    state["pass_used"] = (
+                        *state["pass_used"],
+                        *(candidate.skill_id for candidate in declined),
+                    )
+                    state["pass_optional"] = None
+                    if mixed:
+                        state["pass_mandatory"] = mixed
                         state["pass_mandatory_at"] = 0
                         state["pass_mandatory_next"] = "start"
-                        # 下一档是**新的一问**：轮次 +1 ⇒ 答案缓存键（含轮次）不会把上一档
-                        # 那条 Pass 直接还回来。
+                        # 新的一问：轮次 +1 ⇒ 答案缓存键（含轮次）不会把上一条 Pass 还回来。
                         state["pass_round"] += 1
                         state["pass_phase"] = "mandatory"
                         continue
-                    state["pass_mandatory"] = _mandatory_entries(
-                        host,
-                        frame,
-                        match,
-                        seat=seat,
-                        extra_instances=extra_instances,
-                        used=state["pass_used"],
-                    )
-                    state["pass_mandatory_at"] = 0
-                    state["pass_mandatory_next"] = "seat"
-                    state["pass_phase"] = "mandatory"
+                    state["pass_phase"] = "start"
                     continue
                 chosen = next(
                     (
@@ -4003,7 +4141,7 @@ def _dispatch(
                                 return control
                             if not candidate.bookkeeping and (
                                 candidate.announce or forced_ink(candidate.skill_id)
-                            ):
+                            ) and _activation_ran(host):
                                 _note_activation(host, candidate)
                         finally:
                             if scoped:
@@ -4027,17 +4165,16 @@ def _dispatch(
                         return control
                     state["pass_used"] = (*state["pass_used"], candidate.skill_id)
                     state["pass_mandatory_at"] += 1
-                if state["pass_mandatory_next"] == "start":
-                    # 进下一档：本档的收尾跑完 ⇒ 回到 ``start`` 重新收集（下一档的可选项
-                    # 会作为一张新面问出来；座位的**选择**没结束，结束的只是这一档）。
-                    state["pass_mandatory_next"] = "seat"
-                    state["pass_phase"] = "start"
-                    continue
-                # 最后一档的强制段跑完 = 这个座位的时机结束（§4-6）。
-                _pass_next_seat(state)
+                # 混合实例的强制项跑完 ⇒ 回 ``start`` 重新收集：剩下的纯强制候选在那里
+                # 组成"无放弃项的面"（票 07）。
+                state["pass_mandatory_next"] = "seat"
+                state["pass_phase"] = "start"
                 continue
             # 阶段机的最后一相：跑本轮选中的那一条（挂起重入时从这里续跑）。
-            # **不记**发动事实：它由已接受的 ``ActivateSkill`` 记录承载（既有通道）。
+            # **不记**发动事实：单候选面上的点选已由记录流那条 ``ActivateSkill`` 承载
+            # （既有通道）；多候选面点中的那一支交给 ``chosen_on_face``（还能取消，效果真
+            # 开跑时才补记，用户 2026-12-13）。只有没经过应答的静默段（单强制 / 簿记 /
+            # 纯表现）才在 ``forced`` 相里补记。
             chosen = state["pass_chosen"]
             assert chosen is not None, "run 阶段必有选中项（阶段机不变量）"
             control = _run_candidate(
@@ -4046,6 +4183,7 @@ def _dispatch(
                 chosen,
                 timing,
                 key,
+                chosen_on_face=bool(state.get("pass_queue_face", False)),
                 seat=seat,
                 round=state["pass_round"],
                 depth=scope[2],
@@ -4056,8 +4194,6 @@ def _dispatch(
                 _close_pass(frame, scope)
                 return control
             state["pass_used"] = (*state["pass_used"], chosen.skill_id)
-            # 不升档（§2.1.2.3）：档只降不升——选定这一档之后，更优先的档不再进面。
-            state["pass_floor"] = chosen.tier
             state["pass_round"] += 1
             state["pass_chosen"] = None
             state["pass_phase"] = "start"
@@ -4080,18 +4216,21 @@ def _run_item(host: Any, frame: Frame, item: Any, instance: SkillInstance, timin
     """
     # 两个入口**同开同关**：只有 enter 没有 leave 的宿主会漏掉一层作用域（来源与守卫都会
     # 指向它），故缺一个就当这个能力不存在，与 `_note_activation` 的"能力探测"同一姿态。
+    # **触发项 → 声明项**（票 06）：主体住在 `TriggerItem` 上，声明面（flow / handler /
+    # 时机 / 回复点）都在内层。起因编号按声明项算，故这里先拆一层。
+    declared = item.item if isinstance(item, TriggerItem) else item
     enter = getattr(host, "enter_hook_cause", None)
     leave = getattr(host, "leave_hook_cause", None)
     scoped = enter is not None and leave is not None
     if scoped:
-        enter(cause_for_hook(instance, item))
+        enter(cause_for_hook(instance, declared))
     try:
-        if item.flow is not None:
+        if declared.flow is not None:
             # 发动时回调（bug-batch 2026q4 票 10）：派发环在询问**之前**已经调过一次
             # （清单的牌池要看到它），这里是执行侧的同一次调用 —— 强制段 / 复合动作路径
             # 不经过那一次，且续跑会重新走到这里。回调自己的帧私有守卫保证只发生一次。
-            if item.flow.prelude is not None:
-                control = item.flow.prelude(host, frame)
+            if declared.flow.prelude is not None:
+                control = declared.flow.prelude(host, frame)
                 if control == "stay":
                     return control
             # 被动侧的持有者**显式**传：帧里的 ``source`` 是伤害来源（【反馈】）/ 使用者
@@ -4103,9 +4242,14 @@ def _run_item(host: Any, frame: Frame, item: Any, instance: SkillInstance, timin
                 asker = frame.data.get(ASK_SEAT_KEY)
                 if asker is not None:
                     owner = int(asker)
-            return run_flow(host, frame, item.flow, owner=owner, timing=timing)
-        assert item.handler is not None  # __post_init__ 已保证恰有其一
-        return item.handler(host, frame)
+            return run_flow(host, frame, declared.flow, owner=owner, timing=timing)
+        assert declared.handler is not None  # __post_init__ 已保证恰有其一
+        # 手写回调同样算"效果真的开跑"（用户 2026-12-13）：多候选面点中的技能在这里才落
+        # 公告；取消的流水线在上面就返回了，走不到这里。
+        note_effect = getattr(host, "note_activation_effect", None)
+        if note_effect is not None:
+            note_effect()
+        return declared.handler(host, frame)
     finally:
         if scoped:
             leave()

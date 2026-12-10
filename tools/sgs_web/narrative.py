@@ -133,6 +133,9 @@ class NarrativeCursor:
         self.heroes = tuple(heroes)
         self.pack_id = pack_id
         self.processed_seq: int | None = None
+        # 票 08：已经出过行的技能发动（缓冲是只增的，按 (seq, seat, skill_id) 去重；
+        # 传入的永远是**全量缓冲**，调用方不必自己算窗口）。
+        self._skill_lines: set[tuple[int, int, str]] = set()
         self._hero_table, skill_names = _name_tables(pack_id)
         self._narrator = _Narrator(
             viewer=viewer,
@@ -155,20 +158,96 @@ class NarrativeCursor:
             and self.pack_id == pack_id
         )
 
-    def extend(self, records: Iterable[object]) -> None:
+    def extend(
+        self,
+        records: Iterable[object],
+        *,
+        activations: Iterable[object] | None = None,
+        queue_face_queries: Iterable[int] = (),
+    ) -> None:
         """把**还没处理过**的记录喂给生成器（``seq`` 不增的记录重复喂也不会重复出条目）。
 
         先读 ``seq``（一次属性读）再决定要不要 `_payload`：轮询里传进来的尾部窗口可能
         包含**已经派生过**的记录（客户端游标比服务端缓存旧），那些连 `model_dump` 都不做。
+
+        ``activations``（票 08）= ``Engine.skill_activations``（**全量缓冲**，只增）。每条
+        按它的 ``seq``（= 写这条账时的最后一条记录）插在**那条记录之后**：锁定技 / 强制段 /
+        转化技因此也有「发动【X】」行。按 ``(seq, seat, skill_id)`` 去重，重复传入无副作用。
+        缺省 ``None`` = **只喂静态记录流**（录像 / 单测）：那一路没有缓冲，记录流里那条
+        已接受的 ``ActivateSkill`` 仍是「发动」的唯一来源。
+
+        ``queue_face_queries``（用户 2026-12-13）= 排队面的询问 ``seq``：只在上面的活会话
+        模式（``activations`` 非 ``None``）里生效——记录流那条点选不算发动，改由缓冲里
+        "效果真的开跑"补记的那条出行；取消掉的那次一条都不出。
         """
+        self._narrator.queue_faces = (
+            frozenset(int(seq) for seq in queue_face_queries)
+            if activations is not None
+            else frozenset()
+        )
+        pending = sorted(
+            (
+                item
+                for item in (activations or ())
+                if self._new_skill_activation(item)
+            ),
+            key=lambda item: (
+                int(getattr(item, "seq", 0) or 0),
+                int(getattr(item, "seat", 0) or 0),
+                str(getattr(item, "skill_id", "")),
+            ),
+        )
+        index = 0
         for raw in records:
             seq = _record_seq(raw)
             if not isinstance(seq, int):
                 continue
             if self.processed_seq is not None and seq <= self.processed_seq:
                 continue
+            while index < len(pending) and int(getattr(pending[index], "seq", 0)) < seq:
+                self._emit_skill_activation(pending[index])
+                index += 1
             self.processed_seq = seq
             self._narrator.absorb(_payload(raw))
+            while index < len(pending) and int(getattr(pending[index], "seq", 0)) <= seq:
+                self._emit_skill_activation(pending[index])
+                index += 1
+        # 批次末尾：seq 落在已处理范围内的发动照样出行（增量窗口不会漏）。
+        while index < len(pending):
+            self._emit_skill_activation(pending[index])
+            index += 1
+
+    def _new_skill_activation(self, activation: object) -> bool:
+        """这条发动还没出过行吗（``ink`` = 与飘字同一判据；簿记段不在缓冲里）。
+
+        去重按**发动号**（``activation_id``）：一次发动里可能有多条公告（handler 现数的
+        可见效果 / 派发环补记的那一条），它们共用一个号、一个 ``seq``，事件流只写一行。
+        没有号的载荷（测试替身 / 旧缓冲）退回 ``(seq, seat, skill_id)``。
+        """
+        if not bool(getattr(activation, "ink", True)):
+            return False
+        activation_id = getattr(activation, "activation_id", None)
+        if activation_id is not None:
+            key: tuple[object, ...] = ("id", int(activation_id), str(getattr(activation, "skill_id", "")))
+        else:
+            key = (
+                "seq",
+                int(getattr(activation, "seq", 0) or 0),
+                int(getattr(activation, "seat", 0) or 0),
+                str(getattr(activation, "skill_id", "")),
+            )
+        if key in self._skill_lines:
+            return False
+        self._skill_lines.add(key)
+        return True
+
+    def _emit_skill_activation(self, activation: object) -> None:
+        self._narrator.skill_activation_line(
+            seq=int(getattr(activation, "seq", 0) or 0),
+            seat=int(getattr(activation, "seat", 0) or 0),
+            skill_id=str(getattr(activation, "skill_id", "")),
+            targets=tuple(int(target) for target in getattr(activation, "targets", ()) or ()),
+        )
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -186,6 +265,8 @@ def build_narrative(
     viewer: int | None,
     heroes: Sequence[str | None] = (),
     pack_id: str,
+    activations: Iterable[object] | None = None,
+    queue_face_queries: Iterable[int] = (),
 ) -> list[dict[str, Any]]:
     """把一局记录流翻成**观察者视角**的叙事条目（按 ``seq`` 升序）。
 
@@ -196,9 +277,13 @@ def build_narrative(
     换成武将中文名；空序列时只写座位号。``pack_id`` 决定武将名 / 装备技能名 / 牌名的数据源。
 
     一次性用法（录像 / 单测）：每次都从头生成。牌桌的增量路径走 :class:`NarrativeCursor`。
+    ``activations`` / ``queue_face_queries`` 与 :meth:`NarrativeCursor.extend` 同义：活会话
+    传引擎的发动缓冲（以及排队面的询问 seq），静态录像两个都缺省。
     """
     cursor = NarrativeCursor(viewer=viewer, heroes=heroes, pack_id=pack_id)
-    cursor.extend(records)
+    cursor.extend(
+        records, activations=activations, queue_face_queries=queue_face_queries
+    )
     return cursor.entries
 
 
@@ -209,6 +294,8 @@ def narrative_after(
     viewer: int | None,
     heroes: Sequence[str | None] = (),
     pack_id: str,
+    activations: Iterable[object] | None = None,
+    queue_face_queries: Iterable[int] = (),
 ) -> list[dict[str, Any]]:
     """``seq > after`` 的叙事条目（HTTP 增量游标与记录流共用同一个 ``seq``）。
 
@@ -217,7 +304,9 @@ def narrative_after(
     分隔线的 ``seq`` 取**它所引出的那一行**，故跨批次时不会丢上下文。
     """
     cursor = NarrativeCursor(viewer=viewer, heroes=heroes, pack_id=pack_id)
-    cursor.extend(records)
+    cursor.extend(
+        records, activations=activations, queue_face_queries=queue_face_queries
+    )
     return cursor.entries_after(after)
 
 
@@ -252,6 +341,10 @@ class _Narrator:
         self.pending_damage: tuple[int, str] | None = None
         self.damage_class = "dmg"
         self.last_query_actor: int | None = None
+        # 用户 2026-12-13：排队面（多候选面）的询问 seq —— 那种面上点中的技能还能取消，
+        # 记录流那条已接受的 `ActivateSkill` **不**出「发动【X】」行（改由发动缓冲在效果
+        # 真的开跑时补记的那条出）。只在活会话模式（有发动缓冲）里非空。
+        self.queue_faces: frozenset[int] = frozenset()
         # M5-08a：【火攻】亮牌（`card_reveal`）按**帧**记「亮出后有没有弃牌 / 放弃」。
         # 引擎在"无同花色"时根本不发弃牌询问（自动放弃），故这条只能从记录流派生：
         # 同一帧里出现 Pass 动作 = 显式放弃；出现手牌 → 弃牌堆的移动 = 弃置；
@@ -267,6 +360,10 @@ class _Narrator:
         # 叙事只读第二格：`_gain` 用它回答"回手腿该不该写牌名"。
         self.public_faces: set[int] = set()
         self.processing_faces: dict[int, bool] = {}
+        # 票 08：已经由**记录流**（已接受的 `ActivateSkill`）出过行的发动
+        # `(seq, seat, skill_id)`。缓冲里同一次发动（handler 的 `announce_skill`）不再写
+        # 第二行；没有应答的静默段（锁定 / 强制 / 簿记 / 纯表现）只能从缓冲来。
+        self.activation_lines: set[tuple[int, int, str]] = set()
 
     # -- 单条记录 -----------------------------------------------------------
 
@@ -389,6 +486,8 @@ class _Narrator:
             self._wine_change(record, seq)
         elif delta_type == "pindian":
             self._pindian(record, seq)
+        elif delta_type == "hand_swap":
+            self._hand_swap(record, seq)
         elif delta_type == "identity_reveal":
             label = _IDENTITY_BY_VALUE.get(str(record.get("identity")))
             if label is None:
@@ -717,6 +816,20 @@ class _Narrator:
         ):
             self.reveal_frames[frame_id]["discarded"] = True
         if to == "hand":
+            from_zone = record.get("from_zone") or {}
+            from_seat = from_zone.get("seat")
+            to_seat = to_zone.get("seat")
+            if (
+                str(record.get("reason") or "") == "PUT"
+                and from_zone.get("zone") == "hand"
+                and from_seat is not None
+                and to_seat is not None
+                and int(from_seat) != int(to_seat)
+            ):
+                # **交给**（票 08）：`PUT` 的手牌 → 手牌是"给出"，与顺手牵羊的 `LOSE`
+                # （拿走）同形状分开。给牌者与收牌者各写一句，牌面按查看者可见性。
+                self._give(record, seq, cards)
+                return
             self._gain(record, seq, cards)
             return
         if is_reveal_move(record):
@@ -748,6 +861,25 @@ class _Narrator:
             return
         # 进处理区（亮出已由上面那一支讲；使用段归 action）/ 装备区 / 判定区 / 牌堆：
         # 牌堆顺序不公开，其余已有各自的行。
+
+    def _give(
+        self, record: dict[str, Any], seq: int, cards: Sequence[Mapping[str, Any]]
+    ) -> None:
+        """「A 交给 B N 张牌」（票 08）：给牌者出现在事件流里，不再只写接收者的"获得"。
+
+        判据由**记录的形状**给出（不需要新的记录字段）：``reason == PUT`` ∧ 手牌 → 手牌 ∧
+        两个座位不同。顺手牵羊是 ``LOSE``（拿走），仍走 :meth:`_gain`。
+        """
+        from_zone = record.get("from_zone") or {}
+        to_zone = record.get("to_zone") or {}
+        giver = from_zone.get("seat")
+        receiver = to_zone.get("seat")
+        segments = [*self._subject(giver), _act(" 交给 "), *self._subject(receiver)]
+        if cards_visible(record, self.viewer, exchange_faces=self.processing_faces):
+            segments.extend([_act(" "), *_cards(cards)])
+        else:
+            segments.append(_act(f" {len(cards)} 张牌"))
+        self._line(seq, segments)
 
     def _gain(
         self, record: dict[str, Any], seq: int, cards: Sequence[Mapping[str, Any]]
@@ -795,6 +927,38 @@ class _Narrator:
         else:
             segments = [*self._subject(owner), _act(" 弃置"), *_cards(cards)]
         self._line(seq, segments)
+
+    def _hand_swap(self, record: dict[str, Any], seq: int) -> None:
+        """一次**交换手牌**（bingshi-shi-lusu 票 04）：**一条摘要**，不写任何牌面。
+
+        交换是私密信息的交换——牌面既不从哪一边亮出、也不进事件流，公开的事实只有"谁和
+        谁换了、各几张"（记录流里那条 ``hand_swap`` 的类型上就没有牌）。所以这一档**不**
+        走 ``_cards``：文案里没有牌 id / 牌名 / 花色 / 点数。
+
+        措辞固定：``座位A 与 座位B 交换了手牌（A 失去 N 张、获得 M 张；B 失去 M 张、获得 N 张）``
+        ——两侧的计数是同一份事实的两半（A 失去的 = B 获得的），故四格都写出来。
+        """
+        a = record.get("a")
+        b = record.get("b")
+        if a is None or b is None:
+            return
+        a_lost = int(record.get("a_lost") or 0)
+        a_gained = int(record.get("a_gained") or 0)
+        b_lost = int(record.get("b_lost") or 0)
+        b_gained = int(record.get("b_gained") or 0)
+        self._line(
+            seq,
+            [
+                *self._seat(a),
+                _act(" 与 "),
+                *self._seat(b),
+                _act(" 交换了手牌（"),
+                *self._subject(a),
+                _act(f" 失去 {a_lost} 张、获得 {a_gained} 张；"),
+                *self._subject(b),
+                _act(f" 失去 {b_lost} 张、获得 {b_gained} 张）"),
+            ],
+        )
 
     def _pindian(
         self, record: dict[str, Any], seq: int
@@ -864,7 +1028,14 @@ class _Narrator:
             return
         self._mark_reveal_action(str(kind))
         if kind == "ActivateSkill":
-            name = self._skill_name(str(action.get("skill_id") or ""))
+            answers_seq = action.get("answers_seq")
+            # 排队面上点中的技能还能在它自己的流程里取消 ⇒ 点选不是发动（用户 2026-12-13）；
+            # 真发动由发动缓冲里"效果真的开跑"的那条出行，取消掉的一条都不出。
+            if isinstance(answers_seq, int) and answers_seq in self.queue_faces:
+                return
+            skill_id = str(action.get("skill_id") or "")
+            name = self._skill_name(skill_id)
+            self.activation_lines.add((int(seq), int(actor), skill_id))
             self._line(
                 seq,
                 [*self._subject(actor), _act(" 发动"), _span(f"【{name}】", "skill")],
@@ -943,6 +1114,34 @@ class _Narrator:
         if name := self.skill_names.get(base):
             return name
         return base.rsplit(".", 1)[-1] or "技能"
+
+    # -- 技能发动（票 08：锁定 / 强制 / 转化）--------------------------------
+
+    def skill_activation_line(
+        self, *, seq: int, seat: int, skill_id: str, targets: tuple[int, ...]
+    ) -> None:
+        """一条「发动【X】」行（票 08）：来源 = 引擎的 ``skill_activations`` 缓冲。
+
+        记录流里**只有经应答的**发动（``ActivateSkill`` 动作）才有行；锁定技 / 强制段 /
+        转化技没有这个动作，旧事件流因此整段没有技能行（用户 2026-12-13 报障）。
+        本方法把那条缓冲接进来，落在**触发它的那条记录之后**（``seq`` = 缓冲里定格的值）。
+        """
+        key = (int(seq), int(seat), str(skill_id))
+        if key in self.activation_lines:
+            return  # 记录流已经为这一次发动出过行（同 seq / 同座位 / 同技能）
+        self.activation_lines.add(key)
+        segments = [
+            *self._subject(seat),
+            _act(" 发动"),
+            _span(f"【{self._skill_name(skill_id)}】", "skill"),
+        ]
+        if targets:
+            segments.append(_act(" → "))
+            for index, target in enumerate(targets):
+                if index:
+                    segments.append(_act("、"))
+                segments.append(_span(f"座位{target}", "seat"))
+        self._line(seq, segments)
 
     def _line(self, seq: int, segments: list[dict[str, str]]) -> None:
         if self.phase_dirty and self.phase is not None:

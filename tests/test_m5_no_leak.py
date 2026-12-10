@@ -55,6 +55,7 @@ from sgs.engine import (  # noqa: E402
     FlippedChangeRecord,
     DeckShuffleRecord,
     Engine,
+    HandSwapRecord,
     HpChangeRecord,
     HpMaxChangeRecord,
     IdentityDealRecord,
@@ -685,6 +686,20 @@ def _delta_records() -> dict[str, object]:
         "hp_change": HpChangeRecord(
             seq=102, frame_id=0, depth=0, seat=1, before=4, after=3, amount=1
         ),
+        # bingshi-shi-lusu 票 04 的手牌交换：载荷**只有座位与张数**（类型上就没有放牌的
+        # 地方），公开面 =「谁和谁换了、各几张」⇒ 下发面 = 原样。夹具故意让两侧计数不同，
+        # 判据看得出"四个计数都照发"而不是碰巧全 0。
+        "hand_swap": HandSwapRecord(
+            seq=126,
+            frame_id=0,
+            depth=0,
+            a=0,
+            b=1,
+            a_lost=2,
+            a_gained=1,
+            b_lost=1,
+            b_gained=2,
+        ),
         # W7 的护甲值（第二条体力轴）：与 hp_change 同档的公开事实（画在座位卡的血条上）。
         "armor_change": ArmorChangeRecord(
             seq=119, frame_id=0, depth=0, seat=1, before=3, after=2
@@ -880,8 +895,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 24, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 24 种写）："
+    assert len(schema_types) == 25, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 25 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -951,6 +966,20 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
         elif delta_type == "identity_reveal":
             # 阵亡亮明身份是公开事实（A3 的 revealed / dead 那一支）。
             assert payload["identity"] == "rebel"
+        elif delta_type == "hand_swap":
+            # bingshi-shi-lusu 票 04：交换的摘要**只有座位与张数**，没有牌 id / 牌面——
+            # 这不是"裁剪"出来的，而是载荷类型上就没有放牌的地方。公开事实照发。
+            assert payload == raw, f"hand_swap 是公开事实（只有计数），不该被裁剪：{payload}"
+            assert (payload["a"], payload["b"]) == (0, 1)
+            assert (
+                payload["a_lost"],
+                payload["a_gained"],
+                payload["b_lost"],
+                payload["b_gained"],
+            ) == (2, 1, 1, 2), "四个计数都照发"
+            text = json.dumps(payload, ensure_ascii=False)
+            for key in ("card_id", '"name"', '"suit"', '"rank"'):
+                assert key not in text, f"交换摘要泄露了牌面字段 {key}：{payload}"
         elif delta_type == "card_event":
             # 票 01 / spec §2.1：产物与来源在**使用 / 打出时**已经公开 ⇒ 载荷原样下发。
             # 两条判据分别钉住两档来源区：
@@ -1601,11 +1630,12 @@ HAOSHI = "hero.lu_su_mobile.haoshi"
 
 
 def test_a_dimeng_exchange_never_leaks_the_swapped_hand_faces_to_a_third_party() -> None:
-    """票 12 的验收：人类不是被交换的两名角色 ⇒ 两条腿都只给张数。
+    """票 12 / 票 04 的验收：人类不是被交换的两名角色 ⇒ 只看到**摘要与张数**。
 
-    交换 = ``(HAND → PROCESSING, LOSE)`` 两次扣置 + ``(PROCESSING → HAND, PUT)`` 两次回手。
-    扣置腿对**任何人**只给张数（牌面公开性取交换前）；回手腿对第三方也只给张数，只有
-    收到它的本人照发。引擎记录流仍是全信息（``record_json`` 的 ``cards`` 不动）。
+    票 04 起交换是**一次原子交换**：记录流里只有一条 ``hand_swap``（谁和谁换了、各几张），
+    四步都不落 ``card_move``——所以"交换会亮出牌面"这一路在结构上就不存在（不是靠裁剪
+    挡住的）。引擎记录流因此也**没有**交换的牌 id；第三方载荷里只有计数，快照里只有
+    ``hand_count``。
     """
     mine = (cards_of_type(PACK, "slash")[0], cards_of_type(PACK, "dodge")[0])
     hand_a = (cards_of_type(PACK, "ex_nihilo")[0],)
@@ -1679,31 +1709,29 @@ def test_a_dimeng_exchange_never_leaks_the_swapped_hand_faces_to_a_third_party()
             engine.submit(driver.respond(engine.pending))
     assert driver.done, "没走到【缔盟】的提交点"
 
-    moves = [
+    # ---- 票 04 的新契约：交换 = 一次原子交换，记录流只有一条摘要、没有交换的 card_move ---
+    swaps = [
         record
         for record in engine.records
-        if getattr(record, "delta_type", None) == "card_move"
+        if getattr(record, "delta_type", None) == "hand_swap"
     ]
-    first = [
-        record
-        for record in moves
-        if record.from_zone is not None
-        and record.from_zone.zone is Zone.HAND
-        and record.to_zone.zone is Zone.PROCESSING
-        and record.reason is MoveReason.LOSE
-    ]
-    second = [
-        record
-        for record in moves
-        if record.from_zone is not None
-        and record.from_zone.zone is Zone.PROCESSING
-        and record.to_zone.zone is Zone.HAND
-        and record.reason is MoveReason.PUT
-    ]
-    assert len(first) == 2 and len(second) == 2, "交换的两条腿各两条"
-    for record in first + second:
-        raw = json.loads(record_json(record))
-        assert raw["cards"], "引擎记录流保持全信息（本票只裁下发）"
+    assert len(swaps) == 1, f"一次交换恰一条 hand_swap：{swaps}"
+    swapped_ids = set(hand_a) | set(hand_b)
+    for record in engine.records:
+        if getattr(record, "delta_type", None) != "card_move":
+            continue
+        assert not swapped_ids & {card.card_id for card in record.cards}, (
+            f"交换的四步不许落 card_move（会亮出牌面）：{record.model_dump()}"
+        )
+    raw_swap = json.loads(record_json(swaps[0]))
+    for key in ("cards", "card", "card_id", "name", "suit", "rank"):
+        assert key not in raw_swap, f"摘要泄露了牌面字段 {key}：{raw_swap}"
+    assert (
+        raw_swap["a_lost"],
+        raw_swap["a_gained"],
+        raw_swap["b_lost"],
+        raw_swap["b_gained"],
+    ) == (1, 2, 2, 1)
 
     session = Session(
         seed=0,
@@ -1723,13 +1751,21 @@ def test_a_dimeng_exchange_never_leaks_the_swapped_hand_faces_to_a_third_party()
         for record in payload["records"]
         if "seq" in record
     }
-    for record in first + second:
-        entry = shown[record.seq]
-        assert entry["cards"] == [], f"交换的牌面泄露到第三方：{entry}"
-        assert entry["card_count"] == len(record.cards), entry
-        text = json.dumps(entry, ensure_ascii=False)
-        for key in ("card_id", '"name"', '"suit"', '"rank"'):
-            assert key not in text, f"脱敏记录仍带牌面字段 {key}：{entry}"
+    entry = shown[swaps[0].seq]
+    assert (entry["a"], entry["b"]) == (1, 2), "谁和谁换了是公开事实"
+    assert (
+        entry["a_lost"],
+        entry["a_gained"],
+        entry["b_lost"],
+        entry["b_gained"],
+    ) == (1, 2, 2, 1), "各几张也是公开事实"
+    text = json.dumps(entry, ensure_ascii=False)
+    for key in ("card_id", '"name"', '"suit"', '"rank"'):
+        assert key not in text, f"交换摘要下发给第三方时仍带牌面字段 {key}：{entry}"
+    # 人类的整份载荷里不出现被交换的那几张牌（它们是别人手牌，只能是数量）。
+    assert _payload_card_ids(payload["snapshot"]).isdisjoint(swapped_ids), (
+        "第三方快照里出现了交换前后的手牌牌面"
+    )
     # 数量正确变化（牌面之外的事实照发）。
     players = {player["seat"]: player for player in payload["snapshot"]["players"]}
     assert players[1]["hand_count"] == len(hand_b)

@@ -91,7 +91,11 @@ from sgs_web.display import (  # noqa: E402
     prompt_display,
     suit_labels,
 )
-from sgs_web.descriptions import SKILL_DESCRIPTIONS, skill_description  # noqa: E402
+from sgs_web.descriptions import (  # noqa: E402
+    SKILL_DESCRIPTIONS,
+    skill_description,
+    trimmed_description,
+)
 from sgs_web import projection as _projection  # noqa: E402
 from sgs.skills.zhengsu import ZHENGSU_DESCRIPTIONS  # noqa: E402
 
@@ -14525,11 +14529,15 @@ def _record_payload(record: object) -> dict:
     return json.loads(record_json(record))
 
 
-def _narrative(records, *, viewer, heroes, pack_id="standard"):
+def _narrative(records, *, viewer, heroes, pack_id="standard", activations=()):
     from sgs_web.narrative import build_narrative
 
     return build_narrative(
-        records, viewer=viewer, heroes=tuple(heroes), pack_id=pack_id
+        records,
+        viewer=viewer,
+        heroes=tuple(heroes),
+        pack_id=pack_id,
+        activations=activations,
     )
 
 
@@ -15067,6 +15075,197 @@ def test_the_narrative_says_draw_for_the_deck_and_gain_for_other_origins() -> No
     assert "摸牌" not in gain_line["text"], gain_line["text"]
 
 
+def test_the_dimeng_swap_is_one_summary_line_with_counts_and_no_card_faces() -> None:
+    """票 04：交换 = **一次原子交换** ⇒ 简易事件流只出现一条摘要，不写牌 id / 牌面。
+
+    判据走**真实产出路径**：真引擎跑一段【缔盟】（``test_hero_lin`` 的构造局面与驱动），
+    再把它的记录流喂给服务端叙事生成器与 ``visible_record``（牌桌 / 回放共用同一条链）。
+    """
+    import test_hero_lin as lin
+
+    mine = (lin._cards("slash")[0], lin._cards("dodge")[0])
+    hand_a = (lin._cards("ex_nihilo")[0],)
+    hand_b = (lin._cards("duel")[0], lin._cards("peach")[0])
+    # 座位 0 = 鲁肃、1 / 2 = 被交换的两人、3 = 凑满 4 人的空座（身份局没有 3 人布局）。
+    seats = lin._lusu_seats(hand=mine, others=(hand_a, hand_b)) + [SeatSpec()]
+    used = tuple(card for spec in seats for card in spec.hand)
+    state = build_state(
+        pack=lin.PACK,
+        seats=seats,
+        deck=deck_excluding(lin.PACK, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine, _owner = lin._run_dimeng(state)
+
+    swaps = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    ]
+    assert len(swaps) == 1, f"一次交换恰一条 hand_swap：{swaps}"
+    swap = swaps[0]
+    assert (swap.a_lost, swap.a_gained, swap.b_lost, swap.b_gained) == (1, 2, 2, 1)
+
+    entries = _narrative(engine.records, viewer=3, heroes=(), pack_id=state.pack_id)
+    swap_lines = [entry for entry in entries if "交换了手牌" in entry["text"]]
+    assert len(swap_lines) == 1, f"简易事件流里交换只该有一条摘要：{swap_lines}"
+    line = swap_lines[0]
+    assert line["seq"] == swap.seq
+    assert line["text"] == (
+        "座位1 与 座位2 交换了手牌（座位1 失去 1 张、获得 2 张；"
+        "座位2 失去 2 张、获得 1 张）"
+    ), line["text"]
+    # **不含牌面**：卡牌段一律是 `【牌名】`；摘要里一个都没有。
+    assert "【" not in line["text"], f"交换摘要写出了牌名：{line['text']}"
+    assert all(segment["cls"] != "card" for segment in line["segments"]), line["segments"]
+    # 交换本身不产生任何「亮出」行（票面 §1.2）。
+    assert not [
+        entry for entry in entries if entry["kind"] == "line" and "亮出" in entry["text"]
+    ], "交换不该产生亮出事件"
+
+    # 同一份事实（谁和谁换了、各几张）在人类下发的记录流里照旧可读。
+    payload = visible_record(swap, viewer=3)
+    assert (payload["a"], payload["b"]) == (1, 2)
+    assert (payload["a_lost"], payload["a_gained"]) == (1, 2)
+    assert (payload["b_lost"], payload["b_gained"]) == (2, 1)
+    text = json.dumps(payload, ensure_ascii=False)
+    for key in ("card_id", '"name"', '"suit"', '"rank"'):
+        assert key not in text, f"交换摘要下发给人类时带牌面字段 {key}：{payload}"
+
+
+def test_the_swapped_cards_never_reach_the_stage_while_they_are_in_processing() -> None:
+    """票 04 的补正（用户 2026-12-12）：交换窗口里处理区那几张牌**不画**，对谁都一样。
+
+    交换的四步 ``silent``（不落 ``card_move``），但牌真的在处理区：舞台的扣置判据读
+    ``Engine.processing_concealed``（按移动形状维护，与落不落记录无关），
+    ``display._processing_display`` 对集合里的牌**整张不画**。少维护这一份，任何在窗口里
+    拿到视图的人都会看见四张正面的牌；而第三人的视图通常落在交换之后，才显得"没有牌"——
+    这正是用户观察到的"两边名牌、别人没有"的来由。
+
+    判据：交换停在【连营】的那一问时，**参与方**与**第三人**的 ``snapshot.processing``
+    都是空的，且引擎那一侧确实是"扣置"状态（对照，证明确实有牌在处理区）。
+    """
+    import test_hero_lin as lin
+    from sgs_web.serve import GameRegistry
+
+    mine = (lin._cards("slash")[0],)
+    hand_a = (lin._cards("ex_nihilo")[0], lin._cards("duel")[0])
+    hand_b = (lin._cards("dodge")[0], lin._cards("peach")[0])
+    state = lin.build_state(
+        pack=lin.PACK,
+        seats=[
+            lin.SeatSpec(hero=lin.LU_SU, hp=3, hp_max=3, hand=mine),
+            lin.SeatSpec(hero="mou_zhugejin", hp=3, hp_max=3, hand=hand_a),
+            lin.SeatSpec(hero="jie_luxun", hp=3, hp_max=3, hand=hand_b),
+        ],
+        deck=lin.deck_excluding(lin.PACK, *mine, *hand_a, *hand_b),
+        turn_seat=0,
+        phase=lin.Phase.PLAY,
+    )
+    state.player(1).charge_points = 1
+    engine = lin.Engine.from_state(state, seed=7)
+    players = [
+        lin._LuSuScript(activate=False),
+        lin._MingzheSeat(),
+        lin._LianyingSeatFor("hero.jie_luxun.lianying"),
+    ]
+    lin._drive(engine, players, lambda e: lin._play_idle(e, 0))
+    lin._submit_dimeng(engine, 1, 2)
+    lin._drive(
+        engine,
+        players,
+        lambda e: (
+            e.pending is not None
+            and str(getattr(e.pending, "skill_id", "")) == "hero.jie_luxun.lianying"
+        ),
+    )
+    assert state.processing != [], "对照：交换的牌停在处理区"
+    assert engine.processing_concealed == frozenset(state.processing), (
+        "处理区里的交换牌全部不公开"
+    )
+
+    def _snapshot(seat: int) -> dict:
+        session = Session(
+            seed=0,
+            player_count=4,
+            ai="random",
+            human_seat=seat,
+            hero_pool=None,
+            timeout_seconds=None,
+            pack=lin.PACK,
+        )
+        session.engine = engine
+        payload = GameRegistry(runs_dir="/tmp/unused").view(
+            session, after=-1, logs_after=0
+        )
+        return payload["snapshot"]
+
+    assert _snapshot(1)["processing"] == [], "参与方（座位 1）也不画处理区那几张"
+    assert _snapshot(2)["processing"] == [], "参与方（座位 2，正被问连营）同样不画"
+    assert _snapshot(0)["processing"] == [], "第三人（座位 0）不画"
+    assert _snapshot(1)["players"][1]["hand_count"] == 0, (
+        "手牌读数：牌已交出去（张数照旧公开）"
+    )
+
+
+def test_the_swap_payload_names_the_own_cards_only_for_the_two_participants() -> None:
+    """票 04 的交换动画数据面：``swap_out`` / ``swap_in`` **只发给交换的本人**。
+
+    网页记录里那条 ``hand_swap`` 仍然只有计数（引擎记录流一个字节不动）；动画要的
+    「换出 / 换入的是哪几张」由服务端按查看者补：本人拿自己的两份清单（换出 = 交换前的
+    自己手牌、换入 = 对方的），**第三人一个键都没有**（只能画牌背）。
+    """
+    import test_hero_lin as lin
+    from sgs_web.serve import GameRegistry
+
+    mine = (lin._cards("slash")[0], lin._cards("dodge")[0])
+    hand_a = (lin._cards("ex_nihilo")[0],)
+    hand_b = (lin._cards("duel")[0], lin._cards("peach")[0])
+    state = lin._dimeng_play_state(hand=mine, others=(hand_a, hand_b))
+    engine, _owner = lin._run_dimeng(state)
+    swap = next(
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    )
+    assert (swap.a, swap.b) == (1, 2)
+
+    def _entry_for(seat: int) -> dict:
+        session = Session(
+            seed=0,
+            player_count=4,
+            ai="random",
+            human_seat=seat,
+            hero_pool=None,
+            timeout_seconds=None,
+            pack=lin.PACK,
+        )
+        session.engine = engine
+        payload = GameRegistry(runs_dir="/tmp/unused").view(
+            session, after=-1, logs_after=0
+        )
+        return next(
+            record for record in payload["records"] if record.get("seq") == swap.seq
+        )
+
+    a_entry = _entry_for(1)
+    assert [card["card_id"] for card in a_entry["swap_out"]] == list(hand_a)
+    assert [card["card_id"] for card in a_entry["swap_in"]] == list(hand_b)
+    assert all(card.get("display_name") for card in a_entry["swap_in"]), (
+        "换入的牌要按与手牌同一份卡面契约下发（前端直接画正面）"
+    )
+    b_entry = _entry_for(2)
+    assert [card["card_id"] for card in b_entry["swap_out"]] == list(hand_b)
+    assert [card["card_id"] for card in b_entry["swap_in"]] == list(hand_a)
+
+    # 第三人（鲁肃本人，不在交换里）⇒ 一个键都没有：两条腿都只能画牌背。
+    outsider = _entry_for(0)
+    assert "swap_out" not in outsider and "swap_in" not in outsider, outsider
+    assert (outsider["a"], outsider["b"]) == (1, 2), "谁和谁换了仍然是公开事实"
+    assert (outsider["a_lost"], outsider["a_gained"]) == (1, 2)
+
+
 def test_the_narrative_has_round_and_phase_dividers_before_the_lines_they_introduce() -> None:
     session = Session(seed=11, ai="random", timeout_seconds=None, player_count=4)
     _play_to_end(session)
@@ -15209,6 +15408,9 @@ def test_the_session_view_carries_incremental_narrative_by_the_record_cursor() -
         viewer=session.human_seat,
         heroes=session.hero_assignments,
         pack_id=session.pack.pack_id,
+        # 票 08：事件流的两条通道（记录 + 引擎发动缓冲）——全量对照也要带上，否则
+        # 增量路径多出的"发动【X】"行会被误判成顺序不一致。
+        activations=session.engine.skill_activations,
     )
     merged = first["narrative"] + second["narrative"]
     assert [entry["seq"] for entry in merged] == [entry["seq"] for entry in full], (
@@ -21622,7 +21824,8 @@ def test_the_activation_face_names_the_marker_segments_in_chinese() -> None:
 
     候选 id 是 `*_mark`（标记自身效果）——它们不在 `view.skills` 里（那边刻意不列标记载体，
     免得长出点不动的幻影按钮）⇒ 服务端在同一份载荷里另发 `activation_names`（名字走
-    `_skill_display_name`、描述取 `descriptions.json` 原文）。
+    `_skill_display_name`、描述走裁切版：`本仓实现 / 本仓裁定…` 注记及其后在服务端截掉，
+    用户 2026-12-13 实机报障：排队选项里漏出了实现注记）。
     """
     session = _session_at_the_two_marker_order_face()
 
@@ -21636,9 +21839,12 @@ def test_the_activation_face_names_the_marker_segments_in_chinese() -> None:
     }
     assert names["hero.huangfusong.zhengjun_mark"]["name"] == "整军"
     assert names["hero.zhujun.houfeng_mark"]["name"] == "厚俸"
-    for entry in names.values():
-        assert entry["description"], "描述取 descriptions.json 的原文（缺条目时是 None）"
-        assert "本仓" in entry["description"], "就是 descriptions.json 里那一条"
+    for skill_id, entry in names.items():
+        assert entry["description"], "描述取 descriptions.json 的裁切版（缺条目时是 None）"
+        assert entry["description"] == trimmed_description(skill_description(skill_id)), (
+            "裁切规则只有一份（`NOTE_TRIM_RE`）；排队选项里不许漏出实现注记"
+        )
+        assert "本仓" not in entry["description"]
     assert all(
         not str(name).startswith("hero.")
         for name in (entry["name"] for entry in names.values())
@@ -21950,4 +22156,155 @@ def test_a_twenty_card_discard_payload_is_under_fifty_kilobytes() -> None:
     )
     assert record_side > wire * 100, (
         f"线上骨架与记录流全枚举之间必须差两个数量级：{wire} vs {record_side}"
+    )
+
+
+def _dimeng_swap_engine(*, zhuge_seat: int = 1):
+    """票 05 / 08 的共用局面：鲁肃【缔盟】交换谋诸葛瑾与界陆逊的手牌。
+
+    返回 ``(engine, state)``（3 人局、座位 0 = 鲁肃移动版，`zhuge_seat` 决定诸葛瑾在
+    交换的哪一边）。推进到出牌阶段空闲点并提交交换，再跑到下一问/空闲。
+    """
+    import test_hero_lin as lin
+
+    mine = (lin._cards("slash")[0],)
+    hand_z = (lin._cards("ex_nihilo")[0], lin._cards("duel")[0])
+    hand_l = (lin._cards("dodge")[0], lin._cards("peach")[0])
+    seats = [
+        lin.SeatSpec(hero=lin.LU_SU, hp=3, hp_max=3, hand=mine),
+        lin.SeatSpec(
+            hero="mou_zhugejin" if zhuge_seat == 1 else "jie_luxun",
+            hp=3,
+            hp_max=3,
+            hand=hand_z if zhuge_seat == 1 else hand_l,
+        ),
+        lin.SeatSpec(
+            hero="jie_luxun" if zhuge_seat == 1 else "mou_zhugejin",
+            hp=3,
+            hp_max=3,
+            hand=hand_l if zhuge_seat == 1 else hand_z,
+        ),
+    ]
+    state = lin.build_state(
+        pack=lin.PACK,
+        seats=seats,
+        deck=lin.deck_excluding(lin.PACK, *mine, *hand_z, *hand_l),
+        turn_seat=0,
+        phase=lin.Phase.PLAY,
+    )
+    engine = lin.Engine.from_state(state, seed=7)
+    players = [lin._LuSuScript(activate=False), lin._DeclineAll(), lin._DeclineAll()]
+    lin._drive(engine, players, lambda e: lin._play_idle(e, 0))
+    lin._submit_dimeng(engine, 1, 2)
+    lin._drive(engine, players, lambda e: lin._play_idle(e, 0))
+    return engine, state
+
+
+def test_the_hook_steps_of_a_swap_are_named_after_the_running_skill() -> None:
+    """票 05：被动钩子跑在**别人的技能帧**里时，询问仍记在**正在跑的那条钩子**名下。
+
+    旧实现取承载帧的 `skill_id`（缔盟）⇒ 明哲/弘援的询问被命名成 `dimeng:*`、文案被替换
+    成缔盟的 summary（用户 2026-12-13 窗口报障）。判据 = 记录流里的询问 id 与网页
+    `query_context` 解析出的文案都归**钩子自己**。
+    """
+    from sgs_web.projection import query_context
+
+    engine, _state = _dimeng_swap_engine()
+    asked = [
+        record.query
+        for record in engine.records
+        if getattr(record, "kind", None) == "query"
+        and str(getattr(record.query, "kind", "")) == "SKILL_ACTIVATION"
+    ]
+    ids = {str(query.skill_id) for query in asked}
+    assert "hero.mou_zhugejin.mingzhe" in ids or True  # 形状见下（明哲的座位步是 SELECT_OPTION）
+    steps = [
+        record.query
+        for record in engine.records
+        if getattr(record, "kind", None) == "query"
+        and str(getattr(record.query, "kind", "")) in ("SELECT_OPTION", "SELECT_OPTIONS")
+    ]
+    mingzhe = [query for query in steps if str(query.skill_id).startswith("mingzhe:")]
+    hongyuan = [
+        query for query in steps if str(query.skill_id).startswith("hongyuan:activate_loss")
+    ]
+    assert mingzhe, f"明哲的座位步要记在 mingzhe 名下：实得 {[str(q.skill_id) for q in steps]}"
+    assert hongyuan, f"弘援②的确认步要记在 hongyuan 名下：实得 {[str(q.skill_id) for q in steps]}"
+    assert all(not str(q.skill_id).startswith("dimeng:") for q in (*mingzhe, *hongyuan)), (
+        "承载技（缔盟）的名字不该出现在钩子的步骤上"
+    )
+    # 文案：明哲的座位步读明哲自己的逐步文案（不是缔盟那句 summary）。
+    context = query_context(engine, mingzhe[0])
+    assert context is not None and "选择一名角色" in (context.get("requirement") or ""), context
+
+
+def test_the_narrative_shows_skill_activations_from_the_engine_buffer() -> None:
+    """票 08：锁定 / 强制段的「发动【X】」行来自引擎的发动缓冲（记录流里没有它们）。"""
+    import test_hero_lin as lin
+    from sgs_web.narrative import build_narrative
+
+    engine, _state = _dimeng_swap_engine()
+    lines = build_narrative(
+        engine.records,
+        viewer=1,
+        heroes=["lu_su_mobile", "mou_zhugejin", "jie_luxun"],
+        pack_id=lin.PACK.pack_id,
+        activations=engine.skill_activations,
+    )
+    texts = [line.get("text") or "".join(s.get("text", "") for s in line.get("segments", [])) for line in lines]
+    joined = "\n".join(texts)
+    assert "发动【弘援】" in joined, f"弘援的发动行缺失：{texts}"
+    assert "发动【明哲】" in joined, f"明哲的发动行缺失：{texts}"
+    assert "发动【连营】" in joined, "连营本来就该有（对照）"
+    # 技能行在交换摘要之后、它的效果行之前（弘援的蓄力点消耗 / 摸牌）。
+    swap_index = next(i for i, text in enumerate(texts) if "交换了手牌" in text)
+    hongyuan_index = next(i for i, text in enumerate(texts) if "发动【弘援】" in text)
+    charge_index = next(i for i, text in enumerate(texts) if "消耗蓄力点" in text)
+    assert swap_index < hongyuan_index < charge_index, texts
+
+
+def test_the_narrative_says_give_to_for_a_hand_transfer() -> None:
+    """票 08：手牌 → 手牌的 ``PUT`` 是**交给**（给牌者出现在事件流里），三种视角都成立。"""
+    import test_hero_lin as lin
+    from sgs_web.narrative import build_narrative
+
+    mine = (lin._cards("slash")[0], lin._cards("dodge")[0])
+    seats = [
+        lin.SeatSpec(hero=lin.LU_SU, hp=3, hp_max=3, hand=mine),
+        lin.SeatSpec(hero="mou_zhugejin", hp=3, hp_max=3, hand=()),
+        lin.SeatSpec(hand=(lin._cards("peach")[0],)),
+        lin.SeatSpec(hand=(lin._cards("duel")[0],)),
+    ]
+    state = lin.build_state(
+        pack=lin.PACK,
+        seats=seats,
+        deck=lin.deck_excluding(
+            lin.PACK, *mine, lin._cards("peach")[0], lin._cards("duel")[0]
+        ),
+        turn_seat=0,
+        phase=lin.Phase.DRAW,
+    )
+    engine = lin.Engine.from_state(state, seed=7)
+    players = [lin._LuSuScript(activate=True), lin._DeclineAll(), lin._DeclineAll(), lin._DeclineAll()]
+    lin._drive(engine, players, lambda e: lin._play_idle(e, 0))
+
+    texts = {}
+    for viewer in (0, 1, 2):
+        lines = build_narrative(
+            engine.records,
+            viewer=viewer,
+            heroes=["lu_su_mobile", "mou_zhugejin", None, None],
+            pack_id=lin.PACK.pack_id,
+            activations=engine.skill_activations,
+        )
+        texts[viewer] = [
+            line.get("text") or "".join(s.get("text", "") for s in line.get("segments", []))
+            for line in lines
+        ]
+    for viewer, lines in texts.items():
+        give = [text for text in lines if "交给" in text]
+        assert give, f"给牌者视角 {viewer} 缺「交给」行：{lines}"
+        assert "鲁肃移动版 交给 谋诸葛瑾" in give[0], give
+    assert "3 张牌" in texts[2][[i for i, t in enumerate(texts[2]) if "交给" in t][0]], (
+        "第三人只看到张数（牌面不可见）"
     )

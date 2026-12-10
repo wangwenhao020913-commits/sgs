@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 from sgs.data import CardTagType, Color, Gender, Identity, Kingdom, RuleConfig
 
@@ -664,6 +664,17 @@ class Player(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seat: int
+    uid: int = -1
+    """**角色 ID**（bingshi-shi-lusu 票 06；用户 2026-12-13 第 1 条）：本局稳定、与座位解耦。
+
+    ``seat`` 是"**位置**"（回合环、距离、界面座位号都按它），``uid`` 是"**人**"：发牌时
+    ``uid`` = 初始座位号，**改变座位的效果不改它**（座位交换 / 重排之后仍认得出是谁）。
+    缺省 ``-1`` ⇒ 构造期归一为 ``seat``（既有构造点一行不用改）。
+
+    读口 = :meth:`GameState.uid_of` / :meth:`GameState.seat_of` /
+    :meth:`GameState.player_by_uid`。**不进记录流、不进投影**：它是引擎侧的稳定身份，
+    公开事实仍是座位号。
+    """
     hp: int
     hp_max: int
     armor: int = 0
@@ -746,6 +757,13 @@ class Player(BaseModel):
     :meth:`Engine._drop_hero_zones_of_lost_skill`（shan-baozuoci 票 01）；阵亡清区在
     :meth:`Engine.discard_dead_cards`。
     """
+    @model_validator(mode="after")
+    def _default_uid(self) -> "Player":
+        """``uid`` 缺省 = 座位号（发牌时的初始身份；构造点不必逐处填）。"""
+        if self.uid < 0:
+            object.__setattr__(self, "uid", self.seat)
+        return self
+
     chained: bool = False
     """是否横置（铁索连环）。
 
@@ -1764,7 +1782,7 @@ class PublicCount(_FrozenModel):
 
 
 class _DeltaSubject(str, Enum):
-    """``_DELTA_SUBJECT_FIELD`` 里**不是字段名**的两档（闭集）。"""
+    """``_DELTA_SUBJECT_FIELD`` 里**不是字段名**的三档（闭集）。"""
 
     NONE = "none"
     """这条 delta 没有单一**涉及**座位（洗牌）。"""
@@ -1772,10 +1790,14 @@ class _DeltaSubject(str, Enum):
     ZONE_COORDS = "zone_coords"
     """座位**分住两个区坐标**（``card_move`` 的 ``from_zone`` / ``to_zone``）。"""
 
+    TWO_SEATS = "two_seats"
+    """两名座位**平列**在 ``a`` / ``b`` 两格（``hand_swap``：交换的两侧同样涉及）。"""
+
 
 _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
     "card_move": _DeltaSubject.ZONE_COORDS,
     "card_event": "seat",
+    "hand_swap": _DeltaSubject.TWO_SEATS,
     "hp_change": "seat",
     "armor_change": "seat",
     "charge_point": "seat",
@@ -1803,8 +1825,10 @@ _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
 
 这是**结构**登记（哪个字段是座位），不是语义登记（这个字段意味着敌意 / 有利）。新增
 delta 类型必须在这里登记（``tests/test_public_surface.py`` 与 ``deltas`` 的模型集**双向**
-核对）。三档取值：字段名 / :attr:`_DeltaSubject.NONE`（没有落点）/ :attr:`_DeltaSubject.ZONE_COORDS`
-（两个区坐标各带一个座位，见 :func:`delta_subject_seats`）。
+核对）。取值：字段名 / :attr:`_DeltaSubject.NONE`（没有落点）/
+:attr:`_DeltaSubject.ZONE_COORDS`（两个区坐标各带一个座位）/
+:attr:`_DeltaSubject.TWO_SEATS`（``a`` / ``b`` 两名平列座位）——后三档见
+:func:`delta_subject_seats`。
 """
 
 
@@ -1814,6 +1838,7 @@ def delta_subject_seats(delta: Any) -> tuple[int, ...]:
     ``card_move`` 特殊一档：它有两个区，"谁的区域被动了"由**区坐标自己的座位**回答
     （取牌的一方 / 接牌的一方，按来源区在前、目标区在后去重）；两个区都没有座位
     （牌堆 → 处理区一类的公共区）才退回 ``owner``（这条移动的归属角色：判定牌 = 被判定者）。
+    ``hand_swap`` 是另一档平列两名座位（``a`` / ``b``，交换的双方同样涉及）。
     其余类型只读载荷里那一个座位字段。未登记的类型 ``KeyError``（fail-closed：新 delta
     必须先登记，不许静默没有落点）。
     """
@@ -1829,6 +1854,14 @@ def delta_subject_seats(delta: Any) -> tuple[int, ...]:
             return tuple(seats)
         owner = delta.owner
         return () if owner is None else (int(owner),)
+    if field is _DeltaSubject.TWO_SEATS:
+        # 交换的两侧都"涉及"，顺序 = 载荷的字段序（a 在前）。
+        seats: list[int] = []
+        for name in ("a", "b"):
+            seat = int(getattr(delta, name))
+            if seat not in seats:
+                seats.append(seat)
+        return tuple(seats)
     if field is _DeltaSubject.NONE:
         return ()
     value = getattr(delta, field)
@@ -1863,6 +1896,7 @@ ENGINE_LEVEL_FACT_CLASSES: frozenset[str] = frozenset(
         "delta:deck_reveal",
         "delta:deck_shuffle",
         "delta:flipped_change",
+        "delta:hand_swap",
         "delta:hp_change",
         "delta:hp_max_change",
         "delta:identity_deal",
@@ -2183,6 +2217,26 @@ class GameState(BaseModel):
 
     def player(self, seat: int) -> Player:
         return self.players[seat]
+
+    def uid_of(self, seat: int) -> int:
+        """座位 → **角色 ID**（bingshi-shi-lusu 票 06）。
+
+        座位是"位置"（可被改变座位的效果移动），uid 是"人"（本局不变）。新机制
+        （事件事实 / 触发主体 / 排队）一律读 uid；既有技能仍用座位参数。
+        """
+        return int(self.players[seat].uid)
+
+    def seat_of(self, uid: int) -> int | None:
+        """**角色 ID** → 当前座位；找不到（已离场 / 构造错误）⇒ ``None``（fail-closed）。"""
+        for player in self.players:
+            if int(player.uid) == int(uid):
+                return int(player.seat)
+        return None
+
+    def player_by_uid(self, uid: int) -> Player | None:
+        """按**角色 ID** 取座位；找不到 ⇒ ``None``。"""
+        seat = self.seat_of(uid)
+        return None if seat is None else self.players[seat]
 
     def card(self, card_id: int) -> CardRef:
         """按 ``card_id`` 取牌面；虚拟牌（``card_id < 0``）不在 ``cards`` 里，取它即编程错误。

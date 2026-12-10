@@ -338,6 +338,15 @@ function animCountOf(record) {
  * ``session.js:delayOf`` / ``main.js``。
  */
 function durationOf(record) {
+  // 交换手牌（bingshi-shi-lusu 票 04）：两段派发的**一条**摘要记录，飞行按「获得」档
+  // （D8 不新增键）；张数取两侧的较大者（两条腿同时飞，慢的那条决定步长）。
+  if (record && record.kind === "delta" && record.delta_type === "hand_swap") {
+    const base = animRawDuration("gain");
+    if (!(base > 0)) return 0;
+    const count = Math.max(Number(record.a_lost) || 0, Number(record.b_lost) || 0);
+    const fan = count > 1 ? Math.max(0, Number(animConfig.fan_ms) || 0) : 0;
+    return Math.round(base + fan);
+  }
   if (!record || record.kind !== "delta" || record.delta_type !== "card_move") return 0;
   const rule = animRuleForRecord(record);
   if (!rule || rule.kind === null) return 0;
@@ -772,10 +781,150 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
   };
   if (animation) {
     // 两个动画都挂在同一个节点上；`oncancel` 只在节点仍挂载时摘（``remove`` 自己判）。
+    const finish = linger ? fadeOut : remove;
+    // `onFinish`（票 04 的交换）接在既有的收尾之后：交换的「落地翻开」要等飞行真的到头，
+    // 而收尾（淡出 / 摘节点）不能被跳过。
     animation.oncancel = remove;
-    animation.onfinish = linger ? fadeOut : remove;
+    animation.onfinish = typeof plan.onFinish === "function"
+      ? (event) => {
+        finish(event);
+        plan.onFinish();
+      }
+      : finish;
   }
   return node;
+}
+
+/* ------------------------------------------------------------ 交换手牌（票 04） */
+
+/** 交换手牌的飞行计划：**两条腿**（a → b、b → a）同时起飞，每张牌的可见性只看查看者。
+ *
+ * 记录是**一条** `hand_swap`（只有座位与张数、没有牌 id）：
+ *
+ * - **旁观者**（查看者不是 a / b）⇒ 两条腿全是牌背（"双方未知手牌同时移动到另一方"）；
+ * - **参与交换的本人** ⇒ 自己那一腿是自己的**名牌**（服务端按查看者补的 `swap_out`；
+ *   缺它时退回 live view 里自己的手牌），对方那一腿仍是牌背；落地那一刻由
+ *   `plan.onLanded` 把 `swap_in` 的牌面补进手牌区（"然后显示是什么牌"）。
+ *
+ * 严格按可见性：牌面只可能出现在"查看者本来就看得见"的一侧——自己的牌（换出）与
+ * 服务端只发给本人的 `swap_in`（换入）。第三人拿不到任何 id，连一张正面都画不出来。
+ *
+ * 起跑点 = 各自的手牌锚点（自己的 `#t-hand` / 别人的「手牌 N」）；落点等重绘之后由
+ * :func:`animLaunchSwap` 再量（与 `animLaunchFlight` 同一姿态）。
+ */
+function animPlanSwap(record, base = 100) {
+  try {
+    if (!record || record.kind !== "delta" || record.delta_type !== "hand_swap") return null;
+    // 与牌移动同一姿态：一条交换是"牌移动类"记录，重置上一条留下的读法标记。
+    animResetReadings();
+    const a = Number(record.a);
+    const b = Number(record.b);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    const duration = animRawDuration("gain");
+    if (!(duration > 0)) return null;
+    const numericBase = Number(base);
+    const scale = Number.isFinite(numericBase) && numericBase > 0 ? numericBase / 100 : 1;
+    const my = animMySeat();
+    const mine = my === a || my === b;
+    const view = state.liveView || state.view;
+    const before = (view && view.snapshot && view.snapshot.self_hand) || [];
+    const outCards = mine
+      ? (Array.isArray(record.swap_out) ? record.swap_out : before)
+      : [];
+    const reveal = mine && Array.isArray(record.swap_in) ? record.swap_in : null;
+    const legs = [];
+    const addLeg = (fromSeat, toSeat, count) => {
+      const number = Math.max(0, Number(count) || 0);
+      if (!number) return;
+      const sourceRect = animRect(animHandAnchor(fromSeat));
+      if (!sourceRect) {
+        animMarkMissing("source");
+        return;
+      }
+      legs.push({
+        fromSeat,
+        toSeat,
+        count: number,
+        sourceRect,
+        // 只有**自己的牌**有牌面；对面那几张对查看者是不认识的（牌背）。
+        cards: fromSeat === my ? outCards : [],
+        hidden: fromSeat !== my,
+        // 落进**自己的**手牌区那一腿，落地后要翻开（`swap_in` 只有本人拿得到）。
+        reveals: toSeat === my && Boolean(reveal),
+        // 合成一条只有落点的记录：`animSpawn` 的「落在别人手牌区就多停 1s 淡出」
+        // 读的就是这一格。
+        record: { ...record, to_zone: { zone: "hand", seat: toSeat } },
+      });
+    };
+    addLeg(a, b, record.a_lost);
+    addLeg(b, a, record.b_lost);
+    if (!legs.length) return null;
+    return { kind: "swap", record, legs, duration, scale, reveal };
+  } catch (error) {
+    return null;
+  }
+}
+
+/** 重绘之后调用：量落点、两条腿**同时**起飞；落地时把 `swap_in` 的牌面交回去。
+ *
+ * 返回实际出生的飞行器数量。`plan.onLanded` 由调用方（`session.js`）挂上——飞行层不碰
+ * live view / 不重绘，只回答"到点了"。
+ */
+function animLaunchSwap(plan) {
+  if (!plan) return 0;
+  const layer = animLayer();
+  if (!layer) return 0;
+  try {
+    const layerRect = animRect(layer) || { left: 0, top: 0, width: 0, height: 0 };
+    let spawned = 0;
+    let waiting = 0;
+    let landed = false;
+    const land = () => {
+      if (landed) return;
+      landed = true;
+      if (typeof plan.onLanded === "function") plan.onLanded();
+    };
+    for (const leg of plan.legs) {
+      const toRect = animRect(animAnchorFor({ zone: "hand", seat: leg.toSeat }, null));
+      if (!toRect) {
+        animMarkMissing("destination");
+        continue;
+      }
+      let remaining = 0;
+      const legPlan = {
+        kind: "swap",
+        record: leg.record,
+        cards: leg.cards,
+        hidden: leg.hidden,
+        count: leg.count,
+        duration: plan.duration,
+        scale: plan.scale,
+        sourceRect: leg.sourceRect,
+        replaceDelay: 0,
+        onFinish: leg.reveals
+          ? () => {
+            if (remaining > 0) remaining -= 1;
+            if (remaining === 0) land();
+          }
+          : null,
+      };
+      for (let index = 0; index < legPlan.count; index += 1) {
+        const card = legPlan.cards[index] || null;
+        const node = animSpawn(layer, layerRect, legPlan, card, index, toRect);
+        if (!node) continue;
+        spawned += 1;
+        if (leg.reveals) {
+          remaining += 1;
+          waiting += 1;
+        }
+      }
+    }
+    // 没有可等的落点（没有飞行器 / 没有换入的那一腿）⇒ 立即交回，别让手牌空等。
+    if (!waiting) land();
+    return spawned;
+  } catch (error) {
+    return 0;
+  }
 }
 
 /* ------------------------------------------------------------ 阶段 / 回合飘字（票 04 / D10） */

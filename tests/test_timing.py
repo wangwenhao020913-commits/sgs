@@ -1393,15 +1393,15 @@ def test_two_same_tier_skills_narrow_the_face_one_pick_at_a_time(monkeypatch):
     assert len(_activation_queries(engine)) == 2, "一轮一询问：两条候选不是两条询问"
 
 
-def test_the_higher_tier_is_asked_first_and_a_pass_moves_to_the_next_tier(monkeypatch):
-    """§8-3（不升档；Q1/Q13 裁定为**按档逐档问**）：「武将 + 装备」两条 ⇒ 每档一张面。
+def test_same_timing_candidates_share_one_face(monkeypatch):
+    """票 07：同一时点**一张面**——不再按档切面、不再"低档先问"。
 
-    改造前是一张**跨档**的合并面：先点低档（装备）之后高档（武将）被 ``pass_floor`` 挡掉，
-    玩家读成"选了一个另一个就没了"（票面根因 1）。现在档序由引擎给：
+    用户 2026-12-13 的新纪律（取代"不升档 / 按档逐档问"）：只要是同一时点，全部候选进
+    同一张面；面里有可放弃的 ⇒ 给「放弃所有可以放弃的发动」，选它 = 放弃**全部**可放弃项。
 
-    - 首问只有**最小档**（武将 0）那一条；
-    - ``Pass`` = 本档不发动 ⇒ 进下一档（装备 1），这才是"没有发动武将技"的出口；
-    - 选了武将档之后装备档**照问**（档只降不升，§2.1.2.3 本来的方向）。
+    - 首问一张面两条候选（武将 + 装备）；
+    - ``Pass`` ⇒ **两条都不跑**（放弃所有可放弃的），本座位收口；
+    - 反面：选武将 ⇒ 它跑；装备仍在下一张面上（选完重估）。
     """
     from sgs.effects import CarrierKind
 
@@ -1416,30 +1416,30 @@ def test_the_higher_tier_is_asked_first_and_a_pass_moves_to_the_next_tier(monkey
         ),
     )
 
-    # ① Pass 掉武将档 ⇒ 装备档才上脸。
+    # ① Pass 掉这张面 ⇒ 全部可放弃项都不跑。
     engine = _activation_engine(FAKE_A, FAKE_EQUIP)
-    script = _FaceScript(None, FAKE_EQUIP)
+    script = _FaceScript(None)
 
-    _drive(engine, script, lambda e: ran == [FAKE_EQUIP])
+    _drive(engine, script, lambda e: _activation_queries(e) and e.pending is None)
 
-    assert script.faces == [(FAKE_A,), (FAKE_EQUIP,)], (
-        "每档一张面、高档先问；Pass = 本档不发动、进下一档："
-        f"实得 {script.faces}"
+    assert script.faces == [(FAKE_A, FAKE_EQUIP)], (
+        f"同一时点一张面（档不再切面）：实得 {script.faces}"
     )
-    assert ran == [FAKE_EQUIP], "被放弃的那条一次都不跑"
-    assert len(_activation_queries(engine)) == 2, "两档各一问"
+    assert ran == [], "放弃所有可放弃的发动 ⇒ 一条都不跑"
+    assert len(_activation_queries(engine)) == 1, "一张面 = 一次询问"
 
-    # ② 反面：发动武将档之后装备档照问（不升档**不**拦更低优先的档）。
+    # ② 反面：选武将 ⇒ 它跑；装备留在下一张面上。
     ran.clear()
     engine = _activation_engine(FAKE_A, FAKE_EQUIP)
     script = _FaceScript(FAKE_A, FAKE_EQUIP)
 
     _drive(engine, script, lambda e: ran == [FAKE_A, FAKE_EQUIP])
 
-    assert script.faces == [(FAKE_A,), (FAKE_EQUIP,)], (
-        f"同档内一次选一条、选完重估 ⇒ 第二问才轮到装备档：实得 {script.faces}"
+    assert script.faces == [(FAKE_A, FAKE_EQUIP), (FAKE_EQUIP,)], (
+        "选完重估：剩下的候选组成下一张面：" f"实得 {script.faces}"
     )
-    assert ran == [FAKE_A, FAKE_EQUIP], "两条都跑（档只降不升）"
+    assert ran == [FAKE_A, FAKE_EQUIP], "两条都跑"
+    assert len(_activation_queries(engine)) == 2
 
 
 def test_a_skill_is_offered_at_most_once_per_seat_pass(monkeypatch):
@@ -1659,11 +1659,11 @@ def test_an_effect_can_end_the_pass_explicitly(monkeypatch):
     assert ran == [FAKE_A], "终止即收口：其余候选作废"
 
 
-def test_a_forced_segment_runs_before_the_optional_face_without_asking(monkeypatch):
-    """§4-5：强制段（锁定技）**不问、不上脸**，但轮到本档时直接跑（同档内先于可选项）。
+def test_a_locked_segment_queues_on_the_same_face(monkeypatch):
+    """票 07：锁定技 / 强制段**不再先于可选项静默跑**——它是同一张面上的一个条目。
 
-    链序里 ``hero.fake.face_a`` 在 ``hero.fake.forced`` 之前（按 id），故"强制段先跑"只能
-    来自本票的那条程序化约定，不是排序碰巧。
+    用户 2026-12-13 的新纪律（取代票 01 §4-5 的"强制段先跑、锁定技不上脸"）：同一时点的
+    全部候选进一张面；锁定技只是"不可放弃"的那一条，玩家在面上选先结哪一条。
     """
     from sgs.effects import CarrierKind
     from sgs.skills import Hook, SkillDef
@@ -1687,13 +1687,16 @@ def test_a_forced_segment_runs_before_the_optional_face_without_asking(monkeypat
         _fake_skill(FAKE_A, handler=lambda host, frame: order.append("optional")),
     )
     engine = _activation_engine("hero.fake.forced", FAKE_A)
-    script = _FaceScript(FAKE_A)
+    script = _FaceScript("hero.fake.forced", FAKE_A)
 
     _drive(engine, script, lambda e: order == ["forced", "optional"])
 
-    assert script.faces == [(FAKE_A,)], "锁定技不上脸：面里只有可选项"
-    assert order == ["forced", "optional"], "强制段先跑，然后才问可选项"
-    assert len(_activation_queries(engine)) == 1
+    assert script.faces == [(FAKE_A, "hero.fake.forced"), (FAKE_A,)], (
+        "锁定段与可选项在**同一张面**上（链序 = A 在前），选完重估："
+        f"实得 {script.faces}"
+    )
+    assert order == ["forced", "optional"], "玩家先点锁定段 ⇒ 它先跑，再重估下一张面"
+    assert len(_activation_queries(engine)) == 2, "一张面一问 + 剩下那张面一问"
 
 
 # ---------------------------------------------------------------------------
@@ -1800,22 +1803,24 @@ def _recover_pushes(engine) -> int:
     )
 
 
-def test_a_locked_equipment_segment_waits_for_the_higher_tier_face():
-    """复核修复 F1（档序）：【枭姬】先上脸，白银狮子**轮到自己那一档**才结算。
+def test_a_locked_equipment_segment_queues_on_the_same_face():
+    """票 07：真实形状（【枭姬】可放弃 + 白银狮子锁定）⇒ **一张面**，选哪条由玩家。
 
-    真实形状：座位 0 = 孙尚香 + 【白银狮子】，出牌阶段用新防具顶替 ⇒ 一次 ``MOVE_AFTER``
-    同时命中两条提供者。修前"强制段在轮次开头一次跑完"把锁定回复（压 ``RECOVER`` 帧）
-    排在面**之前**；修后强制段只跑"当前最高优先档"的那几条 ⇒ 武将档（0）的面先问，
-    装备档（1）的锁定段要等面答完。判据比较**记录序本身**（§4）。
+    旧纪律是"武将档先上脸、装备档的锁定段等面答完"；新纪律（用户 2026-12-13）不再分档：
+    两条候选同面，玩家先点【枭姬】⇒ 它结算；锁定回复随后（重估后只剩它 ⇒ 单强制静默跑）。
+    判据比较**记录序本身**（§4）。
     """
     engine, armor = _silver_lion_engine()
     script = _ReplaceSilverLion(armor)
     _drive(engine, script, lambda e: bool(_activation_queries(e)))
 
     query = engine.pending
-    assert _face_of(query) == (XIAOJI,), f"面里只有武将档那条可选项：实得 {_face_of(query)}"
+    face = _face_of(query)
+    assert XIAOJI in face and len(face) == 2, (
+        f"枭姬与白银狮子在**同一张面**上：实得 {face}"
+    )
     assert _silver_lion_order(engine) == [("ask", XIAOJI)], (
-        "白银狮子此刻还没结算：强制段在**它的档**轮到它时才跑（问完可选项之后）；"
+        "问的这一刻两条都还没结算："
         f"实得 {_silver_lion_order(engine)}"
     )
 
@@ -1828,7 +1833,7 @@ def test_a_locked_equipment_segment_waits_for_the_higher_tier_face():
         ("ask", XIAOJI),
         ("recover", "push"),
         ("hp", 2, 3),
-    ], f"面 → 装备档的回复：实得 {_silver_lion_order(engine)}"
+    ], f"面 → 锁定段的回复：实得 {_silver_lion_order(engine)}"
     assert engine.state.player(0).hp == 3, "选了枭姬也不能把白银狮子的强制段吞掉"
     assert _recover_pushes(engine) == 1, "强制段恰好结算一次"
 
@@ -1858,11 +1863,11 @@ def test_a_pass_on_the_face_still_runs_the_pending_mandatory_segment():
     assert _recover_pushes(engine) == 1, "放弃之后强制段恰好跑一次"
 
 
-def test_the_forced_segments_of_different_tiers_run_their_own_tier(monkeypatch):
-    """复核修复 F1（逐档循环）：两条不同档的锁定技都要跑到，且按档序。
+def test_two_locked_segments_share_one_face_and_the_player_picks_the_order(monkeypatch):
+    """票 07：两条全强制的技能 ⇒ **一张面、没有放弃项**，玩家选先结哪一条。
 
-    没有可选项时"只跑当前最高优先档"意味着**一轮跑一档**：武将档先跑，回环重收集后
-    装备档再跑。少了回环（或把空面直接当成"这个座位结束了"）第二条会被静默吞掉。
+    旧纪律"强制段按档一轮跑一档"（档序）随新纪律取消：两种档的锁定技同面排队；全强制
+    ⇒ 不给 Pass（用户 2026-12-13）。
     """
     from sgs.skills import Hook, SkillDef
 
@@ -1884,12 +1889,23 @@ def test_the_forced_segments_of_different_tiers_run_their_own_tier(monkeypatch):
         locked(FAKE_FORCED_EQUIP, CarrierKind.EQUIPMENT, "equip"),
     )
     engine = _activation_engine(FAKE_FORCED_HERO, FAKE_FORCED_EQUIP)
-    script = _FaceScript()
+    script = _FaceScript(FAKE_FORCED_EQUIP, FAKE_FORCED_HERO)
 
-    _drive(engine, script, lambda e: order == ["hero", "equip"])
+    _drive(engine, script, lambda e: order == ["equip", "hero"])
 
-    assert order == ["hero", "equip"], "武将档的强制段先于装备档（档序，不是 id 序）"
-    assert script.faces == [], "两条都是强制段：一张面都不给"
+    assert len(script.faces) == 1, (
+        "同一时点一张面；选完重估只剩一条强制 ⇒ 按「单强制静默跑」收口："
+        f"实得 {script.faces}"
+    )
+    assert set(script.faces[0]) == {FAKE_FORCED_HERO, FAKE_FORCED_EQUIP}, (
+        "两种档的锁定技在**同一张面**上（不再按档切面）："
+        f"实得 {script.faces[0]}"
+    )
+    assert order == ["equip", "hero"], "顺序由玩家选（先点装备档那条）"
+    first = _activation_queries(engine)[0]
+    assert not any(isinstance(action, Pass) for action in first.legal_actions), (
+        "全强制 ⇒ 没有「放弃」项"
+    )
 
 
 def test_a_mixed_instance_runs_its_forced_item_after_the_player_passes(monkeypatch):
@@ -1934,11 +1950,11 @@ def test_a_mixed_instance_runs_its_forced_item_after_the_player_passes(monkeypat
     assert len(_activation_queries(engine)) == 1
 
 
-def test_the_seam_path_carries_tiers_and_the_same_gate(monkeypatch):
-    """§6：``dispatch_seam`` 与 ``dispatch_timing`` 共用 ``_dispatch`` ⇒ 接缝候选同样带档、
-    同样过闸门、同样**逐档问**（接缝不是另一套结算）。
+def test_the_seam_path_queues_on_one_face(monkeypatch):
+    """票 07：``dispatch_seam`` 与 ``dispatch_timing`` 共用 ``_dispatch`` ⇒ 接缝候选同样
+    **同一时点一张面**（不再按档切面）。
 
-    判据 = 接缝首问只有最小档（武将）那一条；``Pass`` ⇒ 第二问才是装备档；选完后收口。
+    判据 = 接缝首问就是**一张面两条候选**；选装备档那条 ⇒ 它跑；剩下的武将档在下一张面。
     """
     from sgs.effects import CarrierKind
     from sgs.skills import Seam, SeamKind, SkillDef
@@ -1968,20 +1984,20 @@ def test_the_seam_path_carries_tiers_and_the_same_gate(monkeypatch):
 
     assert engine.dispatch_seam(frame, SeamKind.EQUIPMENT_DISCARD) == "stay"
     first = engine.pending
-    assert _face_of(first) == (FAKE_A,), (
-        f"接缝首问只有最小档（武将 0）那一条；实得 {_face_of(first)}"
+    assert set(_face_of(first)) == {FAKE_A, FAKE_EQUIP}, (
+        f"接缝首问就是一张面两条候选；实得 {_face_of(first)}"
     )
-    engine.submit(Pass(answers_seq=first.seq))
+    engine.submit(ActivateSkill(skill_id=FAKE_EQUIP, answers_seq=first.seq))
 
     assert engine.dispatch_seam(frame, SeamKind.EQUIPMENT_DISCARD) == "stay"
     second = engine.pending
-    assert _face_of(second) == (FAKE_EQUIP,), (
-        f"Pass = 本档不发动 ⇒ 第二问才轮到装备档；实得 {_face_of(second)}"
+    assert _face_of(second) == (FAKE_A,), (
+        f"选完重估 ⇒ 剩下的武将档成下一张面；实得 {_face_of(second)}"
     )
-    engine.submit(ActivateSkill(skill_id=FAKE_EQUIP, answers_seq=second.seq))
+    engine.submit(Pass(answers_seq=second.seq))
 
     assert engine.dispatch_seam(frame, SeamKind.EQUIPMENT_DISCARD) is None
-    assert ran == [FAKE_EQUIP], "被放弃的武将档一次都不跑；装备档照跑"
+    assert ran == [FAKE_EQUIP], "选中的装备档跑了；被放弃的武将档不跑"
     assert len(_activation_queries(engine)) == 2
 
 
@@ -2068,24 +2084,19 @@ def _run_jianying_fan(*, decline_jianying: bool):
     return faces, engine, slash
 
 
-def test_jianying_is_asked_before_the_vermilion_feather_fan_at_the_same_timing():
-    """Q1 / Q17（真引擎）：同一时机上的两条**不同档**的钩子 ⇒ 武将档先问、装备档后问。
+def test_jianying_and_the_vermilion_feather_fan_queue_on_one_face():
+    """票 07（真引擎）：同一 ``USE_ON_USE`` 上的【渐营】①与【朱雀羽扇】⇒ **一张面排队**。
 
-    【界沮授·渐营】①（武将档 0）与【朱雀羽扇】（装备档 1）都挂在 ``USE_ON_USE`` 上：
-    先使用一张牌、再使用一张**同花色**的普通【杀】⇒ 两条同时成立。改造前它们混在一张面上
-    （先点羽扇 ⇒ 渐营档更优先、被 ``pass_floor`` 挡掉 = 票面报的"选了一个另一个就没了"，
-    且结果与点击顺序相关）；现在每档一张面、档序由引擎给。
-
-    **两种应答都不丢第二条**：Pass 掉渐营 ⇒ 羽扇才上脸；发动渐营 ⇒ 羽扇**照问**
-    （档只降不升，§2.1.2.3 本来的方向）。
+    旧纪律是"武将档先问、Pass 才问装备档"；新纪律（用户 2026-12-13）不再分档：两条同面，
+    玩家点哪条结哪条，选完重估。判据 = 首问面里两条都在，且**两种应答都不丢第二条**。
     """
     for decline in (True, False):
         faces, engine, slash = _run_jianying_fan(decline_jianying=decline)
 
-        assert faces == [(JIANYING,), (FAN,)], (
-            f"先问渐营（武将档）、再问羽扇（装备档）；decline={decline} 时实得 {faces}"
+        assert faces and set(faces[0]) == {JIANYING, FAN}, (
+            f"首问一张面：渐营 + 朱雀羽扇；decline={decline} 时实得 {faces}"
         )
-        assert slash in engine.state.discard, "两张面都答完之后【杀】照常结算"
+        assert slash in engine.state.discard, "两条都答完之后【杀】照常结算"
 
 
 def _pass_cursor(engine) -> dict:
@@ -2607,16 +2618,23 @@ def test_a_single_forced_segment_does_not_ask(monkeypatch):
     assert not _activation_queries(engine), "也不落 SKILL_ACTIVATION 询问"
 
 
-def test_a_locked_order_face_has_pass_and_runs_the_rest_by_default(monkeypatch):
-    """锁定侧的面**有** Pass（用户口径：没有放弃选项，出口 = 剩下按默认次序跑完）。"""
+def test_a_locked_order_face_has_no_pass(monkeypatch):
+    """票 07：**全锁定面没有 Pass**（用户 2026-12-13：「若都为强制发动，则不给这个选项」）。
+
+    旧口径（lei-shenganning 票 95）给全锁定面一个 Pass、语义是"剩下按默认次序跑完"——被
+    本条取代：锁定的段都不可放弃，只能选一条先结；剩下的在下一张面上（或只剩一条时静默跑）。
+    """
     first, second, order = _forced_pair(monkeypatch, locked=True, tag="lorder")
     engine = _activation_engine(first, second)
-    script = _FaceScript(None)  # 右端出口 = 剩下按默认次序跑完
+    script = _FaceScript(second, first)
 
-    _drive(engine, script, lambda e: order == [first, second])
+    _drive(engine, script, lambda e: order == [second, first])
 
-    assert script.faces == [(first, second)]
-    assert _face_has_pass(_activation_queries(engine)[0]), "全锁定面有 Pass（= 默认次序）"
+    assert set(script.faces[0]) == {first, second}, "两条锁定段同一张面"
+    assert not _face_has_pass(_activation_queries(engine)[0]), (
+        "全强制 ⇒ 面里没有「放弃」项"
+    )
+    assert order == [second, first], "顺序由玩家选"
 
 
 def test_a_pass_on_a_mixed_face_declines_the_optional_and_keeps_the_forced(monkeypatch):
@@ -2654,16 +2672,14 @@ def test_a_pass_on_a_mixed_face_declines_the_optional_and_keeps_the_forced(monke
     )
 
 
-def test_a_marker_effect_can_declare_the_hero_tier_for_the_order_face(monkeypatch):
-    """``SkillDef.dispatch_tier``：标记载体的段可以**声明**参与武将档，与武将技同面上脸。
+def test_a_marker_effect_queues_with_the_hero_segment_regardless_of_tier(monkeypatch):
+    """票 07：``dispatch_tier`` 不再切面——标记载体的强制段与武将段**同一张面**排队。
 
-    判据来自界徐盛【破军】的归还段（yijiang-2011-xusheng-chunhua 票 91）：标记自身效果
-    整体排在最后一档（连续型加成本来最后叠加），但**一次性强制段**按牌面要与所在座位
-    自己的同时机技能并列。本用例合成两条 ``GAME_START`` 强制段——一条武将档、一条
-    ``carrier=MARKER``——先按缺省档跑（两档 ⇒ 各自单独跑、**不上脸**），再给标记那条写
-    ``dispatch_tier=HERO``（同档 ⇒ 出一张"选先后"的面）。这就是本字段的能红回归。
+    旧用法（yijiang-2011-xusheng-chunhua 票 91）：标记载体默认排在最后一档，要靠
+    ``dispatch_tier=HERO`` 才能与武将技同面。新纪律下同一时点一张面，档只服务展示，
+    缺省档也同面；判据 = 两种档的强制段都上同一张面、没有 Pass、顺序归玩家。
     """
-    from sgs.effects import CarrierKind, PriorityClass
+    from sgs.effects import CarrierKind
     from sgs.skills import Hook, SkillDef
 
     order: list[str] = []
@@ -2684,30 +2700,18 @@ def test_a_marker_effect_can_declare_the_hero_tier_for_the_order_face(monkeypatc
             hooks=(Hook(Timing.GAME_START, handler=handler, forced=True),),
         )
 
-    # ① 缺省档：标记段排在最后一档 ⇒ 与武将段不同档 ⇒ 各自单独跑，不上脸。
     _install_fake_skills(
         monkeypatch, _definition(hero_id, tier=None), _definition(mark_id, tier=None)
     )
     engine = _activation_engine(hero_id, mark_id)
-    script = _FaceScript()
-    _drive(engine, script, lambda e: len(order) == 2)
-    assert script.faces == [], "两档的段不拼面（各自单独跑）"
-    assert not _activation_queries(engine), "两档就绪时不该有 SKILL_ACTIVATION 询问"
+    script = _FaceScript(mark_id, hero_id)
+    _drive(engine, script, lambda e: order == [mark_id, hero_id])
 
-    # ② 声明成武将档 ⇒ 同一张面，没有 Pass（两条都不可放弃）。
-    order.clear()
-    _install_fake_skills(
-        monkeypatch,
-        _definition(hero_id, tier=None),
-        _definition(mark_id, tier=PriorityClass.HERO),
+    assert len(script.faces) == 1, "同一时点一张面（档不再切面）"
+    assert set(script.faces[0]) == {hero_id, mark_id}, (
+        f"两种档的强制段同面：实得 {script.faces[0]}"
     )
-    engine = _activation_engine(hero_id, mark_id)
-    script = _FaceScript(mark_id)
-    _drive(engine, script, lambda e: len(order) == 2)
-
-    assert len(script.faces) == 1, "同档的两段强制效果 ⇒ 出一张「先结哪一条」的面"
-    assert set(script.faces[0]) == {hero_id, mark_id}
-    assert order[0] == mark_id, "先选标记段 ⇒ 先跑它（次序归玩家）"
+    assert order == [mark_id, hero_id], "先点标记段 ⇒ 先跑它（次序归玩家）"
     assert not _face_has_pass(_activation_queries(engine)[0]), (
         "两条都是不可放弃的强制段 ⇒ 面里没有 Pass"
     )
@@ -2740,6 +2744,7 @@ def _install_move_after_skill(monkeypatch, *, skill_id: str, calls: list, announ
     from types import MappingProxyType
 
     from sgs.skills import Hook, catalog as catalog_module
+    from sgs.skills.move_after import move_event
 
     def handler(host, frame):
         del host, frame
@@ -2837,3 +2842,84 @@ def test_a_real_provider_dispatches_and_records_the_timing(monkeypatch):
     records = _move_after_records(engine)
     assert len(records) == 1, "有真效果提供者 ⇒ 时机记录照旧落一条（M3 的既有语义）"
     assert records[0].cards and records[0].cards[0].card_id == slash
+
+
+def test_a_display_only_hook_announces_at_the_event_not_at_its_seat_turn(monkeypatch):
+    """纯表现段的公告落在**事件时点**（bingshi-shi-lusu 票 04 的补正；用户 2026-12-12）。
+
+    座位 0 的真钩子给座位 1 摸一张（插入结算），座位 1 的纯表现钩子条件是"手牌为空"
+    （读**活状态**）。派发环走到座位 1 时手牌已经被摸回来了——若等它自己那一轮，公告
+    根本不会出现；预扫描在开环之前求值，故公告照发，且 ``seq`` 落在那条时机记录上。
+    """
+    from types import MappingProxyType
+
+    from sgs.skills import Hook, catalog as catalog_module
+    from sgs.skills.move_after import move_event
+
+    filler = f"{MOVE_REAL_SKILL}.draw"  # 座位 0 的真效果：给座位 1 摸一张
+    display = f"{MOVE_ANNOUNCE_SKILL}.empty"  # 座位 1 的纯表现：手牌为空时公告
+    observed: list = []
+
+    def draw_handler(host, frame):  # noqa: ANN001 - 钩子协议
+        event = move_event(frame)
+        if event is None or event.reason is not MoveReason.DISCARD:
+            return None  # 只认那条弃置（摸牌自己也是 MOVE_AFTER，别递归）
+        observed.append("draw")
+        host.draw_for_hand(frame, 1, 1)
+        return None
+
+    real_def = SkillDef(
+        skill_id=filler,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.MOVE_AFTER, handler=draw_handler, forced=True),),
+    )
+    display_def = SkillDef(
+        skill_id=display,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(
+            Hook(
+                Timing.MOVE_AFTER,
+                handler=lambda host, frame: None,
+                condition=lambda host, frame: not host.state.player(1).hand,
+                forced=True,
+                announce=True,
+                announce_only=True,
+            ),
+        ),
+    )
+    saved = catalog_module.CATALOG
+    catalog_module.CATALOG = MappingProxyType(
+        {**saved, filler: real_def, display: display_def}
+    )
+    try:
+        slash = cards_of_type(PACK, "slash")[0]
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(hand=(slash,)), SeatSpec(hand=())],
+            deck=deck_excluding(PACK, slash),
+            turn_seat=0,
+        )
+        engine = Engine.from_state(state, seed=1)
+        engine.grant_skill(0, filler)
+        engine.grant_skill(1, display)
+        engine.move_in_frame(
+            None,
+            state.refs((slash,)),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=0,
+            actor=0,
+        )
+    finally:
+        catalog_module.CATALOG = saved
+
+    assert observed == ["draw"], "对照：座位 0 的真钩子把座位 1 的手牌摸回来了"
+    assert state.player(1).hand, "派发结束时座位 1 已经**不空手**"
+    activations = [
+        (event.seat, event.skill_id, event.seq) for event in engine.skill_activations
+    ]
+    assert activations == [(1, display, _move_after_records(engine)[0].seq)], (
+        "纯表现段的公告照发（求值在插入结算之前），seq 落在事件那条时机记录上"
+    )

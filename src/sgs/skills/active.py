@@ -8657,16 +8657,23 @@ _MOU_JIANGWEI_TAOXIN = ActiveSkill(
 #    扣置入自己的手牌区；若仅有其中一方的手牌区里有牌，则其将自己手牌区里的所有牌扣置入
 #    处理区，然后将这些牌扣置入另一方的手牌区。」
 #
-# **落地口径**（票面 Q3 = A + 父代理按 3.8.19 收窄的那一条）：
+# **落地口径**（票面 Q3 = A + 父代理按 3.8.19 收窄的那一条；bingshi-shi-lusu 票 04 起
+# 「一次交换事件」）：
 #
-# - 两次「失去」走 ``MoveReason.LOSE``：3.8.19 写的是**扣置**，而投影的隐藏掩码只认
-#   「手牌 → 处理区 + ``LOSE``」（`projection.py:217`，【蛊惑】的扣置就是这一串）；
-#   用 ``PUT`` 会把处理区当公开区、把双方手牌晾给所有人看（`visibility.py:53`）。
-# - 两次「获得」走 ``MoveReason.PUT``（处理区 → 对方手牌区，与【涉猎】同口径）。
-#   **不新增** ``MoveReason.SWAP``：那会命中 E2（共享枚举 + 动画分类表 + 不泄露登记表）。
+# - 交换**整段交给** :meth:`~sgs.engine.Engine.exchange_hands`（票 04 的通用原语）：双方
+#   手牌**同时离开、同时到达**。规则面是**两段**：双方同时扣置入处理区（此刻双方手牌都空，
+#   「失去牌后」的钩子在这个局面结算——【连营】因此能发动，用户 2026-12-12 窗口报障）⇒
+#   双方同时获得对方的牌（「获得牌后」的钩子在这之后）。旧口径「引擎的 ``MOVE_AFTER`` 是
+#   逐次内联派发，故只剩『非同时』这一处近似」**作废**（用户 2026-12-11 Q3；票 04 supersede）。
+# - 四步都走 ``move_in_frame(..., silent=True)``：**不落 ``card_move``**，故交换不再有
+#   「亮出」事件；记录流里只留一条 ``hand_swap``（谁和谁换了、各几张，没有牌 id / 牌面）。
+#   也因此旧的那条理由（「两次失去走 LOSE 是为了命中投影的隐藏掩码」）不再是本技能关心的
+#   事——原语的缺省 ``reason`` 仍是 ``LOSE``（扣置），将来别的交换技能也可沿用。
+# - 内部四步仍是 ``LOSE`` ×2（进处理区）+ ``PUT`` ×2（进对方手牌）；**不新增**
+#   ``MoveReason.SWAP``：那会命中 E2（共享枚举 + 动画分类表 + 不泄露登记表）。
 # - **顺序** = :func:`~sgs.state.order_targets`（= 当前回合角色起逆时针 = **鲁肃起逆时针**，
-#   正是一手算例「从鲁肃开始按逆时针方向……依次决定是否发动」的次序）。引擎的
-#   ``MOVE_AFTER`` 是**逐次内联**派发，故「先同时失去」只剩「非同时」这一处近似（票面 Q3）。
+#   正是一手算例「从鲁肃开始按逆时针方向……依次决定是否发动」的次序）——它现在只决定
+#   摘要里 ``a`` / ``b`` 的先后与钩子派发的同档次序，不再产生"先失去后失去"的近似。
 # - **X = |两名角色的手牌数之差|**，两次选人之后**立刻定格**；一手逐字「X可以为0」⇒
 #   X = 0 时弃置段整段不出现、交换照常（`glossary_value.txt:78-85`）。
 # - **可用牌数 m < X ⇒ 全部弃置**（`glossary_gamecard.txt:67-69` 逐字）。
@@ -8692,9 +8699,6 @@ _DIMENG_PICKED_KEY = "dimeng_picked"
 
 _DIMENG_COST_KEY = "dimeng_cost_done"
 """帧私有：弃置段收尾（X = 0 时代价整段不出现；X > 0 必付）。"""
-
-_DIMENG_MOVED_KEY = "dimeng_moved"
-"""帧私有：已经完成的搬牌步数（失去 ×2 + 获得 ×2，逐次内联 ``MOVE_AFTER`` 可挂起）。"""
 
 _DIMENG_DONE_KEY = "dimeng_done"
 """帧私有：整条结算收尾（重入不再做第二遍）。"""
@@ -8784,7 +8788,12 @@ def _dimeng_second_pool(
 
 
 def _dimeng_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
-    """提交点：定格 X 与手牌快照 → 弃置 X 张（**代价**，必付）→ 两次失去 → 两次获得。
+    """提交点：定格 X 与手牌快照 → 弃置 X 张（**代价**，必付）→ **一次**交换手牌。
+
+    交换整段交给 :meth:`~sgs.engine.Engine.exchange_hands`（bingshi-shi-lusu 票 04）：
+    双方手牌同时离开、同时到达；扣置段与获得段**各派发一次** ``MOVE_AFTER``，记录流只留
+    一条 ``hand_swap``（没有牌 id / 牌面）。旧实现自己逐次搬四步、逐次内联派发，已按
+    票面 §3.4 整段替换。
 
     付不起不可发动（R1）：候选三条回调已经挡住 ``|手牌差| > 鲁肃牌数`` 的对；真走到这里
     还付不起，只能说明候选池与效果的口径被改岔了 ⇒ **抛错**（R2：禁止静默退化成"弃光"或
@@ -8862,52 +8871,13 @@ def _dimeng_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if frame.data.get(_DIMENG_DONE_KEY):
         return None
 
-    # ---- 段 2/3：两次失去（手牌 → 处理区，**扣置** = LOSE）→ 两次获得（→ 对方手牌）---
-    steps: list[tuple[str, int, int]] = []
-    for seat in pair:
-        steps.append(("lose", seat, seat))
-    for seat in pair:
-        other = b if seat == a else a
-        steps.append(("gain", seat, other))
-    moved = int(frame.data.get(_DIMENG_MOVED_KEY, 0))
-    while moved < len(steps):
-        kind, seat, source = steps[moved]
-        if kind == "lose":
-            cards = tuple(
-                card_id
-                for card_id in hands[seat]
-                if locate(state, card_id).zone is Zone.HAND
-            )
-            if cards:
-                control = host.move_in_frame(
-                    frame,
-                    state.refs(cards),
-                    to_zone=ZoneRef(Zone.PROCESSING),
-                    reason=MoveReason.LOSE,
-                    owner=seat,
-                    actor=owner,
-                )
-                if control == "stay":
-                    return "stay"
-        else:
-            cards = tuple(
-                card_id
-                for card_id in hands[source]
-                if locate(state, card_id).zone is Zone.PROCESSING
-            )
-            if cards:
-                control = host.move_in_frame(
-                    frame,
-                    state.refs(cards),
-                    to_zone=ZoneRef(Zone.HAND, seat),
-                    reason=MoveReason.PUT,
-                    owner=seat,
-                    actor=owner,
-                )
-                if control == "stay":
-                    return "stay"
-        moved += 1
-        frame.data[_DIMENG_MOVED_KEY] = moved
+    # ---- 段 2：交换 = **一次原子交换**（票 04 的通用原语）---------------------------
+    # 扣置段（双方同时进处理区）与获得段（双方同时获得对方的牌）**各派发一次**
+    # ``MOVE_AFTER``，记录流只留一条 ``hand_swap``。挂起续跑由 `exchange_hands` 自己的
+    # 帧私有进度抵挡，本段不再自己数步数。
+    control = host.exchange_hands(frame, a, b, actor=owner)
+    if control == "stay":
+        return "stay"
     frame.data[_DIMENG_DONE_KEY] = True
     return None
 

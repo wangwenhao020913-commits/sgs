@@ -282,6 +282,9 @@ def test_the_skill_activation_query_keeps_its_frozen_serialized_face():
         "preactivation",
         "skill_ids",
         "activation_preactivations",
+        # bingshi-shi-lusu 票 05：这一问归哪条技能（**全限定** id）在提问那一刻定格；
+        # `exclude=True` ⇒ 不进记录流（旧录像没有它，接入层按旧判据兜底）。
+        "ask_skill",
     }, (
         "SkillActivationQuery 的 exclude=True 字段集变了：这正是「不进记录流」的那份名单；"
         "加一个进记录流的字段 = 15 份录像 / 47 条金录像一起变红"
@@ -368,6 +371,8 @@ def test_the_card_request_windows_are_registered_without_touching_the_query_face
         "required",
         "target",
         "window_frame",
+        # 票 05 的归属定格（exclude=True，不进记录流 / 不改录像字节）。
+        "ask_skill",
     }, (
         "RespondQuery 的字段集变了：要牌窗口的登记表是代码侧事实，"
         "不许把它（或它的参与者标记）做成询问字段——那会同时改 AI 读点与录像字节"
@@ -463,6 +468,8 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
         ),
         "Query": (
             "actor",
+            # 票 05 的归属定格：`exclude=True`、AI 不读（理由见读点表）。
+            "ask_skill",
             "kind",
             "legal_actions",
             "prompt",
@@ -539,7 +546,10 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 84 = 83 + shanbao-sunce 票 01 的 ``SelectOptionQuery.prior``：前序步骤答案
     # （``exclude=True``）登记为「读」——【英魂】的选项估值读 ``prior["seat"]``；
     # 该字段当初随孙策票落进协议却漏了本表（HEAD 上本文件红 2 条），02 顺手补登记。
-    assert sum(len(entries) for entries in table.values()) == 84, (
+    # 85 = 84 + bingshi-shi-lusu 票 05 的 ``Query.ask_skill``：这一问归哪条技能
+    # （**全限定** id、``exclude=True``）在提问那一刻定格，服务接入层的文案 / 派生面用它；
+    # AI 的分步策略仍按 ``skill_id`` 的短 id 前缀查表，故登记为**不读**。
+    assert sum(len(entries) for entries in table.values()) == 85, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

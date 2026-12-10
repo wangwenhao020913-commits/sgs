@@ -2464,9 +2464,10 @@ def test_a_forced_skill_with_no_legal_target_is_not_run_and_records_nothing(
     判据的声明点是 :attr:`~sgs.skills.catalog.ActivationPlan.mandatory_targets`：空元组 =
     必选而无合法目标 ⇒ :func:`~sgs.skills.catalog.activation_plan` 把它压成
     ``available=False``，:func:`~sgs.skills.catalog._activation_candidates` 因此连候选都不
-    产出。与今天"flow 的目标步 ``"cancel"`` 静默跳过"**行为等价**：记录流逐字节相同
-    （``dump_journal`` 对照断言），差别只在**不再**产出一条"I 跑过了"的发动事实
-    （``engine.skill_activations``，表现层专用、不进记录流）——空转不再被播出来。
+    产出。与"flow 的目标步 ``"cancel"`` 静默跳过"**行为等价**：记录流逐字节相同
+    （``dump_journal`` 对照断言）。两组在表现层也都不出声了（用户 2026-12-13：
+    "确认发动、真的成交了才出行"）：取消 / 空转的强制段不再产出一条"I 跑过了"的发动事实
+    （``engine.skill_activations``，表现层专用、不进记录流）。
 
     载体是合成的一条锁定技：真实目录里今天**没有**"强制段 + 必选目标步"的技能（普查：
     ``locked`` / ``Hook.forced`` 的流水线全是无步骤或选项步），故这里按
@@ -2520,11 +2521,11 @@ def test_a_forced_skill_with_no_legal_target_is_not_run_and_records_nothing(
     def _announced(engine: Engine) -> list[str]:
         return [event.skill_id for event in engine.skill_activations]
 
-    # 旧口径（对照组）：强制段照跑，flow 在必选目标步静默取消 —— 记录流里什么都没有，
-    # 但"跑过了"这件事进了发动缓冲。
+    # 对照组：强制段照跑，flow 在必选目标步静默取消 —— 记录流里什么都没有，**发动缓冲
+    # 里也没有**（用户 2026-12-13：取消的段不算一次发动）。旧口径在这里会记一条空转公告。
     control = _engine()
     run_until(control, [PassPlayer(), PassPlayer()], lambda e: ran_timing(e, Timing.PHASE_DRAW))
-    assert synthetic in _announced(control), "对照组必须真的跑到那条强制段（否则本用例没测到东西）"
+    assert not _announced(control), "取消的强制段不算发动：缓冲必须为空"
 
     # 新口径：计划声明"必选目标"，此刻无合法目标 ⇒ available=False ⇒ 不跑。
     monkeypatch.setattr(

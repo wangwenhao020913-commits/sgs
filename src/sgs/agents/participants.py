@@ -73,6 +73,12 @@ def is_structured_activation(query: Query, action: Action) -> bool:
     manifests = getattr(query, "preactivations", None)
     if isinstance(manifests, dict) and action.skill_id in manifests:
         return True
+    # **SKILL_ACTIVATION 的清单字段叫 ``activation_preactivations``**（票 07 起同一张面可以
+    # 混多条候选，代表候选 `query.skill_id` 未必是带清单的那一条——只靠最后那条兜底谓词
+    # 会漏判）。
+    activation_manifests = getattr(query, "activation_preactivations", None)
+    if isinstance(activation_manifests, dict) and action.skill_id in activation_manifests:
+        return True
     transforms = getattr(query, "transform_preactivations", None)
     if isinstance(transforms, dict) and action.skill_id in transforms:
         return True

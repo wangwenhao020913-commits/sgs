@@ -242,6 +242,7 @@ from .hero_bingshi_shi import XIEZHI, xiezhi_slash_bonus
 # 不许深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面的 `xiezhi_slash_bonus`。
 from .hero_mou_gong_neng import MOU_YIJUE, yijue_recorded_seats
 from .flow import (
+    MATCH_SUBJECT_KEY,
     FREE_SPLIT,
     SEAT_PREFIX,
     card_preactivations,
@@ -262,10 +263,13 @@ from .preactivation import (
 from .move_after import (
     MOVE_AFTER_SKILLS,
     MOVE_EVENT_KEY,
+    CharacterDelta,
     MoveAfterSkill,
     MoveEvent,
     MoveOperation,
     MoveStep,
+    ZoneCards,
+    character_deltas,
     dispatch_move_after,
     move_after_dispatchable,
     move_after_providers,

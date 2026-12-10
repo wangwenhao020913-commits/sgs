@@ -3104,8 +3104,13 @@ def test_yingzi_and_the_ying_marker_add_up_to_one_draw():
     )
 
 
-def test_the_marker_buff_never_asks_for_an_order():
-    """框架票 95 的 T7：标记自身效果**不进**同时机顺序面（周瑜【英姿】与营同在摸牌阶段）。"""
+def test_the_marker_buff_queues_with_yingzi_on_one_face():
+    """票 07：标记自身效果与【英姿】**同一张面排队**（不再有"强制段不上脸"的旧优先级）。
+
+    旧纪律（票 95）把标记的强制加成排除在"先结哪一条"面之外；用户 2026-12-13 的新纪律是
+    "只要是同一时点，都进排队"——营的加成因此与英姿同面：可放弃的只有英姿，放弃项 = 放弃
+    英姿、营照跑。判据：面里两条都在、放弃项存在，且最终一次摸 4 张（基础 2 + 英姿 1 + 营 1）。
+    """
     engine = Engine.from_state(
         _ganning_state(mine=(0,), theirs=(10,), their_hero="zhouyu"), seed=7
     )
@@ -3125,15 +3130,20 @@ def test_the_marker_buff_never_asks_for_an_order():
 
     run_queries(engine, [_Accepts(), _Yingzi()], lambda e: _play_phases(e) >= 2)
     assert asked, "【英姿】照常问一次"
-    assert all(str(query.skill_id) == "hero.zhouyu.yingzi" for query in asked), (
-        f"同一时机只有【英姿】那一条技能效果；实得 {[str(q.skill_id) for q in asked]}"
-    )
-    assert JIEYING_EFFECT not in {
+    face = {
         str(action.skill_id)
         for query in asked
         for action in query.legal_actions
         if isinstance(action, ActivateSkill)
-    }, "标记自身效果从不出现在「先结哪一条」的面里"
+    }
+    assert {"hero.zhouyu.yingzi", JIEYING_EFFECT} <= face, (
+        f"同一时点一张面：英姿与营的加成同面；实得 {face}"
+    )
+    assert any(
+        isinstance(action, Pass)
+        for query in asked
+        for action in query.legal_actions
+    ), "面里有可放弃的英姿 ⇒ 有「放弃」项（营是强制，放弃项不收它）"
     draws = _moves(engine, reason=MoveReason.DRAW, to_zone=Zone.HAND, seat=1)
     assert [len(move.cards) for move in draws] == [4], (
         "英姿 1 + 营 1 + 基础 2 ⇒ 一次摸 4 张（两条加成走同一条写入口）"

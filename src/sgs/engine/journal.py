@@ -33,6 +33,7 @@ from sgs.state import (
     DeckShuffleDelta,
     Delta,
     FrameKind,
+    HandSwapDelta,
     HpChangeDelta,
     HpMaxChangeDelta,
     IdentityDealDelta,
@@ -72,6 +73,7 @@ __all__ = [
     "DeltaRecord",
     "FrameRecord",
     "GameEndRecord",
+    "HandSwapRecord",
     "Header",
     "HpChangeRecord",
     "HpMaxChangeRecord",
@@ -117,6 +119,10 @@ shan-shenzhaoyun 票 02 **不再升版**：同属 v4 的**新增 delta 类型**�
 手牌 1 张或牌堆顶 N 张，牌不移动，spec D2）。``card_reveal`` / ``deck_reveal`` 两个旧类型
 仍在判别联合里，旧档继续逐字节读得回；新档不再写它们。版本不升的理由与票 01 同一条：
 v4 的读取器只要认得更多类型就能读旧档，而旧档里没有 ``show`` ⇒ 不需要按版本分支。
+
+bingshi-shi-lusu 票 04 **同样不升版**：再追加一种新 delta 类型 ``hand_swap``（一次手牌
+交换，载荷只有座位与张数）。理由与票 01 / 02 同一条：旧档里没有它，判别联合认得更多
+类型即可。
 """
 
 SUPPORTED_EVENT_VERSIONS: frozenset[int] = frozenset({2, 3, EVENT_SCHEMA_VERSION})
@@ -173,6 +179,20 @@ class CardEventRecord(CardEventDelta):
 
     ``kind = "delta"``，与其它 delta 共用同一个 ``seq`` 流；锚点紧跟本次 ``USE`` / ``PLAY``
     的帧 push 记录（``seq = push.seq + 1``），读者按帧配对即可，不必从候选构造子反推。
+    """
+
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
+class HandSwapRecord(HandSwapDelta):
+    """一次**手牌交换**（bingshi-shi-lusu 票 04）：两名角色的手牌同时离开、同时到达。
+
+    载荷**只有座位与张数**（没有牌 id / 牌面）——交换内部的两段（扣置 / 获得）各派发
+    一次 ``MOVE_AFTER``，但四步都**不落** ``card_move``，故本条是那次交换在记录流里的
+    唯一事实。公开面：「谁和谁换了、各几张」。
     """
 
     kind: Literal["delta"] = "delta"
@@ -402,6 +422,7 @@ class IdentityRevealRecord(IdentityRevealDelta):
 DeltaRecord = Annotated[
     CardEventRecord
     | CardMoveRecord
+    | HandSwapRecord
     # W7 的第二条体力轴：``armor_change`` 一直由写入口落盘，但**读取面**此前漏了这个成员
     # （``read_journal`` 遇到带护甲的局就整条读不动）。sp5 批的烟测自造局暴露了它。
     | ArmorChangeRecord
@@ -539,6 +560,8 @@ def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRec
         return CardEventRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, CardMoveDelta):
         return CardMoveRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
+    if isinstance(delta, HandSwapDelta):
+        return HandSwapRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, HpChangeDelta):
         return HpChangeRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, ArmorChangeDelta):

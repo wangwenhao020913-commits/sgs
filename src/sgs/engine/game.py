@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from types import MappingProxyType
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple
@@ -114,6 +115,7 @@ from sgs.skills import (
     awakening_skill_awakened,
     blocked_true_names,
     card_preactivations,
+    character_deltas,
     dispatch_move_after,
     dispatch_seam,
     dispatch_timing,
@@ -175,6 +177,7 @@ from sgs.state import (
     DodgeQuery,
     FrameKind,
     GameState,
+    HandSwapDelta,
     HeroCardRef,
     HeroCardZone,
     HpChangeDelta,
@@ -513,6 +516,24 @@ _MOVE_ZONE_BATCHES = "move_zone_batches"
 **首次进入**时定格（顺序 = 首次出现的先后），挂起续跑时"搬哪些牌、分几组"不变；已经搬完的
 组由游标挡住，尚未前进的那一组由 :data:`_OPERATION_CURSOR` 挡住。**同区批量不走这条路径**
 （原样一次搬完，记录逐字节不变）。
+"""
+
+_HAND_SWAP_STATE = "hand_swap_state"
+"""帧私有槽名：**这次手牌交换**的进度（bingshi-shi-lusu 票 04）。
+
+值 = ``{"pair": (a, b), "hands": {a: (牌 id…), b: (牌 id…)}, "phase": 0 | 1 | 2}``：
+
+- ``hands`` = 交换**前**双方手牌的快照（第一段搬完后手牌已空，重入必须读这份定格）；
+- ``phase``：``0`` = 还没搬 / ``1`` = 第一段（双方扣置入处理区）已搬、摘要已落等待派发 /
+  ``2`` = 第二段（双方获得对方的牌）已搬等待派发。
+
+交换被 ``MOVE_AFTER`` 的钩子挂起时，承载帧会原地重入 :meth:`Engine.exchange_hands`；
+那一次按 ``phase`` 接着走：**失去牌后的派发**发生在两段之间（钩子看到的是"双方手牌都已
+空"，见用户 2026-12-12 的口径），**获得牌后的派发**在第二段之后。与其它"已经做过"的
+游标同姿态（§3 的帧私有键纪律）。
+
+**一次交换一个帧**：同一帧里交换同一对座位两次不在本原语的契约里（要用就打一条子帧）；
+不同座位对各有一条槽位。
 """
 
 _VIRTUAL_SOURCE_MOVES = "virtual_source_moves"
@@ -1260,6 +1281,27 @@ class Engine:
         self._activation_scope_stack: list[int | None] = []
         """嵌套发动的作用域栈（内层跑完恢复外层的号）。"""
 
+        self._queue_face_queries: set[int] = set()
+        """同一时机的**多候选面**（"排队面"）的询问 ``seq``。
+
+        只服务表现层：这种面上点中的技能**还能在它自己的流程里被取消**（"是否发动"答
+        ``Pass``），所以记录流里那条已接受的 ``ActivateSkill`` 不能直接算一次发动。接入层
+        据此把记录流那一路从"发动"通道里摘掉，改读引擎在**效果真的开始跑**时写下的那一条
+        （:meth:`note_activation_effect`）。不进记录流。
+        """
+
+        self._activation_note_info: dict[int, tuple[int, str]] = {}
+        """发动号 → "效果真开跑时补记"的 ``(座位, 技能)``（多候选面上点中的候选才登记）。"""
+
+        self._noted_activation_ids: set[int] = set()
+        """已经由 :meth:`note_activation_effect` 记过一条的发动号（挂起续跑不重复记）。"""
+
+        self._ran_activation_ids: set[int] = set()
+        """**效果真的开跑**过的发动号（``Pass`` 取消的那些不在里面）。"""
+
+        self._synthetic_activations: dict[int, SkillActivation] = {}
+        """效果开跑时先落的兜底公告（handler 随后自己公告 ⇒ 撤掉它，免得同一次发动两条）。"""
+
         self._shuffle: Randomness = (
             shuffle_source
             if shuffle_source is not None
@@ -1503,6 +1545,21 @@ class Engine:
         :data:`_OPERATION_CURSOR`，故那份游标住引擎实例上；有承载帧的移动一律用帧私有槽。
         两者不共存：一次移动只走其中一条。回放重跑引擎时按同一份动作重建，不进记录流。
         """
+        self._hand_swap_state: dict[str, Any] | None = None
+        """**无承载帧**交换手牌的进度（bingshi-shi-lusu 票 04；帧外版见
+        :data:`_HAND_SWAP_STATE`）。
+
+        帧外交换没有帧可挂"搬到哪一段"的进度，故这份状态住引擎上；只有
+        ``exchange_hands(None, ...)`` 会写它，两段都派发完才清回 ``None``。
+        """
+        self._hand_swap_cards: dict[int, tuple[tuple[int, ...], tuple[int, ...]]] = {}
+        """交换双方**各自交出的牌 id**：``seq -> (a 的牌, b 的牌)``（只增缓冲）。
+
+        与 :attr:`_stage_causes` / :attr:`_card_events` 同一姿态：**表现层专用**，规则层
+        一个读者都没有、不进记录流、不耗随机数 ⇒ 金录像逐字节不变。用于网页给**参与
+        交换的座位本人**补一份"换进来 / 换出去的是哪几张"（第三人拿不到，见
+        ``tools/sgs_web/projection.decorate_records_swap_faces``）。
+        """
         self._move_pending: list[_PendingMove] = []
         """被钩子挂起的 ``MOVE_AFTER`` **栈**（票 07 的单槽 → M6 票 25 的栈）。
 
@@ -1689,6 +1746,16 @@ class Engine:
         """
         return tuple(self._skill_activations)
 
+    @property
+    def queue_face_queries(self) -> frozenset[int]:
+        """同一时机**多候选面**（"排队面"）的询问 ``seq``（只服务表现层的派生面）。
+
+        这种面上点中的技能还会在自己的流程里问"是否发动"，答 ``Pass`` 就取消 ⇒ 记录流里
+        那条已接受的 ``ActivateSkill`` 不能算"发动了"。接入层据这一份把记录流那一路摘掉，
+        改读 :meth:`note_activation_effect` 落的那一条（效果真的开跑才算）。不进记录流。
+        """
+        return frozenset(self._queue_face_queries)
+
     def activation_id_for(self, key: tuple[object, ...]) -> int:
         """取/发一次发动的号：同一个 ``key`` 重入时取回**同一个号**（只增，从 1 起）。"""
         existing = self._activation_ids.get(key)
@@ -1773,14 +1840,19 @@ class Engine:
     ) -> None:
         """记一次**真正跑过**的非修饰类技能发动（lei 票 06；表现层专用）。
 
-        只由两处调用，都是"技能真的跑了 / 转化真的成立了"这个事实本身，**不按技能名打表**：
+        只由三处调用，都是"技能真的跑了 / 转化真的成立了"这个事实本身，**不按技能名打表**：
 
         - 派发环跑完一条**没经过激活应答**的候选（锁定技 / 觉醒技 / 强制段）；
+        - 多候选面（"排队面"）上点中的候选，**效果真的开始跑**的那一刻
+          （:meth:`note_activation_effect`）——面选中途还能在"是否发动"里取消，故不能按
+          点选时刻记；
         - 转化技的候选被接受、进入使用链时（记录面只有普通使用，没有技能归属）。
 
         ``seq`` 取**此刻最后一条记录**的序号：回放走到它时演出，与 ``skill_events`` 既有的
-        "按记录序号释放"语义一致。这也保证它一定落在本批记录里（``seq > after`` 恒成立），
-        不会在轮询里被重复下发。
+        "按记录序号释放"语义一致。**它必须取"此刻"**：接入层按 ``seq > after`` 取增量，
+        而公告发生在若干次询问之后（"是否发动"、选目标），若沿用"进入这次发动时的记录
+        序号"，客户端游标早越过它了——演出与事件流行会一起被吞掉（用户 2026-12-13 报障：
+        弘援② / ① 的"发动【弘援】"行时有时无）。
 
         ``activation_id``（skills-voice 票 01）：在派发环的作用域里 ⇒ 继承那一次发动的号
         （勤政 3 条同号）；不在任何作用域里（转化技那一路）⇒ 按 ``(seq, 技能)`` 现发一个新号，
@@ -1794,6 +1866,14 @@ class Engine:
             activation_id = self.activation_id_for(
                 ("direct", self._last_seq, str(skill_id))
             )
+        # handler 自己公告了 ⇒ 撤掉"效果开跑时"那条兜底（同一次发动只留一条；handler 的
+        # 可能带变体目录 / 目标，信息更全）。一次发动里 handler 公告多次时只撤兜底那一条，
+        # 其余照旧（Q10 = 飘多次）。
+        synthetic = self._synthetic_activations.pop(int(activation_id), None)
+        if synthetic is not None:
+            self._skill_activations = [
+                item for item in self._skill_activations if item is not synthetic
+            ]
         self._skill_activations.append(
             SkillActivation(
                 seq=self._last_seq,
@@ -1805,6 +1885,60 @@ class Engine:
                 variant=None if variant is None else str(variant),
             )
         )
+
+    def set_activation_note(self, *, seat: int, skill_id: str) -> None:
+        """登记"这次发动**真开跑时**补记一条"（多候选面上点中的候选）。
+
+        面选中途还能取消（"是否发动"答 ``Pass`` ⇒ 流水线 ``"cancel"``、零副作用），故点选
+        那一刻**不能**写公告（用户 2026-12-13 裁定："确认发动、真的成交了才出行"）。派发环
+        在跑这条候选前登记；效果真的开始跑时由 ``run_flow`` / ``_run_item`` 调
+        :meth:`note_activation_effect` 落账。
+        """
+        activation_id = self._current_activation_id
+        if activation_id is None:
+            return
+        self._activation_note_info[int(activation_id)] = (int(seat), str(skill_id))
+
+    def note_activation_effect(self) -> None:
+        """效果**真的开始跑**了：记"这次发动真跑过"，多候选面点中的那条顺带落一条公告。
+
+        由 :func:`~sgs.skills.flow.run_flow`（``effect`` 之前）与
+        :func:`~sgs.skills.catalog._run_item`（手写 ``handler`` 之前）调用；不在任何发动
+        作用域里（主动技的 SKILL 帧 / 测试替身）⇒ 无事可做。
+
+        ``"cancel"``（"是否发动"答 ``Pass``）在流水的步骤处就返回了，**到不了**这里 ——
+        所以"点选即发动"的假信息在这里被挡住（用户 2026-12-13）。
+        """
+        activation_id = self._current_activation_id
+        if activation_id is None:
+            return
+        activation_id = int(activation_id)
+        self._ran_activation_ids.add(activation_id)
+        info = self._activation_note_info.get(activation_id)
+        if info is None or activation_id in self._noted_activation_ids:
+            return
+        self._noted_activation_ids.add(activation_id)
+        seat, skill_id = info
+        entry = SkillActivation(
+            seq=self._last_seq,
+            seat=int(seat),
+            skill_id=str(skill_id),
+            activation_id=activation_id,
+        )
+        self._skill_activations.append(entry)
+        # handler 若在效果里自己公告，就撤掉这条兜底（见 note_skill_activation）。
+        self._synthetic_activations[activation_id] = entry
+
+    def activation_ran(self) -> bool:
+        """这次发动**效果真的开跑**了吗（没跑过 / 已取消 ⇒ ``False``）。
+
+        只在派发环的作用域里有意义；不在作用域里（测试替身 / 直接调用）按"跑了"算 ——
+        与 ``_note_activation`` 的"能力探测"同姿态，不给老垫片添新条件。
+        """
+        activation_id = self._current_activation_id
+        if activation_id is None:
+            return True
+        return int(activation_id) in self._ran_activation_ids
 
     def announce_skill(
         self,
@@ -4945,6 +5079,7 @@ class Engine:
         used: tuple[str, ...] = (),
         allow_pass: bool | None = None,
         skip_preactivation: tuple[str, ...] = (),
+        queue_face: bool | None = None,
     ) -> Any:
         """发一次 ``SKILL_ACTIVATION`` 询问：**本轮的全部候选**各一条裸 ``ActivateSkill``。
 
@@ -4974,6 +5109,11 @@ class Engine:
         两段式询问的**第一问**只问"是否发动"，清单要等接受之后（``SkillFlow.prelude``
         的副作用已发生，牌池才含新摸的牌）才随第二问下发。缺省空元组 ⇒ 既有询问一字不变
         （清单照旧随这一问下发）；只有派发环认出的"带 ``prelude`` 的候选"才会被跳过。
+
+        ``queue_face``（用户 2026-12-13）：这一面是不是**多候选的排队面**。``None`` = 按
+        ``len(candidates) >= 2`` 推断；两段式询问的第二问收窄成单候选，派发环显式传第一问
+        的口径。命中的询问序号进 :attr:`queue_face_queries` —— 那种面上点中的技能还能在
+        自己的流程里取消，接入层因此不拿记录流那条 ``ActivateSkill`` 当"发动"。
         """
         first = candidates[0]
         actor = first.actor
@@ -5038,6 +5178,10 @@ class Engine:
             # 帧私有：这一问的序号 —— 已接受的 ``ActivateSkill`` 记录据此找回发动号
             # （skills-voice 票 01）。帧私有 ⇒ 不进记录流，既有录像字节不变。
             frame.data[ACTIVATION_QUERY_SEQ_KEY] = int(seq)
+            # 多候选面 = "排队面"：面上点中的技能还能在自己的流程里取消，接入层不许把
+            # 记录流那条 `ActivateSkill` 当"发动"（用户 2026-12-13）。
+            if bool(len(candidates) >= 2 if queue_face is None else queue_face):
+                self._queue_face_queries.add(int(seq))
             return self._build_query(
                 QueryKind.SKILL_ACTIVATION,
                 actor,
@@ -5952,6 +6096,7 @@ class Engine:
         owner: int | None,
         actor: int | None = None,
         to_top: bool = False,
+        silent: bool = False,
     ) -> Control:
         """移动一批牌、记一条 delta，并在 ``move_card`` 之后内联派发 ``MOVE_AFTER``。
 
@@ -6003,6 +6148,19 @@ class Engine:
         （手牌 / 装备区 / 判定区 / 武将牌上的牌区）⇒ **不搬、不记 delta、不派发**，原样返回
         ``None``。判据只看**目的地**，故"从死者取走 / 清区"照旧（阵亡清区那几条直调
         ``move_card`` 的路径也不受影响）。死亡时技能窗口**不**放开这一条：窗口只放开询问。
+
+        **``silent=True``**（bingshi-shi-lusu 票 04）：搬牌、登记 :class:`~sgs.skills.MoveStep`、
+        更新操作游标 / 重入判据全部照旧，只是**不落 ``card_move``**——一次操作的"内部步骤"
+        不该出现在记录流里。唯一使用者是 :meth:`exchange_hands`：交换的四步走处理区，但
+        记录流只留一条 :class:`~sgs.state.HandSwapDelta`。处理区的"扣置"集合
+        （:attr:`processing_concealed`）**照旧维护**：它按移动形状算，与落不落记录无关
+        （票 04 补正：交换窗口里这四张牌对**所有**视角都不给牌面）。
+
+        它**只允许在已开操作里用**（调用点先用 :meth:`begin_operation`）：静默搬完又没人
+        派发 = 一次没有事实的移动（幽灵），故没有操作时直接 ``ValueError``。操作**已经派发过**
+        （挂起续跑那一次）也拒绝：那时新搬一张牌既不会进记录、也不会进任何一次派发。
+        ``MOVE_AFTER`` 的载荷 / ``loses_card`` / ``gained_cards`` 仍读这四步（它们登记在
+        操作上，与落不落 ``card_move`` 无关）。
         """
         if self._refuse_grant_zone(to_zone):
             return None
@@ -6017,6 +6175,7 @@ class Engine:
                 owner=owner,
                 actor=actor,
                 to_top=to_top,
+                silent=silent,
             )
         # 这次移动的**身份** = "哪个技能、把哪些牌、搬到哪里、落在哪里"。它是**步骤**的
         # 身份，不是操作的身份：一条操作里可能有多条参数相同的步骤（顶替换同槽的另一张），
@@ -6061,6 +6220,14 @@ class Engine:
             if cursor.dispatched and len(cursor.steps) == 1:
                 self._set_operation_cursor(frame, None)
             return None
+        if silent and (cursor is None or cursor.dispatched):
+            # ``silent=True`` 的契约（bingshi-shi-lusu 票 04）：**只在已开、还没派发的操作里**。
+            # 没有操作 ⇒ 搬完没人派发；已经派发过（挂起续跑那一次）⇒ 新搬的牌既进不了记录、
+            # 也进不了任何一次派发。两种都是调用点的编程错误，直接拒绝而不是静默吞掉。
+            raise ValueError(
+                "silent=True 只允许在已开操作（begin_operation）里、且该操作还没派发时使用："
+                f"游标={'缺失' if cursor is None else '已派发'}"
+            )
         if cursor is not None and not cursor.dispatched:
             # **票 03 的入口 b**（``begin_operation`` 已经开了操作）：登记成这条操作里的
             # 一条步骤，派发推迟到 ``end_operation`` 之后**一次**。
@@ -6074,6 +6241,7 @@ class Engine:
                 to_top=to_top,
                 head=head,
                 cursor=cursor,
+                emit=not silent,
             )
         # **票 03 的入口 a**：一次调用 = 一个操作（含跨区分组）。开游标 → 落一步 → 关游标 +
         # 派发。没有第二段时它与票 07 的单移动**逐字节相同**：载荷、时机记录、坐标都不变。
@@ -6105,6 +6273,7 @@ class Engine:
         to_top: bool,
         head: tuple,
         cursor: _OperationCursor,
+        emit: bool = True,
     ) -> Control:
         """把一条移动**落进当前操作**：接缝 → ``move_card`` → delta → 登记步骤（票 03）。
 
@@ -6112,6 +6281,11 @@ class Engine:
         两处：① 派发不在这里发生（操作的全部移动落地后由 :meth:`_close_operation` 派一次）；
         ② 牌落地后把这条移动登记成操作里的一条 :class:`~sgs.skills.MoveStep`，并把它的
         身份记进游标的 ``heads``（重入据此不重搬、不重登记）。
+
+        ``emit=False`` = :meth:`move_in_frame` 的 ``silent``：**不落 ``card_move``**（没有可见
+        记录），但 ``_processing_concealed`` 照旧维护——牌**真的**进了处理区，舞台的
+        "扣置"判据按移动形状（不是按记录）决定看不看得到它。操作里其余记账（整肃 / 弃置
+        计数 / 标签清理）同样照旧——它们读的是这次移动本身。
         """
         card_ids = tuple(card.card_id for card in cards)
         # huangfusong 票 03：整肃（鸣止）记**弃牌阶段的弃置**——来源不限（用户 2026-12-02
@@ -6158,12 +6332,17 @@ class Engine:
             owner=owner,
             to_top=to_top,
         )
+        # 处理区的"扣置"集合按**移动形状**维护（与落不落 ``card_move`` 无关）：静默步骤
+        # 同样要把牌记进 / 移出 ``_processing_concealed``——交换的四步不落可见形状，但
+        # 牌**真的**在处理区里，舞台必须按"牌面不公开"处理（票 04 补正：用户 2026-12-12
+        # 的窗口报障，参与方与其他人在交换窗口里都不该画这四张牌）。
         self._note_processing_faces(delta)
-        self.emit_delta(
-            delta,
-            frame_id=(frame.frame_id if frame is not None else 0),
-            depth=self.stack.depth,
-        )
+        if emit:
+            self.emit_delta(
+                delta,
+                frame_id=(frame.frame_id if frame is not None else 0),
+                depth=self.stack.depth,
+            )
         prune_skill_state(self.state)
         # 「本回合弃置过牌」检测器（lei-batch 票 03；诸葛瞻【罪论】选项 2）：
         # 弃置者是 ``actor``（自己被拆 / 被别人弃置不算"你弃置"），回合末复位。
@@ -6250,6 +6429,191 @@ class Engine:
             self._set_operation_cursor(frame, None)
             return None
         return self._close_operation(frame, cursor)
+
+    def exchange_hands(
+        self,
+        frame: Frame | None,
+        a: int,
+        b: int,
+        *,
+        actor: int | None,
+        reason: MoveReason = MoveReason.LOSE,
+    ) -> Control:
+        """交换 ``a``、``b`` 的**整个手牌**：两段**各自同时**的交换（bingshi-shi-lusu 票 04）。
+
+        规则面（《规则集》3.8.19「交换」＋用户 2026-12-12 的口径）：
+
+        1. **扣置段**：双方**同时**把手牌区的所有牌扣置入处理区（``reason``，缺省
+           ``LOSE``）。这一段结束时两边的**手牌都是空的** —— 「失去牌后」的钩子
+           （【连营】一类）看到的就是这个局面：双方都失去了自己的全部手牌。故本段搬完
+           就派发一次 ``MOVE_AFTER``（`operation.moves` 含两条「手牌 → 处理区」步骤）。
+        2. **获得段**：双方**同时**把处理区里原本属于对方的牌置入自己的手牌区
+           （``PUT``）。本段搬完再派发**一次** ``MOVE_AFTER``（两条「处理区 → 对方手牌」
+           步骤），「获得牌后」的钩子（【清俭】一类）读它。
+
+        两段都走 ``move_in_frame(..., silent=True)``：只登记 :class:`~sgs.skills.MoveStep`、
+        **不落 ``card_move``** —— 交换不会产生任何「亮出」，记录流里这次交换只留**一条**
+        :class:`~sgs.state.HandSwapDelta`（谁和谁换了、各几张，**没有牌 id / 牌面**）。
+        摘要落在**扣置段搬完、派发之前**：事件流读起来是"交换了手牌 → 失去牌后的触发"。
+
+        计数按**交换前的手牌快照**：``a_lost`` = a 交出 = b 获得，``a_gained`` = a 获得 =
+        b 交出；两侧都空手牌 ⇒ 一条 0/0/0/0 的摘要（「交换了但都没牌」是合法事件），
+        两段都是空操作、零派发。
+
+        **重入**（票面 §3.1 第 4 条）：钩子提问 ⇒ 本方法返回 ``"stay"``（调用方原样透传），
+        承载帧原地重入时按 :data:`_HAND_SWAP_STATE` 的 ``phase`` 接着走：**不重搬、不重落
+        摘要、不重派发**（失去段的派发挂起时，续跑的这一次直接进获得段）。
+
+        ``a == b`` / 越界 / 死者 ⇒ ``ValueError``（编程错误，不静默）：交换是"两名角色之间"
+        的动作，同一座位 / 不存在的座位 / 已阵亡的角色都不是它的合法输入。
+
+        帧外调用（``frame=None``）同样支持：进度记在引擎实例槽（帧外没有"原地重入"，
+        只有 ``_flush_pending_move`` 的续跑），故重入判据用的是实例级那一份。
+        """
+        players = self.state.players
+        if a == b:
+            raise ValueError(f"交换手牌需要两名不同角色，收到 a = b = {a}")
+        for seat in (a, b):
+            if not 0 <= seat < len(players):
+                raise ValueError(f"交换手牌的座位越界：{seat}（本局 {len(players)} 名角色）")
+            if not players[seat].alive:
+                raise ValueError(f"交换手牌的座位 {seat} 已阵亡")
+        progress = (
+            frame.data.get(_HAND_SWAP_STATE) if frame is not None else self._hand_swap_state
+        )
+        if progress is None:
+            progress = {
+                "pair": (a, b),
+                # 交换**前**的手牌快照（第一段搬完手牌就空了，重入必须读这份定格）。
+                "hands": {
+                    a: tuple(self.state.player(a).hand),
+                    b: tuple(self.state.player(b).hand),
+                },
+                "phase": 0,
+            }
+            if frame is not None:
+                frame.data[_HAND_SWAP_STATE] = progress
+            else:
+                self._hand_swap_state = progress
+        elif tuple(progress["pair"]) != (a, b):
+            raise ValueError(
+                "同一帧里只能进行一次交换："
+                f"帧上挂着 {tuple(progress['pair'])}，又收到 {(a, b)}"
+                "（不同座位对的交换请另开子帧）"
+            )
+        hands = progress["hands"]
+
+        if progress["phase"] == 0:
+            # ---- 扣置段：双方同时把手牌 → 处理区 ---------------------------------------
+            self.begin_operation(actor=actor, frame=frame)
+            for seat in (a, b):
+                cards = tuple(
+                    card_id
+                    for card_id in hands[seat]
+                    if locate(self.state, card_id).zone is Zone.HAND
+                )
+                if not cards:
+                    continue
+                control = self.move_in_frame(
+                    frame,
+                    self.state.refs(cards),
+                    to_zone=ZoneRef(Zone.PROCESSING),
+                    reason=reason,
+                    owner=seat,
+                    actor=actor,
+                    silent=True,
+                )
+                if control == "stay":
+                    return "stay"
+            # 摘要：只有座位与张数（票面 §3.3「不泄露」的机械保证）。落在派发**之前**，
+            # 故事件流的顺序是"交换了手牌 → 失去牌后的触发"。
+            self.emit_delta(
+                HandSwapDelta(
+                    a=a,
+                    b=b,
+                    a_lost=len(hands[a]),
+                    a_gained=len(hands[b]),
+                    b_lost=len(hands[b]),
+                    b_gained=len(hands[a]),
+                ),
+                frame_id=(frame.frame_id if frame is not None else 0),
+                depth=self.stack.depth,
+            )
+            self._remember_hand_swap_cards(self._last_seq, hands, a=a, b=b)
+            progress["phase"] = 1
+            control = self.end_operation(frame=frame)
+            if control == "stay":
+                return "stay"
+
+        if progress["phase"] == 1:
+            # 扣置段的派发如果挂起过，游标还挂在帧上：先消费掉，再开获得段。
+            # （正常续跑时引擎已经先把挂起的派发跑完，这一步只是把游标交回去。）
+            self.end_operation(frame=frame)
+            # ---- 获得段：双方同时把处理区里对方的牌 → 自己的手牌 ----------------------
+            self.begin_operation(actor=actor, frame=frame)
+            for seat, other in ((b, a), (a, b)):
+                # a 的牌 → b 的手牌在前（票面 §3.1 的步序），然后 b 的牌 → a 的手牌。
+                cards = tuple(
+                    card_id
+                    for card_id in hands[other]
+                    if locate(self.state, card_id).zone is Zone.PROCESSING
+                )
+                if not cards:
+                    continue
+                control = self.move_in_frame(
+                    frame,
+                    self.state.refs(cards),
+                    to_zone=ZoneRef(Zone.HAND, seat),
+                    reason=MoveReason.PUT,
+                    owner=seat,
+                    actor=actor,
+                    silent=True,
+                )
+                if control == "stay":
+                    return "stay"
+            progress["phase"] = 2
+            control = self.end_operation(frame=frame)
+            if control == "stay":
+                return "stay"
+
+        # 两段都派发完了（phase == 2）：收尾。挂起续跑的那一次也走这里——消费最后一段的
+        # 游标并清进度槽，故同一帧里的下一次交换从头开始。
+        self.end_operation(frame=frame)
+        if frame is not None:
+            frame.data.pop(_HAND_SWAP_STATE, None)
+        else:
+            self._hand_swap_state = None
+        return None
+
+    def _remember_hand_swap_cards(
+        self,
+        seq: int,
+        hands: dict[int, tuple[int, ...]],
+        *,
+        a: int,
+        b: int,
+    ) -> None:
+        """把这次交换**双方交出的牌 id** 记进表现层缓冲（bingshi-shi-lusu 票 04 的动画用）。
+
+        只给网页层补"换进 / 换出的是哪几张"（`tools/sgs_web/projection.decorate_records_swap_faces`
+        按查看者裁：只有参与交换的本人能拿到自己的那两张清单）。规则层没有读者、不进记录流。
+        缓冲按 ``seq`` 存，与 :attr:`_stage_causes` 同一姿态；超过 64 条丢最旧的。
+        """
+        self._hand_swap_cards[int(seq)] = (tuple(hands[a]), tuple(hands[b]))
+        while len(self._hand_swap_cards) > 64:
+            oldest = next(iter(self._hand_swap_cards))
+            self._hand_swap_cards.pop(oldest, None)
+
+    @property
+    def hand_swap_faces(self) -> Mapping[int, tuple[tuple[int, ...], tuple[int, ...]]]:
+        """**交换双方各自交出的牌 id** 的只读视图：``seq -> (a 的牌, b 的牌)``（表现层专用）。
+
+        与 :attr:`stage_causes` 同一姿态：不进 ``records``、不耗随机数 ⇒ 金录像逐字节不变；
+        只喂静态 jsonl 录像的读取方拿不到它（回放页的交换动画降级成牌背）。网页层按
+        **查看者**裁：只有交换的本人能拿到自己的「换出 / 换入」清单（见
+        ``tools/sgs_web.projection.decorate_records_swap_faces``）。
+        """
+        return MappingProxyType(self._hand_swap_cards)
 
     def _open_operation(
         self, frame: Frame | None, *, cause: Cause | None, actor: int | None
@@ -6341,6 +6705,12 @@ class Engine:
 
         票 04 删掉了 ``use_card``：失去判据改读**操作末态**，"使用装备牌不算失去"由
         "末态仍在其装备区"自然得出，不再需要从承载帧的 ``card`` 特认那张牌。
+
+        **事件事实在这里定格**（票 06）：``facts`` = 按角色（uid）、按区 的 lost / gained，
+        外加操作末态的手牌数（``hand_after``，票 04 补正的那个定格）——全部读的是**派发
+        之前**的状态。判据（【连营】/【空城】/【弘援】②）因此读事件而不是活状态：派发环
+        逐座位推进，前一个座位的钩子插入结算可以把后一个座位的牌补回来，而"失去最后一张
+        手牌"是事件时点的事实（用户 2026-12-12 的【缔盟】报障）。
         """
         first = cursor.steps[0]
         return MoveEvent(
@@ -6356,6 +6726,7 @@ class Engine:
                 cause=cursor.cause,
                 actor=cursor.actor,
                 moves=tuple(cursor.steps),
+                facts=character_deltas(self.state, tuple(cursor.steps)),
             ),
         )
 
@@ -6369,6 +6740,7 @@ class Engine:
         owner: int | None,
         actor: int | None,
         to_top: bool,
+        silent: bool = False,
     ) -> Control:
         """跨来源区的一批牌：按**当前所在区**分组、逐组搬（:data:`_MOVE_ZONE_BATCHES`）。
 
@@ -6381,7 +6753,8 @@ class Engine:
         :data:`_MOVE_ZONE_BATCHES` 的游标续搬、不重搬已完成的组。
 
         ``to_top`` + 跨区 = 拒绝：多组逐次"置于顶"会把组的先后翻过来，顺序语义表达不了；
-        这种调用方应自己分组并按顺序各调一次。
+        这种调用方应自己分组并按顺序各调一次。``silent`` 原样传给逐组调用（票 04：交换
+        一次搬一侧手牌，正常情况下只有一组；这条透传是形状上的完备，不是今天的热路径）。
         """
         if to_top:
             raise ValueError(
@@ -6418,6 +6791,7 @@ class Engine:
                 reason=reason,
                 owner=owner,
                 actor=actor,
+                silent=silent,
             )
             if control == "stay":
                 return "stay"
@@ -6652,6 +7026,11 @@ class Engine:
         键 = ``(时机, 这批牌, 本帧第几次移动)``——**必须带序号**：同一帧里"同一批牌"
         可能移动到不同区域（顶替的先旧后新、拆顺的两次搬牌），只按键里的牌 id 会把
         后一次移动误当成前一次的记录重入（票 07）。
+
+        **帧外移动没有序号**（``count`` 恒 0）：已知的粗一档——两次**帧外**派发若首步
+        是同一批牌，第二次的 ``MOVE_AFTER`` 时机记录会被当成重入吞掉（钩子仍照常各派发
+        一次）。交换手牌（bingshi-shi-lusu 票 04）的两段正是这种形状，故 :meth:`exchange_hands`
+        的**帧外**调用只留一条时机记录；产品调用点（缔盟）有承载帧，两段各一条。
         """
         return (Timing.MOVE_AFTER, tuple(card.card_id for card in event.cards), count)
 
@@ -6845,6 +7224,14 @@ class Engine:
         delta = apply_armor(self.state, ctx, seat, value)
         self.emit_delta(delta, frame_id=frame.frame_id, depth=self.stack.depth)
         return delta
+
+    def uid_of(self, seat: int) -> int:
+        """座位 → **角色 ID**（bingshi-shi-lusu 票 06；读写口见 ``GameState.uid_of``）。"""
+        return self.state.uid_of(seat)
+
+    def seat_of(self, uid: int) -> int | None:
+        """**角色 ID** → 当前座位（找不到 ⇒ ``None``；见 ``GameState.seat_of``）。"""
+        return self.state.seat_of(uid)
 
     def charge_pool(self, seat: int):
         """``seat`` 的蓄力点池（``sgs.skills.charge_capability`` 的引擎侧转发）。
@@ -9319,6 +9706,12 @@ class Engine:
             return answer
         seq = self._next_seq()
         query = build(seq)
+        # 归属定格（bingshi-shi-lusu 票 05）：这一问归**此刻正在跑的那条技能**。询问自带的
+        # `skill_id` 是短 id（`<短>:<步骤>`），而钩子可以跑在别人的 SKILL 帧里 —— 到了
+        # 接入层再猜就晚了（帧上的钩子键那时已经还原）。`exclude=True` ⇒ 不进记录流。
+        ask_skill = self._ask_skill_of(frame)
+        if ask_skill is not None:
+            query = query.model_copy(update={"ask_skill": ask_skill})
         self._emit(QueryRecord(seq=seq, query=query))
         self.pending = query
         self._asked_identity = identity
@@ -9326,6 +9719,24 @@ class Engine:
         # 退出、甚至帧也换了——故步骤答案的盖戳源必须是这里存下的那一层（见 `_note_public_answer`）。
         self._pending_answer_cause = self._active_cause()
         return SUSPEND
+
+    def _ask_skill_of(self, frame: Frame | None) -> str | None:
+        """这一问归**哪条技能**（全限定 id；提问那一刻从承载帧读，bingshi-shi-lusu 票 05）。
+
+        取序与派发层的"谁在跑"同一条：``running_skill``（钩子 / 接缝作用域里恒有）→
+        ``skill_id``（主动技的 SKILL 帧）。两档都没有 ⇒ ``None``（纯窗口，接入层走卡牌表）。
+        """
+        data = None
+        if frame is not None:
+            data = frame.data
+        else:
+            frames = getattr(self.stack, "frames", ()) or ()
+            if frames:
+                data = frames[-1].data
+        if not data:
+            return None
+        skill_id = data.get(RUNNING_SKILL_KEY) or data.get("skill_id")
+        return None if not skill_id else str(skill_id)
 
     def _answer_to(self, action: Action) -> None:
         """把被接受的应答记在**接受它的那一问**名下（票 02 的应答归属），并清掉挂起态。

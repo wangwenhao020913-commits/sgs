@@ -3066,8 +3066,11 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # 报 **violations = 0**。FRAME_DIGEST（`tests/test_ai_features.py`）另按它自己的口径复核。
 # shanbao-sunce 票 02（同批第二次名录改动）：界孙策进启用池 ⇒ 8 个固定种子的配将面再变 ⇒
 # 5978 → **6849**、摘要重录为 ``0cda7217…``；评分代码同样只加不改，探针 violations = 0。
-PARITY_CANDIDATES = 6849
-PARITY_DIGEST = "0cda7217db773ffe76edff2d22e0a44a8f2381ad6f5a8837b7e011626b394e96"
+# bingshi-shi-lusu 票 07（同时机一张面）后重录：固定 8 局的询问序列变了（强制段不再单独
+# 成面、同座位多条技能同面），故逐候选行数 6849 → 6211、摘要随之变。**打分器一字未动**
+# （分项自洽用例仍绿：每候选 = 分项之和）；这是行为改动，不是 Score 累加次序的变化。
+PARITY_CANDIDATES = 6211
+PARITY_DIGEST = "5e2d3cf1b408544fc10fd3f0248961017d0ecc9c648a1f27ead6c3573669d6e8"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、

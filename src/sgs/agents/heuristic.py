@@ -5074,6 +5074,12 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
         # 同一份语义只登记一次，否则九类各抄一遍必然漂移。
         "Query": MappingProxyType(
             {
+                "ask_skill": (
+                    False,
+                    "票 05 的归属定格（**全限定**技能 id，``exclude=True``）：服务接入层的"
+                    "文案 / 派生面用它；AI 的分步策略仍按 ``skill_id`` 的短 id 前缀查表"
+                    "（登记表逐条写的是短 id），故本字段不参与打分",
+                ),
                 "seq": (True, "填 ``answers_seq``：应答与询问的配对凭据（陈旧应答由引擎判）"),
                 "actor": (False, "应答者恒是 ``view.seat``（AI 只替自己答）；再读一份会多出第二个'我是谁'真源"),
                 "timing": (True, "判'出牌阶段空闲时机'：可取消的步骤 = 撤销一次已经发动的技能"),
