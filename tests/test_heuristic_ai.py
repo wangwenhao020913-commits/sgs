@@ -188,6 +188,10 @@ def _missing_entries(table, values) -> list[str]:
     ``table`` 可以是一张表，也可以是 ``load_hero_tables()`` 的**并集**（M6 票 20 把正向
     检查从"标准表"扩到"标准 + 界版"）：界将的每条非锁定技一样会在引擎里被问"是否发动"
     / 出现在出牌阶段候选里，缺条目 = 缺省 ``Pass``/不发动（``_UNKNOWN_SKILL_VALUE < 0``）。
+
+    **附随技能不需要条目**（bingshi-shi-lusu 票 01）：它由主技能挂到其他角色身上、只在
+    ``CATALOG`` 里有一条独立定义，**没有任何武将牌的技能清单**指向它；而本函数只枚举
+    武将面（``hero.skills``）⇒ 它天然进不来。价值归主技能（`GLOSSARY.md`「附随技能」）。
     """
     tables = table if isinstance(table, tuple) else (table,)
     missing: list[str] = []

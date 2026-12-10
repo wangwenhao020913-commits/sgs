@@ -22,6 +22,7 @@ from sgs.data import CardTagType, Color, Gender, Identity, Kingdom, RuleConfig
 
 __all__ = [
     "ARMOR_CAP",
+    "AttachedGrant",
     "CardRef",
     "Cause",
     "DAMAGE_REPLACEMENT_AMOUNT_KEY",
@@ -607,6 +608,54 @@ class Marker(_FrozenModel):
     既有标记全部取默认 ``0``（``Marker`` 是 frozen 模型，加字段只影响新建的那一枚），故
     「营 / 创 / 梦魇」一类标记的载荷与记录流逐字节不变。
     """
+
+
+class AttachedGrant(BaseModel):
+    """一条**附随技能**记录（bingshi-shi-lusu 票 01；`GLOSSARY.md`「附随技能」）。
+
+    牌面形态 =「一名角色的技能把**自身的某条效果**延伸到**其他角色**身上」——
+    好施 / 诫节那一档。它与 :attr:`SkillDef.derived_skills` 的同座位派生（夏侯霸
+    ☆技能）共用**同一套解析机制**，差别只在声明上的 ``DerivedSkill.targets``：
+    ``None`` = 产在来源持有者自己身上（旧档）；非 ``None`` = 由声明方按局面现算目标座位
+    （附随）。记录只服务后者——运行期目标（好施「目标角色可以…」）与到期（「直到势鲁肃的
+    下个回合开始」）都住这里。
+
+    **与 :class:`Marker` 的分工**：标记是看得见的实体（公开、画在座位上、可被拆顺规则
+    讨论），本记录是引擎侧的**技能来源**，不画标记、不进记录流、不占任何区域。
+
+    字段：
+
+    - ``holder``：附随技能 B 的持有者座位；
+    - ``skill_id``：B 的全限定 id（Q4 = **独立 id**，与来源技能 A 不同；显示名取 A 的）；
+    - ``source_owner`` / ``source_skill_id``：来源技能 A 的持有者与 id——解析层从 A 的
+      存活实例出发，按声明里的 ``targets`` 读回本记录；
+    - ``expires_on_turn_start_of``：**到期座位**；``None`` = 不按回合到期（只随 A 失去）。
+      到期点 = 该座位的 ``TURN_START``（含额外回合），且 ``turn_seq > granted_turn_seq``；
+    - ``granted_turn_seq``：挂上 / 刷新那一刻的 :attr:`GameState.turn_seq`（到期判据的
+      另一半，"直到你的**下个**回合开始"因此不会在本回合内提前到期）；
+    - ``payload``：**技能私有进度**（好施的「两次摸至三张」计数住这里）。与
+      :attr:`Marker.payload` 同姿态：**不发 delta、不进视图、不进解析缓存键**，由技能自己
+      读写；重新挂上（:meth:`~sgs.engine.game.Engine.attach_skill`）时归零。
+
+    **生命周期**（用户 2026-12-11 口径，票面 §1）：
+
+    - A 失去 / 来源座位阵亡 / 来源不再是 A 的持有者 ⇒ B **失去**（记录变哑，惰性清理，
+      per-instance 状态随 ``prune_skill_state`` 清掉）；
+    - A 被**无效** ⇒ B 同步**无效**（实例仍在、状态保留；A 恢复 ⇒ B 恢复）；
+    - B 仍可被座位级失效**单独**挡住、可被 ``lose_skill`` **单独**删除；
+    - 带期限的记录由引擎在到期点清除（**不靠主技能钩子**：主技能失效时钩子不跑，期限
+      仍应到）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    holder: int
+    skill_id: str
+    source_owner: int
+    source_skill_id: str
+    expires_on_turn_start_of: int | None = None
+    granted_turn_seq: int = 0
+    payload: int = 0
 
 
 class Player(BaseModel):
@@ -1947,6 +1996,17 @@ class GameState(BaseModel):
     额外回合 / 额外的出牌阶段同样经过阶段起点 ⇒ 一并生效（用户裁定：每一个角色的每一个
     阶段都重置）。**不发 delta**：没有 JSON 读者；回放按同一串动作重建（阶段顺序确定）。
     """
+    turn_seq: int = 0
+    """**全局回合序号**：任一角色的回合真正开始一次就 +1（bingshi-shi-lusu 票 01）。
+
+    写入唯一入口 = :meth:`Engine._turn_start`（与每回合清理同一个闸）：**额外回合也算**，
+    翻面跳过 / 被跳过的回合不算（它没有 ``TURN_START``）。与 :attr:`phase_seq` 同姿态：
+    **不发 delta、不进记录流**，回放按同一串动作重建。
+
+    读取方 = 附随技能的到期判据（:attr:`AttachedGrant.expires_on_turn_start_of` +
+    ``granted_turn_seq``）："直到**你的下个**回合开始"挂在 ``turn_seq`` 上，故同一回合内
+    刚挂上的记录不会在当回合提前到期。
+    """
     round: int = 1
     """当前**轮次**（M6 票 11；spec D13 / §回合与轮次）：自然回合转完一圈 +1，从 1 起。
 
@@ -2061,6 +2121,19 @@ class GameState(BaseModel):
     （``PHASE_PLAY_START`` 只清它们），高位是限定技的**整局已用**位（永不随阶段复位）。
     来源消失（装备离场 / 技能失去）时由 ``skills.prune_skill_state`` 清理——暂时失效不算
     来源消失；M2 的 17 条装备没有持久状态，故本字段实际恒空。
+    """
+    attached_skills: list[AttachedGrant] = Field(default_factory=list)
+    """**附随技能**的记录表（bingshi-shi-lusu 票 01；用户 2026-12-11 口径）。
+
+    写入唯一入口 = :meth:`~sgs.engine.game.Engine.attach_skill` / ``detach_skill``；到期
+    由引擎在该座位的 ``TURN_START`` 派发点清除（:meth:`Engine._sweep_attached_skills`，
+    钩子派发**之前**——「直到…回合开始」不含该回合的钩子）。解析层**每次现算**读它
+    （``DerivedSkill.targets`` 的库函数 :func:`~sgs.skills.attached_holders`），故它不进
+    解析缓存键；记录本身也**不进记录流**（回放按同一条技能动作重建）。
+
+    **为什么不写进** ``Player.granted_skills``：那是"获得"（第四种技能来源，独立技能，
+    获得后源失效 / 失去都不影响）。附随技能是"视为拥有"的跨座位形态，**不独立存在**——
+    存在与有效性都随主技能（票面 §1.5）。
     """
     card_tags: dict[int, tuple[CardTag, ...]] = Field(default_factory=dict)
     """**牌标签**：``card_id → 该牌上的标签（按加入序）``（M6 票 09；spec D12）。

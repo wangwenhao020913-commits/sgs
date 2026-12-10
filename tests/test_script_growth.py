@@ -73,6 +73,10 @@ def _derived_hero_skills() -> tuple[str, ...]:
 
     与 ``tools/pool_census.py`` 的"启用武将技能集"在今天逐条相同（每个带技能的武将都启用着）；
     差别只在将来有人下架武将时：那张武将牌上已实现的技能仍然合法。
+
+    **附随技能不在这里**（bingshi-shi-lusu 票 01）：它由主技能挂到其他角色身上、只有一条
+    ``CATALOG`` 定义，**没有任何武将牌的技能清单**指向它 ⇒ 出面清单 / 价值表的成员资格
+    都自动拒收它（价值归主技能，见 `GLOSSARY.md`「附随技能」）。
     """
     return tuple(
         skill_id

@@ -1,15 +1,18 @@
-"""派生技能来源（「视为拥有技能」，sp1-xiahouba 票 02）。
+"""派生技能来源（「视为拥有技能」，sp1-xiahouba 票 02；bingshi-shi-lusu 票 01 改语义）。
 
 牌面形态（夏侯霸【豹变】）：锁定技，若你的体力值不大于 3，你**视为拥有**技能“挑衅”……
-用户 2026-12-08 的口径是本文件的判据来源：
+本文件的判据来源 = 用户 2026-12-11 口径（bingshi-shi-lusu 票 01 §1）：
 
 - B 是**普通实例**：可被座位级失效单独挡住、可被 ``lose_skill`` 单独删除；
-- A 被失效 / 失去 ⇒ B **不产出**（= 失去，per-instance 状态随 ``prune_skill_state`` 清掉）；
-- A 恢复 / 重新获得 ⇒ B 自动重新产出；
+- A 被**失效** ⇒ B **同步失效**（实例仍在、``include_suppressed=True`` 能枚举到、
+  per-instance 状态保留；A 恢复 ⇒ B 恢复）；
+- A 被**失去** ⇒ B **失去**（不产出，per-instance 状态随 ``prune_skill_state`` 清掉）；
 - 派生层**不进解析缓存**：谓词读的局面位（这里 = 体力值）不进内容键。
 
 本文件用**合成定义**钉机制（真实载体 = 夏侯霸，断言住 ``tests/test_hero_sp1.py``）；
-合成定义整体替换 ``catalog.CATALOG``，缓存随表对象更换自动作废（票 16 的既有口径）。
+跨座位的附随技能（``DerivedSkill.targets`` + ``Engine.attach_skill``）另见
+``tests/test_engine_attached.py``。合成定义整体替换 ``catalog.CATALOG``，缓存随表对象
+更换自动作废（票 16 的既有口径）。
 """
 
 from __future__ import annotations
@@ -151,46 +154,58 @@ def test_the_derived_layer_is_recomputed_even_when_the_base_is_cached(monkeypatc
 
 
 # ---------------------------------------------------------------------------
-# ② A 被失效 / 失去 ⇒ B 直接失去（不是失效）
+# ② A 被失效 ⇒ B 同步失效（状态保留）；A 被失去 ⇒ B 失去（状态 prune）
 # ---------------------------------------------------------------------------
 
 
-def test_suppressing_the_source_takes_the_derived_skill_with_it(monkeypatch):
+def test_suppressing_the_source_suppresses_the_derived_skill(monkeypatch):
+    """A 被失效 ⇒ B 同步**无效**（不是失去）：实例仍在、状态保留；A 恢复 ⇒ B 恢复。
+
+    反例口径（票面 §4.2）：把派生层改回"A 被失效 ⇒ 不产出"这一条立刻变红——那时
+    ``include_suppressed=True`` 里也没有 B，下面的第二条断言就是它。
+    """
     state, engine = _engine_with_source(monkeypatch, hp=3, source_locked=False)
+    key = instance_key(_instance(state, 0, DEPENDENT))
+    state.skill_state[key] = 1
     assert DEPENDENT in _ids(state, 0)
 
     assert engine.suppress_skills(0, SUPPRESSOR)
 
-    assert DEPENDENT not in _ids(state, 0)
-    assert DEPENDENT not in _ids(state, 0, include_suppressed=True), (
-        "A 被失效 ⇒ B 在 include_suppressed=True 里也不产出（它已失去，状态要能 prune）"
+    assert DEPENDENT not in _ids(state, 0), "A 被失效 ⇒ B 在正常解析里看不见（= 无效）"
+    assert DEPENDENT in _ids(state, 0, include_suppressed=True), (
+        "无效 ≠ 失去：B 的实例还在，能枚举到"
     )
+    instance = next(
+        item
+        for item in resolve_instances(state, include_suppressed=True)
+        if item.owner == 0 and item.skill_id == DEPENDENT
+    )
+    assert instance.source.source_suppressed is True, (
+        "B 的失效来自来源 A —— 派生层必须把这一位写在实例上"
+    )
+    assert state.skill_state.get(key) == 1, "per-instance 状态必须保留（失效不是失去）"
 
     assert engine.clear_suppression(0, SUPPRESSOR)
-    assert DEPENDENT in _ids(state, 0), "A 的失效结束 ⇒ B 自动重新获得"
+    assert DEPENDENT in _ids(state, 0), "A 的失效结束 ⇒ B 自动恢复"
+    assert state.skill_state.get(key) == 1, "恢复后状态原样还在"
 
 
-def test_suppressing_the_source_prunes_the_derived_skill_state(monkeypatch):
-    state, engine = _engine_with_source(monkeypatch, hp=3, source_locked=False)
+def test_losing_a_locked_source_loses_the_derived_skill(monkeypatch):
+    """A 是锁定技时失效打不到它，但 ``lose_skill`` 仍然让 B **失去**（连状态一起清）。"""
+    state, engine = _engine_with_source(monkeypatch, hp=3, source_locked=True)
     key = instance_key(_instance(state, 0, DEPENDENT))
     state.skill_state[key] = 1
-
-    engine.suppress_skills(0, SUPPRESSOR)
-
-    assert key not in state.skill_state, (
-        "B 是直接失去（不是失效）：per-instance 状态必须被 prune 清掉"
-    )
-
-
-def test_losing_a_locked_source_takes_the_derived_skill_with_it(monkeypatch):
-    """A 是锁定技时失效打不到它，但 ``lose_skill`` 仍然让 B 直接失去。"""
-    state, engine = _engine_with_source(monkeypatch, hp=3, source_locked=True)
     assert DEPENDENT in _ids(state, 0)
 
     assert engine.lose_skill(0, SOURCE)
 
     assert DEPENDENT not in _ids(state, 0)
-    assert DEPENDENT not in _ids(state, 0, include_suppressed=True)
+    assert DEPENDENT not in _ids(state, 0, include_suppressed=True), (
+        "A 失去 ⇒ B 失去（不是失效）：连 include_suppressed=True 也不产出"
+    )
+    assert key not in state.skill_state, (
+        "B 失去 ⇒ per-instance 状态必须被 prune 清掉"
+    )
 
 
 # ---------------------------------------------------------------------------

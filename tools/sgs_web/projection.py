@@ -2578,6 +2578,11 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
       来自"获得"（``Player.granted_skills``）或"派生"（``SkillSourceKind.DERIVED``），
       未获得时武将牌上根本没有它——这不是"有但不生效"，故这里按解析序（含失效的实例）
       决定列不列，而不是把武将面的全铺出来。
+    - **附随技能**（bingshi-shi-lusu 票 01）同样在这里补列：它由主技能挂到**这个座位**
+      身上（``DERIVED`` 实例带 ``source_skill_id``），既不在武将面、也不在
+      ``granted_skills`` 里；名字取**来源技能**的显示名，另带 ``source`` /
+      ``source_label``（「来自势鲁肃的好施」）。同座位旧档（夏侯霸 ☆）已被武将面那一支
+      收进 ``seen``，不会重复。
     - **三态**（M6 票 19）：``lost`` = 在 ``Player.lost_skills`` 里（武将面不删，故仍列）；
       ``suppressed`` = 实例还在、但被座位级失效记录挡在解析之外（锁定技不受影响）——
       判据与引擎同源：``resolve_instances`` 解析两次（含 / 不含失效）再作差。
@@ -2596,11 +2601,13 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     resolved = {instance.skill_id for instance in resolve_instances(state) if instance.owner == seat}
-    with_suppressed = {
-        instance.skill_id
+    # 含失效的实例**只解析一次**：下面既要用它的 id 集判三态，也要用它的实例补列附随技能。
+    with_suppressed_instances = tuple(
+        instance
         for instance in resolve_instances(state, include_suppressed=True)
         if instance.owner == seat
-    }
+    )
+    with_suppressed = {instance.skill_id for instance in with_suppressed_instances}
     suppressed = with_suppressed - resolved
     lost = set(player.lost_skills)
     granted = set(player.granted_skills)
@@ -2612,9 +2619,11 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
             return "suppressed"
         return "active"
 
-    def add(definition: Any, name: str | None, *, star: bool = False) -> None:
+    def add(
+        definition: Any, name: str | None, *, star: bool = False
+    ) -> dict[str, Any] | None:
         if definition is None or name is None or definition.skill_id in seen:
-            return
+            return None
         seen.add(definition.skill_id)
         entry = _skill_entry(
             definition,
@@ -2635,6 +2644,7 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
                 state, seat, definition.skill_id
             )
         out.append(entry)
+        return entry
 
     hero = hero_by_id(player.hero, pack_id=state.pack_id) if player.hero else None
     if hero is not None:
@@ -2696,6 +2706,35 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
             else None
         )
         add(definition, _card_type_name(state, type_id) if type_id else definition.skill_id)
+    # **附随技能**（bingshi-shi-lusu 票 01）：主技能挂到**这个座位**身上的镜像。它既不在
+    # 武将面、也不在 ``granted_skills`` 里，故前面几段都列不到——只从解析层补列
+    # ``owner == seat`` 的 ``DERIVED`` 实例。名字取**来源技能**的显示名（好施的 B 在目标
+    # 这里仍叫「好施」），并标出来源（「来自势鲁肃的好施」）；同座位旧档（夏侯霸 ☆）已被
+    # 上面武将面那一支加进 ``seen``，这里自然跳过。
+    for instance in with_suppressed_instances:
+        if instance.source.kind is not SkillSourceKind.DERIVED:
+            continue
+        source_skill_id = instance.source.source_skill_id
+        if source_skill_id is None:
+            continue  # 同座位派生：名字 / ☆ 标记都归武将面那一支
+        if instance.skill_id in granted or instance.skill_id in seen:
+            continue
+        source_name = _skill_display_name(state, source_skill_id)
+        name = source_name or _skill_display_name(state, instance.skill_id)
+        entry = add(instance.definition, name)
+        if entry is None:
+            continue
+        source_owner = instance.source.source_owner
+        owner_name = (
+            _seat_name(state, source_owner) if source_owner is not None else None
+        )
+        entry["source"] = {
+            "seat": source_owner,
+            "skill_id": source_skill_id,
+            "name": source_name,
+        }
+        if owner_name and source_name:
+            entry["source_label"] = f"来自{owner_name}的{source_name}"
     return out
 
 
@@ -2718,6 +2757,9 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
     清单还保留 ``state = suppressed`` 的非锁定技：实例仍在武将牌上，只是被座位级失效
     记录挡在解析之外。它不可发动、也不给转化来源，但界面要在按钮上画"有但被挡住"
     （禁止图标）——不能让它整条消失。``lost`` 是另一种语义（实例不再存在），仍不列。
+    **附随技能**（bingshi-shi-lusu 票 01）由解析层直接列在这里（``owner == seat`` 的
+    ``DERIVED`` 实例）：名字取来源技能、另带 ``source`` / ``source_label``——它不占
+    武将面，也不在 ``granted_skills`` 里，故上面两条通道都列不到它。
     只列 ``seat`` 自己的实例（带可用性 / 转化来源）；武将详情用的**公开只读**
     清单是 :func:`seat_skill_display`——它按武将牌 + 装备区给所有座位，不含可用性，
     故不会把当前询问或本人手牌带给别人。
@@ -2830,6 +2872,15 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
             # （``equip.crossbow`` → 诸葛连弩）。装备与武将技能同列，界面据 ``carrier``
             # 分别标注（报障：装备技能此前整条被略去）。
             name = _card_type_name(state, definition.skill_id[len("equip.") :])
+        source_skill_id = (
+            instance.source.source_skill_id
+            if instance.source.kind is SkillSourceKind.DERIVED
+            else None
+        )
+        if name is None and source_skill_id is not None:
+            # **附随技能**（bingshi-shi-lusu 票 01）：B 是独立 id、不在武将面 / 数据表的
+            # 短名表里；显示名取**来源技能**（好施的 B 在目标这里仍叫「好施」）。
+            name = _skill_display_name(state, source_skill_id)
         if name is None:
             # **获得**来的技能没有**本人**武将牌可查：``names`` 只索引持有者的武将面
             # （解析后 id → 名字），而"获得别人的技能"（韬·刘备【义起】授予的 ☆【武圣】
@@ -2869,6 +2920,22 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
                 "ui": ui,
             }
         )
+        if source_skill_id is not None:
+            # **附随技能**的来源标注（bingshi-shi-lusu 票 01）：「来自势鲁肃的好施」。
+            # 与详情页 `seat_skill_display` 同一组键；技能名取来源技能，效果好坏的"你"也指
+            # 来源持有者。不泄露任何暗置信息（技能与来源都在武将面上公开）。
+            source_owner = instance.source.source_owner
+            owner_name = (
+                _seat_name(state, source_owner) if source_owner is not None else None
+            )
+            source_name = _skill_display_name(state, source_skill_id)
+            entry["source"] = {
+                "seat": source_owner,
+                "skill_id": source_skill_id,
+                "name": source_name,
+            }
+            if owner_name and source_name:
+                entry["source_label"] = f"来自{owner_name}的{source_name}"
         if not cross_seat:
             appearance = _appearance_entry(state, seat, definition, suppressed=suppressed)
             if appearance is not None:

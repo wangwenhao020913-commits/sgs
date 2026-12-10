@@ -98,6 +98,7 @@ from sgs.skills import (
     SUSPENDED_SKILL_KEY,
     SEAT_PREFIX,
     SKILL_JUDGMENT_CARD_KEY,
+    SKILL_SOURCE_OWNER_KEY,
     STATE_CHANGE_KEY,
     ACTIVATE_TRIGGER,
     ActivationCandidate,
@@ -155,6 +156,7 @@ from sgs.state import (
     ArrangeContext,
     ArrangeQuery,
     ArmorChangeDelta,
+    AttachedGrant,
     ChargePointDelta,
     AskPolicy,
     CardEventDelta,
@@ -8210,6 +8212,216 @@ class Engine:
             self._skill_gone(seat, skill_id, frame)
         return True
 
+    def attach_skill(
+        self,
+        seat: int,
+        skill_id: str,
+        *,
+        source_skill_id: str,
+        frame: Frame | None = None,
+        expires_on_turn_start_of: int | None = None,
+        source_owner: int | None = None,
+    ) -> bool:
+        """给 ``seat`` 挂一条**附随技能**记录（bingshi-shi-lusu 票 01 的唯一写入口）。
+
+        "主技能把自身效果延伸到**其他角色**"（好施 / 诫节那一档）的落点：记录写进
+        :attr:`~sgs.state.GameState.attached_skills`，解析层由来源技能 A 的
+        ``DerivedSkill.targets`` 读回它、在目标身上产出 B 的实例。**不写**
+        ``Player.granted_skills``——那是"获得"（独立技能，获得后源失效 / 失去都不影响；
+        票面 §1.5），写进去会被解析层当成另一档。
+
+        校验三件（票面 §3.2）：
+
+        - **B 在 A 的声明里**：``skill_id`` 必须是 ``source_skill_id`` 那条定义的
+          ``derived_skills`` 之一（配错是技能制作错误 ⇒ ``ValueError``，不静默）；
+        - **目标存活**：``seat`` 已阵亡 ⇒ ``False``、状态一个字节都不动；
+        - **B 不在目标的 ``lost_skills`` 里**：已单独失去 ⇒ ``False``（失去不可恢复）。
+
+        ``source_owner`` = 来源技能 A 的持有者（缺省从正在跑的那条技能读
+        ``skill_owner``，再不行按存活实例反查；有歧义 / 查不到 ⇒ ``ValueError``）。
+        效果里的"你"仍指 A 的持有者，故附随技能的 handler 读
+        ``frame.data["skill_source_owner"]``（见 :data:`~sgs.skills.SKILL_SOURCE_OWNER_KEY`）。
+
+        **幂等 / 刷新**：同 ``(source_owner, skill_id, holder)`` 已在 ⇒ 刷新
+        ``granted_turn_seq`` / ``expires_on_turn_start_of``、``payload`` **归零**（好施
+        "每次发动刷新两次机会"就是它）；不同 holder ⇒ 并存（Q5）。返回值 = 记录真的变了没。
+
+        **不发 delta**（Q2）：它不是一个技能动作，写入 / 到期都走既有的
+        ``("view", "skills")`` 显示事实通道——那条事实的脏签名读 ``resolve_instances``，
+        附随实例增减时自己会脏。
+        """
+        state = self.state
+        if not 0 <= int(seat) < len(state.players):
+            raise ValueError(f"座位 {seat} 不在本局里")
+        if expires_on_turn_start_of is not None and not (
+            0 <= int(expires_on_turn_start_of) < len(state.players)
+        ):
+            raise ValueError(f"到期座位 {expires_on_turn_start_of} 不在本局里")
+        holder = int(seat)
+        # 读 **`sgs.skills.catalog` 模块级**的目录（不读本模块 import 期的那份快照）：
+        # 测试 / 工具会整体替换 ``catalog.CATALOG`` 注入合成定义，判据必须跟着换。
+        from sgs.skills import catalog as catalog_module
+
+        table = catalog_module.CATALOG
+        if table.get(skill_id) is None:
+            raise ValueError(f"附随技能 {skill_id!r} 不在 CATALOG 里")
+        source_definition = table.get(source_skill_id)
+        if source_definition is None:
+            raise ValueError(f"来源技能 {source_skill_id!r} 不在 CATALOG 里")
+        if not any(
+            declaration.skill_id == skill_id
+            for declaration in source_definition.derived_skills
+        ):
+            raise ValueError(
+                f"技能 {skill_id!r} 不在 {source_skill_id!r} 的 derived_skills 声明里"
+                "（附随技能只能由声明它的来源技能挂出）"
+            )
+        owners: list[int] = []
+        for instance in resolve_instances(state):
+            if instance.skill_id != source_skill_id:
+                continue
+            if not any(
+                declaration.skill_id == skill_id
+                for declaration in instance.definition.derived_skills
+            ):
+                continue
+            if instance.owner not in owners:
+                owners.append(instance.owner)
+        if source_owner is None and frame is not None:
+            running = frame.data.get(RUNNING_SKILL_KEY)
+            frame_owner = frame.data.get("skill_owner")
+            if running == source_skill_id and frame_owner is not None:
+                candidate = int(frame_owner)
+                if candidate in owners:
+                    source_owner = candidate
+        if source_owner is None and len(owners) == 1:
+            source_owner = owners[0]
+        if source_owner is None:
+            raise ValueError(
+                f"来源技能 {source_skill_id!r} 的持有者无法确定"
+                "（传 source_owner，或在它的技能帧里调用）"
+            )
+        source_owner = int(source_owner)
+        if source_owner not in owners:
+            raise ValueError(
+                f"座位 {source_owner} 上没有存活实例 {source_skill_id!r} 声明 {skill_id!r}"
+            )
+        if not state.player(holder).alive:
+            return False
+        if not state.player(source_owner).alive:
+            return False
+        if skill_id in state.player(holder).lost_skills:
+            return False
+        for grant in state.attached_skills:
+            if (
+                grant.source_owner == source_owner
+                and grant.skill_id == skill_id
+                and grant.holder == holder
+            ):
+                changed = (
+                    grant.source_skill_id != source_skill_id
+                    or grant.expires_on_turn_start_of != expires_on_turn_start_of
+                    or grant.granted_turn_seq != state.turn_seq
+                    or grant.payload != 0
+                )
+                grant.source_skill_id = source_skill_id
+                grant.expires_on_turn_start_of = expires_on_turn_start_of
+                grant.granted_turn_seq = state.turn_seq
+                grant.payload = 0
+                return changed
+        state.attached_skills.append(
+            AttachedGrant(
+                holder=holder,
+                skill_id=skill_id,
+                source_owner=source_owner,
+                source_skill_id=source_skill_id,
+                expires_on_turn_start_of=expires_on_turn_start_of,
+                granted_turn_seq=state.turn_seq,
+            )
+        )
+        return True
+
+    def detach_skill(
+        self,
+        seat: int,
+        skill_id: str,
+        *,
+        source_skill_id: str | None = None,
+        source_owner: int | None = None,
+        frame: Frame | None = None,
+    ) -> bool:
+        """**提前移除**一条附随技能记录（bingshi-shi-lusu 票 01；将来共谋 / 主动结束用）。
+
+        与 :meth:`attach_skill` 对称：去掉匹配的记录 ⇒ 解析层不再产出 B、B 的
+        per-instance 状态随 ``prune_skill_state`` 清掉（= 失去，票面 §1.1）。``source_skill_id``
+        / ``source_owner`` 给定时只删那条来源的记录；缺省 = ``seat`` 上这一条 B 的全部记录。
+        返回值 = 真的删掉了没（没有匹配 ⇒ ``False``、零副作用）。**不发 delta**（同 attach）。
+        ``frame`` 只为与另外两个技能写入入口同签名（记录里没有需要帧坐标的 delta）。
+        """
+        del frame
+        state = self.state
+        removed = False
+        kept: list[AttachedGrant] = []
+        for grant in state.attached_skills:
+            matches = grant.holder == seat and grant.skill_id == skill_id
+            if matches and source_skill_id is not None:
+                matches = grant.source_skill_id == source_skill_id
+            if matches and source_owner is not None:
+                matches = grant.source_owner == source_owner
+            if matches:
+                removed = True
+                continue
+            kept.append(grant)
+        if not removed:
+            return False
+        state.attached_skills[:] = kept
+        prune_skill_state(state)
+        return True
+
+    def _sweep_attached_skills(self) -> None:
+        """到期 / 失效来源的**附随技能记录清扫**（bingshi-shi-lusu 票 01；`TURN_START` 专用）。
+
+        四类记录在这里消失，全部等价于"B 失去"（状态随 ``prune_skill_state`` 清掉）：
+
+        - **到期**：``expires_on_turn_start_of`` 正是当前回合角色、且
+          ``turn_seq > granted_turn_seq``（"直到你的**下个**回合开始"⇒ 本回合内不提前到）；
+        - **目标阵亡** / **来源阵亡**；
+        - **来源不再是 A 的持有者**（A 被失去 / 可逆移除 / 定义换了）：记录的
+          ``(source_owner, source_skill_id)`` 在 ``include_suppressed=True`` 的解析结果里
+          找不到——被**无效**的 A 仍算活着，故失效**不**清记录（失效 ⇒ 附随无效、状态保留）。
+
+        调用点 = :meth:`_turn_start` 的每回合清理闸里、``TURN_START`` 钩子派发**之前**
+        （Q3：「直到…回合开始」不含该回合的钩子）。记录没变时零开销（空表直接返回）；
+        它是**惰性**清理的唯一时机（Q6：不挂跨模块回调）。
+        """
+        state = self.state
+        if not state.attached_skills:
+            return
+        live = {
+            (instance.owner, instance.skill_id)
+            for instance in resolve_instances(state, include_suppressed=True)
+        }
+        current = state.turn_seat
+        kept: list[AttachedGrant] = []
+        removed = False
+        for grant in state.attached_skills:
+            expired = (
+                grant.expires_on_turn_start_of is not None
+                and current is not None
+                and grant.expires_on_turn_start_of == int(current)
+                and state.turn_seq > grant.granted_turn_seq
+            )
+            holder_gone = not state.player(grant.holder).alive
+            source_gone = (grant.source_owner, grant.source_skill_id) not in live
+            if expired or holder_gone or source_gone:
+                removed = True
+                continue
+            kept.append(grant)
+        if not removed:
+            return
+        state.attached_skills[:] = kept
+        prune_skill_state(state)
+
     def set_gender(self, seat: int, gender: Gender | None) -> bool:
         """改一个座位的**性别**（shan-baozuoci 票 02 的唯一写入口）。
 
@@ -8366,9 +8578,11 @@ class Engine:
         )
         # 失效也算"来源实例不再解析"：随来源消失的牌标签立刻清掉（票 09 验收）。
         self._prune_card_tags()
-        # **派生技能**（夏侯霸票 02）：A 被失效 ⇒ B 直接**失去**（不是失效），它的
-        # per-instance 状态必须现在清掉；`prune_skill_state` 用 include_suppressed=True，
-        # 被失效的 A 本身仍算活着，故只清 B 的那些键（A 恢复后 B 是新实例）。
+        # **派生 / 附随技能**（夏侯霸票 02；bingshi-shi-lusu 票 01）：A 被失效 ⇒ B **同步
+        # 无效**（实例仍在、per-instance 状态保留），故这里**不清** B 的状态——B 在
+        # ``include_suppressed=True`` 的解析结果里（带 ``source_suppressed``），
+        # ``prune_skill_state`` 因此把它的键判成"还活着"。A 恢复 ⇒ B 恢复。
+        # 这一句仍保留：失效可能让别的随来源状态（武将区之外的效果）不再解析，清一次是幂等的。
         prune_skill_state(self.state)
         return True
 
@@ -10323,6 +10537,13 @@ class Engine:
         """
         seat = self.state.turn_seat
         if not self._turn_data.get("turn_start_reset"):
+            # **回合序号**（bingshi-shi-lusu 票 01）：与每回合清理同一个闸 ⇒ 挂起续跑不会
+            # 重复 +1；额外回合照常经过这里 ⇒ 也算一个回合；翻面跳过 / 被跳过的回合没有
+            # ``TURN_START`` ⇒ 不算（"回合真正开始"）。
+            self.state.turn_seq += 1
+            # **附随技能的到期清扫**（同票）：排在 ``TURN_START`` 钩子派发**之前**（Q3），
+            # 故「直到势鲁肃的下个回合开始」在那一刻的钩子里已经读不到 B；清扫不发 delta。
+            self._sweep_attached_skills()
             # 该座位自己的 TURN_START 是使用次数计数器的重置点（票 07 §6）。
             # "本回合置入弃牌堆的牌"（M6 票 11 的【博图】判据）作用域 = **一个回合**：
             # 每个回合（含额外回合）起点清空，故额外回合各自重算、不继承上一个回合的花色。

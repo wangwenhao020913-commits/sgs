@@ -262,6 +262,14 @@ class SkillSourceKind(str, Enum):
     单独挡住），但**不在** ``Player.granted_skills`` 里——"A 在不在 / 有没有被失效"由
     派生层每次现算，故没有生命周期回调。
 
+    bingshi-shi-lusu 票 01 起这一档分**两个形态**（机制同一份，见 :class:`DerivedSkill`）：
+
+    - **同座位**（``targets is None``）：B 产在来源持有者自己身上（夏侯霸 ☆技能）；
+    - **附随技能**（``targets`` 非空）：B 产在**其他角色**身上（好施 / 诫节那一档）。
+      来源侧另带 ``source_owner`` / ``source_skill_id`` / ``source_suppressed``，且可以有
+      **期限**（引擎侧 :attr:`~sgs.state.GameState.attached_skills` 记录，到期点 = 目标
+      座位的 ``TURN_START``）。
+
     **不受技能失效影响的来源逐条登记在** :data:`_NEVER_SUPPRESSED_SOURCES`（``MARKER`` /
     ``CARD_TAG`` / ``EQUIPMENT_CARD`` / ``RELIC`` / ``GLOBAL``）——那是这条规则的代码侧
     真源，不是"唯一一种"的例外句。
@@ -638,17 +646,29 @@ DeckTopResolver: TypeAlias = Callable[[GameState, int], DeckTopShape]
 
 @dataclass(frozen=True, slots=True)
 class DerivedSkill:
-    """一条**派生技能**声明（「视为拥有技能」，sp1-xiahouba 票 02）。
+    """一条**派生技能**声明（「视为拥有技能」，sp1-xiahouba 票 02；bingshi-shi-lusu 票 01 扩）。
 
     判据 = 牌面写「若…你**视为拥有**技能 B」。``skill_id`` = B 的全限定 id；
     ``condition`` = ``(state, seat) -> bool`` 的**纯谓词**（可重入、无副作用——派生层
     每次解析都会调用它，故它读的局面位**不进**解析缓存键，见 :func:`resolve_instances`）。
     缺省 ``None`` = A 的实例在、且未被失效时恒派生。
 
-    语义（用户 2026-12-08 口径）：B 是**普通实例**——可被座位级失效单独挡住、可被
-    ``lose_skill`` 单独删除、可被 ``resolve_instances`` 的读者枚举 / 复制；A 被失效 /
-    失去 ⇒ B **不产出**（= 失去，per-instance 状态随 ``prune_skill_state`` 清掉）；
-    A 恢复 / 重新获得 ⇒ B 自动重新产出。
+    ``targets``（bingshi-shi-lusu 票 01 的加法；缺省 ``None``）决定 **B 产在谁身上**：
+
+    - ``None`` = **同座位**（旧档）：B 产在来源持有者自己身上，夏侯霸三条 ☆ 技能逐字节不变；
+    - 非空 = **附随技能**：``(state, source_owner) -> tuple[int, ...]``，返回 B 的持有者座位
+      （框架再去重、只留存活；是否允许来源自己由声明方决定——好施的牌面是「其他角色」）。
+      静态目标按局面直接算（诫节「其他角色全员」），运行期目标读
+      :attr:`~sgs.state.GameState.attached_skills`（库函数 :func:`attached_holders` 是
+      规范的读口——好施的「目标角色」与「到期」都住那条记录里）。
+
+    语义（用户 2026-12-11 口径，票面 §1；**两档通用**）：
+
+    - B 是**普通实例**——可被座位级失效单独挡住、可被 ``lose_skill`` 单独删除、可被
+      ``resolve_instances`` 的读者枚举 / 复制；
+    - A 被**失效** ⇒ B 同步**失效**（实例仍在、状态保留；A 恢复 ⇒ B 恢复）；
+    - A **失去** ⇒ B **失去**（不产出，per-instance 状态随 ``prune_skill_state`` 清掉）；
+    - 带期限的附随技能由引擎在该座位的 ``TURN_START`` 清记录 ⇒ B 失去（不靠主技能钩子）。
 
     约束：派生目标**不许**再声明 ``derived_skills``（一层即止；构造期
     :func:`_validate_derived_targets` fail-closed，避免链式与环）。``SkillDef`` 不被
@@ -657,6 +677,37 @@ class DerivedSkill:
 
     skill_id: str
     condition: Callable[[GameState, int], bool] | None = None
+    targets: Callable[[GameState, int], tuple[int, ...]] | None = None
+
+
+def attached_holders(
+    state: GameState,
+    source_owner: int,
+    source_skill_id: str,
+    skill_id: str | None = None,
+) -> tuple[int, ...]:
+    """``(source_owner, source_skill_id)`` 挂出的**附随技能**此刻的目标座位（bingshi-shi-lusu 票 01）。
+
+    ``DerivedSkill.targets`` 的**规范读口**：声明方要写"运行期目标"时传一个 lambda 调它，
+    不自己遍历 :attr:`~sgs.state.GameState.attached_skills`（记录形状只在这里解释一次）。
+    ``skill_id`` 给定时只取那一条 B（同一来源声明多条附随技能时用来分拣；缺省 = 全部）。
+
+    返回**按记录插入序、去重**的座位元组；**不**过滤存活——派生层
+    （:func:`_with_derived_instances`）统一做那一道，故静态目标 / 运行期目标两档共用同一个
+    存活判据。它是**纯读**：不写状态、不发 delta、不动 ``payload``。
+    """
+    holders: list[int] = []
+    for grant in state.attached_skills:
+        if grant.source_owner != int(source_owner):
+            continue
+        if grant.source_skill_id != source_skill_id:
+            continue
+        if skill_id is not None and grant.skill_id != skill_id:
+            continue
+        if grant.holder in holders:
+            continue
+        holders.append(int(grant.holder))
+    return tuple(holders)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1148,11 +1199,27 @@ class SkillSource:
     武将牌不是实体牌，故 ``HERO_CARD`` 只带 ``skill_id``（不带 ``card_id``）。
     ``RELIC`` / ``GLOBAL``（M7 票 09）同一姿态：遗物与副本全局技能都不是牌，
     只带 ``skill_id``、**绝不**造 ``card_id``。
+
+    **派生来源的三个附随字段**（bingshi-shi-lusu 票 01；只对 ``DERIVED`` 有值）：
+
+    - ``source_owner``：来源技能 A 的**持有者座位**（B 的 ``owner`` 是**接收者**，两者
+      可以不同——这正是附随技能与同座位派生的唯一结构差别）；
+    - ``source_skill_id``：来源技能 A 的 id（``skill_id`` 仍是 B 自己的 id，Q4 = 独立 id）；
+    - ``source_suppressed``：产出这一份实例时 A 是否**被无效**。它让"源无效 ⇒ 附随无效"
+      在解析结果上可读（:func:`_skill_is_suppressed` 直接认它），而**不进**
+      :func:`source_key` / :func:`instance_key`——到期 / 失效状态一变就把 B 的
+      per-instance 状态误 prune，是票面 §3.3 #6 明令禁止的。
+
+    同座位派生（``DerivedSkill.targets is None``）不写 ``source_owner`` / ``source_skill_id``
+    （保持 ``None``）⇒ 夏侯霸三条 ☆ 技能的实例键与既有基准逐字节相同。
     """
 
     kind: SkillSourceKind
     card_id: int | None = None
     skill_id: str | None = None
+    source_owner: int | None = None
+    source_skill_id: str | None = None
+    source_suppressed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1407,6 +1474,13 @@ def _add_instance(
 def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
     """``player`` 的座位级失效记录挡不挡 ``instance``（唯一读取方）。
 
+    **来源先手**（bingshi-shi-lusu 票 01）：``instance.source.source_suppressed`` 为真
+    （= 附随技能 B 的来源技能 A 被无效）⇒ B **同步无效**。这一位由派生层在产出 B 时写下，
+    与座位级记录无关：A 失效时 B 的实例仍在（``include_suppressed=True`` 能枚举到、
+    per-instance 状态保留），只是不产出候选 / 不进修饰器链 / 不触发钩子；A 恢复 ⇒ B 恢复。
+    它**对所有来源种类**生效（``DERIVED`` 之外的实例没有生产者会写它），故放在所有登记
+    之前——"附随"这一档的失效不是座位级谓词，不能被下面那几张表短路。
+
     ``ALL_NON_LOCKED`` 只覆盖**非锁定技**：锁定技是"满足条件即强制发动"的一类效果标记
     （官方 `A/rule_forced.txt:5`，见 :class:`SkillDef.locked` 的注释），与"能不能被失效"
     是两件事——牌面写"其所有**非锁定**技失效"，故锁定技照常产出。
@@ -1415,7 +1489,8 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
     （``EQUIPMENT_CARD``）与虚拟装备（``VIRTUAL_GRANT`` 且定义是装备技能）都免疫；
     武将牌（``HERO_CARD``）与运行时获得（``GRANTED``，含觉醒 ☆ 技）照常失效；
     ``DERIVED``（视为拥有，夏侯霸票 02）同样按武将技能处理——B 是普通实例，A 仍在时
-    它可被单独失效；A 被失效 / 失去 ⇒ B 在派生层里直接**不产出**（= 失去，不在这里判）。
+    它可被单独失效；A 被失效 ⇒ B 由上面的来源先手挡下（**不是**失去，见
+    :func:`_with_derived_instances`）；A 被失去 ⇒ B 不产出（= 失去，不在这里判）。
 
     **逐条登记**：``EQUIPMENT_CARD`` / ``MARKER`` / ``CARD_TAG`` / ``RELIC`` / ``GLOBAL``
     在 :data:`_NEVER_SUPPRESSED_SOURCES` 里各占一行，本函数只做一次集合查询——新增来源
@@ -1431,6 +1506,8 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
     来源 fail-closed"的副作用。
     来源种类无法判断时 **fail-closed = 不失效**（不让未知实例被误锁）。
     """
+    if instance.source.source_suppressed:
+        return True
     source = instance.source.kind
     if source in _NEVER_SUPPRESSED_SOURCES:
         return False
@@ -1893,21 +1970,29 @@ def _with_derived_instances(
     *,
     include_suppressed: bool = False,
 ) -> tuple[SkillInstance, ...]:
-    """在基础层之上套**派生技能**层（夏侯霸票 02）：A 的存活实例 ⇒ 产出 B 的实例。
+    """在基础层之上套**派生技能**层（夏侯霸票 02；bingshi-shi-lusu 票 01 扩成两档）。
 
-    三条判据（用户 2026-12-08 的口径）：
+    四条判据（用户 2026-12-11 口径，票面 §1 / §3.3）：
 
-    1. **A 在、且未被失效**：``include_suppressed=True``（``prune_skill_state`` 用）时
-       基础层会放进被失效的 A，但派生层**必须**显式再判一次——A 被失效 ⇒ B **不产出**
-       （= 失去），这样 B 的 per-instance 状态才会被 prune 清掉；A 的失效解除 ⇒ B 自动
-       重新产出。
+    1. **A 在**：``include_suppressed=True``（``prune_skill_state`` / 详情页用）时基础层会
+       放进被失效的 A，故这里**不再** ``continue``——A 被失效 ⇒ B **照常产出**，但带着
+       ``source_suppressed=True``。于是：
+       - ``include_suppressed=False``（正常解析）：A 本来就不在 base ⇒ B 不产出（= 无效，
+         看不见、不触发钩子）；
+       - ``include_suppressed=True``：B 产出、``_skill_is_suppressed`` 认这一位 ⇒ 状态保留、
+         界面画「无效」；A 恢复 ⇒ 这一位翻假、B 恢复。
     2. **逐技能谓词**：``DerivedSkill.condition(state, owner)`` 为假 ⇒ 这一项不产出。
-    3. **B 自己仍是普通实例**：过了上面的来源判据后，B 照常减 ``lost_skills``、过座位级
+    3. **目标座位**：``DerivedSkill.targets is None`` ⇒ 只有来源持有者自己（旧档，夏侯霸
+       三条逐字节不变）；非空 ⇒ 调它算（附随技能），框架**再去重、只留存活**；来源座位
+       阵亡 ⇒ 附随技能一并失去（死亡窗口里的 A 不产出 B）。
+    4. **B 自己仍是普通实例**：过了上面的来源判据后，B 照常减 ``lost_skills``、过座位级
        失效谓词（非锁定技可被单独失效）；``base`` 里已有同 ``(owner, skill_id)`` 时
        **基础层优先**（"武将牌上 / 获得来的"那一份更早，与既有去重口径一致）。
 
-    派生层**不进缓存**（谓词可以读任何局面位，如体力值）；``base`` 是缓存里的冻结 tuple，
-    本函数只返回新的冻结 tuple，不改它。
+    派生层**不进缓存**（谓词可以读任何局面位，如体力值；附随目标读
+    ``GameState.attached_skills``）；``base`` 是缓存里的冻结 tuple，本函数只返回新的冻结
+    tuple，不改它。``SkillSource.source_owner`` / ``source_skill_id`` **只对附随那一档**写
+    （目标不是来源自己时才有额外信息）——同座位旧档的实例键因此与既有基准逐字节相同。
     """
     derived: list[SkillInstance] = []
     for instance in base:
@@ -1915,7 +2000,10 @@ def _with_derived_instances(
         if not declarations:
             continue
         player = state.player(instance.owner)
-        if _skill_is_suppressed(player, instance):
+        source_suppressed = _skill_is_suppressed(player, instance)
+        if source_suppressed and not include_suppressed:
+            # 防御：base 在 include_suppressed=False 时已不含被失效的实例；这一句让两条
+            # 入口（带 / 不带缓存）在极端构造下也一致。
             continue
         for declaration in declarations:
             definition = CATALOG.get(declaration.skill_id)
@@ -1925,12 +2013,37 @@ def _with_derived_instances(
                 state, instance.owner
             ):
                 continue
-            _add_instance(
-                derived,
-                instance.owner,
-                definition,
-                SkillSource(SkillSourceKind.DERIVED, skill_id=declaration.skill_id),
-            )
+            if declaration.targets is None:
+                holders: tuple[int, ...] = (instance.owner,)
+                attached = False
+            else:
+                holders = tuple(declaration.targets(state, instance.owner))
+                attached = True
+                # 来源座位阵亡 ⇒ 附随技能失去（票面 §1.1）。A 在死亡窗口里仍能解析
+                # （``death_time_skills_active``），但那不是"A 还在"；同座位旧档**不看**
+                # 这一位——它保持夏侯霸三条的既有行为（死亡窗口里的 ☆技能照旧可解析）。
+                if not player.alive:
+                    continue
+            seen_holders: list[int] = []
+            for holder in holders:
+                holder = int(holder)
+                if holder in seen_holders:
+                    continue
+                seen_holders.append(holder)
+                if attached and not state.player(holder).alive:
+                    continue
+                _add_instance(
+                    derived,
+                    holder,
+                    definition,
+                    SkillSource(
+                        SkillSourceKind.DERIVED,
+                        skill_id=declaration.skill_id,
+                        source_owner=instance.owner if attached else None,
+                        source_skill_id=instance.skill_id if attached else None,
+                        source_suppressed=source_suppressed,
+                    ),
+                )
     if not derived:
         return base
     seen = {(instance.owner, instance.skill_id) for instance in base}
@@ -2006,6 +2119,11 @@ def source_key(source: SkillSource) -> str:
     它是 :func:`instance_key` 的**第三四段**：两张同名装备挂在同一座位上是两个实例，
     只按 ``skill_id`` 折叠会把它们的公开事实归成一条。武将牌 / 获得 / 遗物一类不是牌的
     来源只带 ``skill_id``，**绝不**造 ``card_id``（同 :class:`SkillSource` 的纪律）。
+
+    **附随字段不进键**（bingshi-shi-lusu 票 01）：``source_owner`` / ``source_skill_id`` /
+    ``source_suppressed`` 是**来源的事实**，不是实例身份；把"A 有没有被失效 / 到期没有"
+    编进键，会让 B 的 per-instance 状态在每次失效 / 恢复时被当成新实例清掉（票面 §3.3 #6）。
+    附随技能的实例键因此仍是 ``<B 的持有者>:<B>:DERIVED:<B>``。
     """
     ref = source.card_id if source.card_id is not None else source.skill_id
     return f"{source.kind.value}:{ref}"
@@ -2619,6 +2737,11 @@ def prune_skill_state(state: GameState) -> None:
     ``include_suppressed=True``：暂时失效的实例**仍算活着**（M6 票 04）——把它的
     ``skill_state`` 一起清掉，会让"失效恢复后限定技又能再发动一次"。这里只清
     "实例真的没了"（载体消失 / 已失去）的那些键。
+
+    **附随技能两档的分野**（bingshi-shi-lusu 票 01）正是靠这一条兑现：A 被**无效**时 B 在
+    ``include_suppressed=True`` 里仍产出（带 ``source_suppressed``）⇒ B 的状态保留；A 被
+    **失去** / 记录到期后 B 连 ``include_suppressed=True`` 都不产出 ⇒ B 的状态在这里清掉。
+    故"失效保留、失去清掉"是同一个谓词的两种结果，不需要第二条判据。
     """
     live = {
         instance_key(instance)
@@ -2676,6 +2799,20 @@ MATCH_OWNER_KEY = "hook_owner"
 这个槽。它与 :data:`skill_owner`（**回调执行期**才写）分开，是为了不改变既有条件的
 求值时机；票 13 起所有"关于我"的条件（【反馈】【流离】【连营】【枭姬】…）都读这个槽
 自校持有者，表驱动机械检查见 ``tests/test_hero_catalog.py`` §⑤。
+"""
+
+
+SKILL_SOURCE_OWNER_KEY = "skill_source_owner"
+"""帧私有槽名：**附随技能的来源持有者**（bingshi-shi-lusu 票 01）。
+
+回调执行期由 :func:`_enter_skill_keys` 与 ``skill_owner`` 同时写、同时还原：
+
+- 普通实例（含同座位派生）⇒ 与 ``skill_owner`` **相同**（缺省口径，既有技能零变化）；
+- 附随技能（``SkillSource.source_owner`` 非空）⇒ **来源技能 A 的持有者**，而
+  ``skill_owner`` 仍是 B 的接收者。
+
+效果文本里的"你"永远指 A 的持有者（票面 §0），故附随技能的 handler 若需要"效果归谁"，
+读本槽而不是 ``skill_owner``。它是帧私有数据：不进记录流、不影响 47 条金录像。
 """
 
 
@@ -3948,17 +4085,21 @@ def _run_item(host: Any, frame: Frame, item: Any, instance: SkillInstance, timin
 
 
 _SKILL_KEYS_PRIOR = "_skill_keys_prior"
-"""帧私有：:data:`RUNNING_SKILL_KEY` 与 ``skill_owner`` 的**还原点**，按派发键记账。
+"""帧私有：:data:`RUNNING_SKILL_KEY` / ``skill_owner`` / ``skill_source_owner`` 的**还原点**，
+按派发键记账。
 
 帧私有 ⇒ 不进记录流、不参与任何规则判据，只服务"回调跑完就还原"这条纪律。**按派发键
 （``timing.value`` / ``seam:<kind>``）记账**而不是"进一次记一次"：同一条技能挂起后
 （``"stay"``）派发环会从头重入，若重入时把**上一次的残留**当成还原点，还原就成了空操作
 ——那正是 M6 实机报障的根因（界【集智】的无懈窗口仍显示集智文案）。
+
+``skill_source_owner``（bingshi-shi-lusu 票 01）与 ``skill_owner`` 同生同灭同一份还原点：
+附随技能回调跑完后必须还原成外层的事实，否则外层的钩子会读到别人的来源。
 """
 
 
 def _enter_skill_keys(frame: Frame, instance: SkillInstance, key: str) -> None:
-    """回调前：写下"此刻在跑哪条技能 / 它的持有者"，并记下**第一次进入前**的事实。"""
+    """回调前：写下"此刻在跑哪条技能 / 它的持有者 / 它的来源持有者"，并记下**第一次进入前**的事实。"""
     priors = frame.data.get(_SKILL_KEYS_PRIOR)
     if priors is None:
         priors = {}
@@ -3970,23 +4111,30 @@ def _enter_skill_keys(frame: Frame, instance: SkillInstance, key: str) -> None:
             frame.data.get(RUNNING_SKILL_KEY),
             "skill_owner" in frame.data,
             frame.data.get("skill_owner"),
+            SKILL_SOURCE_OWNER_KEY in frame.data,
+            frame.data.get(SKILL_SOURCE_OWNER_KEY),
         ),
     )
     frame.data["skill_owner"] = instance.owner
+    source_owner = instance.source.source_owner
+    # 缺省 = skill_owner（同座位 / 非派生实例）：既有技能不读这一位 ⇒ 零行为变化。
+    frame.data[SKILL_SOURCE_OWNER_KEY] = (
+        instance.owner if source_owner is None else int(source_owner)
+    )
     # 移动的重入判据要认"哪个技能在跑"（两个提供者可以发出参数相同的移动）；
     # 重入时同一个 handler 写回同一个值，故它稳定。
     frame.data[RUNNING_SKILL_KEY] = instance.skill_id
 
 
 def _leave_skill_keys(frame: Frame, key: str) -> None:
-    """回调**跑完**（不是悬起）：把两个键还原成进入前的事实，并销掉这一份还原点。"""
+    """回调**跑完**（不是悬起）：把三个键还原成进入前的事实，并销掉这一份还原点。"""
     priors = frame.data.get(_SKILL_KEYS_PRIOR)
     prior = priors.pop(key, None) if priors is not None else None
     if priors is not None and not priors:
         frame.data.pop(_SKILL_KEYS_PRIOR, None)
     if prior is None:
         return
-    had_skill, skill_id, had_owner, owner = prior
+    had_skill, skill_id, had_owner, owner, had_source, source_owner = prior
     if had_skill:
         frame.data[RUNNING_SKILL_KEY] = skill_id
     else:
@@ -3995,6 +4143,10 @@ def _leave_skill_keys(frame: Frame, key: str) -> None:
         frame.data["skill_owner"] = owner
     else:
         frame.data.pop("skill_owner", None)
+    if had_source:
+        frame.data[SKILL_SOURCE_OWNER_KEY] = source_owner
+    else:
+        frame.data.pop(SKILL_SOURCE_OWNER_KEY, None)
 
 
 def dispatch_timing(
