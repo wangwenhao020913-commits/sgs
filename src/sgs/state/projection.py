@@ -85,6 +85,17 @@ def _deck_top_card_ids(state: GameState, seat: int) -> tuple[int, ...]:
     return deck_top_cards(state, seat)
 
 
+def _borrowed_hand_card_ids(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` 此刻能**如手牌般使用 / 打出**的别的座位的手牌 id（bingshi-shi-lusu 票 02）。
+
+    唯一真源 = :func:`sgs.effects.borrowed_hand_cards`（存活附随实例 + 来源座位存活）；
+    本模块只消费，不另写一份"谁能借"的判据。同样惰性 import（方向不能倒）。
+    """
+    from sgs.effects import borrowed_hand_cards
+
+    return borrowed_hand_cards(state, seat)
+
+
 def _hero_zone_facts(
     state: GameState, player: Player, *, with_faces: bool
 ) -> tuple[int, tuple[CardRef, ...]]:
@@ -489,6 +500,10 @@ def project(
         # 牌堆顶**对我可见**的那几张（feng-simayi 票 02）：`SkillDef.deck_top` 现算，
         # 常驻派生面——与「观看牌堆顶」的逐次授予是两件事。没有载体时恒空 ⇒ 与既有逐字节相同。
         deck_top=state.refs(_deck_top_card_ids(state, seat)),
+        # 借来的手牌（bingshi-shi-lusu 票 02）：附随技能的持有者能如手牌般使用 / 打出
+        # 来源座位的手牌。只给持有人（别人的视角里恒空）⇒ 与 deck_top 同一自见姿态；
+        # 没有载体的对局逐字节不变。
+        borrowed_hand=state.refs(_borrowed_hand_card_ids(state, seat)),
         processing_concealed=processing_concealed,
         public_counts=tuple(surface.counts),
         public_history=tuple(

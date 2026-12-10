@@ -564,7 +564,7 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 **效果**不进通用模板：克昌自己读 `skill_level(...) >= 2` 分叉（1 级 = 无距离限制，
 2 级 = 另加不可响应）。断言 = `tests/test_skill_level.py` 的 12 条。
 
-### 3.15 牌堆顶：**可见**（自见）与**可当手牌使用 / 打出**（feng-simayi 票 02）
+### 3.15 牌堆顶 / 借来的手牌：**可见**（自见）与**可当手牌使用 / 打出**
 
 用户 2026-12-07 裁 Q1 = A / Q2 = A / Q3 = A：牌堆顶的牌可以**常驻对持有者可见**、并"如手牌般
 使用 / 打出"。它是**声明级**能力（不是新原语），判据只有一处：`SkillDef.deck_top`
@@ -573,14 +573,21 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 
 | 面 | 落点 | 口径 |
 |---|---|---|
-| 读口 | `src/sgs/effects/actions.py:deck_top_cards` / `:deck_top_playable_cards` | **存活实例**判据（失效 / 失去 ⇒ 不可见也不用）；纯读 |
-| 消费点 | `_usable_hand`（出牌阶段 + 四扇需要牌窗口 + 求桃共用的**唯一**来源池） | 顺序 = 手牌 → 手牌等价区 → 牌堆顶（由顶到下）；三条来源过同一条过滤链 |
-| 用掉的搬牌 | `Engine.move_used_card_to_processing`（既有唯一路径） | `DECK → PROCESSING`；**不入手牌**、不改手牌数 / 上限 / 拆顺 / `from_hand` 帧戳，也**不算**"使用 / 打出手牌" |
-| 自见视图 | `PlayerView.deck_top`（`exclude=True`，AI 读点登记为**读**）+ 网页 `players[].deck_top`（**只给持有者**下发牌面，其余 `null`） | 与「观看牌堆顶」不是一回事：那个是逐次授予、询问结束即失效（`GLOSSARY.md`） |
+| 读口 | `src/sgs/effects/actions.py:deck_top_cards` / `:deck_top_playable_cards`；`borrowed_hand_groups` / `:borrowed_hand_cards`（bingshi-shi-lusu 票 02） | **存活实例**判据（失效 / 失去 ⇒ 不可见也不用）；纯读 |
+| 消费点 | `_usable_hand`（出牌阶段 / 借刀 / 求桃）与 `_hand_like_sources`（【闪】/ 无懈 / 南蛮 / 万箭 / 决斗 / 借刀的响应窗口）共用的**同一份来源池** | 顺序 = 手牌 → 手牌等价区 → **借来的手牌** → 牌堆顶（由顶到下）；**四条**来源过同一条过滤链 |
+| 用掉的搬牌 | `Engine.move_used_card_to_processing`（既有唯一路径） | 牌堆顶：`DECK → PROCESSING`；借来的手牌：`HAND(来源) → PROCESSING`（`owner` = 来源座位、`actor` = 持有者）。两者都**不入手牌**、不改手牌数 / 上限 / 拆顺 / `from_hand` 帧戳，也**不算**"使用 / 打出手牌" |
+| 自见视图 | `PlayerView.deck_top` / `PlayerView.borrowed_hand`（`exclude=True`，AI 读点登记为**读**）+ 网页 `players[].deck_top` / `players[].borrowed_hand`（**只给持有者**下发牌面，其余 `null`） | 与「观看牌堆顶」不是一回事：那个是逐次授予、询问结束即失效（`GLOSSARY.md`）；借来的手牌逐来源一条、带 `source` |
 | 前端 | `seat-view.js:heroZoneRows`（武将块一行 + 悬停卡面）+ `table.js:renderExtraHand`（**额外手牌区**，与星甘宁【锦帆】的「铃」同一块） | 判据只读载荷：`hand_equivalent` 为真才进额外手牌区 |
 
-**缺省 `None` ⇒ 两个读口恒空**，候选 / 视图 / 载荷逐字节不变（47 条金录像不受影响）。
+**缺省 `None` / `False` ⇒ 读口恒空**，候选 / 视图 / 载荷逐字节不变（47 条金录像不受影响）。
 首个载体 = 自制包·锋·司马懿【鹰视】（1/2/3 级：可见 1 / 1 / 2，可用 0 / 1 / 2）。
+
+**借来的手牌**（bingshi-shi-lusu 票 02；用户 2026-12-11 签）是同一族的**第四档**，判据 =
+`SkillDef.borrowed_hand`（挂在**附随技能**上；来源座位取 01 的 `SkillInstance.source.source_owner`）：
+持有者如手牌般使用 / 打出**来源座位的手牌**，用掉时从来源手牌离场。它**不是手牌**——手牌数 /
+上限 / 弃牌阶段 / 拆顺 / `from_hand` 全不变；也用**同一个**额外手牌区（`renderExtraHand`），
+只是标签拼成「技能名·来源武将」、点选走同一个 `activateCard`。生产 `CATALOG` 在本票里零载体，
+首个载体 = 03 的势鲁肃【好施】附随技。
 
 ## 4. UI 触点（每项必须落到一个已存在的测试垫片）
 

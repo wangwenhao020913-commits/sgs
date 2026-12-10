@@ -996,6 +996,19 @@ class PlayerView(_FrozenModel):
     "能不能用"不在这里（``SkillDef.deck_top`` 的可用张数由
     :func:`~sgs.effects.deck_top_playable_cards` 回答）。
     """
+    borrowed_hand: tuple[CardRef, ...] = Field(default=(), exclude=True)
+    """**我能如手牌般使用 / 打出**的别的座位的手牌（bingshi-shi-lusu 票 02；自见面）。
+
+    来源 = :func:`~sgs.effects.borrowed_hand_cards` 的现算结果（附随技能的来源座位手牌，
+    逐来源分组、原序、去重）；没有载体的座位拿到空元组。**不是手牌**：手牌数 / 上限 /
+    弃牌阶段 / 拆顺 / ``from_hand`` 帧戳都不读它，它只扩大使用 / 打出的候选来源。
+
+    ``exclude``：不进记录流（47 条金录像逐字节不变），但**进询问**——AI 的读点登记在
+    ``_AI_READ_POINTS``，牌面还进 ``_visible_card_faces``（持有者看得见 ⇒ 未知池变小；
+    守恒量仍按来源座位的 ``hand_count`` 计，不重复）。**来源座位只在网页载荷里逐组下发**
+    （票面 §3.4 落成 ``players[].borrowed_hand[].source``，有读取方 = 额外手牌区的标签）；
+    协议面不留一个没有读取方的字段。
+    """
     processing_concealed: tuple[int, ...] = Field(default=(), exclude=True)
     """处理区里**牌面不公开**的牌 id（ai-view 票 12）。
 

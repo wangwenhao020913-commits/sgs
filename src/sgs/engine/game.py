@@ -3727,17 +3727,51 @@ class Engine:
         虚拟牌不落区域（票 12 §Q21）：纯虚拟牌（八阵的【闪】）无事发生；**转化牌**
         （丈八蛇矛的【杀】）把它的**来源实体牌**走同一条路径（手牌 → 处理区），
         故牌守恒对转化路径仍然成立。
+
+        **借来的手牌**（bingshi-shi-lusu 票 02）：这张牌此刻在**别的座位**的手牌区里
+        （附随技能开口，:func:`~sgs.effects.borrowed_hand_cards`）⇒ 搬牌的 ``owner`` =
+        **来源座位**、``actor`` = 使用者（票面 §3.3）。来源座位因此照常收到"失去牌后"
+        （``_loss_sources`` 本来就按 ``from_zone.seat`` 判，不读 ``owner``），使用者的
+        "使用 / 打出牌后"也照常触发（USE / PLAY 帧的 ``source`` 是他）。
+        ``from_zone`` / ``from_hand`` 不加特判：前者由 ``locate`` 定格（来源的手牌区）、
+        后者读 ``state.player(使用者).hand``（借来的牌不在里面 ⇒ ``False``）。
         """
         card = frame.data["card"]
         if card.is_virtual:
             return self._move_virtual_sources(frame, to_zone=ZoneRef(Zone.PROCESSING))
+        source = int(frame.data["source"])
+        owner = self._used_card_owner(frame, card)
         return self.move_in_frame(
             frame,
             (card,),
             to_zone=ZoneRef(Zone.PROCESSING),
             reason=MoveReason.USE,
-            owner=frame.data["source"],
+            owner=owner,
+            # 只有借来的牌（owner ≠ 使用者）才显式写操使者：其余牌沿用"没有 actor"的既有
+            # 帧载荷（不借来的对局逐字节不变——timing 记录的 `actor` 那一格不会凭空长出来）。
+            actor=source if owner != source else None,
         )
+
+    def _used_card_owner(self, frame: Frame, card: CardRef) -> int:
+        """这次使用 / 打出搬牌时这张牌的**归属座位**（bingshi-shi-lusu 票 02）。
+
+        判据只有一条：牌此刻在**别的座位的手牌区**里 ⇒ 归属 = 那个座位（借来的手牌）。
+        其余来源（自己的手牌 / 手牌等价区 / 牌堆顶 / 装备区 / 判定区）一律归**使用者**，
+        与加本票之前逐字节相同——"手牌等价区的主技能持有者可能不是宿主座位"那一档
+        因此不受影响（它今天的 ``owner`` 也写在 ``from_zone`` 里）。
+
+        **快速路** ``state.attached_skills`` 空 ⇒ 直接答使用者、不做 ``locate``：借来的手牌
+        只可能由附随技能开口（01 的记录），而 :meth:`move_used_card_to_processing` 挂在
+        **每一次**使用 / 打出的搬牌上——全量档 fuzz 里给每张牌多一次 ``locate`` 扫描不值当。
+        """
+        source = int(frame.data["source"])
+        if card.is_virtual or not self.state.attached_skills:
+            return source
+        from_zone = locate(self.state, card.card_id)
+        if from_zone.zone is Zone.HAND and from_zone.seat is not None:
+            if int(from_zone.seat) != source:
+                return int(from_zone.seat)
+        return source
 
     def move_processing_card_to_discard(self, frame: Frame) -> Control:
         """处理区 → 弃牌堆（``reason = USE``）：L5.6"使用结算结束后"（票 07 §3）。

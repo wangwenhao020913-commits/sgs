@@ -40,6 +40,7 @@ from sgs.data import (
 from sgs.effects import (
     DistanceBonus,
     behavior_for,
+    borrowed_hand_groups,
     deck_top_cards,
     deck_top_playable_cards,
     distance_bonus,
@@ -1511,6 +1512,11 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
         player_payload["deck_top"] = seat_deck_top(
             session, player.seat, viewer=session.human_seat
         )
+        # bingshi-shi-lusu 票 02：借来的手牌（附随技能的持有者如手牌般使用 / 打出**来源座位**
+        # 的手牌）。与 deck_top 同一自见姿态：非持有者拿 null，牌面根本不下发。
+        player_payload["borrowed_hand"] = seat_borrowed_hand(
+            session, player.seat, viewer=session.human_seat
+        )
         # B：武将块上的状态标签（手牌上限加式 + 登记表产物）。纯网页显示字段，不进 PlayerView。
         player_payload["hero_tags"] = seat_hero_tags(
             state, player.seat, badges=badge_tags.get(int(player.seat), ())
@@ -1758,6 +1764,62 @@ def seat_deck_top(
     if playable > 0:
         entry["hand_equivalent"] = True
     return entry
+
+
+def seat_borrowed_hand(
+    session: Session, seat: int, *, viewer: int | None
+) -> list[dict[str, Any]] | None:
+    """一个座位**能如手牌般使用 / 打出**的别的座位的手牌（bingshi-shi-lusu 票 02；自见组件）。
+
+    口径（用户 2026-12-11 签的「可做成鹰视那样的额外手牌区」）：
+
+    - **只发给持有者**：``viewer != seat`` ⇒ ``None``（键仍下发、值为 ``null``——前端据此
+      不画；牌面根本不出服务端）。与 :func:`seat_deck_top` 同一姿态；
+    - **逐来源一条**（列表）：每条的 ``source`` = 来源座位、``skill_id`` / ``skill_name`` =
+      开口的附随技能（显示名取**来源技能**，与 01 的 ``seat_skill_display`` 同一口径）、
+      ``count`` / ``cards`` 与 ``hero_zones`` / ``deck_top`` 同构，前端因此复用同一套
+      额外手牌区渲染；``hand_equivalent`` 恒真（这些牌本来就是"如手牌般"的来源）；
+    - 牌面走同一份 :func:`card_payload` 契约；
+    - 没有载体 / 来源手牌空 ⇒ ``None``（不画一行空框）。
+
+    分组唯一真源 = :func:`~sgs.effects.borrowed_hand_groups`（存活实例 + 来源存活 + 去重）：
+    本函数只把牌 id 换成牌面，不另写一份"谁能借"的判据。
+    """
+    if viewer is not None and int(viewer) != int(seat):
+        return None
+    state = session.engine.state
+    groups = borrowed_hand_groups(state, seat)
+    if not groups:
+        return None
+    lookup = _card_lookup(state)
+    entries: list[dict[str, Any]] = []
+    for source, skill_id, source_skill_id, card_ids in groups:
+        faces: list[dict[str, Any]] = []
+        for card_id in card_ids:
+            try:
+                card = state.card(card_id)
+            except (KeyError, IndexError):  # pragma: no cover - 牌守恒由引擎保证
+                continue
+            payload = card_payload(card, lookup=lookup)
+            _decorate_card_tags(payload, state, viewer)
+            faces.append(payload)
+        if not faces:  # pragma: no cover - 分组本身已经过滤空组
+            continue
+        # 显示名取**来源技能**（与 01 的 `seat_skill_display` / `build_skills` 同一口径）；
+        # 来源座位名一并下发，前端标签直接拼「技能名·来源武将」，不必自己翻武将表。
+        display_id = source_skill_id or skill_id
+        entries.append(
+            {
+                "skill_id": skill_id,
+                "skill_name": _skill_display_name(state, display_id) or display_id,
+                "source": int(source),
+                "source_name": _seat_name(state, int(source)),
+                "count": len(faces),
+                "cards": faces,
+                "hand_equivalent": True,
+            }
+        )
+    return entries or None
 
 
 def _jijiang_mou_skip_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -6082,6 +6144,18 @@ def _deck_top_fact(
     return seat_deck_top(session, seat, viewer=session.human_seat)
 
 
+def _borrowed_hand_fact(
+    session: Session, seat: int, shared: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """借来的手牌的自见组件（bingshi-shi-lusu 票 02；与 `seat_borrowed_hand` 同一个构造器）。
+
+    逐座位采样：只有持有者拿到那份（``viewer = human_seat``），其余座位恒 ``None`` ——
+    "能如手牌般用谁的手牌"是**只对他**的信息，不是公开面。
+    """
+    del shared
+    return seat_borrowed_hand(session, seat, viewer=session.human_seat)
+
+
 def _awakened_fact(session: Session, seat: int, shared: dict[str, Any]) -> bool:
     """这张武将牌本局**觉醒过没有**（homebrew-voice-awakened 票 03）。
 
@@ -6274,6 +6348,12 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             ("fact",),
             "牌堆顶的自见组件（feng-simayi 票 02）：派生式（每帧现算、没有清除事件）",
             build=_deck_top_fact,
+        ),
+        ("player", "borrowed_hand"): PayloadKey(
+            "player",
+            ("fact",),
+            "借来的手牌的自见组件（bingshi-shi-lusu 票 02）：派生式（每帧现算、没有清除事件）",
+            build=_borrowed_hand_fact,
         ),
         ("player", "charge"): PayloadKey(
             "player",

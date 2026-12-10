@@ -414,12 +414,18 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
       牌堆顶对我可见的那几张进自见视图、登记为**读**——``_score_card_use`` 据此给"用牌堆顶
       那张"加价（它不消耗手牌）；**不进** ``_visible_card_faces`` / 守恒量（还在牌堆里，
       ``deck_count`` 已含它）。
+    - ``PlayerView.borrowed_hand``（bingshi-shi-lusu 票 02）：我能如手牌般使用 / 打出的
+      **别的座位的手牌**进自见视图、登记为**读**——候选池直接把它们铺进 ``legal_actions``
+      （``_usable_hand`` / ``_hand_like_sources``），普通出牌打分因此就能用；牌面进
+      ``_visible_card_faces``（持有者看得见 ⇒ 未知池变小），守恒量仍按来源座位的
+      ``hand_count`` 计、不重复。没有载体的对局恒空。
     """
     table = heuristic._AI_READ_POINTS
     shape = {bucket: tuple(sorted(entries)) for bucket, entries in table.items()}
 
     assert shape == {
         "PlayerView": (
+            "borrowed_hand",
             "deck_count",
             "deck_top",
             "discard",
@@ -494,6 +500,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "hero_card",
             "option_texts",
             "options",
+            "prior",
             "skill_id",
         ),
         "SelectOptionsQuery": (
@@ -525,7 +532,14 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 82 = 81 + feng-simayi 票 02 的 ``PlayerView.deck_top``：牌堆顶对我可见的那几张进
     # **自见**视图（``exclude=True``），登记为「读」——`_score_card_use` 据此给"用牌堆顶
     # 那张"加价（不消耗手牌）；不进 ``_visible_card_faces``（还在牌堆里）。
-    assert sum(len(entries) for entries in table.values()) == 82, (
+    # 83 = 82 + bingshi-shi-lusu 票 02 的 ``PlayerView.borrowed_hand``：我能如手牌般使用 /
+    # 打出的**别的座位手牌**进**自见**视图（``exclude=True``），登记为「读」——候选池直接
+    # 把它们铺进 ``legal_actions``，牌面进 ``_visible_card_faces``；守恒量仍按来源的
+    # ``hand_count`` 计。没有载体的对局恒空（金录像逐字节不变）。
+    # 84 = 83 + shanbao-sunce 票 01 的 ``SelectOptionQuery.prior``：前序步骤答案
+    # （``exclude=True``）登记为「读」——【英魂】的选项估值读 ``prior["seat"]``；
+    # 该字段当初随孙策票落进协议却漏了本表（HEAD 上本文件红 2 条），02 顺手补登记。
+    assert sum(len(entries) for entries in table.values()) == 84, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

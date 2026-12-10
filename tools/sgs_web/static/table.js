@@ -557,6 +557,26 @@ function renderExtraHand(view, pendingNow) {
       entries.push({ card, label, skillId: deckTop.skill_id || "" });
     }
   }
+  // bingshi-shi-lusu 票 02：**借来的手牌**（附随技能的持有者如手牌般使用 / 打出**来源座位**的
+  // 手牌）走**同一块**额外手牌区。判据只读载荷：服务端只给持有者下发数组（其余座位 `null`），
+  // 每条的 `source` = 来源座位；标签拼成「技能名·来源武将」（来源武将名取该座位自己的
+  // `hero_name`，前端不另查武将表）。点选仍走 `activateCard`（按 `card_id` 判，不按区判）。
+  const borrowedHands = (player && player.borrowed_hand) || [];
+  if (borrowedHands.length) {
+    const seatNames = new Map();
+    for (const item of (snapshot.players || [])) {
+      seatNames.set(Number(item.seat), item.hero_name || "");
+    }
+    for (const borrowed of borrowedHands) {
+      const skill = borrowed.skill_name || borrowed.skill_id || "";
+      const owner = borrowed.source_name
+        || seatNames.get(Number(borrowed.source)) || "";
+      const label = [skill, owner].filter(Boolean).join("·");
+      for (const card of (borrowed.cards || [])) {
+        entries.push({ card, label, skillId: borrowed.skill_id || "" });
+      }
+    }
+  }
   // 空（0 个区 / 区空）⇒ 整块 `hidden`：零布局成本，手牌区自然拿回整行宽。
   box.hidden = entries.length === 0;
   for (const entry of entries) {

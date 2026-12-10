@@ -920,6 +920,33 @@ class SkillDef:
     构造期 fail-closed：``playable`` 超过 ``visible`` 的部分由读口夹掉（不让玩家用到看不见的牌）。
     """
 
+    borrowed_hand: bool = False
+    """这条技能让持有者**如手牌般使用 / 打出**来源座位的手牌（bingshi-shi-lusu 票 02）。
+
+    用户 2026-12-11 签字的口径（``.scratch/bingshi-shi-lusu/issues/02-framework-borrowed-hand.md``
+    §1 / §3）：
+
+    - 声明的**来源** = 01 的 ``SkillInstance.source.source_owner``（附随技能的来源座位）；
+      只对**附随技能**有意义——同座位派生 / 武将牌 / 装备牌都没有来源座位，恒不开口；
+    - **只扩使用 / 打出**：候选来源走 :func:`~sgs.effects.borrowed_hand_cards`（一个读口，
+      ``_usable_hand`` 与 ``_hand_like_sources`` 两处消费），不扩"弃置 / 交给 / 置于武将牌上"
+      这类费用 / 放置动作（票面 §0 的边界）；
+    - **不是手牌**：这些牌仍在**来源座位**的 ``Player.hand`` 里——手牌数 / 手牌上限 /
+      弃牌阶段 / 拆顺 / ``from_hand`` 帧戳全都不变；用掉时从来源手牌离场，搬牌的
+      ``owner`` = 来源座位、``actor`` = 持有者（票面 §3.3）。
+
+    三处读取方，判据只有一处（本字段）：
+
+    - :func:`~sgs.effects.borrowed_hand_cards`：按**存活实例**取（失效 / 失去 ⇒ 池空），
+      来源座位阵亡 / 没有来源座位 ⇒ 池空；
+    - ``PlayerView.borrowed_hand``（自见面；AI 读点登记在 ``_AI_READ_POINTS``）；
+    - ``tools/sgs_web/projection`` 的 ``players[].borrowed_hand``（**只给持有者**下发牌面，
+      逐来源一条）。
+
+    缺省 ``False`` ⇒ 既有全部定义一字不改，读口恒空 ⇒ 候选 / 视图 / 载荷逐字节不变
+    （生产 ``CATALOG`` 在本票里没有载体，首个载体 = 03 的势鲁肃【好施】附随技）。
+    """
+
     virtual_source_counts: tuple[int, ...] = (1,)
     """这条技能的虚拟牌候选**每次消耗几张来源牌**（W4-3 的清单归属判据）。
 

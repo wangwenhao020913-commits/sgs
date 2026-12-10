@@ -73,6 +73,14 @@
    （`sgs.state` 不许深层 import `sgs.skills`，读表住引擎），变化事实的载荷处置则是
    `sgs.state.projection` 里的**闭集登记**（`_DELTA_PAYLOAD_RULES`，未登记即 `KeyError`）。
    记牌守恒量**不受影响**（新字段不喂 `_conserved_card_count` / `_visible_card_faces`）。
+   **bingshi-shi-lusu 票 02 的 `PlayerView.borrowed_hand`**（附随技能的持有者能如手牌般使用 /
+   打出的**别的座位的手牌**）是这条纪律下的一档**新自见通道**：`exclude=True`、只发给持有者
+   （网页 `players[].borrowed_hand` 逐来源一条，其余座位 `null`），读点表登记为**读**。
+   与 `deck_top` 的差别只有"未知池"那一半：那几张**不是**来源不知道的牌——持有者看得见它们，
+   故它们进 `_visible_card_faces`（未知池变小）；但它们**仍按来源座位的 `hand_count`** 计入
+   守恒量（不进 `_conserved_card_count` 的求和口径，否则重复计）。评审这一格问的是
+   "未知池的输入变没变"：**变的就是 `_visible_card_faces` 这一处**；没有载体的对局恒空
+   （生产 `CATALOG` 零载体，金录像 / 决策 diff 都应为空）。
 6. **回归**：≥1 条"不犯已知的蠢"用例进 `tests/test_ai_cases.py`；本票进决策 diff 批，diff 非空
    逐条解释（"为什么改对了"比"改了"重要）。
 

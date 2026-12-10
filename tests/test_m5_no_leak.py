@@ -1271,8 +1271,97 @@ def test_a_declared_hand_equivalent_zone_move_is_public_and_qianxun_stays_host_o
 
 
 # ---------------------------------------------------------------------------
+# bingshi-shi-lusu 票 02：**借来的手牌**的自见载荷（来源座位的私有手牌只给持有者）
+# ---------------------------------------------------------------------------
+
+
+def test_a_borrowed_hand_payload_is_holder_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """借来的手牌（bingshi-shi-lusu 票 02）是**自见**通道，一公一私两条都要有判据。
+
+    - **公开（只对持有者）**：持有者的 ``players[].borrowed_hand`` 里有来源座位的牌面，
+      且带 ``source``（额外手牌区的标签读它）；
+    - **仍隐藏**：来源座位自己的载荷里没有这一格（``null``）、整份载荷里也**点不到**那张
+      牌——"能如手牌般用谁的手牌"是只给持有者的信息，不是公开面。
+
+    判据只走产品路径（``visible_snapshot`` 的下发面），测试侧不另写一份可见性规则。
+    """
+    from types import MappingProxyType, SimpleNamespace
+
+    from sgs.effects import CarrierKind
+    from sgs.skills import CATALOG, DerivedSkill, SkillDef, attached_holders
+    from sgs.skills import catalog as catalog_module
+    from sgs.state import AttachedGrant
+    from support import SeatSpec, build_state, cards_of_type, deck_excluding
+
+    main_id = "test.no_leak.borrowed_main"
+    borrow_id = "test.no_leak.borrowed"
+    main = SkillDef(
+        skill_id=main_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        derived_skills=(
+            DerivedSkill(
+                borrow_id,
+                targets=lambda state, source: attached_holders(
+                    state, source, main_id, borrow_id
+                ),
+            ),
+        ),
+    )
+    borrow = SkillDef(
+        skill_id=borrow_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        borrowed_hand=True,
+    )
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType({**CATALOG, main_id: main, borrow_id: borrow}),
+    )
+
+    card = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(card,)), SeatSpec()],
+        deck=deck_excluding(PACK, card),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    state.player(0).granted_skills.append(main_id)
+    state.attached_skills.append(
+        AttachedGrant(
+            holder=1, skill_id=borrow_id, source_owner=0, source_skill_id=main_id
+        )
+    )
+    engine = Engine.from_state(state, seed=1)
+
+    holder = visible_snapshot(
+        SimpleNamespace(engine=engine, human_seat=1, pack=PACK)
+    )
+    entry = holder["players"][1]["borrowed_hand"]
+    assert entry and len(entry) == 1, f"持有者必须拿到借来的手牌：{entry}"
+    assert entry[0]["source"] == 0, "逐来源一条：来源座位随载荷下发"
+    assert [item["card_id"] for item in entry[0]["cards"]] == [card], (
+        "持有者看得见来源那张牌的牌面"
+    )
+
+    source_view = visible_snapshot(
+        SimpleNamespace(engine=engine, human_seat=0, pack=PACK)
+    )
+    assert source_view["players"][1]["borrowed_hand"] is None, (
+        "来源座位看不到「谁在借他的手牌」这一格（服务端给 null，牌面根本不下发）"
+    )
+    text = json.dumps(source_view["players"], ensure_ascii=False)
+    assert f'"card_id": {card}' not in text, (
+        f"来源座位的载荷里不能出现那张牌的牌面（借来的手牌是自见通道）：{text}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # shan-baozuoci 票 05：技能外观组件的**自见载荷**（化身牌只有自己可见，用户 2026-11-13）
 # ---------------------------------------------------------------------------
+
 
 AVATAR_HERO = "hero.zuoci.huashen"
 

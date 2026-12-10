@@ -1032,15 +1032,24 @@ def _conserved_card_count(view: PlayerView) -> int:
 
 
 def _visible_card_faces(view: PlayerView) -> list[CardRef]:
-    """本视角里**看得到牌面**的牌：自己手牌 + **牌面可见的武将牌上的牌** + 弃牌堆 + 处理区 +
-    全部装备 / 判定区。
+    """本视角里**看得到牌面**的牌：自己手牌 + **牌面可见的武将牌上的牌** + **借来的手牌** +
+    弃牌堆 + 处理区 + 全部装备 / 判定区。
 
     与 :func:`_visible_cards` 的区别：那张表是选牌步的"可指认集合"（不含两个共享区），
     这张表是记牌的"已出现的牌"（共享区恰恰是最主要的来源）。"牌面可见的武将牌上的牌"
     = 本人当宿主的区 ∨ 他人声明了 ``hand_equivalent_zone`` 的公开区（Q5A / Q7=B；星甘宁
     票 01）；**其余**他人武将牌上的牌**不在**这里：投影只给张数（票 27 的宿主口径不变）。
+    **借来的手牌**（bingshi-shi-lusu 票 02）在这里：附随技能的持有者看得见来源座位的那几张
+    ⇒ 它们从未知池里扣掉；它们**仍按来源座位的 ``hand_count``** 计入守恒量（
+    :func:`_conserved_card_count`），不重复计。
     """
-    cards = [*view.self_hand, *view.hero_zone_cards, *view.discard, *view.processing]
+    cards = [
+        *view.self_hand,
+        *view.hero_zone_cards,
+        *view.borrowed_hand,
+        *view.discard,
+        *view.processing,
+    ]
     for player in view.players:
         cards.extend(player.equip)
         cards.extend(player.judge)
@@ -4910,6 +4919,14 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "**不进** _visible_card_faces / 守恒量——那几张还在牌堆里、deck_count 已含"
                     "它们，算进来会重复计。别的座位拿到空元组",
                 ),
+                "borrowed_hand": (
+                    True,
+                    "我能如手牌般使用 / 打出的**别的座位的手牌**（bingshi-shi-lusu 票 02）："
+                    "候选池由 _usable_hand / _hand_like_sources 直接铺进 legal_actions，"
+                    "_score_card_use 按牌面照常给它打分（用掉不花自己的手牌，故不另加项）；"
+                    "牌面进 _visible_card_faces（持有者看得见 ⇒ 从未知池扣掉），守恒量仍按"
+                    "来源座位的 hand_count 计、不重复。没有载体的对局恒空",
+                ),
                 "deck_count": (
                     True,
                     "记牌守恒量的一项（C1）：_conserved_card_count 与四区 / 手牌数相加后由"
@@ -5203,6 +5220,12 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     True,
                     "非 None = 这一问是『展示武将牌』：``_score_select_option`` 据此进入 "
                     "``_score_hero_card_option``（技能行 / 效果行两档估值）",
+                ),
+                "prior": (
+                    True,
+                    "**本流程里已答过的步骤**（shanbao-sunce 票 01 的加法）：【英魂】的选项估值"
+                    "读 ``prior[\"seat\"]``（上一步选中的目标），再按 X 与目标关系两向给分——"
+                    "``_yinghun_option_value``；读不到前提 ⇒ 交回旧常量表。其它技能不读它",
                 ),
             }
         ),

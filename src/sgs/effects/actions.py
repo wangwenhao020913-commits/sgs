@@ -297,6 +297,84 @@ def deck_top_playable_cards(state: GameState, seat: int) -> tuple[int, ...]:
     return tuple(state.deck[:playable])
 
 
+def borrowed_hand_groups(
+    state: GameState, seat: int
+) -> tuple[tuple[int, str, str | None, tuple[int, ...]], ...]:
+    """``seat`` 能**如手牌般使用 / 打出**的别的座位的手牌，逐来源分组（bingshi-shi-lusu 票 02）。
+
+    返回 ``(来源座位, 开口的附随技能 id, 来源技能 id, 牌 id 元组)``，按
+    :func:`~sgs.skills.resolve_instances` 的解析序；来源座位手的**原序**；跨组去重（同来源的
+    两条附随技能只出现一次）。两个 id 分工：前者是 B 自己（回溯 / ``data-skill-id``），
+    后者是它镜像的**来源技能** A——显示名按 01 的口径取 A（好施的 B 在目标那里仍叫「好施」）。
+
+    判据（票面 §3.2，四条缺一不可）：
+
+    - ``instance.owner == seat`` ⇒ 这个座位名下的**存活实例**（失效 / 失去即不开口）；
+    - :attr:`~sgs.skills.SkillDef.borrowed_hand` 为真（缺字段的合成定义 = 没声明）；
+    - ``instance.source.source_owner``（01 的字段）非空且**不是自己**——自己的手牌已在
+      ``_usable_hand`` 的第一段，这里不重复；
+    - **来源座位存活**（阵亡 ⇒ 手牌不存在 ⇒ 池空）。
+
+    快速路 ``state.attached_skills`` 空 ⇒ ``()``：只有附随技能带 ``source_owner``（同座位
+    派生 / 武将牌 / 装备牌都恒 ``None``），故没有记录就不可能借到牌；而它挂在使用 / 打出的
+    每个候选窗口上，``resolve_instances`` 的常数会被放大到吃掉 fuzz 的预算（与
+    :func:`hand_like_cards` 的快速路同一姿态）。
+
+    **纯读**：不搬牌、不建区、不消耗随机数。惰性 import（模块级会成环，同
+    :func:`hand_like_cards`）。
+    """
+    if not state.attached_skills:
+        return ()
+    from sgs.skills import resolve_instances
+
+    groups: list[tuple[int, str, str | None, tuple[int, ...]]] = []
+    seen: set[int] = set()
+    for instance in resolve_instances(state):
+        if instance.owner != seat:
+            continue
+        # 缺字段的合成定义（测试替身 / 未入 ``CATALOG`` 的形状）= 没声明（同 hand_like_cards）。
+        if not getattr(instance.definition, "borrowed_hand", False):
+            continue
+        source = instance.source.source_owner
+        if source is None or int(source) == seat:
+            continue
+        if not state.player(int(source)).alive:
+            continue
+        cards = tuple(
+            int(card_id)
+            for card_id in state.player(int(source)).hand
+            if int(card_id) not in seen
+        )
+        if not cards:
+            # 同来源的第二条附随技能：牌已经被上一组收走了 ⇒ 不画空组。
+            continue
+        seen.update(cards)
+        groups.append(
+            (
+                int(source),
+                instance.skill_id,
+                instance.source.source_skill_id,
+                cards,
+            )
+        )
+    return tuple(groups)
+
+
+def borrowed_hand_cards(state: GameState, seat: int) -> tuple[int, ...]:
+    """``seat`` 能**如手牌般使用 / 打出**的别的座位的手牌 id（bingshi-shi-lusu 票 02）。
+
+    :func:`borrowed_hand_groups` 的展平版：分组仍是唯一判据，这里只按组序拼回一串。
+    消费点两个、共用同一条过滤链：``_usable_hand``（出牌阶段 / 借刀 / 求桃）与
+    ``_hand_like_sources``（【闪】/ 无懈 / 南蛮 / 万箭 / 决斗 / 借刀的响应窗口）。
+    **不是手牌**：手牌数 / 上限 / 弃牌阶段 / 拆顺 / ``from_hand`` 都不读它。
+    """
+    return tuple(
+        card_id
+        for *_head, cards in borrowed_hand_groups(state, seat)
+        for card_id in cards
+    )
+
+
 def counts_toward_hand(state: GameState, card_id: int) -> bool:
     """这张牌算不算进**手牌计数**（`hand_count` 的唯一逐张判据）。
 
@@ -2482,9 +2560,12 @@ def _distribute(answers_seq: int, ctx: DistributeContext) -> list[Action]:
 def _hand_like_sources(
     state: GameState, seat: int, zones: tuple[Zone, ...]
 ) -> tuple[int, ...]:
-    """窗口的 ``zones`` 收手牌时，**手牌等价区 + 可用的牌堆顶**也是候选来源。
+    """窗口的 ``zones`` 收手牌时，**手牌等价区 + 借来的手牌 + 可用的牌堆顶**也是候选来源。
 
     - 手牌等价区（星甘宁票 01）：铃是**手牌的等价来源**，只有本来就收手牌的窗口才并进来；
+    - **借来的手牌**（bingshi-shi-lusu 票 02；用户 2026-12-11 签的「如手牌般使用或者打出」）：
+      附随技能的持有者可以拿来源座位的手牌响应（【闪】/ 无懈 / 南蛮 / 万箭 / 决斗 / 借刀 /
+      求桃）；
     - **可用的牌堆顶**（feng-simayi 票 01 / 02；用户 2026-12-07 报障）：【鹰视】二级起
       "如手牌般使用 / 打出牌堆顶那张"——五扇**响应窗口**（【闪】/ 南蛮 / 万箭 / 决斗 /
       借刀 / 无懈）与求桃都从本函数取额外来源，故它必须和出牌阶段一样追加在这里，
@@ -2495,7 +2576,11 @@ def _hand_like_sources(
     """
     if Zone.HAND not in zones:
         return ()
-    return (*hand_like_cards(state, seat), *deck_top_playable_cards(state, seat))
+    return (
+        *hand_like_cards(state, seat),
+        *borrowed_hand_cards(state, seat),
+        *deck_top_playable_cards(state, seat),
+    )
 
 
 def _required_hand(
@@ -2592,16 +2677,19 @@ def _required_card_refs(
 def _usable_hand(
     state: GameState, seat: int, context: UseContext, timing: Timing | None = None
 ) -> list[CardRef]:
-    """手牌（+ **手牌等价区** + **可用的牌堆顶**）里在 ``context`` 下可用、且未被 L3.1 禁止的牌。
+    """手牌（+ **手牌等价区** + **借来的手牌** + **可用的牌堆顶**）里在 ``context`` 下可用、
+    且未被 L3.1 禁止的牌。
 
-    顺序 = 手牌原序 → 等价区的区键序（星甘宁票 01）→ **牌堆顶由顶到下**（feng-simayi 票 02）；
-    三条来源过**同一条**过滤链（``_usable_in`` / ``check_forbidden`` / ``forbidden_as_slash``），
-    故"铃 / 牌堆顶那张能不能当这张牌用"与手牌不可能给出相反回答。没有声明时后两段追加 0 条。
+    顺序 = 手牌原序 → 等价区的区键序（星甘宁票 01）→ **借来的手牌**（bingshi-shi-lusu 票 02：
+    逐来源分组、来源手牌原序）→ 牌堆顶由顶到下（feng-simayi 票 02）；四条来源过**同一条**
+    过滤链（``_usable_in`` / ``check_forbidden`` / ``forbidden_as_slash``），故"铃 / 借来的
+    手牌 / 牌堆顶那张能不能当这张牌用"与手牌不可能给出相反回答。没有声明时后三段各追加 0 条。
     """
     usable: list[CardRef] = []
     for card_id in (
         *state.player(seat).hand,
         *hand_like_cards(state, seat),
+        *borrowed_hand_cards(state, seat),
         *deck_top_playable_cards(state, seat),
     ):
         card = state.card(card_id)
