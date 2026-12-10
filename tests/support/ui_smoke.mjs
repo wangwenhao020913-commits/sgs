@@ -1307,7 +1307,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // 标准版 / 界版 / 锋版同真名一局只出一个）⇒ 真名 98 不变、版本 150 → 151。
   // shan-shenzhaoyun 票 08a：神话再临-山包·神赵云（新真名「神赵云」）⇒ 真名 100 → 101、
   // 版本 154 → 155。
-  ui.state.heroCatalog.length === 102 && catalogVersions.length === 157,
+  ui.state.heroCatalog.length === 102 && catalogVersions.length === 158,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

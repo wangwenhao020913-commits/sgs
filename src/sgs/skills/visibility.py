@@ -225,6 +225,11 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "first": StepVisibility.PUBLIC,
         "second": StepVisibility.PUBLIC,
     },
+    # bingshi-shi-lusu 票 03：势鲁肃【缔盟】——两次选座都是公开事实（与移动版同形）。
+    "hero.shi_lusu.dimeng": {
+        "first": StepVisibility.PUBLIC,
+        "second": StepVisibility.PUBLIC,
+    },
     "hero.lukang_mobile.duanyan": {"column": StepVisibility.PUBLIC},
     "hero.lukang_mobile.huairou": {"card": StepVisibility.PUBLIC},
     "hero.maliang.yingyuan": {"seat": StepVisibility.PUBLIC},

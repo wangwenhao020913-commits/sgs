@@ -453,6 +453,10 @@ const OPTION_LABELS = Object.freeze({
   // 【霜怀】的两项（无【桃】时第 2 项置灰）。文案逐字取牌面。
   "shuanghuai:prevent": "防止此伤害",
   "shuanghuai:peach": "令其从弃牌堆中获得一张【桃】",
+  // 兵势篇-节包·势鲁肃【缔盟】（bingshi-shi-lusu 票 03）：交换后的二选一。文案与引擎侧
+  // `_DIMENG_OPTION_TEXTS` 逐字一致（`tests/test_hero_bingshi_lusu.py` 对同文）。
+  "dimeng:draw": "摸 X 张牌（X 为已损失体力值）",
+  "dimeng:discard": "弃置 X 张牌（不足则全弃）",
   discard_one: "弃置 1 张手牌",
   draw_one: "令其摸一张牌",
   // 界许褚【裸衣】（用户裁定）：亮出三张后的「获得 / 不获得」。

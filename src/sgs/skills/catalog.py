@@ -56,6 +56,7 @@ from sgs.effects import (
     Supply,
     activation_allowed,
     behavior_for,
+    borrowed_hand_cards,
     check_targets,
     deck_top_playable_cards,
     hand_like_cards,
@@ -4898,9 +4899,11 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
     ``PLAY`` + ``RESPOND``）——组合、目标池、次数链都在 ``skills/virtual.py`` 里，
     与 H 族四技能共用同一份，故"转化牌算不算有距离限制"这类判据不可能两处各写一份。
 
-    **源池 = 手牌 ∪ 手牌等价区**（星甘宁票 01）：手牌在前（原序）、等价区在后
-    （区键序，见 :func:`~sgs.effects.hand_like_cards`）——没有技能声明
-    ``hand_equivalent_zone`` 时后者恒空，既有候选逐字节不变。
+    **源池 = 手牌 ∪ 手牌等价区 ∪ 借来的手牌 ∪ 可用的牌堆顶**（顺序同
+    ``_usable_hand`` 的四段）：手牌在前（原序）、等价区 / 借来的手牌 / 牌堆顶依次追加——
+    没有对应声明时后三段恒空，既有候选逐字节不变。借来的手牌是 bingshi-shi-lusu 票 02 的
+    第四段来源（票 03 的 G5 要求「目标一次用两张（丈八）」也能走这条转化路径，故与
+    ``_usable_hand`` 保持同一份来源池；两处都不改"不是手牌"的判据）。
     """
     return (
         *current,
@@ -4911,6 +4914,8 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
             cards=(
                 *card_ids(state, ctx.subject, Zone.HAND),
                 *hand_like_cards(state, ctx.subject),
+                # 借来的手牌（附随技能开口；来源座位的手牌，不是持有者的手牌）。
+                *borrowed_hand_cards(state, ctx.subject),
                 # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障：丈八蛇矛点不出
                 # 牌堆顶那几张）——"如手牌般使用 / 打出"包含**当转化来源**。
                 *deck_top_playable_cards(state, ctx.subject),
@@ -6753,6 +6758,15 @@ from .hero_yijiang_2013 import (  # noqa: E402  （末尾 import 是刻意的）
 # 票 11 的【迂难】/【克昌】落进 `hero_bingshi_shi_skill_definitions()`。
 # 位段分配（三票共用）见该模块的 docstring。
 from .hero_bingshi_shi import bingshi_shi_skill_definitions  # noqa: E402
+# 兵势篇-节包·势鲁肃（bingshi-shi-lusu 票 03）：【好施】（阶段体 + 附随技能 + 强制钩子）/
+# 【缔盟】（A 族两步座位 + 手写主体）。附随技能 definition 也在这张表里——`attach_skill`
+# 按 CATALOG 校验 B 的定义。
+from .hero_bingshi_lusu import (  # noqa: E402
+    DIMENG,
+    DIMENG_ACTIVATION,
+    bingshi_lusu_activation_plans,
+    bingshi_lusu_skill_definitions,
+)
 # 将星独具武将组2·星甘宁（xing-ganning 票 03）：【锦帆】①②③ 与【射却】。
 # ② 的框架（`hand_equivalent_zone`）在票 01，③ 的 `suits=` 在票 01b，本行只并武将层。
 from .hero_jiangxing import (  # noqa: E402  （末尾 import 是刻意的）
@@ -6792,6 +6806,9 @@ register_provider(RENDE_MOU, rende_mou_provider)
 # 登记——两个模块都已 import 完之后。标准 / 界两条声明共用同一条流水线。
 register_activation(JIJIANG.skill_id, jijiang_use_activate)
 register_activation(JIE_JIJIANG, jijiang_use_activate)
+# 兵势篇-节包·势鲁肃【缔盟】（bingshi-shi-lusu 票 03）：A 族两步座位的声明住
+# `hero_bingshi_lusu`，发动回调在**这里**登记（与【激将】同一条加载期纪律）。
+register_activation(DIMENG, DIMENG_ACTIVATION)
 
 ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], ActivationPlan]] = (
     MappingProxyType(
@@ -6812,6 +6829,9 @@ ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], Activ
             **shen_jiangwei_activation_plans(),
             # 将星独具武将组2·星甘宁（xing-ganning 票 03）：两条都是"付不起就不问"。
             **jiangxing_activation_plans(),
+            # 兵势篇-节包·势鲁肃（bingshi-shi-lusu 票 03）：【好施】= 自己的结束阶段 +
+            # 有别的活人；与 `phase_body_activation_plans` 同一条判据、住声明模块。
+            **bingshi_lusu_activation_plans(),
         }
     )
 )
@@ -6931,6 +6951,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # bingshi-shi-zhonghui 票 09：兵势篇-势包（势钟会的非 A 族技能；当前为空，
             # 10 落【挟志】、11 落【迂难】/【克昌】；【肆恣】在 A 族那一份里）。
             *bingshi_shi_skill_definitions(),
+            # 兵势篇-节包·势鲁肃（bingshi-shi-lusu 票 03）：好施 / 附随好施 / 缔盟。
+            *bingshi_lusu_skill_definitions(),
             # xing-ganning 票 03：将星独具武将组2·星甘宁（【锦帆】/【射却】）。
             *jiangxing_skill_definitions(),
             # 自制包·锋·司马懿（feng-simayi 票 01）：【鹰视】/【锋藏】/【覆朝】。

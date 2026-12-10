@@ -70,7 +70,9 @@ def test_the_bingshi_shi_pack_is_registered_before_later_packs():
     table = load_heroes(PACK)
     assert table.pack_id == PACK
     assert table.schema_version == 1
-    assert [hero.id for hero in table.heroes] == [HERO], "本包只有势钟会一名"
+    assert [hero.id for hero in table.heroes] == [HERO, "shi_lusu"], (
+        "本包的武将 = 势钟会 + 势鲁肃（票 03 加）"
+    )
 
 
 def test_the_hero_is_enabled_after_the_skills_land():

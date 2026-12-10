@@ -478,13 +478,25 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 299 → 301）；shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347
     # （武将技 306 → 308；装备 22 不变）。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
-    assert len(CATALOG) == 358
+    assert len(CATALOG) == 361
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 318
+    assert len(heroes) == 321
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
-    """武将那半 = 全部启用武将的技能清单（标准表 + 界版扩展表；数据文件是唯一真源）。"""
+    """武将那半 = 全部启用武将的技能清单 + 附随技能定义（数据文件是唯一真源）。
+
+    **附随技能**（bingshi-shi-lusu 票 03）的定义也在 ``CATALOG`` 里、载体也是 ``HERO``，
+    但它不是武将牌上的技能（由主技能的 ``derived_skills`` 产生）——故它**单独加进
+    ``expected``**、不混进"武将面"。判据 = 被某条定义以 ``targets`` 非空派生（与
+    ``DerivedSkill`` 的语义同源，不手抄 id）。
+    """
+    attached = {
+        declaration.skill_id
+        for definition in CATALOG.values()
+        for declaration in definition.derived_skills
+        if declaration.targets is not None
+    }
     expected = {
         f"hero.{hero.id}.{skill.id}"
         for table in (
@@ -531,7 +543,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
         for hero in table.heroes
         if hero.enabled
         for skill in hero.skills
-    }
+    } | attached
     actual = {d.skill_id for d in CATALOG.values() if d.carrier.value == "HERO"}
 
     assert actual == expected
@@ -565,7 +577,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
-    assert len(expected) == 318
+    assert len(expected) == 321
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1623,6 +1635,9 @@ SKILL_FILES: dict[str, str] = {
     "hero.shi_zhonghui.xiezhi": "test_hero_bingshi_shi.py",
     "hero.shi_zhonghui.yunan": "test_hero_bingshi_shi.py",
     "hero.shi_zhonghui.kechang": "test_hero_bingshi_shi.py",
+    # bingshi-shi-lusu 票 03：势鲁肃【好施】/【缔盟】。
+    "hero.shi_lusu.haoshi": "test_hero_bingshi_lusu.py",
+    "hero.shi_lusu.dimeng": "test_hero_bingshi_lusu.py",
     # xing-ganning 票 03：将星独具武将组2·星甘宁【锦帆】【射却】（新包 → 新测试文件）。
     "hero.xing_ganning.jinfan": "test_hero_jiangxing.py",
     "hero.xing_ganning.sheque": "test_hero_jiangxing.py",
@@ -4998,6 +5013,13 @@ SKILL_SHAPE: dict[str, str] = {
     # 的散装转化（1–2 张、产物按花色现算）⇒「转化技」（与【章武】【乱击】同姿态）。
     "hero.shen_zhaoyun.juejing": "锁定技",
     "hero.shen_zhaoyun.longhun": "转化技",
+    # bingshi-shi-lusu 票 03：势鲁肃——【好施】= 结束阶段零步阶段体 + 一条附随技能声明
+    # （座位问住在 effect 里）⇒「零步技能」；附随【好施】= 零步强制 `MOVE_AFTER` 钩子 +
+    # `borrowed_hand` 声明 ⇒ 同一格（它不是武将面上的技能，但仍是一条独立 SkillDef）；
+    # 【缔盟】= A 族 + 两次座位流水线（预发动）⇒「主动技能」。
+    "hero.shi_lusu.haoshi": "零步技能",
+    "hero.shi_lusu.haoshi_attached": "零步技能",
+    "hero.shi_lusu.dimeng": "主动技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -5041,7 +5063,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族 + 两步流水线、无钩子）⇒ 45 → 46。
     # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
-    "主动技能": 49,
+    "主动技能": 50,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -5109,7 +5131,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # 住 effect）⇒ 62 → 63。
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
-    "零步技能": 74,
+    "零步技能": 76,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -5421,7 +5443,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 358
+    assert len(SKILL_SHAPE) == len(CATALOG) == 361
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5734,7 +5756,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
     # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】（转化技）/【义绝】（锁定技）都按
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
-    assert len(inside) == 209
+    assert len(inside) == 212
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

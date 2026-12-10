@@ -6551,3 +6551,56 @@ def test_longhun_does_not_burn_two_hearts_as_a_nullify() -> None:
     )
     assert not isinstance(resolved, str), f"解析失败：{resolved}"
     assert resolved.card.type == "nullify", f"产物 = {resolved.card.type}"
+
+
+def test_shi_lusu_haoshi_gives_the_borrowed_hand_to_an_ally_not_an_enemy() -> None:
+    """势鲁肃【好施】（bingshi-shi-lusu 票 03）：座位步**不**登记 hostile ⇒ 给盟友借牌。
+
+    局面：4 人身份局，座位 0 = 主公势鲁肃、座位 1 = 忠臣、座位 2 = 反贼、座位 3 = 内奸。
+    AI 在「选择一名其他角色」这一问上必须选**盟友**（座位 1），而不是把「我的手牌随便你用」
+    送给已明敌人。判据只看那一条真实询问的答案，不 mock 候选。
+    """
+    haoshi = hero_skill_id("shi_lusu", "haoshi")
+    slashes = cards_of_type(PACK, "slash")
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="shi_lusu",
+                hp=3,
+                hp_max=3,
+                hand=(slashes[0],),
+                identity=Identity.LORD,
+            ),
+            SeatSpec(hand=(slashes[1],), identity=Identity.LOYALIST),
+            SeatSpec(hand=(slashes[2],), identity=Identity.REBEL),
+            SeatSpec(hand=(slashes[3],), identity=Identity.RENEGADE),
+        ],
+        deck=deck_excluding(PACK, *slashes[:4]),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    state.player(0).granted_skills.append(haoshi)
+    engine = Engine.from_state(state, seed=7)
+    me = HeuristicPlayer(ai_stream(7, 0))
+    players = [me, PassPlayer(), PassPlayer(), PassPlayer()]
+
+    for _ in range(4000):
+        query = engine.pending
+        if query is None:
+            engine._step()
+            if engine.finished:  # pragma: no cover - 构造局面不会提前终局
+                raise AssertionError("对局提前结束")
+            continue
+        if (
+            query.kind == QueryKind.SELECT_OPTION
+            and str(getattr(query, "skill_id", "")) == f"{haoshi}:target"
+        ):
+            action = me.respond(query)
+            assert isinstance(action, SelectOption)
+            assert action.choice == "seat:1", (
+                f"好施该借给盟友（座位 1），实得 {action.choice!r}"
+            )
+            return
+        engine.submit(players[query.actor].respond(query))
+    raise AssertionError("没有走到好施的座位问")

@@ -4985,6 +4985,27 @@ def _coverage_dimeng():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_shi_lusu_dimeng():
+    """势鲁肃【缔盟】（bingshi-shi-lusu 票 03）：已翻预发动 ⇒ 清单 = 两次座位步。
+
+    局面：势鲁肃手里一张【杀】、两名其他角色各有一张牌（互换有意义）⇒ 首步池非空、
+    AI 能填出 ``(seat:x, seat:y)`` 的复合动作并通过校验器。
+    """
+    mine = _ids("dodge")[0]  # 出牌阶段用不出去 ⇒ AI 的可选项只剩"发动缔盟"与"结束阶段"
+    other = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shi_lusu", hp=3, hp_max=3, hand=(mine,)),
+            SeatSpec(hand=(other,)),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(mine, other),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_lijian():
     lightning = _ids("lightning")[0]
     state = build_state(
@@ -5611,6 +5632,8 @@ _COVERAGE_CASES = {
     "hero.jie_daqiao.liuli": _coverage_jie_liuli,
     # jushou-lusu 票 02：林包移动版·鲁肃【缔盟】（A 族 + 两步座位，已翻预发动）。
     "hero.lu_su_mobile.dimeng": _coverage_dimeng,
+    # bingshi-shi-lusu 票 03：势鲁肃【缔盟】（A 族两步座位清单；与移动版不同的目标池）。
+    "hero.shi_lusu.dimeng": _coverage_shi_lusu_dimeng,
     # 风包·移动版于吉【蛊惑】（票 04 §3：出牌阶段入口改预发动，清单 = 选牌 → 声明牌名）。
     "hero.yuji_mobile.guohuo": _coverage_guohuo,
     # M6 票 23 报障：界夏侯惇【清俭】补翻预发动（首步选**自己**的手牌 / 装备 ⇒ 清单恒渲得出）。

@@ -84,6 +84,15 @@
 6. **回归**：≥1 条"不犯已知的蠢"用例进 `tests/test_ai_cases.py`；本票进决策 diff 批，diff 非空
    逐条解释（"为什么改对了"比"改了"重要）。
 
+**bingshi-shi-lusu 票 03 的落点**（势鲁肃·两条新技能）：信息通道 = **借来的手牌**
+（§1.5 上一段已登记的 `PlayerView.borrowed_hand`；本票是首个真实载体，`_visible_card_faces`
+与守恒量口径照 02）。两条技能的 AI 落点：①【好施】登记常量 `SKILL_VALUES`（正分）；它的
+座位步**不进** `_HOSTILE_SEAT_STEPS`（牌面是给盟友借牌的通行证，默认身份关系选盟友；
+`tests/test_ai_cases.py` 有一条"不送给已明敌人"的回归）；附随技能**不**进两张价值表
+（价值归主技能）。②【缔盟】同样登记常量档；两个选项 id `dimeng:draw = 1.2` /
+`dimeng:discard = -0.5` 进 `_OPTION_VALUES`（选项 1 是主要收益，选项 2 只在选项 1 置灰时
+被迫选）；`_COVERAGE_CASES` 有"两次座位清单填得完并过校验器"的确定性场景。
+
 ## 2 · 新模式票 checklist
 
 比"换一副牌"更深的规则变化（队伍 / 胜负条件 / 回合结构变了）走这一套：**第 0 问** + 五条。

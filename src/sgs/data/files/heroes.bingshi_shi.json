@@ -40,6 +40,28 @@
           "level_max": 2
         }
       ]
+    },
+    {
+      "id": "shi_lusu",
+      "name": "势鲁肃",
+      "true_name": "鲁肃",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "bingshi-shi",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "haoshi",
+          "name": "好施",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "dimeng",
+          "name": "缔盟",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }
