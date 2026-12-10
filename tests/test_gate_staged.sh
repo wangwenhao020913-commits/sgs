@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# 门禁分级器（用户 2026-12-02 裁定 R4-B）：**只有会改运行时行为的改动进票档**——
-# 引擎 / 数据 / 接入层走 `run_all.sh --tier`；纯前端、文档、其余工具、测试文件本身跳过；
-# 未登记的顶层目录回落到全量。用临时 git 仓库 + stub 命令验证，不跑真实门禁。
+# 门禁分级器（用户 2026-12-02 裁定 R4-B + 2026-12-13 裁定 A）：**只有会改运行时行为的
+# 改动进票档**——引擎 / 数据 / 接入层走 `run_all.sh --tier`；`src/sgs/**` 与 `tests/**`
+# 的任何改动**并跑 static 档**（手工冻结清单 + 测试文件覆盖自检）；纯前端、文档、其余工具
+# 跳过；未登记的顶层目录回落到全量。用临时 git 仓库 + stub 命令验证，不跑真实门禁。
 set -euo pipefail
 # 门禁 hook 会导出 GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE（linked worktree）。本文件用
 # `git -C "$tmp"` 操作临时仓库；GIT_INDEX_FILE 是**相对当前 cwd** 解析的，不隔离就会把
@@ -55,9 +56,9 @@ expect() { # $1 = 期望分类，其余 = 路径
 }
 
 # 1) 分类
-expect "tier:engine" src/sgs/engine/game.py
-expect "tier:engine" tests/test_engine_stub.py
-expect "skip" tests/example.py                 # 未登记的测试文件不改变运行时行为
+expect "tier:engine,static" src/sgs/engine/game.py
+expect "tier:engine,static" tests/test_engine_stub.py
+expect "tier:static" tests/example.py          # 未登记的测试文件：只跑 static（覆盖自检红）
 expect "skip" tools/sgs_web/static/table.js    # 纯前端交人验收
 expect "skip" 开发文档/04-AI与交互设计.md
 expect "skip" README.md
@@ -66,7 +67,7 @@ expect "full" some-new-top-dir/x.py            # 未登记顶层目录：fail-cl
 # 2) dry-run 与实际命令
 stage src/sgs/engine/game.py
 dry="$(run_in_tmp --dry-run)"
-grep -q 'run_all.sh --quiet --tier engine' <<<"$dry" || { echo "FAIL: 引擎档 dry-run 不对：$dry"; fail=1; }
+grep -q 'run_all.sh --quiet --tier engine --tier static' <<<"$dry" || { echo "FAIL: 引擎档 + static 的 dry-run 不对：$dry"; fail=1; }
 
 stage some-new-top-dir/x.py
 dry="$(run_in_tmp --dry-run)"
@@ -79,7 +80,7 @@ stage README.md
 : > "$marker"
 stage src/sgs/engine/game.py
 run_in_tmp --run "门禁 hook" >/dev/null
-grep -qx 'full --quiet --tier engine' "$marker" || { echo "FAIL: 引擎档执行没跑 run_all --tier engine"; fail=1; }
+grep -qx 'full --quiet --tier engine --tier static' "$marker" || { echo "FAIL: 引擎档执行没跑 run_all --tier engine --tier static"; fail=1; }
 
 : > "$marker"
 stage tools/sgs_web/static/table.js

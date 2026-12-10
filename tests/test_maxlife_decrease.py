@@ -458,11 +458,14 @@ CALL_SITES: frozenset[tuple[str, str]] = frozenset(
         # （「若如此做，你减少 1 点体力上限」）——同样先落游标再压帧、``"stay"`` 让出。
         ("hero_mou_gong_neng.py", "_zhiji_effect"),
         ("hero_shan.py", "_zhiji_effect"),
+        # shanbao-sunce 票 01 / 02：【魂姿】觉醒的固定减上限段（演出 → 减上限 → 授予 ☆ 技能）；
+        # 游标在压帧之前落，``"stay"`` 原样让出（行为用例见 tests/test_hero_shan.py）。
+        ("hero_shan.py", "_hunzi_effect"),
         ("hero_yijiang_2012.py", "_zili_effect_for.effect"),
     }
 )
 """`grep -rn "reduce_hp_max" src/sgs/skills` 的**权威清单**（本票实测 9 处；feng-simayi /
-mou-jiangwei / shanbao-jiangwei 三个自制包各 +1 ⇒ 今天 12 处）。
+mou-jiangwei / shanbao-jiangwei / shanbao-sunce 四个自制包各 +1 ⇒ 今天 13 处）。
 
 新增调用点必须同时改这里——否则下一行的"发现集合 == 清单"判红。
 """

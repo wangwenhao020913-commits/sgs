@@ -37,7 +37,7 @@ QUIET=0
 TIERS=()
 LIST_TIER=""
 usage() {
-  echo "用法：bash tests/run_all.sh [--quiet] [--tier <engine|web|ui|content>]..." >&2
+  echo "用法：bash tests/run_all.sh [--quiet] [--tier <engine|web|ui|content|static>]..." >&2
   echo "      bash tests/run_all.sh --list-tier <档名>    # 只打印该票档展开后的 pytest 文件（不跑任何东西）" >&2
   exit 2
 }
@@ -99,9 +99,15 @@ keep_log() {
 # **唯一真源**：`tools/gate-staged.sh` 判断"一个被改的测试文件属于哪一票档"时直接调
 # `bash tests/run_all.sh --list-tier <档>`——族表只住这一处，不许抄第二份。
 # 档名是**风险面**，不是目录名：engine = 引擎语义 / web = 接入层 / ui = 前端静态 /
-# content = 内容与账本。**没登记的一律回落到全量档**（gate-staged.sh 的兜底分支）。
+# content = 内容与账本 / static = 手工冻结清单审计（主公技清单、减上限调用点……）。
+# **没登记的一律回落到全量档**（gate-staged.sh 的兜底分支）。
 # 统计类（`test_heuristic_ai.py` / `test_all_ai_games.py`）故意不在任何票档里：
 # 它们留在全量档，且在全量档里独立成片、单测上限 600 s。
+#
+# `static`（用户 2026-12-13 裁定 A）：两条既存红（`test_identity` 的主公技清单、
+# `test_maxlife_decrease` 的减上限调用点）都是"手工冻结清单"型审计，只因不在任何票档里，
+# 漂移要到全量档才被发现。`gate-staged.sh` 对**任何** `src/sgs/**` / `tests/**` 改动都加跑
+# 这一档；覆盖自检在 `tests/test_gate_tiers.sh`（新测试文件不登记票档就当场红）。
 #
 # shan-shenzhaoyun 收尾：engine 档的日志类从精确名 `tests/test_journal.py` 改成前缀
 # `tests/test_journal*.py` —— 票 01 新增的 `tests/test_journal_card_event.py` 不在任何票档里，
@@ -109,6 +115,7 @@ keep_log() {
 tier_patterns() {
   case "$1" in
     engine)
+      # bingshi-shi-lusu 票 04–08：发动身份 / 流水线 / 取消三条核心审计也收进本档。
       printf '%s\n' \
         'tests/test_hero_*.py' \
         'tests/test_replays.py' \
@@ -117,6 +124,10 @@ tier_patterns() {
         'tests/test_source_discipline.py' \
         'tests/test_ai_features.py' \
         'tests/test_skills.py' \
+        'tests/test_character_facts.py' \
+        'tests/test_skill_activations.py' \
+        'tests/test_skill_flow.py' \
+        'tests/test_flow_cancellation.py' \
         'tests/test_virtual_ids.py' \
         'tests/test_card_family_sites.py' \
         'tests/test_equipment_loss.py' \
@@ -162,6 +173,14 @@ tier_patterns() {
         'tests/test_script_growth.py' \
         'tests/test_pool_census.py' \
         'tests/data/test_*.py'
+      ;;
+    static)
+      # 手工冻结清单审计（用户 2026-12-13 裁定 A）：加武将 / 改上限调用点会当场红，
+      # 不再等全量档。覆盖自检（新测试文件必须登记票档或进 FULL_ONLY）在
+      # `tests/test_gate_tiers.sh`，它对本档的每个文件都要求真实存在。
+      printf '%s\n' \
+        'tests/test_identity.py' \
+        'tests/test_maxlife_decrease.py'
       ;;
     *) return 1 ;;
   esac

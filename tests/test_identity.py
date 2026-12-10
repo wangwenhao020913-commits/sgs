@@ -310,7 +310,7 @@ def test_no_identity_mode_projects_no_identities():
 
 
 def test_the_lord_skill_ids_are_now_derived_from_the_m3_definitions():
-    """M2 的接口位是手抄空集；M3 票 09 转正 ⇒ 由 ``SkillDef.skill_type`` 派生（八条主公技）。"""
+    """M2 的接口位是手抄空集；M3 票 09 转正 ⇒ 由 ``SkillDef.skill_type`` 派生（主公技清单）。"""
     assert LORD_SKILL_IDS == frozenset(
         {
             "hero.caocao.hujia",
@@ -333,6 +333,9 @@ def test_the_lord_skill_ids_are_now_derived_from_the_m3_definitions():
             "hero.mou_liubei.jijiang",
             # bingshi-shi-zhonghui 票 12：势钟会【克昌】（主公技 / 锁定技，数据 + 定义在 08 / 11）。
             "hero.shi_zhonghui.kechang",
+            # shanbao-sunce 票 01 / 02：标孙策 / 界孙策【制霸】（主公技）
+            "hero.sunce.zhiba",
+            "hero.jie_sunce.zhiba",
         }
     )
 

@@ -5,8 +5,11 @@
 #
 # - 引擎 / 数据面（`src/sgs/**`、`tests/replays/`）      → `run_all.sh --tier engine|content`
 # - 接入层（`tools/sgs_web/*.py`、`tools/ai_eval/*` …） → `--tier web`
-# - **纯前端 / 文档 / 其余工具 / 未登记的测试文件**      → **跳过**
-#   （前端与视觉交人验收：AGENTS.md 流程第 5/6 条；测试文件本身不改变运行时行为）
+# - **`src/sgs/**` / `tests/**` 的任何改动**             → **并跑 `--tier static`**
+#   （手工冻结清单审计：主公技清单、减上限调用点……；测试文件改 / 新增也走它——
+#   `tests/test_gate_tiers.sh` 的覆盖自检要求每个测试文件都登记票档，否则当场红）
+# - **纯前端 / 文档 / 其余工具**                          → **跳过**
+#   （前端与视觉交人验收：AGENTS.md 流程第 5/6 条）
 # - **未登记的顶层目录** → 全量档（fail-closed：新目录的作者先把它登记进族表）
 #
 # 票档的族表**只住 `tests/run_all.sh` 一处**：本脚本判断"一个被改的测试文件属于哪档"时
@@ -70,9 +73,14 @@ tier_of_test() {
 classify() {
   local file face
   local has_full=0
+  local has_static=0
   local code=()
   while IFS= read -r file; do
     [ -n "$file" ] || continue
+    # 用户 2026-12-13 裁定 A：`src/sgs/**` / `tests/**` 的改动都并跑静态冻结清单档。
+    case "$file" in
+      src/sgs/* | tests/*) has_static=1 ;;
+    esac
     face="$(face_of "$file")"
     case "$face" in
       full) has_full=1 ;;
@@ -84,6 +92,9 @@ classify() {
   if [ "$has_full" -eq 1 ]; then
     echo full
     return 0
+  fi
+  if [ "$has_static" -eq 1 ]; then
+    code+=(static)
   fi
   if [ "${#code[@]}" -gt 0 ]; then
     echo "tier:$(printf '%s\n' "${code[@]}" | sort -u | paste -sd, -)"
