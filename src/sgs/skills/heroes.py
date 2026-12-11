@@ -64,8 +64,8 @@ from sgs.effects import (
     UseContext,
     behavior_for,
     check_usable,
-    deck_top_playable_cards,
     forbidden_as_slash,
+    hand_like_sources,
     is_slash,
     locate,
     target_sets_match,
@@ -164,32 +164,37 @@ def _outside_turn(state: GameState, seat: int) -> bool:
 
 
 def _hand_equip(state: GameState, seat: int) -> tuple[int, ...]:
-    """**区域默认**：手牌 ∪ 装备（牌面没写区域时按这一档读，`GLOSSARY.md`「区域默认」）。
+    """**区域默认**：手牌 ∪ 装备 ∪ **一切"如手牌般使用 / 打出"的牌**。
 
     判定区**不默认包含**（W4-3）：转化技的牌面都只写"一张牌 / 一张红色牌 / 一张方块牌 /
     一张【杀】/【闪】"，没有一条写"区域内的牌"或"场上的牌"，故一律落到手牌 + 装备。
-    区序固定（先手牌后装备），逐种子可复现。
+    区序固定（先手牌、后装备、再"如手牌般"的三段），逐种子可复现。
 
     **例外由牌面自己声明**：M6 票 02 的【倾国】写的是"一张黑色**手牌**"，故它声明
     :func:`_hand`（只有手牌），不套用本默认——区域默认是"牌面没写区域"时的那一档，
     不是统一强制。
+
+    "如手牌般"的三段（手牌等价区【锦帆】/ 借来的手牌【好施】/ 可用的牌堆顶【鹰视】）由
+    :func:`~sgs.effects.hand_like_sources` 拼一次，与出牌阶段 / 响应窗口 / 求桃读同一份：
+    能当普通牌使用的牌，也能当转化来源（用户 2026-12-12 裁定；此前只并了牌堆顶，额外
+    手牌区点不出【翊赞】，见 sp12 复盘项 1）。
     """
-    # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障）：【鹰视】二级起"如手牌般
-    # 使用 / 打出"，故它也是**转化来源**（【丈八蛇矛】/【武圣】/【龙胆】/【乱击】一律照收）。
     return (
         *card_ids(state, seat, Zone.HAND),
         *card_ids(state, seat, Zone.EQUIP),
-        *deck_top_playable_cards(state, seat),
+        *hand_like_sources(state, seat),
     )
 
 
 def _hand(state: GameState, seat: int) -> tuple[int, ...]:
     """**手牌**（牌面明写"手牌"时的区域谓词；【倾国】是第一个消费者，§九 L978）。
 
-    牌堆顶上"如手牌般使用 / 打出"的那几张也并进来（feng-simayi 票 01）：牌面写"手牌"
-    的技能（【倾国】）因此同样认它们——用户 2026-12-07 的口径是"这一区就是手牌的等价".
+    手牌等价区 / 借来的手牌 / 可用的牌堆顶也并进来（用户 2026-12-12 裁定，与
+    :func:`_hand_equip` 同一份 :func:`~sgs.effects.hand_like_sources`）：牌面写"手牌"
+    的技能同样认它们——"如手牌般使用 / 打出"就是牌面所写的那一档（feng-simayi 票 01
+    的口径本来是"这一区就是手牌的等价"，此前只兑现了牌堆顶一段）。
     """
-    return (*card_ids(state, seat, Zone.HAND), *deck_top_playable_cards(state, seat))
+    return (*card_ids(state, seat, Zone.HAND), *hand_like_sources(state, seat))
 
 
 # ---------------------------------------------------------------------------

@@ -53,8 +53,6 @@ from sgs.effects import (
     Modifier,
     ModifierContext,
     ModifierPoint,
-    borrowed_hand_cards,
-    hand_like_cards,
 )
 from sgs.resolution import Control, Frame
 from sgs.state import GameState
@@ -699,23 +697,16 @@ def _yizan_products(state: GameState) -> tuple[str, ...]:
 
 
 def _yizan_pool(state: GameState, seat: int) -> tuple[int, ...]:
-    """【翊赞】的来源池 = **区域默认**（手牌 ∪ 装备区）＋**一切"如手牌般使用 / 打出"的牌**。
+    """【翊赞】的来源池 = **区域默认**（手牌 ∪ 装备区 ∪ 一切"如手牌般使用 / 打出"的牌）。
 
-    - 基础两段复用 H 族的 ``_hand_equip``（延迟 import：`heroes` ↔ `catalog` 在 import 期
-      互相引用）；
-    - **手牌等价区**（星甘宁【锦帆】的「铃」）与**借来的手牌**（势鲁肃【好施】）也并进来：
-      牌面写"一张牌 / 两张牌"、没说区域 ⇒ 按区域默认读，而这两类区在本仓的官方口径是
-      "如手牌般使用 / 打出"（`GLOSSARY.md`「借用」/「手牌等价区」）；【丈八蛇矛】的源池
-      同样包含它们（`catalog.py:_serpent_spear_sources`），转化技的源池因此不该比装备技窄。
-      ``_hand_equip`` 已含"可用的牌堆顶端"，故这里不再补一次。
+    就一个 :func:`~sgs.skills.heroes._hand_equip`（延迟 import：`heroes` ↔ `catalog` 在
+    import 期互相引用）。手牌等价区（铃）与借来的手牌（【好施】）由它里面的
+    :func:`~sgs.effects.hand_like_sources` 拼进来——本函数不再补第二段：源池只有一处，
+    否则"哪些牌能当翊赞的来源"和【丈八蛇矛】/【武圣】又会有两份答案（sp12 复盘项 1）。
     """
     from .heroes import _hand_equip
 
-    return (
-        *_hand_equip(state, int(seat)),
-        *hand_like_cards(state, int(seat)),
-        *borrowed_hand_cards(state, int(seat)),
-    )
+    return _hand_equip(state, int(seat))
 
 
 def _yizan_shape(

@@ -375,6 +375,24 @@ def borrowed_hand_cards(state: GameState, seat: int) -> tuple[int, ...]:
     )
 
 
+def hand_like_sources(state: GameState, seat: int) -> tuple[int, ...]:
+    """**如手牌般使用 / 打出**的三段额外来源：手牌等价区 + 借来的手牌 + 可用的牌堆顶。
+
+    :func:`_hand_like_sources` 的展平版：窗口那一路多一维 ``zones``（只回答"这个窗口收不收
+    手牌"），转化源池没有那一维（牌面只写"一张牌 / 两张牌"），故读本函数。两条路读的是
+    **同一串**、同一顺序（手牌等价区的区键序 → 借来的手牌逐来源分组 → 牌堆顶由顶到下），
+    故"这张牌能不能当普通手牌用"与"能不能当转化来源"不会有两份答案。
+
+    **不是手牌**（星甘宁票 01 Q1A / Q2A）：手牌数 / 上限 / 弃牌阶段 / 拆顺 / ``from_hand``
+    帧戳都不读这三段。**纯读**：不搬牌、不建区、不消耗随机数。
+    """
+    return (
+        *hand_like_cards(state, seat),
+        *borrowed_hand_cards(state, seat),
+        *deck_top_playable_cards(state, seat),
+    )
+
+
 def counts_toward_hand(state: GameState, card_id: int) -> bool:
     """这张牌算不算进**手牌计数**（`hand_count` 的唯一逐张判据）。
 
@@ -2573,14 +2591,13 @@ def _hand_like_sources(
 
     ``tuple[Zone, ...]`` 这一维表达不了 ``skill_instance``，故不扩形参、只追加一串牌 id
     ——它们随后走 :func:`_required_cards` 的**同一道**逐张闸门（牌名 / 花色 / 需求都照判）。
+
+    三段来源的拼法只有一处（:func:`hand_like_sources`，转化源池读同一个函数）：本函数只
+    多做一件事——把"这个窗口收不收手牌"问出来。
     """
     if Zone.HAND not in zones:
         return ()
-    return (
-        *hand_like_cards(state, seat),
-        *borrowed_hand_cards(state, seat),
-        *deck_top_playable_cards(state, seat),
-    )
+    return hand_like_sources(state, seat)
 
 
 def _required_hand(
@@ -2688,9 +2705,7 @@ def _usable_hand(
     usable: list[CardRef] = []
     for card_id in (
         *state.player(seat).hand,
-        *hand_like_cards(state, seat),
-        *borrowed_hand_cards(state, seat),
-        *deck_top_playable_cards(state, seat),
+        *hand_like_sources(state, seat),
     ):
         card = state.card(card_id)
         behavior = behavior_for(card)

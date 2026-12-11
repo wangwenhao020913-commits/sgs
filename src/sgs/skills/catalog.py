@@ -56,10 +56,8 @@ from sgs.effects import (
     Supply,
     activation_allowed,
     behavior_for,
-    borrowed_hand_cards,
     check_targets,
-    deck_top_playable_cards,
-    hand_like_cards,
+    hand_like_sources,
     is_slash,
     locate,
     priority_class_of,
@@ -4929,18 +4927,15 @@ def _eight_diagrams_candidate(state: GameState, ctx: ModifierContext, current: A
 def _serpent_spear_sources(state: GameState, seat: int) -> tuple[int, ...]:
     """丈八蛇矛的**源池** = 手牌 ∪ 手牌等价区 ∪ 借来的手牌 ∪ 可用的牌堆顶。
 
-    顺序与 ``_usable_hand`` 的四段一致（票 03 §要做什么 4 同一份来源池）；候选回调与
-    E2 的来源谓词（:func:`_serpent_spear_source_filter`）**只读这一处**，故"哪些牌能被
-    丈八拿来配成一对"不可能有两份答案。
+    后三段由 :func:`~sgs.effects.hand_like_sources` 拼一次（与出牌阶段 / 响应窗口 / 求桃
+    同一份判据），顺序与 ``_usable_hand`` 的四段一致（票 03 §要做什么 4 同一份来源池）；
+    候选回调与 E2 的来源谓词（:func:`_serpent_spear_source_filter`）**只读这一处**，故
+    "哪些牌能被丈八拿来配成一对"不可能有两份答案。**装备区不在池里**：丈八要的是两张
+    手牌，蛇矛自己那张装备牌不能当材料。
     """
     return (
         *card_ids(state, seat, Zone.HAND),
-        *hand_like_cards(state, seat),
-        # 借来的手牌（附随技能开口；来源座位的手牌，不是持有者的手牌）。
-        *borrowed_hand_cards(state, seat),
-        # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障：丈八蛇矛点不出
-        # 牌堆顶那几张）——"如手牌般使用 / 打出"包含**当转化来源**。
-        *deck_top_playable_cards(state, seat),
+        *hand_like_sources(state, seat),
     )
 
 

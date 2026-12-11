@@ -361,6 +361,49 @@ def test_the_serpent_spear_takes_two_hero_zone_cards_as_a_slash(zone_catalog) ->
     assert tuple(step.zones) == (Zone.HAND, Zone.HERO), "区序 = 手牌在前、铃在后"
 
 
+def test_a_conversion_takes_a_hand_like_zone_card_as_its_source(zone_catalog) -> None:
+    """区域默认（【武圣】：只写"一张红色牌"）与"手牌"（【倾国】）都收手牌等价区的牌。
+
+    sp12 复盘项 1（用户 2026-12-12 裁定）：此前 ``_hand_equip`` 只并了"可用的牌堆顶"
+    一段，铃里的红牌点不出转化【杀】、借来的手牌点不出【翊赞】。判据收到
+    :func:`~sgs.effects.hand_like_sources`：能当普通牌使用的牌，也能当转化来源。
+    """
+    from sgs.skills.heroes import _hand, _hand_equip
+
+    red = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit in ("heart", "diamond")
+    )
+    black = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit in ("spade", "club")
+    )
+    state = _state(
+        zones=((0, 0, ZONE_A, (red, black)),),
+        granted=((0, ZONE_A), (0, "hero.guanyu.wusheng")),
+    )
+
+    assert red in _hand_equip(state, 0), "区域默认（手牌 ∪ 装备）之外还要收铃"
+    assert black in _hand(state, 0), '牌面明写"手牌"的技能同样收铃'
+
+    actions = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    transformed = transform_candidates(QueryKind.PLAY_PHASE, actions)
+    wusheng = [
+        action
+        for action in transformed
+        if isinstance(action, UseCard)
+        and action.card.type == "slash"
+        and set(map(int, action.card.virtual_sources)) == {red}
+    ]
+    assert wusheng, "铃里的红牌能当【武圣】的来源（区域默认 + 三段额外来源）"
+    step = conversion_preactivations(state, 0, transformed)["hero.guanyu.wusheng"][0]
+    assert tuple(step.zones) == (Zone.HERO,), (
+        "来源步的 zones 必须含 hero：否则前端座位槽拒绝点铃（与丈八同一条死路）"
+    )
+
+
 # ---------------------------------------------------------------------------
 # ⑤ 铃**不是**手牌（Q1A / Q2A）：手牌数 / 义绝 / from_hand 帧戳
 # ---------------------------------------------------------------------------
