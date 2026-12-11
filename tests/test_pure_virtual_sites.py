@@ -36,6 +36,10 @@ PURE_VIRTUAL_SITES: dict[tuple[str, str], tuple[str, str]] = {
     ("skills/active.py", "_jie_rende_effect"): ("produce", "界刘备【仁德】"),
     ("skills/active.py", "_shizhan_effect"): ("produce", "界华雄【势斩】"),
     ("skills/active.py", "_lijian_effect"): ("produce", "貂蝉【离间】"),
+    # sp10-zhangyi 票 01：SP武将组10·张翼【执义】的"视为使用一张基本牌"
+    # （票 09 的登记表纪律；本行是 2026-12-12 全量门禁抓出来的漏登记）。
+    ("skills/hero_sp10.py", "_zhiyi_effect"): ("produce", "张翼【执义】的视使用"),
+    ("skills/hero_sp10.py", "_zhiyi_usable"): ("judge", "张翼【执义】的可用性预判"),
     ("skills/active.py", "_yanjie_effect"): ("produce", "朱儁【佯解】"),
     ("skills/active.py", "_mingce_effect"): ("produce", "陈宫【明策】"),
     ("skills/active.py", "_zuoxing_effect"): ("produce", "神郭嘉【佐幸】"),
@@ -131,7 +135,7 @@ def test_every_pure_virtual_construction_site_is_registered() -> None:
 
 
 def test_the_registry_holds_every_production_point_and_its_verdict() -> None:
-    """24 个**技能**产生点（八卦阵 / 八阵共用一处 ⇒ 23 个代码站点），其余是判据 / 替换。
+    """25 个**技能**产生点（八卦阵 / 八阵共用一处 ⇒ 24 个代码站点），其余是判据 / 替换。
 
     mou-gong-zhi-mouliubei 票 03 起 +4（谋【仁德】③ 主动档 / ③ 提供者 / 谋【激将】选项 1 /
     曹纯【缮甲】条件①——前三条是票 01 漏登记、最后一条是背水批漏登记；这三张表的机械闸都只在
@@ -142,8 +146,8 @@ def test_the_registry_holds_every_production_point_and_its_verdict() -> None:
         for key, (verdict, label) in PURE_VIRTUAL_SITES.items()
         if verdict == "produce"
     }
-    assert len(produce) == 23, (
-        f"产生点代码站点应为 23（24 个技能点里八卦阵 / 八阵共用 `_dodge_window`）：{sorted(produce)}"
+    assert len(produce) == 24, (
+        f"产生点代码站点应为 24（25 个技能点里八卦阵 / 八阵共用 `_dodge_window`）：{sorted(produce)}"
     )
     assert all(label.strip() for label in produce.values()), "每个产生点都要写清是哪个技能"
     # 技能名清单（票面 20 条）：漏一个 / 写错一个都在这里红。
@@ -151,7 +155,7 @@ def test_the_registry_holds_every_production_point_and_its_verdict() -> None:
     for wanted in (
         "八卦阵", "八阵", "仁德", "势斩", "离间", "佯解", "明策", "佐幸", "武翊", "谦逊",
         "舌剑", "利驭", "摧锋", "莺舞", "影箭", "讨乱", "神速", "提供者面",
-        "谋【仁德】", "谋【激将】", "【缮甲】",
+        "谋【仁德】", "谋【激将】", "【缮甲】", "执义",
     ):
         assert wanted in names, f"登记表漏了「{wanted}」这一行"
     replace = [

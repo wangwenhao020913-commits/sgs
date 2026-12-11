@@ -99,6 +99,9 @@ KNOWN_UPGRADEABLE: dict[str, tuple[int, int]] = {
     # feng-simayi 票 01：锋·司马懿【鹰视】是**三级**技能（牌面一级 / 二级 / 三级各一段），
     # 故例外区间是 1/3 而不是 1/2——本表存在意义不变（例外仍必须显式登记）。
     "hero.feng_simayi.yingshi": (1, 3),
+    # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】= 两级同一技能（一 / 二级由 level 表示）；
+    # 2026-12-12 全量门禁抓出来的漏登记。
+    "hero.zhaotong_zhaoguang.yizan": (1, 2),
 }
 """**已登记的可升级技能**（全限定 id）。默认 1/1 是框架的铁律，例外必须**显式**登记。
 

@@ -1230,7 +1230,11 @@ def test_seal_prints_only_aggregate_readings(
     out = tmp_path / "seal.json"
     # sp5-mayunlu-panjun 票 01 / 02（池 98 → 100）后 "sealed-test" 的两副里有一副换到了
     # ai-v0 不认识的 SELECT_OPTIONS 询问（【神速】）⇒ 封印名字重画（判据不变：CLI 只出聚合）。
-    batch = derive_sealed_batch("sealed-test-2", 2)
+    # 2026-12-12（全量门禁抓出来的红）：默认池加入张翼【执义】/ 麹义之后，``ai-v0`` 在
+    # ``sealed-test-2`` 的第二副上答不了新技能的"转化清单"询问（返回 ``ActivateSkill`` ⇒
+    # ``IllegalActionError``）⇒ 那一副不进分母（``deals`` 1 ≠ 2）。按"只换失效的那一颗"
+    # 换一批（断言一个字不改）：``sealed-test-1/3/4/5`` 都是两臂各 2/2。
+    batch = derive_sealed_batch("sealed-test-1", 2)
     real_run_seal = run.run_seal
     # CLI 不暴露副数（1024 写死，spec §2.4 B）；测试只缩小库参数，其余走真 CLI 路径。
     monkeypatch.setattr(
@@ -1241,7 +1245,7 @@ def test_seal_prints_only_aggregate_readings(
         [
             "seal",
             "--batch",
-            "sealed-test-2",
+            "sealed-test-1",
             "--versions",
             "HEAD",
             "ai-v0",
@@ -1256,7 +1260,7 @@ def test_seal_prints_only_aggregate_readings(
     assert payload["tier"] == "seal"
     assert set(payload) == RESULT_KEYS | {"versions"}
     assert payload["seed_batch"]["kind"] == "sealed"
-    assert payload["seed_batch"]["batch"] == "sealed-test-2"
+    assert payload["seed_batch"]["batch"] == "sealed-test-1"
     assert payload["seed_batch"]["sha256"] == batch.sha256
     assert payload["design"] == {"duplicate_play": False, "per_seat_streams": "ai:<seat>"}
     assert payload["candidate"] is None and payload["baseline"] is None

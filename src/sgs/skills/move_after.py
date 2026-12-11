@@ -1235,6 +1235,10 @@ def _mingzhe_effect(host: Any, frame: Frame) -> Control:
                 options=(_MINGZHE_AGAIN,),
                 optional=True,
             )
+            if host.cancelled(answer):
+                # 持有者窗口外已阵亡（dead-actor-in-flight）：这一问没有发生 ⇒ 停在本段。
+                # 已摸到的那些照旧保留（游标先落、再摸），与 Pass 同一出口。
+                return None
             if host.suspended(answer):
                 return "stay"
             if isinstance(answer, Pass):
