@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""加将收口：把「只有加武将 / 改技能才会变」的站点**一次跑完**，并说清每处红该改哪里。
+
+为什么要有它：孙策那批 4 处「加将才炸」的站点是在门禁里**逐个**暴露的，于是同一轮门禁跑了
+6 次（≈31 min 纯等待）。这些站点有一个共同性质——**它们不是行为回归，是"复述派生量的
+字面量"**。把它们的检查合成一条命令，4 轮等待就变 1 轮。
+
+    .venv/bin/python tools/hero_add_closeout.py --report   # 只看映射表（不跑任何东西）
+    .venv/bin/python tools/hero_add_closeout.py --check    # 跑快站点（默认）
+    .venv/bin/python tools/hero_add_closeout.py --check --all   # 连 AI 摘要两条慢探针一起跑
+    .venv/bin/python tools/hero_add_closeout.py --write    # 先让 pool_census 改机械站点，再复核
+
+**它不碰的东西**（各自有主，写在这里是为了防止"顺手自动化"）：
+
+- **四张人签登记表**（`SHAPE_COUNTS` / `SKILL_SHAPE` / `SKILL_FILES` / `STEP_LANGUAGE_SHAPES`）：
+  `pool_census.py --write` 的纪律就是永不落盘，本工具只把它的「旧值 → 新值」转述出来；
+- **固定种子**：不重钉。用户 2026-12-16 裁定 Q1 / Q2——随机配将面本身是 bug 探测器，
+  钉死等于钉掉覆盖；红了的种子只**报**出来，改不改由人按同一判据重扫；
+- **金录像**：一条不动；
+- `src/sgs/data/files/skill-values.json`：出厂价值表按批次由用户统一补。
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+"""仓根。"""
+
+PYTEST = ROOT / ".venv" / "bin" / "pytest"
+"""门禁只认项目虚拟环境里的 pytest（与 `tests/run_all.sh` 同一条纪律）。"""
+
+
+@dataclass(frozen=True)
+class Site:
+    """一处「加将才炸」的站点。"""
+
+    key: str
+    label: str
+    kind: str
+    """``pytest`` / ``tool`` / ``manual``。"""
+
+    target: tuple[str, ...]
+    """``pytest`` = 测试路径（可带 ``::用例名``）；``tool`` = 脚本 + 参数；``manual`` = 人改的文件。"""
+
+    fix: str
+    """红了该改哪里的**人话**说明（`--report` 原样打印）。"""
+
+    slow: bool = False
+    """慢站点（AI 摘要 / 打分批）：``--check`` 缺省跳过，``--all`` 才跑。"""
+
+
+SITES: tuple[Site, ...] = (
+    Site(
+        key="pool-census",
+        label="将池计数（派生量站点）",
+        kind="tool",
+        target=("tools/pool_census.py", "--check"),
+        fix="`--write` 能机械改站点数字；四张人签表照它打印的「旧值 → 新值」人工改",
+    ),
+    Site(
+        key="hero-catalog",
+        label="四张人签登记表 + 技能 / 形态计数",
+        kind="pytest",
+        target=("tests/test_hero_catalog.py",),
+        fix="改 `SHAPE_COUNTS` / `SKILL_SHAPE` / `SKILL_FILES` / `STEP_LANGUAGE_SHAPES` 与"
+        " `test_hero_catalog.py` 里的总计数（人签，不许脚本写）",
+    ),
+    Site(
+        key="heroes-validation",
+        label="武将数据校验（版本 / 真名 / 界版清单）",
+        kind="pytest",
+        target=("tests/data/test_heroes_validation.py",),
+        fix="改 `tests/data/test_heroes_validation.py` 的版本数与界版清单",
+    ),
+    Site(
+        key="hero-skills",
+        label="主公技派生集合",
+        kind="pytest",
+        target=("tests/test_hero_skills.py",),
+        fix="新主公技要进 `tests/test_hero_skills.py` 的主公技清单（漏了这条派生集合是空集之外的多余项）",
+    ),
+    Site(
+        key="static-frozen",
+        label="手工冻结清单（主公技 / 减上限调用点）",
+        kind="pytest",
+        target=("tests/test_identity.py", "tests/test_maxlife_decrease.py"),
+        fix="按提示补清单行；这两条在 `static` 票档，任何 `src/sgs/**` / `tests/**` 改动都会跑",
+    ),
+    Site(
+        key="web-script",
+        label="剧本面技能目录条数",
+        kind="pytest",
+        target=("tests/test_web_script.py",),
+        fix="`pool_census` 不覆盖这三处之一：改 `tests/test_web_script.py` 的目录条数",
+    ),
+    Site(
+        key="web-skill-catalog",
+        label="网页技能目录两处计数（278 / 282）",
+        kind="pytest",
+        target=("tests/test_web_skill_catalog.py",),
+        fix="`pool_census` 不覆盖的三处之一：改 `tests/test_web_skill_catalog.py` 的两个计数",
+    ),
+    Site(
+        key="ui-smoke",
+        label="UI 冒烟里的格数 / 名单",
+        kind="manual",
+        target=("tests/support/ui_smoke.mjs",),
+        fix="`pool_census` 不覆盖的三处之一：改 `ui_smoke.mjs` 的 `heroCatalog` /"
+        " `catalogVersions` / `skill-values` 格数；跑它要 node，不在本工具的自动面里",
+    ),
+    Site(
+        key="web-seeds",
+        label="网页固定种子",
+        kind="pytest",
+        target=("tests/test_web.py",),
+        fix="固定种子**不钉阵容**（裁定 Q2）：按同一判据从 1 起重扫、只换失效的那颗，并把命中写回注释",
+    ),
+    Site(
+        key="script-seeds",
+        label="剧本可胜种子",
+        kind="pytest",
+        target=("tests/test_script_content.py",),
+        fix="按「只换失效的那一颗」换 `WIN_SEEDS`（判据逐字不动）",
+    ),
+    Site(
+        key="ai-parity",
+        label="AI 打分批（候选数 + 摘要）",
+        kind="pytest",
+        target=(
+            "tests/test_heuristic_ai.py::test_the_score_refactor_keeps_every_candidate_score_float_for_float",
+        ),
+        fix="名录改动会让 8 个固定种子的配将面变 ⇒ 重录 `PARITY_CANDIDATES` / `PARITY_DIGEST`，"
+        "并在上方注释写清「名录改动，不是打分重构」",
+        slow=True,
+    ),
+    Site(
+        key="ai-frame",
+        label="AI 特征层摘要（FRAME_DIGEST）",
+        kind="pytest",
+        target=("tests/test_ai_features.py::test_the_frame_digest_is_pinned",),
+        fix="重录 `FRAME_DIGEST`，并复核 `violations` / `linear_breaks` / `position_instability` 全零",
+        slow=True,
+    ),
+)
+"""站点的**唯一真源**：`--report` 按它打印映射，`--check` 按它挑命令。"""
+
+SITES_BY_KEY = {site.key: site for site in SITES}
+"""按 key 查站点（测试与 `--site` 用）。"""
+
+
+def _run(command: list[str]) -> tuple[int, str]:
+    """跑一条命令，返回（退出码, 输出）。**只读**：不带 `--write` 时本工具不写任何文件。"""
+    completed = subprocess.run(  # noqa: S603 - 命令由本文件内的常量拼出，不接受外部输入
+        command,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed.returncode, (completed.stdout or "") + (completed.stderr or "")
+
+
+def _command_for(site: Site) -> list[str]:
+    """把一个站点翻成一条可执行的命令。"""
+    if site.kind == "tool":
+        return [str(PYTEST.parent / "python"), site.target[0], *site.target[1:]]
+    return [str(PYTEST), "-q", "--no-header", "-p", "no:cacheprovider", *site.target]
+
+
+def failures(site: Site, output: str) -> list[str]:
+    """从 pytest / 工具输出里摘出"红在哪一行"（`FAILED …` 与第一个 AssertionError 句）。"""
+    picked: list[str] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("FAILED ") or stripped.startswith("ERROR "):
+            picked.append(stripped)
+        elif stripped.startswith("E   ") and not picked:
+            picked.append(stripped[4:].strip())
+        elif stripped.startswith("--- ") and "对账不一致" in stripped:
+            picked.append(stripped)
+    return picked
+
+
+def report_lines() -> list[str]:
+    """`--report` 的正文：站点 → 红了改哪里。不碰任何文件、不跑任何命令。"""
+    lines = ["站点映射（红了改哪里）：", ""]
+    for site in SITES:
+        slow = "（慢）" if site.slow else ""
+        lines.append(f"- {site.key}{slow}：{site.label}")
+        lines.append(f"    → {site.fix}")
+    return lines
+
+
+def plan(include_slow: bool) -> list[tuple[Site, str]]:
+    """本工具打算对每个站点做什么：``run`` / ``skip-slow`` / ``manual``。
+
+    纯函数，不碰文件也不跑命令——`--check` 照它执行，测试也照它钉"慢站点必须缺省跳过"。
+    """
+    actions: list[tuple[Site, str]] = []
+    for site in SITES:
+        if site.kind == "manual":
+            actions.append((site, "manual"))
+        elif site.slow and not include_slow:
+            actions.append((site, "skip-slow"))
+        else:
+            actions.append((site, "run"))
+    return actions
+
+
+def check(include_slow: bool) -> int:
+    """跑站点并打印报告；任一红 ⇒ 返回 1。"""
+    if not PYTEST.exists():
+        print(f"FAIL  找不到 {PYTEST}——先跑 bash tools/setup-dev.sh")
+        return 1
+    red = 0
+    for site, action in plan(include_slow):
+        if action == "manual":
+            print(f"SKIP  {site.key}（{site.label}）：{site.fix}")
+            continue
+        if action == "skip-slow":
+            print(f"SKIP  {site.key}（{site.label}）：慢站点，加 --all 才跑。{site.fix}")
+            continue
+        command = _command_for(site)
+        code, output = _run(command)
+        if code == 0:
+            print(f"PASS  {site.key}（{site.label}）")
+            continue
+        red += 1
+        print(f"FAIL  {site.key}（{site.label}）")
+        for line in failures(site, output)[:4]:
+            print(f"      {line}")
+        print(f"      → {site.fix}")
+    if red:
+        print(f"\n共 {red} 处红。**别直接提交**：先把上面每一处改掉，再跑一次 --check。")
+        return 1
+    print("\n全绿。")
+    return 0
+
+
+def write() -> int:
+    """先让 `pool_census --write` 改机械站点，再把"仍需人工改"的部分原样转述出来。"""
+    python = PYTEST.parent / "python"
+    print("=== pool_census --write ===")
+    code, output = _run([str(python), "tools/pool_census.py", "--write"])
+    print(output.rstrip() or f"（退出码 {code}）")
+    print()
+    print("=== 收口清单（人改）===")
+    for site in SITES:
+        if site.kind in ("manual",) or site.key in ("hero-catalog", "ai-parity", "ai-frame"):
+            print(f"- {site.key}：{site.fix}")
+    print()
+    return check(include_slow=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="加将收口：一次跑完「只有加将才炸」的站点，并说清每处红该改哪里。",
+    )
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--report", action="store_true", help="只打印站点映射（不跑任何命令）")
+    group.add_argument("--check", action="store_true", help="跑快站点并报告（任一红 ⇒ 退出 1）")
+    group.add_argument("--write", action="store_true", help="先跑 pool_census --write，再 --check")
+    parser.add_argument("--all", action="store_true", help="--check / --write 时连慢站点（AI 摘要）一起跑")
+    args = parser.parse_args(argv)
+
+    if args.report:
+        print("\n".join(report_lines()))
+        return 0
+    if args.write:
+        return write()
+    return check(include_slow=args.all)
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI 入口
+    raise SystemExit(main())

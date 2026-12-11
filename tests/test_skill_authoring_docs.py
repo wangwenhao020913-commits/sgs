@@ -322,6 +322,32 @@ def test_the_similarity_tool_ranks_candidates_and_skips_itself():
     assert [item.score for item in scored] == sorted((i.score for i in scored), reverse=True)
 
 
+def test_the_reuse_verdict_agrees_with_the_registry():
+    """`--reuse` 的判定与 `reuse.py` 的表**不矛盾**：表里登记的每一条都不能被判成「不可复用」。
+
+    比的是"表说能复用 ⇒ 工具不许说不能"，不是"档位逐字相等"——判定只看声明面
+    （形状 / 锁定位 / 三段文案），参数 / 授予表 / 条件闭包里的差异它看不见，所以「复用」是**上限**。
+    三个锚点各钉一端：换文案 = 复用；声明面逐字同 = 同文对；形状不同构 = 不可复用。
+    """
+    _import_tools()
+    import similar_skills
+
+    from sgs.skills.reuse import REUSE
+
+    disagreements = [
+        f"{fresh}: 表里是「{entry.tier}」、判定是"
+        f"「{similar_skills.reuse_verdict(entry.source, fresh).tier}」"
+        for fresh, entry in REUSE.items()
+        if not similar_skills.reuse_verdict(entry.source, fresh).reusable
+    ]
+    assert not disagreements, "登记为复用、判定却说不可复用：\n" + "\n".join(
+        f"  - {line}" for line in disagreements
+    )
+    assert similar_skills.reuse_verdict("hero.zhouyu.yingzi", "hero.sunce.yingzi").tier == "复用"
+    assert similar_skills.reuse_verdict("hero.sunce.zhiba", "hero.jie_sunce.zhiba").tier == "同文对"
+    assert similar_skills.reuse_verdict("hero.sunce.hunzi", "hero.sunce.yingzi").tier == "不可复用"
+
+
 # ---------------------------------------------------------------------------
 # 7. 入口 skill（`/hero-skill`）住在本仓：存在性 / 锚点 / 判据版本都是硬约束
 # ---------------------------------------------------------------------------

@@ -13,7 +13,16 @@
     .venv/bin/python tools/similar_skills.py --flow seats,option,cards
     .venv/bin/python tools/similar_skills.py --modifier COUNT_LIMIT --hook DAMAGE_AFTER_TAKE
 
+    # 复用判定（`skill-authoring.md` §3.4 的入口）：这条技能能不能直接复用某条现成的
+    .venv/bin/python tools/similar_skills.py --reuse hero.zhouyu.yingzi                       # 报可复用面
+    .venv/bin/python tools/similar_skills.py --reuse hero.zhouyu.yingzi --as hero.sunce.yingzi  # 逐项比
+
 打分是**可解释的加权和**（不是黑箱）：每一分都能在输出的 `+` 列表里看到来源。只读、确定性。
+
+`--reuse` 的**视野边界**（写在这里是为了让人别把结论读大）：它比的是**声明面**——形状指纹、
+锁定位、`requirement` / `step_requirements` / `option_descriptions` 三段文案。
+**参数 / 授予表 / 条件闭包里的差异它看不见**（那些在工厂函数里），所以「复用」是**上限**：
+真有参数差异就人工降为「小改」，并把差异写进票面。
 """
 
 from __future__ import annotations
@@ -27,7 +36,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dump_catalog import SkillShape, collect  # noqa: E402
 
-__all__ = ["Scored", "rank", "main"]
+from sgs.skills.reuse import REUSE_TIER, SAME_TEXT_TIER, TWEAK_TIER  # noqa: E402
+
+NOT_REUSABLE = "不可复用"
+"""判定结果里的第四档：形状不同构 ⇒ 快速通道关闭，回六问（`skill-authoring.md` §3.4）。"""
+
+__all__ = ["ReuseVerdict", "Scored", "NOT_REUSABLE", "rank", "reuse_verdict", "main"]
 
 # 权重：改了这些数就改了"像"的定义，故集中在一处并写清理由。
 # 时机 / 接缝最贵（它们决定"什么时候被叫起来"，选错就要换原语）；
@@ -136,11 +150,101 @@ def rank(
     return tuple(scored[:limit])
 
 
+@dataclass(frozen=True)
+class ReuseVerdict:
+    """`--reuse --as` 的判定结果：档位 + 看得见的差异 + 形状指纹。"""
+
+    source: str
+    fresh: str
+    tier: str
+    shape: str
+    differences: tuple[str, ...]
+
+    @property
+    def reusable(self) -> bool:
+        """形状同构就算可复用（「复用」是上限，参数面要靠人工降档）。"""
+        return self.tier != NOT_REUSABLE
+
+
+def reuse_verdict(source_id: str, fresh_id: str) -> ReuseVerdict:
+    """判 ``fresh_id`` 能不能算 ``source_id`` 的复用，并给出档位与差异清单。
+
+    判据只在**声明面**（形状指纹 + 锁定位 + 三段文案）。参数 / 授予表 / 条件闭包里的差异
+    它在结构上看不见——所以「复用」是**上限**，不是"一定只改了文案"。
+    """
+    from sgs.skills import CATALOG
+
+    for skill_id in (source_id, fresh_id):
+        if skill_id not in CATALOG:
+            raise SystemExit(f"没有这条技能：{skill_id}")
+    shapes = {shape.skill_id: shape for shape in collect(include_equipment=False)}
+    base_shape, fresh_shape = shapes.get(source_id), shapes.get(fresh_id)
+    if base_shape is None or fresh_shape is None:
+        raise SystemExit("这条技能没有形状指纹（装备技能请走 --like）")
+    base, fresh = CATALOG[source_id], CATALOG[fresh_id]
+    shape = fresh_shape.fingerprint()
+    if base_shape.fingerprint() != shape:
+        return ReuseVerdict(
+            source_id,
+            fresh_id,
+            NOT_REUSABLE,
+            shape,
+            (f"形状不同构：{base_shape.fingerprint()} ≠ {shape}",),
+        )
+    differences: list[str] = []
+    if base.locked != fresh.locked:
+        differences.append(f"锁定位 {base.locked} → {fresh.locked}")
+    if base.requirement != fresh.requirement:
+        differences.append("requirement 文案不同")
+    if base.step_requirements != fresh.step_requirements:
+        differences.append("step_requirements 不同")
+    if base.option_descriptions != fresh.option_descriptions:
+        differences.append("option_descriptions 不同")
+    if not differences:
+        tier = SAME_TEXT_TIER
+    elif base.locked != fresh.locked:
+        tier = TWEAK_TIER
+    else:
+        tier = REUSE_TIER
+    return ReuseVerdict(source_id, fresh_id, tier, shape, tuple(differences))
+
+
+def _run_reuse(source_id: str, fresh_id: str | None) -> int:
+    """`--reuse` 的两种用法：只给源 ⇒ 报"可复用面"；给了 `--as` ⇒ 逐项判档。"""
+    if fresh_id is None:
+        shapes = {shape.skill_id: shape for shape in collect(include_equipment=False)}
+        shape = shapes.get(source_id)
+        if shape is None:
+            raise SystemExit(f"没有这条技能（或它没有形状指纹）：{source_id}")
+        print(f"可复用面：{source_id}")
+        print(f"  形状：{shape.fingerprint()}")
+        print("  下一步：写好新声明后跑 --reuse <源 id> --as <新 id> 逐项判档")
+        return 0
+
+    verdict = reuse_verdict(source_id, fresh_id)
+    print(f"复用判定：{verdict.fresh} ← {verdict.source}")
+    print(f"  档位：{verdict.tier}")
+    print(f"  形状：{verdict.shape}" + ("（同构）" if verdict.reusable else ""))
+    if verdict.differences:
+        print("  差异：")
+        for line in verdict.differences:
+            print(f"    - {line}")
+    else:
+        print("  差异：无（声明面逐字相同）")
+    if not verdict.reusable:
+        print("  → 快速通道关闭：回 skill-authoring.md §2 六问")
+        return 3
+    print("  视野：参数 / 授予表 / 条件闭包**看不见**；有差异 ⇒ 人工降为「小改」并把差异写进 note")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="相似技能反查（只读）：按形状给库里最像的几条排序。",
+        description="相似技能反查（只读）：按形状给库里最像的几条排序；`--reuse` 判能不能复用。",
     )
     parser.add_argument("--like", help="以库里这条技能为参照（如 hero.jie_sunshangxiang.jieyin）")
+    parser.add_argument("--reuse", help="复用判定：这条现成技能能不能直接复用（`skill-authoring.md` §3.4）")
+    parser.add_argument("--as", dest="fresh", help="与新写的这条技能逐项比（配合 --reuse）")
     parser.add_argument("--hook", action="append", default=[], help="时机名（可重复）")
     parser.add_argument("--seam", action="append", default=[], help="接缝名（可重复）")
     parser.add_argument("--modifier", action="append", default=[], help="修饰点名（可重复）")
@@ -153,9 +257,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=5, help="最多输出几条（缺省 5）")
     args = parser.parse_args(argv)
 
+    if args.reuse:
+        return _run_reuse(args.reuse, args.fresh)
+
     shapes = collect(include_equipment=False)
     if not args.like and not (args.hook or args.seam or args.modifier or args.step or args.flow):
-        parser.error("至少给一个形状来源：--like，或 --hook / --seam / --modifier / --step / --flow")
+        parser.error("至少给一个形状来源：--like / --reuse，或 --hook / --seam / --modifier / --step / --flow")
 
     scored = rank(
         shapes,

@@ -124,6 +124,7 @@ tier_patterns() {
         'tests/test_source_discipline.py' \
         'tests/test_ai_features.py' \
         'tests/test_skills.py' \
+        'tests/test_skill_reuse.py' \
         'tests/test_character_facts.py' \
         'tests/test_skill_activations.py' \
         'tests/test_skill_flow.py' \
@@ -172,6 +173,7 @@ tier_patterns() {
         'tests/test_script_content.py' \
         'tests/test_script_growth.py' \
         'tests/test_pool_census.py' \
+        'tests/test_hero_add_closeout.py' \
         'tests/data/test_*.py'
       ;;
     static)
