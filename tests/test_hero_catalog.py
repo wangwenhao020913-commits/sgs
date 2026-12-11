@@ -133,6 +133,11 @@ SP10_HEROES = load_heroes("sp10")
 同一姿态（独立系列包、单独一表、版本字段 ``sp10``、显示名不加后缀）；首个载体 = 张翼
 【执义】。"""
 
+SP6_HEROES = load_heroes("sp6")
+"""**SP武将组6** 那一份（sp6-quyi 票 01 起）：与 ``sp1`` / ``sp5`` / ``sp8`` / ``sp10`` /
+``sp12`` 同一姿态（独立系列包、单独一表、版本字段 ``sp6``、显示名不加后缀）；首个载体 =
+麹义【伏骑】【骄恣】。"""
+
 SP1_HEROES = load_heroes("sp1")
 """**SP武将组1** 那一份（sp1-sunshangxiang-maliang 票 01 起）：与 ``sp5`` / ``sp8`` 同一姿态
 （独立系列包、单独一表、版本字段 ``sp1``、显示名不加版本后缀）；首个载体 = 马良
@@ -310,6 +315,7 @@ SP5_ENABLED = tuple(hero.id for hero in SP5_HEROES.heroes if hero.enabled)
 SP8_ENABLED = tuple(hero.id for hero in SP8_HEROES.heroes if hero.enabled)
 SP12_ENABLED = tuple(hero.id for hero in SP12_HEROES.heroes if hero.enabled)
 SP10_ENABLED = tuple(hero.id for hero in SP10_HEROES.heroes if hero.enabled)
+SP6_ENABLED = tuple(hero.id for hero in SP6_HEROES.heroes if hero.enabled)
 SP1_ENABLED = tuple(hero.id for hero in SP1_HEROES.heroes if hero.enabled)
 YIJIANG_2014_MOBILE_ENABLED = tuple(
     hero.id for hero in YIJIANG_2014_MOBILE_HEROES.heroes if hero.enabled
@@ -491,9 +497,10 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 306 → 308；装备 22 不变）。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
-    assert len(CATALOG) == 368
+    # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
+    assert len(CATALOG) == 370
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 328
+    assert len(heroes) == 330
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -531,6 +538,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             SP8_HEROES,
             SP12_HEROES,
             SP10_HEROES,
+            SP6_HEROES,
             SP1_HEROES,
             YIJIANG_2014_MOBILE_HEROES,
             SHAN_HEROES,
@@ -593,7 +601,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
-    assert len(expected) == 328
+    assert len(expected) == 330
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -617,6 +625,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(SP8_ENABLED)
         | set(SP12_ENABLED)
         | set(SP10_ENABLED)
+        | set(SP6_ENABLED)
         | set(SP1_ENABLED)
         | set(SHAN_ENABLED)
         | set(SHIJI_ZHI_ENABLED)
@@ -2468,6 +2477,14 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             _yijue_mark_cancel(state, ME, 0)
         return state
 
+    if skill_id == "hero.quyi.jiaozi":
+        # sp6-quyi 票 01：【骄恣】的正面对照要"我的手牌数为全场唯一最多"——默认局面里
+        # ME 手牌为空、座位 0 有一张（并列不是唯一最多）⇒ 单独给一份"我比谁都多"的局面。
+        return build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec(hand=(_PROBE_SOURCE_CARD,)), SeatSpec()],
+        )
+
     if skill_id == "hero.wangyuanji.shangjian":
         # sp12-wangyuanji 票 01：【尚俭】的条件读"本回合已失去的牌数"（per-instance 位段），
         # 没有实例时写不进去 ⇒ 合成局面让 ME 持有王元姬，并先记 2 张（体力 3 ⇒ 成立）。
@@ -3048,6 +3065,22 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME),
             _HookFrame(target=ME, nature=DamageNature.THUNDER),
         ),
+        # sp6-quyi 票 01：麹义【伏骑】（我用的【杀】/普通锦囊 ∧ 目标到我的距离为 1）/
+        # 【骄恣】（我造成 / 我受到 ∧ 我的手牌数为全场唯一最多）。
+        "hero.quyi.fuqi": (
+            _HookFrame(
+                source=ME,
+                card=CardRef(
+                    card_id=_PROBE_PROCESSING_SLASH,
+                    type="slash",
+                    name="杀",
+                    suit="spade",
+                    rank=7,
+                ),
+                targets=(OTHER,),
+            ),
+        ),
+        "hero.quyi.jiaozi": (_HookFrame(source=ME), _HookFrame(target=ME)),
         "hero.shen_machao.tingwei": (
             _HookFrame(
                 source=ME,
@@ -4519,6 +4552,9 @@ SKILL_SHAPE: dict[str, str] = {
     # 它的执行形状）；【义绝】= 锁定技 + 三条强制钩子、没有流水线 ⇒ 按类型单列「锁定技」格。
     "hero.mou_guanyu.wusheng": "转化技",
     "hero.mou_guanyu.yijue": "锁定技",
+    # sp6-quyi 票 01：SP武将组6·麹义两条（都是锁定技、零询问面、无流水线）。
+    "hero.quyi.fuqi": "锁定技",
+    "hero.quyi.jiaozi": "锁定技",
     "hero.zhong_hui.quanji": "零步技能",
     "hero.zhong_hui.zili": "觉醒技",
     "hero.zhong_hui.paiyi": "零步技能",
@@ -5400,7 +5436,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # shan-shenzhaoyun 票 08a：神赵云【绝境】（锁定技、无流水线）⇒ 76 → 77。
     # sp12-wangyuanji 票 01：王元姬【谦冲】/【尚俭】/ ☆【帷幕】三条锁定技 ⇒ 79 → 82。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技 + 结束阶段流水线）⇒ 82 → 83。
-    "锁定技": 83,
+    # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 83 → 85。
+    "锁定技": 85,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5653,7 +5690,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 368
+    # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 370
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5977,7 +6015,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
     # sp10-zhangyi 票 01：张翼【执义】按形态表单列（锁定技 + 流水线）⇒ 外 153 → 154。
-    assert len(outside) == 154
+    # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 外 154 → 156。
+    assert len(outside) == 156
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

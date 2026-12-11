@@ -575,6 +575,8 @@ EXPECTED_PACK_ORDER: tuple[str, ...] = (
     # sp10-zhangyi 票 01：SP武将组10（张翼【执义】）——与 sp1 / sp5 / sp8 / sp12 同一姿态，
     # 追加在装载序**末位**（既有包的并集位置不变 ⇒ 固定种子配将结果不动）。
     "sp10",
+    # sp6-quyi 票 01：SP武将组6（麹义【伏骑】【骄恣】）——同样追加在**末位**。
+    "sp6",
 )
 """扩展武将包的**装载序快照**（`sgs.data.loader:HERO_SUPPLEMENT_PACK_IDS`，全仓唯一一处）。
 

@@ -542,6 +542,16 @@ SITES: dict[Site, Rule] = {
         "势钟会【克昌】2 级：自己使用的【杀】不可被响应（全场档、不传 target；"
         "bingshi-shi-zhonghui 票 12，样板 = 界黄盖【诈降】）",
     ),
+    (
+        "src/sgs/skills/hero_sp6.py",
+        "_fuqi_effect",
+        UNRESPONSIVE_TOKEN,
+        "add_tag(frame, Tag.UNRESPONSIVE, target=target)",
+    ): Rule(
+        "response-window-not-produced",
+        1,
+        "SP武将组6·麹义【伏骑】：到麹义距离为 1 的目标不能响应此牌（逐座位档；sp6-quyi 票 01）",
+    ),
     # ---- 机制读取方（不是新站点：引擎按层消费符号的那几处）----
     (
         "src/sgs/effects/actions.py",
@@ -568,21 +578,55 @@ SITES: dict[Site, Rule] = {
         "src/sgs/engine/steps.py",
         "resolve_before_effect",
         UNRESPONSIVE_TOKEN,
-        "if has_tag(frame, Tag.UNRESPONSIVE, target=target):",
+        "frame, Tag.UNRESPONSIVE, target=target",
     ): Rule(
         MECHANISM,
         1,
-        "第 4 层：生效前窗口见到『不可响应』就不发无懈询问（既有读取面）",
+        "第 4 层：生效前窗口见到『不可响应』就跳过窗口（既有读取面；sp6-quyi 票 01 起"
+        "**不再**对收集式无懈窗口整窗跳过——那一档交给 `_collected_response_window` 逐座位读）",
+    ),
+    (
+        "src/sgs/engine/steps.py",
+        "_collected_response_window",
+        UNRESPONSIVE_TOKEN,
+        "if has_tag(frame, Tag.UNRESPONSIVE, target=asker):",
+    ): Rule(
+        MECHANISM,
+        1,
+        "第 4 层：无懈窗口逐询问者读**逐座位档**（sp6-quyi 票 01 / Q4：被【伏骑】封住的座位"
+        "不能出无懈，其他座位照常）",
     ),
     (
         "src/sgs/effects/ops.py",
         "resolve_duel",
         UNRESPONSIVE_TOKEN,
-        "if has_tag(frame, Tag.UNRESPONSIVE):",
+        "if has_tag(frame, Tag.UNRESPONSIVE, target=turn):",
     ): Rule(
         MECHANISM,
         1,
-        "第 4 层：决斗见到**全场档**『不可响应』就不发【杀】响应询问（本票新增的读取面；逐目标档不读）",
+        "第 4 层：决斗见到『不可响应』就不发【杀】响应询问（sp6-quyi 票 01 起带 `target=` 读，"
+        "全场档与逐座位档共用同一处）",
+    ),
+    (
+        "src/sgs/effects/ops.py",
+        "_resist_or_damage",
+        UNRESPONSIVE_TOKEN,
+        "if has_tag(frame, Tag.UNRESPONSIVE, target=target):",
+    ): Rule(
+        MECHANISM,
+        1,
+        "第 4 层：南蛮 / 万箭见到『不可响应』就不发打出询问、直接落下伤害（sp6-quyi 票 01 / Q4）",
+    ),
+    (
+        "src/sgs/effects/ops.py",
+        "resolve_borrowed_sword",
+        UNRESPONSIVE_TOKEN,
+        "if has_tag(frame, Tag.UNRESPONSIVE, target=holder):",
+    ): Rule(
+        MECHANISM,
+        1,
+        "第 4 层：借刀杀人见到『不可响应』就不发使用【杀】的询问、直接交出武器"
+        "（sp6-quyi 票 01 / Q3）",
     ),
     # ---- 不是四层（同一机制符号，语义相反）----
     (

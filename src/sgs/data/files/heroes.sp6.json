@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "pack_id": "sp6",
+  "heroes": [
+    {
+      "id": "quyi",
+      "name": "麹义",
+      "true_name": "麹义",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "sp6",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "fuqi",
+          "name": "伏骑",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jiaozi",
+          "name": "骄恣",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

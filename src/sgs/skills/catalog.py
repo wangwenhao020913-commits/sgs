@@ -6840,6 +6840,10 @@ from .hero_jiangxing import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_feng_simayi import (  # noqa: E402  （末尾 import 是刻意的）
     feng_simayi_skill_definitions,
 )
+# SP武将组6·麹义（sp6-quyi 票 01）：【伏骑】（帧标签，逐座位档）/【骄恣】（两条强制加伤钩子）。
+from .hero_sp6 import (  # noqa: E402  （末尾 import 是刻意的）
+    quyi_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -7027,6 +7031,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *jiangxing_skill_definitions(),
             # 自制包·锋·司马懿（feng-simayi 票 01）：【鹰视】/【锋藏】/【覆朝】。
             *feng_simayi_skill_definitions(),
+            # SP武将组6·麹义（sp6-quyi 票 01）：【伏骑】/【骄恣】。
+            *quyi_skill_definitions(),
     )
 )
 

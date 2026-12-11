@@ -568,15 +568,17 @@ def resolve_duel(host: Any, frame: Frame) -> Any:
         target=designated,
         role=responder_role(turn, designated),
     )
-    if has_tag(frame, Tag.UNRESPONSIVE):
+    if has_tag(frame, Tag.UNRESPONSIVE, target=turn):
         # **响应窗口不产生**（M6 票 07 的否定分类第 4 层）：这张【决斗】整次使用被标成
-        # "不可响应"（界貂蝉【离间】挂的是**全场档**），故轮到谁打【杀】都不问——当前
-        # 响应方直接判负、受到对方 1 点伤害。这与"被抵消"不同：决斗**照常结算**，只是
-        # 它的响应窗口整个不产生。
+        # "不可响应"（界貂蝉【离间】/ SP 刘琦【问计】挂的是**全场档**），故轮到谁打【杀】
+        # 都不问——当前响应方直接判负、受到对方 1 点伤害。这与"被抵消"不同：决斗**照常
+        # 结算**，只是它的响应窗口整个不产生。
         #
-        # 只读**全场档**（不带 ``target=``）：逐目标档是"这个目标不能出【闪】"的【铁骑】
-        # 语义（挂在【杀】的目标上），不能被读成"整场决斗不许出【杀】"——否则【铁骑】
-        # 在【决斗】使用上被误触发时（它的触发条件只看时机、不看牌名）会静默改写决斗。
+        # **带 `target=` 读**（sp6-quyi 票 01 / Q4）：同一枚标签的逐座位档 = "这个座位不能
+        # 响应这一次使用"（【伏骑】把距离 1 的目标逐个标上）。全场档在 ``has_tag`` 带
+        # ``target=`` 时**也算命中** ⇒ 整场不可响应的结论逐字不变；而【铁骑】/【烈弓】的
+        # 逐目标档只会在【杀】的帧上出现（它们只看时机内的牌型），不会落到决斗上。
+
         _push_damage(host, frame, source=other, target=turn, amount=DUEL_DAMAGE)
         return None
     control, satisfied, produced = host.advance_provider(
@@ -752,6 +754,14 @@ def resolve_borrowed_sword(host: Any, frame: Frame) -> Any:
         # 武器交给存活的使用者。走同一扇 ``ask_respond`` 拿哨兵——引擎闸对窗口外的死者
         # 返回 ``Cancelled`` 且不落询问记录，不在这里另造一个"假的 Pass"。
         return host.ask_respond(frame, holder, Timing.RESOLVE_AFTER_EFFECT, ctx)
+    if has_tag(frame, Tag.UNRESPONSIVE, target=holder):
+        # **响应窗口不产生**（否定第 4 层；sp6-quyi 票 01 / Q3）：持刀者不能**使用**【杀】
+        # 响应这张借刀 ⇒ 与"a 不可行"同一出口：不问、直接走 b（把武器交给使用者）。
+        # 全档（【问计】/界【离间】）与逐座位档（【伏骑】）都用 ``has_tag(..., target=)``
+        # 一次读全：前者人人命中、后者只命中被标的那几个座位。
+        # 放在候选预览**之前**：被禁的座位连"a 面"都不该看到（选不出【杀】的影子）。
+        frame.data[_BORROWED_SWORD_RESOLVED] = _BORROWED_SWORD_HAND_OVER
+        return _hand_over_weapon(host, frame, holder=holder, source=source)
     offers = [
         action
         for action in host.respond_candidates(holder, ctx)
@@ -837,6 +847,15 @@ def _resist_or_damage(
     （短路式），代打是真打出。
     """
     target = host.current_target(frame)
+    if has_tag(frame, Tag.UNRESPONSIVE, target=target):
+        # **响应窗口不产生**（否定第 4 层；sp6-quyi 票 01 / Q4）：这个座位不能打出这张牌
+        # ⇒ 与它答 ``Pass`` 逐字相同（受到 1 点伤害）。**必须在**提供者重入之前判：被禁
+        # 的座位从来没有被问过，也就不可能有 in-flight 的提供者；放在这里同时挡住
+        # "提供者为它代打"这条路（【激将】/【蛊惑】一类），与【决斗】那处同一姿态。
+        _push_damage(
+            host, frame, source=frame.data["source"], target=target, amount=amount
+        )
+        return None
     control, satisfied, produced = host.advance_provider(
         frame, Timing.RESOLVE_AFTER_EFFECT
     )

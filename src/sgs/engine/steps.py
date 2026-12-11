@@ -886,9 +886,16 @@ def resolve_before_effect(host: FrameHost, frame: Frame) -> Control:
     control = _open_response_window(host, frame)
     if control is not None:
         return control
-    if has_tag(frame, Tag.UNRESPONSIVE, target=target):
+    if window is not ResponseWindow.NULLIFY and has_tag(
+        frame, Tag.UNRESPONSIVE, target=target
+    ):
         # 帧标签只负责"跳过本窗口"（票 08 §要做什么 6）：窗口该不该存在仍由行为表决定，
         # 被【铁骑】判红的目标这里**不发任何询问**（【八卦阵】一类的"视为使用【闪】"也一并封）。
+        #
+        # **收集式无懈窗口不走这条捷径**（sp6-quyi 票 01 / Q4）：那一扇窗口的应答者是
+        # **全体存活座位**，整窗跳过会把"没被封的角色"的无懈一起封掉。逐座位档
+        # （`has_tag(..., target=asker)`）由 :func:`_collected_response_window` 逐个询问者
+        # 跳；全场档在那里同样"人人命中" ⇒ 结论与整窗跳过逐字相同。
         frame.data["canceled"] = False
         return None
     if window is ResponseWindow.DODGE:
@@ -1133,6 +1140,13 @@ def _collected_response_window(host: FrameHost, frame: Frame, target: int) -> Co
     while frame.data["response_next"] < len(askers):
         index = frame.data["response_next"]
         asker = askers[index]
+        if has_tag(frame, Tag.UNRESPONSIVE, target=asker):
+            # **逐座位档**的"这一次使用不可响应"（sp6-quyi 票 01 / Q4）：这个座位不能出
+            # 无懈，跳过它——语义与它答 ``Pass`` 逐字相同（不声明、不耗牌、不压帧），
+            # 其余座位照常被问。全场档在这里也命中（``has_tag`` 带 target 时全场档算命中），
+            # 故【问计】/界【离间】一类"整次使用不可响应"的结论不变。
+            frame.data["response_next"] = index + 1
+            continue
         # 提供者可能跨多次重入（扣置搬牌 / 逐座位质疑 / 扣体力压子帧）：先接着走。
         control, satisfied, produced = host.advance_provider(
             frame, Timing.RESOLVE_BEFORE_EFFECT
