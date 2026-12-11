@@ -6699,6 +6699,9 @@ from .hero_sp5 import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_sp8 import (  # noqa: E402  （末尾 import 是刻意的）
     liuyan_skill_definitions,
 )
+from .hero_sp12 import (  # noqa: E402  （末尾 import 是刻意的）
+    wangyuanji_skill_definitions,
+)
 from .hero_sp1 import (  # noqa: E402  （末尾 import 是刻意的）
     sp1_skill_definitions,
 )
@@ -6915,6 +6918,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *sp5_skill_definitions(),
             *sp1_skill_definitions(),
             *liuyan_skill_definitions(),
+            # sp12-wangyuanji 票 01：SP武将组12·王元姬【谦冲】【尚俭】+ ☆【帷幕】
+            # （☆【明哲】在 D 族那一份里）。
+            *wangyuanji_skill_definitions(),
             *zuoci_skill_definitions(),
             *bingshi_jie_skill_definitions(),
             *sidi_skill_definitions(),

@@ -60,12 +60,16 @@ def _skill(skill_id: str):
 def test_the_bingshi_shi_pack_is_registered_before_later_packs():
     """新包**追加在末位**：既有包的并集位置不变，固定种子配将结果不动（§1）。
 
-    xing-ganning 票 03 起末位是「将星独具武将组2」（``jiangxing``）：本包的并集位置
-    因此必须仍在它之前，且只声明一次（"末位"这条断言随下一个新包下传）。
+    末位包**随每个新包下传**（本仓既定的"传棒"写法）：xing-ganning 票 03 起是
+    「将星独具武将组2」（``jiangxing``），sp12-wangyuanji 票 01 起换成「SP武将组12」
+    （``sp12``）——本包只要仍在它之前、且只声明一次。
     """
     assert HERO_SUPPLEMENT_PACK_IDS.count(PACK) == 1, "同一个包只声明一次"
     assert HERO_SUPPLEMENT_PACK_IDS.index(PACK) < HERO_SUPPLEMENT_PACK_IDS.index("jiangxing")
-    assert "jiangxing" == HERO_SUPPLEMENT_PACK_IDS[-1], "本票起的末位包 = 将星独具武将组2"
+    assert HERO_SUPPLEMENT_PACK_IDS.index("jiangxing") < HERO_SUPPLEMENT_PACK_IDS.index(
+        "sp12"
+    ), "后追加的包必须排在既有包之后（并集位置不变）"
+    assert "sp12" == HERO_SUPPLEMENT_PACK_IDS[-1], "当前末位包 = SP武将组12"
 
     table = load_heroes(PACK)
     assert table.pack_id == PACK

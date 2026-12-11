@@ -123,6 +123,11 @@ SP8_HEROES = load_heroes("sp8")
 """**SP武将组8** 那一份（sp8-liuyan 票 01 起）：与 ``sp5`` 同一姿态（独立系列包、单项表、
 版本字段 ``sp8``、显示名不加后缀）；首个载体 = 刘焉【图射】【立牧】。"""
 
+SP12_HEROES = load_heroes("sp12")
+"""**SP武将组12** 那一份（sp12-wangyuanji 票 01 起）：与 ``sp5`` / ``sp8`` 同一姿态（独立
+系列包、单独一表、版本字段 ``sp12``、显示名不加后缀）；首个载体 = 王元姬【谦冲】【尚俭】
++ 两条视为拥有的 ☆ 派生（【帷幕】【明哲】）。"""
+
 SP1_HEROES = load_heroes("sp1")
 """**SP武将组1** 那一份（sp1-sunshangxiang-maliang 票 01 起）：与 ``sp5`` / ``sp8`` 同一姿态
 （独立系列包、单独一表、版本字段 ``sp1``、显示名不加版本后缀）；首个载体 = 马良
@@ -298,6 +303,7 @@ JIE_YIJIANG_2014_MOBILE_ENABLED = tuple(
 )
 SP5_ENABLED = tuple(hero.id for hero in SP5_HEROES.heroes if hero.enabled)
 SP8_ENABLED = tuple(hero.id for hero in SP8_HEROES.heroes if hero.enabled)
+SP12_ENABLED = tuple(hero.id for hero in SP12_HEROES.heroes if hero.enabled)
 SP1_ENABLED = tuple(hero.id for hero in SP1_HEROES.heroes if hero.enabled)
 YIJIANG_2014_MOBILE_ENABLED = tuple(
     hero.id for hero in YIJIANG_2014_MOBILE_HEROES.heroes if hero.enabled
@@ -478,9 +484,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 299 → 301）；shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347
     # （武将技 306 → 308；装备 22 不变）。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
-    assert len(CATALOG) == 361
+    assert len(CATALOG) == 365
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 321
+    assert len(heroes) == 325
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -516,6 +522,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             JIE_YIJIANG_2014_MOBILE_HEROES,
             SP5_HEROES,
             SP8_HEROES,
+            SP12_HEROES,
             SP1_HEROES,
             YIJIANG_2014_MOBILE_HEROES,
             SHAN_HEROES,
@@ -577,7 +584,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
-    assert len(expected) == 321
+    assert len(expected) == 325
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -599,6 +606,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(JIE_YIJIANG_2014_MOBILE_ENABLED)
         | set(SP5_ENABLED)
         | set(SP8_ENABLED)
+        | set(SP12_ENABLED)
         | set(SP1_ENABLED)
         | set(SHAN_ENABLED)
         | set(SHIJI_ZHI_ENABLED)
@@ -2443,6 +2451,16 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             _yijue_mark_cancel(state, ME, 0)
         return state
 
+    if skill_id == "hero.wangyuanji.shangjian":
+        # sp12-wangyuanji 票 01：【尚俭】的条件读"本回合已失去的牌数"（per-instance 位段），
+        # 没有实例时写不进去 ⇒ 合成局面让 ME 持有王元姬，并先记 2 张（体力 3 ⇒ 成立）。
+        from sgs.skills.hero_sp12 import SHANGJIAN, _SHANGJIAN_LOST_SHIFT, _write
+
+        state = _probe_state()
+        state.player(ME).hero = "wangyuanji"
+        _write(state, ME, SHANGJIAN, set_mask=2 << _SHANGJIAN_LOST_SHIFT)
+        return state
+
     if skill_id in ("hero.shen_zhaoyun.juejing", "hero.shen_zhaoyun.longhun"):
         # shan-shenzhaoyun 票 08a：ME 要真的持有神赵云（【龙魂】的归属判据读
         # `conversion_skill_ids` 的存活实例；【绝境】的濒死条件只要 `hp > 0`）。
@@ -3288,7 +3306,91 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # zhugejin-sp-mou 票 01：诸葛瑾两条——【弘援】的条件只读"轮到我的摸牌阶段 + 付得起"，
         # 【明哲】读本次移动的载荷（回合外 ∧ 红色牌 ∧ 原因 = 弃置）。
         "hero.zhugejin.hongyuan": (_HookFrame(),),
+        # 2026-12-16 收口：明哲改成三条腿（使用 / 打出 / 弃置），故三个带条件钩子各一帧。
+        # 前两帧 = 从手牌用出 / 打出一张红色牌（`from_hand` 是「失去」的准入）；第三帧 =
+        # 别人拆掉我的红色牌（弃置形态的失去）。
         "hero.zhugejin.mingzhe": (
+            _HookFrame(
+                source=ME,
+                **{
+                    "from_hand": True,
+                    "card": state.card(
+                        next(
+                            card.card_id
+                            for card in _probe_state().cards
+                            if card.color is Color.RED
+                        )
+                    ),
+                },
+            ),
+            _HookFrame(
+                source=ME,
+                **{
+                    "from_hand": True,
+                    "card": state.card(
+                        next(
+                            card.card_id
+                            for card in _probe_state().cards
+                            if card.color is Color.RED
+                        )
+                    ),
+                },
+            ),
+            _HookFrame(
+                **{
+                    MOVE_EVENT_KEY: MoveEvent(
+                        cards=(state.refs(
+                            (next(
+                                card.card_id
+                                for card in _probe_state().cards
+                                if card.color is Color.RED
+                            ),)
+                        )[0],),
+                        from_zone=ZoneRef(Zone.HAND, ME),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=ME,
+                        after_holder=None,
+                        actor=ME,
+                    )
+                }
+            ),
+        ),
+        # sp12-wangyuanji 票 01：王元姬三条带条件的钩子。
+        # - 【谦冲】② = **我的**出牌阶段开始（帧的 source 是我）∧ ① 不成立（基准局面 ME
+        #   没有装备 ⇒ 空集不算"均为"）；持有者换成座位 2 后 source 对不上 ⇒ 假。
+        # - 【尚俭】= 本回合失去 2 张 ≤ 体力 3（正面局面见 :func:`_probe_state_for`）；
+        #   持有者换成座位 2 后读的是别人的位段（0 张）⇒ 假。
+        # - ☆【明哲】= 与 SP诸葛瑾【明哲】**同一个条件对象**：本次移动在回合外失去红色牌。
+        "hero.wangyuanji.qianchong": (_HookFrame(source=ME),),
+        "hero.wangyuanji.shangjian": (_HookFrame(),),
+        "hero.wangyuanji.mingzhe": (
+            _HookFrame(
+                source=ME,
+                **{
+                    "from_hand": True,
+                    "card": state.card(
+                        next(
+                            card.card_id
+                            for card in _probe_state().cards
+                            if card.color is Color.RED
+                        )
+                    ),
+                },
+            ),
+            _HookFrame(
+                source=ME,
+                **{
+                    "from_hand": True,
+                    "card": state.card(
+                        next(
+                            card.card_id
+                            for card in _probe_state().cards
+                            if card.color is Color.RED
+                        )
+                    ),
+                },
+            ),
             _HookFrame(
                 **{
                     MOVE_EVENT_KEY: MoveEvent(
@@ -4452,6 +4554,16 @@ SKILL_SHAPE: dict[str, str] = {
     # sp8-liuyan 票 04：【立牧】从"零步 + 手写选牌"改成**一步选牌**（方片牌的花色白名单）
     # ⇒ A 族 + 非空流水线 = 「主动技能」（与【国色】同一次统一）。
     "hero.liuyan.limu": "主动技能",
+    # sp12-wangyuanji 票 01：王元姬四条——
+    # 【谦冲】= 锁定技（派生源 + 「出牌阶段开始时」的选项步 + 两条修饰器）⇒ 「锁定技」格
+    # （与【崩坏】同一姿态：锁定 + 非空流水线，锁定按**类型**单列一格）；
+    # 【尚俭】= 锁定技（三条钩子、没有流水线）⇒ 「锁定技」格；
+    # ☆【帷幕】= 锁定技（纯 `TARGET_POOL` 修饰器）⇒ 「锁定技」格；
+    # ☆【明哲】= D 族【明哲】的 `MoveAfterSkill` 零步流水线（`steps=()`）⇒ 「零步技能」格。
+    "hero.wangyuanji.qianchong": "锁定技",
+    "hero.wangyuanji.shangjian": "锁定技",
+    "hero.wangyuanji.weimu": "锁定技",
+    "hero.wangyuanji.mingzhe": "零步技能",
     # bingshi-jie 票 01：势赵云【武翊】= A 族 + 一条座位步流水线，但同一条声明还带三条
     # 强制钩子（计数 / 手牌回填）⇒ 机械谓词与界【渐营】同形，落「触发技能」格（一格一技）。
     "hero.shi_zhaoyun.wuyi": "触发技能",
@@ -5131,7 +5243,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 住 effect）⇒ 62 → 63。
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
-    "零步技能": 76,
+    # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
+    "零步技能": 77,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -5193,7 +5306,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # bingshi-shi-zhonghui 票 12：势钟会【挟志】/【克昌】（锁定技、无流水线）⇒ 71 → 73。
     # sp1-xiahouba 票 01：夏侯霸【豹变】/ ☆【咆哮】⇒ 73 → 75。
     # shan-shenzhaoyun 票 08a：神赵云【绝境】（锁定技、无流水线）⇒ 76 → 77。
-    "锁定技": 79,
+    # sp12-wangyuanji 票 01：王元姬【谦冲】/【尚俭】/ ☆【帷幕】三条锁定技 ⇒ 79 → 82。
+    "锁定技": 82,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5443,7 +5557,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 361
+    assert len(SKILL_SHAPE) == len(CATALOG) == 365
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5620,6 +5734,7 @@ def test_the_target_pool_point_only_carries_legality_add_and_remove() -> None:
         "hero.jie_zhugeliang.kongcheng",
         "hero.luxun.qianxun",  # 不能成为【顺手牵羊】/【乐不思蜀】的目标
         "hero.jiaxu_mobile.weimu",  # 不能成为黑色锦囊牌的目标
+        "hero.wangyuanji.weimu",  # 同上（王元姬 ☆【帷幕】由【谦冲】① 视为拥有）
         "hero.lukang_mobile.qianjie",  # 不能成为延时锦囊牌的目标（bug-batch-2026q5 票 08）
         # 「北伐」（mou-jiangwei 票 01）：持标者使用牌时只能指定**该枚标记的来源**或自己
         # （剔除语义；D1-3 / D1-8 / D1-9 见 `06` 账本）。不是"放宽距离"那一半。
@@ -5664,6 +5779,9 @@ def test_the_range_exempt_point_carries_the_six_no_distance_consumers() -> None:
         # 无次数限制」（选定主公里以外的其他角色后、直至此阶段结束）——距离半边挂本挂点，
         # 次数半边挂 `COUNT_EXEMPT`；③ 的"不再成为目标"是剔除，住 `TARGET_POOL`。
         "hero.mou_guanyu.wusheng",
+        # sp12-wangyuanji 票 01：王元姬【谦冲】②「本阶段使用此类型的牌无距离限制」
+        # （Q1 = 本阶段；整桌存活座位追加进豁免集，按牌的大类判）。
+        "hero.wangyuanji.qianchong",
     }
 
 
@@ -5756,11 +5874,13 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 内 185 → 187；【鹰视】/【锋藏】没有流水线（形态按机械谓词落「多轮技能」）⇒ 外 133 → 135。
     # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽【武圣】（转化技）/【义绝】（锁定技）都按
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
-    assert len(inside) == 212
+    # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（零步流水线）在步骤语言内 ⇒ 内 212 → 213；
+    # 【谦冲】/【尚俭】/ ☆【帷幕】按形态表单列（锁定技 / 纯修饰器）⇒ 外 149 → 152。
+    assert len(inside) == 213
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
-    assert len(outside) == 149
+    assert len(outside) == 152
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

@@ -67,7 +67,17 @@ from typing import Any
 from sgs.data import Color, SkillType, card_category, hero_skill_id
 from sgs.effects import CarrierKind, locate
 from sgs.resolution import Control
-from sgs.state import Cause, CardRef, GameState, MoveReason, Pass, Phase, Zone, ZoneRef
+from sgs.state import (
+    Cause,
+    CardRef,
+    FrameKind,
+    GameState,
+    MoveReason,
+    Pass,
+    Phase,
+    Zone,
+    ZoneRef,
+)
 from sgs.timing import Timing
 
 from .catalog import (
@@ -1073,68 +1083,197 @@ def discard_loss(move: MoveEvent | None) -> bool:
 
 
 def _mingzhe_red(state: GameState, card: CardRef) -> bool:
-    """这张牌是不是红色（实体牌的 ``color``；虚拟牌没有实体面，调用方拿不到它）。"""
+    """这张牌是不是红色（实体牌的 ``color``；纯虚拟牌没有实体面，调用方拿不到它）。"""
     face = state.card(card.card_id)
     return face.color is Color.RED
 
 
-def _mingzhe_red_lost(
+def _mingzhe_outside_own_turn(state: GameState, owner: int) -> bool:
+    """「于回合外」= 这次失去牌**不发生在自己的回合里**（用户 2026-12-05 Q3）。
+
+    2026-12-16 用户复核：旧实现把这条闸写在 ``trigger`` 上，而「一张 / 1 点」的**逐张**
+    计数走的是 ``trigger_count``（:class:`MoveAfterSkill.activation_count` 在有
+    ``trigger_count`` 时**不读** ``trigger``）⇒ 回合内也触发。现在三条腿共用这一句判据。
+    """
+    return state.turn_seat is None or int(state.turn_seat) != int(owner)
+
+
+def _mingzhe_used_cards(
+    state: GameState, frame: Any, owner: int
+) -> tuple[CardRef, ...]:
+    """**使用 / 打出**那一支：这次动作里"因使用、打出而失去"的红色实体牌。
+
+    「进入处理区」就是失去的时点 —— 用户 2026-12-16 报障：旧实现挂在 ``MOVE_AFTER`` 上，
+    要等**整次结算跑完**才问（`use_choose_target` 开操作、`use_after_end` 才关）。现在挂
+    ``USE_ON_USE`` / ``PLAY_ON_PLAY``：这两个时机在牌**已经进处理区、还没指定目标**那一刻
+    派发（``USE_STEPS`` 的第 2 步 / ``PLAY_STEPS`` 的第 2 步）。
+
+    判据三条：
+
+    1. **来源牌**里有红色实体牌（转化按 ``virtual_sources`` 逐张；纯虚拟牌没有实体面 ⇒
+       一张都不算）；
+    2. 只认**从手牌出去**的（``from_hand`` 帧戳）：牌堆顶 / 借来的手牌不算"失去"；
+    3. **使用装备牌也算**（用户 2026-12-16 口径）：它的末态仍在自己装备区 ⇒ 按"离开手牌"
+       （路径）判。这正是【明哲】与【尚俭】的分野——后者数**失去的张数**，走末态判据。
+    """
+    if not frame.data.get("from_hand"):
+        return ()
+    card = frame.data.get("card")
+    if card is None:
+        return ()
+    sources = tuple(
+        int(card_id) for card_id in (getattr(card, "virtual_sources", ()) or ())
+    )
+    ids = sources or (() if card.is_virtual else (int(card.card_id),))
+    out: list[CardRef] = []
+    for card_id in ids:
+        face = state.card(card_id)
+        if face.color is Color.RED:
+            out.append(face)
+    return tuple(out)
+
+
+def _mingzhe_discard_losses(
     state: GameState, move: MoveEvent, owner: int
 ) -> tuple[CardRef, ...]:
-    """【明哲】这次操作里"因使用、打出或弃置而**失去**的红色牌**。
+    """**弃置**那一支：这条操作里因**弃置**而失去的红色牌。
 
-    逐条读操作的失去（:func:`_loss_sources`）：来源步骤的原因必须是 ``USE``（使用 / 打出
-    在本引擎同为一档）或弃置（:func:`_discard_step`）；"一张" ⇒ 按**张**数（逐张触发），
-    故读的是**失去的牌**（不是首条移动的 ``cards``）。
+    判据 = :func:`_discard_step`（``DISCARD`` 或「``LOSE`` + 落点弃牌堆 + 有操使者」）——
+    重铸 / 拼点 / **顶替** / 置入 / 摸牌 / 判定一律不算（用户 2026-12-05 Q4）。顶替掉下来的
+    旧装备那条 ``LOSE`` **没有操使者**，故一支都不算（2026-12-16 用户口径：「用古锭刀（黑）
+    去顶替」不触发，也不该被旧装备顶出来一次）。
     """
     return tuple(
         card
         for card, step in _loss_sources(move, owner)
-        if (step.reason is MoveReason.USE or _discard_step(step))
-        and _mingzhe_red(state, card)
+        if _discard_step(step) and _mingzhe_red(state, card)
     )
 
 
-def _mingzhe_trigger(state: GameState, move: MoveEvent, owner: int) -> bool:
-    """【明哲】的布尔判据（:class:`MoveAfterSkill` 的 ``trigger``）。"""
-    if not _mingzhe_red_lost(state, move, owner):
+def _mingzhe_use_condition(host: Any, frame: Frame) -> bool:
+    """``USE_ON_USE`` 的闸门：**我的**使用 ∧ 回合外 ∧ 这次用掉的来源牌里有红色实体牌。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
         return False
-    # 「于回合外」：这次失去牌发生在我自己的回合里 ⇒ 条件不成立。
-    return state.turn_seat != owner
+    seat = int(owner)
+    if not _mingzhe_outside_own_turn(host.state, seat):
+        return False
+    return bool(_mingzhe_used_cards(host.state, frame, seat))
 
 
-def _mingzhe_count(state: GameState, move: MoveEvent, owner: int) -> int:
-    """【明哲】这次操作触发**几次** = 失去的**红色**牌张数（「一张」⇒ 逐张）。"""
-    return len(_mingzhe_red_lost(state, move, owner))
+def _mingzhe_play_condition(host: Any, frame: Frame) -> bool:
+    """``PLAY_ON_PLAY`` 的闸门：与使用那一支**同一句话**（打出同属「因使用、打出而失去」）。"""
+    return _mingzhe_use_condition(host, frame)
 
 
-def _mingzhe_delegate(host: Any, frame: Any) -> Any:
-    """【明哲】的旧回调（``_MINGZHE`` 在下方定义 ⇒ 取绑定方法要晚一步）。"""
-    return _MINGZHE.handle(host, frame)
+def _mingzhe_discard_condition(host: Any, frame: Frame) -> bool:
+    """``MOVE_AFTER`` 的闸门：这次操作里有**弃置**形态的红色失去 ∧ 回合外。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    move = move_event(frame)
+    if move is None:
+        return False
+    seat = int(owner)
+    if not _mingzhe_outside_own_turn(host.state, seat):
+        return False
+    return bool(_mingzhe_discard_losses(host.state, move, seat))
 
 
-MINGZHE_FLOW = SkillFlow(name="mingzhe", steps=(), effect=zero_step_effect(_mingzhe_delegate))
-"""【明哲】的零步流水线：[是否发动] → 摸一张牌（无步骤）。"""
+_MINGZHE_DRAWN = "mingzhe_drawn"
+"""帧私有：这一次动作里已经摸过几张（挂起续跑不重摸；按 ``(技能, 座位)`` 分桶）。"""
+
+_MINGZHE_AGAIN = "再次发动"
+"""「再来一张」的单选项文本（与 :class:`MoveAfterSkill.handle` 的 ``_AGAIN_OPTION`` 同形）。"""
 
 
-_MINGZHE = MoveAfterSkill(
-    # SP诸葛瑾【明哲】：当你于回合外因使用、打出或弃置而失去一张红色牌时，你可以摸一张牌。
-    hero_id="zhugejin",
-    short_id="mingzhe",
-    draws=1,
-    trigger=_mingzhe_trigger,
-    flow=MINGZHE_FLOW,
-    trigger_count=_mingzhe_count,
+def _mingzhe_branch(state: GameState, frame: Any, owner: int) -> tuple[int, Timing]:
+    """这次派发走哪条腿：``(红色牌张数, 询问挂的时机)``。
+
+    有 ``MOVE_AFTER`` 载荷 ⇒ 弃置支；否则按帧型分使用 / 打出（两者的"再来一张"询问各挂
+    自己的时机，记录流里读得出来）。
+    """
+    move = move_event(frame)
+    if move is not None:
+        return len(_mingzhe_discard_losses(state, move, owner)), Timing.MOVE_AFTER
+    used = _mingzhe_used_cards(state, frame, owner)
+    if frame.kind is FrameKind.PLAY:
+        return len(used), Timing.PLAY_ON_PLAY
+    return len(used), Timing.USE_ON_USE
+
+
+def _mingzhe_effect(host: Any, frame: Frame) -> Control:
+    """效果：逐张摸一张（「一张红色牌」= 逐张触发）。
+
+    第 1 张由派发环的「是否发动」问出来；第 2 张起在这里逐张问一次「再次发动」（与
+    :meth:`MoveAfterSkill.handle` 同一姿态）。游标**先落、再摸**：摸牌会内联派发「获得牌后」
+    并可能挂起，续跑据此既不重问也不重摸。
+    """
+    owner = int(frame.data["skill_owner"])
+    skill_id = str(frame.data.get(RUNNING_SKILL_KEY) or MINGZHE)
+    total, timing = _mingzhe_branch(host.state, frame, owner)
+    if total <= 0:
+        return None
+    key = f"{_MINGZHE_DRAWN}:{skill_id}:{owner}"
+    done = int(frame.data.get(key, 0))
+    while done < total:
+        if done:
+            answer = host.ask_option(
+                frame,
+                owner,
+                timing,
+                skill_id=f"{skill_id}:again:{done}",
+                options=(_MINGZHE_AGAIN,),
+                optional=True,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if isinstance(answer, Pass):
+                break
+        frame.data[key] = done + 1
+        if host.draw_for_hand(frame, owner, 1) == "stay":
+            return "stay"
+        done += 1
+    return None
+
+
+MINGZHE_FLOW = SkillFlow(
+    name="mingzhe", steps=(), effect=zero_step_effect(_mingzhe_effect)
 )
+"""【明哲】的零步流水线：[是否发动] → 摸一张（「再次发动」住 effect，与【枭姬】同形）。
+
+三条腿（使用 / 打出 / 弃置）**共用这一条流水线**：`flow_for` 因此仍是一技能一条流水线，
+"零步技能"的机械判据与形态表都不用改。
+"""
+
+
+def _mingzhe_hooks() -> tuple[Hook, ...]:
+    """【明哲】的三条钩子（两条载体共用同一组对象——同文对）。"""
+    return (
+        Hook(Timing.USE_ON_USE, condition=_mingzhe_use_condition, flow=MINGZHE_FLOW),
+        Hook(Timing.PLAY_ON_PLAY, condition=_mingzhe_play_condition, flow=MINGZHE_FLOW),
+        Hook(Timing.MOVE_AFTER, condition=_mingzhe_discard_condition, flow=MINGZHE_FLOW),
+    )
+
+
+MINGZHE_HEROES: tuple[str, ...] = ("zhugejin", "wangyuanji")
+"""【明哲】的两条载体：SP诸葛瑾（本轮修好的「回合外」判据也作用在它身上）与王元姬
+☆【明哲】（sp12-wangyuanji 票 01；逐字同文、同一组钩子）。"""
+
 
 MOVE_AFTER_SKILLS: tuple[MoveAfterSkill, ...] = (
     _LIANYING,
     _XIAOJI,
     _JIE_XIAOJI,
     _SUNSHANGXIANG_SP_XIAOJI,
-    _MINGZHE,
 )
-"""D 族五条技能的逐字声明（票 07 §要做什么 6 的表 + 界 / SP 两条同形【枭姬】+【明哲】）。"""
+"""D 族四条「失去牌后摸 N 张」的逐字声明（票 07 §要做什么 6 的表 + 界 / SP 两条同形【枭姬】）。
+
+【明哲】**不在**这张表里（sp12-wangyuanji 票 01 收口时改的）：它要三条腿（使用 / 打出 /
+弃置）各自挂时机，而 :class:`MoveAfterSkill` 的工厂只产一条 ``MOVE_AFTER`` 钩子；两条载体
+的声明因此在 :func:`_mingzhe_definitions` 里手写（共用 :func:`_mingzhe_hooks` 与同一条
+零步流水线）。
+"""
 
 _REQUIREMENTS: dict[str, str] = {
     "lianying": "摸一张牌",
@@ -1142,6 +1281,26 @@ _REQUIREMENTS: dict[str, str] = {
     "mingzhe": "摸一张牌",
 }
 """D 族两条技能的"需要做什么"文案（item 4）；键 = 短 id，与声明同处。"""
+
+
+def _mingzhe_definitions() -> tuple[SkillDef, ...]:
+    """【明哲】两条载体的声明（SP诸葛瑾 / 王元姬 ☆；同文对，共用一组钩子）。
+
+    ``locked=False``（牌面「你可以」）+ ``carrier = HERO`` + ``skill_type = NORMAL``；三条钩子
+    见 :func:`_mingzhe_hooks`——使用 / 打出两支在牌**进处理区**那一刻问，弃置支在搬牌后问。
+    """
+    hooks = _mingzhe_hooks()
+    return tuple(
+        SkillDef(
+            skill_id=hero_skill_id(hero, "mingzhe"),
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            hooks=hooks,
+            requirement=_REQUIREMENTS["mingzhe"],
+        )
+        for hero in MINGZHE_HEROES
+    )
 
 
 def move_after_skill_definitions() -> tuple[SkillDef, ...]:
@@ -1167,6 +1326,7 @@ def move_after_skill_definitions() -> tuple[SkillDef, ...]:
     )
     return (
         *declarations,
+        *_mingzhe_definitions(),
         SkillDef(
             skill_id=JIE_QINGJIAN,
             locked=False,

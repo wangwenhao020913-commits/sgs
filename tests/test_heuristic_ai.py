@@ -3069,8 +3069,14 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # bingshi-shi-lusu 票 07（同时机一张面）后重录：固定 8 局的询问序列变了（强制段不再单独
 # 成面、同座位多条技能同面），故逐候选行数 6849 → 6211、摘要随之变。**打分器一字未动**
 # （分项自洽用例仍绿：每候选 = 分项之和）；这是行为改动，不是 Score 累加次序的变化。
-PARITY_CANDIDATES = 6211
-PARITY_DIGEST = "5e2d3cf1b408544fc10fd3f0248961017d0ecc9c648a1f27ead6c3573669d6e8"
+# sp12-wangyuanji 票 01（名录改动，不是打分重构）：SP武将组12·王元姬进启用池（新包追加在
+# 包并集**末位**）⇒ 8 个固定种子的配将面变化 ⇒ 候选批 6211 → **6658**、摘要重录为
+# ``83e75894…``。复核脚本 `.scratch/sp12-wangyuanji/parity_probe.py`（与 `_scored_batch`
+# 逐字同口径）报 **violations = 0**：本票只加了两条 `SKILL_VALUES` 常量（谦冲 / 尚俭）+
+# 一条 ☆ 明哲（抄 SP诸葛瑾的分值）+ 三条 `_OPTION_VALUES`（谦冲的类型三选一），既有
+# `_score_*` 与 `Score` 累加次序一行未动。
+PARITY_CANDIDATES = 6658
+PARITY_DIGEST = "83e75894d1cffc9ac95c5d6ff493b0bfc44a54481403404b7e66e6152da069e0"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、

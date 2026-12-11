@@ -53,10 +53,16 @@ from sgs.engine import record_json
 from sgs.skills import (
     JIJIANG_MOU,
     MOU_YIJUE,
+    QIANCHONG,
+    SHANGJIAN,
     SIZI,
+    WANGYUANJI_MINGZHE,
+    WANGYUANJI_WEIMU,
     XIEZHI,
     ZHANGWU,
     jijiang_mou_pending_seats,
+    qianchong_chosen_type,
+    shangjian_lost_count,
     xiezhi_slash_bonus,
     zhangwu_colours,
     zhangwu_slash_count,
@@ -1477,19 +1483,32 @@ def _skills_fact(session: Session, seat: int, shared: dict[str, Any] | None = No
     return build_skills(session, seat)
 
 
-def _skills_fact_signature(session: Session) -> tuple[str, ...]:
-    """本人**派生**技能 id 集（≈10 µs；`resolve_instances` 已是内容键缓存）。
+def _skills_fact_signature(session: Session) -> tuple[tuple[str, bool], ...]:
+    """本人技能清单的**三态**：``[(skill_id, 是否失效), …]``（≈20 µs；解析是内容键缓存）。
 
-    它只回答"视为拥有的技能变了吗"：非派生技能的增删仍走 `skill_gain` / `skill_lose`
-    的 delta 通道（批首装终态），不需要在这条签名里重复。
+    它回答的是 `build_skills` 里**前端拼不出来**的那几格变没变，而不是"派生技能变没变"：
+    派生的增减（视为拥有随体力 / 来源状态出现）与**效力的增减**（`Player.suppressed_skills`
+    的增删，含回合末到期清理）都没有"技能清单变了吗"的 delta——`skill_suppress` 是**批首
+    装终态**那一档（`session.js:adoptSkillLists`），批内这一步只有这条 fact 能把新值送到
+    前端。旧签名只回答"本人**派生**技能 id 集变了吗" ⇒ 【铁骑】失效在批内既不出现、
+    回合末解除了也不消失（用户 2026-12-16 实机报障：红色禁止图标留到下一次响应）。
+
+    判据与 `build_skills` **同源**：解析两次（含 / 不含失效）再作差 = 那一格 ``state``。
+    非失效的增删（`skill_gain` / `skill_lose`）本来就走 delta 通道，这里顺带也覆盖它们
+    ——同一次重建、不多花成本，且"清单变没变"从此只有一个答案。
     """
     state = session.engine.state
+    seat = int(session.human_seat)
+    resolved = {
+        instance.skill_id
+        for instance in resolve_instances(state)
+        if instance.owner == seat
+    }
     return tuple(
         sorted(
-            instance.skill_id
-            for instance in resolve_instances(state)
-            if instance.owner == session.human_seat
-            and instance.source.kind is SkillSourceKind.DERIVED
+            (instance.skill_id, instance.skill_id not in resolved)
+            for instance in resolve_instances(state, include_suppressed=True)
+            if instance.owner == seat
         )
     )
 
@@ -2487,6 +2506,59 @@ def _xiezhi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "xiezhi", "label": f"挟志：出杀次数 +{bonus}"}
 
 
+def _qianchong_derived_badge(
+    skill_id: str, tag: str, label: str
+) -> Callable[[Any, int], dict[str, Any] | None]:
+    """【谦冲】① 的派生标签「谦冲：<技能名>」（sp12-wangyuanji 票 01；用户点名的组件 1）。
+
+    判据 = 解析层里**本座位**那条派生实例在不在（``SkillSourceKind.DERIVED``）：派生层每次
+    解析现算，装备区一变它就在 / 不在 ⇒ 投影**只取不判**、不重算颜色（颜色判据只有
+    `sgs.skills.hero_sp12` 一份）。``SELF`` 档的实例闸再兜住"失去【谦冲】⇒ 两条都不画"。
+
+    「谦冲：帷幕」/「谦冲：明哲」两条**可以同时出现**（出牌阶段中途把装备区从"空 / 双色"
+    换成单色）：它们是两条独立的派生实例，各画一条 chip。
+    """
+
+    def builder(state: Any, seat: int) -> dict[str, Any] | None:
+        for instance in resolve_instances(state):
+            if (
+                instance.owner == int(seat)
+                and instance.skill_id == skill_id
+                and instance.source.kind is SkillSourceKind.DERIVED
+            ):
+                return {"tag": tag, "label": label}
+        return None
+
+    return builder
+
+
+def _qianchong_type_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """【谦冲】② 的座位标签「<类型>：无次数距离限制」（用户点名的组件 2）。
+
+    判据 = 技能侧公开读口 :func:`sgs.skills.qianchong_chosen_type`（本阶段所选大类的位段）：
+    未选 / 本阶段已经结束 ⇒ ``None``（不画）。本阶段结束的**下一步**就会消失——`hero_tags`
+    走的是既有的 ``fact``（``cadence="step"``）通道，不需要新通道、也不等下一次 commit。
+    """
+    label = qianchong_chosen_type(state, int(seat))
+    if label is None:
+        return None
+    return {"tag": "qianchong_type", "label": f"{label}：无次数距离限制"}
+
+
+def _shangjian_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """【尚俭】的座位标签「尚俭：N」（sp12-wangyuanji 票 01；用户点名的组件 3）。
+
+    N = **本回合**该座位失去的牌数（技能侧公开读口
+    :func:`sgs.skills.shangjian_lost_count`）。**恒显**（含 N = 0）：用户 2026-12-16 点名
+    「表现为『尚俭：0』（本回合失去 0 张牌）」——它是"这次结束阶段能摸几张"的分母，与
+    【缮甲】/【勤政】同一档。失去技能 / 阵亡由 ``SELF`` 档的实例闸兜住（不画）。
+    """
+    return {
+        "tag": "shangjian",
+        "label": f"尚俭：{shangjian_lost_count(state, int(seat))}",
+    }
+
+
 BADGE_PROVIDERS: Mapping[
     str, tuple[tuple[BadgeScope, Callable[[Any, int], dict[str, Any] | None]], ...]
 ] = MappingProxyType(
@@ -2573,6 +2645,26 @@ BADGE_PROVIDERS: Mapping[
         # 群英包·「锋势」祢衡【舌剑】（qunying 票 05 / Q2–Q4）：牌堆顶的牌对所有人可见
         # （常驻 + 带点数 + 悬浮卡面预览）。
         "hero.qunying_niheng.shejian": ((BadgeScope.SELF, _shejian_badge),),
+        # SP武将组12·王元姬（sp12-wangyuanji 票 01；用户点名**三个组件**）：
+        # ① 两条"视为拥有"各一条「谦冲：帷幕 / 谦冲：明哲」（派生实例在不在 = 装备区颜色）；
+        # ② 本阶段所选大类「<类型>：无次数距离限制」（本阶段结束时当场消失）；
+        # ③ 「尚俭：N」（本回合失去牌数，恒显含 0）。三条都画在**自己**座位上。
+        QIANCHONG: (
+            (
+                BadgeScope.SELF,
+                _qianchong_derived_badge(
+                    WANGYUANJI_WEIMU, "qianchong_weimu", "谦冲：帷幕"
+                ),
+            ),
+            (
+                BadgeScope.SELF,
+                _qianchong_derived_badge(
+                    WANGYUANJI_MINGZHE, "qianchong_mingzhe", "谦冲：明哲"
+                ),
+            ),
+            (BadgeScope.SELF, _qianchong_type_badge),
+        ),
+        SHANGJIAN: ((BadgeScope.SELF, _shangjian_badge),),
     }
 )
 """skill id → ``(落座位档, 数据构造器)``（唯一登记处；skill-display 票 01）。
@@ -6175,7 +6267,8 @@ class PayloadKey:
 
     只有 ``cadence="change"`` 的键需要：签名没变 ⇒ 这一拍不调 ``build``（值本来也不会变）。
     签名必须是**纯函数 + 便宜**（今天的两个：`distance_fact_inputs` 的整桌距离输入、
-    `_skills_fact_signature` 的"本人派生的技能 id 集"）。缺省 ``None`` = 每次都算。
+    `_skills_fact_signature` 的"本人技能清单的三态"——派生技能的增减**与失效的增删**都
+    不发 delta，故两者都由这一条回答）。缺省 ``None`` = 每次都算。
     """
     cadence: str = "step"
     """采样节奏（只对 ``fact`` 有意义的键）——三档，**包含关系** ``step ⊆ change ⊆ view``：
@@ -6342,7 +6435,8 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             "view",
             ("delta", "fact"),
             "技能清单：增删 / 可用性走 skill_gain / skill_lose 批首装终态；**视为拥有**的"
-            "派生技能没有 delta ⇒ 另走 fact（脏签名 = 本人派生的技能 id 集，变了才现算）",
+            "派生技能与**失效**（铁骑一类）都没有「清单变了吗」的 delta ⇒ 另走 fact"
+            "（脏签名 = 本人技能清单的三态，变了才现算）",
             build=_skills_fact,
             signature=_skills_fact_signature,
             cadence="change",

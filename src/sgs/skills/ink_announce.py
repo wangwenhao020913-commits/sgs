@@ -50,6 +50,9 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         "hero.tao_caocao.hongzhi",  # 鸿志
         "hero.weiyan.kuanggu",  # 狂骨
         "hero.wuming.tiancheng",  # 天成
+        # SP武将组12·王元姬（sp12-wangyuanji 票 01）：【尚俭】是锁定技 + **强制摸牌**、
+        # 没有任何询问面（用户 2026-12-16 签 Q3）⇒ 墨字是它"真的跑了"的唯一信号。
+        "hero.wangyuanji.shangjian",  # 尚俭
         "hero.wuyi.benxi",  # 奔袭
         "hero.xusheng_mobile.pojun_return",  # 破军（归还段）
         "hero.zhangchunhua_mobile.jueqing",  # 绝情

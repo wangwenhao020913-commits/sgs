@@ -241,6 +241,18 @@ from .hero_bingshi_shi import XIEZHI, xiezhi_slash_bonus
 # 读 `yijue_recorded_seats`（整局已记录的座位），**必须**经本入口导出——`tools/sgs_web/`
 # 不许深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面的 `xiezhi_slash_bonus`。
 from .hero_mou_gong_neng import MOU_YIJUE, yijue_recorded_seats
+# SP武将组12·王元姬（sp12-wangyuanji 票 01）：接入层的三个座位标签读
+# `qianchong_chosen_type` / `shangjian_lost_count`（谦冲② 所选大类、尚俭的本回合失去牌数），
+# **必须**经本入口导出——`tools/sgs_web/` 不许深层导入引擎实现（`tests/test_dod_m4.py`）。
+# 先例 = 上面的 `yijue_recorded_seats`。
+from .hero_sp12 import (
+    QIANCHONG,
+    SHANGJIAN,
+    WANGYUANJI_MINGZHE,
+    WANGYUANJI_WEIMU,
+    qianchong_chosen_type,
+    shangjian_lost_count,
+)
 from .flow import (
     MATCH_SUBJECT_KEY,
     FREE_SPLIT,
@@ -725,6 +737,12 @@ __all__ = (
     "seat_choice",
     "yiyun_recorded_suits",
     "YIYUN",
+    "QIANCHONG",
+    "SHANGJIAN",
+    "WANGYUANJI_MINGZHE",
+    "WANGYUANJI_WEIMU",
+    "qianchong_chosen_type",
+    "shangjian_lost_count",
     "fenyin_record",
     "shanjia_discard_count",
     "shanjia_pick_count",

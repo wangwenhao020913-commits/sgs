@@ -877,7 +877,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 147 → 148 / 97 → 98。
     # mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池）⇒ 150 → 151 / 98 不变。
     # shan-shenzhaoyun 票 08a：神话再临-山包·神赵云（新真名「神赵云」）⇒ 154 → 155 / 100 → 101。
-    assert len(flat) == 158 and len(catalog) == 102, (
+    assert len(flat) == 159 and len(catalog) == 103, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -11499,6 +11499,80 @@ def test_the_derived_skill_fact_lands_on_the_step_that_changes_it() -> None:
     assert len(session.display_facts) == count, "签名没变就不该再追加 skills 事实"
 
 
+def test_the_suppression_fact_lands_on_the_step_that_clears_it() -> None:
+    """【铁骑】失效的**清空**也要在清空那一步下发 `skills` 显示事实（解票 2026-12-16）。
+
+    用户实机报障：被界马超【铁骑】令非锁定技失效之后，技能按钮上的红色禁止图标在**回合
+    结束之后**一直留着，直到下一次自己响应（= 下一次 `commitView`）才消失。
+
+    根因与上面那条派生技能报障**同一个**：`("view","skills")` 这一格的**显示事实**通道
+    只在**脏签名**变了之后才现算，而签名过去只回答"本人**派生**技能 id 集变了吗"——
+    `Player.suppressed_skills` 的增删（含回合末的到期清理）不改派生集，于是批内这一步
+    什么都不发，前端只能等下一次 commit。
+
+    修法 = 脏签名改回答"**本人技能清单的三态变了吗**"：`resolve_instances` 含失效解析的
+    （skill_id, 是否失效）集合。本用例走**产品写入口**（`Engine.suppress_skills` /
+    `Engine.clear_suppression`，两条都真的落 `skill_suppress` delta）与**产品读口**
+    （`build_skills` 那一份，事实的 `value` 就是它）。
+    """
+    from sgs.skills import JIE_TIEQI
+
+    session = Session(
+        seed=12,
+        ai="random",
+        timeout_seconds=None,
+        track_display=True,
+        rule_config=RuleConfig(player_count=2),
+        my_hero="guanyu",
+    )
+    engine = session.engine
+    wusheng = "hero.guanyu.wusheng"
+    assert engine.state.player(0).hero == "guanyu", "前提：本人是关羽（武圣是非锁定技）"
+
+    def state_of(value, skill_id: str) -> str:
+        entries = {
+            entry["skill_id"]: entry["state"]
+            for entry in value
+            if entry.get("skill_id") == skill_id
+        }
+        assert skill_id in entries, f"{skill_id} 不在技能清单里：{sorted(entries)}"
+        return entries[skill_id]
+
+    session.sample_display(cadence="view")  # 签名基线
+
+    # ---- 失效：那一步就要把 state 刷成 suppressed ----
+    before = len(session.display_facts)
+    assert engine.suppress_skills(0, JIE_TIEQI) is True
+    seq = engine.records[-1].seq
+    session.sample_display(cadence="change")
+    facts = [
+        fact for fact in session.display_facts[before:] if fact["key"] == "skills"
+    ]
+    assert facts, "【铁骑】令技能失效之后 `skills` 必须作为显示事实下发（不是等下一次 commit）"
+    assert facts[-1]["scope"] == "view" and facts[-1]["seat"] is None
+    assert facts[-1]["seq"] == seq, "事实落在失效那一刻"
+    assert state_of(facts[-1]["value"], wusheng) == "suppressed"
+
+    # ---- 回合末清理：清空那一步同样要下发 ----
+    before = len(session.display_facts)
+    assert engine.clear_suppression(0, JIE_TIEQI) is True
+    cleared = engine.records[-1].seq
+    session.sample_display(cadence="change")
+    facts = [
+        fact for fact in session.display_facts[before:] if fact["key"] == "skills"
+    ]
+    assert facts, "失效解除之后 `skills` 必须再下发一次（禁止图标要当场消失）"
+    assert facts[-1]["seq"] == cleared, "事实落在解除那一刻"
+    assert state_of(facts[-1]["value"], wusheng) == "active", (
+        "解除之后按钮区必须回到 active——报障的形状就是这里还停在 suppressed"
+    )
+
+    # 同一步再采一次（三态没变）⇒ 不重复下发。
+    count = len(session.display_facts)
+    session.sample_display(cadence="change")
+    assert len(session.display_facts) == count, "签名没变就不该再追加 skills 事实"
+
+
 def test_a_hp_max_change_is_applied_to_the_live_view_ceiling() -> None:
     """票 10 第 3 条（与票 14 共用的那一半）：体力上限变化逐条派生进 live view。
 
@@ -14313,7 +14387,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 336 → 338；票 04：谋关羽两条 ⇒ 338 → 340。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348。
-    assert len(expected_skills) == 361, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 365, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

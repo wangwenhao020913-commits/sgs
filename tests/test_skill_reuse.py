@@ -112,7 +112,10 @@ def test_the_registry_starts_from_the_shance_batch() -> None:
     存量不回填是有意的：更早的同源对各自有测试，扫全仓只会换来"整齐"。这条钉住"别顺手
     把别人的技能扫进来"——真要扩表，先改这条断言的理由。
     """
-    assert len(REUSE) == 7, f"复用登记表应恰 7 条（孙策那批），实得 {len(REUSE)}"
+    # sp12-wangyuanji 票 01（用户 2026-12-16）：王元姬【谦冲】① 的「视为拥有」把两条别人家
+    # 的技能搬过来（【帷幕】= 贾诩移动版 / 【明哲】= SP诸葛瑾），两条都是**逐字同文 + 同一份
+    # 回调** ⇒ 登记为 C 档同文对（7 → 9）。这是扩表的第二个理由：新武将带来的同文对。
+    assert len(REUSE) == 9, f"复用登记表应恰 9 条（孙策那批 7 + 王元姬 ☆ 2），实得 {len(REUSE)}"
 
 
 @pytest.mark.parametrize("skill_id", sorted(REUSE))

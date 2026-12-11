@@ -863,14 +863,25 @@ def test_hongyuan_declares_the_card_text_verbatim_with_one_seat_step():
     assert [type(step).__name__ for step in hook.flow.steps] == ["PickSeats"]
 
 
-def test_mingzhe_reuses_the_d_family_zero_step_flow():
-    """【明哲】= D 族声明（逐张触发），与【枭姬】同一条零步流水线形状。"""
+def test_mingzhe_declares_three_legs_on_one_zero_step_flow():
+    """【明哲】= 三条腿共用同一条零步流水线（2026-12-16 收口：使用 / 打出 / 弃置）。
+
+    旧形状只有一条 ``MOVE_AFTER`` 钩子 ⇒ 「因使用而失去」要等**整次结算跑完**才问（用户
+    实机报障），且「回合外」那道闸挂在 ``trigger`` 上、被逐张计数绕过（回合内也触发）。
+    现在：使用挂 ``USE_ON_USE``、打出挂 ``PLAY_ON_PLAY``、弃置挂 ``MOVE_AFTER``，三条腿都读
+    同一句「回合外」判据。
+    """
     definition = CATALOG[MINGZHE]
     assert definition.locked is False
     assert definition.requirement == "摸一张牌"
-    (hook,) = definition.hooks
-    assert hook.timing is Timing.MOVE_AFTER
-    assert hook.flow is not None and hook.flow.steps == ()
+    assert [hook.timing for hook in definition.hooks] == [
+        Timing.USE_ON_USE,
+        Timing.PLAY_ON_PLAY,
+        Timing.MOVE_AFTER,
+    ]
+    for hook in definition.hooks:
+        assert hook.flow is not None and hook.flow.steps == (), "零步流水线（逐张住 effect）"
+        assert hook.condition is not None, "三条腿都自带闸门（回合外 + 红色 + 原因）"
 
 
 class _HongyuanPlayer:

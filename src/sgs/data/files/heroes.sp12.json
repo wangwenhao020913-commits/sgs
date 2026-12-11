@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "pack_id": "sp12",
+  "heroes": [
+    {
+      "id": "wangyuanji",
+      "name": "王元姬",
+      "true_name": "王元姬",
+      "kingdom": "wei",
+      "gender": "female",
+      "hp_max": 3,
+      "version": "sp12",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "qianchong",
+          "name": "谦冲",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shangjian",
+          "name": "尚俭",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "weimu",
+          "name": "帷幕",
+          "skill_type": "NORMAL",
+          "granted_by": "qianchong"
+        },
+        {
+          "id": "mingzhe",
+          "name": "明哲",
+          "skill_type": "NORMAL",
+          "granted_by": "qianchong"
+        }
+      ]
+    }
+  ]
+}

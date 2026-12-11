@@ -110,6 +110,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "victim": StepVisibility.PUBLIC,
     },
     "hero.dongzhuo_mobile.bengkuai": {"option": StepVisibility.PUBLIC},
+    # sp12-wangyuanji 票 01：王元姬【谦冲】② ——本阶段所选牌的大类是**公开声明**
+    # （座位标签「<类型>：无次数距离限制」就画在武将块上，人人看得见）⇒ PUBLIC。
+    "hero.wangyuanji.qianchong": {"type": StepVisibility.PUBLIC},
     "hero.feng_guanyu.danqi": {"choice": StepVisibility.PUBLIC},
     # feng-simayi 票 01：☆【威临】的座位步（至多 3 名其他存活角色，公开选择）。
     "hero.feng_simayi.weilin": {"seat": StepVisibility.PUBLIC},

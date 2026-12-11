@@ -58,6 +58,11 @@ REUSE: dict[str, Reuse] = {
         TWEAK_TIER,
         note="条件「体力值为1」→「体力值小于3」；授予表换界版英姿 / 英魂；文案一句",
     ),
+    # ---- SP武将组12·王元姬的两条 ☆ 派生（sp12-wangyuanji 票 01） ----
+    # 【谦冲】① 的「视为拥有」把两条别人家的锁定 / 触发技搬到王元姬身上：**逐字同文、
+    # 同一个回调 / 同一个工厂**，差异只有全限定 id（与数据侧 `granted_by`）。
+    "hero.wangyuanji.weimu": Reuse("hero.jiaxu_mobile.weimu", SAME_TEXT_TIER),
+    "hero.wangyuanji.mingzhe": Reuse("hero.zhugejin.mingzhe", SAME_TEXT_TIER),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 
