@@ -110,7 +110,7 @@
 ### 新增 / 修改武将技能
 
 先读 **`docs/agents/skill-authoring.md`**（六问流水线 + 13 条硬停判据 + 一将一票），再按需读
-`docs/agents/skill-authoring/` 下的 `readings.md`（读法）、`shapes.md`（形状与封闭集）、
+`docs/agents/skill-authoring/` 下的 `readings.md`（读法）、`shapes.md`（形状）、`shapes-registry.md`（封闭集登记表）、
 `edge-cases.md`（边界清单）、`batch-ticket.md`（票面骨架与 DoD）。
 
 工具按需用：`tools/dump_catalog.py`（形状指纹 / 封闭集枚举）、`tools/similar_skills.py --like

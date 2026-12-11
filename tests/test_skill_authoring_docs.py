@@ -48,6 +48,9 @@ PROCESS_DOC = DOCS_DIR / "skill-authoring.md"
 SUB_DOCS = (
     DOCS_DIR / "skill-authoring" / "readings.md",
     DOCS_DIR / "skill-authoring" / "shapes.md",
+    # 2026-12-16 retro：`shapes.md` 的 §3 封闭集登记表（占原文件 66% 行数）单独成档——
+    # 普通技能票只读 §2/§4，加新原语时才读这份。**反向覆盖照样扫它**（封闭集归属都在这里）。
+    DOCS_DIR / "skill-authoring" / "shapes-registry.md",
     DOCS_DIR / "skill-authoring" / "edge-cases.md",
     DOCS_DIR / "skill-authoring" / "batch-ticket.md",
 )
@@ -63,7 +66,7 @@ _SKILL_ID_RE = re.compile(r"`((?:hero|equip)\.[a-z0-9_.]+)`")
 
 
 def _all_docs_text() -> str:
-    """四份子文档 + 过程文档的正文（注册表可以写在任意一份里）。"""
+    """五份子文档 + 过程文档的正文（注册表可以写在任意一份里）。"""
     return "\n".join(path.read_text(encoding="utf-8") for path in (PROCESS_DOC, *SUB_DOCS))
 
 

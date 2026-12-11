@@ -1,5 +1,8 @@
 # 一将一票：票面骨架（Batch Ticket）
 
+**先看填好的样子再抄骨架**：`docs/agents/skill-authoring/exemplar.md` 是同一张票的成品
+（票头 + §0.2 签字面 + 读法表 + 询问剧本 + Answer），本文件只给**空格**。
+
 新增一个武将 = **一张票**。**验收按武将开窗口、提交按用户一次给的那批**（可跨包，
 见 `skill-authoring.md` §3）。本文件是那张票的骨架与 DoD，复制成
 `.scratch/<effort>/issues/<NN>-<slug>.md` 用（`.scratch/` 不进版本库）。
@@ -133,7 +136,7 @@ Human: 待（收口前改成 `过` 或 `不适用:<理由>`；见 `docs/agents/m
 - [ ] `src/sgs/data/loader.py` 扩展包元组**末位**追加（位置一改，固定种子的配将就动）
 - [ ] `src/sgs/skills/<hero>.py` + `catalog.py` 末尾晚 import + `*<pack>_skill_definitions()`
 - [ ] 技能要"记住一件事"（`skill_state` 位段）⇒ 登记 `tests/test_hero_skill_state_bits.py` 的
-      `_BITS` 一行，并从**下一个空位**起（今天 118；shapes.md §3 有指针）——位段撞号不会报错，
+      `_BITS` 一行，并从**下一个空位**起（今天 118；`shapes-registry.md` §3 有指针）——位段撞号不会报错，
       只会让"该记住的事"在某个时刻被静默抹掉
 - [ ] `tools/sgs_web/descriptions.json` 每条技能一条（缺了前端印 id）
 - [ ] `tests/test_hero_card_zone.py` 放置技能登记表（放置类技能）

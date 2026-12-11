@@ -63,6 +63,6 @@
 - 同一句牌面能读出两种**结算后果不同**的意思 ⇒ 停（D1）。
 - 一手文本自相矛盾（前提限定 A、后句判 B）⇒ 停（A3）。
 - 标 / 界同短 id 但文本不同，且差异会影响行为 ⇒ 停（A4），除非差异已在声明里显式区分。
-- **同一时机多条可发动技能 / 需要牌三节点的顺序有歧义** ⇒ 先查本 effort 的裁定（`.scratch/timing-activation/spec.md` §2）与账本行，别按"引擎今天怎么排"推读法。
+- **同一时机多条可发动技能 / 需要牌三节点的顺序有歧义** ⇒ 先查账本行（`tools/ledger_index.py --brief --grep 同一时机 / 优先级档`）与 `GLOSSARY.md`「优先级档」「同一时机的激活决策」，别按"引擎今天怎么排"推读法；`.scratch/timing-activation/spec.md` 是本机工单（gitignored），有则参考、不随仓。
 
 停手要交的八项见 `docs/agents/skill-authoring.md` 第 5 节。

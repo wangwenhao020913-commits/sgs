@@ -9,6 +9,13 @@
     .venv/bin/python tools/ledger_index.py --grep 借刀
 
 只列**表行**；§5 里的非裁定注记（如 B1 的实现缺陷）不在此表。
+
+**要看某一条的全文用 ``--line <行号>``**（2026-12-16 retro）：账本单行 1–3 KB，直接读
+``06`` 的原文（``sed -n``）会一次打进来几千字节、还容易读串行；本工具的 ``--grep`` 标题默认
+截到 120 字，``--brief`` 再收到 40 字（扫一批候选时用）。
+
+    .venv/bin/python tools/ledger_index.py --grep 失去牌 --brief
+    .venv/bin/python tools/ledger_index.py --line 2208
 """
 
 from __future__ import annotations
@@ -86,6 +93,7 @@ def format_rows(
     *,
     pattern: str | None = None,
     ticket: str | None = None,
+    title_limit: int = _TITLE_LIMIT,
 ) -> str:
     selected: list[tuple[int, list[str]]] = []
     for line_no, cells in rows:
@@ -98,7 +106,25 @@ def format_rows(
         return "no match"
     lines = ["line\tticket\ttitle"]
     for line_no, cells in selected:
-        lines.append(f"{line_no}\t{cells[3]}\t{_title(cells[0])}")
+        title = _title(cells[0])
+        if title_limit < len(title):
+            title = title[: max(title_limit - 1, 1)] + "…"
+        lines.append(f"{line_no}\t{cells[3]}\t{title}")
+    return "\n".join(lines)
+
+
+ROW_COLUMNS = ("裁定", "来源类型", "一手出处与偏离点", "票号", "落地位置")
+"""§5 表行的五列（`--line` 的字段名；顺序 = 表头）。"""
+
+
+def format_row(row: tuple[int, list[str]] | None) -> str:
+    """一条账本行的**全文**（``--line`` 的输出）：字段名 + 原文，不截断。"""
+    if row is None:
+        return "no match"
+    line_no, cells = row
+    lines = [f"line {line_no}"]
+    for name, cell in zip(ROW_COLUMNS, cells):
+        lines.append(f"{name}：{cell}")
     return "\n".join(lines)
 
 
@@ -108,10 +134,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--grep", default=None, help="正则（忽略大小写），匹配整行")
     parser.add_argument("--ticket", default=None, help="票号子串，匹配票号列")
+    parser.add_argument(
+        "--brief", action="store_true", help=f"标题截到 40 字（缺省 {_TITLE_LIMIT}；扫候选时用）"
+    )
+    parser.add_argument(
+        "--line", type=int, default=None, metavar="N", help="打印第 N 行的全文（不截断）"
+    )
     args = parser.parse_args(argv)
     rows = parse_rows()
+    if args.line is not None:
+        match = next((row for row in rows if row[0] == args.line), None)
+        print(format_row(match))
+        return 0 if match is not None else 1
     try:
-        print(format_rows(rows, pattern=args.grep, ticket=args.ticket))
+        limit = 40 if args.brief else _TITLE_LIMIT
+        print(
+            format_rows(
+                rows, pattern=args.grep, ticket=args.ticket, title_limit=limit
+            )
+        )
     except re.error as exc:
         parser.error(f"无效正则：{exc}")
     return 0

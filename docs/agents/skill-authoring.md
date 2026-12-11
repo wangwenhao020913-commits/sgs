@@ -5,16 +5,18 @@
 
 **仓外作者（还没 clone 过本仓 / 第一次给本仓提技能）先读 `docs/agents/diy-heroes.md`**：选路、装入口 skill、要改哪几个文件、跑什么门禁、版权边界都在那一份，本文件从"选完路之后"开始。
 
-本文件是**过程与纪律**。事实分住四份子文档，本文件不复述它们：
+本文件是**过程与纪律**。事实分住五份子文档（外加一份**样例**，不承载口径），本文件不复述它们：
 
 | 子文档（`docs/agents/skill-authoring/`） | 回答什么 |
 |---|---|
 | `docs/agents/skill-authoring/readings.md` | 官方默认书写规范：一条技能文本该怎么读（区域 / 回合 / 指代 / 数值 / 触发粒度） |
-| `docs/agents/skill-authoring/shapes.md` | 代码构造：这条技能该落成哪种形状；框架此刻有哪些原语（封闭集登记表） |
+| `docs/agents/skill-authoring/shapes.md` | 代码构造：这条技能该落成哪种形状（形状表 + 样板 + UI 触点） |
+| `docs/agents/skill-authoring/shapes-registry.md` | 封闭集登记表：时机 / 接缝 / 修饰点 / 询问 / 步骤 / 组件各成员归谁、谁在用（**加新原语的框架票才读**；普通技能票不必读） |
 | `docs/agents/skill-authoring/edge-cases.md` | 极端情况：按形状分组的"必须回答的问题"清单 |
 | `docs/agents/skill-authoring/batch-ticket.md` | 票面骨架：一将一票、DoD、门禁与提交节奏 |
+| `docs/agents/skill-authoring/exemplar.md` | **样例**（不是事实源）：同一张票填好之后长什么样——票头、§0.2 签字面、询问剧本六列、Answer 怎么答 |
 
-这四份之外，还有四份**不是技能文档、但会改技能怎么写**的——命中对应形态时必须读：
+这五份之外，还有四份**不是技能文档、但会改技能怎么写**的——命中对应形态时必须读：
 
 | 文件 | 什么时候必须读 |
 |---|---|
@@ -298,7 +300,7 @@ bash tools/setup-dev.sh                                # 只在**新机器 / 换
 
 | 变化 | 谁改 | 怎么逼出来 |
 |---|---|---|
-| 新时机 / 新接缝 / 新修饰点 / 新询问种类 / 新帧型 / 新区域 / 新步骤类型 | 落地那张框架票 | 审计测试**反向核**：代码里每个成员都必须在 `shapes.md` 的登记表里有归属，漏登记即红 |
+| 新时机 / 新接缝 / 新修饰点 / 新询问种类 / 新帧型 / 新区域 / 新步骤类型 | 落地那张框架票 | 审计测试**反向核**：代码里每个成员都必须在 `shapes-registry.md` 的登记表里有归属，漏登记即红 |
 | 新机制（翻面 / 拼点 / 标记…） | 先 C1 停 → 架构缺口票 → 缺口落地那张票 | 落地后上一条自动接上；`Timing` 四轴计数由 `tests/test_timing.py` 对账 |
 | 新 UI 形态（新询问弹窗、新交互面） | 落地那张 UI 票 | 审计测试核"UI 触点表"引用的符号在 `tools/sgs_web/static/*.js` 里存在 |
 | 新**装载点 / 登记面**（声明级 `SkillDef.flow`、`register_activation`、`ACTIVATIONS` 这类"技能怎么被挂进引擎"的公共件） | 落地那张**框架**票 | 机械检查只覆盖"文档点名的 `文件:符号` 真的存在"（`tests/test_skill_authoring_docs.py`）；**"该不该有这一行"是判断题**，由评审的 Standards 轴 enforce——票 20 的 `SkillDef.flow` 就是漏在这里被评审抓到的 |

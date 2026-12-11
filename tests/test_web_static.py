@@ -13724,7 +13724,7 @@ def test_switching_editor_tabs_keeps_the_unsaved_draft() -> None:
 def test_the_display_component_checklist_names_the_refresh_channel() -> None:
     """「加一档显示组件」的清单必须包含刷新通道（ui-live-refresh 票 04）。
 
-    报障的**复发机制**就住在这份清单里：`shapes.md §3.11` 原来只写"闭集加成员 / 声明面 /
+    报障的**复发机制**就住在这份清单里：`shapes-registry.md §3.11` 原来只写"闭集加成员 / 声明面 /
     登记构造器 / 前端消费 / 账本 + 本表"，没有"刷新通道"这一格，而同一节又写死
     "生命周期是派生式：没有清除事件、没有新 delta"——清单被逐字执行，装备区废除 / 状态标签 /
     化身这三个显示面就都只能在 `commitView`（= 下一次询问）刷新。
@@ -13733,9 +13733,11 @@ def test_the_display_component_checklist_names_the_refresh_channel() -> None:
     `display_facts`（通道），`frontend-map.md` 不再提退役的 `snapshotFingerprint`
     （改了实现却不改文档，下一个人就会照着旧名字改错地方）。
     """
-    shapes = (REPO_ROOT / "docs" / "agents" / "skill-authoring" / "shapes.md").read_text(
-        encoding="utf-8"
-    )
+    # 2026-12-16 retro：§3 封闭集登记表已从 `shapes.md` 拆到 `shapes-registry.md`
+    # （编号不变）——清单正文跟着搬，判据仍只钉"文档与代码同名"。
+    shapes = (
+        REPO_ROOT / "docs" / "agents" / "skill-authoring" / "shapes-registry.md"
+    ).read_text(encoding="utf-8")
     section = shapes.split("### 3.11 显示组件登记表", 1)[1].split("### 3.12", 1)[0]
     assert "PAYLOAD_KEYS" in section, (
         "§3.11 的「加一档要落齐哪几处」必须点名 `projection.PAYLOAD_KEYS`（刷新通道登记表）"

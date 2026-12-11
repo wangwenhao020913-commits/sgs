@@ -12,7 +12,7 @@ disable-model-invocation: true
 docs/agents/skill-authoring.md
 ```
 
-那是总入口：它的读单会把四份子文档（`readings.md` / `shapes.md` / `edge-cases.md` /
+那是总入口：它的读单会把五份子文档（`readings.md` / `shapes.md` / `shapes-registry.md` / `edge-cases.md` /
 `batch-ticket.md`）和另外四份非技能文档（`开发文档/04` §4、`开发文档/06` §5、
 `GLOSSARY.md`、`docs/agents/ai-adaptation.md`）交给你。**不要凭本文件动工。**
 

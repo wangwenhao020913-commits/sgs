@@ -138,3 +138,57 @@ def test_cli_grep_reaches_the_late_ledger_sections() -> None:
     assert completed.returncode == 0, completed.stderr
     assert "蓄力点池" in completed.stdout
     assert "no match" not in completed.stdout
+
+
+def test_brief_truncates_titles_for_scanning() -> None:
+    """``--brief``：标题收到 40 字（扫一批候选时省上下文；缺省 120 字）。"""
+    tool = _load_tool()
+    rows = tool.parse_rows()
+    full = tool.format_rows(rows, pattern="失去牌")
+    brief = tool.format_rows(rows, pattern="失去牌", title_limit=40)
+    assert len(brief) < len(full), "brief 必须更短"
+    for line in brief.splitlines()[1:]:
+        assert len(line.split("\t")[2]) <= 40, line
+
+
+def test_line_prints_one_full_row_with_field_names() -> None:
+    """``--line N``：一行**全文**（不截断）+ 五列字段名——看账本不必再读 06 的原文。
+
+    2026-12-16 retro：账本单行 1–3 KB，``sed -n`` 读原文会把相邻几行一起打进来。
+    """
+    tool = _load_tool()
+    rows = tool.parse_rows()
+    line_no, cells = next(
+        (line_no, cells) for line_no, cells in rows if "失去牌" in cells[0]
+    )
+    output = tool.format_row((line_no, cells))
+    assert output.startswith(f"line {line_no}")
+    for name in tool.ROW_COLUMNS:
+        assert f"{name}：" in output
+    assert cells[0] in output, "全文：裁定那一列一个字都不许截"
+    assert tool.format_row(None) == "no match"
+
+
+def test_cli_line_round_trips_and_misses_are_nonzero() -> None:
+    """CLI：``--line <命中行>`` 退出 0 且印出全文；不存在的行号退出 1。"""
+    tool = _load_tool()
+    line_no, cells = tool.parse_rows()[0]
+    hit = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "ledger_index.py"), "--line", str(line_no)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hit.returncode == 0, hit.stderr
+    assert cells[0] in hit.stdout
+
+    miss = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "ledger_index.py"), "--line", "1"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert miss.returncode == 1
+    assert miss.stdout.strip() == "no match"
