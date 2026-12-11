@@ -92,6 +92,15 @@ SITES: tuple[Site, ...] = (
         fix="按提示补清单行；这两条在 `static` 票档，任何 `src/sgs/**` / `tests/**` 改动都会跑",
     ),
     Site(
+        key="card-family-sites",
+        label="牌族站点登记（全树审计：该拦 / 不该拦）",
+        kind="pytest",
+        target=("tests/test_card_family_sites.py",),
+        fix="新判族站点（`\"slash\"` 这类牌名字面量 / 判族函数）要在 `tests/test_card_family_sites.py`"
+        " 登记「该拦 / 不该拦」并写计数；它是 static 档的全树审计，不登记就红"
+        "（sp12 复盘项 4：这条本来就在门禁里，只是收口工具没接线，白付一次被拒提交）",
+    ),
+    Site(
         key="web-script",
         label="剧本面技能目录条数",
         kind="pytest",

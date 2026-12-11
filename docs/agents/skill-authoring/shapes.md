@@ -132,6 +132,21 @@
 
 > 表里没有的形状，就是 C1：**停手开架构缺口票**，不许在技能代码里绕。
 
+> **转化：产物步决定目标步的形状**（sp12 复盘项 3；用户 2026-12-12 口径）：同一条转化有
+> 多张产物（【翊赞】的六种基本牌名）时，**目标步按「来源 + 产物」分行**——`_manifest_steps`
+> 里每张产物各自一行 `when = 来源 + 产物`，候选只列**此刻合法**的产物（Q3）。**自指产物**
+> （【桃】/【酒】这类只能对自己用的牌）那一行 `options=()` / `max=0`：界面**不点目标**、
+> 提交即自指（窗口 1 报障 = 让玩家先点自己）；来源点选序有两种（先 A 后 B / 先 B 后 A）时
+> `_source_text_orders` 两种都列。垫片 =
+> `tests/test_hero_transform.py::test_a_conversion_with_a_product_step_keys_the_target_step_by_product`
+> 与 `tests/test_hero_sp12.py::test_yizan_self_only_products_do_not_ask_for_a_target`。
+
+> **产物牌名闭集 = 数据表里该大类的全部牌名，与牌堆档位无关**（sp12 复盘项 2；用户裁定）：
+> 虚拟产物名从 `card_types` 取（`sgs.data.card_type_name` / `basic_card_type_names`），
+> **不**按本档牌堆有没有实体牌裁掉——标准 108 档也有【酒】的名字，翊赞照样产出。
+> `heroes._product_in_pack` 是个别技能既有的口径（界【龙胆】的酒↔桃、庞统【连环】R5，
+> 见账本）；**不推广**成默认，新技能别照它裁产物。账本行 = `开发文档/06-里程碑与风险.md` §5.63。
+
 ## 3. 封闭集登记表（审计测试核这张表）
 
 **完整表住 `docs/agents/skill-authoring/shapes-registry.md`**（编号沿用 §3.1 … §3.15）。
@@ -163,6 +178,7 @@
 | 预发动清单 | `preactivation.js` | 由流水线步骤渲染；`Arrange` 不下发；**触发技要翻 `preactivated`**（见下） |
 | 选项**置灰不可选** | `preactivation.js:preactivationDisabled` | `StepPool.disabled`（`PickOption.disabled`）；画成 `.dis` + `disabled` **且不接 click**，键盘 / 合成事件那一层由 `selectPreativationOption` 再挡一次；垫片 = `tests/support/ui_smoke.mjs` 的合成载荷 |
 | **分支步骤**的候选（前序选项决定后面有哪些步） | `preactivation.js:preactivationPoolRow`（`StepPool.when` 的精确匹配） | 分支子步的行**逐条**带完整前序前缀（`FlowBranch` 的行不许收成 `when=()`，否则未选中的分支会命中"与前序无关"的兜底行）；未选中分支 ⇒ 匹配不到 = 这一步**不存在**，服务端预览按同一份解析跳过它；垫片 = `tests/support/ui_smoke.mjs` 的分支清单 |
+| **产物步决定的目标步**（同一转化、多张产物） | `preactivation.js:preactivationPoolRow`（`StepPool.when` = 来源 + 产物） | 每张产物各自一行，候选只列**此刻合法**的产物；**自指产物**（【桃】/【酒】）那一行 `options=()` / `max=0` ⇒ 不点目标、提交即自指；来源点选序两种都列（`_source_text_orders`）。判据与垫片见上文「产物步决定目标步的形状」 |
 | 舞台 / 动效 | `session.js` / `effects.js` | 见 `docs/agents/frontend-map.md` |
 | 牌面标签 | `card-view.js:cardTagsNode` | 标签类型必须在 `CARD_TAG_TYPES` 登记 |
 | 武将详情 / 被封锁技能图标 | `hero-detail.js` / `table.js` | |
