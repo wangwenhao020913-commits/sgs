@@ -93,6 +93,10 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     # （饱和 3）。作用域 = **整局**、不进任何复位掩码；写点 = 两条簿记钩子
     # （USE_ON_USE / PLAY_ON_PLAY）。
     ("hero_sp12.py", "_YIZAN_COUNT_MASK"): (192, 193),
+    # sp10-zhangyi 票 01：张翼【执义】的"本回合使用 / 打出过的基本牌名"（每个牌名一位，
+    # 内容包的基本牌名恒 ≤ 8 个）。作用域 = **一个回合**、`TURN_START` 簿记段清零；
+    # 写点 = USE_ON_USE / PLAY_ON_PLAY 两条簿记钩子（打出也算）。
+    ("hero_sp10.py", "_ZHIYI_BASIC_MASK"): (194, 201),
 }
 """位段登记表（**唯一位分配真源**）：``(模块文件名, 常量名) -> 闭区间 [起, 止]``。
 

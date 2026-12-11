@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "pack_id": "sp10",
+  "heroes": [
+    {
+      "id": "zhangyi",
+      "name": "张翼",
+      "true_name": "张翼",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "sp10",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "zhiyi",
+          "name": "执义",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

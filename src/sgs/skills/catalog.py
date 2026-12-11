@@ -6758,6 +6758,9 @@ from .hero_sp12 import (  # noqa: E402  （末尾 import 是刻意的）
     wangyuanji_skill_definitions,
     zhaotong_zhaoguang_skill_definitions,
 )
+from .hero_sp10 import (  # noqa: E402  （末尾 import 是刻意的）
+    zhangyi_skill_definitions,
+)
 from .hero_sp1 import (  # noqa: E402  （末尾 import 是刻意的）
     sp1_skill_definitions,
 )
@@ -6979,6 +6982,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *wangyuanji_skill_definitions(),
             # sp12-zhaotong-zhaoguang 票 01：SP武将组12·赵统赵广【翊赞】【龙渊】。
             *zhaotong_zhaoguang_skill_definitions(),
+            # sp10-zhangyi 票 01：SP武将组10·张翼【执义】（锁定技 + 三条簿记钩子 +
+            # 一条结束阶段钩子）。
+            *zhangyi_skill_definitions(),
             *zuoci_skill_definitions(),
             *bingshi_jie_skill_definitions(),
             *sidi_skill_definitions(),

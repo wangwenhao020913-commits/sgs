@@ -643,6 +643,18 @@ ALLOWLIST: dict[Site, Rule] = {
         "_sheque_legal_providers",
         'slots, _card_ids = provide_face(state, owner, "slash", (Zone.HAND,))',
     ): Rule(FAMILY, 1, "「付得起」遍历同一份 provide_face 的面：两条读同一条 family-aware 判据"),
+    # ---- sp10-zhangyi 票 01：张翼【执义】的**基本牌名闭集**（选项 1 的牌名步）----
+    (
+        "src/sgs/skills/hero_sp10.py",
+        "_ZHIYI_BASIC_TYPES",
+        '"slash",',
+    ): Rule(
+        NORMAL,
+        1,
+        "牌名闭集里的普通【杀】一项（选项 1 要把「本回合用过杀」报成一个牌名）；"
+        "判族不在这里——`_zhiyi_effect` 按 `is_slash(behavior_for(card))` 分叉目标步，"
+        "火 / 雷【杀】走同一个杀族分支",
+    ),
 }
 
 

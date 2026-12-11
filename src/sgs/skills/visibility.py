@@ -110,6 +110,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "victim": StepVisibility.PUBLIC,
     },
     "hero.dongzhuo_mobile.bengkuai": {"option": StepVisibility.PUBLIC},
+    # sp10-zhangyi 票 01：张翼【执义】——选项步是**公开选择**（二选一）。牌名 / 座位两步
+    # 是手写的（不在流水线的叶子步骤里；`dump_public_surface` 的派生集合只收叶子步骤），
+    # 走缺省 = 不裁剪。
+    "hero.zhangyi.zhiyi": {"option": StepVisibility.PUBLIC},
     # sp12-wangyuanji 票 01：王元姬【谦冲】② ——本阶段所选牌的大类是**公开声明**
     # （座位标签「<类型>：无次数距离限制」就画在武将块上，人人看得见）⇒ PUBLIC。
     "hero.wangyuanji.qianchong": {"type": StepVisibility.PUBLIC},

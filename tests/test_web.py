@@ -877,7 +877,8 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # shanbao-jiangwei 票 01：神话再临-山包·姜维（新真名「姜维」）⇒ 147 → 148 / 97 → 98。
     # mou-gong-neng-zhangliao-guanyu 票 04：谋攻篇-能包·谋关羽（真名「关羽」已在池）⇒ 150 → 151 / 98 不变。
     # shan-shenzhaoyun 票 08a：神话再临-山包·神赵云（新真名「神赵云」）⇒ 154 → 155 / 100 → 101。
-    assert len(flat) == 160 and len(catalog) == 104, (
+    # sp10-zhangyi 票 01：SP武将组10·张翼（新真名「张翼」）⇒ 160 → 161 / 104 → 105。
+    assert len(flat) == 161 and len(catalog) == 105, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -14387,7 +14388,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 336 → 338；票 04：谋关羽两条 ⇒ 338 → 340。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348。
-    assert len(expected_skills) == 367, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 368, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
