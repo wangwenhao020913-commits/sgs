@@ -84,7 +84,7 @@ from .catalog import (
 from .flow import SkillFlow
 from .hero_lin import JIE_SUNCE_YINGHUN, SUNCE_YINGHUN
 from .phase_body import JIE_SUNCE_YINGZI, SUNCE_YINGZI
-from .virtual import virtual_candidates
+from .virtual import source_available, virtual_candidates
 
 __all__ = [
     "HUNZI_FLOW",
@@ -909,6 +909,25 @@ def _juejing_definition() -> SkillDef:
     )
 
 
+def _longhun_source_filter(
+    state: Any, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """【龙魂】的 E2 来源谓词 = **它自己的合法来源组**（`longhun_suited_groups`）。
+
+    直接问那份"哪些牌能当哪个产物"的唯一判据：同花色 1–2 张、来源区 = 手牌 ∪ 装备（含
+    如手牌般使用的牌堆顶）。归层多任何一条同产物多源转化时，这条谓词保证互不认领。
+    """
+    sources = tuple(int(source) for source in sources)
+    if len(sources) not in (1, _LONGHUN_TWO_SOURCES):
+        return False
+    if not source_available(state, sources, _longhun_sources(state, int(seat))):
+        return False
+    suits = {state.card(source).suit for source in sources}
+    if len(suits) != 1:
+        return False
+    return _LONGHUN_PRODUCTS.get(next(iter(suits)), (None,))[0] == str(product)
+
+
 def _longhun_definition() -> SkillDef:
     """【龙魂】的声明：H 族的**散装转化**（1–2 张、产物按花色现算）。
 
@@ -945,6 +964,7 @@ def _longhun_definition() -> SkillDef:
         ),
         virtual_type_ids=("peach", "fire_slash", "dodge", "nullify"),
         virtual_source_counts=(1, _LONGHUN_TWO_SOURCES),
+        virtual_source_filter=_longhun_source_filter,
         requirement=LONGHUN_REQUIREMENT,
         step_requirements={"discard": "弃置当前回合角色的一张牌"},
     )

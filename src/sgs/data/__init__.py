@@ -89,7 +89,9 @@ from .identities import (
 )
 from .loader import (
     HERO_SUPPLEMENT_PACK_IDS,
+    basic_card_type_names,
     card_category,
+    card_type_name,
     enabled_hero_ids,
     hero_by_id,
     hero_card_skill_id,
@@ -290,6 +292,8 @@ __all__ = (
     "SkillValueTable",
     "Suit",
     "card_category",
+    "card_type_name",
+    "basic_card_type_names",
     "card_tag_spec",
     "color_of_suit",
     "deal_heroes",

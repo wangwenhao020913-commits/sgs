@@ -43,14 +43,24 @@ r"""SP武将组12 的武将技能：王元姬【谦冲】【尚俭】+ ☆【帷
 
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Any
 
 from sgs.data import Category, Color, SkillType, card_category, hero_skill_id
-from sgs.effects import CarrierKind, Modifier, ModifierContext, ModifierPoint
+from sgs.effects import (
+    CandidateScope,
+    CarrierKind,
+    Modifier,
+    ModifierContext,
+    ModifierPoint,
+    borrowed_hand_cards,
+    hand_like_cards,
+)
 from sgs.resolution import Control, Frame
 from sgs.state import GameState
 from sgs.timing import Timing
 
+from .awakening import awakening_skill_verdict
 from .catalog import (
     MATCH_OWNER_KEY,
     BadgeKind,
@@ -59,12 +69,16 @@ from .catalog import (
     SkillDef,
     instance_key,
     resolve_instances,
+    skill_level,
 )
 from .flow import FlowAnswers, PickOption, SkillFlow
 from .hero_lin import _weimu_target_pool
+from .hero_shan import PEACH_SOURCE_GROUP_RESOLVERS
 from .move_after import lost_cards, move_event
+from .virtual import source_available, virtual_candidates
 
 __all__ = [
+    "LONGYUAN",
     "QIANCHONG",
     "QIANCHONG_FLOW",
     "QIANCHONG_TYPE_OPTIONS",
@@ -72,9 +86,13 @@ __all__ = [
     "WANGYUANJI",
     "WANGYUANJI_MINGZHE",
     "WANGYUANJI_WEIMU",
+    "YIZAN",
+    "ZHAOTONG_ZHAOGUANG",
     "qianchong_chosen_type",
     "shangjian_lost_count",
     "wangyuanji_skill_definitions",
+    "yizan_activation_count",
+    "zhaotong_zhaoguang_skill_definitions",
 ]
 
 WANGYUANJI = "wangyuanji"
@@ -565,3 +583,381 @@ WANGYUANJI_SKILL_DEFS: tuple[SkillDef, ...] = (
 def wangyuanji_skill_definitions() -> tuple[SkillDef, ...]:
     """SP武将组12 的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
     return WANGYUANJI_SKILL_DEFS
+
+
+# ===========================================================================
+# SP武将组12·赵统赵广（sp12-zhaotong-zhaoguang 票 01）：【翊赞】+【龙渊】
+#
+# 牌面（用户素材 ``D:\SGS_HEROS\SP武将组12\赵统赵广\技能.txt`` 逐字 = 移动版两技能版）：
+#
+#     翊赞
+#       一级：你可以将两张牌（其中至少一张是基本牌）当任意基本牌使用或打出。
+#       二级：你可以将一张基本牌当任意基本牌使用或打出。
+#     龙渊
+#       觉醒技，准备阶段，若你本局游戏内发动过至少三次“翊赞”，你升级“翊赞”。
+#
+# 用户 2026-12-12 签的口径（票面 §0.2）：
+#   Q1 = 按用户素材（移动版两技能版；十周年/界版的【青刃】与龙渊改版不做）；
+#   Q2 = 每次以【翊赞】转化并实际使用 / 打出记 1 次（使用与打出同档、一次转化记 1 次）；
+#   Q3 = 产物步只列此刻真有合法动作的名字；
+#   Q4 = 座位标签「龙渊：N/3」（升级后「已觉醒」）。
+#
+# 两个来源谓词（E2 裁定 = 加来源谓词）：``CANDIDATES`` 回调与
+# ``SkillDef.virtual_source_filter`` 共用本模块的 ``_yizan_groups`` / ``_yizan_shape`` 一份
+# 判据——归属层因此不会把丈八的"两张任意手牌"认成翊赞的（反之亦然）。
+#
+# **计数的已知边界**（Q2 的实现口径）：引擎在归属层只能回答"这张牌可能是谁转的"，
+# 分不出"玩家点的是哪一条"。所以计数读的是**形状**（``YIZAN in conversion_skill_ids``）：
+# 与【丈八蛇矛】同座时，玩家若**明确用丈八**把"≥1 张基本牌的两张手牌"转成【杀】，也会
+# 记作一次【翊赞】。这条已写进票面 §2.6 / Answer，等验收时用户裁。
+# ===========================================================================
+
+ZHAOTONG_ZHAOGUANG = "zhaotong_zhaoguang"
+"""赵统赵广的武将 id（数据表 ``heroes.sp12.json``；蜀 / 男 / 4 体力）。"""
+
+YIZAN = hero_skill_id(ZHAOTONG_ZHAOGUANG, "yizan")
+"""【翊赞】的全限定技能 id（可升级：1 → 2 级）。"""
+
+LONGYUAN = hero_skill_id(ZHAOTONG_ZHAOGUANG, "longyuan")
+"""【龙渊】的全限定技能 id（觉醒技）。"""
+
+_YIZAN_BASIC_TYPES: tuple[str, ...] = (
+    "slash",
+    "fire_slash",
+    "thunder_slash",
+    "dodge",
+    "peach",
+    "wine",
+)
+"""「任意基本牌」的**牌名闭集候选**（按固定次序）。
+
+实际可选的闭集由 :func:`_yizan_products` 按**本牌堆真有没有实体牌**收窄（账本「本牌堆
+真有的基本牌名」：108 档 杀 / 闪 / 桃；160 档再加 火杀 / 雷杀 / 酒）——与界【渐营】② 的
+Q-J5 同一口径。
+"""
+
+_YIZAN_PRODUCT_SCOPES: dict[str, tuple[CandidateScope, ...]] = {
+    "slash": (CandidateScope.PLAY, CandidateScope.RESPOND),
+    "fire_slash": (CandidateScope.PLAY, CandidateScope.RESPOND),
+    "thunder_slash": (CandidateScope.PLAY, CandidateScope.RESPOND),
+    "dodge": (CandidateScope.DODGE, CandidateScope.RESPOND),
+    "peach": (CandidateScope.PLAY, CandidateScope.PEACH),
+    "wine": (CandidateScope.PLAY, CandidateScope.PEACH),
+}
+"""产物牌名 → 能产出它的**询问语境**（牌面「使用**或**打出」，四类语境各取所需）。
+
+【闪】只在【闪】窗口与"要【闪】"的响应里；【桃】/【酒】在出牌阶段与濒死求桃（濒死那条
+另走 :func:`_yizan_peach_groups` 的求桃来源组登记，不靠候选）。
+"""
+
+_YIZAN_COUNT_SHIFT = 192
+"""【龙渊】条件里「已发动【翊赞】次数」的位段起点（2 bit，饱和 3）。
+
+位 192..193 是 `_BITS` 登记表的下一个空位（182..191 = 王元姬的两段）；不进
+`_PHASE_STATE_MASK` / `_TURN_USED`——作用域是**整局**。
+"""
+
+_YIZAN_COUNT_MASK = 0b11 << _YIZAN_COUNT_SHIFT
+"""「已发动【翊赞】次数」的位段（2 bit，0..3）。"""
+
+_YIZAN_COUNT_CAP = 3
+"""计数的饱和值 = 【龙渊】的门槛（"至少三次"以上不再区分）。"""
+
+_YIZAN_COUNTED_KEY = "yizan_counted"
+"""帧私有：这次使用 / 打出已经计过（强制簿记段重入不重记）。"""
+
+_YIZAN_REQUIREMENT = (
+    "一级：你可以将两张牌（其中至少一张是基本牌）当任意基本牌使用或打出；"
+    "二级：你可以将一张基本牌当任意基本牌使用或打出"
+)
+"""【翊赞】的牌面逐字（用户素材；两级用「；」连接，与鹰视 / 克昌同姿态）。"""
+
+_LONGYUAN_REQUIREMENT = (
+    "觉醒技，准备阶段，若你本局游戏内发动过至少三次“翊赞”，你升级“翊赞”"
+)
+"""【龙渊】的牌面逐字（用户素材）。"""
+
+
+def _yizan_level(state: GameState, seat: int) -> int:
+    """【翊赞】当前等级（1 = 两张档 / 2+ = 一张档）。"""
+    return int(skill_level(state, int(seat), YIZAN))
+
+
+def _yizan_products(state: GameState) -> tuple[str, ...]:
+    """「任意基本牌」的牌名闭集 = 内容包里**全部基本牌类型**（按固定次序）。
+
+    与**牌堆档位无关**：标准 108 档没有【酒】/ 火【杀】/ 雷【杀】的**实体牌**，但
+    ``card_types`` 里有它们的牌名（`sgs.data.card_type_name` 给出中文名），而转化产物
+    本来就不需要实体牌。用户 2026-12-12 窗口 2 裁定：「满血选不了【酒】」是 bug ⇒ 闭集
+    取全部六种（面板名字来自数据表，不再回落到英文 id）。界【渐营】② 的"只列本牌堆真有
+    实体牌的名字"是**那条技能**的口径，不搬过来。
+    """
+    from sgs.data import basic_card_type_names
+
+    present = set(basic_card_type_names(state.pack_id))
+    return tuple(name for name in _YIZAN_BASIC_TYPES if name in present)
+
+
+def _yizan_pool(state: GameState, seat: int) -> tuple[int, ...]:
+    """【翊赞】的来源池 = **区域默认**（手牌 ∪ 装备区）＋**一切"如手牌般使用 / 打出"的牌**。
+
+    - 基础两段复用 H 族的 ``_hand_equip``（延迟 import：`heroes` ↔ `catalog` 在 import 期
+      互相引用）；
+    - **手牌等价区**（星甘宁【锦帆】的「铃」）与**借来的手牌**（势鲁肃【好施】）也并进来：
+      牌面写"一张牌 / 两张牌"、没说区域 ⇒ 按区域默认读，而这两类区在本仓的官方口径是
+      "如手牌般使用 / 打出"（`GLOSSARY.md`「借用」/「手牌等价区」）；【丈八蛇矛】的源池
+      同样包含它们（`catalog.py:_serpent_spear_sources`），转化技的源池因此不该比装备技窄。
+      ``_hand_equip`` 已含"可用的牌堆顶端"，故这里不再补一次。
+    """
+    from .heroes import _hand_equip
+
+    return (
+        *_hand_equip(state, int(seat)),
+        *hand_like_cards(state, int(seat)),
+        *borrowed_hand_cards(state, int(seat)),
+    )
+
+
+def _yizan_shape(
+    state: GameState, seat: int, sources: tuple[int, ...]
+) -> bool:
+    """这组来源牌**满不满足【翊赞】当前的牌面谓词**（张数 + "其中至少一张基本牌"）。
+
+    唯一判据：``CANDIDATES`` 回调（:func:`_yizan_candidates`）与来源谓词
+    （:func:`_yizan_source_filter`）都读它，"候选 = 归属"因此不可能两套。
+    """
+    sources = tuple(int(source) for source in sources)
+    level = _yizan_level(state, seat)
+    if level >= 2:
+        return len(sources) == 1 and state.card(sources[0]).type in _YIZAN_BASIC_TYPES
+    if len(sources) != 2:
+        return False
+    return any(
+        state.card(source).type in _YIZAN_BASIC_TYPES for source in sources
+    )
+
+
+def _yizan_groups(state: GameState, seat: int) -> tuple[tuple[int, ...], ...]:
+    """【翊赞】在当前等级下的**合法来源组**（一级 = 恰 2 张、二级 = 恰 1 张）。
+
+    一级按声明序枚举：先是一张基本牌 + 任意一张，余下是任意两张里至少一张基本牌
+    （``combinations`` 的稳定序）；二级只收基本牌单张。数量级 = C(n,2) + n，与【龙魂】的
+    可变张数同一档（n = 手牌 + 装备，通常个位数）。
+    """
+    pool = _yizan_pool(state, seat)
+    if _yizan_level(state, seat) >= 2:
+        return tuple(
+            (card_id,)
+            for card_id in pool
+            if state.card(card_id).type in _YIZAN_BASIC_TYPES
+        )
+    return tuple(
+        group
+        for group in combinations(pool, 2)
+        if any(state.card(card_id).type in _YIZAN_BASIC_TYPES for card_id in group)
+    )
+
+
+def _yizan_candidates(state: GameState, ctx: Any, current: Any) -> Any:
+    """【翊赞】的 ``CANDIDATES`` 回调：逐产物把合法来源组摊成虚拟牌候选。
+
+    与【谋关羽·武圣】① 同一个构造器（``virtual_candidates``）：产物一维 × 来源组一维，
+    产物步由 ``heroes._product_step`` 从候选现算（≥2 种产物才出现），来源步的
+    ``groups`` 由 ``_source_groups`` 按张数分组。**不**在这里碰任何状态。
+    """
+    if ctx.card is not None or ctx.owner != ctx.subject:
+        return current
+    groups = _yizan_groups(state, ctx.subject)
+    if not groups:
+        return current
+    found = list(current)
+    for product in _yizan_products(state):
+        found.extend(
+            virtual_candidates(
+                state,
+                ctx,
+                target_type_id=product,
+                sources=groups,
+                scopes=_YIZAN_PRODUCT_SCOPES[product],
+            )
+        )
+    return tuple(found)
+
+
+def _yizan_source_filter(
+    state: GameState, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """【翊赞】的 E2 来源谓词：产物在本牌堆、来源在它的源池里、且满足牌面张数形状。
+
+    少了它，同产物同张数的【丈八蛇矛】会与【翊赞】互认来源组（E2 裁定票的实测）。
+    """
+    if str(product) not in _yizan_products(state):
+        return False
+    sources = tuple(int(source) for source in sources)
+    if not source_available(state, sources, _yizan_pool(state, int(seat))):
+        return False
+    return _yizan_shape(state, int(seat), sources)
+
+
+def _yizan_peach_groups(
+    state: GameState,
+    seat: int,
+    product: str,
+    *,
+    scope: CandidateScope | None = None,
+) -> tuple[tuple[int, ...], ...]:
+    """求桃窗口的**来源组**：把【翊赞】的合法来源组登记进 ``PEACH_SOURCE_GROUP_RESOLVERS``。
+
+    与 :func:`_yizan_groups` 同一份判据（一级 2 张 / 二级 1 张）；产物只收濒死语境可用的
+    【桃】/【酒】（【酒】的自救限制由 offer 层按 ``near_death_self_only`` 另判）。
+    """
+    if scope is not None and scope is not CandidateScope.PEACH:
+        return ()
+    if str(product) not in ("peach", "wine"):
+        return ()
+    if str(product) not in _yizan_products(state):
+        return ()
+    return _yizan_groups(state, int(seat))
+
+
+PEACH_SOURCE_GROUP_RESOLVERS[YIZAN] = _yizan_peach_groups
+"""把【翊赞】的求桃来源组登记进 `hero_shan` 的登记表（**加载期**一次；表本身是共享件）。
+
+登记表 docstring 明确邀请"要扩到别的技能，得先在那一处有可复用的来源组判据，再在这里加
+一行"——本模块的判据 = :func:`_yizan_groups`，加的这一行就是它。没有它，濒死窗口里
+【翊赞】的 1 张 / 2 张【桃】一条候选都出不来（``_multi_source_near_death_offers`` 只认
+登记过的技能）。
+"""
+
+
+def yizan_activation_count(state: GameState, seat: int) -> int:
+    """本局该座位已发动【翊赞】的次数（饱和 3）。
+
+    座位标签「龙渊：N/3」的**唯一读口**（``tools/sgs_web.projection`` 直接调它），也是
+    【龙渊】条件的读口。**公开事实**：发动次数由每次使用 / 打出公开可见。
+    """
+    return (
+        _read(state, int(seat), YIZAN) & _YIZAN_COUNT_MASK
+    ) >> _YIZAN_COUNT_SHIFT
+
+
+def _yizan_count_condition(host: Any, frame: Frame) -> bool:
+    """计数钩子的闸门：**自己**使用 / 打出的牌、且归属层认为它可能是【翊赞】的产物。
+
+    使用与打出同档（``USE_ON_USE`` / ``PLAY_ON_PLAY`` 各挂一条）；纯虚拟牌（没有来源）
+    不算。归属读 ``conversion_skill_ids``——E2 的来源谓词让丈八的两张非基本牌、装备区的
+    牌都不再被认领（剩下的已知边界见模块 docstring）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    card = frame.data.get("card")
+    if card is None or not getattr(card, "virtual_sources", ()):
+        return False
+    from .heroes import conversion_skill_ids
+
+    return YIZAN in conversion_skill_ids(host.state, int(owner), card)
+
+
+def _yizan_count(host: Any, frame: Frame) -> None:
+    """``USE_ON_USE`` / ``PLAY_ON_PLAY`` 簿记段：这次发动 +1（饱和 3，重入不重记）。"""
+    if frame.data.get(_YIZAN_COUNTED_KEY):
+        return None
+    frame.data[_YIZAN_COUNTED_KEY] = True
+    owner = int(frame.data["skill_owner"])
+    total = min(
+        _YIZAN_COUNT_CAP, yizan_activation_count(host.state, owner) + 1
+    )
+    _write(
+        host.state,
+        owner,
+        YIZAN,
+        set_mask=total << _YIZAN_COUNT_SHIFT,
+        clear_mask=_YIZAN_COUNT_MASK,
+    )
+    return None
+
+
+def _longyuan_condition(host: Any, frame: Frame) -> bool:
+    """【龙渊】的觉醒条件：**自己的**准备阶段 ∧ 本局【翊赞】发动次数 ≥ 3。
+
+    时机半由 :func:`~sgs.skills.awakening.awakening_skill_verdict` 恒判（阶段体帧的
+    ``source`` = 当前回合角色）；条件半可被【辉逝】一类"视为满足觉醒条件"旁路。
+    """
+    verdict = awakening_skill_verdict(host, frame, LONGYUAN)
+    if verdict is not None:
+        return verdict
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    return yizan_activation_count(host.state, owner) >= _YIZAN_COUNT_CAP
+
+
+def _longyuan_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Control:
+    """提交点：升级【翊赞】（1 → 2 级；已 2 级 ⇒ clamp 零变化，觉醒位照落）。"""
+    del answers
+    owner = int(frame.data["skill_owner"])
+    host.upgrade_skill(frame, owner, YIZAN, 1)
+    return None
+
+
+LONGYUAN_FLOW = SkillFlow(name="longyuan", steps=(), effect=_longyuan_effect)
+"""【龙渊】的零步流水线（觉醒技强制发动，不问"是否发动"）。"""
+
+
+_YIZAN_DEF = SkillDef(
+    skill_id=YIZAN,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        # 计数（簿记：静默、不进玩家可见面）。使用 / 打出各一条 ⇒ 一次动作恰好 +1。
+        Hook(
+            Timing.USE_ON_USE,
+            handler=_yizan_count,
+            condition=_yizan_count_condition,
+            forced=True,
+            bookkeeping=True,
+        ),
+        Hook(
+            Timing.PLAY_ON_PLAY,
+            handler=_yizan_count,
+            condition=_yizan_count_condition,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    modifiers=(Modifier(ModifierPoint.CANDIDATES, _yizan_candidates),),
+    virtual_type_ids=_YIZAN_BASIC_TYPES,
+    virtual_source_counts=(1, 2),
+    virtual_source_filter=_yizan_source_filter,
+    # 两级：一级 2 张、二级 1 张（详情页的「N级」由 level_max > 1 派生，零改动）。
+    level_min=1,
+    level_max=2,
+    requirement=_YIZAN_REQUIREMENT,
+)
+"""【翊赞】的完整声明（转化声明 + 两条计数钩子 + 两级等级区间）。"""
+
+_LONGYUAN_DEF = SkillDef(
+    skill_id=LONGYUAN,
+    # 觉醒技：派发环按"强制发动"处理（不问），`locked` 保持 False（仍可被失效覆盖）。
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.AWAKENING,
+    hooks=(
+        Hook(
+            Timing.PHASE_PREPARE,
+            flow=LONGYUAN_FLOW,
+            condition=_longyuan_condition,
+        ),
+    ),
+    badge=BadgeKind.WINDOW,
+    requirement=_LONGYUAN_REQUIREMENT,
+)
+"""【龙渊】的完整声明（觉醒技 + 准备阶段零步流水线 + 座位标签）。"""
+
+ZHAOTONG_ZHAOGUANG_SKILL_DEFS: tuple[SkillDef, ...] = (_YIZAN_DEF, _LONGYUAN_DEF)
+"""赵统赵广的技能定义（由 :data:`sgs.skills.CATALOG` 末尾并入）。"""
+
+
+def zhaotong_zhaoguang_skill_definitions() -> tuple[SkillDef, ...]:
+    """SP武将组12·赵统赵广的技能定义。"""
+    return ZHAOTONG_ZHAOGUANG_SKILL_DEFS

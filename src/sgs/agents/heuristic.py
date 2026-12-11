@@ -4347,6 +4347,7 @@ def _conversion_choices_within_pool(
     *,
     step: object,
     options: Sequence[str],
+    product: str | None = None,
 ) -> tuple[str, ...] | None:
     """把转化清单填出的目标集收进**内部候选池**（W7-02 发现 / 01b 修复）。
 
@@ -4369,6 +4370,11 @@ def _conversion_choices_within_pool(
     **清单没有目标步时**（huo-mobile-batch 票 07：目标由牌本身决定，如【乱击】的
     【万箭齐发】）没有目标文本要收，本函数不参与——那一形状的池成员校验是"来源组在不在
     池里"，由 :func:`_conversion_sources_within_pool` 回答。
+
+    ``product``（sp12-zhaotong-zhaoguang 票 01）：清单里有**产物步**时，同一条来源组会同时
+    有"要选目标"与"目标由牌本身决定"的产物（【翊赞】的两张 → 【杀】要点人、→【桃】点自己）。
+    目标步的行把几种产物的目标并在一起 ⇒ 只按来源组找池会把"选了【桃】却点了敌人"这种
+    组合拼出来（引擎按产物校验目标，会拒成非法应答）。故候选池按**选中的产物**收窄之后再比。
     """
     pool = tuple(getattr(query, "transform_actions", ()) or ())
     if not pool:
@@ -4395,7 +4401,13 @@ def _conversion_choices_within_pool(
         )
 
     available = [
-        targets_of(action) for action in pool if sources_of(action) == wanted_sources
+        targets_of(action)
+        for action in pool
+        if sources_of(action) == wanted_sources
+        and (
+            product is None
+            or str(getattr(getattr(action, "card", None), "type", "")) == product
+        )
     ]
     if not available:
         return None
@@ -4557,6 +4569,7 @@ def _fill_activation(
     prior: list[str] = []
     short = str(skill_id).rsplit(".", 1)[-1]
     multi_target: tuple[object, tuple[str, ...]] | None = None
+    chosen_product: str | None = None
     source_step: object | None = None
     source_options: tuple[str, ...] = ()
     for step in sorted(steps, key=lambda item: item.order):
@@ -4611,7 +4624,14 @@ def _fill_activation(
             )
             if chosen is None:
                 return None
-            if isinstance(step.max, int) and step.max > step.min:
+            if isinstance(step.max, int) and (
+                step.max > step.min
+                # 产物步在场时，目标步必须再过一次池成员校验（sp12-zhaotong-zhaoguang
+                # 票 01）：同一条来源组可能同时有"目标由牌本身决定"的产物（【翊赞】→【桃】）
+                # 与"要选目标"的产物（→【杀】），合并行的目标对**某个产物**合法、对选中的
+                # 那个不合法。单目标步（``min == max``）也要查。
+                or (conversion and chosen_product is not None)
+            ):
                 multi_target = (step, options)
             choices.extend(chosen)
             prior.extend(chosen)
@@ -4665,12 +4685,21 @@ def _fill_activation(
             )
             if chosen is None:
                 return None
+            if str(step.name) == "product" and chosen:
+                # 产物步：记住选中的产物，末尾的池成员校验要按它收窄目标（见
+                # `_conversion_choices_within_pool` 的 `product` 参数）。
+                chosen_product = str(chosen[0])
             choices.extend(chosen)
             prior.extend(chosen)
     if conversion and multi_target is not None:
         step, options = multi_target
         shrunk = _conversion_choices_within_pool(
-            query, picks, choices, step=step, options=options
+            query,
+            picks,
+            choices,
+            step=step,
+            options=options,
+            product=chosen_product,
         )
         if shrunk is None:
             return None
@@ -7685,6 +7714,25 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "回合外因使用 / 打出 / 弃置失去一张红色牌就摸一张：无代价、条件常满足 ⇒ 与 SP诸葛瑾"
         "【明哲】同价（本仓取 **C 档同文对**，见 `src/sgs/skills/reuse.py`）；"
         "`_constant` 不读任何字段",
+    ),
+    # SP武将组12·赵统赵广（sp12-zhaotong-zhaoguang 票 01 / 用户 2026-12-12 签 Q1–Q4）。
+    # 【翊赞】**非锁定技**（必登）：转化声明（`CANDIDATES`，不走 SKILL_ACTIVATION 询问），
+    # 条目是 A 族锚 + AI 从转化清单填表时的语义价。**一级有代价**（2 张换 1 张基本牌）、
+    # **二级免费**（1 张换 1 张）——等级不在 `PlayerView` / `PlayerPublic` 里，一个常量只能
+    # 取中间值（已知限制，与界【渐营】② 同档）；`_constant` **不读任何字段**。
+    "hero.zhaotong_zhaoguang.yizan": (
+        _constant(1.2),
+        "一级把两张牌（≥1 张基本牌）当任意基本牌、二级把一张基本牌当任意基本牌使用 / 打出："
+        "一级是 2 换 1、二级是 1 换 1，产物牌名由清单的产物步选（杀 / 桃 / 闪 / 酒…）⇒ "
+        "一级有代价、二级免费，常量取中间值；`_constant` **不读任何字段**（等级不在视图里）",
+    ),
+    # 【龙渊】**觉醒技**（强制发动、不出示『是否发动』询问）：条目只为满足正向检查，
+    # 由构造测试与金录像覆盖（抄【潜心】/【勤学】两条）。
+    "hero.zhaotong_zhaoguang.longyuan": (
+        _constant(0.0),
+        "觉醒技**强制发动**（引擎不出示『是否发动』询问）：准备阶段若本局发动过 3 次【翊赞】，"
+        "把【翊赞】升到 2 级——条件满足即跑，没有可放弃的决策面 ⇒ 语义锚 0.0；"
+        "`_constant` **不读任何字段**",
     ),
 }
 """技能 id → ``(打分函数, 默认策略说明)``（`map.md` R4-Q6 的统一签名）。

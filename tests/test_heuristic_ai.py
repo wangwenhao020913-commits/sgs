@@ -65,6 +65,7 @@ from sgs.effects import (
 from sgs.engine import Engine, ai_stream
 from sgs.skills import (
     CATALOG,
+    YIZAN,
     card_preactivations,
     conversion_preactivations,
     hero_card_zone_key,
@@ -3075,8 +3076,20 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # 逐字同口径）报 **violations = 0**：本票只加了两条 `SKILL_VALUES` 常量（谦冲 / 尚俭）+
 # 一条 ☆ 明哲（抄 SP诸葛瑾的分值）+ 三条 `_OPTION_VALUES`（谦冲的类型三选一），既有
 # `_score_*` 与 `Score` 累加次序一行未动。
-PARITY_CANDIDATES = 6658
-PARITY_DIGEST = "83e75894d1cffc9ac95c5d6ff493b0bfc44a54481403404b7e66e6152da069e0"
+# sp12-zhaotong-zhaoguang 票 01（名录改动，不是打分重构）：SP武将组12·赵统赵广进启用池
+# （同一包内**新增武将**、包序不变）⇒ 8 个固定种子的配将面变化 ⇒ 候选批 6658 → **6715**、
+# 摘要重录为 ``5fcb895d…``。本票只加了两条 `SKILL_VALUES` 常量（翊赞 / 龙渊）+ 一处 AI 填表
+# 口径（产物步选中的产物收窄目标池成员校验，见 `_conversion_choices_within_pool` 的
+# ``product`` 参数；它只影响**新技能**那种"同一来源组多种产物"的清单），既有 `_score_*` 与
+# `Score` 累加次序一行未动。
+# 同票窗口 2（**行为改动**，用户裁定「任意基本牌」不依赖牌堆档位）：【翊赞】的产物闭集从
+# "本牌堆真有的实体牌名"扩成数据表的全部六种基本牌名 ⇒ 108 档的对局里 AI 多了【酒】/
+# 火【杀】/ 雷【杀】三种产物 ⇒ 候选批 6715 → **6860**、摘要重录为 ``a3211b69…``。
+# **打分器仍一字未动**（分项自洽用例全绿）；这是技能语义改动，不是 Score 重构。
+# 复核脚本 `.scratch/sp12-zhaotong-zhaoguang/probe_parity.py`（与 `_scored_batch` 逐字同口径）
+# 报 **violations = 0**。
+PARITY_CANDIDATES = 6860
+PARITY_DIGEST = "a3211b692dca29dea4cf403a507ab0e9eb27f8857cbc817e6bcfa78bdda42577"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -6049,6 +6062,44 @@ def _longhun_hand(count: int) -> tuple[int, ...]:
     return tuple(hearts[:count])
 
 
+def _coverage_yizan_level_one():
+    """翊赞·一级：两张手牌（1 张基本 + 1 张用不出去的非基本）→ 一张【杀】。
+
+    满体力（4/4）⇒ 【桃】不是合法产物，产物步不出现 ⇒ AI 只填"来源 + 目标"。
+    """
+    source, trick = _ids("dodge")[0], _ids("dismantlement")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="zhaotong_zhaoguang", hp=4, hp_max=4, hand=(source, trick)
+            ),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(source, trick),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state)
+
+
+def _coverage_yizan_level_two():
+    """翊赞·二级：一张基本牌 → 一张【杀】（来源步 ``min=max=1``）。"""
+    source = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="zhaotong_zhaoguang", hp=4, hp_max=4, hand=(source,)
+            ),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(source),
+        turn_seat=0,
+    )
+    state.player(0).skill_levels[YIZAN] = 2
+    return state, _play_phase_with_preactivations(state)
+
+
 def _coverage_longhun_one():
     """龙魂·单源：一张 ♥ 当【桃】（hp 1/3 ⇒ 一张就值得用）。"""
     heart = _longhun_hand(1)
@@ -6111,6 +6162,10 @@ _TRANSFORM_COVERAGE_CASES = (
     # 都要能被 AI 从清单填出并由引擎的确认解析器放行）。
     ("龙魂（1 张）", LONGHUN, _coverage_longhun_one, "peach"),
     ("龙魂（2 张）", LONGHUN, _coverage_longhun_two, "peach"),
+    # sp12-zhaotong-zhaoguang 票 01：翊赞的两级各一条——一级 2 张来源（含 ≥1 基本牌）、
+    # 二级 1 张基本牌；产物步在满体力时不出现（只剩【杀】），目标步由 AI 填敌人。
+    ("翊赞（一级）", YIZAN, _coverage_yizan_level_one, "fire_slash"),
+    ("翊赞（二级）", YIZAN, _coverage_yizan_level_two, "fire_slash"),
 )
 """``(标签, 技能 id, 场景构造, 解析出的虚拟牌名)``：五条转化技（龙胆两方向各一）。"""
 

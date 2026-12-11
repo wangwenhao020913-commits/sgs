@@ -781,6 +781,39 @@ def _card_category_table(pack_id: str) -> Mapping[str, Category]:
     )
 
 
+@lru_cache(maxsize=None)
+def _card_type_name_table(pack_id: str) -> Mapping[str, str]:
+    """``pack_id`` 的 ``card_type_id → 牌名`` 只读表（按包缓存）。"""
+    pack = load_content_pack(pack_id)
+    return MappingProxyType({card_type.id: card_type.name for card_type in pack.card_types})
+
+
+def card_type_name(pack_id: str, type_id: str) -> str | None:
+    """``pack_id`` 内容包里 ``type_id`` 这张牌的**显示名**（未知牌名返回 ``None``）。
+
+    牌名是**数据文件**的事实（`CardType.name`），与牌堆档位无关：标准 108 档里没有
+    【酒】的实体牌，但 ``card_types`` 里仍有 ``wine / 酒``。虚拟牌 / 转化牌在没有实体牌
+    可读时用这一处取名字（sp12-zhaotong-zhaoguang 票 01：无实体的产物牌面不能回落到
+    英文 id）。
+    """
+    return _card_type_name_table(pack_id).get(type_id)
+
+
+@lru_cache(maxsize=None)
+def basic_card_type_names(pack_id: str) -> tuple[str, ...]:
+    """``pack_id`` 内容包里**全部基本牌名 id**（按数据文件顺序；与牌堆档位无关）。
+
+    标准 108 档也返回六种（杀 / 闪 / 桃 / 火杀 / 雷杀 / 酒）——"档位里有没有实体牌"是
+    另一个问题（`decks[...]`），虚拟产物不需要实体牌（转化牌本来就不进牌堆）。
+    """
+    pack = load_content_pack(pack_id)
+    return tuple(
+        card_type.id
+        for card_type in pack.card_types
+        if card_type.category is Category.BASIC
+    )
+
+
 def card_category(pack_id: str, type_id: str) -> Category | None:
     """``pack_id`` 内容包里 ``type_id`` 这张牌的**大类**；未知牌名返回 ``None``（M6 票 02）。
 

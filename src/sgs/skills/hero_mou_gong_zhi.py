@@ -92,7 +92,7 @@ from .catalog import (
     skill_used_this_turn,
 )
 from .flow import SkillFlow, zero_step_effect
-from .virtual import pure_virtual_card, single_conversion
+from .virtual import pure_virtual_card, single_conversion, source_available
 
 __all__ = [
     "MOU_LIUBEI",
@@ -1180,6 +1180,27 @@ def _zhangwu_slash_count_limit(state: GameState, ctx: Any, current: Any) -> Any:
     return int(current) + bonus
 
 
+def _zhangwu_source_filter(
+    state: GameState, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """【章武】的 E2 来源谓词：**一张手牌、颜色与产物对应**（红 → 火【杀】、黑 → 雷【杀】）。
+
+    与 :func:`_zhangwu_candidates` 同一份判据（``zhangwu_colours`` 是本回合已选颜色的唯一
+    读口）；``product`` 在这里不是摆设——同一条技能的两种产物各自只认自己那一色的来源。
+    """
+    if len(sources) != 1:
+        return False
+    card_id = int(sources[0])
+    if not source_available(state, (card_id,), state.player(int(seat)).hand):
+        return False
+    colours = zhangwu_colours(state, int(seat))
+    expected = "red" if str(product) == "fire_slash" else "black"
+    if expected not in colours:
+        return False
+    color = state.card(card_id).color
+    return color is not None and color.value == expected
+
+
 _ZHANGWU = SkillDef(
     skill_id=ZHANGWU,
     locked=True,
@@ -1210,6 +1231,7 @@ _ZHANGWU = SkillDef(
         "color": "选择一种颜色（黑色为雷【杀】，红色为火【杀】）",
     },
     virtual_type_ids=("thunder_slash", "fire_slash"),
+    virtual_source_filter=_zhangwu_source_filter,
     forced_conversion=True,
 )
 """谋刘备【章武】：锁定技 + 两条 `DEATH_AFTER` 强制段 + 三条连续型修饰器（无 `SkillFlow`）。

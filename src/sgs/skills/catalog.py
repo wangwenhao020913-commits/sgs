@@ -112,6 +112,7 @@ from .virtual import (
     grouped_candidates,
     pure_virtual_card,
     single_conversion,
+    source_available,
     transformed_card,
 )
 
@@ -417,6 +418,26 @@ HookCondition: TypeAlias = Callable[[Any, Frame], bool]
 ``False`` ⇒ 这次时机里该钩子不成立（**不发"是否发动"询问**、不执行回调），理由与
 :func:`~sgs.skills.catalog.activation_plan` 的 ``available=False`` 同姿态：
 "付不起 / 不满足前提"的技能连问都不该问。``None``（缺省）= 无条件。
+"""
+
+
+VirtualSourceFilter: TypeAlias = Callable[[GameState, int, str, tuple[int, ...]], bool]
+"""虚拟牌（转化产物）的**来源谓词**：``(state, seat, product, sources) -> bool``。
+
+E2 裁定票 `.scratch/sp12-zhaotong-zhaoguang/issues/02-e2-conversion-attribution.md` 的落地：
+"这几张来源牌的这条产物，是不是**我这条技能**转出来的"。`seat` 用来判"来源牌在不在
+手牌 / 装备区 / 手牌等价区"（区域是座位事实），`product` 用来判"这个产物是不是对应那一档"
+（【章武】红 → 火【杀】、黑 → 雷【杀】）。
+
+**只给 bespoke 转化**（散装 `CANDIDATES` 回调）用；H 族单源转化走
+:data:`~sgs.skills.heroes.CONVERSION_SKILLS` 的 ``predicate``，本来就是精确的。
+读点唯一 = :func:`~sgs.skills.heroes._candidate_skill_ids`；缺省 ``None`` = 不读（既有全部
+定义逐字节不变）。
+
+**谓词必须结算稳定**：它不只在候选期被读——使用开始（来源搬进处理区）之后、甚至结算完
+（来源已进弃牌堆）仍会被读（【龙魂】的回复 +1、【谋关羽·武圣】② 的公告去重）。故"来源在
+不在我的区里"一律走 :func:`~sgs.skills.virtual.source_available`（source 池 ∪ 处理区 ∪
+弃牌堆），**不要**裸判 `card_id in state.player(seat).hand`。
 """
 
 
@@ -991,6 +1012,19 @@ class SkillDef:
     读点唯一 = :func:`~sgs.skills.heroes._candidate_skill_ids` 的 ``len(sources) in counts``；
     清单的来源步取候选里**实际出现**的张数区间（``min..max``），不必按集合重算。
     **不留** ``virtual_source_count`` 同义别名：两处真源迟早漂移（票面原文）。
+    """
+
+    virtual_source_filter: VirtualSourceFilter | None = None
+    """这条技能的虚拟牌**来源谓词**（E2 裁定 = 加来源谓词；首个载体 = 【翊赞】）。
+
+    回答"这几张来源、这条产物，是不是**我这条技能**转的"。**只有 bespoke 转化**需要它：
+    声明面原先只有 :attr:`virtual_type_ids` + :attr:`virtual_source_counts` 两维，两条
+    "同产物 + 同张数"的转化（【翊赞】×【丈八蛇矛】）会互相认领对方的来源组——见
+    `.scratch/sp12-zhaotong-zhaoguang/issues/02-e2-conversion-attribution.md`。
+
+    读点唯一 = :func:`~sgs.skills.heroes._candidate_skill_ids`（单源与多源两条 bespoke 分支）。
+    **H 族单源转化不读它**（那份声明自带 ``predicate``，本来就是精确的）。缺省 ``None`` =
+    不读谓词 ⇒ 既有全部定义、清单、确认、记录流逐字节不变。
     """
 
     forced_conversion: bool = False
@@ -4892,6 +4926,41 @@ def _eight_diagrams_candidate(state: GameState, ctx: ModifierContext, current: A
     return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
 
 
+def _serpent_spear_sources(state: GameState, seat: int) -> tuple[int, ...]:
+    """丈八蛇矛的**源池** = 手牌 ∪ 手牌等价区 ∪ 借来的手牌 ∪ 可用的牌堆顶。
+
+    顺序与 ``_usable_hand`` 的四段一致（票 03 §要做什么 4 同一份来源池）；候选回调与
+    E2 的来源谓词（:func:`_serpent_spear_source_filter`）**只读这一处**，故"哪些牌能被
+    丈八拿来配成一对"不可能有两份答案。
+    """
+    return (
+        *card_ids(state, seat, Zone.HAND),
+        *hand_like_cards(state, seat),
+        # 借来的手牌（附随技能开口；来源座位的手牌，不是持有者的手牌）。
+        *borrowed_hand_cards(state, seat),
+        # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障：丈八蛇矛点不出
+        # 牌堆顶那几张）——"如手牌般使用 / 打出"包含**当转化来源**。
+        *deck_top_playable_cards(state, seat),
+    )
+
+
+def _serpent_spear_source_filter(
+    state: GameState, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """丈八的 E2 来源谓词：**两张、都在它的源池里**（产物恒为【杀】）。
+
+    没有这一条时，一套"两张牌当任意基本牌"的转化（首个载体 = 【翊赞】）会把丈八的
+    "两张任意手牌"认成自己的、丈八也会把【翊赞】的"基本牌 + 装备牌"认成自己的
+    （E2 裁定票 `.scratch/sp12-zhaotong-zhaoguang/issues/02-e2-conversion-attribution.md`）。
+    """
+    del product
+    if len(sources) != 2:
+        return False
+    return source_available(
+        state, tuple(sources), _serpent_spear_sources(state, int(seat))
+    )
+
+
 def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     """丈八蛇矛：两张手牌当【杀】**使用或打出**（`A/flow_use.txt:19`，票 12 §Q21）。
 
@@ -4899,11 +4968,7 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
     ``PLAY`` + ``RESPOND``）——组合、目标池、次数链都在 ``skills/virtual.py`` 里，
     与 H 族四技能共用同一份，故"转化牌算不算有距离限制"这类判据不可能两处各写一份。
 
-    **源池 = 手牌 ∪ 手牌等价区 ∪ 借来的手牌 ∪ 可用的牌堆顶**（顺序同
-    ``_usable_hand`` 的四段）：手牌在前（原序）、等价区 / 借来的手牌 / 牌堆顶依次追加——
-    没有对应声明时后三段恒空，既有候选逐字节不变。借来的手牌是 bingshi-shi-lusu 票 02 的
-    第四段来源（票 03 的 G5 要求「目标一次用两张（丈八）」也能走这条转化路径，故与
-    ``_usable_hand`` 保持同一份来源池；两处都不改"不是手牌"的判据）。
+    源池住 :func:`_serpent_spear_sources`（与 E2 的来源谓词同一份）。
     """
     return (
         *current,
@@ -4911,15 +4976,7 @@ def _serpent_spear_candidate(state: GameState, ctx: ModifierContext, current: An
             state,
             ctx,
             target_type_id="slash",
-            cards=(
-                *card_ids(state, ctx.subject, Zone.HAND),
-                *hand_like_cards(state, ctx.subject),
-                # 借来的手牌（附随技能开口；来源座位的手牌，不是持有者的手牌）。
-                *borrowed_hand_cards(state, ctx.subject),
-                # **可用的牌堆顶**（feng-simayi 票 01；用户 2026-12-07 报障：丈八蛇矛点不出
-                # 牌堆顶那几张）——"如手牌般使用 / 打出"包含**当转化来源**。
-                *deck_top_playable_cards(state, ctx.subject),
-            ),
+            cards=_serpent_spear_sources(state, ctx.subject),
             group_size=2,
             scopes=(CandidateScope.PLAY, CandidateScope.RESPOND),
         ),
@@ -5478,6 +5535,7 @@ def _equip(
     seams: tuple[Seam, ...] = (),
     virtual_type_ids: tuple[str, ...] = (),
     virtual_source_counts: tuple[int, ...] = (1,),
+    virtual_source_filter: VirtualSourceFilter | None = None,
     step_requirements: Mapping[str, str] | None = None,
     preactivated: bool = False,
     virtual_slot: SlotKind | None = None,
@@ -5510,6 +5568,7 @@ def _equip(
         step_requirements=step_requirements,
         virtual_type_ids=virtual_type_ids,
         virtual_source_counts=virtual_source_counts,
+        virtual_source_filter=virtual_source_filter,
         preactivated=preactivated,
         virtual_slot=virtual_slot,
         supply=supply,
@@ -5568,6 +5627,7 @@ _SKILL_DEFS: tuple[SkillDef, ...] = (
         modifiers=(Modifier(ModifierPoint.CANDIDATES, _serpent_spear_candidate),),
         virtual_type_ids=("slash",),
         virtual_source_counts=(2,),
+        virtual_source_filter=_serpent_spear_source_filter,
     ),
     _equip(
         "axe",
@@ -6701,6 +6761,7 @@ from .hero_sp8 import (  # noqa: E402  （末尾 import 是刻意的）
 )
 from .hero_sp12 import (  # noqa: E402  （末尾 import 是刻意的）
     wangyuanji_skill_definitions,
+    zhaotong_zhaoguang_skill_definitions,
 )
 from .hero_sp1 import (  # noqa: E402  （末尾 import 是刻意的）
     sp1_skill_definitions,
@@ -6921,6 +6982,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # sp12-wangyuanji 票 01：SP武将组12·王元姬【谦冲】【尚俭】+ ☆【帷幕】
             # （☆【明哲】在 D 族那一份里）。
             *wangyuanji_skill_definitions(),
+            # sp12-zhaotong-zhaoguang 票 01：SP武将组12·赵统赵广【翊赞】【龙渊】。
+            *zhaotong_zhaoguang_skill_definitions(),
             *zuoci_skill_definitions(),
             *bingshi_jie_skill_definitions(),
             *sidi_skill_definitions(),

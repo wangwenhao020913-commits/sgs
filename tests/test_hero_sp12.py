@@ -40,17 +40,26 @@ from sgs.data import (  # noqa: E402
     load_content_pack,
     load_heroes,
 )
-from sgs.effects import check_count, check_targets  # noqa: E402
+from sgs.effects import check_count, check_targets, legal_actions_for  # noqa: E402
 from sgs.engine import Engine  # noqa: E402
 from sgs.skills import (  # noqa: E402
     CATALOG,
+    LONGYUAN,
     QIANCHONG,
     SHANGJIAN,
     WANGYUANJI_MINGZHE,
     WANGYUANJI_WEIMU,
+    YIZAN,
+    awakening_skill_awakened,
+    conversion_preactivations,
+    conversion_skill_ids,
+    near_death_conversion_offers,
     qianchong_chosen_type,
     resolve_instances,
     shangjian_lost_count,
+    skill_level,
+    transformed_card,
+    yizan_activation_count,
 )
 from sgs.skills import hero_sp12  # noqa: E402
 from sgs.skills.reuse import REUSE, SAME_TEXT_TIER  # noqa: E402
@@ -62,6 +71,7 @@ from sgs.state import (  # noqa: E402
     Pass,
     Phase,
     PlayCard,
+    QueryKind,
     SelectCards,
     SelectOption,
     UseCard,
@@ -855,3 +865,460 @@ def test_the_web_description_file_holds_all_four_entries() -> None:
     skills = payload["skills"]
     for skill_id in (QIANCHONG, SHANGJIAN, WANGYUANJI_WEIMU, WANGYUANJI_MINGZHE):
         assert skill_id in skills
+
+
+# ===========================================================================
+# SP武将组12·赵统赵广（sp12-zhaotong-zhaoguang 票 01）：【翊赞】+【龙渊】
+#
+# 口径 = 用户 2026-12-12 签的 Q1–Q4（票面 §0.2）：
+# Q1 = 移动版两技能版（十周年/界版不做）；Q2 = 使用与打出都记 1 次；
+# Q3 = 产物步只列此刻真有合法动作的名字；Q4 = 座位标签「龙渊：N/3」。
+# ===========================================================================
+
+ZHAOTONG_ZHAOGUANG = "zhaotong_zhaoguang"
+
+YIZAN_SLASH = cards_of_type(PACK, "slash")[0]
+YIZAN_DODGE = cards_of_type(PACK, "dodge")[0]
+YIZAN_PEACH = cards_of_type(PACK, "peach")[0]
+YIZAN_SNATCH = cards_of_type(PACK, "snatch")[0]
+YIZAN_TRICK = cards_of_type(PACK, "dismantlement")[0]
+YIZAN_TRICK2 = cards_of_type(PACK, "dismantlement")[1]
+
+
+def _ztzg_state(
+    *,
+    hand=(),
+    equip=(),
+    other_hand=(),
+    hp: int = 3,
+    level: int | None = None,
+    turn_seat: int = 0,
+    phase=None,
+):
+    """座位 0 = 赵统赵广（3/4 体力默认，好让【桃】有合法目标）。"""
+    used = (*hand, *equip, *other_hand)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=ZHAOTONG_ZHAOGUANG,
+                hp=hp,
+                hp_max=4,
+                hand=tuple(hand),
+                equip=tuple(equip),
+            ),
+            SeatSpec(hand=tuple(other_hand)),
+        ],
+        deck=deck_excluding(PACK, *used),
+        turn_seat=turn_seat,
+        phase=phase,
+    )
+    if level is not None:
+        state.player(0).skill_levels[YIZAN] = level
+    return state
+
+
+def _ztzg_manifest(state, seat: int = 0):
+    """出牌阶段里【翊赞】的转化清单（引擎的**内部**候选池派生，与实际提交同源）。"""
+    actions = legal_actions_for(state, seat, QueryKind.PLAY_PHASE, answers_seq=1)
+    return conversion_preactivations(state, seat, actions)[YIZAN]
+
+
+def _set_yizan_count(state, count: int, seat: int = 0) -> None:
+    hero_sp12._write(
+        state,
+        seat,
+        YIZAN,
+        set_mask=(min(count, 3) << hero_sp12._YIZAN_COUNT_SHIFT),
+        clear_mask=hero_sp12._YIZAN_COUNT_MASK,
+    )
+
+
+def test_the_hero_data_and_the_catalog_agree_on_the_two_levels():
+    """数据面：赵统赵广（蜀 / 男 / 4）、【翊赞】1–2 级、【龙渊】觉醒技；三段文案齐。"""
+    heroes = {hero.id: hero for hero in load_heroes("sp12").heroes}
+    hero = heroes[ZHAOTONG_ZHAOGUANG]
+    assert hero.kingdom.value == "shu" and hero.gender.value == "male"
+    assert hero.hp_max == 4
+    skills = {skill.id: skill for skill in hero.skills}
+    assert skills["yizan"].level_min == 1 and skills["yizan"].level_max == 2
+    assert skills["longyuan"].skill_type.value == "AWAKENING"
+    assert CATALOG[YIZAN].level_max == 2 and CATALOG[YIZAN].level_min == 1
+    assert CATALOG[LONGYUAN].skill_type.value == "AWAKENING"
+    for skill_id in (YIZAN, LONGYUAN):
+        assert skill_id in SKILL_DESCRIPTIONS, f"descriptions.json 缺 {skill_id}"
+    assert "一级" in SKILL_DESCRIPTIONS[YIZAN] and "二级" in SKILL_DESCRIPTIONS[YIZAN]
+
+
+def test_yizan_level_one_takes_exactly_two_cards_with_at_least_one_basic():
+    """一级：来源步恒 2 张；合法组合 = "至少一张基本牌"的对；非基本牌对不出现在组里。"""
+    state = _ztzg_state(
+        hand=(YIZAN_SLASH, YIZAN_SNATCH, YIZAN_TRICK, YIZAN_DODGE),
+        level=1,
+    )
+    steps = _ztzg_manifest(state)
+    source = steps[0]
+    assert (source.min, source.max) == (2, 2)
+    groups = {frozenset(group) for group in source.groups}
+    assert frozenset({str(YIZAN_SLASH), str(YIZAN_SNATCH)}) in groups
+    assert frozenset({str(YIZAN_SLASH), str(YIZAN_DODGE)}) in groups
+    assert frozenset({str(YIZAN_SNATCH), str(YIZAN_TRICK)}) not in groups, (
+        "两张都非基本牌不是【翊赞】的合法来源组"
+    )
+    product_step = next(step for step in steps if step.name == "product")
+    options = {option for row in product_step.pool for option in row.options}
+    assert "slash" in options, f"出牌阶段的产物至少要能让【杀】可点：{options}"
+    assert "peach" in options, "受了伤 ⇒ 【桃】也该在产物步里（Q3：只列此刻真有合法动作的）"
+    assert {"wine", "fire_slash", "thunder_slash"} <= options, (
+        f"「任意基本牌」= 数据表里的全部基本牌名（标准 108 档也列【酒】/火杀/雷杀）：{options}"
+    )
+    assert "dodge" not in options, "出牌阶段【闪】没有合法动作 ⇒ 不列"
+
+
+def test_yizan_level_two_takes_exactly_one_basic_card():
+    """二级：来源步恒 1 张、只列基本牌；装备区的牌也能当来源（区域默认）。"""
+    state = _ztzg_state(
+        hand=(YIZAN_SLASH, YIZAN_SNATCH),
+        equip=(cards_of_type(PACK, "dodge")[1],),
+        level=2,
+    )
+    steps = _ztzg_manifest(state)
+    source = steps[0]
+    assert (source.min, source.max) == (1, 1)
+    assert set(source.pool[0].options) == {
+        str(YIZAN_SLASH),
+        str(cards_of_type(PACK, "dodge")[1]),
+    }, "二级只列基本牌：手牌里的杀 + 装备区里的闪"
+
+
+def test_yizan_attribution_uses_its_own_source_filter():
+    """归属：非基本牌的两张不是【翊赞】的；≥1 张基本牌的两张是。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), level=1)
+    pair_with_basic = transformed_card(state, (YIZAN_SLASH, YIZAN_SNATCH), "slash")
+    pair_without_basic = transformed_card(state, (YIZAN_SNATCH, YIZAN_TRICK), "slash")
+    assert YIZAN in conversion_skill_ids(state, 0, pair_with_basic)
+    assert YIZAN not in conversion_skill_ids(state, 0, pair_without_basic)
+
+
+def test_yizan_use_records_one_activation_and_deals_the_slash_damage():
+    """真引擎：提交清单 → 结算【杀】→ 目标掉 1 点 → 本局发动次数 +1。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), level=1)
+    engine = Engine.from_state(state, seed=11)
+    submitted: list = []
+
+    def user(query):
+        if QueryKind(query.kind) is not QueryKind.PLAY_PHASE:
+            return None
+        if submitted:
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+            return None
+        action = ActivateSkill(
+            skill_id=YIZAN,
+            picks=(YIZAN_SLASH, YIZAN_SNATCH),
+            choices=("slash", "seat:1"),
+            answers_seq=query.seq,
+        )
+        submitted.append(action)
+        return action
+
+    run_queries(
+        engine,
+        [_Scripted(user), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=20_000,
+    )
+
+    assert submitted, "前提：出牌阶段里真的提交过这次转化"
+    assert engine.state.player(1).hp == 3, "转化出的【杀】命中后目标掉 1 点"
+    assert yizan_activation_count(engine.state, 0) == 1
+
+
+def test_a_real_slash_does_not_count_as_a_yizan_activation():
+    """只数**转化**：真牌的使用不进【翊赞】的计数（龙渊的门槛不能被普通出牌推进）。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH,), level=1)
+    engine = Engine.from_state(state, seed=12)
+    used: list = []
+
+    def user(query):
+        if QueryKind(query.kind) is not QueryKind.PLAY_PHASE or used:
+            if QueryKind(query.kind) is QueryKind.PLAY_PHASE:
+                for action in query.legal_actions:
+                    if isinstance(action, EndPhase):
+                        return action
+            return None
+        for action in query.legal_actions:
+            if isinstance(action, UseCard) and action.card.card_id == YIZAN_SLASH:
+                used.append(action)
+                return action
+        return None
+
+    run_queries(
+        engine,
+        [_Scripted(user), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=20_000,
+    )
+    assert used, "前提：真【杀】真的用出去了"
+    assert yizan_activation_count(engine.state, 0) == 0
+
+
+def test_longyuan_upgrades_yizan_at_the_prepare_phase_when_the_count_is_three():
+    """三次发动后的准备阶段：觉醒（不问）→【翊赞】1→2 级、**不减体力上限**。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH,), level=1)
+    _set_yizan_count(state, 3)
+    engine = Engine.from_state(state, seed=13)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: skill_level(e.state, 0, YIZAN) == 2 or e.finished,
+        limit=20_000,
+    )
+    assert skill_level(engine.state, 0, YIZAN) == 2, "【龙渊】要把【翊赞】升到 2 级"
+    assert engine.state.player(0).hp_max == 4, "牌面没有『减体力上限』这一句"
+    assert awakening_skill_awakened(engine.state, 0, LONGYUAN), "觉醒位要落"
+
+
+def test_longyuan_does_not_fire_below_three_activations():
+    state = _ztzg_state(hand=(YIZAN_SLASH,), level=1)
+    _set_yizan_count(state, 2)
+    engine = Engine.from_state(state, seed=14)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=20_000,
+    )
+    assert skill_level(engine.state, 0, YIZAN) == 1, "只有 2 次 ⇒ 不觉醒"
+
+
+def test_the_yizan_level_badge_shows_progress_and_the_awakened_state():
+    """Q4 的座位标签：「龙渊：N/3」，升级后「已觉醒」。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH,), level=1)
+    _set_yizan_count(state, 2)
+    engine = Engine.from_state(state, seed=15)
+    labels = [tag["label"] for tag in _tags(engine)]
+    assert any(label == "龙渊：2/3" for label in labels), labels
+
+    state.player(0).skill_levels[YIZAN] = 2
+    labels = [tag["label"] for tag in _tags(engine)]
+    assert any(label == "龙渊：已觉醒" for label in labels), labels
+
+
+def test_yizan_is_registered_in_the_near_death_source_groups():
+    """求桃窗口：一级 2 张、二级 1 张都能声明【桃】（登记在 `PEACH_SOURCE_GROUP_RESOLVERS`）。"""
+    one_state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), level=1)
+    offers = near_death_conversion_offers(one_state, 0, 1)
+    assert ((YIZAN_SLASH, YIZAN_SNATCH), YIZAN, "peach") in offers, offers
+    assert not [offer for offer in offers if offer[1] == YIZAN and len(offer[0]) == 1], (
+        "一级只能 2 张一档"
+    )
+
+    two_state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), level=2)
+    offers = near_death_conversion_offers(two_state, 0, 1)
+    assert ((YIZAN_SLASH,), YIZAN, "peach") in offers, offers
+    assert not [offer for offer in offers if offer[1] == YIZAN and len(offer[0]) == 2], (
+        "二级只能 1 张一档"
+    )
+
+
+def test_yizan_self_only_products_do_not_ask_for_a_target():
+    """【桃】/【酒】的目标就是自己 ⇒ 目标步按产物分行，那一行 `max=0`、界面直接跳过。"""
+    from sgs.skills import resolve_conversion_confirmation
+
+    state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), hp=3, level=1)
+    actions = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    steps = conversion_preactivations(state, 0, actions)[YIZAN]
+    seat = next(step for step in steps if step.name == "seat")
+    pair = tuple(str(source) for source in sorted((YIZAN_SLASH, YIZAN_SNATCH)))
+    rows = {tuple(row.when): row for row in seat.pool}
+
+    peach_row = rows[(*pair, "peach")]
+    assert peach_row.max == 0 and peach_row.options == (), (
+        "【桃】的目标由牌本身决定 ⇒ 这一行没有可点目标，界面不该逼玩家点自己"
+    )
+    slash_row = rows[(*pair, "slash")]
+    assert slash_row.max == 1 and slash_row.options, "【杀】仍要选目标"
+    # 另一端点选序（界面按玩家点选序收答案）也要有行。
+    assert (*reversed(pair), "peach") in rows
+
+    resolved = resolve_conversion_confirmation(
+        state,
+        0,
+        YIZAN,
+        (YIZAN_SLASH, YIZAN_SNATCH),
+        ("peach",),
+        actions,
+        steps=steps,
+    )
+    assert not isinstance(resolved, str), f"选了【桃】且不提交目标应放行：{resolved}"
+    assert resolved.card.type == "peach"
+    assert tuple(resolved.targets) == (0,), "【桃】的目标恒为自己"
+
+
+def test_yizan_wounded_hero_can_heal_with_a_peach_conversion_in_the_engine():
+    """真引擎：选【桃】、不提交目标 ⇒ 自己回 1 点（不再要求点一次自己）。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), hp=1, level=1)
+    engine = Engine.from_state(state, seed=31)
+    submitted: list = []
+
+    def user(query):
+        if QueryKind(query.kind) is not QueryKind.PLAY_PHASE:
+            return None
+        if submitted:
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+            return None
+        action = ActivateSkill(
+            skill_id=YIZAN,
+            picks=(YIZAN_SLASH, YIZAN_SNATCH),
+            choices=("peach",),
+            answers_seq=query.seq,
+        )
+        submitted.append(action)
+        return action
+
+    run_queries(
+        engine,
+        [_Scripted(user), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=20_000,
+    )
+    assert submitted, "前提：出牌阶段里真的提交过这次转化"
+    assert engine.state.player(0).hp == 2, "【桃】应把自己从 1 点回到 2 点"
+    assert yizan_activation_count(engine.state, 0) == 1
+
+
+def test_yizan_can_use_the_borrowed_hand_as_sources():
+    """势鲁肃【好施】借来的手牌 = "如手牌般使用 / 打出"⇒ 也是【翊赞】的合法来源。"""
+    from sgs.skills import resolve_conversion_confirmation
+    from sgs.skills.hero_bingshi_lusu import HAOSHI, HAOSHI_ATTACHED
+    from sgs.state import AttachedGrant
+
+    borrowed_basic = YIZAN_SLASH
+    borrowed_trick = YIZAN_SNATCH
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="shi_lusu", hp=3, hp_max=3, hand=(borrowed_basic, borrowed_trick)),
+            SeatSpec(hero=ZHAOTONG_ZHAOGUANG, hp=4, hp_max=4),
+        ],
+        deck=deck_excluding(PACK, borrowed_basic, borrowed_trick),
+        turn_seat=1,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    state.player(0).granted_skills.append(HAOSHI)
+    state.attached_skills.append(
+        AttachedGrant(
+            holder=1,
+            skill_id=HAOSHI_ATTACHED,
+            source_owner=0,
+            source_skill_id=HAOSHI,
+            granted_turn_seq=state.turn_seq,
+            payload=2,
+        )
+    )
+
+    actions = legal_actions_for(state, 1, QueryKind.PLAY_PHASE, answers_seq=1)
+    steps = conversion_preactivations(state, 1, actions)[YIZAN]
+    options = set(steps[0].pool[0].options)
+    assert {str(borrowed_basic), str(borrowed_trick)} <= options, (
+        f"借来的手牌要进【翊赞】的来源步：{sorted(options)}"
+    )
+    resolved = resolve_conversion_confirmation(
+        state,
+        1,
+        YIZAN,
+        (borrowed_basic, borrowed_trick),
+        ("slash", "seat:0"),
+        actions,
+        steps=steps,
+    )
+    assert not isinstance(resolved, str), f"借来的两张应能确认成【杀】：{resolved}"
+    assert resolved.card.type == "slash"
+    assert tuple(resolved.targets) == (0,)
+
+
+def test_yizan_offers_wine_in_the_standard_deck_and_names_it_in_chinese():
+    """「任意基本牌」= 数据表里的全部基本牌名：标准 108 档也列【酒】/火杀/雷杀。
+
+    窗口 2 用户裁定「满血选不了【酒】」是 bug：牌堆档位只管实体牌，虚拟产物不需要实体牌；
+    牌名改从 `card_types` 取（`sgs.data.card_type_name`），不再回落到英文 id。
+    """
+    state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), hp=4, level=1)
+    steps = _ztzg_manifest(state)
+    product_step = next(step for step in steps if step.name == "product")
+    options = {option for row in product_step.pool for option in row.options}
+    assert "wine" in options, f"满血也要能选【酒】（不依赖 160 档的实体酒）：{options}"
+    assert transformed_card(state, (YIZAN_SLASH, YIZAN_SNATCH), "wine").name == "酒"
+    assert transformed_card(state, (YIZAN_SLASH, YIZAN_SNATCH), "fire_slash").name == "火杀"
+
+
+def test_yizan_can_use_the_deck_top_cards_of_yingshi_as_sources():
+    """剧本模式里赵统赵广凑齐【鹰视】：牌堆顶"如手牌般使用"的那张也能当【翊赞】来源。"""
+    from sgs.effects import deck_top_playable_cards
+    from sgs.skills import resolve_conversion_confirmation
+
+    for level in (2, 3):
+        state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), hp=4, level=1)
+        state.player(0).granted_skills.append("hero.feng_simayi.yingshi")
+        state.player(0).skill_levels["hero.feng_simayi.yingshi"] = level
+        top = cards_of_type(PACK, "dodge")[0]
+        state.deck = [top, *(card for card in state.deck if card != top)]
+        assert top in deck_top_playable_cards(state, 0)
+
+        actions = legal_actions_for(state, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+        steps = conversion_preactivations(state, 0, actions)[YIZAN]
+        assert str(top) in steps[0].pool[0].options, (
+            f"鹰视 {level} 级的牌堆顶牌要进【翊赞】的来源步"
+        )
+        resolved = resolve_conversion_confirmation(
+            state,
+            0,
+            YIZAN,
+            (YIZAN_SLASH, top),
+            ("slash", "seat:1"),
+            actions,
+            steps=steps,
+        )
+        assert not isinstance(resolved, str), f"鹰视 {level} 级的牌堆顶可当来源：{resolved}"
+        assert resolved.card.type == "slash"
+
+
+def test_yizan_can_produce_wine_at_full_hp_in_the_engine():
+    """满血用【翊赞】转【酒】：不需要目标、喝完 `wine_active` 生效（窗口 2 报障的回归）。"""
+    state = _ztzg_state(hand=(YIZAN_SLASH, YIZAN_SNATCH), hp=4, level=1)
+    engine = Engine.from_state(state, seed=41)
+    submitted: list = []
+
+    def user(query):
+        if QueryKind(query.kind) is not QueryKind.PLAY_PHASE:
+            return None
+        if submitted:
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+            return None
+        action = ActivateSkill(
+            skill_id=YIZAN,
+            picks=(YIZAN_SLASH, YIZAN_SNATCH),
+            choices=("wine",),
+            answers_seq=query.seq,
+        )
+        submitted.append(action)
+        return action
+
+    run_queries(
+        engine,
+        [_Scripted(user), PassPlayer()],
+        lambda e: e.state.player(0).wine_active
+        or ran_timing(e, Timing.TURN_END)
+        or e.finished,
+        limit=20_000,
+    )
+    assert submitted, "前提：出牌阶段里真的提交过这次转化"
+    assert engine.state.player(0).wine_active, "转出的【酒】用完要使本回合下一张【杀】+1"
+    assert yizan_activation_count(engine.state, 0) == 1

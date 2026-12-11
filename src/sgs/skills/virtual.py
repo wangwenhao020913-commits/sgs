@@ -77,6 +77,7 @@ __all__ = [
     "kind_source_ceiling",
     "pure_virtual_card",
     "single_conversion",
+    "source_available",
     "transformed_card",
     "transformed_slash",
     "virtual_card_id",
@@ -703,15 +704,19 @@ def _kind_of(target_type_id: str) -> VirtualKind:
 
 
 def _card_name(state: GameState, target_type_id: str) -> str:
-    """目标牌名的**显示名**：读实体牌里该牌名的第一张（牌面事实的唯一真源）。
+    """目标牌名的**显示名**：先读实体牌里该牌名的第一张，再退回**数据表的牌名**。
 
-    虚拟牌不是实体牌，但牌名文本必须与实体牌一致；从既有 ``CardRef`` 里读而不是
-    回头 import 内容包：构造器只依赖 ``state``，与 :func:`_common_color` 同姿态。
+    虚拟牌不是实体牌，但牌名文本必须与实体牌一致。**没有实体牌的产物**（标准 108 档里的
+    【酒】/ 火【杀】/ 雷【杀】——牌堆里没有它们，``card_types`` 里有）改读
+    :func:`sgs.data.card_type_name`（牌名是数据文件的事实，与牌堆档位无关）。两者都没有
+    才回落到 type id（``pragma: no cover``：未知牌名本来就不该成为产物）。
     """
     for card in state.cards:
         if card.type == target_type_id:
             return card.name
-    return target_type_id  # pragma: no cover - 标准包里每个牌名都有实体牌
+    from sgs.data import card_type_name
+
+    return card_type_name(state.pack_id, target_type_id) or target_type_id
 
 
 def transformed_slash(state: GameState, sources: tuple[int, ...]) -> CardRef:
@@ -1039,3 +1044,28 @@ def single_conversion(
 SourceFilter = Callable[[int], bool]
 """来源谓词：``card_id -> bool``（五个谓词全部内联在技能的 ``CANDIDATES`` 回调里）。"""
 
+
+
+def source_available(
+    state: Any, sources: tuple[int, ...], pool: Sequence[int]
+) -> bool:
+    """这组来源牌**此刻还算这条技能的来源**（E2 来源谓词共用的唯一判据）。
+
+    两种时刻都必须成立——归属查询会在这两个时刻各被调一次：
+
+    - **候选 / 确认 / 记录期**：来源牌还在技能自己的源池里（``pool`` 由该技能的候选回调
+      给出，与候选构造读同一份）；
+    - **使用开始之后**：引擎已把来源牌搬进**处理区**（``state.processing``）。此后归属仍会
+      被读（例：【龙魂】的"两张红 +1"在伤害 / 回复结算里读、【谋关羽·武圣】② 的公告去重
+      读），谓词不能因此翻假——否则"法术伤害 +1"或"只公告一次"会静默失效。
+
+    ``pool`` 是**来源池**（不是"持有者的手牌"）：丈八 / 龙魂的源池含手牌等价区与牌堆顶，
+    各自传自己的那一份。
+    """
+    available = {int(card_id) for card_id in pool}
+    available.update(int(card_id) for card_id in state.processing)
+    # 结算**之后**的归属读（例：【龙魂】的回复值在 RECOVER 帧里读、已用过的那两张此时
+    # 可能已进弃牌堆）也要成立：弃牌堆里那几张**只可能**是这次使用的来源（实体牌一次只
+    # 在**一个**区；候选期它们还在 pool 里，故 "pool ∪ 处理区 ∪ 弃牌堆" 不会放宽候选期）。
+    available.update(int(card_id) for card_id in state.discard)
+    return all(int(card_id) in available for card_id in sources)

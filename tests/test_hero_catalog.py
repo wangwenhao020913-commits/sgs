@@ -484,9 +484,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 299 → 301）；shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347
     # （武将技 306 → 308；装备 22 不变）。
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
-    assert len(CATALOG) == 365
+    assert len(CATALOG) == 367
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 325
+    assert len(heroes) == 327
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -584,7 +584,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp1-xiahouba 票 01：夏侯霸四条 ⇒ 288 → 292。
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
-    assert len(expected) == 325
+    assert len(expected) == 327
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1749,6 +1749,13 @@ _PROBE_CHANNEL_SLASH = cards_of_type(PACK, "slash")[1]
 _PROBE_SOURCE_CARD = cards_of_type(PACK, "peach")[0]
 _PROBE_DODGE_CARD = cards_of_type(PACK, "dodge")[0]
 """界【护驾】②的正面探针要一张【闪】牌面（"其他魏势力角色使用 / 打出【闪】"那一侧）。"""
+_PROBE_SPADES = tuple(
+    card_id
+    for card_id, card in enumerate(PACK.deck.cards)
+    if card.suit == "spade"
+)[:2]
+"""两张 ♠（E2 之后【龙魂】的正面对照要"来源满足它自己的来源谓词"：同花色两张、
+产品 ♠→【无懈可击】）。"""
 _PROBE_TRICK_CARD = cards_of_type(PACK, "dismantlement")[0]
 """【集智】的正面探针要一张**非延时类锦囊**牌面（命中"使用者是我 + 牌面合格"那一侧）。
 
@@ -2461,11 +2468,34 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         _write(state, ME, SHANGJIAN, set_mask=2 << _SHANGJIAN_LOST_SHIFT)
         return state
 
+    if skill_id == "hero.zhaotong_zhaoguang.yizan":
+        # sp12-zhaotong-zhaoguang 票 01：【翊赞】的计数条件要"这张虚拟牌归属翊赞"——
+        # 归属读 `conversion_skill_ids`，不是只看实例 ⇒ ME 必须真的持有赵统赵广，且来源牌
+        # 要满足它的来源谓词（两张、≥1 张基本牌）。合成局面把两张放进**处理区**
+        # （`source_available` 把使用中的来源算在内），帧里的虚拟牌直接用这两个 id。
+        state = _probe_state()
+        state.player(ME).hero = "zhaotong_zhaoguang"
+        state.processing = [_PROBE_PROCESSING_SLASH, _PROBE_SOURCE_CARD]
+        return state
+
+    if skill_id == "hero.zhaotong_zhaoguang.longyuan":
+        # 同上：【龙渊】的条件读本局【翊赞】发动次数（per-instance 位段，饱和 3）。
+        from sgs.skills.hero_sp12 import YIZAN, _YIZAN_COUNT_SHIFT, _write
+
+        state = _probe_state()
+        state.player(ME).hero = "zhaotong_zhaoguang"
+        _write(state, ME, YIZAN, set_mask=3 << _YIZAN_COUNT_SHIFT)
+        return state
+
     if skill_id in ("hero.shen_zhaoyun.juejing", "hero.shen_zhaoyun.longhun"):
         # shan-shenzhaoyun 票 08a：ME 要真的持有神赵云（【龙魂】的归属判据读
         # `conversion_skill_ids` 的存活实例；【绝境】的濒死条件只要 `hp > 0`）。
         state = _probe_state()
         state.player(ME).hero = "shen_zhaoyun"
+        if skill_id == "hero.shen_zhaoyun.longhun":
+            # E2（sp12-zhaotong-zhaoguang 票 02）：归属多了来源谓词 ⇒ 探针的两张 ♠
+            # 必须"此刻还算它的来源"（放进处理区 = 使用中的来源）。
+            state.processing = list(_PROBE_SPADES)
         return state
 
     if skill_id == "hero.sunce.yinghun":
@@ -2950,9 +2980,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 source=ME,
                 card=CardRef(
                     card_id=-1,
-                    type="dodge",
-                    name="闪",
-                    virtual_sources=(0, 1),
+                    type="nullify",
+                    name="无懈可击",
+                    virtual_sources=_PROBE_SPADES,
                 ),
             ),
         ),
@@ -3420,6 +3450,37 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.shen_guojia.tianyi": (_HookFrame(source=ME),),
         # huo-taishici-xunyu 票 02：荀彧【节命】——受伤的是我（逐点触发的 B 族同形）。
         "hero.xunyu.jieming": (_HookFrame(target=ME),),
+        # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】的两条计数钩子（使用 / 打出）——
+        # 帧的 source 是我、card 是一张"两张来源里至少一张基本牌"的虚拟【杀】（归属读
+        # `conversion_skill_ids`；正面对照的局面见 `_probe_state_for`）。
+        "hero.zhaotong_zhaoguang.yizan": (
+            _HookFrame(
+                source=ME,
+                card=CardRef(
+                    card_id=-1,
+                    type="slash",
+                    name="杀",
+                    virtual_sources=(
+                        _PROBE_PROCESSING_SLASH,
+                        _PROBE_SOURCE_CARD,
+                    ),
+                ),
+            ),
+            _HookFrame(
+                source=ME,
+                card=CardRef(
+                    card_id=-1,
+                    type="slash",
+                    name="杀",
+                    virtual_sources=(
+                        _PROBE_PROCESSING_SLASH,
+                        _PROBE_SOURCE_CARD,
+                    ),
+                ),
+            ),
+        ),
+        # 【龙渊】= **我的**准备阶段（帧的 source 是我）∧ 本局已发动 3 次【翊赞】。
+        "hero.zhaotong_zhaoguang.longyuan": (_HookFrame(source=ME),),
         # huo-shenzhouyu-mobile 票 01/03：神周瑜移动版【琴音】——帧的 source 是我（我的
         # 弃牌阶段）、本阶段弃置了 2 张手牌。
         "hero.shen_zhouyu_mobile.qinyin": (
@@ -5125,6 +5186,10 @@ SKILL_SHAPE: dict[str, str] = {
     # 的散装转化（1–2 张、产物按花色现算）⇒「转化技」（与【章武】【乱击】同姿态）。
     "hero.shen_zhaoyun.juejing": "锁定技",
     "hero.shen_zhaoyun.longhun": "转化技",
+    # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】= 转化声明（可变张数 + 多产物），
+    # 【龙渊】= 觉醒技（准备阶段零步流水线）。
+    "hero.zhaotong_zhaoguang.yizan": "转化技",
+    "hero.zhaotong_zhaoguang.longyuan": "觉醒技",
     # bingshi-shi-lusu 票 03：势鲁肃——【好施】= 结束阶段零步阶段体 + 一条附随技能声明
     # （座位问住在 effect 里）⇒「零步技能」；附随【好施】= 零步强制 `MOVE_AFTER` 钩子 +
     # `borrowed_hand` 声明 ⇒ 同一格（它不是武将面上的技能，但仍是一条独立 SkillDef）；
@@ -5311,7 +5376,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
-    "转化技": 25,
+    # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】（可变张数 + 多产物的散装转化）⇒ 25 → 26。
+    "转化技": 26,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -5321,7 +5387,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
     # bingshi-shi-zhonghui 票 12：势钟会【迂难】（觉醒技、NEAR_DEATH_ENTER 首个载体）⇒ 8 → 9。
     # feng-simayi 票 01：【覆朝】（觉醒技）⇒ 9 → 10。
-    "觉醒技": 14,
+    # sp12-zhaotong-zhaoguang 票 01：赵统赵广【龙渊】（准备阶段零步流水线）⇒ 14 → 15。
+    "觉醒技": 15,
     # shanbao-sunce 票 01：神话再临-山包·孙策五条 ⇒ 零步技能 +3（激昂 / 制霸 / ☆英姿）、
     # 触发技能 +1（☆英魂）、觉醒技 +1（魂姿）——分类理由见 :data:`SKILL_SHAPE` 尾注。
     # shanbao-sunce 票 02：界孙策五条 ⇒ 零步技能 +2（激昂 / 制霸）、触发技能 +1（英魂）、
@@ -5557,7 +5624,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # xing-ganning 票 03：星甘宁两条（都是「触发技能」）⇒ 316 → 318。
     # shan-shenzhaoyun 票 08a：神赵云两条（绝境 / 龙魂）⇒ 345 → 347。
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 365
+    assert len(SKILL_SHAPE) == len(CATALOG) == 367
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5876,11 +5943,11 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（零步流水线）在步骤语言内 ⇒ 内 212 → 213；
     # 【谦冲】/【尚俭】/ ☆【帷幕】按形态表单列（锁定技 / 纯修饰器）⇒ 外 149 → 152。
-    assert len(inside) == 213
+    assert len(inside) == 214
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
-    assert len(outside) == 152
+    assert len(outside) == 153
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

@@ -3771,3 +3771,363 @@ def test_a_variable_count_source_step_groups_each_count_and_keeps_the_omission_n
     every_pair = source_step({(1, 2): [(1,)], (1, 3): [(1,)], (2, 3): [(1,)]})
     assert every_pair.groups == ()
 
+
+
+# ---------------------------------------------------------------------------
+# E2 裁定（sp12-zhaotong-zhaoguang 票 02）：转化归属的**来源谓词**
+#
+# 归属层原先只读"产物牌名 + 来源张数"两维 ⇒ 同产物、同张数的两条 bespoke 转化会互相认领
+# 对方的来源组（【翊赞】×【丈八蛇矛】，实测见那张票 §3）。修法 = 每条 bespoke 转化声明
+# `SkillDef.virtual_source_filter`（`(state, seat, product, sources) -> bool`），归属查询
+# `_candidate_skill_ids` 先过它；缺省 None ⇒ 现状逐字节不变。
+#
+# 本组断言两层：
+# 1. **不漏**：每条声明了谓词的 bespoke 转化，候选回调产出的每一组都被自己的谓词放行；
+# 2. **不串**：一条"两张牌里至少一张基本牌 → 任意基本牌"的合成转化与丈八同座时，
+#    两条技能各认各的来源组（E2 票的探针局面，反转成断言）。
+# ---------------------------------------------------------------------------
+
+
+def _by_suit(suit: str, count: int = 1) -> list[int]:
+    """某花色的前 ``count`` 张实体牌（按数据表序）。"""
+    return [
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if PACK.deck.cards[card_id].suit == suit
+    ][:count]
+
+
+def _attribution_state(
+    *,
+    hand: tuple[int, ...] = (),
+    equip: tuple[int, ...] = (),
+    granted: tuple[str, ...] = (),
+    judge_color: Color | None = None,
+    zhangwu_colour: str | None = None,
+):
+    """带指定手牌 / 装备 / 授予技能的 2 人局面（座位 0 行动）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=tuple(hand), equip=tuple(equip), hp=3, hp_max=4),
+            SeatSpec(),
+        ],
+        deck=(),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    state.player(0).granted_skills.extend(granted)
+    if judge_color is not None:
+        state.player(0).shuangxiong_judge_color = judge_color
+    if zhangwu_colour is not None:
+        from sgs.skills.hero_mou_gong_zhi import _zhangwu_add_colour
+
+        _zhangwu_add_colour(state, 0, zhangwu_colour)
+    return state
+
+
+def _source_actions(state, seat: int = 0, scopes=(
+    CandidateScope.PLAY,
+    CandidateScope.DODGE,
+    CandidateScope.RESPOND,
+)):
+    """在座位上跑**全部候选回调**，收集带来源的虚拟牌动作（不压引擎）。"""
+    actions = []
+    for scope in scopes:
+        ctx = ModifierContext(subject=seat, scope=scope, answers_seq=1)
+        actions.extend(
+            action
+            for action in apply_modifiers(ModifierPoint.CANDIDATES, state, ctx, ())
+            if isinstance(action, (UseCard, PlayCard)) and action.card.virtual_sources
+        )
+    return tuple(actions)
+
+
+_BESPOKE_FILTER_CASES = (
+    # 标签, 局面构造, 技能 id
+    (
+        "丈八蛇矛",
+        lambda: _attribution_state(
+            hand=(*_by_suit("spade", 1), *_by_suit("heart", 1)),
+            equip=(SERPENT,),
+        ),
+        SERPENT_SKILL,
+    ),
+    (
+        "龙魂",
+        lambda: _attribution_state(
+            hand=(*_by_suit("heart", 2), *_by_suit("diamond", 2)),
+            granted=("hero.shen_zhaoyun.longhun",),
+        ),
+        "hero.shen_zhaoyun.longhun",
+    ),
+    (
+        "乱击",
+        lambda: _attribution_state(
+            hand=_by_suit("club", 3),
+            granted=("hero.yuanshao_mobile.luanji",),
+        ),
+        "hero.yuanshao_mobile.luanji",
+    ),
+    (
+        "双雄",
+        lambda: _attribution_state(
+            hand=(BLACK_SLASH, RED_SLASH),
+            granted=("hero.yanliang_wenchou.shuangxiong",),
+            judge_color=Color.BLACK,
+        ),
+        "hero.yanliang_wenchou.shuangxiong",
+    ),
+    (
+        "章武",
+        lambda: _attribution_state(
+            hand=(RED_SLASH, BLACK_SLASH),
+            granted=("hero.mou_liubei.zhangwu",),
+            zhangwu_colour="red",
+        ),
+        "hero.mou_liubei.zhangwu",
+    ),
+    (
+        "谋关羽武圣",
+        lambda: _attribution_state(
+            hand=(RED_SLASH,),
+            granted=("hero.mou_guanyu.wusheng",),
+        ),
+        "hero.mou_guanyu.wusheng",
+    ),
+)
+
+
+def test_every_bespoke_conversion_candidate_is_accepted_by_its_own_source_filter():
+    """**不漏**：每条 bespoke 转化的候选，逐组过自己的来源谓词（谓词写歪 ⇒ 归属静默漏）。"""
+    from sgs.skills import CATALOG, conversion_skill_ids
+
+    for label, build, skill_id in _BESPOKE_FILTER_CASES:
+        state = build()
+        actions = [
+            action
+            for action in _source_actions(state)
+            if skill_id in conversion_skill_ids(state, 0, action.card)
+        ]
+        assert actions, f"{label}：这个局面必须真产出候选（否则断言空转）"
+        check = CATALOG[skill_id].virtual_source_filter
+        assert check is not None, f"{label}：bespoke 转化必须声明来源谓词"
+        for action in actions:
+            assert check(
+                state, 0, action.card.type, tuple(action.card.virtual_sources)
+            ), (
+                f"{label}：候选 {action.card.type} {action.card.virtual_sources} "
+                "被自己的谓词拒了（归属会静默漏掉）"
+            )
+
+
+def test_the_source_filters_reject_the_groups_that_belong_to_other_skills():
+    """**不串**：六条谓词各拒一组"看起来像、其实不是它"的来源。"""
+    from sgs.skills import CATALOG
+
+    def check(skill_id, state, product, sources):
+        return CATALOG[skill_id].virtual_source_filter(state, 0, product, sources)
+
+    spear_state = _attribution_state(
+        hand=(*_by_suit("spade", 1), RED_SLASH), equip=(SERPENT,)
+    )
+    assert not check(
+        SERPENT_SKILL, spear_state, "slash", (RED_SLASH, SERPENT)
+    ), "丈八：装备区的牌不是它的来源（两张都要在它的源池里）"
+    assert check(
+        SERPENT_SKILL, spear_state, "slash", (RED_SLASH, _by_suit("spade", 1)[0])
+    ), "丈八：两张手牌要放行"
+
+    longhun_state = _attribution_state(
+        hand=(*_by_suit("heart", 1), *_by_suit("diamond", 1)),
+        granted=("hero.shen_zhaoyun.longhun",),
+    )
+    heart = _by_suit("heart", 1)[0]
+    diamond = _by_suit("diamond", 1)[0]
+    assert not check(
+        "hero.shen_zhaoyun.longhun", longhun_state, "peach",
+        (heart, diamond),
+    ), "龙魂：跨花色的一对不是它的来源组"
+    assert check(
+        "hero.shen_zhaoyun.longhun", longhun_state, "peach", (heart,)
+    ), "龙魂：单张 ♥ 是它的【桃】来源"
+
+    luanji_state = _attribution_state(
+        hand=(*_by_suit("club", 2), *_by_suit("diamond", 1)),
+        granted=("hero.yuanshao_mobile.luanji",),
+    )
+    club_a, club_b = _by_suit("club", 2)
+    assert not check(
+        "hero.yuanshao_mobile.luanji", luanji_state, "arrow_barrage",
+        (club_a, diamond),
+    ), "乱击：异花色不配对"
+
+    shuangxiong_state = _attribution_state(
+        hand=(BLACK_SLASH, RED_SLASH),
+        granted=("hero.yanliang_wenchou.shuangxiong",),
+        judge_color=Color.BLACK,
+    )
+    assert not check(
+        "hero.yanliang_wenchou.shuangxiong", shuangxiong_state, "duel",
+        (BLACK_SLASH,),
+    ), "双雄：同色手牌不可转"
+    assert check(
+        "hero.yanliang_wenchou.shuangxiong", shuangxiong_state, "duel",
+        (RED_SLASH,),
+    ), "双雄：异色手牌要放行"
+
+    zhangwu_state = _attribution_state(
+        hand=(RED_SLASH, BLACK_SLASH),
+        granted=("hero.mou_liubei.zhangwu",),
+        zhangwu_colour="red",
+    )
+    assert not check(
+        "hero.mou_liubei.zhangwu", zhangwu_state, "thunder_slash", (RED_SLASH,)
+    ), "章武：红牌不能当雷【杀】"
+    assert check(
+        "hero.mou_liubei.zhangwu", zhangwu_state, "fire_slash", (RED_SLASH,)
+    ), "章武：红牌当火【杀】"
+
+    wusheng_state = _attribution_state(
+        hand=(RED_SLASH,), granted=("hero.mou_guanyu.wusheng",)
+    )
+    assert not check(
+        "hero.mou_guanyu.wusheng", wusheng_state, "slash", (SERPENT,)
+    ), "谋关羽武圣：装备区的牌不在它的来源池（手牌）"
+
+
+def _install_filtered_basic_conversion(monkeypatch) -> str:
+    """装一条"翊赞形状"的合成转化：1 张基本牌 / 2 张且 ≥1 张基本牌 → 任意基本牌。"""
+    from types import MappingProxyType
+
+    from sgs.skills import CarrierKind, Modifier, SkillDef
+    from sgs.skills import catalog as catalog_module
+    from sgs.skills.virtual import virtual_candidates
+
+    skill_id = "test.e2.basic_cards"
+    basics = ("slash", "dodge", "peach")
+
+    def _pool(state, seat):
+        return (*state.player(seat).hand, *state.player(seat).equip)
+
+    def _shaped(state, seat, product, sources):
+        pool = _pool(state, seat)
+        if len(sources) == 1:
+            return state.card(sources[0]).type in basics
+        if len(sources) != 2 or any(int(source) not in pool for source in sources):
+            return False
+        return any(state.card(source).type in basics for source in sources)
+
+    def _candidates(state, ctx, current):  # noqa: ANN001 - CANDIDATES 回调协议
+        if ctx.card is not None or ctx.owner != ctx.subject:
+            return current
+        cards = _pool(state, ctx.subject)
+        singles = tuple(
+            (card_id,) for card_id in cards if state.card(card_id).type in basics
+        )
+        pairs = tuple(
+            (left, right)
+            for index, left in enumerate(cards)
+            for right in cards[index + 1 :]
+            if state.card(left).type in basics or state.card(right).type in basics
+        )
+        found = list(current)
+        for product in basics:
+            found.extend(
+                virtual_candidates(
+                    state,
+                    ctx,
+                    target_type_id=product,
+                    sources=singles + pairs,
+                    scopes=(
+                        CandidateScope.PLAY,
+                        CandidateScope.DODGE,
+                        CandidateScope.RESPOND,
+                    ),
+                )
+            )
+        return tuple(found)
+
+    definitions = dict(catalog_module.CATALOG)
+    definitions[skill_id] = SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        modifiers=(Modifier(ModifierPoint.CANDIDATES, _candidates),),
+        virtual_type_ids=basics,
+        virtual_source_counts=(1, 2),
+        virtual_source_filter=_shaped,
+        requirement="两张牌（其中至少一张是基本牌）当任意基本牌使用或打出",
+    )
+    monkeypatch.setattr(
+        catalog_module, "CATALOG", MappingProxyType(definitions)
+    )
+    return skill_id
+
+
+def test_a_filtered_conversion_and_the_serpent_spear_do_not_claim_each_other(
+    monkeypatch,
+) -> None:
+    """E2 的**反向复现**：两张非基本牌不归"翊赞形状"，装备区的牌不归丈八。"""
+    from sgs.skills import (
+        CATALOG,
+        conversion_preactivations,
+        conversion_skill_ids,
+    )
+
+    skill_id = _install_filtered_basic_conversion(monkeypatch)
+    del CATALOG
+    trick_a, trick_b = _cards("dismantlement")[:2]
+    spear_state = _attribution_state(
+        hand=(trick_a, trick_b, RED_SLASH), equip=(SERPENT,)
+    )
+    spear_state.player(0).granted_skills.append(skill_id)
+
+    assert conversion_skill_ids(
+        spear_state, 0, transformed_card(spear_state, (trick_a, trick_b), "slash")
+    ) == (SERPENT_SKILL,), "两张非基本牌只能归丈八"
+    assert conversion_skill_ids(
+        spear_state, 0, transformed_card(spear_state, (RED_SLASH, SERPENT), "slash")
+    ) == (skill_id,), "基本牌 + 装备区的矛只能归翊赞形状"
+
+    actions = _source_actions(spear_state)
+    manifests = conversion_preactivations(spear_state, 0, actions)
+    synth_steps = manifests[skill_id]
+    assert (
+        str(trick_a),
+        str(trick_b),
+    ) not in synth_steps[0].groups, "翊赞形状的合法组合里不许出现两张非基本牌"
+    spear_options = manifests[SERPENT_SKILL][0].pool[0].options
+    assert str(SERPENT) not in spear_options, "丈八的来源候选里不许出现装备区的牌"
+
+
+def test_a_conversion_with_a_product_step_keys_the_target_step_by_product(
+    monkeypatch,
+) -> None:
+    """同一组来源的【杀】要选人、【桃】由牌本身定目标 ⇒ 目标步按 (来源, 产物) 分行。
+
+    没有这一分行时，玩家选了【桃】还得在目标步点一次自己（实机报障，sp12-zhaotong-zhaoguang
+    票 01）。行按**产物**分列：`【桃】` 那一行 `max=0` / `options=()`，界面自动跳过、
+    服务端也不收目标集；`【杀】` 那一行照旧列目标。行 `when` = 来源答案 + 产物答案；
+    来源的点选序是自由的，故两组点选序都列出。
+    """
+    from sgs.skills import conversion_preactivations
+
+    skill_id = _install_filtered_basic_conversion(monkeypatch)
+    source = _by_suit("spade", 1)[0]
+    state = _attribution_state(hand=(RED_SLASH, source), granted=(skill_id,))
+    actions = _source_actions(state)
+    steps = conversion_preactivations(state, 0, actions)[skill_id]
+
+    assert [step.name for step in steps] == ["card", "product", "seat"], (
+        f"三种产物（杀 / 桃 / 闪）里出牌阶段能用的有两种 ⇒ 有产物步：{[s.name for s in steps]}"
+    )
+    seat = steps[2]
+    pair = tuple(str(card_id) for card_id in sorted((RED_SLASH, source)))
+    rows = {tuple(row.when): row for row in seat.pool}
+    assert (*pair, "peach") in rows, f"【桃】行按来源 + 产物分列：{sorted(rows)}"
+    assert rows[(*pair, "peach")].max == 0
+    assert rows[(*pair, "peach")].options == ()
+    assert rows[(*pair, "slash")].max == 1
+    assert rows[(*pair, "slash")].options, "【杀】行仍列目标"
+    assert (*reversed(pair), "peach") in rows, "点选序自由 ⇒ 反向的一组也要有行"

@@ -84,6 +84,7 @@ from .catalog import (
     Hook,
     HookCondition,
     SkillDef,
+    VirtualSourceFilter,
     mark_round_skill_used,
     round_skill_uses,
 )
@@ -98,7 +99,7 @@ from .flow import (
     watched_cards,
     zero_step_effect,
 )
-from .virtual import pure_virtual_card, virtual_candidates
+from .virtual import pure_virtual_card, source_available, virtual_candidates
 
 __all__ = [
     "BINGYI",
@@ -212,6 +213,13 @@ class PhaseBodySkill(HeroSkillDecl):
 
     shan-shenzhaoyun 票 05 起与 :attr:`~sgs.skills.catalog.SkillDef.virtual_source_counts`
     同一形状（集合）：可变张数用 ``(1, 2)`` 这类多元素元组声明。
+    """
+
+    virtual_source_filter: VirtualSourceFilter | None = None
+    """这条阶段体技能的虚拟牌**来源谓词**（E2 裁定票 02；缺省 ``None`` = 不读）。
+
+    直接透进 :attr:`~sgs.skills.catalog.SkillDef.virtual_source_filter`：带转化那一半的
+    阶段体技能（【双雄】）用它回答"这组来源算不算我转的"，避免与同产物单源转化互认。
     """
 
     per_round_limit: bool = False
@@ -2050,6 +2058,26 @@ def _shuangxiong_candidate(state: GameState, ctx: ModifierContext, current: Any)
     )
 
 
+def _shuangxiong_source_filter(
+    state: GameState, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """【双雄】的 E2 来源谓词：**一张、在手牌、颜色与本回合判定结果不同**。
+
+    与 :func:`_shuangxiong_candidate` 同一份判据（读座位状态 ``shuangxiong_judge_color``）；
+    没有判定色 / 不在手牌 / 同色 ⇒ 不归它，别家同产物（【决斗】）的单源转化不会互认。
+    """
+    del product
+    if len(sources) != 1:
+        return False
+    color = state.player(int(seat)).shuangxiong_judge_color
+    if color is None:
+        return False
+    card_id = int(sources[0])
+    if not source_available(state, (card_id,), state.player(int(seat)).hand):
+        return False
+    return color_of_suit(state.card(card_id).suit) is not color
+
+
 _SHUANGXIONG = PhaseBodySkill(
     # 颜良文丑【双雄】：摸牌阶段，你可以改为进行一次判定，然后你获得此判定牌；
     # 若如此做，本回合你可以将一张与判定结果颜色不同的手牌当【决斗】使用。
@@ -2059,6 +2087,7 @@ _SHUANGXIONG = PhaseBodySkill(
     flow=SHUANGXIONG_FLOW,
     modifiers=(Modifier(ModifierPoint.CANDIDATES, _shuangxiong_candidate),),
     virtual_type_ids=("duel",),
+    virtual_source_filter=_shuangxiong_source_filter,
 )
 """【双雄】的声明（阶段体 + 随身 `CANDIDATES` 修饰器 + 产物牌名【决斗】）。"""
 
@@ -2468,6 +2497,7 @@ def phase_body_skill_definitions() -> tuple[SkillDef, ...]:
             per_round_limit=skill.per_round_limit,
             virtual_type_ids=skill.virtual_type_ids,
             virtual_source_counts=skill.virtual_source_counts,
+            virtual_source_filter=skill.virtual_source_filter,
             badge=skill.badge,
         )
         for skill in PHASE_BODY_SKILLS

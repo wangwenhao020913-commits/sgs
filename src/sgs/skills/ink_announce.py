@@ -74,6 +74,9 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         "hero.mou_jiangwei.zhiji",  # 志继（谋姜维觉醒）
         "hero.shen_guojia.tianyi",  # 天翊（觉醒）
         "hero.sunshangxiang_sp.fanxiang",  # 返乡（觉醒）
+        # SP武将组12·赵统赵广（sp12-zhaotong-zhaoguang 票 01）：【龙渊】是觉醒技（强制段、
+        # 不出示询问），台词素材 `赵统赵广_龙渊_1/2.mp3` 已在素材盘 ⇒ 进名单才出声。
+        "hero.zhaotong_zhaoguang.longyuan",  # 龙渊（觉醒）
         # 非武将（无武将块，同上）
         "npc.wrath",  # 嗜血
         "relic.extra_start_hand",  # 起始手牌+1

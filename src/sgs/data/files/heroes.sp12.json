@@ -35,6 +35,30 @@
           "granted_by": "qianchong"
         }
       ]
+    },
+    {
+      "id": "zhaotong_zhaoguang",
+      "name": "赵统赵广",
+      "true_name": "赵统赵广",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "sp12",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "yizan",
+          "name": "翊赞",
+          "skill_type": "NORMAL",
+          "level_min": 1,
+          "level_max": 2
+        },
+        {
+          "id": "longyuan",
+          "name": "龙渊",
+          "skill_type": "AWAKENING"
+        }
+      ]
     }
   ]
 }

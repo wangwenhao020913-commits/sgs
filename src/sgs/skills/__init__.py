@@ -246,12 +246,16 @@ from .hero_mou_gong_neng import MOU_YIJUE, yijue_recorded_seats
 # **必须**经本入口导出——`tools/sgs_web/` 不许深层导入引擎实现（`tests/test_dod_m4.py`）。
 # 先例 = 上面的 `yijue_recorded_seats`。
 from .hero_sp12 import (
+    LONGYUAN,
     QIANCHONG,
     SHANGJIAN,
     WANGYUANJI_MINGZHE,
     WANGYUANJI_WEIMU,
+    YIZAN,
+    ZHAOTONG_ZHAOGUANG,
     qianchong_chosen_type,
     shangjian_lost_count,
+    yizan_activation_count,
 )
 from .flow import (
     MATCH_SUBJECT_KEY,
@@ -743,6 +747,10 @@ __all__ = (
     "WANGYUANJI_WEIMU",
     "qianchong_chosen_type",
     "shangjian_lost_count",
+    "LONGYUAN",
+    "YIZAN",
+    "ZHAOTONG_ZHAOGUANG",
+    "yizan_activation_count",
     "fenyin_record",
     "shanjia_discard_count",
     "shanjia_pick_count",

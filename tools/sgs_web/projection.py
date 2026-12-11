@@ -79,6 +79,9 @@ from sgs.skills import (
     YIYUN,
     fenyin_record,
     shanjia_discard_count,
+    skill_level,
+    yizan_activation_count,
+    YIZAN,
     ModifierPoint,
     SkillSourceKind,
     BadgeScope,
@@ -2009,6 +2012,25 @@ def _qinzheng_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+def _longyuan_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """赵统赵广【龙渊】的座位标签 = 本局已发动【翊赞】的次数（N/3；升级后「已觉醒」）。
+
+    用户 2026-12-12 签 Q4（「龙渊：N/3」，升级后「已觉醒」）。唯一读口 = 技能侧
+    :func:`sgs.skills.yizan_activation_count`（饱和 3 的 per-instance 位段）+ 等级读口
+    :func:`sgs.skills.skill_level`；投影**不数数、不按技能 id 猜**。
+
+    **N = 0 也返回**——与【勤政】/【武翊】/【缮甲】同一条 fail-closed 例外：它是玩家要看的
+    分母（「还差几次觉醒」）。载荷只有 ``{"tag", "label"}``：纯数字、无逐段上色需求。
+    """
+    level = int(skill_level(state, seat, YIZAN))
+    if level >= 2:
+        return {"tag": "longyuan", "label": "龙渊：已觉醒"}
+    return {
+        "tag": "longyuan",
+        "label": f"龙渊：{min(3, yizan_activation_count(state, seat))}/3",
+    }
+
+
 def _shanjia_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """曹纯【缮甲】的座位标签 = **此刻发动需要弃置的张数**（caochun-jie-wolong 票 01）。
 
@@ -2576,6 +2598,9 @@ BADGE_PROVIDERS: Mapping[
         # 袖里乾坤-武将组2·曹纯【缮甲】（caochun-jie-wolong 票 01）：读整局装备区失牌数，
         # 恒显（含 X = 0）——它是"下一次发动要弃几张"的分母。
         "hero.caochun.shanjia": ((BadgeScope.SELF, _shanjia_badge),),
+        # SP武将组12·赵统赵广（sp12-zhaotong-zhaoguang 票 01）：【龙渊】的觉醒进度
+        # 「龙渊：N/3」（升级后「已觉醒」）。
+        "hero.zhaotong_zhaoguang.longyuan": ((BadgeScope.SELF, _longyuan_badge),),
         "hero.xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         "hero.jie_xuchu.luoyi": ((BadgeScope.SELF, _luoyi_badge),),
         # 一将成名-2011·OL：陈宫【智迟】（yijiang-2011-chengong-masu 票 01；用户点名要组件）。

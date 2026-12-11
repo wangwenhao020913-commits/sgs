@@ -91,7 +91,7 @@ from .beishui import BEISHUI_SUFFIX, beishui_id, beishui_options, run_beishui
 from .flow import PickCards, PickOption, PickSeats, SkillFlow
 from .move_after import gained_cards, gains_card, loses_card, lost_cards, move_event
 from .negation import mark_targets_ineffective
-from .virtual import single_conversion
+from .virtual import single_conversion, source_available
 
 __all__ = [
     "BEIFA_EFFECT",
@@ -2236,6 +2236,20 @@ def _mou_wusheng_target_pool(state: GameState, ctx: Any, current: Any) -> Any:
     return tuple(seat for seat in current if int(seat) != target)
 
 
+def _mou_wusheng_source_filter(
+    state: GameState, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """【武圣】① 的 E2 来源谓词：**一张、在手牌**（产物 = 普通 / 火 / 雷【杀】三种）。
+
+    与 :func:`_mou_wusheng_candidates` 同一份来源池（``state.player.hand``）；没有这一条，
+    它与【龙胆】/【武圣】一类同产物单源转化同座时（化身 / 附随技能）会互相认领。
+    """
+    del product
+    return len(sources) == 1 and source_available(
+        state, (int(sources[0]),), state.player(int(seat)).hand
+    )
+
+
 _MOU_WUSHENG_DEF = SkillDef(
     skill_id=MOU_WUSHENG,
     locked=False,
@@ -2273,6 +2287,7 @@ _MOU_WUSHENG_DEF = SkillDef(
         Modifier(ModifierPoint.TARGET_POOL, _mou_wusheng_target_pool),
     ),
     virtual_type_ids=_WUSHENG_PRODUCTS,
+    virtual_source_filter=_mou_wusheng_source_filter,
     requirement=(
         "①你可以将一张手牌当任意一种【杀】使用或打出；②出牌阶段开始时，你可以选择一名"
         "主公以外的其他角色，然后你获得以下效果直至此阶段结束：1.你对其使用【杀】无距离"

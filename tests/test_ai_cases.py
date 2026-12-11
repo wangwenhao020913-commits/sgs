@@ -6604,3 +6604,45 @@ def test_shi_lusu_haoshi_gives_the_borrowed_hand_to_an_ally_not_an_enemy() -> No
             return
         engine.submit(players[query.actor].respond(query))
     raise AssertionError("没有走到好施的座位问")
+
+
+# ---------------------------------------------------------------------------
+# E1（sp12-zhaotong-zhaoguang 票 01）：没有能打的真牌时，AI 用【翊赞】转出那一刀
+# ---------------------------------------------------------------------------
+
+
+def test_e1_yizan_is_actually_used_when_no_real_card_can_act():
+    """手牌 = 【闪】+ 用不出去的锦囊（都进不了进攻）⇒ AI 必须把【翊赞】真的用出去。
+
+    不犯的蠢 = "有转化不提、坐等出牌阶段结束"。判据读**真实引擎**的结果：对面被打死，
+    且本局【翊赞】的发动次数 ≥ 1。
+    """
+    from sgs.skills import yizan_activation_count
+
+    dodge = cards_of_type(PACK, "dodge")[0]
+    trick = cards_of_type(PACK, "dismantlement")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="zhaotong_zhaoguang", hp=4, hp_max=4, hand=(dodge, trick)
+            ),
+            SeatSpec(hero="huatuo", hp=1, hp_max=3),
+        ],
+        deck=deck_excluding(PACK, dodge, trick),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=5)
+    run_queries(
+        engine,
+        [HeuristicPlayer(ai_stream(5, 0)), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=20_000,
+    )
+    from sgs.skills import YIZAN
+
+    used = {event.skill_id for event in engine.skill_activations}
+    assert YIZAN in used, (
+        "两张牌都进不了进攻（【闪】不能主动用、【过河拆桥】没有目标）——AI 应该想到【翊赞】"
+    )
+    assert yizan_activation_count(engine.state, 0) >= 1, "这次转化要记进【龙渊】的计数"

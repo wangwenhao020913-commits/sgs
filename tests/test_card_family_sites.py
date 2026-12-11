@@ -406,6 +406,20 @@ ALLOWLIST: dict[Site, Rule] = {
         "_WUSHENG_PRODUCTS",
         '_WUSHENG_PRODUCTS: tuple[str, ...] = ("slash", "fire_slash", "thunder_slash")',
     ): Rule(NORMAL, 1, "【武圣】① 的产物名字闭集（三选一），不是判族；产物族判据走 `CANDIDATES` / 产物行为表"),
+    # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】的**产物名字闭集**（六种基本牌名）
+    # 与产物 → 语境映射。两处都是"让玩家挑哪个基本牌名 / 哪个窗口收哪种产物"，不是判族：
+    # 产物族判据（这张牌当不当得了窗口要的【杀】）走 `virtual_candidates` 的
+    # `satisfies_required` / 产物行为表，`virtual.py` 里只有那一处。
+    (
+        "src/sgs/skills/hero_sp12.py",
+        "_YIZAN_BASIC_TYPES",
+        '"slash",',
+    ): Rule(NORMAL, 1, "【翊赞】的产物名字闭集（六种基本牌名之一），不是判族；族判据走 `virtual_candidates` 的 `satisfies_required`"),
+    (
+        "src/sgs/skills/hero_sp12.py",
+        "_YIZAN_PRODUCT_SCOPES",
+        '"slash": (CandidateScope.PLAY, CandidateScope.RESPOND),',
+    ): Rule(NORMAL, 1, "【翊赞】的产物 → 语境表（普通【杀】在哪几扇窗口产出），不是判族；窗口的 `required` 由窗口自己给，族判据走 `satisfies_required`"),
     # 【激将】选项 1 的产物：牌面写「视为对其使用一张【杀】」⇒ 纯虚拟**普通**【杀】
     # （无属性），有意 normal-only。
     (
