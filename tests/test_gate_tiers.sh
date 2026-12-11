@@ -149,7 +149,6 @@ for freeze in tests/test_identity.py tests/test_maxlife_decrease.py; do
 done
 FULL_ONLY=$(cat <<'EOF'
 tests/test_acceptance_seed.py
-tests/test_ai_adaptation.py
 tests/test_ai_cases.py
 tests/test_ai_eval.py
 tests/test_ai_eval_live.py
@@ -159,14 +158,12 @@ tests/test_ai_train_fit.py
 tests/test_ai_weights_parity.py
 tests/test_all_ai_games.py
 tests/test_armor.py
-tests/test_ask_points.py
 tests/test_awakening_condition_flag.py
 tests/test_batch_games.py
 tests/test_beishui.py
 tests/test_borrowed_hand.py
 tests/test_cancelled_reads.py
 tests/test_card_events.py
-tests/test_card_request_windows.py
 tests/test_card_usage.py
 tests/test_charge.py
 tests/test_cli.py

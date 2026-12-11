@@ -280,14 +280,66 @@ def _discovered_ask_owners() -> set[tuple[str, str]]:
     return discovered
 
 
+def _fold_str(node: ast.expr | None, env: Mapping[str, str]) -> str | None:
+    """把一个表达式**静态折叠**成非空字符串；折不出 ⇒ ``None``。
+
+    两档（2026-12-16 retro）：字符串字面量；以及由**模块级字面量常量**拼成的 f-string
+    （例 ``_ASK_DIMENG_DISCARD = f"{DIMENG}:discard"`` 里的 ``DIMENG``）。两者都静态可判，
+    故都算"能解析成位置"——只收字面量会把"按全限定 id 派生"这种正确写法判红。
+    """
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value:
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        # 本仓的**唯一**技能 id 派生式：`hero_skill_id("<武将>", "<短 id>")`（两段都是
+        # 模块级字面量时静态可折叠；别的函数调用一律不认，避免把运行期值当"位置"）。
+        if node.func.id == "hero_skill_id" and len(node.args) == 2 and not node.keywords:
+            hero = _fold_str(node.args[0], env)
+            short = _fold_str(node.args[1], env)
+            if hero and short:
+                return f"hero.{hero}.{short}"
+        return None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for piece in node.values:
+            if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
+                parts.append(piece.value)
+            elif isinstance(piece, ast.FormattedValue) and isinstance(piece.value, ast.Name):
+                resolved = env.get(piece.value.id)
+                if resolved is None:
+                    return None
+                parts.append(resolved)
+            else:
+                return None
+        joined = "".join(parts)
+        return joined or None
+    return None
+
+
 def _declared_ask_owners() -> dict[tuple[str, str], AskIdentity]:
     """源码里声明的 ``_ASK_*`` 常量：``(模块路径文本, 常量名) -> 值``。
 
     从 AST 取（而不是硬编码模块名单 + ``importlib``）：新加一个声明 ``_ASK_*`` 的模块
-    不必回来改本文件；值必须是**字符串字面量**，否则静态解析不成"位置"。
+    不必回来改本文件；值必须是**静态可折叠的字符串**（字面量，或由模块级字面量常量拼成
+    的 f-string —— 见 :func:`_fold_str`），否则静态解析不成"位置"。
     """
     declared: dict[tuple[str, str], AskIdentity] = {}
     for source in _sources():
+        env: dict[str, str] = {}
+        for node in source.tree.body:
+            # 先收一遍"模块级字符串常量"，供 `_fold_str` 折叠 f-string 用。
+            target = None
+            value = None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(
+                node.targets[0], ast.Name
+            ):
+                target, value = node.targets[0].id, node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                target, value = node.target.id, node.value
+            folded = _fold_str(value, env)
+            if target is not None and folded is not None:
+                env[target] = folded
         for node in source.tree.body:
             name: str | None = None
             value_node: ast.expr | None = None
@@ -303,12 +355,12 @@ def _declared_ask_owners() -> dict[tuple[str, str], AskIdentity]:
                 value_node = node.value
             if name is None or not name.startswith(ASK_PREFIX):
                 continue
-            assert (
-                isinstance(value_node, ast.Constant)
-                and isinstance(value_node.value, str)
-                and value_node.value
-            ), f"{_rel(source.path)}:{node.lineno} 的 {name} 必须是非空字符串字面量"
-            declared[(_rel(source.path), name)] = value_node.value
+            folded = _fold_str(value_node, env)
+            assert folded is not None, (
+                f"{_rel(source.path)}:{node.lineno} 的 {name} 必须折叠成非空字符串"
+                "（字面量，或由模块级字面量常量拼成的 f-string）"
+            )
+            declared[(_rel(source.path), name)] = folded
     assert declared, "源码里没有任何 _ASK_* 常量（扫描口径坏了）"
     return declared
 

@@ -14,7 +14,8 @@
 交给别人（我手牌 → 他手牌）    —         ✓        **Q2：交给别人算失去手牌**
 置入装备区（手牌 → 装备区）   —         —        2026-12-08 专有规则：仍在本人的装备区里
 使用装备牌（手牌 → 处理区）    —         —        操作末态在自己的装备区（票 04：删 use_card 特判）
-使用 / 打出非装备牌（→ 弃牌堆） —         ✓        真正的落点在弃牌堆 / 判定区（【明哲】读这一档）
+使用 / 打出非装备牌（→ 弃牌堆） —         ✓        真正的落点在弃牌堆 / 判定区（【明哲】的**弃置**支读这一档）
+使用红色装备牌（→ 自己装备区）  —         —        末态在自己区里；【明哲】的**使用**支按"离开手牌"另判（2026-12-16）
 谦逊扣牌（手牌 → 武将牌上）    —         ✓        离开手牌区
 武将牌上 → 手牌              ✓         —        进手牌区
 武将牌上 → 弃牌堆             —         —        Q5：不算失去
@@ -296,3 +297,34 @@ def test_only_hand_and_equipment_lose_cards() -> None:
         for target in ((Zone.DISCARD, None), (Zone.HAND, OTHER), (Zone.HAND, ME)):
             assert not loses_card(_move(source, target), ME), (source, target)
 
+
+
+def test_a_counting_skill_still_passes_the_trigger_gate() -> None:
+    """``MoveAfterSkill`` 的**闸门只许有一道**（2026-12-16 收口；SP诸葛瑾【明哲】的报障）。
+
+    旧实现：声明了 ``trigger_count`` 就**不读** ``trigger`` —— 逐张计数里漏复述一条条件
+    （这里是「回合外」）就会静默放行。现在 ``trigger`` 是唯一闸门，``trigger_count`` 只定
+    次数；本用例用一条合成声明把两种情形都钉住（``trigger`` 假 ⇒ 次数再多也是 0）。
+    """
+    from sgs.skills.move_after import MoveAfterSkill
+
+    def _skill(trigger: bool, count: int | None) -> MoveAfterSkill:
+        return MoveAfterSkill(
+            hero_id="probe",
+            short_id="gate",
+            draws=1,
+            trigger=lambda state, move, owner: trigger,
+            trigger_count=(
+                None if count is None else (lambda state, move, owner: count)
+            ),
+        )
+
+    closed = _skill(trigger=False, count=3)
+    assert closed.activation_count(object(), object(), 0) == 0, "闸门关着 ⇒ 计数再多也不发动"
+    assert closed.fires(object(), object(), 0) is False
+
+    opened = _skill(trigger=True, count=3)
+    assert opened.activation_count(object(), object(), 0) == 3, "闸门开着 ⇒ 计数就是次数"
+    assert _skill(trigger=True, count=None).activation_count(object(), object(), 0) == 1
+    assert _skill(trigger=False, count=None).activation_count(object(), object(), 0) == 0
+    assert closed.activation_count(object(), object(), None) == 0, "没有持有者 ⇒ 0"

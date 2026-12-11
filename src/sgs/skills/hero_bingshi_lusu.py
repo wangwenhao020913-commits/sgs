@@ -142,7 +142,9 @@ _DIMENG_OPTION_TEXTS = {
 """选项按钮文案的唯一引擎侧来源（前端 ``options.js:OPTION_LABELS`` 同文一份）。"""
 
 _DIMENG_CHOICE_ASK = f"{DIMENG}:choice"
-_DIMENG_DISCARD_ASK = f"{DIMENG}:discard"
+_ASK_DIMENG_DISCARD = f"{DIMENG}:discard"
+"""手写询问位置（`tests/test_ask_points.py` 的 `_ASK_` 前缀约定：位置常量必须能被
+"发现 == 声明"那条审计认出；2026-12-16 retro 收口改名，问什么没变）。"""
 
 _DIMENG_PAIR_KEY = "dimeng_pair"
 """帧私有：``(a, b)`` —— 两名被选中的座位（结算内定格）。"""
@@ -254,7 +256,7 @@ def _haoshi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     return None
 
 
-HAOSHI_FLOW = SkillFlow(name="haoshi", steps=(), effect=_haoshi_effect)
+HAOSHI_FLOW = SkillFlow(name="shi_lusu_haoshi", steps=(), effect=_haoshi_effect)
 """【好施】的零步阶段体流水线：座位问住在 ``effect`` 里（``steps`` 只收零步）。"""
 
 
@@ -575,7 +577,7 @@ def _dimeng_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         if picked is None:
             chosen = host.ask_selection(
                 frame,
-                owner=_DIMENG_DISCARD_ASK,
+                owner=_ASK_DIMENG_DISCARD,
                 key="dimeng:discard",
                 actor=owner,
                 timing=Timing.PHASE_PLAY_IDLE,
@@ -607,7 +609,10 @@ def _dimeng_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
 
 
 DIMENG_FLOW = SkillFlow(
-    name="dimeng",
+    # 流水线名全仓唯一（`tests/test_ask_points.py`）：标准鲁肃【缔盟】那份也叫 `dimeng`
+    # ⇒ 势鲁肃这一份带武将前缀（2026-12-16 retro 收口；询问 id 的 `<name>:<步骤>` 随之变，
+    # 只影响本技能自己的询问标识）。
+    name="shi_lusu_dimeng",
     steps=(
         PickSeats(lo=1, hi=1, pool=_dimeng_first_pool, optional=False, key="first"),
         PickSeats(lo=1, hi=1, pool=_dimeng_second_pool, optional=False, key="second"),

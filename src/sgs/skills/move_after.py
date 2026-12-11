@@ -825,11 +825,20 @@ class MoveAfterSkill(HeroSkillDecl):
     trigger_count: Any = None
 
     def activation_count(self, state: GameState, move: MoveEvent, owner: int | None) -> int:
-        """这次移动对这条技能成立**几次**（缺省 = 布尔判据的 0 / 1）。"""
+        """这次移动对这条技能成立**几次**：``trigger`` 是**唯一闸门**，``trigger_count`` 只定次数。
+
+        **闸门只许有一道**（2026-12-16 收口）：旧实现写成
+        ``trigger_count is None ? trigger(...) : trigger_count(...)`` —— 声明了逐张计数就
+        **完全不读** ``trigger``，于是"计数函数里漏复述一条条件"会静默放行（SP诸葛瑾【明哲】
+        的「回合外」就是这样丢的：计数复述了红色与原因、漏了自己的回合）。现在先过
+        ``trigger``，再取次数；``trigger_count`` 缺省时次数 = 1。
+        """
         if owner is None:
             return 0
+        if not self.trigger(state, move, owner):
+            return 0
         if self.trigger_count is None:
-            return 1 if self.trigger(state, move, owner) else 0
+            return 1
         return int(self.trigger_count(state, move, owner))
 
     def fires(self, state: GameState, move: MoveEvent, owner: int | None) -> bool:

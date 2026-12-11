@@ -182,7 +182,10 @@ tier_patterns() {
       # `tests/test_gate_tiers.sh`，它对本档的每个文件都要求真实存在。
       printf '%s\n' \
         'tests/test_identity.py' \
-        'tests/test_maxlife_decrease.py'
+        'tests/test_maxlife_decrease.py' \
+        'tests/test_ask_points.py' \
+        'tests/test_ai_adaptation.py' \
+        'tests/test_card_request_windows.py'
       ;;
     *) return 1 ;;
   esac

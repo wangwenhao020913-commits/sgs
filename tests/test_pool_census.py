@@ -533,3 +533,61 @@ def test_the_skill_values_check_reads_an_explicit_skill_id(monkeypatch) -> None:
     assert any(referenced in message for message in failures), failures
     assert not any("diy_probe" in message for message in failures), "不许按短 id 重拼幽灵 id"
 
+
+EXPECTED_PACK_ORDER: tuple[str, ...] = (
+    "jie",
+    "jie_mobile",
+    "feng",
+    "feng_mobile",
+    "huo_mobile",
+    "huo",
+    "homebrew",
+    "lei",
+    "lei_mobile",
+    "jie_feng_mobile",
+    "lin_mobile",
+    "yijiang_2014",
+    "yijiang_2014_mobile",
+    "jie_yijiang_2014_mobile",
+    "sp5",
+    "shan",
+    "shiji_zhi",
+    "sp8",
+    "sp1",
+    "bingshi_jie",
+    "yijiang_2011_mobile",
+    "jie_yijiang_2011_mobile",
+    "mou_gong_tong",
+    "qunying",
+    "shiji_yan",
+    "shiji_yong",
+    "mou_gong_zhi",
+    "yijiang_2011",
+    "xiuli",
+    "jie_huo_mobile",
+    "yijiang_2013",
+    "mou_gong_neng",
+    "yijiang_2012",
+    "jie_yijiang_2012",
+    "bingshi_shi",
+    "jiangxing",
+    "sp12",
+)
+"""扩展武将包的**装载序快照**（`sgs.data.loader:HERO_SUPPLEMENT_PACK_IDS`，全仓唯一一处）。
+
+为什么要这份快照：新包**一律追加在末位**——位置一改，固定种子的配将结果就动（既有包并集
+位置变），金录像 / 剧本种子会连带漂。过去这条不变式写成"`HERO_SUPPLEMENT_PACK_IDS[-1]` ==
+当前新包"，散放在**另一个武将**的测试里（`tests/test_hero_bingshi_shi.py`，2026-12-16 retro）：
+加一个包就要去改别人的文件，且 `pool_census` 的 15 处站点看不见它。现在只住这里：加包 =
+在**这张表末位**追加一行，红了的报错就是"把新包追加到 EXPECTED_PACK_ORDER 末位"。
+"""
+
+
+def test_the_pack_load_order_is_append_only() -> None:
+    """装载序 = 快照（新包只能追加在末位；既有包的相对位置不动）。"""
+    from sgs.data.loader import HERO_SUPPLEMENT_PACK_IDS
+
+    assert HERO_SUPPLEMENT_PACK_IDS == EXPECTED_PACK_ORDER, (
+        "包装载序变了：新包请**追加到 EXPECTED_PACK_ORDER 的末位**；"
+        "既有包不许插队（插队会让固定种子配将结果变、金录像连带漂）"
+    )
