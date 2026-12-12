@@ -7045,3 +7045,44 @@ def test_s3_weijing_uses_the_virtual_slash_on_the_enemy():
     assert tuple(action.choices) == ("seat:1",), (
         f"打的是唯一敌对且距离 1 的座位：{action.choices}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 界限突破-火包·界庞德移动版【鞬出】（jie-huo-pangde 票 01）：AI 该逐目标发动、并选牌
+# ---------------------------------------------------------------------------
+
+
+def test_jianchu_ai_activates_and_discards_a_card():
+    """两个 AI 的一轮：界庞德（座位 0）出【杀】指定座位 1 后，AI 该发动并真的选牌。
+
+    判据 = 记录流里真的出现了 `jianding:yes` 与那条 `SELECT_CARDS` 的应答。技能没有派发环的
+    「是否发动」（`forced=True`：逐目标那一问住 handler 里），故这里钉的是**手写询问**上的
+    `_OPTION_VALUES["jianding:yes"]`；缺登记的症状是"AI 永远放弃"（与放弃打平 = 0 分）。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_pangde_mobile", hand=(slash,)), SeatSpec(hand=(peach,))],
+        deck=deck_excluding(PACK, slash, peach),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [
+        HeuristicPlayer(ai_stream(1, 0)),
+        HeuristicPlayer(ai_stream(1, 1)),
+    ]
+
+    run_turns(engine, players, turns=1)
+
+    assert any(
+        record.kind == "action"
+        and getattr(record.action, "kind", None) == "SelectOption"
+        and getattr(record.action, "choice", None) == "jianding:yes"
+        for record in engine.records
+    ), "【鞬出】无代价，AI 该发动"
+    assert peach in engine.state.discard, (
+        "AI 该在【鞬出】的选牌面里真的挑一张（座位 1 只有那张【桃】）"
+    )

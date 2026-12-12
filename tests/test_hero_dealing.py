@@ -376,7 +376,8 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # sp6-quyi 票 01：SP武将组6·麹义（新真名「麹义」）⇒ 161 → 162。
     # jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池 ⇒ 真名集合不变，
     # 武将 id 数 +1）⇒ 165 → 166。
-    assert len(expected) == 167
+    # sp8-luzhi 票 01 加鲁芝 / jie-huo-pangde 票 01 加界庞德移动版 ⇒ 166 → 168。
+    assert len(expected) == 168
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -458,8 +459,9 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # 武将 id 数 +1）⇒ 149 → 150；票 04：加谋关羽（真名「关羽」已在池）⇒ 150 → 151；
     # shan-shenzhaoyun 票 08a 加神赵云 ⇒ 154 → 155。
     # jie-huo-dianwei 票 02 加界典韦移动版（真名「典韦」已在池）⇒ 165 → 166。
+    # sp8-luzhi 票 01 加鲁芝 / jie-huo-pangde 票 01 加界庞德移动版 ⇒ 166 → 168。
     ids = enabled_hero_ids()
-    assert len(ids) == 167
+    assert len(ids) == 168
 
     for hero_id in ids:
         heroes = _heroes_of(

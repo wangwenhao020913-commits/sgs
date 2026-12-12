@@ -4905,3 +4905,361 @@ def test_jie_qiangxi_target_counter_resets_in_the_next_play_phase() -> None:
     assert _damage_deal(engine) == [(0, (1,)), (0, (2,)), (0, (1,))], (
         "第三个目标 = 座位 1：新出牌阶段重新可打"
     )
+
+
+# ---------------------------------------------------------------------------
+# ⑧ 界庞德移动版【马术】/【鞬出】（jie-huo-pangde 票 01；用户 2026-12-13 签 Q1–Q5）
+# ---------------------------------------------------------------------------
+
+JIE_PANGDE = "jie_pangde_mobile"
+JIE_PANGDE_MASHU = "hero.jie_pangde_mobile.mashu"
+JIANCHU = "hero.jie_pangde_mobile.jianding"
+
+_JIANCHU_REQUIREMENT = (
+    "当你使用【杀】指定一名其他角色为目标后，你可以弃置该角色的一张牌，若此牌为："
+    "【装备牌】其不能响应此【杀】；【非装备牌】其获得此【杀】。"
+)
+
+
+def test_jie_pangde_mobile_data_and_ids() -> None:
+    """数据面：群 / 男 / 4 体力，两条技能 = 马术 + 鞬出。"""
+    table = load_heroes("jie_huo_mobile")
+    hero = next(item for item in table.heroes if item.id == JIE_PANGDE)
+    assert hero.name == "界庞德移动版"
+    assert hero.true_name == "庞德"
+    assert hero.kingdom is Kingdom.QUN
+    assert hero.gender.value == "male"
+    assert hero.hp_max == 4
+    assert [skill.id for skill in hero.skills] == ["mashu", "jianding"]
+    assert [skill.name for skill in hero.skills] == ["马术", "鞬出"]
+
+
+def test_the_jianchu_description_matches_the_asset_text() -> None:
+    """文案逐字（素材 `界限突破-火包/界庞德√/技能.txt` L16–L18）。"""
+    definition = CATALOG[JIANCHU]
+    assert definition.requirement == _JIANCHU_REQUIREMENT
+    assert definition.step_requirements == {
+        "card": "弃置该角色的一张牌（手牌 / 装备区）"
+    }
+    assert definition.locked is False
+    assert [(hook.timing.value, hook.forced) for hook in definition.hooks] == [
+        ("USE_AFTER_DESIGNATE_TARGET", True)
+    ], "逐目标的那一问住在 handler 里 ⇒ 派发环不问（forced=True）"
+
+
+def test_jie_pangde_mashu_subtracts_one_from_its_own_distance() -> None:
+    """第五条【马术】：同一个回调、主体侧 −1（与马超 / 庞德移动版同一姿态）。"""
+    without = _rings(hero=None, seats=6)
+    with_hero = _rings(hero=JIE_PANGDE, seats=6)
+
+    assert distance(without, 0, 3) == 3
+    assert distance(with_hero, 0, 3) == 2, "你计算与其他角色的距离 -1"
+    assert distance(with_hero, 3, 0) == 3, "主体侧：别人算与你的距离不变"
+
+
+def test_jie_pangde_mashu_reuses_the_same_distance_modifier() -> None:
+    """声明面：锁定技、只有一条 ``DISTANCE`` 修饰器（与四条既有【马术】同形）。"""
+    definition = CATALOG[JIE_PANGDE_MASHU]
+
+    assert definition.locked is True
+    assert [modifier.point.value for modifier in definition.modifiers] == ["DISTANCE"]
+    assert definition.hooks == () and definition.seams == ()
+    assert definition.requirement == CATALOG["hero.pangde_mobile.mashu"].requirement
+
+
+def _jianchu_park(engine, actor: int = 0):
+    """推进到 ``actor`` 的**出牌阶段前夕**（阶段已开始、空闲询问还没发）。
+
+    与【谋溃】的 ``_park`` 同一姿态：开局发牌 + 摸牌阶段都会往手里加牌，而"最后的手牌"
+    （方天画戟）/ "手里只有一张【杀】"这类判据必须在它们之后才可控。停在"询问还没发"的
+    那一刻，摆好的牌才会进到随后那张 ``PLAY_PHASE`` 的候选里。
+    """
+    _advance(
+        engine,
+        lambda e: e.pending is None
+        and e.state.turn_seat == actor
+        and e.state.phase is Phase.PLAY
+        # `build_state` 把 phase 预置成 PLAY，故还必须等**这一回合**的出牌阶段真跑起来
+        # （`PHASE_PLAY_START` 落过记录）才算到位。
+        and ran_timing(e, Timing.PHASE_PLAY_START),
+    )
+
+
+def _jianchu_engine(
+    *,
+    slash: int | None = None,
+    hand: tuple[int, ...] = (),
+    target_hand: tuple[int, ...] = (),
+    target_equip: tuple[int, ...] = (),
+    equip: tuple[int, ...] = (),
+    third_hand: tuple[int, ...] = (),
+    third_equip: tuple[int, ...] = (),
+    hero: str = JIE_PANGDE,
+    seats: int = 2,
+):
+    """座位 0 = 界庞德（手里一张【杀】），其余座位摆给定的牌；返回 ``(engine, 那张【杀】)``。"""
+    slash = _cards("slash")[0] if slash is None else slash
+    specs = [SeatSpec(hero=hero), *[SeatSpec() for _ in range(seats - 1)]]
+    used = (
+        slash,
+        *hand,
+        *equip,
+        *target_hand,
+        *target_equip,
+        *third_hand,
+        *third_equip,
+    )
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=11)
+    _jianchu_park(engine)
+    engine.state.player(0).hand[:] = [slash, *hand]
+    engine.state.player(0).equip[:] = list(equip)
+    engine.state.player(1).hand[:] = list(target_hand)
+    engine.state.player(1).equip[:] = list(target_equip)
+    if seats > 2:
+        engine.state.player(2).hand[:] = list(third_hand)
+        engine.state.player(2).equip[:] = list(third_equip)
+    return engine, slash
+
+
+def _cast_slash(
+    engine,
+    *,
+    slash: int,
+    activate=lambda seat: True,
+    slot: int = 0,
+    dodge: int | None = None,
+    targets: tuple[int, ...] | None = None,
+):
+    """出【杀】→ 逐目标答「是否发动」/ 选牌 →（可能的）【闪】→ 回到出牌阶段。
+
+    返回 ``(activations, card_asks, dodges)``：问过「是否发动」的座位、问过选牌的座位、
+    拿到【闪】窗口的座位（都按询问次序）。
+    """
+    activations: list[int] = []
+    card_asks: list[int] = []
+    dodges: list[int] = []
+    used = False
+    for _ in range(4000):
+        query = engine.pending
+        if query is None:
+            engine._step()
+            continue
+        if query.kind == QueryKind.PLAY_PHASE:
+            if used:
+                return activations, card_asks, dodges
+            used = True
+            engine.submit(
+                _pick(
+                    query,
+                    lambda action: isinstance(action, UseCard)
+                    and action.card.card_id == slash
+                    and (targets is None or tuple(action.targets) == tuple(targets)),
+                )
+            )
+            continue
+        if query.kind == QueryKind.SELECT_OPTION and str(
+            getattr(query, "skill_id", "") or ""
+        ).startswith(JIANCHU):
+            seat = int(str(query.skill_id).rsplit(":", 1)[1])
+            activations.append(seat)
+            if activate(seat):
+                engine.submit(
+                    _pick(
+                        query,
+                        lambda action: isinstance(action, SelectOption)
+                        and action.choice == "jianding:yes",
+                    )
+                )
+            else:
+                engine.submit(_pick(query, lambda action: isinstance(action, Pass)))
+            continue
+        if query.kind == QueryKind.SELECT_CARDS and str(
+            getattr(query, "skill_id", "") or ""
+        ).startswith(JIANCHU):
+            card_asks.append(int(query.actor))
+            engine.submit(
+                _pick(
+                    query,
+                    lambda action: isinstance(action, SelectCards)
+                    and tuple(action.picks) == (slot,),
+                )
+            )
+            continue
+        if query.kind == QueryKind.DODGE:
+            dodges.append(int(query.actor))
+            if dodge is not None:
+                engine.submit(
+                    _pick(
+                        query,
+                        lambda action: isinstance(action, UseCard)
+                        and action.card.card_id == dodge,
+                    )
+                )
+            else:
+                engine.submit(_pick(query, lambda action: isinstance(action, Pass)))
+            continue
+        engine.submit(_default_action(query))
+    raise AssertionError("步数上限内没有回到出牌阶段")
+
+
+def _card_moves(engine):
+    return [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+    ]
+
+
+def test_jianchu_gives_the_slash_to_the_target_when_the_card_is_not_equipment() -> None:
+    """弃到非装备牌 ⇒ 这张【杀】立刻进目标手牌，且此【杀】照常结算（不封闪）。"""
+    engine, slash = _jianchu_engine(target_hand=(_PEACH_CARD,))
+
+    activations, card_asks, dodges = _cast_slash(engine, slash=slash)
+
+    assert activations == [1], "问一次是否发动（座位 1）"
+    assert card_asks == [0], "选牌的应答者是庞德（不是目标）"
+    assert engine.state.player(1).hand == [slash], "非装备牌 ⇒ 这张【杀】进目标手牌"
+    assert _PEACH_CARD in engine.state.discard, "被弃的那张进弃牌堆"
+    assert slash not in engine.state.discard, "收尾不再把它搬进弃牌堆（已不在处理区）"
+    assert dodges == [1], "非装备牌那一支**不**封【闪】窗口"
+    assert engine.state.player(1).hp == 3, "此【杀】照常结算（没出闪 ⇒ 1 点伤害）"
+
+
+def test_jianchu_seals_the_dodge_window_when_the_discarded_card_is_equipment() -> None:
+    """弃到装备牌 ⇒ 该目标本次【杀】的【闪】窗口整个不出现（手里的【闪】用不出去）。"""
+    weapon = _cards("qinggang_sword")[0]
+    engine, slash = _jianchu_engine(
+        target_hand=(_DODGE_CARD,), target_equip=(weapon,)
+    )
+
+    activations, card_asks, dodges = _cast_slash(engine, slash=slash, slot=1)
+
+    assert activations == [1] and card_asks == [0]
+    assert dodges == [], "逐目标档 UNRESPONSIVE ⇒ 连【闪】窗口都不开"
+    assert engine.state.player(1).hp == 3, "照常吃伤害（封的是响应窗口，不是这一刀）"
+    assert weapon in engine.state.discard, "装备被弃掉"
+    assert engine.state.player(1).hand == [_DODGE_CARD], "那张【闪】没被用掉"
+    assert slash in engine.state.discard, "这种情况【杀】照常进弃牌堆"
+
+
+def test_jianchu_counts_an_equipment_card_taken_from_the_hand_as_equipment() -> None:
+    """「装备牌」按**牌的大类**判：从手牌弃到的装备牌也走封闪那一支（不交牌）。"""
+    weapon = _cards("qinggang_sword")[0]
+    engine, slash = _jianchu_engine(target_hand=(weapon,))
+
+    activations, card_asks, dodges = _cast_slash(engine, slash=slash)
+
+    assert activations == [1] and card_asks == [0]
+    assert dodges == []
+    assert weapon in engine.state.discard
+    assert engine.state.player(1).hand == [], "没有交牌（走的是装备牌那一支）"
+    assert engine.state.player(1).hp == 3
+
+
+def test_jianchu_skips_a_target_with_no_cards() -> None:
+    """目标手牌 ∪ 装备区都是空的 ⇒ 这一问整段不出现（不发没有候选的询问）。"""
+    engine, slash = _jianchu_engine(target_hand=(), target_equip=())
+
+    activations, card_asks, dodges = _cast_slash(engine, slash=slash)
+
+    assert activations == [] and card_asks == []
+    assert dodges == [1], "没有发动 ⇒ 【闪】窗口照常"
+    assert engine.state.player(1).hand == []
+
+
+def test_jianchu_ignores_a_slash_used_by_someone_else() -> None:
+    """触发面自校"关于我"：别人用的【杀】不问界庞德。"""
+    slash = _cards("slash")[1]
+    peach = _PEACH_CARD
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=JIE_PANGDE), SeatSpec()],
+        deck=deck_excluding(PACK, slash, peach),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=11)
+    _jianchu_park(engine, actor=1)
+    engine.state.player(0).hand[:] = [peach]
+    engine.state.player(1).hand[:] = [slash]
+
+    activations, card_asks, _dodges = _cast_slash(
+        engine, slash=slash, targets=(0,)
+    )
+
+    assert activations == [] and card_asks == [], "别人的【杀】不问界庞德"
+    assert peach in engine.state.player(0).hand, "庞德的手牌没被弃"
+    assert not any(
+        move.reason is MoveReason.DISCARD and move.owner == 0
+        for move in _card_moves(engine)
+    )
+
+
+def test_jianchu_discards_with_the_holder_as_the_card_owner() -> None:
+    """弃置的归属 = 牌主（目标），从**目标的区**进弃牌堆（应答者是庞德，见 `card_asks`）。"""
+    peach = _PEACH_CARD
+    engine, slash = _jianchu_engine(target_hand=(peach,))
+
+    _cast_slash(engine, slash=slash)
+
+    discards = [
+        move
+        for move in _card_moves(engine)
+        if move.reason is MoveReason.DISCARD and move.owner == 1
+    ]
+    assert len(discards) == 1, "恰好一条：被弃的那张（【杀】自己的收尾走 reason=USE）"
+    move = discards[0]
+    assert move.from_zone.zone == "hand" and move.from_zone.seat == 1
+    assert move.to_zone.zone == "discard"
+    assert [card.card_id for card in move.cards] == [peach]
+
+
+def test_jianchu_asks_once_per_target_of_a_multi_target_slash() -> None:
+    """多目标【杀】（方天画戟：最后的手牌）⇒ 每名目标各问一次，各自独立决定。"""
+    halberd = _cards("halberd")[0]
+    weapon = _cards("qinggang_sword")[0]
+    engine, slash = _jianchu_engine(
+        equip=(halberd,),
+        target_equip=(weapon,),
+        third_hand=(_PEACH_CARD,),
+        seats=3,
+    )
+
+    activations, card_asks, dodges = _cast_slash(
+        engine, slash=slash, targets=(1, 2)
+    )
+
+    assert activations == [1, 2], "逐目标各一次独立发动机会"
+    assert card_asks == [0, 0]
+    assert dodges == [2], "座位 1 弃到装备 ⇒ 封闪；座位 2 弃到桃 ⇒ 照常要【闪】"
+    assert engine.state.player(1).hand == [], "座位 1 的【闪】窗口不存在（这一问没问）"
+    assert engine.state.player(2).hand == [slash], "座位 2 拿到这张【杀】"
+
+
+def test_jianchu_can_fire_for_only_one_of_two_targets() -> None:
+    """放弃其中一名目标不影响另一名：只有被发动的那名丢牌。"""
+    halberd = _cards("halberd")[0]
+    weapon = _cards("qinggang_sword")[0]
+    engine, slash = _jianchu_engine(
+        equip=(halberd,),
+        target_equip=(weapon,),
+        third_hand=(_PEACH_CARD,),
+        seats=3,
+    )
+
+    activations, card_asks, _dodges = _cast_slash(
+        engine, slash=slash, targets=(1, 2), activate=lambda seat: seat == 1
+    )
+
+    assert activations == [1, 2]
+    assert card_asks == [0], "只有座位 1 那一次真的去选牌"
+    assert weapon in engine.state.discard
+    assert engine.state.player(2).hand == [_PEACH_CARD], "座位 2 放弃 ⇒ 牌一张不动"
+

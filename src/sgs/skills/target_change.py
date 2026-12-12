@@ -85,6 +85,7 @@ __all__ = [
     "JIE_LIULI",
     "LIULI_FLOW",
     "JIE_MASHU",
+    "JIE_PANGDE_MASHU",
     "JIE_YICONG",
     "FEIYING",
     "JIE_BENXI",
@@ -120,6 +121,13 @@ MAYUNLU_MASHU = hero_skill_id("mayunlu", "mashu")
 
 牌面与三条既有【马术】逐字相同（`D:\\SGS_HEROS\\SP武将组5\\马云騄\\技能.txt`）⇒ 同一个
 ``DISTANCE`` 回调、另立一条 ``SkillDef``（第四条同形实例，与庞德移动版同一姿态）。"""
+
+JIE_PANGDE_MASHU = hero_skill_id("jie_pangde_mobile", "mashu")
+"""界火包·界庞德移动版【马术】的全限定技能 id（jie-huo-pangde 票 01）。
+
+牌面与四条既有【马术】逐字相同（`D:\\SGS_HEROS\\界限突破-火包\\界庞德√\\技能.txt` L13）⇒
+**同一个** ``DISTANCE`` 回调、另立一条 ``SkillDef``（第五条同形实例）。复用登记见
+:data:`sgs.skills.reuse.REUSE`（A 档，源 = :data:`PANGDE_MASHU`）。"""
 
 FEIYING = hero_skill_id("shen_caocao_mobile", "feiying")
 """神曹操移动版【飞影】的全限定技能 id（lin-batch 票 01）。
@@ -796,6 +804,15 @@ def target_change_skill_definitions() -> tuple[SkillDef, ...]:
         # SP武将组5 马云騄【马术】（sp5-mayunlu-panjun 票 01）：同一份牌面、同一个回调。
         SkillDef(
             skill_id=MAYUNLU_MASHU,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            modifiers=(Modifier(ModifierPoint.DISTANCE, _mashu_distance),),
+            requirement="计算与其他角色的距离时 -1",
+        ),
+        # 界火包·界庞德移动版【马术】（jie-huo-pangde 票 01）：同一份牌面、同一个回调。
+        SkillDef(
+            skill_id=JIE_PANGDE_MASHU,
             locked=True,
             carrier=CarrierKind.HERO,
             skill_type=SkillType.NORMAL,

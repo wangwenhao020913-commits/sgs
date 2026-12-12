@@ -13,6 +13,7 @@ E 族三条都改"响应窗口"，但按 R5-Q4 的分界走两条路——**改�
 吕布【无双】              锁定        ``Modifier(RESPONSE_COUNT, 2)``（见下方两半）
 马超【铁骑】              非锁定      ``Hook(USE_AFTER_DESIGNATE_TARGET)`` + 判定 + 帧标签 ``UNRESPONSIVE``
 黄忠【烈弓】              非锁定      ``Hook(USE_AFTER_DESIGNATE_TARGET)`` + **条件成立的目标**打 ``UNRESPONSIVE``
+界庞德【鞬出】            非锁定      ``Hook(USE_AFTER_DESIGNATE_TARGET)`` + 弃其一张牌：装备 ⇒ 帧标签 ``UNRESPONSIVE``；非装备 ⇒ 目标获得此【杀】
 董卓【肉林】              锁定        ``Modifier(RESPONSE_COUNT, 2)``（双向判据：另一侧是女性）
 =======================  ==========  ==========================================================
 
@@ -39,6 +40,13 @@ E 族三条都改"响应窗口"，但按 R5-Q4 的分界走两条路——**改�
 「该角色的手牌数不小于你的体力值或不大于你的攻击范围」逐目标现算（当前体力、`effects.attack_range`
 的唯一公式）。多目标【杀】里**逐目标**判定并打标签，而「是否发动」按帧一次——账本「同一帧里的
 第二次……沿用第一次的『是否发动』答案」（票 23 用户裁定）覆盖这一形态，与【铁骑】同构。
+
+【鞬出】（jie-huo-pangde 票 01，用户 2026-12-13 签 Q1–Q5）是同一时机上的**第三条**，但它的
+「是否发动」**逐目标问**（牌面写「指定**一名**其他角色为目标后」+ 后句「该角色」单数 ⇒ 每名目标
+各一次独立机会，`Hook(forced=True)` + handler 手写，同【谋溃】）：弃掉该目标手牌 ∪ 装备区的一张，
+再按**牌的大类**分流——装备牌 ⇒ 逐目标档 ``UNRESPONSIVE``（手牌里弃到的装备牌也算「装备牌」）；
+非装备牌 ⇒ 该目标**立即**获得这张【杀】（处理区 → 其手牌，先例 = 【奸雄】；转化 / 虚拟【杀】
+获得其来源实体牌）。"能否响应"这一半仍走同一个标签，"牌的去向"那一半是搬牌、不进标签袋。
 """
 
 from __future__ import annotations
@@ -46,7 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sgs.data import Gender, SkillType, hero_skill_id
+from sgs.data import Category, Gender, SkillType, card_category, hero_skill_id
 from sgs.effects import (
     CarrierKind,
     Modifier,
@@ -63,6 +71,7 @@ from sgs.resolution import Control, Frame, Tag, add_tag
 from sgs.state import (
     GameState,
     MoveReason,
+    Pass,
     Phase,
     SelectionSpec,
     Slot,
@@ -83,6 +92,7 @@ from .catalog import (
 from .flow import SkillFlow, zero_step_effect
 
 __all__ = [
+    "JIANCHU",
     "JIE_LIEGONG_MOBILE",
     "JIE_LIEGONG_MOBILE_FLOW",
     "JIE_TIEQI",
@@ -463,6 +473,215 @@ def _jie_tieqi(host: Any, frame: Frame) -> Control:
     return "stay"
 
 
+# ---------------------------------------------------------------------------
+# 界庞德【鞬出】（jie-huo-pangde 票 01；用户 2026-12-13 签 Q1–Q5）
+#
+#     鞬出　当你使用【杀】指定一名其他角色为目标后，你可以弃置该角色的一张牌，若此牌为：
+#           　【装备牌】其不能响应此【杀】；
+#           　【非装备牌】其获得此【杀】。
+#
+# 三段落点（`shapes.md` §2「手写询问（循环 / 逐目标）」+「钩子 + 帧标签」）：
+#
+# - 时机 = ``USE_AFTER_DESIGNATE_TARGET``（指定目标后 = 规则 §17.4 的 ③）。该时机**一次
+#   使用只派发一次**（``targets`` 是整表）⇒ 逐目标由帧内游标推进（与【铁骑】/【谋溃】同形）。
+# - 「是否发动」**逐目标**（Q3 = 用户 2026-12-13 签）：派发环那一问**不发**（``forced=True``），
+#   这一问由 handler 按目标座位手写（``skill_id`` 带座位序号，G8）；只对其中一名目标发动
+#   因此是合法的。
+# - 弃到的那张牌按**牌的大类**分流：装备牌 ⇒ 逐目标档 ``UNRESPONSIVE``（同【铁骑】；
+#   手牌里弃到的装备牌也算「装备牌」，默认读法（一）③）；非装备牌 ⇒ 该目标**立即**获得
+#   这张【杀】（处理区 → 其手牌；Q4 = 甲，先例 = 【奸雄】从处理区搬牌），转化 / 虚拟【杀】
+#   获得其**来源实体牌**（Q5 = 甲）。
+#
+# 引擎侧两处先例：``_gain_channel_card``（【奸雄】：处理区 → 手牌，且
+# ``move_processing_card_to_discard`` 的"牌已不在处理区"守卫就是为它写的）、
+# ``_moukui``（同一时机的逐目标段机骨架：``forced=True`` + 手写两问 + 帧内游标）。
+# ---------------------------------------------------------------------------
+
+JIANCHU = hero_skill_id("jie_pangde_mobile", "jianding")
+"""界庞德移动版【鞬出】的全限定技能 id。
+
+短 id 取 :data:`jianding` —— 账本 L1330（用户 2026-11-02 签）给 OL 庞德【鞬出】预留的就是它；
+牌面权威 = 用户素材 `D:\\SGS_HEROS\\界限突破-火包\\界庞德√\\技能.txt`（"指定**一名**其他角色"）。
+"""
+
+_JIANCHU_YES = "jianding:yes"
+"""「是否对 X 发动」单选项的 id（`options.js:OPTION_LABELS` 与 AI 的 ``_OPTION_VALUES`` 同键）。"""
+
+_ASK_JIANCHU_CARD = "hero.jie_pangde_mobile.jianding.card"
+"""手写询问位置：由庞德从该目标的手牌 ∪ 装备区里挑一张弃置（同【过河拆桥】的面）。"""
+
+_JIANCHU_DONE = "jianchu_done"
+"""帧私有：已经处理完的目标座位（推进游标）。"""
+
+_JIANCHU_PICK = "jianchu_pick"
+"""帧私有：逐目标选中的那张牌（座位 → 牌 id 元组；挂起续跑不重问）。"""
+
+_JIANCHU_GIVEN = "jianchu_given"
+"""帧私有：交牌段已经兑现过的座位（搬牌会内联挂起，重入不重交）。"""
+
+
+def _jianchu_condition(host: Any, frame: Frame) -> bool:
+    """条件：**我**使用的【杀】指定了目标（其余判据由 handler 逐目标现算）。
+
+    自校两件（与【谋溃】同一条纪律，`tests/test_hero_catalog.py` 有机械检查）：
+    ``MATCH_OWNER_KEY`` 指向我、帧的 ``source`` 是我；渠道牌按【杀】**家族**判据
+    （火 / 雷 / 转化 / 虚拟同族）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    card = frame.data.get("card")
+    return card is not None and is_slash(behavior_for(card))
+
+
+def _jianchu_card_sources(card: Any) -> tuple[int, ...]:
+    """「此【杀】」的**实体牌**：真实牌 = 它自己；转化 / 虚拟牌 = 它的来源实体牌。
+
+    Q5 = 甲（用户 2026-12-13 签）：丈八蛇矛的两张手牌都进目标手牌。纯虚拟无来源
+    （技能造的【杀】）⇒ 空元组 = 交牌段不发生。
+    """
+    if getattr(card, "is_virtual", False):
+        return tuple(int(source) for source in card.virtual_sources)
+    return (int(card.card_id),)
+
+
+def _jianchu_give_slash(host: Any, frame: Frame, seat: int) -> Control:
+    """非装备牌那一侧：把处理区里的这张【杀】搬进 ``seat`` 的**手牌**。
+
+    "已不在处理区"的过滤与【奸雄】的 ``_in_processing`` 同一口径：牌被别人拿走 / 已进弃牌堆
+    ⇒ 跳过、不抛错。跨区分组（转化牌的来源可能跨区）由 ``move_in_frame`` 的批量入口负责。
+    """
+    state = host.state
+    card = frame.data.get("card")
+    if card is None:
+        return None
+    live = tuple(
+        card_id
+        for card_id in _jianchu_card_sources(card)
+        if card_id in state.processing
+    )
+    if not live:
+        return None
+    control = host.move_in_frame(
+        frame,
+        state.refs(live),
+        to_zone=ZoneRef(Zone.HAND, seat),
+        reason=MoveReason.PUT,
+        owner=seat,
+        actor=seat,
+    )
+    return "stay" if control == "stay" else None
+
+
+def _jianchu_pick_card(
+    host: Any, frame: Frame, owner: int, seat: int, picks: dict[int, tuple[int, ...]]
+) -> Any:
+    """第 2 问：庞德在该目标的手牌 ∪ 装备区里挑一张。返回选中的牌 id 元组 / ``None`` / ``"stay"``。
+
+    别人的手牌是**隐藏槽**（只有位置、没有牌面），装备区可见 —— 与【过河拆桥】/【谋溃】/
+    【猛进】同一张未知区域弹窗的面。"可以"管的是整条技能 ⇒ 这一步没有 ``Pass``。
+    """
+    slots, cards = host.selection_face(
+        seat, (Zone.HAND, Zone.EQUIP), reveal_hand=False
+    )
+    if not cards:
+        # 面的池为空（结算中变空）⇒ 不发没有候选的询问、整段零副作用。
+        return None
+    answer = host.ask_selection(
+        frame,
+        owner=_ASK_JIANCHU_CARD,
+        key=f"jianchu:card:{seat}",
+        actor=owner,
+        timing=Timing.USE_AFTER_DESIGNATE_TARGET,
+        spec=SelectionSpec(
+            zones=(Zone.HAND, Zone.EQUIP), total=(1, 1), optional=False
+        ),
+        face=(slots, cards),
+        skill_id=f"{JIANCHU}:card",
+    )
+    if host.suspended(answer):
+        return "stay"
+    if host.cancelled(answer) or not answer:
+        return None
+    picked = tuple(int(card) for card in answer)
+    picks[seat] = picked
+    return picked
+
+
+def _jianchu(host: Any, frame: Frame) -> Control:
+    """段机：逐目标问「是否发动」→ 选一张弃置 → 按**牌的大类**分流（封闪 / 交牌）。
+
+    **逐目标**是牌面的读法（「指定**一名**其他角色为目标后」+ 后句「该角色」单数，用户
+    2026-12-13 签 Q3）：多目标【杀】里每名目标各一次独立发动机会，放弃其中一名不影响其余。
+    三件事都住帧私有游标里（``_JIANCHU_DONE`` / ``_JIANCHU_PICK`` / ``_JIANCHU_GIVEN``），
+    故弃牌或交牌内联挂起后重入既不重问也不重做。
+    """
+    state = host.state
+    owner = int(frame.data["skill_owner"])
+    targets = tuple(int(seat) for seat in frame.data.get("targets", ()))
+    if not targets:
+        return None
+    done: list[int] = frame.data.setdefault(_JIANCHU_DONE, [])
+    picks: dict[int, tuple[int, ...]] = frame.data.setdefault(_JIANCHU_PICK, {})
+    for seat in targets:
+        if seat in done:
+            continue
+        player = state.player(seat)
+        if not player.alive or not (player.hand or player.equip):
+            # 这名目标没有可弃的牌 ⇒ 整段不出现（不发没有候选的询问，S4 / G1）。
+            done.append(seat)
+            continue
+        if seat not in picks:
+            answer = host.ask_option(
+                frame,
+                owner,
+                Timing.USE_AFTER_DESIGNATE_TARGET,
+                skill_id=f"{JIANCHU}:activate:{seat}",
+                options=(_JIANCHU_YES,),
+                optional=True,
+            )
+            if host.suspended(answer):
+                return "stay"
+            if host.cancelled(answer) or isinstance(answer, Pass):
+                done.append(seat)
+                continue
+            announce = getattr(host, "announce_skill", None)
+            if announce is not None:
+                announce(owner, JIANCHU, (seat,))
+            picked = _jianchu_pick_card(host, frame, owner, seat, picks)
+            if picked == "stay":
+                return "stay"
+            if picked is None:
+                done.append(seat)
+                continue
+        control = host.move_in_frame(
+            frame,
+            state.refs(picks[seat]),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=seat,
+            actor=owner,
+        )
+        if control == "stay":
+            # 搬牌内联派发"失去牌后"并挂起：游标**不前进**，重入只补搬这一次
+            # （``move_in_frame`` 自带同帧幂等守卫，故重复调用不会搬第二遍）。
+            return "stay"
+        card = state.card(picks[seat][0])
+        if card_category(state.pack_id, card.type) is Category.EQUIPMENT:
+            # 逐目标档：那个目标本次【杀】的【闪】窗口整个不出现（"视为使用【闪】"一并封）。
+            add_tag(frame, Tag.UNRESPONSIVE, target=seat)
+        else:
+            given: list[int] = frame.data.setdefault(_JIANCHU_GIVEN, [])
+            if seat not in given:
+                control = _jianchu_give_slash(host, frame, seat)
+                if control == "stay":
+                    return "stay"
+                given.append(seat)
+        done.append(seat)
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class FrameTagSkill(HeroSkillDecl):
     """E 族"加一条禁令"一条技能的声明：触发时机 + 标签取值。"""
@@ -736,6 +955,10 @@ _REQUIREMENTS: dict[str, str] = {
     "tieqi": "判定；红色则该目标不能使用【闪】响应此【杀】",
     "jie_tieqi": "令目标本回合非锁定技失效并判定：除非其弃置一张同花色牌，否则不能使用【闪】响应此【杀】",
     "liegong": "出牌阶段使用【杀】指定目标后，若其手牌数不小于你的体力值或不大于你的攻击范围，其不能使用【闪】响应此【杀】",
+    "jianding": (
+        "当你使用【杀】指定一名其他角色为目标后，你可以弃置该角色的一张牌，若此牌为："
+        "【装备牌】其不能响应此【杀】；【非装备牌】其获得此【杀】。"
+    ),
     "roulin": (
         "锁定技，你对女性角色使用的【杀】、女性角色对你使用的【杀】均需使用两张【闪】才能抵消"
     ),
@@ -889,5 +1112,24 @@ def response_window_skill_definitions() -> tuple[SkillDef, ...]:
                 ),
             ),
             requirement=_REQUIREMENTS["jie_liegong_mobile"],
+        ),
+        # 界庞德移动版【鞬出】（jie-huo-pangde 票 01；用户 2026-12-13 签 Q1–Q5）：
+        # 逐目标的手写钩子（"是否发动"住在 handler 里 ⇒ `forced=True`），弃牌后按**牌的
+        # 大类**分流：装备牌 ⇒ 逐目标 `UNRESPONSIVE`；非装备牌 ⇒ 目标获得这张【杀】。
+        SkillDef(
+            skill_id=JIANCHU,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            hooks=(
+                Hook(
+                    Timing.USE_AFTER_DESIGNATE_TARGET,
+                    handler=_jianchu,
+                    condition=_jianchu_condition,
+                    forced=True,
+                ),
+            ),
+            requirement=_REQUIREMENTS["jianding"],
+            step_requirements={"card": "弃置该角色的一张牌（手牌 / 装备区）"},
         ),
     )

@@ -507,9 +507,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 377 → 378（武将技 337 → 338；装备 22 不变）。
-    assert len(CATALOG) == 380
+    # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 378 → 380（武将技 338 → 340）。
+    # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382（武将技 340 → 342）。
+    assert len(CATALOG) == 382
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 340
+    assert len(heroes) == 342
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -612,7 +614,9 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 337 → 338。
-    assert len(expected) == 340
+    # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 338 → 340。
+    # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 340 → 342。
+    assert len(expected) == 342
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1554,6 +1558,9 @@ SKILL_FILES: dict[str, str] = {
     "hero.dianwei_mobile.qiangxi": "test_hero_huo.py",
     # jie-huo-dianwei 票 02：界火包·界典韦移动版【强袭】（同一份表、同一个测试文件）
     "hero.jie_dianwei_mobile.qiangxi": "test_hero_huo.py",
+    # jie-huo-pangde 票 01：界火包·界庞德移动版【马术】/【鞬出】
+    "hero.jie_pangde_mobile.mashu": "test_hero_huo.py",
+    "hero.jie_pangde_mobile.jianding": "test_hero_huo.py",
     # huo-mobile-batch 票 01：火包移动版庞德【马术】/【猛进】
     "hero.pangde_mobile.mashu": "test_hero_huo.py",
     "hero.pangde_mobile.mengjin": "test_hero_huo.py",
@@ -3191,6 +3198,16 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.mou_liucheng.lveying": (
             _HookFrame(source=ME, card=state.card(_PROBE_PROCESSING_SLASH), targets=(OTHER,)),
             _HookFrame(source=ME, card=state.card(_PROBE_PROCESSING_SLASH), targets=(OTHER,)),
+        ),
+        # jie-huo-pangde 票 01：界庞德移动版【鞬出】——与【谋溃】同一个判据（「**我**使用的
+        # 【杀】指定目标后」）：帧的 ``source`` 是持有者、渠道牌是【杀】族；持有者换成座位 2
+        # 后 ``source`` 对不上 ⇒ 假。
+        "hero.jie_pangde_mobile.jianding": (
+            _HookFrame(
+                source=ME,
+                card=_probe_state().card(_PROBE_PROCESSING_SLASH),
+                targets=(OTHER,),
+            ),
         ),
         "hero.mou_liucheng.yingwu": (
             _HookFrame(source=ME, card=state.card(_PROBE_TRICK_CARD), targets=(OTHER,)),
@@ -4955,6 +4972,10 @@ SKILL_SHAPE: dict[str, str] = {
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】——与标版**同一个段机**（一步选项步 + 手写
     # 主体，只换逐目标记账）⇒ 与源技能同格「主动技能」。
     "hero.jie_dianwei_mobile.qiangxi": "主动技能",
+    # jie-huo-pangde 票 01：界庞德移动版【马术】= 纯修饰器（锁定技格）；【鞬出】= 逐目标
+    # **手写**段机（无流水线：帧标签 + 搬牌），与【谋溃】同格「多轮技能」。
+    "hero.jie_pangde_mobile.mashu": "锁定技",
+    "hero.jie_pangde_mobile.jianding": "多轮技能",
     # huo-mobile-batch 票 01：火包移动版庞德【马术】= 纯修饰器（锁定技格）；
     # 【猛进】= 一步选牌流水线 + 接缝（触发技能格）
     "hero.pangde_mobile.mashu": "锁定技",
@@ -5505,7 +5526,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # mou-gongsunzan 票 01：谋公孙瓒【义从】/【趫猛】（钩子族、手写询问、无流水线）⇒ 29 → 31。
     # sp1-fuwan-dingfeng 票 01：伏完【谋溃】（逐目标手写钩子 + 被【闪】抵消的强制接缝、
     # 无流水线）⇒ 32 → 33。
-    "多轮技能": 35,
+    # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子：帧标签 + 搬牌，无流水线，
+    # 与【谋溃】同格）⇒ 33 → 34。
+    "多轮技能": 36,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -5545,7 +5568,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp10-zhangyi 票 01：张翼【执义】（锁定技 + 结束阶段流水线）⇒ 82 → 83。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 83 → 85。
     # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技 + 零询问纯 handler，无流水线）⇒ 85 → 86。
-    "锁定技": 86,
+    # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器、无流水线）⇒ 86 → 87。
+    "锁定技": 87,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5803,7 +5827,9 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（主动技能）⇒ 377 → 378。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 380
+    # sp8-luzhi 票 01：鲁芝【清忠】（触发）/【卫境】（主动）⇒ 378 → 380。
+    # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 382
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5925,7 +5951,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # mou-jiangwei 票 01：谋姜维「北伐」（标记自身效果：手写到期钩子 + 一个 `TARGET_POOL`）⇒ 32。
     # sp1-fuwan-dingfeng 票 01：伏完【谋溃】（逐目标手写钩子 + 被【闪】抵消的强制接缝、
     # 无流水线）⇒ 32 → 33。
-    assert len(multi_round) == 35
+    # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子、无流水线）⇒ 33 → 34。
+    assert len(multi_round) == 36
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -6142,7 +6169,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # sp10-zhangyi 票 01：张翼【执义】按形态表单列（锁定技 + 流水线）⇒ 外 153 → 154。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 外 154 → 156。
     # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技、无流水线）⇒ 外 157 → 158。
-    assert len(outside) == 158
+    # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器）/【鞬出】（手写钩子、无流水线）
+    # 都在步骤语言外 ⇒ 外 158 → 160。
+    assert len(outside) == 160
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

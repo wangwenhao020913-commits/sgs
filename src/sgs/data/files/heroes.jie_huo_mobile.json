@@ -45,6 +45,28 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "jie_pangde_mobile",
+      "name": "界庞德移动版",
+      "true_name": "庞德",
+      "kingdom": "qun",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "jie-huo-mobile",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "mashu",
+          "name": "马术",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jianding",
+          "name": "鞬出",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

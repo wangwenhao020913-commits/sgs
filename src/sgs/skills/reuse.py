@@ -139,6 +139,10 @@ REUSE: dict[str, Reuse] = {
             ),
         ),
     ),
+    # ---- 界限突破-火包·界庞德移动版【马术】（jie-huo-pangde 票 01） ----
+    # 第五条同形实例：牌面与文案逐字相同、**同一个** `_mashu_distance` 回调，差异只有
+    # 全限定 id ⇒ A 档（不签）。`requirement` 也逐字相同。
+    "hero.jie_pangde_mobile.mashu": Reuse("hero.pangde_mobile.mashu", REUSE_TIER),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

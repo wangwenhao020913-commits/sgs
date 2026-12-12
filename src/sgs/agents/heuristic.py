@@ -2807,6 +2807,9 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "moukui:yes": 1.0,
         "moukui:draw": 1.0,
         "moukui:discard": 1.4,
+        # 界限突破-火包·界庞德移动版【鞬出】（jie-huo-pangde 票 01）：逐目标的「是否发动」。
+        # 必须为正，否则 AI 读到 0 = 与"放弃"打平、永远不发（与 `moukui:yes` 同一条理由）。
+        "jianding:yes": 1.0,
         # 自制包·锋·司马懿（feng-simayi 票 01 / 2026-12-08 retro 票 07）：这两条技能的选项 id 是
         # **中文正文本体**（引擎里 ``options`` 直接当 id 用），不在任何 ``<skill>:<step>`` 命名空间
         # 里——按 id 精确登记是唯一办法。
@@ -7270,6 +7273,13 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.6),
         "指定目标后二选一：摸一张牌 / 弃置该角色的一张牌——**没有代价**（放弃出口不算成本），"
         "两项都是净赚；回打只在目标出【闪】时兑现，不折进常量。`_constant` 不读任何字段",
+    ),
+    # jie-huo-pangde 票 01：界火包·界庞德移动版【鞬出】（逐目标的手写钩子）。
+    "hero.jie_pangde_mobile.jianding": (
+        _constant(1.6),
+        "使用【杀】指定目标后弃其一张牌：**没有代价**（放弃出口不算成本），拆对方一张恒为正；"
+        "弃到非装备牌会把这张【杀】交给对方（小的负项，且发动那一刻还看不到牌面）⇒ 不给满，"
+        "与【谋溃】同档；`_constant` 不读任何字段",
     ),
     "hero.maliang.yingyuan": (
         _constant(1.5),
