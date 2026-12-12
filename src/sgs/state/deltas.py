@@ -322,6 +322,9 @@ class WineChangeDelta(_FrozenModel):
     delta_type: Literal["wine_change"] = "wine_change"
     seat: int
     active: bool
+    """``active`` 只记**这一次写入之后还有没有待兑现的酒**；**口数不进记录流**
+    （jie-lin-batch 票 02：喝一口就一条记录，回放按同一条动作流重算 ``Player.wine_stacks``
+    ⇒ 既有金录像逐字节不变）。"""
 
 
 class CardRevealDelta(_FrozenModel):

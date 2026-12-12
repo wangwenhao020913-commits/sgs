@@ -789,6 +789,17 @@ class Player(BaseModel):
     wine_active: bool = False
     """【酒】的"下一张【杀】+1"是否生效（M5-04 接线：出牌阶段的【酒】写入，回合末清空；
     每次变化发一条 ``wine_change`` delta）。"""
+    wine_stacks: int = 0
+    """本回合已经喝下、尚未兑现的【酒】**口数**（jie-lin-batch 票 02 的加法）。
+
+    叠加口径（用户 2026-12-13 裁定）：**喝几口就加几点**——这一位是 **+N 的 N**，
+    :attr:`wine_active` 只是它的布尔投影（``stacks > 0``）。写入口 = ``Engine.add_wine_stack``
+    （每用一张【酒】+1）/ ``Engine.set_wine_active(False)``（兑现或回合末清零），两处都经
+    ``Engine.set_wine_stacks`` 落一条 ``wine_change``（**口数不进记录流**：喝一口一条记录，
+    回放按同一条动作流重算这一位 ⇒ 既有金录像逐字节不变）。
+    **只影响下一张【杀】**：那张【杀】被使用时整笔兑现并清零（无论中不中），不留给再下一张。
+    缺省 ``0`` ⇒ 旧录像 / 旧构造的 ``wine_active=True`` 仍按"一口"读（见 ``start_use`` 的
+    兼容分支）。"""
     sealed_zones: tuple[str, ...] = ()
     """被**废除（封印）**的**槽位**（lei-batch 票 02 立、lukang-mobile 票 03 改成逐槽）。
 

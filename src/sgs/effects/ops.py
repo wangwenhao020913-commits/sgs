@@ -287,8 +287,9 @@ def resolve_wine(host: Any, frame: Frame) -> None:
 
     两种用法共用 ``start_use`` 与同一个计数键，效果按 ``frame.data["use_timing"]`` 分叉：
 
-    - 出牌阶段（``use_timing = None``）：把来源座位的 ``wine_active`` 写成 ``True``
-      （唯一写入口 ``Engine.set_wine_active``，落一条 ``wine_change``）；
+    - 出牌阶段（``use_timing = None``）：来源座位的【酒】**口数 +1**（唯一写入口
+      ``Engine.add_wine_stack`` → ``set_wine_stacks``，落一条带 ``stacks`` 的 ``wine_change``）
+      ——叠加口径 = 喝几口就加几点（用户 2026-12-13 裁定）；
     - 濒死（``use_timing = NEAR_DEATH_AT``）：回复 1 已由求桃窗口的既有骨架
       （``Engine.recover_from_peach`` 先压好的 RECOVER 帧）落地——濒死语境的 RESOLVE
       在"生效前"就跳过效果步骤，本分支因此只保证**不写** ``wine_active``：不产生任何
@@ -296,7 +297,7 @@ def resolve_wine(host: Any, frame: Frame) -> None:
     """
     if frame.data.get("use_timing") is Timing.NEAR_DEATH_AT:
         return None
-    host.set_wine_active(frame, frame.data["source"], True)
+    host.add_wine_stack(frame, frame.data["source"])
 
 
 _ASK_DISMANTLEMENT = "ops.dismantlement"

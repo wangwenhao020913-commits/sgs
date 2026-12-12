@@ -1253,3 +1253,101 @@ def test_wine_uses_the_existing_damage_modifier_points_and_no_new_timing():
     assert not {"nature", "damage_type", "attribute", "element"} & set(CardRef.model_fields), (
         "加伤是效果不是牌面事实（ADR-003）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 叠加（jie-lin-batch 票 02；用户 2026-12-13 裁定：「喝几口就加几点」）
+#
+# 口径：口数住 ``Player.wine_stacks``（``wine_active`` 是它的布尔投影）；写入口 =
+# ``Engine.add_wine_stack``（每口 +1）/ ``set_wine_stacks``；下一张【杀】**整笔兑现并清零**
+# ——无论那一刀中不中、是不是被【闪】抵消，都不留给再下一张。
+# ---------------------------------------------------------------------------
+
+
+def _stacks_then_card(stacks: int, *, dodge: bool = False):
+    """先叠 ``stacks`` 口【酒】，再打一张【杀】；返回 ``engine``。"""
+    slash = SLASH[0]
+    dodge_card = DODGE[0] if dodge else None
+    used = {slash, *(() if dodge_card is None else (dodge_card,))}
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(slash,)),
+            SeatSpec(hp=7, hp_max=7, hand=() if dodge_card is None else (dodge_card,)),
+        ],
+        deck=_deck_excluding(*used),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    used_cards: list[str] = []
+
+    def attacker(query):
+        if query.kind == QueryKind.PLAY_PHASE and "card" not in used_cards:
+            # 口数在**出牌阶段**里叠（回合起点会清空上一回合留下的酒）。
+            for _ in range(stacks):
+                engine.add_wine_stack(None, 0)
+            action = _use(query, slash, 1)
+            if action is not None:
+                used_cards.append("card")
+                return action
+        return None
+
+    def defender(query):
+        if query.kind in (QueryKind.DODGE, QueryKind.RESPOND) and dodge_card is not None:
+            action = _find(
+                query,
+                lambda a: isinstance(a, UseCard) and a.card.card_id == dodge_card,
+            )
+            if action is not None:
+                return action
+        return _minimal(query)
+
+    _advance(
+        engine,
+        [_Scripted(attacker), _Scripted(defender)],
+        lambda e: "card" in used_cards
+        and not e.stack
+        and e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE,
+    )
+    return engine
+
+
+def test_wine_stacks_add_up_and_the_next_slash_gets_all_of_them():
+    """三口【酒】 ⇒ 下一张【杀】的来源侧 +3（伤害 1 + 3 = 4），且一次整笔兑现。"""
+    engine = _stacks_then_card(3)
+
+    assert engine.state.player(1).hp == 3, "7 - (1 + 3) = 3"
+    assert engine.state.player(0).wine_stacks == 0 and not engine.state.player(0).wine_active
+    # 口数不进记录流：**喝一口一条 `wine_change`**（值不变也照落），兑现时一条清零。
+    changes = _wine_changes(engine)
+    assert changes == [(0, True), (0, True), (0, True), (0, False)], (
+        f"三口酒各一条置位 + 兑现一条清零：{changes}"
+    )
+
+
+def test_a_dodged_slash_still_clears_every_wine_stack():
+    """被【闪】抵消也**整笔清零**：不留给再下一张（用户口径「无论中不中」）。"""
+    engine = _stacks_then_card(2, dodge=True)
+
+    assert engine.state.player(1).hp == 7, "被抵消 ⇒ 不掉血"
+    assert engine.state.player(0).wine_stacks == 0, "两口全清"
+    assert engine.state.player(0).wine_active is False
+
+
+def test_wine_stacks_are_cleared_at_turn_end():
+    """没用掉的叠加口数在回合末清零（与 ``wine_active`` 同一收尾点）。"""
+    slash = SLASH[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(slash,)), SeatSpec()],
+        deck=_deck_excluding(slash),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    for _ in range(2):
+        engine.add_wine_stack(None, 0)
+    assert engine.state.player(0).wine_stacks == 2
+    _advance(engine, [_Scripted(), _Scripted()], lambda e: e.state.turn_seat == 1 or e.finished)
+    assert engine.state.player(0).wine_stacks == 0
+    assert engine.state.player(0).wine_active is False

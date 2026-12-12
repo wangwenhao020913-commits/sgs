@@ -3723,8 +3723,10 @@ class Engine:
         ):
             self.state.player(source).designated_other_this_turn = True
         deal_bonus = 0
-        if is_slash(behavior) and self.state.player(source).wine_active:
-            deal_bonus = WINE_DAMAGE_BONUS
+        wine_stacks = self.state.player(source).wine_stacks
+        if is_slash(behavior) and (wine_stacks or self.state.player(source).wine_active):
+            # 兼容：旧构造 / 旧入口直接写 ``wine_active=True`` 而没写口数 ⇒ 按一口读。
+            deal_bonus = WINE_DAMAGE_BONUS * max(1, wine_stacks)
         data: dict[str, Any] = {
             "card": card,
             "source": source,
@@ -8239,20 +8241,23 @@ class Engine:
                 if predicted == seat or marks[predicted] == seat or player.seat == seat:
                     marks.pop(predicted, None)
 
-    def set_wine_active(self, frame: Frame | None, seat: int, active: bool) -> bool:
-        """写一个座位的【酒】加伤状态并落一条 ``wine_change``（M5-04 的唯一写入口）。
+    def set_wine_stacks(self, frame: Frame | None, seat: int, stacks: int) -> bool:
+        """写一个座位的【酒】**口数**并落一条 ``wine_change``（唯一写入口；jie-lin-batch 票 02）。
 
-        返回值 = 状态真的变了吗。三处调用点：出牌阶段的【酒】效果置位（RESOLVE 帧）、
-        下一张【杀】被使用时消费（USE 帧）、回合末（含回合内阵亡跳段）与下一回合开始时的
-        清理（帧外，``frame=None`` → 记录坐标 ``frame_id = 0``）。集中到这一个口子，
-        "状态变化必有 delta"与"回放可重建"因此不靠调用点自觉。
+        返回值 = 状态真的变了吗。``active`` 是 ``stacks > 0`` 的投影，两者同一条 delta 原子落盘。
+        三处调用点：出牌阶段的【酒】效果置位（RESOLVE 帧，经 :meth:`add_wine_stack` 逐口 +1）、
+        下一张【杀】被使用时整笔兑现并清零（USE 帧）、回合末（含回合内阵亡跳段）与下一回合
+        开始时的清理（帧外，``frame=None`` → 记录坐标 ``frame_id = 0``）。
         """
         player = self.state.player(seat)
+        stacks = max(0, int(stacks))
+        active = stacks > 0
         if active and not player.alive:
-            # 授予口：已阵亡者不获得【酒】加伤（清回 False 是取走，照旧）。
+            # 授予口：已阵亡者不获得【酒】加伤（清回 0 是取走，照旧）。
             return False
-        if player.wine_active == active:
+        if player.wine_stacks == stacks and player.wine_active == active:
             return False
+        player.wine_stacks = stacks
         player.wine_active = active
         self.emit_delta(
             WineChangeDelta(seat=seat, active=active),
@@ -8261,10 +8266,27 @@ class Engine:
         )
         return True
 
+    def add_wine_stack(self, frame: Frame | None, seat: int) -> bool:
+        """再喝一口【酒】：口数 +1（叠加口径 = 喝几口就加几点；用户 2026-12-13 裁定）。
+
+        与 :meth:`set_wine_active` 同一写入口；返回状态是否真的变了（阵亡者不获得）。
+        """
+        return self.set_wine_stacks(frame, seat, self.state.player(seat).wine_stacks + 1)
+
+    def set_wine_active(self, frame: Frame | None, seat: int, active: bool) -> bool:
+        """兼容入口：``True`` = 至少一口（保留既有口数）、``False`` = 清零（兑现 / 回合末）。
+
+        既有的出牌阶段【酒】效果改走 :meth:`add_wine_stack`；这一条留给"写成某个值"的
+        旧调用点与测试构造（``wine_active=True`` 仍按一口读，见 ``start_use`` 的兼容分支）。
+        """
+        stacks = max(self.state.player(seat).wine_stacks, 1) if active else 0
+        return self.set_wine_stacks(frame, seat, stacks)
+
     def _clear_wine_active(self, seat: int) -> None:
         """把一个座位的【酒】加伤清掉（回合的收尾点与下一回合起点各调一次，幂等）。"""
-        if self.state.player(seat).wine_active:
-            self.set_wine_active(None, seat, False)
+        player = self.state.player(seat)
+        if player.wine_active or player.wine_stacks:
+            self.set_wine_stacks(None, seat, 0)
 
     # 四个座位级布尔技能状态（标准 / 界【裸衣】、【咆哮】②、【诈降】）形状相同：
     # 幂等写入、**不发 delta**、清理点由调用方决定。唯一写入口收在这对 helper 上；
