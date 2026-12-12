@@ -2953,6 +2953,9 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .skilltip .tt-kind { font-size: var(--f11); color: var(--dim); }
 .skilltip .tt-meta { font-size: var(--f11); color: var(--accent); }
 .skilltip .tt-desc { font-size: var(--f12); color: var(--ink); line-height: 1.6; }
+/* ADR-044：事件 chip 的细项（一行一项，纯文本）——同一层浮层的收窄档，不另开一层。 */
+.skilltip.is-lines { width: calc(220 * var(--dsu)); gap: calc(3 * var(--dsu)); }
+.skilltip .tt-line { font-size: var(--f12); color: var(--ink); line-height: 1.55; }
 
 
 /* stage 的高度由 JS 按行数写内联（见上一条注释）；CSS 只给定位，不写高度。 */
@@ -4451,6 +4454,12 @@ button.avatar-skill:hover { border-color: var(--accent); }
   display: inline-flex; align-items: center; white-space: nowrap;
   padding: 1px calc(7 * var(--dsu)); border-radius: calc(10 * var(--dsu));
   font-size: var(--f11); font-weight: 600;
+}
+/* ADR-044：带悬浮细项的 chip（升级兵）——虚线底 + help 光标说"这里悬停有东西"。 */
+.event-chip.has-detail {
+  cursor: help;
+  text-decoration: underline dotted rgba(43, 36, 28, .45);
+  text-underline-offset: calc(2 * var(--dsu));
 }
 .event-chip.is-cost {
   color: var(--accent); background: rgba(156, 43, 27, .10);

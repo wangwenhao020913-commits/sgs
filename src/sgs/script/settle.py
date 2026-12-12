@@ -114,13 +114,18 @@ Boss 房（``is_boss``）的顺序**钉死**（D18 / 票 02 §8）：
 **技能 X 选一**（M8 票 30；票 33 让 X = ``pick_skill.count``；用户 2026-12-01 裁定「打开三选一，
 玩家挑一条，沿用战斗奖励那张卡」）：事件选项的 ``pick_skill`` 只做"挂起一次 X 选一"——同一
 节点的 ``pending.spec`` 换成 :class:`~sgs.script.state.PickSpec`，候选在**这一步**从
-``script.reward:<节点>:0`` 子流抽定（与战斗奖励同一条流、同一套 ``clean_pool`` /
+``script.reward:<节点>:<round>`` 子流抽定（与战斗奖励同一条流、同一套 ``clean_pool`` /
 ``draw_candidates``；张数 = 那条效果的 ``count``），连同续跑点（事件房 / 事件与选项下标 /
 ``remaining`` = 该选项还没执行的那半截效果）写回同一个 ``pending.node_id``。
 第二次结算带 ``picks=[id]``：技能走既有的 ``Ledger.pick`` / ``_hand_over_skill``（已拥有 /
 满包 ⇒ 折稀有度价），再续跑 ``remaining``、按事件房收尾（与"事件内战斗胜利后续跑"共用
-:func:`_resume_event_remaining`）。``picks`` 必须恰好一条（池空时按规则折
+:func:`_advance_event`）。``picks`` 必须恰好一条（池空时按规则折
 :data:`EMPTY_POOL_COINS`），数量不对 / 不在候选里 / 空选择都是可读错误。
+
+**一个选项可以串多拍**（ADR-044）：``start_battle`` / ``pick_skill`` / ``open_convert`` 都是
+**暂停点**，拍与拍按**书写顺序**走，"还没执行的那半截效果"就是续跑点（只记在 ``pending.spec``
+上，不另立状态机）。每一拍各自抽签：``PickSpec.round`` / ``BattleSpec.reward_offset`` 记住本节点
+已经用掉几个 ``script.reward:<节点>`` 下标，于是连写两个三选一不会抽出同一组候选。
 
 **授予遗物的两种形态**（M8 票 33；用户 2026-12-01「可以是随机的，也可以是指定的」）：
 ``grant_relic{relic}`` 写了 = 指定那一件；不写 = **随机**，在结算那一拍从「已启用且尚未拥有」
@@ -140,7 +145,7 @@ Boss 15 / ``extra_reward`` / 事件 / 失败扣钱 / 商店付款）；**单步�
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -568,8 +573,7 @@ def settle_node(
         # 转化台没有房间种类：房间由 spec 自带（打开它的那个房间，含问号房揭晓出的内层房）。
         return _settle_convert(
             ledger=ledger, spec=spec, order=request, script=script,
-            layer=layer, node=node, room=lookup.room_of(library, spec.node_room),
-            library=library,
+            layer=layer, node=node, library=library,
         )
     if isinstance(spec, PickSpec):
         # 技能三选一同理：没有房间种类，收尾按打开它的那个房间（含问号房揭晓出的内层房）。
@@ -797,68 +801,15 @@ def _settle_event(
             loc=f"{spec.event_id}/options[{order.option}]",
             reason=f"选项 {order.option} 的条件不成立：{unmet}",
         )
-    opens_convert, beat_at = _apply_event_effects(
-        ledger=ledger, effects=option.effects, layer=layer, node=node, library=library
-    )
-    if ledger.morale <= 0:
-        ledger.events.append(RunEnded(reason="morale_loss"))
-        return SettleResult(events=tuple(ledger.events), run=None, outcome="failed")
-    if beat_at is not None:
-        beat = option.effects[beat_at]
-        remaining = option.effects[beat_at + 1 :]
-        if opens_convert:
-            # 两者都是"节点内推进"的下一拍；只有一个 pending 能活到下一次结算。战场那条沿用
-            # 票 12 的 rule id（既有断言按它读），技能三选一给一条自己的同义 id。
-            if isinstance(beat, StartBattleEffect):
-                raise ScriptError(
-                    rule_id="script.settle.event_battle_after_convert",
-                    loc=f"{spec.event_id}/options[{order.option}]",
-                    reason=(
-                        "同一个选项里 open_convert 与 start_battle 不能并存：两者都是"
-                        "'节点内推进'的下一拍，只有一个 pending 能活到下一次结算"
-                    ),
-                )
-            raise ScriptError(
-                rule_id="script.settle.event_pick_after_convert",
-                loc=f"{spec.event_id}/options[{order.option}]",
-                reason=(
-                    "同一个选项里 open_convert 与 pick_skill 不能并存：两者都是"
-                    "'节点内推进'的下一拍，只有一个 pending 能活到下一次结算"
-                ),
-            )
-        if isinstance(beat, StartBattleEffect):
-            return _start_event_battle(
-                ledger=ledger,
-                spec=spec,
-                option=order.option,
-                effect=beat,
-                remaining=remaining,
-                layer=layer,
-                node=node,
-                room=room,
-                library=library,
-            )
-        return _start_pick(
-            ledger=ledger,
-            spec=spec,
-            option=order.option,
-            effect=beat,
-            remaining=remaining,
-            layer=layer,
-            node=node,
-            room=room,
-            library=library,
-        )
-    if opens_convert:
-        return _open_convert(
-            ledger=ledger, layer=layer, node=node, room=room, event_id=spec.event_id
-        )
-    return _finish(
+    return _advance_event(
         ledger=ledger,
+        effects=option.effects,
+        node_room=room.id,
+        event_id=spec.event_id,
+        option=order.option,
         script=script,
         layer=layer,
         node=node,
-        room=room,
         library=library,
     )
 
@@ -870,24 +821,21 @@ def _apply_event_effects(
     layer: Layer,
     node: Node,
     library: ScriptLibrary,
-) -> tuple[bool, int | None]:
+) -> int | None:
     """依次执行一串效果；遇到"节点内推进"的下一拍**停在那里**并把它的下标交回调用方。
 
-    它是**唯一**的效果执行器：事件选项（:func:`_settle_event`）、事件续跑
-    （:func:`_resume_event_remaining`）与进节点时的标签求值（:func:`apply_effects_now`，
-    由 ``compile.enter_node`` 调用）都走这一份，不各抄一遍"每种效果改哪本账"。
+    它是**唯一**的效果执行器：事件选项与它之后的每一次续跑（:func:`_advance_event`）、进节点
+    时的标签求值（:func:`apply_effects_now`，由 ``compile.enter_node`` 调用）与房间的完成 /
+    失败奖惩（:func:`_apply_room_effects`）都走这一份，不各抄一遍"每种效果改哪本账"。
 
-    返回值 ``(opens_convert, beat_at)``：``beat_at`` 非空 ⇒ 这条效果之后（含它自己）都还没
-    执行——事件内战斗（``start_battle``）与技能三选一（``pick_skill``）的"已执行到哪一步"
-    就是靠这个下标切出来的。调用方按 ``effects[beat_at]`` 的具体类型分派。
-
-    "停"是必须的：两者都要等下一拍（胜负 / 玩家选择）出来才能定后面那半截效果执不执行，
-    而 ``open_convert`` / 两种下一拍都是"节点内推进"，调用方负责拒绝同现。
+    返回值 = "下一拍"的下标（``None`` = 这一串跑完了）：``start_battle`` / ``pick_skill`` /
+    ``open_convert`` 三种"节点内推进"的效果都要等下一拍（胜负 / 玩家选择 / 转化结果）出来
+    才能定后面那半截效果执不执行，故停在它那里——它自己与它之后的尾巴都还没执行，调用方按
+    ``effects[beat_at]`` 的具体类型分派（ADR-044：同一个选项可以串多拍，拍与拍之间按书写顺序）。
     """
-    opens_convert = False
     for index, effect in enumerate(effects):
-        if isinstance(effect, (StartBattleEffect, PickSkillEffect)):
-            return opens_convert, index
+        if isinstance(effect, (StartBattleEffect, PickSkillEffect, OpenConvertEffect)):
+            return index
         if isinstance(effect, CoinsEffect):
             if effect.amount >= 0:
                 ledger.coins_gained(effect.amount, "event")
@@ -923,9 +871,92 @@ def _apply_event_effects(
         elif isinstance(effect, SetBaguaSlotEffect):
             # script-batch-2 票 02（ADR-041）：开辟兵法槽，槽位从背包右下角自动占。
             ledger.open_bagua_slots(effect.count)
-        elif isinstance(effect, OpenConvertEffect):
-            opens_convert = True
-    return opens_convert, None
+    return None
+
+
+def _advance_event(
+    *,
+    ledger: "_Ledger",
+    effects: Sequence[EventEffect],
+    node_room: Id,
+    event_id: Id | None,
+    option: int | None,
+    script: Script,
+    layer: Layer,
+    node: Node,
+    library: ScriptLibrary,
+    draw_index: int = 0,
+) -> SettleResult:
+    """事件选项的那一串效果**跑到下一个'下一拍'为止**，没有下一拍就收尾（ADR-044）。
+
+    它是"节点内推进"的唯一续跑入口：事件选项本身（``_settle_event``）、三选一之后
+    （``_settle_pick``）、事件内战斗胜利之后（``_resume_event_after_battle``）与转化台走完
+    之后（``_settle_convert``）都调它，于是"同一个选项里连写多条奖惩"只有一条实现。
+
+    ``draw_index`` = **本节点已经用掉的奖励抽取次数**（``script.reward:<节点>:<n>`` 的 ``n``）：
+    三选一用它当自己的 ``round``、事件内战斗用它当奖励轮次的起始下标（每一抽各占一个下标，
+    ADR-044）；转化台不抽奖励子流 ⇒ 原样传下去。
+
+    三件事按序发生：① 先跑效果（纯效果当场落账）；② 士气被打到 0 ⇒ 终局（不续跑）；
+    ③ 遇到下一拍 ⇒ 把它挂成新的 ``pending``（连同"还没执行的那半截"），否则按事件房收尾。
+    """
+    room = lookup.room_of(library, node_room)
+    # 这一拍写下的 open_reach 属于同一个节点的"这一步"：进节点时的清空纪律不适用，故把它接过来
+    # （与 _settle_convert / _settle_pick 同一条读法，否则 _finish 会钉一条空覆盖把它顶掉）。
+    ledger.reach = ledger.run.reach
+    beat_at = _apply_event_effects(
+        ledger=ledger, effects=effects, layer=layer, node=node, library=library
+    )
+    if ledger.morale <= 0:
+        ledger.events.append(RunEnded(reason="morale_loss"))
+        return SettleResult(events=tuple(ledger.events), run=None, outcome="failed")
+    if beat_at is not None:
+        beat = effects[beat_at]
+        remaining = tuple(effects[beat_at + 1 :])
+        if isinstance(beat, StartBattleEffect):
+            return _start_event_battle(
+                ledger=ledger,
+                event_id=event_id,
+                option=option,
+                effect=beat,
+                remaining=remaining,
+                draw_index=draw_index,
+                layer=layer,
+                node=node,
+                room=room,
+                library=library,
+            )
+        if isinstance(beat, PickSkillEffect):
+            return _start_pick(
+                ledger=ledger,
+                event_id=event_id,
+                option=option,
+                effect=beat,
+                remaining=remaining,
+                draw_index=draw_index,
+                layer=layer,
+                node=node,
+                room=room,
+                library=library,
+            )
+        return _open_convert(
+            ledger=ledger,
+            layer=layer,
+            node=node,
+            room=room,
+            event_id=event_id,
+            option=option,
+            remaining=remaining,
+            draw_index=draw_index,
+        )
+    return _finish(
+        ledger=ledger,
+        script=script,
+        layer=layer,
+        node=node,
+        room=room,
+        library=library,
+    )
 
 
 def apply_effects_now(
@@ -936,6 +967,7 @@ def apply_effects_now(
     layer: Layer,
     node: Node,
     value_table: SkillValueTable,
+    name_of: Callable[[str], str] | None = None,
 ) -> tuple[RunState, tuple[str, ...]]:
     """把一串效果**立刻**落到一份 run 上，返回 ``(新 run, 可读回执)``（M8 票 34）。
 
@@ -948,12 +980,17 @@ def apply_effects_now(
     不是终局、也不该因为资源不够而进不去。可达性覆盖**不**从这里写回：``open_reach`` 在加载
     期已被 ``script_library.tag_effect_not_allowed`` 拦住，手拼的快照到这里也 fail-closed
     （``script.tag.effect_not_applyable``），免得写一条会被结算清掉的死覆盖。
+
+    ``name_of``：``id → 中文显示名``，只作用于回执文案（``_Ledger._name``）。名字的唯一来源
+    在接入层，引擎不持有它；不传 ⇒ 回执照旧印 id。
     """
-    ledger = _Ledger(run=run, value_table=value_table, entering=True)
-    opens_convert, beat_at = _apply_event_effects(
+    ledger = _Ledger(
+        run=run, value_table=value_table, entering=True, name_of=name_of
+    )
+    beat_at = _apply_event_effects(
         ledger=ledger, effects=effects, layer=layer, node=node, library=library
     )
-    if opens_convert or beat_at is not None:
+    if beat_at is not None:
         raise ScriptError(
             rule_id="script.tag.effect_not_applyable",
             loc=progress_key(layer.id, node.id),
@@ -977,14 +1014,15 @@ def apply_effects_now(
 def _start_event_battle(
     *,
     ledger: "_Ledger",
-    spec: EventSpec,
-    option: int,
+    event_id: Id | None,
+    option: int | None,
     effect: StartBattleEffect,
     remaining: Sequence[EventEffect],
     layer: Layer,
     node: Node,
     room: Room,
     library: ScriptLibrary,
+    draw_index: int = 0,
 ) -> SettleResult:
     """``start_battle``：把**同一个节点**推进成"事件里的战斗"中间态（节点不结算）。
 
@@ -996,6 +1034,9 @@ def _start_event_battle(
     它们）；编译只发生在"进入节点"那一步（票 04 §2），故物化时临时把 ``pending`` 摘掉。
     战斗房不在网格上，"这场仗发生在哪里"就是**事件节点**：大节曲线按它的列取、``battle_seed``
     与敌人按它的进度键抽（同一件事在不同节点各抽各的）。
+
+    ``draw_index``：这一场不是本节点的第一次抽取（前面已经三选一过）时，奖励轮次从这里往后接
+    （它的第一轮走 ``script.reward:<节点>:<draw_index>``，ADR-044）。
     """
     battle_room = lookup.room_of(library, effect.battle)
     staged = ledger.run.model_copy(update=_pending_fields(ledger))
@@ -1006,13 +1047,14 @@ def _start_event_battle(
         node=node,
         room=battle_room,
         value_table=ledger.value_table,
+        reward_offset=draw_index,
     )
     assert isinstance(inner, BattleSpec), "kind == battle 的房间物化出来的是 BattleSpec"
     inner = inner.model_copy(
         update={
             "node_room": room.id,
             "battle": battle_room.id,
-            "event_id": spec.event_id,
+            "event_id": event_id,
             "option": option,
             "remaining": tuple(remaining),
         }
@@ -1033,32 +1075,38 @@ def _start_event_battle(
 def _start_pick(
     *,
     ledger: "_Ledger",
-    spec: EventSpec,
-    option: int,
+    event_id: Id | None,
+    option: int | None,
     effect: PickSkillEffect,
     remaining: Sequence[EventEffect],
     layer: Layer,
     node: Node,
     room: Room,
     library: ScriptLibrary,
+    draw_index: int = 0,
 ) -> SettleResult:
     """``pick_skill``：把**同一个节点**推进成一次 X 选一（节点不结算）。
 
-    中间态 = :class:`PickSpec`：候选在**这一步**从 ``script.reward:<节点>:0`` 抽定（与战斗
-    奖励同一条子流、同一套 ``clean_pool`` / ``draw_candidates``），张数 = ``effect.count``
-    （票 33 的「X 选一」；1 张也走同一条路），连同续跑点（事件房 / 事件与选项下标 / 还没
-    执行的那半截效果）写回**同一个** ``pending.node_id``。
+    中间态 = :class:`PickSpec`：候选在**这一步**从 ``script.reward:<节点>:<draw_index>`` 抽定
+    （与战斗奖励同一条子流、同一套 ``clean_pool`` / ``draw_candidates``），张数 =
+    ``effect.count``（票 33 的「X 选一」；1 张也走同一条路），连同续跑点（事件房 / 事件与选项
+    下标 / 还没执行的那半截效果）写回**同一个** ``pending.node_id``。
 
     候选池读**本次结算已经落定的账本**（前置效果可能刚给了技能 / 改了背包）：X 选一不该把
     玩家刚在同一选项里拿到的技能再抽出来一次。给了 ``effect.pool`` ⇒ 从**具名技能池**里
-    抽（池内重复 = 权重，再减已拥有、按 ``effect.rarity`` 过滤）；不给 ⇒ 旧票的学习池。
+    抽（池内重复 = 权重，再减已拥有、按 ``effect.rarity`` 过滤）；不给 ⇒ 旧票的学习池，
+    **同样按 ``effect.rarity`` 过滤**（ADR-044：稀有度与候选来源是两件独立的事）。
     写 ``pending`` 时显式带 ``reach``——与 ``_start_event_battle`` / ``_open_convert``
-    同一条读法（进节点的清空纪律不适用于同一节点的第二拍）。
+    同一条读法（进节点的清空纪律不适用于同一节点的后续拍）。
     """
     key = progress_key(layer.id, node.id)
     staged = ledger.run.model_copy(update=_pending_fields(ledger))
     if effect.pool is None:
-        pool = rewards.clean_pool(staged, ledger.value_table)
+        pool = rewards.rarity_pool(
+            rewards.clean_pool(staged, ledger.value_table),
+            value_table=ledger.value_table,
+            rarity=effect.rarity,
+        )
         weights = None
     else:
         skill_pool = lookup.skill_pool_of(library, effect.pool)
@@ -1075,14 +1123,15 @@ def _start_pick(
         seed=ledger.run.seed,
         node_key=key,
         weights=weights,
+        index_offset=draw_index,
     )
     candidates = rounds[0] if rounds else ()
     inner = PickSpec(
         kind="pick",
         node_room=room.id,
         candidates=candidates,
-        round=0,
-        event_id=spec.event_id,
+        round=draw_index,
+        event_id=event_id,
         option=option,
         remaining=tuple(remaining),
     )
@@ -1095,66 +1144,6 @@ def _start_pick(
     return SettleResult(events=tuple(ledger.events), run=run, outcome="continue")
 
 
-def _resume_event_remaining(
-    *,
-    ledger: "_Ledger",
-    effects: Sequence[EventEffect],
-    node_room: Id,
-    event_id: Id | None,
-    script: Script,
-    layer: Layer,
-    node: Node,
-    library: ScriptLibrary,
-) -> SettleResult:
-    """事件的一拍结束后**续跑剩下那半截效果**，再按事件房收尾（战斗胜利 / 三选一共用）。
-
-    它是"节点内推进"的续跑入口，只此一份：士气归零同样终局、``open_convert`` 同样开台、
-    其余效果走**同一个** :func:`_apply_event_effects`。两种下一拍（``start_battle`` /
-    ``pick_skill``）**不许再出现在续跑段里**：中间态只记一个续跑点，让第二个顶掉当前这一拍
-    会丢掉一场胜负 / 一次选择（与票 12 的"第二场 start_battle 判红"同一口径）。
-    """
-    if any(isinstance(effect, StartBattleEffect) for effect in effects):
-        raise ScriptError(
-            rule_id="script.settle.event_battle_already_started",
-            loc=progress_key(layer.id, node.id),
-            reason=(
-                "同一个事件选项里不能有第二场 start_battle：中间态只记一个续跑点，"
-                "重复进入会丢掉一场战斗的胜负"
-            ),
-        )
-    if any(isinstance(effect, PickSkillEffect) for effect in effects):
-        raise ScriptError(
-            rule_id="script.settle.event_pick_already_started",
-            loc=progress_key(layer.id, node.id),
-            reason=(
-                "同一个事件选项里不能有第二拍 pick_skill：中间态只记一个续跑点，"
-                "重复进入会丢掉一次三选一"
-            ),
-        )
-    room = lookup.room_of(library, node_room)
-    # 事件那一拍写的 open_reach 属于同一个节点的"这一步"：进节点时的清空纪律不适用，
-    # 故把它接过来（与 _settle_convert 同一条读法，否则 _finish 会钉一条空覆盖把它顶掉）。
-    ledger.reach = ledger.run.reach
-    opens_convert, _ = _apply_event_effects(
-        ledger=ledger, effects=effects, layer=layer, node=node, library=library
-    )
-    if ledger.morale <= 0:
-        ledger.events.append(RunEnded(reason="morale_loss"))
-        return SettleResult(events=tuple(ledger.events), run=None, outcome="failed")
-    if opens_convert:
-        return _open_convert(
-            ledger=ledger, layer=layer, node=node, room=room, event_id=event_id
-        )
-    return _finish(
-        ledger=ledger,
-        script=script,
-        layer=layer,
-        node=node,
-        room=room,
-        library=library,
-    )
-
-
 def _resume_event_after_battle(
     *,
     ledger: "_Ledger",
@@ -1164,20 +1153,25 @@ def _resume_event_after_battle(
     node: Node,
     library: ScriptLibrary,
 ) -> SettleResult:
-    """事件内战斗**胜利** ⇒ 回事件收尾：续跑剩余效果，再按事件房的 ``on_clear`` 完成节点。
+    """事件内战斗**胜利** ⇒ 回事件续跑：跑剩余效果，再按事件房的 ``on_clear`` 完成节点。
 
     失败那条路（:func:`_settle_defeat`）不经过这里：选项后续效果**丢弃**（裁定 Q3/Q17）。
+
+    ``draw_index`` 接在本场奖励轮次之后（``reward_offset + len(rewards)``）：同一节点的每一抽
+    各占一个下标，后面若还有 ``pick_skill``，它的抽签不会和本场奖励共用字节（ADR-044）。
     """
     assert spec.node_room is not None, "走到续跑 ⇒ 续跑点已经由 _start_event_battle 填满"
-    return _resume_event_remaining(
+    return _advance_event(
         ledger=ledger,
         effects=spec.remaining,
         node_room=spec.node_room,
         event_id=spec.event_id,
+        option=spec.option,
         script=script,
         layer=layer,
         node=node,
         library=library,
+        draw_index=spec.reward_offset + len(spec.rewards),
     )
 
 
@@ -1199,14 +1193,17 @@ def _settle_pick(
     """X 选一结算：恰好挑一条 → 进背包（满包 / 已拥有折价）→ 续跑选项剩余效果 → 收尾。
 
     它是"事件 → X 选一"的第二拍：``pending`` 还是同一个节点，走完才落 ``completed`` /
-    房间 ``on_clear`` / 大节进度——与"直接结算那个事件"的收尾完全同一条路（:func:`_finish`，
-    经 :func:`_resume_event_remaining`）。
+    房间 ``on_clear`` / 大节进度——与"直接结算那个事件"的收尾完全同一条路（:func:`_advance_event`
+    → :func:`_finish`）。
 
     候选来自战斗奖励那张卡的**同一份入料**（``candidates`` + 目录行），结算也用同一条
     ``Ledger.pick``：折空池 / 重复持有 / 满包折稀有度价三档因此与战斗奖励逐字一致。
     ``picks`` 必须**恰好一条且不能为空**（"挑一条"，不是可放弃——``count == 1`` 也一样）；
     池空（一张候选都没有）是抽签的兜底，由 ``Ledger.pick`` 折 :data:`EMPTY_POOL_COINS`，
     此时不必带选择。
+
+    续跑时 ``draw_index = spec.round + 1``：同一个选项后面若还有 ``pick_skill`` / 事件内战斗，
+    它们从下一个下标起抽（每一抽各占一个下标，ADR-044）。
     """
     _reject_foreign_fields(order, picks=True)
     # 事件那一拍若写了 open_reach，那份覆盖仍属于"这一步"：三选一与事件是同一个节点，
@@ -1240,15 +1237,17 @@ def _settle_pick(
                 reason="三选一必须挑一条：空选择不是合法指令（要放弃请走战斗奖励那张卡）",
             )
         ledger.pick(index=spec.round, candidates=spec.candidates, choice=choice)
-    return _resume_event_remaining(
+    return _advance_event(
         ledger=ledger,
         effects=spec.remaining,
         node_room=spec.node_room,
         event_id=spec.event_id,
+        option=spec.option,
         script=script,
         layer=layer,
         node=node,
         library=library,
+        draw_index=spec.round + 1,
     )
 
 
@@ -1265,17 +1264,18 @@ def _settle_convert(
     script: Script,
     layer: Layer,
     node: Node,
-    room: Room,
     library: ScriptLibrary,
 ) -> SettleResult:
-    """转化台结算（spec §6）：校验三条投入 → 拿走 → 判定 → 产物或铜钱 → 节点走完。
+    """转化台结算（spec §6）：校验三条投入 → 拿走 → 判定 → 产物或铜钱 → 续跑 / 节点走完。
 
-    它是"事件 → 转化"的第二拍：``pending`` 还是同一个节点，走完才落 ``completed`` / 房间
-    ``on_clear`` / 大节推进——与"直接结算那个事件"的收尾完全同一条路（:func:`_finish`）。
+    它是"事件 → 转化"的一拍：``pending`` 还是同一个节点，走完才落 ``completed`` / 房间
+    ``on_clear`` / 大节推进——与"直接结算那个事件"的收尾完全同一条路（:func:`_advance_event`
+    → :func:`_finish`）。选项在 ``open_convert`` 之后还写了效果时，这一台走完**接着跑**它们
+    （ADR-044），而不是把尾巴丢掉。
 
     ``order.abandon`` = 开了台之后不想换（M8 票 36）：**不**校验三条、不拿任何技能、不发
-    :class:`SkillsConverted`，直接走同一个 :func:`_finish`。"放弃"与"投完三条"的收尾因此逐字段
-    同形（节点状态 / 覆盖 / 大节推进 / 死路终局），不是第二条收尾路——那会造出一个永远"没走完"
+    :class:`SkillsConverted`，走同一条续跑路。"放弃"与"投完三条"的收尾因此逐字段同形
+    （节点状态 / 覆盖 / 大节推进 / 死路终局），不是第二条收尾路——那会造出一个永远"没走完"
     的节点。与 ``picks`` 同时给时按放弃算（``picks`` 忽略，见 :class:`SettleOrder.abandon`）。
     """
     _reject_foreign_fields(order, picks=True)
@@ -1283,24 +1283,20 @@ def _settle_convert(
     # 进节点时的清空纪律不适用，故把它接过来（否则 _finish 会钉一条空覆盖把它顶掉）。
     # 放弃这一拍同样要接（它也要 _finish，两边的覆盖行为必须一样）。
     ledger.reach = ledger.run.reach
-    if order.abandon:
-        return _finish(
-            ledger=ledger,
-            script=script,
-            layer=layer,
-            node=node,
-            room=room,
-            library=library,
-        )
-    picks = _convert_picks(ledger=ledger, spec=spec, order=order)
-    ledger.convert(picks=picks, node_key=progress_key(layer.id, node.id))
-    return _finish(
+    if not order.abandon:
+        picks = _convert_picks(ledger=ledger, spec=spec, order=order)
+        ledger.convert(picks=picks, node_key=progress_key(layer.id, node.id))
+    return _advance_event(
         ledger=ledger,
+        effects=spec.remaining,
+        node_room=spec.node_room,
+        event_id=spec.event_id,
+        option=spec.option,
         script=script,
         layer=layer,
         node=node,
-        room=room,
         library=library,
+        draw_index=spec.draw_next,
     )
 
 
@@ -1497,21 +1493,32 @@ def _pending_fields(ledger: "_Ledger") -> dict[str, Any]:
 
 
 def _open_convert(
-    *, ledger: "_Ledger", layer: Layer, node: Node, room: Room, event_id: Id
+    *,
+    ledger: "_Ledger",
+    layer: Layer,
+    node: Node,
+    room: Room,
+    event_id: Id | None,
+    option: int | None = None,
+    remaining: Sequence[EventEffect] = (),
+    draw_index: int = 0,
 ) -> SettleResult:
     """``open_convert``：把**同一个节点**的 ``pending.spec`` 换成 :class:`ConvertSpec`。
 
-    节点**不**结算（状态 / 房间标签 / 大节推进都还不到时候）：转化台是节点内推进的第二拍，
+    节点**不**结算（状态 / 房间标签 / 大节推进都还不到时候）：转化台是节点内推进的一拍，
     它的结果（产物或铜钱）由下一次 :func:`settle_node` 落。选项里其余副作用先写回存档，
     免得多读一次事件就把那些账丢掉。
+
+    ``remaining`` / ``draw_index``：转化台**不是**选项的终点——它后面若还写了效果，走完这一台
+    再从那里接着跑（ADR-044）；``draw_index`` 是续跑段下一次抽取的 ``script.reward:<节点>``
+    下标（转化台自己不抽奖励子流，原样传下去）。
 
     ``node_room`` 记**这次事件结算实际用的那个房间**（问号房揭晓出的事件房也算，与
     ``_settle_event`` 的 ``room`` 同源，不是 ``node.room``）：转化台走完时按它落房间的
     ``on_clear``，问号房的标签因此与"直接结算那个事件"完全一致。
 
     ``event_id`` 记**打开这一台的那条事件**（M8 票 27）：``spec`` 换成这份之后事件 id 就
-    认不出来了，而界面「取消」回看（以及刷新 / 续档之后的回看）要靠它。两个调用点都已经
-    握着 ``EventSpec``，故这里是必填参数——新增调用点必须明确"是哪条事件开的台"。
+    认不出来了，而界面「取消」回看（以及刷新 / 续档之后的回看）要靠它。
     """
     key = progress_key(layer.id, node.id)
     run = ledger.run.model_copy(
@@ -1519,7 +1526,14 @@ def _open_convert(
             **_pending_fields(ledger),
             "pending": Pending(
                 node_id=key,
-                spec=ConvertSpec(kind="convert", node_room=room.id, event_id=event_id),
+                spec=ConvertSpec(
+                    kind="convert",
+                    node_room=room.id,
+                    event_id=event_id,
+                    option=option,
+                    remaining=tuple(remaining),
+                    draw_next=draw_index,
+                ),
             ),
         }
     )
@@ -1541,13 +1555,16 @@ def _apply_room_effects(
     房间奖惩是"无条件纯效果"：``start_battle`` / ``pick_skill`` / ``open_convert`` 这三种
     "节点内推进"的下一拍在房间这一层没有续跑点（中间态只记在 ``pending.spec`` 上），
     载荷里写了就 fail-closed——加载器的效果语义门不拦类别，故由执行口拒。
+
+    事件选项**可以**串多拍（ADR-044），房间这一层不变：``_finish`` / ``_settle_defeat`` 的
+    收尾已经在节点走完那一刻，没有"下一拍"可续。
     """
     if not effects:
         return
-    opens_convert, beat_at = _apply_event_effects(
+    beat_at = _apply_event_effects(
         ledger=ledger, effects=effects, layer=layer, node=node, library=library
     )
-    if opens_convert or beat_at is not None:
+    if beat_at is not None:
         raise ScriptError(
             rule_id="script.settle.room_effect_not_applyable",
             loc=f"{progress_key(layer.id, node.id)}/rooms/{slot}",
@@ -1661,17 +1678,26 @@ class _Ledger:
     """
 
     def __init__(
-        self, *, run: RunState, value_table: SkillValueTable, entering: bool = False
+        self,
+        *,
+        run: RunState,
+        value_table: SkillValueTable,
+        entering: bool = False,
+        name_of: Callable[[str], str] | None = None,
     ) -> None:
         """``entering=True`` = 这一本账是**进节点时的标签求值**用的（M8 票 34）。
 
         与结算那一本的两处差别都来自"进入节点不是终局、也不该进不去"：士气夹在
         ``[min(1, cap), cap]``（不能由标签把整轮打死），花费扣光为止（不能因为付不起就
         进不了这一格）。结算那一路（``entering=False``）的边界一字不动。
+
+        ``name_of``（可选）：``id → 中文显示名``，只给**回执**用（:meth:`_name`）。名字的唯一
+        来源在接入层（武将表 + ``descriptions.json``），引擎不持有它；不传 ⇒ 回执原样印 id。
         """
         self.run = run
         self.value_table = value_table
         self.entering = entering
+        self.name_of = name_of
         self.slots: list[str | None] = list(run.backpack.slots)
         self.coins = run.coins
         self.morale = run.morale
@@ -1690,6 +1716,12 @@ class _Ledger:
         与 ``events`` 平行、按同一发生顺序追加：事件是给结算弹窗的**数据**，回执是给标签栏的
         **摘要**（含"实际"数：扣款扣光、士气夹取后的真实变化）。结算不读它。
         """
+
+    def _name(self, ident: str) -> str:
+        """回执里的一个 id：有取名函数就换中文名，没有就原样印（旧行为）。"""
+        if self.name_of is None:
+            return ident
+        return self.name_of(ident)
 
     # -- 基本读写 ---------------------------------------------------------
 
@@ -1851,7 +1883,9 @@ class _Ledger:
             )
         )
         self.reach = ReachOverride(col=column, nodes=picked, source=key)
-        self.receipts.append(f"开放可达 {'全部' if scope == 'all' else picked[0]}")
+        self.receipts.append(
+            f"开放可达 {'全部' if scope == 'all' else self._name(picked[0])}"
+        )
 
     def close_node(self, node_id: str, *, layer: Layer, node: Node) -> None:
         """事件 ``close_node{node}``：把**同一大节内、列号更大**的节点标成 ``closed``。
@@ -1877,7 +1911,7 @@ class _Ledger:
                 reason=f"节点 {target.id!r} 已经结算完成：关掉它等于抹掉一条已走完的进度",
             )
         self.status[key] = NodeStatus.CLOSED
-        self.receipts.append(f"关闭节点 {target.id}")
+        self.receipts.append(f"关闭节点 {self._name(target.id)}")
 
     def apply_random_tag(
         self,
@@ -2038,7 +2072,7 @@ class _Ledger:
             self.receipts.append(f"铜钱 +{coins}")
             return
         self.events.append(SkillsGained(skills=(skill_id,)))
-        self.receipts.append(f"获得技能 {skill_id}")
+        self.receipts.append(f"获得技能 {self._name(skill_id)}")
 
     def take_skill(self, skill_id: str) -> None:
         """把一条技能从背包里拿走（按格子顺序取第一处）。
@@ -2122,7 +2156,7 @@ class _Ledger:
         self.relics.append(relic_id)
         self._open_relic_bagua_slots(relic_id)
         self.events.append(RelicsGained(relics=(relic_id,)))
-        self.receipts.append(f"获得遗物 {relic_id}")
+        self.receipts.append(f"获得遗物 {self._name(relic_id)}")
 
     def buy_skill(self, skill_id: str) -> None:
         if self.owns(skill_id):

@@ -37,6 +37,7 @@ from sgs.data import (
     RoomKind,
     ScriptLibrary,
     SetFlagsEffect,
+    StartBattleEffect,
     TagRule,
     TagTrigger,
     SkillValue,
@@ -49,6 +50,7 @@ from sgs.script import (
     BattleSpec,
     CoinsGained,
     CoinsLost,
+    ConvertSpec,
     FlagsSet,
     LoseEquipped,
     NodeClosed,
@@ -2067,27 +2069,40 @@ def test_a_troop_seat_that_dies_in_the_inner_battle_costs_one_troop() -> None:
     assert result.run.troop == Troop(count=1), "阵亡 -1，其余三个升级字段原样"
 
 
-def test_a_second_start_battle_in_one_option_is_a_readable_error() -> None:
-    """中间态只记**一个**续跑点：同一个选项里第二场 ``start_battle`` ⇒ 可读错误。
+def test_a_second_start_battle_in_one_option_chains_after_the_first() -> None:
+    """同一个选项里的第二场 ``start_battle`` 不再判红：打赢第一场就挂第二场（ADR-044）。
 
-    第二场战斗写在"开战之后"的那半截效果里；真让它悄悄顶掉当前这场，就会丢掉一场胜负。
+    拍与拍按**书写顺序**走：第一场胜利 ⇒ 续跑段又遇到一场战斗 ⇒ 再挂一个 ``BattleSpec``；
+    第二场打完才收尾（节点 completed）。
     """
     lib = _inner_battle_library(
         {"kind": "start_battle", "battle": "room.draw"},
         {"kind": "start_battle", "battle": "room.draw"},
     )
     opened = _open_inner_battle(lib)
+    first = _spec(opened.run)
+    assert isinstance(first, BattleSpec)
 
-    with pytest.raises(ScriptError) as caught:
-        _settle(opened.run, library=lib, won=True)
+    second = _settle(opened.run, library=lib, won=True, picks=_first_picks(first))
 
-    assert caught.value.rule_id == "script.settle.event_battle_already_started"
+    assert second.outcome == "continue" and second.run is not None
+    after = _spec(second.run)
+    assert isinstance(after, BattleSpec), "第二场挂成新的 pending，不是收尾"
+    assert after.remaining == (), "两场之后没有尾巴"
+    assert after.event_id == "ev.village" and after.option == 0, "续跑点原样带过去"
+
+    done = _settle(second.run, library=lib, won=True, picks=_first_picks(after))
+
+    assert done.outcome == "continue" and done.run is not None
+    assert done.run.pending is None, "第二场打完 ⇒ 这个节点走完了"
+    assert done.run.node_status[VILLAGE_ROOM_KEY] is NodeStatus.COMPLETED
 
 
-def test_open_convert_and_start_battle_in_one_option_are_refused() -> None:
-    """``open_convert`` 与 ``start_battle`` 都是"节点内推进"的下一拍：同现 ⇒ 可读错误。
+def test_open_convert_then_start_battle_chain_in_written_order() -> None:
+    """``open_convert`` 与 ``start_battle`` 同现 ⇒ 先开台、台走完再开战（ADR-044）。
 
-    两者都只往 ``pending.spec`` 写一个下一拍；静默让后者覆盖前者等于把转化台那条效果吞掉。
+    两个都不是"独占一条选项"的效果了：转化台先挂成 ``ConvertSpec``，它的续跑段里就是那场
+    战斗；放弃转化之后战斗照开（``abandon`` 与投完三条同一条续跑路）。
     """
     lib = _inner_battle_library(
         {"kind": "open_convert"},
@@ -2095,10 +2110,42 @@ def test_open_convert_and_start_battle_in_one_option_are_refused() -> None:
     )
     entered = _enter("unknown_village", library=lib)
 
-    with pytest.raises(ScriptError) as caught:
-        _settle(entered, library=lib, option=0)
+    opened = _settle(entered, library=lib, option=0)
 
-    assert caught.value.rule_id == "script.settle.event_battle_after_convert"
+    convert = _spec(opened.run)
+    assert isinstance(convert, ConvertSpec), "第一拍是转化台"
+    assert [type(effect) for effect in convert.remaining] == [StartBattleEffect], (
+        "战斗在转化台的续跑段里"
+    )
+
+    abandoned = _settle(opened.run, library=lib, abandon=True)
+
+    battle = _spec(abandoned.run)
+    assert isinstance(battle, BattleSpec), "放弃转化 ⇒ 接着开那场战斗"
+    assert battle.node_room == "room.event.village"
+
+
+def test_effects_after_open_convert_run_after_the_table() -> None:
+    """写在 ``open_convert`` **之后**的效果等转化台走完才执行（ADR-044 顺带修掉的次序错误）。
+
+    旧实现把 ``open_convert`` 当旗子、继续把后面的效果当场跑完 ⇒ 铜钱先到账、再开台；现在
+    它是一拍的暂停点：开台时铜钱还是 0，放弃之后才 +7。
+    """
+    lib = _event_library({"kind": "open_convert"}, {"kind": "coins", "amount": 7})
+    entered = _enter("unknown_village", library=lib, coins=0)
+
+    opened = _settle(entered, library=lib, option=0)
+
+    convert = _spec(opened.run)
+    assert isinstance(convert, ConvertSpec)
+    assert opened.run is not None and opened.run.coins == 0, "台没走完，后面的铜钱还没到账"
+    assert [effect.kind for effect in convert.remaining] == ["coins"]
+    assert convert.remaining[0].amount == 7
+
+    done = _settle(opened.run, library=lib, abandon=True)
+
+    assert done.run is not None and done.run.pending is None
+    assert done.run.coins == 7, "续跑段在台走完之后执行"
 
 
 def test_an_inner_battle_victory_keeps_the_reach_the_event_wrote_before_it() -> None:
@@ -2713,6 +2760,58 @@ def test_pick_skill_rarity_exact_filters_the_named_pool() -> None:
     assert spec.candidates == (SKILL_B,)
 
 
+def test_pick_skill_rarity_filters_the_learning_pool_too() -> None:
+    """``rarity`` 不依赖 ``pool``：不写 pool 时也只出那一档（ADR-044）。
+
+    小表里只有 SKILL_C 是史诗 ⇒ 候选恰好 1 张（"有几张给几张"），普通 / 稀有 / 传说都不进来。
+    """
+    lib = _event_library({"kind": "pick_skill", "count": 3, "rarity": "epic"})
+    opened = _open_pick(lib)
+
+    spec = _spec(opened.run)
+    assert isinstance(spec, PickSpec)
+    assert spec.candidates == (SKILL_C,)
+
+
+def test_a_rarity_with_no_leftover_skills_folds_three_coins() -> None:
+    """这一档抽空了 ⇒ 沿用空池折 3 铜钱（与具名池池空同一姿态，不偷偷放宽稀有度）。"""
+    lib = _event_library({"kind": "pick_skill", "rarity": "legendary"})
+    opened = _open_pick(lib, backpack=backpack(SKILL_D))  # 唯一的传说已经在背包里
+
+    spec = _spec(opened.run)
+    assert isinstance(spec, PickSpec)
+    assert spec.candidates == ()
+
+    result = _settle(opened.run, library=lib)
+
+    assert result.run is not None
+    assert result.run.coins == EMPTY_POOL_COINS
+    assert result.run.pending is None, "空池照样收尾"
+
+
+def test_a_named_pool_never_offers_npc_carrier_skills() -> None:
+    """具名池也过"可产出"门：``npc.*`` 载体的技能不进玩家三选一（ADR-044）。"""
+    base = _library()
+    pool = next(item for item in base.skill_pools if item.id == "pool.grunts")
+    polluted = pool.model_copy(update={"skills": (SKILL_A, "npc.swift")})
+    lib = base.model_copy(
+        update={
+            "skill_pools": tuple(
+                polluted if item.id == pool.id else item for item in base.skill_pools
+            )
+        }
+    )
+    lib = _with_village_option(
+        lib, {"kind": "pick_skill", "count": 3, "pool": "pool.grunts"}
+    )
+
+    opened = _open_pick(lib)
+
+    spec = _spec(opened.run)
+    assert isinstance(spec, PickSpec)
+    assert spec.candidates == (SKILL_A,), "npc.swift 被排掉，只剩池里那条武将技能"
+
+
 def test_an_empty_named_pool_folds_three_coins() -> None:
     """池子里的技能全已拥有 ⇒ 空池折铜钱（沿用 ``EMPTY_POOL_COINS``），节点照常收尾。"""
     lib = _event_library({"kind": "pick_skill", "pool": "pool.grunts"})
@@ -2964,3 +3063,59 @@ def test_bagua_slots_survive_the_troop_dying() -> None:
     assert after.troop is None, "count 1 → 0 ⇒ 兵消失"
     assert after.bagua_slots == (23,), "槽位是背包属性，不随兵存亡"
     assert after.backpack.slots[23] == SKILL_E, "槽里的技能也保留"
+
+
+# ---------------------------------------------------------------------------
+# 十六、同一个事件选项串多拍（ADR-044）
+# ---------------------------------------------------------------------------
+
+
+def test_two_pick_skills_in_one_option_take_their_own_draw_index() -> None:
+    """连写两个 ``pick_skill`` ⇒ 串成两拍；第二抽走 ``:1``、候选里没有刚拿到的那条。
+
+    旧行为是"第二次 pick 判红（event_pick_already_started）"；现在按书写顺序续跑，且每一抽
+    各占一个 ``script.reward:<节点>:<n>`` 下标——否则两次都折铜钱时会抽出同一组候选。
+    """
+    lib = _event_library(
+        {"kind": "pick_skill", "count": 2},
+        {"kind": "pick_skill", "count": 2},
+    )
+    opened = _open_pick(lib, backpack=backpack(SKILL_A))
+    first = _spec(opened.run)
+    assert isinstance(first, PickSpec)
+    assert (first.round, len(first.candidates)) == (0, 2)
+
+    chosen = first.candidates[0]
+    second = _settle(opened.run, library=lib, picks=(chosen,))
+
+    assert second.outcome == "continue" and second.run is not None
+    after = _spec(second.run)
+    assert isinstance(after, PickSpec), "第二拍还是 X 选一，不是收尾"
+    assert after.round == 1, "第二抽占 :1"
+    assert chosen in second.run.backpack.slots
+    assert chosen not in after.candidates, "刚拿到的那条不会再被抽出来"
+    assert after.remaining == (), "两抽之后没有尾巴"
+
+    done = _settle(second.run, library=lib, picks=(after.candidates[0],))
+
+    assert done.run is not None and done.run.pending is None
+    assert done.run.node_status[VILLAGE_ROOM_KEY] is NodeStatus.COMPLETED
+
+
+def test_a_battle_after_a_pick_starts_its_rewards_at_the_next_index() -> None:
+    """先三选一、后开战 ⇒ 战斗奖励轮次接在 ``:1`` 起（同一节点每一抽各占一个下标）。"""
+    lib = _inner_battle_library(
+        {"kind": "pick_skill", "count": 2},
+        {"kind": "start_battle", "battle": "room.draw"},
+    )
+    opened = _open_pick(lib, backpack=backpack(SKILL_A))
+    pick = _spec(opened.run)
+    assert isinstance(pick, PickSpec)
+
+    opened_battle = _settle(opened.run, library=lib, picks=(pick.candidates[0],))
+
+    assert opened_battle.outcome == "continue" and opened_battle.run is not None
+    battle = _spec(opened_battle.run)
+    assert isinstance(battle, BattleSpec)
+    assert battle.reward_offset == 1, "本场第一轮走 script.reward:<节点>:1"
+    assert battle.node_room == "room.event.village" and battle.event_id == "ev.village"

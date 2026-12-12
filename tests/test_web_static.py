@@ -11200,10 +11200,11 @@ def test_map_fx_bends_the_edges_and_grows_the_override_paths_like_the_prototype(
 
 
 def test_event_options_mark_costs_and_gains_with_chips() -> None:
-    """2026-12-02：事件选项的后果分「代价 / 收益」两色 chip（负数或断路 = 朱，其余 = 绿）。
+    """事件选项的后果分「代价 / 收益」两色 chip（任一数值为负或断路 = 朱，其余 = 绿）。
 
-    判据只落在**显示层**：`scriptFaceEffectIsCost` 读的就是 `option.effects` 的数值符号，
-    文案仍由 `scriptFaceEffectText` 产出（一个字不改）；前后端不在这里算账。
+    判据只落在**显示层**：`scriptFaceEffectIsCost` 读的就是 `option.effects` 的数值符号
+    （ADR-044 起"凡是有正负的数值型，负数 = 代价"，士气上限 / 升级兵的负增量也进朱色）；
+    文案由服务端 `effect.text` 给（`scriptFaceEffectText` 只印那一句），前后端不在这里算账。
     """
     source = _loadout_source()
     face = _function_source(source, "scriptFaceRenderEvent")
@@ -11211,12 +11212,69 @@ def test_event_options_mark_costs_and_gains_with_chips() -> None:
         "事件选项的后果要包成 `event-chip`（代价 / 收益两色）"
     )
     cost = _function_source(source, "scriptFaceEffectIsCost")
-    assert '"close_node"' in cost and "amount < 0" in cost, (
-        f"代价判形 = 负数或断路：{cost}"
+    assert '"close_node"' in cost and "SCRIPT_FACE_COST_KEYS" in cost, (
+        f"代价判形 = 负数值或断路：{cost}"
     )
+    keys = _const_array_source(source, "SCRIPT_FACE_COST_KEYS")
+    for key in ('"amount"', '"delta"', '"d_hp_max"', '"d_armor"', '"d_start_hand"'):
+        assert key in keys, f"带正负号的字段都在判形表里：少 {key}"
+    text = _function_source(source, "scriptFaceEffectText")
+    assert "value.text" in text, "chip 文案印服务端那一句（ADR-044：文案只有一份，在服务端）"
+    assert "未知后果" in text, "缺 text 时的兜底也不许把英文 kind 露给玩家"
     style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert ".event-chip.is-cost" in style and ".event-chip.is-gain" in style, (
         "两色 chip 要有自己的样式"
+    )
+
+
+def test_event_effect_details_hang_on_the_shared_hover_layer() -> None:
+    """ADR-044：有 `details` 的 chip（升级兵）走**同一层**浮层，一行一项。
+
+    判据只钉接线与版式钩子：`scriptFaceRenderEvent` 读 `effect.details` 并挂
+    `data-effect-detail` + `.has-detail`；`skill-tip.js` 的**同一条**委托认这个宿主
+    （`skillTipShowLines` + `is-lines`），不新开第二层浮层。
+    """
+    source = _loadout_source()
+    face = _function_source(source, "scriptFaceRenderEvent")
+    assert "effect.details" in face and "data-effect-detail" in face, (
+        "服务端给的 details 要挂到 chip 上"
+    )
+    assert "has-detail" in face, "可悬浮的 chip 要有自己的类（虚线下划线 + help 光标）"
+    tip = (STATIC_DIR / "skill-tip.js").read_text(encoding="utf-8")
+    assert "function skillTipShowLines(" in tip and '"[data-effect-detail]"' in tip, (
+        "浮层委托要认 `data-effect-detail` 宿主"
+    )
+    assert 'classList.add("is-lines")' in tip, "纯文本档加 `is-lines`（收窄版式）"
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    for needle in (".skilltip .tt-line", ".skilltip.is-lines", ".event-chip.has-detail"):
+        assert needle in style, f"缺样式钩子：{needle}"
+
+
+def test_a_pick_chain_keeps_intermediate_receipts_and_hands_the_rail_to_the_server() -> None:
+    """ADR-044 的 X1 / X2：连选多拍时中间回执不丢，右栏交给服务端棋盘体（不再乐观预览）。
+
+    X1：`scriptSettleSubmit` 在 `pick` / `convert` / 进入战斗这三条提前 return 的分支把
+    `response.events` 攒进回执队列，结果窗按发生顺序一起印；"直接回地图"的两个出口清空它。
+    X2：`pick` 分支把 `scriptRailAfterLand` 指向回包的棋盘体——右栏已经吃过服务端事实，
+    彗星落定时不该再插一份乐观预览（那会多出一条重复的技能）。
+    """
+    source = _loadout_source()
+    submit = _function_source(source, "scriptSettleSubmit")
+    assert submit.count("scriptSettleCarryEvents(response.events)") >= 2, (
+        "pick / convert 两条提前 return 的分支都要攒回执"
+    )
+    assert "scriptSettleEnterBattle(response.board, response.events)" in submit, (
+        "进入事件内战斗那一拍的回执也要带走"
+    )
+    assert "scriptRailAfterLand = response.board" in submit, (
+        "pick 分支要先把右栏交给服务端棋盘体（X2）"
+    )
+    assert submit.count("scriptSettleClearCarry()") >= 2, (
+        "转化台放弃 / 商店收摊两个回地图出口要清空回执队列"
+    )
+    result = _function_source(source, "scriptSettleShowResult")
+    assert "scriptSettleCarry()" in result and "scriptSettleClearCarry()" in result, (
+        "结果窗把攒下的回执接在自己那一批前面，用过即清（X1）"
     )
 
 

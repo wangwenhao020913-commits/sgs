@@ -39,7 +39,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -728,6 +728,7 @@ def enter_node(
     library: ScriptLibrary,
     node_id: str,
     value_table: SkillValueTable,
+    name_of: Callable[[str], str] | None = None,
 ) -> RunState:
     """进入一个节点：先查可到达集，再把这一节点的随机**一次抽完**写进 ``pending``。
 
@@ -749,6 +750,10 @@ def enter_node(
     :raises ScriptError: 已经在一个节点里 / 节点不在可到达集里（已结算 / 被标签挡住 /
         不属于本大节）/ 问号房两层都没有池（``script.enter.missing_question_pool``）。
     :raises DeadEndError: 当前节点的出边全被挡住等死路（票 16 的那个出口）。
+
+    ``name_of``（可选）：``id → 中文显示名``，只用于**回执文案**（"获得技能 X" / "关闭节点 Y" /
+    "获得遗物 Z" / "开放可达 Y"）。名字的唯一来源在接入层（武将表 + ``descriptions.json``），
+    引擎不持有它；不传 ⇒ 回执里原样印 id（旧行为逐字节不变）。
     """
     if run.pending is not None:
         raise ScriptError(
@@ -781,7 +786,7 @@ def enter_node(
     # 规则顺序；只有 `run.flags` 里真有的标签才看。
     tagged, tag_events = _apply_tag_rules(
         run=run, library=library, layer=layer, node=node, room=room,
-        value_table=value_table,
+        value_table=value_table, name_of=name_of,
     )
     spec = materialise_spec(
         run=tagged, library=library, layer=layer, node=node, room=room,
@@ -814,6 +819,7 @@ def _apply_tag_rules(
     node: Node,
     room: Room,
     value_table: SkillValueTable,
+    name_of: Callable[[str], str] | None = None,
 ) -> tuple[RunState, tuple[TagEvent, ...]]:
     """进节点时按库里的规则顺序兑现标签奖惩（M8 票 34 / ADR-037），返回新 run + 回执。
 
@@ -865,6 +871,7 @@ def _apply_tag_rules(
                 layer=layer,
                 node=node,
                 value_table=value_table,
+                name_of=name_of,
             )
             applied.extend(receipts)
             if trigger.consume and rule.tag in state.flags:
@@ -895,11 +902,15 @@ def materialise_spec(
     node: Node,
     room: Room,
     value_table: SkillValueTable,
+    reward_offset: int = 0,
 ) -> PendingSpec | None:
     """把一个房间的全部随机抽完，物化成 ``pending.spec``（五选一）。
 
     ``None`` 只可能来自问号房：池里的事件与战斗都抽空了 ⇒ 这一节点不进 ``pending``，
     直接走铜钱分支（:func:`_complete_question_with_coins`）。非 ``unknown`` 的房间恒有 spec。
+
+    ``reward_offset``：这场战斗的奖励轮次在 ``script.reward:<节点>:<n>`` 里的起始下标
+    （普通房间战 = 0；事件选项里"先三选一、后转战斗"时由结算侧传已经用掉的下标，ADR-044）。
     """
     if room.kind is RoomKind.UNKNOWN:
         return _revealed_spec(
@@ -908,7 +919,8 @@ def materialise_spec(
         )
     if room.kind in (RoomKind.STORY, RoomKind.ELITE, RoomKind.BATTLE):
         return _battle_spec(
-            run=run, library=library, layer=layer, node=node, room=room, value_table=value_table
+            run=run, library=library, layer=layer, node=node, room=room,
+            value_table=value_table, reward_offset=reward_offset,
         )
     if room.kind is RoomKind.EVENT:
         return _event_spec(run=run, library=library, layer=layer, node=node, room=room)
@@ -923,8 +935,13 @@ def _battle_spec(
     node: Node,
     room: Room,
     value_table: SkillValueTable,
+    reward_offset: int = 0,
 ) -> PendingSpec:
-    """战斗节点：种子 + 编译好的 header + 各轮奖励候选（+ Boss 那件遗物）。"""
+    """战斗节点：种子 + 编译好的 header + 各轮奖励候选（+ Boss 那件遗物）。
+
+    ``reward_offset`` 只由"事件选项里的第二拍之后"传非零（ADR-044）：本场第 n 轮走
+    ``script.reward:<节点>:<reward_offset + n>``，Boss 那件遗物排在本场最后一轮之后。
+    """
     compiled = compile_battle(room=room, node=node, layer=layer, library=library, run=run)
     node_key = progress_key(layer.id, node.id)
     sizes = rewards.battle_rounds(
@@ -936,7 +953,7 @@ def _battle_spec(
             value_table=value_table,
             seed=run.seed,
             node_key=node_key,
-            index=len(sizes),
+            index=len(sizes) + reward_offset,
         )
         if room.is_boss
         else None
@@ -951,9 +968,11 @@ def _battle_spec(
             value_table=value_table,
             seed=run.seed,
             node_key=node_key,
+            index_offset=reward_offset,
         ),
         enemy_templates=compiled.enemy_templates,
         boss_relic=boss_relic,
+        reward_offset=reward_offset,
     )
 
 

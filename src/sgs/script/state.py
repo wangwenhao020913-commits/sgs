@@ -57,7 +57,7 @@ from collections.abc import Mapping, Sequence
 from enum import Enum
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from sgs.data import (
     EventEffect,
@@ -456,6 +456,13 @@ class BattleSpec(_Frozen):
     remaining: tuple[EventEffect, ...] = ()
     """该选项里 ``start_battle`` **之后**的效果：开战时先不执行，胜利后续跑（失败则丢弃）。"""
 
+    reward_offset: int = Field(default=0, ge=0)
+    """本场奖励轮次在 ``script.reward:<节点>:<n>`` 里的**起始下标**（缺省 0 = 从 ``:0`` 起）。
+
+    普通房间战恒为 0；只有"同一个事件选项里排在别的抽取之后"的事件内战斗才 > 0——同一节点
+    的每一抽各占一个下标（ADR-044），故这一场的第一轮接在前面的抽取之后。
+    """
+
     @model_validator(mode="after")
     def _the_event_origin_is_all_or_nothing(self) -> "BattleSpec":
         """续跑点**要么全空、要么全填**：半份来源认不出"回哪间房、续哪条选项"。
@@ -600,6 +607,43 @@ class ConvertSpec(_Frozen):
     旧 v2 档（可选字段，**不升** ``script_mode_version``）。
     """
 
+    remaining: tuple[EventEffect, ...] = ()
+    """该选项里 ``open_convert`` **之后**的效果：转化台这一拍走完才续跑（ADR-044）。
+
+    空元组 = 这条效果写在选项最后（绝大多数数据），收尾与"转化完就完成节点"逐字节一致。
+    """
+
+    option: Annotated[int, Field(ge=0)] | None = None
+    """打开这个转化台的选项下标（ADR-044）。
+
+    续跑段里若还有 ``start_battle`` / ``pick_skill``，它们要把"哪条选项开的头"带进自己的
+    spec（``BattleSpec.option`` / ``PickSpec.option`` 全填或全空的形状门）；缺省 ``None`` =
+    这个字段出现之前的旧档，或开台的那条事件没有选项下标。
+    """
+
+    draw_next: int = Field(default=0, ge=0)
+    """续跑段里**下一次抽取**用的 ``script.reward:<节点>`` 下标（ADR-044）。
+
+    转化台自己不抽奖励子流，故它只把前面几拍用掉的下标原样传下去；缺省 0 = 旧档 / 旧形状。
+    """
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_chain_fields(self, handler: Any) -> Any:
+        """没写上的那三样（没有续跑段 / 选项下标未知 / 续跑抽签从 0 起）不进 JSON。
+
+        ADR-044 加的三个可选字段走"没写就不落盘"（与 ``PickSkillEffect._drop_unset_pool_filters``
+        同一口径）：写在选项最后的转化台因此保持旧档的 JSON 形状，只有真带续跑段时才多出键。
+        """
+        return {
+            key: value
+            for key, value in handler(self).items()
+            if not (
+                (key == "option" and value is None)
+                or (key == "remaining" and not value)
+                or (key == "draw_next" and not value)
+            )
+        }
+
     @model_validator(mode="after")
     def _the_picks_are_a_set(self) -> "ConvertSpec":
         """同一条技能不能投入两次：重复条目会让"拿走的"与"记录的"对不上（形状错误）。"""
@@ -618,8 +662,9 @@ class PickSpec(_Frozen):
 
     **候选在打开这一步冻结**（结算时抽定、进档；续档 / 刷新不重抽）：走
     ``script.reward:<节点>:<round>`` 子流，与战斗奖励**同一条流、同一套抽法**
-    （:func:`sgs.script.rewards.draw_candidates` / ``clean_pool``）。``round`` 是这条子流的
-    下标（今天恒为 0；同时喂给 :class:`sgs.script.settle.PickOffered.round` 的"第几轮"）。
+    （:func:`sgs.script.rewards.draw_candidates` / ``clean_pool``）。``round`` 是这条子流
+    的下标 = **本节点内的第几次抽取**（从 0 起；同一个事件选项里连写两个 ``pick_skill``
+    时第二个是 1，见 ADR-044；同时喂给 :class:`sgs.script.settle.PickOffered.round`）。
 
     候选张数 = ``pick_skill.count``（1..:data:`PICK_SKILL_COUNT_MAX`）：这张表只钉**上限**，
     "恰好几张"是打开它的那一步抽出来的事实（池子不够时有几张给几张）。``count == 1`` 仍是
@@ -642,7 +687,7 @@ class PickSpec(_Frozen):
     结算时按规则折铜钱）。张数就是打开它的那一步抽定的 ``count``，这里不另存一份数。"""
 
     round: int = Field(default=0, ge=0)
-    """这条 ``script.reward:<节点>:<n>`` 子流的下标；也是界面"第几轮"的读数。"""
+    """本节点内的第几次抽取（= ``script.reward:<节点>:<n>`` 的 ``n``）；也是界面"第几轮"。"""
 
     event_id: Id | None = None
     """打开这次三选一的**那条事件**（审计 / 回看面；``None`` = 形状出现前的旧档）。"""

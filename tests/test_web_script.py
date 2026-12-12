@@ -2216,6 +2216,141 @@ def test_a_pick_skill_option_returns_the_candidates_and_the_pick_completes_the_e
     assert final["available_next"] == ["exit"]
 
 
+def test_two_pick_skills_in_one_option_chain_through_the_real_endpoints(
+    tmp_path: Path,
+) -> None:
+    """ADR-044 真端点：一个选项连写两条 ``pick_skill`` ⇒ 两次 settle 各弹一张卡。
+
+    第二次回包的 ``PickSpec.round`` 是 1（同一节点第 2 抽，不与第 1 抽共用随机），候选里没有
+    刚拿到的那条；第二次 settle 才把节点走完。用户的「百般武艺」就是这个形状。
+    """
+    from sgs_web.serve import GameRegistry
+
+    base = library()
+    event = next(item for item in base.events if item.id == "ev.merchant")
+    options = tuple(
+        option.model_copy(
+            update={
+                "effects": (
+                    PickSkillEffect(kind="pick_skill"),
+                    PickSkillEffect(kind="pick_skill"),
+                    CoinsEffect(kind="coins", amount=3),
+                )
+            }
+        )
+        if index == 2
+        else option
+        for index, option in enumerate(event.options)
+    )
+    chained = event.model_copy(update={"options": options})
+    patched = base.model_copy(
+        update={
+            "events": tuple(
+                chained if item.id == event.id else item for item in base.events
+            )
+        }
+    )
+    directory = tmp_path / "runs"
+    directory.mkdir()
+    (directory / "script-library.json").write_text(
+        json.dumps(patched.model_dump(mode="json"), ensure_ascii=False), encoding="utf-8"
+    )
+    registry = GameRegistry(runs_dir=directory)
+
+    run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    status, opened = settled(registry, run_id, board["revision"], option=2)
+
+    assert status == 200, opened
+    first = opened["board"]["pending"]["spec"]
+    assert first["kind"] == "pick" and first["round"] == 0
+    first_candidates = first["candidates"]
+    assert 0 < len(first_candidates) <= 3
+
+    status, chained_board = settled(
+        registry, run_id, opened["board"]["revision"], picks=[first_candidates[0]]
+    )
+
+    assert status == 200, chained_board
+    spec = chained_board["board"]["pending"]["spec"]
+    assert spec["kind"] == "pick", "还有第二条 pick_skill：节点仍在 pending 里"
+    assert spec["round"] == 1, "本节点第 2 抽"
+    assert first_candidates[0] not in spec["candidates"], "刚拿到的那条不再被抽出来"
+    assert [event["kind"] for event in chained_board["events"]] == ["pick"], (
+        "第一抽只报它自己那一条（第二条 pick 与尾巴都还没执行）"
+    )
+
+    status, done = settled(
+        registry, run_id, chained_board["board"]["revision"], picks=[spec["candidates"][0]]
+    )
+
+    assert status == 200, done
+    final = done["board"]
+    assert final["pending"] is None, "两抽走完 ⇒ 节点收尾"
+    assert final["run"]["node_status"]["fe1/merchant"] == "completed"
+    assert [event["kind"] for event in done["events"]] == ["pick", "coins"], (
+        "第二抽 → 选项尾巴的 +3 铜钱"
+    )
+
+
+def test_the_board_ships_the_player_facing_copy_for_every_effect(registry) -> None:
+    """ADR-044 / Q6=A：事件选项的每条后果在**真载荷**里都带服务端渲染的 `text`。
+
+    判据走真实产出路径（`_room` → `_event` → 棋盘体）：每个 effect 都有 `text`，且**不等于**
+    它的英文 `kind`——文案只有一份、住在服务端（名字 / 房名只有那一层拿得到）。
+    """
+    _run_id, board = _enter_after_entry(registry, "face_event", "merchant")
+    assert board["pending"]["spec"]["event_id"] == "ev.merchant"
+    room = _room_of(board, "merchant")
+    event = next(item for item in room["events"] if item["id"] == "ev.merchant")
+
+    texts = []
+    for option in event["options"]:
+        for effect in option["effects"]:
+            assert effect.get("text"), f"每条后果都要有服务端文案：{effect}"
+            assert effect["text"] != effect["kind"], (
+                f"文案不许退回英文 kind：{effect}"
+            )
+            texts.append(effect["text"])
+
+    assert "技能 3 选一" in texts, f"三选一那句按「技能 X 选一」写：{texts}"
+    assert "打开转化台" in texts, texts
+
+
+def test_upgrade_troop_keeps_its_hover_lines_and_the_pick_chip_names_the_rarity() -> None:
+    """`effect_text`：升级兵的 chip 只写「升级兵」、细项逐行给；稀有度写进「（史诗）技能 3 选一」。
+
+    悬浮框读的就是这些行（`data-effect-detail`），所以"一行一项"是这一层的输出约定。
+    """
+    from sgs.data import PickSkillEffect, Rarity, UpgradeTroopEffect
+    from sgs_web.effect_text import effect_text
+
+    library = script_mode.library()
+    run = script_mode.run_state()
+
+    text, details = effect_text(
+        UpgradeTroopEffect(
+            kind="upgrade_troop", d_hp_max=1, d_armor=-2, skills=(script_mode.SKILL_A,)
+        ),
+        library=library,
+        run=run,
+    )
+    assert text == "升级兵", "chip 只留名字（细项进悬浮框）"
+    assert details == ("体力上限 +1", "护甲 −2", "追加技能【仁德】"), (
+        f"一行一项、空项不写、技能按中文名：{details}"
+    )
+
+    pick, pick_details = effect_text(
+        PickSkillEffect(kind="pick_skill", count=3, rarity=Rarity.EPIC),
+        library=library,
+        run=run,
+    )
+    assert (pick, pick_details) == ("（史诗）技能 3 选一", ())
+    plain, _ = effect_text(
+        PickSkillEffect(kind="pick_skill", count=1), library=library, run=run
+    )
+    assert plain == "技能 1 选一", "不设稀有度就没有前缀；X 照写进句子"
+
+
 def test_a_pick_skill_settle_refuses_a_pick_count_other_than_one(registry) -> None:
     """真端点也吃同一份校验：不选 / 多选 → 400 + 可读的 ``rule_id``。"""
     run_id, board = _enter_after_entry(registry, "face_event", "merchant")
@@ -3327,10 +3462,13 @@ def test_the_board_carries_the_held_tags_and_the_entry_receipts(registry) -> Non
     )
     assert events[0]["name"] == "宝券"
     assert events[0]["text"] == "进入商店时消耗：随机获得一件商品"
+    # ADR-044（Q7）：回执里的名字由接入层的取名口给（`effect_text.name_of`），不再印 id——
+    # 引擎只负责"这一拍兑现了什么"，靠 `enter_node(name_of=…)` 把名字注入。
     assert events[0]["applied"] == [
-        f"获得遗物 {board['run']['relics'][0]}",
+        "获得遗物 神行符",
         "消耗标签 宝券",
-    ], "applied 是服务端算的摘要（含实际抽到的那件遗物与消耗）"
+    ], "applied 是服务端算的摘要（含实际抽到的那件遗物与消耗，名字不印 id）"
+    assert board["run"]["relics"] == ["relic.distance"], "存档里仍然是稳定 id"
     assert events[1]["applied"] == ["铜钱 +2"], "不消耗的标签只报它兑现了什么"
 
     # 整备面 / 摘要读的是同一份载荷的 ``run`` 块（前端不另算一份标签栏）。

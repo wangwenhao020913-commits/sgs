@@ -53,8 +53,6 @@ from sgs.data import (
     SkillValueTable,
     room_clear_flags,
     diff_skill_values,
-    hero_by_id,
-    hero_skill_name,
     load_builtin_script_library,
     load_script_library,
     load_skill_value_presets,
@@ -99,10 +97,15 @@ from sgs.script import (
 
 from .descriptions import display_skill_description
 from .display import (
-    catalog_skill_name,
     global_skill_desc,
     non_hero_skill_name,
     script_skill_names,
+)
+from .effect_text import (
+    effect_text as _effect_text,
+    name_of as _name_of,
+    skill_label as _skill_label,
+    skill_owner as _skill_owner,
 )
 from .session import Session
 from .skill_catalog import skill_catalog
@@ -192,42 +195,10 @@ def _value_slot(value: object) -> int:
 
 # ---------------------------------------------------------------------------
 # 目录行（票 22）：整备面 / 三选一 / 商店显示一件东西要的三个数
+#
+# 名字 / 拥有者的读法是全仓唯一一份，住在 ``effect_text``（ADR-044 起它同时供事件奖惩的
+# chip 与进节点回执用）：这里只按旧名 ``_skill_label`` / ``_skill_owner`` 别名进来。
 # ---------------------------------------------------------------------------
-
-
-def _skill_label(skill_id: str) -> str:
-    """技能 / 遗物 id → 中文显示名（武将表反查；查不到就**原样印 id**，不编名字）。
-
-    合成键（``yiji:give:0:0``）只看冒号前那一段——与 ``sgs_web.projection`` 的
-    ``_skill_display_name`` 同一个读法。不在武将表里的 id（遗物 ``relic.*``、NPC ``npc.*``、
-    将来任何新来源）走同一条 :func:`sgs_web.display.catalog_skill_name` 兜底（M7 票 34）：
-    名字只有 ``CATALOG`` 那处定义一个来源，前端不抄第二份映射、这里也不按前缀特判。
-    """
-    head = skill_id.split(":", 1)[0]
-    pieces = head.split(".")
-    if len(pieces) >= 3 and pieces[0] == "hero":
-        hero = hero_by_id(pieces[1])
-        if hero is not None:
-            return hero_skill_name(hero, head)
-    # M8 票 07 / 13：非武将技能（6 条遗物）先取**显示短名**；`CATALOG` 的
-    # `requirement` 那句仍留在 `desc` 里（展示全文 ≠ 显示名）。
-    return non_hero_skill_name(head) or catalog_skill_name(head) or skill_id
-
-
-def _skill_owner(skill_id: str) -> str:
-    """技能 id → 拥有者（武将中文名）；遗物 / NPC / 合成键 ⇒ 空串（**不编拥有者**）。
-
-    与 :func:`_skill_label` 同一个读法（只看冒号前那一段、按 ``hero.<id>.<skill>`` 反查武将表）。
-    整备面与三选一的卡面按价值表的同一套 UI 画（名字 / 拥有者 / 售价），拥有者的唯一来源是
-    武将表——前端不抄第二份映射。
-    """
-    head = skill_id.split(":", 1)[0]
-    pieces = head.split(".")
-    if len(pieces) >= 3 and pieces[0] == "hero":
-        hero = hero_by_id(pieces[1])
-        if hero is not None:
-            return hero.name
-    return ""
 
 
 def _catalog_item(table: SkillValueTable, item_id: str) -> dict[str, Any] | None:
@@ -1142,7 +1113,7 @@ class ScriptRuns:
             event_ids.append(face_event_id)
         events_by_id = {event.id: event for event in library.events}
         payload["events"] = [
-            self._event(events_by_id[event_id], run=run)
+            self._event(events_by_id[event_id], run=run, library=library)
             for event_id in dict.fromkeys(event_ids)  # 去重：整池里已有就不再加一份
             if event_id in events_by_id  # 快照里没有那条事件（手改 / 过期）⇒ 不造行，不抛 500
         ]
@@ -1280,24 +1251,36 @@ class ScriptRuns:
         }
 
     @staticmethod
-    def _event(event: Event, *, run: RunState) -> dict[str, Any]:
+    def _event(
+        event: Event, *, run: RunState, library: ScriptLibrary
+    ) -> dict[str, Any]:
         """事件的只读投影：每个选项带条件、**服务端算好的**灰显与原因（票 14）。
 
         ``disabled_reason`` 与结算校验同一个函数产出（``requirement_unmet_reason``），
         前端只印这个串——原因文案只有一份，界面与服务端不会各判一套。
+
+        ``effects`` 每条多两样（ADR-044）：``text`` = 玩家向的 chip 文案（``effect_text``），
+        ``details`` = 悬浮说明的逐行文字（今天只有 ``upgrade_troop``；为空就不下发这个键）。
+        文案住服务端：名字（技能 / 遗物 / 房间）只有这一层拿得到，前端不再抄第二份。
         """
         options: list[dict[str, Any]] = []
         for option in event.options:
             unmet = requirement_unmet_reason(option.requires, run)
+            effects: list[dict[str, Any]] = []
+            for effect in option.effects:
+                text, details = _effect_text(effect, library=library, run=run)
+                row = effect.model_dump(mode="json")
+                row["text"] = text
+                if details:
+                    row["details"] = list(details)
+                effects.append(row)
             options.append(
                 {
                     "text": option.text,
                     "requires": _dump_requirement(option.requires),
                     "disabled": unmet is not None,
                     "disabled_reason": unmet or "",
-                    "effects": [
-                        effect.model_dump(mode="json") for effect in option.effects
-                    ],
+                    "effects": effects,
                 }
             )
         return {
@@ -1450,6 +1433,8 @@ class ScriptRuns:
                     library=save.script_snapshot,
                     node_id=node_id,
                     value_table=save.value_table,
+                    # 标签回执的取名口（ADR-044）：技能 / 遗物 / 节点的中文名只在接入层有。
+                    name_of=_name_of(save.script_snapshot, run),
                 )
             candidate = save.model_copy(update={"run": updated, "saved_at": _now()})
             staged = stage_save(save, candidate)

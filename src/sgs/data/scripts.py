@@ -656,8 +656,9 @@ class PickSkillEffect(_Frozen):
     rarity: Rarity | None = None
     """只出这一稀有度（**exact**，spec §Q3）；``None`` = 不限。
 
-    过滤读价值表的稀有度（``skill_value``），与抽取权重同一份口径；池子不足 X 时
-    仍是"有几张给几张"（``min(X, N)``），一张都没有 ⇒ 空池折铜钱。
+    过滤读价值表的稀有度（``skill_value``），与抽取权重同一份口径；**与 ``pool`` 是两件独立的
+    事**（ADR-044）：不写 ``pool`` 时学习池也照样只出这一档。池子不足 X 时仍是"有几张给几张"
+    （``min(X, N)``），一张都没有 ⇒ 空池折铜钱。
     """
 
     @model_serializer(mode="wrap")
@@ -773,7 +774,8 @@ EventEffect = Annotated[
 ``tests/test_script_library.py::EVENT_EFFECTS``（"恰好 N 种"的机械判据）。
 票 30 的两种：``troop_count{delta}``（兵数量增减，``delta != 0`` 且 ``|delta| <= 3``）与
 ``pick_skill{count, pool, rarity}``（X 选一，``1 <= count <= 10``，缺省 3；票 33 把 X 变成
-可填，script-batch-2 票 02 加"具名技能池 + 稀有度 exact"）。
+可填，script-batch-2 票 02 加"具名技能池 + 稀有度 exact"；ADR-044 让稀有度对学习池也生效，
+且同一个选项可以连写多条——见 :func:`sgs.script.settle._advance_event`）。
 票 34 的 ``random_tag{mode, count}``：随机授予 / 失去 X 个标签（``1 <= count <= 10``，
 缺省 1），抽签走 ``script.tag:<节点>``。
 票 02 的 ``set_bagua_slot{count}``：开辟兵法槽（ADR-041），槽位由结算侧从左下往右上

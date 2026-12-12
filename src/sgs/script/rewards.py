@@ -97,6 +97,7 @@ __all__ = [
     "draw_random_relic",
     "enemy_reward",
     "named_pool_candidates",
+    "rarity_pool",
     "round_sizes",
     "requirement_unmet_reason",
     "shop_stock",
@@ -186,8 +187,9 @@ def draw_candidates(
     seed: int,
     node_key: str,
     weights: Mapping[str, int] | None = None,
+    index_offset: int = 0,
 ) -> tuple[tuple[Id, ...], ...]:
-    """按轮次抽候选：第 ``n`` 轮走 ``script.reward:<节点>:<n>``，**整场跨轮不放回**。
+    """按轮次抽候选：第 ``n`` 轮走 ``script.reward:<节点>:<n + index_offset>``，**整场跨轮不放回**。
 
     跨轮不放回是票 17 的读法：票 02 §3 的"三张互不相同"管一轮，这里连跨轮也不重复，
     于是玩家不会在第二轮又看到上一轮放弃掉的那张（"重复技能折铜钱"那条兜底因此
@@ -197,6 +199,10 @@ def draw_candidates(
     ``weights`` 缺省（``None``）⇒ 按稀有度权重（60/25/12/3）抽，是旧票的口径；
     给了一张表 ⇒ 按它抽（``pick_skill`` 的**具名技能池**：池内重复 = 权重，spec §Q3），
     ``0`` / 缺项与 :func:`sgs.script.rng.weighted_sample` 同一条读法（永不抽中）。
+
+    ``index_offset``：此次抽取在**本节点**里的起始下标。普通房间战恒为 0；同一个事件选项里
+    前面已经抽过（连写两个 ``pick_skill`` / 先三选一后转战斗）时由调用方传已用掉的下标，
+    于是"每一抽各占一个下标"（ADR-044）——不传就会出现两抽共用同一段随机数。
     """
     remaining = list(pool)
     rounds: list[tuple[Id, ...]] = []
@@ -212,12 +218,30 @@ def draw_candidates(
             pool=remaining,
             weights=round_weights,
             count=min(size, len(remaining)),
-            source=reward_stream(seed, node_key, index),
+            source=reward_stream(seed, node_key, index + index_offset),
         )
         for skill_id in drawn:
             remaining.remove(skill_id)
         rounds.append(drawn)
     return tuple(rounds)
+
+
+def rarity_pool(
+    pool: Iterable[str], *, value_table: SkillValueTable, rarity: Rarity | None
+) -> tuple[Id, ...]:
+    """按**恰好**这一档过滤一串技能 id（``rarity is None`` ⇒ 原样返回，顺序保持）。
+
+    ``pick_skill.rarity`` 的 two 个来源**共用这一处**（ADR-044）：具名技能池与学习池都按
+    同一份价值表判档，池子不足 X 时仍是"有几张给几张"（由 :func:`draw_candidates` 的
+    ``min(size, len(remaining))`` 兜住），一张都没有 ⇒ 空池折铜钱。
+    """
+    if rarity is None:
+        return tuple(pool)
+    return tuple(
+        skill_id
+        for skill_id in pool
+        if skill_value(value_table, skill_id).rarity is rarity
+    )
 
 
 def named_pool_candidates(
@@ -230,19 +254,27 @@ def named_pool_candidates(
     """``pick_skill.pool`` 的候选与权重（script-batch-2 票 02 §A）。
 
     与模板的随机技能同一套读法：池里**重复的 id = 更重的权重**（条目序保留首次出现的位置），
-    再减已拥有（背包 ∪ 出战，:func:`held_skills` 一处读全），按 ``rarity`` 过滤（``exact``）。
+    再减已拥有（背包 ∪ 出战，:func:`held_skills` 一处读全），按 ``rarity`` 过滤（``exact``，
+    :func:`rarity_pool`），最后排掉**载体是 NPC** 的技能（与学习池同一条"永不进池"纪律：
+    池子是作者显式清单，但 ``npc.*`` 只授敌方座位）。
     返回的权重表只含留下来的候选；池子不足 X 张时由 :func:`draw_candidates` 的
     ``min(size, len(remaining))`` 兜住（有几张给几张）。
     """
+    from sgs.skills import npc_skill_ids
+
     order: dict[str, int] = {}
     for skill_id in skill_pool.skills:
         order[skill_id] = order.get(skill_id, 0) + 1
     held = set(held_skills(run.backpack))
-    candidates = tuple(
-        skill_id
-        for skill_id in order
-        if skill_id not in held
-        and (rarity is None or skill_value(value_table, skill_id).rarity is rarity)
+    npc_ids = npc_skill_ids()
+    candidates = rarity_pool(
+        (
+            skill_id
+            for skill_id in order
+            if skill_id not in held and skill_id not in npc_ids
+        ),
+        value_table=value_table,
+        rarity=rarity,
     )
     return candidates, {skill_id: order[skill_id] for skill_id in candidates}
 

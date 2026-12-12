@@ -206,6 +206,7 @@ function skillTipShow(skillId, meta) {
   if (!data) return skillTipHide();
   SKILL_TIP_HOST = (meta && meta.host) || null;
   tip.innerHTML = "";
+  if (tip.classList) tip.classList.remove("is-lines");
   const head = document.createElement("div");
   head.className = "tt-head";
   head.appendChild(skillTipLine("span", "tt-name", data.name));
@@ -216,6 +217,30 @@ function skillTipShow(skillId, meta) {
   tip.hidden = false;
   if (meta && meta.event) skillTipMove(meta.event);
   return data;
+}
+
+/** 一行一项的纯文本浮层（ADR-044：事件 chip 的「升级兵」细项）。
+ *
+ *  同**一层** `#skilltip`、同一条跟随 / 贴边翻转：宿主只带 `data-effect-detail`（换行分隔的
+ *  服务端文案），这里逐行铺成 `.tt-line`、加 `is-lines` 收窄版式。没有目录行可查，故不做
+ *  任何名字解析——正文一个字节都不在这里拼。
+ */
+function skillTipShowLines(host, event) {
+  const tip = skillTipNode();
+  const raw = host && typeof host.getAttribute === "function"
+    ? String(host.getAttribute("data-effect-detail") || "")
+    : "";
+  if (!tip || !raw) return skillTipHide();
+  SKILL_TIP_HOST = host;
+  tip.innerHTML = "";
+  if (tip.classList) tip.classList.add("is-lines");
+  // 逐行原样印（服务端给的就是"一行一项"，前端不裁 / 不并 / 不跳过任何一行）。
+  for (const line of raw.split("\n")) {
+    tip.appendChild(skillTipLine("div", "tt-line", line));
+  }
+  tip.hidden = false;
+  if (event) skillTipMove(event);
+  return null;
 }
 
 /** 跟随鼠标：像素读数在这里折成设计单位，落点由纯函数 `skillTipPlace` 给。 */
@@ -248,6 +273,7 @@ function skillTipHide() {
   if (!tip) return null;
   tip.hidden = true;
   tip.innerHTML = "";
+  if (tip.classList) tip.classList.remove("is-lines");
   return null;
 }
 
@@ -258,22 +284,36 @@ function skillTipHostOf(target) {
   return target && typeof target.closest === "function" ? target.closest("[data-skill]") : null;
 }
 
-/** 三条 document 监听 = 浮层的全部接线（票面「一次委托」）。 */
+/** 事件目标 → 纯文本浮层宿主（`data-effect-detail`；ADR-044 的事件 chip 细项）。 */
+function skillTipDetailHostOf(target) {
+  return target && typeof target.closest === "function"
+    ? target.closest("[data-effect-detail]")
+    : null;
+}
+
+/** 三条 document 监听 = 浮层的全部接线（票面「一次委托」）。
+ *
+ *  ADR-044 起同一组监听还管一条**纯文本**宿主（`data-effect-detail`）：技能行优先（那一条
+ *  要读目录行），没有技能宿主才看细项。 */
 document.addEventListener("mouseover", (event) => {
-  const host = skillTipHostOf(event && event.target);
+  const target = event && event.target;
+  const host = skillTipHostOf(target);
   if (host) return skillTipShow(host.getAttribute("data-skill"), { host, event });
+  const detailHost = skillTipDetailHostOf(target);
+  if (detailHost) return skillTipShowLines(detailHost, event);
   return skillTipHide();
 });
 
 document.addEventListener("mousemove", (event) => skillTipMove(event));
 
 document.addEventListener("mouseout", (event) => {
-  const host = skillTipHostOf(event && event.target);
+  const target = event && event.target;
+  const host = skillTipHostOf(target) || skillTipDetailHostOf(target);
   if (!host) return null;
   // `relatedTarget` 还在**同一个**宿主里（移到它自己的子节点）= 没离开，不收。
   const related = event.relatedTarget;
   const inside = related && typeof related.closest === "function"
-    ? related.closest("[data-skill]") === host
+    ? related.closest("[data-skill], [data-effect-detail]") === host
     : false;
   return inside ? null : skillTipHide();
 });

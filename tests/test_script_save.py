@@ -350,6 +350,9 @@ def test_a_convert_pending_keeps_the_event_it_opened_from_through_the_save_text(
         "node_room": "room.event",
         "picks": [],
         "event_id": "ev.village",
+        # ADR-044：开台的选项下标带进档（续跑段里的 start_battle / pick_skill 靠它填 option）。
+        # 没有续跑段时 remaining / draw_next 不落盘（`model_serializer` 只掉"没写上的"）。
+        "option": 0,
     }, "spec 的 JSON 形状要带 event_id（前端续档后从这里读）"
 
     loaded = load_save(text, file=FILE)

@@ -82,7 +82,8 @@ const SCRIPT_RUN_END_LABELS = {
  * 全部是**显示态**：没有任何一格是规则判据（能不能编辑读棋盘体、能不能买由服务端判）。
  * `flow` = 打开中的结算流程：`{kind, spec, room, boss, rounds, picks, round, stage, option,
  * purchases, catalog}`；`catalog` 是**开流程那一刻**的目录行——结果弹窗要显示没选中的候选
- * 名字（结算后的棋盘体里已经没有它们了）。
+ * 名字（结算后的棋盘体里已经没有它们了）。`carriedEvents` = **同一节点**前面几拍攒下的
+ * 结算回执（ADR-044：一个选项可以串多拍，结果窗等最后一拍才铺）。
  */
 function scriptLoadoutState() {
   if (!state.script.loadout) {
@@ -101,6 +102,8 @@ function scriptLoadoutState() {
       // 前三条自动取；结算时才提交）。票 37 删掉「回事件选项」的回看面之后，
       // `convertBack` / `lastEventId` 两个本地字段一并退役。
       convertPicks: [],
+      // ADR-044：同一节点前面几拍的结算回执（结果窗按发生顺序一起印）。
+      carriedEvents: [],
     };
   }
   return state.script.loadout;
@@ -875,17 +878,6 @@ function scriptFlowKind(spec) {
   return (inner && inner.kind) || null;
 }
 
-/** 「X 选一」的 X：读事件效果上的 `count`（服务端数据门已钉 1 ~ 10，缺省 3）。
- *
- *  界面只负责把它印出来（「N 选一」）；候选张数的**事实**是服务端抽好的
- *  `pending.spec.candidates`，两者在池子不足时可能不同——可见的卡按候选行数说（见
- *  `scriptPickDialogTitle`），事件面这一行按作者填的 X 说。
- */
-function scriptPickCount(effect) {
-  const count = Number((effect || {}).count);
-  return Number.isFinite(count) && count >= 1 ? Math.floor(count) : 3;
-}
-
 /** 事件房的**抽中**那条事件（`room.events` 是作者候选，`spec.event_id` 才是抽出来的）。 */
 function scriptFaceEvent(spec, room) {
   const events = (room && room.events) || [];
@@ -893,47 +885,33 @@ function scriptFaceEvent(spec, room) {
   return events.find((event) => event.id === wanted) || null;
 }
 
-/** 一条事件后果的显示文案（id 换成名字；查不到就印 id——不编名字）。 */
+/** 一条事件后果的 chip 文案：**服务端渲染的那一句**（`effect.text`），前端不再拼。
+ *
+ *  ADR-044：名字（技能 / 遗物 / 房间）只有服务端拿得到，句子（「（史诗）技能 3 选一」/
+ *  「关闭节点：黄巾前哨」）也归它——与 `disabled_reason` 同一条先例（原因文案只有一份，
+ *  前端只印）。这里只留一条兜底：载荷缺 `text`（旧服务端 / 手剥过的载荷）时印
+ *  「未知后果（kind）」，**绝不把英文 kind 直接露给玩家**。
+ */
 function scriptFaceEffectText(effect) {
   const value = effect || {};
-  if (value.kind === "coins") {
-    const amount = Number(value.amount) || 0;
-    return `铜钱 ${amount >= 0 ? "+" : "−"}${Math.abs(amount)}`;
-  }
-  if (value.kind === "set_flags") return `设置标签：${(value.flags || []).join("、")}`;
-  if (value.kind === "grant_skill") return `获得技能：${scriptItemRow(value.skill).name}`;
-  // 票 33：`grant_relic` 不写 id = 随机（服务端从未拥有的里抽）；这时没有名字可印。
-  if (value.kind === "grant_relic") {
-    return value.relic
-      ? `获得遗物：${scriptItemRow(value.relic).name}`
-      : "获得遗物：随机一件（从未拥有的里抽）";
-  }
-  // M8 票 30：两条新事件效果（兵数量 / 技能选择）也要在事件面上可读。
-  if (value.kind === "troop_count") {
-    const delta = Number(value.delta) || 0;
-    return `兵 ${delta >= 0 ? "+" : "−"}${Math.abs(delta)}`;
-  }
-  // 票 33：文案是「N 选一」——N 读事件里填的 `count`（缺省 3），不是写死的"三选一"。
-  if (value.kind === "pick_skill") {
-    const count = scriptPickCount(value);
-    return `${count} 选一：${count === 1 ? "直接拿这一条" : "挑一条技能"}`;
-  }
-  return String(value.kind || "未知后果");
+  const text = String(value.text || "");
+  if (text) return text;
+  return `未知后果（${String(value.kind || "未知")}）`;
 }
 
-/** 事件后果的「代价 / 收益」判形（2026-12-02）：负数或"断路"算代价，其余算收益。
+/** 带正负号的数值字段（chip 的「代价 / 收益」只看它们的符号）。 */
+const SCRIPT_FACE_COST_KEYS = ["amount", "delta", "d_hp_max", "d_armor", "d_start_hand"];
+
+/** 事件后果的「代价 / 收益」判形：**任一数值为负**或"断路"算代价，其余算收益。
  *
  *  只读 `option.effects` 里的数值符号，**不算账**（铜钱多少是服务端结算的事实）。
+ *  ADR-044 起"凡是有正负的数值型，负数 = 朱色"：士气上限 −1 / 升级兵里的负增量也进代价色
+ *  （旧版只认 coins / morale / troop_count / close_node，士气上限的负数会被画成绿色收益）。
  */
 function scriptFaceEffectIsCost(effect) {
   const value = effect || {};
   if (value.kind === "close_node") return true;
-  const raw = value.kind === "troop_count" ? value.delta : value.amount;
-  const amount = Number(raw) || 0;
-  if (value.kind === "coins" || value.kind === "morale" || value.kind === "troop_count") {
-    return amount < 0;
-  }
-  return false;
+  return SCRIPT_FACE_COST_KEYS.some((key) => Number(value[key]) < 0);
 }
 
 /** 事件选项的条件文案（与边条件**同一个**实现：`script-board.js:scriptGraphEdgeLabel`）。 */
@@ -988,14 +966,21 @@ function scriptFaceRenderEvent(spec, options) {
       if (greyReason) row.appendChild(scriptNode("span", "script-face-req", greyReason));
     }
     for (const effect of option.effects || []) {
-      /* 2026-12-02：后果分「代价 / 收益」两色 chip（负数 = 朱、其余 = 绿），文案不变。 */
+      /* 2026-12-02：后果分「代价 / 收益」两色 chip（负数 = 朱、其余 = 绿），文案不变。
+         ADR-044：文案 = 服务端那一句（`effect.text`）；有 `details` 的（升级兵）挂悬浮说明。 */
       const isCost = scriptFaceEffectIsCost(effect);
+      const details = Array.isArray(effect.details) ? effect.details : [];
       const note = scriptNode(
         "span",
-        `event-chip ${isCost ? "is-cost" : "is-gain"}`,
+        `event-chip ${isCost ? "is-cost" : "is-gain"}${details.length ? " has-detail" : ""}`,
         scriptFaceEffectText(effect),
       );
       note.setAttribute("data-effect", String(effect.kind || ""));
+      if (details.length) {
+        // 悬浮说明走 `skill-tip.js` 那一层的一条委托（宿主只带属性，不逐个挂监听）。
+        // 不用原生 `title`：两个提示框会叠在一起，且原生框慢一拍、也不跟纸面主题。
+        note.setAttribute("data-effect-detail", details.join("\n"));
+      }
       // 票 06：**给技能 / 给遗物**的那条后果是浮层宿主（"事件后果行"这一面）；
       // 别的后果（铜钱 / 标签）没有 id，也就不带 `data-skill`。
       const granted = effect.kind === "grant_skill" ? effect.skill
@@ -2224,6 +2209,8 @@ function scriptFaceChooseEvent(index) {
     ? { scope: String(reach.scope || "all"), from: pending ? String(pending.node_id || "") : "" }
     : null;
   flow.convertPicks = [];
+  // 新的一次选项选择 = 新的结算链：上一链攒下的中间回执不再属于它（ADR-044）。
+  scriptSettleClearCarry();
   flow.flow = {
     kind: "event",
     spec: eventSpec,
@@ -2802,11 +2789,39 @@ function scriptSettleSoldShelf(flow) {
   return rows;
 }
 
+/** 中间拍的回执（ADR-044）：`pick` / `convert` / 进入战斗这几条**提前 return** 的分支不铺
+ *  结果窗，它们的 `response.events` 若就地丢掉，玩家在同一条选项里连选三次就只剩最后一抽。
+ *
+ *  攒进 `loot.carriedEvents`（只活在这一次结算链上），由结果窗按发生顺序一起印；
+ *  "直接回地图"的出口（转化台放弃 / 商店收摊）会先清掉它，免得漏到下一次结算。
+ */
+function scriptSettleCarry() {
+  const loot = scriptLoadoutState();
+  if (!Array.isArray(loot.carriedEvents)) loot.carriedEvents = [];
+  return loot.carriedEvents;
+}
+
+/** 把这一拍的 `events` 追加进回执队列（顺序 = 发生顺序）。 */
+function scriptSettleCarryEvents(events) {
+  const carry = scriptSettleCarry();
+  for (const event of events || []) carry.push(event);
+  return carry;
+}
+
+/** 清空回执队列（结果窗用过 / 那条链不会再铺结果窗时）。 */
+function scriptSettleClearCarry() {
+  scriptSettleCarry().length = 0;
+  return null;
+}
+
 /** 结算响应 → 结果弹窗（**所有数字都来自 `events` / `board.run`**；前端只排版）。 */
 function scriptSettleShowResult(body, flow) {
   const board = (body && body.board) || null;
   const catalog = Object.assign({}, (flow && flow.catalog) || {}, (board && board.catalog) || {});
-  const events = (body && body.events) || [];
+  // ADR-044：同一个节点可以串多拍，每一拍各有一个 settle 回包；结果窗按**发生顺序**把
+  // 前面几拍攒下的回执一起印出来（否则 2～3 连选之后只剩最后一抽）。
+  const events = scriptSettleCarry().concat((body && body.events) || []);
+  scriptSettleClearCarry();
   const bodyNodes = events.map((event) => scriptSettleEventRow(event, catalog));
   if (flow && flow.kind === "shop") {
     bodyNodes.push(scriptNode("div", "dim", "货架（售完即空、不补货）："));
@@ -2979,7 +2994,7 @@ async function scriptSettleSubmit(flow) {
   // （票 12 的中间态，票 13 当场起会话）。与进战斗节点**同一条路**换到牌桌；不铺
   // 「结算完成」结果弹窗——那是房间战的收尾面，事件里的这场仗还没打。
   if (response.board && response.board.session_id) {
-    return scriptSettleEnterBattle(response.board);
+    return scriptSettleEnterBattle(response.board, response.events);
   }
   // M8 票 30：这一拍把节点推进成了**技能三选一**（`pending.spec.kind == "pick"`）⇒
   // 直接弹出战斗奖励那张卡（候选 / 目录行都在回包里），选完再发一次 settle。
@@ -2989,6 +3004,10 @@ async function scriptSettleSubmit(flow) {
   if (nextSpec && nextSpec.kind === "pick") {
     scriptLoadoutState().flow = null;
     scriptBoardShow(response.board);
+    // ADR-044：这一拍的账先攒着（结果窗等最后一拍才铺）；右栏已经吃过服务端的棋盘体，
+    // 彗星落定时别再插一份乐观预览（那会在右栏多出一条重复的技能）。
+    scriptSettleCarryEvents(response.events);
+    scriptRailAfterLand = response.board;
     return scriptSettleOpenPick(nextSpec);
   }
   // M8 票 06 / 用户 2026-12-03：转化台是**同一个节点的第二拍面**（事件选项 `open_convert`
@@ -2997,6 +3016,7 @@ async function scriptSettleSubmit(flow) {
   if (nextSpec && nextSpec.kind === "convert") {
     scriptLoadoutState().flow = null;
     scriptBoardShow(response.board);
+    scriptSettleCarryEvents(response.events);
     return null;
   }
   // 票 37：转化台的「取消（回地图）」= 放弃。回包里棋盘体到了就**直接回大节网格**——照原型
@@ -3006,6 +3026,8 @@ async function scriptSettleSubmit(flow) {
     const loot = scriptLoadoutState();
     loot.flow = null;
     loot.convertPicks = [];
+    // 这条链到此为止、不会再铺结果窗：攒着的回执一起丢掉，免得漏进下一次结算。
+    scriptSettleClearCarry();
     scriptBoardShow(response.board);
     return null;
   }
@@ -3026,6 +3048,7 @@ async function scriptSettleSubmit(flow) {
     loot.shopPendingSkills = 0;
     loot.shopPendingRelics = 0;
     loot.shopCollapsed = false;
+    scriptSettleClearCarry();
     // 先收摊位、显形地图，再画棋盘（地图隐藏期间 clientWidth 是 0）。
     scriptShopSceneHide({ render: false });
     scriptBoardShow(response.board);
@@ -3039,9 +3062,13 @@ async function scriptSettleSubmit(flow) {
  * 与 `scriptBoardEnterNode` 的末段同一姿态：棋盘体先落定（`pending.spec` / `session_id` /
  * `revision` 都是回棋盘时要读的），再切页；打不开就把服务端原话落到棋盘上——事件面 / 当前
  * 节点仍可「重开这一场」（进同一节点不重抽 `spec`），而不是掉进房间战的「结算（三选一）」。
+ *
+ * ``events``（ADR-044）：开战那一拍自己的回执（选项的铜钱 / 士气等）。它不铺结果窗，但也
+ * 不该丢——攒进回执队列，等这一场打完（或战败）铺结果窗时按发生顺序一起印。
  */
-async function scriptSettleEnterBattle(board) {
+async function scriptSettleEnterBattle(board, events) {
   scriptLoadoutState().flow = null;
+  scriptSettleCarryEvents(events);
   scriptBoardShow(board);
   try {
     return await scriptBattleEnter(board);
