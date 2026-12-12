@@ -30,7 +30,7 @@ from typing import Any
 
 from sgs.data import hero_skill_id
 from sgs.effects import EffectContext, move_card
-from sgs.state import MoveReason, Pass, Zone, ZoneRef
+from sgs.state import FrameKind, MoveReason, Pass, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
@@ -40,9 +40,15 @@ from .catalog import (
     Hook,
     SkillDef,
 )
-from .flow import SkillFlow, zero_step_effect
+from .flow import FlowAnswers, PickOption, SkillFlow, zero_step_effect
 
 __all__ = [
+    "JIE_XINGSHANG",
+    "JIE_XINGSHANG_FLOW",
+    "JIE_XINGSHANG_GAIN_ALL",
+    "JIE_XINGSHANG_OPTIONS",
+    "JIE_XINGSHANG_RECOVER_HP",
+    "JIE_XINGSHANG_REQUIREMENT",
     "MENGYAN",
     "WUHUN",
     "WUHUN_DEATH_ASK",
@@ -296,6 +302,105 @@ XINGSHANG_FLOW = SkillFlow(name="xingshang", steps=(), effect=zero_step_effect(_
 """
 
 
+# ---------------------------------------------------------------------------
+# 界限突破-林包·界曹丕移动版【行殇】（jie-lin-batch 票 01；用户 2026-12-13 签 Q2 = √）
+#
+#     行殇
+#     　当其他角色死亡时，你可以选择一项：1.获得其所有牌；2.回复1点体力。
+#
+# B 档（小改 · 多源）：主体 = 曹丕移动版【行殇】的搬牌体（`_xingshang`），差异只有两处：
+#
+# - **新增一步二选一**（获得其所有牌 / 回复1点体力）；
+# - **触发条件放宽**：移动版是「死者两区非空」，界版是「死者不是自己 ∧ 终局未判定 ∧
+#   **两项里至少一项有收益**」——两项都无收益（死者两区空 ∧ 曹丕满体力）时**连问都不发**
+#   （Q2 = √）；只要一项有收益，两项**恒列**（G2：允许玩家浪费）。
+#
+# 选项 1 沿用 `_xingshang` 的搬牌体（手牌 + 装备区、不取判定区、不派发「失去牌后」）；
+# 选项 2 压 `RECOVER` 帧（满体力不压零变化帧，照【暴虐】的同一判据）。
+# ---------------------------------------------------------------------------
+
+JIE_XINGSHANG = hero_skill_id("jie_caopi_mobile", "xingshang")
+"""界曹丕移动版【行殇】的全限定技能 id。"""
+
+JIE_XINGSHANG_REQUIREMENT = (
+    "当其他角色死亡时，你可以选择一项：1.获得其所有牌；2.回复1点体力"
+)
+"""一句话文案 = 用户素材逐字。"""
+
+JIE_XINGSHANG_GAIN_ALL = "xingshang_gain_all"
+JIE_XINGSHANG_RECOVER_HP = "xingshang_recover_hp"
+"""选项闭集的两个键（顺序 = 牌面「1.…；2.…」；标签落 `options.js:OPTION_LABELS`）。"""
+
+JIE_XINGSHANG_OPTIONS: tuple[str, str] = (
+    JIE_XINGSHANG_GAIN_ALL,
+    JIE_XINGSHANG_RECOVER_HP,
+)
+
+_JIE_XINGSHANG_RECOVERED_KEY = "jie_xingshang_recovered"
+"""帧私有：回复那一段已经压过帧（重入不重压）。"""
+
+
+def _jie_xingshang_condition(host: Any, frame: Any) -> bool:
+    """触发条件：死者不是自己 ∧ 终局未判定 ∧ **两项里至少一项有收益**。
+
+    "有收益"= 死者手牌 / 装备区非空（选项 1 拿得到东西）**或**曹丕已受伤（选项 2 回得
+    到体力）。两项都无收益时连「是否发动」都不发（总纪律 1：不发没有意义的询问）；
+    只要一项有收益，选项步**两项恒列**（Q2 = √，G2 允许浪费）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    dead = frame.data.get("target")
+    if dead is None or int(dead) == int(owner):
+        return False
+    if host.outcome_decided():
+        return False
+    player = host.state.player(int(dead))
+    if player.hand or player.equip:
+        return True
+    me = host.state.player(int(owner))
+    return bool(me.alive) and me.hp < me.hp_max
+
+
+def _jie_xingshang_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：二选一 —— 拿光死者的两区牌 / 回复 1 点体力。"""
+    if str(answers["option"]) == JIE_XINGSHANG_RECOVER_HP:
+        return _jie_xingshang_recover(host, frame)
+    return _xingshang(host, frame)
+
+
+def _jie_xingshang_recover(host: Any, frame: Any) -> Any:
+    """选项 2：压 `RECOVER` 帧回复 1 点（满体力 / 已阵亡 ⇒ 不压零变化帧）。"""
+    if frame.data.get(_JIE_XINGSHANG_RECOVERED_KEY):
+        return None
+    frame.data[_JIE_XINGSHANG_RECOVERED_KEY] = True
+    owner = int(frame.data["skill_owner"])
+    player = host.state.player(owner)
+    if not player.alive or player.hp >= player.hp_max:
+        return None
+    host.push_frame(
+        FrameKind.RECOVER,
+        {
+            "source": None,
+            "targets": (owner,),
+            "card": None,
+            "use_timing": frame.data.get("use_timing"),
+            "amount": 1,
+        },
+        timing=Timing.RECOVER_VALUE,
+    )
+    return "stay"
+
+
+JIE_XINGSHANG_FLOW = SkillFlow(
+    name="jie_xingshang",
+    # 「选择一项」：两项恒可执行（拿光 / 回血），没有 Pass 出口。
+    steps=(PickOption(options=JIE_XINGSHANG_OPTIONS, optional=False, key="option"),),
+    effect=_jie_xingshang_effect,
+)
+"""界【行殇】的一步流水线：[是否发动] → 二选一 → 拿光两区牌 / 回复 1 点。"""
+
+
 def death_after_skill_definitions() -> tuple[SkillDef, ...]:
     """【武魂】一条定义：①逐点给标记（锁定）；②死亡时判定 / 致死（锁定）。
 
@@ -334,6 +439,22 @@ def death_after_skill_definitions() -> tuple[SkillDef, ...]:
                     Timing.DEATH_ON,
                     condition=_xingshang_condition,
                     flow=XINGSHANG_FLOW,
+                ),
+            ),
+        ),
+        # 界曹丕移动版【行殇】（jie-lin-batch 票 01）：同一条搬牌体 + 一步二选一；
+        # 触发条件见 `_jie_xingshang_condition`（"至少一项有收益"）。
+        SkillDef(
+            skill_id=JIE_XINGSHANG,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            requirement=JIE_XINGSHANG_REQUIREMENT,
+            step_requirements={"option": "选择一项：1.获得其所有牌；2.回复1点体力"},
+            hooks=(
+                Hook(
+                    Timing.DEATH_ON,
+                    condition=_jie_xingshang_condition,
+                    flow=JIE_XINGSHANG_FLOW,
                 ),
             ),
         ),

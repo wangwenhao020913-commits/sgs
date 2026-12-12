@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "pack_id": "jie_lin_mobile",
+  "heroes": [
+    {
+      "id": "jie_caopi_mobile",
+      "name": "界曹丕移动版",
+      "true_name": "曹丕",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "jie-lin-mobile",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "xingshang",
+          "name": "行殇",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "fangzhu",
+          "name": "放逐",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "songwei",
+          "name": "颂威",
+          "skill_type": "LORD"
+        }
+      ]
+    }
+  ]
+}

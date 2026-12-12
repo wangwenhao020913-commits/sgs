@@ -245,6 +245,8 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     xiuli = load_heroes("xiuli")
     # caochun-jie-wolong 票 02：界限突破-火包·移动版（界卧龙诸葛移动版）——本批新建的包。
     jie_huo_mobile = load_heroes("jie_huo_mobile")
+    # jie-lin-batch 票 01：界限突破-林包·移动版（界曹丕移动版）——本批新建的包。
+    jie_lin_mobile = load_heroes("jie_lin_mobile")
     # yijiang-2012-zhonghui 票 01：一将成名-2012 的 **OL 表**（钟会）——本批新建的包。
     yijiang_2012 = load_heroes("yijiang_2012")
     # 同票 02：界一将成名-2012（界钟会）——真名「钟会」已在池 ⇒ 只加版本。
@@ -337,6 +339,9 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
             # sp2-zhugeke 票 01：SP武将组2·移动版（诸葛恪移动版）——新真名「诸葛恪」⇒
             # 启用版本 +1、真名 +1。
             sp2_mobile,
+            # jie-lin-batch 票 01：界限突破-林包·移动版（界曹丕移动版）同样追加在**末尾**
+            # ——真名「曹丕」已在池（移动版）⇒ 启用版本 +1、真名不变。
+            jie_lin_mobile,
         )
         for hero in table.heroes
         if hero.enabled
@@ -378,7 +383,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # 武将 id 数 +1）⇒ 165 → 166。
     # sp8-luzhi 票 01 加鲁芝 / jie-huo-pangde 票 01 加界庞德移动版 ⇒ 166 → 168。
     # jie-huo-yanliang 票 01 加界颜良文丑移动版（真名「颜良文丑」已在池）⇒ 168 → 169。
-    assert len(expected) == 169
+    assert len(expected) == 170
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -463,7 +468,7 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # sp8-luzhi 票 01 加鲁芝 / jie-huo-pangde 票 01 加界庞德移动版 ⇒ 166 → 168。
     # jie-huo-yanliang 票 01 加界颜良文丑移动版（真名「颜良文丑」已在池）⇒ 168 → 169。
     ids = enabled_hero_ids()
-    assert len(ids) == 169
+    assert len(ids) == 170
 
     for hero_id in ids:
         heroes = _heroes_of(

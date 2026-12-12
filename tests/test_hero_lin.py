@@ -1960,9 +1960,11 @@ class Caopi:
         bagua=False,
         slash_at=None,
         rejudge_with=None,
+        option=None,
     ) -> None:
         self.activate = tuple(activate)
         self.seat = seat
+        self.option = option
         self.pick = pick
         self.bagua = bagua
         self.slash_at = slash_at
@@ -1988,6 +1990,13 @@ class Caopi:
             )
         if kind == "SELECT_OPTION":
             self.options.append(query)
+            if self.option is not None:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, SelectOption)
+                        and str(action.choice) == self.option
+                    ):
+                        return action
             if self.seat is not None:
                 for action in query.legal_actions:
                     if (
@@ -2696,6 +2705,8 @@ def _songwei_run(
     discard: tuple[int, ...] = (),
     scripts: list | None = None,
     stop=None,
+    hero: str = CAOPI,
+    skill: str = SONGWEI,
 ) -> tuple:
     """座位 0 的判定阶段带延时锦囊（判定牌 = ``deck[0]``），``caopi_seat`` = 曹丕移动版。
 
@@ -2706,7 +2717,7 @@ def _songwei_run(
     specs = [SeatSpec(**base), SeatSpec(**base), SeatSpec(**base)]
     specs[0] = SeatSpec(**base, judge=tuple(judge_cards))
     specs[caopi_seat] = SeatSpec(
-        hero=CAOPI,
+        hero=hero,
         kingdom=Kingdom.WEI,
         identity=Identity.LORD if lord else Identity.REBEL,
         hand=tuple(caopi_hand),
@@ -2729,7 +2740,7 @@ def _songwei_run(
         pack=PACK, seats=specs, deck=deck, discard=discard, turn_seat=0
     )
     engine = Engine.from_state(state, seed=1)
-    players = scripts or [Caopi(activate=(SONGWEI,)) for _ in range(len(specs))]
+    players = scripts or [Caopi(activate=(skill,)) for _ in range(len(specs))]
     _advance(
         engine,
         players,
@@ -6797,3 +6808,231 @@ def test_haoshi_does_not_move_the_same_cards_again_when_qingjian_takes_one():
     assert [len(record.cards) for record in puts] == [4, 1], (
         f"好施搬一次（4 张）、清俭搬一次（1 张），不得重搬：{[len(r.cards) for r in puts]}"
     )
+
+
+# ===========================================================================
+# 界曹丕（jie-lin-batch 票 01；用户 2026-12-13 签 Q1√ / Q2√ / Q3 改判 / Q4√ / Q5√）
+#
+#     界曹丕移动版（魏 / 男 / 3 体力）
+#     　行殇　当其他角色死亡时，你可以选择一项：1.获得其所有牌；2.回复1点体力。
+#     　放逐　当你受到伤害后，你可以令一名其他角色选择一项：1.摸X张牌并翻面；
+#     　　　　2.弃置X张牌并失去1点体力。（X为你已损失的体力值）
+#     　颂威　主公技，当其他魏势力角色的黑色判定牌生效后，该角色可以令你摸一张牌。
+#
+# 三条口径（票面 §0 Q1–Q5）：
+#   Q2 = √：行殇两项**恒列**；两项都无收益（死者两区空 ∧ 曹丕满体力）⇒ 连问都不发；
+#   Q3 = 改判：放逐选项 2 **只有目标手牌 + 装备 ≥ X 张时才可选**（不足 ⇒ 置灰）；
+#   Q4 = √：选项 1 **先摸 X 张、后翻面**；Q5 = √：选项由**目标**答。
+# ===========================================================================
+
+JIE_CAOPI = "jie_caopi_mobile"
+JIE_XINGSHANG = "hero.jie_caopi_mobile.xingshang"
+JIE_FANGZHU = "hero.jie_caopi_mobile.fangzhu"
+JIE_SONGWEI = "hero.jie_caopi_mobile.songwei"
+
+JIE_XINGSHANG_GAIN = "xingshang_gain_all"
+JIE_XINGSHANG_RECOVER = "xingshang_recover_hp"
+JIE_FANGZHU_DRAW_FLIP = "fangzhu_draw_flip"
+JIE_FANGZHU_DISCARD_HP = "fangzhu_discard_hp"
+
+
+def _jie_xingshang_state(
+    *,
+    seats: int = 3,
+    owner: int = 0,
+    dead: int = 1,
+    hand: tuple[int, ...] = (),
+    equip: tuple[int, ...] = (),
+    hp: int = 3,
+    hp_max: int = 3,
+    dead_hero: str | None = None,
+):
+    """座位 ``owner`` = 界曹丕移动版；``dead`` = 死者（按参数铺牌）。"""
+    used = {*hand, *equip}
+    specs = [SeatSpec() for _ in range(seats)]
+    specs[owner] = SeatSpec(hero=JIE_CAOPI, hp=hp, hp_max=hp_max)
+    specs[dead] = SeatSpec(hero=dead_hero, hand=tuple(hand), equip=tuple(equip))
+    return build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=0,
+    )
+
+
+def _run_jie_xingshang(state, *, dead: int, option: str | None = None) -> tuple:
+    engine = Engine.from_state(state, seed=7)
+    players = [
+        Caopi(activate=(JIE_XINGSHANG,), option=option)
+        for _ in range(len(engine.state.players))
+    ]
+    declare_death(engine, dead)
+    _advance(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.DEATH_AFTER) or e.finished,
+    )
+    return engine, players
+
+
+def test_jie_xingshang_lists_both_options_and_gains_all_cards():
+    """Q2：死者有牌 ⇒ 问一次，两个选项**都列**；选 1 ⇒ 手牌全部进曹丕手牌。"""
+    engine, players = _run_jie_xingshang(
+        _jie_xingshang_state(hand=(0, 1)), dead=1, option=JIE_XINGSHANG_GAIN
+    )
+
+    assert len(_activation_queries(engine, JIE_XINGSHANG)) == 1
+    assert players[0].options, "选项步问在曹丕座位上"
+    option_query = players[0].options[0]
+    assert set(option_query.options) == {JIE_XINGSHANG_GAIN, JIE_XINGSHANG_RECOVER}
+    assert engine.state.player(0).hand == [0, 1], "选项 1：拿光死者两区"
+
+
+def test_jie_xingshang_recovers_when_the_dead_has_no_cards():
+    """Q2：死者两区空、曹丕已受伤 ⇒ 仍问（选项 2 有收益），选 2 ⇒ 回复 1 点。"""
+    engine, players = _run_jie_xingshang(
+        _jie_xingshang_state(hand=(), hp=2, hp_max=3),
+        dead=1,
+        option=JIE_XINGSHANG_RECOVER,
+    )
+
+    assert len(_activation_queries(engine, JIE_XINGSHANG)) == 1, "有一项有收益 ⇒ 照问"
+    gathers = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone == ZoneRef(Zone.HAND, 0)
+    ]
+    assert gathers == [], "选项 2 不拿牌"
+    assert engine.state.player(0).hp == 3, "回复 1 点"
+    assert _recover_pops(engine) >= 1, "走 RECOVER 帧回复（不是直接写 hp）"
+
+
+def test_jie_xingshang_is_not_offered_when_neither_option_does_anything():
+    """Q2：死者两区空 ∧ 曹丕满体力 ⇒ 两项都无收益 ⇒ **连问都不发**。"""
+    engine, players = _run_jie_xingshang(
+        _jie_xingshang_state(hand=(), hp=3, hp_max=3), dead=1
+    )
+
+    assert _activation_queries(engine, JIE_XINGSHANG) == []
+    assert players[0].activations == []
+    assert engine.state.player(0).hand == []
+
+
+def test_jie_xingshang_lists_the_recover_option_even_at_full_hp():
+    """Q2：一项有收益时两项**恒列**（满体力也列「回复1点体力」，G2 允许浪费）。"""
+    engine, players = _run_jie_xingshang(
+        _jie_xingshang_state(hand=(0,), hp=3, hp_max=3),
+        dead=1,
+        option=JIE_XINGSHANG_GAIN,
+    )
+
+    option_query = players[0].options[0]
+    assert set(option_query.options) == {JIE_XINGSHANG_GAIN, JIE_XINGSHANG_RECOVER}
+    assert engine.state.player(0).hand == [0]
+
+
+def _recover_pops(engine) -> int:
+    return sum(
+        1
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "pop"
+        and record.frame_kind is FrameKind.RECOVER
+    )
+
+
+def _jie_fangzhu_run(
+    option: str,
+    *,
+    hp: int = 4,
+    hp_max: int = 5,
+    target_hand: tuple[int, ...] = (),
+    target_equip: tuple[int, ...] = (),
+) -> tuple:
+    """座位 0 = 界曹丕（hp_max 5、受伤后 hp 3 ⇒ X = 2），座位 1 = 目标（伤害来源）。"""
+    seats = [
+        SeatSpec(hero=JIE_CAOPI, hp=hp, hp_max=hp_max),
+        SeatSpec(hp=4, hand=tuple(target_hand), equip=tuple(target_equip)),
+        SeatSpec(hp=4),
+    ]
+    scripts = [
+        Caopi(activate=(JIE_FANGZHU,), seat=1),
+        Caopi(option=option),
+        Caopi(),
+    ]
+    return _fangzhu_run(seats, source=1, target=0, scripts=scripts)
+
+
+def test_jie_fangzhu_asks_the_target_and_draws_before_flipping():
+    """Q5：选项问在**目标**座位上；Q4：选项 1 **先摸 X 张、后翻面**。"""
+    engine, players = _jie_fangzhu_run(JIE_FANGZHU_DRAW_FLIP, target_hand=(0,))
+
+    assert [str(q.skill_id) for q in players[0].options] == ["fangzhu:seat"]
+    assert [str(q.skill_id) for q in players[1].options] == ["fangzhu:option"]
+    draws = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone == ZoneRef(Zone.HAND, 1)
+    ]
+    assert draws, "目标摸到 X = 2 张"
+    assert _flips(engine) == [(1, True)], "翻面（toggle）"
+    assert draws[0].seq < _flip_record(engine).seq, (
+        "次序 = 先摸（Q4）→ 后翻；与移动版相反"
+    )
+
+
+def test_jie_fangzhu_discard_option_discards_x_then_loses_one_hp():
+    """Q3：够 X 张 ⇒ 弃恰好 X 张，然后失去 1 点体力（不是弃光、不是先掉血）。"""
+    engine, _players = _jie_fangzhu_run(
+        JIE_FANGZHU_DISCARD_HP, target_hand=(0, 1, 2)
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+    ]
+    assert [len(record.cards) for record in moves] == [2], "恰好弃 X = 2 张"
+    assert engine.state.player(1).hp == 3, "随后失去 1 点体力"
+    assert _flips(engine) == [], "选项 2 不翻面"
+
+
+def test_jie_fangzhu_greys_the_discard_option_without_enough_cards():
+    """Q3 改判：目标手牌 + 装备 < X ⇒ 选项 2 **列出来但置灰**、不可提交。"""
+    engine, players = _jie_fangzhu_run(JIE_FANGZHU_DRAW_FLIP, target_hand=(0,))
+
+    option_query = players[1].options[0]
+    assert set(option_query.options) == {JIE_FANGZHU_DRAW_FLIP, JIE_FANGZHU_DISCARD_HP}
+    assert option_query.disabled == (JIE_FANGZHU_DISCARD_HP,)
+    assert all(
+        not (isinstance(action, SelectOption) and action.choice == JIE_FANGZHU_DISCARD_HP)
+        for action in option_query.legal_actions
+    ), "置灰项不在候选里"
+    assert engine.state.player(1).hp == 4, "没有掉血"
+
+
+def _flip_record(engine):
+    return next(
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "flipped_change"
+    )
+
+
+def test_jie_songwei_draws_for_the_lord():
+    """A 档复用：同一条钩子 / plan / flow；判定者为魏将、黑色 ⇒ 主公（界曹丕）摸一张。"""
+    engine, players = _songwei_run(
+        judge_card=_black_judge(), hero=JIE_CAOPI, skill=JIE_SONGWEI
+    )
+
+    queries = _activation_queries(engine, JIE_SONGWEI)
+    assert len(queries) == 1
+    assert queries[0].actor == 0, "问在被判定者座位上（决定者 ≠ 受益者）"
+    assert len(engine.state.player(1).hand) == 1, "受益者是主公"
+    assert players[0].activations, "判定者座位上收到这一问"

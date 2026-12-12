@@ -275,6 +275,8 @@ def test_lord_skill_ids_are_derived_from_the_skill_definitions(monkeypatch):
             "hero.yuanshao_mobile.xueyi",
             # lin-batch2 票 01：曹丕移动版【颂威】（主公技）
             "hero.caopi_mobile.songwei",
+            # jie-lin-batch 票 01：界曹丕移动版【颂威】（主公技）
+            "hero.jie_caopi_mobile.songwei",
 # lin-batch2 票 02：董卓移动版【暴虐】（主公技）
             "hero.dongzhuo_mobile.baonue",
             # jie-feng-batch2 票 02：界张角移动版【黄天】（主公技）

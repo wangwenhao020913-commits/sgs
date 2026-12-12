@@ -42,6 +42,8 @@ __all__ = [
     "JIE_GUIDAO",
     "GUICAI",
     "JIE_GUICAI",
+    "JIE_SONGWEI",
+    "JIE_SONGWEI_REQUIREMENT",
     "JIE_TIANDU",
     "SONGWEI",
     "SONGWEI_FLOW",
@@ -122,7 +124,12 @@ def rejudge_activation_plans() -> dict[str, Any]:
     【颂威】（lin-batch2 票 01）挂第三个键：它的钩子与 plan **同住本模块**（票面 §3.1 的
     第 4 条：plan 与 Hook 分住两个模块只会让下一个人两头找）。
     """
-    return {TIANDU: _tiandu_plan, JIE_TIANDU: _tiandu_plan, SONGWEI: _songwei_plan}
+    return {
+        TIANDU: _tiandu_plan,
+        JIE_TIANDU: _tiandu_plan,
+        SONGWEI: _songwei_plan,
+        JIE_SONGWEI: _songwei_plan,
+    }
 
 
 def tiandu_handler(host: Any, frame: Frame) -> Control:
@@ -186,6 +193,14 @@ SONGWEI_REQUIREMENT = (
     "主公技，当其他魏势力角色的黑色判定牌生效后，其可以令你摸一张牌。"
 )
 """一句话文案 = 移动版牌面逐字（票面 §0.1 第 3 行：移动版写「其」，与 OL / 用户文本同义）。"""
+
+JIE_SONGWEI = hero_skill_id("jie_caopi_mobile", "songwei")
+"""界曹丕移动版【颂威】的全限定技能 id（jie-lin-batch 票 01；A 档复用同一 plan / 同一 flow）。"""
+
+JIE_SONGWEI_REQUIREMENT = (
+    "主公技，当其他魏势力角色的黑色判定牌生效后，该角色可以令你摸一张牌。"
+)
+"""一句话文案 = 用户素材逐字（「其」→「该角色」，同一先行词 = 判定者）。"""
 
 _SONGWEI_DRAWN_KEY = "songwei_drawn"
 """帧私有：这一张判定牌上已经摸过（续跑不重摸）。"""
@@ -318,5 +333,15 @@ def rejudge_skill_definitions() -> tuple[SkillDef, ...]:
             skill_type=SkillType.LORD,
             hooks=(Hook(Timing.JUDGE_CARD_AFTER_EFFECT, flow=SONGWEI_FLOW),),
             requirement=SONGWEI_REQUIREMENT,
+        ),
+        # 界曹丕移动版【颂威】（jie-lin-batch 票 01，A 档复用）：同一个 SONGWEI_FLOW /
+        # songwei_handler / _songwei_plan，只换全限定 id 与文案（「其」→「该角色」）。
+        SkillDef(
+            skill_id=JIE_SONGWEI,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.LORD,
+            hooks=(Hook(Timing.JUDGE_CARD_AFTER_EFFECT, flow=SONGWEI_FLOW),),
+            requirement=JIE_SONGWEI_REQUIREMENT,
         ),
     )

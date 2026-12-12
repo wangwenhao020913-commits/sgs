@@ -181,6 +181,11 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # sp5 / sp6 / sp8 / sp10 / sp12 的先例）。SP 组的移动版另开一表（与 huo_mobile /
     # lin_mobile 同一纪律：版本并存、显示名加「移动版」后缀）。
     "sp2_mobile",
+    # jie-lin-batch 票 01：界限突破-林包·**移动版**独立表（界曹丕移动版；界董卓按票 02
+    # 追加）。文本取自移动版产品线（与 OL 的界董卓是两套）⇒ 单开一表、版本字段
+    # `jie-lin-mobile`、显示名带「移动版」后缀（与 jie_feng_mobile / jie_huo_mobile 同一
+    # 纪律）。同样追加在**末位** ⇒ 既有包的并集位置不变。
+    "jie_lin_mobile",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 

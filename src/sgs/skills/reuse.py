@@ -143,6 +143,65 @@ REUSE: dict[str, Reuse] = {
     # 第五条同形实例：牌面与文案逐字相同、**同一个** `_mashu_distance` 回调，差异只有
     # 全限定 id ⇒ A 档（不签）。`requirement` 也逐字相同。
     "hero.jie_pangde_mobile.mashu": Reuse("hero.pangde_mobile.mashu", REUSE_TIER),
+    # ---- 界限突破-林包·界曹丕移动版（jie-lin-batch 票 01；用户 2026-12-13 签） ----
+    # 【颂威】A 档：同一条 `JUDGE_CARD_AFTER_EFFECT` 钩子 / 同一个 `SONGWEI_FLOW` /
+    # 同一个 `_songwei_plan`，差异只有全限定 id 与文案（「其」→「该角色」）。
+    "hero.jie_caopi_mobile.songwei": Reuse("hero.caopi_mobile.songwei", REUSE_TIER),
+    # 【行殇】B 档（多源）：主体 = 曹丕移动版的搬牌体；机制段 = 【暴虐】的 RECOVER 帧。
+    "hero.jie_caopi_mobile.xingshang": Reuse(
+        "hero.caopi_mobile.xingshang",
+        TWEAK_TIER,
+        note=(
+            "新增一步二选一（获得其所有牌 / 回复1点体力）；触发条件从「死者两区非空」放宽为"
+            "「死者不是自己 ∧ 终局未判定 ∧ 两项里至少一项有收益」（两项都无收益时连问都不发）；"
+            "文案按素材逐字"
+        ),
+        parts=(
+            Part(
+                "hero.caopi_mobile.xingshang",
+                "src/sgs/skills/death_after.py:_xingshang",
+                "借：两区定格 + 逐区一条 card_move + 不派发「失去牌后」+ 终局闸与三个帧私有游标",
+            ),
+            Part(
+                "hero.dongzhuo_mobile.baonue",
+                "src/sgs/skills/lord_request.py:_baonue_effect",
+                "借：RECOVER 帧回复 1 点（满体力不压零变化帧）",
+            ),
+        ),
+    ),
+    # 【放逐】B 档（四源多源）：主体 = 曹丕移动版的选座 / 翻面 / 摸 X / X 定格；机制段 =
+    # 【反间】的「选项交给目标答」、【英魂】的目标自选弃置（跨区分组）、【崩坏】的失体力帧。
+    "hero.jie_caopi_mobile.fangzhu": Reuse(
+        "hero.caopi_mobile.fangzhu",
+        TWEAK_TIER,
+        note=(
+            "选项由**目标**答（`PickOption(actor=目标)`，选项步不进预发动清单）；选项 1 改成"
+            "「先摸 X 张、后翻面」（移动版是先翻后摸）；选项 2 = 目标弃置 X 张（手牌 + 装备；"
+            "**不足 X 张时该选项置灰不可选**，用户 2026-12-13 改判）后失去 1 点体力；文案按素材逐字"
+        ),
+        parts=(
+            Part(
+                "hero.caopi_mobile.fangzhu",
+                "src/sgs/skills/damage_after.py:_fangzhu_effect",
+                "借：X 发动时定格 + 翻面 toggle + 摸牌游标；不照搬次序（先翻后摸 → 先摸后翻）",
+            ),
+            Part(
+                "hero.zhouyu.fanjian",
+                "src/sgs/skills/active.py:FANJIAN_FLOW",
+                "借：`PickOption(actor=<前一步选中的座位>)`——把选项步交给别人答的那一段",
+            ),
+            Part(
+                "hero.sunjian_mobile.yinghun",
+                "src/sgs/skills/hero_lin.py:_yinghun_effect",
+                "借：目标自选弃置 + 按来源区分组逐组搬（`move_in_frame` 一次一个来源区）",
+            ),
+            Part(
+                "hero.dongzhuo_mobile.bengkuai",
+                "src/sgs/skills/hero_lin.py:_bengkuai_effect",
+                "借：失去体力 = 压 LIFE_DECREASE 帧（无来源、不兜底）",
+            ),
+        ),
+    ),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

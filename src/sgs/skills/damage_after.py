@@ -2408,6 +2408,216 @@ FANGZHU_FLOW = SkillFlow(
 """【放逐】的一步流水线：选一名其他存活角色 → 翻面（toggle）→ 该角色摸 X 张。"""
 
 
+# ---------------------------------------------------------------------------
+# 界限突破-林包·界曹丕移动版【放逐】（jie-lin-batch 票 01；用户 2026-12-13 签 Q3 / Q4 / Q5）
+#
+#     放逐
+#     　当你受到伤害后，你可以令一名其他角色选择一项：1.摸X张牌并翻面；2.弃置X张牌并失去1点体力。
+#     　（X为你已损失的体力值）
+#
+# B 档（小改 · 多源）：主体 = 曹丕移动版【放逐】（选座 / 翻面 / 摸 X / X 定格），差异三处：
+#
+# - **选项由目标答**（Q5 = √）：`PickOption(actor=<前一步选中的座位>)`——与【反间】的
+#   "猜花色 / 挑牌交给目标"同一条既有机制；`manifest` 只渲染 owner 的前缀，故这一问
+#   **不进预发动清单**，提交之后逐步问。
+# - **选项 1 的次序 = 摸 X 张 → 翻面**（Q4 = √，移动版是「先翻面后摸」；文本序可观测：
+#   `flipped_change` 落在摸牌的 `card_move` 之后）。
+# - **选项 2 = 弃置 X 张 → 失去 1 点体力**；且**只有目标的手牌 + 装备 ≥ X 张时才可选**
+#   （Q3 = 用户 2026-12-13 改判：不足 X 张 ⇒ 该选项**置灰不可选**，不是"弃光"）。
+# ---------------------------------------------------------------------------
+
+JIE_FANGZHU = hero_skill_id("jie_caopi_mobile", "fangzhu")
+"""界曹丕移动版【放逐】的全限定技能 id。"""
+
+JIE_FANGZHU_REQUIREMENT = (
+    "当你受到伤害后，你可以令一名其他角色选择一项：1.摸X张牌并翻面；"
+    "2.弃置X张牌并失去1点体力。（X为你已损失的体力值）"
+)
+"""一句话文案 = 用户素材逐字。"""
+
+JIE_FANGZHU_DRAW_FLIP = "fangzhu_draw_flip"
+JIE_FANGZHU_DISCARD_HP = "fangzhu_discard_hp"
+"""选项闭集的两个键（顺序 = 牌面「1.…；2.…」；标签落 `options.js:OPTION_LABELS`）。"""
+
+JIE_FANGZHU_OPTIONS: tuple[str, str] = (JIE_FANGZHU_DRAW_FLIP, JIE_FANGZHU_DISCARD_HP)
+
+_JIE_FANGZHU_X_KEY = "jie_fangzhu_x"
+"""帧私有：发动时**定格**的 X（持有者的已损失体力值）。"""
+
+_JIE_FANGZHU_DRAWN_KEY = "jie_fangzhu_drawn"
+"""帧私有：选项 1 的摸牌已经开始（`draw_for_hand` 不幂等，游标必须在摸牌之前落位）。"""
+
+_JIE_FANGZHU_FLIPPED_KEY = "jie_fangzhu_flipped"
+"""帧私有：选项 1 的翻面已经做完（重入不重翻）。"""
+
+_JIE_FANGZHU_PICKED_KEY = "jie_fangzhu_picked"
+"""帧私有：选项 2 选中的牌（跨区分组的来源，重入不重算）。"""
+
+_JIE_FANGZHU_MOVED_KEY = "jie_fangzhu_moved"
+"""帧私有：选项 2 已搬完的来源组数（重入不重搬）。"""
+
+_JIE_FANGZHU_GROUPS_KEY = "jie_fangzhu_groups"
+"""帧私有：选项 2 选中的牌按来源区分好的组（`move_card` 一次一个来源区）。"""
+
+_JIE_FANGZHU_LOST_KEY = "jie_fangzhu_lost_hp"
+"""帧私有：选项 2 的失体力帧已经压过（重入不重压）。"""
+
+_ASK_JIE_FANGZHU_DISCARD = "hero.jie_caopi_mobile.fangzhu.discard"
+"""选项 2 的选牌步（`ask_selection` 的询问位置键）。"""
+
+
+def _jie_fangzhu_x(state: GameState, owner: int) -> int:
+    """X = 持有者的已损失体力值（体力上限 − 当前体力；账本 L741 的同一条算式）。"""
+    player = state.player(owner)
+    return max(0, player.hp_max - player.hp)
+
+
+def _jie_fangzhu_chooser(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> int:
+    """选项步的应答者 = 第 1 步选中的那名角色（`PickOption.actor` 的派生档）。
+
+    照【反间】的 `_fanjian_target`：`ActorRef` 的可调用档收 ``(state, frame, owner,
+    answers)``，在这里读前一步的答案。没有答案（预览 / 清单阶段）⇒ 退回持有者。
+    """
+    del state, frame
+    chosen = answers.get("seat", ())
+    return int(next(iter(chosen))) if chosen else int(owner)
+
+
+def _jie_fangzhu_disabled(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[str, ...]:
+    """选项 2 的**置灰**判据：目标的手牌 + 装备 < X ⇒ 该项列出来但不可选（Q3 改判）。
+
+    只读公开信息（张数）与 X 的现算值；`PickOption.disabled` 的三个读取方（清单画灰 /
+    复合动作拒收 / 逐步询问走 `ask_option(disabled=…)`）共用这一份结果，故界面与校验
+    不可能各说一套。
+    """
+    del frame
+    chosen = answers.get("seat", ())
+    if not chosen:
+        return ()
+    seat = int(next(iter(chosen)))
+    player = state.player(seat)
+    if len(player.hand) + len(player.equip) >= _jie_fangzhu_x(state, int(owner)):
+        return ()
+    return (JIE_FANGZHU_DISCARD_HP,)
+
+
+def _jie_fangzhu_discard_groups(
+    picked: tuple[int, ...], state: GameState
+) -> tuple[tuple[Zone, tuple[int, ...]], ...]:
+    """把选中的牌按**来源区**分组（`move_card` 一次只接受一个来源区）。"""
+    buckets: dict[Zone, list[int]] = {}
+    for card_id in picked:
+        buckets.setdefault(locate(state, card_id).zone, []).append(card_id)
+    return tuple((zone, tuple(ids)) for zone, ids in buckets.items())
+
+
+def _jie_fangzhu_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：按目标选的项结算（选项 1 摸 X 张→翻面；选项 2 弃 X 张→失 1 点体力）。
+
+    重入纪律（G7）：摸牌 / 翻面 / 选牌 / 搬弃 / 压失体力帧各有一个帧私有游标，且都
+    **先落位再动作**——挂起续跑既不重摸也不重搬、更不重复掉血。
+    """
+    owner = int(frame.data["skill_owner"])
+    seat = int(next(iter(answers["seat"])))
+    option = str(answers["option"])
+    x = frame.data.get(_JIE_FANGZHU_X_KEY)
+    if x is None:
+        x = _jie_fangzhu_x(host.state, owner)
+        frame.data[_JIE_FANGZHU_X_KEY] = x
+    player = host.state.player(seat)
+    if option == JIE_FANGZHU_DRAW_FLIP:
+        # 选项 1：**先摸 X 张，再翻面**（Q4 = √；与移动版的"先翻后摸"相反）。
+        if not frame.data.get(_JIE_FANGZHU_DRAWN_KEY):
+            frame.data[_JIE_FANGZHU_DRAWN_KEY] = True
+            if host.draw_for_hand(frame, seat, int(x)) == "stay":
+                return "stay"
+            if host.finished:
+                # 短摸即平局（G10）：既有引擎行为，这里只是不再往下结算。
+                return None
+        if not frame.data.get(_JIE_FANGZHU_FLIPPED_KEY):
+            frame.data[_JIE_FANGZHU_FLIPPED_KEY] = True
+            host.set_flipped(frame, seat, not player.flipped)
+        return None
+    # 选项 2：弃置 X 张（Q3：只有牌数 ≥ X 才可选，这里按 min 兜底防御）→ 失去 1 点体力。
+    if not frame.data.get(_JIE_FANGZHU_LOST_KEY):
+        available = len(player.hand) + len(player.equip)
+        take = min(int(x), available)
+        picked = frame.data.get(_JIE_FANGZHU_PICKED_KEY)
+        if picked is None and take > 0:
+            answer = host.ask_selection(
+                frame,
+                owner=_ASK_JIE_FANGZHU_DISCARD,
+                key="jie_fangzhu:discard",
+                actor=seat,
+                timing=Timing.DAMAGE_AFTER_TAKE,
+                spec=SelectionSpec(
+                    zones=(Zone.HAND, Zone.EQUIP),
+                    total=(int(take), int(take)),
+                    optional=False,
+                ),
+                # 应答者是**牌的所有者本人** ⇒ 可见槽（与【英魂】/【刚烈】同一口径）。
+                build_face=lambda: host.selection_face(
+                    seat, (Zone.HAND, Zone.EQUIP), reveal_hand=True
+                ),
+            )
+            if host.suspended(answer):
+                return "stay"
+            picked = tuple(int(card_id) for card_id in answer)
+            frame.data[_JIE_FANGZHU_PICKED_KEY] = picked
+        groups = frame.data.get(_JIE_FANGZHU_GROUPS_KEY)
+        if groups is None:
+            groups = _jie_fangzhu_discard_groups(tuple(picked or ()), host.state)
+            frame.data[_JIE_FANGZHU_GROUPS_KEY] = groups
+        moved = int(frame.data.get(_JIE_FANGZHU_MOVED_KEY, 0))
+        while moved < len(groups):
+            _zone, card_ids = groups[moved]
+            control = host.move_in_frame(
+                frame,
+                host.state.refs(card_ids),
+                to_zone=ZoneRef(Zone.DISCARD),
+                reason=MoveReason.DISCARD,
+                owner=seat,
+                actor=seat,
+            )
+            if control == "stay":
+                return "stay"
+            moved += 1
+            frame.data[_JIE_FANGZHU_MOVED_KEY] = moved
+        frame.data[_JIE_FANGZHU_LOST_KEY] = True
+        # 失去体力 ≠ 受到伤害：只压 LIFE_DECREASE（无来源、无属性），照【崩坏】。
+        host.push_frame(
+            FrameKind.LIFE_DECREASE,
+            {"target": seat, "source": None, "amount": 1},
+            timing=Timing.LIFE_DECREASE_BEFORE,
+        )
+        return "stay"
+    return None
+
+
+JIE_FANGZHU_FLOW = SkillFlow(
+    name="jie_fangzhu",
+    steps=(
+        PickSeats(lo=1, hi=1, pool=_fangzhu_pool, optional=False, key="seat"),
+        # 第 2 步**问目标**（Q5）：`actor` 从前一步的答案派生；`disabled` + `show_disabled`
+        # 把「牌数 < X」的那一项列出来但置灰（Q3 改判）。
+        PickOption(
+            options=JIE_FANGZHU_OPTIONS,
+            actor=_jie_fangzhu_chooser,
+            optional=False,
+            key="option",
+            disabled=_jie_fangzhu_disabled,
+            show_disabled=True,
+        ),
+    ),
+    effect=_jie_fangzhu_effect,
+)
+"""界【放逐】的两步流水线：选一名其他角色 →（目标）二选一 → 摸 X 并翻面 / 弃 X 并失 1 点。"""
+
+
 DAMAGE_AFTER_SKILLS: tuple[DamageAfterSkill, ...] = (
     # 荀彧【节命】（火包·移动版）：逐点触发 → 选一名角色（含自己）→ 手牌摸至 min(上限, 5)。
     DamageAfterSkill(
@@ -2558,6 +2768,22 @@ DAMAGE_AFTER_SKILLS: tuple[DamageAfterSkill, ...] = (
         FANGZHU_FLOW,
         requirement=FANGZHU_REQUIREMENT,
         step_requirements={"seat": "选择一名其他角色"},
+    ),
+    # 界曹丕移动版【放逐】（jie-lin-batch 票 01）：目标二选一（摸 X 并翻面 / 弃 X 并失 1 点），
+    # 选项由**目标**答（`actor` 派生）、牌数不足 X 时选项 2 置灰。触发条件与移动版共用
+    # `_fangzhu_condition`（受伤的是自己 ∧ 有别的存活角色）。
+    DamageAfterSkill(
+        "jie_caopi_mobile",
+        "fangzhu",
+        False,
+        _fangzhu_condition,
+        None,
+        JIE_FANGZHU_FLOW,
+        requirement=JIE_FANGZHU_REQUIREMENT,
+        step_requirements={
+            "seat": "选择一名其他角色",
+            "option": "选择一项：1.摸X张牌并翻面；2.弃置X张牌并失去1点体力",
+        },
     ),
 )
 """B 族技能的逐字声明（票 05 §要做什么 2 的表 + M6 票 01 / 08 / 14 / 15 的界版）。"""

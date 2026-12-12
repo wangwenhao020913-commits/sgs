@@ -523,6 +523,14 @@ const OPTION_LABELS = Object.freeze({
   // （没有「放弃」；`PickOption(optional=False)`）⇒ 两项都列、都不置灰。
   bengkuai_lose_hp: "失去1点体力",
   bengkuai_reduce_max: "减1点体力上限",
+  // 界曹丕移动版【行殇】（jie-lin-batch 票 01）：两项**恒列**（Q2）；没有收益的一项也列
+  // 出来（G2 允许浪费），两项都无收益时整条技能不问。
+  xingshang_gain_all: "获得其所有牌",
+  xingshang_recover_hp: "回复1点体力",
+  // 界曹丕移动版【放逐】（jie-lin-batch 票 01）：这一问发给**目标**（Q5）；选项 1 的次序是
+  // 先摸 X 张后翻面（Q4）。选项 2 在目标「手牌 + 装备 < X」时**置灰不可选**（Q3 改判）。
+  fangzhu_draw_flip: "摸X张牌并翻面",
+  fangzhu_discard_hp: "弃置X张牌并失去1点体力",
   // SP武将组5 马云騄【凤魄】（sp5-mayunlu-panjun 票 01）：每阶段每项限一次；标签逐字写
   // 「X」，**不**渲染成具体数字（X 含目标手牌的 ♦ 数，是暗信息）。已用项由
   // `OPTION_PAIRS` 恒画整对 + `renderOptionButtons` 的 `index < 0` 置灰。

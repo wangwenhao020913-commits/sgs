@@ -67,6 +67,13 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # `SkillFlow` 里，登记了就是"幽灵登记"（`tests/test_visibility_table.py` 第 2 条）。
     "hero.caiwenji.bange": {"card": StepVisibility.PUBLIC},
     "hero.caopi_mobile.fangzhu": {"seat": StepVisibility.PUBLIC},
+    # jie-lin-batch 票 01：界曹丕移动版 —— 放逐的座位步 + 目标选项步（都公开）、行殇的
+    # 二选一（公开）。选项步的应答者是**目标**，可见性与移动版【放逐】的座位步同档。
+    "hero.jie_caopi_mobile.fangzhu": {
+        "seat": StepVisibility.PUBLIC,
+        "option": StepVisibility.PUBLIC,
+    },
+    "hero.jie_caopi_mobile.xingshang": {"option": StepVisibility.PUBLIC},
     "hero.caozhen_mobile.sidi": {"card": StepVisibility.PUBLIC},
     # 背水批·票 01：陈武董袭【毅烈】（选项步，闭集恒公开）/【奋命】（座位步，公开）。
     "hero.chenwu_dongxi.yilie": {"option": StepVisibility.PUBLIC},
