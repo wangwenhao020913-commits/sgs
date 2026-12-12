@@ -120,6 +120,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "hero.feng_guanyu.danqi": {"choice": StepVisibility.PUBLIC},
     # feng-simayi 票 01：☆【威临】的座位步（至多 3 名其他存活角色，公开选择）。
     "hero.feng_simayi.weilin": {"seat": StepVisibility.PUBLIC},
+    # sp2-zhugeke 票 01：诸葛恪移动版【黩武】的座位步——目标座位在牌桌上本来就公开
+    # （与【散谣】/【影箭】的座位步同一条口径）。手写的"弃置X张牌"那一步**不在表里**：
+    # 它不是流水线步骤（`STEP_VISIBILITY` 只收 `SkillFlow` 的叶子步骤）。
+    "hero.zhugeke_mobile.duwu": {"seat": StepVisibility.PUBLIC},
     "hero.feng_yujin.jieyue": {
         "give": StepVisibility.HIDDEN,
         "seat": StepVisibility.PUBLIC,

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "pack_id": "sp2_mobile",
+  "heroes": [
+    {
+      "id": "zhugeke_mobile",
+      "name": "诸葛恪移动版",
+      "true_name": "诸葛恪",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "sp2-mobile",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "aocai",
+          "name": "傲才",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "duwu",
+          "name": "黩武",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

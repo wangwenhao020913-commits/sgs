@@ -3857,6 +3857,10 @@ _HOSTILE_SEAT_STEPS = (
     # `hero.jie_liubei.rende:target` 同一写法；不登记会落进"帮盟友"分支（把这张白嫖的
     # 【杀】砍向队友）。
     "hero.zhangyi.zhiyi:",
+    # SP武将组2·移动版·诸葛恪移动版【黩武】（sp2-zhugeke 票 01）：座位步选的是**挨 1 点
+    # 伤害的人** ⇒ 对手。前缀 = 流水线名（``duwu:seat``）。不登记会落进"帮盟友"分支：
+    # AI 会把【黩武】的伤害砸在队友身上、还白弃 X 张牌。
+    "duwu:",
 )
 """座位步的**语义分组**：这些步骤里的座位是"被指向的对手"，其余（治疗 / 给牌）是"被帮助的人"。
 
@@ -5698,6 +5702,46 @@ def _score_qiangxi(query: Query, action: Action, view: PlayerView) -> float:
         if player.hp <= 1 and enemy >= 0.5:
             return _item_score("能补刀", 2.0)
     return _item_score("只能失去体力（保守）", 0.5)
+
+
+def _score_duwu(query: Query, action: Action, view: PlayerView) -> float:
+    """诸葛恪移动版【黩武】（sp2-zhugeke 票 01）：1 点伤害换 X 张牌（X = 目标体力值）。
+
+    读的都是公开面（自己的手牌 / 装备区张数、存活角色的体力与身份关系），不碰隐藏信息。
+    座位步在下一步问（登记在 ``_HOSTILE_SEAT_STEPS``），故这里只回答"值不值得开一次"：
+    取**最便宜的那个敌方目标**（体力值最小、且 ≤ 我的牌数）来估价。
+
+    - 目标 1 体力（X = 1）：1 张牌换 1 点伤害并多半补刀 —— 但它**必然**进入濒死，故我失去
+      1 点体力：我体力 ≥ 2 时正分（1 张牌 + 1 点体力换一条命），只有 1 点体力时自伤即濒死
+      ⇒ 负分（与【强袭】的"1 体力自伤"同一条口径）；
+    - 目标 ≥ 2 体力（X ≥ 2）：拿两/三张牌买 1 点伤害，牌价高于伤害 ⇒ 保守不动（不给正分）。
+    """
+    assert isinstance(action, ActivateSkill)
+    del query
+    me = next((player for player in view.players if player.seat == view.seat), None)
+    if me is None or not me.alive:
+        return _item_score("读不到自己（保守）", _UNKNOWN_SKILL_VALUE)
+    cards = len(view.self_hand) + len(me.equip)
+    best: int | None = None
+    for player in view.players:
+        if player.seat == view.seat or not player.alive:
+            continue
+        enemy, _ally = _identity_relation(view, player.seat)
+        if enemy < 0.5:
+            continue
+        hp = int(player.hp)
+        if hp <= 0 or hp > cards:
+            # 付不起（X = 目标体力值 > 我的牌数）⇒ 这个目标根本不在池里。
+            continue
+        if best is None or hp < best:
+            best = hp
+    if best is None:
+        return _item_score("没有付得起的目标", -1.0)
+    if best == 1:
+        if me.hp <= 1:
+            return _item_score("1 体力再用即濒死", -1.0)
+        return _item_score("补刀：1 张牌 + 1 点体力换一条命", 2.0)
+    return _item_score("X ≥ 2 张牌换 1 点伤害（牌价高于伤害）", -0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -7764,6 +7808,22 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "锁定技：任一角色的结束阶段，若你本回合使用 / 打出过基本牌，二选一——视为使用其中"
         "一张（常见是【杀】）或摸一张牌——**无代价**、不占次数 ⇒ 无代价的净赚；"
         "`_constant` **不读任何字段**（二选一的取向由 `_OPTION_VALUES` 的 `zhiyi:*` 定）",
+    ),
+    # SP武将组2·移动版·诸葛恪移动版（sp2-zhugeke 票 01）。
+    # 【傲才】**用了不亏**（用户 2026-12-17 注 3）：发动 = 免费观看牌堆顶两张，没有合用的
+    # 基本牌就放弃、回落真牌 / 转化档，**零副作用** ⇒ 恒该发动；`_constant` **不读任何字段**
+    # （牌堆顶对 AI 不可见：本技能不声明 `SkillDef.deck_top`）。
+    "hero.zhugeke_mobile.aocai": (
+        _constant(3.0),
+        "提供者：需要基本牌时免费观看牌堆顶两张，可用就打、没用就放弃（回落真牌档，"
+        "零副作用）⇒ 用了不亏、恒该发动；`_constant` **不读任何字段**",
+    ),
+    # 【黩武】1 点伤害换 X 张牌（X = 目标体力值），只有"1 体力目标的补刀"划算
+    # （1 张牌 + 1 点体力换一条命）；X ≥ 2 时是拿两/三张牌买 1 点伤害，保守不给正分。
+    "hero.zhugeke_mobile.duwu": (
+        _score_duwu,
+        "1 点伤害的代价 = 目标体力值张牌：只有对 1 体力目标（X=1，且我体力 ≥ 2 时）"
+        "才正分——1 张牌 + 1 点体力换一条命；X ≥ 2 时牌价高于 1 点伤害 ⇒ 保守不动",
     ),
 }
 """技能 id → ``(打分函数, 默认策略说明)``（`map.md` R4-Q6 的统一签名）。

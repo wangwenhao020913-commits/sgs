@@ -6853,6 +6853,15 @@ from .hero_feng_simayi import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_sp6 import (  # noqa: E402  （末尾 import 是刻意的）
     quyi_skill_definitions,
 )
+# SP武将组2·移动版·诸葛恪移动版（sp2-zhugeke 票 01）：【傲才】（需要牌窗口的提供者）/
+# 【黩武】（A 族 + `NEAR_DEATH_AFTER` 强制段）。
+from .hero_sp2_mobile import (  # noqa: E402  （末尾 import 是刻意的）
+    AOCAI,
+    DUWU,
+    DUWU_ACTIVATION,
+    aocai_provider,
+    zhugeke_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -6884,6 +6893,12 @@ register_activation(JIE_JIJIANG, jijiang_use_activate)
 # 兵势篇-节包·势鲁肃【缔盟】（bingshi-shi-lusu 票 03）：A 族两步座位的声明住
 # `hero_bingshi_lusu`，发动回调在**这里**登记（与【激将】同一条加载期纪律）。
 register_activation(DIMENG, DIMENG_ACTIVATION)
+# SP武将组2·移动版·诸葛恪移动版【傲才】（sp2-zhugeke 票 01）：九扇"要基本牌"窗口的
+# 提供者（产物 = **牌堆顶那张实体牌**，不是虚拟牌）；候选侧由声明上的
+# `ProviderWindows.offers` 追加，这里只登记受理（与【蛊惑】同一姿态）。
+register_provider(AOCAI, aocai_provider)
+# 【黩武】同为 A 族、但声明住 `hero_sp2_mobile`，故发动回调也只能在**这里**登记。
+register_activation(DUWU, DUWU_ACTIVATION)
 
 ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], ActivationPlan]] = (
     MappingProxyType(
@@ -7042,6 +7057,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *feng_simayi_skill_definitions(),
             # SP武将组6·麹义（sp6-quyi 票 01）：【伏骑】/【骄恣】。
             *quyi_skill_definitions(),
+            # SP武将组2·移动版·诸葛恪移动版（sp2-zhugeke 票 01）：【傲才】/【黩武】。
+            *zhugeke_skill_definitions(),
     )
 )
 

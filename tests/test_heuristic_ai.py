@@ -3088,8 +3088,14 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # **打分器仍一字未动**（分项自洽用例全绿）；这是技能语义改动，不是 Score 重构。
 # 复核脚本 `.scratch/sp12-zhaotong-zhaoguang/probe_parity.py`（与 `_scored_batch` 逐字同口径）
 # 报 **violations = 0**。
-PARITY_CANDIDATES = 6860
-PARITY_DIGEST = "a3211b692dca29dea4cf403a507ab0e9eb27f8857cbc817e6bcfa78bdda42577"
+# sp2-zhugeke 票 01（**名录改动**，不是打分重构）：SP武将组2·移动版·诸葛恪移动版进启用池
+# （新包追加在末尾）⇒ 8 个固定种子的配将面变化 ⇒ 候选批 6860 → **6285**、摘要重录为
+# ``d193887d…``。本票只加了两条 `SKILL_VALUES` 条目（傲才常量 / 黩武形状档）+ 一条
+# `_HOSTILE_SEAT_STEPS` 前缀 + 一条 `_COVERAGE_CASES` 场景，既有 `_score_*` 与 `Score`
+# 累加次序一行未动；复核脚本 `.scratch/sp2-zhugeke/probe_parity.py`（与 `_scored_batch`
+# 逐字同口径）报 **violations = 0**。
+PARITY_CANDIDATES = 6285
+PARITY_DIGEST = "d193887d8a36f4070f7b8531fd13ebc03f315f01efbc93634cab121274481bc7"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
 逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
@@ -5615,8 +5621,29 @@ def _coverage_jiangwei_taoxin():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_duwu():
+    """诸葛恪移动版【黩武】（sp2-zhugeke 票 01）：骨架候选 + 之后**手写**的弃牌 / 伤害。
+
+    座位 0 = 诸葛恪移动版、手里三张【杀】（付得起 X）；座位 1 = 1 体力敌人
+    （X = 1 ⇒ 正分，见 `_score_duwu`）⇒ AI 点得动技能按钮，之后的选牌步由手写段机问。
+    """
+    own = tuple(_ids("slash")[:3])
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugeke_mobile", hp=3, hp_max=3, hand=own),
+            SeatSpec(hp=1, hp_max=4),
+        ],
+        deck=_deck_excluding(*own),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 _COVERAGE_CASES = {
     "hero.sunquan.zhiheng": _coverage_zhiheng,
+    # sp2-zhugeke 票 01：诸葛恪移动版【黩武】（A 族骨架 + 手写选牌段）。
+    "hero.zhugeke_mobile.duwu": _coverage_duwu,
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】（已翻预发动，单步座位清单）。
     "hero.xiahouba.taoxin": _coverage_taoxin,
     # shanbao-jiangwei 票 01：神话再临-山包·姜维【挑衅】——与夏侯霸 ☆【挑衅】同一份段机，
@@ -5747,6 +5774,9 @@ _MANUAL_ASK_SKELETON_SKILLS: frozenset[str] = frozenset(
         "hero.sunce.zhiba",
         # shanbao-sunce 票 02：界孙策【制霸】（同一形状）。
         "hero.jie_sunce.zhiba",
+        # sp2-zhugeke 票 01：诸葛恪移动版【黩武】——骨架候选（点技能按钮）+ 之后手写的
+        # 「弃置 X 张牌」一问（X 由目标体力值现算，清单画不出、只能逐步问）。
+        "hero.zhugeke_mobile.duwu",
     }
 )
 """**骨架候选 + 手写询问**那一档的显式清单（bingshi-shi-zhonghui 票 09 起）。

@@ -138,6 +138,11 @@ SP6_HEROES = load_heroes("sp6")
 ``sp12`` 同一姿态（独立系列包、单独一表、版本字段 ``sp6``、显示名不加后缀）；首个载体 =
 麹义【伏骑】【骄恣】。"""
 
+SP2_MOBILE_HEROES = load_heroes("sp2_mobile")
+"""**SP武将组2·移动版** 那一份（sp2-zhugeke 票 01 起）：与 ``huo_mobile`` / ``lin_mobile``
+同一姿态（移动版独立成表、版本字段 ``sp2-mobile``、显示名加「移动版」后缀）；首个载体 =
+诸葛恪移动版【傲才】【黩武】。"""
+
 SP1_HEROES = load_heroes("sp1")
 """**SP武将组1** 那一份（sp1-sunshangxiang-maliang 票 01 起）：与 ``sp5`` / ``sp8`` 同一姿态
 （独立系列包、单独一表、版本字段 ``sp1``、显示名不加版本后缀）；首个载体 = 马良
@@ -316,6 +321,9 @@ SP8_ENABLED = tuple(hero.id for hero in SP8_HEROES.heroes if hero.enabled)
 SP12_ENABLED = tuple(hero.id for hero in SP12_HEROES.heroes if hero.enabled)
 SP10_ENABLED = tuple(hero.id for hero in SP10_HEROES.heroes if hero.enabled)
 SP6_ENABLED = tuple(hero.id for hero in SP6_HEROES.heroes if hero.enabled)
+SP2_MOBILE_ENABLED = tuple(
+    hero.id for hero in SP2_MOBILE_HEROES.heroes if hero.enabled
+)
 SP1_ENABLED = tuple(hero.id for hero in SP1_HEROES.heroes if hero.enabled)
 YIJIANG_2014_MOBILE_ENABLED = tuple(
     hero.id for hero in YIJIANG_2014_MOBILE_HEROES.heroes if hero.enabled
@@ -498,9 +506,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
-    assert len(CATALOG) == 370
+    assert len(CATALOG) == 372
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 330
+    assert len(heroes) == 332
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -539,6 +547,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             SP12_HEROES,
             SP10_HEROES,
             SP6_HEROES,
+            SP2_MOBILE_HEROES,
             SP1_HEROES,
             YIJIANG_2014_MOBILE_HEROES,
             SHAN_HEROES,
@@ -601,7 +610,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
-    assert len(expected) == 330
+    assert len(expected) == 332
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -626,6 +635,8 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(SP12_ENABLED)
         | set(SP10_ENABLED)
         | set(SP6_ENABLED)
+        # sp2-zhugeke 票 01：SP武将组2·移动版·诸葛恪移动版。
+        | set(SP2_MOBILE_ENABLED)
         | set(SP1_ENABLED)
         | set(SHAN_ENABLED)
         | set(SHIJI_ZHI_ENABLED)
@@ -4555,6 +4566,12 @@ SKILL_SHAPE: dict[str, str] = {
     # sp6-quyi 票 01：SP武将组6·麹义两条（都是锁定技、零询问面、无流水线）。
     "hero.quyi.fuqi": "锁定技",
     "hero.quyi.jiaozi": "锁定技",
+    # sp2-zhugeke 票 01：SP武将组2·移动版·诸葛恪移动版两条——
+    # 【傲才】= 需要牌窗口的**提供者**（只有一条 `CANDIDATES`，没有流水线 / 钩子）⇒ 与
+    # 【八卦阵】同格「候选提供者」；【黩武】= A 族流水线（座位步）+ `NEAR_DEATH_AFTER`
+    # 强制钩子 ⇒ 与【武翊】/【舌剑】同格「触发技能」。
+    "hero.zhugeke_mobile.aocai": "候选提供者",
+    "hero.zhugeke_mobile.duwu": "触发技能",
     "hero.zhong_hui.quanji": "零步技能",
     "hero.zhong_hui.zili": "觉醒技",
     "hero.zhong_hui.paiyi": "零步技能",
@@ -5332,7 +5349,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # xing-ganning 票 03：星甘宁【锦帆】（弃牌阶段开始钩子 + 单步选牌，另带一条强制
     # `MOVE_AFTER` 段）/【射却】（准备阶段钩子 + 一步 `PickProvide`）⇒ 53 → 55。
     # sp1-xiahouba 票 01：夏侯霸 ☆【神速】⇒ 57 → 58。
-    "触发技能": 65,
+    # sp2-zhugeke 票 01：诸葛恪移动版【黩武】（A 族座位步流水线 + `NEAR_DEATH_AFTER` 强制段）
+    # ⇒ 65 → 66。
+    "触发技能": 66,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5446,7 +5465,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
-    "候选提供者": 3,
+    # sp2-zhugeke 票 01：诸葛恪移动版【傲才】（九扇要牌窗口的提供者、无流水线 / 钩子）⇒ 3 → 4。
+    "候选提供者": 4,
     # shiji-zhi 票 01：神郭嘉【天翊】（觉醒技 + 零步流水线）⇒ 3 → 4。
     # sp1-sunshangxiang-maliang 票 02：SP孙尚香【返乡】⇒ 4 → 5。
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
@@ -5691,7 +5711,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 370
+    assert len(SKILL_SHAPE) == len(CATALOG) == 372
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5780,6 +5800,9 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
         # M6 票 01：**非主公技**的提供者（移动版于吉【蛊惑】的"需要牌时"入口）——
         # `PROVIDERS` 由 `register_provider` 在 `catalog.py` 末尾并入，不是靠主公技枚举。
         "hero.yuji_mobile.guohuo",
+        # sp2-zhugeke 票 01：诸葛恪移动版【傲才】（九扇"要基本牌"窗口的提供者；无流水线
+        # ⇒ 形态表按「候选提供者」单列一格，与【八卦阵】同格）。
+        "hero.zhugeke_mobile.aocai",
         # yijiang-2014-round2 票 17：界【渐营】② 接入票 16 登记表里的全部要牌窗口
         # （求桃 / 借刀 / 南蛮 / 万箭 / 决斗 / 乱武 / 护驾 / 激将）。它也带 ① 的钩子 ⇒
         # 形态表按「触发技能」列格（提供者入口只是同一份声明的第二条路）。
@@ -6010,13 +6033,13 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（零步流水线）在步骤语言内 ⇒ 内 212 → 213；
     # 【谦冲】/【尚俭】/ ☆【帷幕】按形态表单列（锁定技 / 纯修饰器）⇒ 外 149 → 152。
-    assert len(inside) == 214
+    assert len(inside) == 215
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
     # sp10-zhangyi 票 01：张翼【执义】按形态表单列（锁定技 + 流水线）⇒ 外 153 → 154。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 外 154 → 156。
-    assert len(outside) == 156
+    assert len(outside) == 157
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

@@ -6646,3 +6646,49 @@ def test_e1_yizan_is_actually_used_when_no_real_card_can_act():
         "两张牌都进不了进攻（【闪】不能主动用、【过河拆桥】没有目标）——AI 应该想到【翊赞】"
     )
     assert yizan_activation_count(engine.state, 0) >= 1, "这次转化要记进【龙渊】的计数"
+
+
+def test_duwu_finishes_a_one_hp_enemy_but_never_overpays():
+    """诸葛恪移动版【黩武】（sp2-zhugeke 票 01）：X 是代价，AI 要会补刀、也不能乱砸。
+
+    判据读**真实引擎**的结果：1 体力敌人被打死（`DUWU` 真的发动过）；而"目标 3 体力、
+    我只有 2 张牌"那一局里它**不该**有候选（`_score_duwu` 连问都问不到）。
+    """
+    from sgs.skills.hero_sp2_mobile import DUWU
+
+    cards = tuple(cards_of_type(PACK, "slash")[:3])
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugeke_mobile", hp=3, hp_max=3, hand=cards),
+            SeatSpec(hp=1, hp_max=4),
+        ],
+        deck=deck_excluding(PACK, *cards),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=5)
+    run_queries(
+        engine,
+        [HeuristicPlayer(ai_stream(5, 0)), PassPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=20_000,
+    )
+    used = {event.skill_id for event in engine.skill_activations}
+    assert DUWU in used, "1 体力敌人就在攻击范围内 ⇒ AI 应该用【黩武】补刀"
+    assert engine.state.player(1).alive is False, "这一刀应当把对面打死"
+
+    # 付不起的那一档：目标 3 体力、我 2 张牌 ⇒ 目标池为空、连候选都没有。
+    poor = tuple(cards_of_type(PACK, "slash")[3:5])
+    tight = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="zhugeke_mobile", hp=3, hp_max=3, hand=poor),
+            SeatSpec(hp=3, hp_max=4),
+        ],
+        deck=deck_excluding(PACK, *poor),
+        turn_seat=0,
+    )
+    assert not any(
+        isinstance(action, ActivateSkill) and action.skill_id == DUWU
+        for action in legal_actions_for(tight, 0, QueryKind.PLAY_PHASE, answers_seq=1)
+    ), "X = 3 > 我的 2 张牌 ⇒ 这个目标不进池，黩武不该出现"
