@@ -47,6 +47,7 @@ from sgs.engine import Engine
 from sgs.skills import CATALOG
 from sgs.skills.catalog import MATCH_OWNER_KEY
 from sgs.skills.hero_sp8 import _tushe_condition
+from sgs.skills.virtual import pure_virtual_card
 from sgs.state import (
     SEALED_SLOT_IDS,
     ActivateSkill,
@@ -56,17 +57,29 @@ from sgs.state import (
     Phase,
     QueryKind,
     SelectCards,
+    SelectOption,
     UseCard,
     Zone,
 )
 from sgs.timing import Timing
-from support import SeatSpec, build_state, cards_of_type, deck_excluding, run_queries
+from support import (
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    ran_timing,
+    run_queries,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 
 LIUYAN = "liuyan"
 TUSHE = hero_skill_id("liuyan", "tushe")
 LIMU = hero_skill_id("liuyan", "limu")
+
+LUZHI = "lu_zhi"
+QINGZHONG = hero_skill_id("lu_zhi", "qingzhong")
+WEIJING = hero_skill_id("lu_zhi", "weijing")
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +105,18 @@ def _non_basic(*, exclude: tuple[int, ...] = ()) -> int:
         if card_id not in exclude and not _is_basic(card_id):
             return card_id
     raise AssertionError("标准 108 里找不到非基本牌")
+
+
+def _non_basics(n: int) -> tuple[int, ...]:
+    """``n`` 张互不相同的非基本牌（填充手牌用；牌 id 不能重复）。"""
+    picked: list[int] = []
+    for card_id in range(len(PACK.deck.cards)):
+        if _is_basic(card_id):
+            continue
+        picked.append(card_id)
+        if len(picked) == n:
+            return tuple(picked)
+    raise AssertionError(f"标准 108 里找不到 {n} 张非基本牌")
 
 
 def _event_id(card_type: str) -> int:
@@ -853,3 +878,508 @@ def test_check_usable_reads_the_target_scoped_count_exemption():
     assert check_usable(spent, 0, product, require_targets=False) is False
     assert check_usable(active, 0, ref, require_targets=False) is True
     del spear
+
+# ===========================================================================
+# 鲁芝（sp8-luzhi 票 01；用户 2026-12-13 签 Q1–Q8）
+#
+# 两条技能的形状：
+# - 【清忠】两个帧外时机钩子（``PHASE_PLAY_START`` 可选摸两张 / ``PHASE_PLAY_END`` 强制交换）；
+# - 【卫境】A 族主动档（选目标 → 纯虚拟普通【杀】）+ 五扇 USE 窗口的提供者面（纯虚拟【闪】），
+#   两个入口共用「每轮限一次」。
+# ===========================================================================
+
+
+def _luzhi_seats(
+    *,
+    hand: tuple[int, ...] = (),
+    others: tuple[tuple[int, ...], ...] = ((), (), ()),
+    hp: int = 3,
+    hp_max: int = 3,
+) -> list[SeatSpec]:
+    """座位 0 = 鲁芝；``others`` 逐个给其余座位的初始手牌（默认 3 名，身份局最小合法档）。"""
+    assert len(others) == 3, "身份局的构成表只有 4..8 人档 ⇒ 至少 3 名其他角色"
+    seats = [
+        SeatSpec(hero=LUZHI, hand=hand, hp=hp, hp_max=hp_max, identity=Identity.LORD)
+    ]
+    seats.append(SeatSpec(hand=others[0]))
+    seats.append(SeatSpec(hand=others[1], identity=Identity.REBEL))
+    seats.append(SeatSpec(hand=others[2], identity=Identity.RENEGADE))
+    seats.extend(SeatSpec() for _ in range(len(others) - 3))
+    return seats
+
+
+def _luzhi_state(seats: list[SeatSpec]) -> GameState:
+    """按座位手牌裁掉牌堆里的同名牌（牌 id 必须全局唯一，否则交换会搬错牌）。"""
+    used = tuple(card for seat in seats for card in seat.hand)
+    return build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=len(seats), first_seat=0),
+    )
+
+
+class _LuzhiScript:
+    """鲁芝一侧的脚本：清忠答发动 / 放弃；卫境在出牌阶段提交复合动作；座位问按 ``seat_pick``。"""
+
+    def __init__(
+        self,
+        *,
+        qingzhong: bool = True,
+        weijing: bool = False,
+        seat_pick: int = 0,
+        use_card: int | None = None,
+        use_target: int | None = None,
+    ) -> None:
+        self.qingzhong = qingzhong
+        self.weijing = weijing
+        self.seat_pick = seat_pick
+        self.use_card = use_card
+        self.use_target = use_target
+        self.asks: list = []
+        self.seat_questions: list = []
+        self.play_queries: list = []
+
+    def respond(self, query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        if kind == "SKILL_ACTIVATION":
+            action = find_action(
+                query,
+                lambda a: isinstance(a, ActivateSkill) and a.skill_id == QINGZHONG,
+            )
+            if action is not None:
+                self.asks.append(query)
+                if self.qingzhong:
+                    return action
+                return _pass(query)
+            return _pass(query)
+        if kind == "PLAY_PHASE":
+            self.play_queries.append(query)
+            if self.use_card is not None:
+                cards = [
+                    a
+                    for a in query.legal_actions
+                    if isinstance(a, UseCard)
+                    and a.card.card_id == self.use_card
+                ]
+                if cards:
+                    self.use_card = None
+                    return cards[0]
+            if self.weijing:
+                manifests = dict(getattr(query, "preactivations", None) or ())
+                if manifests.get(WEIJING):
+                    self.weijing = False
+                    target = 1 if self.use_target is None else self.use_target
+                    return ActivateSkill(
+                        skill_id=WEIJING,
+                        picks=(),
+                        choices=(f"seat:{target}",),
+                        answers_seq=query.seq,
+                    )
+            return _end_phase(query)
+        if kind == "SELECT_OPTION":
+            self.seat_questions.append(query)
+            choices = [a for a in query.legal_actions if isinstance(a, SelectOption)]
+            return choices[min(self.seat_pick, len(choices) - 1)]
+        return _pass(query)
+
+
+class _PassAll:
+    """其余座位：一律放弃 / 最小合法应答。"""
+
+    def respond(self, query):
+        return _pass(query)
+
+
+def _drive_luzhi(
+    seats: list[SeatSpec],
+    *,
+    script: _LuzhiScript | None = None,
+    stop=None,
+) -> tuple[Engine, _LuzhiScript]:
+    """跑到 ``stop``（缺省：出牌阶段结束那一问跑完）。"""
+    state = _luzhi_state(seats)
+    engine = Engine.from_state(state, seed=7)
+    owner = script or _LuzhiScript()
+    players = [owner] + [_PassAll() for _ in range(len(seats) - 1)]
+    run_queries(
+        engine,
+        players,
+        stop or _stop_when(lambda e: ran_timing(e, Timing.PHASE_PLAY_END)),
+        limit=20_000,
+    )
+    return engine, owner
+
+
+def _deltas(engine: Engine, delta_type: str) -> list:
+    return [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == delta_type
+    ]
+
+
+def _swapped(engine: Engine) -> bool:
+    """阶段末那一问跑完、且交换摘要已落（停在弃牌阶段**之前**）。"""
+    return ran_timing(engine, Timing.PHASE_PLAY_END) and bool(
+        _deltas(engine, "hand_swap")
+    )
+
+
+# ---------------------------------------------------------------------------
+# 数据面
+# ---------------------------------------------------------------------------
+
+
+def test_luzhi_is_in_the_sp8_table_with_two_skills():
+    """数据面：``sp8`` 表里一条鲁芝（魏 / 男 / 3 体力），技能恰两条且都在 CATALOG 里。"""
+    from sgs.data import load_heroes
+
+    table = load_heroes("sp8")
+    heroes = [hero for hero in table.heroes if hero.id == LUZHI]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert hero.true_name == "鲁芝"
+    assert hero.kingdom.value == "wei"
+    assert hero.gender.value == "male"
+    assert hero.hp_max == 3
+    assert hero.version == "sp8"
+    assert hero.enabled
+    assert {skill.id for skill in hero.skills} == {"qingzhong", "weijing"}
+    assert QINGZHONG in CATALOG and WEIJING in CATALOG
+
+
+def test_the_descriptions_cover_the_two_skills():
+    """``descriptions.json`` 两条都在（缺了前端会印 id）。"""
+    import json
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parent.parent / "tools" / "sgs_web" / "descriptions.json"
+    )
+    skills = json.loads(path.read_text(encoding="utf-8"))["skills"]
+    assert QINGZHONG in skills and WEIJING in skills
+    assert "除你以外" in skills[QINGZHONG]
+    assert "普通【杀】" in skills[WEIJING]
+
+
+# ---------------------------------------------------------------------------
+# 【清忠】声明面
+# ---------------------------------------------------------------------------
+
+
+def test_qingzhong_is_two_frame_external_hooks_on_one_declaration():
+    """一条声明装两段：阶段初可选摸牌、阶段末强制交换（牌面第二段没有「可以」）。"""
+    definition = CATALOG[QINGZHONG]
+    assert definition.locked is False
+    hooks = {hook.timing: hook for hook in definition.hooks}
+    assert set(hooks) == {Timing.PHASE_PLAY_START, Timing.PHASE_PLAY_END}
+    assert hooks[Timing.PHASE_PLAY_START].forced is False, "「你可以摸两张牌」要问"
+    assert hooks[Timing.PHASE_PLAY_END].forced is True, "「然后…交换手牌」是强制段"
+    assert definition.requirement == (
+        "出牌阶段开始时，你可以摸两张牌，然后本阶段结束时，"
+        "你与一名全场手牌数最少的角色（除你以外）交换手牌。"
+    )
+    assert definition.step_requirements["seat"] == (
+        "与一名全场手牌数最少的角色（除你以外）交换手牌"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 【清忠】引擎级：摸两张 + 阶段末交换
+# ---------------------------------------------------------------------------
+
+# 记号：一局从「回合开始」跑 ⇒ 鲁芝先摸牌阶段 2 张，再被清忠问一次、接受后再摸 2 张。
+
+
+def test_qingzhong_swaps_with_the_unique_fewest_other_without_asking():
+    """唯一最少者 ⇒ **不发问**、阶段末强制交换（Q4 / Q8）。"""
+    pool = _non_basics(7)
+    engine, owner = _drive_luzhi(
+        _luzhi_seats(
+            hand=(), others=(pool[:1], pool[1:4], pool[4:7])
+        ),
+        stop=_stop_when(_swapped),
+    )
+
+    assert len(owner.asks) == 1, "出牌阶段开始时问一次「是否发动」"
+    assert owner.seat_questions == [], "唯一最少者 ⇒ 不发座位问（直提）"
+    assert len(engine.state.player(0).hand) == 1, "鲁芝拿到座位 1 那 1 张"
+    assert len(engine.state.player(1).hand) == 4, "座位 1 拿到鲁芝的 4 张（摸牌 2 + 清忠 2）"
+    swaps = _deltas(engine, "hand_swap")
+    assert len(swaps) == 1
+    swap = swaps[0]
+    assert (swap.a, swap.b) == (0, 1)
+    assert (swap.a_lost, swap.a_gained, swap.b_lost, swap.b_gained) == (4, 1, 1, 4)
+
+
+def test_qingzhong_lists_every_tied_minimum_and_swaps_with_the_pick():
+    """并列最少 ⇒ 全部列进候选、选谁就与谁换（《规则集》「合法目标数超过额定数则自行选择」）。"""
+    pool = _non_basics(4)
+    engine, owner = _drive_luzhi(
+        _luzhi_seats(
+            hand=(), others=(pool[:1], pool[1:2], pool[2:4])
+        ),
+        script=_LuzhiScript(seat_pick=1),
+        stop=_stop_when(_swapped),
+    )
+
+    assert len(owner.seat_questions) == 1, "并列 ⇒ 问一次"
+    options = owner.seat_questions[0].options
+    assert tuple(options) == ("seat:1", "seat:2"), f"两名并列者都要列出来：{options}"
+    assert len(engine.state.player(0).hand) == 1
+    assert len(engine.state.player(2).hand) == 4, "选了座位 2 ⇒ 与座位 2 交换"
+    assert len(engine.state.player(1).hand) == 1, "座位 1 没被选中，手牌不动"
+    swaps = _deltas(engine, "hand_swap")
+    assert len(swaps) == 1 and (swaps[0].a, swaps[0].b) == (0, 2)
+
+
+def test_qingzhong_never_swaps_with_the_holder_herself():
+    """Q1「除你以外」：鲁芝即使手牌数更少也不进池（池里只有别的存活角色）。"""
+    pool = _non_basics(17)
+    engine, owner = _drive_luzhi(
+        _luzhi_seats(
+            hand=(), others=(pool[:5], pool[5:11], pool[11:17])
+        ),
+        stop=_stop_when(_swapped),
+    )
+
+    assert owner.seat_questions == [], "唯一最少者（座位 1 的 5 张）⇒ 不问"
+    swap = _deltas(engine, "hand_swap")[0]
+    assert (swap.a, swap.b) == (0, 1), "与手牌最少**的其他**角色换，不是与自己"
+    assert len(engine.state.player(0).hand) == 5, "拿到座位 1 的 5 张"
+    assert len(engine.state.player(1).hand) == 4, "鲁芝手牌 4 张（摸牌 2 + 清忠 2）给出去"
+
+
+def test_qingzhong_declining_draws_nothing_and_swaps_nothing():
+    """「你可以」的放弃出口：两段都不发生（连待交换位都不落）。"""
+    pool = _non_basics(3)
+    engine, owner = _drive_luzhi(
+        _luzhi_seats(hand=(), others=(pool[:1], pool[1:2], pool[2:3])),
+        script=_LuzhiScript(qingzhong=False),
+        stop=_stop_when(lambda e: ran_timing(e, Timing.PHASE_PLAY_END)),
+    )
+
+    assert len(owner.asks) == 1
+    assert len(engine.state.player(0).hand) == 2, "只摸到摸牌阶段的基础 2 张"
+    assert _deltas(engine, "hand_swap") == [], "放弃 ⇒ 零交换"
+    assert owner.seat_questions == []
+
+
+def test_qingzhong_a_skipped_play_phase_does_not_fire():
+    """被【乐不思蜀】跳过出牌阶段 ⇒ 阶段体与边界都不派发（连问都不问）。"""
+    state = _luzhi_state(_luzhi_seats(hand=()))
+    engine = Engine.from_state(state, seed=7)
+    engine.skip_play_phase(0)
+    script = _LuzhiScript()
+    players = [script, _PassAll(), _PassAll(), _PassAll()]
+    run_queries(
+        engine,
+        players,
+        _stop_when(lambda e: ran_timing(e, Timing.TURN_END)),
+        limit=20_000,
+    )
+
+    assert script.asks == [], "跳过出牌阶段 ⇒ 清忠不发动"
+    assert _deltas(engine, "hand_swap") == []
+
+
+# ---------------------------------------------------------------------------
+# 【清忠】池与位段（纯函数 / 登记）
+# ---------------------------------------------------------------------------
+
+
+def test_qingzhong_pool_excludes_the_holder_and_dead_seats():
+    """池 = 除鲁芝外的**存活**角色里手牌数最少者；并列全给、死者不进。"""
+    from sgs.skills.hero_sp8 import qingzhong_fewest_others
+
+    pool = _non_basics(4)
+    state = _luzhi_state(
+        _luzhi_seats(hand=(), others=(pool[:1], pool[1:2], ()))
+    )
+    state.player(3).alive = False
+    assert qingzhong_fewest_others(state, 0) == (1, 2), "座位 3 已阵亡、不进池"
+    assert 0 not in qingzhong_fewest_others(state, 0)
+
+
+def test_qingzhong_pending_bit_is_phase_scoped_and_registered():
+    """待交换位 = bit 202，并入阶段掩码（出牌阶段起点复位）。"""
+    import sgs.skills.catalog as catalog_module
+
+    assert catalog_module._QINGZHONG_PENDING == 1 << 202
+    assert catalog_module._QINGZHONG_PENDING & catalog_module._PHASE_STATE_MASK
+
+
+# ---------------------------------------------------------------------------
+# 【卫境】声明面
+# ---------------------------------------------------------------------------
+
+
+def test_weijing_keeps_the_active_and_passive_entries_on_one_declaration():
+    """一条声明装齐：A 族主动档 + 五扇窗口的提供者 + 每轮额度（Q2 / Q5 / Q6）。"""
+    from sgs.skills import PROVIDERS
+    from sgs.skills.active import WEIJING_PROVIDER_WINDOWS
+
+    definition = CATALOG[WEIJING]
+    assert definition.locked is False
+    assert definition.per_round_limit is True, "每轮限一次（缺这一位轮次不进记录流）"
+    assert definition.requirement == (
+        "每轮限一次，当你需要使用【杀】或【闪】时，你可以视为使用一张普通【杀】或【闪】。"
+    )
+    assert definition.step_requirements["seat"] == "选择视为使用【杀】的目标"
+    points = {modifier.point for modifier in definition.modifiers}
+    assert ModifierPoint.CANDIDATES in points, "被动入口由 CANDIDATES 追加"
+    assert WEIJING in PROVIDERS, "被动入口走提供者面"
+    assert tuple(WEIJING_PROVIDER_WINDOWS.keys) == (
+        "dodge",
+        "borrowed_sword",
+        "luanwu",
+        "taoxin",
+        "mou_taoxin",
+    ), "Q6：三扇「打出」窗口不接"
+    from sgs.skills.active import WEIJING_FLOW
+
+    assert [type(step).__name__ for step in WEIJING_FLOW.steps] == ["PickSeats"]
+
+
+def test_weijing_payable_gates_the_round_budget_and_the_card_name():
+    """付得起的三道判据：本轮额度 ∧ 产物能当这一问的牌。"""
+    from sgs.effects import CandidateScope, ModifierContext
+    from sgs.skills.active import _weijing_payable
+    from sgs.skills.catalog import mark_round_skill_used, round_skill_uses
+
+    state = _luzhi_state(_luzhi_seats(hand=()))
+    ctx = ModifierContext(
+        subject=0, owner=0, scope=CandidateScope.DODGE, skill_id=WEIJING
+    )
+    assert _weijing_payable(state, ctx, "dodge") is True
+    assert _weijing_payable(state, ctx, "slash") is True, "【杀】族窗口也能由它付"
+    assert _weijing_payable(state, ctx, "peach") is False, "求桃不参与"
+
+    mark_round_skill_used(state, 0, WEIJING)
+    assert round_skill_uses(state, 0, WEIJING) == 1
+    assert _weijing_payable(state, ctx, "dodge") is False, "两个入口共用同一份额度（Q2）"
+
+
+# ---------------------------------------------------------------------------
+# 【卫境】引擎级：主动档 / 【闪】窗口 / 不接「打出」
+# ---------------------------------------------------------------------------
+
+
+def test_weijing_active_entry_uses_a_pure_virtual_slash():
+    """主动档：点技能 → 选目标 → 视为使用一张普通【杀】；计入出牌阶段次数（Q5 / Q7）。"""
+    from sgs.skills.catalog import round_skill_uses
+
+    seats = _luzhi_seats(hand=())
+    before = _luzhi_state(seats).player(1).hp
+    engine, owner = _drive_luzhi(
+        seats,
+        script=_LuzhiScript(qingzhong=False, weijing=True, use_target=1),
+        stop=_stop_when(lambda e: ran_timing(e, Timing.TURN_END)),
+    )
+
+    assert owner.play_queries, "前提：进过出牌阶段"
+    assert round_skill_uses(engine.state, 0, WEIJING) == 1, "每轮一次被扣掉"
+    assert engine.state.player(0).card_use_counts.get("slash") == 1, "Q7：计入【杀】的次数"
+    assert engine.state.player(1).hp == before - 1, "座位 1 无手牌 ⇒ 挨了这 1 点伤害"
+    assert len(engine.state.player(0).hand) == 2, "只摸牌阶段 2 张（虚拟牌不耗手牌）"
+
+
+def _dodge_window_offers(type_id: str) -> list[Any]:
+    """让座位 1 对座位 0 使用一张 ``type_id``，回座位 0 那一问的候选技能 id。"""
+    state = _luzhi_state(_luzhi_seats(hand=()))
+    engine = Engine.from_state(state, seed=21)
+    engine.start_use(pure_virtual_card(state, type_id), source=1, targets=(0,))
+    players = [_PassAll(), _PassAll(), _PassAll(), _PassAll()]
+    for _ in range(160):
+        if engine.pending is None:
+            if engine.finished:
+                break
+            engine._step()
+            continue
+        query = engine.pending
+        offers = [
+            getattr(action, "skill_id", None)
+            for action in query.legal_actions
+            if isinstance(action, ActivateSkill)
+        ]
+        if query.actor == 0 and offers:
+            return offers
+        engine.submit(players[query.actor].respond(query))
+    return []
+
+
+def test_weijing_is_offered_in_the_dodge_window():
+    """【杀】要【闪】那一扇（``dodge``，``modes = USE``）⇒ 点得出卫境。"""
+    assert WEIJING in _dodge_window_offers("slash")
+
+
+def test_weijing_is_not_offered_in_the_play_card_windows():
+    """Q6：万箭的「打出【闪】」、南蛮 / 决斗的「打出【杀】」都不接（牌面写「使用」）。"""
+    for type_id in ("arrow_barrage", "barbarian_invasion", "duel"):
+        assert WEIJING not in _dodge_window_offers(type_id), type_id
+
+
+def test_weijing_active_entry_respects_the_slash_count():
+    """Q7：本阶段【杀】的次数用满 ⇒ 卫境的主动入口在候选阶段就不出现。
+
+    次数在**出牌阶段起点**复位，故不能预置 ``card_use_counts``（会被复位段弹掉）：
+    先真刀真枪用掉一张【杀】，再看回到出牌阶段的那一问里还有没有卫境。
+    """
+    slash = _event_id("slash")
+    state = _luzhi_state(_luzhi_seats(hand=(slash,)))
+    engine = Engine.from_state(state, seed=7)
+    script = _LuzhiScript(qingzhong=False, use_card=slash, use_target=1)
+    run_queries(
+        engine,
+        [script, _PassAll(), _PassAll(), _PassAll()],
+        _stop_when(lambda e: ran_timing(e, Timing.TURN_END)),
+        limit=20_000,
+    )
+    assert script.play_queries, "前提：进过出牌阶段"
+    assert script.use_card is None, "前提：那张【杀】真的用出去了"
+    used = engine.state.player(0).card_use_counts.get("slash")
+    assert used == 1, f"前提：【杀】的次数已用满（实得 {used}）"
+    assert not any(
+        isinstance(action, ActivateSkill) and action.skill_id == WEIJING
+        for query in script.play_queries
+        for action in query.legal_actions
+    ), "次数用满 ⇒ 主动入口在候选阶段就不出现"
+
+
+def test_qingzhong_announces_ink_and_voice_when_the_swap_happens():
+    """演出（用户 2026-12-13 窗口裁定）：**交换手牌那一刻**飘一次墨字 + 语音。
+
+    三条一起钉：① ``Engine.skill_activations`` 里恰好一条【清忠】（座位 = 持有者、`ink=True`）；
+    ② 它的锚点挂在**出牌阶段结束**那一步（不早于 `PHASE_PLAY_END` 的时机记录 ⇒ 不是"是否
+    发动"那一次）；③ 放弃发动 ⇒ 一条都没有（"没换就不飘"）。
+    """
+    pool = _non_basics(7)
+    seats = _luzhi_seats(hand=(), others=(pool[:1], pool[1:4], pool[4:7]))
+    engine, _owner = _drive_luzhi(seats, stop=_stop_when(_swapped))
+
+    acts = [a for a in engine.skill_activations if a.skill_id == QINGZHONG]
+    assert len(acts) == 1, "一次发动只飘一次（挂起续跑不重飘）"
+    assert acts[0].seat == 0, "公告的座位 = 技能持有者"
+    assert acts[0].ink is True, "墨字 + 语音一起放"
+    swap_seq = _deltas(engine, "hand_swap")[0].seq
+    assert acts[0].seq <= swap_seq, "公告在交换那一刻（不晚于摘要）"
+    play_end = [
+        record.seq
+        for record in engine.records
+        if getattr(record, "timing", None) is not None
+        and getattr(record.timing, "value", None) == "PHASE_PLAY_END"
+    ]
+    assert play_end, "前提：走到了出牌阶段结束"
+    assert acts[0].seq >= play_end[-1], "公告挂在出牌阶段结束那一步（不是阶段开始时）"
+
+    declined, _ = _drive_luzhi(
+        seats,
+        script=_LuzhiScript(qingzhong=False),
+        stop=_stop_when(lambda e: ran_timing(e, Timing.PHASE_PLAY_END)),
+    )
+    assert [
+        a for a in declined.skill_activations if a.skill_id == QINGZHONG
+    ] == [], "放弃发动 ⇒ 不飘墨字"

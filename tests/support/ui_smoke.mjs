@@ -1309,7 +1309,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // 版本 154 → 155。
   // sp10-zhangyi 票 01：SP武将组10·张翼（新真名）⇒ 105 个真名 / 161 个版本。
   // jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池）⇒ 109 个真名 / 166 个版本。
-  ui.state.heroCatalog.length === 109 && catalogVersions.length === 166,
+  ui.state.heroCatalog.length === 110 && catalogVersions.length === 167,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

@@ -271,6 +271,30 @@ ALLOWLIST: dict[Site, Rule] = {
         'pure_virtual_card(state, "slash"),',
     ): Rule(NORMAL, 1, "【缮甲】的产物：牌面写「普通【杀】」⇒ 纯虚拟普通杀，有意 normal-only"),
 
+    # sp8-luzhi 票 01：鲁芝【卫境】的"视为使用一张**普通**【杀】"（牌面逐字「普通【杀】」，
+    # 纯虚拟牌无属性；被动窗口的产物牌名闸门另走 `satisfies_required`）⇒ 四处都有意
+    # normal-only（与【影箭】/【缮甲】同口径）。
+    (
+        "src/sgs/skills/active.py",
+        "_weijing_product",
+        'slash = pure_virtual_card(state, "slash")',
+    ): Rule(NORMAL, 1, "【卫境】的产物：牌面写「普通【杀】」⇒ 纯虚拟普通杀，有意 normal-only"),
+    (
+        "src/sgs/skills/active.py",
+        "_weijing_offers",
+        'card = pure_virtual_card(state, "slash")',
+    ): Rule(NORMAL, 1, "【卫境】主动档的次数 / 目标池判据 = 那张**普通**【杀】产物，有意 normal-only"),
+    (
+        "src/sgs/skills/active.py",
+        "_weijing_slash_targets",
+        'return check_targets(state, owner, pure_virtual_card(state, "slash"))',
+    ): Rule(NORMAL, 1, "【卫境】主动档的目标池 = 那张**普通**【杀】产物的合法性，有意 normal-only"),
+    (
+        "src/sgs/skills/active.py",
+        "_weijing_effect",
+        'pure_virtual_card(host.state, "slash"),',
+    ): Rule(NORMAL, 1, "【卫境】主动档的产物：纯虚拟普通【杀】⇒ 有意 normal-only"),
+
     (
         "src/sgs/agents/heuristic.py",
         "_pool_card_value",

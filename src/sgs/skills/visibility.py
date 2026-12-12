@@ -239,6 +239,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "seat": StepVisibility.PUBLIC,
     },
     "hero.liuyan.limu": {"card": StepVisibility.PUBLIC},
+    # sp8-luzhi 票 01：鲁芝【卫境】主动档的唯一一步是"这张虚拟【杀】打谁"——座位事实
+    # 本来就在牌桌上公开（与【影箭】/【突袭】的座位步同一条口径）。
+    "hero.lu_zhi.weijing": {"seat": StepVisibility.PUBLIC},
     "hero.lu_su_mobile.dimeng": {
         "first": StepVisibility.PUBLIC,
         "second": StepVisibility.PUBLIC,

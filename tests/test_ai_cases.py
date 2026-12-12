@@ -6955,3 +6955,93 @@ def test_jixi_ai_scores_a_field_as_a_positive_move():
     )
     scorer, why = SKILL_VALUES[JIXI_SKILL]
     assert scorer(query, activation, None) > 0, f"AI 给它正分（说明：{why}）"
+
+
+# ---------------------------------------------------------------------------
+# 鲁芝【清忠】/【卫境】（sp8-luzhi 票 01）：AI 在两条技能各自的入口上都答「发动」
+# ---------------------------------------------------------------------------
+
+QINGZHONG_SKILL = "hero.lu_zhi.qingzhong"
+WEIJING_SKILL = "hero.lu_zhi.weijing"
+
+
+def _luzhi_engine(*, phase: Phase = Phase.PLAY):
+    """座位 0 = 主公鲁芝；1 = 反贼（在攻击范围内）、2 / 3 = 忠臣。"""
+    return Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hero="lu_zhi", identity=Identity.LORD),
+                SeatSpec(identity=Identity.REBEL),
+                SeatSpec(identity=Identity.LOYALIST),
+                SeatSpec(identity=Identity.LOYALIST),
+            ],
+            deck=deck_excluding(PACK),
+            turn_seat=0,
+            phase=phase,
+            rule_config=RuleConfig(player_count=4),
+        ),
+        seed=7,
+    )
+
+
+def test_s3_qingzhong_draws_two_when_asked():
+    """【清忠】没有代价（摸两张 + 双向交换）⇒ 常量档给正分，AI 在「是否发动」上答发动。"""
+    engine = _luzhi_engine()
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION
+        and current.pending.skill_id == QINGZHONG_SKILL,
+    )
+    query = engine.pending
+    assert query is not None and query.skill_id == QINGZHONG_SKILL
+
+    action = HeuristicPlayer(ai_stream(7, 0)).respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == QINGZHONG_SKILL, (
+        f"无代价的摸两张 ⇒ AI 应当发动，实得 {action!r}"
+    )
+
+
+def test_s3_weijing_uses_the_virtual_slash_on_the_enemy():
+    """【卫境】主动档：AI 从清单选**反贼**为这张虚拟【杀】的目标（白嫖一次攻击）。
+
+    牌堆顶两张【闪】：出牌阶段用不出去 ⇒ 可选项只剩「发动卫境」与「结束出牌阶段」，
+    AI 才真的会去点技能（与【武翊】的覆盖场景同一条构造理由）。
+    """
+    dodges = cards_of_type(PACK, "dodge")[:2]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="lu_zhi", identity=Identity.LORD),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=(*dodges, *deck_excluding(PACK, *dodges)),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "PLAY_PHASE"
+        and WEIJING_SKILL
+        in dict(getattr(current.pending, "preactivations", None) or ()),
+    )
+    query = engine.pending
+    assert query is not None, "推进器在到达【卫境】的清单前就停了"
+
+    action = HeuristicPlayer(ai_stream(7, 0)).respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == WEIJING_SKILL, (
+        f"每轮一次的虚拟【杀】恒为正 ⇒ AI 应当发动，实得 {action!r}"
+    )
+    assert tuple(action.choices) == ("seat:1",), (
+        f"打的是唯一敌对且距离 1 的座位：{action.choices}"
+    )

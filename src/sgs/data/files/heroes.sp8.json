@@ -23,6 +23,28 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "lu_zhi",
+      "name": "鲁芝",
+      "true_name": "鲁芝",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "sp8",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "qingzhong",
+          "name": "清忠",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "weijing",
+          "name": "卫境",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

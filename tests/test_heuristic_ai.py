@@ -5026,6 +5026,21 @@ def _coverage_wuyi():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_weijing():
+    """鲁芝【卫境】（sp8-luzhi 票 01）：已翻预发动 ⇒ 清单一格"选视为使用【杀】的目标"。
+
+    局面：鲁芝空手、对面存活且距离 1 ⇒ 首步池非空、清单渲得出；AI 按 ``SKILL_VALUES``
+    的正分点技能，复合动作 = ``choices=("seat:1",)``，由引擎的同一条校验器解析。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="lu_zhi"), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_jie_guose():
     """界大乔【国色】（sp8-liuyan 票 04）：已翻预发动 ⇒ 清单 = 选项 → 方块牌 → 目标座。
 
@@ -5752,6 +5767,9 @@ _COVERAGE_CASES = {
     "hero.jie_jushou_mobile.jianying": _coverage_jie_jianying,
     # bingshi-jie 票 01：势赵云【武翊】（已翻预发动，一步清单：选视为使用【杀】的目标）。
     "hero.shi_zhaoyun.wuyi": _coverage_wuyi,
+    # sp8-luzhi 票 01：鲁芝【卫境】（已翻预发动，一步清单：选视为使用【杀】的目标）；
+    # 【清忠】的两段都是零步钩子、不翻预发动 ⇒ 不进这张表（由技能语义表的常量场景覆盖）。
+    "hero.lu_zhi.weijing": _coverage_weijing,
     # bingshi-shi-zhonghui 票 09：势钟会【肆恣】（A 族零步 + 发动后手写的 X 询问）。
     _SIZI: _coverage_sizi,
     # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】（预发动，一步张数）/【霜怀】（预发动，一步选项）。

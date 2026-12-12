@@ -589,6 +589,15 @@ PROVIDER_WINDOW_EXPECTATIONS: dict[str, tuple[str, ...]] = {
     "hero.jie_jushou_mobile.jianying": ("peach",),
     "hero.shi_zhaoyun.wuyi": ("dodge",),
     "hero.qunying_niheng.shejian": ("dodge",),
+    # sp8-luzhi 票 01：鲁芝【卫境】——五扇 USE 窗口（`dodge` + 四扇"使用【杀】"）。
+    # 三扇「打出」窗口**刻意不接**（用户 Q6：牌面写「使用」），理由见 `_WEIJING` 段首。
+    "hero.lu_zhi.weijing": (
+        "dodge",
+        "borrowed_sword",
+        "luanwu",
+        "taoxin",
+        "mou_taoxin",
+    ),
 }
 """**人签的期望表**（sp2-zhugeke 票 04）：每家提供者应该覆盖哪几扇窗口。
 
@@ -607,6 +616,9 @@ def _declared_keys() -> dict[str, tuple[str, ...]]:
         active_module.RENDE_MOU: active_module.RENDE_MOU_PROVIDER_WINDOWS.keys,
         active_module.JIE_JIANYING: active_module.JIE_JIANYING_PROVIDER_WINDOWS.keys,
         active_module.WUYI: active_module.WUYI_PROVIDER_WINDOWS.keys,
+        # sp8-luzhi 票 01：鲁芝【卫境】的五扇 USE 窗口（`dodge` + 四扇"使用【杀】"）。
+        # 三扇「打出」窗口**刻意不接**（Q6），故这里也不列。
+        active_module.WEIJING: active_module.WEIJING_PROVIDER_WINDOWS.keys,
         # 【舌剑】是**手写**候选（不是 ProviderWindows），受理面自己判 `required == dodge`
         # ⇒ 声明面取那一处判据的取值。
         active_module.SHEJIAN: ("dodge",),

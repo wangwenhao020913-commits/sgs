@@ -140,8 +140,16 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 交换发生时场上没有 MOVE_AFTER 钩子）⇒ 记录条数与坐标不受影响，帧与上一条**逐字节相同**
 # （`963801ec…` 不变）。复核：同一批逐行 diff，7008 / 7009 / 7010 三局记录流**逐字节相同**，
 # 7011 只有两处 4×`card_move` → 1×`hand_swap`。
-FRAME_DIGEST = "c87e7954d972b068f537a062ab3def5052972a0a6d436f03457e507dc4951fba"
+FRAME_DIGEST = "630cc6ab19695a5e9f246c3420752d993d93420900442039befbcebb18ab535d"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
+
+**sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池
+（真名 109 → 110、版本 166 → 167）⇒ 四个固定种子（7008–7011）的配将面换人；另新增
+`SKILL_VALUES["hero.lu_zhi.qingzhong"]`（常量 2.0）与 `["hero.lu_zhi.weijing"]`（常量 1.8）
+⇒ 决策轨迹跟着变，摘要从 `c87e7954…` 到 `630cc6ab…`。**特征提取一行未改**
+（`src/sgs/agents/features.py` 与 `weights_data.py` 零 diff；`violations` / `linear_breaks` /
+`position_instability` 全零；B 族本批观察到的键 32 个——比上一批少的是那条在这四局里没再
+出现的局面键，不是项名 / 次序被改：本票没有新增 `Score.add` 项名）。
 
 **shan-dengai 票 03 的重录**（用户 2026-12-19 裁定「失去牌」的派发时点 = 牌离手那一刻）：
 固定四局里凡"用牌 ⇒ 失去牌后提问"的位置前移，AI 的答复与后继询问序列随之前移 ⇒ 整批特征

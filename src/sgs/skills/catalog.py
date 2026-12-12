@@ -2453,6 +2453,20 @@ _ZHIBA_SHIFT = 174
 _ZHIBA_MASK = 0xFF << _ZHIBA_SHIFT
 """孙策【制霸】的"本阶段已用过制霸的座位"位段（座位号 = 位序号 - ``_ZHIBA_SHIFT``）。"""
 
+_QINGZHONG_SHIFT = 202
+"""SP武将组8·鲁芝【清忠】的"本出牌阶段已发动、待交换"位（sp8-luzhi 票 01）。
+
+一位即可：牌面是「出牌阶段开始时，你可以摸两张牌，然后**本阶段结束时**…交换手牌」——
+第二段只在**本次发动过**的这个阶段末才发生，故只需记"这个阶段发动过"这一件事。
+
+作用域 = **本出牌阶段**（阶段末用完就清，下个出牌阶段由复位段兜底）⇒ 并入
+:data:`_PHASE_STATE_MASK`。202 起：194..201 是张翼【执义】的"本回合使用 / 打出过的
+基本牌名"位段（``hero_sp10._ZHIYI_BASIC_MASK``），故 202 是下一段空位。
+"""
+
+_QINGZHONG_PENDING = 1 << _QINGZHONG_SHIFT
+"""【清忠】的"本阶段已发动、阶段末要交换"位。"""
+
 _PHASE_STATE_MASK = (
     0b111
     | _GIVEN_TO_MASK
@@ -2464,6 +2478,7 @@ _PHASE_STATE_MASK = (
     | _RUNWEI_LAST_GAIN_MASK
     | _RUNWEI_LOST_MASK
     | _ZHIBA_MASK
+    | _QINGZHONG_PENDING
 )
 """``skill_state`` 里属于**本出牌阶段**的位（A 族的 ``_USED`` / ``_RECOVERED`` /
 ``_GAVE_ANY`` + 界刘备【仁德】的目标座位位段 + 界华雄【势斩】的"第二次已用"位 +
@@ -2476,7 +2491,8 @@ _PHASE_STATE_MASK = (
 M6 票 16 起同一个掩码还含**界刘备【仁德】的"本阶段已给过的目标座位"**位
 （:data:`_GIVEN_TO_MASK`）：它同样是"本出牌阶段"的作用域——每位角色在本阶段只能被
 仁德指定一次，下个出牌阶段重新可给。M6 票 18 起还含**界华雄【势斩】的第二次已用位**
-（:data:`_USED_SECOND`）。
+（:data:`_USED_SECOND`）。sp8-luzhi 票 01 起还含**鲁芝【清忠】的"本阶段已发动、
+阶段末要交换"**位（:data:`_QINGZHONG_PENDING`）——牌面第二段挂在同一个出牌阶段的阶段末。
 """
 
 _LIMITED_USED = 0b1000
@@ -6725,11 +6741,13 @@ from .active import (  # noqa: E402  （末尾 import 是刻意的）
     SHEJIAN,
     active_skill_definitions,
     WUYI,
+    WEIJING,
     guohuo_provider,
     jie_jianying_provider,
     register_activation,
     rende_mou_provider,
     shejian_provider,
+    weijing_provider,
     wuyi_provider,
 )
 from .target_pool import target_pool_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
@@ -6835,6 +6853,7 @@ from .hero_sp5 import (  # noqa: E402  （末尾 import 是刻意的）
 )
 from .hero_sp8 import (  # noqa: E402  （末尾 import 是刻意的）
     liuyan_skill_definitions,
+    luzhi_skill_definitions,
 )
 from .hero_sp12 import (  # noqa: E402  （末尾 import 是刻意的）
     wangyuanji_skill_definitions,
@@ -6949,6 +6968,10 @@ register_provider(JIE_JIANYING, jie_jianying_provider)
 # 与【八卦阵】/【八阵】同一条 `dodge` 窗口，产物是纯虚拟【闪】。候选侧由声明上的
 # `ProviderWindows.offers` 追加，这里只登记受理（与【蛊惑】/界【渐营】同一姿态）。
 register_provider(WUYI, wuyi_provider)
+# SP武将组8·鲁芝【卫境】（sp8-luzhi 票 01）："当你需要使用【杀】或【闪】时…视为使用"——
+# 被动入口走提供者面（`dodge` + 四扇"使用【杀】"窗口），主动入口是 A 族流水线（同一条
+# 声明，两入口共用 `round_use_counts` 的同一份额度）。产物 = 纯虚拟【闪】/ 普通【杀】。
+register_provider(WEIJING, weijing_provider)
 # 群英包·「锋势」祢衡【舌剑】（qunying 票 05）：两条路的提供者共用一份回调——
 # ① 借刀 / 乱武的"被迫**使用**【杀】"（自己付牌，档 = 武将 0）；
 # ② 【闪】窗口里由**这张【杀】的目标**付牌（跨座位，候选追加在 `active._shejian_dodge_offer`，
@@ -7078,6 +7101,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *sp5_skill_definitions(),
             *sp1_skill_definitions(),
             *liuyan_skill_definitions(),
+            # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】（两个帧外时机钩子 + 手写段机）。
+            # 【卫境】是 A 族（声明住 `active.py` 的 `ACTIVE_SKILLS`），不在这份里。
+            *luzhi_skill_definitions(),
             # sp12-wangyuanji 票 01：SP武将组12·王元姬【谦冲】【尚俭】+ ☆【帷幕】
             # （☆【明哲】在 D 族那一份里）。
             *wangyuanji_skill_definitions(),

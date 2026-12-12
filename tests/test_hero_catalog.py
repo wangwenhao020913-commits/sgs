@@ -507,9 +507,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 377 → 378（武将技 337 → 338；装备 22 不变）。
-    assert len(CATALOG) == 378
+    assert len(CATALOG) == 380
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 338
+    assert len(heroes) == 340
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -612,7 +612,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 337 → 338。
-    assert len(expected) == 338
+    assert len(expected) == 340
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2516,6 +2516,17 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             seats=[SeatSpec(), SeatSpec(hand=(_PROBE_SOURCE_CARD,)), SeatSpec()],
         )
 
+    if skill_id == "hero.lu_zhi.qingzhong":
+        # sp8-luzhi 票 01：【清忠】第 2 条钩子（阶段末交换）还要"本阶段已发动"位——没有实例
+        # 写不进去 ⇒ 合成局面让 ME 持有鲁芝，`index == 1` 时先落那一位（bit 202）。
+        from sgs.skills.hero_sp8 import _mark_qingzhong_pending
+
+        state = _probe_state()
+        state.player(ME).hero = "lu_zhi"
+        if index == 1:
+            _mark_qingzhong_pending(state, ME, pending=True)
+        return state
+
     if skill_id == "hero.wangyuanji.shangjian":
         # sp12-wangyuanji 票 01：【尚俭】的条件读"本回合已失去的牌数"（per-instance 位段），
         # 没有实例时写不进去 ⇒ 合成局面让 ME 持有王元姬，并先记 2 张（体力 3 ⇒ 成立）。
@@ -3416,6 +3427,13 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 targets=(OTHER,),
                 card=state.card(_PROBE_TRICK_CARD),
             ),
+        ),
+        # sp8-luzhi 票 01【清忠】：两条钩子都自校"这是我的出牌阶段"（阶段体帧的 source =
+        # 我）；第 2 条（阶段末交换）另要"本阶段已发动"位（`_probe_state_for` 落位，ME 持有
+        # 鲁芝）。持有者换成座位 2 ⇒ source 对不上 ⇒ 两条都为假。
+        "hero.lu_zhi.qingzhong": (
+            _HookFrame(source=ME),
+            _HookFrame(source=ME),
         ),
         # M6 票 01【刚烈】：受伤的是我、伤害来源是座位 0（活着、不是自己）。
         "hero.xiahoudun.ganglie": (_HookFrame(target=ME, source=0),),
@@ -4735,6 +4753,11 @@ SKILL_SHAPE: dict[str, str] = {
     # sp8-liuyan 票 04：【立牧】从"零步 + 手写选牌"改成**一步选牌**（方片牌的花色白名单）
     # ⇒ A 族 + 非空流水线 = 「主动技能」（与【国色】同一次统一）。
     "hero.liuyan.limu": "主动技能",
+    # sp8-luzhi 票 01：鲁芝【清忠】（两个帧外时机钩子 + 零步流水线）⇒ 「零步技能」格；
+    # 【卫境】（A 族 + 一条座位步流水线 + 提供者面）⇒ 机械谓词落「主动技能」格
+    # （提供者只扣 `flow-backed` 之外的，见 `test_every_shape_has_the_documented_count_and_members`）。
+    "hero.lu_zhi.qingzhong": "零步技能",
+    "hero.lu_zhi.weijing": "主动技能",
     # sp12-wangyuanji 票 01：王元姬四条——
     # 【谦冲】= 锁定技（派生源 + 「出牌阶段开始时」的选项步 + 两条修饰器）⇒ 「锁定技」格
     # （与【崩坏】同一姿态：锁定 + 非空流水线，锁定按**类型**单列一格）；
@@ -5383,7 +5406,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（与标版同一段机）⇒ 主动技能 50 → 51。
-    "主动技能": 51,
+    "主动技能": 52,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -5456,7 +5479,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
-    "零步技能": 79,
+    "零步技能": 80,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -5780,7 +5803,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（主动技能）⇒ 377 → 378。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 378
+    assert len(SKILL_SHAPE) == len(CATALOG) == 380
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -5886,6 +5909,10 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
         # ① 借刀 / 乱武（自己付牌，只在自己出牌阶段内）；② 【闪】窗口里由**这张【杀】的目标**
         # 付牌（跨座位，候选追加走本技能自己的 `CANDIDATES`）。同样按「触发技能」列格。
         "hero.qunying_niheng.shejian",
+        # sp8-luzhi 票 01：鲁芝【卫境】（五扇 USE 窗口的提供者 + A 族主动档）。它没有钩子 /
+        # 接缝 ⇒ `providers` 那一轮被 `active`（flow-backed 主动技）扣掉，形态表按「主动技能」
+        # 列格；提供者入口只是同一份声明的第二条路（与【蛊惑】同姿态）。
+        "hero.lu_zhi.weijing",
     }
 
     multi_round = _shape_members("多轮技能")
@@ -6106,7 +6133,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 【断肠】（锁定技、纯 handler）在步骤语言外 ⇒ 外 157 → 158。
     # shan-dengai 票 01：邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是**零步**）⇒ 内 216 → 219。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】带一步流水线 ⇒ 内 219 → 220。
-    assert len(inside) == 220
+    # sp8-luzhi 票 01：鲁芝【清忠】（零步流水线）/【卫境】（一步座位流水线）都在步骤语言内
+    # ⇒ 内 220 → 222。
+    assert len(inside) == 222
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

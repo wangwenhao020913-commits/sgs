@@ -222,6 +222,11 @@ __all__ = [
     "JIE_JIANYING_FLOW",
     "LIMU",
     "LIMU_FLOW",
+    # sp8-luzhi 票 01：鲁芝【卫境】（主动档 A 族流水线 + 五扇窗口的提供者）。
+    "WEIJING",
+    "WEIJING_FLOW",
+    "WEIJING_PROVIDER_WINDOWS",
+    "weijing_provider",
     "POXI_CARDS",
     "POXI_FLOW",
     # 孙策【制霸】（shanbao-sunce 票 01）：声明 / 流水线 / 两问的选项 id。
@@ -11404,6 +11409,204 @@ _WUYI = ActiveSkill(
 
 
 # ---------------------------------------------------------------------------
+# SP武将组8·鲁芝【卫境】（sp8-luzhi 票 01；用户 2026-12-13 一次签 Q2 / Q5–Q7）
+#
+# 牌面（本地素材逐字 = OL 现行）：
+#
+#     卫境：每轮限一次，当你需要使用【杀】或【闪】时，你可以视为使用一张普通【杀】或【闪】。
+#
+# 读法（票面 §2；逐条都有用户裁定或账本行）：
+#
+# - **Q2 = 「当你需要使用」两个入口都算**：「需要使用 / 打出」这类措辞**一定同时含出牌阶段
+#   主动**（本族流水线）**与被询问时的被动**（提供者面）——一手先例 = 谋刘备【仁德】③
+#   （``active.py`` 那段注释逐字：「② 是**两个入口**…」）。反例 = 祢衡【狂才】（牌面无此措辞
+#   ⇒ 只有主动入口）。两个入口共用**同一个** ``round_use_counts`` 额度。
+# - **Q5 = 主动档只给【杀】**：【闪】在出牌阶段走不通完整使用规则（规则 §17.11：只有被【杀】
+#   要求响应时才"使用"【闪】）⇒ 主动档列出它就是一条死路（与【武翊】Q3 同一条裁定）。
+# - **Q6 = 三扇「打出」窗口一律不接**：【万箭齐发】的「打出【闪】」、【南蛮入侵】/【决斗】的
+#   「打出【杀】」都是 ``RespondMode.PLAY``；牌面写的是「**使用**」⇒ 判据与【武翊】同一句
+#   （``ctx.respond_mode is not None`` ⇒ 闭嘴）。故窗口只声明五扇 ``USE`` 档：
+#   ``dodge`` + 四扇"使用【杀】"（借刀 / 乱武 / 两个挑衅）。
+# - **Q7 = 主动档那张虚拟【杀】吃出牌阶段次数**（``check_count`` 进候选闸门、``start_use``
+#   用缺省 ``counts=True``）：它发生在出牌阶段的空闲时点，故照规则 §16.4 计入次数；被动窗口里
+#   的响应本来就不读出牌阶段次数（W5-04）。
+#
+# 产物（Q6 的账本行同源）：一律**纯虚拟牌**——【闪】或**普通**【杀】（无属性、无花色 / 点数，
+# 不进弃牌堆、【奸雄】拿不到）。借刀类窗口要的是一张**够得着 Bn** 的【杀】，故 ``can_pay``
+# 复用真牌同一条判据 ``forced_use_targets``（与【蛊惑】同一姿态），不凭空造"够不着也能打"。
+# ---------------------------------------------------------------------------
+
+LUZHI = "lu_zhi"
+"""鲁芝的武将 id（数据表 ``heroes.sp8.json`` 的 ``id``）。"""
+
+WEIJING = hero_skill_id(LUZHI, "weijing")
+"""鲁芝【卫境】的全限定技能 id。"""
+
+WEIJING_ROUND_LIMIT = 1
+"""「每轮限一次」：主动档与五扇窗口的被动档**共用**这一个额度。"""
+
+_REQUIREMENT_WEIJING = (
+    "每轮限一次，当你需要使用【杀】或【闪】时，你可以视为使用一张普通【杀】或【闪】。"
+)
+"""【卫境】的牌面逐字（本地素材；``requirement`` 槽位）。"""
+
+_WEIJING_STARTED = "weijing_started"
+"""帧私有：这一次发动已经开出虚拟【杀】（重入不重复 ``start_use``）。"""
+
+
+def _weijing_product(
+    state: GameState, required: str
+) -> CardRef | None:
+    """这一扇窗口要的牌 → 本技能的产物（**纯虚拟牌**）；给不出 ⇒ ``None``。
+
+    - ``required == "dodge"`` ⇒ 纯虚拟【闪】；
+    - ``required`` 是【杀】族（``satisfies_required`` 的族口径）⇒ 纯虚拟**普通**【杀】。
+      属性【杀】（火 / 雷）不在本技能的牌面里：「普通【杀】」是有属性【杀】之外的。
+
+    判据全程走共享闸门 :func:`~sgs.effects.satisfies_required`，不另写"什么牌能当什么牌"。
+    """
+    dodge = virtual_dodge(state)
+    if satisfies_required(dodge, required):
+        return dodge
+    slash = pure_virtual_card(state, "slash")
+    if satisfies_required(slash, required):
+        return slash
+    return None
+
+
+def _weijing_payable(state: GameState, ctx: ModifierContext, required: str) -> bool:
+    """提供者的"付得起"谓词：本轮额度未用 ∧ 产物能当这一问的牌 ∧（借刀类）够得着 Bn。"""
+    if round_skill_uses(state, ctx.subject, ctx.skill_id) >= WEIJING_ROUND_LIMIT:
+        return False
+    if ctx.respond_mode is RespondMode.PLAY:
+        # 「**打出**」窗口不接（Q6）：【万箭齐发】的【闪】与【南蛮】/【决斗】的【杀】与
+        # 【闪】窗口共用 ``CandidateScope.DODGE`` / ``RESPOND``，只能靠 mode 分辨
+        # （与【武翊】`_wuyi_dodge_payable` 同一句判据）。
+        return False
+    product = _weijing_product(state, required)
+    if product is None:
+        return False
+    if ctx.respond_mode is RespondMode.USE and ctx.respond_targets:
+        # 产物是【杀】⇒ "它够不够得着 Bn"是**产物牌**的事实（与真牌候选同一道判据），
+        # 不是窗口形状（与【蛊惑】的 `_guohuo_provider_payable` 逐字同一条）。
+        if not forced_use_targets(
+            state, ctx.subject, product, ctx.respond_targets
+        ):
+            return False
+    return True
+
+
+WEIJING_PROVIDER_WINDOWS = ProviderWindows(
+    # 五扇 `modes=(RespondMode.USE,)` 且要【杀】/【闪】的窗口。三扇「打出」窗口**不接**：
+    # `arrow_barrage`（万箭打出【闪】）/ `barbarian_invasion` / `duel`（打出【杀】）——
+    # 牌面写「使用」，与【武翊】Q3 同一条裁定。
+    # `nullify` / `peach` 要的不是这两张牌，牌名闸门天然排除，故不声明。
+    keys=("dodge", "borrowed_sword", "luanwu", "taoxin", "mou_taoxin"),
+    can_pay=_weijing_payable,
+)
+"""【卫境】的提供者窗口声明（被动入口）。"""
+
+
+def weijing_provider(host: Any, frame: Any, actor: int, timing: Timing) -> Control:
+    """提供者受理：点【卫境】⇒ 交出一张纯虚拟【闪】/ 普通【杀】，扣掉本轮额度。
+
+    与主动档是**同一条声明**的两条路，共用 ``round_use_counts`` 的那一个额度。额度在
+    ``provider_deliver`` **之前**落（只数成功发动）。产物交给窗口自己消费（借刀类由窗口
+    ``start_use`` 打向 Bn），故这里不压帧、不搬牌。
+    """
+    # 惰性 import：`lord_request` 反向依赖 `catalog`（本模块由 catalog 末尾导入），
+    # 模块级 import 会成环（与 `guohuo_provider` / `wuyi_provider` 同一理由）。
+    from .lord_request import provider_deliver, provider_give_up, provider_required
+
+    state = host.state
+    if round_skill_uses(state, actor, WEIJING) >= WEIJING_ROUND_LIMIT:
+        # 候选侧已经按同一条判据挡过；走到这里说明窗口硬派发了一次 ⇒ 零副作用地放弃。
+        provider_give_up(frame)
+        return None
+    product = _weijing_product(state, provider_required(frame))
+    if product is None:
+        provider_give_up(frame)
+        return None
+    mark_round_skill_used(state, actor, WEIJING)
+    provider_deliver(frame, product)
+    return None
+
+
+def _weijing_slash_targets(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """主动档「视为使用一张普通【杀】」的目标池：与真牌**同一条** ``check_targets`` 链。"""
+    del frame, chosen
+    return check_targets(state, owner, pure_virtual_card(state, "slash"))
+
+
+def _weijing_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """主动档的出牌阶段候选：本轮额度未用 ∧ 还出得了【杀】∧ 有合法目标。
+
+    三个闸门都在**候选阶段**判（付不起 / 用不了就不产出），故玩家看不到一条点了会取消的入口。
+    次数闸门读 :func:`~sgs.effects.check_count`（Q7 = 吃出牌阶段次数）。
+    """
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    if round_skill_uses(state, ctx.subject, ctx.skill_id) >= WEIJING_ROUND_LIMIT:
+        return current
+    card = pure_virtual_card(state, "slash")
+    if check_count(state, ctx.subject, card):
+        return current
+    if not check_targets(state, ctx.subject, card):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _weijing_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """主动档的提交点：扣掉本轮额度 → 视为使用一张普通【杀】（纯虚拟牌、无来源）。
+
+    额度在 ``start_use`` **之前**落：这一次使用即使被【闪】抵消也已经用掉（与【武翊】
+    同一读法：只数成功发动）。``counts`` 用缺省 ``True`` ⇒ 照常计入出牌阶段次数（Q7）。
+    """
+    owner = int(frame.data["source"])
+    if frame.data.get(_WEIJING_STARTED):
+        return None
+    target = int(answers["seat"][0])
+    frame.data[_WEIJING_STARTED] = True
+    mark_round_skill_used(host.state, owner, WEIJING)
+    host.start_use(
+        pure_virtual_card(host.state, "slash"),
+        source=owner,
+        targets=(target,),
+        use_timing=Timing.PHASE_PLAY_IDLE,
+    )
+    return None
+
+
+WEIJING_FLOW = SkillFlow(
+    name="weijing",
+    steps=(PickSeats(lo=1, hi=1, pool=_weijing_slash_targets, key="seat"),),
+    effect=_weijing_effect,
+    # 「每轮限一次」由 `round_use_counts` 自己数，不走阶段位（`_USED` 是"出牌阶段限一次"）。
+    once_per_phase=False,
+)
+"""【卫境】主动档的单步流水线：选目标 → 视为使用一张普通【杀】。"""
+
+_WEIJING = ActiveSkill(
+    LUZHI,
+    "weijing",
+    _weijing_offers,
+    flow=WEIJING_FLOW,
+    # 首步是座位步、池由 `check_targets` 保证非空（offers 已判过一遍）⇒ 清单渲得出，翻预发动。
+    preactivated=True,
+    extra_modifiers=(
+        Modifier(ModifierPoint.CANDIDATES, WEIJING_PROVIDER_WINDOWS.offers),
+    ),
+    requirement=_REQUIREMENT_WEIJING,
+    step_requirements={"seat": "选择视为使用【杀】的目标"},
+    # 每轮限一次：`round_limit_present()` 读这一位才会把 `turn_change` 落进记录流。
+    per_round_limit=True,
+)
+"""鲁芝【卫境】的完整声明（主动档 A 族流水线 + 五扇窗口的提供者，同一个技能 id）。"""
+
+
+# ---------------------------------------------------------------------------
 # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16）
 #
 # 牌面（用户 `技能.txt`，逐字）：
@@ -15371,6 +15574,9 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 兵势篇-节包·势赵云【武翊】（bingshi-jie 票 01）：四档一张脸（A 族 + 提供者 +
     # 两个修饰器 + 三条钩子 + 座位标签），见 `_WUYI` 的注释。
     _WUYI,
+    # SP武将组8·鲁芝【卫境】（sp8-luzhi 票 01）：A 族主动 + 提供者（五扇 USE 窗口），
+    # 两个入口共用「每轮限一次」，见 `_WEIJING` 的注释。
+    _WEIJING,
     # 始计篇-智包·神郭嘉（shiji-zhi 票 01）：慧识 / 辉逝 / ☆佐幸。
     _HUISHI,
     _HUI_SHI,

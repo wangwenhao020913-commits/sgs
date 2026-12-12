@@ -496,6 +496,10 @@ def test_the_phase_reset_mask_covers_every_phase_bit_and_nothing_else():
         & (phase_bits | given_bits | huangtian_bits | phase_use_bits | qianxun_cost_bits | runwei_bits)
     ), "制霸的座位段不得与既有阶段位重叠"
 
+    # sp8-luzhi 票 01：鲁芝【清忠】的"本阶段已发动、阶段末要交换"位（bit 202）并列进来。
+    qingzhong_bit = catalog_module._QINGZHONG_PENDING
+    assert qingzhong_bit == 1 << catalog_module._QINGZHONG_SHIFT == 1 << 202
+
     assert (
         catalog_module._PHASE_STATE_MASK
         == phase_bits
@@ -505,6 +509,7 @@ def test_the_phase_reset_mask_covers_every_phase_bit_and_nothing_else():
         | qianxun_cost_bits
         | runwei_bits
         | zhiba_bits
+        | qingzhong_bit
     )
     assert catalog_module._USED_SECOND == active_module._USED_SECOND, (
         "位布局的唯一真源在 catalog；active 只是转发同一个常量"
