@@ -558,18 +558,31 @@ _VIRTUAL_SOURCE_MOVES = "virtual_source_moves"
 
 
 class _PendingMove(NamedTuple):
-    """挂起栈的一项（票 25）：续跑一次 ``MOVE_AFTER`` 需要的四件事。
+    """挂起栈的一项（票 25）：续跑一次 ``MOVE_AFTER`` 需要的五件事。
 
     ``event`` = 这次移动的载荷；``key`` = 它的幂等键；``resume_frame`` = 带钩子询问缓存 /
     效果游标的临时帧；``carrying`` = 原始承载帧（只用于"时机记录去重"的旧语义；帧外移动
-    为 ``None``）。字段用具名元组而不是位置下标，是因为栈里现在可能同时有多层，读错一项
-    就会续跑错层。
+    为 ``None``）；``awaiting`` = 这次派发**压上去、还要等它出栈**的判定帧（见
+    :meth:`Engine._flush_pending_move` 的依赖门控）。字段用具名元组而不是位置下标，是因为
+    栈里现在可能同时有多层，读错一项就会续跑错层。
     """
 
     event: MoveEvent
     key: tuple
     resume_frame: Frame
     carrying: Frame | None
+    awaiting: tuple[Frame, ...] = ()
+
+
+def _judge_frames(frames: list[Frame]) -> tuple[Frame, ...]:
+    """``frames`` 里的判定帧（依赖门控本版只认这一档）。
+
+    只等判定：判定是"**读到结果**"与"**子帧已退出**"分成两件事的典型（判定牌回写在
+    ``judge_finish`` 里，帧要下一次推进才出栈），也是当前唯一会从 ``MOVE_AFTER`` 派发
+    里压出来的子帧（【屯田】）。回复 / 死亡帧的同类问题留给后续票——放开这一层过滤即可，
+    :meth:`Engine._flush_pending_move` 的门控本身不认帧类型。
+    """
+    return tuple(frame for frame in frames if frame.kind is FrameKind.JUDGE)
 
 
 @dataclass(slots=True)
@@ -7010,6 +7023,8 @@ class Engine:
             # （【连营】因此多摸一次牌；票 12 的混合局回归）。
             prior_skill = frame.data.get(RUNNING_SKILL_KEY)
             prior_had_skill = RUNNING_SKILL_KEY in frame.data
+            # 派发前记栈深：派发里压出来的判定帧（【屯田】）就是这条挂起项要等的子帧。
+            stack_before = len(self.stack)
             result = dispatch_move_after(self, dispatch_frame)
             # 挂起时的"这一问归哪条技能"必须**在还原之前**取：``running_skill`` 紧跟着就
             # 被还原成进入前的事实（见 :data:`~sgs.skills.catalog.SUSPENDED_SKILL_KEY`）。
@@ -7041,6 +7056,7 @@ class Engine:
                         key,
                         self._resume_frame(dispatch_frame, event),
                         frame,
+                        _judge_frames(self.stack.frames[stack_before:]),
                     ),
                 )
             else:
@@ -7078,9 +7094,19 @@ class Engine:
         # 服务整次派发，钩子里的摸牌 / 弃牌会在这同一条帧上再派发 MOVE_AFTER；不写范围键，
         # 同一技能第二次触发会命中上一次的答案缓存 → 第二次连"是否发动"都不问。
         transient.data[_DISPATCH_SCOPE] = key
+        stack_before = len(self.stack)
         result = dispatch_move_after(self, transient)
         if result == "stay":
-            self._move_pending.insert(pending_depth, _PendingMove(event, key, transient, None))
+            self._move_pending.insert(
+                pending_depth,
+                _PendingMove(
+                    event,
+                    key,
+                    transient,
+                    None,
+                    _judge_frames(self.stack.frames[stack_before:]),
+                ),
+            )
         return result
 
     @staticmethod
@@ -10714,10 +10740,27 @@ class Engine:
         会变成新挂起的那一项——此时也返回，让更深的一层先跑，当前项留在原位等下一轮。
         两种情形都不会出栈错项。旧实现的单槽会在这一步**丢掉外层**（【连营】的第二座永远
         不摸）。
+
+        **依赖门控**（shan-dengai 评审稿 §3）：续跑帧不在结算栈上，"先把这一帧跑完"那条
+        契约对它不成立——``_step`` 里本方法排在 ``stack.step`` **之前**，判定牌刚回写、
+        ``JUDGE`` 帧还没出栈时续跑，外层就能读到结果并提前动作（【屯田】会把牌置成「田」，
+        `CODING_STANDARDS.md` §3.1）。故这项在派发里压出的判定帧（``awaiting``）还在栈上时
+        **只做让位**：本方法返回，``_step`` 继续推进栈顶；帧出栈并收尾后下一轮再续跑。
         """
         while self._move_pending:
             entry = self._move_pending[-1]
-            event, key, resume_frame, carrying = entry
+            if any(
+                frame is candidate
+                for frame in entry.awaiting
+                for candidate in self.stack.frames
+            ):
+                # 派发压出的判定帧还在栈上：让位，等它出栈（见上文「依赖门控」）。
+                return
+            event = entry.event
+            key = entry.key
+            resume_frame = entry.resume_frame
+            carrying = entry.carrying
+            stack_before = len(self.stack)
             if carrying is not None:
                 if carrying.data.get("_pending_move_timing") != key:
                     self.emit_timing(
@@ -10741,7 +10784,10 @@ class Engine:
                 )
                 self._move_recorded = key
             control = dispatch_move_after(self, resume_frame)
-            if control == "stay" or self._move_pending[-1] is not entry:
+            if control == "stay":
+                self._note_awaiting(entry, stack_before=stack_before)
+                return
+            if self._move_pending[-1] is not entry:
                 return
             if carrying is not None:
                 carrying.data.pop("_pending_move_timing", None)
@@ -10751,6 +10797,24 @@ class Engine:
                     # 挂起那一趟的"进入弃牌堆即止"（feng-yujin 票 03）：派发跑完才清。
                     # 一条操作的全部步骤都要清（票 03：多步操作挂起时只清首条会漏标签）。
                     self._clear_enter_discard_tags(step.cards)
+
+    def _note_awaiting(self, entry: _PendingMove, *, stack_before: int) -> None:
+        """把这次续跑**压出的判定帧**记到挂起项上（依赖门控的另一半，见上文）。
+
+        判定帧不一定在首次派发里压：【屯田】的「是否发动」在首次派发里问，``JUDGE`` 帧
+        却要等应答到达、本方法重入 ``_tuntian_effect`` 时才压——只在建项时记一次会漏掉
+        它，门控就永远不触发（实测：漏记时搬田仍发生在 ``JUDGE`` 出栈之前）。
+
+        按**对象身份**找项（``_PendingMove`` 的字段里有 ``Frame``，相等可能撞另一项；
+        帧本身也可能共用 ``frame_id = 0``），找到就整项替换成带 ``awaiting`` 的新元组。
+        """
+        pushed = _judge_frames(self.stack.frames[stack_before:])
+        if not pushed:
+            return
+        for index, candidate in enumerate(self._move_pending):
+            if candidate is entry:
+                self._move_pending[index] = entry._replace(awaiting=pushed)
+                return
 
     def _step(self) -> None:
         if self.finished:

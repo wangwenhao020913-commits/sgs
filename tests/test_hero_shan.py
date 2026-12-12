@@ -4566,3 +4566,107 @@ def test_tuntian_asks_before_the_counter_nullify_window() -> None:
     assert kinds[declaration + 1] == QueryKind.SKILL_ACTIVATION, (
         "牌离手之后的第一问必须是「失去牌后」，不是反无懈"
     )
+
+
+def test_tuntian_finishes_its_judgment_frame_before_placing_the_field() -> None:
+    """判定帧**出栈之后**才搬到「田」：挂起的 ``MOVE_AFTER`` 不许在子帧收尾前续跑。
+
+    评审稿 §2 / §4（`SGS-挂起恢复与嵌套结算`）：``_step`` 先 ``_flush_pending_move``、
+    后 ``stack.step``，而续跑帧不在栈上 ⇒ 判定牌刚回写、``JUDGE`` 帧还没出栈时，外层
+    就能读到它并提前把牌置为「田」（`CODING_STANDARDS.md` §3.1 的次序要求）。
+
+    判据直接比记录流次序（§4：不 ``sorted()`` / 不去重）：屯田询问一次 → ``JUDGE``
+    压栈一次 → ``JUDGE`` 出栈 → 处理区 → 武将牌一次 → 反无懈窗口。
+    """
+    wuxie = cards_of_type(PACK, "nullify")[0]
+    trick = cards_of_type(PACK, "ex_nihilo")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI, hand=(wuxie,)),
+            SeatSpec(hand=(trick,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(None, wuxie, trick),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    def owner_action(query):
+        if query.kind == QueryKind.RESPOND:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == wuxie:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    return action
+        return None
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if card is not None and card.card_id == trick:
+                return action
+        return None
+
+    players = [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()]
+    _run_until(
+        engine,
+        players,
+        lambda e: e.finished
+        or (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and bool(_tian(e.state))
+        ),
+    )
+
+    records = list(engine.records)
+    activations = [
+        record
+        for record in records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and record.query.skill_id == TUNTIAN
+    ]
+    assert len(activations) == 1, "屯田只问一次（续跑不许重新发问）"
+    pushes = [
+        record
+        for record in records
+        if record.kind == "frame"
+        and record.frame_kind is FrameKind.JUDGE
+        and record.op == "push"
+    ]
+    pops = [
+        record
+        for record in records
+        if record.kind == "frame"
+        and record.frame_kind is FrameKind.JUDGE
+        and record.op == "pop"
+    ]
+    assert len(pushes) == 1, "本次判定只压一张 JUDGE 帧"
+    assert len(pops) == 1, "同一张 JUDGE 帧只出栈一次"
+    placements = [
+        record
+        for record in records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.from_zone.zone is Zone.PROCESSING
+        and record.to_zone.zone is Zone.HERO
+        and record.to_zone.seat == 0
+    ]
+    assert len(placements) == 1, "判定牌从处理区搬到邓艾武将牌上恰好一次"
+    pop, place = pops[0], placements[0]
+    assert pop.seq < place.seq, (
+        "JUDGE 帧还在栈上就把判定牌置成「田」：挂起的 MOVE_AFTER 在子帧收尾前续跑了"
+    )
+    assert any(
+        record.kind == "query"
+        and record.query.kind == QueryKind.RESPOND
+        and record.seq > place.seq
+        for record in records
+    ), "屯田整条链走完才进入反无懈窗口"
