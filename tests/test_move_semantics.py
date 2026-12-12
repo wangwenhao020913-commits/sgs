@@ -171,12 +171,13 @@ def test_staying_inside_my_own_hand_and_equipment_is_not_a_loss() -> None:
 
 def _operation(
     *moves: tuple[CardRef, tuple[Zone, int | None], tuple[Zone, int | None], MoveReason],
+    used: CardRef | None = None,
 ) -> MoveEvent:
-    """造一次带**操作载荷**的 ``MOVE_AFTER`` 派发（票 04：判据读**操作末态**）。
+    """造一次带**操作载荷**的 ``MOVE_AFTER`` 派发（2026-12-19 起判据读**路径**）。
 
     每条 ``(牌, 来源区, 去向区, 原因)`` 是操作里的一条 :class:`MoveStep`；``MoveEvent`` 的
-    七个兼容字段只是**首条**移动（引擎恒这样填，判据不再读它们）。``use_card`` 已删除：
-    "使用装备牌不算失去"现在由"末态仍在自己装备区"自然得出。
+    七个兼容字段只是**首条**移动（引擎恒这样填）。``used`` = 这次操作**用出去的那张牌**
+    （只有使用链带；「使用装备牌不算失去」要认"就是它被当装备用出去"，不是"它本身是装备牌"）。
     """
     steps = tuple(
         MoveStep(
@@ -198,24 +199,29 @@ def _operation(
         owner=first.owner,
         after_holder=first.to_zone.seat,
         actor=ME,
-        operation=MoveOperation(cause=None, actor=ME, moves=steps),
+        operation=MoveOperation(
+            cause=None,
+            actor=ME,
+            moves=steps,
+            used_card_id=None if used is None else used.card_id,
+        ),
     )
 
 
 def test_using_an_equipment_card_is_not_a_loss() -> None:
-    """**使用装备牌不算失去**（2026-12-08 专有规则；票 04 起判据 = **操作末态**）。
+    """**使用装备牌不算失去**（2026-12-19 起判据 = **路径 + 落点声明**）。
 
-    使用装备牌的真实链是「手牌 → 处理区 → 使用者的装备区」：处理区只是途经点，操作结束时
-    牌仍在**其装备区** ⇒ 不算失去。只按第一跳的去向判，每一次上装备都会被算成失去——润微
-    的 X 因此被提前凑满（实机报障：3 件装备 + 1 次顶替 + 1 次重铸 = 5 ≥ X = 4）。
-
-    票 04 删掉了 ``MoveEvent.use_card`` 这条特判：整条使用链是**一个操作**，两条移动的
-    末态（装备区）自己回答了这个问题。
+    使用装备牌的真实链是「手牌 → 处理区 → 使用者的装备区」：牌**离手那一刻**就该判"算不算
+    失去"（失去牌后的派发也在那一刻，见 `use_choose_target`），故判据读
+    ``MoveOperation.used_card_id`` + ``CardBehavior.final_zone``：**就是这张牌被当装备用
+    出去** ⇒ 不算失去。只按第一跳的去向判、又不认"被使用的那张牌"，每一次上装备都会被算成
+    失去——润微的 X 因此被提前凑满（实机报障：3 件装备 + 1 次顶替 + 1 次重铸 = 5 ≥ X = 4）。
     """
     armor = CardRef(card_id=201, type="eight_diagrams", name="八卦阵", slot=SlotKind.ARMOR)
     used = _operation(
         (armor, (Zone.HAND, ME), (Zone.PROCESSING, None), MoveReason.USE),
         (armor, (Zone.PROCESSING, None), (Zone.EQUIP, ME), MoveReason.PUT),
+        used=armor,
     )
     assert not loses_card(used, ME), "使用装备牌：操作末态在自己的装备区 ⇒ 不算失去"
     assert lost_cards(used, ME) == ()
@@ -262,6 +268,7 @@ def test_replacing_an_equipment_loses_the_old_card_in_the_same_operation() -> No
         (new, (Zone.HAND, ME), (Zone.PROCESSING, None), MoveReason.USE),
         (old, (Zone.EQUIP, ME), (Zone.DISCARD, None), MoveReason.LOSE),
         (new, (Zone.PROCESSING, None), (Zone.EQUIP, ME), MoveReason.PUT),
+        used=new,
     )
     assert lost_cards(event, ME) == (old,), "顶替的旧装备算失去；新装备的末态在装备区"
     assert loses_card(event, ME)

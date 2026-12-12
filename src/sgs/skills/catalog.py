@@ -3021,6 +3021,22 @@ JUDGE_TERMINATED_KEY = "judge_terminated"
 """
 
 
+JUDGE_INITIATOR_KEY = "_judge_initiator_frame"
+"""帧私有槽名：判定帧里**发起这次判定的那条帧本身**（shan-dengai 票 01 的框架票）。
+
+为什么要有它：判定的后果（``skill_result`` / :data:`SKILL_JUDGMENT_CARD_KEY` /
+``judge_terminated``）要写回**发起帧的帧私有数据**，而
+:meth:`~sgs.engine.Engine._judgment_initiator` 原来只有两条找法——栈上按 ``frame_id``、
+``_turn_data`` 里按 ``frame_id + RUNNING_SKILL_KEY``。**第三类发起帧两条都覆盖不到**：
+``MOVE_AFTER`` 钩子先问「是否发动」而挂起后，续跑用的是一条 ``frame_id = 0``、
+既不压栈也不进 ``_turn_data`` 的临时帧（``Engine._resume_frame``，坐标是冻结基准，
+不能给它真 id）。故 `open_skill_judgment` 在这里留一份**直引**，收尾时前两条都找不到才用它。
+
+纪律：**帧私有**（不进记录流 / 不进快照 / 不进解析缓存键）；只在 JUDGE 帧上出现，
+键名以 ``_`` 开头（与 ``_pending_move_timing`` 一类"引擎内部槽"同档）。
+"""
+
+
 def judgment_terminated(frame: Any) -> bool:
     """本帧发起的判定是否被终止（终止 ⇒ 不读结果、直接收尾）。
 

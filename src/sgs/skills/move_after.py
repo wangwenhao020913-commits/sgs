@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sgs.data import Color, SkillType, card_category, hero_skill_id
-from sgs.effects import CarrierKind, locate
+from sgs.effects import CarrierKind, FinalZone, behavior_for, locate
 from sgs.resolution import Control
 from sgs.state import (
     Cause,
@@ -295,6 +295,15 @@ class MoveOperation:
     cause: Cause | None
     actor: int | None
     moves: tuple[MoveStep, ...]
+    used_card_id: int | None = None
+    """**这次操作用出的那张牌**的 id（2026-12-19 的加法：判「使用装备牌」用）。
+
+    只有使用链的承载帧带 ``card``；其余操作这里是 ``None``。它只服务
+    :func:`_loss_sources_seat` 的一条例外——「使用**装备牌**不算失去」要认"这张牌就是
+    被当装备用出去的那张"，而不是"这张牌本身是装备牌"（把红装备当【杀】用出去的
+    【武圣】照算失去）。帧私有，不进记录流。
+    """
+
     facts: tuple[CharacterDelta, ...] = ()
     """**按角色（uid）、按区**的得失事实（票 06；缺省 ``()`` = 手工构造的载荷没有定格）。
 
@@ -608,11 +617,13 @@ def _loss_sources(
     event: MoveEvent | None, seat: int
 ) -> tuple[tuple[CardRef, MoveStep], ...]:
     """这条操作对 ``seat`` 构成的每一次「失去」（见 :func:`_loss_sources_seat`）。"""
-    return _loss_sources_seat(operation_steps(event), seat)
+    operation = event.operation if event is not None else None
+    used_card_id = operation.used_card_id if operation is not None else None
+    return _loss_sources_seat(operation_steps(event), seat, used_card_id=used_card_id)
 
 
 def _loss_sources_seat(
-    steps: tuple[MoveStep, ...], seat: int
+    steps: tuple[MoveStep, ...], seat: int, *, used_card_id: int | None = None
 ) -> tuple[tuple[CardRef, MoveStep], ...]:
     """这条操作对 ``seat`` 构成的每一次「失去」：``(牌, 它离开手牌 / 装备区的那一步)``。
 
@@ -633,11 +644,6 @@ def _loss_sources_seat(
     """
     if not steps:
         return ()
-    # 每张牌在这条操作里的**末态**（含它的最后一步的 to_zone）。
-    final: dict[int, ZoneRef] = {}
-    for step in steps:
-        for card in step.cards:
-            final[card.card_id] = step.to_zone
     found: list[tuple[CardRef, MoveStep]] = []
     seen: set[int] = set()
     for step in steps:
@@ -648,12 +654,35 @@ def _loss_sources_seat(
         for card in step.cards:
             if card.card_id in seen:
                 continue
-            seen.add(card.card_id)
-            end = final.get(card.card_id, step.to_zone)
-            if end.seat == seat and end.zone in (Zone.HAND, Zone.EQUIP):
+            # ① 目的地仍是**自己**的手牌区 / 装备区 ⇒ 不算（上装备、装备收回手牌、区内重排）。
+            if step.to_zone.seat == seat and step.to_zone.zone in (
+                Zone.HAND,
+                Zone.EQUIP,
+            ):
                 continue
+            # ② **使用装备牌**：手牌 → 处理区 → 自己的装备区。牌**离手那一刻**就该判"算不算
+            # 失去"，而"不算"的判据读**落点声明**（`CardBehavior.final_zone`），不是等操作
+            # 末态（2026-12-19 用户裁定：操作末态是当年上装备还借道处理区时打的补丁，
+            # 结构补全后废弃）。
+            if (
+                step.reason is MoveReason.USE
+                and used_card_id == card.card_id
+                and _lands_in_own_equip(card)
+            ):
+                seen.add(card.card_id)
+                continue
+            seen.add(card.card_id)
             found.append((card, step))
     return tuple(found)
+
+
+def _lands_in_own_equip(card: CardRef) -> bool:
+    """这张牌**用完之后**的落点是不是"使用者的装备区"（`final_zone = EQUIP` 的牌）。
+
+    只服务「使用装备牌不算失去」这一条：读的是行为表的**声明**（结构事实），不是牌名 /
+    牌类别的特判。
+    """
+    return behavior_for(card).final_zone is FinalZone.EQUIP
 
 
 def lost_cards(
@@ -672,28 +701,26 @@ def lost_cards(
 
 
 def loses_card(event: MoveEvent | None, seat: int) -> bool:
-    """这条操作对 ``seat`` 算不算有**失去牌**（票 24 的唯一判据；票 04 起读**操作末态**）。
+    """这条操作对 ``seat`` 算不算有**失去牌**（票 24 的唯一判据；**2026-12-19 起读路径**）。
 
-    **2026-12-08 用户裁定的专有规则**：失去牌 ≠ 离开手牌 ∪ 离开装备区，而是 **一次操作
-    结束后，牌不在「其手牌区和装备区」**。故：
+    **判据 = 路径**（用户 2026-12-19 裁定：`操作末态` 那版是"上装备还借道处理区"时期打的
+    补丁，结构补全后废弃）：牌从 ``seat`` 的手牌区 / 装备区**离开**、且那一步的目的地不是
+    ``seat`` 自己的手牌区 / 装备区 ⇒ 算失去。故：
 
     - 手牌 → **自己的**装备区（上装备）、装备区 → **自己的**手牌、自己区内的重排
-      **都不算**失去；
-    - **使用装备牌**也不算：整条使用链是一个操作，处理区只是途经点，**末态仍在其装备区**
-      （票 04 删掉了 `MoveEvent.use_card` 的特判，这是末态读法的自然结论）；
-    - 手牌 / 装备区 → 弃牌堆 / 处理区 / 牌堆 / 判定区 / 武将牌上 / **别人的**手牌或
-      装备区，照算（「交给别人的手牌也算失去」仍是 Q2 的既有裁定）；**使用 / 打出
-      非装备牌**（杀 / 闪 / 锦囊，最终进弃牌堆 / 判定区）同样照算——【明哲】牌面
-      「因使用、打出或弃置而失去」读的就是这一档（唯一差别：使用**装备牌**不再触发它，
-      因为那张牌末态在自己的装备区）；
+      **都不算**（目的地仍在自己这两区）；
+    - **使用装备牌**（手牌 → 处理区 → 自己的装备区）**不算**——判据读**落点声明**
+      （``CardBehavior.final_zone = EQUIP``，:func:`_lands_in_own_equip`），**不**等操作末态；
+      这正是旧版补丁要解决的那一条，现在由结构事实回答；
+    - 手牌 / 装备区 → 处理区 / 弃牌堆 / 牌堆 / 判定区 / 武将牌上 / **别人的**手牌或
+      装备区，**照算**（「交给别人的手牌也算失去」Q2 的既有裁定；**使用 / 打出非装备牌**
+      同样算——牌离手的那一刻就成立，这是【明哲】/【连营】/【屯田】一类的时点）；
     - 判定区、武将牌上、处理区的判定牌离开不算（Q4 / Q5，来源侧不变）。
 
-    **一张牌一次**：一次操作的每一次失去都按**张**计（:func:`lost_cards`），故跨区的两张
-    是"一次性失去 2 张"（spec §4 验收 5）。
+    **一张牌一次**：:func:`_loss_sources_seat` 按牌去重，故跨区的两张是"一次性失去 2 张"。
 
-    用户原话（2026-12-08）：「失去牌这个概念很特殊，失去牌不等于失去手牌∪失去装备区的牌，
-    而是指角色的牌移动到除其手牌区和装备区外的区域。也就是自己上装备不算失去」。
-    账本行 = `开发文档/06` §5.53。**偏差**：旧口径「从装备区离开一律算失去」被本条取代。
+    账本：`开发文档/06` §5.53 的**判据版**由本条取代（派发时点 = 牌离手那一刻，
+    `use_choose_target` 里 `end_operation`；不再等整条使用链结算完）。
     """
     return bool(lost_cards(event, seat))
 

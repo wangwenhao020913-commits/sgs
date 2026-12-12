@@ -98,6 +98,7 @@ from sgs.skills import (
     RUNNING_SKILL_KEY,
     SUSPENDED_SKILL_KEY,
     SEAT_PREFIX,
+    JUDGE_INITIATOR_KEY,
     SKILL_JUDGMENT_CARD_KEY,
     SKILL_SOURCE_OWNER_KEY,
     STATE_CHANGE_KEY,
@@ -5664,6 +5665,11 @@ class Engine:
             "after": "after_skill_judgment",
             "skill_id": skill_id,
             "activation_parent": frame.frame_id,
+            # shan-dengai 票 01 的框架票：**发起帧的直引**。`activation_parent` 只够栈上的帧与
+            # `_turn_data` 里的阶段体帧；钩子的续跑临时帧（`frame_id = 0`、不压栈、不进
+            # `_turn_data`）两条都找不到（首个载体 = 邓艾【屯田】，MOVE_AFTER 钩子里开判定）。
+            # 帧私有：不进记录流、不进快照、不进解析缓存键。
+            JUDGE_INITIATOR_KEY: frame,
         }
         if keep_card:
             # 帧私有键：不进记录流（回放按同一条技能动作重跑即可重建）。
@@ -5671,11 +5677,13 @@ class Engine:
         self.push_frame(FrameKind.JUDGE, data, timing=Timing.JUDGE_ON)
 
     def _judgment_initiator(self, frame: Frame) -> Frame | None:
-        """判定帧的**发起帧**：栈上的结算 / 钩子帧，或住在 ``_turn_data`` 的帧外阶段体帧。
+        """判定帧的**发起帧**：栈上的结算 / 钩子帧、``_turn_data`` 里的阶段体帧、或直引。
 
-        两种身份来源见 :meth:`note_skill_judgment`：``activation_parent`` 命中栈上的帧；
+        三种身份来源见 :meth:`note_skill_judgment`：``activation_parent`` 命中栈上的帧；
         否则用 ``skill_id`` 与 ``RUNNING_SKILL_KEY`` 对上不压栈的阶段体帧
-        （【洛神】/【双雄】那种"阶段体里发判定"的形状）。
+        （【洛神】/【双雄】那种"阶段体里发判定"的形状）；都不中才用
+        :data:`~sgs.skills.JUDGE_INITIATOR_KEY` 那份直引（钩子续跑帧那种"两条都够不着"
+        的发起帧，首个载体 = 邓艾【屯田】，shan-dengai 票 01）。
         """
         parent_id = frame.data.get("activation_parent")
         for candidate in reversed(self.stack.frames):
@@ -5689,6 +5697,9 @@ class Engine:
                 and value.data.get(RUNNING_SKILL_KEY) == skill_id
             ):
                 return value
+        initiator = frame.data.get(JUDGE_INITIATOR_KEY)
+        if isinstance(initiator, Frame):
+            return initiator
         return None
 
     def note_skill_judgment(self, frame: Frame) -> None:
@@ -6773,6 +6784,12 @@ class Engine:
                 cause=cursor.cause,
                 actor=cursor.actor,
                 moves=tuple(cursor.steps),
+                # 使用链的承载帧带 `card`（被使用的那张）；其余操作这里是 None。
+                used_card_id=(
+                    getattr(frame.data.get("card"), "card_id", None)
+                    if frame is not None
+                    else None
+                ),
                 facts=character_deltas(self.state, tuple(cursor.steps)),
             ),
         )

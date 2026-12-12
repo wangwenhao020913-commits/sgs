@@ -590,7 +590,23 @@ def use_choose_target(host: FrameHost, frame: Frame) -> Control:
     host.begin_operation(None, frame.data["source"], frame=frame)
     # 实体牌离开手牌、进入处理区：发生在 L4.1 与 L4.2 之间（票 07 §3）。
     # 返回值必须透传：这次移动的"失去后"钩子可以在这里提问。
-    return host.move_used_card_to_processing(frame)
+    control = host.move_used_card_to_processing(frame)
+    if control is not None:
+        return control
+    # **「失去牌后」在牌离手的那一刻派发**（用户 2026-12-19 裁定）：不等到整条使用链
+    # （含闪窗口 / 无懈链 / 反无懈）结算完。`操作末态` 那一版是"上装备还借道处理区"时期
+    # 打的补丁，判据已改读路径（`move_after.loses_card`），故这里可以当场关操作、当场派发。
+    #
+    # **装备牌例外**：它的"失去"要看**顶替**（旧装备 → 弃牌堆，那次失去发生在新装备落位
+    # 那一刻），整条操作必须保持到 `use_after_end` 才派发（一次操作 = 一次派发，【枭姬】的
+    # 选先面靠它）。装备牌本身不算失去（`used_card_id` + `final_zone` 判据），故这里等一等
+    # 不会漏掉任何"牌离手"的时点。
+    if behavior_for(frame.data["card"]).final_zone is not FinalZone.EQUIP:
+        # 收尾落点（处理区 → 弃牌堆）随后由 `use_after_end` 自己开一条操作并派发——读"进弃牌堆
+        # 那一步"的钩子（界孙坚【应援】一类"使用后"）靠它；失去牌类在这里读到的已是 false
+        # （来源是处理区），故不会二次触发。
+        return host.end_operation(frame=frame)
+    return None
 
 
 def use_on_use(host: FrameHost, frame: Frame) -> Control:
