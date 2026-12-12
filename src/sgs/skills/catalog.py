@@ -1599,6 +1599,15 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
     """
     if instance.source.source_suppressed:
         return True
+    # ``SELF``（sp2-zhugeke 票 03；牌面「此技能失效 / 你本回合不能再发动此技能」）：逐技能档，
+    # **不按锁定与否**过滤，也**不**受下面那张"来源免疫"表的限制——"这张技能不成立"与"它是
+    # 装备 / 标记 / 遗物带来的"无关。记录上的 ``skill_id`` 此刻既是被失效的那一条。
+    if any(
+        record.predicate is SkillSuppressionPredicate.SELF
+        and record.skill_id == instance.skill_id
+        for record in player.suppressed_skills
+    ):
+        return True
     source = instance.source.kind
     if source in _NEVER_SUPPRESSED_SOURCES:
         return False

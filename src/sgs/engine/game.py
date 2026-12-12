@@ -218,6 +218,7 @@ from sgs.state import (
     SkillLoseDelta,
     SkillSuppressDelta,
     SkillSuppression,
+    SkillSuppressionPredicate,
     SkillSuppressionScope,
     Slot,
     SlotKind,
@@ -9012,33 +9013,48 @@ class Engine:
         frame: Frame | None = None,
         scope: SkillSuppressionScope = SkillSuppressionScope.TURN,
         sticky: bool = False,
+        predicate: SkillSuppressionPredicate = SkillSuppressionPredicate.ALL_NON_LOCKED,
     ) -> bool:
         """给一个座位加一条**失效**记录并落一条 ``skill_suppress``（M6 票 04 的唯一写入口）。
 
-        失效 = 实例**还在**、但被座位级谓词挡在解析之外（`GLOSSARY.md`「技能失效」）：
-        失效率不逐技能展开，故一条记录覆盖该座位此刻与**此后获得**的全部非锁定**武将**
-        技能；装备牌 / 虚拟装备带来的技能不失效（用户裁定，票 09）。锁定技不受影响。
-        ``skill_id`` 是**施加者**（【义绝】/【铁骑】/【霆威】），不是被挡的技能。
+        失效 = 实例**还在**、但被谓词挡在解析之外（`GLOSSARY.md`「技能失效」）。
+        ``skill_id`` 是**施加者**（【义绝】/【铁骑】/【霆威】/自己）。
         作用域 ``TURN`` = 本回合，回合末由 :meth:`_clear_turn_effects` 清掉并落一条
         ``suppressed=False``；``UNTIL_BLACK_DISCARD``（feng-guanyu 票 05）= 本回合内，
         另有"有黑色牌进入弃牌堆即解除"的**提前**到期（:meth:`_flush_expired_suppressions`）。
         ``UNTIL_OWN_TURN_END``（shiji-yong-shenmachao 票 02）= 撑到**该座位自己的下个回合
         末**；``sticky=True`` 表示施加时它正是当前回合角色 ⇒ **本次**回合末先跳过一次
         （"下个回合"还在后面），由回合末的清理把这一位翻回 ``False``。
-        返回值 = 状态真的变了吗（同一 ``(skill_id, scope)`` 已在 ⇒ 不重复落）。
+
+        ``predicate``（sp2-zhugeke 票 03）缺省 = ``ALL_NON_LOCKED``（"其所有非锁定技失效"，
+        既有四条施加者的行为与记录**逐字节不变**）；``SELF`` = 牌面「此技能失效」：只挡
+        ``skill_id`` 这**一条**实例（自己让自己失效），不按锁定与否过滤。
+
+        返回值 = 状态真的变了吗（同一 ``(skill_id, scope, predicate)`` 已在 ⇒ 不重复落）。
         """
         player = self.state.player(seat)
         if any(
-            record.skill_id == skill_id and record.scope is scope
+            record.skill_id == skill_id
+            and record.scope is scope
+            and record.predicate is predicate
             for record in player.suppressed_skills
         ):
             return False
         player.suppressed_skills.append(
-            SkillSuppression(skill_id=skill_id, scope=scope, sticky=bool(sticky))
+            SkillSuppression(
+                skill_id=skill_id,
+                scope=scope,
+                predicate=predicate,
+                sticky=bool(sticky),
+            )
         )
         self.emit_delta(
             SkillSuppressDelta(
-                seat=seat, skill_id=skill_id, suppressed=True, scope=scope
+                seat=seat,
+                skill_id=skill_id,
+                suppressed=True,
+                scope=scope,
+                predicate=predicate,
             ),
             frame_id=(frame.frame_id if frame is not None else 0),
             depth=self.stack.depth,
