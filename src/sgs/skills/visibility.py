@@ -62,6 +62,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "equip.axe": {"card": StepVisibility.PUBLIC},
     "equip.green_dragon_blade": {"card": StepVisibility.PUBLIC},
     "equip.qilin_bow": {"card": StepVisibility.PUBLIC},
+    # shan-caiwenji 票 03：蔡文姬【悲歌】的成本步（弃置一张自己的牌，进弃牌堆 ⇒ 公开）。
+    # **只登记流水线叶子步骤**：♣ 分支的 `discard`（伤害来源弃两张）是**手写询问**、不在
+    # `SkillFlow` 里，登记了就是"幽灵登记"（`tests/test_visibility_table.py` 第 2 条）。
+    "hero.caiwenji.bange": {"card": StepVisibility.PUBLIC},
     "hero.caopi_mobile.fangzhu": {"seat": StepVisibility.PUBLIC},
     "hero.caozhen_mobile.sidi": {"card": StepVisibility.PUBLIC},
     # 背水批·票 01：陈武董袭【毅烈】（选项步，闭集恒公开）/【奋命】（座位步，公开）。

@@ -112,6 +112,28 @@
           "granted_by": "hunzi"
         }
       ]
+    },
+    {
+      "id": "caiwenji",
+      "name": "蔡文姬",
+      "true_name": "蔡文姬",
+      "kingdom": "qun",
+      "gender": "female",
+      "hp_max": 3,
+      "version": "shan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "bange",
+          "name": "悲歌",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "duanchang",
+          "name": "断肠",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

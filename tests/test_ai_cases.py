@@ -6692,3 +6692,71 @@ def test_duwu_finishes_a_one_hp_enemy_but_never_overpays():
         isinstance(action, ActivateSkill) and action.skill_id == DUWU
         for action in legal_actions_for(tight, 0, QueryKind.PLAY_PHASE, answers_seq=1)
     ), "X = 3 > 我的 2 张牌 ⇒ 这个目标不进池，黩武不该出现"
+
+
+# ---------------------------------------------------------------------------
+# 神话再临-山包·蔡文姬【悲歌】（shan-caiwenji 票 03）：AI 在**别人**挨【杀】时也要发动
+# ---------------------------------------------------------------------------
+
+BANGE_SKILL = "hero.caiwenji.bange"
+
+
+def test_bange_ai_discards_a_card_for_someone_elses_slash_damage():
+    """C 类：挨打的不是 AI、也不一定是敌人，AI 仍该发动——四种花色结局对它都不亏。
+
+    构造：座位 0 = 蔡文姬（AI，手里一张【闪】当成本）、座位 1 = 挨【杀】的那位（反贼，
+    2 血）、座位 2/3 = 其余座位。判据 = 真询问（``SKILL_ACTIVATION``）由 AI 应答，且它把
+    **成本牌**填进清单（``picks``）——分值来自 `SKILL_VALUES` 的常量档（2.5 > Pass）。
+    """
+    from sgs.effects import DamageNature
+
+    dodge = cards_of_type(PACK, "dodge")[0]
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="caiwenji", hp=3, hp_max=3, identity=Identity.LORD, hand=(dodge,)
+            ),
+            SeatSpec(identity=Identity.REBEL, hp=2, hp_max=4),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, dodge, slash),
+        processing=(slash,),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (1,),
+            "card": state.card(slash),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": state.card(slash),
+            "nature": DamageNature.NORMAL,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "这一问发给技能持有者"
+    assert query.skill_id == BANGE_SKILL
+
+    action = ai.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == BANGE_SKILL, (
+        f"有牌可弃 ⇒ AI 应当发动；实得 {action!r}"
+    )
+    assert action.picks == (dodge,), "成本牌由 AI 从清单里填"

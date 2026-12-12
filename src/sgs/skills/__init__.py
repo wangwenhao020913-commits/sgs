@@ -257,6 +257,11 @@ from .hero_sp12 import (
     shangjian_lost_count,
     yizan_activation_count,
 )
+# 神话再临-山包·蔡文姬（shan-caiwenji 票 03）：接入层的座位标签「断肠」读的是**引擎侧的
+# 标记事实**（``Player.markers`` 里那枚无效果的标记），标签的键与标记名都**必须**经本入口
+# 导出——`tools/sgs_web/` 不许深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面
+# `hero_sp12` 的那组公开读口。
+from .hero_shan import DUANCHANG, DUANCHANG_MARKER
 from .flow import (
     MATCH_SUBJECT_KEY,
     FREE_SPLIT,

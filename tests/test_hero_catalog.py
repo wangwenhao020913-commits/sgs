@@ -506,9 +506,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
-    assert len(CATALOG) == 372
+    assert len(CATALOG) == 374
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 332
+    assert len(heroes) == 334
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -610,7 +610,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
-    assert len(expected) == 332
+    assert len(expected) == 334
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -3106,6 +3106,11 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME),
         ),
         "hero.zuoci.xinsheng": (_HookFrame(target=ME),),
+        # shan-caiwenji 票 03：蔡文姬【断肠】「当你死亡时」——正面对照 = 死的是持有者
+        # （``target`` = ME）∧ 有一个存活的 ``killer``（座位 0）；把``hook_owner`` 换成
+        # 座位 2 后 ``target`` 就不再是"我" ⇒ 条件假。【悲歌】的条件**不关于持有者**
+        # ⇒ 在豁免表里（`EXEMPT_OWNER_SELF_CHECK`），不在这张正表。
+        "hero.caiwenji.duanchang": (_HookFrame(target=ME, killer=0),),
         # yijiang-2013-manchong-caochong 票 01：满宠【御策】——受伤者是我（target=ME）、来源是
         # 座位 0（存活）、我手里有牌可展示（正面对照局面见 ``_probe_state_for``）。
         "hero.manchong.yuce": (_HookFrame(target=ME, source=0),),
@@ -4402,6 +4407,14 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "最少）、『翻面过』住在**本技能自己的位段**；换成别人当持有者等于换成别人的觉醒实例。"
         "四条件的逐条正 / 反断言（含并列最少）见 `tests/test_hero_feng_simayi.py`"
     ),
+    "hero.caiwenji.bange": (
+        "shan-caiwenji 票 03（用户 2026-12-19 签）【悲歌】的 `DAMAGE_AFTER_TAKE` 条件 = "
+        "「伤害的渠道牌是【杀】族」∧「自己有牌可弃」——关于**这张伤害牌的牌族**与**全场任何"
+        "角色的受伤**（「一名角色」含自己），不关于持有者；持有者身份只决定成本步问谁。"
+        "换成别人当持有者后条件照样成立（任何有牌的玩家都要响应别人的【杀】伤害），"
+        "没有『我』可自校（与【仁心】/【霜怀】同一类『不关于我』）。正 / 反两面见 "
+        "`tests/test_hero_shan.py`（`【杀】族受伤触发` / 锦囊伤害不触发 / 自己挨打也触发）"
+    ),
 }
 """**豁免表**：技能 id → "为什么它的条件不需要持有者判据"。
 
@@ -4464,6 +4477,9 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.feng_simayi.yingshi",
         "hero.feng_simayi.fengzang",
         "hero.feng_simayi.fuchao",
+        # shan-caiwenji 票 03：蔡文姬【悲歌】的条件关于**这张伤害牌的牌族**与**全场任何角色
+        # 的受伤**（「一名角色」含自己），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
+        "hero.caiwenji.bange",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
     for skill_id, reason in EXEMPT_OWNER_SELF_CHECK.items():
         assert reason.strip(), f"{skill_id} 的豁免理由不能为空"
@@ -5277,6 +5293,12 @@ SKILL_SHAPE: dict[str, str] = {
     # sp10-zhangyi 票 01：张翼【执义】= 锁定技 + 三条簿记钩子 + 一条结束阶段流水线
     # （选项 → 牌名；形态表按**类型**归「锁定技」格，与【崩坏】/【勤政】同一姿态）。
     "hero.zhangyi.zhiyi": "锁定技",
+    # shan-caiwenji 票 03：神话再临-山包·蔡文姬两条——
+    # 【悲歌】= `DAMAGE_AFTER_TAKE` 钩子 + 一步选牌流水线（判定与四花色住 effect）⇒
+    # 「触发技能」（与【御策】/【仁心】同格）；【断肠】= 锁定技 + 零询问纯 handler
+    # （无流水线）⇒ 形态表按**类型**归「锁定技」格（与【武魂】② /【狂骨】同姿态）。
+    "hero.caiwenji.bange": "触发技能",
+    "hero.caiwenji.duanchang": "锁定技",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -5351,7 +5373,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp1-xiahouba 票 01：夏侯霸 ☆【神速】⇒ 57 → 58。
     # sp2-zhugeke 票 01：诸葛恪移动版【黩武】（A 族座位步流水线 + `NEAR_DEATH_AFTER` 强制段）
     # ⇒ 65 → 66。
-    "触发技能": 66,
+    # shan-caiwenji 票 03：蔡文姬【悲歌】（`DAMAGE_AFTER_TAKE` 钩子 + 一步选牌流水线）
+    # ⇒ 66 → 67。
+    "触发技能": 67,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5456,7 +5480,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp12-wangyuanji 票 01：王元姬【谦冲】/【尚俭】/ ☆【帷幕】三条锁定技 ⇒ 79 → 82。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技 + 结束阶段流水线）⇒ 82 → 83。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 83 → 85。
-    "锁定技": 85,
+    # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技 + 零询问纯 handler，无流水线）⇒ 85 → 86。
+    "锁定技": 86,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5711,7 +5736,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 372
+    assert len(SKILL_SHAPE) == len(CATALOG) == 374
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6033,13 +6058,16 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 形态表单列在步骤语言外 ⇒ 内 198 不变、外 140 → 142。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（零步流水线）在步骤语言内 ⇒ 内 212 → 213；
     # 【谦冲】/【尚俭】/ ☆【帷幕】按形态表单列（锁定技 / 纯修饰器）⇒ 外 149 → 152。
-    assert len(inside) == 215
+    # shan-caiwenji 票 03：蔡文姬【悲歌】（一步流水线）在步骤语言内 ⇒ 内 215 → 216；
+    # 【断肠】（锁定技、纯 handler）在步骤语言外 ⇒ 外 157 → 158。
+    assert len(inside) == 216
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
     # sp10-zhangyi 票 01：张翼【执义】按形态表单列（锁定技 + 流水线）⇒ 外 153 → 154。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 外 154 → 156。
-    assert len(outside) == 157
+    # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技、无流水线）⇒ 外 157 → 158。
+    assert len(outside) == 158
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

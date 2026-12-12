@@ -129,12 +129,18 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 复核 = 基线 worktree（`git archive HEAD` 到仓外目录）与新树各跑一遍本批，逐行 diff
 # （做法与 shan-shenzhaoyun 票 09 那条同形：都是"读到的证据面"变了，不是提取层漂移）。
 # `59406159…` → `963801ec…`。
+# shan-caiwenji 票 03（名录改动 + 一条 `SKILL_VALUES`）：神话再临-山包·蔡文姬进启用池
+# （真名 107 → 108、版本 163 → 164）⇒ 8 个固定种子的配将面换人；另新增一条
+# `SKILL_VALUES["hero.caiwenji.bange"]`（常量 2.5）⇒ 决策轨迹也跟着变。摘要按
+# shanbao-sunce 批同一做法重录为 `ae356dd2…`。**特征提取一行未改**（`src/sgs/agents/features.py`
+# 零 diff；`violations` / `linear_breaks` / `position_instability` 全零；逐项 breakdown 与
+# A / C 键形状仍对得上）。
 # **同票的补正（两段派发）不改变本摘要**：交换的「失去段 / 获得段各派发一次」（用户
 # 2026-12-12 的连营口径）在这四局里没有 MOVE_AFTER 提供者参与那两次交换（7011 的两次
 # 交换发生时场上没有 MOVE_AFTER 钩子）⇒ 记录条数与坐标不受影响，帧与上一条**逐字节相同**
 # （`963801ec…` 不变）。复核：同一批逐行 diff，7008 / 7009 / 7010 三局记录流**逐字节相同**，
 # 7011 只有两处 4×`card_move` → 1×`hand_swap`。
-FRAME_DIGEST = "8c445ce6b93e5ece7cdc06681ca706e1cfe2d108c442011a93a9310e02ef7073"
+FRAME_DIGEST = "ae356dd235e1e90476a63f1321ae97c38b52c4fe88c5bc0e7e7bb4351a9704b7"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **bingshi-shi-lusu 票 07 的重录**：同一时点的候选合成**一张面**之后，固定批次的询问序列

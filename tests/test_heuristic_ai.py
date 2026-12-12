@@ -4890,6 +4890,28 @@ def _coverage_renxin():
     return state, query, frame
 
 
+def _coverage_bange():
+    """蔡文姬【悲歌】（shan-caiwenji 票 03）：``DAMAGE_AFTER_TAKE`` 钩子 + 一步选牌清单。
+
+    局面：0 号 = 蔡文姬手里一张【闪】（出牌阶段用不出去 ⇒ AI 的正分动作只剩那条发动）、
+    1 号 = 挨【杀】的那位（``target=1``：条件**不关于持有者**，挨打的可以是任何人）⇒
+    首步选**自己的**牌，清单渲得出、AI 填得出一次合法发动。
+    """
+    dodge = _ids("dodge")[0]
+    slash = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="caiwenji", hp=3, hp_max=3, hand=(dodge,)), SeatSpec()],
+        deck=_deck_excluding(dodge, slash),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(source=1, target=1, skill_owner=0, card=state.card(slash))
+    query = _passive_preactivation_query(
+        state, 0, "hero.caiwenji.bange", timing=Timing.DAMAGE_AFTER_TAKE, frame=frame
+    )
+    return state, query, frame
+
+
 def _coverage_lu_yusheng_runwei():
     """势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01）：预发动，清单 = 一步张数（1..5）。
 
@@ -5750,6 +5772,9 @@ _COVERAGE_CASES = {
     "hero.manchong.yuce": _coverage_yuce,
     # 票 02：曹冲【仁心】（受伤时钩子 + 一步装备牌；【称象】是零步、不翻预发动 ⇒ 不进这张表）。
     "hero.caochong.renxin": _coverage_renxin,
+    # shan-caiwenji 票 03：蔡文姬【悲歌】（受伤后钩子 + 一步选牌；【断肠】是锁定技、零询问
+    # ⇒ 从不进询问面，同【武魂】不登这张表）。
+    "hero.caiwenji.bange": _coverage_bange,
     # sp8-liuyan 票 04：刘焉【立牧】/ 界大乔【国色】从"零步 + 手写问答"改成**预发动清单**
     # （与【奇袭】同一个入口）⇒ 各自一条"AI 从清单填、由引擎解析"的确定性场景。
     "hero.liuyan.limu": _coverage_limu,

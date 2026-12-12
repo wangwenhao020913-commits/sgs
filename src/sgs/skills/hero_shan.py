@@ -52,6 +52,22 @@ G 族住 ``arrange.py``），本模块只持有它们的 id。
   声明用 ``SkillDef.virtual_type_ids`` + ``virtual_source_counts`` + 一个 ``CANDIDATES``
   回调，住本模块。H 族声明表（``CONVERSION_SKILLS``）里没有这一行——那张表只表达"一个
   技能一个产物、固定张数"。
+
+**蔡文姬**（shan-caiwenji 票 03；OL 现行文本，用户素材 ``技能.txt`` 逐字）：
+
+    悲歌　当一名角色受到【杀】造成的伤害后，你可以弃置一张牌，令其进行一次判定，若结果为：
+    　　　♥️，其回复1点体力；♦️，其摸两张牌；♣️，伤害来源弃置两张牌；♠️，伤害来源翻面。
+
+    断肠　锁定技，当你死亡时，杀死你的角色失去所有武将技能。
+
+两条技能的族归属：
+
+- 【悲歌】= **B 族**「钩子 + 一步选牌 + 提交点手写段机」（`shapes.md` §2「手写询问」那一格，
+  样板 = 满宠【御策】）：条件**不关于持有者**（任何人挨【杀】族伤害都问），持有者身份只决定
+  成本步问谁 ⇒ 条件进 `tests/test_hero_catalog.py` 的 `EXEMPT_OWNER_SELF_CHECK`；
+- 【断肠】= `DEATH_ON` 上的**零询问纯 handler**（`shapes.md` §2 第 1 行「零步流水线」的锁定技
+  变体，样板 = 神关羽【武魂】②）：它不问「是否发动」、不产 `SkillFlow`，效果就是"逐条让
+  `lose_skill`"——循环骨架抄陶谦【义起】的 `_YIQI_LOST_KEY` 幂等位。
 """
 
 from __future__ import annotations
@@ -68,6 +84,8 @@ from sgs.effects import (
     CarrierKind,
     Modifier,
     ModifierPoint,
+    behavior_for,
+    is_slash,
 )
 from sgs.state import FrameKind, MoveReason, SelectionSpec, Zone, ZoneRef
 from sgs.timing import Timing
@@ -78,15 +96,26 @@ from .catalog import (
     MATCH_ACTOR_KEY,
     MATCH_OWNER_KEY,
     RUNNING_SKILL_KEY,
+    SKILL_JUDGMENT_CARD_KEY,
+    BadgeKind,
     Hook,
     SkillDef,
+    SkillSourceKind,
+    judgment_terminated,
+    resolve_instances,
 )
-from .flow import SkillFlow
+from .flow import PickCards, SkillFlow
 from .hero_lin import JIE_SUNCE_YINGHUN, SUNCE_YINGHUN
 from .phase_body import JIE_SUNCE_YINGZI, SUNCE_YINGZI
 from .virtual import source_available, virtual_candidates
 
 __all__ = [
+    "BANGE",
+    "BANGE_FLOW",
+    "BANGE_REQUIREMENT",
+    "CAIWENJI",
+    "DUANCHANG",
+    "DUANCHANG_REQUIREMENT",
     "HUNZI_FLOW",
     "HUNZI_REQUIREMENT",
     "JIE_HUNZI_REQUIREMENT",
@@ -975,16 +1004,381 @@ def _shen_zhaoyun_skill_definitions() -> tuple[SkillDef, ...]:
     return (_juejing_definition(), _longhun_definition())
 
 
+# ---------------------------------------------------------------------------
+# 神话再临-山包·蔡文姬【悲歌】【断肠】（shan-caiwenji 票 03；用户 2026-12-19 签 §0）
+#
+# 两张框架票是前提：票 01（失去 ≠ 永久封禁 id ⇒ 断肠统一走 `lose_skill`）与票 02
+# （附随技能只随源头 ⇒ 断肠不碰 `DERIVED`）。逐字读法见文件头。
+# ---------------------------------------------------------------------------
+
+CAIWENJI = "caiwenji"
+"""神话再临-山包·蔡文姬的武将 id。"""
+
+BANGE = hero_skill_id(CAIWENJI, "bange")
+"""【悲歌】的全限定技能 id。"""
+
+DUANCHANG = hero_skill_id(CAIWENJI, "duanchang")
+"""【断肠】的全限定技能 id（也是「断肠」标签的 ``source_skill_id``）。"""
+
+BANGE_REQUIREMENT = (
+    "当一名角色受到【杀】造成的伤害后，你可以弃置一张牌，令其进行一次判定，若结果为："
+    "♥️，其回复1点体力；♦️，其摸两张牌；♣️，伤害来源弃置两张牌；♠️，伤害来源翻面"
+)
+"""【悲歌】的牌面逐字（``requirement`` 槽位）。"""
+
+DUANCHANG_REQUIREMENT = "锁定技，当你死亡时，杀死你的角色失去所有武将技能"
+"""【断肠】的牌面逐字（``requirement`` 槽位）。"""
+
+_BANGE_STEP_REQUIREMENTS: dict[str, str] = {
+    # 成本步：第一步是选**自己的**牌 ⇒ 键恒为 ``card``（投影对 SELECT_CARDS 的既有读法）。
+    "card": "弃置一张牌",
+    # ♣ 分支：**手写询问**，投影按询问 id 冒号后那段（``bange:discard``）查这一行。
+    "discard": "伤害来源弃置两张牌",
+}
+"""两步的逐步文案；``discard`` 不是流水线叶子步骤，故**不**登记 `visibility.py`。"""
+
+_BANGE_PAID_KEY = "bange_paid"
+"""帧私有：成本牌已经离开手牌 / 装备区（``move_in_frame`` 会内联派发「失去牌后」并挂起）。"""
+
+_BANGE_JUDGED_KEY = "bange_judged"
+"""帧私有：判定帧已经压出（重入不再压第二个 JUDGE 帧）。"""
+
+_BANGE_SUIT_KEY = "bange_suit"
+"""帧私有：判定牌的花色（判定牌本身取完即弹）。"""
+
+_BANGE_DONE_KEY = "bange_done"
+"""帧私有：四花色里的那一段已经结算（判定被终止时也落它，整段不再结算）。"""
+
+_BANGE_ANNOUNCED_KEY = "bange_announced"
+"""帧私有：判定之后那一次演出（墨字 + 语音）已经公告过（挂起续跑不重飘）。
+
+公告点是**效果开跑那一刻**（用户 2026-12-19 窗口裁定），不是"是否发动"那一次：
+后者由接入层从已接受的 ``ActivateSkill`` 记录派生，两条通道各自一次、互不替代。
+"""
+
+_ASK_BANGE_DISCARD = "hero.caiwenji.bange.discard"
+"""手写询问位置：♣ 分支「伤害来源弃置两张牌」的选牌步。"""
+
+_BANGE_DISCARD_COUNT = 2
+"""♣ 分支的常量张数；**不足则弃光**（账本 L1487，《规则集》算例 =【英魂】）。"""
+
+_BANGE_DRAW_COUNT = 2
+"""♦ 分支的摸牌张数（牌面「两张」）。"""
+
+
+def _bange_source(state: Any, frame: Any) -> int | None:
+    """这次伤害的**来源**座位；无来源 / 已阵亡 ⇒ ``None``（♣♠ 两段整段不发生）。"""
+    source = frame.data.get("source")
+    if source is None:
+        return None
+    source = int(source)
+    if not state.player(source).alive:
+        return None
+    return source
+
+
+def _bange_condition(host: Any, frame: Any) -> bool:
+    """触发条件：**任何角色**受到【杀】**家族**造成的伤害 ∧ 持有者有牌可弃。
+
+    三处故意的读法：
+
+    - **不判"挨打的是谁"**（「一名角色」含自己，账本 L1253）：持有者身份只决定成本步问谁，
+      故这条条件进 `EXEMPT_OWNER_SELF_CHECK`（与【仁心】/【霜怀】同形）。
+    - **牌族**走 :func:`~sgs.effects.is_slash`（普通 / 火 / 雷 / 转化与虚拟产物同族），
+      不写牌名字面量 —— 该站点在 `tests/test_card_family_sites.py` 登记为 `FAMILY`。
+    - **付得起**才问：自己手牌 + 装备区都空 ⇒ 候选阶段就不产出（连「是否发动」都不发）。
+      「一张牌」= 手牌 + 装备区，**不含判定区**（默认读法（一）②⑤，账本 L1252）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    card = frame.data.get("card")
+    if card is None or not is_slash(behavior_for(card)):
+        return False
+    player = host.state.player(int(owner))
+    return bool(player.alive and (player.hand or player.equip))
+
+
+def _bange_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：弃成本牌 → 判定 → 四花色四结局。
+
+    四段各一个帧私有游标（成本 / 判定 / 花色 / 收尾）：弃牌会内联派发「失去牌后」、
+    判定压 JUDGE 子帧、♣ 的弃置也会挂起，重入既不重做也不漏做（G7）。
+    ♣ 的选牌步在**收尾游标之前**：``ask_selection`` 的答案靠帧内缓存续跑，先落收尾位会把
+    重入时该领的那份答案跳过。
+    """
+    state = host.state
+    owner = int(frame.data.get("skill_owner", frame.data[MATCH_OWNER_KEY]))
+    victim = int(frame.data.get("target", owner))
+    if not frame.data.get(_BANGE_PAID_KEY):
+        picked = tuple(int(card_id) for card_id in answers.get("card", ()))
+        if not picked:
+            # 防御分支：``optional=False`` 时引擎不会给空答案；直接调用方硬塞空元组时收尾。
+            return None
+        frame.data[_BANGE_PAID_KEY] = True
+        control = host.move_in_frame(
+            frame,
+            state.refs(picked),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+    if not frame.data.get(_BANGE_JUDGED_KEY):
+        frame.data[_BANGE_JUDGED_KEY] = True
+        host.open_skill_judgment(frame, victim, BANGE)
+        return "stay"
+    if judgment_terminated(frame):
+        # 判定被【讨乱】一类终止（皇甫嵩票 02）：结果不生效 ⇒ 四花色一段都不结算。
+        frame.data[_BANGE_DONE_KEY] = True
+        return None
+    if _BANGE_SUIT_KEY not in frame.data:
+        judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
+        # 同帧的布尔结果只有本技能读（判定是刚开的、没有别人写），取完即弹。
+        frame.data.pop("skill_result", None)
+        frame.data[_BANGE_SUIT_KEY] = None if judge_card is None else judge_card.suit
+    if frame.data.get(_BANGE_DONE_KEY):
+        return None
+    suit = frame.data[_BANGE_SUIT_KEY]
+    if not frame.data.get(_BANGE_ANNOUNCED_KEY):
+        # **判定之后的演出**（用户 2026-12-19 窗口裁定："为悲歌判定后执行效果时，增加演出
+        # （语音 + 墨字）"）：公告点在"效果真的开跑"那一刻，不是"是否发动"那一次。
+        # 只有一条帧内游标 ⇒ 挂起续跑（♣ 的选牌 / ♦ 的摸牌 / 子帧）不重飘；判定被终止的
+        # 那一支在上面就返回了，故**不公告**（效果没执行）。它只写帧外缓冲
+        # （`Engine.skill_activations`，墨字 + 语音由接入层读），不进记录流、不消耗随机数。
+        frame.data[_BANGE_ANNOUNCED_KEY] = True
+        host.announce_skill(owner, BANGE)
+    if suit == Suit.CLUB.value:
+        return _bange_club(host, frame)
+    frame.data[_BANGE_DONE_KEY] = True
+    if suit == Suit.HEART.value:
+        if state.player(victim).alive:
+            # 满体力时回复 0 点，仍算结算过（张数 / 点数由帧夹住）。
+            host.push_frame(
+                FrameKind.RECOVER,
+                {
+                    "source": owner,
+                    "targets": (victim,),
+                    "card": None,
+                    "use_timing": frame.data.get("use_timing"),
+                    "amount": 1,
+                },
+                timing=Timing.RECOVER_VALUE,
+            )
+        return None
+    if suit == Suit.DIAMOND.value:
+        if state.player(victim).alive:
+            # 两堆皆空 ⇒ 平局（既有口径），由引擎自己收口。
+            if host.draw_for_hand(frame, victim, _BANGE_DRAW_COUNT) == "stay":
+                return "stay"
+        return None
+    if suit == Suit.SPADE.value:
+        source = _bange_source(state, frame)
+        if source is not None:
+            # 「翻面」是 **toggle**：背面朝上时翻回正面、不跳回个回合。
+            host.set_flipped(frame, source, not state.player(source).flipped)
+        return None
+    return None
+
+
+def _bange_club(host: Any, frame: Any) -> Any:
+    """♣ 分支：伤害来源**由自己选**弃置两张牌（手牌 + 装备区；不足则弃光）。"""
+    state = host.state
+    source = _bange_source(state, frame)
+    if source is None:
+        # 无来源 / 来源在结算中已死 ⇒ 该段整段不发生（不发空询问）。
+        frame.data[_BANGE_DONE_KEY] = True
+        return None
+    player = state.player(source)
+    available = len(player.hand) + len(player.equip)
+    if available <= 0:
+        frame.data[_BANGE_DONE_KEY] = True
+        return None
+    count = min(_BANGE_DISCARD_COUNT, available)
+    picked = host.ask_selection(
+        frame,
+        owner=_ASK_BANGE_DISCARD,
+        key="bange:source_discard",
+        actor=source,
+        timing=Timing.DAMAGE_AFTER_TAKE,
+        spec=SelectionSpec(
+            zones=(Zone.HAND, Zone.EQUIP),
+            total=(count, count),
+            optional=False,
+        ),
+        # 应答的是**来源本人**（"伤害来源弃置"由他挑）⇒ 铺他自己的手牌 + 装备区。
+        build_face=lambda: host.selection_face(source, (Zone.HAND, Zone.EQUIP)),
+    )
+    if host.suspended(picked):
+        return "stay"
+    frame.data[_BANGE_DONE_KEY] = True
+    if host.cancelled(picked) or not picked:
+        return None
+    control = host.move_in_frame(
+        frame,
+        state.refs(tuple(int(card_id) for card_id in picked)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=source,
+        actor=source,
+    )
+    return "stay" if control == "stay" else None
+
+
+BANGE_FLOW = SkillFlow(
+    name="bange",
+    steps=(
+        PickCards(zones=(Zone.HAND, Zone.EQUIP), lo=1, hi=1, key="card", optional=False),
+    ),
+    effect=_bange_effect,
+)
+"""【悲歌】的一步清单（弃置一张自己的牌）；判定与四花色住在 ``effect`` 里。
+
+必须是**模块级具名常量**：`tests/test_ask_points.py` 只发现模块级 ``SkillFlow`` 实例。
+"""
+
+
+def _bange_definition() -> SkillDef:
+    """【悲歌】的声明（B 族：``DAMAGE_AFTER_TAKE`` 钩子 + 一步清单；``preactivated`` 让成本步进清单）。"""
+    return SkillDef(
+        skill_id=BANGE,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        hooks=(
+            Hook(
+                Timing.DAMAGE_AFTER_TAKE,
+                condition=_bange_condition,
+                flow=BANGE_FLOW,
+            ),
+        ),
+        requirement=BANGE_REQUIREMENT,
+        step_requirements=_BANGE_STEP_REQUIREMENTS,
+        preactivated=True,
+    )
+
+
+# 「断肠」标签的名称与说明（Q4 / Q5：无效果标记 + 座位标签，两条通道共用这一个字面量）。
+DUANCHANG_MARKER = "断肠"
+DUANCHANG_MARKER_DESCRIPTION = "因蔡文姬【断肠】失去所有武将技能"
+
+
+def _duanchang_condition(host: Any, frame: Any) -> bool:
+    """触发条件：**死的是持有者自己** ∧ 有一个可结算的 ``killer``。
+
+    ``killer`` 由 ``death_before_start`` 定格（= 致死的伤害来源 ∧ 来源 ≠ 死者，账本 L2006）：
+    失去体力 / 闪电 / 自杀 / 技能直接致死都没有它 ⇒ 整段不发生（零 delta、不贴标签）；
+    同批先死的那位在 ``enter_death`` 里已经 ``alive=False`` ⇒ 也整段不发生。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("target") != owner:
+        return False
+    killer = frame.data.get("killer")
+    if killer is None:
+        return False
+    killer = int(killer)
+    if killer == int(owner):
+        return False
+    return bool(host.state.player(killer).alive)
+
+
+def _duanchang_skill_ids(state: Any, killer: int) -> tuple[str, ...]:
+    """killer 此刻**拥有**的、会被失去的技能 id（解析序；去重）。
+
+    两条判据（用户 2026-12-19 裁定 Q1–Q3 / 票 01 / 02）：
+
+    - ``include_suppressed=True``：被「非锁定技失效」挡住的技能**仍然是**他有的技能，照样失去；
+    - 只认 ``HERO_CARD`` + ``GRANTED``：``DERIVED``（同座位派生随 A 一起不产出、附随技能
+      只随源头 ⇒ 票 02）、``MARKER`` / ``CARD_TAG``（状态类效果）、``EQUIPMENT_CARD`` /
+      ``VIRTUAL_GRANT``（装备技能）、``RELIC`` / ``GLOBAL``（遗物 / 副本技能）**都不失去**
+      ——即 tip 的「除因其他角色的技能的状态类效果、因其他角色的技能赋予的衍生附随技能外」。
+    """
+    found: list[str] = []
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner != killer:
+            continue
+        if instance.source.kind not in (
+            SkillSourceKind.HERO_CARD,
+            SkillSourceKind.GRANTED,
+        ):
+            continue
+        if instance.skill_id in found:
+            continue
+        found.append(instance.skill_id)
+    return tuple(found)
+
+
+def _duanchang(host: Any, frame: Any) -> Any:
+    """【断肠】：**先**逐条 ``lose_skill``、**后**贴「断肠」标签。
+
+    顺序不能反：``lose_skill`` 的后果链里有 ``_drop_markers_of_lost_skill``（按
+    ``source_seat`` + ``source_skill_id`` 擦标记），而标签记的正是【断肠】自己的 id —— 先贴
+    再失去，标签会被自己擦掉（用户 Q4：killer 本来一条技能都没有也**贴**）。
+
+    标签的 ``source_seat`` 记 **killer 自己**（不是蔡文姬）：``_clear_dead_markers`` 清两类
+    标记——"死者自己的"与"``source_seat`` == 死者的"——而蔡文姬正是这一刻死的；记成她就
+    「刚贴上就被清」。记 killer ⇒ 寿命正好是"一直存在到**他**阵亡"。
+    """
+    state = host.state
+    killer = int(frame.data["killer"])
+    for skill_id in _duanchang_skill_ids(state, killer):
+        host.lose_skill(killer, skill_id, frame=frame)
+    host.add_marker(
+        frame,
+        killer,
+        name=DUANCHANG_MARKER,
+        source_seat=killer,
+        source_skill_id=DUANCHANG,
+        count=1,
+        max_count=1,
+        description=DUANCHANG_MARKER_DESCRIPTION,
+    )
+    return None
+
+
+def _duanchang_definition() -> SkillDef:
+    """【断肠】的声明：锁定技 ⇒ 零询问、零步骤的**纯 handler**（样板 = 【武魂】②）。
+
+    ``badge = BadgeKind.WINDOW``（用户 Q5）：座位标签「断肠」走既有的 ``hero_tags`` 通道
+    （`tools/sgs_web/projection.py` 的 ``BADGE_PROVIDERS``，``ANY_SEAT`` 档）；无效果标记
+    那一半是**引擎事实**（``marker_change`` + 座位的 marker 行），不经过这里。
+    """
+    return SkillDef(
+        skill_id=DUANCHANG,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        hooks=(
+            Hook(
+                Timing.DEATH_ON,
+                condition=_duanchang_condition,
+                handler=_duanchang,
+            ),
+        ),
+        requirement=DUANCHANG_REQUIREMENT,
+        badge=BadgeKind.WINDOW,
+    )
+
+
+def _caiwenji_skill_definitions() -> tuple[SkillDef, ...]:
+    """蔡文姬的两条技能声明（悲歌 / 断肠）。"""
+    return (_bange_definition(), _duanchang_definition())
+
+
 def shan_skill_definitions() -> tuple[SkillDef, ...]:
-    """山包住本模块的武将技能（姜维【志继】/ 孙策【激昂】【魂姿】/ 神赵云【绝境】【龙魂】）。
+    """山包住本模块的武将技能（姜维【志继】/ 孙策【激昂】【魂姿】/ 神赵云【绝境】【龙魂】/
+    蔡文姬【悲歌】【断肠】）。
 
     姜维的另外两条住各自的族模块（A 族【挑衅】、G 族 ☆【观星】）；孙策的另外三条也各回
     各家（A 族主公技【制霸】住 ``active.py``、L 族 ☆【英姿】住 ``phase_body.py``、
     英魂族 ☆【英魂】住 ``hero_lin.py``）；神赵云的两条都是"钩子 + 修饰器 / 散装转化"
-    ⇒ 本模块（族归属见文件头）。
+    ⇒ 本模块（族归属见文件头）；蔡文姬的两条都是"钩子 + handler / 一步清单" ⇒ 本模块。
     """
     return (
         _zhiji_definition(),
         *_sunce_skill_definitions(),
         *_shen_zhaoyun_skill_definitions(),
+        *_caiwenji_skill_definitions(),
     )

@@ -18,7 +18,15 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from sgs.data import Identity, Kingdom, Mode, RuleConfig, hero_by_id, load_content_pack
+from sgs.data import (
+    Identity,
+    Kingdom,
+    Mode,
+    RuleConfig,
+    Suit,
+    hero_by_id,
+    load_content_pack,
+)
 from sgs.effects import hand_limit, legal_actions_for
 from sgs.engine import Engine
 from sgs.resolution import Frame
@@ -54,8 +62,10 @@ from sgs.skills.hero_shan import (
 from sgs.state import (
     ActivateSkill,
     ArrangeCards,
+    AttachedGrant,
     EndPhase,
     FrameKind,
+    Marker,
     MoveReason,
     Pass,
     Phase,
@@ -3128,3 +3138,688 @@ def test_jie_sunce_yinghun_offers_both_items():
     ]
 
     assert options and set(options[0].options) == set(YINGHUN_OPTIONS)
+
+
+# ---------------------------------------------------------------------------
+# 神话再临-山包·蔡文姬【悲歌】【断肠】（shan-caiwenji 票 03；用户 2026-12-19 签 §0）
+#
+# 牌面（用户素材 `技能.txt` 逐字）：
+#
+#     悲歌　当一名角色受到【杀】造成的伤害后，你可以弃置一张牌，令其进行一次判定，若结果为：
+#     　　　♥️，其回复1点体力；♦️，其摸两张牌；♣️，伤害来源弃置两张牌；♠️，伤害来源翻面。
+#     断肠　锁定技，当你死亡时，杀死你的角色失去所有武将技能。
+#
+# 外部缝：询问载荷（``SKILL_ACTIVATION`` / ``SELECT_CARDS``）、判定结果（牌堆顶）、记录流
+# （``skill_lose`` / ``marker_change``）、引擎状态（``lost_skills`` / 手牌 / 体力 / 翻面）、
+# 投影（``hero_tags``）。
+# ---------------------------------------------------------------------------
+
+CAIWENJI = "caiwenji"
+BANGE = shan_module.BANGE
+DUANCHANG = shan_module.DUANCHANG
+DUANCHANG_MARKER = shan_module.DUANCHANG_MARKER
+CHANGYI = "hero.tao_caocao.changyi"
+"""断肠之后再被授予的那一条（陶谦【倡义】；用户签的"获得同名技能擦掉记号"用例）。"""
+
+
+def _suit_card(suit: Suit, *, used: set[int] | None = None) -> int:
+    """标准 108 张里第一张 ``suit`` 花色的牌（判定结果可控用）。"""
+    used = used or set()
+    for index, card in enumerate(PACK.deck.cards):
+        if card.suit is suit and index not in used:
+            return index
+    raise AssertionError(f"标准 108 张里没有 {suit} 花色的牌")
+
+
+def _minimal(query):
+    """最小合法应答：响应 / 濒死窗口放弃，其余取候选里第一个。"""
+    if query.kind in ("RESPOND", "DODGE", "PEACH"):
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+    return query.legal_actions[0]
+
+
+class _BangeOwner:
+    """蔡文姬（座位 0）的脚本：同意发动并交上成本牌；其余最小应答。"""
+
+    def __init__(self, *, cost: int | None) -> None:
+        self.cost = cost
+        self.activations: list = []
+
+    def respond(self, query):
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == BANGE:
+                    self.activations.append(query)
+                    return ActivateSkill(
+                        skill_id=BANGE,
+                        picks=(self.cost,),
+                        answers_seq=query.seq,
+                    )
+        return _minimal(query)
+
+
+class _BangeSource:
+    """伤害来源（座位 1）的脚本：♣ 分支自己挑牌（``positions`` = 选择面里的槽位号）。"""
+
+    def __init__(self, *, positions: tuple[int, ...] = ()) -> None:
+        self.positions = positions
+        self.selections: list = []
+
+    def respond(self, query):
+        if query.kind == QueryKind.SELECT_CARDS:
+            self.selections.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and action.picks == self.positions:
+                    return action
+            raise AssertionError(
+                f"选牌面里没有 {self.positions!r} 这一组；候选 = "
+                f"{[a.picks for a in query.legal_actions if isinstance(a, SelectCards)]}"
+            )
+        return _minimal(query)
+
+
+def _bange_engine(
+    *,
+    judge_suit: Suit = Suit.HEART,
+    cost: int | None = None,
+    source: int | None = 1,
+    source_hand: tuple[int, ...] = (),
+    source_equip: tuple[int, ...] = (),
+    source_flipped: bool = False,
+    target: int = 2,
+    target_hp: int = 4,
+    target_hp_max: int = 4,
+    amount: int = 1,
+    channel_type: str = "slash",
+):
+    """压一个 ``DAMAGE`` 子帧：座位 1 用 ``channel_type`` 的牌打座位 2；座位 0 = 蔡文姬。
+
+    ``cost`` = 她用来付成本的那张牌；``cost=None`` ⇒ 两个区都空（付不起）。
+    牌堆顶 = ``judge_suit`` 的一张 ⇒ 判定结果可控。
+    返回 ``(engine, owner_script, source_script, channel, judge)``。
+    """
+    judge = _suit_card(judge_suit)
+    channel = cards_of_type(PACK, channel_type)[0]
+    owner_hand = (cost,) if cost is not None else ()
+    used = {judge, channel, *owner_hand, *source_hand, *source_equip}
+    deck = (judge, *(i for i in range(len(PACK.deck.cards)) if i not in used))
+    # 挨打的可以是持有者本人（「一名角色」含自己）⇒ 座位 0 的体力同样可覆盖。
+    victim = target == 0
+    seats = [
+        SeatSpec(
+            hero=CAIWENJI,
+            hp=target_hp if victim else 3,
+            hp_max=target_hp_max if victim else 3,
+            hand=tuple(owner_hand),
+        ),
+        SeatSpec(hand=tuple(source_hand), equip=tuple(source_equip)),
+        SeatSpec(hp=target_hp, hp_max=target_hp_max),
+        SeatSpec(),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck,
+        processing=(channel,),
+        turn_seat=0,
+    )
+    if source_flipped:
+        state.player(1).flipped = True
+    engine = Engine.from_state(state, seed=7)
+    owner = _BangeOwner(cost=cost)
+    available = len(source_hand) + len(source_equip)
+    source_script = _BangeSource(positions=tuple(range(min(2, available))))
+    players = [owner, source_script, PassPlayer(), PassPlayer()]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": source,
+            "target": target,
+            "targets": (target,),
+            "card": state.card(channel),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "channel": state.card(channel),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": amount,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    run_queries(
+        engine,
+        players,
+        lambda e: e.finished or ran_timing(e, Timing.DAMAGE_END),
+    )
+    return engine, owner, source_script, channel, judge
+
+
+# ---------------------------------------------------------------------------
+# 20.1 【悲歌】
+# ---------------------------------------------------------------------------
+
+
+def test_bange_triggers_once_per_damage_event_and_only_for_slash_damage() -> None:
+    """B1（逐事件一次）+ 牌族判据：酒杀 2 点也只问一次；非【杀】族的伤害一次都不问。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, owner, _source, _channel, _judge = _bange_engine(cost=dodge, amount=2)
+
+    assert len(owner.activations) == 1, "牌面没有「1 点」⇒ 一次伤害事件只触发一次"
+    assert engine.state.player(0).hand == [], "成本牌只弃一张"
+
+    other, other_owner, _s, _c, _j = _bange_engine(
+        cost=cards_of_type(PACK, "dodge")[1], channel_type="duel"
+    )
+    assert other_owner.activations == [], "「受到【杀】造成的伤害」⇒ 锦囊伤害不触发"
+    assert other.state.player(0).hand, "没发动 ⇒ 成本牌还在手里"
+
+
+def test_bange_heart_heals_the_victim() -> None:
+    """♥：挨【杀】的那位回复 1 点（满体力时回复 0 点，仍算结算过）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, owner, _source, _c, _judge = _bange_engine(
+        judge_suit=Suit.HEART, cost=dodge, target_hp=3, target_hp_max=4
+    )
+
+    assert owner.activations, "有牌可弃 ⇒ 问过「是否发动」"
+    assert engine.state.player(2).hp == 3, "1 点伤害后 2 血 → 判定 ♥ 回复到 3"
+
+
+def test_bange_diamond_draws_two() -> None:
+    """♦：挨【杀】的那位摸两张。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _bange_engine(
+        judge_suit=Suit.DIAMOND, cost=dodge
+    )
+
+    assert len(engine.state.player(2).hand) == 2, "♦⇒ 其摸两张牌"
+
+
+def test_bange_club_makes_the_source_discard_two() -> None:
+    """♣：伤害来源**自己**选两张牌弃置（手牌 + 装备区）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    hand = tuple(cards_of_type(PACK, "dodge")[1:4])
+    engine, _owner, source, _c, _judge = _bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source_hand=hand
+    )
+
+    assert len(source.selections) == 1, "♣ 分支问一次来源"
+    assert source.selections[0].actor == 1, "问的是**伤害来源**（不是蔡文姬）"
+    assert source.selections[0].spec.total == (2, 2), "「弃置两张牌」= 恰好两张"
+    discarded = [card_id for card_id in hand if card_id in engine.state.discard]
+    assert len(discarded) == 2, "两张进弃牌堆"
+    assert len(engine.state.player(1).hand) == 1, "只弃两张、不是全弃"
+
+
+def test_bange_spade_flips_the_source() -> None:
+    """♠：伤害来源翻面——**toggle**（背面朝上时翻回正面）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _bange_engine(
+        judge_suit=Suit.SPADE, cost=dodge
+    )
+    assert engine.state.player(1).flipped is True, "正 → 背"
+
+    flipped, _o, _s, _c, _j = _bange_engine(
+        judge_suit=Suit.SPADE, cost=cards_of_type(PACK, "dodge")[1], source_flipped=True
+    )
+    assert flipped.state.player(1).flipped is False, "背面朝上 ⇒ 翻回正面（不跳过回合）"
+
+
+def test_bange_short_discard_takes_every_card() -> None:
+    """♣ 不足两张 ⇒ **弃光**（账本 L1487；《规则集》算例 =【英魂】）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    only = cards_of_type(PACK, "dodge")[1]
+    engine, _owner, source, _c, _judge = _bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source_hand=(only,)
+    )
+
+    assert source.selections and source.selections[0].spec.total == (1, 1), (
+        "只有一张 ⇒ 这一问的上限压到 1（不是问两张）"
+    )
+    assert engine.state.player(1).hand == [], "那张也进弃牌堆"
+    assert only in engine.state.discard
+
+
+def test_bange_cannot_fire_without_a_card_to_discard() -> None:
+    """G1：手牌 + 装备区都空 ⇒ 条件假，连「是否发动」都不发。"""
+    engine, owner, _source, _c, _judge = _bange_engine(cost=None)
+
+    assert owner.activations == [], "付不起 ⇒ 候选阶段就不产出"
+    assert engine.state.player(2).hp == 3, "没有判定 ⇒ 挨打的还是 3 血"
+    assert engine.state.player(0).markers == ()
+
+
+def test_bange_skips_the_source_segments_when_there_is_no_source() -> None:
+    """无伤害来源 ⇒ ♣ ♠ 两段整段不发生（花色照判、成本照付）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    club, _o, source, _c, _j = _bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source=None, source_hand=()
+    )
+    assert source.selections == [], "没有来源 ⇒ 不发空询问"
+
+    spade, _o2, _s2, _c2, _j2 = _bange_engine(
+        judge_suit=Suit.SPADE, cost=cards_of_type(PACK, "dodge")[1], source=None
+    )
+    assert spade.state.player(1).flipped is False, "没有来源 ⇒ 谁都不翻面"
+    del club
+
+
+def test_bange_does_not_settle_when_the_judgment_is_terminated() -> None:
+    """判定被【讨乱】一类终止 ⇒ 四花色一段都不结算（判定牌也不回写到发起帧）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    judge = _suit_card(Suit.HEART)
+    channel = cards_of_type(PACK, "slash")[0]
+    used = {judge, channel, dodge}
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=CAIWENJI, hp=3, hp_max=3, hand=(dodge,)),
+            SeatSpec(),
+            SeatSpec(hp=2, hp_max=4),
+            SeatSpec(),
+        ],
+        deck=(judge, *(i for i in range(len(PACK.deck.cards)) if i not in used)),
+        processing=(channel,),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    owner = _BangeOwner(cost=dodge)
+    players = [owner, _BangeSource(), PassPlayer(), PassPlayer()]
+    frame = engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "target": 2,
+            "targets": (2,),
+            "card": state.card(channel),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "channel": state.card(channel),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    terminated = False
+    for _ in range(20_000):
+        if engine.pending is not None:
+            engine.submit(players[engine.pending.actor].respond(engine.pending))
+            continue
+        stack = engine.stack.frames
+        if (
+            not terminated
+            and stack
+            and stack[-1].kind is FrameKind.JUDGE
+            and stack[-1].data.get("skill_id") == BANGE
+        ):
+            assert engine.terminate_judgment(stack[-1]) is True
+            terminated = True
+            continue
+        if engine.finished or ran_timing(engine, Timing.DAMAGE_END):
+            break
+        engine._step()
+
+    assert terminated, "前提：抓到了【悲歌】压出的那个判定帧"
+    assert owner.activations, "「是否发动」照问（终止发生在判定阶段）"
+    assert engine.state.player(2).hp == 1, "♥ 不结算 ⇒ 挨打的仍是 1 血（没回复）"
+    assert dodge in engine.state.discard, "成本已经付了，不因判定终止退回"
+    assert "bange_suit" not in frame.data, "判定终止 ⇒ 不落花色游标"
+    assert [a for a in engine.skill_activations if a.skill_id == BANGE] == [], (
+        "效果没有执行 ⇒ 判定之后那次演出也不公告"
+    )
+
+
+def test_bange_announces_after_the_judgment_when_its_effect_runs() -> None:
+    """演出（用户 2026-12-19 窗口裁定）：**判定之后、效果开跑那一刻**公告一次。
+
+    两条独立事实一起钉：①``Engine.skill_activations`` 里有一条【悲歌】（座位 = 持有者）
+    ——接入层据它飘墨字 + 语音；②那条公告的记录序号**晚于 JUDGE 帧的出栈记录** ⇒ 它发生在
+    判定之后，不是"是否发动"那一次（那一次由记录流里已接受的 ``ActivateSkill`` 派生，
+    两条通道各自一次、互不替代）。挂起续跑不重飘也钉在这里（恰好一条）。
+    """
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _bange_engine(
+        judge_suit=Suit.HEART, cost=dodge
+    )
+
+    announcements = [a for a in engine.skill_activations if a.skill_id == BANGE]
+    assert len(announcements) == 1, "一次发动只公告一次（挂起续跑不重飘）"
+    assert announcements[0].seat == 0, "公告的座位 = 技能持有者（墨字画在他的武将块上）"
+    judge_pop = max(
+        record.seq
+        for record in engine.records
+        if record.kind == "frame"
+        and getattr(record, "frame_kind", None) is FrameKind.JUDGE
+        and record.op == "pop"
+    )
+    # 公告的 `seq` = 引擎写账那一刻的最后一条记录；效果紧跟判定出栈开跑，故它的锚点
+    # **就是**那条 JUDGE 出栈记录（`>=` 兜住中间可能多出的记录）。
+    assert announcements[0].seq >= judge_pop, "公告在判定出栈之后（效果开跑那一刻）"
+
+
+def test_bange_club_announces_before_the_source_picks() -> None:
+    """♣ 分支会挂起（来源选牌）：演出在**问来源之前**就放出去，且不会因为续跑再来一次。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    hand = tuple(cards_of_type(PACK, "dodge")[1:4])
+    engine, _owner, source, _c, _judge = _bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source_hand=hand
+    )
+
+    announcements = [a for a in engine.skill_activations if a.skill_id == BANGE]
+    assert len(announcements) == 1, "选牌挂起后的续跑不重飘"
+    assert source.selections, "前提：来源真的被问过一次"
+    first_query_seq = source.selections[0].seq
+    assert announcements[0].seq <= first_query_seq, (
+        "演出先于「来源弃置两张牌」那一问（效果开跑那一刻，不是选完牌）"
+    )
+
+
+def test_bange_fires_for_any_character_including_the_owner() -> None:
+    """「一名角色」**含自己**：蔡文姬本人挨【杀】照样触发，♥ 回的也是她自己。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, owner, _source, _c, _judge = _bange_engine(
+        judge_suit=Suit.HEART, cost=dodge, target=0, target_hp=2, target_hp_max=3
+    )
+
+    assert owner.activations, "挨打的是持有者本人 ⇒ 照样问"
+    assert owner.activations[0].actor == 0, "问的是持有者（成本步问谁 = 她）"
+    assert engine.state.player(0).hp == 2, "1 点伤害后 1 血 → ♥ 回复到 2"
+
+
+# ---------------------------------------------------------------------------
+# 20.2 【断肠】
+# ---------------------------------------------------------------------------
+
+
+def _run_death(engine, *, dead: int, killer: int | None) -> Engine:
+    """压一次死亡并推进到整条死亡段跑完（栈清空 / 终局）。"""
+    declare_death(engine, dead, killer=killer)
+    players = [PassPlayer() for _ in engine.state.players]
+    for _ in range(20_000):
+        if engine.pending is not None:
+            engine.submit(players[engine.pending.actor].respond(engine.pending))
+            continue
+        if engine.finished or not engine.stack.frames:
+            return engine
+        engine._step()
+    raise AssertionError("步数上限内没有把死亡段跑完")
+
+
+def _duanchang_state(
+    *,
+    seats: int = 3,
+    killer: int = 1,
+    killer_hero: str = "zhugeliang",
+    killer_identity: Identity | None = None,
+    granted: tuple[str, ...] = (),
+    killer_equip: tuple[int, ...] = (),
+    killer_relics: tuple[str, ...] = (),
+    killer_markers: tuple[Marker, ...] = (),
+    extra_markers: tuple[tuple[int, tuple[Marker, ...]], ...] = (),
+    attached: tuple[AttachedGrant, ...] = (),
+    another_caiwenji: bool = False,
+):
+    """蔡文姬（座位 0）+ 击杀者（默认座位 1，诸葛亮）+ 若干空地。"""
+    specs = [SeatSpec(hero=CAIWENJI, hp=3, hp_max=3)]
+    specs += [SeatSpec() for _ in range(seats - 1)]
+    specs[killer] = SeatSpec(
+        hero=killer_hero, identity=killer_identity, equip=tuple(killer_equip)
+    )
+    if another_caiwenji:
+        specs[2] = SeatSpec(hero=CAIWENJI, hp=3, hp_max=3)
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck_excluding(PACK, *killer_equip),
+        turn_seat=0,
+    )
+    state.player(killer).granted_skills = list(granted)
+    state.player(killer).relics = list(killer_relics)
+    state.player(killer).markers = tuple(killer_markers)
+    for seat, marks in extra_markers:
+        state.player(seat).markers = tuple(marks)
+    state.attached_skills.extend(attached)
+    return state
+
+
+def _owned_skill_ids(state, seat: int) -> set[str]:
+    return {
+        instance.skill_id
+        for instance in resolve_instances(state, include_suppressed=True)
+        if instance.owner == seat
+    }
+
+
+def test_duanchang_takes_hero_card_and_granted_skills() -> None:
+    """「所有武将技能」= 武将牌上的 + 获得来的（Q1：统一走 `lose_skill`）。"""
+    state = _duanchang_state(granted=(CHANGYI,))
+    engine = Engine.from_state(state, seed=7)
+    assert _owned_skill_ids(state, 1) == {
+        "hero.zhugeliang.guanxing",
+        "hero.zhugeliang.kongcheng",
+        CHANGYI,
+    }, "前提：三份技能都在"
+
+    _run_death(engine, dead=0, killer=1)
+
+    killer = engine.state.player(1)
+    assert set(killer.lost_skills) == {
+        "hero.zhugeliang.guanxing",
+        "hero.zhugeliang.kongcheng",
+    }, "武将牌上的两条各写一枚记号"
+    assert killer.granted_skills == [], "获得来的那一份从授予表里移除"
+    assert _owned_skill_ids(engine.state, 1) == set(), "解析层一条都不再产出"
+
+
+def test_duanchang_lets_the_killer_regain_changyi_afterwards() -> None:
+    """断肠后再被授予【倡义】⇒ **真的拥有**（票 01：失去 ≠ 永久封禁 id）。
+
+    两条一起钉：①获得来的那一份被移除后**再给就真的回来**；②武将牌上的技能留下的
+    记号（``lost_skills``）由 ``grant_skill`` 擦掉、实例重新解析 —— 后者才是票 01 改的那一半。
+    """
+    state = _duanchang_state(granted=(CHANGYI,))
+    engine = Engine.from_state(state, seed=7)
+    _run_death(engine, dead=0, killer=1)
+    assert CHANGYI not in _owned_skill_ids(engine.state, 1), "前提：先失去了"
+    assert "hero.zhugeliang.kongcheng" in engine.state.player(1).lost_skills
+
+    assert engine.grant_skill(1, CHANGYI) is True
+    assert engine.grant_skill(1, "hero.zhugeliang.kongcheng") is True
+
+    killer = engine.state.player(1)
+    assert CHANGYI in killer.granted_skills
+    assert "hero.zhugeliang.kongcheng" not in killer.lost_skills, "获得擦掉那枚记号"
+    owned = _owned_skill_ids(engine.state, 1)
+    assert {CHANGYI, "hero.zhugeliang.kongcheng"} <= owned, "解析回真的拥有"
+
+
+def test_duanchang_leaves_equipment_relic_and_marker_effects_alone() -> None:
+    """Q3：装备技能 / 遗物 / 标记自身效果**都不失去**（只失去武将牌 + 获得来的）。"""
+    weapon = cards_of_type(PACK, "qinggang_sword")[0]
+    marker_skill = "hero.huangfusong.zhengjun_mark"
+    state = _duanchang_state(
+        killer_equip=(weapon,),
+        # 遗物 id 用一条**不在他武将牌上**的真实技能 id（同 id 落在武将牌上会被去重成
+        # HERO_CARD 那一份，证不出 RELIC 这一路 —— 与 `test_hero_skill_state.py` 同手法）。
+        killer_relics=("hero.zhaoyun.longdan",),
+        killer_markers=(
+            Marker(
+                name="整军",
+                source_seat=1,
+                source_skill_id=marker_skill,
+                count=1,
+                effect=marker_skill,
+            ),
+        ),
+    )
+    engine = Engine.from_state(state, seed=7)
+    before = _owned_skill_ids(state, 1)
+    assert {"equip.qinggang_sword", "hero.zhaoyun.longdan", marker_skill} <= before, (
+        "前提：三条非武将牌技能都在"
+    )
+
+    _run_death(engine, dead=0, killer=1)
+
+    after = _owned_skill_ids(engine.state, 1)
+    assert {"equip.qinggang_sword", "hero.zhaoyun.longdan", marker_skill} <= after, (
+        "装备技能 / 遗物 / 标记自身效果都不失去"
+    )
+    assert not (
+        {"equip.qinggang_sword", "hero.zhaoyun.longdan", marker_skill}
+        & set(engine.state.player(1).lost_skills)
+    )
+
+
+def test_duanchang_does_nothing_without_a_killer() -> None:
+    """无 killer（失去体力 / 闪电 / 自杀 / 技能直接致死）⇒ 零 delta、不贴标签。"""
+    state = _duanchang_state()
+    engine = Engine.from_state(state, seed=7)
+
+    _run_death(engine, dead=0, killer=None)
+
+    killer = engine.state.player(1)
+    assert killer.lost_skills == [], "没有「杀死」这一事实 ⇒ 什么都不失去"
+    assert killer.markers == (), "也不贴「断肠」"
+    assert _owned_skill_ids(engine.state, 1) == {
+        "hero.zhugeliang.guanxing",
+        "hero.zhugeliang.kongcheng",
+    }
+
+
+def test_duanchang_skips_a_killer_who_already_died() -> None:
+    """G11：killer 同批先死 ⇒ 整段不发生（不向死者授予、不落 skill_lose）。"""
+    state = _duanchang_state()
+    state.player(1).alive = False
+    state.player(1).hp = 0
+    engine = Engine.from_state(state, seed=7)
+
+    _run_death(engine, dead=0, killer=1)
+
+    killer = engine.state.player(1)
+    assert killer.lost_skills == []
+    assert killer.markers == ()
+
+
+def test_duanchang_clears_the_markers_the_lost_skills_produced() -> None:
+    """Q2 补：失去【武魂】⇒ 它产生的「梦魇」标记随之消失（2018 口径 `06:1603`）。"""
+    wuhun = "hero.shen_guanyu_mobile.wuhun"
+    mengyan = Marker(
+        name="梦魇", source_seat=1, source_skill_id=wuhun, count=2
+    )
+    state = _duanchang_state(
+        killer_hero="shen_guanyu_mobile",
+        extra_markers=((2, (mengyan,)),),
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert engine.state.player(2).markers, "前提：梦魇先在那儿"
+
+    _run_death(engine, dead=0, killer=1)
+
+    assert wuhun in engine.state.player(1).lost_skills
+    assert engine.state.player(2).markers == (), "失去【武魂】⇒ 它产生的标记一并清"
+
+
+def test_duanchang_does_not_touch_the_attached_skill() -> None:
+    """Q2：附随技能**不算**他的武将技能（票 02：只随源头消失）。"""
+    state = _duanchang_state(
+        seats=4,
+        attached=(
+            AttachedGrant(
+                holder=1,
+                skill_id="hero.shi_lusu.haoshi_attached",
+                source_owner=2,
+                source_skill_id="hero.shi_lusu.haoshi",
+                expires_on_turn_start_of=2,
+            ),
+        ),
+    )
+    state.player(2).hero = "shi_lusu"
+    engine = Engine.from_state(state, seed=7)
+    assert "hero.shi_lusu.haoshi_attached" in _owned_skill_ids(state, 1), (
+        "前提：附随技能在他身上"
+    )
+
+    _run_death(engine, dead=0, killer=1)
+
+    assert "hero.shi_lusu.haoshi_attached" in _owned_skill_ids(engine.state, 1), (
+        "附随技能不失去（只随源头消失，票 02）"
+    )
+    assert "hero.shi_lusu.haoshi_attached" not in (
+        engine.state.player(1).lost_skills
+    )
+
+
+def test_duanchang_ignores_gated_lord_skills() -> None:
+    """身份门控：非主公**武将牌上**的主公技没有活实例 ⇒ 不凭空落一条 skill_lose。"""
+    state = _duanchang_state(killer_hero="sunce", killer_identity=Identity.REBEL)
+    engine = Engine.from_state(state, seed=7)
+    assert "hero.sunce.zhiba" not in _owned_skill_ids(state, 1), (
+        "前提：非主公身上没有【制霸】的实例"
+    )
+
+    _run_death(engine, dead=0, killer=1)
+
+    lost = set(engine.state.player(1).lost_skills)
+    assert lost == {"hero.sunce.jiang", "hero.sunce.hunzi"}
+    assert "hero.sunce.zhiba" not in lost, "没有实例 ⇒ 不落失去"
+
+
+def _duanchang_tag_deltas(engine, seat: int) -> list:
+    """记录流里座位 ``seat`` 上那枚「断肠」标记的 ``marker_change``。"""
+    return [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and getattr(record, "delta_type", None) == "marker_change"
+        and record.seat == seat
+        and getattr(record, "name", None) == DUANCHANG_MARKER
+    ]
+
+
+def test_a_second_duanchang_does_not_stack_the_tag() -> None:
+    """两蔡文姬同局：标签 `max_count=1`，第二次不叠成 ×2、不发 delta。"""
+    state = _duanchang_state(seats=4, another_caiwenji=True)
+    engine = Engine.from_state(state, seed=7)
+
+    _run_death(engine, dead=0, killer=1)
+    assert len(_duanchang_tag_deltas(engine, 1)) == 1, "第一次贴标签：一条 marker_change"
+
+    _run_death(engine, dead=2, killer=1)
+
+    tags = [
+        marker for marker in engine.state.player(1).markers if marker.name == DUANCHANG_MARKER
+    ]
+    assert len(tags) == 1 and tags[0].count == 1, "只一枚、不叠加"
+    assert len(_duanchang_tag_deltas(engine, 1)) == 1, "已达上限 ⇒ 第二次不发 delta"
+
+
+def test_the_duanchang_badge_survives_until_that_seat_dies() -> None:
+    """Q4 / Q5：`hero_tags` 上的「断肠」贴在**击杀者**座位上，直到他阵亡。"""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for entry in (root / "tools", root / "src"):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+    from sgs_web.projection import visible_snapshot
+
+    state = _duanchang_state(seats=4)
+    engine = Engine.from_state(state, seed=7)
+    view = SimpleNamespace(engine=engine, human_seat=3, pack=PACK)
+    assert visible_snapshot(view)["players"][1]["hero_tags"] == [], "没贴之前不画"
+
+    _run_death(engine, dead=0, killer=1)
+
+    tags = visible_snapshot(view)["players"][1]["hero_tags"]
+    assert [tag for tag in tags if tag["tag"] == "duanchang"], "击杀者座位上有「断肠」"
+    assert tags[0]["label"] == DUANCHANG_MARKER
+    assert tags[0]["description"], "悬浮说明跟着标记走"
+    assert visible_snapshot(view)["players"][3]["hero_tags"] == [], "别的座位不画"
+
+    _run_death(engine, dead=1, killer=None)
+
+    assert visible_snapshot(view)["players"][1]["hero_tags"] == [], (
+        "标签的寿命 = 到他阵亡（`_clear_dead_markers` 清 source_seat == 他的标记）"
+    )

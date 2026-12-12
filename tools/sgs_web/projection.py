@@ -51,6 +51,8 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    DUANCHANG,
+    DUANCHANG_MARKER,
     JIJIANG_MOU,
     MOU_YIJUE,
     QIANCHONG,
@@ -2568,6 +2570,37 @@ def _qianchong_type_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "qianchong_type", "label": f"{label}：无次数距离限制"}
 
 
+def _duanchang_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """蔡文姬【断肠】的座位标签 「断肠」 = **击杀者**座位上的一枚常驻 chip
+    （shan-caiwenji 票 03；用户 Q4 / Q5 裁定）。
+
+    判据 = **引擎侧已经落下的标记事实**（``Player.markers`` 里 ``name ==「断肠」`` 且
+    ``source_skill_id`` = 断肠本人）：投影**只取不判**，不按技能 id 现算、也不重跑
+    "谁失去了什么"。标签是技能结算时贴上去的（``Engine.add_marker``，无 ``effect``），
+    寿命由引擎的标记清理给——``source_seat`` 记的是**击杀者自己**，故它一直留到他阵亡。
+
+    三处故意的读法：
+
+    - **``ANY_SEAT``**：技能的持有者是**蔡文姬**，而标签画在**别人**（击杀者）的座位上
+       ⇒ 这一档"对每个座位各问一次"，画不画由本构造器判（这一档没有实例闸，也不该有：
+       「断肠」标签是公开事实，蔡文姬已经阵亡、实例早就不在解析里了）。
+    - **不判存活**：``hero_tags`` 照画（阵亡座位的武将块仍渲染），标签随阵亡的标记清理消失。
+    - **空态 ⇒ ``None``**：没有那枚标记就不画（fail-closed，不画空壳）。
+
+    载荷按 Q7⑥ **只写技能名**：``{"tag": "duanchang", "label": "断肠", "description": …}``
+    （``description`` = 标记上那句纯文本，悬浮说明用）；没有 ``parts``（布尔类标签没有要
+    上色的段）。
+    """
+    for marker in state.player(seat).markers:
+        if marker.name == DUANCHANG_MARKER and marker.source_skill_id == DUANCHANG:
+            return {
+                "tag": "duanchang",
+                "label": "断肠",
+                "description": marker.description or "",
+            }
+    return None
+
+
 def _shangjian_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """【尚俭】的座位标签「尚俭：N」（sp12-wangyuanji 票 01；用户点名的组件 3）。
 
@@ -2691,6 +2724,11 @@ BADGE_PROVIDERS: Mapping[
             (BadgeScope.SELF, _qianchong_type_badge),
         ),
         SHANGJIAN: ((BadgeScope.SELF, _shangjian_badge),),
+        # 神话再临-山包·蔡文姬【断肠】（shan-caiwenji 票 03；用户 Q4 / Q5）：标签画在
+        # **击杀者**座位上（技能的持有者蔡文姬已经阵亡）⇒ ``ANY_SEAT``，画不画由构造器读
+        # 引擎侧的标记事实判。同一枚事实的**无效果标记**那一半走 marker 行（`markerRows`），
+        # 两条通道并列显示。
+        DUANCHANG: ((BadgeScope.ANY_SEAT, _duanchang_badge),),
     }
 )
 """skill id → ``(落座位档, 数据构造器)``（唯一登记处；skill-display 票 01）。

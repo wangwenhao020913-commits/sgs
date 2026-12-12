@@ -395,13 +395,18 @@ def test_a_skill_outside_the_table_stays_out_of_the_pool_even_though_the_catalog
     """**红-绿对照**：``CATALOG`` 里有、清单里没加 ⇒ 池看不见；清单里加进去才看得见。
 
     这条是"新技能默认普通 + PVE 禁用"的机械保证：学习池读的是**价值表**，不是
-    ``CATALOG`` 的成员关系。今天清单已经把**全部**武将技能收齐，所以"CATALOG 里有、清单里
-    没有"的 id 必然是非武将载体（装备 / 标记）；"清单里加上就可见"那半边用合成表验证
-    （真实门会拒非武将 id，另有 ``unknown_skill`` 的用例）。
+    ``CATALOG`` 的成员关系。
+
+    **"清单把全部武将技能收齐"已经不再成立了**（`AGENTS.md` 第 8 条：出厂价值表按批次由
+    用户统一补，加武将不强制进奖励池 ⇒ 新武将的技能可以暂时不在表里）。故"在清单里"那一半
+    的样本取**两张表都有的**武将技能（`listed`），"不在清单里"那一半仍由"`CATALOG` 里有、
+    价值表里没有"的 id 给（今天多半是非武将载体，但新武将的技能同样落这一档）。
     """
     table = load_skill_values()
     derived = set(_derived_hero_skills())
-    listed = next(skill_id for skill_id in sorted(derived))
+    listed = next(
+        skill_id for skill_id in sorted(derived) if skill_id in table.skills
+    )
     outsider = next(skill_id for skill_id in sorted(CATALOG) if skill_id not in table.skills)
 
     assert listed in learning_pool(table), "前置：清单里的技能应当可见"

@@ -799,3 +799,24 @@ def test_the_jie_rende_target_branch_is_family_aware() -> None:
     body = source[start : source.index("\nJIE_RENDE_FLOW = SkillFlow(", start)]
     assert "if is_slash(behavior_for(card)):" in body, "目标分叉要走 is_slash（杀族）"
     assert 'if type_id == "slash":' not in body, "旧的字面量判据必须已经换掉"
+
+
+def test_the_bange_damage_branch_is_family_aware() -> None:
+    """shan-caiwenji 票 03：蔡文姬【悲歌】"受到【杀】造成的伤害后"必须按**杀族**判。
+
+    火【杀】/ 雷【杀】/ 转化与虚拟【杀】都算「【杀】造成的伤害」；写成牌名相等会把它们
+    漏掉（正是 M5 那两次修过的错型）。这一处用的是 ``is_slash(behavior_for(card))``、
+    **不含** ``"slash"`` 字面量，故本文件的全树审计看不见它 ⇒ 与【仁德】那条同一处理：
+    用源码文本把"判的是族、不是一个牌名"钉住。
+
+    行为面的"该拦 / 不该拦"各一条住 `tests/test_hero_shan.py`
+    （`test_bange_triggers_once_per_damage_event_and_only_for_slash_damage`：普通【杀】的
+    伤害触发、【决斗】的伤害不触发）。
+    """
+    source = (REPO_ROOT / "src" / "sgs" / "skills" / "hero_shan.py").read_text(
+        encoding="utf-8"
+    )
+    start = source.index("def _bange_condition(")
+    body = source[start : source.index("\n\n\n", start)]
+    assert "is_slash(behavior_for(card))" in body, "牌族判据要走 is_slash（杀族）"
+    assert '== "slash"' not in body, "牌名字面量的判据不许回来"
