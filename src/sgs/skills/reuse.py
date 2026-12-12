@@ -93,6 +93,52 @@ REUSE: dict[str, Reuse] = {
     # 同一个回调 / 同一个工厂**，差异只有全限定 id（与数据侧 `granted_by`）。
     "hero.wangyuanji.weimu": Reuse("hero.jiaxu_mobile.weimu", SAME_TEXT_TIER),
     "hero.wangyuanji.mingzhe": Reuse("hero.zhugejin.mingzhe", SAME_TEXT_TIER),
+    # ---- 界限突破-火包·界典韦移动版【强袭】（jie-huo-dianwei 票 02） ----
+    # **首个真实多源登记**（§3.4「组合复用（多源 B 档）」）：主体段 = 典韦移动版【强袭】的
+    # **同一个段机**（`_qiangxi_effect` 现在按 frame 的 `skill_id` 读 `_QIANGXI_VARIANTS`，
+    # 两版共用）；机制段 = 界刘备【仁德】的逐目标记账。差异逐字见 `note`。
+    "hero.jie_dianwei_mobile.qiangxi": Reuse(
+        "hero.dianwei_mobile.qiangxi",
+        TWEAK_TIER,
+        note=(
+            "次数「出牌阶段限一次」→「出牌阶段对每名角色限一次」（不落 `_USED`，改记逐目标"
+            "位段 `_GIVEN_TO_MASK`）；目标池再收窄掉本出牌阶段已被指定过的座位；弃武器的"
+            "死路判据同步收窄（弃后仍须有没打过的目标）；文案按素材逐字"
+        ),
+        parts=(
+            Part(
+                "hero.dianwei_mobile.qiangxi",
+                "src/sgs/skills/active.py:_qiangxi_effect",
+                "借：代价二选一 →（弃武器才选牌）→ 选目标 → 付代价 → 1 点伤害的提交点次序；"
+                "不照搬「出牌阶段限一次」那一条 `_USED` 闸",
+            ),
+            Part(
+                "hero.dianwei_mobile.qiangxi",
+                "src/sgs/skills/active.py:_qiangxi_options",
+                "借：代价选项的收窄（没有可弃的武器牌 ⇒ 那一项不出现，不置灰）",
+            ),
+            Part(
+                "hero.dianwei_mobile.qiangxi",
+                "src/sgs/skills/active.py:_qiangxi_discardable_weapons",
+                "借：\"弃了也够不着人\"的死路判据；界版把\"够不着\"换成\"没打过\"",
+            ),
+            Part(
+                "hero.jie_liubei.rende",
+                "src/sgs/skills/active.py:_gave_to",
+                "借：逐目标记账的读口（本阶段已指定过的座位集合）",
+            ),
+            Part(
+                "hero.jie_liubei.rende",
+                "src/sgs/skills/active.py:_mark_gave_to",
+                "借：同一写口（提交点落位；键是实例键 ⇒ 与两种仁德各写各的位，不撞号）",
+            ),
+            Part(
+                "hero.jie_liubei.rende",
+                "src/sgs/skills/catalog.py:_GIVEN_TO_MASK",
+                "借：位段定义（作用域 = 本出牌阶段，与 A 族阶段位同一复位点）；不新开位段",
+            ),
+        ),
+    ),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

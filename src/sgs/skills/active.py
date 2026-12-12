@@ -3388,7 +3388,13 @@ QIANGXI_DISCARD_WEAPON = "qiangxi_discard_weapon"
 """【强袭】代价选项 2：弃置一张武器牌（没有武器牌时这一项不出现）。"""
 
 _ASK_QIANGXI_WEAPON = "hero.dianwei_mobile.qiangxi.weapon"
-"""手写询问位置：弃置一张武器牌（逐处唯一）。"""
+"""手写询问位置：弃置一张武器牌（**逐处唯一** = 这一个代码站点）。
+
+两个版本共用同一个 :func:`_qiangxi_effect` 段机 ⇒ 也共用这一处询问位置：``ask_selection``
+的 ``owner`` 只作**帧内缓存键**（`tests/test_ask_points.py` 钉的是"每个调用点一个常量"），
+这一问**归属的技能**由 ``skill_id`` 缺省值（= 承载帧的技能）决定，故界版问出来时仍挂在
+``hero.jie_dianwei_mobile.qiangxi`` 上、逐步文案读界版自己的 ``step_requirements``。
+"""
 
 _QIANGXI_ASK_TARGET = "hero.dianwei_mobile.qiangxi:target"
 """手写询问位置：选目标（投影读冒号后的 `target` 取逐步文案）。"""
@@ -3404,6 +3410,41 @@ _QIANGXI_PAID = "qiangxi_paid"
 
 _QIANGXI_DONE = "qiangxi_done"
 """帧私有：伤害子帧已经压过（重入只收尾）。"""
+
+
+# ---------------------------------------------------------------------------
+# 界典韦移动版【强袭】（jie-huo-dianwei 票 01 / 02）：**与上面那一份同一个段机**
+#
+# 牌面（用户 `D:\SGS_HEROS\界限突破-火包\界典韦\技能.txt`，逐字；= 移动版官网
+# `/pc/hero-detail-263.html`，A1 裁定 Q1=A）：
+#
+#     出牌阶段对每名角色限一次，你可以失去1点体力或弃置一张武器牌，然后对攻击范围内的一名
+#     其他角色造成1点伤害。
+#
+# **组合复用（多源 B 档，`docs/agents/skill-authoring.md` §3.4）**：
+# 主体段 = 典韦移动版【强袭】（代价二选一 → 选目标 → 付代价 → 1 点伤害的提交点次序；
+# 攻击范围按**代价付掉之后**算）；机制段 = 界刘备【仁德】的逐目标记账
+# （:func:`_gave_to` / :func:`_mark_gave_to` + :data:`~sgs.skills.catalog._GIVEN_TO_MASK`）。
+# 差异只有四处：
+#
+# - **次数**：「出牌阶段限一次」→「出牌阶段对每名角色限一次」⇒ **不落** A 族的 ``_USED``，
+#   改记"本出牌阶段这名角色已经被指定过"（位段随出牌阶段起点复位；键是**实例键**，故与界仁德 /
+#   谋刘备仁德的同形位段各写各的，不撞号）；
+# - **目标池**：攻击范围内（代价付掉之后算）再收窄掉已指定过的座位；
+# - **弃武器的死路判据**同步收窄（"弃了之后仍有人可打" → "弃了之后还有**没打过**的人可打"）；
+# - **文案**：``requirement`` 按素材逐字。
+#
+# 代价 / 伤害 / 攻击范围口径与标版**一字不差**。OL 的 2 条版（强袭 限两次 / 受到 1 点伤害 /
+# 无攻击范围 / 本回合未指定过 +【狞恶】）是**另一条武将**，本仓不实现——见账本
+# 「界典韦的平台差异（A1）」行与 `.scratch/jie-huo-dianwei/issues/01-a1-version.md`。
+# ---------------------------------------------------------------------------
+
+JIE_QIANGXI = hero_skill_id("jie_dianwei_mobile", "qiangxi")
+"""界典韦移动版【强袭】的全限定技能 id。"""
+
+_JIE_QIANGXI_ASK_TARGET = "hero.jie_dianwei_mobile.qiangxi:target"
+"""手写询问位置：界【强袭】选目标（投影读冒号后的 `target` 取逐步文案；`ask_option` 的
+``skill_id``）。弃武器那一问与标版**共用同一个代码站点**，见 :data:`_ASK_QIANGXI_WEAPON`。"""
 
 
 def _qiangxi_is_weapon(state: GameState, card: Any) -> bool:
@@ -3440,17 +3481,21 @@ def _qiangxi_discardable_weapons(state: GameState, owner: int) -> tuple[int, ...
     )
 
 
-def _qiangxi_weapon_face(host: Any, owner: int) -> Any:
+def _qiangxi_weapon_face(
+    host: Any,
+    owner: int,
+    weapons: Callable[[GameState, int], tuple[int, ...]] = _qiangxi_discardable_weapons,
+) -> Any:
     """弃武器面的**收窄**：自己的手牌 + 装备区，再按"是不是武器牌"过滤（槽位与 id 同序）。
 
-    过滤集与 :func:`_qiangxi_options` **同一份**（``_qiangxi_discardable_weapons``）：选项
-    承诺"弃了还能打"，选面就不该给出一张弃了没目标的武器——两边各写一份判据就会让
-    选项与选面漂移。
+    过滤集与选项步**同一份**（``weapons``：标版 :func:`_qiangxi_discardable_weapons`、
+    界版 :func:`_jie_qiangxi_discardable_weapons`）：选项承诺"弃了还能打"，选面就不该给出一张
+    弃了没目标的武器——两边各写一份判据就会让选项与选面漂移。
     """
     slots, card_ids = host.selection_face(
         owner, (Zone.HAND, Zone.EQUIP), reveal_hand=True
     )
-    discardable = set(_qiangxi_discardable_weapons(host.state, owner))
+    discardable = set(weapons(host.state, owner))
     kept = [
         (slot, card_id)
         for slot, card_id in zip(slots, card_ids, strict=True)
@@ -3471,19 +3516,116 @@ def _qiangxi_target_pool(
     return targets_within_attack_range(state, owner, excluding=cost)
 
 
+def _qiangxi_cost_options(
+    state: GameState,
+    owner: int,
+    weapons: Callable[[GameState, int], tuple[int, ...]],
+) -> tuple[str, ...]:
+    """代价选项的闭集（**两个版本共用**）：``weapons`` = 这一版"可弃的武器牌"判据。
+
+    「没有武器牌」是第一层 O1 收窄；第二层是"弃了也没得打"——死路不进候选
+    （:func:`_qiangxi_discardable_weapons` / :func:`_jie_qiangxi_discardable_weapons`）。
+    失去体力恒可付（1 体力也能失去、进濒死），故本步恒有候选。
+    """
+    if not weapons(state, owner):
+        return (QIANGXI_LOSE_HP,)
+    return (QIANGXI_LOSE_HP, QIANGXI_DISCARD_WEAPON)
+
+
 def _qiangxi_options(
     state: GameState, frame: Any, owner: int, answers: FlowAnswers
 ) -> tuple[str, ...]:
-    """代价选项的闭集（可调用档）：**没有武器牌（或弃掉它也没目标）时，那一项不出现**。
+    """标版代价选项（可调用档）：见 :func:`_qiangxi_cost_options`。
 
-    「没有武器牌」是第一层 O1 收窄；第二层是"弃了也够不着人"——死路不进候选，见
-    :func:`_qiangxi_discardable_weapons`。失去体力恒可付（1 体力也能失去、进濒死），
-    故本步恒有候选。【神速】的 ``_shensu_options`` 是同一个收窄姿态。
+    【神速】的 ``_shensu_options`` 是同一个收窄姿态。
     """
     del frame, answers
-    if not _qiangxi_discardable_weapons(state, owner):
-        return (QIANGXI_LOSE_HP,)
-    return (QIANGXI_LOSE_HP, QIANGXI_DISCARD_WEAPON)
+    return _qiangxi_cost_options(state, owner, _qiangxi_discardable_weapons)
+
+
+def _jie_qiangxi_target_pool(
+    state: GameState, owner: int, cost: tuple[int, ...]
+) -> tuple[int, ...]:
+    """界【强袭】的目标池：攻击范围内（代价付掉之后算）里**本阶段还没被指定过**的座位。
+
+    机制段 = 界刘备【仁德】的逐目标记账：判据与 :func:`_qiangxi_target_pool` 同源，
+    只多一道 :func:`_gave_to` 过滤（位段 ``_GIVEN_TO_MASK``，随出牌阶段起点复位）。
+    """
+    return tuple(
+        seat
+        for seat in _qiangxi_target_pool(state, owner, cost)
+        if not _gave_to(state, owner, JIE_QIANGXI, seat)
+    )
+
+
+def _jie_qiangxi_discardable_weapons(state: GameState, owner: int) -> tuple[int, ...]:
+    """界【强袭】可弃的武器牌：弃掉之后**还有**没被指定过的目标可打。
+
+    与 :func:`_qiangxi_discardable_weapons` 同一条死路判据，只是目标池换成界版
+    （"打过了"的座位不算"还能打"）：否则选项会承诺一次打不成任何人的发动。
+    """
+    return tuple(
+        card_id
+        for card_id in _qiangxi_weapon_cards(state, owner)
+        if _jie_qiangxi_target_pool(state, owner, (card_id,))
+    )
+
+
+def _jie_qiangxi_options(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[str, ...]:
+    """界版代价选项（可调用档）：见 :func:`_qiangxi_cost_options`。"""
+    del frame, answers
+    return _qiangxi_cost_options(state, owner, _jie_qiangxi_discardable_weapons)
+
+
+@dataclass(frozen=True, slots=True)
+class _QiangxiVariant:
+    """【强袭】两个版本之间**唯一**的差异（段机共用，差异只住这张表）。
+
+    段机 = :func:`_qiangxi_effect`（代价二选一 →（弃武器才选牌）→ 选目标 → 付代价 →
+    1 点伤害）。这张表只回答"哪一版"：目标池、可弃武器判据、选目标的询问名，以及
+    **提交点落哪个位**（标版 = ``_USED``；界版 = 逐目标位段 ``_GIVEN_TO_MASK``）。
+    弃武器那一问**两版共用同一个代码站点**（:data:`_ASK_QIANGXI_WEAPON`），不在表里。
+    """
+
+    skill_id: str
+    ask_target: str
+    pool: Callable[[GameState, int, tuple[int, ...]], tuple[int, ...]]
+    weapons: Callable[[GameState, int], tuple[int, ...]]
+    commit: Callable[[GameState, int, int], None]
+
+
+def _qiangxi_commit_used(state: GameState, owner: int, target: int) -> None:
+    """标版提交点：落「本出牌阶段已用」位（``target`` 不参与）。"""
+    del target
+    _mark_phase(state, owner, QIANGXI, _USED)
+
+
+def _jie_qiangxi_commit_given(state: GameState, owner: int, target: int) -> None:
+    """界版提交点：记下"本出牌阶段已经指定过 ``target``"（逐目标位段，随阶段起点复位）。"""
+    _mark_gave_to(state, owner, JIE_QIANGXI, target)
+
+
+_QIANGXI_VARIANTS: Mapping[str, _QiangxiVariant] = MappingProxyType(
+    {
+        QIANGXI: _QiangxiVariant(
+            skill_id=QIANGXI,
+            ask_target=_QIANGXI_ASK_TARGET,
+            pool=_qiangxi_target_pool,
+            weapons=_qiangxi_discardable_weapons,
+            commit=_qiangxi_commit_used,
+        ),
+        JIE_QIANGXI: _QiangxiVariant(
+            skill_id=JIE_QIANGXI,
+            ask_target=_JIE_QIANGXI_ASK_TARGET,
+            pool=_jie_qiangxi_target_pool,
+            weapons=_jie_qiangxi_discardable_weapons,
+            commit=_jie_qiangxi_commit_given,
+        ),
+    }
+)
+"""两版【强袭】的差异表（段机 :func:`_qiangxi_effect` 只读它）。"""
 
 
 def _qiangxi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
@@ -3503,16 +3645,35 @@ def _qiangxi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any
     return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
 
 
+def _jie_qiangxi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """界【强袭】的候选：自己的出牌阶段 ∧ **还有没被指定过的**可及目标。
+
+    与标版同形，差异只有一处：闸不是"本阶段用过没有"（界版可以反复发动），而是
+    "本阶段还有没有可及、且**没被指定过**的目标"（机制段 :func:`_jie_qiangxi_target_pool`）。
+    全部打光 ⇒ 不产出候选（总纪律 1：不发没有候选的询问）。
+    """
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    if not _jie_qiangxi_target_pool(state, ctx.owner, ()):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+
 def _qiangxi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     """提交点：选武器牌（仅那一档）→ 选目标 → 付代价 → 造成 1 点伤害。
 
+    **两版【强袭】共用这一份段机**（组合复用的主体段）：版本差异只住
+    :data:`_QIANGXI_VARIANTS`（两条询问的名字 / 目标池 / 可弃武器 / 提交点落哪个位）。
+
     段游标：``_QIANGXI_CARD`` / ``_QIANGXI_TARGET``（选择只问一次）、``_QIANGXI_PAID``
-    （代价只付一次）、``_QIANGXI_DONE``（伤害只压一次）。**阶段位与第一笔代价同一个
+    （代价只付一次）、``_QIANGXI_DONE``（伤害只压一次）。**次数落位与第一笔代价同一个
     提交点**：走到这里之前的任何取消（没有武器牌可挑 / 弃掉武器后没有目标）都不落位、
     不搬牌、不失血。
     """
     state = host.state
     owner = frame.data["source"]
+    variant = _QIANGXI_VARIANTS[str(frame.data["skill_id"])]
     discard_weapon = str(answers["option"]) == QIANGXI_DISCARD_WEAPON
     card: int | None = frame.data.get(_QIANGXI_CARD)
     if discard_weapon and card is None:
@@ -3523,7 +3684,7 @@ def _qiangxi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             actor=owner,
             timing=Timing.PHASE_PLAY_IDLE,
             spec=SelectionSpec(zones=(Zone.HAND, Zone.EQUIP), total=(1, 1)),
-            build_face=lambda: _qiangxi_weapon_face(host, owner),
+            build_face=lambda: _qiangxi_weapon_face(host, owner, variant.weapons),
         )
         if host.suspended(picked):
             return "stay"
@@ -3535,18 +3696,19 @@ def _qiangxi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     cost: tuple[int, ...] = (card,) if discard_weapon and card is not None else ()
     target = frame.data.get(_QIANGXI_TARGET)
     if target is None:
-        pool = _qiangxi_target_pool(state, owner, cost)
+        pool = variant.pool(state, owner, cost)
         if not pool:
             # 弃掉的正是那把撑起范围的武器、且剩下的距离超过无武器范围 1（对手挂 +1 坐骑
             # 即可）⇒ 整条取消、零副作用。**候选面已把这条死路挡掉**
-            # （:func:`_qiangxi_discardable_weapons`），故这里只兜"构造局面直接调 effect"与
-            # 将来出现减范围共享原语的情形——不把"池永远非空"当成隐式前提。
+            # （:func:`_qiangxi_discardable_weapons`；界版另加"打过了的人不算还能打"），故这里
+            # 只兜"构造局面直接调 effect"与将来出现减范围共享原语的情形——不把"池永远非空"
+            # 当成隐式前提。
             return None
         answer = host.ask_option(
             frame,
             owner,
             Timing.PHASE_PLAY_IDLE,
-            skill_id=_QIANGXI_ASK_TARGET,
+            skill_id=variant.ask_target,
             options=tuple(_seat_choice(seat) for seat in pool),
             optional=False,
         )
@@ -3555,8 +3717,9 @@ def _qiangxi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         target = _option_seat(answer)
         frame.data[_QIANGXI_TARGET] = target
     if not frame.data.get(_QIANGXI_PAID):
-        # 真提交点：先落阶段位（之前的任何取消都走不到这里），再付代价。
-        _mark_phase(state, owner, QIANGXI, _USED)
+        # 真提交点：先落次数位（之前的任何取消都走不到这里），再付代价。
+        # 标版 = `_USED`；界版 = 逐目标位段（"本出牌阶段已指定过 target"）。
+        variant.commit(state, owner, int(target))
         if discard_weapon:
             assert card is not None
             if (
@@ -3596,6 +3759,17 @@ QIANGXI_FLOW = SkillFlow(
     once_per_phase=False,
 )
 """【强袭】的一步流水线：选代价 → （弃武器：选牌）→ 选目标 → 付代价 → 1 点伤害。"""
+
+
+JIE_QIANGXI_FLOW = SkillFlow(
+    name="jie_qiangxi",
+    steps=(PickOption(options=_jie_qiangxi_options, optional=True, key="option"),),
+    # **同一个 effect**（主体段共用）：版本差异由 `_QIANGXI_VARIANTS` 按 frame 的 skill_id 取。
+    effect=_qiangxi_effect,
+    # 与标版同一条理由：次数由提交点自己落（这里是逐目标位段，不是 `_USED`）。
+    once_per_phase=False,
+)
+"""界【强袭】的一步流水线：与标版同形，代价选项按"还有没打过的人可打"收窄。"""
 
 
 # ---------------------------------------------------------------------------
@@ -15672,6 +15846,25 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
         step_requirements={
             # SELECT_OPTION 读询问 skill_id 冒号后那段（``qiangxi:option`` ⇒ ``option``）、
             # SELECT_CARDS 恒读 ``card``、手写选目标读 ``…:target`` 的 ``target``。
+            "option": "选择一项：失去1点体力 / 弃置一张武器牌",
+            "card": "弃置一张武器牌（手牌或装备区）",
+            "target": "选择你攻击范围内的一名其他角色",
+        },
+    ),
+    # 界典韦移动版【强袭】（jie-huo-dianwei 票 01 / 02）：与上一份**同一个段机**（组合复用），
+    # 唯一结算差异 = 次数「出牌阶段限一次」→「出牌阶段对每名角色限一次」（逐目标位段
+    # `_GIVEN_TO_MASK`）。不翻预发动（首步是选项步 ⇒ 直提态 + 逐步问，与【神速】同一档）。
+    ActiveSkill(
+        "jie_dianwei_mobile",
+        "qiangxi",
+        _jie_qiangxi_offers,
+        flow=JIE_QIANGXI_FLOW,
+        requirement=(
+            "出牌阶段对每名角色限一次，你可以失去1点体力或弃置一张武器牌，"
+            "然后对攻击范围内的一名其他角色造成1点伤害"
+        ),
+        step_requirements={
+            # 三行照抄标版（`02` 票 §2 第 5 条）：逐步文案不随版本改，牌面差异在 requirement 行。
             "option": "选择一项：失去1点体力 / 弃置一张武器牌",
             "card": "弃置一张武器牌（手牌或装备区）",
             "target": "选择你攻击范围内的一名其他角色",

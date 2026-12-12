@@ -97,11 +97,12 @@ QINGGANG = _cards("qinggang_sword")[0]
 
 
 class _QiangxiDriver:
-    """【强袭】的脚本玩家。
+    """【强袭】的脚本玩家（标版 / 界版共用）。
 
     ``cost`` / ``weapon`` / ``target`` 指定每一步的答案；``decline`` 在代价步送 ``Pass``
-    （「可以」的放弃出口）。``play_queries`` / ``cost_options`` / ``target_options`` 是
-    断言用的读数：每一步实际收到了什么。
+    （「可以」的放弃出口）。``skill`` 指定跟哪一版（标版 `QIANGXI` / 界版 `JIE_QIANGXI`），
+    ``targets`` 是「一次发动一个目标」的座位队列（界版可反复发动时用；给了它就不用 ``target``）。
+    ``play_queries`` / ``cost_options`` / ``target_options`` 是断言用的读数：每一步实际收到了什么。
     """
 
     def __init__(
@@ -112,12 +113,16 @@ class _QiangxiDriver:
         target: int | None = None,
         times: int = 1,
         decline: bool = False,
+        skill: str = QIANGXI,
+        targets: tuple[int, ...] = (),
     ) -> None:
         self.cost = cost
         self.weapon = weapon
         self.target = target
         self.times = times
         self.decline = decline
+        self.skill = skill
+        self.targets = list(targets)
         self.play_queries = 0
         self.activations = 0
         self.saw_candidate: list[bool] = []
@@ -133,7 +138,7 @@ class _QiangxiDriver:
                 (
                     action
                     for action in query.legal_actions
-                    if isinstance(action, ActivateSkill) and action.skill_id == QIANGXI
+                    if isinstance(action, ActivateSkill) and action.skill_id == self.skill
                 ),
                 None,
             )
@@ -167,8 +172,11 @@ class _QiangxiDriver:
                 )
             if skill.endswith(":target"):
                 self.target_options.append(options)
-                if self.target is not None:
-                    wanted = f"seat:{self.target}"
+                seat = self.target
+                if seat is None and self.targets:
+                    seat = self.targets.pop(0)
+                if seat is not None:
+                    wanted = f"seat:{seat}"
                     return next(
                         action
                         for action in query.legal_actions
@@ -240,10 +248,10 @@ class _Idle:
         return query.legal_actions[0]
 
 
-def _offers_qiangxi(query) -> bool:
+def _offers_qiangxi(query, skill: str = QIANGXI) -> bool:
     """这一次出牌阶段询问里还有没有【强袭】的候选（不走预发动清单，候选就在 legal_actions）。"""
     return any(
-        isinstance(action, ActivateSkill) and action.skill_id == QIANGXI
+        isinstance(action, ActivateSkill) and action.skill_id == skill
         for action in query.legal_actions
     )
 
@@ -258,11 +266,28 @@ def _after_the_skill(engine) -> bool:
     )
 
 
-def _state(*seats: SeatSpec, deck_exclude: tuple[int, ...] = ()):
-    """3 人桌（除非调用方自己给座位）：座位 0 是典韦移动版，出牌阶段轮到他。"""
+def _after_n_play_queries(n: int):
+    """停止条件：出牌阶段询问已经问到第 ``n`` 次（仍在等行动）。"""
+
+    def stop(engine) -> bool:
+        return (
+            len(_play_phase_queries(engine)) >= n
+            and engine.pending is not None
+            and engine.pending.kind == QueryKind.PLAY_PHASE
+        )
+
+    return stop
+
+
+def _state(
+    *seats: SeatSpec,
+    deck_exclude: tuple[int, ...] = (),
+    hero: str = HERO,
+):
+    """3 人桌（除非调用方自己给座位）：座位 0 是典韦移动版（``hero`` 可换），出牌阶段轮到他。"""
     return build_state(
         pack=PACK,
-        seats=[SeatSpec(hero=HERO), *seats],
+        seats=[SeatSpec(hero=hero), *seats],
         deck=deck_excluding(PACK, *deck_exclude),
         turn_seat=0,
         phase=Phase.PLAY,
@@ -4705,4 +4730,178 @@ def test_jie_kanpo_takes_a_black_equipment_card_and_counts_the_loss():
     assert black_equip in engine.state.discard, "来源装备牌进弃牌堆"
     assert engine.state.player(1).lost_equipment_ever == 1, (
         "从装备区离开的源牌计入整局失牌数（框架票 00 的写点）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 界限突破-火包·界典韦移动版（jie-huo-dianwei 票 01 / 02；用户 2026-12-13 签
+# 「Q1A Q2A 都同意」）
+#
+# **组合复用（多源 B 档）**：主体段 = 典韦移动版【强袭】（同一个 `_qiangxi_effect` 段机），
+# 机制段 = 界刘备【仁德】的逐目标记账（`_gave_to` / `_mark_gave_to` + `catalog._GIVEN_TO_MASK`）。
+# 唯一结算差异 = 次数「出牌阶段限一次」→「出牌阶段对每名角色限一次」：同一出牌阶段可反复
+# 发动，但每名其他角色每出牌阶段至多被指定一次。代价 / 伤害 / 攻击范围口径与标版一字不差。
+# ---------------------------------------------------------------------------
+
+JIE_DIANWEI = "jie_dianwei_mobile"
+JIE_QIANGXI = "hero.jie_dianwei_mobile.qiangxi"
+
+
+def test_jie_dianwei_mobile_data_and_ids():
+    """新条目住 ``jie_huo_mobile`` 表：魏 / 男 / 4 体力 / 真名典韦；技能进 CATALOG。"""
+    table = load_heroes("jie_huo_mobile")
+    heroes = [hero for hero in table.heroes if hero.id == JIE_DIANWEI]
+    assert len(heroes) == 1
+    hero = heroes[0]
+    assert hero.name == "界典韦移动版"
+    assert hero.true_name == "典韦"
+    assert hero.kingdom.value == "wei"
+    assert hero.gender.value == "male"
+    assert hero.hp_max == 4
+    assert hero.enabled is True
+    assert [skill.id for skill in hero.skills] == ["qiangxi"]
+    assert JIE_QIANGXI in CATALOG
+
+
+def test_the_jie_qiangxi_description_matches_the_asset_text():
+    """A4：标 / 界同短 id、文本不同 ⇒ 两条声明各自逐字（界版 = 素材逐字）。"""
+    assert CATALOG[JIE_QIANGXI].requirement == (
+        "出牌阶段对每名角色限一次，你可以失去1点体力或弃置一张武器牌，"
+        "然后对攻击范围内的一名其他角色造成1点伤害"
+    )
+    assert CATALOG[QIANGXI].requirement != CATALOG[JIE_QIANGXI].requirement
+    assert "限一次" in CATALOG[QIANGXI].requirement
+    assert "每名角色限一次" in CATALOG[JIE_QIANGXI].requirement
+    assert set(CATALOG[JIE_QIANGXI].step_requirements) == {"option", "card", "target"}
+
+
+def test_jie_qiangxi_can_hit_a_second_target_in_the_same_play_phase() -> None:
+    """3 人桌：同一出牌阶段发动两次、各打一个（标版只能发动一次）。"""
+    state = _state(SeatSpec(), SeatSpec(), hero=JIE_DIANWEI)
+    driver = _QiangxiDriver(skill=JIE_QIANGXI, cost=LOSE_HP, targets=(1, 2), times=2)
+
+    engine = _run(state, driver, _after_n_play_queries(3))
+
+    assert driver.activations == 2, "同一出牌阶段可以再次发动"
+    assert engine.state.player(1).hp == 3 and engine.state.player(2).hp == 3
+    assert engine.state.player(0).hp == 2, "两次都付了「失去 1 点体力」"
+    assert _damage_deal(engine) == [(0, (1,)), (0, (2,))], "两条伤害各来自一次发动"
+
+
+def test_jie_qiangxi_does_not_offer_a_target_it_already_hit_this_play_phase() -> None:
+    """第二种子的目标池：打过的座位不再出现在选目标面里（位段判据的直接读数）。"""
+    state = _state(SeatSpec(), SeatSpec(), hero=JIE_DIANWEI)
+    driver = _QiangxiDriver(skill=JIE_QIANGXI, cost=LOSE_HP, targets=(1, 2), times=2)
+
+    _run(state, driver, _after_n_play_queries(3))
+
+    assert driver.target_options == [("seat:1", "seat:2"), ("seat:2",)], (
+        "第二次发动只剩没打过的座位 2"
+    )
+
+
+def test_jie_qiangxi_has_no_offer_after_every_reachable_target_was_hit() -> None:
+    """可及目标全打光 ⇒ 不再产出候选（总纪律 1：不发没有候选的询问）。"""
+    state = _state(SeatSpec(), SeatSpec(), hero=JIE_DIANWEI)
+    driver = _QiangxiDriver(skill=JIE_QIANGXI, cost=LOSE_HP, targets=(1, 2), times=2)
+
+    engine = _run(state, driver, _after_n_play_queries(3))
+
+    queries = _play_phase_queries(engine)
+    assert driver.saw_candidate == [True, True], "前两次都能发动"
+    assert not _offers_qiangxi(queries[-1], JIE_QIANGXI), (
+        "第三次询问（两家都打过）不再产出候选"
+    )
+
+
+def test_jie_qiangxi_drops_the_weapon_option_when_no_unhit_target_stays_in_range() -> None:
+    """装备青釭剑（范围 2）：近处两家打完、只剩距离 2 的那家 ⇒ 弃剑就没人可打 ⇒ 那一档消失。
+
+    与标版同一条死路判据（`_qiangxi_discardable_weapons`），只是池换成"还没打过的人"。
+    """
+    weapon = QINGGANG
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_DIANWEI, equip=(weapon,)),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, weapon),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    driver = _QiangxiDriver(skill=JIE_QIANGXI, cost=LOSE_HP, targets=(1, 3, 2), times=3)
+
+    engine = _run(state, driver, _after_n_play_queries(4))
+
+    assert driver.activations == 3
+    assert driver.cost_options[0] == (LOSE_HP, DISCARD_WEAPON)
+    assert driver.cost_options[2] == (LOSE_HP,), "弃了剑只剩打过的座位 ⇒ 死路不进候选"
+    assert driver.target_options[2] == ("seat:2",), "远处那家仍在（剑还在装备区）"
+    assert engine.state.player(2).hp == 3
+    assert engine.state.player(0).hp == 1, "三次都由「失去 1 点体力」支付"
+
+
+def test_jie_qiangxi_range_is_still_recomputed_after_the_weapon_is_discarded() -> None:
+    """范围判据照旧读**付掉代价之后**的场况：弃掉青釭剑，距离 2 的那家不可选。"""
+    weapon = QINGGANG
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_DIANWEI, equip=(weapon,)),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, weapon),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    driver = _QiangxiDriver(
+        skill=JIE_QIANGXI, cost=DISCARD_WEAPON, weapon=weapon, target=1
+    )
+
+    engine = _run(state, driver, _after_the_skill)
+
+    assert driver.target_options == [("seat:1", "seat:3")], (
+        "弃掉撑范围的武器后，距离 2 的座位 2 不在目标池里"
+    )
+    assert engine.state.player(2).hp == 4, "座位 2 没挨打"
+    assert engine.state.player(1).hp == 3
+
+
+def test_jie_qiangxi_marks_the_target_only_after_the_commit() -> None:
+    """代价步送 ``Pass`` ⇒ 整条取消（零副作用）：不付代价、不落位，下次仍可选同一人。"""
+    state = _state(SeatSpec(), SeatSpec(), hero=JIE_DIANWEI)
+    driver = _QiangxiDriver(skill=JIE_QIANGXI, cost=LOSE_HP, target=1, decline=True)
+
+    engine = _run(state, driver, _after_n_play_queries(2))
+
+    assert driver.activations == 1, "点开了技能、但代价步放弃"
+    assert driver.target_options == [], "放弃发生在选目标之前"
+    assert engine.state.player(0).hp == 4 and not _hp_changes(engine)
+    assert not _damage_deal(engine)
+    assert _offers_qiangxi(_play_phase_queries(engine)[-1], JIE_QIANGXI), (
+        "取消没落位 ⇒ 同一阶段仍可发动、同一目标仍可选"
+    )
+
+
+def test_jie_qiangxi_target_counter_resets_in_the_next_play_phase() -> None:
+    """逐目标位段随**出牌阶段起点**复位：下个出牌阶段可以重新打同一人。"""
+    state = _state(SeatSpec(), SeatSpec(), hero=JIE_DIANWEI)
+    driver = _QiangxiDriver(skill=JIE_QIANGXI, cost=LOSE_HP, targets=(1, 2, 1), times=3)
+
+    engine = Engine.from_state(state, seed=1)
+    run_queries(
+        engine,
+        [driver, _Idle(), _Idle()],
+        lambda e: driver.activations >= 3
+        and e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE,
+    )
+
+    assert _damage_deal(engine) == [(0, (1,)), (0, (2,)), (0, (1,))], (
+        "第三个目标 = 座位 1：新出牌阶段重新可打"
     )

@@ -108,6 +108,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "seat": StepVisibility.PUBLIC,
     },
     "hero.dianwei_mobile.qiangxi": {"option": StepVisibility.PUBLIC},
+    # 界典韦移动版【强袭】（jie-huo-dianwei 票 02）：与标版**同一份段机**的代价选项步
+    # （选「失去体力」还是「弃一张武器牌」是公开选择）。目标 / 选牌两步是手写的，不在叶子步骤里。
+    "hero.jie_dianwei_mobile.qiangxi": {"option": StepVisibility.PUBLIC},
     "hero.diaochan.lijian": {
         "card": StepVisibility.PUBLIC,
         "user": StepVisibility.PUBLIC,

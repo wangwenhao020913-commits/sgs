@@ -3785,6 +3785,9 @@ _HOSTILE_SEAT_STEPS = (
     # 典韦移动版【强袭】（huo-dianwei-mobile 票 01）：选的是**挨 1 点伤害的人**——不登记
     # AI 会把【强袭】的伤害砸在队友身上。
     "hero.dianwei_mobile.qiangxi:",
+    # 界典韦移动版【强袭】（jie-huo-dianwei 票 02）：同一手写座位步、同一档（可反复发动 ⇒
+    # 第二个目标仍然挑敌人；不登记会把后几发砸到队友身上）。
+    "hero.jie_dianwei_mobile.qiangxi:",
     # 背水批·票 01 陈武董袭【奋命】：座位步选的是「横置**谁** / 拿谁的牌」——未横置时
     # 横置敌人（给属性伤害铺路）、已横置时拿敌人一张牌。不登记会落进"帮盟友"的缺省分支
     # （去横置队友 / 偷队友的牌）。流水线座位步的询问名 = 短 id 前缀（``fenming:seat``）。
@@ -6222,6 +6225,12 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _score_qiangxi,
         "1 点伤害换一张武器牌（净赚）或 1 点体力：有牌就弃牌；只能失血时只在能补刀 / "
         "体力充裕时发动，1 体力时自伤进濒死 ⇒ 不发动",
+    ),
+    # jie-huo-dianwei 票 02：界火包移动版界典韦【强袭】（组合复用 = 标版的段机 + 逐目标记账）
+    "hero.jie_dianwei_mobile.qiangxi": (
+        _score_qiangxi,
+        "与标版同一条段机、同一代价与同 1 点伤害：可反复发动只影响**能发几次**，"
+        "不改变**单次**取舍 ⇒ 沿用同一打分（有牌就弃牌 / 只能失血时看补刀与体力）",
     ),
     # huo-mobile-batch 票 01：火包移动版庞德【猛进】
     "hero.pangde_mobile.mengjin": (

@@ -506,9 +506,10 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
-    assert len(CATALOG) == 377
+    # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 377 → 378（武将技 337 → 338；装备 22 不变）。
+    assert len(CATALOG) == 378
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 337
+    assert len(heroes) == 338
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -610,7 +611,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
-    assert len(expected) == 337
+    # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 337 → 338。
+    assert len(expected) == 338
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1550,6 +1552,8 @@ SKILL_FILES: dict[str, str] = {
     "hero.zhangjiao_mobile.huangtian": "test_hero_feng.py",
     # huo-dianwei-mobile 票 01：火包移动版典韦【强袭】（新包 → 新测试文件）
     "hero.dianwei_mobile.qiangxi": "test_hero_huo.py",
+    # jie-huo-dianwei 票 02：界火包·界典韦移动版【强袭】（同一份表、同一个测试文件）
+    "hero.jie_dianwei_mobile.qiangxi": "test_hero_huo.py",
     # huo-mobile-batch 票 01：火包移动版庞德【马术】/【猛进】
     "hero.pangde_mobile.mashu": "test_hero_huo.py",
     "hero.pangde_mobile.mengjin": "test_hero_huo.py",
@@ -4925,6 +4929,9 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.zhangjiao_mobile.huangtian": "主动技能",
     # huo-dianwei-mobile 票 01：火包移动版典韦【强袭】= 一步选项步 + 手写主体（主动技能格）
     "hero.dianwei_mobile.qiangxi": "主动技能",
+    # jie-huo-dianwei 票 02：界典韦移动版【强袭】——与标版**同一个段机**（一步选项步 + 手写
+    # 主体，只换逐目标记账）⇒ 与源技能同格「主动技能」。
+    "hero.jie_dianwei_mobile.qiangxi": "主动技能",
     # huo-mobile-batch 票 01：火包移动版庞德【马术】= 纯修饰器（锁定技格）；
     # 【猛进】= 一步选牌流水线 + 接缝（触发技能格）
     "hero.pangde_mobile.mashu": "锁定技",
@@ -5375,7 +5382,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2013-manchong-caochong 票 01：满宠【峻刑】（A 族 + 两步流水线、无钩子）⇒ 45 → 46。
     # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
-    "主动技能": 50,
+    # jie-huo-dianwei 票 02：界典韦移动版【强袭】（与标版同一段机）⇒ 主动技能 50 → 51。
+    "主动技能": 51,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -5771,7 +5779,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 377
+    # jie-huo-dianwei 票 02：界典韦移动版【强袭】（主动技能）⇒ 377 → 378。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 378
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6096,7 +6105,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # shan-caiwenji 票 03：蔡文姬【悲歌】（一步流水线）在步骤语言内 ⇒ 内 215 → 216；
     # 【断肠】（锁定技、纯 handler）在步骤语言外 ⇒ 外 157 → 158。
     # shan-dengai 票 01：邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是**零步**）⇒ 内 216 → 219。
-    assert len(inside) == 219
+    # jie-huo-dianwei 票 02：界典韦移动版【强袭】带一步流水线 ⇒ 内 219 → 220。
+    assert len(inside) == 220
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

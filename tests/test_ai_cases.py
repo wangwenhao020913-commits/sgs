@@ -3043,6 +3043,101 @@ def test_s3_qiangxi_targets_the_enemy_not_the_ally():
 
 
 # ---------------------------------------------------------------------------
+# 界典韦移动版【强袭】（jie-huo-dianwei 票 02）：同一份夹具的界版——第二发仍发动，
+# 且**已经指定过的座位不再进选目标面**（逐目标记账的 AI 侧读数）。
+# ---------------------------------------------------------------------------
+
+JIE_QIANGXI_SKILL = "hero.jie_dianwei_mobile.qiangxi"
+JIE_QIANGXI_HERO = "jie_dianwei_mobile"
+
+
+def _jie_qiangxi_engine(*, equip=(), reveal_enemy: bool = False):
+    """座位 0 = 主公界典韦移动版（出牌阶段），1 = 反贼，2 / 3 = 忠臣；牌堆顶两张【闪】。"""
+    dodges = cards_of_type(PACK, "dodge")[:2]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=JIE_QIANGXI_HERO,
+                hp=4,
+                hp_max=4,
+                identity=Identity.LORD,
+                equip=equip,
+            ),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=(*dodges, *deck_excluding(PACK, *equip, *dodges)),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    if reveal_enemy:
+        state.player(1).identity_visible = True
+    return Engine.from_state(state, seed=2026)
+
+
+def _jie_qiangxi_play_query(engine):
+    """推进到"出牌阶段询问里真有界【强袭】候选"的那一问。"""
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "PLAY_PHASE"
+        and find_action(
+            current.pending,
+            lambda action: isinstance(action, ActivateSkill)
+            and action.skill_id == JIE_QIANGXI_SKILL,
+        )
+        is not None,
+    )
+    query = engine.pending
+    assert query is not None, "推进器在到达界【强袭】的候选前就停了"
+    return query
+
+
+def test_s3_jie_qiangxi_second_activation_skips_the_target_it_already_hit():
+    """AI：第一发打反贼（弃武器）；第二发仍在同一阶段发动，选目标面里没有已打过的座位。"""
+    engine = _jie_qiangxi_engine(
+        equip=(cards_of_type(PACK, "crossbow")[0],), reveal_enemy=True
+    )
+
+    _jie_qiangxi_play_query(engine)
+    answer = HeuristicPlayer(ai_stream(TIE_SEEDS[0], 0)).respond(engine.pending)
+    assert isinstance(answer, ActivateSkill) and answer.skill_id == JIE_QIANGXI_SKILL, (
+        f"有武器牌可弃 ⇒ 该发动，实得 {answer!r}"
+    )
+    assert tuple(answer.choices) == ("qiangxi_discard_weapon",), (
+        "代价项沿用标版的裸 id（弃牌比失血便宜）"
+    )
+    engine.submit(answer)
+    _step_until(engine, lambda query: query.kind == "SELECT_CARDS")
+    engine.submit(HeuristicPlayer(ai_stream(1, 0)).respond(engine.pending))
+    target_query = _step_until(engine, lambda query: query.kind == "SELECT_OPTION")
+    first = HeuristicPlayer(ai_stream(1, 0)).respond(target_query)
+    assert isinstance(first, SelectOption) and first.choice == "seat:1", first
+    engine.submit(first)
+    second_query = _jie_qiangxi_play_query(engine)
+    assert engine.state.player(1).hp == 3, "第一发打掉反贼 1 点体力"
+    assert engine.state.player(0).hp == 4, "代价是弃武器，不是失血"
+
+    second = HeuristicPlayer(ai_stream(TIE_SEEDS[0], 0)).respond(second_query)
+    assert isinstance(second, ActivateSkill) and second.skill_id == JIE_QIANGXI_SKILL, (
+        f"还有没打过的目标 ⇒ 第二发仍该发动，实得 {second!r}"
+    )
+    engine.submit(second)
+    target2 = _step_until(engine, lambda query: query.kind == "SELECT_OPTION")
+    choices = {
+        action.choice
+        for action in target2.legal_actions
+        if isinstance(action, SelectOption)
+    }
+    assert "seat:1" not in choices, f"打过的座位不该再进选目标面：{choices}"
+    assert choices == {"seat:3"}, f"范围 1 且座位 1 打过 ⇒ 只剩相邻的座位 3：{choices}"
+
+
+# ---------------------------------------------------------------------------
 # 界黄忠移动版【烈弓】（jie-feng-batch 票 01）：AI 在触发问上答「发动」
 # ---------------------------------------------------------------------------
 
