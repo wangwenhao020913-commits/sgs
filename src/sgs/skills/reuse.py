@@ -3,11 +3,21 @@
 **它回答两件事**：这条技能的结算实现**从仓里哪一条来的**、**它属于哪一档**。档位决定票面
 要写多少（§3.4 的八项免写）与验收窗口的单位（A / C 一批一窗、B 一将一窗）。
 
-**它不是机制**：不进记录流、不参与结算、不改任何一次派发——它只喂三处：参数化回归
-（``tests/test_skill_reuse.py``）、收口工具、评审。所以表里加一行不会动一条金录像。
+**多源（组合复用）**：一条登记可以引用**多段**来源——主体段（``source``）+ 机制段 1..N
+（``parts``）。每段必须落在**一个可解析的源码符号**上（``Part.anchor`` = ``<仓内路径>:<符号>``，
+``tests/test_skill_reuse.py`` 逐段核）；没有落点的"参考某条技能" = 注释，表里不收。多源
+**只许「小改」**（A / C 的免签建立在"差异只有 id 与文案"上），且 ``parts`` 非空时
+``parts[0].source`` 必须等于 ``source``——主体段也要写清借的是本体哪几行。存量 9 条是单源
+形态（``parts`` 为空），一字未改。
+
+**它不是机制**：不进记录流、不参与结算、不改任何一次派发——它只喂四处：参数化回归
+（``tests/test_skill_reuse.py``）、文档漂移审计（``tests/test_skill_authoring_docs.py``）、
+sp12 的文案锚（``tests/test_hero_sp12.py``）、相似技能工具（``tools/similar_skills.py``）。
+（``tools/hero_add_closeout.py`` **不** import 它。）所以表里加一行不会动一条金录像。
 
 **谁能写它**：技能票。§3.4 的「复用表」就是它的票面形态，**没登记的复用 = 票面不完整**；
-反过来，登记了但跟源技能形状对不上，``tests/test_skill_reuse.py`` 当场红。
+反过来，登记了但跟源技能形状对不上（或 ``parts`` / ``anchor`` 坏了），
+``tests/test_skill_reuse.py`` 当场红。
 
 **存量不回填**（用户 2026-12-16 裁定 Q15）：只有孙策 / 界孙策那批 7 条作为初始样本在表里，
 更早的同源对各自已有测试，不靠这张表兜。
@@ -31,12 +41,32 @@ TIERS = (REUSE_TIER, TWEAK_TIER, SAME_TEXT_TIER)
 
 
 @dataclass(frozen=True)
+class Part:
+    """多源登记里的一段：``source`` 是这一段从哪来，``anchor`` 是**借的是哪几行**。
+
+    ``anchor`` 的写法固定为 ``<仓内路径>:<符号>``（如
+    ``src/sgs/skills/active.py:_gave_to``）：路径相对仓根，符号要能在该文件里解析成
+    def / class / 赋值 / import。**没有落点的条目 = 注释**——缺原语就去开框架票，
+    这张表不解决"原语缺失"（``docs/agents/skill-authoring.md`` §3.4「组合复用」）。
+    """
+
+    source: str
+    anchor: str
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class Reuse:
-    """一条复用登记：``source`` 是钱从哪来，``tier`` 是这次动了多少，``note`` 只有 B 档必填。"""
+    """一条复用登记：``source`` 是钱从哪来，``tier`` 是这次动了多少，``note`` 只有 B 档必填。
+
+    ``parts`` 是多源的**机制段**（空 = 单源，存量形态）：非空时它是"主体段 + 机制段 1..N"的
+    完整列表，``parts[0]`` 即主体段，且 ``parts[0].source`` 必须等于 ``source``。
+    """
 
     source: str
     tier: str
     note: str = ""
+    parts: tuple[Part, ...] = ()
 
 
 REUSE: dict[str, Reuse] = {
@@ -67,6 +97,7 @@ REUSE: dict[str, Reuse] = {
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 
 __all__ = [
+    "Part",
     "REUSE",
     "REUSE_TIER",
     "Reuse",

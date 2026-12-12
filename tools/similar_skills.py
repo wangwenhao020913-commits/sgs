@@ -17,6 +17,10 @@
     .venv/bin/python tools/similar_skills.py --reuse hero.zhouyu.yingzi                       # 报可复用面
     .venv/bin/python tools/similar_skills.py --reuse hero.zhouyu.yingzi --as hero.sunce.yingzi  # 逐项比
 
+    # 多源（组合复用）：`--as` 的这条已在 `reuse.py:REUSE` 里登记了 `parts` 时，判定只对
+    # 主体段跑，并逐段打出 source / 落点 / 借什么（`skill-authoring.md` §3.4「组合复用」）
+    .venv/bin/python tools/similar_skills.py --reuse <主体源> --as <已登记的新 id>
+
 打分是**可解释的加权和**（不是黑箱）：每一分都能在输出的 `+` 列表里看到来源。只读、确定性。
 
 `--reuse` 的**视野边界**（写在这里是为了让人别把结论读大）：它比的是**声明面**——形状指纹、
@@ -36,7 +40,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dump_catalog import SkillShape, collect  # noqa: E402
 
-from sgs.skills.reuse import REUSE_TIER, SAME_TEXT_TIER, TWEAK_TIER  # noqa: E402
+from sgs.skills.reuse import (  # noqa: E402
+    REUSE,
+    REUSE_TIER,
+    SAME_TEXT_TIER,
+    TWEAK_TIER,
+    Part,
+)
 
 NOT_REUSABLE = "不可复用"
 """判定结果里的第四档：形状不同构 ⇒ 快速通道关闭，回六问（`skill-authoring.md` §3.4）。"""
@@ -209,6 +219,12 @@ def reuse_verdict(source_id: str, fresh_id: str) -> ReuseVerdict:
     return ReuseVerdict(source_id, fresh_id, tier, shape, tuple(differences))
 
 
+def _registered_parts(fresh_id: str) -> tuple[Part, ...]:
+    """登记表里这条新技能的全部段（主体段在首；空 = 单源 / 未登记）。"""
+    entry = REUSE.get(fresh_id)
+    return entry.parts if entry is not None else ()
+
+
 def _run_reuse(source_id: str, fresh_id: str | None) -> int:
     """`--reuse` 的两种用法：只给源 ⇒ 报"可复用面"；给了 `--as` ⇒ 逐项判档。"""
     if fresh_id is None:
@@ -221,8 +237,12 @@ def _run_reuse(source_id: str, fresh_id: str | None) -> int:
         print("  下一步：写好新声明后跑 --reuse <源 id> --as <新 id> 逐项判档")
         return 0
 
-    verdict = reuse_verdict(source_id, fresh_id)
+    parts = _registered_parts(fresh_id)
+    judged = parts[0].source if parts else source_id
+    verdict = reuse_verdict(judged, fresh_id)
     print(f"复用判定：{verdict.fresh} ← {verdict.source}")
+    if parts and source_id != judged:
+        print(f"  （登记的多源主体段是 {judged}；`--reuse` 给的是 {source_id}，判定按主体段跑）")
     print(f"  档位：{verdict.tier}")
     print(f"  形状：{verdict.shape}" + ("（同构）" if verdict.reusable else ""))
     if verdict.differences:
@@ -231,10 +251,22 @@ def _run_reuse(source_id: str, fresh_id: str | None) -> int:
             print(f"    - {line}")
     else:
         print("  差异：无（声明面逐字相同）")
+    if parts:
+        print(f"  多源：{len(parts)} 段（主体 1 + 机制 {len(parts) - 1}）")
+        for index, part in enumerate(parts):
+            print(f"    {'主体' if index == 0 else f'机制 {index}'}：{part.source}")
+            print(f"      落点：{part.anchor}")
+            if part.note:
+                print(f"      借什么：{part.note}")
     if not verdict.reusable:
-        print("  → 快速通道关闭：回 skill-authoring.md §2 六问")
-        return 3
+        if not parts:
+            print("  → 快速通道关闭：回 skill-authoring.md §2 六问")
+            return 3
+        # 多源：机制段可能带新钩子 / 新步骤，主体段与它不同构是允许的（§3.4「组合复用」）。
+        print("  主体段判「不可复用」不关闭快速通道：多源不对形状同构负责（机制段可能带新钩子 / 新步骤）")
     print("  视野：参数 / 授予表 / 条件闭包**看不见**；有差异 ⇒ 人工降为「小改」并把差异写进 note")
+    if parts:
+        print("  机制段不做形状判定（skill-authoring.md §3.4「组合复用」）")
     return 0
 
 

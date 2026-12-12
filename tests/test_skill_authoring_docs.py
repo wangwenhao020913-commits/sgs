@@ -325,30 +325,73 @@ def test_the_similarity_tool_ranks_candidates_and_skips_itself():
     assert [item.score for item in scored] == sorted((i.score for i in scored), reverse=True)
 
 
+def _reuse_disagreements(table) -> list[str]:
+    """「表说能复用 ⇒ 工具不许说不能」；多源条目只对**主体段**跑判定，且允许「不可复用」。
+
+    §3.4「组合复用（多源 B 档）」：机制段可能带新钩子 / 新步骤，声明面与主体源不同构是
+    **允许**的——多源不对形状同构负责（复用是上限）。这里仍把主体段交给工具跑一遍，是为了让
+    "主体段在工具眼里根本不存在"（源 / 新 id 不在 `CATALOG`、没有形状指纹）当场红；结论本身
+    不断言。单源条目一字不改：判定说不可复用 ⇒ 红。
+    """
+    _import_tools()
+    import similar_skills
+
+    out: list[str] = []
+    for fresh, entry in table.items():
+        if entry.parts:
+            similar_skills.reuse_verdict(entry.parts[0].source, fresh)
+            continue
+        verdict = similar_skills.reuse_verdict(entry.source, fresh)
+        if not verdict.reusable:
+            out.append(f"{fresh}: 表里是「{entry.tier}」、判定是「{verdict.tier}」")
+    return out
+
+
 def test_the_reuse_verdict_agrees_with_the_registry():
     """`--reuse` 的判定与 `reuse.py` 的表**不矛盾**：表里登记的每一条都不能被判成「不可复用」。
 
     比的是"表说能复用 ⇒ 工具不许说不能"，不是"档位逐字相等"——判定只看声明面
     （形状 / 锁定位 / 三段文案），参数 / 授予表 / 条件闭包里的差异它看不见，所以「复用」是**上限**。
     三个锚点各钉一端：换文案 = 复用；声明面逐字同 = 同文对；形状不同构 = 不可复用。
+    多源条目见 `_reuse_disagreements` 的注释。
+    """
+    from sgs.skills.reuse import REUSE
+
+    disagreements = _reuse_disagreements(REUSE)
+    assert not disagreements, "登记为复用、判定却说不可复用：\n" + "\n".join(
+        f"  - {line}" for line in disagreements
+    )
+    _import_tools()
+    import similar_skills
+
+    assert similar_skills.reuse_verdict("hero.zhouyu.yingzi", "hero.sunce.yingzi").tier == "复用"
+    assert similar_skills.reuse_verdict("hero.sunce.zhiba", "hero.jie_sunce.zhiba").tier == "同文对"
+    assert similar_skills.reuse_verdict("hero.sunce.hunzi", "hero.sunce.yingzi").tier == "不可复用"
+
+
+def test_a_multi_source_entry_is_judged_by_its_main_part_only():
+    """多源（§3.4「组合复用」）：主体段判「不可复用」也放行——机制段可能带新钩子 / 新步骤。
+
+    合成条目故意挑一对**形状不同构**的源（`hero.sunce.hunzi ← hero.sunce.yingzi`），证明
+    `_reuse_disagreements` 真的没把多源条目按单源的口径判红；同时证明它仍然跑了判定
+    （主体段可解析），而不是"多源一律跳过"。
     """
     _import_tools()
     import similar_skills
 
-    from sgs.skills.reuse import REUSE
+    from sgs.skills.reuse import TWEAK_TIER, Part, Reuse
 
-    disagreements = [
-        f"{fresh}: 表里是「{entry.tier}」、判定是"
-        f"「{similar_skills.reuse_verdict(entry.source, fresh).tier}」"
-        for fresh, entry in REUSE.items()
-        if not similar_skills.reuse_verdict(entry.source, fresh).reusable
-    ]
-    assert not disagreements, "登记为复用、判定却说不可复用：\n" + "\n".join(
-        f"  - {line}" for line in disagreements
+    entry = Reuse(
+        "hero.sunce.yingzi",
+        TWEAK_TIER,
+        note="合成：主体段与机制段的差异",
+        parts=(
+            Part("hero.sunce.yingzi", "src/sgs/skills/reuse.py:REUSE"),
+            Part("hero.jie_liubei.rende", "src/sgs/skills/active.py:_gave_to"),
+        ),
     )
-    assert similar_skills.reuse_verdict("hero.zhouyu.yingzi", "hero.sunce.yingzi").tier == "复用"
-    assert similar_skills.reuse_verdict("hero.sunce.zhiba", "hero.jie_sunce.zhiba").tier == "同文对"
-    assert similar_skills.reuse_verdict("hero.sunce.hunzi", "hero.sunce.yingzi").tier == "不可复用"
+    assert similar_skills.reuse_verdict("hero.sunce.yingzi", "hero.sunce.hunzi").tier == "不可复用"
+    assert _reuse_disagreements({"hero.sunce.hunzi": entry}) == []
 
 
 # ---------------------------------------------------------------------------
