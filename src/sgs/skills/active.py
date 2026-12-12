@@ -182,7 +182,17 @@ from .hero_bingshi_shi import SHI_ZHONGHUI
 # 一将成名-2012·钟会 / 界钟会（yijiang-2012-zhonghui 票 01 / 02）：☆【排异】是 A 族声明，
 # 只能住本模块；「权」的 id 与区键由 `hero_yijiang_2012` 一处定义（**单向**依赖：那边不 import
 # 本模块，故不绕回半初始化的 `active`——与上面 `use_after` / `move_after` 两行同姿态）。
-from .hero_shan import JIE_SUNCE_HUNZI, SUNCE_HUNZI
+#
+# 神话再临-山包·邓艾 ☆【急袭】（shan-dengai 票 01）：同一条纪律——A 族声明住本模块，
+# 「田」的 id / 区键 / 读取口由 `hero_shan` 一处定义（那边不 import 本模块）。
+from .hero_shan import (
+    DENGAI,
+    DENGAI_JIXI,
+    JIE_SUNCE_HUNZI,
+    SUNCE_HUNZI,
+    dengai_tian_ids,
+    dengai_tian_zone_key,
+)
 from .hero_yijiang_2012 import (
     JIE_ZHONGHUI_PAIYI,
     JIE_ZHONGHUI_QUANJI,
@@ -13804,6 +13814,188 @@ _JIE_ZHONGHUI_PAIYI = ActiveSkill(
 
 
 # ---------------------------------------------------------------------------
+# 神话再临-山包·邓艾 ☆【急袭】（shan-dengai 票 01；用户 2026-12-19 签 §0-Q1）
+#
+# 牌面（用户素材 `技能.txt` 逐字）：
+#
+#     急袭　出牌阶段，你可以将一张“田”当【顺手牵羊】使用。
+#
+# 六条落地口径（票面 §3；用户 §0-Q1 / Q4）：
+#
+# - **入口 = A 族 + 零步流水线 + 手写三问**，**不是**转化清单：牌面的「田」是
+#   **武将牌上的牌**，而清单模式把选牌步一律当牌桌表面 —— 武将牌上的牌在牌桌上点不动
+#   ⇒ 当步骤写就是死路（☆【排异】的 docstring 记着这条 2026-12-06 的窗口结论，
+#   `preactivation.js` 亦无 hero 分支）。故选田走 `ask_selection` ⇒ 前端落既有的
+#   `heroPick` 弹窗（与【排异】选「权」同一条面）。
+# - **产物是转化牌**（`transformed_card(state, (田,), "snatch")`）：单源 ⇒ 继承那张田的
+#   花色 / 点数 / 颜色。账本【帷幕】行点名过这条后果（"黑色「田」的【顺手牵羊】照样拦"）。
+# - **目标池按"选中的那张田"现算**（`check_targets`）：合法目标依赖产物颜色与距离 1
+#   （屯田的距离减免在内），不同田的池可能不同 ⇒ 选牌面把"选了也够不着"的田置灰
+#   （`SelectionSpec.exclude_cards`：列出来但点不动，不是删掉）。
+# - **用掉即进弃牌堆**：来源由 `_move_virtual_sources` 按当前所在区分组搬（处理区 → 弃牌堆），
+#   `Zone.HERO` 与手牌同一套 `locate` 判据；田离场 ⇒ 屯田的距离减免同步回弹（读活状态）。
+# - **没有次数上限**（牌面只写「出牌阶段」）：`_can_offer(..., once_per_phase=False)`。
+# - 「田离开不算失去牌」（L2210）⇒ 不会回环触发【屯田】。
+# ---------------------------------------------------------------------------
+
+_JIXI_PICKED = "jixi_picked"
+"""帧私有：选中的那张「田」的 card_id。"""
+
+_JIXI_TARGET = "jixi_target"
+"""帧私有：选中的目标座位。"""
+
+_JIXI_USED = "jixi_used"
+"""帧私有：这次使用已经发起（续跑不重复 `start_use`）。"""
+
+_ASK_JIXI_CARD = "jixi:card"
+"""选田那一问的询问位置 / 询问名（手写询问各用一个模块级常量）。"""
+
+_JIXI_PRODUCT = "snatch"
+"""【急袭】的产物牌名 id（【顺手牵羊】）。"""
+
+_JIXI_REQUIREMENT = "出牌阶段，你可以将一张“田”当【顺手牵羊】使用"
+
+_JIXI_STEP_REQUIREMENTS: Mapping[str, str] = MappingProxyType(
+    {
+        "card": "选择一张“田”（当作【顺手牵羊】使用）",
+        "seat": "选择一名角色（其区域里要有牌，且你与其距离为 1）",
+    }
+)
+"""【急袭】逐步文案（键 = 手写询问 ``skill_id`` 冒号后那段；``SELECT_CARDS`` 恒读 ``card``）。"""
+
+
+def _jixi_card_for(state: GameState, seat: int, field: int) -> Any:
+    """一张「田」此刻的产物（转化牌：单源 ⇒ 继承花色 / 点数 / 颜色）。"""
+    del seat
+    return transformed_card(state, (int(field),), _JIXI_PRODUCT)
+
+
+def _jixi_pool(state: GameState, seat: int) -> tuple[int, ...]:
+    """此刻**真的能用**的田（能变成【顺手牵羊】且至少有一名合法目标）。
+
+    判据与 `check_targets` 同一条（距离 / 目标池 / "区域里有牌"全在里面）；颜色相关的闸门
+    （【帷幕】一类）也在这里生效——每张田各算一次，故黑田与红田的结论可以不同。
+    候选闸 / 选牌面置灰 / 选目标三处**只调这一个函数**（漂移 = 候选有、面里没有）。
+    """
+    usable: list[int] = []
+    for field in dengai_tian_ids(state, seat):
+        if check_targets(state, seat, _jixi_card_for(state, seat, field)):
+            usable.append(int(field))
+    return tuple(usable)
+
+
+def _jixi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选闸：本人出牌阶段 ∧ 至少一张田凑得出合法目标 ∧ 无次数上限。"""
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    if not _jixi_pool(state, ctx.subject):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _jixi_hero_face(host: Any, owner: int) -> Any:
+    """「田」区的选牌面：**只有弹窗渲得出来**（`heroPick`）。
+
+    区键要带实例维度（`ZoneRef(HERO, seat, owner:屯田 id)`），`selection_face` 收 ``ZoneRef``
+    才认得出这是哪一个放置区；只传 ``Zone.HERO`` 会落到"缺实例键直接 fail-closed"那条路上
+    （与【排异】的「权」同一条理由）。
+    """
+    return host.selection_face(
+        owner,
+        (ZoneRef(Zone.HERO, owner, dengai_tian_zone_key(owner)),),
+    )
+
+
+def _jixi_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：选田（`heroPick`）→ 选目标（点场上武将）→ 以它为来源使用【顺手牵羊】。
+
+    三段各一个帧私有游标：搬牌会内联派发「失去牌后」、目标步可能挂起、`start_use` 压整条
+    使用链 —— 重入既不重问、也不重复使用（G7）。
+
+    「选了也够不着任何人」的田在选牌面里**置灰**（`exclude_cards`，O1 的置灰档）；万一选到
+    一张没有合法目标的田（候选期已挡，防御分支）⇒ 整条取消、田不消耗。
+    """
+    del answers
+    state = host.state
+    owner = int(frame.data["source"])
+    usable = _jixi_pool(state, owner)
+    fields = dengai_tian_ids(state, owner)
+    if not fields:
+        return None  # 区已空（防御分支）：不发空询问
+    if _JIXI_PICKED not in frame.data:
+        picked = host.ask_selection(
+            frame,
+            owner=_ASK_JIXI_CARD,
+            key=_ASK_JIXI_CARD,
+            actor=owner,
+            timing=Timing.PHASE_PLAY_IDLE,
+            spec=SelectionSpec(
+                zones=(Zone.HERO,),
+                total=(1, 1),
+                optional=False,
+                # 置灰 = 留在面里、不进合法枚举（界面画 `.dis`、不接 click）。
+                exclude_cards=tuple(field for field in fields if field not in usable),
+            ),
+            build_face=lambda: _jixi_hero_face(host, owner),
+        )
+        if host.suspended(picked):
+            return "stay"
+        if not picked:
+            return None
+        frame.data[_JIXI_PICKED] = int(tuple(picked)[0])
+    field = int(frame.data[_JIXI_PICKED])
+    if _JIXI_TARGET not in frame.data:
+        card = _jixi_card_for(state, owner, field)
+        pool = check_targets(state, owner, card)
+        if not pool:
+            return None  # 选中的田此刻没有合法目标：整条取消（零副作用，田不消耗）
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            # 询问名写**字面量**（同 ☆【排异】的 ``paiyi:seat``）：它是手写询问的步骤名，
+            # `step_requirements` 按冒号后那段（"seat"）取逐步文案；不是 `ask_selection`
+            # 的询问位置常量（那类常量必须由 `tests/test_ask_points.py` 的 AST 发现对上）。
+            skill_id="jixi:seat",
+            options=tuple(_seat_choice(seat) for seat in pool),
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        frame.data[_JIXI_TARGET] = _option_seat(answer)
+    if not frame.data.get(_JIXI_USED):
+        frame.data[_JIXI_USED] = True
+        host.start_use(
+            _jixi_card_for(state, owner, field),
+            source=owner,
+            targets=(int(frame.data[_JIXI_TARGET]),),
+            use_timing=Timing.PHASE_PLAY_IDLE,
+        )
+        return "stay"  # USE 子帧出栈后重入 ⇒ 三段都已完成，正常收尾
+    return None
+
+
+JIXI_FLOW = SkillFlow(name="jixi", steps=(), effect=_jixi_effect)
+"""☆【急袭】的零步流水线：选田 / 选目标 / 使用全在 effect。
+
+``steps=()` 是**必需的**（同【排异】）：武将牌上的牌只有 `heroPick` 弹窗渲得出，而清单模式
+把选牌步当牌桌表面 ⇒ 当步骤写就是死路。
+"""
+
+
+_DENGAI_JIXI = ActiveSkill(
+    DENGAI,
+    "jixi",
+    _jixi_offers,
+    flow=JIXI_FLOW,
+    preactivated=False,
+    requirement=_JIXI_REQUIREMENT,
+    step_requirements=_JIXI_STEP_REQUIREMENTS,
+)
+"""邓艾 ☆【急袭】的声明（A 族；零步流水线：选田与选人都住 effect）。"""
+
+
+# ---------------------------------------------------------------------------
 # 兵势篇-势包·势钟会【肆恣】（bingshi-shi-zhonghui 票 09；用户 2026-12-06 签 Q1–Q6）
 #
 # 牌面（用户 `技能.txt` 逐字；BWiki 一致）：
@@ -14954,6 +15146,9 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     _ZHONGHUI_PAIYI,
     # 界一将成名-2012·界钟会 ☆【排异】（同票 02；与标版同一份实现、区键不同）。
     _JIE_ZHONGHUI_PAIYI,
+    # 神话再临-山包·邓艾 ☆【急袭】（shan-dengai 票 01；觉醒后被授予的 A 族技）：
+    # 选「田」（武将牌上的牌 ⇒ `heroPick` 弹窗）+ 选目标 + `start_use(转化牌)`。
+    _DENGAI_JIXI,
     # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）/ 马谡【散谣】（票 02）。
     _MINGCE,
     _SANYAO,

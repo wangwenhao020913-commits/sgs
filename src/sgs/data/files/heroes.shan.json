@@ -134,6 +134,39 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "dengai",
+      "name": "邓艾",
+      "true_name": "邓艾",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "tuntian",
+          "name": "屯田",
+          "skill_type": "NORMAL",
+          "placement": {
+            "visibility": "public",
+            "return_timing": "never",
+            "extra_effect": true
+          }
+        },
+        {
+          "id": "zaoxian",
+          "name": "凿险",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "jixi",
+          "name": "急袭",
+          "skill_type": "NORMAL",
+          "granted_by": "zaoxian"
+        }
+      ]
     }
   ]
 }

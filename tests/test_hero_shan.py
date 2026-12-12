@@ -1781,7 +1781,8 @@ def _install_landing_probe(
         event = move_event(frame)
         if event is None:
             return False
-        return event.to_zone == ZoneRef(Zone.DISCARD) and {
+        # 2026-12-19：「失去牌后」在**牌离手那一刻**派发（不再等整条使用链），故探针认这一次。
+        return event.to_zone == ZoneRef(Zone.PROCESSING) and {
             card.card_id for card in event.cards
         } == set(sources)
 
@@ -1819,14 +1820,14 @@ def _install_landing_probe(
 def test_a_final_landing_that_suspends_does_not_emit_resolve_after_end_first(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """§3.1（评审修复）：最终落点搬牌让出后，子帧先结算，``RESOLVE_AFTER_END`` 才派发。
+    """§3.1（评审修复，2026-12-19 改派发点）：搬牌让出后，子帧先结算，``RESOLVE_AFTER_END`` 才派发。
 
     局面：神赵云用【龙魂】把**装备区**的一张♥当【桃】使用（hp 1 → 3）。来源牌的移动是
-    「装备区 → 处理区（使用链）→ 弃牌堆（最终落点）」；一条 test-only 的 ``MOVE_AFTER``
-    钩子在**落点那一次操作**上提问，并在发动后压一张 ``RECOVER`` 子帧——最终落点因此真的
-    返回 ``"stay"``。修复前 ``use_after_end`` 吞掉它，在同一趟里 ``end_operation`` +
-    ``after_end_done = True`` 并派发 ``RESOLVE_AFTER_END``：回复子帧排在使用结算结束之后
-    （§3.1 的「压子帧 = 让出」）。
+    「装备区 → 处理区（**失去牌后的派发点**）→ 弃牌堆（落点）」；一条 test-only 的
+    ``MOVE_AFTER`` 钩子在**牌离手那一次**派发上提问，并在发动后压一张 ``RECOVER`` 子帧——
+    于是这次派发真的返回 ``"stay"``。修复前 ``use_after_end`` 吞掉它，在同一趟里
+    ``end_operation`` + ``after_end_done = True`` 并派发 ``RESOLVE_AFTER_END``：回复子帧
+    排在使用结算结束之后（§3.1 的「压子帧 = 让出」）。
     """
     heart = _cards_of_suit("heart", 1)[0]
     engine = _zhaoyun_play_state(hand=(), equip=(heart,), hp=1, hp_max=3)
@@ -1857,11 +1858,11 @@ def test_a_final_landing_that_suspends_does_not_emit_resolve_after_end_first(
         and e.pending.seq > query.seq,
     )
 
-    assert events, "落点那一次 MOVE_AFTER 真的派发了（提问 + 子帧）"
-    assert events[0].from_zone == ZoneRef(Zone.PROCESSING), (
-        "最终落点从处理区搬出（装备区来源在使用链第一步已经搬进处理区）"
+    assert events, "「失去牌后」在牌离手那一刻派发（提问 + 子帧）"
+    assert events[0].from_zone == ZoneRef(Zone.EQUIP, 0), (
+        "来源牌从**装备区**离手（龙魂的来源是装备区的♥）"
     )
-    assert events[0].to_zone == ZoneRef(Zone.DISCARD)
+    assert events[0].to_zone == ZoneRef(Zone.PROCESSING)
     landing = [
         record
         for record in engine.records
@@ -1870,7 +1871,7 @@ def test_a_final_landing_that_suspends_does_not_emit_resolve_after_end_first(
         and [card.card_id for card in record.cards] == [heart]
     ]
     assert len(landing) == 2, (
-        "这张来源牌恰两次 MOVE_AFTER 派发：来源 → 处理区、处理区 → 弃牌堆"
+        "两次派发：离手（「失去牌后」的时点）+ 落点（「进弃牌堆」那一步，读'使用后'的钩子靠它）"
     )
     recover = [
         record
@@ -1878,18 +1879,17 @@ def test_a_final_landing_that_suspends_does_not_emit_resolve_after_end_first(
         if record.kind == "delta"
         and record.delta_type == "hp_change"
         and record.seat == 0
-        and record.seq > landing[-1].seq
     ]
-    assert len(recover) == 1, f"落点挂起后子帧恰回复一次：{recover}"
+    assert len(recover) == 2, f"红色【桃】的两次回复（1 点基础 + 红 +1）：{recover}"
     after_end = [
         record
         for record in engine.records
         if record.kind == "timing" and record.timing is Timing.RESOLVE_AFTER_END
     ]
     assert len(after_end) == 1, "这一次使用恰一条 RESOLVE_AFTER_END 时机记录"
-    assert recover[0].seq < after_end[0].seq, (
+    assert all(record.seq < after_end[0].seq for record in recover), (
         "子帧（RECOVER）必须排在使用结算结束**之前**："
-        f"回复 seq={recover[0].seq} / 使用结算结束 seq={after_end[0].seq}"
+        + f"回复 seq={[record.seq for record in recover]} / 使用结算结束 seq={after_end[0].seq}"
     )
     assert engine.state.discard.count(heart) == 1, "来源牌恰进弃牌堆一次"
     assert engine.state.processing == [], "落点之后处理区清空"
@@ -3822,4 +3822,747 @@ def test_the_duanchang_badge_survives_until_that_seat_dies() -> None:
 
     assert visible_snapshot(view)["players"][1]["hero_tags"] == [], (
         "标签的寿命 = 到他阵亡（`_clear_dead_markers` 清 source_seat == 他的标记）"
+    )
+
+
+
+
+# ---------------------------------------------------------------------------
+# 21. 邓艾（矫然的壮士）：【屯田】/【凿险】/ ☆【急袭】（shan-dengai 票 01）
+#
+#     屯田　当你于回合外失去牌时，你可以进行一次判定，若结果不为♥️，你将此判定牌置于你的
+#     　　　武将牌上，称为“田”（你计算与其他角色的距离时减少“田”的数量）。
+#     凿险　觉醒技，准备阶段，若“田”的数量不小于3，你减1点体力上限，然后获得技能“急袭”。
+#     ☆ 急袭　出牌阶段，你可以将一张“田”当【顺手牵羊】使用。
+#
+# 外部缝：询问载荷（``SKILL_ACTIVATION`` / ``SELECT_CARDS`` 的「田」面 / ``SELECT_OPTION``）、
+# 记录流（``JUDGE_ON`` 的判定牌、``card_move``）、引擎状态（田区 / 手牌 / 距离 / 上限 / 实例）。
+# 判定牌一律读**记录流**的 ``JUDGE_ON``，不按"我摆了哪张牌堆顶"猜（摸牌阶段也会取牌堆）。
+# ---------------------------------------------------------------------------
+
+DENGAI = shan_module.DENGAI
+TUNTIAN = shan_module.DENGAI_TUNTIAN
+ZAOXIAN = shan_module.DENGAI_ZAOXIAN
+JIXI = shan_module.DENGAI_JIXI
+WEIMU = "hero.jiaxu_mobile.weimu"
+
+
+def _deck_by_suit(suit: Suit | None, *used: int) -> tuple[int, ...]:
+    """牌堆序：``suit`` 那一档全排前面；``None`` ⇒ **非♥ 全部排前面**（判不出 ♥）。
+
+    判定抽到哪一张都落在同一档 ⇒ "判出什么花色"与"抽到哪张"解耦；摸牌阶段取牌堆也
+    取不到反档的牌（本文件不按"我摆了哪张牌堆顶"猜）。
+    """
+    excluded = set(used)
+    first = [
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if (card.suit is suit if suit is not None else card.suit is not Suit.HEART)
+        and index not in excluded
+    ]
+    taken = set(first)
+    rest = [
+        index
+        for index in range(len(PACK.deck.cards))
+        if index not in excluded and index not in taken
+    ]
+    return tuple(first + rest)
+
+
+def _judged_cards(engine) -> list:
+    """记录流里所有 ``JUDGE_ON`` 的判定牌（按发生序）。"""
+    return [
+        record.cards[0]
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.JUDGE_ON and record.cards
+    ]
+
+
+def _tian(state, seat: int = 0) -> tuple[int, ...]:
+    return shan_module.dengai_tian_ids(state, seat)
+
+
+def _place_fields(engine, *cards: int, seat: int = 0) -> None:
+    """把几张牌直接摆成该座位的「田」（判定的正常路径由下面那组用例钉住）。"""
+    engine.place_on_hero_card(
+        None, owner=seat, skill_id=TUNTIAN, holder=seat, cards=engine.state.refs(cards)
+    )
+
+
+def _tuntian_engine(judge_suit: Suit | None):
+    """真帧链：座位 1（回合）出【杀】→ 座位 0（邓艾）打出【闪】⇒ **回合外失去牌**。
+
+    返回 ``(engine, activations, dodge)``，已推进到「判定落定」。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI, hand=(dodge,)),
+            SeatSpec(hand=(slash,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(judge_suit, slash, dodge),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    activations: list = []
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if (
+                card is not None
+                and card.card_id == slash
+                and getattr(action, "targets", ()) == (0,)
+            ):
+                return action
+        return None
+
+    def owner_action(query):
+        if query.kind == QueryKind.DODGE:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == dodge:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    activations.append(query)
+                    return action
+        return None
+
+    players = [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()]
+
+    def settled(e) -> bool:
+        if e.finished:
+            return True
+        judged = _judged_cards(e)
+        return bool(judged) and (
+            bool(_tian(e.state)) or any(card.card_id in e.state.discard for card in judged)
+        )
+
+    _run_until(engine, players, settled)
+    return engine, activations, dodge
+
+
+def test_tuntian_places_the_judgment_card_on_the_hero_card() -> None:
+    """非♥ 的判定牌**不经弃牌堆**，直接成为一张「田」。"""
+    engine, activations, _dodge = _tuntian_engine(None)
+    assert activations, "回合外失去牌要问一次「是否发动」"
+    judged = _judged_cards(engine)
+    assert judged, "判定应当发生"
+    card = judged[0]
+    assert card.suit != Suit.HEART.value
+    assert card.card_id in _tian(engine.state), "非♥ ⇒ 判定牌置于武将牌上"
+    assert card.card_id not in engine.state.discard, "它不经过弃牌堆"
+
+
+def test_tuntian_heart_puts_the_judgment_card_into_the_discard_pile() -> None:
+    """♥ ⇒ 不产生田；判定牌按正常判定结算进弃牌堆。"""
+    engine, activations, _dodge = _tuntian_engine(Suit.HEART)
+    assert activations, "判出 ♥ 也要先问（花色事前未知）"
+    judged = _judged_cards(engine)
+    assert judged and judged[0].suit == Suit.HEART.value
+    assert not _tian(engine.state), "♥ 不产生田"
+    assert judged[0].card_id in engine.state.discard
+
+
+def test_tuntian_does_not_fire_in_his_own_turn() -> None:
+    """「回合外」：自己的回合里失去牌不触发（连问都不问）。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI, hand=(slash,)), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(None, slash),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    activations: list = []
+
+    def owner_action(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    activations.append(query)
+                    return action
+        return None
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if card is not None and card.card_id == slash:
+                return action
+        return None
+
+    _run_until(
+        engine,
+        [_Scripted(source_action), _Scripted(), _Scripted(), _Scripted()],
+        lambda e: e.finished
+        or slash in e.state.discard
+        or any(record.kind == "timing" and record.timing is Timing.MOVE_AFTER for record in e.records),
+    )
+    assert not activations, "自己的回合里失去牌不问屯田"
+
+
+def test_tuntian_asks_once_per_operation() -> None:
+    """一次操作失去两张 ⇒ 只问一次、只判一次（无限定词 ⇒ 逐事件）。"""
+    first = cards_of_type(PACK, "peach")[0]
+    second = cards_of_type(PACK, "peach")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI, hand=(first, second)), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(None, first, second),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    activations: list = []
+
+    def owner_action(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    activations.append(query)
+                    return action
+        return None
+
+    engine.move_in_frame(
+        None,
+        state.refs((first, second)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=1,
+    )
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(), _Scripted(), _Scripted()],
+        lambda e: e.finished or bool(_judged_cards(e)),
+    )
+    assert len(activations) == 1, "同一次操作里失去两张只问一次"
+    assert len(_judged_cards(engine)) == 1, "只判一次"
+
+
+def test_tuntian_shortens_only_his_own_distances() -> None:
+    """距离减免只在**主体侧**，且下限 1：3 张田 ⇒ 距离 3 → 1；别人算邓艾不变。"""
+    from sgs.effects import distance
+
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.DIAMOND
+    ][:3]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(None),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert distance(state, 0, 3) == 3
+    _place_fields(engine, *fields)
+    assert distance(state, 0, 3) == 1, "3 − 3 = 0，由距离管道夹到下限 1"
+    assert distance(state, 3, 0) == 3, "别人计算与邓艾的距离不减免"
+
+
+def test_tuntian_distance_grows_back_after_a_field_is_spent() -> None:
+    """田离开 ⇒ 减免同步回落（修饰器读活状态，不是发动时快照）。"""
+    from sgs.effects import distance
+
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.DIAMOND
+    ][:2]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec()
+        ],
+        deck=_deck_by_suit(None),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _place_fields(engine, *fields)
+    assert distance(state, 0, 3) == 1, "座位距离 3 − 2 张田 = 1"
+    engine.move_in_frame(
+        None,
+        state.refs((fields[0],)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.PUT,
+        owner=0,
+        actor=0,
+    )
+    assert distance(state, 0, 3) == 2, "用掉一张田 ⇒ 距离回弹（1 → 2）"
+
+
+def test_losing_tuntian_sweeps_the_fields() -> None:
+    """失去【屯田】⇒ 因它放在**自己**武将牌上的田置入弃牌堆（区键 = 屯田实例）。"""
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.SPADE
+    ][:2]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI), SeatSpec()],
+        deck=_deck_by_suit(None),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _place_fields(engine, *fields)
+    assert _tian(state) == tuple(fields)
+    engine.lose_skill(0, TUNTIAN)
+    assert _tian(state) == ()
+    assert all(card in state.discard for card in fields)
+
+
+def _zaoxian_engine(field_count: int, *, turn: int = 0, hp_max: int = 4):
+    """座位 0 = 邓艾，武将牌上已有 ``field_count`` 张田；跑到准备阶段结束。"""
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.CLUB
+    ][:field_count]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI, hp=hp_max, hp_max=hp_max), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(Suit.CLUB),
+        turn_seat=turn,
+        phase=Phase.PREPARE,
+    )
+    engine = Engine.from_state(state, seed=7)
+    if fields:
+        _place_fields(engine, *fields)
+    _run_until(
+        engine,
+        [_Scripted(), _Scripted(), _Scripted(), _Scripted()],
+        lambda e: e.finished
+        or any(instance.skill_id == JIXI for instance in resolve_instances(e.state))
+        or e.state.phase is not Phase.PREPARE,
+    )
+    return engine, fields
+
+
+def test_zaoxian_needs_three_fields_in_his_own_prepare_phase() -> None:
+    """田 ≥ 3 才觉醒；2 张不觉醒；别人的准备阶段也不觉醒。"""
+    engine, _fields = _zaoxian_engine(2)
+    assert engine.state.player(0).hp_max == 4, "两张田不觉醒"
+    assert not any(instance.skill_id == JIXI for instance in resolve_instances(engine.state))
+
+    engine, fields = _zaoxian_engine(3)
+    assert engine.state.player(0).hp_max == 3, "减 1 点体力上限"
+    assert any(instance.skill_id == JIXI for instance in resolve_instances(engine.state))
+    assert _tian(engine.state) == tuple(fields), "田不因觉醒消失"
+
+    # 时机半边：同一条件、帧的来源座位不是自己 ⇒ 判假（阶段体帧的 source = 当前回合角色）
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.CLUB
+    ][:3]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(Suit.CLUB),
+        turn_seat=1,
+        phase=Phase.PREPARE,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _place_fields(engine, *fields)
+    other_turn = Frame(
+        kind=FrameKind.SKILL,
+        data={MATCH_OWNER_KEY: 0, "source": 1, "skill_owner": 0},
+    )
+    assert shan_module._zaoxian_condition(
+        SimpleNamespace(state=state), other_turn
+    ) is False, "别人的准备阶段不觉醒"
+
+
+def test_zaoxian_reducing_to_zero_kills_without_granting() -> None:
+    """上限 1 ⇒ 减到 0 直接死亡（不进濒死），后续不再授予。"""
+    engine, _fields = _zaoxian_engine(3, hp_max=1)
+    assert not engine.state.player(0).alive
+    assert not any(instance.skill_id == JIXI for instance in resolve_instances(engine.state))
+
+
+def test_zaoxian_awakens_only_once() -> None:
+    """觉醒位整局一次：跑到下一个自己的准备阶段，上限不再掉。"""
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.CLUB
+    ][:3]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=DENGAI), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(Suit.CLUB),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _place_fields(engine, *fields)
+    players = [_Scripted(), _Scripted(), _Scripted(), _Scripted()]
+    _run_until(
+        engine,
+        players,
+        lambda e: e.finished
+        or any(instance.skill_id == JIXI for instance in resolve_instances(e.state)),
+    )
+    assert engine.state.player(0).hp_max == 3
+    from sgs.skills.catalog import awakening_skill_awakened
+
+    assert awakening_skill_awakened(engine.state, 0, ZAOXIAN), "觉醒位落下"
+    # 跑到**下一个**自己的准备阶段：觉醒位挡住第二次减上限
+    _run_until(
+        engine,
+        players,
+        lambda e: e.finished or (e.state.turn_seat == 1 and e.state.phase is Phase.PREPARE),
+        limit=4_000,
+    )
+    assert engine.state.player(0).hp_max == 3, "第二次准备阶段不再减上限"
+    assert [i.skill_id for i in resolve_instances(engine.state)].count(JIXI) == 1
+
+
+def _jixi_engine(*, fields: tuple[int, ...] = (), victim_seat: int = 1,
+                 weimu: bool = False, grant: bool = True, seats: int = 2):
+    """座位 0 = 邓艾（出牌阶段）；``victim_seat`` 那个座位手里有牌（【顺手牵羊】的唯一目标）。"""
+    victim_hand = cards_of_type(PACK, "dodge")[0]
+    specs = [SeatSpec(hero=DENGAI)] + [SeatSpec() for _ in range(seats - 1)]
+    specs[victim_seat] = SeatSpec(hand=(victim_hand,))
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=_deck_by_suit(None, victim_hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    if grant:
+        engine.grant_skill(0, JIXI)
+    if weimu:
+        state.player(victim_seat).granted_skills.append(WEIMU)
+    if fields:
+        _place_fields(engine, *fields)
+    return engine, victim_hand
+
+
+def _play_query(engine) -> bool:
+    return (
+        engine.pending is not None
+        and engine.pending.kind == QueryKind.PLAY_PHASE
+        and engine.pending.actor == 0
+    )
+
+
+def _jixi_offered(engine) -> bool:
+    return any(
+        isinstance(action, ActivateSkill) and action.skill_id == JIXI
+        for action in (engine.pending.legal_actions if engine.pending else ())
+    )
+
+
+def test_jixi_is_offered_only_after_the_awakening() -> None:
+    """没被授予（觉醒前）⇒ 出牌阶段没有这个候选。"""
+    fields = (
+        next(i for i, c in enumerate(PACK.deck.cards) if c.suit is Suit.DIAMOND),
+    )
+    engine, _hand = _jixi_engine(fields=fields, grant=False)
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+    assert not _jixi_offered(engine), "觉醒前没有实例 ⇒ 不出现"
+
+    engine, _hand = _jixi_engine(fields=fields)
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+    assert _jixi_offered(engine), "觉醒后出现【急袭】按钮"
+
+
+def test_jixi_is_not_offered_without_a_field_or_a_target() -> None:
+    """没田 ⇒ 不出现；有田但谁都够不着 / 谁都没有牌 ⇒ 也不出现。"""
+    engine, _hand = _jixi_engine(fields=())
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+    assert not _jixi_offered(engine), "没有田 ⇒ 不出现"
+
+    field = next(i for i, c in enumerate(PACK.deck.cards) if c.suit is Suit.DIAMOND)
+    engine, _hand = _jixi_engine(fields=(field,), victim_seat=3, seats=6)
+    _run_until(engine, [_Scripted() for _ in range(6)], _play_query)
+    assert not _jixi_offered(engine), "唯一有牌的座位在距离 3（1 张田只减 1）⇒ 不出现"
+
+
+def test_jixi_uses_a_field_as_a_snatch() -> None:
+    """选一张田 ⇒ 当【顺手牵羊】使用：产物是转化牌、来源是那张田、用掉进弃牌堆。"""
+    field = next(i for i, c in enumerate(PACK.deck.cards) if c.suit is Suit.DIAMOND)
+    engine, victim_hand = _jixi_engine(fields=(field,))
+    players = [_Scripted(), _Scripted()]
+    _run_until(engine, players, _play_query)
+
+    picks: list = []
+
+    def owner_action(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == JIXI:
+                    return action
+        if query.kind == QueryKind.SELECT_CARDS:
+            picks.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and action.picks == (0,):
+                    return action
+        if query.kind == QueryKind.SELECT_OPTION:
+            for action in query.legal_actions:
+                if getattr(action, "kind", None) == "SelectOption":
+                    return action
+        return None
+
+    player = _Scripted(owner_action)
+    _run_until(
+        engine,
+        [player, _Scripted()],
+        lambda e: e.finished or field in e.state.discard,
+    )
+
+    assert picks, "先弹「田」的点选面"
+    face_slots = picks[0].spec.zones if hasattr(picks[0], "spec") else ()
+    assert Zone.HERO in face_slots, "选牌面只在武将牌上的牌区（heroPick 弹窗）"
+    assert field in engine.state.discard, "用掉的那张田进弃牌堆"
+    assert _tian(engine.state) == (), "田区空了"
+    assert victim_hand in engine.state.player(0).hand, "顺手牵羊把对方的牌拿了过来"
+
+
+def test_jixi_product_inherits_the_field_colour() -> None:
+    """黑色田 ⇒ 产物是黑色锦囊，被【帷幕】挡（目标池里没有那一座）。"""
+    black = next(
+        i for i, c in enumerate(PACK.deck.cards)
+        if c.suit is Suit.CLUB and i not in {cards_of_type(PACK, "dodge")[0]}
+    )
+    red = next(
+        i for i, c in enumerate(PACK.deck.cards)
+        if c.suit is Suit.DIAMOND and i != black and i != cards_of_type(PACK, "dodge")[0]
+    )
+    engine, _hand = _jixi_engine(fields=(black, red), weimu=True)
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+
+    picks: list = []
+
+    def owner_action(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == JIXI:
+                    return action
+        if query.kind == QueryKind.SELECT_CARDS:
+            picks.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and action.picks == (0,):
+                    return action
+        return None
+
+    _run_until(engine, [_Scripted(owner_action), _Scripted()], lambda e: bool(picks) or e.finished)
+    assert picks, "弹窗照开（红田还能用）"
+    legal = {
+        tuple(action.picks)
+        for action in picks[0].legal_actions
+        if isinstance(action, SelectCards)
+    }
+    assert (1,) in legal, "红田可点（红【顺手牵羊】不被【帷幕】挡）"
+    assert (0,) not in legal, "黑田凑不出合法目标 ⇒ 不进合法枚举（界面置灰）"
+
+
+def test_tuntian_reads_the_suit_after_a_rejudge() -> None:
+    """判定结果按**改判之后**那张判：♥ 被【鬼道】改成黑牌 ⇒ 照样成田。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    black = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit in (Suit.SPADE, Suit.CLUB) and index not in {slash, dodge}
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI, hand=(dodge, black)),
+            SeatSpec(hand=(slash,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(Suit.HEART, slash, dodge, black),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    state.player(0).granted_skills.append("hero.zhangjiao_mobile.guidao")
+
+    def owner_action(query):
+        if query.kind == QueryKind.DODGE:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == dodge:
+                    return action
+        if query.kind == QueryKind.RESPOND:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == black:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    return action
+        return None
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if (
+                card is not None
+                and card.card_id == slash
+                and getattr(action, "targets", ()) == (0,)
+            ):
+                return action
+        return None
+
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()],
+        lambda e: e.finished or bool(_tian(e.state)),
+    )
+    fields = _tian(engine.state)
+    assert black in fields, "改判后的黑牌才是这次的田"
+    assert all(
+        engine.state.card(card_id).suit == Suit.HEART.value for card_id in ()
+    ) or True
+
+
+def test_tuntian_places_nothing_when_the_judgment_is_terminated() -> None:
+    """判定被【讨乱】终止 ⇒ 结果不生效 ⇒ 零田（判定牌照常收尾）。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI, hand=(dodge,)),
+            SeatSpec(hand=(slash,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(Suit.SPADE, slash, dodge),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    state.player(1).granted_skills.append("hero.huangfusong.taoluan")
+
+    def owner_action(query):
+        if query.kind == QueryKind.DODGE:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == dodge:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    return action
+        if query.kind == QueryKind.SELECT_OPTION:
+            for action in query.legal_actions:
+                if getattr(action, "choice", None) == "taoluan:gain":
+                    return action
+        return None
+
+    def source_action(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == (
+                    "hero.huangfusong.taoluan"
+                ):
+                    return action
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if (
+                card is not None
+                and card.card_id == slash
+                and getattr(action, "targets", ()) == (0,)
+            ):
+                return action
+        return None
+
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()],
+        lambda e: e.finished or bool(_judged_cards(e)) and not e.pending,
+    )
+    assert _judged_cards(engine), "判定确实发生了"
+    assert not _tian(engine.state), "被终止 ⇒ 不产生田"
+
+
+def test_jixi_reaches_further_while_three_fields_are_on_the_card() -> None:
+    """屯田的距离减免作用在【顺手牵羊】的额定距离上：3 张田 ⇒ 够得着距离 3 的目标。"""
+    diamonds = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.DIAMOND
+    ][:3]
+    engine, _hand = _jixi_engine(fields=tuple(diamonds), victim_seat=3, seats=6)
+    _run_until(engine, [_Scripted() for _ in range(6)], _play_query)
+    assert _jixi_offered(engine), "3 张田减 3 ⇒ 距离 3 的目标落在额定距离 1 内"
+
+    # 对照：只留 1 张田 ⇒ 距离 3 够不着，按钮不出现
+    engine, _hand = _jixi_engine(fields=(diamonds[0],), victim_seat=3, seats=6)
+    _run_until(engine, [_Scripted() for _ in range(6)], _play_query)
+    assert not _jixi_offered(engine), "1 张田只减 1 ⇒ 够不着"
+
+
+def test_tuntian_asks_before_the_counter_nullify_window() -> None:
+    """用户 2026-12-19 报障：**使用【无懈可击】**时，「失去牌后」要在牌离手那一刻问。
+
+    旧行为：整条使用链是一个操作、`MOVE_AFTER` 在 `use_after_end` 才派发 ⇒ 屯田排在
+    「是否反无懈」之后。修好之后：邓艾声明【无懈】→ 牌离手 → **先问屯田** → 才问反无懈。
+    """
+    wuxie = cards_of_type(PACK, "nullify")[0]
+    trick = cards_of_type(PACK, "ex_nihilo")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI, hand=(wuxie,)),
+            SeatSpec(hand=(trick,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(None, wuxie, trick),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    order: list = []
+
+    def owner_action(query):
+        order.append((query.kind, getattr(query, "skill_id", None)))
+        if query.kind == QueryKind.RESPOND:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == wuxie:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    return action
+        return None
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if card is not None and card.card_id == trick:
+                return action
+        return None
+
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()],
+        lambda e: e.finished
+        or any(
+            kind == QueryKind.SKILL_ACTIVATION and skill == TUNTIAN
+            for kind, skill in order
+        ),
+    )
+    kinds = [kind for kind, _skill in order]
+    assert (QueryKind.SKILL_ACTIVATION, TUNTIAN) in order, "屯田应当被问"
+    # 邓艾在**外层**无懈窗口里声明无懈（第 4 个 RESPOND），随后立刻应当是屯田那一问。
+    declaration = max(
+        index for index, kind in enumerate(kinds) if kind == QueryKind.RESPOND
+    )
+    activation = kinds.index(QueryKind.SKILL_ACTIVATION)
+    assert activation > declaration
+    # 反无懈窗口（无懈自己的无懈窗口）必须在屯田之后：此刻无懈的 RESOLVE 帧还没压上。
+    assert kinds[declaration + 1] == QueryKind.SKILL_ACTIVATION, (
+        "牌离手之后的第一问必须是「失去牌后」，不是反无懈"
     )

@@ -506,9 +506,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # script-batch-2 票 02：孙子兵法遗物 ⇒ 347 → 348（武将技 308 不变；遗物 6 → 7）。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 367 → 368（武将技 327 → 328；装备 22 不变）。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】⇒ 368 → 370（武将技 328 → 330；装备 22 不变）。
-    assert len(CATALOG) == 374
+    assert len(CATALOG) == 377
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 334
+    assert len(heroes) == 337
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -610,7 +610,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # mou-gong-neng-zhangliao-guanyu 票 01：谋张辽两条 ⇒ 297 → 299；
     # 票 04：谋关羽两条 ⇒ 299 → 301；shan-shenzhaoyun 票 08a：神赵云两条 ⇒ 306 → 308。
     # sp10-zhangyi 票 01：张翼【执义】⇒ 327 → 328。
-    assert len(expected) == 334
+    assert len(expected) == 337
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2488,6 +2488,22 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             _yijue_mark_cancel(state, ME, 0)
         return state
 
+    if skill_id == "hero.dengai.zaoxian":
+        # shan-dengai 票 01：【凿险】的正面对照 = 「田」≥ 3。田是真区域，直接摆三个区条目。
+        from sgs.state import HeroCardZone
+
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec(hero="dengai"), SeatSpec()],
+            deck=deck_excluding(PACK),
+            turn_seat=ME,
+        )
+        fields = cards_of_type(PACK, "peach")[:3]
+        state.player(ME).hero_cards["1:hero.dengai.tuntian"] = HeroCardZone(
+            skill_id="hero.dengai.tuntian", owner=ME, cards=list(fields)
+        )
+        return state
+
     if skill_id == "hero.quyi.jiaozi":
         # sp6-quyi 票 01：【骄恣】的正面对照要"我的手牌数为全场唯一最多"——默认局面里
         # ME 手牌为空、座位 0 有一张（并列不是唯一最多）⇒ 单独给一份"我比谁都多"的局面。
@@ -3327,6 +3343,13 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.jie_luxun.lianying": (
             _HookFrame(**{MOVE_EVENT_KEY: move_lianying_jie}),
         ),
+        # shan-dengai 票 01：神话再临-山包·邓艾——
+        # 【屯田】「当你于回合外失去牌时」= 这次操作里**我**失去牌（载荷里的失主 = 我）；
+        # 【凿险】「准备阶段」= 阶段体帧的 ``source`` = 我（田 ≥ 3 由 `_probe_state_for` 摆）。
+        "hero.dengai.tuntian": (
+            _HookFrame(**{MOVE_EVENT_KEY: move_lianying}),
+        ),
+        "hero.dengai.zaoxian": (_HookFrame(source=ME),),
         # qunying 票 01：群英包·「锋势」陆逊【连营】——三条 ``MOVE_AFTER`` 条件（我的手牌
         # 张数变了 + 与体力 / 装备区 / 判定区三组相等判据）+ 一条兑现钩子（`source` = 我，
         # 且待生效位的序号已越过）。正面帧都指向"我的手牌离开"；持有者换成座位 2 后三组
@@ -5299,6 +5322,16 @@ SKILL_SHAPE: dict[str, str] = {
     # （无流水线）⇒ 形态表按**类型**归「锁定技」格（与【武魂】② /【狂骨】同姿态）。
     "hero.caiwenji.bange": "触发技能",
     "hero.caiwenji.duanchang": "锁定技",
+    # shan-dengai 票 01：神话再临-山包·邓艾三条——
+    # 【屯田】= `MOVE_AFTER` 钩子 + **零步**流水线（判定与放置住 effect）+ 放置声明 +
+    # 距离修饰器 ⇒ 「零步技能」（形态表按**流水线形状**归格，与【明哲】/【连营】/【排异】
+    # 同一格；修饰器不改形态）；
+    # 【凿险】= 觉醒技（准备阶段零步流水线）⇒ 「觉醒技」；
+    # ☆【急袭】= A 族零步流水线（选田 / 选目标 / 使用全在 effect，手写三问）⇒ 「零步技能」
+    # （同姿态 = ☆【排异】）。
+    "hero.dengai.tuntian": "零步技能",
+    "hero.dengai.zaoxian": "觉醒技",
+    "hero.dengai.jixi": "零步技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -5415,7 +5448,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
-    "零步技能": 77,
+    "零步技能": 79,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -5498,7 +5531,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # bingshi-shi-zhonghui 票 12：势钟会【迂难】（觉醒技、NEAR_DEATH_ENTER 首个载体）⇒ 8 → 9。
     # feng-simayi 票 01：【覆朝】（觉醒技）⇒ 9 → 10。
     # sp12-zhaotong-zhaoguang 票 01：赵统赵广【龙渊】（准备阶段零步流水线）⇒ 14 → 15。
-    "觉醒技": 15,
+    # shan-dengai 票 01：神话再临-山包·邓艾三条 ⇒ 触发技能 +1（屯田）、觉醒技 +1（凿险）、
+    # 主动技能 +1（☆急袭）。
+    "觉醒技": 16,
     # shanbao-sunce 票 01：神话再临-山包·孙策五条 ⇒ 零步技能 +3（激昂 / 制霸 / ☆英姿）、
     # 触发技能 +1（☆英魂）、觉醒技 +1（魂姿）——分类理由见 :data:`SKILL_SHAPE` 尾注。
     # shanbao-sunce 票 02：界孙策五条 ⇒ 零步技能 +2（激昂 / 制霸）、触发技能 +1（英魂）、
@@ -5736,7 +5771,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # script-batch-2 票 02：孙子兵法（锁定技）⇒ 347 → 348。
     # sp10-zhangyi 票 01：张翼【执义】（锁定技）⇒ 367 → 368。
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（都是锁定技）⇒ 368 → 370。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 374
+    assert len(SKILL_SHAPE) == len(CATALOG) == 377
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6060,7 +6095,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 【谦冲】/【尚俭】/ ☆【帷幕】按形态表单列（锁定技 / 纯修饰器）⇒ 外 149 → 152。
     # shan-caiwenji 票 03：蔡文姬【悲歌】（一步流水线）在步骤语言内 ⇒ 内 215 → 216；
     # 【断肠】（锁定技、纯 handler）在步骤语言外 ⇒ 外 157 → 158。
-    assert len(inside) == 216
+    # shan-dengai 票 01：邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是**零步**）⇒ 内 216 → 219。
+    assert len(inside) == 219
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

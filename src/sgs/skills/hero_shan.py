@@ -68,6 +68,28 @@ G 族住 ``arrange.py``），本模块只持有它们的 id。
 - 【断肠】= `DEATH_ON` 上的**零询问纯 handler**（`shapes.md` §2 第 1 行「零步流水线」的锁定技
   变体，样板 = 神关羽【武魂】②）：它不问「是否发动」、不产 `SkillFlow`，效果就是"逐条让
   `lose_skill`"——循环骨架抄陶谦【义起】的 `_YIQI_LOST_KEY` 幂等位。
+
+**邓艾**（shan-dengai 票 01；OL 现行文本，用户素材 ``技能.txt`` 逐字）：
+
+    屯田　当你于回合外失去牌时，你可以进行一次判定，若结果不为♥️，你将此判定牌置于你的
+    　　　武将牌上，称为“田”（你计算与其他角色的距离时减少“田”的数量）。
+
+    凿险　觉醒技，准备阶段，若“田”的数量不小于3，你减1点体力上限，然后获得技能“急袭”。
+
+    ☆ 急袭　出牌阶段，你可以将一张“田”当【顺手牵羊】使用。
+
+三条技能的族归属（用户 2026-12-19 签的 §0 四条口径）：
+
+- 【屯田】= **B 族**「`MOVE_AFTER` 钩子 + 一步『是否发动』 + 提交点手写段机（判定 → 放置）」
+  + 一条**纯修饰器**（`DISTANCE`）⇒ 住本模块（同姿态 = 谋诸葛瑾【明哲】：它也住自己的武将
+  模块、也读 `move_after.loses_card` 与 `state.turn_seat`）。判定牌**留在处理区**
+  （`open_skill_judgment(..., keep_card=True)`，框架 = 神郭嘉【慧识】）：非♥ 直接置于武将牌上，
+  ♥ 才由技能自己搬进弃牌堆（声明了 `keep_card` 就必须自己搬出处理区）；
+- 【凿险】= 觉醒技（零步流水线 + 减上限 + 授予）⇒ 住本模块（同包【志继】/【魂姿】同形）；
+  觉醒后**不失去自身**（只落 `_AWAKENED` 位，与仓内既有觉醒技一致，用户 Q3）；
+- ☆【急袭】= **A 族声明只能住 `active.py`**（`ACTIVE_SKILLS`），本模块只持 id / 区键 /
+  「田」的读取口。**武将牌上的牌在牌桌上点不动**（☆【排异】的 2026-12-06 窗口结论）⇒ 它走
+  「零步 + `heroPick` 弹窗选田 + 座位步 + `start_use(转化牌)`」，**不是**转化清单（用户 Q1）。
 """
 
 from __future__ import annotations
@@ -86,6 +108,7 @@ from sgs.effects import (
     ModifierPoint,
     behavior_for,
     is_slash,
+    locate,
 )
 from sgs.state import FrameKind, MoveReason, SelectionSpec, Zone, ZoneRef
 from sgs.timing import Timing
@@ -101,11 +124,13 @@ from .catalog import (
     Hook,
     SkillDef,
     SkillSourceKind,
+    hero_card_zone_key,
     judgment_terminated,
     resolve_instances,
 )
 from .flow import PickCards, SkillFlow
 from .hero_lin import JIE_SUNCE_YINGHUN, SUNCE_YINGHUN
+from .move_after import loses_card, move_event
 from .phase_body import JIE_SUNCE_YINGZI, SUNCE_YINGZI
 from .virtual import source_available, virtual_candidates
 
@@ -114,6 +139,10 @@ __all__ = [
     "BANGE_FLOW",
     "BANGE_REQUIREMENT",
     "CAIWENJI",
+    "DENGAI",
+    "DENGAI_JIXI",
+    "DENGAI_TUNTIAN",
+    "DENGAI_ZAOXIAN",
     "DUANCHANG",
     "DUANCHANG_REQUIREMENT",
     "HUNZI_FLOW",
@@ -135,9 +164,13 @@ __all__ = [
     "SUNCE",
     "SUNCE_HUNZI",
     "SUNCE_JIANG",
+    "TUNTIAN_FLOW",
+    "ZAOXIAN_FLOW",
     "ZHIZHI_DRAW",
     "ZHIZHI_FLOW",
     "ZHIZHI_RECOVER",
+    "dengai_tian_ids",
+    "dengai_tian_zone_key",
     "longhun_suited_groups",
     "shan_skill_definitions",
 ]
@@ -1367,18 +1400,282 @@ def _caiwenji_skill_definitions() -> tuple[SkillDef, ...]:
     return (_bange_definition(), _duanchang_definition())
 
 
+# ---------------------------------------------------------------------------
+# 邓艾（矫然的壮士）：【屯田】+【凿险】+ ☆【急袭】（shan-dengai 票 01）
+#
+# 牌面逐字见文件头。三条技能的关键取值（用户 2026-12-19 签）：
+#
+# - **触发粒度**＝「于回合外失去牌」没有「一张」这类限定词 ⇒ **一次操作一次**
+#   （账本 L1994，同 text 的谋【明哲】已签）。判据只有一份：`move_after.loses_card`
+#   （L2210 §5.53：牌真正离开自己的手牌区 / 装备区；上装备、装备收回手牌、区内重排、
+#   使用装备牌都不算）。「回合外」= `state.turn_seat` 不是自己（额外回合算自己的回合）。
+# - **判定牌的去处**：非♥ ⇒ 不经弃牌堆、直接置于自己武将牌上（`keep_card=True` +
+#   `place_on_hero_card`；区键 = `owner:屯田`）；♥ ⇒ 按正常判定结算进弃牌堆。
+#   判定被【讨乱】一类终止 / 判定牌已被别人获得 ⇒ 零田（`judgment_terminated` /
+#   `locate != PROCESSING`）。
+# - **距离**：`DISTANCE` 主体侧 −(田数)（`ctx.owner != ctx.subject` ⇒ 原样返回），
+#   下限 1 由距离管道在链后夹住（`effects/actions.py:distance`）。
+# - **田离开不算失去牌**（L2210 + `GLOSSARY.md`「失去（牌）」）⇒ 屯田**不会**被急袭回环触发。
+# ---------------------------------------------------------------------------
+
+DENGAI = "dengai"
+"""神话再临-山包·邓艾的武将 id。"""
+
+DENGAI_TUNTIAN = hero_skill_id(DENGAI, "tuntian")
+"""【屯田】的全限定技能 id。"""
+
+DENGAI_ZAOXIAN = hero_skill_id(DENGAI, "zaoxian")
+"""【凿险】的全限定技能 id（觉醒技）。"""
+
+DENGAI_JIXI = hero_skill_id(DENGAI, "jixi")
+"""☆【急袭】的全限定技能 id（由【凿险】授予；声明住 ``active.py`` 的 ``ACTIVE_SKILLS``）。"""
+
+DENGAI_TIAN = "田"
+"""武将牌上那个放置区的名字（牌面「称为“田”」）。只作展示/说明用——区键仍取技能实例。"""
+
+_TUNTIAN_STAGE = "tuntian_stage"
+"""帧私有段游标：``None`` = 还没判定；``"judge"`` = 判定已压帧、等它出栈；``"done"`` = 收尾。"""
+
+_ZAOXIAN_TIAN_MIN = 3
+"""「“田”的数量不小于3」的下限。"""
+
+_ZAOXIAN_ANNOUNCED = "zaoxian_announced"
+"""帧私有：觉醒演出已经放出去（重入不重复念）。"""
+
+_ZAOXIAN_HP_MAX_DONE = "zaoxian_hp_max_done"
+"""帧私有：减上限已经压过 ``MAXLIFE`` 帧（游标先落、再压帧）。"""
+
+_ZAOXIAN_GRANTED = "zaoxian_granted"
+"""帧私有：☆【急袭】已经授予。"""
+
+TUNTIAN_REQUIREMENT = (
+    "当你于回合外失去牌时，你可以进行一次判定，若结果不为♥️，你将此判定牌置于你的武将牌上，"
+    "称为“田”（你计算与其他角色的距离时减少“田”的数量）"
+)
+
+ZAOXIAN_REQUIREMENT = (
+    "觉醒技，准备阶段，若“田”的数量不小于3，你减1点体力上限，然后获得技能“急袭”"
+)
+
+
+def dengai_tian_zone_key(seat: int) -> str:
+    """邓艾**自己**武将牌上那个「田」区的区键（`owner:屯田`）。
+
+    区键的 `owner` = 放置技能实例的持有者（邓艾自己），宿主座位也是他（田只扣在自己身上）。
+    取 :func:`~sgs.skills.catalog.hero_card_zone_key` 而不是自己拼字符串：区键形状是
+    `place_on_hero_card` / `_drop_hero_zones_of_lost_skill` / 投影三处共用的同一份事实。
+    """
+    return hero_card_zone_key(seat, DENGAI_TUNTIAN)
+
+
+def dengai_tian_ids(state: Any, seat: int) -> tuple[int, ...]:
+    """``seat`` 武将牌上「田」区的牌 id（没有区 / 区空 ⇒ 空元组）。
+
+    **纯读**：不建区、不变状态。距离修饰器与急袭的候选面都读这一个口子（第三份实现就是漂移）。
+    """
+    return state.hero_zone(seat, dengai_tian_zone_key(seat))
+
+
+def _tuntian_condition(host: Any, frame: Any) -> bool:
+    """「当你于回合外失去牌时」：回合外 ∧ 这次操作里我真的失去了牌。
+
+    - **回合外** = ``state.turn_seat != 自己``（`turn_seat is None` 的人为局面算回合外，
+      与 `heroes._outside_turn` 同一条判据）；
+    - **失去** = :func:`~sgs.skills.move_after.loses_card`（唯一判据，读**操作末态**）：
+      上装备 / 装备收回手牌 / 区内重排 / 使用装备牌都不算；一次操作失去 N 张只算**一次**事件；
+    - 已阵亡者不再发动（同【明哲】：死者不派发、也不问死者）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    seat = int(owner)
+    state = host.state
+    if not state.player(seat).alive:
+        return False
+    if state.turn_seat == seat:
+        return False
+    move = move_event(frame)
+    return move is not None and loses_card(move, seat)
+
+
+def _tuntian_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：判定 → 非♥ 置于武将牌上 / ♥ 进弃牌堆。
+
+    **判定牌留在处理区**（`keep_card=True`，框架 = 神郭嘉【慧识】）：声明了它就必须在收尾前
+    把牌搬出处理区，故 ♥ 那一支由本函数自己 ``move_in_frame(reason=JUDGE)``（判定帧那时已
+    出栈，`Engine.discard_judge_card` 够不着它）。
+
+    段游标先落、再压帧 / 再搬牌（§3.1 的重入纪律）：判定帧出栈、放置搬牌内联的钩子提问都会
+    重入本函数，已经做过的段不能再来一遍。
+    """
+    del answers
+    state = host.state
+    owner = int(frame.data["skill_owner"])
+    stage = frame.data.get(_TUNTIAN_STAGE)
+    if stage is None:
+        frame.data[_TUNTIAN_STAGE] = "judge"
+        host.open_skill_judgment(frame, owner, DENGAI_TUNTIAN, keep_card=True)
+        return "stay"
+    if stage != "judge":
+        return None
+    if judgment_terminated(frame):
+        # 判定被【讨乱】一类终止：结果不生效 ⇒ 零田（终止判定牌的收尾由引擎 force 兜住）。
+        frame.data[_TUNTIAN_STAGE] = "done"
+        return None
+    if SKILL_JUDGMENT_CARD_KEY not in frame.data:
+        # **判定还在飞**：MOVE_AFTER 的续跑帧不在结算栈上，引擎"先把这一帧跑完"那条契约
+        # 对它不成立（`_step` 里 `_flush_pending_move` 排在 `stack.step` **之前**）⇒ 判完
+        # 之前会被重入一次。这里原地等一下，下一次 `_step` 把 JUDGE 帧推进一步。
+        return "stay"
+    frame.data[_TUNTIAN_STAGE] = "done"
+    judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
+    frame.data.pop("skill_result", None)  # 同帧的布尔结果只有本技能读，取完即弹
+    if judge_card is None:
+        return None  # 判定没产出（短摸平局已收局）
+    if locate(state, judge_card.card_id) != ZoneRef(Zone.PROCESSING):
+        # 判定牌已被别人拿走（【天妒】一类）：这张牌不再由本技能搬。
+        return None
+    if judge_card.suit == Suit.HEART.value:
+        control = host.move_in_frame(
+            frame,
+            (judge_card,),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.JUDGE,
+            owner=owner,
+            actor=owner,
+        )
+        return "stay" if control == "stay" else None
+    control = host.place_on_hero_card(
+        frame,
+        owner=owner,
+        skill_id=DENGAI_TUNTIAN,
+        holder=owner,
+        cards=(judge_card,),
+    )
+    return "stay" if control == "stay" else None
+
+
+TUNTIAN_FLOW = SkillFlow(name="tuntian", steps=(), effect=_tuntian_effect)
+"""【屯田】的零步流水线：判定与放置都住 ``effect``（"是否发动"那一问由派发环发）。
+
+零步是**有意的**：判定牌只有处理区里那张，步骤语言表达不了"先判、再按花色决定去处"；
+同姿态 = 【慧识】/【排异】。
+"""
+
+
+def _tuntian_distance(state: Any, ctx: Any, current: Any) -> Any:
+    """``DISTANCE`` 回调：「你计算与其他角色的距离时减少“田”的数量」。
+
+    主体侧才减（``ctx.owner != ctx.subject`` ⇒ 原样返回；修饰器链遍历全体存活实例，缺这一条
+    会把别人算邓艾的距离也减掉）。**纯读**：只数武将牌上那个区的张数，不调
+    :func:`~sgs.effects.distance`（会重入自己）。下限 1 由距离管道在链后夹住。
+    """
+    if ctx.owner != ctx.subject:
+        return current
+    fields = len(dengai_tian_ids(state, int(ctx.owner)))
+    return current if not fields else current - fields
+
+
+def _tuntian_definition() -> SkillDef:
+    """【屯田】的声明：非锁定触发技（问"是否发动"）+ 一条距离修饰器 + 放置类技能。"""
+    return SkillDef(
+        skill_id=DENGAI_TUNTIAN,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        # 放置类技能必须在代码侧登记（数据侧还要写 placement 三项，加载期双向核对）。
+        places_on_hero_card=True,
+        hooks=(Hook(Timing.MOVE_AFTER, flow=TUNTIAN_FLOW, condition=_tuntian_condition),),
+        modifiers=(Modifier(ModifierPoint.DISTANCE, _tuntian_distance),),
+        requirement=TUNTIAN_REQUIREMENT,
+    )
+
+
+def _zaoxian_condition(host: Any, frame: Any) -> bool:
+    """【凿险】的条件：**自己的**准备阶段 ∧ 「田」不少于 3 张（觉醒技两段判定）。
+
+    **时机**由 :func:`~sgs.skills.awakening.awakening_skill_verdict` 恒判（阶段体帧的
+    ``source`` = 当前回合角色 ⇒ "自己的准备阶段"）；**条件**（田 ≥ 3）可被【辉逝】视为满足。
+    任一半不成立就整条不触发——没有"只减上限 / 只给技能"的部分效果。
+    """
+    verdict = awakening_skill_verdict(host, frame, DENGAI_ZAOXIAN)
+    if verdict is not None:
+        return verdict
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    return len(dengai_tian_ids(host.state, int(owner))) >= _ZAOXIAN_TIAN_MIN
+
+
+def _zaoxian_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：演出 → 减 1 点体力上限 → 存活检查 → 授予 ☆【急袭】。
+
+    次序 = 牌面「你减1点体力上限，然后获得技能“急袭”」。觉醒是**演出**（与【志继】同一条：
+    强制段派发环默认不公告，这一句由效果自己念，位置在减上限之前）。
+    **减死即收尾**（规则 4.18）：上限减到 0 ⇒ ``MAXLIFE`` 帧里直接死亡 ⇒ 不再授予。
+    觉醒后**不失去自身**（只落 `_AWAKENED` 位，整局一次），故这里不 ``lose_skill``。
+    """
+    del answers
+    owner = int(frame.data["skill_owner"])
+    if not frame.data.get(_ZAOXIAN_ANNOUNCED):
+        frame.data[_ZAOXIAN_ANNOUNCED] = True
+        announce = getattr(host, "announce_skill", None)
+        if announce is not None:
+            announce(owner, DENGAI_ZAOXIAN)
+    if not frame.data.get(_ZAOXIAN_HP_MAX_DONE):
+        frame.data[_ZAOXIAN_HP_MAX_DONE] = True  # 游标先落、再压帧（§3.1）
+        if host.reduce_hp_max(frame, owner, 1) == "stay":
+            return "stay"
+    if not host.state.player(owner).alive:
+        return None  # 减死即收尾（规则 4.18）：不再授予
+    if not frame.data.get(_ZAOXIAN_GRANTED):
+        frame.data[_ZAOXIAN_GRANTED] = True
+        host.grant_skill(owner, DENGAI_JIXI, frame=frame)
+    return None
+
+
+ZAOXIAN_FLOW = SkillFlow(name="zaoxian", steps=(), effect=_zaoxian_effect)
+"""【凿险】的零步流水线：演出 → 减上限 → 授予（"强制段跑步骤"今天零载体，与【志继】同形）。"""
+
+
+def _zaoxian_definition() -> SkillDef:
+    """【凿险】的声明（觉醒技：条件满足时强制发动，不问"是否发动"）。"""
+    return SkillDef(
+        skill_id=DENGAI_ZAOXIAN,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        # 觉醒技：满足条件时**强制**发动（派发环按 `skill_type` 判，不并进 `locked`）。
+        skill_type=SkillType.AWAKENING,
+        hooks=(
+            Hook(
+                Timing.PHASE_PREPARE,
+                flow=ZAOXIAN_FLOW,
+                condition=_zaoxian_condition,
+            ),
+        ),
+        requirement=ZAOXIAN_REQUIREMENT,
+    )
+
+
+def _dengai_skill_definitions() -> tuple[SkillDef, ...]:
+    """邓艾住本模块的两条技能声明（屯田 / 凿险）；☆【急袭】的声明住 ``active.py``。"""
+    return (_tuntian_definition(), _zaoxian_definition())
+
+
 def shan_skill_definitions() -> tuple[SkillDef, ...]:
     """山包住本模块的武将技能（姜维【志继】/ 孙策【激昂】【魂姿】/ 神赵云【绝境】【龙魂】/
-    蔡文姬【悲歌】【断肠】）。
+    蔡文姬【悲歌】【断肠】/ 邓艾【屯田】【凿险】）。
 
     姜维的另外两条住各自的族模块（A 族【挑衅】、G 族 ☆【观星】）；孙策的另外三条也各回
     各家（A 族主公技【制霸】住 ``active.py``、L 族 ☆【英姿】住 ``phase_body.py``、
     英魂族 ☆【英魂】住 ``hero_lin.py``）；神赵云的两条都是"钩子 + 修饰器 / 散装转化"
-    ⇒ 本模块（族归属见文件头）；蔡文姬的两条都是"钩子 + handler / 一步清单" ⇒ 本模块。
+    ⇒ 本模块（族归属见文件头）；蔡文姬的两条都是"钩子 + handler / 一步清单" ⇒ 本模块；
+    邓艾的 ☆【急袭】是 A 族 ⇒ 声明住 ``active.py``，本模块只留 id 与「田」的读取口。
     """
     return (
         _zhiji_definition(),
         *_sunce_skill_definitions(),
         *_shen_zhaoyun_skill_definitions(),
         *_caiwenji_skill_definitions(),
+        *_dengai_skill_definitions(),
     )

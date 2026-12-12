@@ -297,6 +297,9 @@ def test_every_placement_skill_declares_the_three_facts():
         # mou-gongsunzan 票 01：谋公孙瓒【义从】的「扈」（放自己武将牌上、永不自动归还、
         # `extra_effect=True`：① 还带本轮距离；如手牌般使用 / 打出同样走 `hand_equivalent_zone`）。
         "hero.mou_gongsunzan.yicong",
+        # shan-dengai 票 01：神话再临-山包·邓艾【屯田】的「田」（放自己武将牌上、永不自动
+        # 归还（由 ☆【急袭】自己消费）、`extra_effect=True`：还带距离减免）。
+        "hero.dengai.tuntian",
     }
     for skill_id, decl in declared.items():
         definition = CATALOG[skill_id]

@@ -6760,3 +6760,103 @@ def test_bange_ai_discards_a_card_for_someone_elses_slash_damage():
         f"有牌可弃 ⇒ AI 应当发动；实得 {action!r}"
     )
     assert action.picks == (dodge,), "成本牌由 AI 从清单里填"
+
+
+# ---------------------------------------------------------------------------
+# 神话再临-山包·邓艾（shan-dengai 票 01）：AI 在**回合外**失去牌时也要发动【屯田】，
+# 并且在出牌阶段把「田」当【顺手牵羊】用出去（`SKILL_VALUES` 的常量档都 > Pass）。
+# ---------------------------------------------------------------------------
+
+TUNTIAN_SKILL = "hero.dengai.tuntian"
+JIXI_SKILL = "hero.dengai.jixi"
+
+
+def test_tuntian_ai_judges_when_it_loses_a_card_outside_its_turn():
+    """B 类：判定**没有代价**、非♥ 还得一张田 ⇒ AI 一律发动（不需要读任何字段）。"""
+    first = cards_of_type(PACK, "peach")[0]
+    second = cards_of_type(PACK, "peach")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="dengai", identity=Identity.LORD, hand=(first, second)),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, first, second),
+        turn_seat=1,  # 回合外
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.move_in_frame(
+        None,
+        state.refs((first,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=1,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0 and query.skill_id == TUNTIAN_SKILL
+
+    action = ai.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN_SKILL, (
+        f"无代价的判定 ⇒ AI 应当发动；实得 {action!r}"
+    )
+
+
+def test_jixi_ai_scores_a_field_as_a_positive_move():
+    """☆【急袭】**有**语义条目且给正分（缺条目 ⇒ ``_UNKNOWN_SKILL_VALUE < 0`` ⇒ 永不发动）。
+
+    只钉"AI 认得它、且不把它当负分"：出牌阶段里"出牌"与"点技能"的相对高低由牌价决定
+    （手里有一张【万箭齐发】时 AI 先出牌是**正确**的），故这里不钉"一定先点技能"。
+    """
+    from sgs.agents.heuristic import SKILL_VALUES
+
+    field = cards_of_type(PACK, "slash")[0]
+    victim_card = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="dengai", identity=Identity.LORD),
+            SeatSpec(identity=Identity.REBEL, hand=(victim_card,)),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, victim_card),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.grant_skill(0, JIXI_SKILL)
+    engine.place_on_hero_card(
+        None, owner=0, skill_id=TUNTIAN_SKILL, holder=0, cards=state.refs((field,))
+    )
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.PLAY_PHASE
+        and any(
+            getattr(action, "skill_id", None) == JIXI_SKILL
+            for action in current.pending.legal_actions
+        ),
+    )
+    query = engine.pending
+    assert query is not None, "有田又有目标 ⇒ 出牌阶段的候选里有【急袭】"
+    activation = next(
+        action
+        for action in query.legal_actions
+        if getattr(action, "skill_id", None) == JIXI_SKILL
+    )
+    scorer, why = SKILL_VALUES[JIXI_SKILL]
+    assert scorer(query, activation, None) > 0, f"AI 给它正分（说明：{why}）"
