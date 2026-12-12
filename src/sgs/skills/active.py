@@ -1218,10 +1218,14 @@ RENDE_MOU_PROVIDER_WINDOWS = ProviderWindows(
         "duel",
         "borrowed_sword",
         "luanwu",
+        # sp2-zhugeke 票 04：`taoxin` / `mou_taoxin` 是后来两张武将票新加的窗口（夏侯霸 ☆【挑衅】
+        # / 谋姜维【挑衅】），牌面同样是"**需要使用一张【杀】**或…"的二选一 ⇒ ③ 该参与。
+        "taoxin",
+        "mou_taoxin",
     ),
     can_pay=lambda state, ctx, required: _rende_mou_can_pay(state, ctx, required),
 )
-"""③ 的七扇窗口（全部 `providers=True` 且只要基本牌）。"""
+"""③ 的九扇窗口（全部 `providers=True` 且只要基本牌；`nullify` 不是基本牌，正确地不含）。"""
 
 _RENDE_MOU_SLASH_NAMES: tuple[str, ...] = ("slash", "thunder_slash", "fire_slash")
 """杀族三档：**要【杀】**的窗口里让玩家自己挑牌名（用户 2026-12-06 Q4 的原话
@@ -4641,7 +4645,7 @@ def _guohuo_provider_payable(
 
 GUOHUO_PROVIDER_WINDOWS = ProviderWindows(
     # 声明"我在哪些窗口参与"：逐一对应 `CARD_REQUEST_WINDOWS` 里 providers=True 的行
-    # （四档语境 DODGE / RESPOND / PEACH / NULLIFY 的全部八扇窗口；框架按语境集合派发）。
+    # （四档语境 DODGE / RESPOND / PEACH / NULLIFY 的全部**十**扇窗口；框架按语境集合派发）。
     keys=(
         "dodge",
         "arrow_barrage",
@@ -4651,11 +4655,16 @@ GUOHUO_PROVIDER_WINDOWS = ProviderWindows(
         "borrowed_sword",
         "luanwu",
         "nullify",
+        # sp2-zhugeke 票 04：`taoxin` / `mou_taoxin`（夏侯霸 ☆【挑衅】/ 谋姜维【挑衅】）同样是
+        # "需要使用一张【杀】"的窗口 ⇒ 蛊惑该参与（先漏登记，本票补齐）。
+        "taoxin",
+        "mou_taoxin",
     ),
     can_pay=_guohuo_provider_payable,
 )
 """【蛊惑】的**提供者窗口声明**（票 16 §2.4）：候选追加因此只有一处实现。
 
+十扇：四档语境 DODGE / RESPOND / PEACH / NULLIFY 里 `providers=True` 的全部窗口。
 改判（``REJUDGE``）不在里面——那是登记表里"登记但排除"的一行（既不是使用也不是打出）。
 """
 

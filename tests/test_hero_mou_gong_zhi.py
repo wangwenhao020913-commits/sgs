@@ -1077,3 +1077,35 @@ def test_zhangwu_draw_cursor_is_written_before_drawing() -> None:
     assert _zhangwu_kill(host, frame) == "stay"
     assert _zhangwu_kill(host, frame) is None
     assert host.calls == 1
+
+
+def test_mou_rende_three_offers_a_card_in_the_taoxin_windows() -> None:
+    """③ 参与【挑衅】两扇窗口（sp2-zhugeke 票 04 的漏窗修复）。
+
+    夏侯霸 ☆【挑衅】/ 谋姜维【挑衅】的牌面也是"**需要使用一张【杀】**或让对方弃你一张牌"
+    —— 与南蛮 / 决斗 / 借刀 / 乱武同一档 `required = SLASH_FAMILY_KEY`。修复前 ③ 的声明面
+    停在旧窗口清单上，这两扇里它**不会**出现。
+    """
+    from sgs.effects import legal_actions_for
+    from sgs.state import RespondContext, RespondMode, WindowCause
+
+    state = _liubei_board()
+    state.player(0).charge_points = 2
+
+    for cause in (WindowCause.TAOXIN, WindowCause.MOU_TAOXIN):
+        actions = legal_actions_for(
+            state,
+            0,
+            QueryKind.RESPOND,
+            answers_seq=1,
+            payload=RespondContext(
+                cause=cause,
+                required="slash",
+                mode=RespondMode.USE,
+                use_targets=(1,),
+            ),
+        )
+        assert any(
+            isinstance(action, ActivateSkill) and action.skill_id == RENDE_MOU
+            for action in actions
+        ), f"{cause.value}：谋刘备③ 应进候选"

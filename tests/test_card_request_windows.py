@@ -515,6 +515,150 @@ def test_the_provider_windows_declaration_is_the_one_the_shared_helper_reads() -
         assert by_key[key].providers, f"登记表说 {key!r} 不让提供者参与"
 
 
+def test_the_providers_serve_the_taoxin_windows() -> None:
+    """【挑衅】（夏侯霸 ☆ / 谋姜维）也是"**需要使用一张【杀】**"的窗口 ⇒ 两家提供者都参与。
+
+    sp2-zhugeke 票 04 的漏窗修复：这两扇是后来两张武将票新加的，蛊惑 / 谋刘备③ 的声明
+    停在当时那几扇 ⇒ 补上。判据与真牌候选同一条：`required = SLASH_FAMILY_KEY`。
+    """
+    from sgs.skills.active import RENDE_MOU
+
+    state = _provider_state()
+    for cause in (WindowCause.TAOXIN, WindowCause.MOU_TAOXIN):
+        actions = legal_actions_for(
+            state,
+            1,
+            QueryKind.RESPOND,
+            answers_seq=1,
+            payload=RespondContext(
+                cause=cause,
+                required="slash",
+                mode=RespondMode.USE,
+                use_targets=(0,),
+            ),
+        )
+        assert _offered(actions), f"{cause.value}：蛊惑应进候选"
+
+    # 谋刘备 ③：本文件的座位上没有他（蓄力池 / 授予表另见 `tests/test_hero_mou_gong_zhi.py`），
+    # 这里只核**声明面**已经覆盖两扇窗口。
+    from sgs.skills import active as active_module
+
+    assert {"taoxin", "mou_taoxin"} <= set(
+        active_module.RENDE_MOU_PROVIDER_WINDOWS.keys
+    ), f"谋刘备【仁德】③ 的声明面漏了挑衅窗口：{RENDE_MOU}"
+
+
+PROVIDER_WINDOW_EXPECTATIONS: dict[str, tuple[str, ...]] = {
+    "hero.yuji_mobile.guohuo": (
+        "dodge",
+        "arrow_barrage",
+        "peach",
+        "barbarian_invasion",
+        "duel",
+        "borrowed_sword",
+        "luanwu",
+        "nullify",
+        "taoxin",
+        "mou_taoxin",
+    ),
+    "hero.mou_liubei.rende": (
+        "dodge",
+        "arrow_barrage",
+        "peach",
+        "barbarian_invasion",
+        "duel",
+        "borrowed_sword",
+        "luanwu",
+        "taoxin",
+        "mou_taoxin",
+    ),
+    # sp2-zhugeke 票 01：诸葛恪移动版【傲才】（九扇 = 全部"要基本牌"的提供者窗口；
+    # 无懈可击不是基本牌、求助子窗口登记为不让提供者参与 ⇒ 都不含）。
+    "hero.zhugeke_mobile.aocai": (
+        "dodge",
+        "arrow_barrage",
+        "peach",
+        "barbarian_invasion",
+        "duel",
+        "borrowed_sword",
+        "luanwu",
+        "taoxin",
+        "mou_taoxin",
+    ),
+    # 刻意只有一扇 / 各有牌面理由（理由写在各自的声明注释里，改之前先读那一段）：
+    "hero.jie_jushou_mobile.jianying": ("peach",),
+    "hero.shi_zhaoyun.wuyi": ("dodge",),
+    "hero.qunying_niheng.shejian": ("dodge",),
+}
+"""**人签的期望表**（sp2-zhugeke 票 04）：每家提供者应该覆盖哪几扇窗口。
+
+它不是第二份真源——真源仍然是各自的 `ProviderWindows(keys=…)`；本表是"漏登记 ⇒ 红"的
+对照面。新增一扇 `providers=True` 的窗口 / 新增一家提供者都逼着在这里回答一次。
+主公技（四条 `LORD_REQUEST_SKILLS`）不在表里：求助子窗口登记为 `providers=False`。
+"""
+
+
+def _declared_keys() -> dict[str, tuple[str, ...]]:
+    """每家提供者的**声明面**（`ProviderWindows.keys` / 手写候选那一家的常量）。"""
+    from sgs.skills import active as active_module
+
+    return {
+        active_module.GUOHUO: active_module.GUOHUO_PROVIDER_WINDOWS.keys,
+        active_module.RENDE_MOU: active_module.RENDE_MOU_PROVIDER_WINDOWS.keys,
+        active_module.JIE_JIANYING: active_module.JIE_JIANYING_PROVIDER_WINDOWS.keys,
+        active_module.WUYI: active_module.WUYI_PROVIDER_WINDOWS.keys,
+        # 【舌剑】是**手写**候选（不是 ProviderWindows），受理面自己判 `required == dodge`
+        # ⇒ 声明面取那一处判据的取值。
+        active_module.SHEJIAN: ("dodge",),
+        # 【傲才】的声明住 `hero_sp2_mobile`（A 族那半在 catalog 末尾登记），不在 `active`。
+        __import__("sgs.skills.hero_sp2_mobile", fromlist=["AOCAI"]).AOCAI: (
+            __import__("sgs.skills.hero_sp2_mobile", fromlist=["AOCAI"]).AOCAI_PROVIDER_WINDOWS.keys
+        ),
+    }
+
+
+def test_every_provider_declares_exactly_the_windows_it_serves() -> None:
+    """双向闸：声明 ⊆ 期望表，且期望表里的每一扇都在声明里、登记表允许提供者参与。
+
+    新增一扇 `providers=True` 的窗口（或一家新提供者）而没在
+    :data:`PROVIDER_WINDOW_EXPECTATIONS` 里回答 ⇒ 本用例红。
+    """
+    from sgs.skills.catalog import lord_skill_ids
+    from sgs.skills.lord_request import PROVIDERS
+
+    declared = _declared_keys()
+    non_lord = set(PROVIDERS) - set(lord_skill_ids())
+    assert non_lord == set(declared), (
+        "登记了提供者却没在期望表里回答："
+        f"{sorted(non_lord ^ set(declared))}（新增一家提供者 ⇒ 补 PROVIDER_WINDOW_EXPECTATIONS）"
+    )
+
+    by_key = {row.key: row for row in CARD_REQUEST_WINDOWS}
+    for skill_id, keys in declared.items():
+        expected = PROVIDER_WINDOW_EXPECTATIONS[skill_id]
+        assert tuple(keys) == tuple(expected), (
+            f"{skill_id} 的声明面与期望表不一致：声明 {sorted(keys)} / 期望 {sorted(expected)}"
+        )
+        for key in keys:
+            assert key in by_key, f"{skill_id} 声明的窗口 key 不在登记表里：{key!r}"
+            assert by_key[key].providers, (
+                f"登记表说 {key!r} 不让提供者参与，但 {skill_id} 声明了它"
+            )
+    assert set(PROVIDER_WINDOW_EXPECTATIONS) == set(declared), "期望表与声明面必须一一对应"
+
+
+def test_a_provider_that_forgets_a_window_makes_the_guard_red() -> None:
+    """合成探针：把某家的声明面删掉一扇（漏登记）⇒ 双向闸必须红。"""
+    declared = dict(_declared_keys())
+    guohuo = declared["hero.yuji_mobile.guohuo"]
+    declared["hero.yuji_mobile.guohuo"] = tuple(
+        key for key in guohuo if key != "taoxin"
+    )
+
+    expected = PROVIDER_WINDOW_EXPECTATIONS["hero.yuji_mobile.guohuo"]
+    assert tuple(declared["hero.yuji_mobile.guohuo"]) != tuple(expected)
+
+
 # ---------------------------------------------------------------------------
 # 断言 5：改判窗口"登记但排除"
 # ---------------------------------------------------------------------------
