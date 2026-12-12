@@ -4670,3 +4670,68 @@ def test_tuntian_finishes_its_judgment_frame_before_placing_the_field() -> None:
         and record.seq > place.seq
         for record in records
     ), "屯田整条链走完才进入反无懈窗口"
+
+
+def test_a_suspended_use_records_the_choose_target_timing_once() -> None:
+    """同一次使用只落一条 ``USE_CHOOSE_TARGET``：挂起续跑不许补记。
+
+    12-12 把「失去牌后」的派发挪进 ``use_choose_target``（牌离手那一刻）之后，
+    ``end_operation`` 挂起 ⇒ 续跑从 ``_emit`` 重入 ⇒ 同一帧补记了第二条
+    ``USE_CHOOSE_TARGET``（金录像 `39` 帧 147 就是这样；12-09 的注记说它已被消掉）。
+    判据按帧分组：每张 USE 帧恰好一条。
+    """
+    wuxie = cards_of_type(PACK, "nullify")[0]
+    trick = cards_of_type(PACK, "ex_nihilo")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=DENGAI, hand=(wuxie,)),
+            SeatSpec(hand=(trick,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(None, wuxie, trick),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    def owner_action(query):
+        if query.kind == QueryKind.RESPOND:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == wuxie:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                    return action
+        return None
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if card is not None and card.card_id == trick:
+                return action
+        return None
+
+    players = [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()]
+    _run_until(
+        engine,
+        players,
+        lambda e: e.finished
+        or (
+            e.pending is not None
+            and e.pending.kind == QueryKind.PLAY_PHASE
+            and bool(_tian(e.state))
+        ),
+    )
+
+    counts: dict[int, int] = {}
+    for record in engine.records:
+        if record.kind == "timing" and record.timing is Timing.USE_CHOOSE_TARGET:
+            counts[record.frame_id] = counts.get(record.frame_id, 0) + 1
+    assert counts, "本局至少有一次使用"
+    assert all(count == 1 for count in counts.values()), (
+        f"同一次使用只许一条 USE_CHOOSE_TARGET（挂起续跑补记了第二条）：{counts}"
+    )

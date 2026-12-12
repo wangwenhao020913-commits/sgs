@@ -1291,7 +1291,7 @@ STANDARD_108_REPLAY_BYTES: dict[str, tuple[int, str]] = {
     "36-hero-rejudge-cycle": (449371, "fa12efc0fb444e6ca8270a3747192da1966aecc25bd4da47eaf1f9088cf1b0db"),
     "37-hero-lord-request": (635405, "33b5254f41ce1cdc337dcee8aaa116cdb825c19348ce9661267e161aa70f2853"),
     "38-hero-lost-cards": (874234, "4d46c02970dc0e9e29e941ff53445dcfd4c78039c3796c3479a6ac6b54803fa6"),
-    "39-hero-target-pool": (2624745, "7b9fe422b570e2c52b2f3755069f73833393d574101737bcd7d7293e9bcd623a"),
+    "39-hero-target-pool": (2624617, "a2d3e10d7501291ddc38e04d684d755d4ff70ddd7435b59ea2f1d86e25fa709f"),
     "40-hero-wushuang": (368485, "b6ff9632e972a2170b8c856549b299c0d51e7c046773456a1a8be24ec264f450"),
     "41-hero-guanxing": (832643, "a5f94eefb514bf49611f39261b6fa41ab7c41893ee061ff07c5b56e7d0b6c576"),
     "42-hero-transform": (846531, "0a1ab588756eb81e552fd003abdacf139d460407ffd9935a7ae2f4f98c8bbddb"),
@@ -1389,6 +1389,16 @@ M5 的 8 条与 M6 的 5 条同一批重录（它们不在 47 条冻结表里，
 `goals.py` 判据一条未改、一条未放宽，种子一个也没重选；`M1_FROZEN_TRAJECTORIES`
 同批复核（六条决策轨迹不变）。体积只减不增（35 −4,502 / 36 −4,750 / 38 −6,679 /
 39 −16,866 / 40 −2,663 / 41 −6,110 / 43 −3,356 / 50 −773 / 58 −527），预算未动。
+
+**追加重录（2026-12-12，shan-dengai 评审稿 §2；用户签重录）**：`39` 再少一条**重复的**
+`USE_CHOOSE_TARGET`——12-09 那次把派发挪出 `use_choose_target` 之后这条重入曾不存在，12-12
+把「失去牌后」的派发挪回本步（牌离手那一刻）后又回来；`USE_CHOOSE_TARGET_EMITTED` 帧私有
+游标修掉（`_emit` **发完才置位**，它自己挂起时那次重入仍要走）。**只有 `39` 变**：2962 →
+2961 条、2,624,745 → 2,624,617 字节；删的就是那条 `timing`（帧 147、`seq` 2435），剥
+`seq` / `answers_seq` / `check_seq` 后**其余记录逐条相同**（无增 / 无改 / 无换序）。
+`goals.py` 判据一条未改、一条未放宽，`M1_FROZEN_TRAJECTORIES` 复核不变；条目覆盖改由
+`tests/test_hero_shan.py::test_a_suspended_use_records_the_choose_target_timing_once` 接手
+（按帧分组：每张 USE 帧恰好一条 `USE_CHOOSE_TARGET`）。
 """
 
 

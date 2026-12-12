@@ -576,10 +576,22 @@ def _resolve_emit(host: FrameHost, frame: Frame, timing: Timing) -> Control:
 # ---- USE 帧：L4 六个时机 + 压入 RESOLVE + L5.6 ----------------------------
 
 
+USE_CHOOSE_TARGET_EMITTED = "use_choose_target_emitted"
+"""帧私有：``USE_CHOOSE_TARGET`` 这条时机**已经发完**（挂起续跑不重发）。
+
+12-12 起「失去牌后」的派发挪进本步（牌离手那一刻）：``end_operation`` 里的钩子提问会让
+本步挂起，续跑从函数头重入 ⇒ 没有这个游标就会补记第二条时机记录（金录像 `39` 帧 147；
+12-09 的重基线注记把它记为"已消除的重复"）。**发完才置位**：``_emit`` 自己挂起时不置，
+那一次重入正是钩子续跑要走的路。
+"""
+
+
 def use_choose_target(host: FrameHost, frame: Frame) -> Control:
-    control = _emit(host, frame, Timing.USE_CHOOSE_TARGET, actor=frame.data["source"])
-    if control is not None:
-        return control
+    if not frame.data.get(USE_CHOOSE_TARGET_EMITTED):
+        control = _emit(host, frame, Timing.USE_CHOOSE_TARGET, actor=frame.data["source"])
+        if control is not None:
+            return control
+        frame.data[USE_CHOOSE_TARGET_EMITTED] = True
     # **整条使用链 = 一个操作**（票 04 / spec D3+D4）：开在 USE 帧上、跨过中间的 RESOLVE
     # 子帧与任意 ``"stay"`` 挂起，最终落点写完之后由 ``use_after_end`` 关掉（= 派发一次）。
     # 它把 (a) 锦囊 / 基本牌「手牌 → 处理区 → 弃牌堆」、(b) 装备牌「手牌 → 处理区 → 装备区」、

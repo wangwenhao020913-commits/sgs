@@ -189,6 +189,20 @@ golden + 更快的回放）；候选最少的基准先做贪心去重。**人数
 - `03` / `04` 因此**重录**：它们原先停在"牌堆耗尽平局"，现在继续跑并最终以胜负收局；
   `01` / `02` / `05` 在重洗落地前后逐字节不变（死亡先于第一次重洗）。
 
+## 重录登记：同一次使用只落一条 `USE_CHOOSE_TARGET`（shan-dengai 评审稿 §2；用户签重录）
+
+12-12 把「失去牌后」的派发挪进 `use_choose_target`（牌离手那一刻）之后，`end_operation` 里的
+钩子提问让该步挂起，续跑从 `_emit` 重入 ⇒ 同一 USE 帧补记了**第二条** `USE_CHOOSE_TARGET`
+（12-09 的重基线注记把它记为"已消除的重复"）。`USE_CHOOSE_TARGET_EMITTED` 帧私有游标修掉：
+**`_emit` 发完才置位**，它自己挂起时那次重入仍要走（钩子续跑要靠它）。
+
+**只有 `39-hero-target-pool` 变**，其余 107 条逐字节不变：删掉那条 `timing`（帧 147、
+`seq` 2435），2962 → 2961 条、2,624,745 → 2,624,617 字节；剥 `seq` / `answers_seq` /
+`check_seq` 后其余记录逐条相同（无增 / 无改 / 无换序）。`goals.py` 判据一条未改、一条未放宽，
+冻结表按新字节重基线 `39` 一条。条目覆盖改由
+`tests/test_hero_shan.py::test_a_suspended_use_records_the_choose_target_timing_once` 接手
+（按帧分组：每张 USE 帧恰好一条 `USE_CHOOSE_TARGET`）。
+
 ## 重录登记：失去牌的派发时点 = 牌离手那一刻（shan-dengai 票 03；用户 2026-12-19 签重录）
 
 「失去牌后」的 `MOVE_AFTER` 从"整条使用链结算完"前移到**牌离手那一刻**（`use_choose_target`
