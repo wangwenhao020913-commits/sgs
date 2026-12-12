@@ -3104,12 +3104,12 @@ def test_yingzi_and_the_ying_marker_add_up_to_one_draw():
     )
 
 
-def test_the_marker_buff_queues_with_yingzi_on_one_face():
-    """票 07：标记自身效果与【英姿】**同一张面排队**（不再有"强制段不上脸"的旧优先级）。
+def test_the_marker_buff_queues_after_yingzi_on_its_own_tier_face():
+    """按档切面：标记载体（档 3）不跟武将档的【英姿】同面（用户 2026-12-12 复核）。
 
-    旧纪律（票 95）把标记的强制加成排除在"先结哪一条"面之外；用户 2026-12-13 的新纪律是
-    "只要是同一时点，都进排队"——营的加成因此与英姿同面：可放弃的只有英姿，放弃项 = 放弃
-    英姿、营照跑。判据：面里两条都在、放弃项存在，且最终一次摸 4 张（基础 2 + 英姿 1 + 营 1）。
+    2026-12-13 的"一张面"只保留档内；跨档回到档序：先问【英姿】，营的强制加成在标记档
+    静默跑。判据：英姿那张面里**没有**标记载体、有「放弃」项，且最终仍一次摸 4 张
+    （基础 2 + 英姿 1 + 营 1，两条加成走同一条写入口）。
     """
     engine = Engine.from_state(
         _ganning_state(mine=(0,), theirs=(10,), their_hero="zhouyu"), seed=7
@@ -3136,8 +3136,8 @@ def test_the_marker_buff_queues_with_yingzi_on_one_face():
         for action in query.legal_actions
         if isinstance(action, ActivateSkill)
     }
-    assert {"hero.zhouyu.yingzi", JIEYING_EFFECT} <= face, (
-        f"同一时点一张面：英姿与营的加成同面；实得 {face}"
+    assert face == {"hero.zhouyu.yingzi"}, (
+        f"武将档的面里只有英姿（营的标记加成在标记档）：实得 {face}"
     )
     assert any(
         isinstance(action, Pass)

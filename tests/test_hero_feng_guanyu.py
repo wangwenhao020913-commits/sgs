@@ -703,12 +703,11 @@ def test_yiyun_damage_option_carries_no_channel_into_the_bow_or_the_ice_sword() 
             }
             if skill_id in face:
                 dispatches[current] = dispatches.get(current, 0) + 1
-        # 票 07 起一次派发最多两面上脸：合并面（义云 + 武器）+ 选完义云后剩下的武器面
-        # （"一次选一条、选完重估"）。插入伤害若被认成【杀】伤害，会在第二发伤害的派发里
-        # **再**摆一次武器面 ⇒ 3。故判据 = 恰好 2 次上脸，且都在同一条伤害派发里。
-        # 本用例选义云（麒麟弓那轮）⇒ 合并面 + 剩下的武器面 = 2；答"放弃"（寒冰剑那轮）
-        # ⇒ 放弃同时收掉武器 ⇒ 1。插入伤害若被认成【杀】伤害，会多一组（+1）。
-        expected = 2 if activate else 1
+        # 按档切面（用户 2026-12-12）：义云是武将档、两件武器是装备档 ⇒ 一律**两个面**，
+        # 武器只在装备档上脸一次（义云那面里没有它，不再有"合并面 + 剩下的面"两连问）。
+        # 插入伤害若被认成【杀】伤害，会在第二发伤害的派发里**再**摆一次武器面 ⇒ 2。
+        # 故判据 = 恰好 1 次上脸，且在外层那条伤害派发里。
+        expected = 1
         assert sum(dispatches.values()) == expected, (
             f"{skill_id} 只对外层那一发【杀】的伤害上脸：期望 {expected} 次；"
             f"实得 {sum(dispatches.values())} 次（{dispatches}）"

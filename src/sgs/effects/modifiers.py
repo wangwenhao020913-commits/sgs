@@ -121,16 +121,16 @@ class PriorityClass(IntEnum):
     CARD_USE = 2
     MARKER = 3
     CARD_TAG = 4
-    """**标记自身效果**（`CarrierKind.MARKER`，lei-shenganning 票 01）。排最后一档——理由两条：
-    标记的加成本来就最后叠加；而 :func:`~sgs.skills.catalog._dispatch` 的排序面按
-    （档, 是否锁定）分子队列，标记效果与武将档 / 装备档的段**不在同一子队列** ⇒ 不会为
-    "先结英姿还是先结营"发一张面（用户 2026-11-07：「标记自身效果不进派发环」）。
+    """**标记自身效果**（`CarrierKind.MARKER`，lei-shenganning 票 01）。排在"使用牌"之后：
+    标记的加成本来就最后叠加。派发面上它按档**自成一张面**（用户 2026-12-12 复核：档间
+    切面、档内一张面）——不再与武将档的段同面，也不会为"先结英姿还是先结营"让玩家选；
+    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖（征肃 / 界徐盛【破军】归还段）。
 
     **不为它复用 `CARD_USE`**：那一档的语义是"真牌 / 转化牌候选"（`effects/actions.py` 的
     `need_card_tier`），标记效果不是任何牌候选——借来用会让两处读者各自猜它的意思。
 
     ``CARD_TAG``（``CarrierKind.CARD_TAG``，feng-yujin 票 03）排在最后：与 ``MARKER`` 同一
-    理由（不是牌候选、不参与"先结英姿还是先结营"的面），只是宿主从"座位"换成"牌"。
+    理由（不是牌候选），只是宿主从"座位"换成"牌"。
     """
 
     RELIC = 5

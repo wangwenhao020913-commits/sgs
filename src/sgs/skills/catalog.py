@@ -3244,11 +3244,16 @@ def _current_pass_scope(
 
 
 def _new_pass_state() -> dict[str, Any]:
-    """一趟 pass 的初始游标：从座位环第 0 席、第 0 轮、最高档（``HERO`` = 0）起算。"""
+    """一趟 pass 的初始游标：从座位环第 0 席、第 0 轮、最小档（``HERO`` = 0）起算。
+
+    ``pass_floor`` = **已处理完的档**：本轮的面只铺"最小档 ≥ floor"里最小的那一档（用户
+    2026-12-12 的"按档切面"）；一档处理完 / 全部放弃后抬到下一档：**只增不减**（档序只往前走，优先级只降不升）。
+    """
     return {
         "pass_seat": 0,
         "pass_round": 0,
         "pass_used": (),
+        "pass_floor": 0,
         "pass_phase": "start",
         "pass_forced": (),
         "pass_forced_at": 0,
@@ -3291,6 +3296,7 @@ def _pass_next_seat(state: dict[str, Any]) -> None:
     state["pass_seat"] += 1
     state["pass_round"] = 0
     state["pass_used"] = ()
+    state["pass_floor"] = 0
     state["pass_phase"] = "start"
     state["pass_forced"] = ()
     state["pass_forced_at"] = 0
@@ -3882,14 +3888,18 @@ def _dispatch(
     逐个实例问"，每实例一条裸 ``ActivateSkill``；票 01 起**每个座位一轮一次询问**，票 04 起
     那张面**只有当前这一档**（Q1 / Q13 的"按档逐档问"）。
 
-    每轮（= 一次"选一条"）的顺序（**票 07 起：同一时点一张面**）：
+    每轮（= 一次"选一条"）的顺序（**按档切面**：用户 2026-12-12 复核 + 2026-12-13 的档内口径）：
 
-    1. **重解析**（:func:`_activation_candidates`）：本座位条件成立、付得起、过闸门的候选；
+    1. **重解析**（:func:`_activation_candidates`）：本座位条件成立、付得起、过闸门
+       （``pass_floor`` 只增不减）的候选；
     2. **不进面的段先静默跑**：簿记段（``bookkeeping``，纯记账）与纯表现段
-       （``announce_only``，只公告）按链序跑完，跑完回 ``start`` 重估；
-    3. **全部候选合成一张面**问一次（不再按档 / 不再区分锁定、强制、可放弃）：面里有
-       可放弃的 ⇒ 给「放弃所有可以放弃的发动」（选它 = 放弃全部可放弃项，强制项继续）；
-       全是强制 ⇒ 不给放弃项、必须选一条。单条强制候选不问、直接跑；
+       （``announce_only``，只公告）按链序跑完——它们是**记录 / 公告**，不随档走；跑完回
+       ``start`` 重估；
+    3. **只铺当前最小档的一张面**（武将 → 装备 → 使用牌 → 标记 → 牌标签 → 遗物；档读
+       ``dispatch_tier`` 覆盖后的 ``activation_tier``）：**档内**不再区分锁定、强制、可放弃；
+       面里有可放弃的 ⇒ 给「放弃所有可以放弃的发动」（选它 = 放弃**本档**可放弃项，强制项
+       继续）；全是强制 ⇒ 不给放弃项、必须选一条。单条强制候选不问、直接跑；本档处理完 /
+       全部放弃后 ``pass_floor`` 抬到下一档；
     4. 派发选中的那一条 → 记 ``pass_used`` → 下一轮（``pass_round`` +1，答案缓存不撞）。
 
     **重入**（§6）：进度只由 :data:`PASS_STATE_KEY` 的显式游标表达——``"stay"`` 回来时
@@ -3957,20 +3967,20 @@ def _dispatch(
                     match,
                     seat=seat,
                     extra_instances=extra_instances,
-                    floor=0,
+                    floor=state["pass_floor"],
                     used=state["pass_used"],
                 )
                 if not candidates:
                     # 本座位这个时机没有可发动的了 ⇒ 轮到下一个座位（§4.16 逐角色）。
                     _pass_next_seat(state)
                     continue
-                # **同时机排队**（bingshi-shi-lusu 票 07；用户 2026-12-13 的新纪律）：
-                # 同一角色、同一时点的全部候选合成**一张面**——不再区分锁定技 / 强制段 /
-                # 可选段，也不再按档切面。书的顺序只剩两类**不进面**的段：
-                #   · 簿记段（`bookkeeping`）：纯记账，按链序静默跑完（不是发动）；
-                #   · 纯表现段（`announce_only`）：只公告，按链序静默跑（`MOVE_AFTER` 的
-                #     那批已在 `_announce_display_only` 里于事件时点处理掉）。
-                # 其余候选才上脸；面里**有可放弃的** ⇒ 给「放弃所有可以放弃的发动」，全是
+                # **同时机排队 + 按档切面**（档内口径 = 用户 2026-12-13；档间顺序 = 用户
+                # 2026-12-12 的复核）：本座位先只铺**当前最小档**的那一张面（武将 → 装备 →
+                # 使用牌 → 标记 → 牌标签 → 遗物）；**档内**不再区分锁定技 / 强制段 / 可选段，
+                # 全部候选同面。两类段不进面、按链序静默跑：
+                #   · 簿记段（`bookkeeping`）：纯记账，**事件时点**跑完（不是发动，不随档走）；
+                #   · 纯表现段（`announce_only`）：只公告，`MOVE_AFTER` 的那批已在事件时点处理。
+                # 面里**有可放弃的** ⇒ 给「放弃所有可以放弃的发动」（只放弃**本档**）；全是
                 # 强制 ⇒ 不给放弃项、必须选一条。只有一个候选时行为与改造前一致
                 # （单强制 ⇒ 静默跑；单可放弃 ⇒ 既有"是否发动"面）。
                 bookkeeping = tuple(c for c in candidates if c.bookkeeping)
@@ -3994,6 +4004,11 @@ def _dispatch(
                 if not face:
                     _pass_next_seat(state)
                     continue
+                # **按档切面**：只留当前最小档；`pass_floor` 抬到它（档序只往前走——已过去的档
+                # 里后来新出现的技能不再回头，同档内新获得的技能下一轮照常进面）。
+                tier = min(candidate.tier for candidate in face)
+                face = tuple(candidate for candidate in face if candidate.tier == tier)
+                state["pass_floor"] = max(state["pass_floor"], tier)
                 # 同一张面只能有一个应答者（共享技可以让"被问的座位"≠持有者）：多应答者时
                 # 先问链序最前的那一位，其余留到下一轮（各自成面）。
                 face_actor = face[0].actor
@@ -4043,15 +4058,15 @@ def _dispatch(
                 optional = state["pass_optional"]
                 allow_pass = state["pass_allow_pass"]
                 if optional is None:
-                    # 面上没有缓存 ⇒ 重新收集**全部**候选（同一时点一张面，票 07），
-                    # 簿记段 / 纯表现段不进面。
+                    # 面上没有缓存 ⇒ 重新收集候选（按档切面：只收"最小档 ≥ floor"里的最小
+                    # 一档），簿记段 / 纯表现段不进面。
                     rest = _activation_candidates(
                         host,
                         frame,
                         match,
                         seat=seat,
                         extra_instances=extra_instances,
-                        floor=0,
+                        floor=state["pass_floor"],
                         used=state["pass_used"],
                     )
                     optional = tuple(
@@ -4063,6 +4078,14 @@ def _dispatch(
                             for item in candidate.items
                         )
                     )
+                    if optional:
+                        tier = min(candidate.tier for candidate in optional)
+                        optional = tuple(
+                            candidate
+                            for candidate in optional
+                            if candidate.tier == tier
+                        )
+                        state["pass_floor"] = max(state["pass_floor"], tier)
                     if optional:
                         actor = optional[0].actor
                         optional = tuple(c for c in optional if c.actor == actor)
@@ -4098,7 +4121,7 @@ def _dispatch(
                     depth=scope[2],
                     seat=seat,
                     round=state["pass_round"],
-                    floor=0,
+                    floor=state["pass_floor"],
                     used=state["pass_used"],
                     allow_pass=allow_pass,
                     queue_face=queue_face,
@@ -4134,7 +4157,7 @@ def _dispatch(
                             depth=scope[2],
                             seat=seat,
                             round=state["pass_round"],
-                            floor=0,
+                            floor=state["pass_floor"],
                             used=state["pass_used"],
                             allow_pass=allow_pass,
                             queue_face=queue_face,
@@ -4150,6 +4173,8 @@ def _dispatch(
                     #      口径一致；只剩一条时按"单强制 ⇒ 静默跑"处理。
                     face = state["pass_optional"] or ()
                     declined = tuple(c for c in face if not c.forced)
+                    # **Pass 只放弃本档**：本档之外（更低优先的档）的强制段等轮到那一档再跑。
+                    tier = face[0].tier if face else state["pass_floor"]
                     # **先算混合实例的强制项，再记"已放弃"**：``_mandatory_entries`` 走
                     # "每技能一次"的闸门，先记 used 会把刚放弃的那条一起挡掉——那正是
                     # "Pass 只跳过可选段、强制项照跑" 要保住的东西。
@@ -4163,7 +4188,7 @@ def _dispatch(
                             extra_instances=extra_instances,
                             used=state["pass_used"],
                         )
-                        if entry[1]
+                        if entry[1] and entry[0].tier <= tier
                     )
                     state["pass_used"] = (
                         *state["pass_used"],
@@ -4178,6 +4203,9 @@ def _dispatch(
                         state["pass_round"] += 1
                         state["pass_phase"] = "mandatory"
                         continue
+                    # 本档放弃后是**新的一问**（下一档的面，或本档剩下的强制项）：轮次 +1
+                    # ⇒ 答案缓存键（含轮次）不会把这一条 Pass 直接还回来。
+                    state["pass_round"] += 1
                     state["pass_phase"] = "start"
                     continue
                 chosen = next(
