@@ -17,9 +17,10 @@
    中断保险：长票过半可以落，交付前 squash / amend）。验收不过 ⇒ 本窗口结束，改完再出新卡。
    **窗口单位**：复用类（A / C 档）**一批一窗**，其余武将**一将一窗**——前半句取代
    `skill-authoring.md` §3.1「不做多将一次验收」对复用票的限制。
-3. **默认不自检**：开工不跑自检脚本（`dump_catalog` / `pool_census` / `smoke-web` /
-   `precommit-screen` / 文档体检），**用户点名才跑**。要跑就只跑被改动的单文件：
-   `.venv/bin/pytest <file>`。
+3. **默认不自检**：开工不做全量自检（`dump_catalog` 指纹 / `smoke-web` / `precommit-screen` /
+   文档体检），**用户点名才跑**；迭代期只跑被改动的单文件：`.venv/bin/pytest <file>`。
+   **收口站点不算"自检"**：`pool_census --check` / `check_goldens` / `hero_add_closeout` 按
+   第 8 条与「注意事项」6–7 跑——把它们读成"用户点名才跑"，门禁就会替你发现，一次 2.5 min。
 4. **该停就停**：发现 bug、需要顺手优化、门禁变红、口径拿不准 ⇒ 立即停下报告，等用户回
    「继续 / 解决」。不许偷偷修完继续，不许换条路绕过去，不许把"顺手改的"混进本次交付。
 5. **测试归测试，人看归人看**
@@ -43,9 +44,20 @@
 
    全量档 ≈12 min，**不再阻塞合并**（2026-12-07 用户裁定）：由用户按批次 / 夜间点名跑；日常提交只跑票档。出厂价值表（`src/sgs/data/files/skill-values.json`）同样**按批次由用户统一补**，加武将不强制进 PvE 奖励池（`tests/test_script_growth.py` 已按此放宽）。门禁红了一定不能提交。
 
-   **加将 / 改技能**：提交前先跑 `.venv/bin/python tools/hero_add_closeout.py --check`——把
-   「只有加将才炸」的站点（计数表 / 成员表 / 固定种子 / AI 摘要）**一次看完**，红了按它给的
-   「改哪里」改，再按上表跑票档。它不重钉种子、不碰四张人签表、不碰金录像。
+   **加将 / 改技能**：`tools/hero_add_closeout.py` 一个入口、按阶段用（括号里是实测耗时）：
+
+   | 什么时候 | 跑什么 |
+   |---|---|
+   | 动手前 | `--report`（只打站点映射，不跑命令；亚秒） |
+   | 写测试之前 / 改完 | `--check`（快站点，≈86 s ⇒ **后台跑，别接 `tail`**：它边跑边打） |
+   | 提交前 | `--check --all`（连两条 AI 摘要慢站点，≈2 min） |
+   | 名录改动要重录 | `--record-parity`（只算）/ `--record-parity --apply`（写回；≈7 s） |
+   | 固定种子失效 | `--next-seed <失效种子>`（换种不换判据，≈5 s） |
+
+   红了按它给的「改哪里」改。它不重钉种子、不碰四张人签表、不碰金录像。
+   **录完不许再动 `src/`**：`--record-parity` 的读数取自当前源码，之后再改一次就作废；而两条
+   AI 摘要只在全量档跑、门禁看不见（sp2-zhugeke 那批就是这么坏的——14:54 录读数、15:16 又改了
+   技能文件，读数当场作废，要到下一次全量档才暴露）。
 
 ## 注意事项
 
@@ -70,6 +82,9 @@
    金录像红先用 `bash tools/check_goldens.sh` 定位，再决定修行为还是重录（**重录要用户签**）。
 7. **工具**（默认只读，按需用）：账本裁定行 `tools/ledger_index.py --grep <关键词>`；验收种子
    `tools/acceptance_seed.py --players 4 --card <type>`；将池清单 `tools/pool_census.py`。
+8. **改文件用工具**：`edit`（一个 old→new 一次调用，多处同样写法用 `replace_all`）/ `write`；
+   bash 里只跑命令。整文件重写在 diff 里读不出改了什么，还会让"已读"失效、白吃一次
+   `file has not been read` 的返工（sp2-zhugeke 那批 50 次整文件重写 vs 35 次 `edit`）。
 
 ## Agent skills
 
