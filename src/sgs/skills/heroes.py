@@ -85,6 +85,7 @@ from sgs.state import (
 
 from .catalog import (
     HeroSkillDecl,
+    Hook,
     ModifierContext,
     SkillDef,
     SkillSourceKind,
@@ -239,6 +240,15 @@ class ConversionSkill(HeroSkillDecl):
     同一张武将牌上的一条**连续型**效果，必须与转化入口共用同一个 ``SkillDef``（一个技能
     一条定义），故在这里给声明面一个修饰器口子，由
     :func:`conversion_skill_definitions` 合并进定义（合并 = 一份真源，不是两份拷贝）。
+    """
+    hooks: tuple[Hook, ...] = ()
+    """这条转化技能**额外的触发段**（jie-lin-batch 票 00 的加法；缺省空 = 既有九条一字不改）。
+
+    与 :attr:`modifiers` 同一条理由：**一个技能一条定义**——同 id 的两条 ``SkillDef`` 会被
+    ``CATALOG`` 的字典推导静默覆盖（`shapes.md` §5 明文禁止）。首个消费者 = 界董卓
+    【酒池】：① 黑桃手牌 →【酒】的转化（含 `CandidateScope.PEACH` 的濒死自救，散装
+    ``SkillDef`` 形状给不了）与 ② `DAMAGE_AFTER_DEAL` 的"酒杀后本回合崩坏失效"必须落在
+    同一个 id 上。合并由 :func:`conversion_skill_definitions` 一次做完（一份真源）。
     """
     requirement: str = ""
     """这条转化"需要玩家做什么"的人话（item 4）；`conversion_skill_definitions` 透进
@@ -2146,6 +2156,8 @@ def conversion_skill_definitions() -> tuple[SkillDef, ...]:
             ),
             # 龙胆两个方向各一条声明 ⇒ 文案用"；"并起来；虚拟牌名去重后收成元组。
             requirement="；".join(skill.requirement for skill in skills),
+            # 转化入口 + 触发段同在一条技能上（jie-lin-batch 票 00；缺省空 ⇒ 既有零改动）。
+            hooks=tuple(hook for skill in skills for hook in skill.hooks),
             virtual_type_ids=tuple(dict.fromkeys(skill.target_type_id for skill in skills)),
         )
         for skill_id, skills in grouped.items()

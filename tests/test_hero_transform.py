@@ -4131,3 +4131,53 @@ def test_a_conversion_with_a_product_step_keys_the_target_step_by_product(
     assert rows[(*pair, "slash")].max == 1
     assert rows[(*pair, "slash")].options, "【杀】行仍列目标"
     assert (*reversed(pair), "peach") in rows, "点选序自由 ⇒ 反向的一组也要有行"
+
+
+# ---------------------------------------------------------------------------
+# 声明面：转化 + 触发段落在**同一个 id**（jie-lin-batch 票 00 的框架加法）
+# ---------------------------------------------------------------------------
+
+
+def test_a_conversion_declaration_can_carry_a_forced_hook(monkeypatch):
+    """`ConversionSkill.hooks` 透传进同一条 `SkillDef`：转化入口与触发段两半都不丢。
+
+    为什么必须同一条：`CATALOG` 是 `{skill_id: definition}` 的字典推导，同 id 的后者会
+    **静默覆盖**前者（`shapes.md` §5）；而散装 `SkillDef` + `CANDIDATES` 修饰器的形状
+    给不了 `CandidateScope.PEACH`（`near_death_conversion_offers` 只遍历
+    `CONVERSION_SKILLS`）。首个真实消费者 = 界董卓【酒池】②（同票 02）。
+    """
+    from sgs.skills import heroes as heroes_module
+    from sgs.skills.catalog import Hook
+    from sgs.skills.heroes import ConversionSkill
+
+    def _noop(host, frame):  # pragma: no cover - 只验声明合并，不跑结算
+        del host, frame
+        return None
+
+    probe = ConversionSkill(
+        hero_id="__probe__",
+        short_id="probe",
+        target_type_id="wine",
+        source_zone=lambda state, seat: (),
+        predicate=lambda state, card_id: False,
+        scopes=(CandidateScope.PLAY, CandidateScope.PEACH),
+        hooks=(Hook(Timing.DAMAGE_AFTER_DEAL, handler=_noop, forced=True),),
+        requirement="把一张牌当【酒】使用",
+    )
+    monkeypatch.setattr(
+        heroes_module, "CONVERSION_SKILLS", (*heroes_module.CONVERSION_SKILLS, probe)
+    )
+    definitions = {
+        definition.skill_id: definition
+        for definition in heroes_module.conversion_skill_definitions()
+    }
+    merged = definitions["hero.__probe__.probe"]
+    assert merged.virtual_type_ids == ("wine",), "转化那半还在（濒死自救靠它）"
+    assert [hook.timing for hook in merged.hooks] == [Timing.DAMAGE_AFTER_DEAL]
+    assert merged.hooks[0].forced is True, "触发段是强制段（牌面没有「可以」）"
+    # 既有转化声明一条都不多带钩子（缺省 `()`）。
+    assert all(
+        not definition.hooks
+        for skill_id, definition in definitions.items()
+        if skill_id != "hero.__probe__.probe"
+    ), "缺省空 ⇒ 既有九条转化声明逐键不变"
