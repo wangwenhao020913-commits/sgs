@@ -5263,3 +5263,390 @@ def test_jianchu_can_fire_for_only_one_of_two_targets() -> None:
     assert weapon in engine.state.discard
     assert engine.state.player(2).hand == [_PEACH_CARD], "座位 2 放弃 ⇒ 牌一张不动"
 
+
+
+# ---------------------------------------------------------------------------
+# jie-huo-yanliang 票 01：界限突破-火包·界颜良文丑移动版【双雄】
+#
+# 牌面（用户 `D:\SGS_HEROS\界限突破-火包\界颜良文丑\技能.txt`，逐字）：
+#
+#     双雄  摸牌阶段，你可以改为展示牌堆顶的两张牌，然后你选择并获得其中一张。若如此做，
+#           本回合你可以将任意一张与以此法获得的牌颜色不同的手牌当【决斗】使用，然后当你
+#           受到此牌造成的伤害后，你可以获得对方打出的所有【杀】。
+#
+# 用户 2026-12-13 签的 Q1–Q6：Q1「对方」= 该【决斗】里对方座位打出的【杀】（【激将】代打
+# 按 `source` 记在对方头上，不区分）；Q2 展示不移动牌（没被拿走的那张留在牌堆顶）；
+# Q3 虚拟 / 转化【杀】获得其来源实体牌、已不在弃牌堆的跳过；Q5 颜色住**实例位段**、
+# 复位点 = 持有者自己的 `TURN_END`。
+# ---------------------------------------------------------------------------
+
+JIE_YANLIANG = "jie_yanliang_wenchou_mobile"
+JIE_SHX = "hero.jie_yanliang_wenchou_mobile.shuangxiong"
+
+
+def _jie_shuangxiong_state(*, hand=(), top, seat_one_hand=()):
+    """座位 0 = 界颜良文丑移动版，摸牌阶段；``top`` = 牌堆顶（展示的两张，自顶向下）。"""
+    used = {*hand, *top, *seat_one_hand}
+    deck = tuple(top) + tuple(
+        card_id for card_id in range(len(PACK.deck.cards)) if card_id not in used
+    )
+    seats = [
+        SeatSpec(hero=JIE_YANLIANG, hand=tuple(hand), identity=Identity.LORD),
+        SeatSpec(hand=tuple(seat_one_hand), identity=Identity.REBEL),
+        SeatSpec(identity=Identity.LOYALIST),
+        SeatSpec(identity=Identity.RENEGADE),
+    ]
+    return build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck,
+        turn_seat=0,
+        phase=Phase.DRAW,
+        rule_config=RuleConfig(player_count=4),
+    )
+
+
+class _JieShuangxiong:
+    """座位 0 的脚本：摸牌阶段答"发动 / 放弃"、在展示面里选第 ``pick`` 张、出牌阶段按需转化。
+
+    座位 1 的脚本（:class:`_DuelResponder`）负责在【决斗】窗口里打出【杀】。
+    """
+
+    def __init__(
+        self,
+        *,
+        activate=True,
+        pick=0,
+        conversion=None,
+        use_real_duel=None,
+        respond_slash=None,
+        engine=None,
+    ):
+        self.activate = activate
+        self.pick = pick
+        self.conversion = conversion
+        self.use_real_duel = use_real_duel
+        self.respond_slash = respond_slash
+        self.engine = engine
+        self.asked = 0
+        self.play_queries: list[object] = []
+        self.pick_queries: list[object] = []
+        self.contexts: list[str | None] = []
+        self.converted = False
+        self.duel_used = False
+
+    def respond(self, query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and (
+            getattr(query, "skill_id", None) == JIE_SHX
+        ):
+            self.asked += 1
+            if self.engine is not None:
+                self.contexts.append(_jie_shuangxiong_wording(self.engine, query))
+            target = find_action(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == JIE_SHX,
+            )
+            if target is not None and self.activate:
+                return target
+        if query.kind == QueryKind.RESPOND and self.respond_slash is not None:
+            action = find_action(
+                query,
+                lambda action: isinstance(action, PlayCard)
+                and action.card.card_id == self.respond_slash,
+            )
+            if action is not None:
+                return action
+        if query.kind == QueryKind.SELECT_CARDS:
+            self.pick_queries.append(query)
+            if self.pick is not None and query.slots:
+                return SelectCards(picks=(self.pick,), answers_seq=query.seq)
+        if query.kind == QueryKind.PLAY_PHASE:
+            self.play_queries.append(query)
+            steps = (getattr(query, "transform_preactivations", None) or {}).get(
+                JIE_SHX, ()
+            )
+            if steps and self.conversion is not None and not self.converted:
+                self.converted = True
+                source, seat = self.conversion
+                return ActivateSkill(
+                    skill_id=JIE_SHX,
+                    picks=(source,),
+                    choices=(seat,),
+                    answers_seq=query.seq,
+                )
+            if self.use_real_duel is not None and not self.duel_used:
+                action = find_action(
+                    query,
+                    lambda action: isinstance(action, UseCard)
+                    and action.card.card_id == self.use_real_duel,
+                )
+                if action is not None:
+                    self.duel_used = True
+                    return action
+        return PassPlayer().respond(query)
+
+
+class _DuelResponder:
+    """座位 1 的脚本：在【决斗】窗口里打出给定的那张【杀】，其余一律放弃。"""
+
+    def __init__(self, slash=None):
+        self.slash = slash
+        self.responses = 0
+
+    def respond(self, query):
+        if query.kind == QueryKind.RESPOND and self.slash is not None:
+            self.responses += 1
+            action = find_action(
+                query,
+                lambda action: isinstance(action, PlayCard)
+                and action.card.card_id == self.slash,
+            )
+            if action is not None:
+                return action
+        return PassPlayer().respond(query)
+
+
+def _run_jie_shuangxiong(engine, driver, *, after=None):
+    return run_queries(
+        engine,
+        [driver, PassPlayer(), PassPlayer(), PassPlayer()],
+        after or (lambda e: bool(driver.play_queries)),
+    )
+
+
+def test_jie_shuangxiong_reveals_two_and_keeps_the_other_card_on_top():
+    """展示两张 → 选一张获得；**没被拿走的那张留在牌堆顶**（Q2 = 甲）。"""
+    top_cards = _colored_cards("dodge", Color.RED)[:2]
+    black = _colored_cards("slash", Color.BLACK)[0]
+    state = _jie_shuangxiong_state(hand=(black,), top=tuple(top_cards))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0)
+    _run_jie_shuangxiong(engine, driver)
+
+    assert driver.asked == 1, "摸牌阶段问一次「是否发动」"
+    assert sorted(engine.state.player(0).hand) == sorted([black, top_cards[0]]), (
+        "选中的那张进手牌；额定摸牌两张被整段替换掉"
+    )
+    assert engine.state.deck[0] == top_cards[1], "没被拿走的那张仍是牌堆顶第一张"
+
+
+def test_jie_shuangxiong_declining_draws_two_and_offers_no_duel():
+    """答「放弃」⇒ 零副作用：照常摸两张、没有展示、没有转化入口。"""
+    top_cards = _colored_cards("dodge", Color.RED)[:2]
+    state = _jie_shuangxiong_state(hand=(), top=tuple(top_cards))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=False)
+    _run_jie_shuangxiong(engine, driver)
+
+    assert len(engine.state.player(0).hand) == 2, "放弃 ⇒ 正常摸两张"
+    assert not driver.pick_queries, "没发动就没有展示面"
+    assert not (getattr(driver.play_queries[0], "transform_preactivations", None) or {}).get(
+        JIE_SHX
+    ), "没有获得的牌 ⇒ 没有转化入口"
+
+
+def test_jie_shuangxiong_offers_only_cards_of_the_other_color():
+    """获得的是红牌 ⇒ 只有**黑色**手牌能当【决斗】。"""
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    blacks = _colored_cards("slash", Color.BLACK)[:2]
+    state = _jie_shuangxiong_state(hand=tuple(blacks), top=tuple(reds))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0)
+    _run_jie_shuangxiong(engine, driver)
+
+    steps = driver.play_queries[0].transform_preactivations[JIE_SHX]
+    assert steps[0].name == "card"
+    assert set(steps[0].pool[0].options) == {str(blacks[0]), str(blacks[1])}, (
+        "只列与获得的牌颜色不同的手牌"
+    )
+
+
+def test_jie_shuangxiong_offers_no_duel_when_every_hand_card_matches_the_gain_color():
+    """获得红牌、手里全红 ⇒ 空集 ⇒ 该入口整条不出现。"""
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    red_hand = [card for card in _colored_cards("peach", Color.RED) if card not in reds][:1]
+    state = _jie_shuangxiong_state(hand=tuple(red_hand), top=tuple(reds))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0)
+    _run_jie_shuangxiong(engine, driver)
+
+    assert not (driver.play_queries[0].transform_preactivations or {}).get(JIE_SHX)
+
+
+def test_jie_shuangxiong_converts_a_black_hand_card_into_a_duel():
+    """一张异色手牌当【决斗】**使用**：来源实体牌走真牌同一条链进弃牌堆。"""
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    black = _colored_cards("slash", Color.BLACK)[0]
+    state = _jie_shuangxiong_state(hand=(black,), top=tuple(reds))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(
+        activate=True, pick=0, conversion=(black, "seat:1")
+    )
+    run_until(
+        engine,
+        [driver, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: black in e.state.discard,
+    )
+
+    assert driver.converted is True, "转化确认被接受"
+    assert black in engine.state.discard, "来源实体牌进弃牌堆"
+
+
+def test_jie_shuangxiong_gain_color_expires_at_turn_end():
+    """「本回合」⇒ 回合末清回"没有"（实例位段的复位点 = 自己的 `TURN_END`）。"""
+    from sgs.skills.phase_body import _jie_shuangxiong_color
+
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    state = _jie_shuangxiong_state(hand=(), top=tuple(reds))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0)
+    _run_jie_shuangxiong(engine, driver)
+
+    assert _jie_shuangxiong_color(engine.state, 0) is Color.RED
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.state.turn_seat == 2,
+    )
+    assert _jie_shuangxiong_color(engine.state, 0) is None, "回合末清回没有颜色"
+
+
+def test_jie_shuangxiong_gains_the_slash_the_opponent_played_in_the_duel():
+    """输掉这张【决斗】⇒ 问「是否获得」⇒ 对方在此次【决斗】里打出的【杀】进我手牌。"""
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    black = _colored_cards("crossbow", Color.BLACK)[0]
+    theirs = _colored_cards("slash", Color.BLACK)[0]
+    state = _jie_shuangxiong_state(
+        hand=(black,), top=tuple(reds), seat_one_hand=(theirs,)
+    )
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0, conversion=(black, "seat:1"))
+    opponent = _DuelResponder(slash=theirs)
+    run_until(
+        engine,
+        [driver, opponent, PassPlayer(), PassPlayer()],
+        lambda e: theirs in e.state.player(0).hand,
+    )
+
+    assert opponent.responses >= 1, "对方在【决斗】窗口里真的打出了【杀】"
+    assert theirs in engine.state.player(0).hand, "输掉决斗后把对方的【杀】拿回手牌"
+    assert theirs not in engine.state.discard
+    assert driver.asked == 2, "摸牌阶段一次 + 受伤后一次"
+    assert engine.state.player(0).hp == 3, "我挨了这张【决斗】的 1 点伤害"
+
+
+def test_jie_shuangxiong_gain_is_not_offered_when_i_win_the_duel():
+    """我没受伤（对方打不出【杀】）⇒ 第二问整条不出现。"""
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    black = _colored_cards("slash", Color.BLACK)[0]
+    state = _jie_shuangxiong_state(hand=(black,), top=tuple(reds))
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0, conversion=(black, "seat:1"))
+    run_until(
+        engine,
+        [driver, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(1).hp < 4,
+    )
+
+    assert driver.asked == 1, "只有摸牌阶段那一问（受伤后才问第二次）"
+    assert engine.state.player(0).hp == 4
+
+
+def _jie_shuangxiong_wording(engine, query):
+    """这一问在界面上"需要做什么"那一行（走真实的接入层读取方）。"""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    from sgs_web.projection import query_context
+
+    context = query_context(engine, query) or {}
+    return context.get("requirement")
+
+
+def test_jie_shuangxiong_gain_is_not_offered_when_the_opponent_loses():
+    """**我赢的这一张【决斗】**：对方先打出【杀】、再被我逼到打不出 ⇒ 对方挨打，不问。
+
+    用户 2026-12-13 实机报障的回归：旧条件只判"渠道牌对得上"，于是对方挨打时也来问我一次，
+    第二张【决斗】赢了还能再收一次对方先前打出的【杀】。修法 = 条件自校"受伤的是我" +
+    "来源 = 这张【决斗】的目标"。
+    """
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    black = _colored_cards("crossbow", Color.BLACK)[0]
+    mine = _colored_cards("slash", Color.BLACK)[0]
+    theirs = _colored_cards("slash", Color.BLACK)[1]
+    state = _jie_shuangxiong_state(
+        hand=(black, mine), top=tuple(reds), seat_one_hand=(theirs,)
+    )
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(
+        activate=True,
+        pick=0,
+        conversion=(black, "seat:1"),
+        respond_slash=mine,
+    )
+    opponent = _DuelResponder(slash=theirs)
+    run_until(
+        engine,
+        [driver, opponent, PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(1).hp < 4,
+    )
+
+    assert engine.state.player(1).hp == 3, "对方输掉这张【决斗】、挨了 1 点伤害"
+    assert engine.state.player(0).hp == 4, "我没有受伤"
+    assert driver.asked == 1, "只有摸牌阶段那一问：对方挨打不是「我受到伤害」"
+    assert theirs in engine.state.discard, "对方先前打出的【杀】不归我"
+
+
+def test_jie_shuangxiong_asks_with_a_different_wording_at_each_timing():
+    """同一句牌面的两段效果**各问各的**（用户 2026-12-13 报障：第二问原来读整句）。
+
+    读取方 = 接入层的 `query_context`（真引擎、真询问），两问的 ``timing`` 不同 ⇒ 拿到的是
+    声明里 `timed_requirements` 的两句不同文案。
+    """
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    black = _colored_cards("crossbow", Color.BLACK)[0]
+    theirs = _colored_cards("slash", Color.BLACK)[0]
+    state = _jie_shuangxiong_state(
+        hand=(black,), top=tuple(reds), seat_one_hand=(theirs,)
+    )
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(
+        activate=True, pick=0, conversion=(black, "seat:1"), engine=engine
+    )
+    opponent = _DuelResponder(slash=theirs)
+    run_until(
+        engine,
+        [driver, opponent, PassPlayer(), PassPlayer()],
+        lambda e: theirs in e.state.player(0).hand,
+    )
+
+    assert len(driver.contexts) == 2, f"两次询问各记一条文案：{driver.contexts}"
+    draw_wording, damage_wording = driver.contexts
+    assert draw_wording.startswith("摸牌阶段"), draw_wording
+    assert damage_wording.startswith("当你受到此牌造成的伤害后"), damage_wording
+    assert draw_wording != damage_wording, "两段效果不能共用一句文案"
+
+
+def test_jie_shuangxiong_gain_is_not_offered_for_a_real_duel():
+    """同样的"我输掉【决斗】"局面，但那是**真【决斗】**（不是双雄转的）⇒ 不问。"""
+    duel_card = _cards("duel")[0]
+    reds = _colored_cards("dodge", Color.RED)[:2]
+    theirs = _colored_cards("slash", Color.BLACK)[0]
+    state = _jie_shuangxiong_state(
+        hand=(duel_card,), top=tuple(reds), seat_one_hand=(theirs,)
+    )
+    engine = Engine.from_state(state, seed=1)
+    driver = _JieShuangxiong(activate=True, pick=0, use_real_duel=duel_card)
+    opponent = _DuelResponder(slash=theirs)
+    run_until(
+        engine,
+        [driver, opponent, PassPlayer(), PassPlayer()],
+        lambda e: e.state.player(0).hp == 3,
+    )
+
+    assert driver.duel_used is True
+    assert engine.state.player(0).hp == 3, "我确实输了这张真【决斗】"
+    assert driver.asked == 1, "不是双雄转出来的【决斗】⇒ 不问「是否获得」"
+    assert theirs in engine.state.discard

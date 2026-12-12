@@ -509,9 +509,10 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 377 → 378（武将技 337 → 338；装备 22 不变）。
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 378 → 380（武将技 338 → 340）。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382（武将技 340 → 342）。
-    assert len(CATALOG) == 382
+    # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 382 → 383（武将技 342 → 343）。
+    assert len(CATALOG) == 383
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 342
+    assert len(heroes) == 343
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -616,7 +617,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 337 → 338。
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 338 → 340。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 340 → 342。
-    assert len(expected) == 342
+    # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 342 → 343。
+    assert len(expected) == 343
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1561,6 +1563,8 @@ SKILL_FILES: dict[str, str] = {
     # jie-huo-pangde 票 01：界火包·界庞德移动版【马术】/【鞬出】
     "hero.jie_pangde_mobile.mashu": "test_hero_huo.py",
     "hero.jie_pangde_mobile.jianding": "test_hero_huo.py",
+    # jie-huo-yanliang 票 01：界火包·界颜良文丑移动版【双雄】
+    "hero.jie_yanliang_wenchou_mobile.shuangxiong": "test_hero_huo.py",
     # huo-mobile-batch 票 01：火包移动版庞德【马术】/【猛进】
     "hero.pangde_mobile.mashu": "test_hero_huo.py",
     "hero.pangde_mobile.mengjin": "test_hero_huo.py",
@@ -1809,10 +1813,15 @@ class _HookFrame:
     ``kind``（sp1-sunshangxiang-maliang 票 01 的报障修复）：【应援】的条件还要判"承载帧是不是
     **USE 帧**"（`MoveReason.USE` 由使用与打出共用）⇒ 最小帧也要能带帧类型，缺省 ``None``
     （既有条件不读它）。
+
+    ``origin``（jie-huo-yanliang 票 01）：界【双雄】的两条钩子条件读**帧来历链**
+    （"这一帧是不是在某张【决斗】的子树里"）⇒ 最小帧也要能带上一级；配套读口 =
+    :meth:`_HookHost.proximate_cause`（与引擎同一走法）。
     """
 
-    def __init__(self, *, kind: Any = None, **data: Any) -> None:
+    def __init__(self, *, kind: Any = None, origin: Any = None, **data: Any) -> None:
         self.kind = kind
+        self.origin = origin
         self.data = data
 
 
@@ -1829,6 +1838,19 @@ class _HookHost:
 
     def outcome_decided(self) -> bool:
         return False
+
+    def proximate_cause(self, frame: Any, kind: Any) -> Any:
+        """帧来历链上**最近的同类祖先**（与 :meth:`Engine.proximate_cause` 同一走法）。
+
+        界【双雄】（jie-huo-yanliang 票 01）的钩子条件要判"这一帧是不是在某张【决斗】的
+        子树里"⇒ 最小帧也得有一条 ``origin`` 链（``_HookFrame.origin``）。既有条件不读它。
+        """
+        current = getattr(frame, "origin", None)
+        while current is not None:
+            if current.kind is kind:
+                return current
+            current = getattr(current, "origin", None)
+        return None
 
     def draw_phase_count(self) -> int:
         """本阶段计划摸几张——合成宿主按**额定** 2 张报（没有引擎的 ``_turn_data``）。
@@ -1858,6 +1880,49 @@ def _congtao_probe_state() -> GameState:
         seats=[SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec()],
         deck=deck,
     )
+
+
+_JIE_SHX_DUEL_SOURCE = next(
+    card_id
+    for card_id, card in enumerate(PACK.deck.cards)
+    if card.type == "slash" and card.suit in (Suit.SPADE, Suit.CLUB)
+)
+"""界【双雄】探针：**决斗的来源实体牌**（黑；探针局面的颜色位记的是红）。"""
+
+_JIE_SHX_PLAYED = next(
+    card_id
+    for card_id, card in enumerate(PACK.deck.cards)
+    if card.type == "slash"
+    and card.suit in (Suit.SPADE, Suit.CLUB)
+    and card_id != _JIE_SHX_DUEL_SOURCE
+)
+"""界【双雄】探针：对方在【决斗】里打出的那张【杀】（探针局面里直接放进弃牌堆）。"""
+
+_JIE_SHX_DUEL_CARD = CardRef(
+    card_id=-7,
+    type="duel",
+    name="决斗",
+    suit="club",
+    rank=1,
+    virtual_sources=(_JIE_SHX_DUEL_SOURCE,),
+)
+"""界【双雄】探针：**转化出来的那张虚拟【决斗】**（单来源 = 那张黑牌，故归属判据成立）。"""
+
+_JIE_SHX_PLAYED_REF = CardRef(
+    card_id=_JIE_SHX_PLAYED, type="slash", name="杀", suit="spade", rank=7
+)
+"""界【双雄】探针：对方打出的【杀】的帧载荷（``PLAY_ON_PLAY`` 的 ``card``）。"""
+
+_JIE_SHX_DUEL_USE = _HookFrame(
+    kind=FrameKind.USE,
+    card=_JIE_SHX_DUEL_CARD,
+    source=ME,
+    targets=(OTHER,),
+)
+"""界【双雄】探针：那次使用的 USE 帧（两条钩子都靠 ``proximate_cause`` 找到它）。"""
+
+_JIE_SHX_DUEL_USE.data["jie_shuangxiong_plays"] = [(_JIE_SHX_PLAYED,)]
+"""界【双雄】探针：对方已经打出的那一张【杀】（`PLAY_ON_PLAY` 簿记段的落点）。"""
 
 
 def _probe_state() -> GameState:
@@ -2475,6 +2540,19 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id == "hero.jie_yanliang_wenchou_mobile.shuangxiong":
+        # jie-huo-yanliang 票 01：颜色住**实例位段**（实例必须真挂在 ME 上才写得进去），
+        # "对方打出的那张【杀】"要还在弃牌堆（`DAMAGE_AFTER_TAKE` 的候选判据读它）。
+        from sgs.skills.phase_body import _jie_shuangxiong_set_color
+
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec(hero="jie_yanliang_wenchou_mobile"), SeatSpec()],
+            discard=(_JIE_SHX_PLAYED,),
+            turn_seat=ME,
+        )
+        _jie_shuangxiong_set_color(state, ME, Color.RED)
+        return state
     if skill_id in ("hero.mou_guanyu.wusheng", "hero.mou_guanyu.yijue"):
         # mou-gong-neng-zhangliao-guanyu 票 04：两条的正面对照都要"我在自己的回合里"；
         # 【义绝】的两条钩子还要**技能实例真的挂在 ME 上**（"本局已触发" / "本回合取消"
@@ -3208,6 +3286,27 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 card=_probe_state().card(_PROBE_PROCESSING_SLASH),
                 targets=(OTHER,),
             ),
+        ),
+        # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】的三条带条件钩子都读**帧来历链**
+        # （PLAY_ON_PLAY 记下"对方在双雄【决斗】里打出的【杀】"、DAMAGE_AFTER_TAKE 拿回来、
+        # TURN_END 清颜色）。探针因此给"帧 + 它的 USE 祖先"两级；颜色住实例位段，正面局面见
+        # `_probe_state_for`。持有者换成座位 2 后：没有实例 ⇒ 读不到颜色 ⇒ 三条都假。
+        "hero.jie_yanliang_wenchou_mobile.shuangxiong": (
+            _HookFrame(
+                kind=FrameKind.PLAY,
+                card=_JIE_SHX_PLAYED_REF,
+                source=OTHER,
+                origin=_JIE_SHX_DUEL_USE,
+            ),
+            _HookFrame(
+                kind=FrameKind.DAMAGE,
+                card=_JIE_SHX_DUEL_CARD,
+                source=OTHER,
+                target=ME,
+                targets=(ME,),
+                origin=_JIE_SHX_DUEL_USE,
+            ),
+            _HookFrame(kind=Timing.TURN_END, source=ME),
         ),
         "hero.mou_liucheng.yingwu": (
             _HookFrame(source=ME, card=state.card(_PROBE_TRICK_CARD), targets=(OTHER,)),
@@ -4900,6 +4999,9 @@ SKILL_SHAPE: dict[str, str] = {
     # 双雄 = 阶段体（`PHASE_DRAW`）+ 一条 `CANDIDATES`（本回合的颜色转化）；机械判据按
     # "声明了 `virtual_type_ids`"落「转化技」格（与【连环】同一姿态：转化那一半与钩子共存）。
     "hero.yanliang_wenchou.shuangxiong": "转化技",
+    # jie-huo-yanliang 票 01：界版的机械判据同形（阶段体 + `virtual_type_ids=("duel",)` +
+    # 两条新钩子）⇒ 仍落「转化技」格（转化是主格，触发段只是它的一条随身钩子）。
+    "hero.jie_yanliang_wenchou_mobile.shuangxiong": "转化技",
     # lin-batch 票 03：神话再临·林包·移动版徐晃【断粮】= 单源转化（`CANDIDATES`）+ ② 的
     # `DISTANCE_LIMIT` 修饰器（额定距离 1 → 2，同一张武将牌上的连续型效果）。
     "hero.xuhuang_mobile.duanliang": "转化技",
@@ -5574,7 +5676,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
     # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】（可变张数 + 多产物的散装转化）⇒ 25 → 26。
-    "转化技": 26,
+    # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（与标版同姿态）⇒ 26 → 27。
+    "转化技": 27,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -5829,7 +5932,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（主动技能）⇒ 377 → 378。
     # sp8-luzhi 票 01：鲁芝【清忠】（触发）/【卫境】（主动）⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 382
+    # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 383
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6171,7 +6275,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技、无流水线）⇒ 外 157 → 158。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器）/【鞬出】（手写钩子、无流水线）
     # 都在步骤语言外 ⇒ 外 158 → 160。
-    assert len(outside) == 160
+    # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】是"转化那一半带流水线"的姿态（与标版
+    # 同一条互斥纪律）⇒ 仍在步骤语言外 ⇒ 外 160 → 161。
+    assert len(outside) == 161
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

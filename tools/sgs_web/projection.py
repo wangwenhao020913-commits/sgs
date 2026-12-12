@@ -4089,6 +4089,24 @@ def _step_wording(steps: Any, step: str) -> str | None:
     return found
 
 
+def _timed_requirement(definition: Any, query: Query) -> str | None:
+    """**逐时机**的"需要做什么"（jie-huo-yanliang 票 01）；取不到 ⇒ ``None``。
+
+    判据只读询问自带的 ``timing``（:class:`~sgs.state.protocol._QueryBase` 的字段，**不新增
+    协议字段**）：同一句牌面里两段效果的技能（界颜良文丑【双雄】：摸牌阶段展示取牌 / 受到
+    此【决斗】伤害后获得【杀】）两问各自要一句自己的问法。查不到键 / 没有这张表 ⇒ 退回
+    一句话的 :attr:`~sgs.skills.catalog.SkillDef.requirement`（旧技能一字不改）。分步文案
+    （:func:`_step_requirement`）仍优先于本表。
+    """
+    table = getattr(definition, "timed_requirements", None)
+    if not table:
+        return None
+    timing = getattr(query, "timing", None)
+    if timing is None:
+        return None
+    return table.get(timing)
+
+
 def _step_requirement(definition: Any, query: Query) -> str | None:
     """**多步技能**逐步的"需要做什么"（票 01）；取不到 ⇒ ``None``（退回一句话的文案）。
 
@@ -4281,6 +4299,8 @@ def query_context(engine: Any, query: Query | None) -> dict[str, Any] | None:
     definition = _definition_of(state, skill_id) if skill_id is not None else None
     requirement = definition.requirement if definition is not None else None
     if definition is not None:
+        # 逐时机文案：同一技能的两段效果各问各的（jie-huo-yanliang 票 01；界【双雄】）。
+        requirement = _timed_requirement(definition, query) or requirement
         # 分步技能：这一步的问法优先于一句话的 summary（票 01）。
         requirement = _step_requirement(definition, query) or requirement
     if requirement is None:

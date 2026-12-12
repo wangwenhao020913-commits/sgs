@@ -1311,7 +1311,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池）⇒ 109 个真名 / 166 个版本。
   // sp8-luzhi 票 01：鲁芝（新真名）⇒ 110 个真名 / 167 个版本。
   // jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 110 个真名 / 168 个版本。
-  ui.state.heroCatalog.length === 110 && catalogVersions.length === 168,
+  ui.state.heroCatalog.length === 110 && catalogVersions.length === 169,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

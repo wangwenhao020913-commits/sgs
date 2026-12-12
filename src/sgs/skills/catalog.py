@@ -895,6 +895,20 @@ class SkillDef:
      查不到对应键就退回 :attr:`requirement`（旧技能一字不改）。
      """
 
+    timed_requirements: Mapping[Timing, str] | None = None
+    """**同一技能在不同时机**各有一段效果时，每段各自的"需要做什么"（jie-huo-yanliang 票 01）。
+
+    牌面是**一句话里两段效果**的技能（界颜良文丑【双雄】：摸牌阶段改为展示取牌；受到此【决斗】
+    造成的伤害后获得对方的【杀】）无法用一条 :attr:`requirement` 覆盖两问——玩家在伤害后
+    读到的是摸牌阶段那半句，看不出这一步在问什么。
+
+    键 = **时机枚举本身**，取值是 :class:`~sgs.state.protocol._QueryBase` 已经带着的
+    ``timing``（不新增任何询问协议字段、不进记录流）；查不到对应键 ⇒ 退回
+    :attr:`requirement`（旧技能一字不改）。读取方 =
+    :func:`sgs_web.projection.query_context` 的 :func:`~sgs_web.projection._timed_requirement`
+    档；**分步文案仍优先**（``step_requirements`` 命中的那一步盖过本表）。
+    """
+
     option_descriptions: Mapping[str, str] | None = None
     """**选项步每一行的规则解释**（zhujun 票 03；缺省 ``None`` = 没有解释，载荷一字不改）。
 

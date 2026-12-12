@@ -42,11 +42,19 @@ L 族的形态差别只有一处：它挂在**阶段体**（``PHASE_PREPARE`` / 
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sgs.data import Category, SkillType, Suit, card_category, color_of_suit, hero_skill_id
+from sgs.data import (
+    Category,
+    Color,
+    SkillType,
+    Suit,
+    card_category,
+    color_of_suit,
+    hero_skill_id,
+)
 from sgs.effects import (
     CandidateScope,
     CarrierKind,
@@ -85,7 +93,9 @@ from .catalog import (
     HookCondition,
     SkillDef,
     VirtualSourceFilter,
+    instance_key,
     mark_round_skill_used,
+    resolve_instances,
     round_skill_uses,
 )
 from .flow import (
@@ -110,6 +120,9 @@ __all__ = [
     "JIE_BINGYI",
     "JIE_SUNCE_YINGZI",
     "JIE_BOTU",
+    "JIE_SHUANGXIONG",
+    "JIE_SHUANGXIONG_FLOW",
+    "JIE_SHUANGXIONG_SHOW",
     "JIE_GUYONG_BINGYI_FLOW",
     "JIE_LUOYI",
     "JIE_LUOYI_FLOW",
@@ -165,6 +178,10 @@ class PhaseBodySkill(HeroSkillDecl):
     派发环据此落"整局已用"位）。
     ``per_round_limit``（M6 票 11）：这条技能有没有「每轮限 X 次」（【博图】是唯一载体）；
     直接透进 :class:`~sgs.skills.catalog.SkillDef` 的同名字段，见那里的注释。
+    ``hooks``（jie-huo-yanliang 票 01 的加法）：**阶段体那一位之外**再挂的钩子——首个载体 =
+    界颜良文丑【双雄】（"受到以此法使用的【决斗】造成的伤害后"是同一句牌面里的第二段，
+    必须与阶段体、转化半住在**同一条** ``SkillDef`` 上；两条声明同 id 会被 ``CATALOG``
+    的字典推导静默覆盖）。缺省空元组 ⇒ 既有十九条声明一字不改、零新钩子注册。
     """
 
     timing: Timing
@@ -253,6 +270,14 @@ class PhaseBodySkill(HeroSkillDecl):
     做投影。本票的唯一消费者是界李典【恂恂】（固定切分 2 / 2）。
     """
 
+    timed_requirements: Mapping[Timing, str] | None = None
+    """**逐时机**的"需要做什么"（jie-huo-yanliang 票 01 的加法；缺省 ``None`` = 只读一句话文案）。
+
+    直接透进 :attr:`~sgs.skills.catalog.SkillDef.timed_requirements`。首个载体 = 界颜良文丑
+    【双雄】：同一句牌面里两段效果（摸牌阶段展示取牌 / 受到此【决斗】伤害后获得【杀】），
+    两问各自要一句自己的问法。键 = :class:`~sgs.timing.Timing`，查不到退回一句话文案。
+    """
+
     badge: BadgeKind | None = None
     """这条阶段体技能有没有**座位常驻状态标签**（skill-display 票 01；缺省 ``None``）。
 
@@ -260,6 +285,16 @@ class PhaseBodySkill(HeroSkillDecl):
     住投影侧登记表 ``sgs_web.projection.BADGE_PROVIDERS``（键 = 本技能的 ``skill_id``）。
     首个消费者是【裸衣】的两版（标准 / 界）：它们记的作用域事实（``Player.luoyi_active`` /
     ``Player.luoyi_until_next_turn``）在持有者的座位卡上画成「裸衣」。
+    """
+
+    hooks: tuple[Hook, ...] = ()
+    """这条阶段体技能在**阶段体那一位之外**再挂的钩子（jie-huo-yanliang 票 01 的加法）。
+
+    形状与 :class:`~sgs.skills.catalog.Hook` 同一份；:func:`phase_body_skill_definitions`
+    把它们**排在阶段体那一条之后**一并交给 ``SkillDef.hooks``。首个载体 = 界颜良文丑
+    【双雄】：同一句牌面里既有"摸牌阶段改为…"（阶段体 + 转化半）、又有"当你受到此牌造成的
+    伤害后…"（第二段），后者必须与前者住在**同一条** ``SkillDef`` 上——两条声明同 id 会被
+    ``CATALOG`` 的字典推导静默覆盖（`shapes.md` §3.9 的坑）。
     """
 
     def handler(self, host: Any, frame: Frame) -> Control:
@@ -2093,6 +2128,479 @@ _SHUANGXIONG = PhaseBodySkill(
 
 
 # ---------------------------------------------------------------------------
+# 界限突破-火包·界颜良文丑移动版【双雄】（jie-huo-yanliang 票 01；用户 2026-12-13 签 Q1–Q6）
+#
+#     摸牌阶段，你可以改为展示牌堆顶的两张牌，然后你选择并获得其中一张。若如此做，本回合
+#     你可以将任意一张与以此法获得的牌颜色不同的手牌当【决斗】使用，然后当你受到此牌造成的
+#     伤害后，你可以获得对方打出的所有【杀】。
+#
+# 与上面标版的三处差异，逐条落在声明上：
+# - **取牌**：标版「一次判定 + 获得判定牌」；界版「展示牌堆顶两张 + 选一张获得」。
+#   「展示」= 公开**不移动**（`GLOSSARY.md`「展示」+ 账本 §5「【润微】展示 = 牌不移动」行）：
+#   没被拿走的那张留在牌堆顶、牌序不变（用户 Q2 = 甲），走 :meth:`Engine.reveal_deck_cards`
+#   （``ShowEventDelta``）。选牌面抄【遗计】的"从亮牌里选一张"（``revealed=`` 授牌面）。
+# - **颜色**：标版记「判定结果的颜色」（``Player.shuangxiong_judge_color``）；界版记「以此法
+#   获得的牌的颜色」。界版**不碰**标版那个字段（两版同场时不互相覆盖），改记**实例位段**
+#   （用户 Q5），复位点 = 持有者自己的 ``TURN_END`` 簿记钩子。
+# - **新段**：受到以此法使用的【决斗】造成的伤害后，可获得**对方**在此次【决斗】中打出的
+#   所有【杀】（Q1：按"打出者座位 = 对方"判，【激将】代打的牌按``source``记为对方打出；
+#   Q3：虚拟 / 转化【杀】获得其来源实体牌，已不在弃牌堆的跳过）。落点 = ``PLAY_ON_PLAY``
+#   簿记（把这一刀记在**那张 USE 帧**的私有 ``data`` 里）+ ``DAMAGE_AFTER_TAKE`` 询问。
+#
+# 「这一刀是不是双雄的【决斗】」读**帧来历链**（``proximate_cause(frame, USE)``）：
+# 虚拟【决斗】+ 单来源 + 来源颜色与本回合记下的颜色不同 + 使用者是我。既不认技能名，
+# 也不读标版那个座位字段。
+# ---------------------------------------------------------------------------
+
+JIE_SHUANGXIONG = hero_skill_id("jie_yanliang_wenchou_mobile", "shuangxiong")
+"""界颜良文丑移动版【双雄】的全限定技能 id。"""
+
+JIE_SHUANGXIONG_SHOW = 2
+"""「展示牌堆顶的两张牌」的那个 2。"""
+
+_JSX_STAGE = "jie_shuangxiong_stage"
+"""帧私有：本次发动的进度（``shown`` → ``done``）。"""
+
+_JSX_SHOWN = "jie_shuangxiong_shown"
+"""帧私有：本次展示的两张牌 id（自顶向下；续跑不重复展示）。"""
+
+_JSX_PICKED = "jie_shuangxiong_picked"
+"""帧私有：本次选中的那张（续跑不重问）。"""
+
+_JSX_MOVED = "jie_shuangxiong_moved"
+"""帧私有：那张牌已经搬进手牌、颜色已经记下（续跑不重搬、也不重记）。"""
+
+_JSX_PLAYS = "jie_shuangxiong_plays"
+"""**决斗帧私有**（写在承载那次使用的 USE 帧上，随帧出栈消失）：
+
+对方在此次【决斗】里打出的每一张【杀】所对应的**实体牌 id 组**（虚拟 / 转化【杀】记它的
+来源实体牌，Q3 = 甲）。记录点是 ``PLAY_ON_PLAY`` 的强制簿记钩子，读点是
+``DAMAGE_AFTER_TAKE``（两条都靠帧来历链认同一张 USE 帧）。``FrameRecord`` 不记帧私有
+``data``（`journal.py` 的 ``FrameRecord`` 明文），故不碰记录流。
+"""
+
+_JSX_GAIN_DONE = "jie_shuangxiong_gain_done"
+"""伤害帧私有：这次伤害的"获得【杀】"已经收口（续跑不重搬）。"""
+
+_ASK_JSX_PICK = "hero.jie_yanliang_wenchou_mobile.shuangxiong.pick"
+"""手写询问位置：从展示的两张里选一张（``ask_selection`` 的 ``owner=``）。"""
+
+_JSX_COLOR_SHIFT = 203
+"""【双雄】本回合颜色的实例位段起点（2 位：0 = 没有 / 1 = 红 / 2 = 黑）。
+
+作用域 = **一个回合**，复位点 = 持有者自己的 ``TURN_END`` 簿记钩子（不并入
+``_PHASE_STATE_MASK``：本回合的转化许可要活到出牌阶段之后的弃牌 / 结束阶段）。
+"""
+
+_JSX_COLOR_WIDTH = 2
+"""颜色位段宽度（见 :data:`_JSX_COLOR_SHIFT`）。"""
+
+_JSX_COLOR_NONE = 0
+"""位段取值：本回合还没有颜色（= 不提供转化）。"""
+
+_JSX_COLOR_RED = 1
+"""位段取值：本回合获得的牌是红色。"""
+
+_JSX_COLOR_BLACK = 2
+"""位段取值：本回合获得的牌是黑色。"""
+
+_JSX_COLOR_CODES = {Color.RED: _JSX_COLOR_RED, Color.BLACK: _JSX_COLOR_BLACK}
+"""颜色 → 位段取值（无色 / 无花色的牌不进表 ⇒ 拿不到转化入口）。"""
+
+_JSX_COLOR_VALUE = {code: color for color, code in _JSX_COLOR_CODES.items()}
+""":data:`_JSX_COLOR_CODES` 的反查表（读侧用）。"""
+
+
+def _jie_shuangxiong_state_key(state: GameState, seat: int) -> str | None:
+    """``seat`` 的界【双雄】实例键（实例不在 ⇒ ``None``，抄【润微】的读法）。"""
+    for instance in resolve_instances(state, include_suppressed=True):
+        if instance.owner == seat and instance.skill_id == JIE_SHUANGXIONG:
+            return instance_key(instance)
+    return None
+
+
+def _jie_shuangxiong_flags(state: GameState, seat: int) -> int:
+    """``seat`` 的界【双雄】实例位（实例不在 ⇒ ``0``）。"""
+    key = _jie_shuangxiong_state_key(state, seat)
+    return 0 if key is None else int(state.skill_state.get(key, 0))
+
+
+def _jie_shuangxiong_write(state: GameState, seat: int, value: int) -> None:
+    """覆盖写界【双雄】实例位（实例不在 ⇒ 零动作）。"""
+    key = _jie_shuangxiong_state_key(state, seat)
+    if key is not None:
+        state.skill_state[key] = int(value)
+
+
+def _jie_shuangxiong_color(state: GameState, seat: int) -> Color | None:
+    """本回合"以此法获得的牌"的颜色（没有 ⇒ ``None``）。"""
+    bits = (_jie_shuangxiong_flags(state, seat) >> _JSX_COLOR_SHIFT) & (
+        (1 << _JSX_COLOR_WIDTH) - 1
+    )
+    return _JSX_COLOR_VALUE.get(bits)
+
+
+def _jie_shuangxiong_set_color(state: GameState, seat: int, color: Color | None) -> None:
+    """写本回合的颜色（``None`` = 清回"没有"，回合末复位走同一条写入口）。"""
+    mask = ((1 << _JSX_COLOR_WIDTH) - 1) << _JSX_COLOR_SHIFT
+    flags = _jie_shuangxiong_flags(state, seat) & ~mask
+    _jie_shuangxiong_write(
+        state, seat, flags | (_JSX_COLOR_CODES.get(color, _JSX_COLOR_NONE) << _JSX_COLOR_SHIFT)
+    )
+
+
+def _jie_shuangxiong_effect(host: Any, frame: Frame, answers: Any) -> Control:
+    """提交点：整段替换本次摸牌 → 展示牌堆顶两张 → 选一张获得 → 记下它的颜色。
+
+    四段各一个帧私有游标（展示只做一次、选牌只问一次、搬牌只搬一次、颜色只记一次）；
+    搬牌会内联派发"获得牌后"（【清俭】一类）而挂起 ⇒ 续跑从 ``_JSX_MOVED`` 之后接着走。
+
+    「改为」是**整段替换**（与标版 / 【涉猎】同一条：``set_draw_phase_count(owner, 0)``）。
+    展示走 :meth:`Engine.reveal_deck_cards`：牌**不动**、牌序不变，没被拿走的那张留在牌堆顶
+    （用户 Q2 = 甲）。两堆合计不足两张 ⇒ ``both_decks_empty`` 平局并终止（不发询问）。
+    """
+    del answers
+    owner = frame.data["skill_owner"]
+    state = host.state
+    if _JSX_STAGE not in frame.data:
+        host.set_draw_phase_count(owner, 0)
+        frame.data[_JSX_STAGE] = "shown"
+        # 阶段体帧缺省 frame_id = 0，而 0 号展示项只停留 1s：这次展示后面还要问一次，
+        # 必须绑到一条真实的承载帧上（与界【裸衣】同一条理由）。
+        host.open_phase_body_frame(frame)
+        shown = host.reveal_deck_cards(frame, seat=owner, count=JIE_SHUANGXIONG_SHOW)
+        if shown is None:
+            frame.data[_JSX_STAGE] = "done"
+            return None
+        frame.data[_JSX_SHOWN] = tuple(int(card.card_id) for card in shown)
+    shown_ids = tuple(frame.data.get(_JSX_SHOWN, ()))
+    if not shown_ids:
+        return None
+    picked = frame.data.get(_JSX_PICKED)
+    if picked is None:
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_JSX_PICK,
+            key="jie_shuangxiong:pick",
+            actor=owner,
+            timing=Timing.PHASE_DRAW,
+            spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 1), optional=False),
+            build_face=lambda: (
+                tuple(
+                    Slot(ref=ZoneRef(Zone.HAND, owner), card=state.card(card_id))
+                    for card_id in shown_ids
+                ),
+                shown_ids,
+            ),
+            revealed=state.refs(shown_ids),
+        )
+        if host.suspended(answer):
+            return "stay"
+        if not answer:
+            # ``optional=False`` ⇒ 引擎不会给空答案；宿主级直接调回调的测试塞空元组时
+            # 按"这一步结束"收口，不再追问。
+            return None
+        picked = int(answer[0])
+        frame.data[_JSX_PICKED] = picked
+    if not frame.data.get(_JSX_MOVED):
+        control = host.move_in_frame(
+            frame,
+            state.refs((picked,)),
+            to_zone=ZoneRef(Zone.HAND, owner),
+            reason=MoveReason.PUT,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+        frame.data[_JSX_MOVED] = True
+        _jie_shuangxiong_set_color(
+            state, owner, color_of_suit(state.card(picked).suit)
+        )
+    return None
+
+
+JIE_SHUANGXIONG_FLOW = SkillFlow(
+    name="jie_shuangxiong", steps=(), effect=_jie_shuangxiong_effect
+)
+"""界【双雄】的零步流水线：[是否发动] → 展示两张 → 选一张 → 搬牌 + 记色（无步骤）。"""
+
+
+def _jie_shuangxiong_candidate(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """界【双雄】的转化候选：与**以此法获得的牌**颜色不同的手牌，一张当【决斗】**使用**。
+
+    早退三条与标版同形（``ctx.card is not None`` / ``ctx.owner != ctx.subject`` / 只认出牌
+    阶段）。判据读**实例位段**（不是 ``Player.shuangxiong_judge_color``：那是标版的字段，
+    两版同场时不互相覆盖）。颜色对不上 / 没有颜色 ⇒ ``sources=()`` ⇒ 零候选、清单不出现。
+    """
+    if ctx.card is not None or ctx.owner != ctx.subject:
+        return current
+    if ctx.scope is not CandidateScope.PLAY:
+        return current
+    color = _jie_shuangxiong_color(state, ctx.subject)
+    if color is None:
+        return current
+    sources = tuple(
+        (card_id,)
+        for card_id in state.player(ctx.subject).hand
+        if color_of_suit(state.card(card_id).suit) is not color
+    )
+    if not sources:
+        return current
+    return (
+        *current,
+        *virtual_candidates(
+            state,
+            ctx,
+            target_type_id="duel",
+            sources=sources,
+            scopes=(CandidateScope.PLAY,),
+        ),
+    )
+
+
+def _jie_shuangxiong_source_filter(
+    state: GameState, seat: int, product: str, sources: tuple[int, ...]
+) -> bool:
+    """界【双雄】的 E2 来源谓词：**一张、在手牌、颜色与本回合记下的颜色不同**。
+
+    与 :func:`_jie_shuangxiong_candidate` 同一份判据（同一处读实例位段）；没有颜色 /
+    不在手牌 / 同色 ⇒ 不归它，别家同产物（【决斗】）的单源转化不会互认。
+    """
+    del product
+    if len(sources) != 1:
+        return False
+    color = _jie_shuangxiong_color(state, int(seat))
+    if color is None:
+        return False
+    card_id = int(sources[0])
+    if not source_available(state, (card_id,), state.player(int(seat)).hand):
+        return False
+    return color_of_suit(state.card(card_id).suit) is not color
+
+
+def _jie_shuangxiong_duel_frame(
+    host: Any, frame: Frame, owner: int
+) -> Frame | None:
+    """这一帧是不是在"我以此法使用的那张【决斗】"的子树里；是则返回那张 USE 帧。
+
+    判据全在帧载荷上（不认技能名）：最近的 USE 祖先的使用者是持有者 · 产物是**虚拟**
+    【决斗】 · 单来源 · 来源颜色与本回合记下的颜色不同。
+    """
+    use = host.proximate_cause(frame, FrameKind.USE)
+    if use is None:
+        return None
+    card = use.data.get("card")
+    if card is None or not getattr(card, "is_virtual", False):
+        return None
+    if str(card.type) != "duel":
+        return None
+    if int(use.data.get("source", -1)) != owner:
+        return None
+    color = _jie_shuangxiong_color(host.state, owner)
+    if color is None:
+        return None
+    sources = tuple(int(source) for source in card.virtual_sources)
+    if len(sources) != 1:
+        return None
+    if color_of_suit(host.state.card(sources[0]).suit) is color:
+        return None
+    return use
+
+
+def _jie_shuangxiong_record_condition(host: Any, frame: Frame) -> bool:
+    """``PLAY_ON_PLAY`` 的触发条件：**对方**在"我以此法使用的【决斗】"里打出了一张【杀】。
+
+    我方打出的不算（"对方打出的"）；沿用 Q1 的口径，判据只看**打出者座位**——
+    【激将】这类代打走 ``play_card(..., source=对方)``，按牌面语义记在对方头上。
+    """
+    matched = frame.data.get(MATCH_OWNER_KEY)
+    if matched is None:
+        return False
+    owner = int(matched)
+    if frame.data.get("source") == owner:
+        return False
+    card = frame.data.get("card")
+    if card is None or not is_slash(behavior_for(card)):
+        return False
+    return _jie_shuangxiong_duel_frame(host, frame, owner) is not None
+
+
+def _jie_shuangxiong_record(host: Any, frame: Frame) -> Control:
+    """``PLAY_ON_PLAY`` 的簿记：把这一张【杀】的**实体牌 id 组**记进那张 USE 帧。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return None
+    use = _jie_shuangxiong_duel_frame(host, frame, int(owner))
+    if use is None:
+        return None
+    played = frame.data.get("card")
+    if played is None:
+        return None
+    if getattr(played, "is_virtual", False):
+        ids = tuple(int(source) for source in played.virtual_sources)
+    else:
+        ids = (int(played.card_id),)
+    if not ids:
+        return None
+    plays = use.data.setdefault(_JSX_PLAYS, [])
+    if ids not in plays:
+        plays.append(ids)
+    return None
+
+
+def _jie_shuangxiong_gainable(state: GameState, use: Frame) -> tuple[int, ...]:
+    """这次【决斗】里对方打出的【杀】中**此刻仍在弃牌堆**的那些实体牌 id。"""
+    ids: list[int] = []
+    for group in use.data.get(_JSX_PLAYS, ()):
+        for card_id in group:
+            if int(card_id) in ids:
+                continue
+            if locate(state, int(card_id)).zone is Zone.DISCARD:
+                ids.append(int(card_id))
+    return tuple(ids)
+
+
+def _jie_shuangxiong_gain_condition(host: Any, frame: Frame) -> bool:
+    """``DAMAGE_AFTER_TAKE`` 的触发条件：**我输掉了那张【决斗】**且还有可拿的【杀】。
+
+    四道门（用户 2026-12-13 报障后补上前两道——旧实现只判"渠道牌对得上"，于是**对方挨打**
+    时也来问我一次，第二张【决斗】明明赢了还能再收一次【杀】）：
+
+    1. **受伤的是我**（``DAMAGE_AFTER_TAKE`` 的 ``target`` = 持有者）——派发环会给每个存活
+       玩家的实例求条件，不自校就变成"谁挨打都算我"（抄【奸雄】`_hurt_owner` 的判据）；
+    2. **伤害来源 = 这张【决斗】的目标**（= 对方）——输了才会被对方打；
+    3. 渠道牌就是那张【决斗】；
+    4. 对方的【杀】还有能拿的（没有可拿的牌时不发空询问，``edge-cases.md`` 总纪律 1）。
+
+    "没被免疫"由引擎兜住：``damage_after_take`` 在 ``damage_is_prevented`` 时**整步早退**，
+    伤害被防止就没有这个时机。
+    """
+    matched = frame.data.get(MATCH_OWNER_KEY)
+    if matched is None:
+        return False
+    owner = int(matched)
+    if int(frame.data.get("target", -1)) != owner:
+        return False
+    damage_card = frame.data.get("card")
+    use = _jie_shuangxiong_duel_frame(host, frame, owner)
+    if use is None:
+        return False
+    targets = tuple(int(seat) for seat in use.data.get("targets", ()))
+    if len(targets) != 1 or int(frame.data.get("source", -1)) != targets[0]:
+        return False
+    if damage_card is None or damage_card.card_id != use.data.get("card").card_id:
+        return False
+    return bool(_jie_shuangxiong_gainable(host.state, use))
+
+
+def _jie_shuangxiong_gain(host: Any, frame: Frame) -> Control:
+    """``DAMAGE_AFTER_TAKE`` 的效果：把对方在此次【决斗】里打出的【杀】**全拿到手**。
+
+    搬牌前先落"已收口"位（``_JSX_GAIN_DONE``）：``move_in_frame`` 返回 ``"stay"`` 的含义是
+    "牌已经搬完、只是『获得牌后』的钩子挂起了"，续跑既不重搬也不重复询问。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return None
+    if frame.data.get(_JSX_GAIN_DONE):
+        return None
+    use = _jie_shuangxiong_duel_frame(host, frame, int(owner))
+    if use is None:
+        frame.data[_JSX_GAIN_DONE] = True
+        return None
+    ids = _jie_shuangxiong_gainable(host.state, use)
+    if not ids:
+        frame.data[_JSX_GAIN_DONE] = True
+        return None
+    control = host.move_in_frame(
+        frame,
+        host.state.refs(ids),
+        to_zone=ZoneRef(Zone.HAND, int(owner)),
+        reason=MoveReason.PUT,
+        owner=int(owner),
+        actor=int(owner),
+    )
+    if control == "stay":
+        return "stay"
+    frame.data[_JSX_GAIN_DONE] = True
+    use.data[_JSX_PLAYS] = []
+    return None
+
+
+def _jie_shuangxiong_turn_end_condition(host: Any, frame: Frame) -> bool:
+    """``TURN_END`` 的触发条件：**持有者自己的**回合末 ∧ 本回合记过颜色。"""
+    matched = frame.data.get(MATCH_OWNER_KEY)
+    if matched is None:
+        return False
+    if frame.data.get("source") != matched:
+        return False
+    return _jie_shuangxiong_color(host.state, int(matched)) is not None
+
+
+def _jie_shuangxiong_turn_end(host: Any, frame: Frame) -> Control:
+    """``TURN_END`` 的簿记：本回合的转化许可随回合结束清回"没有"。"""
+    matched = frame.data.get(MATCH_OWNER_KEY)
+    if matched is None:
+        return None
+    _jie_shuangxiong_set_color(host.state, int(matched), None)
+    return None
+
+
+_JIE_SHUANGXIONG = PhaseBodySkill(
+    # 界颜良文丑移动版【双雄】：摸牌阶段改为展示牌堆顶两张、选择并获得其中一张；本回合可
+    # 将一张与此牌颜色不同的手牌当【决斗】使用；受到此【决斗】伤害后可获得对方打出的【杀】。
+    hero_id="jie_yanliang_wenchou_mobile",
+    short_id="shuangxiong",
+    timing=Timing.PHASE_DRAW,
+    flow=JIE_SHUANGXIONG_FLOW,
+    modifiers=(Modifier(ModifierPoint.CANDIDATES, _jie_shuangxiong_candidate),),
+    virtual_type_ids=("duel",),
+    virtual_source_filter=_jie_shuangxiong_source_filter,
+    hooks=(
+        Hook(
+            Timing.PLAY_ON_PLAY,
+            condition=_jie_shuangxiong_record_condition,
+            handler=_jie_shuangxiong_record,
+            forced=True,
+            bookkeeping=True,
+        ),
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            condition=_jie_shuangxiong_gain_condition,
+            handler=_jie_shuangxiong_gain,
+        ),
+        Hook(
+            Timing.TURN_END,
+            condition=_jie_shuangxiong_turn_end_condition,
+            handler=_jie_shuangxiong_turn_end,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    requirement=(
+        "摸牌阶段，你可以改为展示牌堆顶的两张牌，然后你选择并获得其中一张。若如此做，"
+        "本回合你可以将任意一张与以此法获得的牌颜色不同的手牌当【决斗】使用，"
+        "然后当你受到此牌造成的伤害后，你可以获得对方打出的所有【杀】"
+    ),
+    # 两段效果各问各的（用户 2026-12-13 报障：伤害后那一问原来读的是"摸牌阶段…"整句）。
+    # 键 = 询问自带的 ``timing``，不新增协议字段；一句话的 ``requirement`` 仍是**完整牌面**，
+    # 武将面板 / `descriptions.json` 照旧读它。
+    timed_requirements={
+        Timing.PHASE_DRAW: (
+            "摸牌阶段，你可以改为展示牌堆顶的两张牌，然后你选择并获得其中一张；"
+            "若如此做，本回合你可以将任意一张与以此法获得的牌颜色不同的手牌当【决斗】使用"
+        ),
+        Timing.DAMAGE_AFTER_TAKE: (
+            "当你受到此牌造成的伤害后，你可以获得对方打出的所有【杀】"
+        ),
+    },
+    step_requirements={"card": "选择并获得展示的两张牌中的一张"},
+)
+"""界【双雄】的声明（阶段体 + 转化的 `CANDIDATES` + 两条簿记 / 询问钩子）。"""
+
+
+# ---------------------------------------------------------------------------
 # 一将成名-2014·顾雍【秉壹】（yijiang-2014 票 09 / W5b）
 #
 #     结束阶段，你可以展示所有手牌。若你的手牌颜色均相同，
@@ -2383,6 +2891,7 @@ PHASE_BODY_SKILLS: tuple[PhaseBodySkill, ...] = (
     _XIAOHOUBA_SHENSU,
     _QINYIN,
     _SHUANGXIONG,
+    _JIE_SHUANGXIONG,
     _GUYONG_BINGYI,
     _JIE_GUYONG_BINGYI,
 )
@@ -2457,11 +2966,19 @@ def phase_body_activation_plans() -> dict[str, Any]:
     声明了 :attr:`PhaseBodySkill.available` 的（【突袭】"有牌可拿"）再叠一层前提。
     限定技的"已用"门在派发环（:func:`sgs.skills.catalog.dispatch_timing`）里，不在这里
     重复——本函数只回答"这一问在不在这个人的阶段里"。
+
+    **"是谁的阶段"这一问只对帧外时机成立**（jie-huo-yanliang 票 01）：``PhaseBodySkill.hooks``
+    把别的时机也挂进同一条声明之后，本函数仍会被问（注册表按 ``skill_id`` 一张表）。真实结算
+    帧（``USE`` / ``PLAY`` / ``DAMAGE`` …）的 ``source`` 是**动作发起者**、不是"谁的阶段"——
+    界【双雄】的两条钩子正是在"别人打出【杀】""别人对我造成伤害"的帧上触发，拿 ``source``
+    比 ``owner`` 会把它们整条挡掉。故判据加一层"这条帧是不是帧外时机造的那条"：
+    :meth:`Engine._dispatch_phase_body` 造的帧 ``frame_id`` 恒 0（不压栈、无记录身份），
+    真实结算帧的 id 由 :meth:`Engine.push_frame` 分配、恒为正。
     """
 
     def plan_for(skill: PhaseBodySkill) -> Any:
         def plan(state: GameState, frame: Frame, instance: Any) -> ActivationPlan:
-            if frame.data.get("source") != instance.owner:
+            if frame.frame_id == 0 and frame.data.get("source") != instance.owner:
                 return ActivationPlan(available=False)
             if skill.available is not None and not skill.available(state, instance.owner):
                 return ActivationPlan(available=False)
@@ -2488,9 +3005,13 @@ def phase_body_skill_definitions() -> tuple[SkillDef, ...]:
             locked=skill.locked,
             carrier=CarrierKind.HERO,
             skill_type=skill.skill_type,
-            hooks=(Hook(skill.timing, flow=skill.flow, condition=skill.condition),),
+            hooks=(
+                Hook(skill.timing, flow=skill.flow, condition=skill.condition),
+                *skill.hooks,
+            ),
             modifiers=skill.modifiers,
             deck_arrange=skill.deck_arrange,
+            timed_requirements=skill.timed_requirements,
             requirement=skill.requirement or _REQUIREMENTS[skill.short_id],
             step_requirements=skill.step_requirements
             or _STEP_REQUIREMENTS.get(skill.short_id),

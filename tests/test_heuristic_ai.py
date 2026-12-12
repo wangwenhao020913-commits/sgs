@@ -6062,6 +6062,34 @@ def _coverage_shuangxiong():
     return engine.state, _play_phase_with_preactivations(engine.state)
 
 
+def _coverage_jie_shuangxiong():
+    """界颜良文丑移动版【双雄】：本回合"以此法获得的牌"是红 ⇒ 黑手牌可以当【决斗】使用。
+
+    颜色这一位用**真实写入口**（`sgs.skills.phase_body._jie_shuangxiong_set_color`：实例位段，
+    与标版另住的 `Player.shuangxiong_judge_color` 不是同一格）写进去；源牌取一张**出牌阶段
+    用不出去**的黑牌（黑【无懈可击】），否则 AI 会直接按原用途用它（与【双雄】/【武圣】的
+    覆盖同一条口径）。
+    """
+    from sgs.skills.phase_body import _jie_shuangxiong_set_color
+
+    black = next(
+        card_id
+        for card_id in _ids("nullify")
+        if color_of_suit(PACK.deck.cards[card_id].suit) is Color.BLACK
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(black,), hero="jie_yanliang_wenchou_mobile"),
+            SeatSpec(),
+        ],
+        deck=_deck_excluding(black),
+        turn_seat=0,
+    )
+    _jie_shuangxiong_set_color(state, 0, Color.RED)
+    return state, _play_phase_with_preactivations(state)
+
+
 def _coverage_duanliang():
     """160 档：徐晃移动版把一张**黑色装备牌**当【兵粮寸断】**使用**。
 
@@ -6252,6 +6280,14 @@ _TRANSFORM_COVERAGE_CASES = (
     # huo-wolong-yanliang 票 02：颜良文丑【双雄】（本回合判红 ⇒ 黑手牌 → 虚拟【决斗】；
     # bespoke `CANDIDATES` 回调 + 座位级颜色，与 H 族声明表无关）
     ("双雄", "hero.yanliang_wenchou.shuangxiong", _coverage_shuangxiong, "duel"),
+    # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】——与标版同一份段机姿态，颜色住
+    # **实例位段**（不是标版那个座位字段）。
+    (
+        "界双雄",
+        "hero.jie_yanliang_wenchou_mobile.shuangxiong",
+        _coverage_jie_shuangxiong,
+        "duel",
+    ),
     # lin-batch 票 03：徐晃移动版【断粮】（黑非锦囊 → 虚拟【兵粮寸断】；只在 160 档有产物）
     ("断粮", "hero.xuhuang_mobile.duanliang", _coverage_duanliang, "supply_shortage"),
     # caochun-jie-wolong 票 02：界卧龙诸葛移动版【火计】——源区放宽到装备区（与标准版的
