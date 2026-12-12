@@ -1242,21 +1242,24 @@ class Player(BaseModel):
     """**获得**的技能 id（第四种技能来源，M6 票 04；`GLOSSARY.md`「技能来源」）。
 
     与装备区 / 虚拟授予 / 武将牌三种载体并列，由 :meth:`Engine.grant_skill` 写入；
-    载体解析读它产出 ``SkillSourceKind.GRANTED`` 实例。M6 没有"获得技能"的武将
-    （觉醒技的 ☆ 技能由票 06 用同一个入口授予），故本票只以构造测试钉住形状。
+    载体解析读它产出 ``SkillSourceKind.GRANTED`` 实例。
 
-    **可逆的一档**（shan-baozuoci 票 02）：左慈【化身】换技能时走
-    :meth:`Engine.revoke_skill` —— 从本表移除、**不写** ``lost_skills``，故同一个
-    技能以后还能再"获得"一次（2018 官方左慈条：进行化身 = 失去上一次获得的技能 +
-    获得此次选择的技能）。
+    **获得不是"记一笔"而是"这一个技能实例"**：只失去"以此法获得的那一份"走
+    :meth:`Engine.revoke_skill`（左慈【化身】换技能）——从本表移除、**不写** ``lost_skills``，
+    故同一个技能以后当然还能再"获得"一次（2018 官方左慈条：进行化身 = 失去上一次获得的
+    技能 + 获得此次选择的技能）。与 :attr:`lost_skills` 的不变量：两表**不交集**。
     """
     lost_skills: list[str] = Field(default_factory=list)
-    """**已失去 / 不可恢复**的技能 id（M6 票 04；`GLOSSARY.md`「技能失去」）。
+    """**已失去**的技能 id 记号（M6 票 04；`GLOSSARY.md`「技能失去」）。
 
-    失去 = 实例**不再存在**且不可恢复：载体解析在去重之后减去这一份，故武将牌上的技能
-    清单一字未动、实例照样不产出，连续型效果（距离 / 目标池）随之消失。写入唯一入口
-    :meth:`Engine.lose_skill`（断肠 / 义起一类）；**可逆的失去**走
-    :meth:`Engine.revoke_skill`，它不碰本表（shan-baozuoci 票 02）。
+    **不是封禁名单**（用户 2026-12-19 裁定：失去技能 ≠ 永久封禁技能名）：一枚记号只表示
+    "武将牌 / 派生这类**改不掉的载体**当前不成立"。载体解析在去重之后减去这一份，故武将牌
+    上的技能清单一字未动、实例照样不产出，连续型效果（距离 / 目标池）随之消失；
+    而 :meth:`Engine.grant_skill` **获得时把这枚记号擦掉** ⇒ 失去之后可以再次获得。
+
+    写入唯一入口 :meth:`Engine.lose_skill`（断肠 / 义起 / 倡义一类；它同时清掉
+    ``granted_skills`` 里那一份 + 必要时写本表）；只失去"以此法获得的那一份"走
+    :meth:`Engine.revoke_skill`，它**不碰**本表。不变量：``granted_skills ∩ lost_skills == ∅``。
     """
     skill_levels: dict[str, int] = Field(default_factory=dict)
     """**技能等级**：全限定技能 id → 该座位这条技能的当前等级（bingshi-shi-zhonghui 票 05）。

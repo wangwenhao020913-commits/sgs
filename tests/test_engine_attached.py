@@ -354,7 +354,9 @@ def test_attach_refuses_a_dead_target_or_a_lost_skill(monkeypatch):
     state.player(2).alive = False
     assert not engine.attach_skill(2, DEPENDENT, source_skill_id=SOURCE)
 
-    assert engine.lose_skill(1, DEPENDENT)
+    # 构造"B 已单独失去"的记号：合成的 DEPENDENT 只有附随这一条载体，失去它必须先是
+    # 它的持有者；而 `lose_skill` 不再为"没人拥有"的技能写记号（shan-caiwenji 票 01 §2.2）。
+    state.player(1).lost_skills.append(DEPENDENT)
     assert not engine.attach_skill(1, DEPENDENT, source_skill_id=SOURCE), (
         "B 已单独失去 ⇒ 再挂也不算数（失去不可恢复）"
     )

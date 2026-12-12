@@ -233,7 +233,8 @@ def test_the_derived_skill_can_be_lost_on_its_own(monkeypatch):
 
     assert DEPENDENT not in _ids(state, 0)
     assert DEPENDENT not in _ids(state, 0, include_suppressed=True), (
-        "B 被单独删除 ⇒ 即使 A 仍在、条件仍成立，也不再产出（失去不可恢复）"
+        "B 被单独删除 ⇒ 即使 A 仍在、条件仍成立，也不再产出"
+        "（记号不是封禁：获得同一个 id 会擦掉它，派生这枚只能由获得擦）"
     )
 
 

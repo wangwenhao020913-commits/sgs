@@ -6,8 +6,9 @@
 
 - **获得**（``SkillSourceKind.GRANTED``）：运行时授予的**第四种来源**，与实体装备牌 /
   虚拟装备 / 武将牌并列；实例因此有 ``skill_id`` 而没有 ``card_id``。
-- **失去**（``Player.lost_skills``）：实例**不再存在**，且不可恢复 —— 武将牌上的技能清单
-  一字未动，实例仍不产出。
+- **失去**（``Player.lost_skills``）：实例**不再存在** —— 武将牌上的技能清单一字未动、实例
+  不产出；这枚 id **不是封禁**（用户 2026-12-19 裁定）：``Engine.grant_skill`` 获得时把它
+  擦掉，同一个技能可以再次获得。
 - **失效**（``Player.suppressed_skills``）：实例**还在**，被座位级谓词挡在解析之外；
   "该座位所有非锁定技"这一档因此把**后获得**的技能一并挡掉。用户裁定（票 09）：
   失效只作用于**武将技能**；装备牌 / 虚拟装备带来的技能不失效（本文件的来源过滤用例钉住）。
@@ -21,8 +22,9 @@
 
 M6 的**获得 / 失去**：票 04 时两者都零载体，故只有结构化构造测试（按 `06` §5「程序化约定与偏离一手」的零载体规格登记）；票 06 的 ☆ 派生技能（【荐言】/【攻心】）
 是**获得**的第一个真实载体（觉醒技经 ``grant_skill`` 授予），其技能侧用例住
-``tests/test_hero_jie.py``；**失去**在 M6 仍零载体（断肠 / 左慈留给后续里程碑）。
-失效在 M6 有真实载体（票 04 的【义绝】/【铁骑】）。
+``tests/test_hero_jie.py``；**失去**的载体随后续武将落地（断肠见
+`.scratch/shan-caiwenji/issues/03-caiwenji.md`；左慈【化身】换技能走 ``revoke_skill``，
+见下面"只失去这一份"一组）。失效在 M6 有真实载体（票 04 的【义绝】/【铁骑】）。
 """
 
 from __future__ import annotations
@@ -160,7 +162,7 @@ def test_a_granted_skill_is_suppressed_like_any_other_instance():
 
 
 # ---------------------------------------------------------------------------
-# 失去：实例移除、不可恢复、连续型效果立刻消失
+# 失去：实例移除、记号不是封禁（获得即擦掉）、连续型效果立刻消失
 # ---------------------------------------------------------------------------
 
 
@@ -180,14 +182,91 @@ def test_a_lost_skill_disappears_for_good_and_its_distance_modifier_goes_with_it
     assert [(record.seat, record.skill_id) for record in losses] == [(0, MASHU)]
 
 
-def test_a_lost_skill_cannot_come_back_even_though_the_hero_card_still_lists_it():
-    """不可恢复：武将牌上的技能清单**一字未动**，实例照样不产出。"""
+def test_a_lost_skill_comes_back_when_it_is_granted_again():
+    """失去 ≠ 封禁技能名：武将牌数据一字未动，再授予 ⇒ 实例真的回来（2026-12-19 裁定）。"""
     engine = _engine(("machao",))
     engine.lose_skill(0, MASHU)
+    assert MASHU not in _instances(engine.state, 0), "前置：失去之后实例不产出"
+    assert distance(engine.state, 0, 2) == 2, "前置：连续型效果已随实例消失"
 
     assert engine.state.player(0).hero == "machao", "失去不是改武将数据"
-    assert engine.grant_skill(0, MASHU) is True, "再授予是另一条记录"
-    assert MASHU not in _instances(engine.state, 0), "已失去的技能不会被重新授予复活"
+    assert engine.grant_skill(0, MASHU) is True, "再授予是一次真的状态变化"
+    assert MASHU in _instances(engine.state, 0), "获得即擦掉记号 ⇒ 实例真的回来"
+    assert distance(engine.state, 0, 2) == 1, "连续型效果跟着回来"
+    player = engine.state.player(0)
+    assert player.lost_skills == [], "记号被获得擦掉"
+    assert MASHU in player.granted_skills, "那一份进获得表（武将牌上的清单仍不动）"
+
+
+def test_losing_a_granted_skill_does_not_ban_the_id():
+    """获得来的技能失去 ⇒ 清掉这一份、**不**写记号；再授予真的拥有（同一个 id 可以再次获得）。"""
+    engine = _engine(seats=2)
+    assert engine.grant_skill(0, MASHU) is True
+
+    assert engine.lose_skill(0, MASHU) is True
+
+    player = engine.state.player(0)
+    assert player.granted_skills == [], "失去 = 清掉获得来的那一份"
+    assert player.lost_skills == [], "没有改不掉的载体还提供它 ⇒ 不写记号"
+    assert MASHU not in _instances(engine.state, 0)
+
+    assert engine.grant_skill(0, MASHU) is True
+    assert MASHU in _instances(engine.state, 0), "失去没有封住这个 id"
+
+
+def test_the_lost_and_granted_lists_never_overlap():
+    """不变量：``granted_skills ∩ lost_skills == ∅``（连续"获得 / 失去 / 再获得"之后）。"""
+    engine = _engine(seats=2)
+    for _ in range(2):
+        assert engine.grant_skill(0, MASHU) is True
+        assert engine.lose_skill(0, MASHU) is True
+        player = engine.state.player(0)
+        assert not set(player.granted_skills) & set(player.lost_skills)
+
+    # 武将牌提供的技能走另一条路：失去写记号、再获得擦掉，两表同样不重叠。
+    hero_engine = _engine(("machao",))
+    for _ in range(2):
+        assert hero_engine.lose_skill(0, MASHU) is True
+        assert hero_engine.grant_skill(0, MASHU) is True
+        player = hero_engine.state.player(0)
+        assert not set(player.granted_skills) & set(player.lost_skills)
+
+
+def test_losing_a_skill_nobody_owns_is_a_no_op():
+    """没人拥有这条技能 ⇒ ``False``、不写记号、不发 delta（不再为不存在的技能记账）。"""
+    engine = _engine(seats=2)
+
+    assert engine.lose_skill(0, MASHU) is False
+
+    player = engine.state.player(0)
+    assert player.lost_skills == [], "不为不存在的技能写记号"
+    assert player.granted_skills == []
+    assert _deltas(engine, "skill_lose") == [], "零变化不发 delta"
+
+
+def test_losing_a_suppressed_skill_still_writes_the_mark():
+    """失效 ≠ 失去：被"非锁定技失效"挡住的技能仍然是他有的技能，照样能失去。
+
+    判据落在 ``include_suppressed=True`` 的解析上——只看正常解析的话，一条失效中的武将
+    技能会被当成"没人拥有"，记不下记号（失效结束它就自己回来了）。
+    """
+    engine = _engine(("guanyu",), seats=2)
+    engine.suppress_skills(0, YIJUE)
+    assert WUSHENG not in _instances(engine.state, 0), "前置：武圣此刻不产出"
+    assert WUSHENG in {
+        instance.skill_id
+        for instance in resolve_instances(engine.state, include_suppressed=True)
+        if instance.owner == 0
+    }, "前置：它仍是 seat 0 有的技能"
+
+    assert engine.lose_skill(0, WUSHENG) is True
+
+    assert engine.state.player(0).lost_skills == [WUSHENG]
+    assert WUSHENG not in {
+        instance.skill_id
+        for instance in resolve_instances(engine.state, include_suppressed=True)
+        if instance.owner == 0
+    }, "记号写在 include_suppressed=True 的解析上"
 
 
 def test_losing_a_skill_prunes_its_per_instance_state():
@@ -209,7 +288,7 @@ def test_losing_a_skill_prunes_its_per_instance_state():
 
 
 # ---------------------------------------------------------------------------
-# 可逆的失去 / 化身库 / 性别势力（shan-baozuoci 票 02；左慈）
+# 只失去"以此法获得的那一份" / 化身库 / 性别势力（shan-baozuoci 票 02；左慈）
 # ---------------------------------------------------------------------------
 
 JIE_QIANXUN = "hero.jie_luxun.qianxun"
@@ -217,7 +296,7 @@ JIE_QIANXUN = "hero.jie_luxun.qianxun"
 
 
 def test_a_revoked_skill_can_be_gained_again_and_runs_the_whole_cleanup():
-    """可逆失去 = 从授予表移除、不写 ``lost_skills``；后果链与永久失去同一段（2018 左慈口径）。"""
+    """只失去"以此法获得的那一份" = 从授予表移除、不写 ``lost_skills``；后果链与 lose_skill 同一段（2018 左慈口径）。"""
     engine = _engine(seats=2)
     state = engine.state
     assert engine.grant_skill(0, JIE_QIANXUN) is True, "构造：先把【谦逊】授予座位 0"
@@ -233,7 +312,7 @@ def test_a_revoked_skill_can_be_gained_again_and_runs_the_whole_cleanup():
 
     assert engine.revoke_skill(0, JIE_QIANXUN) is True
 
-    assert state.player(0).lost_skills == [], "可逆失去**不写** lost_skills"
+    assert state.player(0).lost_skills == [], "这一档**不写** lost_skills"
     assert JIE_QIANXUN not in _instances(state, 0), "实例消失"
     assert state.hero_zone(0, key) == (), "武将区照常清（与永久失去同一条后果链）"
     assert state.player(1).markers == (), "它产生的标记照常清"

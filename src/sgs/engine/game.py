@@ -7343,8 +7343,8 @@ class Engine:
     def _trim_charge_pool(self, frame: Frame | None, seat: int) -> bool:
         """失去蓄力技之后把点数**夹到新上限**（用户 2026-12-05：超出上限则调整至上限）。
 
-        上限按**失去之后**的存活实例重算（``lose_skill`` / ``revoke_skill`` 已先写
-        ``lost_skills`` / 移除 ``granted_skills``，故这里读到的就是新技能集）；失去**最后**
+        上限按**失去之后**的存活实例重算（``lose_skill`` / ``revoke_skill`` 已先清掉获得来的
+        那一份、必要时给改不掉的载体写记号，故这里读到的就是新技能集）；失去**最后**
         一条蓄力技 ⇒ 上限 0 ⇒ 点数归 0（组件随之不显示）。没有变化 ⇒ 不发 delta。
         """
         pool = self.charge_pool(seat)
@@ -8582,17 +8582,37 @@ class Engine:
         技能帧里授予 ☆ 技能），帧外写状态时为 ``None``（记录坐标 ``frame_id = 0``）。
         M6 没有"获得技能"的武将（票 06 的 ☆ 技能是第一个消费者），故本票只以构造测试钉形状。
 
+        **获得即复活**（用户 2026-12-19 裁定：失去技能 ≠ 永久封禁技能名）：
+        ``skill_id`` 在 :attr:`~sgs.state.Player.lost_skills` 里只是一枚"武将牌 / 派生这类
+        **改不掉的载体**当前不成立"的记号，**不是黑名单**——本方法先把它擦掉再按获得处理。
+        于是"失去之后再获得同一个 id"真的产回实例；``skill_id`` 已在这一份授予表里时
+        （记号在、那一份还没走）补一条 ``skill_gain`` 并返回 ``True``。
+
         **技能得失的唯一入口**（shan-baozuoci 票 02 的用户口径）：技能回调不得直接改
         ``granted_skills`` / ``lost_skills``——获得走本方法，失去走 :meth:`lose_skill`
-        （永久）或 :meth:`revoke_skill`（可逆）。这样"得失的后果"（标记 / 武将区 / 标签 /
+        （失去**这条技能**：清掉获得来的那一份 + 必要时写记号）或 :meth:`revoke_skill`
+        （只失去"以此法获得的那一份"）。这样"得失的后果"（标记 / 武将区 / 标签 /
         per-instance 状态）只有一处，以后某条技能要为自己的得 / 失加特例也只改那一处。
         """
         player = self.state.player(seat)
         if not player.alive:
             # 授予口：已阵亡者不再获得技能（dead-actor-in-flight 票 01）。
             return False
+        revived = skill_id in player.lost_skills
+        if revived:
+            # 记号 = "改不掉的载体当前不成立"，可以擦掉：获得是它的唯一兑现点。
+            player.lost_skills.remove(skill_id)
         if skill_id in player.granted_skills:
-            return False
+            if not revived:
+                # 真的重复授予：状态一个字节都不动。
+                return False
+            # 武将牌那份"回来了"：记号擦掉已让实例重新解析，补一条公开的获得事实。
+            self.emit_delta(
+                SkillGainDelta(seat=seat, skill_id=skill_id),
+                frame_id=(frame.frame_id if frame is not None else 0),
+                depth=self.stack.depth,
+            )
+            return True
         player.granted_skills.append(skill_id)
         # zhugejin-sp-mou 票 00（用户定义 3）：获得一条蓄力技 ⇒ 立刻获得它的 x 点。
         # 必须在 append **之后**算：上限要把这条新技能算进去（同样的池派生口）。
@@ -8618,10 +8638,21 @@ class Engine:
     def lose_skill(self, seat: int, skill_id: str, *, frame: Frame | None = None) -> bool:
         """写一个座位的**失去**技能记录并落一条 ``skill_lose``（M6 票 04 的唯一写入口）。
 
-        失去 = 实例不再存在且**不可恢复**（`GLOSSARY.md`「技能失去」）：载体解析在去重后
-        减去 ``Player.lost_skills``，故武将牌上的技能清单不动、连续型效果（距离 / 目标池）
-        也随之消失。"不可恢复"由**解析顺序**兑现：之后再 ``grant_skill`` 同一个 id，实例
-        仍在"减失去"那一步被减掉（记录照写，但那是一次可见的无效授予）。
+        失去 = **清掉这一份实例**（`GLOSSARY.md`「技能失去」；用户 2026-12-19 裁定：失去
+        技能 ≠ 永久封禁技能名）。两步：
+
+        1. 获得来的那一份从 :attr:`~sgs.state.Player.granted_skills` 里**移除**；
+        2. 清完之后仍解析得到它（武将牌 / 派生 / 装备这类**改不掉的载体**还提供）⇒ 在
+           :attr:`~sgs.state.Player.lost_skills` 里写一枚**记号**。记号只表示"这个载体当前
+           不成立"，**不是封禁**：:meth:`grant_skill` 获得时把它擦掉，同一个 id 可以再次获得。
+
+        两件都没有发生（没人拥有这条技能）⇒ ``False``、零副作用（不写记号、不发 delta）。
+        "永久 / 可逆"这层含义已删除；与 :meth:`revoke_skill` 的差别只剩**作用范围**
+        （整条技能 vs 只失去"以此法获得的那一份"，见《2018 左慈条》）。
+
+        载体解析在去重后减去这枚记号，故武将牌上的技能清单不动、连续型效果（距离 /
+        目标池）也随之消失。记号算在 **``include_suppressed=True``** 的解析上：失效 ≠
+        失去——被"非锁定技失效"挡住的技能**仍然是**他有的技能，照样能失去。
         失去让 per-instance 状态随来源一起清掉（``prune_skill_state``）。
 
         **失去的即时清理**（shan-baozuoci 票 01；用户 2026-11-13 签"乙"，官方规则集
@@ -8631,37 +8662,56 @@ class Engine:
         这两样——"无效 ≠ 失去"（用户 2026-11-07："被无效不影响，营标记还在"）。
 
         **唯一写入口**：技能回调不得直接改 ``Player.lost_skills``；该由"失去"造成的一切
-        后果都从这里过（左慈的**可逆**失去走 :meth:`revoke_skill`，共用同一条后果链）。
+        后果都从这里过（左慈只失去"以此法获得的那一份"走 :meth:`revoke_skill`，共用同一条
+        后果链）。
         """
         player = self.state.player(seat)
-        if skill_id in player.lost_skills:
+        changed = False
+        if skill_id in player.granted_skills:
+            player.granted_skills.remove(skill_id)
+            changed = True
+        still = any(
+            instance.owner == seat and instance.skill_id == skill_id
+            for instance in resolve_instances(self.state, include_suppressed=True)
+        )
+        if still and skill_id not in player.lost_skills:
+            player.lost_skills.append(skill_id)
+            changed = True
+        if not changed:
             return False
-        player.lost_skills.append(skill_id)
         self.emit_delta(
             SkillLoseDelta(seat=seat, skill_id=skill_id),
             frame_id=(frame.frame_id if frame is not None else 0),
             depth=self.stack.depth,
         )
-        self._skill_gone(seat, skill_id, frame)
+        gone = not any(
+            instance.owner == seat and instance.skill_id == skill_id
+            for instance in resolve_instances(self.state, include_suppressed=True)
+        )
+        if gone:
+            self._skill_gone(seat, skill_id, frame)
         return True
 
     def revoke_skill(self, seat: int, skill_id: str, *, frame: Frame | None = None) -> bool:
-        """**可逆地**失去一条**获得来的**技能（shan-baozuoci 票 02 的唯一写入口）。
+        """只失去**"以此法获得的那一份"**技能（shan-baozuoci 票 02 的唯一写入口）。
 
         用于左慈【化身】换技能（官方规则集 2018.3-16 左慈条："進行化身……（1）**失去**你
         上一次以此法獲得的技能……（2）**獲得**你此次以此法選擇的技能"）。与
-        :meth:`lose_skill` 的区别只有一处：**不写** ``Player.lost_skills``——它把技能从
-        :attr:`~sgs.state.Player.granted_skills` 里**移除**，于是以后还能再"获得"一次
-        （左慈重选同一张化身牌的同一技能）。其余后果完全相同：落一条 ``skill_lose``，
+        :meth:`lose_skill` 的差别只有**作用范围**（用户 2026-12-19 裁定：失去技能 ≠ 永久
+        封禁技能名，两档不再按"永久 / 可逆"分）：本方法只把技能从
+        :attr:`~sgs.state.Player.granted_skills` 里**移除**、**不写** ``Player.lost_skills``
+        ——失去的只是"上一次以此法获得的那一份"，武将牌 / 派生那些载体若仍提供同名技能，
+        它照常存在。这与 :meth:`lose_skill`（失去**整条技能**：清掉这一份 + 必要时给改不掉
+        的载体写记号）是同一件事的两种范围。其余后果完全相同：落一条 ``skill_lose``，
         再走 :meth:`_skill_gone` 的标准后果链（per-instance 状态 / 标签 / 标记 / 武将区）。
 
         ``skill_id`` 不在 ``granted_skills`` 里 ⇒ ``False`` 且状态一个字节都不动
-        （fail-closed：可逆失去只对"获得来的"技能有意义）。移除后如果**别的载体**仍提供
+        （fail-closed：这一档只对"获得来的"技能有意义）。移除后如果**别的载体**仍提供
         同名技能（武将牌 / 装备 / 虚拟授予），实例没有消失，本方法跳过后果链——清标记 /
         清武将区只属于"技能真的没了"。
 
-        记录形态 = 与永久失去同一个 ``skill_lose`` delta：回放按同一条技能动作重跑即可
-        重建，"可不可逆"是写入口的语义，不是记录流需要区分的事实。
+        记录形态 = 与 :meth:`lose_skill` 同一个 ``skill_lose`` delta：回放按同一条技能
+        动作重跑即可重建，**作用范围**是写入口的语义，不是记录流需要区分的事实。
         """
         player = self.state.player(seat)
         if skill_id not in player.granted_skills:
@@ -8703,7 +8753,9 @@ class Engine:
         - **B 在 A 的声明里**：``skill_id`` 必须是 ``source_skill_id`` 那条定义的
           ``derived_skills`` 之一（配错是技能制作错误 ⇒ ``ValueError``，不静默）；
         - **目标存活**：``seat`` 已阵亡 ⇒ ``False``、状态一个字节都不动；
-        - **B 不在目标的 ``lost_skills`` 里**：已单独失去 ⇒ ``False``（失去不可恢复）。
+        - **B 不在目标的 ``lost_skills`` 里**：已单独失去 ⇒ ``False``。用户 2026-12-19 裁定
+          "没有任何技能会令别人**失去**附随技能，以后也不会有"（票 02 §0）⇒ 这一支今天
+          永远走不到，保留为 fail-closed 守卫（不是"失去即封禁"的黑名单语义）。
 
         ``source_owner`` = 来源技能 A 的持有者（缺省从正在跑的那条技能读
         ``skill_owner``，再不行按存活实例反查；有歧义 / 查不到 ⇒ ``ValueError``）。
@@ -8854,7 +8906,7 @@ class Engine:
         - **到期**：``expires_on_turn_start_of`` 正是当前回合角色、且
           ``turn_seq > granted_turn_seq``（"直到你的**下个**回合开始"⇒ 本回合内不提前到）；
         - **目标阵亡** / **来源阵亡**；
-        - **来源不再是 A 的持有者**（A 被失去 / 可逆移除 / 定义换了）：记录的
+        - **来源不再是 A 的持有者**（A 被失去 / 只失去"以此法获得的那一份" / 定义换了）：记录的
           ``(source_owner, source_skill_id)`` 在 ``include_suppressed=True`` 的解析结果里
           找不到——被**无效**的 A 仍算活着，故失效**不**清记录（失效 ⇒ 附随无效、状态保留）。
 
@@ -8922,9 +8974,9 @@ class Engine:
         五步固定次序：清 per-instance 状态（``prune_skill_state``）→ 弹掉它的**技能等级**
         （bingshi-shi-zhonghui 票 05：等级是技能的状态，失去即清；失效**不**清，失效 ≠
         失去）→ 清随来源消失的牌标签（``_prune_card_tags``）→ 移除它产生的标记 → 把它放在
-        自己武将牌上的牌置入弃牌堆。永久失去（:meth:`lose_skill`）走这里；shan-baozuoci
-        票 02 的**可逆**失去（左慈换化身）也走同一条链，故以后要给"技能消失"加特例，只改
-        这里一处。
+        自己武将牌上的牌置入弃牌堆。失去整条技能（:meth:`lose_skill`）走这里；shan-baozuoci
+        票 02 只失去"以此法获得的那一份"（左慈换化身，:meth:`revoke_skill`）也走同一条链，
+        故以后要给"技能消失"加特例，只改这里一处。
         """
         prune_skill_state(self.state)
         self.state.player(seat).skill_levels.pop(skill_id, None)

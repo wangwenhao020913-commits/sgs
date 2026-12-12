@@ -6177,6 +6177,9 @@ def test_losing_the_source_skill_removes_every_marker_it_produced(monkeypatch):
         ),
     )
     engine = Engine.from_state(state, seed=1)
+    # 失去必须是**真的**失去：先让座位 0 拥有【结营】（2026-12-19 裁定后，`lose_skill`
+    # 对"没人拥有"的技能是零副作用，见 shan-caiwenji 票 01 §2.2 第 5 步）。
+    assert engine.grant_skill(0, "hero.shen_ganning.jieying") is True
 
     engine.lose_skill(0, "hero.shen_ganning.jieying")
 

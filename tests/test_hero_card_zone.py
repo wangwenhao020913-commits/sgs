@@ -1384,6 +1384,9 @@ def test_a_lost_skill_discards_a_zone_that_would_never_return() -> None:
     """``return_timing = never`` 的区同样清（七星：hidden / never / extra_effect）。"""
     state = _zone_state()
     engine = Engine.from_state(state, seed=7)
+    # 失去必须是**真的**失去：座位得先拥有这条技能（2026-12-19 裁定后，`lose_skill` 对
+    # "没人拥有"的技能是零副作用，见 shan-caiwenji 票 01 §2.2 第 5 步）。
+    assert engine.grant_skill(0, QIXING) is True
     engine.place_on_hero_card(
         None, owner=0, skill_id=QIXING, holder=0, cards=state.refs((0, 1))
     )

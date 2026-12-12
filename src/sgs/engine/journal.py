@@ -281,7 +281,7 @@ class SkillGainRecord(SkillGainDelta):
 
 
 class SkillLoseRecord(SkillLoseDelta):
-    """一次**技能失去**（M6 票 04）：实例不再存在、不可恢复。"""
+    """一次**技能失去**（M6 票 04）：实例不再存在（获得同一 id 即回来，不是封禁）。"""
 
     kind: Literal["delta"] = "delta"
     seq: int

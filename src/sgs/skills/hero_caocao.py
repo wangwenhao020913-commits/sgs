@@ -599,8 +599,10 @@ def _changyi_punish(host: Any, frame: Any, owner: int) -> Any:
 def _changyi_draw(host: Any, frame: Any, owner: int) -> Any:
     """段 4-3 + 4-4：「摸 X 张牌」→「然后你失去此技能」。
 
-    X **此刻现算**；短摸 ⇒ 平局（既有 ``draw_for_hand`` 语义）。失去是**不可恢复**的
-    （账本 L762）——这也是【鸿志】条件②之后能成立的那条出口。
+    X **此刻现算**；短摸 ⇒ 平局（既有 ``draw_for_hand`` 语义）。失去的是**这一份实例**
+    （武将牌上仍列着它、但记号为假 ⇒ 实例不产出），这就是【鸿志】条件②之后能成立的那条
+    出口。**不是封禁**（用户 2026-12-19 裁定）：别的曹操再授予【倡义】时
+    ``grant_skill`` 会擦掉记号，技能真的回来。
     """
     state = host.state
     if not frame.data.get(_CHANGYI_DRAWN):

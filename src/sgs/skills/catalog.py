@@ -1914,8 +1914,10 @@ def _resolve_base_instances(
 
     **解析顺序钉死**（M6 票 04 / spec §Implementation Decisions「技能运行时」）：
     载体并集 → 去重 → **减失去** → **过失效谓词**。后两步是座位级的（`Player.lost_skills`
-    / `Player.suppressed_skills`）：失去的实例不再产出且不可恢复；失效的实例仍在，
-    但被谓词挡在解析之外（不产出候选、不进修饰器链、不触发钩子），作用域到期即恢复。
+    / `Player.suppressed_skills`）：失去是"改不掉的载体当前不成立"的一枚**记号**，不是
+    封禁——``Engine.grant_skill`` 获得时擦掉它，同一 id 可以再次获得（用户 2026-12-19
+    裁定）；失效的实例仍在，但被谓词挡在解析之外（不产出候选、不进修饰器链、不触发钩子），
+    作用域到期即恢复。
 
     ``include_suppressed`` 只服务 :func:`prune_skill_state`：清 per-instance 状态时
     "暂时失效"不等于"来源消失"，把失效实例算成死实例会顺手抹掉它的"已用"计数——

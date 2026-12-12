@@ -389,7 +389,7 @@ def test_changyi_punish_is_disabled_when_it_cannot_pay():
 
 
 def test_changyi_draw_branch_draws_x_and_loses_the_skill():
-    """输了 ⇒ 选项 2：摸 X 张（3 人局 X = 2）→ 失去【倡义】（不可恢复）。"""
+    """输了 ⇒ 选项 2：摸 X 张（3 人局 X = 2）→ 失去【倡义】（失去这一份实例，不是封禁）。"""
     engine = _changyi_engine(hand0=(_by_rank(5),), hand1=(_by_rank(9),))
     caocao = _Driver(pick_rank=5, choice="changyi:draw")
 
@@ -397,6 +397,41 @@ def test_changyi_draw_branch_draws_x_and_loses_the_skill():
 
     assert len(engine.state.player(0).hand) == 2, "拼点牌用掉 1 张，再摸 2 张"
     assert CHANGYI not in [instance.skill_id for instance in _instances(engine, 0)], "技能已失去"
+
+
+def test_changyi_can_be_granted_again_after_it_was_lost():
+    """全链路：曹操 A 自失【倡义】→ 曹操 B 发动【倡义】令 A 获得 ⇒ 实例真的回来。
+
+    "失去技能 ≠ 永久封禁技能名"（用户 2026-12-19 裁定）的实机口径：A 的武将牌上仍列着
+    【倡义】，失去只写了一枚记号；B 的授予段走 ``grant_skill``，记号被擦掉、实例重新产出
+    （票 03 的断肠用例复用同一条语义）。
+    """
+    hand0 = (_by_rank(2),)
+    hand1 = (_by_rank(13),)
+    state = build_state(
+        pack=PACK,
+        seats=[_seat(CAOCAO, hand0), _seat(CAOCAO, hand1), _seat()],
+        deck=_deck_excluding(*hand0, *hand1),
+        turn_seat=0,
+        rule_config=RuleConfig(first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=17)
+    assert engine.lose_skill(0, CHANGYI) is True, "构造：A 已经自失【倡义】"
+    assert CHANGYI not in [instance.skill_id for instance in _instances(engine, 0)]
+    assert engine.state.player(0).lost_skills == [CHANGYI], "前置：记号在"
+
+    loser = _Driver(seat=0, pick_rank=2)
+    giver = _Driver(seat=1, pick_rank=13, grant=True)
+    run_queries(
+        engine,
+        [loser, giver, PASS],
+        lambda e: round_skill_uses(e.state, 1, CHANGYI) >= 1,
+    )
+
+    player = engine.state.player(0)
+    assert CHANGYI in player.granted_skills, "B 的授予段真的写进了获得表"
+    assert player.lost_skills == [], "获得把记号擦掉了"
+    assert CHANGYI in [instance.skill_id for instance in _instances(engine, 0)], "实例回来"
 
 
 def test_changyi_x_is_recounted_after_the_grant():
