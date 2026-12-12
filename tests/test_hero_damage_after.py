@@ -1777,9 +1777,25 @@ def _equipment_vs_hero_move_engine():
             if record.kind == "delta" and record.delta_type == "hp_change"
         ]
 
-    # 回复帧的结算在派发让出**之后**，故推进到"回复真的落到 hp 上"为止：
-    # 那时两件事都已进记录流，次序已定格。
-    _advance(engine, players, lambda e: bool(hp_deltas()))
+    # 记录流要收齐三件事才停：回复落 hp、``RECOVER`` 出栈、界【清俭】的询问。依赖门控
+    # （用户 2026-12-12 签）让"兄弟钩子"排在回复结算之后，故不能停在 hp 一变就收。
+    def settled(e) -> bool:
+        records = e.records
+        asked = any(
+            record.kind == "query"
+            and record.query.kind == "SKILL_ACTIVATION"
+            and record.query.skill_id == QINGJIAN
+            for record in records
+        )
+        popped = any(
+            record.kind == "frame"
+            and record.frame_kind is FrameKind.RECOVER
+            and record.op == "pop"
+            for record in records
+        )
+        return bool(hp_deltas()) and asked and popped
+
+    _advance(engine, players, settled)
     return engine, players, order, hp_deltas
 
 
@@ -1804,6 +1820,39 @@ def test_a_seat_major_chain_beats_priority_class_across_role_boundaries():
     # 座位 2 的钩子不是空响：回复真的落了 hp（2 → 3），故上面那条"RECOVER 帧在询问之前"
     # 断的是真事件；【清俭】答的是 Pass，故没有第二条 hp 变动。
     assert hp_deltas() == [(2, 2, 3)]
+
+
+def test_a_sibling_hook_waits_until_the_pushed_recover_frame_finishes():
+    """§3.1 依赖门控（用户 2026-12-12 签）：子帧先结算完，兄弟钩子才被问。
+
+    座位 2 的【白银狮子】压出 ``RECOVER``，座位 3 的【清俭】是同一轮派发的下一个钩子。
+    旧形状：续跑发生在回复结算之前 ⇒ 【清俭】先问、回复后落地。判据 = 回复的 ``hp_change``
+    与 ``RECOVER`` 出栈都排在【清俭】询问之前（记录流次序，不排序 / 不去重）。
+    """
+    engine, _players, _order, _hp_deltas = _equipment_vs_hero_move_engine()
+
+    records = list(engine.records)
+    ask = next(
+        record
+        for record in records
+        if record.kind == "query"
+        and record.query.kind == "SKILL_ACTIVATION"
+        and record.query.skill_id == QINGJIAN
+    )
+    hp = next(
+        record
+        for record in records
+        if record.kind == "delta" and record.delta_type == "hp_change"
+    )
+    pop = next(
+        record
+        for record in records
+        if record.kind == "frame"
+        and record.frame_kind is FrameKind.RECOVER
+        and record.op == "pop"
+    )
+    assert hp.seq < ask.seq, "回复先落地，兄弟钩子后才被问（旧形状：先问清俭、回复后落地）"
+    assert pop.seq < ask.seq, "RECOVER 帧出栈并收尾之后，同一次派发才续跑"
 
 
 def test_yiji_does_not_move_the_same_cards_again_when_the_receiver_relocates_one():
