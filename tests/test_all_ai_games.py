@@ -830,11 +830,79 @@ M6_CLOSEOUT_PLAYERS = 8
 """8 人身份局（1 主 / 2 忠 / 4 反 / 1 内）：与票 20 A2 的人类混合池 e2e 同一个座位数。"""
 
 
+def closeout_deal_face(seed: int) -> tuple[tuple[str, ...], frozenset[str], frozenset[str]]:
+    """一颗种子的**发将面**（只看开局，不跑整局）：(武将 id, 版本标记集, 真名集)。
+
+    「换种不换判据」的重扫读同一个读取口——判据本身在 :func:`closeout_seed_criterion`，
+    本函数只管把面读出来。``stop_after_game_start`` 是 L0 边界让出（table-ux-overhaul 票 14），
+    故 8 人一局的面 ≈0.1 s，扫 32 颗种子也不用等整局。
+    """
+    engine = _new_engine(seed, players=M6_CLOSEOUT_PLAYERS)
+    engine.run(_participants(seed, M6_CLOSEOUT_PLAYERS), stop_after_game_start=True)
+    heroes = tuple(player.hero for player in engine.state.players)
+    return (
+        heroes,
+        frozenset(hero_by_id(hero).version for hero in heroes),
+        frozenset(hero_by_id(hero).true_name for hero in heroes),
+    )
+
+
+def closeout_seed_criterion(seed: int) -> tuple[bool, str]:
+    """「**换种不换判据**」的那条判据（纯发将面）：这颗种子还能不能用，依据是什么。
+
+    判据 = 8 个座位 / 8 名互异武将 / 8 个互异真名 / 都在启用池里 / **标准版在场** /
+    ≥2 个版本标记（"这一局不是单包"）。池每加一名武将会重排 RNG ⇒ 旧种子可能发不出标准版；
+    那时**换种不换判据**（用户 2026-12-16 裁定 Q1 / Q2），换下来的读数由
+    ``tools/hero_add_closeout.py --next-seed <N>`` 机械重扫。
+
+    返回 ``(能不能用, 人话依据)``；依据里带完整发将面，红了不用再手打一遍探针。
+
+    **为什么是这六条**（判据不许放宽，种子可以换）：池里有九个版本标记（standard / jie-ol /
+    jie-mobile / feng / feng-mobile / huo / huo-mobile / homebrew / lei …，随包增长），
+    判据是"这一局**不是单包**（≥2 个版本标记）**且标准版在场**"——"必须抽到某个界版"不写死
+    （huo-shenzhugeliang 加火包 OL 之后 seed 140 正是这种局面）；"标准 + 界并存"由
+    `test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions` 在**池**那一层
+    钉住，本判据只钉"发出来的一局是混合的"。lei-batch 票 02 之后旧种子 144 抽到一局全扩展包
+    （jie / feng / huo / lei）——**没有标准版**，换种子（144 → 145）而判据不动。
+    """
+    heroes, versions, true_names = closeout_deal_face(seed)
+    pool = set(enabled_hero_ids())
+    problems: list[str] = []
+    if len(heroes) != M6_CLOSEOUT_PLAYERS:
+        problems.append(f"座位数 {len(heroes)} != {M6_CLOSEOUT_PLAYERS}")
+    if len(set(heroes)) != len(heroes):
+        problems.append("同一武将占了两个座位")
+    elif set(heroes) - pool:
+        problems.append(f"发出了启用池外的武将：{sorted(set(heroes) - pool)}")
+    if len(true_names) != len(heroes):
+        problems.append("同一真名占了两个座位")
+    if "standard" not in versions:
+        problems.append("没有标准版")
+    if len(versions) < 2:
+        problems.append(f"这一局不是混合池（只有 {sorted(versions)}）")
+    face = f"版本 {sorted(versions)} / 真名 {sorted(true_names)}"
+    if problems:
+        return False, "；".join(problems) + f"。发将面：{face}"
+    return True, f"标准版在场、{len(versions)} 个版本标记、{len(true_names)} 名互异。发将面：{face}"
+
+
 def test_the_m6_closeout_batch_is_eight_fixed_seeds() -> None:
     """本批恰好 8 个**互异**的固定种子，且与 32 种子基准组同批（不偷偷换种）。"""
     assert len(M6_CLOSEOUT_SEEDS) == 8
     assert len(set(M6_CLOSEOUT_SEEDS)) == 8
     assert set(M6_CLOSEOUT_SEEDS) <= set(ACCEPTANCE_SEEDS)
+
+
+@pytest.mark.parametrize("seed", M6_CLOSEOUT_SEEDS)
+def test_the_m6_closeout_seeds_deal_a_mixed_pool(seed: int) -> None:
+    """判据那半边单独一片：只看发将面、**不跑整局**（≈0.1 s / 颗）。
+
+    为什么拆出来：整局判据要 8 局全打（全量档，几十秒），而"池一改、旧种子发不出标准版"
+    这类失效**开局就看得出来**。拆出来之后 `tools/hero_add_closeout.py --check` 能在
+    秒级跑到它——sp2-zhugeke 那批正是先在全量档里撞见 142 失效才回头换种的。
+    """
+    ok, why = closeout_seed_criterion(seed)
+    assert ok, f"种子 {seed} 的发将面不合格（换种不换判据）：{why}"
 
 
 @pytest.mark.parametrize("seed", M6_CLOSEOUT_SEEDS)
@@ -875,26 +943,8 @@ def test_the_m6_mixed_pool_closeout_seeds_finish_cleanly_and_replay(seed: int) -
     scans = _participants(seed, M6_CLOSEOUT_PLAYERS)
     engine.run(scans)
 
-    heroes = [player.hero for player in engine.state.players]
-    versions = {hero_by_id(hero_id).version for hero_id in heroes}
-    assert len(heroes) == M6_CLOSEOUT_PLAYERS
-    assert set(heroes) <= set(pool), f"发出了启用池外的武将：{sorted(set(heroes) - set(pool))}"
-    assert len(set(heroes)) == M6_CLOSEOUT_PLAYERS
-    assert (
-        len({hero_by_id(hero_id).true_name for hero_id in heroes}) == M6_CLOSEOUT_PLAYERS
-    ), "同一真名占了两个座位"
-    # 池里有九个版本标记（standard / jie-ol / jie-mobile / feng / feng-mobile / huo /
-    # huo-mobile / homebrew / lei）：判据是**这一局不是单包**（≥2 个版本标记）**且标准版
-    # 在场**——池每加一名武将都会重排 RNG，"必须抽到某个界版"不写死（huo-shenzhugeliang
-    # 加火包 OL 后 seed 140 正是这种局面）；"标准 + 界并存"由
-    # `test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions` 在**池**
-    # 那一层钉住，本用例只钉"发出来的一局是混合的"。
-    # lei-batch 票 02 把池加到 74（票 03 ⇒ 75）之后，旧种子 144 抽到一局全扩展包
-    # （jie / feng / huo / lei）——**没有标准版**。按 §5 换种子（144 → 145），判据恢复为
-    # "标准版必在场"：判据不许放宽，种子可以换。
-    assert "standard" in versions and len(versions) >= 2, (
-        f"这一局不是混合池：{versions}"
-    )
+    ok, why = closeout_seed_criterion(seed)
+    assert ok, f"种子 {seed} 的发将面不合格（换种不换判据）：{why}"
 
     # ① 跑完
     assert engine.finished, "必达终局"

@@ -9,6 +9,15 @@
     .venv/bin/python tools/hero_add_closeout.py --check    # 跑快站点（默认）
     .venv/bin/python tools/hero_add_closeout.py --check --all   # 连 AI 摘要两条慢探针一起跑
     .venv/bin/python tools/hero_add_closeout.py --write    # 先让 pool_census 改机械站点，再复核
+    .venv/bin/python tools/hero_add_closeout.py --record-parity          # 只算：PARITY 条数+摘要的旧→新
+    .venv/bin/python tools/hero_add_closeout.py --record-parity --apply  # 写回 tests/test_heuristic_ai.py
+    .venv/bin/python tools/hero_add_closeout.py --next-seed 142          # 换种不换判据：从 142 起重扫
+
+**重录类读数读的是测试自己的实现**（2026-12-12 复盘 P6）：`--record-parity` 调
+`tests/test_heuristic_ai.record_parity_batch` / `parity_constants`，`--next-seed` 调
+`tests/test_all_ai_games.closeout_seed_criterion`。此前每次加将都要手写一份探针（sp2-zhugeke
+那轮写了 `probe_parity.py` + `probe_seed.py`，还踩了 import 名的坑），而探针与用例各算一遍
+同一个摘要 = 两处真源。工具只做「算完把旧值→新值打出来 / 按需写回」，判据仍住在测试里。
 
 **它不碰的东西**（各自有主，写在这里是为了防止"顺手自动化"）：
 
@@ -23,6 +32,8 @@
 from __future__ import annotations
 
 import argparse
+import importlib
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -33,6 +44,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 PYTEST = ROOT / ".venv" / "bin" / "pytest"
 """门禁只认项目虚拟环境里的 pytest（与 `tests/run_all.sh` 同一条纪律）。"""
+
+COUNT_DECL = re.compile(r"^PARITY_CANDIDATES = \d+$", re.MULTILINE)
+"""`tests/test_heuristic_ai.py` 里候选条数那一行：重录只准改它本身。"""
+
+DIGEST_DECL = re.compile(r'^PARITY_DIGEST = "[0-9a-f]{64}"$', re.MULTILINE)
+"""摘要那一行。形状对不上 ⇒ fail-closed（说明常量被人换了写法，别硬写）。"""
 
 
 @dataclass(frozen=True)
@@ -141,11 +158,22 @@ SITES: tuple[Site, ...] = (
         label="AI 打分批（候选数 + 摘要）",
         kind="pytest",
         target=(
-            "tests/test_heuristic_ai.py::test_the_score_refactor_keeps_every_candidate_score_float_for_float",
+            "tests/test_ai_parity.py::test_the_score_refactor_keeps_every_candidate_score_float_for_float",
         ),
-        fix="名录改动会让 8 个固定种子的配将面变 ⇒ 重录 `PARITY_CANDIDATES` / `PARITY_DIGEST`，"
-        "并在上方注释写清「名录改动，不是打分重构」",
+        fix="**名录改动不再动这颗常量**（8 局钉死 `PARITY_HEROES`、逐行去掉记录坐标）⇒ 剩下的"
+        "触发只有「打分器真的变了」或「这五名将的行为变了」。读数用 `--record-parity`（算）/"
+        "`--record-parity --apply`（写回），并在常量上方写清「行为改动，不是打分重构」；"
+        "别另写探针。**录完不许再动 `src/`**：读数取自当前源码，之后再改一次就作废。"
+        "断言入口在 `tests/test_ai_parity.py`（engine 票档，≈8 s）⇒ 碰 `src/**` 的提交当场红",
         slow=True,
+    ),
+    Site(
+        key="m6-seeds",
+        label="M6 收口种子的发将面（标准版在场 + ≥2 版本 + 8 真名互异）",
+        kind="pytest",
+        target=("tests/test_all_ai_games.py::test_the_m6_closeout_seeds_deal_a_mixed_pool",),
+        fix="池一改，旧种子可能发不出标准版 ⇒ **换种不换判据**：用 `--next-seed <失效种子>` "
+        "重扫 32 种子验收批，把命中的那颗写回 `M6_CLOSEOUT_SEEDS` 并在上方注释记依据（人签）",
     ),
     Site(
         key="ai-frame",
@@ -266,6 +294,130 @@ def write() -> int:
     return check(include_slow=False)
 
 
+def tests_module(name: str):
+    """导入 `tests/` 下的测试模块（`src/` + `tests/` 上 ``sys.path``，与 pytest 同一条口径）。"""
+    for extra in (ROOT / "src", ROOT / "tests"):
+        if str(extra) not in sys.path:
+            sys.path.insert(0, str(extra))
+    return importlib.import_module(name)
+
+
+def parity_record_text(
+    *, old: tuple[int, str], new: tuple[int, str], violations: list[str]
+) -> list[str]:
+    """`--record-parity` 的正文：旧值 → 新值 + 分项自洽违例。纯函数（测试照它钉格式）。"""
+    old_count, old_digest = old
+    new_count, new_digest = new
+    lines = ["AI 打分批（PARITY）读数："]
+    if (old_count, old_digest) == (new_count, new_digest):
+        lines.append(f"  与冻结值一致：{new_count} 条 / {new_digest}")
+    else:
+        lines.append(f"  候选条数 {old_count} → {new_count}")
+        lines.append(f"  摘要     {old_digest[:8]}… → {new_digest[:8]}…")
+    lines.append(f"  分项自洽违例 {len(violations)}")
+    for violation in violations[:5]:
+        lines.append(f"    - {violation}")
+    return lines
+
+
+def apply_parity_record(path: Path, *, count: int, digest: str) -> list[str]:
+    """把新读数写回测试文件的**两个常量**，返回改动行（其它字一字不动；形状不符即退出）。"""
+    text = path.read_text(encoding="utf-8")
+    wanted = (
+        (COUNT_DECL, f"PARITY_CANDIDATES = {count}"),
+        (DIGEST_DECL, f'PARITY_DIGEST = "{digest}"'),
+    )
+    changed: list[str] = []
+    for pattern, new_line in wanted:
+        found = pattern.findall(text)
+        if len(found) != 1:
+            raise SystemExit(
+                f"FAIL  {path.name} 里 `{pattern.pattern}` 命中 {len(found)} 次（期望 1）"
+                "——常量换过写法，人工核对后再重录"
+            )
+        if found[0] == new_line:
+            continue
+        text = pattern.sub(new_line, text, count=1)
+        changed.append(f"{found[0]}  →  {new_line}")
+    if changed:
+        path.write_text(text, encoding="utf-8")
+    return changed
+
+
+def record_parity(*, apply: bool) -> int:
+    """算一遍 AI 打分批并打印旧 → 新；`--apply` 才写回。违例不为 0 时**绝不写**。"""
+    module = tests_module("test_heuristic_ai")
+    path = ROOT / "tests" / "test_heuristic_ai.py"
+    print("跑 8 个固定种子的打分批（实测 ≈7 s，前台可以直接跑）……", flush=True)
+    lines, violations = module.record_parity_batch()
+    count, digest = module.parity_constants(lines)
+    old = (module.PARITY_CANDIDATES, module.PARITY_DIGEST)
+    print("\n".join(parity_record_text(old=old, new=(count, digest), violations=violations)))
+    if violations:
+        print(
+            "\n违例不是 0 ⇒ **不许重录**：这是打分器自己的回归（Score 累加次序 / 分项丢失），"
+            "不是名录改动。"
+        )
+        return 1
+    if (count, digest) == old:
+        return 0
+    if not apply:
+        print(
+            "\n（只算不写）确认这是**名录改动**（不是打分重构）后加 `--apply` 写回；"
+            "写回后仍要自己补常量上方那段注释与账本行。"
+        )
+        return 0
+    for line in apply_parity_record(path, count=count, digest=digest):
+        print(f"  写回  {line}")
+    print(
+        f"\n已写回 {path.relative_to(ROOT)}。接着跑 `--check --all` 复核，"
+        "并把「名录改动，不是打分重构」写进常量上方的注释。"
+    )
+    return 0
+
+
+def seed_scan(from_seed: int) -> int:
+    """「**换种不换判据**」：从 `from_seed` 起重扫验收批，打印每颗的发将面与判定。
+
+    判据住在 `tests/test_all_ai_games.closeout_seed_criterion`（本工具不抄一份）；
+    只读，不写任何文件——写回种子是人签的事。
+    """
+    module = tests_module("test_all_ai_games")
+    from support import ACCEPTANCE_SEEDS
+
+    pinned = set(module.M6_CLOSEOUT_SEEDS)
+    candidates = [seed for seed in ACCEPTANCE_SEEDS if seed >= from_seed]
+    print(
+        f"从 {from_seed} 起重扫 {len(candidates)} 颗验收种子"
+        "（判据 = 标准版在场 + ≥2 版本 + 8 真名互异 + 都在启用池）：",
+        flush=True,
+    )
+    hit: int | None = None
+    for seed in candidates:
+        ok, why = module.closeout_seed_criterion(seed)
+        occupied = seed in pinned
+        if occupied:
+            mark = "已占用"
+        elif ok and hit is None:
+            mark = "**首个命中**"
+        elif ok:
+            mark = "可换"
+        else:
+            mark = ""
+        print(f"  {seed:>4}  {'OK  ' if ok else '不合格'}  {mark:<10} {why}")
+        if ok and not occupied and hit is None:
+            hit = seed
+    print()
+    if hit is None:
+        print(f"从 {from_seed} 起没有既合格又未占用的种子：换判据要用户裁定，不要自己放宽。")
+        return 1
+    print(
+        f"首个命中：**{hit}**。写回 `M6_CLOSEOUT_SEEDS` 里失效的那一颗，"
+        "并在上方注释记发将面与依据（换种不换判据，用户签认）。"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="加将收口：一次跑完「只有加将才炸」的站点，并说清每处红该改哪里。",
@@ -274,12 +426,27 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--report", action="store_true", help="只打印站点映射（不跑任何命令）")
     group.add_argument("--check", action="store_true", help="跑快站点并报告（任一红 ⇒ 退出 1）")
     group.add_argument("--write", action="store_true", help="先跑 pool_census --write，再 --check")
+    group.add_argument(
+        "--record-parity", action="store_true", help="算 AI 打分批读数并打印旧 → 新（实测 ≈7 s）"
+    )
+    group.add_argument(
+        "--next-seed", type=int, metavar="N", help="换种不换判据：从 N 起重扫验收批（只读）"
+    )
     parser.add_argument("--all", action="store_true", help="--check / --write 时连慢站点（AI 摘要）一起跑")
+    parser.add_argument(
+        "--apply", action="store_true", help="--record-parity 时把新读数写回 tests/test_heuristic_ai.py"
+    )
     args = parser.parse_args(argv)
+    if args.apply and not args.record_parity:
+        parser.error("--apply 只跟 --record-parity 配（其余模式不写任何文件）")
 
     if args.report:
         print("\n".join(report_lines()))
         return 0
+    if args.record_parity:
+        return record_parity(apply=args.apply)
+    if args.next_seed is not None:
+        return seed_scan(args.next_seed)
     if args.write:
         return write()
     return check(include_slow=args.all)

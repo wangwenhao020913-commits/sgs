@@ -19,6 +19,7 @@ import ast
 import hashlib
 import math
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -3024,6 +3025,29 @@ HEURISTIC_SOURCE = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
 PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 """parity 批次：5 人全启发式、开武将池。8 个种子实测覆盖九类询问（``DISTRIBUTE`` 除外）。"""
 
+PARITY_HEROES: tuple[str, ...] = ("caocao", "guanyu", "zhaoyun", "zhouyu", "huatuo")
+"""parity 批**钉死的配将面**（2026-12-12 复盘；根治"每加一将就要求重录"）。
+
+五个**真名互异**（曹操 / 关羽 / 赵云 / 周瑜 / 华佗），打法覆盖伤害 / 转化 / 闪 / 选项 / 桃。
+为什么钉死而不是 ``hero_pool=()``：名录一加将就重排 RNG ⇒ 发将面变 ⇒ 这颗常量被动重录。
+上面那十几条重录记录里绝大多数起因正是"名录改动"——守卫被绑在一个会长大的东西上，
+于是每次都要求人点一次头（确认疲劳，等到真该看的那次也就跟着点了）。
+
+钉死之后：**加将不再动这颗常量**；只有"打分器真的变了"或"这五名将的行为变了"才红。
+"""
+
+_ANSWERS_SEQ = re.compile(r"answers_seq=\d+(, )?")
+"""``action!r`` 里的**记录坐标**（不是分数）：哈希前归一化掉。"""
+
+
+def _normalized_action(action: object) -> str:
+    """``action!r`` 去掉 ``answers_seq``：坐标漂移不该要求重录（2026-12-12 复盘）。
+
+    上一轮为了证明"分数没变、只是坐标漂了"，人手工做过同一次归一化对比——那次该做的事
+    就是让本函数来做。
+    """
+    return _ANSWERS_SEQ.sub("", repr(action))
+
 # caochun-jie-wolong 票 01：袖里乾坤-武将组2·曹纯【缮甲】进池 ⇒ 候选批 4848 → 4846、
 # 摘要重录（新技能进候选集 + 固定种子配将面变化；分项自洽 violations == 0，不是累加次序回归）。
 # yijiang-2013-manchong-caochong 票 01：一将成名-2013·满宠（新包，追加在包并集**末位**）进池
@@ -3094,13 +3118,26 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # `_HOSTILE_SEAT_STEPS` 前缀 + 一条 `_COVERAGE_CASES` 场景，既有 `_score_*` 与 `Score`
 # 累加次序一行未动；复核脚本 `.scratch/sp2-zhugeke/probe_parity.py`（与 `_scored_batch`
 # 逐字同口径）报 **violations = 0**。**用户 2026-12-17 签认这次名录重录**（不是打分重构）。
-PARITY_CANDIDATES = 6285
-PARITY_DIGEST = "d193887d8a36f4070f7b8531fd13ebc03f315f01efbc93634cab121274481bc7"
+PARITY_CANDIDATES = 5498
+PARITY_DIGEST = "afd2340f4ed8525beac52629d3bcd7664e585f4229632ddd3b9452e7adf0cc46"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
 
-逐行 = ``kind|actor|seq|action repr|score repr``：**分数是 float**，改写只许改内部结构、
-不许动任何一个数（票面"逐询问同一 float"）。改权重的票会正当地改这个摘要——那时按新读数
-重录，并在票面写清"这是行为改动，不是重构"；重构让摘要变了就是回归。
+**2026-12-12 起换了口径（不是重录，是把这个摘要钉的对象改小）**：8 局**钉死配将面**
+（``PARITY_HEROES``）+ 逐行去掉**记录坐标**（``query.seq`` / ``answers_seq``）⇒ 6285 →
+**5498**、摘要 ``afd2340f…``。两条触发源自此不再动这颗常量：
+
+- **名录改动**（池里加武将 ⇒ 配将面重排）——下方十几条重录记录里绝大多数是这一类；
+- **记录坐标漂移**（``query.seq`` / ``answers_seq`` 变、分数一个没动）——那条"坐标不是分数"
+  的记录也在这里。
+
+剩下的触发只有两种，都该被看见：**打分器真的变了**，或**这五名将的行为变了**。
+同时它的断言入口搬进 ``tests/test_ai_parity.py``（engine 票档，≈8 s）——此前整份文件是
+"统计类"、只在全量档跑，于是 sp2-zhugeke 那批 14:54 录的读数被 15:16 的改动作废却无人
+发现（复盘 P6）。**用户 2026-12-12 签认这次口径改动与新读数**。
+
+逐行 = ``kind|actor|action repr（不含 answers_seq）|score repr``：**分数是 float**，改写只许改
+内部结构、不许动任何一个数（票面"逐询问同一 float"）。改权重的票会正当地改这个摘要——那时按
+新读数重录，并在票面写清"这是行为改动，不是重构"；重构让摘要变了就是回归。
 
 **bug-batch-2026q5 的重录（用户 2026-12-05 签"一起修"）**：两条**行为改动**同时改了候选
 集合——票 05 的界仁德"视为使用一张基本牌"从 2–3 项手写闭集扩成牌堆现算（160 档 5 项）⇒
@@ -3186,14 +3223,21 @@ src/sgs/agents/heuristic.py`` 只有两条 ``SKILL_VALUES`` 登记（+20 行插�
 """
 
 
-@pytest.fixture(scope="module")
-def _scored_batch() -> tuple[list[str], list[str]]:
+def record_parity_batch() -> tuple[list[str], list[str]]:
     """固定批次跑**一次**（trace 打开）：逐候选分数行 + 分项自洽违规。
 
     观察点 = 模块自己的**候选打分派发表**（``_SCORERS``）：``respond`` 只交出赢家、看不到
     "逐候选的 float"，而票面要的正是后者。包一层不重写候选组装、不复制打分器——分数仍由
     生产代码算出（与回放台将来读 `_SCORERS` 同一条路）。两条用例共读这一次运行，票档
     （engine 片）只为它付一遍 8 局的钱。
+
+    **重录工具读的就是本函数**（`tools/hero_add_closeout.py --record-parity`）：名录改动后
+    重钉 `PARITY_CANDIDATES` / `PARITY_DIGEST` 只许换那两个常量，不许在工具里另抄一份批次
+    组装——抄一份就把"摘要钉的是什么"变成两处真源（sp2-zhugeke 复盘：此前每次加将都手写
+    一次探针，还踩过 ``sgs.agents.heuristic_scoring`` 这个不存在的 import 名）。
+
+    **断言入口在 `tests/test_ai_parity.py`**（2026-12-12 复盘）：整份文件是"统计类"、只在
+    全量档跑，而这条守卫只要 7 s——拆出票档入口后，任何碰 ``src/**`` 的提交当场就能红。
     """
     lines: list[str] = []
     violations: list[str] = []
@@ -3224,7 +3268,7 @@ def _scored_batch() -> tuple[list[str], list[str]]:
                         f"{kind.name}@{query.actor}#{query.seq}: {value!r} != {items!r}"
                     )
             lines.append(
-                f"{kind.name}|{query.actor}|{query.seq}|{action!r}|{value!r}"
+                f"{kind.name}|{query.actor}|{_normalized_action(action)}|{value!r}"
             )
             return value
 
@@ -3239,7 +3283,7 @@ def _scored_batch() -> tuple[list[str], list[str]]:
                 seed=seed,
                 rule_config=RuleConfig(player_count=5),
                 pack=PACK,
-                hero_pool=(),
+                heroes=PARITY_HEROES,
             )
             engine.run(
                 [HeuristicPlayer(_stream(seed, seat)) for seat in range(5)]
@@ -3250,22 +3294,9 @@ def _scored_batch() -> tuple[list[str], list[str]]:
     return lines, violations
 
 
-def test_the_score_refactor_keeps_every_candidate_score_float_for_float(_scored_batch):
-    """parity：分项改写前后，同一批询问逐条返回**同一 float**（不是"同一决策"）。"""
-    lines, _ = _scored_batch
-
-    assert len(lines) == PARITY_CANDIDATES
-    digest = hashlib.sha256("\n".join(lines).encode()).hexdigest()
-    assert digest == PARITY_DIGEST, (
-        "分项改写改了分数：先查 Score 的累加次序（整段一次加 vs 逐项加），不要重录摘要"
-    )
-
-
-def test_every_candidate_score_is_the_sum_of_its_own_items(_scored_batch):
-    """trace 打开时，每个候选都有分项、且**分项之和 == 返回值**（同一份代码产出）。"""
-    _, violations = _scored_batch
-
-    assert not violations, "；".join(violations[:5])
+def parity_constants(lines: list[str]) -> tuple[int, str]:
+    """逐候选行 →（条数, sha256）。断言与重录工具读**同一条公式**，不许各算一份。"""
+    return len(lines), hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 def test_the_attack_breakdown_survives_the_real_dispatch_path():

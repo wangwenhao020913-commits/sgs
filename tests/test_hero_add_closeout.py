@@ -7,6 +7,10 @@
 2. 映射表覆盖每个站点、且每句"红了改哪里"都不空（报告空话 = 工具没用）；
 3. **慢站点缺省不跑**（`plan(False)` 里必须是 `skip-slow`）——否则每次收口都背上 AI 打分批；
 4. 输出解析真的认得 pytest 的失败行（否则"跑完了"会静默当绿）。
+
+2026-12-12 复盘 P6 追加两组：**重录类读数读的是测试自己的实现**（`--record-parity` /
+`--next-seed` 不许在工具里抄一份批次组装或摘要公式；写回只动那两个常量、形状不符即
+fail-closed），以及 **M6 种子站点指向只看发将面的那条用例**（秒级，进得了 `--check`）。
 """
 
 from __future__ import annotations
@@ -106,3 +110,104 @@ def test_report_is_read_only(capsys) -> None:
     out = capsys.readouterr().out
     assert "站点映射" in out
     assert "ai-parity" in out
+
+
+# ---------------------------------------------------------------------------
+# 重录类读数（2026-12-12 复盘 P6）：算的是**测试自己的实现**，工具只打印 / 按需写回
+# ---------------------------------------------------------------------------
+
+
+def test_reuse_readings_delegate_to_the_test_modules() -> None:
+    """两份读数都必须读测试里的实现，不许在工具里再抄一份。
+
+    抄一份的代价是"摘要钉的是什么"变成两处真源：sp2-zhugeke 那轮手写了两支探针
+    （`probe_parity.py` / `probe_seed.py`），其中一支还踩了 import 名。故这里用源码扫描
+    钉住接线：三个名字必须在场，而**打分派发表 / 哈希**不许出现在工具里。
+    """
+    source = (REPO_ROOT / "tools" / "hero_add_closeout.py").read_text(encoding="utf-8")
+    for name in ("record_parity_batch", "parity_constants", "closeout_seed_criterion"):
+        assert name in source, f"工具没有接线到 {name}（读数会各算各的）"
+    assert "_SCORERS" not in source, "工具里出现了打分派发表的包装逻辑——那是测试模块的事"
+    assert "hashlib" not in source, "工具自己算摘要了——摘要公式只许住在测试模块里"
+
+
+def test_the_parity_record_text_prints_old_and_new() -> None:
+    """`--record-parity` 的正文：两边的条数与摘要都要出现（只报新值，人没法核对）。"""
+    tool = _tool()
+    text = "\n".join(
+        tool.parity_record_text(
+            old=(6285, "d193887d" + "0" * 56),
+            new=(6301, "9f1c0a3e" + "1" * 56),
+            violations=[],
+        )
+    )
+    assert "6285" in text and "6301" in text
+    assert "d193887d" in text and "9f1c0a3e" in text
+    assert "违例 0" in text
+
+
+def test_the_parity_record_text_notices_a_clean_rerun() -> None:
+    """读数与冻结值相同时要明说"一致"——否则人会去猜为什么没打箭头。"""
+    tool = _tool()
+    same = (6285, "ab" * 32)
+    text = "\n".join(tool.parity_record_text(old=same, new=same, violations=[]))
+    assert "一致" in text
+
+
+def test_applying_the_parity_record_touches_only_the_two_constants(tmp_path) -> None:
+    """写回只改那两行：上面的长注释、下面的用例，一个字都不许动。"""
+    tool = _tool()
+    target = tmp_path / "test_heuristic_ai.py"
+    unchanged = [
+        "# 名录改动，不是打分重构（注释要保住）",
+        'PARITY_CANDIDATES = 6285',
+        'PARITY_DIGEST = "' + "d" * 64 + '"',
+        "",
+        "def test_the_score_refactor():",
+        "    assert True",
+    ]
+    target.write_text("\n".join(unchanged) + "\n", encoding="utf-8")
+
+    changed = tool.apply_parity_record(target, count=6301, digest="e" * 64)
+
+    assert len(changed) == 2
+    after = target.read_text(encoding="utf-8").splitlines()
+    assert after[0] == unchanged[0], "注释被动了"
+    assert after[1] == "PARITY_CANDIDATES = 6301"
+    assert after[2] == 'PARITY_DIGEST = "' + "e" * 64 + '"'
+    assert after[3:] == unchanged[3:], "常量之外的行被动了"
+
+
+def test_applying_the_parity_record_fails_closed_on_a_foreign_shape(tmp_path) -> None:
+    """常量换过写法（0 或 2 处声明）⇒ 直接退出，不许硬写。"""
+    tool = _tool()
+    target = tmp_path / "test_heuristic_ai.py"
+    target.write_text("PARITY_CANDIDATES: int = 6285\n", encoding="utf-8")
+    try:
+        tool.apply_parity_record(target, count=1, digest="f" * 64)
+    except SystemExit as exc:
+        assert "命中 0 次" in str(exc)
+    else:  # pragma: no cover - 只会走上面那条
+        raise AssertionError("形状不符时没有 fail-closed")
+    assert target.read_text(encoding="utf-8") == "PARITY_CANDIDATES: int = 6285\n"
+
+
+def test_apply_is_only_accepted_with_record_parity() -> None:
+    """`--apply` 只跟 `--record-parity` 配：其余模式一律不写文件（`--report` 也不）。"""
+    tool = _tool()
+    try:
+        tool.main(["--report", "--apply"])
+    except SystemExit as exc:
+        assert exc.code == 2, f"--report --apply 应当被参数解析拒绝，实际 {exc.code!r}"
+    else:  # pragma: no cover - 只会走上面那条
+        raise AssertionError("--report --apply 没有被拒")
+
+
+def test_the_m6_seed_site_runs_the_fast_deal_only_test() -> None:
+    """M6 种子站点必须指向**只看发将面**的那条用例（整局那条要 8 局全打，进不了 --check）。"""
+    tool = _tool()
+    site = tool.SITES_BY_KEY["m6-seeds"]
+    assert site.kind == "pytest"
+    assert not site.slow, "发将面只读开局，不该被算成慢站点"
+    assert site.target[0].endswith("::test_the_m6_closeout_seeds_deal_a_mixed_pool")
+    assert "--next-seed" in site.fix

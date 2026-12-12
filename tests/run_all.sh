@@ -117,6 +117,8 @@ tier_patterns() {
     engine)
       # bingshi-shi-lusu 票 04–08：发动身份 / 流水线 / 取消三条核心审计也收进本档。
       # sp2-zhugeke 票 02 / 03：事件来历链（`Frame.origin`）与单技能失效两条框架件。
+      # 2026-12-12 复盘：AI 打分批的**票档入口** `tests/test_ai_parity.py`——整份
+      # `test_heuristic_ai.py` 是统计类、只在全量档跑，而这条守卫只要 7 s。
       printf '%s\n' \
         'tests/test_hero_*.py' \
         'tests/test_replays.py' \
@@ -142,6 +144,7 @@ tier_patterns() {
         'tests/test_timing*.py' \
         'tests/test_event_origin.py' \
         'tests/test_skill_suppression.py' \
+        'tests/test_ai_parity.py' \
         'tests/test_dod.py' \
         'tests/test_writeback_landing.py' \
         'tests/test_skill_authoring_docs.py' \
