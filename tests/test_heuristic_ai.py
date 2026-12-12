@@ -3093,7 +3093,7 @@ PARITY_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 # ``d193887d…``。本票只加了两条 `SKILL_VALUES` 条目（傲才常量 / 黩武形状档）+ 一条
 # `_HOSTILE_SEAT_STEPS` 前缀 + 一条 `_COVERAGE_CASES` 场景，既有 `_score_*` 与 `Score`
 # 累加次序一行未动；复核脚本 `.scratch/sp2-zhugeke/probe_parity.py`（与 `_scored_batch`
-# 逐字同口径）报 **violations = 0**。
+# 逐字同口径）报 **violations = 0**。**用户 2026-12-17 签认这次名录重录**（不是打分重构）。
 PARITY_CANDIDATES = 6285
 PARITY_DIGEST = "d193887d8a36f4070f7b8531fd13ebc03f315f01efbc93634cab121274481bc7"
 """**分项改写之前**（``master@b65b75f``）录下的（候选数, sha256）；票 07 / 11 / 14 按新读数重录。
