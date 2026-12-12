@@ -4175,9 +4175,12 @@ def test_a_conversion_declaration_can_carry_a_forced_hook(monkeypatch):
     assert merged.virtual_type_ids == ("wine",), "转化那半还在（濒死自救靠它）"
     assert [hook.timing for hook in merged.hooks] == [Timing.DAMAGE_AFTER_DEAL]
     assert merged.hooks[0].forced is True, "触发段是强制段（牌面没有「可以」）"
-    # 既有转化声明一条都不多带钩子（缺省 `()`）。
-    assert all(
-        not definition.hooks
-        for skill_id, definition in definitions.items()
-        if skill_id != "hero.__probe__.probe"
-    ), "缺省空 ⇒ 既有九条转化声明逐键不变"
+    # 只有**声明了 `hooks`** 的那两条带触发段：探针 + 首个真实载体（界董卓【酒池】②）。
+    # 其余转化声明全取缺省 `()`（逐键不变）。
+    with_hooks = {
+        skill_id for skill_id, definition in definitions.items() if definition.hooks
+    }
+    assert with_hooks == {
+        "hero.__probe__.probe",
+        "hero.jie_dongzhuo_mobile.jiuchi",
+    }, f"带钩子的转化声明只有这两条：{sorted(with_hooks)}"

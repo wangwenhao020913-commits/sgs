@@ -97,6 +97,8 @@ __all__ = [
     "JIAXU_MOBILE",
     "LIN_SKILL_DEFS",
     "LU_SU_MOBILE",
+    "JIE_BENGKUAI",
+    "JIE_DONGZHUO_MOBILE",
     "JIE_SUNCE_YINGHUN",
     "SUNCE_YINGHUN",
     "SUNJIAN_MOBILE",
@@ -401,6 +403,12 @@ DONGZHUO_MOBILE = "dongzhuo_mobile"
 BENGKUAI = hero_skill_id(DONGZHUO_MOBILE, "bengkuai")
 """董卓移动版【崩坏】的全限定技能 id（锁定技）。"""
 
+JIE_DONGZHUO_MOBILE = "jie_dongzhuo_mobile"
+"""界董卓移动版的武将 id（数据表 ``heroes.jie_lin_mobile.json``；体力上限 = 8）。"""
+
+JIE_BENGKUAI = hero_skill_id(JIE_DONGZHUO_MOBILE, "bengkuai")
+"""界董卓移动版【崩坏】的全限定技能 id（与移动版**逐字同文**，同一个 flow / 条件 / 效果）。"""
+
 BENGKUAI_LOSE_HP = "bengkuai_lose_hp"
 BENGKUAI_REDUCE_MAX = "bengkuai_reduce_max"
 """选项闭集的两个键（顺序 = 牌面「1.失去1点体力；2.减1点体力上限」）。
@@ -505,6 +513,26 @@ _BENGKUAI = SkillDef(
     step_requirements={"option": "选择一项：1.失去1点体力；2.减1点体力上限"},
 )
 """董卓移动版【崩坏】的完整声明（锁定技、一条结束阶段钩子 + 一步选项）。"""
+
+
+_JIE_BENGKUAI = SkillDef(
+    skill_id=JIE_BENGKUAI,
+    # 与移动版逐字同文 ⇒ 同一条声明形状（A 档复用：同一个 `_bengkuai_condition` /
+    # `BENGKUAI_FLOW` / `_bengkuai_effect`，只换全限定 id 与文案）。
+    locked=True,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.PHASE_FINISH,
+            flow=BENGKUAI_FLOW,
+            condition=_bengkuai_condition,
+        ),
+    ),
+    requirement=BENGKUAI_REQUIREMENT,
+    step_requirements={"option": "选择一项：1.失去1点体力；2.减1点体力上限"},
+)
+"""界董卓移动版【崩坏】的声明（与移动版同一份段机；jie-lin-batch 票 02）。"""
 
 
 # ===========================================================================
@@ -864,6 +892,7 @@ _HAOSHI = SkillDef(
 LIN_SKILL_DEFS: tuple[SkillDef, ...] = (
     _YINGHUN,
     _BENGKUAI,
+    _JIE_BENGKUAI,
     _WANSHA,
     _WEIMU,
     _HAOSHI,

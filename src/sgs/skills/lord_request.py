@@ -1185,6 +1185,8 @@ def lord_request_activation_plans() -> dict[str, Any]:
         # lin-batch2 票 02：董卓移动版【暴虐】的决定者 = 造成伤害的那个群势力角色
         # （Q6 = A：判定者也落在它身上）。
         BAONUE: _baonue_plan,
+        # jie-lin-batch 票 02：界董卓移动版【暴虐】——同一个 plan（决定者 / 判定者 = 来源）。
+        JIE_BAONUE: _baonue_plan,
     }
 
 
@@ -1418,6 +1420,14 @@ JIE_JIUYUAN_FLOW = SkillFlow(name="jie_jiuyuan", steps=(), effect=_jie_jiuyuan_r
 
 BAONUE = hero_skill_id("dongzhuo_mobile", "baonue")
 """董卓移动版【暴虐】的全限定技能 id（主公技）。"""
+
+JIE_BAONUE = hero_skill_id("jie_dongzhuo_mobile", "baonue")
+"""界董卓移动版【暴虐】的全限定技能 id（主公技；与移动版同一条件 / plan / 流水线）。"""
+
+JIE_BAONUE_REQUIREMENT = (
+    "主公技，当其他群势力角色造成伤害后，其可以进行一次判定，若结果为黑桃，你回复1点体力"
+)
+"""一句话文案 = 用户素材逐字（「♠️」按移动版官网写作「黑桃」，与移动版只差「一次」）。"""
 
 BAONUE_REQUIREMENT = (
     "主公技，当其他群势力角色造成伤害后，其可以进行判定，若结果为黑桃，你回复1点体力"
@@ -1700,5 +1710,21 @@ def lord_skill_definitions() -> tuple[SkillDef, ...]:
                 ),
             ),
             requirement=BAONUE_REQUIREMENT,
+        ),
+        # 界董卓移动版【暴虐】（jie-lin-batch 票 02）：A 档复用 —— 同一个 `_baonue_condition` /
+        # `_baonue_plan` / `BAONUE_FLOW`，只换全限定 id 与文案（「进行一次判定」/「♠️」）。
+        SkillDef(
+            skill_id=JIE_BAONUE,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.LORD,
+            hooks=(
+                Hook(
+                    Timing.DAMAGE_AFTER_DEAL,
+                    condition=_baonue_condition,
+                    flow=BAONUE_FLOW,
+                ),
+            ),
+            requirement=JIE_BAONUE_REQUIREMENT,
         ),
     )

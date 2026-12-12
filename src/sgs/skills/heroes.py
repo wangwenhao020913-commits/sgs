@@ -70,20 +70,25 @@ from sgs.effects import (
     locate,
     target_sets_match,
 )
+from sgs.resolution import Tag, has_tag
 from sgs.state import (
     ActivateSkill,
     GameState,
     PlayCard,
     QueryKind,
     Reforge,
+    SkillSuppressionPredicate,
+    SkillSuppressionScope,
     SlotKind,
     Step,
     StepPool,
     UseCard,
     Zone,
 )
+from sgs.timing import Timing
 
 from .catalog import (
+    MATCH_OWNER_KEY,
     HeroSkillDecl,
     Hook,
     ModifierContext,
@@ -598,6 +603,51 @@ def _lianhuan_reforge(
     return (*current, *extra)
 
 
+JIE_DONGZHUO_BENGKUAI = hero_skill_id("jie_dongzhuo_mobile", "bengkuai")
+"""界董卓移动版【崩坏】的全限定技能 id（:mod:`sgs.skills.hero_lin` 里那条声明的同一个 id；
+   这里只为【酒池】② 的失效目标派生一次，**不**在本模块再声明一遍技能）。"""
+
+
+def _jie_jiuchi_condition(host: Any, frame: Any) -> bool:
+    """【酒池】② 的触发条件：**这一刀是董卓受【酒】影响的【杀】打出的伤害**。
+
+    四个判据全读伤害帧（`DAMAGE_AFTER_DEAL` 的 `source` / `amount` / `deal_bonus` / 标签）：
+
+    - 伤害来源 = 技能持有者（「**你**使用的…【杀】」）；
+    - 伤害 > 0 且未被防止（「造成伤害后」——被【闪】抵消 / 被防止时什么都没造成）；
+    - ``deal_bonus > 0``：引擎里**唯一**能读出"这一刀受【酒】影响"的事实（M5-04 在使用
+      【杀】时把 `wine_active` 兑现成 `deal_bonus`，随帧一路带到伤害帧）；白刀 ⇒ 不触发。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    if frame.data.get("source") != owner:
+        return False
+    if int(frame.data.get("amount", 0)) <= 0:
+        return False
+    if has_tag(frame, Tag.PREVENTED):
+        return False
+    return int(frame.data.get("deal_bonus", 0)) > 0
+
+
+def _jie_jiuchi_dampen(host: Any, frame: Any) -> Any:
+    """【酒池】②：让**自己的**崩坏本回合失效（单技能失效，`SkillSuppressionPredicate.SELF`）。
+
+    「本回合『崩坏』失效」= 解析层不再产出那一条实例（删候选 / 不派发钩子 / 展示画「失效」
+    三处一致），回合末由 ``_clear_turn_effects`` 自动恢复；同回合第二次酒杀幂等（记录不重落）。
+    只挡**崩坏**：座位级「所有非锁定技失效」是另一档，且崩坏本身是锁定技，只有 SELF 挡得住。
+    """
+    owner = int(frame.data["skill_owner"])
+    host.suppress_skills(
+        owner,
+        JIE_DONGZHUO_BENGKUAI,
+        frame=frame,
+        scope=SkillSuppressionScope.TURN,
+        predicate=SkillSuppressionPredicate.SELF,
+    )
+    return None
+
+
 CONVERSION_SKILLS: tuple[ConversionSkill, ...] = (
     # 关羽【武圣】：一张红色牌当【杀】使用或打出（规则 976）。
     ConversionSkill(
@@ -844,6 +894,31 @@ CONVERSION_SKILLS: tuple[ConversionSkill, ...] = (
         predicate=_black,
         scopes=(CandidateScope.NULLIFY,),
         requirement="选择1张黑色牌当【无懈可击】使用",
+    ),
+    # 界限突破-林包·界董卓移动版【酒池】（jie-lin-batch 票 02；用户 2026-12-13 签 Q3 = 甲 /
+    # Q4 = 可以）：① 与移动版同一条单源转化（黑桃**手牌** →【酒】，`PLAY` + `PEACH` 两档，
+    # 濒死自救照旧）；② 新增强制钩子「当你使用【酒】【杀】造成伤害后，本回合『崩坏』失效」。
+    # 两半落在**同一条声明**上（`ConversionSkill.hooks`，框架票 00 的加法）。
+    ConversionSkill(
+        hero_id="jie_dongzhuo_mobile",
+        short_id="jiuchi",
+        target_type_id="wine",
+        source_zone=_hand,
+        predicate=_spade_wine,
+        scopes=(CandidateScope.PLAY, CandidateScope.PEACH),
+        requirement=(
+            "你可以将一张黑桃手牌当【酒】使用；当你使用【酒】【杀】造成伤害后，"
+            "本回合“崩坏”失效"
+        ),
+        hooks=(
+            Hook(
+                Timing.DAMAGE_AFTER_DEAL,
+                handler=_jie_jiuchi_dampen,
+                condition=_jie_jiuchi_condition,
+                forced=True,
+                announce=True,
+            ),
+        ),
     ),
     # 林包·移动版董卓【酒池】（lin-batch2 票 02；牌面权威 = 用户 `技能.txt`，口径 = **移动版**）：
     #

@@ -202,6 +202,34 @@ REUSE: dict[str, Reuse] = {
             ),
         ),
     ),
+    # ---- 界限突破-林包·界董卓移动版（jie-lin-batch 票 02；用户 2026-12-13 签） ----
+    # 【酒池】B 档（多源）：主体 = 董卓移动版的同一条单源转化；机制段 = 【黩武】的单技能失效
+    # （②「本回合崩坏失效」）。
+    "hero.jie_dongzhuo_mobile.jiuchi": Reuse(
+        "hero.dongzhuo_mobile.jiuchi",
+        TWEAK_TIER,
+        note=(
+            "新增 ②「当你使用【酒】【杀】造成伤害后，本回合『崩坏』失效」= `DAMAGE_AFTER_DEAL` "
+            "强制钩子（判据 = 伤害帧 `deal_bonus > 0`）；转化的源区 / 产物 / 濒死自救（PEACH 档）"
+            "与移动版逐条相同；文案按素材逐字"
+        ),
+        parts=(
+            Part(
+                "hero.dongzhuo_mobile.jiuchi",
+                "src/sgs/skills/heroes.py:CONVERSION_SKILLS",
+                "借：黑桃手牌 →【酒】的单源转化（含 `CandidateScope.PEACH` 的濒死自救与产物闸门）",
+            ),
+            Part(
+                "hero.zhugeke_mobile.duwu",
+                "src/sgs/engine/game.py:suppress_skills",
+                "借：单技能失效（`predicate=SELF` + `scope=TURN`，回合末自动恢复）",
+            ),
+        ),
+    ),
+    # 【肉林】/【崩坏】/【暴虐】A 档：同一个回调 / 同一条声明，只差全限定 id 与文案。
+    "hero.jie_dongzhuo_mobile.roulin": Reuse("hero.dongzhuo_mobile.roulin", REUSE_TIER),
+    "hero.jie_dongzhuo_mobile.bengkuai": Reuse("hero.dongzhuo_mobile.bengkuai", REUSE_TIER),
+    "hero.jie_dongzhuo_mobile.baonue": Reuse("hero.dongzhuo_mobile.baonue", REUSE_TIER),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

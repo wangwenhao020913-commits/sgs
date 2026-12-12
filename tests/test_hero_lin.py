@@ -3141,12 +3141,14 @@ class LinPlayer:
         activate: tuple[str, ...] = (),
         rescue: bool = False,
         rescue_source: int | None = None,
+        jiuchi: str = JIUCHI,
     ) -> None:
         self.wine_source = wine_source
         self.slash_at = slash_at
         self.dodges = dodges
         self.option = option
         self.activate = tuple(activate)
+        self.jiuchi = jiuchi
         self.rescue = rescue
         self.rescue_source = rescue_source
         self.play_queries: list = []
@@ -3176,13 +3178,15 @@ class LinPlayer:
             return give_up if give_up is not None else query.legal_actions[0]
         if kind == "PLAY_PHASE":
             self.play_queries.append(query)
-            steps = (getattr(query, "transform_preactivations", None) or {}).get(JIUCHI)
+            steps = (getattr(query, "transform_preactivations", None) or {}).get(
+                self.jiuchi
+            )
             if self.wine_source is not None and steps:
                 source = self.wine_source
                 self.wine_source = None
                 self.used_wine = True
                 return ActivateSkill(
-                    skill_id=JIUCHI, picks=(source,), answers_seq=query.seq
+                    skill_id=self.jiuchi, picks=(source,), answers_seq=query.seq
                 )
             if self.slash_at is not None:
                 for action in query.legal_actions:
@@ -3223,12 +3227,14 @@ class LinPlayer:
                         return action
         if kind == "PEACH":
             self.peach.append(query)
-            steps = (getattr(query, "transform_preactivations", None) or {}).get(JIUCHI)
+            steps = (getattr(query, "transform_preactivations", None) or {}).get(
+                self.jiuchi
+            )
             if self.rescue and steps and self.rescue_source is not None:
                 self.rescue = False
                 self.rescued = True
                 return ActivateSkill(
-                    skill_id=JIUCHI,
+                    skill_id=self.jiuchi,
                     picks=(self.rescue_source,),
                     answers_seq=query.seq,
                 )
@@ -3631,12 +3637,12 @@ def test_roulin_requirement_is_the_card_text():
     assert CATALOG[ROULIN].requirement == ROULIN_REQUIREMENT
 
 
-def _roulin_state(*, other_gender, dongzhuo_gender=Gender.MALE):
-    """座位 0 = 董卓移动版，座位 1 = 另一名角色（性别按参数给；None = 未知）。"""
+def _roulin_state(*, other_gender, dongzhuo_gender=Gender.MALE, hero=DONGZHUO):
+    """座位 0 = 董卓移动版（可换界版 id），座位 1 = 另一名角色（性别按参数给）。"""
     return build_state(
         pack=PACK,
         seats=[
-            SeatSpec(hero=DONGZHUO, gender=dongzhuo_gender),
+            SeatSpec(hero=hero, gender=dongzhuo_gender),
             SeatSpec(gender=other_gender),
         ],
         deck=deck_excluding(PACK),
@@ -3813,13 +3819,13 @@ def test_roulin_locked_skills_survive_yiji_but_lost_skills_do_not():
 # ---------------------------------------------------------------------------
 
 
-def _bengkuai_seats(*hps: int, seat_hp_max: int = 8) -> list[SeatSpec]:
+def _bengkuai_seats(*hps: int, seat_hp_max: int = 8, hero=DONGZHUO) -> list[SeatSpec]:
     """座位 0 = 董卓移动版（默认 8 体力上限），其余座位按 ``hps`` 给体力。
 
     第一个 ``hps`` 值是**座位 0 自己**的体力（缺省 3）。死亡座位用 ``alive=False`` 的
     ``SeatSpec`` 另给（见各测试）。
     """
-    specs = [SeatSpec(hero=DONGZHUO, hp=hps[0], hp_max=seat_hp_max)]
+    specs = [SeatSpec(hero=hero, hp=hps[0], hp_max=seat_hp_max)]
     specs.extend(SeatSpec(hp=hp) for hp in hps[1:])
     return specs
 
@@ -4098,6 +4104,7 @@ def _baonue_run(
     suppress: bool = False,
     activate: tuple[str, ...] = (BAONUE,),
     scripts: list | None = None,
+    hero: str = DONGZHUO,
 ):
     """座位 0 = 董卓移动版（主公 / 群），座位 1 = 伤害来源（默认群），座位 2 = 受害者。
 
@@ -4115,7 +4122,7 @@ def _baonue_run(
         pack=PACK,
         seats=[
             SeatSpec(
-                hero=DONGZHUO,
+                hero=hero,
                 kingdom=Kingdom.QUN,
                 identity=Identity.LORD if lord else Identity.REBEL,
                 hp=lord_hp,
@@ -7036,3 +7043,159 @@ def test_jie_songwei_draws_for_the_lord():
     assert queries[0].actor == 0, "问在被判定者座位上（决定者 ≠ 受益者）"
     assert len(engine.state.player(1).hand) == 1, "受益者是主公"
     assert players[0].activations, "判定者座位上收到这一问"
+
+
+# ===========================================================================
+# 界董卓（jie-lin-batch 票 02；用户 2026-12-13 签：Q1 = 8 体力 / Q2 = 甲 / Q3 = 酒杀判据 /
+# Q4 = 按移动版落 + 账本记 OL 差异）
+#
+#     酒池　①你可以将一张黑桃手牌当【酒】使用；
+#     　　　②当你使用【酒】【杀】造成伤害后，本回合“崩坏”失效。
+#     肉林　（与移动版逐条同结算）
+#     崩坏　（与移动版逐字同文）
+#     暴虐　（与移动版只差「进行一次判定」/「♠️」）
+#
+# 三条 A 档复用各只留一条接线断言（同一个回调 / 同一条声明）；酒池是 B 档（同一转化 +
+# 新增强制钩子），② 的判据 = 伤害帧带 `deal_bonus`（受【酒】影响的【杀】）。
+# ===========================================================================
+
+JIE_DONGZHUO = "jie_dongzhuo_mobile"
+JIE_JIUCHI = "hero.jie_dongzhuo_mobile.jiuchi"
+JIE_ROULIN = "hero.jie_dongzhuo_mobile.roulin"
+JIE_BENGKUAI = "hero.jie_dongzhuo_mobile.bengkuai"
+JIE_BAONUE = "hero.jie_dongzhuo_mobile.baonue"
+
+JIE_JIUCHI_REQUIREMENT = (
+    "你可以将一张黑桃手牌当【酒】使用；当你使用【酒】【杀】造成伤害后，本回合“崩坏”失效"
+)
+
+SLASH_160 = next(
+    card_id
+    for card_id, card in enumerate(PACK_160.deck.cards)
+    if card.type == "slash" and card_id != SPADE_160
+)
+"""军争 160 档的另一张【杀】（与 :data:`SPADE_160` 分开：一张当酒、一张当杀）。"""
+
+
+def test_jie_jiuchi_is_the_same_conversion_plus_a_forced_hook():
+    """B 档：转化那半与移动版逐条相同（含 PEACH 档），② 是同一条声明上的强制钩子。"""
+    from sgs.skills.heroes import CONVERSION_SKILLS
+
+    declaration = next(
+        skill
+        for skill in CONVERSION_SKILLS
+        if skill.hero_id == JIE_DONGZHUO and skill.short_id == "jiuchi"
+    )
+    assert declaration.target_type_id == "wine"
+    assert declaration.source_zone.__name__ == "_hand"
+    assert declaration.scopes == (CandidateScope.PLAY, CandidateScope.PEACH), (
+        "濒死自救那一路不退化（散装 SkillDef 形状给不了这一档）"
+    )
+    assert [hook.timing for hook in declaration.hooks] == [Timing.DAMAGE_AFTER_DEAL]
+
+    definition = CATALOG[JIE_JIUCHI]
+    assert definition.virtual_type_ids == ("wine",)
+    assert len(definition.hooks) == 1
+    assert definition.hooks[0].forced is True, "② 牌面没有「可以」⇒ 强制段"
+    assert definition.requirement == JIE_JIUCHI_REQUIREMENT
+
+
+def test_jie_jiuchi_dampens_its_own_bengkuai_after_a_wine_boosted_slash():
+    """② 正例：酒杀造成伤害 ⇒ 本回合崩坏失效（SELF 记录 + 结束阶段不问崩坏）。"""
+    from sgs.state import SkillSuppressionPredicate, SkillSuppressionScope
+
+    state = _jiuchi_state(
+        hero=JIE_DONGZHUO, hand=(SPADE_160, SLASH_160), seats=2, hp=8, hp_max=8
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [
+        LinPlayer(wine_source=SPADE_160, slash_at=1, jiuchi=JIE_JIUCHI),
+        LinPlayer(),
+    ]
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.DAMAGE_END) or e.finished,
+        limit=50_000,
+    )
+
+    records = [
+        record
+        for record in engine.state.player(0).suppressed_skills
+        if record.skill_id == JIE_BENGKUAI
+    ]
+    assert records, "酒杀造成伤害 ⇒ 崩坏失效"
+    assert records[0].predicate is SkillSuppressionPredicate.SELF
+    assert records[0].scope is SkillSuppressionScope.TURN
+    assert engine.state.player(1).hp < 4, "这一刀确实造成了伤害（+1 的【酒】）"
+
+    # 同回合继续到结束阶段：崩坏那一问**不出现**（实例不产出）。
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=50_000,
+    )
+    assert _option_queries(players, "bengkuai:option") == [], "失效期间不问崩坏"
+    assert engine.state.player(0).hp == 8, "没有掉血 / 减上限"
+
+
+def test_jie_jiuchi_does_not_dampen_bengkuai_for_a_plain_slash():
+    """② 反例：**白刀**造成伤害 ⇒ 崩坏照常在结束阶段触发（判据是 `deal_bonus`）。"""
+    state = _jiuchi_state(
+        hero=JIE_DONGZHUO, hand=(SLASH_160,), seats=2, hp=8, hp_max=8
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [LinPlayer(slash_at=1), LinPlayer()]
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.TURN_END) or e.finished,
+        limit=50_000,
+    )
+
+    assert not [
+        record
+        for record in engine.state.player(0).suppressed_skills
+        if record.skill_id == JIE_BENGKUAI
+    ], "白刀不触发 ②"
+    assert [str(query.skill_id) for query in _option_queries(players, ":option")] == [
+        "bengkuai:option"
+    ], "崩坏照常问"
+
+
+def test_jie_roulin_is_the_same_response_count_modifier():
+    """A 档复用：同一个 `_roulin_response_count` / 同一条修饰器（界版只换 id 与文案）。"""
+    state = _roulin_state(other_gender=Gender.FEMALE, hero=JIE_DONGZHUO)
+    slash = state.card(SLASH_108)
+
+    assert response_count(state, source=1, card=slash, target=0, role=ModifierRole.TARGET) == 2
+    assert response_count(state, source=0, card=slash, target=1, role=ModifierRole.TARGET) == 2
+    definition = CATALOG[JIE_ROULIN]
+    assert definition.locked is True
+    assert [modifier.point for modifier in definition.modifiers] == [
+        ModifierPoint.RESPONSE_COUNT
+    ]
+
+
+def test_jie_bengkuai_is_the_same_locked_phase_finish_hook():
+    """A 档复用：同一个 `BENGKUAI_FLOW` / 条件；结束阶段问一次、选失体力那条。"""
+    engine, players = _bengkuai_engine(_bengkuai_seats(5, 3, hero=JIE_DONGZHUO))
+
+    assert [str(query.skill_id) for query in _option_queries(players, ":option")] == [
+        "bengkuai:option"
+    ]
+    assert engine.state.player(0).hp == 4, "选「失去1点体力」⇒ 5 → 4"
+    assert CATALOG[JIE_BENGKUAI].locked is True
+
+
+def test_jie_baonue_judges_on_the_source_and_heals_the_lord():
+    """A 档复用：同一个 `_baonue_plan`（决定者 / 判定者 = 来源）、同一条流水线。"""
+    engine, players = _baonue_run(
+        judge=_black_judge(), hero=JIE_DONGZHUO, activate=(JIE_BAONUE,), lord_hp=3
+    )
+
+    queries = _activation_queries(engine, JIE_BAONUE)
+    assert len(queries) == 1 and queries[0].actor == 1, "问在造成伤害的那个群势力角色座上"
+    assert engine.state.player(0).hp == 4, "黑桃 ⇒ 主公回复 1 点"
+    assert players[1].activations, "来源座位上真的收到这一问"

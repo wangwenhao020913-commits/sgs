@@ -517,9 +517,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 378 → 380（武将技 338 → 340）。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382（武将技 340 → 342）。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 382 → 383（武将技 342 → 343）。
-    assert len(CATALOG) == 386
+    assert len(CATALOG) == 390
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 346
+    assert len(heroes) == 350
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -626,7 +626,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 338 → 340。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 340 → 342。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 342 → 343。
-    assert len(expected) == 346
+    # jie-lin-batch 票 01 / 02：界曹丕移动版三条 + 界董卓移动版四条 ⇒ 343 → 350。
+    assert len(expected) == 350
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1492,6 +1493,11 @@ SKILL_FILES: dict[str, str] = {
     "hero.jie_caopi_mobile.xingshang": "test_hero_lin.py",
     "hero.jie_caopi_mobile.fangzhu": "test_hero_lin.py",
     "hero.jie_caopi_mobile.songwei": "test_hero_lin.py",
+    # 界限突破-林包·移动版（jie-lin-batch 票 02）：界董卓移动版四条。
+    "hero.jie_dongzhuo_mobile.jiuchi": "test_hero_lin.py",
+    "hero.jie_dongzhuo_mobile.roulin": "test_hero_lin.py",
+    "hero.jie_dongzhuo_mobile.bengkuai": "test_hero_lin.py",
+    "hero.jie_dongzhuo_mobile.baonue": "test_hero_lin.py",
     "hero.shen_zhugeliang.kuangfeng": "test_hero_huo.py",
     "hero.shen_zhugeliang.dawu": "test_hero_huo.py",
     "hero.zhugeliang.kongcheng": "test_hero_target_pool.py",
@@ -2887,7 +2893,7 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     if skill_id in ("hero.lvbu.wushuang", "hero.jie_lvbu.wushuang"):
         # 条件 = 这一问的响应张数真的变成两张（**回调自己**回答）⇒ 只要"我用【杀】指定了目标"。
         return _probe_state()
-    if skill_id == "hero.dongzhuo_mobile.roulin":
+    if skill_id in ("hero.dongzhuo_mobile.roulin", "hero.jie_dongzhuo_mobile.roulin"):
         # 条件 = **另一侧是女性** ⇒ 座位 0（目标）给女性；持有者（ME）仍是座位 1。
         return build_state(
             pack=PACK,
@@ -2992,9 +2998,9 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         return _zhengku_probe_state()
     if skill_id == "hero.zhangxiu.congjian":
         return _congjian_probe_state()
-    if skill_id == "hero.dongzhuo_mobile.bengkuai":
+    if skill_id in ("hero.dongzhuo_mobile.bengkuai", "hero.jie_dongzhuo_mobile.bengkuai"):
         return _bengkuai_probe_state()
-    if skill_id == "hero.dongzhuo_mobile.baonue":
+    if skill_id in ("hero.dongzhuo_mobile.baonue", "hero.jie_dongzhuo_mobile.baonue"):
         return _baonue_probe_state()
     if skill_id in ("hero.guyong.bingyi", "hero.jie_guyong_mobile.bingyi"):
         # 两版共用同一个条件对象（票 13）⇒ 同一份正面局面（"我手上有牌"）。
@@ -4183,6 +4189,19 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         #   座位 2 = 魏 ⇒ 持有者换成别人后判据翻假）。
         "hero.dongzhuo_mobile.bengkuai": (_HookFrame(source=ME),),
         "hero.dongzhuo_mobile.baonue": (_HookFrame(source=0),),
+        # jie-lin-batch 票 02：界董卓的三条（与移动版同一条件对象 ⇒ 同一组探针）。
+        "hero.jie_dongzhuo_mobile.bengkuai": (_HookFrame(source=ME),),
+        "hero.jie_dongzhuo_mobile.baonue": (_HookFrame(source=0),),
+        # 酒池②：受【酒】影响的【杀】造成伤害 = 伤害帧带 `deal_bonus`、来源是我。
+        "hero.jie_dongzhuo_mobile.jiuchi": (
+            _HookFrame(
+                kind=FrameKind.DAMAGE,
+                source=ME,
+                target=0,
+                amount=1,
+                deal_bonus=1,
+            ),
+        ),
         # yijiang-2014 票 09：顾雍【秉壹】——**我的**结束阶段（阶段体帧的 source = 我）∧
         # 我有手牌（0 张不给入口，Q3 = A）。正面局面见 :func:`_bingyi_probe_state`；
         # 持有者换成座位 2 后 source 与持有者对不上 ⇒ 条件翻假。
@@ -4322,6 +4341,15 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         ),
         # 【肉林】：另一侧是**女性**（正面局面把座位 0 设成女性）。
         "hero.dongzhuo_mobile.roulin": (
+            _HookFrame(
+                kind=FrameKind.USE,
+                source=ME,
+                card=state.card(_PROBE_CHANNEL_SLASH),
+                targets=(0,),
+            ),
+        ),
+        # jie-lin-batch 票 02：界董卓【肉林】与移动版同一个公告条件 ⇒ 同一帧。
+        "hero.jie_dongzhuo_mobile.roulin": (
             _HookFrame(
                 kind=FrameKind.USE,
                 source=ME,
@@ -5243,6 +5271,13 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.dongzhuo_mobile.roulin": "锁定技",
     "hero.dongzhuo_mobile.bengkuai": "锁定技",
     "hero.dongzhuo_mobile.baonue": "零步技能",
+    # jie-lin-batch 票 02：界董卓四条 —— 酒池是转化（产物【酒】、`virtual_type_ids` 在场 ⇒
+    # 即便带了钩子也按"转化技"归格，与【双雄】同一条互斥纪律）；肉林 / 崩坏是锁定技；
+    # 暴虐是零步（`DAMAGE_AFTER_DEAL` + 零步流水线）。
+    "hero.jie_dongzhuo_mobile.jiuchi": "转化技",
+    "hero.jie_dongzhuo_mobile.roulin": "锁定技",
+    "hero.jie_dongzhuo_mobile.bengkuai": "锁定技",
+    "hero.jie_dongzhuo_mobile.baonue": "零步技能",
     # lin-batch2 票 03：贾诩移动版三条——【乱武】= A 族限定技 + **零步**流水线（手写逐座位
     # 循环全部住 `effect` 里，与【业炎】同形）⇒ 机械判据落在「零步技能」格（票面写的
     # 「主动技能 +1」是分析期的读法，机械谓词按 `_flow_steps == ()` 归零步格）；
@@ -5631,7 +5666,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
-    "零步技能": 81,
+    "零步技能": 82,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -5700,13 +5735,13 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 83 → 85。
     # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技 + 零询问纯 handler，无流水线）⇒ 85 → 86。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器、无流水线）⇒ 86 → 87。
-    "锁定技": 87,
+    "锁定技": 89,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
     # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】（可变张数 + 多产物的散装转化）⇒ 25 → 26。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（与标版同姿态）⇒ 26 → 27。
-    "转化技": 27,
+    "转化技": 28,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -5962,7 +5997,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # sp8-luzhi 票 01：鲁芝【清忠】（触发）/【卫境】（主动）⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 386
+    assert len(SKILL_SHAPE) == len(CATALOG) == 390
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6295,7 +6330,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】带一步流水线 ⇒ 内 219 → 220。
     # sp8-luzhi 票 01：鲁芝【清忠】（零步流水线）/【卫境】（一步座位流水线）都在步骤语言内
     # ⇒ 内 220 → 222。
-    assert len(inside) == 225
+    assert len(inside) == 226
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6306,7 +6341,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 都在步骤语言外 ⇒ 外 158 → 160。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】是"转化那一半带流水线"的姿态（与标版
     # 同一条互斥纪律）⇒ 仍在步骤语言外 ⇒ 外 160 → 161。
-    assert len(outside) == 161
+    assert len(outside) == 164
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

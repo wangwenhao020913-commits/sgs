@@ -100,6 +100,8 @@ __all__ = [
     "LIEGONG",
     "LIEGONG_FLOW",
     "RESPONSE_WINDOW_SKILLS",
+    "JIE_ROULIN",
+    "JIE_ROULIN_REQUIREMENT",
     "ROULIN",
     "TIEQI_FLOW",
     "response_window_skill_definitions",
@@ -207,6 +209,15 @@ JIE_WUSHUANG = hero_skill_id("jie_lvbu", "wushuang")
 
 ROULIN = hero_skill_id("dongzhuo_mobile", "roulin")
 """董卓移动版【肉林】的全限定技能 id（锁定技 + 纯修饰器）。"""
+
+JIE_ROULIN = hero_skill_id("jie_dongzhuo_mobile", "roulin")
+"""界董卓移动版【肉林】的全限定技能 id（与移动版同一回调 / 同一修饰器 / 同一公告条件）。"""
+
+JIE_ROULIN_REQUIREMENT = (
+    "锁定技，当你使用【杀】指定女性角色为目标后/成为女性角色使用【杀】的目标后，"
+    "该角色/你需连续使用两张【闪】才能抵消"
+)
+"""一句话文案 = 用户素材逐字（两句式；与移动版一句式的写法结算逐条相同）。"""
 
 
 def _roulin_response_count(
@@ -1068,6 +1079,28 @@ def response_window_skill_definitions() -> tuple[SkillDef, ...]:
                 Modifier(ModifierPoint.RESPONSE_COUNT, _roulin_response_count),
             ),
             requirement=_REQUIREMENTS["roulin"],
+        ),
+        # 界董卓移动版【肉林】（jie-lin-batch 票 02）：A 档复用 —— 同一个 `_roulin_response_count`
+        # 回调、同一条只公告钩子、同一个 `Modifier(RESPONSE_COUNT)`，只换 id 与文案。
+        SkillDef(
+            skill_id=JIE_ROULIN,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            hooks=(
+                Hook(
+                    Timing.USE_AFTER_DESIGNATE_TARGET,
+                    handler=lambda host, frame: None,
+                    condition=_roulin_announces_response_count,
+                    forced=True,
+                    announce=True,
+                    announce_only=True,
+                ),
+            ),
+            modifiers=(
+                Modifier(ModifierPoint.RESPONSE_COUNT, _roulin_response_count),
+            ),
+            requirement=JIE_ROULIN_REQUIREMENT,
         ),
         # 黄忠【烈弓】（票 03）：非锁定；"目标全都够不上条件"时连问都不问 ⇒ 用 Hook.condition
         # （与【铁骑】的 `ActivationPlan.available` 是同一道门，只是条件还要读目标的手牌数）。

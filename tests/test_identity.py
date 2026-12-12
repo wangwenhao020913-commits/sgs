@@ -327,6 +327,8 @@ def test_the_lord_skill_ids_are_now_derived_from_the_m3_definitions():
             "hero.caopi_mobile.songwei",
             # jie-lin-batch 票 01：界曹丕移动版【颂威】
             "hero.jie_caopi_mobile.songwei",
+            # jie-lin-batch 票 02：界董卓移动版【暴虐】
+            "hero.jie_dongzhuo_mobile.baonue",
 # lin-batch2 票 02：董卓移动版【暴虐】
             "hero.dongzhuo_mobile.baonue",
             # jie-feng-batch2 票 02：界张角移动版【黄天】（主公技）

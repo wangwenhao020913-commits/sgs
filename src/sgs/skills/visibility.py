@@ -74,6 +74,8 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "option": StepVisibility.PUBLIC,
     },
     "hero.jie_caopi_mobile.xingshang": {"option": StepVisibility.PUBLIC},
+    # jie-lin-batch 票 02：界董卓移动版【崩坏】（与移动版同一份段机 ⇒ 同一格可见性）。
+    "hero.jie_dongzhuo_mobile.bengkuai": {"option": StepVisibility.PUBLIC},
     "hero.caozhen_mobile.sidi": {"card": StepVisibility.PUBLIC},
     # 背水批·票 01：陈武董袭【毅烈】（选项步，闭集恒公开）/【奋命】（座位步，公开）。
     "hero.chenwu_dongxi.yilie": {"option": StepVisibility.PUBLIC},

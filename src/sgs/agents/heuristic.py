@@ -7111,6 +7111,18 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "身份（`_me(view).identity`），主公在我的盟友集（`_ally_identities`）⇒ +1.5，"
         "否则 -1.0；主公 / 自己的身份读不到 ⇒ 0.0。不读任何隐藏信息",
     ),
+    # 林包·界董卓移动版（jie-lin-batch 票 02）：只装两条有「是否发动」的问（肉林 / 崩坏是锁定技），
+    # 口径与移动版相同；界版多出来的 ②（酒杀后崩坏失效）随伤害事件自动结算、不在候选面上，
+    # 故不改变这两问的取值。
+    "hero.jie_dongzhuo_mobile.jiuchi": (
+        _score_jiuchi,
+        "出牌阶段把一张**黑桃手牌**当【酒】使用（与董卓移动版同一条转化 / 同一笔账）；"
+        "②「酒杀后本回合崩坏失效」是随伤害事件自动结算的强制段，不在这一问的候选面上",
+    ),
+    "hero.jie_dongzhuo_mobile.baonue": (
+        _score_baonue,
+        "主公技：与董卓移动版【暴虐】同一个条件 / plan / 流水线（决定者 = 伤害来源，黑桃 ⇒ 主公回 1 点）",
+    ),
     # 林包·移动版·贾诩（lin-batch2 票 03）：只装**限定主动技**【乱武】（完杀 / 帷幕是
     # 锁定技、没有「是否发动」询问，按纪律不入表）。口径见票面 `## AI 适配` 第 3 格 / Q9。
     "hero.jiaxu_mobile.luanwu": (
