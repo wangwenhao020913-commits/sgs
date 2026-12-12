@@ -205,10 +205,11 @@ def test_without_a_declaration_the_reader_is_empty() -> None:
 
 
 def test_the_pool_follows_the_attached_skill_channels(borrowed_world) -> None:
-    """失效 / 单独失去 B / 来源失去 A / 来源阵亡 / 记录被清（到期）⇒ 池为空。
+    """失效（只从源头）/ 单独失去 B / 来源失去 A / 来源阵亡 / 记录被清（到期）⇒ 池为空。
 
-    这五条都是 01 的通道，本票只消费：读口按**存活实例** + ``source_owner`` 判，不另写
-    一套"附随技能还在不在"。
+    这几条都是 01 的通道，本票只消费：读口按**存活实例** + ``source_owner`` 判，不另写
+    一套"附随技能还在不在"。**持有者**自己的座位级失效不在这儿：它够不着附随技能
+    （用户 2026-12-19 裁定，shan-caiwenji 票 02 §0），池子照旧开口。
     """
     state = _state(source_hand=_slashes(1))
     assert borrowed_hand_cards(state, 1) != ()
@@ -216,8 +217,14 @@ def test_the_pool_follows_the_attached_skill_channels(borrowed_world) -> None:
     state.player(1).suppressed_skills.append(
         SkillSuppression(skill_id="test.borrowed.suppressor")
     )
-    assert borrowed_hand_cards(state, 1) == (), "B 失效 ⇒ 不开口"
+    assert borrowed_hand_cards(state, 1) != (), "持有者的座位级失效不命中附随技能"
     state.player(1).suppressed_skills.clear()
+
+    state.player(0).suppressed_skills.append(
+        SkillSuppression(skill_id="test.borrowed.suppressor")
+    )
+    assert borrowed_hand_cards(state, 1) == (), "源头 A 失效 ⇒ B 同步无效、不开口"
+    state.player(0).suppressed_skills.clear()
 
     state.player(1).lost_skills.append(BORROW)
     assert borrowed_hand_cards(state, 1) == (), "B 单独失去"

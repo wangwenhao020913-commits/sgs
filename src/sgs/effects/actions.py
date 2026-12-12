@@ -309,7 +309,9 @@ def borrowed_hand_groups(
 
     判据（票面 §3.2，四条缺一不可）：
 
-    - ``instance.owner == seat`` ⇒ 这个座位名下的**存活实例**（失效 / 失去即不开口）；
+    - ``instance.owner == seat`` ⇒ 这个座位名下的**存活实例**（**源头**失效 / 失去即不开口；
+      持有者自己的座位级「非锁定技失效」不命中附随技能——用户 2026-12-19 裁定，
+      shan-caiwenji 票 02 §0）；
     - :attr:`~sgs.skills.SkillDef.borrowed_hand` 为真（缺字段的合成定义 = 没声明）；
     - ``instance.source.source_owner``（01 的字段）非空且**不是自己**——自己的手牌已在
       ``_usable_hand`` 的第一段，这里不重复；

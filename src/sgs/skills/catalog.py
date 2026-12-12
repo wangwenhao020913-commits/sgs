@@ -257,19 +257,22 @@ class SkillSourceKind(str, Enum):
     同样不是牌、同样**不受技能失效影响**。v1 只做属性缩放（缩放数值由剧本层物化进
     ``PveConfig.seats``，票 10 / 票 17），本来源先落"能解析、能登记"。
 
-    ``DERIVED``（sp1-xiahouba 票 02）是**视为拥有**的技能：实例由
+    ``DERIVED``（sp1-xiahouba 票 02）是**视为拥有 / 附随**的技能：实例由
     ``SkillDef.derived_skills`` 在解析期从"来源技能的存活实例 + 纯谓词"产出，
-    ``skill_id`` 记被派生的那条技能（B）。它**按武将技能处理**（非锁定技可被座位级失效
-    单独挡住），但**不在** ``Player.granted_skills`` 里——"A 在不在 / 有没有被失效"由
-    派生层每次现算，故没有生命周期回调。
+    ``skill_id`` 记被派生的那条技能（B）。它**不在** ``Player.granted_skills`` 里——"A 在
+    不在 / 有没有被失效"由派生层每次现算，故没有生命周期回调。
 
     bingshi-shi-lusu 票 01 起这一档分**两个形态**（机制同一份，见 :class:`DerivedSkill`）：
 
-    - **同座位**（``targets is None``）：B 产在来源持有者自己身上（夏侯霸 ☆技能）；
-    - **附随技能**（``targets`` 非空）：B 产在**其他角色**身上（好施 / 诫节那一档）。
-      来源侧另带 ``source_owner`` / ``source_skill_id`` / ``source_suppressed``，且可以有
-      **期限**（引擎侧 :attr:`~sgs.state.GameState.attached_skills` 记录，到期点 = 目标
-      座位的 ``TURN_START``）。
+    - **同座位**（``targets is None``）：B 产在来源持有者自己身上（夏侯霸 ☆技能）——
+      「你**视为拥有**」⇒ 它是**你的**技能，按武将技能处理（非锁定技可被座位级失效单独
+      挡住）；
+    - **附随技能**（``targets`` 非空）：B 产在**其他角色**身上（好施 / 诫节那一档）——
+      它是来源技能 A 的**效果**、不是持有者拥有的技能 ⇒ 持有者自己的座位级「非锁定技
+      失效」**够不着**它（用户 2026-12-19 裁定，shan-caiwenji 票 02 §0）。来源侧另带
+      ``source_owner`` / ``source_skill_id`` / ``source_suppressed``，且可以有**期限**
+      （引擎侧 :attr:`~sgs.state.GameState.attached_skills` 记录，到期点 = 目标座位的
+      ``TURN_START``）。
 
     **不受技能失效影响的来源逐条登记在** :data:`_NEVER_SUPPRESSED_SOURCES`（``MARKER`` /
     ``CARD_TAG`` / ``EQUIPMENT_CARD`` / ``RELIC`` / ``GLOBAL``）——那是这条规则的代码侧
@@ -309,6 +312,9 @@ _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
 
 ``VIRTUAL_GRANT`` **不在这里**：它可能授予虚拟装备（免疫）、也可能授予武将技能
 （照常失效），判据是**定义**而不是来源，故它留在 :func:`_skill_is_suppressed` 里单独成支。
+``DERIVED`` 整档也**不在这里**：它按形态分两档——同座位派生（视为拥有）照常失效；附随
+技能（``source_owner`` 非空）只随源头存亡，在 :func:`_skill_is_suppressed` 里单独早退
+（用户 2026-12-19 裁定，shan-caiwenji 票 02 §0）。
 """
 
 
@@ -988,7 +994,8 @@ class SkillDef:
 
     三处读取方，判据只有一处（本字段）：
 
-    - :func:`~sgs.effects.borrowed_hand_cards`：按**存活实例**取（失效 / 失去 ⇒ 池空），
+    - :func:`~sgs.effects.borrowed_hand_cards`：按**存活实例**取（**源头**失效 / 失去 ⇒
+      池空；持有者自己的座位级失效不命中附随技能，shan-caiwenji 票 02），
       来源座位阵亡 / 没有来源座位 ⇒ 池空；
     - ``PlayerView.borrowed_hand``（自见面；AI 读点登记在 ``_AI_READ_POINTS``）；
     - ``tools/sgs_web/projection`` 的 ``players[].borrowed_hand``（**只给持有者**下发牌面，
@@ -1578,16 +1585,25 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
 
     **来源过滤**（用户裁定，票 09）：失效不作用于**装备牌带来的技能**——实体装备
     （``EQUIPMENT_CARD``）与虚拟装备（``VIRTUAL_GRANT`` 且定义是装备技能）都免疫；
-    武将牌（``HERO_CARD``）与运行时获得（``GRANTED``，含觉醒 ☆ 技）照常失效；
-    ``DERIVED``（视为拥有，夏侯霸票 02）同样按武将技能处理——B 是普通实例，A 仍在时
-    它可被单独失效；A 被失效 ⇒ B 由上面的来源先手挡下（**不是**失去，见
-    :func:`_with_derived_instances`）；A 被失去 ⇒ B 不产出（= 失去，不在这里判）。
+    武将牌（``HERO_CARD``）与运行时获得（``GRANTED``，含觉醒 ☆ 技）照常失效。
+
+    ``DERIVED`` 分两档（shan-caiwenji 票 02 §0；用户 2026-12-19 裁定）：
+
+    - **同座位派生**（``source_owner is None``，夏侯霸 ☆技能）= 「你**视为拥有**」⇒ 那
+      **是**你的技能，A 仍在时 B 可被座位级失效单独挡住；A 被失效 ⇒ B 由上面的来源先手
+      挡下（**不是**失去，见 :func:`_with_derived_instances`）；A 被失去 ⇒ B 不产出。
+    - **附随技能**（``source_owner`` 非空，好施 / 诫节那一档）= 来源技能 A 的**效果**，不是
+      持有者拥有的技能 ⇒ 座位级「非锁定技失效」**不命中**它（下面的早退支）；它的失效只有
+      "源头 A 被失效"一条（``source_suppressed``），消失只有"源头 A 失去 / 到期 / 源头阵亡"
+      一条（记录 sweep）。官方【断肠】tip 把"因其他角色技能赋予的**衍生附随技能**"排除在
+      "其武将技能"之外，判据同一条——失去时不算他的技能，失效时更不算。
 
     **逐条登记**：``EQUIPMENT_CARD`` / ``MARKER`` / ``CARD_TAG`` / ``RELIC`` / ``GLOBAL``
     在 :data:`_NEVER_SUPPRESSED_SOURCES` 里各占一行，本函数只做一次集合查询——新增来源
     要么登记进那张表，要么落到后面的"按武将技能处理 / 未知来源 fail-closed"两档。
     ``RELIC`` / ``GLOBAL``（M7 票 09）：遗物住独立遗物栏、副本全局技能是副本规则，
-    两者都**不算武将牌上的技能** ⇒ 不失效（票 02 §6 / 票 03 §10.3）。
+    两者都**不算武将牌上的技能** ⇒ 不失效（票 02 §6 / 票 03 §10.3）。``DERIVED`` 整档
+    **不在**那张表里：它按来源的形态分两档，附随那一档在本函数里单独早退。
 
     ``VIRTUAL_GRANT`` **不是**只用于虚拟装备：既有测试构造也会用它授予武将技能，故这里
     按**定义**是否为装备技能区分，不能把整个来源一刀切。``MARKER``（票 94）的理由是
@@ -1608,6 +1624,15 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
         for record in player.suppressed_skills
     ):
         return True
+    # 附随技能（bingshi-shi-lusu 票 01 的 ``targets`` 档）不是持有者**拥有**的技能：它是
+    # 来源技能 A 的效果，只随**源头**存亡——持有者自己的座位级「非锁定技失效」够不着它
+    # （用户 2026-12-19 裁定，shan-caiwenji 票 02 §0）。同座位派生（``source_owner is None``，
+    # 夏侯霸 ☆技能）是"你**视为拥有**" ⇒ 仍是你的技能，落不到这一支。
+    if (
+        instance.source.kind is SkillSourceKind.DERIVED
+        and instance.source.source_owner is not None
+    ):
+        return False
     source = instance.source.kind
     if source in _NEVER_SUPPRESSED_SOURCES:
         return False
@@ -2088,8 +2113,10 @@ def _with_derived_instances(
        三条逐字节不变）；非空 ⇒ 调它算（附随技能），框架**再去重、只留存活**；来源座位
        阵亡 ⇒ 附随技能一并失去（死亡窗口里的 A 不产出 B）。
     4. **B 自己仍是普通实例**：过了上面的来源判据后，B 照常减 ``lost_skills``、过座位级
-       失效谓词（非锁定技可被单独失效）；``base`` 里已有同 ``(owner, skill_id)`` 时
-       **基础层优先**（"武将牌上 / 获得来的"那一份更早，与既有去重口径一致）。
+       失效谓词——**同座位派生**（视为拥有）算"你的技能"，可被单独失效；**附随技能**不算，
+       座位级失效不命中它（:func:`_skill_is_suppressed` 的早退支，2026-12-19 裁定）。``base``
+       里已有同 ``(owner, skill_id)`` 时**基础层优先**（"武将牌上 / 获得来的"那一份更早，
+       与既有去重口径一致）。
 
     派生层**不进缓存**（谓词可以读任何局面位，如体力值；附随目标读
     ``GameState.attached_skills``）；``base`` 是缓存里的冻结 tuple，本函数只返回新的冻结

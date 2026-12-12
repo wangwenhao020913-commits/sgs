@@ -7,6 +7,8 @@
 - 记录写入口 ``Engine.attach_skill`` / ``detach_skill``：幂等 / 刷新 / 同来源多 holder 并存；
 - 到期 sweep（``TURN_START``、钩子派发**之前**；自然回合与额外回合都算）；
 - 来源阵亡 / 目标阵亡 / A 失去 ⇒ B 失去，记录惰性清理；
+- **失效只从源头来**：A 被失效 ⇒ B 同步无效（状态保留）；持有者自己的座位级
+  「非锁定技失效」**够不着**它（用户 2026-12-19 裁定，shan-caiwenji 票 02 §0）；
 - 回调可读 ``frame.data["skill_source_owner"]``（缺省 = ``skill_owner``）；
 - 去重 / 基础层优先 / ``instance_key`` 不因 ``source_suppressed`` 变；
 - 附随技能**不**进两张价值表。
@@ -416,26 +418,64 @@ def test_losing_the_source_loses_the_attached_skill(monkeypatch):
     assert state.attached_skills, "Q6：来源失去后记录**惰性**清理，等 sweep"
 
 
-def test_the_attached_skill_can_be_suppressed_or_lost_on_its_own(monkeypatch):
+def test_the_holders_seat_level_suppression_does_not_reach_the_attached_skill(
+    monkeypatch,
+):
+    """**持有者**身上的座位级「非锁定技失效」够不着附随技能（用户 2026-12-19 裁定）。
+
+    附随技能不是持有者**拥有的技能**，而是来源技能 A 的**效果**：它只随源头存亡
+    （shan-caiwenji 票 02 §0；另一半由下一条
+    :func:`test_suppressing_the_source_still_invalidates_the_attached_skill` 钉住）。
+
+    ``lose_skill`` 那一段**原样保留**：B 已单独失去 ⇒ A 仍在也不再产出、再挂也不算数
+    （§0.3 的 fail-closed 守卫，与本票无关）。
+    """
     state, engine = _engine(monkeypatch)
     assert engine.attach_skill(1, DEPENDENT, source_skill_id=SOURCE)
     key = instance_key(_instance(state, 1, DEPENDENT))
     state.skill_state[key] = 1
 
-    # B 非锁定 ⇒ 可以被**接收者**的座位级失效单独挡住。
+    # B 非锁定，但它是 A 的效果：接收者自己的座位级失效不命中它。
     assert engine.suppress_skills(1, SUPPRESSOR)
-    assert DEPENDENT not in _ids(state, 1)
+    assert DEPENDENT in _ids(state, 1), "持有者的座位级失效不命中附随技能"
     assert DEPENDENT in _ids(state, 1, include_suppressed=True)
     assert state.skill_state.get(key) == 1
     assert engine.clear_suppression(1, SUPPRESSOR)
     assert DEPENDENT in _ids(state, 1)
 
-    # B 单独失去 ⇒ A 仍在也不再产出（不可恢复）。
+    # B 单独失去 ⇒ A 仍在也不再产出（fail-closed：已失去 ⇒ 拒绝再挂）。
     assert engine.lose_skill(1, DEPENDENT)
     assert DEPENDENT not in _ids(state, 1, include_suppressed=True)
     assert state.skill_state.get(key) is None
     assert engine.attach_skill(1, DEPENDENT, source_skill_id=SOURCE) is False
-    assert DEPENDENT not in _ids(state, 1), "重新挂也不产出：失去不可恢复"
+    assert DEPENDENT not in _ids(state, 1), "重新挂也不产出：已失去 ⇒ 拒绝再挂"
+
+
+def test_suppressing_the_source_still_invalidates_the_attached_skill(monkeypatch):
+    """**源头**被失效那条路照旧：A 失效 ⇒ B 同步无效（实例与状态保留）。
+
+    与上一条合起来就是裁定的两半：持有者的座位级失效够不着它，**只有**源头 A 的
+    失效 / 失去动得了它。这里让两种记录**同时**存在，确认挡下 B 的是源头那一位
+    （``SkillSource.source_suppressed``），不是座位级谓词。
+    """
+    state, engine = _engine(monkeypatch, source_locked=False)
+    assert engine.attach_skill(1, DEPENDENT, source_skill_id=SOURCE)
+    key = instance_key(_instance(state, 1, DEPENDENT))
+    state.skill_state[key] = 1
+
+    assert engine.suppress_skills(1, SUPPRESSOR), "持有者的座位级失效照常落记录"
+    assert DEPENDENT in _ids(state, 1), "但够不着附随技能"
+
+    assert engine.suppress_skills(0, SUPPRESSOR), "A 非锁定 ⇒ 源头自己也挨得到失效"
+    assert DEPENDENT not in _ids(state, 1), "源头 A 被失效 ⇒ B 同步无效"
+    instance = _instance(state, 1, DEPENDENT, include_suppressed=True)
+    assert instance.source.source_suppressed is True
+    assert instance.source.source_owner == 0
+    assert state.skill_state.get(key) == 1, "源头失效 ≠ 失去：per-instance 状态保留"
+
+    assert engine.clear_suppression(0, SUPPRESSOR)
+    assert DEPENDENT in _ids(state, 1), "源头 A 恢复 ⇒ B 恢复"
+    assert state.skill_state.get(key) == 1
 
 
 # ---------------------------------------------------------------------------

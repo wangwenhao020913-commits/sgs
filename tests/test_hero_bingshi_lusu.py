@@ -20,12 +20,19 @@ from types import MappingProxyType
 
 import pytest
 
-from sgs.data import Identity, RuleConfig, SkillType, load_content_pack, load_heroes
+from sgs.data import (
+    Identity,
+    RuleConfig,
+    SkillType,
+    Suit,
+    load_content_pack,
+    load_heroes,
+)
 from sgs.engine import Engine
 from sgs.effects import CarrierKind, borrowed_hand_cards
 from sgs.effects.actions import _required_hand
 from sgs.resolution import Frame
-from sgs.skills import CATALOG, Hook, SkillDef
+from sgs.skills import CATALOG, JIE_TIEQI, Hook, SkillDef
 from sgs.skills import catalog as catalog_module
 from sgs.skills.hero_bingshi_lusu import (
     DIMENG,
@@ -54,7 +61,14 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from support import PassPlayer, SeatSpec, build_state, cards_of_type, deck_excluding
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_until,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 SEED = 7
@@ -572,7 +586,11 @@ def test_haoshi_may_target_with_empty_source_hand() -> None:
 
 
 def test_haoshi_attached_pool_follows_source_state() -> None:
-    """失效 / 失去 / 来源阵亡 / 到期 ⇒ 池子空（01/02 的通道，本技能只消费）。"""
+    """**源头**失效 / 失去 / 来源阵亡 / 到期 ⇒ 池子空（01/02 的通道，本技能只消费）。
+
+    持有者自己的座位级「非锁定技失效」不在其列：附随技能是**来源技能的效果**，不是持有者
+    拥有的技能，只随源头存亡（用户 2026-12-19 裁定，shan-caiwenji 票 02 §0）。
+    """
     slash = _cards("slash", 1)[0]
     state = _two_seat_state(source_hand=(slash,), turn_seat=1)
     _grant_haoshi(state)
@@ -583,8 +601,16 @@ def test_haoshi_attached_pool_follows_source_state() -> None:
     state.player(1).suppressed_skills.append(
         SkillSuppression(skill_id="test.haoshi.suppressor")
     )
-    assert borrowed_hand_cards(state, 1) == (), "目标侧的附随实例失效 ⇒ 池空"
+    assert borrowed_hand_cards(state, 1) == (slash,), (
+        "持有者的座位级失效不命中附随技能 ⇒ 池子照旧"
+    )
     state.player(1).suppressed_skills.clear()
+
+    state.player(0).suppressed_skills.append(
+        SkillSuppression(skill_id="test.haoshi.suppressor")
+    )
+    assert borrowed_hand_cards(state, 1) == (), "源头好施失效 ⇒ 附随同步无效、池空"
+    state.player(0).suppressed_skills.clear()
 
     state.player(0).lost_skills.append(HAOSHI)
     assert borrowed_hand_cards(state, 1) == (), "来源失去好施 ⇒ 附随失去"
@@ -602,6 +628,87 @@ def test_haoshi_attached_pool_follows_source_state() -> None:
     state.turn_seat = 0
     engine._sweep_attached_skills()
     assert borrowed_hand_cards(state, 1) == ()
+
+
+class _TieqiDriver(PassPlayer):
+    """座位 0 的脚本：出牌阶段对座位 1 用那张【杀】，被问【铁骑】时发动；其余最小应答。"""
+
+    def __init__(self, slash: int) -> None:
+        self.slash = slash
+
+    def respond(self, query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            for action in query.legal_actions:
+                if isinstance(action, UseCard) and action.card.card_id == self.slash:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == JIE_TIEQI:
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill) and action.skill_id == JIE_TIEQI
+            )
+        return super().respond(query)
+
+
+def test_jie_tieqi_does_not_invalidate_the_borrowed_hand() -> None:
+    """界马超【铁骑】落下的座位级「非锁定技失效」**够不着**附随好施（shan-caiwenji 票 02 §0）。
+
+    真载体、真路径：座位 0 = 界马超（手里一张【杀】）、座位 1 = 曹操（借牌者）、
+    座位 2 = 势鲁肃（【好施】的来源）；座位 3 只是陪跑（身份局最小 4 座）。牌堆第 3 张是
+    红色判定牌（摸牌阶段取走前两张、判定取到它），故【铁骑】的「失效 → 判定 → 目标决定
+    弃牌」整段走完；座位 1 不弃牌、也没有【闪】，照常掉 1 点体力。停止条件 = 这次【杀】
+    结算完且目标真的掉了血。
+
+    **判据**：失效记录落在座位 1 身上之后，``borrowed_hand_cards(1)`` 照旧非空——附随技能
+    不是曹操拥有的技能，只随源头（座位 2 的【好施】）存亡。改回旧口径（座位级失效也挡
+    ``DERIVED``）这一条立刻变红。
+    """
+    slash = _cards("slash", 1)[0]
+    borrow = _cards("slash", 2)[1]
+    judge_card = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.type == "peach" and card.suit == Suit.HEART.value
+    )
+    fillers = [
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if card_id not in (slash, borrow, judge_card)
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_machao", hand=(slash,), identity=Identity.LORD),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(
+                hero="shi_lusu",
+                hp=3,
+                hp_max=3,
+                hand=(borrow,),
+                identity=Identity.REBEL,
+            ),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=(fillers[0], fillers[1], judge_card, *fillers[2:]),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4, first_seat=0),
+    )
+    _grant_haoshi(state, holder=1, source=2)
+    assert borrowed_hand_cards(state, 1) == (borrow,), "前提：好施的池子本来开口"
+
+    engine = Engine.from_state(state, seed=SEED)
+    run_until(
+        engine,
+        [_TieqiDriver(slash), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda host: not host.stack and host.state.player(1).hp == 3,
+    )
+
+    assert [record.skill_id for record in state.player(1).suppressed_skills] == [
+        JIE_TIEQI
+    ], "前提：铁骑的座位级失效记录真的落在曹操身上"
+    assert borrowed_hand_cards(state, 1) == (borrow,), (
+        "持有者的座位级失效不命中附随技能 ⇒ 借来的手牌仍可点"
+    )
 
 
 def test_haoshi_reentry_does_not_draw_twice() -> None:
