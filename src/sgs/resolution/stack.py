@@ -71,6 +71,20 @@ class Frame:
     frame_id: int = 0
     """引擎单调分配的帧标识（真实帧从 1 起；``0`` 是"无帧 / 引擎初始化"哨兵）。"""
 
+    origin: "Frame | None" = field(default=None, repr=False, compare=False)
+    """**事件来历**：压出本帧的那一帧（`sp2-zhugeke` 票 02；`None` = 引擎级 / 帧外派发）。
+
+    它是「因此 X」类效果的**唯一结构事实**：`Engine.proximate_cause` /
+    `Engine.caused_by` 都只读这条链。三条纪律：
+
+    - **帧私有**：不进记录流（`FrameRecord` 不写它）、不进快照、不进解析缓存键
+      ⇒ 47 条金录像逐字节不变；
+    - `repr=False, compare=False`：`Frame` 的 `==` / `repr` 与加这个字段之前**逐字节相同**
+      （既有断言零影响）；
+    - **帧外派发**（阶段体帧 / `dispatch_seat_persistent` / 终局清栈）`origin=None`：
+      它们不嵌在任何结算里，"因此"在这些位置判假（fail-closed，不猜）。
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class Step:

@@ -2685,11 +2685,57 @@ class Engine:
         parent = self.stack.top if self.stack else None
         return_to = (parent.kind.value, timing.value) if parent is not None else None
         self._frame_seq += 1
-        frame = Frame(kind=kind, data=data, return_to=return_to, frame_id=self._frame_seq)
+        frame = Frame(
+            kind=kind,
+            data=data,
+            return_to=return_to,
+            frame_id=self._frame_seq,
+            # **事件来历**（sp2-zhugeke 票 02）：压出本帧的那一帧。「因此 X」类效果的唯一
+            # 结构事实，读口 = :meth:`proximate_cause` / :meth:`caused_by`。帧私有不进记录流。
+            origin=parent,
+        )
         self.stack.push(frame)
         self._frame_causes.append(self._frame_cause(frame))
         self._emit_frame("push", frame)
         return frame
+
+    # -- 事件来历（sp2-zhugeke 票 02）----------------------------------------
+
+    def frame_lineage(self, frame: Frame) -> tuple[Frame, ...]:
+        """``frame`` 的**来历链**，由近及远（不含自己）。
+
+        唯一真源 = :attr:`~sgs.resolution.stack.Frame.origin`；另两个读口
+        （:meth:`caused_by` / :meth:`proximate_cause`）都是它的投影。祖先帧在子帧活着时
+        一定还在栈上（帧是嵌套结算），故这条链解析得到的是**活着的**帧对象。
+        """
+        chain: list[Frame] = []
+        current = frame.origin
+        while current is not None:
+            chain.append(current)
+            current = current.origin
+        return tuple(chain)
+
+    def caused_by(self, frame: Frame, event: Frame | None) -> bool:
+        """`event` 是不是 `frame` 的祖先事件（= 这件事发生在**那次事件的子树**里）。
+
+        「因此**失去牌** / **摸牌**」读这一档：搬牌 / 摸牌不压帧，它们的承载帧就是判据；
+        `event is None` ⇒ 恒 ``False``（不猜）。
+        """
+        if event is None:
+            return False
+        return any(ancestor is event for ancestor in self.frame_lineage(frame))
+
+    def proximate_cause(self, frame: Frame, kind: FrameKind) -> Frame | None:
+        """``frame`` 的**最近的同类祖先事件**（"这件事的最近一次 <kind> 事件是哪个"）。
+
+        「因此**进入濒死状态**」读这一档：一次濒死的最近一次伤害必须是**我这一帧**
+        —— 这样"在本帧 `DAMAGE_DEAL` 里被别的技能插入的另一次伤害致其濒死"自然不算
+        （那一幕濒死的最近伤害是插入的那一帧）。帧外派发的承载帧返回 ``None``。
+        """
+        for ancestor in self.frame_lineage(frame):
+            if ancestor.kind is kind:
+                return ancestor
+        return None
 
     def open_phase_body_frame(self, frame: Frame) -> Frame:
         """给**不压栈**的阶段体帧一个记录流身份（只在需要展示承载时用）。

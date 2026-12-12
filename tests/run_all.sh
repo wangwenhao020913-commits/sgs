@@ -116,6 +116,7 @@ tier_patterns() {
   case "$1" in
     engine)
       # bingshi-shi-lusu 票 04–08：发动身份 / 流水线 / 取消三条核心审计也收进本档。
+      # sp2-zhugeke 票 02 / 03：事件来历链（`Frame.origin`）与单技能失效两条框架件。
       printf '%s\n' \
         'tests/test_hero_*.py' \
         'tests/test_replays.py' \
@@ -139,6 +140,8 @@ tier_patterns() {
         'tests/test_visibility_table.py' \
         'tests/test_action_contract.py' \
         'tests/test_timing*.py' \
+        'tests/test_event_origin.py' \
+        'tests/test_skill_suppression.py' \
         'tests/test_dod.py' \
         'tests/test_writeback_landing.py' \
         'tests/test_skill_authoring_docs.py' \
