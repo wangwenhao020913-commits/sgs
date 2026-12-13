@@ -78,6 +78,15 @@
 UI 套件**（纸 / 墨 / 朱 / 金；只作用于 `#table-shell` 与开局页特写面板，叠在 `style.css` 之后），
 动效时长 / 尺寸的机械断言在 `tests/test_web_static.py`。
 
+**给 `tests/test_web_static.py`（≈1.6 万行）加用例先认三种既定形状**，别从头翻：
+
+1. **页面脚本清单 / 顺序** → `_script_srcs()`（读 `index.html` 的 `<script src>`，与
+   `ui_smoke.mjs` 共用同一份清单）；
+2. **纯文本断言**（JS 里有没有这段、表里有没有这个键）→ `_strip_js_comments()` 之后
+   `re.search`；样板 = `test_the_card_category_sets_match_the_content_pack`；
+3. **真脚本行为**（跑 `core.js` / `table.js` 那几份真文件）→ `subprocess` + `tempfile` 的
+   node vm 探针，只读 JSON 读数、不截图；样板 = `_stage_card_probe` / `_notices_probe`。
+
 **四张演出覆盖层各归各的家族**（chain-death-voices 票 01 / 02 新增两张；vital-fx 票 02 再加一张；ADR-024）：
 
 | 层 | 家族 / 模块 | z-index | 生命周期 | 为什么不吃指针 |

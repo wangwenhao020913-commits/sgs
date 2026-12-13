@@ -15709,6 +15709,43 @@ def test_chouli_is_drawn_as_a_basic_card() -> None:
     assert "CARD_DELAYED_TYPES" in body, "延时锦囊那一档保持不变"
 
 
+def test_the_card_category_sets_match_the_content_pack() -> None:
+    """窗口报障①的通用护栏：`card-view.js` 的两张分类清单必须与内容包的 `category` 逐类相等。
+
+    牌面「基本 / 锦囊 / 延时锦囊 / 装备」的分类**只用于显示**，但它的真源是
+    `standard.json` 的 `category` / `delayed`；`card-view.js` 抄了一份封闭集，漏一个牌型就
+    掉进"其余一律锦囊"的兜底（【愁醴】就是这么被画成锦囊牌的）。这条把两份**逐类**对齐：
+    新牌型只要进了内容包，这里就会红，直到它在清单里露面。
+    """
+    from sgs.data import load_content_pack
+
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    basic = {
+        card_type.id
+        for card_type in pack.card_types
+        if str(getattr(card_type.category, "value", card_type.category)) == "basic"
+    }
+    delayed = {card_type.id for card_type in pack.card_types if card_type.delayed}
+    source = (STATIC_DIR / "card-view.js").read_text(encoding="utf-8")
+    body = _strip_js_comments(source)
+
+    def listed(name: str) -> set[str]:
+        block = re.search(rf"const {name} = new Set\(\[(.*?)\]\);", body, re.S)
+        assert block is not None, f"{name} 的声明形状变了"
+        return set(re.findall(r'"([a-z0-9_]+)"', block.group(1)))
+
+    drawn_basic = listed("CARD_BASIC_TYPES")
+    drawn_delayed = listed("CARD_DELAYED_TYPES")
+    assert drawn_basic == basic, (
+        "基本牌展示清单与内容包不一致："
+        f"清单多 {sorted(drawn_basic - basic)}；缺 {sorted(basic - drawn_basic)}"
+    )
+    assert drawn_delayed == delayed, (
+        "延时锦囊展示清单与内容包不一致："
+        f"清单多 {sorted(drawn_delayed - delayed)}；缺 {sorted(delayed - drawn_delayed)}"
+    )
+
+
 def test_the_record_choice_is_rendered_as_clickable_cards() -> None:
     """窗口报障⑦：【维清】② 的「取哪一条记录」直接点牌，而不是"牌 + 一排选项按钮"。
 
