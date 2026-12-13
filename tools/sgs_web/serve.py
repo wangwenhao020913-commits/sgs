@@ -132,6 +132,7 @@ from sgs_web.projection import (  # noqa: E402
     issued_manifest,
     live_tag_deltas_after,
     life_loss_events_after,
+    notices_after,
     pending_payload,
     processing_entry_faces,
     session_harvest_state,
@@ -1199,6 +1200,17 @@ class GameRegistry:
                 after=after,
                 state=session.engine.state,
                 events=session.engine.damage_prevented_events,
+            ),
+            # mo-caozhi 票 01 / FW02：**私有**的「区域中指定牌不足，获取失败」提示（F1）。
+            # 与前五条派生通道同一游标，但**按查看者过滤**：只发 `seat == human_seat` 的那几条
+            # （没有人类查看者 ⇒ 一条都不发）。它不是记录流的一部分、不进日志、不阻塞提交，
+            # 客户端按 `notice_id` 去重并 2 秒渐淡。
+            "notices": notices_after(
+                window,
+                after=after,
+                state=session.engine.state,
+                notices=session.engine.card_notices,
+                viewer=session.human_seat,
             ),
             # 显示事实（ui-live-refresh 票 02）：派生显示字段的**逐步骤**取值，与
             # `damage_events` 同姿态不进记录流。投递游标是**计数**（`display_seq`），

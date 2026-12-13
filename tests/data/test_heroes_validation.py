@@ -129,6 +129,8 @@ def test_the_table_covers_the_whole_ninth_chapter_roster():
         Kingdom.QUN: 3,
         # 08：神势力与四势力并列（标准表里 0 名，神关羽移动版在 `feng_mobile` 表）。
         Kingdom.SHEN: 0,
+        # mo-caozhi 票 01 / FW01：魔势力与五势力并列（标准表里 0 名，魔曹植在 `mo` 表）。
+        Kingdom.MO: 0,
     }
     assert {hero.id for hero in table.heroes if hero.gender is Gender.FEMALE} == {
         "zhenji",

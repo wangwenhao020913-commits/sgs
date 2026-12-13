@@ -44,6 +44,7 @@ from sgs.state import (
     FrameKind,
     GameState,
     MoveReason,
+    NamedCardRequest,
     Pass,
     SelectionSpec,
     Slot,
@@ -1122,8 +1123,10 @@ def _qinzheng(host: Any, frame: Frame) -> Any:
     - X = ``Player.used_or_played_ever``，**含**当前这一张（Q1 = A：写点就在两个全牌入口
       里，钩子派发时已经 +1）；
     - 多档同时命中时**每档各拿 1 张**（Q2 = A；X=15 拿 2 张、X=120 拿 3 张）；
-    - 牌堆里没有对应牌名的那一档**该次不发生**（Q3 = A：``take_named_card_from_deck``
-      返回 ``None``、不落记录、不消耗随机位；不洗牌堆、不取弃牌堆、不判平局）。
+    - 牌堆里没有对应牌名的那一档**该次不发生**（Q3 = A：请求返回空元组、不落记录、不消耗
+      随机位；不洗牌堆、不取弃牌堆、不判平局）。取牌走 ``Engine.request_named_cards`` 的
+      **单区**请求（``zones=(Zone.DECK,)``）——只统一"不足"的私有反馈（F1），搜索面仍是
+      纯牌堆（FW02：不许给原本只查牌堆的技能加弃牌堆兜底）。
 
     **压子帧 = 让出**（`CODING_STANDARDS.md` §3.1）：搬牌经 :meth:`Engine.move_in_frame`
     内联派发「获得牌后」钩子（【清俭】一类），它可能提问或压子帧——而
@@ -1134,8 +1137,8 @@ def _qinzheng(host: Any, frame: Frame) -> Any:
     **公告**（bug-batch 票 06 / R5-④ / Q10）：每**成功取到**一档牌就调一次
     :meth:`~sgs.engine.Engine.announce_skill` ⇒ X=120（3 / 5 / 8 三档全命中）时公告 3 次。
     判据是"可见效果发生了"，不是"这条锁定技被派发过"：X=4 一档都不命中 ⇒ 一次都不公告。
-    定位在 ``take_named_card_from_deck`` **之后**且只在返回值非 ``None`` 时（Q3 的"该档不
-    发生"没有可见效果）；游标已先落，重入跳过这一档 ⇒ 不会重复公告。
+    定位在请求**之后**且只在真取到牌时（Q3 的"该档不发生"没有可见效果）；游标已先落，
+    重入跳过这一档 ⇒ 不会重复公告。
     """
     owner = int(frame.data["skill_owner"])
     tiers = _qinzheng_tiers(host.state)
@@ -1150,10 +1153,15 @@ def _qinzheng(host: Any, frame: Frame) -> Any:
             continue
         settled.append(index)
         frame.data[_QINZHENG_SETTLED_KEY] = tuple(settled)
-        taken = host.take_named_card_from_deck(
-            frame, names=tiers[index].names, to_seat=owner
+        taken = host.request_named_cards(
+            frame,
+            NamedCardRequest(
+                names=tiers[index].names,
+                zones=(Zone.DECK,),
+                to_seat=owner,
+            ),
         )
-        if taken is not None:
+        if taken:
             # 表现层专用、不进记录流（与引擎的发动缓冲同一姿态）；测试替身没有这条入口
             # 时静默跳过（判据仍由记录流 / 状态钉住）。
             announce = getattr(host, "announce_skill", None)

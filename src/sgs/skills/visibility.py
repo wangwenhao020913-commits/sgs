@@ -408,6 +408,10 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # effect、由技能自己手写，选牌面只有 `heroPick` 弹窗渲得出来），故两条都不在本表。
     "hero.zhugezhan.zuilun": {"cards": StepVisibility.HIDDEN},
     "hero.zuoci.huashen": {"skill": StepVisibility.PUBLIC},
+    # mo-caozhi 票 01：魔曹植【黍离】的成本步（弃一张手牌 / 装备，进弃牌堆 ⇒ 公开）。
+    # 【黍离】的"选一项"与【维清】②的两问都是**手写手写段机**（住 effect），不是 `FlowStep`
+    # ⇒ 不在本表（与钟会【权计】/【排异】同一条口径）。
+    "hero.mo_caozhi.shuli": {"cost": StepVisibility.PUBLIC},
 }
 """``skill_id -> 步骤名 -> 值``（票 05 的**技能侧**表；只收 ``SkillFlow`` 的叶子步骤）。
 

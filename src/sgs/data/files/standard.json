@@ -225,6 +225,12 @@
       "subcategory": null
     },
     {
+      "id": "chouli",
+      "name": "愁醴",
+      "category": "basic",
+      "subcategory": null
+    },
+    {
       "id": "supply_shortage",
       "name": "兵粮寸断",
       "category": "trick",

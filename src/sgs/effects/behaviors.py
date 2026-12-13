@@ -319,6 +319,28 @@ class CardBehavior:
     这是**牌面事实**，故落在行为表，``engine/`` 不出现牌名分支。
     """
 
+    returns_to_hand_on_use: bool = False
+    """从**真实手牌**使用时，结算后**仍在处理区**的实体牌直接回使用者手牌（mo-caozhi 票 01）。
+
+    牌面（【愁醴】）：「从手牌使用时，回到手牌，且无法被使用直至你使用一张与之花色相同的
+    锦囊牌」。引擎读点 = :meth:`Engine.move_processing_card_to_discard`（唯一的"使用结算
+    结束后落点"），判据 = 本声明 ∧ USE 帧的 ``from_hand`` 帧戳（借来的手牌戳为假 ⇒ 不回收）。
+    回手走 `MoveReason.PUT`，**不经过弃牌堆**；紧随其后的"逐人锁"由引擎写
+    （``Player.chouli_locks``），不是本字段的一部分。
+
+    缺省 ``False`` ⇒ 其余牌名的落点一字不变。
+    """
+
+    hand_limit_exempt: bool = False
+    """这张牌**不计入手牌上限**（mo-caozhi 票 01；牌面【愁醴】"此牌不计入手牌上限"）。
+
+    读点 = :func:`sgs.effects.counts_toward_hand`（手牌计数的唯一逐张判据）：为真 ⇒ 这张牌
+    在弃牌阶段的"手牌数"里不计，故"计数 − 上限"不会因为它而要求弃牌。**仍是手牌**：
+    可以弃置、可以被取走、可以作代价，只是不占上限。
+
+    缺省 ``False`` ⇒ 其余牌名的计数一字不变。
+    """
+
     @property
     def count_key(self) -> str:
         """本回合次数计数的键：行为表声明的共用键，缺省 = 牌型 id（M5-02）。"""
@@ -611,6 +633,27 @@ CARD_BEHAVIORS: dict[str, CardBehavior] = {
         ),
         use_limit=UseLimit(rated=1, count_key=WINE_COUNT_KEY),
         effects=(CallOp("resolve_wine"),),
+    ),
+    # 愁醴（mo-caozhi 票 01 / FW03；用户裁定 D2–D5）：**独立的基本牌**，效果与【酒】**同一
+    # 份实现**——主动使用与濒死自救共用「本回合一次」的同一个计数键，濒死自救不占主动次数、
+    # 也不留下加伤。与【酒】的差别只有牌面事实的两条：不计入手牌上限、从真实手牌使用后
+    # 回手（回手与逐人锁由引擎在处理区收尾时写，见 ``Engine.move_processing_card_to_discard``）。
+    #
+    # **不是【酒】的别名**：按牌名找【酒】的效果（如【酒诗】的"视为使用一张【酒】"）不该
+    # 无条件匹配它，故这里是独立牌型、独立牌名，只是复用同一个 op 与计数键。
+    "chouli": CardBehavior(
+        card_type_id="chouli",
+        use_timings=(_PLAY_PHASE, _NEAR_DEATH),
+        target_rule=TargetRule(
+            rated_targets=1,
+            includes_self=True,
+            self_only=True,
+            near_death_self_only=True,
+        ),
+        use_limit=UseLimit(rated=1, count_key=WINE_COUNT_KEY),
+        effects=(CallOp("resolve_wine"),),
+        returns_to_hand_on_use=True,
+        hand_limit_exempt=True,
     ),
     # 军争三张需询问 / 判定的牌：火攻 / 铁索 / 兵粮。
     # 火攻（M5-06 / D10 / §5.1.4）：目标须**有手牌**（第 0 层 target filter），**可指定自己**；

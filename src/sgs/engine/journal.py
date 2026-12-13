@@ -30,6 +30,7 @@ from sgs.state import (
     PindianDelta,
     FlippedChangeDelta,
     DeckRevealDelta,
+    CardsCreatedDelta,
     DeckShuffleDelta,
     Delta,
     FrameKind,
@@ -348,6 +349,13 @@ class DeckShuffleRecord(DeckShuffleDelta):
     depth: int
 
 
+class CardsCreatedRecord(CardsCreatedDelta):
+    kind: Literal["delta"] = "delta"
+    seq: int
+    frame_id: int
+    depth: int
+
+
 class CardRevealRecord(CardRevealDelta):
     """一张手牌成为公开事实（M5-06）：【火攻】亮出的那一张，牌仍留在手里。
 
@@ -438,6 +446,7 @@ DeltaRecord = Annotated[
     | ShowEventRecord
     | PindianRecord
     | DeckShuffleRecord
+    | CardsCreatedRecord
     | IdentityDealRecord
     | IdentityRevealRecord
     | SkillGainRecord
@@ -586,6 +595,8 @@ def wrap_delta(delta: Delta, *, seq: int, frame_id: int, depth: int) -> DeltaRec
         return ShowEventRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, PindianDelta):
         return PindianRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
+    if isinstance(delta, CardsCreatedDelta):
+        return CardsCreatedRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, IdentityDealDelta):
         return IdentityDealRecord(seq=seq, frame_id=frame_id, depth=depth, **payload)
     if isinstance(delta, IdentityRevealDelta):

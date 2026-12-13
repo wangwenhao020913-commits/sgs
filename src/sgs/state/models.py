@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Any
@@ -29,6 +29,7 @@ __all__ = [
     "DAMAGE_REWRITTEN_KEY",
     "ENGINE_LEVEL_FACT_CLASSES",
     "CardTag",
+    "FIRST_TRICK_RECORD_KEY",
     "FactKind",
     "FrameKind",
     "GameState",
@@ -40,6 +41,7 @@ __all__ = [
     "PINDIAN_RESULTS_KEY",
     "Marker",
     "MoveReason",
+    "NamedCardRequest",
     "PUBLIC_SURFACE_RECENT_LIMIT",
     "Phase",
     "Player",
@@ -372,6 +374,37 @@ dataclass 的位置构造与冻结语义，字段形状仍在 ``models`` 一处�
 """
 
 
+@dataclass(frozen=True, slots=True)
+class NamedCardRequest:
+    """一次「从共享区里按牌名（可再按花色）取 ``count`` 张」的**请求**（mo-caozhi 票 01 / FW02）。
+
+    技能层对"指定牌"的唯一声明面：``Engine.request_named_cards`` 按 ``zones`` 的次序逐张
+    检索，返回**实际成功**的那几张；实得不足时由引擎发一条**私有**反馈（F1
+    「区域中指定牌不足，获取失败」，只给 ``to_seat`` 看）。七个既有调用点（骆统【勤政】/
+    谋田豫【扬师】/ 谋邓艾选项 2 / 鲍信【双怀】/ 蒋琬【锦帆】③ / 【谦冲】/ 【酒诗】两级）
+    与【黍离】/ 幽思境奖励都从这里走，于是"不足"只有一个判据处、一条反馈。
+
+    - ``names`` = **牌面名**集合（``CardRef.name``，不是牌型 id：传 ``"slash"`` 一张都
+      匹配不上，实机报障过）；空集合 = 没有候选。
+    - ``suits`` = 花色白名单（:class:`~sgs.data.Suit` 的值）；空 = 不收窄。两个区域**同一条**
+      闸门——弃牌堆侧的检索原语本身没有花色形参（历史形状），请求对象把这条判据补在统一
+      入口里。
+    - ``zones`` = 检索**次序**：``(DECK, DISCARD)`` = "牌堆优先、缺额弃牌堆补"；只给
+      ``(DECK,)`` 的技能**不会**因此多出弃牌堆兜底（用户裁定 FW02「不许」）。
+    - ``count`` = 这次想要几张；``<= 0`` 或空 ``names`` ⇒ 空请求（不检索、不发反馈）。
+    - ``to_seat`` = 接收者（也是那条私有反馈的唯一观察者）。
+
+    冻结值类型（与 :class:`ZoneRef` 同一姿态）：它不是记录模型、不进记录流，故不挂
+    pydantic；``zones`` 用元组（确定性要求，禁 ``set`` 迭代序）。
+    """
+
+    names: Collection[str]
+    to_seat: int
+    suits: Collection[str] = ()
+    zones: tuple[Zone, ...] = (Zone.DECK, Zone.DISCARD)
+    count: int = 1
+
+
 class MoveReason(str, Enum):
     """**来源**：牌实例移动到当前区域的操作原因（票 08 §4）。
 
@@ -465,6 +498,17 @@ LIFE_DECREASE_DAMAGE_KEY = "life_decrease_from_damage"
 
 缺省（没有这个键）= 真正意义上的「失去体力」：【苦肉】/【反间】这类技能自己压的帧。
 帧私有载荷不进记录流，故这条判据不改变任何金录像的字节。
+"""
+
+FIRST_TRICK_RECORD_KEY = "first_trick_record"
+"""``USE`` 帧私有槽名：**这一次使用刚登记了一条【维清】首张记录**（mo-caozhi 票 01）。
+
+值 = ``(uid, card_id)``。写入点 = :meth:`~sgs.engine.Engine.note_use_completed`（由
+``steps.use_after_end`` 在派发 ``RESOLVE_AFTER_END`` **之前**调用），读取点 = 【维清】①
+的 ``RESOLVE_AFTER_END`` 钩子——多个拥有者读的是**同一条**事件事实，不让第一个钩子独占。
+
+它**不是**记录流的一部分（帧私有载荷不进记录流）：回放按同一串动作重跑引擎即可重建，
+既有金录像逐字节不变。
 """
 
 DAMAGE_REWRITTEN_KEY = "damage_rewritten"
@@ -800,6 +844,44 @@ class Player(BaseModel):
     **只影响下一张【杀】**：那张【杀】被使用时整笔兑现并清零（无论中不中），不留给再下一张。
     缺省 ``0`` ⇒ 旧录像 / 旧构造的 ``wine_active=True`` 仍按"一口"读（见 ``start_use`` 的
     兼容分支）。"""
+    chouli_locks: tuple[int, ...] = ()
+    """**【愁醴】禁用名单**：这个座位不能**主动使用**的实体牌 id（mo-caozhi 票 01 / FW03）。
+
+    牌面（用户裁定 D5 / 「禁用的寿命」）：从手牌使用【愁醴】结算后回手并**加锁**；直到该
+    使用者**实际使用一张与之花色相同的锦囊牌**才解除，或这张牌**进入手牌区和处理区之外
+    的任一区域**时立即清除（对所有座位）。锁是「实体牌 ID × 使用者」的二维事实，故记在
+    座位身上、读点按座位过滤——挂在牌上的标签（:class:`CardTagType`）是"这张牌如何"，
+    表达不了"对谁禁用"。
+
+    写入口三个，都在引擎侧（不进技能）：``Engine.lock_chouli``（回手时加）、
+    ``Engine.unlock_chouli_suit``（同花色锦囊使用时按人解）、``Engine._clear_chouli_locks_of``
+    （牌离开手牌 / 处理区时对全部座位清）。读点 = :func:`sgs.effects.check_forbidden`
+    （原用途候选闸门；转化为素材**不**经过它 ⇒ D3）。**不发 delta**：与 ``wine_active``
+    同姿态，回放按同一串动作重跑即可重建。
+    """
+    in_realm: bool = False
+    """「幽思境」是否在此座位身上（mo-caozhi 票 01 / FW05）。
+
+    **引擎持有**：不随【式微】失去 / 失效消失（用户裁定 B5 / FW05），只在拥有者**下一次
+    实际翻面**时退出（含翻回正面与跳过回合时的自动翻回，写入点 = :meth:`Engine.set_flipped`，
+    **先**清境**再**派发 ``STATE_FLIPPED`` 钩子——先退出、后摸牌）。回合末收益在
+    :meth:`Engine._turn_end` 之前按 E1–E8 结算。
+    **不发 delta、不进投影**：状态条与徽标由 ``sgs_web.projection`` 现算；回放按同一串
+    动作重跑即可重建。
+    """
+    club_use_exempt: bool = False
+    """**本回合**使用♣牌无距离与次数限制（mo-caozhi 票 01；【维清】②的修饰段）。
+
+    用户裁定 A5：翻面后获得**本回合独立持续标签**——随后失去技能 / 技能失效**不撤销**，
+    实际回合结束清理。故它和 ``zhaxiang_active`` 一样记在**座位**上而不挂在技能实例的
+    修饰器链上（挂在实例上的修饰器会随技能失去一起消失）。
+
+    读点两处，都在 :mod:`sgs.effects.actions`：``check_count``（次数上限豁免）与
+    ``check_targets``（距离 / 攻击范围豁免），判据 = 本字段 ∧ ``card.suit == "club"``。
+    **不含禁用**：被锁的【愁醴】仍不能主动使用（用户裁定 A5「禁用照查」）。
+    清理点 = :meth:`Engine._clear_turn_effects`（作用域 ``TURN``，对所有座位逐个清）。
+    **不发 delta、不进投影**：回放按同一串动作重跑即可重建。
+    """
     sealed_zones: tuple[str, ...] = ()
     """被**废除（封印）**的**槽位**（lei-batch 票 02 立、lukang-mobile 票 03 改成逐槽）。
 
@@ -1846,6 +1928,8 @@ _DELTA_SUBJECT_FIELD: dict[str, str | _DeltaSubject] = {
     "show": "seat",
     "pindian": "targets",
     "deck_shuffle": _DeltaSubject.NONE,
+    # 创建实体牌（mo-caozhi 票 01 的【愁醴】注入）：无归属主体，落点区是公共牌堆。
+    "cards_created": _DeltaSubject.NONE,
     "identity_deal": "seat",
     "identity_reveal": "seat",
     "skill_gain": "seat",
@@ -1925,6 +2009,9 @@ ENGINE_LEVEL_FACT_CLASSES: frozenset[str] = frozenset(
     {
         "delta:armor_change",
         "delta:card_event",
+        # mo-caozhi 票 01：开局**凭空创建**的实体牌（【愁醴】注入）——引擎级事实（无角色主体、
+        # 无起因），与 `deck_shuffle` / `identity_deal` 同一条口径。
+        "delta:cards_created",
         "delta:charge_point",
         "delta:card_reveal",
         "delta:chained_change",
@@ -2167,6 +2254,79 @@ class GameState(BaseModel):
     布尔而非计数：一次 ``_step`` 里多批黑牌入弃牌堆只解除一轮（到期与批数无关）。
     **不发 delta、不进投影**：它只是"下一步该做一次到期检查"的便签。
     """
+
+    turn_discard_log: list[tuple[int, str]] = Field(default_factory=list)
+    """**本回合**进入弃牌堆的逐牌记录：``(card_id, 原因)``，按发生序（mo-caozhi 票 01 / FW05）。
+
+    原因只有两档（用户裁定 E4）：``"use"`` = 这张牌**作为本次使用 / 打出的牌本体或它的
+    转化素材**进了弃牌堆；``"other"`` = 其余一切来源（弃置 / 重铸 / 判定牌 / 拼点 / 死亡
+    清理 / 被转化打出时当素材……）。
+
+    **为什么不读 ``MoveReason``**：使用与打出的收尾都用 ``MoveReason.USE``（
+    ``move_processing_card_to_discard`` / ``move_played_card_to_discard``），只看枚举会把
+    打出当成使用；而外层在结算【过河拆桥】时被拆掉的锦囊同样带 ``USE`` 之外的 reason，
+    却绝不能被算成"因使用入弃"。故判据落在**帧类型 + 这张牌是不是本次的牌**上
+    （``Engine._discard_cause``），与 reason 无关。
+
+    读方只有一处：幽思境首段（E1–E4）。**同一 ``card_id`` 以最后一条为准**（E2：同回合
+    多次入弃只认最后一次）。复位点 = 下一个真实回合的 ``TURN_START``（与
+    ``discard_suits_this_turn`` 同一处）；额外回合单独记。**不发 delta、不进投影**：
+    回放按同一串动作重跑即可重建。
+    """
+
+    def note_discard_cause(self, card_ids: Iterable[int], cause: str) -> None:
+        """记下这一批牌**进入弃牌堆的原因**（:attr:`turn_discard_log` 的唯一写入口）。
+
+        追加而非覆盖：读取时取**该卡最后一次**的条目（E2），这样"先因使用入弃、又被
+        拿回来、再弃置"与反方向都不会读到陈旧的那一条。
+        """
+        for card_id in card_ids:
+            self.turn_discard_log.append((int(card_id), cause))
+
+    def last_discard_cause(self, card_id: int) -> str | None:
+        """``card_id`` 本回合**最后一次**进弃牌堆的原因；本回合没进过 ⇒ ``None``。"""
+        for entry_id, cause in reversed(self.turn_discard_log):
+            if entry_id == int(card_id):
+                return cause
+        return None
+
+    chouli_injected: bool = False
+    """【愁醴】的四张实体牌**已注入**本局（mo-caozhi 票 01 / FW03；用户裁定 D6）。
+
+    整局只加一组：注入点是 ``Engine._start``（= ``GAME_START``，初始手牌发完之后、第一个
+    回合之前），之后**阵亡不撤牌、读档不再加**。**不发 delta、不进投影**：注入本身由
+    ``Engine`` 在同一个确定性位置重跑（回放按同一条元数据重开一局即可重建）。
+    """
+
+    weiqing_records: list[tuple[int, int]] = Field(default_factory=list)
+    """【维清】的**首张记录**：``(角色 uid, 实体牌 card_id)``，按登记序（mo-caozhi 票 01 / FW04）。
+
+    每名角色**整局至多一条**（用户裁定 A1）；以 :attr:`Player.uid` 为键（座位交换后仍认得出
+    是谁），值恒为实体牌 id。登记点是**整次使用结算完成**时（``RESOLVE_AFTER_END``）——
+    由引擎写、与技能是否有效无关（A2：无技能 / 失效 / 已失去时照常记，恢复或后获可查旧记录、
+    无追补）。**不替换同名牌、不因牌离开弃牌堆而删**（A4：使用者阵亡仍保留）。
+    **不进记录流**：回放按同一串动作重跑即可重建；读取方（【维清】②的选项面与网页徽标）
+    只读当前状态。
+    """
+
+    def note_weiqing_record(self, uid: int, card_id: int) -> bool:
+        """登记一条首张记录；``True`` = 这次**真的新增**了一条（已登记过 ⇒ ``False``）。
+
+        "每名角色整局至多一条"的唯一判据就在这里：先到先得，后来的同人使用**不覆盖**
+        （A1 / T02「同一角色再次使用不覆盖」）。
+        """
+        uid = int(uid)
+        if any(existing == uid for existing, _ in self.weiqing_records):
+            return False
+        self.weiqing_records.append((uid, int(card_id)))
+        return True
+
+    def weiqing_record_of(self, uid: int) -> int | None:
+        """这个角色登记的那张实体牌 id；没有记录 ⇒ ``None``。"""
+        for existing, card_id in self.weiqing_records:
+            if existing == int(uid):
+                return card_id
+        return None
 
     virtual_id_seq: int = 0
     """**按局**的虚拟牌 id 计数器（feng-guanyu 票 03；【单骑】的"全集转化"来源无上界）。

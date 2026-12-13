@@ -1077,6 +1077,9 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 .kingdom.shu { background: #9c2b1b; }
 .kingdom.wu { background: #1d6b3a; }
 .kingdom.qun { background: #6b5b4b; }
+/* 魔势力（mo-caozhi 票 01 / FW01；用户裁定 F6 指定紫 `#783FA4`）。神没有专用色是历史
+   现状（落到上面那条兜底），魔这一条是**显式**要求，不是新色板。 */
+.kingdom.mo { background: #783fa4; }
 .kingdom:empty { display: none; }
 .seat .hero-name {
   flex: 1 1 auto; min-width: 0;
@@ -1941,6 +1944,24 @@ button.mini-slot { cursor: pointer; }
   overflow: hidden;
 }
 .promptbar .prompt-main { flex: 1 1 auto; min-width: 0; overflow-y: auto; }
+/* mo-caozhi 票 01 / FW02 / F1：**私有**的「区域中指定牌不足，获取失败」瞬时提示。
+ * 锚在提示条**上方**：`.hand-area` 自己就是 `position: relative` 的 column flex，提示条是它的
+ * 首个子项 ⇒ 本节点绝对定位到 `.hand-area` 的顶沿再整体上移自身高度，就正好贴在提示条上沿。
+ * 出现 / 消失都不参与布局（不挤动手牌区），`pointer-events: none` 保证不挡点击。
+ * 只改 `opacity`：`.show` = 可见，`.fade` = 渐淡（时长与 `notices.js:NOTICE_FADE_MS` 同值）。 */
+.prompt-notice {
+  position: absolute; left: 0; right: 0; top: 0;
+  transform: translateY(-100%);
+  margin: 0; padding: calc(2 * var(--dsu)) calc(9 * var(--dsu));
+  font-size: calc(12 * var(--dsu)); font-weight: 600; line-height: 1.2;
+  color: #b3261e; text-align: center;
+  background: rgba(255, 253, 247, .92);
+  border: 1px solid rgba(179, 38, 30, .35); border-radius: 10px;
+  opacity: 0; transition: opacity .35s ease;
+  pointer-events: none; z-index: 12;
+}
+.prompt-notice.show { opacity: 1; }
+.prompt-notice.fade { opacity: 0; }
 .promptbar .prompt { margin: 0; font-size: calc(13 * var(--dsu)); font-weight: 600; }
 .promptbar .hint { margin: 0; font-size: calc(11 * var(--dsu)); }
 .promptbar .options {

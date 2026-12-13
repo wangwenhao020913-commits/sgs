@@ -36,7 +36,7 @@ import argparse
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]  # SGS/
@@ -106,7 +106,7 @@ AWAKENED_VARIANTS: frozenset[str] = frozenset({"觉醒前", "觉醒后"})
 DONE_MARKERS: tuple[str, ...] = ("√", "✓", "✅")
 """用户给"这个武将填完了"打的角标（``神姜维√``）——匹配前去掉。"""
 
-CATEGORIES: tuple[str, ...] = ("阵亡", "胜利")
+CATEGORIES: tuple[str, ...] = ("阵亡", "胜利", "愁醴", "幽思境")
 """非技能语音的类别目录：文件名里的"技能段"是它们时，落到 ``voice/<类别>/``。
 
 它们不属于任何一条技能，所以不查武将数据里的技能表，直接按类别匹配。
@@ -155,6 +155,13 @@ def load_heroes() -> list[dict]:
     return heroes
 
 
+ENDING = re.compile(r"^(?P<hero>[^_]+)(?:_(?P<skin>[^_]+))?_(?P<ending>阵亡|胜利)\.mp3$")
+"""无编号的结局语音：``<武将>_[<皮肤>_]阵亡|胜利.mp3``（mo-caozhi 票 01 / §0 G）。
+
+两套来源（有无皮肤段）都收 —— 文件落点由 ``plan_for`` 按"同一类别两条"处理，
+**不在这里推断先后**（§0 G 明说不能仅由有无「情逆万古」前缀推断）。
+"""
+
 SKIN = re.compile(
     r"^(?P<hero>[^_]+)_(?P<skin>[^_]+)_(?P<skill>[^_]+)_(?P<index>\d+)"
     r"(?: \([^()]*\))?(?:_160CBR)?\.mp3$"
@@ -199,6 +206,32 @@ def _folder_hero_name(name: str) -> str:
     return cleaned
 
 
+FOLDER_INDEX_VARIANTS: dict[tuple[str, str], dict[int, str]] = {
+    # **序号决定变体目录**（mo-caozhi 票 01 / §0 G 的分组表）：素材目录的整段录音只有
+    # 序号、没有标签段，故分组只能在这里按 `(武将显示名, 类别/技能名)` 定。
+    # 键里的中文是**素材盘上的目录/类别名**，与 `VARIANTS` 那张按全限定技能 id 的表分开——
+    # 那张只服务 `skill_audio` 旧盘通道，这张只服务武将素材目录通道。
+    ("魔曹植", "维清"): {5: "境内", 6: "境内", 7: "境内", 8: "境内", 9: "境内", 10: "境内"},
+    ("魔曹植", "式微"): {3: "境内", 4: "境内"},
+    ("魔曹植", "黍离"): {5: "境内", 6: "境内", 7: "境内", 8: "境内"},
+    ("魔曹植", "愁醴"): {3: "境内", 4: "境内"},
+}
+"""按**序号**分组的素材目录台词（`voice/<类别>/境内/`）；不在表里的序号平铺。"""
+
+
+def _with_folder_variants(
+    hero_name: str, key: str, rows: list[FolderLine]
+) -> list[FolderLine]:
+    """把 :data:`FOLDER_INDEX_VARIANTS` 落到这一格的每一行上（其余原样返回）。"""
+    variants = FOLDER_INDEX_VARIANTS.get((hero_name, key))
+    if not variants:
+        return rows
+    return [
+        replace(row, variant=variants[row.index]) if row.index in variants else row
+        for row in rows
+    ]
+
+
 def scan_hero_folders(root: Path) -> dict[str, dict[str, list[FolderLine]]]:
     """武将素材目录 → ``{武将 casefold: {技能: [FolderLine]}}``。
 
@@ -213,21 +246,28 @@ def scan_hero_folders(root: Path) -> dict[str, dict[str, list[FolderLine]]]:
     table: dict[str, dict[str, list[FolderLine]]] = {}
     if not root.is_dir():
         return table
+    hero_dirs: list[Path] = []
     for pack_dir in sorted(root.iterdir()):
         if not pack_dir.is_dir():
             continue
         for hero_dir in sorted(pack_dir.iterdir()):
-            lines_dir = hero_dir / HERO_LINES_DIR
-            if not hero_dir.is_dir() or not lines_dir.is_dir():
+            # 包装一层：``<素材盘>/<包>/<武将>√/台词/``（绝大多数）。
+            if (hero_dir / HERO_LINES_DIR).is_dir():
+                hero_dirs.append(hero_dir)
+    for hero_dir in sorted(root.iterdir()):
+        # **根目录直放**（mo-caozhi 票 01 / §0 G）：``<素材盘>/<武将>/台词/``。后扫，
+        # 故包目录里同名的武将目录先占位；这里只补"盘上一处都没有"的那一档。
+        if hero_dir.is_dir() and (hero_dir / HERO_LINES_DIR).is_dir():
+            hero_dirs.append(hero_dir)
+    for hero_dir in hero_dirs:
+        hero_key = _folder_hero_name(hero_dir.name).casefold()
+        if not hero_key:
+            continue
+        for path in sorted((hero_dir / HERO_LINES_DIR).glob("*.mp3")):
+            line = _folder_line(path)
+            if line is None:
                 continue
-            hero_key = _folder_hero_name(hero_dir.name).casefold()
-            if not hero_key:
-                continue
-            for path in sorted(lines_dir.glob("*.mp3")):
-                line = _folder_line(path)
-                if line is None:
-                    continue
-                table.setdefault(hero_key, {}).setdefault(line.skill, []).append(line)
+            table.setdefault(hero_key, {}).setdefault(line.skill, []).append(line)
     return table
 
 
@@ -246,7 +286,29 @@ def _folder_line(path: Path) -> FolderLine | None:
         )
     matched = RECORDED.match(path.name)
     if matched is None:
-        return None
+        # 皮肤段（mo-caozhi 票 01 / §0 G）：``<武将>_<皮肤>_<类别>_<两位编号>.mp3``
+        # （``魔曹植_情逆万古_愁醴_01.mp3``）。判据用既有的 :data:`SKIN`（素材盘旧盘那边
+        # 早就在用同一条命名）；只收**类别**是技能名的那一档，皮肤段本身不参与归属。
+        matched = SKIN.match(path.name)
+        if matched is not None:
+            return FolderLine(
+                skill=matched.group("skill"),
+                index=int(matched.group("index")),
+                path=path,
+            )
+        # 无编号的结局语音（``魔曹植_阵亡.mp3`` / ``魔曹植_情逆万古_胜利.mp3``，§0 G 的
+        # 「其余 4 个无编号文件」）：类别就是 阵亡 / 胜利，序号恒 0。
+        ending = ENDING.match(path.name)
+        if ending is None:
+            return None
+        # 两套来源（无皮肤段的 / 带皮肤段的）**都要留**：落点文件名带序号，故序号必须
+        # 互异，否则后一条会覆盖前一条（§0 G 明令不许互相覆盖）。序号只用来分槽，
+        # **不表达先后**——两条都进同一个 `voice/<类别>/`，播放时按种子确定性选一。
+        return FolderLine(
+            skill=ending.group("ending"),
+            index=1 if ending.group("skin") else 0,
+            path=path,
+        )
     tag = matched.group("tag")
     return FolderLine(
         skill=matched.group("skill"),
@@ -311,7 +373,7 @@ def plan_for(
             for _label, hero_key in candidates:
                 rows = (folder_source.get(hero_key.casefold()) or {}).get(key)
                 if rows:
-                    return list(rows)
+                    return _with_folder_variants(name, key, list(rows))
             return []
 
         def folder_plans(key: str, rows: list[FolderLine]) -> list[Plan]:

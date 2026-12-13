@@ -582,6 +582,9 @@ EXPECTED_PACK_ORDER: tuple[str, ...] = (
     "sp2_mobile",
     # jie-lin-batch 票 01：界限突破-林包·移动版（界曹丕移动版）——同样追加在末位。
     "jie_lin_mobile",
+    # mo-caozhi 票 01 / FW01：新开 `mo` 包（魔曹植，魔势力）——同样追加在**末位**
+    # （既有包的并集位置不变 ⇒ 固定种子配将结果与 47 条金录像不动）。
+    "mo",
 )
 """扩展武将包的**装载序快照**（`sgs.data.loader:HERO_SUPPLEMENT_PACK_IDS`，全仓唯一一处）。
 

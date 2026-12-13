@@ -51,7 +51,7 @@ from sgs.effects import (
     check_targets,
 )
 from sgs.resolution import Tag, add_tag
-from sgs.state import GameState, Zone
+from sgs.state import GameState, NamedCardRequest, Zone
 from sgs.timing import Timing
 
 from .catalog import (
@@ -284,8 +284,9 @@ def _jinfan_gain(host: Any, frame: Any) -> Any:
     """强制段：对**每一张**离开的铃各检索一张同花色的牌（Q3A：逐张）。
 
     - 花色取**那一张牌自己**的（一次搬两张不同花色 ⇒ 两次检索、两种花色）；
-    - 无该花色 ⇒ 该次不发生（``take_named_card_from_deck`` 返回 ``None``：不洗牌、不取
-      弃牌堆、不耗随机位、不判平局——G10 / Q4A）；
+    - 无该花色 ⇒ 该次不发生（请求返回空元组：不洗牌、不取弃牌堆、不耗随机位、不判平局——
+      G10 / Q4A）；FW02 起顺手发一条私有的「区域中指定牌不足，获取失败」（F1，只给本人看、
+      不进记录流），搜索面仍是纯牌堆（``zones=(Zone.DECK,)``）；
     - 游标在取牌**之前**落；一张取完还有下一张时 ``return "stay"``，让这一次"获得牌"
       压出的子帧先结算（先例 = 骆统【勤政】逐档取牌）。
 
@@ -313,13 +314,16 @@ def _jinfan_gain(host: Any, frame: Any) -> Any:
             continue
         # 先落游标再取：入口不幂等（每次调用抽一次签、搬一张牌），重入不能重抽。
         gained.append(card_id)
-        gained_card = host.take_named_card_from_deck(
+        gained_cards = host.request_named_cards(
             frame,
-            names=_any_card_names(host.state),
-            suits=(card.suit,),
-            to_seat=owner,
+            NamedCardRequest(
+                names=_any_card_names(host.state),
+                suits=(card.suit,),
+                zones=(Zone.DECK,),
+                to_seat=owner,
+            ),
         )
-        if gained_card is not None:
+        if gained_cards:
             # 真取到才算一次可见效果（无该花色 ⇒ 不出声）。墨字 / 语音由前端按事件播。
             announcer = getattr(host, "announce_skill", None)
             if announcer is not None:

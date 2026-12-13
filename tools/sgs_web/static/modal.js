@@ -243,6 +243,10 @@ function isWatchChoiceStep(pending) {
   if (!pending || pending.kind !== "SELECT_OPTION") return false;
   if (!Array.isArray(pending.revealed) || !pending.revealed.length) return false;
   if (pending.option_seats && Object.keys(pending.option_seats).length) return false;
+  // mo-caozhi 票 01 /【维清】②：选项**各自绑着一张牌**（`option_cards`）⇒ 牌就是按钮。
+  // 这一档一律进弹窗：牌面尺寸是 114×161，塞回固定高的提示条会被裁掉；**只有一张记录时也
+  // 走弹窗**（否则"单选项确认"那条早退会把它拽回提示条）。
+  if (typeof optionCardChoices === "function" && optionCardChoices(pending)) return true;
   // zhugejin-sp-mou 票 05（验收窗口③ 报障）：**单选项确认**（唯一选项 + 放弃）不算这一档。
   // 【缓释】第 ③ 问就是它：`revealed` 是**自己手里**那张被挑中的牌，不是"看着一堆牌选一项"
   // ——牌面由牌桌承担（`card-face.js:cardFace` 按 `revealed` 高亮那张手牌），出口仍是

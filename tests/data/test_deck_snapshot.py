@@ -501,8 +501,10 @@ def test_the_military_card_types_carry_the_rule_book_faces():
     }
 
     assert actual == MILITARY_CARD_TYPES
-    assert len(pack.card_types) == 43
-    assert len({card_type.name for card_type in pack.card_types}) == 43, "牌名全局唯一"
+    # 44 = 43 个有牌堆载体的牌名（标准 32 + 军争 11）+ 【愁醴】（mo-caozhi 票 01 / FW03：
+    # 开局由引擎注入、不进任何牌堆模板，故上面的牌堆断言一条不动）。
+    assert len(pack.card_types) == 44
+    assert len({card_type.name for card_type in pack.card_types}) == 44, "牌名全局唯一"
 
 
 # ---------------------------------------------------------------------------

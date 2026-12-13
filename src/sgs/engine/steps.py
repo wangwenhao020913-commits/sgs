@@ -788,6 +788,10 @@ def use_after_end(host: FrameHost, frame: Frame) -> Control:
                 return close_control
         frame.data["after_end_done"] = True
     if not frame.data.get("after_end_emitted"):
+        # 【维清】的首张记录（mo-caozhi 票 01 / FW04）：**整次使用结算完成**的那一刻采集，
+        # 且排在派发之前——故任何一条挂在这条时机上的钩子都读得到"本次新登记"这条事件
+        # 事实（帧私有 ``FIRST_TRICK_RECORD_KEY``）。与技能是否有效无关（用户裁定 A2）。
+        host.note_use_completed(frame)
         emit_control = _emit(
             host,
             frame,

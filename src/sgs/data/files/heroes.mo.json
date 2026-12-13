@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "pack_id": "mo",
+  "heroes": [
+    {
+      "id": "mo_caozhi",
+      "name": "魔曹植",
+      "true_name": "曹植",
+      "kingdom": "mo",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "mo",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "weiqing",
+          "name": "维清",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shiwei",
+          "name": "式微",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "shuli",
+          "name": "黍离",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

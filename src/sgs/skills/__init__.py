@@ -886,8 +886,26 @@ from .zhengsu import (  # noqa: E402  （末尾 re-export 是刻意的）
     note_use as zhengsu_note_use,
     zhengsu_markers,
 )
+# 魔·魔曹植（mo-caozhi 票 01 / FW04 / FW05）：接入层的座位标签「式微：X/7」读
+# `mo_shiwei_progress`（三段进度位，住技能实例的 `skill_state`），**必须**经本入口导出
+# ——`tools/sgs_web/` 不许深层导入引擎实现（`tests/test_dod_m4.py`）。先例 =
+# `hero_sp12` 的 `qianchong_chosen_type` / `shangjian_lost_count`。
+from .hero_mo_caozhi import (  # noqa: E402  （末尾 re-export 是刻意的）
+    MO_CHOULI_VOICE_ID,
+    MO_SHIWEI,
+    MO_SHULI,
+    MO_WEIQING,
+    MO_YOUSIJING_VOICE_ID,
+    mo_shiwei_progress,
+)
 
 __all__ += (
+    "MO_CHOULI_VOICE_ID",
+    "MO_YOUSIJING_VOICE_ID",
+    "MO_SHIWEI",
+    "MO_SHULI",
+    "MO_WEIQING",
+    "mo_shiwei_progress",
     "zhengsu_impossible",
     "zhengsu_markers",
     "zhengsu_note_discard",

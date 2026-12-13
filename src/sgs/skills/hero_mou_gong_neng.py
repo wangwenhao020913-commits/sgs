@@ -60,6 +60,7 @@ from sgs.state import (
     FrameKind,
     GameState,
     MoveReason,
+    NamedCardRequest,
     Pass,
     RejudgeSource,
     SelectionSpec,
@@ -1854,13 +1855,22 @@ def _mou_deng_strip(host: Any, frame: Frame) -> Any:
 
 
 def _mou_deng_slash(host: Any, frame: Frame) -> Any:
-    """选项 2：从**牌堆**中获得一张【杀】（无候选 ⇒ 该次不发生：不洗牌堆、不判平局）。"""
+    """选项 2：从**牌堆**中获得一张【杀】（无候选 ⇒ 该次不发生：不洗牌堆、不判平局）。
+
+    取牌走 ``Engine.request_named_cards`` 的**单区**请求（FW02）：只统一"不足"的私有反馈
+    （F1，只给本人看、不进记录流），搜索面仍是纯牌堆（不加弃牌堆兜底）。
+    """
     if frame.data.get(_DENG_DECK_DONE):
         return None
     owner = int(frame.data["skill_owner"])
     frame.data[_DENG_DECK_DONE] = True
-    host.take_named_card_from_deck(
-        frame, names=_slash_card_names(host.state), to_seat=owner
+    host.request_named_cards(
+        frame,
+        NamedCardRequest(
+            names=_slash_card_names(host.state),
+            zones=(Zone.DECK,),
+            to_seat=owner,
+        ),
     )
     return None
 

@@ -45,6 +45,7 @@ _bootstrap()
 from sgs.data import Identity, RuleConfig, load_content_pack  # noqa: E402
 from sgs.engine import (  # noqa: E402
     CardEventRecord,
+    CardsCreatedRecord,
     CardMoveRecord,
     ArmorChangeRecord,
     ChargePointRecord,
@@ -54,6 +55,7 @@ from sgs.engine import (  # noqa: E402
     ChainedChangeRecord,
     FlippedChangeRecord,
     DeckShuffleRecord,
+    CardShortfallNotice,
     Engine,
     HandSwapRecord,
     HpChangeRecord,
@@ -88,6 +90,7 @@ from sgs.state import (  # noqa: E402
     ZoneRef,
 )
 from sgs_web.projection import (  # noqa: E402
+    notices_after,
     pending_payload,
     visible_record,
     visible_snapshot,
@@ -756,6 +759,15 @@ def _delta_records() -> dict[str, object]:
             ),
             skill_id="hero.guanyu.wusheng",
         ),
+        # mo-caozhi 票 01：开局**凭空创建**的实体牌（【愁醴】四张）。牌面公开、位置不公开
+        # （落点只到共享区，没有牌堆序）⇒ 下发面 = 原样。
+        "cards_created": CardsCreatedRecord(
+            seq=127,
+            frame_id=0,
+            depth=0,
+            cards=(REVEALED_CARD, HIDDEN_CARD),
+            to_zone=ZoneRef(Zone.DECK),
+        ),
         "deck_shuffle": DeckShuffleRecord(
             seq=105,
             frame_id=0,
@@ -895,8 +907,8 @@ def test_every_delta_type_has_a_no_leak_case() -> None:
     """delta 类型表与判据表**双向**对齐：新增类型必须登记一条不泄露判据。"""
     schema_types = _delta_schema_types()
     cases = _delta_records()
-    assert len(schema_types) == 25, (
-        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 25 种写）："
+    assert len(schema_types) == 26, (
+        f"``sgs.state.deltas`` 现有 {len(schema_types)} 种 delta（判据按 26 种写）："
         f"{sorted(schema_types)}"
     )
     missing = sorted(set(schema_types) - set(cases))
@@ -966,6 +978,14 @@ def test_every_delta_record_is_redacted_for_a_human_viewer() -> None:
         elif delta_type == "identity_reveal":
             # 阵亡亮明身份是公开事实（A3 的 revealed / dead 那一支）。
             assert payload["identity"] == "rebel"
+        elif delta_type == "cards_created":
+            # mo-caozhi 票 01：创建事实的牌面是公开的，位置不公开——载荷里只有共享区落点，
+            # 没有牌堆序。两张牌的面都必须照发（藏起来反而是错）。
+            assert [card["card_id"] for card in payload["cards"]] == [
+                card["card_id"] for card in raw["cards"]
+            ], "创建的四张牌面是公开事实"
+            assert payload["to_zone"] == raw["to_zone"]
+            assert "from_zone" not in payload, "创建没有来源区（不是搬运）"
         elif delta_type == "hand_swap":
             # bingshi-shi-lusu 票 04：交换的摘要**只有座位与张数**，没有牌 id / 牌面——
             # 这不是"裁剪"出来的，而是载荷类型上就没有放牌的地方。公开事实照发。
@@ -1770,3 +1790,41 @@ def test_a_dimeng_exchange_never_leaks_the_swapped_hand_faces_to_a_third_party()
     players = {player["seat"]: player for player in payload["snapshot"]["players"]}
     assert players[1]["hand_count"] == len(hand_b)
     assert players[2]["hand_count"] == len(hand_a)
+
+
+# ---------------------------------------------------------------------------
+# FW02 / F1：**私有**瞬时反馈（mo-caozhi 票 01）——唯一一条按查看者过滤的派生通道
+# ---------------------------------------------------------------------------
+
+
+def test_the_private_card_notice_reaches_only_its_recipient() -> None:
+    """登记：`Engine.card_notices` → `projection.notices_after` 是**服务端过滤**的私有通道。
+
+    与其余五条派生通道（技能 / 伤害 / 卡牌 / 失去体力 / 免疫）的差别只有一条：它们是公开
+    事实、**不按视角过滤**；「区域中指定牌不足，获取失败」只该给"应得而没有得到"的那个座位
+    看——旁观者收到它就等于看见"某人拿牌失败"。三条判据：接收者拿得到、旁观者一条没有、
+    没有查看者（``viewer is None``）一条都不发（私有通道不退化成广播）。
+    """
+    notice = CardShortfallNotice(
+        seq=12, notice_id=7, seat=1, wanted=2, taken=0, zones=("deck", "discard")
+    )
+    assets = dict(after=-1, state=None, notices=(notice,))
+
+    mine = notices_after([], viewer=1, **assets)
+    assert mine == [
+        {
+            "seq": 12,
+            "notice_id": 7,
+            "seat": 1,
+            "wanted": 2,
+            "taken": 0,
+            "zones": ["deck", "discard"],
+        }
+    ], f"接收者本人拿得到（形状稳定，前端按 notice_id 去重）：{mine}"
+
+    assert notices_after([], viewer=0, **assets) == [], "旁观者一条都收不到"
+    assert notices_after([], viewer=None, **assets) == [], "没有查看者 ⇒ 不广播"
+    # 游标语义与其余五条一致：after 取到它自己的 seq ⇒ 再取为空（轮询不重放红字）。
+    assert (
+        notices_after([], **{**assets, "after": 12}, viewer=1) == []
+    )

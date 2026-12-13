@@ -122,7 +122,12 @@ class Kingdom(str, Enum):
 
     标准版四势力取英文值，中文只出现在渲染层：势力作用域（"其他同势力角色"）判定
     一律比枚举成员，不把中文串塞进状态。扩展的神 / 晋等按"有数据才加"进枚举——
-    神势力随神关羽移动版（票 08）入表，与四势力并列为 5 大势力。
+    神势力随神关羽移动版（票 08）入表，与四势力并列为 5 大势力；魔势力随魔曹植
+    （mo-caozhi 票 01 / FW01）入表，并列为第 6 个。
+
+    ``MO``（魔）随魔曹植（mo-caozhi 票 01 / FW01）入表：它与四势力、神并列为第 6 个
+    势力，**只由数据携带**（`heroes.mo.json`），引擎里没有任何按势力特判的分支——
+    `skills/active.py:_CHULI_MAX_TARGETS = len(Kingdom)` 这类"闭集容量"自动跟着变。
     """
 
     WEI = "wei"
@@ -130,6 +135,7 @@ class Kingdom(str, Enum):
     WU = "wu"
     QUN = "qun"
     SHEN = "shen"
+    MO = "mo"
 
 
 class SkillType(str, Enum):

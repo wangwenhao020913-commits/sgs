@@ -31,6 +31,7 @@ __all__ = [
     "Randomness",
     "apply_armor",
     "apply_hp",
+    "clear_chouli_locks",
     "draw_from_deck",
     "locate",
     "move_card",
@@ -38,6 +39,26 @@ __all__ = [
     "substitute_judge_card",
     "swap_judge_card",
 ]
+
+
+def clear_chouli_locks(state: GameState, card_ids: tuple[int, ...]) -> None:
+    """把这批牌的【愁醴】**全部禁用者**清掉（mo-caozhi 票 01 / FW03）。
+
+    用户裁定的「禁用的寿命」：锁只活在「手牌区 ↔ 处理区」这一对区域里，牌一旦**实际进入**
+    其余任一区域就立即清空（弃牌堆 / 牌堆 / 武将牌上 / 装备区 / 判定区都算），且**对全部
+    座位**清——锁是"实体牌 × 使用者"的二维事实，牌换了区域与是谁锁的无关。
+
+    唯一调用点 = :func:`move_card` 的落点分支（牌真的搬过去了才清）。它**不动**任何别的
+    状态：酒次数 / 维清记录 / 固有上限豁免都与这条清理无关。
+    """
+    for player in state.players:
+        if not player.chouli_locks:
+            continue
+        kept = tuple(
+            card_id for card_id in player.chouli_locks if card_id not in card_ids
+        )
+        if kept != player.chouli_locks:
+            player.chouli_locks = kept
 
 
 class Randomness(Protocol):
@@ -185,6 +206,13 @@ def move_card(
         # （`06`（§5「程序化约定与偏离一手」）），任何一条没接上的来源都会让技能静默不
         # 发动。花色与来源 / 原因无关。
         state.note_discard_suits(cards)
+    if to_zone.zone is not Zone.HAND and to_zone.zone is not Zone.PROCESSING:
+        # 【愁醴】的**逐人禁用**只活在「手牌区 ↔ 处理区」这一对区域里（mo-caozhi 票 01 /
+        # FW03；用户裁定的「禁用的寿命」）：一旦实际进入其余任一区域（弃牌堆 / 牌堆 /
+        # 武将牌上 / 装备区 / 判定区），这张牌的**全部**禁用者立即清除——同一条结算链
+        # 马上把它拿回来也已清空。写在这里而不是各调用点，理由与上一段相同：任何一条
+        # 没接上的来源都会让锁"活着"（例：被弃置后再拿回手里仍不能使用）。
+        clear_chouli_locks(state, card_ids)
 
     return CardMoveDelta(
         cards=cards,

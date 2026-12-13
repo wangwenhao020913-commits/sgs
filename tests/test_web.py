@@ -881,7 +881,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池）⇒ 165 → 166 / 109 不变。
     # sp8-luzhi 票 01：SP武将组8·鲁芝（新真名「鲁芝」）⇒ 166 → 167 / 109 → 110。
     # jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 167 → 168 / 110 不变。
-    assert len(flat) == 173 and len(catalog) == 111, (
+    assert len(flat) == 174 and len(catalog) == 111, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -6812,7 +6812,9 @@ def test_the_seat_multi_payload_says_when_the_click_order_matters() -> None:
     assert payload["ordered"] is True, "除疠按点击序弃牌 / 摸牌"
     assert payload["option_seats"], "座位多选面必须有 option_seats（前端据此进 seat-multi）"
     assert set(payload["option_seats"]) == set(payload["options"])
-    assert (payload["min_selected"], payload["max_selected"]) == (1, 5), (
+    # mo-caozhi 票 01 / FW01：`Kingdom.MO` 落地后势力闭集是 6 项 ⇒ 结构上界跟着 5 → 6
+    # （`active.py:_CHULI_MAX_TARGETS = len(Kingdom)`，不是硬编码）。
+    assert (payload["min_selected"], payload["max_selected"]) == (1, 6), (
         "下限 1；上限 = 势力闭集大小（结构上界）"
     )
 
@@ -14361,7 +14363,9 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
 
     standard = {card_type.id for card_type in load_content_pack(deck_profile="standard_108").card_types}
     expected_cards = standard | MILITARY_CARD_TYPE_IDS
-    assert len(expected_cards) == 43, f"牌名边界漂了：标准 {len(standard)} + 军争 {len(MILITARY_CARD_TYPE_IDS)}"
+    # mo-caozhi 票 01 / FW03：`standard.json` 新增实体基本牌 `chouli`（【愁醴】四张）⇒
+    # 标准档 32 → 33 个牌型、边界 43 → 44。边界数字跟着内容包走，不是"再多一个就放宽"。
+    assert len(expected_cards) == 44, f"牌名边界漂了：标准 {len(standard)} + 军争 {len(MILITARY_CARD_TYPE_IDS)}"
 
     missing_cards = sorted(expected_cards - set(CARD_DESCRIPTIONS))
     assert not missing_cards, f"descriptions.json 缺牌名条目：{missing_cards}"
@@ -14398,7 +14402,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 377 → 378。
     # sp8-luzhi 票 01：鲁芝【清忠】/【卫境】⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382。
-    assert len(expected_skills) == 395, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 398, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

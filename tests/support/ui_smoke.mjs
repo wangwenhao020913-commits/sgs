@@ -1311,7 +1311,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池）⇒ 109 个真名 / 166 个版本。
   // sp8-luzhi 票 01：鲁芝（新真名）⇒ 110 个真名 / 167 个版本。
   // jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 110 个真名 / 168 个版本。
-  ui.state.heroCatalog.length === 111 && catalogVersions.length === 173,
+  ui.state.heroCatalog.length === 111 && catalogVersions.length === 174,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -23503,6 +23503,36 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     plainAgain
       ? `裸衣 mouseenter 监听=${(plainAgain.listeners.mouseenter || []).length}`
       : "没有 luoyi chip");
+
+  /* mo-caozhi 票 01 / FW04（用户 T23）：`hero_tags[]` 还可以带**多张**牌面（`cards`）——
+   * 一张 chip 挂 N 条【维清】记录，悬停一次看到 N 张（`showCardPreview` 本来就吃数组）。
+   * 旧单牌字段 `card` 仍生效（BADGE-01d 那条用例），两者并存时以 `cards` 为准。 */
+  badgeView.snapshot.players[0].hero_tags = [
+    { tag: "luoyi", label: "裸衣" },
+    { tag: "weiqing", label: "维清：2", cards: [
+      { ...synthCard(41, "无中生有"), suit: "heart", rank: 7, color: "red", type: "ex_nihilo" },
+      { ...synthCard(42, "过河拆桥"), suit: "spade", rank: 3, color: "black", type: "dismantlement" },
+    ] },
+  ];
+  ui.state.view = badgeView;
+  ui.resetSelection();
+  ui.renderTable();
+  const weiqingChip = badgeChip("weiqing");
+  hoverChip(weiqingChip);
+  const weiqingPreview = {
+    hidden: $("t-card-preview").hidden,
+    ids: badgePreviewFaces().map((node) => node.getAttribute("data-card-id")),
+  };
+  check("BADGE-01f 带 cards 的标签悬停一次画 N 张牌面（多牌预览兼容旧单牌字段）",
+    !!weiqingChip && weiqingChip.getAttribute("data-has-card") === "true"
+      && weiqingChip.textContent === "维清：2"
+      && weiqingPreview.hidden === false
+      && weiqingPreview.ids.join(",") === "41,42",
+    weiqingChip
+      ? `文本=${JSON.stringify(weiqingChip.textContent)}`
+        + ` data-has-card=${weiqingChip.getAttribute("data-has-card")}`
+        + ` 预览 hidden=${weiqingPreview.hidden} ids=${weiqingPreview.ids.join(",")}`
+      : "没有 weiqing chip");
 
   /* skill-display 票 03：【勤政】的 `勤政 X` 走**同一条** `hero_tags` 通道（本票零前端改动）。
    * 服务端取值由 `tests/test_web.py::test_the_qinzheng_badge_shows_the_game_long_used_or_played_count`

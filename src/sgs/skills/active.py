@@ -94,6 +94,7 @@ from sgs.state import (
     FrameKind,
     GameState,
     MoveReason,
+    NamedCardRequest,
     PINDIAN_CARDS_KEY,
     PINDIAN_RESULTS_KEY,
     Pass,
@@ -12284,16 +12285,22 @@ def _qianxun_gain_names(state: GameState, category: str) -> tuple[str, ...]:
 def _qianxun_gain_effect(
     host: Any, frame: Any, owner: int, answers: FlowAnswers
 ) -> Any:
-    """效果③：按流水线的"类型"步骤答案 → **牌堆优先随机、没有才从弃牌堆随机**（Q15 = B）。"""
+    """效果③：按流水线的"类型"步骤答案 → **牌堆优先随机、没有才从弃牌堆随机**（Q15 = B）。
+
+    FW02 起这两级取牌合成**一次请求**（``zones=(DECK, DISCARD)``），于是"两堆都没有"只发
+    **一条**私有反馈（F1，只给本人看、不进记录流），不是两次调用各一条。取牌次序 / 随机序
+    与两次调用逐字相同：先牌堆一枚签、没有才弃牌堆一枚签。
+    """
     state = host.state
     if _QIANXUN_GAINED in frame.data:
         return None
     category = str(answers["type"])
     names = _qianxun_gain_names(state, category)
-    card = host.take_named_card_from_deck(frame, names=names, to_seat=owner)
-    if card is None:
-        card = host.take_named_card_from_discard(frame, names=names, to_seat=owner)
-    frame.data[_QIANXUN_GAINED] = -2 if card is None else int(card.card_id)
+    taken = host.request_named_cards(
+        frame,
+        NamedCardRequest(names=names, to_seat=owner),
+    )
+    frame.data[_QIANXUN_GAINED] = -2 if not taken else int(taken[0].card_id)
     return None
 
 

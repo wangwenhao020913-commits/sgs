@@ -47,7 +47,7 @@ from sgs.effects import (
     is_slash,
 )
 from sgs.resolution import Control, Frame, Tag, add_tag
-from sgs.state import FrameKind, GameState, Zone, ZoneRef
+from sgs.state import FrameKind, GameState, NamedCardRequest, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
@@ -356,7 +356,16 @@ def _shuanghuai_effect(host: Any, frame: Any, answers: Any) -> Control:
     elif choice == _OPT_PEACH:
         if not frame.data.get(_SH_TAKEN):
             frame.data[_SH_TAKEN] = True
-            host.take_named_card_from_discard(frame, names=("桃",), to_seat=target)
+            # FW02：取牌走统一请求（这里**按目标接收**——桃给的是目标，不是技能持有者），
+            # 故"不足"的私有反馈（F1）也只发给目标。搜索面仍是弃牌堆（不加牌堆兜底）。
+            host.request_named_cards(
+                frame,
+                NamedCardRequest(
+                    names=("桃",),
+                    zones=(Zone.DISCARD,),
+                    to_seat=target,
+                ),
+            )
 
     if not frame.data.get(_SH_COMPARED):
         frame.data[_SH_COMPARED] = True

@@ -51,6 +51,8 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    MO_WEIQING,
+    MO_SHIWEI,
     JIE_CAOZHI_CHENGZHANG,
     DUANCHANG,
     DUANCHANG_MARKER,
@@ -64,6 +66,7 @@ from sgs.skills import (
     XIEZHI,
     ZHANGWU,
     jijiang_mou_pending_seats,
+    mo_shiwei_progress,
     qianchong_chosen_type,
     shangjian_lost_count,
     xiezhi_slash_bonus,
@@ -170,6 +173,7 @@ __all__ = [
     "harvest_state",
     "issued_manifest",
     "live_tag_deltas_after",
+    "notices_after",
     "option_seats",
     "option_source",
     "pending_payload",
@@ -2632,6 +2636,88 @@ def _shangjian_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+# ---------------------------------------------------------------------------
+# 魔·魔曹植（mo-caozhi 票 01 / FW04 / FW05）：四种座位标签
+#
+# 用户口径（票面 §2.4 / §验收窗口 面 1–2）：
+#
+#   维清：N        已记录的「本局首张普通锦囊」张数，悬浮显示那 N 张牌面（多牌预览）
+#   式微：X/7      本局累计获得的♣张数（三段进度位，满 7 清零并入境）
+#   幽思境         角色独立状态（真实翻面才退，不随【式微】失去而消失）
+#   维清：♣无限     本回合使用♣牌无距离和次数限制（回合末清）
+# ---------------------------------------------------------------------------
+
+_MO_SHIWEI_THRESHOLD = 7
+"""【式微】满七张入境（牌面「累计获得七张♣牌」）。分母只服务显示，判据在技能侧。"""
+
+
+def _mo_weiqing_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """【维清】②的记录数 + **多牌预览**（mo-caozhi 票 01 / FW04；用户 T23）。
+
+    N = ``GameState.weiqing_records`` 的长度（引擎在「整次使用结算完成」时登记，
+    **首张用完离开弃牌堆也保留**）⇒ 这是"历史记录"的读数，不是"此刻还能取几张"。
+    能取不能取是一条**规则判据**（在武将牌上的记录不可取，A3 / T04），住技能侧
+    :func:`sgs.skills.hero_mo_caozhi._weiqing_entries`——投影不复制它（spec §2 第 1 条
+    "投影只取不判"）。
+
+    载荷带 ``cards``（每条记录指向的实体牌面，与 `heroZoneRows` 同一份卡面契约）：
+    前端 `seat-view.js:fillHeroTags` 见到它就挂 `showCardPreview(cards)`（多张并排）。
+    只有一条记录时**同时**带旧的单牌字段 ``card``（T23：多牌预览兼容旧单牌字段）。
+    """
+    del seat
+    records = getattr(state, "weiqing_records", ())
+    if not records:
+        return None
+    lookup = _card_lookup(state)
+    cards = [card_payload(state.card(int(card_id)), lookup=lookup) for _uid, card_id in records]
+    payload: dict[str, Any] = {
+        "tag": "weiqing",
+        "label": f"维清：{len(records)}",
+        "cards": cards,
+    }
+    if len(cards) == 1:
+        payload["card"] = cards[0]
+    return payload
+
+
+def _mo_shiwei_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """【式微】的累积进度「式微：X/7」（mo-caozhi 票 01 / FW05）。
+
+    唯一读口 = :func:`sgs.skills.mo_shiwei_progress`（三段进度位住技能实例的
+    ``skill_state``；失去技能即归零，境内暂停累计但**保留进度**）。``SELF`` 的实例闸兜住
+    "技能不在 / 失效 ⇒ 不画"，故这里不判。
+
+    **X = 0 也画**：与【成章】/【缮甲】/【勤政】同一条 fail-closed 例外——它是玩家要看的
+    分母（"还差几张入境"）。
+    """
+    progress = mo_shiwei_progress(state, int(seat))
+    return {"tag": "shiwei", "label": f"式微：{int(progress)}/{_MO_SHIWEI_THRESHOLD}"}
+
+
+def _mo_realm_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """「幽思境」状态标签（mo-caozhi 票 01 / FW05）：``Player.in_realm`` 为真时画。
+
+    ``ANY_SEAT`` 而不是 ``SELF``：幽思境是**角色独立状态**（用户裁定 B7 / §2.5），不随
+    【式微】的失去 / 失效而消失（真实翻面才退境）⇒ 判据只能读引擎侧那一格，不能挂在技能
+    实例上。与【雄乱】/【断肠】同姿态（"画不画由构造器读引擎既有读口决定"）。
+    """
+    if not state.player(int(seat)).in_realm:
+        return None
+    return {"tag": "in_realm", "label": "幽思境"}
+
+
+def _mo_weiqing_club_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """【维清】②后半的「维清：♣无限」（mo-caozhi 票 01 / FW04）。
+
+    读 ``Player.club_use_exempt``（本回合持续标签：回合末由 ``_clear_turn_effects`` 清，
+    **失效 / 失去技能不撤销**——用户裁定 A5）⇒ ``SELF`` 的实例闸在这里只是"画在哪"，
+    事实本身由引擎持有。
+    """
+    if not state.player(int(seat)).club_use_exempt:
+        return None
+    return {"tag": "weiqing_club", "label": "维清：♣无限"}
+
+
 BADGE_PROVIDERS: Mapping[
     str, tuple[tuple[BadgeScope, Callable[[Any, int], dict[str, Any] | None]], ...]
 ] = MappingProxyType(
@@ -2750,6 +2836,18 @@ BADGE_PROVIDERS: Mapping[
         # 引擎侧的标记事实判。同一枚事实的**无效果标记**那一半走 marker 行（`markerRows`），
         # 两条通道并列显示。
         DUANCHANG: ((BadgeScope.ANY_SEAT, _duanchang_badge),),
+        # 魔·魔曹植（mo-caozhi 票 01 / FW04 / FW05）：四种标签。
+        # ① 维清：N（记录张数 + 多牌预览）；② 维清：♣无限（本回合♣豁免）；
+        # ③ 式微：X/7（累计进度，恒显含 0）；④ 幽思境（角色独立状态 ⇒ ANY_SEAT，
+        # 不挂技能实例）。
+        MO_WEIQING: (
+            (BadgeScope.SELF, _mo_weiqing_badge),
+            (BadgeScope.SELF, _mo_weiqing_club_badge),
+        ),
+        MO_SHIWEI: (
+            (BadgeScope.SELF, _mo_shiwei_badge),
+            (BadgeScope.ANY_SEAT, _mo_realm_badge),
+        ),
     }
 )
 """skill id → ``(落座位档, 数据构造器)``（唯一登记处；skill-display 票 01）。
@@ -3500,6 +3598,20 @@ def _skill_hero_name(state: Any, skill_id: str) -> str | None:
     return str(name) if name else None
 
 
+_VOICE_ONLY_SKILL_NAMES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        # mo-caozhi 票 01 / FW05：「幽思境」不是武将技能（角色独立状态），但它的台词素材住在
+        # `voice/幽思境/`。引擎用这条**纯语音** id 公告"某人入境了"，接入层把它映射成中文名
+        # ⇒ 前端按中文名查到那一组台词。它不进 `skills` 清单、不进记录流。
+        "hero.mo_caozhi.yousijing": "幽思境",
+        # §3.4：魔曹植本人使用【愁醴】时的专属台词（`voice/愁醴/`；别的角色用它按【酒】的声音，
+        # 那一档走通用卡牌语音表，不经这里）。
+        "hero.mo_caozhi.chouli": "愁醴",
+    }
+)
+"""只出声、不出墨字的**语音类别** id → 显示名（没有 `SkillDef` 的伪技能）。"""
+
+
 def _skill_display_name(state: Any, skill_id: str) -> str | None:
     """技能 id → 中文技能名。
 
@@ -3518,6 +3630,9 @@ def _skill_display_name(state: Any, skill_id: str) -> str | None:
     fail-soft 不变）。标准局里这些 id 不会出现 ⇒ 身份局载荷逐字节不变。
     """
     head = skill_id.split(":", 1)[0]
+    alias = _VOICE_ONLY_SKILL_NAMES.get(head)
+    if alias is not None:
+        return alias
     if head.startswith("equip."):
         card_name = _card_type_name(state, head[len("equip.") :])
         return card_name if card_name is not None else catalog_skill_name(head)
@@ -5934,6 +6049,31 @@ def serialize_record(
     )
 
 
+_REALM_FLAVOURED_SKILLS: Final[frozenset[str]] = frozenset(
+    {
+        # mo-caozhi 票 01 / §4.4：「幽思境」是**角色状态**，素材把这三条技能的台词按状态分成
+        # `voice/<技能>/`（入境前）与 `voice/<技能>/境内/` 两层。故在**事件下发**时按座位
+        # 当时的状态补变体目录——引擎的 `announce_skill` 只给"谁跑了哪条技能"，
+        # 状态→分组的映射住这一张表（与 `_VOICE_ONLY_SKILL_NAMES` 同一姿态）。
+        "hero.mo_caozhi.weiqing",
+        "hero.mo_caozhi.shiwei",
+        "hero.mo_caozhi.shuli",
+    }
+)
+"""台词按「幽思境」分组的技能（`voice/<技能>/境内/`）。"""
+
+
+def _realm_variant_of(state: Any, seat: Any) -> str | None:
+    """这个座位**此刻**在不在「幽思境」里（在 ⇒ 台词走 ``境内`` 分组；否则 ``None``）。"""
+    players = getattr(state, "players", ()) if state is not None else ()
+    if not players or seat is None:
+        return None
+    try:
+        return "境内" if state.player(int(seat)).in_realm else None
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
 def skill_events_after(
     records: Iterable[object],
     *,
@@ -6042,6 +6182,12 @@ def skill_events_after(
         hero = _skill_hero_name(state, skill_id)
         if hero is not None:
             event["hero"] = hero
+        # 「幽思境」里 ⇒ 这三条技能的台词走 `境内` 分组（记录流那一路没有帧，故在这里按
+        # 座位**当时**的状态补；`BadgeScope` 那类展示判据不读它）。
+        if skill_id in _REALM_FLAVOURED_SKILLS:
+            realm_variant = _realm_variant_of(state, event.get("seat"))
+            if realm_variant is not None:
+                event["variant"] = realm_variant
         events.append(event)
     # 引擎的发动缓冲（记录面没有技能归属的那两类 + 排队面上点中的那一支）：座位是"跑这条
     # 技能的人"，seq 是引擎写账那一刻的最后一条记录，两条通道因此可以按同一套回放游标合成
@@ -6071,6 +6217,16 @@ def skill_events_after(
         # 前端按"键在不在"决定去 `voice/<技能>/<变体>/` 还是 `voice/<技能>/`。
         if variant is not None:
             payload["variant"] = str(variant)
+        elif skill_id in _REALM_FLAVOURED_SKILLS:
+            realm_variant = _realm_variant_of(state, payload.get("seat"))
+            if realm_variant is not None:
+                payload["variant"] = realm_variant
+        # 「只出声、不出墨字」那一条（mo-caozhi 票 01 / §4.5）：引擎的 `SkillActivation.ink`
+        # 缺省 True，故**只在 False 时带这个键**——既有载荷一个字节都不变；前端
+        # `effects.js:playSkillEvent` 读 `event.ink === false` 关掉亮字 / 白光 / 目标线，
+        # 语音照播（幽思境入境那一句就是这一档）。
+        if getattr(activation, "ink", True) is False:
+            payload["ink"] = False
         events.append(payload)
     # 两路按记录序号合并（稳定排序：同 seq 保持"记录流在前"的既有次序）。
     events.sort(key=lambda event: event["seq"])
@@ -6198,6 +6354,72 @@ def damage_prevented_events_after(
     return out
 
 
+def notices_after(
+    records: Iterable[object],
+    *,
+    after: int,
+    state: Any,
+    notices: Iterable[Any] = (),
+    viewer: int | None = None,
+) -> list[dict[str, Any]]:
+    """从引擎的**私有**反馈缓冲派生「区域中指定牌不足」提示（mo-caozhi 票 01 / FW02 / F1）。
+
+    与 :func:`damage_events_after` 同一套游标口径（事实来源 = 引擎只增缓冲
+    ``Engine.card_notices``，``seq > after`` 才下发、``seq`` 超出本批上界就留到下一次轮询），
+    但**多一道按观察视角的过滤**——这是它与其余五条派生通道唯一的实质差别：
+
+    - **服务端过滤，不广播**：只下发 ``seat == viewer`` 的那几条；``viewer is None``（没有
+      人类查看者 / 全知内部通道）⇒ **一条都不发**。这条提示是"应得却没得到"的私有反馈，
+      旁观者看不到牌不够这件事；
+    - ``notice_id`` 是**请求级**唯一号：客户端按它去重（同一批里重复下发 / 轮询重叠都不会
+      闪两次），服务端仍按 ``seq`` 游标节流；
+    - ``state`` 只用来**夹座位**（``seat`` 必须落在本局座位里）：越界条目是坏数据，宁可不下发。
+
+    形状 ``{seq, notice_id, seat, wanted, taken, zones}``：文案（F1「区域中指定牌不足，
+    获取失败」）由前端按这条事实给，引擎与投影都不写 UI 文案。
+
+    ``notices`` 缺省为空：只喂静态 jsonl 录像的读取方（不重跑引擎）因此只少这一路提示——
+    这是缓冲**不进记录流**的必然边界，不是错误。
+    """
+    if viewer is None:
+        # 没有查看者 = 没有任何"应得者"要看：私有通道宁可什么都不发，也不退化成广播。
+        return []
+    viewer_seat = int(viewer)
+    last_seq = _record_last_seq(records)
+    seat_count = len(getattr(state, "players", ()) or ())
+    out: list[dict[str, Any]] = []
+    for notice in notices or ():
+        seq = getattr(notice, "seq", None)
+        if not isinstance(seq, int) or seq <= after:
+            continue
+        if last_seq is not None and seq > last_seq:
+            continue
+        seat = getattr(notice, "seat", None)
+        if seat is None:
+            continue
+        seat = int(seat)
+        if seat_count and not 0 <= seat < seat_count:
+            continue
+        if seat != viewer_seat:
+            continue
+        wanted = getattr(notice, "wanted", None)
+        taken = getattr(notice, "taken", None)
+        if wanted is None or taken is None:
+            continue
+        out.append(
+            {
+                "seq": seq,
+                "notice_id": int(getattr(notice, "notice_id", 0) or 0),
+                "seat": seat,
+                "wanted": int(wanted),
+                "taken": int(taken),
+                "zones": [str(zone) for zone in getattr(notice, "zones", ())],
+            }
+        )
+    out.sort(key=lambda item: (item["seq"], item["notice_id"]))
+    return out
+
+
 def life_loss_events_after(
     records: Iterable[object],
     *,
@@ -6294,6 +6516,11 @@ def card_events_after(
         if not isinstance(seq, int) or seq <= after:
             continue
         if last_seq is not None and seq > last_seq:
+            continue
+        # 专用台词接管的那一条（mo-caozhi 票 01：魔曹植用【愁醴】）⇒ 不播通用卡牌语音。
+        # 这条通道**只服务语音**，故整条不下发即可；专属台词由 `skill_events` 那一句
+        # （`ink: false`）负责。别的角色用【愁醴】仍走通用表（表里映射到【酒】的声音）。
+        if getattr(event, "voice", True) is False:
             continue
         seat = getattr(event, "seat", None)
         if seat is None:
@@ -6561,6 +6788,12 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
         ("view", "card_events"): PayloadKey("view", ("own",), "传输：卡牌语音事实"),
         ("view", "life_loss_events"): PayloadKey("view", ("own",), "传输：失去体力演出事实"),
         ("view", "prevented_events"): PayloadKey("view", ("own",), "传输：免疫伤害演出事实"),
+        ("view", "notices"): PayloadKey(
+            "view",
+            ("own",),
+            "**私有**瞬时提示（区域中指定牌不足）：服务端按查看者座位过滤，客户端按 "
+            "`notice_id` 去重后立即显示、2 秒渐淡；不与记录回放对齐（没有舞台动作）",
+        ),
         ("view", "display_facts"): PayloadKey("view", ("own",), "本票的显示事实通道（自身）"),
         ("view", "display_seq"): PayloadKey("view", ("own",), "本票的显示事实游标（自身）"),
         ("view", "session_log"): PayloadKey("view", ("own",), "传输：侧车日志增量"),

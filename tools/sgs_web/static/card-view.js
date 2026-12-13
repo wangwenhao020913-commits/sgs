@@ -285,6 +285,8 @@ function stageCaptionNode(segments) {
  */
 const CARD_ART_TYPES = new Set([
   "slash", "fire_slash", "thunder_slash", "dodge", "peach", "wine",
+  // 【愁醴】（mo-caozhi 票 01）：素材由用户 2026-12-13 提供（`static/cards/chouli.png`）。
+  "chouli",
   "duel", "barbarian_invasion", "arrow_barrage", "ex_nihilo", "peach_garden",
   "harvest", "dismantlement", "snatch", "indulgence", "supply_shortage",
   "lightning", "iron_chain", "fire_attack", "nullify", "borrowed_sword",
@@ -325,6 +327,9 @@ function cardArtNode(card) {
 
 const CARD_BASIC_TYPES = new Set([
   "slash", "fire_slash", "thunder_slash", "dodge", "peach", "wine",
+  // 【愁醴】（mo-caozhi 票 01）：**基本牌**（`standard.json` 的 category = basic），
+  // 必须进这张展示清单——漏了就会掉进下面"其余一律锦囊"的兜底，牌面画成「锦囊牌」。
+  "chouli",
 ]);
 const CARD_DELAYED_TYPES = new Set(["indulgence", "lightning", "supply_shortage"]);
 

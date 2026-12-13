@@ -42,6 +42,7 @@ __all__ = [
     "CardEventDelta",
     "CardMoveDelta",
     "CardRevealDelta",
+    "CardsCreatedDelta",
     "ChainedChangeDelta",
     "ChargePointDelta",
     "DeckRevealDelta",
@@ -447,6 +448,22 @@ class DeckShuffleDelta(_FrozenModel):
     from_zone: ZoneRefField | None
     """初次洗牌为 ``None``；重洗为 ``{"zone": "discard", "seat": null}``。"""
 
+    to_zone: ZoneRefField
+
+
+class CardsCreatedDelta(_FrozenModel):
+    """一批**新实体牌**进入游戏（mo-caozhi 票 01 的【愁醴】注入）。
+
+    牌堆模板不因某个武将改尺寸（47 条金录像的前提），故这四张是开局后**凭空出现**的：
+    没有来源区域（``from_zone`` 恒空），只有牌面与落点区。它是**创建**事实、不是搬运事实，
+    与 :class:`DeckShuffleDelta` 的 ``from_zone=None`` 同一档语义，但**不重排**既有牌序。
+
+    可见性：牌面公开（牌名 / 花色 / 点数不是隐藏信息），**位置不公开**（落点区是牌堆，
+    顺序不随本 delta 下发）。
+    """
+
+    delta_type: Literal["cards_created"] = "cards_created"
+    cards: tuple[CardRef, ...]
     to_zone: ZoneRefField
 
 

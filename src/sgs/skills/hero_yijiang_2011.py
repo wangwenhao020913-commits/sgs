@@ -66,6 +66,7 @@ from sgs.state import (
     FrameKind,
     GameState,
     MoveReason,
+    NamedCardRequest,
     Phase,
     SelectionSpec,
     Slot,
@@ -1434,17 +1435,23 @@ def _jiushi_flip_back_jie(host: Any, frame: Any) -> Any:
 def _jiushi_gain_trick(host: Any, frame: Any, owner: int) -> Any:
     """「随机获得牌堆中的一张普通锦囊牌或延时锦囊牌」。
 
-    ``take_named_card_from_deck`` **不幂等**（每次调用抽一次签、搬一张）⇒ 帧私有完成位
-    **先落再取**；牌堆里一张锦囊都没有 ⇒ **该次不发生**（不洗牌堆、不取弃牌堆、不判平局，
-    也不消耗随机位）。
+    取牌入口**不幂等**（每次调用抽一次签、搬一张）⇒ 帧私有完成位**先落再取**；牌堆里一张
+    锦囊都没有 ⇒ **该次不发生**（不洗牌堆、不取弃牌堆、不判平局，也不消耗随机位）。
+
+    本函数的两个调用路径（1 级【酒诗】②的翻面、界 2 级的"当你翻面时"）都走 FW02 的
+    ``Engine.request_named_cards``：搜索面仍是纯牌堆（``zones=(Zone.DECK,)``，不加弃牌堆
+    兜底），只多一条私有的「区域中指定牌不足，获取失败」（F1，只给本人看、不进记录流）。
     """
     if frame.data.get(_JIUSHI_GAINED):
         return None
     frame.data[_JIUSHI_GAINED] = True
-    taken = host.take_named_card_from_deck(
+    host.request_named_cards(
         frame,
-        names=_trick_card_names(host.state),
-        to_seat=owner,
+        NamedCardRequest(
+            names=_trick_card_names(host.state),
+            zones=(Zone.DECK,),
+            to_seat=owner,
+        ),
     )
     return None
 

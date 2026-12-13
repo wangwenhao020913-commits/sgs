@@ -97,6 +97,10 @@ _BITS: dict[tuple[str, str], tuple[int, int]] = {
     # 内容包的基本牌名恒 ≤ 8 个）。作用域 = **一个回合**、`TURN_START` 簿记段清零；
     # 写点 = USE_ON_USE / PLAY_ON_PLAY 两条簿记钩子（打出也算）。
     ("hero_sp10.py", "_ZHIYI_BASIC_MASK"): (194, 201),
+    # mo-caozhi 票 01：【式微】的累积进度（0–7，见 `hero_mo_caozhi._SHIWEI_MASK`）。
+    # 0–204 已被既有技能占满，故从 205 起取三位；失去技能时 `prune_skill_state` 清键 ⇒
+    # "失去【式微】清除入口进度"（用户裁定 B5）不需要另写清理点。
+    ("hero_mo_caozhi.py", "_SHIWEI_MASK"): (205, 207),
     # sp8-luzhi 票 01：鲁芝【清忠】的"本出牌阶段已发动、阶段末要交换"位。作用域 = 一个出牌
     # 阶段 ⇒ 并入 `_PHASE_STATE_MASK`，由 `reset_phase_skill_state` 在出牌阶段起点清。
     ("catalog.py", "_QINGZHONG_PENDING"): (202, 202),

@@ -73,6 +73,7 @@ from sgs.state import (
     SEALED_ZONE_JUDGE,
     GameState,
     MoveReason,
+    NamedCardRequest,
     SelectionSpec,
     Zone,
     ZoneRef,
@@ -591,10 +592,11 @@ def _announce_yangshi(host: Any, owner: int) -> None:
 def _yangshi(host: Any, frame: Frame) -> Any:
     """锁定技：覆盖全场 ⇒ 领一张【杀】；否则攻击范围 **+1**（永久）。两分支互斥。
 
-    帧私有完成位**先落再取**：``take_named_card_from_deck`` 不幂等（每次调用抽一次签、
-    搬一张牌），搬牌还可能内联派发「获得牌后」钩子并挂起——重入必须读到"已结算"而不是
-    再抽一次。分支①取不到【杀】时该次不发生（不判平局、不洗牌堆），也**不公告**（可见效果
-    没发生）。
+    帧私有完成位**先落再取**：取牌请求不幂等（每次调用抽一次签、搬一张牌），搬牌还可能
+    内联派发「获得牌后」钩子并挂起——重入必须读到"已结算"而不是再抽一次。分支①取不到
+    【杀】时该次不发生（不判平局、不洗牌堆），也**不公告**（可见效果没发生）；但会发一条
+    私有的「区域中指定牌不足，获取失败」（FW02 / F1：只给本人看，不进记录流）。
+    搜索面仍是**纯牌堆**（``zones=(Zone.DECK,)``）——不因为统一反馈而多出弃牌堆兜底。
     """
     if frame.data.get(_YANGSHI_DONE):
         return None
@@ -602,10 +604,15 @@ def _yangshi(host: Any, frame: Frame) -> Any:
     covers = _yangshi_covers_everyone(host.state, owner)
     frame.data[_YANGSHI_DONE] = True
     if covers:
-        taken = host.take_named_card_from_deck(
-            frame, names=_yangshi_slash_names(host.state), to_seat=owner
+        taken = host.request_named_cards(
+            frame,
+            NamedCardRequest(
+                names=_yangshi_slash_names(host.state),
+                zones=(Zone.DECK,),
+                to_seat=owner,
+            ),
         )
-        if taken is not None:
+        if taken:
             _announce_yangshi(host, owner)
         return None
     host.add_attack_range_bonus(owner, 1)

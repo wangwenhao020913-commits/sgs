@@ -505,6 +505,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
         "SelectOptionQuery": (
             "disabled",
             "hero_card",
+            "option_cards",
             "option_texts",
             "options",
             "prior",
@@ -549,7 +550,10 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 85 = 84 + bingshi-shi-lusu 票 05 的 ``Query.ask_skill``：这一问归哪条技能
     # （**全限定** id、``exclude=True``）在提问那一刻定格，服务接入层的文案 / 派生面用它；
     # AI 的分步策略仍按 ``skill_id`` 的短 id 前缀查表，故登记为**不读**。
-    assert sum(len(entries) for entries in table.values()) == 85, (
+    # 86 = 85 + mo-caozhi 票 01 的 ``SelectOptionQuery.option_cards``：选项 id → 牌 id
+    # （界面据此把牌画成按钮）。登记为**不读**——AI 的选项估值仍按 ``action.choice`` 查
+    # `_OPTION_VALUES`（与 ``option_texts`` 同一条口径）。
+    assert sum(len(entries) for entries in table.values()) == 86, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

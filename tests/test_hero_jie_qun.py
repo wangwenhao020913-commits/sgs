@@ -339,7 +339,9 @@ def test_chuli_still_asks_one_discard_per_target_after_the_seat_step():
     assert len(recorded["seat_queries"]) == 1, "座位一次问齐（不是两次单选）"
     seat_query = recorded["seat_queries"][0]
     assert seat_query.kind == QueryKind.SELECT_OPTIONS
-    assert (seat_query.min_selected, seat_query.max_selected) == (1, 5), "任意名（≥1）"
+    # mo-caozhi 票 01 / FW01：`Kingdom.MO` 落地后势力闭集是 6 项 ⇒ 结构上界跟着 5 → 6
+    # （`active.py:_CHULI_MAX_TARGETS = len(Kingdom)`，不是硬编码）。
+    assert (seat_query.min_selected, seat_query.max_selected) == (1, 6), "任意名（≥1）"
     assert tuple(seat_query.options) == ("seat:1", "seat:2", "seat:3"), (
         "首问的池 = 全部有牌可弃的异势力其他角色（含两名魏将——同势力由预览收窄）"
     )

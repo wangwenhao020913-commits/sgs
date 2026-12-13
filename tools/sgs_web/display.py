@@ -91,7 +91,15 @@ CARD_KINDS: tuple[str, ...] = ("normal", "virtual", "transformed")
 CARD_ATTRIBUTES: tuple[str, ...] = ("普通", "火焰", "雷电")
 """牌面的属性（中文展示值；U1-02 的卡面据此分色）。"""
 
-KINGDOM_LABELS: dict[str, str] = {"wei": "魏", "shu": "蜀", "wu": "吴", "qun": "群", "shen": "神"}
+KINGDOM_LABELS: dict[str, str] = {
+    "wei": "魏",
+    "shu": "蜀",
+    "wu": "吴",
+    "qun": "群",
+    "shen": "神",
+    # mo-caozhi 票 01 / FW01：魔势力（用户裁定 F6；紫色 `#783FA4` 在 `static/style.css`）。
+    "mo": "魔",
+}
 """势力枚举值 → 中文展示值（`GLOSSARY.md`「势力」：中文只出现在渲染层）。"""
 
 _SUIT_TEXT: dict[Suit, tuple[str, str]] = {

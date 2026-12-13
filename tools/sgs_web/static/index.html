@@ -235,6 +235,11 @@
     <div id="table-bottom" class="table-bottom">
       <button id="t-log-toggle" type="button" class="log-btn" aria-expanded="false" title="展开 / 收起事件流"><b>≡</b><span>记录</span></button>
       <div class="hand-area">
+        <!-- mo-caozhi 票 01 / FW02：**私有**的「区域中指定牌不足，获取失败」瞬时提示（F1）。
+             常驻节点、平时不可见（`.prompt-notice` 只有 `opacity` 与 `pointer-events: none`）；
+             绝对定位在提示条**上方**（`.hand-area` 是 column flex、提示条是首个子项），出现 /
+             消失都不挤动手牌区。**避开** `#t-choice`（那是提示条右侧的"当前选择"读数）。 -->
+        <p id="t-notice" class="prompt-notice" role="status" aria-live="polite"></p>
         <div id="t-promptbar" class="promptbar">
           <div class="prompt-main">
             <p id="t-prompt" class="prompt">（等引擎提问）</p>
@@ -956,6 +961,7 @@
           <button id="script-values-kingdom-wu" type="button" class="kbtn" data-kingdom="wu" aria-pressed="false"></button>
           <button id="script-values-kingdom-qun" type="button" class="kbtn" data-kingdom="qun" aria-pressed="false"></button>
           <button id="script-values-kingdom-shen" type="button" class="kbtn" data-kingdom="shen" aria-pressed="false"></button>
+          <button id="script-values-kingdom-mo" type="button" class="kbtn" data-kingdom="mo" aria-pressed="false"></button>
         </div>
         <button id="btn-script-values-toggle" type="button" class="allbtn">全关</button>
         <span id="script-values-count" class="script-values-count dim"></span>
@@ -1060,6 +1066,7 @@
           <button id="pool-kingdom-wu" type="button" class="kbtn" data-kingdom="wu" aria-pressed="false"></button>
           <button id="pool-kingdom-qun" type="button" class="kbtn" data-kingdom="qun" aria-pressed="false"></button>
           <button id="pool-kingdom-shen" type="button" class="kbtn" data-kingdom="shen" aria-pressed="false"></button>
+          <button id="pool-kingdom-mo" type="button" class="kbtn" data-kingdom="mo" aria-pressed="false"></button>
         </div>
         <button id="btn-pool-all" type="button" class="allbtn">全关</button>
         <span id="pool-count" class="pool-count dim"></span>
@@ -1247,6 +1254,10 @@
   `skill-ink-fx.js`）之前——它们加载时各自 `fxStageRegister(...)` 登记绘制口。它只依赖
   `core.js` 的 `$`（本文件里不借 `rectOf` / `stageNow`，量矩形用 `getBoundingClientRect`）。 -->
 <script src="fx-stage.js"></script>
+<!-- mo-caozhi 票 01 / FW02：私有瞬时提示（`#t-notice`）。只由 `session.js:applyView` 喂
+     `view.notices`（服务端**已按查看者过滤**）；放在 `session.js` 之前是因为它就是这个
+     调用方的直接依赖（不反向依赖核心模块）。 -->
+<script src="notices.js"></script>
 <script src="session.js"></script>
 <script src="candidates.js"></script>
 <script src="card-view.js"></script>

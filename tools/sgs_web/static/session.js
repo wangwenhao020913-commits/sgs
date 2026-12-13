@@ -1164,6 +1164,9 @@ function applyView(body) {
     // immune-fx 票 03：免疫事实同理（与 `state.damageEvents` 同块；换会话后旧的一次免疫
     // 不属于新局，`commitView` 另清一次演出层）。
     state.preventedEvents = [];
+    // mo-caozhi 票 01 / FW02：私有提示的**去重表**属于一局（新引擎的 `notice_id` 从 1 重新
+    // 发号；不重置的话新局最早的几条会被当成"已经放过"静默吞掉），在挂的计时器也一并收掉。
+    if (typeof resetNotices === "function") resetNotices();
     // U3-05：live view 是"上一份提交视图的派生副本"，换会话后没有上一份可派生。
     state.liveView = null;
     // 票 05：事件流的「无懈窗口」合并记账按帧号（`window_frame`）索引，帧号跨局会重复
@@ -1194,6 +1197,10 @@ function applyView(body) {
   // 只喂静态 `.jsonl` 录像的读取方没有这条事实（不重跑引擎）⇒ 空数组、不报错。
   if (!Array.isArray(state.preventedEvents)) state.preventedEvents = [];
   for (const event of body.prevented_events || []) state.preventedEvents.push(event);
+  // mo-caozhi 票 01 / FW02：**私有**的「区域中指定牌不足，获取失败」（F1）。它不是记录流的
+  // 一部分、不与回放对齐（没有对应的舞台动作），也不排队：服务端已按查看者座位过滤成
+  // "只有本人能收到"，这里按 `notice_id` 去重后**立即**显示，2 秒渐淡。不阻塞提交、不进日志。
+  if (typeof applyNotices === "function") applyNotices(body.notices || []);
   // U1-07：快照的处理区已经是**产物**（服务端把转化来源组换成了虚拟牌），回放期间也要
   // 按同一份映射把"来源牌进处理区"渲染成产物，否则用户会先看到两张源牌再被快照纠正。
   // bug-batch 票 01 §要做什么 3：映射还要收**同批 action 记录**——转化响应牌的产物在
@@ -1401,6 +1408,9 @@ const NON_TABLE_DELTAS = new Set([
   // 漏登记会被当成"要重建的表体记录"白重建一次（`tests/test_web_static.py` 钉这条划分）。
   "show",
   "card_event",
+  // mo-caozhi 票 01：【愁醴】注入的 `cards_created` 只改**牌堆张数**（快照的 `deck_count`
+  // 由下一条 `deck_shuffle` / 移动记录重算），牌面与位置都不进 live view ⇒ 不写快照。
+  "cards_created",
 ]);
 /** 只在**表体**之外留痕的时机：其余的时机都会改快照（回合 / 阶段 / 阵亡），必须重建。 */
 const TABLE_TIMINGS = ["TURN_BEFORE_START", "TURN_START", "DEATH_BEFORE_START"];

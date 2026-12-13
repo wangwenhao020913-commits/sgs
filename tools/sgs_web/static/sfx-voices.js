@@ -79,6 +79,11 @@
     fire_slash: { male: "fire_slash_male.mp3", female: "fire_slash_female.mp3" },
     thunder_slash: { male: "thunder_slash_male.mp3", female: "thunder_slash_female.mp3" },
     wine: { male: "wine_male.mp3", female: "wine_female.mp3" },
+    // 【愁醴】（mo-caozhi 票 01）：**别的角色**使用它时按【酒】的声音播（用户 2026-12-13
+    // 口径：效果就是酒）；**魔曹植本人**使用时走他的专属语音 `voice/愁醴/`（技能事件那条
+    // 纯语音通路，`ink: false`）——那一档由服务端把卡牌事件标成 `voice: false` 摘下，
+    // 故前端这里不需要认识武将。
+    chouli: { male: "wine_male.mp3", female: "wine_female.mp3" },
     supply_shortage: { male: "supply_shortage_male.mp3", female: "supply_shortage_female.mp3" },
     fire_attack: { male: "fire_attack_male.mp3", female: "fire_attack_female.mp3" },
     iron_chain: { male: "iron_chain_male.mp3", female: "iron_chain_female.mp3" },

@@ -690,6 +690,13 @@ class SelectOptionContext:
     optional: bool = False
     disabled: tuple[str, ...] = ()
     option_texts: Mapping[str, str] = field(default_factory=dict)
+    option_cards: Mapping[str, int] = field(default_factory=dict)
+    """**选项 ↔ 牌面**的对应（mo-caozhi 票 01 /【维清】② 的加法）：选项 id → 实体牌 id。
+
+    它与 ``option_texts`` 互补：有文本的选项用按钮画字，**有牌面的选项直接点牌**（界面按
+    ``option_cards`` 把 ``revealed`` 里的那几张画成可点的牌面，不再画一排文字按钮）。
+    缺省空字典 ⇒ 既有询问一个字节都不变（``_serialize`` 把空值从记录里摘掉）。
+    """
     hero_card: "HeroCardRef | None" = None
     prior: Mapping[str, object] = field(default_factory=dict)
     """本流程里已经答过的步骤（见 :attr:`SelectOptionQuery.prior`）；缺省空 = 不传。"""
@@ -1323,7 +1330,7 @@ class _QueryBase(_FrozenModel):
         # 票 07：``SELECT_OPTION`` 的展示载荷缺省**不落盘**——空值不出现在记录流里，
         # 既有询问记录因此逐字节不变（与 ``revealed`` 同一姿态）。键只在这些子类上存在，
         # 对其余询问是 no-op。
-        for absent in ("hero_card", "option_texts", "disabled"):
+        for absent in ("hero_card", "option_texts", "option_cards", "disabled"):
             if absent in data and not data[absent]:
                 data.pop(absent)
         return data
@@ -1508,6 +1515,13 @@ class SelectOptionQuery(_QueryBase):
     options: tuple[str, ...]
     disabled: tuple[str, ...] = ()
     option_texts: dict[str, str] = Field(default_factory=dict)
+    option_cards: dict[str, int] = Field(default_factory=dict)
+    """选项 id → 实体牌 id（mo-caozhi 票 01 /【维清】②；缺省不序列化）。
+
+    「每个选项就是**一张牌**」的那种询问（【维清】②的"取哪一条记录"）靠它把牌面画成可点
+    的按钮：界面按 ``revealed`` 的顺序画牌，点哪张就提交对应的选项 id。空字典 ⇒ 不进记录流
+    （``_serialize`` 与 ``hero_card`` / ``option_texts`` 同一档）。
+    """
     hero_card: HeroCardRef | None = None
     prior: dict[str, object] = Field(default_factory=dict, exclude=True)
     """**本流程里已经答过的步骤**（shanbao-sunce 票 01 的加法；键 = ``FlowStep.key``）。

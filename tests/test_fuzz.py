@@ -867,6 +867,7 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
     arranged: tuple[CardRef, ...] = ()
     """最近一次 ``ARRANGE`` 询问授予的牌面（自顶向下）；排列行动据此落到重建牌堆上。"""
 
+    expected_total = CARD_COUNT
     for record in engine.records:
         if record.kind == "query" and record.query.kind == "ARRANGE":
             arranged = tuple(record.query.revealed)
@@ -886,13 +887,19 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
                 piles.reset(_ids(record))
             else:
                 piles.merge_reshuffle(record, seed)
+        elif record.delta_type == "cards_created":
+            # 开局注入的实体牌（mo-caozhi 票 01）：凭空创建，直接落进目标区，
+            # 并抬高本局应有的牌数。
+            expected_total += len(record.cards)
+            piles._pile(record.to_zone).extend(int(c.card_id) for c in record.cards)
+            continue
         elif record.delta_type == "card_move":
             piles.take(record, seed)
             piles.place(record)
         else:
             continue  # hp_change / identity_* 不动牌，与牌守恒无关
 
-        if piles.total != CARD_COUNT:
+        if piles.total != expected_total:
             _fail(
                 seed,
                 n,

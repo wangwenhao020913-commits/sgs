@@ -401,7 +401,14 @@ def counts_toward_hand(state: GameState, card_id: int) -> bool:
     bingshi-jie 票 01 的加法：弃牌阶段的"只做一次弃置"要回答"玩家这一次弃掉的牌里
     有几张**计入**手牌数"（带「不计入」标签的那几张弃了也不降计数 ⇒ 那种情况仍要补问）。
     抽成一处，`hand_count` 与弃牌阶段读**同一条**判据，不各写一份。
+
+    mo-caozhi 票 01 的第二档：**牌面自带**的豁免（``CardBehavior.hand_limit_exempt``，
+    首个载体 = 【愁醴】"此牌不计入手牌上限"）。它是牌型事实、不是标签，故不进标签轴：
+    标签是"这张**实例**上的临时标记"，而"不计入"对所有【愁醴】成立。两条都读同一个
+    返回口，调用方仍只问这一个判据。
     """
+    if behavior_for(state.card(card_id)).hand_limit_exempt:
+        return False
     return not any(
         card_tag_spec(tag.tag_type).reader is CardTagReader.HAND_COUNT
         for tag in state.tags_of(card_id)
@@ -618,7 +625,14 @@ def check_forbidden(state: GameState, seat: int, card: CardRef) -> bool:
     起，链上空无一物时原样返回 ``False``（既有技能零变化）；神关羽【武神】①在链上把
     "红桃手牌"写成 ``True``（票 05）。只覆盖"使用 / 打出"——弃置、重铸、技能成本、
     他人置入装备区都不经过这里。
+
+    **【愁醴】的逐人禁用**（mo-caozhi 票 01 / FW03；用户裁定 D5）：这一位不是修饰器
+    （锁是引擎自己维护的二维事实，没有技能实例来挂修饰器），故在链**之前**直接判：
+    这张实体牌在**这个座位**的禁用名单里 ⇒ 禁止。**只判原用途**：转化为素材走
+    ``virtual_candidates`` 那条路，不经过本函数 ⇒ 被锁的【愁醴】仍可当合法素材（D3）。
     """
+    if int(card.card_id) in state.player(seat).chouli_locks:
+        return True
     return bool(
         apply_modifiers(
             ModifierPoint.FORBIDDEN,
@@ -697,6 +711,11 @@ def check_count(
     其他牌（【酒】等）的计数语义不动。
     """
     behavior = behavior_for(card)
+    # 【维清】②「本回合你使用♣牌无距离和次数限制」（mo-caozhi 票 01；用户裁定 A5）：
+    # 座位级持续标签，**不**走修饰器链——标签要在技能失去 / 失效之后仍然生效到回合末，
+    # 而任务实例上的修饰器会随实例一起消失。判据只有"本回合旗标 + 这张牌的花色是♣"。
+    if state.player(seat).club_use_exempt and card.suit == "club":
+        return False
     if is_slash(behavior) and not is_own_play_phase(state, seat):
         return False
     limit = behavior.use_limit
@@ -829,6 +848,13 @@ def check_targets(
         exempt: tuple[int, ...] = (
             tuple(player.seat for player in state.players)
             if distance_exempt
+            or (
+                # 【维清】②「本回合使用♣牌无距离限制」（mo-caozhi 票 01；用户裁定 A5）：
+                # 座位级持续标签，同一条判据见 :func:`check_count`。豁免的是**距离 /
+                # 攻击范围**这一层，③④⑤（延时封印、附加谓词、TARGET_POOL）照常跑。
+                state.player(seat).club_use_exempt
+                and card.suit == "club"
+            )
             else apply_modifiers(
                 ModifierPoint.TARGET_RANGE_EXEMPT,
                 state,

@@ -15,7 +15,7 @@ SGS OL 的**卡牌使用 / 打出**语音（chain-death-voices 票 03）。素�
   43 行），静态用例 `tests/test_web_static.py` 逐行比对两份，漂移即红。
 - **`equip.mp3` 不是卡牌语音**：它是**装备置入音效**（使用装备牌落进装备区的那一刻响一声，
   shan-shenzhaoyun 票 06 / spec D9），由 `sfx-voices.js:playPlaceEquip()` 播。它**不进**
-  `CARD_VOICES` 的 43 类表，也不走 `<card_type>_<gender>.mp3` 的命名口径——下表那 40 条才是
+  `CARD_VOICES` 的 44 类表，也不走 `<card_type>_<gender>.mp3` 的命名口径——下表那 40 条才是
   卡牌语音；第 41 个文件就是它（同一个「♪」开关、同一次手势解锁）。
 - **`start_bang.mp3` 也不是卡牌语音**：它是**剧本棋盘的开幕声**（票 03 D 的渐入表演，
   用户 2026-12-09 提供），由 `sfx-board-open.js:SgsBoardOpenSfx.bang()` 在**首次进棋盘**的
@@ -29,6 +29,7 @@ SGS OL 的**卡牌使用 / 打出**语音（chain-death-voices 票 03）。素�
 | `slash` | 杀 | `slash_male.mp3` | `slash_female.mp3` | 有语音 |
 | `dodge` | 闪 | `dodge_male.mp3` | `dodge_female.mp3` | 有语音 |
 | `peach` | 桃 | — | — | **待补素材**（先静默，见下） |
+| `chouli` | 愁醴 | `wine_male.mp3` | `wine_female.mp3` | 复用【酒】（mo-caozhi 票 01：**别的角色**用【愁醴】按【酒】的声音；魔曹植本人改用 `voice/愁醴/` 的专属语音，服务端把那条卡牌事件标 `voice: false` 摘下） |
 | `dismantlement` | 过河拆桥 | `dismantlement_male.mp3` | `dismantlement_female.mp3` | 有语音 |
 | `snatch` | 顺手牵羊 | `snatch_male.mp3` | `snatch_female.mp3` | 有语音 |
 | `ex_nihilo` | 无中生有 | `ex_nihilo_male.mp3` | `ex_nihilo_female.mp3` | 有语音 |

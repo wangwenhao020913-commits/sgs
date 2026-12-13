@@ -6309,7 +6309,7 @@ def card_voice_probe() -> dict:
 def test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it(
     card_voice_probe: dict,
 ) -> None:
-    """映射表 = 160 档全部 43 类；有素材恰好 20 类、`null` 恰好 23 类；资产与表一一对应。"""
+    """映射表 = 牌型表全部 44 类；有素材恰 21 类（含愁醴复用酒）、`null` 恰 23 类；资产与表一一对应。"""
     from sgs.data import load_content_pack
 
     pack = load_content_pack(deck_profile="standard_108")
@@ -6341,7 +6341,13 @@ def test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it(
         if isinstance(row.get("male"), str) or isinstance(row.get("female"), str)
     }
     silent = set(table) - voiced
-    assert len(voiced) == 20, f"有素材的必须恰好 20 类（40 条 = 20 × 男 / 女）：{sorted(voiced)}"
+    # mo-caozhi 票 01（用户 2026-12-13）：【愁醴】由**别的角色**使用时按【酒】的声音播，
+    # 故它的两格直接引用酒的素材（文件名不是 `<type>_<gender>.mp3` 的规矩，是唯一的复用档）；
+    # 魔曹植本人用【愁醴】走专属台词（`voice/愁醴/`），服务端把那条卡牌事件标 `voice: false`。
+    assert table["chouli"] == {"male": "wine_male.mp3", "female": "wine_female.mp3"}, (
+        f"【愁醴】复用【酒】的素材：{table['chouli']}"
+    )
+    assert len(voiced) == 21, f"有素材的必须恰好 21 类（20 × 男/女 + 愁醴复用酒）：{sorted(voiced)}"
     assert len(silent) == 23, f"null 的必须恰好 23 类：{sorted(silent)}"
     # `null` 的 23 类 = 22 种装备（**预期终态**，SGS OL 本就没有装备卡语音）+ 【桃】（待补素材）。
     assert silent == equipment | {"peach"}, (
@@ -6349,7 +6355,7 @@ def test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it(
         f"多出来的静默项：{sorted(silent - equipment - {'peach'})}"
     )
     assert "peach" in silent, "【桃】先静默等素材（用户 2026-11-11）"
-    for type_id in voiced:
+    for type_id in voiced - {"chouli"}:
         row = table[type_id]
         assert row["male"] == f"{type_id}_male.mp3", f"{type_id} 的男声文件名：{row['male']}"
         assert row["female"] == f"{type_id}_female.mp3", f"{type_id} 的女声文件名：{row['female']}"
@@ -6627,11 +6633,11 @@ def test_the_voices_readme_says_the_equip_sound_is_not_a_card_voice() -> None:
     readme = (_VOICES_DIR / "README.md").read_text(encoding="utf-8")
     assert _EQUIP_SOUND_ASSET in readme, "README 要提到 equip.mp3"
     assert "装备置入音效" in readme, "README 要写明它是「装备置入音效」"
-    assert "CARD_VOICES" in readme and "43" in readme, (
-        "README 要写明它**不**进 `CARD_VOICES` 的 43 类表"
+    assert "CARD_VOICES" in readme and "44" in readme, (
+        "README 要写明它**不**进 `CARD_VOICES` 的 44 类表"
     )
-    # 覆盖表仍是 43 行卡牌语音（说明行不混进表里）。
-    assert len(_readme_voices()) == 43, "README 的覆盖表仍是 43 类卡牌语音"
+    # 覆盖表仍是 44 行卡牌语音（说明行不混进表里）。44 = 43 + 【愁醴】（mo-caozhi 票 01）。
+    assert len(_readme_voices()) == 44, "README 的覆盖表仍是 44 类卡牌语音"
 
 
 def test_the_equipment_use_criterion_reads_the_payload_card_face_not_a_name_list() -> None:
@@ -10574,11 +10580,11 @@ def test_the_lobby_panels_open_in_the_shared_window_shell() -> None:
 # ui-one-screen 票 04：将池预设窗（spec A6 / A6b、§8 R3–R5）
 # ---------------------------------------------------------------------------
 
-_POOL_KINGDOM_KEYS = ("wei", "shu", "wu", "qun", "shen")
+_POOL_KINGDOM_KEYS = ("wei", "shu", "wu", "qun", "shen", "mo")
 """势力枚举值的界面顺序（= `KINGDOM_LABELS` 的键序；中文标签全仓只有那一张表）。"""
 
-_POOL_KINGDOM_LABELS = ("魏", "蜀", "吴", "群", "神")
-"""那五个汉字：**不许**出现在窗口的静态 markup 里（标签由 `lobby.js` 按表填）。"""
+_POOL_KINGDOM_LABELS = ("魏", "蜀", "吴", "群", "神", "魔")
+"""那六个汉字：**不许**出现在窗口的静态 markup 里（标签由 `lobby.js` 按表填）。"""
 
 def _pool_panel_html(html: str) -> str:
     """将池窗那一块（`#hero-pool-panel` → 下一块 `#run-list` 之前，注释也留着判）。"""
@@ -13206,9 +13212,9 @@ def test_the_script_values_view_sits_after_the_script_editor_view() -> None:
         'id="script-values-nav-replay"',
     ):
         assert needle in html, f"价值表视图缺挂载点：{needle}"
-    for kingdom in ("wei", "shu", "wu", "qun", "shen"):
+    for kingdom in ("wei", "shu", "wu", "qun", "shen", "mo"):
         assert f'id="script-values-kingdom-{kingdom}"' in html, (
-            f"五颗势力复选键缺一颗：{kingdom}"
+            f"六颗势力复选键缺一颗：{kingdom}"
         )
     for index in range(5):
         assert f'id="script-values-slot-{index}"' in html, "五个槽位键缺一颗"
@@ -15513,3 +15519,210 @@ def test_the_room_form_carries_completion_and_failure_rewards() -> None:
     room_form = editor_js[editor_js.index("function scriptEditorFillRoomForm("):]
     room_form = room_form[:room_form.index("\nfunction ")]
     assert "scriptEditorFillRoomEffects(body, draft, path)" in room_form, room_form
+
+
+# ---------------------------------------------------------------------------
+# mo-caozhi 票 01 / FW02 / F1：私有瞬时提示（`notices.js` 与 `#t-notice` 锚点）
+# ---------------------------------------------------------------------------
+
+_NOTICES_PROBE = r"""
+"use strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync("tools/sgs_web/static/notices.js", "utf8");
+
+/* 最小 DOM / 计时器垫片：`notices.js` 只碰 `$`（core.js）、`window.setTimeout` /
+ * `window.clearTimeout` 与节点的 `textContent` / `classList`。计时器**只登记**，
+ * 由探针显式推进（与本仓 `ui_smoke.mjs` 同一条"不读真实时钟"的口径）。 */
+const classes = new Set();
+const node = {
+  textContent: "",
+  classList: {
+    add: (...names) => names.forEach((name) => classes.add(name)),
+    remove: (...names) => names.forEach((name) => classes.delete(name)),
+    contains: (name) => classes.has(name),
+  },
+};
+const pending = new Map();
+let nextId = 1;
+const context = vm.createContext({
+  $: (id) => (id === "t-notice" ? node : null),
+  window: {
+    setTimeout: (fn, ms) => {
+      const id = nextId;
+      nextId += 1;
+      pending.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { pending.delete(id); },
+  },
+});
+context.globalThis = context;
+vm.runInContext(source, context);
+
+const runLast = () => {
+  const ids = Array.from(pending.keys());
+  if (!ids.length) return 0;
+  const id = ids[ids.length - 1];
+  const { fn, ms } = pending.get(id);
+  pending.delete(id);
+  fn();
+  return ms;
+};
+
+const out = {
+  text: node.textContent,
+  strictSource: source.trimStart().startsWith('"use strict";'),
+};
+/* ① 第一条：显示、文案是 F1、进 `.show`、排一次 2 秒。 */
+out.firstShown = context.applyNotices([
+  { seq: 3, notice_id: 1, seat: 0, wanted: 1, taken: 0, zones: ["deck", "discard"] },
+]);
+out.firstText = node.textContent;
+out.firstShow = classes.has("show");
+out.holdMs = runLast();
+/* ③ 停留结束后渐淡（`.fade`），渐淡时长与 CSS 过渡同值；再走完就清空。 */
+out.faded = classes.has("fade") && !classes.has("show");
+/* ② 同一个 `notice_id` 再来一条：去重、不重排计时器（去重不闪两次）。 */
+out.duplicateShown = context.applyNotices([
+  { seq: 3, notice_id: 1, seat: 0, wanted: 1, taken: 0, zones: ["deck"] },
+]);
+out.timersAfterDuplicate = pending.size;
+out.fadeMs = runLast();
+out.clearedText = node.textContent;
+out.clearedClass = classes.has("fade");
+/* ④ 新号照常显示；`resetNotices`（换会话）把去重表清掉 ⇒ 旧号也能再显示。 */
+out.secondShown = context.applyNotices([
+  { seq: 9, notice_id: 2, seat: 0, wanted: 2, taken: 1, zones: ["deck"] },
+]);
+context.resetNotices();
+out.resetText = node.textContent;
+out.resetCleared = !classes.has("show") && !classes.has("fade");
+out.replayShown = context.applyNotices([{ seq: 9, notice_id: 2, seat: 0, wanted: 2, taken: 1 }]);
+console.log(JSON.stringify(out));
+"""
+
+
+def _notices_probe() -> dict:
+    """跑真 `notices.js`（node vm + 最小垫片），拿回实测读数。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "notices_probe.mjs"
+        probe.write_text(_NOTICES_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"私有提示探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_private_notice_is_a_line_above_the_promptbar() -> None:
+    """锚点 = `#t-promptbar` **上方**的一行红字；避开 `#t-choice`（那是"当前选择"读数）。
+
+    节点是常驻静态节点（`index.html`）：`notices.js` 只改文案与两个类，不新建 / 不搬家。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    notice_at = html.index('id="t-notice"')
+    promptbar_at = html.index('id="t-promptbar"')
+    assert notice_at < promptbar_at, "`#t-notice` 必须在 `#t-promptbar` **之前**（视觉上在其上方）"
+    assert "class=\"prompt-notice\"" in html[notice_at:promptbar_at], "节点要带 `.prompt-notice`"
+    assert 'role="status"' in html[notice_at:promptbar_at], "瞬时反馈是状态提示（读屏友好）"
+    assert 'aria-live="polite"' in html[notice_at:promptbar_at], "不打断当前朗读"
+    choice_at = html.index('id="t-choice"')
+    assert not promptbar_at < notice_at < choice_at, "不许把提示塞进 `#t-choice`"
+
+
+def test_the_notice_script_is_listed_before_its_caller() -> None:
+    """`notices.js` 在清单里、且排在 `session.js` **之前**（只被它调用）。"""
+    srcs = _script_srcs()
+    assert "notices.js" in srcs, f"index.html 必须加载 notices.js：{srcs}"
+    assert srcs.index("notices.js") < srcs.index("session.js"), (
+        "notices.js 是 session.js 的直接依赖，必须更早加载"
+    )
+    assert (STATIC_DIR / "notices.js").is_file()
+
+
+def test_apply_view_feeds_the_private_notices() -> None:
+    """`session.js:applyView` 把载荷里的 `notices` 喂给提示层，换会话时重置去重表。"""
+    source = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    apply_view = _js_function(source, "applyView")
+    assert "applyNotices(body.notices || [])" in apply_view, (
+        "applyView 必须把 `view.notices` 交给提示层（服务端已经按查看者过滤）"
+    )
+    assert "resetNotices()" in apply_view, "换会话（新局 / 读档 / 回放另一局）要清去重表"
+
+
+def test_the_notice_never_blocks_a_submission_or_enters_the_log() -> None:
+    """不阻塞提交、不进事件流：模块里没有提交 / 请求 / 日志入口。"""
+    source = (STATIC_DIR / "notices.js").read_text(encoding="utf-8")
+    body = _strip_js_comments(source)
+    for forbidden in ("submitAction", "fetch(", "pendingSubmits", "logEntry", "appendLog"):
+        assert forbidden not in body, f"私有提示不许走 `{forbidden}`（它只是一行字）"
+
+
+def test_the_notice_shows_once_and_fades_after_two_seconds() -> None:
+    """行为读数（真 `notices.js`）：去重 / 文案 / 2 秒渐淡 / 换会话重置。"""
+    shown = _notices_probe()
+    assert shown["strictSource"] is True
+    assert shown["firstShown"] == 1, f"第一条必须显示：{shown}"
+    assert shown["firstText"] == "区域中指定牌不足，获取失败", "F1 文案逐字"
+    assert shown["firstShow"] is True
+    assert shown["holdMs"] == 2000, "停留 2 秒后才渐淡（票面 F1）"
+    assert shown["duplicateShown"] == 0, "同一个 notice_id 不许闪两次"
+    assert shown["timersAfterDuplicate"] == 1, "去重的那条不许重排计时器"
+    assert shown["fadeMs"] == 350, "渐淡时长与 style.css 的过渡同值"
+    assert shown["faded"] is True, "2 秒后进 `.fade`（红字渐淡）"
+    assert shown["clearedText"] == "", "渐淡结束后清空"
+    assert shown["clearedClass"] is False, "清空后不留 `.fade`"
+    assert shown["secondShown"] == 1, "新号照常显示"
+    assert shown["resetText"] == "" and shown["resetCleared"] is True, "换会话要收掉在挂的字"
+    assert shown["replayShown"] == 1, "重置之后同一个号能再显示（新引擎重新发号）"
+
+
+
+# ---------------------------------------------------------------------------
+# mo-caozhi 票 01（2026-12-13 窗口报障）：愁醴的分类标签 + 【维清】的点牌选记录
+# ---------------------------------------------------------------------------
+
+
+def test_chouli_is_drawn_as_a_basic_card() -> None:
+    """窗口报障①：愁醴是**基本牌**（`standard.json` 的 category = basic），牌面不许画成锦囊。
+
+    分类只用于显示（`card-view.js:cardCategory`）：装备读槽位、基本 / 延时锦囊读**展示清单**、
+    其余一律兜底成锦囊。前一轮漏登记 `chouli` ⇒ 掉进兜底，牌面右上角印「锦」。
+    """
+    source = (STATIC_DIR / "card-view.js").read_text(encoding="utf-8")
+    body = _strip_js_comments(source)
+    block = re.search(r"const CARD_BASIC_TYPES = new Set\(\[(.*?)\]\);", body, re.S)
+    assert block is not None, "CARD_BASIC_TYPES 的声明形状变了"
+    assert '"chouli"' in block.group(1), "愁醴必须进基本牌展示清单（否则牌面画成锦囊牌）"
+    assert "CARD_DELAYED_TYPES" in body, "延时锦囊那一档保持不变"
+
+
+def test_the_record_choice_is_rendered_as_clickable_cards() -> None:
+    """窗口报障⑦：【维清】② 的「取哪一条记录」直接点牌，而不是"牌 + 一排选项按钮"。
+
+    判据只读载荷形状（`pending.option_cards` = 选项 id → 牌 id，服务端下发），任一条不成立就
+    退回既有渲染（合成载荷 / 旧载荷行为不变）。
+    """
+    source = (STATIC_DIR / "options.js").read_text(encoding="utf-8")
+    body = _strip_js_comments(source)
+    assert "function optionCardChoices(pending)" in body, "缺「选项 = 牌面」的判据"
+    assert "function renderOptionCards(pending, entries)" in body, "缺牌面按钮的渲染"
+    assert "optionCardChoices(pending)" in body, "renderOptionButtons 必须先用这个判据"
+    # 牌面走**同一个**提交入口（submitDialogChoice），不另拼 Action。
+    render = body[body.index("function renderOptionCards("):]
+    render = render[: render.index("function renderOptionButtons(")]
+    assert "submitDialogChoice(pending, index, node)" in render, (
+        "点牌必须复用对话框的提交入口（不手拼 Action）"
+    )

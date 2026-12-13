@@ -2861,6 +2861,12 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 明牌（≈ 1.6）；"视为使用火【杀】"= 白嫖一次攻击（≈ 2.2，无距离与次数限制更高一点）。
         "taoluan:gain": 1.6,
         "taoluan:slash": 2.2,
+        # 魔·魔曹植【维清】②（mo-caozhi 票 01）：取到记录牌之后问"是否翻面换本回合♣豁免"。
+        # 翻面的代价是**下一个回合**（背朝上 = 跳过），收益是本回合♣牌无距离 / 无次数——
+        # 只有手牌里真有♣时才值；静态估值读不到"手里有几张♣"，故给保守的小正值
+        # （高于"不翻"、远低于一次攻击），且两项都登记（不登记 = 0 分 = 与放弃打平）。
+        "weiqing:flip": 0.6,
+        "weiqing:skip": 0.0,
         # 皇甫嵩【整军】（huangfusong 票 03）：三项整肃「难度 / 收益」相当，给同一档分值；
         # 两项奖励都是两牌 ≈ 两点体力的对价 → 摸两张略高（手牌即资源）。
         "zhengjun:jinjin": 1.0,
@@ -5320,6 +5326,11 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "读 ``prior[\"seat\"]``（上一步选中的目标），再按 X 与目标关系两向给分——"
                     "``_yinghun_option_value``；读不到前提 ⇒ 交回旧常量表。其它技能不读它",
                 ),
+                "option_cards": (
+                    False,
+                    "选项 ↔ 牌面的对应（mo-caozhi 票 01 /【维清】②：界面据此把牌画成按钮）："
+                    "纯展示事实，AI 的选项估值仍按 ``action.choice`` 查 ``_OPTION_VALUES``",
+                ),
             }
         ),
         "SelectOptionsQuery": MappingProxyType(
@@ -7254,6 +7265,18 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(2.5),
         "同曹植【酒诗】的三半，另加每次翻面白拿一张锦囊（1 级在受伤触发里、2 级常驻）"
         " ⇒ 比标版高；`_constant` 不读任何字段",
+    ),
+    # mo-caozhi 票 01：魔曹植的两条**非锁定**技能（【式微】是锁定技、引擎不问，
+    # 故不入表——三向同步只要求"非锁定"那一档）。
+    "hero.mo_caozhi.weiqing": (
+        _constant(2.2),
+        "①翻面 / 首张普通锦囊各摸一张（强制、无代价）；②每阶段一次：取一条记录 + 可翻面换"
+        "本回合♣牌免距免次——翻面代价重，故略高于白摸；`_constant` 不读任何字段",
+    ),
+    "hero.mo_caozhi.shuli": (
+        _constant(1.8),
+        "弃一张换两张同花色（牌堆优先、缺额弃牌堆补）或一张同花色【愁醴】：净赚但丢一张，"
+        "且两项都可能不全；`_constant` 不读任何字段",
     ),
     "hero.jie_caozhi_mobile.chengzhang": (
         _constant(0.0),

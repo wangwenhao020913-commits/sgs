@@ -22,6 +22,7 @@ from sgs.agents import Participant
 from sgs.data import (
     CardTagClear,
     CardTagType,
+    Category,
     Color,
     ContentPack,
     Gender,
@@ -94,6 +95,8 @@ from sgs.resolution import (
 from sgs.skills import (
     CATALOG,
     MATCH_ACTOR_KEY,
+    MO_CHOULI_VOICE_ID,
+    MO_YOUSIJING_VOICE_ID,
     MOVE_EVENT_KEY,
     RUNNING_SKILL_KEY,
     SUSPENDED_SKILL_KEY,
@@ -154,6 +157,7 @@ from sgs.skills import (
 )
 from sgs.state import (
     Action,
+    CardsCreatedDelta,
     ActivateSkill,
     ArrangeCards,
     ArrangeContext,
@@ -176,6 +180,7 @@ from sgs.state import (
     DiscardQuery,
     DodgeContext,
     DodgeQuery,
+    FIRST_TRICK_RECORD_KEY,
     FrameKind,
     GameState,
     HandSwapDelta,
@@ -187,6 +192,7 @@ from sgs.state import (
     Marker,
     MarkerChangeDelta,
     MoveReason,
+    NamedCardRequest,
     Pass,
     PeachQuery,
     PublicFact,
@@ -948,6 +954,15 @@ class CardUseEvent:
     virtual: bool
     """``True`` = 转化 / 纯虚拟产物（同一条语音，但事实要分辨得出来）。"""
 
+    voice: bool = True
+    """这一条要不要**播通用卡牌语音**（缺省 ``True``；``False`` = 专用台词接管）。
+
+    mo-caozhi 票 01 的唯一用途：【愁醴】由**魔曹植本人**使用时，播的是他的专属台词
+    （``voice/愁醴/``，走纯语音的发动通道 ``ink: false``），**不播**卡牌的通用语音
+    （别的角色用它时按【酒】的声音，那一档 ``voice`` 仍是 ``True``）。接入层据此把这条
+    从 ``card_events`` 里摘掉（该通道只服务语音）——前端因此不必认识武将。
+    """
+
     card: CardRef | None = None
     """**纯虚拟牌**的牌面（bug-batch 2026q5 票 09 / R9）；其余一律 ``None``。
 
@@ -1018,6 +1033,35 @@ class StageCause:
     唯一的分辨判据是这个帧 kind；它只随 ``FrameRecord(push)`` 下发，而那条记录可能早于
     本批游标 ⇒ 把判据在落账时一并戳下来，前端 / 投影就不必回头扫记录流。
     """
+
+
+@dataclass(frozen=True, slots=True)
+class CardShortfallNotice:
+    """一次「区域中指定牌不足」的**私有瞬时反馈**（mo-caozhi 票 01 / FW02 / F1）。
+
+    与 :class:`SkillActivation` / :class:`DamageEvent` 同一姿态：**不是**记录流的一条记录，
+    而是引擎侧的只增缓冲（:attr:`Engine.card_notices`）里的一条。理由有两条：
+
+    - **私有**：它只该给"应得而没有得到"的那个座位看。记录流是公开事实、会广播给所有
+      视角，所以不足反馈不能落记录（否则旁观者也收到一条"某人拿牌失败"）；
+    - **瞬时且无规则含义**：不进帧私有数据、不参与任何判据、不消耗随机数 ⇒ 既有金录像
+      逐字节不变；回放 / 静态录像没有这条通道时只少这一路表现。
+
+    ``notice_id`` 是**请求级**的唯一号（引擎单调发号）：同一次请求的两区都失败只出一条、
+    且客户端按它去重（轮询重复下发同一号不会闪两次）。``seq`` = 发这条时**最后一条记录**
+    的序号，接入层与其余派生通道共用同一个 ``after`` 游标。
+    """
+
+    seq: int
+    notice_id: int
+    seat: int
+    """接收者（应得牌的那个座位）；也只有他能看到这条提示。"""
+    wanted: int
+    """这次请求要几张。"""
+    taken: int
+    """实际拿到几张（``taken < wanted`` 才发这条）。"""
+    zones: tuple[str, ...] = ()
+    """这次检索的区域名（按 ``zones`` 的顺序；只服务排障与测试读数）。"""
 
 
 def _zone_name(ref: Any) -> str | None:
@@ -1260,6 +1304,8 @@ class Engine:
         逐窗口的类别位，读取方是 :meth:`should_ask_respond`）。
         """
         self._journal = journal
+        self._pack: ContentPack | None = None
+        """本局内容包的惰性缓存（只有【愁醴】的注入读它；``None`` = 还没读过）。"""
         """是否**保留**记录流（票 11 的 opt-in 开关；缺省 ``True`` = 既有行为一字不变）。
 
         ``False`` 时只关**保留 / 追加**：header 与开局记录**照常构造**（spec §1.1 的
@@ -1470,6 +1516,16 @@ class Engine:
         ``LIFE_DECREASE_DAMAGE_KEY``）且真的掉了体力的帧——故"一次失去体力 ⇒ 恰好一条"。
         与 :attr:`_damage_events` 同一姿态：只 ``append``，不写状态、不发记录、不取随机数。
         """
+        self._card_notices: list[CardShortfallNotice] = []
+        """**「区域中指定牌不足」的私有反馈**的只增缓冲（mo-caozhi 票 01 / FW02 / F1）。
+
+        唯一追加点 = :meth:`note_card_shortfall`，只由 :meth:`request_named_cards` 在
+        **请求级**（实得 < 要求）调一次 ⇒ 一次请求最多一条。与 :attr:`_damage_events`
+        同一姿态：不耗随机数、不改状态、不进记录 ⇒ 既有金录像逐字节不变；且它是**私有**的
+        （只给接收者），故接入层按查看者座位过滤后才下发，绝不广播。
+        """
+        self._notice_seq = 0
+        """``notice_id`` 的发号器（请求级唯一；单调、从 1 起）。不进记录流。"""
         self._processing_concealed: set[int] = set()
         """**处理区里牌面不公开**的牌（ai-view 票 12；视图 / 展示面事实，不进记录流）。
 
@@ -1987,6 +2043,43 @@ class Engine:
         )
 
     @property
+    def card_notices(self) -> tuple[CardShortfallNotice, ...]:
+        """**「指定牌不足」私有反馈**的派生面（mo-caozhi 票 01 / FW02）：只增缓冲的只读视图。
+
+        与 :attr:`skill_activations` 同一姿态：不进 ``records``、不消耗随机数 ⇒ 47 条金录像
+        逐字节不变。它是**私有**事实，接入层必须按查看者座位过滤（``projection.notices_after``
+        的 ``viewer``），不允许原样广播。缺省为空元组的读取方（只喂静态 jsonl 录像的回放）
+        因此只少这一路提示。
+        """
+        return tuple(self._card_notices)
+
+    def note_card_shortfall(
+        self,
+        *,
+        seat: int,
+        wanted: int,
+        taken: int,
+        zones: Sequence[str] = (),
+    ) -> None:
+        """记一条「区域中指定牌不足，获取失败」（F1；表现层专用、**私有**）。
+
+        唯一调用点 = :meth:`request_named_cards` 的**请求级**收口：``taken < wanted`` 才记，
+        故"一次请求最多一条"（两区都空也只一条，不是每区一条——§2.2.1 步骤 2 的判据）。
+        ``notice_id`` 单调发号，客户端按它去重（轮询重复下发同一号不会闪两次）。
+        """
+        self._notice_seq += 1
+        self._card_notices.append(
+            CardShortfallNotice(
+                seq=self._last_seq,
+                notice_id=self._notice_seq,
+                seat=int(seat),
+                wanted=int(wanted),
+                taken=int(taken),
+                zones=tuple(str(zone) for zone in zones),
+            )
+        )
+
+    @property
     def damage_events(self) -> tuple[DamageEvent, ...]:
         """**伤害事实**的派生面（damage-fx 票 01）：只增缓冲的只读视图。
 
@@ -2295,7 +2388,14 @@ class Engine:
             skill_id=skill_id,
         )
 
-    def note_card_use(self, *, seat: int, card: CardRef, frame: Frame | None = None) -> None:
+    def note_card_use(
+        self,
+        *,
+        seat: int,
+        card: CardRef,
+        frame: Frame | None = None,
+        voice: bool = True,
+    ) -> None:
         """记一次**卡牌使用 / 打出**（chain-death-voices 票 03；表现层专用）。
 
         只由两处调用，都在**牌真正被用掉、且自己的帧已经压栈之后**：
@@ -2334,6 +2434,7 @@ class Engine:
                 gender=None if gender is None else Gender(gender),
                 virtual=bool(card.is_virtual),
                 card=card if pure_virtual else None,
+                voice=bool(voice),
             )
         )
         if frame is not None:
@@ -3740,6 +3841,16 @@ class Engine:
         }
         if deal_bonus:
             data["deal_bonus"] = deal_bonus
+        # 【愁醴】的解锁（mo-caozhi 票 01 / FW03；用户裁定 D5）：使用者**实际使用**了一张
+        # 同花色的**锦囊**（含延时 / 花色匹配的转化产物，花色以**产物**为准）⇒ 解除他名下
+        # 该花色的全部锁。使用与打出的分界由入口决定：本方法只服务"使用"（打出走
+        # ``play_card``），故纯打出、他人使用、无花色的产物都不解锁。**不重置次数**。
+        if (
+            card_category(self.state.pack_id, card.type) is Category.TRICK
+            and card.suit is not None
+            and self.state.player(source).chouli_locks
+        ):
+            self.unlock_chouli_suit(source, card.suit)
         if designations:
             data["designations"] = tuple(designations)
         if cancel_target is not None:
@@ -3756,7 +3867,12 @@ class Engine:
         )
         # chain-death-voices 票 03：卡牌事实锚在**刚压上的 USE 帧记录**上（必须在
         # `set_wine_active` 之前——那条会再发一条记录、锚点就漂到它上面去了）。
-        self.note_card_use(seat=source, card=card, frame=frame)
+        # mo-caozhi 票 01 / §3.4：魔曹植本人用【愁醴】⇒ 播专属台词、**不播**通用卡牌语音
+        # （别的角色用它时照旧按【酒】的声音，故 `voice` 只在本人这一档置假）。
+        chouli_owner = card.type == _CHOULI_TYPE and self._is_mo_caozhi(source)
+        if chouli_owner:
+            self._note_chouli_voice(source)
+        self.note_card_use(seat=source, card=card, frame=frame, voice=not chouli_owner)
         # shan-shenzhaoyun 票 01（spec D1 / §2.1）：这次使用的完整事实进记录流。位置与
         # `note_card_use` 同一处、且在它**之后**：来源牌此刻还没被搬走（`from_zone` 才是
         # 出手前的区），本条记录也正好紧邻 USE 帧的 push 记录（`seq = push.seq + 1`）。
@@ -3987,6 +4103,24 @@ class Engine:
             return self._move_virtual_sources(frame, to_zone=ZoneRef(Zone.DISCARD))
         if card.card_id not in self.state.processing:
             return None
+        if self._chouli_returns_to_hand(frame, card):
+            # 【愁醴】的回手（mo-caozhi 票 01 / FW03；用户裁定 D4）：从**真实手牌**使用、
+            # 结算后实体仍在处理区 ⇒ 直接回使用者手牌并加锁，**不经过弃牌堆**（故不触发
+            # "进入弃牌堆"的任何判据，舞台也不该演成先弃再拿）。
+            #
+            # 锁**先落再搬**：回手会派发 `MOVE_AFTER`（获得牌后）一类钩子，那时锁必须已经
+            # 生效（T16）。而"搬不动"的那一档（座位已阵亡 / 目的地拒收）必须先判掉，
+            # 否则会留一把幽灵锁——`_refuse_grant_zone` 与 `move_in_frame` 的第一句同源。
+            hand_zone = ZoneRef(Zone.HAND, int(frame.data["source"]))
+            if not self._refuse_grant_zone(hand_zone):
+                self.lock_chouli(int(frame.data["source"]), int(card.card_id))
+                return self.move_in_frame(
+                    frame,
+                    (card,),
+                    to_zone=hand_zone,
+                    reason=MoveReason.PUT,
+                    owner=frame.data["source"],
+                )
         return self.move_in_frame(
             frame,
             (card,),
@@ -4369,17 +4503,9 @@ class Engine:
         帧私有数据、重入时读它而不是再调一次（`CODING_STANDARDS.md` §3；先例 =
         :meth:`draw_hero_cards` 的同一句）。
         """
-        candidates = [
-            card_id
-            for card_id in self.state.deck
-            if self.state.card(card_id).name in names
-            and (not suits or self.state.card(card_id).suit in suits)
-        ]
-        if not candidates:
+        pick = self._pick_named_card(self.state.deck, names=names, suits=suits)
+        if pick is None:
             return None
-        if self._deck_search is None:
-            self._deck_search = deck_search_stream(self._seed)
-        pick = candidates[self._deck_search.randbelow(len(candidates))]
         card = self.state.card(pick)
         self.move_in_frame(
             frame,
@@ -4390,6 +4516,34 @@ class Engine:
             actor=to_seat,
         )
         return card
+
+    def _pick_named_card(
+        self,
+        pile: Sequence[int],
+        *,
+        names: Collection[str],
+        suits: Collection[str],
+    ) -> int | None:
+        """在 ``pile``（牌堆 / 弃牌堆，**按本区序**）里均匀随机挑一张牌名命中的牌 id。
+
+        三个公开原语（:meth:`take_named_card_from_deck` /
+        :meth:`place_named_card_from_deck` / :meth:`take_named_card_from_discard`）与
+        :meth:`request_named_cards` 共用这一步，保证「候选集合 / 牌堆序 / 同一条
+        ``deck_search`` 子流 / 无候选不耗随机位」四条判据只有**一处**实现（mo-caozhi 票 01 /
+        FW02 的收口；此前三份拷贝各自 5 行，花色形参只在牌堆侧有）。行为逐字节不变：
+        候选列表的构造顺序、子流的派生时机、``randbelow`` 的取值都没动。
+        """
+        candidates = [
+            card_id
+            for card_id in pile
+            if self.state.card(card_id).name in names
+            and (not suits or self.state.card(card_id).suit in suits)
+        ]
+        if not candidates:
+            return None
+        if self._deck_search is None:
+            self._deck_search = deck_search_stream(self._seed)
+        return candidates[self._deck_search.randbelow(len(candidates))]
 
     def place_named_card_from_deck(
         self,
@@ -4431,17 +4585,9 @@ class Engine:
         牌后"钩子——与牌面一致。挂起（``place_on_hero_card`` 内联派发的钩子提问）由
         :meth:`_flush_pending_move` 接管，本入口只回牌面事实。
         """
-        candidates = [
-            card_id
-            for card_id in self.state.deck
-            if self.state.card(card_id).name in names
-            and (not suits or self.state.card(card_id).suit in suits)
-        ]
-        if not candidates:
+        pick = self._pick_named_card(self.state.deck, names=names, suits=suits)
+        if pick is None:
             return None
-        if self._deck_search is None:
-            self._deck_search = deck_search_stream(self._seed)
-        pick = candidates[self._deck_search.randbelow(len(candidates))]
         card = self.state.card(pick)
         self.place_on_hero_card(
             frame,
@@ -4471,16 +4617,31 @@ class Engine:
         - 搬牌只经 :meth:`move_in_frame`（``reason = PUT``，与牌堆侧一致："获得"的既有口径）；
         - 无候选 ⇒ ``None``、不落记录、不消耗随机位；**不幂等**（每次调用抽一次签、搬一张牌），
           调用方必须把"取到了哪张"存进帧私有数据。
+
+        **花色维度只由** :meth:`request_named_cards` **用**（本入口的签名一个字不改）：
+        弃牌堆侧的花色收窄住在私有 :meth:`_take_named_card_from_discard`，因为那是"请求对象"
+        的一条编排判据，不是"按牌名取一张"这个原语的新档位。
         """
-        discard = list(self.state.discard)
-        candidates = [
-            card_id for card_id in discard if self.state.card(card_id).name in names
-        ]
-        if not candidates:
+        return self._take_named_card_from_discard(
+            frame, names=names, suits=(), to_seat=to_seat
+        )
+
+    def _take_named_card_from_discard(
+        self,
+        frame: Frame | None,
+        *,
+        names: Collection[str],
+        suits: Collection[str],
+        to_seat: int,
+    ) -> CardRef | None:
+        """:meth:`take_named_card_from_discard` 的**带花色**变体（私有；FW02 的唯一消费者）。
+
+        公开入口保持旧签名（七个既有调用点与测试替身都不传花色），花色收窄只服务
+        :class:`NamedCardRequest`。抽签仍走同一个 :meth:`_pick_named_card`。
+        """
+        pick = self._pick_named_card(self.state.discard, names=names, suits=suits)
+        if pick is None:
             return None
-        if self._deck_search is None:
-            self._deck_search = deck_search_stream(self._seed)
-        pick = candidates[self._deck_search.randbelow(len(candidates))]
         card = self.state.card(pick)
         self.move_in_frame(
             frame,
@@ -4491,6 +4652,66 @@ class Engine:
             actor=to_seat,
         )
         return card
+
+    def request_named_cards(
+        self, frame: Frame | None, request: NamedCardRequest
+    ) -> tuple[CardRef, ...]:
+        """按 :class:`NamedCardRequest` 的**区域优先序 / 张数 / 花色 / 接收者**取牌（FW02）。
+
+        一次调用 = **一次请求**：按 ``request.zones`` 的顺序逐区、逐张调既有的两个原语
+        （牌堆侧 :meth:`take_named_card_from_deck`，弃牌堆侧
+        :meth:`_take_named_card_from_discard`），拿到 ``request.count`` 张就停；先牌堆后
+        弃牌堆即"牌堆优先、缺额由弃牌堆补"（用户 Q15 = B 的既有口径，逐字保留）。
+
+        返回**实际成功**的那几张（可能为空元组、**不抛错**：牌不够是合法局面，不是编程错误）。
+        实得 < 要求 ⇒ 结束时调一次 :meth:`note_card_shortfall`，即 F1「区域中指定牌不足，
+        获取失败」的**唯一**发源地——判据是请求级，不是每区级（两区都空也只一条）。
+
+        两个原语的签名、候选集合、牌堆序、``deck_search`` 子流的抽取次数都**没有变**：
+        本方法只是把它们按顺序串起来（改它们为"多张"会动 47 条金录像的随机序）。
+
+        **不幂等**：同一次请求重入会再取一遍。调用方照旧用帧私有游标把"这次取到了哪几张"
+        定格（`CODING_STANDARDS.md` §3）；逐张搬牌的「获得牌后」钩子提问由
+        :meth:`_flush_pending_move` 接管，与单张原语同一条路径。
+        """
+        if request.count <= 0 or not request.names:
+            return ()
+        zones = tuple(request.zones)
+        if not zones:
+            return ()
+        taken: list[CardRef] = []
+        for zone in zones:
+            while len(taken) < request.count:
+                if zone is Zone.DECK:
+                    card = self.take_named_card_from_deck(
+                        frame,
+                        names=request.names,
+                        suits=request.suits,
+                        to_seat=request.to_seat,
+                    )
+                elif zone is Zone.DISCARD:
+                    card = self._take_named_card_from_discard(
+                        frame,
+                        names=request.names,
+                        suits=request.suits,
+                        to_seat=request.to_seat,
+                    )
+                else:
+                    # 只有两个共享区可检索（手牌 / 装备 / 判定区属于座位，"获得"走 move_in_frame）。
+                    raise ValueError(f"request_named_cards 不支持从 {zone!r} 检索指定牌")
+                if card is None:
+                    break
+                taken.append(card)
+            if len(taken) >= request.count:
+                break
+        if len(taken) < request.count:
+            self.note_card_shortfall(
+                seat=request.to_seat,
+                wanted=request.count,
+                taken=len(taken),
+                zones=[str(zone.value) for zone in zones],
+            )
+        return tuple(taken)
 
     def random_card_of(
         self,
@@ -5389,6 +5610,7 @@ class Engine:
         revealed: tuple[CardRef, ...] = (),
         disabled: tuple[str, ...] = (),
         option_texts: Mapping[str, str] | None = None,
+        option_cards: Mapping[str, int] | None = None,
         hero_card: HeroCardRef | None = None,
         prior: Mapping[str, Any] | None = None,
     ) -> Any:
@@ -5450,6 +5672,14 @@ class Engine:
             raise ValueError(
                 f"选项文本指向了不在本次询问选项里的 id：{unknown!r}（选项 = {options!r}）"
             )
+        # ``option_cards``（mo-caozhi 票 01 / FW04）：选项 id → 实体牌 id，界面据此把牌面
+        # 画成**可点的按钮**（【维清】②"取哪一条记录"）。键必须来自选项，值必须是整数 id。
+        cards = {str(option): int(card_id) for option, card_id in (option_cards or {}).items()}
+        unknown = [option for option in cards if option not in options]
+        if unknown:
+            raise ValueError(
+                f"选项牌面指向了不在本次询问选项里的 id：{unknown!r}（选项 = {options!r}）"
+            )
         action = self.ask(
             lambda seq: self._build_query(
                 QueryKind.SELECT_OPTION,
@@ -5462,6 +5692,7 @@ class Engine:
                     optional=optional,
                     disabled=tuple(disabled),
                     option_texts=texts,
+                    option_cards=cards,
                     hero_card=hero_card,
                     prior=dict(prior or {}),
                 ),
@@ -6395,6 +6626,11 @@ class Engine:
             frame,
             actor=(frame.data["source"] if frame is not None else None) if actor is None else actor,
         )
+        if to_zone.zone is Zone.DISCARD:
+            # 幽思境首段的判据（mo-caozhi 票 01 / FW05）：这张牌**为什么**进的弃牌堆。
+            # 记在搬牌入口（不是各调用点），故弃置 / 使用后 / 判定 / 阵亡清区 / 重铸都覆盖；
+            # 原因由帧类型 + "是不是本次的牌"判（见 :meth:`_discard_cause`），不读 reason。
+            self.state.note_discard_cause(card_ids, self._discard_cause(frame, card_ids))
         delta = move_card(
             self.state,
             ctx,
@@ -6430,6 +6666,191 @@ class Engine:
         self._register_step(cursor, delta, actor=actor)
         cursor.heads.append(head)
         return None
+
+    @staticmethod
+    def _discard_cause(frame: Frame | None, card_ids: tuple[int, ...]) -> str:
+        """这张（这批）牌进入弃牌堆的**原因**（幽思境首段；mo-caozhi 票 01 / FW05）。
+
+        两档（用户裁定 E4）：
+
+        - ``"use"`` = 这次移动搬的是**本次使用 / 打出的牌本体**，或它的**转化素材**；
+        - ``"other"`` = 其余一切来源。
+
+        **为什么不读 ``MoveReason``**：使用与打出的收尾都用 ``MoveReason.USE``
+        （``move_processing_card_to_discard`` / ``move_played_card_to_discard``），
+        只看枚举会把"打出"误判成"使用"；反过来，外层在结算【过河拆桥】时被拆掉的锦囊
+        也带 ``MoveReason.DISCARD``，绝不能被算成"因使用入弃"。判据因此是**帧类型**
+        （``USE`` 帧 vs ``PLAY`` 帧）加"牌是不是本次的那一张 / 那些素材"。
+
+        帧外移动（``frame is None``：弃牌阶段的自弃、阵亡清区）一律 ``"other"``。
+        """
+        if frame is None or frame.kind is not FrameKind.USE:
+            return "other"
+        used = frame.data.get("card")
+        if used is None:
+            return "other"
+        if int(used.card_id) in card_ids:
+            return "use"
+        sources = getattr(used, "virtual_sources", ())
+        if sources and any(int(source_id) in card_ids for source_id in sources):
+            return "use"
+        return "other"
+
+    def _is_mo_caozhi(self, seat: int) -> bool:
+        """这个座位上的武将是魔曹植吗（**武将 id** 事实，与技能授予 / 失效无关）。"""
+        return self.state.player(int(seat)).hero == _MO_CAOZHI_HERO_ID
+
+    def _note_chouli_voice(self, seat: int) -> None:
+        """【愁醴】由魔曹植本人使用 ⇒ 播一句**专属台词**（纯语音、不出墨字；§3.4）。
+
+        与「幽思境」同一姿态：它不是技能，但素材住在 ``voice/愁醴/`` ⇒ 用一条只出声的发动
+        事实触发（接入层把它映射成中文名「愁醴」，前端按名字查那一组）。``variant`` 取
+        **使用那一刻**的状态（境内 / 入境前），不按客户端当前座位状态重读（§4.4）。
+        """
+        player = self.state.player(int(seat))
+        self.note_skill_activation(
+            seat=int(seat),
+            skill_id=MO_CHOULI_VOICE_ID,
+            ink=False,
+            variant="境内" if player.in_realm else None,
+        )
+
+    def note_use_completed(self, frame: Frame) -> None:
+        """记一条【维清】的**首张记录**（mo-caozhi 票 01 / FW04；用户裁定 A1 / A2）。
+
+        调用点 = ``steps.use_after_end`` 在派发 ``RESOLVE_AFTER_END`` **之前**——故任何一条
+        挂在该时机上的钩子都能读到"本次新登记"（帧私有
+        :data:`WEIQING_RECORDED_KEY`），且这条事实与技能是否有效无关（A2：无技能 / 失效 /
+        已失去时照常记）。
+
+        判据（用户裁定的「首张的判定单位」）：**结算完成的、非转化且非虚拟的普通锦囊**使用
+        事件。故：虚拟牌（无实体）与转化产物（有素材）都不占位；延时锦囊在
+        ``use_after_end`` 早退（它不进 ``RESOLVE_AFTER_END`` 这条收尾），装备牌走另一支；
+        重铸 / 单纯打出 / 宣告都不经过这里。
+
+        **每名角色整局至多一条**：先到先得，同人后续使用不覆盖（:meth:`GameState.
+        note_weiqing_record`）。登记成功时把 ``(uid, card_id)`` 写进帧私有，供同一次派发的
+        **所有**拥有者共享（不让第一个钩子独占）。
+        """
+        card = frame.data.get("card")
+        if card is None or card.is_virtual:
+            return
+        if tuple(getattr(card, "virtual_sources", ())):
+            return
+        if card_category(self.state.pack_id, card.type) is not Category.TRICK:
+            return
+        if behavior_for(card).is_delayed:
+            return
+        source = frame.data.get("source")
+        if source is None:
+            return
+        uid = self.state.uid_of(int(source))
+        if self.state.note_weiqing_record(uid, int(card.card_id)):
+            frame.data[FIRST_TRICK_RECORD_KEY] = (uid, int(card.card_id))
+
+    # -- 【愁醴】：实体牌注入与逐人锁（mo-caozhi 票 01 / FW03） -------------------
+
+    def _content_pack(self) -> ContentPack:
+        """本局的内容包（只给"按牌型造一张新牌"这类开局动作读；缓存一次）。"""
+        if self._pack is None:
+            from sgs.data import load_content_pack
+
+            self._pack = load_content_pack(
+                self.state.pack_id, deck_profile=self.state.deck_profile
+            )
+        return self._pack
+
+    def inject_chouli(self) -> None:
+        """把四张【愁醴】加进牌堆并洗入（mo-caozhi 票 01 / FW03；用户裁定 D1 / D6）。
+
+        **时机** = ``GAME_START``（初始手牌发完之后、第一个回合之前，规则 §3.9
+        L229–L233）；调用点是 :meth:`_start` 的第一句，故任何 ``GAME_START`` 钩子看到的
+        牌堆里都已经有这四张。
+
+        **注入范围**（D6）：只看**魔曹植本人是否实际上阵**（``Player.hero`` 是武将 id，
+        副本的敌我双方都算）；仅入池 / 复制技能 / 授予技能都不注入。多名魔曹植仍只加四张
+        （:attr:`GameState.chouli_injected` 是一次性事实），阵亡不撤牌、读档不再加。
+
+        **为什么在开局后补牌而不是写进牌堆模板**：牌面写的是"游戏开始时加入牌堆"，而
+        ``build_initial`` 的发起始手牌在它之前——写进模板会让这四张可能被当发起手牌发出去。
+        模板保持 108 张，故无魔曹植的对局一条记录都不变（金录像的前提）。
+
+        **随机数**：专用子流 ``chouli``（懒取；无魔曹植时不耗一位）。四张各自取一个
+        ``[0, len(deck)]`` 的插入位，逐张插入 —— 与"整副重洗"分布等价，但**不动**既有的
+        牌序与 ``shuffle`` 子流。回放按同一元数据重开一局即可重建（不发 delta）。
+        """
+        state = self.state
+        if state.chouli_injected:
+            return
+        if not any(player.hero == _MO_CAOZHI_HERO_ID for player in state.players):
+            return
+        pack = self._content_pack()
+        spec = next((item for item in pack.card_types if item.id == _CHOULI_TYPE), None)
+        if spec is None:  # pragma: no cover - 数据面缺牌型是加载期错误
+            raise KeyError(f"内容包 {pack.pack_id} 里没有牌型 {_CHOULI_TYPE}")
+        slot = _SLOT_BY_SUBCATEGORY.get(spec.subcategory)
+        base = len(state.cards)
+        created = tuple(
+            CardRef(
+                card_id=base + offset,
+                type=spec.id,
+                name=spec.name,
+                suit=suit,
+                rank=_CHOULI_RANK,
+                slot=slot,
+                attack_range=spec.attack_range,
+                color=color_of_suit(suit),
+            )
+            for offset, suit in enumerate(_CHOULI_SUITS)
+        )
+        state.cards = (*state.cards, *created)
+        rng = RandomSource(self._seed).substream("chouli")
+        for card in created:
+            state.deck.insert(rng.randbelow(len(state.deck) + 1), card.card_id)
+        state.chouli_injected = True
+        # **创建**必须进记录流（mo-caozhi 票 01；fuzz 的 `_Piles` 从 delta 重建区域时，
+        # 凭空出现的牌若不落一条 delta，守恒立刻对不上）。牌面公开、位置不公开：
+        # 落点区是牌堆，本 delta 不带牌序。
+        self.emit_delta(
+            CardsCreatedDelta(cards=created, to_zone=ZoneRef(Zone.DECK)),
+            frame_id=0,
+            depth=self.stack.depth,
+        )
+
+    def lock_chouli(self, seat: int, card_id: int) -> None:
+        """把 ``card_id`` 记进 ``seat`` 的【愁醴】禁用名单（D4 的回手加锁；幂等）。"""
+        player = self.state.player(seat)
+        if int(card_id) in player.chouli_locks:
+            return
+        player.chouli_locks = (*player.chouli_locks, int(card_id))
+
+    def unlock_chouli_suit(self, seat: int, suit: str | None) -> None:
+        """``seat`` **实际使用**了一张同花色锦囊 ⇒ 解除他名下该花色的全部【愁醴】锁（D5）。
+
+        判据全在调用点（:meth:`start_use`：产物大类 = 锦囊 ∧ 有花色）；本方法只管
+        "按座位、按花色删"。**只解这一个座位**：同一实体牌可能同时记着多个人的锁。
+        **不重置次数**：次数键是 ``WINE_COUNT_KEY``，与这里无关。
+        """
+        if suit is None:
+            return
+        player = self.state.player(seat)
+        kept = tuple(
+            card_id
+            for card_id in player.chouli_locks
+            if self.state.card(card_id).suit != suit
+        )
+        if kept != player.chouli_locks:
+            player.chouli_locks = kept
+
+    def _chouli_returns_to_hand(self, frame: Frame, card: CardRef) -> bool:
+        """D4 的回收判据：**从真实手牌**使用的【愁醴】实体（``from_hand`` 帧戳 + 行为声明）。
+
+        帧戳由 ``start_use`` 写（借来的手牌 = 别人手牌里的那张，戳为假 ⇒ 不回收）；
+        行为声明 ``returns_to_hand_on_use`` 让引擎不认识牌名。
+        """
+        return bool(
+            behavior_for(card).returns_to_hand_on_use and frame.data.get("from_hand")
+        )
 
     @staticmethod
     def _register_step(
@@ -7886,6 +8307,12 @@ class Engine:
         if player.flipped == flipped:
             return False
         player.flipped = flipped
+        if player.in_realm:
+            # 「幽思境」随**拥有者的下一次实际翻面**退出（mo-caozhi 票 01 / FW05；用户裁定的
+            # 「退出规则」）：翻回正面、跳过回合前的自动翻回同样算——判据就是"状态真的变了"
+            # （幂等写在前一行已经早退）。必须是**先退出、后派发**：STATE_FLIPPED 的钩子
+            # （【维清】①的摸牌）会让人当场入境，那一次入境不能被这一次翻面清掉。
+            player.in_realm = False
         change = FlippedChangeDelta(seat=seat, flipped=flipped)
         self.emit_delta(
             change,
@@ -9679,6 +10106,10 @@ class Engine:
                     depth=self.stack.depth,
                 )
             self.clear_hand_card_prohibitions(player.seat)
+            # 【维清】② 的「本回合使用♣牌无距离和次数限制」（mo-caozhi 票 01；用户裁定 A5）：
+            # 作用域 = **本回合**（不是"自己的回合"），故对所有座位逐个清——翻面可能发生在
+            # 别人的回合里。失效 / 失去技能不撤销它（所以它不在技能实例上，清理点只有这里）。
+            player.club_use_exempt = False
             player.xiongluan_target = None
             player.heart_slash_bonus_against.clear()
             # 界【烈弓】② 的"本次使用"记账：正常由 RESOLVE_AFTER_END 清扫钩子清；这里兜底
@@ -10448,6 +10879,7 @@ class Engine:
                 # 票 07：展示载荷——缺省（空 / None）不落盘，既有询问记录逐字节不变。
                 disabled=payload.disabled,
                 option_texts=dict(payload.option_texts),
+                option_cards=dict(payload.option_cards),
                 hero_card=payload.hero_card,
                 prior=dict(payload.prior),
                 revealed=revealed,
@@ -10917,6 +11349,10 @@ class Engine:
         （`CODING_STANDARDS.md` §3 的幂等：重复执行 = 同一个事实）。
         """
         self._seed_charge_pools()
+        # 【愁醴】的四张实体牌（mo-caozhi 票 01 / FW03）：L0.3 的前半段——初始手牌已经
+        # 发完（``build_initial``），故此刻洗入的牌不可能被当发起手牌发出去。幂等：
+        # 整局只加一组，阵亡不撤牌、读档不再加（``GameState.chouli_injected``）。
+        self.inject_chouli()
         self._l0_in_progress = True
         self.state.turn_seat = self._first_seat()
         # 轮次从 1 起、本轮起点 = 先手座位（M6 票 11）：自然指针再次轮到它时轮次 +1。
@@ -11211,6 +11647,9 @@ class Engine:
             # "本回合置入弃牌堆的牌"（M6 票 11 的【博图】判据）作用域 = **一个回合**：
             # 每个回合（含额外回合）起点清空，故额外回合各自重算、不继承上一个回合的花色。
             self.state.discard_suits_this_turn.clear()
+            # 「本回合进入弃牌堆的牌各是什么原因」（mo-caozhi 票 01 / FW05）：与上一条同一个
+            # 作用域（**一个回合**），故同一个复位点；额外回合也各有一份。
+            self.state.turn_discard_log.clear()
             if seat is not None:
                 self.state.player(seat).card_use_counts.clear()
                 # 【酒】加伤只在本回合有效（M5-04）：回合收尾已清，这里再幂等兜一次——
@@ -11911,7 +12350,88 @@ class Engine:
         # （``_turn_is_over`` 直接拨到 ``_turn_after_end``）从没进过本方法，位保持假，死亡入口
         # 照旧补发那唯一一条。
         self._turn_data["turn_end_emitted"] = True
+        # 「幽思境」的回合末收益（mo-caozhi 票 01 / FW05；用户裁定 E1–E8）：排在 TURN_END
+        # 钩子**之前**——它是"这个回合结束时"的引擎效果，不是某条技能的发动。
+        # 幂等：`_turn_end` 会因钩子提问原地重入，第二次不能再取一遍。
+        self._realm_turn_end()
         return self._dispatch_phase_body(Timing.TURN_END, "turn_end_body")
+
+    def _realm_turn_end(self) -> None:
+        """「幽思境」每回合末的收益（E1–E8）：逐拥有者取牌，每人开始时**重查**局面。
+
+        判据全部落在本回合的引擎事实上（:attr:`GameState.turn_discard_log` +
+        当前区域）：
+
+        - **首段**（E1/E3/E4）：此刻仍在弃牌堆里、本回合**最后一次**入弃原因不是"使用"的
+          **普通锦囊**（延时锦囊无论何时入弃都排除）；
+        - **奖励**（E5–E7）：首段**实际得到**的牌里有♣ ⇒ 额外一张**任意**锦囊
+          （普通 + 延时），先牌堆、没有才查弃牌堆；看的是实际到手的那批，不是历史记录；
+        - **多人**（E8）：按座位序逐个处理，每人重新算——前人已取走的牌不会分给后人。
+
+        取牌走 :meth:`move_in_frame`（``PUT``；帧外 ⇒ 钩子挂起由 ``_move_pending`` 接管），
+        故整批搬完才继续下一位。空批静默（F4 的首段一半）。
+        """
+        if self._turn_data.get("realm_paid"):
+            return
+        self._turn_data["realm_paid"] = True
+        state = self.state
+        for player in state.players:
+            if not player.in_realm or not player.alive:
+                continue
+            batch = self._realm_first_batch()
+            if not batch:
+                continue
+            self.move_in_frame(
+                None,
+                state.refs(tuple(batch)),
+                to_zone=ZoneRef(Zone.HAND, int(player.seat)),
+                reason=MoveReason.PUT,
+                owner=int(player.seat),
+                actor=int(player.seat),
+            )
+            # 「幽思境」的收益真的发生 ⇒ 播一句随机台词（用户 2026-12-13：与入境同一组素材
+            # `voice/幽思境/`，纯语音、不出墨字）。空批已在上面早退 ⇒ 这一句只在**真捞回牌**
+            # 时响一次（奖励那张不另响）。
+            self.note_skill_activation(
+                seat=int(player.seat), skill_id=MO_YOUSIJING_VOICE_ID, ink=False
+            )
+            if any(state.card(card_id).suit == "club" for card_id in batch):
+                self._realm_bonus_card(int(player.seat))
+
+    def _realm_first_batch(self) -> list[int]:
+        """首段候选：弃牌堆里**本回合非因使用入弃**的普通锦囊（按弃牌堆序）。"""
+        state = self.state
+        batch: list[int] = []
+        for card_id in state.discard:
+            if state.last_discard_cause(card_id) in (None, "use"):
+                continue
+            card = state.card(card_id)
+            if card_category(state.pack_id, card.type) is not Category.TRICK:
+                continue
+            if behavior_for(card).is_delayed:
+                continue
+            batch.append(int(card_id))
+        return batch
+
+    def _realm_bonus_card(self, seat: int) -> None:
+        """奖励那一张：任意锦囊，先牌堆随机、没有才查弃牌堆（E5/E6）。
+
+        走 FW02 的统一请求（``zones=(DECK, DISCARD)``、``count=1``）：两堆都没有时发一条
+        私有反馈（F1，只给幽思境的主人看），与七个技能调用点是同一条通道。
+        """
+        names = tuple(
+            dict.fromkeys(
+                card.name
+                for card in self.state.cards
+                if card_category(self.state.pack_id, card.type) is Category.TRICK
+            )
+        )
+        if not names:
+            return
+        self.request_named_cards(
+            None,
+            NamedCardRequest(names=names, to_seat=seat),
+        )
 
     def _turn_after_end(self) -> str | None:
         # 回合彻底走完（含"回合内阵亡 ⇒ 跳过整段、直接落到本步"的路径）：
@@ -11952,6 +12472,22 @@ class Engine:
             raise RuntimeError("回合环启动前没有当前回合角色")
         return seat
 
+
+_MO_CAOZHI_HERO_ID = "mo_caozhi"
+"""魔曹植的武将 id（mo-caozhi 票 01 / FW03；数据面 = ``heroes.mo.json`` 的唯一条目）。
+
+引擎在开局只认这一条**事实**（谁在座），不认识他的任何技能——注入判据是"本人实际上阵"，
+与技能授予 / 失效 / 复制都无关（用户裁定 D6）。
+"""
+
+_CHOULI_TYPE = "chouli"
+"""【愁醴】的牌型 id（内容包 `standard.json` 的 `card_types` 一条）。"""
+
+_CHOULI_SUITS: tuple[str, ...] = ("spade", "heart", "club", "diamond")
+"""四张【愁醴】的花色（每种一张；用户裁定 D1）。"""
+
+_CHOULI_RANK = 7
+"""四张【愁醴】的点数（均为 7；用户裁定 D1）。"""
 
 _SLOT_BY_SUBCATEGORY: dict[str, SlotKind] = {
     "weapon": SlotKind.WEAPON,

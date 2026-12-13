@@ -358,7 +358,7 @@ function scriptValuesRenderTop(sv) {
   const unlock = $("btn-script-values-unlock");
   if (unlock) unlock.disabled = sv.busy;
 
-  // 五颗势力复选键：标签来自 `KINGDOM_LABELS`（全仓唯一一份中文表）。
+  // 六颗势力复选键：标签来自 `KINGDOM_LABELS`（全仓唯一一份中文表）。
   for (const kingdom of Object.keys(KINGDOM_LABELS)) {
     const button = $(`script-values-kingdom-${kingdom}`);
     if (!button) continue;

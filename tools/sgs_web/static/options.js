@@ -89,13 +89,82 @@ function renderJudgmentReveal(pending) {
   renderReveal(pending);
 }
 
+/* ------------------------------------------- 选项 = 牌面的那一档（mo-caozhi 票 01）
+
+   【维清】②的"取哪一条记录"里，选项**就是**一张牌。服务端把
+   `pending.option_cards`（选项 id → 牌 id）与 `pending.revealed`（同一批牌面）一起下发 ⇒
+   界面把牌画成可点的按钮：点哪张 = 提交那一项，不再画一排文字按钮（用户 2026-12-13 口径：
+   "直接点选卡牌，而不是用卡牌 + 选项"）。
+
+   判据只读载荷形状：`option_cards` 是**非空对象**、每个键都在 `options` 里、且每个值都能在
+   `revealed` 里找到对应的牌。任一条不成立 ⇒ 退回既有渲染（fail-closed：合成载荷 / 旧载荷
+   没有这个键，行为一字不变）。
+*/
+function optionCardChoices(pending) {
+  if (!pending || pending.kind !== "SELECT_OPTION") return null;
+  const map = pending.option_cards;
+  if (!map || typeof map !== "object" || !Object.keys(map).length) return null;
+  const options = pending.options || [];
+  const revealed = pending.revealed || [];
+  const out = [];
+  for (const choice of options) {
+    if (!Object.prototype.hasOwnProperty.call(map, choice)) return null;
+    const card = revealed.find((entry) => String(entry && entry.card_id) === String(map[choice]));
+    if (!card) return null;
+    out.push({ choice, card });
+  }
+  return out;
+}
+
+/** 把一档"选项 = 牌面"的询问画成**可点的牌**（点一张 = 一次提交）。 */
+function renderOptionCards(pending, entries) {
+  const box = $("t-options");
+  const hint = $("t-target-hint");
+  if (hint) {
+    hint.textContent = cancelAction(pending)
+      ? "点一张牌即提交；也可以点右端「放弃」。"
+      : "点一张牌即提交；这一步不能放弃。";
+  }
+  const row = document.createElement("div");
+  row.className = "cards reveal-cards option-cards";
+  row.classList.add("cards", "reveal-cards", "option-cards");
+  const actions = pending.legal_actions || [];
+  for (const { choice, card } of entries) {
+    const index = actions.findIndex(
+      (action) => action.kind === "SelectOption"
+        && action.choice === choice
+        && !isRightAction(action),
+    );
+    // 提交入口与文字按钮**同一个**（`submitDialogChoice`）：置灰 / 回放 / 忙态三条判据都在它里面。
+    const node = cardFaceNode(card, index >= 0
+      ? { onClick: () => submitDialogChoice(pending, index, node) }
+      : { static: true });
+    node.classList.add("option-card");
+    if (index < 0) node.classList.add("dis");
+    node.setAttribute("data-option", choice);
+    if (index < 0) node.setAttribute("aria-disabled", "true");
+    row.appendChild(node);
+  }
+  box.appendChild(row);
+}
+
 function renderOptionButtons(pending) {
   const box = $("t-options");
   // 票 01（自制包·韬·刘备【义起】）：这一问带着**观看授予**（`revealed`）——先把牌面画在
   // 按钮上面（只读、仅自己可见），再摆 3 个类型按钮。与洛神"亮牌 + 单选项确认"共用同一个
   // 容器（`#t-options`，随后整体搬进弹窗正文）。
-  if ((pending.revealed || []).length) {
+  // mo-caozhi 票 01 /【维清】②（用户 2026-12-13）：这一问的选项**各自绑着一张牌**
+  // （服务端 `pending.option_cards` = 选项 id → 牌 id）⇒ 只画牌、不画文字按钮：
+  // 点哪张牌 = 提交那一项。
+  const cardChoices = optionCardChoices(pending);
+  if (cardChoices) {
+    renderOptionCards(pending, cardChoices);
+  } else if ((pending.revealed || []).length) {
     renderReveal(pending, { interactive: false, promptHint: false });
+  }
+  if (cardChoices) {
+    $("btn-cancel").disabled = !cancelAction(pending);
+    return;
   }
   const dialog = stepDialogKind(pending) === DIALOG_KINDS.choice;
   if (dialog) box.classList.add("suit-options");
@@ -488,6 +557,11 @@ const OPTION_LABELS = Object.freeze({
   qianxun_effect_card: "①视为使用一张基本牌或普通锦囊牌",
   qianxun_effect_move: "②移动场上一张牌",
   qianxun_effect_gain: "③从牌堆或弃牌堆中获得一张你指定类型的牌",
+  // mo-caozhi 票 01：魔曹植【黍离】的两项（弃置之后的那一问）与【维清】② 的翻面确认。
+  "shuli:two": "①获得两张与弃置牌花色相同的牌",
+  "shuli:chouli": "②获得一张与弃置牌花色相同的【愁醴】",
+  "weiqing:flip": "翻面（令你本回合使用♣牌无距离和次数限制）",
+  "weiqing:skip": "不翻面",
   // 代价③ 的产物三选一（延时锦囊的牌型 id；乐 / 兵粮是既有 kind，闪电是本票新加的一段）。
   indulgence: "乐不思蜀",
   supply_shortage: "兵粮寸断",

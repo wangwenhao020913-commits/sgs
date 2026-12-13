@@ -186,6 +186,9 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # `jie-lin-mobile`、显示名带「移动版」后缀（与 jie_feng_mobile / jie_huo_mobile 同一
     # 纪律）。同样追加在**末位** ⇒ 既有包的并集位置不变。
     "jie_lin_mobile",
+    # mo-caozhi 票 01：魔势力·魔曹植（新包 `heroes.mo.json`）。追加在**末位** ⇒ 既有包的
+    # 并集位置不变、固定种子配将结果不动（同 sp1 / qunying / shiji_yan 的先例）。
+    "mo",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 

@@ -158,6 +158,7 @@ tier_patterns() {
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
+        'tests/test_web_notices.py' \
         'tests/test_web_script.py' \
         'tests/test_action_contract.py' \
         'tests/test_wire_contract.py' \

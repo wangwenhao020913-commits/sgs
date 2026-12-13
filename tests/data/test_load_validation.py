@@ -71,7 +71,9 @@ def test_loads_standard_content_pack():
     assert pack.pack_id == "standard"
     assert pack.deck_profile == STANDARD_108
     assert [card_type.id for card_type in pack.card_types][:3] == ["slash", "dodge", "peach"]
-    assert len(pack.card_types) == 43, "全包 43 个牌名（标准 32 + 军争 11；默认档仍是 108）"
+    # 44 = 43（标准 32 + 军争 11，全在有牌堆载体的牌名里）+ 【愁醴】（mo-caozhi 票 01 /
+    # FW03：开局由引擎注入，不进模板；默认档仍是 108 张）。
+    assert len(pack.card_types) == 44, "全包 44 个牌名（标准 32 + 军争 11 + 愁醴；默认档仍是 108）"
     assert len(pack.deck.cards) == 108
 
     basic = load_content_pack(deck_profile=BASIC_53)

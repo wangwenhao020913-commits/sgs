@@ -6882,6 +6882,9 @@ from .hero_sp1 import (  # noqa: E402  （末尾 import 是刻意的）
 from .zuoci import (  # noqa: E402  （末尾 import 是刻意的）
     zuoci_skill_definitions,
 )
+from .hero_mo_caozhi import (  # noqa: E402  （末尾 import 是刻意的）
+    mo_caozhi_skill_definitions,
+)
 from .hero_yijiang_2011 import (  # noqa: E402  （末尾 import 是刻意的）
     CAOZHI_JIUSHI,
     JIE_CAOZHI_JIUSHI,
@@ -7183,6 +7186,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *quyi_skill_definitions(),
             # SP武将组2·移动版·诸葛恪移动版（sp2-zhugeke 票 01）：【傲才】/【黩武】。
             *zhugeke_skill_definitions(),
+            # mo-caozhi 票 01：魔势力·魔曹植（【维清】/【式微】/【黍离】；【愁醴】与
+            # 「幽思境」是引擎侧事实，不是武将技能）。
+            *mo_caozhi_skill_definitions(),
     )
 )
 

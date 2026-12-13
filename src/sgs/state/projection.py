@@ -187,6 +187,10 @@ _DELTA_PAYLOAD_RULES: dict[str, _PayloadRule] = {
     # **已知边界**：若将来有来源在**未公开**状态就被使用（蛊惑类未验明牌的实体来源），
     # 收口点就是这一行——改成按查看者裁的档（同 ``_PayloadRule.MOVE`` 的逐张判），
     # 本票不预造一条今天没人走的裁剪路径。
+    # 开局**凭空创建**的实体牌（mo-caozhi 票 01 的【愁醴】注入）：牌面（牌名 / 花色 /
+    # 点数）是公开事实，**位置不公开**——载荷里只有一个共享区的落点（``to_zone``），
+    # 没有牌堆序，故原样下发不泄露任何隐藏面。
+    "cards_created": _PayloadRule.PUBLIC,
     "card_event": _PayloadRule.PUBLIC,
     "armor_change": _PayloadRule.PUBLIC,
     "charge_point": _PayloadRule.PUBLIC,

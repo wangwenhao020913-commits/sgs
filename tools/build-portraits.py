@@ -47,7 +47,15 @@ OUT = ROOT / "pic" / "portraits"
 sys.path.insert(0, str(ROOT / "tools"))
 from sgs_web import descriptions as desc_mod  # noqa: E402  （描述文案的唯一来源）
 
-KINGDOM_LABELS = {"wei": "魏", "shu": "蜀", "wu": "吴", "qun": "群", "shen": "神"}
+KINGDOM_LABELS = {
+    "wei": "魏",
+    "shu": "蜀",
+    "wu": "吴",
+    "qun": "群",
+    "shen": "神",
+    # mo-caozhi 票 01 / FW01：魔势力（用户裁定 F6）。
+    "mo": "魔",
+}
 SUFFIXES = ("移动版", "标准版", "自制版", "OL版", "版")
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
@@ -70,7 +78,15 @@ def load_heroes() -> list[dict]:
 
 
 def build_pack_index(pack: Path) -> dict[str, Path]:
-    """规范目录名 → 形象图路径（443 个目录里 427 个有图）。"""
+    """规范目录名 → 形象图路径（443 个目录里 427 个有图）。
+
+    **两种目录形状**（mo-caozhi 票 01 / §0 G）：
+
+    - ``<素材盘>/<包>/<武将>√/形象.jpg``（既有，绝大多数）；
+    - ``<素材盘>/<武将>/形象.jpg``（**根目录直放**：魔曹植这一档），故根目录也扫一层。
+
+    根目录那一层放在**后**扫：``setdefault`` 让包目录里的同名胜出，既有匹配结果一个字不改。
+    """
     index: dict[str, Path] = {}
     for hero_dir in sorted(pack.glob("*/*")):
         if not hero_dir.is_dir():
@@ -78,6 +94,15 @@ def build_pack_index(pack: Path) -> dict[str, Path]:
         image = hero_dir / "形象.jpg"
         if image.is_file():
             index.setdefault(noise(hero_dir.name), image)
+    if pack.is_dir():
+        # 素材盘整个不在（`--pack` 指错 / 盘没挂）不是错误路径：**一张都不动**，
+        # 由 `main` 那边按"没有可做的"收尾（否则根目录这一层会把 FileNotFoundError 抛出去）。
+        for hero_dir in sorted(pack.iterdir()):
+            if not hero_dir.is_dir():
+                continue
+            image = hero_dir / "形象.jpg"
+            if image.is_file():
+                index.setdefault(noise(hero_dir.name), image)
     return index
 
 
