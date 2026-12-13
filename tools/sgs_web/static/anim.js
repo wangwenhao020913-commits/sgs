@@ -139,8 +139,11 @@ function animParseIni(text) {
  * vital-fx 票 02：体力演出的两条并发表 ``hp_loss_fx_concurrency`` / ``heal_fx_concurrency``
  * 同姿态（缺省 2、1–8，钳制在 `vital-fx.js:vitalFxCapFor` 的读者侧）；票 03 / 04 的时长键
  * 也会落在这两个前缀下面，故**本票就把前缀登记好**——它们只加不删，不会把用户的改动当未知键。
+ *
+ * mo-caozhi 票 02：魔境「幽思境」开启演出的 ``realm_fx_total`` / ``realm_fx_hold`` 同姿态，
+ * 内置默认与钳制都在 `fx-realm.js`（`SgsRealmFX.gameTiming`：total 3500–12000ms、hold 0..total）。
  */
-const ANIM_FOREIGN_KEY_PREFIXES = ["damage_fx_", "chain_fx_", "death_fx_", "hp_loss_fx_", "heal_fx_", "immune_fx_"];
+const ANIM_FOREIGN_KEY_PREFIXES = ["damage_fx_", "chain_fx_", "death_fx_", "hp_loss_fx_", "heal_fx_", "immune_fx_", "realm_fx_"];
 
 /** 这个键是不是别的模块的（前缀登记过 ⇒ 原样留在 `animConfig` 里）。 */
 function animIsForeignKey(key) {

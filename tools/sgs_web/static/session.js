@@ -2267,6 +2267,10 @@ function commitView(body) {
     // 座位上的 `data-death-fx`）。**必须清属性**：覆盖规则留着会让上一局的座位在新桌上
     // 永远不灰（或永远不显示）——spec §硬约束。
     clearDeathFx();
+    // mo-caozhi 票 02：魔境「幽思境」的两层（`#t-realm-fx` 的入境演出 / `#t-realm-veil` 的常驻
+    // 魔气）同样是"一次状态"——上一局那条演出不能演在新桌上，魔气也不能跟着新局挂着。
+    // 同时把**标签基线**清回 `null`：新局第一次 `realmFxSync` 只建档、不补演。
+    if (typeof clearRealmFx === "function") clearRealmFx();
     // ink-table-skin 票 03：技能墨字（自己的覆盖层 `#t-skill-ink`）同理——上一局那张墨
     // 不能留在新桌上。紧挨上面三个 clear*，同一处换局清场。
     if (typeof skillInkFxClear === "function") skillInkFxClear();

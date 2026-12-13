@@ -507,6 +507,17 @@
          自己的 `box` 合成进共享画布 `#t-fx-stage`（合成次序里排最后 = 仍压在最上面）；
          本节点只留读数 `data-skill-ink*`。 -->
     <div id="t-skill-ink" class="skill-ink-layer" aria-hidden="true"></div>
+    <!-- 魔境「幽思境」·常驻魔气层（mo-caozhi 票 02；z 21）：任一座位在境内就挂一张**循环**的
+         透明画布，只在屏幕四边画紫雾与魔气须，中间留空——牌桌上的牌与按钮要照常读得清。
+         全部退境才淡出（节点透明度过渡 420ms）。画面由 `fx-realm.js:SgsRealmFX.createVeil`
+         现画，排播与生命周期住 `realm-fx.js`。z 比四张演出层（19）高：它是**状态**，不该被
+         一段演出盖住；`pointer-events: none`，不吃牌桌点击。 -->
+    <div id="t-realm-veil" class="realm-veil-layer" aria-hidden="true"></div>
+    <!-- 魔境「幽思境」·入境演出层（mo-caozhi 票 02；z 22）：一条演出一张铺满牌桌壳的透明
+         画布（紫雾生 → 吞没武将块 → 停顿 → 冲击帧 + 放射冲击 → 墨梅飘零），到 `realm_fx_total`
+         摘。层里不放别的东西（与 `#t-damage-fx` 同姿态：只服务这一套演出）。判据是武将块标签
+         `in_realm` 的前后差异，**不是**技能语音事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
+    <div id="t-realm-fx" class="realm-fx-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
 
@@ -1348,6 +1359,18 @@
      `table.js:renderTable` 调 `deathFxSync()`、`commitView` 调 `clearDeathFx()`——都排在它
      之后加载，故全部在调用时解析。**无时停**：不登记 `registerPlaybackHold`。 -->
 <script src="fx-death.js"></script>
+<!-- mo-caozhi 票 02：魔境「幽思境」开启的**画面**（SgsRealmFX：一次性入境演出 + 常驻魔气
+     两个出口）。普通脚本、零依赖、零请求、零外部图片 / 字体；画面只由秒数 `t` 决定（固定
+     种子），牌桌档读 `anim.ini` 的 `realm_fx_total` / `realm_fx_hold`。紧挨 fx-death 之后，
+     排播层 `realm-fx.js` 紧挨它之后（两边都在 sfx-ui.js 之前）。 -->
+<script src="fx-realm.js"></script>
+<!-- mo-caozhi 票 02：魔境「幽思境」的**排播**（队列 / 画布生命周期 / 常驻魔气开关）。判据是
+     武将块标签 `in_realm` 的前后差异（`hero_tags` 是玩家级显示事实，回放走到那条记录就变）。
+     依赖 `effects.js` 的 rectOf / heroBlockFor、`table.js:tableViewForRender`、`session.js` 的
+     stageNow / registerPlaybackHold（都调用时解析 ⇒ 本文件排在这些之后）。三个反向钩子由
+     调用方显式调：`table.js:renderTable → realmFxSync()`、`commitView → clearRealmFx()`，
+     回放闸门由它登记一条只读判据 `realmFxPlaybackHold`。 -->
+<script src="realm-fx.js"></script>
 <script src="sfx.js"></script>
 <script src="sfx-thunder.js"></script>
 <script src="sfx-fire.js"></script>
@@ -1369,6 +1392,11 @@
 <script src="sfx-immune.js"></script>
 <script src="sfx-chain.js"></script>
 <script src="sfx-death.js"></script>
+<!-- mo-caozhi 票 02：魔境「幽思境」开启的**音效**（SgsRealmSfx）。与 sfx-death.js 同形
+     （Web Audio 现场合成、create() 返回一个一次性排程器、cue 时刻从 `SgsRealmFX.PARAMS` 读，
+     画面与声音同一张表），不进 sfx-ui.js 的伤害声道池、没有逐帧 tick。排在 sfx-death.js
+     之后、sfx-ui.js 之前（后者在同一手势 / 开关里惰性建那一路并灌 mute）。 -->
+<script src="sfx-realm.js"></script>
 <!-- chain-death-voices 票 03：**卡牌语音**（SgsCardVoice）。SGS OL 的原声素材（用户提供，
      40 条 mp3 在 `static/voices/`，是仓里唯一的音频文件类），按"使用 / 打出"的产物牌型 +
      使用者性别播；每条自起一路 `Audio`、可重叠不打断。排在 sfx-death.js 之后、sfx-ui.js

@@ -1778,6 +1778,51 @@ button.mini-slot { cursor: pointer; }
   z-index: 19;
 }
 
+/* ---------- 魔境「幽思境」：常驻魔气 + 入境演出（mo-caozhi 票 02）---------- */
+
+/* 两张层各走各的（与伤害 / 体力 / 铁索 / 阵亡四层同样「一层一演出」的口径）：
+ *
+ *   `#t-realm-veil` 是**状态**（任一座位在境内就一直挂着），只在屏幕四边画紫雾，中间留空；
+ *     层级 21 = 压在四张演出层（19）与着色闪（20）之上——幽思境是世界的状态，不该被一段
+ *     伤害演出盖住。退境时摘的是**节点**，淡出走 `opacity` 过渡（`realm-fx.js` 先写 0，
+ *     420ms 后摘点）；过渡时长两处同值（`VEIL_FADE_MS`）。
+ *
+ *   `#t-realm-fx` 是**一次性演出**（入境那 6 秒：紫雾生 → 吞没 → 停顿 → 冲击 → 墨梅），层级
+ *     22 = 全屏演出里的最上一层，但仍让位给卡牌预览（55）与弹窗（60）。层里一条演出一张
+ *     铺满壳的透明画布，尺寸由 `fx-realm.js` 按层的 CSS 矩形写出，CSS 不替它定位。 */
+.realm-veil-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 21;
+}
+
+.realm-veil-layer canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  transition: opacity 420ms ease;
+}
+
+.realm-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 22;
+}
+
+.realm-fx-layer canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 /* ---------- 属性伤害的整屏着色闪（damage-fx-natures 票 01）：雷 = 冷白、火 = 暖白 ---------- */
 
 /* 为什么不是 `filter`：`filter` 会在 `#table-shell` 上建立 containing block，把两个

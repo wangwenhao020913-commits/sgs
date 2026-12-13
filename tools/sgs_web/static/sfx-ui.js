@@ -232,6 +232,9 @@ function damageSfxEnsureModules() {
   chainSfxEnsure();
   // chain-death-voices 票 02：阵亡那一路同样在这一个手势里建（池长 1，惰性）。
   deathSfxEnsure();
+  // mo-caozhi 票 02：魔境「幽思境」那一路（SgsRealmSfx）也在**同一个手势**里建（池长 1，
+  // 惰性；模块缺件 / 没有 AudioContext ⇒ `null`，整套音效不存在的静默降级）。
+  realmSfxEnsure();
   // ink-table-skin 票 03：技能墨字那一路也在**同一个手势**里建（Safari 只认真实手势）。
   skillInkSfxEnsure();
   // vital-fx 票 02：体力演出两个模块（票 03 / 04）也在**同一个手势**里建；缺件就跳过，
@@ -520,6 +523,76 @@ function deathSfxMute(on) {
   if (typeof deathSfxLane.player.mute === "function") deathSfxLane.player.mute(Boolean(on));
 }
 
+/* ---------- 魔境「幽思境」开启（mo-caozhi 票 02）---------- */
+
+/** 那一路：`SgsRealmSfx` 的**一次性排程器**（`create() → unlock() / play(fromT, speed) /
+ *  stop() / mute(on)`；Web Audio 现场合成，仓库里没有音频文件）。
+ *  池长 **1**——模块里只有一个 bus（与阵亡同形），并发上限 1 时后一条顶掉前一条。
+ *  惰性建：只有页面上加载了该模块、且用户开过「♪」时才建（`damageSfxEnsureModules` 在
+ *  同一个手势 / 开关里顺手建它）。 */
+let realmSfxLane = null;
+
+/** 惰性建那一路并解锁（`unlock()` 必须在真实手势的同一个 tick 里调）。 */
+function realmSfxEnsure() {
+  if (!realmSfxLane) {
+    const api = window.SgsRealmSfx;
+    if (!api || typeof api.create !== "function") return null;
+    const player = api.create();
+    if (!player || typeof player.play !== "function") return null;
+    realmSfxLane = { player };
+  }
+  if (typeof realmSfxLane.player.unlock === "function") {
+    try {
+      realmSfxLane.player.unlock();
+    } catch (error) {
+      // 没有 AudioContext / 被策略禁用：静默降级，画面照旧。
+    }
+  }
+  realmSfxMute(!damageSfxOn);
+  return realmSfxLane;
+}
+
+/** 一次入境开声（`realm-fx.js:startRealmPlay` 调；**单向缝**：它只认这三个口）。
+ *
+ * 「♪」关着时 `return null`——一声都不出，而且**连 `AudioContext` 都不建**。
+ * `speed` = `6.00 / 牌桌秒`（画面 `draw(t)` 用的是同一个倍率）：音效模块只认 `fromT` /
+ * `speed`，报点从 `SgsRealmFX.PARAMS` 读，两边同一张表。
+ *
+ * 返回值是这一声的 **owner token**（照 `chainSfxPlay` 的写法）：收尾时原样交回
+ * `realmSfxStop`，只有当前声音的主人能停（池长 1、并发上限 1，这一层保险是给"新的一条顶掉
+ * 旧的一条"那个交接瞬间留的）。 */
+function realmSfxPlay(speed) {
+  if (!damageSfxOn) return null;
+  const lane = realmSfxEnsure();
+  if (!lane) return null;
+  if (typeof lane.player.play === "function") {
+    const rate = Number(speed);
+    lane.player.play(0, Number.isFinite(rate) && rate > 0 ? rate : 1);
+  }
+  lane.ownerToken = (lane.ownerToken || 0) + 1;
+  return lane.ownerToken;
+}
+
+/** 一次演出收尾：这一声停掉（画面摘层时由 `realm-fx.js:finishRealmPlay` 调）。
+ *
+ * `owner` 是 `realmSfxPlay` 发的 token；不是当前主人的那条不收（同批两条在交接时，先收尾的
+ * 那一条不能掐断后一条）。换局的强制收声走 `realmSfxStop()`（不带 owner）。 */
+function realmSfxStop(owner) {
+  if (!realmSfxLane) return false;
+  if (owner !== undefined && owner !== null) {
+    if (owner !== realmSfxLane.ownerToken) return false;
+  }
+  if (typeof realmSfxLane.player.stop === "function") realmSfxLane.player.stop();
+  realmSfxLane.ownerToken = null;
+  return true;
+}
+
+/** 开关灌到幽思境这一路（`damageSfxMute` 顺手调它：同一个开关管所有声音）。 */
+function realmSfxMute(on) {
+  if (!realmSfxLane) return;
+  if (typeof realmSfxLane.player.mute === "function") realmSfxLane.player.mute(Boolean(on));
+}
+
 /* ---------------------------------------------- 体力演出的音效（vital-fx 票 02） */
 
 /** 体力家族 → **音效引擎 + 它的画面模块**（声道池按模块分组；时间轴从画面模块的
@@ -772,6 +845,8 @@ function damageSfxMute(muted) {
   chainSfxMute(Boolean(muted));
   // 阵亡那一路同一个开关（chain-death-voices 票 02）。
   deathSfxMute(Boolean(muted));
+  // 魔境「幽思境」那一路同一个开关（mo-caozhi 票 02）。
+  realmSfxMute(Boolean(muted));
   // 技能墨字那一路同一个开关（ink-table-skin 票 03）。
   skillInkSfxMute(Boolean(muted));
   // 卡牌语音同一个开关（chain-death-voices 票 03）：关的时候停掉全部存活语音。

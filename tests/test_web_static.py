@@ -510,6 +510,8 @@ _ANIM_INI = STATIC_DIR / "anim.ini"
 # 它把"不属于任何演出家族的键"过滤出来，逐族键表归各自的用例钉。
 _ANIM_FOREIGN_PREFIXES = (
     "damage_fx_", "chain_fx_", "death_fx_", "hp_loss_fx_", "heal_fx_", "immune_fx_",
+    # mo-caozhi 票 02：魔境「幽思境」开启演出（`realm_fx_total` / `realm_fx_hold`）。
+    "realm_fx_",
 )
 
 _D8_INI_KEYS = {
