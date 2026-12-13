@@ -131,6 +131,71 @@ SITES: tuple[Site, ...] = (
         target=("tests/test_web_skill_catalog.py",),
         fix="`pool_census` 不覆盖的三处之一：改 `tests/test_web_skill_catalog.py` 的两个计数",
     ),
+    # ---- 2026-12-13 复盘（mo-caozhi 票 01）：门禁**逐个**抓到的另外七处登记站 ----
+    # 那一轮 `--check` 是绿的，但提交被拒了 5 次——上面这 15 条一条都没覆盖到它们。
+    # 共同形状与别的站点一样：**不是行为回归，是"复述派生量"的登记**（加包 / 加 delta /
+    # 加询问字段 / 加选项 / 加流水线步骤 / 加势力 / 引擎侧字面量）。
+    Site(
+        key="pack-order",
+        label="扩展包装载序（新包只能追加在末位）",
+        kind="pytest",
+        target=("tests/test_pool_census.py::test_the_pack_load_order_is_append_only",),
+        fix="把新包追加到 `tests/test_pool_census.py:EXPECTED_PACK_ORDER` 的**末位**"
+        "（插队会让固定种子配将结果与金录像一起漂）",
+    ),
+    Site(
+        key="step-visibility",
+        label="流水线步骤的可见性登记（新步骤必须登记 PUBLIC / HIDDEN / CLAIM）",
+        kind="pytest",
+        target=("tests/test_visibility_table.py",),
+        fix="在 `src/sgs/skills/visibility.py:STEP_VISIBILITY` 补一行（键 = 技能 id、"
+        "值 = 步骤名 → 三值闭集）。只登记 `SkillFlow` 叶子步骤；手写段机的答案不在表里",
+    ),
+    Site(
+        key="ai-read-points",
+        label="AI 读点表（新询问字段必须登记「读 / 不读」）",
+        kind="pytest",
+        target=("tests/test_ai_adaptation.py",),
+        fix="新询问字段在 `src/sgs/agents/heuristic.py:_AI_READ_POINTS` 与"
+        " `tests/test_ai_adaptation.py` 的两张表里同步登记（读 / 不读都要一句理由）",
+    ),
+    Site(
+        key="ai-option-values",
+        label="技能选项 id 的分值表（不登记 = 0 分 = 与放弃打平）",
+        kind="pytest",
+        target=("tests/test_hero_ai_option_values.py",),
+        fix="新选项 id 在 `src/sgs/agents/heuristic.py:_OPTION_VALUES` 补一行"
+        "（值 + 「AI 更愿意选哪一项」的理由）",
+    ),
+    Site(
+        key="public-surface",
+        label="引擎级事实类别（新 delta / MoveReason 必须登记）",
+        kind="pytest",
+        target=("tests/test_public_surface.py::test_the_engine_level_registry_names_every_delta_and_move_class",),
+        fix="新 delta 类型进 `src/sgs/state/models.py:ENGINE_LEVEL_FACT_CLASSES`（有角色主体的"
+        "还要进 `_DELTA_SUBJECT_FIELD`；公开面另见 `state/projection._DELTA_PAYLOAD_RULES`）",
+    ),
+    Site(
+        key="source-discipline",
+        label="engine/ 不许出现具体技能 id / 装备名、不许深导入 skills 子模块",
+        kind="pytest",
+        target=(
+            "tests/test_source_discipline.py::test_engine_contains_no_concrete_skill_id_or_equipment_name",
+            "tests/test_source_discipline.py::test_engine_does_not_import_concrete_skill_modules",
+        ),
+        fix="把 `hero.*` / `equip.*` 常量挪到 `skills/`，引擎从 `sgs.skills` **包入口**取"
+        "（纯语音 / 展示类 id 同样）；引擎不认识具体技能",
+    ),
+    Site(
+        key="kingdom-count",
+        label="势力闭集派生量（`len(Kingdom)` 的结构上界）",
+        kind="pytest",
+        target=(
+            "tests/test_hero_jie_qun.py::test_chuli_still_asks_one_discard_per_target_after_the_seat_step",
+        ),
+        fix="新势力落地后，按 `len(Kingdom)` 派生的结构上界跟着变（除疠的座位多选上限）；"
+        "改**测试里的期望**，不改代码里的结构",
+    ),
     Site(
         key="ui-smoke",
         label="UI 冒烟里的格数 / 名单",
@@ -138,6 +203,17 @@ SITES: tuple[Site, ...] = (
         target=("tests/support/ui_smoke.mjs",),
         fix="`pool_census` 不覆盖的三处之一：改 `ui_smoke.mjs` 的 `heroCatalog` /"
         " `catalogVersions` / `skill-values` 格数；跑它要 node，不在本工具的自动面里",
+    ),
+    Site(
+        key="agent-skills",
+        label="票面字段校验（Status / Touches / Human / Answer）",
+        kind="manual",
+        target=("tests/test_agent_skills.sh",),
+        fix="`.scratch/*/issues/*.md` 的字段要合法：`Touches:` **一行一条字面路径**"
+        "（`{a,b}` / `*` 不是路径）、新增文件写 `path (new)`、`resolved` 票不许停在"
+        "`Human: 待`。收口时点名你改的票即可："
+        "`bash tests/test_agent_skills.sh --only .scratch/<effort>/issues/*.md`（全量 ≈56 s，"
+        "点名 ≈亚秒）",
     ),
     Site(
         key="web-seeds",

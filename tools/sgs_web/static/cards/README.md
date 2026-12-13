@@ -13,6 +13,10 @@
    `python3 tools/build-card-art.py` 从 `D:/素材/<牌名>.png|.jpg` 生成）；
 2. 在 `tools/sgs_web/static/card-view.js` 的 `CARD_ART_TYPES` 里加一行那个 id。
 
+**只补一张时点名**：`python3 tools/build-card-art.py --only chouli`。纸纹是随机烘的——不带
+`--only` 重跑一次会把清单里**全部**卡图重写一遍（已跟踪的 PNG 全变，真发生过一次只补一张、
+顺手改了 37 张的未遂事故），所以不带 `--only` 时会先打印一句提醒。
+
 只做第 1 件不会报错（也不会画）：判据是**清单驱动**的，缺图时不发请求（fail-closed）。
 `tests/test_web_static.py::test_the_card_art_manifest_matches_the_files_on_disk` 核两件事：
 **有文件却没声明**判红（永远画不出来）；已放下的每张必须是「`--card-w` × 2」的 PNG。

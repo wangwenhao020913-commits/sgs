@@ -857,6 +857,76 @@ class _Piles:
                 self.deck.extend(batch)
 
 
+_CARD_FREE_DELTAS: Final[frozenset[str]] = frozenset(
+    {
+        # 不搬牌、与**区域重建 / 牌守恒**无关的 delta：它们改的是数值 / 状态 / 展示 / 记录归属。
+        # 这是**显式白名单**（2026-12-13 复盘）：新增一种 delta 时，要么进这里并写清"为什么不
+        # 搬牌"，要么在重建器里补一段 `card_*` 规则——不再有"落到 else 就静默跳过"的兜底。
+        "armor_change",
+        "card_event",  # 一次使用 / 打出的**事实**（牌由随后的 card_move 搬）
+        "card_reveal",
+        "charge_point",
+        "chained_change",
+        "deck_reveal",
+        "flipped_change",
+        "hp_change",
+        "hp_max_change",
+        "identity_deal",
+        "identity_reveal",
+        "marker_change",
+        "pindian",
+        "show",
+        "skill_gain",
+        "skill_level_change",
+        "skill_lose",
+        "skill_suppress",
+        "tag_add",
+        "tag_remove",
+        "turn_change",
+        "wine_change",
+    }
+)
+"""**不搬牌**的 delta 白名单（重建器直接跳过，判据 = 它动不了区域）。"""
+
+_KNOWN_UNREPLAYED_DELTAS: Final[frozenset[str]] = frozenset({"hand_swap"})
+"""**会搬牌但重建器还没实现**的 delta（已知缺口，见票）。
+
+`hand_swap`（bingshi-shi-lusu 票 04）只带四个计数、没有牌 id，重建器要按"整手牌对调"补一段
+（票 `.scratch/fuzz-hand-swap-replay/issues/01-piles-ignores-hand-swap.md`）。在那张票落地前
+把它列在这里，是为了让**下一种**漏登记的 delta 当场炸，而不是像它一样沉默到某张牌漂位。
+"""
+
+
+def test_every_delta_type_has_a_replay_bucket() -> None:
+    """每种 delta 都必须有归属：**重建** / **不搬牌** / **已知缺口**。
+
+    这是 2026-12-13 复盘补的**收集期**判据：重建器里那句 `else: _fail(...)` 要等随机局真的
+    走到那种 delta 才炸，而 `hand_swap` 的沉默曾经拖了一整轮（某张牌在重建里错位才发现）。
+    这里在**收集期**就把新类型点名——与 `tests/test_m5_no_leak.py` 的 delta 双向核对同一姿态：
+    扫模块里的模型，不读手工 `__all__`（那一份漏登过一次）。
+    """
+    import sgs.state.deltas as schema
+    from pydantic import BaseModel
+
+    replayed = {"deck_shuffle", "cards_created", "card_move"}
+    buckets = replayed | set(_CARD_FREE_DELTAS) | set(_KNOWN_UNREPLAYED_DELTAS)
+    found: set[str] = set()
+    for cls in vars(schema).values():
+        if not (isinstance(cls, type) and issubclass(cls, BaseModel)):
+            continue
+        fields = getattr(cls, "model_fields", None)
+        if not fields or "delta_type" not in fields:
+            continue
+        found.add(str(fields["delta_type"].default))
+    assert not (found - buckets), (
+        "这些 delta 类型没有重建归属（不搬牌的登记进 _CARD_FREE_DELTAS，"
+        f"搬牌的补一段重建）：{sorted(found - buckets)}"
+    )
+    assert not (buckets - found), f"表里有不存在的 delta 类型（过期名单）：{sorted(buckets - found)}"
+    assert _CARD_FREE_DELTAS.isdisjoint(_KNOWN_UNREPLAYED_DELTAS)
+    assert _CARD_FREE_DELTAS.isdisjoint(replayed)
+
+
 def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> None:
     """从 ``delta`` 重建全部区域，逐条查牌守恒，再与终局活状态互校。
 
@@ -896,8 +966,22 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
         elif record.delta_type == "card_move":
             piles.take(record, seed)
             piles.place(record)
+        elif record.delta_type in _CARD_FREE_DELTAS:
+            continue
+        elif record.delta_type in _KNOWN_UNREPLAYED_DELTAS:
+            # 已知缺口：见 `_KNOWN_UNREPLAYED_DELTAS` 的说明与那张票。
+            continue
         else:
-            continue  # hp_change / identity_* 不动牌，与牌守恒无关
+            # **不再静默跳过**（2026-12-13 复盘）：新 delta 类型必须有归属——要么登记"不搬牌"，
+            # 要么补重建规则。旧写法在这里 `continue`，`hand_swap` 因此沉默了一整轮，直到某张
+            # 牌在重建里错位才以"牌不在那里"的形状炸出来。
+            _fail(
+                seed,
+                n,
+                record,
+                f"delta 类型 {record.delta_type!r} 没有重建规则："
+                "不搬牌的登记进 _CARD_FREE_DELTAS，搬牌的补一段重建（或登记为已知缺口）",
+            )
 
         if piles.total != expected_total:
             _fail(

@@ -883,16 +883,25 @@ def _delta_records() -> dict[str, object]:
 
 
 def _delta_schema_types() -> dict[str, type]:
-    """``sgs.state.deltas`` 里**全部** delta 模型：``delta_type`` → 类（新增类会进这里）。"""
+    """``sgs.state.deltas`` 里**全部** delta 模型：``delta_type`` → 类。
+
+    **不读 ``__all__``**（2026-12-13 复盘）：那是一份手工清单，漏登的类会从本表里静默消失，
+    "delta 类型 ↔ 不泄露判据"的双向核对于是以为自己覆盖了全部。实际发生过：mo-caozhi 票的
+    `cards_created` 写进了模块却漏进 `__all__` ⇒ 本表看不见它，整整一轮没人发现（最后是被一个
+    不相干的 `KeyError` 撞出来的）。改成扫**模块里所有 pydantic 模型**：判据是"它有
+    ``delta_type`` 字段"，与有没有进 `__all__` 无关。
+    """
     import sgs.state.deltas as schema
     from pydantic import BaseModel
 
     out: dict[str, type] = {}
-    for name in schema.__all__:
-        cls = getattr(schema, name)
-        if name == "Delta" or not (isinstance(cls, type) and issubclass(cls, BaseModel)):
+    for cls in vars(schema).values():
+        if not (isinstance(cls, type) and issubclass(cls, BaseModel)):
             continue
-        out[cls.model_fields["delta_type"].default] = cls
+        fields = getattr(cls, "model_fields", None)
+        if not fields or "delta_type" not in fields:
+            continue
+        out[fields["delta_type"].default] = cls
     return out
 
 

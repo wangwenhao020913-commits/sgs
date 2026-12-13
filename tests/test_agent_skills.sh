@@ -429,7 +429,18 @@ scan_issue_touches() { # $1=仓库根；返回 1 = 有错
       esac
       items+=("$item")
       if [ ! -e "$root/$item" ]; then
-        echo "FAIL: ${f#"$root"/} 的『Touches:』列了不存在的路径：$item"
+        # 花括号 / 通配符不是路径（2026-12-13 复盘）：`src/sgs/data/{models,loader}.py` 会被
+        # 按逗号切成 `…{models` 与 `loader}.py` 两段，报错形状唬人。这里把病因直接说出来，
+        # 作者当场就知道该改成"一行一条字面路径"。
+        case "$item" in
+          *"{"* | *"}"* | *"*"* | *"?"*)
+            echo "FAIL: ${f#"$root"/} 的『Touches:』里有花括号 / 通配符：$item"
+            echo "      这一行只认**字面路径**（一行一条）：{a,b} / * 不是路径，请逐条列出"
+            ;;
+          *)
+            echo "FAIL: ${f#"$root"/} 的『Touches:』列了不存在的路径：$item"
+            ;;
+        esac
         errors=$((errors+1))
       fi
     done

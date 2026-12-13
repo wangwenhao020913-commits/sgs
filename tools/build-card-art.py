@@ -263,7 +263,13 @@ def compose(source: Path, target: tuple[int, int], category: str) -> "object":
     return canvas
 
 
-def build(assets: Path, width: int, height: int, density: int) -> int:
+def build(
+    assets: Path,
+    width: int,
+    height: int,
+    density: int,
+    only: tuple[str, ...] = (),
+) -> int:
     try:
         from PIL import Image  # noqa: F401 - 只用于导入检查
     except ImportError:  # pragma: no cover - 开发机环境问题
@@ -271,7 +277,17 @@ def build(assets: Path, width: int, height: int, density: int) -> int:
     facts = type_facts()
     target = (width * density, height * density)
     done = 0
-    for card_type in declared_types():
+    # `--only`（2026-12-13 复盘）：纸纹是随机烘的 ⇒ 不带它重跑一次会把**所有**卡图重写一遍，
+    # 真发生过"只想补一张、顺手改了 37 张已跟踪 PNG"。收口只补新牌时点名即可。
+    wanted = declared_types()
+    if only:
+        unknown = sorted(set(only) - set(wanted))
+        if unknown:
+            raise SystemExit(f"--only 里有清单外的牌型：{unknown}")
+        wanted = [card_type for card_type in wanted if card_type in set(only)]
+    if not only and (CARDS / "README.md").exists():
+        print("（没有 --only：本次会重烘**全部**卡图；只想补新牌请 `--only <牌型>`）")
+    for card_type in wanted:
         source = asset_path(assets, card_type, facts)
         if not source.exists():
             raise SystemExit(f"素材缺失：{source}")
@@ -289,6 +305,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--width", type=int, default=None, help="显示宽（缺省读 style.css 的 --card-w）")
     parser.add_argument("--height", type=int, default=None, help="显示高（缺省读 style.css 的 --card-h）")
     parser.add_argument("--check", action="store_true", help="只校验，不写文件")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        default=(),
+        metavar="TYPE",
+        help="只生成这些牌型（如 `--only chouli`）。不带它会把清单里**全部**卡图重烘一遍"
+        "（纸纹随机 ⇒ 已跟踪的 PNG 会全变）",
+    )
     args = parser.parse_args(argv)
     css_w, css_h = display_size()
     width = args.width or css_w
@@ -297,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"！显示尺寸 {width}×{height} 与 style.css 的 {css_w}×{css_h} 不一致", file=sys.stderr)
     if args.check:
         return check(args.assets, width, height, args.density)
-    return build(args.assets, width, height, args.density)
+    return build(args.assets, width, height, args.density, tuple(args.only))
 
 
 if __name__ == "__main__":

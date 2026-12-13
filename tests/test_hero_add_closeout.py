@@ -46,6 +46,36 @@ def test_every_site_points_at_real_files() -> None:
     assert not missing, "站点指向了不存在的文件：\n" + "\n".join(f"  - {name}" for name in missing)
 
 
+def test_every_site_key_is_unique() -> None:
+    """站点 key 必须唯一——`SITES_BY_KEY` 是字典推导，重复的 key 会**静默吞掉**一条站点。"""
+    tool = _tool()
+    keys = [site.key for site in tool.SITES]
+    dupes = sorted({key for key in keys if keys.count(key) > 1})
+    assert not dupes, f"站点 key 重复（后者会盖掉前者）：{dupes}"
+
+
+def test_the_gate_only_registration_sites_are_wired() -> None:
+    """2026-12-13 复盘：这一轮被门禁**逐个**抓到的登记站，必须都在 SITES 里。
+
+    它们不是行为回归，是"复述派生量"的登记（加包 / 加 delta / 加询问字段 / 加选项 /
+    加流水线步骤 / 加势力 / 引擎侧字面量）——正是本工具存在的理由。少一条，下一张票就会
+    再被门禁打回一次（那一轮 5 次被拒 ≈13 min 纯等待）。
+    """
+    tool = _tool()
+    required = {
+        "pack-order",
+        "step-visibility",
+        "ai-read-points",
+        "ai-option-values",
+        "public-surface",
+        "source-discipline",
+        "kingdom-count",
+        "agent-skills",
+    }
+    missing = sorted(required - set(tool.SITES_BY_KEY))
+    assert not missing, f"收口站点漏了这些登记站：{missing}"
+
+
 def test_the_report_covers_every_site_with_a_real_fix_hint() -> None:
     """`--report` 是给人看的那一半：每个站点都要出现，且"改哪里"不许是空话。"""
     tool = _tool()

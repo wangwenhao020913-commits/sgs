@@ -1035,3 +1035,175 @@ def test_the_import_and_lazy_scans_catch_a_red_module():
     assert not _import_offenders(
         green, TRAIN_SERVE_IMPORT_ALLOWLIST, TRAIN_SERVE_ALLOWED_SGS_MODULES
     ), "可见面 import 不该被判红"
+
+
+# ---------------------------------------------------------------------------
+# 7. 手写发动回调的「每阶段限一次」位（2026-12-13 复盘 / mo-caozhi 票 01）
+# ---------------------------------------------------------------------------
+
+SKILLS_ROOT = SOURCE_ROOT / "skills"
+
+
+def _module_var_imports(tree: ast.Module) -> dict[str, str]:
+    """模块级 ``from .x import name`` 的 ``name -> 模块名`` 映射（只认相对导入的最后一段）。"""
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or node.module is None:
+            continue
+        module = node.module.rsplit(".", 1)[-1]
+        for alias in node.names:
+            out[alias.asname or alias.name] = module
+    return out
+
+
+def _call_name(node: ast.Call) -> str | None:
+    """被调函数的名字（``_can_offer(...)`` / ``x._mark_phase(...)`` 都取最后一段）。"""
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _phase_mark_gaps(sources: dict[str, str]) -> list[str]:
+    """扫「手写发动回调」：登记了发起、却没人落 ``_USED`` 位的技能。
+
+    形状（mo-caozhi 票 01 的实机 bug）：候选闸读 ``_can_offer(state, ctx)``（默认
+    ``once_per_phase=True``，即"本阶段没用过才进池"），但发动回调是**手写**的
+    （``register_activation(id, fn)`` 直接跑 ``run_flow``），绕过了 ``_activation_handler``
+    的 ``on_commit`` ——于是 **只读不写**，位永远为 0，技能可以无限次发动（用户实机报障）。
+
+    豁免两条：回调所在模块调了 ``_activation_handler``（声明式，执行器替你落位），或回调
+    模块里真的写了 ``_mark_phase(..., _USED)``。``once_per_phase=False`` 的闸不算
+    （【仁德】那类本来就不限次）。
+
+    ``sources`` = ``文件名 -> 源码``（真实树与合成反例共用同一份实现）。
+    """
+    trees: dict[str, ast.Module] = {}
+    for name, text in sources.items():
+        try:
+            trees[name] = ast.parse(text, filename=name)
+        except SyntaxError:  # pragma: no cover - 真实树不会走到
+            continue
+    gaps: list[str] = []
+    for name, tree in trees.items():
+        registrations: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _call_name(node) == "register_activation":
+                if len(node.args) >= 2 and isinstance(node.args[1], ast.Name):
+                    registrations.append(node.args[1].id)
+        if not registrations:
+            continue
+        imports = _module_var_imports(tree)
+        for callback in registrations:
+            module_name = imports.get(callback)
+            if module_name is None:
+                # 回调就在本模块里定义（`hero_mo_caozhi.py` 那种）：直接看本模块。
+                module_name, module_tree = name, tree
+            else:
+                module_tree = trees.get(f"{module_name}.py")
+                if module_tree is None:
+                    continue
+            gated = False
+            marked = False
+            handler = False
+            for node in ast.walk(module_tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                callee = _call_name(node)
+                if callee == "_activation_handler":
+                    handler = True
+                elif callee == "_can_offer":
+                    opts = {kw.arg: kw.value for kw in node.keywords}
+                    flag = opts.get("once_per_phase")
+                    if flag is None or (
+                        isinstance(flag, ast.Constant) and flag.value is True
+                    ):
+                        gated = True
+                elif callee == "_mark_phase" and any(
+                    isinstance(arg, ast.Name) and arg.id == "_USED" for arg in node.args
+                ):
+                    marked = True
+            if gated and not marked and not handler:
+                gaps.append(f"{module_name}.py: {callback} 的闸读 `_USED` 位，但没人写它")
+    return gaps
+
+
+def _skills_sources() -> dict[str, str]:
+    return {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted(SKILLS_ROOT.glob("*.py"))
+    }
+
+
+def test_every_hand_written_activation_marks_its_once_per_phase_bit() -> None:
+    """每个手写发动回调，若候选闸读 ``_USED`` 位，就必须有人在提交点**写**它。
+
+    这是「每阶段限一次」唯一的机械面：判"写在哪个提交点"仍是判断题（`CODING_STANDARDS.md`
+    §3：答案相关的游标要等应答落地之后再写），但判"到底有没有写"可以扫。
+    """
+    gaps = _phase_mark_gaps(_skills_sources())
+    assert not gaps, (
+        "手写发动回调没落「每阶段限一次」的 `_USED` 位（闸只读不写 ⇒ 技能无限次）：\n"
+        + "\n".join(f"  - {gap}" for gap in gaps)
+        + "\n→ 在提交点调 `_mark_phase(host.state, owner, skill_id, _USED)`"
+        "（先例：`hero_mo_caozhi._mark_once_per_phase`），或改用 `_activation_handler`"
+    )
+
+
+def test_the_phase_mark_scan_bites_on_a_hand_written_activation() -> None:
+    """合成反例：闸读默认 `_can_offer`、回调手写、没人落位 ⇒ 必须报出来。"""
+    sources = {
+        "reg.py": (
+            "from .m import hand_written\n"
+            "register_activation('hero.x.skill', hand_written)\n"
+        ),
+        "m.py": (
+            "def offers(state, ctx, current):\n"
+            "    if not _can_offer(state, ctx):\n"
+            "        return current\n"
+            "    return current\n"
+            "\n"
+            "def hand_written(host, frame):\n"
+            "    return run_flow(host, frame, FLOW)\n"
+        ),
+    }
+    gaps = _phase_mark_gaps(sources)
+    assert len(gaps) == 1 and "hand_written" in gaps[0], gaps
+
+
+def test_the_phase_mark_scan_accepts_the_two_legitimate_shapes() -> None:
+    """两条合法形状不算缺口：写位（本模块内）／声明式执行器替你写。"""
+    writes = {
+        "reg.py": (
+            "from .m import hand_written\n"
+            "register_activation('hero.x.skill', hand_written)\n"
+        ),
+        "m.py": (
+            "def offers(state, ctx, current):\n"
+            "    if not _can_offer(state, ctx):\n"
+            "        return current\n"
+            "    return current\n"
+            "\n"
+            "def hand_written(host, frame):\n"
+            "    _mark_phase(host.state, 0, 'hero.x.skill', _USED)\n"
+            "    return run_flow(host, frame, FLOW)\n"
+        ),
+    }
+    assert _phase_mark_gaps(writes) == []
+
+    declarative = {
+        "reg.py": (
+            "from .m import DECL_ACTIVATION\n"
+            "register_activation('hero.x.skill', DECL_ACTIVATION)\n"
+        ),
+        "m.py": (
+            "DECL_ACTIVATION = _activation_handler(SKILL_DECL)\n"
+            "def offers(state, ctx, current):\n"
+            "    if not _can_offer(state, ctx):\n"
+            "        return current\n"
+            "    return current\n"
+        ),
+    }
+    assert _phase_mark_gaps(declarative) == []

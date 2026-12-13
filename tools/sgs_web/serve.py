@@ -2281,6 +2281,15 @@ def main(argv: list[str] | None = None) -> int:
             "「在 PowerShell 里跑 wsl hostname -I 拿到的那个 IP」:端口。",
             flush=True,
         )
+    elif host in ("127.0.0.1", "localhost", "::1"):
+        # 2026-12-13 复盘：缺省值就是回环，而 WSL 的回环转发「可能接上、不保证」——
+        # 网页验收时最常见的故障就是"agent 说服务起好了、用户在宿主机打不开"。
+        # 打一行反向提示，让下一次别再来回一轮。
+        print(
+            "提示：当前只监听本机回环（缺省）。WSL 里从 Windows 打不开时改用 "
+            "`--host 0.0.0.0`（网页验收一律用它）。",
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
