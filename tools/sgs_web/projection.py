@@ -51,6 +51,7 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    JIE_CAOZHI_CHENGZHANG,
     DUANCHANG,
     DUANCHANG_MARKER,
     JIJIANG_MOU,
@@ -2034,6 +2035,22 @@ def _longyuan_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+def _chengzhang_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """界曹植【成章】的座位标签 = **本局**「造成 + 受到」的伤害点数之和（「成章：N」）。
+
+    用户 2026-12-16 G10 点名要这个组件（票 02 §3）。唯一读口 = ``Player.caozhi_damage_points``
+    （【成章】自己的两条簿记钩子累加，`sgs.skills.hero_yijiang_2011`），投影**不数数**、
+    不按技能 id 猜，也不在觉醒前后换文案（觉醒前后都常驻显示进度）。
+
+    **N = 0 也返回**——与【勤政】/【武翊】/【龙渊】/【缮甲】同一条 fail-closed 例外：
+    它是玩家要看的进度分母（「还差几点觉醒」）。载荷只有 ``{"tag", "label"}``。
+    """
+    return {
+        "tag": "chengzhang",
+        "label": f"成章：{int(state.player(seat).caozhi_damage_points)}",
+    }
+
+
 def _shanjia_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """曹纯【缮甲】的座位标签 = **此刻发动需要弃置的张数**（caochun-jie-wolong 票 01）。
 
@@ -2640,6 +2657,10 @@ BADGE_PROVIDERS: Mapping[
         # 一将成名-2011·OL：陈宫【智迟】（yijiang-2011-chengong-masu 票 01；用户点名要组件）。
         # 读 ``Player.zhichi_active``，未生效 / 失效由 ``SELF`` 的实例闸兜住（不画）。
         "hero.chengong.zhichi": ((BadgeScope.SELF, _zhichi_badge),),
+        # 界一将成名-2011·移动版·界曹植【成章】（yijiang-2011-caozhi 票 02；G10 点名要组件）：
+        # 「成章：N」（N = 本局造成 + 受到伤害点数之和，恒显含 0）。觉醒只在 `_AWAKENED` 位上
+        # 落位、不删实例 ⇒ `SELF` 档的实例闸在觉醒前后都放行，标签常驻。
+        JIE_CAOZHI_CHENGZHANG: ((BadgeScope.SELF, _chengzhang_badge),),
         # 【勤政】恒显（含 X = 0）：读整局张数，没有"值不存在"的形态。
         "hero.luotong.qinzheng": ((BadgeScope.SELF, _qinzheng_badge),),
         # 势赵云【武翊】（bingshi-jie 票 01）：读 ``Player.wuyi_names`` 的去重牌名数，

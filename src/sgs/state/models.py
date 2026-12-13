@@ -1068,6 +1068,20 @@ class Player(BaseModel):
     **不发 delta、不进投影**；整局保留。
     """
 
+    caozhi_damage_points: int = 0
+    """界曹植【成章】的**本局累计伤害点数**（造成 + 受到；yijiang-2011-caozhi 票 02）。
+
+    写点是【成章】自己的两条**簿记钩子**（``DAMAGE_AFTER_DEAL`` 的来源是我 /
+    ``DAMAGE_AFTER_TAKE`` 的目标是我，均 ``forced=True, bookkeeping=True``）：条件 =
+    ``amount > 0`` ∧ 未被防止，效果 = ``+= amount``——与【心汉】同一条"技能侧计数、
+    不开引擎侧整局计数"的裁定（`06` R5）。口径：数**点数**（一次 2 点伤害记 2）、
+    护甲吸收算全额、被防止不算；整局保留、失去 / 重新获得成章不清零。
+
+    读者只有【成章】的觉醒条件与座位标签「成章：N」（``tools/sgs_web/projection.py``）。
+    **不发 delta、不进投影**（与 ``xinhan_damage_points`` / ``damage_taken_ever`` 同一姿态：
+    记录流可由伤害事件重建），故加这一格不改任何既有基准。
+    """
+
     used_or_played_ever: int = 0
     """**本局游戏中**使用或打出牌的**张数**（框架票 03；骆统【勤政】的 X）。
     与 :attr:`damage_taken_ever` 同一姿态的**整局**座位事实（两者都是"本局累计、永不复位、

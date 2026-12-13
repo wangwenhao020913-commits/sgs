@@ -73,6 +73,13 @@ REUSE: dict[str, Reuse] = {
     # ---- 神话再临-山包·孙策 / 界限突破-山包·界孙策（shanbao-sunce 票 01 / 02 回填） ----
     # 这两批 10 条技能里 8 条是"本体复用"（票面原话），下面 7 条是其中带新 id 的。
     # 【激昂】标版本身是这条链的源头（见下方 ``hero.jie_sunce.jiang``），故不登记。
+    # ---- 一将成名-2011·移动版 / 界一将成名-2011·移动版：曹植 / 界曹植【落英】----
+    # （yijiang-2011-caozhi 票 01 / 02；用户 2026-12-16 签 G1/G2 + 「剧本签认」）
+    # 标 / 界**逐字同文**（「当其他角色的♣️牌因判定或弃置而置入弃牌堆时，你可以获得之。」），
+    # 行为、读法、边界全部继承票 01（触发一次、从这一批里获得任意张）⇒ C 档同文对，不签。
+    "hero.jie_caozhi_mobile.luoying": Reuse(
+        "hero.caozhi_mobile.luoying", SAME_TEXT_TIER
+    ),
     "hero.sunce.yingzi": Reuse("hero.zhouyu.yingzi", REUSE_TIER),
     "hero.sunce.yinghun": Reuse("hero.sunjian_mobile.yinghun", REUSE_TIER),
     "hero.jie_sunce.jiang": Reuse("hero.sunce.jiang", SAME_TEXT_TIER),

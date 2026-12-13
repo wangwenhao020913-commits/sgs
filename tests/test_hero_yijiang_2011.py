@@ -1740,3 +1740,499 @@ def test_zhiman_is_asked_before_the_frost_sword() -> None:
     assert offered.index(ZHIMAN) < offered.index("equip.ice_sword"), (
         f"武将技先于装备技：{offered}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 曹植移动版 / 界曹植移动版（yijiang-2011-caozhi 票 01 / 02；用户 2026-12-16 一次签 G1–G12）
+# ---------------------------------------------------------------------------
+
+CAOZHI = "caozhi_mobile"
+JIE_CAOZHI = "jie_caozhi_mobile"
+CAOZHI_LUOYING_ID = "hero.caozhi_mobile.luoying"
+CAOZHI_JIUSHI_ID = "hero.caozhi_mobile.jiushi"
+JIE_LUOYING_ID = "hero.jie_caozhi_mobile.luoying"
+JIE_JIUSHI_ID = "hero.jie_caozhi_mobile.jiushi"
+CHENGZHANG_ID = "hero.jie_caozhi_mobile.chengzhang"
+
+SI_CLUB = [
+    index
+    for index, card in enumerate(PACK.deck.cards)
+    if card.suit.value == "club"
+]
+"""牌堆里全部**梅花**牌的 card_id（按牌堆序）。"""
+
+
+def _caozhi_state(hero: str, *specs, turn_seat: int = ME, phase: Phase = Phase.PLAY):
+    """两座局面：座位 0 = ``hero``（手牌写在第一个 spec 里），其余顺延。"""
+    seats = [replace(specs[0], hero=hero) if specs else SeatSpec(hero=hero)]
+    seats.extend(specs[1:])
+    while len(seats) < 2:
+        seats.append(SeatSpec())
+    used = [card for spec in seats for card in (*spec.hand, *spec.equip, *spec.judge)]
+    return build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=turn_seat,
+        phase=phase,
+        rule_config=RuleConfig(first_seat=0),
+    )
+
+
+def test_caozhi_mobile_is_in_the_mobile_table_with_luoying_and_jiushi() -> None:
+    hero = load_heroes("yijiang_2011_mobile").by_id(CAOZHI)
+    assert hero is not None, "曹植移动版必须落在 heroes.yijiang_2011_mobile.json（G1）"
+    assert hero.name == "曹植移动版" and hero.true_name == "曹植"
+    assert hero.kingdom.value == "wei" and hero.gender.value == "male"
+    assert hero.hp_max == 3
+    assert hero.version == "yijiang-2011-mobile"
+    assert [skill.id for skill in hero.skills] == ["luoying", "jiushi"]
+
+
+def test_jie_caozhi_mobile_declares_two_level_jiushi_and_awakening_chengzhang() -> None:
+    hero = load_heroes("jie_yijiang_2011_mobile").by_id(JIE_CAOZHI)
+    assert hero is not None, "界曹植移动版必须落在 heroes.jie_yijiang_2011_mobile.json（G1）"
+    assert hero.name == "界曹植移动版" and hero.true_name == "曹植"
+    assert hero.version == "jie-yijiang-2011-mobile"
+    assert [(skill.id, skill.level_min, skill.level_max) for skill in hero.skills] == [
+        ("luoying", 1, 1),
+        ("jiushi", 1, 2),
+        ("chengzhang", 1, 1),
+    ], "【酒诗】数据侧 1/2 级（与声明的两半逐值对账）"
+
+
+def test_luoying_is_a_same_text_pair_registered_in_the_reuse_table() -> None:
+    from sgs.skills.reuse import REUSE, SAME_TEXT_TIER
+
+    assert CATALOG[CAOZHI_LUOYING_ID].requirement == CATALOG[JIE_LUOYING_ID].requirement
+    entry = REUSE[JIE_LUOYING_ID]
+    assert entry.source == CAOZHI_LUOYING_ID
+    assert entry.tier == SAME_TEXT_TIER, "标 / 界逐字同文 ⇒ C 档同文对"
+
+
+def test_luoying_collects_other_seats_club_cards_of_judge_or_discard_only() -> None:
+    from sgs.skills.hero_yijiang_2011 import _luoying_cards
+    from sgs.skills.move_after import MoveEvent, MoveOperation, MoveStep
+
+    club = SI_CLUB[0]
+    club_ref = _state().card(club)
+    red = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit.value == "heart"
+    )
+    red_ref = _state().card(red)
+
+    def event(*steps):
+        return MoveEvent(
+            cards=steps[0].cards,
+            from_zone=steps[0].from_zone,
+            to_zone=steps[0].to_zone,
+            reason=steps[0].reason,
+            owner=steps[0].owner,
+            after_holder=None,
+            actor=steps[0].actor,
+            operation=MoveOperation(
+                cause=None, actor=None, moves=steps, facts=()
+            ),
+        )
+
+    def step(card, *, reason, from_zone=None, owner=None, actor=None):
+        return MoveStep(
+            cards=(card,),
+            from_zone=from_zone or ZoneRef(Zone.HAND, 1),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=reason,
+            owner=owner,
+            actor=actor,
+        )
+
+    # ① 别人直接弃置一张♣ ⇒ 可以拿
+    assert _luoying_cards(
+        event(step(club_ref, reason=MoveReason.DISCARD)), ME
+    ) == (club,)
+    # ② 自己弃置 ⇒ 不拿
+    assert _luoying_cards(
+        event(step(club_ref, reason=MoveReason.DISCARD, from_zone=ZoneRef(Zone.HAND, ME))),
+        ME,
+    ) == ()
+    # ③ 红牌 ⇒ 不拿
+    assert _luoying_cards(
+        event(step(red_ref, reason=MoveReason.DISCARD)), ME
+    ) == ()
+    # ④ 重铸 / 拼点 ⇒ 不算弃置
+    assert _luoying_cards(event(step(club_ref, reason=MoveReason.REFORGE)), ME) == ()
+    assert _luoying_cards(event(step(club_ref, reason=MoveReason.PINDIAN)), ME) == ()
+    # ⑤ 过河拆桥式（LOSE + 落点弃牌堆 + 有操使者）⇒ 算弃置，归属读 from_zone.seat
+    assert _luoying_cards(
+        event(step(club_ref, reason=MoveReason.LOSE, owner=ME, actor=ME)),
+        ME,
+    ) == (club,)
+    # ⑥ 判定牌：reason=JUDGE、来源区是共享的处理区 ⇒ 归属读 owner（被判定者）
+    assert _luoying_cards(
+        event(
+            step(
+                club_ref,
+                reason=MoveReason.JUDGE,
+                from_zone=ZoneRef(Zone.PROCESSING),
+                owner=1,
+            )
+        ),
+        ME,
+    ) == (club,)
+    # ⑦ 判定牌但被判定者就是我 ⇒ 不拿
+    assert _luoying_cards(
+        event(
+            step(
+                club_ref,
+                reason=MoveReason.JUDGE,
+                from_zone=ZoneRef(Zone.PROCESSING),
+                owner=ME,
+            )
+        ),
+        ME,
+    ) == ()
+
+
+def test_luoying_gains_the_picked_club_cards_from_the_discard_pile() -> None:
+    clubs = tuple(SI_CLUB[:2])
+    state = _caozhi_state(
+        CAOZHI,
+        SeatSpec(hand=()),
+        SeatSpec(hand=clubs),
+    )
+    engine = Engine(state, seed=5)
+    engine.move_in_frame(
+        None,
+        state.refs(clubs),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=TARGET,
+        actor=TARGET,
+    )
+    asked: list[Any] = []
+    for _ in range(200):
+        query = engine.pending
+        if query is not None:
+            asked.append(query)
+            wanted = None
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and len(action.picks) == 2:
+                    wanted = action
+            engine.submit(wanted or query.legal_actions[-1])
+            continue
+        if all(card in state.player(ME).hand for card in clubs):
+            break
+        engine._step()
+        if engine.finished:
+            break
+    assert asked, "落英必须在♣牌进弃牌堆时发一次询问"
+    assert tuple(sorted(state.player(ME).hand)) == tuple(sorted(clubs)), (
+        "一次触发里把这一批♣牌一起拿走（G2：任意张）"
+    )
+    assert all(card not in state.discard for card in clubs)
+
+
+def test_jiushi_flips_back_after_taking_damage() -> None:
+    state = _caozhi_state(CAOZHI, SeatSpec(hand=()), SeatSpec(hand=SLASH[:1]))
+    state.player(ME).flipped = True
+    engine = Engine(state, seed=11)
+    channel = state.card(SLASH[0])
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": TARGET,
+            "targets": (ME,),
+            "card": channel,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": ME,
+            "channel": channel,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    for _ in range(400):
+        if not state.player(ME).flipped:
+            break
+        if engine.finished:
+            break
+        query = engine.pending
+        if query is not None:
+            engine.submit(_jiushi_answer(query))
+            continue
+        engine._step()
+    assert state.player(ME).flipped is False, "②：受伤后翻回正面"
+    assert not state.player(ME).flipped
+
+
+def _jiushi_answer(query):
+    """应答【酒诗】的"是否发动"（有 ActivateSkill 就点，没有就 Pass）。"""
+    for action in query.legal_actions:
+        if isinstance(action, ActivateSkill) and action.skill_id in (
+            CAOZHI_JIUSHI_ID,
+            JIE_JIUSHI_ID,
+        ):
+            return action
+    for action in query.legal_actions:
+        if isinstance(action, Pass):
+            return action
+    return query.legal_actions[0]
+
+
+def test_jiushi_active_offers_need_face_up_and_an_unused_wine() -> None:
+    from sgs.skills.hero_yijiang_2011 import _jiushi_offers
+    from sgs.effects import CandidateScope, ModifierContext
+
+    state = _caozhi_state(CAOZHI, SeatSpec(hand=SLASH[:1]))
+    ctx = ModifierContext(
+        subject=ME,
+        owner=ME,
+        skill_id=CAOZHI_JIUSHI_ID,
+        scope=CandidateScope.PLAY,
+    )
+    assert _jiushi_offers(state, ctx, ()) != (), "正面朝上 ⇒ 出牌阶段有入口（G6 主动半）"
+    state.player(ME).flipped = True
+    assert _jiushi_offers(state, ctx, ()) == (), "背面朝上 ⇒ 不再是「翻面」"
+    state.player(ME).flipped = False
+    state.player(ME).card_use_counts["wine"] = 1
+    try:
+        assert _jiushi_offers(state, ctx, ()) == (), "Q13：虚拟【酒】占用那一次"
+    finally:
+        state.player(ME).card_use_counts.pop("wine", None)
+
+
+def test_jiushi_provider_only_answers_the_dying_owners_own_peach_window() -> None:
+    from sgs.skills.hero_yijiang_2011 import _jiushi_peach_payable
+    from sgs.effects import CandidateScope, ModifierContext
+
+    state = _caozhi_state(CAOZHI, SeatSpec(hand=()))
+    mine = ModifierContext(
+        subject=ME,
+        owner=ME,
+        target=ME,
+        skill_id=CAOZHI_JIUSHI_ID,
+        scope=CandidateScope.PEACH,
+    )
+    assert _jiushi_peach_payable(state, mine, "peach") is True
+    other = replace(mine, target=TARGET)
+    assert _jiushi_peach_payable(state, other, "peach") is False, "酒只能自救"
+    assert _jiushi_peach_payable(state, mine, "dodge") is False
+    state.player(ME).flipped = True
+    assert _jiushi_peach_payable(state, mine, "peach") is False, "正面朝上才可翻面"
+
+
+def test_jie_jiushi_level_two_listens_to_every_flip() -> None:
+    from types import SimpleNamespace
+
+    from sgs.skills import skill_level
+    from sgs.skills.catalog import MATCH_OWNER_KEY, STATE_CHANGE_KEY
+    from sgs.state import FlippedChangeDelta
+
+    state = _caozhi_state(JIE_CAOZHI, SeatSpec(hand=()))
+    engine = Engine(state, seed=13)
+    frame = SimpleNamespace(
+        data={
+            STATE_CHANGE_KEY: FlippedChangeDelta(seat=ME, flipped=True),
+            MATCH_OWNER_KEY: ME,
+        }
+    )
+    from sgs.skills.hero_yijiang_2011 import _jiushi_on_flip_condition
+
+    assert skill_level(state, ME, JIE_JIUSHI_ID) == 1
+    assert _jiushi_on_flip_condition(engine, frame) is False, "1 级没有常驻监听（G9）"
+    state.player(ME).skill_levels[JIE_JIUSHI_ID] = 2
+    assert _jiushi_on_flip_condition(engine, frame) is True, "2 级覆盖一切翻面（G7）"
+
+
+def test_chengzhang_awakenes_at_prepare_phase_and_upgrades_jiushi() -> None:
+    from sgs.skills import skill_level
+
+    state = _caozhi_state(
+        JIE_CAOZHI,
+        SeatSpec(hand=()),
+        phase=Phase.PREPARE,
+    )
+    state.player(ME).caozhi_damage_points = 7
+    hp_max = state.player(ME).hp_max
+    engine = Engine(state, seed=17)
+    for _ in range(600):
+        if skill_level(state, ME, JIE_JIUSHI_ID) >= 2:
+            break
+        if engine.finished:
+            break
+        query = engine.pending
+        if query is not None:
+            engine.submit(query.legal_actions[-1])
+            continue
+        engine._step()
+    assert skill_level(state, ME, JIE_JIUSHI_ID) == 2, "成章：升级酒诗 1 → 2"
+    assert state.player(ME).hp_max == hp_max, "觉醒不减体力上限（G11）"
+    assert len(state.player(ME).hand) >= 1, "并摸一张牌"
+
+
+def test_chengzhang_badge_shows_the_running_damage_sum() -> None:
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for entry in (root / "tools",):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+    from sgs_web.projection import seat_hero_tags
+
+    state = _caozhi_state(JIE_CAOZHI, SeatSpec(hand=()))
+    state.player(ME).caozhi_damage_points = 5
+    tags = seat_hero_tags(state, ME)
+    assert any(tag.get("label") == "成章：5" for tag in tags), tags
+
+
+def test_chengzhang_does_not_awaken_below_the_threshold() -> None:
+    from sgs.skills import skill_level
+
+    state = _caozhi_state(JIE_CAOZHI, SeatSpec(hand=()), phase=Phase.PREPARE)
+    state.player(ME).caozhi_damage_points = 6
+    engine = Engine(state, seed=19)
+    for _ in range(200):
+        if engine.finished:
+            break
+        query = engine.pending
+        if query is not None:
+            engine.submit(query.legal_actions[-1])
+            continue
+        engine._step()
+        if state.phase is not Phase.PREPARE:
+            break
+    assert skill_level(state, ME, JIE_JIUSHI_ID) == 1
+
+
+# ---------------------------------------------------------------------------
+# 窗口 1 报障的三条回归（用户 2026-12-16 实机；修完各留一条能红的断言）
+# ---------------------------------------------------------------------------
+
+
+def test_jiushi_is_offered_in_the_dying_peach_window() -> None:
+    """报障 1：正面朝上、手上有【桃】的濒死曹植**看不到**【酒诗】。
+
+    根因 = 声明的 `modifiers` 只挂了出牌阶段那一条 `CANDIDATES`（`_jiushi_offers` 只认
+    `CandidateScope.PLAY`），`ProviderWindows.offers` 那条从来没被派发。
+    """
+    peach = cards_of_type(PACK, "peach")[0]
+    state = _caozhi_state(
+        CAOZHI,
+        SeatSpec(hand=(peach,)),
+        SeatSpec(hand=SLASH[:1]),
+        turn_seat=TARGET,
+    )
+    state.player(ME).hp = 1
+    engine = Engine(state, seed=3)
+    channel = state.card(SLASH[0])
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": TARGET,
+            "targets": (ME,),
+            "card": channel,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": ME,
+            "channel": channel,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    faces: list[tuple[Any, ...]] = []
+    for _ in range(300):
+        query = engine.pending
+        if query is not None:
+            if query.kind == "PEACH":
+                faces.append(tuple(query.legal_actions))
+            engine.submit(query.legal_actions[-1])
+            continue
+        if faces and state.player(ME).hp > 0:
+            break
+        engine._step()
+        if engine.finished:
+            break
+    assert faces, "求桃窗口必须真的开出来"
+    offered = {
+        action.skill_id
+        for action in faces[0]
+        if isinstance(action, ActivateSkill)
+    }
+    assert CAOZHI_JIUSHI_ID in offered, "濒死窗口里必须出现【酒诗】（主动 + 被动两半）"
+
+
+def test_luoying_asks_under_its_own_name_even_when_the_move_belongs_to_another_skill() -> None:
+    """报障 2：落英的亮牌弹窗被【悲歌】一类**别的技能名**污染。
+
+    根因 = 手写询问没有把 `skill_id` 传给 `ask_selection`，投影退回帧上的短 id / 起因技能；
+    修法 = 显式传本技能的全限定 id（投影 `_skill_of_query` 的第一档）。
+    """
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for entry in (root / "tools",):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+    from sgs_web.projection import query_context
+
+    club = SI_CLUB[0]
+    state = _caozhi_state(CAOZHI, SeatSpec(hand=()), SeatSpec(hand=(club,)))
+    engine = Engine(state, seed=5)
+    engine.move_in_frame(
+        None,
+        state.refs((club,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=TARGET,
+        actor=TARGET,
+    )
+    query = engine.pending
+    assert query is not None and query.kind == "SELECT_CARDS"
+    assert query.skill_id == CAOZHI_LUOYING_ID, (
+        "这一问必须归属【落英】，否则标题 / 提示条会读成移动的起因技能"
+    )
+    context = query_context(engine, query) or {}
+    assert context.get("requirement") == CATALOG[CAOZHI_LUOYING_ID].requirement
+
+
+def test_chengzhang_and_level_two_jiushi_announce_their_visible_effects() -> None:
+    """报障 3：觉醒 / 2 级翻面摸锦囊没有墨字与语音。
+
+    判据 = 引擎的发动缓冲（`Engine.skill_activations`，表现层唯一入口）里那一条带
+    ``ink=True``（墨字）；语音与墨字共用这条事件。
+    """
+    state = _caozhi_state(JIE_CAOZHI, SeatSpec(hand=()), phase=Phase.PREPARE)
+    state.player(ME).caozhi_damage_points = 7
+    engine = Engine(state, seed=17)
+    for _ in range(600):
+        query = engine.pending
+        if query is not None:
+            engine.submit(query.legal_actions[-1])
+            continue
+        engine._step()
+        if engine.finished or state.phase is not Phase.PREPARE:
+            break
+    noted = {
+        (note.skill_id, bool(note.ink)) for note in engine.skill_activations
+    }
+    assert (CHENGZHANG_ID, True) in noted, "成章觉醒必须进发动缓冲并亮墨字"
+
+    # 2 级的「当你翻面时」：换一个干净局面，翻面后由下一次 _step 派发，再看缓冲。
+    state = _caozhi_state(JIE_CAOZHI, SeatSpec(hand=()))
+    state.player(ME).skill_levels[JIE_JIUSHI_ID] = 2
+    engine = Engine(state, seed=23)
+    engine.set_flipped(None, ME, True)
+    for _ in range(20):
+        if engine.pending is None:
+            engine._step()
+        else:
+            engine.submit(engine.pending.legal_actions[-1])
+        if any(note.skill_id == JIE_JIUSHI_ID for note in engine.skill_activations):
+            break
+    noted = {(note.skill_id, bool(note.ink)) for note in engine.skill_activations}
+    assert (JIE_JIUSHI_ID, True) in noted, "2 级翻面摸锦囊必须进发动缓冲并亮墨字"

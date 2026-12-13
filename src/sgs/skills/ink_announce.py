@@ -26,6 +26,8 @@ INK_FORCED: Final[frozenset[str]] = frozenset(
         "equip.silver_lion",
         # 武将强制段：每一条都在"真的跑了"时才进这张表（名单 = 表现策展，不是触发判据）
         "hero.dongzhuo_mobile.bengkuai",  # 崩坏
+        # yijiang-2011-caozhi 票 02：界曹植【成章】（觉醒是一次可见转变；公告藏在 `zero_step_effect` 的闭包里，静态审计看不见，故按名单声明）。
+        "hero.jie_caozhi_mobile.chengzhang",  # 成章
         "hero.feng_guanyu.yiyun",  # 义云
         "hero.jie_huanggai.zhaxiang",  # 诈降
         "hero.jie_huaxiong.yaowu",  # 耀武

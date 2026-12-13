@@ -549,6 +549,11 @@ def test_the_providers_serve_the_taoxin_windows() -> None:
 
 
 PROVIDER_WINDOW_EXPECTATIONS: dict[str, tuple[str, ...]] = {
+    # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【酒诗】① 的濒死求桃窗口（产物 = 纯虚拟【酒】，
+    # 只在自己濒死时出现 ⇒ 声明面仍只有 `peach` 一扇）。
+    "hero.caozhi_mobile.jiushi": ("peach",),
+    "hero.jie_caozhi_mobile.jiushi": ("peach",),
+
     "hero.yuji_mobile.guohuo": (
         "dodge",
         "arrow_barrage",
@@ -622,6 +627,20 @@ def _declared_keys() -> dict[str, tuple[str, ...]]:
         # 【舌剑】是**手写**候选（不是 ProviderWindows），受理面自己判 `required == dodge`
         # ⇒ 声明面取那一处判据的取值。
         active_module.SHEJIAN: ("dodge",),
+        # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【酒诗】① 的提供者窗口声明住
+        # `hero_yijiang_2011`（A 族那半同一条声明），只接求桃一扇（酒只能自救）。
+        __import__(
+            "sgs.skills.hero_yijiang_2011",
+            fromlist=["CAOZHI_JIUSHI", "JIUSHI_PROVIDER_WINDOWS"],
+        ).CAOZHI_JIUSHI: __import__(
+            "sgs.skills.hero_yijiang_2011", fromlist=["JIUSHI_PROVIDER_WINDOWS"]
+        ).JIUSHI_PROVIDER_WINDOWS.keys,
+        __import__(
+            "sgs.skills.hero_yijiang_2011",
+            fromlist=["JIE_CAOZHI_JIUSHI", "JIUSHI_PROVIDER_WINDOWS"],
+        ).JIE_CAOZHI_JIUSHI: __import__(
+            "sgs.skills.hero_yijiang_2011", fromlist=["JIUSHI_PROVIDER_WINDOWS"]
+        ).JIUSHI_PROVIDER_WINDOWS.keys,
         # 【傲才】的声明住 `hero_sp2_mobile`（A 族那半在 catalog 末尾登记），不在 `active`。
         __import__("sgs.skills.hero_sp2_mobile", fromlist=["AOCAI"]).AOCAI: (
             __import__("sgs.skills.hero_sp2_mobile", fromlist=["AOCAI"]).AOCAI_PROVIDER_WINDOWS.keys

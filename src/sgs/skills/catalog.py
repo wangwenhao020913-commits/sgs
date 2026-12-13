@@ -6883,6 +6883,10 @@ from .zuoci import (  # noqa: E402  （末尾 import 是刻意的）
     zuoci_skill_definitions,
 )
 from .hero_yijiang_2011 import (  # noqa: E402  （末尾 import 是刻意的）
+    CAOZHI_JIUSHI,
+    JIE_CAOZHI_JIUSHI,
+    jiushi_activate,
+    jiushi_provider,
     yijiang_2011_skill_definitions,
 )
 from .hero_bingshi import (  # noqa: E402  （末尾 import 是刻意的）
@@ -7009,6 +7013,13 @@ register_activation(DIMENG, DIMENG_ACTIVATION)
 register_provider(AOCAI, aocai_provider)
 # 【黩武】同为 A 族、但声明住 `hero_sp2_mobile`，故发动回调也只能在**这里**登记。
 register_activation(DUWU, DUWU_ACTIVATION)
+# 一将成名-2011·移动版 / 界一将成名-2011·移动版·曹植 / 界曹植【酒诗】①（yijiang-2011-caozhi
+# 票 01 / 02）：A 族主动入口的声明住 `hero_yijiang_2011`（与【黩武】同一姿态），失败回调
+# 只能在这里登记；同一条技能同时是濒死求桃窗口的**提供者**（G6 的"主动 + 被动"两半）。
+register_activation(CAOZHI_JIUSHI, jiushi_activate)
+register_activation(JIE_CAOZHI_JIUSHI, jiushi_activate)
+register_provider(CAOZHI_JIUSHI, jiushi_provider)
+register_provider(JIE_CAOZHI_JIUSHI, jiushi_provider)
 
 ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], ActivationPlan]] = (
     MappingProxyType(

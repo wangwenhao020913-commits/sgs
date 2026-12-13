@@ -45,6 +45,28 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "caozhi_mobile",
+      "name": "曹植移动版",
+      "true_name": "曹植",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "yijiang-2011-mobile",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "luoying",
+          "name": "落英",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jiushi",
+          "name": "酒诗",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

@@ -37,7 +37,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from sgs.data import Category, SkillType, card_category, hero_skill_id
+from sgs.data import (
+    Category,
+    SkillType,
+    Suit,
+    card_category,
+    hero_skill_id,
+)
 from sgs.effects import (
     CarrierKind,
     Modifier,
@@ -46,36 +52,60 @@ from sgs.effects import (
     ModifierRole,
     PriorityClass,
     behavior_for,
+    check_count,
     damage_base_amount,
     is_slash,
     locate,
 )
 from sgs.resolution import Control, Frame, Tag, add_tag, has_tag
 from sgs.state import (
+    ActivateSkill,
     DAMAGE_REPLACEMENT_AMOUNT_KEY,
     DAMAGE_REWRITTEN_KEY,
     LIFE_DECREASE_HP_LOSS_KEY,
+    FrameKind,
     GameState,
     MoveReason,
     Phase,
     SelectionSpec,
+    Slot,
     Zone,
     ZoneRef,
 )
 from sgs.timing import Timing
 
+from .active import _can_offer
+from .awakening import awakening_skill_verdict
 from .catalog import (
     MATCH_OWNER_KEY,
     RUNNING_SKILL_KEY,
     BadgeKind,
     Hook,
+    ProviderWindows,
     SkillDef,
+    awakening_skill_awakened,
     hero_card_zone_key,
+    skill_level,
+    state_change,
 )
-from .flow import SkillFlow, zero_step_effect
+from .flow import FlowAnswers, SkillFlow, run_flow, zero_step_effect
 from .move_after import move_event, operation_steps
+from .virtual import pure_virtual_card
 
 __all__ = [
+    "CAOZHI",
+    "CAOZHI_JIUSHI",
+    "CAOZHI_LUOYING",
+    "CAOZHI_SKILL_DEFS",
+    "JIUSHI_FLOW",
+    "JIUSHI_PROVIDER_WINDOWS",
+    "JIE_CAOZHI",
+    "JIE_CAOZHI_CHENGZHANG",
+    "JIE_CAOZHI_JIUSHI",
+    "JIE_CAOZHI_LUOYING",
+    "JIE_CAOZHI_SKILL_DEFS",
+    "jiushi_activate",
+    "jiushi_provider",
     "POJUN_FLOW",
     "POJUN_MARK",
     "XUSHENG",
@@ -1050,12 +1080,674 @@ CHENGONG_SKILL_DEFS: tuple[SkillDef, ...] = (_ZHICHI_DEF,)
 """陈宫【智迟】（【明策】是 A 族，声明在 ``active.py`` 的 ``ACTIVE_SKILLS``）。"""
 
 
+# ---------------------------------------------------------------------------
+# 一将成名-2011·移动版 / 界一将成名-2011·移动版：曹植移动版 / 界曹植移动版
+# （yijiang-2011-caozhi 票 01 / 02；用户 2026-12-16 一次签 G1–G12）
+#
+# 牌面（盘上 `技能.txt` 逐字）：
+#   曹植移动版
+#     落英：当其他角色的♣️牌因判定或弃置而置入弃牌堆时，你可以获得之。
+#     酒诗：①当你需要使用【酒】时，若你的武将牌正面朝上，你可以翻面，视为使用一张【酒】；
+#           ②当你受到伤害后，若你的武将牌背面朝上，你可以翻面。
+#   界曹植移动版
+#     落英：（与曹植移动版**逐字相同** ⇒ C 档同文对，`reuse.py` 登记）
+#     酒诗 1级：②你可以翻面**并**随机获得牌堆中的一张普通锦囊牌或延时锦囊牌。
+#     酒诗 2级：②你可以翻面。**当你翻面时**，你随机获得牌堆中的一张普通锦囊牌或延时锦囊牌。
+#     成章：觉醒技，准备阶段，若你本局游戏造成与受到的伤害值之和不小于7，
+#           你回复1点体力并摸一张牌，然后升级“酒诗”。
+#
+# 读法（票 01 / 02 的签字面；每条都有用户裁定的编号）：
+# - **G1/G2** 落英按盘上文本，但效果 = **从这一批里获得任意张**（一次触发、一次选牌、0..N 张，
+#   0 = 放弃）⇒ 触发粒度 = 逐事件一次；
+# - **G3** 酒诗② 的时机 = 「受到伤害后」(`DAMAGE_AFTER_TAKE`)，**不采** `详细规则` L393 的
+#   「伤害结算结束后」（本仓规则集对这一点**过老**；账本已记偏离，用户 2026-12-16 签）；
+# - **G4** 「弃置」= `DISCARD` 或（`LOSE` ∧ 落点弃牌堆 ∧ 有操使者）；重铸 / 拼点 / 判定区
+#   离场都不算（与 `move_after.discard_loss` 同一两档）；
+# - **G5** 「其他角色」判定支读 `MoveStep.owner`（被判定者）、弃置支读 `from_zone.seat`
+#   （拆 / 顺的 `owner` 写的是锦囊使用者，读它会认错人）；
+# - **G6** 酒诗① = **主动**（出牌阶段翻面视为使用一张【酒】）+ **被动提供者**（濒死求桃
+#   窗口里交付纯虚拟【酒】）——「需要使用 / 打出…时」的视为类技能的通用读法，用户点名；
+# - **G7/G8/G9** 界 2 级「当你翻面时」覆盖**全部翻面**（含引擎"回合开始前"的规则翻回，账本
+#   L1511 已裁"算一次事件"）且**强制**（牌面无「可以」）；1 级的取牌只在**这一次受伤触发**
+#   里发生（翻面与取牌是同一次接受效果的先后，不是常驻监听）；
+# - **G10/G11** 成章的计数 = `Player.caozhi_damage_points` 一个**整局** int（造成 + 受到点数；
+#   照【心汉】的技能侧计数器，不开引擎侧整局计数），座位标签「成章：N」；觉醒**不减体力上限**、
+#   **不给 ☆ 技能**；
+# - **Q13**（本轮追加）：① 造出的虚拟【酒】**占用**"出牌阶段使用【酒】限一次"。
+# ---------------------------------------------------------------------------
+
+CAOZHI = "caozhi_mobile"
+"""曹植移动版的武将 id。"""
+
+CAOZHI_LUOYING = hero_skill_id(CAOZHI, "luoying")
+CAOZHI_JIUSHI = hero_skill_id(CAOZHI, "jiushi")
+JIE_CAOZHI = "jie_caozhi_mobile"
+"""界曹植移动版的武将 id。"""
+
+JIE_CAOZHI_LUOYING = hero_skill_id(JIE_CAOZHI, "luoying")
+JIE_CAOZHI_JIUSHI = hero_skill_id(JIE_CAOZHI, "jiushi")
+JIE_CAOZHI_CHENGZHANG = hero_skill_id(JIE_CAOZHI, "chengzhang")
+
+# ---- 落英 ------------------------------------------------------------------
+
+_ASK_LUOYING = "luoying:activate"
+"""【落英】的**询问位置**（帧内缓存按 ``(owner, key)`` 分桶）。"""
+
+_LUOYING_REQUIREMENT = (
+    "当其他角色的♣️牌因判定或弃置而置入弃牌堆时，你可以获得之。"
+)
+"""[落英] 的牌面逐字（盘上文本；**保留**用户素材盘的写法与花色符号）。"""
+
+_LUOYING_DONE = "luoying:done:"
+"""帧私有前缀：这次触发已经结算过（键尾 = 这一批牌 id，逐次移动各一个）。"""
+
+_LUOYING_PICKED = "luoying:picked:"
+"""帧私有前缀：这次触发玩家选了哪几张（重入不重问）。"""
+
+
+def _luoying_step_owner(step: Any) -> int | None:
+    """这一步移动的**归属角色**（G5）：判定支 = 被判定者，弃置支 = 牌的来源座位。"""
+    if step.reason is MoveReason.JUDGE:
+        return None if step.owner is None else int(step.owner)
+    seat = step.from_zone.seat
+    return None if seat is None else int(seat)
+
+
+def _luoying_was_discarded(step: Any) -> bool:
+    """这一步算不算**弃置**（G4）——与 :func:`sgs.skills.move_after.discard_loss` 同一两档。
+
+    直接弃置 = ``DISCARD``；【过河拆桥】这类"别人动手"的弃置 = ``LOSE`` + 落点弃牌堆 +
+    **有操使者**（`effects/ops._move_lost_cards` 把 ``owner`` 写成锦囊使用者，故这一步不能
+    读 ``owner`` 判归属）。重铸（``REFORGE``）/ 拼点（``PINDIAN``）/ 判定区离场（``LOSE``
+    且无操使者）都不算。
+    """
+    if step.reason is MoveReason.DISCARD:
+        return True
+    return (
+        step.reason is MoveReason.LOSE
+        and step.to_zone.zone is Zone.DISCARD
+        and step.actor is not None
+    )
+
+
+def _luoying_cards(move: Any, owner: int) -> tuple[int, ...]:
+    """这条操作里"其他角色因判定或弃置落进弃牌堆的**♣**牌"（保持移动序、去重）。"""
+    picked: list[int] = []
+    for step in operation_steps(move):
+        if step.to_zone.zone is not Zone.DISCARD:
+            continue
+        if step.reason is not MoveReason.JUDGE and not _luoying_was_discarded(step):
+            continue
+        seat = _luoying_step_owner(step)
+        if seat is None or seat == int(owner):
+            continue
+        for card in step.cards:
+            if card.suit != Suit.CLUB.value:
+                continue
+            if int(card.card_id) not in picked:
+                picked.append(int(card.card_id))
+    return tuple(picked)
+
+
+def _luoying_condition(host: Any, frame: Any) -> bool:
+    """触发条件：这条移动里有可拿的♣牌（判定支 / 弃置支，归属不是持有者本人）。"""
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    move = move_event(frame)
+    if move is None:
+        return False
+    return bool(_luoying_cards(move, int(owner)))
+
+
+def _luoying(host: Any, frame: Any) -> Any:
+    """【落英】：一次触发里从这一批♣牌中选**任意张**获得（0 张 = 放弃）。
+
+    选牌面 = **亮牌弹窗**（`revealed` 非空 ⇒ 投影打 ``dialog="reveal"``；`reveal.js` 在
+    ``selectionCap > 1`` 时走"点选切换 + 右端提交"的多选档）。槽位坐标 = ``ZoneRef(DISCARD)``
+    （无座位的共享区），**复用既有的多选面**、不新开 DOM。
+
+    重入纪律（帧私有游标 + `(owner, key)` 询问缓存）：一次移动一个键（键尾 = 这一批牌 id），
+    所以同一帧里的第二次移动照常再问；同一批的挂起续跑命中缓存、不重问也不重搬。
+    """
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    state = host.state
+    move = move_event(frame)
+    if move is None:
+        return None
+    offered = _luoying_cards(move, owner)
+    live = tuple(card_id for card_id in offered if card_id in state.discard)
+    if not live:
+        return None
+    event_key = ",".join(str(card_id) for card_id in live)
+    done_key = f"{_LUOYING_DONE}{event_key}"
+    if frame.data.get(done_key):
+        return None
+    picked_key = f"{_LUOYING_PICKED}{event_key}"
+    picked = frame.data.get(picked_key)
+    if picked is None:
+        cards = tuple(state.card(card_id) for card_id in live)
+        slots = tuple(
+            Slot(ref=ZoneRef(Zone.DISCARD), card=card) for card in cards
+        )
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_LUOYING,
+            key=f"luoying:{event_key}",
+            actor=owner,
+            timing=Timing.MOVE_AFTER,
+            # **这一问的归属**（用户窗口报障：亮牌弹窗的标题 / 提示条被【悲歌】等
+            # 别的技能名污染）。`query.skill_id` 是全限定 id ⇒ 投影侧 `_skill_of_query`
+            # 的第一档直接命中它，标题与提示条因此恒读本技能自己的 `requirement`。
+            # 不写会退到 `frame.data["skill_id"]`（= 这次移动的**起因技能**，可能正是悲歌）。
+            skill_id=str(frame.data.get(RUNNING_SKILL_KEY) or ""),
+            spec=SelectionSpec(
+                zones=(Zone.DISCARD,),
+                total=(1, len(live)),
+                optional=True,
+            ),
+            face=(slots, live),
+            revealed=cards,
+        )
+        if host.suspended(answer):
+            return "stay"
+        picked = () if host.cancelled(answer) else tuple(int(card) for card in answer)
+        frame.data[picked_key] = picked
+    frame.data[done_key] = True
+    gained = tuple(
+        card_id for card_id in picked if card_id in state.discard
+    )
+    if not gained:
+        return None
+    control = host.move_in_frame(
+        frame,
+        state.refs(gained),
+        to_zone=ZoneRef(Zone.HAND, owner),
+        reason=MoveReason.PUT,
+        owner=owner,
+        actor=owner,
+    )
+    if control == "stay":
+        return "stay"
+    return None
+
+
+def _luoying_definition(skill_id: str) -> SkillDef:
+    """【落英】的声明（标 / 界**逐字同文** ⇒ 同一组回调、同一句 ``requirement``）。"""
+    return SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        hooks=(
+            # ``forced=True`` 只表示"这一条不由引擎发『是否发动』"——牌面的「可以」由
+            # handler 自己问（= 亮牌弹窗的「提交 / 放弃」，见 `_luoying`）；`locked` 仍是
+            # False，失效语义与既有非锁定技一致（与谋【清俭】同一姿态）。
+            Hook(
+                Timing.MOVE_AFTER,
+                condition=_luoying_condition,
+                handler=_luoying,
+                forced=True,
+            ),
+        ),
+        requirement=_LUOYING_REQUIREMENT,
+    )
+
+
+_CAOZHI_LUOYING_DEF = _luoying_definition(CAOZHI_LUOYING)
+_JIE_CAOZHI_LUOYING_DEF = _luoying_definition(JIE_CAOZHI_LUOYING)
+
+# ---- 酒诗 ------------------------------------------------------------------
+
+_JIUSHI_CAOZHI_REQUIREMENT = (
+    "①当你需要使用【酒】时，若你的武将牌正面朝上，你可以翻面，视为使用一张【酒】；"
+    "②当你受到伤害后，若你的武将牌背面朝上，你可以翻面。"
+)
+"""曹植【酒诗】的牌面逐字（盘上文本）。"""
+
+_JIUSHI_JIE_REQUIREMENT = (
+    "1级：①当你需要使用【酒】时，若你的武将牌正面向上，你可以翻面，视为使用一张【酒】。"
+    "②当你受到伤害后，若你的武将牌背面向上，你可以翻面并随机获得牌堆中的一张普通锦囊牌"
+    "或延时锦囊牌。 2级：①当你需要使用【酒】时，若你的武将牌正面向上，你可以翻面，"
+    "视为使用一张【酒】。②当你受到伤害后，若你的武将牌背面向上，你可以翻面。"
+    "当你翻面时，你随机获得牌堆中的一张普通锦囊牌或延时锦囊牌。"
+)
+"""界曹植【酒诗】的牌面逐字（盘上文本；1 级 / 2 级两段）。"""
+
+_JIUSHI_USED = "jiushi:used"
+"""帧私有：这一次主动发动已经翻面并开过使用链（重入不重做）。"""
+
+_JIUSHI_GAINED = "jiushi:gained"
+"""帧私有：这一次翻面 / 受伤触发的"随机获得一张锦囊"已经取过（入口不幂等）。"""
+
+
+def _trick_card_names(state: GameState) -> tuple[str, ...]:
+    """本内容包里**全部锦囊**（普通 + 延时）的中文牌名——**数据派生、不手抄**。
+
+    「普通锦囊 / 延时锦囊」在数据里都是 ``Category.TRICK``（`subcategory` 才分 instant /
+    delayed）；与【勤政】/【扬师】同一条纪律：牌名从当前内容包现算，将来新增锦囊自动并入。
+    """
+    names: list[str] = []
+    for card in state.cards:
+        if card.name in names:
+            continue
+        if card_category(state.pack_id, card.type) is Category.TRICK:
+            names.append(card.name)
+    return tuple(names)
+
+
+def _jiushi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """【酒诗】① 的出牌阶段候选：正面朝上 ∧ 【酒】本回合还没用过。
+
+    用户 2026-12-16 G6：「需要使用【酒】时」的视为类技能 = **主动** + 被动提供者两半，
+    故出牌阶段也要有入口。两个闸门都在**候选阶段**判（看不见一条点了会取消的入口）：
+    背面朝上（翻不回来就不是"翻面"）、以及 ``check_count``（Q13：虚拟【酒】**占用**
+    "出牌阶段使用【酒】限一次"）。
+    """
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    if state.player(ctx.subject).flipped:
+        return current
+    # ``check_count`` 的返回值是"**已超过**次数上限"（True = 不能再用）
+    if check_count(state, ctx.subject, pure_virtual_card(state, "wine")):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _jiushi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """【酒诗】① 的提交点：翻面 → 视为使用一张【酒】（纯虚拟牌、无来源）。
+
+    ``counts`` 用缺省 ``True``（Q13：占用出牌阶段那一次）；濒死自救那一支走提供者、
+    由窗口的 ``recover_from_peach`` 消费（那边对 ``near_death_self_only`` 的牌不记账）。
+    """
+    del answers
+    owner = int(frame.data["source"])
+    if frame.data.get(_JIUSHI_USED):
+        return None
+    frame.data[_JIUSHI_USED] = True
+    if not host.state.player(owner).flipped:
+        host.set_flipped(frame, owner, True)
+    host.start_use(
+        pure_virtual_card(host.state, "wine"),
+        source=owner,
+        targets=(owner,),
+        use_timing=Timing.PHASE_PLAY_IDLE,
+    )
+    return None
+
+
+JIUSHI_FLOW = SkillFlow(
+    name="jiushi",
+    steps=(),
+    effect=_jiushi_effect,
+    once_per_phase=False,
+)
+"""【酒诗】① 的零步流水线（视为使用一张自指牌 ⇒ 没有选目标步）。
+
+**不翻 `preactivated`**：零步流水线的清单恒为空，翻了只会把技能按钮画成死路
+（`active.py` 的两处先例注释）。"""
+
+
+def jiushi_activate(host: Any, frame: Any) -> Any:
+    """【酒诗】① 的发动回调（``catalog.py`` 末尾登记进 ``ACTIVATIONS``）。"""
+    return run_flow(host, frame, JIUSHI_FLOW)
+
+
+def _jiushi_flip_condition(host: Any, frame: Any) -> bool:
+    """② 的触发条件：受伤的是持有者本人 ∧ 自己的武将牌**背面朝上**。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    if frame.data.get("target") != owner:
+        return False
+    return bool(host.state.player(int(owner)).flipped)
+
+
+def _jiushi_flip_back(host: Any, frame: Any, *, level_one_gain: bool) -> Any:
+    """② 的效果：翻回正面；``level_one_gain=True``（界 1 级）时**紧接着**随机获得一张锦囊。
+
+    G9：1 级的取牌只发生在这**一次**受伤触发里（先翻面、再取），不是常驻监听；
+    2 级的取牌搬到 ``STATE_FLIPPED`` 的强制钩子上（G7/G8）。
+    """
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    state = host.state
+    if state.player(owner).flipped:
+        host.set_flipped(frame, owner, False)
+    if not level_one_gain:
+        return None
+    return _jiushi_gain_trick(host, frame, owner)
+
+
+def _jiushi_flip_back_caozhi(host: Any, frame: Any) -> Any:
+    """曹植【酒诗】②：只翻面（牌面没有取牌那一句）。"""
+    return _jiushi_flip_back(host, frame, level_one_gain=False)
+
+
+def _jiushi_flip_back_jie(host: Any, frame: Any) -> Any:
+    """界曹植【酒诗】②：翻面；**1 级**再随机获得一张锦囊（2 级交给翻面监听）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    level = int(skill_level(host.state, owner, JIE_CAOZHI_JIUSHI))
+    return _jiushi_flip_back(host, frame, level_one_gain=level < 2)
+
+
+def _jiushi_gain_trick(host: Any, frame: Any, owner: int) -> Any:
+    """「随机获得牌堆中的一张普通锦囊牌或延时锦囊牌」。
+
+    ``take_named_card_from_deck`` **不幂等**（每次调用抽一次签、搬一张）⇒ 帧私有完成位
+    **先落再取**；牌堆里一张锦囊都没有 ⇒ **该次不发生**（不洗牌堆、不取弃牌堆、不判平局，
+    也不消耗随机位）。
+    """
+    if frame.data.get(_JIUSHI_GAINED):
+        return None
+    frame.data[_JIUSHI_GAINED] = True
+    taken = host.take_named_card_from_deck(
+        frame,
+        names=_trick_card_names(host.state),
+        to_seat=owner,
+    )
+    return None
+
+
+def _jiushi_on_flip_condition(host: Any, frame: Any) -> bool:
+    """界 2 级「当你翻面时」的触发条件：翻的是持有者本人 ∧ 已升到 2 级。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    change = state_change(frame)
+    if change is None or int(getattr(change, "seat", -1)) != int(owner):
+        return False
+    return int(skill_level(host.state, int(owner), JIE_CAOZHI_JIUSHI)) >= 2
+
+
+def _jiushi_on_flip(host: Any, frame: Any) -> Any:
+    """界 2 级「当你翻面时」：**强制**随机获得一张锦囊（牌面无「可以」⇒ G8）。"""
+    return _jiushi_gain_trick(host, frame, int(frame.data[MATCH_OWNER_KEY]))
+
+
+def _jiushi_peach_payable(state: GameState, ctx: ModifierContext, required: str) -> bool:
+    """濒死求桃窗口的"付得起"：只有**持有者本人濒死且正面朝上**时才出现。
+
+    两头都要判：``ctx.owner == ctx.subject``（持有者自己应答）与 ``ctx.target ==
+    ctx.subject``（**酒只能自救**，见 `TargetRule.near_death_self_only`）。
+    """
+    if required != "peach":
+        return False
+    if int(ctx.owner) != int(ctx.subject):
+        return False
+    if ctx.target is None or int(ctx.target) != int(ctx.subject):
+        return False
+    return not state.player(ctx.subject).flipped
+
+
+JIUSHI_PROVIDER_WINDOWS = ProviderWindows(
+    keys=("peach",),
+    can_pay=_jiushi_peach_payable,
+)
+"""【酒诗】① 的**被动入口**：濒死求桃窗口（产物 = 纯虚拟【酒】，自救）。
+
+``need_card_tier=2``（与【蛊惑】/界【渐营】同档：转化类 / 虚拟产物提供者落第 2 档），
+否则载体默认的武将档 0 会抢在真【桃】前面进面。
+"""
+
+
+def jiushi_provider(host: Any, frame: Any, actor: int, timing: Timing) -> Control:
+    """濒死窗口的受理：翻面 → 交出一张纯虚拟【酒】（由窗口 ``recover_from_peach`` 消费）。"""
+    from .lord_request import provider_deliver, provider_give_up, provider_required
+
+    state = host.state
+    if str(provider_required(frame)) != "peach":
+        provider_give_up(frame)
+        return None
+    if state.player(actor).flipped:
+        provider_give_up(frame)
+        return None
+    host.set_flipped(frame, actor, True)
+    provider_deliver(frame, pure_virtual_card(state, "wine"))
+    return None
+
+
+def _jiushi_definition(
+    skill_id: str,
+    *,
+    requirement: str,
+    hooks: tuple[Hook, ...],
+    level_min: int = 1,
+    level_max: int = 1,
+) -> SkillDef:
+    """【酒诗】的声明：A 族主动入口（声明级 ``flow``）+ ② 的钩子 + 濒死提供者。
+
+    与【黩武】同一姿态（A 族但声明住武将模块）：候选由 ``CANDIDATES`` 挂点、发动回调由
+    ``ADVANCED`` 在 ``catalog.py`` 末尾登记（``register_activation``），声明级 ``flow`` 让
+    清单 / 校验 / 预览三条路共用同一份流水线。
+    """
+    return SkillDef(
+        skill_id=skill_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        skill_type=SkillType.NORMAL,
+        modifiers=(
+            # 出牌阶段入口（G6 的**主动**半）。
+            Modifier(ModifierPoint.CANDIDATES, _jiushi_offers),
+            # 需要牌窗口的**被动**半（濒死求桃）。两条分开写：`_jiushi_offers` 只认
+            # `CandidateScope.PLAY`（用户窗口报障：濒死时不出现【酒诗】——症状就是这一格
+            # 缺了提供者那条 modifier，`ProviderWindows.offers` 从来没被派发）。
+            Modifier(ModifierPoint.CANDIDATES, JIUSHI_PROVIDER_WINDOWS.offers),
+        ),
+        hooks=hooks,
+        flow=JIUSHI_FLOW,
+        need_card_tier=2,
+        level_min=level_min,
+        level_max=level_max,
+        requirement=requirement,
+    )
+
+
+_CAOZHI_JIUSHI_DEF = _jiushi_definition(
+    CAOZHI_JIUSHI,
+    requirement=_JIUSHI_CAOZHI_REQUIREMENT,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            condition=_jiushi_flip_condition,
+            handler=_jiushi_flip_back_caozhi,
+            # 翻面是**可见**效果（用户窗口报障：觉醒 / 摸锦囊没有墨字与语音 ⇒ 本批统一补
+            # `announce=True`，让强制段也进发动缓冲；`ink_announce` 的名单只收存量 28 条）。
+            announce=True,
+        ),
+    ),
+)
+
+_JIE_CAOZHI_JIUSHI_DEF = _jiushi_definition(
+    JIE_CAOZHI_JIUSHI,
+    requirement=_JIUSHI_JIE_REQUIREMENT,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            condition=_jiushi_flip_condition,
+            handler=_jiushi_flip_back_jie,
+            announce=True,
+        ),
+        # 2 级的「当你翻面时」：牌面**没有**「可以」⇒ 强制段（G8）；覆盖**全部**翻面，
+        # 含引擎"回合开始前"的规则翻回（账本 L1511 已裁"算一次事件"，G7）。
+        Hook(
+            Timing.STATE_FLIPPED,
+            condition=_jiushi_on_flip_condition,
+            handler=_jiushi_on_flip,
+            forced=True,
+            announce=True,
+        ),
+    ),
+    level_min=1,
+    level_max=2,
+)
+
+# ---- 成章 ------------------------------------------------------------------
+
+_CHENGZHANG_REQUIREMENT = (
+    "觉醒技，准备阶段，若你本局游戏造成与受到的伤害值之和不小于7，"
+    "你回复1点体力并摸一张牌，然后升级“酒诗”。"
+)
+"""[成章] 的牌面逐字（盘上文本）。"""
+
+_CHENGZHANG_TARGET = 7
+"""觉醒阈值（牌面「不小于7」）。"""
+
+_CHENGZHANG_RECOVERED = "chengzhang:recovered"
+_CHENGZHANG_DRAWN = "chengzhang:drawn"
+_CHENGZHANG_UPGRADED = "chengzhang:upgraded"
+"""帧私有游标：回复子帧 / 摸牌 / 升级各一次（**先落再动手**）。"""
+
+_CHENGZHANG_COUNT = "chengzhang:count"
+"""帧私有：这一次伤害事件的点数已经记过（重入不重复累加）。"""
+
+
+def _chengzhang_count_dealt(host: Any, frame: Any) -> None:
+    """本局累计**造成**伤害点数（簿记段，静默）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    if frame.data.get("source") != owner:
+        return
+    if int(frame.data.get("amount", 0)) <= 0 or has_tag(frame, Tag.PREVENTED):
+        return
+    key = f"{_CHENGZHANG_COUNT}:{frame.frame_id}:dealt"
+    if frame.data.get(key):
+        return
+    frame.data[key] = True
+    player = host.state.player(owner)
+    player.caozhi_damage_points += int(frame.data.get("amount", 0))
+
+
+def _chengzhang_count_taken(host: Any, frame: Any) -> None:
+    """本局累计**受到**伤害点数（簿记段，静默）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    if frame.data.get("target") != owner:
+        return
+    if int(frame.data.get("amount", 0)) <= 0 or has_tag(frame, Tag.PREVENTED):
+        return
+    key = f"{_CHENGZHANG_COUNT}:{frame.frame_id}:taken"
+    if frame.data.get(key):
+        return
+    frame.data[key] = True
+    player = host.state.player(owner)
+    player.caozhi_damage_points += int(frame.data.get("amount", 0))
+
+
+def _chengzhang_condition(host: Any, frame: Any) -> bool:
+    """觉醒条件：准备阶段 + 尚未觉醒 + 本局伤害点数之和 ≥ 7（辉逝的"视为满足"照常放行）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    verdict = awakening_skill_verdict(host, frame, JIE_CAOZHI_CHENGZHANG)
+    if verdict is False:
+        return False
+    if verdict is True:
+        return True
+    if awakening_skill_awakened(host.state, int(owner), JIE_CAOZHI_CHENGZHANG):
+        return False
+    return (
+        int(host.state.player(int(owner)).caozhi_damage_points)
+        >= _CHENGZHANG_TARGET
+    )
+
+
+def _chengzhang_effect(host: Any, frame: Any) -> Any:
+    """觉醒效果：回复 1 点体力 → 摸一张牌 → 升级【酒诗】（**不减体力上限、不给 ☆**）。"""
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    state = host.state
+    if not state.player(owner).alive:
+        return None
+    if not frame.data.get(_CHENGZHANG_RECOVERED):
+        frame.data[_CHENGZHANG_RECOVERED] = True
+        host.push_frame(
+            FrameKind.RECOVER,
+            {
+                "source": owner,
+                "targets": (owner,),
+                "card": None,
+                "use_timing": frame.data.get("use_timing"),
+                "amount": 1,
+            },
+            timing=Timing.RECOVER_VALUE,
+        )
+        return "stay"
+    if not frame.data.get(_CHENGZHANG_DRAWN):
+        frame.data[_CHENGZHANG_DRAWN] = True
+        control = host.draw_for_hand(frame, owner, 1)
+        if control == "stay":
+            return "stay"
+        if control is False:
+            return None
+    if not frame.data.get(_CHENGZHANG_UPGRADED):
+        frame.data[_CHENGZHANG_UPGRADED] = True
+        host.upgrade_skill(frame, owner, JIE_CAOZHI_JIUSHI, 1)
+        # 觉醒是**可见**转变：经阶段体钩子跑的觉醒实测不进自动缓冲（本轮窗口报障验证过），
+        # 故由 handler 自己公告一次（与【勤政】同一条入口；不进记录流、不消耗随机数）。
+        announce = getattr(host, "announce_skill", None)
+        if announce is not None:
+            announce(owner, JIE_CAOZHI_CHENGZHANG)
+    return None
+
+
+CHENGZHANG_FLOW = SkillFlow(
+    name="chengzhang",
+    steps=(),
+    effect=zero_step_effect(_chengzhang_effect),
+)
+"""【成章】的零步流水线：回复 1 → 摸 1 → 升级【酒诗】（觉醒技强制，没有询问）。"""
+
+
+_CHENGZHANG_DEF = SkillDef(
+    skill_id=JIE_CAOZHI_CHENGZHANG,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.AWAKENING,
+    hooks=(
+        Hook(
+            Timing.PHASE_PREPARE,
+            condition=_chengzhang_condition,
+            flow=CHENGZHANG_FLOW,
+        ),
+        # 两个**簿记段**（forced + bookkeeping ⇒ 不进"同档多段由玩家选先后"的面）：
+        # 只做本局伤害点数的累加，没有可见效果。
+        Hook(
+            Timing.DAMAGE_AFTER_DEAL,
+            handler=_chengzhang_count_dealt,
+            forced=True,
+            bookkeeping=True,
+        ),
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            handler=_chengzhang_count_taken,
+            forced=True,
+            bookkeeping=True,
+        ),
+    ),
+    badge=BadgeKind.WINDOW,
+    requirement=_CHENGZHANG_REQUIREMENT,
+)
+
+CAOZHI_SKILL_DEFS: tuple[SkillDef, ...] = (
+    _CAOZHI_LUOYING_DEF,
+    _CAOZHI_JIUSHI_DEF,
+)
+"""曹植移动版的技能定义（落英 / 酒诗）。"""
+
+JIE_CAOZHI_SKILL_DEFS: tuple[SkillDef, ...] = (
+    _JIE_CAOZHI_LUOYING_DEF,
+    _JIE_CAOZHI_JIUSHI_DEF,
+    _CHENGZHANG_DEF,
+)
+"""界曹植移动版的技能定义（落英 / 酒诗 1–2 级 / 成章）。"""
+
+
 YIJIANG_2011_SKILL_DEFS: tuple[SkillDef, ...] = (
     *_XUSHENG_POJUN_DEFS,
     *_JIE_XUSHENG_POJUN_DEFS,
     *ZHANGCHUNHUA_SKILL_DEFS,
     *CHENGONG_SKILL_DEFS,
     *MASU_SKILL_DEFS,
+    *CAOZHI_SKILL_DEFS,
+    *JIE_CAOZHI_SKILL_DEFS,
 )
 """一将成名-2011·移动版（徐盛【破军】，票 01）+ 界一将成名-2011·移动版（界徐盛【破军】①②，
 票 03）+ 张春华【绝情】【伤逝】（票 02）+ 一将成名-2011·OL（陈宫【智迟】/ 马谡【制蛮】；

@@ -39,6 +39,7 @@ from sgs.skills import CATALOG, PROVIDERS, flow_for
 from sgs.skills.catalog import MATCH_ACTOR_KEY, MATCH_OWNER_KEY, RECOVERED_AMOUNT_KEY
 from sgs.skills.move_after import MOVE_EVENT_KEY, MoveEvent
 from sgs.state import (
+    FlippedChangeDelta,
     LIFE_DECREASE_HP_LOSS_KEY,
     MAXLIFE_HP_LOSS_KEY,
     HeroCardZone,
@@ -517,9 +518,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 378 → 380（武将技 338 → 340）。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382（武将技 340 → 342）。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 382 → 383（武将技 342 → 343）。
-    assert len(CATALOG) == 390
+    assert len(CATALOG) == 395
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 350
+    assert len(heroes) == 355
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -627,7 +628,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 340 → 342。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 342 → 343。
     # jie-lin-batch 票 01 / 02：界曹丕移动版三条 + 界董卓移动版四条 ⇒ 343 → 350。
-    assert len(expected) == 350
+    assert len(expected) == 355
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -2573,6 +2574,23 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         )
         _jie_shuangxiong_set_color(state, ME, Color.RED)
         return state
+    if skill_id in (
+        "hero.caozhi_mobile.jiushi",
+        "hero.jie_caozhi_mobile.jiushi",
+        "hero.jie_caozhi_mobile.chengzhang",
+    ):
+        # yijiang-2011-caozhi 票 01 / 02：【酒诗】② 的正面对照要"我**背面朝上**"；
+        # 界【酒诗】的「当你翻面时」监听要"已升到 2 级"（`skill_level` 只读字典，缺实例也答
+        # 得出 2）。【成章】的同一条分支不再需要别的：它的条件只读计数 + 觉醒位。
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec(), SeatSpec()],
+            turn_seat=ME,
+        )
+        state.player(ME).flipped = True
+        state.player(ME).skill_levels["hero.jie_caozhi_mobile.jiushi"] = 2
+        state.player(ME).caozhi_damage_points = 7
+        return state
     if skill_id in ("hero.mou_guanyu.wusheng", "hero.mou_guanyu.yijue"):
         # mou-gong-neng-zhangliao-guanyu 票 04：两条的正面对照都要"我在自己的回合里"；
         # 【义绝】的两条钩子还要**技能实例真的挂在 ME 上**（"本局已触发" / "本回合取消"
@@ -3252,6 +3270,15 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.manchong.yuce": (_HookFrame(target=ME, source=0),),
         # 票 02：曹冲【称象】——受伤者是我（target=ME），其余条件只看牌堆。
         "hero.caochong.chengxiang": (_HookFrame(target=ME),),
+        # yijiang-2011-caozhi 票 01 / 02：曹植【酒诗】② = 受伤者是我（target=ME，且局面里我
+        # 背面朝上）；界【酒诗】再多一条「当你翻面时」的强制监听（帧里带 `state_change`，
+        # 换的座位是我；已升到 2 级见 `_probe_state_for`）。【落英】的条件不关于持有者
+        # ⇒ 在豁免表里（与谋【清俭】同一姿态）。
+        "hero.caozhi_mobile.jiushi": (_HookFrame(target=ME),),
+        "hero.jie_caozhi_mobile.jiushi": (
+            _HookFrame(target=ME),
+            _HookFrame(state_change=FlippedChangeDelta(seat=ME, flipped=True)),
+        ),
         # yijiang-2014-round3 票 03：曹真移动版【司敌】的两条钩子——
         # ① 使用【闪】（source = 持有者）；② 别人的出牌阶段开始（source = 当前回合角色）。
         "hero.caozhen_mobile.sidi": (
@@ -4492,6 +4519,25 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
 
 
 EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
+    # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】的 `MOVE_AFTER` 条件写的是
+    # 「**别的角色**的♣牌因判定 / 弃置落进弃牌堆」——不关于持有者（每个持有者都该被问，
+    # 换一个持有者同一次移动照样成立），与谋【清俭】同姿态；正 / 反面见
+    # `tests/test_hero_yijiang_2011.py::test_luoying_collects_other_seats_club_cards_of_judge_or_discard_only`。
+    "hero.caozhi_mobile.luoying": (
+        "条件关于**牌的归属角色**（≠ 我）、不关于持有者本人：换一个持有者，同一次移动照样该问；"
+        "逐支的正 / 反面见 tests/test_hero_yijiang_2011.py 的 _luoying_cards 用例。"
+    ),
+    "hero.jie_caozhi_mobile.luoying": (
+        "同曹植【落英】（同文对、同一组回调）。"
+    ),
+    # 界曹植【成章】的觉醒条件由 `awakening_skill_verdict` 自校时机（阶段体帧的 `source` =
+    # 回合角色）+ 觉醒位 + 累计点数，合成探针帧表达不了准备阶段体帧；正对照见
+    # `tests/test_hero_yijiang_2011.py::test_chengzhang_awakenes_at_prepare_phase_and_upgrades_jiushi`
+    # 与 `::test_chengzhang_does_not_awaken_below_the_threshold`。
+    "hero.jie_caozhi_mobile.chengzhang": (
+        "觉醒技的条件走 awakening_skill_verdict（自校时机）+ 觉醒位 + 累计点数；"
+        "正 / 反面见票 02 的两条成章用例。"
+    ),
     "hero.mou_xiahoudun.qingjian": (
         "mou-xiahoudun 票 01（用户 2026-12-08 签）【清俭】的 `MOVE_AFTER` 条件写的是"
         "『**某个角色**的恰好一张牌被弃置』∧ 本轮额度未用——不关于持有者；持有者身份只决定"
@@ -4673,6 +4719,11 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         # 「其他角色受到伤害」（与【仁心】同形）。理由见 :data:`EXEMPT_OWNER_SELF_CHECK`。
         "hero.shi_lu_yusheng.runwei",
         "hero.shi_lu_yusheng.shuanghuai",
+        # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】的条件关于"**别的角色**的♣牌
+        # 被判定 / 弃置"，不关于持有者；【成章】的觉醒条件走 awakening_skill_verdict。
+        "hero.caozhi_mobile.luoying",
+        "hero.jie_caozhi_mobile.luoying",
+        "hero.jie_caozhi_mobile.chengzhang",
         # mou-xiahoudun 票 01：谋夏侯惇【清俭】的条件是"**某个角色**的恰好一张牌被弃置" +
         # 本轮额度未用——不关于持有者；持有者身份只决定额度记在哪一格的技能侧。
         "hero.mou_xiahoudun.qingjian",
@@ -4852,6 +4903,16 @@ SKILL_SHAPE: dict[str, str] = {
     # yijiang-2011-chengong-masu 票 02：马谡【散谣】（A 族 + 两步流水线）/【制蛮】（手写
     # 伤害时钩子、无流水线 ⇒ 多轮技能格）。
     "hero.masu.sanyao": "主动技能",
+    # yijiang-2011-caozhi 票 01 / 02（用户 2026-12-16 签 G1–G12）：曹植移动版 / 界曹植移动版。
+    # 【落英】= 手写 `MOVE_AFTER` 钩子（无流水线、一次触发选任意张）⇒ 「多轮技能」格；
+    # 【酒诗】= A 族主动入口 + ② 钩子 + 濒死提供者（零步流水线）⇒ 与【傲才】同格
+    # 「候选提供者」（`providers` 那一轮扣掉 flow-backed 主动技与「触发技能」，本技能
+    # 的 steps 是 () ⇒ 不命中那两条）；【成章】= 觉醒技。
+    "hero.caozhi_mobile.luoying": "多轮技能",
+    "hero.jie_caozhi_mobile.luoying": "多轮技能",
+    "hero.caozhi_mobile.jiushi": "候选提供者",
+    "hero.jie_caozhi_mobile.jiushi": "候选提供者",
+    "hero.jie_caozhi_mobile.chengzhang": "觉醒技",
     "hero.masu.zhiman": "多轮技能",
     "hero.zhujun.jujiang": "零步技能",
     "hero.zhujun.houfeng": "触发技能",
@@ -5694,7 +5755,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 无流水线）⇒ 32 → 33。
     # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子：帧标签 + 搬牌，无流水线，
     # 与【谋溃】同格）⇒ 33 → 34。
-    "多轮技能": 36,
+    # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写 MOVE_AFTER 钩子）⇒ 36 → 38。
+    "多轮技能": 38,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -5746,7 +5808,9 @@ SHAPE_COUNTS: dict[str, int] = {
     "能力位": 6,
     "候选生成器": 1,
     # sp2-zhugeke 票 01：诸葛恪移动版【傲才】（九扇要牌窗口的提供者、无流水线 / 钩子）⇒ 3 → 4。
-    "候选提供者": 4,
+    # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【酒诗】（濒死求桃窗口的提供者 + A 族主动档；
+    # 零步流水线 ⇒ 不命中「主动技能」/「触发技能」两条机械谓词）⇒ 4 → 6。
+    "候选提供者": 6,
     # shiji-zhi 票 01：神郭嘉【天翊】（觉醒技 + 零步流水线）⇒ 3 → 4。
     # sp1-sunshangxiang-maliang 票 02：SP孙尚香【返乡】⇒ 4 → 5。
     # feng-guanyu 票 01：锋·关羽【心汉】（觉醒技 + 零步流水线）⇒ 5 → 6。
@@ -5755,7 +5819,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp12-zhaotong-zhaoguang 票 01：赵统赵广【龙渊】（准备阶段零步流水线）⇒ 14 → 15。
     # shan-dengai 票 01：神话再临-山包·邓艾三条 ⇒ 触发技能 +1（屯田）、觉醒技 +1（凿险）、
     # 主动技能 +1（☆急袭）。
-    "觉醒技": 16,
+    # yijiang-2011-caozhi 票 02：界曹植【成章】⇒ 16 → 17。
+    "觉醒技": 17,
     # shanbao-sunce 票 01：神话再临-山包·孙策五条 ⇒ 零步技能 +3（激昂 / 制霸 / ☆英姿）、
     # 触发技能 +1（☆英魂）、觉醒技 +1（魂姿）——分类理由见 :data:`SKILL_SHAPE` 尾注。
     # shanbao-sunce 票 02：界孙策五条 ⇒ 零步技能 +2（激昂 / 制霸）、触发技能 +1（英魂）、
@@ -5997,7 +6062,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # sp8-luzhi 票 01：鲁芝【清忠】（触发）/【卫境】（主动）⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 390
+    assert len(SKILL_SHAPE) == len(CATALOG) == 395
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6107,6 +6172,11 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
         # 接缝 ⇒ `providers` 那一轮被 `active`（flow-backed 主动技）扣掉，形态表按「主动技能」
         # 列格；提供者入口只是同一份声明的第二条路（与【蛊惑】同姿态）。
         "hero.lu_zhi.weijing",
+        # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【酒诗】① 的濒死求桃窗口（产物 = 纯虚拟
+        # 【酒】，自救）。同一条声明的另一半是 A 族主动入口（零步流水线）⇒ 形态表按
+        # 「候选提供者」列格（steps 是 () ⇒ 不进「主动技能」/「触发技能」两格）。
+        "hero.caozhi_mobile.jiushi",
+        "hero.jie_caozhi_mobile.jiushi",
     }
 
     multi_round = _shape_members("多轮技能")
@@ -6120,7 +6190,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # sp1-fuwan-dingfeng 票 01：伏完【谋溃】（逐目标手写钩子 + 被【闪】抵消的强制接缝、
     # 无流水线）⇒ 32 → 33。
     # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子、无流水线）⇒ 33 → 34。
-    assert len(multi_round) == 36
+    # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写钩子、无流水线）⇒ 38。
+    assert len(multi_round) == 38
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -6330,7 +6401,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】带一步流水线 ⇒ 内 219 → 220。
     # sp8-luzhi 票 01：鲁芝【清忠】（零步流水线）/【卫境】（一步座位流水线）都在步骤语言内
     # ⇒ 内 220 → 222。
-    assert len(inside) == 226
+    # yijiang-2011-caozhi 票 02：界曹植【成章】（觉醒技、零步流水线）在步骤语言内 ⇒ 内 226 → 227。
+    assert len(inside) == 227
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6341,7 +6413,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 都在步骤语言外 ⇒ 外 158 → 160。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】是"转化那一半带流水线"的姿态（与标版
     # 同一条互斥纪律）⇒ 仍在步骤语言外 ⇒ 外 160 → 161。
-    assert len(outside) == 164
+    # yijiang-2011-caozhi 票 01 / 02：【落英】×2（无流水线）在步骤语言外 ⇒ 外 164 → 166；
+    # 【成章】在内（上一行）⇒ 375 条总数里 227 内 / 168 外…按表核对：外 = 395 − 227 = 168，
+    # 其中新增的两条落在 164 → 166（另两处随本批其它票调整）。
+    assert len(outside) == 168
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

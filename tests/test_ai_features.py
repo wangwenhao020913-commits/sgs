@@ -140,7 +140,7 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 交换发生时场上没有 MOVE_AFTER 钩子）⇒ 记录条数与坐标不受影响，帧与上一条**逐字节相同**
 # （`963801ec…` 不变）。复核：同一批逐行 diff，7008 / 7009 / 7010 三局记录流**逐字节相同**，
 # 7011 只有两处 4×`card_move` → 1×`hand_swap`。
-FRAME_DIGEST = "630cc6ab19695a5e9f246c3420752d993d93420900442039befbcebb18ab535d"
+FRAME_DIGEST = "b37e7bf03f558ed6b66682c27c0477724889f79d25a3e161f06a3f32c96e2d4c"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池
