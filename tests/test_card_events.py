@@ -87,12 +87,15 @@ def test_a_real_slash_use_records_exactly_one_card_fact():
         "gender",
         "virtual",
         "card",
-    }, "七字段的模型就是前端形状的真源（`card` = 纯虚拟牌的牌面，票 09）"
+        "voice",
+    }, "八字段的模型就是前端形状的真源（`card` = 纯虚拟牌的牌面，票 09；`voice` 是"
+    " mo-caozhi 票 01 给【愁醴】专用台词留的开关，缺省 True = 播通用卡牌语音）"
     assert event.seat == 0, "使用者"
     assert event.card_type == "slash" and event.card_name == "杀"
     assert event.virtual is False, "实体牌 ⇒ 不是转化 / 虚拟产物"
     assert event.card is None, "实体牌不带牌面（记录流 / card_move 已经覆盖）"
     assert event.gender is Gender.MALE, "性别取使用者自己的武将（前端据它选男 / 女声）"
+    assert event.voice is True, "普通牌的使用照常播通用语音（专用台词那一档由【愁醴】承担）"
     assert engine.state.player(1).hp == 3, "规则面照常结算（这条缓冲不替代任何判据）"
 
 

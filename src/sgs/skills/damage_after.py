@@ -2566,6 +2566,9 @@ def _jie_fangzhu_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             )
             if host.suspended(answer):
                 return "stay"
+            if host.cancelled(answer):
+                # 取消 ≠ 空选：这一问没有发生 ⇒ 整条效果段停在这里（不弃牌、不失体力）。
+                return None
             picked = tuple(int(card_id) for card_id in answer)
             frame.data[_JIE_FANGZHU_PICKED_KEY] = picked
         groups = frame.data.get(_JIE_FANGZHU_GROUPS_KEY)

@@ -3236,7 +3236,10 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     # script-batch-2 票 06：补 20 条漏登记的武将技（288 → **308**，与武将牌上已实现技能收齐）。
     # 2026-12-12（用户「所有新技能加入 PvE」）：孙策 5 / 界孙策 5 / 势鲁肃 2 / 王元姬 4 /
     # 赵统赵广 2 / 张翼 1 / 麹义 2 一并入池 ⇒ 308 → **329**（= 武将牌上已实现技能的全体）。
-    assert len(body["rows"]) == 329
+    # 2026-12-13（用户「所有新技能加入 PvE」第二批）：蔡文姬 2 / 邓艾 3 / 鲁芝 2 / 曹植移动版 2 /
+    # 界曹植移动版 3 / 界典韦 1 / 界庞德 2 / 界颜良文丑 1 / 诸葛恪移动版 2 / 界曹丕 3 /
+    # 界董卓 4 / 魔曹植 3 ⇒ 329 → **357**（仍 = 武将牌上已实现技能的全体）。
+    assert len(body["rows"]) == 357
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

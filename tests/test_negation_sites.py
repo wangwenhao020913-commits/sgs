@@ -460,6 +460,18 @@ SITES: dict[Site, Rule] = {
     ),
     # ---- 第 4 层：响应窗口不产生（【离间】本票 + 既有【铁骑】/ 界【铁骑】）----
     (
+        "src/sgs/skills/response_window.py",
+        "_jianchu",
+        UNRESPONSIVE_TOKEN,
+        "add_tag(frame, Tag.UNRESPONSIVE, target=seat)",
+    ): Rule(
+        "response-window-not-produced",
+        1,
+        "界庞德【鞬出】弃置的**是装备牌** ⇒ 该目标本次【杀】的【闪】窗口整个不出现"
+        "（逐目标档；弃置基本牌 / 锦囊牌走『把这张【杀】交给该角色』另一支，不加标签）"
+        "——2026-12-13 全量档抓出来的漏登记（jie-huo-pangde 票 01 只跑了票档）",
+    ),
+    (
         "src/sgs/skills/active.py",
         "_lijian_effect",
         UNRESPONSIVE_TOKEN,

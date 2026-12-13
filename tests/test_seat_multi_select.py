@@ -455,8 +455,10 @@ def test_the_chuli_answer_keeps_the_click_order() -> None:
     """
     engine, query = _chuli_pending()
     assert query.ordered is True, "除疠的答案次序即弃牌 / 摸牌的结算序"
-    assert (query.min_selected, query.max_selected) == (1, 5), (
-        "下限 1；上限 = 势力闭集大小（结构上界，不是本次池的大小）"
+    assert (query.min_selected, query.max_selected) == (1, 6), (
+        "下限 1；上限 = 势力闭集大小（结构上界，不是本次池的大小）："
+        "`_CHULI_MAX_TARGETS = len(Kingdom)`，魔势力（mo-caozhi 票 01 / FW01）入表后"
+        "闭集 5 → 6 ⇒ 上限跟着变"
     )
     engine.submit(SelectOptions(choices=("seat:3", "seat:1"), answers_seq=query.seq))
 

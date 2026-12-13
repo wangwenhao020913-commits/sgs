@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "skills": {
+    "hero.caiwenji.bange": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.caiwenji.duanchang": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.caocao.hujia": {
       "enabled": true,
       "rarity": "common"
@@ -37,6 +45,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.caozhi_mobile.jiushi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.caozhi_mobile.luoying": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.chengong.mingce": {
       "enabled": true,
       "rarity": "common"
@@ -70,6 +86,18 @@
       "rarity": "common"
     },
     "hero.daqiao.liuli": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.dengai.jixi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.dengai.tuntian": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.dengai.zaoxian": {
       "enabled": true,
       "rarity": "common"
     },
@@ -245,11 +273,35 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.jie_caopi_mobile.fangzhu": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_caopi_mobile.songwei": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_caopi_mobile.xingshang": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.jie_caoren_mobile.jushou": {
       "enabled": true,
       "rarity": "common"
     },
     "hero.jie_caozhen_mobile.sidi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_caozhi_mobile.chengzhang": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_caozhi_mobile.jiushi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_caozhi_mobile.luoying": {
       "enabled": true,
       "rarity": "common"
     },
@@ -269,11 +321,31 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.jie_dianwei_mobile.qiangxi": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.jie_diaochan.biyue": {
       "enabled": true,
       "rarity": "common"
     },
     "hero.jie_diaochan.lijian": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dongzhuo_mobile.baonue": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dongzhuo_mobile.bengkuai": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dongzhuo_mobile.jiuchi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dongzhuo_mobile.roulin": {
       "enabled": true,
       "rarity": "common"
     },
@@ -417,6 +489,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.jie_pangde_mobile.jianding": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_pangde_mobile.mashu": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.jie_simayi.fankui": {
       "enabled": true,
       "rarity": "common"
@@ -514,6 +594,10 @@
       "rarity": "common"
     },
     "hero.jie_xushu.zhuhai": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_yanliang_wenchou_mobile.shuangxiong": {
       "enabled": true,
       "rarity": "common"
     },
@@ -633,6 +717,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.lu_zhi.qingzhong": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.lu_zhi.weijing": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.lukang_mobile.duanyan": {
       "enabled": true,
       "rarity": "common"
@@ -706,6 +798,18 @@
       "rarity": "common"
     },
     "hero.mayunlu.mashu": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_caozhi.shiwei": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_caozhi.shuli": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_caozhi.weiqing": {
       "enabled": true,
       "rarity": "common"
     },
@@ -1278,6 +1382,14 @@
       "rarity": "common"
     },
     "hero.zhugejin.mingzhe": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhugeke_mobile.aocai": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.zhugeke_mobile.duwu": {
       "enabled": true,
       "rarity": "common"
     },

@@ -63,8 +63,21 @@ def _item_name(key: str) -> str:
 
 
 def _argmax_set(scores: list[float]) -> frozenset[int]:
+    """并列最大值的候选下标集合（**浮点并列按 ulp 容差**算并列，不是精确 ``==``）。
+
+    为什么不用精确相等：特征项里会出现 ``4.999999999999999`` 这类"数学上等于 5"的值
+    （敌我关系由若干 0/1 权重连乘得来），同一决策的两条候选分因此在最后一两个 ulp 上
+    分叉——精确相等会把一个并列集拆成两半，报成"量化改了决策"，而那个位差比量化格本身
+    的量级（±5e-4 权重 ⇒ ±4e-3 分）小 9 个数量级。容差取相对 / 绝对都是 1e-12：只吸收
+    ulp 噪声，吸收不了真实改判（2026-12-13 全量档的 ``PLAY_PHASE@0#1407`` 就是这个形状：
+    8.354 与 8.3499 各自并列，端点只在第 3 名上差 1 ulp）。
+    """
     best = max(scores)
-    return frozenset(index for index, value in enumerate(scores) if value == best)
+    return frozenset(
+        index
+        for index, value in enumerate(scores)
+        if math.isclose(value, best, rel_tol=1e-12, abs_tol=1e-12)
+    )
 
 
 def _weight_at(key: str, offset: float, token: str | None = None) -> float:

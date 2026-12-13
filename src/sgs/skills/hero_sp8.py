@@ -350,6 +350,9 @@ def _qingzhong_swap(host: Any, frame: Frame) -> Control:
             )
             if host.suspended(answer):
                 return "stay"
+            if host.cancelled(answer):
+                # 取消 ⇒ 这一段不发生（不交换、不写目标）。
+                return None
             target = int(answer.choice.split(":", 1)[1])
         frame.data[_QINGZHONG_TARGET] = int(target)
     if frame.data.get(_QINGZHONG_SWAPPED):

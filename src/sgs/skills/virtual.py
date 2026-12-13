@@ -140,6 +140,17 @@ class VirtualKind(IntEnum):
     追加段只增不改（同上）：旧的 0–19 段一字不动。
     """
 
+    CHOULI = 21
+    """【愁醴】（mo-caozhi 票 01 注入的**独立基本牌**）：尾部紧凑段的第四个消费者。
+
+    生产者是【蛊惑】：它可声明的牌名 = 本牌堆真有的**基本牌 + 普通锦囊**
+    （``_guohuo_declaration_table`` 扫 ``state.cards``），愁醴在场时就会出现在声明表里，
+    故这个牌名要有自己的命名空间——否则 ``_kind_of`` 在候选期抛
+    ``VirtualSourceError``（2026-12-13 全量档 ``test_heuristic_ai`` 的 ``seed=5054`` 崩点）。
+
+    **只承载单源转化**（尾部段上界 2 张）：蛊惑的产物是扣置一张手牌换来的。
+    """
+
 
 BLOCK_KIND_COUNT = 6
 """**共享冻结段布局**的 kind 数（``SLASH`` … ``FIRE_SLASH``，即 ``kind < 6``）。
@@ -189,6 +200,9 @@ _KIND_BY_TYPE: dict[str, VirtualKind] = {
     # 含延时类锦囊（用户 Q12 = A）；代价③「当作一张延时类锦囊牌对自己使用」的产物也含它。
     # 乐 / 兵粮两段是既有 kind（INDULGENCE / SUPPLY_SHORTAGE），本行只补【闪电】。
     "lightning": VirtualKind.LIGHTNING,
+    # mo-caozhi 票 01 的【愁醴】是独立基本牌：它在场就落进【蛊惑】的可声明牌名表，
+    # 故要有一段命名空间（2026-12-13 全量档 seed=5054 的 VirtualSourceError）。
+    "chouli": VirtualKind.CHOULI,
 }
 """目标**牌名 id** → 命名空间；只登记本里程碑有生产者的牌（票 03 §表 / 票 04 加【决斗】；
 M5-05b 加朱雀羽扇的火【杀】产物；M6 票 03 加【奇袭】的【过河拆桥】；M6 票 16 加界【龙胆】

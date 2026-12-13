@@ -317,6 +317,9 @@ def _weiqing_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 ⇒ 停本段：选记录这一问没有发生 ⇒ 不落位、不搬牌。
+            return None
         if isinstance(answer, Pass):
             return None
         by_text = {text: (seat, card_id) for text, seat, card_id in entries}
@@ -354,6 +357,9 @@ def _weiqing_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 ⇒ 停本段：不翻面、不落"问过了"。
+            return None
         # **答完再落位**（见 `_WEIQING_FLIP_ANSWER_KEY` 的红字）：挂起续跑会原地重入，
         # 早落的"问过了"会把答案吞掉。
         frame.data[_WEIQING_FLIP_ANSWER_KEY] = str(answer.choice)
@@ -668,6 +674,9 @@ def _shuli_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 ⇒ 停本段：成本已弃置且次数不返还（F2 同一条口径），但不选、不结算。
+            return None
         choice = str(answer.choice)
         frame.data[_SHULI_CHOICE_KEY] = choice
     if frame.data.get(_SHULI_DONE_KEY) or not choice:

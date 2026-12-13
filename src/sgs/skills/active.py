@@ -14324,6 +14324,10 @@ def _jixi_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if host.suspended(picked):
             return "stay"
+        if host.cancelled(picked):
+            # 取消 ≠ 空选（dead-actor-in-flight 票 06）：这一问"根本没有发生" ⇒ 停本段、
+            # 不落帧私有游标（田不消耗）。
+            return None
         if not picked:
             return None
         frame.data[_JIXI_PICKED] = int(tuple(picked)[0])
@@ -14346,6 +14350,9 @@ def _jixi_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 ⇒ 停本段：不落目标、不开使用（田不消耗）。
+            return None
         frame.data[_JIXI_TARGET] = _option_seat(answer)
     if not frame.data.get(_JIXI_USED):
         frame.data[_JIXI_USED] = True

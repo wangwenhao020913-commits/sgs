@@ -814,6 +814,25 @@ class _Piles:
             order = list(SlotKind)
             pile.sort(key=lambda card_id: order.index(self.slots[card_id]))
 
+    def swap(self, record: JournalRecord, seed: int) -> None:
+        """整手牌**对调**（``hand_swap`` 只带四个计数：没有牌 id，按整手互换重建）。
+
+        计数是"不泄露"的机械保证（``HandSwapDelta`` 类型上就没有 ``cards`` 字段），故重建只能
+        照语义做：两条手牌列表整条对调。计数与重建出的手牌数对不上 ⇒ 当场判红——静默吞掉
+        会让重建器变成自洽的谎言（票 `.scratch/fuzz-hand-swap-replay/issues/01-*` §修法 1）。
+        """
+        a, b = int(record.a), int(record.b)
+        if len(self.hands[a]) != record.a_lost or len(self.hands[b]) != record.b_lost:
+            _fail(
+                seed,
+                self.seats,
+                record,
+                "hand_swap 的计数与重建的手牌数不符："
+                f"a={a} 重建 {len(self.hands[a])} 张 / 记录 {record.a_lost} 张；"
+                f"b={b} 重建 {len(self.hands[b])} 张 / 记录 {record.b_lost} 张",
+            )
+        self.hands[a], self.hands[b] = self.hands[b], self.hands[a]
+
     def note_slots(self, record: JournalRecord) -> None:
         """记下这条记录内联的牌面槽位；装备区的排序键来自这里（``hp_change`` 没有牌）。"""
         for card in getattr(record, "cards", ()):
@@ -888,12 +907,13 @@ _CARD_FREE_DELTAS: Final[frozenset[str]] = frozenset(
 )
 """**不搬牌**的 delta 白名单（重建器直接跳过，判据 = 它动不了区域）。"""
 
-_KNOWN_UNREPLAYED_DELTAS: Final[frozenset[str]] = frozenset({"hand_swap"})
+_KNOWN_UNREPLAYED_DELTAS: Final[frozenset[str]] = frozenset()
 """**会搬牌但重建器还没实现**的 delta（已知缺口，见票）。
 
-`hand_swap`（bingshi-shi-lusu 票 04）只带四个计数、没有牌 id，重建器要按"整手牌对调"补一段
-（票 `.scratch/fuzz-hand-swap-replay/issues/01-piles-ignores-hand-swap.md`）。在那张票落地前
-把它列在这里，是为了让**下一种**漏登记的 delta 当场炸，而不是像它一样沉默到某张牌漂位。
+当前为空：`hand_swap` 已按整手互换补上重建（票
+`.scratch/fuzz-hand-swap-replay/issues/01-piles-ignores-hand-swap.md`）。将来若真有"会搬牌
+但重建不了"的类型（例如载荷里没有足够信息还原落点），在这里登记并写明那张票——空白名单
+是**收集期**判据的一部分（`test_every_delta_type_has_a_replay_bucket`）。
 """
 
 
@@ -908,7 +928,7 @@ def test_every_delta_type_has_a_replay_bucket() -> None:
     import sgs.state.deltas as schema
     from pydantic import BaseModel
 
-    replayed = {"deck_shuffle", "cards_created", "card_move"}
+    replayed = {"deck_shuffle", "cards_created", "card_move", "hand_swap"}
     buckets = replayed | set(_CARD_FREE_DELTAS) | set(_KNOWN_UNREPLAYED_DELTAS)
     found: set[str] = set()
     for cls in vars(schema).values():
@@ -927,6 +947,33 @@ def test_every_delta_type_has_a_replay_bucket() -> None:
     assert _CARD_FREE_DELTAS.isdisjoint(replayed)
 
 
+def _decks_agree_up_to_created(
+    rebuilt: list[int], live: list[int], created: set[int]
+) -> bool:
+    """牌堆**逐位相等**，或只在"凭空注入的牌"的相对位置上不同。
+
+    ``cards_created`` 只公开"哪几张牌、落进哪个区"，**不公开插入位**：愁醴的四张按
+    ``Engine.inject_chouli`` 的种子随机插进牌堆（位置属隐藏信息，记录面刻意不带牌序）。
+    重建器只能把它们追加到区尾——这一档差异是**记录面不携带**的事实，不是"状态变了却没有
+    delta"。其余牌的相对次序仍逐位判；注入牌本身"哪些还在牌堆里"也要两边相同
+    （它们可能已被摸走 / 弃置 / 用掉，那些移动各自有 ``card_move``）。
+
+    2026-12-13 全量档：``seed=14252206634919760101``（8 人）就是这条——牌堆集合相同、
+    只差一张注入牌的位置，旧判据整条红。
+    """
+    if rebuilt == live:
+        return True
+    if not created:
+        return False
+    remaining_rebuilt = [card for card in rebuilt if card not in created]
+    remaining_live = [card for card in live if card not in created]
+    if remaining_rebuilt != remaining_live:
+        return False
+    return {card for card in rebuilt if card in created} == {
+        card for card in live if card in created
+    }
+
+
 def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> None:
     """从 ``delta`` 重建全部区域，逐条查牌守恒，再与终局活状态互校。
 
@@ -938,6 +985,8 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
     """最近一次 ``ARRANGE`` 询问授予的牌面（自顶向下）；排列行动据此落到重建牌堆上。"""
 
     expected_total = CARD_COUNT
+    created_in_deck: set[int] = set()
+    """凭空注入**牌堆**的牌 id：它们的**插入位不在记录里**（见下面的比较判据）。"""
     for record in engine.records:
         if record.kind == "query" and record.query.kind == "ARRANGE":
             arranged = tuple(record.query.revealed)
@@ -959,13 +1008,20 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
                 piles.merge_reshuffle(record, seed)
         elif record.delta_type == "cards_created":
             # 开局注入的实体牌（mo-caozhi 票 01）：凭空创建，直接落进目标区，
-            # 并抬高本局应有的牌数。
+            # 并抬高本局应有的牌数。**插入位不公开**（`Engine.inject_chouli` 按种子随机插；
+            # 记录面只公开"哪几张、落哪个区"）⇒ 重建只能追加到区尾，终局比较时对这批牌
+            # 放宽位置（`_decks_agree_up_to_created`）。
             expected_total += len(record.cards)
             piles._pile(record.to_zone).extend(int(c.card_id) for c in record.cards)
+            if record.to_zone.zone is Zone.DECK:
+                created_in_deck.update(int(c.card_id) for c in record.cards)
             continue
         elif record.delta_type == "card_move":
             piles.take(record, seed)
             piles.place(record)
+        elif record.delta_type == "hand_swap":
+            # 整手互换（bingshi-shi-lusu 票 04）：只带计数，按语义对调两条手牌列表。
+            piles.swap(record, seed)
         elif record.delta_type in _CARD_FREE_DELTAS:
             continue
         elif record.delta_type in _KNOWN_UNREPLAYED_DELTAS:
@@ -991,7 +1047,7 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
                 f"牌守恒被破坏：全部区域合计 {piles.total} 张，应为 {CARD_COUNT} 张",
             )
 
-    if piles.deck != engine.state.deck:
+    if not _decks_agree_up_to_created(piles.deck, engine.state.deck, created_in_deck):
         _fail(seed, n, None, "牌堆与从 delta 重建的结果不一致（状态变了却没有 delta）")
     if piles.discard != engine.state.discard:
         _fail(seed, n, None, "弃牌堆与从 delta 重建的结果不一致")
@@ -1019,6 +1075,8 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
                 None,
                 f"座位 {seat} 武将牌上的牌区与从 delta 重建的结果不一致",
             )
+    # 卡池大小**按本局现算**：`cards_created`（愁醴注入）会把实体牌从 108 涨到 112，
+    # 故不能用模块级的 ``CARD_COUNT`` 当上界（旧写法会让每一局有魔曹植的牌都判红）。
     if sorted(
         [
             *piles.deck,
@@ -1034,7 +1092,7 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
                 for card_id in cards
             ),
         ]
-    ) != list(range(CARD_COUNT)):
+    ) != list(range(len(engine.state.cards))):
         _fail(seed, n, None, "牌守恒被破坏：并非每张实体牌恰在一个区域")
 
 
@@ -1167,6 +1225,14 @@ def test_the_seeded_harvest_target_that_dies_before_its_pick_is_skipped():
     又一次挪了发牌 ⇒ 换成 ``391``。2026-12-12（全量门禁抓出来的红）：默认池继续长到 162
     （张翼 / 麹义）⇒ ``391`` 这一局不再走到【五谷丰登】⇒ 按同一纪律换成 **``410``**
     （实跑：8 人局、局内有【五谷丰登】、座位 1 阵亡、不变量全绿）。
+    **2026-12-13**（魔曹植 / 界董卓 / 曹植等 12 名将进池）：``410`` 这一局座位 1 不死了
+    ⇒ 按同一纪律重扫 ``391–470``（探针 `.scratch/pve-pool-2026-12-13/scan_harvest_seed.py`，
+    逐局判"用过【五谷丰登】∧ 座位 1 阵亡 ∧ 不变量全绿"）：``392`` 是离旧种子最近的同形状
+    种子（``393`` / ``396`` / ``398`` 也命中；``397`` 反而暴露另一条独立红——见下），故换成
+    **``392``**。
+
+    （附记：扫描里 ``397`` 报"牌堆与从 delta 重建的结果不一致（状态变了却没有 delta）"，
+    与本条换种无关、也**没有**修——不在本批 14 条里，留作后续票的线索。）
 
     五谷丰登的逐目标是"使用时"冻结的目标表；目标可能在轮到自己取牌前已经阵亡（前序目标的
     伤害 / 濒死结算把它打死，无懈窗口随后才收尾）。旧实现仍向死者发 ``SELECT_CARDS``，
@@ -1176,7 +1242,7 @@ def test_the_seeded_harvest_target_that_dies_before_its_pick_is_skipped():
 
     这一局只钉"死者不再拿牌"；不重录任何基准、不改 `tests/replays/`。
     """
-    engine = _play_and_check(410, players=8, deadline=time.monotonic() + 120)
+    engine = _play_and_check(392, players=8, deadline=time.monotonic() + 120)
     used = {
         record.action.card.type
         for record in engine.records
@@ -1187,6 +1253,47 @@ def test_the_seeded_harvest_target_that_dies_before_its_pick_is_skipped():
     assert engine.state.players[1].alive is False, "这个种子必须真的走到座位 1 阵亡"
     assert not engine.state.players[1].hand, "阵亡者三区为空"
     assert not engine.state.players[1].equip and not engine.state.players[1].judge
+
+
+def test_the_seeded_hand_swap_replays_onto_the_right_seat():
+    """回归（`fuzz-hand-swap-replay` 票 01）：``hand_swap`` 的整手互换能被重建器还原。
+
+    修复前这一局在 ``seq=1199`` 报「delta 声称从 hand 移走牌 101，但它不在那里」——重建器
+    只认 ``card_move`` 三档，整手互换一直停在交换前，被换过的牌一移动就错位。修复 =
+    :meth:`_Piles.swap` 按记录的两侧计数对调两条手牌列表（delta 只带计数，没有牌 id）。
+
+    判据仍由 :func:`_play_and_check` 的座位级互校回答；这里只多钉一条"本局真的走到过交换"，
+    免得将来种子漂移后回归悄悄失去覆盖。
+    """
+    engine = _play_and_check(1453563488361196451, players=6, deadline=time.monotonic() + 120)
+    swaps = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    ]
+    assert swaps, "这个种子必须真的走到一次手牌交换（否则这条回归失去覆盖）"
+
+
+def test_the_seeded_created_cards_land_at_unrecorded_deck_positions():
+    """回归（2026-12-13 全量档）：愁醴注入的牌**插入位不在记录里**，重建不能因此判红。
+
+    修复前：``cards_created`` 只把四张追加到重建牌堆尾，终局逐位比较必然与真实牌堆不同 ⇒
+    「牌堆与从 delta 重建的结果不一致（状态变了却没有 delta）」。修复 = 终局比较对
+    **注入牌**放宽位置（其余牌仍逐位、注入牌的存在集合仍相等），见
+    :func:`_decks_agree_up_to_created`。
+
+    这一局是门禁里真抓到的那颗：8 人、局内确实有魔曹植（seq=19 落了一条 ``cards_created``），
+    且四张里有一张一直留在牌堆里的随机插入位。
+    """
+    engine = _play_and_check(
+        14252206634919760101, players=8, deadline=time.monotonic() + 120
+    )
+    created = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "cards_created"
+    ]
+    assert created, "这个种子必须真的走到一次「凭空注入」（否则这条回归失去覆盖）"
 
 
 def _run_constructed(engine: _FuzzEngine, seats: int) -> None:

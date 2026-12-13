@@ -2296,6 +2296,9 @@ def _jie_shuangxiong_effect(host: Any, frame: Frame, answers: Any) -> Control:
         )
         if host.suspended(answer):
             return "stay"
+        if host.cancelled(answer):
+            # 取消 ⇒ 停本段：不选牌、不搬牌、不记颜色（展示过的牌不动）。
+            return None
         if not answer:
             # ``optional=False`` ⇒ 引擎不会给空答案；宿主级直接调回调的测试塞空元组时
             # 按"这一步结束"收口，不再追问。

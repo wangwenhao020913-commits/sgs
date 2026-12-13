@@ -5692,19 +5692,37 @@ def _coverage_jiangwei_taoxin():
 def _coverage_duwu():
     """诸葛恪移动版【黩武】（sp2-zhugeke 票 01）：骨架候选 + 之后**手写**的弃牌 / 伤害。
 
-    座位 0 = 诸葛恪移动版、手里三张【杀】（付得起 X）；座位 1 = 1 体力敌人
-    （X = 1 ⇒ 正分，见 `_score_duwu`）⇒ AI 点得动技能按钮，之后的选牌步由手写段机问。
+    座位 0 = 诸葛恪移动版、手里三张【闪】（付得起 X、且没有「打出去更划算」的出牌面）；
+    座位 1 = 1 体力**反贼**（主公 vs 反贼 ⇒ `_identity_relation` 判敌；X = 1 ⇒ 正分，见
+    `_score_duwu`）⇒ AI 点得动技能按钮，之后的选牌步由手写段机问。
+
+    **两处构造订正**（2026-12-13）：
+    1. 手牌从三张【杀】换成三张【闪】：有【杀】时 AI 合法的更优解是直接对 1 体力敌人
+       出【杀】（同样 1 点伤害、且不触发黩武"因此进入濒死 ⇒ 我失去 1 点体力"的代价）——
+       覆盖判据测的是"AI 能不能把黩武的清单填完"，不是"这一版权重下它比出【杀】更划算"，
+       故把竞争项拿掉，让技能候选成为唯一正分解；
+    2. 身份从「无身份」补成主公 / 反贼：`_score_duwu` 只对**敌方**目标估价，无身份局的
+       `_identity_relation` 是中立（0.0 / 0.0）⇒ 打分恒 −1.0，AI 永远选 EndPhase。
     """
-    own = tuple(_ids("slash")[:3])
+    own = tuple(_ids("dodge")[:3])
     state = build_state(
         pack=PACK,
         seats=[
-            SeatSpec(hero="zhugeke_mobile", hp=3, hp_max=3, hand=own),
-            SeatSpec(hp=1, hp_max=4),
+            SeatSpec(
+                hero="zhugeke_mobile",
+                hp=3,
+                hp_max=3,
+                hand=own,
+                identity=Identity.LORD,
+            ),
+            SeatSpec(hp=1, hp_max=4, identity=Identity.REBEL),
         ],
         deck=_deck_excluding(*own),
         turn_seat=0,
     )
+    # 身份要**看得到**才能进 `_identity_relation` 的硬档（投影只露本人 / 主公 / 阵亡 /
+    # ``identity_visible`` 四种）——反贼这里显式亮明，否则 AI 只能走"未知后验"。
+    state.player(1).identity_visible = True
     return state, _play_phase_with_preactivations(state), None
 
 

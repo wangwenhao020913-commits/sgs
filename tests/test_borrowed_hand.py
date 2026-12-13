@@ -420,8 +420,14 @@ def test_the_two_ends_each_trigger_once(borrowed_world) -> None:
     state.rule_config = RuleConfig(player_count=2, first_seat=1)
     engine = Engine.from_state(state, seed=5)
     assert _drive_borrowed_use(engine, slash) is not None
+    # 「失去牌后」在**牌离手那一刻**派发（用户 2026-12-19 裁定，`b0478e4` 起），比同一条
+    # 使用链里的 ``USE_ON_USE`` 更早 ⇒ 不能一见 ``lost`` 就收兵，否则永远看不到持有者那一侧。
+    # 两个探针都到齐再停（各触发一次仍是下面的断言判据）。
     for _ in range(400):
-        if any(slash in item["cards"] for item in probe["lost"]):
+        both_ends = any(
+            slash in item["cards"] for item in probe["lost"]
+        ) and any(item["source"] == 1 for item in probe["used"])
+        if both_ends:
             break
         if engine.pending is not None:
             engine.submit(engine.pending.legal_actions[-1])

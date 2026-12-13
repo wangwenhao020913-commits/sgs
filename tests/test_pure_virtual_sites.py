@@ -61,6 +61,16 @@ PURE_VIRTUAL_SITES: dict[tuple[str, str], tuple[str, str]] = {
     ("skills/hero_mou_gong.py", "_finish_effect"): ("produce", "谋刘赪【莺舞】①"),
     ("skills/hero_xiuli.py", "_yingjian_effect"): ("produce", "孙茹【影箭】"),
     ("skills/hero_yan.py", "_taoluan_effect"): ("produce", "皇甫嵩【讨乱】"),
+    # sp8-luzhi 票 01：鲁芝【卫境】主动档（视为使用一张普通【杀】）+ 提供者面（视为【闪】/
+    # 【杀】）。两处都是「先造再交」的薄构造，真正开使用在 `_weijing_effect` / 窗口。
+    ("skills/active.py", "_weijing_effect"): ("produce", "【卫境】主动档的虚拟【杀】"),
+    ("skills/active.py", "_weijing_product"): ("produce", "【卫境】提供者面的产物构造"),
+    ("skills/active.py", "_weijing_offers"): ("judge", "【卫境】的候选入口"),
+    ("skills/active.py", "_weijing_slash_targets"): ("judge", "【卫境】的目标池"),
+    # yijiang-2011-caozhi 票 01：曹植【酒诗】①（视为使用一张【酒】）+ 濒死提供者面。
+    ("skills/hero_yijiang_2011.py", "_jiushi_effect"): ("produce", "【酒诗】①的虚拟【酒】"),
+    ("skills/hero_yijiang_2011.py", "jiushi_provider"): ("produce", "【酒诗】的濒死提供者面"),
+    ("skills/hero_yijiang_2011.py", "_jiushi_offers"): ("judge", "【酒诗】的候选入口"),
     ("skills/phase_body.py", "_shensu_use_slash"): ("produce", "夏侯渊【神速】"),
     ("skills/phase_body.py", "_jie_shensu_use_slash"): ("produce", "界夏侯渊【神速】"),
     # ---- replace：替换当前帧的牌，不新开使用 ----------------------------------------
@@ -135,19 +145,20 @@ def test_every_pure_virtual_construction_site_is_registered() -> None:
 
 
 def test_the_registry_holds_every_production_point_and_its_verdict() -> None:
-    """25 个**技能**产生点（八卦阵 / 八阵共用一处 ⇒ 24 个代码站点），其余是判据 / 替换。
+    """29 个**技能**产生点（八卦阵 / 八阵共用一处 ⇒ 28 个代码站点），其余是判据 / 替换。
 
     mou-gong-zhi-mouliubei 票 03 起 +4（谋【仁德】③ 主动档 / ③ 提供者 / 谋【激将】选项 1 /
     曹纯【缮甲】条件①——前三条是票 01 漏登记、最后一条是背水批漏登记；这三张表的机械闸都只在
-    全量档跑）。
+    全量档跑）。2026-12-13 再 +4：鲁芝【卫境】主动档 / 提供者面、曹植【酒诗】① / 濒死提供者面
+    （sp8-luzhi 与 yijiang-2011-caozhi 两票都只跑了票档，全量档一次抓出来）。
     """
     produce = {
         key: label
         for key, (verdict, label) in PURE_VIRTUAL_SITES.items()
         if verdict == "produce"
     }
-    assert len(produce) == 24, (
-        f"产生点代码站点应为 24（25 个技能点里八卦阵 / 八阵共用 `_dodge_window`）：{sorted(produce)}"
+    assert len(produce) == 28, (
+        f"产生点代码站点应为 28（29 个技能点里八卦阵 / 八阵共用 `_dodge_window`）：{sorted(produce)}"
     )
     assert all(label.strip() for label in produce.values()), "每个产生点都要写清是哪个技能"
     # 技能名清单（票面 20 条）：漏一个 / 写错一个都在这里红。
@@ -155,7 +166,7 @@ def test_the_registry_holds_every_production_point_and_its_verdict() -> None:
     for wanted in (
         "八卦阵", "八阵", "仁德", "势斩", "离间", "佯解", "明策", "佐幸", "武翊", "谦逊",
         "舌剑", "利驭", "摧锋", "莺舞", "影箭", "讨乱", "神速", "提供者面",
-        "谋【仁德】", "谋【激将】", "【缮甲】", "执义",
+        "谋【仁德】", "谋【激将】", "【缮甲】", "执义", "卫境", "酒诗",
     ):
         assert wanted in names, f"登记表漏了「{wanted}」这一行"
     replace = [
@@ -195,6 +206,8 @@ def test_a_production_point_reaches_a_use_entry() -> None:
             ("skills/active.py", "wuyi_provider"),
             ("skills/active.py", "shejian_provider"),
             ("skills/active.py", "_shejian_slash"),
+            ("skills/active.py", "_weijing_product"),
+            ("skills/hero_yijiang_2011.py", "jiushi_provider"),
         }
     }
     for key in start_use_sites:
@@ -204,6 +217,7 @@ def test_a_production_point_reaches_a_use_entry() -> None:
     for key in (
         ("skills/active.py", "wuyi_provider"),
         ("skills/active.py", "shejian_provider"),
+        ("skills/hero_yijiang_2011.py", "jiushi_provider"),
     ):
         assert "provider_deliver(" in source_of(key), (
             f"{key} 是提供者面，应当把产物交给窗口（provider_deliver）"
