@@ -483,7 +483,14 @@ button:disabled { opacity: .4; cursor: not-allowed; }
   box-shadow: 0 2px 5px rgba(43, 36, 28, .12);
   transition: transform .12s, box-shadow .12s, border-color .12s;
 }
-.card.face:hover:not(.dis) { transform: translateY(-4px); box-shadow: 0 7px 14px rgba(43, 36, 28, .18); }
+/* 2026-12-15 手感批：抬升从 `:hover` 挪到 `.hover-lift`（判据由 `interaction.js` 的
+ * `cardHoverSync` 给：指针没出**静态矩形**就一直抬着），`:hover` **不再动 transform**——
+ * 命中判定跟着 transform 走，牌自己抬起来会把指针甩掉。 */
+.card.face.hover-lift:not(.dis):not(.static):not(.sel) {
+  transform: translateY(-5px);
+  box-shadow: 0 7px 14px rgba(43, 36, 28, .18);
+}
+.card.face:hover:not(.dis) { box-shadow: 0 7px 14px rgba(43, 36, 28, .18); }
 .card.face .suit {
   /* 用户 2026-11-26：**牌名与花色点数并排在首行**——花色点数竖排在左侧窄列
    * （花色 y3–13、点数 y14–23），牌名从 x15 起左对齐；角标放得下就同行右上角，

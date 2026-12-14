@@ -534,6 +534,10 @@ _D8_INI_KEYS = {
     "fan_ms",
     "fan_px",
     "phase_float_ms",
+    # 2026-12-14 手感批（B+C）：飞行时长的绝对值上下限 + 无飞行记录的垫料上限。
+    "flight_min_ms",
+    "flight_max_ms",
+    "beat_min_ms",
 }
 
 _MONKEY_PATCH_RE = re.compile(r"\b(applyEffectDelta|stepPlayback|commitView)\s*=")
@@ -1682,9 +1686,12 @@ def test_playback_schedules_the_next_step_from_delay_of_the_record() -> None:
         "stepPlayback 收尾不许自己排计时器：出口只有 schedulePlaybackStep（票 07）"
     )
     # 首步也要过暂停门：用户口径是"动画**演出期间**暂停"，上一批的演出还有尾巴时新批照样要等。
+    # 2026-12-14 手感批（B）：首步的**等待本身**取消（旧口径是回包后再空等 `eventDelayMs`），
+    # 但排程口不变——`schedulePlaybackStep(0)` 仍会唤醒 `stepPlaybackWhenFree` 过暂停门。
     apply_view = _js_function(text, "applyView")
-    assert "schedulePlaybackStep(state.eventDelayMs)" in apply_view, (
-        "applyView 的新批首步也走同一个排程口（否则演出尾巴里送来的新记录照旧推进）"
+    assert "schedulePlaybackStep(0)" in apply_view, (
+        "applyView 的新批首步仍走同一个排程口（否则演出尾巴里送来的新记录照旧推进），"
+        "但不再空等一个基准步长"
     )
     assert "setTimeout(() => stepPlayback(false)" not in _strip_js_comments(text), (
         "整个 session.js 里不许再有绕开暂停门的排程（两个出口都归 schedulePlaybackStep）"
@@ -1694,8 +1701,14 @@ def test_playback_schedules_the_next_step_from_delay_of_the_record() -> None:
     assert re.search(r"function delayOf\(record, base = state\.eventDelayMs\)", body), (
         "session.js 必须提供纯函数 delayOf(record, base = state.eventDelayMs)"
     )
-    assert re.search(r"Math\.round\(base \+ durationOf\(record\) \* base / 100\)", body), (
-        "delayOf 必须按 D7：base + dur × (base / 100)"
+    # D7 的结构不变：飞行记录 = base + 飞行时长；飞行时长过 `animFlightClampMs` 同一钳口
+    # （2026-12-14 手感批 C）；无飞行的记录只吃 `beat_min_ms`（手感批 B）。
+    assert "animFlightClampMs(raw)" in body and "beatMinMs()" in body, (
+        "delayOf 必须按 2026-12-14 手感批：飞行时长过 animFlightClampMs、"
+        "无飞行记录只吃 beat_min_ms"
+    )
+    assert "durationOf(record) * base / 100" in body, (
+        "delayOf 的飞行时长仍由 durationOf(record) × (base / 100) 缩放出来"
     )
 
 

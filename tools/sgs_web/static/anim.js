@@ -41,6 +41,13 @@ const animDefaults = {
   flight_place_judge: 320,
   flight_replace_out: 280,
   flight_stage_out: 0,
+  // 2026-12-14 手感批（B+C）：缩放**之后**的飞行时长上下限。「时长 = 表值 × 步长/100」这条
+  // 缩放律会把低档压到看不清（0.03 档 use 96ms）、把高档拉成卡住（0.3 档 draw 1440ms），
+  // 两端各钳一次即可，中间那段（0.5~1.0 档）原样不动。
+  flight_min_ms: 150,
+  flight_max_ms: 900,
+  // 没有飞行的记录（纯 delta / 阶段飘字 / 技能钩子）每条的垫料上限：原先吃满 base。
+  beat_min_ms: 16,
   fan_ms: 120,
   fan_px: 30,
   phase_float_ms: 1200,
@@ -315,6 +322,29 @@ function animRawDuration(kind) {
   if (!kind) return 0;
   const value = Number(animConfig[`flight_${kind}`]);
   return Number.isFinite(value) ? value : 0;
+}
+
+/** 一趟飞行**真正**占多久（毫秒）：把缩放后的表值钳进 `flight_min_ms..flight_max_ms`。
+ *
+ * 2026-12-14 手感批（B+C）。`durationOf(record)` 给的是**表值**，真实时长由
+ * `plan.duration × scale` 决定；两条路径（`session.js:delayOf` 的等待与 `animLaunchFlight`
+ * 的 WAAPI `duration`）必须用**同一个**钳制后的数，否则低档会"动画没播完就轮到下一条"。
+ *
+ * 两端的理由不一样：
+ * - 下限治"看不清"：0.03 档把 320 压成 96ms，只在 6 帧里穿过整张桌子；
+ * - 上限治"卡住"：0.3 档把 480 拉到 1440ms，一条记录就占掉一秒半。
+ *
+ * **0 进来 0 出去**：不飞的记录不许被下限造出一个假时长（调用方据此判"这一步没有飞行"）。
+ */
+function animFlightClampMs(ms) {
+  const value = Math.max(0, Number(ms) || 0);
+  if (!value) return 0;
+  const min = Number(animConfig.flight_min_ms);
+  const max = Number(animConfig.flight_max_ms);
+  let out = value;
+  if (Number.isFinite(min) && min > 0) out = Math.max(out, min);
+  if (Number.isFinite(max) && max > 0) out = Math.min(out, max);
+  return Math.round(out);
 }
 
 /** N = 同一条 ``card_move`` 的牌数；隐藏移动（``cards`` 抹空）读 ``card_count``。
@@ -726,7 +756,8 @@ function animSpawn(layer, layerRect, plan, card, index, toRect) {
   // `session.js` 的当前档位传入；`delayOf` 的等待与这里的 WAAPI 时长用同一个 scale，
   // 否则 50ms 档会"动画没播完就轮到下一条"、300ms 档会"牌已落位还在空等"。
   const scale = Number(plan.scale) > 0 ? Number(plan.scale) : 1;
-  const total = Math.max(0, Number(plan.duration) || 0) * scale;
+  // 2026-12-14 手感批（B+C）：缩放后过同一个钳口（与 `session.js:delayOf` 的等待同源）。
+  const total = animFlightClampMs(Math.max(0, Number(plan.duration) || 0) * scale);
   const fanMs = Math.max(0, Number(animConfig.fan_ms) || 0) * scale;
   const fanDelay = count > 1 ? Math.round((fanMs * index) / (count - 1)) : 0;
   const delay = Math.round((Number(plan.replaceDelay) || 0) * scale) + fanDelay;

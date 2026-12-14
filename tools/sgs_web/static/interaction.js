@@ -196,3 +196,120 @@ function cardCandidates(pending, cardId) {
 function cardUsable(pending, cardId) {
   return cardCandidates(pending, cardId).length > 0;
 }
+
+/* ------------------------------------------------ 悬停抬升（2026-12-15 手感批） */
+
+/** 抬升的像素与"贴边容忍"——必须与 CSS 的 `translateY(-5px)` 同值。
+ *
+ * 用户 2026-12-15 的口径：「保留悬停上浮的效果，虽然不能用，但是看起来很舒服」。
+ * 所以**不是**去掉抬升，而是把"什么时候抬"从 `:hover` 手里交给这里：
+ * `:hover` 的命中判定跟着 transform 走——牌抬起来 5px 就把指针甩在下面，悬停立刻断、
+ * 牌落回、指针又被盖住，贴着手牌下沿时能自己抖成一片。这里的判据是指针有没有出**静态矩形**
+ * （外扩 `CARD_HOVER_PAD`），于是抬起来也不掉；重绘换掉节点之后再判一次，2 秒轮询也不会
+ * 把抬起的牌"闪"回原位。
+ */
+const CARD_LIFT_PX = 5;
+const CARD_HOVER_PAD = 6;
+
+let cardHoverNode = null;
+let cardHoverX = -1;
+let cardHoverY = -1;
+let cardHoverPending = false;
+
+/** 这张牌能不能抬：置灰 / 只读 / 已选（`.sel` 自己就抬着）都不归这里管。 */
+function cardHoverLiftable(node) {
+  return Boolean(node)
+    && !node.classList.contains("dis")
+    && !node.classList.contains("static")
+    && !node.classList.contains("sel");
+}
+
+/** 指针还在不在**静态**矩形里（已抬起的牌要先把这 5px 还回去再比）。 */
+function cardHoverInside(node, x, y) {
+  const rect = node.getBoundingClientRect();
+  const lift = node.classList.contains("hover-lift") ? CARD_LIFT_PX : 0;
+  return x >= rect.left - CARD_HOVER_PAD
+    && x <= rect.right + CARD_HOVER_PAD
+    && y >= rect.top + lift - CARD_HOVER_PAD
+    && y <= rect.bottom + lift + CARD_HOVER_PAD;
+}
+
+/** 摘掉抬升（幂等）。 */
+function cardHoverClear() {
+  if (cardHoverNode) cardHoverNode.classList.remove("hover-lift");
+  cardHoverNode = null;
+}
+
+/** 挂上抬升。`instant` = 这一次**不要过渡**（重绘后补类的那一次）。
+ *
+ * 为什么要关过渡：`renderTable` 造完新节点之后会先量一次尺寸（`applyHandStack` 的
+ * `getBoundingClientRect` 强制样式刷新），此时新节点还没有 `.hover-lift`；等我们再补上类，
+ * 浏览器看到的是"transform 从 0 变成 -5px"⇒ 那 160ms 的上浮动画照播一遍。用户看到的就是
+ * 「别人每做一个动作，鼠标底下那张牌就重置再上浮一次」（2026-12-15 实机报障）。
+ * 关一帧过渡即可：类已经在首次绘制前生效，画面上它**本来就是抬着的**。
+ */
+function cardHoverLift(node, instant) {
+  if (!instant) {
+    node.classList.add("hover-lift");
+    return;
+  }
+  node.style.transition = "none";
+  node.classList.add("hover-lift");
+  const restore = () => { node.style.transition = ""; };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(restore);
+  else restore();
+}
+
+/** 同步一次：先看手里那张作不作数，不行再按指针位置重新找一张。
+ *
+ * `instant` 只由 `cardHoverRefresh`（重绘之后）传入：补类不播过渡。
+ */
+function cardHoverSync(instant = false) {
+  cardHoverPending = false;
+  const current = cardHoverNode;
+  if (current && current.isConnected && cardHoverLiftable(current)
+    && cardHoverInside(current, cardHoverX, cardHoverY)) {
+    return;
+  }
+  cardHoverClear();
+  if (cardHoverX < 0 || typeof document.elementFromPoint !== "function") return;
+  const hit = document.elementFromPoint(cardHoverX, cardHoverY);
+  const card = hit && typeof hit.closest === "function" ? hit.closest(".card.face") : null;
+  if (!cardHoverLiftable(card)) return;
+  cardHoverNode = card;
+  cardHoverLift(card, instant);
+}
+
+/** 节流到一帧一次（mousemove 密度远高于绘制）。 */
+function cardHoverSchedule() {
+  if (cardHoverPending) return;
+  cardHoverPending = true;
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => cardHoverSync(false));
+  else cardHoverSync(false);
+}
+
+/** 指针移动：记位置 + 排一次同步（`passive`，不挡滚动与点击）。 */
+function cardHoverTrack(event) {
+  cardHoverX = Number(event.clientX);
+  cardHoverY = Number(event.clientY);
+  cardHoverSchedule();
+}
+
+/** 重绘之后调用（`table.js:renderTable` 末尾）：节点换掉了，按旧位置**当场**判一次。
+ *
+ * 必须同步（不用 rAF）：让 `.hover-lift` 在本次绘制之前就落上去，玩家看不到"掉下来再抬起"。
+ */
+function cardHoverRefresh() {
+  if (cardHoverNode && !cardHoverNode.isConnected) cardHoverNode = null;
+  if (cardHoverX < 0) return;
+  cardHoverSync(true);
+}
+
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("pointermove", cardHoverTrack, { passive: true });
+  document.addEventListener("pointerleave", () => {
+    cardHoverX = -1;
+    cardHoverY = -1;
+    cardHoverClear();
+  });
+}

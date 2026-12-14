@@ -1085,9 +1085,19 @@
 }
 #table-shell .card.face .card-tag-more { border-style: dashed; background: transparent; }
 
-/* 悬停 / 可点 / 选中 / 已选 / 置灰：环全部画在盒子外。 */
+/* 悬停 / 可点 / 选中 / 已选 / 置灰：环全部画在盒子外。
+ *
+ * 2026-12-15 手感批：**抬升不再由 `:hover` 驱动**。`:hover` 的命中判定跟着 transform 走——
+ * 牌一抬起来就把指针甩在下面，悬停立刻断、牌落回、指针又被盖住，于是贴边时自己抖成一片。
+ * 现在抬升由一个 JS 收着的 `.hover-lift` 类给（`interaction.js:cardHoverSync`），判据是
+ * 指针有没有出**静态矩形**（外扩 6px），抬起来也不会掉。视觉参数一个字没改。
+ */
+#table-shell .card.face.hover-lift:not(.dis):not(.static):not(.sel) {
+  transform: translateY(-5px);
+  box-shadow: 0 7px 16px rgba(40, 30, 20, .26);
+  filter: brightness(1.03) saturate(1.04);
+}
 #table-shell .card.face:hover:not(.dis):not(.static) {
-  transform: translateY(-3px);
   box-shadow: 0 7px 16px rgba(40, 30, 20, .26);
   filter: brightness(1.03) saturate(1.04);
 }
@@ -1107,8 +1117,13 @@
   pointer-events: none;
   z-index: 5;
 }
+#table-shell .card.face.is-pickable.hover-lift:not(.dis):not(.sel) {
+  box-shadow:
+    0 0 0 2px var(--bui-cinnabar),
+    0 0 calc(18 * var(--dsu)) rgba(156, 43, 27, .42),
+    0 8px 16px rgba(40, 30, 20, .24);
+}
 #table-shell .card.face.is-pickable:hover:not(.dis) {
-  transform: translateY(-5px);
   box-shadow:
     0 0 0 2px var(--bui-cinnabar),
     0 0 calc(18 * var(--dsu)) rgba(156, 43, 27, .42),

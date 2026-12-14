@@ -1256,19 +1256,42 @@ function applyView(body) {
   // 票 07：首步同样过暂停门（与 `stepPlayback` 收尾同一个出口）。用户的口径是"3、4+ 伤害档
   // 动画**演出期间**游戏事件处理暂停"——窗口是整个演出寿命，不是"产生它的那一批记录"：
   // 上一批的演出还挂着近 2s 尾巴时（`finishPlayback` 之后轮询立刻送来新记录）新批照样要等。
-  schedulePlaybackStep(state.eventDelayMs);
+  // 2026-12-14 手感批（B）：首步**不再空等一个基准步长**。旧口径是"回包之后再等
+  // `eventDelayMs`（缺省 100ms）才出现第一条记录"，这 100ms 里牌子一个都不动、键也不亮，
+  // 是"点了半天没反应"的第一段。首步排 0：本帧画完、下一个任务就演第一条。
+  // 票 07 的暂停门不变（仍走 `schedulePlaybackStep`，唤醒时照样问"该不该冻住"）。
+  schedulePlaybackStep(0);
 }
 
-/** U4-02（spec D7 / D8）：一条记录占用的回放步长 = `base + dur(记录) × (base / 100)`。
+/** U4-02（spec D7 / D8）：一条记录占用的回放步长 = `base + 飞行时长`。
  *
  * **纯函数**：`base` 由调用方给（缺省读当前档位），不读时钟、不改 `state.eventDelayMs`
  * ——原型在播放里改档位是 bug，档位只由按钮 / `anim.ini` 的初始档决定。
  * `dur` 来自 `anim.js:durationOf`（没有动画 / 不飞 / 未登记 = 0），故阶段 / 回合飘字这类
- * 非阻塞记录只吃 `base`；`base` 同时是下限与动画缩放因子（50ms 档 0.5×、300ms 档 3×）。
+ * 非阻塞记录只吃 `base`（票 02 口径；2026-12-14 手感批起它们只吃 `beat_min_ms`）。
+ * `base` 同时是飞行时长的缩放因子（50ms 档 0.5×、300ms 档 3×）。
  * 回放页不接飞行层（D15），仍只用 `state.eventDelayMs`。
+ *
+ * 2026-12-14 手感批（B+C）改了两处，**结构没变**（仍是一条接一条、顺序不变）：
+ * 1. 飞行时长过 `animFlightClampMs` 同一个钳口——与 `animLaunchFlight` 的 WAAPI 时长同源，
+ *    否则低档会"动画没播完就轮到下一条"；
+ * 2. 没有飞行的记录不再吃满 `base`，只吃 `beat_min_ms`（一帧）。
  */
 function delayOf(record, base = state.eventDelayMs) {
-  return Math.round(base + durationOf(record) * base / 100);
+  const raw = durationOf(record) * base / 100;
+  const flight = typeof animFlightClampMs === "function" ? animFlightClampMs(raw) : raw;
+  if (!(flight > 0)) return Math.round(Math.min(base, beatMinMs()));
+  return Math.round(base + flight);
+}
+
+/** 无飞行记录的垫料上限（`anim.ini` 的 `beat_min_ms`，缺省 16 = 一帧 @60Hz）。
+ *
+ * 与 `holdRate` 同姿态：**调用时**才解析（`anim.ini` 异步载入），钳在读者侧；
+ * 设成很大的值就等于退回旧口径（每条吃满 base）。
+ */
+function beatMinMs() {
+  const raw = typeof animTiming === "function" ? Number(animTiming("beat_min_ms")) : Number.NaN;
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(1000, raw) : 16;
 }
 
 /* ---------------------------------- 回放暂停（damage-fx-natures 票 07） */

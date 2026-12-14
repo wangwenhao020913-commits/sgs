@@ -517,6 +517,10 @@ function renderTable() {
   // ink-table-skin 票 03：座位节点在本次重建里可能被换掉，而墨层的 canvas 不跟着重建。
   // 牌挪了 / 换座 / 阵亡重建 ⇒ 这一场直接作废（不追着牌跑），照 chainFxSync / deathFxSync 的先例。
   if (typeof skillInkFxSync === "function") skillInkFxSync();
+  // 2026-12-15 手感批：整桌重建会把手牌 / 舞台的卡面节点全换掉，抬起来的那张也会被换——
+  // 重绘后按指针的**旧位置**重新判一次（`interaction.js:cardHoverRefresh`），否则 2 秒一次的
+  // 空转重绘会让鼠标底下的牌"闪回原位再抬起"，看起来就是它自己在上下浮动。
+  if (typeof cardHoverRefresh === "function") cardHoverRefresh();
 }
 
 
