@@ -87,6 +87,7 @@ from .catalog import (
     BadgeKind,
     Hook,
     SkillDef,
+    SkillInstance,
     instance_key,
     mark_skill_used_this_turn,
     resolve_instances,
@@ -105,6 +106,8 @@ __all__ = [
     "ZHENXI_DISCARD",
     "ZHENXI_MOVE",
     "ZHENXI_OPTIONS",
+    "jijiang_mou_pending_seats",
+    "jijiang_mou_pending_seats_of",
     "mou_gong_zhi_skill_definitions",
     "zhangwu_colours",
     "zhangwu_recipients",
@@ -692,7 +695,27 @@ _JIJIANG_MOU_DONE_KEY = "jijiang_mou:done"
 
 def jijiang_mou_pending_seats(state: GameState, owner: int) -> frozenset[int]:
     """``owner`` 的【激将】已经欠下、还没兑现的"跳过出牌阶段"座位集合（投影的标签读它）。"""
-    key = _jijiang_mou_state_key(state, owner)
+    return _jijiang_mou_skip_seats(state, _jijiang_mou_state_key(state, owner))
+
+
+def jijiang_mou_pending_seats_of(
+    state: GameState, instance: SkillInstance
+) -> frozenset[int]:
+    """同一个位段的读口，**实例由调用方解析好**（整桌一次的那档构造器用）。
+
+    与 :func:`jijiang_mou_pending_seats` 逐位同判据，差别只在"实例从哪儿来"：那条按
+    ``owner`` 现解析一遍全桌，这条直接吃调用方已经拿到的 :class:`SkillInstance`
+    （``resolve_instances`` 给的存活实例，按内容键缓存但仍要构造键 + 走派生层）。
+
+    为什么需要它：座位标签**每个采样**都要画，一次采样里"每个座位问一遍、每个候选持有者
+    再各解析一遍全桌"是 8 × 8 = 64 次解析（8 人局实测 66 次/采样）。整桌一次的那档
+    （``BadgeScope.TABLE``）把持有点一次找齐，于是这里每次采样只剩一次 ``instance_key``。
+    """
+    return _jijiang_mou_skip_seats(state, instance_key(instance))
+
+
+def _jijiang_mou_skip_seats(state: GameState, key: str | None) -> frozenset[int]:
+    """位段读口（唯一实现）：``key is None``（实例不在解析里）⇒ 空集。"""
     if key is None:
         return frozenset()
     flags = int(state.skill_state.get(key, 0)) >> _JIJIANG_MOU_SKIP_SHIFT

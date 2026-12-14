@@ -13382,6 +13382,104 @@ def test_the_standard_tieqi_leaves_no_badge() -> None:
     )
 
 
+def test_the_jijiang_skip_badge_is_drawn_on_the_target_seats_in_one_lookup(
+    monkeypatch,
+) -> None:
+    """谋刘备【激将】的「跳过出牌阶段」标签：画在**被令的座位**上，整桌一次查完。
+
+    四条口径（skill-display 票 03 的 ``BadgeScope.TABLE``；标签本身是 mou-gong-zhi 票 01 /
+    用户 Q9 要的组件）：
+
+    - **落座位 = 被令者**：位段落在座位 1 / 3 ⇒ 只有这两块武将块带
+      ``{"tag": "skip_play_phase", "label": "跳过出牌阶段"}``；谋刘备（座位 0，持有者）
+      自己没有——登记成 ``SELF`` 会把标签挪到刘备头上，被令的角色反而看不见。
+    - **判据 = 技能位段**（真写口 ``jijiang_mou_mark_skip`` 写技能侧 ``skill_state``，
+      投影只取不判、不按技能名猜）。
+    - **整桌一次**：一次 ``_badge_tags`` 里 ``resolve_instances`` 的调用次数与"欠几个座位"
+      无关。旧写法登记成 ``ANY_SEAT`` + 构造器内"每座位再遍历所有候选持有者"，8 人局每次
+      采样 8 × 8 = 64 次全桌解析——本局没人拥有【激将】时那 64 次也是全空转（实机 8 人局
+      实测 66 次/采样，占一次采样解析数的 97%）。
+    - **没有持有者 / 失去技能 ⇒ 一条不画**：无持有者时仍是同一次解析、整桌空表；失去
+      【激将】后实例不在解析里 ⇒ 位段还在也不画（与旧实现的 ANY_SEAT 同位段同结果）。
+    """
+    from types import SimpleNamespace
+
+    import sgs.skills.hero_mou_gong_zhi as jijiang_module
+
+    from sgs.skills import CATALOG, JIJIANG_MOU, BadgeKind, BadgeScope
+    from sgs.skills.hero_mou_gong_zhi import jijiang_mou_mark_skip
+
+    from sgs_web import projection
+
+    assert CATALOG[JIJIANG_MOU].badge is BadgeKind.WINDOW, (
+        "谋刘备【激将】没有声明座位常驻标签（声明面缺 ⇒ 登记表闭集审计也会红）"
+    )
+    assert projection.BADGE_PROVIDERS[JIJIANG_MOU][0][0] is BadgeScope.TABLE, (
+        "欠账位段一次就能读出整桌目标 ⇒ 登记成整桌一次的 TABLE，"
+        "不是每座位问一遍的 ANY_SEAT（8 人局每采样 64 次全桌解析）"
+    )
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hero="mou_liubei", identity=Identity.LORD),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+    )
+    engine = Engine.from_state(state, seed=1)
+    session = SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+
+    tag = {"tag": "skip_play_phase", "label": "跳过出牌阶段"}
+
+    def hero_tags(seat: int) -> list[dict]:
+        return projection.visible_snapshot(session)["players"][seat]["hero_tags"]
+
+    # 计数：投影侧和技能侧（`jijiang_mou_pending_seats` 的老读口）都打上桩——
+    # 任何一侧退回"按座位 / 按候选持有者现解析"都会被这里看见。
+    real = projection.resolve_instances
+    calls: list[int] = []
+
+    def counting_resolve(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(projection, "resolve_instances", counting_resolve)
+    monkeypatch.setattr(jijiang_module, "resolve_instances", counting_resolve)
+
+    def badge_calls() -> int:
+        calls.clear()
+        projection._badge_tags(state)
+        return len(calls)
+
+    assert [seat for seat in range(8) if hero_tags(seat)] == [], (
+        "没有欠账 ⇒ 整桌一条标签都不画"
+    )
+    no_pending = badge_calls()
+    assert no_pending <= 3, (
+        f"8 人局一次采样只解析 {no_pending} 遍实例（整桌那一次 + 章武两条 SELF 读数），"
+        "旧写法是 8 座位 × 8 候选持有者 = 64 遍"
+    )
+
+    jijiang_mou_mark_skip(state, 0, 1)
+    jijiang_mou_mark_skip(state, 0, 3)
+    assert [seat for seat in range(8) if tag in hero_tags(seat)] == [1, 3], (
+        "标签画在被令的那两个座位上；持有者（座位 0）自己没有"
+    )
+    assert badge_calls() == no_pending, "欠几个座位都不改变实例解析次数（整桌一次）"
+
+    engine.state.player(0).lost_skills.append(JIJIANG_MOU)
+    assert [seat for seat in range(8) if tag in hero_tags(seat)] == [], (
+        "失去【激将】⇒ 实例不在解析里 ⇒ 位段还在也不画"
+    )
+
+
 def test_the_tieqi_badge_is_shared_with_yijue_by_condition_only() -> None:
     """「铁骑」与「义绝」各按**自己的 skill id** 判，不共用"任意失效记录"（票 09 §4 ⚠️）。
 

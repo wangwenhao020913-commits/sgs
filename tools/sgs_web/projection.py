@@ -25,7 +25,7 @@ import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, TypeAlias, cast
 
 from sgs.data import (
     CardTagType,
@@ -65,7 +65,7 @@ from sgs.skills import (
     WANGYUANJI_WEIMU,
     XIEZHI,
     ZHANGWU,
-    jijiang_mou_pending_seats,
+    jijiang_mou_pending_seats_of,
     mo_shiwei_progress,
     qianchong_chosen_type,
     shangjian_lost_count,
@@ -1902,19 +1902,32 @@ def seat_borrowed_hand(
     return entries or None
 
 
-def _jijiang_mou_skip_badge(state: Any, seat: int) -> dict[str, Any] | None:
-    """谋刘备【激将】选项 2 的座位标签：这个座位**欠着一次出牌阶段跳过**（用户 Q9 要组件）。
+def _jijiang_mou_skip_badges(
+    state: Any, instances: Iterable[Any]
+) -> dict[int, dict[str, Any]]:
+    """谋刘备【激将】选项 2 的座位标签（**整桌一次**）：哪些座位欠着一次出牌阶段跳过。
 
-    判据一字不改地取技能侧的座位位段（:func:`~sgs.skills.hero_mou_gong_zhi.jijiang_mou_pending_seats`），
+    用户 Q9 要的组件，画在**被令的那个座位**上（不在刘备自己头上）。判据一字不改地取技能
+    侧的座位位段（:func:`~sgs.skills.hero_mou_gong_zhi.jijiang_mou_pending_seats_of`），
     投影不按技能名猜、也不自己存一份。**载荷只有** ``{"tag": "skip_play_phase",
-    "label": "跳过出牌阶段"}``（布尔类状态只写一句话，不带 ``parts``）；没有欠账 ⇒ ``None``
-    ⇒ 整条不画。``ANY_SEAT`` 档没有实例闸，故"谋刘备失去激将"时位段随 `skill_state` 键一起
-    消失（`prune_skill_state`）。
+    "label": "跳过出牌阶段"}``（布尔类状态只写一句话，不带 ``parts``）；没有欠账 ⇒ 空表
+    ⇒ 一条不画。
+
+    这一档叫 ``BadgeScope.TABLE``，因为它回答的是**整桌的一个问句**（"哪些座位欠着"），
+    而不是每座位一个问句：``instances`` 由 :func:`_badge_tags` 已经解析好（每个存活持有者
+    一条），所以每次采样只读一遍位段、只算一遍 ``instance_key``。旧写法是 ``ANY_SEAT`` +
+    构造器里"遍历全部座位各问一次"——8 座位 × 8 候选持有者 = 每采样 64 次全桌实例解析，
+    哪怕本局根本没人拥有【激将】（8 人局实测 66 次/采样，占一次采样解析数的 97%）。
+
+    **不能改成 ``SELF``**：那档把标签画在**持有者自己**的座位上，被令的角色就看不见它了；
+    位段是唯一判据，持有者只是"从谁身上读位段"。同一个座位被两个持有者各欠一次也仍然只画
+    一条（``setdefault``：标签是布尔事实，不是计数）。
     """
-    for player in state.players:
-        if seat in jijiang_mou_pending_seats(state, int(player.seat)):
-            return {"tag": "skip_play_phase", "label": "跳过出牌阶段"}
-    return None
+    out: dict[int, dict[str, Any]] = {}
+    for instance in instances:
+        for seat in jijiang_mou_pending_seats_of(state, instance):
+            out.setdefault(int(seat), {"tag": "skip_play_phase", "label": "跳过出牌阶段"})
+    return out
 
 
 _ZHANGWU_COLOUR_LABELS = {"black": "黑", "red": "红"}
@@ -2738,8 +2751,15 @@ def _mo_weiqing_club_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "weiqing_club", "label": "维清：♣无限"}
 
 
+BadgeBuilder: TypeAlias = Callable[[Any, int], dict[str, Any] | None]
+"""``SELF`` / ``ANY_SEAT`` 档的构造器：``(state, seat) -> payload | None``。"""
+
+TableBadgeBuilder: TypeAlias = Callable[[Any, tuple[Any, ...]], dict[int, dict[str, Any]]]
+"""``TABLE`` 档的构造器：``(state, 本技能的存活实例) -> {seat: payload}``（空表 = 不画）。"""
+
 BADGE_PROVIDERS: Mapping[
-    str, tuple[tuple[BadgeScope, Callable[[Any, int], dict[str, Any] | None]], ...]
+    str,
+    tuple[tuple[BadgeScope, BadgeBuilder | TableBadgeBuilder], ...],
 ] = MappingProxyType(
     {
         # 标准 / 界【裸衣】两版是**同一种事实的两种字段**（作用域不同）⇒ 同一个构造器。
@@ -2789,9 +2809,10 @@ BADGE_PROVIDERS: Mapping[
         # 【雄乱】"生效期间画在**目标**身上"（spec §5 第 07 行 / Q8 / Q12a）⇒ ``ANY_SEAT``：
         # 每个座位各问一次，"生效中"由构造器自己从禁令来源判（这一档没有实例闸）。
         # 谋攻篇-知包·谋刘备【激将】（mou-gong-zhi-mouliubei 票 01）：**欠一次跳过**画在
-        # 被令的那个座位上（用户 Q9 点名要组件）。判据 = 激将实例的 `skill_state` 座位位段，
-        # 构造器按"每个持有者"各查一次（`ANY_SEAT`：投影只取不判）。
-        JIJIANG_MOU: ((BadgeScope.ANY_SEAT, _jijiang_mou_skip_badge),),
+        # 被令的那个座位上（用户 Q9 点名要组件）。判据 = 激将实例的 `skill_state` 座位位段
+        # ⇒**整桌的一个问句**（`TABLE`：一次读遍位段、得出全部目标座位）。旧写法登记成
+        # `ANY_SEAT`、构造器里"遍历全部座位各问一次"，8 人局每采样 64 次全桌实例解析。
+        JIJIANG_MOU: ((BadgeScope.TABLE, _jijiang_mou_skip_badges),),
         # 谋攻篇-知包·谋刘备【章武】（mou-gong-zhi-mouliubei 票 03 / 用户 Q7ⓐ）：**两张**自己座位
         # 上的标签——「出【杀】次数永久+N」（N = 0 不画）与「章武：<色>手牌→<雷/火>【杀】」
         # （一个颜色都没选过不画）。`SELF` 档的实例闸兜住"失去章武"。
@@ -2887,6 +2908,8 @@ kind 一条构造器），标签登记表按 **skill id** 索引（与 ``catalog
 构造器签名 ``(state, seat) -> dict | None``：``state`` = ``GameState``、``seat`` = 要画的
 **座位**。返回 ``{"tag", "label"}``（需要逐段上色时才带 ``parts``；``label`` 恒为纯文本），
 ``None`` = 这条标签此刻不画（fail-closed：值不存在就整条不出现，不画空壳）。
+``BadgeScope.TABLE`` 档的签名不同：``(state, 本技能的存活实例) -> {seat: payload}``——
+一次算出整桌的目标座位（:data:`TableBadgeBuilder`）。
 
 ``BadgeScope`` 决定**问谁**（见 :func:`_badge_tags`）；``tests/test_web.py`` 按闭集核
 "键集 == 所有 ``SkillDef.badge is not None`` 的 skill id"——漏登与幽灵登记都判红。
@@ -2902,24 +2925,37 @@ def _badge_tags(state: Any) -> dict[int, list[dict[str, Any]]]:
       调构造器（缺省 ``include_suppressed=False``）。这道**实例闸**是"技能失效 / 失去 ⇒
       标签自动不画"的唯一判据，也是 06 票【父荫】要的"有效"判据——**不**按技能 id 猜。
     - ``ANY_SEAT``：对每个座位各调一次（【雄乱】/【义绝】/【铁骑】画在目标身上），画不画由
-      构造器自己读引擎既有读口决定。
+      构造器自己读引擎既有读口决定（这一档**不能**按"有没有持有者"整档跳过：【断肠】的标签
+      落在击杀者身上，而它的持有者此时已经阵亡、实例早就不在解析里）。
+    - ``TABLE``：**整桌一次**：把本技能的存活实例（上面那一份解析结果里按 skill id 切出来）
+      整个交给构造器，构造器返回 ``{seat: payload}``。用于"一次查询就能得出全部目标座位"的
+      判据（【激将】的带座号位段）；写成 ``ANY_SEAT`` 就是每座位重查一遍全桌，8 人局每次
+      采样 64 次实例解析（见 `BadgeScope.TABLE` 的文档）。
 
-    ``resolve_instances`` 每次快照只解析一次（调用方在座位环之前调本函数），不按座位重解。
+    ``resolve_instances`` 每次快照只解析一次（三个档共用这一份，``SELF`` 的实例闸与
+    ``TABLE`` 的输入是同一份结果）。
 
     值形状 = ``座位号 → [{"tag", "label", "parts"?}, …]``；顺序 = 登记表的迭代序（同一座位
     有多条标签时次序稳定）。
     """
-    held = {
-        (instance.owner, instance.skill_id) for instance in resolve_instances(state)
-    }
+    resolved = resolve_instances(state)
+    held = {(instance.owner, instance.skill_id) for instance in resolved}
     out: dict[int, list[dict[str, Any]]] = {}
     for skill_id, specs in BADGE_PROVIDERS.items():
         for scope, builder in specs:
+            if scope is BadgeScope.TABLE:
+                instances = tuple(
+                    instance for instance in resolved if instance.skill_id == skill_id
+                )
+                table = cast(TableBadgeBuilder, builder)(state, instances)
+                for seat, payload in table.items():
+                    out.setdefault(int(seat), []).append(payload)
+                continue
             for player in state.players:
                 seat = int(player.seat)
                 if scope is BadgeScope.SELF and (seat, skill_id) not in held:
                     continue
-                payload = builder(state, seat)
+                payload = cast(BadgeBuilder, builder)(state, seat)
                 if payload is None:
                     continue
                 out.setdefault(seat, []).append(payload)

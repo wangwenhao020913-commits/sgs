@@ -231,6 +231,7 @@ from .hero_mou_gong_zhi import (
     JIJIANG_MOU,
     ZHANGWU,
     jijiang_mou_pending_seats,
+    jijiang_mou_pending_seats_of,
     zhangwu_colours,
     zhangwu_slash_count,
 )
@@ -485,6 +486,7 @@ __all__ = (
     "JIJIANG_MOU",
     "ZHANGWU",
     "jijiang_mou_pending_seats",
+    "jijiang_mou_pending_seats_of",
     "zhangwu_colours",
     "zhangwu_slash_count",
     "ACTIVATIONS",

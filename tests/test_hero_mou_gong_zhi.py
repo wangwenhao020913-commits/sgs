@@ -502,6 +502,7 @@ from sgs.skills.hero_mou_gong_zhi import (  # noqa: E402
     jijiang_mou_ally_pool,
     jijiang_mou_mark_skip,
     jijiang_mou_pending_seats,
+    jijiang_mou_pending_seats_of,
 )
 
 LIUBEI = "mou_liubei"
@@ -610,6 +611,31 @@ def test_jijiang_skip_is_recorded_on_the_skill_and_cleared_when_consumed() -> No
     _jijiang_mou_clear_skip(state, 0, 1)
     assert jijiang_mou_pending_seats(state, 0) == frozenset()
     assert JIJIANG_MOU_SKIP == "jijiang_mou:skip"
+
+
+def test_jijiang_pending_seats_of_reads_the_same_bits_from_a_resolved_instance() -> None:
+    """实例读口 = 按 owner 读口的同一份判据（整桌一次的标签用它，省掉按座位重解全桌）。
+
+    投影的 ``BadgeScope.TABLE`` 档把已解析的实例交进来，故这里钉两件事：**逐位同值**（含
+    空 / 单人 / 多人 / 清账三种状态），以及**同一个实例对象在局面变化后仍然读到新位段**
+    （位段住 `skill_state`、实例只是键的来源，不缓存位值）。
+    """
+    from sgs.skills import resolve_instances
+
+    state = _liubei_board()
+    instance = next(i for i in resolve_instances(state) if i.skill_id == JIJIANG_MOU)
+    assert jijiang_mou_pending_seats_of(state, instance) == frozenset()
+    jijiang_mou_mark_skip(state, 0, 0)
+    jijiang_mou_mark_skip(state, 0, 2)
+    assert jijiang_mou_pending_seats_of(state, instance) == frozenset({0, 2})
+    assert jijiang_mou_pending_seats_of(state, instance) == jijiang_mou_pending_seats(
+        state, 0
+    ), "两个读口逐位同值（投影不另造一份判据）"
+    from sgs.skills.hero_mou_gong_zhi import _jijiang_mou_clear_skip
+
+    _jijiang_mou_clear_skip(state, 0, 0)
+    _jijiang_mou_clear_skip(state, 0, 2)
+    assert jijiang_mou_pending_seats_of(state, instance) == frozenset()
 
 
 def test_mou_liubei_data_registers_three_skills() -> None:
