@@ -822,11 +822,19 @@ def test_the_display_hold_rate_comes_from_anim_ini_and_clamps_at_the_reader() ->
 
     判据走真解析器（`anim.js:animLoadConfig`）与真读者（`session.js:holdRate` /
     `recordHoldMs`），不是对源码做 grep——用户改文件 + 刷新页面即生效，这一条必须能红。
+
+    **磁盘上那个值本身不钉**（用户 2026-11-12 裁定 A：数值可自由改；2026-12-15 因"火攻
+    展示牌有卡顿感"从 1 调到 0.4）：本条只核"读到的就是磁盘上写的那个数"与读者侧钳制。
     """
     probed = _hold_rate_probe()
     default_ini = probed["defaultIni"]
-    assert default_ini["rate"] == 1, f"磁盘 anim.ini 的 hold_rate = 1 必须原样生效：{default_ini}"
-    assert default_ini["hold"] == 2000, f"hold_ms=2000 × 1 = 2000：{default_ini}"
+    disk_rate = float(_ini_entries()["hold_rate"])
+    assert default_ini["rate"] == disk_rate, (
+        f"磁盘 anim.ini 的 hold_rate = {disk_rate} 必须原样生效：{default_ini}"
+    )
+    assert default_ini["hold"] == round(2000 * disk_rate), (
+        f"hold_ms=2000 × {disk_rate} = {round(2000 * disk_rate)}：{default_ini}"
+    )
     assert default_ini["noHold"] == 0 and default_ini["zeroHold"] == 0, (
         f"没有 hold_ms / 0 的记录不进入展示队列：{default_ini}"
     )
