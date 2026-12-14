@@ -355,6 +355,48 @@ function warmSeatVoices(players, localSeat) {
   if (names.length) api.prewarm(names);
 }
 
+/** 这一屏手牌的**内容指纹**：指纹没变就跳过整行重建（2026-12-15 手感批 ②）。
+ *
+ * 用户报障的根：别人每做一个动作，`renderTable` 就把手牌 `innerHTML = ""` 重造一遍，
+ * 鼠标底下那张牌的悬停态、`.sel` 的呼吸、行内滚动位置全部跟着重来——而那些记录大多
+ * **根本没动过自己的手牌**（对手出牌 / 判定 / 伤害）。
+ *
+ * 指纹必须覆盖**所有**影响绘制的输入，宁可多算也不许漏：
+ * - 每张牌自己的显示字段（整份 `card` 走 JSON；转化产物 `form` 另算一份）；
+ * - `cardFace` 的四态与 `note`（置灰 / 选中 / 已选 / 槽位提示都是画在卡面上的）；
+ * - 回放标志（它同时决定 `inactive` 与"不画选择态"）；
+ * - 两个容器**量出来的宽度**（步长与翻页键由它算：窗口缩放时内容不变、版式得变）。
+ *
+ * 指纹存在节点自己的 `dataset` 上，不放 `state`：换局 / 换壳会换掉 `#t-hand` 节点，
+ * 新节点没有指纹 ⇒ 必然重建，不需要额外的作废登记。
+ */
+function handRenderKey(hand, plan, snapshot) {
+  const extra = typeof $ === "function" ? $("t-hand-extra") : null;
+  // 额外手牌区（武将牌上的放置区）画在同一行里，它的内容也算手牌指纹的一部分——
+  // 只比宽度会漏掉"内容换了但宽度没变"的那一档。
+  const self = ((snapshot && snapshot.players) || []).find(
+    (item) => Number(item.seat) === Number(snapshot && snapshot.seat),
+  );
+  const parts = [
+    state.playback ? "P" : "-",
+    String(hand && hand.clientWidth ? hand.clientWidth : 0),
+    String(extra && extra.clientWidth ? extra.clientWidth : 0),
+    JSON.stringify((self && self.hero_zones) || []),
+  ];
+  for (const item of plan) {
+    const face = item.face || {};
+    parts.push([
+      JSON.stringify(item.card),
+      face.selectable ? 1 : 0,
+      face.selected ? 1 : 0,
+      face.picked ? 1 : 0,
+      face.note || "",
+      item.form ? JSON.stringify(item.form) : "",
+    ].join("~"));
+  }
+  return parts.join("|");
+}
+
 function renderTable() {
   const view = tableViewForRender();
   if (!view) return;
@@ -475,41 +517,58 @@ function renderTable() {
   // （`interaction.js` 的 `toggleFocus` / `toggleDiscardPick` 都重绘整表）就跳回最左端，
   // 9 张以上每选一张都要重新翻页。重建前后存 / 取一次，同一问内的重绘不跳位。
   const handScrollLeft = hand.scrollLeft || 0;
-  hand.innerHTML = "";
-  for (const card of snapshot.self_hand) {
+  // 逐张算好这一屏该画什么（**唯一**一处派生：`cardFace` 四态 + 转化产物）。
+  const handPlan = snapshot.self_hand.map((card) => ({
+    card,
     // 置灰 / 选中**只**由 :func:`cardFace` 从"当前询问 + 这张牌"算出（票 14 §D）：
     // 弃牌、技能手选、提供 B、普通手选四条路都在那一个函数里分流，这里不再各写一份。
     // 回放期间不画上一问的选择态（焦点 / 待弃 / 预发动）——它们属于旧询问（D11）。
-    const face = state.playback
+    face: state.playback
       ? { selectable: false, selected: false, picked: false, slotIndex: -1 }
-      : cardFace(pendingNow, card);
+      : cardFace(pendingNow, card),
     // 被**强制转化**的手牌（武神）：画产物牌面（「转」+ 属性色），但身份仍是那张源牌
     // ——`card_id` 覆盖回源牌，点选 / 提交 / 置灰都还按源牌走。
-    const form = state.playback ? null : convertedForm(pendingNow, card.card_id);
-    hand.appendChild(
-      cardChip(
-        form ? { ...form, card_id: card.card_id } : card, face.selected, false, face.selectable,
-        () => activateCard(pendingNow, card, face), face.picked, face.note || "",
-        // hand-stack 票 01 验收修复（用户 2026-12-07 报障）：回放期的手牌是**暂不可操作**
-        // （`inactive`），不是"这张牌不可用"——不画 `.dis`、不挂 `.is-pickable`、不接 click，
-        // 悬停的 z / 抬升照旧。上一版传 `usable: false` 会把整行手牌画成永久置灰。
-        Boolean(state.playback),
-      ),
-    );
+    form: state.playback ? null : convertedForm(pendingNow, card.card_id),
+  }));
+  // 2026-12-15 手感批 ②：**内容没变就不重建手牌**。
+  //
+  // 用户报障：别人每做一个动作，鼠标底下那张牌就"重置再上浮"一次——`renderTable` 把手牌
+  // 整行 `innerHTML = ""`，节点全换，悬停态 / `.sel` 呼吸 / 滚动位置跟着重来。这些记录
+  // 大多**根本没动过自己的手牌**（对手出牌、判定、伤害）。
+  //
+  // 判据放在节点自己身上（`dataset.renderKey`），不放 `state`：换局 / 换壳会换掉 `#t-hand`
+  // 节点，新节点没有 key ⇒ 必然重建，不需要额外的作废登记。
+  const handKey = handRenderKey(hand, handPlan, snapshot);
+  if (hand.dataset.renderKey !== handKey) {
+    hand.dataset.renderKey = handKey;
+    hand.innerHTML = "";
+    for (const item of handPlan) {
+      const { card, face, form } = item;
+      hand.appendChild(
+        cardChip(
+          form ? { ...form, card_id: card.card_id } : card, face.selected, false, face.selectable,
+          () => activateCard(pendingNow, card, face), face.picked, face.note || "",
+          // hand-stack 票 01 验收修复（用户 2026-12-07 报障）：回放期的手牌是**暂不可操作**
+          // （`inactive`），不是"这张牌不可用"——不画 `.dis`、不挂 `.is-pickable`、不接 click，
+          // 悬停的 z / 抬升照旧。上一版传 `usable: false` 会把整行手牌画成永久置灰。
+          Boolean(state.playback),
+        ),
+      );
+    }
+    // 星甘宁票 02：手牌行右侧的**额外手牌区**（手牌等价区的牌，每张带来源标签）。
+    // 渲染必须在两次量宽之前；`renderExtraHand` 自己按有没有牌切 `hidden`。
+    renderExtraHand(view, pendingNow);
+    // 量序**单向**：先额外区（它不依赖手牌区），再手牌区（浏览器排版已经扣掉额外区实宽）。
+    applyExtraHandStack();
+    // 手牌一屏放不下时改成"越叠越密的单行"（票 01）：按**这一份**的张数与**量出来的**
+    // 可用宽重算步长；量不到就退回 CSS 的缺省步长 120（与旧排版一致，绝不叠成一坨）。
+    applyHandStack();
+    // 宽度变过之后再放回滚位：旧值超出新上限时由浏览器夹住（同一问内不跳位）。
+    if (handScrollLeft) hand.scrollLeft = handScrollLeft;
+    // 手牌溢出时两侧的翻页键跟着这一份手牌重算显隐 / 置灰（不占位，见 `.hand-nav`）。
+    syncHandNav();
   }
-  // 星甘宁票 02：手牌行右侧的**额外手牌区**（手牌等价区的牌，每张带来源标签）。
-  // 渲染必须在两次量宽之前；`renderExtraHand` 自己按有没有牌切 `hidden`。
-  renderExtraHand(view, pendingNow);
-  // 量序**单向**：先额外区（它不依赖手牌区），再手牌区（浏览器排版已经扣掉额外区实宽）。
-  applyExtraHandStack();
-  // 手牌一屏放不下时改成"越叠越密的单行"（票 01）：按**这一份**的张数与**量出来的**
-  // 可用宽重算步长；量不到就退回 CSS 的缺省步长 120（与旧排版一致，绝不叠成一坨）。
-  applyHandStack();
-  // 宽度变过之后再放回滚位：旧值超出新上限时由浏览器夹住（同一问内不跳位）。
-  if (handScrollLeft) hand.scrollLeft = handScrollLeft;
   renderSkills(view);
-  // 手牌溢出时两侧的翻页键跟着这一份手牌重算显隐 / 置灰（不占位，见 `.hand-nav`）。
-  syncHandNav();
   // U4-05（D11）：弃牌堆面板开着时，每次提交 / 回放步都从同一份视图重画（关着时 no-op）。
   renderDiscardPanel();
   // 技能外观组件（票 05）：只读检视窗开着时同样按这份视图重画（数据没了就收窗）。
