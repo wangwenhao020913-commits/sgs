@@ -15771,22 +15771,359 @@ def test_the_card_category_sets_match_the_content_pack() -> None:
     )
 
 
-def test_the_record_choice_uses_the_position_window_with_named_rows() -> None:
-    """【维清】② 的「取哪一条记录」（用户 2026-12-19 改口径）：不把牌画成可点的白框。
+_PENDING_OPTION_CARD_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
-    这些记录牌不在牌桌上（牌堆 / 弃牌堆 / 别人的手牌），不能直接点选 ⇒ 开**位置窗口**：
-    窗里是服务端下发的选项行（`3号位 · ♠Q【杀】`：位置 + 牌名）。`option_cards` 判据保留
-    （`modal.js:isWatchChoiceStep` 用它把这一档送进弹窗），但**不再**铺 `revealed` 牌面块。
+/* 【维清】② 选记录：`option_cards` 那一档（每个选项绑一张牌）**只有一条记录时**
+ * 不能掉进「单选项确认」。探针跑真 `options.js`（optionCardChoices / selectionCap）+
+ * 真 `pending.js`（renderKind / isSingleOptionalOption）。
+ *
+ * `renderKind` 路上的外部谓词按形状给桩：这一问是 `SELECT_OPTION`，那几个
+ * `SELECT_CARDS` / 座位 / 激活面判据不会命中；`isChoiceStep` 的桩值 = "没有
+ * option_labels、选项 1 条"（真函数由 modal.js 提供，读数见 `hasServerOptionLabels`）。
+ */
+const context = vm.createContext({
+  console,
+  state: { view: null, preactivation: null, selectedOption: null },
+});
+context.globalThis = context;
+context.isOwnHandSinglePick = () => false;
+context.isOwnZonePick = () => false;
+context.isPublicZonePick = () => false;
+context.isSeatMultiStep = () => false;
+context.isActivationFace = () => false;
+context.isPassivePreativation = () => false;
+context.isChoiceStep = () => false;
+context.preactivationManifest = () => null;
+for (const name of ["options.js", "pending.js"]) {
+  vm.runInContext(readFileSync(`tools/sgs_web/static/${name}`, "utf8"), context, {
+    filename: name,
+  });
+}
+
+const choice = "3号位 · ♠Q【杀】";
+const withCards = {
+  kind: "SELECT_OPTION",
+  actor: 0,
+  seq: 1,
+  options: [choice],
+  revealed: [{ card_id: 7, type: "slash", name: "杀", suit: "spade", rank: 12 }],
+  option_cards: { [choice]: 7 },
+  legal_actions: [
+    { kind: "SelectOption", choice, answers_seq: 0 },
+    { kind: "Pass", answers_seq: 1 },
+  ],
+};
+/* 反证：同样的"1 个选项 + Pass"但没有 option_cards ⇒ 仍是「单选项确认」那一档。 */
+const plain = {
+  kind: "SELECT_OPTION",
+  actor: 0,
+  seq: 2,
+  options: ["确认"],
+  revealed: [],
+  legal_actions: [
+    { kind: "SelectOption", choice: "确认", answers_seq: 0 },
+    { kind: "Pass", answers_seq: 1 },
+  ],
+};
+const read = (payload) => {
+  context.__pending = payload;
+  return vm.runInContext(
+    `({ kind: renderKind(__pending, __pending.legal_actions),
+        single: isSingleOptionalOption(__pending),
+        cards: optionCardChoices(__pending) ? optionCardChoices(__pending).length : 0 })`,
+    context,
+  );
+};
+process.stdout.write(JSON.stringify({ withCards: read(withCards), plain: read(plain) }));
+"""
+
+
+def _pending_option_card_probe() -> dict:
+    """跑真 `options.js` + `pending.js`：一条记录的 `option_cards` 询问落到哪条渲染路径。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "pending_option_card_probe.mjs"
+        probe.write_text(_PENDING_OPTION_CARD_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"pending 选项探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_a_single_record_option_step_still_takes_the_card_face_route() -> None:
+    """用户报障①：**只有 1 张【维清】记录时弹窗里没有牌**。
+
+    `isSingleOptionalOption` 的判据是「恰 1 个 `SelectOption` + 一条 `Pass`」，它对
+    `option_cards` 那一档同样成立；`renderKind` 若先走 `option-confirm`，`renderPending`
+    只会设选中态（不画牌、不画选项按钮）⇒ 弹窗正文空。修法是让"选项绑着牌"这一档
+    先认领成 `options`（`renderOptionButtons` 再去画可点卡面）。
+
+    反证：没有 `option_cards` 的「1 个选项 + Pass」（洛神 / 涯角那一类）仍是
+    `option-confirm`，行为一字不变。
     """
-    source = (STATIC_DIR / "options.js").read_text(encoding="utf-8")
-    body = _strip_js_comments(source)
-    assert "function optionCardChoices(pending)" in body, "判据仍在（弹窗分类用它）"
-    assert "function renderOptionCards(" not in body, "「选项 = 牌面按钮」的渲染已取消"
-    assert "option-card" not in body, "不再有牌面按钮的样式类"
-    render = _js_function(body, "renderOptionButtons")
-    assert "optionCardChoices(pending)" in render, "renderOptionButtons 必须先用这个判据"
-    assert "if (!cardChoices && (pending.revealed || []).length)" in render, (
-        "选项各自绑着牌的那一档不铺 revealed 牌面块（否则仍是白色牌框）"
+    shown = _pending_option_card_probe()
+    assert shown["withCards"]["cards"] == 1, f"前提：这一问确实绑着一张牌：{shown}"
+    assert shown["withCards"]["single"] is True, (
+        f"前提：它同时命中「单选项 + Pass」的形状：{shown}"
+    )
+    assert shown["withCards"]["kind"] == "options", (
+        "只有 1 张记录时也必须走 options（画牌面），不能落进 option-confirm："
+        f"{shown['withCards']}"
+    )
+    assert shown["plain"]["kind"] == "option-confirm", (
+        f"没有 option_cards 的单选项确认不受影响：{shown['plain']}"
+    )
+
+
+_OPTION_CARD_RENDER_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* 【维清】② 的「取哪一条记录」画成**可点卡面**（用户报障：现在是文字选项）。
+ * 跑真 `core.js` + `card-view.js` + `options.js`，DOM 垫片与 `_STAGE_CARD_PROBE` 同一套
+ * （只多存一份事件监听，用来点牌）；`submitAction` / `cancelAction` 等外部入口给读数桩。
+ */
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    className: "",
+    textContent: "",
+    style: {},
+    attrs: {},
+    children: [],
+    listeners: [],
+    classList: {
+      add(...names) {
+        for (const name of names) {
+          if (!el.classList.contains(name)) el.className = `${el.className} ${name}`.trim();
+        }
+      },
+      remove(...names) {
+        el.className = el.className.split(/\s+/)
+          .filter((name) => name && !names.includes(name)).join(" ");
+      },
+      contains(name) { return String(el.className || "").split(/\s+/).includes(name); },
+      toggle(name, on) {
+        if (on) el.classList.add(name);
+        else el.classList.remove(name);
+      },
+    },
+    appendChild(child) { el.children.push(child); child.parentNode = el; return child; },
+    removeChild(child) { el.children = el.children.filter((item) => item !== child); },
+    setAttribute(name, value) { el.attrs[name] = String(value); },
+    getAttribute(name) { return el.attrs[name]; },
+    removeAttribute(name) { delete el.attrs[name]; },
+    addEventListener(type, handler) { el.listeners.push({ type, handler }); },
+    removeEventListener() {},
+  };
+  return el;
+}
+
+const nodes = {
+  "t-options": makeEl("div"),
+  "t-target-hint": makeEl("div"),
+  "btn-cancel": makeEl("button"),
+};
+const context = vm.createContext({
+  console,
+  document: {
+    getElementById: (id) => nodes[id] || null,
+    createElement: makeEl,
+    documentElement: { setAttribute() {} },
+  },
+  location: { search: "" },
+});
+context.globalThis = context;
+context.window = context;
+context.__probe = { submitted: null };
+vm.runInContext(`
+  globalThis.isRightAction = (action) => !!action
+    && (action.kind === "Pass" || action.kind === "EndPhase");
+  globalThis.cancelAction = () => null;
+  globalThis.hasPassAction = (pending) => ((pending && pending.legal_actions) || [])
+    .some((action) => action.kind === "Pass");
+  globalThis.selectionSnapshot = () => null;
+  globalThis.submitAction = async () => { globalThis.__probe.submitted = state.selectedOption; };
+  globalThis.renderPending = () => {};
+  globalThis.DIALOG_KINDS = { choice: "choice", unknown: "unknown" };
+  globalThis.stepDialogKind = () => "choice";
+`, context);
+for (const name of ["core.js", "card-view.js", "options.js"]) {
+  vm.runInContext(readFileSync(`tools/sgs_web/static/${name}`, "utf8"), context, {
+    filename: name,
+  });
+}
+vm.runInContext('state.sessionId = "probe"; state.playback = null;', context);
+
+const card = (id, type, name, suit, rank) => ({
+  card_id: id, type, name, display_name: name, kind: "normal",
+  suit, rank, color: "black", attribute: "普通", description: `【${name}】`,
+});
+const slashChoice = "3号位 · ♠Q【杀】";
+const dismantleChoice = "1号位 · ♣3【过河拆桥】";
+const slash = card(7, "slash", "杀", "spade", 12);
+const dismantle = card(8, "dismantlement", "过河拆桥", "club", 3);
+const twoCards = {
+  kind: "SELECT_OPTION",
+  actor: 0,
+  seq: 1,
+  options: [slashChoice, dismantleChoice],
+  revealed: [slash, dismantle],
+  option_cards: { [slashChoice]: 7, [dismantleChoice]: 8 },
+  legal_actions: [
+    { kind: "SelectOption", choice: slashChoice, answers_seq: 0 },
+    { kind: "SelectOption", choice: dismantleChoice, answers_seq: 1 },
+    { kind: "Pass", answers_seq: 2 },
+  ],
+};
+const oneCard = {
+  kind: "SELECT_OPTION",
+  actor: 0,
+  seq: 2,
+  options: [slashChoice],
+  revealed: [slash],
+  option_cards: { [slashChoice]: 7 },
+  legal_actions: [
+    { kind: "SelectOption", choice: slashChoice, answers_seq: 0 },
+    { kind: "Pass", answers_seq: 1 },
+  ],
+};
+const cardRows = (box) => box.children.filter((node) => node.classList.contains("option-cards"));
+const describe = (pending) => {
+  context.__pending = pending;
+  nodes["t-options"].children = [];
+  nodes["t-target-hint"].children = [];
+  vm.runInContext("renderOptionButtons(__pending)", context);
+  const cards = cardRows(nodes["t-options"]).flatMap((row) => row.children);
+  return {
+    rowCount: cardRows(nodes["t-options"]).length,
+    cards: cards.map((node) => ({
+      option: node.getAttribute("data-option"),
+      cardId: node.getAttribute("data-card-id"),
+      optionCard: node.classList.contains("option-card"),
+    })),
+    optionButtons: nodes["t-options"].children
+      .filter((node) => node.classList.contains("opt")).length,
+    hint: nodes["t-target-hint"].textContent,
+  };
+};
+const many = describe(twoCards);
+const single = describe(oneCard);
+/* 没有 `Pass` 的同一档：提示仍要写「这一步不能放弃」（文案必须跟着候选走）。 */
+const noPass = describe({
+  ...oneCard,
+  seq: 3,
+  legal_actions: [{ kind: "SelectOption", choice: slashChoice, answers_seq: 0 }],
+});
+/* 点第二张卡 = 提交第二个 `SelectOption`（选项 id ≠ 下标，故按候选里那条的下标读）。 */
+context.__pending = twoCards;
+nodes["t-options"].children = [];
+vm.runInContext("renderOptionButtons(__pending)", context);
+const row = cardRows(nodes["t-options"])[0];
+const clickable = row ? row.children[1] : null;
+if (clickable) {
+  const click = clickable.listeners.find((entry) => entry.type === "click");
+  click.handler({ stopPropagation() {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+process.stdout.write(JSON.stringify({
+  many,
+  single,
+  noPass,
+  clicked: context.__probe.submitted,
+  clickedOption: clickable ? clickable.getAttribute("data-option") : null,
+}));
+"""
+
+
+def _option_card_render_probe() -> dict:
+    """跑真 `core.js` + `card-view.js` + `options.js`：`option_cards` 档画成什么、点牌提交什么。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "option_card_render_probe.mjs"
+        probe.write_text(_OPTION_CARD_RENDER_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"选项卡面探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_record_choice_draws_clickable_card_faces() -> None:
+    """用户报障②：【维清】② 的记录选择要**直接点卡牌**（像七星那样），不是文字选项。
+
+    行为读数（真 `renderOptionButtons` 打出的节点树）：
+
+    - `option_cards` 这一档在一个 `.option-cards` 行里画**卡面按钮**（`cardFaceNode`，
+      `option-card` 类、`data-option` = 选项 id、`data-card-id` = 实体牌）；
+    - **不铺**文字选项按钮（`.opt` 个数为 0）——这条正是报障里"现在是选项"；
+    - 1 张记录也画出那 1 张卡（报障①的弹窗空，在渲染侧再钉一遍）；
+    - 点第二张卡 = 提交第二个 `SelectOption`（选项 id 不是下标，读数按候选下标核）。
+    """
+    shown = _option_card_render_probe()
+    assert shown["many"]["rowCount"] == 1, f"两卡：要有一条卡面行：{shown['many']}"
+    assert shown["many"]["optionButtons"] == 0, (
+        f"`option_cards` 档不再铺文字选项按钮：{shown['many']}"
+    )
+    assert [entry["option"] for entry in shown["many"]["cards"]] == [
+        "3号位 · ♠Q【杀】", "1号位 · ♣3【过河拆桥】",
+    ], f"两张卡要按候选原序画出、各绑自己的选项 id：{shown['many']}"
+    assert [entry["cardId"] for entry in shown["many"]["cards"]] == ["7", "8"]
+    assert all(entry["optionCard"] for entry in shown["many"]["cards"]), (
+        f"每张都是可点卡面（option-card）：{shown['many']}"
+    )
+    assert shown["single"]["rowCount"] == 1, f"单卡：同样要画出卡面行：{shown['single']}"
+    assert shown["single"]["optionButtons"] == 0, (
+        f"单卡也不能退回文字选项按钮：{shown['single']}"
+    )
+    assert shown["single"]["cards"] == [
+        {"option": "3号位 · ♠Q【杀】", "cardId": "7", "optionCard": True},
+    ], f"只有 1 张记录时那张牌必须真的画出来：{shown['single']}"
+    assert shown["clicked"] == 1, (
+        f"点第二张卡要提交第二个候选（下标 1）：{shown['clicked']}"
+    )
+    assert shown["clickedOption"] == "1号位 · ♣3【过河拆桥】"
+
+
+def test_the_card_choice_hint_matches_its_pass_button() -> None:
+    """顺手修：卡面档的提示文案要和右端「放弃」用**同一判据**。
+
+    `option_cards` 这一档落在选择型弹窗上：右端「放弃」由 `modal.js:dialogDisablesPass`
+    看候选里有没有 `Pass`。提示却读 `cancelAction(pending)`——它对弹窗表面恒返回
+    `null` ⇒ 明明有「放弃」按钮，提示仍写"这一步不能放弃"（用户本轮确认一并修）。
+    现在读 `hasPassAction(pending)`：有 `Pass` 写「也可以点右端「放弃」」，没有才写
+    "不能放弃"。
+    """
+    shown = _option_card_render_probe()
+    assert "也可以点右端「放弃」" in shown["many"]["hint"], (
+        f"两张记录 + Pass ⇒ 提示要允许放弃：{shown['many']['hint']!r}"
+    )
+    assert "也可以点右端「放弃」" in shown["single"]["hint"], (
+        f"单张记录 + Pass ⇒ 同样允许放弃：{shown['single']['hint']!r}"
+    )
+    assert shown["noPass"]["hint"] == "点一张牌即提交；这一步不能放弃。", (
+        f"没有 Pass ⇒ 才说不能放弃：{shown['noPass']['hint']!r}"
     )
 
 

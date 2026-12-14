@@ -312,9 +312,10 @@ def _weiqing_effect(host: Any, frame: Any, answers: Any) -> Any:
             optional=True,
             revealed=revealed,
             # 每个选项**就是一张牌**（选项 id 仍是那行文本 = 记录的唯一键，牌面由
-            # `option_cards` 绑到选项上）。展示面只作形状判据：前端据此进**位置窗口**、
-            # 画服务端下发的**牌名行**（`3号位 · ♠Q【杀】`），**不**把牌面画成白框按钮
-            # （用户 2026-12-19：这些记录牌不在牌桌上 ⇒ 不能直接点选，开位置窗口）。
+            # `option_cards` 绑到选项上）。前端把牌画成**可点卡面**放进这个选择型弹窗：
+            # 点哪张牌 = 提交那一项，不铺文字选项（用户 2026-12-13 口径；本轮报障重申
+            # "像七星那样直接点卡牌"，只有 1 张记录时也要显示那张牌）。牌面由同一问的
+            # `revealed` 陪同下发（展示事实，不进记录流）。
             option_cards={text: card_id for text, _seat, card_id in entries},
         )
         if host.suspended(answer):

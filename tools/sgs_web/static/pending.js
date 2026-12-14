@@ -514,6 +514,12 @@ function renderKind(pending, actions) {
   if (pending.kind === "SELECT_OPTION" && seatChoices(pending).length > 0) return "seat";
   // 洛神连续判定的亮牌确认（A1）：弹窗显示本张判定牌，同时仍是单选项确认。
   if (isJudgmentRevealOption(pending)) return "judge-reveal";
+  // **选项各自绑着一张牌**（`pending.option_cards`，【维清】② 的「取哪一条记录」）
+  // ⇒ 即使只有一条记录也走 `options`（`renderOptionButtons` 画可点卡面：点哪张 = 提交
+  // 那一项）。必须排在「单选项确认」**之前**：那一档只设选中态、不画牌，弹窗正文会是
+  // 空的（用户报障：维清只有 1 张牌时弹窗内没有牌显示）。判据只读载荷形状；`options.js`
+  // 排在后面加载，合成探针可能只载本文件 ⇒ 缺函数时不认这一档（fail-closed）。
+  if (typeof optionCardChoices === "function" && optionCardChoices(pending)) return "options";
   // 单选项可选确认（B1）：唯一 `SelectOption` + 一条 `Pass` = 「提交 / 放弃」两出口，
   // 不再画那一个选项按钮。判据只看候选形状（选项条数 + Pass），不认技能 id；
   // 涯角 / 界限等既有单选项可选技能自动套同一形态。选择型（`option_labels` / ≥4）

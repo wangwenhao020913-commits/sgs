@@ -146,7 +146,9 @@
   `SELECT_CARDS`（例如别人的隐藏手牌、混合座位 / 区域）由 `modal.js:isSlotPositionPick`
   统一送进 `DIALOG_KINDS.unknown` 的**位置窗口**（按座位 / 区域分组的「?」槽位）——
   「把具体哪一张卡牌绘制到提示区域」这一档被整个取消（`options.js:renderSlots` 的卡牌 chip
-  块已删）；`option_cards`（【维清】②）也改走位置窗口的牌名行，不画牌面按钮。
+  块已删）；`option_cards`（【维清】②）**不**受这一条影响——它是 `SELECT_OPTION`，弹窗
+  正文里把 `revealed` 画成可点卡面（`options.js:renderOptionCards`，点一张 = 提交该项，
+  单张记录也画），不走位置窗口。
 - **正确落点 / 现成样板**：`src/sgs/skills/hero_yan.py:_tiantao_effect` 的选牌面（判定 /
   装备声明座位维、手牌留空走未知区域弹窗）、`src/sgs/skills/hero_shan.py:_bange_club`（来源选自己的牌 ⇒
   `reveal_hand=True`），断言 =

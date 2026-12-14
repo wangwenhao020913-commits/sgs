@@ -122,18 +122,18 @@ function renderJudgmentReveal(pending) {
   renderReveal(pending);
 }
 
-/* ------------------------------- 选项 = 牌面（mo-caozhi 票 01；2026-12-19 改口径）
+/* ------------------------------- 选项 = 牌面（mo-caozhi 票 01）
 
-   【维清】② 的「取哪一条记录」：服务端把 `pending.option_cards`（选项 id → 牌 id）与
-   `pending.revealed`（同一批牌面）一起下发。**牌面不再画成可点的白框**（用户 2026-12-19：
-   "把具体哪一张卡牌绘制到提示区域……不能绘制白色大方框子表示具体哪一张牌"）：这些记录牌
-   不在牌桌上（可能在牌堆 / 弃牌堆 / 别人的手牌），不能直接点选 ⇒ 开**位置窗口**，窗里
-   画的是服务端下发的选项行（`3号位 · ♠Q【杀】`，位置 + 牌名）。
+   【维清】② 的「取哪一条记录」里，选项**就是**一张牌。服务端把
+   `pending.option_cards`（选项 id → 牌 id）与 `pending.revealed`（同一批牌面）一起下发 ⇒
+   界面把牌画成**可点的卡面**（`cardFaceNode`）：点哪张 = 提交那一项，不画一排文字选项
+   （用户 2026-12-13 口径；本轮报障重申：维清弹窗要直接点卡牌，像七星那样）。
 
    判据只读载荷形状：`option_cards` 是**非空对象**、每个键都在 `options` 里、且每个值都能在
    `revealed` 里找到对应的牌。任一条不成立 ⇒ 退回既有渲染（fail-closed：合成载荷 / 旧载荷
    没有这个键，行为一字不变）。两个消费方：`modal.js:isWatchChoiceStep` 用它把这一档送进
-   弹窗；`renderOptionButtons` 用它跳过 `revealed` 的牌面块（那块仍会把牌画成白框）。
+   弹窗（单张记录也进，否则「单选项确认」会把牌吞掉）；`renderOptionButtons` 画卡面。
+   （「提示区不铺卡牌选项」那一条只砍 `SELECT_CARDS` 的卡牌 chip 块，不适用于这个弹窗。）
 */
 function optionCardChoices(pending) {
   if (!pending || pending.kind !== "SELECT_OPTION") return null;
@@ -151,26 +151,68 @@ function optionCardChoices(pending) {
   return out;
 }
 
+/** 把一档"选项 = 牌面"的询问画成**可点的牌**（点一张 = 一次提交）。 */
+function renderOptionCards(pending, entries) {
+  const box = $("t-options");
+  const hint = $("t-target-hint");
+  if (hint) {
+    // 右端「放弃」的显隐看候选里有没有 `Pass`（`modal.js:dialogDisablesPass`）；
+    // 提示必须用同一个载荷判据（`cancelAction` 对弹窗表面恒返回 null，会写成"不能放弃"）。
+    hint.textContent = hasPassAction(pending)
+      ? "点一张牌即提交；也可以点右端「放弃」。"
+      : "点一张牌即提交；这一步不能放弃。";
+  }
+  const row = document.createElement("div");
+  row.className = "cards reveal-cards option-cards";
+  row.classList.add("cards", "reveal-cards", "option-cards");
+  const actions = pending.legal_actions || [];
+  for (const { choice, card } of entries) {
+    const index = actions.findIndex(
+      (action) => action.kind === "SelectOption"
+        && action.choice === choice
+        && !isRightAction(action),
+    );
+    // 提交入口与文字按钮**同一个**（`submitDialogChoice`）：置灰 / 回放 / 忙态三条判据都在它里面。
+    const node = cardFaceNode(card, index >= 0
+      ? { onClick: () => submitDialogChoice(pending, index, node) }
+      : { static: true });
+    node.classList.add("option-card");
+    if (index < 0) node.classList.add("dis");
+    node.setAttribute("data-option", choice);
+    if (index < 0) node.setAttribute("aria-disabled", "true");
+    row.appendChild(node);
+  }
+  box.appendChild(row);
+}
+
 function renderOptionButtons(pending) {
   const box = $("t-options");
   // 票 01（自制包·韬·刘备【义起】）：这一问带着**观看授予**（`revealed`）——先把牌面画在
   // 按钮上面（只读、仅自己可见），再摆 3 个类型按钮。与洛神"亮牌 + 单选项确认"共用同一个
   // 容器（`#t-options`，随后整体搬进弹窗正文）。
-  // 选项各自绑着一张牌（`option_cards`）⇒ 这些牌不在牌桌上 ⇒ 走位置窗口的**文字选项行**：
-  // 不画 reveal 牌面块、也不再把牌画成可点的白框（用户 2026-12-19 口径）。
+  // 【维清】②：选项**各自绑着一张牌**（`pending.option_cards` = 选项 id → 牌 id）⇒
+  // 只画卡面、不画文字按钮：点哪张牌 = 提交那一项（单张记录也走这里，见
+  // `pending.js:renderKind` 的 `options` 认领）。
   const cardChoices = optionCardChoices(pending);
-  if (!cardChoices && (pending.revealed || []).length) {
+  if (cardChoices) {
+    renderOptionCards(pending, cardChoices);
+  } else if ((pending.revealed || []).length) {
     renderReveal(pending, { interactive: false, promptHint: false });
+  }
+  if (cardChoices) {
+    $("btn-cancel").disabled = !cancelAction(pending);
+    return;
   }
   const dialog = stepDialogKind(pending) === DIALOG_KINDS.choice;
   if (dialog) box.classList.add("suit-options");
   if (dialog) {
     const hint = $("t-target-hint");
     // 弹窗文案与**这一步可不可以放弃**一致（bug-batch-2026q5 票 05）：候选里有 `Pass` 时
-    // 右端「放弃」是活的（`cancelAction` 与它同源），固定写"不能放弃"会说假话——界【仁德】
+    // 右端「放弃」是活的（`modal.js:dialogDisablesPass` 与它同源）。不能拿 `cancelAction`
+    // 来判右端：它对弹窗表面恒返回 null，会把可放弃的一档也写成"不能放弃"——界【仁德】
     // 的"视为使用哪一张基本牌"就是**可以**放弃的那一档（≥4 项时会翻成这个弹窗）。
     if (hint) {
-      hint.textContent = cancelAction(pending)
+      hint.textContent = hasPassAction(pending)
         ? "点一个选项即提交；也可以点右端「放弃」。"
         : "点一个选项即提交；这一步不能放弃。";
     }
