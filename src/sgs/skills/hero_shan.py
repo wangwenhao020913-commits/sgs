@@ -516,10 +516,20 @@ _HUNZI_GRANTS: dict[str, tuple[str, str]] = {
 
 
 def _running_skill(frame: Any, fallback: str) -> str:
-    """这一问跑的是哪条技能：**主动技的帧**写 ``skill_id``，**被动技的帧**只有
-    ``running_skill``（派发环的既有口径）⇒ 两处都读，缺省用标版那条。
+    """这一问跑的是哪条技能：**``running_skill`` 先读**，``skill_id`` 其次，缺省用标版那条。
+
+    两个键同时在、值又不同时，**当前跑的那条是 ``running_skill``**（派发环在回调前写入、
+    返回时还原）：主动技的 SKILL 帧写 ``skill_id``（承载技），而**被动钩子跑在别人的 SKILL
+    帧里**时两键并存。读序的既有口径 = `flow.py:_flow_option_id` 票 05 的修正（同一条
+    复盘：旧读序会让"被动钩子跑在承载技帧里"的询问记在承载技名下）。
+
+    jie-shan-batch 票 04 的报障（界华佗【除疠】弃置邓艾的牌触发【屯田】）：旧读序先读
+    ``skill_id`` ⇒ 屯田把 ``hero.jie_huatuo.chuli`` 当成自己的 id 传给
+    ``open_skill_judgment`` / ``place_on_hero_card`` ⇒ ``ValueError``（不是 PlacementDecl
+    的放置技）。改成 ``running_skill`` 先读后：标 / 界【屯田】【凿险】【志继】【魂姿】在
+    承载帧里拿到的仍是自己的 id；没有 ``running_skill`` 的帧（阶段体帧 / 觉醒帧）行为不变。
     """
-    return str(frame.data.get("skill_id") or frame.data.get(RUNNING_SKILL_KEY) or fallback)
+    return str(frame.data.get(RUNNING_SKILL_KEY) or frame.data.get("skill_id") or fallback)
 
 
 def _hunzi_condition_for(skill_id: str):

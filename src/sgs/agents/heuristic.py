@@ -3180,6 +3180,11 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 牌够多，但掉血仍更痛）。
         "fangzhu_draw_flip": 0.2,
         "fangzhu_discard_hp": -0.8,
+        # 界左慈【化身】② 的两项（jie-shan-batch 票 04）：都不读任何字段、都无代价 ——
+        # 「重新进行一次化身」≈ 重挑一条技能（略高）；「移去至多两张换等量新牌」≈ 换手牌
+        # 质量的赌注（略低）。不登记会回落到"未登记选项（保守 0 分）"，两项之间就随机。
+        "huashen_again": 0.6,
+        "huashen_swap": 0.5,
     }
 )
 
@@ -6962,6 +6967,19 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "玩家在弹窗里挑，AI 这里只表示'不参与选择'（没有 是否发动 询问）",
     ),
     "hero.zuoci.xinsheng": (
+        _constant(2.0),
+        "受伤后随机获得一张新的化身牌（② 的候选池变大）：没有代价 ⇒ 恒发动为正",
+    ),
+    # jie-shan-batch 票 04：界限突破-山包·界左慈（化身 B 档 / 新生 C 档）。
+    # 化身同样没有 SKILL_ACTIVATION 询问（① 强制段、② 强制钩子 + 手写选项）；两条常量与
+    # 标版同源，另有两项「选择一项」的选项分登记在 `_OPTION_VALUES`（huashen_again /
+    # huashen_swap），不读任何字段。
+    "hero.jie_zuoci.huashen": (
+        _constant(0.0),
+        "换化身 / 移去化身牌都没有直接牌收益（只改‘视为拥有’的技能、性别 / 势力或化身库）；"
+        "① 强制、② 的候选由玩家在弹窗里挑，AI 这里只表示'不参与选择'（没有 是否发动 询问）",
+    ),
+    "hero.jie_zuoci.xinsheng": (
         _constant(2.0),
         "受伤后随机获得一张新的化身牌（② 的候选池变大）：没有代价 ⇒ 恒发动为正",
     ),

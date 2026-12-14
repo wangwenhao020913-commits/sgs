@@ -118,6 +118,7 @@ from sgs.state import (
     QueryKind,
     Reforge,
     SelectOptionQuery,
+    SelectOptionsQuery,
     WindowCause,
     Zone,
     project,
@@ -3542,8 +3543,14 @@ def _appearance_kind_of_query(query: Query) -> AppearanceKind | None:
 
     因此**不需要引擎**也能判"这条询问是不是自见面"：抹载荷（非持有者那一路）照样跑得动，
     只有**构造**数据时才要 ``state``（化身库住座位状态里，拿不到就 fail-closed）。
+
+    **多选面也认**（jie-shan-batch 票 04；界左慈【化身】② 选项 2 的 `SELECT_OPTIONS`
+    询问里，选项 id 就是化身牌的武将名）：判据同一条（只在上面多认一种询问形状），
+    它负责的只是**抹载荷**那一半——**挂载荷**仍只给单选面（`pending_payload` 里按
+    `isinstance(query, SelectOptionQuery)` 判），否则多选载荷会被塞一份用不上的
+    `appearance`。标版左慈今天没有任何 `SELECT_OPTIONS` 询问 ⇒ 既有载荷零变化。
     """
-    if not isinstance(query, SelectOptionQuery):
+    if not isinstance(query, (SelectOptionQuery, SelectOptionsQuery)):
         return None
     skill_id = getattr(query, "skill_id", None)
     if not skill_id:
@@ -5757,7 +5764,15 @@ def pending_payload(
     # 查看者**时才构造 / 下发。别人收到的是抹过的载荷——连 `option_details` /
     # `option_texts` 一起抹（那些文本是"武将名·技能名"，逐条点名了别人的化身牌）。
     appearance_kind = _appearance_kind_of_query(query)
-    if appearance_kind is not None and not foreign and isinstance(session, Session):
+    # 挂载荷只给**单选面**（jie-shan-batch 票 04：`SELECT_OPTIONS` 也命中
+    # `_appearance_kind_of_query` —— 那是为了**抹载荷**那一半；多选面（界左慈【化身】②
+    # 选项 2 的「移去哪些化身牌」）没有技能行可点，多塞一份 `appearance` 只会误导）。
+    if (
+        appearance_kind is not None
+        and isinstance(query, SelectOptionQuery)
+        and not foreign
+        and isinstance(session, Session)
+    ):
         entry = _appearance_payload(
             session.engine.state,
             int(query.actor),

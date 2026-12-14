@@ -1492,6 +1492,57 @@ def test_the_avatar_appearance_payload_has_a_no_leak_case() -> None:
     assert any(row["text"] for card in cards for row in card["skills"])
 
 
+def test_the_jie_zuoci_avatar_pick_payload_has_a_no_leak_case() -> None:
+    """界左慈【化身】② 选项 2 的多选询问同样自见（jie-shan-batch 票 04）。
+
+    那一问是 ``SELECT_OPTIONS``，``options`` 就是**化身牌的武将名**（中文直接当选项 id
+    ——前端 `optionText` 回落即显示名字）。故非持有者的挂起载荷同样要整份抹掉：
+    `_appearance_kind_of_query` 认 `SELECT_OPTIONS` 这一形状（票 04 的加法），
+    `_mask_private_ask` 把 `options` / `legal_actions` / `candidate_index` / `virtual_index`
+    / `prompt_display` 一起清掉，只留"谁在被问、什么时机"的公开框。
+    """
+    reader = Session(
+        seed=7, ai="random", timeout_seconds=None, player_count=2, my_hero="jie_zuoci"
+    )
+    owner = reader.human_seat
+    query = None
+    for _ in range(60):
+        pending = reader.pending
+        assert pending is not None, "引擎应当停在人类询问上"
+        skill_id = str(getattr(pending, "skill_id", "") or "")
+        if skill_id == "hero.jie_zuoci.huashen:avatar":
+            query = pending
+            break
+        if skill_id == "jie_huashen:choice":
+            action = next(
+                candidate
+                for candidate in pending.legal_actions
+                if candidate.kind == "SelectOption" and candidate.choice == "huashen_swap"
+            )
+        else:
+            action = pending.legal_actions[0]
+        reader.submit_answer(action)
+    assert query is not None, "没有推进到界左慈的「移去化身牌」多选询问"
+    assert str(query.kind) == "SELECT_OPTIONS"
+
+    own = pending_payload(reader)
+    assert "appearance" not in own, "多选面不挂外观组件"
+    names = list(own["options"])
+    assert names, "正向对照：持有者真的收到候选（化身牌显示名）"
+
+    for foreign_viewer in (1 - owner, None):
+        foreign = pending_payload(query, human_seat=foreign_viewer)
+        assert not foreign["options"], "选项就是化身牌名，候选面整份不发"
+        assert not foreign["legal_actions"], "候选同理"
+        assert not foreign["candidate_index"] and not foreign["virtual_index"]
+        assert not foreign.get("prompt_display"), "提示条契约里带着超时默认动作"
+        assert foreign["kind"] == str(query.kind) and foreign["actor"] == query.actor
+        assert foreign["seq"] == query.seq and foreign["prompt"]
+        dumped = json.dumps(foreign, ensure_ascii=False)
+        for name in names:
+            assert name not in dumped, f"化身牌名 {name} 泄露给了非持有者"
+
+
 # ---------------------------------------------------------------------------
 # M7 票 29：PvE（剧本战斗）的载荷同样不泄露，且没有新增 delta 类型
 # ---------------------------------------------------------------------------

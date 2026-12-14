@@ -7286,3 +7286,40 @@ def test_jianchu_ai_activates_and_discards_a_card():
     assert peach in engine.state.discard, (
         "AI 该在【鞬出】的选牌面里真的挑一张（座位 1 只有那张【桃】）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 界限突破-山包·界左慈【化身】（jie-shan-batch 票 04）：AI 该在「选择一项」上真的选一项
+# ---------------------------------------------------------------------------
+
+
+def test_jie_zuoci_ai_answers_the_huashen_choice():
+    """一个 AI 回合：界左慈（座位 0）的【化身】② 问「选择一项」时，AI 该真的选一项。
+
+    两项都无代价（`_OPTION_VALUES` 的 huashen_again 0.6 / huashen_swap 0.5）⇒ AI 不该放弃
+    （Pass 0 分）；缺登记的症状是"与放弃打平 ⇒ 随机"（`heuristic_scoring._OPTION_VALUES`
+    回落"未登记选项（保守 0 分）"）。这里钉的是决策轨迹里**真的出现**那条选项应答。
+    """
+    engine = Engine.new_game(
+        seed=7,
+        rule_config=RuleConfig(player_count=2),
+        pack=PACK,
+        pinned_hero="jie_zuoci",
+        pinned_seat=0,
+        hero_pool=(),
+    )
+    players = [
+        HeuristicPlayer(ai_stream(7, 0)),
+        HeuristicPlayer(ai_stream(7, 1)),
+    ]
+
+    run_turns(engine, players, turns=1)
+
+    choices = [
+        record.action.choice
+        for record in engine.records
+        if record.kind == "action"
+        and getattr(record.action, "kind", None) == "SelectOption"
+        and getattr(record.action, "choice", None) in ("huashen_again", "huashen_swap")
+    ]
+    assert choices, "AI 该在【化身】② 的「选择一项」上真的选一项（不是放弃）"

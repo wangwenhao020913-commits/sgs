@@ -494,6 +494,8 @@ def test_the_standard_table_stays_the_25_and_the_jie_table_is_loaded_separately(
         "jie_dengai",
         # jie-shan-batch 票 03：界姜维（界限突破-山包）进 jie 表，按追加次序排在末位。
         "jie_jiangwei",
+        # jie-shan-batch 票 04：界左慈（界限突破-山包）进 jie 表，按追加次序排在末位。
+        "jie_zuoci",
     ]
     assert {hero.id for hero in standard.heroes}.isdisjoint(
         {hero.id for hero in jie.heroes}
@@ -1133,6 +1135,25 @@ def test_hero_skill_ids_lookup_covers_the_jie_supplement():
         "hero.jie_gongsunzan.yicong",
     )
     assert hero_skill_ids("guanyu") == ("hero.guanyu.wusheng",), "标准版查法一字不变"
+
+
+def test_jie_zuoci_carries_its_true_name_and_the_two_normal_skills():
+    """jie-shan-batch 票 04：界左慈 = 真名 左慈 / `jie-ol` / 群 / 男 / 3 体力 / 两条 NORMAL 技能。"""
+    from sgs.data import Gender, Kingdom, SkillType
+
+    zuoci = load_heroes("jie").by_id("jie_zuoci")
+
+    assert zuoci is not None
+    assert (zuoci.name, zuoci.true_name, zuoci.version) == ("界左慈", "左慈", "jie-ol")
+    assert (zuoci.kingdom, zuoci.gender, zuoci.hp_max) == (Kingdom.QUN, Gender.MALE, 3)
+    assert [(skill.id, skill.name, skill.skill_type) for skill in zuoci.skills] == [
+        ("huashen", "化身", SkillType.NORMAL),
+        ("xinsheng", "新生", SkillType.NORMAL),
+    ]
+    assert hero_skill_ids("jie_zuoci") == (
+        "hero.jie_zuoci.huashen",
+        "hero.jie_zuoci.xinsheng",
+    )
 
 
 def test_the_jie_skill_references_close_against_the_catalog():

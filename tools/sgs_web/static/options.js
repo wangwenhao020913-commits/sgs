@@ -719,6 +719,10 @@ const OPTION_LABELS = Object.freeze({
   "yicong:defense": "直至本轮结束，其他角色计算与你的距离+1，并将牌堆中的X张【闪】置于你的武将牌上",
   "qiaomeng:discard": "弃置其区域里的一张牌并摸一张牌",
   "qiaomeng:charge": "获得3点“蓄力”点",
+  // 界限突破-山包·界左慈【化身】②（jie-shan-batch 票 04）：二选一（另有「放弃」）。
+  // 文案唯一真源是引擎侧 `zuoci.JIE_HUASHEN_OPTION_TEXTS`，这里必须逐字同文。
+  "huashen_again": "重新进行一次“化身”",
+  "huashen_swap": "移去至多两张不为亮出的“化身”牌，然后获得等量的新“化身”牌",
 });
 
 /** 一次性二选一的**配对**：只在候选里出现了同一对的一员时，才把整对画出来。

@@ -1412,9 +1412,10 @@ class Player(BaseModel):
     是**武将牌**，不是游戏牌：不进任何 ``Zone``、不占牌守恒、没有 ``CardRef``。
     由 :meth:`Engine.draw_hero_cards` 抽出（抽到的真名当场进
     :attr:`GameState.drawn_true_names`，本局不再可抽），经
-    :meth:`Engine.gain_avatar_cards` 放进本表；失去【化身】时由
-    :meth:`Engine.clear_avatar_cards` 整批清空并 ``release_drawn_true_name`` 解除禁用
-    （左慈 tips 3 的"清空化身库 + 所有化身牌解除禁用"）。
+    :meth:`Engine.gain_avatar_cards` 放进本表；**移去其中指定的几张**走
+    :meth:`Engine.remove_avatar_cards`（界左慈【化身】② 选项 2，jie-shan-batch 票 04）；
+    失去【化身】时由 :meth:`Engine.clear_avatar_cards` 整批清空并 ``release_drawn_true_name``
+    解除禁用（左慈 tips 3 的"清空化身库 + 所有化身牌解除禁用"）。
 
     **不发 delta、不进记录流**：与 ``drawn_true_names`` 同姿态（武将牌不是牌，没有
     JSON 读者；回放按同一条技能动作重跑即可重建）。**不是** ``resolve_instances`` 的

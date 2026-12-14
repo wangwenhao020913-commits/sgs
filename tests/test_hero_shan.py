@@ -74,6 +74,7 @@ from sgs.state import (
     RespondMode,
     SelectCards,
     SelectOption,
+    SelectOptions,
     UseCard,
     Zone,
     ZoneRef,
@@ -5956,3 +5957,460 @@ def test_jie_jiangwei_guanxing_is_absent_before_awakening() -> None:
         if query.kind == QueryKind.SKILL_ACTIVATION
         and query.skill_id == JIE_GUANXING
     ]
+
+
+# ---------------------------------------------------------------------------
+# 21c. 界左慈（jie-shan-batch 票 04：化身 B 档小改 / 新生 C 档同文对）
+#
+# 牌面（素材盘 `界限突破-山包/界左慈/技能.txt` L12–L17 逐字）：
+#   化身 ①游戏开始时，你随机获得三张武将牌作为“化身”牌，然后你选择其中一张“化身”牌的一个
+#        技能并亮出之，然后你视为拥有此技能，且性别和势力视为与“化身”牌相同。
+#        ②回合开始或结束时，你可以选择一项：1.重新进行一次“化身”；2.移去至多两张不为
+#        亮出的“化身”牌，然后获得等量的新“化身”牌。
+#   新生 当你受到1点伤害后，若你有技能“化身”，你可以随机获得一张新的“化身”牌。
+# ---------------------------------------------------------------------------
+
+JIE_ZUOCI = "jie_zuoci"
+JIE_HUASHEN_ID = "hero.jie_zuoci.huashen"
+JIE_XINSHENG_ID = "hero.jie_zuoci.xinsheng"
+JIE_CHOICE_ID = "jie_huashen:choice"
+JIE_AVATAR_ID = "hero.jie_zuoci.huashen:avatar"
+JIE_AGAIN = zuoci_module.JIE_HUASHEN_OPTION_AGAIN
+JIE_SWAP = zuoci_module.JIE_HUASHEN_OPTION_SWAP
+
+
+class _JieZuociPlayer:
+    """答界左慈的询问：① 选技能、② 选项步 + 分支（选技能 / 多选化身牌）、新生是否发动。"""
+
+    def __init__(
+        self,
+        *,
+        choice: str = JIE_AGAIN,
+        pick: str = "last",
+        swap: int = 1,
+        activate_xinsheng: bool = True,
+    ) -> None:
+        self.choice = choice
+        self.pick = pick
+        self.swap = swap
+        self.activate_xinsheng = activate_xinsheng
+        self.queries: list = []
+        self._fallback = PassPlayer()
+
+    def respond(self, query):
+        sid = str(getattr(query, "skill_id", None) or "")
+        self.queries.append(query)
+        if query.kind == QueryKind.SELECT_OPTION and sid == JIE_CHOICE_ID:
+            if self.choice == "pass":
+                return find_action(query, lambda a: isinstance(a, Pass))
+            return find_action(
+                query,
+                lambda a: isinstance(a, SelectOption) and a.choice == self.choice,
+            )
+        if query.kind == QueryKind.SELECT_OPTION and sid.startswith(JIE_HUASHEN_ID + ":"):
+            if self.pick == "pass":
+                return find_action(query, lambda a: isinstance(a, Pass))
+            options = [a for a in query.legal_actions if isinstance(a, SelectOption)]
+            if self.pick == "first":
+                return options[0]
+            if self.pick == "last":
+                return options[-1]
+            return find_action(
+                query,
+                lambda a: isinstance(a, SelectOption) and a.choice == self.pick,
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS and sid == JIE_AVATAR_ID:
+            candidates = [
+                a for a in query.legal_actions if isinstance(a, SelectOptions)
+            ]
+            return next(a for a in candidates if len(a.choices) == self.swap)
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == JIE_XINSHENG_ID:
+                    if self.activate_xinsheng:
+                        return action
+                    return find_action(query, lambda a: isinstance(a, Pass))
+        return self._fallback.respond(query)
+
+
+def _jie_engine(*, seed: int = 7, seats: int = 2) -> Engine:
+    """真开局（含起始手牌）之后、第一次 ``_step`` 之前：界左慈在 0 号位，其余无武将。"""
+    return Engine.new_game(
+        seed=seed,
+        rule_config=RuleConfig(player_count=seats),
+        pack=PACK,
+        pinned_hero=JIE_ZUOCI,
+        pinned_seat=0,
+        hero_pool=(),
+    )
+
+
+def _jie_start(*, seed: int = 7, player: _JieZuociPlayer | None = None):
+    """跑到第一回合开始前：化身① 已结算完（抽三张 + 选一个技能）。"""
+    engine = _jie_engine(seed=seed)
+    player = player or _JieZuociPlayer()
+    _run(engine, [player, PassPlayer()], lambda e: ran_timing(e, Timing.TURN_BEFORE_START))
+    return engine, player
+
+
+def _jie_turn_start_settled(engine: Engine) -> bool:
+    """跑到准备阶段：回合开始时的化身② 已经问完并结算。"""
+    return ran_timing(engine, Timing.TURN_START) and engine.state.phase is Phase.PREPARE
+
+
+def test_jie_zuoci_draws_three_avatar_cards_at_game_start():
+    engine, player = _jie_start()
+
+    assert len(engine.state.player(0).avatar_cards) == 3, "界版开局抽三张化身牌"
+    assert [
+        getattr(query, "skill_id", "") for query in player.queries
+        if str(getattr(query, "skill_id", "")).startswith(JIE_HUASHEN_ID)
+    ] == [f"{JIE_HUASHEN_ID}:start"], "化身① 只问一次"
+    chosen = engine.state.player(0).granted_skills[-1]
+    assert any(
+        instance.owner == 0 and instance.skill_id == chosen
+        for instance in resolve_instances(engine.state)
+    ), "视为拥有的技能真的产出了实例"
+
+
+def test_jie_zuoci_only_offers_untagged_and_locked_skills():
+    """Q1 甲：可选技能范围沿用标版口径（无标签技能 + 锁定技；限定 / 觉醒 / 主公除外）。"""
+    engine, player = _jie_start()
+    options = [
+        action.choice
+        for action in player.queries[0].legal_actions
+        if isinstance(action, SelectOption)
+    ]
+    assert options
+    for skill_id in options:
+        hero = _hero_of(engine.state, skill_id)
+        assert hero is not None
+        short = skill_id.rsplit(".", 1)[-1]
+        entry = next(item for item in hero.skills if item.id == short)
+        assert entry.granted_by is None, "☆ 技能不在化身牌的技能清单里"
+        assert entry.skill_type.value == "NORMAL", "限定 / 觉醒 / 主公不进化身选项"
+
+
+def test_jie_zuoci_takes_the_identity_of_the_chosen_avatar_card():
+    engine, _player = _jie_start()
+    chosen = engine.state.player(0).granted_skills[-1]
+    hero = _hero_of(engine.state, chosen)
+    assert hero is not None, f"选中的技能 {chosen} 必须来自手里某张化身牌"
+    assert engine.state.player(0).gender == hero.gender
+    assert engine.state.player(0).kingdom == hero.kingdom
+
+
+def test_jie_zuoci_choice_offers_again_and_swap_with_the_exact_labels():
+    """② 的第一问 = 「选择一项」：两项 + Pass，文案逐字与模块常量同文（前端 OPTION_LABELS 同源）。"""
+    engine, player = _jie_start()
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], _jie_turn_start_settled)
+
+    query = next(q for q in player.queries if q.skill_id == JIE_CHOICE_ID)
+    assert query.kind == QueryKind.SELECT_OPTION
+    options = [
+        action.choice for action in query.legal_actions if isinstance(action, SelectOption)
+    ]
+    assert set(options) == {JIE_AGAIN, JIE_SWAP}, "两项都可执行（三张化身牌、有合格技能）"
+    assert any(isinstance(action, Pass) for action in query.legal_actions), "「可以」必须给放弃出口"
+    assert dict(query.option_texts) == dict(zuoci_module.JIE_HUASHEN_OPTION_TEXTS)
+    assert query.disabled == (), "两项此刻都能执行 ⇒ 没有置灰项"
+
+
+def test_jie_zuoci_again_replaces_the_granted_skill():
+    engine, player = _jie_start(player=_JieZuociPlayer(pick="first"))
+    current = engine.state.player(0).granted_skills[-1]
+    player.pick = "last"
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], _jie_turn_start_settled)
+
+    assert [q.skill_id for q in player.queries] == [
+        JIE_CHOICE_ID,
+        f"{JIE_HUASHEN_ID}:skill",
+    ], "选项 1 ⇒ 走标版 ② 的选技能面"
+    new = engine.state.player(0).granted_skills[-1]
+    assert new != current
+    assert current not in engine.state.player(0).granted_skills, "旧技能被可逆失去"
+    assert engine.state.player(0).lost_skills == [], "可逆失去不写 lost_skills"
+
+
+def test_jie_zuoci_reselecting_the_same_skill_is_a_no_op():
+    engine, player = _jie_start()
+    current = engine.state.player(0).granted_skills[-1]
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], _jie_turn_start_settled)
+
+    assert engine.state.player(0).granted_skills == [current], "选同一条 ⇒ 零动作"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "skill_lose"
+    ]
+
+
+def test_jie_zuoci_swap_removes_non_revealed_cards_and_draws_the_same_number():
+    """选项 2：移去 1 张未亮出的化身牌 → 真名解除禁用 → 抽等量新牌；技能 / 性别 / 势力不动。"""
+    engine, player = _jie_start()
+    state = engine.state
+    player.choice = JIE_SWAP
+    player.swap = 1
+    before_held = tuple(state.player(0).avatar_cards)
+    revealed = zuoci_module.revealed_avatar_card(state, 0)
+    assert revealed in before_held
+    gender, kingdom = state.player(0).gender, state.player(0).kingdom
+    granted = list(state.player(0).granted_skills)
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], lambda e: e.state.turn_seat != 0)
+
+    assert [q.skill_id for q in player.queries if getattr(q, "skill_id", "")][-2:] == [
+        JIE_CHOICE_ID,
+        JIE_AVATAR_ID,
+    ], "选项 2 ⇒ 多选勾选面"
+    assert len(state.player(0).avatar_cards) == 3, "移去 1 张、抽回 1 张"
+    assert revealed in state.player(0).avatar_cards, "亮出的那张不在候选里 ⇒ 仍在库中"
+    assert zuoci_module.revealed_avatar_card(state, 0) == revealed
+    assert state.player(0).granted_skills == granted, "不换技能"
+    assert (state.player(0).gender, state.player(0).kingdom) == (gender, kingdom), "不改性别 / 势力"
+
+
+def test_jie_zuoci_swap_never_offers_the_revealed_card():
+    engine, player = _jie_start()
+    state = engine.state
+    revealed = zuoci_module.revealed_avatar_card(state, 0)
+    assert revealed is not None
+    held = tuple(state.player(0).avatar_cards)
+    hidden = [hero_id for hero_id in held if hero_id != revealed]
+    names = tuple(
+        hero_by_id(hero_id, pack_id=state.pack_id).name for hero_id in hidden
+    )
+    player.choice = JIE_SWAP
+    player.swap = 2
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], lambda e: e.state.turn_seat != 0)
+
+    query = next(q for q in player.queries if getattr(q, "skill_id", "") == JIE_AVATAR_ID)
+    assert tuple(query.options) == names, "候选 = 未亮出的化身牌（显示名当选项 id）"
+    revealed_name = hero_by_id(revealed, pack_id=state.pack_id).name
+    assert revealed_name not in query.options, "亮出的那张不进候选"
+    assert (query.min_selected, query.max_selected) == (1, 2)
+    assert not any(isinstance(action, Pass) for action in query.legal_actions), (
+        "本步不给 Pass（放弃出口只在上一问）"
+    )
+
+
+def test_jie_zuoci_swap_can_draw_the_removed_cards_back():
+    """先移去、再抽 ⇒ 刚移去的真名已解除禁用，可以被立刻抽回来（Q4 甲）。"""
+    from sgs.data import enabled_hero_ids
+
+    engine, player = _jie_start()
+    state = engine.state
+    # 把其余真名全部记成"已抽走" ⇒ 抽牌池只剩刚被放回的那一张，结果确定。
+    blocked = tuple(
+        dict.fromkeys(
+            hero.true_name
+            for hero_id in enabled_hero_ids()
+            for hero in (hero_by_id(hero_id),)
+            if hero is not None
+        )
+    )
+    state.drawn_true_names = blocked
+    before = list(state.player(0).avatar_cards)
+    before_names = [
+        hero_by_id(hero_id, pack_id=state.pack_id).true_name for hero_id in before
+    ]
+    player.choice = JIE_SWAP
+    player.swap = 1
+    _run(engine, [player, PassPlayer()], lambda e: e.state.turn_seat != 0)
+
+    after = list(state.player(0).avatar_cards)
+    after_names = [
+        hero_by_id(hero_id, pack_id=state.pack_id).true_name for hero_id in after
+    ]
+    assert len(after) == 3
+    assert sorted(after_names) == sorted(before_names), "真名回堆、被立刻抽回 ⇒ 还是这三个真名"
+    assert after_names[-1] in before_names, "新获得的那张正是刚移去的真名（版本随机）"
+    assert set(blocked) >= set(state.drawn_true_names)
+
+
+def test_jie_zuoci_turn_choice_disables_the_unavailable_item():
+    """只有亮出的那 1 张牌时：选项 2 无候选 ⇒ 置灰（列出来但不可选），选项 1 照常。"""
+    engine, player = _jie_start()
+    state = engine.state
+    revealed = zuoci_module.revealed_avatar_card(state, 0)
+    assert revealed is not None
+    state.player(0).avatar_cards[:] = [revealed]
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], _jie_turn_start_settled)
+
+    query = next(q for q in player.queries if q.skill_id == JIE_CHOICE_ID)
+    options = {
+        action.choice for action in query.legal_actions if isinstance(action, SelectOption)
+    }
+    assert options == {JIE_AGAIN}, "没有未亮出的牌 ⇒ 选项 2 不可选"
+    assert JIE_SWAP in query.disabled, "不可执行的项列出来但置灰（引擎侧拒收）"
+
+
+def test_jie_zuoci_huashen_is_not_offered_without_avatar_cards():
+    """库里没有化身牌 ⇒ ② 整条不问（标版口径：只有库空才不问）。"""
+    engine, player = _jie_start()
+    engine.state.player(0).avatar_cards.clear()
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], _jie_turn_start_settled)
+
+    assert not [
+        query
+        for query in player.queries
+        if getattr(query, "skill_id", "") in (JIE_CHOICE_ID, f"{JIE_HUASHEN_ID}:skill")
+    ]
+
+
+def test_jie_zuoci_huashen_choice_and_swap_are_reached_through_real_queries():
+    """**真询问链**（run_queries 真挂起）：选项步 → 多选勾选面 → 提交。"""
+    engine, player = _jie_start()
+    player.choice = JIE_SWAP
+    player.swap = 1
+    player.queries.clear()
+    _run(engine, [player, PassPlayer()], lambda e: e.state.turn_seat != 0)
+
+    kinds = [(q.kind, getattr(q, "skill_id", "")) for q in player.queries if getattr(q, "skill_id", "")]
+    assert (QueryKind.SELECT_OPTION, JIE_CHOICE_ID) in kinds
+    assert (QueryKind.SELECT_OPTIONS, JIE_AVATAR_ID) in kinds
+
+
+def test_jie_zuoci_swap_is_idempotent_when_the_frame_already_swapped():
+    """帧私有 `_JIE_HUASHEN_SWAPPED` 已落 ⇒ 重入不重抽。"""
+    engine, _player = _jie_start()
+    engine.state.player(0).avatar_cards[:] = list(engine.state.player(0).avatar_cards)
+    before = list(engine.state.player(0).avatar_cards)
+    frame = SimpleNamespace(data={zuoci_module._JIE_HUASHEN_SWAPPED: ((), ())})
+
+    result = zuoci_module._jie_huashen_swap(
+        engine, frame, 0, Timing.TURN_END, tuple(before)
+    )
+
+    assert result is None
+    assert engine.state.player(0).avatar_cards == before, "已换过 ⇒ 一张都不动"
+
+
+def test_jie_zuoci_xinsheng_needs_its_own_huashen():
+    """新生条件：「若你有技能“化身”」认的是**本版**化身（标版化身不算）。"""
+    engine, _player = _jie_start()
+    condition = zuoci_module._xinsheng_condition_for(JIE_XINSHENG_ID)
+    frame = SimpleNamespace(
+        data={zuoci_module.MATCH_OWNER_KEY: 0, "target": 0}
+    )
+    assert condition(engine, frame) is True
+    frame.data[zuoci_module.MATCH_OWNER_KEY] = 1
+    assert condition(engine, frame) is False, "别人挨打不触发"
+
+    engine.lose_skill(0, JIE_HUASHEN_ID)
+    assert engine.grant_skill(0, "hero.zuoci.huashen") is True, "构造前提：拿到了标版化身"
+    frame.data[zuoci_module.MATCH_OWNER_KEY] = 0
+    assert condition(engine, frame) is False, "只有标版化身 ⇒ 界版新生不问"
+
+
+def test_jie_zuoci_xinsheng_adds_one_avatar_card_per_damage_point():
+    """受伤后逐点问一次「是否发动」：每答一次发动就多一张化身牌。"""
+    engine, _player = _jie_start()
+    player = _JieZuociPlayer()
+    before = len(engine.state.player(0).avatar_cards)
+    damaged = engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": None,
+            "nature": None,
+            "chain": False,
+            "amount": 2,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    _run(
+        engine,
+        [player, _Scripted()],
+        lambda e: e.pending is None
+        and not any(frame is damaged for frame in e.stack.frames)
+        and e.state.player(0).hp == 1,
+    )
+
+    assert len(engine.state.player(0).avatar_cards) == before + 2, "2 点伤害 ⇒ 逐点两次、各抽 1 张"
+    asks = [
+        q
+        for q in player.queries
+        if q.kind == QueryKind.SKILL_ACTIVATION and q.skill_id == JIE_XINSHENG_ID
+    ]
+    assert len(asks) == 2, "逐点：每 1 点伤害各问一次"
+
+
+def test_the_avatar_skill_ids_are_unique_across_true_names():
+    """Q2 甲的前提：全池「两张不同真名的可用化身牌共享同一合格技能 id」= 0 例。"""
+    from sgs.data import SkillType, hero_card_skill_id, load_hero_tables
+
+    owners: dict[str, set[str]] = {}
+    for table in load_hero_tables():
+        for hero in table.heroes:
+            if not hero.enabled:
+                continue
+            for skill in hero.skills:
+                if skill.granted_by is not None or skill.skill_type is not SkillType.NORMAL:
+                    continue
+                owners.setdefault(hero_card_skill_id(hero, skill), set()).add(hero.true_name)
+    duplicates = {skill_id: names for skill_id, names in owners.items() if len(names) > 1}
+    assert duplicates == {}, f"两条不同真名的化身牌共享同一合格技能 id：{duplicates}"
+
+
+def test_jie_zuoci_huashen_requirement_is_the_asset_text():
+    assert zuoci_module.JIE_HUASHEN_REQUIREMENT == (
+        "游戏开始时，你随机获得三张武将牌作为“化身”牌，然后你选择其中一张“化身”牌的一个"
+        "技能并亮出之，然后你视为拥有此技能，且性别和势力视为与“化身”牌相同；"
+        "回合开始或结束时，你可以选择一项：1.重新进行一次“化身”；"
+        "2.移去至多两张不为亮出的“化身”牌，然后获得等量的新“化身”牌"
+    )
+    assert zuoci_module.XINSHENG_REQUIREMENT == (
+        "当你受到1点伤害后，若你有技能“化身”，你可以随机获得一张新的“化身”牌"
+    )
+
+
+def test_tuntian_inside_another_skill_frame_still_uses_its_own_skill_id():
+    """【屯田】跑在**别人的主动技 SKILL 帧**里时，认的仍是屯田自己的 id（jie-shan-batch 票 04 的报障）。
+
+    复现（32 种子扫描 · 种子 175）：界华佗【除疠】弃置**邓艾**的牌（回合外失去牌 ⇒ 屯田），
+    屯田跑在【除疠】那条 SKILL 帧里 —— 该帧的 ``skill_id`` 是承载技（除疠）、``running_skill``
+    才是屯田。旧读序先读 ``skill_id`` ⇒ 屯田把承载技的 id 当自己的 id 传给
+    ``place_on_hero_card`` ⇒ ``ValueError``（不是登记在案的放置类技能）。
+    这里用同一条链路的更短版本：姜维【挑衅】选项 2 弃置邓艾的一张牌。
+    """
+    dodge = cards_of_type(PACK, "dodge")[0]
+    keep = cards_of_type(PACK, "dodge")[-1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIANGWEI, identity=Identity.LORD, hand=(keep,)),
+            SeatSpec(hero=DENGAI, hand=(dodge,)),
+        ],
+        deck=_deck_by_suit(None, dodge, keep),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _TaoxinDriver(use_slash=False, seat=1)
+
+    def dengai_side(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == TUNTIAN:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill):
+                    return action
+        return driver.respond(query)
+
+    players = [_Scripted(driver.respond), _Scripted(dengai_side)]
+
+    _drive(engine, players, lambda e: _tian(e.state, 1) != ())
+
+    assert dodge in engine.state.discard, "挑衅：弃置了邓艾那张牌"
+    assert _tian(engine.state, 1, TUNTIAN), "屯田把判定牌置成自己那张「田」（标版屯田的区）"
+    assert _judged_cards(engine), "屯田真的判了一次定"

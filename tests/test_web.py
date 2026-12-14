@@ -883,8 +883,9 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 167 → 168 / 110 不变。
     # jie-shan-batch 票 01：界蔡文姬（真名「蔡文姬」已在池）⇒ 175 → 176 / 111 不变；
     # 票 02：界邓艾（真名「邓艾」已在池）⇒ 176 → 177 / 111 不变；
-    # 票 03：界姜维（真名「姜维」已在池）⇒ 177 → 178 / 111 不变。
-    assert len(flat) == 178 and len(catalog) == 111, (
+    # 票 03：界姜维（真名「姜维」已在池）⇒ 177 → 178 / 111 不变；
+    # 票 04：界左慈（真名「左慈」已在池）⇒ 178 → 179 / 111 不变。
+    assert len(flat) == 179 and len(catalog) == 111, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -1574,8 +1575,9 @@ def test_fallback_action_prefers_end_phase_in_the_play_phase() -> None:
 
     # jie-shan-batch 票 01：界蔡文姬进启用池（175 → 176）后种子 43 的第一问变成 SELECT_OPTION，
     # 按同一判据（第一问 kind == PLAY_PHASE ∧ 有 EndPhase）从 1 起重扫 ⇒ 2；
-    # 票 02：界邓艾进池（176 → 177）后种子 2 变成 SKILL_ACTIVATION ⇒ 同一条判据重扫 ⇒ 3。
-    session = Session(seed=3, ai="random", timeout_seconds=None, **TWO_PLAYERS)
+    # 票 02：界邓艾进池（176 → 177）后种子 2 变成 SKILL_ACTIVATION ⇒ 同一条判据重扫 ⇒ 3；
+    # 票 04：界左慈进池（178 → 179）后种子 3 变成 SKILL_ACTIVATION ⇒ 同一条判据重扫 ⇒ 4。
+    session = Session(seed=4, ai="random", timeout_seconds=None, **TWO_PLAYERS)
     pending = session.pending
     assert pending is not None
     assert pending.kind == "PLAY_PHASE"
@@ -5496,6 +5498,151 @@ def test_the_avatar_appearance_payload_reaches_only_its_owner() -> None:
         for row in card["skills"]:
             assert row["text"] not in dumped, f"技能全文 {row['skill_id']} 泄露给了非持有者"
             assert row["skill_id"] not in dumped, f"技能 id {row['skill_id']} 泄露给了非持有者"
+
+
+# ---------------------------------------------------------------------------
+# jie-shan-batch 票 04：界左慈【化身】② 的两个新询问面
+#   - 「选择一项」（jie_huashen:choice）：**不挂**外观组件（选项不是技能行）；
+#   - 「移去至多两张未亮出的化身牌」（jie_huashen:avatar）：多选面，选项 = 武将显示名、自见。
+# ---------------------------------------------------------------------------
+
+
+def _jie_zuoci_session() -> Session:
+    """人类座位 = 界左慈、两人局：建局止于 ``GAME_START`` ⇒ 挂起的是界版化身① 的选择询问。"""
+    session = Session(
+        seed=7,
+        ai="random",
+        timeout_seconds=None,
+        player_count=2,
+        my_hero="jie_zuoci",
+    )
+    pending = session.pending
+    assert pending is not None, "开局停在 GAME_START：界版化身① 的选择询问应当挂起"
+    assert str(pending.kind) == QueryKind.SELECT_OPTION.value, pending.kind
+    assert str(pending.skill_id).startswith("hero.jie_zuoci.huashen"), pending.skill_id
+    return session
+
+
+def _submit_first(session: Session, query) -> None:
+    """按第一合法动作答掉一次询问（推进用的最小应答）。"""
+    session.submit_answer(query.legal_actions[0])
+
+
+def _reach_jie_choice(session: Session):
+    """推进到界左慈【化身】② 的「选择一项」（**不提交**，留给调用方看载荷再答）。"""
+    for _ in range(60):
+        query = session.pending
+        assert query is not None, "引擎应当停在人类询问上"
+        if str(getattr(query, "skill_id", "") or "") == "jie_huashen:choice":
+            assert str(query.kind) == QueryKind.SELECT_OPTION.value
+            return query
+        _submit_first(session, query)
+    raise AssertionError("步数上限内没有等到界左慈的「选择一项」")
+
+
+def _answer_jie_choice(session: Session, query, choice: str) -> None:
+    """在「选择一项」上选 ``choice`` 提交。"""
+    session.submit_answer(
+        next(
+            action
+            for action in query.legal_actions
+            if action.kind == "SelectOption" and action.choice == choice
+        )
+    )
+
+
+def test_the_jie_zuoci_choice_question_never_carries_the_avatar_component() -> None:
+    """「选择一项」的两项**不是技能行** ⇒ 不能挂 AVATAR 组件（否则组件里一行都点不了）。"""
+    session = _jie_zuoci_session()
+    choice = _reach_jie_choice(session)
+    payload = pending_payload(session)
+
+    assert "appearance" not in payload, "选项步不挂外观组件"
+    assert payload["options"] == ["huashen_again", "huashen_swap"]
+    details = payload.get("option_details") or []
+    texts = {row["text"] for row in details if isinstance(row, dict) and row.get("text")}
+    assert {
+        "重新进行一次“化身”",
+        "移去至多两张不为亮出的“化身”牌，然后获得等量的新“化身”牌",
+    } <= texts, "两项的显示文本逐字下发"
+    _answer_jie_choice(session, choice, "huashen_again")
+    assert str(getattr(session.pending, "skill_id", "")).startswith(
+        "hero.jie_zuoci.huashen:"
+    ), "选了「重新进行一次化身」之后悬起的是选技能那一问"
+
+
+def test_the_jie_zuoci_again_choice_still_opens_the_avatar_component() -> None:
+    """选项 1 ⇒ 走标版那一问：``SELECT_OPTION`` + ``appearance``，候选 = 合格技能。"""
+    session = _jie_zuoci_session()
+    _answer_jie_choice(session, _reach_jie_choice(session), "huashen_again")
+    skill = _pending_until(
+        session, lambda query: str(getattr(query, "skill_id", "") or "").startswith(
+            "hero.jie_zuoci.huashen:"
+        )
+    )
+    payload = pending_payload(session)
+
+    assert payload["appearance"]["kind"] == "avatar"
+    assert payload["appearance"]["selectable"] == [
+        action.choice for action in skill.legal_actions if action.kind == "SelectOption"
+    ], "selectable = 这一问的候选（与 legal_actions 同源）"
+
+    foreign = pending_payload(skill, human_seat=1 - session.human_seat)
+    assert "appearance" not in foreign, "非持有者连外观组件都不给"
+    assert not foreign["options"] and not foreign["legal_actions"], "候选面（技能 id）也抹掉"
+
+
+def test_the_jie_zuoci_swap_pick_is_a_multi_select_self_only_query() -> None:
+    """选项 2 ⇒ 多选勾选面（``SELECT_OPTIONS``）：选项 = 未亮出的化身牌显示名、只有本人看得到。"""
+    session = _jie_zuoci_session()
+    _answer_jie_choice(session, _reach_jie_choice(session), "huashen_swap")
+    query = _pending_until(
+        session,
+        lambda pending_query: str(getattr(pending_query, "skill_id", "") or "")
+        == "hero.jie_zuoci.huashen:avatar",
+    )
+    assert str(query.kind) == QueryKind.SELECT_OPTIONS.value
+    payload = pending_payload(session)
+
+    assert "appearance" not in payload, "多选面不挂外观组件（载荷只有选项）"
+    names = list(payload["options"])
+    assert len(names) == 2, "三张化身牌 − 亮出的那一张 = 2 个候选"
+    state = session.engine.state
+    from sgs.data import hero_by_id
+
+    held = tuple(state.player(session.human_seat).avatar_cards)
+    revealed_name = next(
+        name
+        for name in (
+            hero_by_id(hero, pack_id=state.pack_id).name for hero in held
+        )
+        if name not in names
+    )
+    assert revealed_name not in names, "亮出的那张不进候选"
+    assert payload["min_selected"] == 1 and payload["max_selected"] == 2
+
+    foreign = pending_payload(query, human_seat=1 - session.human_seat)
+    assert not foreign["options"], "选项就是化身牌名 ⇒ 候选面整份不发"
+    assert not foreign["legal_actions"]
+    assert not foreign["candidate_index"] and not foreign["virtual_index"]
+    dumped = json.dumps(foreign, ensure_ascii=False)
+    for name in names:
+        assert name not in dumped, f"化身牌名 {name} 泄露给了非持有者"
+
+
+def test_jie_zuoci_option_labels_are_chinese_on_both_sides() -> None:
+    """【化身】② 两项的按钮文案：前端 `OPTION_LABELS` 与引擎 `JIE_HUASHEN_OPTION_TEXTS` 同文。"""
+    from sgs.skills import zuoci as zuoci_module
+
+    source = (
+        REPO_ROOT / "tools" / "sgs_web" / "static" / "options.js"
+    ).read_text(encoding="utf-8")
+    labels = dict(re.findall(r'"([A-Za-z0-9_:]+)":\s*"([^"]+)"', source))
+
+    for option, text in zuoci_module.JIE_HUASHEN_OPTION_TEXTS.items():
+        assert option in labels, f"前端 OPTION_LABELS 缺 {option}（按钮会回落成 id 原文）"
+        assert labels[option] == text, "前端与引擎的两项文案必须逐字一致"
+        assert text != option and re.search(r"[\u4e00-\u9fff]", text), "按钮上应是中文"
 
 
 # ---------------------------------------------------------------------------
@@ -14558,8 +14705,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # sp8-luzhi 票 01：鲁芝【清忠】/【卫境】⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402；票 02：界邓艾三条 ⇒ 402 → 405；
-    # 票 03：界姜维三条 ⇒ 405 → 408。
-    assert len(expected_skills) == 408, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # 票 03：界姜维三条 ⇒ 405 → 408；票 04：界左慈两条 ⇒ 408 → 410。
+    assert len(expected_skills) == 410, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

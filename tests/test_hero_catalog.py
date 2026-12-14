@@ -534,9 +534,10 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # jie-shan-batch 票 01：界蔡文姬两条（悲歌 / 断肠）⇒ 400 → 402（武将技 360 → 362；装备 22 不变）。
     # jie-shan-batch 票 02：界邓艾三条（屯田 / 凿险 / 急袭）⇒ 402 → 405（武将技 362 → 365）。
     # jie-shan-batch 票 03：界姜维三条（挑衅 / 志继 / 观星）⇒ 405 → 408（武将技 365 → 368）。
-    assert len(CATALOG) == 408
+    # jie-shan-batch 票 04：界左慈两条（化身 / 新生）⇒ 408 → 410（武将技 368 → 370）。
+    assert len(CATALOG) == 410
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 368
+    assert len(heroes) == 370
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -649,8 +650,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 342 → 343。
     # jie-lin-batch 票 01 / 02：界曹丕移动版三条 + 界董卓移动版四条 ⇒ 343 → 350。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 360 → 362；票 02：界邓艾三条 ⇒ 362 → 365；
-    # 票 03：界姜维三条 ⇒ 365 → 368。
-    assert len(expected) == 368
+    # 票 03：界姜维三条 ⇒ 365 → 368；票 04：界左慈两条 ⇒ 368 → 370。
+    assert len(expected) == 370
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1582,6 +1583,9 @@ SKILL_FILES: dict[str, str] = {
     "hero.jie_jiangwei.taoxin": "test_hero_shan.py",
     "hero.jie_jiangwei.zhiji": "test_hero_shan.py",
     "hero.jie_jiangwei.guanxing": "test_hero_shan.py",
+    # jie-shan-batch 票 04：界左慈两条（化身 B 档小改 / 新生 C 档同文对）。
+    "hero.jie_zuoci.huashen": "test_hero_shan.py",
+    "hero.jie_zuoci.xinsheng": "test_hero_shan.py",
     "hero.jie_machao.mashu": "test_hero_jie.py",
     "hero.jie_machao.tieqi": "test_hero_jie.py",
     "hero.jie_zhangfei.paoxiao": "test_hero_jie.py",
@@ -3066,6 +3070,14 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         state = _probe_state()
         state.player(ME).granted_skills.append("hero.zuoci.huashen")
         return state
+    if skill_id == "hero.jie_zuoci.huashen":
+        # jie-shan-batch 票 04：与标版同形（条件只自校"自己的回合"）。
+        return _probe_state()
+    if skill_id == "hero.jie_zuoci.xinsheng":
+        # 界版新生认的是**本版**化身（`hero.jie_zuoci.huashen`）。
+        state = _probe_state()
+        state.player(ME).granted_skills.append("hero.jie_zuoci.huashen")
+        return state
     if skill_id == "hero.jie_huangzhong_mobile.liegong":
         # 界烈弓的两条条件钩子：① 触发（"我用【杀】指定了目标"）；② RESOLVE_AFTER_END 清扫
         # （条件读座位上的「本次使用」记账 ⇒ 正面局面里必须先记一笔）。
@@ -3335,6 +3347,13 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME),
         ),
         "hero.zuoci.xinsheng": (_HookFrame(target=ME),),
+        # jie-shan-batch 票 04：界左慈两条同形（化身② 两条 = source 是持有者；新生 = target
+        # 是持有者且"有本版化身" —— 正面局面见 `_probe_state_for`）。
+        "hero.jie_zuoci.huashen": (
+            _HookFrame(source=ME),
+            _HookFrame(source=ME),
+        ),
+        "hero.jie_zuoci.xinsheng": (_HookFrame(target=ME),),
         # shan-caiwenji 票 03：蔡文姬【断肠】「当你死亡时」——正面对照 = 死的是持有者
         # （``target`` = ME）∧ 有一个存活的 ``killer``（座位 0）；把``hook_owner`` 换成
         # 座位 2 后 ``target`` 就不再是"我" ⇒ 条件假。【悲歌】的条件**不关于持有者**
@@ -5527,6 +5546,12 @@ SKILL_SHAPE: dict[str, str] = {
     # shan-baozuoci 票 04：左慈两技（化身 = 三条钩子 + 一条选项流水线；新生 = 逐点钩子）。
     "hero.zuoci.huashen": "触发技能",
     "hero.zuoci.xinsheng": "零步技能",
+    # jie-shan-batch 票 04：界左慈两条都是**零步**流水线（化身 = 三条钩子 + 两条零步
+    # 流水线、段机全住 effect 手写；新生 = 逐点钩子 + 零步）—— 与标版 化身 不同格：
+    # 「触发技能」格要求**非空**流水线，而界版的二阶询问必须手写（见 `zuoci.py` 的
+    # `_JIE_HUASHEN_CHOICE` 注释：流水线步骤的短 id 询问会被投影挂上标版化身的外观组件）。
+    "hero.jie_zuoci.huashen": "零步技能",
+    "hero.jie_zuoci.xinsheng": "零步技能",
     # shiji-zhi 票 01：神郭嘉四条。三条 A 族主动技是**零步流水线**（段机住 effect），
     # 机械形态落在「零步技能」格（与【苦肉】同一条判据）；【天翊】按类型单列「觉醒技」格。
     "hero.shen_guojia.huishi": "零步技能",
@@ -5879,7 +5904,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
     # jie-shan-batch 票 02：界邓艾【屯田】/ ☆【急袭】（都是零步流水线）⇒ 84 → 86。
-    "零步技能": 86,
+    # jie-shan-batch 票 04：界左慈【化身】（两条零步流水线 + 手写主体）/【新生】（零步流水线）
+    # ⇒ 86 → 88。
+    "零步技能": 88,
     # jie-shan-batch 票 03：界姜维 ☆【观星】（单步 Arrange 流水线）⇒ 7 → 8。
     "排列技能": 8,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
@@ -6219,8 +6246,9 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402（形态表按 CATALOG 逐条覆盖）；
-    # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 408
+    # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408；
+    # 票 04：界左慈两条 ⇒ 408 → 410。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 410
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6565,7 +6593,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # jie-shan-batch 票 01：界蔡文姬【悲歌】（一步流水线）在步骤语言内 ⇒ 内 231 → 232；
     # 票 02：界邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是零步）⇒ 内 232 → 235；
     # 票 03：界姜维三条都带流水线（挑衅一步座位 / 志继零步 / 观星一步排列）⇒ 内 235 → 238。
-    assert len(inside) == 238
+    # 票 04：界左慈两条都带零步流水线（化身两条 / 新生一条）⇒ 内 238 → 240。
+    assert len(inside) == 240
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

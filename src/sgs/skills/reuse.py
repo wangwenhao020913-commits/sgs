@@ -307,6 +307,28 @@ REUSE: dict[str, Reuse] = {
     # / `JIE_GUANXING_ARRANGE` / `_jie_guanxing_plan` / `_jie_guanxing_effect`），差异只有
     # 全限定 id 与数据 `granted_by`；「本回合已用位」按当前实例 id 取。
     "hero.jie_jiangwei.guanxing": Reuse("hero.jie_zhugeliang.guanxing", SAME_TEXT_TIER),
+    # ---- 界限突破-山包·界左慈（jie-shan-batch 票 04；用户 2026-12-15 全签认）----
+    # 【化身】B 档小改：① 开局 2 张 → **3 张**；② 多一个选项「移去至多两张不为亮出的
+    # “化身”牌，然后获得等量的新“化身”牌」（新段：选 1~2 张未亮出的化身牌 → 回堆 /
+    # 解除禁用 → 抽等量新牌，不换技能不改性别势力）；② 改成「选择一项」两步（选项步 +
+    # 分支）；文案按素材逐字；帧私有键 / 流水线名加 `jie_` 前缀。
+    "hero.jie_zuoci.huashen": Reuse(
+        "hero.zuoci.huashen",
+        TWEAK_TIER,
+        note=(
+            "① 开局抽牌 2 张 → 3 张（`draw_hero_cards(3)`）；② 改成「选择一项」两步："
+            "选项 1 = 标版 ② 的整段（`revoke_skill` 旧 + `grant_skill` 新 + 性别 / 势力随牌），"
+            "选项 2 = 新段「移去至多两张不为亮出的“化身”牌，然后获得等量的新“化身”牌」"
+            "（多选勾选面 → `remove_avatar_cards`（回堆 / 解除禁用）→ `draw_hero_cards` → "
+            "`gain_avatar_cards`；不换技能、不改性别 / 势力）；`requirement` / "
+            "`step_requirements` 按素材逐字；帧私有键、流水线名、手写询问 id 带 `jie_` 前缀"
+            "（`jie_huashen:choice` / `:avatar` 故意解析不到化身 SkillDef —— 否则投影会把"
+            "标版化身的外观组件挂上非技能选项的询问）；技能范围沿用标版 2026-11-13 第 1 条"
+        ),
+    ),
+    # 【新生】C 档同文对：与标版逐字同文、同一零步流水线；只有「若你有技能“化身”」
+    # 的条件闭包按本版 化身 id 现建（`_xinsheng_condition_for`）。
+    "hero.jie_zuoci.xinsheng": Reuse("hero.zuoci.xinsheng", SAME_TEXT_TIER),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

@@ -6909,6 +6909,7 @@ from .hero_sp1 import (  # noqa: E402  （末尾 import 是刻意的）
     sp1_skill_definitions,
 )
 from .zuoci import (  # noqa: E402  （末尾 import 是刻意的）
+    jie_zuoci_skill_definitions,
     zuoci_skill_definitions,
 )
 from .hero_mo_caozhi import (  # noqa: E402  （末尾 import 是刻意的）
@@ -7173,6 +7174,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # /【默识】（结束阶段 + 两条簿记钩子 + 一条手写段机）。
             *caiwenji_sp_skill_definitions(),
             *zuoci_skill_definitions(),
+            # jie-shan-batch 票 04：界限突破-山包·界左慈【化身】【新生】（化身 B 档小改 /
+            # 新生 C 档同文对；两条都住 `zuoci.py`，与标版共用同一批段机与读口）。
+            *jie_zuoci_skill_definitions(),
             *bingshi_jie_skill_definitions(),
             *sidi_skill_definitions(),
             *relic_skill_definitions(),

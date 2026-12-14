@@ -8131,6 +8131,34 @@ class Engine:
             added += 1
         return added
 
+    def remove_avatar_cards(self, seat: int, hero_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """把 ``seat`` 化身库里**指定**的武将牌移去并解除禁用（jie-shan-batch 票 04 的写入口）。
+
+        界左慈【化身】② 选项 2（「移去至多两张不为亮出的“化身”牌」）的落点：逐张
+        ``release_drawn_true_name``（那几张牌回到**武将牌堆**、真名解除禁用 ⇒ 之后还能再被
+        抽到），再从 :attr:`~sgs.state.Player.avatar_cards` 里摘掉；**其余牌的持有与禁用原样
+        不动**（这是它与 :meth:`clear_avatar_cards` 的差别）。返回值 = 真的被移去的武将牌 id
+        （按 ``hero_ids`` 的顺序；库里没有的 / 重复的 id 跳过）。**不发 delta、不进记录流**
+        （与 ``gain_avatar_cards`` / ``clear_avatar_cards`` 同姿态）。
+
+        **失效（无效）不走这里**：被无效不影响化身库（tips 3 的括号）。
+        """
+        player = self.state.player(seat)
+        removed: list[str] = []
+        for hero_id in hero_ids:
+            if hero_id in removed or hero_id not in player.avatar_cards:
+                continue
+            hero = hero_by_id(hero_id, pack_id=self.state.pack_id)
+            if hero is None:
+                raise ValueError(f"化身库里的 {hero_id!r} 不是已知武将：无法解除禁用")
+            self.release_drawn_true_name(hero.true_name)
+            removed.append(hero_id)
+        if removed:
+            player.avatar_cards[:] = [
+                hero_id for hero_id in player.avatar_cards if hero_id not in removed
+            ]
+        return tuple(removed)
+
     def clear_avatar_cards(self, seat: int) -> tuple[str, ...]:
         """清空 ``seat`` 的**化身库**并**解除禁用**（shan-baozuoci 票 02 的唯一写入口）。
 

@@ -1349,8 +1349,9 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 110 个真名 / 168 个版本。
   // jie-shan-batch 票 01：界蔡文姬（真名「蔡文姬」已在池）⇒ 111 个真名 / 176 个版本；
   // 票 02：界邓艾（真名「邓艾」已在池）⇒ 111 个真名 / 177 个版本；
-  // 票 03：界姜维（真名「姜维」已在池）⇒ 111 个真名 / 178 个版本。
-  ui.state.heroCatalog.length === 111 && catalogVersions.length === 178,
+  // 票 03：界姜维（真名「姜维」已在池）⇒ 111 个真名 / 178 个版本；
+  // 票 04：界左慈（真名「左慈」已在池）⇒ 111 个真名 / 179 个版本。
+  ui.state.heroCatalog.length === 111 && catalogVersions.length === 179,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -35962,8 +35963,8 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // 2026-12-13：蔡文姬 / 邓艾 / 鲁芝 / 曹植（移动版 + 界版）/ 界典韦 / 界庞德 / 界颜良文丑 /
   // 诸葛恪移动版 / 界曹丕 / 界董卓 / 魔曹植一批进池 ⇒ 武将技能段 359 + 4 条 NPC ⇒ **363**。
   // jie-shan-batch 票 01：界蔡文姬两条进技能目录 ⇒ 363 → 365；票 02：界邓艾三条 ⇒ 365 → 368；
-  // 票 03：界姜维三条 ⇒ 368 → 371。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 371
+  // 票 03：界姜维三条 ⇒ 368 → 371；票 04：界左慈两条 ⇒ 371 → 373。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 373
   && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
@@ -36184,12 +36185,12 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **179**（jie-shan-batch 票 03 加界姜维后对齐当时真值；
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **180**（jie-shan-batch 票 04 加界左慈后对齐当时真值；
  *     历史读数：基线 3867112 实测 155，神赵云进池 156——中间几批加将没同步这一格）；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 178
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 179
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（179 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 179
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（180 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 180
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")

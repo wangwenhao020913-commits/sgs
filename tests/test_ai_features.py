@@ -140,7 +140,7 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 交换发生时场上没有 MOVE_AFTER 钩子）⇒ 记录条数与坐标不受影响，帧与上一条**逐字节相同**
 # （`963801ec…` 不变）。复核：同一批逐行 diff，7008 / 7009 / 7010 三局记录流**逐字节相同**，
 # 7011 只有两处 4×`card_move` → 1×`hand_swap`。
-FRAME_DIGEST = "c8c6c217e58332dc72b618eb4dd0e42070be81359e76a9c7e16334040368cf14"
+FRAME_DIGEST = "604824d21a218200aa3fec1d55d0bb7ac0c578ba442407c63db242564164b5c2"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池
@@ -311,6 +311,13 @@ position_instability）与逐项对得上的那条仍全绿（27/28，唯一红�
 `b37e7bf0…` 到 `c8c6c217…`。**特征提取一行未改**（`src/sgs/agents/features.py` 零 diff；
 `weights_data.py` 零 diff）；复核脚本 `.scratch/jie-shan-batch/frame_probe.py`：
 `violations` / `linear_breaks` / `position_instability` 全零，1775 询问 / 3790 候选 / 37 个 B 族键。
+
+**jie-shan-batch 票 04 的重录**（名录改动 + 2 条 `SKILL_VALUES` + 2 条 `_OPTION_VALUES`）：
+界限突破-山包·界左慈进启用池（真名不变、版本 178 → 179）⇒ 固定种子的配将轨迹变，另新增
+`SKILL_VALUES["hero.jie_zuoci.huashen"]`（常量 0.0）/ `["hero.jie_zuoci.xinsheng"]`（常量 2.0）
+与 `_OPTION_VALUES` 的 `huashen_again`（0.6）/ `huashen_swap`（0.5）⇒ 决策轨迹跟着变，摘要从
+`c8c6c217…` 到 `604824d2…`。**特征提取一行未改**（`src/sgs/agents/features.py` 零 diff、
+`weights_data.py` 零 diff）；`violations` / `linear_breaks` / `position_instability` 全零。
 """
 
 
