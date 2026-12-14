@@ -22346,6 +22346,100 @@ def test_a_twenty_card_discard_payload_is_under_fifty_kilobytes() -> None:
     )
 
 
+def test_the_discard_payload_is_serialized_from_the_skeleton_not_the_enumeration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """线上骨架在**序列化之前**就换好：那 C(池, count) 条候选一条都不 dump。
+
+    用户 2026-12-15 报障「很多手牌时弃牌阶段提交有点卡」的实测落点：20 张手牌弃 16 就是
+    4,845 条候选。旧写法先把询问整份 `model_dump()`、再把每条候选各 `model_dump()` 一遍，
+    随后整份换成骨架扔掉 ⇒ 一次 `pending_payload` 白烧 ≈0.6 s（24 张手牌 10,626 条 ≈1.9 s），
+    而它在**每个视图**（含 2 秒一次的轮询、切进弃牌阶段那一下）都要算。
+
+    判据 = 真正被序列化的那一份 `DiscardQuery` 的 `legal_actions` 长 **1**（骨架），
+    不是 4,845。下发的骨架本身逐字节不变（上一条用例钉着）。
+    """
+    from sgs.state import DiscardQuery
+
+    engine = _discard_20_engine()
+    query = engine.pending
+    assert query is not None and str(query.kind) == "DISCARD"
+    assert len(query.legal_actions) == comb(20, 16) == 4845, "前提：询问模型是全枚举"
+
+    dumped: list[int] = []
+    original = DiscardQuery.model_dump
+
+    def counting(self, *args, **kwargs):
+        dumped.append(len(self.legal_actions))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(DiscardQuery, "model_dump", counting)
+    payload = pending_payload(_discard_session(engine))
+
+    assert dumped == [1], (
+        "序列化的必须是骨架版询问（1 条候选）："
+        f"实际 {dumped}（旧写法 = [4845]）"
+    )
+    assert payload["legal_actions"] == [
+        DiscardCards(cards=(), answers_seq=query.seq).model_dump(mode="json")
+    ], "下发的那一条仍是同一副骨架（逐字节不变）"
+    assert len(query.legal_actions) == 4845, "询问模型 / 记录流 / 金录像那一份不动"
+
+
+def test_the_card_aggregations_skip_a_discard_candidates() -> None:
+    """DISCARD 的候选既没有 ``card`` 也没有 ``slots`` ⇒ 两个牌面聚合读口直接给空、不扫候选。
+
+    同一份 4,845–10,626 条的候选，每个视图会被 ``_virtual_cards`` 扫三遍
+    （``build_skills`` / ``virtual_index`` / ``_skill_hints`` 各一遍）、再被
+    ``candidate_index`` 扫一遍——读出来的**本来**就是空表。这里用一份"一碰
+    ``legal_actions`` 就报错"的替身把这条成本纪律钉住：两个读口只看 ``kind``。
+    """
+    from sgs_web.projection import _virtual_cards, candidate_index
+
+    class _NoCandidates:
+        kind = "DISCARD"
+        actor = 0
+
+        @property
+        def legal_actions(self):
+            raise AssertionError(
+                "DISCARD 的牌面聚合不该扫候选列表（4,845–10,626 条）"
+            )
+
+    assert _virtual_cards(_NoCandidates()) == []
+    assert candidate_index(_NoCandidates()) == {}
+
+
+def test_the_narrative_reads_a_query_record_without_its_candidates_or_view() -> None:
+    """叙事只读 ``query.actor``：它那一份 dump 不带候选与视角（弃牌 4,845 条时省 1 秒以上）。
+
+    叙事是"每条新记录 → 一行"的通道，``_payload`` 是唯一入口；它把整条 ``query`` 记录
+    ``model_dump`` 一遍，而 ``legal_actions`` 里是弃牌的全枚举、``view`` 是整桌视角 ——
+    这些都在切进弃牌阶段那一下白烧掉。记录模型 / 记录流 / 金录像**一个字节不动**：
+    本条只钉"叙事读的那一份"。
+    """
+    import sgs_web.narrative as narrative_module
+
+    engine = _discard_20_engine()
+    record = next(
+        item
+        for item in engine.records
+        if item.kind == "query" and str(item.query.kind) == "DISCARD"
+    )
+    assert len(record.query.legal_actions) == 4845, "前提：记录流内联的是全枚举"
+
+    payload = narrative_module._payload(record)
+
+    assert payload["kind"] == "query" and payload["seq"] == record.seq
+    assert payload["query"]["actor"] == record.query.actor, "叙事唯一要读的 query 字段"
+    assert "legal_actions" not in payload["query"], "4,845 条候选不进叙事那一份 dump"
+    assert "view" not in payload["query"], "整桌视角同样不进"
+    assert len(record.query.legal_actions) == 4845, "记录模型本身一个字节没动"
+    assert len(record.model_dump(mode="json")["query"]["legal_actions"]) == 4845, (
+        "记录流那一份仍是完整 Query（含全枚举）"
+    )
+
+
 def _dimeng_swap_engine(*, zhuge_seat: int = 1):
     """票 05 / 08 的共用局面：鲁肃【缔盟】交换谋诸葛瑾与界陆逊的手牌。
 

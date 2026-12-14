@@ -4577,7 +4577,16 @@ def _virtual_cards(query: Query) -> list[Any]:
 
     "提供一张 B"的虚拟 B 只出现在后者的 ``slots[].card`` 上（``SELECT_CARDS`` 的候选
     只带面内位置），故两个来源都要读——顺序固定（候选在前、槽位在后）以保证可复现。
+
+    **弃牌询问直接给空表**：``_discard`` 的候选全是 ``DiscardCards``（没有 ``card``），
+    它也没有 ``slots``，故上面两个来源一个都读不出东西——而那份候选是
+    ``C(可弃池, count)`` 的全枚举（20 张手牌 4,845 条），每次视图会被本函数扫三遍
+    （``build_skills`` / ``virtual_index`` / ``_skill_hints`` 各一遍）⇒ 只读出空表。
+    这不是"按询问种类猜规则"，是那两个来源在 DISCARD 上恒空的事实（hand-stack 票 05 把
+    线上候选换成骨架之后，连"能不能扫"都不该发生）。
     """
+    if str(getattr(query, "kind", "")) == "DISCARD":
+        return []
     cards: list[Any] = []
     for action in query.legal_actions:
         card = getattr(action, "card", None)
@@ -4623,6 +4632,10 @@ def candidate_index(query: Query) -> dict[str, dict[str, Any]]:
     会被当成一条合法的「使用」组合（min_targets 变 0、界面显示"目标已选好"）。
     """
     grouped: dict[str, dict[str, Any]] = {}
+    if str(getattr(query, "kind", "")) == "DISCARD":
+        # 弃牌候选全是 ``DiscardCards``（没有 ``card``）⇒ 索引恒空（与下面的循环同结论），
+        # 但那份候选是 C(可弃池, count) 的全枚举：不短路就是每个视图白扫 4,845–10,626 条。
+        return grouped
     for action in query.legal_actions:
         card = getattr(action, "card", None)
         if card is None:
@@ -5407,6 +5420,27 @@ def _discard_pickable(query: Query) -> list[int] | None:
     return sorted(pool) if pool else None
 
 
+def _pending_model(query: Query) -> Query:
+    """要序列化的那份询问：``DISCARD`` 换成**骨架版**（hand-stack 票 05 的线上形态）。
+
+    弃牌的线上候选只有一条空 ``cards`` 的骨架（集合由界面按手牌拼）——可询问模型里的
+    ``legal_actions`` 是 ``C(可弃池, count)`` 的**全枚举**（20 张弃 16 = 4,845 条，每条
+    16 个 CardRef）。旧写法先把全枚举 dump 成 dict（``query.model_dump`` 认一次 +
+    逐条 ``action.model_dump`` 又一次），随后整份换成骨架扔掉 ⇒ 20 张手牌时一次
+    ``pending_payload`` 白烧 ≈1.7 s；而它在**每个视图**（含 2 秒一次的轮询）都要算一遍。
+
+    换成骨架版**再序列化**：形状 / 键序 / 缺省值仍由 ``sgs.state`` 的冻结模型生成
+    （不手写字典），输出与"dump 完再换成骨架"逐字节相同，只是不再造那几千份中间 dict。
+    询问模型 / 记录流 / 金录像一个字节不动（改的只是**下发**那一份）。
+    """
+
+    if str(getattr(query, "kind", "")) != "DISCARD":
+        return query
+    return query.model_copy(
+        update={"legal_actions": (DiscardCards(cards=(), answers_seq=query.seq),)}
+    )
+
+
 def pending_payload(
     session: Session | Query | None, *, human_seat: int | None = None
 ) -> dict[str, Any] | None:
@@ -5438,11 +5472,14 @@ def pending_payload(
         viewer = None if human_seat is None else int(human_seat)
     if query is None:
         return None
-    payload = query.model_dump(mode="json")
+    payload = _pending_model(query).model_dump(mode="json")
     foreign = viewer is None or int(query.actor) != viewer
     if foreign:
         _mask_watched_faces(payload)
-    payload["legal_actions"] = [action.model_dump(mode="json") for action in query.legal_actions]
+    if str(getattr(query, "kind", "")) != "DISCARD":
+        payload["legal_actions"] = [
+            action.model_dump(mode="json") for action in query.legal_actions
+        ]
     payload["candidate_index"] = candidate_index(query)
     # **弃牌询问的可弃池**（hand-stack 票 02，spec §3.3 / §2 Q10）：``pending.pickable`` =
     # 候选生成期那份池（``effects.actions._discard`` 的 ``counts_toward_hand`` 过滤），投影
@@ -5524,17 +5561,14 @@ def pending_payload(
     ):
         payload["default_choice"] = "activate"
     # **弃牌候选的线上骨架**（hand-stack 票 05，spec §2 Q5 / §4）：``_discard`` 的
-    # ``C(可弃池, count)`` 全枚举**只**服务询问模型 / 记录流 / 金录像 / AI 读的那一份
-    # （20 张弃 16 = 4845 条 ≈11.6 MB，每 2s 轮询重发）；线上换成**一条空 cards 的骨架**，
-    # 集合由界面按 ``snapshot.self_hand`` 的九键 ``bareCardRef`` 拼出，服务端在收答案时按
-    # **成员判定**裁决（`submit` 没给 DiscardCards 开结构旁路）。骨架由**模型**生成，
-    # 不手写字典——形状 / 键序 / 缺省值都归 ``sgs.state`` 那一份冻结模型。
-    # 排在 ``pickable`` 之后：票 02 的池从**询问模型**的候选派生，不受这次下发重排影响；
-    # 本块只换 ``payload``，询问模型 / 记录流 / 金录像一个字节不动。
-    if str(getattr(query, "kind", "")) == "DISCARD":
-        payload["legal_actions"] = [
-            DiscardCards(cards=(), answers_seq=query.seq).model_dump(mode="json")
-        ]
+    # ``C(可弃池, count)`` 全枚举**只**服务询问模型 / 记录流 / 金录像 / AI 读的那一份；
+    # 线上换成**一条空 cards 的骨架**，集合由界面按 ``snapshot.self_hand`` 的九键
+    # ``bareCardRef`` 拼出，服务端在收答案时按**成员判定**裁决（`submit` 没给
+    # DiscardCards 开结构旁路）。骨架由**模型**生成，不手写字典——形状 / 键序 / 缺省值
+    # 都归 ``sgs.state`` 那一份冻结模型。
+    # **什么时候换成骨架 = 序列化之前**（:func:`_pending_model`）：先 dump 全枚举再换，
+    # 等于把几千条候选 dump 出来就扔掉（20 张手牌一次 ≈1.7 s，每个视图都付）。
+    # 这条排在 ``pickable`` 之后：票 02 的池从**询问模型**的候选派生，不受下发换骨架影响。
     if foreign:
         _mask_foreign_preactivations(payload)
     # **不枚举档**多选（yijiang-2014-round2 票 21）：询问上的 ``structural`` 是 ``exclude=True``

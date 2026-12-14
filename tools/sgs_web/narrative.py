@@ -1163,11 +1163,19 @@ def _record_seq(record: object) -> object:
 
 
 def _payload(record: object) -> dict[str, Any]:
-    """记录模型 / 已序列化 JSON → 同一种 dict（生成器只认这一种形状）。"""
+    """记录模型 / 已序列化 JSON → 同一种 dict（生成器只认这一种形状）。
+
+    ``query`` 记录**不 dump 候选与视角**：生成器从它只读 ``query.actor``
+    （见 :meth:`_Narrator.absorb`），而 ``legal_actions`` 是 ``C(可弃池, count)`` 的全枚举
+    （20 张手牌 4,845 条）、``view`` 是整桌视角 —— 整份 dump 实测 0.54 s（10,626 条时
+    1 秒以上），那一下正好卡在弃牌阶段切进来的时候。记录模型 / 记录流 / 金录像一个字节不动。
+    """
     if isinstance(record, Mapping):
         return dict(record)
     dump = getattr(record, "model_dump", None)
     if callable(dump):
+        if getattr(record, "kind", None) == "query":
+            return dump(mode="json", exclude={"query": {"legal_actions", "view"}})
         return dump(mode="json")
     return json.loads(record_json(record))
 
