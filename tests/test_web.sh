@@ -99,7 +99,9 @@ if ! "$PYTHON" tests/support/web_client.py --base "http://127.0.0.1:$PORT" \
 fi
 
 # ③ 录像落盘：一对 .jsonl + .meta.json
-JSONL_COUNT="$(find "$RUNS" -name '*.jsonl' -type f | wc -l | tr -d ' ')"
+# **`perf.jsonl` 不算录像**（2026-12-15 手感批：`serve.py` 的 `/answer` 三段计时，写在同一个
+# runs 目录里；接手文件写着"别删"）。它没有 `.meta.json` 侧车 ⇒ 不排掉就会被数成"多出来的一局"。
+JSONL_COUNT="$(find "$RUNS" -name '*.jsonl' -type f ! -name 'perf.jsonl' | wc -l | tr -d ' ')"
 META_COUNT="$(find "$RUNS" -name '*.meta.json' -type f | wc -l | tr -d ' ')"
 if [ "$JSONL_COUNT" = "1" ] && [ "$META_COUNT" = "1" ]; then
   echo "PASS: 终局自动落盘一对（记录流 + 侧车元数据）"
@@ -108,7 +110,7 @@ else
   exit 1
 fi
 
-RUN_NAME="$(find "$RUNS" -name '*.jsonl' -type f -exec basename {} .jsonl \; | head -1)"
+RUN_NAME="$(find "$RUNS" -name '*.jsonl' -type f ! -name 'perf.jsonl' -exec basename {} .jsonl \; | head -1)"
 RUN_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/runs/$RUN_NAME")"
 LIST_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/runs")"
 if [ "$RUN_CODE" = "200" ] && [ "$LIST_CODE" = "200" ]; then

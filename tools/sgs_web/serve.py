@@ -1176,6 +1176,9 @@ class GameRegistry:
                 # 排队面上点中的技能还能取消 ⇒ 记录流那条点选不算发动（用户 2026-12-13）；
                 # 真发动由引擎在效果开跑时补记的那一条出事件。
                 queue_face_queries=session.engine.queue_face_queries,
+                # 技能目标线的落点（2026-12-15）：流水线里点选的座位只活在这条只增缓冲里
+                # （记录流的 `ActivateSkill.choices` 只有"一次交齐"的提交才带座位）。
+                target_hints=session.engine.skill_target_hints,
             ),
             # damage-fx 票 02：伤害事实是**第二条派生通道**，与 `skill_events` 同姿态——
             # 事实来源是引擎的只增缓冲 `Engine.damage_events`（票 01），共用同一个 `after`

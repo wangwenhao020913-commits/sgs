@@ -6175,6 +6175,7 @@ def skill_events_after(
     activations: Iterable[Any] | None = None,
     query_actors: Mapping[int, int] | None = None,
     queue_face_queries: Iterable[int] = (),
+    target_hints: Iterable[Any] = (),
 ) -> list[dict[str, Any]]:
     """从**未裁剪**的记录流派生技能发动事件（spec D8.2）：``seq > after`` 的那几条。
 
@@ -6197,6 +6198,16 @@ def skill_events_after(
     ``ActivateSkill`` 是**点选**，不是"发动"：整条跳过，改由引擎在效果真的开跑时补记的
     那一条（``activations``）出事件。取消掉的那次因此一条都不出（"确认发动、真的成交了
     才出行"）。
+
+    ``target_hints``（2026-12-15 手感批；用户口径「**指定了座位的技能就有线**」）= 引擎的
+    ``Engine.skill_target_hints`` 只增缓冲：一次发动**在流水线里**点选的座位（``PickSeats``
+    步骤的答案）。记录流那条事件的 ``targets`` 只读 ``ActivateSkill.choices`` —— 只有
+    **一次交齐**（预发动清单 / 复合提交）才带座位，逐步问出来的座位在那儿根本没有（别人的
+    ``SelectOption`` 应答还被裁掉了具体选项，见 ``visible_record`` 的 action 裁剪）。
+    故这里把那条提示并进**它对应的记录流事件**（同 ``skill_id``、同 ``seat`` 优先、且提示
+    序号不早于事件；先到的先配，一条提示只配一次）—— **一条发动仍然只出一条事件**，只是
+    ``targets`` 从空变成这次点选的那些座位。缺省空元组 ⇒ 只喂静态 jsonl 录像的读取方
+    行为逐字不变（旧录像没有这条缓冲）。
 
     - ``seat`` = **发动者座位**。记录流里取**应答那次询问的 actor**（``ActionRecord`` 不
       自带座位，但它的 ``answers_seq`` 指向产生它的那次 ``query`` 记录——记录流已下发的
@@ -6222,6 +6233,37 @@ def skill_events_after(
     因为本批 ``tail`` 里只有 ``seq > after`` 的记录、而应答指向的询问可能更早。
     """
     queue_faces = frozenset(int(seq) for seq in queue_face_queries)
+    # 技能目标线的落点：引擎按 (seat, skill_id) 记的流水线选座（只增缓冲）。先按 seq 排好，
+    # 配对时用「已用」位图保证一条提示只配一次（同一次发动不会重复出两条事件）。
+    hints = sorted(
+        (hint for hint in target_hints or () if isinstance(getattr(hint, "seq", None), int)),
+        key=lambda hint: int(hint.seq),
+    )
+    hint_used = [False] * len(hints)
+
+    def _take_hint(event_seat: Any, skill_id: str, seq: int) -> int | None:
+        """给一条记录流事件找**它这次发动**的流水线座位提示（同技能、序号不早于它）。
+
+        同座位的优先（共享技 / 同一技能被两个座位各跑一次时靠它分开）；找不到同座位就退回
+        最早的**同技能**提示。找不到 ⇒ ``None``（这条发动没在流水线里点过座位）。
+        """
+        fallback: int | None = None
+        for index, hint in enumerate(hints):
+            if hint_used[index]:
+                continue
+            if str(getattr(hint, "skill_id", "")) != skill_id:
+                continue
+            if int(hint.seq) < seq:
+                continue
+            if fallback is None:
+                fallback = index
+            if event_seat is not None and getattr(hint, "seat", None) == event_seat:
+                hint_used[index] = True
+                return index
+        if fallback is not None:
+            hint_used[fallback] = True
+        return fallback
+
     if query_actors is None:
         # 应答者映射与 `GameRegistry.view` 共用同一份实现（记录模型 / 已序列化 JSON 都吃）。
         # 先落成 list：`records` 可能是**一次性迭代器**（生成器），映射那一趟会把它耗掉。
@@ -6254,6 +6296,10 @@ def skill_events_after(
             continue
         skill_id = str(skill_id)
         answers_seq = _action_field(action, "answers_seq")
+        event_seat = query_actors.get(answers_seq)
+        # 流水线里点选的座位（逐步问出来的那种）：先配掉——排队面上被跳过的那条也是
+        # **它的这一次**发动，提示不能留给后面同技能的事件。
+        hint_index = _take_hint(event_seat, skill_id, seq)
         # 排队面上点中的技能还能取消 ⇒ 点选不是发动（效果真开跑时由缓冲补记）。
         if isinstance(answers_seq, int) and answers_seq in queue_faces:
             continue
@@ -6265,9 +6311,13 @@ def skill_events_after(
                 targets.append(int(choice[len(SEAT_PREFIX) :]))
             except ValueError:
                 continue
+        if not targets and hint_index is not None:
+            # 一次交齐的提交（choices 里有 seat:）与流水线问答两条来源取并集顺序里的前者：
+            # choices 有就用它（既有行为），没有才用流水线那条提示。
+            targets = [int(target) for target in getattr(hints[hint_index], "targets", ())]
         event: dict[str, Any] = {
             "seq": seq,
-            "seat": query_actors.get(answers_seq),
+            "seat": event_seat,
             "skill_id": skill_id,
             "name": _skill_display_name(state, skill_id) or skill_id,
             "targets": targets,

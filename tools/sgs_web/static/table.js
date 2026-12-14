@@ -252,6 +252,11 @@ function seatRingKey(snapshot, ctx) {
     state.distribution ? JSON.stringify(state.distribution) : "",
     state.preactivation
       ? `${state.preactivation.cursor}:${JSON.stringify(state.preactivation.answers || {})}`
+        // 步骤预览回包也决定座位能不能点（`preactivationOptions` / `preactivationDisabled`）：
+        // 不带它的话，回包到货后整环指纹没变 ⇒ 环不重建 ⇒ "同一势力的座位立刻变灰"画不出来
+        // （`ui_smoke` 的 U-PV-01 / U-PV-02 一票用例就是这条）。
+        + `:${JSON.stringify(state.preactivation.preview || null)}`
+        + (state.preactivation.previewError ? ":err" : "")
       : "",
   ].join("|");
 }

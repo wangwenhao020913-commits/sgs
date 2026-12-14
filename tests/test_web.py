@@ -19514,6 +19514,59 @@ def test_skill_events_do_not_special_case_which_skill_specifies_targets() -> Non
         )
 
 
+def test_skill_events_take_flow_picked_seats_from_the_engine_target_hints() -> None:
+    """逐步问出来的座位（流水线 `PickSeats`）也要成 `skill_events[].targets`。
+
+    用户 2026-12-15 口径「**指定了座位的技能就有线**」：记录流那条 `ActivateSkill` 的
+    `choices` 只有一次交齐（预发动清单 / 复合提交）才带 `seat:`，逐步问出来的座位只活在
+    引擎的 `Engine.skill_target_hints`（帧外只增缓冲）里 ⇒ 接入层按
+    `(skill_id, seat, 序号不早于事件)` 把它并回**同一条**事件（不新增、不重复）。
+    """
+    from types import SimpleNamespace
+
+    from sgs_web.projection import skill_events_after
+
+    state = Session(seed=1, ai="random", timeout_seconds=None, player_count=2).engine.state
+    skill_id = "hero.haozhao.zhengku"
+    records = [
+        {"kind": "query", "seq": 1, "query": {"actor": 0}},
+        {
+            "kind": "action",
+            "seq": 2,
+            "accepted": True,
+            "action": {
+                "kind": "ActivateSkill",
+                "answers_seq": 1,
+                "skill_id": skill_id,
+                "choices": [],
+            },
+        },
+    ]
+    hints = [SimpleNamespace(seq=3, seat=0, skill_id=skill_id, targets=(1,))]
+    events = skill_events_after(records, after=-1, state=state, target_hints=hints)
+    assert len(events) == 1, f"一条发动只出一条事件（不新增一条）：{events}"
+    assert events[0]["targets"] == [1], f"流水线里点选的座位要做目标线的落点：{events[0]}"
+    # 缺省（旧录像 / 只读 jsonl 的读取方）⇒ 与改造前逐字同形。
+    assert skill_events_after(records, after=-1, state=state)[0]["targets"] == []
+
+    # 一次交齐的提交已有 choices 座位 ⇒ 以 choices 为准（既有行为不变），提示只被消费一次。
+    filled = {
+        "kind": "action",
+        "seq": 2,
+        "accepted": True,
+        "action": {
+            "kind": "ActivateSkill",
+            "answers_seq": 1,
+            "skill_id": skill_id,
+            "choices": ["seat:0"],
+        },
+    }
+    both = skill_events_after(
+        records[:1] + [filled], after=-1, state=state, target_hints=hints
+    )
+    assert len(both) == 1 and both[0]["targets"] == [0], both
+
+
 # ---------------------------------------------------------------------------
 # lei 票 06：**非修饰类**技能的每一次发动都要产 `skill_events`（用户 2026-11-05 口径）
 #

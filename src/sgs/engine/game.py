@@ -811,6 +811,37 @@ class SkillActivation:
 
 
 @dataclass(frozen=True, slots=True)
+class SkillTargetHint:
+    """一次技能发动**在流水线里点选的座位**（2026-12-15 手感批；表现层专用）。
+
+    与 :class:`SkillActivation` 同一姿态：不是记录流的一条记录，住在帧外只增缓冲
+    :attr:`Engine.skill_target_hints` 里。它补的是「技能目标线」（前端按
+    ``skill_events[].targets`` 画）在记录流里拿不到的那一半：
+
+    - 一次交齐的复合提交（预发动清单）⇒ ``ActivateSkill.choices`` 里就有 ``seat:N``，
+      接入层从记录流那条自己派生出 ``targets``（既有行为）；
+    - **逐步问出来**的座位（`PickSeats` 步骤）⇒ 座位只活在流水线的答案里，记录流里别人的
+      ``SelectOption`` 应答连具体选项都被裁掉了（不泄露契约），接入层看不见 ⇒ 线画不出来。
+
+    故这里按 ``(seat, skill_id)`` 由接入层并回那次发动的 ``skill_events`` 事件
+    （``sgs_web.projection.skill_events_after``）。不按技能名打表：谁在流水线里点了座位，
+    谁就有一条。**只服务表现层**：不进记录流、不改状态、不消耗随机数。
+    """
+
+    seq: int
+    """锚点 = 取这条事实那一刻**最后一条记录**的 ``seq``（流水线答完、``effect`` 之前）。"""
+
+    seat: int
+    """发动者座位（流水线的 ``owner``：技能持有者 / 被问的那一位）。"""
+
+    skill_id: str
+    """技能的全限定 id（与 ``ActivateSkill.skill_id`` 同形，接入层据此配对）。"""
+
+    targets: tuple[int, ...] = ()
+    """这次发动点选的座位（``PickSeats`` 答案的并集，去重保序）。"""
+
+
+@dataclass(frozen=True, slots=True)
 class DamageEvent:
     """一次**伤害事实**的公共面（damage-fx 票 01）：谁打了谁、多少点、什么属性、锚在哪条记录。
 
@@ -1469,6 +1500,18 @@ class Engine:
         经过 ``SKILL_ACTIVATION`` 应答的主动 / 触发技**不**在这里再记一遍：它们在记录流里
         有已接受的 ``ActivateSkill``，接入层仍从那份公共事实派生（既有行为逐字不变）。
         """
+        self._skill_target_hints: list[SkillTargetHint] = []
+        """**技能目标线的落点**（2026-12-15 手感批；表现层专用，不进记录流）。
+
+        唯一追加点 = :meth:`note_skill_targets`（由
+        :func:`~sgs.skills.flow.run_flow` 在所有步骤答完后调）：一次发动**在流水线里点选的
+        座位**（``PickSeats`` 步骤的答案）。它补的是记录流拿不到的那一半——
+        ``ActivateSkill.choices`` 只有"一次交齐"（预发动清单）的提交才带座位，逐步问出来的
+        座位只在流水线的答案里，记录流里看不到（别人的 ``SelectOption`` 应答还被裁掉了
+        具体选项）。接入层按 ``(seat, skill_id, seq)`` 把它并进 ``skill_events[].targets``，
+        前端判据一字不改。与 :attr:`_skill_activations` 同一姿态：不耗随机数、不改状态 ⇒
+        既有金录像逐字节不变。
+        """
         self._damage_events: list[DamageEvent] = []
         """**伤害事实**的只增缓冲（damage-fx 票 01；表现层专用，不进记录流）。
 
@@ -1969,7 +2012,7 @@ class Engine:
             return
         self._activation_note_info[int(activation_id)] = (int(seat), str(skill_id))
 
-    def note_activation_effect(self) -> None:
+    def note_activation_effect(self, targets: Sequence[int] = ()) -> None:
         """效果**真的开始跑**了：记"这次发动真跑过"，多候选面点中的那条顺带落一条公告。
 
         由 :func:`~sgs.skills.flow.run_flow`（``effect`` 之前）与
@@ -1978,6 +2021,13 @@ class Engine:
 
         ``"cancel"``（"是否发动"答 ``Pass``）在流水的步骤处就返回了，**到不了**这里 ——
         所以"点选即发动"的假信息在这里被挡住（用户 2026-12-13）。
+
+        ``targets``（2026-12-15 手感批）：这次发动**在流水线里点选的座位**（`PickSeats`
+        步骤的答案）。多候选面（排队面）上点中的技能，接入层不再从记录流那条
+        `ActivateSkill` 派生目标（点选还能取消，见 :attr:`queue_face_queries`）——
+        于是它在「技能目标线」上就没有目标可画（用户报障「技能指向目标的引导线没有了」）。
+        这里把流水线自己的答案交上去，与记录流那条路**同源同形**（都是
+        `SkillActivation.targets`）；纯表现层，不进记录流 / 不消耗随机数（金录像零变化）。
         """
         activation_id = self._current_activation_id
         if activation_id is None:
@@ -1993,11 +2043,43 @@ class Engine:
             seq=self._last_seq,
             seat=int(seat),
             skill_id=str(skill_id),
+            targets=tuple(int(target) for target in targets),
             activation_id=activation_id,
         )
         self._skill_activations.append(entry)
         # handler 若在效果里自己公告，就撤掉这条兜底（见 note_skill_activation）。
         self._synthetic_activations[activation_id] = entry
+
+    def note_skill_targets(
+        self, *, seat: int, skill_id: str, targets: Sequence[int]
+    ) -> None:
+        """记下这次技能发动**在流水线里点选的座位**（表现层：技能目标线的落点）。
+
+        由 :func:`~sgs.skills.flow.run_flow` 在所有步骤答完、``effect`` 之前调一次；座位为空
+        不落（没有可选线的目标）。``seq`` 取**此刻**最后一条记录的序号：接入层按
+        ``(seat, skill_id)`` 把它并回那次发动的 ``skill_events``，与既有的"按记录序号释放"
+        语义一致。
+
+        它**不是**一次发动公告（那是 :meth:`note_skill_activation` 的活）：只服务
+        ``skill_events[].targets`` 这一格，不进 :attr:`skill_activations`（免得一次发动的
+        墨字 / 语音多出一条）。不进记录流、不消耗随机数 ⇒ 既有金录像逐字节不变。
+        """
+        seats = tuple(int(target) for target in targets)
+        if not seats:
+            return
+        self._skill_target_hints.append(
+            SkillTargetHint(
+                seq=self._last_seq,
+                seat=int(seat),
+                skill_id=str(skill_id),
+                targets=seats,
+            )
+        )
+
+    @property
+    def skill_target_hints(self) -> tuple[SkillTargetHint, ...]:
+        """技能目标线的落点缓冲（只增、只读；表现层专用，见 :class:`SkillTargetHint`）。"""
+        return tuple(self._skill_target_hints)
 
     def activation_ran(self) -> bool:
         """这次发动**效果真的开跑**了吗（没跑过 / 已取消 ⇒ ``False``）。

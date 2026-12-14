@@ -2896,6 +2896,79 @@ def _play_phases(engine) -> int:
     )
 
 
+def test_a_queue_face_activation_carries_the_seats_its_flow_picked():
+    """**排队面**（同一时机 ≥2 条候选）上点中的技能，发动缓冲里的 ``targets`` = 流水线里
+    点选的座位（2026-12-15 手感批 / 用户报障「技能指向目标的引导线没有了」）。
+
+    判据链（三处一起钉）：
+
+    - 排队面的询问序号进 ``Engine.queue_face_queries`` —— 接入层据此**不**从记录流那条
+      ``ActivateSkill`` 派生这次发动（点选还能取消，见 ``skill_events_after``）；
+    - 那个被点中的技能自己走流水线（【镇骨】的选座步）⇒ 座位只在流水线答案里；
+    - 于是「技能目标线」的落点只能来自发动缓冲 —— ``note_activation_effect(targets=…)``
+      把 ``PickSeats`` 的答案写进 ``SkillActivation.targets``。
+
+    构造：神甘宁（座位 0）持「营」+ 被授予【镇骨】，结束阶段两条候选同面；选【镇骨】、
+    目标选座位 1。
+    """
+    class _PickZhengku:
+        """结束阶段的排队面：有 ≥2 条候选就选【镇骨】；选座步答 ``seat:1``。"""
+
+        def __init__(self) -> None:
+            self.faces: list = []
+
+        def respond(self, query):
+            kind = str(getattr(query.kind, "value", query.kind))
+            if kind == "SKILL_ACTIVATION":
+                picks = [
+                    action
+                    for action in query.legal_actions
+                    if isinstance(action, ActivateSkill)
+                ]
+                if len(picks) >= 2:
+                    self.faces.append(query)
+                    chosen = [a for a in picks if str(a.skill_id) == ZHENGKU]
+                    if chosen:
+                        return chosen[0]
+                if picks:
+                    return picks[0]
+                return PassPlayer().respond(query)
+            if kind == "SELECT_OPTION":
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, SelectOption)
+                        and str(action.choice) == "seat:1"
+                    ):
+                        return action
+                return PassPlayer().respond(query)
+            return PassPlayer().respond(query)
+
+    engine = Engine.from_state(_ganning_state(mine=(0,), theirs=(10,)), seed=7)
+    engine.grant_skill(0, ZHENGKU)
+    _ying(engine, 0)
+    player = _PickZhengku()
+    _run_turns(engine, [player, _Accepts()], turns=1)
+
+    assert player.faces, "构造：结束阶段必须出一张 ≥2 条候选的排队面"
+    assert any(
+        query.seq in engine.queue_face_queries for query in player.faces
+    ), "排队面的询问序号要登记给接入层（不要把它当成一次已经确认的发动）"
+    events = [
+        item for item in engine.skill_activations if item.skill_id == ZHENGKU
+    ]
+    assert events, "【镇骨】真的跑过 ⇒ 发动缓冲里必须有一条"
+    assert events[-1].targets == (1,), (
+        f"流水线里点选的座位要进 SkillActivation.targets（目标线的落点）：{events[-1]}"
+    )
+    # 技能目标线的**落点缓冲**（2026-12-15）：逐步问出来的座位也记一份，接入层据此把
+    # `skill_events[].targets` 补上（记录流的 `ActivateSkill.choices` 里没有它们）。
+    hints = [item for item in engine.skill_target_hints if item.skill_id == ZHENGKU]
+    assert hints, "流水线里点过座位 ⇒ 落点缓冲里必须有一条"
+    assert (hints[-1].seat, hints[-1].targets) == (0, (1,)), (
+        f"落点缓冲要记 (发动者座位, 点选的座位)：{hints[-1]}"
+    )
+
+
 def test_jieying_extra_draw_skips_a_skipped_draw_phase():
     """标记自身效果·摸牌：持有者的摸牌阶段一次摸 3 张；被【兵粮寸断】跳过时整段不存在。
 

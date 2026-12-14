@@ -142,6 +142,19 @@ let heroBlockShift = 0;
 /* damage-fx 票 05 评审修复：按**座位**挪动武将块（`heroBlockShift` 是整排挪）。
  * 用来验证"只有来源座位挪了"也算版式作废（剑光从旧坐标起飞）。 */
 const heroBlockSeatShift = new Map();
+/* 「版式变了」的戳（见 `El.getBoundingClientRect`）：两个位移一改就变 ⇒ 上一步量过的
+ * 矩形会重算（真 DOM 的 `getBoundingClientRect()` 本来每次都是现算的）。 */
+const layoutStamp = () => `${heroBlockShift}|${
+  Array.from(heroBlockSeatShift.entries())
+    .sort((left, right) => left[0] - right[0])
+    .map(([seat, shift]) => `${seat}:${shift}`).join(",")}`;
+/* 用例给节点钉的夹具矩形（`_rect` 缓存）：必须连同**当前版式戳**一起写，否则下一次
+ * `getBoundingClientRect()` 会发现戳对不上而按 `shimRect` 重算，把夹具冲掉。 */
+const setRect = (node, rect) => {
+  node._rect = rect;
+  node._rectStamp = layoutStamp();
+  return node;
+};
 const rectOfBox = (left, top, width, height) => ({
   left, top, width, height, right: left + width, bottom: top + height, x: left, y: top,
 });
@@ -333,6 +346,19 @@ class El {
   setAttribute(name, value) { (this.attrs ||= {})[name] = String(value); }
   getAttribute(name) { return (this.attrs || {})[name]; }
   removeAttribute(name) { if (this.attrs) delete this.attrs[name]; }
+  /* `dataset`（2026-12-15 手感批 ②）：真 DOM 的 `el.dataset.foo` ↔ `data-foo` 属性。
+   * 垫片此前没有这一口 ⇒ `table.js:handRenderKey` 的 `hand.dataset.renderKey` 在烟测里
+   * 直接 `TypeError`（第一条真对局就崩）。与 `focus()` / `addEventListener` 那条同姿态：
+   * 真浏览器一定有、垫片没理由缺。键名按 DOM 的规则把 camelCase 转 kebab-case。 */
+  get dataset() {
+    const owner = this;
+    const attrName = (key) => "data-" + String(key).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+    return new Proxy({}, {
+      get(_target, key) { return owner.getAttribute(attrName(key)); },
+      set(_target, key, value) { owner.setAttribute(attrName(key), value); return true; },
+      has(_target, key) { return owner.getAttribute(attrName(key)) !== undefined; },
+    });
+  }
   /* ui-one-screen 票 04：真浏览器的每个元素都有 `focus()` / `blur()`，`document.activeElement`
    * 指向获得焦点的那一个。垫片此前两个都没有 ⇒「搜索框收到 input 之后仍持有焦点」根本无从
    * 断言（UI1-15 的全部意义就在这一半）。补上与真 DOM 同义的实现——与 `window.addEventListener`
@@ -345,9 +371,19 @@ class El {
   }
   dump() { return `<${this.tagName.toLowerCase()}>${this._html}${this._children.map((c) => c.dump()).join("")}</${this.tagName.toLowerCase()}>`; }
   scrollIntoView() {}
-  /* U4-01：确定性矩形（见 shimRect）；真 DOM 返回视口坐标，垫片只有"存在 / 不同"两种读法。 */
+  /* U4-01：确定性矩形（见 shimRect）；真 DOM 返回视口坐标，垫片只有"存在 / 不同"两种读法。
+   *
+   * 2026-12-15：**版式戳**。真 DOM 的 `getBoundingClientRect()` 每次都按当前布局现算，
+   * 垫片此前把第一次量到的值**永久缓存**在节点上。座位环加了指纹跳过后，同一张座位卡在
+   * 两次重绘之间是**同一个节点**，于是 `heroBlockShift` / `heroBlockSeatShift` 造的"版式变了"
+   * 量不出来（伤害 / 体力 / 铁索 / 阵亡一票「版式作废」用例全红）。现在按版式戳重算：
+   * 戳没变仍复用缓存（`shimRect` 对匿名节点用计数派生，重复调用会漂）。 */
   getBoundingClientRect() {
-    if (!this._rect) this._rect = shimRect(this);
+    const stamp = layoutStamp();
+    if (!this._rect || this._rectStamp !== stamp) {
+      this._rect = shimRect(this);
+      this._rectStamp = stamp;
+    }
     return this._rect;
   }
   /* U4-01：Web Animations 的登记版：参数原样存下，`onfinish` / `oncancel` 由用例显式触发
@@ -9730,9 +9766,9 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
     if (!layout) return;
     const put = (node, left, top, width = 88, height = 124) => {
       if (!node) return;
-      node._rect = {
+      setRect(node, {
         left, top, width, height, right: left + width, bottom: top + height, x: left, y: top,
-      };
+      });
     };
     const rowTop = { top: 200, bottom: 400 };
     for (const name of ["top", "bottom"]) {
@@ -10595,28 +10631,38 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
       && /\.table-bottom\s*\{[^}]*flex:\s*0 0 calc\(291 \* var\(--dsu\)\)/s.test(css),
     `w=${/--card-w:\s*114/.test(css)} rankBold=${/\.card\.face \.rank\s*\{[^}]*font-weight:\s*700/.test(css)} hand=${/\.hand \.card\s*\{[^}]*flex:\s*0 0 auto/s.test(css)} bottom=${/\.table-bottom\s*\{[^}]*291/s.test(css)}`);
   // U3-01 的几何被 2026-11-30 的舞台改版替换：**不再是面板**（无底色 / 边框 / 投影、不再有
-  // 360 上限），宽 40% → 48%（一行 6 张），两行封顶跟着卡高走（2×161+14 = 336）。
-  // 环区 = 900 − 顶栏 55.8 − 底栏 291 = 553.2；中心 67.6% × 553.2 = 374.0；顶边 374 − 168 = 206
-  // > 顶排座位下沿 204（马蹄内边距 16 + 座位高 188），底边 542 ≤ 553.2 —— 不压顶座仍成立。
+  // 360 上限），宽 40% → 48%（一行 6 张）。
+  // **2026-12-15 手感批**：处理区换成**固定一行**——宽吃满舞台、高钉一行卡面、两个方向都不滚
+  // （`overflow: hidden` + `flex-wrap: nowrap`，放不下按手牌那套重叠压缩：`table.js:applyStageStack`）。
+  // 旧的两行封顶（2×161+14 = 336）与 `overflow-y: auto` 已删（用户实机报障"处理区随张数缩放 /
+  // 底部多出一条滑块"）。
+  // 环区 = 900 − 顶栏 55.8 − 底栏 291 = 553.2；中心 67.6% × 553.2 = 374.0；顶边 374 − 80.5 = 293.5
+  // > 顶排座位下沿 204（马蹄内边距 16 + 座位高 188），底边 454.5 ≤ 553.2 —— 不压顶座仍成立。
+  // **注释不算**：`.processing` 那段注释里写着"旧口径是 overflow-y: auto"（解释为什么删的），
+  // 直接对原文做负向断言会被注释里的那串字句绊倒 ⇒ 负向判据吃去注释的那份。
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const stageRule = css.match(/\.stage-center\s*\{[^}]*\}/s);
   const stageTop = stageRule && /top:\s*(\d+(?:\.\d+)?)%/.exec(stageRule[0]);
   const cardHVar = /--card-h:\s*(\d+)\s*;/.exec(css);
   const stageHeight = 900 - 6.2 / 100 * 900 - 291;      // 553.2
   const ringCenterY = (Number(stageTop ? stageTop[1] : 0) / 100) * stageHeight;
-  const limit = 2 * Number(cardHVar ? cardHVar[1] : 0) + 14;
+  const limit = Number(cardHVar ? cardHVar[1] : 0);     // 固定一行 = 一行卡面高
   const panelTop = ringCenterY - limit / 2;
   const panelBottom = ringCenterY + limit / 2;
   const topSeatBottom = 16 + 188;
-  check("U1-02c4 CSS：舞台只留牌面（去底色 / 边框 / 投影、宽 48%）、两行封顶跟卡高走（2×161+14=336），中心 67.6% 顶边 206 > 顶排下沿 204；「当前动作」层与张数行整块隐藏",
+  check("U1-02c4 CSS：舞台只留牌面（去底色 / 边框 / 投影、宽 48%）、处理区**固定一行**（高 = 一行卡面、不换行、两个方向都不滚），中心 67.6% 顶边 293.5 > 顶排下沿 204；「当前动作」层与张数行整块隐藏",
     !!stageRule && Math.abs(ringCenterY - 374.0) < 0.6 && panelTop > topSeatBottom
       && panelBottom <= stageHeight + 1e-6
       && /\.stage-center\s*\{[^}]*width:\s*48%/s.test(css)
       && /\.stage-center\s*\{[^}]*background:\s*none/s.test(css)
       && /\.stage-center\s*\{[^}]*box-shadow:\s*none/s.test(css)
       && /\.stage-center\s*\{[^}]*overflow:\s*visible/s.test(css)
-      && /\.stage-center \.processing\s*\{[^}]*max-height:\s*calc\(2 \* var\(--card-h\)/s.test(css)
-      && /\.stage-center \.processing\s*\{[^}]*overflow-y:\s*auto/s.test(css)
-      && /\.stage-center \.processing\s*\{[^}]*align-content:\s*flex-start/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*width:\s*100%/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*height:\s*calc\(var\(--card-h\) \* var\(--dsu\)\)/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*max-height:\s*none/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*overflow:\s*hidden/s.test(css)
+      && /\.stage-center \.processing\s*\{[^}]*flex-wrap:\s*nowrap/s.test(css)
+      && !/\.stage-center \.processing\s*\{[^}]*overflow-y:\s*auto/s.test(noComments)
       && /#t-action-layer[^{]*\{[^}]*display:\s*none/s.test(css)
       && /\.stage-center \.context[^{]*\{[^}]*display:\s*none/s.test(css),
     `centerY=${ringCenterY.toFixed(1)} panelTop=${panelTop.toFixed(1)} panelBottom=${panelBottom.toFixed(1)} topSeatBottom=${topSeatBottom} limit=${limit} bare=${/\.stage-center\s*\{[^}]*background:\s*none/s.test(css)} hidden=${/#t-action-layer[^{]*\{[^}]*display:\s*none/s.test(css)}`);
@@ -16167,9 +16213,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     const layout = ui.state.arrange;
     const put = (node, left, top, width = 88, height = 124) => {
       if (!node) return;
-      node._rect = {
+      setRect(node, {
         left, top, width, height, right: left + width, bottom: top + height, x: left, y: top,
-      };
+      });
     };
     for (const name of ["top", "bottom"]) {
       const row = rowOf(name);
@@ -24844,6 +24890,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     "script_map_fade_ms", "script_map_enso_ms", "script_map_hold_ms",
     // shan-shenzhaoyun 票 07：展示 / 亮出硬停的速率因子（同一份 anim.ini）。
     "hold_rate",
+    // 2026-12-14 手感批（B + C）：飞行时长两端钳制，与"无飞行记录的垫料"上限。
+    "flight_min_ms", "flight_max_ms", "beat_min_ms",
   ];
   const defaults = ui.animDefaults;
   check("U4-01-init 内置默认含 D8 全部键、没有 debug_scale",
@@ -25252,9 +25300,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     const triple = stepFlights();
     const tripleDuration = triple[0] ? durationOf(triple[0]) : null;
     ui.state.eventDelayMs = 100;
-    check("U4-02-k 飞行动画按 base 缩放（表 220ms：50ms 档 110、300ms 档 660），不是只缩间隔",
+    check("U4-02-k 飞行动画按 base 缩放（表 220ms：50ms 档 110 被 flight_min_ms 钳到 150、300ms 档 660），不是只缩间隔",
       half.length === 1 && triple.length === 1
-        && halfDuration === 110 && tripleDuration === 660,
+        && halfDuration === 150 && tripleDuration === 660,
       `nodes=${half.length}/${triple.length} dur50=${halfDuration} dur300=${tripleDuration}`);
   }
 
@@ -25410,8 +25458,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     ui.delayOf({ kind: "delta", delta_type: "hp_change", seq: 1, seat: 0 }, 100) === 100
       && ui.delayOf(null, 100) === 100,
     `hp_change=${ui.delayOf({ kind: "delta", delta_type: "hp_change" }, 100)} null=${ui.delayOf(null, 100)}`);
-  check("U4-02-c delayOf：base 同时是下限与缩放因子（50 = 0.5×、300 = 3×）",
-    ui.delayOf(useRecord, 50) === 140 && ui.delayOf(useRecord, 300) === 840,
+  check("U4-02-c delayOf：base 同时是下限与缩放因子（50 = 0.5×，飞行 90 被 flight_min_ms 钳到 150 ⇒ 200；300 = 3× ⇒ 840）",
+    ui.delayOf(useRecord, 50) === 200 && ui.delayOf(useRecord, 300) === 840,
     `50→${ui.delayOf(useRecord, 50)}ms 300→${ui.delayOf(useRecord, 300)}ms`);
 
   const drawRecord = move(41, "DRAW", ref("deck"), ref("hand", 0),
@@ -25451,8 +25499,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.state.view = body([]);
   ui.applyViewRaw(body([drawRecord, useRecord]));
   const delayBefore = ui.state.eventDelayMs;
-  check("U4-02-f 回放第一条先等一个基准步长（base=100）",
-    latestTimerDelay() === 100, `排程=${latestTimerDelay()}ms`);
+  check("U4-02-f 回放第一条**不再空等**基准步长（2026-12-14 手感批：首步排 0，下一帧就演）",
+    latestTimerDelay() === 0, `排程=${latestTimerDelay()}ms`);
   // 每步先清掉上一条的计时器（垫片不自动跑），再显式走一步：收尾那条是最后排的。
   pendingTimers.clear();
   timerDelays.clear();
@@ -25710,10 +25758,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
    * 只给"窄壳 / 贴右 / 贴左"这类真实布局下会顶出壳外的用例用，用完 `delete` 恢复。 */
   const pinRect = (node, left, top, width, height) => {
     if (node) {
-      node._rect = {
+      setRect(node, {
         left, top, width, height,
         right: left + width, bottom: top + height, x: left, y: top,
-      };
+      });
     }
     return node;
   };
@@ -31386,14 +31434,23 @@ const clearAsk = () => {
         && String(holdCanvas.style.cssText).includes("height:810px")
         && dmgCanvases().length === 0 && dmgLive() === 0,
       `style="${holdCanvas.style.cssText}" dmgCanvases=${dmgCanvases().length}`);
-    // 回放每步都重绘全表：座位节点被重建，属性必须**重贴**（`deathFxSync` 的钩子）。
+    // 回放每步都重绘全表：2026-12-15 起座位环有**内容指纹**（快照没变就不重建 ⇒ 同一个
+    // 节点），快照一变就整环重建（新节点）。两种都得保住 `data-death-fx`（`deathFxSync` 的钩子）。
     const nodeBeforeRepaint = seatNodeNow(2);
     ui.renderTable();
-    check("U-DEATH-01d 每次 renderTable 之后重贴 data-death-fx（座位节点被重建也不丢）",
-      seatNodeNow(2) !== nodeBeforeRepaint
+    const keptSameNode = seatNodeNow(2) === nodeBeforeRepaint
+      && attr(seatNodeNow(2), "data-death-fx") === "hold";
+    // 逼出一次**真重建**：改别的座位的快照字段（与回放里别的记录改快照同形）。
+    // 回放期渲染读的是 live view（`tableViewForRender`），故改的那一份按当前渲染面取。
+    const renderedView = (ui.state.playback && ui.state.liveView) ? ui.state.liveView : ui.state.view;
+    renderedView.snapshot.players[1].hand_count += 1;
+    ui.renderTable();
+    check("U-DEATH-01d 重绘（指纹跳过 / 整环重建两种）都保住 data-death-fx=hold",
+      keptSameNode
+        && seatNodeNow(2) !== nodeBeforeRepaint
         && attr(seatNodeNow(2), "data-death-fx") === "hold"
         && canvases().length === 1 && liveCount() === 1,
-      `rebuilt=${seatNodeNow(2) !== nodeBeforeRepaint} `
+      `same=${keptSameNode} rebuilt=${seatNodeNow(2) !== nodeBeforeRepaint} `
         + `flag=${attr(seatNodeNow(2), "data-death-fx")} live=${liveCount()}`);
 
     /* ---- U-DEATH-02：到 burstAt ⇒ 属性换成 gone（牌本身藏掉）---- */
@@ -36119,13 +36176,12 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **156**（2026-12-09 收尾对齐当时真值：
- *     基线 3867112 实测 155——153 之后合入的 SP 伏完 / 丁奉两名没同步；shan-shenzhaoyun
- *     票 08 神赵云进池 ⇒ 155 → 156）；
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **176**（2026-12-15 对齐当时真值；
+ *     历史读数：基线 3867112 实测 155，神赵云进池 156——中间几批加将没同步这一格）；
  *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 155
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（175 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 175
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（176 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 176
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -38119,7 +38175,7 @@ await clickAndWait($("btn-lobby-pool"));
   /** 垫片矩形 = `getBoundingClientRect` 的 `_rect` 缓存（与 U4-04 的夹具同一套；用完即弃）。 */
   const pinRect = (node, left, top, width, height) => {
     if (!node) return null;
-    node._rect = { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+    setRect(node, { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top });
     return node;
   };
   const seatNode = (seat) => Array.from($("t-seats").children)
@@ -39774,6 +39830,17 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
     });
   };
 
+  /* 2026-12-15：磁盘 `anim.ini` 的 `hold_rate` 从 1 调到 0.4（用户报障"火攻展示牌卡顿"）。
+   * 本用例按**当前磁盘值**算期望（读者侧同样夹 0.1..5）——不再把某个数写死在这里。
+   * 比的是"hold_ms × hold_rate"这条乘式，改 ini 值只换期望值、不改判据。 */
+  const diskHoldRate = () => {
+    const match = readIniFile().match(/^\s*hold_rate\s*=\s*([0-9]*\.?[0-9]+)/m);
+    const raw = match ? Number(match[1]) : 1;
+    const value = Number.isFinite(raw) ? raw : 1;
+    return Math.min(5, Math.max(0.1, value));
+  };
+  const holdMs = (bytes) => Math.round(bytes * diskHoldRate());
+
   const savedDelay = ui.state.eventDelayMs;
   ui.state.eventDelayMs = 30;
   try {
@@ -39788,26 +39855,26 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
       Boolean(ui.state.playback) && Number(ui.state.playback.index) === 0,
       `index=${ui.state.playback && ui.state.playback.index}`);
     runEarliestHold();
-    check("票 07-H2 展示记录处理完 ⇒ 下一步按 hold_ms×1 排（1000ms），输入被禁（牌桌仍可看）",
+    check("票 07-H2 展示记录处理完 ⇒ 下一步按 hold_ms×hold_rate 排，输入被禁（牌桌仍可看）",
       Boolean(ui.state.playback)
         && Number(ui.state.playback.index) === 1
-        && latestTimerDelay() === 1000
+        && latestTimerDelay() === holdMs(1000)
         && ui.selectionEnabled() === false
         && $("btn-submit").disabled === true
         && $("view-table").hidden === false,
       `index=${ui.state.playback && ui.state.playback.index} delay=${latestTimerDelay()} `
         + `select=${ui.selectionEnabled()} submit=${$("btn-submit").disabled}`);
     const heldForFirst = runUntilIndex(2);
-    check("票 07-H3 第一条展示停满 1000ms 才轮到下一条（假时钟，无真实等待）",
-      heldForFirst === 1000 && Number(ui.state.playback.index) === 2,
+    check("票 07-H3 第一条展示停满 hold_ms×hold_rate 才轮到下一条（假时钟，无真实等待）",
+      heldForFirst === holdMs(1000) && Number(ui.state.playback.index) === 2,
       `elapsed=${heldForFirst} index=${ui.state.playback && ui.state.playback.index}`);
     const fillerStep = runUntilIndex(3);
     check("票 07-H4 中间的普通记录只吃步长（30ms），不被上一条的展示停并进去",
-      fillerStep === 30 && latestTimerDelay() === 2000,
+      fillerStep === 30 && latestTimerDelay() === holdMs(2000),
       `elapsed=${fillerStep} nextDelay=${latestTimerDelay()}`);
     const heldForSecond = runUntilIndex(4);
-    check("票 07-H5 第二条展示自己的 2000ms 随后整段生效（不合并、不丢）",
-      heldForSecond === 2000 && Number(ui.state.playback.index) === 4,
+    check("票 07-H5 第二条展示自己的 hold_ms×hold_rate 随后整段生效（不合并、不丢）",
+      heldForSecond === holdMs(2000) && Number(ui.state.playback.index) === 4,
       `elapsed=${heldForSecond} index=${ui.state.playback && ui.state.playback.index}`);
     runUntilIndex(5);
     check("票 07-H6 整批收尾也等最后一条的硬停放行后才提交（回放态解除 = 输入锁解除）",
@@ -39837,9 +39904,9 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
     const replayFirst = latestTimerDelay();
     runEarliestHold();
     const replaySecond = latestTimerDelay();
-    check("票 07-H8 回放页复用 recordHoldMs：同一条记录的停留与实时页一致（1000 / 2000）",
-      replayFirst === 1000 && replaySecond === 2000
-        && vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context) === 1000,
+    check("票 07-H8 回放页复用 recordHoldMs：同一条记录的停留与实时页一致",
+      replayFirst === holdMs(1000) && replaySecond === holdMs(2000)
+        && vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context) === holdMs(1000),
       `first=${replayFirst} second=${replaySecond} `
         + `hold=${vm.runInContext("recordHoldMs({ hold_ms: 1000 })", context)}`);
     ui.stopReplayPlay();
@@ -39861,8 +39928,8 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
 
     iniInjection = null;
     await ui.animLoadConfig();
-    check("票 07-H10 收尾：hold_rate 回到磁盘值（1），不把注入值留给后面的用例",
-      vm.runInContext("holdRate()", context) === 1,
+    check("票 07-H10 收尾：hold_rate 回到磁盘值，不把注入值留给后面的用例",
+      vm.runInContext("holdRate()", context) === diskHoldRate(),
       `rate=${vm.runInContext("holdRate()", context)}`);
   } finally {
     ui.state.eventDelayMs = savedDelay;

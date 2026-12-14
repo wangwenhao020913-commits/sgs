@@ -973,6 +973,31 @@ def _branch_steps(step: FlowBranch, answers: FlowAnswers) -> tuple[FlowStep, ...
     return tuple(step.branches.get(chosen, ()))
 
 
+def _flow_seat_targets(flow: SkillFlow, answers: FlowAnswers) -> tuple[int, ...]:
+    """这次发动**在流水线里点选的座位**（表现层：技能目标线的落点）。
+
+    只读 :class:`PickSeats` 步骤自己的答案（``answers[key]`` = 座位元组）——不读效果体、
+    不按技能名打表。分支子步按已选答案展开（与执行器同一个展开口 :func:`_branch_steps`），
+    故分叉里的选座步也数得到。重复座位去重、保持出现次序。
+
+    它只喂 :meth:`~sgs.engine.Engine.note_activation_effect` 的 ``targets``（帧外只增缓冲，
+    不进记录流、不消耗随机数 ⇒ 金录像逐字节不变）。
+    """
+    seats: list[int] = []
+    for step in flow.steps:
+        steps = _branch_steps(step, answers) if isinstance(step, FlowBranch) else (step,)
+        for inner in steps:
+            if not isinstance(inner, PickSeats):
+                continue
+            chosen = answers.get(inner.key)
+            if not isinstance(chosen, (tuple, list)):
+                continue
+            for seat in chosen:
+                if isinstance(seat, int) and seat not in seats:
+                    seats.append(seat)
+    return tuple(seats)
+
+
 def _branch_membership(flow: SkillFlow) -> dict[str, tuple[str, str]]:
     """分支子步的 ``key`` → ``(分支键, 选项文本)``（顶层步不在表里）。
 
@@ -3674,9 +3699,26 @@ def run_flow(
         on_commit()
     # "效果真的开跑"的事实（用户 2026-12-13）：步骤里答 Pass 的取消在上面就 return 了，
     # 到不了这里 ⇒ 到了这里 = 确认发动、成本已付。多候选面上点中的技能靠它出行 / 飘字。
+    # 2026-12-15：把**这次发动点选的座位**一并交上去——接入层据此画技能目标线（排队面
+    # 上点中的技能不再从记录流那条 `ActivateSkill` 派生目标，否则线就没有了）。
+    seat_targets = _flow_seat_targets(flow, answers)
     note_effect = getattr(host, "note_activation_effect", None)
     if note_effect is not None:
-        note_effect()
+        note_effect(targets=seat_targets)
+    # 2026-12-15（用户 2026-12-15 口径：**指定了座位的技能就有线**）：逐步问出来的座位
+    # 只在流水线的答案里，记录流的 `ActivateSkill.choices` 里没有（那是"一次交齐"才有）。
+    # 记进帧外只增缓冲，接入层按 (seat, skill_id) 并回那次发动的 `skill_events`——
+    # 前端判据一字不改。技能 id 的取序与 `_flow_option_id` 同一个：正在跑的那条优先
+    # （被动钩子跑在别人的 SKILL 帧里时，`skill_id` 是承载技）。
+    note_targets = getattr(host, "note_skill_targets", None)
+    if note_targets is not None and seat_targets:
+        note_targets(
+            seat=seat,
+            skill_id=str(
+                frame.data.get("running_skill") or frame.data.get("skill_id") or ""
+            ),
+            targets=seat_targets,
+        )
     started.add(flow.name)
     control = flow.effect(host, frame, answers)
     if control != "stay":
