@@ -568,10 +568,18 @@
     0 2px 0 #5b160d,
     0 4px 10px rgba(90, 25, 15, .24);
 }
-#table-shell .prompt-actions button.primary:hover:not(:disabled) { transform: translateY(-1px); }
+/* 2026-12-15 手感批：悬停**不位移**（位移会把命中盒从指针底下抽走，下缘就按不到）；按下才沉。 */
+#table-shell .prompt-actions button.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #bd412c, #952817);
+}
 #table-shell .prompt-actions button.primary:active:not(:disabled) {
   transform: translateY(1px);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, .25), 0 1px 0 #5b160d;
+}
+#table-shell .prompt-actions button.ghost:active:not(:disabled) {
+  transform: translateY(1px);
+  background: #f3e7cf;
+  box-shadow: inset 0 1px 3px rgba(60, 45, 25, .18);
 }
 #table-shell .prompt-actions button.ghost {
   border: 1px solid rgba(120, 94, 58, .4);
@@ -692,6 +700,14 @@
   text-overflow: ellipsis;
   cursor: default;
   transition: transform .12s, box-shadow .12s, border-color .12s, background .12s;
+}
+/* 按压态（2026-12-15 手感批）：技能选项原先"按下去跟没按一样"，用户明确报了这条。
+ * 只压暗 + 内阴影，不位移（悬停位移已从 `.skill-look` 撤掉，理由同那边）。 */
+#table-shell #t-skills .skill:active:not(:disabled) {
+  background-image:
+    repeating-linear-gradient(90deg, rgba(120, 80, 40, .055) 0 1px, transparent 1px 5px),
+    linear-gradient(180deg, #e6d3b2, #dcc399);
+  box-shadow: inset 0 2px 6px rgba(60, 45, 25, .26);
 }
 #table-shell #t-skills .sk-name {
   display: block;
@@ -845,10 +861,12 @@
   cursor: pointer;
 }
 #table-shell #t-skills .skill-look:hover {
-  transform: translateY(-1px);
   border-color: var(--bui-gold);
   background: #fff8e6;
 }
+/* 2026-12-15 手感批：按钮的悬停**不再位移**（用户报障："鼠标放在按钮下缘，它自动上浮到上边
+ * 我就按不到了"）。命中盒跟着 transform 走，上浮 1px 就把指针甩掉；回馈改由描边 / 背景 /
+ * 阴影表达。按下（`:active`）仍然下沉 1px——向下移动不会把指针甩出盒子。 */
 
 /* ---- 交互：只有真正可点的格子抬起并给光；不可点的保持安静 ---------- */
 #table-shell #t-skills .skill:disabled { opacity: 1; cursor: default; }

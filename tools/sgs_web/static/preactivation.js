@@ -1233,6 +1233,8 @@ function preactivationProductHint(pa, pending) {
 function renderPreativation(pending) {
   const pa = state.preactivation;
   const box = $("t-options");
+  // 2026-12-15 手感批：重铺前先把上一面的选中态登记表清掉（旧节点已脱离文档，清类安全）。
+  if (typeof clearOptionSelected === "function") clearOptionSelected();
   box.innerHTML = "";
   // 选项很多时改用**紧凑多列**（票 04 的复验意见）：蛊惑的牌名弹窗有十几个名字，单列
   // 排下来要滚动才找得着。判据只看**候选个数**（不认技能名）：超过这个数就多列铺，
@@ -1259,6 +1261,16 @@ function renderPreativation(pending) {
       // 中文只住在 `options.js:OPTION_LABELS`。界【国色】第 1 步的两项因此写牌面原话
       // （sp8-liuyan 票 04）；没有登记的选项照旧原样印出（`optionText` 的兜底）。
       button.textContent = optionText(option, pending);
+      // 2026-12-15 手感批：**已选的这一项要看得见**。用户报障："点完之后我就看不到选中的是
+      // 哪一个了"——选项步点一下即记进 `pa.answers[cursor]`；停在同一步（`min`/`cap` 还没填满）
+      // 时重铺会把刚点的那项洗成普通按钮。判据只读 `pa.answers` 这一份真源，选中态仍是全前端
+      // 唯一那一档（`options.js:OPTION_SELECTED_CLASS`），不新造第二种"选中"。
+      const answer = pa.answers ? pa.answers[pa.cursor] : null;
+      const chosen = Boolean(answer && Array.isArray(answer.values)
+        && answer.values.map(String).includes(String(option)));
+      if (chosen && !grayed && typeof paintOptionSelected === "function") {
+        paintOptionSelected(button, true);
+      }
       if (grayed) {
         // 置灰（票 04 §3）：画出来给玩家看（"这个名字此刻用不了"），不接 click。
         button.classList.add("dis");

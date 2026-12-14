@@ -39,6 +39,39 @@ function clearOptionSelected() {
   optionSelectedNodes.clear();
 }
 
+/* ------------------------------------------------ 滚动位置保持（2026-12-15 手感批） */
+
+/** 记下 `#t-options` 的**滚动宿主们**当前的滚动位置。
+ *
+ * 用户 2026-12-15 报障：选项多到要滚的时候，点第二行**它自己跳回顶部**。成因不是"没存
+ * scrollTop"这么简单——`renderPending` 每次重绘都先 `#t-options.innerHTML = ""`，
+ * 容器瞬间变空 ⇒ 祖先的 `scrollHeight` 缩水 ⇒ 浏览器把 `scrollTop` 夹回 0，再铺回来的内容
+ * 已经没有地方"记得"原来的位置。
+ *
+ * 所以判据覆盖**整条祖先链**（滚动宿主可能是 `#t-options` 自己、提示条、或弹窗正文），
+ * 与 `table.js` 存 `#t-hand` 的 `scrollLeft`、`hero-detail.js` 存正文 `scrollTop` 同一姿态，
+ * 只是这里的宿主不确定。
+ */
+function optionsScrollSnapshot() {
+  const snaps = [];
+  let node = typeof $ === "function" ? $("t-options") : null;
+  for (let depth = 0; node && depth < 12; depth += 1) {
+    if (node.scrollTop) snaps.push([node, node.scrollTop]);
+    if (node.id === "table-shell") break;
+    node = node.parentElement;
+  }
+  return snaps;
+}
+
+/** 把 :func:`optionsScrollSnapshot` 记下的位置还回去（超出新内容高度时由浏览器夹住）。 */
+function optionsScrollRestore(snaps) {
+  for (const entry of snaps || []) {
+    const node = entry[0];
+    const top = entry[1];
+    if (node && node.scrollHeight >= top) node.scrollTop = top;
+  }
+}
+
 /** `SELECT_OPTION` 的**小选项按钮组 / 选择型弹窗内容**（花色 / 二选一）：一个选项一个按钮。
  *
  * 它是询问控件区左栏的专用面，**不是**旧的候选列表：按钮只写选项本身，不带

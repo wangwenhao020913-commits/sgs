@@ -203,7 +203,19 @@ function renderPending(view) {
   // 重新渲染的界面是四键状态的**新真源**：丢弃上一次提交留下的冻结快照（请求还在飞时
   // `submitBusy` 为真，快照留着由 `enforceActionFreeze()` 继续压住四键）。
   if (!state.submitBusy) releaseActionButtons(false);
+  // 2026-12-15 手感批：清空前记下**滚动宿主的滚动位置**，铺完在下一帧还回去。
+  // 用户报障："选项多的时候点第二行，它自己跳回顶部"——`innerHTML = ""` 让容器瞬间变空，
+  // 祖先的 scrollHeight 缩水、浏览器把 scrollTop 夹回 0，再铺回来时已经没得可还。
+  // 放到 rAF 里还：这一问的渲染可能走任一分支（含提前 return），只有那个时机能保证铺完了。
+  const optionsScrollSnap = typeof optionsScrollSnapshot === "function" ? optionsScrollSnapshot() : null;
   $("t-options").innerHTML = "";
+  if (optionsScrollSnap && optionsScrollSnap.length) {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => optionsScrollRestore(optionsScrollSnap));
+    } else {
+      optionsScrollRestore(optionsScrollSnap);
+    }
+  }
   // 弹窗模板可能给选项组换版式（选择型的 2×2 网格）；每个询问重新渲染时先复位，
   // 避免上一问的模板类名留在下一问。
   $("t-options").classList.remove("suit-options");
