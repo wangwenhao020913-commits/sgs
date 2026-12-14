@@ -227,9 +227,42 @@ function seatInteraction(player, ctx) {
 
 /** 环上座位：只画**对手**（自己 = 底部独立面板，不占环上座位）。
  *  位置与盒子尺寸都来自 `table.js`（`ringSeatPositions` / `RING_SEAT`），CSS 只管外观。 */
+/** 座位环的**内容指纹**：没变就跳过整环重建（2026-12-15 手感批 ②）。
+ *
+ * 探针读数：一局 919 次 `renderTable` / 累计 19.1 秒 / **平均 20.8ms 一次**（单次最大 153.8ms）
+ * —— 超过一帧（16.7ms）就会掉帧。最大的一块是这里：`ring.innerHTML = ""` 之后把 7 个座位
+ * （武将块 / 体力条 / 判定槽 / 装备槽 / 标记行 / 手牌数）整个重造一遍，而多数记录只改了其中
+ * 一个座位的某个字段。指纹没变时一个字都不用重画。
+ *
+ * 指纹必须覆盖 `seatCardNode` 与 `seatInteraction` 读到的**全部**输入：整份 `snapshot`、
+ * 当前询问、以及本地选择（焦点 / 已选座位 / 已选项 / 多选 / 分配 / 保留模式 / 预发动清单）。
+ */
+function seatRingKey(snapshot, ctx) {
+  const pending = ctx ? ctx.pendingNow : null;
+  return [
+    JSON.stringify(snapshot),
+    pending ? JSON.stringify(pending) : "n",
+    JSON.stringify(state.picks || []),
+    JSON.stringify(state.selectedTargets || []),
+    state.selectedOption === null || state.selectedOption === undefined
+      ? "" : String(state.selectedOption),
+    state.focusCardId === null || state.focusCardId === undefined ? "" : String(state.focusCardId),
+    state.keepMode ? "k" : "",
+    state.multiSelect ? JSON.stringify(state.multiSelect) : "",
+    state.distribution ? JSON.stringify(state.distribution) : "",
+    state.preactivation
+      ? `${state.preactivation.cursor}:${JSON.stringify(state.preactivation.answers || {})}`
+      : "",
+  ].join("|");
+}
+
 function renderRingSeats(view, ctx) {
   const snapshot = view.snapshot;
   const ring = $("t-seats");
+  // 指纹挂在节点自己身上：换局 / 换壳换来的是新节点，新节点没指纹 ⇒ 必然重建。
+  const key = seatRingKey(snapshot, ctx);
+  if (ring.getAttribute("data-seat-key") === key) return;
+  ring.setAttribute("data-seat-key", key);
   ring.innerHTML = "";
   const layout = ringSeatPositions(snapshot.players.length);
   const bySeat = new Map(snapshot.players.map((player) => [player.seat, player]));
@@ -241,8 +274,6 @@ function renderRingSeats(view, ctx) {
   }
 }
 
-/** 自己的底部面板：武将块（左）+ 判定 / 装备区（右）。节点是常驻的，故只改内容不重建，
- *  以免抹掉 `#t-hero` 这类稳定 id（回放 / 烟测都按 id 找它）。 */
 function renderSelfSeat(view, ctx) {
   const snapshot = view.snapshot;
   const player = snapshot.players.find((item) => item.seat === snapshot.seat);
@@ -1200,6 +1231,51 @@ function refreshJudgmentReveal(card) {
  * 被淡出结束的项真的从父节点移除。
  * 空舞台仍画「（空）」占位（U1-02 的既有读法）。
  */
+const STAGE_SLIDE_SPEED = 1.2;   // px / ms：匀速（用户 2026-12-15 裁定 Q28-A）
+const STAGE_SLIDE_MIN_MS = 120;
+const STAGE_SLIDE_MAX_MS = 320;
+
+/** 处理区重排后让**在场的卡**滑到新格子（2026-12-15 手感批 Q28）。
+ *
+ * 用户的口径：「杀还没消失对方出闪，立刻重新规划位置，杀匀速移过去」。这里不"规划"——
+ * 位置永远由布局给，我们只把"旧格子 → 新格子"这段路程补成一条动画，于是：
+ * - 被挤开的老卡是**滑**过去的，不再瞬移；
+ * - 有卡消失时布局自然重排，还在滑的那张跟着新目标走，不存在"落点过期"这件事。
+ *
+ * 基准用 `offsetLeft/offsetTop`（**布局**位置），不用 `getBoundingClientRect`：
+ * 后者读到的是一张还在滑的卡的**视觉**位置，拿它当基准会把上一轮动画的中间态算进下一轮。
+ */
+/** 一张舞台卡的**布局**位置（`offsetLeft/offsetTop` 不受 transform 影响）。
+ *
+ * `Number(...) || 0` 是给测试垫片的：垫片节点没有 `offsetLeft`，读成 0 之后所有位移都是
+ * 0 ⇒ 下面直接跳过，测试里不会凭空多出一条动画。
+ */
+function stageLayoutPos(node) {
+  return { left: Number(node && node.offsetLeft) || 0, top: Number(node && node.offsetTop) || 0 };
+}
+
+function stageReflowFlip(ordered, beforeLayout) {
+  for (const node of ordered) {
+    if (!node || !node.getAttribute || typeof node.animate !== "function") continue;
+    const key = node.getAttribute("data-stage-key");
+    const prev = beforeLayout.get(key);
+    if (!prev) continue;
+    const now = stageLayoutPos(node);
+    const dx = prev.left - now.left;
+    const dy = prev.top - now.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    const distance = Math.hypot(dx, dy);
+    const duration = Math.round(Math.min(
+      STAGE_SLIDE_MAX_MS,
+      Math.max(STAGE_SLIDE_MIN_MS, distance / STAGE_SLIDE_SPEED),
+    ));
+    node.animate(
+      [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }],
+      { duration, easing: "cubic-bezier(.32,.72,.35,1)" },
+    );
+  }
+}
+
 function renderEffectCards(box, items, now = stageNow(), heroNameOf = stageHeroNameOf) {
   if (!box) return;
   const wanted = items || [];
@@ -1214,6 +1290,22 @@ function renderEffectCards(box, items, now = stageNow(), heroNameOf = stageHeroN
       box.appendChild(empty);
     }
     return;
+  }
+  // 版式指纹：**键序 + 容器实宽**（卡面实宽由 `--dsu` 与容器宽共同决定，不必单列）。
+  // 没变就既不重量步长、也不做 FLIP —— 这两件事都要读布局，30 张牌时每步都读就是一次
+  // 明显的强制回流（用户 2026-12-15 报障"提交 / 选牌时会卡顿"）。
+  const layoutKey = [
+    wanted.map((item) => String(item.card_id)).join(","),
+    Number(box.clientWidth) || 0,
+  ].join("|");
+  const layoutChanged = box.getAttribute("data-stage-layout-key") !== layoutKey;
+  // 重排前的**布局**位置（键 = 舞台卡的身份，与下面复用节点用同一个键）。
+  const beforeLayout = new Map();
+  if (layoutChanged) {
+    for (const node of [...(box.children || [])]) {
+      const key = node.getAttribute ? node.getAttribute("data-stage-key") : null;
+      if (key) beforeLayout.set(key, stageLayoutPos(node));
+    }
   }
   const existing = new Map();
   for (const node of [...(box.children || [])]) {
@@ -1232,6 +1324,45 @@ function renderEffectCards(box, items, now = stageNow(), heroNameOf = stageHeroN
   }
   for (const node of existing.values()) box.removeChild(node);
   for (const node of ordered) box.appendChild(node);
+  if (!layoutChanged) return;
+  box.setAttribute("data-stage-layout-key", layoutKey);
+  // 先排（写步长 / 内联 margin），再量位移——顺序反了会拿旧版式当基准。
+  applyStageStack(box, ordered);
+  stageReflowFlip(ordered, beforeLayout);
+}
+
+/** 处理区**重叠步长**（2026-12-15 手感批）：放不下时按手牌那一套压缩，不滚、不换行。
+ *
+ * 用户实机口径：舞台本来就在不停变动，"上下滑块"没法用；重叠显示更好读。
+ * 判据全部是**运行时量出来的**（容器可用宽 / 卡面实宽），不写死张数断点——
+ * 与 `handStackStep`（hand-stack 票 01）同一姿态，只是这里把结果直接写成内联
+ * `margin-left`（舞台卡没有 `--hand-step` 那套变量，且数量在 1..N 之间跳）。
+ *
+ * 步长下限 = 18px：再窄就只剩一条色条。（取 18 而不是手牌那档 22，是因为舞台**没有翻页键**
+ * ——溢出就是裁掉，宁可挤一点也不要看不见。按 768px 宽的舞台算，40 张仍能全部落在框内。）
+ */
+const STAGE_STACK_MIN_STEP = 18;
+
+function applyStageStack(box, ordered) {
+  if (!box) return;
+  const cards = (ordered || []).filter((node) => nodeHasClass(node, "stage-card"));
+  for (const node of cards) {
+    if (node.style) node.style.marginLeft = "";
+  }
+  if (cards.length < 2) return;
+  const width = Number(box.clientWidth) || 0;
+  const cardWidth = Number(cards[0].offsetWidth) || 0;
+  if (!width || !cardWidth) return;
+  const step = Math.min(
+    cardWidth,
+    Math.max(STAGE_STACK_MIN_STEP, (width - cardWidth) / (cards.length - 1)),
+  );
+  for (let index = 0; index < cards.length; index += 1) {
+    if (index > 0 && cards[index].style) {
+      cards[index].style.marginLeft = `${(step - cardWidth).toFixed(2)}px`;
+    }
+  }
+  box.setAttribute("data-stage-step", String(Math.round(step)));
 }
 
 /** 技能按钮右下角的状态补充（预发动 / 点它转化 / 可发动）；详情模态不读它。

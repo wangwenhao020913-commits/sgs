@@ -1499,15 +1499,25 @@ button.mini-slot { cursor: pointer; }
  * U3-01 / D3：三组按入台顺序排在**一个**换行流里；行限两行卡面（124×2 + 5 = 253），
  * 超出纵向滚动（不折叠、不缩小卡面），新牌落位粘底（JS 滚，D3）。 */
 .stage-center .processing {
-  justify-content: center; align-content: flex-start;
-  /* stage-caption 票 03（R2-Q1 B）：间距 5 → 12，给题名的**横向溢出**留去处；一行仍 6 张
-   * （6×88 + 5×12 = 588 ≤ 620 可用宽），两行封顶因此 124×2 + 12 = 260。 */
-  gap: 12px; min-height: 18px;
+  /* 2026-12-15 手感批（用户实机口径）：舞台是**固定尺寸**的一行，不再随张数缩放。
+   *
+   * 旧口径是"换行流 + 两行封顶 + `overflow-y: auto`"，两个病：
+   * ① 容器按内容收缩 ⇒ 三张牌时显示矩形只有两张宽，第一张与被挤进来的新牌**被截断**；
+   * ② `overflow-y: auto` 会让 `overflow-x` 也变成 auto ⇒ 底部多出一条滑块，很出戏。
+   * 现在：宽吃满舞台、高钉一行卡面、两个方向都不滚；放不下时按**手牌那套重叠**压缩
+   * （步长由 `table.js:applyStageStack` 按测量宽度写在卡片的内联 `margin-left` 上）。 */
+  /* `.cards` 的基底是 `flex-wrap: wrap`：不显式改掉的话，牌一多就换行，
+   * 换出来的行被钉死的高度裁掉 —— 用户实机看到「第一行被挤成一根线」就是这个。 */
+  justify-content: center; align-items: center; flex-wrap: nowrap;
+  gap: 0; min-height: 18px;
   flex: 0 0 auto;
-  /* 两行封顶跟着卡高走（原来的 260 是 124×2 + 12 缝按 88 卡面算死的一份副本）。 */
-  max-height: calc(2 * var(--card-h) * var(--dsu) + 14 * var(--dsu));
-  overflow-y: auto;
+  width: 100%;
+  height: calc(var(--card-h) * var(--dsu));
+  max-height: none;
+  overflow: hidden;
 }
+/* 重叠时右侧的牌会盖住左侧的题名：悬停的那张抬到最上层，与被盖住的那张可以换着看。 */
+.stage-center .processing > .stage-card:hover { z-index: 6; position: relative; }
 /* U3-01 / D4：左侧 4 设计单位色条区分三组（处理中金 / 展示青 / 弃牌灰），
  * 弃牌组降饱和；不新增角标。旧的亮牌金色描边已删除——色条取代它。 */
 /* 舞台题名（stage-caption 票 03）：服务端给**分段数组**，前端只排版。

@@ -1280,7 +1280,15 @@ function applyView(body) {
 function delayOf(record, base = state.eventDelayMs) {
   const raw = durationOf(record) * base / 100;
   const flight = typeof animFlightClampMs === "function" ? animFlightClampMs(raw) : raw;
-  if (!(flight > 0)) return Math.round(Math.min(base, beatMinMs()));
+  if (!(flight > 0)) {
+    // 2026-12-15 手感批（补）：**会触发整桌重绘**的无飞行记录仍然吃满 `base`。
+    // 乱武 / 万箭齐发 这类一批十几条的记录，如果每条只隔 16ms，等于把整桌重建
+    // 排成一条没有空隙的流水线：主线程被占满 ⇒ 提交按钮点下去要好几秒才回来，
+    // rAF 驱动的演出（幽思境的 canvas）也会被饿死在中途那一帧。
+    // 只对**不重绘**的记录（询问 / 应答 / 帧 / 终局）保留那 16ms 的好处。
+    const repaints = typeof recordTouchesTableView === "function" && recordTouchesTableView(record);
+    return Math.round(repaints ? base : Math.min(base, beatMinMs()));
+  }
   return Math.round(base + flight);
 }
 

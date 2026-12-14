@@ -960,6 +960,25 @@ class GameRegistry:
 
     # -- 取增量（**超时判定的唯一触发点**） ---------------------------------
 
+    def perf_note(self, **entry: Any) -> None:
+        """把一条计时写进 `<runs_dir>/perf.jsonl`（2026-12-15 手感批的性能探针）。
+
+        为什么不走日志：`--quiet` 会把后台验收任务的输出整条丢掉，而这份读数恰恰要在
+        那个模式下拿。写文件而不是改响应体——视图载荷有一堆金录像 / 烟测在钉，不动它。
+        **只读、零行为**：写得失败也不许影响这条请求。
+        """
+        import json as _json
+        import time as _time
+
+        try:
+            path = Path(self.runs_dir) / "perf.jsonl"
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    _json.dumps({"at": round(_time.time(), 3), **entry}, ensure_ascii=False) + "\n"
+                )
+        except Exception:
+            pass
+
     def advance_clock(self, session: Session, *, drive: bool = True) -> None:
         """取增量这一条路上的两件事：**把引擎推到下一个暂停点** + 到点就代答。
 
@@ -1295,11 +1314,28 @@ class GameRegistry:
             action = parse_action(raw)
         except Exception as error:  # pydantic ValidationError：结构非法
             raise ValueError(f"应答结构非法：{error}") from error
+        # 2026-12-15：三段计时（只读探针，进 runs 目录的 perf.jsonl，不妨碍 --quiet）。
+        # 用户实机读数：POST 91 次 / 16.0s / 单次最大 2534ms（拼点佯解）——到底是
+        # 落这一步、推 AI、还是投影慢，不量出来就只能猜。
+        _t0 = time.monotonic()
         paused = session.submit_answer(action)
+        _t1 = time.monotonic()
         self.advance_clock(session, drive=not paused)
-        return self.view(
+        _t2 = time.monotonic()
+        out = self.view(
             session, after=after, logs_after=logs_after, display_after=display_after
         )
+        _t3 = time.monotonic()
+        self.perf_note(
+            kind="answer",
+            session=str(getattr(session, "session_id", "")),
+            pending=bool(paused),
+            submit_ms=round((_t1 - _t0) * 1000, 1),
+            drive_ms=round((_t2 - _t1) * 1000, 1),
+            view_ms=round((_t3 - _t2) * 1000, 1),
+            total_ms=round((_t3 - _t0) * 1000, 1),
+        )
+        return out
 
     # -- 步骤预览（票 11：只读） ---------------------------------------------
 

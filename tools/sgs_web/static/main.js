@@ -205,3 +205,110 @@ function wire() {
 }
 
 wire();
+
+/* ============================================================================
+ * 性能探针（2026-12-15，`?perf=1` 才开）——只读，不进任何判据
+ *
+ * 为什么要有：乱武 / 万箭齐发 这种一批几十条记录的回合，"提交要好几秒"到底是服务端算得久、
+ * 还是前端一条记录一次整桌重建堆出来的，光看代码判不出来。这里把三个数直接摊在屏幕上：
+ * 整桌重绘次数与耗时、舞台重画耗时、POST 往返。
+ * ========================================================================== */
+(function perfProbe() {
+  const search = (typeof location !== "undefined" && location.search) || "";
+  if (!/[?&]perf=1\b/.test(search)) return;
+  if (typeof document === "undefined" || !document.body) return;
+  const box = document.createElement("div");
+  box.setAttribute("id", "perf-probe");
+  box.style.cssText = "position:fixed;right:10px;bottom:10px;z-index:99999;"
+    + "background:rgba(20,18,14,.82);color:#f2ecde;font:12px/1.6 ui-monospace,monospace;"
+    + "padding:8px 10px;border-radius:4px;white-space:pre;pointer-events:none";
+  document.body.appendChild(box);
+  const stats = {
+    tableCount: 0, tableMs: 0, tableMax: 0,
+    stageCount: 0, stageMs: 0,
+    postCount: 0, postMs: 0, postMax: 0,
+  };
+  const wrap = (name, onMs) => {
+    const fn = window[name];
+    if (typeof fn !== "function") return;
+    window[name] = function wrappedPerf(...args) {
+      const t0 = performance.now();
+      try {
+        return fn.apply(this, args);
+      } finally {
+        onMs(performance.now() - t0);
+      }
+    };
+  };
+  wrap("renderTable", (ms) => {
+    stats.tableCount += 1;
+    stats.tableMs += ms;
+    stats.tableMax = Math.max(stats.tableMax, ms);
+  });
+  wrap("renderProcessing", (ms) => {
+    stats.stageCount += 1;
+    stats.stageMs += ms;
+  });
+  // `post` 是 core.js 的 `const`（不在 window 上），包不动——改包 `fetch`，顺带把所有请求
+  // 都量到（2026-12-15：上一版探针的 POST 一栏恒为 0 就是踩了这个）。
+  if (typeof window.fetch === "function") {
+    const rawFetch = window.fetch.bind(window);
+    window.fetch = function perfFetch(input, init) {
+      const started = performance.now();
+      const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+      const settle = () => {
+        if (method !== "POST") return;
+        const ms = performance.now() - started;
+        stats.postCount += 1;
+        stats.postMs += ms;
+        stats.postMax = Math.max(stats.postMax, ms);
+      };
+      try {
+        return rawFetch(input, init).then((out) => { settle(); return out; },
+          (error) => { settle(); throw error; });
+      } catch (error) {
+        settle();
+        throw error;
+      }
+    };
+  }
+  // 2026-12-15 追加：座位环指纹上线后平均只从 20.8ms 掉到 19.1ms ⇒ 19ms 不在这儿。
+  // 把 renderTable 内部的每一段都量一遍，下一轮直接看谁大。
+  const sections = {};
+  ["renderRingSeats", "renderSelfSeat", "renderProcessing", "renderSkills",
+    "applyHandStack", "applyExtraHandStack", "renderDiscardPanel", "renderExtraHand",
+    "syncTransientEffects", "chainFxSync", "deathFxSync", "realmFxSync",
+    "skillInkFxSync", "renderPending"].forEach((name) => {
+    const fn = window[name];
+    if (typeof fn !== "function") return;
+    window[name] = function wrappedSection(...args) {
+      const t0 = performance.now();
+      try {
+        return fn.apply(this, args);
+      } finally {
+        const ms = performance.now() - t0;
+        const slot = sections[name] || (sections[name] = { count: 0, ms: 0 });
+        slot.count += 1;
+        slot.ms += ms;
+      }
+    };
+  });
+  const topSections = () => Object.entries(sections)
+    .sort((a, b) => b[1].ms - a[1].ms)
+    .slice(0, 5)
+    .map(([name, slot]) => `${name} ${slot.count}次/${slot.ms.toFixed(0)}ms`)
+    .join("　");
+
+  const paint = () => {
+    const one = (v) => (v ? v.toFixed(1) : "0");
+    box.textContent = [
+      `整桌重绘 ${stats.tableCount} 次 / 累计 ${one(stats.tableMs)}ms / 单次最大 ${one(stats.tableMax)}ms`,
+      `舞台重画 ${stats.stageCount} 次 / 累计 ${one(stats.stageMs)}ms`,
+      `POST ${stats.postCount} 次 / 累计 ${one(stats.postMs)}ms / 单次最大 ${one(stats.postMax)}ms`,
+      `当前回放剩余 ${state.playback ? (state.playback.index + "/" + (state.playback.records || []).length) : "—"}`,
+      `分段 ${topSections()}`,
+    ].join("\n");
+  };
+  window.setInterval(paint, 400);
+  paint();
+})();

@@ -152,9 +152,28 @@
     realmFrame = null;
   }
 
+  /** 连续画帧出错的上限：超过就收掉所有演出，绝不把整个循环掐死。 */
+  var realmTickFails = 0;
+
   function realmTick() {
     realmFrame = null;
-    realmPaint();
+    // 2026-12-15：**一帧抛异常不许掐死整个循环**。旧写法里 `realmPaint` 一抛，后面的
+    // `realmStartFrame` 就不执行 ⇒ rAF 链断掉，而画布上那一帧（可能是淡入到一半的魔气）
+    // 会永远留在屏幕上，用户看到的就是"幽思境卡在中间帧"。现在：抛了就把在播的清掉
+    // （宁可丢一场演出，也不要一屏糊住牌桌），连续失败三次才彻底停循环。
+    try {
+      realmPaint();
+      realmTickFails = 0;
+    } catch (error) {
+      realmTickFails += 1;
+      while (realmPlays.length) finishRealmPlay(realmPlays[0]);
+      if (typeof console !== "undefined" && console.warn) console.warn("realm-fx frame failed", error);
+      if (realmTickFails >= 3) {
+        if (realmVeil && !realmVeil.hiding) realmVeil.hiding = true;
+        realmStopFrame();
+        return;
+      }
+    }
     if (realmPlays.length || (realmVeil && !realmVeil.hiding)) realmStartFrame();
   }
 
