@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "pack_id": "sp3",
+  "heroes": [
+    {
+      "id": "caiwenji_sp",
+      "name": "SP蔡文姬",
+      "true_name": "蔡文姬",
+      "kingdom": "wei",
+      "gender": "female",
+      "hp_max": 3,
+      "version": "sp3",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "chenqing",
+          "name": "陈情",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "moshi",
+          "name": "默识",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

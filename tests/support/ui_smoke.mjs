@@ -1311,7 +1311,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池）⇒ 109 个真名 / 166 个版本。
   // sp8-luzhi 票 01：鲁芝（新真名）⇒ 110 个真名 / 167 个版本。
   // jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 110 个真名 / 168 个版本。
-  ui.state.heroCatalog.length === 111 && catalogVersions.length === 174,
+  ui.state.heroCatalog.length === 111 && catalogVersions.length === 175,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -35897,8 +35897,8 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // 2026-12-12：张翼 / 麹义等新将补齐后，``/api/skill-catalog`` 实测 **333**（本格同样不在
   // ``pool_census`` 的站点表里，靠这条注释提醒）。
   // 2026-12-13：蔡文姬 / 邓艾 / 鲁芝 / 曹植（移动版 + 界版）/ 界典韦 / 界庞德 / 界颜良文丑 /
-  // 诸葛恪移动版 / 界曹丕 / 界董卓 / 魔曹植一批进池 ⇒ 武将技能段 357 + 4 条 NPC ⇒ **361**。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 361
+  // 诸葛恪移动版 / 界曹丕 / 界董卓 / 魔曹植一批进池 ⇒ 武将技能段 359 + 4 条 NPC ⇒ **363**。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 363
   && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
@@ -39236,7 +39236,7 @@ const svGETs = (from) => calls.slice(from).filter(
 const svPOSTs = (from) => calls.slice(from).filter(
   (call) => call.method === "POST" && call.path === "/api/script-values/preset");
 
-// ---- VT-01：入口 → 一条 GET → 357 格 + 7 遗物格、★ 在 active 槽 ----
+// ---- VT-01：入口 → 一条 GET → 359 格 + 7 遗物格、★ 在 active 槽 ----
 const svMark = calls.length;
 await scriptClick($("btn-script-values"));
 const svLoadGets = svGETs(svMark);
@@ -39250,14 +39250,14 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
  * （+4）+ 早期合并漏同步（+32）⇒ 278；2026-12-08 把没进 PvE 的八条技能一次补齐 ⇒ 288；
  * 2026-12-09 script-batch-2 票 06 的出厂价值表补 20 条武将技 ⇒ 308（遗物同批 +1：孙子兵法
  * 只开兵法槽，票 02 ⇒ 7 件）；2026-12-12 用户「所有新技能加入 PvE」再补 21 条 ⇒ **329**；
- * 2026-12-13 用户「所有新技能加入 PvE」第二批再补 28 条 ⇒ **357**（= 武将牌上已实现技能的全体）
+ * 2026-12-13 用户「所有新技能加入 PvE」第二批再补 28 条 ⇒ 357；sp3-caiwenji 票 01 再补 2 条（【陈情】【默识】）⇒ **359**（= 武将牌上已实现技能的全体）
  * ——这一格**不在** `pool_census` 的站点表里，靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 357 格技能 + 7 格遗物、★ 在 active 槽",
+check("VT-01 入口 → 一条 GET /api/script-values → 359 格技能 + 7 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 357
+  && (svFirstPayload.rows || []).length === 359
   && (svFirstPayload.relics || []).length === 7
-  && svCells().length === 357 && svRelicCells().length === 7
+  && svCells().length === 359 && svRelicCells().length === 7
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -39409,12 +39409,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 357 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 359 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 357 格技能全部回来（筛选态不落盘）",
-  svCells().length === 357
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 359 格技能全部回来（筛选态不落盘）",
+  svCells().length === 359
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -39463,7 +39463,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 357
+  && Object.keys(svPostedSkills).length === 359
   && Object.keys(svPostedTable.table.relics || {}).length === 7
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"

@@ -401,6 +401,9 @@ from .hero_guanyu import (  # noqa: E402  （接入层的公开读口：义云�
 from .hero_xiuli import (  # noqa: E402  （接入层的公开读口：奋音的座位标签记录）
     fenyin_record,
 )
+from .hero_sp3 import (  # noqa: E402  （接入层的公开读口：默识的记录牌名）
+    moshi_recorded_names,
+)
 from .awakening import (
     LVMENG_GONGXIN,
     LVMENG_QINXUE,
@@ -761,6 +764,7 @@ __all__ = (
     "ZHAOTONG_ZHAOGUANG",
     "yizan_activation_count",
     "fenyin_record",
+    "moshi_recorded_names",
     "shanjia_discard_count",
     "shanjia_pick_count",
     "SHI_ZHONGHUI",

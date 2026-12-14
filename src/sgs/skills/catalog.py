@@ -6876,6 +6876,9 @@ from .hero_sp12 import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_sp10 import (  # noqa: E402  （末尾 import 是刻意的）
     zhangyi_skill_definitions,
 )
+from .hero_sp3 import (  # noqa: E402  （末尾 import 是刻意的）
+    caiwenji_sp_skill_definitions,
+)
 from .hero_sp1 import (  # noqa: E402  （末尾 import 是刻意的）
     sp1_skill_definitions,
 )
@@ -7140,6 +7143,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # sp10-zhangyi 票 01：SP武将组10·张翼【执义】（锁定技 + 三条簿记钩子 +
             # 一条结束阶段钩子）。
             *zhangyi_skill_definitions(),
+            # sp3-caiwenji 票 01：SP武将组3·SP蔡文姬【陈情】（进入濒死时的零步 + 手写段机）
+            # /【默识】（结束阶段 + 两条簿记钩子 + 一条手写段机）。
+            *caiwenji_sp_skill_definitions(),
             *zuoci_skill_definitions(),
             *bingshi_jie_skill_definitions(),
             *sidi_skill_definitions(),

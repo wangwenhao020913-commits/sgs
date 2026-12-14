@@ -84,6 +84,7 @@ from sgs.skills import (
     YIJUE,
     YIYUN,
     fenyin_record,
+    moshi_recorded_names,
     shanjia_discard_count,
     skill_level,
     yizan_activation_count,
@@ -2144,6 +2145,25 @@ def _fenyin_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return payload
 
 
+def _moshi_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """SP蔡文姬【默识】的座位标签 = 本回合出牌阶段记录到的第一 / 第二张**基本牌 / 普通锦囊牌**
+    的牌名（sp3-caiwenji 票 01；用户点名要组件，格式逐字：「默识1：杀；默识2：铁索连环」）。
+
+    - **读哪一格**：技能侧唯一读口 :func:`sgs.skills.moshi_recorded_names`（两槽 × 6 bit 的
+      实例位段）——投影只取不判、不另存一份；牌名的中文由数据层 ``card_type_name`` 给。
+    - **什么时候画**：记录非空才画；只记到一张 ⇒ 只画「默识1：…」；两张都空 ⇒ **不画**
+      （与【博图】同一条 fail-closed）。
+    - **作用域**：记录住「本回合出牌阶段」，`TURN_START` 清零 ⇒ 标签只在持有者自己的回合
+      里非空；`SELF` 档的实例闸兜住"失效 / 失去技能 ⇒ 不画"。
+    - **公开**：记录的是**使用过**的牌（已离手、公开），故标签公开、无需按查看者裁剪。
+    """
+    names = moshi_recorded_names(state, seat)
+    if not names:
+        return None
+    label = "；".join(f"默识{index + 1}：{name}" for index, name in enumerate(names))
+    return {"tag": "moshi", "label": label}
+
+
 def _botu_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """界吕蒙【博图】的座位标签 = **本回合置入弃牌堆的牌出现过的花色**（skill-display 票 05）。
 
@@ -2758,6 +2778,9 @@ BADGE_PROVIDERS: Mapping[
         # 袖里乾坤-武将组1·留赞【奋音】（xiuli-qiankun-1 票 03）：本回合上一张使用牌的**颜色**，
         # 四档（红 / 黑 / 无色 / 无）。数据住技能实例位段（用户 R4 = 技能侧记录）。
         "hero.liuzan.fenyin": ((BadgeScope.SELF, _fenyin_badge),),
+        # SP武将组3·SP蔡文姬【默识】（sp3-caiwenji 票 01；用户点名要组件）：本回合出牌阶段
+        # 记录到的第一 / 第二张基本牌 / 普通锦囊牌的牌名 ⇒「默识1：杀；默识2：铁索连环」。
+        "hero.caiwenji_sp.moshi": ((BadgeScope.SELF, _moshi_badge),),
         # 【博图】只有界吕蒙一版（spec §5 第 05 行）：读**全场级**的本回合弃牌花色。
         "hero.jie_lvmeng.botu": ((BadgeScope.SELF, _botu_badge),),
         # 【父荫】"本回合未发动 ∧ 有效"（spec §5 第 06 行 / Q7④）：发动位在这里读，

@@ -207,6 +207,14 @@ ALLOWLIST: dict[Site, Rule] = {
         'card = pure_virtual_card(state, "slash")',
     ): Rule(NORMAL, 1, "【明策】第二目标的合法性判据 = 它要使用的那张产物（普通【杀】），同 normal-only"),
 
+    # sp3-caiwenji 票 01：SP蔡文姬【默识】的可记录牌名表——`"slash"` 是**牌名 id 表**的一项
+    # （记录 / 回放用），不是判族；产物族判据走产物行为表（fire_slash / thunder_slash 各占
+    # 自己的一项），故有意 normal-only。
+    (
+        "src/sgs/skills/hero_sp3.py",
+        "_MOSHI_TYPE_IDS",
+        '"slash",',
+    ): Rule(NORMAL, 1, "【默识】可记录牌名表的一项（牌名 id，不是判族）"),
     # ---- agents/heuristic.py：估值与藤甲建模 ----
     # bug-batch-2026q5 票 05：界【仁德】"视为使用一张基本牌"的选项 id 改成了**牌名 id**
     # ⇒ 这里出现裸的 `"slash"` 键。它只是分值表的键，不是判族（三项杀族各一行、同分）。

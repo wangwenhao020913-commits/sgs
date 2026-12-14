@@ -129,6 +129,11 @@ SP12_HEROES = load_heroes("sp12")
 系列包、单独一表、版本字段 ``sp12``、显示名不加后缀）；首个载体 = 王元姬【谦冲】【尚俭】
 + 两条视为拥有的 ☆ 派生（【帷幕】【明哲】）。"""
 
+SP3_HEROES = load_heroes("sp3")
+"""**SP武将组3** 那一份（sp3-caiwenji 票 01 起）：与 ``sp1`` / ``sp5`` / ``sp8`` / ``sp10`` /
+``sp12`` 同一姿态（独立系列包、单独一表、版本字段 ``sp3``、显示名不加后缀）；首个载体 =
+SP蔡文姬（陈情 / 默识）。"""
+
 SP10_HEROES = load_heroes("sp10")
 """**SP武将组10** 那一份（sp10-zhangyi 票 01 起）：与 ``sp1`` / ``sp5`` / ``sp8`` / ``sp12``
 同一姿态（独立系列包、单独一表、版本字段 ``sp10``、显示名不加后缀）；首个载体 = 张翼
@@ -332,6 +337,7 @@ SP5_ENABLED = tuple(hero.id for hero in SP5_HEROES.heroes if hero.enabled)
 SP8_ENABLED = tuple(hero.id for hero in SP8_HEROES.heroes if hero.enabled)
 SP12_ENABLED = tuple(hero.id for hero in SP12_HEROES.heroes if hero.enabled)
 SP10_ENABLED = tuple(hero.id for hero in SP10_HEROES.heroes if hero.enabled)
+SP3_ENABLED = tuple(hero.id for hero in SP3_HEROES.heroes if hero.enabled)
 SP6_ENABLED = tuple(hero.id for hero in SP6_HEROES.heroes if hero.enabled)
 SP2_MOBILE_ENABLED = tuple(
     hero.id for hero in SP2_MOBILE_HEROES.heroes if hero.enabled
@@ -525,9 +531,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 378 → 380（武将技 338 → 340）。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382（武将技 340 → 342）。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 382 → 383（武将技 342 → 343）。
-    assert len(CATALOG) == 398
+    assert len(CATALOG) == 400
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 358
+    assert len(heroes) == 360
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -565,6 +571,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             SP8_HEROES,
             SP12_HEROES,
             SP10_HEROES,
+            # sp3-caiwenji 票 01：SP武将组3·SP蔡文姬（陈情 / 默识）。
+            SP3_HEROES,
             SP6_HEROES,
             SP2_MOBILE_HEROES,
             SP1_HEROES,
@@ -637,7 +645,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 340 → 342。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 342 → 343。
     # jie-lin-batch 票 01 / 02：界曹丕移动版三条 + 界董卓移动版四条 ⇒ 343 → 350。
-    assert len(expected) == 358
+    assert len(expected) == 360
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -661,6 +669,7 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(SP8_ENABLED)
         | set(SP12_ENABLED)
         | set(SP10_ENABLED)
+        | set(SP3_ENABLED)
         | set(SP6_ENABLED)
         # sp2-zhugeke 票 01：SP武将组2·移动版·诸葛恪移动版。
         | set(SP2_MOBILE_ENABLED)
@@ -2578,6 +2587,32 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id == "hero.caiwenji_sp.moshi":
+        # sp3-caiwenji 票 01：正面对照要 ME 真持有 SP蔡文姬（记录位段写进实例）、手里有牌、
+        # 本回合出牌阶段记录到【杀】、且这一问来自自己的结束阶段（source = ME）。
+        from sgs.skills import hero_sp3
+
+        used = {_PROBE_SOURCE_CARD, _PROBE_PROCESSING_SLASH}
+        hand_card = next(
+            card_id for card_id in cards_of_type(PACK, "dodge") if card_id not in used
+        )
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(_PROBE_SOURCE_CARD,)),
+                SeatSpec(hero="caiwenji_sp", hand=(hand_card,)),
+                SeatSpec(),
+            ],
+            processing=(_PROBE_PROCESSING_SLASH,),
+            turn_seat=ME,
+        )
+        hero_sp3._write(
+            state,
+            ME,
+            hero_sp3.MOSHI,
+            set_mask=hero_sp3._set_slot(0, 0, hero_sp3._MOSHI_TYPE_INDEX["slash"]),
+        )
+        return state
     if skill_id == "hero.jie_yanliang_wenchou_mobile.shuangxiong":
         # jie-huo-yanliang 票 01：颜色住**实例位段**（实例必须真挂在 ME 上才写得进去），
         # "对方打出的那张【杀】"要还在弃牌堆（`DAMAGE_AFTER_TAKE` 的候选判据读它）。
@@ -3287,6 +3322,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.manchong.yuce": (_HookFrame(target=ME, source=0),),
         # 票 02：曹冲【称象】——受伤者是我（target=ME），其余条件只看牌堆。
         "hero.caochong.chengxiang": (_HookFrame(target=ME),),
+        # sp3-caiwenji 票 01：SP蔡文姬【默识】——正面对照：记录里有【杀】、手里有牌、这一问
+        # 来自**自己的**结束阶段（source = 我）。
+        "hero.caiwenji_sp.moshi": (_HookFrame(source=ME),),
         # yijiang-2011-caozhi 票 01 / 02：曹植【酒诗】② = 受伤者是我（target=ME，且局面里我
         # 背面朝上）；界【酒诗】再多一条「当你翻面时」的强制监听（帧里带 `state_change`，
         # 换的座位是我；已升到 2 级见 `_probe_state_for`）。【落英】的条件不关于持有者
@@ -4698,6 +4736,13 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "最少）、『翻面过』住在**本技能自己的位段**；换成别人当持有者等于换成别人的觉醒实例。"
         "四条件的逐条正 / 反断言（含并列最少）见 `tests/test_hero_feng_simayi.py`"
     ),
+    "hero.caiwenji_sp.chenqing": (
+        "sp3-caiwenji 票 01（用户 2026-12-14 签）【陈情】的条件 = 「**任何角色**进入濒死」∧"
+        "本轮额度未用——不关于持有者（换一个持有者，同一次濒死照样该问另一个持有者）；"
+        "持有者身份只决定「是否发动」问谁。正 / 反面见 "
+        "tests/test_hero_sp3.py::test_chenqing_fires_for_another_characters_near_death_and_can_save_it"
+        "（濒死的是座位 1、持有者是座位 2）。"
+    ),
     "hero.caiwenji.bange": (
         "shan-caiwenji 票 03（用户 2026-12-19 签）【悲歌】的 `DAMAGE_AFTER_TAKE` 条件 = "
         "「伤害的渠道牌是【杀】族」∧「自己有牌可弃」——关于**这张伤害牌的牌族**与**全场任何"
@@ -4778,6 +4823,8 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         # shan-caiwenji 票 03：蔡文姬【悲歌】的条件关于**这张伤害牌的牌族**与**全场任何角色
         # 的受伤**（「一名角色」含自己），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
         "hero.caiwenji.bange",
+        # sp3-caiwenji 票 01：SP蔡文姬【陈情】（条件关于**任何角色**的濒死）。
+        "hero.caiwenji_sp.chenqing",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
     for skill_id, reason in EXEMPT_OWNER_SELF_CHECK.items():
         assert reason.strip(), f"{skill_id} 的豁免理由不能为空"
@@ -5633,6 +5680,10 @@ SKILL_SHAPE: dict[str, str] = {
     # 「触发技能」（与【御策】/【仁心】同格）；【断肠】= 锁定技 + 零询问纯 handler
     # （无流水线）⇒ 形态表按**类型**归「锁定技」格（与【武魂】② /【狂骨】同姿态）。
     "hero.caiwenji.bange": "触发技能",
+    # sp3-caiwenji 票 01：SP蔡文姬【陈情】= 濒死钩子 + **零步**流水线（段机全在 effect）；
+    # 【默识】= 三条钩子 + 一步选牌流水线 ⇒ 机械谓词分别落「零步技能」与「触发技能」。
+    "hero.caiwenji_sp.chenqing": "零步技能",
+    "hero.caiwenji_sp.moshi": "触发技能",
     "hero.caiwenji.duanchang": "锁定技",
     # shan-dengai 票 01：神话再临-山包·邓艾三条——
     # 【屯田】= `MOVE_AFTER` 钩子 + **零步**流水线（判定与放置住 effect）+ 放置声明 +
@@ -5732,7 +5783,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 65 → 66。
     # shan-caiwenji 票 03：蔡文姬【悲歌】（`DAMAGE_AFTER_TAKE` 钩子 + 一步选牌流水线）
     # ⇒ 66 → 67。
-    "触发技能": 69,
+    "触发技能": 70,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5772,7 +5823,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
-    "零步技能": 83,
+    "零步技能": 84,
     "排列技能": 7,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
@@ -6107,7 +6158,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # sp8-luzhi 票 01：鲁芝【清忠】（触发）/【卫境】（主动）⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 398
+    assert len(SKILL_SHAPE) == len(CATALOG) == 400
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6449,7 +6500,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # yijiang-2011-caozhi 票 02：界曹植【成章】（觉醒技、零步流水线）在步骤语言内 ⇒ 内 226 → 227。
     # mo-caozhi 票 01：魔曹植【维清】（零步流水线）/【黍离】（一步流水线）在步骤语言内
     # ⇒ 内 227 → 229；【式微】（锁定技、无流水线）在外 ⇒ 外 168 → 169。
-    assert len(inside) == 229
+    assert len(inside) == 231
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

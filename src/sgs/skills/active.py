@@ -12034,15 +12034,20 @@ def _ask_multi_target_seats(
     pool: tuple[int, ...],
     lo: int,
     hi: int,
+    timing: Timing = Timing.PHASE_PLAY_IDLE,
 ) -> Any:
     """「一次选多名角色」在 skills 侧的**唯一调用点**（`Engine.ask_seats` 只在这里被调）。
 
     区间由调用方按行为表（`TargetRule.target_range`）给；返回 ``_ASKING`` = 挂起、
     ``()`` = 一个都没选中（调用方按自己的"这一步不存在"处理）。
     `tests/test_seat_multi_select.py` 钉住"全仓只有这一处调用"。
+
+    ``timing``（sp3-caiwenji 票 01 的加法）：缺省仍是出牌阶段；**结束阶段**的技能
+    （【默识】的【铁索连环】1–2 目标）把这一问标成 `PHASE_FINISH`。只影响询问的时机标签，
+    既有调用点的行为逐字节不变。
     """
     answer = host.ask_seats(
-        frame, actor, Timing.PHASE_PLAY_IDLE, skill_id=skill_id, pool=pool, lo=lo, hi=hi
+        frame, actor, timing, skill_id=skill_id, pool=pool, lo=lo, hi=hi
     )
     if host.suspended(answer):
         return _ASKING

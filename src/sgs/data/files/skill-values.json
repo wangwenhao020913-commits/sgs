@@ -9,6 +9,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.caiwenji_sp.chenqing": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.caiwenji_sp.moshi": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.caocao.hujia": {
       "enabled": true,
       "rarity": "common"

@@ -205,6 +205,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
         "card": StepVisibility.HIDDEN,
         "seat": StepVisibility.PUBLIC,
     },
+    # sp3-caiwenji 票 01：SP蔡文姬【默识】的"选一张手牌"步——牌仍在手牌区（使用前），
+    # 与界【仁德】的 `card` 同一档 HIDDEN。第二张那一问是手写的，不在叶子步骤里。
+    "hero.caiwenji_sp.moshi": {"card": StepVisibility.HIDDEN},
     # 谋刘备【仁德】（mou-gong-zhi-mouliubei 票 01）：两档预发动。
     # `mode` / `seat` 是公开选择；`card` 是"交出去的那几张"，与标 / 界【仁德】同一档 HIDDEN
     # （牌进的是目标手牌）。
