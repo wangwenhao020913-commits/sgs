@@ -693,8 +693,11 @@ class SelectOptionContext:
     option_cards: Mapping[str, int] = field(default_factory=dict)
     """**选项 ↔ 牌面**的对应（mo-caozhi 票 01 /【维清】② 的加法）：选项 id → 实体牌 id。
 
-    它与 ``option_texts`` 互补：有文本的选项用按钮画字，**有牌面的选项直接点牌**（界面按
-    ``option_cards`` 把 ``revealed`` 里的那几张画成可点的牌面，不再画一排文字按钮）。
+    它是**展示事实**：前端据此知道这一问的每个选项各绑着一张牌（`isWatchChoiceStep` 据此
+    把这档送进弹窗、`renderOptionButtons` 据此跳过 ``revealed`` 的牌面块）——**不把牌面
+    画成可点的白框**（用户 2026-12-19：「把具体哪一张卡牌绘制到提示区域……不能绘制白色
+    大方框子表示具体哪一张牌」）。这些记录牌不在牌桌上 ⇒ 位置窗口里的**牌名行**（选项文本
+    自带 `3号位 · ♠Q【杀】`）。
     缺省空字典 ⇒ 既有询问一个字节都不变（``_serialize`` 把空值从记录里摘掉）。
     """
     hero_card: "HeroCardRef | None" = None

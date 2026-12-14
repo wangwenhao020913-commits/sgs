@@ -174,6 +174,14 @@ function isPublicZonePick(pending) {
   if (isProvide(pending) || stepDialogKind(pending) !== null) return false;
   // 自己区域的直选面（手牌 / 装备）优先走 own-zone-pick：它们的槽位也可能全在自己的装备区。
   if (ownZoneSlotsVisible(pending)) return false;
+  return publicZoneSlotsVisible(pending);
+}
+
+/** 公开区直选面的**形状**（`isPublicZonePick` 与 `modal.js:isSlotPositionPick` 共用的
+ *  唯一一份，故意**不读** `stepDialogKind`，避免绕回死循环）：
+ *  `SELECT_CARDS` ∧ `spec.seats` 非空 ∧ 槽位全在装备 / 判定区且牌面可见。 */
+function publicZoneSlotsVisible(pending) {
+  if (!pending || pending.kind !== "SELECT_CARDS") return false;
   const seats = (pending.spec && pending.spec.seats) || [];
   if (!seats.length) return false;
   const slots = pending.slots || [];

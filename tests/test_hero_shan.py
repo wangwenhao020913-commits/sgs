@@ -1591,6 +1591,110 @@ def test_two_spades_as_a_nullify_make_the_turn_player_discard_one_card():
     assert all(card in engine.state.discard for card in spades), "无懈的来源牌进弃牌堆"
 
 
+class _OwnTurnLonghunDriver:
+    """神赵云自己的回合：先打那张锦囊，再在反无懈窗口用两张 ♠ 转化出【无懈】。"""
+
+    def __init__(self, *, trick: int, target: int, spades: tuple[int, ...]) -> None:
+        self.trick = trick
+        self.target = target
+        self.spades = tuple(spades)
+        self.played = False
+        self.converted = False
+        self.queries: list = []
+
+    def respond(self, query):
+        self.queries.append(query)
+        if query.kind == QueryKind.PLAY_PHASE and not self.played:
+            action = find_action(
+                query,
+                lambda candidate: isinstance(candidate, UseCard)
+                and candidate.card.card_id == self.trick
+                and tuple(candidate.targets) == (self.target,),
+            )
+            if action is not None:
+                self.played = True
+                return action
+        if query.kind == QueryKind.RESPOND and not self.converted:
+            steps = (getattr(query, "transform_preactivations", None) or {}).get(LONGHUN)
+            if steps:
+                self.converted = True
+                return ActivateSkill(
+                    skill_id=LONGHUN,
+                    picks=self.spades,
+                    answers_seq=query.seq,
+                )
+        return PassPlayer().respond(query)
+
+
+class _NullifyUseDriver:
+    """对面的脚本：在自己的无懈窗口里打出那张实体【无懈可击】。"""
+
+    def __init__(self, card: int) -> None:
+        self.card = card
+        self.used = False
+
+    def respond(self, query):
+        if query.kind == QueryKind.RESPOND and not self.used:
+            action = find_action(
+                query,
+                lambda candidate: isinstance(candidate, UseCard)
+                and candidate.card.card_id == self.card,
+            )
+            if action is not None:
+                self.used = True
+                return action
+        return PassPlayer().respond(query)
+
+
+def test_longhun_black_discard_face_is_visible_when_the_turn_player_is_the_owner():
+    """神赵云自己的回合里触发黑色附加段：弃的是**自己**的牌 ⇒ 槽位对本人可见（牌桌直选）。
+
+    形状与 ``test_two_spades_as_a_nullify_make_the_turn_player_discard_one_card`` 同源，只把
+    当前回合角色换成神赵云本人（反无懈那一用）——此时旧代码的隐藏槽会让界面落进提示区的
+    卡牌选项，而本人本来就看得见自己的手牌。
+    """
+    spades = _cards_of_suit("spade", 2)
+    trick = cards_of_type(PACK, "dismantlement")[0]
+    nullify = cards_of_type(PACK, "nullify")[0]
+    keep = cards_of_type(PACK, "dodge")[0]
+    foe_card = cards_of_type(PACK, "peach")[0]
+    used = {*spades, trick, nullify, keep, foe_card}
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=SHEN_ZHAOYUN,
+                hp=2,
+                hp_max=2,
+                hand=(trick, *spades, keep),
+            ),
+            SeatSpec(hand=(foe_card, nullify)),
+        ],
+        deck=deck_excluding(PACK, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=11)
+    owner = _OwnTurnLonghunDriver(trick=trick, target=1, spades=spades)
+    other = _NullifyUseDriver(nullify)
+    _drive(
+        engine,
+        [owner, other],
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.SELECT_CARDS
+        and getattr(e.pending, "skill_id", None) == LONGHUN_DISCARD_STEP,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "由神赵云自己挑要弃的牌"
+    assert tuple(query.spec.seats or ()) == (0,), "公开区选牌声明座位维（场上直选）"
+    assert query.slots, "面里要有槽位"
+    assert all(slot.card is not None for slot in query.slots), (
+        "自己的回合弃自己的牌 ⇒ 手牌槽对本人可见（牌桌直选）"
+    )
+    assert all(slot.ref.seat == 0 for slot in query.slots), "面里全是当前回合角色（自己）的区"
+
+
 def _park_at_response(engine: Engine, players, *, actor: int, kind=QueryKind.DODGE):
     _drive(
         engine,
@@ -3347,6 +3451,15 @@ def test_bange_club_makes_the_source_discard_two() -> None:
     assert len(source.selections) == 1, "♣ 分支问一次来源"
     assert source.selections[0].actor == 1, "问的是**伤害来源**（不是蔡文姬）"
     assert source.selections[0].spec.total == (2, 2), "「弃置两张牌」= 恰好两张"
+    slots = source.selections[0].slots
+    assert slots and all(slot.card is not None for slot in slots), (
+        "来源挑的是自己的手牌 / 装备区 ⇒ 槽位牌面对本人可见（牌桌直选，不在提示区铺选项）"
+    )
+    assert all(slot.ref.seat == 1 for slot in slots), "面里全是来源自己的区"
+    assert source.selections[0].skill_id == f"{BANGE}:discard", (
+        "询问 id 要带 `:discard` 步骤段 ⇒ 投影读「伤害来源弃置两张牌」，"
+        "不会退回成本步的「弃置一张牌」"
+    )
     discarded = [card_id for card_id in hand if card_id in engine.state.discard]
     assert len(discarded) == 2, "两张进弃牌堆"
     assert len(engine.state.player(1).hand) == 1, "只弃两张、不是全弃"

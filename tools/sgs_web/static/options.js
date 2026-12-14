@@ -122,16 +122,18 @@ function renderJudgmentReveal(pending) {
   renderReveal(pending);
 }
 
-/* ------------------------------------------- 选项 = 牌面的那一档（mo-caozhi 票 01）
+/* ------------------------------- 选项 = 牌面（mo-caozhi 票 01；2026-12-19 改口径）
 
-   【维清】②的"取哪一条记录"里，选项**就是**一张牌。服务端把
-   `pending.option_cards`（选项 id → 牌 id）与 `pending.revealed`（同一批牌面）一起下发 ⇒
-   界面把牌画成可点的按钮：点哪张 = 提交那一项，不再画一排文字按钮（用户 2026-12-13 口径：
-   "直接点选卡牌，而不是用卡牌 + 选项"）。
+   【维清】② 的「取哪一条记录」：服务端把 `pending.option_cards`（选项 id → 牌 id）与
+   `pending.revealed`（同一批牌面）一起下发。**牌面不再画成可点的白框**（用户 2026-12-19：
+   "把具体哪一张卡牌绘制到提示区域……不能绘制白色大方框子表示具体哪一张牌"）：这些记录牌
+   不在牌桌上（可能在牌堆 / 弃牌堆 / 别人的手牌），不能直接点选 ⇒ 开**位置窗口**，窗里
+   画的是服务端下发的选项行（`3号位 · ♠Q【杀】`，位置 + 牌名）。
 
    判据只读载荷形状：`option_cards` 是**非空对象**、每个键都在 `options` 里、且每个值都能在
    `revealed` 里找到对应的牌。任一条不成立 ⇒ 退回既有渲染（fail-closed：合成载荷 / 旧载荷
-   没有这个键，行为一字不变）。
+   没有这个键，行为一字不变）。两个消费方：`modal.js:isWatchChoiceStep` 用它把这一档送进
+   弹窗；`renderOptionButtons` 用它跳过 `revealed` 的牌面块（那块仍会把牌画成白框）。
 */
 function optionCardChoices(pending) {
   if (!pending || pending.kind !== "SELECT_OPTION") return null;
@@ -149,55 +151,16 @@ function optionCardChoices(pending) {
   return out;
 }
 
-/** 把一档"选项 = 牌面"的询问画成**可点的牌**（点一张 = 一次提交）。 */
-function renderOptionCards(pending, entries) {
-  const box = $("t-options");
-  const hint = $("t-target-hint");
-  if (hint) {
-    hint.textContent = cancelAction(pending)
-      ? "点一张牌即提交；也可以点右端「放弃」。"
-      : "点一张牌即提交；这一步不能放弃。";
-  }
-  const row = document.createElement("div");
-  row.className = "cards reveal-cards option-cards";
-  row.classList.add("cards", "reveal-cards", "option-cards");
-  const actions = pending.legal_actions || [];
-  for (const { choice, card } of entries) {
-    const index = actions.findIndex(
-      (action) => action.kind === "SelectOption"
-        && action.choice === choice
-        && !isRightAction(action),
-    );
-    // 提交入口与文字按钮**同一个**（`submitDialogChoice`）：置灰 / 回放 / 忙态三条判据都在它里面。
-    const node = cardFaceNode(card, index >= 0
-      ? { onClick: () => submitDialogChoice(pending, index, node) }
-      : { static: true });
-    node.classList.add("option-card");
-    if (index < 0) node.classList.add("dis");
-    node.setAttribute("data-option", choice);
-    if (index < 0) node.setAttribute("aria-disabled", "true");
-    row.appendChild(node);
-  }
-  box.appendChild(row);
-}
-
 function renderOptionButtons(pending) {
   const box = $("t-options");
   // 票 01（自制包·韬·刘备【义起】）：这一问带着**观看授予**（`revealed`）——先把牌面画在
   // 按钮上面（只读、仅自己可见），再摆 3 个类型按钮。与洛神"亮牌 + 单选项确认"共用同一个
   // 容器（`#t-options`，随后整体搬进弹窗正文）。
-  // mo-caozhi 票 01 /【维清】②（用户 2026-12-13）：这一问的选项**各自绑着一张牌**
-  // （服务端 `pending.option_cards` = 选项 id → 牌 id）⇒ 只画牌、不画文字按钮：
-  // 点哪张牌 = 提交那一项。
+  // 选项各自绑着一张牌（`option_cards`）⇒ 这些牌不在牌桌上 ⇒ 走位置窗口的**文字选项行**：
+  // 不画 reveal 牌面块、也不再把牌画成可点的白框（用户 2026-12-19 口径）。
   const cardChoices = optionCardChoices(pending);
-  if (cardChoices) {
-    renderOptionCards(pending, cardChoices);
-  } else if ((pending.revealed || []).length) {
+  if (!cardChoices && (pending.revealed || []).length) {
     renderReveal(pending, { interactive: false, promptHint: false });
-  }
-  if (cardChoices) {
-    $("btn-cancel").disabled = !cancelAction(pending);
-    return;
   }
   const dialog = stepDialogKind(pending) === DIALOG_KINDS.choice;
   if (dialog) box.classList.add("suit-options");
@@ -1077,8 +1040,8 @@ async function submitReforge(pending, action) {
 }
 
 function renderSlots(pending) {
-  // 亮牌模板（票 11 五谷 / 票 12 遗计）：全部亮牌 + 目标条；**不**走下面那条
-  // 「隐藏区域的槽位只有位置」的旧选择面（公开处理区的牌面是可见的）。
+  // 亮牌模板（票 11 五谷 / 票 12 遗计）：全部亮牌 + 目标条；**不**走下面的位置窗口
+  // （公开处理区的牌面是可见的）。
   const dialogKind = stepDialogKind(pending);
   // 票 93：两行观看手牌——上行目标手牌、下行自己的手牌；同花色置灰、四色各一才可提交。
   if (dialogKind === DIALOG_KINDS.watchTwoRows) {
@@ -1095,8 +1058,9 @@ function renderSlots(pending) {
     return;
   }
   // 未知区域弹窗（票 08 盲挑 → 票 09 推广到反馈 / 拆 / 顺 / 寒冰剑，见 `isUnknownZoneStep`）：
-  // 内容画成「?」槽位 + 可见牌面，点一张即提交；其余选择面（五谷 / 遗计 / 自己的牌）仍走
-  // 下面的既有槽位面——它们各有自己的模板（票 11 / 12）。
+  // 内容画成「?」槽位 + 可见牌面，点一张即提交。**提示区不再铺卡牌选项**：其余不能直选的
+  // 选择面由 `modal.js:isSlotPositionPick` 也送进这个**位置窗口**（用户 2026-12-19 口径：
+  // 能直接点选就直选、不能直接点选就开位置窗口）。
   if (dialogKind === DIALOG_KINDS.unknown) {
     renderUnknownZone(pending);
     return;
@@ -1107,39 +1071,15 @@ function renderSlots(pending) {
     renderHeroZonePick(pending);
     return;
   }
-  const box = $("t-options");
-  const heading = document.createElement("div");
-  heading.className = "small";
-  // 张数上限读服务端的 `spec.total`（同一份约束，前端不另立真源）：
-  // 上限 > 1 时要说清"可以多选"（【遗计】一次交两张，票 15）。
-  const cap = selectionCap(pending);
-  const pickText = cap === 1 ? "选择一张" : `选择一至 ${cap} 张`;
-  heading.textContent = `选择面：隐藏区域的槽位只有位置（看不到牌面），选中并结算后才揭晓。这一步${pickText}。`;
-  box.appendChild(heading);
-  const row = document.createElement("div");
-  row.className = "cards";
-  (pending.slots || []).forEach((slot, index) => {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "card";
-    if (state.picks.includes(index)) chip.classList.add("sel");
-    const face = slot.card ? cardName(slot.card) : "？";
-    const where = slot.ref && slot.ref.seat !== null && slot.ref.seat !== undefined ? `座${slot.ref.seat}` : "";
-    chip.innerHTML = `<span class="n">${face}</span><span class="s">${where} ${slot.ref ? slot.ref.zone : ""}</span>`;
-    chip.addEventListener("click", () => {
-      toggleSlotPick(pending, index);
-      renderPending(state.view);
-    });
-    row.appendChild(chip);
-  });
-  box.appendChild(row);
+  // 走到这里说明出现了一个没有模板的新选择面形状 ⇒ fail-closed：**不**在提示区铺
+  // 卡牌选项（用户 2026-12-19：「全部取消这种设计」）。新的形状请先进位置窗口。
 }
 
 /** 武将牌上的牌点选（huo-shenzhugeliang 票 02）：一行**完整牌面**（`cardFaceNode`），点选即
  *  进 `state.picks`；与其余选择面的按钮语义相同（选中 → 右端「提交」/ 单张即点即提交）。
  *
- *  与 :func:`renderSlots` 的通用槽位面的差别只有牌面：那些是"隐藏区域只有位置"或"公开
- *  亮牌"，这里是**宿主看得见的**自己武将牌上的牌（「星」），故按常规卡面画花色 / 点数。 */
+ *  与位置窗口（`renderUnknownZone`）的差别：那里画的是"?"位置槽 + 可见牌面，这里是
+ *  **宿主看得见的**自己武将牌上的牌（「星」），故按常规卡面画花色 / 点数。 */
 function renderHeroZonePick(pending) {
   const box = $("t-options");
   const heading = document.createElement("div");

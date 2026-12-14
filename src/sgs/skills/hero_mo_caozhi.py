@@ -311,8 +311,10 @@ def _weiqing_effect(host: Any, frame: Any, answers: Any) -> Any:
             options=texts,
             optional=True,
             revealed=revealed,
-            # 每个选项**就是一张牌**（用户 2026-12-13：直接点牌选，不要"牌 + 一排选项按钮"）。
-            # 选项 id 仍是那行文本（记录的唯一键），牌面由 `option_cards` 绑到选项上。
+            # 每个选项**就是一张牌**（选项 id 仍是那行文本 = 记录的唯一键，牌面由
+            # `option_cards` 绑到选项上）。展示面只作形状判据：前端据此进**位置窗口**、
+            # 画服务端下发的**牌名行**（`3号位 · ♠Q【杀】`），**不**把牌面画成白框按钮
+            # （用户 2026-12-19：这些记录牌不在牌桌上 ⇒ 不能直接点选，开位置窗口）。
             option_cards={text: card_id for text, _seat, card_id in entries},
         )
         if host.suspended(answer):

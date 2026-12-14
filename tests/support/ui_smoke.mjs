@@ -17468,13 +17468,13 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       ],
       spec: { zones: ["hand"], total: [1, 1] },
     };
-    check("U2-09m 判据排除面：遗计亮牌 / 五谷处理区 / 麒麟弓可见装备 / 提供 B / 自己的牌 / 跨座位都不抢成未知区域",
+    check("U2-09m 判据排除面：遗计亮牌 / 提供 B / 自己的牌仍不进未知区域；不能直选的三个合成形状落位置窗口",
       ui.stepDialogKind(yiji) === null
-        && ui.stepDialogKind(wugu) === null
-        && ui.stepDialogKind(qilin) === null
         && ui.stepDialogKind(provide) === null
-        && ui.stepDialogKind(ownPick) === null
-        && ui.stepDialogKind(twoSeats) === null,
+        && ui.stepDialogKind(wugu) === "unknown"
+        && ui.stepDialogKind(qilin) === "unknown"
+        && ui.stepDialogKind(ownPick) === "unknown"
+        && ui.stepDialogKind(twoSeats) === "unknown",
       `yiji=${ui.stepDialogKind(yiji)} wugu=${ui.stepDialogKind(wugu)} qilin=${ui.stepDialogKind(qilin)} provide=${ui.stepDialogKind(provide)} own=${ui.stepDialogKind(ownPick)} twoSeats=${ui.stepDialogKind(twoSeats)}`);
 
     // 来源手牌为空时反馈 / 拆 / 顺只剩可见装备 / 判定：仍是同一步、同一个模板（不退回旧选择面）。
@@ -18822,7 +18822,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   render(yijiView(maskedPick, 0));
   check("U2-12q 别人的载荷（revealed / slots 已抹）不开窗、不画牌面：两张牌只归持有者",
     $("t-dialog").hidden === true
-      && ui.stepDialogKind(maskedPick) === null
+      && ui.stepDialogKind(maskedPick) === "unknown"
       && $("t-options").children.length === 0
       && $("t-prompt").textContent.includes("等待其他座位响应"),
     `hidden=${$("t-dialog").hidden} kind=${ui.stepDialogKind(maskedPick)} options=${$("t-options").children.length} prompt="${$("t-prompt").textContent}"`);
@@ -19396,7 +19396,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   renderFire(foreignView);
   check("M5-08a-b5 别人的亮牌步（revealed / 槽位已抹）不开窗、不画牌面",
     $("t-dialog").hidden === true
-      && ui.stepDialogKind(foreignPending) === null
+      && ui.stepDialogKind(foreignPending) === "unknown"
       && $("t-prompt").textContent.includes("等待其他座位响应")
       && $("t-options").children.length === 0,
     `hidden=${$("t-dialog").hidden} kind=${ui.stepDialogKind(foreignPending)} prompt="${$("t-prompt").textContent}"`);
@@ -19670,8 +19670,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && JSON.stringify(cxSecondAnswers[0].body.action) === JSON.stringify(cxDiscardPending.legal_actions[1]),
     `answers=${cxSecondAnswers.length} action=${JSON.stringify(cxSecondAnswers[0] && cxSecondAnswers[0].body.action)}`);
 
-  // 反面对照：槽位 `card=None`（隐藏槽，修复前那份载荷）时**确实**落到通用槽位面——
-  // 这一条钉住"可见槽是唯一判据"，也说明 U-CX-01a 的红不是垫片自己造的。
+  // 反面对照：槽位 `card=None`（隐藏槽，修复前那份载荷）时**开位置窗口**（用户 2026-12-19：
+  // 提示区不再铺卡牌选项；不能直选就开位置窗口）。这一条钉住"可见槽是唯一判据"，
+  // 也说明 U-CX-01a 的红不是垫片自己造的。
   const cxHidden = {
     ...cxDiscardPending,
     seq: 2202,
@@ -19692,12 +19693,14 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.resetSelection();
   ui.renderTable();
   ui.renderPending(cxHiddenView);
-  check("U-CX-01d 隐藏槽（修复前的形状）确实落进通用槽位面：可见槽是直选判据的唯一依据",
-    ui.stepDialogKind(cxHidden) === null
+  check("U-CX-01d 隐藏槽（修复前的形状）开位置窗口：提示区不再铺卡牌选项（可见槽仍是直选唯一依据）",
+    ui.stepDialogKind(cxHidden) === ui.DIALOG_KINDS.unknown
       && ui.isOwnHandSinglePick(cxHidden) === false
+      && $("t-dialog").hidden === false
       && $("t-options").children.length > 0
-      && $("t-options").text().includes("隐藏区域的槽位只有位置"),
-    `kind=${ui.stepDialogKind(cxHidden)} single=${ui.isOwnHandSinglePick(cxHidden)} options=${$("t-options").children.length}`);
+      && $("t-options").text().includes("?")
+      && !$("t-options").text().includes("隐藏区域的槽位只有位置"),
+    `kind=${ui.stepDialogKind(cxHidden)} single=${ui.isOwnHandSinglePick(cxHidden)} options=${$("t-options").children.length} hidden=${$("t-dialog").hidden}`);
 
   ui.state.sessionId = null;
   ui.state.view = null;

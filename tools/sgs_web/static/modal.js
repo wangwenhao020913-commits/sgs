@@ -199,6 +199,10 @@ function stepDialogKind(pending) {
   // 票 01：公开亮牌 + 每种花色至多 k 张（涉猎）——在亮牌判据之前，二者形状不同。
   if (isSuitPickStep(pending)) return DIALOG_KINDS.suit;
   if (isRevealStep(pending)) return DIALOG_KINDS.reveal;
+  // 用户 2026-12-19 口径：**提示区不再铺卡牌选项**。剩下不能直接点选的选择面（形状见
+  // `isSlotPositionPick`）一律开**位置窗口**（未知区域模板：按座位 / 区域分组的「?」槽位，
+  // 或可见牌面）——排在全部专用模板之后，绝不抢亮牌 / 花色 / 两行观看 / 武将牌上的牌。
+  if (isSlotPositionPick(pending)) return DIALOG_KINDS.unknown;
   return null;
 }
 
@@ -422,6 +426,24 @@ function isUnknownZoneStep(pending) {
   if (seat !== null) return seat !== actor;
   // 全是牌堆槽（没有座位组）：仍是"看不到牌面的盲挑"（【星魂】持牌者无手牌那一档）。
   return deck > 0;
+}
+
+/** **位置窗口**的兜底判据（用户 2026-12-19 口径）：其余**不能直接点选**的 `SELECT_CARDS`
+ *  选择面，一律开窗（`DIALOG_KINDS.unknown` 的那副「位置」模板），不在提示区铺卡牌选项。
+ *
+ *  能直选的两档由**形状**排除（与 `pending.js:renderKind` / `candidates.js` 同一份）：
+ *  - `ownZoneSlotsVisible`：应答者自己的手牌 / 装备区、牌面可见 ⇒ `own-zone-pick`（牌桌点）；
+ *  - `publicZoneSlotsVisible`：跨座位公开区（装备 / 判定）、牌面可见 ⇒ `public-zone-pick`。
+ *  专用模板（亮牌 / 花色 / 两行观看 / 武将牌上的牌）已在本函数**之前**各自认领，
+ *  「提供一张 B」与排列另有自己的通路。判据只读载荷形状，不认技能 id。 */
+function isSlotPositionPick(pending) {
+  if (!pending || pending.kind !== "SELECT_CARDS") return false;
+  if (isProvide(pending) || pending.arrange) return false;
+  const slots = pending.slots || [];
+  if (!slots.length) return false;
+  if (ownZoneSlotsVisible(pending)) return false;
+  if (publicZoneSlotsVisible(pending)) return false;
+  return true;
 }
 
 /** 五谷结算帧还在、且还有当前目标：`pending.harvest` 的**活跃判据**（票 11 / D4）。

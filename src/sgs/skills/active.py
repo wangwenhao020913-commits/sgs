@@ -8637,7 +8637,10 @@ def _mou_taoxin_give(host: Any, frame: Any, *, owner: int, target: int) -> Any:
         return None
     picked = frame.data.get(_MOU_TAOXIN_PICKED)
     if picked is None:
-        face = host.selection_face(int(target), zones)
+        # 应答者就是牌的持有者本人（目标自己挑一张交出去）⇒ 牌面对本人可见
+        # （`reveal_hand=True`）：前端据此走 own-zone-pick 牌桌直选，不落到提示区的
+        # 卡牌选项（用户 2026-12-19 报障：其他武将也在选项区域里给卡牌选项）。
+        face = host.selection_face(int(target), zones, reveal_hand=True)
         if not face[1]:
             stages[int(target)] = "given"
             return None

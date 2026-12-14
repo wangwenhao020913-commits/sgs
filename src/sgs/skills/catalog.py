@@ -5391,6 +5391,19 @@ def _qilin_bow_target_face(
     return () if target is None else int(target)
 
 
+def _qilin_bow_target_seats(
+    state: GameState, frame: Frame, owner: int, answers: FlowAnswers
+) -> tuple[()] | tuple[int]:
+    """公开区选牌面的**座位维**（R16 ①）：槽位全在目标的装备区 ⇒ 声明它，前端才走
+    ``public-zone-pick``（牌桌直选），不会落回提示区的卡牌选项。
+
+    与 :func:`_qilin_bow_target_face` 同一份空元组档：帧上没有目标 ⇒ 这一步不存在。
+    """
+    del state, owner, answers
+    target = frame.data.get("target")
+    return () if target is None else (int(target),)
+
+
 def _qilin_bow_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Control:
     """提交点：弃掉步 1 选中的那张**坐骑**。
 
@@ -5430,6 +5443,9 @@ QILIN_BOW_FLOW = SkillFlow(
             # 故重入不重发、记录流除步骤归属外一行不变。
             cache_key="qilin_bow",
             face=_qilin_bow_target_face,
+            # 公开区（目标的装备区）⇒ 声明座位维 `seats`：前端 `isPublicZonePick` 在牌桌上
+            # 直选（R16 ①），不在提示区铺一排卡牌选项。
+            seats=_qilin_bow_target_seats,
             # 选取面只铺目标的**坐骑槽**（票 10 的原语加法）：坐骑是六个不同牌名共用的
             # 槽位种类，牌名白名单表达不了，故给 ``PickCards`` 加 ``slot_kinds``。
             slot_kinds=(SlotKind.HORSE_DEFENSE, SlotKind.HORSE_OFFENSE),

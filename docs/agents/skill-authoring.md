@@ -135,16 +135,28 @@
   `candidates.js:isPublicZonePick`（跨座位公开区的直选）、以及 `pending.js:renderKind` 的
   `own-zone-pick` / `public-zone-pick` / `seat-multi` 三档。技能声明要喂饱它们：公开区的
   选牌面必须声明 `SelectionSpec.seats`（`host.ask_selection(..., spec=SelectionSpec(...,
-  seats=(seat,)))`），座位多选必须走 `host.ask_seats`（`SELECT_OPTIONS` + `option_seats`）。
+  seats=(seat,)))`），**自己选自己的手牌 / 装备区必须 `reveal_hand=True`**（应答者就是牌的
+  持有者本人时铺可见槽），座位多选必须走 `host.ask_seats`（`SELECT_OPTIONS` + `option_seats`）。
 - **反例**：把"弃置目标判定区的一张牌"声明成普通 `SELECT_CARDS` 且 `seats` 留空 ⇒
-  `isPublicZonePick` 不成立、`renderKind` 落回 `slots`，界面在提示区铺一排按钮，牌桌上的牌
-  却点不动（用户 2026-12-04 对【天涛】的实机报障就是这一条）。
+  `isPublicZonePick` 不成立，牌桌上的牌却点不动（用户 2026-12-04 对【天涛】的实机报障
+  就是这一条）；自己选自己的手牌却漏传 `reveal_hand=True` ⇒ 槽位是隐藏槽，前端不认
+  `own-zone-pick`（用户 2026-12-19 对【悲歌】♣ / 【谋挑衅】选项 2 / 【龙魂】自己回合的
+  实机报障就是这一条）。
+- **不能直选 ⇒ 位置窗口**（用户 2026-12-19）：提示区**不再铺卡牌选项**。剩下的
+  `SELECT_CARDS`（例如别人的隐藏手牌、混合座位 / 区域）由 `modal.js:isSlotPositionPick`
+  统一送进 `DIALOG_KINDS.unknown` 的**位置窗口**（按座位 / 区域分组的「?」槽位）——
+  「把具体哪一张卡牌绘制到提示区域」这一档被整个取消（`options.js:renderSlots` 的卡牌 chip
+  块已删）；`option_cards`（【维清】②）也改走位置窗口的牌名行，不画牌面按钮。
 - **正确落点 / 现成样板**：`src/sgs/skills/hero_yan.py:_tiantao_effect` 的选牌面（判定 /
-  装备声明座位维、手牌留空走未知区域弹窗），断言 =
-  `tests/test_hero_yan.py::test_tiantao_public_zones_are_picked_on_the_table_not_in_the_hint_area`；
-  前端读法由 `tests/support/ui_smoke.mjs` 的座位多选 / 公开区直选用例钉。
+  装备声明座位维、手牌留空走未知区域弹窗）、`src/sgs/skills/hero_shan.py:_bange_club`（来源选自己的牌 ⇒
+  `reveal_hand=True`），断言 =
+  `tests/test_hero_yan.py::test_tiantao_public_zones_are_picked_on_the_table_not_in_the_hint_area`、
+  `tests/test_hero_shan.py::test_bange_club_makes_the_source_discard_two`；
+  前端读法由 `tests/support/ui_smoke.mjs` 的座位多选 / 公开区直选用例与
+  `tests/test_web_static.py::test_a_card_face_that_cannot_be_picked_on_the_table_opens_the_position_window` 钉。
 - **自检一句话**：这一问在前端会落哪个 `renderKind`？不是 `*-pick` / `seat-multi` 就说明声明
-  缺了形状，别去说服用户"弹出选项也挺好"。
+  缺了形状，别去说服用户"弹出选项也挺好"；确实不能直选就必须进位置窗口，不能退成提示区
+  选项。
 
 ### ② 素材（立绘 + 语音）默认接入；缺则**口头说明**
 

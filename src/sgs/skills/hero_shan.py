@@ -879,8 +879,9 @@ def _longhun_black_discard(host: Any, frame: Any) -> Any:
     **已签**「询问剧本」表与官方 OL 文本（用户素材 ``技能.txt``：「你弃置当前回合角色的
     **一张**牌」）都读作**一张**——按已签口径实现一张，票面要点行的那句是笔误（交付说明
     里已登记）。选牌面 = 该角色的 **手牌 ∪ 装备区**：装备是公开区 ⇒ 声明座位维
-    （``seats=(turn,)``）让牌桌直选；手牌是隐藏面 ⇒ 走未知区域弹窗（`shapes.md`
-    §4.1 的两行各取其一，与朱儁【天涛】的选牌面同一姿态）。
+    （``seats=(turn,)``）让牌桌直选；手牌在**别人的回合**是隐藏面 ⇒ 走未知区域弹窗
+    （`shapes.md` §4.1 的两行各取其一，与朱儁【天涛】的选牌面同一姿态）；在**自己的回合**
+    挑的就是自己的手牌 ⇒ ``reveal_hand=True`` 铺可见槽（own-zone-pick 牌桌直选）。
 
     该角色**没有牌** ⇒ 整段不发生、**不提问**（总纪律 1：不发没有候选的询问）。
     重入：询问答案与选择面都由 ``(owner, key)`` 帧内缓存；搬牌走 ``move_in_frame``
@@ -908,7 +909,13 @@ def _longhun_black_discard(host: Any, frame: Any) -> Any:
             # 它自然落回未知区域弹窗（`isUnknownZoneStep`），不需要第二套声明。
             seats=(turn,),
         ),
-        build_face=lambda: host.selection_face(turn, (Zone.HAND, Zone.EQUIP)),
+        build_face=lambda: host.selection_face(
+            turn,
+            (Zone.HAND, Zone.EQUIP),
+            # 神赵云**自己的回合**时，挑的就是他自己的手牌 / 装备区 ⇒ 牌面对本人可见
+            # （own-zone-pick 牌桌直选）；别人的回合仍铺隐藏手牌（未知区域弹窗）。
+            reveal_hand=(turn == owner),
+        ),
         skill_id=_LONGHUN_DISCARD_STEP,
     )
     if host.suspended(answer):
@@ -1092,6 +1099,11 @@ _BANGE_ANNOUNCED_KEY = "bange_announced"
 _ASK_BANGE_DISCARD = "hero.caiwenji.bange.discard"
 """手写询问位置：♣ 分支「伤害来源弃置两张牌」的选牌步。"""
 
+_BANGE_DISCARD_STEP = f"{BANGE}:discard"
+"""这一问的 ``skill_id``：投影按冒号后那段查 ``step_requirements['discard']``
+（「伤害来源弃置两张牌」）。不给会退回 SELECT_CARDS 的兜底键 ``card`` ⇒ 提示区显示成本步的
+「弃置一张牌」（用户 2026-12-19 实机报障）。"""
+
 _BANGE_DISCARD_COUNT = 2
 """♣ 分支的常量张数；**不足则弃光**（账本 L1487，《规则集》算例 =【英魂】）。"""
 
@@ -1241,8 +1253,15 @@ def _bange_club(host: Any, frame: Any) -> Any:
             total=(count, count),
             optional=False,
         ),
-        # 应答的是**来源本人**（"伤害来源弃置"由他挑）⇒ 铺他自己的手牌 + 装备区。
-        build_face=lambda: host.selection_face(source, (Zone.HAND, Zone.EQUIP)),
+        # 应答的是**来源本人**（"伤害来源弃置"由他挑）⇒ 铺他自己的手牌 + 装备区，
+        # 且牌面对本人可见（`reveal_hand=True`）：前端据此走 own-zone-pick 牌桌直选，
+        # 不落到提示区的卡牌选项（用户 2026-12-19 报障）。
+        build_face=lambda: host.selection_face(
+            source, (Zone.HAND, Zone.EQUIP), reveal_hand=True
+        ),
+        # 提示区的问法读 `:discard` 那一步（「伤害来源弃置两张牌」）；漏了它投影会退回
+        # SELECT_CARDS 的兜底键 `card` = 成本步的「弃置一张牌」（用户 2026-12-19 报障）。
+        skill_id=_BANGE_DISCARD_STEP,
     )
     if host.suspended(picked):
         return "stay"

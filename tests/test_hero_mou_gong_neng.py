@@ -1094,6 +1094,17 @@ def test_mou_taoxin_spends_one_charge_point_per_selected_seat():
     assert gift in engine.state.player(0).hand, "「交给你一张牌」进姜维手牌"
     assert engine.state.player(0).taoxin_selected_ever == 1, "人次计数 +1（D1-1）"
 
+    asks = [
+        query
+        for query in player.queries
+        if query.kind == QueryKind.SELECT_CARDS and query.actor == 1
+    ]
+    assert asks, "目标被问『交哪一张牌』"
+    assert all(slot.card is not None for slot in asks[0].slots), (
+        "目标挑的是自己的手牌 / 装备区 ⇒ 槽位对本人可见（牌桌直选，不在提示区铺选项）"
+    )
+    assert all(slot.ref.seat == 1 for slot in asks[0].slots), "面里全是目标自己的区"
+
 
 def test_mou_taoxin_slash_ignores_distance():
     """4 人局：座位 2 到姜维的距离是 2（> 攻击范围 1），照样能对姜维出【杀】（F1）。"""

@@ -5715,6 +5715,48 @@ def test_query_context_reads_the_qilin_bow_and_ice_sword_step_wording() -> None:
     )
 
 
+def test_the_bange_club_discard_prompt_says_two_cards() -> None:
+    """【悲歌】♣ 分支的提示区问法 = 「伤害来源弃置两张牌」（用户 2026-12-19 实机报障）。
+
+    成因：♣ 那一问是手写 ``ask_selection``，原先没带 ``skill_id`` 的步骤段 ⇒ 投影按
+    ``SELECT_CARDS`` 的兜底键 ``card`` 取到**成本步**那一行「弃置一张牌」。补上
+    ``:discard`` 段后读 ``step_requirements["discard"]``。两条都在真投影上读：
+    带段读对；不带段（修复前的询问形状）就是报障那条旧文案。
+    """
+    engine, state = _context_fixture(
+        [SeatSpec(), SeatSpec(), SeatSpec()],
+        frame_kind=FrameKind.DAMAGE,
+        frame_data={
+            "source": 1,
+            "target": 2,
+            "targets": (2,),
+            "running_skill": "hero.caiwenji.bange",
+        },
+    )
+
+    def query(skill_id):
+        return SelectCardsQuery(
+            seq=1,
+            actor=1,
+            timing=Timing.DAMAGE_AFTER_TAKE,
+            prompt="请从选择面里选择一张牌。",
+            legal_actions=(),
+            view=project(state, 1),
+            spec=SelectionSpec(
+                zones=(Zone.HAND, Zone.EQUIP), total=(2, 2), optional=False
+            ),
+            slots=(),
+            skill_id=skill_id,
+        )
+
+    assert query_context(engine, query("hero.caiwenji.bange:discard"))["requirement"] == (
+        "伤害来源弃置两张牌"
+    )
+    assert query_context(engine, query(None))["requirement"] == "弃置一张牌", (
+        "没有 `:discard` 段时读的是成本步那一行——修复前的报障形状"
+    )
+
+
 def test_query_context_reads_the_double_sword_step_wording() -> None:
     """【雌雄双股剑】的手写钩子也报得出选牌步自己的问法（票 11）。
 

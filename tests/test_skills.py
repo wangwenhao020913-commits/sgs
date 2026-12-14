@@ -614,6 +614,9 @@ def test_qilin_bow_offers_only_the_targets_mounts():
 
     step = _cost_step_query(engine, actor=0)
     assert _offered_card_ids(step) == [JUYING], "面里只有坐骑（武器【青釭剑】不在其中）"
+    assert tuple(step.spec.seats or ()) == (1,), (
+        "公开区选牌必须声明座位维（spec.seats）⇒ 前端 public-zone-pick 在牌桌上直选"
+    )
     assert _moves_of(engine, JUYING) == [("equip", "discard", "DISCARD")]
     assert _moves_of(engine, QINGGANG) == [], "同区的非坐骑一张都不动"
     assert QINGGANG in engine.state.player(1).equip

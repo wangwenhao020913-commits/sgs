@@ -15771,20 +15771,145 @@ def test_the_card_category_sets_match_the_content_pack() -> None:
     )
 
 
-def test_the_record_choice_is_rendered_as_clickable_cards() -> None:
-    """窗口报障⑦：【维清】② 的「取哪一条记录」直接点牌，而不是"牌 + 一排选项按钮"。
+def test_the_record_choice_uses_the_position_window_with_named_rows() -> None:
+    """【维清】② 的「取哪一条记录」（用户 2026-12-19 改口径）：不把牌画成可点的白框。
 
-    判据只读载荷形状（`pending.option_cards` = 选项 id → 牌 id，服务端下发），任一条不成立就
-    退回既有渲染（合成载荷 / 旧载荷行为不变）。
+    这些记录牌不在牌桌上（牌堆 / 弃牌堆 / 别人的手牌），不能直接点选 ⇒ 开**位置窗口**：
+    窗里是服务端下发的选项行（`3号位 · ♠Q【杀】`：位置 + 牌名）。`option_cards` 判据保留
+    （`modal.js:isWatchChoiceStep` 用它把这一档送进弹窗），但**不再**铺 `revealed` 牌面块。
     """
     source = (STATIC_DIR / "options.js").read_text(encoding="utf-8")
     body = _strip_js_comments(source)
-    assert "function optionCardChoices(pending)" in body, "缺「选项 = 牌面」的判据"
-    assert "function renderOptionCards(pending, entries)" in body, "缺牌面按钮的渲染"
-    assert "optionCardChoices(pending)" in body, "renderOptionButtons 必须先用这个判据"
-    # 牌面走**同一个**提交入口（submitDialogChoice），不另拼 Action。
-    render = body[body.index("function renderOptionCards("):]
-    render = render[: render.index("function renderOptionButtons(")]
-    assert "submitDialogChoice(pending, index, node)" in render, (
-        "点牌必须复用对话框的提交入口（不手拼 Action）"
+    assert "function optionCardChoices(pending)" in body, "判据仍在（弹窗分类用它）"
+    assert "function renderOptionCards(" not in body, "「选项 = 牌面按钮」的渲染已取消"
+    assert "option-card" not in body, "不再有牌面按钮的样式类"
+    render = _js_function(body, "renderOptionButtons")
+    assert "optionCardChoices(pending)" in render, "renderOptionButtons 必须先用这个判据"
+    assert "if (!cardChoices && (pending.revealed || []).length)" in render, (
+        "选项各自绑着牌的那一档不铺 revealed 牌面块（否则仍是白色牌框）"
+    )
+
+
+_MODAL_STEP_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* 位置窗口兜底判据的**行为**读数：跑真 `candidates.js` + 真 `modal.js`。
+ * `stepDialogKind` 路上会碰到别的文件的谓词（亮牌 / 花色 / 选项），这一次的形状用不到，
+ * 给同样形状的桩；`ownZoneSlotsVisible` / `publicZoneSlotsVisible` 用真实现（不另抄）。 */
+const context = vm.createContext({
+  console,
+  state: { view: null, preactivation: null, ownPickPreview: {} },
+});
+context.globalThis = context;
+context.isProvide = (pending) => Boolean(pending && pending.provide_type);
+context.optionCardChoices = () => null;
+context.isSingleOptionalOption = () => false;
+context.isSuitPickStep = () => false;
+context.isHarvestActive = () => false;
+context.isAvatarAppearanceStep = () => false;
+for (const name of ["candidates.js", "modal.js"]) {
+  vm.runInContext(readFileSync(`tools/sgs_web/static/${name}`, "utf8"), context, {
+    filename: name,
+  });
+}
+const base = {
+  kind: "SELECT_CARDS", actor: 0, dialog: null, revealed: null, harvest: null,
+  provide_type: null, arrange: null, spec: { total: [1, 1], seats: [] },
+};
+const payloads = {
+  hiddenOwnHand: {
+    ...base,
+    slots: [{ ref: { seat: 0, zone: "hand" }, card: null }],
+    spec: { ...base.spec, zones: ["hand"] },
+  },
+  visibleOwnHand: {
+    ...base,
+    slots: [{ ref: { seat: 0, zone: "hand" }, card: { card_id: 1, name: "桃" } }],
+    spec: { ...base.spec, zones: ["hand"] },
+  },
+  visibleOtherEquip: {
+    ...base,
+    slots: [{ ref: { seat: 1, zone: "equip" }, card: { card_id: 2, name: "赤兔" } }],
+    spec: { ...base.spec, zones: ["equip"], seats: [1] },
+  },
+  hiddenOtherHand: {
+    ...base,
+    slots: [{ ref: { seat: 1, zone: "hand" }, card: null }],
+    spec: { ...base.spec, zones: ["hand"] },
+  },
+};
+const out = {};
+for (const [name, pending] of Object.entries(payloads)) {
+  context.__pending = pending;
+  out[name] = vm.runInContext(
+    `({
+       dialog: stepDialogKind(__pending),
+       own: isOwnZonePick(__pending),
+       pub: isPublicZonePick(__pending),
+     })`,
+    context,
+  );
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _modal_step_probe() -> dict:
+    """跑真 `candidates.js` + `modal.js`：四种 `SELECT_CARDS` 形状落到哪条渲染路径。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "modal_step_probe.mjs"
+        probe.write_text(_MODAL_STEP_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"modal 探测失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_a_card_face_that_cannot_be_picked_on_the_table_opens_the_position_window() -> None:
+    """用户 2026-12-19：**提示区不再铺卡牌选项**——不能直选的选择面开位置窗口。
+
+    四档形状一次钉住（判据只读载荷形状，不认技能 id）：
+    - 自己手牌 / 装备区**可见** ⇒ `own-zone-pick`（牌桌直选，`dialog` 为 null）；
+    - 跨座位公开区可见 ⇒ `public-zone-pick`（牌桌直选）；
+    - 其余（例如自己的手牌槽是隐藏槽的旧形状、别人的隐藏手牌）⇒ `unknown` 位置窗口。
+    """
+    shown = _modal_step_probe()
+    assert shown["visibleOwnHand"] == {"dialog": None, "own": True, "pub": False}, (
+        f"自己区域的可见槽仍走牌桌直选：{shown['visibleOwnHand']}"
+    )
+    assert shown["visibleOtherEquip"] == {"dialog": None, "own": False, "pub": True}, (
+        f"跨座位公开区仍走牌桌直选：{shown['visibleOtherEquip']}"
+    )
+    assert shown["hiddenOwnHand"] == {"dialog": "unknown", "own": False, "pub": False}, (
+        f"不能直选的隐藏槽开位置窗口（不再落提示区选项）：{shown['hiddenOwnHand']}"
+    )
+    assert shown["hiddenOtherHand"] == {"dialog": "unknown", "own": False, "pub": False}, (
+        f"别人的隐藏手牌同样是位置窗口：{shown['hiddenOtherHand']}"
+    )
+
+    # 提示区的卡牌选项块（白框 + 牌名 / 问号）整段删除。
+    options = _strip_js_comments((STATIC_DIR / "options.js").read_text(encoding="utf-8"))
+    assert "隐藏区域的槽位只有位置" not in options, "提示区不再画「隐藏区域只有位置」的卡牌选项"
+    assert "chip.innerHTML" not in options, "不再铺卡牌 chip 按钮"
+
+    modal = _strip_js_comments(_MODAL_JS.read_text(encoding="utf-8"))
+    position = _js_function(modal, "isSlotPositionPick")
+    assert "ownZoneSlotsVisible(pending)" in position and "publicZoneSlotsVisible(pending)" in position, (
+        f"兜底判据必须排除两档牌桌直选：{position}"
+    )
+    step = _js_function(modal, "stepDialogKind")
+    assert step.index("isSlotPositionPick(pending)") > step.index("isRevealStep(pending)"), (
+        "位置窗口兜底排在全部专用模板之后（不抢亮牌 / 花色 / 两行观看）"
     )
