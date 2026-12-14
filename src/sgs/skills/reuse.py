@@ -237,6 +237,76 @@ REUSE: dict[str, Reuse] = {
     "hero.jie_dongzhuo_mobile.roulin": Reuse("hero.dongzhuo_mobile.roulin", REUSE_TIER),
     "hero.jie_dongzhuo_mobile.bengkuai": Reuse("hero.dongzhuo_mobile.bengkuai", REUSE_TIER),
     "hero.jie_dongzhuo_mobile.baonue": Reuse("hero.dongzhuo_mobile.baonue", REUSE_TIER),
+    # ---- 界限突破-山包·界蔡文姬（jie-shan-batch 票 01；用户 2026-12-15 签「同意」）----
+    # 【悲歌】B 档小改：♥ 回复量 `1 点` → `X 点（X 为此次伤害的伤害值）`、♦ 摸牌 `2 → 3`；
+    # 其余段逐字同源。标 / 界两条能在同一伤害帧各触发一次 ⇒ 帧私有键 / 流水线名 / ♣ 的手写
+    # 询问位置都按版本隔离（`hero_shan.py` 的 `_bange_key` / `JIE_BANGE_FLOW`）。
+    "hero.jie_caiwenji.bange": Reuse(
+        "hero.caiwenji.bange",
+        TWEAK_TIER,
+        note=(
+            "♥ 段回复量「1 点」→「X 点（X 为此次伤害的伤害值）」= 此次伤害的**最终**伤害值"
+            "（`frame.data['amount']`，过 DAMAGE_TAKE_AMOUNT / DAMAGE_CAP，护甲吸收仍算全额），"
+            "首次进入效果时定格；♦ 段摸牌「两张」→「三张」；文案按素材逐字；"
+            "帧私有键加 `jie_` 前缀、流水线另名 `jie_bange`、♣ 另用一枚 `_ASK_JIE_BANGE_DISCARD`"
+        ),
+    ),
+    # 【断肠】C 档同文对：标 / 界逐字节同文，同一段机；只有全限定 id 与（随实例 id 派生的）
+    # 标签 source_skill_id 不同。
+    "hero.jie_caiwenji.duanchang": Reuse("hero.caiwenji.duanchang", SAME_TEXT_TIER),
+    # ---- 界限突破-山包·界邓艾（jie-shan-batch 票 02；用户 2026-12-15 签「同意」）----
+    # 【屯田】B 档小改：♥ 分支从「判定牌进弃牌堆」改成**获得此判定牌**（进手牌，PUT）；
+    # 其余（条件 / 判定 / 非♥ 置田 / 距离 / 可见性）逐条沿用源；「田」区另起实例键。
+    "hero.jie_dengai.tuntian": Reuse(
+        "hero.dengai.tuntian",
+        TWEAK_TIER,
+        note=(
+            "♥ 分支「判定牌进弃牌堆」→「获得此判定牌」（`move_in_frame(to_zone=HAND, "
+            "reason=PUT)`，先例【天妒】；判定牌仍在处理区，`keep_card=True`）；非♥ 置田 / "
+            "条件 / 改判 / 终止 / 【天妒】先取 / 距离 / 可见性逐条沿用源；文案按素材逐字；"
+            "「田」区键另起 `owner:hero.jie_dengai.tuntian`（与标版各自独立）"
+        ),
+    ),
+    # 【凿险】B 档小改：牌面与标版逐字同，**授予表**换成 `hero.jie_dengai.jixi`；条件读界田。
+    "hero.jie_dengai.zaoxian": Reuse(
+        "hero.dengai.zaoxian",
+        TWEAK_TIER,
+        note=(
+            "授予表 `hero.dengai.jixi` → `hero.jie_dengai.jixi`；条件闭包按本版技能 id 现建"
+            "（`awakening_skill_verdict` + 读界田区）；牌面 / 演出 / 减上限 / 不失去自身逐条同源"
+        ),
+    ),
+    # ☆【急袭】C 档同文对：与标版逐字同文、同一段机（`JIXI_FLOW` / `_jixi_*`），
+    # 读各自版本的「田」区（`active.py:_JIXI_TUNTIAN` 映射）。
+    "hero.jie_dengai.jixi": Reuse("hero.dengai.jixi", SAME_TEXT_TIER),
+    # ---- 界限突破-山包·界姜维（jie-shan-batch 票 03；用户 2026-12-15 签「同意」）----
+    # 【挑衅】B 档小改：目标池「攻击范围内含你的其他角色」→**任意其他角色**；
+    # 选项 1 的「若你在其攻击范围内」= 显式攻击范围门（`targets_within_attack_range`；
+    # 不能只靠响应窗口的距离层——`TARGET_RANGE_EXEMPT` 会绕过），门假直接走选项 2；文案两句。
+    "hero.jie_jiangwei.taoxin": Reuse(
+        "hero.jiangwei.taoxin",
+        TWEAK_TIER,
+        note=(
+            "目标池放宽为**任意其他角色**（`_jie_taoxin_pool` = `_other_alive_seats`）；"
+            "选项 1 的「若你在其攻击范围内」加**显式攻击范围门**（`targets_within_attack_range`，"
+            "门假 ⇒ 不开窗、直接令你弃置其一张牌；门真 ⇒ 照旧开窗，没合法【杀】时只剩 Pass）；"
+            "`requirement` / `step_requirements['seat']` 文案按素材逐字；`card` 与 Pass 标签不变"
+        ),
+    ),
+    # 【志继】B 档小改：授予表 `hero.jiangwei.guanxing` → `hero.jie_jiangwei.guanxing`；
+    # 措辞「你减少1点体力上限，然后你获得技能“观星”」→「你减1点体力上限，获得技能“观星”」。
+    "hero.jie_jiangwei.zhiji": Reuse(
+        "hero.jiangwei.zhiji",
+        TWEAK_TIER,
+        note=(
+            "授予表 `hero.jiangwei.guanxing` → `hero.jie_jiangwei.guanxing`；条件闭包按本版"
+            "技能 id 现建（`_zhiji_condition_for`）；文案按素材逐字（次序不变：先减上限、后授予）"
+        ),
+    ),
+    # ☆【观星】C 档同文对：与界诸葛亮【观星】逐字同文、同行为（同一批对象：`JIE_GUANXING_FLOW`
+    # / `JIE_GUANXING_ARRANGE` / `_jie_guanxing_plan` / `_jie_guanxing_effect`），差异只有
+    # 全限定 id 与数据 `granted_by`；「本回合已用位」按当前实例 id 取。
+    "hero.jie_jiangwei.guanxing": Reuse("hero.jie_zhugeliang.guanxing", SAME_TEXT_TIER),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

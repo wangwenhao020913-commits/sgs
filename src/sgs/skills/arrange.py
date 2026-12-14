@@ -52,6 +52,7 @@ from sgs.state import ArrangeCards, CardRef, GameState, Phase, alive_seats
 from sgs.timing import Timing
 
 from .catalog import (
+    RUNNING_SKILL_KEY,
     ActivationPlan,
     Hook,
     SkillDef,
@@ -73,6 +74,7 @@ __all__ = [
     "GUANXING_MAX",
     "JIANGWEI_GUANXING",
     "JIE_GUANXING",
+    "JIE_JIANGWEI_GUANXING",
     "JIE_GUANXING_ARRANGE",
     "JIE_GUANXING_FLOW",
     "JIE_GUANXING_FULL",
@@ -122,6 +124,9 @@ def arrange_activation_plans() -> dict[str, Any]:
         # 姜维 ☆【观星】（shanbao-jiangwei 票 01）：与诸葛亮**同一条**前提（自己的准备阶段），
         # 只是 id 另一条、由【志继】觉醒授予（`granted_by`）。
         JIANGWEI_GUANXING: _guanxing_plan,
+        # 界姜维 ☆【观星】（jie-shan-batch 票 03）：与**界诸葛亮**同一条（准备 + 结束两时机），
+        # 按 `instance.skill_id` 读「本回合已用位」（界诸葛亮 / 界姜维各自独立）。
+        JIE_JIANGWEI_GUANXING: _jie_guanxing_plan,
     }
 
 
@@ -208,6 +213,15 @@ GUANXING_FLOW = SkillFlow(
 JIE_GUANXING = hero_skill_id("jie_zhugeliang", "guanxing")
 """界诸葛亮【观星】的全限定技能 id（§十九 L2113–L2116）。"""
 
+JIE_JIANGWEI_GUANXING = hero_skill_id("jie_jiangwei", "guanxing")
+"""界姜维 ☆【观星】的全限定技能 id（jie-shan-batch 票 03；C 档同文对，源 = 界诸葛亮【观星】）。
+
+与 `JIE_GUANXING` **同结算**（张数按存活数 3 / 5、自由切分、全置底 ⇒ 结束阶段再来一次），
+共用同一批对象（`JIE_GUANXING_FLOW` / `JIE_GUANXING_ARRANGE` / `_jie_guanxing_plan` /
+`_jie_guanxing_effect`）；本模块只多一条声明 + `arrange_activation_plans()` 一行。由界【志继】
+觉醒时 `grant_skill` 授予（数据 `granted_by = "zhiji"`）。
+"""
+
 JIE_GUANXING_FULL = 5
 """存活角色数 ≥ 4 时的观星张数（§十九 L2114）。"""
 
@@ -254,8 +268,12 @@ def _jie_guanxing_effect(host: Any, frame: Frame, answers: FlowAnswers) -> None:
         action.split,
     )
     if action.split == 0:
+        # 按**当前技能实例**落「本回合已用位」：界诸葛亮 / 界姜维共用这一份段机
+        # （jie-shan-batch 票 03；界诸葛亮侧读回的仍是它自己的 id，行为逐字节不变）。
         mark_skill_used_this_turn(
-            host.state, frame.data["skill_owner"], JIE_GUANXING
+            host.state,
+            frame.data["skill_owner"],
+            str(frame.data.get(RUNNING_SKILL_KEY) or JIE_GUANXING),
         )
     frame.data[_JIE_DONE_KEY] = True
     return None
@@ -280,8 +298,9 @@ def _jie_guanxing_plan(state: GameState, frame: Frame, instance: Any) -> Activat
     if instance.owner != state.turn_seat:
         return ActivationPlan(available=False)
     if state.phase is Phase.FINISH:
+        # 按**当前实例的 id** 读「本回合已用位」（界诸葛亮 / 界姜维各一条；jie-shan-batch 票 03）。
         return ActivationPlan(
-            available=skill_used_this_turn(state, instance.owner, JIE_GUANXING)
+            available=skill_used_this_turn(state, instance.owner, instance.skill_id)
         )
     return ActivationPlan()
 
@@ -333,6 +352,26 @@ def arrange_skill_definitions() -> tuple[SkillDef, ...]:
             requirement=(
                 "准备阶段，你可以观看牌堆顶的X张牌（X为存活角色数且至多为5），"
                 "然后将这些牌以任意顺序置于牌堆顶或牌堆底"
+            ),
+        ),
+        # 界限突破-山包·界姜维 ☆【观星】（jie-shan-batch 票 03）：C 档同文对——与界诸葛亮
+        # 逐字同文、同行为，共用同一批对象（`JIE_GUANXING_FLOW` / `JIE_GUANXING_ARRANGE` /
+        # `_jie_guanxing_plan` / `_jie_guanxing_effect`）；`requirement` 逐字照抄界诸葛亮那条
+        # （`tests/test_skill_reuse.py` 的 C 档判据要求逐字相等）。由界【志继】授予
+        # （数据 `granted_by = "zhiji"`）。
+        SkillDef(
+            skill_id=JIE_JIANGWEI_GUANXING,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            hooks=(
+                Hook(Timing.PHASE_PREPARE, flow=JIE_GUANXING_FLOW),
+                Hook(Timing.PHASE_FINISH, flow=JIE_GUANXING_FLOW),
+            ),
+            deck_arrange=JIE_GUANXING_ARRANGE,
+            requirement=(
+                "观看牌堆顶五张牌（存活角色数小于 4 时改为三张），以任意顺序置于牌堆顶 / "
+                "牌堆底；若均置于牌堆底，可以于结束阶段再次观星"
             ),
         ),
     )

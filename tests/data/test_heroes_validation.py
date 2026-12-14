@@ -488,6 +488,12 @@ def test_the_standard_table_stays_the_25_and_the_jie_table_is_loaded_separately(
         "jie_gongsunzan",
         # shanbao-sunce 票 02：界孙策（界限突破-山包）进 jie 表，按追加次序排在末位。
         "jie_sunce",
+        # jie-shan-batch 票 01：界蔡文姬（界限突破-山包）进 jie 表，按追加次序排在末位。
+        "jie_caiwenji",
+        # jie-shan-batch 票 02：界邓艾（界限突破-山包）进 jie 表，按追加次序排在末位。
+        "jie_dengai",
+        # jie-shan-batch 票 03：界姜维（界限突破-山包）进 jie 表，按追加次序排在末位。
+        "jie_jiangwei",
     ]
     assert {hero.id for hero in standard.heroes}.isdisjoint(
         {hero.id for hero in jie.heroes}

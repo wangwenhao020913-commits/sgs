@@ -531,9 +531,12 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # sp8-luzhi 票 01：SP武将组8·鲁芝【清忠】/【卫境】⇒ 378 → 380（武将技 338 → 340）。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382（武将技 340 → 342）。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 382 → 383（武将技 342 → 343）。
-    assert len(CATALOG) == 400
+    # jie-shan-batch 票 01：界蔡文姬两条（悲歌 / 断肠）⇒ 400 → 402（武将技 360 → 362；装备 22 不变）。
+    # jie-shan-batch 票 02：界邓艾三条（屯田 / 凿险 / 急袭）⇒ 402 → 405（武将技 362 → 365）。
+    # jie-shan-batch 票 03：界姜维三条（挑衅 / 志继 / 观星）⇒ 405 → 408（武将技 365 → 368）。
+    assert len(CATALOG) == 408
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 360
+    assert len(heroes) == 368
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -645,7 +648,9 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 340 → 342。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】⇒ 342 → 343。
     # jie-lin-batch 票 01 / 02：界曹丕移动版三条 + 界董卓移动版四条 ⇒ 343 → 350。
-    assert len(expected) == 360
+    # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 360 → 362；票 02：界邓艾三条 ⇒ 362 → 365；
+    # 票 03：界姜维三条 ⇒ 365 → 368。
+    assert len(expected) == 368
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -721,6 +726,9 @@ _SAME_TIMING_ALLOWED: frozenset[str] = frozenset(
         # 消费对方的答案，不是"两条并列的可选段抢先手"（同形先例 = 山包·姜维【志继】+
         # ☆【观星】、标孙策【魂姿】+☆【英魂】；那两张表还没并进本条的扫描列表）。
         "jie_sunce:PHASE_PREPARE",
+        # jie-shan-batch 票 03：界姜维【志继】（觉醒 = 强制段）+ ☆【观星】（可选段）同挂
+        # PHASE_PREPARE（山包·姜维那张表没并进本条的扫描列表；界姜维进 `jie` 表 ⇒ 必须登记）。
+        "jie_jiangwei:PHASE_PREPARE",
     }
 )
 """同一时机上挂着**两条技能**、但次序**已有账本裁定**的组合（`<武将 id>:<时机>`）。
@@ -1563,6 +1571,17 @@ SKILL_FILES: dict[str, str] = {
     "hero.jie_sunce.zhiba": "test_hero_shan.py",
     "hero.jie_sunce.yingzi": "test_hero_shan.py",
     "hero.jie_sunce.yinghun": "test_hero_shan.py",
+    # jie-shan-batch 票 01：界蔡文姬两条（悲歌 B 档小改 / 断肠 C 档同文对）。
+    "hero.jie_caiwenji.bange": "test_hero_shan.py",
+    "hero.jie_caiwenji.duanchang": "test_hero_shan.py",
+    # jie-shan-batch 票 02：界邓艾三条（屯田 B 档小改 / 凿险 B 档小改 / ☆急袭 C 档同文对）。
+    "hero.jie_dengai.tuntian": "test_hero_shan.py",
+    "hero.jie_dengai.zaoxian": "test_hero_shan.py",
+    "hero.jie_dengai.jixi": "test_hero_shan.py",
+    # jie-shan-batch 票 03：界姜维三条（挑衅 B 档小改 / 志继 B 档小改 / ☆观星 C 档同文对）。
+    "hero.jie_jiangwei.taoxin": "test_hero_shan.py",
+    "hero.jie_jiangwei.zhiji": "test_hero_shan.py",
+    "hero.jie_jiangwei.guanxing": "test_hero_shan.py",
     "hero.jie_machao.mashu": "test_hero_jie.py",
     "hero.jie_machao.tieqi": "test_hero_jie.py",
     "hero.jie_zhangfei.paoxiao": "test_hero_jie.py",
@@ -2667,19 +2686,23 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             _yijue_mark_cancel(state, ME, 0)
         return state
 
-    if skill_id == "hero.dengai.zaoxian":
+    if skill_id in ("hero.dengai.zaoxian", "hero.jie_dengai.zaoxian"):
         # shan-dengai 票 01：【凿险】的正面对照 = 「田」≥ 3。田是真区域，直接摆三个区条目。
+        # jie-shan-batch 票 02：界邓艾读界版自己的田区（`owner:hero.jie_dengai.tuntian`）。
         from sgs.state import HeroCardZone
 
+        is_jie = skill_id == "hero.jie_dengai.zaoxian"
+        hero = "jie_dengai" if is_jie else "dengai"
+        tuntian = "hero.jie_dengai.tuntian" if is_jie else "hero.dengai.tuntian"
         state = build_state(
             pack=PACK,
-            seats=[SeatSpec(), SeatSpec(hero="dengai"), SeatSpec()],
+            seats=[SeatSpec(), SeatSpec(hero=hero), SeatSpec()],
             deck=deck_excluding(PACK),
             turn_seat=ME,
         )
         fields = cards_of_type(PACK, "peach")[:3]
-        state.player(ME).hero_cards["1:hero.dengai.tuntian"] = HeroCardZone(
-            skill_id="hero.dengai.tuntian", owner=ME, cards=list(fields)
+        state.player(ME).hero_cards[f"1:{tuntian}"] = HeroCardZone(
+            skill_id=tuntian, owner=ME, cards=list(fields)
         )
         return state
 
@@ -3317,6 +3340,8 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # 座位 2 后 ``target`` 就不再是"我" ⇒ 条件假。【悲歌】的条件**不关于持有者**
         # ⇒ 在豁免表里（`EXEMPT_OWNER_SELF_CHECK`），不在这张正表。
         "hero.caiwenji.duanchang": (_HookFrame(target=ME, killer=0),),
+        # jie-shan-batch 票 01：界蔡文姬【断肠】同形（正面对照 = 死的是持有者 ∧ killer 存活）。
+        "hero.jie_caiwenji.duanchang": (_HookFrame(target=ME, killer=0),),
         # yijiang-2013-manchong-caochong 票 01：满宠【御策】——受伤者是我（target=ME）、来源是
         # 座位 0（存活）、我手里有牌可展示（正面对照局面见 ``_probe_state_for``）。
         "hero.manchong.yuce": (_HookFrame(target=ME, source=0),),
@@ -3600,6 +3625,11 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(**{MOVE_EVENT_KEY: move_lianying}),
         ),
         "hero.dengai.zaoxian": (_HookFrame(source=ME),),
+        # jie-shan-batch 票 02：界邓艾【屯田】/【凿险】同形（同一个移动载荷 / 正面对照 = source=ME）。
+        "hero.jie_dengai.tuntian": (
+            _HookFrame(**{MOVE_EVENT_KEY: move_lianying}),
+        ),
+        "hero.jie_dengai.zaoxian": (_HookFrame(source=ME),),
         # qunying 票 01：群英包·「锋势」陆逊【连营】——三条 ``MOVE_AFTER`` 条件（我的手牌
         # 张数变了 + 与体力 / 装备区 / 判定区三组相等判据）+ 一条兑现钩子（`source` = 我，
         # 且待生效位的序号已越过）。正面帧都指向"我的手牌离开"；持有者换成座位 2 后三组
@@ -3623,6 +3653,8 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # shanbao-jiangwei 票 01：姜维【志继】= 我的准备阶段（阶段体帧的 source = 我）+ 手牌
         # 为空（基准局面 ME 的手牌刻意是空的 ⇒ 正面帧直接成立）。
         "hero.jiangwei.zhiji": (_HookFrame(source=ME),),
+        # jie-shan-batch 票 03：界姜维【志继】同形（我的准备阶段 + 手牌为空）。
+        "hero.jie_jiangwei.zhiji": (_HookFrame(source=ME),),
         # mou-jiangwei 票 01：谋姜维【挑衅】② = 我的弃牌阶段（阶段体帧的 source = 我）且本阶段
         # 弃置过牌；【志继】= 我的准备阶段 + 本局挑衅累计 ≥ 4 人次（正面局面见
         # `_probe_state_for`）；「北伐」= 到期清扫（当前回合角色 == 某枚标记的来源）。
@@ -4751,6 +4783,13 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "没有『我』可自校（与【仁心】/【霜怀】同一类『不关于我』）。正 / 反两面见 "
         "`tests/test_hero_shan.py`（`【杀】族受伤触发` / 锦囊伤害不触发 / 自己挨打也触发）"
     ),
+    "hero.jie_caiwenji.bange": (
+        "jie-shan-batch 票 01（用户 2026-12-15 签「同意」）界蔡文姬【悲歌】的条件与标版"
+        "**同一条**（`_bange_condition` 两版共用）：「伤害的渠道牌是【杀】族」∧「自己有牌可弃」"
+        "——关于这张伤害牌的牌族与全场任何角色的受伤，不关于持有者；持有者身份只决定成本步问谁。"
+        "正 / 反两面见 `tests/test_hero_shan.py` 的 `test_jie_bange_*`（`【杀】族受伤触发` / "
+        "锦囊伤害不触发 / 自己挨打也触发）"
+    ),
 }
 """**豁免表**：技能 id → "为什么它的条件不需要持有者判据"。
 
@@ -4823,6 +4862,8 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         # shan-caiwenji 票 03：蔡文姬【悲歌】的条件关于**这张伤害牌的牌族**与**全场任何角色
         # 的受伤**（「一名角色」含自己），不关于持有者（理由见 :data:`EXEMPT_OWNER_SELF_CHECK`）。
         "hero.caiwenji.bange",
+        # jie-shan-batch 票 01：界蔡文姬【悲歌】（与标版同一条条件函数、同样不关于持有者）。
+        "hero.jie_caiwenji.bange",
         # sp3-caiwenji 票 01：SP蔡文姬【陈情】（条件关于**任何角色**的濒死）。
         "hero.caiwenji_sp.chenqing",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
@@ -5656,6 +5697,10 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.mou_jiangwei.beifa": "多轮技能",
     "hero.jiangwei.zhiji": "觉醒技",
     "hero.jiangwei.guanxing": "排列技能",
+    # jie-shan-batch 票 03：界姜维三条（与标版同格：主动 / 觉醒 / 排列）。
+    "hero.jie_jiangwei.taoxin": "主动技能",
+    "hero.jie_jiangwei.zhiji": "觉醒技",
+    "hero.jie_jiangwei.guanxing": "排列技能",
     # shan-shenzhaoyun 票 08a：神话再临-山包·神赵云两条——【绝境】= 锁定技 + 手牌上限
     # 持续加式 + 两条濒死钩子（无流水线）⇒「锁定技」；【龙魂】= 声明了 `virtual_type_ids`
     # 的散装转化（1–2 张、产物按花色现算）⇒「转化技」（与【章武】【乱击】同姿态）。
@@ -5685,6 +5730,10 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.caiwenji_sp.chenqing": "零步技能",
     "hero.caiwenji_sp.moshi": "触发技能",
     "hero.caiwenji.duanchang": "锁定技",
+    # jie-shan-batch 票 01：界蔡文姬两条（悲歌 = 钩子 + 一步选牌流水线 ⇒ 触发技能；
+    # 断肠 = 锁定技 + 零询问纯 handler ⇒ 锁定技；与标版同格）。
+    "hero.jie_caiwenji.bange": "触发技能",
+    "hero.jie_caiwenji.duanchang": "锁定技",
     # shan-dengai 票 01：神话再临-山包·邓艾三条——
     # 【屯田】= `MOVE_AFTER` 钩子 + **零步**流水线（判定与放置住 effect）+ 放置声明 +
     # 距离修饰器 ⇒ 「零步技能」（形态表按**流水线形状**归格，与【明哲】/【连营】/【排异】
@@ -5695,6 +5744,10 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.dengai.tuntian": "零步技能",
     "hero.dengai.zaoxian": "觉醒技",
     "hero.dengai.jixi": "零步技能",
+    # jie-shan-batch 票 02：界邓艾三条（与标版同格：零步 / 觉醒 / 零步）。
+    "hero.jie_dengai.tuntian": "零步技能",
+    "hero.jie_dengai.zaoxian": "觉醒技",
+    "hero.jie_dengai.jixi": "零步技能",
     # mo-caozhi 票 01：魔曹植三条——
     # 【维清】= 两条强制钩子（STATE_FLIPPED / RESOLVE_AFTER_END）+ 一条 CANDIDATES 修饰器 +
     # **零步**流水线（两问都住 effect：记录选项要带牌面、第二问依赖第一问）⇒ 「零步技能」
@@ -5750,7 +5803,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # feng-simayi 票 01：☆【威临】（A 族 + 座位步流水线、无钩子）⇒ 46 → 47。
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（与标版同一段机）⇒ 主动技能 50 → 51。
-    "主动技能": 53,
+    # jie-shan-batch 票 03：界姜维【挑衅】（A 族 + 一步座位流水线）⇒ 53 → 54。
+    "主动技能": 54,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -5783,7 +5837,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 65 → 66。
     # shan-caiwenji 票 03：蔡文姬【悲歌】（`DAMAGE_AFTER_TAKE` 钩子 + 一步选牌流水线）
     # ⇒ 66 → 67。
-    "触发技能": 70,
+    # jie-shan-batch 票 01：界蔡文姬【悲歌】（同形，另起 flow `jie_bange`）⇒ 70 → 71。
+    "触发技能": 71,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -5823,8 +5878,10 @@ SHAPE_COUNTS: dict[str, int] = {
     # zhugejin-sp-mou 票 01：诸葛瑾【明哲】（D 族零步流水线）⇒ 63 → 64。
     # bingshi-shi-zhonghui 票 12：势钟会【肆恣】（A 族 + 零步流水线）⇒ 68 → 69。
     # sp12-wangyuanji 票 01：王元姬 ☆【明哲】（D 族零步流水线）⇒ 76 → 77。
-    "零步技能": 84,
-    "排列技能": 7,
+    # jie-shan-batch 票 02：界邓艾【屯田】/ ☆【急袭】（都是零步流水线）⇒ 84 → 86。
+    "零步技能": 86,
+    # jie-shan-batch 票 03：界姜维 ☆【观星】（单步 Arrange 流水线）⇒ 7 → 8。
+    "排列技能": 8,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
     # ⇒ 多轮技能 14 → 15。
     # huo-wolong-yanliang 票 01：卧龙诸葛【八阵】（锁定技 + 候选生成器）⇒ 锁定技 36 → 37；
@@ -5893,7 +5950,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp6-quyi 票 01：麹义【伏骑】/【骄恣】（锁定技、无流水线）⇒ 83 → 85。
     # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技 + 零询问纯 handler，无流水线）⇒ 85 → 86。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器、无流水线）⇒ 86 → 87。
-    "锁定技": 90,
+    # jie-shan-batch 票 01：界蔡文姬【断肠】（同形 handler）⇒ 90 → 91。
+    "锁定技": 91,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -5916,7 +5974,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # shan-dengai 票 01：神话再临-山包·邓艾三条 ⇒ 触发技能 +1（屯田）、觉醒技 +1（凿险）、
     # 主动技能 +1（☆急袭）。
     # yijiang-2011-caozhi 票 02：界曹植【成章】⇒ 16 → 17。
-    "觉醒技": 17,
+    # jie-shan-batch 票 02：界邓艾【凿险】（觉醒技）⇒ 17 → 18。
+    # jie-shan-batch 票 03：界姜维【志继】（觉醒技）⇒ 18 → 19。
+    "觉醒技": 19,
     # shanbao-sunce 票 01：神话再临-山包·孙策五条 ⇒ 零步技能 +3（激昂 / 制霸 / ☆英姿）、
     # 触发技能 +1（☆英魂）、觉醒技 +1（魂姿）——分类理由见 :data:`SKILL_SHAPE` 尾注。
     # shanbao-sunce 票 02：界孙策五条 ⇒ 零步技能 +2（激昂 / 制霸）、触发技能 +1（英魂）、
@@ -6158,7 +6218,9 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # sp8-luzhi 票 01：鲁芝【清忠】（触发）/【卫境】（主动）⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（锁定技）/【鞬出】（触发技能）⇒ 380 → 382。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 400
+    # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402（形态表按 CATALOG 逐条覆盖）；
+    # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 408
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6500,7 +6562,10 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # yijiang-2011-caozhi 票 02：界曹植【成章】（觉醒技、零步流水线）在步骤语言内 ⇒ 内 226 → 227。
     # mo-caozhi 票 01：魔曹植【维清】（零步流水线）/【黍离】（一步流水线）在步骤语言内
     # ⇒ 内 227 → 229；【式微】（锁定技、无流水线）在外 ⇒ 外 168 → 169。
-    assert len(inside) == 231
+    # jie-shan-batch 票 01：界蔡文姬【悲歌】（一步流水线）在步骤语言内 ⇒ 内 231 → 232；
+    # 票 02：界邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是零步）⇒ 内 232 → 235；
+    # 票 03：界姜维三条都带流水线（挑衅一步座位 / 志继零步 / 观星一步排列）⇒ 内 235 → 238。
+    assert len(inside) == 238
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6514,7 +6579,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # yijiang-2011-caozhi 票 01 / 02：【落英】×2（无流水线）在步骤语言外 ⇒ 外 164 → 166；
     # 【成章】在内（上一行）⇒ 375 条总数里 227 内 / 168 外…按表核对：外 = 395 − 227 = 168，
     # 其中新增的两条落在 164 → 166（另两处随本批其它票调整）。
-    assert len(outside) == 169
+    # jie-shan-batch 票 01：界蔡文姬【断肠】（锁定技、无流水线）在步骤语言外 ⇒ 外 169 → 170。
+    assert len(outside) == 170
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

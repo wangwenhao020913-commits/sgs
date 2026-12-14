@@ -66,6 +66,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # **只登记流水线叶子步骤**：♣ 分支的 `discard`（伤害来源弃两张）是**手写询问**、不在
     # `SkillFlow` 里，登记了就是"幽灵登记"（`tests/test_visibility_table.py` 第 2 条）。
     "hero.caiwenji.bange": {"card": StepVisibility.PUBLIC},
+    # jie-shan-batch 票 01：界蔡文姬【悲歌】的成本步（同标版：只登记流水线叶子 `card`；
+    # ♣ 的 `discard` 是手写询问、不登）。
+    "hero.jie_caiwenji.bange": {"card": StepVisibility.PUBLIC},
     "hero.caopi_mobile.fangzhu": {"seat": StepVisibility.PUBLIC},
     # jie-lin-batch 票 01：界曹丕移动版 —— 放逐的座位步 + 目标选项步（都公开）、行殇的
     # 二选一（公开）。选项步的应答者是**目标**，可见性与移动版【放逐】的座位步同档。
@@ -379,6 +382,9 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # （与诸葛亮 / 界诸葛亮【观星】同档）。
     "hero.jiangwei.taoxin": {"seat": StepVisibility.PUBLIC},
     "hero.jiangwei.guanxing": {"cards": StepVisibility.HIDDEN},
+    # jie-shan-batch 票 03：界姜维【挑衅】的座位步 + ☆【观星】的排列步（与标版同档）。
+    "hero.jie_jiangwei.taoxin": {"seat": StepVisibility.PUBLIC},
+    "hero.jie_jiangwei.guanxing": {"cards": StepVisibility.HIDDEN},
     # mou-jiangwei 票 01：谋姜维【挑衅】① 的座位步选的是**其他角色**（公开目标）⇒ PUBLIC。
     "hero.mou_jiangwei.taoxin": {"seat": StepVisibility.PUBLIC},
     # xing-ganning 票 03：星甘宁两条。

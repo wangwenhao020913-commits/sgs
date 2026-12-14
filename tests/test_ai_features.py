@@ -140,7 +140,7 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 交换发生时场上没有 MOVE_AFTER 钩子）⇒ 记录条数与坐标不受影响，帧与上一条**逐字节相同**
 # （`963801ec…` 不变）。复核：同一批逐行 diff，7008 / 7009 / 7010 三局记录流**逐字节相同**，
 # 7011 只有两处 4×`card_move` → 1×`hand_swap`。
-FRAME_DIGEST = "b37e7bf03f558ed6b66682c27c0477724889f79d25a3e161f06a3f32c96e2d4c"
+FRAME_DIGEST = "c8c6c217e58332dc72b618eb4dd0e42070be81359e76a9c7e16334040368cf14"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池
@@ -303,6 +303,14 @@ linear_breaks = 0、position_instability = 0）；新增的两条 ``SKILL_VALUES
 行为），两次分别复现旧摘要 / 新摘要。三条自洽判据（violations / linear_breaks /
 position_instability）与逐项对得上的那条仍全绿（27/28，唯一红的就是本 pin）⇒ 这是**读到
 的证据面**变了，不是提取层漂移，也不是打分类改动。
+
+**jie-shan-batch 票 01 / 02 / 03 的重录**（名录改动 + 8 条 `SKILL_VALUES`）：界限突破-山包
+·界蔡文姬 / 界邓艾 / 界姜维进启用池（真名不变、版本 175 → 178）⇒ 固定种子的配将轨迹变，
+另新增 7 条 `SKILL_VALUES`（`hero.jie_caiwenji.bange`、`hero.jie_dengai.tuntian/zaoxian/jixi`、
+`hero.jie_jiangwei.taoxin/zhiji/guanxing`；断肠是锁定技不入表）⇒ 决策轨迹跟着变，摘要从
+`b37e7bf0…` 到 `c8c6c217…`。**特征提取一行未改**（`src/sgs/agents/features.py` 零 diff；
+`weights_data.py` 零 diff）；复核脚本 `.scratch/jie-shan-batch/frame_probe.py`：
+`violations` / `linear_breaks` / `position_instability` 全零，1775 询问 / 3790 候选 / 37 个 B 族键。
 """
 
 

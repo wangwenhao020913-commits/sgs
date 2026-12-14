@@ -4912,6 +4912,23 @@ def _coverage_bange():
     return state, query, frame
 
 
+def _coverage_jie_bange():
+    """界蔡文姬【悲歌】（jie-shan-batch 票 01）：与标版同形（同一个条件 / 同一个流程壳）。"""
+    dodge = _ids("dodge")[0]
+    slash = _ids("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jie_caiwenji", hp=3, hp_max=3, hand=(dodge,)), SeatSpec()],
+        deck=_deck_excluding(dodge, slash),
+        turn_seat=0,
+    )
+    frame = _ActivationFrame(source=1, target=1, skill_owner=0, card=state.card(slash))
+    query = _passive_preactivation_query(
+        state, 0, "hero.jie_caiwenji.bange", timing=Timing.DAMAGE_AFTER_TAKE, frame=frame
+    )
+    return state, query, frame
+
+
 def _coverage_lu_yusheng_runwei():
     """势陆郁生【润微】（bingshi-jie-lu-yusheng 票 01）：预发动，清单 = 一步张数（1..5）。
 
@@ -5689,6 +5706,23 @@ def _coverage_jiangwei_taoxin():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_jie_jiangwei_taoxin():
+    """界姜维【挑衅】（jie-shan-batch 票 03）：目标池 = 任意其他角色（座位 1 即可）。"""
+    own = _ids("dodge")[0]
+    slash = _ids("slash")[1]
+    other = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_jiangwei", hand=(own,)),
+            SeatSpec(hand=(slash, other)),
+        ],
+        deck=_deck_excluding(own, slash, other),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_duwu():
     """诸葛恪移动版【黩武】（sp2-zhugeke 票 01）：骨架候选 + 之后**手写**的弃牌 / 伤害。
 
@@ -5735,6 +5769,9 @@ _COVERAGE_CASES = {
     # shanbao-jiangwei 票 01：神话再临-山包·姜维【挑衅】——与夏侯霸 ☆【挑衅】同一份段机，
     # 覆盖场景同形（座位池只看距离；自己手里留一张牌 ⇒ 【志继】不觉醒）。
     "hero.jiangwei.taoxin": _coverage_jiangwei_taoxin,
+    # jie-shan-batch 票 03：界姜维【挑衅】（preactivated=True ⇒ 要求集里必须有它；
+    # 目标池 = 任意其他角色）。
+    "hero.jie_jiangwei.taoxin": _coverage_jie_jiangwei_taoxin,
     # shanbao-sunce 票 01：孙策【制霸】（A 族 + `steps=()` + 手写询问 ⇒ 骨架候选 + 两问）。
     "hero.sunce.zhiba": _coverage_sunce_zhiba,
     # shanbao-sunce 票 02：界孙策【制霸】（同一份段机、另一个 id）。
@@ -5811,6 +5848,8 @@ _COVERAGE_CASES = {
     # shan-caiwenji 票 03：蔡文姬【悲歌】（受伤后钩子 + 一步选牌；【断肠】是锁定技、零询问
     # ⇒ 从不进询问面，同【武魂】不登这张表）。
     "hero.caiwenji.bange": _coverage_bange,
+    # jie-shan-batch 票 01：界蔡文姬【悲歌】（preactivated=True ⇒ 要求集里必须有它）。
+    "hero.jie_caiwenji.bange": _coverage_jie_bange,
     # sp8-liuyan 票 04：刘焉【立牧】/ 界大乔【国色】从"零步 + 手写问答"改成**预发动清单**
     # （与【奇袭】同一个入口）⇒ 各自一条"AI 从清单填、由引擎解析"的确定性场景。
     "hero.liuyan.limu": _coverage_limu,

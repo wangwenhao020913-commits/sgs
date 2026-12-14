@@ -189,6 +189,10 @@ from .hero_bingshi_shi import SHI_ZHONGHUI
 from .hero_shan import (
     DENGAI,
     DENGAI_JIXI,
+    DENGAI_TUNTIAN,
+    JIE_DENGAI,
+    JIE_DENGAI_JIXI,
+    JIE_DENGAI_TUNTIAN,
     JIE_SUNCE_HUNZI,
     SUNCE_HUNZI,
     dengai_tian_ids,
@@ -8285,8 +8289,18 @@ _ASK_JIANGWEI_TAOXIN_DISCARD = "hero.jiangwei.taoxin.card"
 
 `tests/test_ask_points.py` 的机械闸要求每个 `ask_selection` 的 `owner=` 静态解析到模块级
 `_ASK_*` 常量、且常量集合与调用点集合逐项相等 ⇒ 共用段机时必须把位置当**转发形参**
-（`ask_owner=`）下传，不能两条技能共用同一个常量。
+（`ask_owner=`）下传，不能两条技能共用同一个常量。"""
+
+JIE_JIANGWEI_TAOXIN = hero_skill_id("jie_jiangwei", "taoxin")
+"""界限突破-山包·界姜维【挑衅】的全限定技能 id（jie-shan-batch 票 03；B 档小改）。
+
+与标版【挑衅】的差异只有两处（用户 2026-12-15 签「同意」）：目标池 = **任意其他角色**；
+选项 1 的「若你在其攻击范围内」= **显式攻击范围门**（`targets_within_attack_range`，
+不能只靠响应窗口的距离层——`TARGET_RANGE_EXEMPT` 会绕过去）；门假 ⇒ 不开窗、直接走选项 2。
 """
+
+_ASK_JIE_JIANGWEI_TAOXIN_DISCARD = "hero.jie_jiangwei.taoxin.card"
+"""手写询问位置：界姜维【挑衅】选项 2「令你弃置其一张牌」（逐处唯一）。"""
 
 _TAOXIN_PROVIDERS = "taoxin_providers"
 """帧私有前缀：这一扇窗口已经用过的提供者 id（与乱武同一套"每提供者只问一次"）。"""
@@ -8324,11 +8338,35 @@ def _taoxin_targets(
     return _taoxin_pool(state, int(owner))
 
 
+def _jie_taoxin_pool(state: GameState, owner: int) -> tuple[int, ...]:
+    """界【挑衅】的目标池：**任意其他角色**（不再按「攻击范围内含你」筛）。
+
+    「若你在其攻击范围内」是**选项 1 的合法性条件**（在 `_jie_jiangwei_taoxin_effect`
+    里用 `targets_within_attack_range` 显式判；门假 ⇒ 不开窗、直接走选项 2），不是目标池
+    条件 —— 池里不剔「两个选项都无事发生」的座位（G2 玩家可浪费），也不因 空城 / 谦逊 /
+    次数已满 排除目标（与标版 P3 同一姿态）。
+    """
+    return _other_alive_seats(state, int(owner))
+
+
+def _jie_taoxin_targets(
+    state: GameState, frame: Any, owner: int, answers: FlowAnswers
+) -> tuple[int, ...]:
+    """界【挑衅】流水线座位步的池（`PickSeats` 的可调用档）。"""
+    del frame, answers
+    return _jie_taoxin_pool(state, int(owner))
+
+
 def _taoxin_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     """候选恒一条骨架（出牌阶段限一次）；目标池空 ⇒ 不产出入口。"""
     if not _can_offer(state, ctx):
         return current
-    if not _taoxin_pool(state, ctx.subject):
+    pool = (
+        _jie_taoxin_pool
+        if ctx.skill_id == JIE_JIANGWEI_TAOXIN
+        else _taoxin_pool
+    )
+    if not pool(state, ctx.subject):
         return current
     return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
 
@@ -8535,6 +8573,64 @@ _JIANGWEI_TAOXIN = ActiveSkill(
     preactivated=True,
 )
 """神话再临-山包·姜维【挑衅】的完整声明（A 族；与夏侯霸 ☆【挑衅】同一份实现）。"""
+
+
+def _taoxin_discard_jie_jiangwei(host: Any, frame: Any, *, owner: int, target: int) -> Any:
+    """界姜维那一份「弃置其一张牌」（询问位置 = ``_ASK_JIE_JIANGWEI_TAOXIN_DISCARD``）。"""
+    return _taoxin_discard(
+        host,
+        frame,
+        owner=owner,
+        target=target,
+        ask_owner=_ASK_JIE_JIANGWEI_TAOXIN_DISCARD,
+    )
+
+
+def _jie_jiangwei_taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """界【挑衅】的提交点：先过「若你在其攻击范围内」的**显式门**，再过共用段机。
+
+    门 = `int(owner) in targets_within_attack_range(state, target)`（与标版 `_taoxin_pool`
+    同一个 helper）：**不能只靠**响应窗口 `check_targets` 的距离层——那一层读
+    `ModifierPoint.TARGET_RANGE_EXEMPT`（【天义】/【雄乱】/【立牧】/【武圣】/【谦冲】等），
+    带「使用牌无距离限制」的目标在范围外仍会得到【杀】候选，与牌面「若你在其攻击范围内」
+    相反。门假 ⇒ **不开窗**、直接走选项 2（唯一合法项 = 直提态，`edge-cases.md` §3.1）；
+    门真 ⇒ 交给共用段机照旧开窗（目标没有合法【杀】时只剩 `Pass` = 选项 2，标版先例）。
+    """
+    state = host.state
+    owner = int(frame.data["source"])
+    seats = tuple(int(seat) for seat in (answers.get("seat") or ()))
+    if seats and not frame.data.get(_TAOXIN_DONE):
+        target = seats[0]
+        if int(owner) not in targets_within_attack_range(state, target):
+            return _taoxin_discard_jie_jiangwei(
+                host, frame, owner=owner, target=target
+            )
+    return _taoxin_effect(
+        host, frame, answers, discard=_taoxin_discard_jie_jiangwei
+    )
+
+
+JIE_JIANGWEI_TAOXIN_FLOW = SkillFlow(
+    name="jie_jiangwei_taoxin",
+    steps=(PickSeats(lo=1, hi=1, pool=_jie_taoxin_targets, key="seat", optional=False),),
+    effect=_jie_jiangwei_taoxin_effect,
+    once_per_phase=True,
+)
+"""界【挑衅】的一步流水线：座位池 = 任意其他角色；流程名**逐流程唯一**（`tests/test_ask_points.py`）。"""
+
+_JIE_JIANGWEI_TAOXIN = ActiveSkill(
+    "jie_jiangwei",
+    "taoxin",
+    _taoxin_offers,
+    flow=JIE_JIANGWEI_TAOXIN_FLOW,
+    requirement="令一名其他角色选择一项",
+    step_requirements={
+        "seat": "选择一名其他角色",
+        "card": "弃置其一张牌",
+    },
+    preactivated=True,
+)
+"""界限突破-山包·界姜维【挑衅】的完整声明（A 族；B 档小改：目标池 + 攻击范围门 + 文案）。"""
 
 
 # ---------------------------------------------------------------------------
@@ -14262,15 +14358,26 @@ def _jixi_card_for(state: GameState, seat: int, field: int) -> Any:
     return transformed_card(state, (int(field),), _JIXI_PRODUCT)
 
 
-def _jixi_pool(state: GameState, seat: int) -> tuple[int, ...]:
+_JIXI_TUNTIAN: dict[str, str] = {
+    DENGAI_JIXI: DENGAI_TUNTIAN,
+    JIE_DENGAI_JIXI: JIE_DENGAI_TUNTIAN,
+}
+"""☆【急袭】→ 它读的那张「田」的技能 id（jie-shan-batch 票 02：标 / 界各读自己的田区）。"""
+
+
+def _jixi_pool(
+    state: GameState, seat: int, tuntian_id: str = DENGAI_TUNTIAN
+) -> tuple[int, ...]:
     """此刻**真的能用**的田（能变成【顺手牵羊】且至少有一名合法目标）。
 
     判据与 `check_targets` 同一条（距离 / 目标池 / "区域里有牌"全在里面）；颜色相关的闸门
     （【帷幕】一类）也在这里生效——每张田各算一次，故黑田与红田的结论可以不同。
     候选闸 / 选牌面置灰 / 选目标三处**只调这一个函数**（漂移 = 候选有、面里没有）。
+
+    ``tuntian_id`` = 读哪个版本的「田」区（标 / 界两版各自独立；缺省 = 标版）。
     """
     usable: list[int] = []
-    for field in dengai_tian_ids(state, seat):
+    for field in dengai_tian_ids(state, seat, tuntian_id):
         if check_targets(state, seat, _jixi_card_for(state, seat, field)):
             usable.append(int(field))
     return tuple(usable)
@@ -14280,12 +14387,12 @@ def _jixi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
     """候选闸：本人出牌阶段 ∧ 至少一张田凑得出合法目标 ∧ 无次数上限。"""
     if not _can_offer(state, ctx, once_per_phase=False):
         return current
-    if not _jixi_pool(state, ctx.subject):
+    if not _jixi_pool(state, ctx.subject, _JIXI_TUNTIAN[str(ctx.skill_id)]):
         return current
     return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
 
 
-def _jixi_hero_face(host: Any, owner: int) -> Any:
+def _jixi_hero_face(host: Any, owner: int, tuntian_id: str = DENGAI_TUNTIAN) -> Any:
     """「田」区的选牌面：**只有弹窗渲得出来**（`heroPick`）。
 
     区键要带实例维度（`ZoneRef(HERO, seat, owner:屯田 id)`），`selection_face` 收 ``ZoneRef``
@@ -14294,7 +14401,7 @@ def _jixi_hero_face(host: Any, owner: int) -> Any:
     """
     return host.selection_face(
         owner,
-        (ZoneRef(Zone.HERO, owner, dengai_tian_zone_key(owner)),),
+        (ZoneRef(Zone.HERO, owner, dengai_tian_zone_key(owner, tuntian_id)),),
     )
 
 
@@ -14306,12 +14413,15 @@ def _jixi_effect(host: Any, frame: Any, answers: Any) -> Any:
 
     「选了也够不着任何人」的田在选牌面里**置灰**（`exclude_cards`，O1 的置灰档）；万一选到
     一张没有合法目标的田（候选期已挡，防御分支）⇒ 整条取消、田不消耗。
+
+    标 / 界共用（jie-shan-batch 票 02）：按 `frame.data["skill_id"]` 映射读各自的「田」区。
     """
     del answers
     state = host.state
     owner = int(frame.data["source"])
-    usable = _jixi_pool(state, owner)
-    fields = dengai_tian_ids(state, owner)
+    tuntian_id = _JIXI_TUNTIAN[str(frame.data["skill_id"])]
+    usable = _jixi_pool(state, owner, tuntian_id)
+    fields = dengai_tian_ids(state, owner, tuntian_id)
     if not fields:
         return None  # 区已空（防御分支）：不发空询问
     if _JIXI_PICKED not in frame.data:
@@ -14328,7 +14438,7 @@ def _jixi_effect(host: Any, frame: Any, answers: Any) -> Any:
                 # 置灰 = 留在面里、不进合法枚举（界面画 `.dis`、不接 click）。
                 exclude_cards=tuple(field for field in fields if field not in usable),
             ),
-            build_face=lambda: _jixi_hero_face(host, owner),
+            build_face=lambda: _jixi_hero_face(host, owner, tuntian_id),
         )
         if host.suspended(picked):
             return "stay"
@@ -14392,6 +14502,18 @@ _DENGAI_JIXI = ActiveSkill(
     step_requirements=_JIXI_STEP_REQUIREMENTS,
 )
 """邓艾 ☆【急袭】的声明（A 族；零步流水线：选田与选人都住 effect）。"""
+
+_JIE_DENGAI_JIXI = ActiveSkill(
+    JIE_DENGAI,
+    "jixi",
+    _jixi_offers,
+    flow=JIXI_FLOW,
+    preactivated=False,
+    requirement=_JIXI_REQUIREMENT,
+    step_requirements=_JIXI_STEP_REQUIREMENTS,
+)
+"""界邓艾 ☆【急袭】（jie-shan-batch 票 02）：C 档同文对——同一个 `JIXI_FLOW` / 同一份回调，
+只换归属武将；它读 `hero.jie_dengai.tuntian` 那个「田」区（`_JIXI_TUNTIAN` 映射）。"""
 
 
 # ---------------------------------------------------------------------------
@@ -15548,6 +15670,8 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     # 神话再临-山包·邓艾 ☆【急袭】（shan-dengai 票 01；觉醒后被授予的 A 族技）：
     # 选「田」（武将牌上的牌 ⇒ `heroPick` 弹窗）+ 选目标 + `start_use(转化牌)`。
     _DENGAI_JIXI,
+    # jie-shan-batch 票 02：界邓艾 ☆【急袭】（C 档同文对，读界屯田的「田」区）。
+    _JIE_DENGAI_JIXI,
     # 一将成名-2011·OL 表：陈宫【明策】（yijiang-2011-chengong-masu 票 01）/ 马谡【散谣】（票 02）。
     _MINGCE,
     _SANYAO,
@@ -15557,6 +15681,8 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     _XIAHOUBA_TAOXIN,
     # 神话再临-山包·姜维【挑衅】（shanbao-jiangwei 票 01）：与夏侯霸逐字同文、同一份段机。
     _JIANGWEI_TAOXIN,
+    # jie-shan-batch 票 03：界姜维【挑衅】（B 档小改：目标池 + 显式攻击范围门）。
+    _JIE_JIANGWEI_TAOXIN,
     # 谋攻篇-能包·谋姜维【挑衅】（mou-jiangwei 票 01）：蓄力技 4/4，① 主动 + ② 弃牌阶段。
     _MOU_JIANGWEI_TAOXIN,
     # 群英包·「锋势」陆逊【谦逊】（qunying 票 01；用户 2026-11-21 一次签 Q1–Q16；

@@ -402,16 +402,23 @@ def _play_state(*, hp: int = 4, foe_hand: tuple[int, ...] = (), foes: int = 1, d
 class _TaoxinDriver:
     """姜维方确认【挑衅】（指定座位）；对面按 ``use_slash`` 应答选项 1 / 选项 2。"""
 
-    def __init__(self, *, use_slash: bool = True, seat: int = 1) -> None:
+    def __init__(
+        self,
+        *,
+        use_slash: bool = True,
+        seat: int = 1,
+        skill_id: str = JIANGWEI_TAOXIN,
+    ) -> None:
         self.use_slash = use_slash
         self.seat = seat
+        self.skill_id = skill_id
 
     def respond(self, query):
         kind = query.kind
         if kind == QueryKind.PLAY_PHASE and query.actor == 0:
-            if JIANGWEI_TAOXIN in (getattr(query, "preactivations", None) or {}):
+            if self.skill_id in (getattr(query, "preactivations", None) or {}):
                 return ActivateSkill(
-                    skill_id=JIANGWEI_TAOXIN,
+                    skill_id=self.skill_id,
                     answers_seq=query.seq,
                     choices=(f"seat:{self.seat}",),
                 )
@@ -441,11 +448,11 @@ class _TaoxinDriver:
         return query.legal_actions[0]
 
 
-def _taoxin_offered(players) -> bool:
+def _taoxin_offered(players, skill_id: str = JIANGWEI_TAOXIN) -> bool:
     for query in players[0].queries:
         if query.kind != QueryKind.PLAY_PHASE:
             continue
-        if JIANGWEI_TAOXIN in (getattr(query, "preactivations", None) or {}):
+        if skill_id in (getattr(query, "preactivations", None) or {}):
             return True
     return False
 
@@ -709,16 +716,26 @@ def _guanxing_engine(*, seats: int, deck=None):
 class _ArrangeDriver:
     """应答 ☆【观星】：是否发动 / 排列（``order`` + ``split``）。"""
 
-    def __init__(self, *, activate: bool = True, order=None, split: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        activate: bool = True,
+        order=None,
+        split: int = 0,
+        skill_id: str = JIANGWEI_GUANXING,
+    ) -> None:
         self.activate = activate
         self.order = order
         self.split = split
+        self.skill_id = skill_id
         self.activation_query = None
         self.arrange_query = None
+        self.activation_queries: list = []
 
     def respond(self, query):
-        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == JIANGWEI_GUANXING:
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == self.skill_id:
             self.activation_query = query
+            self.activation_queries.append(query)
             if self.activate:
                 for action in query.legal_actions:
                     if isinstance(action, ActivateSkill):
@@ -3287,17 +3304,21 @@ def _minimal(query):
 class _BangeOwner:
     """蔡文姬（座位 0）的脚本：同意发动并交上成本牌；其余最小应答。"""
 
-    def __init__(self, *, cost: int | None) -> None:
+    def __init__(self, *, cost: int | None, skill_id: str = BANGE) -> None:
         self.cost = cost
+        self.skill_id = skill_id
         self.activations: list = []
 
     def respond(self, query):
         if query.kind == QueryKind.SKILL_ACTIVATION:
             for action in query.legal_actions:
-                if isinstance(action, ActivateSkill) and action.skill_id == BANGE:
+                if (
+                    isinstance(action, ActivateSkill)
+                    and action.skill_id == self.skill_id
+                ):
                     self.activations.append(query)
                     return ActivateSkill(
-                        skill_id=BANGE,
+                        skill_id=self.skill_id,
                         picks=(self.cost,),
                         answers_seq=query.seq,
                     )
@@ -3337,11 +3358,14 @@ def _bange_engine(
     target_hp_max: int = 4,
     amount: int = 1,
     channel_type: str = "slash",
+    hero: str = CAIWENJI,
+    skill_id: str = BANGE,
 ):
     """压一个 ``DAMAGE`` 子帧：座位 1 用 ``channel_type`` 的牌打座位 2；座位 0 = 蔡文姬。
 
     ``cost`` = 她用来付成本的那张牌；``cost=None`` ⇒ 两个区都空（付不起）。
     牌堆顶 = ``judge_suit`` 的一张 ⇒ 判定结果可控。
+    ``hero`` / ``skill_id`` 给界版复用（jie-shan-batch 票 01：``hero="jie_caiwenji"``）。
     返回 ``(engine, owner_script, source_script, channel, judge)``。
     """
     judge = _suit_card(judge_suit)
@@ -3353,7 +3377,7 @@ def _bange_engine(
     victim = target == 0
     seats = [
         SeatSpec(
-            hero=CAIWENJI,
+            hero=hero,
             hp=target_hp if victim else 3,
             hp_max=target_hp_max if victim else 3,
             hand=tuple(owner_hand),
@@ -3372,7 +3396,7 @@ def _bange_engine(
     if source_flipped:
         state.player(1).flipped = True
     engine = Engine.from_state(state, seed=7)
-    owner = _BangeOwner(cost=cost)
+    owner = _BangeOwner(cost=cost, skill_id=skill_id)
     available = len(source_hand) + len(source_equip)
     source_script = _BangeSource(positions=tuple(range(min(2, available))))
     players = [owner, source_script, PassPlayer(), PassPlayer()]
@@ -3641,6 +3665,301 @@ def test_bange_fires_for_any_character_including_the_owner() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 20.1a 界蔡文姬【悲歌】（jie-shan-batch 票 01：B 档小改，源 hero.caiwenji.bange）
+#       差异 = ♥ 回复 X（= 此次伤害的最终伤害值）、♦ 摸三张；其余段逐字同源。
+# ---------------------------------------------------------------------------
+
+JIE_CAIWENJI = "jie_caiwenji"
+JIE_BANGE = shan_module.JIE_BANGE
+JIE_DUANCHANG = shan_module.JIE_DUANCHANG
+
+
+def _jie_bange_engine(**kwargs):
+    """界蔡文姬的【悲歌】局面（与标版同一个 helper，只换 hero / skill id）。"""
+    return _bange_engine(hero=JIE_CAIWENJI, skill_id=JIE_BANGE, **kwargs)
+
+
+def test_jie_bange_triggers_once_per_damage_event_and_only_for_slash_damage() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, owner, _source, _channel, _judge = _jie_bange_engine(cost=dodge, amount=2)
+    assert len(owner.activations) == 1, "牌面无「1 点」⇒ 一次伤害事件只问一次（同标版）"
+    del engine
+    other, other_owner, _s, _c, _j = _jie_bange_engine(
+        cost=cards_of_type(PACK, "dodge")[1], channel_type="duel"
+    )
+    assert other_owner.activations == [], "锦囊伤害不触发（杀族判据同标版）"
+    del other
+
+
+def test_jie_bange_heart_heals_the_damage_amount() -> None:
+    """♥：界版回复量 = 此次伤害的**最终**伤害值（2 点伤害回 2 点，不是 1 点）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, owner, _source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.HEART, cost=dodge, target_hp=4, target_hp_max=4, amount=2
+    )
+    assert owner.activations, "有牌可弃 ⇒ 问过「是否发动」"
+    assert engine.state.player(2).hp == 4, "4 → 2（受 2 点）→ ♥ 回 2 点到 4"
+
+
+def test_jie_bange_heart_is_clamped_by_hp_max() -> None:
+    """X 大于已损失的体力 ⇒ 由回复帧夹在体力上限（1 血 + X=3 → 4）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.HEART, cost=dodge, target_hp=4, target_hp_max=4, amount=3
+    )
+    assert engine.state.player(2).hp == 4, "4 → 1（受 3 点）→ ♥ 回 3 被夹回 4"
+
+
+def test_jie_bange_diamond_draws_three() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.DIAMOND, cost=dodge
+    )
+    assert len(engine.state.player(2).hand) == 3, "♦ ⇒ 其摸三张牌"
+
+
+def test_jie_bange_club_makes_the_source_discard_two() -> None:
+    """♣：来源自己选两张（真挂起）；询问 id 用**界版** id。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    hand = tuple(cards_of_type(PACK, "dodge")[1:4])
+    engine, _owner, source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source_hand=hand
+    )
+    assert len(source.selections) == 1, "♣ 分支问一次来源"
+    assert source.selections[0].actor == 1, "问的是**伤害来源**"
+    assert source.selections[0].spec.total == (2, 2), "「弃置两张牌」= 恰好两张"
+    assert source.selections[0].skill_id == f"{JIE_BANGE}:discard", (
+        "界版 ♣ 那一问的 skill_id 走界版 id ⇒ 投影读「伤害来源弃置两张牌」"
+    )
+    assert source.selections[0].slots and all(
+        slot.card is not None for slot in source.selections[0].slots
+    ), "来源挑的是自己的手牌 / 装备区 ⇒ 槽位牌面对本人可见"
+    discarded = [card_id for card_id in hand if card_id in engine.state.discard]
+    assert len(discarded) == 2, "两张进弃牌堆"
+    assert len(engine.state.player(1).hand) == 1, "只弃两张、不是全弃"
+
+
+def test_jie_bange_short_discard_takes_every_card() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    only = cards_of_type(PACK, "dodge")[1]
+    engine, _owner, source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source_hand=(only,)
+    )
+    assert source.selections and source.selections[0].spec.total == (1, 1)
+    assert engine.state.player(1).hand == [], "那一张也进弃牌堆"
+    assert only in engine.state.discard
+
+
+def test_jie_bange_spade_flips_the_source() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.SPADE, cost=dodge
+    )
+    assert engine.state.player(1).flipped is True, "正 → 背"
+    flipped, _o, _s, _c2, _j2 = _jie_bange_engine(
+        judge_suit=Suit.SPADE, cost=cards_of_type(PACK, "dodge")[1], source_flipped=True
+    )
+    assert flipped.state.player(1).flipped is False, "背面朝上 ⇒ 翻回正面（toggle）"
+
+
+def test_jie_bange_cannot_fire_without_a_card_to_discard() -> None:
+    engine, owner, _source, _c, _judge = _jie_bange_engine(cost=None)
+    assert owner.activations == [], "付不起 ⇒ 候选阶段就不产出"
+    assert engine.state.player(2).hp == 3, "没有判定 ⇒ 挨打的还是 3 血"
+
+
+def test_jie_bange_skips_the_source_segments_when_there_is_no_source() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    club, _o, source, _c, _j = _jie_bange_engine(
+        judge_suit=Suit.CLUB, cost=dodge, source=None
+    )
+    assert source.selections == [], "没有来源 ⇒ 不发空询问"
+    spade, _o2, _s2, _c2, _j2 = _jie_bange_engine(
+        judge_suit=Suit.SPADE, cost=cards_of_type(PACK, "dodge")[1], source=None
+    )
+    assert spade.state.player(1).flipped is False, "没有来源 ⇒ 谁都不翻面"
+    del club
+
+
+def test_jie_bange_announces_after_the_judgment_with_its_own_id() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _owner, _source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.HEART, cost=dodge
+    )
+    announcements = [a for a in engine.skill_activations if a.skill_id == JIE_BANGE]
+    assert len(announcements) == 1, "判定之后公告一次（挂起续跑不重飘）"
+    assert announcements[0].seat == 0, "公告的座位 = 技能持有者"
+    assert [a for a in engine.skill_activations if a.skill_id == BANGE] == [], (
+        "界版公告不串到标版 id"
+    )
+
+
+def test_jie_bange_does_not_settle_when_the_judgment_is_terminated() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    judge = _suit_card(Suit.HEART)
+    channel = cards_of_type(PACK, "slash")[0]
+    used = {judge, channel, dodge}
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_CAIWENJI, hp=3, hp_max=3, hand=(dodge,)),
+            SeatSpec(),
+            SeatSpec(hp=2, hp_max=4),
+            SeatSpec(),
+        ],
+        deck=(judge, *(i for i in range(len(PACK.deck.cards)) if i not in used)),
+        processing=(channel,),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    owner = _BangeOwner(cost=dodge, skill_id=JIE_BANGE)
+    players = [owner, _BangeSource(), PassPlayer(), PassPlayer()]
+    frame = engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "target": 2,
+            "targets": (2,),
+            "card": state.card(channel),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "channel": state.card(channel),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    terminated = False
+    for _ in range(20_000):
+        if engine.pending is not None:
+            engine.submit(players[engine.pending.actor].respond(engine.pending))
+            continue
+        stack = engine.stack.frames
+        if (
+            not terminated
+            and stack
+            and stack[-1].kind is FrameKind.JUDGE
+            and stack[-1].data.get("skill_id") == JIE_BANGE
+        ):
+            assert engine.terminate_judgment(stack[-1]) is True
+            terminated = True
+            continue
+        if engine.finished or ran_timing(engine, Timing.DAMAGE_END):
+            break
+        engine._step()
+    assert terminated, "前提：抓到了界【悲歌】压出的那个判定帧"
+    assert owner.activations, "「是否发动」照问（终止发生在判定阶段）"
+    assert engine.state.player(2).hp == 1, "♥ 不结算 ⇒ 没回复"
+    assert dodge in engine.state.discard, "成本已经付了，不因判定终止退回"
+    assert "jie_bange_suit" not in frame.data, "界版游标带 jie_ 前缀、也未落"
+    assert "bange_suit" not in frame.data, "界版的游标不串到标版键上"
+    assert [a for a in engine.skill_activations if a.skill_id == JIE_BANGE] == [], (
+        "效果没有执行 ⇒ 判定之后那次演出也不公告"
+    )
+
+
+def test_jie_bange_fires_for_any_character_including_the_owner() -> None:
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, owner, _source, _c, _judge = _jie_bange_engine(
+        judge_suit=Suit.HEART, cost=dodge, target=0, target_hp=2, target_hp_max=3
+    )
+    assert owner.activations, "挨打的是持有者本人 ⇒ 照样问"
+    assert engine.state.player(0).hp == 2, "1 点伤害后 1 血 → ♥ 回复到 2"
+
+
+def test_jie_bange_requirement_is_the_asset_text() -> None:
+    assert CATALOG[JIE_BANGE].requirement == (
+        "当一名角色受到【杀】造成的伤害后，你可以弃置一张牌，令其进行一次判定，若结果为："
+        "♥️，其回复X点体力（X为此次伤害的伤害值）；♦️，其摸三张牌；♣️，伤害来源弃置两张牌；"
+        "♠️，伤害来源翻面"
+    )
+
+
+def test_the_two_bange_versions_do_not_share_the_cost_answer_or_cursors() -> None:
+    """标 / 界两条【悲歌】同局、同一伤害帧各触发一次 ⇒ 各问各的、各付各的、各判各的。
+
+    钉住的是「只换全限定 id 不够」的三处：流水线名（步骤答案缓存）、帧私有游标、
+    ♣ 的手写询问位置（用界版自己的询问位置常量）。
+    """
+    dodge = cards_of_type(PACK, "dodge")[0]
+    cost_jie = cards_of_type(PACK, "dodge")[1]
+    channel = cards_of_type(PACK, "slash")[0]
+    heart_a = _suit_card(Suit.HEART)
+    heart_b = next(
+        index
+        for index, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.HEART and index != heart_a
+    )
+    used = {dodge, cost_jie, channel, heart_a, heart_b}
+    deck = (heart_a, heart_b, *(i for i in range(len(PACK.deck.cards)) if i not in used))
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=CAIWENJI, hp=3, hp_max=3, hand=(dodge,)),
+            SeatSpec(),
+            SeatSpec(hp=2, hp_max=4),
+            SeatSpec(hero=JIE_CAIWENJI, hp=3, hp_max=3, hand=(cost_jie,)),
+        ],
+        deck=deck,
+        processing=(channel,),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    class _DualOwner:
+        def __init__(self, skill_id: str, cost: int) -> None:
+            self.skill_id = skill_id
+            self.cost = cost
+            self.activations: list = []
+
+        def respond(self, query):
+            if query.kind == QueryKind.SKILL_ACTIVATION:
+                for action in query.legal_actions:
+                    if (
+                        isinstance(action, ActivateSkill)
+                        and action.skill_id == self.skill_id
+                    ):
+                        self.activations.append(query)
+                        return ActivateSkill(
+                            skill_id=self.skill_id,
+                            picks=(self.cost,),
+                            answers_seq=query.seq,
+                        )
+            return _minimal(query)
+
+    first = _DualOwner(BANGE, dodge)
+    second = _DualOwner(JIE_BANGE, cost_jie)
+    players = [first, PassPlayer(), PassPlayer(), second]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "target": 2,
+            "targets": (2,),
+            "card": state.card(channel),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "channel": state.card(channel),
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    run_queries(
+        engine,
+        players,
+        lambda e: e.finished or ran_timing(e, Timing.DAMAGE_END),
+    )
+
+    assert first.activations and second.activations, "两个持有者都该被问、都发动了"
+    assert dodge in engine.state.discard and cost_jie in engine.state.discard, (
+        "两条各自付了自己的成本牌（不共用 flow 的答案缓存）"
+    )
+    assert len(_judged_cards(engine)) == 2, "两次判定各压了一个 JUDGE 帧"
+    assert engine.state.player(2).hp == 3, "2 血挨 1 点 → 1；两次 ♥ 各回 1 → 3"
+
+
+# ---------------------------------------------------------------------------
 # 20.2 【断肠】
 # ---------------------------------------------------------------------------
 
@@ -3672,9 +3991,10 @@ def _duanchang_state(
     extra_markers: tuple[tuple[int, tuple[Marker, ...]], ...] = (),
     attached: tuple[AttachedGrant, ...] = (),
     another_caiwenji: bool = False,
+    hero: str = CAIWENJI,
 ):
     """蔡文姬（座位 0）+ 击杀者（默认座位 1，诸葛亮）+ 若干空地。"""
-    specs = [SeatSpec(hero=CAIWENJI, hp=3, hp_max=3)]
+    specs = [SeatSpec(hero=hero, hp=3, hp_max=3)]
     specs += [SeatSpec() for _ in range(seats - 1)]
     specs[killer] = SeatSpec(
         hero=killer_hero, identity=killer_identity, equip=tuple(killer_equip)
@@ -3938,6 +4258,70 @@ def test_the_duanchang_badge_survives_until_that_seat_dies() -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# 20.2a 界蔡文姬【断肠】（jie-shan-batch 票 01：C 档同文对，源 hero.caiwenji.duanchang）
+#        差异只有全限定 id 与（随实例 id 派生的）标签 source_skill_id。
+# ---------------------------------------------------------------------------
+
+
+def test_jie_duanchang_takes_the_killers_skills_and_tags_its_own_id() -> None:
+    """界版【断肠】同样让击杀者失去全部武将技能；标签记的是**界版**断肠 id。"""
+    state = _duanchang_state(hero=JIE_CAIWENJI, granted=(CHANGYI,))
+    engine = Engine.from_state(state, seed=7)
+    assert _owned_skill_ids(state, 1) == {
+        "hero.zhugeliang.guanxing",
+        "hero.zhugeliang.kongcheng",
+        CHANGYI,
+    }, "前提：三份技能都在"
+
+    _run_death(engine, dead=0, killer=1)
+
+    killer = engine.state.player(1)
+    assert set(killer.lost_skills) == {
+        "hero.zhugeliang.guanxing",
+        "hero.zhugeliang.kongcheng",
+    }, "武将牌上的两条各写一枚记号（与标版同一段机）"
+    assert killer.granted_skills == [], "获得来的那一份从授予表里移除"
+    assert _owned_skill_ids(engine.state, 1) == set(), "解析层一条都不再产出"
+    tags = [
+        marker for marker in killer.markers if marker.name == DUANCHANG_MARKER
+    ]
+    assert len(tags) == 1 and tags[0].source_skill_id == JIE_DUANCHANG, (
+        "标签的 source_skill_id = 界版断肠 id（不是标版那条）"
+    )
+
+
+def test_the_jie_duanchang_badge_survives_until_that_seat_dies() -> None:
+    """界版【断肠】的 `hero_tags` 标签：画在击杀者座位上，认出界版 id 的标记。"""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for entry in (root / "tools", root / "src"):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+    from sgs_web.projection import visible_snapshot
+
+    state = _duanchang_state(hero=JIE_CAIWENJI, seats=4)
+    engine = Engine.from_state(state, seed=7)
+    view = SimpleNamespace(engine=engine, human_seat=3, pack=PACK)
+    assert visible_snapshot(view)["players"][1]["hero_tags"] == [], "没贴之前不画"
+
+    _run_death(engine, dead=0, killer=1)
+
+    tags = visible_snapshot(view)["players"][1]["hero_tags"]
+    assert [tag for tag in tags if tag["tag"] == "duanchang"], "击杀者座位上有「断肠」"
+    assert tags[0]["label"] == DUANCHANG_MARKER
+    assert tags[0]["description"], "悬浮说明跟着标记走"
+    assert visible_snapshot(view)["players"][3]["hero_tags"] == [], "别的座位不画"
+
+    _run_death(engine, dead=1, killer=None)
+
+    assert visible_snapshot(view)["players"][1]["hero_tags"] == [], (
+        "标签的寿命 = 到他阵亡"
+    )
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -3957,6 +4341,11 @@ DENGAI = shan_module.DENGAI
 TUNTIAN = shan_module.DENGAI_TUNTIAN
 ZAOXIAN = shan_module.DENGAI_ZAOXIAN
 JIXI = shan_module.DENGAI_JIXI
+# jie-shan-batch 票 02：界邓艾三条（屯田 B 档小改 / 凿险 B 档小改 / ☆急袭 C 档同文对）。
+JIE_DENGAI = shan_module.JIE_DENGAI
+JIE_TUNTIAN = shan_module.JIE_DENGAI_TUNTIAN
+JIE_ZAOXIAN = shan_module.JIE_DENGAI_ZAOXIAN
+JIE_JIXI = shan_module.JIE_DENGAI_JIXI
 WEIMU = "hero.jiaxu_mobile.weimu"
 
 
@@ -3991,20 +4380,21 @@ def _judged_cards(engine) -> list:
     ]
 
 
-def _tian(state, seat: int = 0) -> tuple[int, ...]:
-    return shan_module.dengai_tian_ids(state, seat)
+def _tian(state, seat: int = 0, skill_id: str = TUNTIAN) -> tuple[int, ...]:
+    return shan_module.dengai_tian_ids(state, seat, skill_id)
 
 
-def _place_fields(engine, *cards: int, seat: int = 0) -> None:
+def _place_fields(engine, *cards: int, seat: int = 0, skill_id: str = TUNTIAN) -> None:
     """把几张牌直接摆成该座位的「田」（判定的正常路径由下面那组用例钉住）。"""
     engine.place_on_hero_card(
-        None, owner=seat, skill_id=TUNTIAN, holder=seat, cards=engine.state.refs(cards)
+        None, owner=seat, skill_id=skill_id, holder=seat, cards=engine.state.refs(cards)
     )
 
 
-def _tuntian_engine(judge_suit: Suit | None):
+def _tuntian_engine(judge_suit: Suit | None, *, hero: str = DENGAI, skill_id: str = TUNTIAN):
     """真帧链：座位 1（回合）出【杀】→ 座位 0（邓艾）打出【闪】⇒ **回合外失去牌**。
 
+    ``hero`` / ``skill_id`` 给界邓艾复用（jie-shan-batch 票 02）。
     返回 ``(engine, activations, dodge)``，已推进到「判定落定」。
     """
     slash = cards_of_type(PACK, "slash")[0]
@@ -4012,7 +4402,7 @@ def _tuntian_engine(judge_suit: Suit | None):
     state = build_state(
         pack=PACK,
         seats=[
-            SeatSpec(hero=DENGAI, hand=(dodge,)),
+            SeatSpec(hero=hero, hand=(dodge,)),
             SeatSpec(hand=(slash,)),
             SeatSpec(),
             SeatSpec(),
@@ -4043,7 +4433,7 @@ def _tuntian_engine(judge_suit: Suit | None):
                     return action
         if query.kind == QueryKind.SKILL_ACTIVATION:
             for action in query.legal_actions:
-                if isinstance(action, ActivateSkill) and action.skill_id == TUNTIAN:
+                if isinstance(action, ActivateSkill) and action.skill_id == skill_id:
                     activations.append(query)
                     return action
         return None
@@ -4055,7 +4445,9 @@ def _tuntian_engine(judge_suit: Suit | None):
             return True
         judged = _judged_cards(e)
         return bool(judged) and (
-            bool(_tian(e.state)) or any(card.card_id in e.state.discard for card in judged)
+            bool(_tian(e.state, 0, skill_id))
+            or any(card.card_id in e.state.discard for card in judged)
+            or any(card.card_id in e.state.player(0).hand for card in judged)
         )
 
     _run_until(engine, players, settled)
@@ -4232,26 +4624,38 @@ def test_losing_tuntian_sweeps_the_fields() -> None:
     assert all(card in state.discard for card in fields)
 
 
-def _zaoxian_engine(field_count: int, *, turn: int = 0, hp_max: int = 4):
-    """座位 0 = 邓艾，武将牌上已有 ``field_count`` 张田；跑到准备阶段结束。"""
+def _zaoxian_engine(
+    field_count: int,
+    *,
+    turn: int = 0,
+    hp_max: int = 4,
+    hero: str = DENGAI,
+    zaoxian: str = ZAOXIAN,
+    jixi: str = JIXI,
+    tuntian: str = TUNTIAN,
+):
+    """座位 0 = 邓艾，武将牌上已有 ``field_count`` 张田；跑到准备阶段结束。
+
+    ``hero`` / 三条技能 id 给界邓艾复用（jie-shan-batch 票 02）。
+    """
     fields = [
         index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.CLUB
     ][:field_count]
     state = build_state(
         pack=PACK,
-        seats=[SeatSpec(hero=DENGAI, hp=hp_max, hp_max=hp_max), SeatSpec(), SeatSpec(), SeatSpec()],
+        seats=[SeatSpec(hero=hero, hp=hp_max, hp_max=hp_max), SeatSpec(), SeatSpec(), SeatSpec()],
         deck=_deck_by_suit(Suit.CLUB),
         turn_seat=turn,
         phase=Phase.PREPARE,
     )
     engine = Engine.from_state(state, seed=7)
     if fields:
-        _place_fields(engine, *fields)
+        _place_fields(engine, *fields, skill_id=tuntian)
     _run_until(
         engine,
         [_Scripted(), _Scripted(), _Scripted(), _Scripted()],
         lambda e: e.finished
-        or any(instance.skill_id == JIXI for instance in resolve_instances(e.state))
+        or any(instance.skill_id == jixi for instance in resolve_instances(e.state))
         or e.state.phase is not Phase.PREPARE,
     )
     return engine, fields
@@ -4334,10 +4738,14 @@ def test_zaoxian_awakens_only_once() -> None:
 
 
 def _jixi_engine(*, fields: tuple[int, ...] = (), victim_seat: int = 1,
-                 weimu: bool = False, grant: bool = True, seats: int = 2):
-    """座位 0 = 邓艾（出牌阶段）；``victim_seat`` 那个座位手里有牌（【顺手牵羊】的唯一目标）。"""
+                 weimu: bool = False, grant: bool = True, seats: int = 2,
+                 hero: str = DENGAI, jixi: str = JIXI, tuntian: str = TUNTIAN):
+    """座位 0 = 邓艾（出牌阶段）；``victim_seat`` 那个座位手里有牌（【顺手牵羊】的唯一目标）。
+
+    ``hero`` / ``jixi`` / ``tuntian`` 给界邓艾复用（jie-shan-batch 票 02）。
+    """
     victim_hand = cards_of_type(PACK, "dodge")[0]
-    specs = [SeatSpec(hero=DENGAI)] + [SeatSpec() for _ in range(seats - 1)]
+    specs = [SeatSpec(hero=hero)] + [SeatSpec() for _ in range(seats - 1)]
     specs[victim_seat] = SeatSpec(hand=(victim_hand,))
     state = build_state(
         pack=PACK,
@@ -4348,11 +4756,11 @@ def _jixi_engine(*, fields: tuple[int, ...] = (), victim_seat: int = 1,
     )
     engine = Engine.from_state(state, seed=7)
     if grant:
-        engine.grant_skill(0, JIXI)
+        engine.grant_skill(0, jixi)
     if weimu:
         state.player(victim_seat).granted_skills.append(WEIMU)
     if fields:
-        _place_fields(engine, *fields)
+        _place_fields(engine, *fields, skill_id=tuntian)
     return engine, victim_hand
 
 
@@ -4364,9 +4772,9 @@ def _play_query(engine) -> bool:
     )
 
 
-def _jixi_offered(engine) -> bool:
+def _jixi_offered(engine, skill_id: str = JIXI) -> bool:
     return any(
-        isinstance(action, ActivateSkill) and action.skill_id == JIXI
+        isinstance(action, ActivateSkill) and action.skill_id == skill_id
         for action in (engine.pending.legal_actions if engine.pending else ())
     )
 
@@ -4848,3 +5256,703 @@ def test_a_suspended_use_records_the_choose_target_timing_once() -> None:
     assert all(count == 1 for count in counts.values()), (
         f"同一次使用只许一条 USE_CHOOSE_TARGET（挂起续跑补记了第二条）：{counts}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 21a. 界邓艾（jie-shan-batch 票 02：B 档小改 ×2 + C 档同文对）
+#      【屯田】♥ ⇒ 获得此判定牌（其余同源）；【凿险】授予表换界急袭；☆【急袭】同文对（读界田）
+# ---------------------------------------------------------------------------
+
+
+def _jie_tian(state, seat: int = 0) -> tuple[int, ...]:
+    """界邓艾的「田」区（与标版各自的实例键）。"""
+    return _tian(state, seat, JIE_TUNTIAN)
+
+
+def test_jie_tuntian_heart_gains_the_judgment_card() -> None:
+    """♥：界版**获得此判定牌**（进手牌），不再进弃牌堆、也不产生田。"""
+    engine, activations, _dodge = _tuntian_engine(
+        Suit.HEART, hero=JIE_DENGAI, skill_id=JIE_TUNTIAN
+    )
+    assert activations, "判出 ♥ 也要先问（花色事前未知）"
+    judged = _judged_cards(engine)
+    assert judged and judged[0].suit == Suit.HEART.value
+    assert judged[0].card_id in engine.state.player(0).hand, "♥ ⇒ 获得此判定牌（进手牌）"
+    assert judged[0].card_id not in engine.state.discard, "不再按正常判定进弃牌堆"
+    assert not _jie_tian(engine.state), "♥ 不产生田"
+
+
+def test_jie_tuntian_places_a_non_heart_field_in_its_own_zone() -> None:
+    engine, activations, _dodge = _tuntian_engine(
+        None, hero=JIE_DENGAI, skill_id=JIE_TUNTIAN
+    )
+    assert activations
+    judged = _judged_cards(engine)
+    card = judged[0]
+    assert card.suit != Suit.HEART.value
+    assert card.card_id in _jie_tian(engine.state), "非♥ ⇒ 界版自己的「田」区"
+    assert card.card_id not in _tian(engine.state), "不落标版邓艾的田区"
+    assert card.card_id not in engine.state.discard, "它不经过弃牌堆"
+
+
+def test_the_jie_tuntian_zone_is_separate_from_the_standard_one() -> None:
+    """两版「田」各在各的实例键上；失去界屯田只清界版的田。"""
+    fields = [index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.SPADE][:2]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=JIE_DENGAI), SeatSpec()],
+        deck=_deck_by_suit(None),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _place_fields(engine, *fields, skill_id=JIE_TUNTIAN)
+    assert _jie_tian(state) == tuple(fields)
+    assert _tian(state) == (), "标版田区为空"
+    engine.lose_skill(0, JIE_TUNTIAN)
+    assert _jie_tian(state) == (), "失去界屯田 ⇒ 清界版田区"
+    assert all(card in state.discard for card in fields)
+
+
+def test_jie_tuntian_shortens_his_own_distances() -> None:
+    from sgs.effects import distance
+
+    fields = [
+        index for index, card in enumerate(PACK.deck.cards) if card.suit is Suit.DIAMOND
+    ][:3]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_DENGAI), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec(), SeatSpec()
+        ],
+        deck=_deck_by_suit(None),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _place_fields(engine, *fields, skill_id=JIE_TUNTIAN)
+    assert distance(state, 0, 3) == 1, "界版田也减距离（3 − 3，夹到下限 1）"
+    assert distance(state, 3, 0) == 3, "别人计算与界邓艾的距离不减免"
+
+
+def test_jie_tuntian_asks_once_per_operation() -> None:
+    first = cards_of_type(PACK, "peach")[0]
+    second = cards_of_type(PACK, "peach")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=JIE_DENGAI, hand=(first, second)), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_by_suit(None, first, second),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    activations: list = []
+
+    def owner_action(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == JIE_TUNTIAN:
+                    activations.append(query)
+                    return action
+        return None
+
+    engine.move_in_frame(
+        None,
+        state.refs((first, second)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=1,
+    )
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(), _Scripted(), _Scripted()],
+        lambda e: e.finished or bool(_judged_cards(e)),
+    )
+    assert len(activations) == 1, "同一次操作里失去两张只问一次"
+    assert len(_judged_cards(engine)) == 1, "只判一次"
+
+
+def test_jie_tuntian_gains_nothing_when_the_judgment_is_terminated() -> None:
+    """判定被【讨乱】终止 ⇒ 零获得、零田（与标版同一条守卫）。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_DENGAI, hand=(dodge,)),
+            SeatSpec(hand=(slash,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(Suit.SPADE, slash, dodge),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    state.player(1).granted_skills.append("hero.huangfusong.taoluan")
+
+    def owner_action(query):
+        if query.kind == QueryKind.DODGE:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == dodge:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == JIE_TUNTIAN:
+                    return action
+        if query.kind == QueryKind.SELECT_OPTION:
+            for action in query.legal_actions:
+                if getattr(action, "choice", None) == "taoluan:gain":
+                    return action
+        return None
+
+    def source_action(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == (
+                    "hero.huangfusong.taoluan"
+                ):
+                    return action
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if (
+                card is not None
+                and card.card_id == slash
+                and getattr(action, "targets", ()) == (0,)
+            ):
+                return action
+        return None
+
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()],
+        lambda e: e.finished or bool(_judged_cards(e)) and not e.pending,
+    )
+    assert _judged_cards(engine), "判定确实发生了"
+    assert not _jie_tian(engine.state), "被终止 ⇒ 不产生田"
+
+
+def test_jie_tuntian_does_not_gain_a_card_tiandu_already_took() -> None:
+    """判定牌已被【天妒】拿走 ⇒ 界屯田既不获得、也不置田（与标版同一条守卫）。"""
+    slash = cards_of_type(PACK, "slash")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_DENGAI, hand=(dodge,)),
+            SeatSpec(hand=(slash,)),
+            SeatSpec(),
+            SeatSpec(),
+        ],
+        deck=_deck_by_suit(Suit.SPADE, slash, dodge),
+        turn_seat=1,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    state.player(0).granted_skills.append("hero.guojia.tiandu")
+
+    def owner_action(query):
+        if query.kind == QueryKind.DODGE:
+            for action in query.legal_actions:
+                card = getattr(action, "card", None)
+                if card is not None and card.card_id == dodge:
+                    return action
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id in (
+                    JIE_TUNTIAN,
+                    "hero.guojia.tiandu",
+                ):
+                    return action
+        return None
+
+    def source_action(query):
+        for action in query.legal_actions:
+            card = getattr(action, "card", None)
+            if (
+                card is not None
+                and card.card_id == slash
+                and getattr(action, "targets", ()) == (0,)
+            ):
+                return action
+        return None
+
+    def done(e) -> bool:
+        judged = _judged_cards(e)
+        if not judged:
+            return e.finished
+        cid = judged[0].card_id
+        return e.finished or (
+            e.pending is None
+            and (
+                cid in e.state.player(0).hand
+                or cid in _jie_tian(e.state)
+                or cid in e.state.discard
+            )
+        )
+
+    _run_until(
+        engine,
+        [_Scripted(owner_action), _Scripted(source_action), _Scripted(), _Scripted()],
+        done,
+    )
+    judged = _judged_cards(engine)
+    assert judged and judged[0].card_id in engine.state.player(0).hand, "天妒先拿走了"
+    assert not _jie_tian(engine.state), "界屯田不把已离场的牌再置成田"
+
+
+def test_jie_zaoxian_grants_the_jie_jixi() -> None:
+    """界【凿险】读界版田区、授予界版 ☆【急袭】（不是标版 id）。"""
+    engine, fields = _zaoxian_engine(
+        3, hero=JIE_DENGAI, zaoxian=JIE_ZAOXIAN, jixi=JIE_JIXI, tuntian=JIE_TUNTIAN
+    )
+    assert engine.state.player(0).hp_max == 3, "减 1 点体力上限"
+    owned = {instance.skill_id for instance in resolve_instances(engine.state)}
+    assert JIE_JIXI in owned and JIXI not in owned, "授予的是界版急袭"
+    assert _jie_tian(engine.state) == tuple(fields), "田不因觉醒消失"
+
+
+def test_jie_zaoxian_needs_three_jie_fields() -> None:
+    engine, _fields = _zaoxian_engine(
+        2, hero=JIE_DENGAI, zaoxian=JIE_ZAOXIAN, jixi=JIE_JIXI, tuntian=JIE_TUNTIAN
+    )
+    assert engine.state.player(0).hp_max == 4, "两张田不觉醒"
+    assert not any(i.skill_id == JIE_JIXI for i in resolve_instances(engine.state))
+
+
+def test_jie_jixi_is_offered_only_after_the_awakening_and_reads_jie_fields() -> None:
+    field = next(i for i, c in enumerate(PACK.deck.cards) if c.suit is Suit.DIAMOND)
+    engine, _hand = _jixi_engine(
+        fields=(field,),
+        grant=False,
+        hero=JIE_DENGAI,
+        jixi=JIE_JIXI,
+        tuntian=JIE_TUNTIAN,
+    )
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+    assert not _jixi_offered(engine, JIE_JIXI), "觉醒前没有实例 ⇒ 不出现"
+
+    engine, _hand = _jixi_engine(
+        fields=(field,), hero=JIE_DENGAI, jixi=JIE_JIXI, tuntian=JIE_TUNTIAN
+    )
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+    assert _jixi_offered(engine, JIE_JIXI), "觉醒后出现界【急袭】按钮"
+    assert not _jixi_offered(engine, JIXI), "界邓艾身上不该出现标版急袭候选"
+
+
+def test_jie_jixi_uses_a_jie_field_as_a_snatch() -> None:
+    field = next(i for i, c in enumerate(PACK.deck.cards) if c.suit is Suit.DIAMOND)
+    engine, victim_hand = _jixi_engine(
+        fields=(field,), hero=JIE_DENGAI, jixi=JIE_JIXI, tuntian=JIE_TUNTIAN
+    )
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+
+    picks: list = []
+
+    def owner_action(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == JIE_JIXI:
+                    return action
+        if query.kind == QueryKind.SELECT_CARDS:
+            picks.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, SelectCards) and action.picks == (0,):
+                    return action
+        if query.kind == QueryKind.SELECT_OPTION:
+            for action in query.legal_actions:
+                if getattr(action, "kind", None) == "SelectOption":
+                    return action
+        return None
+
+    player = _Scripted(owner_action)
+    _run_until(
+        engine,
+        [player, _Scripted()],
+        lambda e: e.finished or field in e.state.discard,
+    )
+    assert picks, "先弹「田」的点选面"
+    assert field in engine.state.discard, "用掉的那张田进弃牌堆"
+    assert victim_hand in engine.state.player(0).hand, "顺走目标的牌"
+    assert not _jie_tian(engine.state), "田区已空"
+
+
+def test_jie_jixi_ignores_the_standard_dengai_fields() -> None:
+    """同局标 / 界两版：界急袭只认界田；标田在界邓艾身上不构成候选。"""
+    field = next(i for i, c in enumerate(PACK.deck.cards) if c.suit is Suit.DIAMOND)
+    victim_hand = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=JIE_DENGAI), SeatSpec(hand=(victim_hand,))],
+        deck=_deck_by_suit(None, victim_hand),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.grant_skill(0, JIE_JIXI)
+    _place_fields(engine, field, skill_id=TUNTIAN)  # 标版的田（错版）
+    _run_until(engine, [_Scripted(), _Scripted()], _play_query)
+    assert not _jixi_offered(engine, JIE_JIXI), "只有标版的田 ⇒ 界急袭不产出候选"
+
+
+# ---------------------------------------------------------------------------
+# 21b. 界姜维（jie-shan-batch 票 03：挑衅 B 档小改 / 志继 B 档小改 / ☆观星 C 档同文对）
+# ---------------------------------------------------------------------------
+
+JIE_JIANGWEI = "jie_jiangwei"
+JIE_TAOXIN = "hero.jie_jiangwei.taoxin"
+JIE_ZHIZHI = "hero.jie_jiangwei.zhiji"
+JIE_GUANXING = "hero.jie_jiangwei.guanxing"
+
+
+def test_jie_jiangwei_taoxin_pool_is_every_other_alive_seat() -> None:
+    """目标池 = **任意其他角色**；标版仍是「其攻击范围内含你」（4 人局 (1,2,3) vs (1,3)）。"""
+    from sgs.skills.active import _jie_taoxin_pool
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD)]
+        + [SeatSpec() for _ in range(3)],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    assert _jie_taoxin_pool(state, 0) == (1, 2, 3), "任意其他存活角色都进池"
+    assert _taoxin_pool(state, 0) == (1, 3), "标版仍是距离 1 的两个邻座（未受影响）"
+
+
+def test_jie_jiangwei_taoxin_out_of_range_target_falls_back_to_the_discard() -> None:
+    """门假（你不在其攻击范围内）⇒ 不开响应窗口、直接走选项 2（令你弃置其一张牌）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    keep = cards_of_type(PACK, "dodge")[-1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD, hand=(keep,)),
+            SeatSpec(),
+            SeatSpec(hand=(dodge,)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, keep, dodge),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _TaoxinDriver(use_slash=True, seat=2, skill_id=JIE_TAOXIN)
+    players = [
+        _Scripted(driver.respond),
+        _Scripted(),
+        _Scripted(driver.respond),
+        _Scripted(),
+    ]
+    _drive(engine, players, lambda e: dodge in e.state.discard)
+    assert not [
+        query
+        for query in _all_queries(players)
+        if query.kind == QueryKind.RESPOND and query.cause is WindowCause.TAOXIN
+    ], "不在其攻击范围内 ⇒ 选项 1 不可执行：不开响应窗口"
+    assert dodge in engine.state.discard, "直接走选项 2：弃置其一张牌"
+    assert engine.state.player(0).hp == 4, "没有【杀】打出"
+
+
+def _install_range_exempt_probe(monkeypatch: pytest.MonkeyPatch) -> str:
+    """把一条"使用牌无距离限制"的合成修饰器装进 `CATALOG`（返回 probe id）。"""
+    from sgs.skills import Modifier, ModifierPoint
+    from sgs.skills import catalog as catalog_module
+
+    probe = "test.jie_jiangwei.range_exempt"
+
+    def handler(state, ctx, current):
+        if ctx.owner != ctx.subject:
+            return current
+        others = tuple(
+            player.seat
+            for player in state.players
+            if player.alive and player.seat != ctx.subject
+        )
+        return tuple(dict.fromkeys((*current, *others)))
+
+    definition = SkillDef(
+        skill_id=probe,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        modifiers=(Modifier(ModifierPoint.TARGET_RANGE_EXEMPT, handler),),
+    )
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType({**catalog_module.CATALOG, probe: definition}),
+    )
+    return probe
+
+
+def test_jie_jiangwei_taoxin_distance_exempt_slash_does_not_bypass_the_attack_range_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """带「使用牌无距离限制」的目标在范围外也过不了显式攻击范围门（选项 1 仍不可执行）。"""
+    probe = _install_range_exempt_probe(monkeypatch)
+    slash = cards_of_type(PACK, "slash")[0]
+    other = cards_of_type(PACK, "dodge")[0]
+    keep = cards_of_type(PACK, "dodge")[-1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD, hand=(keep,)),
+            SeatSpec(),
+            SeatSpec(hand=(slash, other)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, keep, slash, other),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert engine.grant_skill(2, probe) is True, "前提：目标带 TARGET_RANGE_EXEMPT"
+    driver = _TaoxinDriver(use_slash=True, seat=2, skill_id=JIE_TAOXIN)
+    players = [
+        _Scripted(driver.respond),
+        _Scripted(),
+        _Scripted(driver.respond),
+        _Scripted(),
+    ]
+    _drive(
+        engine,
+        players,
+        lambda e: slash in e.state.discard or other in e.state.discard,
+    )
+    assert not [
+        query
+        for query in _all_queries(players)
+        if query.kind == QueryKind.RESPOND and query.cause is WindowCause.TAOXIN
+    ], "显式门挡住：距离豁免不能绕过「若你在其攻击范围内」"
+    assert slash in engine.state.player(2).hand, "那张【杀】没有被用出去"
+    assert engine.state.player(0).hp == 4
+
+
+def test_jie_jiangwei_taoxin_reaches_the_respond_window_and_the_discard_screen() -> None:
+    """真询问链（DoD）：清单 → 座位 → 响应窗口 → 目标用【杀】；另一局走 Pass → 弃牌窗。"""
+    slash, dodge = _slashes(2)
+    keep = cards_of_type(PACK, "dodge")[-1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD, hand=(keep,)),
+            SeatSpec(hand=(slash, dodge)),
+        ],
+        deck=deck_excluding(PACK, keep, slash, dodge),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    driver = _TaoxinDriver(use_slash=True, seat=1, skill_id=JIE_TAOXIN)
+    players = [_Scripted(driver.respond), _Scripted(driver.respond)]
+    _drive(engine, players, lambda e: e.state.player(0).hp == 3)
+    assert slash not in engine.state.player(1).hand, "目标在响应窗口里用出了【杀】"
+    assert engine.state.player(0).hp == 3, "姜维受到 1 点伤害"
+
+    state2 = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD, hand=(keep,)),
+            SeatSpec(hand=(dodge,)),
+        ],
+        deck=deck_excluding(PACK, keep, dodge),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine2 = Engine.from_state(state2, seed=7)
+    driver2 = _TaoxinDriver(use_slash=False, seat=1, skill_id=JIE_TAOXIN)
+    players2 = [_Scripted(driver2.respond), _Scripted(driver2.respond)]
+    _drive(engine2, players2, lambda e: dodge in e.state.discard)
+    assert dodge in engine2.state.discard, "Pass（选项 2）⇒ 姜维弃其一张牌"
+    assert engine2.state.player(0).hp == 4, "没有【杀】打出"
+
+
+def _jie_prepare_state(*, hp: int = 4, hp_max: int = 4, hand: tuple[int, ...] = ()):
+    """两人局：座位 0 = 界姜维，自己的准备阶段（手牌默认空 ⇒ 觉醒条件成立）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=JIE_JIANGWEI, hp=hp, hp_max=hp_max, hand=hand, identity=Identity.LORD
+            ),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(PACK, *hand),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2),
+    )
+    return Engine.from_state(state, seed=7)
+
+
+def _jie_awaken(*, hp: int = 4, hp_max: int = 4, hand: tuple[int, ...] = (), choice: str = ZHIZHI_DRAW):
+    engine = _jie_prepare_state(hp=hp, hp_max=hp_max, hand=hand)
+    players = [_Scripted(_zhiji_driver(choice)), _Scripted()]
+    engine.run(
+        players,
+        stop_when=lambda: JIE_GUANXING in engine.state.player(0).granted_skills
+        or not engine.state.player(0).alive,
+    )
+    return engine, players
+
+
+def test_jie_zhiji_awaken_choice_hangs_then_grants_the_jie_guanxing() -> None:
+    """真询问链：空手牌的准备阶段自动觉醒 → 选项 → 获得**界版** ☆【观星】（不是标版 id）。"""
+    engine, players = _jie_awaken(choice=ZHIZHI_DRAW)
+    player = engine.state.player(0)
+    assert (player.hp_max, player.hp) == (3, 3), "减 1 点上限；满体力时体力值同步下调"
+    assert JIE_GUANXING in player.granted_skills, "授予界版观星"
+    assert JIANGWEI_GUANXING not in player.granted_skills, "不授予标版观星"
+    choices = [
+        query
+        for query in players[0].queries
+        if query.kind == QueryKind.SELECT_OPTION and query.skill_id == "zhiji:choice"
+    ]
+    assert len(choices) == 1, "觉醒技强制发动、只问一次选项（不问“是否发动”）"
+    assert tuple(choices[0].options) == ZHIZHI_OPTIONS, "两项次序取牌面：1 回复 / 2 摸两张"
+    assert len(player.hand) == 2, "选项 2 = 摸两张"
+    assert not [
+        query
+        for query in players[0].queries
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == JIE_ZHIZHI
+    ], "觉醒技 = 强制发动，不发「是否发动」那一问"
+    announcements = [
+        activation
+        for activation in engine.skill_activations
+        if activation.skill_id == JIE_ZHIZHI
+    ]
+    assert len(announcements) == 1 and announcements[0].seat == 0, "演出用界版 id、一次"
+
+
+def test_jie_zhiji_recover_at_full_hp_still_reduces_hp_max() -> None:
+    engine, _players = _jie_awaken(choice=ZHIZHI_RECOVER)
+    player = engine.state.player(0)
+    assert player.hp_max == 3 and player.hp == 3
+    assert JIE_GUANXING in player.granted_skills
+
+
+def test_jie_zhiji_reducing_hp_max_to_zero_kills_without_granting() -> None:
+    engine, _players = _jie_awaken(hp=1, hp_max=1, choice=ZHIZHI_DRAW)
+    player = engine.state.player(0)
+    assert player.alive is False
+    assert JIE_GUANXING not in player.granted_skills
+
+
+def test_jie_zhiji_does_not_fire_with_hand_cards() -> None:
+    peach = cards_of_type(PACK, "peach")[0]
+    engine = _jie_prepare_state(hand=(peach,))
+    players = [_Scripted(_zhiji_driver(ZHIZHI_DRAW)), _Scripted()]
+    engine.run(players, stop_when=lambda: engine.state.phase is not Phase.PREPARE)
+    assert engine.state.player(0).hp_max == 4
+    assert JIE_GUANXING not in engine.state.player(0).granted_skills
+
+
+def _jie_guanxing_engine(*, seats: int, deck=None):
+    """座位 0 = 界姜维（**已觉醒**：观星直接授予），自己的准备阶段。"""
+    specs = [SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD)] + [
+        SeatSpec() for _ in range(seats - 1)
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=specs,
+        deck=deck if deck is not None else deck_excluding(PACK),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=seats),
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert engine.grant_skill(0, JIE_GUANXING) is True
+    return engine
+
+
+def test_jie_jiangwei_guanxing_watches_five_at_four_alive() -> None:
+    """界观星：存活 4 人 ⇒ 看五张（标的姜维同局面只看 min(4,5)=4 张）。"""
+    engine = _jie_guanxing_engine(seats=4)
+    driver = _ArrangeDriver(order=(0, 1, 2, 3, 4), split=5, skill_id=JIE_GUANXING)
+    players = [_Scripted(driver.respond)] + [_Scripted() for _ in range(3)]
+    _drive(engine, players, lambda e: e.state.phase is not Phase.PREPARE)
+    assert driver.arrange_query is not None
+    assert len(driver.arrange_query.revealed) == 5
+
+
+def test_jie_jiangwei_guanxing_watches_three_when_fewer_than_four_are_alive() -> None:
+    """存活 3 人（4 人档里死 1 个）⇒ 看三张。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_JIANGWEI, identity=Identity.LORD),
+            SeatSpec(),
+            SeatSpec(),
+            SeatSpec(alive=False),
+        ],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert engine.grant_skill(0, JIE_GUANXING) is True
+    driver = _ArrangeDriver(order=(0, 1, 2), split=3, skill_id=JIE_GUANXING)
+    players = [_Scripted(driver.respond)] + [_Scripted() for _ in range(3)]
+    _drive(engine, players, lambda e: e.state.phase is not Phase.PREPARE)
+    assert driver.arrange_query is not None
+    assert len(driver.arrange_query.revealed) == 3
+
+
+def test_jie_jiangwei_guanxing_all_bottom_offers_a_second_look_at_the_finish_phase() -> None:
+    """全部置底 ⇒ 结束阶段再问一次（位段按**本实例 id** 记 —— 界姜维没有界诸葛亮的实例）。"""
+    engine = _jie_guanxing_engine(seats=4)
+    driver = _ArrangeDriver(order=(0, 1, 2, 3, 4), split=0, skill_id=JIE_GUANXING)
+    players = [_Scripted(driver.respond)] + [_Scripted() for _ in range(3)]
+    _drive(engine, players, lambda e: len(driver.activation_queries) >= 2)
+    assert [query.timing for query in driver.activation_queries[:2]] == [
+        Timing.PHASE_PREPARE,
+        Timing.PHASE_FINISH,
+    ], "第二次观星挂在结束阶段（id 参数化生效）"
+
+
+def test_jie_jiangwei_guanxing_does_not_offer_the_second_look_when_a_card_stays_on_top() -> None:
+    engine = _jie_guanxing_engine(seats=4)
+    driver = _ArrangeDriver(order=(0, 1, 2, 3, 4), split=1, skill_id=JIE_GUANXING)
+    players = [_Scripted(driver.respond)] + [_Scripted() for _ in range(3)]
+    _drive(engine, players, lambda e: ran_timing(e, Timing.TURN_AFTER_END))
+    assert len(driver.activation_queries) == 1, "有一张留顶 ⇒ 结束阶段不再问"
+
+
+def test_jie_jiangwei_guanxing_declining_the_prepare_look_offers_no_second_look() -> None:
+    engine = _jie_guanxing_engine(seats=4)
+    driver = _ArrangeDriver(activate=False, skill_id=JIE_GUANXING)
+    players = [_Scripted(driver.respond)] + [_Scripted() for _ in range(3)]
+    _drive(engine, players, lambda e: ran_timing(e, Timing.TURN_AFTER_END))
+    assert driver.activation_queries, "非锁定技：先问「是否发动」"
+    assert driver.arrange_query is None, "放弃 ⇒ 不开排列询问"
+
+
+def test_jie_jiangwei_guanxing_is_absent_before_awakening() -> None:
+    """未觉醒（武将牌上没有 ☆【观星】的实例）⇒ 准备阶段不问。"""
+    keep = cards_of_type(PACK, "dodge")[-1]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=JIE_JIANGWEI, hand=(keep,), identity=Identity.LORD), SeatSpec()],
+        deck=deck_excluding(PACK, keep),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [_Scripted(), _Scripted()]
+    engine.run(players, stop_when=lambda: engine.state.phase is not Phase.PREPARE)
+    assert not [
+        query
+        for query in players[0].queries
+        if query.kind == QueryKind.SKILL_ACTIVATION
+        and query.skill_id == JIE_GUANXING
+    ]

@@ -113,7 +113,7 @@ from sgs.effects import (
 from sgs.state import FrameKind, MoveReason, SelectionSpec, Zone, ZoneRef
 from sgs.timing import Timing
 
-from .arrange import JIANGWEI_GUANXING
+from .arrange import JIANGWEI_GUANXING, JIE_JIANGWEI_GUANXING
 from .awakening import awakening_skill_verdict
 from .catalog import (
     MATCH_ACTOR_KEY,
@@ -147,6 +147,19 @@ __all__ = [
     "DUANCHANG_REQUIREMENT",
     "HUNZI_FLOW",
     "HUNZI_REQUIREMENT",
+    "JIE_BANGE",
+    "JIE_BANGE_FLOW",
+    "JIE_BANGE_REQUIREMENT",
+    "JIE_CAIWENJI",
+    "JIE_DUANCHANG",
+    "JIE_DENGAI",
+    "JIE_DENGAI_JIXI",
+    "JIE_DENGAI_TUNTIAN",
+    "JIE_DENGAI_ZAOXIAN",
+    "JIE_JIANGWEI",
+    "JIE_JIANGWEI_ZHIZHI",
+    "JIE_TUNTIAN_REQUIREMENT",
+    "JIE_ZHIZHI_REQUIREMENT",
     "JIE_HUNZI_REQUIREMENT",
     "JIE_SUNCE",
     "JIE_SUNCE_HUNZI",
@@ -181,6 +194,18 @@ JIANGWEI = "jiangwei"
 JIANGWEI_ZHIZHI = hero_skill_id(JIANGWEI, "zhiji")
 """【志继】的全限定技能 id。"""
 
+JIE_JIANGWEI = "jie_jiangwei"
+"""界限突破-山包·界姜维的武将 id（数据表 ``heroes.jie.json``；jie-shan-batch 票 03）。"""
+
+JIE_JIANGWEI_ZHIZHI = hero_skill_id(JIE_JIANGWEI, "zhiji")
+"""界姜维【志继】的全限定技能 id。"""
+
+JIE_ZHIZHI_REQUIREMENT = (
+    "觉醒技，准备阶段，若你没有手牌，你选择一项：1.回复1点体力；2.摸两张牌。"
+    "若如此做，你减1点体力上限，获得技能“观星”"
+)
+"""界【志继】的牌面逐字（素材盘 `界限突破-山包/界姜维/技能.txt` L15）。"""
+
 ZHIZHI_RECOVER = "zhiji:recover_one"
 ZHIZHI_DRAW = "zhiji:draw_two"
 """【志继】的两项（牌面次序：1 回复1点体力；2 摸两张牌）。
@@ -208,21 +233,41 @@ _ZHIZHI_GRANTED = "zhiji_granted"
 _ZHIZHI_CHOICE = "zhiji:choice"
 """选项询问的 ``skill_id``（= ``ask_option`` 的分桶键；``OPTION_LABELS`` 按它配文案）。"""
 
+_ZHIZHI_SKILL_KEY = "zhiji_skill"
+"""帧私有：这一趟【志继】跑的是哪一版（演出与授予表按它取；jie-shan-batch 票 03）。"""
 
-def _zhiji_condition(host: Any, frame: Any) -> bool:
-    """【志继】的条件：**自己的**准备阶段 ∧ 没有手牌（觉醒技两段判定）。
+
+def _zhiji_condition_for(skill_id: str):
+    """【志继】的条件（按技能 id 现建闭包：标 / 界两版各一条；jie-shan-batch 票 03）。
 
     **时机**由 :func:`~sgs.skills.awakening.awakening_skill_verdict` 恒判（阶段体帧的
     ``source`` = 当前回合角色 ⇒ "自己的准备阶段"）；**条件**（手牌为空）可被【辉逝】视为
     满足。任一半不成立就整条不触发——没有"只减上限 / 只给技能"的部分效果。
+
+    条件在**候选收集期**求值，那时派发环还没把 ``running_skill`` 写进帧 ⇒ 技能 id 必须
+    烘进闭包（先例 = 界孙策的 `_hunzi_condition_for`）。
     """
-    verdict = awakening_skill_verdict(host, frame, JIANGWEI_ZHIZHI)
-    if verdict is not None:
-        return verdict
-    owner = frame.data.get(MATCH_OWNER_KEY)
-    if owner is None:
-        return False
-    return not host.state.player(int(owner)).hand
+
+    def condition(host: Any, frame: Any) -> bool:
+        verdict = awakening_skill_verdict(host, frame, skill_id)
+        if verdict is not None:
+            return verdict
+        owner = frame.data.get(MATCH_OWNER_KEY)
+        if owner is None:
+            return False
+        return not host.state.player(int(owner)).hand
+
+    return condition
+
+
+_zhiji_condition = _zhiji_condition_for(JIANGWEI_ZHIZHI)
+"""标版【志继】的条件（保留旧名；界版用 :func:`_zhiji_condition_for`）。"""
+
+_ZHIZHI_GRANTS: dict[str, str] = {
+    JIANGWEI_ZHIZHI: JIANGWEI_GUANXING,
+    JIE_JIANGWEI_ZHIZHI: JIE_JIANGWEI_GUANXING,
+}
+"""觉醒成功时授予的 ☆ 技能，按技能 id 查表（界版授予界版【观星】）。"""
 
 
 def _zhiji_effect(host: Any, frame: Any, answers: Any) -> Any:
@@ -241,11 +286,15 @@ def _zhiji_effect(host: Any, frame: Any, answers: Any) -> Any:
     """
     del answers  # 零步流水线：选项由这里手写询问
     owner = int(frame.data["skill_owner"])
+    skill_id = frame.data.get(_ZHIZHI_SKILL_KEY)
+    if skill_id is None:
+        skill_id = _running_skill(frame, JIANGWEI_ZHIZHI)
+        frame.data[_ZHIZHI_SKILL_KEY] = skill_id
     if not frame.data.get(_ZHIZHI_ANNOUNCED):
         frame.data[_ZHIZHI_ANNOUNCED] = True
         announce = getattr(host, "announce_skill", None)
         if announce is not None:
-            announce(owner, JIANGWEI_ZHIZHI)
+            announce(owner, skill_id)
     answer = host.ask_option(
         frame,
         owner,
@@ -287,7 +336,8 @@ def _zhiji_effect(host: Any, frame: Any, answers: Any) -> Any:
         return None  # 减死即收尾（规则 4.18）：不再授予
     if not frame.data.get(_ZHIZHI_GRANTED):
         frame.data[_ZHIZHI_GRANTED] = True
-        host.grant_skill(owner, JIANGWEI_GUANXING, frame=frame)
+        granted = _ZHIZHI_GRANTS.get(skill_id, JIANGWEI_GUANXING)
+        host.grant_skill(owner, granted, frame=frame)
     return None
 
 
@@ -299,10 +349,13 @@ ZHIZHI_FLOW = SkillFlow(name="zhiji", steps=(), effect=_zhiji_effect)
 """
 
 
-def _zhiji_definition() -> SkillDef:
-    """【志继】的声明（觉醒技：条件满足时强制发动，不问"是否发动"）。"""
+def _zhiji_definition(skill_id: str, requirement: str) -> SkillDef:
+    """【志继】的声明（觉醒技：条件满足时强制发动，不问"是否发动"）。
+
+    ``skill_id`` / ``requirement`` 参数化给界版共用段机（jie-shan-batch 票 03）。
+    """
     return SkillDef(
-        skill_id=JIANGWEI_ZHIZHI,
+        skill_id=skill_id,
         locked=False,
         carrier=CarrierKind.HERO,
         # 觉醒技：满足条件时**强制**发动（派发环按 `skill_type` 判，不并进 `locked`）。
@@ -311,13 +364,10 @@ def _zhiji_definition() -> SkillDef:
             Hook(
                 Timing.PHASE_PREPARE,
                 flow=ZHIZHI_FLOW,
-                condition=_zhiji_condition,
+                condition=_zhiji_condition_for(skill_id),
             ),
         ),
-        requirement=(
-            "觉醒技，准备阶段，若你没有手牌，你选择一项：1.回复1点体力；2.摸两张牌。"
-            "若如此做，你减少1点体力上限，然后你获得技能“观星”"
-        ),
+        requirement=requirement,
         step_requirements={
             "choice": "选择一项：1.回复1点体力；2.摸两张牌",
         },
@@ -1069,6 +1119,28 @@ BANGE_REQUIREMENT = (
 DUANCHANG_REQUIREMENT = "锁定技，当你死亡时，杀死你的角色失去所有武将技能"
 """【断肠】的牌面逐字（``requirement`` 槽位）。"""
 
+# ---- 界限突破-山包·界蔡文姬（jie-shan-batch 票 01；用户 2026-12-15 签「同意」）----
+# 【悲歌】= B 档小改（源 `hero.caiwenji.bange`）：♥ 回复量 1 → **X（= 此次伤害的最终伤害值）**、
+# ♦ 摸牌 2 → **3**，其余逐字同源；【断肠】= C 档同文对（源 `hero.caiwenji.duanchang`）。
+# 标 / 界两条【悲歌】能**在同一伤害帧里各触发一次**（任一条「一名角色」的受伤都问）
+# ⇒ 帧私有游标、流水线名与 ♣ 的手写询问位置都按版本隔离（只换全限定 id 不够）。
+
+JIE_CAIWENJI = "jie_caiwenji"
+"""界限突破-山包·界蔡文姬的武将 id（数据表 ``heroes.jie.json``）。"""
+
+JIE_BANGE = hero_skill_id(JIE_CAIWENJI, "bange")
+"""界蔡文姬【悲歌】的全限定技能 id。"""
+
+JIE_DUANCHANG = hero_skill_id(JIE_CAIWENJI, "duanchang")
+"""界蔡文姬【断肠】的全限定技能 id（也是界版「断肠」标签的 ``source_skill_id``）。"""
+
+JIE_BANGE_REQUIREMENT = (
+    "当一名角色受到【杀】造成的伤害后，你可以弃置一张牌，令其进行一次判定，若结果为："
+    "♥️，其回复X点体力（X为此次伤害的伤害值）；♦️，其摸三张牌；♣️，伤害来源弃置两张牌；"
+    "♠️，伤害来源翻面"
+)
+"""界【悲歌】的牌面逐字（素材盘 `界限突破-山包/界蔡文姬/技能.txt` L12）。"""
+
 _BANGE_STEP_REQUIREMENTS: dict[str, str] = {
     # 成本步：第一步是选**自己的**牌 ⇒ 键恒为 ``card``（投影对 SELECT_CARDS 的既有读法）。
     "card": "弃置一张牌",
@@ -1110,6 +1182,28 @@ _BANGE_DISCARD_COUNT = 2
 _BANGE_DRAW_COUNT = 2
 """♦ 分支的摸牌张数（牌面「两张」）。"""
 
+_JIE_BANGE_DRAW_COUNT = 3
+"""界【悲歌】♦ 分支的摸牌张数（牌面「三张」）。"""
+
+_BANGE_X_KEY = "bange_x"
+"""帧私有：界【悲歌】♥ 段的 X（**首次进入效果时定格**的此次伤害值，重入不重算）。"""
+
+_ASK_JIE_BANGE_DISCARD = "hero.jie_caiwenji.bange.discard"
+"""界【悲歌】♣ 分支的手写询问位置（`tests/test_ask_points.py` 要求逐处唯一）。"""
+
+_JIE_BANGE_DISCARD_STEP = f"{JIE_BANGE}:discard"
+"""界【悲歌】♣ 那一问的 ``skill_id``（投影按冒号后那段查 ``step_requirements['discard']``）。"""
+
+
+def _bange_skill_id(frame: Any) -> str:
+    """这一趟【悲歌】跑的是标版还是界版（被动钩子帧只有 ``running_skill``）。"""
+    return str(frame.data.get(RUNNING_SKILL_KEY) or BANGE)
+
+
+def _bange_key(skill_id: str, key: str) -> str:
+    """帧私有键按版本隔离：标 / 界两条【悲歌】能在同一伤害帧里各跑一次。"""
+    return f"jie_{key}" if skill_id == JIE_BANGE else key
+
 
 def _bange_source(state: Any, frame: Any) -> int | None:
     """这次伤害的**来源**座位；无来源 / 已阵亡 ⇒ ``None``（♣♠ 两段整段不发生）。"""
@@ -1147,20 +1241,31 @@ def _bange_condition(host: Any, frame: Any) -> bool:
 def _bange_effect(host: Any, frame: Any, answers: Any) -> Any:
     """提交点：弃成本牌 → 判定 → 四花色四结局。
 
+    **标 / 界共用**这一份段机（按帧上的 ``running_skill`` 分版本，jie-shan-batch 票 01）：
+    界版差异只有三处——帧私有键加 ``jie_`` 前缀（标 / 界两条【悲歌】能在同一伤害帧里各跑
+    一次，游标不能串）、♥ 回复量 = **此次伤害的最终伤害值**（``frame.data["amount"]``，
+    账本 L1406 / L1514 / L2364）、♦ 摸三张。X 首次进入效果时**定格**进帧私有键。
+
     四段各一个帧私有游标（成本 / 判定 / 花色 / 收尾）：弃牌会内联派发「失去牌后」、
     判定压 JUDGE 子帧、♣ 的弃置也会挂起，重入既不重做也不漏做（G7）。
     ♣ 的选牌步在**收尾游标之前**：``ask_selection`` 的答案靠帧内缓存续跑，先落收尾位会把
     重入时该领的那份答案跳过。
     """
     state = host.state
+    skill_id = _bange_skill_id(frame)
+    paid_key = _bange_key(skill_id, _BANGE_PAID_KEY)
+    judged_key = _bange_key(skill_id, _BANGE_JUDGED_KEY)
+    suit_key = _bange_key(skill_id, _BANGE_SUIT_KEY)
+    done_key = _bange_key(skill_id, _BANGE_DONE_KEY)
+    announced_key = _bange_key(skill_id, _BANGE_ANNOUNCED_KEY)
     owner = int(frame.data.get("skill_owner", frame.data[MATCH_OWNER_KEY]))
     victim = int(frame.data.get("target", owner))
-    if not frame.data.get(_BANGE_PAID_KEY):
+    if not frame.data.get(paid_key):
         picked = tuple(int(card_id) for card_id in answers.get("card", ()))
         if not picked:
             # 防御分支：``optional=False`` 时引擎不会给空答案；直接调用方硬塞空元组时收尾。
             return None
-        frame.data[_BANGE_PAID_KEY] = True
+        frame.data[paid_key] = True
         control = host.move_in_frame(
             frame,
             state.refs(picked),
@@ -1171,36 +1276,41 @@ def _bange_effect(host: Any, frame: Any, answers: Any) -> Any:
         )
         if control == "stay":
             return "stay"
-    if not frame.data.get(_BANGE_JUDGED_KEY):
-        frame.data[_BANGE_JUDGED_KEY] = True
-        host.open_skill_judgment(frame, victim, BANGE)
+    if not frame.data.get(judged_key):
+        frame.data[judged_key] = True
+        host.open_skill_judgment(frame, victim, skill_id)
         return "stay"
     if judgment_terminated(frame):
         # 判定被【讨乱】一类终止（皇甫嵩票 02）：结果不生效 ⇒ 四花色一段都不结算。
-        frame.data[_BANGE_DONE_KEY] = True
+        frame.data[done_key] = True
         return None
-    if _BANGE_SUIT_KEY not in frame.data:
+    if suit_key not in frame.data:
         judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
         # 同帧的布尔结果只有本技能读（判定是刚开的、没有别人写），取完即弹。
         frame.data.pop("skill_result", None)
-        frame.data[_BANGE_SUIT_KEY] = None if judge_card is None else judge_card.suit
-    if frame.data.get(_BANGE_DONE_KEY):
+        frame.data[suit_key] = None if judge_card is None else judge_card.suit
+    if frame.data.get(done_key):
         return None
-    suit = frame.data[_BANGE_SUIT_KEY]
-    if not frame.data.get(_BANGE_ANNOUNCED_KEY):
+    suit = frame.data[suit_key]
+    if not frame.data.get(announced_key):
         # **判定之后的演出**（用户 2026-12-19 窗口裁定："为悲歌判定后执行效果时，增加演出
         # （语音 + 墨字）"）：公告点在"效果真的开跑"那一刻，不是"是否发动"那一次。
         # 只有一条帧内游标 ⇒ 挂起续跑（♣ 的选牌 / ♦ 的摸牌 / 子帧）不重飘；判定被终止的
         # 那一支在上面就返回了，故**不公告**（效果没执行）。它只写帧外缓冲
         # （`Engine.skill_activations`，墨字 + 语音由接入层读），不进记录流、不消耗随机数。
-        frame.data[_BANGE_ANNOUNCED_KEY] = True
-        host.announce_skill(owner, BANGE)
+        frame.data[announced_key] = True
+        host.announce_skill(owner, skill_id)
     if suit == Suit.CLUB.value:
-        return _bange_club(host, frame)
-    frame.data[_BANGE_DONE_KEY] = True
+        return _bange_club(host, frame, skill_id=skill_id)
+    frame.data[done_key] = True
     if suit == Suit.HEART.value:
         if state.player(victim).alive:
             # 满体力时回复 0 点，仍算结算过（张数 / 点数由帧夹住）。
+            x_key = _bange_key(skill_id, _BANGE_X_KEY)
+            if x_key not in frame.data:
+                # 界版：X = 此次伤害的**最终**伤害值（过 DAMAGE_TAKE_AMOUNT / DAMAGE_CAP；
+                # 护甲吸收仍算全额）。首次进入效果时定格，重入不重算。
+                frame.data[x_key] = max(0, int(frame.data.get("amount", 0)))
             host.push_frame(
                 FrameKind.RECOVER,
                 {
@@ -1208,15 +1318,16 @@ def _bange_effect(host: Any, frame: Any, answers: Any) -> Any:
                     "targets": (victim,),
                     "card": None,
                     "use_timing": frame.data.get("use_timing"),
-                    "amount": 1,
+                    "amount": int(frame.data[x_key]) if skill_id == JIE_BANGE else 1,
                 },
                 timing=Timing.RECOVER_VALUE,
             )
         return None
     if suit == Suit.DIAMOND.value:
         if state.player(victim).alive:
+            draw = _JIE_BANGE_DRAW_COUNT if skill_id == JIE_BANGE else _BANGE_DRAW_COUNT
             # 两堆皆空 ⇒ 平局（既有口径），由引擎自己收口。
-            if host.draw_for_hand(frame, victim, _BANGE_DRAW_COUNT) == "stay":
+            if host.draw_for_hand(frame, victim, draw) == "stay":
                 return "stay"
         return None
     if suit == Suit.SPADE.value:
@@ -1228,23 +1339,49 @@ def _bange_effect(host: Any, frame: Any, answers: Any) -> Any:
     return None
 
 
-def _bange_club(host: Any, frame: Any) -> Any:
-    """♣ 分支：伤害来源**由自己选**弃置两张牌（手牌 + 装备区；不足则弃光）。"""
+def _bange_club(host: Any, frame: Any, *, skill_id: str) -> Any:
+    """♣ 分支的入口（标 / 界各一枚询问位置常量；选牌体是下面那个转发 helper）。"""
+    done_key = _bange_key(skill_id, _BANGE_DONE_KEY)
+    if skill_id == JIE_BANGE:
+        return _bange_club_pick(
+            host,
+            frame,
+            done_key=done_key,
+            ask_owner=_ASK_JIE_BANGE_DISCARD,
+            skill_id_text=_JIE_BANGE_DISCARD_STEP,
+        )
+    return _bange_club_pick(
+        host,
+        frame,
+        done_key=done_key,
+        ask_owner=_ASK_BANGE_DISCARD,
+        skill_id_text=_BANGE_DISCARD_STEP,
+    )
+
+
+def _bange_club_pick(
+    host: Any, frame: Any, *, done_key: str, ask_owner: str, skill_id_text: str
+) -> Any:
+    """♣ 分支：伤害来源**由自己选**弃置两张牌（手牌 + 装备区；不足则弃光）。
+
+    ``ask_owner`` = 询问位置常量（转发形参，`tests/test_ask_points.py` 的唯一约定）；
+    ``skill_id_text`` = 这一问的 ``skill_id``（投影按冒号后那段查 ``step_requirements``）。
+    """
     state = host.state
     source = _bange_source(state, frame)
     if source is None:
         # 无来源 / 来源在结算中已死 ⇒ 该段整段不发生（不发空询问）。
-        frame.data[_BANGE_DONE_KEY] = True
+        frame.data[done_key] = True
         return None
     player = state.player(source)
     available = len(player.hand) + len(player.equip)
     if available <= 0:
-        frame.data[_BANGE_DONE_KEY] = True
+        frame.data[done_key] = True
         return None
     count = min(_BANGE_DISCARD_COUNT, available)
     picked = host.ask_selection(
         frame,
-        owner=_ASK_BANGE_DISCARD,
+        owner=ask_owner,
         key="bange:source_discard",
         actor=source,
         timing=Timing.DAMAGE_AFTER_TAKE,
@@ -1261,11 +1398,11 @@ def _bange_club(host: Any, frame: Any) -> Any:
         ),
         # 提示区的问法读 `:discard` 那一步（「伤害来源弃置两张牌」）；漏了它投影会退回
         # SELECT_CARDS 的兜底键 `card` = 成本步的「弃置一张牌」（用户 2026-12-19 报障）。
-        skill_id=_BANGE_DISCARD_STEP,
+        skill_id=skill_id_text,
     )
     if host.suspended(picked):
         return "stay"
-    frame.data[_BANGE_DONE_KEY] = True
+    frame.data[done_key] = True
     if host.cancelled(picked) or not picked:
         return None
     control = host.move_in_frame(
@@ -1291,11 +1428,28 @@ BANGE_FLOW = SkillFlow(
 必须是**模块级具名常量**：`tests/test_ask_points.py` 只发现模块级 ``SkillFlow`` 实例。
 """
 
+JIE_BANGE_FLOW = SkillFlow(
+    name="jie_bange",
+    steps=(
+        PickCards(zones=(Zone.HAND, Zone.EQUIP), lo=1, hi=1, key="card", optional=False),
+    ),
+    effect=_bange_effect,
+)
+"""界【悲歌】的一步清单：与标版**同一步骤、同一 effect**，只多一枚**逐流程唯一**的名字。
 
-def _bange_definition() -> SkillDef:
-    """【悲歌】的声明（B 族：``DAMAGE_AFTER_TAKE`` 钩子 + 一步清单；``preactivated`` 让成本步进清单）。"""
+名字必须另起：标 / 界两条【悲歌】能在**同一伤害帧**里各触发一次（任一角色挨【杀】都问），
+而步骤的询问位置是 ``(flow.name, index)``、答案按 ``(owner, key)`` 帧内缓存 —— 共用
+``"bange"`` 会让后一条读回前一条已用掉的成本牌。
+"""
+
+
+def _bange_definition(skill_id: str, requirement: str, flow: SkillFlow) -> SkillDef:
+    """【悲歌】的声明（B 族：``DAMAGE_AFTER_TAKE`` 钩子 + 一步清单；``preactivated`` 让成本步进清单）。
+
+    ``skill_id`` / ``requirement`` / ``flow`` 参数化给界版共用段机（jie-shan-batch 票 01）。
+    """
     return SkillDef(
-        skill_id=BANGE,
+        skill_id=skill_id,
         locked=False,
         carrier=CarrierKind.HERO,
         skill_type=SkillType.NORMAL,
@@ -1303,10 +1457,10 @@ def _bange_definition() -> SkillDef:
             Hook(
                 Timing.DAMAGE_AFTER_TAKE,
                 condition=_bange_condition,
-                flow=BANGE_FLOW,
+                flow=flow,
             ),
         ),
-        requirement=BANGE_REQUIREMENT,
+        requirement=requirement,
         step_requirements=_BANGE_STEP_REQUIREMENTS,
         preactivated=True,
     )
@@ -1375,14 +1529,15 @@ def _duanchang(host: Any, frame: Any) -> Any:
     """
     state = host.state
     killer = int(frame.data["killer"])
-    for skill_id in _duanchang_skill_ids(state, killer):
-        host.lose_skill(killer, skill_id, frame=frame)
+    skill_id = str(frame.data.get(RUNNING_SKILL_KEY) or DUANCHANG)
+    for skill_id_lost in _duanchang_skill_ids(state, killer):
+        host.lose_skill(killer, skill_id_lost, frame=frame)
     host.add_marker(
         frame,
         killer,
         name=DUANCHANG_MARKER,
         source_seat=killer,
-        source_skill_id=DUANCHANG,
+        source_skill_id=skill_id,
         count=1,
         max_count=1,
         description=DUANCHANG_MARKER_DESCRIPTION,
@@ -1390,15 +1545,18 @@ def _duanchang(host: Any, frame: Any) -> Any:
     return None
 
 
-def _duanchang_definition() -> SkillDef:
+def _duanchang_definition(skill_id: str, requirement: str) -> SkillDef:
     """【断肠】的声明：锁定技 ⇒ 零询问、零步骤的**纯 handler**（样板 = 【武魂】②）。
 
     ``badge = BadgeKind.WINDOW``（用户 Q5）：座位标签「断肠」走既有的 ``hero_tags`` 通道
     （`tools/sgs_web/projection.py` 的 ``BADGE_PROVIDERS``，``ANY_SEAT`` 档）；无效果标记
     那一半是**引擎事实**（``marker_change`` + 座位的 marker 行），不经过这里。
+
+    标 / 界共用这一条声明工厂（jie-shan-batch 票 01）：差异只有全限定 id，标签的
+    ``source_skill_id`` 由 handler 按帧上的 ``running_skill`` 取（界版自己的 id）。
     """
     return SkillDef(
-        skill_id=DUANCHANG,
+        skill_id=skill_id,
         locked=True,
         carrier=CarrierKind.HERO,
         skill_type=SkillType.NORMAL,
@@ -1409,14 +1567,19 @@ def _duanchang_definition() -> SkillDef:
                 handler=_duanchang,
             ),
         ),
-        requirement=DUANCHANG_REQUIREMENT,
+        requirement=requirement,
         badge=BadgeKind.WINDOW,
     )
 
 
 def _caiwenji_skill_definitions() -> tuple[SkillDef, ...]:
-    """蔡文姬的两条技能声明（悲歌 / 断肠）。"""
-    return (_bange_definition(), _duanchang_definition())
+    """蔡文姬（标 / 界）的四条技能声明：悲歌 ×2 + 断肠 ×2（jie-shan-batch 票 01）。"""
+    return (
+        _bange_definition(BANGE, BANGE_REQUIREMENT, BANGE_FLOW),
+        _duanchang_definition(DUANCHANG, DUANCHANG_REQUIREMENT),
+        _bange_definition(JIE_BANGE, JIE_BANGE_REQUIREMENT, JIE_BANGE_FLOW),
+        _duanchang_definition(JIE_DUANCHANG, DUANCHANG_REQUIREMENT),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1476,23 +1639,65 @@ ZAOXIAN_REQUIREMENT = (
     "觉醒技，准备阶段，若“田”的数量不小于3，你减1点体力上限，然后获得技能“急袭”"
 )
 
+# ---- 界限突破-山包·界邓艾（jie-shan-batch 票 02；用户 2026-12-15 签「同意」）----
+# 【屯田】= B 档小改（源 `hero.dengai.tuntian`）：唯一行为差 = ♥ 分支从「判定牌进弃牌堆」
+#   改成**获得此判定牌**（进手牌，PUT；先例【天妒】）；其余逐条沿用源。
+# 【凿险】= B 档小改（源 `hero.dengai.zaoxian`）：牌面逐字同，**授予表换 `hero.jie_dengai.jixi`**。
+# ☆【急袭】= C 档同文对（源 `hero.dengai.jixi`）：同一段机，按 `skill_id` 映射读各自的「田」区。
+# 标 / 界两版「田」区键各自独立（`owner:hero.<武将>.tuntian`）⇒ 同局互不可见。
 
-def dengai_tian_zone_key(seat: int) -> str:
+JIE_DENGAI = "jie_dengai"
+"""界限突破-山包·界邓艾的武将 id（数据表 ``heroes.jie.json``）。"""
+
+JIE_DENGAI_TUNTIAN = hero_skill_id(JIE_DENGAI, "tuntian")
+"""界邓艾【屯田】的全限定技能 id（也是界版「田」区的区键实例段）。"""
+
+JIE_DENGAI_ZAOXIAN = hero_skill_id(JIE_DENGAI, "zaoxian")
+"""界邓艾【凿险】的全限定技能 id（觉醒技）。"""
+
+JIE_DENGAI_JIXI = hero_skill_id(JIE_DENGAI, "jixi")
+"""界邓艾 ☆【急袭】的全限定技能 id（由界凿险授予；声明住 ``active.py``）。"""
+
+JIE_TUNTIAN_REQUIREMENT = (
+    "当你于回合外失去牌时，你可以进行一次判定，若结果为♥️，则你获得此判定牌，否则你将此判定牌"
+    "置于你的武将牌上，称为“田”（你计算与其他角色的距离时减去“田”的数量）"
+)
+"""界【屯田】的牌面逐字（素材盘 `界限突破-山包/界邓艾/技能.txt` L13）。"""
+
+_TUNTIAN_SKILL_KEY = "tuntian_skill"
+"""帧私有：这一趟【屯田】跑的是哪一版（判定续跑帧会继承该格；`running_skill` 随派发返回还原）。"""
+
+_ZAOXIAN_SKILL_KEY = "zaoxian_skill"
+"""帧私有：这一趟【凿险】跑的是哪一版（授予表 / 演出按它取）。"""
+
+
+def _tuntian_key(skill_id: str, key: str) -> str:
+    """帧私有键按版本隔离（标 / 界两条【屯田】能在同一失去牌帧里各触发一次）。"""
+    return f"jie_{key}" if skill_id == JIE_DENGAI_TUNTIAN else key
+
+
+
+def dengai_tian_zone_key(seat: int, skill_id: str = DENGAI_TUNTIAN) -> str:
     """邓艾**自己**武将牌上那个「田」区的区键（`owner:屯田`）。
 
     区键的 `owner` = 放置技能实例的持有者（邓艾自己），宿主座位也是他（田只扣在自己身上）。
     取 :func:`~sgs.skills.catalog.hero_card_zone_key` 而不是自己拼字符串：区键形状是
     `place_on_hero_card` / `_drop_hero_zones_of_lost_skill` / 投影三处共用的同一份事实。
+
+    ``skill_id`` 缺省 = 标准【屯田】；界邓艾传 ``JIE_DENGAI_TUNTIAN``（两版「田」区各自独立，
+    jie-shan-batch 票 02）。
     """
-    return hero_card_zone_key(seat, DENGAI_TUNTIAN)
+    return hero_card_zone_key(seat, skill_id)
 
 
-def dengai_tian_ids(state: Any, seat: int) -> tuple[int, ...]:
+def dengai_tian_ids(
+    state: Any, seat: int, skill_id: str = DENGAI_TUNTIAN
+) -> tuple[int, ...]:
     """``seat`` 武将牌上「田」区的牌 id（没有区 / 区空 ⇒ 空元组）。
 
     **纯读**：不建区、不变状态。距离修饰器与急袭的候选面都读这一个口子（第三份实现就是漂移）。
     """
-    return state.hero_zone(seat, dengai_tian_zone_key(seat))
+    return state.hero_zone(seat, dengai_tian_zone_key(seat, skill_id))
 
 
 def _tuntian_condition(host: Any, frame: Any) -> bool:
@@ -1518,35 +1723,41 @@ def _tuntian_condition(host: Any, frame: Any) -> bool:
 
 
 def _tuntian_effect(host: Any, frame: Any, answers: Any) -> Any:
-    """提交点：判定 → 非♥ 置于武将牌上 / ♥ 进弃牌堆。
+    """提交点：判定 → 非♥ 置于武将牌上 / ♥ 进弃牌堆（界版：♥ **获得此判定牌**）。
 
     **判定牌留在处理区**（`keep_card=True`，框架 = 神郭嘉【慧识】）：声明了它就必须在收尾前
-    把牌搬出处理区，故 ♥ 那一支由本函数自己 ``move_in_frame(reason=JUDGE)``（判定帧那时已
-    出栈，`Engine.discard_judge_card` 够不着它）。
+    把牌搬出处理区，故 ♥ 那一支由本函数自己搬（判定帧那时已出栈，`Engine.discard_judge_card`
+    够不着它）：标版进弃牌堆，**界版进手牌（`move_in_frame(HAND, PUT)`，先例【天妒】）**。
 
     段游标先落、再压帧 / 再搬牌（§3.1 的重入纪律）：判定帧出栈、放置搬牌内联的钩子提问都会
-    重入本函数，已经做过的段不能再来一遍。
+    重入本函数，已经做过的段不能再来一遍。标 / 界共用这一份段机（按帧上的 ``running_skill``
+    分版本）：技能 id 首进时**定格**进帧私有（判定续跑帧会继承该格），游标键按版本隔离。
     """
     del answers
     state = host.state
     owner = int(frame.data["skill_owner"])
-    stage = frame.data.get(_TUNTIAN_STAGE)
+    skill_id = frame.data.get(_TUNTIAN_SKILL_KEY)
+    if skill_id is None:
+        skill_id = _running_skill(frame, DENGAI_TUNTIAN)
+        frame.data[_TUNTIAN_SKILL_KEY] = skill_id
+    stage_key = _tuntian_key(skill_id, _TUNTIAN_STAGE)
+    stage = frame.data.get(stage_key)
     if stage is None:
-        frame.data[_TUNTIAN_STAGE] = "judge"
-        host.open_skill_judgment(frame, owner, DENGAI_TUNTIAN, keep_card=True)
+        frame.data[stage_key] = "judge"
+        host.open_skill_judgment(frame, owner, skill_id, keep_card=True)
         return "stay"
     if stage != "judge":
         return None
     if judgment_terminated(frame):
         # 判定被【讨乱】一类终止：结果不生效 ⇒ 零田（终止判定牌的收尾由引擎 force 兜住）。
-        frame.data[_TUNTIAN_STAGE] = "done"
+        frame.data[stage_key] = "done"
         return None
     if SKILL_JUDGMENT_CARD_KEY not in frame.data:
         # **判定还在飞**：MOVE_AFTER 的续跑帧不在结算栈上，引擎"先把这一帧跑完"那条契约
         # 对它不成立（`_step` 里 `_flush_pending_move` 排在 `stack.step` **之前**）⇒ 判完
         # 之前会被重入一次。这里原地等一下，下一次 `_step` 把 JUDGE 帧推进一步。
         return "stay"
-    frame.data[_TUNTIAN_STAGE] = "done"
+    frame.data[stage_key] = "done"
     judge_card = frame.data.pop(SKILL_JUDGMENT_CARD_KEY, None)
     frame.data.pop("skill_result", None)  # 同帧的布尔结果只有本技能读，取完即弹
     if judge_card is None:
@@ -1555,6 +1766,17 @@ def _tuntian_effect(host: Any, frame: Any, answers: Any) -> Any:
         # 判定牌已被别人拿走（【天妒】一类）：这张牌不再由本技能搬。
         return None
     if judge_card.suit == Suit.HEART.value:
+        if skill_id == JIE_DENGAI_TUNTIAN:
+            # 界版：获得此判定牌（进手牌 = 获得，账本 L1271；先例 = 天妒 tiandu_handler）。
+            control = host.move_in_frame(
+                frame,
+                (judge_card,),
+                to_zone=ZoneRef(Zone.HAND, owner),
+                reason=MoveReason.PUT,
+                owner=owner,
+                actor=owner,
+            )
+            return "stay" if control == "stay" else None
         control = host.move_in_frame(
             frame,
             (judge_card,),
@@ -1567,7 +1789,7 @@ def _tuntian_effect(host: Any, frame: Any, answers: Any) -> Any:
     control = host.place_on_hero_card(
         frame,
         owner=owner,
-        skill_id=DENGAI_TUNTIAN,
+        skill_id=skill_id,
         holder=owner,
         cards=(judge_card,),
     )
@@ -1588,17 +1810,25 @@ def _tuntian_distance(state: Any, ctx: Any, current: Any) -> Any:
     主体侧才减（``ctx.owner != ctx.subject`` ⇒ 原样返回；修饰器链遍历全体存活实例，缺这一条
     会把别人算邓艾的距离也减掉）。**纯读**：只数武将牌上那个区的张数，不调
     :func:`~sgs.effects.distance`（会重入自己）。下限 1 由距离管道在链后夹住。
+
+    标 / 界共用（按 ``ctx.skill_id`` 取各自版本「田」区；jie-shan-batch 票 02）。
     """
     if ctx.owner != ctx.subject:
         return current
-    fields = len(dengai_tian_ids(state, int(ctx.owner)))
+    tuntian_id = (
+        JIE_DENGAI_TUNTIAN if ctx.skill_id == JIE_DENGAI_TUNTIAN else DENGAI_TUNTIAN
+    )
+    fields = len(dengai_tian_ids(state, int(ctx.owner), tuntian_id))
     return current if not fields else current - fields
 
 
-def _tuntian_definition() -> SkillDef:
-    """【屯田】的声明：非锁定触发技（问"是否发动"）+ 一条距离修饰器 + 放置类技能。"""
+def _tuntian_definition(skill_id: str, requirement: str) -> SkillDef:
+    """【屯田】的声明：非锁定触发技（问"是否发动"）+ 一条距离修饰器 + 放置类技能。
+
+    ``skill_id`` / ``requirement`` 参数化给界版共用段机（jie-shan-batch 票 02）。
+    """
     return SkillDef(
-        skill_id=DENGAI_TUNTIAN,
+        skill_id=skill_id,
         locked=False,
         carrier=CarrierKind.HERO,
         skill_type=SkillType.NORMAL,
@@ -1606,24 +1836,37 @@ def _tuntian_definition() -> SkillDef:
         places_on_hero_card=True,
         hooks=(Hook(Timing.MOVE_AFTER, flow=TUNTIAN_FLOW, condition=_tuntian_condition),),
         modifiers=(Modifier(ModifierPoint.DISTANCE, _tuntian_distance),),
-        requirement=TUNTIAN_REQUIREMENT,
+        requirement=requirement,
     )
 
 
-def _zaoxian_condition(host: Any, frame: Any) -> bool:
-    """【凿险】的条件：**自己的**准备阶段 ∧ 「田」不少于 3 张（觉醒技两段判定）。
+def _zaoxian_condition_for(skill_id: str):
+    """【凿险】的条件（按技能 id 现建闭包：标 / 界两版各一条）。
 
-    **时机**由 :func:`~sgs.skills.awakening.awakening_skill_verdict` 恒判（阶段体帧的
-    ``source`` = 当前回合角色 ⇒ "自己的准备阶段"）；**条件**（田 ≥ 3）可被【辉逝】视为满足。
-    任一半不成立就整条不触发——没有"只减上限 / 只给技能"的部分效果。
+    条件在**候选收集期**求值，那时派发环还没把 ``running_skill`` 写进帧 ⇒ 版本必须烘进
+    闭包（先例 = `_hunzi_condition_for`）。时机由 ``awakening_skill_verdict`` 恒判；
+    条件 = 自己那张武将牌上的「田」≥ 3（界版读界版的田区）。
     """
-    verdict = awakening_skill_verdict(host, frame, DENGAI_ZAOXIAN)
-    if verdict is not None:
-        return verdict
-    owner = frame.data.get(MATCH_OWNER_KEY)
-    if owner is None:
-        return False
-    return len(dengai_tian_ids(host.state, int(owner))) >= _ZAOXIAN_TIAN_MIN
+    tuntian_id = (
+        JIE_DENGAI_TUNTIAN if skill_id == JIE_DENGAI_ZAOXIAN else DENGAI_TUNTIAN
+    )
+
+    def condition(host: Any, frame: Any) -> bool:
+        verdict = awakening_skill_verdict(host, frame, skill_id)
+        if verdict is not None:
+            return verdict
+        owner = frame.data.get(MATCH_OWNER_KEY)
+        if owner is None:
+            return False
+        return (
+            len(dengai_tian_ids(host.state, int(owner), tuntian_id)) >= _ZAOXIAN_TIAN_MIN
+        )
+
+    return condition
+
+
+_zaoxian_condition = _zaoxian_condition_for(DENGAI_ZAOXIAN)
+"""标版【凿险】的条件（保留旧名：既有断言按它取；界版用 :func:`_zaoxian_condition_for`）。"""
 
 
 def _zaoxian_effect(host: Any, frame: Any, answers: Any) -> Any:
@@ -1633,14 +1876,20 @@ def _zaoxian_effect(host: Any, frame: Any, answers: Any) -> Any:
     强制段派发环默认不公告，这一句由效果自己念，位置在减上限之前）。
     **减死即收尾**（规则 4.18）：上限减到 0 ⇒ ``MAXLIFE`` 帧里直接死亡 ⇒ 不再授予。
     觉醒后**不失去自身**（只落 `_AWAKENED` 位，整局一次），故这里不 ``lose_skill``。
+
+    标 / 界共用（jie-shan-batch 票 02）：授予表按技能 id 查（界版授 `hero.jie_dengai.jixi`）。
     """
     del answers
     owner = int(frame.data["skill_owner"])
+    skill_id = frame.data.get(_ZAOXIAN_SKILL_KEY)
+    if skill_id is None:
+        skill_id = _running_skill(frame, DENGAI_ZAOXIAN)
+        frame.data[_ZAOXIAN_SKILL_KEY] = skill_id
     if not frame.data.get(_ZAOXIAN_ANNOUNCED):
         frame.data[_ZAOXIAN_ANNOUNCED] = True
         announce = getattr(host, "announce_skill", None)
         if announce is not None:
-            announce(owner, DENGAI_ZAOXIAN)
+            announce(owner, skill_id)
     if not frame.data.get(_ZAOXIAN_HP_MAX_DONE):
         frame.data[_ZAOXIAN_HP_MAX_DONE] = True  # 游标先落、再压帧（§3.1）
         if host.reduce_hp_max(frame, owner, 1) == "stay":
@@ -1649,7 +1898,10 @@ def _zaoxian_effect(host: Any, frame: Any, answers: Any) -> Any:
         return None  # 减死即收尾（规则 4.18）：不再授予
     if not frame.data.get(_ZAOXIAN_GRANTED):
         frame.data[_ZAOXIAN_GRANTED] = True
-        host.grant_skill(owner, DENGAI_JIXI, frame=frame)
+        granted = (
+            JIE_DENGAI_JIXI if skill_id == JIE_DENGAI_ZAOXIAN else DENGAI_JIXI
+        )
+        host.grant_skill(owner, granted, frame=frame)
     return None
 
 
@@ -1657,10 +1909,10 @@ ZAOXIAN_FLOW = SkillFlow(name="zaoxian", steps=(), effect=_zaoxian_effect)
 """【凿险】的零步流水线：演出 → 减上限 → 授予（"强制段跑步骤"今天零载体，与【志继】同形）。"""
 
 
-def _zaoxian_definition() -> SkillDef:
+def _zaoxian_definition(skill_id: str, requirement: str) -> SkillDef:
     """【凿险】的声明（觉醒技：条件满足时强制发动，不问"是否发动"）。"""
     return SkillDef(
-        skill_id=DENGAI_ZAOXIAN,
+        skill_id=skill_id,
         locked=False,
         carrier=CarrierKind.HERO,
         # 觉醒技：满足条件时**强制**发动（派发环按 `skill_type` 判，不并进 `locked`）。
@@ -1669,16 +1921,21 @@ def _zaoxian_definition() -> SkillDef:
             Hook(
                 Timing.PHASE_PREPARE,
                 flow=ZAOXIAN_FLOW,
-                condition=_zaoxian_condition,
+                condition=_zaoxian_condition_for(skill_id),
             ),
         ),
-        requirement=ZAOXIAN_REQUIREMENT,
+        requirement=requirement,
     )
 
 
 def _dengai_skill_definitions() -> tuple[SkillDef, ...]:
-    """邓艾住本模块的两条技能声明（屯田 / 凿险）；☆【急袭】的声明住 ``active.py``。"""
-    return (_tuntian_definition(), _zaoxian_definition())
+    """邓艾（标 / 界）的四条技能声明：屯田 ×2 + 凿险 ×2（☆【急袭】的声明住 ``active.py``）。"""
+    return (
+        _tuntian_definition(DENGAI_TUNTIAN, TUNTIAN_REQUIREMENT),
+        _zaoxian_definition(DENGAI_ZAOXIAN, ZAOXIAN_REQUIREMENT),
+        _tuntian_definition(JIE_DENGAI_TUNTIAN, JIE_TUNTIAN_REQUIREMENT),
+        _zaoxian_definition(JIE_DENGAI_ZAOXIAN, ZAOXIAN_REQUIREMENT),
+    )
 
 
 def shan_skill_definitions() -> tuple[SkillDef, ...]:
@@ -1692,7 +1949,12 @@ def shan_skill_definitions() -> tuple[SkillDef, ...]:
     邓艾的 ☆【急袭】是 A 族 ⇒ 声明住 ``active.py``，本模块只留 id 与「田」的读取口。
     """
     return (
-        _zhiji_definition(),
+        _zhiji_definition(
+            JIANGWEI_ZHIZHI,
+            "觉醒技，准备阶段，若你没有手牌，你选择一项：1.回复1点体力；2.摸两张牌。"
+            "若如此做，你减少1点体力上限，然后你获得技能“观星”",
+        ),
+        _zhiji_definition(JIE_JIANGWEI_ZHIZHI, JIE_ZHIZHI_REQUIREMENT),
         *_sunce_skill_definitions(),
         *_shen_zhaoyun_skill_definitions(),
         *_caiwenji_skill_definitions(),

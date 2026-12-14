@@ -300,6 +300,8 @@ def test_every_placement_skill_declares_the_three_facts():
         # shan-dengai 票 01：神话再临-山包·邓艾【屯田】的「田」（放自己武将牌上、永不自动
         # 归还（由 ☆【急袭】自己消费）、`extra_effect=True`：还带距离减免）。
         "hero.dengai.tuntian",
+        # jie-shan-batch 票 02：界邓艾【屯田】的「田」（同形；区键另起界版实例键）。
+        "hero.jie_dengai.tuntian",
     }
     for skill_id, decl in declared.items():
         definition = CATALOG[skill_id]

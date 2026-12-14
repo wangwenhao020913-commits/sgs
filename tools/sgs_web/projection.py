@@ -56,6 +56,7 @@ from sgs.skills import (
     JIE_CAOZHI_CHENGZHANG,
     DUANCHANG,
     DUANCHANG_MARKER,
+    JIE_DUANCHANG,
     JIJIANG_MOU,
     MOU_YIJUE,
     QIANCHONG,
@@ -2624,12 +2625,14 @@ def _qianchong_type_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "qianchong_type", "label": f"{label}：无次数距离限制"}
 
 
-def _duanchang_badge(state: Any, seat: int) -> dict[str, Any] | None:
+def _duanchang_badge_for(
+    skill_id: str,
+) -> Callable[[Any, int], dict[str, Any] | None]:
     """蔡文姬【断肠】的座位标签 「断肠」 = **击杀者**座位上的一枚常驻 chip
-    （shan-caiwenji 票 03；用户 Q4 / Q5 裁定）。
+    （shan-caiwenji 票 03；用户 Q4 / Q5 裁定；jie-shan-batch 票 01 起标 / 界各一份）。
 
     判据 = **引擎侧已经落下的标记事实**（``Player.markers`` 里 ``name ==「断肠」`` 且
-    ``source_skill_id`` = 断肠本人）：投影**只取不判**，不按技能 id 现算、也不重跑
+    ``source_skill_id`` = **本版**断肠 id）：投影**只取不判**，不按技能 id 现算、也不重跑
     "谁失去了什么"。标签是技能结算时贴上去的（``Engine.add_marker``，无 ``effect``），
     寿命由引擎的标记清理给——``source_seat`` 记的是**击杀者自己**，故它一直留到他阵亡。
 
@@ -2645,14 +2648,18 @@ def _duanchang_badge(state: Any, seat: int) -> dict[str, Any] | None:
     （``description`` = 标记上那句纯文本，悬浮说明用）；没有 ``parts``（布尔类标签没有要
     上色的段）。
     """
-    for marker in state.player(seat).markers:
-        if marker.name == DUANCHANG_MARKER and marker.source_skill_id == DUANCHANG:
-            return {
-                "tag": "duanchang",
-                "label": "断肠",
-                "description": marker.description or "",
-            }
-    return None
+
+    def builder(state: Any, seat: int) -> dict[str, Any] | None:
+        for marker in state.player(seat).markers:
+            if marker.name == DUANCHANG_MARKER and marker.source_skill_id == skill_id:
+                return {
+                    "tag": "duanchang",
+                    "label": "断肠",
+                    "description": marker.description or "",
+                }
+        return None
+
+    return builder
 
 
 def _shangjian_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -2879,7 +2886,10 @@ BADGE_PROVIDERS: Mapping[
         # **击杀者**座位上（技能的持有者蔡文姬已经阵亡）⇒ ``ANY_SEAT``，画不画由构造器读
         # 引擎侧的标记事实判。同一枚事实的**无效果标记**那一半走 marker 行（`markerRows`），
         # 两条通道并列显示。
-        DUANCHANG: ((BadgeScope.ANY_SEAT, _duanchang_badge),),
+        DUANCHANG: ((BadgeScope.ANY_SEAT, _duanchang_badge_for(DUANCHANG)),),
+        # jie-shan-batch 票 01：界蔡文姬【断肠】（C 档同文对）——标签画在击杀者座位上，
+        # 判据读的是界版自己的 ``source_skill_id``（两个 provider 各认各的标记）。
+        JIE_DUANCHANG: ((BadgeScope.ANY_SEAT, _duanchang_badge_for(JIE_DUANCHANG)),),
         # 魔·魔曹植（mo-caozhi 票 01 / FW04 / FW05）：四种标签。
         # ① 维清：N（记录张数 + 多牌预览）；② 维清：♣无限（本回合♣豁免）；
         # ③ 式微：X/7（累计进度，恒显含 0）；④ 幽思境（角色独立状态 ⇒ ANY_SEAT，

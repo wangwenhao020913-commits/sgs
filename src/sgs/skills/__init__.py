@@ -264,7 +264,7 @@ from .hero_sp12 import (
 # 标记事实**（``Player.markers`` 里那枚无效果的标记），标签的键与标记名都**必须**经本入口
 # 导出——`tools/sgs_web/` 不许深层导入引擎实现（`tests/test_dod_m4.py`）。先例 = 上面
 # `hero_sp12` 的那组公开读口。
-from .hero_shan import DUANCHANG, DUANCHANG_MARKER
+from .hero_shan import DUANCHANG, DUANCHANG_MARKER, JIE_DUANCHANG
 from .flow import (
     MATCH_SUBJECT_KEY,
     FREE_SPLIT,

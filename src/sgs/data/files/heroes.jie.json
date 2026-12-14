@@ -690,6 +690,89 @@
           "granted_by": "hunzi"
         }
       ]
+    },
+    {
+      "id": "jie_caiwenji",
+      "name": "界蔡文姬",
+      "true_name": "蔡文姬",
+      "kingdom": "qun",
+      "gender": "female",
+      "hp_max": 3,
+      "version": "jie-ol",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "bange",
+          "name": "悲歌",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "duanchang",
+          "name": "断肠",
+          "skill_type": "NORMAL"
+        }
+      ]
+    },
+    {
+      "id": "jie_dengai",
+      "name": "界邓艾",
+      "true_name": "邓艾",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "jie-ol",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "tuntian",
+          "name": "屯田",
+          "skill_type": "NORMAL",
+          "placement": {
+            "visibility": "public",
+            "return_timing": "never",
+            "extra_effect": true
+          }
+        },
+        {
+          "id": "zaoxian",
+          "name": "凿险",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "jixi",
+          "name": "急袭",
+          "skill_type": "NORMAL",
+          "granted_by": "zaoxian"
+        }
+      ]
+    },
+    {
+      "id": "jie_jiangwei",
+      "name": "界姜维",
+      "true_name": "姜维",
+      "kingdom": "shu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "jie-ol",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "taoxin",
+          "name": "挑衅",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhiji",
+          "name": "志继",
+          "skill_type": "AWAKENING"
+        },
+        {
+          "id": "guanxing",
+          "name": "观星",
+          "skill_type": "NORMAL",
+          "granted_by": "zhiji"
+        }
+      ]
     }
   ]
 }

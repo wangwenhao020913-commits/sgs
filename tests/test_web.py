@@ -881,7 +881,10 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # jie-huo-dianwei 票 02：界火包·界典韦移动版（真名「典韦」已在池）⇒ 165 → 166 / 109 不变。
     # sp8-luzhi 票 01：SP武将组8·鲁芝（新真名「鲁芝」）⇒ 166 → 167 / 109 → 110。
     # jie-huo-pangde 票 01：界火包·界庞德移动版（真名「庞德」已在池）⇒ 167 → 168 / 110 不变。
-    assert len(flat) == 175 and len(catalog) == 111, (
+    # jie-shan-batch 票 01：界蔡文姬（真名「蔡文姬」已在池）⇒ 175 → 176 / 111 不变；
+    # 票 02：界邓艾（真名「邓艾」已在池）⇒ 176 → 177 / 111 不变；
+    # 票 03：界姜维（真名「姜维」已在池）⇒ 177 → 178 / 111 不变。
+    assert len(flat) == 178 and len(catalog) == 111, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -1569,7 +1572,10 @@ def test_fallback_action_prefers_end_phase_in_the_play_phase() -> None:
     """出牌阶段有 ``EndPhase`` 时，兜底就是"结束阶段"而不是"用第一张牌"。"""
     from sgs.state import EndPhase
 
-    session = Session(seed=43, ai="random", timeout_seconds=None, **TWO_PLAYERS)
+    # jie-shan-batch 票 01：界蔡文姬进启用池（175 → 176）后种子 43 的第一问变成 SELECT_OPTION，
+    # 按同一判据（第一问 kind == PLAY_PHASE ∧ 有 EndPhase）从 1 起重扫 ⇒ 2；
+    # 票 02：界邓艾进池（176 → 177）后种子 2 变成 SKILL_ACTIVATION ⇒ 同一条判据重扫 ⇒ 3。
+    session = Session(seed=3, ai="random", timeout_seconds=None, **TWO_PLAYERS)
     pending = session.pending
     assert pending is not None
     assert pending.kind == "PLAY_PHASE"
@@ -2023,10 +2029,10 @@ def test_an_idle_poll_is_silent_until_the_deadline_answers_for_you() -> None:
 _LONG_BATCH_SESSION = {
     "player_count": 4,
     "ai": "random",
-    "seed": 2,
+    "seed": 4,
     "timeout_seconds": 10.0,
 }
-"""长批夹具：4 人 / random / 种子 2 的开局批 = 103 条记录（≥ 60），
+"""长批夹具：4 人 / random / 种子 4 的开局批 = 287 条记录（≥ 60），
 停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。
 
 **种子重钉（shanbao-sunce 票 01 / 02，名录改动）**：孙策 + 界孙策进启用池 ⇒ 固定种子的配将面
@@ -2040,7 +2046,11 @@ shanbao-jiangwei 票 01：神话再临-山包·姜维进启用池 ⇒ 固定种�
 
 shan-caiwenji 票 03：蔡文姬进启用池（山包追加）⇒ 同一盘夹具的配将又换了人，
 种子 20261021 的第一问不再是出牌阶段 ⇒ 按**同一条判据**从 1 起重扫，
-第一个命中 = **2**（103 条记录、`PLAY_PHASE` / 兜底 `EndPhase`）。"""
+第一个命中 = **2**（103 条记录、`PLAY_PHASE` / 兜底 `EndPhase`）。
+
+jie-shan-batch 票 01 / 02：界蔡文姬 / 界邓艾进启用池（175 → 177）⇒ 种子 2 的第一问变成
+`SKILL_ACTIVATION`（不再是出牌阶段）⇒ 按**同一条判据**从 1 起重扫，第一个命中 = **4**
+（287 条记录、`PLAY_PHASE` / 兜底 `EndPhase`）。"""
 
 
 def _long_batch_session(registry) -> tuple[object, dict]:
@@ -4978,7 +4988,9 @@ def test_every_skill_entry_carries_type_lock_and_availability() -> None:
     ``owner``（bug-batch 票 01 / R12）是那次收口新加的一格：清单按 `(owner, skill_id)`
     去重，条目必须说清"这是谁的实例"（跨座位授予的【黄天】与本人技能同列）。
     """
-    session = Session(seed=7, ai="heuristic", timeout_seconds=None, player_count=8)
+    # jie-shan-batch 票 03：界姜维进池（177 → 178）后种子 7 的发将面含「跨座位授予」的
+    # 技能（清单里出现别人的 owner）⇒ 按同一条判据从 1 起重扫、只换失效的那一颗 = 1。
+    session = Session(seed=1, ai="heuristic", timeout_seconds=None, player_count=8)
     for entry in build_skills(session, session.human_seat):
         assert set(entry) == {
             "skill_id",
@@ -11705,8 +11717,11 @@ def test_the_create_response_stops_at_the_end_of_game_start() -> None:
     # 人类询问上（停在了五谷暂停 / 还没轮到人），按同一条判据换种 ⇒ 13。
     # zhujun 票 01：朱儁进池 ⇒ 配将再变一次，种子 13 的下一份增量同样不再停在人类询问上；
     # 按**同一条判据**重扫 10–44（只换失效的那一颗，见上面那张换种记录）⇒ 14。
+    # jie-shan-batch 票 01：界蔡文姬进池 ⇒ 种子 14 的建局批里多出了 L0 的加体力上限 / 回复事件
+    #（某个游戏开始时的技能）⇒ 按同一条判据（建局响应 pending=None ∧ 最后一条时机 = GAME_START）
+    # 从 1 起重扫 ⇒ 1；票 02：界邓艾进池后种子 1 又失效 ⇒ 同一条判据重扫 ⇒ 2。
     session = registry.create(
-        {"player_count": 8, "ai": "heuristic", "seed": 14, "timeout_seconds": None}
+        {"player_count": 8, "ai": "heuristic", "seed": 2, "timeout_seconds": None}
     )
     body = registry.view(session, after=-1, logs_after=0)
 
@@ -14542,7 +14557,9 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】⇒ 377 → 378。
     # sp8-luzhi 票 01：鲁芝【清忠】/【卫境】⇒ 378 → 380。
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382。
-    assert len(expected_skills) == 400, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402；票 02：界邓艾三条 ⇒ 402 → 405；
+    # 票 03：界姜维三条 ⇒ 405 → 408。
+    assert len(expected_skills) == 408, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -15617,7 +15634,9 @@ def test_the_session_view_carries_incremental_narrative_by_the_record_cursor() -
     # 种子取 12 而不是 11：将池加入火包 OL 卧龙诸葛后，seed 11 把人位发给了「无名」，
     # 【天成】在**游戏开始时**就有一个选项询问 ⇒ 建局那一刻还没有任何 action 记录，
     # 叙事因此合法地为空。判据不放宽（"建局响应必须带叙事"），按仓纪律**重新选种**。
-    session = Session(seed=12, ai="random", timeout_seconds=None, player_count=4)
+    # jie-shan-batch 票 01：界蔡文姬进池 ⇒ 种子 12 的发将面又落到「游戏开始时就有询问」的将上
+    #（建局响应叙事为空）⇒ 按同一条判据从 1 起重扫 ⇒ 1（4 条叙事）。
+    session = Session(seed=1, ai="random", timeout_seconds=None, player_count=4)
     registry = GameRegistry(runs_dir="/tmp/unused")
     first = registry.view(session, after=-1, logs_after=0)
     assert first["narrative"], "建局响应必须带叙事"

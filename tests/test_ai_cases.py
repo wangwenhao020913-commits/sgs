@@ -6857,6 +6857,69 @@ def test_bange_ai_discards_a_card_for_someone_elses_slash_damage():
     assert action.picks == (dodge,), "成本牌由 AI 从清单里填"
 
 
+JIE_BANGE_SKILL = "hero.jie_caiwenji.bange"
+
+
+def test_jie_bange_ai_discards_a_card_for_someone_elses_slash_damage():
+    """jie-shan-batch 票 01：界蔡文姬【悲歌】（B 档：♥ 回复 X、♦ 摸三张）AI 同样该发动。
+
+    构造与标准【悲歌】那条逐项同形（换 ``hero="jie_caiwenji"`` / skill id）；判据 = AI 在
+    别人挨【杀】的那一问里选 ActivateSkill 并填成本牌（常量档 2.5 > Pass）。
+    """
+    from sgs.effects import DamageNature
+
+    dodge = cards_of_type(PACK, "dodge")[0]
+    slash = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero="jie_caiwenji", hp=3, hp_max=3, identity=Identity.LORD, hand=(dodge,)
+            ),
+            SeatSpec(identity=Identity.REBEL, hp=2, hp_max=4),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, dodge, slash),
+        processing=(slash,),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (1,),
+            "card": state.card(slash),
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 1,
+            "channel": state.card(slash),
+            "nature": DamageNature.NORMAL,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "这一问发给技能持有者"
+    assert query.skill_id == JIE_BANGE_SKILL
+
+    action = ai.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == JIE_BANGE_SKILL, (
+        f"有牌可弃 ⇒ AI 应当发动；实得 {action!r}"
+    )
+    assert action.picks == (dodge,), "成本牌由 AI 从清单里填"
+
+
 # ---------------------------------------------------------------------------
 # 神话再临-山包·邓艾（shan-dengai 票 01）：AI 在**回合外**失去牌时也要发动【屯田】，
 # 并且在出牌阶段把「田」当【顺手牵羊】用出去（`SKILL_VALUES` 的常量档都 > Pass）。
@@ -6955,6 +7018,143 @@ def test_jixi_ai_scores_a_field_as_a_positive_move():
     )
     scorer, why = SKILL_VALUES[JIXI_SKILL]
     assert scorer(query, activation, None) > 0, f"AI 给它正分（说明：{why}）"
+
+
+JIE_TUNTIAN_SKILL = "hero.jie_dengai.tuntian"
+JIE_JIXI_SKILL = "hero.jie_dengai.jixi"
+
+
+def test_jie_tuntian_ai_judges_when_it_loses_a_card_outside_its_turn():
+    """jie-shan-batch 票 02：界【屯田】（B 档：♥ 获得判定牌）AI 同样一律发动。"""
+    first = cards_of_type(PACK, "peach")[0]
+    second = cards_of_type(PACK, "peach")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_dengai", identity=Identity.LORD, hand=(first, second)),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, first, second),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.move_in_frame(
+        None,
+        state.refs((first,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+        actor=1,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0
+    assert query.skill_id == JIE_TUNTIAN_SKILL
+
+    action = ai.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == JIE_TUNTIAN_SKILL, (
+        f"无代价的判定 ⇒ AI 应当发动；实得 {action!r}"
+    )
+
+
+def test_jie_jixi_ai_scores_a_field_as_a_positive_move():
+    """jie-shan-batch 票 02：界【急袭】有语义条目且给正分（读界版自己的田区）。"""
+    from sgs.agents.heuristic import SKILL_VALUES
+
+    field = cards_of_type(PACK, "slash")[0]
+    victim_card = cards_of_type(PACK, "dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_dengai", identity=Identity.LORD),
+            SeatSpec(identity=Identity.REBEL, hand=(victim_card,)),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, victim_card),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.grant_skill(0, JIE_JIXI_SKILL)
+    engine.place_on_hero_card(
+        None, owner=0, skill_id=JIE_TUNTIAN_SKILL, holder=0, cards=state.refs((field,))
+    )
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.PLAY_PHASE
+        and any(
+            getattr(action, "skill_id", None) == JIE_JIXI_SKILL
+            for action in current.pending.legal_actions
+        ),
+    )
+    query = engine.pending
+    assert query is not None, "有田又有目标 ⇒ 出牌阶段的候选里有界【急袭】"
+    activation = next(
+        action
+        for action in query.legal_actions
+        if getattr(action, "skill_id", None) == JIE_JIXI_SKILL
+    )
+    scorer, why = SKILL_VALUES[JIE_JIXI_SKILL]
+    assert scorer(query, activation, None) > 0, f"AI 给它正分（说明：{why}）"
+
+
+def test_jie_jiangwei_ai_taoxin_can_pick_a_non_neighbour_enemy():
+    """jie-shan-batch 票 03：界姜维的目标池 = 任意其他角色 ⇒ AI 能选到**非邻座**的敌人。
+
+    座位 1 / 3 是盟友（距离 1）、座位 2 是反贼（距离 2，标版池 `(1, 3)` 选不到它）⇒
+    界版应当挑座位 2（`_HOSTILE_SEAT_STEPS` 的 `taoxin:` 前缀给敌我估值）。
+    """
+    dodges = cards_of_type(PACK, "dodge")
+    dodge, first, second = dodges[0], dodges[1], dodges[2]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jie_jiangwei", identity=Identity.LORD, hand=(dodge,)),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=(first, second, *deck_excluding(PACK, dodge, first, second)),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=23)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda running: running.pending is not None
+        and running.pending.kind == "PLAY_PHASE"
+        and running.pending.actor == 0,
+    )
+    query = engine.pending
+    manifest = (query.preactivations or {}).get("hero.jie_jiangwei.taoxin")
+    assert manifest, "有清单（座位池可渲染）"
+    options = manifest[0].pool[0].options
+    assert {"seat:1", "seat:2", "seat:3"} <= set(options), (
+        f"目标池 = 任意其他角色（含非邻座 2）：{options}"
+    )
+    action = HeuristicPlayer(ai_stream(23, 0)).respond(query)
+
+    assert isinstance(action, ActivateSkill), f"该点【挑衅】，实得 {action!r}"
+    assert action.skill_id == "hero.jie_jiangwei.taoxin"
+    assert tuple(action.choices or ()) and tuple(action.choices)[0] in options, (
+        f"AI 交出的座位要落在清单候选里：{action.choices!r}"
+    )
 
 
 # ---------------------------------------------------------------------------
