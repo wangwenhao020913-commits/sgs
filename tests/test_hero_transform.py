@@ -4133,6 +4133,49 @@ def test_a_conversion_with_a_product_step_keys_the_target_step_by_product(
     assert (*reversed(pair), "peach") in rows, "点选序自由 ⇒ 反向的一组也要有行"
 
 
+def test_a_fixed_target_product_manifest_keys_the_target_step_by_product(monkeypatch):
+    """固定目标窗口 + 多产物：目标步的行必须带**产物答案**（mo-realm 票 04）。
+
+    前端 `preactivationPoolRow` 拿**全部前序答案**（来源牌 + 产物）精确匹配 ``when``；
+    固定目标语境只按来源分行的行在选了产物之后永远命中不到 ⇒ ``options = null`` ⇒
+    座位一个都点不了（方天 × 鸷烈境② 的【武魔】路径实机卡死）。行按 (来源, 产物) 分列、
+    各自带自己的上限；没有产物步的固定目标清单逐字节不变（既有唯一目标 / 借刀用例）。
+    """
+    from sgs.skills import conversion_preactivations
+
+    skill_id = _install_filtered_basic_conversion(monkeypatch)
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(RED_SLASH,)), SeatSpec(), SeatSpec(), SeatSpec()],
+        deck=_deck_excluding(RED_SLASH),
+        turn_seat=0,
+    )
+    state.player(0).granted_skills.append(skill_id)
+    slash = transformed_card(state, (RED_SLASH,), "slash")
+    peach = transformed_card(state, (RED_SLASH,), "peach")
+    actions = [
+        UseCard(card=slash, targets=(1,), answers_seq=1),
+        UseCard(card=slash, targets=(1, 2, 3), answers_seq=1),
+        UseCard(card=peach, targets=(0,), answers_seq=1),
+    ]
+
+    steps = conversion_preactivations(state, 0, actions, fixed_target=True)[skill_id]
+
+    assert [step.name for step in steps] == ["card", "product", "seat"], (
+        f"两种产物 ⇒ 产物步；目标集不唯一 ⇒ 目标步仍在：{[s.name for s in steps]}"
+    )
+    seat = steps[2]
+    key = str(RED_SLASH)
+    rows = {tuple(row.when): row for row in seat.pool}
+    slash_row = rows[(key, "slash")]
+    assert slash_row.options == ("seat:1", "seat:2", "seat:3")
+    assert slash_row.max == 3, "【杀】那一行 1..3 个目标"
+    peach_row = rows[(key, "peach")]
+    assert peach_row.options == ("seat:0",)
+    assert peach_row.max == 1, "【桃】那一行仍按候选里的目标集（固定目标语境不省步）"
+    assert (seat.min, seat.max) == (1, 3)
+
+
 # ---------------------------------------------------------------------------
 # 声明面：转化 + 触发段落在**同一个 id**（jie-lin-batch 票 00 的框架加法）
 # ---------------------------------------------------------------------------

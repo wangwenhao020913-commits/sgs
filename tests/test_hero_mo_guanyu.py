@@ -2985,3 +2985,75 @@ def test_a_dead_seat_cannot_enter_a_realm() -> None:
     engine.state.player(0).alive = False
     assert engine.enter_realm(None, 0, MO_ZHELIE) is False
     assert engine.state.player(0).realm_id is None
+
+
+# ---------------------------------------------------------------------------
+# mo-realm 票 04：鸷烈境② × 武魔 × 方天 —— 转化清单的目标行带产物答案
+# ---------------------------------------------------------------------------
+
+
+def _stop_at_zhelie_window(engine: Engine) -> bool:
+    return (
+        engine.pending is not None
+        and str(engine.pending.kind) == "RESPOND"
+        and str(getattr(engine.pending, "cause", "")) == "WindowCause.ZHELIE"
+    )
+
+
+def test_the_zhelie_wumo_manifest_keys_its_target_rows_by_product_and_submits() -> None:
+    """mo-realm 票 04：固定目标窗口 + 多产物（武魔）——目标步的行按 (来源, 产物) 分列。
+
+    方天画戟 + 最后一张手牌：手牌那一源（武魔转化后仍是"最后一张手牌"）逐行 ``max=3``，
+    装备区的方天自己 ``max=1``。前端 `preactivationPoolRow` 拿**全部前序答案**（来源牌 +
+    产物）精确匹配 ``when``——只按来源分行的行永远命中不到 ⇒ 座位一个都点不了（实机「直接
+    卡死，没法选择任何目标」）。两 / 三目标组合走既有确认路径都能提交成功（不是"界面能点、
+    服务端拒"）。
+    """
+    halberd = cards_of_type(PACK, "halberd")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+
+    for combo, why in (
+        (("seat:2", "seat:1"), "2 目标组合"),
+        (("seat:1", "seat:2", "seat:3"), "3 目标组合"),
+    ):
+        engine = _realm_engine(hand=(peach,), equip=(halberd,))
+        players = [_Script() for _ in range(4)]
+        run_queries(engine, players, _stop_at_zhelie_window)
+        query = engine.pending
+        assert query is not None and str(query.cause) == "WindowCause.ZHELIE"
+
+        steps = tuple(query.transform_preactivations[WUMO])
+        assert [step.name for step in steps] == ["card", "product", "seat"], (
+            f"来源 / 产物 / 目标三步：{[step.name for step in steps]}"
+        )
+        seat = steps[2]
+        assert (seat.min, seat.max) == (1, 3)
+        rows = {tuple(row.when): row for row in seat.pool}
+        for product in ("slash", "fire_slash", "thunder_slash"):
+            hand_row = rows[(str(peach), product)]
+            assert hand_row.options == ("seat:1", "seat:2", "seat:3")
+            assert hand_row.max == 3, f"手牌是最后一张手牌 ⇒ 方天放宽到 3 个目标：{product}"
+            equip_row = rows[(str(halberd), product)]
+            assert equip_row.options == ("seat:1", "seat:2", "seat:3")
+            assert equip_row.max == 1, f"装备区的方天自己不是手牌 ⇒ 方天不成立：{product}"
+
+        engine.submit(
+            ActivateSkill(
+                skill_id=WUMO,
+                picks=(peach,),
+                choices=("slash", *combo),
+                answers_seq=query.seq,
+            )
+        )
+        accepted = engine.records[-1]
+        assert accepted.kind == "action" and accepted.accepted is True, (
+            f"{why}：服务端必须接受（不是「界面能点、服务端拒」）"
+        )
+        resolved = accepted.action
+        assert isinstance(resolved, UseCard)
+        assert resolved.card.type == "slash", "选的是普通【杀】"
+        assert tuple(resolved.card.virtual_sources) == (peach,)
+        assert len(resolved.targets) == len(combo), why
+        assert sorted(resolved.targets) == sorted(
+            int(choice.split(":")[1]) for choice in combo
+        )

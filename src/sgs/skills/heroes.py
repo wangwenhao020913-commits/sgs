@@ -1929,7 +1929,12 @@ def _manifest_steps(
       方天式多目标）⇒ 仍下发目标步（座位步因此可多选；借刀窗口的候选恒含 Bn，
       ``(Bn,)`` 是候选排序的自然首条，故目标步首项 = Bn）。这条判据**优先于**下一条：
       窗口里出现两份不同目标集时池已不自明，即使行为表判得出"目标由牌决定"也照旧下发
-      目标步——否则确认只能报「这次转化缺少目标」；
+      目标步——否则确认只能报「这次转化缺少目标」；有产物步时（同一组来源能转出两种以上
+      产物）目标步的行按 **(来源组, 产物)** 分列、``when`` = 来源答案 + 产物答案
+      （mo-realm 票 04）：``fixed_target`` 只让目标由窗口承载、逐行不省步，不改变前端按
+      **全部前序答案**精确匹配 ``when`` 的契约——只写来源的行在选了产物之后永远命中不到
+      （``options = null`` ⇒ 座位全不可点）。每行照旧带自己的 ``options`` 与逐行上限
+      ``StepPool.max``；
     - **目标由牌本身决定时不下发目标步**（huo-mobile-batch 票 07）：``target_rules`` 是
       本技能这次询问**逐来源组**的 ``TargetRule``（``来源组 -> 规则集合``）——**每一组**
       都判为"目标不由玩家选"
@@ -2004,20 +2009,44 @@ def _manifest_steps(
     if fixed_target:
         if _targets_are_truly_unique(combos):
             return tuple(steps)
-        rows = [
-            (
-                tuple(str(source) for source in sources),
-                tuple(
-                    dict.fromkeys(
-                        seat_choice(target)
-                        for targets in targets_list
-                        for target in targets
-                    )
-                ),
-                max(len(targets) for targets in targets_list),
-            )
-            for sources, targets_list in per_source.items()
-        ]
+        if product_step is not None and product_targets is not None:
+            # **固定目标语境的目标行同样带产物答案**（mo-realm 票 04）：`fixed_target` 只
+            # 让目标由窗口承载（逐行不省步，故不读 `_targets_are_decided_by_the_card`），
+            # 但行的 ``when`` 仍要按 (来源, 产物) 写——前端 `preactivationPoolRow` 拿**全部
+            # 前序答案**精确匹配，只写来源的行在选了产物之后永远命中不到 ⇒
+            # `options = null` ⇒ 座位一个都点不了（方天 × 鸷烈境② 的【武魔】路径）。
+            # 每行带自己的 options 与上限（方天只放宽"最后一张手牌"的转化源）。
+            rows = [
+                (
+                    (*when, str(product)),
+                    tuple(
+                        dict.fromkeys(
+                            seat_choice(target)
+                            for targets in targets_list
+                            for target in targets
+                        )
+                    ),
+                    max(len(targets) for targets in targets_list),
+                )
+                for sources, by_product in product_targets.items()
+                for product, targets_list in by_product.items()
+                for when in _source_text_orders(sources)
+            ]
+        else:
+            rows = [
+                (
+                    tuple(str(source) for source in sources),
+                    tuple(
+                        dict.fromkeys(
+                            seat_choice(target)
+                            for targets in targets_list
+                            for target in targets
+                        )
+                    ),
+                    max(len(targets) for targets in targets_list),
+                )
+                for sources, targets_list in per_source.items()
+            ]
     elif use_product_rows:
         # **按产物分行**（sp12-zhaotong-zhaoguang 票 01）：同一组来源的【杀】要选人、【桃】
         # 由牌本身决定目标 ⇒ 分别是"有 options / `max=1`"与"`options=()` / `max=0`"两行。
