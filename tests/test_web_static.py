@@ -16250,3 +16250,127 @@ def test_a_card_face_that_cannot_be_picked_on_the_table_opens_the_position_windo
     assert step.index("isSlotPositionPick(pending)") > step.index("isRevealStep(pending)"), (
         "位置窗口兜底排在全部专用模板之后（不抢亮牌 / 花色 / 两行观看）"
     )
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 03：等级读口（前端零解析）+ 批首装终态只换清单结构
+# ---------------------------------------------------------------------------
+
+_SKILL_SHOWN_TEXT_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const context = vm.createContext({
+  console,
+  document: {
+    getElementById: () => null,
+    documentElement: { setAttribute() {} },
+    createElement: () => ({}),
+  },
+  $: () => null,
+});
+context.globalThis = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/session.js", "utf8"), context, {
+  filename: "session.js",
+});
+
+const result = vm.runInContext(`(() => {
+  const leveled = {
+    skill_id: "hero.mo_guanyu.wumo",
+    description: "默认完整描述：弃置「凶」。",
+    description_segments: [
+      { kind: "text", text: "默认完整描述：弃置「" },
+      { kind: "term", text: "凶", description: "凶的解释" },
+      { kind: "text", text: "」。" },
+    ],
+    levels: { "1": "1级：弃置一张牌", "2": "2级：弃置两张牌" },
+    level_segments: {
+      "1": [{ kind: "text", text: "1级：弃置一张牌" }],
+      "2": [{ kind: "text", text: "2级：弃置两张牌" }],
+    },
+    level: 1,
+    level_max: 2,
+  };
+  const pick = (skill) => ({
+    text: skillShownText(skill),
+    segments: skillShownSegments(skill),
+  });
+  return {
+    atOne: pick(leveled),
+    atTwo: pick({ ...leveled, level: 2 }),
+    plain: pick({
+      skill_id: "hero.x.plain",
+      description: "默认完整描述",
+      description_segments: [{ kind: "text", text: "默认完整描述" }],
+    }),
+    overMax: pick({ ...leveled, level: 3 }),
+    emptyLevel: pick({ ...leveled, levels: { 1: "" } }),
+    noSegments: pick({ skill_id: "hero.x.plain", description: "只有文案" }),
+  };
+})()`, context, { filename: "skill_shown_probe.js" });
+process.stdout.write(JSON.stringify(result));
+"""
+
+
+def _skill_shown_text_probe() -> dict:
+    """跑真 `session.js`：按 `level` 选当前级文案 / 分段（服务端给好的那一份）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "skill_shown_probe.mjs"
+        probe.write_text(_SKILL_SHOWN_TEXT_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"技能读口探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_frontend_read_port_picks_the_current_level_text_without_parsing() -> None:
+    """票 03 §1（spec §3）：`skillShownText` / `skillShownSegments` 按 `level` 选服务端给好的
+    那一份文案与分段——**零解析 / 零裁切**；`levels[level]` 没有就回落默认完整描述。
+
+    这是票 04 的读口：`level` 一变（显示事实写回），文案与分段按同一把 key 一起换。
+    """
+    probed = _skill_shown_text_probe()
+    assert probed["atOne"]["text"] == "1级：弃置一张牌", probed["atOne"]
+    assert probed["atOne"]["segments"] == [{"kind": "text", "text": "1级：弃置一张牌"}]
+    assert probed["atTwo"]["text"] == "2级：弃置两张牌", "level 变 ⇒ 文案跟着换"
+    assert probed["atTwo"]["segments"] == [{"kind": "text", "text": "2级：弃置两张牌"}], (
+        "level 变 ⇒ 分段也跟着换（同一把 key）"
+    )
+    assert probed["plain"] == {
+        "text": "默认完整描述",
+        "segments": [{"kind": "text", "text": "默认完整描述"}],
+    }, "没有逐级文案 ⇒ 默认完整描述 + 它的分段"
+    assert probed["overMax"]["text"] == "默认完整描述：弃置「凶」。", (
+        f"levels 里没有本级 ⇒ 回落默认完整描述（不猜下一级）：{probed['overMax']}"
+    )
+    assert probed["overMax"]["segments"] == [
+        {"kind": "text", "text": "默认完整描述：弃置「"},
+        {"kind": "term", "text": "凶", "description": "凶的解释"},
+        {"kind": "text", "text": "」。"},
+    ], f"回落时文本与分段要一起回落到默认那两份：{probed['overMax']}"
+    assert probed["emptyLevel"]["text"] == "默认完整描述：弃置「凶」。", (
+        f"空白的本级文案按缺省处理（不把行内正文写空）：{probed['emptyLevel']}"
+    )
+    assert probed["noSegments"] == {"text": "只有文案", "segments": []}, (
+        f"分段缺省 = 空表（前端不自己切）：{probed['noSegments']}"
+    )
+
+    source = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    assert "function skillShownText(" in source, "读口名字 = 票 04 的共用入口"
+    for name in ("skillLevelKey", "skillShownText", "skillShownSegments"):
+        body = _js_function(source, name)
+        for banned in (".replace(", ".match(", ".split(", ".slice(", "RegExp", "indexOf("):
+            assert banned not in body, (
+                f"`{name}` 里出现 `{banned}`：读口只许按 `level` 查表，不许解析 / 裁文本"
+            )

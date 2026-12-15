@@ -295,6 +295,12 @@ class Session:
         # 叙事增量缓存（票 01）：形如 ``narrative.NarrativeCursor``，由 ``serve.GameRegistry.view``
         # 建 / 填。本模块只当它是"一局一份、可丢的派生缓存"——不读、不写、不序列化它。
         self.narrative_cursor: Any = None
+        # 技能文案覆盖层（skill-detail-ux 票 03）：由 ``serve.GameRegistry`` 在建局那一刻挂上来
+        # （:meth:`GameRegistry.skill_text_overlay` 的副本）。**显示侧**的东西：对战载荷
+        # （``projection.visible_snapshot`` / ``build_skills``）与逐步骤显示事实
+        # （:meth:`sample_display`）读的是同一个对象，两边不会各说各的；不进记录流 / 侧车。
+        # 库层直接构造的会话没有这一格 ⇒ ``None`` = 纯基础文案。
+        self.skill_text_overlay: Mapping[str, Any] | None = None
         # 五谷派生状态的**扫描缓存**（table-ux-overhaul 票 18 / 服务端 D 方案）：键 =
         # (记录条数, 五谷帧 id)，值是两次全记录扫描的中间事实（亮牌集合 / 获得者表）。
         # 由 ``projection.harvest_state`` 独占读写；``view`` 与 ``pending`` 两处派生共用。

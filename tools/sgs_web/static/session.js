@@ -419,15 +419,96 @@ function isSkillDeltaRecord(record) {
  * 只覆盖两处**纯清单**字段：按钮区顶层 `skills` 与每座位 `players[].skills`（详情用）。
  * 技能是明置的公开事实，且它们本来就不做逐张动画，故提前装终态不会提前泄露任何牌面；
  * 牌面 / 体力 / 区域仍逐事件走 `applyLiveDelta`。
+ *
+ * **只换结构，不写动态字段**（skill-detail-ux 票 03 / spec §2.5）：`level` / `awakened` /
+ * `limited_used` / `state` 这四格由逐步骤显示事实（`skills.dynamics`）在**它自己那条记录**
+ * 上写回——这里若把批末终态整份抄进来，动态字段就会**提前**显示（spec §1 #3 的"另一副
+ * 面孔"）。铁律 = 这四格一律留 live view 的原值；没有旧条目的新技能就**不带**这几格，
+ * 等事实补。
  */
 function adoptSkillLists(liveView, body) {
   if (!liveView || !body) return;
-  liveView.skills = (body.skills || []).slice();
+  liveView.skills = adoptSkillEntries(liveView.skills, body.skills || []);
   const fresh = (body.snapshot && body.snapshot.players) || [];
   for (const player of (liveView.snapshot && liveView.snapshot.players) || []) {
     const same = fresh.find((item) => Number(item.seat) === Number(player.seat));
-    if (same && Array.isArray(same.skills)) player.skills = same.skills.slice();
+    if (same && Array.isArray(same.skills)) {
+      player.skills = adoptSkillEntries(player.skills, same.skills);
+    }
   }
+}
+
+/** 由**显示事实**（`projection._skill_dynamics_fact`，票 03）独占的条目动态字段。
+ *
+ * 这一张名单只在 `adoptSkillLists`（批首装终态）里用来**兜住**批末值——`applyDisplayFact`
+ * 的 `skills` scope 反过来是通用的（`fields` 里有什么同名键就写什么，不认这张表）。名单与
+ * 服务端那一格同口径：这几格不许当成清单结构抄进来。 */
+const SKILL_DYNAMIC_FIELDS = ["level", "awakened", "limited_used", "state"];
+
+/** 一条技能清单条目的**配对键**：按钮区条目带 `owner`（跨座位授予的同 id 条目同列），
+ * 详情那条不带 ⇒ 用 `-` 占位。事实写回与批首装终态都用它配对。 */
+function skillEntryKey(entry) {
+  if (!entry || !entry.skill_id) return "";
+  const owner = entry.owner === undefined || entry.owner === null ? "-" : Number(entry.owner);
+  return `${owner}:${String(entry.skill_id)}`;
+}
+
+/** 批首装终态的一份技能清单：换**结构**（id / 名称 / 描述 / 类别 / 可用性…），动态字段留
+ * live view 里那一份（没有旧条目就删掉批末值，等显示事实在它那条记录上补）。 */
+function adoptSkillEntries(current, fresh) {
+  const before = new Map();
+  for (const entry of current || []) {
+    const key = skillEntryKey(entry);
+    if (key) before.set(key, entry);
+  }
+  return (fresh || []).map((entry) => {
+    const next = { ...entry };
+    const old = before.get(skillEntryKey(entry));
+    for (const name of SKILL_DYNAMIC_FIELDS) {
+      if (old && old[name] !== undefined) next[name] = old[name];
+      else delete next[name];
+    }
+    return next;
+  });
+}
+
+/** **当前等级要显示的文本**（skill-detail-ux 票 03 的读口；票 04 的详情行与技能按钮都读它）。
+ *
+ * 服务端把**每一份**要显示的文本都发下来了（`levels[level]` = 覆盖层里的逐级文案、
+ * `description` = 默认完整描述），这里只按 `level` **查表**：`levels[level]` 在就用它，
+ * 否则回落默认完整描述。**零解析 / 零裁切 / 零拼接**——等级文案自带「N级：」前缀，
+ * 前端不写正则（spec §2.4 / §3）。`level` 变（显示事实写回）⇒ 这里读到的文本自动跟着换。
+ */
+function skillLevelKey(skill) {
+  if (!skill || typeof skill !== "object") return null;
+  const levels = skill.levels;
+  if (!levels || typeof levels !== "object") return null;
+  const level = skill.level === undefined || skill.level === null ? 1 : Number(skill.level);
+  const key = String(level);
+  if (!Object.prototype.hasOwnProperty.call(levels, key)) return null;
+  const text = levels[key];
+  return typeof text === "string" && text ? key : null;
+}
+
+/** 当前等级要显示的文本（见 :func:`skillLevelKey`）：查不到本级 ⇒ 默认完整描述。 */
+function skillShownText(skill) {
+  if (!skill || typeof skill !== "object") return "";
+  const key = skillLevelKey(skill);
+  if (key !== null) return String(skill.levels[key]);
+  const description = skill.description;
+  return typeof description === "string" ? description : "";
+}
+
+/** 当前等级文本的**术语分段**（与 :func:`skillShownText` 同一把 key；服务端切好的段，
+ * 前端零解析）。逐级分段缺失 / 缺省时回落默认完整描述的分段；都没有 ⇒ 空表。 */
+function skillShownSegments(skill) {
+  if (!skill || typeof skill !== "object") return [];
+  const key = skillLevelKey(skill);
+  const byLevel = key === null ? null : skill.level_segments;
+  const segments = byLevel && typeof byLevel === "object" ? byLevel[key] : null;
+  if (Array.isArray(segments)) return segments;
+  const base = skill.description_segments;
+  return Array.isArray(base) ? base : [];
 }
 
 /** 一份新的 **live view**：从最近一次提交的视图复制出牌桌会用到的可变容器。
@@ -453,6 +534,12 @@ function cloneLiveView(body) {
       ...player,
       equip: (player.equip || []).slice(),
       judge: (player.judge || []).slice(),
+      // skill-detail-ux 票 03：`players[].skills[]` 的**条目**也会被显示事实写回
+      // （`skills.dynamics` 的 `level` / `awakened` / `limited_used` / `state`）⇒ 条目也要
+      // 深一层拷贝，否则 live view 会写脏 `state.view`（权威载荷）里的那一份。
+      skills: Array.isArray(player.skills)
+        ? player.skills.map((entry) => ({ ...entry }))
+        : player.skills,
       hero_zones: (player.hero_zones || []).map((zone) => ({
         ...zone,
         cards: (zone.cards || []).slice(),
@@ -745,7 +832,12 @@ function attachDisplayFacts(records, facts) {
  *   - `snapshot` → `snapshot[key]`；
  *   - `view` → 视图顶层 `[key]`；
  *   - `skill` → **技能外观组件**：`value` 是 `{skill_id: 外观载荷}`，整份替换——表里没有的
- *     技能把 `appearance` 删掉（技能失去 / 化身库空了都是这个形状）。
+ *     技能把 `appearance` 删掉（技能失去 / 化身库空了都是这个形状）；
+ *   - `skills` → **技能条目的动态字段**（skill-detail-ux 票 03）：`value` 是
+ *     `[{seat, skill_id, fields: {…}}]`（所有座位）。按 `seat` + `skill_id` 找到两处清单里的
+ *     **既有条目**（按钮区 `view.skills[]` 按 `owner` 认座位、每座位详情
+ *     `snapshot.players[].skills[]` 按座位选那份），再把 `fields` 里的**每个**同名键写进去
+ *     ——`level` / `awakened` / `limited_used` / `state` 一个也不在这里点名，也不推导。
  * 未登记 scope / 找不到座位 = 零动作（fail-closed，不猜落点）。
  */
 function applyDisplayFact(fact, view = state.liveView) {
@@ -783,6 +875,40 @@ function applyDisplayFact(fact, view = state.liveView) {
       } else if (entry.appearance !== undefined) {
         delete entry.appearance;
         changed = true;
+      }
+    }
+    return changed;
+  }
+  if (fact.scope === "skills") {
+    // 技能条目的动态字段（票 03）：值 = `[{seat, skill_id, fields}]`，写回两处既有条目。
+    // **零逐字段分支**：`fields` 里有什么同名键就写什么（新增一格动态字段不必再改这里）；
+    // 值没变的那一格不写、不返回 `true`（`sameFactValue` ⇒ 不白重建一次整桌）。
+    const rows = Array.isArray(fact.value) ? fact.value : [];
+    const players = view.snapshot.players || [];
+    let changed = false;
+    const write = (entry, fields) => {
+      for (const [name, value] of Object.entries(fields)) {
+        if (sameFactValue(entry[name], value)) continue;
+        entry[name] = value;
+        changed = true;
+      }
+    };
+    for (const row of rows) {
+      if (!row || !row.skill_id) continue;
+      const seat = Number(row.seat);
+      const fields = row.fields && typeof row.fields === "object" ? row.fields : {};
+      const player = players.find((item) => Number(item.seat) === seat);
+      for (const entry of (player && player.skills) || []) {
+        if (entry && String(entry.skill_id) === String(row.skill_id)) write(entry, fields);
+      }
+      for (const entry of view.skills || []) {
+        if (!entry || String(entry.skill_id) !== String(row.skill_id)) continue;
+        // 按钮区条目带 `owner`（跨座位授予的同 id 条目同列）：按它认座位，别把这一座的
+        // 字段写到别人的同 id 条目上。
+        if (entry.owner !== undefined && entry.owner !== null && Number(entry.owner) !== seat) {
+          continue;
+        }
+        write(entry, fields);
       }
     }
     return changed;

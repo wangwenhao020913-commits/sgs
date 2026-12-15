@@ -971,6 +971,12 @@ class GameRegistry:
             # 库层直接构造的会话缺省关——纯规则调用方不付这份钱。
             track_display=True,
         )
+        # skill-detail-ux 票 03：对战载荷（`player.skills[]` / `view.skills[]`）的文案要叠加
+        # 同一份技能文案覆盖层。挂在**会话**上而不是只在这次响应里传：载荷（`visible_snapshot`
+        # / `build_skills`）与逐步骤显示事实（`Session.sample_display`）读同一个对象，两边
+        # 不会各说各的。冻结在建局那一刻（与 seed / pack 同姿态）——开局页保存后开新局即生效；
+        # 已经开着的局不会因为另一半改文案而让快照与事实对不上。
+        session.skill_text_overlay = self.skill_text_overlay()
         session.mark_pending(time.monotonic())
         with self._lock:
             self.sessions[session.session_id] = session
@@ -1024,6 +1030,9 @@ class GameRegistry:
             pause_after_game_start=True,
             track_display=True,
         )
+        # skill-detail-ux 票 03：与 `create` 同一条口径——覆盖层挂到会话上（剧本战斗的
+        # 技能文案同样按它叠加）。
+        session.skill_text_overlay = self.skill_text_overlay()
         session.mark_pending(time.monotonic())
         with self._lock:
             self.sessions[session.session_id] = session
