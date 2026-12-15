@@ -1746,7 +1746,7 @@ check("M7-20b 无档：只有「新剧本」可点；「继续」置灰、「放
   // 垫片只解析 18 种标签（本文件 `STATIC_NODE_PATTERN` 那条正则）：新加的静态节点必须落在
   // 同一个白名单。`img` 由 hero-portraits 票 06 入册——02 的首页立绘就落在下面第二段切片里。
   // 切片改到**窗壳区间**（寄存格 + 窗），另加工具行与两栏里新增的两段（左边表单里有 <option>，
-  // 故从将池摘要面板起切，避开下拉选项）。
+  // 故从将池面板起切，避开下拉选项）。
   // 立绘特写的取景滑块用 `<label>`（2026-12-04）——垫片的静态标签白名单同步加一项。
   const allowedTags = new Set(["input", "select", "button", "span", "div", "ol", "section",
     "main", "form", "p", "h1", "h2", "h3", "nav", "code", "a", "canvas", "img", "label"]);

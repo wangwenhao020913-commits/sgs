@@ -95,14 +95,16 @@ body {
 /* ==========================================================================
  * ui-one-screen 票 03：开局页**一屏**（spec A5 / 原型 `data-screen="lobby-a"`）
  *
- * 顶栏（56 dsu）→ 常驻工具行（52 dsu）→ 正文两栏：左 760 dsu 固定（开一局 + 将池摘要）、
+ * 顶栏（56 dsu）→ 常驻工具行（52 dsu）→ 正文两栏：左 480 dsu 固定（开一局 + 将池）、
  * 右弹性（我的武将 + 技能全文）。判据是「内容长短不改按钮位置」（原型 `geometry-tables.md`
- * 表 C）：每个会长高的东西都关进自己的滚动区（`.skilllist` / `.pool-chips`），版式只吃
+ * 表 C）：每个会长高的东西都关进自己的滚动区（`.skilllist`），版式只吃
  * dsu 与壳宽。工具行那三颗键在 `#view-lobby` 里，位置永不改变。
+ * skill-detail-ux 票 06：左栏 760→480（右侧技能文字区翻倍）；将池面板只剩标题 / 打开键 /
+ * 5 槽位，名字块与统计行已删。
  * ========================================================================== */
 .design-canvas .lobby-body { display: flex; gap: calc(24 * var(--dsu)); align-items: stretch; }
 .design-canvas .lobby-left {
-  flex: 0 0 calc(760 * var(--dsu));
+  flex: 0 0 calc(480 * var(--dsu));
   display: flex; flex-direction: column; gap: calc(14 * var(--dsu));
   min-height: 0;
 }
@@ -201,26 +203,8 @@ body {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* 将池摘要：槽位 / 统计 / 按势力分组的名字块。名字块区自己滚（名字再多也不改变两栏版式）。 */
+/* 将池：只剩 5 个槽位（skill-detail-ux 票 06 起不再有统计行 / 名字块，故没有自己的滚动区）。 */
 .design-canvas .lobby-poolpanel .pool-slots { flex: 0 0 auto; }
-.design-canvas .pool-stats { flex: 0 0 auto; margin: calc(6 * var(--dsu)) 0 0; font-size: var(--f11); }
-.design-canvas .pool-chips {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto;
-  display: flex; flex-wrap: wrap; align-content: flex-start; gap: calc(5 * var(--dsu));
-  padding-top: calc(8 * var(--dsu)); margin-top: calc(8 * var(--dsu));
-  border-top: 1px solid var(--line);
-}
-.design-canvas .pool-chips .chipline {
-  flex: 0 0 auto; align-self: center; padding-right: calc(4 * var(--dsu));
-  font-size: var(--f11); font-weight: 700; color: var(--accent);
-}
-.design-canvas .pool-chips .chiphero {
-  flex: 0 0 auto; padding: calc(1 * var(--dsu)) calc(8 * var(--dsu));
-  border: 1px solid var(--line); border-radius: calc(6 * var(--dsu));
-  background: var(--card); font-size: var(--f11);
-}
-/* 已禁版本的名字仍列出、但划掉变灰——与将池窗的版本格同一套语义（不新增颜色）。 */
-.design-canvas .pool-chips .chiphero.banned { color: var(--dim); text-decoration: line-through; }
 
 /* 我的武将（右栏上半）：势力徽记 / 名字 / 体力点。徽记复用既有 `.kingdom`（R8：不新增颜色）。 */
 .design-canvas .herocard-head {

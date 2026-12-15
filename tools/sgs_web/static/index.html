@@ -37,8 +37,9 @@
     <span class="spacer"></span>
     <span id="lobby-script-summary" class="dim" hidden></span>
   </div>
-  <!-- 正文两栏（票 03）：左 760 dsu 固定（开一局 + 将池摘要）、右弹性（我的武将 + 技能全文）。
-       内容长短只改各自滚动区里的内容——按钮位置不随内容变（原型 `geometry-tables.md` 表 C）。 -->
+  <!-- 正文两栏（票 03；skill-detail-ux 票 06 收窄）：左 480 dsu 固定（开一局 + 将池）、
+       右弹性（我的武将 + 技能全文）。内容长短只改各自滚动区里的内容——按钮位置不随内容变
+       （原型 `geometry-tables.md` 表 C）。 -->
   <div id="lobby-body" class="page-body lobby-body">
     <div id="lobby-left" class="lobby-left">
       <form id="lobby-form" class="panel lobby-formpanel">
@@ -66,16 +67,17 @@
           <label>我的座位
             <select id="in-seat"></select>
           </label>
-          <label>思考时限（秒，0 = 关）
-            <input id="in-timeout" type="number" min="0" step="5" value="60">
+          <label title="0 = 关">思考时限（秒）
+            <input id="in-timeout" type="number" min="0" step="5" value="60"
+                   placeholder="0 = 关">
           </label>
           <label>种子（留空 = 现生成）
             <input id="in-seed" type="text" inputmode="numeric" placeholder="例如 20261012">
           </label>
-          <label>开局点将（关了 = 随机发将）
+          <label title="关了 = 随机发将">开局点将
             <input id="in-pointjiang" type="checkbox">
           </label>
-          <label>我的武将（点将开着才可选）
+          <label title="点将开着才可选">我的武将
             <select id="in-my-hero" disabled></select>
           </label>
         </div>
@@ -84,18 +86,15 @@
           <span id="lobby-hint" class="dim"></span>
         </div>
       </form>
-      <!-- 将池摘要（票 03 / spec A5）：槽位按钮（既有 `renderPoolSlots` 渲染）+ 统计行 +
-           按势力分组的武将名块（数据 = 票 01 的 `kingdom` + `state.heroCatalog`；已禁版本的名字
-           仍列出但标成禁用态）。名字多时**名块区自己滚**，不改变两栏版式。
-           这里**不**画版本格——那是将池窗（L）的事，票 04 重建它。 -->
-      <section id="pool-summary" class="panel lobby-poolpanel" aria-label="将池摘要">
+      <!-- 将池（票 03 / spec A5；skill-detail-ux 票 06 精简）：只留标题 + 打开键 + 5 个槽位
+           （`renderPoolSlots` 渲染）。统计行与按势力的名字块已删——只读摘要只剩工具行那一条
+           `#lobby-pool-summary`。这里**不**画版本格——那是将池窗（L）的事，票 04 重建它。 -->
+      <section id="pool-summary" class="panel lobby-poolpanel" aria-label="将池">
         <div class="row space lobby-panel-head">
-          <h2>将池摘要</h2>
+          <h2>将池</h2>
           <button id="btn-pool-open" type="button" class="ghost">打开将池预设</button>
         </div>
         <div id="pool-slots" class="pool-slots" aria-label="将池槽位"></div>
-        <p id="pool-stats" class="pool-stats dim"></p>
-        <div id="pool-chips" class="pool-chips" aria-label="将池武将"></div>
       </section>
     </div>
     <div id="lobby-right" class="lobby-right">
@@ -1064,7 +1063,7 @@
        · 窗脚 = 保存键 + 提示（保存仍是唯一落盘动作，不自动保存）。
        中文输入的硬纪律（spec §3.1 / A6b）：`input` 事件只重绘列表与读数 ⇒ 搜索框 / 势力键 /
        全开关键这几个节点写死在这里、**永不重建**，`lobby.js` 只接线不重铺。
-       槽位按钮仍在开局页左栏的「将池摘要」里（票 03 的裁定；本窗只在窗头与读数里显示槽位号）。 -->
+       槽位按钮仍在开局页左栏的「将池」面板里（票 03 的裁定；本窗只在窗头与读数里显示槽位号）。 -->
   <section id="hero-pool-panel" class="panel pool-panel">
     <h2>将池预设</h2>
     <div class="pool-fixed">

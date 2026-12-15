@@ -277,7 +277,7 @@ function syncPoolReadout(rows, banned) {
   const count = $("pool-count");
   if (count) {
     // 读数只放「这次筛出来多少」+ 禁了多少（槽位号在窗头那句里，别重复挤占固定行）。
-    // 「已禁」口径来自 `poolSummaryStats()`（左栏摘要那一份，不另算一份）。
+    // 「已禁」口径来自 `poolSummaryStats()`（工具行摘要那一份，不另算一份）。
     const stats = poolSummaryStats();
     count.textContent = `显示 ${rows.length} 真名 / ${ids.length} 版本 · 已禁 ${stats.banned}`;
   }
@@ -332,7 +332,6 @@ function renderHeroPool() {
     }
   }
   syncPoolReadout(rows, banned);
-  renderPoolSummary();
   syncLobbyToolrow();
   syncPoolHint();
   return null;
@@ -583,7 +582,7 @@ async function startGame(event) {
 
 /* ------------------------------------- 开局页一屏（ui-one-screen 票 03 / spec A5）
  *
- * 版式：常驻工具行（三颗入口键，位置永不变）→ 左栏「开一局」+「将池摘要」/ 右栏
+ * 版式：常驻工具行（三颗入口键，位置永不变）→ 左栏「开一局」+「将池」/ 右栏
  * 「我的武将 + 技能全文」。数据全来自票 01 的 `/api/heroes` version 展示面（`kingdom` /
  * `hp` / `hp_max` / `skills[]`）与既有 `state.heroCatalog` / `state.heroPools`——前端不查表、
  * 不派生第二份数据。判据是「内容长短不改按钮位置」（原型 `geometry-tables.md` 表 C）：
@@ -592,7 +591,7 @@ async function startGame(event) {
 
 /** 势力枚举值 → 中文标签（**全仓唯一一份**：票 04 的将池窗、票 06 的技能浮层复用这张表）。
  *
- * 键顺序 = 界面上的分组顺序（魏 / 蜀 / 吴 / 群 / 神 / 魔）：将池摘要的武将名块按它分桶。
+ * 键顺序 = 界面上的分组顺序（魏 / 蜀 / 吴 / 群 / 神 / 魔）：将池窗的势力筛选键按它铺。
  * 服务端给的是 `kingdom.value`（`wei` / `shu` / `wu` / `qun` / `shen` / `mo`）；未知值不编标签
  * （落到「其他」桶——枚举变了宁可显示得难看，也不猜成某个势力）。
  */
@@ -1414,7 +1413,7 @@ function wireLobbySkillPanel() {
 
 /* ------------------------------------------------------------- 将池摘要 */
 
-/** 将池摘要的四个数：**唯一**的计算口（工具行那句与左栏统计行同源，不各算一份）。
+/** 将池摘要的四个数：**唯一**的计算口（工具行那句与将池窗读数同源，不各算一份）。
  *
  * 口径：`names` = 至少一版可用的**真名**数、`versions` = 可被随机抽到的**版本**数、
  * `banned` = 当前槽位禁掉的版本数、`slot` = 正在编辑的槽位（1 基，与按钮文案同源）。
@@ -1440,7 +1439,7 @@ function poolSummaryStats() {
   return { slot: heroPools().selected + 1, names, versions, banned: bannedCount };
 }
 
-/** 摘要的公共半句（两句都从这一处拼，数字口径不会漂）。 */
+/** 摘要的公共半句（工具行那句从这一处拼，数字口径不会漂）。 */
 function poolSummaryCore() {
   const stats = poolSummaryStats();
   return `槽位 ${stats.slot} · ${stats.names} 真名 / ${stats.versions} 版本`
@@ -1458,47 +1457,6 @@ function poolPickLabel() {
 function syncLobbyToolrow() {
   const node = $("lobby-pool-summary");
   if (node) node.textContent = `将池：${poolSummaryCore()} · 点将 ${poolPickLabel()}`;
-  return null;
-}
-
-/** 左栏下半：槽位按钮（`renderPoolSlots` 画的）下面是统计行 + 按势力分组的名字块。
- *
- * 名字块只是**摘要**：已禁版本仍列出、划掉变灰；**不**在这里画版本格（那是将池窗的事，
- * 票 04 重建）。名字再多也只让 `.pool-chips` 自己滚，两栏版式不动。
- */
-function renderPoolSummary() {
-  const stats = $("pool-stats");
-  if (stats) stats.textContent = `当前槽位：${poolSummaryCore()}`;
-  const box = $("pool-chips");
-  if (!box) return null;
-  box.innerHTML = "";
-  const banned = new Set(currentBans());
-  const buckets = new Map();
-  for (const group of state.heroCatalog) {
-    for (const version of group.versions) {
-      const key = KINGDOM_LABELS[version.kingdom] ? version.kingdom : "other";
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(version);
-    }
-  }
-  for (const key of [...Object.keys(KINGDOM_LABELS), "other"]) {
-    const list = buckets.get(key);
-    if (!list || !list.length) continue;
-    const line = document.createElement("span");
-    line.className = "chipline";
-    line.textContent = key === "other" ? "其他" : KINGDOM_LABELS[key];
-    box.appendChild(line);
-    for (const version of list) {
-      const isBanned = banned.has(version.id);
-      const chip = document.createElement("span");
-      chip.className = isBanned ? "chiphero banned" : "chiphero";
-      chip.textContent = version.name;
-      chip.title = isBanned
-        ? `已禁用：${version.name}（到将池窗里恢复）`
-        : `可被随机抽到：${version.name}`;
-      box.appendChild(chip);
-    }
-  }
   return null;
 }
 
@@ -1597,7 +1555,7 @@ function openLobbyWindow(kind) {
   on("btn-lobby-script", () => openLobbyWindow("script"));
   on("btn-lobby-pool", () => openLobbyWindow("pool"));
   on("btn-lobby-runs", () => openLobbyWindow("runs"));
-  // 将池摘要面板里的第二个入口（同一扇 L 窗）。
+  // 将池面板里的第二个入口（同一扇 L 窗）。
   on("btn-pool-open", () => openLobbyWindow("pool"));
   // 窗的关闭键：面板收起后把三块送回寄存格（否则它们会停在不可见的正文槽里）；
   // 票 05 的文案窗也在这条路上清本地态（`closeLobbyTextEditor` 只清态、不重复收壳）。

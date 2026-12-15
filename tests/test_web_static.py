@@ -10588,7 +10588,7 @@ def test_the_lobby_panels_open_in_the_shared_window_shell() -> None:
             rf'on\("btn-lobby-{kind}",\s*\(\)\s*=>\s*openLobbyWindow\("{kind}"\)\)', lobby_js
         ), f"工具行的「{kind}」键必须打开自己那一扇窗"
     assert re.search(r'on\("btn-pool-open",\s*\(\)\s*=>\s*openLobbyWindow\("pool"\)\)', lobby_js), (
-        "将池摘要面板里要有「打开将池预设」的第二个入口（同一扇窗）"
+        "将池面板里要有「打开将池预设」的第二个入口（同一扇窗）"
     )
     stash = html.index('id="lobby-window-stash"')
     assert last_main < stash < html.index('id="script-confirm"'), (
@@ -12691,7 +12691,6 @@ _SCROLL_CONTAINERS = {
         "往下滚才是遗物 / 副本全局技能两组（用户 2026-12-03）；窗头 / 窗脚不动"
     ),
     ".design-canvas .skilllist": "开局页右栏技能全文区：描述原样印、再长也只在这块里滚（表 C 的判据）",
-    ".design-canvas .pool-chips": "开局页左栏将池摘要的武将名块：名字多时在这块里滚，不改变两栏版式",
     ".design-canvas .hud-columns": (
         "棋盘右侧三栏（遗物 / 副本全局技能 / 标签）的共用容器：遗物 6 格与剧本级技能 ≤2 是"
         "固定格数，标签数量由库里的规则条数决定；三栏区吃读数区与动作区剩下的高度、超出时"
