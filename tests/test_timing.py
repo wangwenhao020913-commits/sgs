@@ -2701,19 +2701,31 @@ def test_a_pass_on_a_mixed_face_declines_the_optional_and_keeps_the_forced(monke
     )
 
 
-def test_a_marker_effect_is_queued_after_the_hero_segment_unless_overridden(monkeypatch):
-    """按档切面：标记载体（档 3）缺省排在武将档之后；``dispatch_tier=HERO`` 的覆盖仍同档。
+def test_marker_card_tag_and_relic_effects_share_the_hero_tier(monkeypatch):
+    """**激活档合并**（mo-realm 票 01；用户 2026-12-15 裁定 Q6）：标记 / 牌标签 / 遗物与武将
+    技能同档 ⇒ 同一时机的强制段**落同一张面**、无 Pass、顺序归玩家。
 
-    2026-12-13 的"一张面"只保留档内（锁定 / 强制 / 可选不分开）；跨档回到档序（用户
-    2026-12-12）。两段都是强制 ⇒ 缺省档时各是单条强制、静默按档跑；覆盖到武将档时两条同面
-    （档内规则）、无 Pass、顺序归玩家。
+    旧口径（用户 2026-12-12 复核的"跨档回到档序"）让标记载体自成一张面、排在武将档之后，
+    要与武将技同面得显式 ``dispatch_tier=HERO`` 覆盖——两条都作废。本用例钉四件事：
+
+    ① 载体激活档（:func:`~sgs.effects.activation_tier_of`）：``MARKER`` / ``CARD_TAG`` /
+       ``RELIC`` 都是 ``HERO``；**只有激活档合并**，修饰器链 / 解析序那一档
+       （:attr:`SkillDef.priority_class`）仍按载体排在武将档之后（Q7 / Q19）——同一条定义的
+       两个读口不同源；
+    ② 行为：四个载体的强制段同面（一张面四行、无 Pass）、顺序归玩家（哪怕选"反序"）；
+    ③ ``dispatch_tier`` 显式覆盖仍优先（Q7）——非 ``HERO`` 的取值照样把这一条甩到后一档。
     """
-    from sgs.effects import CarrierKind
+    from sgs.effects import CarrierKind, activation_tier_of
     from sgs.skills import Hook, SkillDef
 
     order: list[str] = []
     hero_id = "hero.fake.tier_hero"
-    mark_id = "hero.fake.tier_marker"
+    carriers = {
+        "hero.fake.tier_hero": CarrierKind.HERO,
+        "hero.fake.tier_marker": CarrierKind.MARKER,
+        "hero.fake.tier_tag": CarrierKind.CARD_TAG,
+        "hero.fake.tier_relic": CarrierKind.RELIC,
+    }
 
     def _definition(skill_id: str, *, tier: PriorityClass | None) -> SkillDef:
         def handler(host, frame, skill_id=skill_id):
@@ -2724,40 +2736,66 @@ def test_a_marker_effect_is_queued_after_the_hero_segment_unless_overridden(monk
         return SkillDef(
             skill_id=skill_id,
             locked=False,
-            carrier=CarrierKind.HERO if skill_id == hero_id else CarrierKind.MARKER,
+            carrier=carriers[skill_id],
             dispatch_tier=tier,
             hooks=(Hook(Timing.GAME_START, handler=handler, forced=True),),
         )
 
-    # ① 缺省档：武将(0) → 标记(3)，两条都是单条强制 ⇒ 静默按档跑。
+    # ① 载体激活档：四类同档；修饰器链那一档仍按载体（Q7 / Q19）。
+    assert {
+        carrier: int(activation_tier_of(carrier))
+        for carrier in carriers.values()
+    } == {
+        CarrierKind.HERO: int(PriorityClass.HERO),
+        CarrierKind.MARKER: int(PriorityClass.HERO),
+        CarrierKind.CARD_TAG: int(PriorityClass.HERO),
+        CarrierKind.RELIC: int(PriorityClass.HERO),
+    }, "标记 / 牌标签 / 遗物与武将技能同档（激活档）"
+    definitions = {skill: _definition(skill, tier=None) for skill in carriers}
+    assert [
+        (
+            int(definitions[skill].activation_tier),
+            int(definitions[skill].priority_class),
+        )
+        for skill in carriers
+    ] == [
+        (int(PriorityClass.HERO), int(PriorityClass.HERO)),  # 武将
+        (int(PriorityClass.HERO), int(PriorityClass.MARKER)),  # 标记
+        (int(PriorityClass.HERO), int(PriorityClass.CARD_TAG)),  # 牌标签
+        (int(PriorityClass.HERO), int(PriorityClass.RELIC)),  # 遗物
+    ], "激活档已合并，修饰器链序（priority_class）一字不动"
+
+    # ② 行为：四条强制段（四个载体）同上一张面、无 Pass、顺序归玩家。
     _install_fake_skills(
-        monkeypatch, _definition(hero_id, tier=None), _definition(mark_id, tier=None)
+        monkeypatch, *(definitions[skill] for skill in carriers)
     )
-    engine = _activation_engine(hero_id, mark_id)
-    script = _FaceScript()
-    _drive(engine, script, lambda e: order == [hero_id, mark_id])
+    engine = _activation_engine(*carriers)
+    reverse = tuple(reversed(carriers))
+    script = _FaceScript(*reverse)
+    _drive(engine, script, lambda e: order == list(reverse))
 
-    assert script.faces == [], f"两条都是单条强制 ⇒ 不问：实得 {script.faces}"
-    assert order == [hero_id, mark_id], "缺省档：武将先、标记后"
+    assert set(script.faces[0]) == set(carriers), (
+        f"四个载体的强制段同面（一张面四行）：实得 {script.faces}"
+    )
+    assert all(
+        not _face_has_pass(query) for query in _activation_queries(engine)
+    ), "全强制 ⇒ 每一张面里都没有 Pass"
+    assert order == list(reverse), "同档内顺序归玩家（选反序也照办）"
 
-    # ② 覆盖到武将档：两条同面（档内规则）、无 Pass、顺序归玩家。
+    # ③ 显式 dispatch_tier 仍优先：把标记段甩到装备档 ⇒ 各自单条强制、按档静默跑。
     order.clear()
     _install_fake_skills(
         monkeypatch,
         _definition(hero_id, tier=None),
-        _definition(mark_id, tier=PriorityClass.HERO),
+        _definition("hero.fake.tier_marker", tier=PriorityClass.EQUIPMENT),
     )
-    engine = _activation_engine(hero_id, mark_id)
-    script = _FaceScript(mark_id, hero_id)
-    _drive(engine, script, lambda e: order == [mark_id, hero_id])
+    engine = _activation_engine(hero_id, "hero.fake.tier_marker")
+    script = _FaceScript()
+    _drive(engine, script, lambda e: order == [hero_id, "hero.fake.tier_marker"])
 
-    assert len(script.faces) == 1, "覆盖到同档 ⇒ 一张面"
-    assert set(script.faces[0]) == {hero_id, mark_id}, (
-        f"同档的强制段同面：实得 {script.faces[0]}"
-    )
-    assert order == [mark_id, hero_id], "同档内顺序归玩家"
-    assert not _face_has_pass(_activation_queries(engine)[0]), (
-        "全强制 ⇒ 面里没有 Pass"
+    assert script.faces == [], f"两档各一条强制 ⇒ 都不问：实得 {script.faces}"
+    assert order == [hero_id, "hero.fake.tier_marker"], (
+        "覆盖后的档序：武将档先、装备档后"
     )
 
 

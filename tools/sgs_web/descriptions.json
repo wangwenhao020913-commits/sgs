@@ -473,7 +473,15 @@
     "relic.sunzi_bingfa": "孙子兵法",
     "hero.mo_guanyu.zhelie": "鸷烈境",
     "hero.mo_guanyu.zhelie_enter": "鸷烈境",
-    "hero.mo_guanyu.zhelie_exit": "退出鸷烈境"
+    "hero.mo_guanyu.zhelie_exit": "退出鸷烈境",
+    "hero.mo_caozhi.yousijing": "幽思境",
+    "hero.shen_ganning.jieying_mark": "劫营",
+    "hero.xusheng_mobile.pojun_return": "破军",
+    "hero.jie_xusheng_mobile.pojun_return": "破军",
+    "hero.mou_jiangwei.beifa": "北伐",
+    "hero.huangfusong.zhengjun_mark": "整军",
+    "hero.zhujun.houfeng_mark": "厚俸",
+    "hero.feng_yujin.dingluan_mark": "定乱"
   },
   "terms": {
     "凶": "魔·关羽的技能写下的标记（按来源座位记、可叠加）：\n①【陷围】回合末移去 1 枚，对一名其他角色使用一张无距离限制的“杀”；\n②【武魔】三 / 四级可移去“凶”换取追杀或加伤；\n③【凶变】与「鸷烈境」的回合末清算也在发放与移去“凶”，退境时清掉魔·关羽以外所有人的“凶”。",

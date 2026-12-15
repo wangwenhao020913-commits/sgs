@@ -36,6 +36,7 @@ __all__ = [
     "ModifierRole",
     "PriorityClass",
     "WINE_DAMAGE_BONUS",
+    "activation_tier_of",
     "apply_modifiers",
     "damage_amount",
     "damage_base_amount",
@@ -114,6 +115,12 @@ class PriorityClass(IntEnum):
     值序即**修饰器管道序**（越小越先；这条管道走 ``resolve_instances`` 的解析序，与票 05 的
     派发链序是两条链），故"武将档先于装备档"由排序直接表达，不靠特判。M2 的载体
     只有装备档，另两档是优先级档定义的一部分（票 29 的清单明列三档）。
+
+    **本枚举给的是"修饰器链 / 解析序"那一档**（载体派生，见 :func:`priority_class_of`）。
+    同一时机**激活结算**读的是另一张表（:func:`activation_tier_of`，mo-realm 票 01 的
+    用户 2026-12-15 裁定 Q6 / Q7）：**标记 / 牌标签 / 遗物 / 引擎（REALM）与武将技能持平**，
+    故 ``MARKER`` / ``CARD_TAG`` / ``RELIC`` 这三值**只**在修饰器链上有意义（"最后叠加"，
+    见下面各值的说明），不再决定同时机排队的那一档。
     """
 
     HERO = 0
@@ -122,15 +129,19 @@ class PriorityClass(IntEnum):
     MARKER = 3
     CARD_TAG = 4
     """**标记自身效果**（`CarrierKind.MARKER`，lei-shenganning 票 01）。排在"使用牌"之后：
-    标记的加成本来就最后叠加。派发面上它按档**自成一张面**（用户 2026-12-12 复核：档间
-    切面、档内一张面）——不再与武将档的段同面，也不会为"先结英姿还是先结营"让玩家选；
-    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖（征肃 / 界徐盛【破军】归还段）。
+    标记的加成本来就最后叠加。``MARKER`` 这一值因此是**修饰器链 / 解析序**上的一档。
+
+    **同时机激活结算不读它**（mo-realm 票 01，用户 2026-12-15 裁定 Q6 / Q7）：标记与武将
+    技能持平，落同一张面、顺序归玩家，见 :func:`activation_tier_of`。原先"标记自成一张面、
+    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖"的口径随之作废；现存那几处
+    `dispatch_tier=PriorityClass.HERO` 声明（征肃 / 界徐盛【破军】归还段）保留成**冗余**的显式
+    写法，语义不再依赖它。
 
     **不为它复用 `CARD_USE`**：那一档的语义是"真牌 / 转化牌候选"（`effects/actions.py` 的
     `need_card_tier`），标记效果不是任何牌候选——借来用会让两处读者各自猜它的意思。
 
     ``CARD_TAG``（``CarrierKind.CARD_TAG``，feng-yujin 票 03）排在最后：与 ``MARKER`` 同一
-    理由（不是牌候选），只是宿主从"座位"换成"牌"。
+    理由（不是牌候选），只是宿主从"座位"换成"牌"。激活档同样与武将持平（Q6 追加）。
     """
 
     RELIC = 5
@@ -140,7 +151,8 @@ class PriorityClass(IntEnum):
     加成本来就最后叠加；而六条遗物只有加法（摸牌 / 手牌上限 / 加伤 / 回复）与减法
     （距离），与别的档交换次序不改变结果。唯一需要次序的地方是 ``HAND_LIMIT_REPLACE``：
     遗物排在武将档之后 ⇒ 与界【英姿】②「手牌上限 = 体力上限」同时在场时，遗物的 +2
-    加在**替换之后**（不会被替换式吃掉）。
+    加在**替换之后**（不会被替换式吃掉）。激活档与武将持平（Q6 追加；`relic.extra_start_hand`
+    因此在 `GAME_START` 与武将技能同面，用户接受）。
     """
 
 
@@ -164,6 +176,40 @@ _CARRIER_PRIORITY: dict[CarrierKind, PriorityClass] = {
 def priority_class_of(carrier: CarrierKind) -> PriorityClass:
     """载体 → 优先级档（由 :data:`_CARRIER_PRIORITY` 派生，不另存冗余字段）。"""
     return _CARRIER_PRIORITY[carrier]
+
+
+_CARRIER_ACTIVATION_TIER: dict[CarrierKind, PriorityClass] = {
+    CarrierKind.EQUIPMENT: PriorityClass.EQUIPMENT,
+    CarrierKind.HERO: PriorityClass.HERO,
+    # mo-realm 票 01（用户 2026-12-15 裁定 Q6）：**标记 / 牌标签 / 遗物与武将技能持平**——
+    # 它们在同一时机与武将技落同一张面、顺序归玩家（§4.16 的"同一角色内部按
+    # 武将技能 > 装备技能 > 使用牌"这条两级顺序里，它们与武将技能同档）。
+    # 这一档**只**作用于同一时机的激活结算（`SkillDef.activation_tier`）；
+    # `priority_class`（修饰器管道序 / 解析序）仍按 :data:`_CARRIER_PRIORITY` 派生。
+    CarrierKind.MARKER: PriorityClass.HERO,
+    CarrierKind.CARD_TAG: PriorityClass.HERO,
+    CarrierKind.RELIC: PriorityClass.HERO,
+    # NPC 与优先级档同一姿态：敌人的"自己那套技能"就是武将档。
+    CarrierKind.NPC: PriorityClass.HERO,
+}
+
+
+def activation_tier_of(carrier: CarrierKind) -> PriorityClass:
+    """载体 → **同一时机激活结算**的档（由 :data:`_CARRIER_ACTIVATION_TIER` 派生）。
+
+    与 :func:`priority_class_of` **不是同一条**：那条给修饰器链 / 解析序的档（载体派生、
+    加成本来"最后叠加"），这条给同时机排队的那一档（mo-realm 票 01 裁定 Q7 / Q19：
+    只有激活档合并，修饰器链序与需要牌档位一字不动）。
+
+    今天的读法 = **武将 = 标记 = 牌标签 = 遗物（含将来的引擎载体 `REALM`）> 装备 > 使用牌**
+    ——"使用牌"档没有载体（真牌 / 转化牌候选走 :func:`~sgs.effects.need_card_tier`，那条是
+    需要牌窗口的档、不是这条）。缺键是编程错误（新载体要么在这里登记、要么走显式
+    `dispatch_tier`），**不 fail-open**。
+
+    新载体的登记点就在这张表（mo-realm 票 02 的 `CarrierKind.REALM` 落同一档）：加成员时
+    三处一起加——本表、`_CARRIER_PRIORITY`、`resolve_instances`。
+    """
+    return _CARRIER_ACTIVATION_TIER[carrier]
 
 
 class ModifierPoint(str, Enum):

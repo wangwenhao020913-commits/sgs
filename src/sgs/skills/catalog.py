@@ -55,6 +55,7 @@ from sgs.effects import (
     PriorityClass,
     Supply,
     activation_allowed,
+    activation_tier_of,
     behavior_for,
     check_targets,
     hand_like_sources,
@@ -1128,12 +1129,12 @@ class SkillDef:
     dispatch_tier: PriorityClass | None = None
     """这条技能**同一时机激活结算**的档（缺省 ``None`` = 由载体派生，见 :attr:`activation_tier`）。
 
-    只在"载体与它那些段该排哪一档**不是**一回事"时写。今天的唯一形态是**标记自身效果**
-    （``CarrierKind.MARKER``）：整条标记效果按载体排在最后一档（连续型加成"最后叠加"），
-    但标记也可能携带**一次性强制段**——界徐盛【破军】的「当前回合结束时其获得武将牌上的
-    牌」就是一段：牌面把它写在这个座位自己的回合末，故它与该座位的武将技能段**并列**，
-    由玩家选先后（同一时机裁定 + 框架票 95）。声明成 ``PriorityClass.HERO`` 后，它进
-    **同一张"先结哪一条"的面**。
+    只在"这条技能的载体与它该排的那一档**不是**一回事"时写。mo-realm 票 01（用户
+    2026-12-15 裁定 Q6）之后，:attr:`activation_tier` 的载体派生已经让**标记 / 牌标签 /
+    遗物 / 引擎效果与武将技能持平**（:func:`~sgs.effects.activation_tier_of`），原先"标记
+    自成一张面"的那几处 ``dispatch_tier=PriorityClass.HERO`` 声明（征肃 / 界徐盛【破军】
+    归还段 / 鸷烈境）因此成了**冗余**写法——语义不再依赖它们，保留只为不改那些声明的
+    历史（新声明不必照抄）。
 
     它**不**改修饰器链序（那条读 :attr:`priority_class`，仍由载体派生）也不改解析序：
     本字段只服务 :func:`_activation_candidates` 的闸门与 :attr:`ActivationCandidate.tier`。
@@ -1141,8 +1142,16 @@ class SkillDef:
 
     @property
     def activation_tier(self) -> PriorityClass:
-        """**同一时机激活结算**读的那一档：``dispatch_tier`` 覆盖，否则 = 载体档。"""
-        return self.priority_class if self.dispatch_tier is None else self.dispatch_tier
+        """**同一时机激活结算**读的那一档：``dispatch_tier`` 覆盖，否则 = 载体激活档。
+
+        mo-realm 票 01 起，载体派生走的是 :func:`~sgs.effects.activation_tier_of`
+        （**不是** :attr:`priority_class`）——两条档同形但不同源：修饰器链 / 解析序仍按
+        载体档"最后叠加"（Q7 / Q19 不变），同时机排队让标记 / 牌标签 / 遗物 / 引擎效果与
+        武将技能持平（Q6）。
+        """
+        if self.dispatch_tier is not None:
+            return self.dispatch_tier
+        return activation_tier_of(self.carrier)
 
     supply: Supply | None = None
     """这条技能作为**"需要（使用 / 打出）牌"窗口的提供者**时，候选期能提供什么
@@ -1397,7 +1406,8 @@ class ActivationCandidate:
     """同一张面上的一个**可发动项**（票 01 §4 的结算单位）。
 
     派发环每轮把本座位"有东西可派发"的实例收成这批候选：实例、这一轮算出的计划、条件成立
-    的那几条项、以及"要不要问"。档**由实例定义派生**（``priority_class``），不另存字段——
+    的那几条项、以及"要不要问"。档**由实例定义派生**（``activation_tier``：载体激活档，
+    mo-realm 票 01 起标记 / 牌标签 / 遗物与武将技能同档），不另存字段——
     闸门（:func:`~sgs.effects.activation_allowed`）读的是同一份声明。
 
     ``forced=True`` = **强制段**（锁定技 / 觉醒技 / 逐条 ``Hook.forced``）：不问、不上脸，
@@ -1425,7 +1435,8 @@ class ActivationCandidate:
     def tier(self) -> int:
         """优先级档（``HERO=0`` / ``EQUIPMENT=1`` / ``CARD_USE=2``，**越小越先**）。
 
-        读 :attr:`SkillDef.activation_tier`（= 载体档，除非该技能显式声明了 ``dispatch_tier``）。
+        读 :attr:`SkillDef.activation_tier`（= **载体激活档**，除非该技能显式声明了
+        ``dispatch_tier``）。
         """
         return int(self.instance.definition.activation_tier)
 
@@ -3184,11 +3195,13 @@ def _chain_order(
     规则原文（`三国杀详细规则.txt` §4.16「同一时机涉及多个角色时的两级顺序」）：**先逐
     角色**——从当前回合角色开始、按逆时针方向，对每一名角色处理完这个时机，再轮到下一名
     角色；**同一角色内部**若有多个技能 / 效果，再按「武将技能 > 装备技能 > 使用牌」选一条
-    结算。两级**不可互换**：不是"先按优先级把不同角色的技能排成一队"。
+    结算（mo-realm 票 01 起这一档把标记 / 牌标签 / 遗物 / 引擎效果并进武将档，
+    见 :func:`~sgs.effects.activation_tier_of`）。两级**不可互换**：不是"先按优先级把不同
+    角色的技能排成一队"。
 
     故键 = ``(座位环名次, activation_tier, skill_id, owner)``（档读 :attr:`SkillDef.activation_tier`
-    ——载体档，或被 ``dispatch_tier`` 显式覆盖；今天唯一覆盖者 = 界徐盛【破军】的标记载体
-    归还段）：座位环名次读
+    ——**载体激活档** :func:`~sgs.effects.activation_tier_of`，或被 ``dispatch_tier`` 显式覆盖；
+    mo-realm 票 01 起标记 / 牌标签 / 遗物 / 引擎效果与武将技能同档）：座位环名次读
     :func:`~sgs.state.seats_from`（座位环的唯一真源，与 :func:`~sgs.state.order_targets`
     同一读法），后三段是**同一角色内部**的原全序——第一段只在跨角色时起作用，后三段只在
     角色内部起作用，互不越权。不在存活环上的座位（死亡时技能窗口里的死者）排在环上座位
@@ -3943,8 +3956,8 @@ def _dispatch(
     2. **不进面的段先静默跑**：簿记段（``bookkeeping``，纯记账）与纯表现段
        （``announce_only``，只公告）按链序跑完——它们是**记录 / 公告**，不随档走；跑完回
        ``start`` 重估；
-    3. **只铺当前最小档的一张面**（武将 → 装备 → 使用牌 → 标记 → 牌标签 → 遗物；档读
-       ``dispatch_tier`` 覆盖后的 ``activation_tier``）：**档内**不再区分锁定、强制、可放弃；
+    3. **只铺当前最小档的一张面**（武将 = 标记 = 引擎 = 牌标签 = 遗物 → 装备 → 使用牌；
+       档读 ``dispatch_tier`` 覆盖后的 ``activation_tier``）：**档内**不再区分锁定、强制、可放弃；
        面里有可放弃的 ⇒ 给「放弃所有可以放弃的发动」（选它 = 放弃**本档**可放弃项，强制项
        继续）；全是强制 ⇒ 不给放弃项、必须选一条。单条强制候选不问、直接跑；本档处理完 /
        全部放弃后 ``pass_floor`` 抬到下一档；
@@ -4023,8 +4036,9 @@ def _dispatch(
                     _pass_next_seat(state)
                     continue
                 # **同时机排队 + 按档切面**（档内口径 = 用户 2026-12-13；档间顺序 = 用户
-                # 2026-12-12 的复核）：本座位先只铺**当前最小档**的那一张面（武将 → 装备 →
-                # 使用牌 → 标记 → 牌标签 → 遗物）；**档内**不再区分锁定技 / 强制段 / 可选段，
+                # 2026-12-12 的复核；档合并 = mo-realm 票 01 的用户 2026-12-15 裁定 Q6）：
+                # 本座位先只铺**当前最小档**的那一张面（武将 = 标记 = 引擎 = 牌标签 = 遗物 →
+                # 装备 → 使用牌）；**档内**不再区分锁定技 / 强制段 / 可选段，
                 # 全部候选同面。两类段不进面、按链序静默跑：
                 #   · 簿记段（`bookkeeping`）：纯记账，**事件时点**跑完（不是发动，不随档走）；
                 #   · 纯表现段（`announce_only`）：只公告，`MOVE_AFTER` 的那批已在事件时点处理。

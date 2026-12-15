@@ -22594,6 +22594,61 @@ def test_the_pojun_return_segment_is_named_in_chinese() -> None:
     )
 
 
+def test_the_beifa_marker_is_named_in_chinese() -> None:
+    """「北伐」标记效果显示「北伐」——不是整句 requirement（mo-realm 票 01 的实机报障点）。
+
+    用户 2026-12-15：`hero.mou_jiangwei.beifa` 在 `_skill_display_name` 的三条路都落空（不是
+    武将技能、无 `_mark` / `_return` 后缀、`skill_names` 里没有它）⇒ 印出整句
+    「拥有“北伐”标记的角色只能对其施加者或自己使用牌」。裁定 Q8 A 把短名**显式**写进
+    `descriptions.json:skill_names`，本用例走真实读口（同一份展示名表）钉住。
+    """
+    from sgs_web.projection import _skill_display_name
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(pack=pack, seats=[SeatSpec(), SeatSpec()])
+
+    assert _skill_display_name(state, "hero.mou_jiangwei.beifa") == "北伐", (
+        "显式短名（不再退化成整句 requirement）"
+    )
+
+
+def test_every_non_hero_carrier_definition_has_an_explicit_short_name() -> None:
+    """裁定 Q8 A（mo-realm 票 01）：**标记 / 牌标签 / 遗物**的每条定义都在
+    ``descriptions.json:skill_names`` 有**显式**中文短名——不靠 ``_mark`` / ``_return``
+    后缀回查，也不靠 ``CATALOG`` 的 requirement 整句兜底。
+
+    两条路都钉：① 真源表（``NON_HERO_SKILL_NAMES``，先 import 保证它读得出来 ⇒ 断言不会
+    空转）；② 真实读口 ``_skill_display_name`` 的返回值 = 那张表里的短名（不是整句牌面）。
+    02 加 ``REALM`` 载体后由它自己按同一纪律补（Q8 A 的"会进队列的引擎效果"那半）。
+    """
+    from sgs.effects import CarrierKind
+    from sgs.skills.catalog import CATALOG
+    from sgs_web.display import NON_HERO_SKILL_NAMES
+    from sgs_web.projection import _skill_display_name
+
+    assert NON_HERO_SKILL_NAMES, "短名表读空了 ⇒ 下面几条断言会空转"
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(pack=pack, seats=[SeatSpec(), SeatSpec()])
+    carriers = (CarrierKind.MARKER, CarrierKind.CARD_TAG, CarrierKind.RELIC)
+    definitions = {
+        definition.skill_id: definition
+        for definition in CATALOG.values()
+        if definition.carrier in carriers
+    }
+    assert len(definitions) >= 15, f"载体筛选读空了：{sorted(definitions)}"
+    missing = sorted(
+        skill_id for skill_id in definitions if skill_id not in NON_HERO_SKILL_NAMES
+    )
+    assert not missing, f"descriptions.json:skill_names 缺显式短名：{missing}"
+    for skill_id, definition in sorted(definitions.items()):
+        assert _skill_display_name(state, skill_id) == NON_HERO_SKILL_NAMES[skill_id], (
+            f"{skill_id} 的显示名不是 skill_names 里那条短名（别退化成整句 requirement）"
+        )
+        assert _skill_display_name(state, skill_id) != definition.requirement, (
+            f"{skill_id} 退化成整句 requirement：{definition.requirement}"
+        )
+
+
 def _session_at_the_two_marker_order_face() -> Session:
     """真引擎：座位 0 身上两枚已成功的整肃标记 ⇒ 弃牌阶段末停在「选一条发动」的面。"""
     from sgs.skills.zhengsu import new_marker, note_discard, note_use, succeeded
