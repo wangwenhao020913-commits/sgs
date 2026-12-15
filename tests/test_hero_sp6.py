@@ -199,14 +199,23 @@ def test_the_requirements_are_the_ol_texts() -> None:
 
 
 def test_the_web_descriptions_cover_both_skills() -> None:
+    """描述以牌面原文开头。skill-detail-ux 票 01 的引号迁移把描述里的牌名改写成 `“…”`
+    （引擎侧的 ``requirement`` 仍是 `【…】`），故比对时把两边的引号都剥掉、只比文字。"""
     path = Path(__file__).resolve().parent.parent / "tools" / "sgs_web" / "descriptions.json"
     table = json.loads(path.read_text(encoding="utf-8"))["skills"]
+
+    def unquoted(text: str) -> str:
+        """剥掉三种引号（引号容器是表现约定，由 `tests/test_web.py` 的迁移约定断言钉住）。"""
+        return "".join(ch for ch in text if ch not in "【】“”「」")
+
     for skill_id, requirement in (
         (FUQI, CATALOG[FUQI].requirement),
         (JIAOZI, CATALOG[JIAOZI].requirement),
     ):
         assert skill_id in table, f"descriptions.json 缺 {skill_id}"
-        assert table[skill_id].startswith(requirement), "描述必须以牌面原文开头"
+        assert unquoted(table[skill_id]).startswith(unquoted(requirement)), (
+            "描述必须以牌面原文开头（只是引号容器按 spec §2.1 改写）"
+        )
 
 
 # ---------------------------------------------------------------------------

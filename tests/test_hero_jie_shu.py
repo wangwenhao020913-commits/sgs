@@ -2153,8 +2153,9 @@ def test_liubei_jijiang_wording_says_use_or_play():
     )
     text = json.loads(path.read_text(encoding="utf-8"))["skills"][JIJIANG]
 
-    assert "当你需要打出【杀】" not in text, "官网写的是「需要**使用或打出**【杀】」"
-    assert "当你需要使用或打出【杀】" in text
+    # skill-detail-ux 票 01：牌名迁成 “杀”（引号约定 spec §2.1），措辞判据不变。
+    assert "当你需要打出“杀”" not in text, "官网写的是「需要**使用或打出**“杀”」"
+    assert "当你需要使用或打出“杀”" in text
     assert "视为由你使用或打出" in text
     assert '只覆盖“打出【杀】”的窗口' not in text, "实现范围的自我设限说明要删掉"
     # 票 22 起注记改为**正面**写覆盖面（含【借刀杀人】/【乱武】的被迫使用），故哨兵从

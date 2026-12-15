@@ -12133,7 +12133,7 @@ def test_the_detail_and_the_lobby_show_the_same_trimmed_skill_description() -> N
         f"实际 {entry['description']!r}"
     )
     assert entry["description"] != raw, "不许再下发全文（首页右栏与详情会再差一次）"
-    assert entry["description"].endswith("你使用方块【杀】无距离限制。"), (
+    assert entry["description"].endswith("你使用方块“杀”无距离限制。"), (
         f"裁到第一个「本仓」注记处、前文逐字保留：{entry['description']!r}"
     )
 

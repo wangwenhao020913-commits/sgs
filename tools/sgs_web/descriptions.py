@@ -24,6 +24,13 @@
 :func:`trimmed_description` / :func:`display_skill_description` 是**唯一**实现——
 服务端视图层（``serve.py`` / ``script_runs.py``）只调这两个口，前端（``static/``）零正则、
 零第二份文案来源。
+
+**术语表与引号约定（skill-detail-ux 票 01，spec §2.1–§2.3）**：内容文件新增 ``terms`` 段
+（``{术语名: 解释}``，v1 共 19 条），加载纪律与 ``cards`` / ``skills`` 同姿态（:func:`_load_table`）。
+读口 :func:`term_description` / :func:`display_term_description` 与技能那两个同形（缺条目显式
+兜底、裁切只作用于**基础文案**）。引号是**唯一匹配入口**：``「…」`` 才是术语容器，
+:func:`term_segments` 按它切段（整段内容精确匹配术语表才命中，命不中的连引号算普通文本；
+``“…”`` 牌名与 ``【…】`` 技能名不挂下划线）。分段是服务端读口，前端只渲染。
 """
 
 from __future__ import annotations
@@ -42,17 +49,22 @@ __all__ = [
     "NOTE_TRIM_RE",
     "SCHEMA_VERSION",
     "SKILL_DESCRIPTIONS",
+    "TERM_DESCRIPTIONS",
+    "TERM_QUOTE_RE",
     "card_description",
     "display_skill_description",
+    "display_term_description",
     "skill_description",
+    "term_description",
+    "term_segments",
     "trimmed_description",
 ]
 
 DESCRIPTION_FALLBACK: Final[str] = "暂无描述"
 """缺条目时给人看的显式文案（界面契约的一部分；不要改成空串）。"""
 
-SCHEMA_VERSION: Final[int] = 1
-"""内容文件的结构版本；改键形 / 表结构时升版。"""
+SCHEMA_VERSION: Final[int] = 2
+"""内容文件的结构版本；改键形 / 表结构时升版（v2 = skill-detail-ux 票 01 加 ``terms`` 表）。"""
 
 DESCRIPTIONS_PATH: Final[Path] = Path(__file__).resolve().with_name("descriptions.json")
 """内容文件路径（``tools/sgs_web/descriptions.json``，与加载器同目录）。"""
@@ -99,6 +111,13 @@ CARD_DESCRIPTIONS: Mapping[str, str] = _load_table(_DOCUMENT, "cards")
 SKILL_DESCRIPTIONS: Mapping[str, str] = _load_table(_DOCUMENT, "skills")
 """``SkillDef.skill_id`` → 描述全文（99 条：装备 22 + 武将 77）。"""
 
+TERM_DESCRIPTIONS: Mapping[str, str] = _load_table(_DOCUMENT, "terms")
+"""术语名 → 解释全文（19 条：spec §2.2「术语表 v1」，skill-detail-ux 票 01）。
+
+键**就是**描述可见文案里 ``「…」`` 的内文（:func:`term_segments` 按它精确匹配）；
+解释支持换行（``\\n``），读口原样保留。
+"""
+
 NOTE_TRIM_RE: Final = re.compile(r"本仓[^：]*：")
 """实现注记的起始标记（**裁切规则的唯一真源**，前端与服务端视图层都不许再抄一份）。
 
@@ -141,3 +160,64 @@ def display_skill_description(skill_id: str | None) -> str:
     合成键（如 ``yiji:give:0:0``）走 :func:`skill_description` 的同一兜底口径，不猜前缀。
     """
     return trimmed_description(skill_description(skill_id))
+
+
+def term_description(name: str | None) -> str:
+    """术语名 → 解释全文；未知 / 空名显式返回「暂无描述」（与技能 / 牌同一个兜底，不返回空串）。"""
+    if not isinstance(name, str) or not name:
+        return DESCRIPTION_FALLBACK
+    return TERM_DESCRIPTIONS.get(name, DESCRIPTION_FALLBACK)
+
+
+def display_term_description(name: str | None) -> str:
+    """术语名 → **给人看的**解释（:func:`term_description` 的基础文案按注记裁过）。
+
+    裁切只作用于**基础文案**（与 :func:`display_skill_description` 同一条口径）：复用已登记
+    描述的三条（愁醴 = 牌描述、鸷烈境、整军 = 技能描述）基础文案带「本仓」注记，展示口裁掉；
+    覆盖层（票 02 接的那一层）的文案不进这道裁切。换行原样保留。
+    """
+    return trimmed_description(term_description(name))
+
+
+TERM_QUOTE_RE: Final = re.compile(r"「([^「」]*)」")
+"""术语引号的**唯一匹配式**（spec §2.1）：只认整对 ``「…」``，内文交给 :data:`TERM_DESCRIPTIONS`
+精确匹配——``“…”`` 牌名与 ``【…】`` 技能名不是术语容器，不参与切分。"""
+
+
+def term_segments(text: str) -> list[dict[str, str]]:
+    """把文案按 ``「…」`` 切成术语段（spec §2.1 / §3）：服务端唯一切口，前端只照段渲染。
+
+    形状：``[{"kind": "text" | "term", "text": …}, …]``——
+
+    - 术语段的 ``text`` 就是**术语名**（不含引号：``「`` / ``」`` 落在普通文本段里，下划线只
+      画在词上，spec §2.1「引号本身照原文显示；下划线只画在词上，不画在引号上」）；
+    - 只认**整段精确**命中 :data:`TERM_DESCRIPTIONS` 的 ``「…」``：``「甲：摸2张牌/乙：回复
+      1点体力」``、``「凶残」`` 这类命不中的内容原样算普通文本（连引号一起）；
+    - ``"".join(segment["text"] for segment in term_segments(text)) == text``：逐字可拼回，
+      换行（``\\n``）原样保留（服务端不 strip，前端按 ``pre-line`` 渲染）。
+
+    覆盖层 / 逐级文案在票 02 / 03 接进来时，仍调这一个函数（对叠加后的文本做）。
+    """
+    if not isinstance(text, str) or not text:
+        return []
+    segments: list[dict[str, str]] = []
+
+    def push_text(chunk: str) -> None:
+        if not chunk:
+            return
+        if segments and segments[-1]["kind"] == "text":
+            segments[-1]["text"] += chunk
+        else:
+            segments.append({"kind": "text", "text": chunk})
+
+    cursor = 0
+    for match in TERM_QUOTE_RE.finditer(text):
+        inner = match.group(1)
+        if inner not in TERM_DESCRIPTIONS:
+            continue
+        push_text(text[cursor : match.start()] + "「")
+        segments.append({"kind": "term", "text": inner})
+        push_text("」")
+        cursor = match.end()
+    push_text(text[cursor:])
+    return segments

@@ -14785,6 +14785,221 @@ def test_the_description_lookup_fails_closed_to_the_explicit_placeholder() -> No
     assert skill_description(None) == DESCRIPTION_FALLBACK
 
 
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 01：术语表 + 引号迁移 + 术语分段读口（spec §2.1–§2.3 / §3）
+# ---------------------------------------------------------------------------
+
+TERM_NAMES = (
+    "凶", "蓄力", "权", "田", "整肃", "营", "椎", "星", "铃", "霆", "扈",
+    "北伐", "梦魇", "幽思境", "魔境", "愁醴", "鸷烈境", "整军", "化身",
+)
+"""spec §2.2「术语表 v1」的 19 条（独立真源：抄自签收稿，不从 `descriptions.json` 派生）。"""
+
+_TONG_MING_TERMS = ("鸷烈境", "整军", "化身")
+"""既是技能名又是术语表词条的三个名字（spec §2.1「同名时术语优先」⇒ 写 `「」`）。"""
+
+
+def test_the_terms_table_covers_the_spec_vocabulary() -> None:
+    """spec §2.2：19 条术语齐全、每条解释非空（空值在加载期就报错）。"""
+    from sgs_web.descriptions import TERM_DESCRIPTIONS
+
+    assert len(TERM_NAMES) == 19, "术语表 v1 的条数漂了"
+    assert set(TERM_DESCRIPTIONS) == set(TERM_NAMES), (
+        "descriptions.json 的 terms 段与 spec §2.2 不一致："
+        f"缺 {sorted(set(TERM_NAMES) - set(TERM_DESCRIPTIONS))}"
+        f" / 多 {sorted(set(TERM_DESCRIPTIONS) - set(TERM_NAMES))}"
+    )
+    for name, text in TERM_DESCRIPTIONS.items():
+        assert isinstance(text, str) and text.strip(), f"术语 {name!r} 的解释是空串"
+
+
+def test_the_term_lookup_fails_closed_and_trims_only_the_base_text() -> None:
+    """术语读口：缺条目显式兜底（不返回空串）；展示文案只裁**基础文案**的「本仓」注记。"""
+    from sgs_web.descriptions import (
+        DESCRIPTION_FALLBACK,
+        TERM_DESCRIPTIONS,
+        display_term_description,
+        term_description,
+        trimmed_description,
+    )
+
+    assert term_description("凶") == TERM_DESCRIPTIONS["凶"]
+    assert term_description("no_such_term") == DESCRIPTION_FALLBACK
+    assert term_description(None) == DESCRIPTION_FALLBACK, "空名也走同一条兜底，不返回空串"
+    assert term_description("") == DESCRIPTION_FALLBACK
+    assert display_term_description("no_such_term") == DESCRIPTION_FALLBACK
+
+    noted = [name for name, text in TERM_DESCRIPTIONS.items() if "本仓" in text]
+    assert {"愁醴", "整军"} <= set(noted), (
+        "愁醴 = 牌描述、整军 = 【整军】技能描述：复用来的基础文案带着「本仓」注记"
+    )
+    for name in noted:
+        shown = display_term_description(name)
+        assert shown == trimmed_description(TERM_DESCRIPTIONS[name])
+        assert shown.strip() and "本仓" not in shown, f"术语 {name!r} 的展示文案还带注记"
+
+
+def test_the_description_read_ports_preserve_newlines() -> None:
+    """换行原样保留（spec §2.2 / §2.4）：服务端不 strip，`\\n` 交前端 `pre-line` 渲染。"""
+    from sgs_web.descriptions import (
+        TERM_DESCRIPTIONS,
+        display_skill_description,
+        display_term_description,
+        skill_description,
+        term_segments,
+        trimmed_description,
+    )
+
+    # 独立真源：`hero.yuji_mobile.guohuo` 的可见文案以两个换行收尾（注记在它们之后）。
+    raw = skill_description("hero.yuji_mobile.guohuo")
+    assert "\n\n本仓" in raw, "取样条目必须真的带换行，否则这条断言是空转"
+    assert display_skill_description("hero.yuji_mobile.guohuo").endswith("\n\n"), (
+        "读口把可见文案的换行 strip 掉了"
+    )
+    assert trimmed_description("甲\n乙") == "甲\n乙", "裁注记只切「本仓」注记，不动内部换行"
+    multiline = [name for name, text in TERM_DESCRIPTIONS.items() if "\n" in text]
+    assert multiline, "术语解释支持换行（spec §2.2）：至少一条解释带 \\n"
+    for name in multiline:
+        assert "\n" in display_term_description(name), f"术语 {name!r} 的换行被读口 strip 了"
+    text = "第一行\n「凶」\n第二行"
+    assert "".join(segment["text"] for segment in term_segments(text)) == text, "分段弄丢了换行"
+
+
+def test_term_segments_only_underline_registered_terms_inside_corner_quotes() -> None:
+    """术语分段（spec §2.1 / §3）：只认 `「…」` 且整段精确匹配术语表；引号本身是普通文本。"""
+    from sgs_web.descriptions import TERM_DESCRIPTIONS, term_segments
+
+    hit = term_segments("弃置「凶」。")
+    assert [segment["kind"] for segment in hit] == ["text", "term", "text"], hit
+    assert hit[1]["text"] == "凶", "术语段只含词本身（引号不进下划线）"
+    assert hit[0]["text"] == "弃置「" and hit[2]["text"] == "」。", "「」算普通文本段"
+    assert "".join(segment["text"] for segment in hit) == "弃置「凶」。", "分段必须可原地拼回"
+
+    miss = term_segments("「甲：摸2张牌/乙：回复1点体力」")
+    assert [segment["kind"] for segment in miss] == ["text"], "命不中的「」整段算普通文本"
+    assert miss[0]["text"] == "「甲：摸2张牌/乙：回复1点体力」"
+
+    partial = term_segments("「凶残」")
+    assert [segment["kind"] for segment in partial] == ["text"], "必须整段精确匹配，不做子串"
+    assert partial[0]["text"] == "「凶残」"
+
+    # ``“…”`` / ``【…】`` 不是术语容器（牌名 / 技能名不挂下划线）。
+    for text in ("“凶”", "【凶】"):
+        segments = term_segments(text)
+        assert [segment["kind"] for segment in segments] == ["text"], f"{text} 不该命中术语"
+        assert segments[0]["text"] == text
+
+    # 同名术语优先：既是技能名又是术语表词条的三个名字，写 `「」` 才算术语。
+    for name in _TONG_MING_TERMS:
+        assert name in TERM_DESCRIPTIONS, f"{name} 必须在术语表里（spec §2.1 同名优先）"
+        segments = term_segments(f"「{name}」")
+        assert [segment["kind"] for segment in segments] == ["text", "term", "text"], segments
+        assert segments[1]["text"] == name
+        assert [segment["kind"] for segment in term_segments(f"【{name}】")] == ["text"], (
+            f"【{name}】是技能容器，不是术语"
+        )
+
+    # 相邻命中：引号在两词之间仍是普通文本（可拼回原文）。
+    adjacent = term_segments("「凶」「田」")
+    assert [segment["kind"] for segment in adjacent] == [
+        "text", "term", "text", "term", "text",
+    ], adjacent
+    assert "".join(segment["text"] for segment in adjacent) == "「凶」「田」"
+    assert term_segments("") == []
+
+
+def test_the_migrated_skill_text_keeps_the_quote_convention() -> None:
+    """spec §2.1 / §2.3：迁移后 `skills` 段**可见**文案里，引号容器与内容一一对应。
+
+    判定顺序 = 术语表（含愁醴）> 牌名（44 张）> 技能名（`hero_skill_names` ∪
+    `NON_HERO_SKILL_NAMES`）> 原样不动，故可见文案里：
+
+    - `「…」` 只装术语表里的词（同名术语与牌 愁醴 都写 「」）；
+    - `【…】` 里没有牌名、也没有术语（同名术语优先 ⇒ 不留技能容器里）；
+    - `“…”` 里没有技能名、也没有术语；
+    - `本仓` 注记还在（迁移只动可见文案），裁切后的可见文案非空；3 处 Markdown `**` 没了。
+    """
+    from sgs.data import hero_skill_names, load_hero_tables
+
+    from sgs_web.descriptions import (
+        SKILL_DESCRIPTIONS,
+        TERM_DESCRIPTIONS,
+        trimmed_description,
+    )
+    from sgs_web.display import NON_HERO_SKILL_NAMES
+
+    card_names = {
+        card_type.name for card_type in load_content_pack(deck_profile="standard_108").card_types
+    }
+    assert len(card_names) == 44, f"牌名边界漂了：{len(card_names)}"
+    skill_names = set(NON_HERO_SKILL_NAMES.values())
+    for table in load_hero_tables():
+        for hero in table.heroes:
+            skill_names.update(hero_skill_names(hero).values())
+    assert len(skill_names) >= 200, "技能名表读空了，这批断言会空转"
+    terms = set(TERM_DESCRIPTIONS)
+    assert len(terms) == 19
+
+    noted = 0
+    for key, raw in SKILL_DESCRIPTIONS.items():
+        visible = trimmed_description(raw)
+        assert visible.strip(), f"{key} 裁掉注记后没有可见文案"
+        if "本仓" in raw:
+            noted += 1
+            assert "本仓" not in visible, f"{key} 的注记没被裁掉"
+            assert raw.startswith(visible), f"{key} 的可见文案不是原文前缀"
+        for inner in re.findall(r"「([^「」]*)」", visible):
+            assert inner in terms, f"{key} 的「{inner}」不是术语表里的词"
+        for inner in re.findall(r"【([^【】]*)】", visible):
+            assert inner not in card_names, f"{key} 的【{inner}】是牌名（牌名写 “”）"
+            assert inner not in terms, f"{key} 的【{inner}】是术语（同名术语优先 ⇒ 写 「」）"
+        for inner in re.findall(r"“([^“”]*)”", visible):
+            assert inner not in skill_names, f"{key} 的“{inner}”是技能名（技能名写 【】）"
+            assert inner not in terms, f"{key} 的“{inner}”是术语（术语写 「」）"
+    assert noted > 0, "「本仓」注记一条都不在了（迁移只许动可见文案）"
+
+    for key in (
+        "hero.jie_caocao.jianxiong",
+        "hero.huangfusong.zhengjun_mark",
+        "hero.zhujun.houfeng_mark",
+    ):
+        assert "**" not in trimmed_description(SKILL_DESCRIPTIONS[key]), (
+            f"{key} 的可见文案还有 Markdown **（spec §2.3 的 3 处）"
+        )
+    bolded = [
+        key for key, raw in SKILL_DESCRIPTIONS.items() if "**" in trimmed_description(raw)
+    ]
+    assert not bolded, f"可见文案里还有 Markdown **：{bolded}"
+
+
+def test_the_migration_leaves_bare_registered_words_alone() -> None:
+    """spec §2.3：裸露的登记词不自动套；同名时术语赢（鸷烈境 / 整军 / 化身 / 愁醴 写 「」）。"""
+    from sgs_web.descriptions import SKILL_DESCRIPTIONS, trimmed_description
+
+    def visible(key: str) -> str:
+        return trimmed_description(SKILL_DESCRIPTIONS[key])
+
+    # 谋刘备【章武】②：「蓄力点」是裸词（原样留着）；同段的“仁德”是技能名。
+    zhangwu = visible("hero.mou_liubei.zhangwu")
+    assert "你的蓄力点上限减半" in zhangwu, "裸露的登记词（蓄力）不得被自动套上 「」"
+    assert "「蓄力」" not in zhangwu
+    assert "因【仁德】获得过牌的角色" in zhangwu
+
+    # 同名术语优先：整军（皇甫嵩技能名 + 术语）、化身（左慈技能名 + 术语）、
+    # 愁醴（牌名 + 术语）在可见文案里都写 「」。
+    assert "只由「整军」写下的标记产出" in visible("hero.huangfusong.zhengjun_mark")
+    assert "作为「化身」牌" in visible("hero.zuoci.huashen")
+    assert "花色相同的「愁醴」" in visible("hero.mo_caozhi.shuli")
+
+    # 牌名写 “”：界关羽【武圣】的两个【杀】都迁成 “杀”。
+    wusheng = visible("hero.jie_guanyu.wusheng")
+    assert "当“杀”使用或打出" in wusheng
+    assert "方块“杀”无距离限制" in wusheng
+
+    # 认不出来的引号内容原样不动（选项行）。
+    assert "【甲：摸2张牌/乙：回复1点体力】" in visible("hero.feng_guanyu.yiyun")
+
+
 def test_the_card_and_skill_contracts_carry_the_server_side_description() -> None:
     """展示契约下发服务端**展示文案**：快照 / 候选 / 技能清单都带同一条 description。
 
