@@ -31,6 +31,16 @@
 兜底、裁切只作用于**基础文案**）。引号是**唯一匹配入口**：``「…」`` 才是术语容器，
 :func:`term_segments` 按它切段（整段内容精确匹配术语表才命中，命不中的连引号算普通文本；
 ``“…”`` 牌名与 ``【…】`` 技能名不挂下划线）。分段是服务端读口，前端只渲染。
+
+**覆盖层（skill-detail-ux 票 02，spec §2.6 / §3）**：运行期还叠加一层**用户文案**
+（``state/skill-text-overlay.json``，加载 / 校验住 :mod:`sgs_web.skill_text`）。本模块的读口
+都收一个**可选**的 ``overlay`` 形参（``{"skills": {id: {description?, levels?}}, "terms":
+{术语名: 解释}}``）：:func:`display_skill_description` 优先覆盖层 ``skills[id].description``，
+:func:`display_skill_levels` **只**读覆盖层的逐级文案，:func:`display_term_description`
+优先覆盖层 ``terms``。缺省 ``None`` = 纯基础文案——本模块因此仍是**无状态**的，读口的
+测试互不依赖谁的注册表。**裁注记只作用于基础文案**（覆盖层是用户写的可见文案，不裁）；
+:func:`term_segments` 把覆盖层 ``terms`` 也算进「认得哪些术语」，并把叠加后的解释挂在
+术语段上（``description`` 键）——前端拿它直接出悬停，零解析。
 """
 
 from __future__ import annotations
@@ -53,6 +63,7 @@ __all__ = [
     "TERM_QUOTE_RE",
     "card_description",
     "display_skill_description",
+    "display_skill_levels",
     "display_term_description",
     "skill_description",
     "term_description",
@@ -153,13 +164,70 @@ def skill_description(skill_id: str | None) -> str:
     return SKILL_DESCRIPTIONS.get(skill_id, DESCRIPTION_FALLBACK)
 
 
-def display_skill_description(skill_id: str | None) -> str:
-    """技能 id → **给人看的**描述（:func:`skill_description` 的全文按注记裁过）。
+def _overlay_terms(overlay: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """覆盖层的 ``terms`` 表（``{术语名: 解释}``）；没给 / 形状不对 ⇒ 空表。"""
+    if not isinstance(overlay, Mapping):
+        return {}
+    terms = overlay.get("terms")
+    return terms if isinstance(terms, Mapping) else {}
+
+
+def _overlay_skill_entry(
+    overlay: Mapping[str, Any] | None, skill_id: str | None
+) -> Mapping[str, Any]:
+    """覆盖层里一条技能的文案（``{description?, levels?}``）；没覆盖 ⇒ 空表。"""
+    if not isinstance(overlay, Mapping) or not isinstance(skill_id, str) or not skill_id:
+        return {}
+    skills = overlay.get("skills")
+    if not isinstance(skills, Mapping):
+        return {}
+    entry = skills.get(skill_id)
+    return entry if isinstance(entry, Mapping) else {}
+
+
+def _overlay_term_text(overlay: Mapping[str, Any] | None, name: str | None) -> str | None:
+    """覆盖层里的术语解释（非空字符串）；没覆盖 ⇒ ``None``。"""
+    if not isinstance(name, str) or not name:
+        return None
+    text = _overlay_terms(overlay).get(name)
+    return text if isinstance(text, str) and text else None
+
+
+def display_skill_description(
+    skill_id: str | None, overlay: Mapping[str, Any] | None = None
+) -> str:
+    """技能 id → **给人看的**描述：覆盖层 ``skills[id].description`` 优先，否则基础文案裁注记。
 
     这是视图层（``serve.py`` / ``script_runs.py``）取展示文案的唯一口；未知 / 空 key 与
     合成键（如 ``yiji:give:0:0``）走 :func:`skill_description` 的同一兜底口径，不猜前缀。
+
+    ``overlay`` = :func:`sgs_web.skill_text.load_skill_text_overlay` 读出的表（或服务端注册表
+    的缓存副本）；缺省 ``None`` = 不叠加（本模块因此无状态，读口的测试互不依赖）。**覆盖层
+    文本不裁「本仓」注记**——那是用户写的可见文案，不是实现注记（spec §2.6）。
     """
+    text = _overlay_skill_entry(overlay, skill_id).get("description")
+    if isinstance(text, str) and text:
+        return text
     return trimmed_description(skill_description(skill_id))
+
+
+def display_skill_levels(
+    skill_id: str | None, overlay: Mapping[str, Any] | None = None
+) -> dict[str, str]:
+    """技能 id → 覆盖层里的**逐级文案**（``{"1": "1级：…", …}``）；没有 ⇒ 空表。
+
+    基础 ``descriptions.json`` 没有逐级字段（可升级技能的各级效果连在一条 ``skills`` 文案
+    里，spec §1 #1），故这一格**只**来自覆盖层（spec §2.6）。原样返回、**不裁注记**；
+    返回**副本**（调用方改返回值回不到传入的 overlay 上）。
+    """
+    levels = _overlay_skill_entry(overlay, skill_id).get("levels")
+    if not isinstance(levels, Mapping):
+        return {}
+    return {
+        key: text
+        for key, text in levels.items()
+        if isinstance(key, str) and isinstance(text, str) and text
+    }
 
 
 def term_description(name: str | None) -> str:
@@ -169,13 +237,18 @@ def term_description(name: str | None) -> str:
     return TERM_DESCRIPTIONS.get(name, DESCRIPTION_FALLBACK)
 
 
-def display_term_description(name: str | None) -> str:
-    """术语名 → **给人看的**解释（:func:`term_description` 的基础文案按注记裁过）。
+def display_term_description(
+    name: str | None, overlay: Mapping[str, Any] | None = None
+) -> str:
+    """术语名 → **给人看的**解释：覆盖层 ``terms`` 优先，否则基础文案按注记裁过。
 
     裁切只作用于**基础文案**（与 :func:`display_skill_description` 同一条口径）：复用已登记
     描述的三条（愁醴 = 牌描述、鸷烈境、整军 = 技能描述）基础文案带「本仓」注记，展示口裁掉；
     覆盖层（票 02 接的那一层）的文案不进这道裁切。换行原样保留。
     """
+    overlay_text = _overlay_term_text(overlay, name)
+    if overlay_text is not None:
+        return overlay_text
     return trimmed_description(term_description(name))
 
 
@@ -184,23 +257,30 @@ TERM_QUOTE_RE: Final = re.compile(r"「([^「」]*)」")
 精确匹配——``“…”`` 牌名与 ``【…】`` 技能名不是术语容器，不参与切分。"""
 
 
-def term_segments(text: str) -> list[dict[str, str]]:
+def term_segments(
+    text: str, overlay: Mapping[str, Any] | None = None
+) -> list[dict[str, str]]:
     """把文案按 ``「…」`` 切成术语段（spec §2.1 / §3）：服务端唯一切口，前端只照段渲染。
 
-    形状：``[{"kind": "text" | "term", "text": …}, …]``——
+    形状：``[{"kind": "text" | "term", "text": …}, …]``；**术语段另带 ``description``**
+    （叠加后的术语解释，给前端悬停直接用，零解析）——
 
     - 术语段的 ``text`` 就是**术语名**（不含引号：``「`` / ``」`` 落在普通文本段里，下划线只
       画在词上，spec §2.1「引号本身照原文显示；下划线只画在词上，不画在引号上」）；
-    - 只认**整段精确**命中 :data:`TERM_DESCRIPTIONS` 的 ``「…」``：``「甲：摸2张牌/乙：回复
-      1点体力」``、``「凶残」`` 这类命不中的内容原样算普通文本（连引号一起）；
+    - 只认**整段精确**命中术语表（:data:`TERM_DESCRIPTIONS` ∪ 覆盖层 ``terms``）的 ``「…」``：
+      ``「甲：摸2张牌/乙：回复1点体力」``、``「凶残」`` 这类命不中的内容原样算普通文本
+      （连引号一起）；``description`` 走 :func:`display_term_description`（覆盖层优先、
+      基础文案裁注记）；
     - ``"".join(segment["text"] for segment in term_segments(text)) == text``：逐字可拼回，
       换行（``\\n``）原样保留（服务端不 strip，前端按 ``pre-line`` 渲染）。
 
-    覆盖层 / 逐级文案在票 02 / 03 接进来时，仍调这一个函数（对叠加后的文本做）。
+    ``overlay`` = 票 02 的覆盖层（缺省 ``None`` = 纯基础术语表）；对**叠加后的文本**同样
+    调这一个函数（票 03 / 05 共用一份形状）。
     """
     if not isinstance(text, str) or not text:
         return []
     segments: list[dict[str, str]] = []
+    overlay_terms = _overlay_terms(overlay)
 
     def push_text(chunk: str) -> None:
         if not chunk:
@@ -213,10 +293,18 @@ def term_segments(text: str) -> list[dict[str, str]]:
     cursor = 0
     for match in TERM_QUOTE_RE.finditer(text):
         inner = match.group(1)
-        if inner not in TERM_DESCRIPTIONS:
+        overlaid = overlay_terms.get(inner)
+        known = inner in TERM_DESCRIPTIONS or (isinstance(overlaid, str) and bool(overlaid))
+        if not known:
             continue
         push_text(text[cursor : match.start()] + "「")
-        segments.append({"kind": "term", "text": inner})
+        segments.append(
+            {
+                "kind": "term",
+                "text": inner,
+                "description": display_term_description(inner, overlay),
+            }
+        )
         push_text("」")
         cursor = match.end()
     push_text(text[cursor:])

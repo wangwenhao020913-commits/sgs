@@ -940,18 +940,22 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     assert len(by_name["徐庶"]) == 1, "只有界版的真名也自成一行"
 
 
-def test_the_hero_catalog_versions_carry_their_display_fields() -> None:
+def test_the_hero_catalog_versions_carry_their_display_fields(tmp_path: Path) -> None:
     """ui-one-screen 票 01（spec §5 A9 / §8 R1）：``GET /api/heroes`` 的每个 version 带展示面。
 
     判据是**独立真源**：势力 / 体力 / 显示名逐项对数据表（``hero_by_id``），技能名对
     ``hero_skill_names`` 的**解析后**映射——``hero.jie_guanyu.wusheng`` 反查到的必须是
     「武圣」，不是行键。分组形状（真名 + versions）保持不变；字段集就是票面那七个，
     不加第三个展示字段。
+
+    skill-detail-ux 票 02：技能条目多一格 ``description_segments``（服务端分段，给开局页
+    按术语渲染），可升级技能多 ``level_max``，有覆盖层逐级文案时多 ``levels``——其余键集
+    不变。注册表用**临时 state_dir**（覆盖层读路径跟着它，不碰仓根真的 ``state/``）。
     """
     from sgs.data import hero_by_id, hero_skill_names
     from sgs_web.serve import GameRegistry
 
-    registry = GameRegistry(runs_dir="/tmp/unused")
+    registry = GameRegistry(runs_dir="/tmp/unused", state_dir=tmp_path / "state")
     status, payload = _get_with_the_real_handler(registry, "/api/heroes")
     assert status == 200, payload
     catalog = payload["heroes"]
@@ -980,9 +984,17 @@ def test_the_hero_catalog_versions_carry_their_display_fields() -> None:
         assert version["skills"], "每个启用武将至少一条技能"
         assert [skill["id"] for skill in version["skills"]] == list(names)
         for skill in version["skills"]:
-            assert set(skill) == {"id", "name", "description"}
+            base_keys = {"id", "name", "description", "description_segments"}
+            extra = set(skill) - base_keys
+            assert extra <= {"level_max", "levels"}, f"技能条目多出没登记的键：{sorted(extra)}"
+            assert base_keys <= set(skill), f"技能条目缺键：{sorted(base_keys - set(skill))}"
+            if "levels" in skill:
+                assert "level_max" in skill, "带逐级文案的技能必须同时带 level_max"
             assert skill["name"] == names[skill["id"]], "技能名是解析后 id 对应的中文显示名"
             assert skill["description"], "描述不许为空（缺条目也走「暂无描述」）"
+            assert "".join(part["text"] for part in skill["description_segments"]) == (
+                skill["description"]
+            ), "分段必须能原地拼回默认完整描述"
 
     by_id = {version["id"]: version for version in versions}
     # 神甘宁的牌面是 3/6（初始体力低于上限）——这一条必须真的透出来，而不是被 hp_max 盖掉。
@@ -23079,3 +23091,396 @@ def test_the_narrative_says_give_to_for_a_hand_transfer() -> None:
     assert "3 张牌" in texts[2][[i for i, t in enumerate(texts[2]) if "交给" in t][0]], (
         "第三人只看到张数（牌面不可见）"
     )
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 02：文案覆盖层 + /api/skill-texts + /api/heroes 逐级 / 分段
+# ---------------------------------------------------------------------------
+
+
+SKILL_TEXT_OVERLAY_SAMPLE = {
+    "skills": {
+        "hero.mo_guanyu.wumo": {
+            "description": "覆盖后的完整描述：弃置「凶」并进入「整军」。",
+            "levels": {"1": "1级：覆盖一级文案", "2": "2级：覆盖二级文案"},
+        },
+    },
+    "terms": {"整军": "覆盖后的整军解释"},
+}
+"""一张最小但三格俱全（description / levels / terms）的覆盖层样例。"""
+
+_BAD_SKILL_TEXT_OVERLAYS = (
+    ["not", "a", "table"],
+    "x",
+    {"unknown": {}},
+    {"skills": "x"},
+    {"terms": []},
+    {"skills": {"": {"description": "x"}}},
+    {"skills": {"hero.mo_guanyu.wumo": "x"}},
+    {"skills": {"hero.mo_guanyu.wumo": {}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"description": 1}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"description": ""}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"description": "   "}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"unknown": "x"}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": "x"}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": {"one": "1级：x"}}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": {"1": ""}}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": {"1": 2}}}},
+    {"terms": {"整军": ""}},
+    {"terms": {"整军": 3}},
+    {"terms": {"": "x"}},
+)
+"""坏报文清单：形状 / 值类型 / `levels` 键 / 非空，逐条都不许落盘。"""
+
+
+def test_the_skill_text_overlay_module_round_trips_and_validates(tmp_path: Path) -> None:
+    """票 02 §1：``skill_text.py`` 整表覆盖保存、严格校验、坏报文 ValueError 且一字节不写。
+
+    读路径的纪律与 ``prompts_overlay`` 同姿态：坏 JSON / 坏条目 ⇒ **丢那一条**（fail-open），
+    写路径遇到同样的条目 ⇒ 报错（fail-closed）；两半走**同一个**校验器。
+    """
+    from sgs_web.skill_text import load_skill_text_overlay, save_skill_text_overlay
+
+    path = tmp_path / "state" / "skill-text-overlay.json"
+    assert load_skill_text_overlay(path) == {"skills": {}, "terms": {}}, "缺文件 ⇒ 空表（两格俱全）"
+
+    saved = save_skill_text_overlay(SKILL_TEXT_OVERLAY_SAMPLE, path)
+    assert saved == SKILL_TEXT_OVERLAY_SAMPLE, saved
+    assert path.is_file()
+    assert load_skill_text_overlay(path) == SKILL_TEXT_OVERLAY_SAMPLE
+
+    # 整表覆盖：再存一份就把旧表整份换掉（不是合并）。
+    replaced = {"skills": {}, "terms": {"幽思境": "新解释"}}
+    assert save_skill_text_overlay(replaced, path) == replaced
+    assert load_skill_text_overlay(path) == replaced
+
+    # 回到三格俱全的表，再逐条打坏报文：每一条都 ValueError，文件字节一个不动。
+    save_skill_text_overlay(SKILL_TEXT_OVERLAY_SAMPLE, path)
+    before = path.read_bytes()
+    for bad in _BAD_SKILL_TEXT_OVERLAYS:
+        with pytest.raises(ValueError):
+            save_skill_text_overlay(bad, path)
+    assert path.read_bytes() == before, "坏报文不许把落盘的表改掉一个字节"
+    assert load_skill_text_overlay(path) == SKILL_TEXT_OVERLAY_SAMPLE
+
+    # 条目数上限 4096：超限的整份报文也拒。
+    too_many = {"terms": {f"术语{i}": "解释" for i in range(4097)}}
+    with pytest.raises(ValueError):
+        save_skill_text_overlay(too_many, path)
+    assert path.read_bytes() == before
+
+
+def test_the_skill_text_overlay_read_path_drops_bad_entries_only(tmp_path: Path) -> None:
+    """读路径 fail-open：同一份文件里坏一条只丢那一条（用户调好的其它文案不跟着回默认）。"""
+    from sgs_web.skill_text import load_skill_text_overlay
+
+    path = tmp_path / "skill-text-overlay.json"
+    path.write_text(
+        json.dumps(
+            {
+                "skills": {
+                    "hero.mo_guanyu.wumo": {"description": "好的", "levels": {"1": "1级：好"}},
+                    "hero.bad.levels": {"levels": {"one": "坏键"}},
+                    "hero.bad.typed": {"description": 7},
+                },
+                "terms": {"整军": "好的解释", "幽思境": 9},
+                "unknown": {"x": "y"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    assert load_skill_text_overlay(path) == {
+        "skills": {"hero.mo_guanyu.wumo": {"description": "好的", "levels": {"1": "1级：好"}}},
+        "terms": {"整军": "好的解释"},
+    }
+    path.write_text("{not json", encoding="utf-8")
+    assert load_skill_text_overlay(path) == {"skills": {}, "terms": {}}, "坏 JSON 也 fail-open 成空表"
+
+
+def test_the_skill_text_overlay_route_survives_a_restart(tmp_path: Path) -> None:
+    """票 02 §2：``GET/POST /api/skill-texts`` 与 ``/api/prompts`` 同一段路由姿态。
+
+    GET 回**裸覆盖层**；POST 整表覆盖、回显落盘后的表；落点 = 注册表 ``state_dir`` 下的
+    ``skill-text-overlay.json``（不是 ``runs/``，验收窗口会清它）；换一个注册表（= 重启
+    进程）读同一份 ``state/`` 仍读得回来。
+    """
+    from sgs_web.serve import GameRegistry
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+
+    status, body = _get_with_the_real_handler(registry, "/api/skill-texts")
+    assert status == 200 and body == {"skills": {}, "terms": {}}, body
+
+    status, saved = _post_with_the_real_handler(
+        registry, "/api/skill-texts", SKILL_TEXT_OVERLAY_SAMPLE
+    )
+    assert status == 200 and saved == SKILL_TEXT_OVERLAY_SAMPLE, (status, saved)
+    assert (state_dir / "skill-text-overlay.json").is_file(), "落点在 state_dir，不是 runs/"
+    assert not (runs_dir / "skill-text-overlay.json").exists(), "验收窗口会清 runs/，不许放那儿"
+
+    status, body = _get_with_the_real_handler(registry, "/api/skill-texts")
+    assert status == 200 and body == SKILL_TEXT_OVERLAY_SAMPLE, body
+
+    # "重启"：新的注册表读同一份 state_dir —— 换端口 / 重启都要读得回来。
+    restarted = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, body = _get_with_the_real_handler(restarted, "/api/skill-texts")
+    assert status == 200 and body == SKILL_TEXT_OVERLAY_SAMPLE, body
+    assert restarted.skill_text_overlay() == SKILL_TEXT_OVERLAY_SAMPLE
+
+
+def test_a_bad_skill_text_overlay_is_a_400_and_writes_nothing(tmp_path: Path) -> None:
+    """坏报文 ⇒ 400 + ``error``，覆盖层文件**逐字节不变**（没有文件时也不许留下半份）。"""
+    from sgs_web.serve import GameRegistry
+
+    state_dir = tmp_path / "state"
+    path = state_dir / "skill-text-overlay.json"
+    registry = GameRegistry(runs_dir=tmp_path / "runs", state_dir=state_dir)
+
+    status, body = _post_with_the_real_handler(registry, "/api/skill-texts", ["not", "a", "table"])
+    assert status == 400 and "error" in body, (status, body)
+    assert not path.exists(), "坏报文不许留下半份存档"
+
+    status, saved = _post_with_the_real_handler(
+        registry, "/api/skill-texts", SKILL_TEXT_OVERLAY_SAMPLE
+    )
+    assert status == 200 and saved == SKILL_TEXT_OVERLAY_SAMPLE, (status, saved)
+    before = path.read_bytes()
+    for bad in _BAD_SKILL_TEXT_OVERLAYS:
+        status, body = _post_with_the_real_handler(registry, "/api/skill-texts", bad)
+        assert status == 400 and "error" in body, (bad, status, body)
+    assert path.read_bytes() == before, "坏报文改掉了覆盖层文件的一个字节"
+    status, body = _get_with_the_real_handler(registry, "/api/skill-texts")
+    assert status == 200 and body == SKILL_TEXT_OVERLAY_SAMPLE, body
+
+
+def test_the_skill_text_overlay_file_is_gitignored() -> None:
+    """覆盖层是 ``state/`` 下的用户数据：缺省落点在 gitignored 目录，``git check-ignore`` 认。"""
+    from sgs_web.skill_text import SKILL_TEXT_OVERLAY_PATH
+
+    assert SKILL_TEXT_OVERLAY_PATH.name == "skill-text-overlay.json"
+    assert SKILL_TEXT_OVERLAY_PATH.parent.name == "state"
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "check-ignore", "-v", str(SKILL_TEXT_OVERLAY_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"覆盖层文件没被 git 忽略：stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+    assert "state/" in result.stdout
+
+
+def test_the_skill_text_overlay_reaches_the_description_read_ports(tmp_path: Path) -> None:
+    """票 02 §3：读口叠加（技能全文 / 逐级 / 术语）——覆盖层优先、且**不**裁「本仓」注记。
+
+    测试自给自足：自己写一份覆盖层文件再读回（不依赖任何上一条用例留下的注册表）。判据
+    分两半：覆盖层文本**逐字**出来（连「本仓」字样也在，用户写的是可见文案）；没被覆盖
+    的基础文案仍走原来的「裁注记」口径（``trimmed_description``）。
+    """
+    from sgs_web.descriptions import (
+        DESCRIPTION_FALLBACK,
+        TERM_DESCRIPTIONS,
+        display_skill_description,
+        display_skill_levels,
+        display_term_description,
+        skill_description,
+        trimmed_description,
+    )
+    from sgs_web.skill_text import load_skill_text_overlay, save_skill_text_overlay
+
+    overlay = {
+        "skills": {
+            "hero.mo_guanyu.wumo": {
+                "description": "覆盖后的完整描述：弃置「凶」。本仓实现：用户写的不许裁",
+                "levels": {"1": "1级：覆盖一级文案", "2": "2级：覆盖二级文案"},
+            },
+            "hero.feng_simayi.yingshi": {"levels": {"1": "1级：鹰视覆盖"}},
+        },
+        "terms": {
+            "整军": "覆盖后的整军解释。本仓实现：用户写的不许裁",
+            "幽思境": "覆盖后的幽思境解释",
+        },
+    }
+    path = tmp_path / "state" / "skill-text-overlay.json"
+    assert save_skill_text_overlay(overlay, path) == overlay
+    loaded = load_skill_text_overlay(path)
+
+    # 技能全文：覆盖层优先（含「本仓」字样也不裁），没覆盖的仍裁基础文案。
+    wumo = "hero.mo_guanyu.wumo"
+    assert display_skill_description(wumo, loaded) == overlay["skills"][wumo]["description"]
+    assert "本仓" in display_skill_description(wumo, loaded), "覆盖层文本被裁了注记"
+    assert display_skill_description(wumo) == trimmed_description(skill_description(wumo)), (
+        "不给覆盖层时读口必须与票 01 同口径（基础文案裁注记）"
+    )
+    assert display_skill_description(wumo) != overlay["skills"][wumo]["description"]
+
+    trimmed_id = "hero.shen_ganning.poxi"
+    raw_base = skill_description(trimmed_id)
+    assert "本仓" in raw_base, "取样条目要带注记，否则这条裁切断言是空转"
+    assert display_skill_description(trimmed_id, loaded) == trimmed_description(raw_base)
+    assert "本仓" not in display_skill_description(trimmed_id, loaded)
+    assert display_skill_description("hero.nobody.skill", loaded) == DESCRIPTION_FALLBACK
+    assert display_skill_description(None, loaded) == DESCRIPTION_FALLBACK
+
+    # 逐级文案：只有覆盖层里有值才有；返回副本（改返回值回不到覆盖层上）。
+    assert display_skill_levels(wumo, loaded) == overlay["skills"][wumo]["levels"]
+    assert display_skill_levels("hero.feng_simayi.yingshi", loaded) == {"1": "1级：鹰视覆盖"}
+    assert display_skill_levels(trimmed_id, loaded) == {}, "没覆盖层的技能不带逐级文案"
+    assert display_skill_levels(wumo) == {}, "不给覆盖层 = 基础文案没有逐级字段"
+    assert display_skill_levels(None, loaded) == {}
+    levels = display_skill_levels(wumo, loaded)
+    levels["1"] = "改掉"
+    assert display_skill_levels(wumo, loaded)["1"] == "1级：覆盖一级文案", "返回的是副本"
+
+    # 术语解释：覆盖层优先（不裁），其余仍走基础 terms 表（裁注记），缺条目显式兜底。
+    assert display_term_description("整军", loaded) == overlay["terms"]["整军"]
+    assert "本仓" in display_term_description("整军", loaded)
+    assert display_term_description("整军") == trimmed_description(TERM_DESCRIPTIONS["整军"])
+    assert display_term_description("凶", loaded) == trimmed_description(TERM_DESCRIPTIONS["凶"])
+    assert display_term_description("no_such_term", loaded) == DESCRIPTION_FALLBACK
+    assert display_term_description(None, loaded) == DESCRIPTION_FALLBACK
+    assert display_term_description("", loaded) == DESCRIPTION_FALLBACK
+
+
+def _hero_skill_entries(catalog: list[dict]) -> dict[str, dict]:
+    """把 ``/api/heroes`` 的 ``heroes``（真名分组 → 版本格 → 技能）摊成技能 id → 条目。"""
+    return {
+        skill["id"]: skill
+        for group in catalog
+        for version in group["versions"]
+        for skill in version["skills"]
+    }
+
+
+def test_the_hero_catalog_applies_the_skill_text_overlay(tmp_path: Path) -> None:
+    """票 02 §2 / §4：``/api/heroes`` 的技能条目——``level_max``（>1 才带）、``levels``（仅
+    覆盖层有值时出现）、``description`` 叠加覆盖层、``description_segments`` 跟着叠加。
+
+    判据分三段：覆盖层之前（可升级技能带 ``level_max`` 不带 ``levels``；普通技能两格都
+    没有）、整表 POST 之后（同一注册表 + 重启后的新注册表都读得到）、以及读口从落盘文件
+    读到同一份新值（保存后下一次取文案即叠加，不留陈旧缓存）。
+    """
+    from sgs.skills import CATALOG
+
+    from sgs_web.descriptions import (
+        display_skill_description,
+        display_skill_levels,
+        display_term_description,
+        term_segments,
+    )
+    from sgs_web.serve import GameRegistry
+    from sgs_web.skill_text import load_skill_text_overlay
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, payload = _get_with_the_real_handler(registry, "/api/heroes")
+    assert status == 200, payload
+    entries = _hero_skill_entries(payload["heroes"])
+
+    wumo, yingshi = "hero.mo_guanyu.wumo", "hero.feng_simayi.yingshi"
+    plain = "hero.mo_guanyu.duqin"
+    for skill_id in (wumo, yingshi):
+        assert entries[skill_id]["level_max"] == int(CATALOG[skill_id].level_max)
+        assert "levels" not in entries[skill_id], "覆盖层没值时 levels 不许出现"
+    assert entries[wumo]["level_max"] == 4, "【武魔】牌面 4 级（独立真源：spec §1 #1）"
+    assert entries[yingshi]["level_max"] == 3
+    for key in ("level_max", "levels"):
+        assert key not in entries[plain], f"1 级技能不该带 {key}"
+
+    def fresh_entries() -> dict[str, dict]:
+        code, body = _get_with_the_real_handler(registry, "/api/heroes")
+        assert code == 200, body
+        return _hero_skill_entries(body["heroes"])
+
+    fresh = fresh_entries()
+    assert fresh[wumo]["description"] == display_skill_description(wumo)
+    assert fresh[wumo]["description_segments"] == term_segments(fresh[wumo]["description"]), (
+        "开局页的分段由 descriptions.term_segments 出（与票 03 共用一份形状）"
+    )
+
+    overlay = {
+        "skills": {
+            wumo: {
+                "description": "覆盖后的默认完整描述：弃置「凶」，再说「整军」。",
+                "levels": {"1": "1级：覆盖一级文案", "2": "2级：覆盖二级文案"},
+            }
+        },
+        "terms": {"整军": "覆盖后的整军解释", "凶": "覆盖后的凶解释"},
+    }
+    status, saved = _post_with_the_real_handler(registry, "/api/skill-texts", overlay)
+    assert status == 200 and saved == overlay, (status, saved)
+
+    after = fresh_entries()[wumo]
+    assert after["description"] == overlay["skills"][wumo]["description"]
+    assert after["levels"] == overlay["skills"][wumo]["levels"]
+    assert after["level_max"] == 4, "level_max 始终来自 SkillDef（不随覆盖层变）"
+    segments = after["description_segments"]
+    assert "".join(part["text"] for part in segments) == after["description"]
+    terms = [part for part in segments if part["kind"] == "term"]
+    assert [part["text"] for part in terms] == ["凶", "整军"], terms
+    assert terms[0]["description"] == "覆盖后的凶解释", "术语段带叠加后的解释（前端零解析）"
+    assert terms[1]["description"] == "覆盖后的整军解释"
+
+    # 没被覆盖的技能按原样：可升级的仍只有 level_max，1 级技能两格都没有。
+    fresh = fresh_entries()
+    assert "levels" not in fresh[yingshi], "levels 只在覆盖层有值时出现"
+    assert "level_max" not in fresh[plain]
+
+    # 重启（新注册表读同一份 state_dir）后 /api/heroes 仍叠加同一份覆盖层。
+    restarted = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, payload = _get_with_the_real_handler(restarted, "/api/heroes")
+    assert status == 200, payload
+    assert _hero_skill_entries(payload["heroes"])[wumo]["levels"] == (
+        overlay["skills"][wumo]["levels"]
+    )
+
+    # 读口从落盘文件读到同一份新值（保存后下一次取文案即叠加）。
+    loaded = load_skill_text_overlay(state_dir / "skill-text-overlay.json")
+    assert display_skill_description(wumo, loaded) == overlay["skills"][wumo]["description"]
+    assert display_skill_levels(wumo, loaded) == overlay["skills"][wumo]["levels"]
+    assert display_term_description("整军", loaded) == "覆盖后的整军解释"
+
+
+def test_term_segments_resolve_terms_through_the_overlay() -> None:
+    """票 02 §3：分段对**叠加后的文本**做——覆盖层 ``terms`` 改解释、新词条也认。
+
+    分段形状与票 01 同一份（普通段 / 术语段，可原地拼回），票 02 只把术语解释（叠加后的
+    ``description``）挂到术语段上、并让覆盖层里的词条进入「认得哪些术语」。
+    """
+    from sgs_web.descriptions import (
+        TERM_DESCRIPTIONS,
+        term_segments,
+        trimmed_description,
+    )
+
+    base = term_segments("弃置「凶」。")
+    assert [part["kind"] for part in base] == ["text", "term", "text"], base
+    assert base[1]["description"] == trimmed_description(TERM_DESCRIPTIONS["凶"]), (
+        "基础术语的解释走 display_term_description（裁注记）"
+    )
+
+    overlay = {"terms": {"凶": "覆盖后的凶解释。本仓实现：不裁", "新术语": "新写解释"}}
+    overlaid = term_segments("弃置「凶」。", overlay)
+    assert overlaid[1]["description"] == overlay["terms"]["凶"], "覆盖层解释不裁注记"
+    assert "".join(part["text"] for part in overlaid) == "弃置「凶」。", "分段必须可原地拼回"
+
+    # 覆盖层新增的术语名（不在基础表里）也认；没给覆盖层时不认。
+    added = term_segments("见「新术语」一次。", overlay)
+    assert [part["kind"] for part in added] == ["text", "term", "text"], added
+    assert added[1]["text"] == "新术语" and added[1]["description"] == "新写解释"
+    assert [part["kind"] for part in term_segments("见「新术语」一次。")] == ["text"], (
+        "没给覆盖层时不认基础术语表外的词条"
+    )
+
+    # 命不中的「」仍整段是普通文本；对覆盖层技能全文分段时解释按叠加后的表。
+    assert [part["kind"] for part in term_segments("「甲：摸2张牌」", overlay)] == ["text"]
+    text = "覆盖文本：弃置「凶」并「整军」。"
+    segments = term_segments(text, overlay)
+    assert "".join(part["text"] for part in segments) == text
+    term_parts = [part for part in segments if part["kind"] == "term"]
+    assert [part["text"] for part in term_parts] == ["凶", "整军"], term_parts
+    assert term_parts[0]["description"] == overlay["terms"]["凶"]
+    assert term_parts[1]["description"] == trimmed_description(TERM_DESCRIPTIONS["整军"])

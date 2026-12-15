@@ -24,6 +24,8 @@
 ``PUT``          ``/api/hero-crops``                 整表覆盖保存立绘特写（换端口 / 重启不丢）
 ``GET``          ``/api/prompts``                    游戏内文案覆盖层（键 = 模板键 → ask/steps）
 ``POST``         ``/api/prompts``                    整表覆盖保存文案覆盖层（换端口 / 重启不丢）
+``GET``          ``/api/skill-texts``                技能 / 术语文案覆盖层（skills / terms）
+``POST``         ``/api/skill-texts``                整表覆盖保存技能文案覆盖层（换端口 / 重启不丢）
 ``GET``          ``/api/decks``                      开局页牌堆档位列表（内容包 decks 的键 + 文案）
 ``GET``          ``/api/runs``                       录像列表
 ``GET``          ``/api/runs/<name>``                某局录像（meta + 记录流）
@@ -108,9 +110,20 @@ from sgs.data import (  # noqa: E402
 )
 from sgs.engine import IllegalActionError  # noqa: E402
 from sgs.script import ScriptError  # noqa: E402
-from sgs_web.descriptions import display_skill_description  # noqa: E402
+from sgs.skills import CATALOG  # noqa: E402
+from sgs_web.descriptions import (  # noqa: E402
+    display_skill_description,
+    display_skill_levels,
+    term_segments,
+)
 from sgs_web.hero_catalog import hero_catalog_rows  # noqa: E402
 from sgs_web.narrative import NarrativeCursor  # noqa: E402
+from sgs_web.skill_text import (  # noqa: E402
+    SKILL_TEXT_OVERLAY_FILENAME,
+    copy_skill_text_overlay,
+    load_skill_text_overlay,
+    save_skill_text_overlay,
+)
 from sgs_web.portraits import (  # noqa: E402
     image_mime,
     portrait_index,
@@ -171,11 +184,13 @@ __all__ = [
     "load_hero_crops",
     "load_hero_presets",
     "load_prompts_overlay",
+    "load_skill_text_overlay",
     "make_server",
     "main",
     "save_hero_crops",
     "save_hero_presets",
     "save_prompts_overlay",
+    "save_skill_text_overlay",
 ]
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
@@ -369,7 +384,7 @@ _SAVED: set[str] = set()
 """
 
 
-def hero_catalog() -> list[dict[str, object]]:
+def hero_catalog(overlay: Mapping[str, Any] | None = None) -> list[dict[str, object]]:
     """开局页将池的只读面（M6 票 13）：**启用版本并集**按**真名**分组。
 
     与发放段**同源**：版本清单来自 ``enabled_hero_ids``（标准 + 界版的启用并集，票 12
@@ -385,6 +400,14 @@ def hero_catalog() -> list[dict[str, object]]:
     每个版本另带**只读展示面**（ui-one-screen 票 01 / spec §8 R1）：技能清单（解析后的
     全限定 id、中文显示名、**裁过的**描述）与势力 / 体力，供开局页右栏「我的武将 + 技能
     全文」与技能浮层直接画——它们只进视图载荷，不进记录流与录像。
+
+    **技能条目**（skill-detail-ux 票 02 / spec §2.6、§3）：``id`` / ``name`` /
+    ``description``（默认完整描述，叠加覆盖层）+ ``description_segments``（服务端按术语
+    切好的段，形状与票 03 共用一份：``[{"kind": "text" | "term", "text": …}]``，术语段另
+    带 ``description`` = 叠加后的解释）；可升级技能（``SkillDef.level_max > 1``）多一格
+    ``level_max``；覆盖层里有逐级文案时多一格 ``levels``（``{"1": "1级：…"}``，没有或
+    为空就不带——向后兼容：既有读法照旧）。``overlay`` = 注册表的技能文案覆盖层
+    （:meth:`GameRegistry.skill_text_overlay`）；缺省 ``None`` = 纯基础文案。
     """
     groups: dict[str, list[dict[str, object]]] = {}
     for hero_id in enabled_hero_ids():
@@ -400,11 +423,7 @@ def hero_catalog() -> list[dict[str, object]]:
                 # 初始体力（神甘宁 3/6）：``None`` = 满体力，界面拿到的一律是**具体数**。
                 "hp": hero.hp if hero.hp is not None else hero.hp_max,
                 "skills": [
-                    {
-                        "id": skill_id,
-                        "name": name,
-                        "description": display_skill_description(skill_id),
-                    }
+                    _hero_skill_payload(skill_id, name, overlay)
                     for skill_id, name in hero_skill_names(hero).items()
                 ],
             }
@@ -413,6 +432,31 @@ def hero_catalog() -> list[dict[str, object]]:
         {"true_name": true_name, "versions": versions}
         for true_name, versions in groups.items()
     ]
+
+
+def _hero_skill_payload(
+    skill_id: str, name: str, overlay: Mapping[str, Any] | None
+) -> dict[str, object]:
+    """``/api/heroes`` 的一条技能（见 :func:`hero_catalog` 的 docstring）。
+
+    ``description`` 是默认完整描述（覆盖层优先、基础文案裁注记）；``description_segments``
+    是它的术语分段（同一份 ``display_skill_description`` 的读法，别再调一次）；可升级技能
+    带 ``level_max``，覆盖层有逐级文案时带 ``levels``（没有就不带，保持载荷向后兼容）。
+    """
+    description = display_skill_description(skill_id, overlay)
+    entry: dict[str, object] = {
+        "id": skill_id,
+        "name": name,
+        "description": description,
+        "description_segments": term_segments(description, overlay),
+    }
+    definition = CATALOG.get(skill_id)
+    if definition is not None and int(definition.level_max) > 1:
+        entry["level_max"] = int(definition.level_max)
+    levels = display_skill_levels(skill_id, overlay)
+    if levels:
+        entry["levels"] = levels
+    return entry
 
 
 def _empty_presets() -> dict[str, Any]:
@@ -758,6 +802,7 @@ class GameRegistry:
         self.state_dir = Path(state_dir) if state_dir is not None else DEFAULT_STATE_DIR
         self.crops_path = self.state_dir / HERO_CROPS_FILENAME
         self.prompts_path = self.state_dir / PROMPTS_OVERLAY_FILENAME
+        self.skill_text_path = self.state_dir / SKILL_TEXT_OVERLAY_FILENAME
         # 立绘特写：**加载期读回、进程内缓存**（用户 2026-12-04 第 3 条）。写路径走
         # `save_hero_crops`（整表原子替换），读路径只读这份缓存——牌桌每次重绘都要读它。
         self._hero_crops: dict[str, dict[str, float]] = load_hero_crops(self.crops_path)
@@ -767,6 +812,12 @@ class GameRegistry:
             self.prompts_path
         )
         self._prompts_lock = threading.Lock()
+        # 技能 / 术语文案覆盖层（skill-detail-ux 票 02）：与上面两层同姿态——加载期读回、
+        # 写路径整表原子替换。落点跟着本注册表的 ``state_dir``（测试因此不碰仓根 state/）。
+        self._skill_text_overlay: dict[str, dict[str, Any]] = load_skill_text_overlay(
+            self.skill_text_path
+        )
+        self._skill_text_lock = threading.Lock()
         self._counter = 0
         self._finished_order: list[str] = []
         # 会话请求锁（settle-opening-race 票 01）：**一次会话请求 = 一个原子步骤**。
@@ -851,6 +902,27 @@ class GameRegistry:
             return {
                 key: _copy_prompt_entry(entry) for key, entry in self._prompts_overlay.items()
             }
+
+    # -- 技能 / 术语文案覆盖层（skill-detail-ux 票 02） ----------------------
+
+    def skill_text_overlay(self) -> dict[str, Any]:
+        """当前技能 / 术语文案覆盖层（**副本**；``{"skills": {...}, "terms": {...}}``）。
+
+        落点跟着本注册表的 ``state_dir``（``<state_dir>/skill-text-overlay.json``）——
+        与 ``prompts_overlay`` 同一条口径：服务端本地状态，不进记录流、不进录像。
+        """
+        with self._skill_text_lock:
+            return copy_skill_text_overlay(self._skill_text_overlay)
+
+    def save_skill_text_overlay(self, body: object) -> dict[str, Any]:
+        """整表覆盖保存；**校验只在模块函数**（唯一写入口）里做，成功后刷新缓存。
+
+        坏报文 ⇒ ``ValueError``（HTTP 层 400）且一个字节都不写（校验在落盘之前，且不碰
+        这份缓存）；成功回**落盘后**的表（前端拿它当"服务端已认下的那份"）。
+        """
+        with self._skill_text_lock:
+            self._skill_text_overlay = save_skill_text_overlay(body, self.skill_text_path)
+            return copy_skill_text_overlay(self._skill_text_overlay)
 
     # -- 建局 ---------------------------------------------------------------
 
@@ -1627,7 +1699,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"runs": list_runs(self.registry.runs_dir)})
                 return
             if parsed.path == "/api/heroes":
-                self._send_json(200, {"heroes": hero_catalog()})
+                self._send_json(
+                    200, {"heroes": hero_catalog(self.registry.skill_text_overlay())}
+                )
                 return
             if parsed.path == "/api/skill-catalog":
                 # M7 票 01：只读、无参数、无副作用（拼装全在 `sgs_web.skill_catalog`）。
@@ -1668,6 +1742,12 @@ class _Handler(BaseHTTPRequestHandler):
                 # bug-batch 票 14 / R15：游戏内文案覆盖层落服务端（`state/prompts-overlay.json`），
                 # 换端口 / 重启不丢。与 `/api/hero-crops` 同一形状：响应就是**裸表**。
                 self._send_json(200, self.registry.prompts_overlay())
+                return
+            if parsed.path == "/api/skill-texts":
+                # skill-detail-ux 票 02 / spec §2.6：技能与术语的文案覆盖层落服务端
+                # （`<state_dir>/skill-text-overlay.json`），与 `/api/prompts` 同一姿态：
+                # 响应就是**裸覆盖层**（`{"skills": {...}, "terms": {...}}`）。
+                self._send_json(200, self.registry.skill_text_overlay())
                 return
             if parsed.path == "/api/decks":
                 self._send_json(200, {"decks": deck_catalog()})
@@ -1753,6 +1833,12 @@ class _Handler(BaseHTTPRequestHandler):
                 # bug-batch 票 14 / R15：「一键保存」的写入口。整表覆盖；坏报文 ⇒ 400 且
                 # 一个字节都不写，成功则回**落盘后**的表（前端拿它当"服务端已认下的那份"）。
                 self._send_json(200, self.registry.save_prompts_overlay(body))
+                return
+            if parsed.path == "/api/skill-texts":
+                # skill-detail-ux 票 02 / spec §2.6：技能 / 术语文案的「保存」写入口。整表
+                # 覆盖（前端 GET 当前表 → 改这一条 → 整表 POST）；坏报文 ⇒ 400 且一个字节
+                # 都不写，成功回**落盘后**的表。
+                self._send_json(200, self.registry.save_skill_text_overlay(body))
                 return
             if parsed.path == "/api/script-roster":
                 self._script(lambda: self.registry.script.roster(body))
