@@ -1605,6 +1605,49 @@ def test_a_skill_granted_mid_pass_joins_the_next_round(monkeypatch):
     )
 
 
+def test_a_started_forced_flow_reevaluates_to_a_new_same_tier_forced_flow(monkeypatch):
+    """mo-realm 票 03（Q13）：已开始的强制流程收尾后，同一时机重估到**新出现的**同档强制流程。
+
+    合成两道（不依赖具体武将）：A 是首轮就在的强制流程；B 的声明在目录里，实例要等 A 的
+    效果 ``grant_skill`` 才出现。旧口径（02 Q2 A 的「一套独占」）会吞掉 B；通用重估：
+    A 收尾 ⇒ 下一轮重解析（同档、按资格）⇒ B 进面并照常跑。两条都是单条强制 ⇒ 一步都不问。
+    """
+    from sgs.effects import CarrierKind
+    from sgs.skills import Hook, SkillDef
+
+    ran: list[str] = []
+
+    def grant_b(host, frame):
+        host.grant_skill(0, FAKE_B, frame=frame)
+        ran.append(FAKE_A)
+        return None
+
+    _install_fake_skills(
+        monkeypatch,
+        SkillDef(
+            skill_id=FAKE_A,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            hooks=(Hook(Timing.GAME_START, handler=grant_b),),
+        ),
+        SkillDef(
+            skill_id=FAKE_B,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            hooks=(
+                Hook(Timing.GAME_START, handler=lambda host, frame: ran.append(FAKE_B)),
+            ),
+        ),
+    )
+    engine = _activation_engine(FAKE_A)  # 只授予 A：B 要等 A 的效果授予才出现
+    script = _FaceScript()
+
+    _drive(engine, script, lambda e: ran == [FAKE_A, FAKE_B])
+
+    assert script.faces == [], f"两条都是单条强制 ⇒ 一步都不问：实得 {script.faces}"
+    assert ran == [FAKE_A, FAKE_B], "A 收尾后同一时机重估：新出现的同档强制流程照常跑"
+
+
 def test_a_suspended_effect_does_not_reask_or_rewind_the_round(monkeypatch):
     """§8-7（悬起 / 重入）：A 的效果挂起（问一次选项）⇒ 不重发询问、``pass_round`` 不倒退。
 

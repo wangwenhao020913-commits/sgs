@@ -472,25 +472,25 @@ def test_duqin_once_per_product() -> None:
 
 
 def test_last_card_before_on_use() -> None:
-    """T03：最后一张非装备手牌转杀，离手触发凶变②先摸 2 入境，随后使用时毒侵已失效。"""
+    """T03：最后一张非装备手牌转杀，离手触发凶变②先摸 2 入境，随后使用时毒侵已失效。
+
+    用直接使用（``_drive_card``）把这条判定与回合末重估隔开：同一 ``TURN_END`` 里入境后
+    重估到鸷烈境②③ 的路径另由 T19 / T06 ⑥ 覆盖（mo-realm 票 03）。
+    """
     dodge = cards_of_type(PACK, "dodge")[0]
     engine = _guanyu_engine(hand=(dodge,), turn_seat=1)
     _add_xiong(engine, 0, 1)
-    players = [_Script(), _Script(), _Script(), _Script()]
-    run_queries(
+    players = _drive_card(
         engine,
-        players,
-        lambda e: e.pending is not None
-        and str(e.pending.kind) == "PLAY_PHASE"
-        and e.pending.actor == 2,
+        transformed_card(engine.state, (dodge,), "slash"),
+        targets=(1,),
     )
 
     assert not _duqin_asks(players[0]), "毒侵在入境后被锁定技失效 ⇒ 不再发问"
     assert _in_realm(engine, 0), "失去最后一张手牌 ⇒ 凶变②：摸 2 并进入鸷烈境"
-    assert engine.state.player(0).hand and len(engine.state.player(0).hand) == 2, "摸 2 张"
-    assert _xiong(engine, 0) == 0, "陷围先移去 1 凶；毒侵没发动，没有回填"
+    assert len(engine.state.player(0).hand) == 2, "摸 2 张"
+    assert _xiong(engine, 0) == 1, "毒侵没发动（没有回填）"
     assert engine.state.player(0).hp == 4, "毒侵没有收取失体的代价"
-    assert engine.state.player(0).hp_max == 6, "结算后无凶 ⇒ 不减上限、不点火"
     assert engine.state.player(1).hp == 3, "那张转出的【杀】造成了 1 点伤害"
     assert DUQIN not in _active(engine, 0), "境内锁定技失效"
     assert WUMO in _active(engine, 0), "非锁定的武魔照常"
@@ -655,7 +655,7 @@ def _stop_at_play(actor: int):
 
 
 def test_xianwei_corner_cases() -> None:
-    """T06：Q1 A（先移凶、无杀结束）与 Q2 A（入境不重跑另一套）在四类边界上成立。"""
+    """T06：Q1 A（先移凶、无杀结束）在六类边界上成立；⑥ 出刀中入境按 mo-realm 票 03 重估。"""
     slash = cards_of_type(PACK, "slash")[0]
     peach = cards_of_type(PACK, "peach")[0]
     dodge = cards_of_type(PACK, "dodge")[0]
@@ -698,13 +698,15 @@ def test_xianwei_corner_cases() -> None:
     run_queries(engine, players, _stop_at_play(3))
     assert engine.state.player(2).hp == 3, "距离 2 也能出【杀】并命中（无距离限制）"
 
-    # ④ 被闪：杀被【闪】抵消，仍检查余凶 ⇒ 减上限 + 火伤照旧。
+    # ④ 被闪：杀被【闪】抵消，仍检查余凶 ⇒ 减上限 + 火伤照旧（座位 1 用**另一张**【闪】，
+    #    不能与 G 手里的那张同 id：重复 card id 会被引擎判成 G 失去最后手牌 ⇒ 凶变②入境）。
     engine = _guanyu_engine(hand=(slash, peach, dodge), turn_seat=1)
-    engine.state.player(1).hand.append(dodge)
+    seat1_dodge = cards_of_type(PACK, "dodge")[1]
+    engine.state.player(1).hand.append(seat1_dodge)
     _add_xiong(engine, 0, 2)
     players = [_Script() for _ in range(4)]
     players[0].handlers["RESPOND"] = _use_handler(source=slash, targets=(1,))
-    players[1].handlers["DODGE"] = _use_handler(source=dodge)
+    players[1].handlers["DODGE"] = _use_handler(source=seat1_dodge)
     players[0].handlers["SELECT_OPTION"] = lambda query: (
         _choose("duqin:discard")(query)
         if str(query.skill_id or "").startswith(f"{DUQIN}:")
@@ -734,22 +736,32 @@ def test_xianwei_corner_cases() -> None:
     assert [e.nature.value for e in engine.damage_events] == ["NORMAL"], "没有火伤"
     assert not _in_realm(engine, 0), "凶变②没有以濒死救援（本来就绕开了濒死）"
 
-    # ⑥ 出刀中入境：最后一手牌转出【杀】⇒ 凶变②先摸 2 入境；本回合末不再跑魔境那一套。
+    # ⑥ 出刀中入境（mo-realm 票 03：通用重估）：最后一手牌出【杀】⇒ 凶变②先摸 2 入境；
+    #    陷围整段跑完（收尾照旧），**同一回合末**重估到鸷烈境②（③ 随 T 的凶数起）。
     engine = _guanyu_engine(hand=(slash,), turn_seat=1)
     _add_xiong(engine, 0, 2)
     players = [_Script() for _ in range(4)]
-    players[0].handlers["RESPOND"] = _use_handler(source=slash, targets=(1,))
+    players[0].handlers["RESPOND"] = lambda query: (
+        _use_action(query, source=slash, targets=(1,))
+        if str(query.cause) == "WindowCause.XIANWEI"
+        else _use_action(query, product="slash", targets=(1,), include_transform=True)
+        if str(query.cause) == "WindowCause.ZHELIE"
+        else None
+    )
     players[0].handlers["SELECT_OPTION"] = _choose("seat:3")
+    players[1].handlers["SELECT_OPTIONS"] = _choose_set(("zhelie:1",))
     run_queries(engine, players, _stop_at_play(2))
     assert _in_realm(engine, 0), "出刀途中入境"
     assert engine.state.player(0).hp_max == 5, "陷围收尾照旧：仍减 1 上限"
     assert [(e.target, e.nature.value) for e in engine.damage_events] == [
         (1, "NORMAL"),
         (3, "FIRE"),
-    ], "陷围收尾照旧点火；同一回合末不补魔境②那一刀"
-    assert not [
-        q for q in players[0].asked("SELECT_OPTIONS") if "zhelie" in str(q.skill_id)
-    ], "同一回合末只走陷围一套（不补鸷烈境③的清算）"
+        (1, "NORMAL"),
+    ], "陷围那一刀 + 火伤照旧；同一回合末重估到鸷烈境②那一刀"
+    assert [
+        q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.ZHELIE"
+    ], "同一回合末重估到鸷烈境②"
+    assert len(_stop_at_realm_clear_queries(players)) == 1, "鸷烈境③只清算一次"
 
 
 # ---------------------------------------------------------------------------
@@ -2233,34 +2245,59 @@ def test_four_marks_and_death_exit() -> None:
 
 
 # ---------------------------------------------------------------------------
-# T19 回合末只跑一套（Q2 A）；转换保留额度与武魔等级
+# T19 回合末通用重估（mo-realm 票 03：推翻 02 Q2 A 的「一套独占」）；转换保留额度与武魔等级
 # ---------------------------------------------------------------------------
 
 
-def test_no_double_turn_end_on_transition() -> None:
-    """T19：陷围中入境 / 境内杀第三人退境 / 回合角色死亡 / ③ 中途退境 —— 每次只跑一套。"""
-    slash = cards_of_type(PACK, "slash")[0]
+def test_turn_end_reevaluates_after_a_forced_flow() -> None:
+    """T19（mo-realm 票 03）：同一 `TURN_END` 每轮重估 —— 陷围收尾后重估到鸷烈境②③。
 
-    # ① 陷围中入境：已发动的陷围收尾照旧，同一回合末不补魔境那一套。
-    engine = _guanyu_engine(hand=(slash,), turn_seat=1)
-    _add_xiong(engine, 0, 2)
+    ① 用户复现场景：别人回合末，G（座 0）1 体力、1 枚“凶”、3 张手牌。陷围移凶出【杀】⇒
+    毒侵选失 1 点体力 ⇒ 进濒死 ⇒ 凶变②回复 1 并进鸷烈境 ⇒ 陷围收尾（上限 6→5、火伤）
+    ⇒ **同一回合末**重估到鸷烈境②（`WindowCause.ZHELIE` 的出【杀】窗口）与③
+    （`SELECT_OPTIONS` 清算）；②③各只跑一次（每技能每次时机最多一次 = `pass_used`）。
+    ② 境内杀第三人退境 / ③ 回合角色死亡 / ④ ③ 中途退境 —— 退境即停未执行步骤。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+    dodge = cards_of_type(PACK, "dodge")[0]
+
+    # ① 陷围中入境：陷围整段跑完，之后同一回合末重估到鸷烈境②③（不再「只跑一套」）。
+    engine = _guanyu_engine(hand=(slash, peach, dodge), hp=1, turn_seat=1)
+    _add_xiong(engine, 0, 1)
     players = [_Script() for _ in range(4)]
-    players[0].handlers["RESPOND"] = lambda query: (
-        _use_action(query, source=slash, targets=(1,))
-        if str(query.cause) == "WindowCause.XIANWEI"
-        else None
+
+    def respond(query):
+        cause = str(getattr(query, "cause", ""))
+        if cause == "WindowCause.XIANWEI":
+            return _use_action(query, source=slash, targets=(1,))
+        if cause == "WindowCause.ZHELIE":
+            return _use_action(query, product="slash", targets=(1,), include_transform=True)
+        return None
+
+    players[0].handlers["RESPOND"] = respond
+    players[0].handlers["SELECT_OPTION"] = lambda query: (
+        _choose("duqin:lose_hp")(query)
+        if str(query.skill_id or "").startswith(f"{DUQIN}:")
+        else _choose("seat:3")(query)
     )
-    players[0].handlers["SELECT_OPTION"] = _choose("seat:3")
+    players[1].handlers["SELECT_OPTIONS"] = _choose_set(("zhelie:1",))
     run_queries(engine, players, _stop_at_play(2))
-    assert _in_realm(engine, 0)
-    xianwei = [q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.XIANWEI"]
-    assert len(xianwei) == 1, "只跑陷围一套"
-    assert not [q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.ZHELIE"]
-    assert not _stop_at_realm_clear_queries(players), "同一回合末不补鸷烈境③"
+
+    assert _in_realm(engine, 0), "毒侵失体进濒死 ⇒ 凶变②入境（同一回合末中途入境）"
     assert round_skill_uses(engine.state, 0, XIONGBIAN) == 1, "凶变②额度记录保留"
     assert skill_level(engine.state, 0, WUMO) == 1, "武魔等级保留"
+    assert engine.state.player(0).hp_max == 5, "陷围收尾照旧：减 1 点体力上限"
+    assert [(e.source, e.target, e.nature.value) for e in engine.damage_events] == [
+        (0, 1, "NORMAL"),
+        (0, 3, "FIRE"),
+        (0, 1, "NORMAL"),
+    ], "陷围那一刀 → 火伤收尾 → 同一回合末重估到的鸷烈境②那一刀"
+    zhelie = [q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.ZHELIE"]
+    assert len(zhelie) == 1, "鸷烈境②（出【杀】窗口）同一回合末重估出现，且只问一次"
+    assert len(_stop_at_realm_clear_queries(players)) == 1, "鸷烈境③ 清算只问一次"
 
-    # ② 境内杀第三人退境：退境即停，不追加陷围。
+    # ② 境内杀第三人退境：退境即停；G 没有“凶” ⇒ 重估时陷围条件不成立，不追加。
     engine = _realm_engine(hand=(slash,))
     engine.state.player(3).hp = 1
     players = [_Script() for _ in range(4)]
@@ -2302,6 +2339,149 @@ def test_no_double_turn_end_on_transition() -> None:
     assert not _in_realm(engine, 0), "中途死亡 ⇒ 退境"
     assert _realm_clear_queries(engine) == 1, "不重跑清算"
     assert engine.state.player(1).hp <= 0
+
+
+def test_turn_end_reevaluates_back_after_the_realm_ends() -> None:
+    """T19（mo-realm 票 03，反向）：鸷烈境②中途退境后，同一 `TURN_END` 重估回陷围。
+
+    - 陷围本次时机**没跑过** ⇒ 补跑（移去 G 的 1 枚“凶”）；
+    - 陷围本次时机**已跑过** ⇒ 不重复（`pass_used` 每技能一次），陷围那一刀不重出。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+
+    # ① 没跑过：鸷烈境②杀第三人（1 血）⇒ 退境停 ③ ⇒ 重估到陷围：移去 G 的 1 枚“凶”。
+    engine = _realm_engine(hand=(slash,))
+    _add_xiong(engine, 0, 1)
+    engine.state.player(3).hp = 1
+    players = [_Script() for _ in range(4)]
+    players[0].handlers["RESPOND"] = lambda query: (
+        _use_action(query, source=slash, targets=(3,))
+        if str(query.cause) == "WindowCause.ZHELIE"
+        else None
+    )
+    run_queries(engine, players, _stop_at_play(2))
+    assert engine.state.player(3).alive is False, "② 那一刀打死第三人"
+    assert not _in_realm(engine, 0), "其他角色确认死亡 ⇒ 立即退境"
+    assert _xiong(engine, 0) == 0, "退境后重估到陷围：移去 G 的 1 枚“凶”"
+    assert not [
+        q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.XIANWEI"
+    ], "手上没牌 ⇒ 陷围不发死询问"
+    assert not _stop_at_realm_clear_queries(players), "退境立刻中止没执行的 ③"
+
+    # ② 已跑过：陷围先跑（入境）→ 鸷烈境②杀第三人退境 ⇒ 陷围条件又成立但不重复。
+    slashes = cards_of_type(PACK, "slash")
+    engine = _guanyu_engine(hand=(slashes[0], slashes[1]), hp=1, turn_seat=1)
+    _add_xiong(engine, 0, 1)
+    engine.state.player(3).hp = 2
+    players = [_Script() for _ in range(4)]
+    players[0].handlers["RESPOND"] = lambda query: (
+        _use_action(query, source=slashes[0], targets=(1,))
+        if str(query.cause) == "WindowCause.XIANWEI"
+        else _use_action(query, source=slashes[1], targets=(3,))
+        if str(query.cause) == "WindowCause.ZHELIE"
+        else None
+    )
+    players[0].handlers["SELECT_OPTION"] = lambda query: (
+        _choose("duqin:lose_hp")(query)
+        if str(query.skill_id or "").startswith(f"{DUQIN}:")
+        else _choose("seat:3")(query)
+    )
+    run_queries(engine, players, _stop_at_play(2))
+    assert engine.state.player(3).alive is False, "② 那一刀打死第三人（陷围火伤只削到 1 血）"
+    assert not _in_realm(engine, 0), "退境"
+    assert _xiong(engine, 0) == 1, "陷围本次时机已经跑过 ⇒ 不重复移凶"
+    xianwei = [q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.XIANWEI"]
+    assert len(xianwei) == 1, "陷围那一刀只出一次"
+    assert [
+        q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.ZHELIE"
+    ], "鸷烈境②仍在同一回合末跑了一次"
+    assert [(e.target, e.nature.value) for e in engine.damage_events] == [
+        (1, "NORMAL"),
+        (3, "FIRE"),
+        (3, "NORMAL"),
+    ], "陷围一刀 → 陷围火伤 → 鸷烈境②一刀（次序照记录流）"
+    assert not _stop_at_realm_clear_queries(players), "退境中止 ③ 清算"
+
+
+def test_the_zhelie_candidate_is_one_row_and_runs_through(monkeypatch) -> None:
+    """②③ 是一个候选（mo-realm 票 03 / Q12）：同档同面只占一行，选中就连续跑完 ②③。
+
+    合成一条同档（HERO 载体）的强制 ``TURN_END`` 技能：面里两行（合成 + 鸷烈境），
+    鸷烈境只有**一行**（②③ 同属一个候选）；选中它之后 ② 的出【杀】窗口 → ③ 的清算
+    **连续**跑完，期间不弹新的 ``SKILL_ACTIVATION`` 面（没有别的同档候选插进来），
+    合成那条留到 ②③ 都跑完才轮到（``events`` 的次序即记录流次序）。
+    """
+    from types import MappingProxyType
+
+    from sgs.effects import CarrierKind
+    from sgs.skills import CATALOG, Hook, SkillDef
+    from sgs.skills import catalog as catalog_module
+
+    fake_id = "hero.fake.t03_other_turn_end"
+    events: list[str] = []
+
+    def other_handler(host, frame):
+        del host, frame
+        events.append("other")
+        return None
+
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType(
+            {
+                **CATALOG,
+                fake_id: SkillDef(
+                    skill_id=fake_id,
+                    locked=False,
+                    carrier=CarrierKind.HERO,
+                    hooks=(Hook(Timing.TURN_END, handler=other_handler, forced=True),),
+                ),
+            }
+        ),
+    )
+
+    slash = cards_of_type(PACK, "slash")[0]
+    engine = _realm_engine(hand=(slash,))
+    engine.grant_skill(0, fake_id)
+    faces: list[tuple[str, ...]] = []
+    players = [_Script() for _ in range(4)]
+
+    def activate(query):
+        faces.append(
+            tuple(
+                action.skill_id
+                for action in query.legal_actions
+                if isinstance(action, ActivateSkill)
+            )
+        )
+        events.append("face")
+        return find_action(
+            query,
+            lambda action: isinstance(action, ActivateSkill) and action.skill_id == MO_ZHELIE,
+        )
+
+    def respond(query):
+        events.append(f"respond:{query.cause}")
+        return _use_action(query, product="slash", targets=(1,), include_transform=True)
+
+    def clear(query):
+        events.append("clear")
+        return _choose_set(("zhelie:1",))(query)
+
+    players[0].handlers["SKILL_ACTIVATION"] = activate
+    players[0].handlers["RESPOND"] = respond
+    players[1].handlers["SELECT_OPTIONS"] = clear
+    run_queries(engine, players, _stop_at_play(2))
+
+    assert faces == [(fake_id, MO_ZHELIE)], (
+        f"同档同面：按 id 序两行、鸷烈境只有一行（实得 {faces}）"
+    )
+    assert events == ["face", "respond:WindowCause.ZHELIE", "clear", "other"], (
+        "选中鸷烈境 ⇒ ② → ③ 连续跑完，中途不弹新的面；合成那条在 ②③ 之后才轮上："
+        f"实得 {events}"
+    )
+    assert _realm_clear_queries(engine) == 1, "③ 只清算一次"
 
 
 # ---------------------------------------------------------------------------
@@ -2349,7 +2529,9 @@ def test_resume_visibility_and_replay() -> None:
     assert engine.state.player(0).hp == 6, "毒侵选②没有失体"
 
     # ② 选杀窗口挂起：旁观方视图不泄漏主角手牌；提交后续跑只出一刀。
-    engine = _guanyu_engine(hand=(slash,), turn_seat=1)
+    #    手上留一张牌（不触发凶变②回合末中途入境）：同一回合末重估到鸷烈境②的路径
+    #    由 T19 / T06 ⑥ 覆盖，这里只判挂起续跑本身（mo-realm 票 03）。
+    engine = _guanyu_engine(hand=(slash, dodge[0]), turn_seat=1)
     _add_xiong(engine, 0, 1)
     players = [_Script() for _ in range(4)]
     run_queries(engine, players, _stop_at_suspended("RESPOND"))

@@ -3328,7 +3328,9 @@ def _chain_order(
 PASS_STATE_KEY = "skill_pass"
 """帧私有：同一时机激活结算的**轮次游标**（票 01 §6），键 = ``(timing.value, key, 层号)``。
 
-每一项是本座位这一趟的进度：``pass_seat``（座位环下标）、``pass_round``（本座位已结算的
+每一项是本座位这一趟的进度：``pass_seat``（座位环下标）、``pass_ring``（**开环那一刻定格的
+座位环**——``pass_seat`` 是它的下标；续跑不重算，否则中途死人会让下标漂移 / 越界，见
+:func:`_dispatch`）、``pass_round``（本座位已结算的
 轮数，答案缓存键的一段）、``pass_used``（本座位已跑过的技能 id）、``pass_phase``
 （``start`` / ``forced`` / ``ask`` / ``run`` / ``mandatory``）、``pass_forced``
 （本轮静默跑的段：簿记 / 纯表现 / 单条强制）、``pass_forced_at``（跑到第几条）、
@@ -3409,6 +3411,7 @@ def _new_pass_state() -> dict[str, Any]:
     """
     return {
         "pass_seat": 0,
+        "pass_ring": None,
         "pass_round": 0,
         "pass_used": (),
         "pass_floor": 0,
@@ -4074,7 +4077,18 @@ def _dispatch(
     scope = _pass_scope(frame, timing, key)
     try:
         state = _pass_state(frame, scope)
-        seat_ring = ring if ring is not None else _seat_ring(host, extra_instances)
+        if state["pass_ring"] is None:
+            # 本趟 pass 的**座位环在开环那一刻定格**：``pass_seat`` 是环上的下标
+            # （:data:`PASS_STATE_KEY`），挂起续跑若在现场重算一遍，中途有人阵亡会把环缩短
+            # （:func:`~sgs.state.seats_from` 只留存活者）——同一个下标因此可能**跳到别人
+            # 身上**、或 ``pass_seat >= len(ring)`` 直接收口，把还没轮到的座位整段丢掉
+            # （mo-realm 票 03 实测：鸷烈境②杀第三人退境后，G 的陷围候选被吞）。定格后
+            # 死座位轮到它时照常被访问，``_activation_candidates`` 自己收空
+            # （``resolve_instances`` 不产出死者的实例），环不缩、下标不漂。
+            state["pass_ring"] = (
+                ring if ring is not None else _seat_ring(host, extra_instances)
+            )
+        seat_ring = state["pass_ring"]
         if timing is Timing.MOVE_AFTER:
             # 纯表现钩子先在**事件时点**公告（见 `_announce_display_only`）：它们不进面、
             # 不改结算，只是不该排在别人的插入结算之后。公告过的候选从本趟的匹配里摘掉，

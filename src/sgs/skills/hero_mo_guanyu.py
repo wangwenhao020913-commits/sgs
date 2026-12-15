@@ -152,7 +152,6 @@ _WUMO_DRAW_KEY = "wumo_draw_pending"
 _WUMO_DRAWN_KEY = "wumo_draw_done"
 _WUMO_DAMAGE_DONE = "wumo_damage_done"
 _ZHELIE_USE_KEY = "zhelie_use"
-_TURN_END_SET_PREFIX = "mo_guanyu_turn_end_set"
 
 _ASK_DUQIN_DISCARD = f"{DUQIN}:discard"
 """毒侵②「弃置 1 张手牌」的**询问位置**（`ask_selection` 的帧内缓存桶；票 22 / `test_ask_points`）。"""
@@ -726,12 +725,13 @@ _XIANWEI_STEPS = {
 }
 
 
-def _turn_end_set_key(owner: int) -> str:
-    return f"{_TURN_END_SET_PREFIX}:{int(owner)}"
-
-
 def _xianwei_condition(host: Any, frame: Frame) -> bool:
-    """「一名**其他**角色的回合结束时 ∧ 你有凶」：另一个人的回合末、G 有凶。"""
+    """「一名**其他**角色的回合结束时 ∧ 你有凶」：另一个人的回合末、G 有凶。
+
+    没有「本时机只确定一套流程」的备忘（mo-realm 票 03 推翻 02 Q2 A 的独占半条）：
+    条件每轮现判，同一时机里跑没跑过由派发环的 ``pass_used``（每技能每次时机最多一次）
+    承担 —— 陷围收尾后若已入境，下一轮就重估到鸷烈境②③；反向（中途退境）同理。
+    """
     owner = frame.data.get(MATCH_OWNER_KEY)
     turn = frame.data.get("source")
     if owner is None or turn is None:
@@ -742,10 +742,7 @@ def _xianwei_condition(host: Any, frame: Frame) -> bool:
         return False
     if _in_zhelie(state, owner):
         return False
-    if _xiong_total(state, owner, owner) <= 0:
-        return False
-    chosen = frame.data.get(_turn_end_set_key(owner))
-    return chosen in (None, "xianwei")
+    return _xiong_total(state, owner, owner) > 0
 
 
 def _xianwei_turn_end(host: Any, frame: Frame) -> Control:
@@ -754,11 +751,6 @@ def _xianwei_turn_end(host: Any, frame: Frame) -> Control:
     owner = int(frame.data[MATCH_OWNER_KEY])
     turn = int(frame.data["source"])
     prefix = f"{XIANWEI}:{owner}"
-    memo_key = _turn_end_set_key(owner)
-    chosen = frame.data.get(memo_key)
-    if chosen not in (None, "xianwei"):
-        return None
-    frame.data[memo_key] = "xianwei"
     while True:
         stage = frame.data.get(f"{prefix}:stage")
         if stage == "done":
@@ -1395,15 +1387,16 @@ for _x in range(5):
 
 
 def _zhelie_turn_end_condition(host: Any, frame: Frame) -> bool:
-    """回合末的鸷烈境段：只在**拥有者身上有鸷烈境标记**时成立，且一套流程只选一次。"""
+    """回合末的鸷烈境段：只在**拥有者此刻在鸷烈境**时成立（每轮现判，无独占备忘）。
+
+    准入只看魔境槽（mo-realm 票 03 删掉了「一套流程只选一次」的备忘）：本次时机跑没跑过
+    由派发环的 ``pass_used`` 记；退境后条件立刻转假，另一套（陷围）按同一规则重估。
+    """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
     owner = int(owner)
-    if not _in_zhelie(host.state, owner):
-        return False
-    chosen = frame.data.get(_turn_end_set_key(owner))
-    return chosen in (None, "zhelie")
+    return _in_zhelie(host.state, owner)
 
 
 def _zhelie_turn_end(host: Any, frame: Frame) -> Control:
@@ -1411,11 +1404,6 @@ def _zhelie_turn_end(host: Any, frame: Frame) -> Control:
     state = host.state
     owner = int(frame.data[MATCH_OWNER_KEY])
     turn = int(frame.data["source"])
-    memo_key = _turn_end_set_key(owner)
-    chosen = frame.data.get(memo_key)
-    if chosen not in (None, "zhelie"):
-        return None
-    frame.data[memo_key] = "zhelie"
     prefix = f"{MO_ZHELIE}:{owner}"
     stage = frame.data.get(f"{prefix}:stage")
     if stage == "done":
