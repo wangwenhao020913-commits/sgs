@@ -4,9 +4,9 @@
 
     毒侵　锁定技，当你使用或打出一张牌时，你须选择一项：
           1. 失去1点体力并获得1枚“凶”；2. 弃置1张手牌。
-    陷围　锁定技，一名其他角色的回合结束时，若你有“凶”，你须移去1枚“凶”并对其使用一张
-          无距离限制的【杀】。此【杀】结算后，若你仍有“凶”，你减1点体力上限，然后对一名
-          角色造成1点火焰伤害。
+    陷围　锁定技，一名其他角色的回合结束时，若你有“凶”，你须对其使用一张无距离限制的
+          【杀】。此【杀】结算后，你移去1枚“凶”，然后若你仍有“凶”，你减1点体力上限，
+          然后对一名角色造成1点火焰伤害。
     武魔　一级：你可以将一张牌当任意一种【杀】使用或打出。
           二级：你以此法使用的【杀】无距离限制，当你本回合第二次以此法使用【杀】结算后
                 摸1张牌。
@@ -716,8 +716,8 @@ def _duqin(host: Any, frame: Frame) -> Control:
 
 
 _XIANWEI_REQUIREMENT = (
-    "锁定技，一名其他角色的回合结束时，若你有“凶”，你须移去1枚“凶”并对其使用一张"
-    "无距离限制的【杀】。此【杀】结算后，若你仍有“凶”，你减1点体力上限，然后对一名角色"
+    "锁定技，一名其他角色的回合结束时，若你有“凶”，你须对其使用一张无距离限制的【杀】。"
+    "此【杀】结算后，你移去1枚“凶”，然后若你仍有“凶”，你减1点体力上限，然后对一名角色"
     "造成1点火焰伤害。"
 )
 _XIANWEI_STEPS = {
@@ -746,7 +746,11 @@ def _xianwei_condition(host: Any, frame: Frame) -> bool:
 
 
 def _xianwei_turn_end(host: Any, frame: Frame) -> Control:
-    """陷围的回合末强制段（Q1 A：先去 1 凶，出不了杀就结束；结算后仍有凶才烧）。"""
+    """陷围的回合末强制段（新牌面：**此【杀】结算后**才移 1 凶）。
+
+    没真的出【杀】（`_mandatory_slash` 返回 ``none``）⇒ 不移“凶”，直接结束；
+    出刀后（含被【闪】抵消）先移 1 枚“凶”，移后仍有“凶”才减上限 + 火伤。
+    """
     state = host.state
     owner = int(frame.data[MATCH_OWNER_KEY])
     turn = int(frame.data["source"])
@@ -756,9 +760,7 @@ def _xianwei_turn_end(host: Any, frame: Frame) -> Control:
         if stage == "done":
             return None
         if stage is None:
-            if not _remove_xiong(host, frame, owner=owner, holder=owner):
-                frame.data[f"{prefix}:stage"] = "done"
-                return None
+            # 开窗前**不再**先移“凶”：出不了【杀】时不能白白流失（用户 2026-12-16）。
             frame.data[f"{prefix}:stage"] = "window"
             _announce(host, owner, XIANWEI)
             stage = "window"
@@ -781,12 +783,17 @@ def _xianwei_turn_end(host: Any, frame: Frame) -> Control:
             frame.data[f"{prefix}:stage"] = "post"
             stage = "post"
         if stage == "post":
+            # 此【杀】已经结算完：移去 1 枚“凶”（幂等；挂起续跑不重复移）。
+            removed_key = f"{prefix}:removed"
+            if not frame.data.get(removed_key):
+                frame.data[removed_key] = True
+                _remove_xiong(host, frame, owner=owner, holder=owner)
             if not state.player(owner).alive or _xiong_total(state, owner, owner) <= 0:
                 frame.data[f"{prefix}:stage"] = "done"
                 return None
             frame.data[f"{prefix}:stage"] = "maxlife"
             # 二段（减上限 + 火伤）也演一次：用户 2026-12-15「限围二段效果补上语音」。
-            # 与一段（移凶出刀，stage None 的那一次）各一条墨字 / 语音；本分支只进一次
+            # 与一段（开窗出刀，stage None 的那一次）各一条墨字 / 语音；本分支只进一次
             # （下一行的阶段先写成 maxlife，挂起续跑走 maxlife 那支）。
             _announce(host, owner, XIANWEI)
             if host.reduce_hp_max(frame, owner, 1) == "stay":

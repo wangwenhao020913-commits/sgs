@@ -31,7 +31,14 @@ from sgs.data import (
 import pytest
 from sgs.engine import Engine, IllegalActionError
 from sgs.agents import TapePlayer, tape_from_journal
-from sgs.skills import blocked_true_names, resolve_instances
+from sgs.skills import (
+    blocked_true_names,
+    flow_for,
+    preactivation_for,
+    resolve_instances,
+    validate_activation,
+)
+from sgs.skills.flow import preview_step
 from sgs.skills.catalog import mark_round_skill_used, round_skill_uses, skill_level
 from sgs.skills import RealmExitReason
 from sgs.skills.hero_mo_caozhi import MO_YOUSIJING
@@ -580,12 +587,12 @@ def _use_handler(*, source: int | None = None, product: str | None = None,
 
 
 # ---------------------------------------------------------------------------
-# T05 陷围：移凶 → 出刀 → 现查余凶 → 减上限 → 火伤
+# T05 陷围：出刀 → 结算后移凶 → 现查余凶 → 减上限 → 火伤
 # ---------------------------------------------------------------------------
 
 
 def test_xianwei_rereads_marks() -> None:
-    """T05：移后出刀；毒侵弃牌且还有牌 ⇒ 余 0 无火伤；改付体力再得 1 凶 ⇒ 减上限 + 火伤。"""
+    """T05：出刀后移凶；毒侵弃牌且还有牌 ⇒ 余 0 无火伤；改付体力再得 1 凶 ⇒ 减上限 + 火伤。"""
     slash = cards_of_type(PACK, "slash")[0]
     peach = cards_of_type(PACK, "peach")[0]
     dodge = cards_of_type(PACK, "dodge")[0]
@@ -603,7 +610,7 @@ def test_xianwei_rereads_marks() -> None:
         and str(e.pending.kind) == "PLAY_PHASE"
         and e.pending.actor == 2,
     )
-    assert _xiong(engine, 0) == 0, "陷围先移去 1 凶；毒侵弃牌没有再得凶"
+    assert _xiong(engine, 0) == 0, "出刀结算后移去 1 凶（毒侵弃牌没有再得凶）"
     assert _duqin_asks(players[0]), "毒侵发问过（给出了弃牌面）"
     assert engine.state.player(0).hp == 4 and engine.state.player(0).hp_max == 6, "不扣上限"
     assert not [q for q in players[0].asked("SELECT_OPTION") if str(q.skill_id).startswith(f"{XIANWEI}:")], (
@@ -655,18 +662,18 @@ def _stop_at_play(actor: int):
 
 
 def test_xianwei_corner_cases() -> None:
-    """T06：Q1 A（先移凶、无杀结束）在六类边界上成立；⑥ 出刀中入境按 mo-realm 票 03 重估。"""
+    """T06：Q1 A 改（**此【杀】结算后**才移凶；无杀结束且不移凶）在六类边界上成立；⑥ 出刀中入境按 mo-realm 票 03 重估。"""
     slash = cards_of_type(PACK, "slash")[0]
     peach = cards_of_type(PACK, "peach")[0]
     dodge = cards_of_type(PACK, "dodge")[0]
     armor = cards_of_type(PACK, "eight_diagrams")[0]
 
-    # ① 无牌：先移 1 凶，无合法【杀】⇒ 直接结束，不点火。
+    # ① 无牌：没真的出杀 ⇒ **不移凶**，直接结束，不点火。
     engine = _guanyu_engine(hand=(), turn_seat=1)
     _add_xiong(engine, 0, 1)
     players = [_Script() for _ in range(4)]
     run_queries(engine, players, _stop_at_play(2))
-    assert _xiong(engine, 0) == 0, "无牌也先移 1 凶"
+    assert _xiong(engine, 0) == 1, "没出杀就不移凶（新牌面：此杀结算后才移）"
     assert not [q for q in players[0].asked("RESPOND")], "没有合法候选不发死询问"
     assert not players[0].asked("SELECT_OPTION"), "没有火伤目标询问"
     assert engine.damage_events == () and engine.state.player(0).hp_max == 6
@@ -1266,6 +1273,198 @@ def test_the_chase_slash_can_choose_its_wumo_product_and_chain() -> None:
     assert [(e.source, e.target, e.amount, e.nature.value) for e in engine.damage_events] == [
         (0, 1, 1, "THUNDER")
     ], "只有第三刀（雷杀）命中"
+
+
+def test_qinglong_manifest_offers_wumo_products() -> None:
+    """【青龙偃月刀】的提供清单：同一来源能转出武魔三种【杀】时，多出产物步（可自选属性）。
+
+    用户 2026-12-16 报障：青龙刀续杀选不了武魔的属性。根因是 `PickProvide` 的提供面在
+    预发动清单里按来源只保留一个产物（普通【杀】）；现在产物维（token = 产物牌名 id）
+    由清单 / 复合动作校验 / 运行时追问三处共用。
+    """
+    dodge = cards_of_type(PACK, "dodge")[0]
+    green = cards_of_type(PACK, "green_dragon_blade")[0]
+    engine = _guanyu_engine(hand=(dodge,), equip=(green,))
+
+    steps = preactivation_for(
+        engine.state,
+        0,
+        "equip.green_dragon_blade",
+        timing=Timing.RESOLVE_BEFORE_EFFECT,
+    )
+    assert [step.name for step in steps] == ["card", "product"], (
+        "青龙刀提供步要带上“选产物”的第二步"
+    )
+    product = steps[1]
+    row = next((pool for pool in product.pool if pool.when == (str(dodge),)), None)
+    assert row is not None, f"产物步要按来源牌 id 分行：{product.pool}"
+    assert set(row.options) == {"slash", "fire_slash", "thunder_slash"}, (
+        f"武魔的三种【杀】都要可选：{row.options}"
+    )
+    assert validate_activation(
+        engine.state,
+        0,
+        "equip.green_dragon_blade",
+        (dodge,),
+        ("fire_slash",),
+        timing=Timing.RESOLVE_BEFORE_EFFECT,
+    ) is None, "选火【杀】之后的复合动作必须被放行"
+    bad = validate_activation(
+        engine.state,
+        0,
+        "equip.green_dragon_blade",
+        (dodge,),
+        ("bogus",),
+        timing=Timing.RESOLVE_BEFORE_EFFECT,
+    )
+    assert bad and "产物" in bad, f"产物不在该来源的闭集内要被拒：{bad}"
+    missing = validate_activation(
+        engine.state,
+        0,
+        "equip.green_dragon_blade",
+        (dodge,),
+        (),
+        timing=Timing.RESOLVE_BEFORE_EFFECT,
+    )
+    assert missing and "产物" in missing, "多产物来源不给产物 choice 要被拒，不能默认普通杀"
+
+    # 预览端点（前端逐步填清单时读它）：产物步要能列出三种产物，填完能提交。
+    flow = flow_for(
+        "equip.green_dragon_blade",
+        Timing.RESOLVE_BEFORE_EFFECT,
+        state=engine.state,
+        owner=0,
+    )
+    assert flow is not None
+    editing = preview_step(
+        flow,
+        engine.state,
+        0,
+        [("card", (dodge,)), ("product", ())],
+        steps=steps,
+    )
+    assert editing.name == "product" and set(editing.options) == {
+        "slash",
+        "fire_slash",
+        "thunder_slash",
+    }, f"预览的产物步候选：{editing}"
+    filled = preview_step(
+        flow,
+        engine.state,
+        0,
+        [("card", (dodge,)), ("product", ("fire_slash",))],
+        steps=steps,
+    )
+    assert filled.can_submit, f"选完来源与产物后清单应可提交：{filled}"
+
+
+def _qinglong_engine(hand: tuple[int, ...], equip: tuple[int, ...]):
+    """构造可以在出牌链里触发青龙偃月刀接缝的局面：座位 1 有一张【闪】。"""
+    green = cards_of_type(PACK, "green_dragon_blade")[0]
+    slash = cards_of_type(PACK, "slash")[0]
+    engine = _guanyu_engine(hand=hand, equip=(green, *equip))
+    engine.state.player(1).hand = [cards_of_type(PACK, "dodge")[1]]
+    return engine, slash
+
+
+def test_qinglong_uses_selected_wumo_product() -> None:
+    """青龙刀续杀走**预发动清单**时，选火【杀】就真的打出火【杀】（而不是普通【杀】）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, slash = _qinglong_engine((cards_of_type(PACK, "slash")[0], dodge), ())
+    players = [_Script() for _ in range(4)]
+
+    def actor0(query):
+        kind = str(query.kind)
+        if kind == "SELECT_OPTION" and "duqin:lose_hp" in tuple(query.options or ()):
+            return find_action(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "duqin:lose_hp",
+            )
+        if kind == "SKILL_ACTIVATION" and query.skill_id == "equip.green_dragon_blade":
+            return ActivateSkill(
+                skill_id="equip.green_dragon_blade",
+                picks=(dodge,),
+                choices=("fire_slash",),
+                answers_seq=query.seq,
+            )
+        return None
+
+    players[0].handlers["SELECT_OPTION"] = actor0
+    players[0].handlers["SKILL_ACTIVATION"] = actor0
+    players[1].handlers["DODGE"] = lambda query: find_action(
+        query, lambda action: isinstance(action, UseCard)
+    )
+    engine.start_use(engine.state.card(slash), source=0, targets=(1,))
+    _step_through(engine, players)
+
+    assert [(e.target, e.nature.value) for e in engine.damage_events] == [
+        (1, "FIRE")
+    ], "青龙续杀应是以武魔转化的火【杀】，不是普通【杀】"
+    assert _in_realm(engine, 0), "最后一张手牌离手 ⇒ 凶变②进入鸷烈境"
+
+
+def test_qinglong_runtime_provide_asks_for_product() -> None:
+    """未走预发动清单时：提供面的来源牌有多产物 ⇒ 引擎再问一次产物（运行时同一口径）。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, slash = _qinglong_engine((cards_of_type(PACK, "slash")[0], dodge), ())
+    players = [_Script() for _ in range(4)]
+    seen: dict[str, object] = {}
+
+    def actor0(query):
+        kind = str(query.kind)
+        if kind == "SELECT_OPTION" and "duqin:lose_hp" in tuple(query.options or ()):
+            return find_action(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "duqin:lose_hp",
+            )
+        if kind == "SKILL_ACTIVATION" and query.skill_id == "equip.green_dragon_blade":
+            return find_action(query, lambda action: isinstance(action, ActivateSkill))
+        if kind == "SELECT_CARDS" and getattr(query, "provide_type", None) == "slash":
+            from sgs_web.projection import virtual_index
+
+            seen["aliases"] = virtual_index(query, engine.state)
+            index = next(
+                i
+                for i, slot in enumerate(query.slots)
+                if slot.card is not None and tuple(slot.card.virtual_sources) == (dodge,)
+            )
+            return find_action(
+                query,
+                lambda action: isinstance(action, SelectCards)
+                and tuple(action.picks) == (index,),
+            )
+        if kind == "SELECT_OPTION" and "fire_slash" in tuple(query.options or ()):
+            return find_action(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "fire_slash",
+            )
+        return None
+
+    for key in ("SELECT_OPTION", "SKILL_ACTIVATION", "SELECT_CARDS"):
+        players[0].handlers[key] = actor0
+    players[1].handlers["DODGE"] = lambda query: find_action(
+        query, lambda action: isinstance(action, UseCard)
+    )
+    engine.start_use(engine.state.card(slash), source=0, targets=(1,))
+    _step_through(engine, players)
+
+    asks = [
+        query
+        for query in players[0].queries
+        if str(query.kind) == "SELECT_OPTION"
+        and "fire_slash" in tuple(query.options or ())
+    ]
+    assert asks, "同一来源的三个武魔产物必须在运行时追一次产物选择"
+    aliases = seen.get("aliases") or {}
+    assert aliases.get(str(dodge)) and all(
+        WUMO in alias["skill_ids"] for alias in aliases[str(dodge)]
+    ), f"提供面上的武魔别名必须归属武魔（技能按钮才点得亮）：{aliases.get(str(dodge))}"
+    assert [(e.target, e.nature.value) for e in engine.damage_events] == [
+        (1, "FIRE")
+    ], "运行时选火【杀】也真的打出火【杀】"
 
 
 # ---------------------------------------------------------------------------
@@ -2344,12 +2543,12 @@ def test_turn_end_reevaluates_after_a_forced_flow() -> None:
 def test_turn_end_reevaluates_back_after_the_realm_ends() -> None:
     """T19（mo-realm 票 03，反向）：鸷烈境②中途退境后，同一 `TURN_END` 重估回陷围。
 
-    - 陷围本次时机**没跑过** ⇒ 补跑（移去 G 的 1 枚“凶”）；
+    - 陷围本次时机**没跑过** ⇒ 补跑（**没牌出不了杀 ⇒ 不移凶**，新牌面：此【杀】结算后才移）；
     - 陷围本次时机**已跑过** ⇒ 不重复（`pass_used` 每技能一次），陷围那一刀不重出。
     """
     slash = cards_of_type(PACK, "slash")[0]
 
-    # ① 没跑过：鸷烈境②杀第三人（1 血）⇒ 退境停 ③ ⇒ 重估到陷围：移去 G 的 1 枚“凶”。
+    # ① 没跑过：鸷烈境②杀第三人（1 血）⇒ 退境停 ③ ⇒ 重估到陷围：手上没牌、不出杀，**不移凶**。
     engine = _realm_engine(hand=(slash,))
     _add_xiong(engine, 0, 1)
     engine.state.player(3).hp = 1
@@ -2362,7 +2561,7 @@ def test_turn_end_reevaluates_back_after_the_realm_ends() -> None:
     run_queries(engine, players, _stop_at_play(2))
     assert engine.state.player(3).alive is False, "② 那一刀打死第三人"
     assert not _in_realm(engine, 0), "其他角色确认死亡 ⇒ 立即退境"
-    assert _xiong(engine, 0) == 0, "退境后重估到陷围：移去 G 的 1 枚“凶”"
+    assert _xiong(engine, 0) == 1, "退境后重估到陷围：没出杀就不移 G 的“凶”"
     assert not [
         q for q in players[0].asked("RESPOND") if str(q.cause) == "WindowCause.XIANWEI"
     ], "手上没牌 ⇒ 陷围不发死询问"

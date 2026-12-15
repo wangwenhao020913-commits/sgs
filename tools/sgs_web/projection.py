@@ -100,6 +100,7 @@ from sgs.skills import (
     avatar_skill_rows,
     awakening_skill_awakened,
     conversion_offers_by_source,
+    conversion_skill_ids,
     current_avatar_skill,
     skill_name_on,
     is_forced_conversion,
@@ -4698,17 +4699,15 @@ def _virtual_index(
             definition = instance.definition
             if definition.virtual_type_ids:
                 typed.append((definition.skill_id, frozenset(definition.virtual_type_ids)))
-    # 牌名 → {来源实体牌 id: 技能 id 元组}；按需现算（一次询问里通常只有一两种牌名）。
-    offers: dict[str, dict[int, tuple[str, ...]]] = {}
 
     def offerers(card: Any) -> list[str]:
         if state is None:
             return [skill_id for skill_id, types in typed if card.type in types]
-        table = offers.get(card.type)
-        if table is None:
-            table = conversion_offers_by_source(state, owner, card.type)
-            offers[card.type] = table
-        return list(table.get(int(card.virtual_sources[0]), ()))
+        # 与清单 / 校验器 / 引擎的转化归属**同一份**判据：`conversion_skill_ids` 覆盖
+        # H 族声明表**与** bespoke 转化（【武魔】这类只在 SkillDef 上声明
+        # `virtual_type_ids` + `virtual_source_filter` 的技能）。旧实现只读 H 族表，
+        # 武魔的别名因此 skill_ids 恒空 ⇒ 提供面（【青龙】追问）上连技能按钮都点不亮。
+        return list(conversion_skill_ids(state, owner, card))
 
     out: dict[str, list[dict[str, Any]]] = {}
     for card in _virtual_cards(query):
