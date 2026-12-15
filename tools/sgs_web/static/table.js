@@ -609,6 +609,9 @@ function renderTable() {
   renderDiscardPanel();
   // 技能外观组件（票 05）：只读检视窗开着时同样按这份视图重画（数据没了就收窗）。
   if (typeof syncAvatarAppearance === "function") syncAvatarAppearance();
+  // skill-detail-ux 票 04 / spec §2.5：已开的武将详情窗也按这份视图重画——按数据指纹，
+  // 值没变不动 DOM（不丢滚动 / 不闪），关着时 no-op；重画由调用方这里显式说。
+  if (typeof syncHeroDetail === "function") syncHeroDetail();
   // ink-table-skin 票 03：座位节点在本次重建里可能被换掉，而墨层的 canvas 不跟着重建。
   // 牌挪了 / 换座 / 阵亡重建 ⇒ 这一场直接作废（不追着牌跑），照 chainFxSync / deathFxSync 的先例。
   if (typeof skillInkFxSync === "function") skillInkFxSync();
@@ -1381,12 +1384,25 @@ function skillBadgeText(skill, manifest, convertCards) {
   return skill.available ? " · 可发动" : "";
 }
 
+/** 技能按钮的主题浮层宿主（skill-detail-ux 票 04 / spec §2.4）：头部 = 技能名 + 类别
+ *  （**不带 N级**——正文自带「N级：」前缀），正文 = 与详情行**逐字相同**的当前级文本
+ *  （`skillShownText`，服务端读口，前端不拼不裁）。原生 `title` 退休；`aria-label` 仍由
+ *  调用方写（读屏文案不变）。渲染与三态写入共用这一处，别各写一套宿主。 */
+function skillButtonTip(button, skill) {
+  return skillTipHost(button, "button", {
+    name: skill && (skill.name || skill.skill_id),
+    kind: skillKindLabel(skill),
+    desc: skillShownText(skill),
+  });
+}
+
 /** 给技能按钮补上服务端三态（`active` / `suppressed` / `lost`）。
  *
  * 只有 `suppressed` 需要额外画禁止图标：它是"有但被挡住"（实例还在武将牌上，只是被
  * 【铁骑】等效果挡在解析之外），与"此刻不给入口"（`available=false`）和"失去"都不同。
  * 图标是内联 SVG（不引外部图片），颜色取现有强调红 `var(--accent)`；`aria-hidden`
- * 避免读屏重复，按钮的 `aria-label` 负责念出「名称（失效）」。
+ * 避免读屏重复，按钮的 `aria-label` 负责念出「名称（失效）」；悬停走主题浮层
+ * （`skillButtonTip`，票 04 起不写原生 `title`）。
  */
 function applySkillState(button, skill) {
   const skillState = (skill && skill.state) || "active";
@@ -1394,7 +1410,7 @@ function applySkillState(button, skill) {
   if (skillState !== "suppressed") return;
   button.classList.add("suppressed");
   button.setAttribute("aria-label", `${skill.name}（${skillStateLabel(skill)}）`);
-  button.setAttribute("title", `${skillStateLabel(skill)}：${skillDescription(skill)}`);
+  skillButtonTip(button, skill);
   const mark = document.createElement("span");
   mark.className = "skill-ban";
   // 垫片的 className / classList 不联动；两处都写，真 DOM 与烟测同一条判据。
@@ -1499,8 +1515,9 @@ function selectSkillCandidate(index) {
  * **格子（报障 2026-11-01）**：底部技能区是**固定 3 列 × 6 行**的等大网格（CSS 里
  * `#t-skills`），故按钮上只放名字的前 4 个字（:func:`shortSkillName`）；类别 / 徽标
  * 副行（`.kind`）由 CSS 隐藏但仍在节点里，完整名字 + 类别 + 徽标写进 `aria-label`，
- * 悬停描述照旧读 `title`。多于 18 条（现役武将到不了）按同一份等分继续往下排，仍等大、
- * 一个都不裁——面板的格高来自 CSS，JS 只负责顺序与标签。
+ * 悬停走主题浮层 `#skilltip`（`skillButtonTip`，票 04 起不写原生 `title`）。多于 18 条
+ * （现役武将到不了）按同一份等分继续往下排，仍等大、一个都不裁——面板的格高来自 CSS，
+ * JS 只负责顺序与标签。
  */
 function renderSkills(view) {
   const box = $("t-skills");
@@ -1554,9 +1571,10 @@ function renderSkills(view) {
     if (category.key === "awakening") {
       button.setAttribute("data-awakened", String(awakened));
     }
-    // 悬停全文（U1-04b / U1-06）：技能详情 / 悬停都读服务端下发的同一份 description；
-    // 缺条目时显式「暂无描述」，不留空 title，也不在 JS 里抄文案。
-    button.setAttribute("title", skillDescription(skill));
+    // 悬停主题浮层（skill-detail-ux 票 04 / spec §2.4）：头部 = 技能名 + 类别（**不带 N级**），
+    // 正文 = 与详情行逐字相同的当前级文本（`skillShownText`，服务端读口：当前级文案 or 默认
+    // 完整描述）。原生 `title` 退休，`aria-label` 仍写在下面。
+    skillButtonTip(button, skill);
     if (!offer.suppressed) {
       if (preactivated) button.setAttribute("data-preactivated", "true");
       if (convertCards.length) button.setAttribute("data-convert", String(convertCards.length));
@@ -1569,7 +1587,7 @@ function renderSkills(view) {
     // 报障 2026-11-01 / 2026-12-04：格子是固定 3 列 × 6 行的等大网格 ⇒ 名字只放前
     // `SKILL_NAME_MAX_CHARS`（4）个字；类别 / 状态 / ☆ 都**不再画小字**（用户验收口径：
     // "只显示技能名称"），分类改为材质 / 颜色，状态改为可发动绿高亮、限定金/已用灰、
-    // 觉醒灰/金渐变。完整名字 + 类别 + 状态仍进 `aria-label` 与悬停 `title`。
+    // 觉醒灰/金渐变。完整名字 + 类别 + 状态仍进 `aria-label`；悬停走主题浮层（`skillButtonTip`）。
     const shownName = shortSkillName(skill.name);
     // 第二层信息 = **整局状态 + 此刻能不能发动**（2026-12-04）：
     // 限定技回答「用过没有」，觉醒技回答「觉醒没有」，其余回答「现在可不可发动」。

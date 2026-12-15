@@ -130,6 +130,7 @@ from .descriptions import (
     DESCRIPTION_FALLBACK,
     display_skill_description,
     display_skill_levels,
+    display_term_description,
     skill_description,
     term_segments,
 )
@@ -2582,15 +2583,50 @@ def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+# ---------------------------------------------------------------------------
+# 术语标签的悬停解释（skill-detail-ux 票 04 / spec §2.2 术语表 v1、§2.4 显示口径）
+#
+# `hero_tags` 里「幽思境」/「鸷烈境」这两个**术语标签**的 `description` 取
+# `descriptions.json` 的 `terms` 段（`display_term_description`：缺条目显式兜底、基础文案
+# 裁「本仓」注记），**不手抄进投影**——前端 `seat-view.js:fillHeroTags` 只给带 `description`
+# 的标签挂主题浮层宿主，没有它这两个标签就悬停到空白。
+#
+# **模块级预计算**：`("player", "hero_tags")` 是 `cadence="step"` 的显示事实（每步每座位
+# 采一次），解释是常量，不在采样里重进术语表 / 正则裁切。
+#
+# **刻意读法（票 04）**：取的是**基础**术语表，不叠加 `session.skill_text_overlay`（票 02
+# 的运行时编辑）：overlay 要进 `BADGE_PROVIDERS` 的构造器签名（三十多个只有
+# `(state, seat)` 的构造器会被一起惊动），而 step 档要求这一步便宜。开局页改过的术语解释
+# 在描述分段（`term_segments` 走 `display_term_description(…, overlay)`）里照常生效，
+# 武将块标签的悬停仍给基础文案。整肃任务标签自带 `Marker.description`，不在这条通道里。
+# ---------------------------------------------------------------------------
+
+_ZHELIE_TERM: Final[str] = "鸷烈境"
+"""术语标签「鸷烈境」的名字（spec §2.2 术语表 v1；与 `descriptions.json` 的 `terms` 键同字）。"""
+
+_ZHELIE_DESCRIPTION: Final[str] = display_term_description(_ZHELIE_TERM)
+"""「鸷烈境」的术语解释（悬停文案，模块级预计算；读法与 overlay 口径见上一段）。"""
+
+_MO_REALM_TERM: Final[str] = "幽思境"
+"""术语标签「幽思境」的名字（spec §2.2 术语表 v1；与 `descriptions.json` 的 `terms` 键同字）。"""
+
+_MO_REALM_DESCRIPTION: Final[str] = display_term_description(_MO_REALM_TERM)
+"""「幽思境」的术语解释（悬停文案，模块级预计算；读法与 overlay 口径见上一段）。"""
+
+
 def _zhelie_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """魔·关羽「鸷烈境」的座位标签（mo-guanyu 票 03 / 04；用户 2026-12-15 签）。
 
     标签挂在**拥有者**的座位上；`BADGE_PROVIDERS` 的 `SELF` 实例闸由
     `resolve_instances` 的 `MARKER` 实例兜住（标记在 ⇒ 标签在；退境 / 阵亡 ⇒ 实例不在 ⇒
     不画）。**不读 `Player.in_realm`**（那是幽思境）。
+
+    载荷 = ``{"tag", "label", "description"}``：`description` 是术语表「鸷烈境」那条解释
+    （spec §2.4「术语标签按术语表」⇒ 武将块标签悬停走主题浮层），模块级预计算见
+    :data:`_ZHELIE_DESCRIPTION`。
     """
     del state, seat
-    return {"tag": "zhelie", "label": "鸷烈境"}
+    return {"tag": "zhelie", "label": _ZHELIE_TERM, "description": _ZHELIE_DESCRIPTION}
 
 
 def _mou_yijue_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -2792,10 +2828,14 @@ def _mo_realm_badge(state: Any, seat: int) -> dict[str, Any] | None:
     ``ANY_SEAT`` 而不是 ``SELF``：幽思境是**角色独立状态**（用户裁定 B7 / §2.5），不随
     【式微】的失去 / 失效而消失（真实翻面才退境）⇒ 判据只能读引擎侧那一格，不能挂在技能
     实例上。与【雄乱】/【断肠】同姿态（"画不画由构造器读引擎既有读口决定"）。
+
+    载荷 = ``{"tag", "label", "description"}``：`description` 是术语表「幽思境」那条解释
+    （spec §2.4「术语标签按术语表」；skill-detail-ux 票 04 补的口），模块级预计算见
+    :data:`_MO_REALM_DESCRIPTION`。
     """
     if not state.player(int(seat)).in_realm:
         return None
-    return {"tag": "in_realm", "label": "幽思境"}
+    return {"tag": "in_realm", "label": _MO_REALM_TERM, "description": _MO_REALM_DESCRIPTION}
 
 
 def _mo_weiqing_club_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -2971,7 +3011,8 @@ kind 一条构造器），标签登记表按 **skill id** 索引（与 ``catalog
 首次用到：自己座位画记录的花色、目标座位画失效标记）；只有一条时写 1 元组。
 
 构造器签名 ``(state, seat) -> dict | None``：``state`` = ``GameState``、``seat`` = 要画的
-**座位**。返回 ``{"tag", "label"}``（需要逐段上色时才带 ``parts``；``label`` 恒为纯文本），
+**座位**。返回 ``{"tag", "label"}``（需要逐段上色时才带 ``parts``、需要悬停说明时才带
+纯文本 ``description``；``label`` 恒为纯文本），
 ``None`` = 这条标签此刻不画（fail-closed：值不存在就整条不出现，不画空壳）。
 ``BadgeScope.TABLE`` 档的签名不同：``(state, 本技能的存活实例) -> {seat: payload}``——
 一次算出整桌的目标座位（:data:`TableBadgeBuilder`）。
@@ -3046,8 +3087,9 @@ def seat_hero_tags(
        同样的结果，只是多解析一次）。
 
     标签只带 ``tag`` / ``label``（需要逐段上色时另带 ``parts``，需要悬浮说明时另带纯文本
-    ``description``——huangfusong 票 03 的「整肃-擂进」是第一位消费者），不把效果文案抄到
-    每张牌上。
+    ``description``——huangfusong 票 03 的「整肃-擂进」是第一位消费者；skill-detail-ux
+    票 04 起术语标签「幽思境」/「鸷烈境」也带术语表解释，取自 ``descriptions.json``），
+    不把效果文案抄到每张牌上。
     """
     player = state.player(seat)
     tags: list[dict[str, Any]] = []

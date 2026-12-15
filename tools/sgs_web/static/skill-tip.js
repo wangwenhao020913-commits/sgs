@@ -1,8 +1,14 @@
 /* SGS 前端 · 技能详情浮层（ui-one-screen 票 06 / spec A8、§8 R7）。
  *
- * 一层**全局**浮层，宿主只带 `data-skill`：`document` 上**一组**三条监听（mouseover /
- * mousemove / mouseout）就是全部接线——不给每个格子 / 每一行挂 `mouseenter` / `mouseleave`
- * （行数一多就是 O(n) 个监听，列表一重绘还得重挂）。
+ * 一层**全局**浮层，宿主带 `data-skill`（目录行）/ `data-effect-detail`（一行一项的细项）/
+ * `data-skilltip`（skill-detail-ux 票 04 的主题宿主：术语 / 技能名 / 技能按钮 / 徽标 / 标签）：
+ * `document` 上**一组**三条监听（mouseover / mousemove / mouseout）就是全部接线——不给每个
+ * 格子 / 每一行挂 `mouseenter` / `mouseleave`（行数一多就是 O(n) 个监听，列表一重绘还得重挂）。
+ *
+ * 主题宿主的**属性名写死一处**（`skillTipHost`，票 05 的开局页共用同一组）：`data-skilltip`
+ * = 种类（`term` / `skill` / `button` / `note`），另带 `name` / `kind` / `desc` 三个载荷属性
+ * （服务端下发的文本原样印，换行按 `pre-line` 渲染）。其它脚本只调 `skillTipHost` 写属性，
+ * 不各自拼一套属性名、也不挂逐节点监听。
  *
  * 三条纪律（评审会按它们读代码）：
  *
@@ -75,6 +81,29 @@ function skillTipPlace(cursorX, cursorY, tipW, tipH, bounds) {
     x: Math.min(maxX, Math.max(inset, x)),
     y: Math.min(maxY, Math.max(inset, y)),
   };
+}
+
+/* ---------------------------------------------------------------- 主题宿主（票 04） */
+
+/** 主题浮层的**宿主属性名**（票 04 定死这一处；票 05 的开局页共用同一组，别各写一套）。
+ *
+ *  - `data-skilltip` = 宿主种类：`term`（术语：名 + 解释）、`skill`（技能名：默认完整描述）、
+ *    `button`（技能按钮：名 + 类别 + 正文）、`note`（徽标 / 标签：解释文本）；
+ *  - `data-skilltip-name` = 头部名字（术语名 / 技能名）；
+ *  - `data-skilltip-kind` = 头部类别（技能按钮的类别）；
+ *  - `data-skilltip-desc` = 正文（服务端下发的文本，换行原样保留，样式 `pre-line`）。
+ *
+ *  宿主只带属性、不挂逐节点监听。**其它脚本一律调这个口**，不各自写属性名。
+ */
+function skillTipHost(node, kind, data) {
+  if (!node || typeof node.setAttribute !== "function") return node;
+  const fields = data || {};
+  const text = (value) => (value === undefined || value === null ? "" : String(value));
+  node.setAttribute("data-skilltip", text(kind));
+  node.setAttribute("data-skilltip-name", text(fields.name));
+  node.setAttribute("data-skilltip-kind", text(fields.kind));
+  node.setAttribute("data-skilltip-desc", text(fields.desc));
+  return node;
 }
 
 /* ---------------------------------------------------------------- 形状 */
@@ -243,6 +272,35 @@ function skillTipShowLines(host, event) {
   return null;
 }
 
+/** 主题浮层（票 04）：宿主自带名字 / 类别 / 正文（服务端下发的文本，前端零解析）。
+ *
+ *  四种宿主共用这一条渲染：头部（有名字 / 类别才画）+ 正文 `.tt-desc`（按换行渲染）。
+ *  徽标 / 标签只带解释文本 ⇒ 只有正文；一个可印的字段都没有 ⇒ 收起这一层（不弹空浮层）。
+ */
+function skillTipShowTheme(host, event) {
+  const tip = skillTipNode();
+  if (!tip || !host || typeof host.getAttribute !== "function") return skillTipHide();
+  const read = (name) => String(host.getAttribute(name) || "");
+  const name = read("data-skilltip-name");
+  const kind = read("data-skilltip-kind");
+  const desc = read("data-skilltip-desc");
+  if (!name && !kind && !desc) return skillTipHide();
+  SKILL_TIP_HOST = host;
+  tip.innerHTML = "";
+  if (tip.classList) tip.classList.remove("is-lines");
+  if (name || kind) {
+    const head = document.createElement("div");
+    head.className = "tt-head";
+    if (name) head.appendChild(skillTipLine("span", "tt-name", name));
+    if (kind) head.appendChild(skillTipLine("span", "tt-kind", kind));
+    tip.appendChild(head);
+  }
+  if (desc) tip.appendChild(skillTipLine("div", "tt-desc", desc));
+  tip.hidden = false;
+  if (event) skillTipMove(event);
+  return null;
+}
+
 /** 跟随鼠标：像素读数在这里折成设计单位，落点由纯函数 `skillTipPlace` 给。 */
 function skillTipMove(event) {
   const tip = skillTipNode();
@@ -291,16 +349,26 @@ function skillTipDetailHostOf(target) {
     : null;
 }
 
+/** 事件目标 → 主题浮层宿主（`data-skilltip`；票 04 的术语 / 技能名 / 技能按钮 / 徽标 / 标签）。 */
+function skillTipThemeHostOf(target) {
+  return target && typeof target.closest === "function"
+    ? target.closest("[data-skilltip]")
+    : null;
+}
+
 /** 三条 document 监听 = 浮层的全部接线（票面「一次委托」）。
  *
  *  ADR-044 起同一组监听还管一条**纯文本**宿主（`data-effect-detail`）：技能行优先（那一条
- *  要读目录行），没有技能宿主才看细项。 */
+ *  要读目录行），没有技能宿主才看细项；skill-detail-ux 票 04 再补一条**主题宿主**
+ *  （`data-skilltip`，属性自带名字 / 类别 / 正文——不查目录、不读快照）。 */
 document.addEventListener("mouseover", (event) => {
   const target = event && event.target;
   const host = skillTipHostOf(target);
   if (host) return skillTipShow(host.getAttribute("data-skill"), { host, event });
   const detailHost = skillTipDetailHostOf(target);
   if (detailHost) return skillTipShowLines(detailHost, event);
+  const themeHost = skillTipThemeHostOf(target);
+  if (themeHost) return skillTipShowTheme(themeHost, event);
   return skillTipHide();
 });
 
@@ -308,12 +376,13 @@ document.addEventListener("mousemove", (event) => skillTipMove(event));
 
 document.addEventListener("mouseout", (event) => {
   const target = event && event.target;
-  const host = skillTipHostOf(target) || skillTipDetailHostOf(target);
+  const host = skillTipHostOf(target) || skillTipDetailHostOf(target)
+    || skillTipThemeHostOf(target);
   if (!host) return null;
   // `relatedTarget` 还在**同一个**宿主里（移到它自己的子节点）= 没离开，不收。
   const related = event.relatedTarget;
-  const inside = related && typeof related.closest === "function"
-    ? related.closest("[data-skill], [data-effect-detail]") === host
-    : false;
+  const inside = Boolean(related) && (skillTipHostOf(related) === host
+    || skillTipDetailHostOf(related) === host
+    || skillTipThemeHostOf(related) === host);
   return inside ? null : skillTipHide();
 });

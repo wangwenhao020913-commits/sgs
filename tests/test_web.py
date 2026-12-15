@@ -12227,6 +12227,81 @@ def test_the_permanent_bonus_tags_use_the_general_derived_channel() -> None:
     )
 
 
+def test_the_term_hero_tags_carry_the_terms_table_explanation() -> None:
+    """票 04 补口（spec §2.4）：武将块的**术语标签**（幽思境 / 鸷烈境）也带悬停解释。
+
+    ``seat-view.js:fillHeroTags`` 只给带 ``description`` 的标签挂主题浮层宿主；这两个术语
+    标签的 ``hero_tags`` 载荷原先只有 ``{tag, label}`` ⇒ 悬停到空白。判据走**真产出路径**
+    （``visible_snapshot`` → ``players[].hero_tags``，与前端读的是同一份载荷），解释取自
+    ``descriptions.json`` 的 ``terms`` 段（``display_term_description``，基础文案裁「本仓」
+    注记），不手抄进投影、非空。**刻意读法**：基础术语表，不叠加
+    ``session.skill_text_overlay``（读法说明住 ``projection._ZHELIE_DESCRIPTION``）——开局页
+    改过的术语解释在描述分段里生效，武将块标签的悬停仍给基础文案。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE, ZHELIE_MARK
+
+    from sgs_web.descriptions import display_term_description
+
+    pack = load_content_pack(deck_profile="standard_108")
+
+    # ① 幽思境 = 座位状态 `Player.in_realm`（写点住引擎 /【式微】的入境那一支）。
+    realm_state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hp=4, hero="mo_caozhi"), SeatSpec(hp=4, hero="zhenji")],
+        deck=tuple(range(40, 50)),
+    )
+    realm_state.player(0).in_realm = True
+    realm_session = SimpleNamespace(
+        engine=Engine.from_state(realm_state, seed=1), human_seat=0, pack=pack
+    )
+    realm_tags = {
+        tag["tag"]: tag for tag in visible_snapshot(realm_session)["players"][0]["hero_tags"]
+    }
+    assert realm_tags["in_realm"] == {
+        "tag": "in_realm",
+        "label": "幽思境",
+        "description": display_term_description("幽思境"),
+    }
+    assert realm_tags["in_realm"]["description"].strip(), (
+        "悬停解释非空（前端据此挂主题浮层宿主）"
+    )
+
+    # ② 鸷烈境 = 标记自身效果定义（`hero.mo_guanyu.zhelie`）的 MARKER 实例，走引擎加标记入口。
+    zhelie_engine = Engine.from_state(
+        build_state(
+            pack=pack,
+            seats=[SeatSpec(hp=4, hero="mo_guanyu"), SeatSpec(hp=4, hero="zhenji")],
+            deck=tuple(range(40, 50)),
+        ),
+        seed=1,
+    )
+    assert zhelie_engine.add_marker(
+        None,
+        0,
+        name=ZHELIE_MARK,
+        source_seat=0,
+        source_skill_id=MO_ZHELIE,
+        count=1,
+        effect=MO_ZHELIE,
+    ), "加标记走引擎写入口：SELF 档的实例闸由它产出的 MARKER 实例兜住"
+    zhelie_tags = {
+        tag["tag"]: tag
+        for tag in visible_snapshot(
+            SimpleNamespace(engine=zhelie_engine, human_seat=0, pack=pack)
+        )["players"][0]["hero_tags"]
+    }
+    assert zhelie_tags["zhelie"] == {
+        "tag": "zhelie",
+        "label": "鸷烈境",
+        "description": display_term_description("鸷烈境"),
+    }
+    assert zhelie_tags["zhelie"]["description"].strip(), (
+        "悬停解释非空（前端据此挂主题浮层宿主）"
+    )
+
+
 def test_a_self_badge_disappears_when_the_skill_stops_resolving() -> None:
     """``SELF`` 档的标签只在技能**真在解析中**时下发（skill-display 票 01 的实例闸）。
 

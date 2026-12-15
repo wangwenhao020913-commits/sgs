@@ -1219,6 +1219,15 @@
  新静态节点只用垫片认识的标签（div）：M7-21b / M7-25b 会把这一段扫进去。 -->
 <div id="skilltip" class="skilltip" hidden aria-hidden="true"></div>
 
+<!-- skill-detail-ux 票 05：开局页技能全文里**右键术语**（`lobby.js` 铺出来的 `.skill-term`
+  span）的自定义菜单。**只有一颗**「更改描述」——spec §2.1 / §6 明确不做屏蔽与上下文锚。
+  位置纪律与 `#skilltip` 同一区（所有 `<main>` 之外，否则会被 `display: none` 的祖先一起藏
+  掉）；`position: fixed` 的 left/top 由 `lobby.js:lobbyTermContextMenu` 按指针现写。
+  `hidden` 只靠全局那条 `!important`。新静态节点只用垫片认识的标签（div / button）。 -->
+<div id="lobby-term-menu" class="ctxmenu" role="menu" hidden>
+  <button id="btn-term-edit" type="button" class="ctxitem" role="menuitem">更改描述</button>
+</div>
+
 <!-- U1-00：前端按职责拆成普通脚本，**这里的顺序就是运行顺序**；页面与
      tests/support/ui_smoke.mjs 共用这一份清单（不引入 npm / 打包 / ES module）。 -->
 <script src="core.js"></script>

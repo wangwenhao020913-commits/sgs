@@ -253,7 +253,27 @@ body {
   padding-left: calc(10 * var(--dsu));
 }
 .design-canvas .skillblock .sn { margin: 0; font-size: var(--f15); font-weight: 700; }
-.design-canvas .skillblock .sd { margin: calc(4 * var(--dsu)) 0 0; font-size: var(--f13); }
+/* skill-detail-ux 票 05 / spec §2.4：技能全文按换行渲染（服务端给的原样印，前端不裁 / 不拼）；
+ * 术语段（`.skill-term`，服务端 `description_segments` 的 term 段）是点线下划线 + 可悬停
+ * 光标，与详情窗的 `.hero-detail .skill-term` 同一份口径。 */
+.design-canvas .skillblock .sd {
+  margin: calc(4 * var(--dsu)) 0 0; font-size: var(--f13);
+  white-space: pre-line;
+}
+.design-canvas .skilllist .skill-term {
+  cursor: help;
+  text-decoration: underline dotted rgba(43, 36, 28, .45);
+  text-underline-offset: calc(2 * var(--dsu));
+}
+/* 名字行 + 「编辑」键（票 05）：名字仍是 `.sn`、描述仍是 `.sd`（既有读法一个字不动），
+ * 键只是排在名字同一行的右端；点将关着（空态）时那一支不铺技能格 ⇒ 没有这颗键。 */
+.design-canvas .skillblock-head { display: flex; align-items: baseline; gap: calc(8 * var(--dsu)); }
+.design-canvas .skillblock-head .sn { flex: 1 1 auto; min-width: 0; }
+.design-canvas .skillblock .skill-edit {
+  flex: 0 0 auto;
+  padding: calc(1 * var(--dsu)) calc(8 * var(--dsu));
+  font-size: var(--f12);
+}
 .design-canvas .herocard-foot {
   flex: 0 0 calc(34 * var(--dsu));
   display: flex; align-items: center; justify-content: space-between;
@@ -283,8 +303,10 @@ body {
 /* 字号下限（原型 `--f11`…`--f22`）：只给字号加 floor，盒子尺寸仍全走 dsu。
  * 画布与面板窗各自声明 `--dsu`，故两者各拿各的口径（`var()` 在**声明处**求值，
  * 提到 `:root` 会让画布拿到视口口径——这正是本票要消灭的那个偏差）。
- * 票 06 的技能浮层与面板窗同姿态：住在所有 `<main>` 之外，也自带 `--dsu`（见 `.skilltip`）。 */
-.design-canvas, .script-confirm, .skilltip {
+ * 票 06 的技能浮层与面板窗同姿态：住在所有 `<main>` 之外，也自带 `--dsu`（见 `.skilltip`）。
+ * skill-detail-ux 票 05：开局页的术语右键菜单（`.ctxmenu`）同样住在所有 `<main>` 之外，
+ * 故也进这一组的名单（字号 token 复用同一份，不另写一套）。 */
+.design-canvas, .script-confirm, .skilltip, .ctxmenu {
   /* 原型 `--f10`（proto.css 60）：悬停纸签的 `.nc-kind` / `.nc-foot` 读它，本仓此前没有这一档。
    * （`.streak-card` 残影卡 2026-12-04 第四轮已删，不再需要进这张表。） */
   --f10: max(9px, calc(10 * var(--dsu)));
@@ -2810,6 +2832,21 @@ button.avatar-skill:hover { border-color: var(--accent); }
 }
 .hero-detail .detail-skill p {
   margin: 4px 0 0; font-size: calc(12 * var(--dsu)); line-height: 1.55; color: #4e4438;
+  /* spec §2.4：所有技能描述按换行渲染（服务端给的原样印，前端不裁 / 不拼）。 */
+  white-space: pre-line;
+}
+/* skill-detail-ux 票 04 / spec §2.4：两类可悬停文本的下划线分开——
+ * 技能名（实线下划线，悬停出默认完整描述）vs 正文里的 `「」` 术语（点线下划线，悬停出解释）。
+ * `cursor: help` 与「升级兵」细项（`.event-chip.has-detail`）同一份提示口径。 */
+.hero-detail .skill-name.has-tip {
+  cursor: help;
+  text-decoration: underline;
+  text-underline-offset: calc(2 * var(--dsu));
+}
+.hero-detail .skill-term {
+  cursor: help;
+  text-decoration: underline dotted rgba(43, 36, 28, .45);
+  text-underline-offset: calc(2 * var(--dsu));
 }
 /* M6 票 19：☆ 技能标记 + 失效 / 失去的视觉区分（"有但被挡住" vs "没了"）。 */
 .hero-detail .detail-skill .skill-star {
@@ -3048,10 +3085,57 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .skilltip .tt-name { font-size: var(--f15); font-weight: 700; }
 .skilltip .tt-kind { font-size: var(--f11); color: var(--dim); }
 .skilltip .tt-meta { font-size: var(--f11); color: var(--accent); }
-.skilltip .tt-desc { font-size: var(--f12); color: var(--ink); line-height: 1.6; }
+.skilltip .tt-desc {
+  font-size: var(--f12); color: var(--ink); line-height: 1.6;
+  /* spec §2.4：浮层正文按换行渲染（服务端文本里的 \n 原样生效）。 */
+  white-space: pre-line;
+}
 /* ADR-044：事件 chip 的细项（一行一项，纯文本）——同一层浮层的收窄档，不另开一层。 */
 .skilltip.is-lines { width: calc(220 * var(--dsu)); gap: calc(3 * var(--dsu)); }
 .skilltip .tt-line { font-size: var(--f12); color: var(--ink); line-height: 1.55; }
+
+/* ---------------------------------------------------------------------------
+ * skill-detail-ux 票 05：开局页的文案编辑与术语右键菜单（spec §2.6）
+ *
+ * ① 技能编辑器 / 术语小窗都填在 `#script-confirm` 那一扇共用的面板窗正文里（继承窗的
+ *    `--dsu` 与 `--f*`，不另起变量）；字段 = 小标题 + 多行 `textarea`（原样保留 `\n`）。
+ * ② 术语右键菜单 `#lobby-term-menu` 住在所有 `<main>` 之外（与 `#skilltip` 同区），故与
+ *    浮层同姿势**自带 `--dsu`**、`position: fixed` 由 JS 写 left/top；`z-index` 夹在页面
+ *    之上、面板窗（60 / 61）与浮层（62）之下——菜单开着时没有模态。
+ * ③ 颜色只用既有变量（`--card` / `--line` / `--ink` / `--dim` / `--accent` / `--paper-rgb`），
+ *    **不新增颜色变量**（本票的静态判据钉着新规则里只许声明 `--dsu`）。
+ * ------------------------------------------------------------------------- */
+.skill-editor { display: flex; flex-direction: column; gap: calc(10 * var(--dsu)); }
+.skill-editor-name { margin: 0; font-size: var(--f15); font-weight: 700; }
+.skill-editor-hint { margin: 0; font-size: var(--f12); }
+.skill-editor-label { font-size: var(--f12); color: var(--dim); }
+.skill-editor-field { display: flex; flex-direction: column; gap: calc(4 * var(--dsu)); }
+.skill-editor-field textarea {
+  min-height: calc(76 * var(--dsu)); resize: vertical;
+  padding: calc(6 * var(--dsu)) calc(8 * var(--dsu));
+  font: inherit; font-size: var(--f13); line-height: 1.5;
+  color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: calc(6 * var(--dsu));
+  white-space: pre-wrap;
+}
+.term-editor-name { margin: 0; font-size: var(--f15); font-weight: 700; }
+.skill-editor-error { margin: 0; color: var(--accent); font-size: var(--f12); }
+.ctxmenu {
+  position: fixed; z-index: 59;
+  --dsu: calc(min(100vw, 100vh * 16 / 9) / 1600);
+  min-width: calc(120 * var(--dsu));
+  display: flex; flex-direction: column; gap: calc(2 * var(--dsu));
+  padding: calc(4 * var(--dsu));
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: calc(8 * var(--dsu));
+  box-shadow: 0 10px 26px rgba(43, 36, 28, .22);
+}
+.ctxmenu .ctxitem {
+  padding: calc(4 * var(--dsu)) calc(10 * var(--dsu));
+  font-size: var(--f12); text-align: left;
+  background: transparent; border: 0; border-radius: calc(5 * var(--dsu));
+}
+.ctxmenu .ctxitem:hover { background: rgba(var(--paper-rgb), .7); }
 
 
 /* stage 的高度由 JS 按行数写内联（见上一条注释）；CSS 只给定位，不写高度。 */

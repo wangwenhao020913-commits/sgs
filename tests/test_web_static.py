@@ -12105,8 +12105,10 @@ def test_the_detail_and_the_lobby_show_the_same_trimmed_skill_description() -> N
     1. **服务端只有一个裁切口**：`projection._skill_entry`（详情清单与可操作清单的共同条目）
        的 `description` 就是 `display_skill_description`——不是原文、也不是前端第二次裁；
     2. 取样技能（界关羽【武圣】）的原文带「本仓实现」注记，裁完的文本**不含注记**且是原文前缀；
-    3. **前端零正则**：`hero-detail.js` 只用 `skillDescription(skill)` 读载荷，文件里没有
-       「本仓」、没有 `slice` / `replace` / 正则——裁切规则不入前端第二份。
+    3. **前端零正则**：skill-detail-ux 票 04 起 `hero-detail.js` 读服务端那两把读口
+       （`skillShownText(skill)` 选当前级文本 / 默认完整描述、`skillShownSegments(skill)` 取
+       同一份文本的术语分段，各**一次**），文件里没有「本仓」、没有 `slice` / `replace` /
+       正则——裁切规则不入前端第二份。
     """
     for entry in (REPO_ROOT / "tools", REPO_ROOT / "src"):
         if str(entry) not in sys.path:
@@ -12138,15 +12140,525 @@ def test_the_detail_and_the_lobby_show_the_same_trimmed_skill_description() -> N
     )
 
     detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
-    assert detail_js.count("skillDescription(skill)") == 1, (
-        "两条技能清单（武将 / 装备）共用同一句 `skillDescription(skill)`（一份实现）"
+    assert detail_js.count("skillShownText(skill)") == 1, (
+        "`skillShownText(skill)` 是「当前级文本 or 默认完整描述」的唯一读口（票 03 立的，"
+        "详情行读一次；技能名是否挂悬停宿主拿它与 `description` 比）"
+    )
+    assert detail_js.count("skillShownSegments(skill)") == 1, (
+        "`skillShownSegments(skill)` 是行内正文分段的唯一读口（票 03 立的，详情行读一次）"
     )
     for banned in ("本仓", ".slice(", ".replace(", ".match("):
         assert banned not in detail_js, (
             f"前端不裁技能描述（裁切口只有 `descriptions.py` 一处）：出现 {banned!r}"
         )
-    core_js = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
-    assert "function skillDescription(skill)" in core_js, "`skillDescription` 仍是唯一读法"
+    session_js = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    for name in ("skillShownText", "skillShownSegments", "skillLevelKey"):
+        assert f"function {name}(skill)" in session_js, (
+            f"票 03 / 04 的读口 `{name}` 必须住在 `session.js`（前端只查表，不解析等级文案）"
+        )
+
+
+def test_the_battle_ui_wires_the_theme_skill_tip_layer() -> None:
+    """skill-detail-ux 票 04：详情窗 / 技能按钮 / 徽标 / 武将块标签都走主题浮层 `#skilltip`。
+
+    判据分四层（票面 §1–§4 / §6）：
+
+    1. **宿主属性名写死一处**：`skill-tip.js:skillTipHost` 是唯一写 `data-skilltip*` 的地方，
+       委托只在 document 上挂 mouseover / mousemove / mouseout 三条（不新开第二层、不挂逐节点
+       监听）；既有 `data-skill` / `data-effect-detail` 两条通道不动（剧本模式回归）；
+    2. **详情行**（`hero-detail.js:detailSkillRow`）：普通段 textContent、术语段
+       `span.skill-term` + 宿主；技能名只在「行内文本 ≠ 默认完整描述」时挂 `has-tip`；
+       徽标（☆ / 已用 / 已觉醒 / N级 / 失效 / 失去）全部换成主题浮层宿主，原生 `title` 退休；
+    3. **技能按钮**（`table.js:renderSkills` / `applySkillState`）：去掉 `title`、改挂主题浮层，
+       `aria-label` 保留；正文读 `skillShownText`（与详情行逐字相同）；
+    4. **武将块标签**（`seat-view.js:fillHeroTags`）：有 `description` 的换主题浮层，没有的
+       原样（`markerRows` 本轮不动）；
+    5. **样式钩子**：术语点线 / 技能名实线 / `pre-line` / 徽标字号（`battle-ui.css` 里
+       `#table-shell .hero-detail .skill-life.level` 12 / 22 dsu）。
+    """
+    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
+    table_js = (STATIC_DIR / "table.js").read_text(encoding="utf-8")
+    seat_js = (STATIC_DIR / "seat-view.js").read_text(encoding="utf-8")
+    tip_js = (STATIC_DIR / "skill-tip.js").read_text(encoding="utf-8")
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+
+    # 1. 浮层：一次委托仍是三条 document 监听；宿主属性名只住 skillTipHost 一处。
+    assert tip_js.count("document.addEventListener(") == 3, (
+        "浮层只在 document 上挂三条监听（mouseover / mousemove / mouseout）——一次委托"
+    )
+    for event in ("mouseover", "mousemove", "mouseout"):
+        assert tip_js.count(f'document.addEventListener("{event}"') == 1, (
+            f"`{event}` 只该有一条 document 监听"
+        )
+    host = _function_source(tip_js, "skillTipHost")
+    for attr in ("data-skilltip", "data-skilltip-name", "data-skilltip-kind", "data-skilltip-desc"):
+        assert f'"{attr}"' in host, (
+            f"宿主属性 `{attr}` 只该在 `skillTipHost` 里写死一处（票 05 共用）：{host}"
+        )
+        assert attr not in detail_js and attr not in table_js and attr not in seat_js, (
+            f"其它脚本不许各写一套宿主属性 `{attr}`（统一走 skill-tip.js:skillTipHost）"
+        )
+    dispatch = tip_js[tip_js.index('document.addEventListener("mouseover"'):]
+    assert '"[data-skilltip]"' in tip_js and "skillTipThemeHostOf(" in dispatch, (
+        "委托要认票 04 的主题宿主 `[data-skilltip]`（同一个 `closest` 帮手，三条监听共用）"
+    )
+    assert '"data-skill"' in tip_js and '"[data-effect-detail]"' in tip_js, (
+        "既有 `data-skill` / `data-effect-detail` 两条通道不许被票 04 拆掉（剧本模式回归）"
+    )
+
+    # 2. 详情行：两个读口各一次、术语段 span + 宿主、技能名条件宿主、徽标 title 退休。
+    row = _function_source(detail_js, "detailSkillRow")
+    assert row.count("skillShownSegments(skill)") == 1, (
+        f"详情行正文只读 `skillShownSegments(skill)` 一处（普通段 textContent、术语段 span）：{row}"
+    )
+    assert 'setAttribute("title"' not in row, (
+        f"徽标 / 技能名不再用原生 title（改主题浮层宿主，aria-label 保留）：{row}"
+    )
+    assert "skillTipHost(" in row, f"详情行的宿主统一走 `skillTipHost`：{row}"
+    assert '"skill-term"' in row, f"术语段要挂点线下划线的类 `.skill-term`：{row}"
+    assert '"skill" ' in row or '"skill",' in row, (
+        f"技能名宿主走 `skillTipHost(name, \"skill\", …)`：{row}"
+    )
+    assert "has-tip" in row, f"技能名只在文本不同时挂 `.has-tip` 实线下划线：{row}"
+    badge_tip = _function_source(detail_js, "detailBadgeTip")
+    assert "aria-label" in badge_tip and "skillTipHost(" in badge_tip, (
+        f"徽标换成主题浮层后 aria-label 仍保留（读屏有说明），宿主走同一口：{badge_tip}"
+    )
+    assert "detailBadgeTip(" in row, f"☆ / 已用 / 已觉醒 / N级 / 失效 / 失去 都走同一个徽标宿主：{row}"
+    lifecycle = _function_source(detail_js, "detailSkillLifecycle")
+    assert "title" not in lifecycle, (
+        f"`detailSkillLifecycle` 不再造原生 `title`（解释文本改喂主题浮层 / aria-label）：{lifecycle}"
+    )
+
+    # 3. 技能按钮：渲染与三态写入都不再写 title，改挂主题浮层；aria-label 仍在。
+    render = _function_source(table_js, "renderSkills")
+    assert 'setAttribute("title"' not in render, (
+        f"底部技能按钮去掉原生 title（换主题浮层宿主）：{render}"
+    )
+    assert "skillButtonTip(" in render or "skillTipHost(" in render, (
+        f"技能按钮走主题浮层宿主（名 + 类别 + 与详情行逐字相同的正文）：{render}"
+    )
+    assert "aria-label" in render, "按钮的 aria-label 仍保留"
+    state = _function_source(table_js, "applySkillState")
+    assert 'setAttribute("title"' not in state, (
+        f"`applySkillState` 写 title 的那条也换成主题浮层宿主：{state}"
+    )
+    assert "skillButtonTip(" in state or "skillTipHost(" in state, (
+        f"`applySkillState` 同样走主题浮层宿主：{state}"
+    )
+    assert "aria-label" in state, "失效态的 aria-label 仍保留"
+    assert "skillShownText(skill)" in table_js, (
+        "技能按钮正文读 `skillShownText(skill)`（与详情行同一份当前级文本，前端不拼）"
+    )
+
+    # 4. 武将块标签：有 description 的换主题浮层；没有说明的原样；markerRows 不动。
+    tags = _function_source(seat_js, "fillHeroTags")
+    assert "skillTipHost(" in tags and "tag.description" in tags, (
+        f"有 description 的标签（整肃任务 / 术语标签）改挂主题浮层：{tags}"
+    )
+    assert "chip.title" not in tags and 'setAttribute("title"' not in tags, (
+        f"标签不再写原生 title：{tags}"
+    )
+    markers = _function_source(seat_js, "markerRows")
+    assert "skillTipHost(" not in markers and '"title"' in markers, (
+        f"标记行（凶×N）本轮不动（仍是原生 title）：{markers}"
+    )
+
+    # 5. 样式钩子：术语点线 / 技能名实线 / pre-line / 徽标字号（两份 CSS 各写各的）。
+    def rule_of(text: str, selector: str) -> str:
+        match = re.search(rf"{re.escape(selector)}\s*\{{(?P<body>[^}}]*)\}}", text)
+        assert match is not None, f"找不到规则 {selector}"
+        return match.group("body")
+
+    detail_p = rule_of(style, ".hero-detail .detail-skill p")
+    assert "white-space: pre-line" in detail_p, f"详情行正文按换行渲染（spec §2.4）：{detail_p}"
+    term_rule = rule_of(style, ".hero-detail .skill-term")
+    assert "underline dotted" in term_rule and "cursor: help" in term_rule, (
+        f"术语 = 点线下划线 + 可悬停光标：{term_rule}"
+    )
+    name_rule = rule_of(style, ".hero-detail .skill-name.has-tip")
+    assert "text-decoration: underline;" in name_rule and "dotted" not in name_rule, (
+        f"技能名 = 实线下划线（与术语点线区分）：{name_rule}"
+    )
+    assert "cursor: help" in name_rule, f"技能名宿主也要提示可悬停：{name_rule}"
+    tip_desc = rule_of(style, ".skilltip .tt-desc")
+    assert "white-space: pre-line" in tip_desc, f"浮层正文按换行渲染：{tip_desc}"
+
+    battle_p = rule_of(battle, "#table-shell .hero-detail .detail-skill p")
+    assert "white-space: pre-line" in battle_p, f"牌桌壳的详情行正文也要 pre-line：{battle_p}"
+    battle_term = rule_of(battle, "#table-shell .hero-detail .skill-term")
+    assert "underline dotted" in battle_term, f"牌桌壳的术语点线：{battle_term}"
+    battle_name = rule_of(battle, "#table-shell .hero-detail .skill-name.has-tip")
+    assert "text-decoration: underline;" in battle_name and "dotted" not in battle_name, (
+        f"牌桌壳的技能名实线：{battle_name}"
+    )
+    badge = rule_of(battle, "#table-shell .hero-detail .skill-life.level")
+    assert "font-size: calc(12 * var(--dsu))" in badge, (
+        f"N级 徽标字号 9→12 dsu（spec §2.4）：{badge}"
+    )
+    assert "line-height: calc(22 * var(--dsu))" in badge, (
+        f"N级 徽标行高 16→22 dsu（spec §2.4）：{badge}"
+    )
+    for selector in ("#table-shell .skilltip .tt-desc", "#skilltip .tt-desc"):
+        assert "white-space: pre-line" in rule_of(battle, selector), (
+            f"牌桌壳的浮层正文也要 pre-line：{selector}"
+        )
+
+
+def test_the_open_detail_window_refreshes_from_the_render_table_fingerprint() -> None:
+    """skill-detail-ux 票 04 / spec §2.5：已开的详情窗随 `renderTable` 按指纹刷新。
+
+    判据（票面 §5 的 `modal.js` / `hero-detail.js` / `table.js` 三处接线）：
+
+    - `renderTable` 末尾（`renderDiscardPanel` / `syncAvatarAppearance` 附近）显式调
+      `syncHeroDetail()`——重画由调用方说，浮层 / 图层不反向调；
+    - `syncHeroDetail` 读 `tableViewForRender()`（回放期是 live view），关着时 no-op，
+      指纹没变不动 DOM，变了才走 `syncHeroModal()`（沿用同座位保留 `.detail-text` 滚动）；
+    - 指纹含：座位 + 玩家名 / 存活 / 体力 / 手牌 + 每技能动态字段 / 描述 / 等级 + 本轮资源；
+    - `renderHeroDetailBody` 每次落 DOM 后记下指纹（同一份算式，两处不各写一套）。
+    """
+    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
+    table_js = (STATIC_DIR / "table.js").read_text(encoding="utf-8")
+
+    render = _function_source(table_js, "renderTable")
+    assert "syncHeroDetail()" in render, (
+        f"renderTable 末尾要给已开的详情窗一次按指纹的刷新：{render[-400:]}"
+    )
+    assert render.index("renderDiscardPanel()") < render.index("syncHeroDetail()"), (
+        "刷新点排在 `renderDiscardPanel` 之后（与 `syncAvatarAppearance` 同一档收尾）"
+    )
+    assert render.index("syncAvatarAppearance()") < render.index("syncHeroDetail()"), (
+        "刷新点排在 `syncAvatarAppearance` 之后（同一族检视窗的收尾处）"
+    )
+
+    sync = _function_source(detail_js, "syncHeroDetail")
+    assert "state.modal.heroSeat === null" in sync, f"详情窗关着 ⇒ no-op：{sync}"
+    assert "tableViewForRender()" in sync, f"回放期也读 live view（同一份视图）：{sync}"
+    assert "HERO_DETAIL_FINGERPRINT" in sync, f"指纹没变不动 DOM：{sync}"
+    assert "syncHeroModal()" in sync, f"指纹变了才重画详情（走 syncHeroModal）：{sync}"
+
+    fingerprint = _function_source(detail_js, "heroDetailFingerprint")
+    for needle in (
+        "playerAt(",
+        "heroNameOf(",
+        "player.alive",
+        "player.hp",
+        "handReading(",
+        "detailSkillsFor(",
+        "skill.description",
+        "skill.level",
+        "skill.awakened",
+        "skill.limited_used",
+        "skill.state",
+    ):
+        assert needle in fingerprint, (
+            f"详情刷新指纹要含 {needle!r}（票面 §5：座位 + 名 / 存活 / 体力 / 手牌 + "
+            f"技能动态字段 / 描述 / 等级）：{fingerprint}"
+        )
+    assert "run.relics" in fingerprint or "board.run" in fingerprint, (
+        f"指纹还要含本轮资源（遗物 / 副本全局技能 / 标签）：{fingerprint}"
+    )
+    assert "HERO_DETAIL_FINGERPRINT = heroDetailFingerprint(view, seat)" in detail_js, (
+        "详情正文落盘后记下同一份指纹（不在另一处重算）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 05：开局页技能编辑 / 术语右键 / 换行（spec §2.4、§2.6）
+#
+# 开局页右栏的技能全文是**另一份载荷**（`/api/heroes`），票 03 的对战读口
+# （`session.js:skillShown*`）不在这条路上：`lobby.js` 自己读 `description_segments` /
+# `description` / `levels` / `level_max`，仍守「零正则、零裁切、零第二份文案」——分段与
+# 术语解释都只来自服务端，前端只照段铺 DOM。落盘只有一个口：`/api/skill-texts` 的
+# **整表覆盖**（每次先 GET 当前表再合并，绝不拿缓存旧表覆盖别人的改动）。
+# ---------------------------------------------------------------------------
+
+_TERM_MENU_ID = "lobby-term-menu"
+"""右键术语的自定义菜单节点（静态节点，住所有 `<main>` 之外、与 `#skilltip` 同区）。"""
+
+_LOBBY_TEXT_TERMS = ("setAttribute", "textContent")
+"""`lobby.js` 铺文案 / 造节点只用这两口（不拼 HTML、不写属性名）。"""
+
+
+def _css_rule_for(selector: str, *, positional: bool = False) -> str:
+    """`style.css` 里选择器组**逐项等于** `selector` 的那条规则体（按逗号分组逐项比对）。
+
+    `positional=True` 时再按「带 `position:` 声明」筛一次（`.ctxmenu` 与 `.skilltip` 一样
+    也出现在共用 `--f*` 的分组里，别取错那一条）。
+    """
+    matches = [
+        body
+        for selectors, body in _css_rules()
+        if selector in [one.strip() for one in selectors.split(",")]
+    ]
+    if positional:
+        matches = [body for body in matches if re.search(r"(?m)^\s*position:", body)]
+    assert len(matches) == 1, (
+        f"style.css 里 `{selector}` 的规则应当恰好一条，实得 {len(matches)} 条"
+    )
+    return matches[0]
+
+
+def test_the_lobby_skill_text_renders_the_server_segments_only() -> None:
+    """票 05 §1 / spec §2.1–§2.4：开局页右栏的技能全文**只**按服务端分段渲染。
+
+    判据：
+    1. `renderLobbySkills` 把每条技能的 `description_segments` 交给 `lobbySkillSegments`，
+       不再把整段 `skill.description` 一次 `textContent` 印完（那样会丢掉术语点线）；
+    2. 普通段 = 纯文本节点（`createTextNode`），术语段 = `span.skill-term` + 主题浮层宿主
+       `skillTipHost(term, "term", { name, desc: segment.description })`——宿主属性名只住
+       `skill-tip.js`（本文件一个都不许拼），术语解释就是服务端挂在段上的 `description`；
+    3. 分段这条路上**零正则 / 零裁切 / 零拼字**；
+    4. 「编辑」键挂在每条技能的名字行旁，且只在有版本时（`!version` 那一支先 return 空态
+       说明）；空态 / 换版本都把开着的文案窗收掉（不串人）；
+    5. 样式钩子：`.sd` 按换行渲染（`white-space: pre-line`）、术语段点线下划线 + 可悬停光标。
+    """
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+    panel = _js_function(lobby_js, "renderLobbySkills")
+    assert "lobbySkillSegments(desc, skill)" in panel, (
+        "技能描述要按服务端分段铺（`description_segments`），不是整段 textContent"
+    )
+    assert 'className = "sd"' in panel, "描述仍是 `.sd`（不另起类名：既有读法照旧）"
+    assert 'className = "sn"' in panel, "名字仍是 `.sn`（「编辑」键不许挤进这一格）"
+    segments = _js_function(lobby_js, "lobbySkillSegments")
+    assert "skill.description_segments" in segments, (
+        "分段只来自服务端载荷的 `description_segments`（前端不切段）"
+    )
+    assert 'segment.kind === "term"' in segments and "lobbyTermSpan(segment)" in segments, (
+        "术语段单独造 span（普通段走文本节点）"
+    )
+    assert "createTextNode(" in segments, "普通段走 textContent（不拼 HTML）"
+    assert "skill.description" in segments, (
+        "分段缺失（旧载荷 / 夹具）时回落整段 description（与票 04 的详情行同一条读法）"
+    )
+    span = _js_function(lobby_js, "lobbyTermSpan")
+    assert 'skillTipHost(term, "term", { name, desc: explanation })' in span, (
+        "术语段挂主题浮层宿主（统一走 skill-tip.js:skillTipHost）"
+    )
+    assert "segment.text" in span and "segment.description" in span, (
+        "术语名与解释都只来自服务端分段（不查表、不写第二份文案）"
+    )
+    assert '"skill-term"' in span, "术语段挂 `.skill-term`（点线下划线的钩子）"
+    for source, where in ((segments, "lobbySkillSegments"), (span, "lobbyTermSpan")):
+        for banned in (".replace(", ".match(", ".split(", ".slice(", ".trim(", "RegExp"):
+            assert banned not in source, (
+                f"`{where}` 里出现 `{banned}`：开局页分段只照抄服务端，零正则 / 零裁切 / 零拼字"
+            )
+    for attr in ("data-skilltip", "data-skilltip-name", "data-skilltip-kind", "data-skilltip-desc"):
+        assert attr not in lobby_js, (
+            f"宿主属性 `{attr}` 只住 skill-tip.js:skillTipHost（开局页共用同一口，不各拼一套）"
+        )
+
+    empty_at = panel.index("if (!version)")
+    edit_at = panel.index('"skill-edit"')
+    assert empty_at < edit_at, "空态（点将关着 / 没选版本）先 return：不挂「编辑」键"
+    assert '"编辑"' in panel, "每条技能头旁的键文案 = 「编辑」"
+    assert 'setAttribute("data-skill-id"' in panel, "「编辑」键带 data-skill-id（委托按它找技能）"
+    assert "closeLobbyTextEditor()" in panel[empty_at:edit_at], (
+        "空态 / 换版本要把开着的文案窗收掉（不串人）"
+    )
+
+    sd_rule = _css_rule_for(".design-canvas .skillblock .sd")
+    assert "white-space: pre-line" in sd_rule, f"技能全文按换行渲染（spec §2.4）：{sd_rule}"
+    term_rule = _css_rule_for(".design-canvas .skilllist .skill-term")
+    assert "underline dotted" in term_rule and "cursor: help" in term_rule, (
+        f"开局页的术语 = 点线下划线 + 可悬停光标：{term_rule}"
+    )
+    assert "text-decoration: underline;" not in term_rule, "术语是**点线**，不是技能名那条实线"
+
+
+def test_the_lobby_skill_editor_saves_by_merging_the_current_overlay_table() -> None:
+    """票 05 §2 / spec §2.6：一条技能一个编辑器（默认完整描述 + 可升级技能的逐级），
+    保存 = **先 GET 当前整表再合并** → 整表 POST → 成功后重取 `/api/heroes` 并重绘。
+
+    判据：
+    1. 字段：默认完整描述 textarea（可多行）；`level_max > 1` 才有 1..`level_max` 各级
+       textarea——文本自带「N级：」前缀（前端不加前缀），初值取覆盖层 `levels`、没填过就是
+       空（**不预填**默认描述）；「保存」「取消」「恢复默认」三颗键；
+    2. 保存接线：`api("/api/skill-texts")`（GET）在前、`post("/api/skill-texts", table)`（整表）
+       在后，**每次现取**；「恢复默认」（或空文本）走 `delete table.skills[...]`；
+       成功后 `loadHeroCatalog()` 重取 `/api/heroes` 并重绘本面板；
+    3. 失败只写窗内可读提示（`lobbyTextEditorError`），不改本地显示、不收窗；
+    4. 只改描述：保存体只写 `description` / `levels` 两格（不写技能名）；
+    5. 编辑器与术语小窗共用 `panelOpen` 的**唯一**调用点（`openLobbyWindow` 那一处）。
+    """
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+
+    editor = _js_function(lobby_js, "openLobbySkillEditor")
+    assert '"默认完整描述"' in editor, "字段一：默认完整描述"
+    assert "skill.description" in editor, "默认完整描述的初值 = 服务端下发的 description"
+    assert "skill.level_max" in editor and "skill.levels" in editor, (
+        "逐级字段只在 `level_max > 1` 时出现，初值来自覆盖层 `levels`"
+    )
+    assert 'levels[String(level)] || ""' in editor, (
+        "没填过的级就是空（不预填默认描述，也不从别的级借文案）"
+    )
+    for label in ("保存", "取消", "恢复默认"):
+        assert f'label: "{label}"' in editor, f"编辑器要有「{label}」那一颗键"
+    assert "openLobbyWindow({" in editor, "编辑器走全局面板窗的唯一打开口"
+    fields = _js_function(lobby_js, "lobbyEditorField")
+    assert '"textarea"' in fields and "input.value = value" in fields, (
+        "字段是普通 textarea（多行，原样保留 `\\n`）"
+    )
+    assert 'setAttribute("data-level"' in fields, "逐级字段带 data-level（保存时按级收值）"
+
+    commit = _js_function(lobby_js, "lobbySkillCommit")
+    assert 'const current = await api("/api/skill-texts")' in commit, (
+        "保存前先 GET 当前覆盖层（整表替换：拿缓存的旧表会抹掉别人的改动）"
+    )
+    assert "lobbyOverlayTable(current)" in commit, "合并到刚从服务端取回的那张表上"
+    assert 'await post("/api/skill-texts", table)' in commit, "整表 POST 回去"
+    assert commit.index('api("/api/skill-texts")') < commit.index('post("/api/skill-texts"'), (
+        "先取后写（读 current → 合并 → 整表保存）"
+    )
+    assert "delete table.skills[state.skillId]" in commit, (
+        "恢复默认（或空文本）= 把这条从覆盖层移除后整表保存（空文本不写）"
+    )
+    assert "table.skills[state.skillId] = entry" in commit, "保存只覆盖这一条技能的条目"
+    assert 'description !== ""' in commit and 'field.input.value !== ""' in commit, (
+        "空文本不写（description / 各级各自判空）"
+    )
+    assert "entry.description = description" in commit and "entry.levels = levels" in commit, (
+        "保存体只写 description / levels 两格（不改技能名）"
+    )
+    assert "entry.name" not in commit and "name:" not in commit, "保存体不许带技能名"
+    assert "lobbyTextEditorError(state, `保存失败：${error.message}`)" in commit, (
+        "失败显示可读提示（不改本地显示）"
+    )
+    assert commit.index("lobbyTextEditorError(") < commit.index("closeLobbyTextEditor()"), (
+        "失败那一支在收窗 / 重绘之前 return：本地显示原样不动"
+    )
+    assert "loadHeroCatalog()" in commit, "成功后重取 `/api/heroes` 并重绘技能全文"
+    report = _js_function(lobby_js, "lobbyTextEditorError")
+    assert "state.error.textContent = message" in report and "state.error.hidden = false" in report, (
+        "可读提示写在窗内那一格（不弹原生 alert、不写别处）"
+    )
+    table = _js_function(lobby_js, "lobbyOverlayTable")
+    for needle in ("source.skills", "source.terms", "return { skills, terms }"):
+        assert needle in table, (
+            f"合并用的整表只认 skills / terms 两格（别的键不往服务端带）：缺 {needle}"
+        )
+
+    assert lobby_js.count("panelOpen(") == 1, (
+        "票 05 的两扇文案窗仍走 `panelOpen` 的**唯一**调用点（不新造第二套模态）"
+    )
+    opener = _js_function(lobby_js, "openLobbyWindow")
+    assert "panelOpen(" in opener and "dismissible" not in opener, (
+        "文案窗与三扇开局页窗共用同一扇壳、同一份缺省（可关）"
+    )
+
+
+def test_the_term_context_menu_offers_only_change_description() -> None:
+    """票 05 §3 / spec §2.1、§2.6：右键点线下划线的术语 → 自定义菜单只出「更改描述」。
+
+    判据：
+    1. 菜单节点住所有 `<main>` 之外（与 `#skilltip` 同区），**只有一颗**「更改描述」；全仓
+       静态文件里**没有**「屏蔽之」（spec §2.1 / §6：不做屏蔽与上下文锚）；
+    2. 右键委托在 `#lobby-skill-list` 容器上：只认 `closest(".skill-term")`，命中才
+       `preventDefault()`（别处浏览器菜单原样保留），没命中先把菜单收起来；
+    3. 小窗：只读术语名 + 当前解释 textarea（可换行）+ 保存 / 取消 / 恢复默认；当前解释来自
+       服务端分段（`description`）；
+    4. 保存只写覆盖层的 `terms`（**不碰** `skills`），同样先 GET 再整表 POST、成功后重取
+       `/api/heroes`；「恢复默认」把这条术语从 `terms` 里删掉。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+
+    last_main = html.rindex("</main>")
+    menu_at = html.index(f'id="{_TERM_MENU_ID}"')
+    assert menu_at > last_main, "术语菜单节点必须住在所有 `<main>` 之外（与 `#skilltip` 同区）"
+    assert menu_at > html.index('id="skilltip"'), "菜单与 `#skilltip` 同一区（排在它之后）"
+    menu_html = html[menu_at:html.index("</div>", menu_at)]
+    assert menu_html.count("<button") == 1, f"菜单**只有一项**「更改描述」：{menu_html}"
+    assert "更改描述" in menu_html
+    for path in sorted(STATIC_DIR.iterdir()):
+        if path.suffix not in (".js", ".css", ".html", ".json", ".ini") or not path.is_file():
+            continue
+        assert "屏蔽之" not in path.read_text(encoding="utf-8"), (
+            f"{path.name} 里出现「屏蔽之」：spec §2.1 / §6 明确不做屏蔽与上下文锚"
+        )
+
+    handler = _js_function(lobby_js, "lobbyTermContextMenu")
+    assert 'closest(".skill-term")' in handler, "右键只认渲染出来的术语 span"
+    assert handler.index('closest(".skill-term")') < handler.index("preventDefault()"), (
+        "先认宿主、再拦默认菜单：非术语处不许 preventDefault"
+    )
+    assert "hideLobbyTermMenu()" in handler[:handler.index("preventDefault()")], (
+        "没命中术语 ⇒ 收起自定义菜单、不拦浏览器默认菜单"
+    )
+    wire = _js_function(lobby_js, "wireLobbySkillPanel")
+    assert 'addEventListener("contextmenu"' in wire and "lobbyTermContextMenu" in wire, (
+        "右键委托挂在 `#lobby-skill-list` 容器上（列表每次重绘换节点，容器不换）"
+    )
+    assert 'addEventListener("click"' in wire and 'closest(".skill-edit")' in wire, (
+        "「编辑」键同样走容器上的点击委托"
+    )
+    edit = _js_function(lobby_js, "lobbyTermEdit")
+    assert "openLobbyTermEditor(" in edit and "hideLobbyTermMenu()" in edit, (
+        "点「更改描述」= 收起菜单 + 开术语小窗"
+    )
+    term_editor = _js_function(lobby_js, "openLobbyTermEditor")
+    assert '"术语（只读）"' in term_editor and "termName.textContent = name" in term_editor, (
+        "术语名是只读文本（不是输入框）"
+    )
+    assert "lobbyEditorField(" in term_editor, (
+        "当前解释是一个可换行的 textarea（与技能编辑器共用同一个字段口）"
+    )
+    for label in ("保存", "取消", "恢复默认"):
+        assert f'label: "{label}"' in term_editor, f"术语小窗也要「{label}」那一颗键"
+    assert "openLobbyWindow({" in term_editor, "术语小窗走全局面板窗的唯一打开口"
+    commit = _js_function(lobby_js, "lobbyTermCommit")
+    assert 'const current = await api("/api/skill-texts")' in commit
+    assert 'await post("/api/skill-texts", table)' in commit
+    assert "table.terms[state.name] = text" in commit, "保存写覆盖层的 `terms`（术语自己的解释）"
+    assert "delete table.terms[state.name]" in commit, "恢复默认 = 把这条术语从 `terms` 里删掉"
+    assert "table.skills[" not in commit, "术语小窗**不动**技能 / 牌描述"
+    assert "lobbyTextEditorError(state," in commit and "loadHeroCatalog()" in commit
+
+
+def test_the_lobby_editor_and_term_menu_styles_live_in_style_css() -> None:
+    """票 05 §4：编辑器 / 右键菜单 / 术语点线 / 换行的样式住 `style.css`；不新增颜色变量。
+
+    判据：
+    1. 编辑器字段 / 错误行 / 菜单 / 菜单项 / 名字行 / 「编辑」键都在 `style.css` 里各有一条
+       规则；
+    2. 这些新规则里**不声明**任何颜色变量（只允许 `--dsu` 自给——几何 token，不是调色）；
+       菜单住在所有 `<main>` 之外 ⇒ 与 `.skilltip` 同一个姿势自带 `--dsu`，字号 token 复用
+       共用那一组（`.ctxmenu` 进那一组的名单，不另写一份 `--f*`）；
+    3. 浮层的三条 document 监听没被本票碰（宿主属性 / 委托仍只住 `skill-tip.js`）。
+    """
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    tip_js = (STATIC_DIR / "skill-tip.js").read_text(encoding="utf-8")
+
+    selectors = (
+        ".design-canvas .skillblock-head",
+        ".design-canvas .skillblock .skill-edit",
+        ".skill-editor",
+        ".skill-editor-field textarea",
+        ".skill-editor-error",
+        ".ctxmenu",
+        ".ctxmenu .ctxitem",
+    )
+    for selector in selectors:
+        body = _css_rule_for(selector, positional=selector == ".ctxmenu")
+        declared = set(re.findall(r"(--[a-z0-9-]+)\s*:", body))
+        assert declared <= {"--dsu"}, (
+            f"`{selector}` 声明了新的变量 {sorted(declared - {'--dsu'})}：本票不新增颜色变量"
+        )
+    menu = _css_rule_for(".ctxmenu", positional=True)
+    assert "position: fixed" in menu, f"菜单按指针定位（JS 写 left/top）：{menu}"
+    assert "--dsu: calc(min(100vw, 100vh * 16 / 9) / 1600)" in menu, (
+        "菜单住在所有 `<main>` 之外 ⇒ 与 `.skilltip` 同姿势自带 `--dsu`"
+    )
+    assert re.search(r"\.design-canvas, \.script-confirm, \.skilltip, \.ctxmenu \{", style), (
+        "菜单的字号 token 复用共用那一组（把 `.ctxmenu` 加进名单，不另写一份 `--f*`）"
+    )
+    assert tip_js.count("document.addEventListener(") == 3, (
+        "票 05 不碰浮层的三条 document 监听（一次委托照旧）"
+    )
 
 
 _SCROLL_CONTAINERS = {

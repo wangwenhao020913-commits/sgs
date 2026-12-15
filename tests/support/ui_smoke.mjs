@@ -652,6 +652,36 @@ let nextGetSessionId = null;
  * （`serve.py` 的 `state/prompts-overlay.json` —— POST 落、GET 读），这样"清掉本地覆盖层 +
  * 重新载入"才等价于真重开页面；同时**不碰**用户的真存档 `state/`。缺省空表 = 只有文件层。 */
 let promptServerSaved = {};
+/* skill-detail-ux 票 05：技能 / 术语文案覆盖层（`state/skill-text-overlay.json`，gitignored）
+ * 的**内存服务端**——与 `promptServerSaved` 同一条理由：烟测不碰用户的真存档 `state/`，
+ * 在内存里模拟真服务端的整表替换语义（GET 读回 POST 落的那张表）。`null` = 不拦截、打真
+ * 服务端；票 05 的用例装上它之后，`/api/skill-texts` 的 GET / POST 与 `/api/heroes` 的
+ * 叠加都按内存这张表走（用完置回 `null`）。 */
+let skillTextFake = null;
+/* 把内存覆盖层叠到 `/api/heroes` 的回包上（镜像服务端 `descriptions.py` 那一步：覆盖层
+ * `skills[id].description` 盖默认描述、`levels` 原样带上、术语段的 `description` 换成
+ * `terms[名]`）。**测试写的文案不含 `「」`**（无术语），服务端切出来就是一段普通文本，
+ * 这里按同一形状给；其它技能照原样不动。 */
+const applySkillTextFake = (body) => {
+  for (const group of body.heroes || []) {
+    for (const version of group.versions || []) {
+      for (const skill of version.skills || []) {
+        const entry = (skillTextFake.skills || {})[skill.id] || null;
+        if (entry && typeof entry.description === "string") {
+          skill.description = entry.description;
+          skill.description_segments = [{ kind: "text", text: entry.description }];
+        }
+        if (entry && entry.levels) skill.levels = entry.levels;
+        for (const segment of skill.description_segments || []) {
+          if (segment.kind !== "term") continue;
+          const override = (skillTextFake.terms || {})[segment.text];
+          if (typeof override === "string") segment.description = override;
+        }
+      }
+    }
+  }
+  return body;
+};
 /* table-ux-overhaul 票 10：空转轮询的**快照指纹**用例要"服务端只重算投影、不记新记录"的
  * 那一类响应——用一次性的整份 body 改写注入（`(body) => {…}`），用完即清，姿态同
  * `nextGetPending`。用例只动 `body.snapshot`（游标 / 询问序号保持原样 = 空转）。 */
@@ -739,6 +769,28 @@ globalThis.fetch = async (path, options) => {
       }
       const text = JSON.stringify(promptServerSaved);
       return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+    }
+    if (skillTextFake) {
+      /* skill-detail-ux 票 05：内存里的覆盖层服务端（见 `skillTextFake` 那段）。GET 读回
+       * 当前整表、POST 整表替换（与真服务端同语义：前端必须自己先 GET 再合并）。 */
+      if (path === "/api/skill-texts") {
+        if ((options && options.method) === "POST") {
+          const posted = options.body ? JSON.parse(options.body) : {};
+          skillTextFake = { skills: posted.skills || {}, terms: posted.terms || {} };
+        }
+        const text = JSON.stringify(skillTextFake);
+        return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
+      }
+      if (path === "/api/heroes") {
+        const response = await realFetch(`${BASE}${path}`, options);
+        const body = await response.json();
+        applySkillTextFake(body);
+        const text = JSON.stringify(body);
+        return {
+          ok: response.ok, status: response.status,
+          text: async () => text, json: async () => JSON.parse(text),
+        };
+      }
     }
     if (failNextGets > 0 && !(options && options.method) && path.startsWith("/api/sessions/")) {
       failNextGets -= 1;
@@ -12201,9 +12253,31 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
   ui.state.view = skillView;
   ui.resetSelection();
   ui.renderTable();
-  check("U1-04e 技能按钮悬停 title 读服务端下发的 description",
-    $("t-skills").children[0].getAttribute("title") === skillView.skills[0].description,
-    `title="${$("t-skills").children[0].getAttribute("title")}"`);
+  /* skill-detail-ux 票 04：技能按钮去掉原生 title，改走主题浮层 `#skilltip`（头部 = 技能名 +
+   * 类别、不带 N级；正文 = 与详情行逐字相同的当前级文本 `skillShownText`）。 */
+  const skillTipPart = (className) => {
+    const nodes = byClass($("skilltip"), className);
+    return nodes.length ? nodes[0].textContent : "";
+  };
+  const skillTipButton = $("t-skills").children[0];
+  fireDocument("mouseover", { target: skillTipButton, clientX: 620, clientY: 420 });
+  const skillButtonTip = {
+    shown: $("skilltip").hidden === false,
+    name: skillTipPart("tt-name"),
+    kind: skillTipPart("tt-kind"),
+    desc: skillTipPart("tt-desc"),
+  };
+  fireDocument("mouseout", { target: skillTipButton, relatedTarget: null });
+  check("U1-04e 技能按钮悬停走主题浮层（去掉原生 title）：名 + 类别 + 正文逐字 = 服务端下发文本",
+    skillTipButton.getAttribute("title") === undefined
+      && skillTipButton.getAttribute("data-skilltip") === "button"
+      && String(skillTipButton.getAttribute("aria-label")).length > 0
+      && skillButtonTip.shown
+      && skillButtonTip.name === "遗计"
+      && skillButtonTip.kind === "被动技"
+      && skillButtonTip.desc === skillView.skills[0].description
+      && $("skilltip").hidden === true,
+    `title=${skillTipButton.getAttribute("title")} data-skilltip=${skillTipButton.getAttribute("data-skilltip")} tip=${JSON.stringify(skillButtonTip)}`);
 
   // 座位身份标签：服务端 identity_label 优先于本地 identityLabel 映射（U1-04）。
   const identityView = synthView({
@@ -14206,6 +14280,19 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   ui.renderTable();
   ui.renderPending(view);
 
+  /* skill-detail-ux 票 04：主题浮层宿主（`data-skilltip`）的读数帮手——hover 走 document 上
+   * **唯一**那组三条委托监听（不给宿主挂逐节点监听），正文按换行渲染（CSS `pre-line`）。 */
+  const battletipPart = (className) => {
+    const nodes = byClass($("skilltip"), className);
+    return nodes.length ? nodes[0].textContent : "";
+  };
+  const hoverBattletip = (host) => fireDocument("mouseover", {
+    target: host, clientX: 620, clientY: 420,
+  });
+  const leaveBattletip = (host) => fireDocument("mouseout", {
+    target: host, relatedTarget: null, clientX: 620, clientY: 420,
+  });
+
   const skillButtons = Array.from($("t-skills").children).filter((node) => node.tagName === "BUTTON");
   const skillButton = (id) => skillButtons.find((node) => node.getAttribute("data-skill-id") === id);
   check("U1-06a 技能按钮区列出全部技能（武将 + 装备 + 被动 / 锁定）",
@@ -14244,10 +14331,36 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   check("U1-06f 装备技能不因载体而一律变灰：可发动的装备技仍可点（绿）",
     !!equipActive && equipActive.classList.contains("ready") && equipActive.disabled === false,
     `classes=${equipActive && [...equipActive.classList.set].join(",")} disabled=${equipActive && equipActive.disabled}`);
-  check("U1-06g 技能 / 牌面悬停全文：缺条目显示「暂无描述」",
-    active.getAttribute("title") === "可发动的主动技描述。"
-      && skillButton("hero.demo.nodesc").getAttribute("title") === "暂无描述",
-    `active="${active.getAttribute("title")}" nodesc="${skillButton("hero.demo.nodesc").getAttribute("title")}"`);
+  /* skill-detail-ux 票 04：技能按钮去掉原生 `title`，悬停 = 主题浮层（头 = 技能名 + 类别，
+   * 不带 N级；正文 = 与详情行逐字相同的 `skillShownText`）。缺条目的技能服务端本来就会下发
+   * 兜底文案；合成载荷没有 description ⇒ 正文留空，只印名字 + 类别（不编第二份）。 */
+  hoverBattletip(active);
+  const activeTip = {
+    shown: $("skilltip").hidden === false,
+    title: active.getAttribute("title"),
+    tag: active.getAttribute("data-skilltip"),
+    name: battletipPart("tt-name"),
+    kind: battletipPart("tt-kind"),
+    desc: battletipPart("tt-desc"),
+  };
+  const nodescButton = skillButton("hero.demo.nodesc");
+  hoverBattletip(nodescButton);
+  const nodescTip = {
+    title: nodescButton.getAttribute("title"),
+    name: battletipPart("tt-name"),
+    kind: battletipPart("tt-kind"),
+    desc: battletipPart("tt-desc"),
+  };
+  leaveBattletip(nodescButton);
+  check("U1-06g 技能按钮悬停 = 主题浮层（名 + 类别 + 正文逐字 = 服务端文本）；缺条目不留原生 title",
+    activeTip.title === undefined && activeTip.tag === "button" && activeTip.shown
+      && activeTip.name === "可发动" && activeTip.kind === "主动技"
+      && activeTip.desc === "可发动的主动技描述。"
+      && nodescTip.title === undefined
+      && nodescTip.name === "缺描述" && nodescTip.kind === "锁定技 / 被动"
+      && nodescTip.desc === ""
+      && $("skilltip").hidden === true,
+    JSON.stringify({ activeTip, nodescTip }));
 
   const selectedBefore = ui.state.selectedOption;
   const callsBefore = calls.length;
@@ -14327,6 +14440,205 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && $("t-modal-body").text().includes("己方装备")
       && !$("t-modal-body").text().includes("敌方技"),
     $("t-modal-body").text().replace(/\s+/g, " ").slice(0, 120));
+
+  /* ---- skill-detail-ux 票 04：详情行的当前级文案 / 分段渲染 / 技能名条件宿主 / 徽标浮层 ----
+   *
+   * 载荷形状按 spec §3 / 票 03：每条技能带 `description`（默认完整描述）+ `description_segments`
+   * （服务端切好的术语段），可升级技能再带 `levels` / `level_segments` / `level` / `level_max`。
+   * 详情行正文 = 当前级文案（`skillShownSegments`），普通段 textContent、术语段 `span.skill-term`
+   * + 主题浮层宿主；技能名只在「行内文本 ≠ description」时挂 `.has-tip` 实线下划线宿主。
+   */
+  {
+    const ownSkillsSaved = detailView.snapshot.players[0].skills;
+    const FULL_DESC = "你可以将一张红色牌当【杀】使用或打出。\n第二行：失去或失效【武圣】后立刻回到基线。";
+    const LEVEL_ONE = "1级：你可以将一张红色牌当「幽思境」使用或打出。";
+    const LEVEL_TWO = "2级：你的【杀】无视距离。";
+    const TERM_DESC = "魔·曹植的座位状态：进入「幽思境」后…";
+    const LEVEL_ONE_SEGMENTS = [
+      { kind: "text", text: "1级：你可以将一张红色牌当「" },
+      { kind: "term", text: "幽思境", description: TERM_DESC },
+      { kind: "text", text: "」使用或打出。" },
+    ];
+    detailView.snapshot.players[0].skills = [
+      {
+        skill_id: "hero.demo.leveled", name: "可升级", skill_type: "NORMAL", locked: false,
+        carrier: "HERO", ui: { passive: false },
+        description: FULL_DESC,
+        description_segments: [{ kind: "text", text: FULL_DESC }],
+        levels: { "1": LEVEL_ONE, "2": LEVEL_TWO },
+        level_segments: {
+          "1": LEVEL_ONE_SEGMENTS,
+          "2": [{ kind: "text", text: LEVEL_TWO }],
+        },
+        level: 1, level_max: 2,
+      },
+      {
+        skill_id: "hero.demo.plain", name: "普通技", skill_type: "NORMAL", locked: false,
+        carrier: "HERO", ui: { passive: false },
+        description: "普通技的默认完整描述。",
+        description_segments: [{ kind: "text", text: "普通技的默认完整描述。" }],
+      },
+      {
+        skill_id: "hero.demo.limited", name: "限定技", skill_type: "LIMITED", locked: false,
+        carrier: "HERO", ui: { passive: false }, limited_used: true,
+        description: "限定技的描述。",
+        description_segments: [{ kind: "text", text: "限定技的描述。" }],
+      },
+      {
+        skill_id: "hero.demo.awake", name: "觉醒技", skill_type: "AWAKENING", locked: false,
+        carrier: "HERO", ui: { passive: false }, awakened: true, star: true,
+        description: "觉醒技的描述。",
+        description_segments: [{ kind: "text", text: "觉醒技的描述。" }],
+      },
+      {
+        skill_id: "hero.demo.suppressed", name: "失效技", skill_type: "NORMAL", locked: false,
+        carrier: "HERO", ui: { passive: false }, state: "suppressed",
+        description: "失效技的描述。",
+        description_segments: [{ kind: "text", text: "失效技的描述。" }],
+      },
+    ];
+    ui.renderPending(detailView);
+    const detailRows = () => byClass($("t-modal-body"), "detail-skill");
+    const detailRow = (id) => detailRows()
+      .find((row) => row.getAttribute("data-skill-id") === id) || null;
+    const leveledRow = detailRow("hero.demo.leveled");
+    const leveledBody = leveledRow ? leveledRow.children[1] : null;
+    const termSpan = leveledBody ? byClass(leveledBody, "skill-term")[0] || null : null;
+    check("SD-04a 详情行正文 = 当前级文案（levels[level]）+ 服务端分段：普通段 textContent、术语段 span.skill-term + 宿主",
+      !!leveledBody && leveledBody.textContent === LEVEL_ONE
+        && !!termSpan && termSpan.textContent === "幽思境"
+        && termSpan.getAttribute("data-skilltip") === "term"
+        && termSpan.getAttribute("data-skilltip-name") === "幽思境"
+        && termSpan.getAttribute("data-skilltip-desc") === TERM_DESC
+        // 引号本身是普通文本段（下划线只画在词上）：术语段之外没有包成 span。
+        && byClass(leveledBody, "skill-term").length === 1,
+      leveledBody
+        ? `正文=${JSON.stringify(leveledBody.textContent)} 术语=${termSpan && termSpan.textContent}`
+          + ` 宿主=${termSpan && termSpan.getAttribute("data-skilltip")}`
+        : "没有可升级技能的正文");
+
+    hoverBattletip(termSpan);
+    const termTip = {
+      shown: $("skilltip").hidden === false,
+      name: battletipPart("tt-name"),
+      kind: battletipPart("tt-kind"),
+      desc: battletipPart("tt-desc"),
+    };
+    check("SD-04b 详情正文的「」术语悬停走同一层 #skilltip：名 + 解释（服务端下发的 description）",
+      termTip.shown && termTip.name === "幽思境" && termTip.kind === ""
+        && termTip.desc === TERM_DESC,
+      JSON.stringify(termTip));
+
+    const leveledName = byClass(leveledRow, "skill-name")[0] || null;
+    hoverBattletip(leveledName);
+    const nameTip = {
+      shown: $("skilltip").hidden === false,
+      name: battletipPart("tt-name"),
+      desc: battletipPart("tt-desc"),
+    };
+    check("SD-04c 等级技的技能名挂实线下划线宿主：悬停出默认完整描述（含换行原样）",
+      !!leveledName && leveledName.classList.contains("has-tip")
+        && leveledName.getAttribute("data-skilltip") === "skill"
+        && leveledName.getAttribute("data-skilltip-name") === "可升级"
+        && leveledName.getAttribute("data-skilltip-desc") === FULL_DESC
+        && nameTip.shown && nameTip.name === "可升级" && nameTip.desc === FULL_DESC,
+      `${JSON.stringify(nameTip)} host=${leveledName && leveledName.getAttribute("data-skilltip")}`);
+
+    const plainRow = detailRow("hero.demo.plain");
+    const plainName = plainRow ? byClass(plainRow, "skill-name")[0] || null : null;
+    check("SD-04d 行内文本 = 默认完整描述 ⇒ 技能名不挂宿主（无下划线、不制造死交互）",
+      !!plainName && !plainName.classList.contains("has-tip")
+        && plainName.getAttribute("data-skilltip") === undefined
+        && !!plainRow && plainRow.children[1].textContent === "普通技的默认完整描述。",
+      plainName
+        ? `class=${plainName.className} 宿主=${plainName.getAttribute("data-skilltip")}`
+        : "没有普通技技能名");
+
+    const levelBadge = byClass(leveledRow, "skill-life")[0] || null;
+    const limitedBadge = byClass(detailRow("hero.demo.limited"), "skill-life")[0] || null;
+    const awakeBadge = byClass(detailRow("hero.demo.awake"), "skill-life")[0] || null;
+    const starBadge = byClass(detailRow("hero.demo.awake"), "skill-star")[0] || null;
+    const suppressedBadge = byClass(detailRow("hero.demo.suppressed"), "skill-state")[0] || null;
+    hoverBattletip(levelBadge);
+    const badgeTip = {
+      shown: $("skilltip").hidden === false,
+      name: battletipPart("tt-name"),
+      desc: battletipPart("tt-desc"),
+    };
+    check("SD-04e 徽标（☆ / 已用 / 已觉醒 / N级 / 失效）的 title → 主题浮层宿主，aria-label 保留",
+      !!levelBadge && levelBadge.getAttribute("title") === undefined
+        && levelBadge.textContent === "1级"
+        && levelBadge.getAttribute("aria-label") === "可升级技能：当前 1 级（最高 2 级）"
+        && levelBadge.getAttribute("data-skilltip") === "note"
+        && badgeTip.shown && badgeTip.name === ""
+        && badgeTip.desc === "可升级技能：当前 1 级（最高 2 级）"
+        && !!limitedBadge && limitedBadge.getAttribute("title") === undefined
+        && limitedBadge.textContent === "已用"
+        && limitedBadge.getAttribute("aria-label") === "限定技：本局已经发动过"
+        && !!awakeBadge && awakeBadge.getAttribute("title") === undefined
+        && awakeBadge.textContent === "已觉醒"
+        && awakeBadge.getAttribute("aria-label") === "觉醒技：本局已经觉醒"
+        && !!starBadge && starBadge.getAttribute("title") === undefined
+        && starBadge.getAttribute("aria-label") === "☆ 技能：觉醒后获得"
+        && !!suppressedBadge && suppressedBadge.getAttribute("title") === undefined
+        && suppressedBadge.getAttribute("aria-label") === "失效：技能还在，作用域到期即恢复",
+      JSON.stringify({
+        badgeTip,
+        level: levelBadge && levelBadge.getAttribute("aria-label"),
+        limited: limitedBadge && limitedBadge.getAttribute("aria-label"),
+        star: starBadge && starBadge.getAttribute("aria-label"),
+        suppressed: suppressedBadge && suppressedBadge.getAttribute("aria-label"),
+      }));
+    leaveBattletip(levelBadge);
+
+    /* 详情窗随 `renderTable` 刷新（spec §2.5）：改一个 level（视图里那条技能的动态字段）⇒
+     * renderTable 末尾按数据指纹重画详情窗；指纹没变不重建 DOM；详情关着时 no-op。 */
+    detailView.snapshot.players[0].skills[0].level = 2;
+    const rootBefore = $("t-modal-body").children[0];
+    const textColumnBefore = byClass($("t-modal-body"), "detail-text")[0];
+    textColumnBefore.scrollTop = 42;
+    ui.renderTable();
+    const rootAfter = $("t-modal-body").children[0];
+    const leveledAfter = detailRow("hero.demo.leveled");
+    const levelBadgeAfter = byClass(leveledAfter, "skill-life")[0] || null;
+    const textColumnAfter = byClass($("t-modal-body"), "detail-text")[0];
+    check("SD-04f renderTable 末尾按指纹刷新已开的详情窗：level 1→2 ⇒ 正文 = 2 级文案 + 徽标 2级，滚动位置保留",
+      $("t-modal").hidden === false
+        && rootAfter !== rootBefore
+        && !!leveledAfter && leveledAfter.children[1].textContent === LEVEL_TWO
+        && !!levelBadgeAfter && levelBadgeAfter.textContent === "2级"
+        && levelBadgeAfter.getAttribute("aria-label") === "可升级技能：当前 2 级（最高 2 级）"
+        && !!textColumnAfter && textColumnAfter.scrollTop === 42,
+      `重画=${rootAfter !== rootBefore} 正文=${leveledAfter && leveledAfter.children[1].textContent}`
+        + ` 徽标=${levelBadgeAfter && levelBadgeAfter.textContent}`
+        + ` scroll=${textColumnAfter && textColumnAfter.scrollTop}`);
+
+    const rootStable = $("t-modal-body").children[0];
+    const textColumnStable = byClass($("t-modal-body"), "detail-text")[0];
+    textColumnStable.scrollTop = 17;
+    ui.renderTable();
+    check("SD-04g 数据指纹没变 ⇒ renderTable 不重建详情 DOM（同一个根节点、滚动不动）",
+      $("t-modal-body").children[0] === rootStable
+        && byClass($("t-modal-body"), "detail-text")[0] === textColumnStable
+        && textColumnStable.scrollTop === 17,
+      `同根=${$("t-modal-body").children[0] === rootStable} scroll=${textColumnStable.scrollTop}`);
+
+    fireDocument("keydown", { key: "Escape" });
+    const closedBefore = $("t-modal").hidden === true;
+    detailView.snapshot.players[0].skills[0].level = 1;
+    ui.renderTable();
+    check("SD-04h 详情窗关着时 renderTable 的刷新是 no-op（不偷偷重开、不留正文）",
+      closedBefore && $("t-modal").hidden === true
+        && byClass($("t-modal-body"), "detail-skill").length === 0,
+      `closed=${closedBefore} hidden=${$("t-modal").hidden}`);
+
+    detailView.snapshot.players[0].skills = ownSkillsSaved;
+    ui.state.view = detailView;
+    ui.resetSelection();
+    ui.renderTable();
+    ui.renderPending(detailView);
+    fireContext(heroBlockOf(0));
+  }
 
   /* ---- hero-portraits 票 05：右栏立绘 / 作者页脚 / 描述同源（两栏的另外三条判据） ----
    *
@@ -16709,7 +17021,8 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
 {
   const HERO_SKILL_ID = "hero.jie_guanyu.wusheng";
   const HERO_OPTION_ID = "tiancheng:max_hp";   // = start.py:TIANCHENG_MAX_HP（选项 2 的真实 id）
-  const HERO_SKILL_DESC = "你可以将一张红色牌当【杀】使用或打出；你使用方块【杀】无距离限制。"
+  // skill-detail-ux 票 01：引号约定迁移后牌名住 `“”`（【】 只留技能名）——这条静态副本跟着刷新。
+  const HERO_SKILL_DESC = "你可以将一张红色牌当“杀”使用或打出；你使用方块“杀”无距离限制。"
     + "本仓实现：①与标准版【武圣】逐字相同（手牌或装备区的红牌）；"
     + "②「无距离限制」落在目标池的查询期修正上——方块（含单源转化出的方块）【杀】的"
     + "目标池不受「距离 ≤ 攻击范围」限制，失去或失效【武圣】后立刻回到基线。";
@@ -23521,6 +23834,37 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     `渐营=${tagParts(jianyingChip).map(toneClassOf).join(",")}`
       + ` 博图=${tagParts(botuChip).map(toneClassOf).join(",")}`);
 
+  /* skill-detail-ux 票 04 / spec §2.4：带 `description` 的武将块标签（整肃任务等）走**主题浮层**
+   * `#skilltip`（替代原生 title，宿主属性 `data-skilltip`）；没有说明的标签维持现状
+   * （不带宿主、不制造死交互）；标签本身也不挂逐节点监听（委托在 document 上）。 */
+  badgeView.snapshot.players[0].hero_tags = [
+    { tag: "zhengjun", label: "整肃-擂进", description: "整肃任务「擂进」：出牌阶段结束时…" },
+    { tag: "luoyi", label: "裸衣" },
+  ];
+  ui.state.view = badgeView;
+  ui.resetSelection();
+  ui.renderTable();
+  const zhengjunChip = badgeChip("zhengjun");
+  const plainChip4 = badgeChip("luoyi");
+  fireDocument("mouseover", { target: zhengjunChip, clientX: 620, clientY: 420 });
+  const tagTip = {
+    shown: $("skilltip").hidden === false,
+    name: (byClass($("skilltip"), "tt-name")[0] || {}).textContent,
+    desc: (byClass($("skilltip"), "tt-desc")[0] || {}).textContent,
+  };
+  fireDocument("mouseout", { target: zhengjunChip, relatedTarget: null });
+  check("TAG-04 带 description 的标签改走主题浮层（无原生 title、无逐节点监听），没有说明的标签维持现状",
+    !!zhengjunChip && zhengjunChip.getAttribute("data-skilltip") === "note"
+      && zhengjunChip.getAttribute("data-skilltip-desc") === "整肃任务「擂进」：出牌阶段结束时…"
+      && zhengjunChip.getAttribute("title") === undefined
+      && !(zhengjunChip.listeners.mouseover || []).length
+      && !!plainChip4 && plainChip4.getAttribute("data-skilltip") === undefined
+      && tagTip.shown && tagTip.name === undefined
+      && tagTip.desc === "整肃任务「擂进」：出牌阶段结束时…"
+      && $("skilltip").hidden === true,
+    `整肃=${JSON.stringify({ host: zhengjunChip && zhengjunChip.getAttribute("data-skilltip"), title: zhengjunChip && zhengjunChip.getAttribute("title") })}`
+      + ` 裸衣宿主=${plainChip4 && plainChip4.getAttribute("data-skilltip")} tip=${JSON.stringify(tagTip)}`);
+
   /* qunying 票 05（用户 2026-11-22 Q4）：`hero_tags[]` 可以**附带一张牌面**（`card`）——
    * 悬停 = 与武将牌上的牌区**同一个** `showCardPreview`（不另起一套悬停面）；没有 `card`
    * 的标签不挂任何监听（既有标签零变化）。首个载体 = 祢衡【舌剑】的「牌堆顶的牌」。 */
@@ -24163,7 +24507,9 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && suppressedButton.classList.contains("suppressed")
       && suppressedButton.getAttribute("data-state") === "suppressed"
       && /失效/.test(suppressedButton.getAttribute("aria-label") || "")
-      && /失效/.test(suppressedButton.getAttribute("title") || "")
+      // skill-detail-ux 票 04：按钮不再写原生 title，悬停改走主题浮层（宿主正文 = 与详情行同一份文本）。
+      && suppressedButton.getAttribute("title") === undefined
+      && suppressedButton.getAttribute("data-skilltip") === "button"
       && !/预发动/.test(suppressedButton.text())
       && suppressedButton.getAttribute("data-preactivation") === undefined
       && ban.length === 1
@@ -24173,6 +24519,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       && /<line[\s>]/.test(ban[0].innerHTML),
     suppressedButton
       ? `class=${suppressedButton.className} label=${suppressedButton.getAttribute("aria-label")}`
+        + ` host=${suppressedButton.getAttribute("data-skilltip")}`
         + ` ban=${ban.length} svg=${ban[0] ? ban[0].innerHTML : ""}`
       : "没有诛害按钮");
   check("㉉M6-10b 只有失效按钮画禁止图标（可发动 / 此刻不可用都不画）",
@@ -27029,7 +27376,8 @@ const clearAsk = () => {
     .find((node) => node.getAttribute && node.getAttribute("data-skill-id") === id);
   const longNameButton = reportButton("demo.longname");
   /* 格宽由 3 列 × 6 行的网格决定，名字只放 `SKILL_NAME_MAX_CHARS`（= 4）个字：4 字名原样、
-   * 5 字名截成"前 4 字 + …"；完整名字 / 类别仍进 `aria-label` 与 `title`。 */
+   * 5 字名截成"前 4 字 + …"；完整名字 / 类别仍进 `aria-label`，悬停正文走主题浮层宿主
+   * （skill-detail-ux 票 04：原生 `title` 退休，宿主正文 = 与详情行逐字相同的当前级文本）。 */
   const longerNameButton = reportButton("demo.longer");
   check("报障-1 技能按钮只放前 4 个字（5 字名截成「驱虎吞狼…」；4 字名原样），全名 / 类别进 aria-label",
     !!longNameButton && !!longerNameButton
@@ -27038,10 +27386,13 @@ const clearAsk = () => {
       && longerNameButton.text().startsWith("驱虎吞狼…")
       && longNameButton.getAttribute("aria-label").startsWith("驱虎吞狼（")
       && longerNameButton.getAttribute("aria-label").startsWith("驱虎吞狼王（")
-      && longNameButton.getAttribute("title") === "驱虎吞狼的描述。",
+      && longNameButton.getAttribute("title") === undefined
+      && longNameButton.getAttribute("data-skilltip") === "button"
+      && longNameButton.getAttribute("data-skilltip-desc") === "驱虎吞狼的描述。",
     longNameButton
       ? `text=${longNameButton.text()} longer=${longerNameButton && longerNameButton.text()}`
         + ` label=${longNameButton.getAttribute("aria-label")}`
+        + ` tip=${longNameButton.getAttribute("data-skilltip-desc")}`
       : "没有长名字按钮");
 
   /* ② 同一批里：失去【从讨】+ 获得【武圣】【咆哮】——起播前清单就是终态。 */
@@ -27084,11 +27435,21 @@ const clearAsk = () => {
       && !midSkills.includes("hero.tao_liubei.congtao"),
     `playback=${!!ui.state.playback} skills=${JSON.stringify(midSkills)}`);
   const midDetail = ((ui.state.liveView.snapshot.players[0] || {}).skills || []);
-  check("报障-3 回放期详情清单同源（从讨仍是「失去」一条，不是从清单里被抹掉）",
+  /* skill-detail-ux 票 03 的契约变更：`adoptSkillLists` 只换**结构**（id / 名称 / 类别等），
+   * `level` / `awakened` / `limited_used` / `state` 四格由 `skills.dynamics` 显示事实在
+   * 它自己那条记录上写回。这个合成场景里批前 `players[0].skills` 原本为空 ⇒ 从讨没有旧
+   * 条目 ⇒ 批末那条 `state: "lost"` **不许**被提前抄进 live view（这是「不提前显示」，
+   * 不是"从清单里被抹掉"）。「从讨在失去后变成 lost」那条判据归票 03 的真批次断言
+   * `tests/test_web.py::test_the_skill_dynamics_land_in_the_live_view_inside_the_batch`。 */
+  check("报障-3 回放期详情清单：结构仍来自批末（从讨 / 武圣都在清单里）、动态字段不提前抄批末值",
     midDetail.length === 2
       && midDetail[0].skill_id === "hero.tao_liubei.congtao"
-      && midDetail[0].state === "lost",
-    JSON.stringify(midDetail.map((entry) => [entry.skill_id, entry.state])));
+      && midDetail[0].name === "从讨"
+      && midDetail[1].skill_id === "hero.guanyu.wusheng"
+      && midDetail[1].name === "武圣"
+      && midDetail[0].state === undefined
+      && midDetail[1].state === undefined,
+    JSON.stringify(midDetail.map((entry) => [entry.skill_id, entry.name, entry.state])));
   ui.flushPlayback();
 }
 
@@ -37634,6 +37995,353 @@ await clickAndWait($("btn-lobby-pool"));
   await clickAndWait($("script-confirm-close"));
   ui.heroPools().slots[ui.heroPools().selected].splice(0);
   ui.renderHeroPool();
+}
+
+/* ============ skill-detail-ux 票 05：开局页技能编辑 / 术语右键 / 换行 ============
+ *
+ * 判据（票面 §1–§3 / spec §2.4、§2.6）走**真脚本 + 真渲染**，覆盖层用内存假服务端
+ * （`skillTextFake`，与 `promptServerSaved` 同姿态：不碰用户的真存档 `state/`）：
+ *   SD-05a 技能全文按服务端分段渲染：普通段 textContent、术语段 `span.skill-term` +
+ *          主题浮层宿主（解释 = 段上的 `description`）；悬停走同一层 `#skilltip`；
+ *   SD-05b/c 每条技能的名字行旁一颗「编辑」键；点将关着（空态）不挂；
+ *   SD-05d 编辑器字段：默认完整描述（初值 = 服务端 description）+ 仅 `level_max > 1` 的
+ *          1..level_max 各级 textarea（初值 = 覆盖层 levels；没填过就是空、不预填）+ 三颗键；
+ *   SD-05e/f 保存 = GET 当前整表 → 合并（别人的条目还在）→ 整表 POST（空文本不写、不写
+ *          技能名）→ 重取 `/api/heroes` → 新文案（含换行）立刻出现在面板；
+ *   SD-05g 重开编辑器：初值来自覆盖层（写过的级有值、没填过的级仍是空）；
+ *   SD-05h 「恢复默认」= 把这条从覆盖层移除后整表保存 → 面板回到基础文案；
+ *   SD-05i 右键术语：只有它 preventDefault、自定义菜单只出一项「更改描述」（别处右键不拦）；
+ *   SD-05j/k 术语小窗：术语名只读、当前解释 = 服务端分段那份；保存写覆盖层 `terms`
+ *          （不动 `skills`）→ 再悬停 = 新解释；「恢复默认」把术语从覆盖层移除；
+ *   SD-05n 换「我的武将」⇒ 编辑器关闭（不串人）、面板换成新版本的技能。
+ */
+{
+  const overlayBefore = skillTextFake;
+  const pointjiangBefore = $("in-pointjiang").checked;
+  const heroBefore = $("in-my-hero").value;
+  const catalogVersionsNow = () => ui.state.heroCatalog.flatMap((group) => group.versions);
+  const pickedVersion = catalogVersionsNow().find((version) => {
+    const skills = version.skills || [];
+    return skills.some((skill) => Number(skill.level_max) > 1)
+      && skills.some((skill) => (skill.description_segments || [])
+        .some((segment) => segment.kind === "term"));
+  }) || null;
+  const upgradedSkill = pickedVersion
+    ? (pickedVersion.skills || []).find((skill) => Number(skill.level_max) > 1)
+    : null;
+  const termSkill = pickedVersion
+    ? (pickedVersion.skills || []).find((skill) => (skill.description_segments || [])
+      .some((segment) => segment.kind === "term"))
+    : null;
+  const termSegment = termSkill
+    ? (termSkill.description_segments || []).find((segment) => segment.kind === "term")
+    : null;
+  const blocks = () => byClass($("lobby-skill-list"), "skillblock");
+  const blockOf = (name) => blocks()
+    .find((block) => (byClass(block, "sn")[0] || {}).textContent === name) || null;
+  const descOf = (name) => {
+    const block = blockOf(name);
+    return block ? byClass(block, "sd")[0] || null : null;
+  };
+  const editButtonOf = (name) => {
+    const block = blockOf(name);
+    return block ? byClass(block, "skill-edit")[0] || null : null;
+  };
+  const editorBody = () => $("script-confirm-body");
+  const editorInputs = () => byClass(editorBody(), "skill-editor-input");
+  const editorInput = (field, level) => editorInputs().find((node) =>
+    node.getAttribute("data-skill-field") === field
+    && (level === undefined || node.getAttribute("data-level") === level)) || null;
+  const editorButton = (label) => Array.from($("script-confirm-actions").children)
+    .find((node) => node.textContent === label) || null;
+  const tipPart = (className) => {
+    const nodes = byClass($("skilltip"), className);
+    return nodes.length ? nodes[0].textContent : "";
+  };
+  const hoverHost = (host) => fireDocument("mouseover", {
+    target: host, clientX: 420, clientY: 320,
+  });
+  const leaveHost = (host) => fireDocument("mouseout", {
+    target: host, relatedTarget: null, clientX: 420, clientY: 320,
+  });
+  const termSpanOf = (skill) => {
+    const block = blockOf(skill.name);
+    if (!block) return null;
+    return byClass(block, "skill-term")
+      .find((node) => node.textContent === termSegment.text) || null;
+  };
+  /* 找不到节点时不抛（`clickAndWait(null)` 会在 `handlerNode` 上炸掉，红就看不见是哪条断言了）：
+   * 直接跳过这一击，让随后的 `check` 报出可读的失败细节。 */
+  const clickIf = async (node) => {
+    if (node) await clickAndWait(node);
+    return node;
+  };
+
+  check("SD-05-00 取样齐了：启用池里有一个武将同时带可升级技能（level_max > 1）与术语段",
+    !!pickedVersion && !!upgradedSkill && !!termSkill && !!termSegment,
+    pickedVersion
+      ? `${pickedVersion.id} / 可升级=${upgradedSkill && upgradedSkill.id} / 术语=${termSegment && termSegment.text}`
+      : "没找到");
+
+  skillTextFake = {
+    skills: { "hero.other.skill": { description: "别人写的描述\n第二行" } },
+    terms: { "别人写的术语": "别人写的解释" },
+  };
+  try {
+    tickPointjiang(true);
+    $("in-my-hero").value = pickedVersion.id;
+    ui.fillHeroOptions();   // 换人 → 右栏按生产路径重画（此时目录仍是真服务端那一份）
+
+    /* ① 分段渲染 + 术语悬停：`.sd` 的文本仍逐字 = description（引号在普通文本里），
+     * 术语段是 span.skill-term + 主题浮层宿主（解释 = 服务端挂在该段上的 description）。 */
+    const termBlock = blockOf(termSkill.name);
+    const termSpans = termBlock ? byClass(termBlock, "skill-term") : [];
+    const expectedTerms = (termSkill.description_segments || [])
+      .filter((segment) => segment.kind === "term");
+    const termSpan = termSpanOf(termSkill);
+    const termCell = termBlock ? byClass(termBlock, "sd")[0] : null;
+    hoverHost(termSpan);
+    const termTip = {
+      shown: $("skilltip").hidden === false,
+      name: tipPart("tt-name"),
+      desc: tipPart("tt-desc"),
+    };
+    leaveHost(termSpan);
+    check("SD-05a 技能全文按服务端分段渲染 + 术语悬停：.sd 文本 = description、span.skill-term = 宿主（点线钩子）",
+      !!termBlock && !!termCell
+        && termCell.textContent === termSkill.description
+        && termCell.children.length === (termSkill.description_segments || []).length
+        && termSpans.length === expectedTerms.length
+        && !!termSpan
+        && termSpan.getAttribute("data-skilltip") === "term"
+        && termSpan.getAttribute("data-skilltip-name") === termSegment.text
+        && termSpan.getAttribute("data-skilltip-desc") === termSegment.description
+        && termTip.shown && termTip.name === termSegment.text
+        && termTip.desc === termSegment.description,
+      termCell
+        ? `文本逐字=${termCell.textContent === termSkill.description} 术语 ${termSpans.length}/${expectedTerms.length}`
+          + ` 宿主=${termSpan && termSpan.getAttribute("data-skilltip")} tip=${JSON.stringify(termTip)}`
+        : "没有 .sd");
+
+    /* ② 每条技能的名字行旁一颗「编辑」键；空态（点将关着）不挂。 */
+    const skillCount = (pickedVersion.skills || []).length;
+    const buttonsOk = blocks().length === skillCount
+      && blocks().every((block) => byClass(block, "skill-edit").length === 1
+        && byClass(block, "skill-edit")[0].textContent === "编辑"
+        && (byClass(block, "sn")[0] || {}).textContent.length > 0
+        && !String((byClass(block, "sn")[0] || {}).textContent).includes("编辑"));
+    tickPointjiang(false);
+    const emptyButtons = byClass($("lobby-skill-list"), "skill-edit").length;
+    const emptyNotes = byClass($("lobby-skill-list"), "dim").length;
+    tickPointjiang(true);
+    check("SD-05b 每条技能头旁一颗「编辑」键（不挤进 .sn）；点将关着（空态）一颗都不挂",
+      buttonsOk && emptyButtons === 0 && emptyNotes === 1
+        && byClass($("lobby-skill-list"), "skill-edit").length === skillCount,
+      `键=${byClass($("lobby-skill-list"), "skill-edit").length}/${skillCount}`
+        + ` 空态键=${emptyButtons} 空态说明=${emptyNotes}`);
+
+    /* ③ 编辑器字段：默认完整描述 + 1..level_max 各级（初值空、不预填）+ 三颗键。 */
+    const levelMax = Number(upgradedSkill.level_max) || 0;
+    await clickIf(editButtonOf(upgradedSkill.name));
+    const levelInputs = () => editorInputs()
+      .filter((node) => node.getAttribute("data-skill-field") === "level");
+    check("SD-05c 编辑器字段：默认完整描述（初值 = 服务端 description）+ 1..level_max 各级 textarea（初值空、不预填）",
+      $("script-confirm").hidden === false
+        && $("script-confirm").getAttribute("data-dialog") === "skill-editor"
+        && $("script-confirm-window").getAttribute("data-size") === "M"
+        && !!editorInput("description")
+        && editorInput("description").value === upgradedSkill.description
+        && levelMax > 1 && levelInputs().length === levelMax
+        && levelInputs().every((node) => node.value === "")
+        && Array.from({ length: levelMax }, (_, at) => String(at + 1))
+          .every((level) => !!editorInput("level", level))
+        && ["保存", "取消", "恢复默认"].every((label) => !!editorButton(label)),
+      `窗=${$("script-confirm").hidden} dialog=${$("script-confirm").getAttribute("data-dialog")}`
+        + ` 级=${levelInputs().length}/${levelMax}`
+        + ` 键=${Array.from($("script-confirm-actions").children).map((n) => n.textContent).join("|")}`);
+
+    /* ④ 保存：改默认完整描述 + 2 级文案 → GET 当前整表 → 合并 → 整表 POST → 重取 heroes。 */
+    const NEW_FULL = "新写的默认完整描述。\n第二行（保留换行）。";
+    const NEW_LEVEL_TWO = "2级：新的二级文案\n第二行。";
+    editorInput("description").value = NEW_FULL;
+    editorInput("level", "2").value = NEW_LEVEL_TWO;
+    const mark = calls.length;
+    await clickIf(editorButton("保存"));
+    const overlayCalls = calls.slice(mark).filter((call) => call.path === "/api/skill-texts");
+    const posted = overlayCalls.filter((call) => call.method === "POST");
+    const savedBody = posted.length === 1 ? posted[0].body : null;
+    const heroesRefetched = calls.slice(mark).some((call) => call.path === "/api/heroes");
+    check("SD-05d 保存 = GET 整表 → 合并（别人的条目还在）→ 整表 POST（只写这一条、空文本不写、不写技能名）→ 重取 /api/heroes",
+      overlayCalls.map((call) => call.method).join(",") === "GET,POST"
+        && !!savedBody
+        && savedBody.skills[upgradedSkill.id].description === NEW_FULL
+        && savedBody.skills[upgradedSkill.id].levels["2"] === NEW_LEVEL_TWO
+        && savedBody.skills[upgradedSkill.id].levels["1"] === undefined
+        && savedBody.skills[upgradedSkill.id].levels["3"] === undefined
+        && setEquals(Object.keys(savedBody.skills[upgradedSkill.id]), ["description", "levels"])
+        && savedBody.skills["hero.other.skill"].description === "别人写的描述\n第二行"
+        && savedBody.terms["别人写的术语"] === "别人写的解释"
+        && heroesRefetched,
+      `方法=${overlayCalls.map((call) => call.method).join(",")} 体=${JSON.stringify(savedBody)}`);
+
+    const descNow = descOf(upgradedSkill.name);
+    check("SD-05e 保存成功后收起编辑器并重绘技能全文：新文案（含换行）立刻出现在面板",
+      $("script-confirm").hidden === true
+        && !!descNow && descNow.textContent === NEW_FULL
+        && descNow.textContent.includes("\n"),
+      `窗关=${$("script-confirm").hidden} .sd=${JSON.stringify(descNow && descNow.textContent)}`);
+
+    /* ⑤ 重开编辑器：初值来自覆盖层（写过的级有值、没填过的级仍是空，不预填）。 */
+    await clickIf(editButtonOf(upgradedSkill.name));
+    const otherLevels = levelInputs()
+      .filter((node) => node.getAttribute("data-level") !== "2");
+    check("SD-05f 重开编辑器：默认描述 = 覆盖层那份、2 级 = 写入的文案；其它级仍是空（不预填）",
+      $("script-confirm").getAttribute("data-dialog") === "skill-editor"
+        && editorInput("description").value === NEW_FULL
+        && editorInput("level", "2").value === NEW_LEVEL_TWO
+        && otherLevels.length === levelMax - 1
+        && otherLevels.every((node) => node.value === ""),
+      `描述=${JSON.stringify(editorInput("description") && editorInput("description").value)}`
+        + ` 2级=${JSON.stringify(editorInput("level", "2") && editorInput("level", "2").value)}`
+        + ` 其它级空=${otherLevels.every((node) => node.value === "")}`);
+
+    /* ⑥ 「恢复默认」= 把这条从覆盖层移除后整表保存 → 面板回到基础文案。 */
+    const markReset = calls.length;
+    await clickIf(editorButton("恢复默认"));
+    const resetCalls = calls.slice(markReset).filter((call) => call.path === "/api/skill-texts");
+    const resetBody = (resetCalls.find((call) => call.method === "POST") || {}).body || null;
+    const descRestored = descOf(upgradedSkill.name);
+    check("SD-05g 「恢复默认」= 把这条从 skills 里移除后整表保存（别人的条目还在）→ 面板回到基础文案",
+      resetCalls.map((call) => call.method).join(",") === "GET,POST"
+        && !!resetBody
+        && resetBody.skills[upgradedSkill.id] === undefined
+        && resetBody.skills["hero.other.skill"].description === "别人写的描述\n第二行"
+        && resetBody.terms["别人写的术语"] === "别人写的解释"
+        && $("script-confirm").hidden === true
+        && !!descRestored && descRestored.textContent === upgradedSkill.description,
+      `方法=${resetCalls.map((call) => call.method).join(",")} 体=${JSON.stringify(resetBody)}`
+        + ` 面板=${JSON.stringify(descRestored && descRestored.textContent)}`);
+
+    /* ⑦ 右键术语：只有术语 span 上 preventDefault + 自定义菜单只出一项「更改描述」。 */
+    const termBlockNow = blockOf(termSkill.name);
+    const plainDesc = termBlockNow ? byClass(termBlockNow, "sd")[0] : null;
+    const plainEvent = plainDesc
+      ? fireOn(plainDesc, "contextmenu", { clientX: 20, clientY: 20 })
+      : { prevented: null };
+    const termSpanNow = termSpanOf(termSkill);
+    const termEvent = termSpanNow
+      ? fireOn(termSpanNow, "contextmenu", { clientX: 300, clientY: 210 })
+      : { prevented: null };
+    const menu = $("lobby-term-menu");
+    /* 菜单项是 index.html 里的静态节点（垫片不建静态节点的父子关系、也不读静态标签的文字——
+     * 与 U1-04 的徽标同一条读法），故按 id 读那一颗；它的文案「更改描述」与「只有一颗」由
+     * `test_web_static.py` 从 `index.html` 的菜单片段里钉着（数 `<button>` + 字面）。 */
+    const menuItem = $("btn-term-edit");
+    check("SD-05h 右键术语：只有它 preventDefault（别处右键不拦不弹）、自定义菜单开在指针处（唯一那一项 = #btn-term-edit）",
+      plainEvent.prevented === false && !!menuItem
+        && termEvent.prevented === true
+        && menu.hidden === false
+        && String(menu.style.left) === "300px" && String(menu.style.top) === "210px",
+      `别处拦=${plainEvent.prevented} 术语拦=${termEvent.prevented}`
+        + ` 菜单项=${!!menuItem} 菜单开=${menu.hidden === false}`
+        + ` @${menu.style.left},${menu.style.top}`);
+
+    /* ⑧ 术语小窗：术语名只读 + 当前解释 = 服务端分段带来的那份 → 保存只写 terms。 */
+    await clickIf(menuItem);
+    const termEditorName = (byClass(editorBody(), "term-editor-name")[0] || {}).textContent;
+    const termInput = editorInput("term");
+    check("SD-05i 点「更改描述」开术语小窗：术语名只读、当前解释 = 服务端分段那份（菜单收起）",
+      $("script-confirm").hidden === false
+        && $("script-confirm").getAttribute("data-dialog") === "term-editor"
+        && menu.hidden === true
+        && termEditorName === termSegment.text
+        && !!termInput && termInput.value === termSegment.description
+        && ["保存", "取消", "恢复默认"].every((label) => !!editorButton(label)),
+      `名=${termEditorName} 解释=${JSON.stringify(termInput && termInput.value)}`
+        + ` dialog=${$("script-confirm").getAttribute("data-dialog")}`);
+
+    const NEW_TERM = "新写的术语解释。\n第二行。";
+    termInput.value = NEW_TERM;
+    const markTerm = calls.length;
+    await clickIf(editorButton("保存"));
+    const termCalls = calls.slice(markTerm).filter((call) => call.path === "/api/skill-texts");
+    const termBody = (termCalls.find((call) => call.method === "POST") || {}).body || null;
+    const termSpanAfter = termSpanOf(termSkill);
+    hoverHost(termSpanAfter);
+    const newTermTip = {
+      shown: $("skilltip").hidden === false,
+      name: tipPart("tt-name"),
+      desc: tipPart("tt-desc"),
+    };
+    leaveHost(termSpanAfter);
+    check("SD-05j 术语保存写覆盖层的 terms（不动 skills / 牌描述）→ 面板重绘后悬停解释立刻换新",
+      termCalls.map((call) => call.method).join(",") === "GET,POST"
+        && !!termBody
+        && termBody.terms[termSegment.text] === NEW_TERM
+        && termBody.terms["别人写的术语"] === "别人写的解释"
+        && termBody.skills["hero.other.skill"].description === "别人写的描述\n第二行"
+        && termBody.skills[upgradedSkill.id] === undefined
+        && $("script-confirm").hidden === true
+        && !!termSpanAfter
+        && termSpanAfter.getAttribute("data-skilltip-desc") === NEW_TERM
+        && newTermTip.shown && newTermTip.name === termSegment.text
+        && newTermTip.desc === NEW_TERM,
+      `方法=${termCalls.map((call) => call.method).join(",")} 体=${JSON.stringify(termBody)}`
+        + ` 悬停=${JSON.stringify(newTermTip)}`);
+
+    /* ⑨ 术语「恢复默认」= 把这条术语从 terms 里移除后整表保存 → 悬停回到基础解释。 */
+    const termSpanForMenu = termSpanOf(termSkill);
+    if (termSpanForMenu) fireOn(termSpanForMenu, "contextmenu", { clientX: 300, clientY: 210 });
+    await clickIf($("btn-term-edit"));
+    const markTermReset = calls.length;
+    await clickIf(editorButton("恢复默认"));
+    const termResetCalls = calls.slice(markTermReset)
+      .filter((call) => call.path === "/api/skill-texts");
+    const termResetBody = (termResetCalls.find((call) => call.method === "POST") || {}).body || null;
+    const termSpanRestored = termSpanOf(termSkill);
+    hoverHost(termSpanRestored);
+    const restoredTermTip = {
+      desc: tipPart("tt-desc"),
+    };
+    leaveHost(termSpanRestored);
+    check("SD-05k 术语「恢复默认」= 把这条从 terms 里移除后整表保存 → 悬停回到基础解释（别人的术语还在）",
+      termResetCalls.map((call) => call.method).join(",") === "GET,POST"
+        && !!termResetBody
+        && termResetBody.terms[termSegment.text] === undefined
+        && termResetBody.terms["别人写的术语"] === "别人写的解释"
+        && $("script-confirm").hidden === true
+        && !!termSpanRestored
+        && restoredTermTip.desc === termSegment.description
+        && termSpanRestored.getAttribute("data-skilltip-desc") === termSegment.description,
+      `方法=${termResetCalls.map((call) => call.method).join(",")} 体=${JSON.stringify(termResetBody)}`
+        + ` 悬停=${JSON.stringify(restoredTermTip)}`);
+
+    /* ⑩ 换「我的武将」⇒ 开着的编辑器关掉（不串人）、面板换成新版本的技能。 */
+    await clickIf(editButtonOf(upgradedSkill.name));
+    const editorOpened = $("script-confirm").hidden === false
+      && $("script-confirm").getAttribute("data-dialog") === "skill-editor";
+    const otherVersion = catalogVersionsNow()
+      .find((version) => version.id !== pickedVersion.id && (version.skills || []).length > 0);
+    $("in-my-hero").value = otherVersion ? otherVersion.id : "";
+    ui.fillHeroOptions();
+    check("SD-05l 换「我的武将」⇒ 技能编辑器关闭（不串人）、面板换成新版本的技能",
+      editorOpened && $("script-confirm").hidden === true && !!otherVersion
+        && setEquals(blocks().map((block) => (byClass(block, "sn")[0] || {}).textContent),
+          (otherVersion.skills || []).map((skill) => skill.name)),
+      `开过=${editorOpened} 换人后关=${$("script-confirm").hidden}`
+        + ` 面板=${blocks().length} 版本=${otherVersion && otherVersion.id}`);
+  } finally {
+    /* 收尾：撤掉内存覆盖层、目录回到真服务端那一份（后面的用例读同一个 `state.heroCatalog`），
+     * 关窗、恢复点将 / 选将、收起菜单。 */
+    skillTextFake = overlayBefore;
+    if ($("script-confirm").hidden === false) await clickAndWait($("script-confirm-close"));
+    const menu = $("lobby-term-menu");
+    if (menu) menu.hidden = true;
+    tickPointjiang(pointjiangBefore);
+    $("in-my-hero").value = heroBefore;
+    await ui.loadHeroCatalog();
+    ui.fillHeroOptions();
+  }
 }
 
 /* ============ ui-one-screen 票 05：棋盘页两栏 + 节点面进窗 ============
