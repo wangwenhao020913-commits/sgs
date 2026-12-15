@@ -15,6 +15,13 @@
   故对它另立两条口径：① 落点同样是 ``<显示名>_<技能>_<n>.mp3``，整段录音**优先于** ``skill_audio``
   的同技能旧录音（换嗓就整份换掉，不许新旧混播）；② 标签段是 ``觉醒前`` / ``觉醒后`` 时落
   ``voice/<技能>/<变体>/``（锋·关羽【心汉】觉醒后阵亡换一句，用户 2026-12-07 签）。
+- **魔·关羽的三种新命名**（用户 2026-12-15 供材；圈号按**牌面效果编号**，用户 2026-12-15
+  把原 ①/② 顺延成 ②/③）：``<类别>_<子效果>_<n>``（``鸷烈境_开启_01_B_神谕叠声.mp3`` ⇒
+  ``voice/鸷烈境/开启/``，见 :data:`SUB_LINES`）、``<类别><圈号>_<n>``（``鸷烈境②_01…`` ⇒
+  ``voice/鸷烈境/②/``，见 :data:`CIRCLED`；② = 出刀、③ = 清算）、带标签的结局
+  ``阵亡_<标签>.mp3``（⇒ ``voice/阵亡/<显示名>_阵亡_0.mp3``，算整段录音、压过借真名借来的
+  旧录音，见 :data:`CATEGORY_LINES`）。显示名里的 ``·`` 素材目录名不带
+  （``魔·关羽`` ↔ ``魔关羽√``，见 :func:`_candidate_keys` 的"去间隔号"）。
 - 武将匹配：显示名优先、``true_name`` 回退，**大小写不敏感**（素材盘里是
   ``sp庞统_展骥_1.mp3``，仓里的显示名是 ``SP庞统``）。真名复用不算借嗓
   （``吕布_无双`` 同时喂界吕布）。末档是**素材别名**（:data:`HERO_ALIASES`）：素材盘把
@@ -87,8 +94,11 @@ SUFFIXES: tuple[str, ...] = ("移动版", "标准版", "自制版", "OL版", "�
 HERO_LINES_DIR = "台词"
 """武将素材目录里的台词子目录名（``<素材盘>/<包>/<武将>/台词/``）。"""
 
-HERO_LINES = re.compile(r"^(?P<skill>[^_]+)_(?P<index>\d+)(?:_[^.]*)?\.mp3$")
-"""武将素材目录的**散装**命名：``<技能>_<n>_<台词文本>.mp3``（文本段可缺省）。"""
+HERO_LINES = re.compile(r"^(?P<skill>[^_]+)_(?P<index>\d+)(?:_[^.]*|\[[^.]*)?\.mp3$")
+"""武将素材目录的**散装**命名：``<技能>_<n>_<台词文本>.mp3``（文本段可缺省）。
+
+文本段也允许**方括号**（魔·关羽的 ``武魔_01[恍惚，略微沙哑]杀出···[威严，激昂]血路！.mp3``：
+表演提示写在方括号里、不再是下划线前缀）。"""
 
 RECORDED = re.compile(
     r"^(?P<hero>[^_]+)_(?P<skill>[^_]+)_(?P<index>\d+)(?:_(?P<tag>[^.]*))?\.mp3$"
@@ -106,11 +116,34 @@ AWAKENED_VARIANTS: frozenset[str] = frozenset({"觉醒前", "觉醒后"})
 DONE_MARKERS: tuple[str, ...] = ("√", "✓", "✅")
 """用户给"这个武将填完了"打的角标（``神姜维√``）——匹配前去掉。"""
 
-CATEGORIES: tuple[str, ...] = ("阵亡", "胜利", "愁醴", "幽思境")
+CATEGORIES: tuple[str, ...] = ("阵亡", "胜利", "愁醴", "幽思境", "鸷烈境")
 """非技能语音的类别目录：文件名里的"技能段"是它们时，落到 ``voice/<类别>/``。
 
 它们不属于任何一条技能，所以不查武将数据里的技能表，直接按类别匹配。
+``鸷烈境`` = 魔·关羽的境（四个技能之外的第五格语音，带子效果变体目录：``开启`` / ``②`` / ``③``
+—— 圈号按牌面效果编号：② = 出刀、③ = 清算）。
 """
+
+SUB_LINES = re.compile(
+    r"^(?P<skill>[^_]+)_(?P<variant>[^_\d][^_]*)_(?P<index>\d+)(?:_[^.]*)?\.mp3$"
+)
+"""``<类别>_<子效果>_<n>[_<标签>].mp3``（魔·关羽的 ``鸷烈境_开启_01_B_神谕叠声.mp3``）。
+
+与整段录音 ``<武将>_<技能>_<n>`` **同形**（都是三段），故只在**首段不是本武将目录名**时
+才按这一档读（由 :func:`_folder_line` 判）；首段等于目录名 ⇒ 仍是 :data:`RECORDED`。"""
+
+CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
+"""写在技能名尾的圈号 ⇒ 变体目录（魔·关羽的 ``鸷烈境②_01_B_神谕叠声.mp3``）。
+
+与 :data:`SUB_LINES` 同一种语义（``voice/<类别>/<子效果>/``），只是子效果写成圈号、
+跟着技能名一起。"""
+
+CATEGORY_LINES = re.compile(r"^(?P<category>阵亡|胜利)_(?P<label>.+)\.mp3$")
+"""带标签的结局语音：``<阵亡|胜利>_<标签>.mp3``（魔·关羽的
+``阵亡_[阴沉而悲怆地]-退身永堕阎罗狱，罪业难逃几多秋.mp3``）。
+
+序号恒 0，且算**整段录音**（:attr:`FolderLine.recorded`）——它压过 ``skill_audio`` 里
+借真名借来的同类别旧录音（如 ``关羽_阵亡_1.mp3``）。"""
 
 MANUAL_NOTE = "手动新增（自制武将 / 皮肤台词 / 自录）——不算多余，--check 不判红"
 """``voice/`` 里素材盘没有的文件：那是用户手丢的，属于预期形态（spec §8）。"""
@@ -215,6 +248,10 @@ FOLDER_INDEX_VARIANTS: dict[tuple[str, str], dict[int, str]] = {
     ("魔曹植", "式微"): {3: "境内", 4: "境内"},
     ("魔曹植", "黍离"): {5: "境内", 6: "境内", 7: "境内", 8: "境内"},
     ("魔曹植", "愁醴"): {3: "境内", 4: "境内"},
+    # 魔·关羽【武魔】的编号规则（用户 2026-12-15）：**`1X` = 入境后、`0X` = 入境前**。
+    # `0X` 平铺在 `voice/武魔/`（= 入境前那一层），`1X` 归 `voice/武魔/境内/`——10–19 全留位，
+    # 将来补档不必再改表（今天在盘上的是 01 / 02 与 11 / 12 / 13）。
+    ("魔·关羽", "武魔"): {index: "境内" for index in range(10, 20)},
 }
 """按**序号**分组的素材目录台词（`voice/<类别>/境内/`）；不在表里的序号平铺。"""
 
@@ -264,25 +301,50 @@ def scan_hero_folders(root: Path) -> dict[str, dict[str, list[FolderLine]]]:
         if not hero_key:
             continue
         for path in sorted((hero_dir / HERO_LINES_DIR).glob("*.mp3")):
-            line = _folder_line(path)
+            line = _folder_line(path, hero_dir.name)
             if line is None:
                 continue
             table.setdefault(hero_key, {}).setdefault(line.skill, []).append(line)
     return table
 
 
-def _folder_line(path: Path) -> FolderLine | None:
-    """一条台词文件 → :class:`FolderLine`（两种命名都认；都不匹配 ⇒ ``None``）。
+def _dotless(text: str) -> str:
+    """去掉间隔号（``魔·关羽`` → ``魔关羽``）：素材盘目录名不带 ``·``。"""
+    return text.replace("·", "")
+
+
+def _split_circled(skill: str) -> tuple[str, str | None]:
+    """``鸷烈境①`` → ``("鸷烈境", "①")``；尾字不是圈号 ⇒ 原样、无变体。"""
+    if len(skill) > 1 and skill[-1] in CIRCLED:
+        return skill[:-1], skill[-1]
+    return skill, None
+
+
+def _folder_line(path: Path, hero_dir_name: str = "") -> FolderLine | None:
+    """一条台词文件 → :class:`FolderLine`（四种命名都认；都不匹配 ⇒ ``None``）。
 
     先试散装命名：它更严格（第三段必须是台词文本），整段录音的文件永远不会被它误吃——
     ``锋于禁_定乱_01.mp3`` 在它眼里是"技能 锋于禁 + 序号 定乱"，序号不是数字，匹配失败。
+
+    ``hero_dir_name`` = 武将目录名：只用来区分"三段式"的两种意思（:data:`SUB_LINES`：
+    首段 ≠ 目录名 ⇒ ``<类别>_<子效果>_<n>``）。
     """
     matched = HERO_LINES.match(path.name)
     if matched is not None:
+        skill, variant = _split_circled(matched.group("skill"))
         return FolderLine(
-            skill=matched.group("skill"),
+            skill=skill,
             index=int(matched.group("index")),
             path=path,
+            variant=variant,
+        )
+    sub = SUB_LINES.match(path.name)
+    if sub is not None and _dotless(sub.group("skill")) != _dotless(_folder_hero_name(hero_dir_name)):
+        return FolderLine(
+            skill=sub.group("skill"),
+            index=int(sub.group("index")),
+            path=path,
+            variant=sub.group("variant"),
         )
     matched = RECORDED.match(path.name)
     if matched is None:
@@ -291,16 +353,26 @@ def _folder_line(path: Path) -> FolderLine | None:
         # 早就在用同一条命名）；只收**类别**是技能名的那一档，皮肤段本身不参与归属。
         matched = SKIN.match(path.name)
         if matched is not None:
+            skill, variant = _split_circled(matched.group("skill"))
             return FolderLine(
-                skill=matched.group("skill"),
+                skill=skill,
                 index=int(matched.group("index")),
                 path=path,
+                variant=variant,
             )
         # 无编号的结局语音（``魔曹植_阵亡.mp3`` / ``魔曹植_情逆万古_胜利.mp3``，§0 G 的
         # 「其余 4 个无编号文件」）：类别就是 阵亡 / 胜利，序号恒 0。
         ending = ENDING.match(path.name)
         if ending is None:
-            return None
+            labelled = CATEGORY_LINES.match(path.name)
+            if labelled is None:
+                return None
+            return FolderLine(
+                skill=labelled.group("category"),
+                index=0,
+                path=path,
+                recorded=True,
+            )
         # 两套来源（无皮肤段的 / 带皮肤段的）**都要留**：落点文件名带序号，故序号必须
         # 互异，否则后一条会覆盖前一条（§0 G 明令不许互相覆盖）。序号只用来分槽，
         # **不表达先后**——两条都进同一个 `voice/<类别>/`，播放时按种子确定性选一。
@@ -310,11 +382,12 @@ def _folder_line(path: Path) -> FolderLine | None:
             path=path,
         )
     tag = matched.group("tag")
+    skill, circled = _split_circled(matched.group("skill"))
     return FolderLine(
-        skill=matched.group("skill"),
+        skill=skill,
         index=int(matched.group("index")),
         path=path,
-        variant=tag if tag in AWAKENED_VARIANTS else None,
+        variant=circled if circled is not None else (tag if tag in AWAKENED_VARIANTS else None),
         recorded=True,
     )
 
@@ -436,6 +509,8 @@ def plan_for(
 def _candidate_keys(name: str, true_name: str) -> list[tuple[str, str]]:
     """解析顺序：(标签, 键)。**显示名 → 去版字尾 → 真名 → 素材别名**，去重保序（全小写比较）。"""
     ordered: list[tuple[str, str]] = [("显示名", name)]
+    # 去间隔号（魔·关羽）：素材盘目录名不带 ``·``（``魔关羽√``），显示名带（``魔·关羽``）。
+    ordered.append(("去间隔号", _dotless(name)))
     stripped = name
     for suffix in SUFFIXES:
         if name.endswith(suffix) and len(name) > len(suffix):

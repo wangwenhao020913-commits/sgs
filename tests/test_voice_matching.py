@@ -276,3 +276,107 @@ def test_the_alias_arm_fills_qianxue_after_the_true_name_misses(tmp_path: Path) 
             "徐庶/界徐庶/voice/潜心/SP徐庶_潜心_1.mp3",
         ),
     ]
+
+
+# ---------------------------------------------------------------------------
+# mo-guanyu 票 04：魔·关羽的语音命名（用户 2026-12-15 供材）
+# ---------------------------------------------------------------------------
+
+
+def test_the_glued_name_arm_matches_the_dotless_folder(tmp_path: Path) -> None:
+    """显示名带 `·`、素材目录不带（`魔·关羽` ↔ `魔关羽√`）：中间加一档「去间隔号」。"""
+    tool = _load_tool()
+
+    assert tool._candidate_keys("魔·关羽", "关羽") == [
+        ("显示名", "魔·关羽"),
+        ("去间隔号", "魔关羽"),
+        ("真名", "关羽"),
+    ]
+
+    src = _source(tmp_path, ("魔·关羽_毒侵_1.mp3",))
+    original, skins = tool.scan_source(src)
+    _folder_lines(tmp_path, "魔关羽√", ("毒侵_01_无妨.mp3",))
+    folders = tool.scan_hero_folders(tmp_path)
+
+    plans = tool.plan_for(
+        [_hero("mo_guanyu", "魔·关羽", "关羽", ("毒侵",))], original, skins, folders
+    )
+    assert [(plan.skill, plan.via, plan.source.name) for plan in plans] == [
+        ("毒侵", "显示名", "魔·关羽_毒侵_1.mp3")
+    ], "目录名去间隔号后命中素材目录；`skill_audio` 那条照旧优先"
+
+
+def test_the_mo_guanyu_naming_splits_realm_variants_circled_numbers_and_death(tmp_path: Path) -> None:
+    """三条新命名各归各格：`鸷烈境_开启_01` / `鸷烈境②_01` / `凶变①_02` / `阵亡_[…]`。
+
+    - `<类别>_<子效果>_<n>` 与整段录音 `<武将>_<技能>_<n>` **同形**，靠"首段是不是本武将
+      目录名"分开（`鸷烈境` ≠ `魔关羽` ⇒ 子效果 `开启`）；
+    - 圈号写在技能名尾（`鸷烈境②` / `凶变①`）⇒ 子效果 `②` / `①`；鸷烈境的圈号 = 牌面效果
+      编号（② 出刀、③ 清算——用户 2026-12-15 把原 ①/② 顺延成 ②/③）；
+    - 带表演提示的 `阵亡_[…]` 算**整段录音**（压过借真名借来的 `关羽_阵亡_1`）。
+    """
+    tool = _load_tool()
+    _folder_lines(
+        tmp_path,
+        "魔关羽√",
+        (
+            "鸷烈境_开启_01_B_神谕叠声.mp3",
+            "鸷烈境②_01_B_神谕叠声.mp3",
+            "鸷烈境③_01_B_神谕叠声.mp3",
+            "凶变①_02_何人敢前！.mp3",
+            "阵亡_[阴沉而悲怆地]-退身永堕阎罗狱，罪业难逃几多秋.mp3",
+        ),
+    )
+    table = tool.scan_hero_folders(tmp_path)
+    rows = table["魔关羽"]
+
+    assert sorted((row.variant, row.index, row.recorded) for row in rows["鸷烈境"]) == [
+        ("②", 1, False),
+        ("③", 1, False),
+        ("开启", 1, False),
+    ]
+    assert [(row.variant, row.index, row.recorded) for row in rows["凶变"]] == [
+        ("①", 2, False)
+    ]
+    assert [(row.index, row.recorded) for row in rows["阵亡"]] == [(0, True)]
+
+    src = _source(tmp_path, ("关羽_阵亡_1.mp3",))
+    original, skins = tool.scan_source(src)
+    plans = tool.plan_for(
+        [_hero("mo_guanyu", "魔·关羽", "关羽", ("凶变",))], original, skins, table
+    )
+    assert [
+        (plan.skill, plan.via, plan.source.name, plan.target.relative_to(tool.OUT).as_posix())
+        for plan in plans
+    ] == [
+        (
+            "阵亡",
+            "整段录音",
+            "阵亡_[阴沉而悲怆地]-退身永堕阎罗狱，罪业难逃几多秋.mp3",
+            "关羽/魔·关羽/voice/阵亡/魔·关羽_阵亡_0.mp3",
+        ),
+        (
+            "鸷烈境",
+            "武将素材目录",
+            "鸷烈境②_01_B_神谕叠声.mp3",
+            "关羽/魔·关羽/voice/鸷烈境/②/魔·关羽_鸷烈境_1.mp3",
+        ),
+        (
+            "鸷烈境",
+            "武将素材目录",
+            "鸷烈境③_01_B_神谕叠声.mp3",
+            "关羽/魔·关羽/voice/鸷烈境/③/魔·关羽_鸷烈境_1.mp3",
+        ),
+        (
+            "鸷烈境",
+            "武将素材目录",
+            "鸷烈境_开启_01_B_神谕叠声.mp3",
+            "关羽/魔·关羽/voice/鸷烈境/开启/魔·关羽_鸷烈境_1.mp3",
+        ),
+        (
+            "凶变",
+            "武将素材目录",
+            "凶变①_02_何人敢前！.mp3",
+            "关羽/魔·关羽/voice/凶变/①/魔·关羽_凶变_2.mp3",
+        ),
+    ], "借真名的 关羽_阵亡_1 被整段录音顶掉；三个子效果各落自己的变体目录"

@@ -535,9 +535,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # jie-shan-batch 票 02：界邓艾三条（屯田 / 凿险 / 急袭）⇒ 402 → 405（武将技 362 → 365）。
     # jie-shan-batch 票 03：界姜维三条（挑衅 / 志继 / 观星）⇒ 405 → 408（武将技 365 → 368）。
     # jie-shan-batch 票 04：界左慈两条（化身 / 新生）⇒ 408 → 410（武将技 368 → 370）。
-    assert len(CATALOG) == 410
+    # mo-guanyu 票 01 / 03：魔·关羽四条技能 + 鸷烈境标记效果定义 ⇒ 410 → 415
+    # （武将技 370 → 374；装备 22 不变）。
+    assert len(CATALOG) == 415
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 370
+    assert len(heroes) == 374
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -651,7 +653,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-lin-batch 票 01 / 02：界曹丕移动版三条 + 界董卓移动版四条 ⇒ 343 → 350。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 360 → 362；票 02：界邓艾三条 ⇒ 362 → 365；
     # 票 03：界姜维三条 ⇒ 365 → 368；票 04：界左慈两条 ⇒ 368 → 370。
-    assert len(expected) == 370
+    # mo-guanyu 票 01 / 03：魔·关羽四条 ⇒ 370 → 374。
+    assert len(expected) == 374
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1876,6 +1879,14 @@ _PROBE_TRICK_CARD = cards_of_type(PACK, "dismantlement")[0]
 
 与上面三张同属**合成局面用到的牌 id**（牌堆档位固定，模块级算一次）。"""
 
+_MO_GUANYU_PROBE_SLASH = CardRef(
+    card_id=-101,
+    type="slash",
+    name="杀",
+    virtual_sources=(_PROBE_SOURCE_CARD,),
+)
+"""魔·关羽【武魔】探针：一张由 `_PROBE_SOURCE_CARD` 转出的虚拟【杀】。"""
+
 
 class _HookFrame:
     """只带 ``data`` 的最小帧：``Hook.condition`` 的输入面就是 ``frame.data``（+ ``host.state``）。
@@ -2610,6 +2621,56 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
     ``index`` = 这是本技能第几条带条件钩子的探针：极少数技能的两条钩子要求的**体力一侧**
     相反（【义从】降侧落在 ≤2、升侧落在 >2），同一个局面不可能让两条都成立。
     """
+    if skill_id == "hero.mo_guanyu.xianwei":
+        from sgs.skills.hero_mo_guanyu import XIONG_MARK, XIONG_SOURCE
+
+        state = _probe_state()
+        state.player(ME).markers = (
+            Marker(
+                name=XIONG_MARK,
+                source_seat=ME,
+                source_skill_id=XIONG_SOURCE,
+                count=1,
+            ),
+        )
+        return state
+    if skill_id == "hero.mo_guanyu.wumo":
+        from sgs.skills.hero_mo_guanyu import WUMO, XIONG_MARK, XIONG_SOURCE
+
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(),
+                SeatSpec(hero="mo_guanyu", hand=(_PROBE_SOURCE_CARD,)),
+                SeatSpec(),
+            ],
+            deck=deck_excluding(PACK, _PROBE_SOURCE_CARD),
+            turn_seat=ME,
+        )
+        state.player(ME).skill_levels[WUMO] = 4
+        state.player(ME).markers = (
+            Marker(
+                name=XIONG_MARK,
+                source_seat=ME,
+                source_skill_id=XIONG_SOURCE,
+                count=1,
+            ),
+        )
+        return state
+    if skill_id == "hero.mo_guanyu.zhelie":
+        from sgs.skills.hero_mo_guanyu import MO_ZHELIE, ZHELIE_MARK
+
+        state = _probe_state()
+        state.player(ME).markers = (
+            Marker(
+                name=ZHELIE_MARK,
+                source_seat=ME,
+                source_skill_id=MO_ZHELIE,
+                count=1,
+                effect=MO_ZHELIE,
+            ),
+        )
+        return state
     if skill_id == "hero.caiwenji_sp.moshi":
         # sp3-caiwenji 票 01：正面对照要 ME 真持有 SP蔡文姬（记录位段写进实例）、手里有牌、
         # 本回合出牌阶段记录到【杀】、且这一问来自自己的结束阶段（source = ME）。
@@ -4638,6 +4699,45 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         "hero.mou_gongsunzan.qiaomeng": (
             _HookFrame(source=ME, card=state.card(_PROBE_CHANNEL_SLASH), target=OTHER),
         ),
+        # mo-guanyu 票 01 / 03：四条技能 + 鸷烈境的标记自身效果。
+        # 毒侵：使用 / 打出的 `source` 是我；陷围：别人的回合末（`source = OTHER`）∧ 我有凶；
+        # 武魔：三条件各对应「使用时归属 / 结束摸牌旗标 / 造成伤害时（等级 4 + 我有凶）」；
+        # 凶变：自己的出牌阶段末 / 失去最后手牌 / 自己进入濒死；
+        # 鸷烈境：有标记时的回合末 / 死亡退境 / 带 `zhelie_use` 旗标的 USE 祖先的伤害。
+        "hero.mo_guanyu.duqin": (
+            _HookFrame(source=ME),
+            _HookFrame(source=ME),
+        ),
+        "hero.mo_guanyu.xianwei": (_HookFrame(source=OTHER),),
+        "hero.mo_guanyu.wumo": (
+            _HookFrame(source=ME, card=_MO_GUANYU_PROBE_SLASH),
+            _HookFrame(source=ME, wumo_draw_pending=True),
+            _HookFrame(
+                source=ME,
+                card=_MO_GUANYU_PROBE_SLASH,
+                amount=1,
+                chain=False,
+                target=OTHER,
+            ),
+        ),
+        "hero.mo_guanyu.xiongbian": (
+            _HookFrame(source=ME),
+            _HookFrame(**{MOVE_EVENT_KEY: move_lianying}),
+            _HookFrame(target=ME),
+        ),
+        "hero.mo_guanyu.zhelie": (
+            _HookFrame(),
+            _HookFrame(target=OTHER),
+            _HookFrame(
+                kind=FrameKind.DAMAGE,
+                amount=1,
+                origin=_HookFrame(
+                    kind=FrameKind.USE,
+                    source=ME,
+                    zhelie_use=True,
+                ),
+            ),
+        ),
     }
 
 
@@ -5784,6 +5884,15 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.mo_caozhi.weiqing": "零步技能",
     "hero.mo_caozhi.shiwei": "锁定技",
     "hero.mo_caozhi.shuli": "主动技能",
+    # mo-guanyu 票 01 / 03：自制包·魔·关羽。【毒侵】【陷围】【凶变】= 锁定技 + 手写钩子、
+    # 无流水线 ⇒「锁定技」；【武魔】= 声明了 `virtual_type_ids` 的散装转化（手牌 / 装备各
+    # 三种产物的闭集）⇒「转化技」（与谋武圣同姿态）；鸷烈境 = `carrier = MARKER` 的标记
+    # 自身效果（手写强制钩子、无流水线）⇒「多轮技能」（与整肃标记 / 北伐同一格）。
+    "hero.mo_guanyu.duqin": "锁定技",
+    "hero.mo_guanyu.xianwei": "锁定技",
+    "hero.mo_guanyu.wumo": "转化技",
+    "hero.mo_guanyu.xiongbian": "锁定技",
+    "hero.mo_guanyu.zhelie": "多轮技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -5936,7 +6045,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子：帧标签 + 搬牌，无流水线，
     # 与【谋溃】同格）⇒ 33 → 34。
     # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写 MOVE_AFTER 钩子）⇒ 36 → 38。
-    "多轮技能": 38,
+    # mo-guanyu 票 01 / 03：鸷烈境标记自身效果 ⇒ 38 → 39。
+    "多轮技能": 39,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -5978,13 +6088,15 @@ SHAPE_COUNTS: dict[str, int] = {
     # shan-caiwenji 票 03：蔡文姬【断肠】（锁定技 + 零询问纯 handler，无流水线）⇒ 85 → 86。
     # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器、无流水线）⇒ 86 → 87。
     # jie-shan-batch 票 01：界蔡文姬【断肠】（同形 handler）⇒ 90 → 91。
-    "锁定技": 91,
+    # mo-guanyu 票 01 / 03：毒侵 / 陷围 / 凶变 ⇒ 91 → 94。
+    "锁定技": 94,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
     # sp12-zhaotong-zhaoguang 票 01：赵统赵广【翊赞】（可变张数 + 多产物的散装转化）⇒ 25 → 26。
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（与标版同姿态）⇒ 26 → 27。
-    "转化技": 28,
+    # mo-guanyu 票 01：武魔（三产物散装转化）⇒ 28 → 29。
+    "转化技": 29,
     # zhugejin-sp-mou 票 05：诸葛瑾【缓释】⇒ 4 → 5。
     "能力位": 6,
     "候选生成器": 1,
@@ -6247,8 +6359,9 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # jie-huo-yanliang 票 01：界颜良文丑移动版【双雄】（转化技）⇒ 382 → 383。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402（形态表按 CATALOG 逐条覆盖）；
     # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408；
-    # 票 04：界左慈两条 ⇒ 408 → 410。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 410
+    # 票 04：界左慈两条 ⇒ 408 → 410；mo-guanyu 票 01 / 03：魔·关羽四条 + 鸷烈境标记效果
+    # 定义 ⇒ 410 → 415。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 415
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6377,7 +6490,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # 无流水线）⇒ 32 → 33。
     # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子、无流水线）⇒ 33 → 34。
     # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写钩子、无流水线）⇒ 38。
-    assert len(multi_round) == 38
+    # mo-guanyu 票 01 / 03：鸷烈境标记效果（`carrier=MARKER` 的手写钩子）⇒ 38 → 39。
+    assert len(multi_round) == 39
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -6487,6 +6601,8 @@ def test_the_range_exempt_point_carries_the_six_no_distance_consumers() -> None:
         # sp12-wangyuanji 票 01：王元姬【谦冲】②「本阶段使用此类型的牌无距离限制」
         # （Q1 = 本阶段；整桌存活座位追加进豁免集，按牌的大类判）。
         "hero.wangyuanji.qianchong",
+        # mo-guanyu 票 01：魔·关羽【武魔】二级「你以此法使用的【杀】无距离限制」。
+        "hero.mo_guanyu.wumo",
     }
 
 
@@ -6609,7 +6725,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 【成章】在内（上一行）⇒ 375 条总数里 227 内 / 168 外…按表核对：外 = 395 − 227 = 168，
     # 其中新增的两条落在 164 → 166（另两处随本批其它票调整）。
     # jie-shan-batch 票 01：界蔡文姬【断肠】（锁定技、无流水线）在步骤语言外 ⇒ 外 169 → 170。
-    assert len(outside) == 170
+    # mo-guanyu 票 01 / 03：魔·关羽三条锁定 + 武魔转化 + 鸷烈境标记效果在步骤语言外
+    # ⇒ 外 170 → 175。
+    assert len(outside) == 175
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

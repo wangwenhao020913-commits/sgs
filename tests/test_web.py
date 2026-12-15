@@ -885,7 +885,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # 票 02：界邓艾（真名「邓艾」已在池）⇒ 176 → 177 / 111 不变；
     # 票 03：界姜维（真名「姜维」已在池）⇒ 177 → 178 / 111 不变；
     # 票 04：界左慈（真名「左慈」已在池）⇒ 178 → 179 / 111 不变。
-    assert len(flat) == 179 and len(catalog) == 111, (
+    assert len(flat) == 180 and len(catalog) == 111, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -925,14 +925,17 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
 
     by_name = {group["true_name"]: group["versions"] for group in catalog}
     # mou-gong-neng-zhangliao-guanyu 票 04：谋关羽（真名「关羽」已在池）⇒ 四版真名。
+    # mo-guanyu 票 01：魔·关羽（自制包，真名「关羽」已在池）⇒ 五版真名；数据文件顺序
+    # ＝自制包（homebrew 表）在谋攻篇之前，故 mo_guanyu 落在 mou_guanyu 之前。
     assert [version["id"] for version in by_name["关羽"]] == [
         "guanyu",
         "jie_guanyu",
         "feng_guanyu",
+        "mo_guanyu",
         "mou_guanyu",
     ], (
         "标准版在前、界版在后、自制包最后、谋攻篇殿后（数据文件顺序）；"
-        "feng-guanyu 票 01 起关羽是三版真名，谋关羽票 04 起四版"
+        "feng-guanyu 票 01 起关羽是三版真名，谋关羽票 04 起四版，魔·关羽票 01 起五版"
     )
     assert len(by_name["徐庶"]) == 1, "只有界版的真名也自成一行"
 
@@ -4993,23 +4996,30 @@ def test_every_skill_entry_carries_type_lock_and_availability() -> None:
     # jie-shan-batch 票 03：界姜维进池（177 → 178）后种子 7 的发将面含「跨座位授予」的
     # 技能（清单里出现别人的 owner）⇒ 按同一条判据从 1 起重扫、只换失效的那一颗 = 1。
     session = Session(seed=1, ai="heuristic", timeout_seconds=None, player_count=8)
+    base_keys = {
+        "skill_id",
+        "name",
+        "skill_type",
+        "locked",
+        "carrier",
+        # R12：实例持有者（去重键的另一半）
+        "owner",
+        # M6 票 19 / 用户报障：☆ 标记 + 三态（失效保留在按钮清单，失去不列）
+        "star",
+        "state",
+        "available",
+        "preactivated",
+        "description",
+        "ui",
+    }
     for entry in build_skills(session, session.human_seat):
-        assert set(entry) == {
-            "skill_id",
-            "name",
-            "skill_type",
-            "locked",
-            "carrier",
-            # R12：实例持有者（去重键的另一半）
-            "owner",
-            # M6 票 19 / 用户报障：☆ 标记 + 三态（失效保留在按钮清单，失去不列）
-            "star",
-            "state",
-            "available",
-            "preactivated",
-            "description",
-            "ui",
-        }
+        # mo-guanyu 票 01：人签面轮到达人有等级技能的武将（【武魔】level_max=4）——投影对
+        # `level_max > 1` 的技能**多给 `level` / `level_max` 两个键**（`projection.skill_entry`），
+        # 其余键集不变；两键成对出现。
+        level_keys = {"level", "level_max"} if "level" in entry else set()
+        assert set(entry) == base_keys | level_keys
+        if level_keys:
+            assert 1 <= entry["level"] <= entry["level_max"] > 1
         assert entry["owner"] == session.human_seat, "本人实例的 owner 就是座位号"
         assert entry["description"], "U1-04b：每条技能都要带服务端下发的全文"
         assert isinstance(entry["locked"], bool)
@@ -14706,7 +14716,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402；票 02：界邓艾三条 ⇒ 402 → 405；
     # 票 03：界姜维三条 ⇒ 405 → 408；票 04：界左慈两条 ⇒ 408 → 410。
-    assert len(expected_skills) == 410, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 415, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -20803,9 +20813,13 @@ def test_a_show_without_a_hero_card_keeps_the_n_of_m_and_the_effect_row() -> Non
 
 
 def _tiancheng_reveal_engine():
-    """跑完开局发牌，停在【天成】的**第一次展示**询问上（池子钉成「关羽」）。"""
+    """跑完开局发牌，停在【天成】的**第一次展示**询问上（池子钉成「关羽」）。
+
+    mo-guanyu 票 01：魔·关羽进池（真名「关羽」第五版）后，旧种子 7 的展示面变成「锋·关羽」
+    ⇒ 按同一条判据从 1 起重扫、只换失效的那一颗 = **5**（展示「关羽」，序号 1 / 3）。
+    """
     engine = Engine.new_game(
-        seed=7,
+        seed=5,
         rule_config=RuleConfig(player_count=2),
         pack=load_content_pack(deck_profile="standard_108"),
         pinned_hero="wuming",

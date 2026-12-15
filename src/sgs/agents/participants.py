@@ -123,16 +123,28 @@ class Participant(Protocol):
 
 
 class RandomPlayer:
-    """从内联候选里**均匀**取一个；随机只走 ``ai`` 子流（票 08 §3）。"""
+    """从内联候选里**均匀**取一个；随机只走 ``ai`` 子流（票 08 §3）。
+
+    **转化候选兜底**（mo-guanyu 票 03）：转化技候选已从暴露面 ``legal_actions`` 收回
+    （W4-fix-2，用户裁定 A），但仍是本次询问的合法池（``transform_actions``，引擎
+    :meth:`Engine.submit` 那一路 ``action in pending.transform_actions`` 照收）。当
+    ``legal_actions`` 为空而内部池非空时——只出现在 **强制使用窗口**（陷围 / 鸷烈境②，
+    ``mandatory=True`` 去掉了 ``Pass``）且此刻唯一可用的牌是转化牌的情形——从内部池
+    均匀取一个，而不是报"没有候选"。既有窗口的 ``legal_actions`` 恒非空（``Pass`` /
+    ``EndPhase`` 兜底），故这一支不改变任何既有随机局的择牌与随机子流消耗。
+    """
 
     def __init__(self, rng: Randomness) -> None:
         self._rng = rng
 
     def respond(self, query: Query) -> Action:
-        if not query.legal_actions:
+        actions = query.legal_actions
+        if not actions:
+            actions = tuple(getattr(query, "transform_actions", ()) or ())
+        if not actions:
             raise ValueError(f"{query.kind} 询问没有候选行动，参与者无法应答")
-        index = self._rng.randbelow(len(query.legal_actions))
-        return query.legal_actions[index]
+        index = self._rng.randbelow(len(actions))
+        return actions[index]
 
 
 class TapeError(Exception):

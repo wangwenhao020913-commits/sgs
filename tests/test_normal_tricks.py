@@ -365,6 +365,14 @@ def test_the_ten_query_kinds_and_the_window_causes_are_defined():
         # 而期望集漏补 ⇒ 这条闭集断言在 master 上就红。
         "TAOXIN",
         "MOU_TAOXIN",
+        # mo-guanyu 票 03：陷围 / 鸷烈境②的**必须使用【杀】**窗口（`mandatory=True`，无 Pass）。
+        "XIANWEI",
+        "ZHELIE",
+        # mo-guanyu 票 01 追补（用户 2026-12-15 报障「追杀的杀没法用武魔自选属性」）：武魔
+        # 三级的追杀窗口——与上面两条同扇 `_mandatory_slash` 窗（固定目标 + 豁免距离/次数，
+        # 确认追杀之后没有 Pass），成因分列只为提示条文案（「武魔：请对 N 号位再使用一张
+        # 【杀】」）。
+        "WUMO_CHASE",
     }
 
 

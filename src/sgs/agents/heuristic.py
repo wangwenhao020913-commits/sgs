@@ -3185,6 +3185,22 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         # 质量的赌注（略低）。不登记会回落到"未登记选项（保守 0 分）"，两项之间就随机。
         "huashen_again": 0.6,
         "huashen_swap": 0.5,
+        # mo-guanyu 票 01 / 03：魔·关羽的选项 id（全部带 `duqin:` / `xiongbian:` / `zhelie:` /
+        # `wumo:` 前缀，避开若干技能共用的裸 `1/2`）。毒侵的两项是**支付**：低血时弃牌
+        # 优先活命（本模块另有 HP 动态分支），这里给静态锚；凶变二选一里 ② 弃一张通常
+        # 轻于 ① 失体并资敌（给 G 加凶）；鸷烈境清算的 1/2/3 都比 4（自己死亡）高，
+        # 4 为负分 ⇒ X < 4 时 AI 不主动选死亡，X = 4 时唯一合法组合照收；武魔的两问都是
+        # 可选增益（确认追杀 / 加伤），给正分；"无牌不付"由引擎的候选闸门挡住。
+        "duqin:lose_hp": 0.4,
+        "duqin:discard": 1.0,
+        "xiongbian:lose_hp": -0.8,
+        "xiongbian:discard": 0.2,
+        "zhelie:1": 1.0,
+        "zhelie:2": 0.6,
+        "zhelie:3": 0.4,
+        "zhelie:4": -5.0,
+        "wumo:chase": 1.5,
+        "wumo:damage": 1.5,
     }
 )
 
@@ -3734,6 +3750,9 @@ _HOSTILE_SEAT_STEPS = (
     # caochun-jie-wolong 票 01：曹纯【缮甲】的虚拟【杀】目标步（手写询问用**全限定** skill_id
     # ``hero.caochun.shanjia:seat``，与界大乔【国色】同一写法）——这张白嫖的【杀】打谁，故选敌人。
     "hero.caochun.shanjia:",
+    # mo-guanyu 票 01 / 03：魔·关羽的座位步都指向**别人**——陷围火伤目标、鸷烈境
+    # 强制出杀的目标 / 扩散给定的对象（让另一名角色拿凶）。不登记会落进"帮盟友"。
+    "hero.mo_guanyu.",
     # M6 票 18：界华佗【除疠】（弃敌方的牌）与界华雄【势斩】（让敌方来决斗）的座位步；
     # 界吕布【利驭】的"受伤者指定决斗目标"也用全限定前缀（决定者是受伤者，他自己选）。
     "chuli:",
@@ -4050,6 +4069,34 @@ def _yinghun_option_value(query: SelectOptionQuery, choice: str) -> float | None
     return None
 
 
+def _mo_guanyu_marker_count(view: PlayerView, seat: int, name: str) -> int:
+    """``seat`` 身上名为 ``name`` 的公开标记总数（魔·关羽的“凶”/“鸷烈境”读口）。"""
+    if not 0 <= int(seat) < len(view.players):
+        return 0
+    return sum(
+        int(getattr(marker, "count", 0))
+        for marker in getattr(view.players[int(seat)], "markers", ())
+        if getattr(marker, "name", "") == name
+    )
+
+
+def _mo_guanyu_duqin_option_value(
+    query: SelectOptionQuery, choice: str
+) -> tuple[str, float]:
+    """毒侵的两项支付：返回 ``(分项名, 分值)``；低血优先弃牌保命，高位时失 1 体换“凶”
+    的代价由 HP + 已有凶估。分项由调用方 :func:`_item_score` 记进 trace（与【英魂】
+    同姿态：委托函数只给数值，累加器仍留在 ``_score_*`` 体内）。"""
+    me = _me(query.view)
+    if choice == "duqin:discard":
+        return ("毒侵：弃一张手牌", 1.0)
+    own_xiong = _mo_guanyu_marker_count(query.view, query.view.seat, "凶")
+    if me.hp <= 2:
+        value = -3.0
+    else:
+        value = 0.6 - 0.2 * min(own_xiong, 3)
+    return ("毒侵：失 1 体得 1 凶", value)
+
+
 def _score_select_option(query: Query, action: Action) -> float:
     """``SELECT_OPTION``：座位步按敌我估值、其余按特征表贪心；未知选项一律 0。
 
@@ -4072,6 +4119,11 @@ def _score_select_option(query: Query, action: Action) -> float:
         yinghun = _yinghun_option_value(query, action.choice)
         if yinghun is not None:
             return _item_score("英魂：按已损失体力与目标关系", yinghun)
+    if str(getattr(query, "skill_id", "") or "").startswith(
+        "hero.mo_guanyu.duqin:"
+    ):
+        item_name, item_value = _mo_guanyu_duqin_option_value(query, action.choice)
+        return _item_score(item_name, item_value)
     registered = _OPTION_VALUES.get(action.choice)
     if registered is not None:
         return _item_score("登记过的选项", _option_value(query, action.choice))
@@ -5150,10 +5202,11 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "（否则合法但蠢）；不参与记牌守恒量",
                 ),
                 "markers": (
-                    False,
-                    "票 06：标记（「梦魇」等）不参与 v1 打分——武魂②的座位候选已由服务端"
-                    "裁到'来源为自身、标记最多'的那几名，AI 只按敌我选；标记也不是牌，"
-                    "不进记牌守恒量。将来要按标记做威胁估值时再翻转这一行",
+                    True,
+                    "mo-guanyu 票 01 / 03：标记从票 06 的『不参与』改为**读**——魔·关羽的"
+                    "「凶」与「鸷烈境」是公开座位事实，毒侵的失体得凶、鸷烈境清算的移凶 / 扩散"
+                    "都要按『谁身上有凶、来源是谁』估值；仍不进记牌守恒量（标记不是牌）。"
+                    "旧标记类型的打分口径不变（不按名字特判）",
                 ),
                 "identity": (
                     True,
@@ -7319,6 +7372,30 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         _constant(1.8),
         "弃一张换两张同花色（牌堆优先、缺额弃牌堆补）或一张同花色【愁醴】：净赚但丢一张，"
         "且两项都可能不全；`_constant` 不读任何字段",
+    ),
+    # mo-guanyu 票 01 / 03：魔·关羽四条（毒侵 / 陷围 / 凶变是锁定技的强制段，条目不读
+    # 字段、只作语义锚；武魔是非锁定的转化入口，与谋武圣同档常量）。
+    "hero.mo_guanyu.duqin": (
+        _constant(0.0),
+        "锁定技的强制支付段（每张使用 / 打出的牌二选一：失 1 体得凶 / 弃 1 手牌）；"
+        "两张分支另由 `_OPTION_VALUES` 的 `duqin:*` 与动态估值决定；`_constant` 不读任何字段",
+    ),
+    "hero.mo_guanyu.xianwei": (
+        _constant(0.0),
+        "锁定技的回合末强制段（移 1 凶出杀，结算后仍有凶才减上限 + 1 点火焰伤害）；"
+        "强制段没有『是否发动』可分；火伤目标由 `_HOSTILE_SEAT_STEPS` 的 `hero.mo_guanyu.` 挑敌人；"
+        "`_constant` 不读任何字段",
+    ),
+    "hero.mo_guanyu.wumo": (
+        _constant(2.0),
+        "将一张牌（手牌 / 装备）当任意一种【杀】使用或打出（三选一）；等级 2 起无距离 / 第二次"
+        "摸牌、等级 3 追杀、等级 4 加伤——与谋武圣同档的转化入口；`_constant` 不读任何字段",
+    ),
+    "hero.mo_guanyu.xiongbian": (
+        _constant(0.0),
+        "锁定技的强制段（出牌阶段末让范围内的人二选一、每轮一次的失手牌 / 濒死入境）；"
+        "选项分支另由 `_OPTION_VALUES` 的 `xiongbian:*` 决定，强制发动本身不问是否；"
+        "`_constant` 不读任何字段",
     ),
     "hero.jie_caozhi_mobile.chengzhang": (
         _constant(0.0),

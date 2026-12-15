@@ -233,12 +233,28 @@ _NULLIFIES = cards_of_type(PACK, "nullify")
 
 
 def _window_setup(key: str):
-    """10 扇登记窗口各一份**最小局面 + 候选载荷**（测试样例，不是第二份窗口清单）。
+    """11 扇登记窗口各一份**最小局面 + 候选载荷**（测试样例，不是第二份窗口清单）。
 
-    ``key`` 取自 :data:`sgs.skills.CARD_REQUEST_WINDOWS`（``providers=True`` 的全部 10 行：
-    票面 §0.1-1 点名的 8 行 + ``taoxin`` / ``mou_taoxin``），下面这张表只回答"这扇窗口在
-    测试里怎么摆一张能响应的牌"。
+    ``key`` 取自 :data:`sgs.skills.CARD_REQUEST_WINDOWS`（``providers=True`` 的全部 11 行：
+    票面 §0.1-1 点名的 8 行 + ``taoxin`` / ``mou_taoxin`` + ``mo_guanyu_mandatory_slash``），
+    下面这张表只回答"这扇窗口在测试里怎么摆一张能响应的牌"。
     """
+    if key == "mo_guanyu_mandatory_slash":
+        # mo-guanyu 票 03：陷围 / 鸷烈境②共用的**必须使用【杀】**窗口（`mandatory=True`：
+        # 候选里没有 Pass；固定目标与距离豁免由载荷给出）。需求 = 要一张【杀】族，面上的
+        # 真牌 / 转化 / 提供者同窗供给。
+        return (
+            _state_with((_SLASHES[0],)),
+            QueryKind.RESPOND,
+            RespondContext(
+                cause=WindowCause.XIANWEI,
+                required="slash",
+                mode=RespondMode.USE,
+                use_targets=(1,),
+                mandatory=True,
+            ),
+            {},
+        )
     if key == "dodge":
         return (
             _state_with((_DODGES[0],)),
@@ -309,21 +325,22 @@ def _window_setup(key: str):
 
 
 def _registered_need_card_keys() -> tuple[str, ...]:
-    """``providers=True`` 的登记行（判据来自登记表本身；今天是 10 行）。"""
+    """``providers=True`` 的登记行（判据来自登记表本身；今天是 11 行）。"""
     from sgs.skills.catalog import CARD_REQUEST_WINDOWS
 
     return tuple(row.key for row in CARD_REQUEST_WINDOWS if row.providers)
 
 
 def test_the_registry_has_the_eight_provider_windows_the_ticket_names():
-    """``providers=True`` 的行数与点名集合：票面 §0.1-1 的 8 行 + 后加 2 扇 = 10 行。
+    """``providers=True`` 的行数与点名集合：票面 §0.1-1 的 8 行 + 后加 3 扇 = 11 行。
 
     名字里的 "eight" 是票面当时的定格数，不改名（测试 id 保持不变）；后加的
-    ``taoxin`` / ``mou_taoxin`` 由 sp1-xiahouba / mou-jiangwei 两票引入，一并钉在这里。
+    ``taoxin`` / ``mou_taoxin`` 由 sp1-xiahouba / mou-jiangwei 两票引入，
+    ``mo_guanyu_mandatory_slash`` 由 mo-guanyu 票 03 引入（强制用杀窗口），一并钉在这里。
     """
     keys = _registered_need_card_keys()
 
-    assert len(keys) == 10, keys
+    assert len(keys) == 11, keys
     assert {
         "dodge",
         "arrow_barrage",
@@ -335,6 +352,7 @@ def test_the_registry_has_the_eight_provider_windows_the_ticket_names():
         "nullify",
         "taoxin",
         "mou_taoxin",
+        "mo_guanyu_mandatory_slash",
     } == set(keys)
 
 
@@ -342,7 +360,7 @@ def test_the_registry_has_the_eight_provider_windows_the_ticket_names():
 def test_every_provider_window_yields_a_demand_a_kept_candidate_satisfies(key):
     """§4-1：**每个**需要牌窗口都产出一句需求，且面上的候选至少有一条满足它（逐行一条）。
 
-    这一条是"10 扇窗口都接上了需求生产者、且闸门没有把这一问的唯一候选误删"的端到端
+    这一条是"11 扇窗口都接上了需求生产者、且闸门没有把这一问的唯一候选误删"的端到端
     钉子：面上的供给都从**真实候选**反推（``supplies_of_action``），不是另摆一份样例。
     """
     state, kind, payload, extra = _window_setup(key)

@@ -51,6 +51,7 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    MO_ZHELIE,
     MO_WEIQING,
     MO_SHIWEI,
     JIE_CAOZHI_CHENGZHANG,
@@ -2542,6 +2543,17 @@ def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
+def _zhelie_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """魔·关羽「鸷烈境」的座位标签（mo-guanyu 票 03 / 04；用户 2026-12-15 签）。
+
+    标签挂在**拥有者**的座位上；`BADGE_PROVIDERS` 的 `SELF` 实例闸由
+    `resolve_instances` 的 `MARKER` 实例兜住（标记在 ⇒ 标签在；退境 / 阵亡 ⇒ 实例不在 ⇒
+    不画）。**不读 `Player.in_realm`**（那是幽思境）。
+    """
+    del state, seat
+    return {"tag": "zhelie", "label": "鸷烈境"}
+
+
 def _mou_yijue_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """谋关羽【义绝】的座位标签「义绝：N」+ 悬浮列出记录过的名字
     （mou-gong-neng-zhangliao-guanyu 票 04；用户 2026-12-08 窗口 1 点名要组件）。
@@ -2836,6 +2848,9 @@ BADGE_PROVIDERS: Mapping[
         # 窗口 1 点名要组件）：「义绝：N」（N = 整局已记录的人数），悬浮列出这些名字。
         # 判据 = 技能侧的 `yijue_recorded_seats`（整局位段，public 读口）；N = 0 不画。
         MOU_YIJUE: ((BadgeScope.SELF, _mou_yijue_badge),),
+        # mo-guanyu 票 03 / 04：「鸷烈境」是拥有者座位上的常驻状态（标记自身效果定义
+        # `hero.mo_guanyu.zhelie` 声明了 `badge`）；`SELF` 实例闸兜住标记的在 / 不在。
+        MO_ZHELIE: ((BadgeScope.SELF, _zhelie_badge),),
         # 兵势篇-势包·势钟会【挟志】（bingshi-shi-zhonghui 票 10 / Q18）：自己座位上的
         # 「挟志：出杀次数 +N」（N = 累计永久加成；N=0 不画）。手牌上限那半由既有的通用
         # 派生量「手牌上限永久+N」画一次，**不重复登记**。判据 = 技能侧的
@@ -4218,6 +4233,25 @@ def _card_window_requirement(engine: Any, query: Query, data: dict[str, Any]) ->
             # 文案 = 牌面逐字（移动版官网「除非…否则失去1点体力」的同一句话，票面 §2 询问剧本）；
             # 与借刀的「对 Bn 使用【杀】，或交出武器」同一个分支位，只是不写具体座位。
             return "对距离最近的另一名角色使用【杀】，或失去1点体力"
+        if cause is WindowCause.XIANWEI:
+            # mo-guanyu 票 03：陷围的强制用杀窗口（`mandatory=True`，没有 Pass）。
+            return "陷围：请对该回合角色使用一张无距离限制的【杀】"
+        if cause is WindowCause.ZHELIE:
+            # mo-guanyu 票 03：鸷烈境②的强制用杀窗口（`mandatory=True`，没有 Pass）。
+            return "鸷烈境：请使用一张【杀】"
+        if cause is WindowCause.WUMO_CHASE:
+            # mo-guanyu 票 01 追补（用户 2026-12-15）：武魔三级的追杀窗口（固定目标 =
+            # 被【闪】抵消的那一个；mandatory=True，确认追杀之后没有 Pass）。
+            fixed = sorted(
+                {
+                    int(target)
+                    for action in query.legal_actions
+                    for target in (getattr(action, "targets", None) or ())
+                }
+            )
+            if len(fixed) == 1:
+                return f"武魔：请对 {fixed[0]} 号位再使用一张【杀】"
+            return "武魔：请对原目标再使用一张【杀】"
     return None
 
 

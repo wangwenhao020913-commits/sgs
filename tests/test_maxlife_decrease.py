@@ -465,10 +465,14 @@ CALL_SITES: frozenset[tuple[str, str]] = frozenset(
         # 游标在压帧之前落、``"stay"`` 原样让出（行为用例见 tests/test_hero_shan.py）。
         ("hero_shan.py", "_zaoxian_effect"),
         ("hero_yijiang_2012.py", "_zili_effect_for.effect"),
+        # mo-guanyu 票 01：【陷围】"若你仍有“凶”，你减 1 点体力上限"——游标先落
+        # （``:stage = "maxlife"``）再压帧、``"stay"`` 原样让出，续跑不重复减上限。
+        ("hero_mo_guanyu.py", "_xianwei_turn_end"),
     }
 )
 """`grep -rn "reduce_hp_max" src/sgs/skills` 的**权威清单**（本票实测 9 处；feng-simayi /
-mou-jiangwei / shanbao-jiangwei / shanbao-sunce / shan-dengai 五个自制包各 +1 ⇒ 今天 14 处）。
+mou-jiangwei / shanbao-jiangwei / shanbao-sunce / shan-dengai 五个自制包各 +1 ⇒ 今天 14 处；
+mo-guanyu 票 01 的【陷围】再 +1 ⇒ 15 处）。
 
 新增调用点必须同时改这里——否则下一行的"发现集合 == 清单"判红。
 """

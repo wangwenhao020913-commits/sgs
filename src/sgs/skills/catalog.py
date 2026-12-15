@@ -1606,6 +1606,8 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
     ``ALL_NON_LOCKED`` 只覆盖**非锁定技**：锁定技是"满足条件即强制发动"的一类效果标记
     （官方 `A/rule_forced.txt:5`，见 :class:`SkillDef.locked` 的注释），与"能不能被失效"
     是两件事——牌面写"其所有**非锁定**技失效"，故锁定技照常产出。
+    ``ALL_LOCKED``（mo-guanyu 票 03，鸷烈境①）是**相反**的一档：只挡**锁定**的武将技能
+    （含境内后获的），非锁定技照常；两者共用下面的来源过滤，故"只封武将技能"只有一份。
 
     **来源过滤**（用户裁定，票 09）：失效不作用于**装备牌带来的技能**——实体装备
     （``EQUIPMENT_CARD``）与虚拟装备（``VIRTUAL_GRANT`` 且定义是装备技能）都免疫；
@@ -1674,8 +1676,14 @@ def _skill_is_suppressed(player: Player, instance: SkillInstance) -> bool:
     ):
         return False
     return any(
-        record.predicate is SkillSuppressionPredicate.ALL_NON_LOCKED
-        and not instance.definition.locked
+        (
+            record.predicate is SkillSuppressionPredicate.ALL_NON_LOCKED
+            and not instance.definition.locked
+        )
+        or (
+            record.predicate is SkillSuppressionPredicate.ALL_LOCKED
+            and instance.definition.locked
+        )
         for record in player.suppressed_skills
     )
 
@@ -6630,6 +6638,51 @@ CARD_REQUEST_WINDOWS: tuple[CardRequestWindow, ...] = (
         ),
     ),
     CardRequestWindow(
+        key="mo_guanyu_mandatory_slash",
+        kind=REQUEST_WINDOW,
+        label="魔·关羽【陷围】/ 鸷烈境② / 【武魔】三级的**必须使用【杀】**窗口",
+        scope=CandidateScope.RESPOND,
+        causes=(WindowCause.XIANWEI, WindowCause.ZHELIE, WindowCause.WUMO_CHASE),
+        modes=(RespondMode.USE,),
+        required="【杀】族 / SLASH_FAMILY_KEY",
+        axis=RequestAxis.REQUIRED,
+        providers=True,
+        sites=(
+            _RESPOND_DISPATCH,
+            CardRequestSite(
+                kind="ask",
+                path="src/sgs/skills/hero_mo_guanyu.py",
+                owner="_mandatory_slash",
+                fingerprint=(
+                    "cause=cause required=SLASH_FAMILY_KEY "
+                    "mode=RespondMode.USE"
+                ),
+            ),
+            CardRequestSite(
+                kind="preview",
+                path="src/sgs/skills/hero_mo_guanyu.py",
+                owner="_mandatory_slash",
+                fingerprint="cause=<default> required=<default> mode=<default>",
+            ),
+            CardRequestSite(
+                kind="accept",
+                path="src/sgs/skills/hero_mo_guanyu.py",
+                owner="_mandatory_slash",
+                fingerprint="required=SLASH_FAMILY_KEY",
+            ),
+        ),
+        reason=(
+            "**需要**（mo-guanyu 票 03 用户 2026-12-15 签 A）：陷围（固定目标 + 豁免距离）与"
+            "鸷烈境②（自由目标 + 实际距离）都写「须使用一张【杀】」⇒ 候选里没有 `Pass`"
+            "（`RespondContext.mandatory=True`），空候选由调用方在发问前跳过。实体牌、转化"
+            "【杀】与提供者同窗参与；提供者产物固定目标直接 `start_use`，自由目标再选一次"
+            "合法座位。**武魔三级追杀**（`WUMO_CHASE`，用户 2026-12-15 报障「追杀的杀没法用"
+            "武魔自选属性」）也走这扇窗：固定目标 + 实际距离、确认追杀之后没有 `Pass`，"
+            "转化清单因此铺出普通 / 火 / 雷三种产物（旧实现走 `ask_selection` 的“提供一张 B”"
+            "面，一张来源牌只映射到第一个产物）。"
+        ),
+    ),
+    CardRequestWindow(
         key="prefilter.respond",
         kind=REQUEST_PLUMBING,
         label="响应窗口的**统一预筛口**（`Engine.should_ask_respond` 的内部预览）",
@@ -6915,6 +6968,10 @@ from .zuoci import (  # noqa: E402  （末尾 import 是刻意的）
 from .hero_mo_caozhi import (  # noqa: E402  （末尾 import 是刻意的）
     mo_caozhi_skill_definitions,
 )
+from .hero_mo_guanyu import (  # noqa: E402  （末尾 import 是刻意的）
+    mo_guanyu_activation_plans,
+    mo_guanyu_skill_definitions,
+)
 from .hero_yijiang_2011 import (  # noqa: E402  （末尾 import 是刻意的）
     CAOZHI_JIUSHI,
     JIE_CAOZHI_JIUSHI,
@@ -7076,6 +7133,8 @@ ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], Activ
             # 兵势篇-节包·势鲁肃（bingshi-shi-lusu 票 03）：【好施】= 自己的结束阶段 +
             # 有别的活人；与 `phase_body_activation_plans` 同一条判据、住声明模块。
             **bingshi_lusu_activation_plans(),
+            # mo-guanyu 票 01 / 03：魔·关羽【武魔】的三级追杀死【闪】接缝闸门。
+            **mo_guanyu_activation_plans(),
         }
     )
 )
@@ -7225,6 +7284,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # mo-caozhi 票 01：魔势力·魔曹植（【维清】/【式微】/【黍离】；【愁醴】与
             # 「幽思境」是引擎侧事实，不是武将技能）。
             *mo_caozhi_skill_definitions(),
+            # mo-guanyu 票 01 / 03：自制包·魔·关羽（【毒侵】/【陷围】/【武魔】/【凶变】 +
+            # 鸷烈境的标记自身效果定义；「凶」是统一来源池的标记，不是可学技能）。
+            *mo_guanyu_skill_definitions(),
     )
 )
 

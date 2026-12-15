@@ -179,6 +179,35 @@ def test_the_qianxue_lines_are_in_the_repo() -> None:
         assert audio_mime(data) == "audio/mpeg", f"{path.name} 不是 mp3 魔数"
 
 
+def test_the_mo_guanyu_voice_folders_are_in_the_repo() -> None:
+    """魔·关羽的语音进仓（用户 2026-12-15）：目录分组 = 素材盘的分组口径（`build-skill-voices.py`）。
+
+    落地形态：武魔 = 平铺（未入境）+ `境内/`（11 / 12 / 13）；凶变 = `①/`（② 还没有素材 ⇒ 空着
+    仍亮字）；鸷烈境 = `开启/` · `①/` · `②/`；阵亡 `_0` = 素材里带表演提示的那一句（压过
+    借真名的 `关羽_阵亡_1`）。**目录即归属**：索引只按目录与魔数，不看文件名。
+    """
+    from sgs_web.portraits import PORTRAITS_ROOT
+    from sgs_web.voice_index import audio_mime, voice_index
+
+    root = PORTRAITS_ROOT / "关羽" / "魔·关羽" / "voice"
+    entry = voice_index()["魔·关羽"]
+    skills = entry["skills"]
+    assert set(skills) == {"毒侵", "陷围", "武魔", "凶变", "鸷烈境"}, (
+        f"技能目录与武将数据对不上：{sorted(skills)}"
+    )
+    assert {"", "境内"} <= set(skills["武魔"]), "武魔：平铺（0X=入境前）+ 境内（1X=入境后）"
+    assert "" in skills["毒侵"] and "" in skills["陷围"], "毒侵 / 陷围平铺"
+    assert "①" in skills["凶变"], "凶变：① 分组（② 还没素材）"
+    assert {"开启", "②", "③"} <= set(skills["鸷烈境"]), "鸷烈境：开启 / ② 出刀 / ③ 清算"
+    assert entry["阵亡"][""] == ["关羽/魔·关羽/voice/阵亡/魔·关羽_阵亡_0.mp3"], (
+        "阵亡用自己那一句（不是借真名的 关羽_阵亡_1）"
+    )
+    for folder in root.rglob("*.mp3"):
+        data = folder.read_bytes()
+        assert data, f"{folder.name} 是空文件"
+        assert audio_mime(data) == "audio/mpeg", f"{folder.name} 不是 mp3 魔数"
+
+
 def test_the_awakened_payload_key_is_sampled_every_step() -> None:
     """``player.awakened`` 必须按**每步**采样（homebrew-voice-awakened 票 03）。
 

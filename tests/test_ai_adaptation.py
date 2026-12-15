@@ -350,6 +350,14 @@ def test_the_card_request_windows_are_registered_without_touching_the_query_face
         # mou-jiangwei 票 01：谋姜维【挑衅】① 的目标二选一（Pass = 交出牌，且窗口声明
         # `distance_exempt`）⇒ 与夏侯霸的 TAOXIN **分列**（Pass 后果与文案都不同）。
         "MOU_TAOXIN",
+        # mo-guanyu 票 03：陷围 / 鸷烈境②的**必须使用【杀】**窗口（`mandatory=True`，无 Pass）。
+        "XIANWEI",
+        "ZHELIE",
+        # mo-guanyu 票 01 追补（用户 2026-12-15 报障「追杀的杀没法用武魔自选属性」）：武魔
+        # 三级的追杀窗口（固定目标 + 豁免距离/次数，确认追杀之后没有 Pass，转化清单铺三种
+        # 产物）。与 XIANWEI / ZHELIE 同扇 `_mandatory_slash` 窗，成因分列只为一件事：
+        # 提示条要写成「武魔：请对 N 号位再使用一张【杀】」。
+        "WUMO_CHASE",
     }, (
         "要牌窗口的成因闭集变了：新窗口必须先在 "
         "sgs.skills.catalog.CARD_REQUEST_WINDOWS 登记（含 AI 打分口径），"

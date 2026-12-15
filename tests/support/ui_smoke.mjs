@@ -1351,7 +1351,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // 票 02：界邓艾（真名「邓艾」已在池）⇒ 111 个真名 / 177 个版本；
   // 票 03：界姜维（真名「姜维」已在池）⇒ 111 个真名 / 178 个版本；
   // 票 04：界左慈（真名「左慈」已在池）⇒ 111 个真名 / 179 个版本。
-  ui.state.heroCatalog.length === 111 && catalogVersions.length === 179,
+  ui.state.heroCatalog.length === 111 && catalogVersions.length === 180,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,

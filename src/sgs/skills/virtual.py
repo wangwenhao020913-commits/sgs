@@ -882,7 +882,7 @@ def virtual_card_use(
         ]
     if ctx.scope is CandidateScope.RESPOND:
         if ctx.respond_mode is RespondMode.USE:
-            if check_count(state, seat, card):
+            if check_count(state, seat, card) and not ctx.respond_count_exempt:
                 return []
             if ctx.respond_targets:
                 # a 可达性（W5-02b）：forced_use_targets 只作"够不够得着固定 Bn"的判据，
@@ -926,7 +926,35 @@ def virtual_card_use(
                 pool = check_targets(
                     state, seat, card, distance_exempt=ctx.respond_distance_exempt
                 )
-                combos = tuple((target,) for target in pool) if pool else ((),)
+                if ctx.respond_mandatory:
+                    # mo-guanyu 票 03：强制使用窗口（鸷烈境②）的转化候选同样**不造无目标杀**。
+                    rule = behavior_for(card).target_rule
+                    if (
+                        not rule.is_range
+                        and rule.count is TargetCount.RATED
+                        and rule.rated_targets == 0
+                    ):
+                        combos = ((),)
+                    else:
+                        low, high = rule.target_range(len(pool))
+                        if not pool or low <= 0 or high < low:
+                            combos = ()
+                        else:
+                            if rule.count is TargetCount.RATED and not rule.is_range:
+                                high = apply_modifiers(
+                                    ModifierPoint.TARGET_COUNT,
+                                    state,
+                                    ModifierContext(subject=seat, card=card),
+                                    high,
+                                )
+                            combos = target_combos(
+                                pool,
+                                low,
+                                high,
+                                ordered=behavior_for(card).preserve_target_order,
+                            )
+                else:
+                    combos = tuple((target,) for target in pool) if pool else ((),)
             return [
                 UseCard(card=card, targets=combo, answers_seq=ctx.answers_seq)
                 for combo in filter_target_sets(state, seat, card, combos)

@@ -158,3 +158,154 @@ def test_the_content_key_covers_the_predicate() -> None:
         -1
     ].model_copy(update={"predicate": SkillSuppressionPredicate.ALL_NON_LOCKED})
     assert _player_key_values(state, state.player(0)) != after
+
+
+# ---------------------------------------------------------------------------
+# mo-guanyu 票 03：`ALL_LOCKED` 谓词 + `UNTIL_OTHER_DEATH` 寿命（鸷烈境①）
+#
+# 机械面只在这里钉"失效记录怎么挡 / 怎么到期"；技能自己的读法 / 询问在
+# tests/test_hero_mo_guanyu.py（T13 / T19 / T20）。
+# ---------------------------------------------------------------------------
+
+
+def _machao_engine(*, with_equipment: bool = False) -> Engine:
+    """马超（锁定【马术】+ 非锁定【铁骑】）在座位 0 的一局；装备区可放【诸葛连弩】。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hp=4,
+                hero="machao",
+                virtual_equipment=("equip.eight_diagrams",) if with_equipment else (),
+            ),
+            SeatSpec(hp=4, hero=HERO),
+            SeatSpec(hp=4, hero=HERO),
+        ],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def _drive_death(engine: Engine, seat: int) -> None:
+    """走真实死亡入口（`pass_away` → DEATH 帧）并推进到死亡结算完成。"""
+    from sgs.resolution import Frame
+    from sgs.state import FrameKind
+
+    from support import PassPlayer
+
+    engine.pass_away(Frame(kind=FrameKind.DAMAGE, data={}), seat)
+    player = PassPlayer()
+    for _ in range(400):
+        if engine.finished:
+            return
+        if engine.pending is not None:
+            engine.submit(player.respond(engine.pending))
+            continue
+        if engine.stack:
+            engine._step()
+            continue
+        if not engine._deaths_pending:
+            return
+        engine._step()
+
+
+def test_all_locked_suppresses_locked_hero_skills_only() -> None:
+    engine = _machao_engine(with_equipment=True)
+    assert "hero.machao.mashu" in _active(engine, 0), "正面对照：锁定技此刻可用"
+    assert "hero.machao.tieqi" in _active(engine, 0), "非锁定技"
+    assert "equip.eight_diagrams" in _active(engine, 0), "装备技能"
+
+    engine.suppress_skills(
+        0,
+        "hero.fake.realm",
+        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
+        predicate=SkillSuppressionPredicate.ALL_LOCKED,
+    )
+
+    assert "hero.machao.mashu" not in _active(engine, 0), "锁定武将技失效"
+    assert "hero.machao.tieqi" in _active(engine, 0), "非锁定武将技不受影响"
+    assert "equip.eight_diagrams" in _active(engine, 0), "装备技能不受影响"
+    assert "hero.machao.mashu" in _all(engine, 0), "失效 ≠ 失去：实例仍在"
+
+
+def test_all_locked_blocks_a_locked_skill_granted_after_the_record() -> None:
+    engine = _machao_engine()
+    engine.suppress_skills(
+        0,
+        "hero.fake.realm",
+        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
+        predicate=SkillSuppressionPredicate.ALL_LOCKED,
+    )
+    assert engine.grant_skill(0, "hero.jie_machao.tieqi") is True
+    # 界马超【铁骑】是非锁定技；另获一条锁定技（界马超【马术】）来验"后获也挡"。
+    assert "hero.jie_machao.tieqi" in _active(engine, 0)
+    assert engine.grant_skill(0, "hero.jie_machao.mashu") is True
+    assert "hero.jie_machao.mashu" not in _active(engine, 0), "后获的锁定技也要失效"
+    assert "hero.jie_machao.mashu" in _all(engine, 0)
+
+    assert engine.clear_suppression(0, "hero.fake.realm") is True
+    assert "hero.jie_machao.mashu" in _active(engine, 0), "解除后实例照常可用"
+
+
+def test_until_other_death_survives_turn_ends_and_expires_on_any_death() -> None:
+    from sgs.state import SkillSuppression
+
+    engine = _machao_engine()
+    engine.suppress_skills(
+        0,
+        "hero.fake.realm",
+        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
+        predicate=SkillSuppressionPredicate.ALL_LOCKED,
+    )
+    engine.suppress_skills(
+        1,
+        "hero.fake.realm_owner_death",
+        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
+        predicate=SkillSuppressionPredicate.ALL_LOCKED,
+    )
+    assert "hero.machao.mashu" not in _active(engine, 0)
+
+    engine._clear_turn_effects()
+    engine._clear_turn_effects()
+    assert "hero.machao.mashu" not in _active(engine, 0), "跨两次回合末仍有效"
+
+    # 并存的一条**别的**失效（TURN 作用域，重入后又在）：死亡寿命清不得误撤它。
+    engine.suppress_skills(
+        0,
+        "hero.machao.tieqi",
+        predicate=SkillSuppressionPredicate.SELF,
+    )
+
+    _drive_death(engine, 1)
+
+    assert engine.state.player(1).alive is False
+    records = [
+        record
+        for player in engine.state.players
+        for record in player.suppressed_skills
+        if record.scope is SkillSuppressionScope.UNTIL_OTHER_DEATH
+    ]
+    assert records == [], "任一名角色确认死亡 ⇒ 全部 UNTIL_OTHER_DEATH 记录到期"
+    assert "hero.machao.mashu" in _active(engine, 0), "退出后锁定技复原"
+    assert engine.state.player(0).suppressed_skills == [
+        SkillSuppression(
+            skill_id="hero.machao.tieqi",
+            scope=SkillSuppressionScope.TURN,
+            predicate=SkillSuppressionPredicate.SELF,
+        )
+    ], "别的（非本寿命的）失效记录不被误撤"
+
+    # 死亡前先加一条，验"濒死获救不退"的相反面在技能票 T12；这里只钉：没有死亡就不清。
+    engine2 = _machao_engine()
+    engine2.suppress_skills(
+        0,
+        "hero.fake.realm",
+        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
+        predicate=SkillSuppressionPredicate.ALL_LOCKED,
+    )
+    assert "hero.machao.mashu" not in _active(engine2, 0)
+    # 把座位 1 打到濒死但救回（直接回复体力，不进 DEATH 帧）⇒ 记录仍在。
+    engine2.state.player(1).hp = 0
+    engine2.state.player(1).hp = 1
+    assert "hero.machao.mashu" not in _active(engine2, 0), "濒死本身不是死亡"

@@ -2018,6 +2018,9 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         # 来源的下个回合开始时清扫。界面归属：标记 chip（`players[].markers`，与「营」同格），
         # 不是技能按钮，故不进任何武将的技能面。
         "hero.mou_jiangwei.beifa",
+        # mo-guanyu 票 03 / 04：魔·关羽的「鸷烈境」标记自身效果（入 / 退境挂标记、境内②③
+        # 与④退境清凶）；界面归属 = 座位标签「鸷烈境」（BADGE_PROVIDERS 按本效果 id 登记）。
+        "hero.mo_guanyu.zhelie",
     }, (
         "标记自身效果的定义（「营」/【破军】的归还段）；新增一条要同时想清楚它在界面上的归属"
     )

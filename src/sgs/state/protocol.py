@@ -143,6 +143,20 @@ class WindowCause(str, Enum):
     ``distance_exempt``（F1），UI 文案要按成因分派。同样复用既有的 ``RESPOND`` +
     ``RespondMode.USE`` 面。
 
+    ``XIANWEI`` / ``ZHELIE``（mo-guanyu 票 03；用户 2026-12-15 签 A）：两条**必须使用**
+    【杀】的窗口——陷围的「对其使用一张无距离限制的【杀】」（固定目标 + 豁免距离）与鸷烈境
+    ②的「你须使用一张【杀】」（自由目标 + 实际距离）。它们复用同一扇 ``RESPOND`` +
+    ``RespondMode.USE`` 面，但请求载荷声明 ``mandatory=True``（候选里**没有** ``Pass``：
+    还有可用候选时不能放弃整次使用），故与借刀 / 乱武 / 挑衅的"Pass = 另一种后果"分列成
+    两个独立成因；空候选由调用方在发问前跳过。
+
+    ``WUMO_CHASE``（mo-guanyu 票 01 追补；用户 2026-12-15 报障）：武魔三级的**追杀**
+    「移去其 1 枚“凶”，再对其使用一张【杀】」——目标固定为被【闪】抵消的那个目标、实际
+    距离、``mandatory=True``（确认追杀之后这一步没有 ``Pass``）。与 ``XIANWEI`` /
+    ``ZHELIE`` 同一个 `_mandatory_slash` 面，但成因分列：提示条要写成「武魔：请对 N 号位
+    再使用一张【杀】」，且**转化清单必须铺出武魔的三种产物**（普通 / 火 / 雷——旧实现走
+    `ask_selection` 的"提供一张 B"面，一张来源牌只映射到第一个产物 ⇒ 不能自选属性）。
+
     **本枚举是"要牌窗口"的成因闭集**（yijiang-2014-round2 票 16）：每个成员都必须被
     :data:`sgs.skills.catalog.CARD_REQUEST_WINDOWS` 的某一行认领（写清那扇窗口的 scope /
     mode / 要的牌 / 需要还是可以 / 谁可以参与）。新加一个成员 = 新加一扇窗口，
@@ -161,6 +175,9 @@ class WindowCause(str, Enum):
     LUANWU = "LUANWU"
     TAOXIN = "TAOXIN"
     MOU_TAOXIN = "MOU_TAOXIN"
+    XIANWEI = "XIANWEI"
+    ZHELIE = "ZHELIE"
+    WUMO_CHASE = "WUMO_CHASE"
 
 
 class RespondMode(str, Enum):
@@ -524,6 +541,27 @@ class RespondContext:
 
     首个（也是今天唯一）声明者 = 谋姜维【挑衅】① 的「对你使用一张**无距离限制**的【杀】」。
     """
+
+    mandatory: bool = False
+    """**这一问必须走成**（mo-guanyu 票 03；缺省 ``False`` = 既有窗口逐字节不变）。
+
+    ``True`` 时：（1）候选生成**不再追加 ``Pass``**（"还有可用候选就不能放弃整次使用"；
+    调用方负责在**没有**任何候选时不发这一问）；（2）未固定目标（``use_targets`` 空）的
+    ``USE`` 分支**不再造无目标候选**（``((),)`` 那一档），改成按行为表的
+    ``TargetRule.target_range`` 摊开真实目标组合——鸷烈境②的「你须使用一张【杀】」用它。
+    与 ``cause`` / ``required`` 同姿态：候选生成载荷，**不进记录流**；两个新成因
+    （``XIANWEI`` / ``ZHELIE``）的登记在 ``CARD_REQUEST_WINDOWS``。
+    """
+
+    count_exempt: bool = False
+    """**这一次被迫使用**不计入次数上限（mo-guanyu 票 01 追补「武魔三级追杀」；缺省
+    ``False`` = 既有窗口逐字节不变）。
+
+    与 :attr:`distance_exempt` 同姿态（候选生成载荷、不进记录流）：读者 =
+    `sgs.effects.actions._respond` 与 `sgs.skills.virtual.virtual_card_use` 的
+    ``check_count`` 门槛。武魔三级的追杀按 Q4 A 走【青龙偃月刀】的续杀口径——**豁免距离
+    与次数**——故出牌阶段的【杀】额度已用尽时，那一刀的实体牌 / 转化清单仍要出现在面上
+    （真正记数由 ``start_use(counts=False)`` 那端管）。"""
 
     response_suits: tuple[str, ...] | None = None
     """**这一次使用**只许哪些花色的牌响应（feng-guanyu 票 04；缺省 ``None`` = 不限）。

@@ -35,6 +35,7 @@ from sgs.data import (
 from sgs.engine import Engine, ai_stream
 from sgs.effects import behavior_for, discard_count, is_slash, legal_actions_for
 from sgs.skills import hero_card_zone_key
+from sgs.skills.virtual import transformed_card
 from sgs.state import (
     ActivateSkill,
     DiscardQuery,
@@ -47,7 +48,10 @@ from sgs.state import (
     QueryKind,
     SelectCards,
     SelectOption,
+    SelectOptions,
     SkillActivationQuery,
+    SkillSuppressionPredicate,
+    SkillSuppressionScope,
     UseCard,
     WindowCause,
     Zone,
@@ -7323,3 +7327,320 @@ def test_jie_zuoci_ai_answers_the_huashen_choice():
         and getattr(record.action, "choice", None) in ("huashen_again", "huashen_swap")
     ]
     assert choices, "AI 该在【化身】② 的「选择一项」上真的选一项（不是放弃）"
+
+
+# ---------------------------------------------------------------------------
+# 魔·关羽（mo-guanyu 票 01 / 03）：保命、强制死亡、敌我方向、强制窗口不造 Pass
+# ---------------------------------------------------------------------------
+
+MO_GUANYU = "mo_guanyu"
+MO_DUQIN = "hero.mo_guanyu.duqin"
+MO_WUMO = "hero.mo_guanyu.wumo"
+MO_XIANWEI = "hero.mo_guanyu.xianwei"
+MO_XIONGBIAN = "hero.mo_guanyu.xiongbian"
+MO_ZHELIE = "hero.mo_guanyu.zhelie"
+MO_XIONG_SOURCE = "hero.mo_guanyu.xiong"
+
+
+def _mo_xiong(engine: Engine, holder: int, count: int = 1, *, owner: int = 0) -> None:
+    """给 ``holder`` 加 ``owner`` 来源的“凶”（引擎唯一写入口）。"""
+    engine.add_marker(
+        None,
+        holder,
+        name="凶",
+        source_seat=owner,
+        source_skill_id=MO_XIONG_SOURCE,
+        count=count,
+    )
+
+
+def _mo_realm_engine(*, seats: list[SeatSpec], turn_seat: int = 1) -> Engine:
+    """座位 0 已入鸷烈境（标记 + ALL_LOCKED / UNTIL_OTHER_DEATH 失效记录）。"""
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=seats,
+            deck=deck_excluding(PACK),
+            turn_seat=turn_seat,
+            rule_config=RuleConfig(player_count=len(seats)),
+        ),
+        seed=7,
+    )
+    engine.add_marker(
+        None,
+        0,
+        name="鸷烈境",
+        source_seat=0,
+        source_skill_id=MO_ZHELIE,
+        count=1,
+        effect=MO_ZHELIE,
+    )
+    engine.suppress_skills(
+        0,
+        MO_ZHELIE,
+        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
+        predicate=SkillSuppressionPredicate.ALL_LOCKED,
+    )
+    return engine
+
+
+class _PickOptions:
+    """脚本参与者：SELECT_OPTIONS 交出指定集合，其余走最小合法应答。"""
+
+    def __init__(self, choices: tuple[str, ...]) -> None:
+        self.choices = choices
+
+    def respond(self, query):
+        if str(query.kind) == "SELECT_OPTIONS":
+            for action in query.legal_actions:
+                if isinstance(action, SelectOptions) and set(action.choices) == set(self.choices):
+                    return action
+        return _MinimumPlayer().respond(query)
+
+
+class _MinimumPlayer:
+    """最小合法应答：优先 Pass / 结束阶段；强制窗口里退回内部转化池（没有 Pass）。"""
+
+    def respond(self, query):
+        if str(query.kind) == "PLAY_PHASE":
+            for action in query.legal_actions:
+                if isinstance(action, EndPhase):
+                    return action
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        if query.legal_actions:
+            return query.legal_actions[0]
+        transforms = tuple(getattr(query, "transform_actions", ()) or ())
+        assert transforms, f"{query.kind} 询问没有可用候选"
+        return transforms[0]
+
+
+def test_mo_guanyu_ai_avoids_death_and_accepts_the_forced_death():
+    """③ 的清算：X < 4 时 AI 不选「你死亡」；X = 4 时唯一合法组合（含死亡）照收。"""
+    seats = [
+        SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6, identity=Identity.LOYALIST),
+        SeatSpec(hero="caocao", identity=Identity.LORD),
+        SeatSpec(hero="liubei", identity=Identity.REBEL),
+        SeatSpec(hero="sunquan", identity=Identity.LOYALIST),
+    ]
+    engine = _mo_realm_engine(seats=seats)
+    _mo_xiong(engine, 1, 2)
+    run_queries(
+        engine,
+        [_MinimumPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SELECT_OPTIONS"
+        and str(current.pending.skill_id).startswith(f"{MO_ZHELIE}:clear"),
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 1
+    action = HeuristicPlayer(ai_stream(7, 1)).respond(query)
+    assert isinstance(action, SelectOptions), f"要交一份多选答案：{action!r}"
+    assert "zhelie:4" not in action.choices, "能保命时不自杀"
+    assert len(action.choices) == 2, "X = 2 恰选两项"
+
+    engine = _mo_realm_engine(seats=seats)
+    _mo_xiong(engine, 1, 4)
+    run_queries(
+        engine,
+        [_MinimumPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SELECT_OPTIONS"
+        and str(current.pending.skill_id).startswith(f"{MO_ZHELIE}:clear"),
+    )
+    query = engine.pending
+    combos = [a for a in query.legal_actions if isinstance(a, SelectOptions)]
+    assert len(combos) == 1, "X = 4 ⇒ 唯一合法组合"
+    action = HeuristicPlayer(ai_stream(7, 1)).respond(query)
+    assert isinstance(action, SelectOptions) and action == combos[0], (
+        "X = 4 接受强制死亡（唯一合法组合就是四项全选）"
+    )
+
+
+def test_mo_guanyu_ai_prefers_discard_when_low():
+    """低血毒侵：可弃手牌时优先弃牌保命（不失体）。"""
+    dodge = cards_of_type(PACK, "dodge")
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=MO_GUANYU, hp=2, hp_max=6, hand=(dodge[0], dodge[1], dodge[2]), identity=Identity.LORD),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(identity=Identity.LOYALIST),
+        ],
+        deck=deck_excluding(PACK, dodge[0], dodge[1], dodge[2]),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.start_use(
+        transformed_card(engine.state, (dodge[0],), "slash"), source=0, targets=(1,)
+    )
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SELECT_OPTION"
+        and str(current.pending.skill_id).startswith(f"{MO_DUQIN}:"),
+    )
+    query = engine.pending
+    action = HeuristicPlayer(ai_stream(7, 0)).respond(query)
+    assert isinstance(action, SelectOption) and action.choice == "duqin:discard", (
+        f"低血（HP {engine.state.player(0).hp}）优先弃牌保命，实得 {action!r}"
+    )
+
+
+def test_mo_guanyu_ai_aims_fire_and_spread_at_the_enemy():
+    """敌我方向：陷围火伤目标与鸷烈境扩散都指向敌人（座位 2 / 3）。"""
+    dodge = cards_of_type(PACK, "dodge")
+    slash = cards_of_type(PACK, "slash")[0]
+    seats = [
+        SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6, hand=(slash, dodge[0], dodge[1]), identity=Identity.LOYALIST),
+        SeatSpec(hero="caocao", identity=Identity.LORD),
+        SeatSpec(hero="liubei", identity=Identity.REBEL),
+        SeatSpec(hero="sunquan", identity=Identity.REBEL),
+    ]
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=seats,
+            deck=deck_excluding(PACK, slash, dodge[0], dodge[1]),
+            turn_seat=1,
+            rule_config=RuleConfig(player_count=4),
+        ),
+        seed=7,
+    )
+    for seat in range(1, 4):
+        engine.state.player(seat).identity_visible = True
+    _mo_xiong(engine, 0, 2)
+    run_queries(
+        engine,
+        [_MinimumPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SELECT_OPTION"
+        and str(current.pending.skill_id) == f"{MO_XIANWEI}:fire",
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "陷围的火伤目标由 G 选"
+    action = HeuristicPlayer(ai_stream(7, 0)).respond(query)
+    assert isinstance(action, SelectOption) and action.choice in {"seat:2", "seat:3"}, (
+        f"火伤指向敌人（反贼 2 / 3），实得 {action!r}"
+    )
+
+    seats = [
+        SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6, identity=Identity.LOYALIST),
+        SeatSpec(hero="caocao", identity=Identity.LORD),
+        SeatSpec(hero="liubei", identity=Identity.REBEL),
+        SeatSpec(hero="sunquan", identity=Identity.LOYALIST),
+    ]
+    engine = _mo_realm_engine(seats=seats)
+    for seat in range(1, 4):
+        engine.state.player(seat).identity_visible = True
+    _mo_xiong(engine, 1, 1)
+    run_queries(
+        engine,
+        [_MinimumPlayer(), _PickOptions(("zhelie:2",)), _MinimumPlayer(), _MinimumPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == "SELECT_OPTION"
+        and str(current.pending.skill_id) == f"{MO_ZHELIE}:spread",
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "扩散的选人由 G 决定"
+    action = HeuristicPlayer(ai_stream(7, 0)).respond(query)
+    assert isinstance(action, SelectOption) and action.choice == "seat:2", (
+        f"扩散指向敌人（反贼 2），实得 {action!r}"
+    )
+
+
+def test_mo_guanyu_ai_never_passes_in_the_mandatory_window():
+    """强制用杀窗口（无 Pass 候选）里 AI 不许构造非法 Pass；没有可提供的牌时不问追杀。"""
+    dodge = cards_of_type(PACK, "dodge")
+    slash = cards_of_type(PACK, "slash")[0]
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6, hand=(dodge[0],), identity=Identity.REBEL),
+                SeatSpec(hero="caocao", identity=Identity.LORD),
+                SeatSpec(hero="liubei", identity=Identity.LOYALIST),
+                SeatSpec(hero="sunquan", identity=Identity.REBEL),
+            ],
+            deck=deck_excluding(PACK, dodge[0]),
+            turn_seat=1,
+            rule_config=RuleConfig(player_count=4),
+        ),
+        seed=7,
+    )
+    _mo_xiong(engine, 0, 1)
+    run_queries(
+        engine,
+        [_MinimumPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "RESPOND"
+        and str(getattr(current.pending, "cause", "")) == "WindowCause.XIANWEI",
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0
+    assert not any(isinstance(action, Pass) for action in query.legal_actions), (
+        "强制窗口的候选里没有 Pass"
+    )
+    action = HeuristicPlayer(ai_stream(7, 0)).respond(query)
+    assert not isinstance(action, Pass), f"不许构造非法 Pass：{action!r}"
+    assert isinstance(action, (UseCard, ActivateSkill)), f"要交出可用的使用：{action!r}"
+
+    # 追杀无牌不付：G 只有一张手牌（用它转了第一刀）⇒ 没有可提供的【杀】⇒ 不问追杀。
+    engine = Engine.from_state(
+        build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6, hand=(dodge[1],), identity=Identity.LORD),
+                SeatSpec(hero="caocao", hand=(), identity=Identity.REBEL),
+                SeatSpec(hero="liubei", identity=Identity.LOYALIST),
+                SeatSpec(hero="sunquan", identity=Identity.LOYALIST),
+            ],
+            deck=deck_excluding(PACK, dodge[1], dodge[2], dodge[3], dodge[4], slash),
+            turn_seat=0,
+            rule_config=RuleConfig(player_count=4),
+        ),
+        seed=7,
+    )
+    engine.state.player(1).hand.append(dodge[2])
+    engine.upgrade_skill(0, MO_WUMO, 2)
+    _mo_xiong(engine, 1, 1)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda current: current.pending is not None
+        and current.pending.kind == "PLAY_PHASE"
+        and current.pending.actor == 0,
+    )
+    query = engine.pending
+    option = next(
+        (
+            action
+            for action in (getattr(query, "transform_actions", ()) or ())
+            if isinstance(action, UseCard)
+            and action.card.type == "slash"
+            and action.card.is_virtual
+            and action.targets == (1,)
+        ),
+        None,
+    )
+    assert option is not None, "出牌阶段要铺出武魔的转化候选"
+    engine.submit(option)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(4)],
+        lambda current: current.pending is None
+        or current.pending.kind != "SELECT_OPTION"
+        or "chase" not in str(current.pending.skill_id),
+    )
+    chase = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == "SELECT_OPTION"
+        and "wumo:chase" in str(record.query.skill_id)
+    ]
+    assert chase == [], "没有可提供的【杀】 ⇒ 不问追杀（AI 也就无从付）"

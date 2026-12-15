@@ -723,6 +723,20 @@ const OPTION_LABELS = Object.freeze({
   // 文案唯一真源是引擎侧 `zuoci.JIE_HUASHEN_OPTION_TEXTS`，这里必须逐字同文。
   "huashen_again": "重新进行一次“化身”",
   "huashen_swap": "移去至多两张不为亮出的“化身”牌，然后获得等量的新“化身”牌",
+  // 自制包·魔·关羽（mo-guanyu 票 01 / 03；用户 2026-12-15 验收窗口 1 报障：毒侵的按钮与
+  // 鸷烈境③的多选弹窗此前只显示选项 id / 数字）。中文唯一真源是引擎侧
+  // `hero_mo_guanyu.py` 的 `DUQIN_OPTION_TEXTS` / `XIONGBIAN_OPTION_TEMPLATES` /
+  // `ZHELIE_OPTION_TEMPLATES`（`{name}` 填公开名称，魔·关羽 = 「关羽」），
+  // `tests/test_web.py` 的 `test_the_mo_guanyu_option_labels_are_chinese_on_both_sides`
+  // 逐条对齐（改一边漏另一边 ⇒ 红）。
+  "duqin:lose_hp": "失去1点体力并获得1枚“凶”",
+  "duqin:discard": "弃置1张手牌",
+  "xiongbian:lose_hp": "失去1点体力，令关羽获得1枚“凶”",
+  "xiongbian:discard": "弃置1张牌并获得1枚“凶”",
+  "zhelie:1": "移去你的1枚“凶”，关羽回复1点体力。若你不是关羽，关羽获得1枚“凶”",
+  "zhelie:2": "关羽摸1张牌，然后令另一名角色获得1枚“凶”（若没有符合的角色，关羽摸1张牌）",
+  "zhelie:3": "关羽升级【武魔】。若已满级或没有【武魔】，你失去1点体力",
+  "zhelie:4": "你死亡",
 });
 
 /** 一次性二选一的**配对**：只在候选里出现了同一对的一员时，才把整对画出来。

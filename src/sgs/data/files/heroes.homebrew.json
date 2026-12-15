@@ -125,6 +125,41 @@
       "skills": []
     },
     {
+      "id": "mo_guanyu",
+      "name": "魔·关羽",
+      "true_name": "关羽",
+      "kingdom": "mo",
+      "gender": "male",
+      "hp": 4,
+      "hp_max": 6,
+      "version": "homebrew-mo",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "duqin",
+          "name": "毒侵",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "xianwei",
+          "name": "陷围",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "wumo",
+          "name": "武魔",
+          "skill_type": "NORMAL",
+          "level_min": 1,
+          "level_max": 4
+        },
+        {
+          "id": "xiongbian",
+          "name": "凶变",
+          "skill_type": "NORMAL"
+        }
+      ]
+    },
+    {
       "id": "feng_simayi",
       "name": "锋·司马懿",
       "true_name": "司马懿",

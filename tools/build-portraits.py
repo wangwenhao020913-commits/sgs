@@ -64,8 +64,30 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 
 
 def noise(text: str) -> str:
-    """目录名的噪音：``√`` 后缀与空白。"""
-    return re.sub(r"[√\s]", "", text)
+    """目录名的噪音：``√`` 后缀、空白与**间隔号**（``·``）。
+
+    mo-guanyu 票 01 / 素材接入（用户 2026-12-15）：素材盘目录叫 ``魔关羽``（无间隔号），
+    仓里的显示名是 ``魔·关羽`` —— 归一化去掉 ``·`` 后两边相等（A 档精确匹配）。
+    既有带 ``·`` 的目录（``锋·关羽√``）同口径，A 档照旧命中。
+    """
+    return re.sub(r"[√\s·]", "", text)
+
+
+def _pack_image(hero_dir: Path) -> Path | None:
+    """这个武将目录里的形象图：``形象.jpg`` 优先；再认 ``<目录名>.<扩展名>``。
+
+    第二种命名是素材盘里的另一写法（mo-guanyu 票 01：``魔关羽/魔关羽.png``；
+    锋·司马懿：``锋·司马懿√/锋·司马懿.jpg``）——目录名去角标 / 间隔号就是文件名本身。
+    """
+    image = hero_dir / "形象.jpg"
+    if image.is_file():
+        return image
+    name = noise(hero_dir.name)
+    for suffix in IMAGE_SUFFIXES:
+        candidate = hero_dir / f"{name}{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def load_heroes() -> list[dict]:
@@ -91,8 +113,8 @@ def build_pack_index(pack: Path) -> dict[str, Path]:
     for hero_dir in sorted(pack.glob("*/*")):
         if not hero_dir.is_dir():
             continue
-        image = hero_dir / "形象.jpg"
-        if image.is_file():
+        image = _pack_image(hero_dir)
+        if image is not None:
             index.setdefault(noise(hero_dir.name), image)
     if pack.is_dir():
         # 素材盘整个不在（`--pack` 指错 / 盘没挂）不是错误路径：**一张都不动**，
@@ -100,15 +122,20 @@ def build_pack_index(pack: Path) -> dict[str, Path]:
         for hero_dir in sorted(pack.iterdir()):
             if not hero_dir.is_dir():
                 continue
-            image = hero_dir / "形象.jpg"
-            if image.is_file():
+            image = _pack_image(hero_dir)
+            if image is not None:
                 index.setdefault(noise(hero_dir.name), image)
     return index
 
 
 def match(hero: dict, pack: dict[str, Path]) -> tuple[Path | None, str]:
-    """A+B+C 匹配；返回 ``(图路径, 规则)``（规则写进快照，供人核对）。"""
-    name = noise(hero["name"])
+    """A+B+C 匹配；返回 ``(图路径, 规则)``（规则写进快照，供人核对）。
+
+    ``noise`` 已去掉「·」，故 A/B 对「魔·关羽 ↔ 魔关羽」「锋·关羽 ↔ 锋·关羽」两种写法
+    都按精确名命中；C 仍是旧口径（带「·」时只取末段）。
+    """
+    raw = str(hero["name"])
+    name = noise(raw)
     if name in pack:
         return pack[name], "A"
     for suffix in SUFFIXES:
@@ -117,8 +144,8 @@ def match(hero: dict, pack: dict[str, Path]) -> tuple[Path | None, str]:
             if stripped in pack:
                 return pack[stripped], "B"
             break
-    if "·" in name:
-        tail = name.split("·")[-1]
+    if "·" in raw:
+        tail = noise(raw.split("·")[-1])
         if tail in pack:
             return pack[tail], "C"
     return None, "-"

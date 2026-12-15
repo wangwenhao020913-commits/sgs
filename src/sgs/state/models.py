@@ -89,11 +89,18 @@ class SkillSuppressionScope(str, Enum):
     「下个回合」取用户 2026-12-03 的裁定（读法 2 = 该角色**下一个回合的回合结束时**）：
     施加时若正处在**它自己的**回合里，则"下个回合"是其后的那一个 ⇒ 本次回合末必须先
     跳过（记录上的 :attr:`SkillSuppression.sticky` 就是这一格的簿记位）。
+
+    mo-guanyu 票 03 补上**直到一名其他角色实际死亡**那一档：
+    ``UNTIL_OTHER_DEATH`` = 鸷烈境期间"魔境拥有者的所有锁定技失效"（玩家 2026-12-15 签
+    A）。它**不**在回合末清（``_clear_turn_effects`` 跳过这一档），到期点 = 任意一名角色
+    确认死亡（含拥有者本人死亡时的通用清理）：引擎在死亡清区时清掉全部这一档的记录
+    （``Engine._expire_other_death_suppressions``）。濒死后获救不算死亡。
     """
 
     TURN = "turn"
     UNTIL_BLACK_DISCARD = "until_black_discard"
     UNTIL_OWN_TURN_END = "until_own_turn_end"
+    UNTIL_OTHER_DEATH = "until_other_death"
 
 
 class SkillSuppressionPredicate(str, Enum):
@@ -109,10 +116,16 @@ class SkillSuppressionPredicate(str, Enum):
     ``skill_id`` 既是**施加者**也是**被失效者**（技能让自己失效），故记录形状不增字段。
     它与"本回合已用位"不是一回事：已用位是**发动过一次**的簿记（任何读者都可以忘读），
     失效是**这条技能此刻不成立**（解析层结构事实）。
+
+    ``ALL_LOCKED``（mo-guanyu 票 03；用户 2026-12-15 签 A）= "魔境拥有者的**所有锁定技**
+    失效"（鸷烈境①）——与 ``ALL_NON_LOCKED`` 方向相反：只挡**锁定**的武将技能（含境内
+    后获的），非锁定的武魔、装备技能、标记自身效果都不受影响。它复用同一套来源过滤
+    （``catalog._skill_is_suppressed``），故"只封武将技能"那一半不另写一份。
     """
 
     ALL_NON_LOCKED = "all_non_locked"
     SELF = "self"
+    ALL_LOCKED = "all_locked"
 
 
 class SkillSuppression(_FrozenModel):
@@ -1036,6 +1049,19 @@ class Player(BaseModel):
     写入唯一入口 = :meth:`Engine.note_mou_wusheng_slash`（``USE_ON_USE`` 的钩子调；
     用户 2026-12-09 把它从 B5 挪到 B2「使用时」——【义绝】取消不掉"已经用出去"）；
     与 :attr:`mou_wusheng_target` 同一条清理点。**不发 delta**。
+    """
+    wumo_use_turn: int = 0
+    """魔·关羽【武魔】②的**本回合使用序号**所属的 :attr:`GameState.turn_seq`（mo-guanyu 票 01）。
+
+    与 :attr:`wumo_use_count` 成对：序号按**每个角色回合**重计，懒复位（回合序号变了就归零）。
+    写入点 = :func:`sgs.skills.hero_mo_guanyu._wumo_note_use`（``USE_ON_USE`` 的簿记段）；
+    **不发 delta**（与 ``mou_wusheng_*`` 同姿态：回放按同一串动作重建）。
+    """
+    wumo_use_count: int = 0
+    """本回合**已经以此法使用过几张【杀】**（【武魔】②的序号；每个角色回合从 0 重新数）。
+
+    **一级起记**：即使等级 1 也累计；只有"使用时已达二级"的第 2 张才在整次结算结束后摸 1
+    （用户 2026-12-15 签 Q4=A）。打出不计（本字段只由 ``USE_ON_USE`` 写）。
     """
     shejian_slash_card: int | None = None
     shejian_slash_targets: tuple[int, ...] = ()

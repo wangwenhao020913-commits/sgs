@@ -1949,7 +1949,7 @@ def _respond(
         extra_cards=_hand_like_sources(state, seat, ctx.zones),
     ):
         if ctx.mode is RespondMode.USE:
-            if check_count(state, seat, card):
+            if check_count(state, seat, card) and not ctx.count_exempt:
                 continue
             if ctx.use_targets:
                 # a 可达性（W5-02b）：forced_use_targets 只作"够不够得着固定 Bn"的判据，
@@ -1990,7 +1990,36 @@ def _respond(
                 pool = check_targets(
                     state, seat, card, distance_exempt=ctx.distance_exempt
                 )
-                combos = tuple((target,) for target in pool) if pool else ((),)
+                if ctx.mandatory:
+                    # mo-guanyu 票 03：强制使用窗口（鸷烈境②）**不造无目标杀**——按行为表的
+                    # 目标规则摊开真实组合；池空 = 这张牌没有候选（调用方随后跳过这一问）。
+                    rule = behavior_for(card).target_rule
+                    if (
+                        not rule.is_range
+                        and rule.count is TargetCount.RATED
+                        and rule.rated_targets == 0
+                    ):
+                        combos = ((),)
+                    else:
+                        low, high = rule.target_range(len(pool))
+                        if not pool or low <= 0 or high < low:
+                            combos = ()
+                        else:
+                            if rule.count is TargetCount.RATED and not rule.is_range:
+                                high = apply_modifiers(
+                                    ModifierPoint.TARGET_COUNT,
+                                    state,
+                                    ModifierContext(subject=seat, card=card),
+                                    high,
+                                )
+                            combos = target_combos(
+                                pool,
+                                low,
+                                high,
+                                ordered=behavior_for(card).preserve_target_order,
+                            )
+                else:
+                    combos = tuple((target,) for target in pool) if pool else ((),)
             combos = filter_target_sets(state, seat, card, combos)
             for combo in combos:
                 actions.append(UseCard(card=card, targets=combo, answers_seq=answers_seq))
@@ -2016,6 +2045,8 @@ def _respond(
                 respond_targets=tuple(ctx.use_targets),
                 respond_declared=ctx.declared,
                 respond_distance_exempt=ctx.distance_exempt,
+                respond_mandatory=ctx.mandatory,
+                respond_count_exempt=ctx.count_exempt,
             ),
             tuple(actions),
         )
@@ -2028,7 +2059,11 @@ def _respond(
                 isinstance(action, ActivateSkill) and action.skill_id in ctx.providers_used
             )
         ]
-    actions.append(Pass(answers_seq=answers_seq))
+    # mo-guanyu 票 03：强制使用窗口（陷围 / 鸷烈境②）没有"放弃整次使用"这条路——还有
+    # 可用候选时不给 ``Pass``；调用方在没有候选时根本不发这一问（不发死询问）。缺省
+    # ``mandatory=False`` ⇒ 既有所有窗口的候选与记录逐字节不变。
+    if not ctx.mandatory:
+        actions.append(Pass(answers_seq=answers_seq))
     return actions
 
 

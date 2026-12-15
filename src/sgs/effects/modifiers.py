@@ -388,6 +388,16 @@ class ModifierContext:
     :attr:`~sgs.state.RespondContext.distance_exempt` 同一个事实，转发给转化候选的
     `check_targets` / `forced_use_targets`。缺省 ``False`` ⇒ 既有转化候选逐字节不变。
     """
+    respond_count_exempt: bool = False
+    """这一次被迫使用**不计入次数上限**（mo-guanyu 票 01 追补「武魔三级追杀」）：与
+    :attr:`~sgs.state.RespondContext.count_exempt` 同一个事实，转发给转化候选的
+    ``check_count`` 门槛。缺省 ``False`` ⇒ 既有转化候选逐字节不变。
+    """
+    respond_mandatory: bool = False
+    """这一问**必须走成**（mo-guanyu 票 03）：与 :attr:`~sgs.state.RespondContext.mandatory`
+    同一个事实，转发给转化候选：自由目标时**不造无目标候选**，按行为表的目标规则摊开真实
+    组合。缺省 ``False`` ⇒ 既有转化候选逐字节不变。
+    """
     respond_declared: bool = False
     """这扇**收集式**窗口已经收到过一条声明（票 03）：赢家已定，提供者的产物不会进结算。
 

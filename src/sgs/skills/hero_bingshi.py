@@ -131,7 +131,13 @@ def _cuifeng_effect(host: Any, frame: Frame, answers: Any) -> Any:
         targets=(int(turn),),
         use_timing=Timing.TURN_END,
     )
-    return None
+    # **让出控制权**（用户 2026-12-15 报障：势赵云【摧锋】的【决斗】还在结算，魔·关羽
+    # 鸷烈境的强制用杀窗口就插进来）：本条是 `TURN_END` 钩子派发环里的一条候选——返回
+    # ``None`` 会让派发环以为"这条已经跑完"、在同一次派发里接着跑下一个候选（鸷烈境），
+    # 把它的 USE 帧压到【决斗】之上 ⇒ 场面上成了"先问鸷烈境、再回【决斗】"。返回 ``"stay"``
+    # 让引擎把这次派发挂起，等【决斗】整次使用结算完（USE / RESOLVE 帧出栈）后重入本效果
+    # （重入时 `_CUIFENG_STARTED` 直接收尾），下一个候选才轮得到。
+    return "stay"
 
 
 CUIFENG_FLOW = SkillFlow(name="cuifeng", steps=(), effect=_cuifeng_effect)

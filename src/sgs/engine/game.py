@@ -95,6 +95,7 @@ from sgs.resolution import (
 from sgs.skills import (
     CATALOG,
     MATCH_ACTOR_KEY,
+    conversion_voice_variant,
     MO_CHOULI_VOICE_ID,
     MO_YOUSIJING_VOICE_ID,
     MOVE_EVENT_KEY,
@@ -3083,6 +3084,10 @@ class Engine:
         # Ⅰ.d"將其所有武將牌置入武將牌堆"；shan-baozuoci 票 04）。没有化身牌的座位是零动作。
         self.clear_avatar_cards(seat)
         self._clear_dead_markers(frame, seat)
+        # mo-guanyu 票 03：一名角色**确认死亡** ⇒ 全部 ``UNTIL_OTHER_DEATH`` 失效记录到期
+        # （对在场者是"其他角色死亡"，对死者本人是"持有者死亡"的通用清理，结果相同）。
+        # 放在死亡清区同一钩子：濒死后获救根本不进死亡帧，故不会误撤鸷烈境。
+        self._expire_other_death_suppressions(frame)
         frame.data[_DEAD_CARDS_CLEARED] = True
 
     def reveal_dead_identity(self, frame: Frame) -> None:
@@ -5091,6 +5096,8 @@ class Engine:
         rejudge_offers: tuple[RejudgeOffer, ...] = (),
         skip_if_empty: bool = False,
         distance_exempt: bool = False,
+        mandatory: bool = False,
+        count_exempt: bool = False,
     ) -> RespondContext:
         """**一扇响应窗口的同一份载荷**：预筛口、预览与真询问共用这一个对象。
 
@@ -5132,6 +5139,12 @@ class Engine:
             # mou-jiangwei 票 02（F1）：这一次被迫使用**无视距离**（缺省 False ⇒ 既有窗口
             # 逐字节不变）。读者 = `_respond` 的候选生成与转化候选（同一条判据）。
             distance_exempt=distance_exempt,
+            # mo-guanyu 票 03：这一问**必须走成**（候选里没有 Pass；缺省 False ⇒ 既有窗口
+            # 逐字节不变）。只由陷围 / 鸷烈境②的强制用杀窗口置真。
+            mandatory=mandatory,
+            # mo-guanyu 票 01 追补：这一次被迫使用**不计次数上限**（武魔三级追杀；缺省
+            # False ⇒ 既有窗口逐字节不变）。与 distance_exempt 同姿态的候选生成载荷。
+            count_exempt=count_exempt,
             # feng-guanyu 票 04：承载帧上的"本次使用响应牌面收窄"（USE → RESOLVE 继承；
             # 缺键 ⇒ None = 不限）。改判窗口不读它（不是使用 / 打出）。
             response_suits=_response_suits_of(frame),
@@ -9682,7 +9695,11 @@ class Engine:
 
         ``predicate``（sp2-zhugeke 票 03）缺省 = ``ALL_NON_LOCKED``（"其所有非锁定技失效"，
         既有四条施加者的行为与记录**逐字节不变**）；``SELF`` = 牌面「此技能失效」：只挡
-        ``skill_id`` 这**一条**实例（自己让自己失效），不按锁定与否过滤。
+        ``skill_id`` 这**一条**实例（自己让自己失效），不按锁定与否过滤；``ALL_LOCKED``
+        （mo-guanyu 票 03）= 只挡**锁定**的武将技能（鸷烈境①，见
+        :class:`~sgs.state.SkillSuppressionPredicate`）。
+        ``scope=UNTIL_OTHER_DEATH`` 与 ``predicate=ALL_LOCKED`` 一起用于鸷烈境：跨回合保留，
+        任意角色确认死亡时由 :meth:`_expire_other_death_suppressions` 清掉。
 
         返回值 = 状态真的变了吗（同一 ``(skill_id, scope, predicate)`` 已在 ⇒ 不重复落）。
         """
@@ -9773,6 +9790,35 @@ class Engine:
                 if record.scope is not SkillSuppressionScope.UNTIL_BLACK_DISCARD:
                     continue
                 self.clear_suppression(int(player.seat), record.skill_id)
+
+    def _expire_other_death_suppressions(self, frame: Frame) -> None:
+        """一名角色确认死亡 ⇒ 清除全部 ``UNTIL_OTHER_DEATH`` 失效记录（mo-guanyu 票 03）。
+
+        这一档（鸷烈境①的"所有锁定技失效"）的到期点就是**任意角色的确认死亡**：对记录
+        所在的座位而言，死者要么是"其他角色"（正常到期），要么是它自己（通用清理）——
+        两种情形结论一致，故整批清除。濒死后被救回不会进入死亡帧，故不触发。
+
+        与 :meth:`clear_suppression` 同一条 delta 形状（``suppressed=False`` + 原
+        scope / predicate），可恢复事实在记录流里照旧看得见。逐记录移除而不是按
+        ``skill_id`` 调 ``clear_suppression``：同一技能可能同时挂着别的 scope，按 id
+        清会误删第一条。不发问、不压帧，无 ``"stay"`` 分支。
+        """
+        for player in self.state.players:
+            for record in tuple(player.suppressed_skills):
+                if record.scope is not SkillSuppressionScope.UNTIL_OTHER_DEATH:
+                    continue
+                player.suppressed_skills.remove(record)
+                self.emit_delta(
+                    SkillSuppressDelta(
+                        seat=player.seat,
+                        skill_id=record.skill_id,
+                        suppressed=False,
+                        scope=record.scope,
+                        predicate=record.predicate,
+                    ),
+                    frame_id=frame.frame_id,
+                    depth=self.stack.depth,
+                )
 
     def add_hand_card_prohibition(self, seat: int, source: str) -> bool:
         """给一个座位加一条"**不能使用或打出手牌**"的禁令，并记下**施加者**
@@ -10164,9 +10210,12 @@ class Engine:
         手牌上限加式（【清俭】/【集智】的 +X）。与【酒】/【裸衣】同一收尾点
         （:meth:`_turn_after_end`），故"本回合"的作用域不跨回合。
 
-        失效那一档有**三个作用域**，清理口径各不相同（shiji-yong-shenmachao 票 02）：
+        失效那一档有**四个作用域**，清理口径各不相同（shiji-yong-shenmachao 票 02 +
+        mo-guanyu 票 03）：
         ``TURN`` / ``UNTIL_BLACK_DISCARD`` 对所有座位清（"本回合"是上限）；
-        ``UNTIL_OWN_TURN_END`` 只对**正在结束回合的那个座位**清，其余座位原样留着。
+        ``UNTIL_OWN_TURN_END`` 只对**正在结束回合的那个座位**清，其余座位原样留着；
+        ``UNTIL_OTHER_DEATH`` 在这里**不清**（寿命跨回合，到期点 = 任意角色确认死亡，
+        见 :meth:`_expire_other_death_suppressions`）。
         """
         ending_seat = self.state.turn_seat
         for player in self.state.players:
@@ -10608,6 +10657,9 @@ class Engine:
                     seat=pending.actor,
                     skill_id=action.skill_id,
                     targets=getattr(resolved, "targets", ()),
+                    variant=conversion_voice_variant(
+                        self.state, pending.actor, action.skill_id
+                    ),
                 )
                 self._answer_to(resolved)
                 return
@@ -10623,6 +10675,9 @@ class Engine:
                         seat=pending.actor,
                         skill_id=skill_id,
                         targets=getattr(action, "targets", ()),
+                        variant=conversion_voice_variant(
+                            self.state, pending.actor, skill_id
+                        ),
                     )
                 self._answer_to(action)
                 return
