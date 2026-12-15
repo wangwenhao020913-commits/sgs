@@ -33,6 +33,8 @@ from sgs.engine import Engine, IllegalActionError
 from sgs.agents import TapePlayer, tape_from_journal
 from sgs.skills import blocked_true_names, resolve_instances
 from sgs.skills.catalog import mark_round_skill_used, round_skill_uses, skill_level
+from sgs.skills import RealmExitReason
+from sgs.skills.hero_mo_caozhi import MO_YOUSIJING
 from sgs.skills.hero_mo_guanyu import (
     DUQIN,
     MO_GUANYU,
@@ -42,7 +44,6 @@ from sgs.skills.hero_mo_guanyu import (
     XIONG_MARK,
     XIONG_SOURCE,
     WUMO,
-    ZHELIE_MARK,
 )
 from sgs.skills.virtual import pure_virtual_card, transformed_card
 from sgs.state import (
@@ -291,12 +292,18 @@ def _add_xiong(engine: Engine, holder: int, count: int = 1, *, owner: int | None
 
 
 def _in_realm(engine: Engine, owner: int) -> bool:
-    return any(
-        marker.name == ZHELIE_MARK
-        and marker.source_seat == owner
-        and marker.effect == MO_ZHELIE
-        for marker in engine.state.player(owner).markers
-    )
+    """这个座位此刻在不在鸷烈境（mo-realm 票 02：读**引擎魔境槽**，不再是标记）。"""
+    return engine.state.player(int(owner)).realm_id == MO_ZHELIE
+
+
+def _enter_zhelie(engine: Engine, owner: int) -> None:
+    """让这个座位进鸷烈境（**引擎唯一入境口**；进境副作用 = ① 的失效记录 + 播报）。
+
+    旧写法是"加 `鸷烈境` 标记 + 手落一条 `ALL_LOCKED` 失效"——标记与 `MO_ZHELIE` 的
+    MARKER 定义已随 mo-realm 票 02 删除，两件事现在都是引擎魔境槽 + `RealmDecl` 的进境
+    副作用。
+    """
+    engine.enter_realm(None, int(owner), MO_ZHELIE)
 
 
 def _active(engine: Engine, seat: int) -> set[str]:
@@ -532,12 +539,11 @@ def test_duqin_discard_enters_with_equipment() -> None:
     assert len(records) == 1 and records[0].predicate is SkillSuppressionPredicate.ALL_LOCKED, (
         "入境落一条 ALL_LOCKED / UNTIL_OTHER_DEATH 失效记录"
     )
-    realms = [
-        marker
-        for marker in engine.state.player(0).markers
-        if marker.name == ZHELIE_MARK
-    ]
-    assert len(realms) == 1, "进境一次（同一枚标记）"
+    assert engine.state.player(0).realm_id == MO_ZHELIE, "进境一次（引擎魔境槽上是鸷烈境）"
+    assert engine.state.player(0).realm_order > 0, "入境取了一个全局递增的入境序号"
+    assert not [
+        marker for marker in engine.state.player(0).markers if marker.name == "鸷烈境"
+    ], "鸷烈境不再是标记（mo-realm 票 02 去标记化）"
 
     # ② 只把最后一张装备牌当装备穿上：不算失去手牌 ⇒ 不入境（毒侵照收：手牌空 ⇒ 自动 ①）。
     engine = _guanyu_engine(hand=(armor,))
@@ -1163,21 +1169,7 @@ def test_chase_uses_targets_mark() -> None:
     # ④ 续杀是新刀：鸷烈境②的出刀被闪 → 追杀那一刀不再继承魔境的“给凶”。
     engine = _guanyu_engine(hand=(dodge_a, slash), hp=6, turn_seat=1)
     _level(engine, 3)
-    engine.add_marker(
-        None,
-        0,
-        name=ZHELIE_MARK,
-        source_seat=0,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-    )
-    engine.suppress_skills(
-        0,
-        MO_ZHELIE,
-        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
-        predicate=SkillSuppressionPredicate.ALL_LOCKED,
-    )
+    _enter_zhelie(engine, 0)
     engine.state.player(2).hand.append(seat2_dodge)
     _add_xiong(engine, 2, 2, owner=0)
     players = [_Script() for _ in range(4)]
@@ -1749,7 +1741,8 @@ def test_locked_only_and_isolation() -> None:
     assert {DUQIN, XIANWEI, XIONGBIAN} <= active, "退出鸷烈境后锁定技复原"
     assert "hero.jie_machao.mashu" in active
 
-    # ③ 与魔曹植同桌：幽思境（Player.in_realm）与鸷烈境互相独立。
+    # ③ 与魔曹植同桌（mo-realm 票 02 的新规则：**每座位一个魔境槽**，取代旧「两境互相
+    #    独立」的断言）：不同座位可以各持一种，彼此不干扰。
     engine = _engine(
         [
             SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6, hand=(dodge[1],)),
@@ -1765,18 +1758,26 @@ def test_locked_only_and_isolation() -> None:
     )
     _drive_all(engine, players)
     assert _in_realm(engine, 0)
-    assert engine.state.player(0).in_realm is False, "鸷烈境不借用幽思境的 in_realm 字段"
-    assert engine.state.player(1).in_realm is False, "魔曹植没有因为旁人入境而入境"
+    assert engine.state.player(0).realm_id == MO_ZHELIE, "鸷烈境占的是自己的魔境槽"
+    assert engine.state.player(1).realm_id is None, "魔曹植没有因为旁人入境而入境"
 
-    engine.state.player(1).in_realm = True
+    engine.enter_realm(None, 1, MO_YOUSIJING)
+    assert engine.state.player(1).realm_id == MO_YOUSIJING, "不同座位可以各持一种魔境"
+    assert _in_realm(engine, 0), "旁人入境不动鸷烈境"
     assert engine.set_flipped(None, 1, not engine.state.player(1).flipped) is True
-    assert engine.state.player(1).in_realm is False, "幽思境由拥有者自己的翻面退出"
+    assert engine.state.player(1).realm_id is None, "幽思境由拥有者自己的翻面退出"
     assert _in_realm(engine, 0), "魔曹植翻面不影响鸷烈境"
 
-    engine.state.player(1).in_realm = True
+    engine.enter_realm(None, 1, MO_YOUSIJING)
     _kill(engine, 3)
-    assert not _in_realm(engine, 0), "鸷烈境因别人死亡退出"
-    assert engine.state.player(1).in_realm is True, "幽思境不被旁人死亡清掉"
+    assert not _in_realm(engine, 0), "鸷烈境因别人确认死亡退出"
+    assert engine.state.player(1).realm_id == MO_YOUSIJING, "幽思境不被旁人死亡清掉"
+
+    # ④ 魔境随拥有者**死亡**清理（死亡清理那一档，与「别人死亡」不同）。
+    engine = _realm_engine(hand=())
+    _kill(engine, 0)
+    assert engine.state.player(0).realm_id is None, "拥有者本人死亡 ⇒ 魔境清理"
+    assert engine.state.player(0).realm_order == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1800,21 +1801,7 @@ def _realm_engine(
         ],
         turn_seat=turn_seat,
     )
-    engine.add_marker(
-        None,
-        0,
-        name=ZHELIE_MARK,
-        source_seat=0,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-    )
-    engine.suppress_skills(
-        0,
-        MO_ZHELIE,
-        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
-        predicate=SkillSuppressionPredicate.ALL_LOCKED,
-    )
+    _enter_zhelie(engine, 0)
     return engine
 
 
@@ -2415,8 +2402,7 @@ def test_resume_visibility_and_replay() -> None:
     assert _in_realm(engine, 0)
     run_queries(engine, players, _stop_at_play(1))
     assert engine.state.player(0).hp == 1, "续跑后只回 1 点（没有重复回血）"
-    realms = [m for m in engine.state.player(0).markers if m.effect == MO_ZHELIE]
-    assert len(realms) == 1, "只入境一次"
+    assert engine.state.player(0).realm_id == MO_ZHELIE, "只入境一次（引擎魔境槽）"
     assert engine.state.player(2).hand == [], "那张桃用掉了"
 
     # ⑤ 重放（磁带）与存读档一致。
@@ -2454,19 +2440,27 @@ def test_resume_visibility_and_replay() -> None:
 
 
 def test_zhelie_badge_shows_on_the_owner_seat_only() -> None:
-    """座位标签「鸷烈境」挂在拥有者座位上；退境即消失；不借幽思境的名称。"""
+    """魔境标签（mo-realm 票 02 的统一 `realm` 标签）挂在拥有者座位上；退境即消失。
+
+    旧断言查的是 `zhelie` / `in_realm` 两条**分开的** tag（一条靠标记实例、一条靠布尔）：
+    本票把它们合并成一条引擎魔境读口，带 `realm_id` 与入境序号（常驻层单槽的契约）。
+    """
     from sgs_web.projection import seat_hero_tags
 
     engine = _realm_engine(hand=())
     tags = {tag["tag"]: tag for tag in seat_hero_tags(engine.state, 0)}
-    assert tags["zhelie"]["label"] == "鸷烈境"
-    assert all(tag["tag"] != "in_realm" for tag in seat_hero_tags(engine.state, 0)), (
-        "鸷烈境不触发幽思境（in_realm）的名称"
+    assert tags["realm"]["label"] == "鸷烈境", "标签名 = 魔境的中文短名"
+    assert tags["realm"]["realm_id"] == MO_ZHELIE
+    assert tags["realm"]["realm_order"] == engine.state.player(0).realm_order > 0
+    assert not any(tag["tag"] == "in_realm" for tag in seat_hero_tags(engine.state, 0)), (
+        "旧 `in_realm` 布尔标签已删"
     )
-    assert not any(tag["tag"] == "zhelie" for tag in seat_hero_tags(engine.state, 1))
+    assert not any(tag["tag"] == "realm" for tag in seat_hero_tags(engine.state, 1)), (
+        "魔境标签只画在拥有者座位上"
+    )
 
     _kill(engine, 3)
-    assert not any(tag["tag"] == "zhelie" for tag in seat_hero_tags(engine.state, 0)), (
+    assert not any(tag["tag"] == "realm" for tag in seat_hero_tags(engine.state, 0)), (
         "退境后标签消失"
     )
 
@@ -2696,21 +2690,7 @@ def test_cuifeng_and_zhelie_resolve_one_at_a_time() -> None:
         ],
         turn_seat=3,
     )
-    engine.add_marker(
-        None,
-        1,
-        name=ZHELIE_MARK,
-        source_seat=1,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-    )
-    engine.suppress_skills(
-        1,
-        MO_ZHELIE,
-        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
-        predicate=SkillSuppressionPredicate.ALL_LOCKED,
-    )
+    _enter_zhelie(engine, 1)
     players = [_Script() for _ in range(4)]
     players[0].handlers["SKILL_ACTIVATION"] = lambda query: find_action(
         query,
@@ -2752,3 +2732,74 @@ def test_cuifeng_and_zhelie_resolve_one_at_a_time() -> None:
         (1, 0, 1),
     ], "伤害顺序也是先【摧锋】的【决斗】（0→3），再鸷烈境那一刀（1→0）"
     assert engine.state.player(0).hp == 3, "鸷烈境那刀打中座位 0（1 点伤害）"
+
+
+# ---------------------------------------------------------------------------
+# mo-realm 票 02：每座位一个魔境槽 · 后进替换先进 · 进退境副作用（Q1 A / Q17）
+# ---------------------------------------------------------------------------
+
+
+def test_one_realm_per_seat_and_a_new_realm_replaces_the_old() -> None:
+    """同座位后进**替换**先进：旧境按正常退境流程结束（①失效撤销 + ④清凶跑掉），再进新境。
+
+    这是 mo-realm 票 02 取代旧「两境互相独立」的那一半：一个座位同时只能有一种魔境，
+    替换走**同一个退境出口**（`Engine.leave_realm`，reason=REPLACED），各自只跑一次。
+    """
+    engine = _engine(
+        [
+            SeatSpec(hero=MO_GUANYU, hp=6, hp_max=6),
+            SeatSpec(hero="caocao"),
+            SeatSpec(hero="liubei"),
+            SeatSpec(hero="sunquan"),
+        ],
+        turn_seat=1,
+    )
+    _enter_zhelie(engine, 0)
+    _add_xiong(engine, 0, 1)
+    _add_xiong(engine, 2, 1, owner=0)
+    first_order = engine.state.player(0).realm_order
+    assert DUQIN not in _active(engine, 0), "①：拥有者的锁定技失效"
+
+    # 同一座位的另一种魔境入境 ⇒ 旧境（鸷烈境）按正常退境流程结束。
+    assert engine.enter_realm(None, 0, MO_YOUSIJING) is True
+
+    assert engine.state.player(0).realm_id == MO_YOUSIJING, "槽上只剩后进的那一种"
+    assert engine.state.player(0).realm_order > first_order, "后进的那一份取新的更大序号"
+    active = _active(engine, 0)
+    assert DUQIN in active, "旧境的①失效被撤销（退境副作用跑掉）"
+    assert MO_ZHELIE not in active, "旧境的 REALM 实例不在解析里"
+    assert MO_YOUSIJING in active, "新境的 REALM 实例在解析里"
+    assert _xiong(engine, 2, owner=0) == 0, "旧境的④：清其他座位同源「凶」"
+    assert _xiong(engine, 0) == 1, "④ 保留拥有者自己的「凶」"
+    assert [
+        item for item in engine.skill_activations if item.skill_id == "hero.mo_guanyu.zhelie_exit"
+    ], "旧境退境照旧播一句退境"
+
+    # 反向：新境（幽思境）本身没有进 / 退境副作用，被替换时只清槽。
+    assert engine.enter_realm(None, 0, MO_ZHELIE) is True
+    assert engine.state.player(0).realm_id == MO_ZHELIE
+    assert DUQIN not in _active(engine, 0), "新境的①重新落下"
+    assert MO_YOUSIJING not in _active(engine, 0), "幽思境的 REALM 实例随退境消失"
+
+
+def test_entering_the_same_realm_twice_is_idempotent() -> None:
+    """同 id 幂等：已经在同一种魔境里 ⇒ 不再取新号、不重播进境、不重落失效。"""
+    engine = _realm_engine(hand=())
+    before = engine.state.player(0).realm_order
+    activations = len(engine.skill_activations)
+    suppressions = len(engine.state.player(0).suppressed_skills)
+
+    assert engine.enter_realm(None, 0, MO_ZHELIE) is False
+    assert engine.state.player(0).realm_id == MO_ZHELIE
+    assert engine.state.player(0).realm_order == before, "幂等不动入境序号"
+    assert len(engine.skill_activations) == activations, "不重播进境"
+    assert len(engine.state.player(0).suppressed_skills) == suppressions
+
+
+def test_a_dead_seat_cannot_enter_a_realm() -> None:
+    """已阵亡的座位不获得魔境（与 `grant_skill` 同姿态的授予口门）。"""
+    engine = _realm_engine(hand=())
+    assert engine.leave_realm(None, 0, reason=RealmExitReason.REPLACED) is True
+    engine.state.player(0).alive = False
+    assert engine.enter_realm(None, 0, MO_ZHELIE) is False
+    assert engine.state.player(0).realm_id is None

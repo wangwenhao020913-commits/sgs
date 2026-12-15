@@ -309,3 +309,107 @@ def test_until_other_death_survives_turn_ends_and_expires_on_any_death() -> None
     engine2.state.player(1).hp = 0
     engine2.state.player(1).hp = 1
     assert "hero.machao.mashu" not in _active(engine2, 0), "濒死本身不是死亡"
+
+
+# ---------------------------------------------------------------------------
+# mo-realm 票 02：鸷烈境①改由**引擎魔境**进 / 退（失效记录 = 进境副作用）
+#
+# 旧写法是「加 `鸷烈境` 标记 + 手落一条 `ALL_LOCKED` / `UNTIL_OTHER_DEATH` 记录」，由标记的
+# 效果定义自己管进退。mo-realm 票 02 去标记化：魔境是引擎级状态（`Player.realm_id`），
+# ① 的失效由 `RealmDecl.enter` 落、`RealmDecl.exit` 撤；`REALM` 来源登记在
+# `_NEVER_SUPPRESSED_SOURCES`，故 ① 封不到鸷烈境自己的②③（用户 2026-12-15 裁定 Q16）。
+# ---------------------------------------------------------------------------
+
+
+def _guanyu_engine() -> Engine:
+    """魔·关羽（座位 0）在标准牌堆里的一局（本文件其它夹具是 basic_53，不含自制将）。"""
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hp=6, hero="mo_guanyu"),
+            SeatSpec(hp=4, hero=HERO),
+            SeatSpec(hp=4, hero=HERO),
+        ],
+        deck=deck_excluding(pack),
+        turn_seat=0,
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def _all_locked_records(engine: Engine, seat: int) -> list[SkillSuppression]:
+    return [
+        record
+        for record in engine.state.player(seat).suppressed_skills
+        if record.predicate is SkillSuppressionPredicate.ALL_LOCKED
+        and record.scope is SkillSuppressionScope.UNTIL_OTHER_DEATH
+    ]
+
+
+def test_the_zhelie_realm_lays_and_lifts_its_all_locked_suppression() -> None:
+    """入境落 ① 的失效、退境撤销；同 id 幂等；后获锁定技照挡；REALM 自身不被 ① 封。"""
+    from sgs.skills import RealmExitReason
+    from sgs.skills.hero_mo_guanyu import DUQIN, MO_ZHELIE, WUMO, XIANWEI, XIONGBIAN
+
+    engine = _guanyu_engine()
+    assert {DUQIN, XIANWEI, XIONGBIAN} <= _active(engine, 0), "正面对照：三条锁定技此刻可用"
+    assert MO_ZHELIE not in _active(engine, 0), "未入境 ⇒ 魔境效果不在解析里"
+
+    assert engine.enter_realm(None, 0, MO_ZHELIE) is True
+    assert engine.enter_realm(None, 0, MO_ZHELIE) is False, "同 id 幂等：不重复入境"
+    active = _active(engine, 0)
+    assert not {DUQIN, XIANWEI, XIONGBIAN} & active, "①：拥有者的所有锁定技失效"
+    assert WUMO in active, "非锁定武将技不受影响"
+    assert MO_ZHELIE in active, (
+        "REALM 来源在 _NEVER_SUPPRESSED_SOURCES 里 ⇒ ① 封不到鸷烈境自己的②③"
+    )
+    assert {DUQIN, XIANWEI, XIONGBIAN} <= _all(engine, 0), "失效 ≠ 失去"
+    records = _all_locked_records(engine, 0)
+    assert len(records) == 1 and records[0].skill_id == MO_ZHELIE
+
+    # 后获的锁定技也挡、非锁定获得技照常。
+    assert engine.grant_skill(0, "hero.jie_machao.mashu") is True
+    assert engine.grant_skill(0, "hero.jie_machao.tieqi") is True
+    assert "hero.jie_machao.mashu" not in _active(engine, 0), "后获的锁定技也失效"
+    assert "hero.jie_machao.tieqi" in _active(engine, 0), "后获的非锁定技不受影响"
+
+    # 并存的**别的**封锁：退境时不得误撤它（按 predicate / scope 精确撤，不按座位一刀切）。
+    engine.suppress_skills(0, WUMO, predicate=SkillSuppressionPredicate.SELF)
+    assert WUMO not in _active(engine, 0)
+
+    assert engine.leave_realm(None, 0, reason=RealmExitReason.REPLACED) is True
+    assert engine.leave_realm(None, 0, reason=RealmExitReason.REPLACED) is False, "再退一次零动作"
+    active = _active(engine, 0)
+    assert {DUQIN, XIANWEI, XIONGBIAN} <= active, "退境撤销 ① 的失效（锁定技复原）"
+    assert "hero.jie_machao.mashu" in active
+    assert _all_locked_records(engine, 0) == [], "① 的记录随退境撤掉"
+    assert [
+        record
+        for record in engine.state.player(0).suppressed_skills
+        if record.predicate is SkillSuppressionPredicate.SELF
+    ], "并存的 SELF 封锁不被误撤"
+    assert WUMO not in active, "SELF 封锁照旧挡住武魔"
+
+
+def test_any_confirmed_death_takes_the_zhelie_realm_out_through_the_engine() -> None:
+    """鸷烈境对**任何角色**的确认死亡退境（引擎魔境生命周期，不是同时机候选）。"""
+    from sgs.skills.hero_mo_guanyu import DUQIN, MO_ZHELIE
+
+    engine = _guanyu_engine()
+    engine.enter_realm(None, 0, MO_ZHELIE)
+    assert DUQIN not in _active(engine, 0)
+
+    _drive_death(engine, 1)
+
+    assert engine.state.player(1).alive is False
+    assert engine.state.player(0).realm_id is None, "别人确认死亡 ⇒ 魔境退出"
+    assert engine.state.player(0).realm_order == 0, "入境序随退境归零"
+    assert DUQIN in _active(engine, 0), "退境后锁定技复原"
+    assert _all_locked_records(engine, 0) == []
+
+    # 拥有者本人死亡：死亡清理那一档（同样走 leave_realm，各自只跑一次）。
+    engine.enter_realm(None, 0, MO_ZHELIE)
+    _drive_death(engine, 0)
+    assert engine.state.player(0).alive is False
+    assert engine.state.player(0).realm_id is None
+    assert _all_locked_records(engine, 0) == []

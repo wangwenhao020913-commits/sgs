@@ -97,7 +97,7 @@ from sgs.skills import (
     MATCH_ACTOR_KEY,
     conversion_voice_variant,
     MO_CHOULI_VOICE_ID,
-    MO_YOUSIJING_VOICE_ID,
+    MO_YOUSIJING,
     MOVE_EVENT_KEY,
     RUNNING_SKILL_KEY,
     SUSPENDED_SKILL_KEY,
@@ -108,6 +108,7 @@ from sgs.skills import (
     STATE_CHANGE_KEY,
     ACTIVATE_TRIGGER,
     ActivationCandidate,
+    RealmExitReason,
     MoveEvent,
     MoveOperation,
     MoveStep,
@@ -6807,7 +6808,9 @@ class Engine:
             seat=int(seat),
             skill_id=MO_CHOULI_VOICE_ID,
             ink=False,
-            variant="境内" if player.in_realm else None,
+            # 「境内」= **当前魔境是幽思境**（mo-realm 票 02：读引擎魔境槽，不再是 `in_realm`
+            # 布尔）。魔境 id 从技能侧取（引擎不写 `hero.` 字面量）。
+            variant="境内" if player.realm_id == MO_YOUSIJING else None,
         )
 
     def note_use_completed(self, frame: Frame) -> None:
@@ -8430,12 +8433,13 @@ class Engine:
         if player.flipped == flipped:
             return False
         player.flipped = flipped
-        if player.in_realm:
-            # 「幽思境」随**拥有者的下一次实际翻面**退出（mo-caozhi 票 01 / FW05；用户裁定的
-            # 「退出规则」）：翻回正面、跳过回合前的自动翻回同样算——判据就是"状态真的变了"
-            # （幂等写在前一行已经早退）。必须是**先退出、后派发**：STATE_FLIPPED 的钩子
-            # （【维清】①的摸牌）会让人当场入境，那一次入境不能被这一次翻面清掉。
-            player.in_realm = False
+        if player.realm_id is not None and self._realm_exits_on_flip(player.realm_id):
+            # 魔境随**拥有者的下一次实际翻面**退出（mo-realm 票 02：今天只有幽思境声明
+            # `exits_on_owner_flip`，Q1 / spec §2.1）：翻回正面、跳过回合前的自动翻回同样算
+            # ——判据就是"状态真的变了"（幂等写在前一行已经早退）。必须是**先退出、后派发**：
+            # STATE_FLIPPED 的钩子（【维清】①的摸牌）会让人当场入境，那一次入境不能被这一次
+            # 翻面清掉。
+            self.leave_realm(frame, seat, reason=RealmExitReason.FLIPPED)
         change = FlippedChangeDelta(seat=seat, flipped=flipped)
         self.emit_delta(
             change,
@@ -8444,6 +8448,95 @@ class Engine:
         )
         self._queue_state_event(frame, Timing.STATE_FLIPPED, change)
         return True
+
+    # -- 魔境的引擎状态与生命周期（mo-realm 票 02；用户 2026-12-15 裁定 Q1 / Q3 / Q17）----
+
+    def _realm_definition(self, realm_id: str | None) -> Any:
+        """魔境 id → 那条 ``carrier=REALM`` 的效果定义（没有这条定义 ⇒ ``None``）。"""
+        if realm_id is None:
+            return None
+        return CATALOG.get(realm_id)
+
+    def _realm_decl(self, realm_id: str | None) -> Any:
+        """魔境 id → 它的 :class:`~sgs.skills.catalog.RealmDecl`（没有声明 ⇒ ``None``）。"""
+        definition = self._realm_definition(realm_id)
+        return getattr(definition, "realm", None) if definition is not None else None
+
+    def _realm_exits_on_flip(self, realm_id: str | None) -> bool:
+        """这条魔境是不是**随拥有者实际翻面**退出（今天只有幽思境声明它）。"""
+        decl = self._realm_decl(realm_id)
+        return bool(decl is not None and decl.exits_on_owner_flip)
+
+    def enter_realm(self, frame: Frame | None, seat: int, realm_id: str) -> bool:
+        """让 ``seat`` 进入魔境 ``realm_id``（魔境的**唯一入境口**；mo-realm 票 02）。
+
+        - **同 id 幂等**：已经在同一种魔境里 ⇒ ``False``、零副作用（重复触发不会重播进境）；
+        - **后进替换先进**（Q1 A / Q17）：旧境先按**正常退境流程**结束（跑旧境的退境效果），
+          再落新 id；一个座位同时只有一种魔境；
+        - 新境取一个**全局递增**的入境序号（:attr:`GameState.realm_seq`），写进
+          :attr:`Player.realm_order`；
+        - 落槽之后立刻跑那条定义的进境副作用（``RealmDecl.enter``：鸷烈境的
+          ``suppress_skills``，Q16 = 进 / 退境副作用、不进同时机队列）。
+
+        已阵亡者不能入境（与 :meth:`grant_skill` 同姿态）。返回 ``True`` = 真的进了境。
+        """
+        player = self.state.player(seat)
+        if not player.alive:
+            return False
+        if player.realm_id == realm_id:
+            return False
+        if player.realm_id is not None:
+            self.leave_realm(frame, seat, reason=RealmExitReason.REPLACED)
+        self.state.realm_seq += 1
+        player.realm_id = realm_id
+        player.realm_order = self.state.realm_seq
+        decl = self._realm_decl(realm_id)
+        if decl is not None and decl.enter is not None:
+            decl.enter(self, frame, int(seat))
+        return True
+
+    def leave_realm(
+        self, frame: Frame | None, seat: int, *, reason: RealmExitReason
+    ) -> bool:
+        """``seat`` 退出它当前的魔境（魔境的**唯一退境口**；mo-realm 票 02）。
+
+        替换、拥有者死亡、其他角色确认死亡、拥有者实际翻面**都走这一个出口**，各自只跑
+        一次：先清槽（清掉 id、入境序归 0），再跑那条定义的退境副作用（``RealmDecl.exit``
+        ——鸷烈境的 ``clear_suppression`` + 清其他座位同源"凶" + 播报退境）。不在任何魔境
+        里 ⇒ ``False``、零副作用（同一个点被重入也只会跑一次）。``reason`` 见
+        :class:`~sgs.skills.RealmExitReason`（退境副作用据此分档，比如拥有者本人死亡不播报）。
+        """
+        player = self.state.player(seat)
+        realm_id = player.realm_id
+        if realm_id is None:
+            return False
+        player.realm_id = None
+        player.realm_order = 0
+        decl = self._realm_decl(realm_id)
+        if decl is not None and decl.exit is not None:
+            decl.exit(self, frame, int(seat), reason)
+        return True
+
+    def exit_realms_on_death(self, frame: Frame, target: int) -> None:
+        """一名角色**确认死亡** ⇒ 魔境的死亡退境（mo-realm 票 02 / Q16；与 ``DEATH_BEFORE_START`` 同一时点）。
+
+        - 死者**本人**的魔境：死亡清理（``OWNER_DEATH``，对所有魔境成立）；
+        - **其他**角色的魔境：只有声明了 ``exits_on_other_death`` 的那一种退出（今天只有
+          鸷烈境：任意其他角色确认死亡即退境），按座位序逐个走 :meth:`leave_realm`。
+
+        濒死后被救回不进死亡段 ⇒ 这里不会被调用（"濒死不退境"照旧）。不作裁定、不提问
+        （进 / 退境副作用不是同时机候选，Q16）。
+        """
+        for player in tuple(self.state.players):
+            if player.realm_id is None:
+                continue
+            seat = int(player.seat)
+            if seat == int(target):
+                self.leave_realm(frame, seat, reason=RealmExitReason.OWNER_DEATH)
+                continue
+            decl = self._realm_decl(player.realm_id)
+            if decl is not None and decl.exits_on_other_death:
+                self.leave_realm(frame, seat, reason=RealmExitReason.OTHER_DEATH)
 
     # -- 状态位写入口的事件派发（chenqun-guyong 票 03：STATE_FLIPPED / STATE_CHAINED）----
 
@@ -12515,88 +12608,11 @@ class Engine:
         # （``_turn_is_over`` 直接拨到 ``_turn_after_end``）从没进过本方法，位保持假，死亡入口
         # 照旧补发那唯一一条。
         self._turn_data["turn_end_emitted"] = True
-        # 「幽思境」的回合末收益（mo-caozhi 票 01 / FW05；用户裁定 E1–E8）：排在 TURN_END
-        # 钩子**之前**——它是"这个回合结束时"的引擎效果，不是某条技能的发动。
-        # 幂等：`_turn_end` 会因钩子提问原地重入，第二次不能再取一遍。
-        self._realm_turn_end()
+        # 「幽思境」的回合末收益**不再是这里的直接调用**（mo-realm 票 02 / Q4）：它是一条
+        # ``REALM`` 效果（``hero.mo_caozhi.yousijing``）的强制 ``TURN_END`` 钩子，与同座位
+        # 的武将技能落同一张面、按座位环逐个成候选（E1–E8 的判据住在技能侧）。今天
+        # ``_dispatch_phase_body`` 在这里就是唯一入口。
         return self._dispatch_phase_body(Timing.TURN_END, "turn_end_body")
-
-    def _realm_turn_end(self) -> None:
-        """「幽思境」每回合末的收益（E1–E8）：逐拥有者取牌，每人开始时**重查**局面。
-
-        判据全部落在本回合的引擎事实上（:attr:`GameState.turn_discard_log` +
-        当前区域）：
-
-        - **首段**（E1/E3/E4）：此刻仍在弃牌堆里、本回合**最后一次**入弃原因不是"使用"的
-          **普通锦囊**（延时锦囊无论何时入弃都排除）；
-        - **奖励**（E5–E7）：首段**实际得到**的牌里有♣ ⇒ 额外一张**任意**锦囊
-          （普通 + 延时），先牌堆、没有才查弃牌堆；看的是实际到手的那批，不是历史记录；
-        - **多人**（E8）：按座位序逐个处理，每人重新算——前人已取走的牌不会分给后人。
-
-        取牌走 :meth:`move_in_frame`（``PUT``；帧外 ⇒ 钩子挂起由 ``_move_pending`` 接管），
-        故整批搬完才继续下一位。空批静默（F4 的首段一半）。
-        """
-        if self._turn_data.get("realm_paid"):
-            return
-        self._turn_data["realm_paid"] = True
-        state = self.state
-        for player in state.players:
-            if not player.in_realm or not player.alive:
-                continue
-            batch = self._realm_first_batch()
-            if not batch:
-                continue
-            self.move_in_frame(
-                None,
-                state.refs(tuple(batch)),
-                to_zone=ZoneRef(Zone.HAND, int(player.seat)),
-                reason=MoveReason.PUT,
-                owner=int(player.seat),
-                actor=int(player.seat),
-            )
-            # 「幽思境」的收益真的发生 ⇒ 播一句随机台词（用户 2026-12-13：与入境同一组素材
-            # `voice/幽思境/`，纯语音、不出墨字）。空批已在上面早退 ⇒ 这一句只在**真捞回牌**
-            # 时响一次（奖励那张不另响）。
-            self.note_skill_activation(
-                seat=int(player.seat), skill_id=MO_YOUSIJING_VOICE_ID, ink=False
-            )
-            if any(state.card(card_id).suit == "club" for card_id in batch):
-                self._realm_bonus_card(int(player.seat))
-
-    def _realm_first_batch(self) -> list[int]:
-        """首段候选：弃牌堆里**本回合非因使用入弃**的普通锦囊（按弃牌堆序）。"""
-        state = self.state
-        batch: list[int] = []
-        for card_id in state.discard:
-            if state.last_discard_cause(card_id) in (None, "use"):
-                continue
-            card = state.card(card_id)
-            if card_category(state.pack_id, card.type) is not Category.TRICK:
-                continue
-            if behavior_for(card).is_delayed:
-                continue
-            batch.append(int(card_id))
-        return batch
-
-    def _realm_bonus_card(self, seat: int) -> None:
-        """奖励那一张：任意锦囊，先牌堆随机、没有才查弃牌堆（E5/E6）。
-
-        走 FW02 的统一请求（``zones=(DECK, DISCARD)``、``count=1``）：两堆都没有时发一条
-        私有反馈（F1，只给幽思境的主人看），与七个技能调用点是同一条通道。
-        """
-        names = tuple(
-            dict.fromkeys(
-                card.name
-                for card in self.state.cards
-                if card_category(self.state.pack_id, card.type) is Category.TRICK
-            )
-        )
-        if not names:
-            return
-        self.request_named_cards(
-            None,
-            NamedCardRequest(names=names, to_seat=seat),
-        )
 
     def _turn_after_end(self) -> str | None:
         # 回合彻底走完（含"回合内阵亡 ⇒ 跳过整段、直接落到本步"的路径）：

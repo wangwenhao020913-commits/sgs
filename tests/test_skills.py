@@ -1993,6 +1993,15 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         if definition.carrier is CarrierKind.NPC
     }
 
+    # mo-realm 票 02 起多出**第七类**：魔境效果（`carrier = CarrierKind.REALM`，两条：
+    # 鸷烈境 / 幽思境）。魔境是**引擎级状态**（`Player.realm_id`），不是任何武将牌上的
+    # 技能，故同样单列一档；七分区仍然覆盖整张 `CATALOG`。
+    realms = {
+        skill_id
+        for skill_id, definition in CATALOG.items()
+        if definition.carrier is CarrierKind.REALM
+    }
+
     assert equipment == {f"equip.{card_type}" for card_type in EQUIPMENT_CARD_TYPE_IDS}
     assert not equipment & heroes, "两类载体的技能 id 前缀各一套，不相交"
     assert not markers & (equipment | heroes), "标记效果定义与技能两半不相交"
@@ -2001,7 +2010,12 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     assert not npc_skills & (equipment | heroes | markers | card_tags | relics), (
         "NPC 技能定义与其余五半不相交"
     )
-    assert set(CATALOG) == equipment | heroes | markers | card_tags | relics | npc_skills
+    assert not realms & (equipment | heroes | markers | card_tags | relics | npc_skills), (
+        "魔境效果定义与其余六半不相交"
+    )
+    assert set(CATALOG) == (
+        equipment | heroes | markers | card_tags | relics | npc_skills | realms
+    )
     assert markers == {
         "hero.shen_ganning.jieying_mark",
         # yijiang-2011-xusheng-chunhua 票 01：徐盛 / 界徐盛【破军】的**归还段**——当前回合
@@ -2019,12 +2033,18 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         # 来源的下个回合开始时清扫。界面归属：标记 chip（`players[].markers`，与「营」同格），
         # 不是技能按钮，故不进任何武将的技能面。
         "hero.mou_jiangwei.beifa",
-        # mo-guanyu 票 03 / 04：魔·关羽的「鸷烈境」标记自身效果（入 / 退境挂标记、境内②③
-        # 与④退境清凶）；界面归属 = 座位标签「鸷烈境」（BADGE_PROVIDERS 按本效果 id 登记）。
-        "hero.mo_guanyu.zhelie",
+        # mo-guanyu 票 03 / 04 的「鸷烈境」**已移出本清单**（mo-realm 票 02 去标记化：魔境
+        # 是引擎级状态，效果改走 `carrier = REALM`，见下面 `realms` 分区）。
     }, (
         "标记自身效果的定义（「营」/【破军】的归还段）；新增一条要同时想清楚它在界面上的归属"
     )
+    assert realms == {
+        # mo-guanyu 票 03 / 04 + mo-realm 票 02：魔·关羽的「鸷烈境」（进 / 退境副作用 + ②③
+        # 的 `TURN_END` 一个强制候选；界面归属 = 座位上的魔境标签）。
+        "hero.mo_guanyu.zhelie",
+        # mo-realm 票 02：魔曹植的「幽思境」（回合末收益是 `TURN_END` 的强制候选）。
+        "hero.mo_caozhi.yousijing",
+    }, "两条魔境效果的定义（REALM 载体）：鸷烈境 / 幽思境"
     assert card_tags == {"hero.feng_yujin.dingluan_mark"}, (
         "唯一一条牌标签自身效果的定义（「【定乱】牌」）"
     )

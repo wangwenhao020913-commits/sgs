@@ -537,7 +537,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # jie-shan-batch 票 04：界左慈两条（化身 / 新生）⇒ 408 → 410（武将技 368 → 370）。
     # mo-guanyu 票 01 / 03：魔·关羽四条技能 + 鸷烈境标记效果定义 ⇒ 410 → 415
     # （武将技 370 → 374；装备 22 不变）。
-    assert len(CATALOG) == 415
+    # mo-realm 票 02：魔曹植「幽思境」的**魔境效果定义**（`carrier = REALM`，不在武将那半）
+    # ⇒ 415 → 416；装备 22 / 武将技 374 都不变（鸷烈境同时从 MARKER 改载体为 REALM）。
+    assert len(CATALOG) == 416
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
     assert len(heroes) == 374
 
@@ -2658,18 +2660,30 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         )
         return state
     if skill_id == "hero.mo_guanyu.zhelie":
-        from sgs.skills.hero_mo_guanyu import MO_ZHELIE, ZHELIE_MARK
+        # mo-realm 票 02：鸷烈境的判据是**引擎魔境槽**（旧标记已删）⇒ 探针把 ME 摆进鸷烈境。
+        from sgs.skills.hero_mo_guanyu import MO_ZHELIE
 
         state = _probe_state()
-        state.player(ME).markers = (
-            Marker(
-                name=ZHELIE_MARK,
-                source_seat=ME,
-                source_skill_id=MO_ZHELIE,
-                count=1,
-                effect=MO_ZHELIE,
-            ),
+        state.player(ME).realm_id = MO_ZHELIE
+        state.player(ME).realm_order = 1
+        return state
+    if skill_id == "hero.mo_caozhi.yousijing":
+        # mo-realm 票 02：幽思境的回合末收益是 REALM 效果的一条强制钩子；条件是"此刻真有
+        # 牌可取"（空批静默）⇒ 探针把 ME 摆进幽思境，并在弃牌堆放一张**非因使用入弃**的
+        # 普通锦囊（`turn_discard_log` 写 cause）。
+        from sgs.data import Category, card_category
+        from sgs.skills.hero_mo_caozhi import MO_YOUSIJING
+
+        state = _probe_state()
+        state.player(ME).realm_id = MO_YOUSIJING
+        state.player(ME).realm_order = 1
+        trick = next(
+            card_id
+            for card_id, card in enumerate(state.cards)
+            if card_category(PACK.pack_id, card.type) is Category.TRICK
         )
+        state.discard = [trick]
+        state.note_discard_cause((trick,), "other")
         return state
     if skill_id == "hero.caiwenji_sp.moshi":
         # sp3-caiwenji 票 01：正面对照要 ME 真持有 SP蔡文姬（记录位段写进实例）、手里有牌、
@@ -4727,7 +4741,6 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         ),
         "hero.mo_guanyu.zhelie": (
             _HookFrame(),
-            _HookFrame(target=OTHER),
             _HookFrame(
                 kind=FrameKind.DAMAGE,
                 amount=1,
@@ -4738,6 +4751,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
                 ),
             ),
         ),
+        # mo-realm 票 02：「幽思境」的回合末收益（`carrier=REALM`，页面上不进武将面）。
+        # 条件 = 拥有者活着 ∧ 此刻真有牌可取（空批静默）。
+        "hero.mo_caozhi.yousijing": (_HookFrame(),),
     }
 
 
@@ -5893,6 +5909,9 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.mo_guanyu.wumo": "转化技",
     "hero.mo_guanyu.xiongbian": "锁定技",
     "hero.mo_guanyu.zhelie": "多轮技能",
+    # mo-realm 票 02：「幽思境」的**魔境效果定义**（`carrier=REALM`：一条强制 `TURN_END`
+    # 钩子、无流水线）⇒ 与鸷烈境 / 整肃标记同一格「多轮技能」。
+    "hero.mo_caozhi.yousijing": "多轮技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -6046,7 +6065,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # 与【谋溃】同格）⇒ 33 → 34。
     # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写 MOVE_AFTER 钩子）⇒ 36 → 38。
     # mo-guanyu 票 01 / 03：鸷烈境标记自身效果 ⇒ 38 → 39。
-    "多轮技能": 39,
+    # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM、手写强制钩子）⇒ 39 → 40。
+    "多轮技能": 40,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -6360,8 +6380,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402（形态表按 CATALOG 逐条覆盖）；
     # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408；
     # 票 04：界左慈两条 ⇒ 408 → 410；mo-guanyu 票 01 / 03：魔·关羽四条 + 鸷烈境标记效果
-    # 定义 ⇒ 410 → 415。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 415
+    # 定义 ⇒ 410 → 415；mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM）⇒ 415 → 416。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 416
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6491,7 +6511,8 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # jie-huo-pangde 票 01：界庞德移动版【鞬出】（逐目标手写钩子、无流水线）⇒ 33 → 34。
     # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写钩子、无流水线）⇒ 38。
     # mo-guanyu 票 01 / 03：鸷烈境标记效果（`carrier=MARKER` 的手写钩子）⇒ 38 → 39。
-    assert len(multi_round) == 39
+    # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（`carrier=REALM` 的手写钩子）⇒ 39 → 40。
+    assert len(multi_round) == 40
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -6726,8 +6747,8 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 其中新增的两条落在 164 → 166（另两处随本批其它票调整）。
     # jie-shan-batch 票 01：界蔡文姬【断肠】（锁定技、无流水线）在步骤语言外 ⇒ 外 169 → 170。
     # mo-guanyu 票 01 / 03：魔·关羽三条锁定 + 武魔转化 + 鸷烈境标记效果在步骤语言外
-    # ⇒ 外 170 → 175。
-    assert len(outside) == 175
+    # ⇒ 外 170 → 175。mo-realm 票 02：幽思境魔境效果（无流水线）⇒ 外 175 → 176。
+    assert len(outside) == 176
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

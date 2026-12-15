@@ -67,14 +67,15 @@ def test_the_realm_ends_on_the_owners_next_real_flip() -> None:
     engine.inject_chouli()
     state = engine.state
     player = state.player(0)
-    player.in_realm = True
+    _enter_yousijing(engine, 0)
 
     assert engine.set_flipped(None, 0, player.flipped) is False, "同一朝向的写不是事件"
-    assert player.in_realm is True, "没翻成面就不退境"
+    assert _in_yousijing(engine, 0), "没翻成面就不退境"
 
     changed = engine.set_flipped(None, 0, not player.flipped)
     assert changed is True
-    assert player.in_realm is False, "拥有者下一次实际翻面即退境"
+    assert not _in_yousijing(engine, 0), "拥有者下一次实际翻面即退境"
+    assert player.realm_order == 0, "入境序随退境归零"
 
 
 def test_the_club_exemption_reaches_both_distance_and_count_checks() -> None:
@@ -139,14 +140,16 @@ def test_the_four_seat_badges_come_from_engine_facts() -> None:
     state.note_weiqing_record(state.player(1).uid, tricks[1].card_id)
     # ② 式微：进度 3/7（位段写入口就是技能自己用的那一个）。
     _shiwei_set_progress(state, 0, 3)
-    # ③ 幽思境 + ④ ♣豁免：两个座位级事实。
-    state.player(0).in_realm = True
+    # ③ 幽思境 + ④ ♣豁免：两个座位级事实（幽思境走引擎魔境槽）。
+    _enter_yousijing(engine, 0)
     state.player(0).club_use_exempt = True
 
     tags = _seat_tags(engine, 0)
     assert tags["weiqing"]["label"] == "维清：2"
     assert tags["shiwei"]["label"] == "式微：3/7"
-    assert tags["in_realm"]["label"] == "幽思境"
+    assert tags["realm"]["label"] == "幽思境", "魔境统一标签（mo-realm 票 02）"
+    assert tags["realm"]["realm_id"] == MO_YOUSIJING
+    assert tags["realm"]["realm_order"] == 1, "入境序 = 引擎全局序的第一个"
     assert tags["weiqing_club"]["label"] == "维清：♣无限"
 
 
@@ -178,10 +181,10 @@ def test_the_shiwei_progress_is_kept_while_in_the_realm() -> None:
 
     engine = _engine(HEROES_WITH)
     _shiwei_set_progress(engine.state, 0, 5)
-    engine.state.player(0).in_realm = True
+    _enter_yousijing(engine, 0)
     tags = _seat_tags(engine, 0)
     assert tags["shiwei"]["label"] == "式微：5/7"
-    assert tags["in_realm"]["label"] == "幽思境"
+    assert tags["realm"]["label"] == "幽思境"
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +195,7 @@ def test_the_shiwei_progress_is_kept_while_in_the_realm() -> None:
 # ---------------------------------------------------------------------------
 
 from sgs.effects import behavior_for  # noqa: E402
-from sgs.skills import dispatch_timing  # noqa: E402
+from sgs.skills import MO_YOUSIJING, RealmExitReason, dispatch_timing  # noqa: E402
 from sgs.skills.active import _phase_flags  # noqa: E402
 from sgs.skills.hero_mo_caozhi import _shiwei_progress  # noqa: E402
 
@@ -257,6 +260,28 @@ def _fire(engine: Engine, timing, frame=None, *, kind=None, **data):
         frame = Frame(kind=kind, data=dict(data))
     dispatch_timing(engine, frame, timing)
     return frame
+
+
+def _enter_yousijing(engine: Engine, *seats: int) -> None:
+    """让这些座位进「幽思境」（**引擎唯一入境口** `Engine.enter_realm`；mo-realm 票 02）。
+
+    旧的 ``Player.in_realm = True`` 直写已删：魔境是引擎级状态（`Player.realm_id` +
+    入境序号），测试摆局面也走同一个写入口。
+    """
+    for seat in seats:
+        engine.enter_realm(None, int(seat), MO_YOUSIJING)
+
+
+def _in_yousijing(engine: Engine, seat: int = 0) -> bool:
+    """这个座位此刻在不在「幽思境」里（读**引擎魔境槽**，不是 `in_realm` 布尔）。"""
+    return engine.state.player(int(seat)).realm_id == MO_YOUSIJING
+
+
+def _fire_realm_turn_end(engine: Engine, *, turn_seat: int = 0) -> None:
+    """派发一次 ``TURN_END``（「幽思境」的回合末收益是这条时机上的一个强制候选，Q4）。"""
+    from sgs.timing import Timing
+
+    _fire(engine, Timing.TURN_END, source=int(turn_seat))
 
 
 # --- 维清 T01–T03 ----------------------------------------------------------
@@ -367,7 +392,7 @@ def test_t06_shiwei_counts_gained_clubs_by_card_and_enters_the_realm_at_seven() 
             actor=0,
         )
     progress = _shiwei_progress(state, 0)
-    assert progress == 6 and state.player(0).in_realm is False, f"六张：{progress}"
+    assert progress == 6 and not _in_yousijing(engine, 0), f"六张：{progress}"
 
     engine.move_in_frame(
         None,
@@ -377,7 +402,7 @@ def test_t06_shiwei_counts_gained_clubs_by_card_and_enters_the_realm_at_seven() 
         owner=0,
         actor=0,
     )
-    assert state.player(0).in_realm is True, "第七张♣ ⇒ 入境"
+    assert _in_yousijing(engine, 0), "第七张♣ ⇒ 入境（引擎魔境槽）"
     assert _shiwei_progress(state, 0) == 0, "入境时清零"
 
 
@@ -388,7 +413,7 @@ def test_t07_shiwei_does_not_count_while_in_the_realm_and_is_not_diluted_by_othe
     heart = _id_of_suit("heart", 1)[0]
     engine = _table(deck=tuple(_clubs(9)) + (heart,))
     state = engine.state
-    state.player(0).in_realm = True
+    _enter_yousijing(engine, 0)
     engine.move_in_frame(
         None,
         (state.card(_clubs(9)[0]),),
@@ -399,7 +424,7 @@ def test_t07_shiwei_does_not_count_while_in_the_realm_and_is_not_diluted_by_othe
     )
     assert _shiwei_progress(state, 0) == 0, "境内一律不累计"
 
-    state.player(0).in_realm = False
+    engine.leave_realm(None, 0, reason=RealmExitReason.FLIPPED)
     engine.move_in_frame(
         None,
         (state.card(heart),),
@@ -421,7 +446,7 @@ def _realm_engine(*, discard, causes: dict[int, str], deck=(), realm_seats=(0,),
     for card_id, cause in causes.items():
         state.note_discard_cause((card_id,), cause)
     for seat in realm_seats:
-        state.player(seat).in_realm = True
+        engine.enter_realm(None, int(seat), MO_YOUSIJING)
     return engine
 
 
@@ -436,7 +461,7 @@ def test_t17_the_realm_takes_normal_tricks_that_entered_the_discard_not_by_a_use
         discard=discard,
         causes={plain: "other", delayed: "other", used: "use", basic: "other"},
     )
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     hand = engine.state.player(0).hand
     assert hand == [plain], f"只有那张普通锦囊进手牌：{hand}"
 
@@ -460,7 +485,7 @@ def test_t18_the_bonus_card_comes_only_when_the_first_batch_contains_a_club() ->
         causes={club_trick: "other"},
         deck=tuple(bonus_source[:3]),
     )
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     hand = engine.state.player(0).hand
     assert hand[0] == club_trick, "首段那张先到手"
     assert len(hand) == 2, f"♣首段 ⇒ 额外一张锦囊：{hand}"
@@ -477,14 +502,14 @@ def test_t18b_no_bonus_card_without_a_club_in_the_first_batch() -> None:
     engine = _realm_engine(
         discard=(plain,), causes={plain: "other"}, deck=tuple(_plain_tricks()[:3])
     )
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     assert engine.state.player(0).hand == [plain], "没有♣ ⇒ 只有首段那一张"
 
 
 def test_t19_an_empty_batch_is_silent() -> None:
     """T19（F4 的前半）：弃牌堆里没有符合条件的牌 ⇒ 什么都不取、也不发提示。"""
     engine = _realm_engine(discard=(), causes={}, deck=tuple(_clubs(2)))
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     assert engine.state.player(0).hand == []
     assert engine.card_notices == (), "空批静默（不打扰玩家）"
 
@@ -503,7 +528,7 @@ def test_t20_the_bonus_falls_back_to_the_discard_pile_and_reports_when_both_are_
     engine = _realm_engine(
         discard=(club_trick, spare), causes={club_trick: "other", spare: "other"}
     )
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     assert engine.state.player(0).hand == [club_trick, spare], (
         "牌堆空 ⇒ 奖励从弃牌堆补（任意锦囊，含延时）"
     )
@@ -511,7 +536,7 @@ def test_t20_the_bonus_falls_back_to_the_discard_pile_and_reports_when_both_are_
 
     # 两堆都没有别的锦囊 ⇒ 首段那张拿走之后请求失败，恰好一条提示。
     engine = _realm_engine(discard=(club_trick,), causes={club_trick: "other"})
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     assert len(engine.card_notices) == 1, "两堆都没有 ⇒ 一条私有提示"
     assert engine.card_notices[0].seat == 0
     assert (engine.card_notices[0].wanted, engine.card_notices[0].taken) == (1, 0)
@@ -525,9 +550,81 @@ def test_t21_every_realm_owner_is_processed_in_seat_order() -> None:
         causes={plain[0]: "other", plain[1]: "other"},
         realm_seats=(0, 1),
     )
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     assert engine.state.player(0).hand, "座位 0 先取"
     assert engine.state.player(0).hand[0] in plain
+
+
+def test_t21b_every_realm_owner_takes_its_own_share_in_seat_order() -> None:
+    """T21（E8 / mo-realm 票 02）：多人各持一种魔境 ⇒ 按座位环逐个成候选、各自重新算。"""
+    plain = _plain_tricks()[:2]
+    engine = _realm_engine(
+        discard=tuple(plain),
+        causes={plain[0]: "other", plain[1]: "other"},
+        realm_seats=(0, 1),
+    )
+    _fire_realm_turn_end(engine)
+    assert engine.state.player(0).hand == list(plain), "座位 0 先取（首段 = 全部符合的牌）"
+    assert engine.state.player(1).hand == [], "座位 1 重查局面：前人取走的不给后人"
+    assert engine.state.discard == [], "收益真的把牌搬走了"
+
+    # 只有座位 1 在境内 ⇒ 按座位环轮到它时照样成候选、取到同一批牌。
+    lonely = _realm_engine(
+        discard=tuple(plain),
+        causes={plain[0]: "other", plain[1]: "other"},
+        realm_seats=(1,),
+    )
+    _fire_realm_turn_end(lonely)
+    assert lonely.state.player(1).hand == list(plain)
+    assert lonely.state.player(0).hand == [], "不在境内的人没有候选"
+
+
+def test_the_realm_reward_is_a_forced_turn_end_candidate_after_the_migration() -> None:
+    """mo-realm 票 02 / Q4：回合末收益从 `_turn_end` 的**直接调用**搬进同时机队列。
+
+    旧形状是引擎在派发 ``TURN_END`` 之前先跑一遍 `_realm_turn_end`（必先跑）；新形状是一条
+    ``REALM`` 效果的**强制** ``TURN_END`` 钩子 —— 与同座位的武将技能的候选同面（Q12：
+    一个候选里跑完 E1–E8）。
+    """
+    from sgs.skills import CATALOG
+    from sgs.timing import Timing
+
+    definition = CATALOG[MO_YOUSIJING]
+    assert definition.carrier.value == "REALM", "魔境效果是 REALM 载体"
+    hooks = [hook for hook in definition.hooks if hook.timing is Timing.TURN_END]
+    assert len(hooks) == 1 and hooks[0].forced is True, "TURN_END 上恰一个强制候选"
+
+    plain = _plain_tricks()[0]
+    engine = _realm_engine(discard=(plain,), causes={plain: "other"})
+    assert not hasattr(engine, "_realm_turn_end"), "引擎里的直接调用已删（不再「必先跑」）"
+    assert engine.state.player(0).hand == [], "没派发 TURN_END 之前一个牌都不取"
+    _fire_realm_turn_end(engine)
+    assert engine.state.player(0).hand == [plain], "派发 TURN_END ⇒ 候选跑、收益到手"
+
+
+def test_the_realm_reward_is_paid_once_per_owner_on_reentry() -> None:
+    """幂等位按 owner / 候选记在**帧私有**：同帧重入（挂起续跑）不重搬、不重播。"""
+    from sgs.resolution import Frame
+    from sgs.skills import CATALOG
+    from sgs.skills.catalog import MATCH_OWNER_KEY
+    from sgs.state import FrameKind
+    from sgs.timing import Timing
+
+    hook = next(
+        hook
+        for hook in CATALOG[MO_YOUSIJING].hooks
+        if hook.timing is Timing.TURN_END
+    )
+    plain = _plain_tricks()[0]
+    engine = _realm_engine(discard=(plain,), causes={plain: "other"})
+    frame = Frame(kind=FrameKind.USE, data={"source": 0, MATCH_OWNER_KEY: 0})
+
+    hook.handler(engine, frame)
+    hook.handler(engine, frame)  # 挂起续跑：同一个动作帧从头重入
+
+    assert engine.state.player(0).hand == [plain], "同帧重入不重付"
+    tail = [(item.skill_id, item.ink) for item in engine.skill_activations]
+    assert tail == [("hero.mo_caozhi.yousijing", False)], f"台词也只响一次：{tail}"
 
 
 def _first_of_category(category: str) -> int:
@@ -1006,7 +1103,7 @@ def test_t07b_shiwei_announces_every_real_increase_and_the_entry_line_is_realm_f
     for index in range(1, 6):
         _gain(index)
     assert _shiwei_progress(state, 0) == 6
-    assert state.player(0).in_realm is False
+    assert not _in_yousijing(engine, 0)
     count_before = len(engine.skill_activations)
     assert [item.skill_id for item in engine.skill_activations[1:count_before]] == [
         "hero.mo_caozhi.shiwei"
@@ -1014,7 +1111,7 @@ def test_t07b_shiwei_announces_every_real_increase_and_the_entry_line_is_realm_f
 
     # 第七张：入境 ⇒ 式微（境内分组）+ 幽思境（只出声，不出墨字）
     _gain(6)
-    assert state.player(0).in_realm is True
+    assert _in_yousijing(engine, 0), "第七张♣ ⇒ 进引擎魔境槽"
     tail = [
         (item.skill_id, item.ink, item.variant)
         for item in engine.skill_activations[count_before:]
@@ -1115,7 +1212,7 @@ def test_the_realm_turn_end_plays_a_realm_line_when_it_really_takes_cards() -> N
     plain = _plain_tricks()[0]
 
     engine = _realm_engine(discard=(plain,), causes={plain: "other"})
-    engine._realm_turn_end()
+    _fire_realm_turn_end(engine)
     assert engine.state.player(0).hand == [plain]
     tail = [(item.skill_id, item.ink) for item in engine.skill_activations]
     assert tail == [("hero.mo_caozhi.yousijing", False)], (
@@ -1123,5 +1220,5 @@ def test_the_realm_turn_end_plays_a_realm_line_when_it_really_takes_cards() -> N
     )
 
     empty = _realm_engine(discard=(), causes={})
-    empty._realm_turn_end()
+    _fire_realm_turn_end(empty)
     assert empty.skill_activations == (), "空批静默（没有可捞的牌就不出声）"

@@ -92,6 +92,14 @@ class CarrierKind(str, Enum):
     它真正被"谁拥有"是座位级事实（``Player.relics``），不是武将牌上的技能清单。
     这一档同时是价值表语义门的判据名（``sgs.data.values._RELIC_CARRIER`` 按名字比）。
 
+    ``REALM``（mo-realm 票 02）= **魔境效果**：``Player.realm_id`` 指向的那条效果声明（魔境
+    状态与生命周期归引擎，见 :meth:`~sgs.engine.Engine.enter_realm` /
+    :meth:`~sgs.engine.Engine.leave_realm`）。实例由 :func:`~sgs.skills.resolve_instances`
+    读**引擎魔境状态**产出（``SkillSourceKind.REALM``），``owner`` = 该魔境的**拥有者**。
+    它与 ``MARKER`` / ``CARD_TAG`` / ``RELIC`` 同一姿态单列一档——魔境效果不是任何武将牌上
+    的技能（今天两条：``hero.mo_guanyu.zhelie`` 鸷烈境 / ``hero.mo_caozhi.yousijing``
+    幽思境），故不进武将面、也不进装备区。
+
     ``NPC``（M7 票 27）= **只授敌方座位的技能**：四条 ``npc.*`` 是敌人模板的"武将牌技能"
     （模板 ``initial_skills`` / ``random{pool,count}`` 经 ``PveConfig.grants`` 写进 enemy 座位
     的 ``Player.granted_skills``，``SkillSourceKind.GRANTED``）。它**不属于任何武将牌、也不
@@ -107,6 +115,7 @@ class CarrierKind(str, Enum):
     CARD_TAG = "CARD_TAG"
     RELIC = "RELIC"
     NPC = "NPC"
+    REALM = "REALM"
 
 
 class PriorityClass(IntEnum):
@@ -169,6 +178,9 @@ _CARRIER_PRIORITY: dict[CarrierKind, PriorityClass] = {
     # 在敌方座位上是同一件事），行为上不该与武将技分先后。载体只标记"不属于玩家成长面"，
     # 不是一条新的排序档；单开一档会让"敌人的两条锁定段"莫名分进两个子队列。
     CarrierKind.NPC: PriorityClass.HERO,
+    # mo-realm 票 02：魔境效果**复用武将档**——它是挂在拥有者座位上的引擎效果（魔境状态住在
+    # `Player.realm_id`），不是一条新的排序档；修饰器链 / 解析序与武将技能同面。
+    CarrierKind.REALM: PriorityClass.HERO,
 }
 
 
@@ -190,6 +202,9 @@ _CARRIER_ACTIVATION_TIER: dict[CarrierKind, PriorityClass] = {
     CarrierKind.RELIC: PriorityClass.HERO,
     # NPC 与优先级档同一姿态：敌人的"自己那套技能"就是武将档。
     CarrierKind.NPC: PriorityClass.HERO,
+    # mo-realm 票 02：**魔境效果（REALM）落武将档**（Q3 / Q4；01 已把映射结构留好）——
+    # 魔境的回合末收益与鸷烈境②③因此与同座位的武将技能落同一张面、顺序归玩家。
+    CarrierKind.REALM: PriorityClass.HERO,
 }
 
 

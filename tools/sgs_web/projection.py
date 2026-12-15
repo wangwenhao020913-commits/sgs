@@ -51,6 +51,7 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    MO_YOUSIJING,
     MO_ZHELIE,
     MO_WEIQING,
     MO_SHIWEI,
@@ -2585,15 +2586,23 @@ def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# 术语标签的悬停解释（skill-detail-ux 票 04 / spec §2.2 术语表 v1、§2.4 显示口径）
+# 座位标签「魔境」（mo-realm 票 02：**一处**引擎魔境读口）
 #
-# `hero_tags` 里「幽思境」/「鸷烈境」这两个**术语标签**的 `description` 取
-# `descriptions.json` 的 `terms` 段（`display_term_description`：缺条目显式兜底、基础文案
-# 裁「本仓」注记），**不手抄进投影**——前端 `seat-view.js:fillHeroTags` 只给带 `description`
-# 的标签挂主题浮层宿主，没有它这两个标签就悬停到空白。
+# 旧口径有两条互相独立的标签：「幽思境」读 `Player.in_realm` 布尔（ANY_SEAT 档）、
+# 「鸷烈境」挂 `hero.mo_guanyu.zhelie` 的 MARKER 实例（SELF 档）。mo-realm 票 02 起魔境是
+# **引擎级状态**（`Player.realm_id` + `realm_order`）：一个座位同时只有一种魔境，两个读数口
+# 合成**一条统一标签** `{tag: "realm", label: 魔境名, description: 术语解释, realm_id,
+# realm_order}`——带 id 与入境序号，给常驻层的全局单槽挑"最近仍在生效"的那一份（前端票 05）。
 #
-# **模块级预计算**：`("player", "hero_tags")` 是 `cadence="step"` 的显示事实（每步每座位
-# 采一次），解释是常量，不在采样里重进术语表 / 正则裁切。
+# **落座位档 = `SELF`**：标签登记表按**魔境效果 id** 登记（`hero.mo_guanyu.zhelie` /
+# `hero.mo_caozhi.yousijing`，两条都是 `carrier=REALM`），`SELF` 的实例闸 = 那个座位的
+# 魔境槽上真是这一种（`resolve_instances` 按 `Player.realm_id` 产出）⇒ 两种魔境**互斥地**
+# 画在拥有者座位上，谁都不靠布尔 / 标记实例。`description` 取 `descriptions.json` 的
+# `terms`（按魔境名查），**不手抄进投影**——前端 `seat-view.js:fillHeroTags` 只给带
+# `description` 的标签挂主题浮层宿主。
+#
+# **术语解释缓存**：`("player", "hero_tags")` 是 `cadence="step"` 的显示事实（每步每座位采
+# 一次），名字只有两个 ⇒ 按名字缓存成模块级常量，采样里不重进术语表 / 正则裁切。
 #
 # **刻意读法（票 04）**：取的是**基础**术语表，不叠加 `session.skill_text_overlay`（票 02
 # 的运行时编辑）：overlay 要进 `BADGE_PROVIDERS` 的构造器签名（三十多个只有
@@ -2602,32 +2611,46 @@ def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
 # 武将块标签的悬停仍给基础文案。整肃任务标签自带 `Marker.description`，不在这条通道里。
 # ---------------------------------------------------------------------------
 
-_ZHELIE_TERM: Final[str] = "鸷烈境"
-"""术语标签「鸷烈境」的名字（spec §2.2 术语表 v1；与 `descriptions.json` 的 `terms` 键同字）。"""
+_REALM_TAG: Final[str] = "realm"
+"""魔境标签的 `tag`（mo-realm 票 02：`in_realm` / `zhelie` 两条旧 tag 合并成这一条）。"""
 
-_ZHELIE_DESCRIPTION: Final[str] = display_term_description(_ZHELIE_TERM)
-"""「鸷烈境」的术语解释（悬停文案，模块级预计算；读法与 overlay 口径见上一段）。"""
-
-_MO_REALM_TERM: Final[str] = "幽思境"
-"""术语标签「幽思境」的名字（spec §2.2 术语表 v1；与 `descriptions.json` 的 `terms` 键同字）。"""
-
-_MO_REALM_DESCRIPTION: Final[str] = display_term_description(_MO_REALM_TERM)
-"""「幽思境」的术语解释（悬停文案，模块级预计算；读法与 overlay 口径见上一段）。"""
+_REALM_TERM_DESCRIPTIONS: dict[str, str] = {}
+"""魔境名 → 术语解释（按名字缓存；与 :data:`_REALM_TAG` 同一处读口）。"""
 
 
-def _zhelie_badge(state: Any, seat: int) -> dict[str, Any] | None:
-    """魔·关羽「鸷烈境」的座位标签（mo-guanyu 票 03 / 04；用户 2026-12-15 签）。
+def _realm_term_description(name: str) -> str:
+    """魔境名 ⇒ 术语表里那条悬停解释（基础术语表，读法见上一段；缺条目走显式兜底）。"""
+    cached = _REALM_TERM_DESCRIPTIONS.get(name)
+    if cached is None:
+        cached = display_term_description(name)
+        _REALM_TERM_DESCRIPTIONS[name] = cached
+    return cached
 
-    标签挂在**拥有者**的座位上；`BADGE_PROVIDERS` 的 `SELF` 实例闸由
-    `resolve_instances` 的 `MARKER` 实例兜住（标记在 ⇒ 标签在；退境 / 阵亡 ⇒ 实例不在 ⇒
-    不画）。**不读 `Player.in_realm`**（那是幽思境）。
 
-    载荷 = ``{"tag", "label", "description"}``：`description` 是术语表「鸷烈境」那条解释
-    （spec §2.4「术语标签按术语表」⇒ 武将块标签悬停走主题浮层），模块级预计算见
-    :data:`_ZHELIE_DESCRIPTION`。
+def _realm_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """「魔境」的座位标签（mo-realm 票 02；**幽思境 / 鸷烈境共用的唯一构造器**）。
+
+    判据 = 引擎魔境槽 :attr:`Player.realm_id`（不再是 `in_realm` 布尔、也不再是标记实例）。
+    登记在 `BADGE_PROVIDERS` 的两条魔境效果 id 下、`SELF` 档：实例闸由
+    `resolve_instances` 的 `REALM` 实例兜住（槽上是这一种魔境才有它那条实例）。
+
+    载荷 = ``{"tag": "realm", "label": 魔境名, "description": 术语解释, "realm_id":
+    魔境效果 id, "realm_order": 入境序号}``。`realm_id` / `realm_order` 是**常驻层选"最近
+    仍在生效"的那一份**所需的契约（全局单槽，用户裁定 Q2 A）；今天只有幽思境有画面，切换
+    逻辑在前端票 05。
     """
-    del state, seat
-    return {"tag": "zhelie", "label": _ZHELIE_TERM, "description": _ZHELIE_DESCRIPTION}
+    player = state.player(int(seat))
+    realm_id = getattr(player, "realm_id", None)
+    if not realm_id:
+        return None
+    label = _skill_display_name(state, str(realm_id)) or str(realm_id)
+    return {
+        "tag": _REALM_TAG,
+        "label": label,
+        "description": _realm_term_description(label),
+        "realm_id": str(realm_id),
+        "realm_order": int(getattr(player, "realm_order", 0) or 0),
+    }
 
 
 def _mou_yijue_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -2823,22 +2846,6 @@ def _mo_shiwei_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "shiwei", "label": f"式微：{int(progress)}/{_MO_SHIWEI_THRESHOLD}"}
 
 
-def _mo_realm_badge(state: Any, seat: int) -> dict[str, Any] | None:
-    """「幽思境」状态标签（mo-caozhi 票 01 / FW05）：``Player.in_realm`` 为真时画。
-
-    ``ANY_SEAT`` 而不是 ``SELF``：幽思境是**角色独立状态**（用户裁定 B7 / §2.5），不随
-    【式微】的失去 / 失效而消失（真实翻面才退境）⇒ 判据只能读引擎侧那一格，不能挂在技能
-    实例上。与【雄乱】/【断肠】同姿态（"画不画由构造器读引擎既有读口决定"）。
-
-    载荷 = ``{"tag", "label", "description"}``：`description` 是术语表「幽思境」那条解释
-    （spec §2.4「术语标签按术语表」；skill-detail-ux 票 04 补的口），模块级预计算见
-    :data:`_MO_REALM_DESCRIPTION`。
-    """
-    if not state.player(int(seat)).in_realm:
-        return None
-    return {"tag": "in_realm", "label": _MO_REALM_TERM, "description": _MO_REALM_DESCRIPTION}
-
-
 def _mo_weiqing_club_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """【维清】②后半的「维清：♣无限」（mo-caozhi 票 01 / FW04）。
 
@@ -2928,9 +2935,13 @@ BADGE_PROVIDERS: Mapping[
         # 窗口 1 点名要组件）：「义绝：N」（N = 整局已记录的人数），悬浮列出这些名字。
         # 判据 = 技能侧的 `yijue_recorded_seats`（整局位段，public 读口）；N = 0 不画。
         MOU_YIJUE: ((BadgeScope.SELF, _mou_yijue_badge),),
-        # mo-guanyu 票 03 / 04：「鸷烈境」是拥有者座位上的常驻状态（标记自身效果定义
-        # `hero.mo_guanyu.zhelie` 声明了 `badge`）；`SELF` 实例闸兜住标记的在 / 不在。
-        MO_ZHELIE: ((BadgeScope.SELF, _zhelie_badge),),
+        # mo-guanyu 票 03 / 04 + mo-realm 票 02：「鸷烈境」是拥有者座位上的常驻状态。
+        # 判据不再是标记实例：魔境效果定义 `hero.mo_guanyu.zhelie`（`carrier=REALM`）的
+        # 实例由引擎魔境槽产出 ⇒ `SELF` 实例闸 = "这个座位的魔境是鸷烈境"。
+        MO_ZHELIE: ((BadgeScope.SELF, _realm_badge),),
+        # mo-realm 票 02：「幽思境」同一个构造器（一处引擎魔境读口，两条登记）。
+        # 旧写法是挂在【式微】上的 `ANY_SEAT` + 读 `Player.in_realm` 布尔，已删。
+        MO_YOUSIJING: ((BadgeScope.SELF, _realm_badge),),
         # 兵势篇-势包·势钟会【挟志】（bingshi-shi-zhonghui 票 10 / Q18）：自己座位上的
         # 「挟志：出杀次数 +N」（N = 累计永久加成；N=0 不画）。手牌上限那半由既有的通用
         # 派生量「手牌上限永久+N」画一次，**不重复登记**。判据 = 技能侧的
@@ -2994,10 +3005,7 @@ BADGE_PROVIDERS: Mapping[
             (BadgeScope.SELF, _mo_weiqing_badge),
             (BadgeScope.SELF, _mo_weiqing_club_badge),
         ),
-        MO_SHIWEI: (
-            (BadgeScope.SELF, _mo_shiwei_badge),
-            (BadgeScope.ANY_SEAT, _mo_realm_badge),
-        ),
+        MO_SHIWEI: ((BadgeScope.SELF, _mo_shiwei_badge),),
     }
 )
 """skill id → ``(落座位档, 数据构造器)``（唯一登记处；skill-display 票 01）。
@@ -3379,12 +3387,15 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
         if instance.source.kind in (
             SkillSourceKind.MARKER,
             SkillSourceKind.CARD_TAG,
+            SkillSourceKind.REALM,
         ):
             # **标记自身效果**不是技能（lei-shenganning 票 01）：它由 ``Marker.effect`` 指向
             # 一条效果定义，持有者并没有"学会"任何东西——列进按钮区就会出现一个
             # 点不动的幻影技能（名字还只能是短 id）。效果本身照常生效（实例由
             # ``resolve_instances`` 产出，钩子 / 修饰器读它），这里只把它挡在**技能清单**
             # 这一面之外。``seat_skill_display`` 走的是武将面 / 装备区，本来就看不到它。
+            # **魔境效果**（mo-realm 票 02，同一条姿态）：魔境是引擎级状态、不是武将牌上的
+            # 技能 ⇒ 不列进按钮区（今天靠 `SELF` 的魔境标签显示）。
             continue
         cross_seat = instance.owner != seat
         definition = instance.definition
@@ -6302,12 +6313,16 @@ _REALM_FLAVOURED_SKILLS: Final[frozenset[str]] = frozenset(
 
 
 def _realm_variant_of(state: Any, seat: Any) -> str | None:
-    """这个座位**此刻**在不在「幽思境」里（在 ⇒ 台词走 ``境内`` 分组；否则 ``None``）。"""
+    """这个座位**此刻**在不在「幽思境」里（在 ⇒ 台词走 ``境内`` 分组；否则 ``None``）。
+
+    判据读**引擎魔境槽**（:attr:`Player.realm_id`，mo-realm 票 02）：魔境是引擎级状态，
+    `in_realm` 布尔已删。
+    """
     players = getattr(state, "players", ()) if state is not None else ()
     if not players or seat is None:
         return None
     try:
-        return "境内" if state.player(int(seat)).in_realm else None
+        return "境内" if state.player(int(seat)).realm_id == MO_YOUSIJING else None
     except (AttributeError, IndexError, TypeError, ValueError):
         return None
 

@@ -13,7 +13,9 @@
 
 - 首张记录 :attr:`GameState.weiqing_records`（引擎在 ``RESOLVE_AFTER_END`` 之前写，
   见 :meth:`~sgs.engine.Engine.note_use_completed`）——技能失效 / 失去 / 尚未拥有时照常记。
-- 幽思境 :attr:`Player.in_realm`（引擎持有，真实翻面时退境，见 ``Engine.set_flipped``）。
+- 幽思境 :attr:`Player.realm_id`（**引擎魔境槽**，mo-realm 票 02；真实翻面时退境，见
+  ``Engine.set_flipped`` / ``Engine.leave_realm``）。它的效果定义住本模块的
+  :func:`_yousijing_def`（``carrier=REALM``），回合末收益是它的强制 ``TURN_END`` 钩子。
 - 本回合♣豁免 :attr:`Player.club_use_exempt`（回合末清，失去技能不撤销）。
 
 故本模块只做"读事实 + 发询问 + 搬牌"，四种标签 / 状态条由接入层投影。
@@ -50,21 +52,24 @@ from .active import (
     _skill_key,
     register_activation,
 )
-from .catalog import MATCH_OWNER_KEY, BadgeKind, Hook, SkillDef
+from .catalog import MATCH_OWNER_KEY, BadgeKind, Hook, SkillDef, RealmDecl
 from .flow import PickCards, SkillFlow, run_flow
 from .move_after import gained_cards, move_event
 
 __all__ = [
     "MO_CAOZHI",
     "MO_CHOULI_VOICE_ID",
+    "MO_YOUSIJING",
     "MO_YOUSIJING_VOICE_ID",
     "MO_CAOZHI_SKILL_DEFS",
     "MO_SHIWEI",
     "MO_SHULI",
     "MO_WEIQING",
     "SHIWEI_CLUBS_KEY",
+    "in_yousijing",
     "mo_caozhi_skill_definitions",
     "mo_shiwei_progress",
+    "yousijing_first_batch",
 ]
 
 MO_CAOZHI = "mo_caozhi"
@@ -126,7 +131,23 @@ _WEIQING_FLIP_ANSWER_KEY = "weiqing_flip_answer"
 _WEIQING_FLIPPED_KEY = "weiqing_flipped"
 """帧私有：翻面 + 豁免那一段已经结算过（重入不重复 toggle）。"""
 
-MO_YOUSIJING_VOICE_ID = "hero.mo_caozhi.yousijing"
+MO_YOUSIJING = hero_skill_id(MO_CAOZHI, "yousijing")
+"""「幽思境」的**魔境效果** id（mo-realm 票 02：`carrier=CarrierKind.REALM` 的引擎效果定义）。
+
+它同时是**魔境 id**（`Player.realm_id` 那一格的值）：魔境 id 与效果 id 沿用同一条
+（用户 2026-12-15 裁定 Q16）。今天它是魔境状态的唯一载体 ⇒ 魔境在不在 = 这个 id 在这条
+座位的 `Player.realm_id` 上（不再是 `in_realm` 布尔、也不再是标记）。
+"""
+
+MO_YOUSIJING_VOICE_ID = MO_YOUSIJING
+"""「幽思境」的**纯语音**通道 id（与魔境效果同一条 id）。
+
+入境与回合末收益的公告走 ``note_skill_activation(..., ink=False)``（只出声、不出墨字）：
+接入层把它映射成中文名「幽思境」（``projection._VOICE_ONLY_SKILL_NAMES``），前端按中文名
+查 ``voice/幽思境/``。今天这条 id 同时是 `CATALOG` 里的一条 REALM 效果定义（mo-realm
+票 02），两处共用一个字符串是刻意的——**魔境、它的效果、它的台词是同一条事实**。
+"""
+
 MO_CHOULI_VOICE_ID = "hero.mo_caozhi.chouli"
 """【愁醴】的**纯语音**通道 id（mo-caozhi 票 01 / §3.4）：魔曹植本人使用它时的专属台词。
 
@@ -145,13 +166,21 @@ MO_CHOULI_VOICE_ID = "hero.mo_caozhi.chouli"
 """
 
 
+def in_yousijing(state: GameState, seat: int) -> bool:
+    """这个座位此刻在不在「幽思境」里（**引擎魔境槽**的唯一读口；mo-realm 票 02）。
+
+    判据 = :attr:`Player.realm_id` 是幽思境。旧 `Player.in_realm` 布尔已删（只留一套事实）。
+    """
+    return state.player(int(seat)).realm_id == MO_YOUSIJING
+
+
 def _realm_variant(state: GameState, seat: int) -> str | None:
     """台词分组（mo-caozhi 票 01 §4.4 的"取样时点"）：在「幽思境」里 ⇒ ``境内``。
 
     素材把同一技能的台词按状态分两层：``voice/<技能>/`` = 入境前，``voice/<技能>/境内/``
     = 入境时及境内（用户裁定 §0 G）。**在发动那一刻取**，不按客户端当前座位状态重读。
     """
-    return "境内" if state.player(int(seat)).in_realm else None
+    return "境内" if in_yousijing(state, int(seat)) else None
 
 
 def _announce(
@@ -473,7 +502,7 @@ def _shiwei_condition(host: Any, frame: Frame) -> bool:
         # 别人的获得记账"的自校——机械审计 `test_every_conditional_hook_goes_false_when_
         # the_owner_is_someone_else` 正是这么探的）。
         return False
-    return not host.state.player(int(owner)).in_realm
+    return not in_yousijing(host.state, int(owner))
 
 
 def _shiwei_gain(host: Any, frame: Frame) -> Any:
@@ -493,9 +522,12 @@ def _shiwei_gain(host: Any, frame: Frame) -> Any:
     total = _shiwei_progress(state, owner) + gained
     if total >= _SHIWEI_THRESHOLD:
         _shiwei_set_progress(state, owner, 0)
-        state.player(owner).in_realm = True
+        # 入境走**引擎唯一入境口**（mo-realm 票 02；Q3）：落魔境槽 + 取入境序号，并跑那条
+        # 魔境声明的进境副作用（幽思境没有副作用 ⇒ 只是落槽）。同 id 幂等 ⇒ 已在境内
+        # （`_shiwei_condition` 的"境内不累计"挡在前面）不会重复走到这里。
+        host.enter_realm(frame, owner, MO_YOUSIJING)
         # 入境那一刻：式微台词走**境内**分组（03–04），另播一句「幽思境」（01，**不出墨字**）。
-        # 一次入境只出一句幽思境（`in_realm` 复位前不会重复走到这里）。
+        # 一次入境只出一句幽思境（`realm_id` 复位前不会重复走到这里）。
         _announce(host, owner, MO_SHIWEI, variant=_realm_variant(state, owner))
         _announce(host, owner, MO_YOUSIJING_VOICE_ID, ink=False)
         return None
@@ -503,6 +535,160 @@ def _shiwei_gain(host: Any, frame: Frame) -> Any:
     # 计数**真的涨了**就演一次（用户 2026-12-13 报障：原先只有入境那一下有声）。
     _announce(host, owner, MO_SHIWEI, variant=_realm_variant(state, owner))
     return None
+
+
+# ---------------------------------------------------------------------------
+# 「幽思境」的**回合末收益**（魔境效果 `hero.mo_caozhi.yousijing`；mo-realm 票 02）
+#
+# 它原先是 `Engine._realm_turn_end` 在 `TURN_END` 钩子**之前**的一次直接调用（`_realm_turn_end`
+# 票 01 的写法）。用户 2026-12-15 裁定 Q4 把它搬进**同时机队列**：现在它是一条 ``REALM`` 效果
+# 的强制 ``TURN_END`` 钩子，与同座位的武将技能落同一张面、按座位环逐个成候选（Q12：一个候选
+# 内跑完 E1–E8）。判据（E1–E8）一字不改，见下表：
+#
+#   - **首段**（E1/E3/E4）：此刻仍在弃牌堆里、本回合**最后一次**入弃原因不是"使用"的
+#     **普通锦囊**（延时锦囊无论何时入弃都排除，E4）；
+#   - **奖励**（E5–E7）：首段**实际得到**的牌里有♣ ⇒ 额外一张**任意**锦囊（普通 + 延时），
+#     先牌堆、没有才查弃牌堆；看的是实际到手的那批；
+#   - **多人**（E8）：按座位序逐个处理，每人**开始时重查**局面——前人已取走的不给后人
+#     （座位环 + 逐座位一条 REALM 实例，天然如此）。
+#
+# 空批**静默**（F4 的前半）：没有可取的牌 ⇒ 条件不成立 ⇒ 连候选都不产出（不落记录、不发
+# 提示）。`voice/幽思境` 只在**真的取回牌**时响一次（奖励那张不另响）。
+# ---------------------------------------------------------------------------
+
+_YOUSIJING_REQUIREMENT = (
+    "魔境（魔·曹植【式微】入境；拥有者自己的回合末）：每名角色回合结束时，处于境中的角色"
+    "取回本回合非因使用进入弃牌堆的普通锦囊；若取回的牌里有♣，再获得一张任意锦囊。"
+)
+"""「幽思境」的牌面（魔境效果的展示文案 = `descriptions.json:skills` 那条的同义句）。"""
+
+
+def yousijing_first_batch(state: GameState) -> list[int]:
+    """首段候选（E1 / E3 / E4）：弃牌堆里**本回合非因使用入弃**的普通锦囊（按弃牌堆序）。
+
+    唯一读点是本回合的引擎事实（:attr:`GameState.turn_discard_log` +
+    :meth:`GameState.last_discard_cause` + 当前区域），不是技能私有状态。
+    """
+    batch: list[int] = []
+    for card_id in state.discard:
+        if state.last_discard_cause(card_id) in (None, "use"):
+            continue
+        card = state.card(card_id)
+        if card_category(state.pack_id, card.type) is not Category.TRICK:
+            continue
+        if behavior_for(card).is_delayed:
+            continue
+        batch.append(int(card_id))
+    return batch
+
+
+def _yousijing_turn_end_condition(host: Any, frame: Frame) -> bool:
+    """回合末收益的**候选条件**：拥有者在境内 ∧ 活着 ∧ 此刻真有牌可取（空批静默，F4）。
+
+    自校持有者（``MATCH_OWNER_KEY``）：每名角色各持一种魔境 ⇒ 一个座位一条 REALM 实例，
+    条件只看**这名拥有者**此刻能不能取到牌（`realm_id` 那条自校也挡住"别的座位"）。
+    """
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    state = host.state
+    if not in_yousijing(state, owner) or not state.player(owner).alive:
+        return False
+    return bool(yousijing_first_batch(state))
+
+
+def _yousijing_bonus_names(state: GameState) -> tuple[str, ...]:
+    """奖励那一张的候选牌名：**任意**锦囊（普通 + 延时）的全部牌名。"""
+    return tuple(
+        dict.fromkeys(
+            card.name
+            for card in state.cards
+            if card_category(state.pack_id, card.type) is Category.TRICK
+        )
+    )
+
+
+def _yousijing_turn_end(host: Any, frame: Frame) -> Any:
+    """「幽思境」的回合末收益（E1–E8）：这条 REALM 效果在 ``TURN_END`` 上的强制段。
+
+    取牌走 :meth:`Engine.move_in_frame`（``PUT``）：整批搬完才继续。**幂等位按 owner /
+    候选记在帧私有**（`<id>:<owner>:stage`）——挂起续跑（搬牌触发的钩子提问）原地重入时
+    不重搬、不重播、不重发奖励。
+    """
+    owner = int(frame.data[MATCH_OWNER_KEY])
+    state = host.state
+    prefix = f"{MO_YOUSIJING}:{owner}"
+    stage = frame.data.get(f"{prefix}:stage")
+    if stage == "done":
+        return None
+    if stage is None:
+        batch = yousijing_first_batch(state)
+        if not batch:
+            frame.data[f"{prefix}:stage"] = "done"
+            return None
+        frame.data[f"{prefix}:stage"] = "moving"
+        frame.data[f"{prefix}:batch"] = tuple(batch)
+        # 搬牌走**帧外**形态（`frame=None`，与旧 `Engine._realm_turn_end` 逐字相同）：
+        # 收益是"回合末的引擎效果"、不是某张牌的结算 —— 挂起的续跑由引擎的
+        # `_move_pending` 接管，返回值只用于"这一步能不能安全推进"。
+        control = host.move_in_frame(
+            None,
+            state.refs(tuple(batch)),
+            to_zone=ZoneRef(Zone.HAND, owner),
+            reason=MoveReason.PUT,
+            owner=owner,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+        stage = "moving"
+    if stage == "moving":
+        frame.data[f"{prefix}:stage"] = "done"
+        batch = tuple(frame.data.get(f"{prefix}:batch", ()))
+        if not batch:
+            return None
+        # 「幽思境」的收益真的发生 ⇒ 播一句随机台词（用户 2026-12-13：与入境同一组素材
+        # `voice/幽思境/`，纯语音、不出墨字）。空批已在上面早退 ⇒ 这一句只在**真捞回牌**时
+        # 响一次（奖励那张不另响）。
+        _announce(host, owner, MO_YOUSIJING_VOICE_ID, ink=False)
+        if any(state.card(card_id).suit == "club" for card_id in batch):
+            names = _yousijing_bonus_names(state)
+            if names:
+                host.request_named_cards(
+                    None,
+                    NamedCardRequest(names=names, to_seat=owner),
+                )
+    return None
+
+
+def _yousijing_def() -> SkillDef:
+    """「幽思境」的**魔境效果定义**（`carrier=REALM`；mo-realm 票 02）。
+
+    - 进 / 退境**没有副作用**（幽思境的退境点是拥有者实际翻面，由引擎魔境生命周期处理）：
+      ``RealmDecl(exits_on_owner_flip=True)``；
+    - 临时段 = ``TURN_END`` 的**强制**钩子（Q4：进同时机队列、与武将技能同档同面）。
+    """
+    return SkillDef(
+        skill_id=MO_YOUSIJING,
+        locked=False,
+        carrier=CarrierKind.REALM,
+        skill_type=SkillType.NORMAL,
+        hooks=(
+            Hook(
+                Timing.TURN_END,
+                handler=_yousijing_turn_end,
+                condition=_yousijing_turn_end_condition,
+                forced=True,
+            ),
+        ),
+        realm=RealmDecl(exits_on_owner_flip=True),
+        requirement=_YOUSIJING_REQUIREMENT,
+        timed_requirements={Timing.TURN_END: "幽思境：取回弃牌堆里符合条件的普通锦囊"},
+        # 座位常驻标签：魔境统一标签（`projection._realm_badge`，BADGE_PROVIDERS 按本魔境
+        # 效果 id 登记、`SELF` 实例闸 = 引擎魔境槽上是它）。
+        badge=BadgeKind.WINDOW,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -796,7 +982,9 @@ _SHIWEI_DEF = SkillDef(
         ),
     ),
     requirement=_SHIWEI_REQUIREMENT,
-    # 座位常驻标签：式微：X/7（三段进度位）与「幽思境」（角色独立状态的 ANY_SEAT 档）。
+    # 座位常驻标签：式微：X/7（三段进度位）。「幽思境」的标签**不挂在这条技能上**了——
+    # mo-realm 票 02 起它挂在**魔境效果** `hero.mo_caozhi.yousijing` 上（`BADGE_PROVIDERS`
+    # 按魔境效果 id 登记，`SELF` 实例闸 = 引擎魔境槽在不在）。
     badge=BadgeKind.WINDOW,
 )
 
@@ -811,8 +999,18 @@ _SHULI_DEF = SkillDef(
     step_requirements=_SHULI_STEP_REQUIREMENTS,
 )
 
-MO_CAOZHI_SKILL_DEFS: tuple[SkillDef, ...] = (_WEIQING_DEF, _SHIWEI_DEF, _SHULI_DEF)
-"""魔曹植的三条技能（【愁醴】与「幽思境」是引擎侧事实，不是武将技能——用户裁定 §6）。"""
+MO_CAOZHI_SKILL_DEFS: tuple[SkillDef, ...] = (
+    _WEIQING_DEF,
+    _SHIWEI_DEF,
+    _SHULI_DEF,
+    _yousijing_def(),
+)
+"""魔曹植的三条技能 + 「幽思境」的魔境效果（mo-realm 票 02）。
+
+【愁醴】仍是引擎侧事实（实体基本牌，不是技能定义）；「幽思境」自 mo-realm 票 02 起是
+``CarrierKind.REALM`` 的**魔境效果定义**（挂在本条目的技能清单里，进 `CATALOG`，但**不进
+武将面**——`hero.skills` 数据表里没有它，`hero_card_skill_ids` 因此不会产出实例）。
+"""
 
 
 def mo_caozhi_skill_definitions() -> tuple[SkillDef, ...]:

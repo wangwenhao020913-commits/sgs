@@ -169,6 +169,11 @@ def _global_skill_added(state):
     return _with_player(state, 1, global_skills=["hero.zhaoyun.longdan"])
 
 
+def _realm_added(state):
+    """座位 1 进一种魔境（mo-realm 票 02：``REALM`` 实例的唯一载体 ⇒ 进内容键）。"""
+    return _with_player(state, 1, realm_id="hero.mo_guanyu.zhelie")
+
+
 def _marker_added(state):
     """加一枚带**自身效果**的标记（票 94：标记进内容键，故键必变）。"""
     from sgs.state import Marker
@@ -282,6 +287,7 @@ _KEY_CASES = (
     ("lost_skill_added", _base_state, _lost_added, False),
     ("relic_added", _base_state, _relic_added, False),
     ("global_skill_added", _base_state, _global_skill_added, False),
+    ("realm_added", _base_state, _realm_added, False),
     ("marker_added", _base_state, _marker_added, False),
     ("suppression_added", _base_state, _suppression_added, False),
     (
@@ -345,6 +351,7 @@ _FIELD_CASE_LABELS = {
     "lost_skills": ("lost_skill_added",),
     "relics": ("relic_added",),
     "global_skills": ("global_skill_added",),
+    "realm_id": ("realm_added",),
     "suppressed_skills": (
         "suppression_added",
         "suppression_skill_id_changed",

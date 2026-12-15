@@ -5090,6 +5090,47 @@ def test_equipment_skills_are_listed_under_the_equipment_card_name() -> None:
     assert any(entry["carrier"] == "HERO" for entry in entries), "武将技能与它同列"
 
 
+def test_the_realm_effect_is_not_in_the_skill_button_list() -> None:
+    """mo-realm 票 02：魔境效果（`carrier=REALM`）**不进**技能按钮区。
+
+    同 `MARKER` / `CARD_TAG` 的既有姿态：魔境是引擎级状态（`Player.realm_id`），不是武将牌
+    上的技能 ⇒ `build_skills` 把它挡在按钮清单之外（否则会多出一个点不动的幻影按钮），
+    它自己的显示面是座位上的**魔境标签**（`hero_tags` 的 `realm` 那一行）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import MO_YOUSIJING
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hero="mo_caozhi"), SeatSpec(hero="mo_guanyu")],
+    )
+    engine = Engine.from_state(state, seed=1)
+    assert engine.enter_realm(None, 0, MO_YOUSIJING) is True
+    assert engine.enter_realm(None, 1, MO_ZHELIE) is True
+
+    listed = {
+        entry["skill_id"]
+        for entry in build_skills(SimpleNamespace(engine=engine, pending=None), 0)
+    }
+    assert MO_YOUSIJING not in listed, "幽思境（魔境效果）不进技能按钮区"
+    assert MO_ZHELIE not in listed, "鸷烈境（魔境效果）不进技能按钮区"
+    assert "hero.mo_caozhi.shiwei" in listed, "对照：同一座位的武将技能照常在清单里"
+
+    # 显示面照旧在：座位标签给出魔境 id / 名字 / 入境序（前端常驻层单槽的契约）。
+    tags = {
+        tag["tag"]: tag
+        for tag in visible_snapshot(
+            SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+        )["players"][0]["hero_tags"]
+    }
+    assert tags["realm"]["label"] == "幽思境"
+    assert tags["realm"]["realm_id"] == MO_YOUSIJING
+    assert tags["realm"]["realm_order"] == 1
+
+
 def test_every_seat_carries_the_public_skill_list_for_the_detail_window() -> None:
     """U1-06：详情模态对**每个**座位都要有武将技能 / 装备技能。
 
@@ -12228,47 +12269,56 @@ def test_the_permanent_bonus_tags_use_the_general_derived_channel() -> None:
 
 
 def test_the_term_hero_tags_carry_the_terms_table_explanation() -> None:
-    """票 04 补口（spec §2.4）：武将块的**术语标签**（幽思境 / 鸷烈境）也带悬停解释。
+    """票 04 补口（spec §2.4）+ mo-realm 票 02：武将块的**魔境标签**带悬停解释。
 
-    ``seat-view.js:fillHeroTags`` 只给带 ``description`` 的标签挂主题浮层宿主；这两个术语
-    标签的 ``hero_tags`` 载荷原先只有 ``{tag, label}`` ⇒ 悬停到空白。判据走**真产出路径**
+    ``seat-view.js:fillHeroTags`` 只给带 ``description`` 的标签挂主题浮层宿主；魔境标签的
+    ``hero_tags`` 载荷若只有 ``{tag, label}`` ⇒ 悬停到空白。判据走**真产出路径**
     （``visible_snapshot`` → ``players[].hero_tags``，与前端读的是同一份载荷），解释取自
     ``descriptions.json`` 的 ``terms`` 段（``display_term_description``，基础文案裁「本仓」
     注记），不手抄进投影、非空。**刻意读法**：基础术语表，不叠加
-    ``session.skill_text_overlay``（读法说明住 ``projection._ZHELIE_DESCRIPTION``）——开局页
-    改过的术语解释在描述分段里生效，武将块标签的悬停仍给基础文案。
+    ``session.skill_text_overlay``（读法说明住 ``projection._REALM_TERM_DESCRIPTIONS``）——
+    开局页改过的术语解释在描述分段里生效，武将块标签的悬停仍给基础文案。
+
+    mo-realm 票 02 起「幽思境」/「鸷烈境」是**同一条统一魔境标签**（``{tag: "realm"}``，
+    带 ``realm_id`` / ``realm_order``）：旧的两条独立 tag（`in_realm` 布尔 + `zhelie`
+    标记实例）已删，判据 = **引擎魔境槽** ``Player.realm_id``。
     """
     from types import SimpleNamespace
 
-    from sgs.skills.hero_mo_guanyu import MO_ZHELIE, ZHELIE_MARK
+    from sgs.skills import MO_YOUSIJING
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE
 
     from sgs_web.descriptions import display_term_description
 
     pack = load_content_pack(deck_profile="standard_108")
 
-    # ① 幽思境 = 座位状态 `Player.in_realm`（写点住引擎 /【式微】的入境那一支）。
-    realm_state = build_state(
-        pack=pack,
-        seats=[SeatSpec(hp=4, hero="mo_caozhi"), SeatSpec(hp=4, hero="zhenji")],
-        deck=tuple(range(40, 50)),
+    # ① 幽思境 = 引擎魔境槽（写点 = `Engine.enter_realm` /【式微】的入境那一支）。
+    realm_engine = Engine.from_state(
+        build_state(
+            pack=pack,
+            seats=[SeatSpec(hp=4, hero="mo_caozhi"), SeatSpec(hp=4, hero="zhenji")],
+            deck=tuple(range(40, 50)),
+        ),
+        seed=1,
     )
-    realm_state.player(0).in_realm = True
-    realm_session = SimpleNamespace(
-        engine=Engine.from_state(realm_state, seed=1), human_seat=0, pack=pack
-    )
+    assert realm_engine.enter_realm(None, 0, MO_YOUSIJING) is True
+    realm_session = SimpleNamespace(engine=realm_engine, human_seat=0, pack=pack)
     realm_tags = {
         tag["tag"]: tag for tag in visible_snapshot(realm_session)["players"][0]["hero_tags"]
     }
-    assert realm_tags["in_realm"] == {
-        "tag": "in_realm",
+    assert realm_tags["realm"] == {
+        "tag": "realm",
         "label": "幽思境",
         "description": display_term_description("幽思境"),
+        "realm_id": MO_YOUSIJING,
+        "realm_order": 1,
     }
-    assert realm_tags["in_realm"]["description"].strip(), (
+    assert realm_tags["realm"]["description"].strip(), (
         "悬停解释非空（前端据此挂主题浮层宿主）"
     )
 
-    # ② 鸷烈境 = 标记自身效果定义（`hero.mo_guanyu.zhelie`）的 MARKER 实例，走引擎加标记入口。
+    # ② 鸷烈境 = 同一个构造器、同一条 tag（登记在它的魔境效果 id 下、`SELF` 档的实例闸
+    #    由引擎魔境槽产出的 `REALM` 实例兜住）。
     zhelie_engine = Engine.from_state(
         build_state(
             pack=pack,
@@ -12277,27 +12327,21 @@ def test_the_term_hero_tags_carry_the_terms_table_explanation() -> None:
         ),
         seed=1,
     )
-    assert zhelie_engine.add_marker(
-        None,
-        0,
-        name=ZHELIE_MARK,
-        source_seat=0,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-    ), "加标记走引擎写入口：SELF 档的实例闸由它产出的 MARKER 实例兜住"
+    assert zhelie_engine.enter_realm(None, 0, MO_ZHELIE) is True
     zhelie_tags = {
         tag["tag"]: tag
         for tag in visible_snapshot(
             SimpleNamespace(engine=zhelie_engine, human_seat=0, pack=pack)
         )["players"][0]["hero_tags"]
     }
-    assert zhelie_tags["zhelie"] == {
-        "tag": "zhelie",
+    assert zhelie_tags["realm"] == {
+        "tag": "realm",
         "label": "鸷烈境",
         "description": display_term_description("鸷烈境"),
+        "realm_id": MO_ZHELIE,
+        "realm_order": 1,
     }
-    assert zhelie_tags["zhelie"]["description"].strip(), (
+    assert zhelie_tags["realm"]["description"].strip(), (
         "悬停解释非空（前端据此挂主题浮层宿主）"
     )
 
@@ -14879,7 +14923,9 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402；票 02：界邓艾三条 ⇒ 402 → 405；
     # 票 03：界姜维三条 ⇒ 405 → 408；票 04：界左慈两条 ⇒ 408 → 410。
-    assert len(expected_skills) == 415, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（`carrier=REALM`）补进 `skills`
+    # 描述（票 01 留下的那条等式）⇒ 415 → 416。
+    assert len(expected_skills) == 416, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -22613,13 +22659,15 @@ def test_the_beifa_marker_is_named_in_chinese() -> None:
 
 
 def test_every_non_hero_carrier_definition_has_an_explicit_short_name() -> None:
-    """裁定 Q8 A（mo-realm 票 01）：**标记 / 牌标签 / 遗物**的每条定义都在
+    """裁定 Q8 A（mo-realm 票 01）：**标记 / 牌标签 / 遗物 / 魔境效果**的每条定义都在
     ``descriptions.json:skill_names`` 有**显式**中文短名——不靠 ``_mark`` / ``_return``
     后缀回查，也不靠 ``CATALOG`` 的 requirement 整句兜底。
 
     两条路都钉：① 真源表（``NON_HERO_SKILL_NAMES``，先 import 保证它读得出来 ⇒ 断言不会
     空转）；② 真实读口 ``_skill_display_name`` 的返回值 = 那张表里的短名（不是整句牌面）。
-    02 加 ``REALM`` 载体后由它自己按同一纪律补（Q8 A 的"会进队列的引擎效果"那半）。
+
+    mo-realm 票 02 补上 ``CarrierKind.REALM``：两条魔境效果（鸷烈境 / 幽思境）是**会进
+    同时机队列的引擎效果**（Q8 A 的"会进队列的引擎效果"那半）⇒ 短名照这条纪律同样显式。
     """
     from sgs.effects import CarrierKind
     from sgs.skills.catalog import CATALOG
@@ -22629,13 +22677,21 @@ def test_every_non_hero_carrier_definition_has_an_explicit_short_name() -> None:
     assert NON_HERO_SKILL_NAMES, "短名表读空了 ⇒ 下面几条断言会空转"
     pack = load_content_pack(deck_profile="standard_108")
     state = build_state(pack=pack, seats=[SeatSpec(), SeatSpec()])
-    carriers = (CarrierKind.MARKER, CarrierKind.CARD_TAG, CarrierKind.RELIC)
+    carriers = (
+        CarrierKind.MARKER,
+        CarrierKind.CARD_TAG,
+        CarrierKind.RELIC,
+        CarrierKind.REALM,
+    )
     definitions = {
         definition.skill_id: definition
         for definition in CATALOG.values()
         if definition.carrier in carriers
     }
-    assert len(definitions) >= 15, f"载体筛选读空了：{sorted(definitions)}"
+    # 6 条标记（鸷烈境已移去 REALM）+ 1 条牌标签 + 7 条遗物 + 2 条魔境效果 = 16。
+    assert len(definitions) >= 16, f"载体筛选读空了：{sorted(definitions)}"
+    assert _skill_display_name(state, "hero.mo_guanyu.zhelie") == "鸷烈境"
+    assert _skill_display_name(state, "hero.mo_caozhi.yousijing") == "幽思境"
     missing = sorted(
         skill_id for skill_id in definitions if skill_id not in NON_HERO_SKILL_NAMES
     )

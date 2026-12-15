@@ -32,10 +32,13 @@
 - “凶” = 标记 `(name="凶", source_seat=G, source_skill_id=XIONG_SOURCE)`。四个技能 / 鸷烈境
   的转移与扩散**写同一个来源池**（票面 §0 / 03 的“凶的单一来源”）；XIONG_SOURCE 是**稳定的
   归属标识**（不是四技能之一），所以失去任意一条技能都不会把整池“凶”清空。
-- “鸷烈境” = 挂在 G 身上的标记 `name="鸷烈境", effect=ZHELIE`：它的**效果定义**
-  `hero.mo_guanyu.zhelie` 是 `CarrierKind.MARKER` 的独立声明（不是英雄的第五条技能），
-  所以境内被 `ALL_LOCKED` 封掉的【毒侵】【陷围】【凶变】不影响它；入 / 退境只是**加 / 移这枚
-  标记 + 一条 `ALL_LOCKED` / `UNTIL_OTHER_DEATH` 失效记录**。
+- “鸷烈境” = **引擎魔境**（mo-realm 票 02：`:attr:`Player.realm_id` <-
+  ``hero.mo_guanyu.zhelie``；**不再用标记承载**）。它的**效果定义**
+  `hero.mo_guanyu.zhelie` 是 `CarrierKind.REALM` 的独立声明（不是英雄的第五条技能），
+  所以境内被 `ALL_LOCKED` 封掉的【毒侵】【陷围】【凶变】不影响它（`REALM` 来源登记在
+  `_NEVER_SUPPRESSED_SOURCES`）；进 / 退境的副作用（①的 `ALL_LOCKED` /
+  `UNTIL_OTHER_DEATH` 失效记录、④的清其他座位同源“凶”、两句播报）由引擎的
+  `enter_realm` / `leave_realm` 调本模块声明的 `RealmDecl`，**不进同时机队列**（Q16）。
 - 陷围 / 鸷烈境②的“须使用一张【杀】”用**强制响应窗口**（`WindowCause.XIANWEI / ZHELIE` +
   `RespondContext.mandatory`），实体、转化与合规提供者走同一扇 `RESPOND` + `USE` 面；
   回合一到 TURN_END 只选一套流程（`_turn_end_claimed`，02 Q2 A）。
@@ -90,6 +93,8 @@ from .catalog import (
     ActivationPlan,
     BadgeKind,
     Hook,
+    RealmDecl,
+    RealmExitReason,
     Seam,
     SeamKind,
     SkillDef,
@@ -113,7 +118,6 @@ __all__ = [
     "XIONG_MARK",
     "XIONG_SOURCE",
     "WUMO",
-    "ZHELIE_MARK",
     "ZHELIE_OPTION_TEMPLATES",
     "conversion_voice_variant",
     "mo_guanyu_activation_plans",
@@ -127,11 +131,13 @@ XIANWEI = hero_skill_id(MO_GUANYU, "xianwei")
 WUMO = hero_skill_id(MO_GUANYU, "wumo")
 XIONGBIAN = hero_skill_id(MO_GUANYU, "xiongbian")
 MO_ZHELIE = hero_skill_id(MO_GUANYU, "zhelie")
-"""鸷烈境的**效果定义** id（`carrier=MARKER`；不是英雄卡上的第五条技能）。"""
+"""鸷烈境的**魔境效果** id（mo-realm 票 02：`carrier=REALM`；不是英雄卡上的第五条技能）。
+
+它同时是**魔境 id**（`:attr:`Player.realm_id` 那一格的值，沿用票面约定的 id 与名字）。
+"""
 XIONG_SOURCE = hero_skill_id(MO_GUANYU, "xiong")
 """“凶”标记的稳定归属键（不是 `CATALOG` 里的一条技能）。"""
 XIONG_MARK = "凶"
-ZHELIE_MARK = "鸷烈境"
 _ZHELIE_ENTER_ID = hero_skill_id(MO_GUANYU, "zhelie_enter")
 _ZHELIE_EXIT_ID = hero_skill_id(MO_GUANYU, "zhelie_exit")
 """入 / 退境的**纯公告 id**（`descriptions.json` 的 `skill_names` 给中文名，不是技能）。"""
@@ -154,7 +160,6 @@ _ASK_XIONGBIAN_DISCARD = f"{XIONGBIAN}:discard"
 """凶变① 项②「弃置 1 张牌」的选牌询问位置（逐座位用 `key="card:{seat}"` 分桶）。"""
 
 _XIONG_DESCRIPTION = "由魔·关羽的技能产生的“凶”"
-_ZHELIE_DESCRIPTION = "魔境：拥有者的所有锁定技失效；境内每名角色回合末出【杀】与清算“凶”"
 
 # 选项 id → 按钮文案：**中文的唯一第二份真源**在 `tools/sgs_web/static/options.js:OPTION_LABELS`
 # （本仓纪律：前端按钮文案住那里；引擎随询问下发的 `option_texts` 是另一份，两份必须逐字
@@ -265,14 +270,12 @@ def _clear_other_xiong(host: Any, frame: Frame, *, owner: int) -> None:
 
 
 def _in_zhelie(state: GameState, owner: int) -> bool:
-    """这个座位此刻在不在鸷烈境（唯一结构判据：拥有者身上那枚 `effect=ZHELIE` 标记）。"""
-    return any(
-        marker.name == ZHELIE_MARK
-        and marker.source_seat == int(owner)
-        and marker.source_skill_id == MO_ZHELIE
-        and marker.effect == MO_ZHELIE
-        for marker in state.player(int(owner)).markers
-    )
+    """这个座位此刻在不在鸷烈境（唯一结构判据：**引擎魔境槽**上是鸷烈境，mo-realm 票 02）。
+
+    旧判据是「拥有者身上那枚 `effect=ZHELIE` 的标记」——标记与 `MO_ZHELIE` 的 MARKER 定义
+    已随本票删除，魔境状态由引擎持有（`:attr:`Player.realm_id`）。本函数是该读法的唯一入口。
+    """
+    return state.player(int(owner)).realm_id == MO_ZHELIE
 
 
 def conversion_voice_variant(state: GameState, seat: int, skill_id: str) -> str | None:
@@ -308,52 +311,54 @@ def _announce(
 
 
 def _enter_zhelie(host: Any, frame: Frame | None, owner: int) -> None:
-    """进入鸷烈境：加标记 + 落下 `ALL_LOCKED` / `UNTIL_OTHER_DEATH` 失效记录。
+    """进入鸷烈境（**唯一入口** = :meth:`Engine.enter_realm`；mo-realm 票 02）。
 
-    标记**先**加、失效记录**后**落（两者都不提问、不压帧）；已有境时不重复加。
+    本函数只是那一句的别名：入境（落魔境槽 + 取入境序号）由引擎做，进境副作用由本模块
+    声明的 :func:`_zhelie_realm_enter` 跑（①的 `ALL_LOCKED` / `UNTIL_OTHER_DEATH` 失效记录
+    + 「开启」播报）。已有境 / 已阵亡 ⇒ 引擎的 `enter_realm` 自己幂等返回。
     """
-    owner = int(owner)
-    state = host.state
-    if not state.player(owner).alive or _in_zhelie(state, owner):
-        return
-    host.add_marker(
-        frame,
-        owner,
-        name=ZHELIE_MARK,
-        source_seat=owner,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-        description=_ZHELIE_DESCRIPTION,
-    )
+    host.enter_realm(frame, int(owner), MO_ZHELIE)
+
+
+def _zhelie_realm_enter(host: Any, frame: Frame | None, owner: int) -> None:
+    """鸷烈境的**进境副作用**（`RealmDecl.enter`）：① 的失效记录 + 「开启」播报。
+
+    用户 2026-12-15 裁定 Q16：① 是**进 / 退境副作用**，不进同时机队列。魔境槽已由引擎落好
+    （`Engine.enter_realm`），故这里只落"拥有者的所有锁定技失效直到退出此魔境"。
+    后者是「凶变②」两个入口共同的进境动作，不提问、不压帧。
+    """
     host.suppress_skills(
-        owner,
+        int(owner),
         MO_ZHELIE,
         frame=frame,
         scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
         predicate=SkillSuppressionPredicate.ALL_LOCKED,
     )
-    _announce(host, owner, _ZHELIE_ENTER_ID, variant="开启")
+    _announce(host, int(owner), _ZHELIE_ENTER_ID, variant="开启")
 
 
-def _leave_zhelie(host: Any, frame: Frame | None, owner: int, *, announce: bool = True) -> None:
-    """退出鸷烈境：**只撤本境**——移标记、解失效记录、清别人身上的同源“凶”，保留 G 的“凶”。"""
+def _zhelie_realm_exit(
+    host: Any, frame: Frame | None, owner: int, reason: RealmExitReason
+) -> None:
+    """鸷烈境的**退境副作用**（`RealmDecl.exit`）：解失效记录 → ④ 清别人同源“凶” → 播报。
+
+    顺序与旧 `_leave_zhelie` 逐字相同：先解 `clear_suppression`（① 的作用域到期），再清
+    **拥有者以外**所有角色身上本境来源的“凶”（保留拥有者自己的），最后播一句退境。
+    **拥有者本人死亡**那一档不播报（旧 `_zhelie_death` 的 `announce=target != owner` 口径）。
+    """
     owner = int(owner)
-    state = host.state
-    was = _in_zhelie(state, owner)
-    host.remove_marker(
-        frame,
-        owner,
-        name=ZHELIE_MARK,
-        source_seat=owner,
-        source_skill_id=MO_ZHELIE,
-    )
+    _zhelie_realm_exit_quiet(host, frame, owner)
+    if reason is not RealmExitReason.OWNER_DEATH:
+        _announce(host, owner, _ZHELIE_EXIT_ID)
+
+
+def _zhelie_realm_exit_quiet(host: Any, frame: Frame | None, owner: int) -> None:
+    """退境副作用里**不出声**的那一半（解失效记录 + 清其他座位同源“凶”）。"""
+    owner = int(owner)
     clear = getattr(host, "clear_suppression", None)
     if clear is not None:
         clear(owner, MO_ZHELIE, frame=frame)
     _clear_other_xiong(host, frame, owner=owner)
-    if was and announce:
-        _announce(host, owner, _ZHELIE_EXIT_ID)
 
 
 # ---------------------------------------------------------------------------
@@ -1629,25 +1634,6 @@ def _zhelie_clear(
     return None
 
 
-def _zhelie_death_condition(host: Any, frame: Frame) -> bool:
-    """死亡帧上的退境闸：**任何**角色确认死亡 ⇒ 在场拥有者的鸷烈境退出。"""
-    owner = frame.data.get(MATCH_OWNER_KEY)
-    return owner is not None and _in_zhelie(host.state, int(owner))
-
-
-def _zhelie_death(host: Any, frame: Frame) -> Control:
-    """确认死亡 ⇒ 立即退境（标记 / 失效 / 其他角色同源“凶”），不追加陷围。"""
-    owner = int(frame.data[MATCH_OWNER_KEY])
-    target = frame.data.get("target")
-    _leave_zhelie(
-        host,
-        frame,
-        owner,
-        announce=int(target) != owner if target is not None else True,
-    )
-    return None
-
-
 def _zhelie_damage_condition(host: Any, frame: Frame) -> bool:
     """境② 的“此【杀】造成伤害后”：这次伤害的 USE 祖先打了鸷烈境②的标记 ∧ 未防止。"""
     owner = frame.data.get(MATCH_OWNER_KEY)
@@ -1800,10 +1786,19 @@ def _xiongbian_def() -> SkillDef:
 
 
 def _zhelie_def() -> SkillDef:
+    """鸷烈境的**魔境效果定义**（`carrier=REALM`；mo-realm 票 02）。
+
+    - ②③ 是 ``TURN_END`` 的**一个**强制候选（Q4 / Q12：先②后③，中间不插入别的技能）；
+    - ②的伤害回写是 ``DAMAGE_AFTER_TAKE`` 的强制钩子（它随「这一刀是鸷烈境②开的」的
+      USE 帧标记走，不是魔境候选）；
+    - ① 的失效与 ④ 的退境清凶是**进 / 退境副作用**（`RealmDecl.enter` / `exit`），
+      退境点由引擎魔境生命周期处理（Q16）：**任何角色确认死亡**（`exits_on_other_death`）
+      与被替换 / 死亡清理；这些都不进同时机队列。
+    """
     return SkillDef(
         skill_id=MO_ZHELIE,
         locked=False,
-        carrier=CarrierKind.MARKER,
+        carrier=CarrierKind.REALM,
         skill_type=SkillType.NORMAL,
         badge=BadgeKind.WINDOW,
         hooks=(
@@ -1814,17 +1809,16 @@ def _zhelie_def() -> SkillDef:
                 forced=True,
             ),
             Hook(
-                Timing.DEATH_BEFORE_START,
-                handler=_zhelie_death,
-                condition=_zhelie_death_condition,
-                forced=True,
-            ),
-            Hook(
                 Timing.DAMAGE_AFTER_TAKE,
                 handler=_zhelie_damage,
                 condition=_zhelie_damage_condition,
                 forced=True,
             ),
+        ),
+        realm=RealmDecl(
+            enter=_zhelie_realm_enter,
+            exit=_zhelie_realm_exit,
+            exits_on_other_death=True,
         ),
         requirement=_ZHELIE_REQUIREMENT,
         timed_requirements={Timing.TURN_END: "鸷烈境：请使用一张【杀】"},

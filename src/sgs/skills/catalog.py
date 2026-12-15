@@ -278,6 +278,12 @@ class SkillSourceKind(str, Enum):
     **不受技能失效影响的来源逐条登记在** :data:`_NEVER_SUPPRESSED_SOURCES`（``MARKER`` /
     ``CARD_TAG`` / ``EQUIPMENT_CARD`` / ``RELIC`` / ``GLOBAL``）——那是这条规则的代码侧
     真源，不是"唯一一种"的例外句。
+
+    ``REALM``（mo-realm 票 02）是**魔境效果**：实例由 :func:`resolve_instances` 读**引擎
+    魔境状态**（:attr:`~sgs.state.Player.realm_id`）产出，``skill_id`` 记魔境的效果定义 id
+    （魔境 id 与效果 id 是同一条：``hero.mo_guanyu.zhelie`` / ``hero.mo_caozhi.yousijing``）。
+    魔境不是武将牌上的技能 ⇒ 与 ``MARKER`` 同一姿态**不受技能失效影响**（Q16 确认：否则
+    鸷烈境①的 ``ALL_LOCKED`` 会把鸷烈境自己的②③封掉）。
     """
 
     EQUIPMENT_CARD = "EQUIPMENT_CARD"
@@ -289,6 +295,7 @@ class SkillSourceKind(str, Enum):
     RELIC = "RELIC"
     GLOBAL = "GLOBAL"
     DERIVED = "DERIVED"
+    REALM = "REALM"
 
 
 _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
@@ -298,6 +305,7 @@ _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
         SkillSourceKind.CARD_TAG,
         SkillSourceKind.RELIC,
         SkillSourceKind.GLOBAL,
+        SkillSourceKind.REALM,
     }
 )
 """**显式登记**「永不受技能失效影响」的来源（M7 票 09；`GLOSSARY.md`「技能失效」）。
@@ -309,7 +317,9 @@ _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
 - ``MARKER``：标记自身有效果（用户 2026-11-07 裁定）；
 - ``CARD_TAG``：牌面写"直到进入弃牌堆"，效果只随标签消失（feng-yujin 票 03）；
 - ``RELIC``：遗物住独立遗物栏、不算武将牌上的技能（票 02 §6）；
-- ``GLOBAL``：副本全局技能是副本规则，不随角色技能被锁（票 03 §10.3）。
+- ``GLOBAL``：副本全局技能是副本规则，不随角色技能被锁（票 03 §10.3）；
+- ``REALM``：魔境是引擎级状态、不是武将牌上的技能（mo-realm 票 02 / Q16：鸷烈境①的
+  ``ALL_LOCKED`` 不得封掉鸷烈境自己的②③）。
 
 ``VIRTUAL_GRANT`` **不在这里**：它可能授予虚拟装备（免疫）、也可能授予武将技能
 （照常失效），判据是**定义**而不是来源，故它留在 :func:`_skill_is_suppressed` 里单独成支。
@@ -746,6 +756,57 @@ class DerivedSkill:
     skill_id: str
     condition: Callable[[GameState, int], bool] | None = None
     targets: Callable[[GameState, int], tuple[int, ...]] | None = None
+
+
+class RealmExitReason(str, Enum):
+    """魔境的**退境原因**（mo-realm 票 02；退境回调据此分档，比如要不要播报退境语音）。
+
+    五条退境点（都用同一个出口 :meth:`~sgs.engine.Engine.leave_realm`，各自只跑一次）：
+
+    - ``REPLACED``：同一座位后进入的另一魔境**替换**了它（Q1 A / Q17：旧境按正常退境流程
+      结束，退境效果照跑）；
+    - ``FLIPPED``：魔境的拥有者**实际翻面**（今天只有幽思境：``set_flipped`` 只在当前魔境
+      声明了 ``exits_on_owner_flip`` 时退出；翻回正面 / 跳过回合的自动翻回同样算）；
+    - ``OTHER_DEATH``：**其他角色**确认死亡（今天只有鸷烈境：声明了
+      ``exits_on_other_death``）；
+    - ``OWNER_DEATH``：拥有者本人确认死亡（死亡清理，对所有魔境成立）。
+    """
+
+    REPLACED = "replaced"
+    FLIPPED = "flipped"
+    OTHER_DEATH = "other_death"
+    OWNER_DEATH = "owner_death"
+
+
+RealmSideEffect: TypeAlias = Callable[[Any, "Frame | None", int, RealmExitReason], None]
+"""魔境**退境副作用**回调：``(host, frame, owner, reason) -> None``（进境同上但不带 reason）。"""
+
+RealmEnterEffect: TypeAlias = Callable[[Any, "Frame | None", int], None]
+"""魔境**进境副作用**回调：``(host, frame, owner) -> None``（鸷烈境的 ``suppress_skills``）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class RealmDecl:
+    """一条魔境效果的**引擎生命周期**声明（mo-realm 票 02；挂在 :attr:`SkillDef.realm`）。
+
+    魔境的**状态与生命周期**全在引擎（:attr:`~sgs.state.Player.realm_id` + 入境序号，
+    ``Engine.enter_realm`` / ``leave_realm``）；本条声明只回答两个问题：
+
+    1. **进 / 退境有什么副作用**（``enter`` / ``exit``）——用户 2026-12-15 裁定 Q16：鸷烈境
+       ①的 ``ALL_LOCKED`` 失效与④的退境清其他座位同源"凶"是**进 / 退境副作用**，不进同时机
+       队列；幽思境没有副作用（进境只落槽）。
+    2. **哪些退境点是它的**（``exits_on_owner_flip`` / ``exits_on_other_death``）——引擎据此
+       在 :meth:`~sgs.engine.Engine.set_flipped` 与死亡确认点调同一个出口；引擎**不认识**
+       具体魔境 id（`tests/test_source_discipline.py` §5：engine 不许出现 ``hero.`` 字面量）。
+
+    魔境效果的**临时段**（幽思境的回合末收益、鸷烈境②③）不在这里，照常声明成
+    :class:`Hook` 并进同时机队列（Q4）。``SkillDef`` 不被序列化 ⇒ 本声明不进记录流。
+    """
+
+    enter: RealmEnterEffect | None = None
+    exit: RealmSideEffect | None = None
+    exits_on_owner_flip: bool = False
+    exits_on_other_death: bool = False
 
 
 def attached_holders(
@@ -1279,6 +1340,15 @@ class SkillDef:
     缺省空元组 ⇒ 既有全部定义一字不改，解析结果逐字节不变（47 条金录像不受影响）。
     """
 
+    realm: RealmDecl | None = None
+    """这条效果是不是一条**魔境**、以及它的进 / 退境副作用（mo-realm 票 02；缺省 ``None``）。
+
+    非空 ⇒ 该定义是 ``CarrierKind.REALM`` 的魔境效果：实例由
+    :func:`resolve_instances` 读 :attr:`~sgs.state.Player.realm_id` 产出，进 / 退境副作用
+    由引擎的 :meth:`~sgs.engine.Engine.enter_realm` / ``leave_realm`` 调本声明。临时段
+    （回合末收益一类）仍是普通的 :class:`Hook`、进同时机队列。语义见 :class:`RealmDecl`。
+    """
+
     def __post_init__(self) -> None:
         """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。
 
@@ -1299,6 +1369,14 @@ class SkillDef:
             raise ValueError(
                 f"{self.skill_id} 声明了 hand_equivalent_zone=True，但没有 "
                 "places_on_hero_card=True（手牌等价区必须是该技能开的放置区）"
+            )
+        # mo-realm 票 02：**魔境声明与载体互为充要**。载体是 REALM 而没有 `realm` 声明 ⇒
+        # 进了魔境也没有任何进 / 退境副作用声明（fail-closed，不静默当成"没有副作用"）；
+        # 反过来，非 REALM 载体带 `realm` 声明 ⇒ 那条定义永远不会被引擎当魔境调。
+        if (self.carrier is CarrierKind.REALM) != (self.realm is not None):
+            raise ValueError(
+                f"{self.skill_id}：carrier=REALM 必须同时声明 realm=RealmDecl(...)"
+                "（且只有 REALM 载体才声明它）"
             )
 
 
@@ -1711,6 +1789,7 @@ _PLAYER_KEY_FIELDS = (
     "lost_skills",
     "relics",
     "global_skills",
+    "realm_id",
     "suppressed_skills",
     "markers",
 )
@@ -1763,6 +1842,9 @@ def _player_key_values(state: GameState, player: Player) -> tuple:
     解析一个字节都不读 ⇒ 不进键（否则每使用一张牌就失缓存）。
     ``relics`` / ``global_skills``（M7 票 09）是 ``RELIC`` / ``GLOBAL`` 实例的**唯一**
     载体：解析按这两个清单产出实例，故它们进键。
+    ``realm_id``（mo-realm 票 02）是 ``REALM`` 实例的**唯一**载体：解析读这一格产出魔境
+    效果实例，故它进键（入境序号 ``realm_order`` 解析一个字节都不读，不进键——它只服务
+    常驻层挑"最近仍在生效"的那一份）。
     """
     return (
         player.seat,
@@ -1776,6 +1858,7 @@ def _player_key_values(state: GameState, player: Player) -> tuple:
         tuple(player.lost_skills),
         tuple(player.relics),
         tuple(player.global_skills),
+        player.realm_id,
         tuple(
             (record.skill_id, record.scope, record.predicate)
             for record in player.suppressed_skills
@@ -2074,6 +2157,20 @@ def _resolve_base_instances(
                     player.seat,
                     definition,
                     SkillSource(SkillSourceKind.GLOBAL, skill_id=skill_id),
+                )
+        # **魔境效果**（mo-realm 票 02）：引擎魔境槽上挂着的那**一种**魔境就是一条效果实例
+        # （``owner`` = 魔境拥有者）。判据只读引擎状态（`Player.realm_id`）——魔境不再是标记、
+        # 也不是 `in_realm` 布尔；一个座位同时只有一种魔境（后进替换先进，见
+        # `Engine.enter_realm`），故这里恒产 ≤ 1 条。排在标记之前是刻意的：同
+        # `(owner, skill_id)` 去重留最早来源，魔境效果 id 与武将技能 / 标记都不同，不会撞。
+        if player.realm_id is not None:
+            definition = CATALOG.get(player.realm_id)
+            if definition is not None:
+                _add_instance(
+                    found,
+                    player.seat,
+                    definition,
+                    SkillSource(SkillSourceKind.REALM, skill_id=player.realm_id),
                 )
         # **标记自身效果**（lei-shenganning 票 94）：标记带 ``effect`` ⇒ 它就是一条效果实例。
         # 排在最后是刻意的：同 `(owner, skill_id)` 去重留**最早**来源，故"武将牌上 / 获得来的"

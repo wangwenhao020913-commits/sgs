@@ -36,10 +36,17 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# 魔境效果的名字断言要读 `sgs_web.projection._skill_display_name`（与
+# `test_hero_mo_caozhi.py` / `test_m5_no_leak.py` 同一布局）。
+if str(REPO_ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from sgs.data import RuleConfig, load_content_pack
 from sgs.effects import (
@@ -2797,6 +2804,111 @@ def test_marker_card_tag_and_relic_effects_share_the_hero_tier(monkeypatch):
     assert order == [hero_id, "hero.fake.tier_marker"], (
         "覆盖后的档序：武将档先、装备档后"
     )
+
+
+def test_the_realm_effect_shares_the_hero_tier_and_queues_on_turn_end(monkeypatch):
+    """**魔境效果（`CarrierKind.REALM`）**：激活档 = 武将档（mo-realm 票 01 的映射表），
+    两条魔境效果在 ``TURN_END`` 上与同座位的武将技能**同一张面**，且候选是**强制**的。
+
+    钉四件事（mo-realm 票 02 的测试要点）：
+    ① ``activation_tier_of(REALM) == HERO``（01 的 ``_CARRIER_ACTIVATION_TIER`` 加了成员）——
+       修饰器链那一档也按载体派生（不是新档）；
+    ② 「鸷烈境」/「幽思境」的候选与一条合成的武将档 ``TURN_END`` 强制段落同一张面
+       （Q4 / Q12：魔境效果进同时机队列，不是引擎直接调用）；
+    ③ 单条强制候选**不问**（无 ``SKILL_ACTIVATION`` 面）：`forced` 语义照旧——这正是
+       「幽思境的回合末收益」今天的形状（空批连候选都不产）；
+    ④ 候选名字靠 :func:`_skill_display_name` 解析成中文短名（不是 id，也不是整句牌面）。
+    """
+    from sgs.data import Category, card_category
+    from sgs.effects import activation_tier_of, behavior_for, priority_class_of
+    from sgs.skills import Hook, dispatch_timing
+    from sgs.skills.hero_mo_caozhi import MO_YOUSIJING
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE
+
+    # ① 载体映射：激活档 = 武将档；修饰器链 / 解析序那一档也跟着载体（同一条表）。
+    assert int(activation_tier_of(CarrierKind.REALM)) == int(PriorityClass.HERO)
+    assert int(priority_class_of(CarrierKind.REALM)) == int(PriorityClass.HERO)
+
+    fake_id = "hero.fake.zz_turn_end_probe"
+    ran: list[str] = []
+
+    def handler(host, frame):
+        del host, frame
+        ran.append(fake_id)
+        return None
+
+    _install_fake_skills(
+        monkeypatch,
+        SkillDef(
+            skill_id=fake_id,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            hooks=(Hook(Timing.TURN_END, handler=handler, forced=True),),
+        ),
+    )
+
+    realm_pack = load_content_pack(deck_profile="standard_108")
+
+    def move_plain_trick_to_discard(state):
+        """从牌堆抽一张**普通锦囊**放进弃牌堆，并记「非因使用入弃」（回合末收益的那一类）。"""
+        for card_id in list(state.deck):
+            card = state.card(card_id)
+            if card_category(realm_pack.pack_id, card.type) is not Category.TRICK:
+                continue
+            if behavior_for(card).is_delayed:
+                continue
+            state.deck.remove(card_id)
+            state.discard.append(card_id)
+            state.note_discard_cause((card_id,), "other")
+            return card_id
+        raise AssertionError("standard_108 的牌堆里没有普通锦囊")
+
+    def realm_turn_end_engine(realm_id: str, *, with_trick: bool = True) -> Engine:
+        engine = Engine.new_game(
+            seed=7, rule_config=RuleConfig(player_count=2), pack=realm_pack
+        )
+        engine.grant_skill(0, fake_id)
+        assert engine.enter_realm(None, 0, realm_id) is True
+        state = engine.state
+        if with_trick:
+            move_plain_trick_to_discard(state)
+        return engine
+
+    def fire_turn_end(engine: Engine) -> None:
+        dispatch_timing(engine, Frame(kind=FrameKind.USE, data={"source": 0}), Timing.TURN_END)
+
+    # ② 幽思境：回合末收益的候选与武将档的强制段**同一张面**、无 Pass、顺序归玩家。
+    engine = realm_turn_end_engine(MO_YOUSIJING)
+    fire_turn_end(engine)
+    assert engine.pending is not None and str(engine.pending.kind) == "SKILL_ACTIVATION"
+    face = _face_of(engine.pending)
+    assert set(face) == {MO_YOUSIJING, fake_id}, f"魔境效果与武将技同面：{face}"
+    assert not _face_has_pass(engine.pending), "两条都是强制 ⇒ 面里没有「放弃」"
+    engine.submit(engine.pending.legal_actions[0])  # 收尾，避免 pending 挂着影响下一条断言
+
+    # ③ 鸷烈境②③：同样在 ``TURN_END`` 面上（一个候选），与武将档同面。
+    engine = realm_turn_end_engine(MO_ZHELIE, with_trick=False)
+    fire_turn_end(engine)
+    assert engine.pending is not None and str(engine.pending.kind) == "SKILL_ACTIVATION"
+    assert set(_face_of(engine.pending)) == {MO_ZHELIE, fake_id}
+    assert not _face_has_pass(engine.pending)
+
+    # ④ 单条强制候选不问（`forced`）：只留魔境那一条时，派发直接跑、不产生 SKILL_ACTIVATION 面。
+    _install_fake_skills(monkeypatch)
+    engine = Engine.new_game(seed=7, rule_config=RuleConfig(player_count=2), pack=realm_pack)
+    assert engine.enter_realm(None, 0, MO_YOUSIJING) is True
+    trick = move_plain_trick_to_discard(engine.state)
+    fire_turn_end(engine)
+    assert engine.pending is None, "单条强制候选不问（没有 SKILL_ACTIVATION 面）"
+    assert trick in engine.state.player(0).hand, "强制段照样跑了（回合末收益真的取回了牌）"
+    assert trick not in engine.state.discard
+
+    # ⑤ 名字：两条魔境效果都解析成中文短名。
+    from sgs_web.projection import _skill_display_name
+
+    state = _activation_engine().state
+    assert _skill_display_name(state, MO_YOUSIJING) == "幽思境"
+    assert _skill_display_name(state, MO_ZHELIE) == "鸷烈境"
 
 
 # ---------------------------------------------------------------------------

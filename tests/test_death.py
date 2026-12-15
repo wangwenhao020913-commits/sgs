@@ -642,12 +642,13 @@ def test_a_dead_seat_in_the_nullify_ring_is_skipped_and_the_window_continues() -
 
 
 class _DeathHost:
-    """最小 ``FrameHost`` 替身：``death_before_start`` 只经这四个成员摸到引擎。"""
+    """最小 ``FrameHost`` 替身：``death_before_start`` 只经这五个成员摸到引擎。"""
 
     def __init__(self, state, *, turn_end_emitted: bool = True) -> None:
         self.state = state
         self._turn_end_emitted = turn_end_emitted
         self.timings: list[Timing] = []
+        self.realm_deaths: list[int] = []
 
     def emit_frame_timing(self, frame, timing, **kwargs):
         self.timings.append(timing)
@@ -657,6 +658,10 @@ class _DeathHost:
 
     def turn_end_emitted(self) -> bool:
         return self._turn_end_emitted
+
+    def exit_realms_on_death(self, frame, target: int) -> None:
+        """mo-realm 票 02：``death_before_start`` 在派发之后调它（这里只记下被叫过）。"""
+        self.realm_deaths.append(int(target))
 
 
 def _death_frame(seat: int, *, source: int | None) -> Frame:

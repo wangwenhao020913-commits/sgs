@@ -515,7 +515,7 @@
     <!-- 魔境「幽思境」·入境演出层（mo-caozhi 票 02；z 22）：一条演出一张铺满牌桌壳的透明
          画布（紫雾生 → 吞没武将块 → 停顿 → 冲击帧 + 放射冲击 → 墨梅飘零），到 `realm_fx_total`
          摘。层里不放别的东西（与 `#t-damage-fx` 同姿态：只服务这一套演出）。判据是武将块标签
-         `in_realm` 的前后差异，**不是**技能语音事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
+         `realm`（魔境统一标签，带 `realm_id` / `realm_order`；mo-realm 票 02）的前后差异，**不是**技能语音事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
     <div id="t-realm-fx" class="realm-fx-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
@@ -1373,7 +1373,7 @@
      排播层 `realm-fx.js` 紧挨它之后（两边都在 sfx-ui.js 之前）。 -->
 <script src="fx-realm.js"></script>
 <!-- mo-caozhi 票 02：魔境「幽思境」的**排播**（队列 / 画布生命周期 / 常驻魔气开关）。判据是
-     武将块标签 `in_realm` 的前后差异（`hero_tags` 是玩家级显示事实，回放走到那条记录就变）。
+     武将块标签 `realm`（魔境统一标签，mo-realm 票 02）的前后差异（`hero_tags` 是玩家级显示事实，回放走到那条记录就变）。
      依赖 `effects.js` 的 rectOf / heroBlockFor、`table.js:tableViewForRender`、`session.js` 的
      stageNow / registerPlaybackHold（都调用时解析 ⇒ 本文件排在这些之后）。三个反向钩子由
      调用方显式调：`table.js:renderTable → realmFxSync()`、`commitView → clearRealmFx()`，

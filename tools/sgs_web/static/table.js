@@ -536,7 +536,7 @@ function renderTable() {
   // 矩形，版式变了就整条作废（摘层 + 清属性——属性留着会让那张牌永远不灰）。
   deathFxSync();
   // mo-caozhi 票 02：魔境「幽思境」的入境判据就是**这一次重绘的标签集合**与上一次的差
-  // （`hero_tags` 里的 `in_realm` 是玩家级显示事实，回放走到产生它的那条记录时就已经变）。
+  // （`hero_tags` 里的魔境统一标签 `realm` 是玩家级显示事实，回放走到产生它的那条记录时就已经变）。
   // 同一个钩子顺手把常驻魔气挂上 / 摘下：任一座位在境内 ⇒ veil 在。首次同步只建档、不补演。
   if (typeof realmFxSync === "function") realmFxSync();
 

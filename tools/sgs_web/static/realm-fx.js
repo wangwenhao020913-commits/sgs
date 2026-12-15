@@ -4,11 +4,16 @@
  * 画面在 `fx-realm.js`（`SgsRealmFX`：一次性演出 + 常驻魔气两个出口），声音在
  * `sfx-realm.js`（`SgsRealmSfx`）。本文件只做三件事：
  *
- *   ① **判据**：谁进了幽思境。事实 = 服务端投影的武将块标签 `hero_tags` 里的
- *      `{tag: "in_realm"}`（`projection._mo_realm_badge`），**不是**技能语音事件。
+ *   ① **判据**：谁在幽思境里。事实 = 服务端投影的武将块标签 `hero_tags` 里的**统一魔境
+ *      标签** `{tag: "realm", realm_id, realm_order}`（`projection._realm_badge`，mo-realm
+ *      票 02 起 `in_realm` / `zhelie` 两条旧 tag 并成这一条），**不是**技能语音事件。
  *      「幽思境」那条 `skill_event` 有两处来源——入境（式微累计满七张♣）与**回合末收益**
- *      （`Engine._realm_turn_end`）——两者载荷完全同形（都是 `ink: false`），拿它当判据
+ *      （魔境效果的 `TURN_END` 钩子）——两者载荷完全同形（都是 `ink: false`），拿它当判据
  *      会在"回合末捞回牌"时也炸一次全屏。标签才是入境那一刻的**唯一真身**。
+ *
+ *      **本票仍只认幽思境**（按 `realm_id` 过滤）：鸷烈境没有画面素材，标签上来了也不该播
+ *      幽思境的演出 / 挂它的 veil（spec §2.1 / Q18「常驻层没有对应画面就不挂 veil」）。
+ *      那套"按最新仍在生效的魔境切换 / 回落"的契约在票 05 落地——这里留的是它的最小兼容读法。
  *
  *      判据的取法 = **前后两次重绘比一次标签集合**：`hero_tags` 是玩家级显示事实
  *      （`PAYLOAD_KEYS` 的 `("player", "hero_tags")`，每步采样），回放走到产生它的那条记录
@@ -37,7 +42,10 @@
 "use strict";
 
 (function (global) {
-  var REALM_TAG = "in_realm";
+  /** 统一魔境标签（`projection._realm_badge`：`{tag: "realm", realm_id, realm_order, …}`）。 */
+  var REALM_TAG = "realm";
+  /** 本文件只画「幽思境」这一种魔境（鸷烈境没有画面素材 ⇒ 不播演出、不挂 veil；票 05 接切换）。 */
+  var REALM_YOUSIJING_ID = "hero.mo_caozhi.yousijing";
   var REALM_LAYER_ID = "t-realm-fx";
   var REALM_VEIL_ID = "t-realm-veil";
   /** 同时在播上限（入境一次只有一家；多了就顶掉旧的）。 */
@@ -345,14 +353,16 @@
   }
 
   /* ---------------------------------------------------------- 判据 ---- */
-  /** 一个座位此刻在不在境内（读武将块标签）。 */
+  /** 一个座位此刻在不在「幽思境」里（读武将块的统一魔境标签 + 魔境 id）。 */
   function seatInRealm(player) {
     if (!player) return false;
     var tags = player.hero_tags || [];
     for (var i = 0; i < tags.length; i++) {
       var tag = tags[i];
-      var id = tag && typeof tag === "object" ? tag.tag : tag;
-      if (id === REALM_TAG) return true;
+      if (!tag || typeof tag !== "object") continue;
+      if (tag.tag !== REALM_TAG) continue;
+      if (tag.realm_id !== REALM_YOUSIJING_ID) continue;
+      return true;
     }
     return false;
   }
@@ -431,7 +441,7 @@
    *   realmFxPreview(2)         // 指定座位
    *   realmFxPreview(0, 0)      // 只演一次、不挂魔气
    *
-   * 它**不改**任何状态：不写基线、不动 `in_realm`、不排队列；`veilSeconds` 到点后，
+   * 它**不改**任何状态：不写基线、不动魔境标签 `realm`、不排队列；`veilSeconds` 到点后，
    * 下一次 `realmFxSync` 按真实标签重新开关魔气（有人在境里就继续挂着）。
    * 返回一份读数，控制台里直接看得到"演没演成、座位几号"。
    */
