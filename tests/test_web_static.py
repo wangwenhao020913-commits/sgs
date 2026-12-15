@@ -16913,3 +16913,413 @@ def test_the_skill_dynamic_field_list_agrees_with_the_client() -> None:
     assert literal in source, (
         f"`session.js` 的 SKILL_DYNAMIC_FIELDS 与服务端不一致：要有 {literal}"
     )
+
+
+# ---------------------------------------------------------------------------
+# mo-realm 票 05：常驻魔境层按「最近仍在生效」切换 / 回落（无画面不挂 veil）
+#
+# 规范 = `.scratch/mo-realm/spec.md` §2.1（常驻特效）/ §1 Q2、Q11 A、Q18。
+# 判据是投影的统一魔境标签 `{tag: "realm", realm_id, realm_order}`（02 票的契约：
+# `tests/test_web.py` 已钉载荷形状）；本文件只测前端读该契约后的行为：
+#   - 所有存活座位的魔境里取 `realm_order` 最大的一份；
+#   - 它有画面（今天只有幽思境 `SgsRealmFX`）就画它的 veil；没有画面（鸷烈境）不挂 veil；
+#   - 它结束 / 被替换 ⇒ 回落 / 摘掉；鸷烈境退出后仍在生效的幽思境 veil 重新画出；
+#   - 入境一次性演出按「座位 × 魔境」的进入事件触发（换境也算进新境），首次同步不补演。
+# 行为用真 `realm-fx.js`（node vm + 最小 DOM 垫片）驱动，不是对源码做 grep。
+# ---------------------------------------------------------------------------
+
+_REALM_FX_JS = STATIC_DIR / "realm-fx.js"
+_REALM_YOUSIJING = "hero.mo_caozhi.yousijing"
+_REALM_ZHELIE = "hero.mo_guanyu.zhelie"
+
+_REALM_FX_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const YOUSI = "hero.mo_caozhi.yousijing";
+const ZHELIE = "hero.mo_guanyu.zhelie";
+
+/* 最小 DOM：两层节点 + canvas。realm-fx 只用 classList / style / setAttribute /
+ * appendChild / removeChild / parentNode。 */
+function makeNode(id, tagName) {
+  const node = {
+    id,
+    tagName,
+    className: "",
+    style: {},
+    attrs: {},
+    children: [],
+    parentNode: null,
+    classList: { contains: () => false },
+    appendChild(child) {
+      child.parentNode = node;
+      node.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const at = node.children.indexOf(child);
+      if (at >= 0) node.children.splice(at, 1);
+      child.parentNode = null;
+      return child;
+    },
+    setAttribute(name, value) { node.attrs[name] = String(value); },
+    getAttribute(name) { return node.attrs[name]; },
+  };
+  return node;
+}
+
+const layerFx = makeNode("t-realm-fx", "DIV");
+const layerVeil = makeNode("t-realm-veil", "DIV");
+const nodes = { "t-realm-fx": layerFx, "t-realm-veil": layerVeil };
+
+const clock = { now: 1000 };
+const timers = new Map();
+let nextTimer = 1;
+const rafs = new Map();
+let nextRaf = 1;
+const state = { view: null };
+
+function arm(fn, ms) {
+  const id = nextTimer++;
+  timers.set(id, { fn, due: clock.now + (Number(ms) || 0) });
+  return id;
+}
+
+function advance(ms) {
+  clock.now += Number(ms) || 0;
+  for (const [id, timer] of [...timers]) {
+    if (timer.due <= clock.now) {
+      timers.delete(id);
+      timer.fn();
+    }
+  }
+}
+
+const context = vm.createContext({
+  console,
+  devicePixelRatio: 1,
+  document: {
+    getElementById: (id) => nodes[id] || null,
+    createElement: (tag) => makeNode("", String(tag).toUpperCase()),
+  },
+  $: (id) => nodes[id] || null,
+  setTimeout: arm,
+  clearTimeout: (id) => { timers.delete(id); },
+  requestAnimationFrame: (fn) => {
+    const id = nextRaf++;
+    rafs.set(id, fn);
+    return id;
+  },
+  cancelAnimationFrame: (id) => { rafs.delete(id); },
+  stageNow: () => clock.now,
+  rectOf: () => ({ left: 0, top: 0, width: 1440, height: 810 }),
+  heroBlockFor: (seat) => ({ seat }),
+  tableViewForRender: () => state.view,
+  /* 画面模块替身：只记下接口被调用，不画画。 */
+  SgsRealmFX: {
+    TIMING_KEYS: ["realm_fx_total", "realm_fx_hold"],
+    create() {
+      return { timing: { total: 1000, hold: 500 }, speed: 1, draw() {} };
+    },
+    createVeil() { return { draw() {} }; },
+  },
+});
+context.globalThis = context;
+context.window = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/realm-fx.js", "utf8"), context, {
+  filename: "realm-fx.js",
+});
+
+const player = (seat, realmId, order, alive = true) => ({
+  seat,
+  alive,
+  hero_tags: realmId ? [{ tag: "realm", realm_id: realmId, realm_order: order }] : [],
+});
+const viewOf = (...players) => ({ snapshot: { seat: 0, players } });
+const sync = (...players) => {
+  state.view = viewOf(...players);
+  context.realmFxSync();
+  return JSON.parse(JSON.stringify(context.realmFxState()));
+};
+
+const report = {};
+
+/* ① 首次同步只建档、不补演；幽思境 veil 照挂。 */
+context.clearRealmFx();
+report.firstSync = {
+  state: sync(player(0, YOUSI, 1)),
+  playCanvases: layerFx.children.length,
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ② 幽思境入境一次性演出仍触发；同一份再同步不重演。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+report.yousijingEntry = {
+  sameAgain: sync(player(0, YOUSI, 1)),
+  entered: sync(player(0, YOUSI, 1), player(1, YOUSI, 2)),
+  playCanvases: layerFx.children.length,
+};
+
+/* ③ 更晚入境的鸷烈境没有画面 ⇒ 不挂 veil（即使座 0 还挂着幽思境）；它退出 ⇒ 幽思境 veil 重新画出。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+const zhelie = sync(player(0, YOUSI, 1), player(1, ZHELIE, 2));
+const fadePending = layerVeil.children.length;
+advance(600);
+report.zhelieOverYousijing = {
+  zhelie,
+  fadePending,
+  faded: layerVeil.children.length,
+  fallback: sync(player(0, YOUSI, 1)),
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ④ 淡出还没走完就回落：旧的 canvas 收掉、只留新画的那一张（Q18 的快速路径）。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+sync(player(0, YOUSI, 1), player(1, ZHELIE, 2));
+const midFade = layerVeil.children.length;
+const quick = sync(player(0, YOUSI, 1));
+const quickCanvases = layerVeil.children.length;
+advance(600);
+report.fallbackDuringFade = {
+  midFade,
+  quick,
+  quickCanvases,
+  idleCanvases: layerVeil.children.length,
+};
+
+/* ⑤ 座位直接换境（A → B）算退 A + 进 B：换到鸷烈境 veil 消失；换回幽思境立刻画回并演一次。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+report.switchInPlace = {
+  toZhelie: sync(player(0, ZHELIE, 2)),
+  toYousijing: sync(player(0, YOUSI, 3)),
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ⑥ 最新的有画面魔境被替换 / 结束：幽思境（序 2）被鸷烈境（序 3）顶掉 ⇒ veil 退；再回幽思境 ⇒ 画回；
+ *   最新那份结束 ⇒ 回落座 0 的幽思境（同一张 veil 继续挂、不重挂）。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1), player(1, YOUSI, 2));
+report.latestVisual = {
+  replaced: sync(player(0, YOUSI, 1), player(1, ZHELIE, 3)),
+  reentered: sync(player(0, YOUSI, 1), player(1, YOUSI, 4)),
+  ended: sync(player(0, YOUSI, 1)),
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ⑦ 死者的魔境标签不参与常驻选择 / 不演出。 */
+context.clearRealmFx();
+report.deadSeats = {
+  deadOnly: sync(player(0, YOUSI, 1, false)),
+  living: sync(player(0, YOUSI, 1, false), player(1, ZHELIE, 2, true)),
+};
+
+/* ⑧ 验收入口 realmFxPreview 仍可用；窗口到点后按真实标签重算。 */
+context.clearRealmFx();
+state.view = viewOf(player(0, null, 0));
+report.preview = {
+  preview: context.realmFxPreview(0, 8),
+  previewState: JSON.parse(JSON.stringify(context.realmFxState())),
+};
+advance(9000);
+report.preview.expired = sync(player(0, null, 0));
+
+/* ⑨ 纯函数读口：`realm_order` 最大的那份（跳过死者）。 */
+const latestView = viewOf(
+  player(0, YOUSI, 5),
+  player(1, ZHELIE, 9, false),
+  player(2, ZHELIE, 7),
+);
+report.readings = {
+  latest: context.realmLatestOf(latestView),
+  seats: context.realmSeatsIn(latestView),
+  seatRealm: context.seatRealm(player(0, YOUSI, 5)),
+  seatRealmNone: context.seatRealm(player(0, null, 0)),
+  inRealm: context.seatInRealm(player(0, YOUSI, 5)),
+  notInRealm: context.seatInRealm(player(0, null, 0)),
+};
+
+process.stdout.write(JSON.stringify(report));
+"""
+
+
+def _realm_fx_probe() -> dict:
+    """跑真 `realm-fx.js`（node vm + 最小 DOM 垫片），驱动常驻 veil 的切换 / 回落与入境演出。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "realm_fx_probe.mjs"
+        probe.write_text(_REALM_FX_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"魔境排播探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def realm_fx_probe() -> dict:
+    """一次探针跑完，几条常驻层的用例共用。"""
+    return _realm_fx_probe()
+
+
+def test_the_realm_fx_maps_realm_ids_to_visuals_in_one_table() -> None:
+    """票 05 §实现要点 4：魔境 id → 画面模块只有 `REALM_VISUALS` 一张表（今天只有幽思境）。
+
+    鸷烈境的素材不在本票（`outputs/sgs-zhilie-realm-fx/` 仍在仓外）⇒ 表里不能多出一条；
+    判据也不再读旧的 `in_realm` 布尔（02 票已换成统一魔境标签）。
+    """
+    source = _strip_js_comments(_REALM_FX_JS.read_text(encoding="utf-8"))
+    assert "in_realm" not in source, "判据换成统一魔境标签 `realm`，不再读 in_realm 布尔"
+    assert re.search(r"^  var REALM_VISUALS = \{\};$", source, re.M), (
+        "魔境 id → 画面模块要有且只有一张映射表"
+    )
+    assert re.search(
+        r'^  REALM_VISUALS\[REALM_YOUSIJING_ID\] = "SgsRealmFX";$', source, re.M
+    ), "映射表今天只接幽思境这一份画面（鸷烈境素材另票）"
+    assert len(re.findall(r"REALM_VISUALS\[[^\]]*\]\s*=", source)) == 1, "只允许这一处写入映射表"
+    assert "tag.realm_order" in source, "常驻层按入境序号（realm_order）选最近仍在生效的一份"
+    # 既有接口 / 排播上限 / 时停登记都不许被这次改动改掉。
+    assert re.search(r"^  var REALM_FX_MAX = 1;$", source, re.M), "在播上限仍是 1"
+    for name in (
+        "realmFxSync",
+        "clearRealmFx",
+        "realmFxPlaybackHold",
+        "realmFxState",
+        "realmFxPreview",
+        "realmSeatsIn",
+        "seatInRealm",
+    ):
+        assert f"global.{name} = {name};" in source, f"{name} 仍是全局入口"
+    assert 'registerPlaybackHold("realm", realmFxPlaybackHold);' in source, "时停判据仍是这一条"
+
+
+def test_the_persistent_realm_layer_follows_the_latest_active_realm(realm_fx_probe: dict) -> None:
+    """常驻单槽：最近入境且有画面 ⇒ 挂；最近入境无画面 ⇒ 不挂；它退 ⇒ 回落到仍在生效的幽思境。"""
+    probe = realm_fx_probe
+    first = probe["firstSync"]
+    assert first["playCanvases"] == 0 and first["veilCanvases"] == 1, (
+        f"首次同步只建档：不演、veil 照挂：{first}"
+    )
+    assert first["state"]["plays"] == 0 and first["state"]["started"] == 0
+    assert first["state"]["veil"] is True
+    assert first["state"]["veilRealm"] == _REALM_YOUSIJING
+
+    entry = probe["yousijingEntry"]
+    assert entry["sameAgain"]["started"] == 0, "同一份魔境再同步不重演"
+    assert entry["entered"]["plays"] == 1 and entry["entered"]["seats"] == [1], (
+        f"幽思境入境一次性演出仍触发：{entry['entered']}"
+    )
+    assert entry["entered"]["started"] == 1 and entry["entered"]["entered"] == 1
+    assert entry["entered"]["veil"] is True and entry["entered"]["veilRealm"] == _REALM_YOUSIJING
+    assert entry["playCanvases"] == 1
+
+    zhelie = probe["zhelieOverYousijing"]
+    over = zhelie["zhelie"]
+    assert over["veil"] is False and over["veilRealm"] is None, (
+        f"更晚入境的鸷烈境没有画面 ⇒ 不挂 veil（即使座 0 还挂着幽思境）：{over}"
+    )
+    assert zhelie["fadePending"] == 1 and zhelie["faded"] == 0, (
+        "veil 是先淡出（420ms + 60）再摘点，不是立刻删节点"
+    )
+    fallback = zhelie["fallback"]
+    assert fallback["veil"] is True and fallback["veilRealm"] == _REALM_YOUSIJING, (
+        f"鸷烈境退出 ⇒ 仍在生效的幽思境 veil 重新画出：{fallback}"
+    )
+    assert zhelie["veilCanvases"] == 1, "回落只挂一张新画布"
+    assert fallback["plays"] == 0 and fallback["started"] == 0, (
+        "回落只重画 veil，不补演入境（座 0 没换境）"
+    )
+
+
+def test_the_veil_fallback_replaces_the_fading_node_without_leaking_canvases(
+    realm_fx_probe: dict,
+) -> None:
+    """Q18 的快速路径：淡出没走完就回落 —— 旧的 `opacity: 0` 画布要收掉，只留新画的那一张。"""
+    quick = realm_fx_probe["fallbackDuringFade"]
+    assert quick["midFade"] == 1, "淡出中旧 canvas 还在（等定时器摘）"
+    assert quick["quick"]["veil"] is True and quick["quick"]["veilRealm"] == _REALM_YOUSIJING
+    assert quick["quickCanvases"] == 1, (
+        f"回落重画时旧节点没被收掉，层里叠了多张 canvas：{quick}"
+    )
+    assert quick["idleCanvases"] == 1, "被取消的旧淡出定时器不能在之后误摘新画布"
+
+
+def test_a_seat_switching_realms_counts_as_exit_and_entry(realm_fx_probe: dict) -> None:
+    """同一座位从魔境 A 直接换成 B = 退 A + 进 B；常驻层同步按最新一份重算。"""
+    switched = realm_fx_probe["switchInPlace"]
+    to_zhelie = switched["toZhelie"]
+    assert to_zhelie["veil"] is False, (
+        f"同一座位 幽思境 → 鸷烈境：常驻层按最新一份重算，veil 不挂：{to_zhelie}"
+    )
+    assert to_zhelie["entered"] == 1 and to_zhelie["started"] == 0, (
+        f"换境算一次入境事件；鸷烈境无画面 ⇒ 不演：{to_zhelie}"
+    )
+    back = switched["toYousijing"]
+    assert back["veil"] is True and back["veilRealm"] == _REALM_YOUSIJING
+    assert back["plays"] == 1 and back["seats"] == [0], "换回幽思境（新入境序）⇒ 演一次"
+    assert back["entered"] == 2 and switched["veilCanvases"] == 1
+
+
+def test_the_latest_visual_realm_replaced_or_ended_repaints_correctly(
+    realm_fx_probe: dict,
+) -> None:
+    """最新的有画面魔境被替换 ⇒ veil 退；换回 ⇒ 画回并演；它结束 ⇒ 回落仍在生效的幽思境。"""
+    latest = realm_fx_probe["latestVisual"]
+    assert latest["replaced"]["veil"] is False, (
+        f"最新的幽思境被鸷烈境替换 ⇒ veil 淡出（座 0 的幽思境在它后面）：{latest['replaced']}"
+    )
+    reentered = latest["reentered"]
+    assert reentered["veil"] is True and reentered["veilRealm"] == _REALM_YOUSIJING
+    assert reentered["plays"] == 1 and reentered["seats"] == [1], (
+        "座 1 换回幽思境 ⇒ 画回 veil + 演一次"
+    )
+    ended = latest["ended"]
+    assert ended["veil"] is True and ended["veilRealm"] == _REALM_YOUSIJING
+    assert ended["veilOn"] == reentered["veilOn"], (
+        f"最新那份结束时回落到座 0 的幽思境：同一张 veil 继续挂，不重挂：{ended} vs {reentered}"
+    )
+    assert latest["veilCanvases"] == 1
+
+
+def test_dead_seats_do_not_keep_a_realm_alive_and_preview_still_works(
+    realm_fx_probe: dict,
+) -> None:
+    """死者的魔境标签不参与常驻选择 / 不演出；验收入口 `realmFxPreview` 的窗口仍可用。"""
+    dead = realm_fx_probe["deadSeats"]
+    assert dead["deadOnly"]["veil"] is False and dead["deadOnly"]["plays"] == 0
+    assert dead["deadOnly"]["entered"] == 0, "死者的魔境标签不建档、不演出"
+    assert dead["living"]["veil"] is False, "活着的是鸷烈境（无画面）⇒ 不挂 veil"
+    assert dead["living"]["entered"] == 1 and dead["living"]["started"] == 0
+
+    preview = realm_fx_probe["preview"]
+    assert preview["preview"]["played"] is True, "realmFxPreview 仍能演一次"
+    assert preview["preview"]["veilOn"] is True
+    assert preview["previewState"]["veil"] is True
+    assert preview["previewState"]["veilRealm"] == _REALM_YOUSIJING
+    assert preview["expired"]["veil"] is False and preview["expired"]["veilRealm"] is None, (
+        "预览窗口到点后按真实标签重算（没有人有画面的魔境）⇒ 摘掉 veil"
+    )
+
+
+def test_the_realm_readings_pick_the_latest_order_and_skip_dead_seats(
+    realm_fx_probe: dict,
+) -> None:
+    """纯函数读口：`realmLatestOf` 取入境序最大的存活座位；`realmSeatsIn` 只列存活座位。"""
+    readings = realm_fx_probe["readings"]
+    assert readings["latest"] == {"seat": 2, "id": _REALM_ZHELIE, "order": 7}, readings
+    assert readings["seats"] == [0, 2], "死者（座 1）即使标签更大也不列"
+    assert readings["seatRealm"] == {"id": _REALM_YOUSIJING, "order": 5}
+    assert readings["seatRealmNone"] is None
+    assert readings["inRealm"] is True and readings["notInRealm"] is False

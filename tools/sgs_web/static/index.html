@@ -506,16 +506,20 @@
          自己的 `box` 合成进共享画布 `#t-fx-stage`（合成次序里排最后 = 仍压在最上面）；
          本节点只留读数 `data-skill-ink*`。 -->
     <div id="t-skill-ink" class="skill-ink-layer" aria-hidden="true"></div>
-    <!-- 魔境「幽思境」·常驻魔气层（mo-caozhi 票 02；z 21）：任一座位在境内就挂一张**循环**的
-         透明画布，只在屏幕四边画紫雾与魔气须，中间留空——牌桌上的牌与按钮要照常读得清。
-         全部退境才淡出（节点透明度过渡 420ms）。画面由 `fx-realm.js:SgsRealmFX.createVeil`
-         现画，排播与生命周期住 `realm-fx.js`。z 比四张演出层（19）高：它是**状态**，不该被
-         一段演出盖住；`pointer-events: none`，不吃牌桌点击。 -->
+    <!-- 魔境·常驻魔气层（mo-caozhi 票 02；mo-realm 票 05 常驻单槽；z 21）：所有仍在生效的
+         魔境里**入境序号最大**的那一份有画面（今天只有幽思境）就挂一张**循环**的透明画布，
+         只在屏幕四边画紫雾与魔气须，中间留空——牌桌上的牌与按钮要照常读得清；它没有画面
+         就不挂 veil，退出后回落到仍在生效、序号次大的一份并重画（节点透明度过渡 420ms
+         淡出）。画面由 `fx-realm.js:SgsRealmFX.createVeil` 现画，选哪一份 / 生命周期住
+         `realm-fx.js`。z 比四张演出层（19）高：它是**状态**，不该被一段演出盖住；
+         `pointer-events: none`，不吃牌桌点击。 -->
     <div id="t-realm-veil" class="realm-veil-layer" aria-hidden="true"></div>
-    <!-- 魔境「幽思境」·入境演出层（mo-caozhi 票 02；z 22）：一条演出一张铺满牌桌壳的透明
-         画布（紫雾生 → 吞没武将块 → 停顿 → 冲击帧 + 放射冲击 → 墨梅飘零），到 `realm_fx_total`
-         摘。层里不放别的东西（与 `#t-damage-fx` 同姿态：只服务这一套演出）。判据是武将块标签
-         `realm`（魔境统一标签，带 `realm_id` / `realm_order`；mo-realm 票 02）的前后差异，**不是**技能语音事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
+    <!-- 魔境·入境演出层（mo-caozhi 票 02；mo-realm 票 05；z 22）：一条演出一张铺满牌桌壳的
+         透明画布（紫雾生 → 吞没武将块 → 停顿 → 冲击帧 + 放射冲击 → 墨梅飘零），到
+         `realm_fx_total` 摘。层里不放别的东西（与 `#t-damage-fx` 同姿态：只服务这一套演出）。
+         判据是武将块标签 `realm`（魔境统一标签，带 `realm_id` / `realm_order`；mo-realm 票 02）
+         里**座位进境**的前后差异（换境算退 A + 进 B；没有画面的魔境不播），**不是**技能语音
+         事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
     <div id="t-realm-fx" class="realm-fx-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
@@ -1373,7 +1377,9 @@
      排播层 `realm-fx.js` 紧挨它之后（两边都在 sfx-ui.js 之前）。 -->
 <script src="fx-realm.js"></script>
 <!-- mo-caozhi 票 02：魔境「幽思境」的**排播**（队列 / 画布生命周期 / 常驻魔气开关）。判据是
-     武将块标签 `realm`（魔境统一标签，mo-realm 票 02）的前后差异（`hero_tags` 是玩家级显示事实，回放走到那条记录就变）。
+     武将块标签 `realm`（魔境统一标签，mo-realm 票 02）里**每个座位魔境**的前后差异
+     （`hero_tags` 是玩家级显示事实，回放走到那条记录就变）；mo-realm 票 05 起常驻层按
+     入境序号最大的那一份切换 / 回落（没有画面就不挂 veil）。
      依赖 `effects.js` 的 rectOf / heroBlockFor、`table.js:tableViewForRender`、`session.js` 的
      stageNow / registerPlaybackHold（都调用时解析 ⇒ 本文件排在这些之后）。三个反向钩子由
      调用方显式调：`table.js:renderTable → realmFxSync()`、`commitView → clearRealmFx()`，
