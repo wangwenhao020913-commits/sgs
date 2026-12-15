@@ -1120,6 +1120,11 @@ class GameRegistry:
         叙事走会话自己的增量缓存。此前这里对记录流扫了 7 趟，其中四条通道把整条流
         `model_dump + json.dumps + json.loads` 一遍（N=6612 时 2.38 s / 单次 view 2.7 s）。
         """
+        # 技能文案覆盖层**每次请求重取**（skill-detail-ux 票 02 spec §2.6「保存后下一次请求
+        # 生效」；评审修复）：建局时挂的那一份只是初值——开着的一局里，下一次请求就该看到
+        # 别处（开局页 / 另一个窗口）刚保存的文案。挂在采显示事实之前：这一次的载荷与事实
+        # 读同一份覆盖层。
+        session.skill_text_overlay = self.skill_text_overlay()
         # 显示事实（ui-live-refresh 票 02）：进 view 前补采一次——驱动里每步已经采过，
         # 这一次兜住"最后一步之后 / 批外"的变化（`restore_slots` 这类一条记录都不发的写入）。
         session.sample_display()

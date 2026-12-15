@@ -472,12 +472,14 @@ function adoptSkillEntries(current, fresh) {
   });
 }
 
-/** **当前等级要显示的文本**（skill-detail-ux 票 03 的读口；票 04 的详情行与技能按钮都读它）。
+/** **当前等级那把查表键**（skill-detail-ux 票 03）：`levels` / `level_segments` 用同一个
+ *  字符串键。当前级在 `levels` 里有非空文案 ⇒ 返回那把键，否则 `null` = 回落默认完整描述
+ *  （`skillShownText` 就按这个 `null` 分支走；`levels` 里有的空串 / 非字符串也算没有）。
  *
- * 服务端把**每一份**要显示的文本都发下来了（`levels[level]` = 覆盖层里的逐级文案、
- * `description` = 默认完整描述），这里只按 `level` **查表**：`levels[level]` 在就用它，
- * 否则回落默认完整描述。**零解析 / 零裁切 / 零拼接**——等级文案自带「N级：」前缀，
- * 前端不写正则（spec §2.4 / §3）。`level` 变（显示事实写回）⇒ 这里读到的文本自动跟着换。
+ *  服务端把**每一份**要显示的文本都发下来了（`levels[level]` = 覆盖层里的逐级文案、
+ *  `description` = 默认完整描述），前端只按 `level` **查表**：**零解析 / 零裁切 / 零拼接**
+ *  （spec §2.4 / §3）。`level` 变（显示事实写回）⇒ :func:`skillShownText` /
+ *  :func:`skillShownSegments` 读到的文本与分段自动跟着换。
  */
 function skillLevelKey(skill) {
   if (!skill || typeof skill !== "object") return null;
@@ -500,13 +502,21 @@ function skillShownText(skill) {
 }
 
 /** 当前等级文本的**术语分段**（与 :func:`skillShownText` 同一把 key；服务端切好的段，
- * 前端零解析）。逐级分段缺失 / 缺省时回落默认完整描述的分段；都没有 ⇒ 空表。 */
+ * 前端零解析）。
+ *
+ * **当前级有文案 ⇒ 分段只认这一级**：`level_segments[key]` 缺 / 不是数组就返回**空表**
+ * （调用方按 :func:`skillShownText` 的整段文本原样印）。不许回落 `description_segments`
+ * ——那是**默认完整描述**的分段，配到当前级文案上就等于把两段不同文本拼在一起
+ * （服务端总成对下发 `levels` / `level_segments`，这一条只兜合成 / 手改载荷）。
+ * 没有当前级文案（`skillLevelKey` ⇒ `null`）才读默认描述的分段。 */
 function skillShownSegments(skill) {
   if (!skill || typeof skill !== "object") return [];
   const key = skillLevelKey(skill);
-  const byLevel = key === null ? null : skill.level_segments;
-  const segments = byLevel && typeof byLevel === "object" ? byLevel[key] : null;
-  if (Array.isArray(segments)) return segments;
+  if (key !== null) {
+    const byLevel = skill.level_segments;
+    const segments = byLevel && typeof byLevel === "object" ? byLevel[key] : null;
+    return Array.isArray(segments) ? segments : [];
+  }
   const base = skill.description_segments;
   return Array.isArray(base) ? base : [];
 }

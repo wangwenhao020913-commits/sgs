@@ -24146,3 +24146,49 @@ def test_the_skill_dynamics_fact_does_not_pay_for_build_skills_every_step(
     assert all(fields.get("state") for fields in covered.values()), (
         f"每条技能都带 state（active / suppressed / lost）：{covered}"
     )
+
+
+def test_a_mid_battle_text_overlay_save_reaches_the_next_view(tmp_path: Path) -> None:
+    """spec §2.6「取文案时叠加，保存后下一次请求生效」——**不看建局那一刻**（评审修复）。
+
+    覆盖层原先只在 ``create`` / ``create_battle_session`` 挂到会话上一次：一局里接着保存的
+    文案（开局页 / 另一个窗口改的）要等**下一局**才见效。现在 ``GameRegistry.view`` 每次请求
+    重取一份 ⇒ 同一条会话的下一次 ``view`` 就读到新文案（载荷与显示事实同一份）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir=tmp_path / "runs", state_dir=tmp_path / "state")
+    session = registry.create(
+        {
+            "player_count": 2,
+            "ai": "heuristic",
+            "human_seat": 0,
+            "seed": 20261012,
+            "timeout_seconds": None,
+            "my_hero": "guanyu",
+        }
+    )
+    skill_id = "hero.guanyu.wusheng"
+
+    def shown(payload: dict) -> str:
+        entry = next(item for item in payload["skills"] if item["skill_id"] == skill_id)
+        return entry["description"]
+
+    before = registry.view(session, after=-1, logs_after=0)
+    assert shown(before) != "对局中途改的武圣文案。", "构造：开局还读基础文案"
+
+    registry.save_skill_text_overlay(
+        {"skills": {skill_id: {"description": "对局中途改的武圣文案。"}}, "terms": {}}
+    )
+    after = registry.view(session, after=-1, logs_after=0)
+    assert shown(after) == "对局中途改的武圣文案。", (
+        "同一局的下一次请求就要读到新文案（覆盖层不是建局时冻结的）"
+    )
+    detail = next(
+        item
+        for item in after["snapshot"]["players"][0]["skills"]
+        if item["skill_id"] == skill_id
+    )
+    assert detail["description"] == "对局中途改的武圣文案。", (
+        "武将详情的技能清单读同一份覆盖层（两处不各说各的）"
+    )

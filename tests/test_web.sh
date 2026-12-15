@@ -20,7 +20,10 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/sgs-web.XXXXXX")"
 LOG="$TMP/serve.log"
 RUNS="$TMP/runs"
-mkdir -p "$RUNS"
+# `state/` 是用户的真存档（立绘特写 / 文案覆盖层）：门禁同样改用临时目录，否则用户在
+# 验收窗口里改过的技能文案会把烟测的 SD-05 那几条断言打红（skill-detail-ux 窗口 01 实测）。
+STATE="$TMP/state"
+mkdir -p "$RUNS" "$STATE"
 PID=""
 FIXPID=""
 M6PID=""
@@ -36,7 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$PYTHON" tools/sgs_web/serve.py --port 0 --runs-dir "$RUNS" > "$LOG" 2>&1 &
+"$PYTHON" tools/sgs_web/serve.py --port 0 --runs-dir "$RUNS" --state-dir "$STATE" > "$LOG" 2>&1 &
 PID=$!
 
 PORT=""
@@ -282,6 +285,7 @@ else
   ANY_PORT="$("$PYTHON" -c 'import socket
 s = socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()')"
   "$PYTHON" tools/sgs_web/serve.py --host 0.0.0.0 --port "$ANY_PORT" --runs-dir "$RUNS" \
+    --state-dir "$STATE" \
     > "$TMP/any.log" 2>&1 &
   ANY_PID=$!
   ANY_CODE=""

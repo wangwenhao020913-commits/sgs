@@ -16818,6 +16818,10 @@ const result = vm.runInContext(`(() => {
     overMax: pick({ ...leveled, level: 3 }),
     emptyLevel: pick({ ...leveled, levels: { 1: "" } }),
     noSegments: pick({ skill_id: "hero.x.plain", description: "只有文案" }),
+    levelNoSegments: pick({
+      ...leveled,
+      level_segments: { "2": [{ kind: "text", text: "2级：弃置两张牌" }] },
+    }),
   };
 })()`, context, { filename: "skill_shown_probe.js" });
 process.stdout.write(JSON.stringify(result));
@@ -16877,6 +16881,10 @@ def test_the_frontend_read_port_picks_the_current_level_text_without_parsing() -
     assert probed["noSegments"] == {"text": "只有文案", "segments": []}, (
         f"分段缺省 = 空表（前端不自己切）：{probed['noSegments']}"
     )
+    assert probed["levelNoSegments"] == {"text": "1级：弃置一张牌", "segments": []}, (
+        "当前级有文案而这一级没有分段 ⇒ 空表（整段文本原样印），**不**回落默认描述的分段："
+        f"{probed['levelNoSegments']}"
+    )
 
     source = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
     assert "function skillShownText(" in source, "读口名字 = 票 04 的共用入口"
@@ -16886,3 +16894,23 @@ def test_the_frontend_read_port_picks_the_current_level_text_without_parsing() -
             assert banned not in body, (
                 f"`{name}` 里出现 `{banned}`：读口只许按 `level` 查表，不许解析 / 裁文本"
             )
+
+
+def test_the_skill_dynamic_field_list_agrees_with_the_client() -> None:
+    """票 03：`SKILL_DYNAMIC_FIELDS` 是**同一份名单的两端**（服务端事实的字段 ↔ 前端
+    `adoptSkillLists` 要兜住的那几格）。
+
+    两边分开抄一份的话，服务端加一格动态字段 → 前端名单里没有它 ⇒ `adoptSkillEntries`
+    照抄批末值 = 票 03 要修的那条"动态字段提前显示"。故这里核两边**逐字相等**。
+    """
+    if str(REPO_ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from sgs_web.projection import SKILL_DYNAMIC_FIELDS
+
+    source = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    literal = "const SKILL_DYNAMIC_FIELDS = [" + ", ".join(
+        json.dumps(name, ensure_ascii=False) for name in SKILL_DYNAMIC_FIELDS
+    ) + "];"
+    assert literal in source, (
+        f"`session.js` 的 SKILL_DYNAMIC_FIELDS 与服务端不一致：要有 {literal}"
+    )

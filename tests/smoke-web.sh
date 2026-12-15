@@ -38,7 +38,11 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/sgs-smoke.XXXXXX")"
 LOG="$TMP/serve.log"
 RUNS="$TMP/runs"
-mkdir -p "$RUNS"
+# `state/` 是**用户的真存档**（立绘特写 / 文案覆盖层）：烟测改用它自己的临时目录，否则
+# 用户在验收窗口里改过的技能文案（`state/skill-text-overlay.json`）会把 SD-05 那几条
+# 「编辑器初值空 / 保存只写这一条」的断言打红（skill-detail-ux 窗口 01 实测踩到）。
+STATE="$TMP/state"
+mkdir -p "$RUNS" "$STATE"
 PID=""
 
 cleanup() {
@@ -50,7 +54,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$PYTHON" tools/sgs_web/serve.py --port 0 --runs-dir "$RUNS" > "$LOG" 2>&1 &
+"$PYTHON" tools/sgs_web/serve.py --port 0 --runs-dir "$RUNS" --state-dir "$STATE" > "$LOG" 2>&1 &
 PID=$!
 
 PORT=""

@@ -167,6 +167,7 @@ __all__ = [
     "HARVEST_REQUIREMENT",
     "PAYLOAD_CHANNELS",
     "PAYLOAD_KEYS",
+    "SKILL_DYNAMIC_FIELDS",
     "PayloadKey",
     "display_fact_values",
     "build_skills",
@@ -7034,6 +7035,21 @@ def _appearance_fact(session: Session, seat: int, shared: dict[str, Any]) -> dic
         if appearance is not None:
             out[str(instance.skill_id)] = appearance
     return out
+
+
+SKILL_DYNAMIC_FIELDS: Final[tuple[str, ...]] = (
+    "level",
+    "awakened",
+    "limited_used",
+    "state",
+)
+"""技能条目的**动态字段**名单（skill-detail-ux 票 03）：只由 ``skills.dynamics`` 逐步骤
+事实在自己那条记录上写回——``adoptSkillLists``（批首装终态）**不**抄这四格。
+
+与 ``static/session.js`` 的同名常量是**同一份名单的两端**：服务端这边只读位段采它们，
+前端那边只拿它拦"批末值提前写进来"。加一格必须两边一起加
+（``tests/test_web_static.py::test_the_skill_dynamic_field_list_agrees_with_the_client`` 核）。
+"""
 
 
 def _skill_dynamics_fact(
