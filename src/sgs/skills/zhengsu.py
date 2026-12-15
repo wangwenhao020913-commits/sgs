@@ -14,7 +14,8 @@
   重复花色）就当场不画，不等回合末；派发完的那一枚随标记移去。判据只读标记的 payload，
   故它在**每一次使用 / 弃置之后的投影**里现算（``note_use`` / ``note_discard`` 是唯一写口）。
 - **奖励 = 标记自身效果**：两条奖励段（整军 / 厚俸）都声明成 ``carrier = MARKER`` +
-  ``dispatch_tier = PriorityClass.HERO`` + ``Hook(PHASE_DISCARD_END, forced=True)``。两枚
+  ``Hook(PHASE_DISCARD_END, forced=True)``——标记载体的**激活档**缺省就是武将档（mo-realm 票 01），
+  不用再写 ``dispatch_tier``。两枚
   标记在同一座位、同一时机、同一档 ⇒ 派发环给出「先结哪一条」的面（与界徐盛【破军】的
   归还段同一先例）；选完一条后剩下的那条是唯一强制段 ⇒ 不问、直接跑。**每项成功各发一次**
   它授予者的奖励，技能效果不翻倍。
@@ -43,7 +44,7 @@ from enum import Enum
 from typing import Any
 
 from sgs.data import Color, SkillType, color_of_suit, hero_skill_id  # noqa: F401
-from sgs.effects import CarrierKind, PriorityClass
+from sgs.effects import CarrierKind
 from sgs.state import FrameKind, Marker, Pass, Player
 from sgs.timing import Timing
 
@@ -786,10 +787,12 @@ def _failed_cleanup_for(effect_id: str) -> Any:
 def _mark_definition(
     effect_id: str, requirement: str, handler: Any, *, announce_judgment: bool = False
 ) -> SkillDef:
-    """一条**标记自身效果**的声明（两条同形：`carrier = MARKER` + 武将档 + 强制段）。
+    """一条**标记自身效果**的声明（两条同形：`carrier = MARKER` + 强制段）。
 
-    ``dispatch_tier = PriorityClass.HERO``（zhujun 票 02 §2.3）：整肃的奖励段要与该座位的
+    **激活档 = 载体激活档**（`MARKER` → `HERO`，mo-realm 票 01 的合档）：整肃的奖励段与该座位的
     武将技能段**并列**（两张标记 = 一张"先结哪一条"的面），先例 = 界徐盛【破军】的归还段。
+    zhujun 票 02 §2.3 曾为此显式写 ``dispatch_tier = PriorityClass.HERO``——合档后那行空转，
+    2026-12-15 清掉（`.scratch/mo-realm` 票 06），语义不变。
 
     ``badge = BadgeKind.ZHENGSU``：座位上的「整肃-<名>」标签由**这条效果定义**声明
     （从两条武将技能挪过来，zhujun 票 02 §2.5）——载体解析给出的实例 ``skill_id`` 就是
@@ -843,7 +846,6 @@ def _mark_definition(
         locked=False,
         carrier=CarrierKind.MARKER,
         skill_type=SkillType.NORMAL,
-        dispatch_tier=PriorityClass.HERO,
         badge=BadgeKind.ZHENGSU,
         hooks=tuple(hooks),
         requirement=requirement,

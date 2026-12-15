@@ -2011,7 +2011,8 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         "hero.jie_xusheng_mobile.pojun_return",
         # zhujun 票 02：整肃的两条**标记自身效果**（奖励段 + 座位标签）——
         # 界面归属：标签画在**标记持有者**身上（`BADGE_PROVIDERS` 按效果 id 登记），
-        # 奖励段与该座位的武将技能段同档（`dispatch_tier=HERO`）由玩家选先后。
+        # 奖励段与该座位的武将技能段同档（标记载体的激活档缺省 = 武将档，mo-realm 票 01；
+        # zhujun 票 02 那行显式 `dispatch_tier=HERO` 已随合档清掉）由玩家选先后。
         "hero.huangfusong.zhengjun_mark",
         "hero.zhujun.houfeng_mark",
         # mou-jiangwei 票 01：谋姜维【志继】授出的「北伐」**标记自身效果**——目标池限制 +

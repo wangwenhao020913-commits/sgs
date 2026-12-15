@@ -384,27 +384,33 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 `display_fact_values` 逐步骤采样、随 `display_facts` 通道下发，前端按 `scope` / `key`
 **通用**写入（零逐字段代码）。
 
-### 3.12 同一时机的激活档 `SkillDef.dispatch_tier`（票 91）
+### 3.12 同一时机的激活档 `SkillDef.activation_tier` / `dispatch_tier`（票 91；mo-realm 票 01 合档）
 
-同一时机的"选先后"面按**档**分组（`_dispatch` 的 `tier = min(candidate.tier …)`），而档由
-**载体**派生（武将 0 / 装备 1 / 使用牌 2 / 标记 3 / 牌标签 4 / 遗物 5）。`:attr:SkillDef.priority_class`
-是修饰器链序，**激活结算**读的是 `SkillDef.activation_tier`——它等于载体档，除非声明了
-`dispatch_tier`。
+同一时机的"选先后"面按**档**分组（`_dispatch` 的 `tier = min(candidate.tier …)`）。档有**两张
+映射**，别混：`:attr:SkillDef.priority_class`（修饰器链序 / 解析序，按载体：武将 0 / 装备 1 /
+标记 3 / 牌标签 4 / 遗物 5）与**激活档** `SkillDef.activation_tier`。
 
-什么时候写它：**载体与"这些段该排哪一档"不是一回事**——今天唯一的形态是标记自身效果。
-整条标记效果按载体排在最后一档（连续型加成本来最后叠加），但标记也可能携带**一次性强制段**
-（首个载体 = 界徐盛 / 徐盛【破军】的「当前回合结束时，其获得武将牌上的牌」）。那段牌面写在这个
-座位自己的回合末 ⇒ 与它**自己的武将技能段并列**、由玩家选先后，故声明 `dispatch_tier=HERO`。
+**激活档**（mo-realm 票 01，用户 2026-12-15 裁定）= `dispatch_tier` 覆盖，否则
+`sgs.effects.activation_tier_of(载体)`：**武将 = 标记 = 牌标签 = 遗物 = 引擎（REALM）> 装备 >
+使用牌**——标记 / 牌标签 / 遗物 / 引擎效果与武将技能**同档**，落同一张面、同档内次序归玩家
+（§4.16）。合档前标记自成一张面（档 3）的口径作废。
 
-不写它 = 既有行为逐字节不变（`tests/test_timing.py` 的
-`test_a_marker_effect_can_declare_the_hero_tier_for_the_order_face` 两个分支就钉这个差）。
+**`dispatch_tier` 今天零声明者**：它只留给"这条定义的载体与它该排的档不是一回事"的场合。票 91
+起曾用它把**标记自身效果**（界徐盛 / 徐盛【破军】的归还段、整肃的整军 / 厚俸、鸷烈境）抬进武将档；
+合档后那 5 处显式声明空转，2026-12-15 一并清掉（`.scratch/mo-realm` 票 06）。
 
-**第二个载体族 = 整肃的两条奖励段**（zhujun 票 02）：`hero.huangfusong.zhengjun_mark` 与
-`hero.zhujun.houfeng_mark` 都声明 `dispatch_tier=HERO`。两枚整肃标记可以同时挂在**同一个人**
-身上（一个来自皇甫嵩的【整军】、一个来自朱儁的【厚俸】），于是那个座位在
-`PHASE_DISCARD_END` 上有两条**同座位、同时机、同档、都不可放弃**的强制段 ⇒ 派发环
-（`open_mandatory >= 2`）出那张"选一条发动"的面（**没有 Pass**）；选完一条后重新收集，
-剩下那条是唯一强制段 ⇒ 不问、直接跑（"然后立刻自动发动"）。
+**标记载体带一次性强制段的两个先例**（合档后它们靠载体默认同档，不再靠覆盖）：
+- 破军归还段「当前回合结束时，其获得武将牌上的牌」：牌面写在这个座位自己的回合末 ⇒ 与该座位
+  的武将技能段并列；
+- 整肃的两条奖励段（zhujun 票 02，`hero.huangfusong.zhengjun_mark` /
+  `hero.zhujun.houfeng_mark`）：两枚整肃标记可以同时挂在**同一个人**身上 ⇒ 那个座位在
+  `PHASE_DISCARD_END` 上有两条**同座位、同时机、同档、都不可放弃**的强制段 ⇒ 派发环
+  （`open_mandatory >= 2`）出那张"选一条发动"的面（**没有 Pass**）；选完一条后重新收集，
+  剩下那条是唯一强制段 ⇒ 不问、直接跑（"然后立刻自动发动"）。
+
+判据走真实行为：`tests/test_timing.py` 的
+`test_marker_card_tag_and_relic_effects_share_the_hero_tier`（四载体同面 + `priority_class` 未变 +
+`dispatch_tier` 覆盖仍优先）。
 
 生命周期是**派生式**的：每帧投影现算，没有"清除事件"、没有新 delta——记录一清，下一次投影里
 那个标签就没了。小窗口类的三条"何时不画"闸门：`SELF` 档要求实例真在 `resolve_instances` 里

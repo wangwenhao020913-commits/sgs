@@ -19,8 +19,9 @@ r"""一将成名-2011 的武将技能：徐盛【破军】（移动版，yijiang
    ``Engine._drop_hero_zones_of_lost_skill`` 扫不到它 ⇒ **徐盛失去【破军】不影响这个区**
    （用户 2026-11-20 口径）。
 2. **「当前回合结束时，其获得」= 一段与目标自己的回合末技能并列的强制段** ⇒ 标记自身效果
-   （``Marker.effect``，不受技能失效影响）+ ``SkillDef.dispatch_tier = PriorityClass.HERO``
-   （票 91 的加法）：它与该座位自己的 ``TURN_END`` 段进**同一张"选先后"面**。标记没了
+   （``Marker.effect``，不受技能失效影响）：它靠**载体激活档**（``MARKER`` → 武将档，mo-realm
+   票 01 的合档；票 91 曾为此显式写 ``dispatch_tier = PriorityClass.HERO``，合档后那行空转、
+   2026-12-15 清掉）与该座位自己的 ``TURN_END`` 段进**同一张"选先后"面**。标记没了
    （来源失去技能 / 阵亡）也不丢牌：数据声明的 ``return_timing = TURN_END`` 让引擎在
    ``_turn_after_end`` 整批兜底归还（收件人仍是 ``zone.owner`` = 目标）。
 3. **「至多X张」**：X = **该目标**当前体力值（不是徐盛的），下限 1、可放弃（账本
@@ -50,7 +51,6 @@ from sgs.effects import (
     ModifierContext,
     ModifierPoint,
     ModifierRole,
-    PriorityClass,
     behavior_for,
     check_count,
     damage_base_amount,
@@ -358,11 +358,13 @@ def _pojun_return_for(skill_id: str) -> Any:
 def _pojun_definitions(
     skill_id: str, condition: Any, requirement: str
 ) -> tuple[SkillDef, SkillDef]:
-    """一条【破军】的两份定义：本体 + **归还段**（``carrier = MARKER``，声明成武将档）。
+    """一条【破军】的两份定义：本体 + **归还段**（``carrier = MARKER``，**缺省就是武将档**）。
 
-    归还段声明 :attr:`SkillDef.dispatch_tier` = ``HERO``（票 91）：它与被破军角色自己的
+    归还段的激活档 = 载体激活档（``MARKER`` → ``HERO``，:func:`~sgs.effects.activation_tier_of`；
+    mo-realm 票 01 的合档）——它与被破军角色自己的
     ``TURN_END`` 强制段进**同一张"选先后"面**——牌面把"当前回合结束时其获得"写在这个
     座位上，故结算顺序归该座位玩家（`06`（§5「程序化约定与偏离一手」）的同一时机裁定 + 框架票 95）。
+    票 91 曾为此显式写 ``dispatch_tier = PriorityClass.HERO``；合档后那行空转，2026-12-15 清掉。
     """
     body = SkillDef(
         skill_id=skill_id,
@@ -386,7 +388,6 @@ def _pojun_definitions(
         locked=False,
         carrier=CarrierKind.MARKER,
         skill_type=SkillType.NORMAL,
-        dispatch_tier=PriorityClass.HERO,
         hooks=(
             Hook(
                 Timing.TURN_END,

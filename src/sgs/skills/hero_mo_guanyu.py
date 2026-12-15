@@ -59,7 +59,6 @@ from sgs.effects import (
     Modifier,
     ModifierContext,
     ModifierPoint,
-    PriorityClass,
     behavior_for,
     check_targets,
     is_slash,
@@ -1806,7 +1805,6 @@ def _zhelie_def() -> SkillDef:
         locked=False,
         carrier=CarrierKind.MARKER,
         skill_type=SkillType.NORMAL,
-        dispatch_tier=PriorityClass.HERO,
         badge=BadgeKind.WINDOW,
         hooks=(
             Hook(

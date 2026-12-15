@@ -1131,10 +1131,10 @@ class SkillDef:
 
     只在"这条技能的载体与它该排的那一档**不是**一回事"时写。mo-realm 票 01（用户
     2026-12-15 裁定 Q6）之后，:attr:`activation_tier` 的载体派生已经让**标记 / 牌标签 /
-    遗物 / 引擎效果与武将技能持平**（:func:`~sgs.effects.activation_tier_of`），原先"标记
-    自成一张面"的那几处 ``dispatch_tier=PriorityClass.HERO`` 声明（征肃 / 界徐盛【破军】
-    归还段 / 鸷烈境）因此成了**冗余**写法——语义不再依赖它们，保留只为不改那些声明的
-    历史（新声明不必照抄）。
+    遗物 / 引擎效果与武将技能持平**（:func:`~sgs.effects.activation_tier_of`）⇒ 原先"标记
+    自成一张面"必须显式覆盖的那几处（整军 / 厚俸 / 破军归还 ×2 / 鸷烈境）已按同日的清理裁定
+    清掉（`.scratch/mo-realm` 票 06），**今天全仓零声明者**。字段本身留着：将来某条定义的
+    载体与它该排的档不是一回事时，这里是唯一出口（新声明不必照抄旧那几处）。
 
     它**不**改修饰器链序（那条读 :attr:`priority_class`，仍由载体派生）也不改解析序：
     本字段只服务 :func:`_activation_candidates` 的闸门与 :attr:`ActivationCandidate.tier`。

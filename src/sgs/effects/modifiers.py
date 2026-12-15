@@ -133,9 +133,8 @@ class PriorityClass(IntEnum):
 
     **同时机激活结算不读它**（mo-realm 票 01，用户 2026-12-15 裁定 Q6 / Q7）：标记与武将
     技能持平，落同一张面、顺序归玩家，见 :func:`activation_tier_of`。原先"标记自成一张面、
-    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖"的口径随之作废；现存那几处
-    `dispatch_tier=PriorityClass.HERO` 声明（征肃 / 界徐盛【破军】归还段）保留成**冗余**的显式
-    写法，语义不再依赖它。
+    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖"的口径随之作废，那几处显式声明的
+    `dispatch_tier` 也已清掉（`.scratch/mo-realm` 票 06，同日清理裁定）。
 
     **不为它复用 `CARD_USE`**：那一档的语义是"真牌 / 转化牌候选"（`effects/actions.py` 的
     `need_card_tier`），标记效果不是任何牌候选——借来用会让两处读者各自猜它的意思。
