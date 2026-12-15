@@ -2438,6 +2438,9 @@ function commitView(body) {
     // 魔气）同样是"一次状态"——上一局那条演出不能演在新桌上，魔气也不能跟着新局挂着。
     // 同时把**标签基线**清回 `null`：新局第一次 `realmFxSync` 只建档、不补演。
     if (typeof clearRealmFx === "function") clearRealmFx();
+    // mo-guanyu 票 05：魔境「鸷烈境」与幽思境各自独立——同一处换局清场：画布 / 帧回调 /
+    // 回放等待 / 座位记录 / 基线一起清，新局第一次 `zhelieFxSync` 只建档、不补演。
+    if (typeof clearZhelieFx === "function") clearZhelieFx();
     // ink-table-skin 票 03：技能墨字（自己的覆盖层 `#t-skill-ink`）同理——上一局那张墨
     // 不能留在新桌上。紧挨上面三个 clear*，同一处换局清场。
     if (typeof skillInkFxClear === "function") skillInkFxClear();

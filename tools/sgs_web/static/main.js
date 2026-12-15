@@ -277,7 +277,7 @@ wire();
   const sections = {};
   ["renderRingSeats", "renderSelfSeat", "renderProcessing", "renderSkills",
     "applyHandStack", "applyExtraHandStack", "renderDiscardPanel", "renderExtraHand",
-    "syncTransientEffects", "chainFxSync", "deathFxSync", "realmFxSync",
+    "syncTransientEffects", "chainFxSync", "deathFxSync", "realmFxSync", "zhelieFxSync",
     "skillInkFxSync", "renderPending"].forEach((name) => {
     const fn = window[name];
     if (typeof fn !== "function") return;

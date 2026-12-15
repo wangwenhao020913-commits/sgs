@@ -521,6 +521,18 @@
          里**座位进境**的前后差异（换境算退 A + 进 B；没有画面的魔境不播），**不是**技能语音
          事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
     <div id="t-realm-fx" class="realm-fx-layer" aria-hidden="true"></div>
+    <!-- 魔境·鸷烈境（mo-guanyu 票 05；z 21 / z 22）：与幽思境共用同一套**常驻单槽**（mo-realm
+         spec §2.1 / Q2）：所有存活座位的魔境里 `realm_order` 最大的那一份决定常驻画面——更晚入境
+         的幽思境接走单槽时，鸷烈境常驻整层不画（画布摘掉、记录保留），它退掉 / 鸷烈境再成为最新
+         时画回；反过来幽思境 veil 由 `realm-fx.js` 照同一规则让位。入境一次性演出**独立**、不受
+         单槽限制。V4 的一条时间线已经包含常驻 ⇒ 同一张画布在开场时住 `#t-zhelie-fx`（z 22），
+         时间线走到 `fx.timing.ambient` 后挪进 `#t-zhelie-veil`（z 21）继续递增（常驻整层按
+         `zhelie-fx.js:AMBIENT_OPACITY` 降透明度，避免遮挡牌桌信息）。画面由
+         `fx-zhiliejing.js:SgsZhiliejingFX` 现画（`draw(ctx, view, block, t)`，画布 / 清屏 / 缩放 /
+         计时归宿主管），排播与生命周期住 `zhelie-fx.js`。`pointer-events: none`，不吃牌桌点击；
+         z 与幽思境那两层同档，仍让位给卡牌预览（55）与弹窗（60）。 -->
+    <div id="t-zhelie-veil" class="zhelie-veil-layer" aria-hidden="true"></div>
+    <div id="t-zhelie-fx" class="zhelie-fx-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
 
@@ -1385,6 +1397,20 @@
      调用方显式调：`table.js:renderTable → realmFxSync()`、`commitView → clearRealmFx()`，
      回放闸门由它登记一条只读判据 `realmFxPlaybackHold`。 -->
 <script src="realm-fx.js"></script>
+<!-- mo-guanyu 票 05：魔境「鸷烈境」的**画面**（`SgsZhiliejingFX.create()` → `{draw, timing}`，
+     作者定稿 V4 原样移入；无外部依赖）。由宿主 `zhelie-fx.js` 管画布 / 清屏 / 缩放 / 时间：
+     `draw(ctx, {width,height}, {x,y,width,height}, 入境秒数)`。先于排播脚本加载。 -->
+<script src="fx-zhiliejing.js"></script>
+<!-- mo-guanyu 票 05：魔境「鸷烈境」的**排播**（判据 / 画布生命周期 / 低帧率补帧 / 回放等待 /
+     常驻单槽归属 / 常驻透明度）。判据是武将块标签 `realm`（魔境统一标签）里
+     `realm_id = hero.mo_guanyu.zhelie` 的座位集合前后差异；首次同步只建档、直接常驻，新入境从
+     0 秒起，退境 / 阵亡立刻收。常驻单槽按 `realm_order` 取最新一份（与 `realm-fx.js` 同一口径），
+     被更晚的魔境接走时整层不画。依赖 `effects.js` 的 rectOf / heroBlockFor、
+     `table.js:tableViewForRender`、`session.js` 的 stageNow / registerPlaybackHold（都调用时
+     解析）。三个反向钩子由调用方显式调：`table.js:renderTable → zhelieFxSync()`、
+     `commitView / core.js:show → clearZhelieFx()`，回放闸门由它登记一条只读判据
+     `zhelieFxPlaybackHold`（独立名字，不覆盖 `realm`）。 -->
+<script src="zhelie-fx.js"></script>
 <script src="sfx.js"></script>
 <script src="sfx-thunder.js"></script>
 <script src="sfx-fire.js"></script>

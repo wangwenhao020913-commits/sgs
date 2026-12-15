@@ -17323,3 +17323,536 @@ def test_the_realm_readings_pick_the_latest_order_and_skip_dead_seats(
     assert readings["seatRealm"] == {"id": _REALM_YOUSIJING, "order": 5}
     assert readings["seatRealmNone"] is None
     assert readings["inRealm"] is True and readings["notInRealm"] is False
+
+
+# ---------------------------------------------------------------------------
+# mo-guanyu 票 05：魔境「鸷烈境」特效接入（V4 流墨）
+#
+# 规范 = 作者交接单 `鸷烈境-SGS接入交接-DeepSeek.md`（2026-12-15）§2–§5。
+# 判据是投影的统一魔境标签 `{tag: "realm", realm_id: "hero.mo_guanyu.zhelie"}`（mo-realm 票 02
+# 起旧 `zhelie` 标签并成这一条；旧写法仍兼容）。行为用真 `zhelie-fx.js`（node vm + 最小 DOM /
+# Canvas 垫片 + 假画面模块）驱动：
+#   - 首次同步只建档、直接常驻（不补爆发、不占等待）；
+#   - 新入境从 0 秒起、占 `timing.edge`（5150ms）的等待，重复同步沿用原实例；
+#   - 低帧率补帧（跨吞没 / 短闪各留一帧，闪 = `flash + 0.010`）、大间隔跳时刻；
+#   - 退境 / 阵亡释放等待并摘画布（最后一人），再次入境可重播；换局清基线；
+#   - 多位拥有者只画一份完整画面（其余裁剪到各自武将块附近）。
+# ---------------------------------------------------------------------------
+
+_ZHELIE_FX_JS = STATIC_DIR / "zhelie-fx.js"
+_ZHELIE_VISUAL_JS = STATIC_DIR / "fx-zhiliejing.js"
+
+_ZHELIE_FX_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const ZHELIE = "hero.mo_guanyu.zhelie";
+const YOUSI = "hero.mo_caozhi.yousijing";
+const TIMING = Object.freeze({
+  engulf: 2, pull: 2.75, cut: 3, flash: 3.075, shock: 3.15, edge: 5.15, ambient: 7.25,
+});
+
+/* 最小 DOM：两张层 + view-table + 动态 canvas（zhelie-fx 只用这些）。 */
+function makeNode(id, tagName) {
+  const node = {
+    id,
+    tagName,
+    className: "",
+    style: {},
+    attrs: {},
+    children: [],
+    parentNode: null,
+    hidden: false,
+    classList: { contains: () => false },
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = node;
+      node.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const at = node.children.indexOf(child);
+      if (at >= 0) node.children.splice(at, 1);
+      child.parentNode = null;
+      return child;
+    },
+    setAttribute(name, value) { node.attrs[name] = String(value); },
+    getAttribute(name) { return node.attrs[name]; },
+  };
+  return node;
+}
+
+class Ctx2D {
+  constructor() { this.stack = []; this.clipDepth = 0; }
+  setTransform() {}
+  clearRect() {}
+  save() { this.stack.push(this.clipDepth); }
+  restore() { if (this.stack.length) this.clipDepth = this.stack.pop(); }
+  beginPath() {}
+  rect() {}
+  clip() { this.clipDepth += 1; }
+}
+
+const layerFx = makeNode("t-zhelie-fx", "DIV");
+const layerVeil = makeNode("t-zhelie-veil", "DIV");
+const table = makeNode("view-table", "SECTION");
+const nodes = { "t-zhelie-fx": layerFx, "t-zhelie-veil": layerVeil, "view-table": table };
+
+const clock = { now: 1000 };
+let rafs = new Map();
+let nextRaf = 1;
+const draws = [];
+const holds = {};
+const state = { view: null, createOptions: [], failSeat: null };
+
+const context = vm.createContext({
+  console,
+  devicePixelRatio: 1,
+  document: {
+    hidden: false,
+    getElementById: (id) => nodes[id] || null,
+    createElement: (tag) => {
+      if (String(tag).toLowerCase() !== "canvas") return makeNode("", String(tag).toUpperCase());
+      const node = makeNode("", "CANVAS");
+      node.width = 0;
+      node.height = 0;
+      node._ctx = new Ctx2D();
+      node.getContext = () => node._ctx;
+      return node;
+    },
+    addEventListener() {},
+  },
+  $: (id) => nodes[id] || null,
+  requestAnimationFrame: (fn) => { const id = nextRaf++; rafs.set(id, fn); return id; },
+  cancelAnimationFrame: (id) => { rafs.delete(id); },
+  stageNow: () => clock.now,
+  rectOf: (node) => (node === layerFx || node === layerVeil)
+    ? { left: 0, top: 0, width: 1000, height: 600 }
+    : (node && node.rect) || { left: 0, top: 0, width: 0, height: 0 },
+  heroBlockFor: (seat) => ({ rect: { left: 100 + seat * 50, top: 100, width: 100, height: 150 } }),
+  tableViewForRender: () => state.view,
+  registerPlaybackHold: (name, probe) => { holds[name] = probe; },
+  SgsZhiliejingFX: {
+    create(options) {
+      state.createOptions.push({ flash: options && options.flash });
+      return {
+        timing: TIMING,
+        draw(ctx, view, block, t) {
+          const seat = Math.round((block.x - 100) / 50);
+          if (state.failSeat === seat) throw new Error("boom");
+          draws.push({ seat, t, clip: ctx.clipDepth > 0 });
+        },
+      };
+    },
+  },
+});
+context.globalThis = context;
+context.window = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/zhelie-fx.js", "utf8"), context, {
+  filename: "zhelie-fx.js",
+});
+
+const player = (seat, realmId, alive = true, order = seat + 1) => ({
+  seat,
+  alive,
+  hero_tags: realmId ? [{ tag: "realm", realm_id: realmId, realm_order: order }] : [],
+});
+const viewOf = (...players) => ({ snapshot: { seat: 0, players } });
+const sync = (...players) => {
+  state.view = viewOf(...players);
+  context.zhelieFxSync();
+  return JSON.parse(JSON.stringify(context.zhelieFxState()));
+};
+const drain = () => draws.splice(0);
+function frames(count, ms) {
+  for (let i = 0; i < count; i++) {
+    clock.now += ms;
+    const batch = [...rafs.values()];
+    rafs = new Map();
+    for (const fn of batch) fn();
+  }
+}
+
+const report = {};
+report.holds = Object.keys(holds);
+report.tags = {
+  unified: context.seatInZhelie({ hero_tags: [{ tag: "realm", realm_id: ZHELIE }] }),
+  legacyObject: context.seatInZhelie({ hero_tags: [{ tag: "zhelie" }] }),
+  legacyString: context.seatInZhelie({ hero_tags: ["zhelie"] }),
+  otherRealm: context.seatInZhelie({ hero_tags: [{ tag: "realm", realm_id: YOUSI }] }),
+  deadSeat: context.zhelieSeatsOf(viewOf(player(0, ZHELIE, false), player(1, ZHELIE))),
+};
+
+/* ① 首次同步：只建档、直接常驻（不补爆发、不占等待）。 */
+context.clearZhelieFx();
+drain();
+report.firstSync = {
+  /* 鸷烈境入境序 5 > 幽思境 2 ⇒ 常驻单槽归鸷烈境（另一条幽思境座不画它的常驻）。 */
+  state: sync(player(0, ZHELIE, true, 5), player(1, YOUSI, true, 2)),
+  fxLayer: layerFx.children.length,
+  veilLayer: layerVeil.children.length,
+  draws: drain().map((call) => ({ seat: call.seat, t: call.t })),
+  hold: holds.zhelie(),
+};
+
+/* ② 新入境：从 0 秒起、占等待；重复同步沿用原实例；edge 一过放行。 */
+context.clearZhelieFx();
+sync(player(0, null));
+const entry = sync(player(0, null), player(1, ZHELIE));
+report.entry = {
+  state: entry,
+  drawT: drain().map((call) => call.t),
+  hold: holds.zhelie(),
+  fxLayer: layerFx.children.length,
+  again: sync(player(0, null), player(1, ZHELIE)),
+};
+clock.now += 5200;
+report.entry.released = holds.zhelie();
+
+/* ③ 低帧率补帧：100ms 一帧跨短闪 ⇒ 恰好落在 flash + 0.010 一次；60ms 一帧跨吞没 ⇒ 停在 2.0。 */
+function runCatchup(stepMs) {
+  context.clearZhelieFx();
+  sync(player(0, null));
+  sync(player(0, ZHELIE));
+  drain();
+  const seen = [];
+  for (let i = 0; i < 120; i++) {
+    frames(1, stepMs);
+    for (const call of drain()) seen.push(call.t);
+  }
+  return seen;
+}
+const slow100 = runCatchup(100);
+const slow60 = runCatchup(60);
+report.catchup = {
+  flashHits: slow100.filter((t) => t >= TIMING.flash && t < TIMING.flash + 0.045).length,
+  flashAt: slow100.find((t) => t >= TIMING.flash && t < TIMING.flash + 0.045) || null,
+  engulfAt: slow60.find((t) => Math.abs(t - TIMING.engulf) < 1e-9) || null,
+  maxStep: Math.max(...slow60.slice(1).map((t, i) => t - slow60[i])),
+};
+
+/* ④ 后台恢复：帧间隔大 ⇒ 直接跳到真实时刻，已过期的闪光不补。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE));
+drain();
+clock.now += 4000;
+frames(1, 0);
+const resumed = drain();
+report.resume = {
+  t: resumed.length ? resumed[resumed.length - 1].t : null,
+  skippedFlash: resumed.every((call) => !(call.t >= TIMING.flash && call.t < TIMING.flash + 0.045)),
+};
+
+/* ⑤ 退境：释放等待、摘画布；再次入境可重播；换局清场只建常驻。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE));
+const beforeExit = holds.zhelie();
+report.exit = {
+  before: beforeExit,
+  state: sync(player(0, null)),
+  hold: holds.zhelie(),
+  fxLayer: layerFx.children.length,
+  veilLayer: layerVeil.children.length,
+};
+report.reenter = { state: sync(player(0, ZHELIE)), hold: holds.zhelie() };
+context.clearZhelieFx();
+report.afterClear = { state: sync(player(0, ZHELIE)), hold: holds.zhelie() };
+
+/* ⑥ 多拥有者：只画一份完整画面，其余裁剪；画布始终只有一张。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE), player(1, ZHELIE));
+drain();
+frames(1, 16);
+const multi = drain();
+report.multi = {
+  state: JSON.parse(JSON.stringify(context.zhelieFxState())),
+  unclipped: multi.filter((call) => !call.clip).length,
+  clipped: multi.filter((call) => call.clip).length,
+  seats: multi.map((call) => call.seat).sort(),
+  canvases: layerFx.children.length + layerVeil.children.length,
+};
+
+/* ⑦ 缺少有效快照：保留原基线 / 原记录。 */
+context.clearZhelieFx();
+sync(player(0, ZHELIE));
+const kept = JSON.parse(JSON.stringify(context.zhelieFxState()));
+state.view = { snapshot: null };
+context.zhelieFxSync();
+report.noSnapshot = {
+  kept,
+  after: JSON.parse(JSON.stringify(context.zhelieFxState())),
+};
+
+/* ⑧ 绘制异常：清残帧、释放那一段的等待（其余记录不受影响）。 */
+context.clearZhelieFx();
+sync(player(0, null));
+state.failSeat = 1;
+const failed = sync(player(1, ZHELIE));
+state.failSeat = null;
+report.drawFailure = {
+  state: failed,
+  hold: holds.zhelie(),
+  canvases: layerFx.children.length + layerVeil.children.length,
+};
+
+/* ⑨ 常驻单槽（用户 2026-12-16 报障）：更晚入境的幽思境接走常驻 ⇒ 鸷烈境常驻整层不画，
+ *    记录 / 时间线保留；幽思境退掉、鸷烈境再成为最新 ⇒ 常驻画回来。 */
+context.clearZhelieFx();
+sync(player(0, ZHELIE, true, 1));
+drain();
+const slotHeld = JSON.parse(JSON.stringify(context.zhelieFxState()));
+const slotTaken = sync(player(0, ZHELIE, true, 1), player(1, YOUSI, true, 2));
+const slotTakenNodes = layerVeil.children.length;
+const slotBack = sync(player(0, ZHELIE, true, 1));
+const slotBackCanvas = layerVeil.children[0] || null;
+report.slot = {
+  held: slotHeld,
+  taken: slotTaken,
+  takenNodes: slotTakenNodes,
+  back: slotBack,
+  backNodes: layerVeil.children.length,
+  backOpacity: slotBackCanvas && slotBackCanvas.style ? slotBackCanvas.style.opacity : null,
+};
+
+/* ⑩ 开场不受单槽限制：开场中更晚的幽思境入境（反超）⇒ 开场照播；到 ambient 后让位。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE, true, 1));
+const openingBefore = JSON.parse(JSON.stringify(context.zhelieFxState()));
+const overturned = sync(player(0, ZHELIE, true, 1), player(1, YOUSI, true, 2));
+drain();
+frames(1, 16);
+const openingDraws = drain();
+for (let i = 0; i < 700; i++) {
+  frames(1, 16);
+  drain();
+}
+report.openingSlot = {
+  before: openingBefore,
+  overturned,
+  openingDraws: openingDraws.length,
+  after: JSON.parse(JSON.stringify(context.zhelieFxState())),
+  canvases: layerFx.children.length + layerVeil.children.length,
+};
+
+process.stdout.write(JSON.stringify(report));
+"""
+
+
+def _zhelie_fx_probe() -> dict:
+    """跑真 `zhelie-fx.js`（node vm + 最小 DOM / Canvas 垫片 + 假画面模块）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "zhelie_fx_probe.mjs"
+        probe.write_text(_ZHELIE_FX_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"鸷烈境排播探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def zhelie_fx_probe() -> dict:
+    """一次探针跑完，几条鸷烈境用例共用。"""
+    return _zhelie_fx_probe()
+
+
+def test_the_zhelie_fx_script_layers_and_hooks_are_registered() -> None:
+    """加载次序 / 两层层级 / 三个反向钩子 / 画面文件原样移入 —— 都是静态可判的接入面。"""
+    srcs = _script_srcs()
+    assert "fx-zhiliejing.js" in srcs and "zhelie-fx.js" in srcs, f"清单缺鸷烈境脚本：{srcs}"
+    assert srcs.index("realm-fx.js") < srcs.index("fx-zhiliejing.js") < srcs.index("zhelie-fx.js"), (
+        "先载入 V4 画面，再载入排播脚本（且排在幽思境那对之后）"
+    )
+    assert srcs.index("zhelie-fx.js") < srcs.index("sfx.js"), "鸷烈境排播排在 sfx.js 之前"
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="t-zhelie-veil" class="zhelie-veil-layer"' in html, "缺常驻层（z 21）"
+    assert 'id="t-zhelie-fx" class="zhelie-fx-layer"' in html, "缺入境演出层（z 22）"
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    veil_rule = re.search(r"\.zhelie-veil-layer\s*\{(?P<body>[^}]*)\}", css)
+    fx_rule = re.search(r"\.zhelie-fx-layer\s*\{(?P<body>[^}]*)\}", css)
+    assert veil_rule and "z-index: 21" in veil_rule.group("body"), "常驻层层级 21（同 realm-veil）"
+    assert fx_rule and "z-index: 22" in fx_rule.group("body"), "入境演出层层级 22（同 realm-fx）"
+    for body in (veil_rule.group("body"), fx_rule.group("body")):
+        assert "pointer-events: none" in body, "两层都透明且不吃指针"
+
+    table_js = _strip_js_comments((STATIC_DIR / "table.js").read_text(encoding="utf-8"))
+    assert table_js.index("realmFxSync()") < table_js.index("zhelieFxSync()"), (
+        "鸷烈境同步紧挨幽思境同步之后，保留原调用"
+    )
+    session_js = _strip_js_comments((STATIC_DIR / "session.js").read_text(encoding="utf-8"))
+    assert session_js.index("clearRealmFx()") < session_js.index("clearZhelieFx()"), (
+        "换局清场：鸷烈境紧挨幽思境之后清"
+    )
+    core_js = _strip_js_comments((STATIC_DIR / "core.js").read_text(encoding="utf-8"))
+    assert "clearZhelieFx()" in core_js, "离桌（show 切走 table）也清场"
+    main_js = _strip_js_comments((STATIC_DIR / "main.js").read_text(encoding="utf-8"))
+    assert '"zhelieFxSync"' in main_js, "?perf=1 分段计时登记新入口"
+
+    source = _strip_js_comments(_ZHELIE_FX_JS.read_text(encoding="utf-8"))
+    assert 'registerPlaybackHold("zhelie", zhelieFxPlaybackHold);' in source, "独立名登记回放闸门"
+    assert 'registerPlaybackHold("realm"' not in source, "不覆盖幽思境的 realm 闸门"
+    assert "realmSfxPlay" not in source, "不调幽思境音效，也不额外合成音效"
+    assert "hero.mo_guanyu.zhelie" in source, "按魔境 id 认鸷烈境（SGS 拼 zhelie）"
+    assert "var AMBIENT_OPACITY = 0.5;" in source, "常驻整层的合成透明度（可一改就调）"
+    assert "zhelieLatestIsZhelie(view)" in source, "常驻单槽归属按 realm_order 取最新魔境"
+    for name in ("zhelieFxSync", "clearZhelieFx", "zhelieFxPlaybackHold", "zhelieFxState"):
+        assert f"global.{name} = {name};" in source, f"{name} 仍是全局入口"
+
+    visual = _ZHELIE_VISUAL_JS.read_text(encoding="utf-8")
+    assert "root.SgsZhiliejingFX=Object.freeze({create});" in visual, "V4 的导出名原样保留"
+    assert (
+        "const timing=Object.freeze({engulf:2, pull:2.75, cut:3, flash:3.075, "
+        "shock:3.15, edge:5.15, ambient:7.25});"
+    ) in visual, "定稿时间轴六个点原样"
+
+
+def test_the_zhelie_fx_starts_ambient_on_first_sync_and_tracks_the_realm_label(
+    zhelie_fx_probe: dict,
+) -> None:
+    """首次同步 / 重连 / 读档：只建档、直接从 ambient 常驻，不补一场爆发、不占等待。"""
+    probe = zhelie_fx_probe
+    assert probe["holds"] == ["zhelie"], f"回放闸门登记在独立名字下：{probe['holds']}"
+    tags = probe["tags"]
+    assert tags["unified"] is True, "统一魔境标签按 realm_id 认"
+    assert tags["legacyObject"] is True and tags["legacyString"] is True, "旧 zhelie 标签 / 字符串兼容"
+    assert tags["otherRealm"] is False, "幽思境的标签不归鸷烈境"
+    assert tags["deadSeat"] == [1], "死者不参与鸷烈境"
+
+    first = probe["firstSync"]
+    assert first["state"]["plays"] == 1 and first["state"]["seats"] == [0]
+    assert first["state"]["opening"] == 0 and first["state"]["ambient"] == 1
+    assert first["state"]["started"] == 0 and first["state"]["ambientStarts"] == 1, "不补爆发"
+    assert first["state"]["holding"] == 0 and first["hold"] == "", "常驻不占回放等待"
+    assert first["state"]["layer"] == "t-zhelie-veil", "常驻画布住在 z 21 的状态层"
+    assert first["veilLayer"] == 1 and first["fxLayer"] == 0
+    assert len(first["draws"]) == 1 and first["draws"][0]["t"] == 7.25, (
+        f"首帧就是 timings.ambient：{first['draws']}"
+    )
+
+
+def test_the_zhelie_fx_plays_once_on_entry_and_releases_the_hold_at_edge(
+    zhelie_fx_probe: dict,
+) -> None:
+    """同局从无到有：从 0 秒起、占 `timing.edge` 的等待；重复同步不重新起刀。"""
+    entry = zhelie_fx_probe["entry"]
+    state = entry["state"]
+    assert state["plays"] == 1 and state["seats"] == [1]
+    assert state["opening"] == 1 and state["started"] == 1, "新入境从 0 秒起"
+    assert state["layer"] == "t-zhelie-fx", "开场时画布在 z 22 的演出层"
+    assert entry["fxLayer"] == 1
+    assert entry["hold"] == "zhelie", "入境开场占住回放等待（独立名）"
+    assert entry["drawT"] and entry["drawT"][0] == 0, f"首帧是 0 秒：{entry['drawT']}"
+    again = entry["again"]
+    assert again["plays"] == 1 and again["started"] == 1 and again["entered"] == 1, (
+        "标签持续存在时沿用原实例与起点（不重新起刀 / 不屏闪）"
+    )
+    assert entry["released"] == "", "edge（5150ms）过后放行"
+
+
+def test_the_zhelie_fx_keeps_key_frames_on_low_fps_and_skips_expired_flash(
+    zhelie_fx_probe: dict,
+) -> None:
+    """低帧率补帧照原型 `frame()`：短闪落在 `flash + 0.010` 恰好一次；大间隔直接跳时刻。"""
+    catchup = zhelie_fx_probe["catchup"]
+    assert catchup["flashHits"] == 1, f"屏闪只出现一次：{catchup}"
+    assert catchup["flashAt"] == pytest.approx(3.075 + 0.010, abs=1e-6), (
+        f"低帧率下短闪钉在 flash + 0.010：{catchup}"
+    )
+    assert catchup["engulfAt"] == pytest.approx(2.0, abs=1e-6), (
+        f"跨吞没时保留一帧 t = 2.0：{catchup}"
+    )
+    assert catchup["maxStep"] <= 0.10 + 1e-6, f"单帧推进不超过 0.10s：{catchup}"
+    resume = zhelie_fx_probe["resume"]
+    assert resume["t"] is not None and resume["t"] >= 4.0, f"后台恢复直接到真实时刻：{resume}"
+    assert resume["skippedFlash"] is True, "已过期的闪光不补"
+
+
+def test_the_zhelie_fx_releases_exited_seats_and_replays_after_clear(
+    zhelie_fx_probe: dict,
+) -> None:
+    """退境 / 阵亡立刻释放等待并收牌沿，最后一人时摘画布；再次入境可重播；换局只建常驻。"""
+    exit_info = zhelie_fx_probe["exit"]
+    assert exit_info["before"] == "zhelie"
+    state = exit_info["state"]
+    assert state["plays"] == 0 and state["seats"] == []
+    assert state["dropped"] == 1
+    assert exit_info["hold"] == "", "退境立刻释放该段回放等待"
+    assert exit_info["fxLayer"] == 0 and exit_info["veilLayer"] == 0, "最后一人退境清除全屏层"
+
+    reenter = zhelie_fx_probe["reenter"]
+    assert reenter["state"]["plays"] == 1 and reenter["state"]["opening"] == 1, "再次入境重新播放"
+    assert reenter["hold"] == "zhelie"
+
+    after_clear = zhelie_fx_probe["afterClear"]
+    assert after_clear["state"]["opening"] == 0 and after_clear["state"]["ambientStarts"] == 1, (
+        "换局清基线：下一次同步只建常驻基线，不补演"
+    )
+    assert after_clear["hold"] == ""
+
+
+def test_the_zhelie_fx_draws_one_full_frame_for_multiple_owners(
+    zhelie_fx_probe: dict,
+) -> None:
+    """多位拥有者：全屏墨边 / 血雪只画一份（最近入境的），其余裁剪到各自武将块附近。"""
+    multi = zhelie_fx_probe["multi"]
+    assert multi["state"]["plays"] == 2 and multi["state"]["seats"] == [0, 1]
+    assert multi["unclipped"] == 1, f"只允许一份完整画面：{multi}"
+    assert multi["clipped"] == 1, f"其余牌沿单独裁剪绘制：{multi}"
+    assert multi["seats"] == [0, 1]
+    assert multi["canvases"] == 1, "整层只有一张画布"
+
+    no_snapshot = zhelie_fx_probe["noSnapshot"]
+    assert no_snapshot["after"] == no_snapshot["kept"], "缺少有效快照时保留原基线 / 原记录"
+
+    failure = zhelie_fx_probe["drawFailure"]
+    assert failure["state"]["plays"] == 0 and failure["state"]["failed"] == 1, (
+        f"绘制异常清掉那一段并释放等待：{failure}"
+    )
+    assert failure["hold"] == "" and failure["canvases"] == 0, "异常后不留残画布 / 不占等待"
+
+
+def test_the_zhelie_ambient_yields_the_single_persistent_slot_to_a_later_realm(
+    zhelie_fx_probe: dict,
+) -> None:
+    """常驻单槽（mo-realm Q2 / 用户 2026-12-16 报障）：更晚入境的幽思境接走常驻 ⇒ 鸷烈境常驻
+    整层不画、记录保留；幽思境退掉 / 鸷烈境再成为最新 ⇒ 常驻画回。开场不受单槽限制。"""
+    slot = zhelie_fx_probe["slot"]
+    held = slot["held"]
+    assert held["visible"] is True and held["canvas"] is True
+    assert held["layer"] == "t-zhelie-veil"
+    assert slot["backOpacity"] == "0.5", f"常驻整层按 AMBIENT_OPACITY 合成：{slot}"
+
+    taken = slot["taken"]
+    assert taken["plays"] == 1 and taken["seats"] == [0], "记录 / 时间线保留（等回落）"
+    assert taken["visible"] is False, "更晚的幽思境接走常驻单槽"
+    assert taken["canvas"] is False and taken["layer"] is None, "鸷烈境常驻整层不画（画布摘掉）"
+    assert slot["takenNodes"] == 0, "不带画布留在层里"
+
+    back = slot["back"]
+    assert back["visible"] is True and back["canvas"] is True
+    assert back["layer"] == "t-zhelie-veil", "幽思境退掉 / 鸷烈境再成为最新 ⇒ 常驻画回"
+    assert slot["backNodes"] == 1
+
+    opening = zhelie_fx_probe["openingSlot"]
+    assert opening["before"]["opening"] == 1 and opening["before"]["visible"] is True
+    assert opening["overturned"]["visible"] is False
+    assert opening["overturned"]["opening"] == 1, "开场不受单槽限制，继续播"
+    assert opening["openingDraws"] > 0, "反超后开场帧仍在画"
+    after = opening["after"]
+    assert after["opening"] == 0 and after["ambient"] == 1
+    assert after["visible"] is False and after["canvas"] is False, "开场播到 ambient 后让位（整层不画）"
+    assert opening["canvases"] == 0

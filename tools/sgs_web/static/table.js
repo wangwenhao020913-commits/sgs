@@ -540,6 +540,11 @@ function renderTable() {
   // 同一个钩子顺手把常驻魔气挂上 / 摘下：mo-realm 票 05 起按「入境序号最大的那一份有画面
   // 才挂、没有画面就不挂」重算。首次同步只建档、不补演。
   if (typeof realmFxSync === "function") realmFxSync();
+  // mo-guanyu 票 05：魔境「鸷烈境」的入境判据同形——`hero_tags` 里魔境统一标签的
+  // `realm_id = hero.mo_guanyu.zhelie` 的座位集合前后差异。画面独立（V4 流墨），排播住
+  // `zhelie-fx.js`：首次同步只建档（已在境内 ⇒ 直接常驻），新入境从 0 秒起，退境 / 阵亡
+  // 立刻收。与幽思境那条相邻、互不替换。
+  if (typeof zhelieFxSync === "function") zhelieFxSync();
 
   // 快照到达时把处理区并进 `state.effectCards`（同一张牌保留回放期间的使用者标注）；
   // 回放期间不并——那份是逐事件派生的，快照要等播完才提交。

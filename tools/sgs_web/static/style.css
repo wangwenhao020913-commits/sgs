@@ -1853,6 +1853,46 @@ button.mini-slot { cursor: pointer; }
   display: block;
 }
 
+/* ---------- 魔境「鸷烈境」：常驻 + 入境演出（mo-guanyu 票 05，V4 流墨）----------
+ *
+ * 与幽思境的**常驻单槽**共用同一份规则（mo-realm spec §2.1 / Q2：所有存活座位的魔境里
+ * `realm_order` 最大的那一份才画常驻；更晚的幽思境接走时鸷烈境整层不画、记录保留等回落），
+ * 两境的画布 / 清理仍各管各的。层级沿用同一档：
+ *
+ *   `#t-zhelie-veil` 是**状态**（z 21）：V4 的时间线走到 `fx.timing.ambient` 后，同一张画布
+ *     从 `#t-zhelie-fx` 挪到这里继续递增（一条时间线已经包含常驻）。四边赤黑墨气 + 零星
+ *     血雪 + 各武将块牌沿的暗红呼吸都画在这张画布上；中间留空（V4 自己处理）。常驻整层由
+ *     `zhelie-fx.js:AMBIENT_OPACITY`（当前 0.5）内联写到 canvas 的 opacity 上——用户
+ *     2026-12-16 报障：常驻太实遮挡牌桌信息。
+ *
+ *   `#t-zhelie-fx` 是**入境演出**（z 22）：开场到 `ambient` 之前住这里（opacity 1.0，不受
+ *     单槽限制，被反超也播完）；仍让位给卡牌预览（55）与弹窗（60）。画布尺寸与位置全是
+ *     `zhelie-fx.js` 按层的 CSS 矩形内联写出。两张层都透明、不吃指针（`pointer-events: none`）。 */
+.zhelie-veil-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 21;
+}
+
+.zhelie-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 22;
+}
+
+.zhelie-veil-layer canvas,
+.zhelie-fx-layer canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 /* ---------- 属性伤害的整屏着色闪（damage-fx-natures 票 01）：雷 = 冷白、火 = 暖白 ---------- */
 
 /* 为什么不是 `filter`：`filter` 会在 `#table-shell` 上建立 containing block，把两个

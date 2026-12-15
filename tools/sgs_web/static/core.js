@@ -1109,4 +1109,7 @@ function show(view) {
   // 结算离开时长并把剩余秒数还原。判据与实现住在 `session.js:noteTableVisibility`
   // （本文件先于它加载，故按名字取、只在切页这一刻调）。
   if (typeof noteTableVisibility === "function") noteTableVisibility();
+  // mo-guanyu 票 05：魔境「鸷烈境」的排播拿真实牌桌位置画（量武将块）——切走牌桌页就清场
+  // （画布 / 帧回调 / 回放等待 / 座位记录）；回桌后的下一次重绘只建常驻基线，不补爆发。
+  if (name !== "table" && typeof clearZhelieFx === "function") clearZhelieFx();
 }
