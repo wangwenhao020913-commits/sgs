@@ -874,7 +874,13 @@ def _jijiang_mou_end(host: Any, frame: Frame) -> Any:
         targets=(int(target),),
         use_timing=Timing.PHASE_PLAY_END,
     )
-    return None
+    # **让出控制权**（与势赵云【摧锋】`hero_bingshi._cuifeng_effect` 同形）：本条是
+    # `PHASE_PLAY_END` 派发环里的一条候选——返回 ``None`` 会让派发环以为"这条已经跑完"、
+    # 在同一次派发里接着问下一个候选（如韬·曹操【倡义】），把它的 `SKILL_ACTIVATION` 压到
+    # 那张【杀】的 USE 帧之上（2026-12-15 魔·关羽窗口扫出的同型缺陷）。返回 ``"stay"`` 让
+    # 引擎把这次派发挂起，等【杀】整次使用结算完（USE / RESOLVE 帧出栈）后重入本 handler
+    # （重入时 `_JIJIANG_MOU_DONE_KEY` 已为真 ⇒ 直接收尾），下一个候选才轮得到。
+    return "stay"
 
 
 def _jijiang_mou_tick_condition(host: Any, frame: Frame) -> bool:

@@ -638,6 +638,176 @@ def test_jijiang_pending_seats_of_reads_the_same_bits_from_a_resolved_instance()
     assert jijiang_mou_pending_seats_of(state, instance) == frozenset()
 
 
+def test_jijiang_slash_resolves_before_the_next_same_timing_candidate() -> None:
+    """用户 2026-12-15（魔·关羽窗口 3 扫出的同型缺陷）：【激将】出【杀】后必须让出控制权。
+
+    根因：``_jijiang_mou_end`` 在 ``start_use`` 之后返回 ``None`` ⇒ ``PHASE_PLAY_END`` 派发环
+    把同一次派发里剩下的候选（这里 = 韬·曹操【倡义】）接着问出来，那条 ``SKILL_ACTIVATION``
+    压在【杀】的 USE 帧之上（同型先例 = 势赵云【摧锋】``hero_bingshi._cuifeng_effect``）。
+    修好后（``start_use`` 之后 ``"stay"``）：那张【杀】的 DODGE 窗口 / 伤害 / USE 出栈全部
+    落完才轮到【倡义】；伤害顺序也是先出刀（张飞 → 韬·曹操）、后【倡义】的 1 点伤害
+    （韬·曹操 → 张飞）。
+    """
+    from sgs.data import Kingdom, RuleConfig
+    from sgs.skills.hero_caocao import CHANGYI
+    from sgs.skills.hero_mou_gong_zhi import JIJIANG_MOU_SLASH
+    from sgs.state import Zone
+
+    slash = cards_of_type(PACK, "slash")
+    peach = cards_of_type(PACK, "peach")
+    dodge = cards_of_type(PACK, "dodge")
+
+    class _Player:
+        """出牌阶段结束；【激将】/【倡义】都发动；选项与选牌按座位答（其余 Pass）。"""
+
+        def __init__(self, seat: int) -> None:
+            self.seat = seat
+
+        def respond(self, query):
+            kind = str(query.kind)
+            if kind == "PLAY_PHASE":
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            if kind == "SKILL_ACTIVATION":
+                if str(query.skill_id) in (JIJIANG_MOU, CHANGYI):
+                    return next(
+                        a for a in query.legal_actions if isinstance(a, ActivateSkill)
+                    )
+                return next(
+                    (a for a in query.legal_actions if isinstance(a, Pass)),
+                    query.legal_actions[0],
+                )
+            if kind == "SELECT_OPTION":
+                skill = str(query.skill_id)
+                wanted = None
+                if skill.endswith(".seat"):
+                    wanted = "seat:1"  # 目标 = 韬·曹操（他握着那张【闪】）
+                elif skill.endswith(".ally"):
+                    wanted = "seat:2"  # 盟友 = 张飞（攻击范围含座位 1）
+                elif skill.endswith(".choice"):
+                    wanted = JIJIANG_MOU_SLASH
+                elif skill.endswith(":choice"):
+                    wanted = "changyi:punish"
+                elif skill.endswith(":target"):
+                    wanted = "seat:2"
+                if wanted is not None:
+                    for action in query.legal_actions:
+                        if isinstance(action, SelectOption) and action.choice == wanted:
+                            return action
+                return next(
+                    (a for a in query.legal_actions if isinstance(a, Pass)),
+                    query.legal_actions[0],
+                )
+            if kind == "SELECT_CARDS":
+                if Zone.EQUIP in query.spec.zones:
+                    # 【倡义】惩罚段：弃置至少 X 张（这里 X = 3，正好是拼点后剩下的全部手牌）。
+                    wanted = int(query.spec.total[0])
+                    for action in query.legal_actions:
+                        if isinstance(action, SelectCards) and len(action.picks) == wanted:
+                            return action
+                # 拼点选牌：座位 1 挑点数 3 的【桃】（< 谋刘备那张点数 6 的【桃】⇒ 曹操没赢）。
+                for action in query.legal_actions:
+                    if not isinstance(action, SelectCards) or len(action.picks) != 1:
+                        continue
+                    card = query.slots[action.picks[0]].card
+                    if card is None:
+                        continue
+                    if self.seat != 1 or card.card_id == peach[0]:
+                        return action
+            return next(
+                (a for a in query.legal_actions if isinstance(a, Pass)),
+                query.legal_actions[0],
+            )
+
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=LIUBEI,
+                identity=Identity.LORD,
+                hp=4,
+                hp_max=4,
+                kingdom=Kingdom.SHU,
+                hand=(peach[2],),
+            ),
+            SeatSpec(
+                hero="tao_caocao",
+                identity=Identity.REBEL,
+                hp=4,
+                hp_max=4,
+                kingdom=Kingdom.QUN,
+                hand=(peach[0], dodge[0], slash[0], slash[1]),
+            ),
+            SeatSpec(
+                hero="zhangfei",
+                identity=Identity.LOYALIST,
+                hp=4,
+                hp_max=4,
+                kingdom=Kingdom.SHU,
+                hand=(slash[2],),
+            ),
+            SeatSpec(
+                hero="liubei",
+                identity=Identity.RENEGADE,
+                hp=4,
+                hp_max=4,
+                kingdom=Kingdom.SHU,
+                hand=(peach[1],),
+            ),
+        ],
+        deck=_deck(peach[0], peach[1], peach[2], dodge[0], slash[0], slash[1], slash[2]),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=11)
+    players = [_Player(seat) for seat in range(4)]
+    run_queries(
+        engine,
+        players,
+        lambda current: current.pending is not None
+        and str(current.pending.kind) == "PLAY_PHASE"
+        and current.pending.actor == 1,
+    )
+
+    queried = [
+        (record.seq, str(record.query.kind), str(getattr(record.query, "skill_id", "")))
+        for record in engine.records
+        if record.kind == "query"
+    ]
+    jijiang = [
+        seq
+        for seq, kind, skill in queried
+        if kind == "SKILL_ACTIVATION" and skill == JIJIANG_MOU
+    ]
+    changyi = [
+        seq
+        for seq, kind, skill in queried
+        if kind == "SKILL_ACTIVATION" and skill == CHANGYI
+    ]
+    assert jijiang and changyi, f"两条候选都要问过：{queried}"
+    assert max(jijiang) < min(changyi), "【激将】先问、【倡义】后问"
+    dodges = [seq for seq, kind, _skill in queried if kind == "DODGE"]
+    assert dodges, f"那张【杀】的 DODGE 窗口要出现：{queried}"
+    use_pops = [
+        record.seq
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "pop"
+        and record.frame_kind == FrameKind.USE
+    ]
+    assert len(use_pops) == 1, f"本段只有【激将】那一张【杀】的 USE 帧：{use_pops}"
+    assert max(dodges) < min(changyi), (
+        f"那张【杀】的 DODGE 窗口落完才轮到【倡义】：dodge={dodges} changyi={changyi}"
+    )
+    assert use_pops[0] < min(changyi), (
+        f"那张【杀】的 USE 帧出栈之后才轮到【倡义】：use_pop={use_pops} changyi={changyi}"
+    )
+    assert [(event.source, event.target, event.amount) for event in engine.damage_events] == [
+        (2, 1, 1),
+        (1, 2, 1),
+    ], "伤害顺序：先【激将】那张【杀】（张飞 → 韬·曹操），再【倡义】的那 1 点（韬·曹操 → 张飞）"
+
+
 def test_mou_liubei_data_registers_three_skills() -> None:
     """数据面：仁德 + 激将 + 章武（章武随票 03 收编；加载期"数据 ⇄ 代码"两半对账）。"""
     heroes = load_heroes("mou_gong_zhi").heroes
