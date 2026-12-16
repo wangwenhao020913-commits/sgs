@@ -189,14 +189,78 @@
 - **测试**：`tests/test_ai_qeval.py`（`web` 票档）新增 sealed / canary / 阈值 / 反应点 / 样本往返 /
   空候选窗口回归；`tests/test_skills.py` 新增【雌雄双股剑】挂起重入回归（票 11）。
 
-## 2 · 版本与读数（待票 07 登记）
+## 1.6 · 版本报告与 review 字段（票 07 落地）
 
-正式版本行、`q-eval-v1` tag、金标一致 / canary 读数与用户审批由票 07 登记；下表是票 04 的
-**草稿读数**（`tools/ai_eval/qweights_data.py` 的 `Q_EVAL_V1_STATUS = "draft"`）：
+- **报告入口**：`PYTHONPATH=tools .venv/bin/python -m ai_eval qreport` → 写
+  `runs/ai-q-eval/q-eval-v1.report.json`（全量 JSON）+ `runs/ai-q-eval/q-eval-v1.html`
+  （**单文件**、内联 CSS/JS、无外链、不起服务；只读）。`--json` 把全量 JSON 打到 stdout；
+  `--report` / `--html` 换输出路径；`--calibration-report` / `--gold-report` /
+  `--canary-report` / `--sealed-report` / `--manifest` / `--review` / `--train-samples`
+  换输入路径（`--train-samples` 是 train 样本 `.jsonl.gz`，用于恒定 / 共线键扫描；缺文件跳过）。
+  实现：`tools/ai_eval/qreport.py`；报告**不跑对局 / 不拟合 / 不重算读数**，同输入重生成逐字节相同
+  （不写时间戳）。
+- **报告内容**（spec §2.7）：元数据（版本 / 参照 commit / 权重与清单 sha / 数据批与样本量 /
+  锚表来源 / T / b / λ / 冻结阈值 sha）；怎么读分（公式 / logit / 锚 / 拟合 / Δ / 覆盖 / 状态）；
+  **因素总表**（全部出现的键 ∪ manifest 静态键 ∪ dev-only ∪ review 引用的键，不藏 0 样本键：
+  分组 / 单位 / 锚 / 拟合 / Δ / 覆盖 / 状态）；**技能表**（423 条：A 锚 / 样本加权 A 拟合 /
+  Δ / 覆盖 / 状态，学不动的列「仍在锚上」）；质量三件（校准 / 金标 / canary，按冻结阈值判
+  是否过线）；可疑项 / 要你判断的几条；考试反应（sealed-2 的 top-N，含 `seed:seq:seat`
+  入口键）；review 字段与门 1 / 门 2 审批记录。
+- **状态口径**：`学到` = 权重表有拟合值且非下面两类；`保持锚` = 权重表没这个键（回落锚）
+  或拟合值恰等于锚；`可疑` = **方向与锚相反**（锚非零且 `fitted × anchor < 0`，**恒定 /
+  共线键除外**）或 **低覆盖但偏离大**（train 样本 ≤ 10 且 |Δ（分）| ≥ 1.0）。另有
+  「变动大」（|Δ| ≥ 2.0）只进「要你判断的几条」、不单独改状态。**低覆盖 / 方向 / 变动大**的
+  判据写在报告 JSON `factor_summary.criteria`，全量键在 `factors[].reasons` / `suspicious.all`。
+- **恒定 / 共线键**：`qreport` 扫 train 样本（`--train-samples`，缺文件跳过）找**全部 `t=samp`
+  行取同一个非零值**的键——与截距共线，单独权重的符号由岭先验对 b+w 的分摊决定，不可辨识。
+  `q-eval-v1` 唯一一条是 `s|alive|self`（恒 1，89,794 / 89,794 样本；b=−1.362 + w=−0.364
+  正好是 K=−1.726 的岭分摊），报告 `collinearity` 列出、`factors[].constant=true`，状态仍
+  「学到」但标「共线」，不判方向、也不进 `suspicious`。
+- **review 约束判法（票 07 口径修正，2026-12-17）**：`pair_order` 比较**总效应** =
+  `(b 项拟合 + x 交互拟合) × 该侧 B 值`——无符号 B 项两侧都 = +1；关系带符号的 B 项按实际值
+  （`救人` 友 +6 / 敌 −6 = `_SAVE_VALUE`；`帮助座位` 友 +2 / 敌 −2 = `_SEAT_TARGET_VALUE`）。
+  **覆盖太薄不判**：任一侧 `games < 10` 或 `samples < 20` ⇒ 标「低覆盖不判」（不算违反）。
+  **恒定键不判方向**（见上）。旧版只比 `x|target` 权重、没乘 B 值，`救人` / `帮助座位`
+  两个假阳性（实际总效应方向是对的）；`s|alive|self` 被当「方向相反」也是共线假阳性。
+  `--train-samples` 扫描、阈值写在 `qreport.THIN_COVERAGE_GAMES / THIN_COVERAGE_SAMPLES` 与
+  `review.coverage_gate`。
+- **feature manifest 进 git**：`tools/ai_eval/qmanifest_v1.json`（= 票 01 签收的
+  `.scratch/ai-qeval/manifest-v1.json`，字节不变；sha256
+  `8fc4d587faa1296d22b8382c55a2263a69e36bc6f8100f2b976e45d7b40ba5e8` = 权重模块
+  `Q_EVAL_V1_MANIFEST_V1_SHA256`）。报告把它当锚表来源（分组 / 单位 / 读法 / 来源）。
+- **review 字段**（git 跟踪）：`tools/ai_eval/qreview.json`（schema
+  `sgs.qeval.review.v1`）——用户可改锚（`anchor_overrides`，**不静默应用**；改锚 = 新
+  `q-eval` 版本、门 1 重签）、可改/增约束（`constraints`：`kind` = `sign` 要求方向与锚同号
+  或 `pair_order` 要求左 ≥ 右；报告把违反项标红，不静默强制成硬约束）、门 1 / 门 2 审批记录。
+  默认写死 3 条约束（局面关系项方向、打敌 ≥ 打友、帮友 ≥ 帮敌）。按上面的总效应 + 覆盖门槛
+  判法，`q-eval-v1` 上**违反项只剩打敌 2 条**：期望伤害（左总效 0.969 vs 1.007，差 −0.038）、
+  伤害牌底价（0.389 vs 0.501，差 −0.112）——覆盖都足（期望伤害 5,469/495 局 vs 251/175 局；
+  伤害牌底价 8,094/500 vs 549/308），是小而真实的拟合差，交用户判；**不改**拟合权重/锚。
+  其余标为「不判」：局面方向 4（`s|alive|self` 共线；`s|armor|self`/`known_ally`/`known_enemy`
+  只出现 5–6 副）、打敌 3（伤害点数 1/0 样本；拆掉对手若干张 28/7 样本·7/5 局；让两人决斗
+  19/16 样本·9/8 局）、帮友 2（救人敌侧 15 样本；回复 6/12 样本·2/4 局）；`帮助座位` 按总效应
+  通过（+0.404 vs −1.082）。HTML 的 review 面板可编辑并导出 review JSON（报告本身不改数值）。
+- **HTML 的 review 面板**与**JSON 的 `review`** 都来自同一份 `qreview.json`；报告
+  `status` 由 `review.gate1.status` 派生（`passed` → `signed`，`rejected` → `rejected`，
+  否则 `draft`）。权重模块里的 `Q_EVAL_V1_STATUS` 保留拟合产物字面量 `'draft'`：它不承载
+  签收状态，且改这个字节会改权重 sha，已落盘读数的证据（校准 / 金标 / canary / sealed）就对不上。
+- **证据校验 fail-closed**：校准报告 `weights_source_sha256`、金标 / sealed 报告
+  `q_model.weights_sha256` 必须等于当前 `tools/ai_eval/qweights_data.py` 的字节 sha；
+  manifest sha 必须等于 `Q_EVAL_V1_MANIFEST_V1_SHA256`；sealed 阈值 sha 必须等于
+  `qthresholds.thresholds_digest()`；权重行 / 覆盖键 / 锚与当前 `q-eval-v1` 对不上就点名失败。
+  报告 `meta.evidence` 记下全部输入 sha（可回溯）。
+- **测试**：`tests/test_ai_qeval.py`（`web` 票档）新增因素覆盖 / 状态分类 / 约束违反与改锚
+  不静默应用 / HTML 单文件与转义 / CLI 重生成 `--json` 全量 / 证据对不上 fail-closed /
+  manifest 与 review 进 git 的钉住；报告主 JSON 与 HTML 在 `runs/`（gitignored，可重生成）。
 
-| 版本 | 状态 | 参照 commit | 权重 sha256 | 数据批 | dev 校准（overall） | 覆盖 | 报告 |
-|---|---|---|---|---|---|---|---|
-| `q-eval-v1` | draft（门 1 未签） | `1176e6a` | `8e20aaf46b0e`… | train 500/500 局 / 89,794 询问（0 失败）；dev 128 局 / 23,455 询问 | log loss **0.4997** / Brier **0.1673** / ECE **0.0400**（恒先验 0.6887 / 0.2478 / 0） | 键 6,427；技能版本 181/181；技能 323/423 | `runs/ai-q-eval/q-eval-v1-draft.report.json` |
+## 2 · 版本与读数（票 07 登记）
+
+正式版本行、`q-eval-v1` tag、金标一致 / canary 读数与用户审批由票 07 登记（2026-12-17：
+报告 / manifest / review 字段与台账已落；**门 1 用户已签「过」**，tag `q-eval-v1`）：
+
+| 版本 | 状态 | tag | 参照 commit | 权重 sha256 | 数据批 | dev 校准（overall） | 覆盖 | 报告 | 审批 |
+|---|---|---|---|---|---|---|---|---|---|
+| `q-eval-v1` | 已签（门 1 冻结） | `q-eval-v1` | `1176e6a` | `8e20aaf46b0e329280507f1f7a5f6c5009ebf4aea4cca8499ff695841f15e5d8` | train 500/500 局 / 89,794 询问（0 失败）；dev 128 局 / 23,455 询问 | log loss **0.4997** / Brier **0.1673** / ECE **0.0400**（恒先验 0.6887 / 0.2478 / 0） | 键 6,427（因素总表 7,945 键）；技能版本 181/181；技能 323/423 | `runs/ai-q-eval/q-eval-v1.html` + `q-eval-v1.report.json`（gitignored，可重生成） | 门 1 用户 2026-12-17 签「过」；门 2 已签（§2.2） |
 
 - 拟合参数：`T = 5.0`、`b = -1.362`、`λ = 1.0`（dev 上按 log loss 从
   `0.1 … 100000` 网格选；最优拟合收敛，迭代 284）；模型只用 `qeval-train-1` 的被选动作
@@ -206,9 +270,29 @@
   0（见报告 `leakage`）；报告 `complete: true`、失败种子 0。样本文件 sha256：
   train `3569d522…`、dev `ffcad903…`。权重模块文件 sha256 =
   `8e20aaf46b0e329280507f1f7a5f6c5009ebf4aea4cca8499ff695841f15e5d8`（= 报告
-  `weights_source_sha256`）。
-- **未做 / 待票 07**：canary、sealed 考卷 / 胜率护栏已由票 06 落（见 §1.5 / §2.2）；
-  feature manifest 进 git 与 HTML 报告由票 07 收口；Q 不进决策路径。
+  `weights_source_sha256`）；feature manifest sha256 =
+  `8fc4d587faa1296d22b8382c55a2263a69e36bc6f8100f2b976e45d7b40ba5e8`
+  （`tools/ai_eval/qmanifest_v1.json`）；冻结阈值 sha256 =
+  `3d36697cd6a170f22fde7004e4641a2344289fe4e0d47f8ab2977516286447e0`。
+- 质量三件（`q-eval-v1`，阈值见 §1.5）：校准（dev log loss / Brier / ECE 全过）、金标
+  （方向 0.609 / MAE 0.2452 / top-1 分得开 0.389 / 分支 log loss 0.6127，全过）、canary
+  （两项均值 ≥ 0.02 且 CI 下界 > 0、角色同向，全过）⇒ 报告 `quality.verdict.all_passed=true`。
+- 报告（票 07）：`runs/ai-q-eval/q-eval-v1.html`（单文件只读）+ `q-eval-v1.report.json`
+  （全量：因素 7,945 键 / 技能 423 / 质量三件 / 可疑项 / sealed-2 的 top-N reaction / review）
+  ——gitignored、可重生成；复算：
+  `PYTHONPATH=tools .venv/bin/python -m ai_eval qreport`（`--json` 打印全量）。
+  可疑项（口径见 §1.6）：方向与锚相反 **125**（126 减去共线的 `s|alive|self`）、低覆盖但
+  偏离大 **10**、变动大 **283**；状态：学到 6,255 / 保持锚 1,555 / 可疑 135；恒定 / 共线 1
+  （`s|alive|self`）；技能：学到 220 / 仍在锚上 137 / 可疑 66。
+  review 约束违反项（总效应 + 覆盖门槛判法，见 §1.6）：打敌 2（期望伤害 / 伤害牌底价，都是
+  覆盖足的微小差）；其余 9 项为「不判」（低覆盖 8 + 共线 1），另有 12 项通过；`help-target-order`
+  与 `state-relation-sign` 均通过（`帮助座位` 总效应 +0.404 vs −1.082）。不改拟合权重 / 锚。
+- **门 1**：用户 2026-12-17 审报告后签「过」（签收写进 `tools/ai_eval/qreview.json` 的 `gate1`
+  = `passed`、本表 + 报告 `review.gate1`；已打 tag `q-eval-v1`）。判据修正后的报告上标红只剩
+  打敌 2 条微小差（期望伤害 −0.038、伤害牌底价 −0.112 分），用户按噪声接受；未改锚 / 权重。
+  `q-eval-v1` 冻结后跨 `ai-vN` 共用；Q 不进决策路径。
+- **不做**：不改身份局路径、不写记录流、不拿 sealed 调参；权重模块里的
+  `Q_EVAL_V1_STATUS = 'draft'` 保持拟合产物字面量（理由见 §1.6 末）。
 
 ### 2.1 · 金标读数（票 05；`qeval-gold-1` 50 点 × 全候选 × R=16）
 

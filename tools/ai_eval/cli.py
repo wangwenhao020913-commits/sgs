@@ -44,6 +44,7 @@ from .live import DEFAULT_RUNS_DIR, render_live, run_live
 from .qcanary import CANARY_BATCH, run_qcanary
 from .qexam import run_qexam
 from .qsealed import SEALED_BATCH, run_qguardrail_pilot, run_qsealed
+from .qreport import DEFAULT_HTML, DEFAULT_REPORT, run_qreport
 from .replay import PUBLIC_WINDOW, render_replay, run_replay
 from .run import run_promote, run_quick, run_seal
 from .versions import HEURISTIC_PATH, load_version, repository_root
@@ -320,6 +321,32 @@ def _parser() -> argparse.ArgumentParser:
     qsealed.add_argument("--gold-report", type=Path, default=None, help="金标报告覆盖路径。")
     qsealed.add_argument("--canary-report", type=Path, default=None, help="canary 报告覆盖路径。")
     qsealed.add_argument("--workers", type=int, default=4, help="进程数 1..8（默认 4）。")
+
+    qreport = commands.add_parser(
+        "qreport",
+        help="q-eval-vN 版本报告：元数据 / 因素总表 / 技能表 / 质量三件 / 可疑项 / reaction（票 07）。",
+    )
+    qreport.add_argument(
+        "--report", type=Path, default=DEFAULT_REPORT, help="全量 JSON 输出路径。"
+    )
+    qreport.add_argument(
+        "--html", type=Path, default=DEFAULT_HTML, help="单文件 HTML 输出路径（不起服务）。"
+    )
+    qreport.add_argument("--calibration-report", type=Path, default=None, help="校准报告覆盖路径。")
+    qreport.add_argument("--gold-report", type=Path, default=None, help="金标报告覆盖路径。")
+    qreport.add_argument("--canary-report", type=Path, default=None, help="canary 报告覆盖路径。")
+    qreport.add_argument("--sealed-report", type=Path, default=None, help="sealed 报告覆盖路径（reaction 一节）。")
+    qreport.add_argument("--manifest", type=Path, default=None, help="feature manifest 覆盖路径。")
+    qreport.add_argument("--review", type=Path, default=None, help="review 字段覆盖路径。")
+    qreport.add_argument(
+        "--train-samples",
+        type=Path,
+        default=None,
+        help="train 样本 .jsonl.gz（恒定 / 共线键扫描；缺文件则跳过共线判定）。",
+    )
+    qreport.add_argument(
+        "--json", action="store_true", help="把全量 JSON 打印到 stdout（报告仍写 --report / --html）。"
+    )
     return parser
 
 
@@ -513,6 +540,27 @@ def _qsealed_summary(result: dict[str, Any], *, report_path: Path | None) -> lis
     return lines
 
 
+def _qreport_summary(
+    result: dict[str, Any], *, report_path: Path | None, html_path: Path | None
+) -> list[str]:
+    factors = result.get("factor_summary", {})
+    by_status = factors.get("by_status", {})
+    quality = result.get("quality", {}).get("verdict", {})
+    lines = [
+        f"qreport version={result.get('version')} status={result.get('status')} "
+        f"factors={factors.get('total')} learned={by_status.get('learned')} "
+        f"anchor={by_status.get('anchor')} suspicious={by_status.get('suspicious')}",
+        "quality " + " ".join(
+            f"{key}={quality.get(key)}" for key in ("calibration", "gold", "canary", "all_passed")
+        ),
+    ]
+    if report_path is not None:
+        lines.append(f"report={report_path}")
+    if html_path is not None:
+        lines.append(f"html={html_path}")
+    return lines
+
+
 def _parse_seeds(text: str) -> list[int]:
     """``a:b``（闭开区间）或逗号列表；开发 / 单测缩小批用。"""
     text = text.strip()
@@ -642,6 +690,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "error_count", 0
             )
             return 0 if errors == 0 else 1
+        elif args.command == "qreport":
+            # 版本报告（门 1）：只读落盘读数 + git 数据；不跑对局 / 不拟合 / 不重算读数。
+            result = run_qreport(
+                report_path=args.report,
+                html_path=args.html,
+                calibration_report=args.calibration_report,
+                gold_report=args.gold_report,
+                canary_report=args.canary_report,
+                sealed_report=args.sealed_report,
+                manifest_path=args.manifest,
+                review_path=args.review,
+                train_samples=args.train_samples,
+            )
+            for line in _qreport_summary(
+                result, report_path=args.report, html_path=args.html
+            ):
+                print(line, file=sys.stderr)
+            if args.json:
+                sys.stdout.write(
+                    json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+                )
+            return 0
         elif args.command == "replay":
             # 回放台不判 verdict、不打胜率：explain / score / godview 共用一次引擎重放。
             report = run_replay(

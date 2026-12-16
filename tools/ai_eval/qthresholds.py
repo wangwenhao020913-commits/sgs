@@ -36,6 +36,7 @@ __all__ = [
     "THRESHOLDS",
     "WINRATE_DELTA",
     "evaluate",
+    "quality_verdict",
     "thresholds_digest",
 ]
 
@@ -90,6 +91,18 @@ def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def quality_verdict(quality: Mapping[str, Any]) -> dict[str, bool]:
+    """三件质量读数（校准 / 金标 / canary）的逐项判定；缺项写 ``False``（未测 ≠ 通过）。
+
+    门 1（q-eval 冻结前）只看这三件；sealed / 胜率护栏是门 2 的事（见 :func:`evaluate`）。
+    """
+    return {
+        "calibration": bool(_calibration_verdict(quality)),
+        "gold": bool(_gold_verdict(quality)),
+        "canary": bool(_canary_verdict(quality)),
+    }
 
 
 def _calibration_verdict(quality: Mapping[str, Any]) -> bool:

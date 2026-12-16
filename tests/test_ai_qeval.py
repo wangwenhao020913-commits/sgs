@@ -68,7 +68,7 @@ from ai_eval import (  # noqa: E402
 )
 from ai_eval import director as director_profile  # noqa: E402
 from ai_eval import doudizhu as doudizhu_profile  # noqa: E402
-from ai_eval import qcanary, qreadout, qsealed, qthresholds, run as identity_run  # noqa: E402
+from ai_eval import qcanary, qreadout, qreport, qsealed, qthresholds, run as identity_run  # noqa: E402
 from ai_eval.qmodels import Q_EVAL_V1_META  # noqa: E402
 from ai_eval.versions import DEFAULT_VERSIONS_DIR, repository_root  # noqa: E402
 from sgs.agents import HeuristicPlayer, features  # noqa: E402
@@ -2034,3 +2034,694 @@ def test_qsealed_uses_transform_actions_when_legal_actions_is_empty() -> None:
     assert result["ref_agree"]["HEAD"] == result["points"], (
         "参照策略在这些窗口的复合应答也应能匹配（index 走展开后的候选池）"
     )
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 07：版本报告 HTML + JSON（spec §2.7）
+# ---------------------------------------------------------------------------
+
+
+def _qreport_inputs(
+    tmp_path: Path,
+    *,
+    gate1_status: str = "pending",
+    manifest: Path | None = None,
+    calibration_sha_override: str | None = None,
+) -> dict[str, Path]:
+    """合成 qreport 的落盘读数（权重行用真的 q-eval-v1；coverage 只改样本数以测状态分类）。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    weights_file = ROOT / "tools" / "ai_eval" / "qweights_data.py"
+    manifest_file = manifest or (ROOT / "tools" / "ai_eval" / "qmanifest_v1.json")
+    weights_sha = hashlib.sha256(weights_file.read_bytes()).hexdigest()
+    rows = [
+        [key, int(round(value * 1000))]
+        for key, value in sorted(Q_EVAL_V1.weights.items())
+    ]
+    anchors = {key: q_anchor(key) for key in Q_EVAL_V1.weights}
+    learned_key = "a|equip.axe|seam:SLASH_CANCELED|0|answer:SelectCards|known_enemy"
+    assert Q_EVAL_V1.weights[learned_key] != anchors[learned_key]
+    anchor_key = next(
+        key for key, value in Q_EVAL_V1.weights.items() if value == anchors[key]
+    )
+    direction_key = "s|alive|self"
+    assert Q_EVAL_V1.weights[direction_key] * anchors[direction_key] < 0
+    low_key = next(
+        key
+        for key, value in Q_EVAL_V1.weights.items()
+        if abs(value - anchors[key]) >= 1.0
+        and key not in (learned_key, anchor_key, direction_key)
+    )
+    samples = {
+        low_key: 2,
+        "x|target|known_enemy|伤害点数": 1,
+        "x|target|known_ally|伤害点数": 0,
+        "x|target|known_enemy|拆掉对手若干张": 28,
+        "x|target|known_ally|拆掉对手若干张": 7,
+        "x|target|known_enemy|让两人决斗": 19,
+        "x|target|known_ally|让两人决斗": 16,
+        "x|target|known_ally|回复": 6,
+        "x|target|known_enemy|回复": 12,
+        "s|armor|known_ally": 108,
+    }
+    games = {
+        "x|target|known_enemy|伤害点数": 1,
+        "x|target|known_ally|伤害点数": 0,
+        "x|target|known_enemy|拆掉对手若干张": 7,
+        "x|target|known_ally|拆掉对手若干张": 5,
+        "x|target|known_enemy|让两人决斗": 9,
+        "x|target|known_ally|让两人决斗": 8,
+        "x|target|known_ally|回复": 2,
+        "x|target|known_enemy|回复": 4,
+        "s|armor|known_ally": 5,
+    }
+    coverage_keys = []
+    for key in sorted(Q_EVAL_V1.weights):
+        anchor = anchors[key]
+        fitted = Q_EVAL_V1.weights[key]
+        coverage_keys.append(
+            {
+                "key": key,
+                "samples": samples.get(key, 50),
+                "games": games.get(key, 100),
+                "anchor": anchor,
+                "fitted": fitted,
+                "delta": fitted - anchor,
+                "status": "fitted",
+            }
+        )
+    skill_id = "mode.doudizhu.feiyang"
+    skill_keys = sorted(
+        key for key in Q_EVAL_V1.weights if key.startswith(f"a|{skill_id}|")
+    )
+    assert skill_keys
+    calibration = {
+        "schema": "sgs.qeval.report.v1",
+        "version": "q-eval-v1",
+        "status": "draft",
+        "complete": True,
+        "formula": "Q(s,a) = sigmoid((b + sum_f w_f * f(s,a)) / T)",
+        "generated_by": "tools/sgs_train/qeval.py",
+        "reference": {"commit": "1" * 40},
+        "data": {
+            "train": {
+                "batch": "qeval-train-1",
+                "deals": 500,
+                "games": 500,
+                "samples": 89794,
+                "seed_sha256": "a" * 64,
+                "file_sha256": "b" * 64,
+                "errors": [],
+                "complete": True,
+                "partial": False,
+                "random_seat_count": 311,
+                "random_seat_fraction": 0.207,
+            },
+            "dev": {
+                "batch": "qeval-dev-1",
+                "deals": 128,
+                "games": 128,
+                "samples": 23455,
+                "seed_sha256": "c" * 64,
+                "file_sha256": "d" * 64,
+                "errors": [],
+                "complete": True,
+                "partial": False,
+                "random_seat_count": 0,
+                "random_seat_fraction": 0.0,
+            },
+        },
+        "model": {
+            "temperature": Q_EVAL_V1.temperature,
+            "intercept": Q_EVAL_V1.intercept,
+            "intercept_milli": -1362,
+            "weight_scale": 1000,
+            "lambda": 1.0,
+            "lambda_grid": [0.1, 1.0, 10.0],
+            "intercept_lambda": Q_EVAL_V1_META["intercept_lambda"],
+            "keys_seen": len(rows),
+            "keys_fitted": len(rows),
+            "samples": 89794,
+            "games": 500,
+            "optimizer": {"backend": "test", "iterations": 1, "converged": True},
+        },
+        "selection": [],
+        "calibration": {
+            "dev": {
+                name: {
+                    "n": 100,
+                    "base_rate": 0.5,
+                    "log_loss": 0.50,
+                    "brier": 0.16,
+                    "ece": 0.04,
+                    "base_log_loss": 0.69,
+                    "base_brier": 0.25,
+                    "delta_log_loss": 0.19,
+                    "delta_brier": 0.09,
+                    "reliability": [],
+                }
+                for name in ("overall", "landlord", "farmer")
+            }
+        },
+        "coverage": {
+            "keys": coverage_keys,
+            "dev_only_keys": ["q|step|dev-only-step", "b|a<b & c"],
+            "skills": [
+                {
+                    "skill": skill_id,
+                    "samples": 50 * len(skill_keys),
+                    "games": 1,
+                    "keys": skill_keys,
+                    "known": True,
+                }
+            ],
+            "heroes": [],
+            "summary": {
+                "keys_seen": len(coverage_keys),
+                "keys_with_fitted": len(coverage_keys),
+                "heroes_seen": 181,
+                "heroes_total": 181,
+                "skills_seen": 1,
+                "skills_total": 423,
+            },
+        },
+        "leakage": {
+            "ok": True,
+            "train_sealed_overlap": 0,
+            "train_gold_overlap": 0,
+            "dev_sealed_overlap": 0,
+            "dev_gold_overlap": 0,
+            "train_dev_overlap": 0,
+        },
+        "weights": {"scale": 1000, "intercept_milli": -1362, "rows": rows},
+        "weights_source_sha256": calibration_sha_override or weights_sha,
+    }
+    gold = {
+        "schema": "sgs.qeval.gold.report.v1",
+        "tier": "qgold",
+        "errors": 0,
+        "partial": False,
+        "batch": {"name": "qeval-gold-1", "deals": 25, "sha256": "e" * 64},
+        "q_model": {"name": "q-eval-v1", "status": "draft", "weights_sha256": weights_sha},
+        "agreement": {
+            "points": 50,
+            "points_with_choice": 31,
+            "top1": {"agree": 20, "total": 31, "rate": 20 / 31},
+            "top1_distinct": {"agree": 7, "total": 18, "rate": 7 / 18},
+            "pairwise": {"concordant": 70, "discordant": 45, "tied": 284, "rate": 70 / 115},
+            "mae": {"count": 144, "mean": 0.245},
+            "gap": {"points": 31, "mean_abs_diff": 0.166},
+        },
+        "calibration": {
+            "branches": 2304,
+            "log_loss": 0.613,
+            "brier": 0.208,
+            "constant_log_loss": 0.680,
+            "constant_brier": 0.243,
+            "base_rate": 0.582,
+        },
+        "counts": {"points": 50, "candidates": 144, "branches": 2304, "errors": 0},
+    }
+    canary = {
+        "schema": "sgs.qeval.canary.v1",
+        "tier": "qcanary",
+        "partial": False,
+        "errors": [],
+        "batch": {"name": "qeval-dev-1", "deals": 128, "sha256": "f" * 64},
+        "q_model": {"name": "q-eval-v1", "status": "draft"},
+        "counts": {"deals": 128, "choice_points": 13217, "forced_points": 10238, "points": 23455},
+        "readings": {
+            metric: {
+                "overall": {"mean_diff": 0.04, "ci95": [0.03, 0.05], "win": 10, "tie": 5, "loss": 1, "points": 100, "deals": 4},
+                "landlord": {"mean_diff": 0.03, "ci95": [0.02, 0.04], "win": 10, "tie": 5, "loss": 1, "points": 50, "deals": 2},
+                "farmer": {"mean_diff": 0.04, "ci95": [0.03, 0.05], "win": 10, "tie": 5, "loss": 1, "points": 50, "deals": 2},
+            }
+            for metric in ("heuristic_vs_random", "heuristic_vs_decline")
+        },
+    }
+    sealed = {
+        "schema": "sgs.qeval.sealed.report.v1",
+        "tier": "qsealed",
+        "q_model": {"name": "q-eval-v1", "status": "draft", "weights_sha256": weights_sha},
+        "thresholds": {
+            "sha256": qthresholds.thresholds_digest(),
+            "source": "tools/ai_eval/qthresholds.py",
+            "winrate": {"delta": qthresholds.WINRATE_DELTA},
+            "values": qthresholds.THRESHOLDS,
+        },
+        "batch": {"name": "qeval-sealed-2", "deals": 1, "sha256": "9" * 64},
+        "candidate": "HEAD",
+        "baseline": "ai-v14",
+        "reference": {"commit": "2" * 40},
+        "exam": {"points": 2, "errors": 0, "deals": 1, "sha256": "8" * 64},
+        "verdict": {
+            "all_passed": True,
+            "q_selected": True,
+            "q_regret": True,
+            "winrate_guardrail": True,
+            "errors_zero": True,
+        },
+        "q_readout": {
+            "bootstrap": {"note": "每副取均值再配对 bootstrap"},
+            "comparison": {
+                name: {
+                    "selected_q": {
+                        "mean_candidate": 0.55,
+                        "mean_baseline": 0.54,
+                        "diff": 0.01,
+                        "ci95": [0.005, 0.02],
+                        "deals": 1,
+                    },
+                    "regret": {"diff": -0.01, "ci95": [-0.02, -0.005]},
+                }
+                for name in ("overall", "landlord", "farmer")
+            },
+        },
+        "winrate": {
+            "design": "换座配对",
+            "candidate": "HEAD",
+            "baseline": "ai-v14",
+            "overall": {
+                "win_rate_candidate": 0.57,
+                "win_rate_baseline": 0.54,
+                "diff": 0.03,
+                "ci95": [0.004, 0.057],
+                "non_inferior": True,
+                "deals": 1,
+            },
+            "by_role": {
+                "landlord": {"non_inferior": False, "deals": 1},
+                "farmer": {"non_inferior": True, "deals": 1},
+            },
+            "error_count": 0,
+            "errors": [],
+        },
+        "reactions": {
+            "top_n": 20,
+            "groups": {
+                "regret::HEAD": [
+                    {
+                        "rank": 1,
+                        "seed": 7,
+                        "seq": 3,
+                        "seat": 1,
+                        "role": "farmer",
+                        "kind": "PLAY_PHASE",
+                        "best_q": 0.5,
+                        "q_diff": 0.1,
+                        "differs": True,
+                        "category": "regret",
+                        "version": "HEAD",
+                        "candidate": {"action": {"kind": "Pass"}, "q": 0.4, "regret": 0.1, "index": None},
+                        "baseline": {"action": {"kind": "Pass"}, "q": 0.4, "regret": 0.1, "index": None},
+                    }
+                ]
+            },
+        },
+    }
+    review = {
+        "schema": "sgs.qeval.review.v1",
+        "version": "q-eval-v1",
+        "note": "测试 review 字段",
+        "anchor_overrides": {"s|hp|self": {"anchor": 2.0, "note": "测试改锚"}},
+        "constraints": [
+            {
+                "id": "sign-check",
+                "statement": "方向与锚同号",
+                "kind": "sign",
+                "keys": ["s|alive|self", "s|hp|self", "s|armor|known_ally"],
+                "note": "n",
+            },
+            {
+                "id": "pair-check",
+                "statement": "打敌 ≥ 打友",
+                "kind": "pair_order",
+                "pairs": [
+                    {"left": "x|target|known_enemy|期望伤害", "right": "x|target|known_ally|期望伤害"},
+                    {"left": "x|target|known_enemy|伤害牌底价", "right": "x|target|known_ally|伤害牌底价"},
+                    {"left": "x|target|known_enemy|斩杀", "right": "x|target|known_ally|斩杀"},
+                    {"left": "x|target|known_enemy|伤害点数", "right": "x|target|known_ally|伤害点数"},
+                    {"left": "x|target|known_enemy|拆掉对手若干张", "right": "x|target|known_ally|拆掉对手若干张"},
+                    {"left": "x|target|known_enemy|让两人决斗", "right": "x|target|known_ally|让两人决斗"},
+                ],
+                "note": "n",
+            },
+            {
+                "id": "help-check",
+                "statement": "帮友 ≥ 帮敌",
+                "kind": "pair_order",
+                "pairs": [
+                    {"left": "x|target|known_ally|救人", "right": "x|target|known_enemy|救人", "left_value": 6, "right_value": -6},
+                    {"left": "x|target|known_ally|回复", "right": "x|target|known_enemy|回复"},
+                    {"left": "x|target|known_ally|帮助座位", "right": "x|target|known_enemy|帮助座位", "left_value": 2, "right_value": -2},
+                ],
+                "note": "n",
+            },
+            {
+                "id": "disabled-check",
+                "statement": "停用",
+                "kind": "sign",
+                "keys": ["s|hp|known_enemy"],
+                "enabled": False,
+            },
+        ],
+        "gate1": {
+            "status": gate1_status,
+            "scope": "q-eval-v1 冻结前审报告",
+            "approver": "",
+            "date": "",
+            "decision": "",
+            "user_words": "",
+            "note": "",
+        },
+        "gate2": {"status": "passed", "decision": "过", "user_words": "签,过，收", "date": "2026-12-17"},
+    }
+    samples_path = tmp_path / "train-samples.jsonl.gz"
+    with gzip.open(samples_path, "wt", encoding="utf-8") as handle:
+        handle.write(json.dumps({"t": "game", "seed": 1}, ensure_ascii=False) + "\n")
+        for _ in range(2):
+            handle.write(
+                json.dumps(
+                    {"t": "samp", "f": ["s|alive|self", 1.0]}, ensure_ascii=False
+                )
+                + "\n"
+            )
+    files = {
+        "calibration": tmp_path / "calibration.report.json",
+        "gold": tmp_path / "gold.report.json",
+        "canary": tmp_path / "canary.report.json",
+        "sealed": tmp_path / "sealed.report.json",
+        "review": tmp_path / "review.json",
+        "samples": samples_path,
+        "manifest": manifest_file,
+        "weights": weights_file,
+    }
+    files["calibration"].write_text(json.dumps(calibration, ensure_ascii=False), encoding="utf-8")
+    files["gold"].write_text(json.dumps(gold, ensure_ascii=False), encoding="utf-8")
+    files["canary"].write_text(json.dumps(canary, ensure_ascii=False), encoding="utf-8")
+    files["sealed"].write_text(json.dumps(sealed, ensure_ascii=False), encoding="utf-8")
+    files["review"].write_text(json.dumps(review, ensure_ascii=False), encoding="utf-8")
+    return files
+
+
+def _build_qreport(files: dict[str, Path], **kwargs) -> dict:
+    return qreport.build_qreport(
+        calibration_report=files["calibration"],
+        gold_report=files["gold"],
+        canary_report=files["canary"],
+        sealed_report=files["sealed"],
+        manifest_path=files["manifest"],
+        review_path=files["review"],
+        weights_module=files["weights"],
+        train_samples=files["samples"],
+        **kwargs,
+    )
+
+
+def test_qreport_factors_carry_anchor_fit_delta_coverage_and_status(tmp_path: Path) -> None:
+    """每个出现的键都能在因素总表里找到：锚 / 拟合 / Δ / 覆盖 / 状态；分类按口径。"""
+    files = _qreport_inputs(tmp_path)
+    report = _build_qreport(files)
+    assert report["schema"] == qreport.REPORT_SCHEMA
+    assert report["version"] == "q-eval-v1"
+    assert report["status"] == "draft"
+    factors = report["factors"]
+    by_key = {factor["key"]: factor for factor in factors}
+    assert len(by_key) == len(factors)
+    calibration = json.loads(files["calibration"].read_text(encoding="utf-8"))
+    coverage_keys = {entry["key"] for entry in calibration["coverage"]["keys"]}
+    assert coverage_keys <= set(by_key)
+    # 静态清单里没出现的键也要在表里（不藏 0 样本键）
+    assert "s|hp|self" in by_key and "o|option|guohuo_doubt" in by_key
+    assert "q|step|dev-only-step" in by_key and "b|a<b & c" in by_key
+    for factor in factors:
+        for field in ("key", "group", "anchor", "fitted", "delta", "samples", "games", "status"):
+            assert field in factor
+        assert factor["anchor"] == pytest.approx(q_anchor(factor["key"]))
+        assert factor["fitted_in_table"] is bool(factor["key"] in Q_EVAL_V1.weights)
+        if not factor["fitted_in_table"]:
+            assert factor["fitted"] == pytest.approx(factor["anchor"])
+            assert factor["delta"] == 0.0
+    learned = by_key["a|equip.axe|seam:SLASH_CANCELED|0|answer:SelectCards|known_enemy"]
+    assert learned["status"] == "learned"
+    assert learned["samples"] == 50
+    assert learned["delta"] == pytest.approx(
+        Q_EVAL_V1.weights[learned["key"]] - q_anchor(learned["key"])
+    )
+    anchor_key = next(
+        key
+        for key, value in Q_EVAL_V1.weights.items()
+        if value == q_anchor(key) and key in by_key
+    )
+    assert by_key[anchor_key]["status"] == "anchor"
+    direction = by_key["s|alive|self"]
+    assert direction["constant"] is True
+    assert direction["status"] == "learned"
+    assert "direction_flip" not in direction["reasons"], "恒定 / 共线键不判方向"
+    collinearity = report["collinearity"]
+    assert collinearity["checked"] is True
+    assert collinearity["total_samples"] == 2
+    assert [entry["key"] for entry in collinearity["keys"]] == ["s|alive|self"]
+    assert collinearity["keys"][0]["value"] == 1.0
+    assert report["factor_summary"]["collinear"] == 1
+    assert all(
+        factor["key"] != "s|alive|self"
+        for factor in report["suspicious"]["items"]["direction_flip"]
+    )
+    low = next(
+        factor for factor in factors if factor["reasons"] == ["low_coverage"]
+    )
+    assert low["status"] == "suspicious" and low["samples"] == 2
+    dev_only = by_key["q|step|dev-only-step"]
+    assert dev_only["status"] == "anchor" and dev_only["samples"] == 0
+    assert report["factor_summary"]["by_status"]["suspicious"] == sum(
+        1 for factor in factors if factor["status"] == "suspicious"
+    )
+    assert report["suspicious"]["top_n"] == qreport.TOP_N
+    assert report["suspicious"]["items"]["direction_flip"][0]["status"] == "suspicious"
+    no_samples = _build_qreport({**files, "samples": tmp_path / "no-train-samples.gz"})
+    assert no_samples["collinearity"]["checked"] is False
+    assert no_samples["collinearity"]["keys"] == []
+    assert all(factor["constant"] is False for factor in no_samples["factors"])
+    # 技能表：A 拟合 = 该技能 A 键的样本加权均值；学不动的列仍在锚上
+    skills = {entry["skill"]: entry for entry in report["skills"]}
+    assert len(skills) == 423
+    feiyang = skills["mode.doudizhu.feiyang"]
+    assert feiyang["status"] in ("learned", "suspicious")
+    assert feiyang["fitted"] is not None
+    unseen = skills["equip.ancient_scimitar"]
+    assert unseen["samples"] == 0 and unseen["status"] == "still_on_anchor"
+
+
+def test_qreport_quality_and_review_constraints_are_reported_not_enforced(tmp_path: Path) -> None:
+    """质量三件按冻结阈值判；约束违反项标红但不改拟合值；改锚不静默应用。"""
+    files = _qreport_inputs(tmp_path)
+    report = _build_qreport(files)
+    assert report["quality"]["verdict"] == {
+        "calibration": True,
+        "gold": True,
+        "canary": True,
+        "all_passed": True,
+    }
+    assert report["quality"]["thresholds"]["sha256"] == qthresholds.thresholds_digest()
+    constraints = {entry["id"]: entry for entry in report["review"]["constraints"]}
+    sign_check = constraints["sign-check"]
+    assert sign_check["status"] == "pass"
+    assert sign_check["checked"] == 1
+    assert sign_check["violations"] == []
+    assert {entry["key"] for entry in sign_check["skipped"]} == {
+        "s|alive|self",
+        "s|armor|known_ally",
+    }
+    assert any("共线" in entry["reason"] for entry in sign_check["skipped"])
+    assert any("覆盖太薄" in entry["reason"] for entry in sign_check["skipped"])
+    pair_check = constraints["pair-check"]
+    assert pair_check["status"] == "violated"
+    assert pair_check["checked"] == 3
+    assert [check["pair"][0] for check in pair_check["violations"]] == [
+        "x|target|known_enemy|期望伤害",
+        "x|target|known_enemy|伤害牌底价",
+    ]
+    first = pair_check["violations"][0]
+    assert first["left_total"] == pytest.approx(
+        Q_EVAL_V1.weights["b|期望伤害"]
+        + Q_EVAL_V1.weights["x|target|known_enemy|期望伤害"]
+    )
+    assert first["right_total"] == pytest.approx(
+        Q_EVAL_V1.weights["b|期望伤害"]
+        + Q_EVAL_V1.weights["x|target|known_ally|期望伤害"]
+    )
+    assert first["diff"] < 0
+    assert {check["pair"][0] for check in pair_check["skipped"]} == {
+        "x|target|known_enemy|伤害点数",
+        "x|target|known_enemy|拆掉对手若干张",
+        "x|target|known_enemy|让两人决斗",
+    }
+    help_check = constraints["help-check"]
+    assert help_check["status"] == "pass", "B 值带符号的项按总效应比，不再假阳性"
+    assert help_check["checked"] == 2
+    assert help_check["violations"] == []
+    assert [check["pair"][0] for check in help_check["skipped"]] == [
+        "x|target|known_ally|回复"
+    ]
+    save_check = next(
+        check
+        for check in help_check["checks"]
+        if check["pair"][0] == "x|target|known_ally|救人"
+    )
+    assert save_check["left_value"] == 6 and save_check["right_value"] == -6
+    assert save_check["left_total"] > save_check["right_total"]
+    assert help_check["pairs"][0]["left_value"] == 6
+    assert help_check["pairs"][0]["right_value"] == -6, "导出 review 时符号配置要原样保留"
+    assert report["review"]["coverage_gate"]["min_games"] == qreport.THIN_COVERAGE_GAMES
+    assert constraints["disabled-check"]["status"] == "disabled"
+    assert report["review"]["anchor_overrides"]["s|hp|self"] == {
+        "anchor": 2.0,
+        "note": "测试改锚",
+    }
+    factor = {entry["key"]: entry for entry in report["factors"]}["s|hp|self"]
+    assert factor["anchor"] == 1.0, "改锚不静默应用到当前版本（要新 q-eval 版本）"
+    assert report["review"]["gate1"]["status"] == "pending"
+    assert report["review"]["gate2"]["status"] == "passed"
+
+    signed = _build_qreport(_qreport_inputs(tmp_path / "signed", gate1_status="passed"))
+    assert signed["status"] == "signed"
+    no_sealed = _build_qreport({**files, "sealed": tmp_path / "no-such-sealed.json"})
+    assert no_sealed["reactions"]["available"] is False
+    assert no_sealed["quality"]["verdict"]["all_passed"] is True
+
+
+def test_qreport_html_is_single_file_readonly_and_escapes_keys(tmp_path: Path) -> None:
+    """HTML 单文件、无外链、只读；键里的 < & 转义；重渲染逐字节一致；含 reaction / 入口键。"""
+    files = _qreport_inputs(tmp_path / "ok")
+    report = _build_qreport(files)
+    page = qreport.render_qreport_html(report)
+    assert page.startswith("<!DOCTYPE html>")
+    for token in (
+        "元数据",
+        "怎么读分",
+        "因素总表",
+        "技能表",
+        "质量读数",
+        "要你判断的几条",
+        "考试反应",
+        "review",
+        "恒定 / 共线键",
+        "左总效",
+        "低覆盖不判",
+    ):
+        assert token in page
+    assert "http://" not in page and "https://" not in page
+    assert "<script src" not in page and "<link" not in page
+    assert "b|a&lt;b &amp; c" in page and "b|a<b & c" not in page
+    assert "7:3:1" in page, "reaction 的 seed:seq:seat 入口键应可见"
+    assert "Pass" in page
+    assert page == qreport.render_qreport_html(report), "同输入重渲染必须逐字节相同"
+    signed = _build_qreport(_qreport_inputs(tmp_path / "signed", gate1_status="passed"))
+    assert "已签" in qreport.render_qreport_html(signed)
+
+
+def test_qreport_cli_writes_json_and_html_and_json_flag_prints_the_same(
+    tmp_path: Path,
+) -> None:
+    """CLI：写 JSON + HTML；--json 打印的全量与落盘 JSON 相同；重跑逐字节相同。"""
+    files = _qreport_inputs(tmp_path)
+    report_path = tmp_path / "out" / "q-eval-v1.report.json"
+    html_path = tmp_path / "out" / "q-eval-v1.html"
+    argv = [
+        "-m",
+        "ai_eval",
+        "qreport",
+        "--report",
+        str(report_path),
+        "--html",
+        str(html_path),
+        "--calibration-report",
+        str(files["calibration"]),
+        "--gold-report",
+        str(files["gold"]),
+        "--canary-report",
+        str(files["canary"]),
+        "--sealed-report",
+        str(files["sealed"]),
+        "--review",
+        str(files["review"]),
+        "--manifest",
+        str(files["manifest"]),
+        "--train-samples",
+        str(files["samples"]),
+    ]
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "tools")}
+    first = subprocess.run(
+        [sys.executable, *argv], cwd=ROOT, env=env, capture_output=True, text=True
+    )
+    assert first.returncode == 0, first.stderr
+    assert report_path.exists() and html_path.exists()
+    written = report_path.read_bytes()
+    html_bytes = html_path.read_bytes()
+    again = subprocess.run(
+        [sys.executable, *argv, "--json"], cwd=ROOT, env=env, capture_output=True, text=True
+    )
+    assert again.returncode == 0, again.stderr
+    assert again.stdout.encode("utf-8") == written
+    assert report_path.read_bytes() == written
+    assert html_path.read_bytes() == html_bytes
+    summary = again.stderr
+    assert "qreport version=q-eval-v1" in summary and "all_passed=True" in summary
+    payload = json.loads(written.decode("utf-8"))
+    assert payload["schema"] == qreport.REPORT_SCHEMA
+
+
+def test_qreport_fails_closed_on_mismatched_inputs(tmp_path: Path) -> None:
+    """证据对不上就点名失败：权重 sha / manifest sha / 缺校准报告 / 坏 review 约束。"""
+    files = _qreport_inputs(tmp_path / "bad-sha", calibration_sha_override="0" * 64)
+    with pytest.raises(AiEvalSpecError, match="weights_source_sha256"):
+        _build_qreport(files)
+
+    broken = _qreport_inputs(tmp_path / "bad-manifest")
+    manifest = json.loads(files["manifest"].read_text(encoding="utf-8"))
+    manifest["note"] = "改过的清单"
+    tampered = tmp_path / "tampered-manifest.json"
+    tampered.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(AiEvalSpecError, match="manifest"):
+        _build_qreport({**broken, "manifest": tampered})
+
+    missing = _qreport_inputs(tmp_path / "missing")
+    missing["calibration"] = tmp_path / "nope.json"
+    with pytest.raises(AiEvalSpecError, match="不存在"):
+        _build_qreport(missing)
+
+    extra = _qreport_inputs(tmp_path / "bad-gold-sha")
+    gold = json.loads(extra["gold"].read_text(encoding="utf-8"))
+    gold["q_model"]["weights_sha256"] = "f" * 64
+    extra["gold"].write_text(json.dumps(gold, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(AiEvalSpecError, match="金标报告"):
+        _build_qreport(extra)
+
+
+def test_qreport_manifest_and_review_are_in_git_and_pinned() -> None:
+    """feature manifest 进 git 且字节对得上 q-eval-v1 自证；review 字段合法。"""
+    manifest = ROOT / "tools" / "ai_eval" / "qmanifest_v1.json"
+    assert manifest.exists()
+    assert hashlib.sha256(manifest.read_bytes()).hexdigest() == Q_EVAL_V1_META["manifest_v1_sha256"]
+    review = json.loads((ROOT / "tools" / "ai_eval" / "qreview.json").read_text(encoding="utf-8"))
+    assert review["schema"] == qreport.REVIEW_SCHEMA
+    assert review["version"] == "q-eval-v1"
+    assert review["gate1"]["status"] in ("pending", "passed", "rejected")
+    for constraint in review["constraints"]:
+        assert constraint["kind"] in ("sign", "pair_order")
+        if constraint["kind"] == "sign":
+            for key in constraint["keys"]:
+                q_anchor(key)
+        else:
+            for pair in constraint["pairs"]:
+                if isinstance(pair, dict):
+                    left, right = pair["left"], pair["right"]
+                    for field in ("left_value", "right_value", "left_sign", "right_sign"):
+                        if field in pair:
+                            assert isinstance(pair[field], (int, float))
+                else:
+                    left, right = pair
+                q_anchor(left)
+                q_anchor(right)
+    assert qreport.REVIEW_PATH == Path("tools/ai_eval/qreview.json")
+    assert qreport.MANIFEST_PATH == Path("tools/ai_eval/qmanifest_v1.json")

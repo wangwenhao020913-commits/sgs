@@ -31,6 +31,8 @@
   （50 点 × 全候选 × R=16 的反事实 rollout + Q 一致性读数；只开 ``qeval-gold-1``）。
 - **sealed 考卷与双读数**（`ai-qeval` 票 06）：:func:`run_qsealed`（768 副考卷 + 所选 Q / 悔值 +
   胜率护栏；一次用后退役）；阈值在 :mod:`ai_eval.qthresholds`，canary 在 :mod:`ai_eval.qcanary`。
+- **版本报告**（`ai-qeval` 票 07）：:func:`run_qreport`（``q-eval-vN`` 的静态 HTML + 全量 JSON；
+  因素总表 / 技能表 / 质量三件 / 可疑项 / reaction / review 字段；模块在 :mod:`ai_eval.qreport`）。
 """
 
 from .cases import CasesResult, run_cases
@@ -66,6 +68,7 @@ from .qcanary import CANARY_BATCH, run_qcanary
 from .qexam import run_qexam
 from .qmodels import Q_EVAL_V1, Q_EVAL_V1_META, q_model
 from .qreadout import ANCHOR_MODEL, QModel, q_anchor, q_features, q_value
+from .qreport import run_qreport
 from .qsealed import (
     SEALED_BATCH,
     SEALED_REPORT_SCHEMA,
@@ -168,6 +171,7 @@ __all__ = (
     "run_qgold",
     "run_qguardrail_pilot",
     "run_qsealed",
+    "run_qreport",
     "run_quick",
     "run_replay",
     "run_seal",
