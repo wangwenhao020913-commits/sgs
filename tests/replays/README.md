@@ -166,7 +166,7 @@ golden + 更快的回放）；候选最少的基准先做贪心去重。**人数
 
 ## 牌堆默认档（票 32 收口）
 
-- 产品默认档 `load_content_pack()` = `standard_108`；`basic_53` 仍可按档显式选择，
+- 产品默认档 `load_content_pack()` = `standard_ex_160`（2026-12-16 改判，原 `standard_108` 为显式可选）；`basic_53` 仍可按档显式选择，
   M1 六条基准与 M1 回归单测全部**写死** `basic_53`（票 16 §9）。
 - 每条基准的 `header.deck_profile` 是回放选档的唯一真源（`test_replays` 按它加载），
   因此"默认档"的改动不会泄漏进基准。
