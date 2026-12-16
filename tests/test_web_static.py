@@ -1737,8 +1737,12 @@ def test_replay_page_keeps_using_the_base_step_without_flight_pacing() -> None:
 #    同一条纪律：前端没有构建步骤，副本漂了只能靠测试拦）；
 # 2. **归属**：副本只住 `replay.js` 一处；四身份共用的 `interaction.js:identityLabel`
 #    一个斗地主键都不加；变体从回放载荷的 `pve_variant` 进 `state.replay.variant`，
-#    座位行的身份标签经 `replayIdentityLabel` 渲染（行为归 `tests/test_doudizhu_web.py`
-#    的真脚本探针）。
+#    座位行的身份标签经 `replayIdentityLabel` 渲染。
+#
+# 这一节只钉**静态归属**（东西住哪、字面量抄得对不对）。**行为**（服务端 `load_run` 的
+# 真回放载荷 → 真 `openReplay` → 座位行画出 民 / 主）归 `tests/test_doudizhu_web.py::
+# test_the_replay_page_shows_min_and_zhu_through_the_real_open_replay`：那边不 grep 源码，
+# `openReplay` 忘传 `variant` 或座位行不走变体映射都会当场红。
 # ---------------------------------------------------------------------------
 
 _DOUDIZHU_LABELS_BLOCK = re.compile(r"const DOUDIZHU_IDENTITY_LABELS = \{(?P<body>[^}]*)\};")
@@ -1780,8 +1784,9 @@ def test_the_doudizhu_identity_labels_copy_matches_the_display_table() -> None:
 def test_the_doudizhu_identity_mapping_has_one_home_and_rides_the_replay_variant() -> None:
     """归属：斗地主的主 / 民映射只住 `replay.js`；变体只从回放载荷的 `pve_variant` 来。
 
-    行为（斗地主显示 民 / 主、身份局四身份不动）归 `tests/test_doudizhu_web.py` 的真脚本
-    探针；这里只钉跨文件的静态契约。
+    行为（斗地主显示 民 / 主、身份局四身份不动、普通 PVE 旧回落）归
+    `tests/test_doudizhu_web.py::test_the_replay_page_shows_min_and_zhu_through_the_real_open_replay`
+    ——那条走真 `load_run` 载荷 + 真 `openReplay`；这里只钉跨文件的静态归属。
     """
     replay_text = _strip_js_comments(_REPLAY_JS.read_text(encoding="utf-8"))
     owners = [

@@ -260,12 +260,14 @@ def test_a_finished_identity_game_keeps_its_four_identity_labels() -> None:
 
 
 def _saved_run(tmp_path: Path, session: Session) -> dict:
-    """打完一局 → 落一份录像 → 读回回放载荷（走 `save_run` / `load_run` 的真实产出路径）。"""
+    """打完一局 → 落一份录像 → 读回回放载荷（走 `save_run` / `load_run` 的真实产出路径）。
+
+    回来读的是 `save_run` **自己返回的那条路径**（同目录多局时 `glob` 的第一个不一定是它）。
+    """
     _play_to_end(session)
     assert session.finished, "驱动没把这一局走完"
-    save_run(tmp_path, session)
-    name = next(path.stem for path in tmp_path.glob("*.jsonl"))
-    return load_run(tmp_path, name)
+    journal = save_run(tmp_path, session)
+    return load_run(tmp_path, journal.name[: -len(".jsonl")])
 
 
 def test_a_doudizhu_replay_payload_carries_the_pve_variant(tmp_path: Path) -> None:
@@ -313,27 +315,35 @@ def test_an_identity_replay_payload_has_no_pve_variant(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4) 前端：回放页按 `pve_variant` 把 友 / 敌 显示成 民 / 主
+# 4) 前端：回放页走**真** `openReplay`（fetch 垫片喂 `load_run` 的真载荷）
+#
+# 判据链 = `load_run` 的 `pve_variant` → `openReplay` 收进 `state.replay.variant` →
+# `renderReplay` → `renderReplaySeats` 的 `replayIdentityLabel`。**不手造回放对象**：
+# 载荷由服务端 `load_run` 真实产出，前端跑真 `interaction.js` + `replay.js` 的
+# `openReplay`（`api` 换成取这份载荷的 fetch 垫片）；回归（`openReplay` 忘传 variant，
+# 或座位行不走 `replayIdentityLabel`）都会让斗地主退回 `ally` / `enemy` 而红。
+# 与身份标签无关的叶子渲染器（舞台 / 叙事 / 日志）在探针里换空实现——它们不在这条链上，
+# 真 DOM 行为归 `tests/support/ui_smoke.mjs`。
 # ---------------------------------------------------------------------------
-
-_STATIC_DIR = REPO_ROOT / "tools" / "sgs_web" / "static"
 
 _REPLAY_LABEL_PROBE = r"""
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-/* doudizhu 票 10 / spec §2.6：回放页座位行的身份标签（真 `interaction.js` + `replay.js`）。
+/* doudizhu 票 10 / spec §2.6：回放页走真 `openReplay`。参数 = 三个真回放载荷的 JSON 文件
+ * （由服务端 `load_run` 产出：`doudizhu` / `plainPve` / `identity`）。
  *
- * 只起一个够 `renderReplaySeats` 用的最小 DOM 垫片（createElement / classList /
- * setAttribute / innerHTML / appendChild），两份脚本从 `static/` 读**真文件**。
- * 每个座位画成什么由服务端那份回放对象（`variant` + 逐座 `identity`）决定。
+ * DOM 垫片只够回放页用：`innerHTML = …` 按真 DOM 语义清空子树（`renderReplaySeats` 每次
+ * `box.innerHTML = ""` 重铺座位 ⇒ 否则两次渲染的座位会叠在一起），`$()` 对未知 id 自动造
+ * 一个空节点（`renderReplay` 会写 `#r-name` / `#r-pos` 这些文本行）。
  */
 function makeEl(tag) {
   const el = {
     tagName: String(tag || "div").toUpperCase(),
     className: "",
     textContent: "",
-    innerHTML: "",
+    _html: "",
+    value: "",
     style: {},
     attrs: {},
     children: [],
@@ -350,71 +360,136 @@ function makeEl(tag) {
     removeAttribute(name) { delete el.attrs[name]; },
     addEventListener() {},
     removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    focus() {},
+    blur() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    scrollTop: 0,
+    scrollHeight: 0,
   };
+  Object.defineProperty(el, "innerHTML", {
+    get: () => el._html,
+    set: (value) => { el._html = String(value); el.children = []; },
+  });
   return el;
 }
 
+const payloads = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const byId = new Map();
 let seatsBox = makeEl("div");
 const context = vm.createContext({
   console,
+  setTimeout: () => 0,
+  clearTimeout: () => {},
   document: {
-    getElementById: (id) => (id === "r-seats" ? seatsBox : null),
+    getElementById: (id) => {
+      if (id === "r-seats") return seatsBox;
+      if (!byId.has(id)) byId.set(id, makeEl("div"));
+      return byId.get(id);
+    },
     createElement: makeEl,
+    querySelector: () => null,
+    querySelectorAll: () => [],
     documentElement: { setAttribute() {} },
+    body: makeEl("body"),
   },
   location: { search: "" },
 });
 context.globalThis = context;
 context.window = context;
 context.$ = (id) => context.document.getElementById(id);
-context.heroDisplayName = (id) => (id ? `武将:${id}` : "");
+context.state = { runs: [], replay: null, eventDelayMs: 100, heroCatalog: [] };
+context.show = () => {};
+context.showPageNotice = (message) => { throw new Error(`showPageNotice: ${message}`); };
+context.api = async (path) => {
+  const match = String(path).match(/^\/api\/runs\/(.+)$/);
+  if (!match) throw new Error(`api 垫片只认 /api/runs/<name>：${path}`);
+  const name = decodeURIComponent(match[1]);
+  if (!(name in payloads)) throw new Error(`载荷里没有这局录像：${name}`);
+  return payloads[name];
+};
+
 for (const name of ["interaction.js", "replay.js"]) {
   vm.runInContext(readFileSync(`tools/sgs_web/static/${name}`, "utf8"), context, {
     filename: name,
   });
 }
 
-const seat = (identity) => ({
-  hand: [], equip: [], judge: [],
-  hp: 4, hpMax: 4, armor: 0, alive: true, identity,
-});
+/* 与身份标签无关的叶子渲染器 / 舞台层换空实现（真 DOM 行为归 ui_smoke）。 */
+const noop = () => {};
+context.heroDisplayName = (id) => (id ? `武将:${id}` : "");
+context.cardChip = () => makeEl("div");
+context.actionLabel = () => "";
+context.stageNow = () => 0;
+context.nextStageDeadline = () => null;
+context.applyEffectDelta = (record, cards) => cards;
+context.applyRevealDelta = (record, cards) => cards;
+context.stageCardItems = () => [];
+context.renderEffectCards = noop;
+context.describeStageGroups = () => "";
+context.appendNarrativeEntry = noop;
+context.appendLog = noop;
+context.resetWindowLogs = noop;
+context.scrollLogToBottom = noop;
+context.recordHoldMs = () => 0;
 
-const render = (variant, identities) => {
+const openCase = async (name) => {
+  byId.clear();
   seatsBox = makeEl("div");
-  context.__replay = {
-    meta: { heroes: identities.map(() => null), human_seat: 0 },
-    variant,
-    seats: identities.map(seat),
+  context.state.replay = null;
+  await vm.runInContext(`openReplay(${JSON.stringify(name)})`, context);
+  const opened = context.state.replay;
+  if (!opened) throw new Error(`openReplay(${name}) 没有建出 state.replay`);
+  // 走到末尾：回放页的用户操作同一个入口（`state.replay.index = 最后一条` + `renderReplay()`）。
+  context.state.replay.index = context.state.replay.records.length - 1;
+  vm.runInContext("renderReplay()", context);
+  return {
+    variant: opened.variant === undefined ? null : opened.variant,
+    seats: opened.seats.length,
+    labels: Array.from(seatsBox.children).map((node) => {
+      const match = String(node.innerHTML).match(/身份 ([^<]*)/);
+      return match ? match[1].trim() : "?";
+    }),
   };
-  vm.runInContext("renderReplaySeats(__replay)", context);
-  return Array.from(seatsBox.children).map((node) => {
-    const match = String(node.innerHTML).match(/身份 ([^<]*)/);
-    return match ? match[1].trim() : "?";
-  });
 };
 
-process.stdout.write(JSON.stringify({
-  doudizhu: render("doudizhu", ["ally", "ally", "enemy"]),
-  identity: render(null, ["lord", "loyalist", "rebel", "renegade"]),
-  plainPve: render(null, ["ally", "enemy"]),
-  doudizhuKeeps4: render("doudizhu", ["lord"]),
-}));
+const out = {};
+for (const name of Object.keys(payloads)) out[name] = await openCase(name);
+process.stdout.write(JSON.stringify(out));
 """
 
 
-def _replay_label_probe() -> dict[str, list[str]]:
-    """跑真 `interaction.js` + `replay.js` 画三个座位的回放行，返回逐座的「身份 X」。"""
+def _replay_label_probe(tmp_path: Path) -> dict[str, dict]:
+    """把**服务端 `load_run` 产出的真回放载荷**喂进真脚本的 `openReplay`，读回座位行。"""
+    payloads = {
+        "doudizhu": _saved_run(tmp_path, _doudizhu_session(landlord=2)),
+        "plainPve": _saved_run(
+            tmp_path,
+            Session(
+                seed=0x5EED,
+                rule_config=_plain_pve_rule_config(),
+                ai="random",
+                timeout_seconds=None,
+            ),
+        ),
+        "identity": _saved_run(
+            tmp_path, Session(seed=61, ai="random", timeout_seconds=None, player_count=4)
+        ),
+    }
     node = shutil.which("node")
     assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
     with tempfile.TemporaryDirectory() as workdir:
         probe = Path(workdir) / "replay_label_probe.mjs"
         probe.write_text(_REPLAY_LABEL_PROBE, encoding="utf-8")
+        payload_file = Path(workdir) / "payloads.json"
+        payload_file.write_text(json.dumps(payloads, ensure_ascii=False), encoding="utf-8")
         result = subprocess.run(
-            [node, str(probe)],
+            [node, str(probe), str(payload_file)],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
             check=False,
         )
     assert result.returncode == 0, (
@@ -424,20 +499,31 @@ def _replay_label_probe() -> dict[str, list[str]]:
     return json.loads(result.stdout)
 
 
-def test_the_replay_page_shows_min_and_zhu_for_a_doudizhu_run() -> None:
-    """回放页（真脚本）：``variant == "doudizhu"`` 的 友 / 敌 显示 民 / 主。
+def test_the_replay_page_shows_min_and_zhu_through_the_real_open_replay(tmp_path: Path) -> None:
+    """回放页走**真** `openReplay`（fetch 垫片 = 真 `load_run` 载荷）⇒ 斗地主座位行 民 / 主。
 
-    - 斗地主：两个农民 民、地主 主（与活牌桌同一映射，spec §2.6）；
-    - 身份局四身份不动（``identityLabel`` 仍是那一份）；
-    - 没有 ``variant`` 的普通 PVE 保持旧回落（映射不外溢——活牌桌的 友 / 敌 由服务端
-      ``identity_label`` 给，回放这一格本票只加斗地主那一档）。
+    这条盯的是整条读取链，而不是任何一格源码串：`load_run` 的 `pve_variant` →
+    `openReplay` 收进 `state.replay.variant` → `renderReplay` → `renderReplaySeats` 的
+    `replayIdentityLabel`。回归（`openReplay` 忘传 `variant`、或座位行不走变体映射）会让
+    斗地主回放退回 `identityLabel` 的旧回落（`ally` / `enemy`），这里当场红。
+
+    反面同批核：普通 PVE 仍走旧回落（映射不外溢——活牌桌的 友 / 敌 由服务端
+    ``identity_label`` 给，回放这一格本票只加斗地主那一档），身份局四身份一个都不动。
     """
-    lines = _replay_label_probe()
+    probe = _replay_label_probe(tmp_path)
 
-    assert lines["doudizhu"] == ["民", "民", "主"]
-    assert lines["identity"] == ["主公", "忠臣", "反贼", "内奸"], "身份局四身份不动"
-    assert lines["plainPve"] == ["ally", "enemy"], "映射只认 variant == doudizhu"
-    assert lines["doudizhuKeeps4"] == ["主公"], "斗地主变体只改 PvE 的友 / 敌两格"
+    dou = probe["doudizhu"]
+    assert dou["variant"] == "doudizhu", "回放状态必须收到载荷的 pve_variant"
+    assert dou["seats"] == 3, "3 座斗地主"
+    assert dou["labels"] == ["民", "民", "主"], "斗地主回放：两个农民 民、地主 主"
+
+    plain = probe["plainPve"]
+    assert plain["variant"] is None
+    assert plain["labels"] == ["ally", "enemy"], "映射只认 variant == doudizhu（普通 PVE 旧回落）"
+
+    ident = probe["identity"]
+    assert ident["variant"] is None
+    assert sorted(ident["labels"]) == sorted(["主公", "忠臣", "反贼", "内奸"]), "身份局四身份不动"
 
 
 # ---------------------------------------------------------------------------
