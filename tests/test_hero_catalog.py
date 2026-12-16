@@ -4823,6 +4823,9 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # 判定区有牌 ∧ 手牌 ≥ 2 ∧ 本回合未用（正面局面见 :func:`_probe_state_for`）。
         # 持有者换成座位 2 后 source 对不上 ⇒ 假。
         "mode.doudizhu.feiyang": (_HookFrame(source=ME),),
+        # doudizhu 票 07 评审修复：【跋扈】① 的条件 = 帧的 source（= 当前回合角色）是
+        # 持有者（「**你的**准备阶段」）；持有者换成座位 2 后 source 对不上 ⇒ 假。
+        "mode.doudizhu.bahu": (_HookFrame(source=ME),),
     }
 
 

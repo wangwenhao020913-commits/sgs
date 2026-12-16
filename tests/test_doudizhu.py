@@ -1101,6 +1101,15 @@ def _card_moves(engine, *, reason=None, from_zone=None):
     ]
 
 
+def _prepare_actors(engine):
+    """记录流里已经落过的 ``PHASE_PREPARE`` 时机各是谁的准备阶段（按先后）。"""
+    return [
+        record.actor
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.PHASE_PREPARE
+    ]
+
+
 def test_feiyang_offers_the_landlord_a_chance_before_any_judgment_resolves():
     """飞扬：判定阶段开始时先问一次（非锁定、可 Pass），代价弃 2 手牌、效果弃判定区 1 张。
 
@@ -1364,7 +1373,7 @@ def test_the_doudizhu_mode_skills_carry_the_mode_carrier_and_their_locks():
 
 
 def test_bahu_draws_one_card_at_the_prepare_phase():
-    """锁定技 ①：准备阶段开始时立即摸 1 张（`draw_for_hand`，正常摸牌）。"""
+    """锁定技 ①：**你的**准备阶段开始时立即摸 1 张（`draw_for_hand`，正常摸牌）。"""
     engine = _landlord_engine(global_skills=(BAHU,), hand=(), judge=())
     run_queries(
         engine,
@@ -1381,6 +1390,50 @@ def test_bahu_draws_one_card_at_the_prepare_phase():
     assert len(draws) == 1
     assert draws[0].to_zone == ZoneRef(Zone.HAND, 2)
     assert len(draws[0].cards) == 1
+
+
+def test_bahu_only_draws_in_the_owners_own_prepare_phase():
+    """评审修复：【跋扈】① 只在自己的准备阶段摸 1 张——两个农民座位的准备阶段都不摸。
+
+    先手设为农民座位 0 ⇒ 第 1 轮先后经过农民 0 / 农民 1 / 地主 2 的**三个**准备阶段；
+    前两个阶段地主手里必须一张都不多（旧实现缺 owner/turn 自校 ⇒ 每个座位的准备阶段
+    都会摸一张），第三个（地主自己的）才摸到那 1 张。
+    """
+    engine = _landlord_engine(
+        global_skills=(BAHU,), hand=(), judge=(), turn_seat=0
+    )
+    players = [PassPlayer(), PassPlayer(), PassPlayer()]
+
+    def _run_until_prepares(count: int) -> None:
+        run_queries(
+            engine,
+            players,
+            lambda e: e.pending is None and len(_prepare_actors(e)) == count,
+        )
+
+    _run_until_prepares(1)
+    assert _prepare_actors(engine) == [0], "先手是农民座位 0"
+    assert engine.state.player(2).hand == [], (
+        "农民 0 的准备阶段：地主的【跋扈】不摸牌（`source` 不是持有者）"
+    )
+
+    _run_until_prepares(2)
+    assert _prepare_actors(engine) == [0, 1]
+    assert engine.state.player(2).hand == [], (
+        "农民 1 的准备阶段：地主的【跋扈】也不摸牌"
+    )
+
+    _run_until_prepares(3)
+    assert _prepare_actors(engine) == [0, 1, 2]
+    assert len(engine.state.player(2).hand) == 1, (
+        "地主自己的准备阶段：跋扈照常摸 1 张"
+    )
+    draws = [
+        record
+        for record in _card_moves(engine, reason=MoveReason.DRAW)
+        if record.to_zone == ZoneRef(Zone.HAND, 2)
+    ]
+    assert len(draws) == 1 and len(draws[0].cards) == 1, "整段只摸到这一张"
 
 
 def test_bahu_draw_is_a_normal_draw_that_related_skills_can_respond_to():

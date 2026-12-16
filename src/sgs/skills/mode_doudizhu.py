@@ -4,7 +4,8 @@
 
 - **飞扬**：每回合限 1 次，判定阶段开始时，若你的判定区有牌，你可以弃 2 张手牌，
   并弃置判定区的一张牌。
-- **跋扈**：锁定技，①准备阶段开始时，你立即摸 1 张牌；②出牌阶段你出杀次数上限 +1。
+- **跋扈**：锁定技，①**你的**准备阶段开始时，你立即摸 1 张牌；②出牌阶段你出杀次数上限 +1
+  （评定口径：「准备阶段」默认指技能拥有者自己的准备阶段）。
 
 口径（Q6 / Q7）：
 
@@ -15,10 +16,11 @@
   弃牌堆、照常触发弃置类效果）；判定区的牌由发动者选（两张判定区牌时选哪张由他定）。
   每回合限 1 次 = ``_TURN_USED`` 位（``skill_used_this_turn`` /
   ``mark_skill_used_this_turn``）。
-- **跋扈** = 锁定技：准备阶段的强制钩子走 ``draw_for_hand(自己, 1)``（正常摸牌，可被
-  「获得牌后」一类相关技能影响）；【杀】额定次数上限 +1 是静态 ``COUNT_LIMIT`` 修饰器
-  （只改持有者本人的【杀】族、保留 ``None`` 无限；样板 = 雷包神甘宁「营」的
-  :func:`~sgs.skills.hero_lei._ying_slash_limit`）。
+- **跋扈** = 锁定技：**你的**准备阶段的强制钩子走 ``draw_for_hand(自己, 1)``（正常摸牌，
+  可被「获得牌后」一类相关技能影响）；条件自校 ``source == 持有者``（``PHASE_PREPARE`` 是
+  每个座位都派发的帧外时机，缺这一条会在每个座位的准备阶段各摸 1 张）；【杀】额定次数
+  上限 +1 是静态 ``COUNT_LIMIT`` 修饰器（只改持有者本人的【杀】族、保留 ``None`` 无限；
+  样板 = 雷包神甘宁「营」的 :func:`~sgs.skills.hero_lei._ying_slash_limit`）。
 - 两条都**不是**武将牌上的技能：``carrier = CarrierKind.MODE``，由 GLOBAL 授予
   （``Player.global_skills``，来源 ``SkillSourceKind.GLOBAL`` 永不受非锁定技能失效影响）。
   ``skill_id`` 的 ``mode.`` 前缀与载体一一对应。
@@ -201,12 +203,25 @@ _FEIYANG = SkillDef(
 # ---------------------------------------------------------------------------
 
 
-def _bahu_prepare(host: Any, frame: Frame) -> Any:
-    """① 准备阶段开始时立即摸 1 张（``draw_for_hand``：正常摸牌，可被相关技能影响）。
+def _bahu_condition(host: Any, frame: Frame) -> bool:
+    """触发条件：**自己的**准备阶段开始（``source`` = 当前回合角色 = 持有者）。
 
-    锁定的强制钩子（派发环不问"是否发动"）。游标先落再摸牌：摸牌算「获得牌」，
-    ``move_in_frame`` 会内联派发 ``MOVE_AFTER``（【清俭】一类会提问并挂起），续跑重入
-    同一个 handler 时不能重复摸。
+    ``PHASE_PREPARE`` 是**每个座位**的准备阶段都派发的帧外时机（洛神 / 观星同一形态），
+    故必须自校「这一步的回合角色是不是我」——缺这一条，地主的【跋扈】会在**每个座位**的
+    准备阶段各摸 1 张（评审报障：牌面写的是「**你的**准备阶段」）。锁定技是「不问是否
+    发动」，但仍同样要过这一道条件门（与 :func:`_feiyang_condition` 同一条自校）。
+    """
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    return owner is not None and frame.data.get("source") == owner
+
+
+def _bahu_prepare(host: Any, frame: Frame) -> Any:
+    """① **你的**准备阶段开始时立即摸 1 张（``draw_for_hand``：正常摸牌，可被相关技能影响）。
+
+    锁定的强制钩子（派发环不问"是否发动"；条件门见 :func:`_bahu_condition`）。游标先落
+    再摸牌：摸牌算「获得牌」，``move_in_frame`` 会内联派发 ``MOVE_AFTER``（【清俭】一类
+    会提问并挂起），续跑重入同一个 handler 时不能重复摸。
     """
     seat = frame.data.get("skill_owner")
     if seat is None or frame.data.get(_BAHU_DREW):
@@ -241,11 +256,13 @@ _BAHU = SkillDef(
     locked=True,
     carrier=CarrierKind.MODE,
     skill_type=SkillType.NORMAL,
-    hooks=(Hook(Timing.PHASE_PREPARE, handler=_bahu_prepare),),
+    hooks=(
+        Hook(Timing.PHASE_PREPARE, handler=_bahu_prepare, condition=_bahu_condition),
+    ),
     modifiers=(Modifier(ModifierPoint.COUNT_LIMIT, _bahu_slash_limit),),
-    requirement="锁定技，①准备阶段开始时，你立即摸 1 张牌；②出牌阶段你出杀次数上限 +1",
+    requirement="锁定技，①你的准备阶段开始时，你立即摸 1 张牌；②出牌阶段你出杀次数上限 +1",
 )
-"""【跋扈】：锁定；准备阶段摸 1 张 + 【杀】次数上限 +1（静态 ``COUNT_LIMIT``）。"""
+"""【跋扈】：锁定；**你的**准备阶段摸 1 张 + 【杀】次数上限 +1（静态 ``COUNT_LIMIT``）。"""
 
 
 def doudizhu_skill_definitions() -> tuple[SkillDef, ...]:
