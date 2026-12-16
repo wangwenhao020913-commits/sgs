@@ -10,6 +10,7 @@
 方法              路径                                 作用
 ===============  ==================================  ==================================
 ``POST``         ``/api/sessions``                   建局（可带 API-only 的 ``heroes`` 阵容）；返回首个挂起与快照
+``POST``         ``/api/doudizhu/draft``             斗地主候选拍：抽身份 + 5 候选 + 2 个 AI 将 + 种子（**不建局**）
 ``GET``          ``/api/sessions/<id>?after=&logs=`` 取增量；**顺带判定超时**
 ``POST``         ``/api/sessions/<id>/answer``       提交应答；推进到下一个挂起或终局
 ``POST``         ``/api/sessions/<id>/preview``      预发动清单一步的**只读**预览（票 11）
@@ -48,6 +49,13 @@
 ``POST /api/sessions`` 另收一个**可选**的 ``heroes``（座位序的武将 id 数组，长度 = 座位数）：
 显式阵容优先于随机发放，用于把种子型 tape 与默认将池解耦。它是 **API-only** 字段
 （tape-lineup 票 01）——开局页不下发、不进本地将池存档；缺席时行为与引入它之前逐字节相同。
+
+**3 人斗地主两拍**（doudizhu 票 09 / spec §3.2）：`POST /api/doudizhu/draft` 是候选拍——
+只抽身份（地主席位）+ 5 个候选 + 2 个 AI 将并把种子一起返回，**不建局**；玩家 5 选 1 之后
+`POST /api/sessions`（`player_count=3` + `chosen_hero` + 候选拍的 `seed`）是提交拍，服务端
+用同一粒种子重抽同一份签并建 `PveConfig(variant="doudizhu", ...)`。`my_hero` / `banned_heroes`
+只在候选拍被消化；提交给 `create_session` 的只有 `rule_config` + 公共参数（`pve.seats` 非空
+时那两格会被拒收）。候选名单不落 header / 记录流，最终 3 将 + 身份进 `rule_config`。
 
 剧本模式那一段的语义、两次 rename 与「同一 ``runs/`` 只许一个 ``serve.py``」的进程级前提
 都住 :mod:`sgs_web.script_runs`。**所有写端点带 ``expected_revision``**（不匹配 ⇒ 409，body
@@ -101,14 +109,21 @@ ensure_engine_importable()
 
 from sgs.data import (  # noqa: E402
     DataLoadError,
+    Identity,
+    Mode,
+    PveConfig,
+    PveSeat,
+    PveVictory,
+    PveVictoryKind,
     RuleConfig,
+    SkillGrant,
     enabled_hero_ids,
     hero_by_id,
     hero_skill_names,
     load_content_pack,
     load_hero_tables,
 )
-from sgs.engine import IllegalActionError  # noqa: E402
+from sgs.engine import IllegalActionError, RandomSource, new_seed  # noqa: E402
 from sgs.script import ScriptError  # noqa: E402
 from sgs.skills import CATALOG  # noqa: E402
 from sgs_web.descriptions import (  # noqa: E402
@@ -568,6 +583,281 @@ def _parse_hero_lineup(raw: object, *, player_count: int) -> tuple[str, ...]:
     return tuple(lineup)
 
 
+# ---------------------------------------------------------------------------
+# 斗地主入口（doudizhu 票 09 / spec §1.5–1.6、§3.1–3.4）：3 人两拍候选 / 提交
+#
+# 3 人 = 斗地主模式（开局页人数下拉的 `3（斗地主模式）`；身份局没有 3 人档）。它不新开 Mode，
+# 而是 PvE 的 `variant="doudizhu"`（票 04）。建局分两拍：
+#
+#   ① 候选（`POST /api/doudizhu/draft` → :meth:`GameRegistry.doudizhu_draft`）：抽身份（地主席位）
+#      + 5 个候选 + 2 个 AI 将并返回（含种子），**不建局**；`5+1+1` 数量门在这里判。
+#   ② 提交（`POST /api/sessions` + `player_count=3` + `chosen_hero` → :meth:`GameRegistry.create`
+#      的斗地主分支）：用**同一粒种子 / 同一份输入**重抽同一份签（不信客户端传来的候选名单），
+#      校验 `chosen_hero ∈ 5 候选`，再建 `PveConfig(variant="doudizhu", ...)`。
+#
+# 候选 / 身份全部从本局种子的 `identity` / `hero` 子流派生（spec §3.4；`RandomSource` 唯一随机
+# 源），故两拍同种子同输入 ⇒ 同一份签。**候选名单不落 header / 记录流**：`PveConfig.seats`
+# 只写最终 3 个座位（玩家选中的 + 两个 AI 将），身份照配置进 header 与 `identity_deal`。
+# ---------------------------------------------------------------------------
+
+DOUDIZHU_PLAYER_COUNT: Final = 3
+"""3 人 = 斗地主模式（spec §1.6 / Q9）。"""
+
+DOUDIZHU_CANDIDATE_COUNT: Final = 5
+"""玩家 5 选 1 的候选数（5 个不同真名）。"""
+
+DOUDIZHU_AI_COUNT: Final = 2
+"""两个 AI 席位；从 5 个候选真名**之外**抽 2 个不同真名（Q2 / Q15）。"""
+
+DOUDIZHU_FIVE_ONE_ONE: Final = "数量不足（5+1+1）"
+"""`5+1+1` 数量门的固定文案（spec §1.5 / Q18；全角括号逐字照抄）。"""
+
+DOUDIZHU_MODE_SKILLS: Final = ("mode.doudizhu.feiyang", "mode.doudizhu.bahu")
+"""地主的两条模式规则技能（doudizhu 票 07）：`kind="global"` 授给地主席位。"""
+
+
+def _doudizhu_seed(raw: object) -> Any:
+    """两拍共用的种子：缺省（`None` / 空串）⇒ 候选拍现生成一粒并随响应返回。"""
+    return new_seed() if raw is None or raw == "" else raw
+
+
+def _doudizhu_my_hero(raw: object) -> str | None:
+    """点将（`my_hero`）：缺席 / 空串 ⇒ 没点将（点将关）；否则必须是非空字符串。"""
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"点将的武将 id 必须是字符串：{raw!r}")
+    return raw
+
+
+def _doudizhu_banned_heroes(raw: object) -> tuple[str, ...]:
+    """禁将集合的形状校验（与 `Session.__init__` 同一条口径：数组、非空字符串、去重）。"""
+    if raw is None:
+        return ()
+    if isinstance(raw, str) or not isinstance(raw, Sequence):
+        raise ValueError(f"禁将集合必须是武将 id 的数组：{raw!r}")
+    banned: list[str] = []
+    for hero_id in raw:
+        if not isinstance(hero_id, str) or not hero_id:
+            raise ValueError(f"禁将的武将 id 必须是非空字符串：{hero_id!r}")
+        if hero_id not in banned:
+            banned.append(hero_id)
+    return tuple(banned)
+
+
+def _enabled_true_name_groups() -> dict[str, tuple[str, ...]]:
+    """启用池的**真名分组**（真名 → 版本 id，顺序 = `enabled_hero_ids()` 的数据文件序）。
+
+    与 `hero_catalog` / `deal_heroes` 同源（不另建第二份真名表）；顺序确定 ⇒ 抽签可复现。
+    """
+    groups: dict[str, list[str]] = {}
+    for hero_id in enabled_hero_ids():
+        hero = hero_by_id(hero_id)
+        if hero is None:  # pragma: no cover - `enabled_hero_ids` 只从武将表里挑
+            continue
+        groups.setdefault(hero.true_name, []).append(hero_id)
+    return {name: tuple(ids) for name, ids in groups.items()}
+
+
+def _draw_true_names(
+    items: tuple[str, ...], count: int, *, stream: RandomSource
+) -> tuple[str, ...]:
+    """从 `items` 里**无放回**抽 `count` 个不同真名（与 `deal_heroes` 同一拒绝采样抽法）。"""
+    drawn: list[str] = []
+    while len(drawn) < count:
+        name = items[stream.randbelow(len(items))]
+        if name not in drawn:
+            drawn.append(name)
+    return tuple(drawn)
+
+
+def _draw_hero_version(
+    *,
+    groups: Mapping[str, tuple[str, ...]],
+    banned: frozenset[str],
+    true_name: str,
+    stream: RandomSource,
+) -> str:
+    """一个真名 → 一个**启用且未禁**的版本（版本序 = 数据文件序，确定性）。"""
+    versions = tuple(
+        hero_id for hero_id in groups[true_name] if hero_id not in banned
+    )
+    return versions[stream.randbelow(len(versions))]
+
+
+def doudizhu_draw(
+    *, seed: int, my_hero: str | None = None, banned_heroes: Sequence[str] = ()
+) -> dict[str, Any]:
+    """斗地主的一次抽签：地主席位 + 5 个候选 + 2 个 AI 将（spec §1.5 / §3.2）。
+
+    **唯一的抽签口**：候选拍与提交拍都调它，故"同种子同输入 ⇒ 同一份签"。随机只走本局
+    种子的 `identity` / `hero` 两条子流（spec §3.4；`RandomSource` 唯一随机源口径）：
+
+    - 地主席位 = `identity` 子流 `randbelow(3)`（均匀随机、不写死座位）；
+    - 真名池 = 启用池里**至少一版未禁**的真名（禁将是版本粒度，同 `deal_heroes`）；
+    - 5 候选 = 5 个不同真名、每名一个未禁版本；点将开时被点**版本**固定为第 1 候选、
+      其余 4 个从真名池排除被点真名抽（**点将忽略禁将**，被点真名占 7 个名额里的 1 个）；
+    - 2 个 AI 将 = 从 5 个候选真名**之外**抽 2 个不同真名（各一版），点将不影响 AI；
+    - `5+1+1` 数量门：点将关 ⇒ 真名池 ≥ 7；点将开 ⇒ `|真名池 \\ {被点真名}| ≥ 6`；
+      不够即 :data:`DOUDIZHU_FIVE_ONE_ONE`（fail-closed，不放宽禁将也不重复真名）。
+    """
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 1 << 64:
+        raise ValueError(f"种子必须是 [0, 2**64) 的整数：{seed!r}")
+    for hero_id in banned_heroes:
+        if hero_by_id(hero_id) is None:
+            raise ValueError(f"武将表里不存在武将 {hero_id!r}")
+    enabled = set(enabled_hero_ids())
+    picked_name: str | None = None
+    if my_hero is not None:
+        hero = hero_by_id(my_hero)
+        if hero is None or my_hero not in enabled:
+            raise ValueError(
+                f"点将的武将 {my_hero!r} 不在启用将池里（点将只能点启用版本；"
+                "禁将照旧忽略，但未启用的版本不是这一局的池成员）"
+            )
+        picked_name = hero.true_name
+
+    groups = _enabled_true_name_groups()
+    banned = frozenset(banned_heroes)
+    pool = tuple(
+        name
+        for name, versions in groups.items()
+        if any(version not in banned for version in versions)
+    )
+    others = tuple(name for name in pool if name != picked_name)
+    needed = (
+        DOUDIZHU_CANDIDATE_COUNT + DOUDIZHU_AI_COUNT - 1
+        if picked_name is not None
+        else DOUDIZHU_CANDIDATE_COUNT + DOUDIZHU_AI_COUNT
+    )
+    available = len(others) if picked_name is not None else len(pool)
+    if available < needed:
+        raise ValueError(
+            f"真名{DOUDIZHU_FIVE_ONE_ONE}：本局需要 "
+            f"{DOUDIZHU_CANDIDATE_COUNT} 个候选真名 + {DOUDIZHU_AI_COUNT} 个 AI 真名"
+            f"{'（被点的真名另占 1 个名额）' if picked_name is not None else ''}，"
+            f"当前只够 {available} 个可用真名（池 = 启用将池 − 禁将；点数 "
+            f"{'关' if picked_name is None else '开'}）"
+        )
+
+    landlord = RandomSource(seed).substream("identity").randbelow(DOUDIZHU_PLAYER_COUNT)
+    hero_stream = RandomSource(seed).substream("hero")
+
+    candidates: list[str] = []
+    candidate_names: list[str] = []
+    if my_hero is not None and picked_name is not None:
+        candidates.append(my_hero)
+        candidate_names.append(picked_name)
+        for true_name in _draw_true_names(
+            others, DOUDIZHU_CANDIDATE_COUNT - 1, stream=hero_stream
+        ):
+            candidates.append(
+                _draw_hero_version(
+                    groups=groups,
+                    banned=banned,
+                    true_name=true_name,
+                    stream=hero_stream,
+                )
+            )
+            candidate_names.append(true_name)
+    else:
+        for true_name in _draw_true_names(
+            pool, DOUDIZHU_CANDIDATE_COUNT, stream=hero_stream
+        ):
+            candidates.append(
+                _draw_hero_version(
+                    groups=groups,
+                    banned=banned,
+                    true_name=true_name,
+                    stream=hero_stream,
+                )
+            )
+            candidate_names.append(true_name)
+
+    taken = set(candidate_names)
+    remaining = tuple(name for name in pool if name not in taken)
+    ai_heroes = [
+        _draw_hero_version(
+            groups=groups, banned=banned, true_name=true_name, stream=hero_stream
+        )
+        for true_name in _draw_true_names(
+            remaining, DOUDIZHU_AI_COUNT, stream=hero_stream
+        )
+    ]
+    identities = tuple(
+        Identity.ENEMY if seat == landlord else Identity.ALLY
+        for seat in range(DOUDIZHU_PLAYER_COUNT)
+    )
+    return {
+        "seed": seed,
+        "landlord_seat": landlord,
+        "identities": tuple(identity.value for identity in identities),
+        "candidates": tuple(candidates),
+        "ai_heroes": tuple(ai_heroes),
+    }
+
+
+def _doudizhu_rule_config(
+    *, draw: Mapping[str, Any], chosen_hero: str, human_seat: int
+) -> RuleConfig:
+    """一次斗地主抽签 + 选中的版本 → `RuleConfig`（spec §2.1–2.2 的形状）。
+
+    - `seats`：玩家席 = `chosen_hero`，两个 AI 席按座位升序拿 `ai_heroes`；地主席位
+      `hp_max_bonus=1` 且初始 `hp = 武将体力 + 1`（其余座位 = 武将数据原值）；
+    - `identities`：一个 `ENEMY`（地主，随机座位）+ 两个 `ALLY`（农民）；`principal` =
+      最低座号友（占位；斗地主求解器不读它，Q20）；
+    - `first_seat` = 地主座位（spec §1.1）；`victory = ROUT`；`variant = "doudizhu"`；
+    - `grants`：地主席位两条 `kind="global"` 的模式规则技能（飞扬 / 跋扈，票 07）。
+    """
+    landlord = int(draw["landlord_seat"])
+    heroes = [""] * DOUDIZHU_PLAYER_COUNT
+    heroes[human_seat] = chosen_hero
+    ai_seats = [seat for seat in range(DOUDIZHU_PLAYER_COUNT) if seat != human_seat]
+    for seat, hero_id in zip(ai_seats, draw["ai_heroes"]):
+        heroes[seat] = hero_id
+
+    seats: list[PveSeat] = []
+    for seat, hero_id in enumerate(heroes):
+        hero = hero_by_id(hero_id)
+        if hero is None:  # pragma: no cover - 候选 / AI 将都从启用池里抽
+            raise ValueError(f"武将表里不存在武将 {hero_id!r}")
+        bonus = 1 if seat == landlord else 0
+        base_hp = hero.hp_max if hero.hp is None else hero.hp
+        seats.append(
+            PveSeat(
+                hero=hero.id,
+                name=hero.name,
+                hp=base_hp + bonus,
+                hp_max=hero.hp_max,
+                hp_max_bonus=bonus,
+                kingdom=hero.kingdom,
+                gender=hero.gender,
+            )
+        )
+    identities = tuple(
+        Identity.ENEMY if seat == landlord else Identity.ALLY
+        for seat in range(DOUDIZHU_PLAYER_COUNT)
+    )
+    return RuleConfig(
+        mode=Mode.PVE,
+        player_count=DOUDIZHU_PLAYER_COUNT,
+        first_seat=landlord,
+        pve=PveConfig(
+            variant="doudizhu",
+            identities=identities,
+            principal=min(
+                seat for seat, side in enumerate(identities) if side is Identity.ALLY
+            ),
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+            seats=tuple(seats),
+            grants=tuple(
+                SkillGrant(seat=landlord, kind="global", id=skill_id)
+                for skill_id in DOUDIZHU_MODE_SKILLS
+            ),
+        ),
+    )
+
+
 def load_hero_presets(path: Path = DEFAULT_HERO_PRESETS_PATH) -> dict[str, Any]:
     """读将池存档；返回 ``{"slot_count", "active", "slots"}``（``slots[i].banned_heroes``）。
 
@@ -941,36 +1231,44 @@ class GameRegistry:
             self._counter += 1
             session_number = self._counter
         player_count = int(body.get("player_count", 8))
-        # 显式阵容（tape-lineup 票 01）：**API-only** 的测试字段，按座位序钉死整局武将，
-        # 与默认将池解耦。缺席 = 空元组，随机发放那条路径一字未变。
-        heroes = _parse_hero_lineup(body.get("heroes"), player_count=player_count)
-        session = create_session(
-            seed=body.get("seed"),
-            player_count=player_count,
-            ai=str(body.get("ai", "heuristic")),
-            # 显式阵容优先于随机池（见 :func:`_parse_hero_lineup`）：不传时是 ``()``，
-            # 与"从默认启用池随机发"的三态一字不差。
-            heroes=heroes,
-            human_seat=int(body.get("human_seat", 0)),
-            my_hero=body.get("my_hero") or None,
-            # 禁将（M6 票 13）：**版本粒度、只作用于随机配将**；随建局请求冻结进会话配置，
-            # 不读本地存档——存档只是开局页的编辑器初值，玩家点了「开始」就以当时的集合为准。
-            banned_heroes=body.get("banned_heroes") or (),
-            timeout_seconds=body.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
-            # 询问策略（table-ux-overhaul 票 02）：会话配置，缺省 **ON**（网页口径）。
-            # 引擎缺省 OFF 的旧口径由"字段缺席"以外的一切调用方保持，见 AskPolicy。
-            ask_policy=parse_ask_policy(body.get("ask_policy")),
-            pack=pack,
-            session_id=f"s{session_number}",
-            # L0 边界（table-ux-overhaul 票 14）：建局响应止于"游戏开始时"派发完——
-            # 这是**接入层的建局口径**，故只在这一条生产路径上打开；库层（单测 / 构造
-            # 局面夹具）缺省仍是一路驱动到人类第一问。
-            pause_after_game_start=True,
-            # 显示事实（ui-live-refresh 票 02）：网页会话逐步骤采样派生显示字段
-            # （≈0.2 ms/步），让废除 / 状态标签 / 化身这些"没有 delta"的格子也在批内更新。
-            # 库层直接构造的会话缺省关——纯规则调用方不付这份钱。
-            track_display=True,
-        )
+        if player_count == DOUDIZHU_PLAYER_COUNT:
+            # doudizhu 票 09 / spec §3.1：人数下拉的 3 = 斗地主模式，走两拍协议的**提交拍**。
+            # `my_hero` / `banned_heroes` 已由候选拍消化进 `rule_config.pve.seats`，建局时
+            # 不再传给 `create_session`（`pve.seats` 非空时那些参数会被拒收）。
+            session = self._create_doudizhu(
+                body, pack=pack, session_number=session_number
+            )
+        else:
+            # 显式阵容（tape-lineup 票 01）：**API-only** 的测试字段，按座位序钉死整局武将，
+            # 与默认将池解耦。缺席 = 空元组，随机发放那条路径一字未变。
+            heroes = _parse_hero_lineup(body.get("heroes"), player_count=player_count)
+            session = create_session(
+                seed=body.get("seed"),
+                player_count=player_count,
+                ai=str(body.get("ai", "heuristic")),
+                # 显式阵容优先于随机池（见 :func:`_parse_hero_lineup`）：不传时是 ``()``，
+                # 与"从默认启用池随机发"的三态一字不差。
+                heroes=heroes,
+                human_seat=int(body.get("human_seat", 0)),
+                my_hero=body.get("my_hero") or None,
+                # 禁将（M6 票 13）：**版本粒度、只作用于随机配将**；随建局请求冻结进会话配置，
+                # 不读本地存档——存档只是开局页的编辑器初值，玩家点了「开始」就以当时的集合为准。
+                banned_heroes=body.get("banned_heroes") or (),
+                timeout_seconds=body.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
+                # 询问策略（table-ux-overhaul 票 02）：会话配置，缺省 **ON**（网页口径）。
+                # 引擎缺省 OFF 的旧口径由"字段缺席"以外的一切调用方保持，见 AskPolicy。
+                ask_policy=parse_ask_policy(body.get("ask_policy")),
+                pack=pack,
+                session_id=f"s{session_number}",
+                # L0 边界（table-ux-overhaul 票 14）：建局响应止于"游戏开始时"派发完——
+                # 这是**接入层的建局口径**，故只在这一条生产路径上打开；库层（单测 / 构造
+                # 局面夹具）缺省仍是一路驱动到人类第一问。
+                pause_after_game_start=True,
+                # 显示事实（ui-live-refresh 票 02）：网页会话逐步骤采样派生显示字段
+                # （≈0.2 ms/步），让废除 / 状态标签 / 化身这些"没有 delta"的格子也在批内更新。
+                # 库层直接构造的会话缺省关——纯规则调用方不付这份钱。
+                track_display=True,
+            )
         # skill-detail-ux 票 03：对战载荷（`player.skills[]` / `view.skills[]`）的文案要叠加
         # 同一份技能文案覆盖层。挂在**会话**上而不是只在这次响应里传：载荷（`visible_snapshot`
         # / `build_skills`）与逐步骤显示事实（`Session.sample_display`）读同一个对象，两边
@@ -985,6 +1283,103 @@ class GameRegistry:
             # "最近 N 局"里，不会被这一趟误收。
             self._prune_abandoned(time.monotonic())
         return session
+
+    # -- 斗地主候选拍 / 提交拍（doudizhu 票 09 / spec §3.2） -----------------
+
+    def doudizhu_draft(self, body: dict[str, Any]) -> dict[str, Any]:
+        """**候选拍**：抽身份 + 5 个候选 + 2 个 AI 将并返回（含种子），**不建局**。
+
+        路径由 `POST /api/doudizhu/draft` 转进来（返回体直接是 JSON）。输入面板与提交拍
+        同形（`player_count=3` / `my_hero` / `banned_heroes` / `seed` / `human_seat` /
+        `deck_profile`）：种子留空就在这里生成并随响应返回，两拍共用同一粒种子。
+
+        这里只做抽签与校验（`5+1+1` 数量门 / 未知禁将 / 未知或未启用的点将 / 未知牌堆档位
+        / 人类座位越界）——全部 fail-closed 抛 `ValueError`（HTTP 400），不留任何会话。
+        """
+        player_count = int(body.get("player_count", DOUDIZHU_PLAYER_COUNT))
+        if player_count != DOUDIZHU_PLAYER_COUNT:
+            raise ValueError(
+                f"斗地主候选拍只支持 3 人：player_count 实得 {player_count}"
+            )
+        deck_profile = body.get("deck_profile") or None
+        if deck_profile is not None and not isinstance(deck_profile, str):
+            raise ValueError(f"牌堆档位必须是字符串：{deck_profile!r}")
+        # 未知档位在候选拍就报 400（与建局同一条 DataLoadError 出口）：点完 5 选 1 才失败
+        # 是白让玩家点一次。
+        load_content_pack(deck_profile=deck_profile)
+        human_seat = int(body.get("human_seat", 0))
+        if not 0 <= human_seat < DOUDIZHU_PLAYER_COUNT:
+            raise ValueError(
+                f"人类座位非法：{human_seat}（本局座位 0..{DOUDIZHU_PLAYER_COUNT - 1}）"
+            )
+        draw = doudizhu_draw(
+            seed=_doudizhu_seed(body.get("seed")),
+            my_hero=_doudizhu_my_hero(body.get("my_hero")),
+            banned_heroes=_doudizhu_banned_heroes(body.get("banned_heroes")),
+        )
+        return {
+            "seed": draw["seed"],
+            "player_count": DOUDIZHU_PLAYER_COUNT,
+            "human_seat": human_seat,
+            "landlord_seat": draw["landlord_seat"],
+            "identities": list(draw["identities"]),
+            "candidates": list(draw["candidates"]),
+            "ai_heroes": list(draw["ai_heroes"]),
+        }
+
+    def _create_doudizhu(
+        self, body: dict[str, Any], *, pack: Any, session_number: int
+    ) -> Session:
+        """**提交拍**：用候选拍的同一粒种子重抽同一份签，校验 `chosen_hero` 后建局。
+
+        `my_hero` / `banned_heroes` 在这里被**接入层的抽签**消化成 `PveConfig.seats`：
+        建局不再把它们交给 `create_session`（`pve.seats` 非空时那两格会被拒收）。
+        候选名单**不落 header / 记录流**——只有最终 3 个座位与身份进 `rule_config`。
+        """
+        if body.get("heroes"):
+            raise ValueError("3 人斗地主走两拍候选 / 提交（不接受 heroes 显式阵容）")
+        human_seat = int(body.get("human_seat", 0))
+        if not 0 <= human_seat < DOUDIZHU_PLAYER_COUNT:
+            raise ValueError(
+                f"人类座位非法：{human_seat}（本局座位 0..{DOUDIZHU_PLAYER_COUNT - 1}）"
+            )
+        chosen_hero = body.get("chosen_hero")
+        if not isinstance(chosen_hero, str) or not chosen_hero:
+            raise ValueError(
+                "3 人斗地主提交拍必须带 chosen_hero（先走 POST /api/doudizhu/draft 候选拍 5 选 1）"
+            )
+        raw_seed = body.get("seed")
+        if raw_seed is None or raw_seed == "":
+            raise ValueError(
+                "3 人斗地主提交拍必须带候选拍返回的 seed（两拍共用同一粒种子，"
+                "种子留空只在候选拍生成）"
+            )
+        seed = raw_seed
+        draw = doudizhu_draw(
+            seed=seed,
+            my_hero=_doudizhu_my_hero(body.get("my_hero")),
+            banned_heroes=_doudizhu_banned_heroes(body.get("banned_heroes")),
+        )
+        if chosen_hero not in draw["candidates"]:
+            raise ValueError(
+                f"chosen_hero = {chosen_hero!r} 不在本局 5 个候选里："
+                "服务端用同一粒种子 / 同一份输入重抽候选（不信客户端传来的名单）"
+            )
+        rule_config = _doudizhu_rule_config(
+            draw=draw, chosen_hero=chosen_hero, human_seat=human_seat
+        )
+        return create_session(
+            seed=seed,
+            rule_config=rule_config,
+            ai=str(body.get("ai", "heuristic")),
+            human_seat=human_seat,
+            timeout_seconds=body.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
+            ask_policy=parse_ask_policy(body.get("ask_policy")),
+            pack=pack,
+            session_id=f"s{session_number}",
+            pause_after_game_start=True,
+            track_display=True,
+        )
 
     def get(self, session_id: str) -> Session:
         session = self.sessions.get(session_id)
@@ -1874,6 +2269,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path.startswith("/api/script-runs/"):
                 self._script_run_post(parsed.path, body)
+                return
+            if parsed.path == "/api/doudizhu/draft":
+                # doudizhu 票 09 / spec §3.2 第 1 拍：只抽签、**不建局**（返回含种子）。
+                self._send_json(200, self.registry.doudizhu_draft(body))
                 return
             if parsed.path == "/api/sessions":
                 session = self.registry.create(body)

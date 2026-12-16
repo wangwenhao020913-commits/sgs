@@ -17952,3 +17952,318 @@ def test_the_zhelie_ambient_yields_the_single_persistent_slot_to_a_later_realm(
     assert after["opening"] == 0 and after["ambient"] == 1
     assert after["visible"] is False and after["canvas"] is False, "开场播到 ambient 后让位（整层不画）"
     assert opening["canvases"] == 0
+
+
+# ---------------------------------------------------------------------------
+# doudizhu 票 09：开局页 3 人 = 斗地主模式的 5 选 1（spec §3.2–3.3）
+#
+# 归属判据两段：
+#   1. 静态形状：5 选 1 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow`），候选卡只用
+#      `/api/heroes` 的展示面（`heroVersionById` / `fillPortraitBox` / `lobbySkillSegments`）；
+#   2. 真 `lobby.js` 探针（node:vm + 最小 DOM 垫片 + 假 `post`）：3 人开局先打候选拍、
+#      **不建局**；点一格才 `POST /api/sessions`（带 `chosen_hero` + 候选拍的种子）；
+#      取消只回开局页（零建局请求）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
+    """5 选 1 的形状归属（spec §3.3）：面板窗 + 五格武将卡 + 取消，展示面复用 `/api/heroes`。"""
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    assert lobby_js.count("panelOpen(") == 1, (
+        "5 选 1 不新造第二套模态：`panelOpen` 仍只有 `openLobbyWindow` 一个调用点"
+    )
+
+    chooser = _js_function(lobby_js, "openDoudizhuChooser")
+    assert "openLobbyWindow(" in chooser, "5 选 1 走开局页现有的面板窗（单槽位不叠）"
+    assert "doudizhu-pick" in chooser or "DOUDIZHU_PICK_DIALOG" in chooser
+    assert "取消" in chooser, "5 选 1 要有取消动作（回开局页，不建局）"
+    assert "doudizhuChooserCard(" in chooser, "五格候选各造一张卡"
+
+    card = _js_function(lobby_js, "doudizhuChooserCard")
+    for needle in ("heroVersionById(", "lobbyPortraitBox(", "lobbySkillSegments("):
+        assert needle in card, f"候选卡复用 `/api/heroes` 的展示面：缺 `{needle}`"
+    assert "data-hero-id" in card, "每格带 `data-hero-id`（版本 id）"
+    assert "doudizhuChooseHero(" in card, "点一格 = 提交（没有第二步确认）"
+    portrait = _js_function(lobby_js, "lobbyPortraitBox")
+    assert "fillPortraitBox(" in portrait, (
+        "首页与 5 选 1 共用 lobby.js 唯一的 `fillPortraitBox` 调用点（「造图两处」清单不破）"
+    )
+    assert lobby_js.count("fillPortraitBox(") == 1, "`fillPortraitBox` 在 lobby.js 只许一处"
+
+    submit = _js_function(lobby_js, "doudizhuChooseHero")
+    assert '"/api/sessions"' in submit, "只有点中候选才建局"
+    assert "chosen_hero" in submit
+    assert "startSessionView(" in submit
+
+    cancel = _js_function(lobby_js, "doudizhuCancelPick")
+    assert "panelClose(" in cancel, "取消要收起面板窗"
+    assert "doudizhuPending = null" in cancel, "取消把待提交候选作废"
+    assert "/api/sessions" not in cancel and "startSessionView" not in cancel, (
+        "取消不许建局（一个会话都不建）"
+    )
+
+    draft = _js_function(lobby_js, "startDoudizhuDraft")
+    assert '"/api/doudizhu/draft"' in draft, "候选拍打 `POST /api/doudizhu/draft`"
+    assert "/api/sessions" not in draft and "startSessionView" not in draft, (
+        "候选拍只抽签：5 选 1 之前不建局"
+    )
+
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".doudizhu-choices" in css and ".doudizhu-choice" in css, (
+        "五格候选的版式样式住 `style.css`（窗住在 `<main>` 之外，前缀不带 `.design-canvas`）"
+    )
+
+
+_DOUDIZHU_PICK_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* doudizhu 票 09 / spec §3.2–3.3：真 `lobby.js` 的 3 人开局流程（5 选 1 两拍）。
+ *
+ * 最小 DOM 垫片：节点只记 children / attrs / listeners / textContent；`post` 按路径回假
+ * 回包并记账；`panelOpen` 只收 spec（5 选 1 的面板规格）。**不加载其它前端脚本**：
+ * `lobby.js` 依赖的 `fillPortraitBox` / `portraitEntryFor` / `skillTipHost` 用最小桩，
+ * 于是"哪一步发了什么请求 / 建了几个局"就是这次流程的全部事实。
+ */
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    className: "",
+    id: "",
+    textContent: "",
+    children: [],
+    attrs: {},
+    listeners: {},
+    classList: {
+      add(...names) { for (const n of names) el.className = `${el.className} ${n}`.trim(); },
+      remove() {},
+      contains(name) { return String(el.className).split(/\s+/).includes(name); },
+      toggle() {},
+    },
+    appendChild(child) { el.children.push(child); return child; },
+    setAttribute(name, value) {
+      el.attrs[name] = String(value);
+      if (name === "id") el.id = String(value);
+    },
+    getAttribute(name) { return el.attrs[name]; },
+    removeAttribute(name) { delete el.attrs[name]; },
+    addEventListener(name, fn) { (el.listeners[name] = el.listeners[name] || []).push(fn); },
+    click() {
+      let out = null;
+      for (const fn of el.listeners.click || []) out = fn({ preventDefault() {} });
+      return out;
+    },
+  };
+  return el;
+}
+const walk = (root, out = []) => {
+  for (const child of (root && root.children) || []) {
+    out.push(child);
+    walk(child, out);
+  }
+  return out;
+};
+const textOf = (node) => {
+  if (!node) return "";
+  if (node.children && node.children.length) return node.children.map(textOf).join("");
+  return String(node.textContent || "");
+};
+
+const catalog = [
+  { true_name: "甲", versions: [{
+    id: "a1", name: "甲将", version: "standard", kingdom: "wei", hp: 4, hp_max: 4,
+    skills: [{ id: "s.a1", name: "甲技", description: "甲的技能全文",
+      description_segments: [{ kind: "text", text: "甲的技能全文" }] }],
+  }] },
+  { true_name: "乙", versions: [{ id: "b1", name: "乙将", kingdom: "shu", hp: 3, hp_max: 3, skills: [] }] },
+  { true_name: "丙", versions: [{ id: "c1", name: "丙将", kingdom: "wu", hp: 4, hp_max: 4, skills: [] }] },
+  { true_name: "丁", versions: [{ id: "d1", name: "丁将", kingdom: "qun", hp: 4, hp_max: 4, skills: [] }] },
+  { true_name: "戊", versions: [{ id: "e1", name: "戊将", kingdom: "shen", hp: 5, hp_max: 5, skills: [] }] },
+];
+const candidates = ["a1", "b1", "c1", "d1", "e1"];
+const draft = {
+  seed: 424242, player_count: 3, human_seat: 0, landlord_seat: 2,
+  identities: ["ally", "ally", "enemy"], candidates, ai_heroes: ["f1", "g1"],
+};
+
+const form = {
+  "in-players": { value: "3" },
+  "in-ai": { value: "random" },
+  "in-seat": { value: "0" },
+  "in-timeout": { value: "0" },
+  "in-seed": { value: "" },
+  "in-deck-profile": { value: "standard_ex_160" },
+  "in-pointjiang": { checked: false },
+  "in-my-hero": { value: "", disabled: false },
+  "lobby-hint": { textContent: "" },
+};
+const calls = [];
+const portraits = [];
+let sessionView = null;
+let panelSpec = null;
+let panelClosed = 0;
+
+const context = vm.createContext({
+  console,
+  $: (id) => form[id] || null,
+  state: {
+    heroCatalog: catalog,
+    heroPools: { slots: [[]], active: 0, selected: 0 },
+    portraits: {},
+  },
+  document: {
+    addEventListener() {},
+    createElement: makeEl,
+    createTextNode: (text) => ({ textContent: String(text) }),
+  },
+  post: async (path, payload) => {
+    calls.push({ path, payload: JSON.parse(JSON.stringify(payload || {})) });
+    if (path === "/api/doudizhu/draft") return { ...draft };
+    if (path === "/api/sessions") return { session_id: "s1", player_count: 3, seed: payload.seed };
+    throw new Error(`unexpected POST ${path}`);
+  },
+  startSessionView: (body) => { sessionView = body; return body; },
+  panelOpen: (spec) => { panelSpec = spec; return spec.actions || []; },
+  panelClose: () => { panelClosed += 1; return null; },
+  fillPortraitBox: (box, name, cls) => {
+    if (box) { box.className = cls; box.setAttribute("data-portrait", String(name || "")); }
+    portraits.push(String(name || ""));
+    return null;
+  },
+  portraitEntryFor: () => null,
+  skillTipHost: () => null,
+});
+context.globalThis = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/lobby.js", "utf8"), context, {
+  filename: "lobby.js",
+});
+
+const run = async () => {
+  await context.startGame({ preventDefault() {} });
+  const afterDraft = {
+    calls: calls.map((call) => ({ path: call.path, payload: call.payload })),
+    sessionCalls: calls.filter((call) => call.path === "/api/sessions").length,
+    sessionView: sessionView ? { session_id: sessionView.session_id } : null,
+    panelDialog: panelSpec ? panelSpec.dialog : null,
+    panelHint: panelSpec ? panelSpec.hint : null,
+    actions: panelSpec ? (panelSpec.actions || []).map((a) => a.label) : [],
+  };
+  const body = panelSpec && panelSpec.body ? panelSpec.body[0] : null;
+  const cards = walk(body).filter((node) => node.attrs && node.attrs["data-hero-id"]);
+  const cardInfo = cards.map((node) => ({
+    id: node.attrs["data-hero-id"],
+    text: textOf(node),
+    portrait: (walk(node).find((child) => child.attrs && child.attrs["data-portrait"]) || { attrs: {} })
+      .attrs["data-portrait"] || "",
+  }));
+  const picked = cards[2] ? cards[2].attrs["data-hero-id"] : null;
+  await cards[2].click();
+  const afterPick = {
+    calls: calls.filter((call) => call.path === "/api/sessions").map((call) => call.payload),
+    sessionView: sessionView ? { session_id: sessionView.session_id } : null,
+    panelClosed,
+    lobbyHint: form["lobby-hint"].textContent,
+  };
+
+  // 第二轮：再开一次 5 选 1，点「取消」——零建局请求、会话视图不变。
+  sessionView = null;
+  calls.length = 0;
+  panelSpec = null;
+  panelClosed = 0;
+  form["in-seed"].value = "777";
+  await context.startGame({ preventDefault() {} });
+  const cancelAction = (panelSpec.actions || []).find((action) => action.label === "取消");
+  await cancelAction.run();
+  const afterCancel = {
+    calls: calls.map((call) => call.path),
+    sessionView,
+    panelClosed,
+    lobbyHint: form["lobby-hint"].textContent,
+    seedSent: calls.find((call) => call.path === "/api/doudizhu/draft").payload.seed,
+  };
+  return { afterDraft, cardInfo, picked, afterPick, afterCancel };
+};
+
+run().then((result) => {
+  process.stdout.write(JSON.stringify(result));
+}).catch((error) => {
+  console.error(error && error.stack ? error.stack : error);
+  process.exit(1);
+});
+"""
+
+
+def _doudizhu_pick_probe() -> dict:
+    """跑真 `lobby.js` 的 3 人开局 / 5 选 1 / 取消流程（node 探针）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "doudizhu_pick_probe.mjs"
+        probe.write_text(_DOUDIZHU_PICK_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"5 选 1 探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() -> None:
+    """真 `lobby.js`：3 人开局先候选拍（不建局）→ 弹 5 选 1 → 点一格才建局；取消不建局。
+
+    - 候选拍的请求体 = 开局表单（`player_count=3`、空的 `seed`、`my_hero`、`banned_heroes`、
+      牌堆档位）；回包里的种子要回填进提交拍（两拍同一粒种子）；
+    - 面板窗的正文里 5 格候选 = 回包的 5 个版本（顺序照回包：点将的首位留在首位），每格
+      印 `/api/heroes` 的展示面（名字 / 立绘 / 技能全文）；
+    - 点一格 = 一条 `POST /api/sessions`（带 `chosen_hero` + 候选拍的 `seed`）→ 进牌桌；
+    - 取消 = 零建局请求、候选作废、面板收起。
+    """
+    seen = _doudizhu_pick_probe()
+
+    after_draft = seen["afterDraft"]
+    assert [call["path"] for call in after_draft["calls"]] == ["/api/doudizhu/draft"], (
+        "第一拍只能是一条候选拍：5 选 1 之前一个会话都不许建"
+    )
+    assert after_draft["sessionCalls"] == 0 and after_draft["sessionView"] is None
+    draft_payload = after_draft["calls"][0]["payload"]
+    assert draft_payload["player_count"] == 3
+    assert draft_payload["seed"] is None, "种子留空 ⇒ 候选拍现生成（回包带回来）"
+    assert draft_payload["my_hero"] is None and draft_payload["banned_heroes"] == []
+    assert draft_payload["deck_profile"] == "standard_ex_160"
+    assert after_draft["panelDialog"] == "doudizhu-pick"
+    assert "5 选 1" in after_draft["panelHint"] or "地主座位 2" in after_draft["panelHint"]
+    assert after_draft["actions"] == ["取消"], "5 选 1 只有一个取消动作（点候选即提交）"
+
+    cards = seen["cardInfo"]
+    assert [card["id"] for card in cards] == ["a1", "b1", "c1", "d1", "e1"], (
+        "五格 = 候选拍回包的 5 个版本（点将的首位保留）"
+    )
+    assert cards[0]["portrait"] == "甲将", "每格用 /api/heroes 的名字调立绘"
+    assert "甲将" in cards[0]["text"] and "甲的技能全文" in cards[0]["text"], (
+        "候选卡展示 /api/heroes 的展示面（名字 + 技能全文）"
+    )
+    assert "4 / 4 体力" in cards[0]["text"], "势力 / 体力也来自同一条展示面"
+
+    picked = seen["picked"]
+    after_pick = seen["afterPick"]
+    assert len(after_pick["calls"]) == 1, "点一格 = 一条建局请求"
+    submit = after_pick["calls"][0]
+    assert submit["chosen_hero"] == picked == "c1", "提交的是点中的那一个版本"
+    assert submit["seed"] == 424242, "提交拍带候选拍返回的同一粒种子"
+    assert submit["player_count"] == 3 and submit["my_hero"] is None
+    assert after_pick["sessionView"] == {"session_id": "s1"}, "建局成功才上牌桌"
+    assert after_pick["panelClosed"] == 1, "上牌桌前收掉 5 选 1 的窗"
+
+    after_cancel = seen["afterCancel"]
+    assert after_cancel["calls"] == ["/api/doudizhu/draft"], "取消只可能有一条候选拍"
+    assert after_cancel["sessionView"] is None, "取消不建局"
+    assert after_cancel["panelClosed"] == 1, "取消收起面板窗"
+    assert "取消" in after_cancel["lobbyHint"] and "没有建局" in after_cancel["lobbyHint"]
+    assert after_cancel["seedSent"] == 777, "表单里填的种子照旧送进候选拍"

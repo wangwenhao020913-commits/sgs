@@ -544,6 +544,30 @@ async function saveHeroPool() {
   }
 }
 
+/** 开局表单 → 建局请求体（`POST /api/sessions`）。两拍共用这一份：3 人斗地主的候选拍
+ *  原样送来（`my_hero` / `banned_heroes` / 种子 / 牌堆档位都在里面），提交拍再加
+ *  `chosen_hero` 与候选拍返回的 `seed`（候选拍的同一份输入才抽得回同一份签）。
+ *
+ *  `my_hero`：点将开关关着 ⇒ `null`，服务端走**纯随机**那条老路径（票 19）。
+ *  `banned_heroes`：送的是**当前选中槽位正在编辑的集合**（不一定是已保存的 active）；
+ *  服务端把它冻结进这一局的会话配置，开局后再改存档不影响本局（M6 票 13）。
+ *  `deck_profile`：选项由 `GET /api/decks` 铺出来；没铺到（拉取失败）就不带，服务端按
+ *  内容包默认档（doudizhu 票 01 起 = standard_ex_160）建局。 */
+function lobbyRequestPayload() {
+  const seedRaw = $("in-seed").value.trim();
+  const timeout = Number($("in-timeout").value);
+  return {
+    player_count: Number($("in-players").value),
+    ai: $("in-ai").value,
+    human_seat: Number($("in-seat").value),
+    timeout_seconds: timeout > 0 ? timeout : null,
+    seed: seedRaw === "" ? null : Number(seedRaw),
+    my_hero: syncPointjiang() ? $("in-my-hero").value || null : null,
+    banned_heroes: currentBans().slice(),
+    deck_profile: $("in-deck-profile").value || null,
+  };
+}
+
 async function startGame(event) {
   event.preventDefault();
   // 真名池不足 ⇒ 开局页**先拦**（与引擎侧同一判据）：不发建局请求、不创建会话。
@@ -552,32 +576,170 @@ async function startGame(event) {
     $("lobby-hint").textContent = blocked;
     return;
   }
-  const seedRaw = $("in-seed").value.trim();
-  const timeout = Number($("in-timeout").value);
-  // 点将（票 19）：开关关着 ⇒ `my_hero: null`，服务端走**纯随机**那条老路径。
-  const myHero = syncPointjiang() ? $("in-my-hero").value || null : null;
+  const payload = lobbyRequestPayload();
+  // 3 人 = 斗地主模式（doudizhu 票 09 / spec §3.1–3.2）：先走**候选拍**抽 5 个候选，
+  // 玩家 5 选 1 之后才建局（`doudizhuChooseHero`），这一支到这里就结束——不直接建局。
+  if (payload.player_count === DOUDIZHU_PLAYER_COUNT) {
+    await startDoudizhuDraft(payload);
+    return;
+  }
   $("lobby-hint").textContent = "正在建局…";
   try {
-    const body = await post("/api/sessions", {
-      player_count: Number($("in-players").value),
-      ai: $("in-ai").value,
-      human_seat: Number($("in-seat").value),
-      timeout_seconds: timeout > 0 ? timeout : null,
-      seed: seedRaw === "" ? null : Number(seedRaw),
-      my_hero: myHero,
-      // 禁将（M6 票 13）：送的是**当前选中槽位正在编辑的集合**（不一定是已保存的
-      // active）；服务端把它冻结进这一局的会话配置，开局后再改存档不影响本局。
-      banned_heroes: currentBans().slice(),
-      // 牌堆档位（M5-01b）：选项由 `GET /api/decks` 铺出来；没铺到（拉取失败）就不带，
-      // 服务端按内容包默认档（doudizhu 票 01 起 = standard_ex_160）建局——与改动前那条路一字不差。
-      deck_profile: $("in-deck-profile").value || null,
-    });
+    const body = await post("/api/sessions", payload);
     // 换会话 + 回放 + 切页只有一份实现（M7 票 23 起剧本战斗也从这条路口进牌桌）。
     startSessionView(body);
     $("lobby-hint").textContent = "";
   } catch (error) {
     $("lobby-hint").textContent = `建局失败：${error.message}`;
   }
+}
+
+/* ------------------------------------------ 斗地主 5 选 1（doudizhu 票 09 / spec §3.2–3.3）
+ *
+ * 3 人斗地主是**两拍**：候选拍 `POST /api/doudizhu/draft` 抽身份 + 5 个候选 + 2 个 AI 将
+ * （**不建局**，回包带种子）；玩家在面板窗里 5 选 1，点中那一个才 `POST /api/sessions`
+ * （带 `chosen_hero` + 候选拍的同一粒种子）。候选名单只活在这次开局里：服务端不把它写进
+ * header / 记录流，最终 3 将 + 身份才进。取消 / 关窗 = 回开局页，**不建局**。
+ */
+
+const DOUDIZHU_PLAYER_COUNT = 3;
+/** 5 选 1 的窗名（写进 `#script-confirm` 的 `data-dialog`；与剧本三选一同一个壳）。 */
+const DOUDIZHU_PICK_DIALOG = "doudizhu-pick";
+
+/** 等待 5 选 1 的那一份候选拍回包：`{payload, draft}`（`null` = 没在选将）。
+ *  `payload` 是候选拍的**同一份**请求体 + 候选拍返回的 `seed`；提交拍只多加 `chosen_hero`。 */
+let doudizhuPending = null;
+
+/** 提示同一句写两处：开局页的 `#lobby-hint` + 候选窗里的 `#doudizhu-pick-hint`（窗压在上面）。 */
+function doudizhuPickStatus(text) {
+  const lobbyHint = $("lobby-hint");
+  if (lobbyHint) lobbyHint.textContent = text || "";
+  const pickerHint = $("doudizhu-pick-hint");
+  if (pickerHint) pickerHint.textContent = text || "";
+  return text || "";
+}
+
+/** 候选拍（第一拍）：`POST /api/doudizhu/draft`——只抽签，**不建局**。
+ *
+ * 回包带种子（种子留空时由服务端现生成）/ 地主席位 / 5 个候选 / 2 个 AI 将；存进
+ * `doudizhuPending` 并打开 5 选 1 的面板窗。失败 ⇒ 回开局页提示，一个会话都不建。 */
+async function startDoudizhuDraft(payload) {
+  $("lobby-hint").textContent = "正在抽候选…";
+  let draft = null;
+  try {
+    draft = await post("/api/doudizhu/draft", payload);
+  } catch (error) {
+    doudizhuPending = null;
+    $("lobby-hint").textContent = `建局失败：${error.message}`;
+    return null;
+  }
+  doudizhuPending = { payload: { ...payload, seed: draft.seed }, draft };
+  openDoudizhuChooser(draft);
+  $("lobby-hint").textContent = "";
+  return draft;
+}
+
+/** 5 选 1 的候选卡（一格）：名字 / 势力 / 体力 + 立绘 + 技能全文。
+ *
+ * 数据全来自 `/api/heroes` 的展示面（与右栏「我的武将」同一份：`heroVersionById` /
+ * `lobbyPortraitBox` / `lobbySkillSegments`）——前端不查表、不抄名字 / 技能文本。
+ * 一格就是一颗 `button`（`data-hero-id` = 版本 id）：点一下 = 提交（这一票没有第二步确认）。
+ */
+function doudizhuChooserCard(heroId) {
+  const version = heroVersionById(heroId);
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "doudizhu-choice";
+  card.setAttribute("data-hero-id", heroId);
+  const name = document.createElement("span");
+  name.className = "doudizhu-choice-name";
+  name.textContent = version ? version.name : heroId;
+  card.appendChild(name);
+  if (version) {
+    const meta = document.createElement("span");
+    meta.className = "dim";
+    const kingdom = kingdomLabel(version.kingdom);
+    const hp = Number(version.hp) || 0;
+    const hpMax = Number(version.hp_max) || 0;
+    meta.textContent = `${kingdom ? `${kingdom} · ` : ""}${hp} / ${hpMax} 体力`;
+    card.appendChild(meta);
+    const portrait = document.createElement("span");
+    portrait.className = "portrait-box doudizhu-choice-portrait";
+    lobbyPortraitBox(portrait, version, "portrait-box doudizhu-choice-portrait");
+    card.appendChild(portrait);
+    for (const skill of Array.isArray(version.skills) ? version.skills : []) {
+      const skillName = document.createElement("span");
+      skillName.className = "sn";
+      skillName.textContent = skill.name || skill.id || "";
+      card.appendChild(skillName);
+      const desc = document.createElement("span");
+      desc.className = "sd";
+      lobbySkillSegments(desc, skill);
+      card.appendChild(desc);
+    }
+  }
+  card.addEventListener("click", () => doudizhuChooseHero(heroId));
+  return card;
+}
+
+/** 5 选 1 的面板窗：仿 `script-lobby.js` 的 3 选 1 形状（提示行 + 候选格 + 取消）。
+ *
+ * 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow` 的现拼规格），不新造第二套模态；
+ * 五格候选 = 候选拍返回的 5 个版本 id（点将开的第 1 位就是被点的版本）。 */
+function openDoudizhuChooser(draft) {
+  const hint = document.createElement("p");
+  hint.id = "doudizhu-pick-hint";
+  hint.className = "dim";
+  hint.textContent = "5 选 1：点一名武将上牌桌（候选名单不进记录流；点「取消」回开局页）。";
+  const choices = document.createElement("div");
+  choices.className = "doudizhu-choices";
+  const candidates = (draft && draft.candidates) || [];
+  for (const heroId of candidates) {
+    choices.appendChild(doudizhuChooserCard(heroId));
+  }
+  const body = document.createElement("div");
+  body.className = "doudizhu-picker";
+  body.appendChild(hint);
+  body.appendChild(choices);
+  return openLobbyWindow({
+    size: "M",
+    title: "斗地主 · 5 选 1",
+    dialog: DOUDIZHU_PICK_DIALOG,
+    hint: `候选 ${candidates.length} 名 · 地主座位 ${Number((draft || {}).landlord_seat) || 0}`,
+    body: [body],
+    actions: [{ label: "取消", ghost: true, run: () => doudizhuCancelPick() }],
+  });
+}
+
+/** 5 选 1 的提交拍：点中哪一个就提交哪一个（`POST /api/sessions` + `chosen_hero` + 同一粒种子）。
+ *
+ * 唯一建局的一步：候选拍只存 `doudizhuPending`，不建局；这里才换会话 + 切牌桌。 */
+async function doudizhuChooseHero(heroId) {
+  const pending = doudizhuPending;
+  if (!pending || !heroId) return null;
+  const payload = { ...pending.payload, chosen_hero: heroId };
+  doudizhuPickStatus("正在建局…");
+  try {
+    const body = await post("/api/sessions", payload);
+    doudizhuPending = null;
+    if (typeof panelClose === "function") panelClose();
+    if (typeof restashLobbyWindows === "function") restashLobbyWindows();
+    startSessionView(body);
+    doudizhuPickStatus("");
+    return body;
+  } catch (error) {
+    doudizhuPickStatus(`建局失败：${error.message}`);
+    return null;
+  }
+}
+
+/** 取消 5 选 1：回开局页（候选作废、面板收起），**不建局**——一个请求都不发。 */
+function doudizhuCancelPick() {
+  doudizhuPending = null;
+  if (typeof panelClose === "function") panelClose();
+  if (typeof restashLobbyWindows === "function") restashLobbyWindows();
+  doudizhuPickStatus("已取消：没有建局（候选作废，回开局页重新开始）。");
+  return null;
 }
 
 /* ------------------------------------- 开局页一屏（ui-one-screen 票 03 / spec A5）
@@ -707,8 +869,15 @@ function renderLobbyHeroPanel() {
  * 垫片里这是可核的：同一个节点、同一套 class、两次渲染只差 `data-empty` 一个属性。
  */
 function renderLobbyPortrait(version) {
-  fillPortraitBox($("lobby-portrait"), version && version.name, "portrait-box");
+  lobbyPortraitBox($("lobby-portrait"), version, "portrait-box");
   return null;
+}
+
+/** 首页 / 斗地主 5 选 1 候选卡共用的立绘盒：`fillPortraitBox` 在 lobby.js 只许有**这一个**
+ *  调用点（`tests/test_web_static.py` 的「造图两处」清单：首页 + 详情；牌桌走
+ *  `applyHeroPortrait`）。`version` 是 `/api/heroes` 的一条展示面（名字是立绘索引的键）。 */
+function lobbyPortraitBox(box, version, boxClass) {
+  return fillPortraitBox(box, version && version.name, boxClass);
 }
 
 /* ------------------------------------------------ 牌桌立绘特写（2026-12-04）
@@ -1561,4 +1730,6 @@ function openLobbyWindow(kind) {
   // 票 05 的文案窗也在这条路上清本地态（`closeLobbyTextEditor` 只清态、不重复收壳）。
   on("script-confirm-close", restashLobbyWindows);
   on("script-confirm-close", closeLobbyTextEditor);
+  // 关掉面板窗（X / 取消）都不建局：5 选 1 的待提交候选跟着作废。
+  on("script-confirm-close", () => { doudizhuPending = null; });
 })();

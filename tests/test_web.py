@@ -1404,6 +1404,78 @@ def test_the_lobby_form_offers_the_deck_profile_from_server_content() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 6b-4. 斗地主入口（doudizhu 票 09 / spec §1.6 / §3.1）：人数下拉的 3 与两拍接线
+# ---------------------------------------------------------------------------
+
+
+def _lobby_function(name: str) -> str:
+    """按名字截 `lobby.js` 里一个顶层函数的正文（大括号配平；与 `test_web_static` 同一姿态）。"""
+    text = (REPO_ROOT / "tools" / "sgs_web" / "static" / "lobby.js").read_text(
+        encoding="utf-8"
+    )
+    start = text.index(f"function {name}(")
+    depth = 0
+    for at in range(text.index("{", start), len(text)):
+        if text[at] == "{":
+            depth += 1
+        elif text[at] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : at + 1]
+    raise AssertionError(f"lobby.js 里 {name} 的函数体没有闭合")
+
+
+def test_the_lobby_offers_the_doudizhu_three_seat_entry() -> None:
+    """开局页人数下拉有 `3（斗地主模式）`；3 人先走候选拍，5 选 1 之后才建局（§1.6 / §3.1）。"""
+    static = REPO_ROOT / "tools" / "sgs_web" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    lobby = (static / "lobby.js").read_text(encoding="utf-8")
+
+    players = re.search(r'<select id="in-players">(?P<body>.*?)</select>', html, re.S)
+    assert players is not None, "开局页缺人数下拉 `#in-players`"
+    assert '<option value="3">3（斗地主模式）</option>' in players.group("body"), (
+        "人数下拉要有 `3（斗地主模式）` 这一档（Q9 / §1.6）"
+    )
+    assert '<option value="3">3</option>' not in players.group("body"), (
+        "3 人档只属于斗地主模式，不冒充身份局（身份局没有 3 人布局）"
+    )
+
+    assert '"/api/doudizhu/draft"' in lobby, "候选拍端点要接进 lobby.js"
+    assert "chosen_hero" in lobby, "提交拍要带 `chosen_hero`（5 选 1 选中的那一个版本）"
+
+    start = _lobby_function("startGame")
+    assert "startDoudizhuDraft(" in start, "3 人开局要先走候选拍（不直接建局）"
+    assert start.index("startDoudizhuDraft(") < start.index('"/api/sessions"'), (
+        "3 人的分流必须在直连 `/api/sessions` 之前（只有 5 选 1 之后才建局）"
+    )
+    draft = _lobby_function("startDoudizhuDraft")
+    assert '"/api/doudizhu/draft"' in draft, "候选拍打 `POST /api/doudizhu/draft`"
+    assert "/api/sessions" not in draft and "startSessionView" not in draft, (
+        "候选拍只抽签：5 选 1 之前一个会话都不许建"
+    )
+    assert "draft.seed" in draft, "候选拍返回的种子要存进提交拍的请求体（两拍共用同一粒）"
+    assert "openDoudizhuChooser(" in draft, "候选拍回来就要弹出 5 选 1"
+
+    submit = _lobby_function("doudizhuChooseHero")
+    assert '"/api/sessions"' in submit, "5 选 1 点中才建局"
+    assert "chosen_hero" in submit
+    assert "startSessionView(" in submit, "建局成功才上牌桌"
+
+
+def test_the_doudizhu_entry_still_rejects_the_old_three_seat_layouts() -> None:
+    """`validate_rule_config` 那条不变：3 人身份局 / 无身份局仍拒（§3.1）。"""
+    from sgs.data import DataLoadError
+
+    for raw in (
+        {"player_count": 3},
+        {"player_count": 3, "mode": "identity"},
+        {"player_count": 3, "mode": "no_identity"},
+    ):
+        with pytest.raises(DataLoadError):
+            validate_rule_config(raw)
+
+
+# ---------------------------------------------------------------------------
 # 6c. 将池存档（M6 票 13）：5 个常驻槽位 + 活动槽位 + 本地文件
 # ---------------------------------------------------------------------------
 
