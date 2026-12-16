@@ -60,6 +60,7 @@ from sgs.effects import (
     UseContext,
     WINE_COUNT_KEY,
     WINE_DAMAGE_BONUS,
+    activation_allowed,
     apply_armor,
     apply_hp,
     apply_modifiers,
@@ -417,6 +418,33 @@ def _option_answer_key(frame: Frame, skill_id: str, actor: int) -> tuple[Any, ..
     （:meth:`Engine.ask_option`）共用同一份槽名，不容许第二处拼键。
     """
     return ("option", skill_id, actor, frame.data.get(_DISPATCH_SCOPE))
+
+
+def _activation_answer_fits_face(action: Any, context: SkillActivationContext) -> bool:
+    """帧内缓存的「是否发动」应答在这一张面上**还是合法动作**吗（ai-qeval 票 10）。
+
+    ``ask_skill_activation`` 的帧内答案缓存键不含派发范围（账本「同一帧里的第二次
+    『失去牌后』沿用第一次的『是否发动』答案」= 票 23 用户裁定，保持现状）：同一帧里
+    下一次派发的面可以换一张（马良【自书】⇒【应援】：第一次选中的技能已不在第二次的
+    候选里）。把旧答案原样交回去会让派发环的成员判定 fail-closed（「应答的技能不在
+    本轮候选里」）。故这里按**当前这一问的合法动作面**核一次：仍在经闸门的候选里 /
+    ``Pass`` 仍被允许才沿用，否则由调用方按缓存未命中重问——面没变时（票 23 的
+    【连营】/【烈弓】同面第二次触发）照旧沿用，零行为变化。
+
+    判据与 :func:`~sgs.effects.actions._skill_activation` 的候选生成同源（同一个
+    :func:`activation_allowed`），不另写一份"哪些技能能选"。
+    """
+    if isinstance(action, Pass):
+        return bool(context.optional)
+    if not isinstance(action, ActivateSkill):
+        return False
+    if not context.candidates:
+        return action.skill_id == context.skill_id
+    return any(
+        skill_id == action.skill_id
+        and activation_allowed(skill_id, tier, floor=context.floor, used=context.used)
+        for skill_id, tier in context.candidates
+    )
 
 
 _ANSWER_BACKLOG_LIMIT = 32
@@ -5611,6 +5639,9 @@ class Engine:
         **不同座位 / 不同轮 / 同键嵌套的那一趟**都不共用缓存槽（改造前的键是
         ``(skill_id, key)``：同一个 id 授给两个座位时第二问会被第一问的答案短路，同键嵌套
         时内层的询问会读到外层那张面的应答——那两件事都由 pass 游标 / 层号接手）。
+        缓存命中还要求旧应答仍是**当前这张面**的合法动作（:func:`_activation_answer_fits_face`）：
+        同一帧的下一次派发可以换一张面（马良【自书】/【应援】），旧技能不在候选里就按
+        缓存未命中重问，不把旧答案交回派发环。
 
         **应答者默认是技能持有者，但可以由计划指定**（M6 票 14 的 ``plan.actor``）：
         【护驾】②的"其可以令你摸一张牌"里决定者是**使用 / 打出【闪】的那个角色**，收益者
@@ -5686,7 +5717,11 @@ class Engine:
         answers = frame.data.setdefault("ask_answers", {})
         answer_key = ("activate", timing.value, key or str(timing), depth, seat, round)
         if answer_key in answers:
-            return answers[answer_key]
+            cached = answers[answer_key]
+            if _activation_answer_fits_face(cached, context):
+                return cached
+            # 同一帧上一次派发留下的旧答案（面已变、旧技能不再是本面合法动作）：作废重问。
+            answers.pop(answer_key, None)
         def build(seq: int) -> Any:
             # 帧私有：这一问的序号 —— 已接受的 ``ActivateSkill`` 记录据此找回发动号
             # （skills-voice 票 01）。帧私有 ⇒ 不进记录流，既有录像字节不变。
