@@ -22681,6 +22681,9 @@ def test_every_non_hero_carrier_definition_has_an_explicit_short_name() -> None:
 
     mo-realm 票 02 补上 ``CarrierKind.REALM``：两条魔境效果（鸷烈境 / 幽思境）是**会进
     同时机队列的引擎效果**（Q8 A 的"会进队列的引擎效果"那半）⇒ 短名照这条纪律同样显式。
+
+    doudizhu 票 08 补上 ``CarrierKind.MODE``：两条地主模式技能（飞扬 / 跋扈）不进任何武将牌、
+    只在技能清单 / 详情里出现 ⇒ 短名同样显式写进 ``skill_names``（不退回 id / requirement）。
     """
     from sgs.effects import CarrierKind
     from sgs.skills.catalog import CATALOG
@@ -22695,14 +22698,15 @@ def test_every_non_hero_carrier_definition_has_an_explicit_short_name() -> None:
         CarrierKind.CARD_TAG,
         CarrierKind.RELIC,
         CarrierKind.REALM,
+        CarrierKind.MODE,
     )
     definitions = {
         definition.skill_id: definition
         for definition in CATALOG.values()
         if definition.carrier in carriers
     }
-    # 6 条标记（鸷烈境已移去 REALM）+ 1 条牌标签 + 7 条遗物 + 2 条魔境效果 = 16。
-    assert len(definitions) >= 16, f"载体筛选读空了：{sorted(definitions)}"
+    # 8 条标记（鸷烈境已移去 REALM）+ 1 条牌标签 + 7 条遗物 + 2 条魔境效果 + 2 条模式技能 = 20。
+    assert len(definitions) >= 20, f"载体筛选读空了：{sorted(definitions)}"
     assert _skill_display_name(state, "hero.mo_guanyu.zhelie") == "鸷烈境"
     assert _skill_display_name(state, "hero.mo_caozhi.yousijing") == "幽思境"
     missing = sorted(

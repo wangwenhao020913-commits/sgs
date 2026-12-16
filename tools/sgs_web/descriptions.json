@@ -491,7 +491,9 @@
     "hero.zhujun.houfeng_mark": "厚俸",
     "hero.feng_yujin.dingluan_mark": "定乱",
     "hero.caorui.mingjian_mark": "明鉴",
-    "hero.caorui.xingshuai_mark": "兴衰"
+    "hero.caorui.xingshuai_mark": "兴衰",
+    "mode.doudizhu.feiyang": "飞扬",
+    "mode.doudizhu.bahu": "跋扈"
   },
   "terms": {
     "凶": "魔·关羽的技能写下的标记（按来源座位记、可叠加）：\n①【陷围】回合末对一名其他角色使用一张无距离限制的“杀”，此【杀】结算后移去 1 枚；\n②【武魔】三 / 四级可移去“凶”换取追杀或加伤；\n③【凶变】与「鸷烈境」的回合末清算也在发放与移去“凶”，退境时清掉魔·关羽以外所有人的“凶”。",
