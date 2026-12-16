@@ -157,10 +157,13 @@ tier_patterns() {
     web)
       # doudizhu 票 10：斗地主的主 / 民标签与回放（接入层载荷 + 真前端脚本探针）。
       # ai-qeval 票 02：共享发牌器 + 命名批次（tools/sgs_doudizhu + ai_eval.seeds）。
+      # ai-qeval 票 03：Q 读数 + 斗地主 profile（tools/ai_eval/qreadout.py / doudizhu.py /
+      # qexam.py；含一次真实斗地主局的「带 Q / 不带 Q 决策逐条相等」与跨 hash 子进程）。
       printf '%s\n' \
         'tests/test_web.py' \
         'tests/test_doudizhu_web.py' \
         'tests/test_doudizhu_shared.py' \
+        'tests/test_ai_qeval.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \

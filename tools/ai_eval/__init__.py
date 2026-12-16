@@ -32,9 +32,12 @@ from .cases import CasesResult, run_cases
 from .curve import CurveGame, CurveReport, events_between, prior_for_players, run_curve
 from .cli import main
 from .decisions import Divergence, decision_diff, diff_decisions
+from .doudizhu import DoudizhuDeal, doudizhu_deal, doudizhu_spec, seat_side, seat_won
 from .errors import AiEvalError, AiEvalRunError, AiEvalSpecError, AiVersionError
 from .live import LiveReading, render_live, run_live
 from .misses import DecisionFact, MissCounts, count_misses, fact_from_query
+from .qexam import run_qexam
+from .qreadout import ANCHOR_MODEL, QModel, q_anchor, q_features, q_value
 from .replay import ReplayReport, render_replay, run_replay
 from .seeds import (
     NamedBatch,
@@ -58,17 +61,20 @@ __all__ = (
     "AiEvalRunError",
     "AiEvalSpecError",
     "AiVersionError",
+    "ANCHOR_MODEL",
     "CasesResult",
     "CurveGame",
     "CurveReport",
     "Divergence",
     "DecisionFact",
+    "DoudizhuDeal",
     "LoadedVersion",
     "LiveReading",
     "MissCounts",
     "NamedBatch",
     "PairedComparison",
     "QEVAL_BATCHES",
+    "QModel",
     "REGISTERED_SEED_BANDS",
     "ReplayReport",
     "SeedBatch",
@@ -76,6 +82,8 @@ __all__ = (
     "compare_pairs",
     "count_misses",
     "decision_diff",
+    "doudizhu_deal",
+    "doudizhu_spec",
     "events_between",
     "diff_decisions",
     "derive_batch",
@@ -90,14 +98,20 @@ __all__ = (
     "noise_floor",
     "paired_diff_ci",
     "prior_for_players",
+    "q_anchor",
+    "q_features",
+    "q_value",
     "render_live",
     "render_replay",
     "run_cases",
     "run_curve",
     "run_live",
     "run_promote",
+    "run_qexam",
     "run_quick",
     "run_replay",
     "run_seal",
+    "seat_side",
+    "seat_won",
     "seat_zero_identity",
 )

@@ -54,6 +54,37 @@
   屏蔽 `sgs_web` 后仍能 import / 跑）、同种子网页两拍与共享函数逐字段相等
   （`tests/test_doudizhu_shared.py`）。
 
+## 1.2 · Q 读数与斗地主 profile（票 03 落地）
+
+- **Q 读数**（`tools/ai_eval/qreadout.py`）：`Q(s,a) = sigmoid((b + Σ_f w_f·f(s,a)) / T)`，
+  `T` 锚 5.0、`b` 锚 0（manifest v1）。公开面：`q_features(query, action)`（键按字典序、
+  只留非零）、`q_value(query, action, model=ANCHOR_MODEL)`、`q_anchor(key)`、`QModel`、
+  `ANCHOR_MODEL`。
+  - **特征**：B / A / C 三族只从 `sgs.agents.features.frame` 取（同一次提取，不另算第二份）；
+    `s|` 局面项 / `q|` 上下文 / `k|action|` / `o|option|` / `x|` 身份交叉按 manifest v1 键语法
+    派生（`.scratch/ai-qeval/manifest-v1.json`，票 01 签收）。
+  - **权重**：本票不拟合——`ANCHOR_MODEL` 空表 ⇒ 每个键读 manifest v1 的**锚**（B 1.0 /
+    C 关系系数 / A 技能手写值 / 状态项 position.py 因子 × 关系符号 / 自己手牌牌价 /
+    选项 `_OPTION_VALUES` / 其余 0）。`QModel(weights=...)` 是票 04 拟合权重的读口（表里有
+    读表值、没有回落锚）；**`q-eval-v1` 权重与报告仍待票 04 / 07**。
+  - **边界**：纯函数，无 IO / 时钟 / 随机 / numpy；不 import `sgs.engine`、不读 `GameState`；
+    `src/sgs/agents/heuristic.py` 不 import 它（测试机械扫）。**不进决策路径**。
+- **斗地主 profile**（`tools/ai_eval/doudizhu.py`）：`doudizhu_deal(seed)`（产品发牌 =
+  `sgs_doudizhu.doudizhu_all_ai_config`，两侧标签 `ally` / `enemy` 取
+  `PveConfig.identities` 原值）、`doudizhu_spec(seed)`（`GameSpec(mode=PVE, players=3,
+  hero_pool=None, deck_profile=standard_ex_160)`）、`seat_side` / `seat_won`（终局标签读
+  `GameResult.seats[].won`）、`VersionParticipants`（复用 `load_version`）。身份局
+  `quick` / `promote` / `seal` 路径未改。
+- **Q 考卷骨架**：`PYTHONPATH=tools .venv/bin/python -m ai_eval qexam --batch <名字>
+  [--versions ...]`。现在是**命名批 + 产品建局表摘要 + 版本元数据**：`seed_batch` 走
+  `derive_qeval_batch`；`exam = {deals, sha256, landlord_seats}`（sha256 = 逐副
+  `seed/landlord_seat/sides/rule_config` 的 canonical JSON 行摘要）；`versions[]` 只记
+  `ref / commit / heuristic_sha256 / weights_sha256 / weights_frozen`，**不跑对局**。考试点、
+  所选 Q / 悔值、胜率护栏与 top-N 由票 06 接入；金标由票 05 接入。
+- **测试**：`tests/test_ai_qeval.py` 登记在 `web` 票档（`tests/run_all.sh`）；含同种子斗地主
+  「带 Q / 不带 Q 决策逐条相等」、跨 `PYTHONHASHSEED` 子进程、锚与 manifest v1 规则、
+  `qexam` CLI、47 条金录像零字节（调用 `tools/check_goldens.sh`）。
+
 ## 2 · 版本与读数（待票 04–07 追加）
 
 现尚无 `q-eval-vN` 版本行（权重与 feature manifest 进 git，报告落 `runs/ai-q-eval/`，tag 与

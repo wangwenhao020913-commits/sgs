@@ -40,6 +40,7 @@ from .curve import (
 )
 from .errors import AiEvalError, AiEvalRunError
 from .live import DEFAULT_RUNS_DIR, render_live, run_live
+from .qexam import run_qexam
 from .replay import PUBLIC_WINDOW, render_replay, run_replay
 from .run import run_promote, run_quick, run_seal
 from .versions import HEURISTIC_PATH, load_version, repository_root
@@ -195,6 +196,25 @@ def _parser() -> argparse.ArgumentParser:
         default=PUBLIC_WINDOW,
         help=f"公开面窗口条数（缺省 {PUBLIC_WINDOW}）。",
     )
+
+    qexam = commands.add_parser(
+        "qexam",
+        help="Q 考卷骨架：已登记命名批 + 斗地主产品建局表摘要（票 06 接读数）。",
+    )
+    qexam.add_argument(
+        "--batch",
+        required=True,
+        help="已登记的 Q 尺子命名批（如 qeval-sealed-1；未知名字 fail-closed）。",
+    )
+    qexam.add_argument(
+        "--versions",
+        nargs="*",
+        default=[],
+        help="要加载的版本 ref（可省略；只记元数据、不跑对局）。",
+    )
+    qexam.add_argument(
+        "--out", type=Path, default=None, help="结果 JSON 路径；省略 = 写 stdout。"
+    )
     return parser
 
 
@@ -252,6 +272,16 @@ def _summary(result: dict[str, Any]) -> list[str]:
             f"hp_zero={events.get('hp_zero', 0)} "
             f"equip_change={events.get('equip_change', 0)}",
         ]
+    if tier == "qexam":
+        exam = result["exam"]
+        lines = [
+            f"qexam batch={seed_batch['name']} sha256={seed_batch['sha256'][:12]} "
+            f"deals={exam['deals']} exam={exam['sha256'][:12]} "
+            f"errors={result['errors']}"
+        ]
+        for entry in result["versions"]:
+            lines.append(f"version={entry['ref']} commit={entry['commit'][:12]}")
+        return lines
     gaps = result["capability_gaps"]
     head = (
         f"{tier} batch={seed_batch['sha256'][:12]} deals={seed_batch['deals']} "
@@ -360,6 +390,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             # 实机读数不是判决批：只有两行摘要 + 空报账表，没有 JSON / verdict / 胜率。
             sys.stdout.write(render_live(run_live(run=args.run, runs_dir=args.runs_dir)))
             return 0
+        elif args.command == "qexam":
+            # Q 考卷骨架：命名批 + 产品建局表 + 版本元数据；读数由票 06 接入。
+            result = run_qexam(batch=args.batch, versions=args.versions)
         elif args.command == "replay":
             # 回放台不判 verdict、不打胜率：explain / score / godview 共用一次引擎重放。
             report = run_replay(
