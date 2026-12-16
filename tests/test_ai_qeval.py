@@ -1,6 +1,6 @@
-"""Q 读数 + 斗地主 profile（ai-qeval 票 03 / spec §2.1 / §2.4 / §2.9）。
+"""Q 读数 + 斗地主 profile + 行为 Q 训练（ai-qeval 票 03 / 04；spec §2.1 / §2.3 / §2.4）。
 
-票面三组判据：
+票面判据：
 
 1. **Q 读数**（`tools/ai_eval/qreadout.py`）：纯函数、确定（同输入同输出 / 跨
    `PYTHONHASHSEED`）；B / A / C **同源** `features.frame`（不另算第二份）；锚 = 票 01
@@ -10,14 +10,18 @@
 3. **斗地主 profile**（`tools/ai_eval/doudizhu.py` + `qexam` 子命令骨架）：产品发牌
    （`sgs_doudizhu` 一份）、两侧标签（友 / 敌）、版本加载复用 `load_version`、命名批复用
    `derive_qeval_batch`；**不改身份局路径**（`quick` / `promote` / `seal` 的常量钉住）。
+4. **票 04**：`tools/sgs_train/qeval.py` 的斗地主采集 / 行为 Q 拟合 / 校准（只记被选动作，
+   不读 sealed / gold）；`tools/ai_eval/qweights_data.py` + `qmodels.py` 是 ``q-eval-v1``
+   草稿的 tool 侧落点，不进决策路径。
 
-本文件登记在 `web` 票档（`tests/run_all.sh`）：改动面是 `tools/ai_eval/*`；不跑 500 局 /
-金标 / sealed（那是票 04–06，进 `runs/`，不进票档）。
+本文件登记在 `web` 票档（`tests/run_all.sh`）：改动面是 `tools/ai_eval/*` / `tools/sgs_train/*`；
+500 局采集与拟合数据落 `runs/`（gitignored），不进票档；本文件只跑 1 局小样本。
 """
 
 from __future__ import annotations
 
 import ast
+import gzip
 import hashlib
 import json
 import math
@@ -36,12 +40,14 @@ for _entry in (ROOT / "tools", ROOT / "src"):
 from ai_eval import (  # noqa: E402
     ANCHOR_MODEL,
     AiEvalSpecError,
+    Q_EVAL_V1,
     QModel,
     derive_qeval_batch,
     doudizhu_deal,
     doudizhu_spec,
     q_anchor,
     q_features,
+    q_model,
     q_value,
     run_qexam,
     seat_side,
@@ -49,6 +55,7 @@ from ai_eval import (  # noqa: E402
 )
 from ai_eval import doudizhu as doudizhu_profile  # noqa: E402
 from ai_eval import qreadout, run as identity_run  # noqa: E402
+from ai_eval.qmodels import Q_EVAL_V1_META  # noqa: E402
 from sgs.agents import HeuristicPlayer, features  # noqa: E402
 from sgs.data import Identity, load_content_pack  # noqa: E402
 from sgs.engine import Engine, ai_stream  # noqa: E402
@@ -69,6 +76,7 @@ from sgs.state import (  # noqa: E402
 from sgs.timing import Timing  # noqa: E402
 from sgs_batch import run_one  # noqa: E402
 from sgs_doudizhu import DOUDIZHU_DECK_PROFILE, doudizhu_all_ai_config  # noqa: E402
+from sgs_train import qeval as qeval_train  # noqa: E402
 
 READOUT_PATH = ROOT / "tools" / "ai_eval" / "qreadout.py"
 HEURISTIC_PATH = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
@@ -776,3 +784,382 @@ def test_the_qexam_cli_runs_the_skeleton_and_leaves_the_identity_path_alone(
     assert args.command == "quick"
     assert args.deals == 128
     assert cli._parser().parse_args(["qexam", "--batch", "qeval-gold-1"]).command == "qexam"
+
+
+# ---------------------------------------------------------------------------
+# ⑤ 票 04：斗地主采集 / 行为 Q 拟合 / q-eval-v1 草稿
+# ---------------------------------------------------------------------------
+
+
+def _write_qeval_dataset(
+    path: Path,
+    *,
+    batch: str,
+    landlord: int,
+    won: tuple[bool, bool, bool],
+    rows: list[tuple[int, float]],
+) -> int:
+    """写一个 1 局的最小 ``sgs.qeval.samples.v1`` 文件（测试用；不做真实对局）。"""
+    named = derive_qeval_batch(batch)
+    seed = named.seeds[0]
+    sides = ["enemy" if seat == landlord else "ally" for seat in range(3)]
+    header = {
+        "schema": qeval_train.DATASET_SCHEMA,
+        "batch": batch,
+        "batch_deals": named.deals,
+        "batch_sha256": named.sha256,
+        "deals": 1,
+        "seed_sha256": hashlib.sha256(f"{seed}\n".encode("utf-8")).hexdigest(),
+        "partial": True,
+        "players": 3,
+        "mode": "pve",
+        "profile": "doudizhu",
+        "deck_profile": "standard_ex_160",
+        "random_seats": batch == qeval_train.TRAIN_BATCH,
+        "random_seat_rate": 0.2 if batch == qeval_train.TRAIN_BATCH else 0.0,
+        "random_seat_stream": qeval_train.RANDOM_SEAT_STREAM,
+        "reference": {
+            "commit": "0" * 40,
+            "heuristic_sha256": "0" * 64,
+            "weights_sha256": "0" * 64,
+        },
+    }
+    lines: list[dict[str, object]] = [
+        header,
+        {
+            "t": "game",
+            "s": seed,
+            "l": landlord,
+            "sides": sides,
+            "heroes": ["hero.a", "hero.b", "hero.c"],
+            "policies": ["heuristic"] * 3,
+            "won": list(won),
+        },
+    ]
+    for index, (seat, value) in enumerate(rows):
+        lines.append(
+            {
+                "t": "samp",
+                "s": seed,
+                "p": seat,
+                "q": index,
+                "k": "PLAY_PHASE",
+                "y": 1 if won[seat] else 0,
+                "side": sides[seat],
+                "role": "landlord" if seat == landlord else "farmer",
+                "f": ["s|deck_count", float(value)],
+            }
+        )
+    lines.append({"t": "end", "games": 1, "samples": len(rows), "errors": 0})
+    with gzip.open(path, "wt", encoding="utf-8", newline="\n") as handle:
+        for line in lines:
+            handle.write(
+                json.dumps(line, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            )
+            handle.write("\n")
+    return seed
+
+
+def test_qeval_reference_facts_pin_the_reference_commit_and_files() -> None:
+    """「先钉参照」：commit + heuristic / weights_data / features / weights 的 sha 都能复核。"""
+    facts = qeval_train.reference_facts()
+    head = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert facts["commit"] == head
+    for key, relative in (
+        ("heuristic_sha256", "src/sgs/agents/heuristic.py"),
+        ("weights_sha256", "src/sgs/agents/weights_data.py"),
+        ("features_sha256", "src/sgs/agents/features.py"),
+        ("weights_module_sha256", "src/sgs/agents/weights.py"),
+    ):
+        assert facts[key] == hashlib.sha256((ROOT / relative).read_bytes()).hexdigest()
+    manifest = ROOT / ".scratch" / "ai-qeval" / "manifest-v1.json"
+    if manifest.exists():
+        assert facts["manifest_v1_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def test_qeval_seat_policies_are_seed_deterministic_and_about_twenty_percent() -> None:
+    """train 的随机席位：按种子确定性、约 20%；dev 全参照启发式。"""
+    seeds = derive_qeval_batch(qeval_train.TRAIN_BATCH).seeds[:200]
+    first = [qeval_train.seat_policies(seed, random_seats=True) for seed in seeds]
+    again = [qeval_train.seat_policies(seed, random_seats=True) for seed in seeds]
+    assert first == again
+    assert all(len(policy) == 3 for policy in first)
+    assert all(item in ("heuristic", "random") for policy in first for item in policy)
+    random_count = sum(item == "random" for policy in first for item in policy)
+    assert 60 <= random_count <= 180, f"200 局 × 3 座位的随机席位 {random_count} 偏离 20% 太远"
+    assert qeval_train.seat_policies(seeds[0], random_seats=False) == ("heuristic",) * 3
+    # 子流按名字派生：先算策略不改变产品发牌。
+    spec = doudizhu_spec(seeds[0])
+    qeval_train.seat_policies(seeds[0], random_seats=True)
+    assert doudizhu_spec(seeds[0]).rule_config == spec.rule_config
+
+
+def test_qeval_collection_records_only_the_chosen_action_features_and_label(
+    tmp_path: Path,
+) -> None:
+    """采集入口：产品发牌、只记被选动作的可见面特征 + 终局 seat.won，不记未选候选。"""
+    out = tmp_path / "train.jsonl.gz"
+    summary = qeval_train.collect_batch(
+        qeval_train.TRAIN_BATCH,
+        out_path=out,
+        limit=1,
+        workers=1,
+        random_seats=False,
+        progress=False,
+    )
+    assert summary["partial"] is True
+    assert summary["deals"] == 1 and summary["games"] == 1 and summary["errors"] == []
+    dataset = qeval_train.load_samples(out)
+    seed = derive_qeval_batch(qeval_train.TRAIN_BATCH).seeds[0]
+    assert len(dataset.games) == 1 and len(dataset.samples) == summary["samples"]
+    assert dataset.header["reference"] == qeval_train.reference_facts()
+    game = dataset.games[0]
+    assert game.seed == seed
+    assert game.policies == ("heuristic", "heuristic", "heuristic")
+    assert dataset.header["seed_sha256"] == hashlib.sha256(
+        f"{seed}\n".encode("utf-8")
+    ).hexdigest()
+    for sample in dataset.samples:
+        assert sample.y == (1 if game.won[sample.seat] else 0)
+        assert sample.side == game.sides[sample.seat]
+        assert sample.role == ("landlord" if sample.seat == game.landlord else "farmer")
+        assert f"q|kind|{sample.kind}" in sample.features
+        assert any(key.startswith("k|action|") for key in sample.features)
+    # 样本行只有「被选中的那一个动作」的 f；没有候选列表 / 其它候选字段。
+    with gzip.open(out, "rt", encoding="utf-8") as handle:
+        rows = [json.loads(line) for line in handle]
+    sample_rows = [row for row in rows if row.get("t") == "samp"]
+    assert sample_rows and len(sample_rows) == summary["samples"]
+    assert all(
+        set(row) == {"t", "s", "p", "q", "k", "y", "side", "role", "f"}
+        for row in sample_rows
+    )
+    assert all(len(row["f"]) % 2 == 0 and row["f"] for row in sample_rows)
+    assert rows[-1] == {
+        "t": "end",
+        "games": 1,
+        "samples": summary["samples"],
+        "errors": 0,
+    }
+
+
+def test_qeval_loader_and_entry_reject_sealed_gold_and_bad_rows(tmp_path: Path) -> None:
+    """sealed / gold 不进训练 / 校准；坏行 / 半截文件 fail-closed。"""
+    with pytest.raises(qeval_train.QEvalError):
+        qeval_train.collect_batch(
+            qeval_train.SEALED_BATCH,
+            out_path=tmp_path / "sealed.jsonl.gz",
+            limit=1,
+            workers=1,
+            progress=False,
+        )
+    sealed = tmp_path / "sealed-header.jsonl.gz"
+    sealed_header = {
+        "schema": qeval_train.DATASET_SCHEMA,
+        "batch": qeval_train.SEALED_BATCH,
+    }
+    with gzip.open(sealed, "wt", encoding="utf-8") as handle:
+        handle.write(json.dumps(sealed_header) + "\n")
+    with pytest.raises(qeval_train.QEvalError):
+        qeval_train.load_samples(sealed)
+
+    valid = tmp_path / "valid.jsonl.gz"
+    _write_qeval_dataset(
+        valid,
+        batch=qeval_train.DEV_BATCH,
+        landlord=0,
+        won=(False, True, True),
+        rows=[(0, 0.1), (1, 2.0), (2, 3.0)],
+    )
+    dataset = qeval_train.load_samples(valid)
+    assert [sample.role for sample in dataset.samples] == ["landlord", "farmer", "farmer"]
+
+    bad = tmp_path / "bad.jsonl.gz"
+    with gzip.open(valid, "rt", encoding="utf-8") as source:
+        lines = source.readlines()
+    broken = json.loads(lines[2])
+    broken["y"] = 1 - broken["y"]
+    lines[2] = json.dumps(broken) + "\n"
+    with gzip.open(bad, "wt", encoding="utf-8") as handle:
+        handle.writelines(lines)
+    with pytest.raises(qeval_train.QEvalError):
+        qeval_train.load_samples(bad)
+
+
+def test_qeval_calibration_metrics_compare_to_the_constant_prior() -> None:
+    """log loss / Brier / ECE 的口径 + 恒先验基线（ECE 恒先验为 0）。"""
+    metrics = qeval_train.calibration_metrics([0.95, 0.05, 0.9, 0.1], [1, 0, 1, 0])
+    assert metrics["n"] == 4
+    assert metrics["base_rate"] == pytest.approx(0.5)
+    assert metrics["base_log_loss"] == pytest.approx(math.log(2.0))
+    assert metrics["base_brier"] == pytest.approx(0.25)
+    assert metrics["base_ece"] == 0.0
+    assert metrics["log_loss"] < metrics["base_log_loss"]
+    assert metrics["brier"] < metrics["base_brier"]
+    assert metrics["delta_log_loss"] > 0
+    assert metrics["delta_brier"] > 0
+    assert metrics["ece"] == pytest.approx(0.075)
+    empty = qeval_train.calibration_metrics([], [])
+    assert empty["n"] == 0 and empty["log_loss"] is None
+
+
+def test_qeval_fit_learns_a_signal_and_is_reproducible_without_numpy() -> None:
+    """纯 Python 后端也能收敛：拟合出的权重让 log loss / Brier 优于恒先验，整数量化确定。"""
+    samples = []
+    for index in range(120):
+        value = (index % 12) / 11.0 * 4.0 + 0.01
+        label = 1 if value > 2.0 else 0
+        samples.append(
+            qeval_train.Sample(
+                seed=1,
+                seat=0,
+                seq=index,
+                kind="PLAY_PHASE",
+                side="ally",
+                role="farmer",
+                y=label,
+                features={"s|deck_count": value},
+            )
+        )
+    dataset = qeval_train.Dataset(
+        header={"batch": qeval_train.TRAIN_BATCH},
+        games=(),
+        samples=tuple(samples),
+        errors=(),
+    )
+    fit = qeval_train.fit_behavior_q(
+        dataset,
+        lambda_weight=1.0,
+        max_iterations=200,
+        use_numpy=False,
+    )
+    assert fit.converged
+    assert fit.keys == ("s|deck_count",)
+    assert fit.rows == (
+        ("s|deck_count", int(round(fit.weights["s|deck_count"] * qeval_train.Q_WEIGHT_SCALE))),
+    )
+    assert fit.intercept_milli == int(
+        round(fit.intercept * qeval_train.Q_WEIGHT_SCALE)
+    )
+    again = qeval_train.fit_behavior_q(
+        dataset,
+        lambda_weight=1.0,
+        max_iterations=200,
+        use_numpy=False,
+    )
+    assert (again.rows, again.intercept_milli) == (fit.rows, fit.intercept_milli)
+    metrics = qeval_train.evaluate_dataset(
+        dataset,
+        {"s|deck_count": fit.rows[0][1] / qeval_train.Q_WEIGHT_SCALE},
+        intercept=fit.intercept_milli / qeval_train.Q_WEIGHT_SCALE,
+        temperature=qeval_train.Q_TEMPERATURE,
+    )["overall"]
+    assert metrics["log_loss"] < metrics["base_log_loss"]
+    assert metrics["brier"] < metrics["base_brier"]
+
+
+def test_qeval_run_fit_produces_a_draft_report_and_byte_identical_weights(
+    tmp_path: Path,
+) -> None:
+    """train / dev 文件 → 草稿报告 + 可重渲染权重源码；partial 批不能 --emit。"""
+    train_path = tmp_path / "train.jsonl.gz"
+    dev_path = tmp_path / "dev.jsonl.gz"
+    _write_qeval_dataset(
+        train_path,
+        batch=qeval_train.TRAIN_BATCH,
+        landlord=0,
+        won=(False, True, True),
+        rows=[
+            (0, 0.5),
+            (0, 0.6),
+            (1, 4.0),
+            (1, 4.2),
+            (2, 3.8),
+            (2, 4.1),
+        ],
+    )
+    _write_qeval_dataset(
+        dev_path,
+        batch=qeval_train.DEV_BATCH,
+        landlord=0,
+        won=(False, True, True),
+        rows=[
+            (0, 0.4),
+            (0, 0.7),
+            (1, 3.9),
+            (1, 4.3),
+            (2, 3.7),
+            (2, 4.0),
+        ],
+    )
+    report = qeval_train.run_fit(
+        train_path,
+        dev_path,
+        lambda_grid=(1.0, 10.0),
+        max_iterations=100,
+        use_numpy=False,
+        require_full=False,
+    )
+    assert report["schema"] == qeval_train.REPORT_SCHEMA
+    assert report["version"] == "q-eval-v1"
+    assert report["status"] == "draft"
+    assert report["data"]["train"]["partial"] is True
+    assert report["data"]["train"]["random_seats"] is True
+    assert report["data"]["dev"]["random_seats"] is False
+    assert set(report["calibration"]["dev"]) == {"overall", "landlord", "farmer"}
+    assert report["coverage"]["summary"]["keys_seen"] == 1
+    assert report["leakage"]["ok"] is True
+    assert report["weights"]["rows"] == [["s|deck_count", report["weights"]["rows"][0][1]]]
+    source = qeval_train.render_weights_data(report)
+    assert source == qeval_train.render_weights_data(report)
+    assert "Q_EVAL_V1_ROWS" in source and "s|deck_count" in source
+    assert report["weights_source_sha256"] == hashlib.sha256(
+        source.encode("utf-8")
+    ).hexdigest()
+    assert "q-eval-v1 草稿报告" in qeval_train.render_summary_md(report)
+    assert "s|deck_count" in qeval_train.render_coverage_md(report)
+
+    emitted = tmp_path / "qweights_data.py"
+    code = qeval_train.main(
+        [
+            "fit",
+            "--train",
+            str(train_path),
+            "--dev",
+            str(dev_path),
+            "--report",
+            str(tmp_path / "report.json"),
+            "--emit",
+            str(emitted),
+            "--allow-partial",
+            "--lambda-grid",
+            "1",
+            "--max-iterations",
+            "20",
+            "--tolerance",
+            "0.01",
+        ]
+    )
+    assert code == 2
+    assert not emitted.exists()
+
+
+def test_qeval_weights_module_is_a_tool_side_draft_outside_the_decision_path() -> None:
+    """``q-eval-v1`` 草稿在 tool 侧；决策路径不 import 它（源码扫描）。"""
+    assert Q_EVAL_V1.name == "q-eval-v1"
+    assert Q_EVAL_V1_META["status"] == "draft"
+    assert Q_EVAL_V1.weight("s|hp|unknown") == 0.0
+    assert Q_EVAL_V1.weights, "q-eval-v1 必须有拟合权重行"
+    assert all("|" in key for key in Q_EVAL_V1.weights)
+    assert all(math.isfinite(value) for value in Q_EVAL_V1.weights.values())
+    assert q_model("q-eval-v1") is Q_EVAL_V1
+    with pytest.raises(ValueError):
+        q_model("q-eval-nope")
+    source = HEURISTIC_PATH.read_text(encoding="utf-8")
+    for token in ("qmodels", "qweights_data", "q_model", "Q_EVAL_V1"):
+        assert token not in source

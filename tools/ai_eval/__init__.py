@@ -37,6 +37,7 @@ from .errors import AiEvalError, AiEvalRunError, AiEvalSpecError, AiVersionError
 from .live import LiveReading, render_live, run_live
 from .misses import DecisionFact, MissCounts, count_misses, fact_from_query
 from .qexam import run_qexam
+from .qmodels import Q_EVAL_V1, Q_EVAL_V1_META, q_model
 from .qreadout import ANCHOR_MODEL, QModel, q_anchor, q_features, q_value
 from .replay import ReplayReport, render_replay, run_replay
 from .seeds import (
@@ -74,6 +75,8 @@ __all__ = (
     "NamedBatch",
     "PairedComparison",
     "QEVAL_BATCHES",
+    "Q_EVAL_V1",
+    "Q_EVAL_V1_META",
     "QModel",
     "REGISTERED_SEED_BANDS",
     "ReplayReport",
@@ -100,6 +103,7 @@ __all__ = (
     "prior_for_players",
     "q_anchor",
     "q_features",
+    "q_model",
     "q_value",
     "render_live",
     "render_replay",

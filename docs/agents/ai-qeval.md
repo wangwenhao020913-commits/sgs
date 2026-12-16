@@ -85,7 +85,54 @@
   「带 Q / 不带 Q 决策逐条相等」、跨 `PYTHONHASHSEED` 子进程、锚与 manifest v1 规则、
   `qexam` CLI、47 条金录像零字节（调用 `tools/check_goldens.sh`）。
 
-## 2 · 版本与读数（待票 04–07 追加）
+## 1.3 · Q 训练：采集 / 行为 Q 拟合 / `q-eval-v1` 草稿（票 04 落地）
 
-现尚无 `q-eval-vN` 版本行（权重与 feature manifest 进 git，报告落 `runs/ai-q-eval/`，tag 与
-报告、校准 / 金标 / canary 读数、用户审批由票 07 登记）。
+- **采集**：`PYTHONPATH=tools .venv/bin/python -m sgs_train.qeval collect --batch <名字>
+  --out runs/ai-q-eval/<名字>.samples.jsonl.gz [--workers 4]`（`--limit N` 只给小步验证，
+  header 标 `partial`）。只开放 `qeval-train-1` / `qeval-dev-1`（sealed / gold 在 collect
+  与 fit 两侧都 fail-closed）。样本文件 `sgs.qeval.samples.v1`：首行 header（批 / 种子
+  sha / **参照 commit + heuristic / weights_data / features / weights 的 sha** / 牌堆档位），
+  每局 `game` 行 + 若干 `samp` 行 + 末行 `end`；`samp.f` = `q_features(query, 被选中的
+  action)` 的 `[键, 值, …]`（**只记被选动作**；不记未选候选、不读隐藏信息）。
+  - `qeval-train-1` 按种子确定性混约 20% 随机席位（`RandomPlayer`；专用子流
+    `qeval_policy`，不消耗 `identity` / `hero` / `ai:<seat>`）；`qeval-dev-1` 全参照启发式。
+  - gzip `mtime=0`、种子升序 ⇒ 同批同树重跑**逐字节同文件**（workers=1 与 >1 也同字节）。
+- **拟合**：`PYTHONPATH=src:tools ../.venv-train/bin/python -m sgs_train.qeval fit
+  --train <train.jsonl.gz> --dev <dev.jsonl.gz> --report runs/ai-q-eval/q-eval-v1-draft.report.json
+  --emit tools/ai_eval/qweights_data.py --summary ...md --coverage ...coverage.md`。
+  行为 Q = logistic（只喂 `qeval-train-1` 的被选动作样本），`Q = sigmoid((b + Σ w·f)/5)`；
+  锚 = :func:`ai_eval.qreadout.q_anchor`，目标 = 和式 NLL + `λ·Σ(w − anchor)²`（λ 网格
+  `0.1 … 100000`，`qeval-dev-1` 上按 log loss 选；截距弱先验 `λ_b = 1`）；整数刻度 1000。
+  优化是带**对角 Hessian 预条件**的 L-BFGS（6422 个键里罕见键 / 高价特征差几个数量级，
+  裸 L-BFGS 300 步不收敛；预条件只换变量尺度，不改公式）。
+  校准读数：log loss / Brier / ECE（10 等宽分箱）+ 恒先验基线，按全体 / 地主 / 农民分报。
+  权重写成 `tools/ai_eval/qweights_data.py`（整数字面量 + 数据 / 参照自证）；
+  `tools/ai_eval/qmodels.py` 的 `Q_EVAL_V1` 只读它，`Q_MODELS` / `q_model(name)` 名字取版本。
+- **报告**：`runs/ai-q-eval/q-eval-v1-draft.report.json`（全量：λ 选择 / 校准 / 覆盖 / 泄漏 /
+  权重）；`q-eval-v1-draft.md` / `.coverage.md` 是阅读稿。**报告与样本文件在 `runs/`
+  （gitignored、可重生成）；权重在 git（tool 侧 data 模块）**。
+- **测试**：`tests/test_ai_qeval.py`（`web` 票档）新增采集 / 拟合 / 校准口径 / 权重模块 /
+  泄漏 / 参照 sha 的断言；1 局小样本，不跑 500 局。
+
+## 2 · 版本与读数（待票 07 登记）
+
+正式版本行、`q-eval-v1` tag、金标一致 / canary 读数与用户审批由票 07 登记；下表是票 04 的
+**草稿读数**（`tools/ai_eval/qweights_data.py` 的 `Q_EVAL_V1_STATUS = "draft"`）：
+
+| 版本 | 状态 | 参照 commit | 权重 sha256 | 数据批 | dev 校准（overall） | 覆盖 | 报告 |
+|---|---|---|---|---|---|---|---|
+| `q-eval-v1` | draft（门 1 未签） | `3f5c4cd` | `8d9c266c52e6`… | train 499/500 局 / 89,736 询问（1 失败）；dev 128 局 / 23,455 询问 | log loss **0.4997** / Brier **0.1673** / ECE **0.0401**（恒先验 0.6887 / 0.2478 / 0） | 键 6,422；技能版本 181/181；技能 323/423 | `runs/ai-q-eval/q-eval-v1-draft.report.json` |
+
+- 拟合参数：`T = 5.0`、`b = -1.363`、`λ = 1.0`（dev 上按 log loss 从
+  `0.1 … 100000` 网格选；最优拟合收敛，迭代 264）；模型只用 `qeval-train-1` 的被选动作
+  样本（89,736 条），`qeval-dev-1` 不参与拟合。dev 按角色：地主 log loss 0.4958（Δ +0.1872）、
+  农民 0.5024（Δ +0.1566）。
+- 数据批 sha：`qeval-train-1` `071f2ae1…`、`qeval-dev-1` `5da6c7e1…`；sealed / gold 交集
+  0（见报告 `leakage`）。权重模块文件 sha256 = `8d9c266c52e62067766d24591114a2bed5cecf27e9fef7cf1a4e55c1cffdabf3`。
+- **未做 / 待票 05–07**：金标一致、canary、sealed 考卷 / 胜率护栏；feature manifest 进 git
+  与 HTML 报告由票 07 收口；Q 不进决策路径。
+
+> 票 04 采集期发现一个引擎 bug（`qeval-train-1` seed `1066137739158200645`，马良【自书】
+> 时点派发，纯启发式也复现）：已单独开票 `.scratch/ai-qeval/issues/10-bug-maliang-zishu-dispatch.md`。
+> 该 seed 修好前，`q-eval-v1` 只能算 499/500 的**不完整草稿**（报告里 `complete: false` 与
+> 失败种子点名）；修好后必须重采并重拟合，不能把这批读数当成完整 pilot。
