@@ -1328,8 +1328,8 @@ def test_the_registry_builds_the_deck_profile_from_the_request_body() -> None:
     assert payload["deck_profile"] == "standard_ex_160"
 
 
-def test_the_registry_defaults_to_standard_108_without_a_deck_profile() -> None:
-    """不传档位 = 内容包默认档；M5 之前每一局走的就是这条路。"""
+def test_the_registry_defaults_to_standard_ex_160_without_a_deck_profile() -> None:
+    """不传档位 = 内容包默认档（standard_ex_160，doudizhu 票 01：默认下拉 160）。"""
     from sgs_web.serve import GameRegistry
 
     registry = GameRegistry(runs_dir="/tmp/unused")
@@ -1337,8 +1337,8 @@ def test_the_registry_defaults_to_standard_108_without_a_deck_profile() -> None:
         {"player_count": 2, "ai": "random", "seed": 20261012, "timeout_seconds": None}
     )
 
-    assert session.pack.deck_profile == "standard_108"
-    assert len(session.pack.deck.cards) == 108
+    assert session.pack.deck_profile == "standard_ex_160"
+    assert len(session.pack.deck.cards) == 160
 
 
 def test_an_unknown_deck_profile_is_a_400_and_creates_no_session() -> None:
@@ -1364,7 +1364,7 @@ def test_an_unknown_deck_profile_is_a_400_and_creates_no_session() -> None:
 
 
 def test_the_deck_catalog_lists_the_packs_profiles_with_server_labels() -> None:
-    """开局页的档位选项由服务端给：标准 108 / 军争 160，缺省档带标记。
+    """开局页的档位选项由服务端给：标准 108 / 军争 160，缺省档（现在是 160）带标记。
 
     ``basic_53`` 是 M1 回归网的 53 张测试切片，不给人选——但会话层仍接受它
     （值域 = 内容包 ``decks`` 的全部键），这里只钉开局页铺哪几项。
@@ -1377,7 +1377,7 @@ def test_the_deck_catalog_lists_the_packs_profiles_with_server_labels() -> None:
     assert [entry["id"] for entry in catalog] == ["standard_108", "standard_ex_160"]
     assert "basic_53" not in {entry["id"] for entry in catalog}
     assert all(entry["id"] in pack.decks for entry in catalog), "文案表里的档位必须真在数据里"
-    assert [entry["id"] for entry in catalog if entry["default"]] == ["standard_108"]
+    assert [entry["id"] for entry in catalog if entry["default"]] == ["standard_ex_160"]
     assert all(entry["name"] for entry in catalog), "每个档位都要有人看的标签"
     assert all(entry["description"] for entry in catalog), "每个档位都要有说明文案"
 
@@ -2048,9 +2048,14 @@ _LONG_BATCH_SESSION = {
     "ai": "random",
     "seed": 4,
     "timeout_seconds": 10.0,
+    "deck_profile": "standard_108",
 }
 """长批夹具：4 人 / random / 种子 4 的开局批 = 287 条记录（≥ 60），
 停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。
+
+**档位显式钉死（doudizhu 票 01）**：产品默认档翻到 ``standard_ex_160`` 会把种子 4 的开局批
+换成另一盘（37 条记录 < 60 的前置）⇒ 这份夹具显式选 ``standard_108``——它测的是长批 /
+时钟，不是产品默认档（档位纪律：测试不静默跟随默认档）。
 
 **种子重钉（shanbao-sunce 票 01 / 02，名录改动）**：孙策 + 界孙策进启用池 ⇒ 固定种子的配将面
 变了，旧种子 20261017 的人类第一问从出牌阶段变成了「是否发动某技能」（`SKILL_ACTIVATION`）⇒
@@ -4850,7 +4855,9 @@ def test_the_replay_api_carries_the_queries_and_zone_moves_the_page_draws(tmp_pa
     # hand / equip / judge / processing）从 1 重扫到 **seed 3**。
     # sp5-mayunlu-panjun 票 01 / 02（池 98 → 100）后 seed 3 没有判定区的牌移动 ⇒ 按同一
     # 判据重扫，取 **seed 9**（终局、slots 非空、四个区都覆盖）。
-    session = _finished_session(seed=9)
+    # doudizhu 票 01：默认档翻到 160 会换牌堆（seed 9 不再有装备区的牌移动）⇒ 显式钉
+    # standard_108——本用例测的是回放 API 的字段，不是产品默认档。
+    session = _finished_session(seed=9, pack=load_content_pack(deck_profile="standard_108"))
     save_run(tmp_path, session)
     name = next(tmp_path.glob("*.jsonl")).name[: -len(".jsonl")]
 
@@ -7311,6 +7318,10 @@ def _session_at_yeyan_cost_face() -> Session:
 
     驱动是确定性的（种子 4；其余询问取超时兜底）：出牌阶段发动【业炎】→ 分配弹窗里给
     1 号位计 2 点（计数 ≥ 2 才要付代价）→ 停在四色选牌面。
+
+    牌堆档位显式钉 ``standard_108``（doudizhu 票 01）：下面五条用例的手牌面
+    （6 张 ♣♥♥♣♦♠）是 108 档种子 4 的局面；默认档翻到 160 会换牌堆 ⇒ 显式选档，
+    不静默跟随产品默认档。
     """
     session = Session(
         seed=4,
@@ -7319,6 +7330,7 @@ def _session_at_yeyan_cost_face() -> Session:
         player_count=4,
         heroes=("shen_zhouyu_mobile", "caocao", "sunquan", "liubei"),
         human_seat=0,
+        pack=load_content_pack(deck_profile="standard_108"),
     )
     activated = False
     for _ in range(600):

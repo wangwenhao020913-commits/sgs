@@ -74,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--deck-profile",
         default=None,
-        help="牌堆档位；省略 = 内容包默认档（standard_108）。",
+        help="牌堆档位；省略 = 内容包默认档（standard_ex_160）。",
     )
     parser.add_argument(
         "--heroes",

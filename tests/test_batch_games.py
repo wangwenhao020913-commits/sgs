@@ -39,7 +39,9 @@ from sgs_batch import (  # noqa: E402 - 测试在 import 前把 tools/ 放上 sy
     run_games,
 )
 
-PACK = load_content_pack(deck_profile="standard_108")
+# 本模块的引擎侧用 ``load_content_pack()``（产品默认档，doudizhu 票 01 起 = 160）：批量层
+# 不给 ``--deck-profile`` 时也取默认档，两边比的才是同一个牌堆（不另钉一份档位）。
+
 
 CONFIG_KEYS = {
     "seeds",
@@ -160,7 +162,9 @@ def test_the_result_json_has_the_documented_shape() -> None:
     assert payload["config"]["mode"] == "identity"
     assert payload["config"]["players"] == 5
     assert payload["config"]["pack_id"] == "standard"
-    assert payload["config"]["deck_profile"] == "standard_108"
+    assert payload["config"]["deck_profile"] == "standard_ex_160", (
+        "不给 --deck-profile ⇒ 批量层记的是**实际生效**的产品默认档（doudizhu 票 01 起 = 160）"
+    )
     assert payload["config"]["hero_pool"] == "enabled"
     assert payload["config"]["seat_policies"] == ["heuristic"] * 5
     assert payload["config"]["keep_journal"] is False
@@ -277,7 +281,7 @@ def test_keep_journal_is_opt_in_and_reuses_the_engine_journal() -> None:
     engine = Engine.new_game(
         seed=251,
         rule_config=RuleConfig(player_count=2),
-        pack=PACK,
+        pack=load_content_pack(),
         hero_pool=(),
         journal=True,
     )

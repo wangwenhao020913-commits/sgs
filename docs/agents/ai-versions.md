@@ -136,6 +136,10 @@ PYTHONPATH=tools .venv/bin/python -m ai_eval curve --deals 128 --out runs/curve-
 后它的第二副从「界甘宁【奋威】：`fenwei:seat`」换到「标准甘宁 / 孙茹」，整批不再发
 `SELECT_OPTIONS` / `DISTRIBUTE`，旧种子 `14777593171243393873` 一并退役；改锚
 `sealed-test-11`（第二副 = 界张辽【突袭】`tuxi:seat`，每个摸牌阶段一次、本次读数 7 次）。
+`sealed-test-11` 于 2026-12 再退役（原因不是配将面，是**牌堆**）：doudizhu 票 01 把产品
+默认牌堆档位从 `standard_108` 翻到 `standard_ex_160` ⇒ 固定种子的牌堆换了，第二副
+（`14897998470341255857`）整批不再发 `SELECT_OPTIONS` / `DISTRIBUTE`（`gaps.total == 0`）；
+改锚 `sealed-test-14`（第二副 = 神姜维【天涛】`tiantao:seat`，本次读数 5 次）。
 
 ## 4 · 晋级五条件（`verdict`）
 
