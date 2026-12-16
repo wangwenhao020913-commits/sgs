@@ -7628,3 +7628,62 @@ def test_mo_guanyu_ai_never_passes_in_the_mandatory_window():
         and "wumo:chase" in str(record.query.skill_id)
     ]
     assert chase == [], "没有可提供的【杀】 ⇒ 不问追杀（AI 也就无从付）"
+
+
+HUITUO_SKILL = hero_skill_id("caorui", "huituo")
+
+
+def test_huituo_ai_accepts_the_damage_after_activation() -> None:
+    """C 类：挨打后【恢拓】**无代价**（红 ⇒ 其回复 1 点 / 黑 ⇒ 其摸 X 张）⇒ AI 该发动。
+
+    构造：座位 0 = 曹叡（3 血，**没有被【桃】/【闪】之类的出牌面竞争**）、座位 1 = 造成
+    伤害的那位；判定牌摆一张红色在最上面。判据 = 真询问（``SKILL_ACTIVATION``）由 AI 应答
+    且选出 ``ActivateSkill``（分值来自 `SKILL_VALUES` 的常量档 2.5 > Pass）。
+    """
+    red = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if color_of_suit(card.suit) is Color.RED
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="caorui", hp=3, hp_max=3),
+            SeatSpec(hp=2, hp_max=3),
+        ],
+        deck=(red, *deck_excluding(PACK, red)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": None,
+            "nature": None,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "这一问发给技能持有者"
+    assert query.skill_id == HUITUO_SKILL
+
+    action = ai.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == HUITUO_SKILL, (
+        f"无代价的【恢拓】应当发动；实得 {action!r}"
+    )

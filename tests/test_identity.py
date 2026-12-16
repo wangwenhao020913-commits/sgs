@@ -340,6 +340,9 @@ def test_the_lord_skill_ids_are_now_derived_from_the_m3_definitions():
             # shanbao-sunce 票 01 / 02：标孙策 / 界孙策【制霸】（主公技）
             "hero.sunce.zhiba",
             "hero.jie_sunce.zhiba",
+            # yijiang-2015-caorui 票 01：曹叡【兴衰】（主公技 + 限定技：`skill_type = LIMITED`
+            # ∧ 正交位 `lord_skill = True`）。
+            "hero.caorui.xingshuai",
         }
     )
 

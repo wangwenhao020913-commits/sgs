@@ -421,6 +421,11 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # 【黍离】的"选一项"与【维清】②的两问都是**手写手写段机**（住 effect），不是 `FlowStep`
     # ⇒ 不在本表（与钟会【权计】/【排异】同一条口径）。
     "hero.mo_caozhi.shuli": {"cost": StepVisibility.PUBLIC},
+    # yijiang-2015-caorui 票 01：曹叡【恢拓】/【明鉴】的唯一流水线步骤都是**选座位**——
+    # 目标座位本来就在牌桌上公开（与【突袭】/【影箭】同一条口径）。【兴衰】是零步流水线
+    # （逐座询问住 effect、手写段机不在本表），故它不出现。
+    "hero.caorui.huituo": {"seat": StepVisibility.PUBLIC},
+    "hero.caorui.mingjian": {"seat": StepVisibility.PUBLIC},
 }
 """``skill_id -> 步骤名 -> 值``（票 05 的**技能侧**表；只收 ``SkillFlow`` 的叶子步骤）。
 

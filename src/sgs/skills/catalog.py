@@ -853,6 +853,22 @@ class SkillDef:
     locked: bool
     carrier: CarrierKind
     skill_type: SkillType = SkillType.NORMAL
+    lord_skill: bool = False
+    """这条技能**是不是主公技**——与 :attr:`skill_type` **正交**的一格（yijiang-2015 曹叡票
+    Q1 的加法；缺省 ``False`` ⇒ 既有定义一字不改）。
+
+    ``skill_type`` 是**单值**闭集（``NORMAL`` / ``LORD`` / ``LIMITED`` / ``AWAKENING``），
+    装不下「主公技 + 限定技」这种一条技能两个身份（首个载体 = 曹叡【兴衰】：
+    ``skill_type = LIMITED`` ∧ ``lord_skill = True``）。故把"是不是主公技"提成正交的一位：
+
+    - **身份门控**的判据唯一 = :func:`_is_lord_skill` = ``skill_type is LORD or lord_skill``
+      —— ``lord_skill_ids()`` / ``_identity_gates_out`` / ``lord_skill_allowed`` 全走它；
+      同理 ``tools/sgs_web/projection.py`` 的"主公技授予同势力座位"那一支读 ``lord_skill_ids()``；
+    - **数据侧**同名字段 = ``HeroSkill.lord_skill``（加载期逐值对账，见 ``sgs.data.loader``）；
+    - **显示面不变**：按钮 / 详情窗的类别徽标仍读 ``skill_type``（限定 / 觉醒优先），
+      「主公技」三个字写在 ``requirement`` 文本里。
+    """
+
     hooks: tuple[Hook, ...] = ()
     modifiers: tuple[Modifier, ...] = ()
     seams: tuple[Seam, ...] = ()
@@ -1547,8 +1563,12 @@ class ActivationCandidate:
 
 
 def _is_lord_skill(definition: SkillDef) -> bool:
-    """这条定义是不是**主公技**（`03` §6「技能分类与过滤」的类型判据，唯一一处）。"""
-    return definition.skill_type is SkillType.LORD
+    """这条定义是不是**主公技**（`03` §6「技能分类与过滤」的类型判据，唯一一处）。
+
+    判据 = ``skill_type is LORD`` **或**正交位 :attr:`SkillDef.lord_skill`（首个载体 =
+    曹叡【兴衰】：``skill_type = LIMITED`` ∧ ``lord_skill = True``；yijiang-2015 票 Q1）。
+    """
+    return definition.skill_type is SkillType.LORD or definition.lord_skill
 
 
 def lord_skill_ids(catalog: Mapping[str, SkillDef] | None = None) -> frozenset[str]:
@@ -7195,6 +7215,14 @@ from .hero_sp2_mobile import (  # noqa: E402  （末尾 import 是刻意的）
     aocai_provider,
     zhugeke_skill_definitions,
 )
+# yijiang-2015-caorui 票 01：一将成名-2015·曹叡（【恢拓】/【明鉴】/【兴衰】 + 两条标记自身
+# 效果）。【明鉴】是 A 族、声明住 `hero_yijiang_2015`（与【缔盟】/【黩武】同一姿态），
+# 发动回调只能在**这里**登记。
+from .hero_yijiang_2015 import (  # noqa: E402  （末尾 import 是刻意的）
+    MINGJIAN,
+    MINGJIAN_ACTIVATION,
+    yijiang_2015_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -7243,6 +7271,9 @@ register_activation(CAOZHI_JIUSHI, jiushi_activate)
 register_activation(JIE_CAOZHI_JIUSHI, jiushi_activate)
 register_provider(CAOZHI_JIUSHI, jiushi_provider)
 register_provider(JIE_CAOZHI_JIUSHI, jiushi_provider)
+# yijiang-2015-caorui 票 01：一将成名-2015·曹叡【明鉴】（A 族声明住 `hero_yijiang_2015`，
+# 与【缔盟】/【黩武】同一姿态）⇒ 发动回调只能在**这里**登记。
+register_activation(MINGJIAN, MINGJIAN_ACTIVATION)
 
 ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], ActivationPlan]] = (
     MappingProxyType(
@@ -7420,6 +7451,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # mo-guanyu 票 01 / 03：自制包·魔·关羽（【毒侵】/【陷围】/【武魔】/【凶变】 +
             # 鸷烈境的标记自身效果定义；「凶」是统一来源池的标记，不是可学技能）。
             *mo_guanyu_skill_definitions(),
+            # yijiang-2015-caorui 票 01：一将成名-2015·曹叡（【恢拓】/【明鉴】/【兴衰】 + 两条
+            # **标记自身效果**定义：明鉴的「下个回合」加成 / 兴衰的 `NEAR_DEATH_AFTER` 延时受害）。
+            *yijiang_2015_skill_definitions(),
     )
 )
 

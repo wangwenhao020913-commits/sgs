@@ -2033,6 +2033,12 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         # 来源的下个回合开始时清扫。界面归属：标记 chip（`players[].markers`，与「营」同格），
         # 不是技能按钮，故不进任何武将的技能面。
         "hero.mou_jiangwei.beifa",
+        # yijiang-2015-caorui 票 01：曹叡的两条**标记自身效果**——【明鉴】的「下个回合」
+        # 两条修饰器 + 到期清扫（界面归属：标记 chip = 「明鉴」，挂目标的座位）；
+        # 【兴衰】的 `NEAR_DEATH_AFTER` 延时段（界面归属：标记 chip = 「兴衰」，挂曹叡身上、
+        # 只在本次濒死结算里存在）。
+        "hero.caorui.mingjian_mark",
+        "hero.caorui.xingshuai_mark",
         # mo-guanyu 票 03 / 04 的「鸷烈境」**已移出本清单**（mo-realm 票 02 去标记化：魔境
         # 是引擎级状态，效果改走 `carrier = REALM`，见下面 `realms` 分区）。
     }, (

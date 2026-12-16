@@ -916,6 +916,18 @@ from .hero_mo_caozhi import (  # noqa: E402  （末尾 re-export 是刻意的）
     MO_YOUSIJING_VOICE_ID,
     mo_shiwei_progress,
 )
+# yijiang-2015-caorui 票 01：一将成名-2015·曹叡【恢拓】/【明鉴】/【兴衰】的 id（读数面在
+# 各测试与接入层都经本包入口取，不深层 import 技能模块）。
+from .hero_yijiang_2015 import (  # noqa: E402  （末尾 re-export 是刻意的）
+    CAORUI as CAORUI_HERO_ID,
+    HUITUO,
+    MINGJIAN,
+    MINGJIAN_MARK,
+    MINGJIAN_MARK_EFFECT,
+    XINGSHUAI,
+    XINGSHUAI_MARK,
+    XINGSHUAI_MARK_EFFECT,
+)
 
 __all__ += (
     "MO_CHOULI_VOICE_ID",
@@ -929,4 +941,12 @@ __all__ += (
     "zhengsu_markers",
     "zhengsu_note_discard",
     "zhengsu_note_use",
+    "CAORUI_HERO_ID",
+    "HUITUO",
+    "MINGJIAN",
+    "MINGJIAN_MARK",
+    "MINGJIAN_MARK_EFFECT",
+    "XINGSHUAI",
+    "XINGSHUAI_MARK",
+    "XINGSHUAI_MARK_EFFECT",
 )

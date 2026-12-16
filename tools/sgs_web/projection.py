@@ -30,7 +30,6 @@ from typing import Any, Final, TypeAlias, cast
 from sgs.data import (
     CardTagType,
     IDENTITY_LABELS,
-    SkillType,
     hero_by_id,
     hero_card_skill_id,
     hero_skill_id,
@@ -3412,7 +3411,10 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
         #      它不是信息泄露：主公技在武将面公开，且这些座位本来就是它的合法发动者。
         lord_grant = (
             cross_seat
-            and definition.skill_type is SkillType.LORD
+            # 判据读 `LORD_SKILL_IDS`（= `catalog.lord_skill_ids()` 的 import 期快照）：它由
+            # `_is_lord_skill` 派生——`skill_type is LORD` **或**正交位 `SkillDef.lord_skill`
+            # （yijiang-2015 曹叡票 Q1：【兴衰】是 `LIMITED` 的主公技）。
+            and instance.skill_id in LORD_SKILL_IDS
             and state.player(seat).kingdom is not None
             and state.player(seat).kingdom is state.player(instance.owner).kingdom
         )

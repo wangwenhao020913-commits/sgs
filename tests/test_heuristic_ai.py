@@ -4866,6 +4866,25 @@ def _coverage_yuce():
     return state, query, frame
 
 
+def _coverage_mingjian():
+    """一将成名-2015·曹叡【明鉴】（yijiang-2015-caorui 票 01）：已翻预发动，一步座位清单。
+
+    局面：曹叡手里只有一张【闪】（出牌阶段用不出去）⇒ AI 只能走技能；座位步是「一名其他
+    存活角色」（与【缔盟】/【峻刑】同一形状，池恒非空）⇒ 清单填得出 ``choices=("seat:1",)``。
+    """
+    dodge = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="caorui", hp=3, hp_max=3, hand=(dodge,)),
+            SeatSpec(hero="sunquan", hp=3, hp_max=3),
+        ],
+        deck=_deck_excluding(dodge),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_renxin():
     """曹冲【仁心】（yijiang-2013-manchong-caochong 票 02）：``DAMAGE_TAKE`` 钩子 + 一步选装备牌。
 
@@ -5863,6 +5882,10 @@ _COVERAGE_CASES = {
     # xing-ganning 票 03：星甘宁【锦帆】①（弃牌阶段开始时的选牌）/【射却】（别人准备阶段的提供一张【杀】）。
     "hero.xing_ganning.jinfan": _coverage_jinfan,
     "hero.xing_ganning.sheque": _coverage_sheque,
+    # yijiang-2015-caorui 票 01：曹叡【明鉴】（已翻预发动，一步座位清单）。
+    # （【恢拓】/【兴衰】是触发技、没有可填的清单 ⇒ 不进要求集；它们的 AI 语义见
+    # `SKILL_VALUES` 与 `tests/test_ai_cases.py`。）
+    "hero.caorui.mingjian": _coverage_mingjian,
 }
 """``skill_id`` → 构造 ``(state, query, frame)`` 的确定性场景。
 

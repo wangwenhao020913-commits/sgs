@@ -242,6 +242,15 @@ class HeroSkill(_FrozenModel):
     id: str
     name: str
     skill_type: SkillType
+    lord_skill: bool = False
+    """这条技能**是不是主公技**（yijiang-2015 曹叡票 Q1 的加法；缺省 ``False``）。
+
+    与 :attr:`skill_type` **正交**的一位：``skill_type`` 是单值闭集装不下「主公技 + 限定技」
+    （首个载体 = 曹叡【兴衰】：``skill_type = "LIMITED"`` ∧ ``lord_skill = true``）。
+    数据侧声明、加载期与 ``SkillDef.lord_skill`` 逐值对账（**仅对启用的武将**，与
+    ``level_min`` / ``charge`` 同一姿态）；身份门控仍读定义上的字段
+    （``sgs.skills.catalog:_is_lord_skill``），不读这里。
+    """
     skill_id: str | None = Field(default=None, min_length=1)
     """**显式**的全限定技能 id（diy-heroes 票 04；``None`` = 缺省的短 id 派生）。
 

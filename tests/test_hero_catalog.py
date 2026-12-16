@@ -270,6 +270,10 @@ YIJIANG_2013_HEROES = load_heroes("yijiang_2013")
 """**一将成名-2013**那一份（yijiang-2013-manchong-caochong 票 01 起）：独立系列包，版本字段
 ``yijiang-2013``、显示名**不加**版本后缀（满宠；曹冲按票 02 追加）。"""
 
+YIJIANG_2015_HEROES = load_heroes("yijiang_2015")
+"""**一将成名-2015**那一份（yijiang-2015-caorui 票 01 起）：独立系列包，版本字段
+``yijiang-2015``、显示名**不加**版本后缀（曹叡：恢拓 / 明鉴 / 兴衰）。"""
+
 # 25 名启用武将（票 12 §落地表的 16 行 + M6 票 01 的魏三名 + 票 02 的魏/蜀三名 +
 # 票 03 的吴三名 —— P0 收口：整张标准表全开）。
 ENABLED = (
@@ -376,6 +380,9 @@ JIE_YIJIANG_2012_ENABLED = tuple(
 )
 YIJIANG_2013_ENABLED = tuple(
     hero.id for hero in YIJIANG_2013_HEROES.heroes if hero.enabled
+)
+YIJIANG_2015_ENABLED = tuple(
+    hero.id for hero in YIJIANG_2015_HEROES.heroes if hero.enabled
 )
 JIE_HUO_MOBILE_ENABLED = tuple(
     hero.id for hero in JIE_HUO_MOBILE_HEROES.heroes if hero.enabled
@@ -539,9 +546,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 370 → 374；装备 22 不变）。
     # mo-realm 票 02：魔曹植「幽思境」的**魔境效果定义**（`carrier = REALM`，不在武将那半）
     # ⇒ 415 → 416；装备 22 / 武将技 374 都不变（鸷烈境同时从 MARKER 改载体为 REALM）。
-    assert len(CATALOG) == 416
+    assert len(CATALOG) == 421
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 374
+    assert len(heroes) == 377
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -601,6 +608,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             JIE_HUO_MOBILE_HEROES,
             JIE_LIN_MOBILE_HEROES,
             YIJIANG_2013_HEROES,
+            # yijiang-2015-caorui 票 01：一将成名-2015（曹叡：恢拓 / 明鉴 / 兴衰）。
+            YIJIANG_2015_HEROES,
             YIJIANG_2012_HEROES,
             JIE_YIJIANG_2012_HEROES,
             # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
@@ -656,7 +665,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 360 → 362；票 02：界邓艾三条 ⇒ 362 → 365；
     # 票 03：界姜维三条 ⇒ 365 → 368；票 04：界左慈两条 ⇒ 368 → 370。
     # mo-guanyu 票 01 / 03：魔·关羽四条 ⇒ 370 → 374。
-    assert len(expected) == 374
+    assert len(expected) == 377
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -701,6 +710,8 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(JIE_HUO_MOBILE_ENABLED)
         | set(JIE_LIN_MOBILE_ENABLED)
         | set(YIJIANG_2013_ENABLED)
+        # yijiang-2015-caorui 票 01：一将成名-2015（曹叡）。
+        | set(YIJIANG_2015_ENABLED)
         | set(YIJIANG_2012_ENABLED)
         | set(JIE_YIJIANG_2012_ENABLED)
         # bingshi-shi-zhonghui 票 12：势包·势钟会启用（四条技能的武将 id 必须进这份名册）。
@@ -765,6 +776,7 @@ def test_the_enabled_heroes_have_no_two_skills_on_the_same_timing():
         *YIJIANG_2011_MOBILE_HEROES.heroes,
         *JIE_YIJIANG_2011_MOBILE_HEROES.heroes,
         *YIJIANG_2013_HEROES.heroes,
+        *YIJIANG_2015_HEROES.heroes,
         *YIJIANG_2012_HEROES.heroes,
         *JIE_YIJIANG_2012_HEROES.heroes,
     ):
@@ -1510,6 +1522,10 @@ SKILL_FILES: dict[str, str] = {
     "hero.manchong.yuce": "test_hero_yijiang_2013.py",
     "hero.caochong.chengxiang": "test_hero_yijiang_2013.py",
     "hero.caochong.renxin": "test_hero_yijiang_2013.py",
+    # yijiang-2015-caorui 票 01：一将成名-2015·曹叡三条（恢拓 / 明鉴 / 兴衰）。
+    "hero.caorui.huituo": "test_hero_yijiang_2015.py",
+    "hero.caorui.mingjian": "test_hero_yijiang_2015.py",
+    "hero.caorui.xingshuai": "test_hero_yijiang_2015.py",
     # 蜀
     "hero.liubei.rende": "test_hero_active.py",
     "hero.liubei.jijiang": "test_hero_lord.py",
@@ -1812,6 +1828,8 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             JIE_HUO_MOBILE_HEROES,
             JIE_LIN_MOBILE_HEROES,
             YIJIANG_2013_HEROES,
+            # yijiang-2015-caorui 票 01：一将成名-2015（曹叡：恢拓 / 明鉴 / 兴衰）。
+            YIJIANG_2015_HEROES,
             YIJIANG_2012_HEROES,
             JIE_YIJIANG_2012_HEROES,
             # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
@@ -3241,6 +3259,28 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
         # 「若其装备区里有牌」⇒ 当前回合角色（座位 2 = OTHER）的装备区给一张。
         state = _probe_state()
         state.player(OTHER).equip.append(cards_of_type(PACK, "eight_diagrams")[0])
+        return state
+    if skill_id == "hero.caorui.xingshuai":
+        # yijiang-2015-caorui 票 01：兴衰的条件读「进入濒死的是我 ∧ 场上还有**其他同魏**的
+        # 存活角色」⇒ 给 ME 与座位 0 都发上魏势力（默认合成局面的势力是 None）。
+        state = _probe_state()
+        state.player(ME).kingdom = Kingdom.WEI
+        state.player(0).kingdom = Kingdom.WEI
+        return state
+    if skill_id == "hero.caorui.mingjian_mark":
+        # 明鉴标记自身效果：条件是「轮到我（`source` = 持有者）∧ 我身上有「明鉴」标记」。
+        from sgs.skills import MINGJIAN, MINGJIAN_MARK, MINGJIAN_MARK_EFFECT
+
+        state = _probe_state()
+        state.player(ME).markers = (
+            Marker(
+                name=MINGJIAN_MARK,
+                source_seat=ME,
+                source_skill_id=MINGJIAN,
+                count=1,
+                effect=MINGJIAN_MARK_EFFECT,
+            ),
+        )
         return state
     return _probe_state()
 
@@ -4754,6 +4794,17 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # mo-realm 票 02：「幽思境」的回合末收益（`carrier=REALM`，页面上不进武将面）。
         # 条件 = 拥有者活着 ∧ 此刻真有牌可取（空批静默）。
         "hero.mo_caozhi.yousijing": (_HookFrame(),),
+        # yijiang-2015-caorui 票 01：曹叡三条 + 两条标记自身效果。
+        #  恢拓：`DAMAGE_AFTER_TAKE`，条件 = 挨打的是**我**；
+        #  兴衰：`NEAR_DEATH_ENTER`，条件 = 进入濒死的是**我** ∧ 还有别的魏势力角色；
+        #  兴衰标记：`NEAR_DEATH_AFTER`，条件 = 这次濒死的是**我** ∧ 本帧记着「是」的座位；
+        #  明鉴标记：`TURN_END`，条件 = 当前回合就是我 ∧ 我身上有「明鉴」标记。
+        "hero.caorui.huituo": (_HookFrame(target=ME),),
+        "hero.caorui.xingshuai": (_HookFrame(target=ME),),
+        "hero.caorui.xingshuai_mark": (
+            _HookFrame(target=ME, **{"xingshuai_yes": (OTHER,)}),
+        ),
+        "hero.caorui.mingjian_mark": (_HookFrame(source=ME),),
     }
 
 
@@ -5912,6 +5963,17 @@ SKILL_SHAPE: dict[str, str] = {
     # mo-realm 票 02：「幽思境」的**魔境效果定义**（`carrier=REALM`：一条强制 `TURN_END`
     # 钩子、无流水线）⇒ 与鸷烈境 / 整肃标记同一格「多轮技能」。
     "hero.mo_caozhi.yousijing": "多轮技能",
+    # yijiang-2015-caorui 票 01：一将成名-2015·曹叡三条 + 两条标记自身效果。
+    # 【恢拓】= `DAMAGE_AFTER_TAKE` 钩子 + 一步选座流水线 ⇒「触发技能」；
+    # 【明鉴】= A 族 + 一步选座流水线（无钩子）⇒「主动技能」；
+    # 【兴衰】= 主公技 + 限定技 + `NEAR_DEATH_ENTER` 钩子 + 零步流水线 ⇒「零步技能」；
+    # 两条 `carrier=MARKER` 的标记自身效果（[明鉴] 下个回合的两条修饰器 + 到期清扫、
+    # [兴衰] 的 `NEAR_DEATH_AFTER` 延时受害，都是手写强制钩子、无流水线）⇒「多轮技能」。
+    "hero.caorui.huituo": "触发技能",
+    "hero.caorui.mingjian": "主动技能",
+    "hero.caorui.xingshuai": "零步技能",
+    "hero.caorui.mingjian_mark": "多轮技能",
+    "hero.caorui.xingshuai_mark": "多轮技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -5957,7 +6019,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # sp1-xiahouba 票 01：夏侯霸 ☆【挑衅】⇒ 47 → 48。
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（与标版同一段机）⇒ 主动技能 50 → 51。
     # jie-shan-batch 票 03：界姜维【挑衅】（A 族 + 一步座位流水线）⇒ 53 → 54。
-    "主动技能": 54,
+    # yijiang-2015-caorui 票 01：曹叡【明鉴】（A 族 + 一步座位流水线、无钩子）⇒ 54 → 55。
+    "主动技能": 55,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -5991,7 +6054,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # shan-caiwenji 票 03：蔡文姬【悲歌】（`DAMAGE_AFTER_TAKE` 钩子 + 一步选牌流水线）
     # ⇒ 66 → 67。
     # jie-shan-batch 票 01：界蔡文姬【悲歌】（同形，另起 flow `jie_bange`）⇒ 70 → 71。
-    "触发技能": 71,
+    # yijiang-2015-caorui 票 01：曹叡【恢拓】（`DAMAGE_AFTER_TAKE` 钩子 + 一步选座流水线）
+    # ⇒ 71 → 72。
+    "触发技能": 72,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -6034,7 +6099,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # jie-shan-batch 票 02：界邓艾【屯田】/ ☆【急袭】（都是零步流水线）⇒ 84 → 86。
     # jie-shan-batch 票 04：界左慈【化身】（两条零步流水线 + 手写主体）/【新生】（零步流水线）
     # ⇒ 86 → 88。
-    "零步技能": 88,
+    # yijiang-2015-caorui 票 01：曹叡【兴衰】（`NEAR_DEATH_ENTER` 钩子 + 零步流水线 +
+    # 逐座询问住 effect）⇒ 88 → 89。
+    "零步技能": 89,
     # jie-shan-batch 票 03：界姜维 ☆【观星】（单步 Arrange 流水线）⇒ 7 → 8。
     "排列技能": 8,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
@@ -6066,7 +6133,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写 MOVE_AFTER 钩子）⇒ 36 → 38。
     # mo-guanyu 票 01 / 03：鸷烈境标记自身效果 ⇒ 38 → 39。
     # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM、手写强制钩子）⇒ 39 → 40。
-    "多轮技能": 40,
+    # yijiang-2015-caorui 票 01：曹叡两枚**标记自身效果**（明鉴的下个回合加成 / 兴衰的
+    # `NEAR_DEATH_AFTER` 延时受害，都是标记载体 + 手写强制钩子、无流水线）⇒ 40 → 42。
+    "多轮技能": 42,
     # lin-batch2 票 03：贾诩移动版【完杀】/【帷幕】（两条纯修饰器）⇒ 锁定技 40 → 42。
     # jushou-lusu 票 01：沮授【矢北】（锁定技 + 受伤后钩子、无流水线）⇒ 锁定技 42 → 43。
     # yijiang-2014-round2 票 01（W3）：界沮授移动版【矢北】（锁定技 + 开局护甲 / 受伤后
@@ -6381,7 +6450,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408；
     # 票 04：界左慈两条 ⇒ 408 → 410；mo-guanyu 票 01 / 03：魔·关羽四条 + 鸷烈境标记效果
     # 定义 ⇒ 410 → 415；mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM）⇒ 415 → 416。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 416
+    assert len(SKILL_SHAPE) == len(CATALOG) == 421
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6512,7 +6581,9 @@ def test_every_shape_has_the_documented_count_and_members() -> None:
     # yijiang-2011-caozhi 票 01 / 02：曹植 / 界曹植【落英】（手写钩子、无流水线）⇒ 38。
     # mo-guanyu 票 01 / 03：鸷烈境标记效果（`carrier=MARKER` 的手写钩子）⇒ 38 → 39。
     # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（`carrier=REALM` 的手写钩子）⇒ 39 → 40。
-    assert len(multi_round) == 40
+    # yijiang-2015-caorui 票 01：曹叡的两条**标记自身效果**（[明鉴] 的到期清扫钩子 /
+    # [兴衰] 的 `NEAR_DEATH_AFTER` 延时受害，都是 `carrier=MARKER` 的手写钩子）⇒ 40 → 42。
+    assert len(multi_round) == 42
     assert all(_flow_steps(skill_id) is None for skill_id in multi_round)
     assert all(
         any(hook.handler is not None for hook in CATALOG[skill_id].hooks)
@@ -6731,7 +6802,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 票 02：界邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是零步）⇒ 内 232 → 235；
     # 票 03：界姜维三条都带流水线（挑衅一步座位 / 志继零步 / 观星一步排列）⇒ 内 235 → 238。
     # 票 04：界左慈两条都带零步流水线（化身两条 / 新生一条）⇒ 内 238 → 240。
-    assert len(inside) == 240
+    assert len(inside) == 243
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6748,7 +6819,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # jie-shan-batch 票 01：界蔡文姬【断肠】（锁定技、无流水线）在步骤语言外 ⇒ 外 169 → 170。
     # mo-guanyu 票 01 / 03：魔·关羽三条锁定 + 武魔转化 + 鸷烈境标记效果在步骤语言外
     # ⇒ 外 170 → 175。mo-realm 票 02：幽思境魔境效果（无流水线）⇒ 外 175 → 176。
-    assert len(outside) == 176
+    assert len(outside) == 178
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉
