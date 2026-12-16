@@ -207,8 +207,8 @@
   train `3569d522…`、dev `ffcad903…`。权重模块文件 sha256 =
   `8e20aaf46b0e329280507f1f7a5f6c5009ebf4aea4cca8499ff695841f15e5d8`（= 报告
   `weights_source_sha256`）。
-- **未做 / 待票 06–07**：canary、sealed 考卷 / 胜率护栏；feature manifest 进 git 与 HTML
-  报告由票 07 收口；Q 不进决策路径。
+- **未做 / 待票 07**：canary、sealed 考卷 / 胜率护栏已由票 06 落（见 §1.5 / §2.2）；
+  feature manifest 进 git 与 HTML 报告由票 07 收口；Q 不进决策路径。
 
 ### 2.1 · 金标读数（票 05；`qeval-gold-1` 50 点 × 全候选 × R=16）
 
@@ -239,3 +239,28 @@ sha `8e20aaf4…`）。**成本**：参照对局 12.6 s + rollout 894.3 s（4 �
 > 时点派发）已按票 10 修复（`1176e6a`）；该批已按修复后的参照 commit 重采并重拟合，
 > 上表是 500/500 的完整草稿读数（`complete: true`）。该 seed 修复前的那版 499/500 草稿
 > 作废，不引用。
+
+### 2.2 · sealed 考卷读数（票 06；`qeval-sealed-2`）
+
+- 批次 `qeval-sealed-2` 768 副（种子 sha `26570714dd90…`）；参照 commit `d980849`（wip；
+  heuristic sha `261d38f2…`、weights_data sha `71bd4d7c…`）；参战 `HEAD`（`d980849`）vs
+  `ai-v14`（`38e5c4c`）；考卷 **148,843** 个考试点、考卷 sha `98db7883dcef…`、errors **0**；
+  Q 尺子 `q-eval-v1` draft；阈值 sha `3d36697cd6a170f2…`（与 §1.5 同一份、开卷前冻结）。
+- **所选 Q**（候选 − 基线；每副均值 → 配对 bootstrap）：overall **+0.002421**，
+  95% CI **[0.002231, 0.002625]**；地主 +0.003072 CI [0.002750, 0.003415]；
+  农民 +0.001918 CI [0.001704, 0.002139]。**悔值**（候选 − 基线）：overall **−0.002421**，
+  CI [−0.002625, −0.002231]；按角色同号。
+- **胜率护栏**（换座配对：A 局 candidate 坐抽签席 0、其余两席 baseline；B 局三席全 baseline）：
+  配对 **768** 副；候选 **0.5703** / 基线 **0.5391**；差 **+0.0312**，CI **[0.0039, 0.0573]**；
+  δ = **0.0251**；overall **非劣过**。按角色：地主 243 副 差 +0.0329 CI [−0.0288, 0.0988]
+  （**CI 下界 −0.0288 < −δ −0.0251，分角色标「未过」**，按整体判据不阻断、留门 2 判）；
+  农民 525 副 差 +0.0305 CI [0.0038, 0.0571]（过）。
+- **质量三件**：校准（dev 留出）/ 金标 / canary 全过；总判定 `all_passed=true`
+  （`q_selected` / `q_regret` / `winrate_guardrail` / `errors_zero` 全过）。
+- 落点：`runs/ai-q-eval/qeval-sealed-2.report.json` + `qeval-sealed-2.md` +
+  `qeval-sealed-2.exam.jsonl.gz`；退役标记 `runs/ai-q-eval/qeval-sealed-2.used.json`
+  （全部 gitignored、可重生成；sealed-2 **一次用后退役**）。
+- **门 2**：用户 2026-12-17 签「签,过，收」（sealed-2 reaction + 胜率护栏；分角色地主 CI 下界
+  −0.0288 低于 −δ 已报出，按整体判据过）。报告 / 样本可重生成；不拿 sealed 调参。
+- **旧批**：`qeval-sealed-1` 首考（3 副 error：票 11 引擎【雌雄双股剑】挂起重入 + 票 12 考卷空候选
+  窗口）已作废退役，不引用其读数。
