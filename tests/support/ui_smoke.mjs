@@ -1269,8 +1269,12 @@ const openSession = async (body) => {
   ui.applyView(body);
   return body;
 };
+/* 直连会话的夹具（`newSession` 的调用方）种子都是按 **108 档**录的（doudizhu 票 01 起产品
+ * 默认牌堆档位 = `standard_ex_160`）⇒ 这里显式钉 108，显式 `extra.deck_profile` 仍可覆盖。
+ * 开局表单那条路（⓪13–⓪19）不经过这里，仍验产品默认档。 */
 const newSession = async (seed, extra = {}) => openSession(await post("/api/sessions", {
-  player_count: 8, ai: "random", human_seat: 0, timeout_seconds: null, seed, ...extra,
+  player_count: 8, ai: "random", human_seat: 0, timeout_seconds: null, seed,
+  deck_profile: "standard_108", ...extra,
 }));
 const logText = () => $("t-log").text();
 const logCount = () => $("t-log").children.length;
@@ -1472,18 +1476,18 @@ check("⓪13 牌堆档位选项来自服务端（标准 108 / 军争 160）",
     && deckOptions.some((option) => option.value === "standard_108")
     && deckOptions.some((option) => option.value === "standard_ex_160"),
   deckOptions.map((option) => `${option.value}:${option.textContent}`).join(","));
-check("⓪14 档位缺省选中 standard_108（默认对局不变）",
-  $("in-deck-profile").value === "standard_108", $("in-deck-profile").value);
+check("⓪14 档位缺省选中 standard_ex_160（默认牌堆 160，doudizhu 票 01）",
+  $("in-deck-profile").value === "standard_ex_160", $("in-deck-profile").value);
 
 mark = calls.length;
 await submitLobby();
 ui.flushPlayback();  // startGame 里的 applyView 走真计时器（垫片只排队）；冲完才提交新视图
-const standardDeck = ui.state.view;
-check("⓪15 未选档也把 standard_108 带进建局请求体",
-  sessionBodiesSince(mark).pop().deck_profile === "standard_108",
+const defaultDeck = ui.state.view;
+check("⓪15 未选档也把 standard_ex_160 带进建局请求体",
+  sessionBodiesSince(mark).pop().deck_profile === "standard_ex_160",
   JSON.stringify(sessionBodiesSince(mark)));
-check("⓪16 未选档建出的仍是 108 档",
-  standardDeck.deck_profile === "standard_108", String(standardDeck.deck_profile));
+check("⓪16 未选档建出的仍是 160 档",
+  defaultDeck.deck_profile === "standard_ex_160", String(defaultDeck.deck_profile));
 
 setSelect("in-deck-profile", "standard_ex_160");
 check("⓪17 切到军争 160 后选择器的值是 160 档",
@@ -26791,9 +26795,10 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
   // 票 12 切每座位子流后原种子 198 失效；feng-xiahouyuan 票 01 换池后 526 亦失效，
   // 按同一固定策略与命中判据从 1 起重扫到 238（huo-shenzhugeliang 加池后重扫；探针
   // `.scratch/feng-xiahouyuan/rescan_harvest_seed.py`）。
+  // doudizhu 票 01：种子 238 的亮牌夹具是 108 档录的 ⇒ 显式选 108（产品默认档现在是 160）。
   const harvestBody = await post("/api/sessions", {
     player_count: 5, ai: "random", human_seat: 0, timeout_seconds: null, seed: 238,
-    banned_heroes: SMOKE_BANNED,
+    banned_heroes: SMOKE_BANNED, deck_profile: "standard_108",
   });
   ui.state.sessionId = harvestBody.session_id;
   ui.state.view = null;

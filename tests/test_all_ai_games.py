@@ -1160,11 +1160,15 @@ def pve_band(tmp_path_factory) -> _PveBand:
         scans[spec.seed] = built
         return built
 
+    # 生成与回放必须是同一个牌堆：回放侧用模块 ``PACK``（显式 standard_108，见
+    # ``test_the_pve_seed_band_replays_from_its_own_journal``）⇒ 批测入口显式传同一档位
+    # （doudizhu 票 01 起产品默认档 = 160；不传会变成 160 生成 / 108 回放）。
     batch = run_games(
         seeds=PVE_SEEDS,
         mode=Mode.PVE,
         players=PVE_PLAYERS,
         rule_config=PVE_RULE,
+        deck_profile=PACK.deck_profile,
         participants_factory=factory,
         keep_journal=True,
     )
