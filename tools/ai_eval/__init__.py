@@ -37,10 +37,15 @@ from .live import LiveReading, render_live, run_live
 from .misses import DecisionFact, MissCounts, count_misses, fact_from_query
 from .replay import ReplayReport, render_replay, run_replay
 from .seeds import (
+    NamedBatch,
+    QEVAL_BATCHES,
+    REGISTERED_SEED_BANDS,
     SeedBatch,
     derive_batch,
+    derive_qeval_batch,
     derive_sealed_batch,
     identity_quota,
+    is_registered_band_seed,
     is_reserved_seed,
     seat_zero_identity,
 )
@@ -61,7 +66,10 @@ __all__ = (
     "LoadedVersion",
     "LiveReading",
     "MissCounts",
+    "NamedBatch",
     "PairedComparison",
+    "QEVAL_BATCHES",
+    "REGISTERED_SEED_BANDS",
     "ReplayReport",
     "SeedBatch",
     "by_identity",
@@ -71,9 +79,11 @@ __all__ = (
     "events_between",
     "diff_decisions",
     "derive_batch",
+    "derive_qeval_batch",
     "derive_sealed_batch",
     "fact_from_query",
     "identity_quota",
+    "is_registered_band_seed",
     "is_reserved_seed",
     "main",
     "load_version",

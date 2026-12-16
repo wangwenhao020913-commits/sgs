@@ -21,6 +21,11 @@
 封印批（``seal``）不是 commit 派生：名字（如 ``sealed-1``）写死、**1024 副写死**（CLI 不暴露
 副数），派生用同一个 LCG，输入换成 ``"sealed:<name>"``。"用一次退役"是人工纪律，工具只如实
 记下名字。
+
+**Q 尺子命名批**（ai-qeval 票 02 / spec §2.3）：`qeval-train-1`（500）、`qeval-dev-1`（128）、
+`qeval-gold-1`（25）、`qeval-sealed-1`（768）同样按名字派生、副数写死、可复现（输入换成
+``"named:<name>"``），派生时**主动跳过** `docs/agents/ai-versions.md` §3 已登记的全部种子带。
+它们是斗地主 3 人批，没有身份配比（:class:`NamedBatch` 不含 ``allocation``）。
 """
 
 from __future__ import annotations
@@ -41,10 +46,15 @@ __all__ = [
     "LIVE_SEED_RANGE",
     "MIN_GAP",
     "MIN_SEED",
+    "NamedBatch",
+    "QEVAL_BATCHES",
+    "REGISTERED_SEED_BANDS",
     "SeedBatch",
     "derive_batch",
+    "derive_qeval_batch",
     "derive_sealed_batch",
     "identity_quota",
+    "is_registered_band_seed",
     "is_reserved_seed",
     "seat_zero_identity",
 ]
@@ -64,6 +74,33 @@ MODULUS = 1 << 64
 
 LIVE_SEED_RANGE = range(7001, 7100)
 """实机带：``7001–7099``（spec §5.2 / §5.6）；右开区间的写法让边界不必再写 ``+1``。"""
+
+REGISTERED_SEED_BANDS: dict[str, range] = {
+    "趋势带 104..231": range(104, 232),
+    "趋势带 1000..1511": range(1000, 1512),
+    "趋势带 2000..2319": range(2000, 2320),
+    "趋势带 3000..3211": range(3000, 3212),
+    "趋势带 4000..4127": range(4000, 4128),
+    "趋势带 5000..5127": range(5000, 5128),
+    "实机带 7001..7099": LIVE_SEED_RANGE,
+    "PvE 基准种子 6101..6106": range(6101, 6107),
+    "PvE 批测带 9000..9031": range(9000, 9032),
+    "斗地主批测带 9100..9131": range(9100, 9132),
+}
+"""已登记的种子带（`docs/agents/ai-versions.md` §3 的镜像）。
+
+Q 尺子命名批派生时**主动跳过**它们（ai-qeval 票 02 / spec §2.3）；断言在
+`tests/test_doudizhu_shared.py`。这条镜像与台账同步由那条测试核（与既有
+`test_doudizhu.py` / `test_all_ai_games.py` 的硬编码区间逐条对齐）。
+"""
+
+QEVAL_BATCHES: dict[str, int] = {
+    "qeval-train-1": 500,
+    "qeval-dev-1": 128,
+    "qeval-gold-1": 25,
+    "qeval-sealed-1": 768,
+}
+"""Q 尺子命名批：名字 → 副数（spec §2.3 / §8.1；副数写死，CLI 不暴露）。"""
 
 _QUOTA_ROSTER = roster_for(DEFAULT_PLAYERS)
 """5 人身份配比的**唯一真源**（``sgs.data.identities.roster_for``）：本模块不重抄 1:1:2:1。"""
@@ -101,6 +138,28 @@ class SeedBatch:
         if self.batch is not None:
             payload["batch"] = self.batch
         return payload
+
+
+@dataclass(frozen=True)
+class NamedBatch:
+    """Q 尺子命名批（ai-qeval 票 02 / spec §2.3）：名字、副数、种子、摘要。
+
+    斗地主 3 人批**没有**身份配比（四身份配额只属于 5 人身份局），故不带 ``allocation``。
+    """
+
+    name: str
+    deals: int
+    seeds: tuple[int, ...]
+    sha256: str
+
+    def to_dict(self) -> dict[str, object]:
+        """批本身的登记面（种类 / 名字 / 副数 / 摘要；逐种子不进报告）。"""
+        return {
+            "kind": "named",
+            "name": self.name,
+            "deals": self.deals,
+            "sha256": self.sha256,
+        }
 
 
 def _check_deals(deals: int) -> None:
@@ -214,3 +273,46 @@ def derive_sealed_batch(name: str, deals: int) -> SeedBatch:
         sha256=_seed_digest(seeds),
         batch=name.strip(),
     )
+
+
+def is_registered_band_seed(seed: int) -> bool:
+    """该种子是否落进**任一已登记种子带**（:data:`REGISTERED_SEED_BANDS`）。"""
+    return any(seed in band for band in REGISTERED_SEED_BANDS.values())
+
+
+def _draw_named(name: str, deals: int) -> tuple[int, ...]:
+    """命名批的 LCG 抽种：下界 / 批内间距 / 已登记种子带全过才收下（无身份配额）。"""
+    state = int.from_bytes(
+        hashlib.sha256(f"named:{name}".encode("utf-8")).digest()[:16], "big"
+    )
+    selected: list[int] = []
+    while len(selected) < deals:
+        state = (state * LCG_MULTIPLIER + LCG_INCREMENT) % MODULUS
+        if state < MIN_SEED:
+            continue
+        if any(abs(state - chosen) < MIN_GAP for chosen in selected):
+            continue
+        if is_registered_band_seed(state):
+            continue
+        selected.append(state)
+    return tuple(sorted(selected))
+
+
+def derive_qeval_batch(name: str) -> NamedBatch:
+    """Q 尺子命名批（ai-qeval 票 02 / spec §2.3）：名字派生、副数写死、可复现。
+
+    ``name`` 必须是 :data:`QEVAL_BATCHES` 里登记的名字（未知名字 fail-closed，不按
+    "随便给个名字"派生）；同一名字恒得同一批。种子 = sha256(``"named:<name>"``) 经
+    §2.7 的同一套 LCG 抽出，跳过已登记种子带（含实机 / 趋势 / PvE / 斗地主批测带），
+    所以这批不会与既有判决批口径混用。
+    """
+    if not isinstance(name, str) or name not in QEVAL_BATCHES:
+        known = "、".join(QEVAL_BATCHES)
+        raise AiEvalSpecError(
+            f"未知的 Q 尺子命名批：{name!r}（已登记：{known}；"
+            "新名字要先写进 QEVAL_BATCHES 与 docs/agents/ai-qeval.md）"
+        )
+    deals = QEVAL_BATCHES[name]
+    _check_deals(deals)
+    seeds = _draw_named(name, deals)
+    return NamedBatch(name=name, deals=deals, seeds=seeds, sha256=_seed_digest(seeds))

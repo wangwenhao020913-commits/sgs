@@ -125,6 +125,7 @@ PYTHONPATH=tools .venv/bin/python -m ai_eval curve --deals 128 --out runs/curve-
 | 封印批 | 名字派生（`sealed-1`…），1024 副写死 | `seal`；只出聚合、用一次退役 |
 | PvE 批测带 | `9000..9031`（32 局） | 剧本模式（PvE）的**机械判据**专用：跑完 ∧ 终局与 `solve_pve_outcome` 一致 ∧ 零非法应答 ∧ 可回放；**不判 verdict、不打胜率**。入口 = `run_games(mode="pve")`（`tools/sgs_batch`），断言在 `tests/test_all_ai_games.py`（`PVE_SEEDS` 与 `test_the_pve_seed_band_*`）；判决 / 趋势 / 实机派生批**主动跳过**这条带 |
 | 斗地主批测带 | `9100..9131`（32 局） | 斗地主变体（`PveConfig.variant == "doudizhu"`）的**机械判据**专用：跑完 ∧ 终局与 `solve_doudizhu_outcome` 一致 ∧ 零非法应答 ∧ 可回放；**不判 verdict、不打胜率**。入口 = `tests/test_doudizhu.py` 的 `_doudizhu_seed_config` + `Engine.new_game`，断言在 `tests/test_doudizhu.py`（`DOUDIZHU_SEEDS`、`test_the_doudizhu_seed_batch_is_thirty_two_seeds_that_miss_the_registered_bands`、`test_the_doudizhu_batch_configs_carry_the_spec_shape`、`test_the_doudizhu_heuristic_batch_finishes_consistently_and_replays`）；判决 / 趋势 / 实机派生批**主动跳过**这条带 |
+| Q 尺子命名批 | 名字派生（`named:<name>`）：`qeval-train-1` 500 / `qeval-dev-1` 128 / `qeval-gold-1` 25 / `qeval-sealed-1` 768 | 斗地主单步决策质量（Q 尺子，`ai-qeval` spec §2.3）的采集 / 校准 / 金标 / sealed 考卷；派生规则在 `tools/ai_eval/seeds.py`（`derive_qeval_batch`，派生时**主动跳过**本表已登记的全部种子带），名字与种子批 sha256 登记在 `docs/agents/ai-qeval.md` §1，断言在 `tests/test_doudizhu_shared.py`；`qeval-sealed-1` **一次用后退役**、不参与拟合 / 调参 |
 
 判决批由 `sha256(candidate_commit)` 经 §2.7 的 LCG 派生，再按座位 0 的身份凑 **1:1:2:1**
 （最大余数法：768 副 ⇒ 154 / 154 / 307 / 153）。派生规则在
