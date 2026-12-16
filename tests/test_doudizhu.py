@@ -30,14 +30,36 @@ from sgs.data import (
     PveVictory,
     PveVictoryKind,
     RuleConfig,
+    load_content_pack,
     validate_rule_config,
 )
 from sgs.engine import (
+    Engine,
     Header,
     Victory,
     record_json,
     solve_doudizhu_outcome,
     solve_pve_outcome,
+)
+from sgs.state import (
+    FrameKind,
+    MoveReason,
+    Pass,
+    QueryKind,
+    SelectOption,
+    Zone,
+    ZoneRef,
+)
+from sgs.timing import Timing
+
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    declare_death,
+    deck_excluding,
+    run_queries,
 )
 
 ALLY = Identity.ALLY
@@ -457,3 +479,339 @@ def test_the_pve_mode_row_notes_the_doudizhu_fork_in_all_four_cells():
         if "含 `doudizhu` 变体分叉" not in cells[slot].reason
     ]
     assert not missing, f"四格理由都该补「含 `doudizhu` 变体分叉」：缺 {missing}"
+
+
+# ---------------------------------------------------------------------------
+# 6) 农民阵亡奖励（spec §1.4 / §2.4 / Q8 / Q14 / 验收 A7）
+#
+# 落点 = ``Engine.from_state`` 的人为局面 + ``declare_death``（受控死亡入口）+ 记录流：
+# 农民阵亡 ⇒ 存活的农民各问一次「摸 2 张牌 / 回复 1 点体力 / 放弃」（``optional=True``）；
+# 地主阵亡 ⇒ 不问；无存活农民 ⇒ 不问；同批地主也死 ⇒ 仍问（终局宣布在批次收口之后）。
+# ---------------------------------------------------------------------------
+
+PACK = load_content_pack(deck_profile="basic_53")
+"""本段的构造局面显式选 53 张档（与 ``tests/test_death.py`` 同一回归网口径）。"""
+
+OPTION_DRAW = "doudizhu:draw"
+OPTION_RECOVER = "doudizhu:recover"
+REWARD_SKILL = "doudizhu:reward"
+
+
+def _doudizhu_engine(*, hp=(4, 4, 4), identities=(ALLY, ALLY, ENEMY), principal=0, turn_seat=0):
+    """三座斗地主局面：缺省农民（友）座位 0 / 1、地主（敌）座位 2，无手牌、牌堆满编。"""
+    seats = [
+        SeatSpec(hp=hp[seat], hp_max=4, identity=identity)
+        for seat, identity in enumerate(identities)
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK),
+        turn_seat=turn_seat,
+        rule_config=_doudizhu_config(
+            identities=[identity.value for identity in identities],
+            principal=principal,
+        ),
+    )
+    return Engine.from_state(state, seed=1)
+
+
+class _RewardPlayer:
+    """脚本参与者：选项询问按 ``choice`` 作答，其余一律最小合法应答。"""
+
+    def __init__(self, choice: str | None = None) -> None:
+        self.choice = choice
+
+    def respond(self, query):
+        if self.choice is not None and query.kind == QueryKind.SELECT_OPTION:
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and action.choice == self.choice:
+                    return action
+            raise AssertionError(f"本问没有候选 {self.choice!r}：{list(query.legal_actions)!r}")
+        return PassPlayer().respond(query)
+
+
+def _players(choice: str | None = None) -> list:
+    return [_RewardPlayer(choice), PassPlayer(), PassPlayer()]
+
+
+def _death_pops(engine) -> list:
+    return [
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "pop"
+        and record.frame_kind is FrameKind.DEATH
+    ]
+
+
+def _death_frame(engine):
+    return next(
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.DEATH
+    )
+
+
+def _option_queries(engine) -> list:
+    return [
+        record.query
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == QueryKind.SELECT_OPTION
+    ]
+
+
+def _run_to_deaths(engine, players, count: int = 1):
+    run_queries(engine, players, lambda e: len(_death_pops(e)) >= count)
+    return engine
+
+
+def test_a_peasant_death_offers_the_surviving_peasant_two_cards_or_one_hp():
+    """农民阵亡触发：存活农民收到一次可放弃的 2 选 1；选「摸 2 张」走 ``draw_for_hand``。"""
+    engine = _doudizhu_engine(hp=(3, 1, 4))
+    declare_death(engine, 1)  # 座位 1 = 农民（友）
+    _run_to_deaths(engine, _players(OPTION_DRAW), 1)
+
+    queries = _option_queries(engine)
+    assert len(queries) == 1, "一次农民阵亡只问一次（挂起 → 应答 → 续跑不重问）"
+    query = queries[0]
+    assert query.actor == 0, "问的是存活的那名农民（座位 1 已阵亡）"
+    assert query.skill_id == REWARD_SKILL
+    assert query.options == (OPTION_DRAW, OPTION_RECOVER)
+    assert query.option_texts == {OPTION_DRAW: "摸 2 张牌", OPTION_RECOVER: "回复 1 点体力"}
+    assert any(isinstance(action, Pass) for action in query.legal_actions), "可放弃"
+    assert query.timing is Timing.DEATH_ON
+
+    death = _death_frame(engine)
+    draws = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.frame_id == death.frame_id
+        and record.reason is MoveReason.DRAW
+    ]
+    assert len(draws) == 1, "摸 2 张走 draw_for_hand（死亡帧里一条 card_move）"
+    assert (draws[0].from_zone, draws[0].to_zone, draws[0].owner) == (
+        ZoneRef(Zone.DECK),
+        ZoneRef(Zone.HAND, 0),
+        0,
+    )
+    assert len(draws[0].cards) == 2
+    assert len(engine.state.player(0).hand) == 2, "摸牌真的落地"
+
+
+def test_the_reward_asks_the_alive_peasant_whichever_seat_it_is():
+    """应答者区间：存活农民在哪一席就问哪一席（不写死座位 0），地主在座位 0 也照问。"""
+    engine = _doudizhu_engine(
+        hp=(4, 3, 1), identities=(ENEMY, ALLY, ALLY), principal=1, turn_seat=1
+    )
+    declare_death(engine, 2)  # 座位 2 = 农民
+    players = [PassPlayer(), _RewardPlayer(OPTION_DRAW), PassPlayer()]
+    _run_to_deaths(engine, players, 1)
+
+    queries = _option_queries(engine)
+    assert [query.actor for query in queries] == [1], "存活农民在座位 1 ⇒ 问座位 1"
+    assert len(engine.state.player(1).hand) == 2, "摸到的牌进的是被问的那名农民"
+    assert len(engine.state.player(0).hand) == 0, "地主没被问、也没摸牌"
+
+
+def test_the_landlord_dying_does_not_trigger_the_peasant_reward():
+    """触发只看死者身份：地主（敌）阵亡 ⇒ 存活农民不被问（同段分支零动作）。"""
+    engine = _doudizhu_engine(hp=(4, 4, 1))
+    declare_death(engine, 2)  # 座位 2 = 地主
+    _run_to_deaths(engine, _players(), 1)
+
+    assert _option_queries(engine) == [], "地主阵亡不发农民奖励"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DRAW
+    ], "也没有白摸牌"
+    tail = engine.records[-1]
+    assert engine.finished
+    assert tail.kind == "game_end"
+    assert (tail.side, tail.winners, tail.reason) == ("ally", (0, 1), "landlord_dead")
+
+
+def test_a_full_hp_peasant_is_not_offered_the_recover_option():
+    """满体力时「回复 1 点体力」**不提供**（候选与选项表里都没有它）。"""
+    engine = _doudizhu_engine(hp=(4, 1, 4))  # 存活农民 0 满体力
+    declare_death(engine, 1)
+    _run_to_deaths(engine, _players(OPTION_DRAW), 1)
+
+    queries = _option_queries(engine)
+    assert len(queries) == 1
+    query = queries[0]
+    assert query.options == (OPTION_DRAW,), "满体力 ⇒ 只剩「摸 2 张牌」"
+    assert OPTION_RECOVER not in query.options
+    assert query.option_texts == {OPTION_DRAW: "摸 2 张牌"}
+    assert [
+        action.choice
+        for action in query.legal_actions
+        if isinstance(action, SelectOption)
+    ] == [OPTION_DRAW]
+
+
+def test_the_peasant_may_pass_the_reward():
+    """可放弃：答 ``Pass`` ⇒ 不摸牌、不回复（两档都还在的受伤农民面前放弃）。"""
+    engine = _doudizhu_engine(hp=(3, 1, 4))
+    declare_death(engine, 1)
+    _run_to_deaths(engine, _players(), 1)  # PassPlayer 对选项问句取 Pass
+
+    queries = _option_queries(engine)
+    assert len(queries) == 1
+    assert any(isinstance(action, Pass) for action in queries[0].legal_actions), "放弃是合法候选"
+    assert engine.state.player(0).hand == [], "放弃 ⇒ 不摸牌"
+    assert engine.state.player(0).hp == 3, "放弃 ⇒ 不回复"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.RECOVER_VALUE
+    ], "放弃不压 RECOVER 帧"
+    assert not engine.finished, "地主与另一名农民都活着 ⇒ 对局继续"
+
+
+def test_the_peasant_may_recover_one_hp_instead_of_drawing():
+    """选「回复 1 点体力」：回复压 ``RECOVER`` 帧、在 ``DEATH_AFTER`` 之前结算、不摸牌。"""
+    engine = _doudizhu_engine(hp=(3, 1, 4))
+    declare_death(engine, 1)
+    _run_to_deaths(engine, _players(OPTION_RECOVER), 1)
+
+    queries = _option_queries(engine)
+    assert len(queries) == 1
+    assert engine.state.player(0).hp == 4, "回复 1 点体力真的落地"
+    assert engine.state.player(0).hand == [], "选回复 ⇒ 不摸牌"
+    assert not [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DRAW
+    ]
+    recover = [
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.RECOVER
+    ]
+    assert len(recover) == 1, "回复压 RECOVER 帧"
+    death = _death_frame(engine)
+    death_after = next(
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.frame_id == death.frame_id
+        and record.timing is Timing.DEATH_AFTER
+    )
+    recover_value = next(
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.RECOVER_VALUE
+    )
+    assert recover_value.seq < death_after.seq, "回复子帧先于死亡段的 DEATH_AFTER 结算"
+
+
+def test_no_reward_is_offered_when_no_peasant_is_alive():
+    """无存活农民 ⇒ 不问（同批两名农民都阵亡，地主存活）。"""
+    engine = _doudizhu_engine(hp=(1, 1, 4))
+    declare_death(engine, 0)
+    declare_death(engine, 1)  # 同批两名农民都阵亡
+    _run_to_deaths(engine, _players(), 2)
+
+    assert _option_queries(engine) == [], "没有存活农民 ⇒ 一条询问都不发"
+    tail = engine.records[-1]
+    assert engine.finished
+    assert (tail.side, tail.winners, tail.reason) == ("enemy", (2,), "peasants_dead")
+
+
+def test_the_reward_question_sits_between_death_on_and_death_after():
+    """时机：询问与摸牌都落在 ``death_settle_cards`` —— ``DEATH_ON`` 之后、``DEATH_AFTER`` 之前。"""
+    engine = _doudizhu_engine(hp=(3, 1, 4))
+    declare_death(engine, 1)
+    _run_to_deaths(engine, _players(OPTION_DRAW), 1)
+
+    death = _death_frame(engine)
+    timings = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.frame_id == death.frame_id
+    ]
+    on_seq = next(record.seq for record in timings if record.timing is Timing.DEATH_ON)
+    after_seq = next(
+        record.seq for record in timings if record.timing is Timing.DEATH_AFTER
+    )
+    query = next(
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == QueryKind.SELECT_OPTION
+    )
+    draw = next(
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DRAW
+    )
+    assert on_seq < query.seq < draw.seq < after_seq, (
+        "奖励在 death_settle_cards 的非 dispatch 步里结算（DEATH_ON 之后 / DEATH_AFTER 之前）"
+    )
+    assert [record.timing for record in timings] == [
+        Timing.DEATH_BEFORE_START,
+        Timing.DEATH_REVEAL_IDENTITY_AFTER,
+        Timing.DEATH_ON,
+        Timing.DEATH_AFTER,
+    ], "PVE 用的 DEATH_STEPS 段序不变（没有为奖励加一段 dispatch）"
+
+
+def test_the_reward_still_fires_when_the_landlord_dies_in_the_same_batch():
+    """同批里地主也阵亡、终局已定 ⇒ 只要还有存活农民照样发；宣布在批次收口（询问之后）。"""
+    engine = _doudizhu_engine(hp=(3, 1, 1))
+    declare_death(engine, 1)  # 农民（外层：后结算）
+    declare_death(engine, 2)  # 地主（内层：先结算）⇒ 两次死亡同批
+    _run_to_deaths(engine, _players(OPTION_DRAW), 2)
+
+    queries = _option_queries(engine)
+    assert len(queries) == 1, "终局已定也照发农民奖励"
+    assert queries[0].actor == 0, "问的是当时仍存活的农民"
+    query_record = next(
+        record
+        for record in engine.records
+        if record.kind == "query" and record.query.kind == QueryKind.SELECT_OPTION
+    )
+    tail = engine.records[-1]
+    assert engine.finished
+    assert tail.kind == "game_end"
+    assert (tail.side, tail.winners, tail.reason) == ("ally", (0, 1), "landlord_dead")
+    assert query_record.seq < tail.seq, "终局宣布在死亡批次收口（奖励询问之后）"
+    assert len(engine.state.player(0).hand) == 2, "同批终局已定时奖励照常兑现"
+
+
+def test_a_peasant_may_recover_after_the_landlord_died_in_the_same_batch():
+    """同批终局已定也要把奖励**兑现完**：回复压 ``RECOVER`` 帧不被压栈守卫拒。"""
+    engine = _doudizhu_engine(hp=(3, 1, 1))
+    declare_death(engine, 1)
+    declare_death(engine, 2)  # 地主同批阵亡 ⇒ 检测点已置终局
+    _run_to_deaths(engine, _players(OPTION_RECOVER), 2)
+
+    queries = _option_queries(engine)
+    assert len(queries) == 1
+    assert OPTION_RECOVER in queries[0].options, "受伤的存活农民仍可选回复"
+    assert engine.state.player(0).hp == 4, "回复 1 点真的落地"
+    assert len(
+        [
+            record
+            for record in engine.records
+            if record.kind == "frame"
+            and record.op == "push"
+            and record.frame_kind is FrameKind.RECOVER
+        ]
+    ) == 1, "回复压 RECOVER 帧（终局已定也照压）"
+    tail = engine.records[-1]
+    assert engine.finished
+    assert (tail.side, tail.winners, tail.reason) == ("ally", (0, 1), "landlord_dead")

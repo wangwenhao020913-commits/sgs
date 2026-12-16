@@ -9104,3 +9104,24 @@ def test_sizi_ai_does_not_empty_a_full_pool():
     from sgs.skills import sizi_window
 
     assert sizi_window(state, 0) == (3, False), "X=3 不大于体力 4 ⇒ 没有额外分支"
+
+
+# ---------------------------------------------------------------------------
+# doudizhu 票 05：农民阵亡奖励的两个选项 id（引擎派发的模式规则，不是技能）
+#
+# 选项 id 是稳定键（`doudizhu:draw` / `doudizhu:recover`），文案随询问负载。不登记 ⇒
+# `_score_select_option` 按 `action.choice` 查到 0 分、与「放弃」打平（ai-adaptation §1.2
+# 已知坑一）。两项都是无代价的净收益 ⇒ 都压过 0；口径沿同文的【自立】/【志继】：
+# 回复 1 点体力比摸 2 张牌稀缺。读点一个没加（既有的 `_OPTION_VALUES` 打分路）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_doudizhu_peasant_reward_options_are_registered_and_scored():
+    values = heuristic_scoring._OPTION_VALUES
+
+    assert values["doudizhu:draw"] > 0.0, (
+        "不登记 / 0 分 ⇒ 与「放弃」打平、AI 随机跳过奖励"
+    )
+    assert values["doudizhu:recover"] > values["doudizhu:draw"], (
+        "回复 1 点体力（残局硬通货）比摸 2 张牌稀缺——与【自立】/【志继】同一条口径"
+    )

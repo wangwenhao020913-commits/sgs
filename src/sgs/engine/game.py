@@ -513,6 +513,34 @@ _LORD_PENALTY_MOVED = "lord_penalty_moved"
 （卡组不变、牌已在弃牌堆），故那一组只需把游标推进一格。
 """
 
+_DOUDIZHU_REWARD_DONE = "doudizhu_reward_done"
+"""死亡帧私有槽名：斗地主农民阵亡奖励**已经作答并落地**的座位（doudizhu 票 05 的续跑游标）。
+
+奖励与身份奖惩同住 ``apply_death_rewards``（``death_settle_cards`` 的非 dispatch 步），
+而这一步**会挂起**：选项询问等应答、``draw_for_hand`` 的「获得牌后」钩子、回复的
+``RECOVER`` 子帧都可能让本步返回 ``"stay"`` 后整步重入。游标记"这个座位的奖励已经决定并
+兑现过"，故续跑不会**再问一次**（询问本身也由 :meth:`Engine.ask_option` 的帧内缓存兜住）、
+也不会**再摸一次牌 / 再压一张 ``RECOVER``**（`CODING_STANDARDS.md` §3 / §3.1 的帧私有键
+纪律）。按座位记而不是一个布尔位：3 人下最多 1 名存活农民，但「依次各问一次」的循环形状
+要能泛化到更多农民。
+"""
+
+_DOUDIZHU_REWARD_SKILL_ID = "doudizhu:reward"
+"""农民阵亡奖励的询问名（``SELECT_OPTION`` 的 ``skill_id``；不是技能 id、不进技能目录）。"""
+
+_DOUDIZHU_REWARD_DRAW = "doudizhu:draw"
+_DOUDIZHU_REWARD_RECOVER = "doudizhu:recover"
+"""两个**稳定选项 id**（doudizhu 票 05 / spec §2.4）：文案随询问负载的 ``option_texts`` 走
+（「摸 2 张牌」/「回复 1 点体力」），AI 在 :data:`sgs.agents.heuristic._OPTION_VALUES` 按 id
+登记。满体力时不提供 ``recover`` 档。"""
+
+_DOUDIZHU_REWARD_TEXTS: dict[str, str] = {
+    _DOUDIZHU_REWARD_DRAW: "摸 2 张牌",
+    _DOUDIZHU_REWARD_RECOVER: "回复 1 点体力",
+}
+"""选项 id 的显示文本（随查询负载下发；界面不查任何数据表）。"""
+
+
 _MOVE_ZONE_BATCHES = "move_zone_batches"
 """帧私有槽名：**跨来源区**的一批牌按区分的组 + 游标（2026-12-08 retro 票 03）。
 
@@ -2859,12 +2887,27 @@ class Engine:
 
     # -- 结算栈 -------------------------------------------------------------
 
-    def push_frame(self, kind: FrameKind, data: dict[str, Any], *, timing: Timing) -> Frame:
+    def push_frame(
+        self,
+        kind: FrameKind,
+        data: dict[str, Any],
+        *,
+        timing: Timing,
+        allow_after_outcome: bool = False,
+    ) -> Frame:
         """压入一个子帧；``return_to`` 命名式记录"从哪回来"（父帧 kind + 时机 id）。
 
         胜负检测点之后**拒绝插入任何新结算**（票 13 §3 / 票 04 §5 的压栈守卫），
         **只放行 DEATH 帧**（票 14 §3）：同批的第二次死亡必须能进入，才谈得上"批次末宣布"。
         M1 无技能，实战天然不发生，守卫仍在，使"检测点之后不再开新结算"是结构事实。
+
+        ``allow_after_outcome``（doudizhu 票 05 / spec §1.4 / Q8）是**唯一一条窄例外**：
+        同批里地主也阵亡时检测点已置终局，但农民阵亡奖励仍要**兑现完**——「回复 1 点体力」
+        压的 ``RECOVER`` 子帧是死亡结算内的规则动作，不是"新开一场结算"。故它只放行
+        **RECOVER 帧**，且必须由调用方显式声明；其余帧、其余调用方照旧被拒（既有负例
+        ``tests/test_death.py::test_push_frame_is_refused_once_the_verdict_is_decided``
+        仍成立）。终局宣布仍在批次收口（:meth:`_close_death_batch`），记录流里这条
+        ``RECOVER`` 因此排在 ``DEATH_AFTER`` 之前、``game_end`` 之前。
 
         压栈同时压一层**起因**（ai-view 票 04）：``SKILL`` 帧自带新起因，其余帧继承当前
         起因。子帧因此与"压它的那条技能效果"同归一人——包括钩子压出、钩子作用域退出之后
@@ -2876,7 +2919,8 @@ class Engine:
         （无死亡奖惩、无归因）；`DAMAGE` 帧的其余字段（渠道 / 属性 / 数值）一字不动。
         """
         if self.pending_outcome is not None and kind is not FrameKind.DEATH:
-            raise RuntimeError("胜负已判定：拒绝插入新结算（票 13 §3 / 票 04 §5）")
+            if not (allow_after_outcome and kind is FrameKind.RECOVER):
+                raise RuntimeError("胜负已判定：拒绝插入新结算（票 13 §3 / 票 04 §5）")
         if kind is FrameKind.DAMAGE:
             source = data.get("source")
             if source is not None and not self.state.player(int(source)).alive:
@@ -3112,11 +3156,27 @@ class Engine:
         杀反贼 ⇒ killer 摸 3 张；主公杀忠臣 ⇒ **主公**弃置自己的手牌 / 装备区 / 判定区
         （一手 `flow_death.txt`「所有牌」，登记 `R:323` 偏差）。
 
+        **斗地主变体分叉**（doudizhu 票 05 / spec §1.4 / §2.4 / Q8 / Q14）：``variant ==
+        "doudizhu"`` 时换一条规则——死者是农民（``ALLY``）⇒ 存活的农民各问一次「摸 2 张牌 /
+        回复 1 点体力 / 放弃」。它**同住这一段**（死亡结算内、``DEATH_ON`` 之后、
+        ``DEATH_AFTER`` 之前）、**是引擎派发的模式规则而不是技能**（不进技能清单、
+        ``DEATH_STEPS`` 不动）。无来源伤害 / 无 killer 照发（触发条件只看"农民阵亡"）；
+        地主（``ENEMY``）阵亡不问；无存活农民不问；**同批里地主也阵亡、终局已定**时仍问
+        （终局宣布在批次收口，见 :meth:`_close_death_batch`）。
+
         **返回值透传"失去牌后"的挂起**（票 33）：主公的弃置是**存活角色**的规则动作，
         走移动入口派发 ``MOVE_AFTER``，钩子提问时本方法返回 ``"stay"``，由调用方
         （``steps.death_settle_cards``）原样透传——吞掉它会让引擎带着待答询问继续搬牌。
+        斗地主农民奖励的询问 / 摸牌 / 回复子帧同样可能挂起，返回值照同一口径透传。
         """
-        if self.state.rule_config.mode is not Mode.IDENTITY:
+        config = self.state.rule_config
+        if (
+            config.mode is Mode.PVE
+            and config.pve is not None
+            and config.pve.variant == "doudizhu"
+        ):
+            return self._doudizhu_peasant_reward(frame)
+        if config.mode is not Mode.IDENTITY:
             return None
         killer = frame.data.get("killer")
         if killer is None or not self.state.player(killer).alive:
@@ -3127,6 +3187,80 @@ class Engine:
             return self._reward_killer_draws(frame, killer)
         if dead_identity is Identity.LOYALIST and self.state.player(killer).identity is Identity.LORD:
             return self._lord_discards_everything(frame, killer)
+        return None
+
+    def _doudizhu_peasant_reward(self, frame: Frame) -> Control:
+        """斗地主变体的农民阵亡奖励（doudizhu 票 05 / spec §1.4 / §2.4 / Q8）。
+
+        - **触发**：死者身份是 ``ALLY``（农民）且配置 ``variant == "doudizhu"``；地主
+          （``ENEMY``）阵亡 ⇒ 零动作。**不读 ``killer``**（无来源伤害 / 自杀也照发）。
+        - **对象 / 顺序**：当前存活的 ``ALLY`` 座位，按**应答者区间**顺序（从当前回合角色起
+          逆时针，:func:`~sgs.state.seating.seats_from`）；3 人斗地主下最多 1 名。
+        - **询问**：每人一次 :meth:`Engine.ask_option`（``optional=True`` ⇒ 候选里多一条
+          ``Pass`` = 「放弃」）。选项 id 用稳定键（:data:`_DOUDIZHU_REWARD_DRAW` /
+          :data:`_DOUDIZHU_REWARD_RECOVER`），文案随查询负载（``option_texts``）；**满体力时
+          不提供「回复 1 点体力」**。
+        - **效果**：摸 2 张走 :meth:`Engine.draw_for_hand`（正常摸牌）；回复压 ``RECOVER``
+          帧（``amount=1``）；放弃 ⇒ 零动作。
+        - **挂起续跑**：本方法与 :func:`~sgs.engine.steps.death_settle_cards` 是同一个可重入的
+          非 dispatch 步，故"已处理过的座位"落在帧私有 :data:`_DOUDIZHU_REWARD_DONE`（写在
+          询问之后、**落地之前**），重入不再摸牌 / 不再压帧；询问本身由
+          :meth:`Engine.ask_option` 的帧内缓存保证只问一次。压帧之后立刻 ``"stay"`` 让出
+          （`CODING_STANDARDS.md` §3.1）。
+
+        返回值三态与 :meth:`_reward_killer_draws` 同形：``"stay"`` = 挂起 / 子帧已排队；
+        ``None`` = 这段跑完。
+        """
+        dead = frame.data["target"]
+        if self.state.player(dead).identity is not Identity.ALLY:
+            return None
+        done = frame.data.setdefault(_DOUDIZHU_REWARD_DONE, [])
+        ring = seats_from(self.state, self.state.turn_seat, len(self.state.players))
+        for seat in ring:
+            if seat in done:
+                continue
+            player = self.state.player(seat)
+            if player.identity is not Identity.ALLY or not player.alive:
+                continue
+            options = [_DOUDIZHU_REWARD_DRAW]
+            if player.hp < player.hp_max:
+                options.append(_DOUDIZHU_REWARD_RECOVER)
+            answer = self.ask_option(
+                frame,
+                seat,
+                Timing.DEATH_ON,
+                skill_id=_DOUDIZHU_REWARD_SKILL_ID,
+                options=tuple(options),
+                optional=True,
+                option_texts={
+                    option: _DOUDIZHU_REWARD_TEXTS[option] for option in options
+                },
+            )
+            if self.suspended(answer):
+                return "stay"
+            done.append(seat)
+            if self.cancelled(answer) or isinstance(answer, Pass):
+                continue
+            if answer.choice == _DOUDIZHU_REWARD_RECOVER:
+                self.push_frame(
+                    FrameKind.RECOVER,
+                    {
+                        "source": None,
+                        "targets": (seat,),
+                        "card": None,
+                        "use_timing": frame.data.get("use_timing"),
+                        "amount": 1,
+                    },
+                    timing=Timing.RECOVER_VALUE,
+                    # 同批地主也阵亡 ⇒ 检测点已置终局；奖励仍要兑现完（spec §1.4 / Q8）。
+                    allow_after_outcome=True,
+                )
+                return "stay"
+            control = self.draw_for_hand(frame, seat, 2)
+            if control == "stay":
+                return "stay"
+            if control is False:
+                return None
         return None
 
     def _lord_discards_everything(self, frame: Frame, lord: int) -> Control:
