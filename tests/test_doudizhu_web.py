@@ -1006,11 +1006,12 @@ def test_a_point_pick_can_be_swapped_for_another_candidate_at_submit() -> None:
 def test_the_landlord_sees_the_two_mode_skills_in_his_skill_list_and_detail() -> None:
     """§1.3「在地主的技能清单 / 详情里出现」：地主两条模式技能在两个清单里都在，农民没有。
 
-    走生产路径：提交拍建局 →
+    走**真实生产路径**：提交拍建局 → `registry.view(...)` 的整份载荷（HTTP 层发的就是它）：
 
-    - 技能清单（按钮区）= `build_skills(session, seat)`；
-    - 详情清单 = `seat_skill_display(session, seat)`（也就是 `visible_snapshot` 下发的
-      `players[].skills`——详情模态读的就是这一格）。
+    - 技能清单（按钮区）= `build_skills(session, seat)`（载荷顶层 `skills` 是查看者那一位）；
+    - 详情清单 = `seat_skill_display(session, seat)`——`payload["snapshot"]["players"][seat]["skills"]`
+      就是它（详情模态读的就是这一格；这一格正是评审修复 1 往 `seat_skill_display` 补的
+      `GLOBAL` 实例）。
 
     地主席两条都在（`mode.doudizhu.feiyang` / `mode.doudizhu.bahu`），短名走
     `descriptions.json:skill_names` 的 飞扬 / 跋扈，描述是 `display_skill_description`
@@ -1024,8 +1025,15 @@ def test_the_landlord_sees_the_two_mode_skills_in_his_skill_list_and_detail() ->
     assert landlord == 2
     session = registry.create(_submit_body(request, draft, draft["candidates"][0]))
 
-    snapshot = visible_snapshot(session)
-    detail_by_seat = [player["skills"] for player in snapshot["players"]]
+    payload = registry.view(session, after=-1, logs_after=0)
+    detail_by_seat = [player["skills"] for player in payload["snapshot"]["players"]]
+    assert detail_by_seat == [
+        seat_skill_display(session, seat) for seat in range(3)
+    ], "载荷里的详情技能就是 seat_skill_display（详情模态读这一格）"
+    viewer_skills = payload["skills"]
+    assert viewer_skills == build_skills(session, request["human_seat"]), (
+        "载荷顶层 skills = 查看者（人类座位）的按钮区清单"
+    )
     expected = {
         "mode.doudizhu.feiyang": "飞扬",
         "mode.doudizhu.bahu": "跋扈",
@@ -1038,7 +1046,7 @@ def test_the_landlord_sees_the_two_mode_skills_in_his_skill_list_and_detail() ->
         lists = (
             ("技能清单", build_skills(session, seat)),
             ("详情清单", seat_skill_display(session, seat)),
-            ("快照详情", detail_by_seat[seat]),
+            ("载荷详情", detail_by_seat[seat]),
         )
         for label, entries in lists:
             found = {entry["skill_id"]: entry for entry in entries}
@@ -1064,4 +1072,6 @@ def test_the_landlord_sees_the_two_mode_skills_in_his_skill_list_and_detail() ->
             assert found["mode.doudizhu.bahu"]["carrier"] == "MODE"
             assert found["mode.doudizhu.feiyang"]["locked"] is False
             assert found["mode.doudizhu.bahu"]["locked"] is True
+    # 查看者是人类座位 0（这一粒种子的农民）：载荷顶层 skills 里同样没有地主的模式技能。
+    assert {entry["skill_id"] for entry in viewer_skills}.isdisjoint(expected)
 

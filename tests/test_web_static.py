@@ -17955,19 +17955,30 @@ def test_the_zhelie_ambient_yields_the_single_persistent_slot_to_a_later_realm(
 
 
 # ---------------------------------------------------------------------------
-# doudizhu 票 09：开局页 3 人 = 斗地主模式的 5 选 1（spec §3.2–3.3）
+# doudizhu 票 09：开局页 3 人 = 斗地主模式的 5 选 1（spec §3.2–3.3 + 用户验收 2026-12）
 #
 # 归属判据两段：
-#   1. 静态形状：5 选 1 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow`），候选卡只用
-#      `/api/heroes` 的展示面（`heroVersionById` / `fillPortraitBox` / `lobbySkillSegments`）；
+#   1. 静态形状：5 选 1 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow`）；候选卡只留
+#      立绘 + 最小元数据（`heroVersionById` / `lobbyPortraitBox`），技能全文住悬停宽浮层
+#      `doudizhuChoicePopup`（`.doudizhu-choice-pop`，`lobbySkillSegments`，`style.css` 的
+#      `:hover` 显隐、宽 340 dsu）；窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，
+#      读候选拍回包的 `identities` + `human_seat`；身份全员明置）；
 #   2. 真 `lobby.js` 探针（node:vm + 最小 DOM 垫片 + 假 `post`）：3 人开局先打候选拍、
 #      **不建局**；点一格才 `POST /api/sessions`（带 `chosen_hero` + 候选拍的种子）；
-#      取消只回开局页（零建局请求）。
+#      取消只回开局页（零建局请求）；卡面不铺技能描述、悬停浮层里才有全文。
 # ---------------------------------------------------------------------------
 
 
 def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
-    """5 选 1 的形状归属（spec §3.3）：面板窗 + 五格武将卡 + 取消，展示面复用 `/api/heroes`。"""
+    """5 选 1 的形状归属（spec §3.3 + 用户验收 2026-12）：面板窗 + 五格立绘卡 + 悬停宽详情。
+
+    - 面板窗走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow` 的现拼规格），不新造第二套模态；
+    - 候选卡只留立绘 + 最小元数据（**不铺技能描述**）；技能全文住悬停浮层 `doudizhuChoicePopup`
+      （`.doudizhu-choice-pop`，宽 340 dsu，`style.css` 的 `:hover` 显隐；右两张 `data-pop="left"`），
+      内容仍是 `/api/heroes` 的 `skills[]` 服务端分段（不新开数据通道）；
+    - 窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，读候选拍回包的 `identities` +
+      `human_seat`；身份全员明置，spec §1.1），不印座位号、不泄 `landlord_seat`。
+    """
     lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
     assert lobby_js.count("panelOpen(") == 1, (
         "5 选 1 不新造第二套模态：`panelOpen` 仍只有 `openLobbyWindow` 一个调用点"
@@ -17978,15 +17989,31 @@ def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
     assert "doudizhu-pick" in chooser or "DOUDIZHU_PICK_DIALOG" in chooser
     assert "取消" in chooser, "5 选 1 要有取消动作（回开局页，不建局）"
     assert "doudizhuChooserCard(" in chooser, "五格候选各造一张卡"
-    assert "landlord_seat" not in chooser and "地主座位" not in chooser, (
-        "评审修复 5：候选窗不提前泄露地主席位（身份开局才明置；spec §3.3 只列 5 个版本）"
+    assert "你的身份" in chooser, "候选窗要明示玩家自己的身份（用户验收：地主 / 农民）"
+    assert "doudizhuMyIdentityLabel(" in chooser, "身份标签从候选拍回包派生（不另猜）"
+    assert 'setAttribute("data-pop"' in chooser, "悬停浮层按格位选展开方向（右两张往左）"
+    assert "landlord_seat" not in chooser, "候选窗不印地主席位号（只报自己这一边）"
+
+    identity = _js_function(lobby_js, "doudizhuMyIdentityLabel")
+    assert '"enemy"' in identity and "地主" in identity, "敌（地主）→ 地主"
+    assert '"ally"' in identity and "农民" in identity, "友（农民）→ 农民"
+    assert "identities" in identity and "human_seat" in identity, (
+        "身份标签读候选拍回包的 `identities` + `human_seat`（全员明置，不是泄露）"
     )
 
     card = _js_function(lobby_js, "doudizhuChooserCard")
-    for needle in ("heroVersionById(", "lobbyPortraitBox(", "lobbySkillSegments("):
-        assert needle in card, f"候选卡复用 `/api/heroes` 的展示面：缺 `{needle}`"
+    for needle in ("heroVersionById(", "lobbyPortraitBox(", "doudizhuChoicePopup("):
+        assert needle in card, f"候选卡只留立绘 + 悬停详情，缺 `{needle}`"
     assert "data-hero-id" in card, "每格带 `data-hero-id`（版本 id）"
     assert "doudizhuChooseHero(" in card, "点一格 = 提交（没有第二步确认）"
+    assert "lobbySkillSegments(" not in card and '"sd"' not in card, (
+        "评审修复 4：候选卡本体不铺技能描述（技能全文只在悬停浮层里）"
+    )
+
+    popup = _js_function(lobby_js, "doudizhuChoicePopup")
+    for needle in ("doudizhu-choice-pop", "lobbySkillSegments(", "version.skills"):
+        assert needle in popup, f"悬停浮层要装 `/api/heroes` 的技能全文：缺 `{needle}`"
+
     portrait = _js_function(lobby_js, "lobbyPortraitBox")
     assert "fillPortraitBox(" in portrait, (
         "首页与 5 选 1 共用 lobby.js 唯一的 `fillPortraitBox` 调用点（「造图两处」清单不破）"
@@ -18014,6 +18041,16 @@ def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert ".doudizhu-choices" in css and ".doudizhu-choice" in css, (
         "五格候选的版式样式住 `style.css`（窗住在 `<main>` 之外，前缀不带 `.design-canvas`）"
+    )
+    assert ".doudizhu-pick-identity" in css, "身份那一行的样式要住 style.css"
+    assert ".doudizhu-choice-pop {" in css, "悬停宽详情的样式要住 style.css"
+    assert "width: calc(340 * var(--dsu))" in css, "悬停详情是宽版（340 dsu，不是术语小窗那档）"
+    assert ".doudizhu-choice:hover .doudizhu-choice-pop" in css, "悬停卡片才浮出详情"
+    assert '.doudizhu-choice[data-pop="left"] .doudizhu-choice-pop' in css, (
+        "右边两张的详情往左展开（不顶出窗的右缘）"
+    )
+    assert "display: none" in css.split(".doudizhu-choice-pop {", 1)[1].split("}", 1)[0], (
+        "悬停详情默认不画（display: none），:hover 那一档才 display: flex"
     )
 
 
@@ -18157,13 +18194,28 @@ const run = async () => {
   const body = panelSpec && panelSpec.body ? panelSpec.body[0] : null;
   const pickHintNode = walk(body).find((node) => node.id === "doudizhu-pick-hint");
   afterDraft.pickHint = pickHintNode ? textOf(pickHintNode) : "";
+  const pickIdentityNode = walk(body).find((node) => node.id === "doudizhu-pick-identity");
+  afterDraft.pickIdentity = pickIdentityNode ? textOf(pickIdentityNode) : "";
+  afterDraft.identityBySide = {
+    ally: context.doudizhuMyIdentityLabel({ human_seat: 0, identities: ["ally", "ally", "enemy"] }),
+    enemy: context.doudizhuMyIdentityLabel({ human_seat: 2, identities: ["ally", "ally", "enemy"] }),
+  };
   const cards = walk(body).filter((node) => node.attrs && node.attrs["data-hero-id"]);
-  const cardInfo = cards.map((node) => ({
-    id: node.attrs["data-hero-id"],
-    text: textOf(node),
-    portrait: (walk(node).find((child) => child.attrs && child.attrs["data-portrait"]) || { attrs: {} })
-      .attrs["data-portrait"] || "",
-  }));
+  const isPopup = (node) => String(node.className || "").split(/\s+/).includes("doudizhu-choice-pop");
+  const ownText = (node) => (node.children || [])
+    .filter((child) => !isPopup(child)).map(textOf).join("");
+  const cardInfo = cards.map((node) => {
+    const pop = (node.children || []).find(isPopup) || null;
+    return {
+      id: node.attrs["data-hero-id"],
+      popSide: node.attrs["data-pop"] || "",
+      ownText: ownText(node),
+      popClass: pop ? String(pop.className) : "",
+      popText: pop ? textOf(pop) : "",
+      portrait: (walk(node).find((child) => child.attrs && child.attrs["data-portrait"]) || { attrs: {} })
+        .attrs["data-portrait"] || "",
+    };
+  });
   const picked = cards[2] ? cards[2].attrs["data-hero-id"] : null;
   await cards[2].click();
   const afterPick = {
@@ -18229,7 +18281,10 @@ def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() ->
     - 候选拍的请求体 = 开局表单（`player_count=3`、空的 `seed`、`my_hero`、`banned_heroes`、
       牌堆档位）；回包里的种子要回填进提交拍（两拍同一粒种子）；
     - 面板窗的正文里 5 格候选 = 回包的 5 个版本（顺序照回包：点将的首位留在首位），每格
-      印 `/api/heroes` 的展示面（名字 / 立绘 / 技能全文）；
+      只画 `/api/heroes` 的立绘 + 名字 / 势力 / 体力，**卡里不铺技能描述**；技能全文在悬停
+      浮层 `.doudizhu-choice-pop`（宽版，`data-pop` 右三 / 左二展开）；
+    - 窗里明示**玩家自己的身份**（候选拍回包的 `identities[human_seat]`：此处 `ally` ⇒
+      `你的身份：农民`；`enemy` ⇒ `地主`；身份全员明置，spec §1.1）；
     - 点一格 = 一条 `POST /api/sessions`（带 `chosen_hero` + 候选拍的 `seed`）→ 进牌桌；
     - 取消 = 零建局请求、候选作废、面板收起。
     """
@@ -18246,23 +18301,37 @@ def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() ->
     assert draft_payload["my_hero"] is None and draft_payload["banned_heroes"] == []
     assert draft_payload["deck_profile"] == "standard_ex_160"
     assert after_draft["panelDialog"] == "doudizhu-pick"
-    assert after_draft["panelHint"] == "候选 5 名", (
-        "窗头只报候选数（评审修复 5）：5 选 1 不提前泄露地主席位"
+    assert after_draft["panelHint"] == "你的身份：农民 · 候选 5 名", (
+        "窗头报「自己的身份 + 候选数」（用户验收：候选窗里看得到自己站哪边；不印座位号）"
     )
-    assert "地主" not in str(after_draft["panelHint"]), "身份开局才明置，候选窗不剧透"
+    assert "你的身份：农民" in after_draft["pickIdentity"], "正文里同样明示玩家自己的身份"
+    assert after_draft["identityBySide"] == {"ally": "农民", "enemy": "地主"}, (
+        "身份标签读候选拍回包的 identities + human_seat（敌 = 地主、友 = 农民）"
+    )
+    assert "座位" not in str(after_draft["panelHint"]), "不印地主席位号（只报自己这一边）"
     assert "5 选 1" in after_draft["pickHint"], "窗里的提示行照 3 选 1 的样子写明 5 选 1"
-    assert "地主" not in str(after_draft["pickHint"]), "提示行同样不泄露地主席位"
     assert after_draft["actions"] == ["取消"], "5 选 1 只有一个取消动作（点候选即提交）"
 
     cards = seen["cardInfo"]
     assert [card["id"] for card in cards] == ["a1", "b1", "c1", "d1", "e1"], (
         "五格 = 候选拍回包的 5 个版本（点将的首位保留）"
     )
-    assert cards[0]["portrait"] == "甲将", "每格用 /api/heroes 的名字调立绘"
-    assert "甲将" in cards[0]["text"] and "甲的技能全文" in cards[0]["text"], (
-        "候选卡展示 /api/heroes 的展示面（名字 + 技能全文）"
+    assert [card["popSide"] for card in cards] == ["right", "right", "right", "left", "left"], (
+        "悬停浮层按格位展开：右三张向右、左两张向左（不顶出窗的边）"
     )
-    assert "4 / 4 体力" in cards[0]["text"], "势力 / 体力也来自同一条展示面"
+    assert cards[0]["portrait"] == "甲将", "每格用 /api/heroes 的名字调立绘"
+    assert "甲将" in cards[0]["ownText"] and "4 / 4 体力" in cards[0]["ownText"], (
+        "卡面只留立绘 + 名字 / 势力 / 体力（/api/heroes 的展示面）"
+    )
+    assert "甲技" not in cards[0]["ownText"] and "甲的技能全文" not in cards[0]["ownText"], (
+        "评审修复 4：候选卡本体不铺技能描述（技能全文只在悬停浮层里）"
+    )
+    assert "doudizhu-choice-pop" in cards[0]["popClass"], "每格带一个悬停宽详情浮层"
+    assert "甲技" in cards[0]["popText"] and "甲的技能全文" in cards[0]["popText"], (
+        "悬停浮层装 /api/heroes 的技能全文（名字 + 描述）"
+    )
+    other = cards[1]["popText"]
+    assert "甲" not in other and "甲的技能全文" not in other, "浮层只讲自己这一格"
 
     picked = seen["picked"]
     after_pick = seen["afterPick"]
