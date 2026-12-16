@@ -23,7 +23,8 @@
 记下名字。
 
 **Q 尺子命名批**（ai-qeval 票 02 / spec §2.3）：`qeval-train-1`（500）、`qeval-dev-1`（128）、
-`qeval-gold-1`（25）、`qeval-sealed-1`（768）同样按名字派生、副数写死、可复现（输入换成
+`qeval-gold-1`（25）、`qeval-sealed-1`（768）、`qeval-sealed-2`（768，票 06 换卷）同样按名字派生、
+副数写死、可复现（输入换成
 ``"named:<name>"``），派生时**主动跳过** `docs/agents/ai-versions.md` §3 已登记的全部种子带。
 它们是斗地主 3 人批，没有身份配比（:class:`NamedBatch` 不含 ``allocation``）。
 """
@@ -99,8 +100,9 @@ QEVAL_BATCHES: dict[str, int] = {
     "qeval-dev-1": 128,
     "qeval-gold-1": 25,
     "qeval-sealed-1": 768,
+    "qeval-sealed-2": 768,
 }
-"""Q 尺子命名批：名字 → 副数（spec §2.3 / §8.1；副数写死，CLI 不暴露）。"""
+"""Q 尺子命名批：名字 → 副数（spec §2.3 / §8.1；副数写死，CLI 不暴露；sealed-2 是票 06 换卷）。"""
 
 _QUOTA_ROSTER = roster_for(DEFAULT_PLAYERS)
 """5 人身份配比的**唯一真源**（``sgs.data.identities.roster_for``）：本模块不重抄 1:1:2:1。"""

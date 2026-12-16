@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import gzip
 import hashlib
 import json
@@ -67,8 +68,9 @@ from ai_eval import (  # noqa: E402
 )
 from ai_eval import director as director_profile  # noqa: E402
 from ai_eval import doudizhu as doudizhu_profile  # noqa: E402
-from ai_eval import qreadout, run as identity_run  # noqa: E402
+from ai_eval import qcanary, qreadout, qsealed, qthresholds, run as identity_run  # noqa: E402
 from ai_eval.qmodels import Q_EVAL_V1_META  # noqa: E402
+from ai_eval.versions import DEFAULT_VERSIONS_DIR, repository_root  # noqa: E402
 from sgs.agents import HeuristicPlayer, features  # noqa: E402
 from sgs.data import Identity, load_content_pack  # noqa: E402
 from sgs.engine import Engine, ai_stream  # noqa: E402
@@ -1598,3 +1600,437 @@ def test_gold_samples_roundtrip_and_rebuild_the_report_from_the_file(tmp_path: P
             handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
     with pytest.raises(AiEvalSpecError):
         load_gold(broken)
+
+
+# ---------------------------------------------------------------------------
+# ⑥ 票 06：sealed 考卷 + 双读数 + 胜率护栏
+# ---------------------------------------------------------------------------
+
+
+def _passing_quality() -> dict[str, object]:
+    """三件质量读数的合成通过样例（只测阈值判定；真实读数来自 runs/）。"""
+
+    def slice_row() -> dict[str, float]:
+        return {
+            "log_loss": 0.50,
+            "base_log_loss": 0.69,
+            "brier": 0.16,
+            "base_brier": 0.25,
+            "ece": 0.04,
+        }
+
+    return {
+        "calibration": {
+            "slices": {name: slice_row() for name in ("overall", "landlord", "farmer")}
+        },
+        "gold": {
+            "partial": False,
+            "counts": {"errors": 0},
+            "agreement": {
+                "pairwise": {"rate": 0.61},
+                "mae": {"mean": 0.24},
+                "top1_distinct": {"rate": 0.39},
+            },
+            "calibration": {"log_loss": 0.61, "constant_log_loss": 0.68},
+        },
+        "canary": {
+            "partial": False,
+            "errors": 0,
+            "readings": {
+                metric: {
+                    "overall": {"mean_diff": 0.04, "ci95": [0.03, 0.05]},
+                    "landlord": {"mean_diff": 0.03},
+                    "farmer": {"mean_diff": 0.04},
+                }
+                for metric in ("heuristic_vs_random", "heuristic_vs_decline")
+            },
+        },
+    }
+
+
+def _deal_row(
+    seed: int,
+    *,
+    candidate_stats: dict[str, dict[str, float]],
+    baseline_stats: dict[str, dict[str, float]],
+    candidate_valid: bool = True,
+    baseline_valid: bool = True,
+) -> dict[str, object]:
+    return {
+        "t": "deal",
+        "seed": seed,
+        "landlord": 0,
+        "sides": ["enemy", "ally", "ally"],
+        "winners": [0],
+        "points": 4,
+        "points_by_role": {"landlord": 2, "farmer": 2},
+        "role_stats": {"HEAD": candidate_stats, "ai-v14": baseline_stats},
+        "valid": {"HEAD": candidate_valid, "ai-v14": baseline_valid},
+        "errors": {"HEAD": 0, "ai-v14": 0},
+        "off_sheet": {"HEAD": 0, "ai-v14": 0},
+        "ref_agree": {"HEAD": 4, "ai-v14": 3},
+        "exam_digest": f"{seed:064x}",
+    }
+
+
+def _stats(
+    *, landlord_n: int, landlord_selected: float, landlord_regret: float,
+    farmer_n: int, farmer_selected: float, farmer_regret: float,
+) -> dict[str, dict[str, float]]:
+    return {
+        "landlord": {"n": landlord_n, "selected": landlord_selected, "regret": landlord_regret},
+        "farmer": {"n": farmer_n, "selected": farmer_selected, "regret": farmer_regret},
+    }
+
+
+def test_the_reference_game_observer_sees_every_point_without_changing_the_game() -> None:
+    """考卷旁路只读：observer 看见全部决定点，参照局的点 / 终局一字不变。"""
+    seen: list[tuple[int, int, str, str]] = []
+    plain = reference_game(SEED)
+    observed = reference_game(
+        SEED,
+        observer=lambda query, action, point: seen.append(
+            (point.seq, point.seat, point.kind, point.chosen_action)
+        ),
+    )
+    assert plain.points == observed.points
+    assert plain.winners == observed.winners
+    assert plain.landlord_seat == observed.landlord_seat
+    assert seen == [
+        (point.seq, point.seat, point.kind, point.chosen_action) for point in plain.points
+    ]
+
+
+def test_qsealed_q_readouts_are_paired_by_deal_and_role_with_bootstrap() -> None:
+    """每副取均值、再对副做配对 bootstrap；按角色分报；坏的一副整副退出分母。"""
+    deal_one = _deal_row(
+        1,
+        candidate_stats=_stats(
+            landlord_n=2, landlord_selected=1.0, landlord_regret=0.2,
+            farmer_n=2, farmer_selected=0.5, farmer_regret=0.2,
+        ),
+        baseline_stats=_stats(
+            landlord_n=2, landlord_selected=0.8, landlord_regret=0.4,
+            farmer_n=2, farmer_selected=0.4, farmer_regret=0.2,
+        ),
+    )
+    deal_two = _deal_row(
+        2,
+        candidate_stats=_stats(
+            landlord_n=1, landlord_selected=0.6, landlord_regret=0.0,
+            farmer_n=3, farmer_selected=0.9, farmer_regret=0.3,
+        ),
+        baseline_stats=_stats(
+            landlord_n=1, landlord_selected=0.4, landlord_regret=0.1,
+            farmer_n=3, farmer_selected=0.6, farmer_regret=0.5,
+        ),
+    )
+    broken = _deal_row(
+        3,
+        candidate_stats=_stats(
+            landlord_n=1, landlord_selected=0.9, landlord_regret=0.0,
+            farmer_n=1, farmer_selected=0.9, farmer_regret=0.0,
+        ),
+        baseline_stats=_stats(
+            landlord_n=1, landlord_selected=0.1, landlord_regret=0.0,
+            farmer_n=1, farmer_selected=0.1, farmer_regret=0.0,
+        ),
+        baseline_valid=False,
+    )
+    report = qsealed._q_report([deal_one, deal_two, broken], candidate="HEAD", baseline="ai-v14")
+    overall = report["comparison"]["overall"]
+    from ai_eval.stats import BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED, bootstrap_mean_ci
+
+    selected_diffs = [0.375 - 0.3, 0.375 - 0.25]
+    expected_low, expected_high = bootstrap_mean_ci(
+        selected_diffs, resamples=BOOTSTRAP_RESAMPLES, seed=BOOTSTRAP_SEED
+    )
+    assert overall["selected_q"]["deals"] == 2
+    assert overall["selected_q"]["diff"] == pytest.approx(0.1)
+    assert overall["selected_q"]["ci95"] == [
+        round(expected_low, 6),
+        round(expected_high, 6),
+    ]
+    assert overall["regret"]["diff"] == pytest.approx(-0.0625)
+    assert report["comparison"]["landlord"]["selected_q"]["diff"] == pytest.approx(0.15)
+    assert report["comparison"]["landlord"]["selected_q"]["deals"] == 2
+    assert report["by_version"]["HEAD"]["overall"]["selected_q_mean"] == pytest.approx(0.375)
+    assert report["by_version"]["ai-v14"]["overall"]["deals"] == 2
+
+
+def test_qsealed_winrate_guardrail_is_paired_by_deal_with_delta() -> None:
+    """胜率护栏：抽签席 0 的赢指示逐副配对；CI 下界 ≥ −δ；按角色分报。"""
+    rows = [
+        {
+            "t": "win",
+            "seed": 1,
+            "role": "landlord",
+            "candidate_won": True,
+            "baseline_won": False,
+            "candidate_error": None,
+            "baseline_error": None,
+        },
+        {
+            "t": "win",
+            "seed": 2,
+            "role": "farmer",
+            "candidate_won": False,
+            "baseline_won": False,
+            "candidate_error": None,
+            "baseline_error": None,
+        },
+        {
+            "t": "win",
+            "seed": 3,
+            "role": "farmer",
+            "candidate_won": True,
+            "baseline_won": True,
+            "candidate_error": None,
+            "baseline_error": None,
+        },
+        {
+            "t": "win",
+            "seed": 4,
+            "role": "farmer",
+            "candidate_won": None,
+            "baseline_won": True,
+            "candidate_error": "boom",
+            "baseline_error": None,
+        },
+    ]
+    report = qsealed._win_report(
+        rows, candidate="HEAD", baseline="ai-v14", delta=qthresholds.WINRATE_DELTA
+    )
+    overall = report["overall"]
+    assert overall["deals"] == 3
+    assert (overall["candidate_wins"], overall["baseline_wins"]) == (2, 1)
+    assert overall["diff"] == pytest.approx(1 / 3, abs=1e-4)
+    assert report["by_role"]["landlord"]["diff"] == pytest.approx(1.0)
+    assert report["by_role"]["farmer"]["diff"] == pytest.approx(0.0)
+    assert report["error_count"] == 1
+    assert report["errors"][0]["seed"] == 4
+    assert overall["non_inferior"] is True  # [0, 1] 的下界 0 ≥ −0.0251
+
+
+def test_qsealed_reaction_points_are_top_n_deterministic_and_carry_both_actions() -> None:
+    """top-N 反应点：排序确定、截 20 条；每条带候选 / 基线动作、Q、悔值、是否不同。"""
+    records = []
+    for index in range(25):
+        action_head = json.dumps({"kind": "Pass", "index": index})
+        action_base = json.dumps({"kind": "Pass", "index": 1000 - index})
+        records.append(
+            {
+                "seed": 7,
+                "seq": index,
+                "seat": 0,
+                "role": "landlord",
+                "side": "enemy",
+                "kind": "PLAY_PHASE",
+                "n_candidates": 2,
+                "best_q": 0.5 if index == 3 else 0.8,
+                "ref_q": 0.77,
+                "versions": {
+                    "HEAD": {
+                        "action": action_head,
+                        "index": 0,
+                        "q": 0.1 + index / 100,
+                        "regret": index / 100,
+                        "changed": True,
+                    },
+                    "ai-v14": {
+                        "action": action_base,
+                        "index": 1,
+                        "q": 0.9 - index / 100,
+                        "regret": (25 - index) / 100,
+                        "changed": True,
+                    },
+                },
+            }
+        )
+    top = {
+        "by_version": {
+            "HEAD": {"regret": list(records), "low_confidence": list(records)},
+            "ai-v14": {"regret": list(records), "low_confidence": list(records)},
+        },
+        "comparisons": {"q_diff": list(records), "differs": list(records)},
+    }
+    rows = qsealed._reaction_rows(top=top, candidate="HEAD", baseline="ai-v14")
+    assert rows == qsealed._reaction_rows(top=top, candidate="HEAD", baseline="ai-v14")
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["category"], row["version"]), []).append(row)
+    assert len(groups[("regret", "HEAD")]) == 20
+    assert len(groups[("q_diff", "comparison")]) == 20
+    regret = groups[("regret", "HEAD")]
+    assert [row["rank"] for row in regret] == list(range(1, 21))
+    assert regret[0]["candidate"]["regret"] >= regret[1]["candidate"]["regret"]
+    assert regret[0]["candidate"]["action"] == {"kind": "Pass", "index": 24}
+    assert regret[0]["baseline"]["action"] == {"kind": "Pass", "index": 976}
+    low = groups[("low_confidence", "HEAD")]
+    assert low[0]["candidate"]["action"] == {"kind": "Pass", "index": 3}
+    assert "q_diff" in regret[0] and isinstance(regret[0]["differs"], bool)
+
+
+def test_qsealed_thresholds_are_frozen_and_fail_closed_on_missing_or_failing_readings() -> None:
+    """阈值冻结：缺读 / 坏读数一律 False；δ 用斗地主实测因子（不是身份局 0.408）。"""
+    assert qthresholds.WINRATE_DELTA == pytest.approx(0.0251)
+    assert qthresholds.THRESHOLDS["winrate"]["paired_variance_factor"] != 0.408
+    assert qthresholds.thresholds_digest() == qthresholds.thresholds_digest()
+
+    quality = _passing_quality()
+    q_readout = {
+        "comparison": {
+            "overall": {
+                "selected_q": {"ci_lower": 0.001, "deals": 768},
+                "regret": {"ci_upper": -0.001, "deals": 768},
+            }
+        }
+    }
+    winrate = {"overall": {"ci95": [-0.01, 0.05], "deals": 768}}
+    kwargs = {
+        "quality": quality,
+        "q_readout": q_readout,
+        "winrate": winrate,
+        "exam_errors": 0,
+        "winrate_errors": 0,
+        "total_deals": 768,
+        "scored_deals": 768,
+    }
+    verdict = qthresholds.evaluate(**kwargs)
+    assert verdict["all_passed"] is True
+    assert all(
+        verdict[key]
+        for key in (
+            "calibration",
+            "gold",
+            "canary",
+            "q_selected",
+            "q_regret",
+            "winrate_guardrail",
+            "errors_zero",
+        )
+    )
+
+    missing = copy.deepcopy(quality)
+    missing.pop("canary")
+    assert qthresholds.evaluate(**{**kwargs, "quality": missing})["canary"] is False
+    no_selected = copy.deepcopy(q_readout)
+    no_selected["comparison"]["overall"]["selected_q"]["ci_lower"] = 0.0
+    verdict = qthresholds.evaluate(**{**kwargs, "q_readout": no_selected})
+    assert verdict["q_selected"] is False and verdict["all_passed"] is False
+    bad_win = {"overall": {"ci95": [-0.031, 0.05], "deals": 768}}
+    verdict = qthresholds.evaluate(**{**kwargs, "winrate": bad_win})
+    assert verdict["winrate_guardrail"] is False and verdict["all_passed"] is False
+    verdict = qthresholds.evaluate(**{**kwargs, "exam_errors": 1})
+    assert verdict["errors_zero"] is False and verdict["all_passed"] is False
+    verdict = qthresholds.evaluate(**{**kwargs, "scored_deals": 767})
+    assert verdict["all_scored"] is False and verdict["all_passed"] is False
+
+
+def test_qsealed_entry_is_sealed_only_and_one_use(tmp_path: Path) -> None:
+    """只开 qeval-sealed-1；已用标记存在即退役；canary / δ pilot 不碰 sealed。"""
+    with pytest.raises(AiEvalSpecError):
+        qsealed.run_qsealed(batch="qeval-dev-1")
+    with pytest.raises(AiEvalSpecError):
+        qcanary.run_qcanary(batch="qeval-sealed-1")
+    with pytest.raises(AiEvalSpecError):
+        qsealed.run_qguardrail_pilot(batch="qeval-sealed-1")
+    marker = tmp_path / "used.json"
+    marker.write_text("{}", encoding="utf-8")
+    with pytest.raises(AiEvalSpecError, match="退役"):
+        qsealed._assert_batch_unused(marker)
+    qsealed._assert_batch_unused(tmp_path / "none.json")
+
+
+def test_qcanary_slice_summary_is_deal_weighted_with_bootstrap() -> None:
+    """canary 聚合：每副均值再平均；点均值单列；胜 / 平 / 负按点计数。"""
+    deals = []
+    for seed, first, second in ((1, 0.2, 0.1), (2, 0.4, 0.3)):
+        deals.append(
+            {
+                "seed": seed,
+                "stats": {
+                    "heuristic_vs_random": {
+                        "landlord": {"sum": first, "n": 2, "win": 2, "tie": 0, "loss": 0},
+                        "farmer": {"sum": second, "n": 1, "win": 1, "tie": 0, "loss": 0},
+                    },
+                    "heuristic_vs_decline": {
+                        "landlord": {"sum": 0.0, "n": 0, "win": 0, "tie": 0, "loss": 0},
+                        "farmer": {"sum": 0.0, "n": 0, "win": 0, "tie": 0, "loss": 0},
+                    },
+                },
+            }
+        )
+    overall = qcanary._slice_summary(deals, "heuristic_vs_random", None)
+    assert overall["deals"] == 2
+    assert overall["points"] == 6
+    assert overall["mean_diff"] == pytest.approx((0.1 + 0.233333) / 2, abs=1e-4)
+    assert overall["point_mean_diff"] == pytest.approx((0.3 + 0.7) / 6, abs=1e-4)
+    assert (overall["win"], overall["tie"], overall["loss"]) == (6, 0, 0)
+    landlord = qcanary._slice_summary(deals, "heuristic_vs_random", "landlord")
+    assert landlord["mean_diff"] == pytest.approx((0.2 / 2 + 0.4 / 2) / 2, abs=1e-4)
+
+
+def test_qsealed_one_deal_exam_report_and_sample_roundtrip(tmp_path: Path) -> None:
+    """1 副留出种子的整条考卷链：考卷点 → 双版作答 → Q 读数 → 胜率 → 样本往返重建。"""
+    named = derive_qeval_batch("qeval-dev-1")
+    seed = named.seeds[0]
+    quality = _passing_quality()
+    thresholds = qsealed._thresholds_payload()
+    bundle = qsealed.run_exam(
+        [seed],
+        candidate_ref="HEAD",
+        baseline_ref="ai-v14",
+        workers=1,
+        quality=quality,
+        thresholds=thresholds,
+        batch_name=named.name,
+        batch_deals=1,
+        batch_sha256=named.sha256,
+        partial=True,
+    )
+    report = bundle["report"]
+    assert report["schema"] == qsealed.SEALED_REPORT_SCHEMA
+    assert report["counts"]["deals"] == 1
+    assert report["exam"]["points"] > 0
+    deal = next(row for row in bundle["rows"] if row["t"] == "deal")
+    assert deal["valid"] == {"HEAD": True, "ai-v14": True}
+    assert deal["ref_agree"]["HEAD"] == deal["points"]
+    comparison = report["q_readout"]["comparison"]["overall"]
+    assert comparison["selected_q"]["deals"] == 1
+    assert report["winrate"]["overall"]["deals"] == 1
+    assert report["reactions"]["top_n"] == qsealed.SEALED_TOP_N
+    assert report["reactions"]["groups"]
+    assert all(
+        len(entries) <= qsealed.SEALED_TOP_N
+        for entries in report["reactions"]["groups"].values()
+    )
+    assert report["thresholds"]["sha256"] == qthresholds.thresholds_digest()
+
+    sample = tmp_path / "sealed.jsonl.gz"
+    qsealed._write_samples(sample, bundle["header"], bundle["rows"], counts=bundle["counts"])
+    header, rows = qsealed.load_sealed(sample)
+    rebuilt = qsealed.build_report(header, rows)
+    assert rebuilt["q_readout"] == report["q_readout"]
+    assert rebuilt["winrate"] == report["winrate"]
+    assert rebuilt["verdict"] == report["verdict"]
+    assert rebuilt["reactions"] == report["reactions"]
+
+
+def test_qsealed_uses_transform_actions_when_legal_actions_is_empty() -> None:
+    """票 12：强制转化窗口 `legal_actions` 为空时，考卷候选池回落 `transform_actions`。"""
+    seed = 2117903263789196581
+    root = repository_root()
+    result = qsealed._deal(
+        seed,
+        refs=("HEAD", "ai-v14"),
+        root=root,
+        versions_dir=root / DEFAULT_VERSIONS_DIR,
+    )
+    assert result["error"] is None
+    assert result["empty_legal_points"] >= 1, "该留出种子必须走到空 legal_actions 的窗口"
+    assert result["valid"] == {"HEAD": True, "ai-v14": True}
+    assert result["points"] > 0
+    assert result["ref_agree"]["HEAD"] == result["points"], (
+        "参照策略在这些窗口的复合应答也应能匹配（index 走展开后的候选池）"
+    )

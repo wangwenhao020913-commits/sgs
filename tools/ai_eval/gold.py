@@ -95,7 +95,12 @@ GOLD_ROLLOUTS = 16
 GOLD_CONTINUATION_STREAM = "qeval_gold"
 """共同续播种子的派生名（``qeval_gold:<seq>:<r>``；与洗牌 / 选牌 / 抽签子流分开）。"""
 
-_OTHER_QEVAL_BATCHES: tuple[str, ...] = ("qeval-train-1", "qeval-dev-1", "qeval-sealed-1")
+_OTHER_QEVAL_BATCHES: tuple[str, ...] = (
+    "qeval-train-1",
+    "qeval-dev-1",
+    "qeval-sealed-1",
+    "qeval-sealed-2",
+)
 """金标不得与之相交的其余 Q 尺子命名批（spec §2.3 / §4.5）。"""
 
 REFERENCE_FILES: Mapping[str, str] = {

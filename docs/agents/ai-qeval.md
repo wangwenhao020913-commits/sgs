@@ -4,13 +4,13 @@
 `ai-qeval` effort（`.scratch/ai-qeval/spec.md`）的**稳定台账**：命名批次（种子登记）与
 `q-eval-vN` 版本行（commit / 权重 sha / 数据批 / 读数 / 报告路径 / 用户审批 / tag）。
 
-> 本文件由票 02 开：现登记 §1 的四个命名批次与 §1.1 的共享发牌器落点。版本行由票 04–07
+> 本文件由票 02 开：现登记 §1 的五个命名批次与 §1.1 的共享发牌器落点。版本行由票 04–07
 > 追加（**未到就写空，不预填**）；种子带的全局口径仍是 `docs/agents/ai-versions.md` §3
 > （本文件的批次也抄进那一张表）。
 
 ## 1 · Q 尺子命名批次（种子登记，2026-12-16 票 02）
 
-四个批次都是**斗地主 3 人**（`Mode.PVE`、`PveConfig.variant == "doudizhu"`）的批，
+五个批次都是**斗地主 3 人**（`Mode.PVE`、`PveConfig.variant == "doudizhu"`）的批，
 **名字派生、副数写死、可复现**（spec §2.3 / §8.1）：
 
 | 名称 | 副数 | 用途 | 种子批 sha256 |
@@ -18,7 +18,8 @@
 | `qeval-train-1` | 500 | 拟合行为 Q（全 AI 自弈；约 20% 随机席位，票 04） | `071f2ae1969fc0e46ec4048b6024b43563c365e3442c53becbea0d6eee40fd1c` |
 | `qeval-dev-1` | 128 | 校准 / 模型选择（留出，不参与拟合） | `5da6c7e15e9d52a40b80f6043631ee312201d1010ed9121373610c72b4752e25` |
 | `qeval-gold-1` | 25 | 抽 50 个金标决定点（票 05） | `d05546586cd8cfd92a6ea01a3f092372e0e9dd9f432b397b1a2ae2627043a0f9` |
-| `qeval-sealed-1` | 768 | sealed 考卷 / 胜率护栏（票 06）；**一次用后退役** | `aaa310fd59a712fd2bed11baf6895a0f294e7cf306ca34577f1560c314b64f8b` |
+| `qeval-sealed-1` | 768 | sealed 考卷 / 胜率护栏（票 06）；**已用（2026-12-17）并退役** | `aaa310fd59a712fd2bed11baf6895a0f294e7cf306ca34577f1560c314b64f8b` |
+| `qeval-sealed-2` | 768 | sealed 考卷 / 胜率护栏（票 06 换卷，修完两处 bug 后的重考）；**一次用后退役** | `26570714dd9072eb67a6cfc1c03eac56da3c12c340845c8ffaf3546d4c166273` |
 
 - **派生**（`tools/ai_eval/seeds.py` 的 `derive_qeval_batch(name)`）：`name` 必须已在
   `QEVAL_BATCHES` 登记（未知名字 fail-closed）；输入串 `named:<name>` 取 sha256 前 16 字节
@@ -30,11 +31,12 @@
 - **sha256** = 排序后逐行 `"<seed>\n"` 的 SHA-256（与判决批同一口径，`ai_eval.seeds._seed_digest`）。
 - **复算**：
   `PYTHONPATH=tools .venv/bin/python -c "from ai_eval import derive_qeval_batch; print(derive_qeval_batch('qeval-gold-1').sha256)"`。
-- **互斥**：四批两两不交，且与 `ai-versions.md` §3 的每条登记带不交；断言在
+- **互斥**：五批两两不交，且与 `ai-versions.md` §3 的每条登记带不交；断言在
   `tests/test_doudizhu_shared.py`（含上面的四行 sha256 与 `docs/agents/ai-versions.md` §3 的指针）。
-- **纪律**：`qeval-dev-1` 不参与拟合；`qeval-sealed-1` 不参与拟合 / 调参、看后不拿来换参重考
+- **纪律**：`qeval-dev-1` 不参与拟合；sealed 批不参与拟合 / 调参、看后不拿来换参重考
   （否决即换新 sealed 批，新名字要登记进 `QEVAL_BATCHES` 与本表）；`qeval-gold-1` 只用于金标
-  rollout 验证，不作 sealed 考卷。
+  rollout 验证，不作 sealed 考卷。`qeval-sealed-1` 已用后退役（票 06 首考撞引擎 / 工具两处 bug），
+  `qeval-sealed-2` 是票 06 的换卷重考批。
 
 ## 1.1 · 共享发牌器（票 02 落地）
 
@@ -154,6 +156,38 @@
   导演重放 + 注入 + 参照自己那一手复现参照终局 + 非法答案 fail-closed、续播种子确定 /
   重采样只换序 / 换种子改未来 + 分支复现、报告读数手算例子、标签两处不一致 fail-closed
   与分支 error 计数、样本往返与 `--from` 重建。
+
+## 1.5 · sealed 考卷 / 胜率护栏 / canary（票 06 落地）
+
+- **canary**（`tools/ai_eval/qcanary.py` + CLI `qcanary`）：留出批 `qeval-dev-1`（128 副 /
+  23,455 询问，其中有得选 13,217）上，现行启发式 vs 随机 / 合法放弃的 Q 方向读数——
+  现行 − 随机 **0.0416**（95% CI [0.0390, 0.0443]）、现行 − 合法放弃 **0.0373**
+  （CI [0.0346, 0.0399]）；按角色（地主 / 农民）同向。落点
+  `runs/ai-q-eval/qeval-canary-1.report.json` + `.md`（gitignored）。
+- **δ pilot**（`qgpilot`，同批留出 dev 128 副，HEAD vs ai-v14 换座配对完整对局）：逐副配对差
+  方差 0.12574 ⇒ variance factor **0.25148**（**不是**身份局 0.408），N=768 ⇒ **δ = 0.0251**。
+  落点 `runs/ai-q-eval/qeval-dev-1.guardrail-pilot.json`。
+- **冻结阈值**（`tools/ai_eval/qthresholds.py`，开卷前写死，sha `3d36697c…`）：校准（dev 留出
+  三组严格优于恒先验 + ECE ≤ 0.08 overall / 0.10 role）、金标（方向 ≥ 0.55、MAE ≤ 0.30、
+  top-1 分得开 ≥ 0.30、分支 logloss ≤ 恒先验）、canary（两项均值 ≥ 0.02 且 CI 下界 > 0、角色
+  同向）、sealed（所选 Q CI 下界 > 0、悔值 CI 上界 < 0、errors=0、768 副全打分）、胜率护栏
+  （CI 下界 ≥ −0.0251）。
+- **sealed 入口**（`qsealed`）：`qeval-sealed-2`（768 副，种子 sha `26570714…`，一次用后退役；
+  `qeval-sealed-1` 已用后退役）。考卷 = 参照局全部询问（含强制应答）；参战版本用只读 observer
+  在同一询问上各答一次；Q 读数按副取均值再配对 bootstrap，按地主 / 农民分报；胜率护栏 = 换座
+  配对（抽签席 0：A 局 candidate、B 局 baseline，其余两席 baseline）；`qsealed` 只开当前 sealed
+  批，跑完写 `runs/ai-q-eval/qeval-sealed-2.used.json`，之后不得重考同一批。
+  候选 / 基线默认 `HEAD` vs `ai-v14`；空 `legal_actions` 的强制转化窗口回落 `transform_actions`
+  （票 12）；报告 `reactions` 给 top-N 反应点（票 08 用）。
+- **旧批作废说明**：`qeval-sealed-1` 首考（票 06）撞两处 bug——引擎【雌雄双股剑】弃牌挂起后
+  重入重复询问（票 11，`src/sgs/skills/catalog.py:_double_sword`）与 Q 考卷空候选窗口
+  `max()` 空序列（票 12）——3 副 error，阈值判定未过；该批已退役，换 `qeval-sealed-2` 重考。
+- **用法**：
+  `PYTHONPATH=tools .venv/bin/python -m ai_eval qcanary --workers 4`；
+  `PYTHONPATH=tools .venv/bin/python -m ai_eval qgpilot --workers 4`；
+  `PYTHONPATH=tools .venv/bin/python -m ai_eval qsealed --candidate-ref HEAD --baseline ai-v14 --workers 4`。
+- **测试**：`tests/test_ai_qeval.py`（`web` 票档）新增 sealed / canary / 阈值 / 反应点 / 样本往返 /
+  空候选窗口回归；`tests/test_skills.py` 新增【雌雄双股剑】挂起重入回归（票 11）。
 
 ## 2 · 版本与读数（待票 07 登记）
 

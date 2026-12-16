@@ -29,6 +29,8 @@
 - **金标与导演**（`ai-qeval` 票 05）：:func:`reference_game` / :func:`directed_game` /
   :func:`point_query`（重放到决定点、注入引擎 Action、续播到终局）与 :func:`run_qgold`
   （50 点 × 全候选 × R=16 的反事实 rollout + Q 一致性读数；只开 ``qeval-gold-1``）。
+- **sealed 考卷与双读数**（`ai-qeval` 票 06）：:func:`run_qsealed`（768 副考卷 + 所选 Q / 悔值 +
+  胜率护栏；一次用后退役）；阈值在 :mod:`ai_eval.qthresholds`，canary 在 :mod:`ai_eval.qcanary`。
 """
 
 from .cases import CasesResult, run_cases
@@ -60,9 +62,17 @@ from .gold import (
 from .errors import AiEvalError, AiEvalRunError, AiEvalSpecError, AiVersionError
 from .live import LiveReading, render_live, run_live
 from .misses import DecisionFact, MissCounts, count_misses, fact_from_query
+from .qcanary import CANARY_BATCH, run_qcanary
 from .qexam import run_qexam
 from .qmodels import Q_EVAL_V1, Q_EVAL_V1_META, q_model
 from .qreadout import ANCHOR_MODEL, QModel, q_anchor, q_features, q_value
+from .qsealed import (
+    SEALED_BATCH,
+    SEALED_REPORT_SCHEMA,
+    SEALED_SCHEMA,
+    run_qguardrail_pilot,
+    run_qsealed,
+)
 from .replay import ReplayReport, render_replay, run_replay
 from .seeds import (
     NamedBatch,
@@ -109,6 +119,10 @@ __all__ = (
     "QModel",
     "REGISTERED_SEED_BANDS",
     "ReplayReport",
+    "CANARY_BATCH",
+    "SEALED_BATCH",
+    "SEALED_REPORT_SCHEMA",
+    "SEALED_SCHEMA",
     "SeedBatch",
     "build_report",
     "by_identity",
@@ -149,8 +163,11 @@ __all__ = (
     "run_curve",
     "run_live",
     "run_promote",
+    "run_qcanary",
     "run_qexam",
     "run_qgold",
+    "run_qguardrail_pilot",
+    "run_qsealed",
     "run_quick",
     "run_replay",
     "run_seal",

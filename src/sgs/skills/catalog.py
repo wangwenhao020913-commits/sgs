@@ -5381,6 +5381,15 @@ def _double_sword(host: Any, frame: Frame) -> Control:
         if not _opposite_genders(state, source, target):
             cursor += 1
             continue
+        moved_key = f"double_sword_moved:{target}"
+        if frame.data.get(moved_key):
+            # 票 11：这个目标的弃牌已经在挂起前搬走（``move_in_frame`` 派发失去牌后钩子时
+            # 挂起）。续跑重新进入本函数时不能再用同一个 ``skill_id`` 问一次——目标的手牌
+            # 可能已经空了，选项从 (discard_one, draw_one) 变成 (draw_one,) 会撞上帧内
+            # 答案缓存护栏；这里直接推进游标（重入不重问）。
+            cursor += 1
+            frame.data["double_sword_cursor"] = cursor
+            continue
         options = ("discard_one", "draw_one") if state.player(target).hand else ("draw_one",)
         answer = host.ask_option(
             frame,
@@ -5408,23 +5417,22 @@ def _double_sword(host: Any, frame: Frame) -> Control:
             if host.suspended(picked):
                 return "stay"
             if picked:
-                moved_key = f"double_sword_moved:{target}"
-                if not frame.data.get(moved_key):
-                    frame.data[moved_key] = True
-                    if (
-                        host.move_in_frame(
-                            frame,
-                            state.refs(picked),
-                            to_zone=ZoneRef(Zone.DISCARD),
-                            reason=MoveReason.DISCARD,
-                            owner=target,
-                            actor=target,
-                        )
-                        == "stay"
-                    ):
-                        # 成本移动内联挂起（【连营】一类的"失去牌后"会提问）：让出控制权，
-                        # 由挂起的派发先消费那条应答（票 14 §1）。
-                        return "stay"
+                frame.data[moved_key] = True
+                if (
+                    host.move_in_frame(
+                        frame,
+                        state.refs(picked),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=target,
+                        actor=target,
+                    )
+                    == "stay"
+                ):
+                    # 成本移动内联挂起（【连营】一类的"失去牌后"会提问）：让出控制权，
+                    # 由挂起的派发先消费那条应答（票 14 §1）。``moved_key`` 已落 ⇒ 续跑
+                    # 在循环顶部跳过该目标（票 11）。
+                    return "stay"
         else:
             # 这一摸可能触发【清俭】并挂起（票 24：摸牌算获得）：游标先落，挂起原样上抛。
             cursor += 1

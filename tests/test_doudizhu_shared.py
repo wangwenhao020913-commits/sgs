@@ -6,8 +6,9 @@
    `tools/sgs_web/serve.py` 只 re-export 同一对象（不再定义第二份）。同种子同输入的网页
    两拍（`GameRegistry.doudizhu_draft` / `create`）与新函数**逐字段相等**。
 2. **命名批次**（`tools/ai_eval/seeds.py`）：`qeval-train-1` 500 / `qeval-dev-1` 128 /
-   `qeval-gold-1` 25 / `qeval-sealed-1` 768；名字派生、固定、可复现、与已登记种子带互斥；
-   名字与种子批 sha256 登记在 `docs/agents/ai-qeval.md` §1（并抄进 `ai-versions.md` §3）。
+   `qeval-gold-1` 25 / `qeval-sealed-1` 768 / `qeval-sealed-2` 768（票 06 换卷）；名字派生、
+   固定、可复现、与已登记种子带互斥；名字与种子批 sha256 登记在
+   `docs/agents/ai-qeval.md` §1（并抄进 `ai-versions.md` §3）。
 
 夹具语义（`tests/test_doudizhu.py` 的 `seed % 3` 机械批）不改，也不在本文件里测。
 """
@@ -73,16 +74,18 @@ QEVAL_SIZES = {
     "qeval-dev-1": 128,
     "qeval-gold-1": 25,
     "qeval-sealed-1": 768,
+    "qeval-sealed-2": 768,
 }
-"""spec §2.3 / §8.1 签收的四个命名批次与副数（写死，不由调用方给）。"""
+"""spec §2.3 / §8.1 签收的命名批次与副数（写死，不由调用方给；sealed-2 = 票 06 换卷）。"""
 
 QEVAL_SHA256 = {
     "qeval-train-1": "071f2ae1969fc0e46ec4048b6024b43563c365e3442c53becbea0d6eee40fd1c",
     "qeval-dev-1": "5da6c7e15e9d52a40b80f6043631ee312201d1010ed9121373610c72b4752e25",
     "qeval-gold-1": "d05546586cd8cfd92a6ea01a3f092372e0e9dd9f432b397b1a2ae2627043a0f9",
     "qeval-sealed-1": "aaa310fd59a712fd2bed11baf6895a0f294e7cf306ca34577f1560c314b64f8b",
+    "qeval-sealed-2": "26570714dd9072eb67a6cfc1c03eac56da3c12c340845c8ffaf3546d4c166273",
 }
-"""四批的种子批 sha256 金值（排序后逐行 ``"<seed>\\n"`` 的 SHA-256；改派生即红）。"""
+"""各批的种子批 sha256 金值（排序后逐行 ``"<seed>\\n"`` 的 SHA-256；改派生即红）。"""
 
 
 def _true_name_groups() -> dict[str, list[str]]:
@@ -306,7 +309,7 @@ def test_all_ai_config_is_the_seat_0_draw_convention() -> None:
 
 
 def test_qeval_named_batches_are_fixed_reproducible_and_pinned() -> None:
-    """四个命名批：副数 / 摘要写死；同一名字两次派生逐字段相等。"""
+    """五个命名批：副数 / 摘要写死；同一名字两次派生逐字段相等。"""
     assert QEVAL_BATCHES == QEVAL_SIZES
     for name, deals in QEVAL_SIZES.items():
         first = derive_qeval_batch(name)
@@ -333,7 +336,7 @@ def test_qeval_named_batches_are_fixed_reproducible_and_pinned() -> None:
 
 
 def test_qeval_batches_miss_every_registered_seed_band_and_each_other() -> None:
-    """与 `ai-versions.md` §3 的每条登记带互斥；四批两两不交。"""
+    """与 `ai-versions.md` §3 的每条登记带互斥；各批两两不交。"""
     bands = {
         "趋势带 104..231": range(104, 232),
         "趋势带 1000..1511": range(1000, 1512),
@@ -386,4 +389,5 @@ def test_the_qeval_ledger_and_seed_band_registry_record_every_batch() -> None:
         assert QEVAL_SHA256[name] in row, f"台账 {name} 行缺种子批 sha256"
     assert "Q 尺子命名批" in versions, "ai-versions.md §3 缺 Q 尺子命名批登记"
     assert "qeval-sealed-1" in versions
+    assert "qeval-sealed-2" in versions
     assert "docs/agents/ai-qeval.md" in versions

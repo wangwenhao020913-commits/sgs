@@ -47,6 +47,7 @@ from sgs.state import (
     SelectCards,
     SelectOption,
     SelectOptionContext,
+    SelectOptions,
     UseCard,
     Zone,
 )
@@ -886,6 +887,79 @@ def test_double_sword_discards_the_chosen_card_to_the_discard_pile():
         and record.seq > option_query.seq
         for record in engine.records
     ), "目标是弃牌而不是让使用者摸牌；询问之后使用者这条链上不该有摸牌"
+
+
+def test_double_sword_does_not_reask_the_option_after_a_suspended_discard():
+    """【雌雄双股剑】弃最后一张手牌触发【连营】挂起；续跑不得再向同一目标问选项。
+
+    票 11（ai-qeval 票 06 的 sealed 参考局撞到）：目标弃掉最后一张手牌后
+    ``move_in_frame`` 派发失去牌后钩子并挂起；续跑重新进入 ``_double_sword`` 时
+    目标手里已没有牌 ⇒ 选项从 ``(discard_one, draw_one)`` 变成 ``(draw_one,)``。
+    旧代码在挂起后仍以同一个 ``skill_id`` / actor 再问一次，帧内缓存里的旧答案
+    ``discard_one`` 被缓存护栏判成非法（RuntimeError）。本用例走真实引擎：
+    目标界陆逊、【连营】接受并挂起，续跑后只应看到**一次**选项询问。
+    """
+    jie_luxun = "jie_luxun"
+    lianying = "hero.jie_luxun.lianying"
+    other = _cards("peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(SLASH,), equip=(DOUBLE_SWORD,), gender=Gender.FEMALE),
+            SeatSpec(
+                hero=jie_luxun,
+                gender=Gender.MALE,
+                hp=3,
+                hp_max=3,
+                hand=(other,),
+            ),
+        ],
+        deck=_deck_excluding(SLASH, DOUBLE_SWORD, other),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    option_queries: list[tuple[str, ...]] = []
+    lianying_prompts: list[str] = []
+
+    def attacker(query):
+        if query.kind == "PLAY_PHASE":
+            return _slash_use(query, SLASH, 1)
+        if query.kind == "SKILL_ACTIVATION":
+            return _find(query, lambda action: isinstance(action, ActivateSkill))
+        return None
+
+    def defender(query):
+        if query.kind == "DODGE":
+            return _find(query, lambda action: isinstance(action, Pass))
+        if query.kind == "SELECT_OPTION" and query.skill_id == "equip.double_sword":
+            option_queries.append(tuple(query.options))
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "discard_one",
+            )
+        if query.kind == "SELECT_CARDS":
+            return _find(query, lambda action: isinstance(action, SelectCards))
+        if query.kind == "SKILL_ACTIVATION" and query.skill_id == lianying:
+            lianying_prompts.append(lianying)
+            # 放弃【连营】：目标的手牌留在空的状态，挂起续跑时选项只剩 draw_one
+            return _find(query, lambda action: isinstance(action, Pass))
+        if query.kind == "SELECT_OPTIONS" and query.skill_id.startswith("lianying:"):
+            return SelectOptions(choices=("seat:1",), answers_seq=query.seq)
+        return None
+
+    engine = _run(
+        state,
+        [Scripted(attacker), Scripted(defender)],
+        lambda engine: _use_frame_popped(engine),
+    )
+
+    assert option_queries == [("discard_one", "draw_one")], (
+        "续跑不得以变化的选项再问同一目标（旧缓存 discard_one 不在 (draw_one,) 里会红）"
+    )
+    assert lianying_prompts == [lianying], "弃最后一张手牌 ⇒ 界陆逊【连营】真的被问到"
+    assert engine.state.player(1).hand == [], "放弃【连营】⇒ 目标手牌保持为空"
+    assert _moves_of(engine, other) == [("hand", "discard", "DISCARD")]
 
 
 def test_double_sword_discard_face_is_visible_to_the_target():

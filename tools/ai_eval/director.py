@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -161,12 +161,20 @@ def _check_seat(seat: Any) -> int:
 class _Reference:
     """参照策略参与者：答完**回传原动作**，旁路记一个决定点。"""
 
-    def __init__(self, seed: int, seat: int, deal, sink: list[Point]) -> None:
+    def __init__(
+        self,
+        seed: int,
+        seat: int,
+        deal,
+        sink: list[Point],
+        observer: Callable[[Query, Any, Point], None] | None = None,
+    ) -> None:
         self._seat = seat
         self._landlord = deal.landlord_seat
         self._side = deal.sides[seat]
         self._inner = HeuristicPlayer(ai_stream(seed, seat))
         self._sink = sink
+        self._observer = observer
         self._seed = seed
 
     def respond(self, query: Query) -> Any:
@@ -176,31 +184,38 @@ class _Reference:
         # 参照策略有时自拼一条复合动作（引擎的复合例外接受，不在 legal_actions 里）：
         # 那是合法的参照应答，只是不在「全候选」里 ⇒ chosen 记 None，原样留 answer。
         chosen = candidates.index(chosen_text) if chosen_text in candidates else None
-        self._sink.append(
-            Point(
-                seed=self._seed,
-                seq=int(query.seq),
-                seat=self._seat,
-                kind=QueryKind(query.kind).name,
-                role=_role_of(self._seat, self._landlord),
-                side=self._side,
-                candidates=candidates,
-                chosen=chosen,
-                chosen_action=chosen_text,
-            )
+        point = Point(
+            seed=self._seed,
+            seq=int(query.seq),
+            seat=self._seat,
+            kind=QueryKind(query.kind).name,
+            role=_role_of(self._seat, self._landlord),
+            side=self._side,
+            candidates=candidates,
+            chosen=chosen,
+            chosen_action=chosen_text,
         )
+        self._sink.append(point)
+        if self._observer is not None:
+            self._observer(query, action, point)
         return action
 
 
-def reference_game(seed: int) -> ReferenceGame:
+def reference_game(
+    seed: int,
+    *,
+    observer: Callable[[Query, Any, Point], None] | None = None,
+) -> ReferenceGame:
     """`seed` 的参照对局（产品发牌 + 参照策略打完）。
 
     返回的 ``points`` 按 ``seq`` 升序 = 这一局所有的询问（含只有一条合法候选的强制应答）。
+    ``observer(query, action, point)`` 可选：每个决定点**原样观测**这一次询问（只读；考卷的
+    作答 / Q 读数走这条旁路，不改参照局的决策与记录流）。
     """
     deal = doudizhu_deal(seed)
     engine = _new_engine(seed)
     points: list[Point] = []
-    players = [_Reference(seed, seat, deal, points) for seat in range(PLAYERS)]
+    players = [_Reference(seed, seat, deal, points, observer) for seat in range(PLAYERS)]
     engine.run(players)
     outcome = engine.pending_outcome
     if not engine.finished or outcome is None:

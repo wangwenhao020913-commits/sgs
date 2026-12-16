@@ -79,6 +79,7 @@ __all__ = [
     "RANDOM_SEAT_STREAM",
     "REPORT_SCHEMA",
     "SEALED_BATCH",
+    "SEALED_BATCHES",
     "TRAIN_BATCH",
     "VERSION",
     "Dataset",
@@ -119,8 +120,11 @@ TRAIN_BATCH = "qeval-train-1"
 DEV_BATCH = "qeval-dev-1"
 """留出校准批（128 局；spec §2.3 / §8.1）。"""
 
-SEALED_BATCH = "qeval-sealed-1"
-"""封闭考卷批（768 局；**不进训练 / 校准**，只用于泄漏检查）。"""
+SEALED_BATCH = "qeval-sealed-2"
+"""当前封闭考卷批（768 局；**不进训练 / 校准**，只用于泄漏检查）。"""
+
+SEALED_BATCHES: tuple[str, ...] = ("qeval-sealed-1", "qeval-sealed-2")
+"""已登记的全部 sealed 批（sealed-1 已退役；两者都不得进训练 / 校准）。"""
 
 GOLD_BATCH = "qeval-gold-1"
 """金标批（25 局；**不进训练 / 校准**，只用于泄漏检查）。"""
@@ -385,7 +389,7 @@ def collect_batch(
     20% 随机席位、dev 全参照）。**sealed / gold 不经过这个训练采集入口**（写进 fit 的
     泄漏检查；这里也拒绝，避免误把考卷当训练数据）。
     """
-    if batch in (SEALED_BATCH, GOLD_BATCH):
+    if batch in (*SEALED_BATCHES, GOLD_BATCH):
         raise QEvalError(
             f"{batch} 是 sealed / 金标批，不经过训练采集入口（票 04 只采 train / dev）"
         )
@@ -891,10 +895,17 @@ def leakage_report(train: Dataset, dev: Dataset) -> dict[str, Any]:
     """sealed / gold / train-dev 的种子交集检查（本票只采 train / dev；0 才算过）。"""
     train_seeds = set(train.seeds()) | {entry["seed"] for entry in train.errors}
     dev_seeds = set(dev.seeds()) | {entry["seed"] for entry in dev.errors}
-    sealed = set(derive_qeval_batch(SEALED_BATCH).seeds)
+    sealed_seeds: set[int] = set()
+    sealed_shas: dict[str, str] = {}
+    for name in SEALED_BATCHES:
+        batch = derive_qeval_batch(name)
+        sealed_seeds.update(batch.seeds)
+        sealed_shas[name] = batch.sha256
+    sealed = sealed_seeds
     gold = set(derive_qeval_batch(GOLD_BATCH).seeds)
     result = {
-        "sealed_sha256": derive_qeval_batch(SEALED_BATCH).sha256,
+        "sealed_sha256": sealed_shas[SEALED_BATCH],
+        "sealed_batches": sealed_shas,
         "gold_sha256": derive_qeval_batch(GOLD_BATCH).sha256,
         "train_sealed_overlap": len(train_seeds & sealed),
         "train_gold_overlap": len(train_seeds & gold),
