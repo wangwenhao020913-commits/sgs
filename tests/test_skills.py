@@ -1934,7 +1934,7 @@ def test_virtual_equipment_unions_with_physical_equipment_without_occupying_a_zo
 
 
 def test_every_equipment_card_has_a_skill_and_vice_versa():
-    """``CATALOG`` 按**载体**分区：装备 / 武将 / 标记效果 / 牌标签效果 / 遗物 / NPC。
+    """``CATALOG`` 按**载体**分区：装备 / 武将 / 标记效果 / 牌标签效果 / 遗物 / NPC / 魔境 / 模式规则技能。
 
     票 03 之前武将那半是空的，故这条断言当时写作"``CATALOG`` 恰等于装备集合"；
     现在改成按 ``carrier`` 分区（载体是技能定义上的字段），M3 的后续票再往武将那半
@@ -1943,6 +1943,9 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     故与其余四半不相交。
     M7 票 27 起多出**第六类**：NPC 技能（``CarrierKind.NPC``，四条 ``npc.*``）——只授敌方
     座位、不在任何武将牌上，故与其余五半都不相交。
+    doudizhu 票 06 起多出**第八类**：模式规则技能（``CarrierKind.MODE``，条目由票 07 落：
+    地主的 ``mode.doudizhu.feiyang`` / ``mode.doudizhu.bahu``）——不在任何武将牌上、也不
+    属于玩家成长面（实例住 ``Player.global_skills``、来源 ``GLOBAL``），故同样单列一档。
     """
     from sgs.effects import CarrierKind
     from sgs.skills import EQUIPMENT_CARD_TYPE_IDS
@@ -2002,6 +2005,16 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         if definition.carrier is CarrierKind.REALM
     }
 
+    # doudizhu 票 06 起多出**第八类**：模式规则技能（`carrier = CarrierKind.MODE`）。它不在
+    # 任何武将牌上、也不属于玩家成长面（实例住 `Player.global_skills`、来源 `GLOBAL`），
+    # 故与前面七档同一姿态单列一档；八分区仍然覆盖整张 `CATALOG`（条目由票 07 落，届时
+    # 在下面补一条精确集合断言）。
+    modes = {
+        skill_id
+        for skill_id, definition in CATALOG.items()
+        if definition.carrier is CarrierKind.MODE
+    }
+
     assert equipment == {f"equip.{card_type}" for card_type in EQUIPMENT_CARD_TYPE_IDS}
     assert not equipment & heroes, "两类载体的技能 id 前缀各一套，不相交"
     assert not markers & (equipment | heroes), "标记效果定义与技能两半不相交"
@@ -2013,8 +2026,11 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     assert not realms & (equipment | heroes | markers | card_tags | relics | npc_skills), (
         "魔境效果定义与其余六半不相交"
     )
-    assert set(CATALOG) == (
+    assert not modes & (
         equipment | heroes | markers | card_tags | relics | npc_skills | realms
+    ), "模式规则技能定义与其余七半不相交"
+    assert set(CATALOG) == (
+        equipment | heroes | markers | card_tags | relics | npc_skills | realms | modes
     )
     assert markers == {
         "hero.shen_ganning.jieying_mark",

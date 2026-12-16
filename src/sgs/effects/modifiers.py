@@ -107,6 +107,15 @@ class CarrierKind(str, Enum):
     两处机械判据的锚，两处都经同一个派生函数 :func:`~sgs.skills.catalog.npc_skill_ids` 读它：
     学习池的**入口排除**（``sgs.data.values.learning_pool``）与 ``PveConfig.grants`` 的
     **座位角色门**（``sgs.data.rule_config``）。
+
+    ``MODE``（doudizhu 票 06 / spec §2.5，Q19）= **模式规则技能，不在任何武将牌上**：
+    某条模式的专属规则技能（今天两条：斗地主地主的 ``mode.doudizhu.feiyang`` /
+    ``mode.doudizhu.bahu``，票 07）。它**不属于任何武将牌、也不属于玩家成长面**——住
+    ``Player.global_skills``（``SkillSourceKind.GLOBAL``，由 ``PveConfig.grants`` 的
+    ``kind="global"`` 在开局写进座位），故与 ``MARKER`` / ``CARD_TAG`` / ``RELIC`` /
+    ``REALM`` 同一姿态单列一档：不进武将技能面、也不进装备区。
+    两张档位表都**归武将档**（见 :data:`_CARRIER_PRIORITY` / :data:`_CARRIER_ACTIVATION_TIER`
+    里 MODE 那一行）：模式规则技能与同座位的武将技能落同一张面、顺序归玩家。
     """
 
     EQUIPMENT = "EQUIPMENT"
@@ -116,6 +125,7 @@ class CarrierKind(str, Enum):
     RELIC = "RELIC"
     NPC = "NPC"
     REALM = "REALM"
+    MODE = "MODE"
 
 
 class PriorityClass(IntEnum):
@@ -181,6 +191,10 @@ _CARRIER_PRIORITY: dict[CarrierKind, PriorityClass] = {
     # mo-realm 票 02：魔境效果**复用武将档**——它是挂在拥有者座位上的引擎效果（魔境状态住在
     # `Player.realm_id`），不是一条新的排序档；修饰器链 / 解析序与武将技能同面。
     CarrierKind.REALM: PriorityClass.HERO,
+    # doudizhu 票 06：模式规则技能（`MODE`）**复用武将档**——它是挂在座位上的模式规则效果
+    # （实例住 `Player.global_skills`），与 NPC / REALM 同一姿态：载体只标记"不在武将牌上"，
+    # 不是一条新的排序档；修饰器链 / 解析序与武将技能同面。
+    CarrierKind.MODE: PriorityClass.HERO,
 }
 
 
@@ -205,6 +219,9 @@ _CARRIER_ACTIVATION_TIER: dict[CarrierKind, PriorityClass] = {
     # mo-realm 票 02：**魔境效果（REALM）落武将档**（Q3 / Q4；01 已把映射结构留好）——
     # 魔境的回合末收益与鸷烈境②③因此与同座位的武将技能落同一张面、顺序归玩家。
     CarrierKind.REALM: PriorityClass.HERO,
+    # doudizhu 票 06：**模式规则技能（MODE）落武将档**（Q19）——飞扬 / 跋扈与同座位的武将
+    # 技能落同一张面、顺序归玩家；"不在任何武将牌上"由载体单列一档表达，不另开排序档。
+    CarrierKind.MODE: PriorityClass.HERO,
 }
 
 
@@ -221,7 +238,10 @@ def activation_tier_of(carrier: CarrierKind) -> PriorityClass:
     `dispatch_tier`），**不 fail-open**。
 
     新载体的登记点就在这张表（mo-realm 票 02 的 `CarrierKind.REALM` 落同一档）：加成员时
-    三处一起加——本表、`_CARRIER_PRIORITY`、`resolve_instances`。
+    三处一起加——本表、`_CARRIER_PRIORITY`、`resolve_instances`。**唯一已知的例外**是
+    doudizhu 票 06 的 `CarrierKind.MODE`：第三处不需要新分支——它的实例由已有的
+    ``Player.global_skills`` 那一路产出（`SkillSourceKind.GLOBAL`），故只在两张表各加一行
+    （`resolve_instances` 的载体并集早已读那一格）。
     """
     return _CARRIER_ACTIVATION_TIER[carrier]
 

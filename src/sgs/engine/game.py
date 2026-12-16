@@ -12983,7 +12983,10 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
     - ``kind="skill"`` ⇒ :attr:`Player.granted_skills`（``GRANTED``：4 条出战技能**不新造
       来源**，M6 票 04 的原语照用）；
     - ``kind="relic"`` ⇒ :attr:`Player.relics`（``RELIC``：独立遗物栏，**不算**武将牌上的
-      技能，故不受技能失效影响）。
+      技能，故不受技能失效影响）；
+    - ``kind="global"`` ⇒ :attr:`Player.global_skills`（``GLOBAL``：**模式规则技能**的座位
+      清单，doudizhu 票 06 / spec §2.5——地主的两条专属技能走这一档。它同样不算武将牌上
+      的技能、同样不受技能失效影响，见 ``catalog._NEVER_SUPPRESSED_SOURCES``）。
 
     **直接写状态、不落 delta**（同初始体力 / 武将发放）：``seq = 1`` 仍是 ``deck_shuffle``，
     带 grants 的局与"同种子、去掉 grants"的局在 header 之后**逐字节相同**。局内
@@ -12992,7 +12995,7 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
 
     标准局 ``rule_config.pve is None`` ⇒ 这里零动作（记录流因此逐字节不变）。
     座位越界 / 未知 id / 重复 / 遗物授给非主角都在 ``PveConfig`` 构造期已拒（fail-closed），
-    故本函数只做写入。
+    故本函数只做写入；三档值由 ``SkillGrant.kind`` 的 ``Literal`` 收口，无其它分支。
     """
     pve = rule_config.pve
     if pve is None:
@@ -13001,8 +13004,11 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
         player = state.player(grant.seat)
         if grant.kind == "skill":
             player.granted_skills.append(grant.id)
-        else:
+        elif grant.kind == "relic":
             player.relics.append(grant.id)
+        else:
+            # `global`：模式规则技能（doudizhu 票 06）。`Literal` 只有三值，故 else 即它。
+            player.global_skills.append(grant.id)
 
 
 def _apply_opening_armor(state: GameState, rule_config: RuleConfig) -> None:

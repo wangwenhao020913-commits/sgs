@@ -30,17 +30,26 @@ from sgs.data import (
     PveVictory,
     PveVictoryKind,
     RuleConfig,
+    SkillGrant,
     load_content_pack,
     validate_rule_config,
+)
+from sgs.effects import (
+    CarrierKind,
+    PriorityClass,
+    activation_tier_of,
+    priority_class_of,
 )
 from sgs.engine import (
     Engine,
     Header,
     Victory,
+    dump_journal,
     record_json,
     solve_doudizhu_outcome,
     solve_pve_outcome,
 )
+from sgs.skills import SkillSourceKind, resolve_instances
 from sgs.state import (
     FrameKind,
     MoveReason,
@@ -815,3 +824,119 @@ def test_a_peasant_may_recover_after_the_landlord_died_in_the_same_batch():
     tail = engine.records[-1]
     assert engine.finished
     assert (tail.side, tail.winners, tail.reason) == ("ally", (0, 1), "landlord_dead")
+
+
+# ---------------------------------------------------------------------------
+# 7) 技能载体与来源（spec §2.5 / Q16 / Q19）
+#
+# 落点 = 两条公开缝：① `sgs.effects` 的两张载体表（`activation_tier_of` /
+# `priority_class_of`）；② `PveConfig.grants`（`kind="global"`）→ `Player.global_skills` →
+# `SkillSourceKind.GLOBAL`（不产 delta、不受非锁定技失效影响）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_mode_carrier_lands_on_the_hero_tier_in_both_tables():
+    """``CarrierKind.MODE`` = 模式规则技能（不在任何武将牌上），两张表都归武将档。
+
+    与 ``NPC`` / ``REALM`` 同姿态：**不是**一条新的排序档——模式规则技能与同座位的武将
+    技能落同一张面、顺序归玩家（Q19）；单开一档会让地主的飞扬 / 跋扈莫名排到另一个子队列。
+    """
+    assert activation_tier_of(CarrierKind.MODE) is PriorityClass.HERO
+    assert priority_class_of(CarrierKind.MODE) is PriorityClass.HERO
+
+
+GLOBAL_SKILL = "hero.zhaoyun.longdan"
+"""一条**非锁定**的真实技能 id（``kind="global"`` 的样本：判据样本不能是锁定技）。"""
+GRANTED_SKILL = "hero.guanyu.wusheng"
+"""同一条非锁定样本走 ``kind="skill"``——对照臂：它**会**被「非锁定技失效」挡住。"""
+SUPPRESSOR = "hero.jie_guanyu.yijue"
+
+
+def _doudizhu_with_grants(*grants: SkillGrant) -> RuleConfig:
+    """斗地主变体 + 开局授予（``grants`` 进 header，座位 2 是地主 / 敌）。"""
+    return RuleConfig(
+        mode=Mode.PVE,
+        player_count=3,
+        pve=PveConfig(
+            variant="doudizhu",
+            identities=(ALLY, ALLY, ENEMY),
+            principal=0,
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+            grants=grants,
+        ),
+    )
+
+
+def test_a_global_grant_lands_on_the_global_skill_shelf_not_the_growth_slots():
+    """``kind="global"`` 写 ``Player.global_skills``（来源 ``GLOBAL``）——不是技能 / 遗物槽。
+
+    座位 2（地主）是 ``ENEMY`` 且**不是**主角：授予照样落地（遗物 / NPC 两条座位门不作用于它）。
+    """
+    engine = Engine.new_game(
+        seed=20261119,
+        rule_config=_doudizhu_with_grants(
+            SkillGrant(seat=2, kind="global", id=GLOBAL_SKILL)
+        ),
+        pack=PACK,
+    )
+
+    landlord = engine.state.player(2)
+    assert landlord.global_skills == [GLOBAL_SKILL]
+    assert not landlord.granted_skills, "模式规则技能不是「获得」的技能"
+    assert not landlord.relics, "模式规则技能也不是遗物"
+    sources = {
+        (instance.owner, instance.skill_id): instance.source.kind
+        for instance in resolve_instances(engine.state)
+    }
+    assert sources[(2, GLOBAL_SKILL)] is SkillSourceKind.GLOBAL
+
+
+def test_a_global_grant_adds_no_delta_at_all():
+    """开局写入**直接写状态、不产 delta**：``seq=1`` 仍是 ``deck_shuffle``，尾部逐字节相同。"""
+    granted = Engine.new_game(
+        seed=20261119,
+        rule_config=_doudizhu_with_grants(
+            SkillGrant(seat=2, kind="global", id=GLOBAL_SKILL)
+        ),
+        pack=PACK,
+    )
+    plain = Engine.new_game(
+        seed=20261119,
+        rule_config=_doudizhu_with_grants(),
+        pack=PACK,
+    )
+
+    assert granted.records[1].delta_type == "deck_shuffle", "seq = 1 必是初次洗牌"
+    assert granted.records[1].seq == 1
+    assert dump_journal(granted.records[1:]) == dump_journal(plain.records[1:]), (
+        "全局授予不落 delta：header 之后两条记录流必须逐字节相同"
+    )
+    assert dump_journal(granted.records[:1]) != dump_journal(plain.records[:1]), (
+        "授予本身进 header（否则录像重建不出同一场）"
+    )
+
+
+def test_a_global_skill_sits_out_the_non_locked_skill_suppression():
+    """来源 ``GLOBAL`` 在永不失效集合里：同座位的非锁定**获得**技被挡，全局规则技能照旧在。
+
+    对照臂（``GRANTED_SKILL`` 走 ``kind="skill"``）证明这次失效**真的**生效了——不然这条
+    断言只会证明"失效没落上"。
+    """
+    engine = Engine.new_game(
+        seed=20261119,
+        rule_config=_doudizhu_with_grants(
+            SkillGrant(seat=2, kind="skill", id=GRANTED_SKILL),
+            SkillGrant(seat=2, kind="global", id=GLOBAL_SKILL),
+        ),
+        pack=PACK,
+    )
+    engine.suppress_skills(2, SUPPRESSOR)
+
+    instances = {
+        (instance.owner, instance.skill_id): instance.source.kind
+        for instance in resolve_instances(engine.state)
+    }
+    assert (2, GRANTED_SKILL) not in instances, "非锁定获得技确实被这次失效挡住"
+    assert instances[(2, GLOBAL_SKILL)] is SkillSourceKind.GLOBAL, (
+        "GLOBAL 在 _NEVER_SUPPRESSED_SOURCES 里（不受非锁定技失效影响）"
+    )

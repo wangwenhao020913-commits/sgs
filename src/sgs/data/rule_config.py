@@ -127,11 +127,13 @@ class PveVictory(BaseModel):
 
 
 class SkillGrant(BaseModel):
-    """战斗开局授予的一项技能 / 遗物（位置由票 01 §9 钉在 header 里）。
+    """战斗开局授予的一项技能 / 遗物 / 模式规则技能（位置由票 01 §9 钉在 header 里）。
 
     字段形状照票 03 §3 / 票 09：``{seat, kind, id}``。**校验矩阵已落地**（M7 票 09，
     见 :meth:`PveConfig._grants_fit_the_growth_limits`）：主角技能 ≤4 / 非主角技能 ≤6、
     遗物每座 ≤6、``id`` 在 ``CATALOG`` 里、无重复、遗物只授主角、座位在表内。
+    doudizhu 票 06 起第三档 **``global``** = 模式规则技能（写 ``Player.global_skills``，
+    来源 ``GLOBAL``）：不占技能预算，遗物 / NPC 两条座位门也不作用于它。
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -139,8 +141,10 @@ class SkillGrant(BaseModel):
     seat: int
     """获得授予的座位。"""
 
-    kind: Literal["skill", "relic"]
-    """``skill`` = 出战技能（写进技能的授予来源），``relic`` = 遗物（独立遗物栏）。"""
+    kind: Literal["skill", "relic", "global"]
+    """``skill`` = 出战技能（写进技能的授予来源），``relic`` = 遗物（独立遗物栏），
+    ``global`` = **模式规则技能**（写 ``Player.global_skills``，来源 ``GLOBAL``：
+    不是武将牌上的技能，也不占成长预算——doudizhu 票 06 / spec §2.5）。"""
 
     id: str
     """技能 / 遗物的 catalog id。"""
@@ -448,17 +452,25 @@ class PveConfig(BaseModel):
         本校验器只往下填语义。逐条 fail-closed：
 
         1. ``seat`` 落在 ``[0, len(identities))``——越界座位会在 ``build_initial`` 变成越界写；
-        2. ``id`` 在 ``CATALOG`` 里（**两档来源同一条判据**：``kind`` 只说这条 id 走哪根
+        2. ``id`` 在 ``CATALOG`` 里（**三档来源同一条判据**：``kind`` 只说这条 id 走哪根
            载体，不改变"它必须是已登记的技能 / 遗物"这个要求）；
-        3. 每座位的技能：主角 ≤ 4、非主角（AI 队友 / 敌人）≤ 6；遗物每座 ≤ 6（逐座位，
-           不是全场总量；技能上限按**座位角色**分岔，票 03 D7）；
+        3. 每座位的**技能**：主角 ≤ 4、非主角（AI 队友 / 敌人）≤ 6，**只数 ``kind="skill"``**；
+           **遗物**每座 ≤ 6，只数 ``kind="relic"``（都是逐座位，不是全场总量；技能上限按
+           **座位角色**分岔，票 03 D7）。``kind="global"``（模式规则技能）**不占任何预算**
+           ——它既不出战也不进遗物栏（doudizhu 票 06 / spec §2.5）；
         4. 同一座位的同一 ``id`` 只许出现一次（跨 ``kind`` 也算重复：同一条效果不能既算
-           出战技能又算遗物）；
-        5. 遗物**只授给主角座位**——遗物栏属于玩家本人，AI 队友 / 敌人不拿遗物；
+           出战技能又算遗物，也不能再走 ``global`` 抄一份）；
+        5. 遗物**只授给主角座位**——遗物栏属于玩家本人，AI 队友 / 敌人不拿遗物。判据是
+           ``kind == "relic"`` ⇒ ``kind="global"`` 不受这条门；
         6. **NPC 技能只授敌方座位**（M7 票 27；票 02 §7）——载体为 ``NPC`` 的 id（四条
            ``npc.*``）落在 ``ALLY`` 座位上 ⇒ 拒。判据是**载体**而不是 ``kind``：把一条
            NPC id 塞进遗物位送给主角同样拒（座位 0 是主角，"遗物只授主角"那条会放行，
-           拦住它的是这一条）。
+           拦住它的是这一条）。**唯一的例外是 ``kind="global"``**：全局规则技能不落成长 /
+           模板面（写 ``Player.global_skills``、来源 ``GLOBAL``），故这条座位角色门不作用
+           于它（doudizhu 票 06 的票面口径）。
+
+        ``kind="global"`` 走的就是上面 1 / 2 / 4 三条（+ "不是遗物 / NPC 座位门"），
+        没有自己的新上限：今天只有地主的两条模式规则技能走这一档，条目归票 07。
         """
         if not self.grants:
             return self
@@ -480,6 +492,10 @@ class PveConfig(BaseModel):
                 )
         counts: dict[tuple[int, str], int] = {}
         for grant in self.grants:
+            if grant.kind == "global":
+                # 模式规则技能不占预算（doudizhu 票 06）：它既不出战也不进遗物栏，
+                # 故不计数、不设上限——预算只数 `"skill"`（主角 4 / 非主角 6）与 `"relic"`。
+                continue
             key = (grant.seat, grant.kind)
             counts[key] = counts.get(key, 0) + 1
             if grant.kind == "relic":
@@ -513,7 +529,11 @@ class PveConfig(BaseModel):
                     f"grants 里的遗物落在座位 {grant.seat}"
                 )
         for grant in self.grants:
-            if grant.id in npc_ids and self.identities[grant.seat] is not Identity.ENEMY:
+            if (
+                grant.kind != "global"
+                and grant.id in npc_ids
+                and self.identities[grant.seat] is not Identity.ENEMY
+            ):
                 raise ValueError(
                     f"NPC 技能只能授给敌方座位（enemy）：座位 {grant.seat} 是 "
                     f"{self.identities[grant.seat].value}，却拿到 {grant.id!r}"
