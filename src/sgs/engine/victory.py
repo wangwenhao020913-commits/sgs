@@ -19,6 +19,11 @@ PvE 另起一条纯函数（:func:`solve_pve_outcome`）：它读的是**配置 
 没有死亡事实——"主角 / 受保护队友阵亡"与"轮次推进"是两个互不相干的时点，各自调一次即可，
 不需要按批汇总。四类逐场条件与两侧判据见票 01 §4 的表。**接进引擎的两个调用点已由 M7 票 08
 落下**（``sgs.engine.game:Engine._solve_pve`` 的调用方：死亡检测点 + 轮次 +1 之后）。
+
+**斗地主变体**（doudizhu 票 04 / spec §2.3）：``PveConfig.variant == "doudizhu"`` 时
+:func:`solve_pve_outcome` **转调** :func:`solve_doudizhu_outcome`——地主（``ENEMY``）全灭 ⇒
+农民胜（同批地主先死优先）、否则两农民（``ALLY``）全灭 ⇒ 地主胜。普通 PvE 的"principal /
+protected_ally 阵亡 ⇒ 敌方胜"对该变体**不适用**，``principal`` 只是占位（求解器不读它）。
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ __all__ = [
     "DeathFact",
     "Side",
     "Victory",
+    "solve_doudizhu_outcome",
     "solve_identity_outcome",
     "solve_pve_outcome",
 ]
@@ -115,6 +121,31 @@ def solve_identity_outcome(
     return None
 
 
+def solve_doudizhu_outcome(*, config: PveConfig, alive: frozenset[int]) -> Victory | None:
+    """斗地主变体的胜负：只读**配置 + 存活集合**（doudizhu 票 04 / spec §1.2 / §2.3 / Q20）。
+
+    三条分支，**地主阵亡先判**（同批地主 + 两农民都阵亡 ⇒ 农民胜，没有平局）：
+
+    1. 敌方（地主，``ENEMY``）全灭 ⇒ ``side="ally"``、``winners`` = 友侧（农民）**全座**
+       （含已阵亡者，座位升序）、``reason="landlord_dead"``；
+    2. 否则友方（农民，``ALLY``）全灭 ⇒ ``side="enemy"``、``winners`` = 敌侧全座、
+       ``reason="peasants_dead"``；
+    3. 否则 ``None``（未终局）。
+
+    与 :func:`solve_pve_outcome` 的两条差别：**没有**「principal / protected_ally 阵亡 ⇒
+    敌方胜」的败因（``principal`` 只是占位，本求解器不读它）；也没有轮次参数（斗地主只全歼）。
+    调用点不变——``solve_pve_outcome`` 在 ``config.variant == "doudizhu"`` 时转调本函数。
+    """
+    allied = config.seats_of(Identity.ALLY)
+    hostile = config.seats_of(Identity.ENEMY)
+
+    if not alive.intersection(hostile):
+        return Victory(side="ally", winners=allied, reason="landlord_dead")
+    if not alive.intersection(allied):
+        return Victory(side="enemy", winners=hostile, reason="peasants_dead")
+    return None
+
+
 def solve_pve_outcome(
     *, config: PveConfig, alive: frozenset[int], round_no: int
 ) -> Victory | None:
@@ -129,6 +160,10 @@ def solve_pve_outcome(
     | ``ROUT_WITHIN_ROUNDS(N)`` | N 轮内 ``ENEMY`` 全灭 | 轮次推进到 N+1 仍有 ``ENEMY``；同上 |
     | ``SLAY_BOSS`` | ``boss`` 座位阵亡 | 同上 |
 
+    **变体转调**（doudizhu 票 04）：``config.variant == "doudizhu"`` 时整条判据换成
+    :func:`solve_doudizhu_outcome`（地主全灭 ⇒ 农民胜；两农民全灭 ⇒ 地主胜）；下面这张表
+    （含"败优先"与四类条件）**只属于普通 PvE**，该变体一条都不适用。
+
     三条**确定性细则**（官方对这几格零命中，这里是程序化约定）：
 
     1. **败优先于胜**：主角 / 受保护队友阵亡与任何胜利条件同批发生时判败——"玩家阵亡 =
@@ -140,6 +175,9 @@ def solve_pve_outcome(
     3. ``round_no`` 是 ``GameState.round`` 这个唯一计数源（M6 票 11），**不另建计数器**：
        "推进到 N+1" = ``round_no > N``。
     """
+    if config.variant == "doudizhu":
+        return solve_doudizhu_outcome(config=config, alive=alive)
+
     allied = config.seats_of(Identity.ALLY)
     hostile = config.seats_of(Identity.ENEMY)
 

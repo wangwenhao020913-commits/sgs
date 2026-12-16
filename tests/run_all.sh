@@ -119,7 +119,9 @@ tier_patterns() {
       # sp2-zhugeke 票 02 / 03：事件来历链（`Frame.origin`）与单技能失效两条框架件。
       # 2026-12-12 复盘：AI 打分批的**票档入口** `tests/test_ai_parity.py`——整份
       # `test_heuristic_ai.py` 是统计类、只在全量档跑，而这条守卫只要 7 s。
+      # doudizhu 票 04：斗地主变体（`PveConfig.variant` 校验矩阵 + `solve_doudizhu_outcome`）。
       printf '%s\n' \
+        'tests/test_doudizhu.py' \
         'tests/test_hero_*.py' \
         'tests/test_replays.py' \
         'tests/test_journal*.py' \

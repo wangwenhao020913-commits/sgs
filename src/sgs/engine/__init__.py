@@ -61,7 +61,14 @@ from .journal import (
 )
 from .rng import SUBSTREAM_DOMAIN, RandomSource, ai_stream, new_seed
 from sgs.state import NamedCardRequest
-from .victory import DeathFact, Side, Victory, solve_identity_outcome, solve_pve_outcome
+from .victory import (
+    DeathFact,
+    Side,
+    Victory,
+    solve_doudizhu_outcome,
+    solve_identity_outcome,
+    solve_pve_outcome,
+)
 
 __all__ = (
     "DRAW_COUNT",
@@ -124,6 +131,7 @@ __all__ = (
     "new_seed",
     "read_journal",
     "record_json",
+    "solve_doudizhu_outcome",
     "solve_identity_outcome",
     "solve_pve_outcome",
     "wrap_delta",

@@ -259,6 +259,17 @@ class PveConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    variant: Literal["doudizhu"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """本场 PvE 的**变体**（doudizhu 票 04 / spec §2.1）：``None`` = 普通 PvE，
+    ``"doudizhu"`` = 3 人斗地主（农民 = ``ALLY``、地主 = ``ENEMY``）。
+
+    ``exclude_if`` 让 ``None`` **不进序列化**：既有 6 条 PVE 金录像的首行因此逐字节不变
+    （旧 header 里没有 ``variant`` 这个键），标准局的 ``pve: null`` 也不动。变体只由接入层
+    的斗地主建局分支写，剧本编译器 / 剧本编辑器不产生它（保持 ``None``）。
+    """
+
     identities: tuple[Identity, ...]
     """逐座位的阵营（长度 = ``player_count``，由 :class:`RuleConfig` 交叉校验）。"""
 
@@ -287,6 +298,65 @@ class PveConfig(BaseModel):
         胜负的 ``winners`` 要列出全侧座位（与身份局同口径），故这里不筛存活。
         """
         return tuple(seat for seat, identity in enumerate(self.identities) if identity is side)
+
+    @model_validator(mode="after")
+    def _the_doudizhu_variant_has_its_own_shape(self) -> "PveConfig":
+        """``variant == "doudizhu"`` 的**整张校验矩阵**（doudizhu 票 04 / spec §2.1 / Q17）。
+
+        斗地主是 PvE 的变体而不是新 ``Mode``：身份仍是友 / 敌（农民 = 友、地主 = 敌），
+        但两侧的配比、胜负与「谁阵亡判负」都和普通 PvE 不同，故变体一置就逐条 fail-closed：
+
+        1. 恰好 3 座（``player_count == 3`` 那一格由 :class:`RuleConfig` 经
+           ``len(identities)`` 对位兑现；这里先钉住身份表的长度）；
+        2. ``identities`` **恰为** 2 个 ``ALLY``（农民）+ 1 个 ``ENEMY``（地主）——
+           普通 PvE 的"至少 1 友 1 敌"在这里不够：3 人斗地主没有第三个阵营；
+        3. ``principal ∈ ALLY``（占位：斗地主的求解器不读它，"最低座号的友"是接入层的
+           建局约定，不是配置形状的校验条件）；
+        4. ``protected_ally is None``（没有受保护队友，"谁阵亡判负"对该变体不适用）；
+        5. ``victory.kind is ROUT``、``rounds is None``、``boss is None``（斗地主只全歼，
+           没有轮次上限、没有 Boss）。
+
+        普通 PvE（``variant is None``）一条都不进：老配置与 `PveVictoryKind` 的四类条件
+        照旧。本校验器排在其它 PvE 校验器**之前**，故变体形状的错先由这里点名报出。
+        """
+        if self.variant is None:
+            return self
+        if len(self.identities) != 3:
+            raise ValueError(
+                f'variant = "doudizhu" 必须恰好 3 座（2 农民 + 1 地主）：'
+                f"identities 实得 {len(self.identities)} 座"
+            )
+        allies = self.seats_of(Identity.ALLY)
+        enemies = self.seats_of(Identity.ENEMY)
+        if len(allies) != 2 or len(enemies) != 1:
+            raise ValueError(
+                f'variant = "doudizhu" 的 identities 必须恰为 2 个 ally（农民）'
+                f"+ 1 个 enemy（地主）：实得 ally {len(allies)} / enemy {len(enemies)}"
+            )
+        if self.principal not in allies:
+            raise ValueError(
+                f'variant = "doudizhu" 的 principal 必须是一个 ally（农民）座位：'
+                f"实得 principal = {self.principal}，ally 座位是 {allies}"
+            )
+        if self.protected_ally is not None:
+            raise ValueError(
+                'variant = "doudizhu" 不接受 protected_ally（没有受保护队友；'
+                "普通 PvE 的「受保护队友阵亡 ⇒ 敌方胜」不适用于该变体）"
+            )
+        if self.victory.kind is not PveVictoryKind.ROUT:
+            raise ValueError(
+                f'variant = "doudizhu" 只接受 victory.kind = rout（全歼）：'
+                f"实得 {self.victory.kind.value}"
+            )
+        if self.victory.rounds is not None:
+            raise ValueError(
+                'variant = "doudizhu" 不接受 rounds（斗地主只全歼，没有轮次上限）'
+            )
+        if self.boss is not None:
+            raise ValueError(
+                'variant = "doudizhu" 不接受 boss（不是 slay_boss，地主由 identities 自证）'
+            )
+        return self
 
     @model_validator(mode="after")
     def _seats_line_up_with_the_identities(self) -> "PveConfig":
@@ -537,6 +607,11 @@ class RuleConfig(BaseModel):
         if self.mode is Mode.PVE:
             if self.pve is None:
                 raise ValueError("PvE 模式必须带 pve（阵营 / 主角 / 胜负条件要进 header 自证）")
+            if self.pve.variant == "doudizhu" and self.player_count != 3:
+                raise ValueError(
+                    f'variant = "doudizhu" 必须恰好 3 座：player_count 实得 {self.player_count}'
+                    "（两名农民 + 一名地主）"
+                )
             if len(self.pve.identities) != self.player_count:
                 raise ValueError(
                     f"pve.identities 的长度必须等于 player_count："

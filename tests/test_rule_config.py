@@ -337,6 +337,48 @@ def test_extra_keys_inside_the_pve_section_are_rejected():
 
 
 # ---------------------------------------------------------------------------
+# `pve.variant`：斗地主变体的字段（doudizhu 票 04 / spec §2.1）
+#
+# 详细矩阵（七格 fail-closed + header 序列化 + 胜负）住 `tests/test_doudizhu.py`；这里只留
+# 两条**归属**断言：字段的缺省不进 dump（旧 PVE / 标准局的 header 因此不动），以及变体
+# 只能是 3 座的斗地主形状（`RuleConfig` 的 `player_count` 与 `PveConfig` 的身份表对位）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_variant_field_is_none_by_default_and_stays_out_of_the_dump():
+    """``variant=None`` ⇒ **不进序列化**（旧 PVE 首行没有这个键、标准局 ``pve: null`` 不动）。"""
+    config = _config()
+
+    assert config.pve.variant is None
+    assert "variant" not in config.model_dump(mode="json")["pve"]
+
+
+def test_a_doudizhu_variant_is_a_three_seat_pve_table_only():
+    config = _config(
+        variant="doudizhu", identities=["ally", "ally", "enemy"], principal=0
+    )
+
+    assert config.pve.variant == "doudizhu"
+    assert config.pve.identities == (ALLY, ALLY, ENEMY)
+
+    with pytest.raises(DataLoadError):
+        _config(variant="doudizhu")  # 普通 PvE 的 1 友 + 2 敌不是斗地主的形状
+
+    with pytest.raises(DataLoadError):
+        validate_rule_config(
+            {
+                "mode": "pve",
+                "player_count": 4,
+                "pve": _pve(
+                    variant="doudizhu",
+                    identities=["ally", "ally", "enemy"],
+                    principal=0,
+                ),
+            }
+        )
+
+
+# ---------------------------------------------------------------------------
 # `pve.grants`：开局授予的整张校验矩阵（M7 票 09；票 02 §10.5 / 票 03 §3）
 #
 # 形状 = `{seat, kind: "skill" | "relic", id}`，**位置不变**（票 01 已钉：必须在 header 里，
