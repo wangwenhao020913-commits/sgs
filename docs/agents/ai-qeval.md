@@ -103,7 +103,7 @@
   行为 Q = logistic（只喂 `qeval-train-1` 的被选动作样本），`Q = sigmoid((b + Σ w·f)/5)`；
   锚 = :func:`ai_eval.qreadout.q_anchor`，目标 = 和式 NLL + `λ·Σ(w − anchor)²`（λ 网格
   `0.1 … 100000`，`qeval-dev-1` 上按 log loss 选；截距弱先验 `λ_b = 1`）；整数刻度 1000。
-  优化是带**对角 Hessian 预条件**的 L-BFGS（6422 个键里罕见键 / 高价特征差几个数量级，
+  优化是带**对角 Hessian 预条件**的 L-BFGS（6,427 个键里罕见键 / 高价特征差几个数量级，
   裸 L-BFGS 300 步不收敛；预条件只换变量尺度，不改公式）。
   校准读数：log loss / Brier / ECE（10 等宽分箱）+ 恒先验基线，按全体 / 地主 / 农民分报。
   权重写成 `tools/ai_eval/qweights_data.py`（整数字面量 + 数据 / 参照自证）；
@@ -121,18 +121,21 @@
 
 | 版本 | 状态 | 参照 commit | 权重 sha256 | 数据批 | dev 校准（overall） | 覆盖 | 报告 |
 |---|---|---|---|---|---|---|---|
-| `q-eval-v1` | draft（门 1 未签） | `3f5c4cd` | `8d9c266c52e6`… | train 499/500 局 / 89,736 询问（1 失败）；dev 128 局 / 23,455 询问 | log loss **0.4997** / Brier **0.1673** / ECE **0.0401**（恒先验 0.6887 / 0.2478 / 0） | 键 6,422；技能版本 181/181；技能 323/423 | `runs/ai-q-eval/q-eval-v1-draft.report.json` |
+| `q-eval-v1` | draft（门 1 未签） | `1176e6a` | `8e20aaf46b0e`… | train 500/500 局 / 89,794 询问（0 失败）；dev 128 局 / 23,455 询问 | log loss **0.4997** / Brier **0.1673** / ECE **0.0400**（恒先验 0.6887 / 0.2478 / 0） | 键 6,427；技能版本 181/181；技能 323/423 | `runs/ai-q-eval/q-eval-v1-draft.report.json` |
 
-- 拟合参数：`T = 5.0`、`b = -1.363`、`λ = 1.0`（dev 上按 log loss 从
-  `0.1 … 100000` 网格选；最优拟合收敛，迭代 264）；模型只用 `qeval-train-1` 的被选动作
-  样本（89,736 条），`qeval-dev-1` 不参与拟合。dev 按角色：地主 log loss 0.4958（Δ +0.1872）、
-  农民 0.5024（Δ +0.1566）。
+- 拟合参数：`T = 5.0`、`b = -1.362`、`λ = 1.0`（dev 上按 log loss 从
+  `0.1 … 100000` 网格选；最优拟合收敛，迭代 284）；模型只用 `qeval-train-1` 的被选动作
+  样本（89,794 条，随机席位 311 / 1,500 = 20.7%），`qeval-dev-1` 不参与拟合。
+  dev 按角色：地主 log loss 0.4958（Δ +0.1873）、农民 0.5024（Δ +0.1565）。
 - 数据批 sha：`qeval-train-1` `071f2ae1…`、`qeval-dev-1` `5da6c7e1…`；sealed / gold 交集
-  0（见报告 `leakage`）。权重模块文件 sha256 = `8d9c266c52e62067766d24591114a2bed5cecf27e9fef7cf1a4e55c1cffdabf3`。
+  0（见报告 `leakage`）；报告 `complete: true`、失败种子 0。样本文件 sha256：
+  train `3569d522…`、dev `ffcad903…`。权重模块文件 sha256 =
+  `8e20aaf46b0e329280507f1f7a5f6c5009ebf4aea4cca8499ff695841f15e5d8`（= 报告
+  `weights_source_sha256`）。
 - **未做 / 待票 05–07**：金标一致、canary、sealed 考卷 / 胜率护栏；feature manifest 进 git
   与 HTML 报告由票 07 收口；Q 不进决策路径。
 
-> 票 04 采集期发现一个引擎 bug（`qeval-train-1` seed `1066137739158200645`，马良【自书】
-> 时点派发，纯启发式也复现）：已单独开票 `.scratch/ai-qeval/issues/10-bug-maliang-zishu-dispatch.md`。
-> 该 seed 修好前，`q-eval-v1` 只能算 499/500 的**不完整草稿**（报告里 `complete: false` 与
-> 失败种子点名）；修好后必须重采并重拟合，不能把这批读数当成完整 pilot。
+> 票 04 采集期发现的引擎 bug（`qeval-train-1` seed `1066137739158200645`，马良【自书】
+> 时点派发）已按票 10 修复（`1176e6a`）；该批已按修复后的参照 commit 重采并重拟合，
+> 上表是 500/500 的完整草稿读数（`complete: true`）。该 seed 修复前的那版 499/500 草稿
+> 作废，不引用。
