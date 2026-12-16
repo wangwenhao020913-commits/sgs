@@ -58,6 +58,7 @@ from sgs.data import (
     load_heroes,
 )
 from sgs.effects import (
+    CarrierKind,
     designation_actions_for,
     is_legal_option_set,
     legal_actions_for,
@@ -227,6 +228,8 @@ def _stray_entries(table, values) -> list[str]:
     已知集合 = 武将技（内容包的武将自己声明）∪ **装备技**（内容包里的装备牌名派生）
     ∪ **界版扩展表**的武将技（M6 票 07 起：``SKILL_VALUES`` 可以为界将登记条目，
     【奋威】/【离间】这类机制需要 AI 真的会发动）。
+    ∪ **模式规则技能**（doudizhu 票 07：``carrier = MODE`` 的地主专属技能，不挂任何武将牌、
+    也不在数据文件里）。
     装备技与界将都不在 ``load_heroes()`` 的表里，不补进来时每一条这类条目都会被误判为
     "凭空多出"。
     """
@@ -238,6 +241,11 @@ def _stray_entries(table, values) -> list[str]:
             for skill in hero.skills
         }
     known |= set(_equipment_skill_ids())
+    known |= {
+        skill_id
+        for skill_id, definition in CATALOG.items()
+        if definition.carrier is CarrierKind.MODE
+    }
     return sorted(set(values) - known)
 
 
@@ -277,6 +285,24 @@ def test_every_semantic_entry_names_a_skill_in_the_data_file():
     strays = _stray_entries(table, SKILL_VALUES)
 
     assert not strays, "语义表里有数据文件里不存在的技能 id：" + "；".join(strays)
+
+
+def test_the_doudizhu_mode_skills_have_ai_semantic_entries():
+    """doudizhu 票 07：地主专属的两条模式规则技能都要教 AI（`SKILL_VALUES` 覆盖）。
+
+    非锁定的【飞扬】要给**正分**（缺省 ``_UNKNOWN_SKILL_VALUE = -1.0 < Pass(0)`` ⇒ 不入表
+    就永不发动）；锁定的【跋扈】按纪律写 ``0.0`` 常量。两条的说明都要写清代价与读点
+    （`docs/agents/ai-adaptation.md` §1 第 3 条）。
+    """
+    feiyang, feiyang_reason = SKILL_VALUES["mode.doudizhu.feiyang"]
+    bahu, bahu_reason = SKILL_VALUES["mode.doudizhu.bahu"]
+
+    assert feiyang(None, None, None) > 0.0, "【飞扬】有代价但净收益通常为正 ⇒ 正分"
+    assert bahu(None, None, None) == 0.0, "【跋扈】是锁定技、没有「是否发动」询问 ⇒ 0.0"
+    assert "代价" in feiyang_reason and "判定区" in feiyang_reason, (
+        "【飞扬】的说明要写清代价（弃 2 张手牌）与读点（判定区 / 手牌）"
+    )
+    assert "锁定技" in bahu_reason, "【跋扈】的说明要写明是锁定技（无询问）"
 
 
 def test_the_forward_check_goes_red_when_an_entry_is_removed():
@@ -5779,6 +5805,33 @@ def _coverage_duwu():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_feiyang():
+    """doudizhu 票 07：地主【飞扬】（已翻预发动；两步清单：选 2 张手牌 → 选判定区 1 张）。
+
+    座位 2 = 地主（GLOBAL 授予 ``mode.doudizhu.feiyang``；这里是**模式规则技能**，不是
+    武将牌上的技能）：手牌两张【闪】、判定区一张【乐不思蜀】⇒ 条件（判定区有牌 ∧ 手牌 ≥ 2
+    ∧ 本回合未用）成立、两步清单都渲得出。
+    """
+    hand = tuple(_ids("dodge")[:2])
+    judge = _ids("indulgence")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec(), SeatSpec(hand=hand, judge=(judge,))],
+        deck=_deck_excluding(*hand, judge),
+        turn_seat=2,
+    )
+    state.player(2).global_skills = ["mode.doudizhu.feiyang"]
+    frame = _ActivationFrame(source=2, actor=2, targets=(), card=None, skill_owner=2)
+    query = _passive_preactivation_query(
+        state,
+        2,
+        "mode.doudizhu.feiyang",
+        timing=Timing.PHASE_JUDGE,
+        frame=frame,
+    )
+    return state, query, frame
+
+
 _COVERAGE_CASES = {
     "hero.sunquan.zhiheng": _coverage_zhiheng,
     # sp2-zhugeke 票 01：诸葛恪移动版【黩武】（A 族骨架 + 手写选牌段）。
@@ -5886,6 +5939,8 @@ _COVERAGE_CASES = {
     # （【恢拓】/【兴衰】是触发技、没有可填的清单 ⇒ 不进要求集；它们的 AI 语义见
     # `SKILL_VALUES` 与 `tests/test_ai_cases.py`。）
     "hero.caorui.mingjian": _coverage_mingjian,
+    # doudizhu 票 07：地主【飞扬】（模式规则技能，已翻预发动，两步清单）。
+    "mode.doudizhu.feiyang": _coverage_feiyang,
 }
 """``skill_id`` → 构造 ``(state, query, frame)`` 的确定性场景。
 

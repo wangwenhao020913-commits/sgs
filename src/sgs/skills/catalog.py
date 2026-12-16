@@ -7156,6 +7156,9 @@ from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
     zhujun_skill_definitions,
 )
 from .zhengsu import zhengsu_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
+from .mode_doudizhu import (  # noqa: E402  （末尾 import 是刻意的）
+    doudizhu_skill_definitions,
+)
 from .hero_shiji_yong import (  # noqa: E402  （末尾 import 是刻意的）
     chenwu_dongxi_skill_definitions,
     shen_machao_activation_plans,
@@ -7454,6 +7457,9 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # yijiang-2015-caorui 票 01：一将成名-2015·曹叡（【恢拓】/【明鉴】/【兴衰】 + 两条
             # **标记自身效果**定义：明鉴的「下个回合」加成 / 兴衰的 `NEAR_DEATH_AFTER` 延时受害）。
             *yijiang_2015_skill_definitions(),
+            # doudizhu 票 07：地主专属的模式规则技能（飞扬 / 跋扈；`carrier = MODE`、
+            # 来源 GLOBAL ⇒ 实例住 `Player.global_skills`，不挂任何武将牌）。
+            *doudizhu_skill_definitions(),
     )
 )
 

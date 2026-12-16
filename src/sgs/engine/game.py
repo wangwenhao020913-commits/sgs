@@ -12300,12 +12300,19 @@ class Engine:
         if self._turn_data.pop("skip_judge", False):
             # 【神速】①（风包夏侯渊）：**跳过判定阶段**——判定区里的牌保留、一张都不判
             # （§11.5 L1280），阶段体与边界一并越过；返回 None 后回合环的 pc 自然落到
-            # ``_phase_draw_start``（与跳过摸牌 / 出牌同形）。
+            # ``_phase_draw_start``（与跳过摸牌 / 出牌同形）。**被跳过的阶段没有"开始"**，
+            # 故 ``PHASE_JUDGE`` 的钩子派发整段不发生（与 ``PHASE_DRAW_END`` 同一条口径）。
             self.state.phase = Phase.JUDGE
             return None
         if not self._turn_data.get("judge_entered"):
             self.state.phase = Phase.JUDGE
-            self.emit_timing(Timing.PHASE_JUDGE, actor=seat)
+            # 判定阶段开始时走**帧外派发**（doudizhu 票 07；首个载体 = 地主【飞扬】）：
+            # 惰性帧——没有注册在该时机上的实例时只落原来那条时机记录（记录流逐字节不变），
+            # 有钩子时在**任何判定结算之前**给地主一次机会；钩子可提问、可 ``"stay"`` 原地
+            # 续跑（``judge_entered`` 在派发完成之后才置真 ⇒ 挂起重入仍走这一支）。
+            control = self._dispatch_phase_body(Timing.PHASE_JUDGE, "phase_judge")
+            if control == "stay":
+                return "stay"
             self._turn_data["judge_entered"] = True
         judged: list[int] = self._turn_data.setdefault("judge_judged", [])
         inflight = self._turn_data.pop("judge_inflight", None)

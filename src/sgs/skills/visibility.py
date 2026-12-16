@@ -62,6 +62,12 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "equip.axe": {"card": StepVisibility.PUBLIC},
     "equip.green_dragon_blade": {"card": StepVisibility.PUBLIC},
     "equip.qilin_bow": {"card": StepVisibility.PUBLIC},
+    # doudizhu 票 07：地主【飞扬】的两步都是"弃置进弃牌堆"（代价 2 张手牌 / 效果 1 张
+    # 判定区牌）⇒ 公开。步骤键是声明里的 `cost` / `judge`，不是手抄的牌名。
+    "mode.doudizhu.feiyang": {
+        "cost": StepVisibility.PUBLIC,
+        "judge": StepVisibility.PUBLIC,
+    },
     # shan-caiwenji 票 03：蔡文姬【悲歌】的成本步（弃置一张自己的牌，进弃牌堆 ⇒ 公开）。
     # **只登记流水线叶子步骤**：♣ 分支的 `discard`（伤害来源弃两张）是**手写询问**、不在
     # `SkillFlow` 里，登记了就是"幽灵登记"（`tests/test_visibility_table.py` 第 2 条）。

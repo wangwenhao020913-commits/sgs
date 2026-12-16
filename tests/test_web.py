@@ -14937,7 +14937,8 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # 票 03：界姜维三条 ⇒ 405 → 408；票 04：界左慈两条 ⇒ 408 → 410。
     # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（`carrier=REALM`）补进 `skills`
     # 描述（票 01 留下的那条等式）⇒ 415 → 416。
-    assert len(expected_skills) == 421, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
+    assert len(expected_skills) == 423, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

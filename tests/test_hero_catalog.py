@@ -546,9 +546,12 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # （武将技 370 → 374；装备 22 不变）。
     # mo-realm 票 02：魔曹植「幽思境」的**魔境效果定义**（`carrier = REALM`，不在武将那半）
     # ⇒ 415 → 416；装备 22 / 武将技 374 都不变（鸷烈境同时从 MARKER 改载体为 REALM）。
-    assert len(CATALOG) == 421
+    # doudizhu 票 07：地主专属的两条模式规则技能（飞扬 / 跋扈，`carrier = MODE`，不在武将
+    # 那半）⇒ 421 → 423；装备 22 / 武将技 377 都不变。
+    assert len(CATALOG) == 423
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
     assert len(heroes) == 377
+    assert len([d for d in CATALOG.values() if d.carrier.value == "MODE"]) == 2
 
 
 def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
@@ -3282,6 +3285,17 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
             ),
         )
         return state
+    if skill_id == "mode.doudizhu.feiyang":
+        # doudizhu 票 07：飞扬的正面对照要三条状态事实同时成立——**轮到我**（帧 source =
+        # 持有者 ME）、判定区有牌、手牌 ≥ 2（本回合未用由 `_probe_state` 的新局保证）。
+        hand = tuple(cards_of_type(PACK, "dodge")[:2])
+        judge = cards_of_type(PACK, "indulgence")[0]
+        return build_state(
+            pack=PACK,
+            seats=[SeatSpec(), SeatSpec(hand=hand, judge=(judge,)), SeatSpec()],
+            deck=deck_excluding(PACK, *hand, judge),
+            turn_seat=ME,
+        )
     return _probe_state()
 
 
@@ -4805,6 +4819,10 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(target=ME, **{"xingshuai_yes": (OTHER,)}),
         ),
         "hero.caorui.mingjian_mark": (_HookFrame(source=ME),),
+        # doudizhu 票 07：地主【飞扬】的条件 = 帧的 source（= 当前回合角色）是持有者 ∧
+        # 判定区有牌 ∧ 手牌 ≥ 2 ∧ 本回合未用（正面局面见 :func:`_probe_state_for`）。
+        # 持有者换成座位 2 后 source 对不上 ⇒ 假。
+        "mode.doudizhu.feiyang": (_HookFrame(source=ME),),
     }
 
 
@@ -5974,6 +5992,11 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.caorui.xingshuai": "零步技能",
     "hero.caorui.mingjian_mark": "多轮技能",
     "hero.caorui.xingshuai_mark": "多轮技能",
+    # doudizhu 票 07：地主专属的两条模式规则技能（`carrier = MODE`，不在任何武将牌上）。
+    # 【飞扬】= 非锁定 + `PHASE_JUDGE` 钩子 + 两步流水线 ⇒「触发技能」；
+    # 【跋扈】= 锁定技 + 准备阶段强制钩子 + 静态 `COUNT_LIMIT` 修饰器（无流水线）⇒「锁定技」。
+    "mode.doudizhu.feiyang": "触发技能",
+    "mode.doudizhu.bahu": "锁定技",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -6056,7 +6079,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # jie-shan-batch 票 01：界蔡文姬【悲歌】（同形，另起 flow `jie_bange`）⇒ 70 → 71。
     # yijiang-2015-caorui 票 01：曹叡【恢拓】（`DAMAGE_AFTER_TAKE` 钩子 + 一步选座流水线）
     # ⇒ 71 → 72。
-    "触发技能": 72,
+    # doudizhu 票 07：地主【飞扬】（非锁定 + `PHASE_JUDGE` 钩子 + 两步流水线）⇒ 触发技能
+    # 72 → 73（两条模式规则技能的另一条【跋扈】落「锁定技」格）。
+    "触发技能": 73,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -6178,7 +6203,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # jie-huo-pangde 票 01：界庞德移动版【马术】（纯修饰器、无流水线）⇒ 86 → 87。
     # jie-shan-batch 票 01：界蔡文姬【断肠】（同形 handler）⇒ 90 → 91。
     # mo-guanyu 票 01 / 03：毒侵 / 陷围 / 凶变 ⇒ 91 → 94。
-    "锁定技": 94,
+    # doudizhu 票 07：地主【跋扈】（锁定技 + 准备阶段强制钩子 + 静态 `COUNT_LIMIT` 修饰器、
+    # 无流水线）⇒ 94 → 95。
+    "锁定技": 95,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -6450,7 +6477,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 票 02：界邓艾三条 ⇒ 402 → 405；票 03：界姜维三条 ⇒ 405 → 408；
     # 票 04：界左慈两条 ⇒ 408 → 410；mo-guanyu 票 01 / 03：魔·关羽四条 + 鸷烈境标记效果
     # 定义 ⇒ 410 → 415；mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM）⇒ 415 → 416。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 421
+    # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 423
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6802,7 +6830,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 票 02：界邓艾三条都带流水线（屯田 / 凿险 / 急袭 都是零步）⇒ 内 232 → 235；
     # 票 03：界姜维三条都带流水线（挑衅一步座位 / 志继零步 / 观星一步排列）⇒ 内 235 → 238。
     # 票 04：界左慈两条都带零步流水线（化身两条 / 新生一条）⇒ 内 238 → 240。
-    assert len(inside) == 243
+    # doudizhu 票 07：地主【飞扬】（`PHASE_JUDGE` 钩子 + 两步流水线）在步骤语言内 ⇒
+    # 内 243 → 244。
+    assert len(inside) == 244
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6819,7 +6849,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # jie-shan-batch 票 01：界蔡文姬【断肠】（锁定技、无流水线）在步骤语言外 ⇒ 外 169 → 170。
     # mo-guanyu 票 01 / 03：魔·关羽三条锁定 + 武魔转化 + 鸷烈境标记效果在步骤语言外
     # ⇒ 外 170 → 175。mo-realm 票 02：幽思境魔境效果（无流水线）⇒ 外 175 → 176。
-    assert len(outside) == 178
+    # doudizhu 票 07：地主【跋扈】（锁定技 + 静态 `COUNT_LIMIT` 修饰器、无流水线）⇒
+    # 外 178 → 179。
+    assert len(outside) == 179
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

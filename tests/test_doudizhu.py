@@ -36,8 +36,12 @@ from sgs.data import (
 )
 from sgs.effects import (
     CarrierKind,
+    ModifierContext,
+    ModifierPoint,
     PriorityClass,
     activation_tier_of,
+    apply_modifiers,
+    check_count,
     priority_class_of,
 )
 from sgs.engine import (
@@ -49,12 +53,21 @@ from sgs.engine import (
     solve_doudizhu_outcome,
     solve_pve_outcome,
 )
-from sgs.skills import SkillSourceKind, resolve_instances
+from sgs.skills import (
+    CATALOG,
+    SkillSourceKind,
+    mark_skill_used_this_turn,
+    resolve_instances,
+    skill_used_this_turn,
+)
 from sgs.state import (
+    ActivateSkill,
     FrameKind,
     MoveReason,
     Pass,
+    Phase,
     QueryKind,
+    SelectCards,
     SelectOption,
     Zone,
     ZoneRef,
@@ -68,6 +81,7 @@ from support import (
     cards_of_type,
     declare_death,
     deck_excluding,
+    ran_timing,
     run_queries,
 )
 
@@ -940,3 +954,480 @@ def test_a_global_skill_sits_out_the_non_locked_skill_suppression():
     assert instances[(2, GLOBAL_SKILL)] is SkillSourceKind.GLOBAL, (
         "GLOBAL 在 _NEVER_SUPPRESSED_SOURCES 里（不受非锁定技失效影响）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 8) 地主专属技能：飞扬 / 跋扈（spec §1.3 / §2.5 / Q6 / Q7；验收 A5 / A6）
+#
+# 落点 = 两条公开缝：① `CATALOG` 的声明（载体 / 锁定 / 全局授予的实例来源）；②
+# `Engine.from_state` 的人为局面 + 记录流（`PHASE_JUDGE` 派发点 / 手牌与判定区搬牌 /
+# 准备阶段摸牌 / `COUNT_LIMIT` 链）。
+# ---------------------------------------------------------------------------
+
+SKILL_PACK = load_content_pack(deck_profile="standard_108")
+"""技能段显式选 108 档：``basic_53`` 没有延时锦囊（判定区铺不出牌）。"""
+
+FEIYANG = "mode.doudizhu.feiyang"
+BAHU = "mode.doudizhu.bahu"
+"""两条地主专属技能（模式规则技能：`carrier = CarrierKind.MODE`、来源 GLOBAL）。"""
+
+
+def _landlord_state(
+    *,
+    hand=(),
+    judge=(),
+    equip=(),
+    global_skills=(FEIYANG,),
+    granted_skills=(),
+    turn_seat=2,
+    hp=(4, 4, 4),
+    phase=None,
+):
+    """三座斗地主局面：座位 2 = 地主（敌），手牌 / 判定区 / 装备都挂在它身上。"""
+    used = (*hand, *judge, *equip)
+    state = build_state(
+        pack=SKILL_PACK,
+        seats=[
+            SeatSpec(hp=hp[0], hp_max=4, identity=ALLY),
+            SeatSpec(hp=hp[1], hp_max=4, identity=ALLY),
+            SeatSpec(
+                hp=hp[2],
+                hp_max=4,
+                identity=ENEMY,
+                hand=tuple(hand),
+                judge=tuple(judge),
+                equip=tuple(equip),
+            ),
+        ],
+        deck=deck_excluding(SKILL_PACK, *used),
+        turn_seat=turn_seat,
+        phase=phase,
+        rule_config=validate_rule_config(
+            {
+                "mode": "pve",
+                "player_count": 3,
+                # 地主先手（spec §1.1）：`_start` 的 `_first_seat()` 对 PvE 读
+                # `rule_config.first_seat`，不读 `GameState.turn_seat`。
+                "first_seat": turn_seat,
+                "pve": _doudizhu_pve(
+                    identities=["ally", "ally", "enemy"], principal=0
+                ),
+            }
+        ),
+    )
+    state.player(2).global_skills = list(global_skills)
+    state.player(2).granted_skills = list(granted_skills)
+    return state
+
+
+def _landlord_engine(**kwargs):
+    return Engine.from_state(_landlord_state(**kwargs), seed=1)
+
+
+class _FeiyangPlayer:
+    """脚本：飞扬的激活询问按 ``activate`` 答；两个选牌步按区交指定的牌。"""
+
+    def __init__(self, *, activate=True, cost=(), judge=()):
+        self.activate = activate
+        self.cost = tuple(cost)
+        self.judge = tuple(judge)
+        self.activations: list = []
+        self.selections: list = []
+
+    def respond(self, query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == FEIYANG:
+            self.activations.append(query)
+            if self.activate:
+                return next(
+                    action
+                    for action in query.legal_actions
+                    if isinstance(action, ActivateSkill) and action.skill_id == FEIYANG
+                )
+            return next(
+                action for action in query.legal_actions if isinstance(action, Pass)
+            )
+        if query.kind == QueryKind.SELECT_CARDS:
+            self.selections.append(query)
+            zone = query.slots[0].ref.zone if query.slots else None
+            wanted = set(self.judge if zone is Zone.JUDGE else self.cost)
+            picks = tuple(
+                index
+                for index, slot in enumerate(query.slots)
+                if slot.card is not None and slot.card.card_id in wanted
+            )
+            return SelectCards(picks=picks, answers_seq=query.seq)
+        return PassPlayer().respond(query)
+
+
+def _query_records(engine, *, skill_id=FEIYANG):
+    return [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and record.query.skill_id == skill_id
+    ]
+
+
+def _card_moves(engine, *, reason=None, from_zone=None):
+    return [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and (reason is None or record.reason is reason)
+        and (from_zone is None or record.from_zone == from_zone)
+    ]
+
+
+def test_feiyang_offers_the_landlord_a_chance_before_any_judgment_resolves():
+    """飞扬：判定阶段开始时先问一次（非锁定、可 Pass），代价弃 2 手牌、效果弃判定区 1 张。
+
+    两张判定区牌时由**发动者选**哪一张被弃置；另一张照常进入判定结算（且整段判定发生在
+    飞扬之后——派发点在 `_phase_judge` 的入口、任何 RESOLVE 帧之前）。
+    """
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    chosen = cards_of_type(SKILL_PACK, "indulgence")[0]
+    kept = cards_of_type(SKILL_PACK, "lightning")[0]
+    engine = _landlord_engine(hand=hand, judge=(chosen, kept))
+    player = _FeiyangPlayer(cost=hand, judge=(chosen,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert len(player.activations) == 1, "判定阶段开始时给地主一次机会"
+    activation = player.activations[0]
+    assert activation.timing is Timing.PHASE_JUDGE
+    assert activation.actor == 2, "问的是地主本人"
+    assert any(isinstance(action, Pass) for action in activation.legal_actions), (
+        "非锁定：可以放弃"
+    )
+    assert len(player.selections) == 2, "两步选牌：代价 2 张手牌 → 判定区 1 张"
+
+    assert engine.state.player(2).hand == [], "代价：弃 2 张手牌"
+    assert set(hand) | {chosen} <= set(engine.state.discard), "代价与飞扬弃的那张进弃牌堆"
+
+    discarded = {
+        card.card_id
+        for record in _card_moves(engine, reason=MoveReason.DISCARD)
+        for card in record.cards
+    }
+    assert set(hand) | {chosen} <= discarded, "弃置用 MoveReason.DISCARD（弃置类效果照常触发）"
+
+    judge_discard = _card_moves(
+        engine, reason=MoveReason.DISCARD, from_zone=ZoneRef(Zone.JUDGE, 2)
+    )
+    assert [card.card_id for record in judge_discard for card in record.cards] == [chosen], (
+        "判定区选择：弃的是发动者选中的那张，不是引擎默认先判的那张"
+    )
+
+    judgment = _card_moves(
+        engine, reason=MoveReason.LOSE, from_zone=ZoneRef(Zone.JUDGE, 2)
+    )
+    assert [card.card_id for record in judgment for card in record.cards] == [kept], (
+        "另一张照常进入判定结算"
+    )
+
+    activation_seq = _query_records(engine)[0].seq
+    discard_seq = judge_discard[0].seq
+    judgment_seq = judgment[0].seq
+    first_resolve = next(
+        record
+        for record in engine.records
+        if record.kind == "frame"
+        and record.op == "push"
+        and record.frame_kind is FrameKind.RESOLVE
+    )
+    assert activation_seq < discard_seq < judgment_seq < first_resolve.seq, (
+        "飞扬在任何判定结算之前（判定 RESOLVE 帧还没压）"
+    )
+
+
+def test_feiyang_is_not_offered_without_a_card_in_the_judge_zone():
+    """判定区无牌 ⇒ 条件不成立，连「是否发动」都不问（不发没有候选的询问）。"""
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    engine = _landlord_engine(hand=hand, judge=())
+    player = _FeiyangPlayer(cost=hand)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert player.activations == []
+    assert player.selections == []
+    assert list(engine.state.player(2).hand) == list(hand), "没有白弃手牌"
+
+
+def test_feiyang_is_not_offered_with_fewer_than_two_hand_cards():
+    """手牌 < 2 ⇒ 付不起代价，条件不成立（判定区那张照常被判定）。"""
+    hand = (cards_of_type(SKILL_PACK, "dodge")[0],)
+    judge = cards_of_type(SKILL_PACK, "indulgence")[0]
+    engine = _landlord_engine(hand=hand, judge=(judge,))
+    player = _FeiyangPlayer(cost=hand, judge=(judge,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert player.activations == [], "手牌 1 张 ⇒ 不问是否发动"
+    assert list(engine.state.player(2).hand) == list(hand)
+    assert [
+        card.card_id
+        for record in _card_moves(
+            engine, reason=MoveReason.LOSE, from_zone=ZoneRef(Zone.JUDGE, 2)
+        )
+        for card in record.cards
+    ] == [judge], "没有飞扬，判定照常结算"
+
+
+def test_feiyang_is_limited_to_once_per_turn():
+    """「每回合限 1 次」= `_TURN_USED` 位：已落位 ⇒ 本回合不再问；回合末复位。"""
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    judge = cards_of_type(SKILL_PACK, "indulgence")[0]
+
+    used_state = _landlord_state(hand=hand, judge=(judge,))
+    mark_skill_used_this_turn(used_state, 2, FEIYANG)
+    used_engine = Engine.from_state(used_state, seed=1)
+    used_player = _FeiyangPlayer(cost=hand, judge=(judge,))
+    run_queries(
+        used_engine,
+        [PassPlayer(), PassPlayer(), used_player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+    assert used_player.activations == [], "本回合已用过 ⇒ 判定区有牌也不问"
+    assert [
+        card.card_id
+        for record in _card_moves(
+            used_engine, reason=MoveReason.LOSE, from_zone=ZoneRef(Zone.JUDGE, 2)
+        )
+        for card in record.cards
+    ] == [judge], "判定区那个牌照常被判定"
+
+    engine = _landlord_engine(hand=hand, judge=(judge,))
+    player = _FeiyangPlayer(cost=hand, judge=(judge,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+    assert skill_used_this_turn(engine.state, 2, FEIYANG) is True, "用后落本回合已用位"
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.TURN_AFTER_END),
+    )
+    assert skill_used_this_turn(engine.state, 2, FEIYANG) is False, "回合末复位"
+
+
+def test_feiyang_may_be_declined_with_pass():
+    """非锁定：答 `Pass` ⇒ 零副作用（不弃手牌、判定区那张照常被判定）。"""
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    judge = cards_of_type(SKILL_PACK, "indulgence")[0]
+    engine = _landlord_engine(hand=hand, judge=(judge,))
+    player = _FeiyangPlayer(activate=False, cost=hand, judge=(judge,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert len(player.activations) == 1, "问过一次（Pass 是合法候选）"
+    assert player.selections == [], "放弃 ⇒ 一步选牌都不走"
+    assert list(engine.state.player(2).hand) == list(hand), "没有弃手牌"
+    assert skill_used_this_turn(engine.state, 2, FEIYANG) is False, "放弃不算用过"
+    assert [
+        card.card_id
+        for record in _card_moves(
+            engine, reason=MoveReason.LOSE, from_zone=ZoneRef(Zone.JUDGE, 2)
+        )
+        for card in record.cards
+    ] == [judge], "放弃飞扬 ⇒ 判定区那张照常被判定"
+
+
+def test_feiyang_cost_is_a_normal_discard_that_related_skills_can_react_to():
+    """代价走**正常弃置**（``MoveReason.DISCARD``）⇒「失去牌后」类技能照常被问（界【连营】）。
+
+    同时钉重入纪律：代价那批牌内联派发钩子并挂起后，续跑不重搬（手牌仍恰好为空）。
+    """
+    lianying = "hero.jie_luxun.lianying"
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    judge = cards_of_type(SKILL_PACK, "indulgence")[0]
+    engine = _landlord_engine(hand=hand, judge=(judge,), granted_skills=(lianying,))
+    player = _FeiyangPlayer(cost=hand, judge=(judge,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    queries = [record.query for record in engine.records if record.kind == "query"]
+    assert any(
+        query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == lianying
+        for query in queries
+    ), "弃掉最后两张手牌 ⇒ 界【连营】照常被问（弃置类效果没有被吞掉）"
+    assert engine.state.player(2).hand == [], "续跑没有把代价重复弃置"
+    assert set(hand) <= set(engine.state.discard)
+    assert engine.state.player(2).judge == [], "挂起续跑后效果照常结算"
+
+
+def test_feiyang_survives_non_locked_skill_suppression():
+    """来源 GLOBAL ⇒ 不受非锁定技能失效影响（A5：「不受非锁定技能失效」）。"""
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    judge = cards_of_type(SKILL_PACK, "indulgence")[0]
+    engine = _landlord_engine(hand=hand, judge=(judge,))
+    engine.suppress_skills(2, SUPPRESSOR)
+    player = _FeiyangPlayer(cost=hand, judge=(judge,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert len(player.activations) == 1, "GLOBAL 来源不受非锁定技失效影响（照常发动）"
+    assert engine.state.player(2).hand == [], "照样弃了 2 张手牌"
+    assert engine.state.player(2).judge == [], "照样弃了判定区那张"
+
+
+def test_a_skipped_judge_phase_does_not_dispatch_phase_judge():
+    """被【神速】跳过的判定阶段**没有开始** ⇒ PHASE_JUDGE 派发整段不发生、判定区的牌保留。"""
+    hand = tuple(cards_of_type(SKILL_PACK, "dodge")[:2])
+    judge = cards_of_type(SKILL_PACK, "indulgence")[0]
+    engine = _landlord_engine(hand=hand, judge=(judge,))
+    engine.skip_judge_phase(2)
+    player = _FeiyangPlayer(cost=hand, judge=(judge,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), player],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert player.activations == [], "跳过判定阶段 ⇒ 不问飞扬"
+    assert not ran_timing(engine, Timing.PHASE_JUDGE)
+    assert judge in engine.state.player(2).judge, "判定区的牌保留"
+    assert list(engine.state.player(2).hand) == list(hand), "也没有弃手牌"
+
+
+# ---------------------------------------------------------------------------
+# 跋扈（A6）
+# ---------------------------------------------------------------------------
+
+
+QINGJIAN = "hero.jie_xiahoudun.qingjian"
+"""「获得牌后」类的真实相关技能（界夏侯惇【清俭】）：证跋扈的摸牌走正常摸牌结算。"""
+
+
+def test_the_doudizhu_mode_skills_carry_the_mode_carrier_and_their_locks():
+    """两条都是 ``CarrierKind.MODE``（不在任何武将牌上）；飞扬非锁定、跋扈锁定。"""
+    feiyang = CATALOG[FEIYANG]
+    bahu = CATALOG[BAHU]
+
+    assert (feiyang.carrier, feiyang.locked) == (CarrierKind.MODE, False)
+    assert (bahu.carrier, bahu.locked) == (CarrierKind.MODE, True)
+    assert [hook.timing for hook in feiyang.hooks] == [Timing.PHASE_JUDGE]
+    assert [hook.timing for hook in bahu.hooks] == [Timing.PHASE_PREPARE]
+    assert [modifier.point for modifier in bahu.modifiers] == [
+        ModifierPoint.COUNT_LIMIT
+    ]
+
+    state = _landlord_state(hand=(), judge=(), global_skills=(FEIYANG, BAHU))
+    sources = {
+        (instance.owner, instance.skill_id): instance.source.kind
+        for instance in resolve_instances(state)
+    }
+    assert sources[(2, FEIYANG)] is SkillSourceKind.GLOBAL
+    assert sources[(2, BAHU)] is SkillSourceKind.GLOBAL
+
+
+def test_bahu_draws_one_card_at_the_prepare_phase():
+    """锁定技 ①：准备阶段开始时立即摸 1 张（`draw_for_hand`，正常摸牌）。"""
+    engine = _landlord_engine(global_skills=(BAHU,), hand=(), judge=())
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.pending is None
+        and ran_timing(e, Timing.PHASE_PREPARE)
+        and len(e.state.player(2).hand) == 1,
+    )
+
+    assert len(engine.state.player(2).hand) == 1, "准备阶段开始时摸 1 张"
+    draws = _card_moves(
+        engine, reason=MoveReason.DRAW, from_zone=ZoneRef(Zone.DECK)
+    )
+    assert len(draws) == 1
+    assert draws[0].to_zone == ZoneRef(Zone.HAND, 2)
+    assert len(draws[0].cards) == 1
+
+
+def test_bahu_draw_is_a_normal_draw_that_related_skills_can_respond_to():
+    """「可被相关技能影响」：摸牌算「获得牌」⇒ 界夏侯惇【清俭】照常被问一次。"""
+    engine = _landlord_engine(
+        global_skills=(BAHU,), granted_skills=(QINGJIAN,), hand=(), judge=()
+    )
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    assert len(engine.state.player(2).hand) == 1, "跋扈照常摸到那张牌"
+    queries = [record.query for record in engine.records if record.kind == "query"]
+    assert [(query.kind, query.skill_id) for query in queries] == [
+        (QueryKind.SKILL_ACTIVATION, QINGJIAN)
+    ], "「获得牌后」的钩子看到了这次摸牌（清俭在准备阶段被问）"
+    assert queries[0].timing is Timing.MOVE_AFTER
+    assert queries[0].actor == 2
+
+
+def test_bahu_raises_the_slash_limit_by_one_and_stacks():
+    """锁定技 ②：`COUNT_LIMIT` 只给持有者的【杀】+1（加式、`None` 无限保留）。"""
+    state = _landlord_state(
+        global_skills=(BAHU,), hand=(), judge=(), phase=Phase.PLAY
+    )
+    slash = state.card(cards_of_type(SKILL_PACK, "slash")[0])
+    dodge = state.card(cards_of_type(SKILL_PACK, "dodge")[0])
+    ctx = ModifierContext(subject=2, card=slash)
+
+    assert apply_modifiers(ModifierPoint.COUNT_LIMIT, state, ctx, 1) == 2, "额定 +1"
+    assert apply_modifiers(ModifierPoint.COUNT_LIMIT, state, ctx, 2) == 3, "加式叠加"
+    assert apply_modifiers(ModifierPoint.COUNT_LIMIT, state, ctx, None) is None, (
+        "`None`（无次数限制）原样保留"
+    )
+    assert (
+        apply_modifiers(
+            ModifierPoint.COUNT_LIMIT, state, ModifierContext(subject=2, card=dodge), 1
+        )
+        == 1
+    ), "只改【杀】族"
+    assert (
+        apply_modifiers(
+            ModifierPoint.COUNT_LIMIT, state, ModifierContext(subject=0, card=slash), 1
+        )
+        == 1
+    ), "只改持有者本人的次数"
+
+    state.player(2).card_use_counts["slash"] = 1
+    assert check_count(state, 2, slash) is False, "已用 1 张 ⇒ 额定 1+1=2，还能再用 1 张"
+    state.player(2).card_use_counts["slash"] = 2
+    assert check_count(state, 2, slash) is True, "用满 2 张 ⇒ 超额"
+
+
+def test_bahu_keeps_the_crossbow_unlimited():
+    """【诸葛连弩】把【杀】改成无限 ⇒ 跋扈的 +1 不把 `None` 变成数字。"""
+    crossbow = cards_of_type(SKILL_PACK, "crossbow")[0]
+    state = _landlord_state(global_skills=(BAHU,), equip=(crossbow,))
+    slash = state.card(cards_of_type(SKILL_PACK, "slash")[0])
+
+    assert (
+        apply_modifiers(
+            ModifierPoint.COUNT_LIMIT,
+            state,
+            ModifierContext(subject=2, card=slash),
+            1,
+        )
+        is None
+    ), "连弩 + 跋扈 ⇒ 仍是无限"
+    assert check_count(state, 2, slash) is False

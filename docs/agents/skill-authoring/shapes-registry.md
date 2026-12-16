@@ -41,6 +41,7 @@
 | `GAME_START` | **游戏开始时**（L0.3：起始手牌发完后、第一回合前，规则 §3.9 L229–L233）：帧外派发点 = `_dispatch_phase_body` 的又一个调用者（`_start`；无钩子时只落原有那一条记录，记录流逐字节不变）。L0 帧 `source=None` / 记录 `actor=None`——不把"游戏开始时"伪装成第一个座位的回合事件，钩子的"关于我"自校读 `MATCH_OWNER_KEY`（`hook_owner`）。`_start` 可停可续：钩子提问挂起时 `_started` 留假，复入原地续跑（票 03）。**首个载体 = 【天成】**（`hero.wuming.tiancheng`，wuming 票 01）：它还会在派发里**压子帧**（`MAXLIFE` / `RECOVER`），故 `_step` 让**结算栈先出空、再重入 `_start`**——`return "stay"` 的语义因此与回合环步骤一致（帧跑完才续跑） |
 | `TURN_START` | **回合开始时**（夏侯渊【神速】；势钟会【肆恣】的「每回合清用杀集 + 你的回合开始先到者结束」= 簿记段）：与 `PHASE_PREPARE` **不是一个时点**（它在准备阶段之前）。帧外派发点 = `_dispatch_phase_body` 的第五个消费者（`_turn_start`），每回合清理带一次性闸（钩子挂起重入不重复清理） |
 | `PHASE_PREPARE` | 准备阶段（洛神、勤学、替身、观星） |
+| `PHASE_JUDGE` | **判定阶段开始时**（doudizhu 票 07：斗地主地主【飞扬】`mode.doudizhu.feiyang` = 首个载体）：`src/sgs/engine/game.py:_phase_judge` 的入口改走 `_dispatch_phase_body(Timing.PHASE_JUDGE, "phase_judge")`（惰性：没有注册在该时机上的实例时只落原来那一条时机记录，**记录流逐字节不变**；有钩子时在**任何判定结算之前**给它一次机会）。帧 `source` = 当前回合角色（`actor=_TURN_SEAT`），`judge_entered` 在派发完成之后才置真 ⇒ 钩子可提问、可 `"stay"` 原地续跑；判定阶段自循环的重入（判完一张回来收尾）不重发本时机。被【神速】跳过的判定阶段**整段不存在**（连时机记录都不发、判定区的牌保留）⇒ 挂在这里的钩子不触发 |
 | `PHASE_DRAW` | 摸牌阶段（英姿、突袭、裸衣、恂恂） |
 | `PHASE_DISCARD_START` | 弃牌阶段开始（克己） |
 | `PHASE_DISCARD_END` | **弃牌阶段结束时**（神周瑜移动版【琴音】= 首个载体，huo-shenzhouyu-mobile 票 03）：与 `PHASE_FINISH` 同一条惰性派发（`_dispatch_phase_body`）；帧私有 `discard_phase_hand_discards` = 本阶段弃牌步实际弃置的手牌数，钩子条件读它 |

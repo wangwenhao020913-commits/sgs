@@ -2007,8 +2007,8 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
 
     # doudizhu 票 06 起多出**第八类**：模式规则技能（`carrier = CarrierKind.MODE`）。它不在
     # 任何武将牌上、也不属于玩家成长面（实例住 `Player.global_skills`、来源 `GLOBAL`），
-    # 故与前面七档同一姿态单列一档；八分区仍然覆盖整张 `CATALOG`（条目由票 07 落，届时
-    # 在下面补一条精确集合断言）。
+    # 故与前面七档同一姿态单列一档；八分区仍然覆盖整张 `CATALOG`。票 07 落两条地主专属
+    # 技能（飞扬 / 跋扈）⇒ 第八类是一个精确的小集合。
     modes = {
         skill_id
         for skill_id, definition in CATALOG.items()
@@ -2031,6 +2031,9 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     ), "模式规则技能定义与其余七半不相交"
     assert set(CATALOG) == (
         equipment | heroes | markers | card_tags | relics | npc_skills | realms | modes
+    )
+    assert modes == {"mode.doudizhu.feiyang", "mode.doudizhu.bahu"}, (
+        "模式规则技能只有斗地主的两条地主专属技能（票 07）"
     )
     assert markers == {
         "hero.shen_ganning.jieying_mark",
