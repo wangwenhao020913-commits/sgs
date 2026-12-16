@@ -3240,7 +3240,9 @@ def test_the_values_endpoint_returns_the_merged_table_for_the_active_slot(
     # 界曹植移动版 3 / 界典韦 1 / 界庞德 2 / 界颜良文丑 1 / 诸葛恪移动版 2 / 界曹丕 3 /
     # 界董卓 4 / 魔曹植 3 ⇒ 329 → **357**（仍 = 武将牌上已实现技能的全体）。
     # sp3-caiwenji 票 01：SP蔡文姬【陈情】【默识】入池 ⇒ 357 → **359**。
-    assert len(body["rows"]) == 359
+    # 2026-12-16（用户「过，把新技能都加入 PvE」第四批）：界蔡文姬 2 / 界邓艾 3 /
+    # 界姜维 3 / 界左慈 2 / 魔·关羽 4 ⇒ 359 → **373**（仍 = 武将牌上已实现技能的全体）。
+    assert len(body["rows"]) == 373
     assert {row["id"] for row in body["rows"]} == set(base.skills), (
         "行 id 集合 = 价值表 skills 段（与 load_skill_values() 对账）"
     )

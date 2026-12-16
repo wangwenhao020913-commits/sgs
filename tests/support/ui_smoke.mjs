@@ -1402,7 +1402,8 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // jie-shan-batch 票 01：界蔡文姬（真名「蔡文姬」已在池）⇒ 111 个真名 / 176 个版本；
   // 票 02：界邓艾（真名「邓艾」已在池）⇒ 111 个真名 / 177 个版本；
   // 票 03：界姜维（真名「姜维」已在池）⇒ 111 个真名 / 178 个版本；
-  // 票 04：界左慈（真名「左慈」已在池）⇒ 111 个真名 / 179 个版本。
+  // 票 04：界左慈（真名「左慈」已在池）⇒ 111 个真名 / 179 个版本；
+  // mo-guanyu 票 01：魔·关羽（真名「关羽」已在池）⇒ 111 个真名 / 180 个版本。
   ui.state.heroCatalog.length === 111 && catalogVersions.length === 180,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
@@ -1533,12 +1534,14 @@ check("⓪22 将池按真名分组渲染（一行一个真名、行内 1–3 个
     && $("hero-pool").children[at].children.length === group.versions.length + 1),
   `行 ${$("hero-pool").children.length} / 真名 ${ui.state.heroCatalog.length}`);
 // mou-gong-neng-zhangliao-guanyu 票 04：谋关羽（真名「关羽」已在池）⇒ 同一行 3 → 4 版。
-check("⓪23 同一真名的各版本在同一行（关羽 / 界关羽 / 锋·关羽 / 谋关羽）",
-  poolCells("关羽").length === 4
+// mo-guanyu 票 01：魔·关羽（真名「关羽」已在池）⇒ 同一行 4 → 5 版。
+check("⓪23 同一真名的各版本在同一行（关羽 / 界关羽 / 锋·关羽 / 魔·关羽 / 谋关羽）",
+  poolCells("关羽").length === 5
   && poolCells("关羽")[0].getAttribute("data-hero-id") === "guanyu"
   && poolCells("关羽")[1].getAttribute("data-hero-id") === "jie_guanyu"
   && poolCells("关羽")[2].getAttribute("data-hero-id") === "feng_guanyu"
-  && poolCells("关羽")[3].getAttribute("data-hero-id") === "mou_guanyu",
+  && poolCells("关羽")[3].getAttribute("data-hero-id") === "mo_guanyu"
+  && poolCells("关羽")[4].getAttribute("data-hero-id") === "mou_guanyu",
   poolCells("关羽").map((cell) => cell.getAttribute("data-hero-id")).join(","));
 
 // 点一格 = 禁掉这一版（灰 + aria-pressed=false）；同真名的另一版仍是可用（粒度是版本）。
@@ -3231,17 +3234,16 @@ if (multi) {
  *
  * ㉿S 段刻意**不**像驱动循环那样手工设 `selectedOption`——正是那个"替玩家把这一步做掉"
  * 的写法让这个 bug 穿过了当时的全部门禁。
+ * 用户 2026-12-19 口径（提示区不再铺卡牌选项）后，不能直选的选择面走**位置窗口**
+ * （`options.js:renderUnknownZone`）；本段改用多选档的隐藏槽位，仍走真实点击路径。
  */
 {
   const face = {
     kind: "SELECT_CARDS",
     prompt: "请从选择面里选择一张牌。",
     actor: 0,
-    spec: { zones: ["processing"], total: [1, 1], per_zone: [], optional: false, sequential: false },
-    slots: [0, 1, 2, 3].map((i) => ({
-      ref: { zone: "processing", seat: null },
-      card: { card_id: 200 + i, name: ["杀", "闪", "桃", "决斗"][i] },
-    })),
+    spec: { zones: ["hand"], total: [1, 2], per_zone: [], optional: false, sequential: false },
+    slots: [0, 1, 2, 3].map(() => ({ ref: { seat: 1, zone: "hand" }, card: null })),
     legal_actions: [{ answers_seq: 9, kind: "SelectCards", picks: [] }],
     candidate_index: {},
   };
@@ -3249,8 +3251,16 @@ if (multi) {
   ui.state.view = { pending: face, snapshot: { self_hand: [], players: [], seat: 0 }, human_seat: 0, heroes: {} };
   ui.resetSelection();
   ui.renderPending(ui.state.view);
-  const row = Array.from($("t-options").children).find((c) => c.className === "cards");
-  check("㉿S1 选择面渲染出 4 个槽位", !!row && row.children.length === 4, `槽位=${row ? row.children.length : 0}`);
+  const slotRow = () => {
+    const section = Array.from($("t-options").children).find(
+      (node) => node.className === "unknown-zone");
+    return section
+      ? Array.from(section.children).find((node) => node.className === "cards") || null
+      : null;
+  };
+  const row = slotRow();
+  check("㉿S1 选择面开位置窗口并渲染出 4 个槽位",
+    !!row && row.children.length === 4, `槽位=${row ? row.children.length : 0}`);
   check("㉿S2 未选槽位时不可提交", $("btn-submit").disabled === true);
   if (row) {
     (row.children[2].listeners.click || []).forEach((fn) => fn({ target: row.children[2] }));
@@ -3261,10 +3271,14 @@ if (multi) {
       const picked = ui.buildAction();
       return picked !== null && picked.kind === "SelectCards" && JSON.stringify(picked.picks) === "[2]";
     })(), `buildAction=${JSON.stringify(ui.buildAction())}`);
-    // 再点一次取消
-    const again = Array.from($("t-options").children).find((c) => c.className === "cards");
-    (again.children[2].listeners.click || []).forEach((fn) => fn({ target: again.children[2] }));
-    check("㉿S6 再点一次取消槽位", JSON.stringify(ui.state.picks) === "[]" && $("btn-submit").disabled === true);
+    // 再点一次取消（重绘后的新节点）
+    const againRow = slotRow();
+    if (againRow) {
+      (againRow.children[2].listeners.click || []).forEach(
+        (fn) => fn({ target: againRow.children[2] }));
+    }
+    check("㉿S6 再点一次取消槽位",
+      JSON.stringify(ui.state.picks) === "[]" && $("btn-submit").disabled === true);
   }
   ui.state.view = saved;
   ui.resetSelection();
@@ -14216,7 +14230,7 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
       declared.size >= 3 && [...declared].every((name) => realClasses.has(name)),
       `entries=${renderedEntries} declared=${[...declared].join(",")} rendered=${[...realClasses].join(",")}`);
     check("U1-05p 回放完整全部仍是既有逐条记录（切档不改已有行为）",
-      /#\d+/.test(allText) && allText.includes("询问"),
+      /#\d+/.test(allText) && allText.includes("结算帧"),
       `all="${allText.replace(/\s+/g, " ").slice(-120)}"`);
     setSelect("r-log-mode", "all");
   }
@@ -15544,6 +15558,17 @@ const bottomSkillIds = () => Array.from($("t-skills").children).filter(
     ui.resetSelection();
     ui.state.selectedOption = baguaIndex;
     await ui.submitAction();
+    // 票 19：五谷逐目标暂停允许「没有 pending、也还没终局」（空窗里 `view.harvest` 还在）。
+    // 照真客户端的轮询路径再取增量，直到下一问或终局。
+    for (let step = 0; step < 40; step += 1) {
+      const view = ui.state.view || {};
+      if (view.finished || view.pending) break;
+      if (!view.harvest) break;
+      const paused = await get(
+        `/api/sessions/${ui.state.sessionId}?after=${ui.state.cursor}&logs=${ui.state.logSeq}`,
+      );
+      ui.applyView(paused);
+    }
   }
   check("U1-07l2 真会话【八卦】：选中八卦阵候选并提交，服务端接受（没有 4xx 拒绝）",
     baguaIndex >= 0 && ui.state.lastRejectReason === ""
@@ -36325,7 +36350,8 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // 诸葛恪移动版 / 界曹丕 / 界董卓 / 魔曹植一批进池 ⇒ 武将技能段 359 + 4 条 NPC ⇒ **363**。
   // jie-shan-batch 票 01：界蔡文姬两条进技能目录 ⇒ 363 → 365；票 02：界邓艾三条 ⇒ 365 → 368；
   // 票 03：界姜维三条 ⇒ 368 → 371；票 04：界左慈两条 ⇒ 371 → 373。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 373
+  // mo-guanyu 票 01：魔·关羽四条进技能目录 ⇒ 373 → 377。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 377
   && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
@@ -36546,12 +36572,12 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **180**（jie-shan-batch 票 04 加界左慈后对齐当时真值；
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **181**（mo-guanyu 票 01 加魔·关羽后对齐真值；
  *     历史读数：基线 3867112 实测 155，神赵云进池 156——中间几批加将没同步这一格）；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 179
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 180
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（180 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 180
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（181 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 181
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
@@ -36570,8 +36596,9 @@ const edByIdIds = edHeroResults().map((node) => node.getAttribute("data-hero-id"
 edHeroSearch("能人");
 const edNengren = edHeroResults();
 // mou-gong-neng-zhangliao-guanyu 票 04：谋关羽 ⇒ 四个版本 → 五个版本。
-check("RSP-02 检索「关羽」⇒ 五个版本一起出来；检索 id / 未启用武将也能命中（目录跨全部武将表）",
-  setEquals(edGuanyuIds, ["guanyu", "jie_guanyu", "shen_guanyu_mobile", "feng_guanyu", "mou_guanyu"])
+// mo-guanyu 票 01：魔·关羽 ⇒ 五个版本 → 六个版本。
+check("RSP-02 检索「关羽」⇒ 六个版本一起出来；检索 id / 未启用武将也能命中（目录跨全部武将表）",
+  setEquals(edGuanyuIds, ["guanyu", "jie_guanyu", "shen_guanyu_mobile", "feng_guanyu", "mo_guanyu", "mou_guanyu"])
   && setEquals(edByIdIds, ["jie_guanyu"])
   && edNengren.length === 1
   && edNengren[0].getAttribute("data-hero-id") === "nengren"
@@ -40023,14 +40050,15 @@ const svStarSlots = [0, 1, 2, 3, 4].filter(
  * （+4）+ 早期合并漏同步（+32）⇒ 278；2026-12-08 把没进 PvE 的八条技能一次补齐 ⇒ 288；
  * 2026-12-09 script-batch-2 票 06 的出厂价值表补 20 条武将技 ⇒ 308（遗物同批 +1：孙子兵法
  * 只开兵法槽，票 02 ⇒ 7 件）；2026-12-12 用户「所有新技能加入 PvE」再补 21 条 ⇒ **329**；
- * 2026-12-13 用户「所有新技能加入 PvE」第二批再补 28 条 ⇒ 357；sp3-caiwenji 票 01 再补 2 条（【陈情】【默识】）⇒ **359**（= 武将牌上已实现技能的全体）
+ * 2026-12-13 用户「所有新技能加入 PvE」第二批再补 28 条 ⇒ 357；sp3-caiwenji 票 01 再补 2 条（【陈情】【默识】）⇒ **359**；
+ * 2026-12-16 用户「过，把新技能都加入 PvE」第四批再补界蔡文姬 2 / 界邓艾 3 / 界姜维 3 / 界左慈 2 / 魔·关羽 4 ⇒ **373**（= 武将牌上已实现技能的全体）
  * ——这一格**不在** `pool_census` 的站点表里，靠这条注释提醒。 */
-check("VT-01 入口 → 一条 GET /api/script-values → 359 格技能 + 7 格遗物、★ 在 active 槽",
+check("VT-01 入口 → 一条 GET /api/script-values → 373 格技能 + 7 格遗物、★ 在 active 槽",
   $("view-script-values").hidden === false
   && svLoadGets.length === 1 && svLoadGets[0].path === "/api/script-values"
-  && (svFirstPayload.rows || []).length === 359
+  && (svFirstPayload.rows || []).length === 373
   && (svFirstPayload.relics || []).length === 7
-  && svCells().length === 359 && svRelicCells().length === 7
+  && svCells().length === 373 && svRelicCells().length === 7
   && svActive === 0 && svStarSlots.length === 1 && svStarSlots[0] === svActive
   && svSlot(svActive).classList.contains("on"),
   `GET=${JSON.stringify(svLoadGets.map((call) => call.path))}`
@@ -40182,12 +40210,12 @@ check("VT-04 搜索「关羽」只剩关羽的技能；势力复选取并集；�
     + ` 并集=${svUnionCells.length}/${svUnionIds.length}`
     + ` 全关=${svAllOffOkay} 全开=${svAllOnOkay}`);
 
-// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 359 格全部回来。
+// 复位筛选态（搜索清空、两颗势力键弹起）⇒ 373 格全部回来。
 svInput("");
 await scriptClick(svKingdom("wei"));
 await scriptClick(svKingdom("shu"));
-check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 359 格技能全部回来（筛选态不落盘）",
-  svCells().length === 359
+check("VT-04b 复位筛选：势力键弹起、搜索清空 ⇒ 373 格技能全部回来（筛选态不落盘）",
+  svCells().length === 373
   && svKingdom("wei").getAttribute("aria-pressed") === "false"
   && svKingdom("shu").getAttribute("aria-pressed") === "false",
   `格=${svCells().length}`);
@@ -40236,7 +40264,7 @@ const svSavedSlot = (svSavedFile.slots || [])[2] || {};
 const svSavedSkillIds = Object.keys(svSavedSlot.skills || {});
 const svSaveOkay = svSavePosts.length === 1
   && svPostedTable.slot === 2
-  && Object.keys(svPostedSkills).length === 359
+  && Object.keys(svPostedSkills).length === 373
   && Object.keys(svPostedTable.table.relics || {}).length === 7
   && svPostedSkills[svSaveRowA].enabled === false
   && svPostedSkills[svSaveRowB].rarity === "rare"

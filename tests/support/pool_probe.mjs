@@ -41,6 +41,9 @@ const context = vm.createContext({
   console,
   $: (id) => inputs[id] || null,
   state: { heroCatalog: [], heroPools: null },
+  // lobby.js 加载时给 document 挂术语菜单的全局点击监听；探针只调 poolBlockReason，
+  // 不需要真事件，给最小 addEventListener 垫片即可（真实浏览器里 document 必然存在）。
+  document: { addEventListener() {} },
 });
 context.globalThis = context;
 for (const name of ["lobby.js"]) {

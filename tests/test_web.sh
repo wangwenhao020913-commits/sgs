@@ -92,9 +92,11 @@ fi
 
 # ② 一整局 8 人身份局，人类座位逐个经 HTTP 应答（默认将池 = 标准版 + 界版的**混合池**，
 # 故这里同时断言本局真的抽到两版武将 = spec P1-2 的"混合池 8 人界局"）。
+# 2026-12-16：默认池加入界山包四将 / 魔·关羽后，20261012 的 8 人局不再抽到界版武将；
+# 按同一判据（8 席同时有标准版与界版）从 20261012 起重扫，取首个命中 20261013。
 echo "=== 正局：8 人，逐问经 HTTP 应答（混合池） ==="
 if ! "$PYTHON" tests/support/web_client.py --base "http://127.0.0.1:$PORT" \
-      --seed 20261012 --players 8 --max-answers 3000 --expect-mixed; then
+      --seed 20261013 --players 8 --max-answers 3000 --expect-mixed; then
   echo "FAIL: 端到端对局未通过"
   echo "--- 服务输出 ---"
   cat "$LOG"

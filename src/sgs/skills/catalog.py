@@ -3632,6 +3632,14 @@ def _run_items(
         _enter_skill_keys(frame, candidate.instance, key)
         control = _run_item(host, frame, item, candidate.instance, timing)
         if control == "stay":
+            # 挂起时也还原主体：承载帧会先重入**外层流水线**（例如黩武的 effect 搬牌
+            # 触发弘援②、弘援②挂起后 duwu 重新进 run_flow），若主体残留在承载帧上，
+            # `_flow_option_id` 会给已答过的步骤拼出 `:主体` 后缀 ⇒ 缓存全落空、按活状态
+            # 重算池可能变成 cancel。钩子自己的续跑帧会在重入 `_run_items` 时按 item 重写。
+            if had_subject:
+                frame.data[MATCH_SUBJECT_KEY] = prior_subject
+            else:
+                frame.data.pop(MATCH_SUBJECT_KEY, None)
             return control
         _leave_skill_keys(frame, key)
         if had_subject:

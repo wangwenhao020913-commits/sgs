@@ -105,6 +105,8 @@ KNOWN_UPGRADEABLE: dict[str, tuple[int, int]] = {
     # yijiang-2011-caozhi 票 02（用户 2026-12-16 签 G1/G9）：界曹植【酒诗】= 两级同一技能
     # （1 级受伤时翻面并取一张锦囊 / 2 级把取牌搬成常驻的翻面监听）⇒ 例外区间 1/2。
     "hero.jie_caozhi_mobile.jiushi": (1, 2),
+    # mo-guanyu 票 01：魔·关羽【武魔】= 四级同一技能（一至四级各一段）⇒ 例外区间 1/4。
+    "hero.mo_guanyu.wumo": (1, 4),
 }
 """**已登记的可升级技能**（全限定 id）。默认 1/1 是框架的铁律，例外必须**显式**登记。
 

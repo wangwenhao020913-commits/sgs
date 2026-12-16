@@ -50,8 +50,6 @@ from sgs.state import (
     SelectOption,
     SelectOptions,
     SkillActivationQuery,
-    SkillSuppressionPredicate,
-    SkillSuppressionScope,
     UseCard,
     WindowCause,
     Zone,
@@ -7355,7 +7353,7 @@ def _mo_xiong(engine: Engine, holder: int, count: int = 1, *, owner: int = 0) ->
 
 
 def _mo_realm_engine(*, seats: list[SeatSpec], turn_seat: int = 1) -> Engine:
-    """座位 0 已入鸷烈境（标记 + ALL_LOCKED / UNTIL_OTHER_DEATH 失效记录）。"""
+    """座位 0 已入鸷烈境（引擎唯一入境口；mo-realm 票 02 起不再用标记 / 手落失效）。"""
     engine = Engine.from_state(
         build_state(
             pack=PACK,
@@ -7366,21 +7364,7 @@ def _mo_realm_engine(*, seats: list[SeatSpec], turn_seat: int = 1) -> Engine:
         ),
         seed=7,
     )
-    engine.add_marker(
-        None,
-        0,
-        name="鸷烈境",
-        source_seat=0,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-    )
-    engine.suppress_skills(
-        0,
-        MO_ZHELIE,
-        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
-        predicate=SkillSuppressionPredicate.ALL_LOCKED,
-    )
+    engine.enter_realm(None, 0, MO_ZHELIE)
     return engine
 
 

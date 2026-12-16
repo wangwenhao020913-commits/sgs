@@ -721,6 +721,24 @@ def _ids(record: JournalRecord) -> list[int]:
 
 
 @dataclass
+class _PendingSwap:
+    """一次 ``hand_swap`` 的**获得段**还没落地（扣置段已把双方手牌移入处理区）。
+
+    两段之间（扣置段的 ``MOVE_AFTER``）可以插钩子摸牌 / 搬牌；获得段是静默的，只在
+    落完之后再发一条 ``MOVE_AFTER`` 时机记录。重建器据此把对方的手牌**追加**到当前
+    手牌尾部（不是替换）——否则钩子摸到的牌会跑到换入牌前面。
+    """
+
+    a: int
+    b: int
+    a_cards: tuple[int, ...]
+    b_cards: tuple[int, ...]
+    first_cards: tuple[int, ...]
+    """两侧扣置段 / 获得段的首步牌面（两侧任一侧有牌时，先搬的那一侧）。"""
+    seen: int = 0
+
+
+@dataclass
 class _Piles:
     """从 ``delta`` 重建的区域；逐座位的三区按座位分装（票 08 §7 / 票 16 §2）。
 
@@ -740,6 +758,8 @@ class _Piles:
     hero: list[dict[str, list[int]]] = field(default_factory=list)
     slots: dict[int, SlotKind | None] = field(default_factory=dict)
     """每条记录内联的牌面槽位（``card_id`` → ``slot``），供装备区按槽位枚举序重建。"""
+    pending_swaps: list[_PendingSwap] = field(default_factory=list)
+    """还没落获得段的 ``hand_swap``（扣置段已执行、钩子可能正在改手牌）。"""
 
     @property
     def total(self) -> int:
@@ -815,11 +835,15 @@ class _Piles:
             pile.sort(key=lambda card_id: order.index(self.slots[card_id]))
 
     def swap(self, record: JournalRecord, seed: int) -> None:
-        """整手牌**对调**（``hand_swap`` 只带四个计数：没有牌 id，按整手互换重建）。
+        """``hand_swap`` 的**扣置段**：把双方当前手牌移入处理区，等获得段再落回去。
 
         计数是"不泄露"的机械保证（``HandSwapDelta`` 类型上就没有 ``cards`` 字段），故重建只能
-        照语义做：两条手牌列表整条对调。计数与重建出的手牌数对不上 ⇒ 当场判红——静默吞掉
-        会让重建器变成自洽的谎言（票 `.scratch/fuzz-hand-swap-replay/issues/01-*` §修法 1）。
+        照语义做。计数与重建出的手牌数对不上 ⇒ 当场判红——静默吞掉会让重建器变成自洽的谎言
+        （票 `.scratch/fuzz-hand-swap-replay/issues/01-*` §修法 1）。
+
+        扣置段的 ``MOVE_AFTER`` 可以触发钩子（例如张春华【伤逝】摸牌），故不能在这里直接
+        对调两条手牌列表——引擎的获得段在钩子**之后**才把对方的牌**追加**到当前手牌尾。
+        获得段是静默的，落点由 :meth:`note_record` 按时机记录 / 无提供者两条路收敛。
         """
         a, b = int(record.a), int(record.b)
         if len(self.hands[a]) != record.a_lost or len(self.hands[b]) != record.b_lost:
@@ -831,7 +855,59 @@ class _Piles:
                 f"a={a} 重建 {len(self.hands[a])} 张 / 记录 {record.a_lost} 张；"
                 f"b={b} 重建 {len(self.hands[b])} 张 / 记录 {record.b_lost} 张",
             )
-        self.hands[a], self.hands[b] = self.hands[b], self.hands[a]
+        a_cards = tuple(self.hands[a])
+        b_cards = tuple(self.hands[b])
+        self.hands[a] = []
+        self.hands[b] = []
+        self.processing.extend(a_cards)
+        self.processing.extend(b_cards)
+        if a_cards or b_cards:
+            self.pending_swaps.append(
+                _PendingSwap(
+                    a=a,
+                    b=b,
+                    a_cards=a_cards,
+                    b_cards=b_cards,
+                    first_cards=a_cards or b_cards,
+                )
+            )
+
+    def _complete_swap(self, pending: _PendingSwap) -> None:
+        """把一次交换的获得段落地：仍留在处理区的双方牌按原手牌序追加到新持有者尾部。"""
+        a_gain = [card_id for card_id in pending.a_cards if card_id in self.processing]
+        b_gain = [card_id for card_id in pending.b_cards if card_id in self.processing]
+        for card_id in (*a_gain, *b_gain):
+            self.processing.remove(card_id)
+        self.hands[pending.b].extend(a_gain)
+        self.hands[pending.a].extend(b_gain)
+        self.pending_swaps.remove(pending)
+
+    def note_record(self, record: JournalRecord) -> None:
+        """每个记录都看一眼待收尾的 ``hand_swap``：扣置段时机 / 无时机直接落地 / 获得段时机。
+
+        若本局有 ``MOVE_AFTER`` 真提供者，扣置段派发后紧跟一条带首步牌面的时机记录
+        （``seen: 0 → 1``）；若一条都没有（无武将模式 / 本局没有任何真提供者），获得段在
+        扣置段派发后立刻发生，下一次看到任何记录时直接落地。获得段自己若也落了时机记录，
+        照同一判据（牌仍在处理区）完成——两次匹配之间的钩子摸牌因此留在换入牌之前。
+        """
+        if not self.pending_swaps:
+            return
+        ids = tuple(card.card_id for card in getattr(record, "cards", ()))
+        for pending in list(self.pending_swaps):
+            matched = (
+                record.kind == "timing"
+                and record.timing is Timing.MOVE_AFTER
+                and ids == pending.first_cards
+                and all(card_id in self.processing for card_id in pending.first_cards)
+            )
+            if pending.seen == 0:
+                if matched:
+                    pending.seen = 1
+                else:
+                    self._complete_swap(pending)
+                continue
+            if matched:
+                self._complete_swap(pending)
 
     def note_slots(self, record: JournalRecord) -> None:
         """记下这条记录内联的牌面槽位；装备区的排序键来自这里（``hp_change`` 没有牌）。"""
@@ -988,6 +1064,9 @@ def _replay_deltas_and_cross_check(engine: _FuzzEngine, seed: int, n: int) -> No
     created_in_deck: set[int] = set()
     """凭空注入**牌堆**的牌 id：它们的**插入位不在记录里**（见下面的比较判据）。"""
     for record in engine.records:
+        # hand_swap 的获得段是静默的（没有 delta）；每条记录都交给 `note_record`
+        # 判它是否已该落地（无 MOVE_AFTER 提供者时立刻落，有提供者时等获得段时机）。
+        piles.note_record(record)
         if record.kind == "query" and record.query.kind == "ARRANGE":
             arranged = tuple(record.query.revealed)
             continue
@@ -1231,6 +1310,10 @@ def test_the_seeded_harvest_target_that_dies_before_its_pick_is_skipped():
     种子（``393`` / ``396`` / ``398`` 也命中；``397`` 反而暴露另一条独立红——见下），故换成
     **``392``**。
 
+    **2026-12-16**（界山包四将 + 魔·关羽进池）：``392`` 这一局不再走到【五谷丰登】
+    ⇒ 按同一纪律重扫 ``392–470``：``393`` 是离旧种子最近的同形状命中
+    （``393`` / ``395`` / ``396`` / ``398`` … 都命中），故换成 **``393``**。
+
     （附记：扫描里 ``397`` 报"牌堆与从 delta 重建的结果不一致（状态变了却没有 delta）"，
     与本条换种无关、也**没有**修——不在本批 14 条里，留作后续票的线索。）
 
@@ -1242,7 +1325,7 @@ def test_the_seeded_harvest_target_that_dies_before_its_pick_is_skipped():
 
     这一局只钉"死者不再拿牌"；不重录任何基准、不改 `tests/replays/`。
     """
-    engine = _play_and_check(392, players=8, deadline=time.monotonic() + 120)
+    engine = _play_and_check(393, players=8, deadline=time.monotonic() + 120)
     used = {
         record.action.card.type
         for record in engine.records
@@ -1272,6 +1355,84 @@ def test_the_seeded_hand_swap_replays_onto_the_right_seat():
         if getattr(record, "delta_type", None) == "hand_swap"
     ]
     assert swaps, "这个种子必须真的走到一次手牌交换（否则这条回归失去覆盖）"
+
+
+def test_the_seeded_hand_swap_gain_lands_after_hook_draws():
+    """回归（2026-12-16 全量门禁）：交换的扣置段触发【伤逝】摸牌时，获得段追加在摸牌之后。
+
+    种子 ``3939546556744738471`` / 8 人：鲁芝【清忠】的交换扣置段让张春华移动版失去全部
+    手牌，触发【伤逝】摸两张牌；获得段随后把换入的牌**追加**到这两张之后。重建器若在
+    ``hand_swap`` delta 处直接对调两条手牌，就会把换入牌排到钩子摸到的牌前面 ⇒ 终局
+    手牌列表的顺序不一致。修复 = 获得段由它自己的 ``MOVE_AFTER`` 时机记录落地
+    （见 :meth:`_Piles.note_record`）。
+
+    判据仍由 :func:`_play_and_check` 的座位级互校回答；这里只多钉一条"本局真的在一次
+    交换后触发过【伤逝】"，免得种子漂移后回归悄悄失去覆盖。
+    """
+    engine = _play_and_check(3939546556744738471, players=8, deadline=time.monotonic() + 120)
+    swaps = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    ]
+    assert swaps, "这个种子必须真的走到手牌交换"
+    last_swap = max(swaps, key=lambda record: record.seq)
+    assert any(
+        record.kind == "query"
+        and getattr(record, "seq", 0) > last_swap.seq
+        and str(getattr(record.query, "skill_id", ""))
+        == "hero.zhangchunhua_mobile.shangshi"
+        for record in engine.records
+    ), "最后一次交换后必须触发过张春华移动版【伤逝】（扣置段钩子摸牌）"
+
+
+def test_the_seeded_hand_swap_without_move_after_providers_rebuilds():
+    """回归（2026-12-16 全量门禁第二批随机种子）：本局没有 MOVE_AFTER 提供者时交换照样落地。
+
+    种子 ``12368771446237780823`` / 6 人：清忠式交换的扣置段没有任何 ``MOVE_AFTER`` 真提供者
+    ⇒ 记录流里一条 ``MOVE_AFTER`` 时机记录都不落。重建器若只等"两次时机匹配"才收获得段，
+    就会把双方手牌一直扣在处理区，后续 ``hand(4) → processing`` 的 UseCard 找不到牌 52。
+    修复 = :meth:`_Piles.note_record` 在看到交换后的**第一条记录**不是匹配的扣置段时机时，
+    立即按无提供者的语义落地获得段。
+
+    判据 = :func:`_play_and_check` 的座位级互校；这里只钉"本局真的走到过交换"。
+    """
+    engine = _play_and_check(12368771446237780823, players=6, deadline=time.monotonic() + 120)
+    swaps = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "hand_swap"
+    ]
+    assert swaps, "这个种子必须真的走到手牌交换（否则这条回归失去覆盖）"
+
+
+def test_the_seeded_duwu_flow_survives_a_subject_hook_suspension():
+    """回归（2026-12-16 全量门禁第三批随机种子）：主体钩子挂起时不把主体残留在承载帧。
+
+    种子 ``9392206255923126733`` / 8 人：诸葛恪移动版【黩武】的 effect 弃牌触发谋诸葛瑾
+    【弘援】②（按主体展开的 MOVE_AFTER 钩子）并挂起。钩子挂起时若把 ``_match_subject``
+    留在**黩武的 SKILL 帧**上，黩武续跑时 `_flow_option_id` 会给已答过的 ``duwu:seat``
+    拼出 `:2` ⇒ 缓存认不出、按活状态重算池得到 cancel ⇒ `run_flow` 抛 RuntimeError。
+    修复 = `_run_items` 在 ``"stay"`` 分支也还原主体（钩子续跑会按 item 重写）。
+
+    判据 = :func:`_play_and_check`；另钉本局确实走到过黩武与弘援两条技能。
+    """
+    engine = _play_and_check(9392206255923126733, players=8, deadline=time.monotonic() + 120)
+    actions = [
+        str(getattr(record.action, "skill_id", ""))
+        for record in engine.records
+        if record.kind == "action"
+    ]
+    queries = [
+        str(getattr(record.query, "skill_id", ""))
+        for record in engine.records
+        if record.kind == "query"
+    ]
+    assert "hero.zhugeke_mobile.duwu" in actions, "这个种子必须真的发动过黩武"
+    assert any(
+        skill_id.startswith("hongyuan:activate_loss")
+        for skill_id in queries
+    ), "这个种子必须真的触发过谋诸葛瑾【弘援】的子句"
 
 
 def test_the_seeded_created_cards_land_at_unrecorded_deck_positions():
