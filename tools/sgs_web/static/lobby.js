@@ -673,12 +673,13 @@ function doudizhuMyIdentityLabel(draft) {
 
 /** 5 选 1 的候选卡（一格）：名字 / 势力 / 体力 + 立绘，**不把技能描述铺在卡里**。
  *
- * 卡片本体只留立绘与最小元数据（五张并排，技能全文铺进来会每行只剩几个字）；技能详情住
- * 悬停浮层 `doudizhuChoicePopup(version)`（宽版 `.doudizhu-choice-pop`，见 `style.css` 的
- * `:hover` 显隐）。数据全来自 `/api/heroes` 的展示面（与右栏「我的武将」同一份：
- * `heroVersionById` / `lobbyPortraitBox`）——前端不查表、不抄名字。
- * 一格就是一颗 `button`（`data-hero-id` = 版本 id）：点一下 = 提交（这一票没有第二步确认）。
- */
+ * 卡片本体只留立绘与最小元数据（五张并排，技能全文铺进来会每行只剩几个字）；悬停 / 键盘
+ * 聚焦这一格 ⇒ `doudizhuDetailShow(heroId)` 把技能全文填进**窗内共享的宽详情**
+ * （`#doudizhu-detail`：住候选网格里、绝对定位 + `pointer-events: none`，不占流、不改窗
+ * 大小、不产生滚动条；允许出框）；移开 / 失焦 ⇒ `doudizhuDetailHide()`。数据全来自
+ * `/api/heroes` 的展示面（与右栏「我的武将」同一份：`heroVersionById` / `lobbyPortraitBox`）
+ * ——前端不查表、不抄名字。一格就是一颗 `button`（`data-hero-id` = 版本 id）：点一下 = 提交
+ * （这一票没有第二步确认）。 */
 function doudizhuChooserCard(heroId) {
   const version = heroVersionById(heroId);
   const card = document.createElement("button");
@@ -701,45 +702,68 @@ function doudizhuChooserCard(heroId) {
     portrait.className = "portrait-box doudizhu-choice-portrait";
     lobbyPortraitBox(portrait, version, "portrait-box doudizhu-choice-portrait");
     card.appendChild(portrait);
-    card.appendChild(doudizhuChoicePopup(version));
   }
   card.addEventListener("click", () => doudizhuChooseHero(heroId));
+  card.addEventListener("mouseenter", () => doudizhuDetailShow(heroId));
+  card.addEventListener("mouseleave", () => doudizhuDetailHide());
+  card.addEventListener("focus", () => doudizhuDetailShow(heroId));
+  card.addEventListener("blur", () => doudizhuDetailHide());
   return card;
 }
 
-/** 候选卡的**悬停宽详情**：技能名 + 服务端分段全文（`/api/heroes` 的 `skills[]`）。
+/** 把一格候选的技能全文填进**窗内共享的宽详情**（全窗只有一个该节点，不每格各造一个）。
  *
- * 浮层是卡片的孩子（`style.css` 的 `.doudizhu-choice:hover .doudizhu-choice-pop` 显隐，
- * 默认 `display: none`）：往右展开 / 右边两张往左展开（`data-pop` 由 `openDoudizhuChooser`
- * 按格位写），宽 `340 * var(--dsu)`——比术语小窗宽一圈，描述不会每几个字就折行。
- * 内容与右栏「我的武将」同一份 `lobbySkillSegments`（服务端 `description_segments`），
- * 不新开数据通道、前端零正则。 */
-function doudizhuChoicePopup(version) {
-  const pop = document.createElement("span");
-  pop.className = "doudizhu-choice-pop";
+ * 内容是 `/api/heroes` 的 `skills[]`：技能名 + 服务端 `description_segments` 全文（与右栏
+ * 「我的武将」同一份 `lobbySkillSegments`）；不新开数据通道、前端零正则。 */
+function doudizhuDetailRender(version) {
+  const detail = $("doudizhu-detail");
+  if (!detail) return null;
+  detail.innerHTML = "";
+  if (!version) return null;
   const title = document.createElement("span");
-  title.className = "doudizhu-choice-pop-name";
+  title.className = "doudizhu-detail-name";
   title.textContent = version.name || "";
-  pop.appendChild(title);
+  detail.appendChild(title);
   const skills = Array.isArray(version.skills) ? version.skills : [];
   if (!skills.length) {
     const none = document.createElement("span");
     none.className = "dim";
     none.textContent = "这个武将在数据表里没有技能。";
-    pop.appendChild(none);
-    return pop;
+    detail.appendChild(none);
+    return detail;
   }
   for (const skill of skills) {
     const skillName = document.createElement("span");
     skillName.className = "sn";
     skillName.textContent = skill.name || skill.id || "";
-    pop.appendChild(skillName);
+    detail.appendChild(skillName);
     const desc = document.createElement("span");
     desc.className = "sd";
     lobbySkillSegments(desc, skill);
-    pop.appendChild(desc);
+    detail.appendChild(desc);
   }
-  return pop;
+  return detail;
+}
+
+/** 悬停 / 聚焦一格 ⇒ 打开共享宽详情（`hidden` 是显隐的唯一读口；节点不在 ⇒ 零动作）。 */
+function doudizhuDetailShow(heroId) {
+  const detail = $("doudizhu-detail");
+  if (!detail) return null;
+  const version = heroVersionById(heroId);
+  if (!version) {
+    detail.hidden = true;
+    return null;
+  }
+  doudizhuDetailRender(version);
+  detail.hidden = false;
+  return detail;
+}
+
+/** 移开 / 失焦 ⇒ 收起共享宽详情（浮层 `pointer-events: none`，不吸指针、不产生滚动）。 */
+function doudizhuDetailHide() {
+  const detail = $("doudizhu-detail");
+  if (detail) detail.hidden = true;
+  return null;
 }
 
 /** 5 选 1 的面板窗：仿 `script-lobby.js` 的 3 选 1 形状（提示行 + 候选格 + 取消）。
@@ -747,7 +771,12 @@ function doudizhuChoicePopup(version) {
  * 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow` 的现拼规格），不新造第二套模态；
  * 五格候选 = 候选拍返回的 5 个版本 id（点将开的第 1 位就是被点的版本）。窗里明示**玩家
  * 自己的身份**（地主 / 农民，身份全员明置；`identities` + `human_seat` 来自候选拍回包）：
- * 用户验收 2026-12（票 09 评审修复 3）——候选窗里要看得到自己这一局站哪边。 */
+ * 用户验收 2026-12（票 09 评审修复 3）——候选窗里要看得到自己这一局站哪边。
+ *
+ * **窗要够大、详情要够宽、全程不许滚动、详情不改窗大小**（用户验收 2 + 追加）：窗用 `L`
+ * 档并加 `[data-dialog="doudizhu-pick"]` 的 `1240 × 760 dsu` 覆盖（`style.css`），五张
+ * 立绘卡并排；技能全文住网格里的**共享宽详情** `#doudizhu-detail`（`800 dsu`、绝对定位 +
+ * `pointer-events: none`，出流 ⇒ 不撑大窗 / 不触发滑块；「允许出框」——它长了就伸到窗外）。 */
 function openDoudizhuChooser(draft) {
   const candidates = (draft && draft.candidates) || [];
   const myLabel = doudizhuMyIdentityLabel(draft);
@@ -761,19 +790,23 @@ function openDoudizhuChooser(draft) {
   identity.textContent = myLabel ? `你的身份：${myLabel}` : "";
   const choices = document.createElement("div");
   choices.className = "doudizhu-choices";
-  candidates.forEach((heroId, index) => {
-    const card = doudizhuChooserCard(heroId);
-    // 悬停详情往哪边展开：左三张向右、右两张向左（否则会顶出窗的左右缘）。
-    card.setAttribute("data-pop", index < 3 ? "right" : "left");
-    choices.appendChild(card);
-  });
+  for (const heroId of candidates) {
+    choices.appendChild(doudizhuChooserCard(heroId));
+  }
+  // 全窗唯一一份宽详情：住在候选网格里（CSS 绝对定位、`pointer-events: none`，出流 ⇒ 不撑大
+  // 窗、不出滑块；默认 `hidden`，悬停 / 聚焦一格才填内容）。**不在每张卡里各造一个**。
+  const detail = document.createElement("div");
+  detail.id = "doudizhu-detail";
+  detail.className = "doudizhu-detail";
+  detail.hidden = true;
+  choices.appendChild(detail);
   const body = document.createElement("div");
   body.className = "doudizhu-picker";
   body.appendChild(identity);
   body.appendChild(hint);
   body.appendChild(choices);
   return openLobbyWindow({
-    size: "M",
+    size: "L",
     title: "斗地主 · 5 选 1",
     dialog: DOUDIZHU_PICK_DIALOG,
     // 窗头报「你的身份 + 候选数」：身份全员明置（spec §1.1），只报自己这一边、不印座位号。

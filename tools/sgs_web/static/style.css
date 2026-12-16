@@ -2993,18 +2993,25 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .script-choice { border-radius: 999px; padding: 3px 12px; font-size: 14px; }
 .script-choice.on { background: var(--accent-soft); border-color: var(--accent); }
-/* 斗地主 5 选 1（doudizhu 票 09 / spec §3.3）：仿上面 3 选 1 的「提示行 + 候选 + 取消」，
- * 五格候选是 `/api/heroes` 展示面的武将立绘卡（名字 / 势力 / 体力 / 立绘），点一格即提交。
- * 卡片本体**不铺技能描述**（用户验收 2026-12：五张并排会把每行挤成几个字）——技能全文住
- * 悬停浮层 `.doudizhu-choice-pop`（`version.skills[]` 的服务端分段，宽 340 dsu，不新开数据
- * 通道）。窗住在所有 `<main>` 之外（面板窗的姿势），故这里不带 `.design-canvas` 前缀。 */
-.doudizhu-picker { display: flex; flex-direction: column; gap: 8px; }
+/* 斗地主 5 选 1（doudizhu 票 09 / spec §3.3 + 用户验收 2）：仿上面 3 选 1 的「提示行 + 候选 +
+ * 取消」，五格候选是 `/api/heroes` 展示面的武将立绘卡（名字 / 势力 / 体力 / 立绘），点一格即
+ * 提交。卡片本体**不铺技能描述**（用户验收 2：五张并排会把每行挤成几个字）——技能全文住
+ * 网格里的**共享宽详情** `.doudizhu-detail`（`version.skills[]` 的服务端分段，宽 800 dsu，不
+ * 新开数据通道）。窗住在所有 `<main>` 之外（面板窗的姿势），故这里不带 `.design-canvas` 前缀。 */
+.script-confirm[data-dialog="doudizhu-pick"] .pw {
+  /* 用户验收 2：窗「大胆一点」：L 档再加宽 / 加高（1240×760 dsu），五张立绘卡才够大。 */
+  width: calc(1240 * var(--dsu)); height: calc(760 * var(--dsu));
+  /* 详情浮层是出流的（见 `.doudizhu-detail`）：窗 / 正文都不滚，浮层长了**允许出框**（用户追加）。 */
+  overflow: visible;
+}
+.script-confirm[data-dialog="doudizhu-pick"] .pw-body { overflow: visible; }
+.doudizhu-picker { height: 100%; display: flex; flex-direction: column; gap: 8px; }
 .doudizhu-pick-identity { margin: 0; font-size: 14px; font-weight: 700; }
 .doudizhu-choices {
+  position: relative;
   display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
 }
 .doudizhu-choice {
-  position: relative;
   display: flex; flex-direction: column; gap: 6px; align-items: stretch;
   min-width: 0; text-align: left;
   border: 1px solid var(--line); border-radius: 10px;
@@ -3023,24 +3030,23 @@ button.avatar-skill:hover { border-color: var(--accent); }
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; display: block;
 }
-/* 悬停宽详情：默认不画（`display: none`），悬停 / 键盘聚焦卡片才浮出；宽 340 dsu（比术语小窗
- * 宽一圈，描述不会每几个字折行）。贴在卡片旁边展开：默认向右，右两张（`data-pop="left"`）
- * 向左——浮层是卡片的孩子，悬停浮层时 `:hover` 仍在卡片上，不会被收掉。 */
-.doudizhu-choice-pop {
-  display: none; position: absolute; top: 0; left: 100%; z-index: 5;
-  width: calc(340 * var(--dsu));
-  flex-direction: column; gap: 4px;
-  padding: 10px 12px; text-align: left;
+/* 悬停宽详情：全窗**一个**共享节点（`#doudizhu-detail`），悬停 / 聚焦一格由 `lobby.js` 填内容、
+ * 去 `hidden`。它是**真浮层**（`position: absolute` 出流 + `pointer-events: none`）：
+ * 不撑大窗 / 不改窗大小、不出横向 / 纵向滚动条（父层 `overflow: visible`），长描述**允许出框**；
+ * 宽 800 dsu（约窗宽三分之二）——神马超这类长描述按自然行长折行，一屏读完、不分页。 */
+.doudizhu-detail {
+  position: absolute; left: 50%; top: 0; transform: translateX(-50%);
+  z-index: 6; pointer-events: none;
+  display: flex; flex-direction: column; gap: 6px;
+  width: calc(800 * var(--dsu));
+  padding: 12px 16px; text-align: left;
   background: var(--card, #fff); color: var(--ink);
-  border: 1px solid var(--line); border-radius: 10px;
-  box-shadow: 0 10px 28px rgba(43, 36, 28, .22);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(43, 36, 28, .26);
 }
-.doudizhu-choice[data-pop="left"] .doudizhu-choice-pop { left: auto; right: 100%; }
-.doudizhu-choice:hover .doudizhu-choice-pop,
-.doudizhu-choice:focus-visible .doudizhu-choice-pop { display: flex; }
-.doudizhu-choice-pop-name { font-size: 14px; font-weight: 700; }
-.doudizhu-choice-pop .sn { margin: 0; font-size: 13px; font-weight: 700; }
-.doudizhu-choice-pop .sd { margin: 2px 0 0; font-size: 12px; line-height: 1.5; white-space: pre-line; }
+.doudizhu-detail-name { font-size: 15px; font-weight: 700; }
+.doudizhu-detail .sn { margin: 0; font-size: 13px; font-weight: 700; }
+.doudizhu-detail .sd { margin: 2px 0 0; font-size: 13px; line-height: 1.55; white-space: pre-line; }
 /* 全局面板窗（ui-one-screen 票 02 / spec A2 / A3）：一套壳、三档**字面**尺寸、单槽位不叠。
  * `#script-confirm` 只是**定位器**（全视口 flex 居中、不吃指针）；`.pw` 才是那扇窗。
  * 遮罩与窗的 `z-index` 与牌桌的弹窗同档（表里的模态是既有那套，不新造第二套）。

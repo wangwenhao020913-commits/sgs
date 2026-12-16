@@ -17960,27 +17960,35 @@ def test_the_zhelie_ambient_yields_the_single_persistent_slot_to_a_later_realm(
 
 
 # ---------------------------------------------------------------------------
-# doudizhu 票 09：开局页 3 人 = 斗地主模式的 5 选 1（spec §3.2–3.3 + 用户验收 2026-12）
+# doudizhu 票 09：开局页 3 人 = 斗地主模式的 5 选 1（spec §3.2–3.3 + 用户验收 2026-12 两轮）
 #
 # 归属判据两段：
-#   1. 静态形状：5 选 1 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow`）；候选卡只留
-#      立绘 + 最小元数据（`heroVersionById` / `lobbyPortraitBox`），技能全文住悬停宽浮层
-#      `doudizhuChoicePopup`（`.doudizhu-choice-pop`，`lobbySkillSegments`，`style.css` 的
-#      `:hover` 显隐、宽 340 dsu）；窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，
-#      读候选拍回包的 `identities` + `human_seat`；身份全员明置）；
+#   1. 静态形状：5 选 1 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow`）；窗用 L 档 +
+#      `[data-dialog="doudizhu-pick"]` 的 1240×760 dsu 覆盖（用户验收 2「大一点」）；候选卡只留
+#      立绘 + 最小元数据（`heroVersionById` / `lobbyPortraitBox`），技能全文住网格里那一个共享
+#      宽详情 `#doudizhu-detail`（`doudizhuDetailRender`，`lobbySkillSegments`，绝对定位 +
+#      `pointer-events: none`、宽 800 dsu、无 overflow/max-height —— 不撑大窗、不出滑块、允许出框）；
+#      窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，读候选拍回包的 `identities` +
+#      `human_seat`；身份全员明置）；
 #   2. 真 `lobby.js` 探针（node:vm + 最小 DOM 垫片 + 假 `post`）：3 人开局先打候选拍、
 #      **不建局**；点一格才 `POST /api/sessions`（带 `chosen_hero` + 候选拍的种子）；
-#      取消只回开局页（零建局请求）；卡面不铺技能描述、悬停浮层里才有全文。
+#      取消只回开局页（零建局请求）；卡面不铺技能描述，悬停 / 聚焦一格时那一个共享详情才有全文。
 # ---------------------------------------------------------------------------
 
 
 def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
-    """5 选 1 的形状归属（spec §3.3 + 用户验收 2026-12）：面板窗 + 五格立绘卡 + 悬停宽详情。
+    """5 选 1 的形状归属（spec §3.3 + 用户验收 2）：大窗 + 五格立绘卡 + 窗内共享宽详情。
 
     - 面板窗走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow` 的现拼规格），不新造第二套模态；
-    - 候选卡只留立绘 + 最小元数据（**不铺技能描述**）；技能全文住悬停浮层 `doudizhuChoicePopup`
-      （`.doudizhu-choice-pop`，宽 340 dsu，`style.css` 的 `:hover` 显隐；右两张 `data-pop="left"`），
-      内容仍是 `/api/heroes` 的 `skills[]` 服务端分段（不新开数据通道）；
+      窗用 `L` 档并加 `[data-dialog="doudizhu-pick"]` 的 `1240 × 760 dsu` 覆盖（用户验收 2：
+      「选武将界面大一点」），五张立绘卡并排；
+    - 候选卡只留立绘 + 最小元数据（**不铺技能描述**）；技能全文住网格里那**一个共享宽详情**
+      `#doudizhu-detail`（`doudizhuDetailRender` / `doudizhuDetailShow` / `doudizhuDetailHide`，
+      悬停 / 聚焦一格由 `lobby.js` 填内容），内容仍是 `/api/heroes` 的 `skills[]` 服务端分段
+      （不新开数据通道）；
+    - 详情是**真浮层**：`.doudizhu-detail` `position: absolute`（出流）+ `pointer-events: none`
+      + 宽 `800 dsu`，不带 `overflow` / `max-height`（不滚、不分页）；父层 `overflow: visible`
+      且窗尺寸固定 ⇒ **不撑大窗 / 不改窗大小 / 不出滑块**，浮层长了**允许出框**；
     - 窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，读候选拍回包的 `identities` +
       `human_seat`；身份全员明置，spec §1.1），不印座位号、不泄 `landlord_seat`。
     """
@@ -17992,11 +18000,14 @@ def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
     chooser = _js_function(lobby_js, "openDoudizhuChooser")
     assert "openLobbyWindow(" in chooser, "5 选 1 走开局页现有的面板窗（单槽位不叠）"
     assert "doudizhu-pick" in chooser or "DOUDIZHU_PICK_DIALOG" in chooser
+    assert 'size: "L"' in chooser, "用户验收 2：候选窗不再用 M 档，改用 L 档（外加 1240×760 覆盖）"
     assert "取消" in chooser, "5 选 1 要有取消动作（回开局页，不建局）"
     assert "doudizhuChooserCard(" in chooser, "五格候选各造一张卡"
     assert "你的身份" in chooser, "候选窗要明示玩家自己的身份（用户验收：地主 / 农民）"
     assert "doudizhuMyIdentityLabel(" in chooser, "身份标签从候选拍回包派生（不另猜）"
-    assert 'setAttribute("data-pop"' in chooser, "悬停浮层按格位选展开方向（右两张往左）"
+    assert "doudizhu-detail" in chooser, "窗里要放那一个共享宽详情节点（不每格各造）"
+    assert "choices.appendChild(detail)" in chooser, "共享详情住在候选网格里"
+    assert "data-pop" not in chooser, "旧的左右展开机制已撤（共享宽详情居中盖在网格上）"
     assert "landlord_seat" not in chooser, "候选窗不印地主席位号（只报自己这一边）"
 
     identity = _js_function(lobby_js, "doudizhuMyIdentityLabel")
@@ -18007,17 +18018,25 @@ def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
     )
 
     card = _js_function(lobby_js, "doudizhuChooserCard")
-    for needle in ("heroVersionById(", "lobbyPortraitBox(", "doudizhuChoicePopup("):
+    for needle in ("heroVersionById(", "lobbyPortraitBox(", "doudizhuDetailShow(", "doudizhuDetailHide("):
         assert needle in card, f"候选卡只留立绘 + 悬停详情，缺 `{needle}`"
+    assert "mouseenter" in card and "focus" in card, "悬停 / 键盘聚焦都要出详情"
     assert "data-hero-id" in card, "每格带 `data-hero-id`（版本 id）"
     assert "doudizhuChooseHero(" in card, "点一格 = 提交（没有第二步确认）"
     assert "lobbySkillSegments(" not in card and '"sd"' not in card, (
-        "评审修复 4：候选卡本体不铺技能描述（技能全文只在悬停浮层里）"
+        "候选卡本体不铺技能描述（技能全文只在共享宽详情里）"
     )
+    assert "doudizhuChoicePopup(" not in card, "旧的每格一个浮层已撤（改成窗内共享节点）"
 
-    popup = _js_function(lobby_js, "doudizhuChoicePopup")
-    for needle in ("doudizhu-choice-pop", "lobbySkillSegments(", "version.skills"):
-        assert needle in popup, f"悬停浮层要装 `/api/heroes` 的技能全文：缺 `{needle}`"
+    detail = _js_function(lobby_js, "doudizhuDetailRender")
+    for needle in ("lobbySkillSegments(", "version.skills", "doudizhu-detail-name"):
+        assert needle in detail, f"共享宽详情要装 `/api/heroes` 的技能全文：缺 `{needle}`"
+    show = _js_function(lobby_js, "doudizhuDetailShow")
+    assert "$(\"doudizhu-detail\")" in show and "hidden = false" in show, (
+        "悬停 / 聚焦一格 ⇒ 填内容并去掉 hidden"
+    )
+    hide = _js_function(lobby_js, "doudizhuDetailHide")
+    assert "$(\"doudizhu-detail\")" in hide and "hidden = true" in hide, "移开 / 失焦 ⇒ 收起"
 
     portrait = _js_function(lobby_js, "lobbyPortraitBox")
     assert "fillPortraitBox(" in portrait, (
@@ -18048,14 +18067,40 @@ def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
         "五格候选的版式样式住 `style.css`（窗住在 `<main>` 之外，前缀不带 `.design-canvas`）"
     )
     assert ".doudizhu-pick-identity" in css, "身份那一行的样式要住 style.css"
-    assert ".doudizhu-choice-pop {" in css, "悬停宽详情的样式要住 style.css"
-    assert "width: calc(340 * var(--dsu))" in css, "悬停详情是宽版（340 dsu，不是术语小窗那档）"
-    assert ".doudizhu-choice:hover .doudizhu-choice-pop" in css, "悬停卡片才浮出详情"
-    assert '.doudizhu-choice[data-pop="left"] .doudizhu-choice-pop' in css, (
-        "右边两张的详情往左展开（不顶出窗的右缘）"
+    window_rule = css.split('.script-confirm[data-dialog="doudizhu-pick"] .pw {', 1)[1].split(
+        "}", 1
+    )[0]
+    assert "width: calc(1240 * var(--dsu))" in window_rule, (
+        "用户验收 2：候选窗固定 1240 dsu 宽（比 L 档 1180 还宽）"
     )
-    assert "display: none" in css.split(".doudizhu-choice-pop {", 1)[1].split("}", 1)[0], (
-        "悬停详情默认不画（display: none），:hover 那一档才 display: flex"
+    assert "height: calc(760 * var(--dsu))" in window_rule, "候选窗固定 760 dsu 高（比 L 档 700 高）"
+    assert "overflow: visible" in window_rule, "浮层允许出框（用户追加）：窗不裁它"
+    assert '.script-confirm[data-dialog="doudizhu-pick"] .pw-body { overflow: visible; }' in css, (
+        "正文不滚（不出现横向 / 纵向滑块）；浮层出流，不撑大窗"
+    )
+    assert "position: relative" in css.split(".doudizhu-choices {", 1)[1].split("}", 1)[0], (
+        "共享详情以候选网格为定位锚（absolute）"
+    )
+    detail_rule = css.split(".doudizhu-detail {", 1)[1].split("}", 1)[0]
+    assert "position: absolute" in detail_rule, "详情是出流的真浮层（不改窗大小 / 不出滑块）"
+    assert "pointer-events: none" in detail_rule, "浮层不吸指针（悬停 / 点击仍落在卡上）"
+    assert "width: calc(800 * var(--dsu))" in detail_rule, (
+        "用户验收 2：详情浮层放宽到 800 dsu（约窗宽三分之二，长描述按自然行长折行）"
+    )
+    assert "overflow" not in detail_rule and "max-height" not in detail_rule, (
+        "浮层不许带 overflow / max-height（不分页、不滚）"
+    )
+    assert "overflow: auto" not in css.split(".doudizhu-picker {", 1)[0].split("/* 斗地主 5 选 1")[-1], (
+        "5 选 1 那一块 CSS 里不许有滚动条样式"
+    )
+    assert ".doudizhu-detail-name" in css and ".doudizhu-detail .sd" in css, (
+        "共享宽详情的名字 / 描述样式要住 style.css"
+    )
+    assert ".doudizhu-choice-pop" not in css and ".doudizhu-choice-pop" not in lobby_js, (
+        "旧的每格浮层 `.doudizhu-choice-pop` 已撤"
+    )
+    assert "data-pop" not in css and "data-pop" not in lobby_js, (
+        "旧的 `data-pop` 左右展开机制已撤（共享宽详情居中）"
     )
 
 
@@ -18070,12 +18115,13 @@ import vm from "node:vm";
  * `lobby.js` 依赖的 `fillPortraitBox` / `portraitEntryFor` / `skillTipHost` 用最小桩，
  * 于是"哪一步发了什么请求 / 建了几个局"就是这次流程的全部事实。
  */
+const dynamicIds = new Map();
 function makeEl(tag) {
   const el = {
     tagName: String(tag || "div").toUpperCase(),
     className: "",
-    id: "",
     textContent: "",
+    hidden: false,
     children: [],
     attrs: {},
     listeners: {},
@@ -18085,7 +18131,7 @@ function makeEl(tag) {
       contains(name) { return String(el.className).split(/\s+/).includes(name); },
       toggle() {},
     },
-    appendChild(child) { el.children.push(child); return child; },
+    appendChild(child) { el.children.push(child); child.parentNode = el; return child; },
     setAttribute(name, value) {
       el.attrs[name] = String(value);
       if (name === "id") el.id = String(value);
@@ -18093,12 +18139,31 @@ function makeEl(tag) {
     getAttribute(name) { return el.attrs[name]; },
     removeAttribute(name) { delete el.attrs[name]; },
     addEventListener(name, fn) { (el.listeners[name] = el.listeners[name] || []).push(fn); },
-    click() {
+    trigger(name) {
       let out = null;
-      for (const fn of el.listeners.click || []) out = fn({ preventDefault() {} });
+      for (const fn of el.listeners[name] || []) out = fn({ preventDefault() {} });
       return out;
     },
+    click() { return el.trigger("click"); },
   };
+  // 动态 id（`el.id = ...`）也登记进 `$()` 的查找表（`lobby.js` 用 `$("doudizhu-detail")` 找共享详情）。
+  let id = "";
+  Object.defineProperty(el, "id", {
+    get() { return id; },
+    set(value) {
+      id = String(value || "");
+      if (id) dynamicIds.set(id, el);
+    },
+  });
+  // `innerHTML = ""` 要真的清空 children（`doudizhuDetailRender` 每次从空开始填）。
+  let html = "";
+  Object.defineProperty(el, "innerHTML", {
+    get() { return html; },
+    set(value) {
+      html = String(value || "");
+      if (!html) el.children.length = 0;
+    },
+  });
   return el;
 }
 const walk = (root, out = []) => {
@@ -18153,7 +18218,8 @@ let panelClosed = 0;
 
 const context = vm.createContext({
   console,
-  $: (id) => form[id] || null,
+  // `$()` 也认 `dynamicIds`：共享宽详情是运行时造出来的动态节点（`#doudizhu-detail`）。
+  $: (id) => form[id] || dynamicIds.get(id) || null,
   state: {
     heroCatalog: catalog,
     heroPools: { slots: [[]], active: 0, selected: 0 },
@@ -18206,21 +18272,34 @@ const run = async () => {
     enemy: context.doudizhuMyIdentityLabel({ human_seat: 2, identities: ["ally", "ally", "enemy"] }),
   };
   const cards = walk(body).filter((node) => node.attrs && node.attrs["data-hero-id"]);
-  const isPopup = (node) => String(node.className || "").split(/\s+/).includes("doudizhu-choice-pop");
-  const ownText = (node) => (node.children || [])
-    .filter((child) => !isPopup(child)).map(textOf).join("");
-  const cardInfo = cards.map((node) => {
-    const pop = (node.children || []).find(isPopup) || null;
-    return {
-      id: node.attrs["data-hero-id"],
-      popSide: node.attrs["data-pop"] || "",
-      ownText: ownText(node),
-      popClass: pop ? String(pop.className) : "",
-      popText: pop ? textOf(pop) : "",
-      portrait: (walk(node).find((child) => child.attrs && child.attrs["data-portrait"]) || { attrs: {} })
-        .attrs["data-portrait"] || "",
-    };
-  });
+  const choicesNode = walk(body).find(
+    (node) => String(node.className || "").split(/\s+/).includes("doudizhu-choices"),
+  );
+  const detail = dynamicIds.get("doudizhu-detail") || null;
+  const cardInfo = cards.map((node) => ({
+    id: node.attrs["data-hero-id"],
+    ownText: textOf(node),
+    hasDetail: walk(node).some((child) => child.id === "doudizhu-detail"),
+    portrait: (walk(node).find((child) => child.attrs && child.attrs["data-portrait"]) || { attrs: {} })
+      .attrs["data-portrait"] || "",
+  }));
+  // 悬停 / 聚焦一格 ⇒ 窗内那**一个**共享宽详情填内容并去掉 hidden；移开 / 失焦 ⇒ 收起。
+  const detailInfo = {
+    exists: Boolean(detail),
+    parentIsGrid: Boolean(detail && choicesNode && detail.parentNode === choicesNode),
+    choicesChildren: choicesNode ? choicesNode.children.length : 0,
+    hiddenBefore: detail ? detail.hidden === true : null,
+  };
+  cards[0].trigger("mouseenter");
+  detailInfo.hoverText = detail ? textOf(detail) : "";
+  detailInfo.hiddenOnHover = detail ? detail.hidden === true : null;
+  cards[0].trigger("mouseleave");
+  detailInfo.hiddenAfterLeave = detail ? detail.hidden === true : null;
+  cards[3].trigger("focus");
+  detailInfo.focusText = detail ? textOf(detail) : "";
+  detailInfo.hiddenOnFocus = detail ? detail.hidden === true : null;
+  cards[3].trigger("blur");
+  detailInfo.hiddenAfterBlur = detail ? detail.hidden === true : null;
   const picked = cards[2] ? cards[2].attrs["data-hero-id"] : null;
   await cards[2].click();
   const afterPick = {
@@ -18246,7 +18325,7 @@ const run = async () => {
     lobbyHint: form["lobby-hint"].textContent,
     seedSent: calls.find((call) => call.path === "/api/doudizhu/draft").payload.seed,
   };
-  return { afterDraft, cardInfo, picked, afterPick, afterCancel };
+  return { afterDraft, cardInfo, detailInfo, picked, afterPick, afterCancel };
 };
 
 run().then((result) => {
@@ -18286,8 +18365,9 @@ def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() ->
     - 候选拍的请求体 = 开局表单（`player_count=3`、空的 `seed`、`my_hero`、`banned_heroes`、
       牌堆档位）；回包里的种子要回填进提交拍（两拍同一粒种子）；
     - 面板窗的正文里 5 格候选 = 回包的 5 个版本（顺序照回包：点将的首位留在首位），每格
-      只画 `/api/heroes` 的立绘 + 名字 / 势力 / 体力，**卡里不铺技能描述**；技能全文在悬停
-      浮层 `.doudizhu-choice-pop`（宽版，`data-pop` 右三 / 左二展开）；
+      只画 `/api/heroes` 的立绘 + 名字 / 势力 / 体力，**卡里不铺技能描述**；技能全文在网格里
+      那一个共享宽详情 `#doudizhu-detail`（悬停 / 聚焦一格才填内容并去掉 `hidden`，移开 /
+      失焦收起）；
     - 窗里明示**玩家自己的身份**（候选拍回包的 `identities[human_seat]`：此处 `ally` ⇒
       `你的身份：农民`；`enemy` ⇒ `地主`；身份全员明置，spec §1.1）；
     - 点一格 = 一条 `POST /api/sessions`（带 `chosen_hero` + 候选拍的 `seed`）→ 进牌桌；
@@ -18321,22 +18401,33 @@ def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() ->
     assert [card["id"] for card in cards] == ["a1", "b1", "c1", "d1", "e1"], (
         "五格 = 候选拍回包的 5 个版本（点将的首位保留）"
     )
-    assert [card["popSide"] for card in cards] == ["right", "right", "right", "left", "left"], (
-        "悬停浮层按格位展开：右三张向右、左两张向左（不顶出窗的边）"
-    )
     assert cards[0]["portrait"] == "甲将", "每格用 /api/heroes 的名字调立绘"
     assert "甲将" in cards[0]["ownText"] and "4 / 4 体力" in cards[0]["ownText"], (
         "卡面只留立绘 + 名字 / 势力 / 体力（/api/heroes 的展示面）"
     )
     assert "甲技" not in cards[0]["ownText"] and "甲的技能全文" not in cards[0]["ownText"], (
-        "评审修复 4：候选卡本体不铺技能描述（技能全文只在悬停浮层里）"
+        "用户验收 2：候选卡本体不铺技能描述（技能全文只在共享宽详情里）"
     )
-    assert "doudizhu-choice-pop" in cards[0]["popClass"], "每格带一个悬停宽详情浮层"
-    assert "甲技" in cards[0]["popText"] and "甲的技能全文" in cards[0]["popText"], (
-        "悬停浮层装 /api/heroes 的技能全文（名字 + 描述）"
+    assert all(card["hasDetail"] is False for card in cards), (
+        "浮层不再是每格一个孩子（窗内只有那一个共享详情节点）"
     )
-    other = cards[1]["popText"]
-    assert "甲" not in other and "甲的技能全文" not in other, "浮层只讲自己这一格"
+
+    detail = seen["detailInfo"]
+    assert detail["exists"], "窗里要有那一个共享宽详情节点 #doudizhu-detail"
+    assert detail["parentIsGrid"], "共享详情住在候选网格里（CSS 以它为定位锚）"
+    assert detail["choicesChildren"] == 6, "网格里 = 5 张候选卡 + 1 个共享详情"
+    assert detail["hiddenBefore"] is True, "没悬停时详情默认收起（hidden）"
+    assert detail["hiddenOnHover"] is False, "悬停一格 ⇒ 共享详情打开"
+    assert "甲技" in detail["hoverText"] and "甲的技能全文" in detail["hoverText"], (
+        "悬停详情装 /api/heroes 的技能全文（名字 + 描述）"
+    )
+    assert "甲将" in detail["hoverText"], "悬停详情带武将名"
+    assert detail["hiddenAfterLeave"] is True, "移开 ⇒ 详情收起"
+    assert detail["hiddenOnFocus"] is False, "键盘聚焦一格也打开同一份共享详情"
+    assert "丁将" in detail["focusText"] and "甲的技能全文" not in detail["focusText"], (
+        "聚焦另一格 ⇒ 共享详情换人（只讲这一格）"
+    )
+    assert detail["hiddenAfterBlur"] is True, "失焦 ⇒ 详情收起"
 
     picked = seen["picked"]
     after_pick = seen["afterPick"]
