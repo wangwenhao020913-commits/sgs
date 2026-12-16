@@ -40,19 +40,32 @@ for _entry in (ROOT / "tools", ROOT / "src"):
 from ai_eval import (  # noqa: E402
     ANCHOR_MODEL,
     AiEvalSpecError,
+    Point,
     Q_EVAL_V1,
     QModel,
+    build_report,
+    canonical_action,
+    continuation_seed,
     derive_qeval_batch,
+    directed_game,
     doudizhu_deal,
     doudizhu_spec,
+    gold_pool,
+    load_gold,
+    point_query,
     q_anchor,
     q_features,
     q_model,
     q_value,
+    reference_game,
     run_qexam,
+    run_qgold,
+    sample_points,
     seat_side,
     seat_won,
+    select_gold_points,
 )
+from ai_eval import director as director_profile  # noqa: E402
 from ai_eval import doudizhu as doudizhu_profile  # noqa: E402
 from ai_eval import qreadout, run as identity_run  # noqa: E402
 from ai_eval.qmodels import Q_EVAL_V1_META  # noqa: E402
@@ -1163,3 +1176,402 @@ def test_qeval_weights_module_is_a_tool_side_draft_outside_the_decision_path() -
     source = HEURISTIC_PATH.read_text(encoding="utf-8")
     for token in ("qmodels", "qweights_data", "q_model", "Q_EVAL_V1"):
         assert token not in source
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 05：50 点金标 rollout + 导演（spec §2.5 / §2.6 / §2.8）
+# ---------------------------------------------------------------------------
+
+
+def _gold_point(
+    seed: int,
+    seq: int,
+    *,
+    role: str = "farmer",
+    kind: str = "PLAY_PHASE",
+    candidates: int = 2,
+) -> Point:
+    """合成一个决定点（只给选点测试用；不进引擎）。"""
+    texts = tuple(
+        _canonical({"answers_seq": seq, "kind": "Pass", "n": index})
+        for index in range(candidates)
+    )
+    return Point(
+        seed=seed,
+        seq=seq,
+        seat=0,
+        kind=kind,
+        role=role,
+        side="ally",
+        candidates=texts,
+        chosen=0,
+        chosen_action=texts[0],
+    )
+
+
+def test_gold_sampling_is_stratified_deterministic_and_only_from_the_gold_batch() -> None:
+    """选点：角色 × 询问类型分层、按规模比例、非空层至少 1；只开 qeval-gold-1。"""
+    pool: list[Point] = []
+    for index in range(10):
+        pool.append(_gold_point(1000 + index, 10 + index, role="farmer", kind="PLAY_PHASE"))
+    for index in range(5):
+        pool.append(_gold_point(2000 + index, 20 + index, role="landlord", kind="PLAY_PHASE"))
+    pool.append(_gold_point(3000, 30, role="farmer", kind="RESPOND"))
+    picks = sample_points(pool, total=6)
+    assert len(picks) == 6
+    assert len({(point.seed, point.seq) for point in picks}) == 6
+    assert sample_points(pool, total=6) == picks, "同池同参数必须恒取同一批点"
+    strata = {(point.role, point.kind) for point in picks}
+    assert strata == {
+        ("farmer", "PLAY_PHASE"),
+        ("landlord", "PLAY_PHASE"),
+        ("farmer", "RESPOND"),
+    }, "非空层至少 1（稀有询问类型也要覆盖）"
+    sizes = {
+        key: sum(1 for point in picks if (point.role, point.kind) == key) for key in strata
+    }
+    assert sizes[("farmer", "PLAY_PHASE")] > sizes[("landlord", "PLAY_PHASE")]
+    assert sizes[("farmer", "PLAY_PHASE")] == 3
+    assert sizes[("landlord", "PLAY_PHASE")] == 2
+    assert sizes[("farmer", "RESPOND")] == 1
+    assert [point.seq for point in picks] == sorted(point.seq for point in picks)
+    for point in picks:
+        original = next(entry for entry in pool if entry.seed == point.seed)
+        assert point.candidates == original.candidates, "每个点取全部合法候选（原序、原串）"
+    with pytest.raises(AiEvalSpecError):
+        sample_points(pool, total=len(pool) + 1)
+    with pytest.raises(AiEvalSpecError):
+        sample_points(pool, total=0)
+
+    gold = set(derive_qeval_batch("qeval-gold-1").seeds)
+    for other in ("qeval-train-1", "qeval-dev-1", "qeval-sealed-1"):
+        assert gold.isdisjoint(derive_qeval_batch(other).seeds), f"金标与 {other} 必须互斥"
+    with pytest.raises(AiEvalSpecError):
+        select_gold_points(batch="qeval-sealed-1")
+    with pytest.raises(AiEvalSpecError):
+        select_gold_points(batch="qeval-train-1")
+    with pytest.raises(AiEvalSpecError):
+        run_qgold(batch="qeval-sealed-1", out=Path("unused.jsonl.gz"))
+    with pytest.raises(AiEvalSpecError):
+        run_qgold()  # 既没有 --out 也没有 --from
+
+
+def test_gold_director_replays_injects_and_reproduces_the_reference_game() -> None:
+    """导演：重放到决定点 → 注入候选 → 参照策略打完；参照自己那一手复现参照终局。"""
+    game = reference_game(SEED)
+    assert game.seed == SEED
+    assert game.sides.count("ally") == 2 and game.sides.count("enemy") == 1
+    assert game.landlord_seat == game.sides.index("enemy")
+    assert [point.seq for point in game.points] == sorted(
+        point.seq for point in game.points
+    )
+    assert all(point.seed == SEED for point in game.points)
+    assert all(
+        point.role == ("landlord" if point.seat == game.landlord_seat else "farmer")
+        for point in game.points
+    )
+    assert all(point.side == game.sides[point.seat] for point in game.points)
+    assert all(
+        point.candidates and len(set(point.candidates)) == len(point.candidates)
+        for point in game.points
+    )
+    assert any(point.chosen is not None for point in game.points)
+    probe = next(
+        point for point in game.points if point.chosen is not None and len(point.candidates) >= 2
+    )
+    query = point_query(SEED, seq=probe.seq, seat=probe.seat)
+    assert int(query.seq) == probe.seq and int(query.actor) == probe.seat
+    assert tuple(canonical_action(action) for action in query.legal_actions) == probe.candidates, (
+        "点上的候选表 = 那一问 legal_actions 的原序整集（全候选）"
+    )
+    for candidate in probe.candidates:
+        result = directed_game(SEED, seq=probe.seq, seat=probe.seat, answer=candidate)
+        assert result.finished and result.injected
+        assert result.winners and result.side in ("ally", "enemy")
+        assert (probe.seat in result.winners) == (result.side == probe.side), (
+            "标签 = 终局该座位所在方胜负（winners 与胜方一侧一致）"
+        )
+    replay = directed_game(
+        SEED, seq=probe.seq, seat=probe.seat, answer=probe.candidates[probe.chosen]
+    )
+    assert replay.winners == game.winners, "注入参照策略自己那一手 + 不重采样 ⇒ 复现参照终局"
+
+    with pytest.raises(AiEvalSpecError):  # 不在候选里的答案要 fail-closed
+        directed_game(
+            SEED, seq=probe.seq, seat=probe.seat, answer='{"answers_seq":-1,"kind":"Pass"}'
+        )
+    with pytest.raises(AiEvalSpecError):
+        directed_game(SEED, seq=10**9, seat=0, answer=probe.candidates[0])
+    with pytest.raises(AiEvalSpecError):
+        directed_game(
+            SEED, seq=probe.seq, seat=(probe.seat + 1) % 3, answer=probe.candidates[0]
+        )
+
+
+def test_gold_continuation_seeds_are_shared_and_change_the_future() -> None:
+    """续播种子：确定 / 按 (seq, r) 派发 / 只换序不清空；换种子真的会改未来。"""
+    first = continuation_seed(SEED, 28, 0)
+    assert first == continuation_seed(SEED, 28, 0)
+    assert first != continuation_seed(SEED, 28, 1), "同一询问的不同续播序号 = 不同种子"
+    assert first != continuation_seed(SEED, 29, 0), "不同询问 = 不同种子"
+    assert 0 <= first < 1 << 64
+    with pytest.raises(AiEvalSpecError):
+        continuation_seed(SEED, 28, -1)
+    deck = tuple(range(60))
+    shuffled = director_profile.resample_deck(deck, first)
+    assert shuffled == director_profile.resample_deck(deck, first)
+    assert sorted(shuffled) == list(deck), "重采样只是换序，不增不减牌"
+    assert shuffled != director_profile.resample_deck(deck, continuation_seed(SEED, 28, 1))
+
+    game = reference_game(SEED)
+    found = False
+    for point in [point for point in game.points if len(point.candidates) >= 2][:8]:
+        answer = point.candidates[0]
+        base = directed_game(
+            SEED,
+            seq=point.seq,
+            seat=point.seat,
+            answer=answer,
+            continuation_seed=continuation_seed(SEED, point.seq, 0),
+        )
+        again = directed_game(
+            SEED,
+            seq=point.seq,
+            seat=point.seat,
+            answer=answer,
+            continuation_seed=continuation_seed(SEED, point.seq, 0),
+        )
+        assert (base.winners, base.side) == (again.winners, again.side), (
+            "同 (seed, seq, 候选, 续播种子) 的分支必须逐条复现"
+        )
+        for index in (1, 2, 3):
+            other = directed_game(
+                SEED,
+                seq=point.seq,
+                seat=point.seat,
+                answer=answer,
+                continuation_seed=continuation_seed(SEED, point.seq, index),
+            )
+            if (other.winners, other.side) != (base.winners, base.side):
+                found = True
+                break
+        if found:
+            break
+    assert found, "换续播种子后 8 个决定点 × 4 颗种子都没改变未来（续播重采样没生效？）"
+
+    pool = gold_pool(derive_qeval_batch("qeval-gold-1").seeds[:1])
+    picks = sample_points(pool, total=8)
+    assert len(picks) == 8
+    assert [point.seq for point in picks] == sorted(point.seq for point in picks)
+
+
+_GOLD_HEADER = {
+    "t": "header",
+    "schema": "sgs.qeval.gold.v1",
+    "batch": "qeval-gold-1",
+    "batch_deals": 25,
+    "batch_sha256": "a" * 64,
+    "seed_sha256": "b" * 64,
+    "points": 3,
+    "rollouts": 2,
+    "partial": True,
+    "players": 3,
+    "mode": "pve",
+    "profile": "doudizhu",
+    "deck_profile": "standard_ex_160",
+    "q_model": {"name": "q-eval-v1", "status": "draft"},
+    "reference": {"commit": "abc"},
+    "selection": {},
+    "continuation": {},
+}
+"""合成样本 header（只给报告 / 样本往返测试用）。"""
+
+
+def _gold_row(
+    seed: int,
+    seq: int,
+    seat: int,
+    *,
+    role: str = "farmer",
+    side: str = "ally",
+    kind: str = "PLAY_PHASE",
+    entries: list[tuple[float, list[int]]],
+    reference_winners: list[int],
+    reference_y: int,
+) -> dict:
+    """一条合成金标 point 行：``entries = [(q, [y, ...]), ...]``。"""
+    candidates = []
+    for index, (q, labels) in enumerate(entries):
+        branches = [
+            {
+                "r": r,
+                "winners": [seat] if y else [(seat + 1) % 3],
+                "win_side": side if y else ("enemy" if side == "ally" else "ally"),
+                "y": y,
+            }
+            for r, y in enumerate(labels)
+        ]
+        candidates.append(
+            {"i": index, "chosen": index == 0, "q": q, "branches": branches}
+        )
+    return {
+        "t": "point",
+        "seed": seed,
+        "seq": seq,
+        "seat": seat,
+        "kind": kind,
+        "role": role,
+        "side": side,
+        "candidates": candidates,
+        "reference": {"winners": reference_winners, "y": reference_y},
+    }
+
+
+def test_gold_report_metrics_are_the_plain_q_vs_rollout_arithmetic() -> None:
+    """读数：top-1 / 候选对方向 / MAE / 差 —— 手算例子逐项对上。"""
+    row = _gold_row(
+        1,
+        10,
+        0,
+        entries=[(0.8, [1, 1]), (0.2, [0, 0])],
+        reference_winners=[0, 2],
+        reference_y=1,
+    )
+    report = build_report(_GOLD_HEADER, [row])
+    assert report["schema"] == "sgs.qeval.gold.report.v1"
+    assert report["counts"] == {"points": 1, "candidates": 2, "branches": 4, "errors": 0}
+    point = report["points"][0]
+    assert point["q_top"] == [0] and point["rollout_top"] == [0]
+    assert point["top1_agree"] is True
+    assert point["pairs"] == {"concordant": 1, "discordant": 0, "tied": 0}
+    assert point["mae"] == pytest.approx(0.2)
+    assert point["gap_q"] == pytest.approx(0.6)
+    assert point["gap_rollout"] == pytest.approx(1.0)
+    assert point["gap_diff"] == pytest.approx(0.4)
+    assert report["agreement"]["points_with_choice"] == 1
+    assert report["agreement"]["top1"] == {"agree": 1, "total": 1, "rate": 1.0}
+    assert report["agreement"]["pairwise"]["rate"] == 1.0
+    assert report["agreement"]["mae"]["mean"] == pytest.approx(0.2)
+    assert report["errors"] == 0
+
+    # 单候选点（强制应答）：算 MAE / 校准，不进 top-1 / 候选对
+    single = _gold_row(
+        2,
+        20,
+        1,
+        role="landlord",
+        side="enemy",
+        kind="RESPOND",
+        entries=[(0.6, [0, 0])],
+        reference_winners=[0, 2],
+        reference_y=0,
+    )
+    report = build_report(_GOLD_HEADER, [row, single])
+    assert report["agreement"]["points"] == 2
+    assert report["agreement"]["points_with_choice"] == 1
+    assert report["agreement"]["top1"]["total"] == 1
+    assert report["agreement"]["mae"]["count"] == 3
+    assert report["agreement"]["mae"]["mean"] == pytest.approx((0.2 + 0.2 + 0.6) / 3)
+    assert report["by_role"]["farmer"]["points"] == 1
+    assert report["by_role"]["landlord"]["points"] == 1
+
+    # 分歧 / 并列：Q 的最高与 rollout 的最高不一致
+    discordant_row = _gold_row(
+        3,
+        30,
+        2,
+        entries=[(0.9, [0, 0]), (0.5, [0, 0]), (0.1, [0, 1])],
+        reference_winners=[0, 2],
+        reference_y=1,
+    )
+    report = build_report(_GOLD_HEADER, [discordant_row])
+    point = report["points"][0]
+    assert point["q_top"] == [0] and point["rollout_top"] == [2]
+    assert point["top1_agree"] is False
+    assert point["pairs"] == {"concordant": 0, "discordant": 2, "tied": 1}
+    assert report["agreement"]["top1"] == {"agree": 0, "total": 1, "rate": 0.0}
+    assert report["agreement"]["pairwise"]["rate"] == 0.0
+
+
+def test_gold_report_fails_closed_on_bad_labels_and_counts_branch_errors() -> None:
+    """标签两处（winners / 侧）不自洽 ⇒ 拒绝；分支 error 计数、该点不进一致性读数。"""
+    row = _gold_row(
+        1,
+        10,
+        0,
+        entries=[(0.8, [1, 1]), (0.2, [0, 0])],
+        reference_winners=[0, 2],
+        reference_y=1,
+    )
+    bad_y = json.loads(json.dumps(row))
+    bad_y["candidates"][0]["branches"][0]["y"] = 0
+    with pytest.raises(AiEvalSpecError):
+        build_report(_GOLD_HEADER, [bad_y])
+    bad_side = json.loads(json.dumps(row))
+    bad_side["candidates"][0]["branches"][0]["win_side"] = "enemy"
+    with pytest.raises(AiEvalSpecError):
+        build_report(_GOLD_HEADER, [bad_side])
+
+    with_error = json.loads(json.dumps(row))
+    with_error["candidates"][1]["branches"][0] = {"r": 0, "error": "boom"}
+    report = build_report(_GOLD_HEADER, [with_error])
+    assert report["errors"] == 1
+    assert report["counts"] == {"points": 1, "candidates": 2, "branches": 4, "errors": 1}
+    candidate = report["points"][0]["candidates"][1]
+    assert (candidate["wins"], candidate["rollouts"], candidate["errors"]) == (0, 1, 1), (
+        "分支 error 不静默当输：分母只数跑成的分支，失败单列"
+    )
+    assert report["points"][0]["mae"] == pytest.approx(0.2)
+
+    all_broken = json.loads(json.dumps(row))
+    for branch in all_broken["candidates"][1]["branches"]:
+        branch.clear()
+        branch.update({"r": 0, "error": "boom"})
+    report = build_report(_GOLD_HEADER, [all_broken])
+    assert report["errors"] == 2
+    point = report["points"][0]
+    assert point["mae"] is None and point["top1_agree"] is None
+    assert report["agreement"]["top1"]["total"] == 0
+    assert report["agreement"]["mae"]["count"] == 0
+
+
+def test_gold_samples_roundtrip_and_rebuild_the_report_from_the_file(tmp_path: Path) -> None:
+    """样本文件往返：header / point / end；end 点数不符即 fail-closed；``--from`` 只重算报告。"""
+    row = _gold_row(
+        1,
+        10,
+        0,
+        entries=[(0.8, [1, 1]), (0.2, [0, 0])],
+        reference_winners=[0, 2],
+        reference_y=1,
+    )
+    path = tmp_path / "gold.jsonl.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as handle:
+        for payload in (_GOLD_HEADER, row, {"t": "end", "points": 1, "branches": 4, "errors": 0}):
+            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+    header, rows = load_gold(path)
+    assert header["schema"] == "sgs.qeval.gold.v1"
+    assert rows == [row]
+    report_path = tmp_path / "report.json"
+    summary_path = tmp_path / "summary.md"
+    report = run_qgold(
+        source=path, report=report_path, summary=summary_path
+    )
+    assert report["cost"] is None, "从样本重建的报告没有当次成本记录"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["agreement"] == report["agreement"]
+    text = summary_path.read_text(encoding="utf-8")
+    assert "金标 rollout 读数" in text and "top-1 一致" in text
+
+    truncated = tmp_path / "truncated.jsonl.gz"
+    with gzip.open(truncated, "wt", encoding="utf-8") as handle:
+        for payload in (_GOLD_HEADER, {"t": "end", "points": 2, "branches": 4, "errors": 0}):
+            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+    with pytest.raises(AiEvalSpecError):
+        load_gold(truncated)
+    wrong_schema = dict(_GOLD_HEADER, schema="sgs.qeval.gold.v0")
+    broken = tmp_path / "broken.jsonl.gz"
+    with gzip.open(broken, "wt", encoding="utf-8") as handle:
+        for payload in (wrong_schema, row, {"t": "end", "points": 1, "branches": 4, "errors": 0}):
+            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+    with pytest.raises(AiEvalSpecError):
+        load_gold(broken)

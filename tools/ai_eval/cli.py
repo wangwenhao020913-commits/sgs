@@ -39,6 +39,7 @@ from .curve import (
     run_curve,
 )
 from .errors import AiEvalError, AiEvalRunError
+from .gold import GOLD_BATCH, GOLD_POINTS, GOLD_ROLLOUTS, run_qgold
 from .live import DEFAULT_RUNS_DIR, render_live, run_live
 from .qexam import run_qexam
 from .replay import PUBLIC_WINDOW, render_replay, run_replay
@@ -215,6 +216,43 @@ def _parser() -> argparse.ArgumentParser:
     qexam.add_argument(
         "--out", type=Path, default=None, help="结果 JSON 路径；省略 = 写 stdout。"
     )
+
+    qgold = commands.add_parser(
+        "qgold",
+        help="Q 金标：50 点 × 全候选 × R=16 的反事实 rollout + Q 一致性读数（票 05）。",
+    )
+    qgold.add_argument(
+        "--batch", default=GOLD_BATCH, help=f"金标批（只开 {GOLD_BATCH}；其余批 fail-closed）。"
+    )
+    qgold.add_argument(
+        "--out", type=Path, default=None, help="金标样本 .jsonl.gz 输出路径（跑 rollout 时必填）。"
+    )
+    qgold.add_argument(
+        "--from",
+        dest="source",
+        type=Path,
+        default=None,
+        help="已有的金标样本——只重算报告 / 人读稿，不重跑 rollout。",
+    )
+    qgold.add_argument(
+        "--report", type=Path, default=None, help="读数报告 JSON 输出路径。"
+    )
+    qgold.add_argument(
+        "--summary", type=Path, default=None, help="人读稿 markdown 输出路径。"
+    )
+    qgold.add_argument("--workers", type=int, default=1, help="进程数 1..8（默认 1）。")
+    qgold.add_argument(
+        "--points",
+        type=int,
+        default=GOLD_POINTS,
+        help=f"决定点数（只给小步验证；默认 {GOLD_POINTS}，≠ 时 header 标 partial）。",
+    )
+    qgold.add_argument(
+        "--rollouts",
+        type=int,
+        default=GOLD_ROLLOUTS,
+        help=f"每候选续播局数 R（只给小步验证；默认 {GOLD_ROLLOUTS}，≠ 时 header 标 partial）。",
+    )
     return parser
 
 
@@ -331,6 +369,33 @@ def _summary(result: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _gold_summary(result: dict[str, Any]) -> list[str]:
+    """``qgold`` 的摘要行（恒走 stderr）：批 / 点数 / 分支 + 一致读数 + 成本。"""
+    agreement = result["agreement"]
+    counts = result["counts"]
+    cost = result.get("cost") or {}
+    top1 = agreement["top1"]
+    pair = agreement["pairwise"]
+    decided = pair["concordant"] + pair["discordant"]
+    mae = agreement["mae"]["mean"]
+    if cost:
+        cost_line = (
+            f"cost reference_games={cost.get('reference_games_s')}s "
+            f"rollout={cost.get('rollout_s')}s workers={cost.get('workers')} "
+            f"ms_per_branch={cost.get('ms_per_branch')}"
+        )
+    else:
+        cost_line = "cost 未记录（从样本重建的报告）"
+    return [
+        f"qgold batch={result['batch']['name']} sha256={str(result['batch']['sha256'])[:12]} "
+        f"points={counts['points']} candidates={counts['candidates']} "
+        f"branches={counts['branches']} errors={result['errors']} partial={result['partial']}",
+        f"agreement top1={top1['agree']}/{top1['total']} concordance={pair['concordant']}/{decided} "
+        f"mae={('%.4f' % mae) if mae is not None else '—'}",
+        cost_line,
+    ]
+
+
 def _parse_seeds(text: str) -> list[int]:
     """``a:b``（闭开区间）或逗号列表；开发 / 单测缩小批用。"""
     text = text.strip()
@@ -393,6 +458,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "qexam":
             # Q 考卷骨架：命名批 + 产品建局表 + 版本元数据；读数由票 06 接入。
             result = run_qexam(batch=args.batch, versions=args.versions)
+        elif args.command == "qgold":
+            # Q 金标：50 点 × 全候选 × R=16 的反事实 rollout + 一致性读数（票 05）。
+            result = run_qgold(
+                batch=args.batch,
+                out=args.out,
+                report=args.report,
+                summary=args.summary,
+                source=args.source,
+                workers=args.workers,
+                points=args.points,
+                rollouts=args.rollouts,
+                progress=_progress,
+            )
+            for line in _gold_summary(result):
+                print(line, file=sys.stderr)
+            if args.report is None and args.summary is None:
+                sys.stdout.write(
+                    json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+                )
+            return 0 if result["errors"] == 0 else 1
         elif args.command == "replay":
             # 回放台不判 verdict、不打胜率：explain / score / godview 共用一次引擎重放。
             report = run_replay(
