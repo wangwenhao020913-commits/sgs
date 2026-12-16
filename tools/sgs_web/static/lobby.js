@@ -569,7 +569,7 @@ async function startGame(event) {
       // active）；服务端把它冻结进这一局的会话配置，开局后再改存档不影响本局。
       banned_heroes: currentBans().slice(),
       // 牌堆档位（M5-01b）：选项由 `GET /api/decks` 铺出来；没铺到（拉取失败）就不带，
-      // 服务端按内容包默认档（standard_108）建局——与改动前那条路一字不差。
+      // 服务端按内容包默认档（doudizhu 票 01 起 = standard_ex_160）建局——与改动前那条路一字不差。
       deck_profile: $("in-deck-profile").value || null,
     });
     // 换会话 + 回放 + 切页只有一份实现（M7 票 23 起剧本战斗也从这条路口进牌桌）。
