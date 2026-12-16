@@ -4025,6 +4025,10 @@ def test_the_sfx_mixer_table_is_on_top_with_six_separate_voices_and_no_audio_fil
       照旧全扫）出现音频文件仍判红；
     - `voices/` 目录里的每条都被映射表引用、表里的每个文件名都有文件——那两条由
       `test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it` 钉。
+
+    battle-letter-fx 票 01 再加第二类用户素材（战斗字效的三幕音轨）：`static/media/*.wav`
+    （`sfx-letter-fx.js` 读，原型 `media/` 原样搬进来）——白名单因此是**两个目录、各收各的
+    格式**：`voices/` 只收 `.mp3`、`media/` 只收 `.wav`。
     """
     text = (STATIC_DIR / "sfx.js").read_text(encoding="utf-8")
     block = re.search(r"var VOICE = \{(?P<body>.*?)\n  \};", text, re.S)
@@ -4045,7 +4049,10 @@ def test_the_sfx_mixer_table_is_on_top_with_six_separate_voices_and_no_audio_fil
     )
 
     audio_suffixes = {".mp3", ".ogg", ".wav", ".m4a", ".flac", ".aac"}
-    whitelist = STATIC_DIR / "voices"
+    # 白名单 = 用户素材的两个目录（battle-letter-fx 票 01：战斗字效的三幕音轨是第二类用户素材）。
+    # 每个目录只收自己的格式：`voices/` = 卡牌语音 mp3（映射表与 MIME 都只认它）；
+    # `media/` = 战斗字效的 wav（`sfx-letter-fx.js` 的三幕音轨，48kHz/16bit）。
+    whitelist = {STATIC_DIR / "voices": ".mp3", STATIC_DIR / "media": ".wav"}
     found: list[Path] = []
     for root in (
         REPO_ROOT / "tools", REPO_ROOT / "src", REPO_ROOT / "tests",
@@ -4057,15 +4064,22 @@ def test_the_sfx_mixer_table_is_on_top_with_six_separate_voices_and_no_audio_fil
             path for path in root.rglob("*")
             if path.is_file() and path.suffix.lower() in audio_suffixes
         )
-    outside = [path for path in found if whitelist not in path.parents]
+    outside = [
+        path for path in found
+        if not any(directory in path.parents for directory in whitelist)
+    ]
     assert not outside, (
         "伤害音效仍**全部现场合成**：白名单之外不得出现音频文件"
-        f"（只许 `static/voices/`，用户素材）：{[str(p) for p in outside[:5]]}"
+        f"（只许 `static/voices/` 与 `static/media/`，用户素材）：{[str(p) for p in outside[:5]]}"
     )
     assert found, "白名单里应当有卡牌语音素材（40 条）——本条不是把「有音频」也禁掉"
     for path in found:
-        assert path.suffix.lower() == ".mp3", (
-            f"卡牌语音素材只收 mp3（映射表与 MIME 都只认它）：{path}"
+        allowed = next(
+            (suffix for directory, suffix in whitelist.items() if directory in path.parents),
+            None,
+        )
+        assert path.suffix.lower() == allowed, (
+            f"`{allowed}` 目录只收 {allowed}（各自的读法都只认它）：{path}"
         )
 
 
@@ -13135,7 +13149,8 @@ def test_the_pve_display_slots_live_inside_the_identity_table() -> None:
 
     **"显隐只由服务端载荷决定"不在这里判**（静态 HTML 读不出运行时行为）——它由已有的
     `tests/support/ui_smoke.mjs` 钉住：**M7-23g**（遗物栏按载荷里的遗物打开、全局技能标签
-    在载荷没有时收起）、**M7-23i**（「回棋盘结算」只在服务端 `finished` 后出现）、
+    在载荷没有时收起）、**M7-23i**（「回棋盘结算」恒隐藏：终局出口改由 `battle-end`
+    面板窗接管，battle-letter-fx 票 02）、
     **M7-29a**（战斗退出键缺省收起）。"退出确认框 / `suspend` 只有票 20 那一份"由
     `test_the_board_to_table_jump_has_exactly_one_implementation` 的入口唯一性断言兜住。
     """
@@ -18445,3 +18460,168 @@ def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() ->
     assert after_cancel["panelClosed"] == 1, "取消收起面板窗"
     assert "取消" in after_cancel["lobbyHint"] and "没有建局" in after_cancel["lobbyHint"]
     assert after_cancel["seedSent"] == 777, "表单里填的种子照旧送进候选拍"
+
+
+# ======================= battle-letter-fx（票 01 / 02）战斗字效 =======================
+# 开战 / 大捷 / 惜败三幕（原型 `wei/outputs` 那套）接进牌桌：三份脚本上清单、一层 z 23 的
+# 透明画布、开战钉「开局批」、结局钉 `game_end` 记录（本地座位在 `winners` 里才大捷）、
+# 淡出之后给**终局出口**（面板窗 `battle-end`；剧本战斗只有「返回棋盘」）。
+# **只钉结构**——版式 / 节奏 / 观感由窗口卡人验（AGENTS.md §流程 5）。
+
+_LETTER_FX_JS = STATIC_DIR / "letter-fx.js"
+_LETTER_SFX_JS = STATIC_DIR / "sfx-letter-fx.js"
+_LETTER_SFX_TRACKS = {
+    "start": "media/kaizhan.wav",
+    "win": "media/dajie.wav",
+    "lose": "media/xibai.wav",
+}
+
+
+def test_the_three_letter_fx_scripts_are_listed_in_order_before_the_sfx_ui() -> None:
+    srcs = _script_srcs()
+    for name in ("sgs-letter-fx.js", "letter-fx.js", "sfx-letter-fx.js"):
+        assert name in srcs, f"战斗字效的脚本 {name} 不在页面清单里"
+        assert (STATIC_DIR / name).is_file(), f"{name} 不在 static/ 下"
+    assert srcs.index("sgs-letter-fx.js") < srcs.index("letter-fx.js"), (
+        "画面本体要先于排播脚本加载（排播载入时就读 `SGSLetterFX.warmup`）"
+    )
+    assert srcs.index("letter-fx.js") < srcs.index("sfx-ui.js"), (
+        "排播要排在 sfx-ui.js 之前（后者在同一手势里惰性建那一路音效）"
+    )
+    assert srcs.index("sfx-letter-fx.js") < srcs.index("sfx-ui.js"), (
+        "三幕音轨模块要排在 sfx-ui.js 之前（`letterSfxEnsure` 按名字取它）"
+    )
+
+
+def test_the_letter_fx_layer_sits_above_the_fx_layers_and_below_the_preview() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    table_start = html.index('id="view-table"')
+    replay_start = html.index('id="view-replay"')
+    inside = html[table_start:replay_start]
+    assert 'id="t-letter-fx"' in inside, "牌桌视图里缺少战斗字效层的挂载点"
+    tag_match = re.search(r'<div\b[^>]*\bid="t-letter-fx"[^>]*>', inside)
+    assert tag_match is not None, "找不到 `#t-letter-fx` 那个 div"
+    tag = tag_match.group(0)
+    assert "letter-fx-layer" in tag, f"层要带 `letter-fx-layer` 类：{tag}"
+    assert not re.search(r"(?<![-\w])hidden\b", tag), f"层是常驻空 div（不给 hidden）：{tag}"
+
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    layer_rule = re.search(r"\.letter-fx-layer\s*\{[^}]*\}", css, re.S)
+    assert layer_rule is not None, "style.css 缺 `.letter-fx-layer` 的层规则"
+    body = layer_rule.group(0)
+    assert "z-index: 23;" in body, "战斗字效层要压在所有演出层（19）与魔境（21 / 22）之上：z 23"
+    assert "pointer-events: none;" in body, "字效不阻断操作：层不吃指针"
+    assert "inset: 0;" in body and "overflow: hidden;" in body, "层铺满牌桌壳、裁在壳内"
+
+    canvas_rule = re.search(r"\.letter-fx-layer\s+canvas\s*\{[^}]*\}", css, re.S)
+    assert canvas_rule is not None, "style.css 缺 `.letter-fx-layer canvas` 的几何规则"
+    geo = canvas_rule.group(0)
+    assert "width: 39%;" in geo and "left: 50%;" in geo and "top: 44.5%;" in geo, (
+        f"字效几何照原型（壳宽 39% / 水平居中 / 垂直 44.5%）：{geo}"
+    )
+    assert "translate(-50%, -50%)" in geo, "原型 `#fx` 用 translate(-50%, -50%) 居中"
+
+
+def test_letter_fx_is_a_pure_show_that_lands_on_the_opening_batch_and_game_end() -> None:
+    source = _strip_js_comments(_LETTER_FX_JS.read_text(encoding="utf-8"))
+    assert "registerPlaybackHold" not in source and "queuePlaybackHold" not in source, (
+        "战斗字效是纯演出：不占记录流、不登记回放等待"
+    )
+    for name in ("letterFxPlay", "letterFxGameEnd", "letterFxSync", "clearLetterFx"):
+        assert re.search(rf"^function {name}\(", source, re.M), f"letter-fx.js 缺 {name}()"
+
+    session = _strip_js_comments((STATIC_DIR / "session.js").read_text(encoding="utf-8"))
+    apply_view = _js_function(session, "applyView")
+    assert 'letterFxPlay("start")' in apply_view, "「开战」必须钉在 applyView 的开局批那一拍"
+    assert apply_view.index("if (opening) {") < apply_view.index('letterFxPlay("start")'), (
+        "开战只在 opening 分支里放（换会话 + 带 header 记录）"
+    )
+    step = _js_function(session, "stepPlayback")
+    assert "letterFxGameEnd(record)" in step, "结局字效要挂在 game_end 记录那一步"
+    assert step.index("fireVictoryVoice(record)") < step.index("letterFxGameEnd(record)"), (
+        "结局字效紧挨「胜利」语音那一行（同一份判据、同一拍）"
+    )
+    commit = _js_function(session, "commitView")
+    assert "clearLetterFx()" in commit, "换局要清场（字效 + 终局出口）"
+    assert "letterFxSync(body)" in commit, "终局出口按 `finished` 兜底（没有字效在播就立刻开）"
+    core = _strip_js_comments((STATIC_DIR / "core.js").read_text(encoding="utf-8"))
+    assert "clearLetterFx()" in _js_function(core, "show"), "切走牌桌页要清场"
+
+    game_end = _js_function(source, "letterFxGameEnd")
+    assert 'record.kind !== "game_end"' in game_end, "判据只认 game_end 记录（不按 finished 补播字效）"
+    assert 'winners.includes(seat) ? "win" : "lose"' in game_end, (
+        "主视角在获胜方里（含已阵亡者）→ 大捷，其余（含平局）→ 惜败"
+    )
+    assert "local_seat" not in game_end and "alive" not in game_end, (
+        "判据只看本地座位在不在 winners 里，不看本人是否存活"
+    )
+
+
+def test_the_terminal_exit_is_a_battle_end_panel_with_only_the_board_for_script_battles() -> None:
+    source = _strip_js_comments(_LETTER_FX_JS.read_text(encoding="utf-8"))
+    assert 'LETTER_FX_EXIT_DIALOG = "battle-end"' in source, (
+        "终局出口那一面的 `data-dialog` 值必须是 battle-end"
+    )
+    open_exit = _js_function(source, "letterFxOpenExit")
+    assert "dismissible: false" in open_exit, "终局出口是强制选择面：不画关闭键"
+    assert "body: []" in open_exit and "title: \"\"" in open_exit, "面板不写正文、标题留空"
+    actions = _js_function(source, "letterFxExitActions")
+    labels = (
+        ("返回棋盘", "letterFxExitToBoard"),
+        ("新开一局", "letterFxExitNewGame"),
+        ("返回开局", "letterFxExitToLobby"),
+    )
+    for label, handler in labels:
+        assert f'label: "{label}"' in actions, f"终局出口缺「{label}」"
+        assert re.search(rf"^function {handler}\(", source, re.M), f"缺 {handler}()"
+    assert actions.index('"返回棋盘"') < actions.index('"新开一局"'), (
+        "剧本战斗那一支（只有「返回棋盘」）要排在普通对战之前"
+    )
+    lobby = _js_function(source, "letterFxExitToLobby")
+    assert 'show("lobby")' in lobby, "「返回开局」= 回开局页（与顶栏「开局」同一条路）"
+    board = _js_function(source, "letterFxExitToBoard")
+    assert "scriptBattleReturnToBoard()" in board, "「返回棋盘」走剧本既有的那一条（含结算）"
+
+    lobby_js = _strip_js_comments((STATIC_DIR / "lobby.js").read_text(encoding="utf-8"))
+    start = _js_function(lobby_js, "startGame")
+    assert "event && typeof event.preventDefault" in start, (
+        "startGame 要能不传事件（终局出口的「新开一局」直接调它）"
+    )
+    assert "return blocked" in start and "return `建局失败" in start, (
+        "建局失败要把原因**返回**给调用方（终局出口写进面板脚注，不静默）"
+    )
+    loadout = _strip_js_comments((STATIC_DIR / "script-loadout.js").read_text(encoding="utf-8"))
+    sync = _js_function(loadout, "scriptBattleTableSync")
+    assert "back.hidden = true;" in sync, (
+        "武将块上的「回棋盘结算」恒隐藏（由终局出口面板接管）"
+    )
+    assert "exit.hidden = !inBattle || scriptBattleFinished(view);" in sync, (
+        "「退出战斗」照旧（本轮不动它）"
+    )
+
+
+def test_letter_sfx_hangs_on_the_same_sfx_switch_and_ships_the_three_wavs() -> None:
+    voice = (STATIC_DIR / "sfx-letter-fx.js").read_text(encoding="utf-8")
+    for kind, name in _LETTER_SFX_TRACKS.items():
+        assert f'"{name}"' in voice, f"三幕音轨表里缺 {kind} → {name}"
+        assert (STATIC_DIR / name).is_file(), f"素材缺件：{name}"
+    assert "SgsLetterSfx" in voice and "create" in voice, "模块要挂 `SgsLetterSfx.create`"
+    assert "typeof global.Audio" in voice, "没有 Audio 要静默降级（node 垫片同一条路）"
+    assert "if (muted) return null;" in voice, "缺省静音：关着连 Audio 都不建"
+
+    sfx_ui = _strip_js_comments((STATIC_DIR / "sfx-ui.js").read_text(encoding="utf-8"))
+    for name in ("letterSfxEnsure", "letterSfxPlay", "letterSfxStop", "letterSfxMute"):
+        assert re.search(rf"^function {name}\(", sfx_ui, re.M), f"sfx-ui.js 缺 {name}()"
+    assert "letterSfxEnsure();" in _js_function(sfx_ui, "damageSfxEnsureModules"), (
+        "三幕音效要在同一个手势 / 开关里惰性建那一路"
+    )
+    assert "letterSfxMute(Boolean(muted));" in _js_function(sfx_ui, "damageSfxMute"), (
+        "战斗字效跟顶栏「♪」同一个开关"
+    )
+
+    if str(REPO_ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from sgs_web.serve import _CONTENT_TYPES
+    assert _CONTENT_TYPES.get(".wav") == "audio/wav", (
+        f"serve.py 的 _CONTENT_TYPES 必须给 .wav 一个 audio/wav：{_CONTENT_TYPES.get('.wav')}"
+    )

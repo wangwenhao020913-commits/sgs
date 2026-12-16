@@ -586,20 +586,26 @@ function lobbyRequestPayload() {
   };
 }
 
+/** 建局入口。两个调用点：开局页表单的 submit（带事件）与**终局出口**的「新开一局」
+ * （`letter-fx.js:letterFxExitNewGame`，传 `null`——它复用表单当前值，不回到开局页）。
+ *
+ * 返回**失败原因**（`null` = 已经开起来 / 已进 5 选 1 / 已把提示写到 `#lobby-hint`）：
+ * 终局出口据此把原因写进面板脚注（不静默）。表单 submitted 那条路不看返回值，
+ * 文案照旧落在 `#lobby-hint`。 */
 async function startGame(event) {
-  event.preventDefault();
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
   // 真名池不足 ⇒ 开局页**先拦**（与引擎侧同一判据）：不发建局请求、不创建会话。
   const blocked = poolBlockReason();
   if (blocked) {
     $("lobby-hint").textContent = blocked;
-    return;
+    return blocked;
   }
   const payload = lobbyRequestPayload();
   // 3 人 = 斗地主模式（doudizhu 票 09 / spec §3.1–3.2）：先走**候选拍**抽 5 个候选，
   // 玩家 5 选 1 之后才建局（`doudizhuChooseHero`），这一支到这里就结束——不直接建局。
   if (payload.player_count === DOUDIZHU_PLAYER_COUNT) {
-    await startDoudizhuDraft(payload);
-    return;
+    const draft = await startDoudizhuDraft(payload);
+    return draft ? null : ($("lobby-hint").textContent || "建局失败");
   }
   $("lobby-hint").textContent = "正在建局…";
   try {
@@ -607,8 +613,10 @@ async function startGame(event) {
     // 换会话 + 回放 + 切页只有一份实现（M7 票 23 起剧本战斗也从这条路口进牌桌）。
     startSessionView(body);
     $("lobby-hint").textContent = "";
+    return null;
   } catch (error) {
     $("lobby-hint").textContent = `建局失败：${error.message}`;
+    return `建局失败：${error.message}`;
   }
 }
 

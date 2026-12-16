@@ -35777,7 +35777,9 @@ check("M7-22ad 收尾干净：无档、用户库撤掉、整备面与节点面�
  * 剧本战斗 = **现有身份局牌桌**（零新增 view）。这一节只验三件事：
  *   ① 牌桌表面多出来的三处显示（友 / 敌标签、敌人模板名、副本全局技能标签）+ 只读遗物栏；
  *   ② 棋盘 → 牌桌：进战斗节点之后**自动换到牌桌**（`scriptBoardEnterNode` 的真路径）；
- *   ③ 牌桌 → 棋盘：打完点「回棋盘结算」回棋盘，结算仍走票 22 的既有流程（服务端判胜负）。
+ *   ③ 牌桌 → 棋盘：打完由**终局出口面板**（`battle-end`，battle-letter-fx 票 02）给
+ *      「返回棋盘」，点它回棋盘，结算仍走票 22 的既有流程（服务端判胜负）；武将块上那颗
+ *      「回棋盘结算」恒隐藏。
  *
  * 进料是一份 2v3 的剧本库（入口事件房先给一件遗物，战斗房带一条**只对敌方**生效的副本
  * 全局技能）；对局用**真端点**驱动到终局（兜底优先级与超时代答同一条：Pass → EndPhase →
@@ -35907,11 +35909,14 @@ check("M7-23h 不泄露（PvE 也要守）：对手座位只有手牌**张数**�
   && ui.state.view.snapshot.deck === undefined,
   `牌=${[2, 3, 4].map((seat) => (seatBoxAt(seat) ? byClass(seatBoxAt(seat), "card").length : -1))} 牌堆="${$("t-deck").textContent}"`);
 
-// ---- ③ 打完 → 回棋盘结算（表盘的出口只在终局后出现）----
+// ---- ③ 打完 → 回棋盘结算（battle-letter-fx 票 02：终局出口改由**面板窗**接管，
+//         武将块上那颗「回棋盘结算」恒隐藏）----
 const pveReturn = () => $("btn-t-pve-return");
-check("M7-23i 打到终局之前没有「回棋盘结算」的出口（出口只由服务端 finished 决定）",
-  ui.state.view.finished === false && pveReturn().hidden === true,
-  `finished=${ui.state.view.finished} hidden=${pveReturn().hidden}`);
+const exitPanelOpen = () => dialog().hidden === false
+  && dialog().getAttribute("data-dialog") === "battle-end";
+check("M7-23i 打到终局之前没有出口（「回棋盘结算」恒隐藏；终局字效的出口只在终局后开）",
+  ui.state.view.finished === false && pveReturn().hidden === true && exitPanelOpen() === false,
+  `finished=${ui.state.view.finished} hidden=${pveReturn().hidden} dialog=${dialog().getAttribute("data-dialog")}`);
 
 const fallbackActionOf = (pending) => {
   // hand-stack 票 05：DISCARD 的线上下发只有一副骨架（`legal_actions[0]` 是空 cards 的
@@ -35939,16 +35944,23 @@ while (!ui.state.view.finished && battleSteps < 200) {
   ));
   battleSteps += 1;
 }
-check("M7-23j 这一场走到了终局（真会话）：终局之后出口出现、牌桌页仍是同一张牌桌",
-  ui.state.view.finished === true && pveReturn().hidden === false
-  && $("view-table").hidden === false,
-  `finished=${ui.state.view.finished} 出口隐藏=${pveReturn().hidden} 步=${battleSteps}`);
+check("M7-23j 这一场走到了终局（真会话）：终局字效淡出结束 ⇒ 终局出口面板出现、牌桌页仍是同一张牌桌",
+  ui.state.view.finished === true
+  && runUntil(() => exitPanelOpen(), 400)
+  && $("view-table").hidden === false
+  && pveReturn().hidden === true,
+  `finished=${ui.state.view.finished} dialog=${dialog().getAttribute("data-dialog")} `
+  + `出口隐藏=${pveReturn().hidden} 步=${battleSteps}`);
+const exitButtons = Array.from($("script-confirm-actions").children).map((node) => node.textContent);
+check("M7-23j2 剧本战斗的终局出口只有「返回棋盘」一颗键（没有「新开一局」/「返回开局」）",
+  exitButtons.length === 1 && exitButtons[0] === "返回棋盘",
+  `buttons=${JSON.stringify(exitButtons)}`);
 
-// ---- ④ 牌桌 → 棋盘：点出口回棋盘，结算走票 22 的既有流程（此刻零请求）----
+// ---- ④ 牌桌 → 棋盘：点终局出口的「返回棋盘」回棋盘，结算走票 22 的既有流程（此刻零请求）----
 const settleMark = calls.length;
-await clickAndWait(pveReturn());
+await clickAndWait($("script-confirm-actions").children[0]);
 const beforeSettle = settleCalls(settleMark);
-check("M7-23k 点「回棋盘结算」：回棋盘页、牌桌会话摘掉（顶栏「牌桌」置灰）、打开**既有**的结算弹窗且零请求",
+check("M7-23k 点终局出口的「返回棋盘」：回棋盘页、牌桌会话摘掉（顶栏「牌桌」置灰）、打开**既有**的结算弹窗且零请求",
   $("view-script-board").hidden === false && $("view-table").hidden === true
   && ui.state.sessionId === null && ui.state.script.battle === null
   && dialog().hidden === false && dialog().getAttribute("data-dialog") === "pick"

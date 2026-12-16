@@ -534,6 +534,13 @@
          z 与幽思境那两层同档，仍让位给卡牌预览（55）与弹窗（60）。 -->
     <div id="t-zhelie-veil" class="zhelie-veil-layer" aria-hidden="true"></div>
     <div id="t-zhelie-fx" class="zhelie-fx-layer" aria-hidden="true"></div>
+    <!-- 战斗字效（battle-letter-fx 票 01）：开战 / 大捷 / 惜败三幕的那块透明画布。**z 23** =
+         所有演出层（19）与魔境（21 / 22）之上、卡牌预览（55）与面板窗（60 / 61）之下；开战
+         压在发牌上面（用户 2026-12-16 裁定）。层里只有一张 canvas（三幕复用），
+         `pointer-events: none` —— 字效**不阻断操作**、不占记录流、不登记回放等待。位置 / 大小
+         在 `style.css`（壳宽 39%、水平居中、垂直 44.5% = 原型 `#fx`），像素宽高由
+         `letter-fx.js` 按层矩形写。读数是层上的 `data-letter-fx`（在播哪一幕）。 -->
+    <div id="t-letter-fx" class="letter-fx-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
 
@@ -1452,6 +1459,14 @@
      排在卡牌语音之后、sfx-ui.js 之前（后者在同一手势 / 开关里单向灌 unlock / mute）；
      `effects.js` 的技能事件、`fx-death.js` 的阵亡、`session.js` 的终局（本地赢）都直接调它。 -->
 <script src="sfx-skill-voice.js"></script>
+<!-- battle-letter-fx 票 01：**战斗字效**（开战 / 大捷 / 惜败）三幕。三份同组、都在 sfx-ui.js 之前：
+     `sgs-letter-fx.js` 是画面本体（原型 `src/sgs-letter-fx.js` 原样，只加了首行 "use strict";），
+     `letter-fx.js` 是排播 + 终局出口（开战钉开局批、结局钉 game_end 记录），
+     `sfx-letter-fx.js` 是三幕声音（一次性排程器，`static/media/*.wav` 用户素材）。
+     排播只在**调用时**解析这些全局名；预烘（warmup）在首屏空闲时做。 -->
+<script src="sgs-letter-fx.js"></script>
+<script src="letter-fx.js"></script>
+<script src="sfx-letter-fx.js"></script>
 <!-- damage-fx 票 08：音效 UI（顶栏「♪」开关 / localStorage 记忆 / 按模块分组的声道池 /
      ?audiotest）。读 damage-fx.js 的 DAMAGE_FX_MAX_VARIANT 与 damageFxCapFor(nature)（票 02
      起池长按属性读 anim.ini 的并发表，槽位超出时就地补建），都在调用时才解析 ⇒ 排在

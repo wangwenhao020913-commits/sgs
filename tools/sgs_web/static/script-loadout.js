@@ -3566,10 +3566,13 @@ function scriptBattleTableSync(view) {
       }
     }
   }
+  // battle-letter-fx 票 02（用户 2026-12-16）：终局出口改由**面板窗**那两颗键接管（剧本战斗
+  // 只有「返回棋盘」），武将块上这颗「回棋盘结算」**恒隐藏**（保留节点——烟测与结构断言读它）。
+  // 仍然是"从棋盘进来的那一场"才该有出口：面板那边由 `letter-fx.js:letterFxScriptBattle()` 判。
   const back = $("btn-t-pve-return");
-  if (back) back.hidden = !scriptBattleFinished(view);
-  // 战斗中退出（用户故事 17）：只有"从棋盘进来的那一场"且还没终局时出现——终局之后
-  // 出口是「回棋盘结算」，两个键不同时占版面。
+  if (back) back.hidden = true;
+  // 战斗中退出（用户故事 17）：只有"从棋盘进来的那一场"且还没终局时出现——终局之后由
+  // **终局出口**面板接手（`letter-fx.js`），两个键不同时占版面。
   const exit = $("btn-t-pve-exit");
   if (exit) {
     const inBattle = Boolean(

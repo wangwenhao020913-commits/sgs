@@ -237,6 +237,9 @@ function damageSfxEnsureModules() {
   realmSfxEnsure();
   // ink-table-skin 票 03：技能墨字那一路也在**同一个手势**里建（Safari 只认真实手势）。
   skillInkSfxEnsure();
+  // battle-letter-fx 票 01：战斗字效（开战 / 大捷 / 惜败）那一路也在**同一个手势**里建
+  // （池长 1；模块缺件 / 没有 Audio ⇒ `null`，静默降级）。
+  letterSfxEnsure();
   // vital-fx 票 02：体力演出两个模块（票 03 / 04）也在**同一个手势**里建；缺件就跳过，
   // 于是"模块还不存在"与"没有 AudioContext"走同一条静默降级路径。
   live += vitalSfxEnsureModules();
@@ -593,6 +596,64 @@ function realmSfxMute(on) {
   if (typeof realmSfxLane.player.mute === "function") realmSfxLane.player.mute(Boolean(on));
 }
 
+/* ---------- 战斗字效（开战 / 大捷 / 惜败，battle-letter-fx 票 01）---------- */
+
+/** 那一路：`SgsLetterSfx` 的**一次性排程器**（`create() → unlock() / play(kind) / stop() /
+ *  mute(on)`；三幕各一条 WAV，`static/media/*.wav` 用户素材，不是现场合成）。
+ *  池长 **1**——三幕互斥（开战与结局不会同拍），新的一声先停旧的。
+ *  惰性建：只有页面上加载了该模块、且用户开过「♪」时才建（`damageSfxEnsureModules` 在
+ *  同一个手势 / 开关里顺手建它）；模块缺件 / 没有 `Audio` ⇒ `null`，静默降级。 */
+let letterSfxLane = null;
+
+/** 惰性建那一路并解锁（`unlock()` 必须在真实手势的同一个 tick 里调）。 */
+function letterSfxEnsure() {
+  if (!letterSfxLane) {
+    const api = window.SgsLetterSfx;
+    if (!api || typeof api.create !== "function") return null;
+    const player = api.create();
+    if (!player || typeof player.play !== "function") return null;
+    letterSfxLane = { player };
+  }
+  if (typeof letterSfxLane.player.unlock === "function") {
+    try {
+      letterSfxLane.player.unlock();
+    } catch (error) {
+      // 没有 AudioContext / 被策略禁用：静默降级，画面照旧。
+    }
+  }
+  letterSfxMute(!damageSfxOn);
+  return letterSfxLane;
+}
+
+/** 一幕开声（`letter-fx.js:letterFxPlay` 调；**单向缝**：它只认这四个口）。
+ *
+ * 「♪」关着时 `return null`——一声都不出，而且**连 `Audio` 都不建**（缺省静音是零代价的）。 */
+function letterSfxPlay(kind) {
+  if (!damageSfxOn) return null;
+  const lane = letterSfxEnsure();
+  if (!lane) return null;
+  if (typeof lane.player.play === "function") {
+    try {
+      lane.player.play(kind);
+    } catch (error) {
+      // 排程失败不影响画面：这一声就算了。
+    }
+  }
+  return lane;
+}
+
+/** 一幕收尾（画面摘层 / 换局时由 `letter-fx.js` 调）：这一声停掉。 */
+function letterSfxStop() {
+  if (!letterSfxLane) return;
+  if (typeof letterSfxLane.player.stop === "function") letterSfxLane.player.stop();
+}
+
+/** 开关灌到战斗字效这一路（`damageSfxMute` 顺手调它：同一个开关管所有声音）。 */
+function letterSfxMute(on) {
+  if (!letterSfxLane) return;
+  if (typeof letterSfxLane.player.mute === "function") letterSfxLane.player.mute(Boolean(on));
+}
+
 /* ---------------------------------------------- 体力演出的音效（vital-fx 票 02） */
 
 /** 体力家族 → **音效引擎 + 它的画面模块**（声道池按模块分组；时间轴从画面模块的
@@ -849,6 +910,8 @@ function damageSfxMute(muted) {
   realmSfxMute(Boolean(muted));
   // 技能墨字那一路同一个开关（ink-table-skin 票 03）。
   skillInkSfxMute(Boolean(muted));
+  // 战斗字效那一路同一个开关（battle-letter-fx 票 01）：关的时候连那一声都收掉。
+  letterSfxMute(Boolean(muted));
   // 卡牌语音同一个开关（chain-death-voices 票 03）：关的时候停掉全部存活语音。
   cardVoiceMute(Boolean(muted));
   // 技能语音同一个开关（skills-voice 票 04）：关的时候停掉全部存活台词。

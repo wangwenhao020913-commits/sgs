@@ -1893,6 +1893,35 @@ button.mini-slot { cursor: pointer; }
   display: block;
 }
 
+/* ---------- 战斗字效（开战 / 大捷 / 惜败，battle-letter-fx 票 01）----------
+ *
+ * 一块**透明**画布铺在牌桌上：三幕共用一张（`letter-fx.js` 只管什么时候放、画在哪）。
+ * 几何照原型 `#fx` 那一条（`top: 44.5%; left: 50%; width: 39%; height: auto;
+ * transform: translate(-50%, -50%)`）——`letter-fx.js` 里的 `LETTER_FX_WIDTH_RATIO`
+ * 是同一个数（它拿它算像素宽高，位置 / 大小仍归 CSS）。
+ *
+ * **z 23**：在所有演出层（19）与魔境（21 / 22）之上、卡牌预览（55）与面板窗（60 / 61）
+ * 之下——开战压在发牌上面（用户 2026-12-16 裁定），结局压在还没演完的阵亡 / 伤害上面。
+ * `pointer-events: none`：字效**不阻断操作**（点牌桌、点顶栏都照常）。 */
+.letter-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 23;
+}
+
+.letter-fx-layer canvas {
+  position: absolute;
+  left: 50%;
+  top: 44.5%;
+  width: 39%;
+  height: auto;
+  transform: translate(-50%, -50%);
+  display: block;
+  pointer-events: none;
+}
+
 /* ---------- 属性伤害的整屏着色闪（damage-fx-natures 票 01）：雷 = 冷白、火 = 暖白 ---------- */
 
 /* 为什么不是 `filter`：`filter` 会在 `#table-shell` 上建立 containing block，把两个
@@ -4535,6 +4564,57 @@ button.avatar-skill:hover { border-color: var(--accent); }
 .script-confirm[data-dialog="relic"] .pw-foot button.ghost,
 .script-confirm[data-dialog="result"] .pw-foot button.ghost,
 .script-confirm[data-dialog="convert-confirm"] .pw-foot button.ghost {
+  border: 1px solid #b9a680; background: transparent; color: #6a5c47;
+}
+
+/* ---------- 战斗字效的**终局出口**（battle-letter-fx 票 02）：一扇**只有按钮**的面 ----------
+ *
+ * `data-dialog="battle-end"` 是这一面的唯一判据（`letter-fx.js` 的 `panelOpen` 写进来的）。
+ * 字效已经演过结果 ⇒ 窗头 / 正文都不出，面板只负责出口；两颗键竖排、放大（用户 2026-12-16：
+ * 「可以直接复用现在的弹窗……把选项放大一点也行」），配色沿用上面 lose / relic / result
+ * 那一套纸面键（同一族面，不另调一套颜色）。`dismissible: false` ⇒ 没有关闭键（强制选择面）。 */
+.script-confirm[data-dialog="battle-end"] .pw { height: auto; }
+.script-confirm[data-dialog="battle-end"] .pw-head { display: none; }
+.script-confirm[data-dialog="battle-end"] .pw-body { display: none; }
+.script-confirm[data-dialog="battle-end"] .pw-foot {
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: calc(12 * var(--dsu));
+  padding: calc(20 * var(--dsu)) calc(22 * var(--dsu));
+  border-top: 0;
+  background: transparent;
+}
+.script-confirm[data-dialog="battle-end"] .pw-note {
+  margin: 0;
+  font-size: var(--f12);
+  color: #8a7a5e;
+}
+.script-confirm[data-dialog="battle-end"] .pw-note:empty { display: none; }
+.script-confirm[data-dialog="battle-end"] .pw-foot .row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(12 * var(--dsu));
+}
+.script-confirm[data-dialog="battle-end"] .pw-foot button {
+  width: 100%;
+  min-height: calc(48 * var(--dsu));
+  padding: calc(9 * var(--dsu)) calc(22 * var(--dsu));
+  border-radius: calc(4 * var(--dsu));
+  font-family: var(--font-kai);
+  font-size: var(--f17);
+  letter-spacing: calc(3 * var(--dsu));
+  cursor: pointer;
+}
+.script-confirm[data-dialog="battle-end"] .pw-foot button.primary {
+  border: 1px solid #7d2417;
+  background: linear-gradient(180deg, #b0402a, #8a2a1b);
+  color: #fdf1dd;
+  box-shadow: 0 calc(3 * var(--dsu)) calc(6 * var(--dsu)) rgba(80,20,10,.35);
+}
+.script-confirm[data-dialog="battle-end"] .pw-foot button.primary:hover { filter: brightness(1.08); }
+.script-confirm[data-dialog="battle-end"] .pw-foot button.ghost {
   border: 1px solid #b9a680; background: transparent; color: #6a5c47;
 }
 /* ==========================================================================

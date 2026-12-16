@@ -1386,6 +1386,10 @@ function applyView(body) {
     $("t-seed").textContent = String(body.seed);
     $("t-seat").textContent = String(body.human_seat);
     renderTable();
+    // battle-letter-fx 票 01：「开战」字效钉在**开局批**这一拍（换会话 + 带 header 记录）。
+    // 纯演出：**不占记录流**（不登记回放等待）、不吃指针——发牌照常飞在它上面。剧本战斗
+    // 从棋盘重进也走这一拍（`scriptBattleEnter` 拉的是 `after=-1` 全量）⇒ 当作重新开场。
+    if (typeof letterFxPlay === "function") letterFxPlay("start");
   }
   // 第一条也等满一个基准步长再出现；之后每条记录的间隔由**上一条**的 `delayOf` 算
   // （U4-02 / D7：base + 该条动画时长 × base/100）。
@@ -1766,6 +1770,10 @@ function stepPlayback(immediate) {
     // skills-voice 票 04：终局记录到点 ⇒ **本地座位在 winners 里**才念「胜利」（AI 赢 /
     // 平局不念）。与上面几条演出钩子同姿态，只读记录 + 当前视图，不排播、不冻回放。
     fireVictoryVoice(record);
+    // battle-letter-fx 票 02：终局记录到点 ⇒ **战斗字效**（大捷 / 惜败）。判据与上一行同一份
+    // （本地座位在不在 `winners` 里，含已阵亡者；平局走惜败），同姿态只读记录 + 当前视图，
+    // 不排播、不冻回放。淡出结束后它自己开**终局出口**（`letter-fx.js`）。
+    if (typeof letterFxGameEnd === "function") letterFxGameEnd(record);
     scrollLogToBottom();
   }
   playback.index += 1;
@@ -2444,6 +2452,9 @@ function commitView(body) {
     // ink-table-skin 票 03：技能墨字（自己的覆盖层 `#t-skill-ink`）同理——上一局那张墨
     // 不能留在新桌上。紧挨上面三个 clear*，同一处换局清场。
     if (typeof skillInkFxClear === "function") skillInkFxClear();
+    // battle-letter-fx 票 01 / 02：上一局的开战 / 结局字效与**终局出口**面板都不是这一局的
+    // （停 rAF 与计时器、清画布、收声、关面板）。紧挨上面几条 clear*，同一处换局清场。
+    if (typeof clearLetterFx === "function") clearLetterFx();
     // chain-death-voices 票 03：上一局的卡牌语音不拖进新局（每条语音自己一路 `Audio`，停掉
     // 全部存活的那几路并清表）；队列同时清空（`applyView` 的换会话分支也清一次）。
     SgsCardVoice.stopAll();
@@ -2485,6 +2496,10 @@ function commitView(body) {
     resetCountdown();
     resetRightActions();
     syncDialog();
+    // battle-letter-fx 票 02：**终局出口**的兜底——字效还在播就等它淡出（`letter-fx.js`
+    // 的收场会开面板）；没有字效在播（回到已终局的牌桌 / 回包无新记录）就立刻开。
+    // 字效本身不按 finished 补播：它只在 `game_end` 记录到点响一次。
+    if (typeof letterFxSync === "function") letterFxSync(body);
     $("t-prompt").textContent = "本局已结束。";
     $("btn-submit").disabled = true;
     $("btn-cancel").disabled = true;

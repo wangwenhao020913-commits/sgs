@@ -383,6 +383,9 @@ _CONTENT_TYPES = {
     # chain-death-voices 票 03：卡牌语音是**用户素材**（`static/voices/*.mp3`）。缺了这一行
     # 浏览器拿到的是 `application/octet-stream`，`<audio>` / `Audio` 仍能放，但类型是错的。
     ".mp3": "audio/mpeg",
+    # battle-letter-fx 票 01：战斗字效的三幕音轨（`static/media/*.wav`，用户素材，48kHz/16bit）。
+    # 与上面 `.mp3` 同一条理由：缺了它浏览器拿到的是 octet-stream，能放但类型是错的。
+    ".wav": "audio/wav",
     # hero-portraits 票 01：立绘本身走 `/art/`（MIME 按**魔数**判，见 `_serve_art`），这张表
     # 补图片类型是"别处迟早要用"的兜底；`.jpeg` 也收，因为用户素材盘的命名不归我们管。
     ".png": "image/png",

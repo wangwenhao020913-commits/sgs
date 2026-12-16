@@ -1112,4 +1112,7 @@ function show(view) {
   // mo-guanyu 票 05：魔境「鸷烈境」的排播拿真实牌桌位置画（量武将块）——切走牌桌页就清场
   // （画布 / 帧回调 / 回放等待 / 座位记录）；回桌后的下一次重绘只建常驻基线，不补爆发。
   if (name !== "table" && typeof clearZhelieFx === "function") clearZhelieFx();
+  // battle-letter-fx 票 01 / 02：战斗字效（开战 / 大捷 / 惜败）与**终局出口**面板同属牌桌——切走
+  // 牌桌页就停 rAF / 计时器、清画布、收声、关面板（`show("lobby")` 那一刀就是「返回开局」）。
+  if (name !== "table" && typeof clearLetterFx === "function") clearLetterFx();
 }
