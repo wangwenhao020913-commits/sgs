@@ -457,7 +457,6 @@ def _point_metrics(row: Mapping[str, Any]) -> dict[str, Any]:
     usable = [entry for entry in candidates if entry["win_rate"] is not None]
     qs = [entry["q"] for entry in usable]
     rates = [entry["win_rate"] for entry in usable]
-    both = [entry for entry in usable if entry["win_rate"] is not None]
     point: dict[str, Any] = {
         "seed": seed,
         "seq": seq,
@@ -476,20 +475,20 @@ def _point_metrics(row: Mapping[str, Any]) -> dict[str, Any]:
         "gap_rollout": None,
         "gap_diff": None,
     }
-    if len(both) != len(candidates) or not both:
+    if len(usable) != len(candidates) or not usable:
         # 有候选一个分支都没跑成 / 候选表空：这个点不进一致性读数（errors 单列）
         return point
     best_q = max(qs)
     best_rate = max(rates)
     point["q_top"] = [entry["i"] for entry in usable if entry["q"] == best_q]
     point["rollout_top"] = [entry["i"] for entry in usable if entry["win_rate"] == best_rate]
-    if len(both) >= 2:
+    if len(usable) >= 2:
         point["top1_agree"] = bool(set(point["q_top"]) & set(point["rollout_top"]))
     pairs = {"concordant": 0, "discordant": 0, "tied": 0}
-    for left in range(len(both)):
-        for right in range(left + 1, len(both)):
-            q_gap = both[left]["q"] - both[right]["q"]
-            r_gap = both[left]["win_rate"] - both[right]["win_rate"]
+    for left in range(len(usable)):
+        for right in range(left + 1, len(usable)):
+            q_gap = usable[left]["q"] - usable[right]["q"]
+            r_gap = usable[left]["win_rate"] - usable[right]["win_rate"]
             if q_gap == 0 or r_gap == 0:
                 pairs["tied"] += 1
             elif (q_gap > 0) == (r_gap > 0):
@@ -497,7 +496,7 @@ def _point_metrics(row: Mapping[str, Any]) -> dict[str, Any]:
             else:
                 pairs["discordant"] += 1
     point["pairs"] = pairs
-    point["mae"] = sum(abs(entry["q"] - entry["win_rate"]) for entry in both) / len(both)
+    point["mae"] = sum(abs(entry["q"] - entry["win_rate"]) for entry in usable) / len(usable)
     point["gap_q"] = best_q - min(qs)
     point["gap_rollout"] = best_rate - min(rates)
     point["gap_diff"] = abs(point["gap_q"] - point["gap_rollout"])
@@ -512,6 +511,12 @@ def _agreement(points: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """
     choice = [point for point in points if point["top1_agree"] is not None]
     top1_agree = sum(1 for point in choice if point["top1_agree"])
+    # rollout 全并列（所有候选同胜率）的点上「top-1 一致」按定义自动成立（交集非空）——
+    # 单独报一份「rollout 分得开」的点（最大胜率 > 最小胜率），免得被并列灌水。
+    distinct = [
+        point for point in choice if (point["gap_rollout"] or 0.0) > 0.0
+    ]
+    distinct_agree = sum(1 for point in distinct if point["top1_agree"])
     concordant = sum(point["pairs"]["concordant"] for point in points)
     discordant = sum(point["pairs"]["discordant"] for point in points)
     tied = sum(point["pairs"]["tied"] for point in points)
@@ -530,6 +535,11 @@ def _agreement(points: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "agree": top1_agree,
             "total": len(choice),
             "rate": (top1_agree / len(choice)) if choice else None,
+        },
+        "top1_distinct": {
+            "agree": distinct_agree,
+            "total": len(distinct),
+            "rate": (distinct_agree / len(distinct)) if distinct else None,
         },
         "pairwise": {
             "concordant": concordant,
@@ -660,7 +670,7 @@ def render_summary_md(report: Mapping[str, Any]) -> str:
         f"- 批次：`{batch.get('name')}`（{batch.get('deals')} 副；种子批 sha `{str(batch.get('sha256'))[:12]}…`）",
         f"- 决定点：{counts.get('points')} 个（按 角色 × 询问类型 分层）；候选 {counts.get('candidates')} 条；"
         f"分支 {counts.get('branches')} 条（R={report.get('rollouts')} / 候选；失败 {counts.get('errors')} 条）",
-        f"- Q 尺子：`{q_model.get('name')}`（{q_model.get('status')}）；权重大模块 sha `{str(reference.get('q_weights_sha256'))[:12]}…`",
+        f"- Q 尺子：`{q_model.get('name')}`（{q_model.get('status')}）；权重模块 sha `{str(reference.get('q_weights_sha256'))[:12]}…`",
         f"- 参照 commit：`{str(reference.get('commit'))[:12]}`；heuristic sha `{str(reference.get('heuristic_sha256'))[:12]}…`",
         f"- 部分批：{'是' if report.get('partial') else '否'}",
         "",
@@ -689,7 +699,8 @@ def render_summary_md(report: Mapping[str, Any]) -> str:
             "|---|---|",
             f"| 决定点 | {agreement.get('points')} |",
             f"| 有得选的点（≥2 候选） | {agreement.get('points_with_choice')} |",
-            f"| top-1 一致 | {agreement['top1']['agree']} / {agreement['top1']['total']}（{_fmt_rate(agreement['top1']['rate'])}） |",
+            f"| top-1 一致（按定义，含 rollout 全并列的点） | {agreement['top1']['agree']} / {agreement['top1']['total']}（{_fmt_rate(agreement['top1']['rate'])}） |",
+            f"| top-1 一致（只看 rollout 分得开的点） | {agreement['top1_distinct']['agree']} / {agreement['top1_distinct']['total']}（{_fmt_rate(agreement['top1_distinct']['rate'])}） |",
             f"| 候选对方向一致 | {agreement['pairwise']['concordant']} / "
             f"{agreement['pairwise']['concordant'] + agreement['pairwise']['discordant']}"
             f"（{_fmt_rate(agreement['pairwise']['rate'])}；并列 {agreement['pairwise']['tied']}） |",
@@ -703,8 +714,8 @@ def render_summary_md(report: Mapping[str, Any]) -> str:
             "",
             "### 按角色",
             "",
-            "| 角色 | 点 | 有得选 | top-1 一致 | 方向一致 | 平均 MAE |",
-            "|---|---|---|---|---|---|",
+            "| 角色 | 点 | 有得选 | top-1 一致 | top-1（分得开） | 方向一致 | 平均 MAE |",
+            "|---|---|---|---|---|---|---|",
         ]
     )
     for role in ("landlord", "farmer"):
@@ -714,6 +725,7 @@ def render_summary_md(report: Mapping[str, Any]) -> str:
         lines.append(
             f"| {role} | {entry.get('points')} | {entry.get('points_with_choice')} | "
             f"{entry.get('top1', {}).get('agree')} / {entry.get('top1', {}).get('total')} | "
+            f"{entry.get('top1_distinct', {}).get('agree')} / {entry.get('top1_distinct', {}).get('total')} | "
             f"{pair.get('concordant')} / {total_pairs}（{_fmt_rate(pair.get('rate'))}） | "
             f"{_fmt_num(entry.get('mae', {}).get('mean'))} |"
         )
@@ -745,7 +757,7 @@ def render_summary_md(report: Mapping[str, Any]) -> str:
                 f"{q_top} | {r_top} | {_fmt_num(point['mae'])} |"
             )
         if len(mismatches) > 20:
-            lines.append(f"")
+            lines.append("")
             lines.append(f"（其余 {len(mismatches) - 20} 个见报告 JSON 的 `points`）")
     else:
         lines.append("（无：所有 ≥2 候选的点上 Q 的 top 与 rollout 的 top 都对得上）")

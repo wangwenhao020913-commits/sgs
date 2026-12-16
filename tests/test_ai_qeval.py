@@ -1450,6 +1450,7 @@ def test_gold_report_metrics_are_the_plain_q_vs_rollout_arithmetic() -> None:
     assert point["gap_diff"] == pytest.approx(0.4)
     assert report["agreement"]["points_with_choice"] == 1
     assert report["agreement"]["top1"] == {"agree": 1, "total": 1, "rate": 1.0}
+    assert report["agreement"]["top1_distinct"] == {"agree": 1, "total": 1, "rate": 1.0}
     assert report["agreement"]["pairwise"]["rate"] == 1.0
     assert report["agreement"]["mae"]["mean"] == pytest.approx(0.2)
     assert report["errors"] == 0
@@ -1490,7 +1491,29 @@ def test_gold_report_metrics_are_the_plain_q_vs_rollout_arithmetic() -> None:
     assert point["top1_agree"] is False
     assert point["pairs"] == {"concordant": 0, "discordant": 2, "tied": 1}
     assert report["agreement"]["top1"] == {"agree": 0, "total": 1, "rate": 0.0}
+    assert report["agreement"]["top1_distinct"] == {"agree": 0, "total": 1, "rate": 0.0}
     assert report["agreement"]["pairwise"]["rate"] == 0.0
+
+    # rollout 全并列（所有候选胜率一样）的点：top-1 一致按定义成立，但不进「分得开」那一列
+    flat = _gold_row(
+        4,
+        40,
+        0,
+        entries=[(0.7, [1, 1]), (0.3, [1, 1])],
+        reference_winners=[0, 2],
+        reference_y=1,
+    )
+    report = build_report(_GOLD_HEADER, [flat])
+    point = report["points"][0]
+    assert point["top1_agree"] is True and point["gap_rollout"] == 0.0
+    assert report["agreement"]["top1"] == {"agree": 1, "total": 1, "rate": 1.0}
+    assert report["agreement"]["top1_distinct"] == {"agree": 0, "total": 0, "rate": None}
+    assert report["agreement"]["pairwise"] == {
+        "concordant": 0,
+        "discordant": 0,
+        "tied": 1,
+        "rate": None,
+    }
 
 
 def test_gold_report_fails_closed_on_bad_labels_and_counts_branch_errors() -> None:

@@ -26,6 +26,9 @@
   score / godview 共用一次引擎重放，不判 verdict、不打胜率）。
 - **局势读数**：:func:`run_curve` / :func:`events_between` / :func:`prior_for_players`
   （`ai-view` 票 09；四类结局概率 + 局面曲线 + 事件打点，不判 verdict、不进决策）。
+- **金标与导演**（`ai-qeval` 票 05）：:func:`reference_game` / :func:`directed_game` /
+  :func:`point_query`（重放到决定点、注入引擎 Action、续播到终局）与 :func:`run_qgold`
+  （50 点 × 全候选 × R=16 的反事实 rollout + Q 一致性读数；只开 ``qeval-gold-1``）。
 """
 
 from .cases import CasesResult, run_cases

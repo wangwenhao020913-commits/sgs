@@ -114,6 +114,47 @@
 - **测试**：`tests/test_ai_qeval.py`（`web` 票档）新增采集 / 拟合 / 校准口径 / 权重模块 /
   泄漏 / 参照 sha 的断言；1 局小样本，不跑 500 局。
 
+## 1.4 · 金标 rollout 与导演（票 05 落地）
+
+- **导演**（`tools/ai_eval/director.py`；**不改引擎**，只用 `Engine.new_game` / `engine.run` /
+  `engine.state` 与参与者包装）：
+  - `reference_game(seed)` —— 产品发牌 + 参照策略（`HeuristicPlayer` + `ai_stream(seed, seat)`）
+    打完一局，收下每次询问的决定点（`seq` / 座位 / 询问类型 / **全部合法候选**
+    ——`legal_actions` 原序的 canonical JSON / 参照策略选中的候选）与终局 `winners`；
+  - `directed_game(seed, seq=, seat=, answer=, continuation_seed=None)` —— 从种子重放到
+    `seq` 那一问，把该座位的应答换成注入的引擎 `Action`（`answers_seq` 对齐、复合动作原样；
+    不在那一问的 `legal_actions` 里 ⇒ fail-closed）；其余座位继续参照策略，打到终局；
+    `point_query(seed, seq=, seat=)` 是重放到那一问停住（读 Q / 复核候选用）；
+  - **续播**（金标 R=16 的「共同续播种子」）：引擎没有状态克隆、也不能中途换种子，故
+    「续播」= 分叉那一刻重采样**还没摸到的未来**——剩余牌堆顺序用续播种子洗一遍
+    （`director.CONTINUATION_DECK_STREAM` 子流），三个座位的平分抽签流换成
+    `ai_stream(continuation_seed, seat)`；同一询问的 R 颗种子对所有候选相同（共同随机数，
+    候选之间配对可比）。引擎其余子流（中局重洗 / 隐藏槽乱序 / 随机技能）仍按原种子走。
+- **金标**（`tools/ai_eval/gold.py` + `python -m ai_eval qgold`）：
+  - **选点**：`qeval-gold-1` 25 副参照对局的**全部询问**（含单候选的强制应答）按
+    **角色 × 询问类型**分层抽 **50** 点（规模比例最大余数法 + 非空层至少 1；层内按
+    `(seed, seq)` 升序均匀间隔）；每个点取全部合法候选；排序读数只在 ≥2 候选的点上算；
+  - **rollout**：候选 × **R=16** 分支，续播种子
+    `RandomSource(seed).substream("qeval_gold:<seq>:<r>").randbelow(2**64)`；标签 = 终局
+    `winners` / 胜方一侧（两处不一致 fail-closed；分支失败单列 `errors`，不静默当输）；
+  - **读数**（Q = `q-eval-v1` 草稿）：top-1 一致率、候选对方向一致率（Concordant）、平均
+    |Q − rollout 胜率|（MAE，按候选）、|Q 差 − 胜率差|、按地主 / 农民分报、分支级
+    log loss / Brier（同一候选的 R 条不独立，只作描述量）；
+  - **用法**：
+    `PYTHONPATH=tools .venv/bin/python -m ai_eval qgold --out runs/ai-q-eval/qeval-gold-1.rollouts.jsonl.gz --report runs/ai-q-eval/qeval-gold-1.report.json --summary runs/ai-q-eval/qeval-gold-1.md --workers 4`；
+    `--from <样本>` 只重算报告（不重跑 rollout；成本记 `null`）；`--points` / `--rollouts`
+    只给小步验证（≠ 50 / 16 ⇒ header 标 `partial`）；
+  - **落点**：样本 `runs/ai-q-eval/qeval-gold-1.rollouts.jsonl.gz`（`sgs.qeval.gold.v1`：
+    header + point 行 + end；gzip `mtime=0`，同批同树重跑逐字节同文件）；读数
+    `qeval-gold-1.report.json`（`sgs.qeval.gold.report.v1`）+ `qeval-gold-1.md`
+    （都在 `runs/`，gitignored、可重生成）；
+  - **纪律**：入口只开 `qeval-gold-1`（并再断言与 train / dev / sealed 互斥）；金标**只验证
+    不拟合**；若据金标改 Q ⇒ 另立新 `q-eval` 版本（门 1）。
+- **测试**：`tests/test_ai_qeval.py`（`web` 票档）新增 6 项：选点分层 / 确定 / 只开金标批、
+  导演重放 + 注入 + 参照自己那一手复现参照终局 + 非法答案 fail-closed、续播种子确定 /
+  重采样只换序 / 换种子改未来 + 分支复现、报告读数手算例子、标签两处不一致 fail-closed
+  与分支 error 计数、样本往返与 `--from` 重建。
+
 ## 2 · 版本与读数（待票 07 登记）
 
 正式版本行、`q-eval-v1` tag、金标一致 / canary 读数与用户审批由票 07 登记；下表是票 04 的
@@ -132,8 +173,33 @@
   train `3569d522…`、dev `ffcad903…`。权重模块文件 sha256 =
   `8e20aaf46b0e329280507f1f7a5f6c5009ebf4aea4cca8499ff695841f15e5d8`（= 报告
   `weights_source_sha256`）。
-- **未做 / 待票 05–07**：金标一致、canary、sealed 考卷 / 胜率护栏；feature manifest 进 git
-  与 HTML 报告由票 07 收口；Q 不进决策路径。
+- **未做 / 待票 06–07**：canary、sealed 考卷 / 胜率护栏；feature manifest 进 git 与 HTML
+  报告由票 07 收口；Q 不进决策路径。
+
+### 2.1 · 金标读数（票 05；`qeval-gold-1` 50 点 × 全候选 × R=16）
+
+`qeval-gold-1` 的 25 副参照对局共 5,119 个询问 → 按 **角色 × 询问类型** 分层抽 **50 个决定点**
+（19 个层全覆盖；144 个合法候选，其中 ≥2 候选的 31 个）→ 每候选 **R=16** 条分支 =
+**2,304 条分支**（失败 0；参照 commit `bf5f8e2`、heuristic sha `261d38f2…`、`q-eval-v1` 权重
+sha `8e20aaf4…`）。**成本**：参照对局 12.6 s + rollout 894.3 s（4 进程；388.1 ms / 分支；
+约 1.55 核·秒 / 分支），合计 926.5 s。
+
+| Q 读数（`q-eval-v1` draft） vs rollout 胜率 | 值 |
+|---|---|
+| top-1 一致（按定义，含 rollout 全并列的点） | 20 / 31 = 0.645 |
+| top-1 一致（只看 rollout 分得开的点） | 7 / 18 = 0.389 |
+| 候选对方向一致（Concordant） | 70 / 115 = 0.609（discordant 45、并列 284） |
+| 平均 \|Q − 胜率\|（按候选，n=144） | 0.2452 |
+| 平均 \|Q 差 − 胜率差\|（31 个有得选的点） | 0.1660 |
+| 分支级 log loss / Brier（描述量） | 0.6127 / 0.2082（恒先验 0.6798 / 0.2433；base rate 0.5816） |
+| 按角色：top-1 / 方向一致 / MAE | 地主 10/15 · 59/92（0.641）· 0.2460；农民 10/16 · 11/23（0.478）· 0.2440 |
+
+- 报告：`runs/ai-q-eval/qeval-gold-1.report.json` + `qeval-gold-1.md`；样本
+  `runs/ai-q-eval/qeval-gold-1.rollouts.jsonl.gz`（都在 `runs/`，gitignored、可重生成）。
+- 读法：**这是 pilot 读数，门槛尚未写死**（spec §2.6：金标一致的门槛在 pilot 后、开卷前
+  写死）。31 个有得选的点里 13 个所有候选胜率相同（局面已定）——「top-1 一致」按定义会把
+  它们算成一致，故单列「只看 rollout 分得开的点」那一行（7 / 18）。
+- **未改 Q**：金标只验证不拟合（spec §6）；若要据金标纠偏 ⇒ 新 `q-eval` 版本（门 1）。
 
 > 票 04 采集期发现的引擎 bug（`qeval-train-1` seed `1066137739158200645`，马良【自书】
 > 时点派发）已按票 10 修复（`1176e6a`）；该批已按修复后的参照 commit 重采并重拟合，

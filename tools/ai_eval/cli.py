@@ -375,6 +375,7 @@ def _gold_summary(result: dict[str, Any]) -> list[str]:
     counts = result["counts"]
     cost = result.get("cost") or {}
     top1 = agreement["top1"]
+    distinct = agreement["top1_distinct"]
     pair = agreement["pairwise"]
     decided = pair["concordant"] + pair["discordant"]
     mae = agreement["mae"]["mean"]
@@ -390,7 +391,9 @@ def _gold_summary(result: dict[str, Any]) -> list[str]:
         f"qgold batch={result['batch']['name']} sha256={str(result['batch']['sha256'])[:12]} "
         f"points={counts['points']} candidates={counts['candidates']} "
         f"branches={counts['branches']} errors={result['errors']} partial={result['partial']}",
-        f"agreement top1={top1['agree']}/{top1['total']} concordance={pair['concordant']}/{decided} "
+        f"agreement top1={top1['agree']}/{top1['total']} "
+        f"top1_distinct={distinct['agree']}/{distinct['total']} "
+        f"concordance={pair['concordant']}/{decided} "
         f"mae={('%.4f' % mae) if mae is not None else '—'}",
         cost_line,
     ]
