@@ -29,7 +29,6 @@ from typing import Any, Final, TypeAlias, cast
 
 from sgs.data import (
     CardTagType,
-    IDENTITY_LABELS,
     hero_by_id,
     hero_card_skill_id,
     hero_skill_id,
@@ -147,6 +146,7 @@ from .display import (
     hero_card_display,
     hero_in_tables,
     hidden_guohuo_payload,
+    identity_label,
     non_hero_skill_name,
     option_details,
     suit_labels,
@@ -1665,8 +1665,11 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
     # 才补进这份网页载荷——`project()` 的可见性、记录流与 `identity_deal` / `identity_reveal`
     # 的逐条亮身份一字不动（47 条金录像与回放因此零字节变化），局中仍然一个未知座位都不露。
     # 座位卡的身份徽标本来就按 `identity` 渲染，故这一条**前端零改动**；标签与既有那条同源
-    # （`sgs.data.IDENTITY_LABELS`），不另抄一份中文映射。
+    # （`display.identity_label`：身份局四值 + PvE 友 / 敌 + 斗地主变体的 民 / 主），不另抄
+    # 一份中文映射——**斗地主变体也要罩**（doudizhu 票 10 / spec §2.6）：这一支在 PvE 终局
+    # 同样生效，若只查 `IDENTITY_LABELS` 会把活牌桌的 主 / 民 在终局闪回 友 / 敌。
     if getattr(session.engine, "finished", False):
+        pve = _session_pve(session)
         for player_payload, engine_player in zip(
             payload["players"], state.players, strict=True
         ):
@@ -1674,10 +1677,8 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
             player_payload["identity"] = (
                 None if identity is None else getattr(identity, "value", identity)
             )
-            # 只写**身份局四值**的标签：PvE 的「友 / 敌」由 `decorate_snapshot` 走另一条
-            # （``pve.seats`` 的来源侧），这里盖上去会把它抹成 None（PvE 终局也在本函数的
-            # 生效范围内）。查不到就**不动**已有的标签。
-            label = None if identity is None else IDENTITY_LABELS.get(identity)
+            # 查不到（未知身份）就**不动**已有的标签（fail-soft：不把已有标签抹成 None）。
+            label = identity_label(identity, pve)
             if label is not None:
                 player_payload["identity_label"] = label
     # qunying 票 02：判定区里的**转化牌按产物显示**（每帧从 `state.virtual_judge` 现算，

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -202,10 +203,34 @@ def read_run_meta(runs_dir: Path, name: str) -> dict[str, Any]:
     return meta
 
 
+def _header_pve_variant(header: Any) -> str | None:
+    """回放页的显示变体 = header 的 ``rule_config.pve.variant``（老录像 / 身份局 ⇒ ``None``）。
+
+    doudizhu 票 10 / spec §2.6：回放页按它把身份标签的 友 / 敌 显示成 民 / 主（前端
+    `static/replay.js:replayIdentityLabel`）。读的是**记录流首行**（header）里的规则配置
+    ——与录像文件同一份事实，不按人数 / 座位表 / 武将猜模式；字段缺省或形状不对一律
+    fail-soft ``None``（旧录像与身份局因此一个字节都不变）。
+    """
+    if not isinstance(header, Mapping):
+        return None
+    config = header.get("rule_config")
+    if not isinstance(config, Mapping):
+        return None
+    pve = config.get("pve")
+    if not isinstance(pve, Mapping):
+        return None
+    variant = pve.get("variant")
+    return str(variant) if isinstance(variant, str) and variant else None
+
+
 def load_run(runs_dir: Path, name: str) -> dict[str, Any]:
     """读一局录像：侧车元数据 + 记录流的 JSON 形态（回放页消费）。
 
     坏文件一律报错（:class:`ValueError`），由 HTTP 层映射成 400——**不返回半局数据**。
+
+    ``pve_variant`` 是**回放载荷的派生**（header 的 ``rule_config.pve.variant``，票 10）：
+    回放页据它把斗地主局的 友 / 敌 显示成 民 / 主。录像文件与侧车一字不动，与下面的
+    ``decorate_records_designations`` / ``decorate_records_holds`` 同姿态。
     """
     meta = read_run_meta(runs_dir, name)
     journal_path = Path(runs_dir) / f"{name}.jsonl"
@@ -236,6 +261,9 @@ def load_run(runs_dir: Path, name: str) -> dict[str, Any]:
         "name": name,
         "meta": meta,
         "records": payloads,
+        # doudizhu 票 10 / spec §2.6：回放页的身份标签映射（斗地主 ⇒ 民 / 主）只认 header
+        # 的 `rule_config.pve.variant`；这是一格**回放载荷派生**，录像文件 / 侧车一字不动。
+        "pve_variant": _header_pve_variant(payloads[0]),
         "narrative": build_narrative(
             payloads,
             viewer=viewer,

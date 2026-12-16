@@ -1727,6 +1727,102 @@ def test_replay_page_keeps_using_the_base_step_without_flight_pacing() -> None:
 
 
 # ---------------------------------------------------------------------------
+# doudizhu 票 10：回放页的身份标签副本（主 / 民）——归属 + 不漂移
+#
+# 回放页没有服务端下发的 `identity_label` 可读（记录流里只有 `ally` / `enemy`），只能
+# 把斗地主的显示映射抄一份。判据两条：
+#
+# 1. **不漂移**：抄的那份 `DOUDIZHU_IDENTITY_LABELS` 必须与 `sgs_web.display` 的唯一
+#    映射逐字相等（与 `test_identity_ratio_display_copy_matches_the_engine_rosters`
+#    同一条纪律：前端没有构建步骤，副本漂了只能靠测试拦）；
+# 2. **归属**：副本只住 `replay.js` 一处；四身份共用的 `interaction.js:identityLabel`
+#    一个斗地主键都不加；变体从回放载荷的 `pve_variant` 进 `state.replay.variant`，
+#    座位行的身份标签经 `replayIdentityLabel` 渲染（行为归 `tests/test_doudizhu_web.py`
+#    的真脚本探针）。
+# ---------------------------------------------------------------------------
+
+_DOUDIZHU_LABELS_BLOCK = re.compile(r"const DOUDIZHU_IDENTITY_LABELS = \{(?P<body>[^}]*)\};")
+_DOUDIZHU_LABEL_ENTRY = re.compile(r"(?P<key>[A-Za-z_$][\w$]*):\s*\"(?P<label>[^\"]+)\"")
+
+
+def _replay_doudizhu_labels() -> dict[str, str]:
+    """解析 `replay.js` 的 `const DOUDIZHU_IDENTITY_LABELS = { … };`（去注释后的字面量）。"""
+    text = _strip_js_comments(_REPLAY_JS.read_text(encoding="utf-8"))
+    block = _DOUDIZHU_LABELS_BLOCK.search(text)
+    assert block is not None, "replay.js 里找不到 `const DOUDIZHU_IDENTITY_LABELS = { ... };`"
+    return {
+        match.group("key"): match.group("label")
+        for match in _DOUDIZHU_LABEL_ENTRY.finditer(block.group("body"))
+    }
+
+
+def test_the_doudizhu_identity_labels_copy_matches_the_display_table() -> None:
+    """`replay.js` 的 主 / 民 副本必须等于 `display.py` 的唯一映射（spec §2.6 / Q11）。
+
+    期望值先由 **spec 的 Q11 字面量**（农民 = 友 → 民、地主 = 敌 → 主）钉一次——两侧
+    一起写错也照样红；再与服务端 `sgs_web.display.DOUDIZHU_IDENTITY_LABELS` 比对。
+    """
+    if str(REPO_ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from sgs_web.display import DOUDIZHU_IDENTITY_LABELS
+
+    spec = {"ally": "民", "enemy": "主"}  # Q11：农民 = 友（显示 民）、地主 = 敌（显示 主）
+    expected = {identity.value: label for identity, label in DOUDIZHU_IDENTITY_LABELS.items()}
+    assert expected == spec, (
+        f"服务端映射表被改了？display.DOUDIZHU_IDENTITY_LABELS 实得 {expected}"
+    )
+    assert _replay_doudizhu_labels() == spec, (
+        "replay.js:DOUDIZHU_IDENTITY_LABELS 与 sgs_web.display.DOUDIZHU_IDENTITY_LABELS "
+        f"漂移：前端 {_replay_doudizhu_labels()} / 规范 {spec}"
+    )
+
+
+def test_the_doudizhu_identity_mapping_has_one_home_and_rides_the_replay_variant() -> None:
+    """归属：斗地主的主 / 民映射只住 `replay.js`；变体只从回放载荷的 `pve_variant` 来。
+
+    行为（斗地主显示 民 / 主、身份局四身份不动）归 `tests/test_doudizhu_web.py` 的真脚本
+    探针；这里只钉跨文件的静态契约。
+    """
+    replay_text = _strip_js_comments(_REPLAY_JS.read_text(encoding="utf-8"))
+    owners = [
+        path.name
+        for path in sorted(STATIC_DIR.glob("*.js"))
+        if "DOUDIZHU_IDENTITY_LABELS" in _strip_js_comments(path.read_text(encoding="utf-8"))
+    ]
+    assert owners == ["replay.js"], f"斗地主标签副本只住 replay.js 一处（被抄了？）：{owners}"
+    labels_sites = [
+        path.name
+        for path in sorted(STATIC_DIR.glob("*.js"))
+        if re.search(r'(?:ally|enemy)\s*:\s*"[民主]"', _strip_js_comments(path.read_text(encoding="utf-8")))
+    ]
+    assert labels_sites == ["replay.js"], (
+        f"`ally: \"民\"` / `enemy: \"主\"` 的字面量只许出现在 replay.js：{labels_sites}"
+    )
+
+    # 四身份共用的翻译点不动：`identityLabel` 仍是四值，斗地主映射不许混进去
+    # （活牌桌的四身份读服务端 `identity_label`，回放的四身份读这一份）。
+    interaction = _strip_js_comments((STATIC_DIR / "interaction.js").read_text(encoding="utf-8"))
+    identity_label_fn = _js_function(interaction, "identityLabel")
+    for needle in ('lord: "主公"', 'loyalist: "忠臣"', 'rebel: "反贼"', 'renegade: "内奸"'):
+        assert needle in identity_label_fn, f"身份局四身份的中文表被动了：{needle}"
+    assert "doudizhu" not in identity_label_fn and '"民"' not in identity_label_fn, (
+        "斗地主映射不许混进四身份共用的 identityLabel（回放另有 replayIdentityLabel）"
+    )
+
+    # 变体的读法：服务端回放载荷的 `pve_variant` → `state.replay.variant` → 座位行。
+    replay_py = (REPO_ROOT / "tools" / "sgs_web" / "replay.py").read_text(encoding="utf-8")
+    assert '"pve_variant"' in replay_py, "回放载荷要在 replay.py 一侧派生 pve_variant"
+    open_replay = _js_function(replay_text, "openReplay")
+    assert "variant: body.pve_variant" in open_replay, (
+        "回放页的变体只读服务端回放载荷的 pve_variant（不从头字段 or 人数去猜）"
+    )
+    seats = _js_function(replay_text, "renderReplaySeats")
+    assert "replayIdentityLabel(seatState.identity, replay.variant)" in seats, (
+        "座位行的身份标签必须走变体感知的 replayIdentityLabel（斗地主 民 / 主）"
+    )
+
+
+# ---------------------------------------------------------------------------
 # damage-fx-natures 票 07：3 / 4 档演出期间暂停前端记录回放
 #
 # 判据 = 在播表（`damage-fx.js:damagePlays`），暂停门 = 回放排程（`session.js` 的

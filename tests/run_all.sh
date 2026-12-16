@@ -155,8 +155,10 @@ tier_patterns() {
         'tests/data/test_deck_snapshot.py'
       ;;
     web)
+      # doudizhu 票 10：斗地主的主 / 民标签与回放（接入层载荷 + 真前端脚本探针）。
       printf '%s\n' \
         'tests/test_web.py' \
+        'tests/test_doudizhu_web.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
