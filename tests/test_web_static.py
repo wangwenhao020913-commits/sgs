@@ -17978,6 +17978,9 @@ def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
     assert "doudizhu-pick" in chooser or "DOUDIZHU_PICK_DIALOG" in chooser
     assert "取消" in chooser, "5 选 1 要有取消动作（回开局页，不建局）"
     assert "doudizhuChooserCard(" in chooser, "五格候选各造一张卡"
+    assert "landlord_seat" not in chooser and "地主座位" not in chooser, (
+        "评审修复 5：候选窗不提前泄露地主席位（身份开局才明置；spec §3.3 只列 5 个版本）"
+    )
 
     card = _js_function(lobby_js, "doudizhuChooserCard")
     for needle in ("heroVersionById(", "lobbyPortraitBox(", "lobbySkillSegments("):
@@ -18079,6 +18082,9 @@ const catalog = [
   { true_name: "丙", versions: [{ id: "c1", name: "丙将", kingdom: "wu", hp: 4, hp_max: 4, skills: [] }] },
   { true_name: "丁", versions: [{ id: "d1", name: "丁将", kingdom: "qun", hp: 4, hp_max: 4, skills: [] }] },
   { true_name: "戊", versions: [{ id: "e1", name: "戊将", kingdom: "shen", hp: 5, hp_max: 5, skills: [] }] },
+  // 两个 AI 位真名也在目录里：3 人的 `5+1+1` 客户端门要可用真名 ≥ 7（5 候选 + 2 AI）。
+  { true_name: "己", versions: [{ id: "f1", name: "己将", kingdom: "wei", hp: 4, hp_max: 4, skills: [] }] },
+  { true_name: "庚", versions: [{ id: "g1", name: "庚将", kingdom: "shu", hp: 4, hp_max: 4, skills: [] }] },
 ];
 const candidates = ["a1", "b1", "c1", "d1", "e1"];
 const draft = {
@@ -18149,6 +18155,8 @@ const run = async () => {
     actions: panelSpec ? (panelSpec.actions || []).map((a) => a.label) : [],
   };
   const body = panelSpec && panelSpec.body ? panelSpec.body[0] : null;
+  const pickHintNode = walk(body).find((node) => node.id === "doudizhu-pick-hint");
+  afterDraft.pickHint = pickHintNode ? textOf(pickHintNode) : "";
   const cards = walk(body).filter((node) => node.attrs && node.attrs["data-hero-id"]);
   const cardInfo = cards.map((node) => ({
     id: node.attrs["data-hero-id"],
@@ -18238,7 +18246,12 @@ def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() ->
     assert draft_payload["my_hero"] is None and draft_payload["banned_heroes"] == []
     assert draft_payload["deck_profile"] == "standard_ex_160"
     assert after_draft["panelDialog"] == "doudizhu-pick"
-    assert "5 选 1" in after_draft["panelHint"] or "地主座位 2" in after_draft["panelHint"]
+    assert after_draft["panelHint"] == "候选 5 名", (
+        "窗头只报候选数（评审修复 5）：5 选 1 不提前泄露地主席位"
+    )
+    assert "地主" not in str(after_draft["panelHint"]), "身份开局才明置，候选窗不剧透"
+    assert "5 选 1" in after_draft["pickHint"], "窗里的提示行照 3 选 1 的样子写明 5 选 1"
+    assert "地主" not in str(after_draft["pickHint"]), "提示行同样不泄露地主席位"
     assert after_draft["actions"] == ["取消"], "5 选 1 只有一个取消动作（点候选即提交）"
 
     cards = seen["cardInfo"]

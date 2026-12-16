@@ -3154,7 +3154,11 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
       个技能，而它从来没写在牌上）。
     - **装备技能** = 装备区里的实体牌（``equip.<牌名 id>``）+ ``virtual_equipment``
       的虚拟授予（不占牌守恒，如【八阵】）。顺序 = 武将技能 → 获得（☆）→ 实体装备 →
-      虚拟装备。
+      虚拟装备 → 附随技能 → 模式规则技能。
+    - **模式规则技能**（``GLOBAL`` 来源，doudizhu 票 09 / spec §1.3 «在地主的技能清单 /
+      详情里出现»）：``Player.global_skills`` 里的地主席技能（飞扬 / 跋扈）不挂任何武将牌、
+      也不在 ``granted_skills`` 里，前面几段都列不到——从解析层（含失效的实例）补列，
+      与 ``build_skills`` 所列同一批 ``GLOBAL`` 实例（名字走 ``_skill_display_name``）。
     - **只读展示**：不带 ``available`` / ``preactivated`` / ``ui.convert_sources``；
       那三样会读出当前询问与本人手牌，给到别的座位就是暗置信息。``ui.passive``
       是技能定义上的公开类别，详情用它标「被动技」。
@@ -3300,6 +3304,16 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
         }
         if owner_name and source_name:
             entry["source_label"] = f"来自{owner_name}的{source_name}"
+    # **模式规则技能**（`GLOBAL` 来源，doudizhu 票 09 / spec §1.3）：`Player.global_skills`
+    # 里的地主席技能不挂武将牌、也不在 `granted_skills` 里，前面几段都列不到——从解析层
+    # （含失效的实例）补列，与 `build_skills` 所列同一批 `GLOBAL` 实例。今天唯一的
+    # 生产者 = 地主的飞扬 / 跋扈；没有 global 授予的局这一段零动作。
+    for instance in with_suppressed_instances:
+        if instance.source.kind is not SkillSourceKind.GLOBAL:
+            continue
+        if instance.skill_id in seen:
+            continue
+        add(instance.definition, _skill_display_name(state, instance.skill_id))
     return out
 
 

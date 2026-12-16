@@ -467,26 +467,44 @@ function heroPick() {
   return heroVersions().find((version) => version.id === id) || null;
 }
 
-/** 开局的**客户端**拦截判据：可用真名（含手选的真名）< 座位数 ⇒ 返回可读原因。
+/** 开局的**客户端**拦截判据：真名池不够就返回可读原因；够 ⇒ null。
  *
- * 与引擎的判据同义：真名池 = 至少一版未被禁的真名；手选先占真名（即使它两版都被禁，
- * 玩家点名要的版本照发，那个真名也算一个座位）。目录没拉到时返回 null——客户端不瞎猜，
- * 服务端仍会 fail-closed。
+ * 两条规则（都只重算引擎已有的判据，不新增规则）：
+ * - **3 人 = 斗地主**（doudizhu 票 09 / spec §1.5 / Q18）：`5+1+1` 门——点将关：真名池 ≥ 7
+ *   （5 个候选 + 2 个 AI 将）；点将开：`|真名池 \ {被点真名}| ≥ 6`（被点真名占 1 个名额）。
+ *   点将**忽略禁将**（被点版本全禁也照发），故被点真名从池的集合里单独扣掉；不足时给
+ *   `数量不足（5+1+1）` 这句固定文案；
+ * - **其它人数**（身份局 / 无身份局）：真名池 = 至少一版未被禁的真名；手选先占真名
+ *   （即使它两版都被禁，玩家点名要的版本照发，那个真名也算一个座位）⇒ 可用真名 ≥ 座位数。
  *
- * 这是前端唯一重复引擎规则的地方，故阈值由 `tests/test_lobby_pool_contract.py` 逐边界
- * 比对真实的 `poolBlockReason` 与引擎 `deal_heroes` 的 fail-closed：改动本函数要让那条
- * 契约测试继续红绿一致，别只改这一边。
+ * 与引擎的判据同义（3 人 ↔ 候选拍 `doudizhu_draw` 的 `5+1+1` 门；其它人数 ↔
+ * `deal_heroes` 的真名池门）。目录没拉到时返回 null——客户端不瞎猜，服务端仍会 fail-closed。
+ * 这是前端唯一重复引擎规则的地方，阈值由 `tests/test_lobby_pool_contract.py` 逐边界比对：
+ * 改动本函数要让那条契约测试继续红绿一致，别只改这一边。
  */
 function poolBlockReason() {
   if (!state.heroCatalog.length) return null;
   const seats = Number(($("in-players") || {}).value) || 0;
   if (!seats) return null;
   const banned = new Set(currentBans());
+  // 真名池 = 至少一版未被禁的真名（禁将是版本粒度，两条规则都读这一份集合）。
   const usable = new Set();
   for (const group of state.heroCatalog) {
     if (group.versions.some((version) => !banned.has(version.id))) usable.add(group.true_name);
   }
   const picked = heroPick();
+  if (seats === DOUDIZHU_PLAYER_COUNT) {
+    // 点将开：被点真名占 7 个名额里的 1 个 ⇒ 扣除它之后要 ≥ 6；点将关：真名池 ≥ 7。
+    const others = new Set(usable);
+    if (picked) others.delete(picked.true_name);
+    const available = picked ? others.size : usable.size;
+    const needed = picked ? 6 : 7;
+    if (available >= needed) return null;
+    return `真名数量不足（5+1+1）：本局需要 5 个候选真名 + 2 个 AI 将`
+      + `${picked ? "（被点的真名另占 1 个名额）" : ""}，`
+      + `当前将池只有 ${available} 个可用真名`
+      + `（把某个真名的全部版本都禁掉会把它移出可用池；点将的真名另算）。`;
+  }
   if (picked) usable.add(picked.true_name);
   if (usable.size >= seats) return null;
   return `可用真名不足：当前将池只有 ${usable.size} 个可用真名，本局需要 ${seats} 个座位`
@@ -705,7 +723,8 @@ function openDoudizhuChooser(draft) {
     size: "M",
     title: "斗地主 · 5 选 1",
     dialog: DOUDIZHU_PICK_DIALOG,
-    hint: `候选 ${candidates.length} 名 · 地主座位 ${Number((draft || {}).landlord_seat) || 0}`,
+    // 窗头只报候选数：**不提前泄露身份**（谁是地主开局才明置；spec §3.3 只要求列 5 个版本）。
+    hint: `候选 ${candidates.length} 名`,
     body: [body],
     actions: [{ label: "取消", ghost: true, run: () => doudizhuCancelPick() }],
   });

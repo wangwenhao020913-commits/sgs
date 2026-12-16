@@ -57,7 +57,12 @@ from sgs.data import (  # noqa: E402
     validate_rule_config,
 )
 from sgs.engine import RandomSource, dump_journal, record_json  # noqa: E402
-from sgs_web.projection import visible_snapshot  # noqa: E402
+from sgs_web.descriptions import display_skill_description  # noqa: E402
+from sgs_web.projection import (  # noqa: E402
+    build_skills,
+    seat_skill_display,
+    visible_snapshot,
+)
 from sgs_web.replay import load_run, save_run  # noqa: E402
 from sgs_web.serve import GameRegistry, hero_catalog  # noqa: E402
 from sgs_web.session import Session  # noqa: E402
@@ -911,4 +916,152 @@ def test_the_draft_endpoint_answers_over_http_and_the_submit_creates_the_session
     assert view["player_count"] == 3
     assert view["heroes"][request["human_seat"]] == draft["candidates"][0]
     assert len(registry.sessions) == 1
+
+
+# ---------------------------------------------------------------------------
+# 6) 评审修复（票 09）：JS 安全种子 / 点将可改选 / 地主的模式技能进技能清单与详情
+#
+# 缝同第 5 节：候选拍 / 提交拍的公开面、会话的 `rule_config` / header / 记录流，以及
+# 接入层的技能载荷（`build_skills` = 按钮区清单；`seat_skill_display` = 详情清单，
+# `visible_snapshot` 的 `players[].skills` 就是它）。全部走真实生产路径。
+# ---------------------------------------------------------------------------
+
+
+def test_a_generated_seed_survives_the_js_number_round_trip() -> None:
+    """候选拍现生成的种子 < 2**53（评审修复 1 / spec §3.4）：浏览器数字往返不取整。
+
+    `doudizhu_draft` 留空种子时用 `new_seed()` 的熵，但回包要经 `JSON.parse` →
+    提交拍 `JSON.stringify` 走一遭——JS 的数字是 IEEE-754 双精度，`2**53` 及以上的整数
+    会被取整，两拍就不是同一粒种子（候选重抽对不上 ⇒ `chosen_hero ∉ 候选`）。故生成时
+    掩到 53 位；`int(float(seed))` 就是 JS 数字往返的语义。
+    """
+    registry = _registry()
+    request = _draft_body()
+    request.pop("seed")
+    draft = registry.doudizhu_draft(request)
+    seed = draft["seed"]
+
+    assert isinstance(seed, int) and not isinstance(seed, bool)
+    assert 0 <= seed < 2**53, f"服务端现生成的种子要落在 JS 安全整数区间：{seed}"
+    js_seed = int(float(seed))
+    assert js_seed == seed, "JS 数字往返（JSON.parse / JSON.stringify）不得取整这粒种子"
+    assert json.loads(json.dumps(seed)) == seed
+
+    again = registry.doudizhu_draft({**request, "seed": js_seed})
+    assert again["candidates"] == draft["candidates"], "JS 往返后的种子仍抽同一份候选"
+    assert again["landlord_seat"] == draft["landlord_seat"]
+    assert again["ai_heroes"] == draft["ai_heroes"]
+
+    session = registry.create(
+        _submit_body({**request, "seed": js_seed}, draft, draft["candidates"][0])
+    )
+    assert session.seed == seed, "提交拍拿到的就是候选拍那粒种子"
+
+
+def test_a_caller_supplied_seed_still_takes_the_full_64_bit_range() -> None:
+    """调用方给的种子仍按 `[0, 2**64)` 的完整值域收（评审修复 1 的另一半）。
+
+    只有**现生成**的种子被掩到 53 位；用户手填的 64 位种子照旧原样用（两拍都带同一粒），
+    `2**64` 越界仍然 400。
+    """
+    registry = _registry()
+    seed = (1 << 64) - 1
+    request = _draft_body(seed=seed)
+    draft = registry.doudizhu_draft(request)
+    assert draft["seed"] == seed, "调用方给的种子不得被掩 / 改写"
+
+    session = registry.create(_submit_body(request, draft, draft["candidates"][-1]))
+    assert session.seed == seed
+    assert session.rule_config.pve.variant == "doudizhu"
+
+    with pytest.raises(ValueError) as too_big:
+        registry.doudizhu_draft(_draft_body(seed=1 << 64))
+    assert "2**64" in str(too_big.value)
+
+
+def test_a_point_pick_can_be_swapped_for_another_candidate_at_submit() -> None:
+    """点将开 = 第 1 候选固定为被点版本，但玩家仍 5 选 1、**可改选**（spec §1.5 / Q12）。
+
+    这是「点将首位可改选」的后半：候选拍回包里第 1 位是被点版本（`jie_guanyu`），提交拍
+    选第 3 位 ⇒ 玩家席 / header 的 3 将带的是改选后的那一个；被点但没选的版本不落进这一局。
+    """
+    registry = _registry()
+    request = _draft_body(my_hero="jie_guanyu")
+    draft = registry.doudizhu_draft(request)
+    assert draft["candidates"][0] == "jie_guanyu", "被点版本固定为第 1 个候选"
+
+    chosen = draft["candidates"][2]
+    assert chosen != "jie_guanyu", "夹具失效：第 3 个候选不能还是被点的那一版"
+    session = registry.create(_submit_body(request, draft, chosen))
+    human_seat = request["human_seat"]
+
+    assert session.hero_assignments[human_seat] == chosen, "玩家席 = 改选后的那一个版本"
+    assert "jie_guanyu" not in session.hero_assignments, "被点但改选的版本不落进这一局"
+    header = json.loads(record_json(session.records()[0]))
+    seats = header["rule_config"]["pve"]["seats"]
+    assert [seat["hero"] for seat in seats] == list(session.hero_assignments)
+    assert seats[human_seat]["hero"] == chosen, "header 的玩家席也带改选后的那一版"
+
+
+def test_the_landlord_sees_the_two_mode_skills_in_his_skill_list_and_detail() -> None:
+    """§1.3「在地主的技能清单 / 详情里出现」：地主两条模式技能在两个清单里都在，农民没有。
+
+    走生产路径：提交拍建局 →
+
+    - 技能清单（按钮区）= `build_skills(session, seat)`；
+    - 详情清单 = `seat_skill_display(session, seat)`（也就是 `visible_snapshot` 下发的
+      `players[].skills`——详情模态读的就是这一格）。
+
+    地主席两条都在（`mode.doudizhu.feiyang` / `mode.doudizhu.bahu`），短名走
+    `descriptions.json:skill_names` 的 飞扬 / 跋扈，描述是 `display_skill_description`
+    的全文（不是短名、不是占位）；两个农民一个都没有（地主专属，不挂武将牌）。
+    """
+    seed = _seed_with_landlord(2)
+    registry = _registry()
+    request = _draft_body(seed=seed, human_seat=0)
+    draft = registry.doudizhu_draft(request)
+    landlord = draft["landlord_seat"]
+    assert landlord == 2
+    session = registry.create(_submit_body(request, draft, draft["candidates"][0]))
+
+    snapshot = visible_snapshot(session)
+    detail_by_seat = [player["skills"] for player in snapshot["players"]]
+    expected = {
+        "mode.doudizhu.feiyang": "飞扬",
+        "mode.doudizhu.bahu": "跋扈",
+    }
+    free_text = {
+        "mode.doudizhu.feiyang": "判定阶段开始时",
+        "mode.doudizhu.bahu": "准备阶段开始时",
+    }
+    for seat in range(3):
+        lists = (
+            ("技能清单", build_skills(session, seat)),
+            ("详情清单", seat_skill_display(session, seat)),
+            ("快照详情", detail_by_seat[seat]),
+        )
+        for label, entries in lists:
+            found = {entry["skill_id"]: entry for entry in entries}
+            if seat != landlord:
+                assert set(found).isdisjoint(expected), (
+                    f"农民座位 {seat} 的{label}不该有地主的模式技能：{sorted(found)}"
+                )
+                continue
+            for skill_id, short_name in expected.items():
+                assert skill_id in found, (
+                    f"地主座位 {seat} 的{label}缺模式技能 {skill_id}：{sorted(found)}"
+                )
+                entry = found[skill_id]
+                assert entry["name"] == short_name, f"{skill_id} 的显示短名要是「{short_name}」"
+                assert entry["description"] == display_skill_description(skill_id), (
+                    f"{skill_id} 的描述要是服务端那一条全文（与 /api/heroes 同源）"
+                )
+                assert free_text[skill_id] in entry["description"], (
+                    f"{skill_id} 的描述全文里要读得到规则要点：{entry['description']!r}"
+                )
+            # 载体是 MODE（不挂武将牌）；飞扬非锁定 / 跋扈锁定，与技能定义一致。
+            assert found["mode.doudizhu.feiyang"]["carrier"] == "MODE"
+            assert found["mode.doudizhu.bahu"]["carrier"] == "MODE"
+            assert found["mode.doudizhu.feiyang"]["locked"] is False
+            assert found["mode.doudizhu.bahu"]["locked"] is True
 
