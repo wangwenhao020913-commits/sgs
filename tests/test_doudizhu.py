@@ -12,6 +12,10 @@
    ``winners`` 列全侧座位（含已阵亡者，座位升序）。
 
 ``MODE_SITES[Mode.PVE]`` 的四格理由也在文末钉住（键仍是 ``Mode.PVE``，不新增 ``Mode`` 行）。
+
+AI 适配回归（doudizhu 票 11 / spec §4 / `docs/agents/ai-adaptation.md` §2）在文末第 9 段：
+≥32 局斗地主专属种子批的四判据（跑完 / 终局与 ``solve_doudizhu_outcome`` 一致 / 零非法应答 /
+可回放）+ `_HOSTILITY` **相对观察者**的关系用例（AI 农民不打另一农民、打地主；AI 地主打农民）。
 """
 
 from __future__ import annotations
@@ -20,6 +24,15 @@ import json
 
 import pytest
 
+from sgs.agents import (
+    HeuristicPlayer,
+    TapePlayer,
+    heuristic as heuristic_scoring,
+    is_designation_use,
+    is_structural_answer,
+    is_structured_activation,
+    tape_from_journal,
+)
 from sgs.data import (
     MODE_SITE_SLOTS,
     MODE_SITES,
@@ -27,10 +40,12 @@ from sgs.data import (
     Identity,
     Mode,
     PveConfig,
+    PveSeat,
     PveVictory,
     PveVictoryKind,
     RuleConfig,
     SkillGrant,
+    hero_by_id,
     load_content_pack,
     validate_rule_config,
 )
@@ -42,13 +57,16 @@ from sgs.effects import (
     activation_tier_of,
     apply_modifiers,
     check_count,
+    legal_actions_for,
     priority_class_of,
 )
 from sgs.engine import (
     Engine,
     Header,
     Victory,
+    ai_stream,
     dump_journal,
+    read_journal,
     record_json,
     solve_doudizhu_outcome,
     solve_pve_outcome,
@@ -66,11 +84,14 @@ from sgs.state import (
     MoveReason,
     Pass,
     Phase,
+    PlayPhaseQuery,
     QueryKind,
     SelectCards,
     SelectOption,
+    UseCard,
     Zone,
     ZoneRef,
+    project,
 )
 from sgs.timing import Timing
 
@@ -1431,3 +1452,412 @@ def test_bahu_keeps_the_crossbow_unlimited():
         is None
     ), "连弩 + 跋扈 ⇒ 仍是无限"
     assert check_count(state, 2, slash) is False
+
+
+# ---------------------------------------------------------------------------
+# 9) AI 适配与种子回归（spec §4 / docs/agents/ai-adaptation.md §2；验收 A11）
+#
+# 四判据（与 `tests/test_all_ai_games.py` 的 108 基准组同一根尺）：
+# ① 跑完（必达 game_end、不以平局收场）；
+# ② 终局与 `solve_doudizhu_outcome` 一致（用终局存活集合重算，逐字段比对）；
+# ③ 零非法应答（每次应答都在候选集合 / 清单 / 附带指定池里）；
+# ④ 可回放（journal → `read_journal` → 磁带 → header 重建同一条记录流）。
+#
+# 两 AI 席用启发式（`ai:<seat>` 子流）；人类席（座位 0）用一个**确定性**驱动
+# （`PassPlayer`：出牌阶段直接结束、其余取最小合法应答），故整批不依赖人类输入。
+# 地主席位由种子派生（`seed % 3`）⇒ 三张座位各坐一次地主、AI 农民 / AI 地主两边都覆盖。
+# ---------------------------------------------------------------------------
+
+AI_PACK = load_content_pack()
+"""斗地主批测用**默认牌堆**（票 01 起 = ``standard_ex_160``）。"""
+
+DOUDIZHU_SEEDS: tuple[int, ...] = tuple(range(9100, 9132))
+"""斗地主专属种子批：**9100..9131，32 局**。
+
+这条带只服斗地主变体的**机械判据**（四判据 + 关系用例），不判 verdict、不打胜率
+（同 `docs/agents/ai-versions.md` §3 的 PvE 批测带口径）。它避开已登记的带
+（趋势带 / 实机带 / PvE 9000..9031 / PvE 基准 6101..6106），由下面的
+:func:`test_the_doudizhu_seed_batch_is_thirty_two_seeds_that_miss_the_registered_bands` 钉住。
+"""
+
+DOUDIZHU_PLAYERS = 3
+HUMAN_SEAT = 0
+"""人类席（本批的确定性驱动）：另外两席 = AI 席（启发式）。"""
+
+DOUDIZHU_HEROES: tuple[str, ...] = ("liubei", "caocao", "sunquan")
+"""逐座位武将（固定三将，与种子无关）：种子只翻地主席位与牌堆。"""
+
+
+def _doudizhu_seed_config(seed: int) -> RuleConfig:
+    """每颗种子一份**完整**斗地主配置（spec §2.2）：地主席位 = ``seed % 3``。
+
+    - ``first_seat`` = 地主座位（先手）；
+    - 地主席 ``hp_max_bonus=1``、``hp`` = 武将体力 + 1（有效上限与初始体力各 +1）；
+    - 地主两条技能走 ``kind="global"``（``Player.global_skills``，不占技能预算）；
+    - ``principal`` = 最低座号的农民（占位；斗地主求解器不读它）。
+    """
+    landlord = seed % 3
+    identities = tuple(ENEMY if seat == landlord else ALLY for seat in range(3))
+    seats = tuple(
+        _doudizhu_seat(seat, hero_id, landlord)
+        for seat, hero_id in enumerate(DOUDIZHU_HEROES)
+    )
+    grants = tuple(
+        SkillGrant(seat=landlord, kind="global", id=skill_id)
+        for skill_id in (FEIYANG, BAHU)
+    )
+    return RuleConfig(
+        player_count=DOUDIZHU_PLAYERS,
+        mode=Mode.PVE,
+        first_seat=landlord,
+        pve=PveConfig(
+            variant="doudizhu",
+            identities=identities,
+            principal=min(seat for seat, side in enumerate(identities) if side is ALLY),
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+            seats=seats,
+            grants=grants,
+        ),
+    )
+
+
+def _doudizhu_seat(seat: int, hero_id: str, landlord: int) -> PveSeat:
+    """一座的 ``PveSeat``：地主座位体力与体力上限各 +1（有效上限走 ``hp_max_bonus``）。"""
+    hero = hero_by_id(hero_id, pack_id=AI_PACK.pack_id)
+    assert hero is not None, f"批测武将 {hero_id!r} 不在武将表里"
+    base = hero.hp_max if hero.hp is None else hero.hp
+    bonus = 1 if seat == landlord else 0
+    return PveSeat(hero=hero_id, hp=base + bonus, hp_max=hero.hp_max, hp_max_bonus=bonus)
+
+
+class _DoudizhuAnswerScan:
+    """判据③的扫描器：每次应答要么在候选集合内、要么是按清单 / 附带池填的复合动作。
+
+    与 ``test_all_ai_games._IllegalAnswerScan`` 同一口径（`spec.md` §3 的"候选 = 接受"
+    唯一让开处）；`is_structural_answer` 与引擎 ``submit`` 那道闸同一形状谓词。
+    """
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.answers = 0
+        self.illegal = 0
+
+    def respond(self, query):
+        action = self._inner.respond(query)
+        self.answers += 1
+        if (
+            action not in query.legal_actions
+            and not is_structured_activation(query, action)
+            and not is_designation_use(query, action)
+            and not is_structural_answer(query, action)
+        ):
+            self.illegal += 1
+        return action
+
+
+def _doudizhu_participants(seed: int) -> list[_DoudizhuAnswerScan]:
+    """两 AI 席 = 启发式（``ai:<seat>`` 子流），人类席 = 确定性 `PassPlayer`。"""
+    return [
+        _DoudizhuAnswerScan(
+            PassPlayer() if seat == HUMAN_SEAT else HeuristicPlayer(ai_stream(seed, seat))
+        )
+        for seat in range(DOUDIZHU_PLAYERS)
+    ]
+
+
+def _assert_doudizhu_outcome_matches_solver(engine: Engine) -> None:
+    """判据②：宣布的终局 = 用终局存活集合重算 ``solve_doudizhu_outcome`` 的答案。"""
+    config = engine.state.rule_config.pve
+    assert config is not None and config.variant == "doudizhu"
+    alive = frozenset(player.seat for player in engine.state.players if player.alive)
+    expected = solve_doudizhu_outcome(config=config, alive=alive)
+    outcome = engine.pending_outcome
+    assert engine.finished and outcome is not None, "局必须真的收掉"
+    assert expected is not None, "终局存活集合重算不出胜负 ⇒ 引擎提前/错时收兵"
+    assert (outcome.side, outcome.winners, outcome.reason) == (
+        expected.side,
+        expected.winners,
+        expected.reason,
+    ), "宣布的终局与斗地主纯求解器不一致"
+    tail = engine.records[-1]
+    assert tail.kind == "game_end", f"终局记录必须是流里最后一条，实得 {tail.kind}"
+    assert (tail.side, tuple(tail.winners), tail.reason) == (
+        expected.side,
+        expected.winners,
+        expected.reason,
+    )
+
+
+def test_the_doudizhu_seed_batch_is_thirty_two_seeds_that_miss_the_registered_bands() -> None:
+    """种子批本身是验收内容：32 颗、互异、避开已登记的带、三张地主席位都坐到。"""
+    assert DOUDIZHU_SEEDS == tuple(range(9100, 9132))
+    assert len(set(DOUDIZHU_SEEDS)) == 32
+    registered = {
+        "趋势带 104..231": range(104, 232),
+        "趋势带 1000..1511": range(1000, 1512),
+        "趋势带 2000..2319": range(2000, 2320),
+        "趋势带 3000..3211": range(3000, 3212),
+        "趋势带 4000..4127": range(4000, 4128),
+        "趋势带 5000..5127": range(5000, 5128),
+        "实机带 7001..7099": range(7001, 7100),
+        "PvE 批测带 9000..9031": range(9000, 9032),
+        "PvE 基准种子 6101..6106": range(6101, 6107),
+    }
+    for label, band in registered.items():
+        assert set(DOUDIZHU_SEEDS).isdisjoint(band), f"斗地主批测带与{label}重叠"
+    assert {seed % 3 for seed in DOUDIZHU_SEEDS} == {0, 1, 2}, "三张地主席位都要坐到"
+
+
+def test_the_doudizhu_batch_configs_carry_the_spec_shape() -> None:
+    """整批配置都是 spec §2.2 的形状：variant / 先手 / 座位表 / 地主 +1 / 两条 GLOBAL 授予。"""
+    for seed in DOUDIZHU_SEEDS:
+        rule = _doudizhu_seed_config(seed)
+        pve = rule.pve
+        landlord = seed % 3
+
+        assert pve is not None and pve.variant == "doudizhu"
+        assert (rule.mode, rule.player_count) == (Mode.PVE, DOUDIZHU_PLAYERS)
+        assert rule.first_seat == landlord, "地主先手"
+        assert pve.identities == tuple(
+            ENEMY if seat == landlord else ALLY for seat in range(3)
+        ), "1 名地主（敌）+ 2 名农民（友）"
+        assert pve.principal == min(
+            seat for seat, side in enumerate(pve.identities) if side is ALLY
+        ), "principal = 最低座号的农民（占位）"
+        assert pve.victory.kind is PveVictoryKind.ROUT
+        assert len(pve.seats) == DOUDIZHU_PLAYERS
+
+        for seat, spec in enumerate(pve.seats):
+            hero = hero_by_id(DOUDIZHU_HEROES[seat], pack_id=AI_PACK.pack_id)
+            assert hero is not None
+            base = hero.hp_max if hero.hp is None else hero.hp
+            expected_bonus = 1 if seat == landlord else 0
+            assert spec.hero == DOUDIZHU_HEROES[seat]
+            assert spec.hp_max == hero.hp_max
+            assert spec.hp_max_bonus == expected_bonus, "只有地主席体力上限 +1"
+            assert spec.hp == base + expected_bonus, "地主席初始体力同样 +1"
+
+        assert pve.grants == tuple(
+            SkillGrant(seat=landlord, kind="global", id=skill_id)
+            for skill_id in (FEIYANG, BAHU)
+        ), "地主的飞扬 / 跋扈走 kind=global（写 Player.global_skills、不占技能预算）"
+
+
+@pytest.mark.parametrize("seed", DOUDIZHU_SEEDS)
+def test_the_doudizhu_heuristic_batch_finishes_consistently_and_replays(
+    seed: int, tmp_path
+) -> None:
+    """四判据逐种子复核（spec §4 / `docs/agents/ai-adaptation.md` §2 / 验收 A11）。"""
+    rule = _doudizhu_seed_config(seed)
+    engine = Engine.new_game(seed=seed, rule_config=rule, pack=AI_PACK)
+    scans = _doudizhu_participants(seed)
+
+    engine.run(scans)
+
+    # ① 跑完：必达 game_end、不以平局收场
+    assert engine.finished, f"seed={seed} 没跑到终局"
+    tail = engine.records[-1]
+    assert tail.kind == "game_end", f"seed={seed} 最后一条记录不是 game_end"
+    assert tail.result == "winner", f"seed={seed} 以 {tail.result} 收场（斗地主无平局）"
+    # ② 终局与 solve_doudizhu_outcome 一致
+    _assert_doudizhu_outcome_matches_solver(engine)
+    # ③ 零非法应答
+    assert all(scan.illegal == 0 for scan in scans), (
+        f"seed={seed} 出现了候选集合之外的应答（逐座位次数："
+        f"{[scan.illegal for scan in scans]}）"
+    )
+    assert sum(scan.answers for scan in scans) > 0, (
+        f"seed={seed} 整局没有任何应答（断言不空转）"
+    )
+    # ④ 可回放：journal → 唯一反序列化器 → 磁带 → header 重建同一条记录流
+    path = tmp_path / f"doudizhu-{seed}.jsonl"
+    path.write_text(engine.journal(), encoding="utf-8", newline="")
+    records = read_journal(path)
+    header = records[0]
+    replayed_seed, tape = tape_from_journal(records)
+    assert replayed_seed == seed and tape, f"seed={seed} 的磁带必须带上种子与行动序列"
+    assert header.kind == "header"
+    assert header.rule_config == rule, (
+        "header 必须自证同一份斗地主配置（variant / seats / grants）"
+    )
+    replay = Engine.new_game(
+        seed=replayed_seed,
+        rule_config=header.rule_config,
+        pack=load_content_pack(header.pack_id, deck_profile=header.deck_profile),
+    )
+    replay.run([TapePlayer(tape)] * DOUDIZHU_PLAYERS)
+
+    assert replay.journal() == engine.journal(), (
+        f"seed={seed} 重放的记录流必须逐字节相等"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 关系用例（spec §4 / 验收 A11）：`_HOSTILITY` 是**相对观察者**的
+#
+# 身份值沿用友 / 敌（农民 = ally、地主 = enemy）：同一格在农民眼里是"友"、在地主眼里是
+# "敌"——表按观察者分行（`table[mine][theirs]`）。两条真询问用例把两个方向都钉住：
+# 农民不打另一名农民、打地主；地主两名农民都打。
+# ---------------------------------------------------------------------------
+
+
+def test_the_hostility_table_keeps_the_two_pve_sides_observer_relative() -> None:
+    """``_HOSTILITY`` 的两行两列：农民看农民 = 友 / 看地主 = 敌；地主看农民 = 敌。
+
+    表是"谁恨谁"的唯一真源（`docs/agents/ai-adaptation.md` §3.2）；斗地主不新增身份值，
+    农民 = ``ally`` / 地主 = ``enemy``，故这四格对了整张关系面就对了。
+    """
+    table = heuristic_scoring._HOSTILITY
+
+    assert table[ALLY.value][ALLY.value] == heuristic_scoring._ALLY, "农民 → 农民 = 友"
+    assert table[ALLY.value][ENEMY.value] == heuristic_scoring._ENEMY, "农民 → 地主 = 敌"
+    assert table[ENEMY.value][ALLY.value] == heuristic_scoring._ENEMY, "地主 → 农民 = 敌"
+    assert table[ENEMY.value][ENEMY.value] == heuristic_scoring._ALLY, "地主 → 地主 = 友"
+
+
+def _doudizhu_relation_rule(identities: tuple[Identity, ...]) -> RuleConfig:
+    """关系用例的变体配置（无 seats / grants：关系只看身份，不看技能与加成）。"""
+    return RuleConfig(
+        player_count=3,
+        mode=Mode.PVE,
+        first_seat=next(seat for seat, side in enumerate(identities) if side is ENEMY),
+        pve=PveConfig(
+            variant="doudizhu",
+            identities=identities,
+            principal=min(seat for seat, side in enumerate(identities) if side is ALLY),
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+        ),
+    )
+
+
+def _doudizhu_relation_query(*, landlord: int, observer: int) -> PlayPhaseQuery:
+    """三座斗地主局面 + 观察者的出牌阶段询问：观察者手里只有一张【杀】。
+
+    三个座位都是 4 体力 / 0 手牌（观察者除外）⇒ 两张目标候选只差 `_score_attack` 的
+    「敌我关系」那一个分项（同一张牌、相同几何：没有防具 / 手牌 / 体力差）。
+    """
+    identities = tuple(ENEMY if seat == landlord else ALLY for seat in range(3))
+    slash = cards_of_type(AI_PACK, "slash")[0]
+    state = build_state(
+        pack=AI_PACK,
+        rule_config=_doudizhu_relation_rule(identities),
+        seats=[
+            SeatSpec(identity=side, hand=(slash,) if seat == observer else ())
+            for seat, side in enumerate(identities)
+        ],
+        deck=deck_excluding(AI_PACK, slash),
+        turn_seat=observer,
+    )
+    for player in state.players:
+        player.identity_visible = True
+    actions = legal_actions_for(state, observer, QueryKind.PLAY_PHASE, answers_seq=1)
+    return PlayPhaseQuery(
+        seq=1,
+        actor=observer,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=actions,
+        view=project(state, observer),
+    )
+
+
+@pytest.mark.parametrize(("landlord", "observer"), [(2, 0), (0, 1), (1, 2)])
+def test_the_doudizhu_ai_peasant_does_not_attack_the_other_peasant_and_attacks_the_landlord(
+    landlord: int, observer: int
+) -> None:
+    """AI 农民的关系用例（真询问、真候选）：友 = 另一名农民、敌 = 地主。
+
+    - 关系：``_identity_relation`` 对另一农民读出 ``(0, 1)``、对地主读出 ``(1, 0)``；
+    - 分值：同一张【杀】的两个单目标候选只差「敌我关系」一项 ⇒ 敌目标严格高
+      ``2 × _RELATION_FOCUS``，友目标低于过牌（< 0）；
+    - 决策：``HeuristicPlayer.respond`` 选中的那张【杀】必须打在**地主**身上。
+    """
+    query = _doudizhu_relation_query(landlord=landlord, observer=observer)
+    view = query.view
+    other_peasant = next(seat for seat in range(3) if seat not in (landlord, observer))
+
+    assert view.players[observer].identity is ALLY, "前提：观察者是农民（友）"
+    assert heuristic_scoring._identity_relation(view, other_peasant) == (0.0, 1.0), (
+        "农民 → 另一名农民 = 友"
+    )
+    assert heuristic_scoring._identity_relation(view, landlord) == (1.0, 0.0), (
+        "农民 → 地主 = 敌"
+    )
+
+    slashes = [
+        candidate
+        for candidate in query.legal_actions
+        if isinstance(candidate, UseCard) and candidate.card.type == "slash"
+    ]
+    ally_target = next((a for a in slashes if a.targets == (other_peasant,)), None)
+    enemy_target = next((a for a in slashes if a.targets == (landlord,)), None)
+    assert ally_target is not None and enemy_target is not None, (
+        f"前提不成立：另一农民（{other_peasant}）与地主（{landlord}）都要是合法目标"
+        f"（候选 {[a.targets for a in slashes]}）"
+    )
+
+    ally_score = heuristic_scoring._score_attack(ally_target, view)
+    enemy_score = heuristic_scoring._score_attack(enemy_target, view)
+    assert enemy_score - ally_score == pytest.approx(
+        2 * heuristic_scoring._RELATION_FOCUS
+    ), f"两张候选只该差关系项这一项（友 {ally_score} vs 敌 {enemy_score}）"
+    assert ally_score < 0.0, (
+        f"打另一名农民的【杀】必须低于过牌（实得 {ally_score}）"
+    )
+
+    action = HeuristicPlayer(ai_stream(20261119, observer)).respond(query)
+    assert isinstance(action, UseCard) and action.targets == (landlord,), (
+        f"AI 农民该打地主（座位 {landlord}，实得 {action!r}）"
+    )
+
+
+@pytest.mark.parametrize("observer", [0, 1, 2])
+def test_the_doudizhu_ai_landlord_attacks_both_peasants(observer: int) -> None:
+    """AI 地主的关系用例：两名农民都是**敌**（``_identity_relation`` 均为 ``(1, 0)``）。
+
+    - 两名农民各有一张合法【杀】目标候选，且只差目标座位这一项（同几何）⇒ 分值相等且为正；
+    - 真应答必须是打其中一名农民的【杀】——不是过牌，也不是打"自己人"。
+    """
+    query = _doudizhu_relation_query(landlord=observer, observer=observer)
+    view = query.view
+    peasants = [seat for seat in range(3) if seat != observer]
+
+    assert view.players[observer].identity is ENEMY, "前提：观察者是地主（敌）"
+    assert [
+        heuristic_scoring._identity_relation(view, seat) for seat in peasants
+    ] == [(1.0, 0.0), (1.0, 0.0)], (
+        "地主看两名农民都是敌（观察者相对：同一格在农民眼里是友）"
+    )
+
+    slashes = [
+        candidate
+        for candidate in query.legal_actions
+        if isinstance(candidate, UseCard) and candidate.card.type == "slash"
+    ]
+    candidates = {
+        seat: next((a for a in slashes if a.targets == (seat,)), None)
+        for seat in peasants
+    }
+    assert all(action is not None for action in candidates.values()), (
+        f"前提不成立：两名农民（{peasants}）都要是合法目标"
+        f"（候选 {[a.targets for a in slashes]}）"
+    )
+
+    scores = {
+        seat: heuristic_scoring._score_attack(action, view)
+        for seat, action in candidates.items()
+    }
+    assert all(score > 0.0 for score in scores.values()), (
+        f"打农民的【杀】必须**高于过牌**（实得 {scores}）"
+    )
+    assert len(set(scores.values())) == 1, (
+        f"两名农民同几何 ⇒ 分值相等（实得 {scores}）"
+    )
+
+    action = HeuristicPlayer(ai_stream(20261119, observer)).respond(query)
+    assert isinstance(action, UseCard) and action.card.type == "slash", (
+        f"AI 地主该出【杀】，实得 {action!r}"
+    )
+    assert action.targets and action.targets[0] in peasants, (
+        f"AI 地主该打两名农民之一（座位 {peasants}，实得 {action.targets!r}）"
+    )
