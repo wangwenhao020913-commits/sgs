@@ -10,7 +10,8 @@
   （``kind`` / 目标座位 / 技能归属）与当前候选 ``action``，外加静态规则表；**不 import
   ``sgs.engine``**、不读 ``GameState``、不读隐藏手牌 / 牌堆顺序 / 上帝视角。
 - **特征**：B / A / C 三族**只从** :func:`sgs.agents.features.frame` 取（同一次提取、
-  不另算第二份）；局面项（``s|``）、上下文（``q|`` / ``k|``）、选项身份（``o|option|``）、
+  不另算第二份）；局面项（``s|``）由 :func:`q_state_features` 单点提取（Q / V 读数同源）、
+  上下文（``q|`` / ``k|``）、选项身份（``o|option|``）、
   身份交叉（``x|``）按票 01 签收的 manifest v1 键语法派生。
 - **权重**：本票不拟合。默认 :data:`ANCHOR_MODEL` 的权重 = manifest v1 的**锚**
   （B 恒 1.0；C 用 ``weights.C_ANCHORS``；A 用 ``weights.anchor``；状态项 = position.py
@@ -62,6 +63,7 @@ __all__ = [
     "QModel",
     "q_anchor",
     "q_features",
+    "q_state_features",
     "q_value",
 ]
 
@@ -214,7 +216,7 @@ def q_features(query: Query, action: Action) -> dict[str, float]:
     """
     frame = features.frame(query, action)
     out: dict[str, float] = {}
-    _merge(out, _state_features(query.view))
+    _merge(out, q_state_features(query.view))
     _merge(out, _context_features(query))
     _merge(out, _action_features(action))
     _merge(out, _option_features(action))
@@ -230,6 +232,16 @@ def _merge(target: dict[str, float], source: Mapping[str, float]) -> None:
     """同名累加（浮点加法的次序由调用方固定；这里只维护一张映射）。"""
     for key, value in source.items():
         target[key] = target.get(key, 0.0) + float(value)
+
+
+def q_state_features(view: PlayerView) -> dict[str, float]:
+    """``s|...`` 局面项（只读 ``view`` 的公开面 + 自己的手牌；键按字典序、只留非零值）。
+
+    与 :func:`q_features` 的 ``s|`` 部分**同一条提取路径**（同一个实现，不另算第二份）：
+    Q 读数与 V 读数（:mod:`ai_eval.vreadout`）都从这里取局面项。
+    """
+    features = _state_features(view)
+    return {key: features[key] for key in sorted(features)}
 
 
 def _state_features(view: PlayerView) -> dict[str, float]:

@@ -35,6 +35,9 @@
   因素总表 / 技能表 / 质量三件 / 可疑项 / reaction / review 字段；模块在 :mod:`ai_eval.qreport`）。
 - **牌桌只读观战**（`ai-qeval` 票 08）：:func:`plan_watch` / :func:`watch_run`（按
   ``(seed, seq, seat, version)`` 把一次考试作答导成普通 run；模块在 :mod:`ai_eval.watch`）。
+- **局势打分（V 读数）**（`ai-value` 票 01）：:func:`v_readout` / :func:`v_value` /
+  :class:`VReading` / :data:`V_EVAL_V1`（`q-eval-v1` 的 ``s|`` 局面项派生读数；只读、
+  不进决策；模块在 :mod:`ai_eval.vreadout`）。
 """
 
 from .cases import CasesResult, run_cases
@@ -70,7 +73,7 @@ from .misses import DecisionFact, MissCounts, count_misses, fact_from_query
 from .qcanary import CANARY_BATCH, run_qcanary
 from .qexam import run_qexam
 from .qmodels import Q_EVAL_V1, Q_EVAL_V1_META, q_model
-from .qreadout import ANCHOR_MODEL, QModel, q_anchor, q_features, q_value
+from .qreadout import ANCHOR_MODEL, QModel, q_anchor, q_features, q_state_features, q_value
 from .qreport import run_qreport
 from .qsealed import (
     SEALED_BATCH,
@@ -96,6 +99,7 @@ from .seeds import (
 from .run import run_promote, run_quick, run_seal
 from .stats import PairedComparison, by_identity, compare_pairs, noise_floor, paired_diff_ci
 from .versions import LoadedVersion, load_version
+from .vreadout import V_EVAL_V1, VModel, VReading, v_readout, v_value
 from .watch import WatchPlan, WatchRun, ensure_watch_run, plan_watch, watch_name, watch_run
 
 __all__ = (
@@ -162,6 +166,7 @@ __all__ = (
     "q_anchor",
     "q_features",
     "q_model",
+    "q_state_features",
     "q_value",
     "reference_game",
     "render_live",
@@ -185,6 +190,11 @@ __all__ = (
     "seat_side",
     "seat_won",
     "seat_zero_identity",
+    "V_EVAL_V1",
+    "VModel",
+    "VReading",
+    "v_readout",
+    "v_value",
     "WatchPlan",
     "WatchRun",
     "ensure_watch_run",
