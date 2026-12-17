@@ -253,6 +253,62 @@
   不静默应用 / HTML 单文件与转义 / CLI 重生成 `--json` 全量 / 证据对不上 fail-closed /
   manifest 与 review 进 git 的钉住；报告主 JSON 与 HTML 在 `runs/`（gitignored，可重生成）。
 
+## 1.7 · 牌桌只读观战（票 08 落地）
+
+- **导演（tool 侧）**：`tools/ai_eval/watch.py` + CLI `qwatch`：
+  `PYTHONPATH=tools .venv/bin/python -m ai_eval qwatch --seed <seed> --seq <seq> --seat <seat> --version HEAD [--out-dir runs]`（stdout 给 `{run, journal, meta, revisit, watch}`；stderr 两行摘要）。
+  - `plan_watch(seed, seq=, seat=, version=)` —— 照参照对局（`HeuristicPlayer` + `ai_stream(seed, seat)`）
+    把该版本在**每个询问**上叫一次（与 sealed 旁路同一条随机流：平分抽签的消费逐点对齐），
+    收下考试 `seq` 的版本答案；`q-eval-v1` 读 Q / 最优 / 悔值 / 次优，生成题注
+    `考卷作答：<版本> 选了 <动作>` + 详情（`座位 N · Q … · 最优 … · 悔值 … · 次优 Q …`）+
+    日志行 `【考卷作答】<动作>`。答案必须能经引擎的接受路径注入（`director.match_injected_answer`：
+    `legal_actions` / `transform_actions` / 复合预发动 / 借刀附带指定 / 不枚举档，**复合动作原样**），
+    否则 fail-closed。
+  - `watch_run(...)` —— `director.directed_engine`（**不改引擎**；`journal=True` 保留记录流）从种子
+    重放到考试 `seq`、注入版本答案，其余座位继续参照策略打到终局；落成**普通 run** 一对文件
+    `<runs_dir>/qwatch-<seed>-<seq>-<seat>-<version>.{jsonl,meta.json}`：`.jsonl` =
+    `dump_journal(engine.records)`；`.meta.json` = `replay.build_meta` 的普通 run 侧车 +
+    `watch` 块（schema `sgs.qeval.watch.v1` / 动作 / 答案 seq / Q / 最优 / 悔值 / 次优 / 题注 /
+    详情 / 日志行 / 版本 commit 与 heuristic/weights sha）。同 `(seed, seq, seat, version)` 已落盘
+    **且版本身份（commit / heuristic sha / weights sha）一致** ⇒ 复用（`reused=true`、`plan=null`）；
+    版本身份变了 ⇒ 换 `-2` 后缀的新名字、**绝不覆盖**。`meta.human_seat` = 作答座位；
+    `ask_policy` = `{"auto_skip": false}`（与导演缺省引擎同一条口径，`replay_journal` 还原时逐字节同流）。
+- **牌桌入口（接入层）**：`POST /api/watch`（`serve.py:GameRegistry.create_watch`）——
+  body = `{seed, seq, seat, version}` 或 `{key: "seed:seq:seat", version}`；先由导演备好 / 复用检查点 run
+  （写进本服务的 `runs_dir`，与录像同一目录），再建 `sgs_web.watch.WatchSession`：
+  三个座位都是参照策略，**作答座位**在考试 `seq` 抛 `Halt` 让出（`engine.pending` 就是那一问
+  = **到考试 seq 暂停**）；`human_seat` = 作答座位（`visible_record` / `visible_snapshot` /
+  `build_skills` / 叙事都按该座位过滤 = **作答座位视角**，看得到它当时的手牌 / 装备 / 判定区 /
+  公开面；上帝视角不进牌桌）；`timeout_seconds=None`（不自动代答）；终局**不落第二份 run**。
+  视图载荷多一格 `watch`：`active` / `paused` / `finished` / `run` / `seed` / `seq` / `seat` /
+  `version` / `action` / `caption` / `detail` / `log_line` / `q` / `best_q` / `regret` / `runner_up`
+  （普通会话没有这一格）。
+- **「继续」**：普通 `POST /api/sessions/<id>/answer` 提交 `watch.action`（引擎 `Action` 的 JSON；
+  网页走 `parse_action`，不另造语言）；提交后同一批参照参与者继续打到终局（五谷逐目标暂停照常
+  逐拍推进）。**日志行** `【考卷作答】<动作>` 由 `serve._watch_narrative_entry` 挂在**被接受的那条
+  应答记录**的 seq 上（只有「继续」执行之后才出现；颜色类只用叙事闭集 `act`，不新增 `cls`）。
+- **前端**：开局页工具行「观战」→ `#watch-panel`（seed / seq / seat / version）→ `POST /api/watch`；
+  查询串 `?watch=<seed>:<seq>:<seat>&version=<ref>` 直接开观战（报告链接的落点）。
+  牌桌提示区的题注条 `#t-watch`（`syncWatchBar`）：暂停 = 题注 + 详情 +「继续」；平时只显示观战
+  读数；终局「观战结束」。只读三处：`pending.js:renderPending` 在只读观战里让位给
+  `renderWatchPaused`（不铺可点控件）、`modal.js:selectionEnabled` 关掉全部选择入口、
+  `modal.js:syncDialog` 不弹询问窗；`preview` 接口对观战会话 400。**不做上帝视角、不加新的
+  舞台 / 动效**（走牌桌既有的记录回放）。
+- **报告入口**：`qreport` 的「考试反应」每行给两条链接（**看候选 / 看基线**）：
+  `{watch_base}?watch=<seed>:<seq>:<seat>&version=<ref>`（`--watch-base` 换基址，缺省
+  `http://127.0.0.1:8100/`）；`reactions.watch` 记 `locator / base / url_template / note`。
+  top-N 仍是每组 20 条（票 06 的 `SEALED_TOP_N`）；全量 JSON 可查，可按 seed / seq / seat +
+  version 再点播。旧 `reactions.watch.note` 的「票 08 生成观战局用」现在是入口链接本身。
+- **测试**（`web` 票档）：`tests/test_ai_qeval.py` —— 版本答案与 sealed 旁路的随机流一致（逐询问
+  叫同一个玩家）/ 题注与 Q 读数 / fail-closed / `watch_run` 的普通 run 往返（`read_run_meta` +
+  `replay_journal` 字节等于记录流）/ 考试点（含）之前与参照局逐字节相同 / 复用与版本身份变化换
+  后缀 / `qwatch` CLI / 报告 reaction 链接；`tests/test_web.py` —— `/api/watch` 建局与暂停
+  （`pending.seq` = 考试 seq、`watch.paused`）/ 题注文本 / 作答座位视角（`self_hand` 与别人只有
+  张数）/ 日志行只在继续执行后出现且挂在应答记录的 seq 上 / 只读 preview 400 / 终局不写第二份
+  run / 坏输入 400；`tests/test_web_static.py`（`ui` 票档）—— 入口 / 题注条 / 只读门 / 脚本清单的静态锚。
+- **不做**：不改引擎 / 不改记录流 / 不写记录流；不跑全 AI 长跑；不把 Q 接进决策；上帝视角不进
+  牌桌；不做 AI 辅助高亮；不新增舞台 / 动效。
+
 ## 2 · 版本与读数（票 07 登记）
 
 正式版本行、`q-eval-v1` tag、金标一致 / canary 读数与用户审批由票 07 登记（2026-12-17：

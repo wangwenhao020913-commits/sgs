@@ -348,6 +348,9 @@ const state = {
   displaySeq: 0,
   view: null,          // 服务端最近一次下发的会话视图（**权威**提交视图）
   liveView: null,      // U3-05：回放期间逐事件派生的视图副本（D11；提交时被权威快照覆盖）
+  // ai-qeval 票 08：只读观战（会话载荷的 `watch` 块；普通会话 = null）。非空 ⇒ 牌桌只读
+  // （`selectionEnabled` 关掉全部选择入口）、题注条出题注 /「继续」、询问面不铺可点控件。
+  watch: null,
   focusCardId: null,   // **焦点**：正在挑目标的那张候选牌（再点一次取消）
   selectedTargets: [], // 已选目标座位
   selectedOption: null,// 内部选中态：选中的 legal_action 下标（技能 / 小选项 / 右端动作）

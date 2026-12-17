@@ -33,6 +33,8 @@
   胜率护栏；一次用后退役）；阈值在 :mod:`ai_eval.qthresholds`，canary 在 :mod:`ai_eval.qcanary`。
 - **版本报告**（`ai-qeval` 票 07）：:func:`run_qreport`（``q-eval-vN`` 的静态 HTML + 全量 JSON；
   因素总表 / 技能表 / 质量三件 / 可疑项 / reaction / review 字段；模块在 :mod:`ai_eval.qreport`）。
+- **牌桌只读观战**（`ai-qeval` 票 08）：:func:`plan_watch` / :func:`watch_run`（按
+  ``(seed, seq, seat, version)`` 把一次考试作答导成普通 run；模块在 :mod:`ai_eval.watch`）。
 """
 
 from .cases import CasesResult, run_cases
@@ -43,6 +45,7 @@ from .director import (
     DirectedResult,
     Point,
     canonical_action,
+    directed_engine,
     directed_game,
     point_query,
     reference_game,
@@ -93,6 +96,7 @@ from .seeds import (
 from .run import run_promote, run_quick, run_seal
 from .stats import PairedComparison, by_identity, compare_pairs, noise_floor, paired_diff_ci
 from .versions import LoadedVersion, load_version
+from .watch import WatchPlan, WatchRun, ensure_watch_run, plan_watch, watch_name, watch_run
 
 __all__ = (
     "AiEvalError",
@@ -135,6 +139,7 @@ __all__ = (
     "count_misses",
     "decision_diff",
     "directed_game",
+    "directed_engine",
     "doudizhu_deal",
     "doudizhu_spec",
     "events_between",
@@ -180,4 +185,10 @@ __all__ = (
     "seat_side",
     "seat_won",
     "seat_zero_identity",
+    "WatchPlan",
+    "WatchRun",
+    "ensure_watch_run",
+    "plan_watch",
+    "watch_name",
+    "watch_run",
 )

@@ -7,8 +7,10 @@
   打完整一局，收下每个询问的决定点（`seq` / 座位 / 询问类型 / 全部合法候选 / 参照策略选中
   的候选）与终局 `winners`。金标选点（票 05）与考战（票 08）都从这张表里取点。
 - :func:`directed_game` —— 从同一颗种子重放；到 `seq` 那一问，把该座位的应答换成导演给的
-  引擎 `Action`（canonical JSON，`answers_seq` 对齐、复合动作原样；必须在
-  `query.legal_actions` 里找得到，找不到 ⇒ fail-closed）；其余座位继续参照策略；打到终局。
+  引擎 `Action`（canonical JSON，`answers_seq` 对齐、复合动作原样；由
+  :func:`match_injected_answer` 按引擎的接受路径核对，找不到 ⇒ fail-closed）；其余座位继续
+  参照策略；打到终局。:func:`directed_engine` 是同一趟的引擎面（票 08 的检查点 run 读
+  ``engine.records`` / ``engine.state``）。
 
 **续播（金标 R=16 的「共同续播种子」；spec §2.5）**：引擎没有状态克隆、也不能中途换种子，
 故「续播」= 分叉那一刻重采样**还没摸到的未来**：
@@ -32,7 +34,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sgs.agents import HeuristicPlayer
+from sgs.agents import (
+    HeuristicPlayer,
+    is_designation_use,
+    is_structural_answer,
+    is_structured_activation,
+    is_transform_use,
+)
 from sgs.data import ContentPack, load_content_pack
 from sgs.engine import Engine, RandomSource, ai_stream
 from sgs.state import Query, QueryKind
@@ -46,7 +54,9 @@ __all__ = [
     "DirectedResult",
     "ReferenceGame",
     "canonical_action",
+    "directed_engine",
     "directed_game",
+    "match_injected_answer",
     "point_query",
     "reference_game",
     "resample_deck",
@@ -135,8 +145,12 @@ class DirectedResult:
     """本局一共应答了多少次询问（诊断用）。"""
 
 
-def _new_engine(seed: int) -> Engine:
-    """产品发牌建局（与 `sgs_batch.run_one` 同一条 `Engine.new_game` 入参）。"""
+def _new_engine(seed: int, *, journal: bool = False) -> Engine:
+    """产品发牌建局（与 `sgs_batch.run_one` 同一条 `Engine.new_game` 入参）。
+
+    ``journal=False``（缺省）只判终局、不保留记录流（金标 / 考卷的旁路只读询问）；
+    票 08 的检查点 run 要落记录流，传 ``journal=True``（与 ``engine.records`` 同一份）。
+    """
     spec = doudizhu_spec(seed)
     return Engine.new_game(
         seed=spec.seed,
@@ -144,7 +158,7 @@ def _new_engine(seed: int) -> Engine:
         pack=_pack(),
         heroes=spec.heroes,
         hero_pool=spec.hero_pool,
-        journal=False,
+        journal=journal,
     )
 
 
@@ -284,7 +298,7 @@ class _DirectedPlayer:
         engine: Engine,
         target_seq: int,
         target_seat: int,
-        answer: str,
+        answer: Any,
         continuation_seed: int | None,
         state: dict[str, Any],
     ) -> None:
@@ -310,7 +324,7 @@ class _DirectedPlayer:
                     raise AiEvalSpecError(
                         f"目标 seq={self._target_seq} 是座位 {self._seat} 的询问，不是 {self._target_seat}"
                     )
-                action = _match_candidate(query, self._answer)
+                action = match_injected_answer(query, self._answer)
                 if self._continuation_seed is not None:
                     self._engine.state.deck[:] = resample_deck(
                         self._engine.state.deck, self._continuation_seed
@@ -323,18 +337,98 @@ class _DirectedPlayer:
         return self._prefix.respond(query)
 
 
-def _match_candidate(query: Query, answer: str) -> Any:
-    """在 ``query.legal_actions`` 里找注入答案（canonical JSON 相等）；找不到 ⇒ fail-closed。"""
-    matches = [
-        action
-        for action in query.legal_actions
-        if canonical_action(action) == answer
-    ]
-    if not matches:
+def match_injected_answer(query: Query, answer: Any) -> Any:
+    """把注入答案落到本次询问的一条**引擎可接受**的动作上；找不到 ⇒ ``AiEvalSpecError``。
+
+    - 字符串 = :func:`canonical_action` 的字符串面：按 ``legal_actions`` 原序找同串的一条
+      （金标 / 考卷的候选面就是这一面）；找不到再试 ``transform_actions``（强制转化窗口
+      ``legal_actions`` 为空，票 12 口径）；
+    - 引擎 ``Action`` 对象（票 08 的版本答案）：引擎的四条接受路径都认——``legal_actions`` /
+      ``transform_actions`` / 复合预发动（``is_structured_activation``）/ 借刀附带指定
+      （``is_designation_use``）/ 不枚举档（``is_structural_answer``）。**复合动作原样**
+      交回，不拆解、不重拼；合法性仍由引擎的 ``submit`` 裁决。
+    """
+    if isinstance(answer, str):
+        for action in tuple(query.legal_actions) + tuple(
+            getattr(query, "transform_actions", ()) or ()
+        ):
+            if canonical_action(action) == answer:
+                return action
         raise AiEvalSpecError(
             f"注入的答案不在 seq={int(query.seq)} 的合法候选里：{answer[:120]}"
         )
-    return matches[0]
+    if answer in tuple(query.legal_actions):
+        return answer
+    if answer in tuple(getattr(query, "transform_actions", ()) or ()):
+        return answer
+    if (
+        is_structured_activation(query, answer)
+        or is_transform_use(query, answer)
+        or is_designation_use(query, answer)
+        or is_structural_answer(query, answer)
+    ):
+        return answer
+    raise AiEvalSpecError(
+        f"注入的答案不在 seq={int(query.seq)} 的合法候选里：{canonical_action(answer)[:120]}"
+    )
+
+
+def _run_directed(
+    seed: int,
+    *,
+    seq: int,
+    seat: int,
+    answer: Any,
+    continuation_seed: int | None = None,
+    journal: bool = False,
+) -> tuple[Engine, dict[str, Any]]:
+    """导演重放的共用实现：返回跑完的 ``Engine``（记录流 / 终局状态可读）与应答计数。"""
+    _check_seat(seat)
+    engine = _new_engine(seed, journal=journal)
+    state: dict[str, Any] = {"injected": False, "answered": 0}
+    players = [
+        _DirectedPlayer(
+            seed=seed,
+            seat=inner_seat,
+            engine=engine,
+            target_seq=int(seq),
+            target_seat=seat,
+            answer=answer,
+            continuation_seed=continuation_seed,
+            state=state,
+        )
+        for inner_seat in range(PLAYERS)
+    ]
+    engine.run(players)
+    if not state["injected"]:
+        raise AiEvalSpecError(f"seed={seed} 的重放没有走到 seq={seq}（注入点不在这一局里）")
+    if not engine.finished or engine.pending_outcome is None:
+        raise AiEvalSpecError(f"seed={seed} seq={seq} 的导演重放没有打完")
+    return engine, state
+
+
+def directed_engine(
+    seed: int,
+    *,
+    seq: int,
+    seat: int,
+    answer: Any,
+    continuation_seed: int | None = None,
+) -> Engine:
+    """与 :func:`directed_game` 同一条路，但返回跑完的 ``Engine``（票 08 的检查点 run 用）。
+
+    调用方读 ``engine.records``（记录流，**保留**：``journal=True``）与 ``engine.state``
+    （逐座位武将）；**不改引擎**。
+    """
+    engine, _state = _run_directed(
+        seed,
+        seq=seq,
+        seat=seat,
+        answer=answer,
+        continuation_seed=continuation_seed,
+        journal=True,
+    )
+    return engine
 
 
 def directed_game(
@@ -348,33 +442,16 @@ def directed_game(
     """从 `seed` 重放、在 `seq` 那一问注入 `answer`、打到终局。
 
     - `answer`：引擎 `Action`，或它 :func:`canonical_action` 后的字符串（必须是那一问的合法
-      候选之一；`answers_seq` 对不上 ⇒ 找不到匹配 ⇒ ``AiEvalSpecError``）；
+      候选之一，或其复合 / 转化 / 附带指定 / 结构化解法；见 :func:`match_injected_answer`；
+      `answers_seq` 对不上 ⇒ 找不到匹配 ⇒ ``AiEvalSpecError``）；
     - `continuation_seed`：金标 R=16 的共同续播种子（见模块 docstring）；``None`` = 不重采样；
     - 目标 `seq` 不在这局里 ⇒ ``AiEvalSpecError``。
     """
-    _check_seat(seat)
-    answer_text = _answer_text(answer)
-    engine = _new_engine(seed)
-    state: dict[str, Any] = {"injected": False, "answered": 0}
-    players = [
-        _DirectedPlayer(
-            seed=seed,
-            seat=inner_seat,
-            engine=engine,
-            target_seq=int(seq),
-            target_seat=seat,
-            answer=answer_text,
-            continuation_seed=continuation_seed,
-            state=state,
-        )
-        for inner_seat in range(PLAYERS)
-    ]
-    engine.run(players)
-    if not state["injected"]:
-        raise AiEvalSpecError(f"seed={seed} 的重放没有走到 seq={seq}（注入点不在这一局里）")
+    engine, state = _run_directed(
+        seed, seq=seq, seat=seat, answer=answer, continuation_seed=continuation_seed
+    )
     outcome = engine.pending_outcome
-    if not engine.finished or outcome is None:
-        raise AiEvalSpecError(f"seed={seed} seq={seq} 的导演重放没有打完")
+    assert outcome is not None  # _run_directed 已判
     return DirectedResult(
         seed=seed,
         finished=True,

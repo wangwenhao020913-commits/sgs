@@ -1252,6 +1252,9 @@ function startSessionView(body) {
  */
 function applyView(body) {
   if (state.playback) flushPlayback();
+  // ai-qeval 票 08：只读观战的视图载荷多一格 `watch`（普通会话没有这一格 ⇒ null）。
+  // 回放期间也先记下来：`syncWatchBar` 按它把「继续」收起（那一拍面板上还是上一问）。
+  state.watch = body.watch || null;
   // U1-05：叙事条目随视图增量下发（服务端已按查看者过滤）。先收进本地序列，
   // 再按记录回放的进度逐条铺——不在前端补事实 / 判断隐藏信息。
   for (const entry of body.narrative || []) state.narrative.push(entry);
@@ -1370,6 +1373,8 @@ function applyView(body) {
   state.playback = {
     body, records: incoming, index: 0, querySeat: state.lastQuerySeat, live, opening,
   };
+  // ai-qeval 票 08：只读观战回放这一批时不给点「继续」（回放结束由 `commitView` 重判）。
+  if (typeof syncWatchBar === "function") syncWatchBar();
   $("btn-submit").disabled = true;
   $("btn-cancel").disabled = true;
   // 回放期间倒计时与右端动作都收起：`state.view` 还停在上一条询问，继续画会误导。
@@ -2470,6 +2475,8 @@ function commitView(body) {
     state.preventedEvents = [];
   }
   state.view = body;
+  // ai-qeval 票 08：只读观战（普通会话 body.watch 缺省 ⇒ null）。终局 / 暂停 / 继续都读它。
+  state.watch = body.watch || null;
   // U3-05（D11）：提交即权威——live view 用这份快照整份覆盖（下一批事件从它起算）。
   // 注意它是**副本**（`cloneLiveView`）：回放期逐事件改写的是副本，`state.view` 不动。
   state.liveView = cloneLiveView(body);
@@ -2483,6 +2490,8 @@ function commitView(body) {
   // 新询问到达 ⇒ 未提交的选择一律作废（spec D14：不弹确认、不尝试提交）。
   resetSelection();
   renderTable();
+  // ai-qeval 票 08：题注条跟着这一份视图重画（暂停 = 题注 +「继续」；终局 = 观战结束）。
+  if (typeof syncWatchBar === "function") syncWatchBar();
   // 回放收尾 / 纯刷新：把这一批里还没铺的叙事条目补齐（简易档；其它档是空操作）。
   appendNarrativeThrough(Infinity);
   scrollLogToBottom();
@@ -2503,7 +2512,8 @@ function commitView(body) {
     $("t-prompt").textContent = "本局已结束。";
     $("btn-submit").disabled = true;
     $("btn-cancel").disabled = true;
-    showPageNotice("已结束（录像已存）");
+    // ai-qeval 票 08：只读观战不写第二份录像（检查点 run 已由导演写好）。
+    showPageNotice(body.watch ? "观战结束（检查点 run 已在录像里）" : "已结束（录像已存）");
     loadRuns();
     return;
   }

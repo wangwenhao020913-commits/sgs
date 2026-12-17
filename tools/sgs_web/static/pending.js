@@ -179,6 +179,14 @@ function renderPending(view) {
   // 票 07 A（调用点 ②）：**每一次** renderPending 都从清空的询问面开始——旧的页脚寿命、
   // 目标提示、技能串、选项格不会再跨问残留（此前只清其中两样，其余等下一次渲染兜）。
   resetAskSurface();
+  // ai-qeval 票 08：只读观战到考试 seq 暂停 —— **不铺可点控件**（题注 +「继续」住 watch.js）。
+  // 判据只读服务端下发的 `view.watch`；普通会话没有这一格，下面逐条不变。
+  if (view && view.watch) {
+    if (typeof renderWatchPaused === "function") {
+      renderWatchPaused(view);
+      return;
+    }
+  }
   // 用户 2026-11-30：提示区**不再铺**技能按钮组（右侧技能区的高亮已够用，玩家几乎不用
   // 这里的按钮）。`#t-prompt-skills` 节点仍在（resetAskSurface 清它），但恒为空。
   // 票 01：涉猎提交后的 2.5 秒结果态（仅发动者本地）。它**压过**下一问的表面直到计时

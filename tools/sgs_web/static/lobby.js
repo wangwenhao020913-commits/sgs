@@ -1769,6 +1769,11 @@ const LOBBY_WINDOWS = {
     size: "M", title: "已有录像", dialog: "runs", panel: "run-list",
     render: () => { if (typeof loadRuns === "function") loadRuns(); },
   },
+  // ai-qeval 票 08：考卷只读观战入口（按 seed / seq / seat + 版本定位一个考试点）。
+  watch: {
+    size: "M", title: "考卷观战", dialog: "watch", panel: "watch-panel",
+    render: () => { if (typeof watchPanelPrefill === "function") watchPanelPrefill(); },
+  },
 };
 
 /** 三块节点的引用（首次开窗时按 id 抓一次；之后即使被搬进窗里也还认得）。 */

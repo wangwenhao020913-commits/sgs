@@ -14,6 +14,8 @@
 ``GET``          ``/api/sessions/<id>?after=&logs=`` 取增量；**顺带判定超时**
 ``POST``         ``/api/sessions/<id>/answer``       提交应答；推进到下一个挂起或终局
 ``POST``         ``/api/sessions/<id>/preview``      预发动清单一步的**只读**预览（票 11）
+``POST``         ``/api/watch``                      牌桌只读观战入口（ai-qeval 票 08）：
+                                                     ``{seed, seq, seat, version}`` 或 ``{key: "seed:seq:seat", version}``
 ``GET``          ``/api/heroes``                     开局页将池（启用并集、按真名分组的版本）
 ``GET``          ``/api/skill-catalog``              编辑器技能目录（225 武将技能 + 4 NPC，票 01；
                                                     另附遗物 / 副本全局技能显示名，M8 票 13）
@@ -193,6 +195,7 @@ from sgs_web.session import (  # noqa: E402
     parse_ask_policy,
 )
 from sgs_web.timeout import fallback_action  # noqa: E402
+from sgs_web.watch import WatchSession  # noqa: E402
 
 __all__ = [
     "HERO_POOL_SLOTS",
@@ -560,6 +563,17 @@ def _value_slot_query(raw: object) -> int | None:
 def _known_hero_ids() -> set[str]:
     """可被禁的版本全集 = 启用池（与 :func:`hero_catalog` / 发放段同源）。"""
     return set(enabled_hero_ids())
+
+
+def _watch_int(body: Mapping[str, Any], name: str) -> int:
+    """观战请求里的一个整数字段（``seed`` / ``seq`` / ``seat``）：缺 / 非整数 ⇒ 400。"""
+    raw = body.get(name)
+    if raw is None or isinstance(raw, bool) or (isinstance(raw, str) and not raw.strip()):
+        raise ValueError(f"观战请求缺 {name}（seed / seq / seat 都要给，或给入口键 key）")
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"观战请求的 {name} 不是整数：{raw!r}") from error
 
 
 def _parse_hero_lineup(raw: object, *, player_count: int) -> tuple[str, ...]:
@@ -1176,6 +1190,62 @@ class GameRegistry:
             track_display=True,
         )
 
+    # -- 牌桌只读观战（ai-qeval 票 08 / spec §2.8） -------------------------
+
+    def create_watch(self, body: dict[str, Any]) -> Session:
+        """按 ``(seed, seq, seat, version)``（或入口键 ``key``）开一局**只读观战**。
+
+        导演（`ai_eval.watch`）先把检查点 run 备好 / 复用（写进本注册表的 ``runs_dir``——
+        与录像同一个目录、同一对文件），再按它的侧车建 :class:`sgs_web.watch.WatchSession`：
+        重放到考试 ``seq`` 停住（``engine.pending`` 就是那一问），等「继续」提交侧车里的
+        那条引擎 ``Action``。**不改引擎 / 不改记录流**；终局后不再落第二份 run。
+        """
+        version = body.get("version") or "HEAD"
+        if not isinstance(version, str):
+            raise ValueError(f"观战请求的 version 必须是字符串：{version!r}")
+        raw_key = body.get("key")
+        if raw_key is None:
+            raw_key = body.get("watch")
+        try:
+            from ai_eval.errors import AiEvalError
+            from ai_eval.watch import ensure_watch_run, parse_watch_key
+        except ImportError as error:  # pragma: no cover - 仓内 tools/ 恒在 sys.path 前
+            raise ValueError(f"观战导演不可用（ai_eval 没在 sys.path）：{error}") from error
+        try:
+            if raw_key is not None:
+                seed, seq, seat = parse_watch_key(str(raw_key))
+            else:
+                seed = _watch_int(body, "seed")
+                seq = _watch_int(body, "seq")
+                seat = _watch_int(body, "seat")
+        except AiEvalError as error:
+            raise ValueError(str(error)) from error
+        # 导演 / 复用检查点 run（写盘）与建档一起放进请求锁：单用户服务，先保「同名不写两份」。
+        with self._lock:
+            try:
+                run = ensure_watch_run(
+                    seed,
+                    seq=seq,
+                    seat=seat,
+                    version=version,
+                    out_dir=self.runs_dir,
+                )
+            except AiEvalError as error:
+                raise ValueError(str(error)) from error
+            self._counter += 1
+            session_number = self._counter
+        session = WatchSession(
+            meta=run.meta,
+            session_id=f"w{session_number}",
+            run_name=run.name,
+        )
+        session.skill_text_overlay = self.skill_text_overlay()
+        session.mark_pending(time.monotonic())
+        with self._lock:
+            self.sessions[session.session_id] = session
+            self._prune_abandoned(time.monotonic())
+        return session
+
     def get(self, session_id: str) -> Session:
         session = self.sessions.get(session_id)
         # 被放弃的会话（剧本模式的 ``suspend``）即使还留在表里也当不存在：``abandoned``
@@ -1523,6 +1593,11 @@ class GameRegistry:
             "display_seq": session.display_cursor(),
             "session_log": [entry.as_dict() for entry in session.logs_after(logs_after)],
         }
+        # ai-qeval 票 08：只读观战会话多一格 `watch`（暂停 / 题注 / 继续用的动作 / 是否终局）。
+        # 普通会话没有这一格（键的缺席是保证：既有载荷逐字节不变）。
+        watch_payload = getattr(session, "watch_payload", None)
+        if callable(watch_payload):
+            payload["watch"] = watch_payload()
         # 开局底稿（table-ux-overhaul 票 14）：**发牌前**那一帧的权威快照，只在
         # `after < 0`（首屏 / 建局那一次）随载荷下发。它不是记录流的一部分（不进
         # `records`、不是 delta），回放单独喂记录流时逐字节不受影响；前端拿它当开局批的
@@ -1573,7 +1648,45 @@ class GameRegistry:
                 activations=activations,
                 queue_face_queries=session.engine.queue_face_queries,
             )
-        return cursor.entries_after(after)
+        entries = cursor.entries_after(after)
+        watch = getattr(session, "watch", None)
+        if isinstance(watch, dict) and watch.get("log_line"):
+            entry = self._watch_narrative_entry(batch.records, watch)
+            if entry is not None and entry["seq"] > after:
+                # 与那条应答记录的叙事同 seq；插在同 seq 的既有条目之后（seq 升序）。
+                at = len(entries)
+                for index, existing in enumerate(entries):
+                    if existing["seq"] > entry["seq"]:
+                        at = index
+                        break
+                entries = [*entries[:at], entry, *entries[at:]]
+        return entries
+
+    @staticmethod
+    def _watch_narrative_entry(records: Sequence[Any], watch: Mapping[str, Any]) -> dict[str, Any] | None:
+        """观战会话的日志行 ``【考卷作答】<动作>``（ai-qeval 票 08）：**已经执行**之后才有。
+
+        判据 = 记录流里有没有一条 ``accepted`` 的应答记录，其 ``answers_seq`` 等于考试 ``seq``
+        （「继续」提交后才会出现）；条目挂在**那条应答记录自己的 seq** 上，与事件的叙事同刻。
+        条目的颜色类只用叙事闭集里的 ``act``（不新增 ``cls``，CSS / 烟测的闭集不动）。
+        """
+        target = int(watch["seq"])
+        answer_seq: int | None = None
+        for record in reversed(tuple(records)):
+            if getattr(record, "kind", None) != "action" or not getattr(record, "accepted", False):
+                continue
+            if getattr(record, "answers_seq", None) == target:
+                answer_seq = int(getattr(record, "seq", 0) or 0)
+                break
+        if answer_seq is None:
+            return None
+        line = str(watch["log_line"])
+        return {
+            "kind": "line",
+            "seq": answer_seq,
+            "text": line,
+            "segments": [{"text": line, "cls": "act"}],
+        }
 
     # -- 应答 ---------------------------------------------------------------
 
@@ -1639,6 +1752,8 @@ class GameRegistry:
         触发超时代答（那会改状态），只打一次"最后访问"戳（会话回收的判据）。
         """
         pending = session.pending
+        if getattr(session, "watch", None) is not None:
+            raise ValueError("只读观战会话不提供预览（界面不做交互）")
         answers_seq = body.get("answers_seq")
         if pending is None or answers_seq != pending.seq:
             raise StaleAnswer(pending, human_seat=session.human_seat)
@@ -1748,6 +1863,10 @@ class GameRegistry:
         if not session.finished or session.abandoned:
             # 被放弃的战斗**不留录像**（票 04 §4.3）：``suspend`` 之后这一局可能已经
             # 打到了终局（另一个标签推进的），但它不是玩家打完的那一局。
+            return None
+        if getattr(session, "watch", None) is not None:
+            # ai-qeval 票 08：只读观战会话的检查点 run 已由导演（ai_eval.watch）写好
+            # （`runs/` 里那一对 .jsonl + .meta.json）——终局**不再写第二份**。
             return None
         key = f"{self.runs_dir.resolve()}::{session.session_id}"
         if key in _SAVED:
@@ -2072,6 +2191,13 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/sessions":
                 session = self.registry.create(body)
                 self._send_json(200, self.registry.view(session, after=-1, logs_after=0))
+                return
+            if parsed.path == "/api/watch":
+                # ai-qeval 票 08：牌桌只读观战入口（导演 / 复用检查点 run → 会话停在考试点）。
+                with self.registry.request_scope():
+                    session = self.registry.create_watch(body)
+                    payload = self.registry.view(session, after=-1, logs_after=0)
+                self._send_json(200, payload)
                 return
             if parsed.path.startswith("/api/sessions/") and parsed.path.endswith("/preview"):
                 session_id = parsed.path[len("/api/sessions/") : -len("/preview")]

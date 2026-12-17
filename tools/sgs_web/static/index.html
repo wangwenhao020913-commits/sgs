@@ -33,6 +33,7 @@
     <button id="btn-lobby-script" type="button" class="ghost">剧本</button>
     <button id="btn-lobby-pool" type="button" class="ghost">将池预设</button>
     <button id="btn-lobby-runs" type="button" class="ghost">录像</button>
+    <button id="btn-lobby-watch" type="button" class="ghost">观战</button>
     <span id="lobby-pool-summary" class="dim"></span>
     <span class="spacer"></span>
     <span id="lobby-script-summary" class="dim" hidden></span>
@@ -242,6 +243,14 @@
         <p id="t-notice" class="prompt-notice" role="status" aria-live="polite"></p>
         <div id="t-promptbar" class="promptbar">
           <div class="prompt-main">
+            <!-- 考卷只读观战（ai-qeval 票 08）：到考试 seq 暂停时出题注 +「继续」；平时只显示
+                 一行观战读数。文案（caption / detail）全部来自服务端 watch 块，前端只排版。 -->
+            <div id="t-watch" class="watch-bar" hidden>
+              <span class="tag">观战</span>
+              <span id="t-watch-caption" class="watch-caption"></span>
+              <span id="t-watch-detail" class="dim"></span>
+              <button id="t-watch-continue" type="button" class="primary" disabled>继续</button>
+            </div>
             <p id="t-prompt" class="prompt">（等引擎提问）</p>
             <p id="t-skill-hints" class="hint"></p>
             <p id="t-target-hint" class="hint"></p>
@@ -1114,6 +1123,23 @@
   </section>
   <!-- 已有录像（M 窗）：列表由 `replay.js:renderRunList` 铺；窗标题就是「已有录像」。 -->
   <div id="run-list" class="runs"></div>
+  <!-- 考卷只读观战（ai-qeval 票 08）：按 seed / seq / seat + 版本定位一个考试点；导演按它现导
+       一份检查点 run（写进 runs/），牌桌只读观战走到考试 seq 停住（题注 +「继续」）。 -->
+  <section id="watch-panel" class="panel watch-panel" aria-label="考卷观战">
+    <h2>考卷观战（只读）</h2>
+    <p class="dim">参考局 + 只把考试点那一手换成版本答案；其余座位继续参照策略。默认作答座位视角。</p>
+    <div class="formgrid">
+      <label>种子 <input id="watch-seed" type="text" inputmode="numeric"
+                        placeholder="例如 11180427505710402780"></label>
+      <label>考试 seq <input id="watch-seq" type="text" inputmode="numeric" placeholder="例如 595"></label>
+      <label>作答座位 <input id="watch-seat" type="text" inputmode="numeric" value="0"></label>
+      <label>版本 <input id="watch-version" type="text" value="HEAD"></label>
+    </div>
+    <div class="row">
+      <button id="btn-watch-start" type="button" class="primary">开始观战</button>
+      <span id="watch-hint" class="dim"></span>
+    </div>
+  </section>
 </div>
 
 <!-- 棋盘页两块内容窗的**寄存格**（ui-one-screen 票 05 / spec A7）：窗**没开**时它们住在这里，
@@ -1347,6 +1373,9 @@
 <script src="answer.js"></script>
 <script src="log.js"></script>
 <script src="replay.js"></script>
+<!-- ai-qeval 票 08：牌桌只读观战（入口面板 / 题注条 /「继续」/ 日志行）。排在 session / pending /
+     table 之后，main.js 之前。 -->
+<script src="watch.js"></script>
 <!-- U4-01（D1）：飞行层。必须排在 main.js 之前：test_web_static 契约要求 main.js 是清单最后一份。 -->
 <script src="anim.js"></script>
 <!-- damage-fx 票 03：剑光演出的画面（fx-core.js）+ 现场合成音效（sfx.js）。

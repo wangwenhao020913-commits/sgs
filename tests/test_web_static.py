@@ -18625,3 +18625,68 @@ def test_letter_sfx_hangs_on_the_same_sfx_switch_and_ships_the_three_wavs() -> N
     assert _CONTENT_TYPES.get(".wav") == "audio/wav", (
         f"serve.py 的 _CONTENT_TYPES 必须给 .wav 一个 audio/wav：{_CONTENT_TYPES.get('.wav')}"
     )
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 08：牌桌只读观战（入口面板 / 题注条 /「继续」/ 只读门）
+# ---------------------------------------------------------------------------
+
+
+def test_the_table_watch_bar_and_entry_are_wired() -> None:
+    """观战 UI 的静态锚：入口面板 / 题注条 /「继续」/ 只读门 / 脚本清单。"""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for needle in (
+        'id="btn-lobby-watch"',
+        'id="watch-panel"',
+        'id="watch-seed"',
+        'id="watch-seq"',
+        'id="watch-seat"',
+        'id="watch-version"',
+        'id="btn-watch-start"',
+        'id="t-watch"',
+        'id="t-watch-caption"',
+        'id="t-watch-detail"',
+        'id="t-watch-continue"',
+    ):
+        assert needle in html, f"index.html 缺观战 UI 锚：{needle}"
+    assert "watch.js" in _script_srcs(), "index.html 脚本清单要加载 watch.js"
+    lobby = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    assert re.search(r"\bwatch:\s*\{[^}]*panel:\s*\"watch-panel\"", lobby), (
+        "lobby.js 的 LOBBY_WINDOWS 要有 watch 那一扇（开局页工具行「观战」键打开它）"
+    )
+    watch_js = (STATIC_DIR / "watch.js").read_text(encoding="utf-8")
+    for name in (
+        "syncWatchBar",
+        "renderWatchPaused",
+        "watchContinue",
+        "watchStart",
+        "watchBootFromQuery",
+    ):
+        assert re.search(rf"^(?:async )?function {name}\(", watch_js, re.M), (
+            f"watch.js 缺 {name}()"
+        )
+    watch_start = _js_function(_strip_js_comments(watch_js), "watchStart")
+    assert "Number(seed)" not in watch_start, (
+        "种子是 19 位整数（超出 JS 安全整数 2^53-1）：不许 Number(seed)——那会把末几位四舍五入"
+        "（11180427505710402780 → …04000）⇒ 重放出另一局、报「没有 seq 的考试点」"
+    )
+    assert "const key = `${seed}:${seq}:${seat}`;" in watch_start, (
+        "POST /api/watch 走入口键（seed:seq:seat 的三个数字串），与报告链接同一形状"
+    )
+    assert 'post("/api/watch", { key, version })' in watch_start
+    session_js = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    assert "state.watch = body.watch || null;" in session_js, (
+        "session.js 的 applyView / commitView 要把视图的 watch 块记进 state.watch"
+    )
+    assert "syncWatchBar()" in session_js, "session.js 要重画题注条（提交 / 回放起止）"
+    pending_js = (STATIC_DIR / "pending.js").read_text(encoding="utf-8")
+    assert "renderWatchPaused" in _js_function(pending_js, "renderPending"), (
+        "只读观战的询问面要在 renderPending 头部让位（不铺可点控件）"
+    )
+    modal_js = (STATIC_DIR / "modal.js").read_text(encoding="utf-8")
+    assert "if (view && view.watch) return false;" in _js_function(
+        modal_js, "selectionEnabled"
+    ), "只读观战要关掉全部选择入口"
+    assert "watchView" in _js_function(modal_js, "syncDialog"), "只读观战不弹询问窗"
+    main_js = (STATIC_DIR / "main.js").read_text(encoding="utf-8")
+    assert "watchBootFromQuery" in main_js, "启动时接上 `?watch=` URL 入口"

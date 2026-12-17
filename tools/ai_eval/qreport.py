@@ -58,6 +58,7 @@ __all__ = [
     "THIN_COVERAGE_GAMES",
     "THIN_COVERAGE_SAMPLES",
     "TOP_N",
+    "WATCH_BASE",
     "WEIGHTS_PATH",
     "build_qreport",
     "render_qreport_html",
@@ -99,6 +100,12 @@ BIG_DELTA = 2.0
 
 TOP_N = 20
 """可疑项 / 考试反应各组的默认 top-N。"""
+
+WATCH_BASE = "http://127.0.0.1:8100/"
+"""牌桌只读观战入口的基 URL（票 08；与 `sgs_web.serve.DEFAULT_PORT = 8100` 对齐）。
+
+报告的「考试反应」每行给两条链接（候选 / 基线），指向 `?watch=<seed>:<seq>:<seat>&version=<ref>`；
+起服务换端口时用 ``--watch-base`` 换这一格——报告本身仍是单文件（不起服务也能读）。"""
 
 _GROUP_LABELS: dict[str, str] = {
     "state.relation": "局面·关系类",
@@ -881,9 +888,15 @@ def build_qreport(
     weights_module: Path | None = None,
     train_samples: Path | None = None,
     repo_root: Path | None = None,
+    watch_base: str | None = None,
 ) -> dict[str, Any]:
-    """读落盘读数 + git 数据，返回 ``q-eval-vN`` 版本报告（纯数据，不写文件）。"""
+    """读落盘读数 + git 数据，返回 ``q-eval-vN`` 版本报告（纯数据，不写文件）。
+
+    ``watch_base``（票 08）= 观战入口的基 URL（缺省 :data:`WATCH_BASE` = 本机 8100）；
+    只进 ``reactions.watch`` 与 HTML 的每行「候选 / 基线」链接，不改任何读数。
+    """
     root = Path(repo_root).resolve() if repo_root is not None else repository_root()
+    resolved_watch_base = (watch_base or WATCH_BASE).rstrip("/") + "/"
     weights_file = _resolve(root, weights_module or WEIGHTS_PATH)
     manifest_file = _resolve(root, manifest_path or MANIFEST_PATH)
     review_file = _resolve(root, review_path or REVIEW_PATH)
@@ -1112,7 +1125,9 @@ def build_qreport(
         gate1_status, "draft"
     )
 
-    reactions = _build_reactions(root, sealed_payload, sealed_sha, sealed_file)
+    reactions = _build_reactions(
+        root, sealed_payload, sealed_sha, sealed_file, watch_base=resolved_watch_base
+    )
 
     train = calibration["data"]["train"]
     dev = calibration["data"]["dev"]
@@ -1287,7 +1302,8 @@ def build_qreport(
         ),
         "reactions": (
             "考试反应来自 sealed 考卷（已用后退役）；top-N 每组 20 条，字段 seed / seq / seat "
-            "可在票 08 的牌桌只读观战入口定位；reaction 不用于调参。"
+            "可在票 08 的牌桌只读观战入口定位（每行两条链接：候选 / 基线；入口 URL 的基址见 "
+            "reactions.watch.base）；reaction 不用于调参。"
         ),
         "review": (
             "review 字段（tools/ai_eval/qreview.json）：用户可改锚（anchor_overrides）/ 约束"
@@ -1421,6 +1437,8 @@ def _build_reactions(
     sealed: Mapping[str, Any] | None,
     sealed_sha: str | None,
     sealed_file: Path,
+    *,
+    watch_base: str = WATCH_BASE,
 ) -> dict[str, Any]:
     if sealed is None:
         return {
@@ -1428,7 +1446,7 @@ def _build_reactions(
             "note": "sealed 报告不存在（未跑 / 路径不对）；reaction 一节留空（门 1 不要求 sealed）。",
             "groups": {},
             "top_n": TOP_N,
-            "watch": _watch_block(),
+            "watch": _watch_block(watch_base),
         }
     reactions = sealed.get("reactions") or {}
     q_readout = sealed.get("q_readout") or {}
@@ -1458,16 +1476,29 @@ def _build_reactions(
             "error_count": winrate.get("error_count"),
             "errors": winrate.get("errors"),
         },
-        "watch": _watch_block(),
+        "watch": _watch_block(watch_base),
         "note": "sealed 批一次用后退役；reaction 只用于看 / 门 2，不拿 sealed 调参。",
     }
 
 
-def _watch_block() -> dict[str, Any]:
+def _watch_block(base: str = WATCH_BASE) -> dict[str, Any]:
+    """报告里的**观战入口**（票 08）：每行给候选 / 基线两条链接，按 seed / seq / seat + version 定位。"""
     return {
         "locator": ["seed", "seq", "seat"],
-        "note": "票 08 的牌桌只读观战入口按 seed / seq / seat 定位；报告不复制观战界面（spec §2.7）。",
+        "base": base,
+        "url_template": f"{base}?watch={{seed}}:{{seq}}:{{seat}}&version={{version}}",
+        "note": (
+            "牌桌只读观战入口（ai-qeval 票 08）：每行两条链接（候选 / 基线）按 seed / seq / seat"
+            " + version 定位；报告不复制观战界面（spec §2.7）。"
+        ),
     }
+
+
+def _watch_url(base: str, seed: Any, seq: Any, seat: Any, version: Any) -> str:
+    """一个考试点 · 一个版本的观战链接（版本 ref 进 URL 前做一次 percent-encode）。"""
+    from urllib.parse import quote
+
+    return f"{base}?watch={int(seed)}:{int(seq)}:{int(seat)}&version={quote(str(version), safe='')}"
 
 
 # ---------------------------------------------------------------------------
@@ -2137,6 +2168,23 @@ def _render_reactions(report: Mapping[str, Any]) -> str:
     reactions = report["reactions"]
     if not reactions.get("available"):
         return f"<p>{_h(reactions.get('note', ''))}</p>"
+    watch = reactions.get("watch") or {}
+    watch_base = str(watch.get("base") or WATCH_BASE)
+    candidate_ref = reactions.get("candidate")
+    baseline_ref = reactions.get("baseline")
+
+    def watch_links(entry: Mapping[str, Any]) -> str:
+        """一个考试点的两条观战链接（候选 / 基线）：按版本 ref 进 URL（票 08）。"""
+        links = []
+        for label, ref in (("看候选", candidate_ref), ("看基线", baseline_ref)):
+            if not ref:
+                continue
+            url = _watch_url(
+                watch_base, entry.get("seed"), entry.get("seq"), entry.get("seat"), ref
+            )
+            links.append(f'<a class="watch" href="{_h(url)}">{_h(label)}</a>')
+        return " ".join(links)
+
     batch = reactions.get("batch") or {}
     exam = reactions.get("exam") or {}
     verdict = reactions.get("verdict") or {}
@@ -2210,7 +2258,7 @@ def _render_reactions(report: Mapping[str, Any]) -> str:
             rows.append(
                 [
                     str(entry.get("rank", "—")),
-                    f'<span class="watch">{_h(watch)}</span>',
+                    f'<span class="watch">{_h(watch)}</span> {watch_links(entry)}',
                     _h(entry.get("role", "")),
                     _h(entry.get("kind", "")),
                     f"<code>{_h(_format_action(candidate.get('action')))}</code>",
@@ -2553,6 +2601,7 @@ def run_qreport(
     review_path: Path | None = None,
     weights_module: Path | None = None,
     train_samples: Path | None = None,
+    watch_base: str | None = None,
 ) -> dict[str, Any]:
     """构建并写出 JSON + HTML（默认 ``runs/ai-q-eval/q-eval-v1.{report.json,html}``）。"""
     root = repository_root()
@@ -2566,6 +2615,7 @@ def run_qreport(
         weights_module=weights_module,
         train_samples=train_samples,
         repo_root=root,
+        watch_base=watch_base,
     )
     json_file = _resolve(root, report_path or DEFAULT_REPORT)
     html_file = _resolve(root, html_path or DEFAULT_HTML)

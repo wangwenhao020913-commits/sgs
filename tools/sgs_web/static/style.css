@@ -5912,3 +5912,22 @@ button.avatar-skill:hover { border-color: var(--accent); }
   100% { opacity: 0; transform: translate(-50%, -55%) scale(1.02); }
 }
 
+/* 考卷只读观战（ai-qeval 票 08）：题注条住在提示区（`#t-watch`），入口面板住在开局页的
+ * 「考卷观战」窗（`#watch-panel`）。`hidden` 由全局 `[hidden]` 规则管，这里不另写补丁。 */
+.watch-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 6px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: rgba(255, 255, 255, .72);
+}
+.watch-caption { font-weight: 700; }
+.watch-panel .formgrid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px; margin: 10px 0;
+}
+.watch-panel label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.watch-panel input {
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px;
+  background: #fff; color: var(--ink);
+}
+

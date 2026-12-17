@@ -518,6 +518,9 @@ function persistentRevealPending(pending) {
  */
 function selectionEnabled(view = state.view) {
   if (state.playback) return false;
+  // ai-qeval 票 08：只读观战（视图载荷带 `watch` 块）⇒ 牌桌所有选择入口一律 no-op；
+  // 与 `state.playback` 同型，只回答"现在能不能选"，检视（悬停 / 右键详情 / 事件流）照旧。
+  if (view && view.watch) return false;
   return stepDialogKind(view ? view.pending : null) === null;
 }
 
@@ -1066,9 +1069,11 @@ function syncDialog() {
   // 票 01：提交后 2.5 秒的结果态**只在发动者本地**（`state.suitResult`），它压过下一问的
   // 表面直到计时结束；计时结束后 `renderPending` 会重画真正的下一步。
   const settle = suitResultActive();
+  // ai-qeval 票 08：只读观战的视图不弹任何询问窗（停在考试 seq 时那一问也不铺可点控件）。
+  const watchView = Boolean(state.view && state.view.watch);
   const kind = settle
     ? DIALOG_KINDS.suit
-    : (state.playback
+    : ((state.playback || watchView)
       ? null
       : (pendingless
         ? DIALOG_KINDS.reveal

@@ -24392,3 +24392,128 @@ def test_a_mid_battle_text_overlay_save_reaches_the_next_view(tmp_path: Path) ->
     assert detail["description"] == "对局中途改的武圣文案。", (
         "武将详情的技能清单读同一份覆盖层（两处不各说各的）"
     )
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 08：牌桌只读观战（/api/watch → 考试 seq 暂停 → /answer 继续 → 终局）
+# ---------------------------------------------------------------------------
+
+
+def test_the_watch_table_entry_pauses_at_the_exam_seq_and_continues(tmp_path: Path) -> None:
+    """票 08 的机械锚：**暂停 / 题注文本 / 日志行** + 作答座位视角 + 不改记录流 / 不写第二份 run。
+
+    - `POST /api/watch` 由导演（`ai_eval.watch`）现导一份普通检查点 run，再建只读观战会话；
+      会话停在考试 `seq` 那一问上（`pending.seq` = 考试点、`watch.paused = true`）；
+    - 题注 = ``考卷作答：<版本> 选了 <动作>``（服务端 `watch.caption`，前端只排版）；
+    - 视角 = 作答座位（`human_seat` / 快照 `seat` / 自己的手牌走 `self_hand`，别人只有张数）；
+    - 只读：预览 400；「继续」= 普通 `/answer` 提交 `watch.action`（引擎 Action JSON）；
+    - 日志行 ``【考卷作答】<动作>`` 只在继续执行后出现，挂在被接受的那条应答记录的 seq 上；
+    - 走到终局后 `runs/` 里仍只有导演写的那一对 `qwatch-*`（观战会话不落第二份）。
+    """
+    from ai_eval import derive_qeval_batch, reference_game
+    from sgs_web.serve import GameRegistry
+
+    seed = derive_qeval_batch("qeval-gold-1").seeds[0]
+    game = reference_game(seed)
+    point = next(
+        item for item in game.points if item.chosen is not None and len(item.candidates) >= 2
+    )
+    registry = GameRegistry(runs_dir=tmp_path, state_dir=tmp_path / "state")
+    status, view = _post_with_the_real_handler(
+        registry,
+        "/api/watch",
+        {"key": f"{seed}:{point.seq}:{point.seat}", "version": "HEAD"},
+    )
+    assert status == 200, view
+    watch = view["watch"]
+    assert watch["active"] is True and watch["paused"] is True
+    assert watch["seq"] == point.seq and watch["seat"] == point.seat
+    assert watch["version"] == "HEAD"
+    assert watch["caption"].startswith("考卷作答：HEAD 选了 ")
+    assert watch["log_line"].startswith("【考卷作答】")
+    assert view["pending"]["seq"] == point.seq, "到考试 seq 暂停：那一问还挂在 pending 上"
+    assert view["human_seat"] == point.seat, "默认作答座位视角"
+    assert "setup" in view, "首屏带开局底稿（与普通建局同一条 view 路径）"
+    snapshot = view["snapshot"]
+    assert snapshot["seat"] == point.seat
+    assert "self_hand" in snapshot
+    assert all("hand" not in player for player in snapshot["players"]), (
+        "作答座位视角：自己的手牌在 self_hand；别的座位只有 hand_count（无牌面）"
+    )
+    assert all(
+        "考卷作答" not in entry.get("text", "") for entry in view["narrative"]
+    ), "还没按「继续」：日志行不许提前出现"
+    session = registry.get(view["session_id"])
+    assert registry.save_if_finished(session) is None
+    # 只读：预览 400（不改状态）
+    status, preview = _post_with_the_real_handler(
+        registry,
+        f"/api/sessions/{session.session_id}/preview",
+        {"answers_seq": point.seq, "picks": []},
+    )
+    assert status == 400 and "只读观战" in preview["error"]
+    # 「继续」= 普通 /answer 提交侧车里的那条引擎 Action（网页 /answer 的 parse_action）
+    status, response = _post_with_the_real_handler(
+        registry,
+        f"/api/sessions/{session.session_id}/answer"
+        f"?after={view['cursor']}&logs={view['log_seq']}&display={view.get('display_seq', 0)}",
+        {"action": watch["action"]},
+    )
+    assert status == 200, response
+    assert response["watch"]["paused"] is False
+    answer_seq = None
+    for record in response["records"]:
+        if (
+            record.get("kind") == "action"
+            and record.get("accepted")
+            and record.get("answers_seq") == point.seq
+        ):
+            answer_seq = record.get("seq")
+            assert record.get("action") == watch["action"], "注入的就是版本那一条 Action"
+    assert answer_seq is not None, "被接受的考试应答必须落在这一批记录里"
+    entries = [
+        entry
+        for entry in response["narrative"]
+        if entry.get("text", "").startswith("【考卷作答】")
+    ]
+    assert entries, "「继续」执行后日志要留一行【考卷作答】"
+    assert entries[0]["text"] == watch["log_line"]
+    assert entries[0]["seq"] == answer_seq, "日志行挂在被接受的那条应答记录的 seq 上"
+    # 走到终局（五谷逐目标暂停 => 每拍推一步）
+    polls = 0
+    while not session.finished and polls < 80:
+        status, response = _get_with_the_real_handler(
+            registry,
+            f"/api/sessions/{session.session_id}"
+            f"?after={response['cursor']}&logs={response['log_seq']}"
+            f"&display={response.get('display_seq', 0)}",
+        )
+        assert status == 200, response
+        polls += 1
+    assert session.finished, "观战应当打到终局"
+    assert response["watch"]["finished"] is True
+    assert response["watch"]["paused"] is False
+    # 不改记录流 / 不写第二份 run：runs/ 里只有导演写的那一对 qwatch 文件
+    produced = sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("qwatch-"))
+    assert produced == [f"{watch['run']}.jsonl", f"{watch['run']}.meta.json"]
+    assert registry.save_if_finished(session) is None
+
+
+def test_the_watch_entry_rejects_bad_inputs(tmp_path: Path) -> None:
+    """观战入口 fail-closed：缺 / 非整数字段、坏入口键、未知版本 ⇒ 400（不留会话）。"""
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir=tmp_path, state_dir=tmp_path / "state")
+    status, body = _post_with_the_real_handler(
+        registry, "/api/watch", {"seed": "x", "seq": 1, "seat": 0}
+    )
+    assert status == 400 and "不是整数" in body["error"]
+    status, body = _post_with_the_real_handler(
+        registry, "/api/watch", {"key": "7:3", "version": "HEAD"}
+    )
+    assert status == 400 and "seed:seq:seat" in body["error"]
+    status, body = _post_with_the_real_handler(
+        registry, "/api/watch", {"key": "7:3:1", "version": "no-such-ref"}
+    )
+    assert status == 400 and "no-such-ref" in body["error"]
+    assert registry.sessions == {}, "坏的观战请求不留在会话表里"

@@ -45,6 +45,7 @@ from .qcanary import CANARY_BATCH, run_qcanary
 from .qexam import run_qexam
 from .qsealed import SEALED_BATCH, run_qguardrail_pilot, run_qsealed
 from .qreport import DEFAULT_HTML, DEFAULT_REPORT, run_qreport
+from .watch import watch_run
 from .replay import PUBLIC_WINDOW, render_replay, run_replay
 from .run import run_promote, run_quick, run_seal
 from .versions import HEURISTIC_PATH, load_version, repository_root
@@ -347,6 +348,23 @@ def _parser() -> argparse.ArgumentParser:
     qreport.add_argument(
         "--json", action="store_true", help="把全量 JSON 打印到 stdout（报告仍写 --report / --html）。"
     )
+    qreport.add_argument(
+        "--watch-base",
+        default=None,
+        help="牌桌只读观战入口的基 URL（缺省 http://127.0.0.1:8100/；起服务换端口时改这里）。",
+    )
+    qwatch = commands.add_parser(
+        "qwatch",
+        help="考卷观战（票 08）：按 (seed, seq, seat, version) 导出一份检查点 run。",
+    )
+    qwatch.add_argument("--seed", type=int, required=True, help="参考对局种子。")
+    qwatch.add_argument("--seq", type=int, required=True, help="考试点的 seq（那一问的序号）。")
+    qwatch.add_argument("--seat", type=int, required=True, help="作答座位（0..2）。")
+    qwatch.add_argument("--version", default="HEAD", help="作答版本 ref（缺省 HEAD）。")
+    qwatch.add_argument(
+        "--out-dir", type=Path, default=Path("runs"), help="录像目录（缺省 runs/）。"
+    )
+    qwatch.add_argument("--out", type=Path, default=None, help="结果 JSON 路径；省略 = 写 stdout。")
     return parser
 
 
@@ -702,6 +720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 manifest_path=args.manifest,
                 review_path=args.review,
                 train_samples=args.train_samples,
+                watch_base=args.watch_base,
             )
             for line in _qreport_summary(
                 result, report_path=args.report, html_path=args.html
@@ -711,6 +730,36 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stdout.write(
                     json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
                 )
+            return 0
+        elif args.command == "qwatch":
+            # 检查点 run（票 08）：版本答案注入 + 其余参照打到终局 → 普通 .jsonl + .meta.json。
+            run = watch_run(
+                args.seed,
+                seq=args.seq,
+                seat=args.seat,
+                version=args.version,
+                out_dir=args.out_dir,
+            )
+            watch = run.meta.get("watch") or {}
+            result = {
+                "run": run.name,
+                "journal": str(run.journal_path),
+                "meta": str(run.meta_path),
+                "reused": run.reused,
+                "revisit": f"?watch={args.seed}:{args.seq}:{args.seat}&version={args.version}",
+                "watch": watch,
+            }
+            for line in (
+                f"qwatch run={run.name} seed={args.seed} seq={args.seq} "
+                f"seat={args.seat} version={args.version} reused={run.reused}",
+                f"watch caption={watch.get('caption')}",
+            ):
+                print(line, file=sys.stderr)
+            text = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+            if args.out is None:
+                sys.stdout.write(text)
+            else:
+                _write(args.out, text)
             return 0
         elif args.command == "replay":
             # 回放台不判 verdict、不打胜率：explain / score / godview 共用一次引擎重放。

@@ -40,6 +40,7 @@ for _entry in (ROOT / "tools", ROOT / "src"):
 
 from ai_eval import (  # noqa: E402
     ANCHOR_MODEL,
+    AiEvalError,
     AiEvalSpecError,
     Point,
     Q_EVAL_V1,
@@ -48,6 +49,7 @@ from ai_eval import (  # noqa: E402
     canonical_action,
     continuation_seed,
     derive_qeval_batch,
+    directed_engine,
     directed_game,
     doudizhu_deal,
     doudizhu_spec,
@@ -69,11 +71,12 @@ from ai_eval import (  # noqa: E402
 from ai_eval import director as director_profile  # noqa: E402
 from ai_eval import doudizhu as doudizhu_profile  # noqa: E402
 from ai_eval import qcanary, qreadout, qreport, qsealed, qthresholds, run as identity_run  # noqa: E402
+from ai_eval import watch as watch_profile  # noqa: E402
 from ai_eval.qmodels import Q_EVAL_V1_META  # noqa: E402
-from ai_eval.versions import DEFAULT_VERSIONS_DIR, repository_root  # noqa: E402
+from ai_eval.versions import DEFAULT_VERSIONS_DIR, load_version, repository_root  # noqa: E402
 from sgs.agents import HeuristicPlayer, features  # noqa: E402
 from sgs.data import Identity, load_content_pack  # noqa: E402
-from sgs.engine import Engine, ai_stream  # noqa: E402
+from sgs.engine import Engine, ai_stream, dump_journal, read_journal  # noqa: E402
 from sgs.state import (  # noqa: E402
     Cause,
     FactKind,
@@ -2610,7 +2613,11 @@ def test_qreport_html_is_single_file_readonly_and_escapes_keys(tmp_path: Path) -
         "低覆盖不判",
     ):
         assert token in page
-    assert "http://" not in page and "https://" not in page
+    # 票 08：报告仍是单文件只读（无外链脚本 / 样式 / 图）；唯一允许的 http(s) 链接是本机
+    # 牌桌只读观战入口（每行「看候选 / 看基线」；`--watch-base` 可换基址）。
+    outside = page.replace("http://127.0.0.1:8100/", "")
+    assert "http://" not in outside and "https://" not in outside
+    assert "http://127.0.0.1:8100/?watch=7:3:1&amp;version=HEAD" in page
     assert "<script src" not in page and "<link" not in page
     assert "b|a&lt;b &amp; c" in page and "b|a<b & c" not in page
     assert "7:3:1" in page, "reaction 的 seed:seq:seat 入口键应可见"
@@ -2725,3 +2732,222 @@ def test_qreport_manifest_and_review_are_in_git_and_pinned() -> None:
                 q_anchor(right)
     assert qreport.REVIEW_PATH == Path("tools/ai_eval/qreview.json")
     assert qreport.MANIFEST_PATH == Path("tools/ai_eval/qmanifest_v1.json")
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 08：牌桌只读观战 —— 导演（版本答案 → 普通 run）
+# ---------------------------------------------------------------------------
+
+_WATCH_POINT: Point | None = None
+
+
+def _watch_probe_point() -> Point:
+    """有得选（≥2 候选）的一个金标批询问（整文件共用一次参照局，别每测再答一遍）。"""
+    global _WATCH_POINT
+    if _WATCH_POINT is None:
+        game = reference_game(SEED)
+        _WATCH_POINT = next(
+            point for point in game.points if point.chosen is not None and len(point.candidates) >= 2
+        )
+    return _WATCH_POINT
+
+
+def test_qwatch_plan_takes_the_version_answer_and_fails_closed() -> None:
+    """票 08：版本在**每个询问上叫一次**（与 sealed 旁路同一条随机流）→ 考试 seq 的答案 + Q 题注。"""
+    point = _watch_probe_point()
+    loaded = load_version("HEAD")
+    players = [loaded.player_class(ai_stream(SEED, seat)) for seat in range(3)]
+    captured: dict[str, object] = {}
+
+    def observer(query, _action, probe) -> None:
+        if int(probe.seq) == int(point.seq):
+            captured["query"] = query
+            captured["answer"] = players[probe.seat].respond(query)
+        elif int(probe.seq) < int(point.seq):
+            players[probe.seat].respond(query)
+
+    reference_game(SEED, observer=observer)
+    query = captured["query"]
+    answer = captured["answer"]
+    plan = watch_profile.plan_watch(SEED, seq=point.seq, seat=point.seat, version="HEAD")
+    assert plan.action == answer.model_dump(mode="json"), (
+        "版本的答案必须与 sealed 旁路（逐询问叫同一个玩家）逐字一致"
+    )
+    assert plan.caption.startswith("考卷作答：HEAD 选了 ")
+    assert plan.log_line.startswith("【考卷作答】")
+    assert plan.detail.startswith(f"座位 {point.seat} · Q ")
+    assert plan.q == pytest.approx(float(q_value(query, answer, model=Q_EVAL_V1)))
+    legal_q = [float(q_value(query, item, model=Q_EVAL_V1)) for item in query.legal_actions]
+    assert plan.best_q == pytest.approx(max(legal_q))
+    assert plan.regret == pytest.approx(plan.best_q - plan.q)
+    seed_value, seq_value, seat_value = watch_profile.parse_watch_key(
+        f"{SEED}:{point.seq}:{point.seat}"
+    )
+    assert (seed_value, seq_value, seat_value) == (SEED, point.seq, point.seat)
+    # 种子是 19 位整数（超出 JS 的 2^53-1）：入口键按字符串解析，一个数字都不能丢
+    assert watch_profile.parse_watch_key("11180427505710402780:595:1") == (
+        11180427505710402780,
+        595,
+        1,
+    )
+    meta = plan.to_meta()
+    assert meta["schema"] == watch_profile.WATCH_SCHEMA
+    assert meta["answers_seq"] == point.seq and meta["action"] == plan.action
+    assert meta["version_commit"] == loaded.commit
+    # fail-closed：座位对不上 / seq 不在这局里 / 版本不存在
+    with pytest.raises(AiEvalSpecError):
+        watch_profile.plan_watch(SEED, seq=point.seq, seat=(point.seat + 1) % 3, version="HEAD")
+    with pytest.raises(AiEvalSpecError):
+        watch_profile.plan_watch(SEED, seq=10**9, seat=point.seat, version="HEAD")
+    with pytest.raises(AiEvalError):
+        watch_profile.plan_watch(SEED, seq=point.seq, seat=point.seat, version="no-such-ref")
+    with pytest.raises(AiEvalSpecError):
+        watch_profile.parse_watch_key("7:3")
+
+
+def test_qwatch_run_is_a_normal_run_and_only_replaces_the_exam_step(tmp_path: Path) -> None:
+    """票 08：检查点 run = 普通 .jsonl + .meta.json（侧车多一格 watch）；只换考试那一手。"""
+    from datetime import datetime
+
+    from sgs_web.replay import list_runs, load_run, read_run_meta, replay_journal
+
+    point = _watch_probe_point()
+    run = watch_profile.watch_run(
+        SEED,
+        seq=point.seq,
+        seat=point.seat,
+        version="HEAD",
+        out_dir=tmp_path,
+        when=datetime(2026, 12, 17, 0, 0, 0),
+    )
+    assert run.name == watch_profile.watch_name(SEED, point.seq, point.seat, "HEAD")
+    assert run.reused is False and run.plan is not None
+    meta = read_run_meta(tmp_path, run.name)
+    watch = meta["watch"]
+    assert watch["schema"] == watch_profile.WATCH_SCHEMA
+    assert watch["action"] == run.plan.action
+    assert watch["answers_seq"] == point.seq
+    assert watch["caption"] == f"考卷作答：HEAD 选了 {run.plan.action_text}"
+    assert watch["log_line"] == f"【考卷作答】{run.plan.action_text}"
+    assert meta["human_seat"] == point.seat
+    assert meta["ask_policy"] == {"auto_skip": False}
+    assert [entry["name"] for entry in list_runs(tmp_path)] == [run.name]
+    payload = load_run(tmp_path, run.name)
+    assert payload["pve_variant"] == "doudizhu"
+    assert any(
+        record.get("kind") == "action"
+        and record.get("accepted")
+        and record.get("answers_seq") == point.seq
+        and record.get("action") == run.plan.action
+        for record in payload["records"]
+    ), "注入的版本答案必须作为一条被接受的应答记录落在记录流里"
+    # 普通 run 的闭环：meta 的 tape 重跑 = 记录流本身
+    records = read_journal(tmp_path / f"{run.name}.jsonl")
+    assert dump_journal(replay_journal(meta)) == dump_journal(records)
+    # 参考局 + 仅该步替换：考试点那一问（含）之前与参照对局逐字节相同
+    reference = directed_engine(
+        SEED, seq=point.seq, seat=point.seat, answer=point.chosen_action
+    )
+    reference_lines = dump_journal(reference.records).splitlines()
+    watch_lines = dump_journal(records).splitlines()
+
+    def _query_line(lines: list[str], seq: int) -> int:
+        for index, line in enumerate(lines):
+            raw = json.loads(line)
+            if raw.get("kind") == "query" and raw.get("seq") == seq:
+                return index
+        raise AssertionError(f"记录流里找不到 seq={seq} 的询问记录")
+
+    cut_reference = _query_line(reference_lines, point.seq)
+    cut_watch = _query_line(watch_lines, point.seq)
+    assert cut_reference == cut_watch
+    assert reference_lines[: cut_reference + 1] == watch_lines[: cut_watch + 1], (
+        "考试点之前必须是同一份参考局（只换那一手）"
+    )
+    # 复用：同 (seed, seq, seat, version) 已落盘 ⇒ 不再重跑参照局
+    again = watch_profile.watch_run(
+        SEED, seq=point.seq, seat=point.seat, version="HEAD", out_dir=tmp_path
+    )
+    assert again.reused is True and again.name == run.name and again.plan is None
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        f"{run.name}.jsonl",
+        f"{run.name}.meta.json",
+    ]
+    # 版本身份变了（HEAD 前进 / 权重变了）⇒ 不复用、换 -2 后缀、不覆盖旧 run
+    loaded = load_version("HEAD")
+    base = watch_profile.watch_name(SEED, point.seq, point.seat, "HEAD")
+    name, existing, journal_path = watch_profile._find_run(
+        tmp_path, base=base, loaded=loaded, seed=SEED, seq=point.seq, seat=point.seat
+    )
+    assert name == run.name and existing is not None and journal_path is not None
+    tampered = json.loads(
+        (tmp_path / f"{run.name}.meta.json").read_text(encoding="utf-8")
+    )
+    tampered["watch"]["version_commit"] = "0" * 40
+    (tmp_path / f"{run.name}.meta.json").write_text(
+        json.dumps(tampered, ensure_ascii=False), encoding="utf-8"
+    )
+    name, existing, journal_path = watch_profile._find_run(
+        tmp_path, base=base, loaded=loaded, seed=SEED, seq=point.seq, seat=point.seat
+    )
+    assert name == f"{run.name}-2" and existing is None and journal_path is None
+
+
+def test_qwatch_cli_writes_the_run_and_prints_the_revisit_key(
+    tmp_path: Path, capsys
+) -> None:
+    """CLI ``qwatch``：写一对普通 run；stdout 给入口键（``?watch=seed:seq:seat&version=``）。"""
+    from ai_eval.cli import main as cli_main
+
+    point = _watch_probe_point()
+    out = tmp_path / "runs"
+    code = cli_main(
+        [
+            "qwatch",
+            "--seed",
+            str(SEED),
+            "--seq",
+            str(point.seq),
+            "--seat",
+            str(point.seat),
+            "--version",
+            "HEAD",
+            "--out-dir",
+            str(out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out)
+    assert payload["run"] == watch_profile.watch_name(SEED, point.seq, point.seat, "HEAD")
+    assert Path(payload["journal"]).is_file() and Path(payload["meta"]).is_file()
+    assert payload["revisit"] == f"?watch={SEED}:{point.seq}:{point.seat}&version=HEAD"
+    assert payload["watch"]["caption"].startswith("考卷作答：HEAD 选了 ")
+    assert f"qwatch run={payload['run']}" in captured.err
+    assert "watch caption=" in captured.err
+
+
+def test_qreport_reaction_rows_link_to_the_table_watch(tmp_path: Path) -> None:
+    """票 08：报告「考试反应」每行给候选 / 基线两条观战链接（JSON + HTML 同一份基址）。"""
+    files = _qreport_inputs(tmp_path / "watch")
+    report = _build_qreport(files)
+    watch = report["reactions"]["watch"]
+    assert watch["locator"] == ["seed", "seq", "seat"]
+    assert watch["base"] == qreport.WATCH_BASE == "http://127.0.0.1:8100/"
+    assert watch["url_template"] == (
+        "http://127.0.0.1:8100/?watch={seed}:{seq}:{seat}&version={version}"
+    )
+    page = qreport.render_qreport_html(report)
+    assert (
+        '<a class="watch" href="http://127.0.0.1:8100/?watch=7:3:1&amp;version=HEAD">看候选</a>'
+        in page
+    )
+    assert (
+        '<a class="watch" href="http://127.0.0.1:8100/?watch=7:3:1&amp;version=ai-v14">看基线</a>'
+        in page
+    )
+    custom = _build_qreport(files, watch_base="http://127.0.0.1:9999")
+    assert custom["reactions"]["watch"]["base"] == "http://127.0.0.1:9999/"
+    assert "http://127.0.0.1:9999/?watch=7:3:1&amp;version=HEAD" in (
+        qreport.render_qreport_html(custom)
+    )
