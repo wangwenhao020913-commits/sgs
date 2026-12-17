@@ -392,6 +392,57 @@ def test_the_shipped_weights_satisfy_the_d4_integer_gaps():
         assert gap >= 0.0499, (constraint.name, gap)
 
 
+def test_quantized_constraints_are_repaired_by_the_cheapest_grid_move():
+    """票 13 的整数 gap 在边界解上会被舍入掉一格：整数表修补按最小 |a| 挪 ±1 格（ai-v16）。
+
+    夹具 = ai-v16 10k 拟合落仓值（无身份 0.069 OK / 公开身份 0.049 < 0.0499）；修补只许
+    动公开约束里 ``|a|`` 最小的「目标数」（系数 −1.0）一格，不许碰「装备先手」「敌我关系」。
+    """
+    keys = tuple(weights.b_key(item) for item in _D4_ITEMS)
+    no_identity, public = semantic_constraints.build("d4", keys)
+    anchor_int = {
+        key: round(weights.anchor(key) * weights.WEIGHT_SCALE) for key in keys
+    }
+    quantized = {
+        weights.b_key("装备先手"): 1010,
+        weights.b_key("伤害牌底价"): 1011,
+        weights.b_key("目标数"): 1039,
+        weights.b_key("期望伤害"): 1050,
+        weights.b_key("敌我关系"): 1014,
+    }
+    values = [
+        quantized.get(key, anchor_int[key]) / weights.WEIGHT_SCALE for key in keys
+    ]
+    assert no_identity.satisfied(values) is True
+    assert public.gap(values) < 0.0499, "夹具必须先复现舍入掉到门槛下的那一格"
+
+    repaired, changes = fit.repair_quantized_constraints(
+        quantized,
+        keys=keys,
+        anchor_int=anchor_int,
+        constraints=(no_identity, public),
+        scale=weights.WEIGHT_SCALE,
+    )
+
+    values = [
+        repaired.get(key, anchor_int[key]) / weights.WEIGHT_SCALE for key in keys
+    ]
+    assert no_identity.satisfied(values) is True
+    assert public.satisfied(values) is True
+    assert public.gap(values) >= 0.0499
+    assert changes == {weights.b_key("目标数"): -1}, "只该动 |a| 最小的那一格"
+
+    again, again_changes = fit.repair_quantized_constraints(
+        repaired,
+        keys=keys,
+        anchor_int=anchor_int,
+        constraints=(no_identity, public),
+        scale=weights.WEIGHT_SCALE,
+    )
+    assert again == repaired, "已满足的整数表再修必须原样返回（幂等）"
+    assert again_changes == {}
+
+
 def test_the_bucketed_d4_constraints_project_and_report_the_integer_gap():
     """D4 多条约束的投影 / report：投影后每条满足，整数量化 gap 仍 > 0。"""
     keys = _d4_sample_keys()
