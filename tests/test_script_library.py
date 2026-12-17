@@ -1117,7 +1117,7 @@ def test_random_tag_mode_is_grant_or_remove_only() -> None:
 
 
 # ---------------------------------------------------------------------------
-# M8 票 07：非武将技能的**显示名**表（遗物 6 条 + 副本全局技能；spec §10）
+# M8 票 07：非武将技能的**显示名**表（遗物 6 条 + 模式技能 2 条 + 副本全局技能；spec §10）
 #
 # 真源住 `tools/sgs_web/descriptions.json` 的 `skill_names` 段（内容文件，与 `skills` 段同
 # 一个文件），**不写进价值表**：价值表只管价格与启用，写进去就是第二份真相。副本全局技能
@@ -1138,16 +1138,34 @@ def _sgs_web():
     return display
 
 
-def test_the_non_hero_display_names_cover_the_six_relics() -> None:
-    """6 条遗物各有一个**短主题名**：键集恰好等于 ``RELIC_SKILL_IDS``（缺 / 多都报）。"""
-    from sgs.skills.relics import RELIC_SKILL_IDS
+def test_the_non_hero_display_names_cover_every_non_hero_carrier() -> None:
+    """非武将载体（标记 / 牌标签 / 遗物 / 魔境效果 / 模式技能）各有一个**显式短名**。
+
+    键集 = 这些载体定义全体 + 鸷烈境的两个副作用键（`zhelie_enter` / `zhelie_exit`，
+    进 / 退境播报也要短名）。缺 / 多都报——短名表不能悄悄长出没人认领的键。
+    doudizhu 票 08：模式技能（``CarrierKind.MODE``，飞扬 / 跋扈）同属"非武将载体"。
+    """
+    from sgs.effects import CarrierKind
+    from sgs.skills import CATALOG
 
     display = _sgs_web()
+    expected = {
+        definition.skill_id
+        for definition in CATALOG.values()
+        if definition.carrier
+        in (
+            CarrierKind.MARKER,
+            CarrierKind.CARD_TAG,
+            CarrierKind.RELIC,
+            CarrierKind.REALM,
+            CarrierKind.MODE,
+        )
+    } | {"hero.mo_guanyu.zhelie_enter", "hero.mo_guanyu.zhelie_exit"}
 
-    assert set(display.NON_HERO_SKILL_NAMES) == set(RELIC_SKILL_IDS), (
-        "显示名表的键集必须恰好是六条遗物："
-        f"缺 {sorted(set(RELIC_SKILL_IDS) - set(display.NON_HERO_SKILL_NAMES))} / "
-        f"多 {sorted(set(display.NON_HERO_SKILL_NAMES) - set(RELIC_SKILL_IDS))}"
+    assert set(display.NON_HERO_SKILL_NAMES) == expected, (
+        "显示名表的键集必须恰好是非武将载体 + 鸷烈境进 / 退境副作用："
+        f"缺 {sorted(expected - set(display.NON_HERO_SKILL_NAMES))} / "
+        f"多 {sorted(set(display.NON_HERO_SKILL_NAMES) - expected)}"
     )
     for skill_id, name in display.NON_HERO_SKILL_NAMES.items():
         assert name.strip(), f"{skill_id} 的显示名是空串"

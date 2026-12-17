@@ -4,6 +4,28 @@
  */
 "use strict";
 
+/* -------------------------------------------------------------- 身份标签 */
+
+/** 斗地主变体的身份显示副本（doudizhu 票 10 / spec §2.6 / Q11）：农民 = 友 →「民」、
+ *  地主 = 敌 →「主」。身份值域（记录流里的 `ally` / `enemy`）与前端的四身份
+ *  `interaction.js:identityLabel` 都不动；这张表必须与服务端
+ *  `sgs_web.display.DOUDIZHU_IDENTITY_LABELS` 逐字相等——漂移由
+ *  `tests/test_web_static.py` 的副本比对与 `tests/test_doudizhu_web.py` 拦。 */
+const DOUDIZHU_IDENTITY_LABELS = { ally: "民", enemy: "主" };
+
+/** 回放页的身份 → 中文标签：`variant === "doudizhu"` 时 友 / 敌 显示 民 / 主。
+ *
+ *  `variant` 是服务端回放载荷的 `pve_variant`（header 的 `rule_config.pve.variant`，
+ *  `replay.load_run` 的派生态）；活牌桌读服务端下发的 `identity_label`，回放没有那一格，
+ *  故按同一映射在本地翻。其余模式（身份局四身份 / 普通 PVE）照 `identityLabel` 不动。 */
+function replayIdentityLabel(identity, variant) {
+  if (variant === "doudizhu") {
+    const label = DOUDIZHU_IDENTITY_LABELS[identity];
+    if (label) return label;
+  }
+  return identityLabel(identity);
+}
+
 /* ------------------------------------------------------------------ 录像 */
 
 /** 一条录像的摘要行（开局页「已有录像」与回放页空壳引导**共用**这一份）。 */
@@ -51,6 +73,9 @@ async function openReplay(name) {
     state.replay = {
       name,
       meta: body.meta,
+      // doudizhu 票 10：身份标签的变体（斗地主 ⇒ 民 / 主）——服务端从 header 的
+      // `rule_config.pve.variant` 抄出的 `pve_variant`（回放载荷派生，录像文件里没有）。
+      variant: body.pve_variant || null,
       records: body.records,
       // U1-05：服务端已按录像的人类座位过滤好的简易叙事；回放页只渲染。
       narrative: body.narrative || [],
@@ -212,7 +237,9 @@ function renderReplaySeats(replay) {
     const hp = seatState.hp === null || seatState.hp === undefined
       ? "—"
       : `${seatState.hp} / ${seatState.hpMax === null || seatState.hpMax === undefined ? "?" : seatState.hpMax}`;
-    const identity = seatState.identity ? identityLabel(seatState.identity) : "—";
+    const identity = seatState.identity
+      ? replayIdentityLabel(seatState.identity, replay.variant)
+      : "—";
     const armor = Math.max(0, Number(seatState.armor) || 0);
     // 护甲段只在 > 0 时写，零护甲的回放文本与旧版逐字节同形（W7 的惰性）。
     const armorText = armor > 0 ? ` · 护甲 ${armor}` : "";

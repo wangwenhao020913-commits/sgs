@@ -1727,6 +1727,107 @@ def test_replay_page_keeps_using_the_base_step_without_flight_pacing() -> None:
 
 
 # ---------------------------------------------------------------------------
+# doudizhu 票 10：回放页的身份标签副本（主 / 民）——归属 + 不漂移
+#
+# 回放页没有服务端下发的 `identity_label` 可读（记录流里只有 `ally` / `enemy`），只能
+# 把斗地主的显示映射抄一份。判据两条：
+#
+# 1. **不漂移**：抄的那份 `DOUDIZHU_IDENTITY_LABELS` 必须与 `sgs_web.display` 的唯一
+#    映射逐字相等（与 `test_identity_ratio_display_copy_matches_the_engine_rosters`
+#    同一条纪律：前端没有构建步骤，副本漂了只能靠测试拦）；
+# 2. **归属**：副本只住 `replay.js` 一处；四身份共用的 `interaction.js:identityLabel`
+#    一个斗地主键都不加；变体从回放载荷的 `pve_variant` 进 `state.replay.variant`，
+#    座位行的身份标签经 `replayIdentityLabel` 渲染。
+#
+# 这一节只钉**静态归属**（东西住哪、字面量抄得对不对）。**行为**（服务端 `load_run` 的
+# 真回放载荷 → 真 `openReplay` → 座位行画出 民 / 主）归 `tests/test_doudizhu_web.py::
+# test_the_replay_page_shows_min_and_zhu_through_the_real_open_replay`：那边不 grep 源码，
+# `openReplay` 忘传 `variant` 或座位行不走变体映射都会当场红。
+# ---------------------------------------------------------------------------
+
+_DOUDIZHU_LABELS_BLOCK = re.compile(r"const DOUDIZHU_IDENTITY_LABELS = \{(?P<body>[^}]*)\};")
+_DOUDIZHU_LABEL_ENTRY = re.compile(r"(?P<key>[A-Za-z_$][\w$]*):\s*\"(?P<label>[^\"]+)\"")
+
+
+def _replay_doudizhu_labels() -> dict[str, str]:
+    """解析 `replay.js` 的 `const DOUDIZHU_IDENTITY_LABELS = { … };`（去注释后的字面量）。"""
+    text = _strip_js_comments(_REPLAY_JS.read_text(encoding="utf-8"))
+    block = _DOUDIZHU_LABELS_BLOCK.search(text)
+    assert block is not None, "replay.js 里找不到 `const DOUDIZHU_IDENTITY_LABELS = { ... };`"
+    return {
+        match.group("key"): match.group("label")
+        for match in _DOUDIZHU_LABEL_ENTRY.finditer(block.group("body"))
+    }
+
+
+def test_the_doudizhu_identity_labels_copy_matches_the_display_table() -> None:
+    """`replay.js` 的 主 / 民 副本必须等于 `display.py` 的唯一映射（spec §2.6 / Q11）。
+
+    期望值先由 **spec 的 Q11 字面量**（农民 = 友 → 民、地主 = 敌 → 主）钉一次——两侧
+    一起写错也照样红；再与服务端 `sgs_web.display.DOUDIZHU_IDENTITY_LABELS` 比对。
+    """
+    if str(REPO_ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from sgs_web.display import DOUDIZHU_IDENTITY_LABELS
+
+    spec = {"ally": "民", "enemy": "主"}  # Q11：农民 = 友（显示 民）、地主 = 敌（显示 主）
+    expected = {identity.value: label for identity, label in DOUDIZHU_IDENTITY_LABELS.items()}
+    assert expected == spec, (
+        f"服务端映射表被改了？display.DOUDIZHU_IDENTITY_LABELS 实得 {expected}"
+    )
+    assert _replay_doudizhu_labels() == spec, (
+        "replay.js:DOUDIZHU_IDENTITY_LABELS 与 sgs_web.display.DOUDIZHU_IDENTITY_LABELS "
+        f"漂移：前端 {_replay_doudizhu_labels()} / 规范 {spec}"
+    )
+
+
+def test_the_doudizhu_identity_mapping_has_one_home_and_rides_the_replay_variant() -> None:
+    """归属：斗地主的主 / 民映射只住 `replay.js`；变体只从回放载荷的 `pve_variant` 来。
+
+    行为（斗地主显示 民 / 主、身份局四身份不动、普通 PVE 旧回落）归
+    `tests/test_doudizhu_web.py::test_the_replay_page_shows_min_and_zhu_through_the_real_open_replay`
+    ——那条走真 `load_run` 载荷 + 真 `openReplay`；这里只钉跨文件的静态归属。
+    """
+    replay_text = _strip_js_comments(_REPLAY_JS.read_text(encoding="utf-8"))
+    owners = [
+        path.name
+        for path in sorted(STATIC_DIR.glob("*.js"))
+        if "DOUDIZHU_IDENTITY_LABELS" in _strip_js_comments(path.read_text(encoding="utf-8"))
+    ]
+    assert owners == ["replay.js"], f"斗地主标签副本只住 replay.js 一处（被抄了？）：{owners}"
+    labels_sites = [
+        path.name
+        for path in sorted(STATIC_DIR.glob("*.js"))
+        if re.search(r'(?:ally|enemy)\s*:\s*"[民主]"', _strip_js_comments(path.read_text(encoding="utf-8")))
+    ]
+    assert labels_sites == ["replay.js"], (
+        f"`ally: \"民\"` / `enemy: \"主\"` 的字面量只许出现在 replay.js：{labels_sites}"
+    )
+
+    # 四身份共用的翻译点不动：`identityLabel` 仍是四值，斗地主映射不许混进去
+    # （活牌桌的四身份读服务端 `identity_label`，回放的四身份读这一份）。
+    interaction = _strip_js_comments((STATIC_DIR / "interaction.js").read_text(encoding="utf-8"))
+    identity_label_fn = _js_function(interaction, "identityLabel")
+    for needle in ('lord: "主公"', 'loyalist: "忠臣"', 'rebel: "反贼"', 'renegade: "内奸"'):
+        assert needle in identity_label_fn, f"身份局四身份的中文表被动了：{needle}"
+    assert "doudizhu" not in identity_label_fn and '"民"' not in identity_label_fn, (
+        "斗地主映射不许混进四身份共用的 identityLabel（回放另有 replayIdentityLabel）"
+    )
+
+    # 变体的读法：服务端回放载荷的 `pve_variant` → `state.replay.variant` → 座位行。
+    replay_py = (REPO_ROOT / "tools" / "sgs_web" / "replay.py").read_text(encoding="utf-8")
+    assert '"pve_variant"' in replay_py, "回放载荷要在 replay.py 一侧派生 pve_variant"
+    open_replay = _js_function(replay_text, "openReplay")
+    assert "variant: body.pve_variant" in open_replay, (
+        "回放页的变体只读服务端回放载荷的 pve_variant（不从头字段 or 人数去猜）"
+    )
+    seats = _js_function(replay_text, "renderReplaySeats")
+    assert "replayIdentityLabel(seatState.identity, replay.variant)" in seats, (
+        "座位行的身份标签必须走变体感知的 replayIdentityLabel（斗地主 民 / 主）"
+    )
+
+
+# ---------------------------------------------------------------------------
 # damage-fx-natures 票 07：3 / 4 档演出期间暂停前端记录回放
 #
 # 判据 = 在播表（`damage-fx.js:damagePlays`），暂停门 = 回放排程（`session.js` 的
@@ -3924,6 +4025,10 @@ def test_the_sfx_mixer_table_is_on_top_with_six_separate_voices_and_no_audio_fil
       照旧全扫）出现音频文件仍判红；
     - `voices/` 目录里的每条都被映射表引用、表里的每个文件名都有文件——那两条由
       `test_the_card_voice_table_covers_the_160_deck_and_the_assets_match_it` 钉。
+
+    battle-letter-fx 票 01 再加第二类用户素材（战斗字效的三幕音轨）：`static/media/*.wav`
+    （`sfx-letter-fx.js` 读，原型 `media/` 原样搬进来）——白名单因此是**两个目录、各收各的
+    格式**：`voices/` 只收 `.mp3`、`media/` 只收 `.wav`。
     """
     text = (STATIC_DIR / "sfx.js").read_text(encoding="utf-8")
     block = re.search(r"var VOICE = \{(?P<body>.*?)\n  \};", text, re.S)
@@ -3944,7 +4049,10 @@ def test_the_sfx_mixer_table_is_on_top_with_six_separate_voices_and_no_audio_fil
     )
 
     audio_suffixes = {".mp3", ".ogg", ".wav", ".m4a", ".flac", ".aac"}
-    whitelist = STATIC_DIR / "voices"
+    # 白名单 = 用户素材的两个目录（battle-letter-fx 票 01：战斗字效的三幕音轨是第二类用户素材）。
+    # 每个目录只收自己的格式：`voices/` = 卡牌语音 mp3（映射表与 MIME 都只认它）；
+    # `media/` = 战斗字效的 wav（`sfx-letter-fx.js` 的三幕音轨，48kHz/16bit）。
+    whitelist = {STATIC_DIR / "voices": ".mp3", STATIC_DIR / "media": ".wav"}
     found: list[Path] = []
     for root in (
         REPO_ROOT / "tools", REPO_ROOT / "src", REPO_ROOT / "tests",
@@ -3956,15 +4064,22 @@ def test_the_sfx_mixer_table_is_on_top_with_six_separate_voices_and_no_audio_fil
             path for path in root.rglob("*")
             if path.is_file() and path.suffix.lower() in audio_suffixes
         )
-    outside = [path for path in found if whitelist not in path.parents]
+    outside = [
+        path for path in found
+        if not any(directory in path.parents for directory in whitelist)
+    ]
     assert not outside, (
         "伤害音效仍**全部现场合成**：白名单之外不得出现音频文件"
-        f"（只许 `static/voices/`，用户素材）：{[str(p) for p in outside[:5]]}"
+        f"（只许 `static/voices/` 与 `static/media/`，用户素材）：{[str(p) for p in outside[:5]]}"
     )
     assert found, "白名单里应当有卡牌语音素材（40 条）——本条不是把「有音频」也禁掉"
     for path in found:
-        assert path.suffix.lower() == ".mp3", (
-            f"卡牌语音素材只收 mp3（映射表与 MIME 都只认它）：{path}"
+        allowed = next(
+            (suffix for directory, suffix in whitelist.items() if directory in path.parents),
+            None,
+        )
+        assert path.suffix.lower() == allowed, (
+            f"`{allowed}` 目录只收 {allowed}（各自的读法都只认它）：{path}"
         )
 
 
@@ -10588,7 +10703,7 @@ def test_the_lobby_panels_open_in_the_shared_window_shell() -> None:
             rf'on\("btn-lobby-{kind}",\s*\(\)\s*=>\s*openLobbyWindow\("{kind}"\)\)', lobby_js
         ), f"工具行的「{kind}」键必须打开自己那一扇窗"
     assert re.search(r'on\("btn-pool-open",\s*\(\)\s*=>\s*openLobbyWindow\("pool"\)\)', lobby_js), (
-        "将池摘要面板里要有「打开将池预设」的第二个入口（同一扇窗）"
+        "将池面板里要有「打开将池预设」的第二个入口（同一扇窗）"
     )
     stash = html.index('id="lobby-window-stash"')
     assert last_main < stash < html.index('id="script-confirm"'), (
@@ -12105,8 +12220,10 @@ def test_the_detail_and_the_lobby_show_the_same_trimmed_skill_description() -> N
     1. **服务端只有一个裁切口**：`projection._skill_entry`（详情清单与可操作清单的共同条目）
        的 `description` 就是 `display_skill_description`——不是原文、也不是前端第二次裁；
     2. 取样技能（界关羽【武圣】）的原文带「本仓实现」注记，裁完的文本**不含注记**且是原文前缀；
-    3. **前端零正则**：`hero-detail.js` 只用 `skillDescription(skill)` 读载荷，文件里没有
-       「本仓」、没有 `slice` / `replace` / 正则——裁切规则不入前端第二份。
+    3. **前端零正则**：skill-detail-ux 票 04 起 `hero-detail.js` 读服务端那两把读口
+       （`skillShownText(skill)` 选当前级文本 / 默认完整描述、`skillShownSegments(skill)` 取
+       同一份文本的术语分段，各**一次**），文件里没有「本仓」、没有 `slice` / `replace` /
+       正则——裁切规则不入前端第二份。
     """
     for entry in (REPO_ROOT / "tools", REPO_ROOT / "src"):
         if str(entry) not in sys.path:
@@ -12133,20 +12250,530 @@ def test_the_detail_and_the_lobby_show_the_same_trimmed_skill_description() -> N
         f"实际 {entry['description']!r}"
     )
     assert entry["description"] != raw, "不许再下发全文（首页右栏与详情会再差一次）"
-    assert entry["description"].endswith("你使用方块【杀】无距离限制。"), (
+    assert entry["description"].endswith("你使用方块“杀”无距离限制。"), (
         f"裁到第一个「本仓」注记处、前文逐字保留：{entry['description']!r}"
     )
 
     detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
-    assert detail_js.count("skillDescription(skill)") == 1, (
-        "两条技能清单（武将 / 装备）共用同一句 `skillDescription(skill)`（一份实现）"
+    assert detail_js.count("skillShownText(skill)") == 1, (
+        "`skillShownText(skill)` 是「当前级文本 or 默认完整描述」的唯一读口（票 03 立的，"
+        "详情行读一次；技能名是否挂悬停宿主拿它与 `description` 比）"
+    )
+    assert detail_js.count("skillShownSegments(skill)") == 1, (
+        "`skillShownSegments(skill)` 是行内正文分段的唯一读口（票 03 立的，详情行读一次）"
     )
     for banned in ("本仓", ".slice(", ".replace(", ".match("):
         assert banned not in detail_js, (
             f"前端不裁技能描述（裁切口只有 `descriptions.py` 一处）：出现 {banned!r}"
         )
-    core_js = (STATIC_DIR / "core.js").read_text(encoding="utf-8")
-    assert "function skillDescription(skill)" in core_js, "`skillDescription` 仍是唯一读法"
+    session_js = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    for name in ("skillShownText", "skillShownSegments", "skillLevelKey"):
+        assert f"function {name}(skill)" in session_js, (
+            f"票 03 / 04 的读口 `{name}` 必须住在 `session.js`（前端只查表，不解析等级文案）"
+        )
+
+
+def test_the_battle_ui_wires_the_theme_skill_tip_layer() -> None:
+    """skill-detail-ux 票 04：详情窗 / 技能按钮 / 徽标 / 武将块标签都走主题浮层 `#skilltip`。
+
+    判据分四层（票面 §1–§4 / §6）：
+
+    1. **宿主属性名写死一处**：`skill-tip.js:skillTipHost` 是唯一写 `data-skilltip*` 的地方，
+       委托只在 document 上挂 mouseover / mousemove / mouseout 三条（不新开第二层、不挂逐节点
+       监听）；既有 `data-skill` / `data-effect-detail` 两条通道不动（剧本模式回归）；
+    2. **详情行**（`hero-detail.js:detailSkillRow`）：普通段 textContent、术语段
+       `span.skill-term` + 宿主；技能名只在「行内文本 ≠ 默认完整描述」时挂 `has-tip`；
+       徽标（☆ / 已用 / 已觉醒 / N级 / 失效 / 失去）全部换成主题浮层宿主，原生 `title` 退休；
+    3. **技能按钮**（`table.js:renderSkills` / `applySkillState`）：去掉 `title`、改挂主题浮层，
+       `aria-label` 保留；正文读 `skillShownText`（与详情行逐字相同）；
+    4. **武将块标签**（`seat-view.js:fillHeroTags`）：有 `description` 的换主题浮层，没有的
+       原样（`markerRows` 本轮不动）；
+    5. **样式钩子**：术语点线 / 技能名实线 / `pre-line` / 徽标字号（`battle-ui.css` 里
+       `#table-shell .hero-detail .skill-life.level` 12 / 22 dsu）。
+    """
+    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
+    table_js = (STATIC_DIR / "table.js").read_text(encoding="utf-8")
+    seat_js = (STATIC_DIR / "seat-view.js").read_text(encoding="utf-8")
+    tip_js = (STATIC_DIR / "skill-tip.js").read_text(encoding="utf-8")
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    battle = (STATIC_DIR / "battle-ui.css").read_text(encoding="utf-8")
+
+    # 1. 浮层：一次委托仍是三条 document 监听；宿主属性名只住 skillTipHost 一处。
+    assert tip_js.count("document.addEventListener(") == 3, (
+        "浮层只在 document 上挂三条监听（mouseover / mousemove / mouseout）——一次委托"
+    )
+    for event in ("mouseover", "mousemove", "mouseout"):
+        assert tip_js.count(f'document.addEventListener("{event}"') == 1, (
+            f"`{event}` 只该有一条 document 监听"
+        )
+    host = _function_source(tip_js, "skillTipHost")
+    for attr in ("data-skilltip", "data-skilltip-name", "data-skilltip-kind", "data-skilltip-desc"):
+        assert f'"{attr}"' in host, (
+            f"宿主属性 `{attr}` 只该在 `skillTipHost` 里写死一处（票 05 共用）：{host}"
+        )
+        assert attr not in detail_js and attr not in table_js and attr not in seat_js, (
+            f"其它脚本不许各写一套宿主属性 `{attr}`（统一走 skill-tip.js:skillTipHost）"
+        )
+    dispatch = tip_js[tip_js.index('document.addEventListener("mouseover"'):]
+    assert '"[data-skilltip]"' in tip_js and "skillTipThemeHostOf(" in dispatch, (
+        "委托要认票 04 的主题宿主 `[data-skilltip]`（同一个 `closest` 帮手，三条监听共用）"
+    )
+    assert '"data-skill"' in tip_js and '"[data-effect-detail]"' in tip_js, (
+        "既有 `data-skill` / `data-effect-detail` 两条通道不许被票 04 拆掉（剧本模式回归）"
+    )
+
+    # 2. 详情行：两个读口各一次、术语段 span + 宿主、技能名条件宿主、徽标 title 退休。
+    row = _function_source(detail_js, "detailSkillRow")
+    assert row.count("skillShownSegments(skill)") == 1, (
+        f"详情行正文只读 `skillShownSegments(skill)` 一处（普通段 textContent、术语段 span）：{row}"
+    )
+    assert 'setAttribute("title"' not in row, (
+        f"徽标 / 技能名不再用原生 title（改主题浮层宿主，aria-label 保留）：{row}"
+    )
+    assert "skillTipHost(" in row, f"详情行的宿主统一走 `skillTipHost`：{row}"
+    assert '"skill-term"' in row, f"术语段要挂点线下划线的类 `.skill-term`：{row}"
+    assert '"skill" ' in row or '"skill",' in row, (
+        f"技能名宿主走 `skillTipHost(name, \"skill\", …)`：{row}"
+    )
+    assert "has-tip" in row, f"技能名只在文本不同时挂 `.has-tip` 实线下划线：{row}"
+    badge_tip = _function_source(detail_js, "detailBadgeTip")
+    assert "aria-label" in badge_tip and "skillTipHost(" in badge_tip, (
+        f"徽标换成主题浮层后 aria-label 仍保留（读屏有说明），宿主走同一口：{badge_tip}"
+    )
+    assert "detailBadgeTip(" in row, f"☆ / 已用 / 已觉醒 / N级 / 失效 / 失去 都走同一个徽标宿主：{row}"
+    lifecycle = _function_source(detail_js, "detailSkillLifecycle")
+    assert "title" not in lifecycle, (
+        f"`detailSkillLifecycle` 不再造原生 `title`（解释文本改喂主题浮层 / aria-label）：{lifecycle}"
+    )
+
+    # 3. 技能按钮：渲染与三态写入都不再写 title，改挂主题浮层；aria-label 仍在。
+    render = _function_source(table_js, "renderSkills")
+    assert 'setAttribute("title"' not in render, (
+        f"底部技能按钮去掉原生 title（换主题浮层宿主）：{render}"
+    )
+    assert "skillButtonTip(" in render or "skillTipHost(" in render, (
+        f"技能按钮走主题浮层宿主（名 + 类别 + 与详情行逐字相同的正文）：{render}"
+    )
+    assert "aria-label" in render, "按钮的 aria-label 仍保留"
+    state = _function_source(table_js, "applySkillState")
+    assert 'setAttribute("title"' not in state, (
+        f"`applySkillState` 写 title 的那条也换成主题浮层宿主：{state}"
+    )
+    assert "skillButtonTip(" in state or "skillTipHost(" in state, (
+        f"`applySkillState` 同样走主题浮层宿主：{state}"
+    )
+    assert "aria-label" in state, "失效态的 aria-label 仍保留"
+    assert "skillShownText(skill)" in table_js, (
+        "技能按钮正文读 `skillShownText(skill)`（与详情行同一份当前级文本，前端不拼）"
+    )
+
+    # 4. 武将块标签：有 description 的换主题浮层；没有说明的原样；markerRows 不动。
+    tags = _function_source(seat_js, "fillHeroTags")
+    assert "skillTipHost(" in tags and "tag.description" in tags, (
+        f"有 description 的标签（整肃任务 / 术语标签）改挂主题浮层：{tags}"
+    )
+    assert "chip.title" not in tags and 'setAttribute("title"' not in tags, (
+        f"标签不再写原生 title：{tags}"
+    )
+    markers = _function_source(seat_js, "markerRows")
+    assert "skillTipHost(" not in markers and '"title"' in markers, (
+        f"标记行（凶×N）本轮不动（仍是原生 title）：{markers}"
+    )
+
+    # 5. 样式钩子：术语点线 / 技能名实线 / pre-line / 徽标字号（两份 CSS 各写各的）。
+    def rule_of(text: str, selector: str) -> str:
+        match = re.search(rf"{re.escape(selector)}\s*\{{(?P<body>[^}}]*)\}}", text)
+        assert match is not None, f"找不到规则 {selector}"
+        return match.group("body")
+
+    detail_p = rule_of(style, ".hero-detail .detail-skill p")
+    assert "white-space: pre-line" in detail_p, f"详情行正文按换行渲染（spec §2.4）：{detail_p}"
+    term_rule = rule_of(style, ".hero-detail .skill-term")
+    assert "underline dotted" in term_rule and "cursor: help" in term_rule, (
+        f"术语 = 点线下划线 + 可悬停光标：{term_rule}"
+    )
+    name_rule = rule_of(style, ".hero-detail .skill-name.has-tip")
+    assert "text-decoration: underline;" in name_rule and "dotted" not in name_rule, (
+        f"技能名 = 实线下划线（与术语点线区分）：{name_rule}"
+    )
+    assert "cursor: help" in name_rule, f"技能名宿主也要提示可悬停：{name_rule}"
+    tip_desc = rule_of(style, ".skilltip .tt-desc")
+    assert "white-space: pre-line" in tip_desc, f"浮层正文按换行渲染：{tip_desc}"
+
+    battle_p = rule_of(battle, "#table-shell .hero-detail .detail-skill p")
+    assert "white-space: pre-line" in battle_p, f"牌桌壳的详情行正文也要 pre-line：{battle_p}"
+    battle_term = rule_of(battle, "#table-shell .hero-detail .skill-term")
+    assert "underline dotted" in battle_term, f"牌桌壳的术语点线：{battle_term}"
+    battle_name = rule_of(battle, "#table-shell .hero-detail .skill-name.has-tip")
+    assert "text-decoration: underline;" in battle_name and "dotted" not in battle_name, (
+        f"牌桌壳的技能名实线：{battle_name}"
+    )
+    badge = rule_of(battle, "#table-shell .hero-detail .skill-life.level")
+    assert "font-size: calc(12 * var(--dsu))" in badge, (
+        f"N级 徽标字号 9→12 dsu（spec §2.4）：{badge}"
+    )
+    assert "line-height: calc(22 * var(--dsu))" in badge, (
+        f"N级 徽标行高 16→22 dsu（spec §2.4）：{badge}"
+    )
+    for selector in ("#table-shell .skilltip .tt-desc", "#skilltip .tt-desc"):
+        assert "white-space: pre-line" in rule_of(battle, selector), (
+            f"牌桌壳的浮层正文也要 pre-line：{selector}"
+        )
+
+
+def test_the_open_detail_window_refreshes_from_the_render_table_fingerprint() -> None:
+    """skill-detail-ux 票 04 / spec §2.5：已开的详情窗随 `renderTable` 按指纹刷新。
+
+    判据（票面 §5 的 `modal.js` / `hero-detail.js` / `table.js` 三处接线）：
+
+    - `renderTable` 末尾（`renderDiscardPanel` / `syncAvatarAppearance` 附近）显式调
+      `syncHeroDetail()`——重画由调用方说，浮层 / 图层不反向调；
+    - `syncHeroDetail` 读 `tableViewForRender()`（回放期是 live view），关着时 no-op，
+      指纹没变不动 DOM，变了才走 `syncHeroModal()`（沿用同座位保留 `.detail-text` 滚动）；
+    - 指纹含：座位 + 玩家名 / 存活 / 体力 / 手牌 + 每技能动态字段 / 描述 / 等级 + 本轮资源；
+    - `renderHeroDetailBody` 每次落 DOM 后记下指纹（同一份算式，两处不各写一套）。
+    """
+    detail_js = (STATIC_DIR / "hero-detail.js").read_text(encoding="utf-8")
+    table_js = (STATIC_DIR / "table.js").read_text(encoding="utf-8")
+
+    render = _function_source(table_js, "renderTable")
+    assert "syncHeroDetail()" in render, (
+        f"renderTable 末尾要给已开的详情窗一次按指纹的刷新：{render[-400:]}"
+    )
+    assert render.index("renderDiscardPanel()") < render.index("syncHeroDetail()"), (
+        "刷新点排在 `renderDiscardPanel` 之后（与 `syncAvatarAppearance` 同一档收尾）"
+    )
+    assert render.index("syncAvatarAppearance()") < render.index("syncHeroDetail()"), (
+        "刷新点排在 `syncAvatarAppearance` 之后（同一族检视窗的收尾处）"
+    )
+
+    sync = _function_source(detail_js, "syncHeroDetail")
+    assert "state.modal.heroSeat === null" in sync, f"详情窗关着 ⇒ no-op：{sync}"
+    assert "tableViewForRender()" in sync, f"回放期也读 live view（同一份视图）：{sync}"
+    assert "HERO_DETAIL_FINGERPRINT" in sync, f"指纹没变不动 DOM：{sync}"
+    assert "syncHeroModal()" in sync, f"指纹变了才重画详情（走 syncHeroModal）：{sync}"
+
+    fingerprint = _function_source(detail_js, "heroDetailFingerprint")
+    for needle in (
+        "playerAt(",
+        "heroNameOf(",
+        "player.alive",
+        "player.hp",
+        "handReading(",
+        "detailSkillsFor(",
+        "skill.description",
+        "skill.level",
+        "skill.awakened",
+        "skill.limited_used",
+        "skill.state",
+    ):
+        assert needle in fingerprint, (
+            f"详情刷新指纹要含 {needle!r}（票面 §5：座位 + 名 / 存活 / 体力 / 手牌 + "
+            f"技能动态字段 / 描述 / 等级）：{fingerprint}"
+        )
+    assert "run.relics" in fingerprint or "board.run" in fingerprint, (
+        f"指纹还要含本轮资源（遗物 / 副本全局技能 / 标签）：{fingerprint}"
+    )
+    assert "HERO_DETAIL_FINGERPRINT = heroDetailFingerprint(view, seat)" in detail_js, (
+        "详情正文落盘后记下同一份指纹（不在另一处重算）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 05：开局页技能编辑 / 术语右键 / 换行（spec §2.4、§2.6）
+#
+# 开局页右栏的技能全文是**另一份载荷**（`/api/heroes`），票 03 的对战读口
+# （`session.js:skillShown*`）不在这条路上：`lobby.js` 自己读 `description_segments` /
+# `description` / `levels` / `level_max`，仍守「零正则、零裁切、零第二份文案」——分段与
+# 术语解释都只来自服务端，前端只照段铺 DOM。落盘只有一个口：`/api/skill-texts` 的
+# **整表覆盖**（每次先 GET 当前表再合并，绝不拿缓存旧表覆盖别人的改动）。
+# ---------------------------------------------------------------------------
+
+_TERM_MENU_ID = "lobby-term-menu"
+"""右键术语的自定义菜单节点（静态节点，住所有 `<main>` 之外、与 `#skilltip` 同区）。"""
+
+_LOBBY_TEXT_TERMS = ("setAttribute", "textContent")
+"""`lobby.js` 铺文案 / 造节点只用这两口（不拼 HTML、不写属性名）。"""
+
+
+def _css_rule_for(selector: str, *, positional: bool = False) -> str:
+    """`style.css` 里选择器组**逐项等于** `selector` 的那条规则体（按逗号分组逐项比对）。
+
+    `positional=True` 时再按「带 `position:` 声明」筛一次（`.ctxmenu` 与 `.skilltip` 一样
+    也出现在共用 `--f*` 的分组里，别取错那一条）。
+    """
+    matches = [
+        body
+        for selectors, body in _css_rules()
+        if selector in [one.strip() for one in selectors.split(",")]
+    ]
+    if positional:
+        matches = [body for body in matches if re.search(r"(?m)^\s*position:", body)]
+    assert len(matches) == 1, (
+        f"style.css 里 `{selector}` 的规则应当恰好一条，实得 {len(matches)} 条"
+    )
+    return matches[0]
+
+
+def test_the_lobby_skill_text_renders_the_server_segments_only() -> None:
+    """票 05 §1 / spec §2.1–§2.4：开局页右栏的技能全文**只**按服务端分段渲染。
+
+    判据：
+    1. `renderLobbySkills` 把每条技能的 `description_segments` 交给 `lobbySkillSegments`，
+       不再把整段 `skill.description` 一次 `textContent` 印完（那样会丢掉术语点线）；
+    2. 普通段 = 纯文本节点（`createTextNode`），术语段 = `span.skill-term` + 主题浮层宿主
+       `skillTipHost(term, "term", { name, desc: segment.description })`——宿主属性名只住
+       `skill-tip.js`（本文件一个都不许拼），术语解释就是服务端挂在段上的 `description`；
+    3. 分段这条路上**零正则 / 零裁切 / 零拼字**；
+    4. 「编辑」键挂在每条技能的名字行旁，且只在有版本时（`!version` 那一支先 return 空态
+       说明）；空态 / 换版本都把开着的文案窗收掉（不串人）；
+    5. 样式钩子：`.sd` 按换行渲染（`white-space: pre-line`）、术语段点线下划线 + 可悬停光标。
+    """
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+    panel = _js_function(lobby_js, "renderLobbySkills")
+    assert "lobbySkillSegments(desc, skill)" in panel, (
+        "技能描述要按服务端分段铺（`description_segments`），不是整段 textContent"
+    )
+    assert 'className = "sd"' in panel, "描述仍是 `.sd`（不另起类名：既有读法照旧）"
+    assert 'className = "sn"' in panel, "名字仍是 `.sn`（「编辑」键不许挤进这一格）"
+    segments = _js_function(lobby_js, "lobbySkillSegments")
+    assert "skill.description_segments" in segments, (
+        "分段只来自服务端载荷的 `description_segments`（前端不切段）"
+    )
+    assert 'segment.kind === "term"' in segments and "lobbyTermSpan(segment)" in segments, (
+        "术语段单独造 span（普通段走文本节点）"
+    )
+    assert "createTextNode(" in segments, "普通段走 textContent（不拼 HTML）"
+    assert "skill.description" in segments, (
+        "分段缺失（旧载荷 / 夹具）时回落整段 description（与票 04 的详情行同一条读法）"
+    )
+    span = _js_function(lobby_js, "lobbyTermSpan")
+    assert 'skillTipHost(term, "term", { name, desc: explanation })' in span, (
+        "术语段挂主题浮层宿主（统一走 skill-tip.js:skillTipHost）"
+    )
+    assert "segment.text" in span and "segment.description" in span, (
+        "术语名与解释都只来自服务端分段（不查表、不写第二份文案）"
+    )
+    assert '"skill-term"' in span, "术语段挂 `.skill-term`（点线下划线的钩子）"
+    for source, where in ((segments, "lobbySkillSegments"), (span, "lobbyTermSpan")):
+        for banned in (".replace(", ".match(", ".split(", ".slice(", ".trim(", "RegExp"):
+            assert banned not in source, (
+                f"`{where}` 里出现 `{banned}`：开局页分段只照抄服务端，零正则 / 零裁切 / 零拼字"
+            )
+    for attr in ("data-skilltip", "data-skilltip-name", "data-skilltip-kind", "data-skilltip-desc"):
+        assert attr not in lobby_js, (
+            f"宿主属性 `{attr}` 只住 skill-tip.js:skillTipHost（开局页共用同一口，不各拼一套）"
+        )
+
+    empty_at = panel.index("if (!version)")
+    edit_at = panel.index('"skill-edit"')
+    assert empty_at < edit_at, "空态（点将关着 / 没选版本）先 return：不挂「编辑」键"
+    assert '"编辑"' in panel, "每条技能头旁的键文案 = 「编辑」"
+    assert 'setAttribute("data-skill-id"' in panel, "「编辑」键带 data-skill-id（委托按它找技能）"
+    assert "closeLobbyTextEditor()" in panel[empty_at:edit_at], (
+        "空态 / 换版本要把开着的文案窗收掉（不串人）"
+    )
+
+    sd_rule = _css_rule_for(".design-canvas .skillblock .sd")
+    assert "white-space: pre-line" in sd_rule, f"技能全文按换行渲染（spec §2.4）：{sd_rule}"
+    term_rule = _css_rule_for(".design-canvas .skilllist .skill-term")
+    assert "underline dotted" in term_rule and "cursor: help" in term_rule, (
+        f"开局页的术语 = 点线下划线 + 可悬停光标：{term_rule}"
+    )
+    assert "text-decoration: underline;" not in term_rule, "术语是**点线**，不是技能名那条实线"
+
+
+def test_the_lobby_skill_editor_saves_by_merging_the_current_overlay_table() -> None:
+    """票 05 §2 / spec §2.6：一条技能一个编辑器（默认完整描述 + 可升级技能的逐级），
+    保存 = **先 GET 当前整表再合并** → 整表 POST → 成功后重取 `/api/heroes` 并重绘。
+
+    判据：
+    1. 字段：默认完整描述 textarea（可多行）；`level_max > 1` 才有 1..`level_max` 各级
+       textarea——文本自带「N级：」前缀（前端不加前缀），初值取覆盖层 `levels`、没填过就是
+       空（**不预填**默认描述）；「保存」「取消」「恢复默认」三颗键；
+    2. 保存接线：`api("/api/skill-texts")`（GET）在前、`post("/api/skill-texts", table)`（整表）
+       在后，**每次现取**；「恢复默认」（或空文本）走 `delete table.skills[...]`；
+       成功后 `loadHeroCatalog()` 重取 `/api/heroes` 并重绘本面板；
+    3. 失败只写窗内可读提示（`lobbyTextEditorError`），不改本地显示、不收窗；
+    4. 只改描述：保存体只写 `description` / `levels` 两格（不写技能名）；
+    5. 编辑器与术语小窗共用 `panelOpen` 的**唯一**调用点（`openLobbyWindow` 那一处）。
+    """
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+
+    editor = _js_function(lobby_js, "openLobbySkillEditor")
+    assert '"默认完整描述"' in editor, "字段一：默认完整描述"
+    assert "skill.description" in editor, "默认完整描述的初值 = 服务端下发的 description"
+    assert "skill.level_max" in editor and "skill.levels" in editor, (
+        "逐级字段只在 `level_max > 1` 时出现，初值来自覆盖层 `levels`"
+    )
+    assert 'levels[String(level)] || ""' in editor, (
+        "没填过的级就是空（不预填默认描述，也不从别的级借文案）"
+    )
+    for label in ("保存", "取消", "恢复默认"):
+        assert f'label: "{label}"' in editor, f"编辑器要有「{label}」那一颗键"
+    assert "openLobbyWindow({" in editor, "编辑器走全局面板窗的唯一打开口"
+    fields = _js_function(lobby_js, "lobbyEditorField")
+    assert '"textarea"' in fields and "input.value = value" in fields, (
+        "字段是普通 textarea（多行，原样保留 `\\n`）"
+    )
+    assert 'setAttribute("data-level"' in fields, "逐级字段带 data-level（保存时按级收值）"
+
+    commit = _js_function(lobby_js, "lobbySkillCommit")
+    assert 'const current = await api("/api/skill-texts")' in commit, (
+        "保存前先 GET 当前覆盖层（整表替换：拿缓存的旧表会抹掉别人的改动）"
+    )
+    assert "lobbyOverlayTable(current)" in commit, "合并到刚从服务端取回的那张表上"
+    assert 'await post("/api/skill-texts", table)' in commit, "整表 POST 回去"
+    assert commit.index('api("/api/skill-texts")') < commit.index('post("/api/skill-texts"'), (
+        "先取后写（读 current → 合并 → 整表保存）"
+    )
+    assert "delete table.skills[state.skillId]" in commit, (
+        "恢复默认（或空文本）= 把这条从覆盖层移除后整表保存（空文本不写）"
+    )
+    assert "table.skills[state.skillId] = entry" in commit, "保存只覆盖这一条技能的条目"
+    assert 'description !== ""' in commit and 'field.input.value !== ""' in commit, (
+        "空文本不写（description / 各级各自判空）"
+    )
+    assert "entry.description = description" in commit and "entry.levels = levels" in commit, (
+        "保存体只写 description / levels 两格（不改技能名）"
+    )
+    assert "entry.name" not in commit and "name:" not in commit, "保存体不许带技能名"
+    assert "lobbyTextEditorError(state, `保存失败：${error.message}`)" in commit, (
+        "失败显示可读提示（不改本地显示）"
+    )
+    assert commit.index("lobbyTextEditorError(") < commit.index("closeLobbyTextEditor()"), (
+        "失败那一支在收窗 / 重绘之前 return：本地显示原样不动"
+    )
+    assert "loadHeroCatalog()" in commit, "成功后重取 `/api/heroes` 并重绘技能全文"
+    report = _js_function(lobby_js, "lobbyTextEditorError")
+    assert "state.error.textContent = message" in report and "state.error.hidden = false" in report, (
+        "可读提示写在窗内那一格（不弹原生 alert、不写别处）"
+    )
+    table = _js_function(lobby_js, "lobbyOverlayTable")
+    for needle in ("source.skills", "source.terms", "return { skills, terms }"):
+        assert needle in table, (
+            f"合并用的整表只认 skills / terms 两格（别的键不往服务端带）：缺 {needle}"
+        )
+
+    assert lobby_js.count("panelOpen(") == 1, (
+        "票 05 的两扇文案窗仍走 `panelOpen` 的**唯一**调用点（不新造第二套模态）"
+    )
+    opener = _js_function(lobby_js, "openLobbyWindow")
+    assert "panelOpen(" in opener and "dismissible" not in opener, (
+        "文案窗与三扇开局页窗共用同一扇壳、同一份缺省（可关）"
+    )
+
+
+def test_the_term_context_menu_offers_only_change_description() -> None:
+    """票 05 §3 / spec §2.1、§2.6：右键点线下划线的术语 → 自定义菜单只出「更改描述」。
+
+    判据：
+    1. 菜单节点住所有 `<main>` 之外（与 `#skilltip` 同区），**只有一颗**「更改描述」；全仓
+       静态文件里**没有**「屏蔽之」（spec §2.1 / §6：不做屏蔽与上下文锚）；
+    2. 右键委托在 `#lobby-skill-list` 容器上：只认 `closest(".skill-term")`，命中才
+       `preventDefault()`（别处浏览器菜单原样保留），没命中先把菜单收起来；
+    3. 小窗：只读术语名 + 当前解释 textarea（可换行）+ 保存 / 取消 / 恢复默认；当前解释来自
+       服务端分段（`description`）；
+    4. 保存只写覆盖层的 `terms`（**不碰** `skills`），同样先 GET 再整表 POST、成功后重取
+       `/api/heroes`；「恢复默认」把这条术语从 `terms` 里删掉。
+    """
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+
+    last_main = html.rindex("</main>")
+    menu_at = html.index(f'id="{_TERM_MENU_ID}"')
+    assert menu_at > last_main, "术语菜单节点必须住在所有 `<main>` 之外（与 `#skilltip` 同区）"
+    assert menu_at > html.index('id="skilltip"'), "菜单与 `#skilltip` 同一区（排在它之后）"
+    menu_html = html[menu_at:html.index("</div>", menu_at)]
+    assert menu_html.count("<button") == 1, f"菜单**只有一项**「更改描述」：{menu_html}"
+    assert "更改描述" in menu_html
+    for path in sorted(STATIC_DIR.iterdir()):
+        if path.suffix not in (".js", ".css", ".html", ".json", ".ini") or not path.is_file():
+            continue
+        assert "屏蔽之" not in path.read_text(encoding="utf-8"), (
+            f"{path.name} 里出现「屏蔽之」：spec §2.1 / §6 明确不做屏蔽与上下文锚"
+        )
+
+    handler = _js_function(lobby_js, "lobbyTermContextMenu")
+    assert 'closest(".skill-term")' in handler, "右键只认渲染出来的术语 span"
+    assert handler.index('closest(".skill-term")') < handler.index("preventDefault()"), (
+        "先认宿主、再拦默认菜单：非术语处不许 preventDefault"
+    )
+    assert "hideLobbyTermMenu()" in handler[:handler.index("preventDefault()")], (
+        "没命中术语 ⇒ 收起自定义菜单、不拦浏览器默认菜单"
+    )
+    wire = _js_function(lobby_js, "wireLobbySkillPanel")
+    assert 'addEventListener("contextmenu"' in wire and "lobbyTermContextMenu" in wire, (
+        "右键委托挂在 `#lobby-skill-list` 容器上（列表每次重绘换节点，容器不换）"
+    )
+    assert 'addEventListener("click"' in wire and 'closest(".skill-edit")' in wire, (
+        "「编辑」键同样走容器上的点击委托"
+    )
+    edit = _js_function(lobby_js, "lobbyTermEdit")
+    assert "openLobbyTermEditor(" in edit and "hideLobbyTermMenu()" in edit, (
+        "点「更改描述」= 收起菜单 + 开术语小窗"
+    )
+    term_editor = _js_function(lobby_js, "openLobbyTermEditor")
+    assert '"术语（只读）"' in term_editor and "termName.textContent = name" in term_editor, (
+        "术语名是只读文本（不是输入框）"
+    )
+    assert "lobbyEditorField(" in term_editor, (
+        "当前解释是一个可换行的 textarea（与技能编辑器共用同一个字段口）"
+    )
+    for label in ("保存", "取消", "恢复默认"):
+        assert f'label: "{label}"' in term_editor, f"术语小窗也要「{label}」那一颗键"
+    assert "openLobbyWindow({" in term_editor, "术语小窗走全局面板窗的唯一打开口"
+    commit = _js_function(lobby_js, "lobbyTermCommit")
+    assert 'const current = await api("/api/skill-texts")' in commit
+    assert 'await post("/api/skill-texts", table)' in commit
+    assert "table.terms[state.name] = text" in commit, "保存写覆盖层的 `terms`（术语自己的解释）"
+    assert "delete table.terms[state.name]" in commit, "恢复默认 = 把这条术语从 `terms` 里删掉"
+    assert "table.skills[" not in commit, "术语小窗**不动**技能 / 牌描述"
+    assert "lobbyTextEditorError(state," in commit and "loadHeroCatalog()" in commit
+
+
+def test_the_lobby_editor_and_term_menu_styles_live_in_style_css() -> None:
+    """票 05 §4：编辑器 / 右键菜单 / 术语点线 / 换行的样式住 `style.css`；不新增颜色变量。
+
+    判据：
+    1. 编辑器字段 / 错误行 / 菜单 / 菜单项 / 名字行 / 「编辑」键都在 `style.css` 里各有一条
+       规则；
+    2. 这些新规则里**不声明**任何颜色变量（只允许 `--dsu` 自给——几何 token，不是调色）；
+       菜单住在所有 `<main>` 之外 ⇒ 与 `.skilltip` 同一个姿势自带 `--dsu`，字号 token 复用
+       共用那一组（`.ctxmenu` 进那一组的名单，不另写一份 `--f*`）；
+    3. 浮层的三条 document 监听没被本票碰（宿主属性 / 委托仍只住 `skill-tip.js`）。
+    """
+    style = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    tip_js = (STATIC_DIR / "skill-tip.js").read_text(encoding="utf-8")
+
+    selectors = (
+        ".design-canvas .skillblock-head",
+        ".design-canvas .skillblock .skill-edit",
+        ".skill-editor",
+        ".skill-editor-field textarea",
+        ".skill-editor-error",
+        ".ctxmenu",
+        ".ctxmenu .ctxitem",
+    )
+    for selector in selectors:
+        body = _css_rule_for(selector, positional=selector == ".ctxmenu")
+        declared = set(re.findall(r"(--[a-z0-9-]+)\s*:", body))
+        assert declared <= {"--dsu"}, (
+            f"`{selector}` 声明了新的变量 {sorted(declared - {'--dsu'})}：本票不新增颜色变量"
+        )
+    menu = _css_rule_for(".ctxmenu", positional=True)
+    assert "position: fixed" in menu, f"菜单按指针定位（JS 写 left/top）：{menu}"
+    assert "--dsu: calc(min(100vw, 100vh * 16 / 9) / 1600)" in menu, (
+        "菜单住在所有 `<main>` 之外 ⇒ 与 `.skilltip` 同姿势自带 `--dsu`"
+    )
+    assert re.search(r"\.design-canvas, \.script-confirm, \.skilltip, \.ctxmenu \{", style), (
+        "菜单的字号 token 复用共用那一组（把 `.ctxmenu` 加进名单，不另写一份 `--f*`）"
+    )
+    assert tip_js.count("document.addEventListener(") == 3, (
+        "票 05 不碰浮层的三条 document 监听（一次委托照旧）"
+    )
 
 
 _SCROLL_CONTAINERS = {
@@ -12179,7 +12806,6 @@ _SCROLL_CONTAINERS = {
         "往下滚才是遗物 / 副本全局技能两组（用户 2026-12-03）；窗头 / 窗脚不动"
     ),
     ".design-canvas .skilllist": "开局页右栏技能全文区：描述原样印、再长也只在这块里滚（表 C 的判据）",
-    ".design-canvas .pool-chips": "开局页左栏将池摘要的武将名块：名字多时在这块里滚，不改变两栏版式",
     ".design-canvas .hud-columns": (
         "棋盘右侧三栏（遗物 / 副本全局技能 / 标签）的共用容器：遗物 6 格与剧本级技能 ≤2 是"
         "固定格数，标签数量由库里的规则条数决定；三栏区吃读数区与动作区剩下的高度、超出时"
@@ -12523,7 +13149,8 @@ def test_the_pve_display_slots_live_inside_the_identity_table() -> None:
 
     **"显隐只由服务端载荷决定"不在这里判**（静态 HTML 读不出运行时行为）——它由已有的
     `tests/support/ui_smoke.mjs` 钉住：**M7-23g**（遗物栏按载荷里的遗物打开、全局技能标签
-    在载荷没有时收起）、**M7-23i**（「回棋盘结算」只在服务端 `finished` 后出现）、
+    在载荷没有时收起）、**M7-23i**（「回棋盘结算」恒隐藏：终局出口改由 `battle-end`
+    面板窗接管，battle-letter-fx 票 02）、
     **M7-29a**（战斗退出键缺省收起）。"退出确认框 / `suspend` 只有票 20 那一份"由
     `test_the_board_to_table_jump_has_exactly_one_implementation` 的入口唯一性断言兜住。
     """
@@ -16250,3 +16877,1816 @@ def test_a_card_face_that_cannot_be_picked_on_the_table_opens_the_position_windo
     assert step.index("isSlotPositionPick(pending)") > step.index("isRevealStep(pending)"), (
         "位置窗口兜底排在全部专用模板之后（不抢亮牌 / 花色 / 两行观看）"
     )
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 03：等级读口（前端零解析）+ 批首装终态只换清单结构
+# ---------------------------------------------------------------------------
+
+_SKILL_SHOWN_TEXT_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const context = vm.createContext({
+  console,
+  document: {
+    getElementById: () => null,
+    documentElement: { setAttribute() {} },
+    createElement: () => ({}),
+  },
+  $: () => null,
+});
+context.globalThis = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/session.js", "utf8"), context, {
+  filename: "session.js",
+});
+
+const result = vm.runInContext(`(() => {
+  const leveled = {
+    skill_id: "hero.mo_guanyu.wumo",
+    description: "默认完整描述：弃置「凶」。",
+    description_segments: [
+      { kind: "text", text: "默认完整描述：弃置「" },
+      { kind: "term", text: "凶", description: "凶的解释" },
+      { kind: "text", text: "」。" },
+    ],
+    levels: { "1": "1级：弃置一张牌", "2": "2级：弃置两张牌" },
+    level_segments: {
+      "1": [{ kind: "text", text: "1级：弃置一张牌" }],
+      "2": [{ kind: "text", text: "2级：弃置两张牌" }],
+    },
+    level: 1,
+    level_max: 2,
+  };
+  const pick = (skill) => ({
+    text: skillShownText(skill),
+    segments: skillShownSegments(skill),
+  });
+  return {
+    atOne: pick(leveled),
+    atTwo: pick({ ...leveled, level: 2 }),
+    plain: pick({
+      skill_id: "hero.x.plain",
+      description: "默认完整描述",
+      description_segments: [{ kind: "text", text: "默认完整描述" }],
+    }),
+    overMax: pick({ ...leveled, level: 3 }),
+    emptyLevel: pick({ ...leveled, levels: { 1: "" } }),
+    noSegments: pick({ skill_id: "hero.x.plain", description: "只有文案" }),
+    levelNoSegments: pick({
+      ...leveled,
+      level_segments: { "2": [{ kind: "text", text: "2级：弃置两张牌" }] },
+    }),
+  };
+})()`, context, { filename: "skill_shown_probe.js" });
+process.stdout.write(JSON.stringify(result));
+"""
+
+
+def _skill_shown_text_probe() -> dict:
+    """跑真 `session.js`：按 `level` 选当前级文案 / 分段（服务端给好的那一份）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "skill_shown_probe.mjs"
+        probe.write_text(_SKILL_SHOWN_TEXT_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"技能读口探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_frontend_read_port_picks_the_current_level_text_without_parsing() -> None:
+    """票 03 §1（spec §3）：`skillShownText` / `skillShownSegments` 按 `level` 选服务端给好的
+    那一份文案与分段——**零解析 / 零裁切**；`levels[level]` 没有就回落默认完整描述。
+
+    这是票 04 的读口：`level` 一变（显示事实写回），文案与分段按同一把 key 一起换。
+    """
+    probed = _skill_shown_text_probe()
+    assert probed["atOne"]["text"] == "1级：弃置一张牌", probed["atOne"]
+    assert probed["atOne"]["segments"] == [{"kind": "text", "text": "1级：弃置一张牌"}]
+    assert probed["atTwo"]["text"] == "2级：弃置两张牌", "level 变 ⇒ 文案跟着换"
+    assert probed["atTwo"]["segments"] == [{"kind": "text", "text": "2级：弃置两张牌"}], (
+        "level 变 ⇒ 分段也跟着换（同一把 key）"
+    )
+    assert probed["plain"] == {
+        "text": "默认完整描述",
+        "segments": [{"kind": "text", "text": "默认完整描述"}],
+    }, "没有逐级文案 ⇒ 默认完整描述 + 它的分段"
+    assert probed["overMax"]["text"] == "默认完整描述：弃置「凶」。", (
+        f"levels 里没有本级 ⇒ 回落默认完整描述（不猜下一级）：{probed['overMax']}"
+    )
+    assert probed["overMax"]["segments"] == [
+        {"kind": "text", "text": "默认完整描述：弃置「"},
+        {"kind": "term", "text": "凶", "description": "凶的解释"},
+        {"kind": "text", "text": "」。"},
+    ], f"回落时文本与分段要一起回落到默认那两份：{probed['overMax']}"
+    assert probed["emptyLevel"]["text"] == "默认完整描述：弃置「凶」。", (
+        f"空白的本级文案按缺省处理（不把行内正文写空）：{probed['emptyLevel']}"
+    )
+    assert probed["noSegments"] == {"text": "只有文案", "segments": []}, (
+        f"分段缺省 = 空表（前端不自己切）：{probed['noSegments']}"
+    )
+    assert probed["levelNoSegments"] == {"text": "1级：弃置一张牌", "segments": []}, (
+        "当前级有文案而这一级没有分段 ⇒ 空表（整段文本原样印），**不**回落默认描述的分段："
+        f"{probed['levelNoSegments']}"
+    )
+
+    source = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    assert "function skillShownText(" in source, "读口名字 = 票 04 的共用入口"
+    for name in ("skillLevelKey", "skillShownText", "skillShownSegments"):
+        body = _js_function(source, name)
+        for banned in (".replace(", ".match(", ".split(", ".slice(", "RegExp", "indexOf("):
+            assert banned not in body, (
+                f"`{name}` 里出现 `{banned}`：读口只许按 `level` 查表，不许解析 / 裁文本"
+            )
+
+
+def test_the_skill_dynamic_field_list_agrees_with_the_client() -> None:
+    """票 03：`SKILL_DYNAMIC_FIELDS` 是**同一份名单的两端**（服务端事实的字段 ↔ 前端
+    `adoptSkillLists` 要兜住的那几格）。
+
+    两边分开抄一份的话，服务端加一格动态字段 → 前端名单里没有它 ⇒ `adoptSkillEntries`
+    照抄批末值 = 票 03 要修的那条"动态字段提前显示"。故这里核两边**逐字相等**。
+    """
+    if str(REPO_ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from sgs_web.projection import SKILL_DYNAMIC_FIELDS
+
+    source = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    literal = "const SKILL_DYNAMIC_FIELDS = [" + ", ".join(
+        json.dumps(name, ensure_ascii=False) for name in SKILL_DYNAMIC_FIELDS
+    ) + "];"
+    assert literal in source, (
+        f"`session.js` 的 SKILL_DYNAMIC_FIELDS 与服务端不一致：要有 {literal}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# mo-realm 票 05：常驻魔境层按「最近仍在生效」切换 / 回落（无画面不挂 veil）
+#
+# 规范 = `.scratch/mo-realm/spec.md` §2.1（常驻特效）/ §1 Q2、Q11 A、Q18。
+# 判据是投影的统一魔境标签 `{tag: "realm", realm_id, realm_order}`（02 票的契约：
+# `tests/test_web.py` 已钉载荷形状）；本文件只测前端读该契约后的行为：
+#   - 所有存活座位的魔境里取 `realm_order` 最大的一份；
+#   - 它有画面（今天只有幽思境 `SgsRealmFX`）就画它的 veil；没有画面（鸷烈境）不挂 veil；
+#   - 它结束 / 被替换 ⇒ 回落 / 摘掉；鸷烈境退出后仍在生效的幽思境 veil 重新画出；
+#   - 入境一次性演出按「座位 × 魔境」的进入事件触发（换境也算进新境），首次同步不补演。
+# 行为用真 `realm-fx.js`（node vm + 最小 DOM 垫片）驱动，不是对源码做 grep。
+# ---------------------------------------------------------------------------
+
+_REALM_FX_JS = STATIC_DIR / "realm-fx.js"
+_REALM_YOUSIJING = "hero.mo_caozhi.yousijing"
+_REALM_ZHELIE = "hero.mo_guanyu.zhelie"
+
+_REALM_FX_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const YOUSI = "hero.mo_caozhi.yousijing";
+const ZHELIE = "hero.mo_guanyu.zhelie";
+
+/* 最小 DOM：两层节点 + canvas。realm-fx 只用 classList / style / setAttribute /
+ * appendChild / removeChild / parentNode。 */
+function makeNode(id, tagName) {
+  const node = {
+    id,
+    tagName,
+    className: "",
+    style: {},
+    attrs: {},
+    children: [],
+    parentNode: null,
+    classList: { contains: () => false },
+    appendChild(child) {
+      child.parentNode = node;
+      node.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const at = node.children.indexOf(child);
+      if (at >= 0) node.children.splice(at, 1);
+      child.parentNode = null;
+      return child;
+    },
+    setAttribute(name, value) { node.attrs[name] = String(value); },
+    getAttribute(name) { return node.attrs[name]; },
+  };
+  return node;
+}
+
+const layerFx = makeNode("t-realm-fx", "DIV");
+const layerVeil = makeNode("t-realm-veil", "DIV");
+const nodes = { "t-realm-fx": layerFx, "t-realm-veil": layerVeil };
+
+const clock = { now: 1000 };
+const timers = new Map();
+let nextTimer = 1;
+const rafs = new Map();
+let nextRaf = 1;
+const state = { view: null };
+
+function arm(fn, ms) {
+  const id = nextTimer++;
+  timers.set(id, { fn, due: clock.now + (Number(ms) || 0) });
+  return id;
+}
+
+function advance(ms) {
+  clock.now += Number(ms) || 0;
+  for (const [id, timer] of [...timers]) {
+    if (timer.due <= clock.now) {
+      timers.delete(id);
+      timer.fn();
+    }
+  }
+}
+
+const context = vm.createContext({
+  console,
+  devicePixelRatio: 1,
+  document: {
+    getElementById: (id) => nodes[id] || null,
+    createElement: (tag) => makeNode("", String(tag).toUpperCase()),
+  },
+  $: (id) => nodes[id] || null,
+  setTimeout: arm,
+  clearTimeout: (id) => { timers.delete(id); },
+  requestAnimationFrame: (fn) => {
+    const id = nextRaf++;
+    rafs.set(id, fn);
+    return id;
+  },
+  cancelAnimationFrame: (id) => { rafs.delete(id); },
+  stageNow: () => clock.now,
+  rectOf: () => ({ left: 0, top: 0, width: 1440, height: 810 }),
+  heroBlockFor: (seat) => ({ seat }),
+  tableViewForRender: () => state.view,
+  /* 画面模块替身：只记下接口被调用，不画画。 */
+  SgsRealmFX: {
+    TIMING_KEYS: ["realm_fx_total", "realm_fx_hold"],
+    create() {
+      return { timing: { total: 1000, hold: 500 }, speed: 1, draw() {} };
+    },
+    createVeil() { return { draw() {} }; },
+  },
+});
+context.globalThis = context;
+context.window = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/realm-fx.js", "utf8"), context, {
+  filename: "realm-fx.js",
+});
+
+const player = (seat, realmId, order, alive = true) => ({
+  seat,
+  alive,
+  hero_tags: realmId ? [{ tag: "realm", realm_id: realmId, realm_order: order }] : [],
+});
+const viewOf = (...players) => ({ snapshot: { seat: 0, players } });
+const sync = (...players) => {
+  state.view = viewOf(...players);
+  context.realmFxSync();
+  return JSON.parse(JSON.stringify(context.realmFxState()));
+};
+
+const report = {};
+
+/* ① 首次同步只建档、不补演；幽思境 veil 照挂。 */
+context.clearRealmFx();
+report.firstSync = {
+  state: sync(player(0, YOUSI, 1)),
+  playCanvases: layerFx.children.length,
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ② 幽思境入境一次性演出仍触发；同一份再同步不重演。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+report.yousijingEntry = {
+  sameAgain: sync(player(0, YOUSI, 1)),
+  entered: sync(player(0, YOUSI, 1), player(1, YOUSI, 2)),
+  playCanvases: layerFx.children.length,
+};
+
+/* ③ 更晚入境的鸷烈境没有画面 ⇒ 不挂 veil（即使座 0 还挂着幽思境）；它退出 ⇒ 幽思境 veil 重新画出。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+const zhelie = sync(player(0, YOUSI, 1), player(1, ZHELIE, 2));
+const fadePending = layerVeil.children.length;
+advance(600);
+report.zhelieOverYousijing = {
+  zhelie,
+  fadePending,
+  faded: layerVeil.children.length,
+  fallback: sync(player(0, YOUSI, 1)),
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ④ 淡出还没走完就回落：旧的 canvas 收掉、只留新画的那一张（Q18 的快速路径）。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+sync(player(0, YOUSI, 1), player(1, ZHELIE, 2));
+const midFade = layerVeil.children.length;
+const quick = sync(player(0, YOUSI, 1));
+const quickCanvases = layerVeil.children.length;
+advance(600);
+report.fallbackDuringFade = {
+  midFade,
+  quick,
+  quickCanvases,
+  idleCanvases: layerVeil.children.length,
+};
+
+/* ⑤ 座位直接换境（A → B）算退 A + 进 B：换到鸷烈境 veil 消失；换回幽思境立刻画回并演一次。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1));
+report.switchInPlace = {
+  toZhelie: sync(player(0, ZHELIE, 2)),
+  toYousijing: sync(player(0, YOUSI, 3)),
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ⑥ 最新的有画面魔境被替换 / 结束：幽思境（序 2）被鸷烈境（序 3）顶掉 ⇒ veil 退；再回幽思境 ⇒ 画回；
+ *   最新那份结束 ⇒ 回落座 0 的幽思境（同一张 veil 继续挂、不重挂）。 */
+context.clearRealmFx();
+sync(player(0, YOUSI, 1), player(1, YOUSI, 2));
+report.latestVisual = {
+  replaced: sync(player(0, YOUSI, 1), player(1, ZHELIE, 3)),
+  reentered: sync(player(0, YOUSI, 1), player(1, YOUSI, 4)),
+  ended: sync(player(0, YOUSI, 1)),
+  veilCanvases: layerVeil.children.length,
+};
+
+/* ⑦ 死者的魔境标签不参与常驻选择 / 不演出。 */
+context.clearRealmFx();
+report.deadSeats = {
+  deadOnly: sync(player(0, YOUSI, 1, false)),
+  living: sync(player(0, YOUSI, 1, false), player(1, ZHELIE, 2, true)),
+};
+
+/* ⑧ 验收入口 realmFxPreview 仍可用；窗口到点后按真实标签重算。 */
+context.clearRealmFx();
+state.view = viewOf(player(0, null, 0));
+report.preview = {
+  preview: context.realmFxPreview(0, 8),
+  previewState: JSON.parse(JSON.stringify(context.realmFxState())),
+};
+advance(9000);
+report.preview.expired = sync(player(0, null, 0));
+
+/* ⑨ 纯函数读口：`realm_order` 最大的那份（跳过死者）。 */
+const latestView = viewOf(
+  player(0, YOUSI, 5),
+  player(1, ZHELIE, 9, false),
+  player(2, ZHELIE, 7),
+);
+report.readings = {
+  latest: context.realmLatestOf(latestView),
+  seats: context.realmSeatsIn(latestView),
+  seatRealm: context.seatRealm(player(0, YOUSI, 5)),
+  seatRealmNone: context.seatRealm(player(0, null, 0)),
+  inRealm: context.seatInRealm(player(0, YOUSI, 5)),
+  notInRealm: context.seatInRealm(player(0, null, 0)),
+};
+
+process.stdout.write(JSON.stringify(report));
+"""
+
+
+def _realm_fx_probe() -> dict:
+    """跑真 `realm-fx.js`（node vm + 最小 DOM 垫片），驱动常驻 veil 的切换 / 回落与入境演出。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "realm_fx_probe.mjs"
+        probe.write_text(_REALM_FX_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"魔境排播探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def realm_fx_probe() -> dict:
+    """一次探针跑完，几条常驻层的用例共用。"""
+    return _realm_fx_probe()
+
+
+def test_the_realm_fx_maps_realm_ids_to_visuals_in_one_table() -> None:
+    """票 05 §实现要点 4：魔境 id → 画面模块只有 `REALM_VISUALS` 一张表（今天只有幽思境）。
+
+    鸷烈境的素材不在本票（`outputs/sgs-zhilie-realm-fx/` 仍在仓外）⇒ 表里不能多出一条；
+    判据也不再读旧的 `in_realm` 布尔（02 票已换成统一魔境标签）。
+    """
+    source = _strip_js_comments(_REALM_FX_JS.read_text(encoding="utf-8"))
+    assert "in_realm" not in source, "判据换成统一魔境标签 `realm`，不再读 in_realm 布尔"
+    assert re.search(r"^  var REALM_VISUALS = \{\};$", source, re.M), (
+        "魔境 id → 画面模块要有且只有一张映射表"
+    )
+    assert re.search(
+        r'^  REALM_VISUALS\[REALM_YOUSIJING_ID\] = "SgsRealmFX";$', source, re.M
+    ), "映射表今天只接幽思境这一份画面（鸷烈境素材另票）"
+    assert len(re.findall(r"REALM_VISUALS\[[^\]]*\]\s*=", source)) == 1, "只允许这一处写入映射表"
+    assert "tag.realm_order" in source, "常驻层按入境序号（realm_order）选最近仍在生效的一份"
+    # 既有接口 / 排播上限 / 时停登记都不许被这次改动改掉。
+    assert re.search(r"^  var REALM_FX_MAX = 1;$", source, re.M), "在播上限仍是 1"
+    for name in (
+        "realmFxSync",
+        "clearRealmFx",
+        "realmFxPlaybackHold",
+        "realmFxState",
+        "realmFxPreview",
+        "realmSeatsIn",
+        "seatInRealm",
+    ):
+        assert f"global.{name} = {name};" in source, f"{name} 仍是全局入口"
+    assert 'registerPlaybackHold("realm", realmFxPlaybackHold);' in source, "时停判据仍是这一条"
+
+
+def test_the_persistent_realm_layer_follows_the_latest_active_realm(realm_fx_probe: dict) -> None:
+    """常驻单槽：最近入境且有画面 ⇒ 挂；最近入境无画面 ⇒ 不挂；它退 ⇒ 回落到仍在生效的幽思境。"""
+    probe = realm_fx_probe
+    first = probe["firstSync"]
+    assert first["playCanvases"] == 0 and first["veilCanvases"] == 1, (
+        f"首次同步只建档：不演、veil 照挂：{first}"
+    )
+    assert first["state"]["plays"] == 0 and first["state"]["started"] == 0
+    assert first["state"]["veil"] is True
+    assert first["state"]["veilRealm"] == _REALM_YOUSIJING
+
+    entry = probe["yousijingEntry"]
+    assert entry["sameAgain"]["started"] == 0, "同一份魔境再同步不重演"
+    assert entry["entered"]["plays"] == 1 and entry["entered"]["seats"] == [1], (
+        f"幽思境入境一次性演出仍触发：{entry['entered']}"
+    )
+    assert entry["entered"]["started"] == 1 and entry["entered"]["entered"] == 1
+    assert entry["entered"]["veil"] is True and entry["entered"]["veilRealm"] == _REALM_YOUSIJING
+    assert entry["playCanvases"] == 1
+
+    zhelie = probe["zhelieOverYousijing"]
+    over = zhelie["zhelie"]
+    assert over["veil"] is False and over["veilRealm"] is None, (
+        f"更晚入境的鸷烈境没有画面 ⇒ 不挂 veil（即使座 0 还挂着幽思境）：{over}"
+    )
+    assert zhelie["fadePending"] == 1 and zhelie["faded"] == 0, (
+        "veil 是先淡出（420ms + 60）再摘点，不是立刻删节点"
+    )
+    fallback = zhelie["fallback"]
+    assert fallback["veil"] is True and fallback["veilRealm"] == _REALM_YOUSIJING, (
+        f"鸷烈境退出 ⇒ 仍在生效的幽思境 veil 重新画出：{fallback}"
+    )
+    assert zhelie["veilCanvases"] == 1, "回落只挂一张新画布"
+    assert fallback["plays"] == 0 and fallback["started"] == 0, (
+        "回落只重画 veil，不补演入境（座 0 没换境）"
+    )
+
+
+def test_the_veil_fallback_replaces_the_fading_node_without_leaking_canvases(
+    realm_fx_probe: dict,
+) -> None:
+    """Q18 的快速路径：淡出没走完就回落 —— 旧的 `opacity: 0` 画布要收掉，只留新画的那一张。"""
+    quick = realm_fx_probe["fallbackDuringFade"]
+    assert quick["midFade"] == 1, "淡出中旧 canvas 还在（等定时器摘）"
+    assert quick["quick"]["veil"] is True and quick["quick"]["veilRealm"] == _REALM_YOUSIJING
+    assert quick["quickCanvases"] == 1, (
+        f"回落重画时旧节点没被收掉，层里叠了多张 canvas：{quick}"
+    )
+    assert quick["idleCanvases"] == 1, "被取消的旧淡出定时器不能在之后误摘新画布"
+
+
+def test_a_seat_switching_realms_counts_as_exit_and_entry(realm_fx_probe: dict) -> None:
+    """同一座位从魔境 A 直接换成 B = 退 A + 进 B；常驻层同步按最新一份重算。"""
+    switched = realm_fx_probe["switchInPlace"]
+    to_zhelie = switched["toZhelie"]
+    assert to_zhelie["veil"] is False, (
+        f"同一座位 幽思境 → 鸷烈境：常驻层按最新一份重算，veil 不挂：{to_zhelie}"
+    )
+    assert to_zhelie["entered"] == 1 and to_zhelie["started"] == 0, (
+        f"换境算一次入境事件；鸷烈境无画面 ⇒ 不演：{to_zhelie}"
+    )
+    back = switched["toYousijing"]
+    assert back["veil"] is True and back["veilRealm"] == _REALM_YOUSIJING
+    assert back["plays"] == 1 and back["seats"] == [0], "换回幽思境（新入境序）⇒ 演一次"
+    assert back["entered"] == 2 and switched["veilCanvases"] == 1
+
+
+def test_the_latest_visual_realm_replaced_or_ended_repaints_correctly(
+    realm_fx_probe: dict,
+) -> None:
+    """最新的有画面魔境被替换 ⇒ veil 退；换回 ⇒ 画回并演；它结束 ⇒ 回落仍在生效的幽思境。"""
+    latest = realm_fx_probe["latestVisual"]
+    assert latest["replaced"]["veil"] is False, (
+        f"最新的幽思境被鸷烈境替换 ⇒ veil 淡出（座 0 的幽思境在它后面）：{latest['replaced']}"
+    )
+    reentered = latest["reentered"]
+    assert reentered["veil"] is True and reentered["veilRealm"] == _REALM_YOUSIJING
+    assert reentered["plays"] == 1 and reentered["seats"] == [1], (
+        "座 1 换回幽思境 ⇒ 画回 veil + 演一次"
+    )
+    ended = latest["ended"]
+    assert ended["veil"] is True and ended["veilRealm"] == _REALM_YOUSIJING
+    assert ended["veilOn"] == reentered["veilOn"], (
+        f"最新那份结束时回落到座 0 的幽思境：同一张 veil 继续挂，不重挂：{ended} vs {reentered}"
+    )
+    assert latest["veilCanvases"] == 1
+
+
+def test_dead_seats_do_not_keep_a_realm_alive_and_preview_still_works(
+    realm_fx_probe: dict,
+) -> None:
+    """死者的魔境标签不参与常驻选择 / 不演出；验收入口 `realmFxPreview` 的窗口仍可用。"""
+    dead = realm_fx_probe["deadSeats"]
+    assert dead["deadOnly"]["veil"] is False and dead["deadOnly"]["plays"] == 0
+    assert dead["deadOnly"]["entered"] == 0, "死者的魔境标签不建档、不演出"
+    assert dead["living"]["veil"] is False, "活着的是鸷烈境（无画面）⇒ 不挂 veil"
+    assert dead["living"]["entered"] == 1 and dead["living"]["started"] == 0
+
+    preview = realm_fx_probe["preview"]
+    assert preview["preview"]["played"] is True, "realmFxPreview 仍能演一次"
+    assert preview["preview"]["veilOn"] is True
+    assert preview["previewState"]["veil"] is True
+    assert preview["previewState"]["veilRealm"] == _REALM_YOUSIJING
+    assert preview["expired"]["veil"] is False and preview["expired"]["veilRealm"] is None, (
+        "预览窗口到点后按真实标签重算（没有人有画面的魔境）⇒ 摘掉 veil"
+    )
+
+
+def test_the_realm_readings_pick_the_latest_order_and_skip_dead_seats(
+    realm_fx_probe: dict,
+) -> None:
+    """纯函数读口：`realmLatestOf` 取入境序最大的存活座位；`realmSeatsIn` 只列存活座位。"""
+    readings = realm_fx_probe["readings"]
+    assert readings["latest"] == {"seat": 2, "id": _REALM_ZHELIE, "order": 7}, readings
+    assert readings["seats"] == [0, 2], "死者（座 1）即使标签更大也不列"
+    assert readings["seatRealm"] == {"id": _REALM_YOUSIJING, "order": 5}
+    assert readings["seatRealmNone"] is None
+    assert readings["inRealm"] is True and readings["notInRealm"] is False
+
+
+# ---------------------------------------------------------------------------
+# mo-guanyu 票 05：魔境「鸷烈境」特效接入（V4 流墨）
+#
+# 规范 = 作者交接单 `鸷烈境-SGS接入交接-DeepSeek.md`（2026-12-15）§2–§5。
+# 判据是投影的统一魔境标签 `{tag: "realm", realm_id: "hero.mo_guanyu.zhelie"}`（mo-realm 票 02
+# 起旧 `zhelie` 标签并成这一条；旧写法仍兼容）。行为用真 `zhelie-fx.js`（node vm + 最小 DOM /
+# Canvas 垫片 + 假画面模块）驱动：
+#   - 首次同步只建档、直接常驻（不补爆发、不占等待）；
+#   - 新入境从 0 秒起、占 `timing.edge`（5150ms）的等待，重复同步沿用原实例；
+#   - 低帧率补帧（跨吞没 / 短闪各留一帧，闪 = `flash + 0.010`）、大间隔跳时刻；
+#   - 退境 / 阵亡释放等待并摘画布（最后一人），再次入境可重播；换局清基线；
+#   - 多位拥有者只画一份完整画面（其余裁剪到各自武将块附近）。
+# ---------------------------------------------------------------------------
+
+_ZHELIE_FX_JS = STATIC_DIR / "zhelie-fx.js"
+_ZHELIE_VISUAL_JS = STATIC_DIR / "fx-zhiliejing.js"
+
+_ZHELIE_FX_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const ZHELIE = "hero.mo_guanyu.zhelie";
+const YOUSI = "hero.mo_caozhi.yousijing";
+const TIMING = Object.freeze({
+  engulf: 2, pull: 2.75, cut: 3, flash: 3.075, shock: 3.15, edge: 5.15, ambient: 7.25,
+});
+
+/* 最小 DOM：两张层 + view-table + 动态 canvas（zhelie-fx 只用这些）。 */
+function makeNode(id, tagName) {
+  const node = {
+    id,
+    tagName,
+    className: "",
+    style: {},
+    attrs: {},
+    children: [],
+    parentNode: null,
+    hidden: false,
+    classList: { contains: () => false },
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = node;
+      node.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const at = node.children.indexOf(child);
+      if (at >= 0) node.children.splice(at, 1);
+      child.parentNode = null;
+      return child;
+    },
+    setAttribute(name, value) { node.attrs[name] = String(value); },
+    getAttribute(name) { return node.attrs[name]; },
+  };
+  return node;
+}
+
+class Ctx2D {
+  constructor() { this.stack = []; this.clipDepth = 0; }
+  setTransform() {}
+  clearRect() {}
+  save() { this.stack.push(this.clipDepth); }
+  restore() { if (this.stack.length) this.clipDepth = this.stack.pop(); }
+  beginPath() {}
+  rect() {}
+  clip() { this.clipDepth += 1; }
+}
+
+const layerFx = makeNode("t-zhelie-fx", "DIV");
+const layerVeil = makeNode("t-zhelie-veil", "DIV");
+const table = makeNode("view-table", "SECTION");
+const nodes = { "t-zhelie-fx": layerFx, "t-zhelie-veil": layerVeil, "view-table": table };
+
+const clock = { now: 1000 };
+let rafs = new Map();
+let nextRaf = 1;
+const draws = [];
+const holds = {};
+const state = { view: null, createOptions: [], failSeat: null };
+
+const context = vm.createContext({
+  console,
+  devicePixelRatio: 1,
+  document: {
+    hidden: false,
+    getElementById: (id) => nodes[id] || null,
+    createElement: (tag) => {
+      if (String(tag).toLowerCase() !== "canvas") return makeNode("", String(tag).toUpperCase());
+      const node = makeNode("", "CANVAS");
+      node.width = 0;
+      node.height = 0;
+      node._ctx = new Ctx2D();
+      node.getContext = () => node._ctx;
+      return node;
+    },
+    addEventListener() {},
+  },
+  $: (id) => nodes[id] || null,
+  requestAnimationFrame: (fn) => { const id = nextRaf++; rafs.set(id, fn); return id; },
+  cancelAnimationFrame: (id) => { rafs.delete(id); },
+  stageNow: () => clock.now,
+  rectOf: (node) => (node === layerFx || node === layerVeil)
+    ? { left: 0, top: 0, width: 1000, height: 600 }
+    : (node && node.rect) || { left: 0, top: 0, width: 0, height: 0 },
+  heroBlockFor: (seat) => ({ rect: { left: 100 + seat * 50, top: 100, width: 100, height: 150 } }),
+  tableViewForRender: () => state.view,
+  registerPlaybackHold: (name, probe) => { holds[name] = probe; },
+  SgsZhiliejingFX: {
+    create(options) {
+      state.createOptions.push({ flash: options && options.flash });
+      return {
+        timing: TIMING,
+        draw(ctx, view, block, t) {
+          const seat = Math.round((block.x - 100) / 50);
+          if (state.failSeat === seat) throw new Error("boom");
+          draws.push({ seat, t, clip: ctx.clipDepth > 0 });
+        },
+      };
+    },
+  },
+});
+context.globalThis = context;
+context.window = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/zhelie-fx.js", "utf8"), context, {
+  filename: "zhelie-fx.js",
+});
+
+const player = (seat, realmId, alive = true, order = seat + 1) => ({
+  seat,
+  alive,
+  hero_tags: realmId ? [{ tag: "realm", realm_id: realmId, realm_order: order }] : [],
+});
+const viewOf = (...players) => ({ snapshot: { seat: 0, players } });
+const sync = (...players) => {
+  state.view = viewOf(...players);
+  context.zhelieFxSync();
+  return JSON.parse(JSON.stringify(context.zhelieFxState()));
+};
+const drain = () => draws.splice(0);
+function frames(count, ms) {
+  for (let i = 0; i < count; i++) {
+    clock.now += ms;
+    const batch = [...rafs.values()];
+    rafs = new Map();
+    for (const fn of batch) fn();
+  }
+}
+
+const report = {};
+report.holds = Object.keys(holds);
+report.tags = {
+  unified: context.seatInZhelie({ hero_tags: [{ tag: "realm", realm_id: ZHELIE }] }),
+  legacyObject: context.seatInZhelie({ hero_tags: [{ tag: "zhelie" }] }),
+  legacyString: context.seatInZhelie({ hero_tags: ["zhelie"] }),
+  otherRealm: context.seatInZhelie({ hero_tags: [{ tag: "realm", realm_id: YOUSI }] }),
+  deadSeat: context.zhelieSeatsOf(viewOf(player(0, ZHELIE, false), player(1, ZHELIE))),
+};
+
+/* ① 首次同步：只建档、直接常驻（不补爆发、不占等待）。 */
+context.clearZhelieFx();
+drain();
+report.firstSync = {
+  /* 鸷烈境入境序 5 > 幽思境 2 ⇒ 常驻单槽归鸷烈境（另一条幽思境座不画它的常驻）。 */
+  state: sync(player(0, ZHELIE, true, 5), player(1, YOUSI, true, 2)),
+  fxLayer: layerFx.children.length,
+  veilLayer: layerVeil.children.length,
+  draws: drain().map((call) => ({ seat: call.seat, t: call.t })),
+  hold: holds.zhelie(),
+};
+
+/* ② 新入境：从 0 秒起、占等待；重复同步沿用原实例；edge 一过放行。 */
+context.clearZhelieFx();
+sync(player(0, null));
+const entry = sync(player(0, null), player(1, ZHELIE));
+report.entry = {
+  state: entry,
+  drawT: drain().map((call) => call.t),
+  hold: holds.zhelie(),
+  fxLayer: layerFx.children.length,
+  again: sync(player(0, null), player(1, ZHELIE)),
+};
+clock.now += 5200;
+report.entry.released = holds.zhelie();
+
+/* ③ 低帧率补帧：100ms 一帧跨短闪 ⇒ 恰好落在 flash + 0.010 一次；60ms 一帧跨吞没 ⇒ 停在 2.0。 */
+function runCatchup(stepMs) {
+  context.clearZhelieFx();
+  sync(player(0, null));
+  sync(player(0, ZHELIE));
+  drain();
+  const seen = [];
+  for (let i = 0; i < 120; i++) {
+    frames(1, stepMs);
+    for (const call of drain()) seen.push(call.t);
+  }
+  return seen;
+}
+const slow100 = runCatchup(100);
+const slow60 = runCatchup(60);
+report.catchup = {
+  flashHits: slow100.filter((t) => t >= TIMING.flash && t < TIMING.flash + 0.045).length,
+  flashAt: slow100.find((t) => t >= TIMING.flash && t < TIMING.flash + 0.045) || null,
+  engulfAt: slow60.find((t) => Math.abs(t - TIMING.engulf) < 1e-9) || null,
+  maxStep: Math.max(...slow60.slice(1).map((t, i) => t - slow60[i])),
+};
+
+/* ④ 后台恢复：帧间隔大 ⇒ 直接跳到真实时刻，已过期的闪光不补。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE));
+drain();
+clock.now += 4000;
+frames(1, 0);
+const resumed = drain();
+report.resume = {
+  t: resumed.length ? resumed[resumed.length - 1].t : null,
+  skippedFlash: resumed.every((call) => !(call.t >= TIMING.flash && call.t < TIMING.flash + 0.045)),
+};
+
+/* ⑤ 退境：释放等待、摘画布；再次入境可重播；换局清场只建常驻。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE));
+const beforeExit = holds.zhelie();
+report.exit = {
+  before: beforeExit,
+  state: sync(player(0, null)),
+  hold: holds.zhelie(),
+  fxLayer: layerFx.children.length,
+  veilLayer: layerVeil.children.length,
+};
+report.reenter = { state: sync(player(0, ZHELIE)), hold: holds.zhelie() };
+context.clearZhelieFx();
+report.afterClear = { state: sync(player(0, ZHELIE)), hold: holds.zhelie() };
+
+/* ⑥ 多拥有者：只画一份完整画面，其余裁剪；画布始终只有一张。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE), player(1, ZHELIE));
+drain();
+frames(1, 16);
+const multi = drain();
+report.multi = {
+  state: JSON.parse(JSON.stringify(context.zhelieFxState())),
+  unclipped: multi.filter((call) => !call.clip).length,
+  clipped: multi.filter((call) => call.clip).length,
+  seats: multi.map((call) => call.seat).sort(),
+  canvases: layerFx.children.length + layerVeil.children.length,
+};
+
+/* ⑦ 缺少有效快照：保留原基线 / 原记录。 */
+context.clearZhelieFx();
+sync(player(0, ZHELIE));
+const kept = JSON.parse(JSON.stringify(context.zhelieFxState()));
+state.view = { snapshot: null };
+context.zhelieFxSync();
+report.noSnapshot = {
+  kept,
+  after: JSON.parse(JSON.stringify(context.zhelieFxState())),
+};
+
+/* ⑧ 绘制异常：清残帧、释放那一段的等待（其余记录不受影响）。 */
+context.clearZhelieFx();
+sync(player(0, null));
+state.failSeat = 1;
+const failed = sync(player(1, ZHELIE));
+state.failSeat = null;
+report.drawFailure = {
+  state: failed,
+  hold: holds.zhelie(),
+  canvases: layerFx.children.length + layerVeil.children.length,
+};
+
+/* ⑨ 常驻单槽（用户 2026-12-16 报障）：更晚入境的幽思境接走常驻 ⇒ 鸷烈境常驻整层不画，
+ *    记录 / 时间线保留；幽思境退掉、鸷烈境再成为最新 ⇒ 常驻画回来。 */
+context.clearZhelieFx();
+sync(player(0, ZHELIE, true, 1));
+drain();
+const slotHeld = JSON.parse(JSON.stringify(context.zhelieFxState()));
+const slotTaken = sync(player(0, ZHELIE, true, 1), player(1, YOUSI, true, 2));
+const slotTakenNodes = layerVeil.children.length;
+const slotBack = sync(player(0, ZHELIE, true, 1));
+const slotBackCanvas = layerVeil.children[0] || null;
+report.slot = {
+  held: slotHeld,
+  taken: slotTaken,
+  takenNodes: slotTakenNodes,
+  back: slotBack,
+  backNodes: layerVeil.children.length,
+  backOpacity: slotBackCanvas && slotBackCanvas.style ? slotBackCanvas.style.opacity : null,
+};
+
+/* ⑩ 开场不受单槽限制：开场中更晚的幽思境入境（反超）⇒ 开场照播；到 ambient 后让位。 */
+context.clearZhelieFx();
+sync(player(0, null));
+sync(player(0, ZHELIE, true, 1));
+const openingBefore = JSON.parse(JSON.stringify(context.zhelieFxState()));
+const overturned = sync(player(0, ZHELIE, true, 1), player(1, YOUSI, true, 2));
+drain();
+frames(1, 16);
+const openingDraws = drain();
+for (let i = 0; i < 700; i++) {
+  frames(1, 16);
+  drain();
+}
+report.openingSlot = {
+  before: openingBefore,
+  overturned,
+  openingDraws: openingDraws.length,
+  after: JSON.parse(JSON.stringify(context.zhelieFxState())),
+  canvases: layerFx.children.length + layerVeil.children.length,
+};
+
+process.stdout.write(JSON.stringify(report));
+"""
+
+
+def _zhelie_fx_probe() -> dict:
+    """跑真 `zhelie-fx.js`（node vm + 最小 DOM / Canvas 垫片 + 假画面模块）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "zhelie_fx_probe.mjs"
+        probe.write_text(_ZHELIE_FX_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"鸷烈境排播探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def zhelie_fx_probe() -> dict:
+    """一次探针跑完，几条鸷烈境用例共用。"""
+    return _zhelie_fx_probe()
+
+
+def test_the_zhelie_fx_script_layers_and_hooks_are_registered() -> None:
+    """加载次序 / 两层层级 / 三个反向钩子 / 画面文件原样移入 —— 都是静态可判的接入面。"""
+    srcs = _script_srcs()
+    assert "fx-zhiliejing.js" in srcs and "zhelie-fx.js" in srcs, f"清单缺鸷烈境脚本：{srcs}"
+    assert srcs.index("realm-fx.js") < srcs.index("fx-zhiliejing.js") < srcs.index("zhelie-fx.js"), (
+        "先载入 V4 画面，再载入排播脚本（且排在幽思境那对之后）"
+    )
+    assert srcs.index("zhelie-fx.js") < srcs.index("sfx.js"), "鸷烈境排播排在 sfx.js 之前"
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="t-zhelie-veil" class="zhelie-veil-layer"' in html, "缺常驻层（z 21）"
+    assert 'id="t-zhelie-fx" class="zhelie-fx-layer"' in html, "缺入境演出层（z 22）"
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    veil_rule = re.search(r"\.zhelie-veil-layer\s*\{(?P<body>[^}]*)\}", css)
+    fx_rule = re.search(r"\.zhelie-fx-layer\s*\{(?P<body>[^}]*)\}", css)
+    assert veil_rule and "z-index: 21" in veil_rule.group("body"), "常驻层层级 21（同 realm-veil）"
+    assert fx_rule and "z-index: 22" in fx_rule.group("body"), "入境演出层层级 22（同 realm-fx）"
+    for body in (veil_rule.group("body"), fx_rule.group("body")):
+        assert "pointer-events: none" in body, "两层都透明且不吃指针"
+
+    table_js = _strip_js_comments((STATIC_DIR / "table.js").read_text(encoding="utf-8"))
+    assert table_js.index("realmFxSync()") < table_js.index("zhelieFxSync()"), (
+        "鸷烈境同步紧挨幽思境同步之后，保留原调用"
+    )
+    session_js = _strip_js_comments((STATIC_DIR / "session.js").read_text(encoding="utf-8"))
+    assert session_js.index("clearRealmFx()") < session_js.index("clearZhelieFx()"), (
+        "换局清场：鸷烈境紧挨幽思境之后清"
+    )
+    core_js = _strip_js_comments((STATIC_DIR / "core.js").read_text(encoding="utf-8"))
+    assert "clearZhelieFx()" in core_js, "离桌（show 切走 table）也清场"
+    main_js = _strip_js_comments((STATIC_DIR / "main.js").read_text(encoding="utf-8"))
+    assert '"zhelieFxSync"' in main_js, "?perf=1 分段计时登记新入口"
+
+    source = _strip_js_comments(_ZHELIE_FX_JS.read_text(encoding="utf-8"))
+    assert 'registerPlaybackHold("zhelie", zhelieFxPlaybackHold);' in source, "独立名登记回放闸门"
+    assert 'registerPlaybackHold("realm"' not in source, "不覆盖幽思境的 realm 闸门"
+    assert "realmSfxPlay" not in source, "不调幽思境音效，也不额外合成音效"
+    assert "hero.mo_guanyu.zhelie" in source, "按魔境 id 认鸷烈境（SGS 拼 zhelie）"
+    assert "var AMBIENT_OPACITY = 0.5;" in source, "常驻整层的合成透明度（可一改就调）"
+    assert "zhelieLatestIsZhelie(view)" in source, "常驻单槽归属按 realm_order 取最新魔境"
+    for name in ("zhelieFxSync", "clearZhelieFx", "zhelieFxPlaybackHold", "zhelieFxState"):
+        assert f"global.{name} = {name};" in source, f"{name} 仍是全局入口"
+
+    visual = _ZHELIE_VISUAL_JS.read_text(encoding="utf-8")
+    assert "root.SgsZhiliejingFX=Object.freeze({create});" in visual, "V4 的导出名原样保留"
+    assert (
+        "const timing=Object.freeze({engulf:2, pull:2.75, cut:3, flash:3.075, "
+        "shock:3.15, edge:5.15, ambient:7.25});"
+    ) in visual, "定稿时间轴六个点原样"
+
+
+def test_the_zhelie_fx_starts_ambient_on_first_sync_and_tracks_the_realm_label(
+    zhelie_fx_probe: dict,
+) -> None:
+    """首次同步 / 重连 / 读档：只建档、直接从 ambient 常驻，不补一场爆发、不占等待。"""
+    probe = zhelie_fx_probe
+    assert probe["holds"] == ["zhelie"], f"回放闸门登记在独立名字下：{probe['holds']}"
+    tags = probe["tags"]
+    assert tags["unified"] is True, "统一魔境标签按 realm_id 认"
+    assert tags["legacyObject"] is True and tags["legacyString"] is True, "旧 zhelie 标签 / 字符串兼容"
+    assert tags["otherRealm"] is False, "幽思境的标签不归鸷烈境"
+    assert tags["deadSeat"] == [1], "死者不参与鸷烈境"
+
+    first = probe["firstSync"]
+    assert first["state"]["plays"] == 1 and first["state"]["seats"] == [0]
+    assert first["state"]["opening"] == 0 and first["state"]["ambient"] == 1
+    assert first["state"]["started"] == 0 and first["state"]["ambientStarts"] == 1, "不补爆发"
+    assert first["state"]["holding"] == 0 and first["hold"] == "", "常驻不占回放等待"
+    assert first["state"]["layer"] == "t-zhelie-veil", "常驻画布住在 z 21 的状态层"
+    assert first["veilLayer"] == 1 and first["fxLayer"] == 0
+    assert len(first["draws"]) == 1 and first["draws"][0]["t"] == 7.25, (
+        f"首帧就是 timings.ambient：{first['draws']}"
+    )
+
+
+def test_the_zhelie_fx_plays_once_on_entry_and_releases_the_hold_at_edge(
+    zhelie_fx_probe: dict,
+) -> None:
+    """同局从无到有：从 0 秒起、占 `timing.edge` 的等待；重复同步不重新起刀。"""
+    entry = zhelie_fx_probe["entry"]
+    state = entry["state"]
+    assert state["plays"] == 1 and state["seats"] == [1]
+    assert state["opening"] == 1 and state["started"] == 1, "新入境从 0 秒起"
+    assert state["layer"] == "t-zhelie-fx", "开场时画布在 z 22 的演出层"
+    assert entry["fxLayer"] == 1
+    assert entry["hold"] == "zhelie", "入境开场占住回放等待（独立名）"
+    assert entry["drawT"] and entry["drawT"][0] == 0, f"首帧是 0 秒：{entry['drawT']}"
+    again = entry["again"]
+    assert again["plays"] == 1 and again["started"] == 1 and again["entered"] == 1, (
+        "标签持续存在时沿用原实例与起点（不重新起刀 / 不屏闪）"
+    )
+    assert entry["released"] == "", "edge（5150ms）过后放行"
+
+
+def test_the_zhelie_fx_keeps_key_frames_on_low_fps_and_skips_expired_flash(
+    zhelie_fx_probe: dict,
+) -> None:
+    """低帧率补帧照原型 `frame()`：短闪落在 `flash + 0.010` 恰好一次；大间隔直接跳时刻。"""
+    catchup = zhelie_fx_probe["catchup"]
+    assert catchup["flashHits"] == 1, f"屏闪只出现一次：{catchup}"
+    assert catchup["flashAt"] == pytest.approx(3.075 + 0.010, abs=1e-6), (
+        f"低帧率下短闪钉在 flash + 0.010：{catchup}"
+    )
+    assert catchup["engulfAt"] == pytest.approx(2.0, abs=1e-6), (
+        f"跨吞没时保留一帧 t = 2.0：{catchup}"
+    )
+    assert catchup["maxStep"] <= 0.10 + 1e-6, f"单帧推进不超过 0.10s：{catchup}"
+    resume = zhelie_fx_probe["resume"]
+    assert resume["t"] is not None and resume["t"] >= 4.0, f"后台恢复直接到真实时刻：{resume}"
+    assert resume["skippedFlash"] is True, "已过期的闪光不补"
+
+
+def test_the_zhelie_fx_releases_exited_seats_and_replays_after_clear(
+    zhelie_fx_probe: dict,
+) -> None:
+    """退境 / 阵亡立刻释放等待并收牌沿，最后一人时摘画布；再次入境可重播；换局只建常驻。"""
+    exit_info = zhelie_fx_probe["exit"]
+    assert exit_info["before"] == "zhelie"
+    state = exit_info["state"]
+    assert state["plays"] == 0 and state["seats"] == []
+    assert state["dropped"] == 1
+    assert exit_info["hold"] == "", "退境立刻释放该段回放等待"
+    assert exit_info["fxLayer"] == 0 and exit_info["veilLayer"] == 0, "最后一人退境清除全屏层"
+
+    reenter = zhelie_fx_probe["reenter"]
+    assert reenter["state"]["plays"] == 1 and reenter["state"]["opening"] == 1, "再次入境重新播放"
+    assert reenter["hold"] == "zhelie"
+
+    after_clear = zhelie_fx_probe["afterClear"]
+    assert after_clear["state"]["opening"] == 0 and after_clear["state"]["ambientStarts"] == 1, (
+        "换局清基线：下一次同步只建常驻基线，不补演"
+    )
+    assert after_clear["hold"] == ""
+
+
+def test_the_zhelie_fx_draws_one_full_frame_for_multiple_owners(
+    zhelie_fx_probe: dict,
+) -> None:
+    """多位拥有者：全屏墨边 / 血雪只画一份（最近入境的），其余裁剪到各自武将块附近。"""
+    multi = zhelie_fx_probe["multi"]
+    assert multi["state"]["plays"] == 2 and multi["state"]["seats"] == [0, 1]
+    assert multi["unclipped"] == 1, f"只允许一份完整画面：{multi}"
+    assert multi["clipped"] == 1, f"其余牌沿单独裁剪绘制：{multi}"
+    assert multi["seats"] == [0, 1]
+    assert multi["canvases"] == 1, "整层只有一张画布"
+
+    no_snapshot = zhelie_fx_probe["noSnapshot"]
+    assert no_snapshot["after"] == no_snapshot["kept"], "缺少有效快照时保留原基线 / 原记录"
+
+    failure = zhelie_fx_probe["drawFailure"]
+    assert failure["state"]["plays"] == 0 and failure["state"]["failed"] == 1, (
+        f"绘制异常清掉那一段并释放等待：{failure}"
+    )
+    assert failure["hold"] == "" and failure["canvases"] == 0, "异常后不留残画布 / 不占等待"
+
+
+def test_the_zhelie_ambient_yields_the_single_persistent_slot_to_a_later_realm(
+    zhelie_fx_probe: dict,
+) -> None:
+    """常驻单槽（mo-realm Q2 / 用户 2026-12-16 报障）：更晚入境的幽思境接走常驻 ⇒ 鸷烈境常驻
+    整层不画、记录保留；幽思境退掉 / 鸷烈境再成为最新 ⇒ 常驻画回。开场不受单槽限制。"""
+    slot = zhelie_fx_probe["slot"]
+    held = slot["held"]
+    assert held["visible"] is True and held["canvas"] is True
+    assert held["layer"] == "t-zhelie-veil"
+    assert slot["backOpacity"] == "0.5", f"常驻整层按 AMBIENT_OPACITY 合成：{slot}"
+
+    taken = slot["taken"]
+    assert taken["plays"] == 1 and taken["seats"] == [0], "记录 / 时间线保留（等回落）"
+    assert taken["visible"] is False, "更晚的幽思境接走常驻单槽"
+    assert taken["canvas"] is False and taken["layer"] is None, "鸷烈境常驻整层不画（画布摘掉）"
+    assert slot["takenNodes"] == 0, "不带画布留在层里"
+
+    back = slot["back"]
+    assert back["visible"] is True and back["canvas"] is True
+    assert back["layer"] == "t-zhelie-veil", "幽思境退掉 / 鸷烈境再成为最新 ⇒ 常驻画回"
+    assert slot["backNodes"] == 1
+
+    opening = zhelie_fx_probe["openingSlot"]
+    assert opening["before"]["opening"] == 1 and opening["before"]["visible"] is True
+    assert opening["overturned"]["visible"] is False
+    assert opening["overturned"]["opening"] == 1, "开场不受单槽限制，继续播"
+    assert opening["openingDraws"] > 0, "反超后开场帧仍在画"
+    after = opening["after"]
+    assert after["opening"] == 0 and after["ambient"] == 1
+    assert after["visible"] is False and after["canvas"] is False, "开场播到 ambient 后让位（整层不画）"
+    assert opening["canvases"] == 0
+
+
+# ---------------------------------------------------------------------------
+# doudizhu 票 09：开局页 3 人 = 斗地主模式的 5 选 1（spec §3.2–3.3 + 用户验收 2026-12 两轮）
+#
+# 归属判据两段：
+#   1. 静态形状：5 选 1 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow`）；窗用 L 档 +
+#      `[data-dialog="doudizhu-pick"]` 的 1240×760 dsu 覆盖（用户验收 2「大一点」）；候选卡只留
+#      立绘 + 最小元数据（`heroVersionById` / `lobbyPortraitBox`），技能全文住网格里那一个共享
+#      宽详情 `#doudizhu-detail`（`doudizhuDetailRender`，`lobbySkillSegments`，绝对定位 +
+#      `pointer-events: none`、宽 800 dsu、无 overflow/max-height —— 不撑大窗、不出滑块、允许出框）；
+#      窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，读候选拍回包的 `identities` +
+#      `human_seat`；身份全员明置）；
+#   2. 真 `lobby.js` 探针（node:vm + 最小 DOM 垫片 + 假 `post`）：3 人开局先打候选拍、
+#      **不建局**；点一格才 `POST /api/sessions`（带 `chosen_hero` + 候选拍的种子）；
+#      取消只回开局页（零建局请求）；卡面不铺技能描述，悬停 / 聚焦一格时那一个共享详情才有全文。
+# ---------------------------------------------------------------------------
+
+
+def test_the_doudizhu_five_pick_chooser_rides_the_shared_panel_window() -> None:
+    """5 选 1 的形状归属（spec §3.3 + 用户验收 2）：大窗 + 五格立绘卡 + 窗内共享宽详情。
+
+    - 面板窗走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow` 的现拼规格），不新造第二套模态；
+      窗用 `L` 档并加 `[data-dialog="doudizhu-pick"]` 的 `1240 × 760 dsu` 覆盖（用户验收 2：
+      「选武将界面大一点」），五张立绘卡并排；
+    - 候选卡只留立绘 + 最小元数据（**不铺技能描述**）；技能全文住网格里那**一个共享宽详情**
+      `#doudizhu-detail`（`doudizhuDetailRender` / `doudizhuDetailShow` / `doudizhuDetailHide`，
+      悬停 / 聚焦一格由 `lobby.js` 填内容），内容仍是 `/api/heroes` 的 `skills[]` 服务端分段
+      （不新开数据通道）；
+    - 详情是**真浮层**：`.doudizhu-detail` `position: absolute`（出流）+ `pointer-events: none`
+      + 宽 `800 dsu`，不带 `overflow` / `max-height`（不滚、不分页）；父层 `overflow: visible`
+      且窗尺寸固定 ⇒ **不撑大窗 / 不改窗大小 / 不出滑块**，浮层长了**允许出框**；
+    - 窗里明示**玩家自己的身份**（`你的身份：地主 / 农民`，读候选拍回包的 `identities` +
+      `human_seat`；身份全员明置，spec §1.1），不印座位号、不泄 `landlord_seat`。
+    """
+    lobby_js = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    assert lobby_js.count("panelOpen(") == 1, (
+        "5 选 1 不新造第二套模态：`panelOpen` 仍只有 `openLobbyWindow` 一个调用点"
+    )
+
+    chooser = _js_function(lobby_js, "openDoudizhuChooser")
+    assert "openLobbyWindow(" in chooser, "5 选 1 走开局页现有的面板窗（单槽位不叠）"
+    assert "doudizhu-pick" in chooser or "DOUDIZHU_PICK_DIALOG" in chooser
+    assert 'size: "L"' in chooser, "用户验收 2：候选窗不再用 M 档，改用 L 档（外加 1240×760 覆盖）"
+    assert "取消" in chooser, "5 选 1 要有取消动作（回开局页，不建局）"
+    assert "doudizhuChooserCard(" in chooser, "五格候选各造一张卡"
+    assert "你的身份" in chooser, "候选窗要明示玩家自己的身份（用户验收：地主 / 农民）"
+    assert "doudizhuMyIdentityLabel(" in chooser, "身份标签从候选拍回包派生（不另猜）"
+    assert "doudizhu-detail" in chooser, "窗里要放那一个共享宽详情节点（不每格各造）"
+    assert "choices.appendChild(detail)" in chooser, "共享详情住在候选网格里"
+    assert "data-pop" not in chooser, "旧的左右展开机制已撤（共享宽详情居中盖在网格上）"
+    assert "landlord_seat" not in chooser, "候选窗不印地主席位号（只报自己这一边）"
+
+    identity = _js_function(lobby_js, "doudizhuMyIdentityLabel")
+    assert '"enemy"' in identity and "地主" in identity, "敌（地主）→ 地主"
+    assert '"ally"' in identity and "农民" in identity, "友（农民）→ 农民"
+    assert "identities" in identity and "human_seat" in identity, (
+        "身份标签读候选拍回包的 `identities` + `human_seat`（全员明置，不是泄露）"
+    )
+
+    card = _js_function(lobby_js, "doudizhuChooserCard")
+    for needle in ("heroVersionById(", "lobbyPortraitBox(", "doudizhuDetailShow(", "doudizhuDetailHide("):
+        assert needle in card, f"候选卡只留立绘 + 悬停详情，缺 `{needle}`"
+    assert "mouseenter" in card and "focus" in card, "悬停 / 键盘聚焦都要出详情"
+    assert "data-hero-id" in card, "每格带 `data-hero-id`（版本 id）"
+    assert "doudizhuChooseHero(" in card, "点一格 = 提交（没有第二步确认）"
+    assert "lobbySkillSegments(" not in card and '"sd"' not in card, (
+        "候选卡本体不铺技能描述（技能全文只在共享宽详情里）"
+    )
+    assert "doudizhuChoicePopup(" not in card, "旧的每格一个浮层已撤（改成窗内共享节点）"
+
+    detail = _js_function(lobby_js, "doudizhuDetailRender")
+    for needle in ("lobbySkillSegments(", "version.skills", "doudizhu-detail-name"):
+        assert needle in detail, f"共享宽详情要装 `/api/heroes` 的技能全文：缺 `{needle}`"
+    show = _js_function(lobby_js, "doudizhuDetailShow")
+    assert "$(\"doudizhu-detail\")" in show and "hidden = false" in show, (
+        "悬停 / 聚焦一格 ⇒ 填内容并去掉 hidden"
+    )
+    hide = _js_function(lobby_js, "doudizhuDetailHide")
+    assert "$(\"doudizhu-detail\")" in hide and "hidden = true" in hide, "移开 / 失焦 ⇒ 收起"
+
+    portrait = _js_function(lobby_js, "lobbyPortraitBox")
+    assert "fillPortraitBox(" in portrait, (
+        "首页与 5 选 1 共用 lobby.js 唯一的 `fillPortraitBox` 调用点（「造图两处」清单不破）"
+    )
+    assert lobby_js.count("fillPortraitBox(") == 1, "`fillPortraitBox` 在 lobby.js 只许一处"
+
+    submit = _js_function(lobby_js, "doudizhuChooseHero")
+    assert '"/api/sessions"' in submit, "只有点中候选才建局"
+    assert "chosen_hero" in submit
+    assert "startSessionView(" in submit
+
+    cancel = _js_function(lobby_js, "doudizhuCancelPick")
+    assert "panelClose(" in cancel, "取消要收起面板窗"
+    assert "doudizhuPending = null" in cancel, "取消把待提交候选作废"
+    assert "/api/sessions" not in cancel and "startSessionView" not in cancel, (
+        "取消不许建局（一个会话都不建）"
+    )
+
+    draft = _js_function(lobby_js, "startDoudizhuDraft")
+    assert '"/api/doudizhu/draft"' in draft, "候选拍打 `POST /api/doudizhu/draft`"
+    assert "/api/sessions" not in draft and "startSessionView" not in draft, (
+        "候选拍只抽签：5 选 1 之前不建局"
+    )
+
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".doudizhu-choices" in css and ".doudizhu-choice" in css, (
+        "五格候选的版式样式住 `style.css`（窗住在 `<main>` 之外，前缀不带 `.design-canvas`）"
+    )
+    assert ".doudizhu-pick-identity" in css, "身份那一行的样式要住 style.css"
+    window_rule = css.split('.script-confirm[data-dialog="doudizhu-pick"] .pw {', 1)[1].split(
+        "}", 1
+    )[0]
+    assert "width: calc(1240 * var(--dsu))" in window_rule, (
+        "用户验收 2：候选窗固定 1240 dsu 宽（比 L 档 1180 还宽）"
+    )
+    assert "height: calc(760 * var(--dsu))" in window_rule, "候选窗固定 760 dsu 高（比 L 档 700 高）"
+    assert "overflow: visible" in window_rule, "浮层允许出框（用户追加）：窗不裁它"
+    assert '.script-confirm[data-dialog="doudizhu-pick"] .pw-body { overflow: visible; }' in css, (
+        "正文不滚（不出现横向 / 纵向滑块）；浮层出流，不撑大窗"
+    )
+    assert "position: relative" in css.split(".doudizhu-choices {", 1)[1].split("}", 1)[0], (
+        "共享详情以候选网格为定位锚（absolute）"
+    )
+    detail_rule = css.split(".doudizhu-detail {", 1)[1].split("}", 1)[0]
+    assert "position: absolute" in detail_rule, "详情是出流的真浮层（不改窗大小 / 不出滑块）"
+    assert "pointer-events: none" in detail_rule, "浮层不吸指针（悬停 / 点击仍落在卡上）"
+    assert "width: calc(800 * var(--dsu))" in detail_rule, (
+        "用户验收 2：详情浮层放宽到 800 dsu（约窗宽三分之二，长描述按自然行长折行）"
+    )
+    assert "overflow" not in detail_rule and "max-height" not in detail_rule, (
+        "浮层不许带 overflow / max-height（不分页、不滚）"
+    )
+    assert "overflow: auto" not in css.split(".doudizhu-picker {", 1)[0].split("/* 斗地主 5 选 1")[-1], (
+        "5 选 1 那一块 CSS 里不许有滚动条样式"
+    )
+    assert ".doudizhu-detail-name" in css and ".doudizhu-detail .sd" in css, (
+        "共享宽详情的名字 / 描述样式要住 style.css"
+    )
+    assert ".doudizhu-choice-pop" not in css and ".doudizhu-choice-pop" not in lobby_js, (
+        "旧的每格浮层 `.doudizhu-choice-pop` 已撤"
+    )
+    assert "data-pop" not in css and "data-pop" not in lobby_js, (
+        "旧的 `data-pop` 左右展开机制已撤（共享宽详情居中）"
+    )
+
+
+_DOUDIZHU_PICK_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* doudizhu 票 09 / spec §3.2–3.3：真 `lobby.js` 的 3 人开局流程（5 选 1 两拍）。
+ *
+ * 最小 DOM 垫片：节点只记 children / attrs / listeners / textContent；`post` 按路径回假
+ * 回包并记账；`panelOpen` 只收 spec（5 选 1 的面板规格）。**不加载其它前端脚本**：
+ * `lobby.js` 依赖的 `fillPortraitBox` / `portraitEntryFor` / `skillTipHost` 用最小桩，
+ * 于是"哪一步发了什么请求 / 建了几个局"就是这次流程的全部事实。
+ */
+const dynamicIds = new Map();
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    className: "",
+    textContent: "",
+    hidden: false,
+    children: [],
+    attrs: {},
+    listeners: {},
+    classList: {
+      add(...names) { for (const n of names) el.className = `${el.className} ${n}`.trim(); },
+      remove() {},
+      contains(name) { return String(el.className).split(/\s+/).includes(name); },
+      toggle() {},
+    },
+    appendChild(child) { el.children.push(child); child.parentNode = el; return child; },
+    setAttribute(name, value) {
+      el.attrs[name] = String(value);
+      if (name === "id") el.id = String(value);
+    },
+    getAttribute(name) { return el.attrs[name]; },
+    removeAttribute(name) { delete el.attrs[name]; },
+    addEventListener(name, fn) { (el.listeners[name] = el.listeners[name] || []).push(fn); },
+    trigger(name) {
+      let out = null;
+      for (const fn of el.listeners[name] || []) out = fn({ preventDefault() {} });
+      return out;
+    },
+    click() { return el.trigger("click"); },
+  };
+  // 动态 id（`el.id = ...`）也登记进 `$()` 的查找表（`lobby.js` 用 `$("doudizhu-detail")` 找共享详情）。
+  let id = "";
+  Object.defineProperty(el, "id", {
+    get() { return id; },
+    set(value) {
+      id = String(value || "");
+      if (id) dynamicIds.set(id, el);
+    },
+  });
+  // `innerHTML = ""` 要真的清空 children（`doudizhuDetailRender` 每次从空开始填）。
+  let html = "";
+  Object.defineProperty(el, "innerHTML", {
+    get() { return html; },
+    set(value) {
+      html = String(value || "");
+      if (!html) el.children.length = 0;
+    },
+  });
+  return el;
+}
+const walk = (root, out = []) => {
+  for (const child of (root && root.children) || []) {
+    out.push(child);
+    walk(child, out);
+  }
+  return out;
+};
+const textOf = (node) => {
+  if (!node) return "";
+  if (node.children && node.children.length) return node.children.map(textOf).join("");
+  return String(node.textContent || "");
+};
+
+const catalog = [
+  { true_name: "甲", versions: [{
+    id: "a1", name: "甲将", version: "standard", kingdom: "wei", hp: 4, hp_max: 4,
+    skills: [{ id: "s.a1", name: "甲技", description: "甲的技能全文",
+      description_segments: [{ kind: "text", text: "甲的技能全文" }] }],
+  }] },
+  { true_name: "乙", versions: [{ id: "b1", name: "乙将", kingdom: "shu", hp: 3, hp_max: 3, skills: [] }] },
+  { true_name: "丙", versions: [{ id: "c1", name: "丙将", kingdom: "wu", hp: 4, hp_max: 4, skills: [] }] },
+  { true_name: "丁", versions: [{ id: "d1", name: "丁将", kingdom: "qun", hp: 4, hp_max: 4, skills: [] }] },
+  { true_name: "戊", versions: [{ id: "e1", name: "戊将", kingdom: "shen", hp: 5, hp_max: 5, skills: [] }] },
+  // 两个 AI 位真名也在目录里：3 人的 `5+1+1` 客户端门要可用真名 ≥ 7（5 候选 + 2 AI）。
+  { true_name: "己", versions: [{ id: "f1", name: "己将", kingdom: "wei", hp: 4, hp_max: 4, skills: [] }] },
+  { true_name: "庚", versions: [{ id: "g1", name: "庚将", kingdom: "shu", hp: 4, hp_max: 4, skills: [] }] },
+];
+const candidates = ["a1", "b1", "c1", "d1", "e1"];
+const draft = {
+  seed: 424242, player_count: 3, human_seat: 0, landlord_seat: 2,
+  identities: ["ally", "ally", "enemy"], candidates, ai_heroes: ["f1", "g1"],
+};
+
+const form = {
+  "in-players": { value: "3" },
+  "in-ai": { value: "random" },
+  "in-seat": { value: "0" },
+  "in-timeout": { value: "0" },
+  "in-seed": { value: "" },
+  "in-deck-profile": { value: "standard_ex_160" },
+  "in-pointjiang": { checked: false },
+  "in-my-hero": { value: "", disabled: false },
+  "lobby-hint": { textContent: "" },
+};
+const calls = [];
+const portraits = [];
+let sessionView = null;
+let panelSpec = null;
+let panelClosed = 0;
+
+const context = vm.createContext({
+  console,
+  // `$()` 也认 `dynamicIds`：共享宽详情是运行时造出来的动态节点（`#doudizhu-detail`）。
+  $: (id) => form[id] || dynamicIds.get(id) || null,
+  state: {
+    heroCatalog: catalog,
+    heroPools: { slots: [[]], active: 0, selected: 0 },
+    portraits: {},
+  },
+  document: {
+    addEventListener() {},
+    createElement: makeEl,
+    createTextNode: (text) => ({ textContent: String(text) }),
+  },
+  post: async (path, payload) => {
+    calls.push({ path, payload: JSON.parse(JSON.stringify(payload || {})) });
+    if (path === "/api/doudizhu/draft") return { ...draft };
+    if (path === "/api/sessions") return { session_id: "s1", player_count: 3, seed: payload.seed };
+    throw new Error(`unexpected POST ${path}`);
+  },
+  startSessionView: (body) => { sessionView = body; return body; },
+  panelOpen: (spec) => { panelSpec = spec; return spec.actions || []; },
+  panelClose: () => { panelClosed += 1; return null; },
+  fillPortraitBox: (box, name, cls) => {
+    if (box) { box.className = cls; box.setAttribute("data-portrait", String(name || "")); }
+    portraits.push(String(name || ""));
+    return null;
+  },
+  portraitEntryFor: () => null,
+  skillTipHost: () => null,
+});
+context.globalThis = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/lobby.js", "utf8"), context, {
+  filename: "lobby.js",
+});
+
+const run = async () => {
+  await context.startGame({ preventDefault() {} });
+  const afterDraft = {
+    calls: calls.map((call) => ({ path: call.path, payload: call.payload })),
+    sessionCalls: calls.filter((call) => call.path === "/api/sessions").length,
+    sessionView: sessionView ? { session_id: sessionView.session_id } : null,
+    panelDialog: panelSpec ? panelSpec.dialog : null,
+    panelHint: panelSpec ? panelSpec.hint : null,
+    actions: panelSpec ? (panelSpec.actions || []).map((a) => a.label) : [],
+  };
+  const body = panelSpec && panelSpec.body ? panelSpec.body[0] : null;
+  const pickHintNode = walk(body).find((node) => node.id === "doudizhu-pick-hint");
+  afterDraft.pickHint = pickHintNode ? textOf(pickHintNode) : "";
+  const pickIdentityNode = walk(body).find((node) => node.id === "doudizhu-pick-identity");
+  afterDraft.pickIdentity = pickIdentityNode ? textOf(pickIdentityNode) : "";
+  afterDraft.identityBySide = {
+    ally: context.doudizhuMyIdentityLabel({ human_seat: 0, identities: ["ally", "ally", "enemy"] }),
+    enemy: context.doudizhuMyIdentityLabel({ human_seat: 2, identities: ["ally", "ally", "enemy"] }),
+  };
+  const cards = walk(body).filter((node) => node.attrs && node.attrs["data-hero-id"]);
+  const choicesNode = walk(body).find(
+    (node) => String(node.className || "").split(/\s+/).includes("doudizhu-choices"),
+  );
+  const detail = dynamicIds.get("doudizhu-detail") || null;
+  const cardInfo = cards.map((node) => ({
+    id: node.attrs["data-hero-id"],
+    ownText: textOf(node),
+    hasDetail: walk(node).some((child) => child.id === "doudizhu-detail"),
+    portrait: (walk(node).find((child) => child.attrs && child.attrs["data-portrait"]) || { attrs: {} })
+      .attrs["data-portrait"] || "",
+  }));
+  // 悬停 / 聚焦一格 ⇒ 窗内那**一个**共享宽详情填内容并去掉 hidden；移开 / 失焦 ⇒ 收起。
+  const detailInfo = {
+    exists: Boolean(detail),
+    parentIsGrid: Boolean(detail && choicesNode && detail.parentNode === choicesNode),
+    choicesChildren: choicesNode ? choicesNode.children.length : 0,
+    hiddenBefore: detail ? detail.hidden === true : null,
+  };
+  cards[0].trigger("mouseenter");
+  detailInfo.hoverText = detail ? textOf(detail) : "";
+  detailInfo.hiddenOnHover = detail ? detail.hidden === true : null;
+  cards[0].trigger("mouseleave");
+  detailInfo.hiddenAfterLeave = detail ? detail.hidden === true : null;
+  cards[3].trigger("focus");
+  detailInfo.focusText = detail ? textOf(detail) : "";
+  detailInfo.hiddenOnFocus = detail ? detail.hidden === true : null;
+  cards[3].trigger("blur");
+  detailInfo.hiddenAfterBlur = detail ? detail.hidden === true : null;
+  const picked = cards[2] ? cards[2].attrs["data-hero-id"] : null;
+  await cards[2].click();
+  const afterPick = {
+    calls: calls.filter((call) => call.path === "/api/sessions").map((call) => call.payload),
+    sessionView: sessionView ? { session_id: sessionView.session_id } : null,
+    panelClosed,
+    lobbyHint: form["lobby-hint"].textContent,
+  };
+
+  // 第二轮：再开一次 5 选 1，点「取消」——零建局请求、会话视图不变。
+  sessionView = null;
+  calls.length = 0;
+  panelSpec = null;
+  panelClosed = 0;
+  form["in-seed"].value = "777";
+  await context.startGame({ preventDefault() {} });
+  const cancelAction = (panelSpec.actions || []).find((action) => action.label === "取消");
+  await cancelAction.run();
+  const afterCancel = {
+    calls: calls.map((call) => call.path),
+    sessionView,
+    panelClosed,
+    lobbyHint: form["lobby-hint"].textContent,
+    seedSent: calls.find((call) => call.path === "/api/doudizhu/draft").payload.seed,
+  };
+  return { afterDraft, cardInfo, detailInfo, picked, afterPick, afterCancel };
+};
+
+run().then((result) => {
+  process.stdout.write(JSON.stringify(result));
+}).catch((error) => {
+  console.error(error && error.stack ? error.stack : error);
+  process.exit(1);
+});
+"""
+
+
+def _doudizhu_pick_probe() -> dict:
+    """跑真 `lobby.js` 的 3 人开局 / 5 选 1 / 取消流程（node 探针）。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "doudizhu_pick_probe.mjs"
+        probe.write_text(_DOUDIZHU_PICK_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"5 选 1 探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_doudizhu_five_pick_flow_drafts_first_and_builds_only_on_a_pick() -> None:
+    """真 `lobby.js`：3 人开局先候选拍（不建局）→ 弹 5 选 1 → 点一格才建局；取消不建局。
+
+    - 候选拍的请求体 = 开局表单（`player_count=3`、空的 `seed`、`my_hero`、`banned_heroes`、
+      牌堆档位）；回包里的种子要回填进提交拍（两拍同一粒种子）；
+    - 面板窗的正文里 5 格候选 = 回包的 5 个版本（顺序照回包：点将的首位留在首位），每格
+      只画 `/api/heroes` 的立绘 + 名字 / 势力 / 体力，**卡里不铺技能描述**；技能全文在网格里
+      那一个共享宽详情 `#doudizhu-detail`（悬停 / 聚焦一格才填内容并去掉 `hidden`，移开 /
+      失焦收起）；
+    - 窗里明示**玩家自己的身份**（候选拍回包的 `identities[human_seat]`：此处 `ally` ⇒
+      `你的身份：农民`；`enemy` ⇒ `地主`；身份全员明置，spec §1.1）；
+    - 点一格 = 一条 `POST /api/sessions`（带 `chosen_hero` + 候选拍的 `seed`）→ 进牌桌；
+    - 取消 = 零建局请求、候选作废、面板收起。
+    """
+    seen = _doudizhu_pick_probe()
+
+    after_draft = seen["afterDraft"]
+    assert [call["path"] for call in after_draft["calls"]] == ["/api/doudizhu/draft"], (
+        "第一拍只能是一条候选拍：5 选 1 之前一个会话都不许建"
+    )
+    assert after_draft["sessionCalls"] == 0 and after_draft["sessionView"] is None
+    draft_payload = after_draft["calls"][0]["payload"]
+    assert draft_payload["player_count"] == 3
+    assert draft_payload["seed"] is None, "种子留空 ⇒ 候选拍现生成（回包带回来）"
+    assert draft_payload["my_hero"] is None and draft_payload["banned_heroes"] == []
+    assert draft_payload["deck_profile"] == "standard_ex_160"
+    assert after_draft["panelDialog"] == "doudizhu-pick"
+    assert after_draft["panelHint"] == "你的身份：农民 · 候选 5 名", (
+        "窗头报「自己的身份 + 候选数」（用户验收：候选窗里看得到自己站哪边；不印座位号）"
+    )
+    assert "你的身份：农民" in after_draft["pickIdentity"], "正文里同样明示玩家自己的身份"
+    assert after_draft["identityBySide"] == {"ally": "农民", "enemy": "地主"}, (
+        "身份标签读候选拍回包的 identities + human_seat（敌 = 地主、友 = 农民）"
+    )
+    assert "座位" not in str(after_draft["panelHint"]), "不印地主席位号（只报自己这一边）"
+    assert "5 选 1" in after_draft["pickHint"], "窗里的提示行照 3 选 1 的样子写明 5 选 1"
+    assert after_draft["actions"] == ["取消"], "5 选 1 只有一个取消动作（点候选即提交）"
+
+    cards = seen["cardInfo"]
+    assert [card["id"] for card in cards] == ["a1", "b1", "c1", "d1", "e1"], (
+        "五格 = 候选拍回包的 5 个版本（点将的首位保留）"
+    )
+    assert cards[0]["portrait"] == "甲将", "每格用 /api/heroes 的名字调立绘"
+    assert "甲将" in cards[0]["ownText"] and "4 / 4 体力" in cards[0]["ownText"], (
+        "卡面只留立绘 + 名字 / 势力 / 体力（/api/heroes 的展示面）"
+    )
+    assert "甲技" not in cards[0]["ownText"] and "甲的技能全文" not in cards[0]["ownText"], (
+        "用户验收 2：候选卡本体不铺技能描述（技能全文只在共享宽详情里）"
+    )
+    assert all(card["hasDetail"] is False for card in cards), (
+        "浮层不再是每格一个孩子（窗内只有那一个共享详情节点）"
+    )
+
+    detail = seen["detailInfo"]
+    assert detail["exists"], "窗里要有那一个共享宽详情节点 #doudizhu-detail"
+    assert detail["parentIsGrid"], "共享详情住在候选网格里（CSS 以它为定位锚）"
+    assert detail["choicesChildren"] == 6, "网格里 = 5 张候选卡 + 1 个共享详情"
+    assert detail["hiddenBefore"] is True, "没悬停时详情默认收起（hidden）"
+    assert detail["hiddenOnHover"] is False, "悬停一格 ⇒ 共享详情打开"
+    assert "甲技" in detail["hoverText"] and "甲的技能全文" in detail["hoverText"], (
+        "悬停详情装 /api/heroes 的技能全文（名字 + 描述）"
+    )
+    assert "甲将" in detail["hoverText"], "悬停详情带武将名"
+    assert detail["hiddenAfterLeave"] is True, "移开 ⇒ 详情收起"
+    assert detail["hiddenOnFocus"] is False, "键盘聚焦一格也打开同一份共享详情"
+    assert "丁将" in detail["focusText"] and "甲的技能全文" not in detail["focusText"], (
+        "聚焦另一格 ⇒ 共享详情换人（只讲这一格）"
+    )
+    assert detail["hiddenAfterBlur"] is True, "失焦 ⇒ 详情收起"
+
+    picked = seen["picked"]
+    after_pick = seen["afterPick"]
+    assert len(after_pick["calls"]) == 1, "点一格 = 一条建局请求"
+    submit = after_pick["calls"][0]
+    assert submit["chosen_hero"] == picked == "c1", "提交的是点中的那一个版本"
+    assert submit["seed"] == 424242, "提交拍带候选拍返回的同一粒种子"
+    assert submit["player_count"] == 3 and submit["my_hero"] is None
+    assert after_pick["sessionView"] == {"session_id": "s1"}, "建局成功才上牌桌"
+    assert after_pick["panelClosed"] == 1, "上牌桌前收掉 5 选 1 的窗"
+
+    after_cancel = seen["afterCancel"]
+    assert after_cancel["calls"] == ["/api/doudizhu/draft"], "取消只可能有一条候选拍"
+    assert after_cancel["sessionView"] is None, "取消不建局"
+    assert after_cancel["panelClosed"] == 1, "取消收起面板窗"
+    assert "取消" in after_cancel["lobbyHint"] and "没有建局" in after_cancel["lobbyHint"]
+    assert after_cancel["seedSent"] == 777, "表单里填的种子照旧送进候选拍"
+
+
+# ======================= battle-letter-fx（票 01 / 02）战斗字效 =======================
+# 开战 / 大捷 / 惜败三幕（原型 `wei/outputs` 那套）接进牌桌：三份脚本上清单、一层 z 23 的
+# 透明画布、开战钉「开局批」、结局钉 `game_end` 记录（本地座位在 `winners` 里才大捷）、
+# 淡出之后给**终局出口**（面板窗 `battle-end`；剧本战斗只有「返回棋盘」）。
+# **只钉结构**——版式 / 节奏 / 观感由窗口卡人验（AGENTS.md §流程 5）。
+
+_LETTER_FX_JS = STATIC_DIR / "letter-fx.js"
+_LETTER_SFX_JS = STATIC_DIR / "sfx-letter-fx.js"
+_LETTER_SFX_TRACKS = {
+    "start": "media/kaizhan.wav",
+    "win": "media/dajie.wav",
+    "lose": "media/xibai.wav",
+}
+
+
+def test_the_three_letter_fx_scripts_are_listed_in_order_before_the_sfx_ui() -> None:
+    srcs = _script_srcs()
+    for name in ("sgs-letter-fx.js", "letter-fx.js", "sfx-letter-fx.js"):
+        assert name in srcs, f"战斗字效的脚本 {name} 不在页面清单里"
+        assert (STATIC_DIR / name).is_file(), f"{name} 不在 static/ 下"
+    assert srcs.index("sgs-letter-fx.js") < srcs.index("letter-fx.js"), (
+        "画面本体要先于排播脚本加载（排播载入时就读 `SGSLetterFX.warmup`）"
+    )
+    assert srcs.index("letter-fx.js") < srcs.index("sfx-ui.js"), (
+        "排播要排在 sfx-ui.js 之前（后者在同一手势里惰性建那一路音效）"
+    )
+    assert srcs.index("sfx-letter-fx.js") < srcs.index("sfx-ui.js"), (
+        "三幕音轨模块要排在 sfx-ui.js 之前（`letterSfxEnsure` 按名字取它）"
+    )
+
+
+def test_the_letter_fx_layer_sits_above_the_fx_layers_and_below_the_preview() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    table_start = html.index('id="view-table"')
+    replay_start = html.index('id="view-replay"')
+    inside = html[table_start:replay_start]
+    assert 'id="t-letter-fx"' in inside, "牌桌视图里缺少战斗字效层的挂载点"
+    tag_match = re.search(r'<div\b[^>]*\bid="t-letter-fx"[^>]*>', inside)
+    assert tag_match is not None, "找不到 `#t-letter-fx` 那个 div"
+    tag = tag_match.group(0)
+    assert "letter-fx-layer" in tag, f"层要带 `letter-fx-layer` 类：{tag}"
+    assert not re.search(r"(?<![-\w])hidden\b", tag), f"层是常驻空 div（不给 hidden）：{tag}"
+
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    layer_rule = re.search(r"\.letter-fx-layer\s*\{[^}]*\}", css, re.S)
+    assert layer_rule is not None, "style.css 缺 `.letter-fx-layer` 的层规则"
+    body = layer_rule.group(0)
+    assert "z-index: 23;" in body, "战斗字效层要压在所有演出层（19）与魔境（21 / 22）之上：z 23"
+    assert "pointer-events: none;" in body, "字效不阻断操作：层不吃指针"
+    assert "inset: 0;" in body and "overflow: hidden;" in body, "层铺满牌桌壳、裁在壳内"
+
+    canvas_rule = re.search(r"\.letter-fx-layer\s+canvas\s*\{[^}]*\}", css, re.S)
+    assert canvas_rule is not None, "style.css 缺 `.letter-fx-layer canvas` 的几何规则"
+    geo = canvas_rule.group(0)
+    assert "width: 39%;" in geo and "left: 50%;" in geo and "top: 44.5%;" in geo, (
+        f"字效几何照原型（壳宽 39% / 水平居中 / 垂直 44.5%）：{geo}"
+    )
+    assert "translate(-50%, -50%)" in geo, "原型 `#fx` 用 translate(-50%, -50%) 居中"
+
+
+def test_letter_fx_is_a_pure_show_that_lands_on_the_opening_batch_and_game_end() -> None:
+    source = _strip_js_comments(_LETTER_FX_JS.read_text(encoding="utf-8"))
+    assert "registerPlaybackHold" not in source and "queuePlaybackHold" not in source, (
+        "战斗字效是纯演出：不占记录流、不登记回放等待"
+    )
+    for name in ("letterFxPlay", "letterFxGameEnd", "letterFxSync", "clearLetterFx"):
+        assert re.search(rf"^function {name}\(", source, re.M), f"letter-fx.js 缺 {name}()"
+
+    session = _strip_js_comments((STATIC_DIR / "session.js").read_text(encoding="utf-8"))
+    apply_view = _js_function(session, "applyView")
+    assert 'letterFxPlay("start")' in apply_view, "「开战」必须钉在 applyView 的开局批那一拍"
+    assert apply_view.index("if (opening) {") < apply_view.index('letterFxPlay("start")'), (
+        "开战只在 opening 分支里放（换会话 + 带 header 记录）"
+    )
+    step = _js_function(session, "stepPlayback")
+    assert "letterFxGameEnd(record)" in step, "结局字效要挂在 game_end 记录那一步"
+    assert step.index("fireVictoryVoice(record)") < step.index("letterFxGameEnd(record)"), (
+        "结局字效紧挨「胜利」语音那一行（同一份判据、同一拍）"
+    )
+    commit = _js_function(session, "commitView")
+    assert "clearLetterFx()" in commit, "换局要清场（字效 + 终局出口）"
+    assert "letterFxSync(body)" in commit, "终局出口按 `finished` 兜底（没有字效在播就立刻开）"
+    core = _strip_js_comments((STATIC_DIR / "core.js").read_text(encoding="utf-8"))
+    assert "clearLetterFx()" in _js_function(core, "show"), "切走牌桌页要清场"
+
+    game_end = _js_function(source, "letterFxGameEnd")
+    assert 'record.kind !== "game_end"' in game_end, "判据只认 game_end 记录（不按 finished 补播字效）"
+    assert 'winners.includes(seat) ? "win" : "lose"' in game_end, (
+        "主视角在获胜方里（含已阵亡者）→ 大捷，其余（含平局）→ 惜败"
+    )
+    assert "local_seat" not in game_end and "alive" not in game_end, (
+        "判据只看本地座位在不在 winners 里，不看本人是否存活"
+    )
+
+
+def test_the_terminal_exit_is_a_battle_end_panel_with_only_the_board_for_script_battles() -> None:
+    source = _strip_js_comments(_LETTER_FX_JS.read_text(encoding="utf-8"))
+    assert 'LETTER_FX_EXIT_DIALOG = "battle-end"' in source, (
+        "终局出口那一面的 `data-dialog` 值必须是 battle-end"
+    )
+    open_exit = _js_function(source, "letterFxOpenExit")
+    assert "dismissible: false" in open_exit, "终局出口是强制选择面：不画关闭键"
+    assert "body: []" in open_exit and "title: \"\"" in open_exit, "面板不写正文、标题留空"
+    actions = _js_function(source, "letterFxExitActions")
+    labels = (
+        ("返回棋盘", "letterFxExitToBoard"),
+        ("新开一局", "letterFxExitNewGame"),
+        ("返回开局", "letterFxExitToLobby"),
+    )
+    for label, handler in labels:
+        assert f'label: "{label}"' in actions, f"终局出口缺「{label}」"
+        assert re.search(rf"^function {handler}\(", source, re.M), f"缺 {handler}()"
+    assert actions.index('"返回棋盘"') < actions.index('"新开一局"'), (
+        "剧本战斗那一支（只有「返回棋盘」）要排在普通对战之前"
+    )
+    lobby = _js_function(source, "letterFxExitToLobby")
+    assert 'show("lobby")' in lobby, "「返回开局」= 回开局页（与顶栏「开局」同一条路）"
+    board = _js_function(source, "letterFxExitToBoard")
+    assert "scriptBattleReturnToBoard()" in board, "「返回棋盘」走剧本既有的那一条（含结算）"
+
+    lobby_js = _strip_js_comments((STATIC_DIR / "lobby.js").read_text(encoding="utf-8"))
+    start = _js_function(lobby_js, "startGame")
+    assert "event && typeof event.preventDefault" in start, (
+        "startGame 要能不传事件（终局出口的「新开一局」直接调它）"
+    )
+    assert "return blocked" in start and "return `建局失败" in start, (
+        "建局失败要把原因**返回**给调用方（终局出口写进面板脚注，不静默）"
+    )
+    loadout = _strip_js_comments((STATIC_DIR / "script-loadout.js").read_text(encoding="utf-8"))
+    sync = _js_function(loadout, "scriptBattleTableSync")
+    assert "back.hidden = true;" in sync, (
+        "武将块上的「回棋盘结算」恒隐藏（由终局出口面板接管）"
+    )
+    assert "exit.hidden = !inBattle || scriptBattleFinished(view);" in sync, (
+        "「退出战斗」照旧（本轮不动它）"
+    )
+
+
+def test_letter_sfx_hangs_on_the_same_sfx_switch_and_ships_the_three_wavs() -> None:
+    voice = (STATIC_DIR / "sfx-letter-fx.js").read_text(encoding="utf-8")
+    for kind, name in _LETTER_SFX_TRACKS.items():
+        assert f'"{name}"' in voice, f"三幕音轨表里缺 {kind} → {name}"
+        assert (STATIC_DIR / name).is_file(), f"素材缺件：{name}"
+    assert "SgsLetterSfx" in voice and "create" in voice, "模块要挂 `SgsLetterSfx.create`"
+    assert "typeof global.Audio" in voice, "没有 Audio 要静默降级（node 垫片同一条路）"
+    assert "if (muted) return null;" in voice, "缺省静音：关着连 Audio 都不建"
+
+    sfx_ui = _strip_js_comments((STATIC_DIR / "sfx-ui.js").read_text(encoding="utf-8"))
+    for name in ("letterSfxEnsure", "letterSfxPlay", "letterSfxStop", "letterSfxMute"):
+        assert re.search(rf"^function {name}\(", sfx_ui, re.M), f"sfx-ui.js 缺 {name}()"
+    assert "letterSfxEnsure();" in _js_function(sfx_ui, "damageSfxEnsureModules"), (
+        "三幕音效要在同一个手势 / 开关里惰性建那一路"
+    )
+    assert "letterSfxMute(Boolean(muted));" in _js_function(sfx_ui, "damageSfxMute"), (
+        "战斗字效跟顶栏「♪」同一个开关"
+    )
+
+    if str(REPO_ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from sgs_web.serve import _CONTENT_TYPES
+    assert _CONTENT_TYPES.get(".wav") == "audio/wav", (
+        f"serve.py 的 _CONTENT_TYPES 必须给 .wav 一个 audio/wav：{_CONTENT_TYPES.get('.wav')}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 08：牌桌只读观战（入口面板 / 题注条 /「继续」/ 只读门）
+# ---------------------------------------------------------------------------
+
+
+def test_the_table_watch_bar_and_entry_are_wired() -> None:
+    """观战 UI 的静态锚：入口面板 / 题注条 /「继续」/ 只读门 / 脚本清单。"""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for needle in (
+        'id="btn-lobby-watch"',
+        'id="watch-panel"',
+        'id="watch-seed"',
+        'id="watch-seq"',
+        'id="watch-seat"',
+        'id="watch-version"',
+        'id="btn-watch-start"',
+        'id="t-watch"',
+        'id="t-watch-caption"',
+        'id="t-watch-detail"',
+        'id="t-watch-continue"',
+    ):
+        assert needle in html, f"index.html 缺观战 UI 锚：{needle}"
+    assert "watch.js" in _script_srcs(), "index.html 脚本清单要加载 watch.js"
+    lobby = (STATIC_DIR / "lobby.js").read_text(encoding="utf-8")
+    assert re.search(r"\bwatch:\s*\{[^}]*panel:\s*\"watch-panel\"", lobby), (
+        "lobby.js 的 LOBBY_WINDOWS 要有 watch 那一扇（开局页工具行「观战」键打开它）"
+    )
+    watch_js = (STATIC_DIR / "watch.js").read_text(encoding="utf-8")
+    for name in (
+        "syncWatchBar",
+        "renderWatchPaused",
+        "watchContinue",
+        "watchStart",
+        "watchBootFromQuery",
+    ):
+        assert re.search(rf"^(?:async )?function {name}\(", watch_js, re.M), (
+            f"watch.js 缺 {name}()"
+        )
+    watch_start = _js_function(_strip_js_comments(watch_js), "watchStart")
+    assert "Number(seed)" not in watch_start, (
+        "种子是 19 位整数（超出 JS 安全整数 2^53-1）：不许 Number(seed)——那会把末几位四舍五入"
+        "（11180427505710402780 → …04000）⇒ 重放出另一局、报「没有 seq 的考试点」"
+    )
+    assert "const key = `${seed}:${seq}:${seat}`;" in watch_start, (
+        "POST /api/watch 走入口键（seed:seq:seat 的三个数字串），与报告链接同一形状"
+    )
+    assert 'post("/api/watch", { key, version })' in watch_start
+    session_js = (STATIC_DIR / "session.js").read_text(encoding="utf-8")
+    assert "state.watch = body.watch || null;" in session_js, (
+        "session.js 的 applyView / commitView 要把视图的 watch 块记进 state.watch"
+    )
+    assert "syncWatchBar()" in session_js, "session.js 要重画题注条（提交 / 回放起止）"
+    pending_js = (STATIC_DIR / "pending.js").read_text(encoding="utf-8")
+    assert "renderWatchPaused" in _js_function(pending_js, "renderPending"), (
+        "只读观战的询问面要在 renderPending 头部让位（不铺可点控件）"
+    )
+    modal_js = (STATIC_DIR / "modal.js").read_text(encoding="utf-8")
+    assert "if (view && view.watch) return false;" in _js_function(
+        modal_js, "selectionEnabled"
+    ), "只读观战要关掉全部选择入口"
+    assert "watchView" in _js_function(modal_js, "syncDialog"), "只读观战不弹询问窗"
+    main_js = (STATIC_DIR / "main.js").read_text(encoding="utf-8")
+    assert "watchBootFromQuery" in main_js, "启动时接上 `?watch=` URL 入口"

@@ -454,12 +454,12 @@ def test_the_deck_profile_flag_builds_a_160_card_game(capsys):
     assert "终局" in lines[-1], "160 张档也要真的跑到终局"
 
 
-def test_omitting_the_deck_profile_keeps_the_standard_108_game(capsys):
-    """不传档位 = 内容包默认档（standard_108）：默认对局一个字节都不变。"""
+def test_omitting_the_deck_profile_keeps_the_standard_ex_160_game(capsys):
+    """不传档位 = 内容包默认档（standard_ex_160，doudizhu 票 01）：省略档位就是 160 张军争档。"""
     assert main(["--seed", "7", "--players", "2"]) == 0
 
     lines = capsys.readouterr().out.splitlines()
-    assert "牌堆档位=standard_108" in lines[1]
+    assert "牌堆档位=standard_ex_160" in lines[1]
     assert "终局" in lines[-1]
 
 

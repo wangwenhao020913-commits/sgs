@@ -7,8 +7,9 @@
 - 卡面的 ``display_name`` / ``attribute`` / ``kind`` / ``source_cards`` / ``description``
   与提示条的 ``text`` / ``default_action`` / ``default_label`` 都从这里出；前端不再另抄
   一份 "火杀 / 雷杀叫杀" 的映射（读取口 = ``static/core.js: cardName``）。
-- 身份标签（``主公 / 忠臣 / 反贼 / 内奸``）也在这里映射一次；投影里的
-  ``PlayerPublic.identity`` 仍是过滤后的枚举值（不可见时 ``None``）。
+- 身份标签（``主公 / 忠臣 / 反贼 / 内奸``，PvE 的 ``友 / 敌``，斗地主变体的 ``民 / 主``）也在这里
+  **唯一**映射一次（:func:`identity_label`）；投影里的 ``PlayerPublic.identity`` 仍是过滤后的
+  枚举值（不可见时 ``None``）。
 - 武将块的**名称 / 势力**（U1-02）：``hero_name`` 从武将表翻一次（引擎只给 id），
   ``kingdom`` / ``kingdom_label`` 取公开的 ``PlayerPublic.kingdom`` 再映射成中文；两者都
   不进记录流，只在网页载荷里出现。
@@ -61,6 +62,7 @@ from .timeout import fallback_action
 __all__ = [
     "CARD_ATTRIBUTES",
     "CARD_KINDS",
+    "DOUDIZHU_IDENTITY_LABELS",
     "KINGDOM_LABELS",
     "NON_HERO_SKILL_NAMES",
     "RANK_TEXT",
@@ -75,6 +77,7 @@ __all__ = [
     "hero_card_display",
     "hero_in_tables",
     "hidden_guohuo_payload",
+    "identity_label",
     "non_hero_skill_name",
     "option_details",
     "pve_seat_display",
@@ -101,6 +104,18 @@ KINGDOM_LABELS: dict[str, str] = {
     "mo": "魔",
 }
 """势力枚举值 → 中文展示值（`GLOSSARY.md`「势力」：中文只出现在渲染层）。"""
+
+DOUDIZHU_IDENTITY_LABELS: Mapping[Identity, str] = MappingProxyType(
+    {Identity.ALLY: "民", Identity.ENEMY: "主"}
+)
+"""斗地主变体（doudizhu 票 10 / spec §2.6 / Q11）的身份**显示**映射：农民（友）→「民」、
+地主（敌）→「主」。
+
+身份**值域**与记录流不变（`identity_deal` 照发 ``ally`` / ``enemy``）：这只是
+:func:`identity_label` 在 ``variant == "doudizhu"`` 这一档的中文映射。前端回放页没有
+构建步骤，`static/replay.js:DOUDIZHU_IDENTITY_LABELS` 是它的显示副本，
+`tests/test_web_static.py` 把两者逐字比对防漂移。
+"""
 
 _SUIT_TEXT: dict[Suit, tuple[str, str]] = {
     Suit.HEART: ("红桃", "♥"),
@@ -348,6 +363,28 @@ def _processing_display(
     return out
 
 
+def identity_label(identity: Identity | None, pve: PveConfig | None = None) -> str | None:
+    """身份 → 中文标签的**唯一**翻译点（身份局四值 / PvE 友 敌 / 斗地主变体 民 主）。
+
+    ``pve.variant == "doudizhu"`` 时 ``ALLY → "民"``、``ENEMY → "主"``（spec §2.6 / Q11：
+    农民 = 友、地主 = 敌，界面显示 民 / 主）；其余模式（普通 PvE 的 友 / 敌、身份局的
+    主公 / 忠臣 / 反贼 / 内奸）照 :data:`sgs.data.IDENTITY_LABELS`。``pve is None``（身份局
+    或没有 PvE 配置的合成调用点）拿到的就是旧答案。
+
+    **三处都走这一份**：座位徽标（:func:`seat_display` 的 ``identity_label``）、PvE 阵营
+    显示（:func:`pve_seat_display` 的 ``side_label``）、终局重算（`sgs_web.projection` 在
+    ``engine.finished`` 之后覆盖 ``identity_label`` 的那一段）——分抄一份就会在终局 / 回放
+    闪回 友 / 敌。
+    """
+    if identity is None:
+        return None
+    if pve is not None and pve.variant == "doudizhu":
+        label = DOUDIZHU_IDENTITY_LABELS.get(identity)
+        if label is not None:
+            return label
+    return IDENTITY_LABELS.get(identity)
+
+
 def pve_seat_display(
     player: PlayerPublic, pve: PveConfig | None = None
 ) -> dict[str, Any]:
@@ -357,7 +394,8 @@ def pve_seat_display(
     写"是不是剧本局"的模式分支——同一份派生对身份局照样跑，只是拿不到东西：
 
     - ``side`` / ``side_label``：PvE 开局身份即公开（票 01 §3），所以座位卡可以直接写
-      「友」/「敌」；身份局四值落在这两格之外 ⇒ ``None``（座位卡仍走 ``identity_label``）。
+      「友」/「敌」（斗地主变体按 :func:`identity_label` 的同一映射写「民」/「主」，票 10）；
+      身份局四值落在这两格之外 ⇒ ``None``（座位卡仍走 ``identity_label``）。
     - ``template_name``：**合成武将**（``PveSeat.hero is None``）的名字只有 ``PveSeat.name``
       （模板名，票 10）。它不进 ``hero_name``——"这张座位上没有武将牌"是引擎事实；界面读
       不到 ``hero_name`` 时按这个键兜底（`static/seat-view.js: heroNameOf`）。
@@ -372,7 +410,7 @@ def pve_seat_display(
     """
     identity = player.identity
     side = identity.value if identity in (Identity.ALLY, Identity.ENEMY) else None
-    side_label = IDENTITY_LABELS.get(identity) if side is not None else None
+    side_label = identity_label(identity, pve) if side is not None else None
     spec = None
     if pve is not None and 0 <= player.seat < len(pve.seats):
         spec = pve.seats[player.seat]
@@ -441,9 +479,7 @@ def seat_display(
             "attack": int(bonus.attack),
             "defense": int(bonus.defense),
         },
-        "identity_label": (
-            IDENTITY_LABELS.get(player.identity) if player.identity is not None else None
-        ),
+        "identity_label": identity_label(player.identity, pve),
         "hero_name": hero.name if hero is not None else None,
         "kingdom": kingdom,
         "kingdom_label": KINGDOM_LABELS.get(kingdom) if kingdom is not None else None,
@@ -536,11 +572,12 @@ def hero_in_tables(
 # 非武将技能的**显示名**（M8 票 07；spec §10「显示名真源」）
 # ---------------------------------------------------------------------------
 #
-# 遗物（6 条）今天只有一句 ``requirement`` 牌面文案，没有名字；副本全局技能的名字则是剧本库
-# 实体自己的 ``GlobalSkill.name``。这份短名表住**内容文件** ``descriptions.json`` 的
-# ``skill_names`` 段（与 ``skills`` 段同一个文件），**不写进价值表**：价值表只管价格与启用，
-# 写进去就是第二份真相（spec §10）。``skills`` 段仍是描述全文（``desc``），``skill_names``
-# 只放给人看的短名——两段各司其职，互不覆盖。
+# 遗物（6 条）与模式技能（斗地主 飞扬 / 跋扈，doudizhu 票 08）今天只有一句 ``requirement``
+# 牌面文案，没有名字；副本全局技能的名字则是剧本库实体自己的 ``GlobalSkill.name``。这份
+# 短名表住**内容文件** ``descriptions.json`` 的 ``skill_names`` 段（与 ``skills`` 段同一个
+# 文件），**不写进价值表**：价值表只管价格与启用，写进去就是第二份真相（spec §10）。
+# ``skills`` 段仍是描述全文（``desc``），``skill_names`` 只放给人看的短名——两段各司其职，
+# 互不覆盖。
 #
 # **加载纪律**：``descriptions.json`` 的加载器住 :mod:`sgs_web.descriptions`（``skills`` /
 # ``cards`` 两张表）。``skill_names`` 是**新增的第三张表**，本模块是它唯一的读取方，故这一
@@ -572,10 +609,12 @@ def _load_skill_names() -> Mapping[str, str]:
 
 
 NON_HERO_SKILL_NAMES: Mapping[str, str] = _load_skill_names()
-"""非武将技能的**显示短名**表（6 条遗物 → 主题名；M8 票 07）。
+"""非武将技能的**显示短名**表（6 条遗物 → 主题名，M8 票 07；模式技能 → 飞扬 / 跋扈，doudizhu 票 08）。
 
-它只覆盖遗物：**副本全局技能**的名字不住这里——那是剧本库实体自己的 ``GlobalSkill.name``
-（作者内容），由 :func:`script_skill_names` 并进来。前端 / 端点的读取口是那个函数，不是本表。
+表**由 ``descriptions.json:skill_names`` 派生**（:func:`_load_skill_names` 只读那一段，这里不
+另编名字）。它覆盖遗物与 ``CarrierKind.MODE`` 的模式技能（``mode.doudizhu.*``）：**副本全局技能**
+的名字不住这里——那是剧本库实体自己的 ``GlobalSkill.name``（作者内容），由
+:func:`script_skill_names` 并进来。前端 / 端点的读取口是那个函数，不是本表。
 """
 
 
@@ -591,11 +630,11 @@ def non_hero_skill_name(skill_id: str | None) -> str | None:
 
 
 def script_skill_names(global_skills: Iterable[GlobalSkill] = ()) -> dict[str, str]:
-    """**技能目录端点**要下发的非武将技能显示名表：6 条遗物 + 每一条副本全局技能。
+    """**技能目录端点**要下发的非武将技能显示名表：6 条遗物 + 模式技能 + 每一条副本全局技能。
 
     ``{id: 显示名}``。全局技能的名字原样读 ``GlobalSkill.name``（作者内容、唯一真源），
-    本函数不编名字、不按 id 造短名；遗物名来自 :data:`NON_HERO_SKILL_NAMES`。**不读价值表**
-    （价格与启用是另一份真源）。两个来源都没有"启用 / 禁用"概念，故这里也不筛。
+    本函数不编名字、不按 id 造短名；遗物 / 模式技能名来自 :data:`NON_HERO_SKILL_NAMES`。
+    **不读价值表**（价格与启用是另一份真源）。两个来源都没有"启用 / 禁用"概念，故这里也不筛。
     """
     names = dict(NON_HERO_SKILL_NAMES)
     for skill in global_skills:

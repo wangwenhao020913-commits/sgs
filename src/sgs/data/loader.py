@@ -193,6 +193,10 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # **末位** ⇒ 既有包的并集位置不变、固定种子配将结果不动（同 sp1 / sp5 / sp8 /
     # sp10 / sp12 的先例）。
     "sp3",
+    # yijiang-2015 曹叡票 01：一将成名-2015 的 **OL 表**（曹叡【恢拓】【明鉴】【兴衰】）。
+    # **新包**，同样追加在**末位** ⇒ 既有包的并集位置不变、固定种子配将结果不动
+    # （同 sp1 / sp3 / yijiang_2013 的先例）。
+    "yijiang_2015",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 
@@ -1194,6 +1198,23 @@ def _hero_semantic_errors(file: str, table: HeroTable) -> list[LoadError]:
                             f"level_max={declared_levels[1]}"
                         ),
                         rule_id="heroes.level_mismatch",
+                    )
+                )
+            # yijiang-2015 曹叡票 Q1：**主公技**是与 ``skill_type`` 正交的一格（一条技能可以
+            # 既是限定技又是主公技）。数据条目写 ``lord_skill``（缺省 False）、技能定义写
+            # ``SkillDef.lord_skill``，两半逐值对账（与 ``level_min`` 同一姿态：只在启用武将
+            # 的那个循环里查）。缺省值相等 ⇒ 既有数据一个字段都不用改。
+            if bool(skill.lord_skill) != bool(definition.lord_skill):
+                errors.append(
+                    LoadError(
+                        file=file,
+                        loc=f"{base}/skills/{skill_index}/lord_skill",
+                        expected=(
+                            "与 SkillDef.lord_skill 逐值相同："
+                            f"{'true' if definition.lord_skill else 'false'}"
+                        ),
+                        got="true" if skill.lord_skill else "false",
+                        rule_id="heroes.lord_skill_mismatch",
                     )
                 )
 

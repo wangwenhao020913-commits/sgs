@@ -608,9 +608,10 @@ function fillHeroTags(box, player) {
     } else {
       chip.textContent = tag.label || tag.tag || "";
     }
-    // huangfusong 票 03：纯文本悬浮说明（「整肃-擂进」一类任务标签）。原生 title = 悬停即见，
-    // 不新增浮层组件；没有 description 的标签行为不变。
-    if (tag.description) chip.title = tag.description;
+    // huangfusong 票 03：纯文本悬浮说明（「整肃-擂进」一类任务标签）。
+    // skill-detail-ux 票 04：说明文本改走**主题浮层**（`#skilltip`，`skillTipHost` 写死属性名），
+    // 不再用原生 `title`；没有 `description` 的标签维持现状（不制造死交互）。
+    if (tag.description) skillTipHost(chip, "note", { desc: tag.description });
     // 悬浮卡面预览（Q4）：`tag.card` 是旧的**单牌**字段（T23 兼容），`tag.cards` 是多牌
     // 那一档（魔曹植【维清】：一张 chip 挂 N 条记录的原牌）。两者并存的载荷以 `cards`
     // 为准；`showCardPreview` 本来就吃数组（`card-view.js`，超出上限自己画「还有 N 张」）。

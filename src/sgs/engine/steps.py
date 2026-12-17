@@ -250,6 +250,11 @@ class FrameHost(StepHost, Protocol):
 
     def discard_dead_cards(self, frame: Frame) -> None: ...
 
+    def exit_realms_on_death(self, frame: Frame, target: int) -> None:
+        """一名角色**确认死亡** ⇒ 魔境的死亡退境（mo-realm 票 02；与 ``DEATH_BEFORE_START``
+        同一时点）。魔境不是同时机候选（Q16）：这里由引擎直接调，不问、不记时机。"""
+        ...
+
     def reveal_dead_identity(self, frame: Frame) -> None: ...
 
     def apply_death_rewards(self, frame: Frame) -> Control: ...
@@ -2296,6 +2301,12 @@ def death_before_start(host: FrameHost, frame: Frame) -> Control:
     if control is not None:
         return control
     seat = frame.data["target"]
+    # mo-realm 票 02：**确认死亡 ⇒ 魔境的死亡退境**（死者的魔境走死亡清理；声明了
+    # `exits_on_other_death` 的那种——鸷烈境——对任何角色的确认死亡退出）。它由引擎直接
+    # 处理、不是同时机候选（用户 2026-12-15 裁定 Q16）：故排在 `DEATH_BEFORE_START` 的派发
+    # 之后（与旧「鸷烈境退境钩子」同一时点），且不落任何时机记录。濒死后获救不进死亡段
+    # ⇒ 不会走到这里（"濒死不退境"照旧）。
+    host.exit_realms_on_death(frame, int(seat))
     source = frame.data.get("damage_source")
     if source is not None and source != seat:
         frame.data["killer"] = source

@@ -273,6 +273,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.jie_caiwenji.bange": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_caiwenji.duanchang": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.jie_caocao.hujia": {
       "enabled": true,
       "rarity": "common"
@@ -326,6 +334,18 @@
       "rarity": "common"
     },
     "hero.jie_daqiao.liuli": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dengai.jixi": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dengai.tuntian": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_dengai.zaoxian": {
       "enabled": true,
       "rarity": "common"
     },
@@ -430,6 +450,18 @@
       "rarity": "common"
     },
     "hero.jie_huaxiong.yaowu": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_jiangwei.guanxing": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_jiangwei.taoxin": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_jiangwei.zhiji": {
       "enabled": true,
       "rarity": "common"
     },
@@ -677,6 +709,14 @@
       "enabled": true,
       "rarity": "common"
     },
+    "hero.jie_zuoci.huashen": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.jie_zuoci.xinsheng": {
+      "enabled": true,
+      "rarity": "common"
+    },
     "hero.jushou.jianying": {
       "enabled": true,
       "rarity": "common"
@@ -818,6 +858,22 @@
       "rarity": "common"
     },
     "hero.mo_caozhi.weiqing": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_guanyu.duqin": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_guanyu.wumo": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_guanyu.xianwei": {
+      "enabled": true,
+      "rarity": "common"
+    },
+    "hero.mo_guanyu.xiongbian": {
       "enabled": true,
       "rarity": "common"
     },

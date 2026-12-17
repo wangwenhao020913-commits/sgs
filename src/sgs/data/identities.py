@@ -139,24 +139,33 @@ MODE_SITES: Mapping[Mode, Mapping[str, ModeSite]] = MappingProxyType(
                     "PvE 开局全部身份公开（票 01 §3）⇒ 读到的是**确定的**友 / 敌，不走概率档；"
                     "读点仍是同一个函数、同一个 `PlayerPublic.identity` 字段（不新增读点）："
                     "已亮明那一档查 `heuristic._HOSTILITY` 的 ALLY / ENEMY 两行，"
-                    "`ALLY → (0, 1)` / `ENEMY → (1, 0)`（M7 票 08）",
+                    "`ALLY → (0, 1)` / `ENEMY → (1, 0)`（M7 票 08）；"
+                    "含 `doudizhu` 变体分叉：农民 = 友（ALLY）、地主 = 敌（ENEMY），"
+                    "读到的是同一对确定的友 / 敌（`_HOSTILITY` 两行不变）",
                 ),
                 "victory": ModeSite(
                     ("sgs.engine.victory:solve_pve_outcome",),
                     "只读「配置 + 存活集合 + 当前轮次」三样（票 01 §4）：全歼 / 存活 N 轮 / "
                     "N 轮内全歼 / 击败 Boss 四类逐场条件，胜负两侧都只判 `ally` / `enemy`；"
                     "`Engine._solve_pve` 接在 `check_game_end` 的 PvE 分支上，两个调用点 = "
-                    "死亡检测点（与无身份局同一步）与轮次 +1 之后（M7 票 08）",
+                    "死亡检测点（与无身份局同一步）与轮次 +1 之后（M7 票 08）；"
+                    "含 `doudizhu` 变体分叉：`variant == \"doudizhu\"` 时转调 "
+                    "`sgs.engine.victory:solve_doudizhu_outcome`（地主全灭 ⇒ 农民胜、同批地主"
+                    "先死优先；两农民全灭 ⇒ 地主胜；`principal` 阵亡判负不适用）",
                 ),
                 "steps": ModeSite(
                     ("sgs.engine.steps:build_steps",),
                     "DEATH 帧用 `DEATH_STEPS`——与无身份局同表（PvE 不亮身份、不奖惩、"
-                    "没有主公死亡锚点，票 01 §5）；同形 / 不同形都有断言（M7 票 08）",
+                    "没有主公死亡锚点，票 01 §5）；同形 / 不同形都有断言（M7 票 08）；"
+                    "含 `doudizhu` 变体分叉：该变体仍走 `DEATH_STEPS` 这一张表"
+                    "（不亮身份、不奖惩），步骤表不因变体而多一档",
                 ),
                 "projection": ModeSite(
                     ("sgs.state.projection:_visible_identity",),
                     "不适用新实现：PvE 开局全部 `identity_visible`（票 01 §3），"
-                    "现有投影已认这个字段 ⇒ 投影层零改动",
+                    "现有投影已认这个字段 ⇒ 投影层零改动；"
+                    "含 `doudizhu` 变体分叉：斗地主仍只发 `ally` / `enemy` 两个身份值"
+                    "（民 / 主是显示层映射，不是投影派生），投影层同样零改动",
                 ),
             }
         ),

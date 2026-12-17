@@ -20,7 +20,10 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/sgs-web.XXXXXX")"
 LOG="$TMP/serve.log"
 RUNS="$TMP/runs"
-mkdir -p "$RUNS"
+# `state/` 是用户的真存档（立绘特写 / 文案覆盖层）：门禁同样改用临时目录，否则用户在
+# 验收窗口里改过的技能文案会把烟测的 SD-05 那几条断言打红（skill-detail-ux 窗口 01 实测）。
+STATE="$TMP/state"
+mkdir -p "$RUNS" "$STATE"
 PID=""
 FIXPID=""
 M6PID=""
@@ -36,7 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$PYTHON" tools/sgs_web/serve.py --port 0 --runs-dir "$RUNS" > "$LOG" 2>&1 &
+"$PYTHON" tools/sgs_web/serve.py --port 0 --runs-dir "$RUNS" --state-dir "$STATE" > "$LOG" 2>&1 &
 PID=$!
 
 PORT=""
@@ -89,9 +92,11 @@ fi
 
 # ② 一整局 8 人身份局，人类座位逐个经 HTTP 应答（默认将池 = 标准版 + 界版的**混合池**，
 # 故这里同时断言本局真的抽到两版武将 = spec P1-2 的"混合池 8 人界局"）。
+# 2026-12-16：默认池加入界山包四将 / 魔·关羽后，20261012 的 8 人局不再抽到界版武将；
+# 按同一判据（8 席同时有标准版与界版）从 20261012 起重扫，取首个命中 20261013。
 echo "=== 正局：8 人，逐问经 HTTP 应答（混合池） ==="
 if ! "$PYTHON" tests/support/web_client.py --base "http://127.0.0.1:$PORT" \
-      --seed 20261012 --players 8 --max-answers 3000 --expect-mixed; then
+      --seed 20261013 --players 8 --max-answers 3000 --expect-mixed; then
   echo "FAIL: 端到端对局未通过"
   echo "--- 服务输出 ---"
   cat "$LOG"
@@ -282,6 +287,7 @@ else
   ANY_PORT="$("$PYTHON" -c 'import socket
 s = socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()')"
   "$PYTHON" tools/sgs_web/serve.py --host 0.0.0.0 --port "$ANY_PORT" --runs-dir "$RUNS" \
+    --state-dir "$STATE" \
     > "$TMP/any.log" 2>&1 &
   ANY_PID=$!
   ANY_CODE=""

@@ -1,0 +1,73 @@
+{
+  "schema": "sgs.qeval.review.v1",
+  "version": "q-eval-v1",
+  "note": "Q 尺子报告的 review 字段（ai-qeval 票 07）：用户可改锚（anchor_overrides）/ 约束（constraints）；报告把违反项标红、不静默强制。改锚 = 新 q-eval 版本（门 1 重签）。",
+  "anchor_overrides": {},
+  "constraints": [
+    {
+      "id": "state-relation-sign",
+      "statement": "局面关系项的方向应与锚同号（敌方取负、己方取正；覆盖太薄或恒定共线的键不判）",
+      "kind": "sign",
+      "keys": [
+        "s|hp|self",
+        "s|hp|known_ally",
+        "s|hp|known_enemy",
+        "s|armor|self",
+        "s|armor|known_ally",
+        "s|armor|known_enemy",
+        "s|equip_count|self",
+        "s|equip_count|known_ally",
+        "s|equip_count|known_enemy",
+        "s|alive|self",
+        "s|alive|known_ally",
+        "s|alive|known_enemy",
+        "s|hand_count|known_ally",
+        "s|hand_count|known_enemy"
+      ],
+      "note": "锚非零的关系项；拟合与锚异号 ⇒ 报告标红交人判，不静默强制成硬约束。恒定 / 共线键与低覆盖键只列「不判」"
+    },
+    {
+      "id": "attack-target-order",
+      "statement": "打敌人不应低于打队友（同一 B 项下，known_enemy 的总效应 ≥ known_ally 的总效应；总效应 = (b 项拟合 + x 交互拟合) × B 值；这些 B 项无关系符号 ⇒ 两侧 ×+1）",
+      "kind": "pair_order",
+      "pairs": [
+        {"left": "x|target|known_enemy|期望伤害", "right": "x|target|known_ally|期望伤害"},
+        {"left": "x|target|known_enemy|伤害牌底价", "right": "x|target|known_ally|伤害牌底价"},
+        {"left": "x|target|known_enemy|斩杀", "right": "x|target|known_ally|斩杀"},
+        {"left": "x|target|known_enemy|伤害点数", "right": "x|target|known_ally|伤害点数"},
+        {"left": "x|target|known_enemy|拆掉对手若干张", "right": "x|target|known_ally|拆掉对手若干张"},
+        {"left": "x|target|known_enemy|让两人决斗", "right": "x|target|known_ally|让两人决斗"}
+      ],
+      "note": "左 = 打敌人、右 = 打队友；这些 B 项无关系符号（两侧 ×+1）。任一侧 games < 10 或 samples < 20 ⇒ 低覆盖不判（不判违反）"
+    },
+    {
+      "id": "help-target-order",
+      "statement": "帮盟友不应低于帮敌人（同一 B 项下，known_ally 的总效应 ≥ known_enemy 的总效应；救人 B 值 友 +6 / 敌 −6、帮助座位 友 +2 / 敌 −2，总效应 = (b 项拟合 + x 交互拟合) × B 值）",
+      "kind": "pair_order",
+      "pairs": [
+        {"left": "x|target|known_ally|救人", "right": "x|target|known_enemy|救人", "left_value": 6, "right_value": -6},
+        {"left": "x|target|known_ally|回复", "right": "x|target|known_enemy|回复"},
+        {"left": "x|target|known_ally|帮助座位", "right": "x|target|known_enemy|帮助座位", "left_value": 2, "right_value": -2}
+      ],
+      "note": "左 = 帮盟友、右 = 帮敌人；B 值带关系符号的项按总效应比（乘 B 值：救人 ±6、帮助座位 ±2），不是只比 x 权重；任一侧覆盖太薄 ⇒ 低覆盖不判"
+    }
+  ],
+  "gate1": {
+    "status": "passed",
+    "scope": "q-eval-v1 冻结前审报告（权重 / 锚 / 校准 / 金标 / canary）",
+    "approver": "用户",
+    "date": "2026-12-17",
+    "decision": "过",
+    "user_words": "过",
+    "note": "用户 2026-12-17 审 q-eval-v1 报告（判据修正版：总效应 / 覆盖门槛 / 共线单列；标红只剩打敌 2 条微小差）后签「过」；证据 sha 见报告 meta.evidence 与台账 §2"
+  },
+  "gate2": {
+    "status": "passed",
+    "scope": "AI 版本晋级前审 sealed 考卷 reaction + 胜率护栏（票 06 已签；见 docs/agents/ai-qeval.md §2.2）",
+    "approver": "用户",
+    "date": "2026-12-17",
+    "decision": "过",
+    "user_words": "签,过，收",
+    "note": "sealed-2：所选 Q CI 下界 > 0、悔值 CI 上界 < 0、胜率护栏 overall 非劣过、三件质量全过"
+  }
+}

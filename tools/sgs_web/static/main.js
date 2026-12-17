@@ -181,6 +181,9 @@ function wire() {
   // 首屏「牌桌」禁用态与 state 同步（无会话 = 禁用）；首屏高亮已写在 index.html 里。
   syncNavState();
   loadRuns();
+  // ai-qeval 票 08：URL 入口（报告里的观战链接 `?watch=<seed>:<seq>:<seat>&version=<ref>`）——
+  // 有参数就把入口表单填好并直接开观战；没有参数时是普通开局页。
+  if (typeof watchBootFromQuery === "function") watchBootFromQuery();
   // 倒计时每秒刷新（只在牌桌页可见时）；不改任何服务端状态。
   // 回放期间不刷：那时 `state.view` 还是上一条询问，倒计时会指向已经过去的那个窗口。
   window.setInterval(() => {
@@ -277,7 +280,7 @@ wire();
   const sections = {};
   ["renderRingSeats", "renderSelfSeat", "renderProcessing", "renderSkills",
     "applyHandStack", "applyExtraHandStack", "renderDiscardPanel", "renderExtraHand",
-    "syncTransientEffects", "chainFxSync", "deathFxSync", "realmFxSync",
+    "syncTransientEffects", "chainFxSync", "deathFxSync", "realmFxSync", "zhelieFxSync",
     "skillInkFxSync", "renderPending"].forEach((name) => {
     const fn = window[name];
     if (typeof fn !== "function") return;

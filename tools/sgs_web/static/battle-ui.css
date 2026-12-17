@@ -1397,13 +1397,24 @@
   font-size: calc(15 * var(--dsu));
   color: var(--bui-ink);
 }
+/* skill-detail-ux 票 04：技能名（实线下划线）/ 正文术语（点线下划线）在牌桌壳里各守一种。 */
+#table-shell .hero-detail .skill-name.has-tip {
+  cursor: help;
+  text-decoration: underline;
+  text-underline-offset: calc(2 * var(--dsu));
+}
+#table-shell .hero-detail .skill-term {
+  cursor: help;
+  text-decoration: underline dotted rgba(120, 94, 58, .62);
+  text-underline-offset: calc(2 * var(--dsu));
+}
 #table-shell .hero-detail .skill-type {
   font-family: var(--bui-serif);
   font-size: calc(10 * var(--dsu));
   letter-spacing: .06em;
   color: var(--bui-dim);
 }
-#table-shell .hero-detail .detail-skill p { font-size: calc(12 * var(--dsu)); line-height: 1.7; color: var(--bui-ink-2); }
+#table-shell .hero-detail .detail-skill p { font-size: calc(12 * var(--dsu)); line-height: 1.7; color: var(--bui-ink-2); white-space: pre-line; }
 #table-shell .hero-detail .skill-life {
   margin-left: auto;
   padding: 0 calc(5 * var(--dsu));
@@ -1418,8 +1429,15 @@
 #table-shell .hero-detail .skill-life.limited-used { border-color: rgba(120, 94, 58, .3); color: #8a7b66; background: #f2e9d8; text-decoration: line-through; }
 #table-shell .hero-detail .skill-life.dormant { border-color: #8d6aa5; color: #5c426f; background: #f4ecf9; }
 #table-shell .hero-detail .skill-life.awakened { border-color: #b08a4a; color: #6f4a00; background: #f7e7c6; font-weight: 700; }
-/* 可升级技能的「N级」（bingshi-shi-zhonghui 票 05）：与上面三档同一个徽标位，只是配色独立。 */
-#table-shell .hero-detail .skill-life.level { border-color: #6b8a5a; color: #33502a; background: #edf3e4; }
+/* 可升级技能的「N级」（bingshi-shi-zhonghui 票 05）：与上面三档同一个徽标位，只是配色独立。
+ * skill-detail-ux 票 04（spec §2.4）：字号 9→12 dsu、行高 16→22；文字仍 `N级`。 */
+#table-shell .hero-detail .skill-life.level {
+  border-color: #6b8a5a;
+  color: #33502a;
+  background: #edf3e4;
+  font-size: calc(12 * var(--dsu));
+  line-height: calc(22 * var(--dsu));
+}
 #table-shell .hero-detail .skill-state { margin-left: 0; }
 
 
@@ -1495,7 +1513,7 @@
 }
 #table-shell .skilltip .tt-name { font-family: var(--bui-kai); font-size: calc(15 * var(--dsu)); }
 #table-shell .skilltip .tt-kind { font-family: var(--bui-serif); letter-spacing: .1em; }
-#table-shell .skilltip .tt-desc { font-size: calc(12 * var(--dsu)); line-height: 1.7; }
+#table-shell .skilltip .tt-desc { font-size: calc(12 * var(--dsu)); line-height: 1.7; white-space: pre-line; }
 
 /* ==========================================================================
  * 09 · 开局页：牌桌立绘特写（拖动 / 滚轮 / 保存）
@@ -1681,7 +1699,7 @@
   color: #7c6a52;
 }
 #skilltip .tt-meta { color: #8a5a00; }
-#skilltip .tt-desc { font-size: 12px; line-height: 1.7; color: #3b3329; }
+#skilltip .tt-desc { font-size: 12px; line-height: 1.7; color: #3b3329; white-space: pre-line; }
 
 /* 弃牌堆 / 化身检视窗的遮罩（它们有自己的节点，不属于 `.modal-backdrop`）。 */
 #table-shell .discard-backdrop,

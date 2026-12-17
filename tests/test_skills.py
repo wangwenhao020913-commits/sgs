@@ -47,6 +47,7 @@ from sgs.state import (
     SelectCards,
     SelectOption,
     SelectOptionContext,
+    SelectOptions,
     UseCard,
     Zone,
 )
@@ -886,6 +887,79 @@ def test_double_sword_discards_the_chosen_card_to_the_discard_pile():
         and record.seq > option_query.seq
         for record in engine.records
     ), "目标是弃牌而不是让使用者摸牌；询问之后使用者这条链上不该有摸牌"
+
+
+def test_double_sword_does_not_reask_the_option_after_a_suspended_discard():
+    """【雌雄双股剑】弃最后一张手牌触发【连营】挂起；续跑不得再向同一目标问选项。
+
+    票 11（ai-qeval 票 06 的 sealed 参考局撞到）：目标弃掉最后一张手牌后
+    ``move_in_frame`` 派发失去牌后钩子并挂起；续跑重新进入 ``_double_sword`` 时
+    目标手里已没有牌 ⇒ 选项从 ``(discard_one, draw_one)`` 变成 ``(draw_one,)``。
+    旧代码在挂起后仍以同一个 ``skill_id`` / actor 再问一次，帧内缓存里的旧答案
+    ``discard_one`` 被缓存护栏判成非法（RuntimeError）。本用例走真实引擎：
+    目标界陆逊、【连营】接受并挂起，续跑后只应看到**一次**选项询问。
+    """
+    jie_luxun = "jie_luxun"
+    lianying = "hero.jie_luxun.lianying"
+    other = _cards("peach")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(SLASH,), equip=(DOUBLE_SWORD,), gender=Gender.FEMALE),
+            SeatSpec(
+                hero=jie_luxun,
+                gender=Gender.MALE,
+                hp=3,
+                hp_max=3,
+                hand=(other,),
+            ),
+        ],
+        deck=_deck_excluding(SLASH, DOUBLE_SWORD, other),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    option_queries: list[tuple[str, ...]] = []
+    lianying_prompts: list[str] = []
+
+    def attacker(query):
+        if query.kind == "PLAY_PHASE":
+            return _slash_use(query, SLASH, 1)
+        if query.kind == "SKILL_ACTIVATION":
+            return _find(query, lambda action: isinstance(action, ActivateSkill))
+        return None
+
+    def defender(query):
+        if query.kind == "DODGE":
+            return _find(query, lambda action: isinstance(action, Pass))
+        if query.kind == "SELECT_OPTION" and query.skill_id == "equip.double_sword":
+            option_queries.append(tuple(query.options))
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "discard_one",
+            )
+        if query.kind == "SELECT_CARDS":
+            return _find(query, lambda action: isinstance(action, SelectCards))
+        if query.kind == "SKILL_ACTIVATION" and query.skill_id == lianying:
+            lianying_prompts.append(lianying)
+            # 放弃【连营】：目标的手牌留在空的状态，挂起续跑时选项只剩 draw_one
+            return _find(query, lambda action: isinstance(action, Pass))
+        if query.kind == "SELECT_OPTIONS" and query.skill_id.startswith("lianying:"):
+            return SelectOptions(choices=("seat:1",), answers_seq=query.seq)
+        return None
+
+    engine = _run(
+        state,
+        [Scripted(attacker), Scripted(defender)],
+        lambda engine: _use_frame_popped(engine),
+    )
+
+    assert option_queries == [("discard_one", "draw_one")], (
+        "续跑不得以变化的选项再问同一目标（旧缓存 discard_one 不在 (draw_one,) 里会红）"
+    )
+    assert lianying_prompts == [lianying], "弃最后一张手牌 ⇒ 界陆逊【连营】真的被问到"
+    assert engine.state.player(1).hand == [], "放弃【连营】⇒ 目标手牌保持为空"
+    assert _moves_of(engine, other) == [("hand", "discard", "DISCARD")]
 
 
 def test_double_sword_discard_face_is_visible_to_the_target():
@@ -1934,7 +2008,7 @@ def test_virtual_equipment_unions_with_physical_equipment_without_occupying_a_zo
 
 
 def test_every_equipment_card_has_a_skill_and_vice_versa():
-    """``CATALOG`` 按**载体**分区：装备 / 武将 / 标记效果 / 牌标签效果 / 遗物 / NPC。
+    """``CATALOG`` 按**载体**分区：装备 / 武将 / 标记效果 / 牌标签效果 / 遗物 / NPC / 魔境 / 模式规则技能。
 
     票 03 之前武将那半是空的，故这条断言当时写作"``CATALOG`` 恰等于装备集合"；
     现在改成按 ``carrier`` 分区（载体是技能定义上的字段），M3 的后续票再往武将那半
@@ -1943,6 +2017,9 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     故与其余四半不相交。
     M7 票 27 起多出**第六类**：NPC 技能（``CarrierKind.NPC``，四条 ``npc.*``）——只授敌方
     座位、不在任何武将牌上，故与其余五半都不相交。
+    doudizhu 票 06 起多出**第八类**：模式规则技能（``CarrierKind.MODE``，条目由票 07 落：
+    地主的 ``mode.doudizhu.feiyang`` / ``mode.doudizhu.bahu``）——不在任何武将牌上、也不
+    属于玩家成长面（实例住 ``Player.global_skills``、来源 ``GLOBAL``），故同样单列一档。
     """
     from sgs.effects import CarrierKind
     from sgs.skills import EQUIPMENT_CARD_TYPE_IDS
@@ -1993,6 +2070,25 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         if definition.carrier is CarrierKind.NPC
     }
 
+    # mo-realm 票 02 起多出**第七类**：魔境效果（`carrier = CarrierKind.REALM`，两条：
+    # 鸷烈境 / 幽思境）。魔境是**引擎级状态**（`Player.realm_id`），不是任何武将牌上的
+    # 技能，故同样单列一档；七分区仍然覆盖整张 `CATALOG`。
+    realms = {
+        skill_id
+        for skill_id, definition in CATALOG.items()
+        if definition.carrier is CarrierKind.REALM
+    }
+
+    # doudizhu 票 06 起多出**第八类**：模式规则技能（`carrier = CarrierKind.MODE`）。它不在
+    # 任何武将牌上、也不属于玩家成长面（实例住 `Player.global_skills`、来源 `GLOBAL`），
+    # 故与前面七档同一姿态单列一档；八分区仍然覆盖整张 `CATALOG`。票 07 落两条地主专属
+    # 技能（飞扬 / 跋扈）⇒ 第八类是一个精确的小集合。
+    modes = {
+        skill_id
+        for skill_id, definition in CATALOG.items()
+        if definition.carrier is CarrierKind.MODE
+    }
+
     assert equipment == {f"equip.{card_type}" for card_type in EQUIPMENT_CARD_TYPE_IDS}
     assert not equipment & heroes, "两类载体的技能 id 前缀各一套，不相交"
     assert not markers & (equipment | heroes), "标记效果定义与技能两半不相交"
@@ -2001,7 +2097,18 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
     assert not npc_skills & (equipment | heroes | markers | card_tags | relics), (
         "NPC 技能定义与其余五半不相交"
     )
-    assert set(CATALOG) == equipment | heroes | markers | card_tags | relics | npc_skills
+    assert not realms & (equipment | heroes | markers | card_tags | relics | npc_skills), (
+        "魔境效果定义与其余六半不相交"
+    )
+    assert not modes & (
+        equipment | heroes | markers | card_tags | relics | npc_skills | realms
+    ), "模式规则技能定义与其余七半不相交"
+    assert set(CATALOG) == (
+        equipment | heroes | markers | card_tags | relics | npc_skills | realms | modes
+    )
+    assert modes == {"mode.doudizhu.feiyang", "mode.doudizhu.bahu"}, (
+        "模式规则技能只有斗地主的两条地主专属技能（票 07）"
+    )
     assert markers == {
         "hero.shen_ganning.jieying_mark",
         # yijiang-2011-xusheng-chunhua 票 01：徐盛 / 界徐盛【破军】的**归还段**——当前回合
@@ -2011,19 +2118,32 @@ def test_every_equipment_card_has_a_skill_and_vice_versa():
         "hero.jie_xusheng_mobile.pojun_return",
         # zhujun 票 02：整肃的两条**标记自身效果**（奖励段 + 座位标签）——
         # 界面归属：标签画在**标记持有者**身上（`BADGE_PROVIDERS` 按效果 id 登记），
-        # 奖励段与该座位的武将技能段同档（`dispatch_tier=HERO`）由玩家选先后。
+        # 奖励段与该座位的武将技能段同档（标记载体的激活档缺省 = 武将档，mo-realm 票 01；
+        # zhujun 票 02 那行显式 `dispatch_tier=HERO` 已随合档清掉）由玩家选先后。
         "hero.huangfusong.zhengjun_mark",
         "hero.zhujun.houfeng_mark",
         # mou-jiangwei 票 01：谋姜维【志继】授出的「北伐」**标记自身效果**——目标池限制 +
         # 来源的下个回合开始时清扫。界面归属：标记 chip（`players[].markers`，与「营」同格），
         # 不是技能按钮，故不进任何武将的技能面。
         "hero.mou_jiangwei.beifa",
-        # mo-guanyu 票 03 / 04：魔·关羽的「鸷烈境」标记自身效果（入 / 退境挂标记、境内②③
-        # 与④退境清凶）；界面归属 = 座位标签「鸷烈境」（BADGE_PROVIDERS 按本效果 id 登记）。
-        "hero.mo_guanyu.zhelie",
+        # yijiang-2015-caorui 票 01：曹叡的两条**标记自身效果**——【明鉴】的「下个回合」
+        # 两条修饰器 + 到期清扫（界面归属：标记 chip = 「明鉴」，挂目标的座位）；
+        # 【兴衰】的 `NEAR_DEATH_AFTER` 延时段（界面归属：标记 chip = 「兴衰」，挂曹叡身上、
+        # 只在本次濒死结算里存在）。
+        "hero.caorui.mingjian_mark",
+        "hero.caorui.xingshuai_mark",
+        # mo-guanyu 票 03 / 04 的「鸷烈境」**已移出本清单**（mo-realm 票 02 去标记化：魔境
+        # 是引擎级状态，效果改走 `carrier = REALM`，见下面 `realms` 分区）。
     }, (
         "标记自身效果的定义（「营」/【破军】的归还段）；新增一条要同时想清楚它在界面上的归属"
     )
+    assert realms == {
+        # mo-guanyu 票 03 / 04 + mo-realm 票 02：魔·关羽的「鸷烈境」（进 / 退境副作用 + ②③
+        # 的 `TURN_END` 一个强制候选；界面归属 = 座位上的魔境标签）。
+        "hero.mo_guanyu.zhelie",
+        # mo-realm 票 02：魔曹植的「幽思境」（回合末收益是 `TURN_END` 的强制候选）。
+        "hero.mo_caozhi.yousijing",
+    }, "两条魔境效果的定义（REALM 载体）：鸷烈境 / 幽思境"
     assert card_tags == {"hero.feng_yujin.dingluan_mark"}, (
         "唯一一条牌标签自身效果的定义（「【定乱】牌」）"
     )

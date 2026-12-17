@@ -63,18 +63,18 @@ def _basic_only_raw() -> dict[str, Any]:
 
 
 def test_loads_standard_content_pack():
-    """M2 收口后，产品默认档 = ``standard_108``（票 32 §1）；53 张档仍可显式选中。"""
+    """产品默认档 = ``standard_ex_160``（doudizhu 票 01）；108 / 53 张档仍可显式选中。"""
     pack = load_content_pack()
 
     assert isinstance(pack, ContentPack)
     assert pack.schema_version == 2
     assert pack.pack_id == "standard"
-    assert pack.deck_profile == STANDARD_108
+    assert pack.deck_profile == STANDARD_EX_160
     assert [card_type.id for card_type in pack.card_types][:3] == ["slash", "dodge", "peach"]
     # 44 = 43（标准 32 + 军争 11，全在有牌堆载体的牌名里）+ 【愁醴】（mo-caozhi 票 01 /
-    # FW03：开局由引擎注入，不进模板；默认档仍是 108 张）。
-    assert len(pack.card_types) == 44, "全包 44 个牌名（标准 32 + 军争 11 + 愁醴；默认档仍是 108）"
-    assert len(pack.deck.cards) == 108
+    # FW03：开局由引擎注入，不进模板；默认档现在是 160 张）。
+    assert len(pack.card_types) == 44, "全包 44 个牌名（标准 32 + 军争 11 + 愁醴；默认档是 160）"
+    assert len(pack.deck.cards) == 160
 
     basic = load_content_pack(deck_profile=BASIC_53)
     assert basic.deck_profile == BASIC_53
@@ -117,12 +117,12 @@ def test_the_default_profile_is_selected_by_the_pack_and_can_be_overridden():
     standard = load_content_pack(deck_profile=STANDARD_108)
     military = load_content_pack(deck_profile=STANDARD_EX_160)
 
-    assert default.deck_profile == STANDARD_108, "M2 收口翻默认档（票 32 §1）"
+    assert default.deck_profile == STANDARD_EX_160, "doudizhu 票 01：默认档翻到 160"
     assert basic.deck_profile == BASIC_53
     assert standard.deck_profile == STANDARD_108
     assert military.deck_profile == STANDARD_EX_160
-    assert len(military.deck.cards) == 160, "军争是显式选档，总表 108 + 52"
-    assert default.deck.cards == standard.deck.cards, "同档同数据"
+    assert len(military.deck.cards) == 160, "军争档 = 108 + 52"
+    assert default.deck.cards == military.deck.cards, "同档同数据"
     assert len(basic.deck.cards) == 53
 
 

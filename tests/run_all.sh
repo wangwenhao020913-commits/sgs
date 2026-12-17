@@ -119,7 +119,9 @@ tier_patterns() {
       # sp2-zhugeke 票 02 / 03：事件来历链（`Frame.origin`）与单技能失效两条框架件。
       # 2026-12-12 复盘：AI 打分批的**票档入口** `tests/test_ai_parity.py`——整份
       # `test_heuristic_ai.py` 是统计类、只在全量档跑，而这条守卫只要 7 s。
+      # doudizhu 票 04：斗地主变体（`PveConfig.variant` 校验矩阵 + `solve_doudizhu_outcome`）。
       printf '%s\n' \
+        'tests/test_doudizhu.py' \
         'tests/test_hero_*.py' \
         'tests/test_replays.py' \
         'tests/test_journal*.py' \
@@ -153,8 +155,18 @@ tier_patterns() {
         'tests/data/test_deck_snapshot.py'
       ;;
     web)
+      # doudizhu 票 10：斗地主的主 / 民标签与回放（接入层载荷 + 真前端脚本探针）。
+      # ai-qeval 票 02：共享发牌器 + 命名批次（tools/sgs_doudizhu + ai_eval.seeds）。
+      # ai-qeval 票 03：Q 读数 + 斗地主 profile（tools/ai_eval/qreadout.py / doudizhu.py /
+      # qexam.py；含一次真实斗地主局的「带 Q / 不带 Q 决策逐条相等」与跨 hash 子进程）。
+      # ai-value 票 01：V 读数（tools/ai_eval/vreadout.py；纯函数 / 阵营折算 / 信息边界 /
+      # 源码纪律；不跑采集 / 拟合）。
       printf '%s\n' \
         'tests/test_web.py' \
+        'tests/test_doudizhu_web.py' \
+        'tests/test_doudizhu_shared.py' \
+        'tests/test_ai_qeval.py' \
+        'tests/test_ai_value.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \

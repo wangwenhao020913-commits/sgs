@@ -36,6 +36,7 @@ __all__ = [
     "ModifierRole",
     "PriorityClass",
     "WINE_DAMAGE_BONUS",
+    "activation_tier_of",
     "apply_modifiers",
     "damage_amount",
     "damage_base_amount",
@@ -91,6 +92,14 @@ class CarrierKind(str, Enum):
     它真正被"谁拥有"是座位级事实（``Player.relics``），不是武将牌上的技能清单。
     这一档同时是价值表语义门的判据名（``sgs.data.values._RELIC_CARRIER`` 按名字比）。
 
+    ``REALM``（mo-realm 票 02）= **魔境效果**：``Player.realm_id`` 指向的那条效果声明（魔境
+    状态与生命周期归引擎，见 :meth:`~sgs.engine.Engine.enter_realm` /
+    :meth:`~sgs.engine.Engine.leave_realm`）。实例由 :func:`~sgs.skills.resolve_instances`
+    读**引擎魔境状态**产出（``SkillSourceKind.REALM``），``owner`` = 该魔境的**拥有者**。
+    它与 ``MARKER`` / ``CARD_TAG`` / ``RELIC`` 同一姿态单列一档——魔境效果不是任何武将牌上
+    的技能（今天两条：``hero.mo_guanyu.zhelie`` 鸷烈境 / ``hero.mo_caozhi.yousijing``
+    幽思境），故不进武将面、也不进装备区。
+
     ``NPC``（M7 票 27）= **只授敌方座位的技能**：四条 ``npc.*`` 是敌人模板的"武将牌技能"
     （模板 ``initial_skills`` / ``random{pool,count}`` 经 ``PveConfig.grants`` 写进 enemy 座位
     的 ``Player.granted_skills``，``SkillSourceKind.GRANTED``）。它**不属于任何武将牌、也不
@@ -98,6 +107,15 @@ class CarrierKind(str, Enum):
     两处机械判据的锚，两处都经同一个派生函数 :func:`~sgs.skills.catalog.npc_skill_ids` 读它：
     学习池的**入口排除**（``sgs.data.values.learning_pool``）与 ``PveConfig.grants`` 的
     **座位角色门**（``sgs.data.rule_config``）。
+
+    ``MODE``（doudizhu 票 06 / spec §2.5，Q19）= **模式规则技能，不在任何武将牌上**：
+    某条模式的专属规则技能（今天两条：斗地主地主的 ``mode.doudizhu.feiyang`` /
+    ``mode.doudizhu.bahu``，票 07）。它**不属于任何武将牌、也不属于玩家成长面**——住
+    ``Player.global_skills``（``SkillSourceKind.GLOBAL``，由 ``PveConfig.grants`` 的
+    ``kind="global"`` 在开局写进座位），故与 ``MARKER`` / ``CARD_TAG`` / ``RELIC`` /
+    ``REALM`` 同一姿态单列一档：不进武将技能面、也不进装备区。
+    两张档位表都**归武将档**（见 :data:`_CARRIER_PRIORITY` / :data:`_CARRIER_ACTIVATION_TIER`
+    里 MODE 那一行）：模式规则技能与同座位的武将技能落同一张面、顺序归玩家。
     """
 
     EQUIPMENT = "EQUIPMENT"
@@ -106,6 +124,8 @@ class CarrierKind(str, Enum):
     CARD_TAG = "CARD_TAG"
     RELIC = "RELIC"
     NPC = "NPC"
+    REALM = "REALM"
+    MODE = "MODE"
 
 
 class PriorityClass(IntEnum):
@@ -114,6 +134,12 @@ class PriorityClass(IntEnum):
     值序即**修饰器管道序**（越小越先；这条管道走 ``resolve_instances`` 的解析序，与票 05 的
     派发链序是两条链），故"武将档先于装备档"由排序直接表达，不靠特判。M2 的载体
     只有装备档，另两档是优先级档定义的一部分（票 29 的清单明列三档）。
+
+    **本枚举给的是"修饰器链 / 解析序"那一档**（载体派生，见 :func:`priority_class_of`）。
+    同一时机**激活结算**读的是另一张表（:func:`activation_tier_of`，mo-realm 票 01 的
+    用户 2026-12-15 裁定 Q6 / Q7）：**标记 / 牌标签 / 遗物 / 引擎（REALM）与武将技能持平**，
+    故 ``MARKER`` / ``CARD_TAG`` / ``RELIC`` 这三值**只**在修饰器链上有意义（"最后叠加"，
+    见下面各值的说明），不再决定同时机排队的那一档。
     """
 
     HERO = 0
@@ -122,15 +148,18 @@ class PriorityClass(IntEnum):
     MARKER = 3
     CARD_TAG = 4
     """**标记自身效果**（`CarrierKind.MARKER`，lei-shenganning 票 01）。排在"使用牌"之后：
-    标记的加成本来就最后叠加。派发面上它按档**自成一张面**（用户 2026-12-12 复核：档间
-    切面、档内一张面）——不再与武将档的段同面，也不会为"先结英姿还是先结营"让玩家选；
-    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖（征肃 / 界徐盛【破军】归还段）。
+    标记的加成本来就最后叠加。``MARKER`` 这一值因此是**修饰器链 / 解析序**上的一档。
+
+    **同时机激活结算不读它**（mo-realm 票 01，用户 2026-12-15 裁定 Q6 / Q7）：标记与武将
+    技能持平，落同一张面、顺序归玩家，见 :func:`activation_tier_of`。原先"标记自成一张面、
+    要与武将技同面得显式 `dispatch_tier=HERO` 覆盖"的口径随之作废，那几处显式声明的
+    `dispatch_tier` 也已清掉（`.scratch/mo-realm` 票 06，同日清理裁定）。
 
     **不为它复用 `CARD_USE`**：那一档的语义是"真牌 / 转化牌候选"（`effects/actions.py` 的
     `need_card_tier`），标记效果不是任何牌候选——借来用会让两处读者各自猜它的意思。
 
     ``CARD_TAG``（``CarrierKind.CARD_TAG``，feng-yujin 票 03）排在最后：与 ``MARKER`` 同一
-    理由（不是牌候选），只是宿主从"座位"换成"牌"。
+    理由（不是牌候选），只是宿主从"座位"换成"牌"。激活档同样与武将持平（Q6 追加）。
     """
 
     RELIC = 5
@@ -140,7 +169,8 @@ class PriorityClass(IntEnum):
     加成本来就最后叠加；而六条遗物只有加法（摸牌 / 手牌上限 / 加伤 / 回复）与减法
     （距离），与别的档交换次序不改变结果。唯一需要次序的地方是 ``HAND_LIMIT_REPLACE``：
     遗物排在武将档之后 ⇒ 与界【英姿】②「手牌上限 = 体力上限」同时在场时，遗物的 +2
-    加在**替换之后**（不会被替换式吃掉）。
+    加在**替换之后**（不会被替换式吃掉）。激活档与武将持平（Q6 追加；`relic.extra_start_hand`
+    因此在 `GAME_START` 与武将技能同面，用户接受）。
     """
 
 
@@ -158,12 +188,62 @@ _CARRIER_PRIORITY: dict[CarrierKind, PriorityClass] = {
     # 在敌方座位上是同一件事），行为上不该与武将技分先后。载体只标记"不属于玩家成长面"，
     # 不是一条新的排序档；单开一档会让"敌人的两条锁定段"莫名分进两个子队列。
     CarrierKind.NPC: PriorityClass.HERO,
+    # mo-realm 票 02：魔境效果**复用武将档**——它是挂在拥有者座位上的引擎效果（魔境状态住在
+    # `Player.realm_id`），不是一条新的排序档；修饰器链 / 解析序与武将技能同面。
+    CarrierKind.REALM: PriorityClass.HERO,
+    # doudizhu 票 06：模式规则技能（`MODE`）**复用武将档**——它是挂在座位上的模式规则效果
+    # （实例住 `Player.global_skills`），与 NPC / REALM 同一姿态：载体只标记"不在武将牌上"，
+    # 不是一条新的排序档；修饰器链 / 解析序与武将技能同面。
+    CarrierKind.MODE: PriorityClass.HERO,
 }
 
 
 def priority_class_of(carrier: CarrierKind) -> PriorityClass:
     """载体 → 优先级档（由 :data:`_CARRIER_PRIORITY` 派生，不另存冗余字段）。"""
     return _CARRIER_PRIORITY[carrier]
+
+
+_CARRIER_ACTIVATION_TIER: dict[CarrierKind, PriorityClass] = {
+    CarrierKind.EQUIPMENT: PriorityClass.EQUIPMENT,
+    CarrierKind.HERO: PriorityClass.HERO,
+    # mo-realm 票 01（用户 2026-12-15 裁定 Q6）：**标记 / 牌标签 / 遗物与武将技能持平**——
+    # 它们在同一时机与武将技落同一张面、顺序归玩家（§4.16 的"同一角色内部按
+    # 武将技能 > 装备技能 > 使用牌"这条两级顺序里，它们与武将技能同档）。
+    # 这一档**只**作用于同一时机的激活结算（`SkillDef.activation_tier`）；
+    # `priority_class`（修饰器管道序 / 解析序）仍按 :data:`_CARRIER_PRIORITY` 派生。
+    CarrierKind.MARKER: PriorityClass.HERO,
+    CarrierKind.CARD_TAG: PriorityClass.HERO,
+    CarrierKind.RELIC: PriorityClass.HERO,
+    # NPC 与优先级档同一姿态：敌人的"自己那套技能"就是武将档。
+    CarrierKind.NPC: PriorityClass.HERO,
+    # mo-realm 票 02：**魔境效果（REALM）落武将档**（Q3 / Q4；01 已把映射结构留好）——
+    # 魔境的回合末收益与鸷烈境②③因此与同座位的武将技能落同一张面、顺序归玩家。
+    CarrierKind.REALM: PriorityClass.HERO,
+    # doudizhu 票 06：**模式规则技能（MODE）落武将档**（Q19）——飞扬 / 跋扈与同座位的武将
+    # 技能落同一张面、顺序归玩家；"不在任何武将牌上"由载体单列一档表达，不另开排序档。
+    CarrierKind.MODE: PriorityClass.HERO,
+}
+
+
+def activation_tier_of(carrier: CarrierKind) -> PriorityClass:
+    """载体 → **同一时机激活结算**的档（由 :data:`_CARRIER_ACTIVATION_TIER` 派生）。
+
+    与 :func:`priority_class_of` **不是同一条**：那条给修饰器链 / 解析序的档（载体派生、
+    加成本来"最后叠加"），这条给同时机排队的那一档（mo-realm 票 01 裁定 Q7 / Q19：
+    只有激活档合并，修饰器链序与需要牌档位一字不动）。
+
+    今天的读法 = **武将 = 标记 = 牌标签 = 遗物（含将来的引擎载体 `REALM`）> 装备 > 使用牌**
+    ——"使用牌"档没有载体（真牌 / 转化牌候选走 :func:`~sgs.effects.need_card_tier`，那条是
+    需要牌窗口的档、不是这条）。缺键是编程错误（新载体要么在这里登记、要么走显式
+    `dispatch_tier`），**不 fail-open**。
+
+    新载体的登记点就在这张表（mo-realm 票 02 的 `CarrierKind.REALM` 落同一档）：加成员时
+    三处一起加——本表、`_CARRIER_PRIORITY`、`resolve_instances`。**唯一已知的例外**是
+    doudizhu 票 06 的 `CarrierKind.MODE`：第三处不需要新分支——它的实例由已有的
+    ``Player.global_skills`` 那一路产出（`SkillSourceKind.GLOBAL`），故只在两张表各加一行
+    （`resolve_instances` 的载体并集早已读那一格）。
+    """
+    return _CARRIER_ACTIVATION_TIER[carrier]
 
 
 class ModifierPoint(str, Enum):

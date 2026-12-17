@@ -140,7 +140,15 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 交换发生时场上没有 MOVE_AFTER 钩子）⇒ 记录条数与坐标不受影响，帧与上一条**逐字节相同**
 # （`963801ec…` 不变）。复核：同一批逐行 diff，7008 / 7009 / 7010 三局记录流**逐字节相同**，
 # 7011 只有两处 4×`card_move` → 1×`hand_swap`。
-FRAME_DIGEST = "604824d21a218200aa3fec1d55d0bb7ac0c578ba442407c63db242564164b5c2"
+# yijiang-2015-caorui 票 01（名录改动 + 3 条 `SKILL_VALUES` + 1 条 `_OPTION_VALUES`）：
+# 一将成名-2015·曹叡进启用池（真名 +1、版本 +1）⇒ 4 个固定种子的配将轨迹变；另新增
+# `SKILL_VALUES["hero.caorui.huituo"]`（常量 2.5）/ `["hero.caorui.mingjian"]`（常量 1.5）/
+# `["hero.caorui.xingshuai"]`（常量 2.0）与 `_OPTION_VALUES["xingshuai:yes"]`（1.0）——
+# 这些只在曹叡在场时才有消费者，**不新增 B 族项名**（`b|` 键仍是 35 个）。摘要从
+# `604824d2…` 到 `3f9137e4…`（1811 询问 / 3629 候选 / 9 类 / 35 个 B 族键）。
+# **特征提取一行未改**（`src/sgs/agents/features.py` 零 diff、`weights.py` 零 diff）；
+# `violations` / `linear_breaks` / `position_instability` 全零；逐项 breakdown 仍对得上。
+FRAME_DIGEST = "3f9137e4c006efe1ec188a622697c3fff09e3559037bd16c3ea164723bc1f305"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池

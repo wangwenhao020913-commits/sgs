@@ -77,7 +77,7 @@ import statistics
 import sys
 import time
 from array import array
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,6 +117,7 @@ __all__ = [
     "parse_bucket_set",
     "project_weights_to_trust_region",
     "render_weights_data",
+    "repair_quantized_constraints",
     "split_train_valid_masks",
 ]
 
@@ -489,6 +490,91 @@ def project_weights_to_trust_region(
         min(max(value, base - epsilon), base + epsilon)
         for value, base in zip(values, limits, strict=True)
     ]
+
+
+def repair_quantized_constraints(
+    quantized: Mapping[str, int],
+    *,
+    keys: Sequence[str],
+    anchor_int: Mapping[str, int],
+    constraints: Sequence[Any],
+    scale: int,
+    lower_int: Mapping[str, int] | None = None,
+    upper_int: Mapping[str, int] | None = None,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """整数表上的语义约束修补（票 13 的 D4 整数 gap；ai-v16 拟合暴露的边界舍入）。
+
+    连续拟合的边界解恰好贴在 ``margin`` 上（``a·w = margin``）；整数量化（1/scale）的舍入
+    误差可达 ``Σ|a| / (2·scale)``——公开身份 D4 的 ``Σ|a| = 18.1`` ⇒ ±0.009。v15 的整数
+    gap 0.0517 是舍入运气；v16 落在 0.049（< 0.0499 门槛）。**不改连续解**，只在整数表上修：
+    某条约束 gap < margin 时，在它的非零系数键里挑 ``|a|`` 最小、朝增大 gap 方向挪一格仍
+    在 ``[lower_int, upper_int]`` 内、且不把其它已满足约束挪破的键，挪 ±1 格；重复到全部满足。
+
+    返回 ``(修好的整数表, 调整记录)``——记录 = ``{键: 净挪格数}``。空约束或已满足 ⇒ 原样
+    返回（默认路径不调用本函数，08c 的落仓表仍逐字节不变）。修不动时停下并原样返回，
+    由 report 的 ``integer_satisfied=False`` 响亮报出。
+    """
+    step = float(scale)
+    adjusted = {key: int(value) for key, value in quantized.items()}
+    changes: dict[str, int] = {}
+    if not constraints:
+        return adjusted, changes
+    for constraint in constraints:
+        if tuple(constraint.keys) != tuple(keys):
+            raise ValueError(
+                f"语义约束 {constraint.name!r} 的键序与样本键序不一致（整数修补要求同序）"
+            )
+
+    def value(key: str) -> int:
+        return adjusted[key] if key in adjusted else int(anchor_int.get(key, scale))
+
+    def gaps() -> list[float]:
+        values = [value(key) / step for key in keys]
+        return [constraint.gap(values) for constraint in constraints]
+
+    for _ in range(100000):
+        current = gaps()
+        violated_index = next(
+            (
+                index
+                for index, constraint in enumerate(constraints)
+                if current[index] < constraint.margin - 1e-12
+            ),
+            None,
+        )
+        if violated_index is None:
+            break
+        violated = constraints[violated_index]
+        best: tuple[tuple[float, int], str, int] | None = None
+        for index, key in enumerate(keys):
+            coefficient = float(violated.coefficients[index])
+            if coefficient == 0.0:
+                continue
+            move = 1 if coefficient > 0.0 else -1
+            target = value(key) + move
+            if lower_int is not None and target < int(lower_int.get(key, -10**18)):
+                continue
+            if upper_int is not None and target > int(upper_int.get(key, 10**18)):
+                continue
+            ok = True
+            for other_index, other in enumerate(constraints):
+                if other_index == violated_index:
+                    continue
+                delta = float(other.coefficients[index]) * move / step
+                if current[other_index] + delta < other.margin - 1e-12:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            rank = (abs(coefficient), index)
+            if best is None or rank < best[0]:
+                best = (rank, key, move)
+        if best is None:
+            break
+        _, key, move = best
+        adjusted[key] = value(key) + move
+        changes[key] = changes.get(key, 0) + move
+    return adjusted, changes
 
 
 def split_train_valid_masks(
@@ -1156,43 +1242,68 @@ def fit_pairwise(
             raise SystemExit(f"Newton 方向不是下降方向（λ_B={lambda_b}）：{slope}")
         if constraints and trust_region > 0.0:
             # 语义约束活跃时，在"约束面 + 盒子活跃集"上解**等式约束 Newton**：
-            #   [H_ff  a_f] [d_f]   [-g_f]
-            #   [a_fᵀ   0 ] [λ ] = [ 0  ]
-            # 方向切于约束面；投影线搜索负责盒子与数值重整。只走无约束 Newton + 投影
-            # 时实测 60 步 KKT 停在 0.1（约束面与盒子面把方向削得只剩极小步），
-            # 故活跃面上必须解等式系统。
+            #   [H_ff  Aᵀ] [d_f]   [-g_f]
+            #   [A     0 ] [λ ] = [ 0  ]
+            # A 的每一行 = 一条活跃约束在自由键上的系数。票 13 起 D4 按形状 / 桶有多条
+            # （同一桶的无身份与公开身份两条可能同时活跃），故把**所有活跃行**一起进 KKT，
+            # 而不是只看 constraints[0]。方向切于所有活跃约束面；投影线搜索负责盒子与
+            # 数值重整。只走无约束 Newton + 投影时实测 60 步 KKT 停在 0.1，故活跃面上
+            # 必须解等式系统。
             upper = anchor + trust_region
             lower = anchor - trust_region
             blocked = ((w >= upper - 1e-12) & (gradient < 0.0)) | (
                 (w <= lower + 1e-12) & (gradient > 0.0)
             )
             free = ~blocked
-            constraint = constraints[0]
-            gap = constraint.gap(w.tolist())
-            if gap <= constraint.margin + 1e-7 and bool(free.any()):
-                coefficients = np.asarray(constraint.coefficients, dtype=np.float64)
-                a_free = coefficients[free]
-                if float(np.max(np.abs(a_free))) > 0.0:
-                    count = int(free.sum())
-                    kkt = np.zeros((count + 1, count + 1), dtype=np.float64)
-                    kkt[:count, :count] = hessian[np.ix_(free, free)]
-                    kkt[:count, count] = a_free
-                    kkt[count, :count] = a_free
-                    rhs = np.zeros(count + 1, dtype=np.float64)
-                    rhs[:count] = -gradient[free]
-                    try:
-                        solution = np.linalg.solve(kkt, rhs)
-                    except np.linalg.LinAlgError:
-                        solution = None
-                    if solution is not None:
-                        reduced = np.zeros_like(w)
-                        reduced[free] = solution[:count]
-                        direction = reduced
-                    else:
-                        direction = project(w - gradient) - w
+            active_rows = [
+                row
+                for row in (
+                    np.asarray(constraint.coefficients, dtype=np.float64)[free]
+                    for constraint in constraints
+                    if constraint.gap(w.tolist()) <= constraint.margin + 1e-7
+                )
+                if row.size and float(np.max(np.abs(row))) > 0.0
+            ]
+            if active_rows and bool(free.any()):
+                count = int(free.sum())
+                active_count = len(active_rows)
+                kkt = np.zeros(
+                    (count + active_count, count + active_count), dtype=np.float64
+                )
+                kkt[:count, :count] = hessian[np.ix_(free, free)]
+                for index, row in enumerate(active_rows):
+                    kkt[:count, count + index] = row
+                    kkt[count + index, :count] = row
+                rhs = np.zeros(count + active_count, dtype=np.float64)
+                rhs[:count] = -gradient[free]
+                try:
+                    solution = np.linalg.solve(kkt, rhs)
+                except np.linalg.LinAlgError:
+                    solution = None
+                if solution is not None:
+                    reduced = np.zeros_like(w)
+                    reduced[free] = solution[:count]
+                    direction = reduced
                 else:
                     direction = project(w - gradient) - w
-            # 约束不在边界：保留无约束 Newton；投影线搜索会把越界的第一步拉回边界。
+            elif not bool(free.all()):
+                # 盒子活跃集（约束不在边界）：与下面的无约束分支同一条纪律——贴界键钉住后
+                # 其余键在自由集上重解 Newton。没有这一格时，无约束方向被盒子削平可能不再是
+                # 下降方向，Armijo 直接失败（ai-v16 的 10k 拟合：第 1 步线搜索失败，两条
+                # D4 约束其实都还没活跃，gap 0.088 / 0.068 > margin 0.05）。
+                reduced = None
+                if bool(free.any()):
+                    try:
+                        reduced = np.zeros_like(direction)
+                        reduced[free] = np.linalg.solve(
+                            hessian[np.ix_(free, free)], -gradient[free]
+                        )
+                    except np.linalg.LinAlgError:
+                        reduced = None
+                if reduced is None or float(gradient @ reduced) >= 0.0:
+                    reduced = project(w - gradient) - w
+                direction = reduced
+            # 否则（约束不在边界、盒子也无活跃键）：保留无约束 Newton。
             slope = float(gradient @ direction)
             if slope >= 0.0:
                 direction = project(w - gradient) - w
@@ -1304,6 +1415,39 @@ def fit_pairwise(
     quantized = {
         key: round(value * weight_module.WEIGHT_SCALE) for key, value in fitted.items()
     }
+    integer_adjustments: dict[str, int] = {}
+    if constraints:
+        # 连续解贴着 margin、整数舍入把它掉到下面时，在整数表上补回（见函数 docstring；
+        # 默认无约束路径不走这里 ⇒ 08c / ai-v14 的表仍逐字节不变）。
+        anchor_int = {
+            key: round(float(weight_module.anchor(key)) * weight_module.WEIGHT_SCALE)
+            for key in keys
+        }
+        lower_int = (
+            {
+                key: round((float(value) - trust_region) * weight_module.WEIGHT_SCALE)
+                for key, value in zip(keys, anchor, strict=True)
+            }
+            if trust_region > 0.0
+            else None
+        )
+        upper_int = (
+            {
+                key: round((float(value) + trust_region) * weight_module.WEIGHT_SCALE)
+                for key, value in zip(keys, anchor, strict=True)
+            }
+            if trust_region > 0.0
+            else None
+        )
+        quantized, integer_adjustments = repair_quantized_constraints(
+            quantized,
+            keys=keys,
+            anchor_int=anchor_int,
+            constraints=constraints,
+            scale=weight_module.WEIGHT_SCALE,
+            lower_int=lower_int,
+            upper_int=upper_int,
+        )
 
     train_pairs_count = int(train_pairs.sum())
     train_scores = matrix.scores(w)
@@ -1399,6 +1543,9 @@ def fit_pairwise(
     # 票 07：矩阵表示 / nnz / 估算 / 分块（auto 决策可复核；这是 report 的新增字段，
     # 权重渲染不读它们 ⇒ ai-v14 的 weights_data.py 字节不变）。
     report.update(matrix.plan.report())
+    if integer_adjustments:
+        # 整数量化修补的留痕（只有真挪过才有这一格；约束 gap 的整数读数已经反映修补后）。
+        report["integer_adjustments"] = dict(integer_adjustments)
     if samples.buckets:
         report["buckets"] = dict(samples.buckets)
     return report
@@ -1463,6 +1610,15 @@ def render_weights_data(
             f"语义约束：{block['name']} · margin = {block['margin']!r} · "
             f"拟合 gap = {block['gap']!r} · 整数量化 gap = {block.get('integer_gap')!r}"
             f"（整数量化满足 = {block.get('integer_satisfied')}）。"
+        )
+    adjustments = report.get("integer_adjustments")
+    if adjustments:
+        lines.append(
+            "整数量化修补（保住约束 gap）："
+            + "、".join(
+                f"{key} {delta:+d} 格" for key, delta in sorted(adjustments.items())
+            )
+            + "。"
         )
     lines.extend(
         [
@@ -1643,7 +1799,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.samples, bucket_set=parse_bucket_set(args.bucket_set)
     )
     constraints = tuple(
-        semantic_constraints.build(name, samples.keys) for name in args.constraint
+        constraint
+        for name in args.constraint
+        for constraint in semantic_constraints.build(name, samples.keys)
     )
     report = fit_pairwise(
         samples,

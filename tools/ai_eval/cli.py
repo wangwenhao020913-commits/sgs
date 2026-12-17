@@ -39,7 +39,14 @@ from .curve import (
     run_curve,
 )
 from .errors import AiEvalError, AiEvalRunError
+from .gold import GOLD_BATCH, GOLD_POINTS, GOLD_ROLLOUTS, run_qgold
 from .live import DEFAULT_RUNS_DIR, render_live, run_live
+from .qcanary import CANARY_BATCH, run_qcanary
+from .qexam import run_qexam
+from .qsealed import SEALED_BATCH, run_qguardrail_pilot, run_qsealed
+from .qreport import DEFAULT_HTML, DEFAULT_REPORT, run_qreport
+from .vreport import VVAL_BATCH, run_vreadout
+from .watch import watch_run
 from .replay import PUBLIC_WINDOW, render_replay, run_replay
 from .run import run_promote, run_quick, run_seal
 from .versions import HEURISTIC_PATH, load_version, repository_root
@@ -195,6 +202,198 @@ def _parser() -> argparse.ArgumentParser:
         default=PUBLIC_WINDOW,
         help=f"公开面窗口条数（缺省 {PUBLIC_WINDOW}）。",
     )
+
+    qexam = commands.add_parser(
+        "qexam",
+        help="Q 考卷骨架：已登记命名批 + 斗地主产品建局表摘要（票 06 接读数）。",
+    )
+    qexam.add_argument(
+        "--batch",
+        required=True,
+        help="已登记的 Q 尺子命名批（如 qeval-sealed-2；未知名字 fail-closed）。",
+    )
+    qexam.add_argument(
+        "--versions",
+        nargs="*",
+        default=[],
+        help="要加载的版本 ref（可省略；只记元数据、不跑对局）。",
+    )
+    qexam.add_argument(
+        "--out", type=Path, default=None, help="结果 JSON 路径；省略 = 写 stdout。"
+    )
+
+    qgold = commands.add_parser(
+        "qgold",
+        help="Q 金标：50 点 × 全候选 × R=16 的反事实 rollout + Q 一致性读数（票 05）。",
+    )
+    qgold.add_argument(
+        "--batch", default=GOLD_BATCH, help=f"金标批（只开 {GOLD_BATCH}；其余批 fail-closed）。"
+    )
+    qgold.add_argument(
+        "--out", type=Path, default=None, help="金标样本 .jsonl.gz 输出路径（跑 rollout 时必填）。"
+    )
+    qgold.add_argument(
+        "--from",
+        dest="source",
+        type=Path,
+        default=None,
+        help="已有的金标样本——只重算报告 / 人读稿，不重跑 rollout。",
+    )
+    qgold.add_argument(
+        "--report", type=Path, default=None, help="读数报告 JSON 输出路径。"
+    )
+    qgold.add_argument(
+        "--summary", type=Path, default=None, help="人读稿 markdown 输出路径。"
+    )
+    qgold.add_argument("--workers", type=int, default=1, help="进程数 1..8（默认 1）。")
+    qgold.add_argument(
+        "--points",
+        type=int,
+        default=GOLD_POINTS,
+        help=f"决定点数（只给小步验证；默认 {GOLD_POINTS}，≠ 时 header 标 partial）。",
+    )
+    qgold.add_argument(
+        "--rollouts",
+        type=int,
+        default=GOLD_ROLLOUTS,
+        help=f"每候选续播局数 R（只给小步验证；默认 {GOLD_ROLLOUTS}，≠ 时 header 标 partial）。",
+    )
+
+    qcanary = commands.add_parser(
+        "qcanary",
+        help="Q 尺子 canary：留出批上现行启发式 vs 随机 / 合法放弃的 Q 方向读数（票 06）。",
+    )
+    qcanary.add_argument(
+        "--batch",
+        default=CANARY_BATCH,
+        help=f"留出批（只开 {CANARY_BATCH}；sealed 不走 canary）。",
+    )
+    qcanary.add_argument("--out", type=Path, default=Path("runs/ai-q-eval/qeval-canary-1.report.json"))
+    qcanary.add_argument("--summary", type=Path, default=Path("runs/ai-q-eval/qeval-canary-1.md"))
+    qcanary.add_argument("--workers", type=int, default=4, help="进程数 1..8（默认 4）。")
+    qcanary.add_argument(
+        "--limit", type=int, default=None, help="只给小步验证（取批内前 N 个种子；header 标 partial）。"
+    )
+
+    qgpilot = commands.add_parser(
+        "qgpilot",
+        help="胜率护栏 δ pilot：留出批上的换座配对完整对局，只量配对差方差（票 06）。",
+    )
+    qgpilot.add_argument(
+        "--batch", default="qeval-dev-1", help="留出批（只开 qeval-dev-1；不碰 sealed）。"
+    )
+    qgpilot.add_argument("--candidate-ref", default="HEAD", help="候选提交 ref（缺省 HEAD）。")
+    qgpilot.add_argument("--baseline", default="ai-v14", help="父版本 ref（缺省 ai-v14）。")
+    qgpilot.add_argument(
+        "--out", type=Path, default=Path("runs/ai-q-eval/qeval-dev-1.guardrail-pilot.json")
+    )
+    qgpilot.add_argument("--workers", type=int, default=4, help="进程数 1..8（默认 4）。")
+    qgpilot.add_argument("--limit", type=int, default=None, help="只给小步验证（前 N 副）。")
+
+    qsealed = commands.add_parser(
+        "qsealed",
+        help="sealed 768 考卷 + 所选 Q / 悔值 + 胜率护栏（票 06；一次用后退役）。",
+    )
+    qsealed.add_argument(
+        "--batch",
+        default=SEALED_BATCH,
+        help=f"已登记的 sealed 批（只开 {SEALED_BATCH}；一次用后退役）。",
+    )
+    qsealed.add_argument("--candidate-ref", default="HEAD", help="候选提交 ref（缺省 HEAD）。")
+    qsealed.add_argument("--baseline", default="ai-v14", help="父 / 基线版本 ref（缺省 ai-v14）。")
+    qsealed.add_argument(
+        "--out",
+        type=Path,
+        default=Path("runs/ai-q-eval/qeval-sealed-2.exam.jsonl.gz"),
+        help="sealed 样本 .jsonl.gz 路径。",
+    )
+    qsealed.add_argument(
+        "--report",
+        type=Path,
+        default=Path("runs/ai-q-eval/qeval-sealed-2.report.json"),
+        help="sealed 读数报告 JSON 路径。",
+    )
+    qsealed.add_argument(
+        "--summary",
+        type=Path,
+        default=Path("runs/ai-q-eval/qeval-sealed-2.md"),
+        help="sealed 人读稿 markdown 路径。",
+    )
+    qsealed.add_argument("--calibration-report", type=Path, default=None, help="校准报告覆盖路径。")
+    qsealed.add_argument("--gold-report", type=Path, default=None, help="金标报告覆盖路径。")
+    qsealed.add_argument("--canary-report", type=Path, default=None, help="canary 报告覆盖路径。")
+    qsealed.add_argument("--workers", type=int, default=4, help="进程数 1..8（默认 4）。")
+
+    qreport = commands.add_parser(
+        "qreport",
+        help="q-eval-vN 版本报告：元数据 / 因素总表 / 技能表 / 质量三件 / 可疑项 / reaction（票 07）。",
+    )
+    qreport.add_argument(
+        "--report", type=Path, default=DEFAULT_REPORT, help="全量 JSON 输出路径。"
+    )
+    qreport.add_argument(
+        "--html", type=Path, default=DEFAULT_HTML, help="单文件 HTML 输出路径（不起服务）。"
+    )
+    qreport.add_argument("--calibration-report", type=Path, default=None, help="校准报告覆盖路径。")
+    qreport.add_argument("--gold-report", type=Path, default=None, help="金标报告覆盖路径。")
+    qreport.add_argument("--canary-report", type=Path, default=None, help="canary 报告覆盖路径。")
+    qreport.add_argument("--sealed-report", type=Path, default=None, help="sealed 报告覆盖路径（reaction 一节）。")
+    qreport.add_argument("--manifest", type=Path, default=None, help="feature manifest 覆盖路径。")
+    qreport.add_argument("--review", type=Path, default=None, help="review 字段覆盖路径。")
+    qreport.add_argument(
+        "--train-samples",
+        type=Path,
+        default=None,
+        help="train 样本 .jsonl.gz（恒定 / 共线键扫描；缺文件则跳过共线判定）。",
+    )
+    qreport.add_argument(
+        "--json", action="store_true", help="把全量 JSON 打印到 stdout（报告仍写 --report / --html）。"
+    )
+    qreport.add_argument(
+        "--watch-base",
+        default=None,
+        help="牌桌只读观战入口的基 URL（缺省 http://127.0.0.1:8100/；起服务换端口时改这里）。",
+    )
+
+    vreadout = commands.add_parser(
+        "vreadout",
+        help="V 局势打分校准报告：vval-1 的 log loss / Brier / ECE（只读；不跑对局）。",
+    )
+    vreadout.add_argument(
+        "--batch",
+        default=VVAL_BATCH,
+        help=f"V 验证批（只开 {VVAL_BATCH}；其余批 fail-closed）。",
+    )
+    vreadout.add_argument(
+        "--samples",
+        type=Path,
+        default=Path("runs/ai-value/vval-1.samples.jsonl.gz"),
+        help="vval-1 样本 .jsonl.gz 路径（sgs.qeval.samples.v1）。",
+    )
+    vreadout.add_argument(
+        "--report",
+        type=Path,
+        default=Path("runs/ai-value/v-eval-v1.report.json"),
+        help="校准报告 JSON 输出路径。",
+    )
+    vreadout.add_argument(
+        "--summary",
+        type=Path,
+        default=Path("runs/ai-value/v-eval-v1.md"),
+        help="校准报告人读稿 markdown 输出路径。",
+    )
+    qwatch = commands.add_parser(
+        "qwatch",
+        help="考卷观战（票 08）：按 (seed, seq, seat, version) 导出一份检查点 run。",
+    )
+    qwatch.add_argument("--seed", type=int, required=True, help="参考对局种子。")
+    qwatch.add_argument("--seq", type=int, required=True, help="考试点的 seq（那一问的序号）。")
+    qwatch.add_argument("--seat", type=int, required=True, help="作答座位（0..2）。")
+    qwatch.add_argument("--version", default="HEAD", help="作答版本 ref（缺省 HEAD）。")
+    qwatch.add_argument(
+        "--out-dir", type=Path, default=Path("runs"), help="录像目录（缺省 runs/）。"
+    )
+    qwatch.add_argument("--out", type=Path, default=None, help="结果 JSON 路径；省略 = 写 stdout。")
     return parser
 
 
@@ -252,6 +451,16 @@ def _summary(result: dict[str, Any]) -> list[str]:
             f"hp_zero={events.get('hp_zero', 0)} "
             f"equip_change={events.get('equip_change', 0)}",
         ]
+    if tier == "qexam":
+        exam = result["exam"]
+        lines = [
+            f"qexam batch={seed_batch['name']} sha256={seed_batch['sha256'][:12]} "
+            f"deals={exam['deals']} exam={exam['sha256'][:12]} "
+            f"errors={result['errors']}"
+        ]
+        for entry in result["versions"]:
+            lines.append(f"version={entry['ref']} commit={entry['commit'][:12]}")
+        return lines
     gaps = result["capability_gaps"]
     head = (
         f"{tier} batch={seed_batch['sha256'][:12]} deals={seed_batch['deals']} "
@@ -299,6 +508,128 @@ def _summary(result: dict[str, Any]) -> list[str]:
             f"ci95={entry['ci95']}"
         )
     return lines
+
+
+def _gold_summary(result: dict[str, Any]) -> list[str]:
+    """``qgold`` 的摘要行（恒走 stderr）：批 / 点数 / 分支 + 一致读数 + 成本。"""
+    agreement = result["agreement"]
+    counts = result["counts"]
+    cost = result.get("cost") or {}
+    top1 = agreement["top1"]
+    distinct = agreement["top1_distinct"]
+    pair = agreement["pairwise"]
+    decided = pair["concordant"] + pair["discordant"]
+    mae = agreement["mae"]["mean"]
+    if cost:
+        cost_line = (
+            f"cost reference_games={cost.get('reference_games_s')}s "
+            f"rollout={cost.get('rollout_s')}s workers={cost.get('workers')} "
+            f"ms_per_branch={cost.get('ms_per_branch')}"
+        )
+    else:
+        cost_line = "cost 未记录（从样本重建的报告）"
+    return [
+        f"qgold batch={result['batch']['name']} sha256={str(result['batch']['sha256'])[:12]} "
+        f"points={counts['points']} candidates={counts['candidates']} "
+        f"branches={counts['branches']} errors={result['errors']} partial={result['partial']}",
+        f"agreement top1={top1['agree']}/{top1['total']} "
+        f"top1_distinct={distinct['agree']}/{distinct['total']} "
+        f"concordance={pair['concordant']}/{decided} "
+        f"mae={('%.4f' % mae) if mae is not None else '—'}",
+        cost_line,
+    ]
+
+
+def _qcanary_summary(result: dict[str, Any]) -> list[str]:
+    readings = result["readings"]
+    lines = [
+        f"qcanary batch={result['batch']['name']} deals={result['counts']['deals']} "
+        f"choice_points={result['counts']['choice_points']} errors={len(result['errors'])}",
+    ]
+    for metric in ("heuristic_vs_random", "heuristic_vs_decline"):
+        overall = readings[metric]["overall"]
+        lines.append(
+            f"{metric} mean_diff={overall['mean_diff']} ci95={overall['ci95']} "
+            f"win/tie/loss={overall['win']}/{overall['tie']}/{overall['loss']}"
+        )
+    return lines
+
+
+def _qgpilot_summary(result: dict[str, Any]) -> list[str]:
+    return [
+        f"qgpilot batch={result['batch']['name']} pairs={result['pairs']} "
+        f"variance={result['variance']} variance_factor={result['variance_factor']} "
+        f"delta_768={result['delta_768']}",
+    ]
+
+
+def _qsealed_summary(result: dict[str, Any], *, report_path: Path | None) -> list[str]:
+    verdict = result.get("verdict", {})
+    lines = [
+        f"qsealed batch={result.get('batch', {}).get('name')} "
+        f"deals={result.get('counts', {}).get('deals')} "
+        f"points={result.get('exam', {}).get('points')} "
+        f"candidate={result.get('candidate')} baseline={result.get('baseline')} "
+        f"errors={result.get('counts', {}).get('error_deals', 0)}",
+        "verdict " + " ".join(f"{key}={verdict.get(key)}" for key in (
+            "calibration",
+            "gold",
+            "canary",
+            "q_selected",
+            "q_regret",
+            "winrate_guardrail",
+            "errors_zero",
+            "all_passed",
+        )),
+    ]
+    if report_path is not None:
+        lines.append(f"report={report_path}")
+    return lines
+
+
+def _qreport_summary(
+    result: dict[str, Any], *, report_path: Path | None, html_path: Path | None
+) -> list[str]:
+    factors = result.get("factor_summary", {})
+    by_status = factors.get("by_status", {})
+    quality = result.get("quality", {}).get("verdict", {})
+    lines = [
+        f"qreport version={result.get('version')} status={result.get('status')} "
+        f"factors={factors.get('total')} learned={by_status.get('learned')} "
+        f"anchor={by_status.get('anchor')} suspicious={by_status.get('suspicious')}",
+        "quality " + " ".join(
+            f"{key}={quality.get(key)}" for key in ("calibration", "gold", "canary", "all_passed")
+        ),
+    ]
+    if report_path is not None:
+        lines.append(f"report={report_path}")
+    if html_path is not None:
+        lines.append(f"html={html_path}")
+    return lines
+
+
+def _vreadout_summary(
+    result: dict[str, Any], *, report_path: Path, summary_path: Path
+) -> list[str]:
+    batch = result["batch"]
+    overall = result["calibration"]["v0a_s"]["overall"]
+
+    def number(value: Any) -> str:
+        return "—" if value is None else f"{float(value):.4f}"
+
+    return [
+        f"vreadout version={result['version']} batch={batch['name']} "
+        f"deals={batch['deals_collected']}/{batch['deals']} "
+        f"samples={result['counts']['samples']} errors={result['counts']['errors']} "
+        f"partial={batch['partial']} complete={result['complete']}",
+        f"v0a_s overall log_loss={number(overall['log_loss'])} "
+        f"brier={number(overall['brier'])} ece={number(overall['ece'])} "
+        f"base_log_loss={number(overall['base_log_loss'])} "
+        f"base_brier={number(overall['base_brier'])} "
+        f"base_ece={number(overall['base_ece'])}",
+        f"report={report_path}",
+        f"summary={summary_path}",
+    ]
 
 
 def _parse_seeds(text: str) -> list[int]:
@@ -359,6 +690,142 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "live":
             # 实机读数不是判决批：只有两行摘要 + 空报账表，没有 JSON / verdict / 胜率。
             sys.stdout.write(render_live(run_live(run=args.run, runs_dir=args.runs_dir)))
+            return 0
+        elif args.command == "qexam":
+            # Q 考卷骨架：命名批 + 产品建局表 + 版本元数据；读数由票 06 接入。
+            result = run_qexam(batch=args.batch, versions=args.versions)
+        elif args.command == "qgold":
+            # Q 金标：50 点 × 全候选 × R=16 的反事实 rollout + 一致性读数（票 05）。
+            result = run_qgold(
+                batch=args.batch,
+                out=args.out,
+                report=args.report,
+                summary=args.summary,
+                source=args.source,
+                workers=args.workers,
+                points=args.points,
+                rollouts=args.rollouts,
+                progress=_progress,
+            )
+            for line in _gold_summary(result):
+                print(line, file=sys.stderr)
+            if args.report is None and args.summary is None:
+                sys.stdout.write(
+                    json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+                )
+            return 0 if result["errors"] == 0 else 1
+        elif args.command == "qcanary":
+            result = run_qcanary(
+                batch=args.batch,
+                out=args.out,
+                summary=args.summary,
+                workers=args.workers,
+                limit=args.limit,
+                progress=_progress,
+            )
+            for line in _qcanary_summary(result):
+                print(line, file=sys.stderr)
+            return 0 if not result["errors"] else 1
+        elif args.command == "qgpilot":
+            result = run_qguardrail_pilot(
+                batch=args.batch,
+                candidate_ref=args.candidate_ref,
+                baseline_ref=args.baseline,
+                out=args.out,
+                workers=args.workers,
+                limit=args.limit,
+                progress=_progress,
+            )
+            for line in _qgpilot_summary(result):
+                print(line, file=sys.stderr)
+            return 0 if not result["errors"] else 1
+        elif args.command == "qsealed":
+            result = run_qsealed(
+                batch=args.batch,
+                candidate_ref=args.candidate_ref,
+                baseline_ref=args.baseline,
+                out=args.out,
+                report_path=args.report,
+                summary=args.summary,
+                workers=args.workers,
+                quality_paths={
+                    "calibration": args.calibration_report,
+                    "gold": args.gold_report,
+                    "canary": args.canary_report,
+                },
+                progress=_progress,
+            )
+            for line in _qsealed_summary(result, report_path=args.report):
+                print(line, file=sys.stderr)
+            errors = result.get("counts", {}).get("error_deals", 0) + result.get("winrate", {}).get(
+                "error_count", 0
+            )
+            return 0 if errors == 0 else 1
+        elif args.command == "qreport":
+            # 版本报告（门 1）：只读落盘读数 + git 数据；不跑对局 / 不拟合 / 不重算读数。
+            result = run_qreport(
+                report_path=args.report,
+                html_path=args.html,
+                calibration_report=args.calibration_report,
+                gold_report=args.gold_report,
+                canary_report=args.canary_report,
+                sealed_report=args.sealed_report,
+                manifest_path=args.manifest,
+                review_path=args.review,
+                train_samples=args.train_samples,
+                watch_base=args.watch_base,
+            )
+            for line in _qreport_summary(
+                result, report_path=args.report, html_path=args.html
+            ):
+                print(line, file=sys.stderr)
+            if args.json:
+                sys.stdout.write(
+                    json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+                )
+            return 0
+        elif args.command == "vreadout":
+            # V 校准报告（ai-value 票 02）：只读 vval-1 样本；不跑对局 / 不重新采集。
+            result = run_vreadout(
+                batch=args.batch,
+                samples=args.samples,
+                report_path=args.report,
+                summary_path=args.summary,
+            )
+            for line in _vreadout_summary(
+                result, report_path=args.report, summary_path=args.summary
+            ):
+                print(line, file=sys.stderr)
+            return 0
+        elif args.command == "qwatch":
+            # 检查点 run（票 08）：版本答案注入 + 其余参照打到终局 → 普通 .jsonl + .meta.json。
+            run = watch_run(
+                args.seed,
+                seq=args.seq,
+                seat=args.seat,
+                version=args.version,
+                out_dir=args.out_dir,
+            )
+            watch = run.meta.get("watch") or {}
+            result = {
+                "run": run.name,
+                "journal": str(run.journal_path),
+                "meta": str(run.meta_path),
+                "reused": run.reused,
+                "revisit": f"?watch={args.seed}:{args.seq}:{args.seat}&version={args.version}",
+                "watch": watch,
+            }
+            for line in (
+                f"qwatch run={run.name} seed={args.seed} seq={args.seq} "
+                f"seat={args.seat} version={args.version} reused={run.reused}",
+                f"watch caption={watch.get('caption')}",
+            ):
+                print(line, file=sys.stderr)
+            text = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+            if args.out is None:
+                sys.stdout.write(text)
+            else:
+                _write(args.out, text)
             return 0
         elif args.command == "replay":
             # 回放台不判 verdict、不打胜率：explain / score / godview 共用一次引擎重放。

@@ -33,12 +33,14 @@
     <button id="btn-lobby-script" type="button" class="ghost">剧本</button>
     <button id="btn-lobby-pool" type="button" class="ghost">将池预设</button>
     <button id="btn-lobby-runs" type="button" class="ghost">录像</button>
+    <button id="btn-lobby-watch" type="button" class="ghost">观战</button>
     <span id="lobby-pool-summary" class="dim"></span>
     <span class="spacer"></span>
     <span id="lobby-script-summary" class="dim" hidden></span>
   </div>
-  <!-- 正文两栏（票 03）：左 760 dsu 固定（开一局 + 将池摘要）、右弹性（我的武将 + 技能全文）。
-       内容长短只改各自滚动区里的内容——按钮位置不随内容变（原型 `geometry-tables.md` 表 C）。 -->
+  <!-- 正文两栏（票 03；skill-detail-ux 票 06 收窄）：左 480 dsu 固定（开一局 + 将池）、
+       右弹性（我的武将 + 技能全文）。内容长短只改各自滚动区里的内容——按钮位置不随内容变
+       （原型 `geometry-tables.md` 表 C）。 -->
   <div id="lobby-body" class="page-body lobby-body">
     <div id="lobby-left" class="lobby-left">
       <form id="lobby-form" class="panel lobby-formpanel">
@@ -51,6 +53,7 @@
               <option value="6">6</option>
               <option value="5">5</option>
               <option value="4">4</option>
+              <option value="3">3（斗地主模式）</option>
               <option value="2">2（无身份局）</option>
             </select>
           </label>
@@ -66,16 +69,17 @@
           <label>我的座位
             <select id="in-seat"></select>
           </label>
-          <label>思考时限（秒，0 = 关）
-            <input id="in-timeout" type="number" min="0" step="5" value="60">
+          <label title="0 = 关">思考时限（秒）
+            <input id="in-timeout" type="number" min="0" step="5" value="60"
+                   placeholder="0 = 关">
           </label>
           <label>种子（留空 = 现生成）
             <input id="in-seed" type="text" inputmode="numeric" placeholder="例如 20261012">
           </label>
-          <label>开局点将（关了 = 随机发将）
+          <label title="关了 = 随机发将">开局点将
             <input id="in-pointjiang" type="checkbox">
           </label>
-          <label>我的武将（点将开着才可选）
+          <label title="点将开着才可选">我的武将
             <select id="in-my-hero" disabled></select>
           </label>
         </div>
@@ -84,18 +88,15 @@
           <span id="lobby-hint" class="dim"></span>
         </div>
       </form>
-      <!-- 将池摘要（票 03 / spec A5）：槽位按钮（既有 `renderPoolSlots` 渲染）+ 统计行 +
-           按势力分组的武将名块（数据 = 票 01 的 `kingdom` + `state.heroCatalog`；已禁版本的名字
-           仍列出但标成禁用态）。名字多时**名块区自己滚**，不改变两栏版式。
-           这里**不**画版本格——那是将池窗（L）的事，票 04 重建它。 -->
-      <section id="pool-summary" class="panel lobby-poolpanel" aria-label="将池摘要">
+      <!-- 将池（票 03 / spec A5；skill-detail-ux 票 06 精简）：只留标题 + 打开键 + 5 个槽位
+           （`renderPoolSlots` 渲染）。统计行与按势力的名字块已删——只读摘要只剩工具行那一条
+           `#lobby-pool-summary`。这里**不**画版本格——那是将池窗（L）的事，票 04 重建它。 -->
+      <section id="pool-summary" class="panel lobby-poolpanel" aria-label="将池">
         <div class="row space lobby-panel-head">
-          <h2>将池摘要</h2>
+          <h2>将池</h2>
           <button id="btn-pool-open" type="button" class="ghost">打开将池预设</button>
         </div>
         <div id="pool-slots" class="pool-slots" aria-label="将池槽位"></div>
-        <p id="pool-stats" class="pool-stats dim"></p>
-        <div id="pool-chips" class="pool-chips" aria-label="将池武将"></div>
       </section>
     </div>
     <div id="lobby-right" class="lobby-right">
@@ -242,6 +243,14 @@
         <p id="t-notice" class="prompt-notice" role="status" aria-live="polite"></p>
         <div id="t-promptbar" class="promptbar">
           <div class="prompt-main">
+            <!-- 考卷只读观战（ai-qeval 票 08）：到考试 seq 暂停时出题注 +「继续」；平时只显示
+                 一行观战读数。文案（caption / detail）全部来自服务端 watch 块，前端只排版。 -->
+            <div id="t-watch" class="watch-bar" hidden>
+              <span class="tag">观战</span>
+              <span id="t-watch-caption" class="watch-caption"></span>
+              <span id="t-watch-detail" class="dim"></span>
+              <button id="t-watch-continue" type="button" class="primary" disabled>继续</button>
+            </div>
             <p id="t-prompt" class="prompt">（等引擎提问）</p>
             <p id="t-skill-hints" class="hint"></p>
             <p id="t-target-hint" class="hint"></p>
@@ -507,17 +516,40 @@
          自己的 `box` 合成进共享画布 `#t-fx-stage`（合成次序里排最后 = 仍压在最上面）；
          本节点只留读数 `data-skill-ink*`。 -->
     <div id="t-skill-ink" class="skill-ink-layer" aria-hidden="true"></div>
-    <!-- 魔境「幽思境」·常驻魔气层（mo-caozhi 票 02；z 21）：任一座位在境内就挂一张**循环**的
-         透明画布，只在屏幕四边画紫雾与魔气须，中间留空——牌桌上的牌与按钮要照常读得清。
-         全部退境才淡出（节点透明度过渡 420ms）。画面由 `fx-realm.js:SgsRealmFX.createVeil`
-         现画，排播与生命周期住 `realm-fx.js`。z 比四张演出层（19）高：它是**状态**，不该被
-         一段演出盖住；`pointer-events: none`，不吃牌桌点击。 -->
+    <!-- 魔境·常驻魔气层（mo-caozhi 票 02；mo-realm 票 05 常驻单槽；z 21）：所有仍在生效的
+         魔境里**入境序号最大**的那一份有画面（今天只有幽思境）就挂一张**循环**的透明画布，
+         只在屏幕四边画紫雾与魔气须，中间留空——牌桌上的牌与按钮要照常读得清；它没有画面
+         就不挂 veil，退出后回落到仍在生效、序号次大的一份并重画（节点透明度过渡 420ms
+         淡出）。画面由 `fx-realm.js:SgsRealmFX.createVeil` 现画，选哪一份 / 生命周期住
+         `realm-fx.js`。z 比四张演出层（19）高：它是**状态**，不该被一段演出盖住；
+         `pointer-events: none`，不吃牌桌点击。 -->
     <div id="t-realm-veil" class="realm-veil-layer" aria-hidden="true"></div>
-    <!-- 魔境「幽思境」·入境演出层（mo-caozhi 票 02；z 22）：一条演出一张铺满牌桌壳的透明
-         画布（紫雾生 → 吞没武将块 → 停顿 → 冲击帧 + 放射冲击 → 墨梅飘零），到 `realm_fx_total`
-         摘。层里不放别的东西（与 `#t-damage-fx` 同姿态：只服务这一套演出）。判据是武将块标签
-         `in_realm` 的前后差异，**不是**技能语音事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
+    <!-- 魔境·入境演出层（mo-caozhi 票 02；mo-realm 票 05；z 22）：一条演出一张铺满牌桌壳的
+         透明画布（紫雾生 → 吞没武将块 → 停顿 → 冲击帧 + 放射冲击 → 墨梅飘零），到
+         `realm_fx_total` 摘。层里不放别的东西（与 `#t-damage-fx` 同姿态：只服务这一套演出）。
+         判据是武将块标签 `realm`（魔境统一标签，带 `realm_id` / `realm_order`；mo-realm 票 02）
+         里**座位进境**的前后差异（换境算退 A + 进 B；没有画面的魔境不播），**不是**技能语音
+         事件——那件事有两处来源，见 `realm-fx.js` 文件头。 -->
     <div id="t-realm-fx" class="realm-fx-layer" aria-hidden="true"></div>
+    <!-- 魔境·鸷烈境（mo-guanyu 票 05；z 21 / z 22）：与幽思境共用同一套**常驻单槽**（mo-realm
+         spec §2.1 / Q2）：所有存活座位的魔境里 `realm_order` 最大的那一份决定常驻画面——更晚入境
+         的幽思境接走单槽时，鸷烈境常驻整层不画（画布摘掉、记录保留），它退掉 / 鸷烈境再成为最新
+         时画回；反过来幽思境 veil 由 `realm-fx.js` 照同一规则让位。入境一次性演出**独立**、不受
+         单槽限制。V4 的一条时间线已经包含常驻 ⇒ 同一张画布在开场时住 `#t-zhelie-fx`（z 22），
+         时间线走到 `fx.timing.ambient` 后挪进 `#t-zhelie-veil`（z 21）继续递增（常驻整层按
+         `zhelie-fx.js:AMBIENT_OPACITY` 降透明度，避免遮挡牌桌信息）。画面由
+         `fx-zhiliejing.js:SgsZhiliejingFX` 现画（`draw(ctx, view, block, t)`，画布 / 清屏 / 缩放 /
+         计时归宿主管），排播与生命周期住 `zhelie-fx.js`。`pointer-events: none`，不吃牌桌点击；
+         z 与幽思境那两层同档，仍让位给卡牌预览（55）与弹窗（60）。 -->
+    <div id="t-zhelie-veil" class="zhelie-veil-layer" aria-hidden="true"></div>
+    <div id="t-zhelie-fx" class="zhelie-fx-layer" aria-hidden="true"></div>
+    <!-- 战斗字效（battle-letter-fx 票 01）：开战 / 大捷 / 惜败三幕的那块透明画布。**z 23** =
+         所有演出层（19）与魔境（21 / 22）之上、卡牌预览（55）与面板窗（60 / 61）之下；开战
+         压在发牌上面（用户 2026-12-16 裁定）。层里只有一张 canvas（三幕复用），
+         `pointer-events: none` —— 字效**不阻断操作**、不占记录流、不登记回放等待。位置 / 大小
+         在 `style.css`（壳宽 39%、水平居中、垂直 44.5% = 原型 `#fx`），像素宽高由
+         `letter-fx.js` 按层矩形写。读数是层上的 `data-letter-fx`（在播哪一幕）。 -->
+    <div id="t-letter-fx" class="letter-fx-layer" aria-hidden="true"></div>
     <!-- 飞行时间表提示（U4-01 / D8）：anim.ini 缺键 / 解析失败时**一行**，正常时隐藏。 -->
     <div id="t-anim-note" class="anim-note" hidden></div>
 
@@ -1064,7 +1096,7 @@
        · 窗脚 = 保存键 + 提示（保存仍是唯一落盘动作，不自动保存）。
        中文输入的硬纪律（spec §3.1 / A6b）：`input` 事件只重绘列表与读数 ⇒ 搜索框 / 势力键 /
        全开关键这几个节点写死在这里、**永不重建**，`lobby.js` 只接线不重铺。
-       槽位按钮仍在开局页左栏的「将池摘要」里（票 03 的裁定；本窗只在窗头与读数里显示槽位号）。 -->
+       槽位按钮仍在开局页左栏的「将池」面板里（票 03 的裁定；本窗只在窗头与读数里显示槽位号）。 -->
   <section id="hero-pool-panel" class="panel pool-panel">
     <h2>将池预设</h2>
     <div class="pool-fixed">
@@ -1091,6 +1123,23 @@
   </section>
   <!-- 已有录像（M 窗）：列表由 `replay.js:renderRunList` 铺；窗标题就是「已有录像」。 -->
   <div id="run-list" class="runs"></div>
+  <!-- 考卷只读观战（ai-qeval 票 08）：按 seed / seq / seat + 版本定位一个考试点；导演按它现导
+       一份检查点 run（写进 runs/），牌桌只读观战走到考试 seq 停住（题注 +「继续」）。 -->
+  <section id="watch-panel" class="panel watch-panel" aria-label="考卷观战">
+    <h2>考卷观战（只读）</h2>
+    <p class="dim">参考局 + 只把考试点那一手换成版本答案；其余座位继续参照策略。默认作答座位视角。</p>
+    <div class="formgrid">
+      <label>种子 <input id="watch-seed" type="text" inputmode="numeric"
+                        placeholder="例如 11180427505710402780"></label>
+      <label>考试 seq <input id="watch-seq" type="text" inputmode="numeric" placeholder="例如 595"></label>
+      <label>作答座位 <input id="watch-seat" type="text" inputmode="numeric" value="0"></label>
+      <label>版本 <input id="watch-version" type="text" value="HEAD"></label>
+    </div>
+    <div class="row">
+      <button id="btn-watch-start" type="button" class="primary">开始观战</button>
+      <span id="watch-hint" class="dim"></span>
+    </div>
+  </section>
 </div>
 
 <!-- 棋盘页两块内容窗的**寄存格**（ui-one-screen 票 05 / spec A7）：窗**没开**时它们住在这里，
@@ -1219,6 +1268,15 @@
  新静态节点只用垫片认识的标签（div）：M7-21b / M7-25b 会把这一段扫进去。 -->
 <div id="skilltip" class="skilltip" hidden aria-hidden="true"></div>
 
+<!-- skill-detail-ux 票 05：开局页技能全文里**右键术语**（`lobby.js` 铺出来的 `.skill-term`
+  span）的自定义菜单。**只有一颗**「更改描述」——spec §2.1 / §6 明确不做屏蔽与上下文锚。
+  位置纪律与 `#skilltip` 同一区（所有 `<main>` 之外，否则会被 `display: none` 的祖先一起藏
+  掉）；`position: fixed` 的 left/top 由 `lobby.js:lobbyTermContextMenu` 按指针现写。
+  `hidden` 只靠全局那条 `!important`。新静态节点只用垫片认识的标签（div / button）。 -->
+<div id="lobby-term-menu" class="ctxmenu" role="menu" hidden>
+  <button id="btn-term-edit" type="button" class="ctxitem" role="menuitem">更改描述</button>
+</div>
+
 <!-- U1-00：前端按职责拆成普通脚本，**这里的顺序就是运行顺序**；页面与
      tests/support/ui_smoke.mjs 共用这一份清单（不引入 npm / 打包 / ES module）。 -->
 <script src="core.js"></script>
@@ -1315,6 +1373,9 @@
 <script src="answer.js"></script>
 <script src="log.js"></script>
 <script src="replay.js"></script>
+<!-- ai-qeval 票 08：牌桌只读观战（入口面板 / 题注条 /「继续」/ 日志行）。排在 session / pending /
+     table 之后，main.js 之前。 -->
+<script src="watch.js"></script>
 <!-- U4-01（D1）：飞行层。必须排在 main.js 之前：test_web_static 契约要求 main.js 是清单最后一份。 -->
 <script src="anim.js"></script>
 <!-- damage-fx 票 03：剑光演出的画面（fx-core.js）+ 现场合成音效（sfx.js）。
@@ -1365,12 +1426,28 @@
      排播层 `realm-fx.js` 紧挨它之后（两边都在 sfx-ui.js 之前）。 -->
 <script src="fx-realm.js"></script>
 <!-- mo-caozhi 票 02：魔境「幽思境」的**排播**（队列 / 画布生命周期 / 常驻魔气开关）。判据是
-     武将块标签 `in_realm` 的前后差异（`hero_tags` 是玩家级显示事实，回放走到那条记录就变）。
+     武将块标签 `realm`（魔境统一标签，mo-realm 票 02）里**每个座位魔境**的前后差异
+     （`hero_tags` 是玩家级显示事实，回放走到那条记录就变）；mo-realm 票 05 起常驻层按
+     入境序号最大的那一份切换 / 回落（没有画面就不挂 veil）。
      依赖 `effects.js` 的 rectOf / heroBlockFor、`table.js:tableViewForRender`、`session.js` 的
      stageNow / registerPlaybackHold（都调用时解析 ⇒ 本文件排在这些之后）。三个反向钩子由
      调用方显式调：`table.js:renderTable → realmFxSync()`、`commitView → clearRealmFx()`，
      回放闸门由它登记一条只读判据 `realmFxPlaybackHold`。 -->
 <script src="realm-fx.js"></script>
+<!-- mo-guanyu 票 05：魔境「鸷烈境」的**画面**（`SgsZhiliejingFX.create()` → `{draw, timing}`，
+     作者定稿 V4 原样移入；无外部依赖）。由宿主 `zhelie-fx.js` 管画布 / 清屏 / 缩放 / 时间：
+     `draw(ctx, {width,height}, {x,y,width,height}, 入境秒数)`。先于排播脚本加载。 -->
+<script src="fx-zhiliejing.js"></script>
+<!-- mo-guanyu 票 05：魔境「鸷烈境」的**排播**（判据 / 画布生命周期 / 低帧率补帧 / 回放等待 /
+     常驻单槽归属 / 常驻透明度）。判据是武将块标签 `realm`（魔境统一标签）里
+     `realm_id = hero.mo_guanyu.zhelie` 的座位集合前后差异；首次同步只建档、直接常驻，新入境从
+     0 秒起，退境 / 阵亡立刻收。常驻单槽按 `realm_order` 取最新一份（与 `realm-fx.js` 同一口径），
+     被更晚的魔境接走时整层不画。依赖 `effects.js` 的 rectOf / heroBlockFor、
+     `table.js:tableViewForRender`、`session.js` 的 stageNow / registerPlaybackHold（都调用时
+     解析）。三个反向钩子由调用方显式调：`table.js:renderTable → zhelieFxSync()`、
+     `commitView / core.js:show → clearZhelieFx()`，回放闸门由它登记一条只读判据
+     `zhelieFxPlaybackHold`（独立名字，不覆盖 `realm`）。 -->
+<script src="zhelie-fx.js"></script>
 <script src="sfx.js"></script>
 <script src="sfx-thunder.js"></script>
 <script src="sfx-fire.js"></script>
@@ -1411,6 +1488,14 @@
      排在卡牌语音之后、sfx-ui.js 之前（后者在同一手势 / 开关里单向灌 unlock / mute）；
      `effects.js` 的技能事件、`fx-death.js` 的阵亡、`session.js` 的终局（本地赢）都直接调它。 -->
 <script src="sfx-skill-voice.js"></script>
+<!-- battle-letter-fx 票 01：**战斗字效**（开战 / 大捷 / 惜败）三幕。三份同组、都在 sfx-ui.js 之前：
+     `sgs-letter-fx.js` 是画面本体（原型 `src/sgs-letter-fx.js` 原样，只加了首行 "use strict";），
+     `letter-fx.js` 是排播 + 终局出口（开战钉开局批、结局钉 game_end 记录），
+     `sfx-letter-fx.js` 是三幕声音（一次性排程器，`static/media/*.wav` 用户素材）。
+     排播只在**调用时**解析这些全局名；预烘（warmup）在首屏空闲时做。 -->
+<script src="sgs-letter-fx.js"></script>
+<script src="letter-fx.js"></script>
+<script src="sfx-letter-fx.js"></script>
 <!-- damage-fx 票 08：音效 UI（顶栏「♪」开关 / localStorage 记忆 / 按模块分组的声道池 /
      ?audiotest）。读 damage-fx.js 的 DAMAGE_FX_MAX_VARIANT 与 damageFxCapFor(nature)（票 02
      起池长按属性读 anim.ini 的并发表，槽位超出时就地补建），都在调用时才解析 ⇒ 排在

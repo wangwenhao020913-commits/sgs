@@ -62,6 +62,12 @@ STEP_VISIBILITY: StepVisibilityTable = {
     "equip.axe": {"card": StepVisibility.PUBLIC},
     "equip.green_dragon_blade": {"card": StepVisibility.PUBLIC},
     "equip.qilin_bow": {"card": StepVisibility.PUBLIC},
+    # doudizhu 票 07：地主【飞扬】的两步都是"弃置进弃牌堆"（代价 2 张手牌 / 效果 1 张
+    # 判定区牌）⇒ 公开。步骤键是声明里的 `cost` / `judge`，不是手抄的牌名。
+    "mode.doudizhu.feiyang": {
+        "cost": StepVisibility.PUBLIC,
+        "judge": StepVisibility.PUBLIC,
+    },
     # shan-caiwenji 票 03：蔡文姬【悲歌】的成本步（弃置一张自己的牌，进弃牌堆 ⇒ 公开）。
     # **只登记流水线叶子步骤**：♣ 分支的 `discard`（伤害来源弃两张）是**手写询问**、不在
     # `SkillFlow` 里，登记了就是"幽灵登记"（`tests/test_visibility_table.py` 第 2 条）。
@@ -421,6 +427,11 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # 【黍离】的"选一项"与【维清】②的两问都是**手写手写段机**（住 effect），不是 `FlowStep`
     # ⇒ 不在本表（与钟会【权计】/【排异】同一条口径）。
     "hero.mo_caozhi.shuli": {"cost": StepVisibility.PUBLIC},
+    # yijiang-2015-caorui 票 01：曹叡【恢拓】/【明鉴】的唯一流水线步骤都是**选座位**——
+    # 目标座位本来就在牌桌上公开（与【突袭】/【影箭】同一条口径）。【兴衰】是零步流水线
+    # （逐座询问住 effect、手写段机不在本表），故它不出现。
+    "hero.caorui.huituo": {"seat": StepVisibility.PUBLIC},
+    "hero.caorui.mingjian": {"seat": StepVisibility.PUBLIC},
 }
 """``skill_id -> 步骤名 -> 值``（票 05 的**技能侧**表；只收 ``SkillFlow`` 的叶子步骤）。
 

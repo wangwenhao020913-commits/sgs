@@ -337,13 +337,57 @@ def test_extra_keys_inside_the_pve_section_are_rejected():
 
 
 # ---------------------------------------------------------------------------
+# `pve.variant`：斗地主变体的字段（doudizhu 票 04 / spec §2.1）
+#
+# 详细矩阵（七格 fail-closed + header 序列化 + 胜负）住 `tests/test_doudizhu.py`；这里只留
+# 两条**归属**断言：字段的缺省不进 dump（旧 PVE / 标准局的 header 因此不动），以及变体
+# 只能是 3 座的斗地主形状（`RuleConfig` 的 `player_count` 与 `PveConfig` 的身份表对位）。
+# ---------------------------------------------------------------------------
+
+
+def test_the_variant_field_is_none_by_default_and_stays_out_of_the_dump():
+    """``variant=None`` ⇒ **不进序列化**（旧 PVE 首行没有这个键、标准局 ``pve: null`` 不动）。"""
+    config = _config()
+
+    assert config.pve.variant is None
+    assert "variant" not in config.model_dump(mode="json")["pve"]
+
+
+def test_a_doudizhu_variant_is_a_three_seat_pve_table_only():
+    config = _config(
+        variant="doudizhu", identities=["ally", "ally", "enemy"], principal=0
+    )
+
+    assert config.pve.variant == "doudizhu"
+    assert config.pve.identities == (ALLY, ALLY, ENEMY)
+
+    with pytest.raises(DataLoadError):
+        _config(variant="doudizhu")  # 普通 PvE 的 1 友 + 2 敌不是斗地主的形状
+
+    with pytest.raises(DataLoadError):
+        validate_rule_config(
+            {
+                "mode": "pve",
+                "player_count": 4,
+                "pve": _pve(
+                    variant="doudizhu",
+                    identities=["ally", "ally", "enemy"],
+                    principal=0,
+                ),
+            }
+        )
+
+
+# ---------------------------------------------------------------------------
 # `pve.grants`：开局授予的整张校验矩阵（M7 票 09；票 02 §10.5 / 票 03 §3）
 #
-# 形状 = `{seat, kind: "skill" | "relic", id}`，**位置不变**（票 01 已钉：必须在 header 里，
-# 否则录像重建不出同一局）。矩阵逐条 fail-closed：主角 >4 / 非主角 >6 技能 / >6 遗物 /
-# 未知 id / 重复 / 遗物授给非主角座位。授予越界座位同批拒掉——它会在 `build_initial`
+# 形状 = `{seat, kind: "skill" | "relic" | "global", id}`，**位置不变**（票 01 已钉：必须在
+# header 里，否则录像重建不出同一局）。矩阵逐条 fail-closed：主角 >4 / 非主角 >6 技能 /
+# >6 遗物 / 未知 id / 重复 / 遗物授给非主角座位。授予越界座位同批拒掉——它会在 `build_initial`
 # 里变成越界写。技能上限按**座位角色**分岔（票 03 D7）：主角 4（出战槽）、AI 队友 /
 # 敌人 6（4 条初始 + 最多 2 条随机）。
+# doudizhu 票 06 起多出**第三档** `global`（模式规则技能，落 `Player.global_skills`）：
+# 只查座位在表内 / id ∈ CATALOG / 同座同 id 只一次，**不占技能预算**，两条座位门也不作用于它。
 # ---------------------------------------------------------------------------
 
 WUSHENG = "hero.guanyu.wusheng"
@@ -449,8 +493,8 @@ def test_more_than_six_relic_grants_on_one_seat_are_rejected():
 
 
 def test_a_grant_id_that_is_not_in_the_catalog_is_rejected():
-    """``id`` 必须在 ``CATALOG`` 里（fail-closed）：两档来源都拒，不只在技能位上判。"""
-    for kind in ("skill", "relic"):
+    """``id`` 必须在 ``CATALOG`` 里（fail-closed）：三档来源都拒，不只在技能位上判。"""
+    for kind in ("skill", "relic", "global"):
         with pytest.raises(DataLoadError) as caught:
             _grants(_grant(0, kind, "hero.nobody.nothing"))
         assert "hero.nobody.nothing" in str(caught.value), "报错要点名那个不存在的 id"
@@ -516,10 +560,13 @@ def test_an_npc_skill_granted_to_an_ally_seat_is_rejected():
 
 
 def test_the_npc_seat_rule_is_about_the_carrier_not_the_kind():
-    """``kind`` 不改变座位角色门：把 NPC id 塞进**遗物位**补主角同样是拒。
+    """``kind`` 在成长面两档（``skill`` / ``relic``）之间不改变座位角色门：把 NPC id 塞进
+    **遗物位**补主角同样是拒。
 
     （座位 0 是主角，故"遗物只授主角"那一条会放行；拒它的是本票的 NPC 座位角色门。）
-    四条 NPC id 一条不落：门按**载体**判，不按某一条 id 判。
+    四条 NPC id 一条不落：门按**载体**判，不按某一条 id 判。doudizhu 票 06 起的第三档
+    ``global`` 是**模式规则面**（写 ``Player.global_skills``）、不落成长面 ⇒ 不受这条门，
+    见下面 ``test_the_relic_and_npc_seat_gates_do_not_apply_to_a_global_grant``。
     """
     for npc_id in NPC_IDS:
         with pytest.raises(DataLoadError) as caught:
@@ -532,6 +579,110 @@ def test_npc_skills_on_enemy_seats_do_not_trip_the_growth_limits():
     config = _config(grants=tuple(_grant(2, "skill", npc_id) for npc_id in NPC_IDS))
 
     assert [grant.id for grant in config.pve.grants] == list(NPC_IDS)
+
+
+# ---------------------------------------------------------------------------
+# `kind="global"`：**模式规则技能**的授予（doudizhu 票 06；spec §2.5 / Q16）
+#
+# 它落 ``Player.global_skills``（来源 ``GLOBAL``），不是成长面的技能 / 遗物：
+# 校验矩阵只查 ① 座位在表内 ② id ∈ CATALOG ③ 同座同 id 只一次；**不占技能预算**
+# （主角 4 / 非主角 6 只数 ``"skill"``）；遗物 / NPC 两条座位门也**不作用**于它
+# （全局规则技能不落成长面，那两条门管的是成长 / 模板面）。
+# ---------------------------------------------------------------------------
+
+
+def test_a_global_grant_is_accepted_and_lands_in_the_dump():
+    """``kind="global"`` 是第三档授予值：座位 / id 合法即收，原样进 header（dump 往返相等）。"""
+    config = _config(
+        grants=(
+            _grant(0, "skill", WUSHENG),
+            _grant(1, "global", LONGDAN),
+            _grant(2, "global", MASHU),
+        )
+    )
+
+    assert [grant.kind for grant in config.pve.grants] == ["skill", "global", "global"]
+    assert RuleConfig.model_validate(config.model_dump(mode="json")) == config, (
+        "第三档授予必须 dump 往返逐字段相等，否则 header 自证不成立"
+    )
+
+
+def test_global_grants_do_not_count_against_the_skill_budget():
+    """技能预算只数 ``"skill"``：主角 4 条技能 + 1 条全局 = 5 条授予仍合法。
+
+    第 5 条**技能**照旧拒（预算没被放宽——放宽的只是"全局不占它"这一格）。
+    """
+    four = (WUSHENG, LONGDAN, MASHU, JIANXIONG)
+
+    accepted = _config(
+        grants=(
+            *(_grant(0, "skill", grant_id) for grant_id in four),
+            _grant(0, "global", JIJIU),
+        )
+    )
+    assert len(accepted.pve.grants) == 5, "4 条技能 + 1 条全局"
+
+    with pytest.raises(DataLoadError) as caught:
+        _grants(
+            *(_grant(0, "skill", grant_id) for grant_id in four),
+            _grant(0, "global", JIJIU),
+            _grant(0, "skill", GUOSE),
+        )
+    assert "主角 4" in str(caught.value), "第 5 条技能照旧撞主角的 4 条预算"
+
+    six = (WUSHENG, LONGDAN, MASHU, JIANXIONG, JIJIU, GUOSE)
+    non_principal = _config(
+        grants=(
+            *(_grant(1, "skill", grant_id) for grant_id in six),
+            _grant(1, "global", QIXI),
+        )
+    )
+    assert len(non_principal.pve.grants) == 7, "非主角 6 条技能 + 1 条全局"
+
+
+def test_a_global_grant_repeating_a_seat_id_is_rejected():
+    """同一座位的同一 id 只许出现一次：跨 ``kind`` 也算重复（全局不能是同一效果的第二份）。"""
+    with pytest.raises(DataLoadError) as caught:
+        _grants(_grant(0, "skill", WUSHENG), _grant(0, "global", WUSHENG))
+    assert WUSHENG in str(caught.value)
+
+    with pytest.raises(DataLoadError):
+        _grants(_grant(0, "global", LONGDAN), _grant(0, "global", LONGDAN))
+
+    # 反例的另一半：跨座位同 id 合法（两名座位各拿一份模式规则技能）。
+    per_seat = _config(
+        grants=(_grant(1, "global", LONGDAN), _grant(2, "global", LONGDAN))
+    )
+    assert len(per_seat.pve.grants) == 2
+
+
+def test_a_global_grant_checks_the_seat_and_the_catalog():
+    """global 也要过"座位在表内"与"id ∈ CATALOG"这两条（不因为它是全局就跳过）。"""
+    with pytest.raises(DataLoadError) as caught:
+        _grants(_grant(3, "global", WUSHENG))
+    assert "seat" in str(caught.value)
+
+    with pytest.raises(DataLoadError) as caught:
+        _grants(_grant(0, "global", "hero.nobody.nothing"))
+    assert "hero.nobody.nothing" in str(caught.value), "报错要点名那个不存在的 id"
+
+
+def test_the_relic_and_npc_seat_gates_do_not_apply_to_a_global_grant():
+    """两条**座位门**（遗物只授主角 / NPC 只授敌方）管的是成长面；``kind="global"`` 不落那一面。
+
+    - 遗物门按 ``kind == "relic"`` 判 ⇒ 全局授给非主角座位（座位 1 / 2）照收；
+    - NPC 门虽然是按**载体**判的（M7 票 27），它守的是"敌人模板技能别送进玩家成长面"——
+      一条 ``kind="global"`` 的授予写的是 ``Player.global_skills``（模式规则来源），不是
+      技能 / 遗物槽，故这条门也不作用于它（doudizhu 票 06 的票面口径）。
+    """
+    assert _config(grants=(_grant(1, "global", WUSHENG),)).pve.grants[0].seat == 1, (
+        "非主角座位（座位 1 是 ENEMY）照收全局授予"
+    )
+
+    accepted = _config(grants=(_grant(0, "global", NPC_FURY),))
+    assert [grant.id for grant in accepted.pve.grants] == [NPC_FURY], (
+        "NPC id 走 global 档不受「只授敌方」门约束（座位 0 是 ALLY）"
+    )
 
 
 # ---------------------------------------------------------------------------

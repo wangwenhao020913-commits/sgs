@@ -10,13 +10,28 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import pytest
 
-from sgs.data import Identity, Mode, RuleConfig, load_content_pack
+from sgs.data import (
+    Identity,
+    Mode,
+    PveConfig,
+    PveVictory,
+    PveVictoryKind,
+    RuleConfig,
+    load_content_pack,
+)
 from sgs.engine import Cancelled, Engine
-from sgs.engine.steps import WINDOW_CANCELLED_KEY, death_before_start, death_time_window_open
+from sgs.engine.steps import (
+    DEATH_STEPS,
+    WINDOW_CANCELLED_KEY,
+    death_before_start,
+    death_time_window_open,
+)
 from sgs.resolution import Frame
-from sgs.skills import RUNNING_SKILL_KEY
+from sgs.skills import CATALOG, RUNNING_SKILL_KEY
 from sgs.state import (
     EndPhase,
     FrameKind,
@@ -29,7 +44,14 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from support import PassPlayer, SeatSpec, build_state, cards_of_type, run_queries
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    declare_death,
+    run_queries,
+)
 
 PACK = load_content_pack(deck_profile="basic_53")
 """M1 回归网显式选中 53 张档（票 16 §9）；身份奖惩的 108 档用例在 ``test_victory.py``。"""
@@ -642,12 +664,13 @@ def test_a_dead_seat_in_the_nullify_ring_is_skipped_and_the_window_continues() -
 
 
 class _DeathHost:
-    """最小 ``FrameHost`` 替身：``death_before_start`` 只经这四个成员摸到引擎。"""
+    """最小 ``FrameHost`` 替身：``death_before_start`` 只经这五个成员摸到引擎。"""
 
     def __init__(self, state, *, turn_end_emitted: bool = True) -> None:
         self.state = state
         self._turn_end_emitted = turn_end_emitted
         self.timings: list[Timing] = []
+        self.realm_deaths: list[int] = []
 
     def emit_frame_timing(self, frame, timing, **kwargs):
         self.timings.append(timing)
@@ -657,6 +680,10 @@ class _DeathHost:
 
     def turn_end_emitted(self) -> bool:
         return self._turn_end_emitted
+
+    def exit_realms_on_death(self, frame, target: int) -> None:
+        """mo-realm 票 02：``death_before_start`` 在派发之后调它（这里只记下被叫过）。"""
+        self.realm_deaths.append(int(target))
 
 
 def _death_frame(seat: int, *, source: int | None) -> Frame:
@@ -702,4 +729,132 @@ def test_a_sourceless_death_leaves_no_killer_in_every_mode():
         frame = _death_frame(1, source=source)
         assert death_before_start(host, frame) is None
         assert "killer" not in frame.data, f"source={source}（无来源 / 自杀）不定格"
+
+
+# ---------------------------------------------------------------------------
+# doudizhu 票 05：农民阵亡奖励的**归属**（引擎派发的模式规则，不是技能）
+#
+# 奖励住在 ``apply_death_rewards``（``death_settle_cards`` 的非 dispatch 步，与身份奖惩同段）
+# ⇒ 不压 SKILL 帧、询问不归属任何技能、``DEATH_STEPS`` 不动；普通 PVE（``variant=None``）
+# 走同一个死亡段表也完全不产生这条询问。spec §1.4 / §2.4 / Q14 / 验收 A7。
+# ---------------------------------------------------------------------------
+
+
+def _pve_three_seat_engine(*, variant: Literal["doudizhu"] | None) -> Engine:
+    """三座 PVE 局面：2 友（农民）+ 1 敌（地主），座位 1 是 1 体力（待阵亡的那名农民）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hp=4, identity=Identity.ALLY),
+            SeatSpec(hp=1, identity=Identity.ALLY),
+            SeatSpec(hp=4, identity=Identity.ENEMY),
+        ],
+        deck=DECK,
+        turn_seat=0,
+        rule_config=RuleConfig(
+            player_count=3,
+            mode=Mode.PVE,
+            pve=PveConfig(
+                variant=variant,
+                identities=(Identity.ALLY, Identity.ALLY, Identity.ENEMY),
+                principal=0,
+                victory=PveVictory(kind=PveVictoryKind.ROUT),
+            ),
+        ),
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def _select_option_queries(engine) -> list:
+    return [
+        record
+        for record in _of(engine.records, "query")
+        if record.query.kind == QueryKind.SELECT_OPTION
+    ]
+
+
+def test_the_doudizhu_peasant_reward_is_engine_dispatched_inside_death_settlement():
+    """归属：农民奖励是**模式规则**（引擎派发），不是技能、不进技能清单。"""
+    engine = _pve_three_seat_engine(variant="doudizhu")
+    declare_death(engine, 1)  # 座位 1 = 农民
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(3)],
+        lambda e: any(
+            record.frame_kind is FrameKind.DEATH
+            for record in _frames(e.records, op="pop")
+        ),
+    )
+
+    rewards = _select_option_queries(engine)
+    assert len(rewards) == 1, "农民阵亡 ⇒ 存活农民收到一次询问"
+    reward = rewards[0]
+    query = reward.query
+    assert query.skill_id == "doudizhu:reward"
+    assert query.ask_skill is None, "询问不归属于任何正在跑的技能"
+    assert query.skill_id not in CATALOG, "奖励不是技能：不在技能清单里"
+    assert not [
+        record
+        for record in _frames(engine.records, op="push")
+        if record.frame_kind is FrameKind.SKILL
+    ], "奖励不压 SKILL 帧（不是技能派发）"
+
+    death = next(
+        record
+        for record in _frames(engine.records, op="push")
+        if record.frame_kind is FrameKind.DEATH
+    )
+    timings = [
+        record
+        for record in _of(engine.records, "timing")
+        if record.frame_id == death.frame_id
+    ]
+    on_seq = next(record.seq for record in timings if record.timing is Timing.DEATH_ON)
+    after_seq = next(
+        record.seq for record in timings if record.timing is Timing.DEATH_AFTER
+    )
+    assert death.seq < reward.seq, "承载帧 = 死者的 DEATH 帧"
+    assert on_seq < reward.seq < after_seq, (
+        "询问落在 death_settle_cards 那一段（DEATH_ON 之后、DEATH_AFTER 之前）"
+    )
+
+
+def test_the_death_steps_table_is_untouched_by_the_doudizhu_branch():
+    """``DEATH_STEPS`` 不动（spec §2.4 / Q14）：七步、四个时机，奖励不占新的一步。"""
+    assert [step.run.__name__ for step in DEATH_STEPS] == [
+        "death_before_start",
+        "death_reveal_identity_after",
+        "death_time_window_open",
+        "death_on",
+        "death_settle_cards",
+        "death_after",
+        "death_time_window_close",
+    ]
+    assert [step.timing for step in DEATH_STEPS] == [
+        Timing.DEATH_BEFORE_START,
+        Timing.DEATH_REVEAL_IDENTITY_AFTER,
+        None,
+        Timing.DEATH_ON,
+        None,
+        Timing.DEATH_AFTER,
+        None,
+    ], "没有任何新增的 dispatch 段掺进死亡段表"
+
+
+def test_a_plain_pve_death_produces_no_doudizhu_reward():
+    """普通 PVE（``variant=None``）逐字节不动：友（农民同名身份）阵亡也不发这条询问。"""
+    engine = _pve_three_seat_engine(variant=None)
+    assert engine.state.player(1).identity is Identity.ALLY, "前置：死的确实是 ALLY 座位"
+    declare_death(engine, 1)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in range(3)],
+        lambda e: any(
+            record.frame_kind is FrameKind.DEATH
+            for record in _frames(e.records, op="pop")
+        ),
+    )
+
+    assert _select_option_queries(engine) == [], "variant 闸：普通 PVE 没有农民阵亡奖励"
+    assert not engine.finished, "普通 PVE 的胜负判据不因这条分支改变"
 

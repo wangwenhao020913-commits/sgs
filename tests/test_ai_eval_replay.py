@@ -83,7 +83,7 @@ def _tampered_run(tmp_path: Path) -> Path:
     return runs
 
 
-def _save_full_ai_run(runs_dir: Path, *, seed: int = 4241, players: int = 5) -> str:
+def _save_full_ai_run(runs_dir: Path, *, seed: int = 4243, players: int = 5) -> str:
     """现场录一局全 AI 对局（不依赖 `.scratch/`，也不把大录像塞进仓）。
 
     种子从 4248 换到 4271（bingshi-shi-lusu 票 07）：同座位同时点的候选合成一张面之后，
@@ -94,6 +94,9 @@ def _save_full_ai_run(runs_dir: Path, *, seed: int = 4241, players: int = 5) -> 
     复合应答（`composite is None`）。按同一条纪律重扫 4240–4339
     （探针 `.scratch/pve-pool-2026-12-13/scan_replay_seed.py`：逐种子判"有复合应答 ∧
     两段对照都零分歧"）：**4241 是带内第一颗命中**（4242 / 4247 / 4248 … 也命中）。
+
+    **4241 → 4243**（2026-12-16 全量门禁）：界山包四将 + 魔·关羽进池后 4241 不再出现复合
+    应答；按同一条纪律重扫 4240–4339，**4243 是带内第一颗命中**（4247 / 4248 … 也命中）。
     """
     pack = load_content_pack(deck_profile="standard_108")
     engine = Engine.new_game(

@@ -365,6 +365,14 @@ class PickProvide:
     把"转出来的是哪张牌"丢掉。``lo`` / ``hi`` / ``optional`` / ``key`` / ``actor`` 与
     :class:`PickCards` 同义。``hi=None`` 尚无消费者，本步恒取定数张。
 
+    **同一来源可以转出多种产物**（【武魔】的普通 / 火 / 雷【杀】）时，``lo == hi == 1``
+    的步会多出一层“产物”选择：预发动清单在来源步后追加一个 ``name="product"`` /
+    ``kind="option"`` 的选项步（行键 = 来源牌 id，选项 token = 产物牌名 id），复合动作
+    的 ``choices`` 带它；逐步询问则在源牌选中后再发一次 ``SELECT_OPTION``（同一个
+    token 闭集）。三处读同一份 :func:`_provide_products`，只有单产物来源的旧形状
+    **逐字不变**。多产物步只在它是流水线**最后一步**时生成（后面还有步骤时 `when` 行
+    表达不了这个新增答案）。
+
     ``cache_key``（票 21）与 :class:`PickCards` 的**同名参数**同义：帧内 ``ask_selection``
     的询问名，缺省 = ``key``。它与 ``key`` 分开是因为"这一步叫什么"（效果读答案、前端取
     文案）与"这一次问的答案存哪儿"不是一回事。**票 21 曾用它来躲跨步骤撞车**（同一帧里
@@ -1586,7 +1594,40 @@ def _flow_step_provide(
         return "cancel", ()
     if len(picked) < step.lo:
         return "cancel", ()
-    return "ok", tuple(refs[int(card_id)] for card_id in picked)
+    cards = tuple(refs[int(card_id)] for card_id in picked)
+    products = _provide_products(host.state, actor, step)
+    if _provide_needs_product(step, products):
+        slot_sources = {
+            int(slot.card.card_id): provide_source_id(slot)
+            for slot in slots
+            if slot.card is not None
+        }
+        source = slot_sources.get(int(picked[0]))
+        by_token = products.get(int(source), {}) if source is not None else {}
+        tokens = tuple(str(token) for token in by_token)
+        if len(tokens) > 1:
+            # 同一来源有多个产物（【武魔】的普通 / 火 / 雷【杀】）：面里虽然铺了三个槽，
+            # 现有“提供一张牌”界面只把来源牌画成一个可点项（第一个别名），故在这里
+            # 追一次**产物选择**。选中的 token 与清单产物步 / OPTION_LABELS 同一口径。
+            option_id = _flow_option_id(frame, f"{step.key}:product", 0, multi=False)
+            answer = host.ask_option(
+                frame,
+                actor,
+                timing,
+                skill_id=option_id,
+                options=tokens,
+                optional=False,
+            )
+            if host.suspended(answer):
+                return "stay", ()
+            if host.cancelled(answer) or isinstance(answer, Pass):
+                return "cancel", ()
+            token = str(answer.choice)
+            card = by_token.get(token)
+            if card is None:
+                return "cancel", ()
+            cards = (card,)
+    return "ok", cards
 
 
 def _seat_bounds(
@@ -2192,6 +2233,39 @@ def _provide_options(state: GameState, actor: int, step: PickProvide) -> tuple[i
     return tuple(_provide_refs(state, actor, step))
 
 
+def _provide_products(
+    state: GameState, actor: int, step: PickProvide
+) -> dict[int, dict[str, Any]]:
+    """``PickProvide`` 面按来源分组的**产物表**：来源 id → ``{产物 token: 牌面}``。
+
+    产物 token = 产物牌名 id（``slash`` / ``fire_slash`` / ``thunder_slash`` …），与
+    ``tools/sgs_web/static/options.js:OPTION_LABELS`` 的键同一口径。**实体 B 优先**：
+    同一来源既是实体 B、又能转化出**同名**产物时，该 token 取实体 B（与
+    :func:`_provide_refs` 既有 ``setdefault`` 的口径一致）。
+
+    用途 = 清单的产物步、复合动作的 ``choices`` 解析、运行时的产物追问——三处读同一份。
+    只有单产物的来源不被当成“要选产物”（那份清单与既有逐字节不变）。
+    """
+    slots, _card_ids = provide_face(state, int(actor), step.type_id, step.zones)
+    products: dict[int, dict[str, Any]] = {}
+    for slot in slots:
+        source = provide_source_id(slot)
+        if source is None or slot.card is None:
+            continue
+        bucket = products.setdefault(int(source), {})
+        bucket.setdefault(str(slot.card.type), slot.card)
+    return products
+
+
+def _provide_needs_product(
+    step: PickProvide, products: Mapping[int, Mapping[str, Any]]
+) -> bool:
+    """这一步要不要让玩家选产物（= 某来源有 ≥2 种产物；只有定值单张步支持）。"""
+    return step.lo == 1 and step.hi == 1 and any(
+        len(items) > 1 for items in products.values()
+    )
+
+
 def _hidden_face(step: PickCards, seats: Sequence[int], owner: int) -> bool:
     """这一步的牌面是否**不应对发动者展示**（他人手牌 / 明示盲挑）。
 
@@ -2776,6 +2850,8 @@ def manifest(
             domains.append((step, tuple(dict.fromkeys(option_values))))
 
         elif isinstance(step, PickProvide):
+            product_rows: dict[tuple[str, ...], tuple[str, ...]] = {}
+            needs_product = False
             for combo, live in zip(combos, live_flags, strict=True):
                 when = active_when_texts(combo) if combo else ()
                 if not live:
@@ -2789,6 +2865,23 @@ def manifest(
                     return ()
                 rows.append((when, tuple(str(card_id) for card_id in options), (), None))
                 values.extend(options)
+                products = _provide_products(state, actor, step)
+                if _provide_needs_product(step, products):
+                    # 产物步只在**最后一步**生成：后面还有流水线步骤时，那些步骤的
+                    # ``when`` 行键表达不了这个新增的产物答案（当前两个消费者都是
+                    # 单步预发动，`step is flow.steps[-1]` 成立）。
+                    if order != len(flow.steps) - 1 or conditional:
+                        return ()
+                    needs_product = True
+                    for source in options:
+                        tokens = tuple(
+                            str(token) for token in products.get(int(source), {})
+                        )
+                        key = (*when, str(source))
+                        previous = product_rows.get(key)
+                        if previous is not None and previous != tokens:
+                            return ()
+                        product_rows[key] = tokens
             if multi_prior and not conditional:
                 if (
                     not rows
@@ -2818,6 +2911,25 @@ def manifest(
                 )
             )
             domains.append((step, tuple(dict.fromkeys(values))))
+            if needs_product:
+                # “提供一张 B”也要能问**哪一种产物**（【武魔】的普通 / 火 / 雷【杀】）。
+                # 行键 = 之前的答案 + 选中的来源牌 id；选项 token 与
+                # ``OPTION_LABELS`` 同一口径；`order` 回指 PickProvide 那一步（预览按它
+                # 找流水线步骤，本步只在最后一步生成，后面没有步骤会错位）。
+                steps.append(
+                    Step(
+                        name="product",
+                        kind="option",
+                        min=1,
+                        max=1,
+                        pool=tuple(
+                            StepPool(when=key, options=options)
+                            for key, options in product_rows.items()
+                        ),
+                        order=order,
+                        wording="选择视为哪一种牌",
+                    )
+                )
 
     return tuple(steps)
 
@@ -2956,6 +3068,32 @@ def _preview_answer(
     raise ValueError(f"步骤 {step.key} 不能出现在预发动清单里")  # Arrange / 观看步
 
 
+def _is_provide_product_step(flow_step: FlowStep, manifest_step: Step) -> bool:
+    """清单里的这一步是不是 ``PickProvide`` 追加的**产物选择**步。
+
+    产物步与产物清单（``conversion_preactivations`` 的 ``name="product"``）同形，但这里
+    它挂在 ``PickProvide`` 那一步之后：``Step.order`` 仍指回 PickProvide（映射回流水线
+    找得到 `_provide_products`），由 ``kind=="option"`` + 名字区分。
+    """
+    return (
+        isinstance(flow_step, PickProvide)
+        and manifest_step.name == "product"
+        and manifest_step.kind == "option"
+    )
+
+
+def _provide_answer_source(answer: object) -> int | None:
+    """从 PickProvide 的答案（``tuple[CardRef, ...]``）取来源实体牌 id。"""
+    if not isinstance(answer, tuple) or not answer:
+        return None
+    card = answer[0]
+    sources = tuple(getattr(card, "virtual_sources", ()) or ())
+    if sources:
+        return int(sources[0])
+    card_id = getattr(card, "card_id", None)
+    return None if card_id is None else int(card_id)
+
+
 def _manifest_flow_step(flow: SkillFlow, manifest_step: Step) -> FlowStep:
     """清单的这一步在流水线里是谁（``Step.order`` + 步名回指）。
 
@@ -3037,6 +3175,7 @@ def preview_step(
     cursor_pending = False
     for index, manifest_step in enumerate(steps):
         step = _manifest_flow_step(flow, manifest_step)
+        provide_product = _is_provide_product_step(step, manifest_step)
         if not active(step):
             # 别的分支的子步：这一步此刻不存在 —— 跳过它（光标越过）。
             if index < len(given):
@@ -3057,6 +3196,25 @@ def preview_step(
                 "（答案必须是清单步名的前缀、且按顺序）"
             )
         prior = dict(recorded)
+        if provide_product:
+            source = _provide_answer_source(prior.get(step.key))
+            framed = _with_answers(base, prior)
+            actor = _flow_actor(step, state, framed, owner, prior)
+            products = _provide_products(state, actor, step)
+            allowed = tuple(products.get(source, {})) if source is not None else ()
+            if len(raw) > 1:
+                raise ValueError(f"产物步只接受一个值，收到 {len(raw)} 个")
+            answer = str(raw[0]) if raw else ""
+            satisfied = answer in allowed
+            recorded[manifest_step.name] = answer
+            consumed += 1
+            satisfied_prefix = satisfied_prefix and satisfied
+            if not satisfied:
+                cursor = index
+                cursor_prior = prior
+                cursor_satisfied = False
+                break
+            continue
         answer, satisfied, explicit = _preview_answer(
             step, state, _with_answers(base, prior), owner, raw, prior
         )
@@ -3154,6 +3312,15 @@ def preview_step(
                     if card_id not in picked
                     and not _cards_admitted(step, state, (*picked, card_id))
                 )
+        elif isinstance(step, PickProvide) and _is_provide_product_step(
+            step, manifest_step
+        ):
+            actor = _flow_actor(step, state, framed, owner, cursor_prior)
+            source = _provide_answer_source(cursor_prior.get(step.key))
+            products = _provide_products(state, actor, step)
+            options = (
+                tuple(products.get(source, {})) if source is not None else ()
+            )
         elif isinstance(step, PickProvide):
             actor = _flow_actor(step, state, framed, owner, cursor_prior)
             options = tuple(
@@ -3444,11 +3611,32 @@ def _assign_walk(
             chunk = tuple(int(card_id) for card_id in picks[pick_index : pick_index + take])
             pick_index += take
             refs = _provide_refs(state, actor, step)
+            products = _provide_products(state, actor, step)
+            needs_product = step is flow.steps[-1] and _provide_needs_product(
+                step, products
+            )
             if check:
                 for card_id in chunk:
                     if card_id not in refs:
                         return answers, f"步骤 {step.key} 的牌 {card_id} 不在可选范围内"
-            answers[step.key] = tuple(refs[card_id] for card_id in chunk)
+            if needs_product:
+                if len(chunk) != 1:
+                    return answers, f"步骤 {step.key} 需要恰好一张来源牌来选产物"
+                if choice_index >= len(choices):
+                    return answers, f"步骤 {step.key} 需要选择一个产物"
+                token = str(choices[choice_index])
+                choice_index += 1
+                by_token = products.get(int(chunk[0]), {})
+                if check and token not in by_token:
+                    return answers, (
+                        f"步骤 {step.key} 的产物 {token!r} 不在该来源的产物里"
+                    )
+                card = by_token.get(token)
+                if card is None:
+                    return answers, f"步骤 {step.key} 的产物 {token!r} 不可用"
+                answers[step.key] = (card,)
+            else:
+                answers[step.key] = tuple(refs[card_id] for card_id in chunk)
 
     if pick_index != len(picks):
         return answers, "复合动作里有多余的 picks（本技能的预发动清单没有用到）"

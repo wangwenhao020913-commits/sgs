@@ -8,8 +8,9 @@
 本文件钉三件事：
 
 1. **数据面 / 声明面**：独立移动版表（版本 `yijiang-2011-mobile`、显示名「徐盛移动版」）、
-   放置三项声明（公开 / 回合末归还 / 无附加效果）、归还段是标记载体的效果定义且
-   `dispatch_tier = HERO`（票 91 的加法：与目标自己的回合末技能同面选先后）。
+   放置三项声明（公开 / 回合末归还 / 无附加效果）、归还段是标记载体的效果定义、**激活档 =
+   标记载体的默认武将档**（mo-realm 票 01 合档；票 91 那行显式 `dispatch_tier = HERO` 已清掉）
+   ——与目标自己的回合末技能同面选先后。
 2. **放置**：使用【杀】指定目标后 → 询问 → 选 1..X 张（X = **该目标**的体力值）→ 进**目标**的
    武将牌上（区键带目标座位）+ 一枚「破军」标记；判定区不铺进选牌面。
 3. **归还**：当前回合结束时整批还回目标手里，标记被移去；`turn_after_end` 的整批兜底不会
@@ -228,8 +229,13 @@ def test_pojun_declares_placement_and_a_hero_tier_return_segment() -> None:
 
     back = CATALOG[f"{XUSHENG_POJUN}_return"]
     assert back.carrier.value == "MARKER", "归还段是**标记自身效果**（失效不影响）"
-    assert back.dispatch_tier is not None, "票 91：声明成武将档才与目标自己的回合末技能同面"
-    assert int(back.dispatch_tier) == 0, "HERO 档"
+    assert int(back.activation_tier) == 0, (
+        "标记载体的**激活档**缺省就是武将档（mo-realm 票 01 合档）⇒ 与目标自己的回合末技能同面"
+    )
+    assert back.dispatch_tier is None, (
+        "不再显式写 dispatch_tier（票 91 那行合档后空转、2026-12-15 清掉；"
+        "覆盖位仍留给'载体与它该排的那一档不是一回事'的场合）"
+    )
     assert [hook.timing for hook in back.hooks] == [Timing.TURN_END]
     assert back.hooks[0].forced is True, "不问「是否发动」：到点就还"
 
@@ -414,7 +420,10 @@ def test_jie_pojun_declares_the_second_clause_on_the_same_skill() -> None:
         "DAMAGE_DEAL_AMOUNT"
     ], "② = 造成伤害时 +1（来源侧数值；与界【烈弓】② / 古锭刀同一挂点）"
     back = CATALOG[f"{JIE_POJUN}_return"]
-    assert back.carrier.value == "MARKER" and int(back.dispatch_tier) == 0
+    assert back.carrier.value == "MARKER" and int(back.activation_tier) == 0, (
+        "归还段的激活档 = 标记载体的默认武将档（不靠 dispatch_tier）"
+    )
+    assert back.dispatch_tier is None
     assert back.modifiers == (), "归还段不带 ② 的修饰器"
 
 

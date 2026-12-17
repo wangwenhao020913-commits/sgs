@@ -6,10 +6,14 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
+from sgs.data import RuleConfig, load_content_pack
 from sgs.engine import (
     EVENT_SCHEMA_VERSION,
     CardMoveRecord,
+    Engine,
     FrameRecord,
     GameEndRecord,
     Header,
@@ -22,7 +26,16 @@ from sgs.engine import (
 from sgs.state import FrameKind, MoveReason, Zone, ZoneRef
 from sgs.timing import Timing
 
-from support import play_standard
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    play_standard,
+    ran_timing,
+    run_queries,
+)
 
 
 def test_header_is_the_first_line_and_carries_the_envelope():
@@ -261,4 +274,96 @@ def test_a_v2_header_reads_back_with_the_derived_mode_and_no_pve_section(tmp_pat
     assert header.rule_config.pve is None, "v2 没有 PvE 那一节"
     assert dump_journal([header]) != v2_text.split("\n", 1)[0] + "\n", (
         "读回后按当前形状 dump 会补出新键——旧档升形只发生在内存里，从不写回文件"
+    )
+
+
+# ---------------------------------------------------------------------------
+# PHASE_JUDGE 的帧外派发（doudizhu 票 07）：惰性帧、无钩子 ⇒ 记录流与今天同形
+#
+# 判定阶段入口原先只 `emit_timing(PHASE_JUDGE)`；票 07 把它改成走 `_dispatch_phase_body`
+# （首个载体 = 地主【飞扬】）。这条改动必须对既有对局**零副作用**：没有注册在
+# `PHASE_JUDGE` 上的实例时，落下的记录与改动前完全一样（不建帧、不发询问、不插记录）。
+# 整卷 66 条基准的逐字节不变另由 `tests/test_replays.py` 覆盖。
+# ---------------------------------------------------------------------------
+
+PHASE_JUDGE_PACK = load_content_pack(deck_profile="standard_108")
+
+
+def _judge_phase_engine() -> Engine:
+    """两座无身份局：座位 1 先手、判定区有一张【乐不思蜀】（手上两张牌让条件可有可无）。
+
+    无任何技能（没有 PVE grants / 武将）⇒ ``timing_hooks_present(PHASE_JUDGE)`` 为假。
+    """
+    hand = tuple(cards_of_type(PHASE_JUDGE_PACK, "dodge")[:2])
+    judge = cards_of_type(PHASE_JUDGE_PACK, "indulgence")[0]
+    state = build_state(
+        pack=PHASE_JUDGE_PACK,
+        seats=[SeatSpec(), SeatSpec(hand=hand, judge=(judge,))],
+        deck=deck_excluding(PHASE_JUDGE_PACK, *hand, judge),
+        turn_seat=1,
+        rule_config=RuleConfig(player_count=2, first_seat=1),
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def _without_seq(line: str) -> str:
+    """把记录行里的 ``"seq":N,`` 字段去掉（构造局面与冻结基准的 seq 布局不同）。"""
+    return re.sub(r'"seq":\d+,', "", line)
+
+
+def test_the_phase_judge_dispatch_adds_no_record_without_hooks():
+    """无 `PHASE_JUDGE` 钩子 ⇒ 派发是惰性的：只落那条时机记录，紧接判定牌的 ``LOSE`` 移动。"""
+    engine = _judge_phase_engine()
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+
+    timings = [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.PHASE_JUDGE
+    ]
+    assert len(timings) == 1, "判定阶段只发一条 PHASE_JUDGE 记录（自循环重入不重发）"
+    record = timings[0]
+    assert record.actor == 1, "actor 仍是当前回合角色"
+
+    following = engine.records[engine.records.index(record) + 1]
+    assert following.kind == "delta" and following.delta_type == "card_move"
+    assert following.from_zone == ZoneRef(Zone.JUDGE, 1)
+    assert following.reason is MoveReason.LOSE, (
+        "时机记录的下一条就是判定牌进处理区——派发没插任何记录"
+    )
+    assert not [
+        other
+        for other in engine.records
+        if other.kind == "query" and other.seq < following.seq
+    ], "无钩子 ⇒ 判定结算之前一条询问都不发（判定牌自己的无懈窗口仍在它之后）"
+
+
+def test_the_no_hook_phase_judge_record_matches_the_frozen_golden_bytes():
+    """字段形状与冻结基准 12 的 ``PHASE_JUDGE`` 行逐字节相同（只剥掉 `seq`）。"""
+    fixture = (
+        Path(__file__).resolve().parent / "replays" / "12-indulgence-skips-play.jsonl"
+    )
+    frozen = next(
+        line
+        for line in fixture.read_text(encoding="utf-8").splitlines()
+        if '"timing":"PHASE_JUDGE"' in line
+    )
+    engine = _judge_phase_engine()
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda e: ran_timing(e, Timing.PHASE_DRAW_START),
+    )
+    record = next(
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.PHASE_JUDGE
+    )
+
+    assert _without_seq(record_json(record)) == _without_seq(frozen), (
+        "无钩子 ⇒ PHASE_JUDGE 记录逐字段与冻结基准一致（seq 之外逐字节相同）"
     )

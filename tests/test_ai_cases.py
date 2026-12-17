@@ -50,8 +50,6 @@ from sgs.state import (
     SelectOption,
     SelectOptions,
     SkillActivationQuery,
-    SkillSuppressionPredicate,
-    SkillSuppressionScope,
     UseCard,
     WindowCause,
     Zone,
@@ -2713,16 +2711,25 @@ def test_the_equipment_setup_fixtures_reach_real_play_phase_windows():
             assert action in query.legal_actions, "AI 应答必须落在真实候选面上"
 
 
-def _assert_equips_then_strikes(*, session, equipment: int, why: str) -> None:
+def _assert_equips_then_strikes(
+    *, session, equipment: int, why: str, target: int | None = None
+) -> None:
     """两步链的共用断言：先使用 ``equipment``，**再**把【杀】落到同一个目标（真提交两次）。
 
     只断**顺序与落点**（§4：不比集合、不先归一化）；"分是多少"归各自的 docstring，
     这里只回答"这一手先装、下一手补刀同一座位"。``why`` 是首步失败的**判据说明**，
     两次失败各有各的因果，不让共用模板把它们说成一句话。
+
+    ``target`` 缺省 = 唯一合法目标（无身份 / 无身份 2 人局）；公开身份局里友方也在
+    【杀】的候选面上，调用方显式点名座位 1（那个 2 体力 0 手的公开敌人）。
     """
     for seed in TIE_SEEDS:
         engine, query = session()
-        (target,) = _slash_targets(query)
+        targets = _slash_targets(query)
+        if target is None:
+            (target,) = targets
+        else:
+            assert target in targets, f"夹具失效：【杀】打不到指定的目标座位 {target}"
         player = HeuristicPlayer(ai_stream(seed, query.actor))
 
         first = player.respond(query)
@@ -2824,6 +2831,49 @@ def test_d4_does_not_swap_to_a_shorter_weapon_for_a_target_it_would_lose():
         assert isinstance(action, UseCard) and is_slash(behavior_for(action.card)), (
             f"应当先出够得着的【杀】，实得 {action!r}"
         )
+
+
+def test_d4_public_identity_three_alive_equips_the_scimitar_before_the_lethal_slash():
+    """票 13（点 1 的形状）：公开身份 / 3 人存活（桶 ``a1p0``）——先装【古锭刀】再补刀。
+
+    ``ai-qeval`` 考试点 ``15870054787486221840:613:1`` 就是这个形状：目标 2 体力 0 手，
+    【杀】多出 ``敌我关系 5.0``；B 权重把 5.0 放大后压过了手写 +0.1 的 margin。判据仍然是
+    那一条：先装，才能斩掉。
+    """
+    _assert_equips_then_strikes(
+        session=lambda: d4_session(public_identity=True, alive=3),
+        equipment=SCIMITAR_160,
+        why="公开身份 / 3 人存活：装上【古锭刀】这一刀才斩杀",
+        target=1,
+    )
+
+
+def test_d4_public_identity_two_alive_equips_the_scimitar_before_the_lethal_slash():
+    """票 13（点 2 的形状）：公开身份 / 2 人存活（桶 ``a0p0``）——先装【古锭刀】再补刀。
+
+    ``ai-qeval`` 考试点 ``16671711209839824509:1051:0`` 就是这个形状（第三座已阵亡）；
+    它与无身份 2 人局共用 ``a0p0`` 桶，但【杀】多出的 ``敌我关系 5.0`` 不在旧约束向量里。
+    """
+    _assert_equips_then_strikes(
+        session=lambda: d4_session(public_identity=True, alive=2),
+        equipment=SCIMITAR_160,
+        why="公开身份 / 2 人存活：装上【古锭刀】这一刀才斩杀",
+        target=1,
+    )
+
+
+def test_d4_public_identity_five_alive_equips_the_scimitar_before_the_lethal_slash():
+    """同形状回归（桶 ``a2p0``）：公开身份 / 5 人存活同样先装【古锭刀】。
+
+    桶 ``a2``（存活 ≥5）是第三个公开身份桶；约束表里 D4 按三个存活桶各一条，这条钉住
+    最高存活桶不会在重拟合后翻回"先杀后装"。
+    """
+    _assert_equips_then_strikes(
+        session=lambda: d4_session(public_identity=True, alive=5),
+        equipment=SCIMITAR_160,
+        why="公开身份 / 5 人存活：装上【古锭刀】这一刀才斩杀",
+        target=1,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -7355,7 +7405,7 @@ def _mo_xiong(engine: Engine, holder: int, count: int = 1, *, owner: int = 0) ->
 
 
 def _mo_realm_engine(*, seats: list[SeatSpec], turn_seat: int = 1) -> Engine:
-    """座位 0 已入鸷烈境（标记 + ALL_LOCKED / UNTIL_OTHER_DEATH 失效记录）。"""
+    """座位 0 已入鸷烈境（引擎唯一入境口；mo-realm 票 02 起不再用标记 / 手落失效）。"""
     engine = Engine.from_state(
         build_state(
             pack=PACK,
@@ -7366,21 +7416,7 @@ def _mo_realm_engine(*, seats: list[SeatSpec], turn_seat: int = 1) -> Engine:
         ),
         seed=7,
     )
-    engine.add_marker(
-        None,
-        0,
-        name="鸷烈境",
-        source_seat=0,
-        source_skill_id=MO_ZHELIE,
-        count=1,
-        effect=MO_ZHELIE,
-    )
-    engine.suppress_skills(
-        0,
-        MO_ZHELIE,
-        scope=SkillSuppressionScope.UNTIL_OTHER_DEATH,
-        predicate=SkillSuppressionPredicate.ALL_LOCKED,
-    )
+    engine.enter_realm(None, 0, MO_ZHELIE)
     return engine
 
 
@@ -7644,3 +7680,62 @@ def test_mo_guanyu_ai_never_passes_in_the_mandatory_window():
         and "wumo:chase" in str(record.query.skill_id)
     ]
     assert chase == [], "没有可提供的【杀】 ⇒ 不问追杀（AI 也就无从付）"
+
+
+HUITUO_SKILL = hero_skill_id("caorui", "huituo")
+
+
+def test_huituo_ai_accepts_the_damage_after_activation() -> None:
+    """C 类：挨打后【恢拓】**无代价**（红 ⇒ 其回复 1 点 / 黑 ⇒ 其摸 X 张）⇒ AI 该发动。
+
+    构造：座位 0 = 曹叡（3 血，**没有被【桃】/【闪】之类的出牌面竞争**）、座位 1 = 造成
+    伤害的那位；判定牌摆一张红色在最上面。判据 = 真询问（``SKILL_ACTIVATION``）由 AI 应答
+    且选出 ``ActivateSkill``（分值来自 `SKILL_VALUES` 的常量档 2.5 > Pass）。
+    """
+    red = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if color_of_suit(card.suit) is Color.RED
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="caorui", hp=3, hp_max=3),
+            SeatSpec(hp=2, hp_max=3),
+        ],
+        deck=(red, *deck_excluding(PACK, red)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": None,
+            "nature": None,
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    ai = HeuristicPlayer(ai_stream(7, 0))
+    run_queries(
+        engine,
+        [ai, PassPlayer()],
+        lambda current: current.pending is not None
+        and current.pending.kind == QueryKind.SKILL_ACTIVATION,
+    )
+    query = engine.pending
+    assert query is not None and query.actor == 0, "这一问发给技能持有者"
+    assert query.skill_id == HUITUO_SKILL
+
+    action = ai.respond(query)
+
+    assert isinstance(action, ActivateSkill) and action.skill_id == HUITUO_SKILL, (
+        f"无代价的【恢拓】应当发动；实得 {action!r}"
+    )

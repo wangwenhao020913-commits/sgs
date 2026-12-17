@@ -296,6 +296,49 @@ def test_slay_boss_loses_when_the_principal_dies():
 
 
 # ---------------------------------------------------------------------------
+# 斗地主变体：`solve_pve_outcome` 转调 `solve_doudizhu_outcome`（doudizhu 票 04 / spec §2.3）
+#
+# 变体的完整胜负矩阵（三支 + winners 含阵亡 + 同批地主先死优先）住 `tests/test_doudizhu.py`；
+# 这里只钉**归属**：`solve_pve_outcome` 在 `variant == "doudizhu"` 时整条判据换成变体自己的
+# 求解器——普通 PvE 的「principal / protected_ally 阵亡 ⇒ 敌方胜」对该变体不生效。
+# ---------------------------------------------------------------------------
+
+
+def _doudizhu(*, identities=("ally", "ally", "enemy"), principal=0):
+    return PveConfig(
+        variant="doudizhu",
+        identities=tuple(Identity(side) for side in identities),
+        principal=principal,
+        victory=PveVictory(kind="rout"),
+    )
+
+
+def test_solve_pve_outcome_hands_a_doudizhu_variant_to_its_own_solver():
+    config = _doudizhu()  # principal = 0（农民）
+
+    assert _pve_solve(config, [1, 2]) is None, "principal 阵亡不判敌方胜（普通 PvE 的败优先不适用）"
+    victory = _pve_solve(config, [1])  # principal 与地主同批阵亡、农民 1 还活着
+
+    assert victory is not None
+    assert (victory.side, victory.winners, victory.reason) == (
+        "ally",
+        (0, 1),
+        "landlord_dead",
+    ), "同批地主阵亡优先 ⇒ 农民胜，不是 principal_dead"
+
+
+def test_a_doudizhu_variant_loses_once_both_peasants_are_down():
+    victory = _pve_solve(_doudizhu(), [2])
+
+    assert victory is not None
+    assert (victory.side, victory.winners, victory.reason) == (
+        "enemy",
+        (2,),
+        "peasants_dead",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 主缝：人为局面 + 受控死亡入口
 # ---------------------------------------------------------------------------
 

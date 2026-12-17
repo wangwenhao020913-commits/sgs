@@ -60,6 +60,7 @@ from sgs.effects import (
     UseContext,
     WINE_COUNT_KEY,
     WINE_DAMAGE_BONUS,
+    activation_allowed,
     apply_armor,
     apply_hp,
     apply_modifiers,
@@ -97,7 +98,7 @@ from sgs.skills import (
     MATCH_ACTOR_KEY,
     conversion_voice_variant,
     MO_CHOULI_VOICE_ID,
-    MO_YOUSIJING_VOICE_ID,
+    MO_YOUSIJING,
     MOVE_EVENT_KEY,
     RUNNING_SKILL_KEY,
     SUSPENDED_SKILL_KEY,
@@ -108,6 +109,7 @@ from sgs.skills import (
     STATE_CHANGE_KEY,
     ACTIVATE_TRIGGER,
     ActivationCandidate,
+    RealmExitReason,
     MoveEvent,
     MoveOperation,
     MoveStep,
@@ -418,6 +420,33 @@ def _option_answer_key(frame: Frame, skill_id: str, actor: int) -> tuple[Any, ..
     return ("option", skill_id, actor, frame.data.get(_DISPATCH_SCOPE))
 
 
+def _activation_answer_fits_face(action: Any, context: SkillActivationContext) -> bool:
+    """帧内缓存的「是否发动」应答在这一张面上**还是合法动作**吗（ai-qeval 票 10）。
+
+    ``ask_skill_activation`` 的帧内答案缓存键不含派发范围（账本「同一帧里的第二次
+    『失去牌后』沿用第一次的『是否发动』答案」= 票 23 用户裁定，保持现状）：同一帧里
+    下一次派发的面可以换一张（马良【自书】⇒【应援】：第一次选中的技能已不在第二次的
+    候选里）。把旧答案原样交回去会让派发环的成员判定 fail-closed（「应答的技能不在
+    本轮候选里」）。故这里按**当前这一问的合法动作面**核一次：仍在经闸门的候选里 /
+    ``Pass`` 仍被允许才沿用，否则由调用方按缓存未命中重问——面没变时（票 23 的
+    【连营】/【烈弓】同面第二次触发）照旧沿用，零行为变化。
+
+    判据与 :func:`~sgs.effects.actions._skill_activation` 的候选生成同源（同一个
+    :func:`activation_allowed`），不另写一份"哪些技能能选"。
+    """
+    if isinstance(action, Pass):
+        return bool(context.optional)
+    if not isinstance(action, ActivateSkill):
+        return False
+    if not context.candidates:
+        return action.skill_id == context.skill_id
+    return any(
+        skill_id == action.skill_id
+        and activation_allowed(skill_id, tier, floor=context.floor, used=context.used)
+        for skill_id, tier in context.candidates
+    )
+
+
 _ANSWER_BACKLOG_LIMIT = 32
 """孤立的**被接受应答**最多留这么多条（票 02 的应答归属）：超过即淘汰最旧的一条。
 
@@ -511,6 +540,34 @@ _LORD_PENALTY_MOVED = "lord_penalty_moved"
 重入**尚未前进的那一组**时，搬牌由 :data:`_OPERATION_CURSOR` 的"这次移动已经搬完"判据挡掉
 （卡组不变、牌已在弃牌堆），故那一组只需把游标推进一格。
 """
+
+_DOUDIZHU_REWARD_DONE = "doudizhu_reward_done"
+"""死亡帧私有槽名：斗地主农民阵亡奖励**已经作答并落地**的座位（doudizhu 票 05 的续跑游标）。
+
+奖励与身份奖惩同住 ``apply_death_rewards``（``death_settle_cards`` 的非 dispatch 步），
+而这一步**会挂起**：选项询问等应答、``draw_for_hand`` 的「获得牌后」钩子、回复的
+``RECOVER`` 子帧都可能让本步返回 ``"stay"`` 后整步重入。游标记"这个座位的奖励已经决定并
+兑现过"，故续跑不会**再问一次**（询问本身也由 :meth:`Engine.ask_option` 的帧内缓存兜住）、
+也不会**再摸一次牌 / 再压一张 ``RECOVER``**（`CODING_STANDARDS.md` §3 / §3.1 的帧私有键
+纪律）。按座位记而不是一个布尔位：3 人下最多 1 名存活农民，但「依次各问一次」的循环形状
+要能泛化到更多农民。
+"""
+
+_DOUDIZHU_REWARD_SKILL_ID = "doudizhu:reward"
+"""农民阵亡奖励的询问名（``SELECT_OPTION`` 的 ``skill_id``；不是技能 id、不进技能目录）。"""
+
+_DOUDIZHU_REWARD_DRAW = "doudizhu:draw"
+_DOUDIZHU_REWARD_RECOVER = "doudizhu:recover"
+"""两个**稳定选项 id**（doudizhu 票 05 / spec §2.4）：文案随询问负载的 ``option_texts`` 走
+（「摸 2 张牌」/「回复 1 点体力」），AI 在 :data:`sgs.agents.heuristic._OPTION_VALUES` 按 id
+登记。满体力时不提供 ``recover`` 档。"""
+
+_DOUDIZHU_REWARD_TEXTS: dict[str, str] = {
+    _DOUDIZHU_REWARD_DRAW: "摸 2 张牌",
+    _DOUDIZHU_REWARD_RECOVER: "回复 1 点体力",
+}
+"""选项 id 的显示文本（随查询负载下发；界面不查任何数据表）。"""
+
 
 _MOVE_ZONE_BATCHES = "move_zone_batches"
 """帧私有槽名：**跨来源区**的一批牌按区分的组 + 游标（2026-12-08 retro 票 03）。
@@ -2858,12 +2915,27 @@ class Engine:
 
     # -- 结算栈 -------------------------------------------------------------
 
-    def push_frame(self, kind: FrameKind, data: dict[str, Any], *, timing: Timing) -> Frame:
+    def push_frame(
+        self,
+        kind: FrameKind,
+        data: dict[str, Any],
+        *,
+        timing: Timing,
+        allow_after_outcome: bool = False,
+    ) -> Frame:
         """压入一个子帧；``return_to`` 命名式记录"从哪回来"（父帧 kind + 时机 id）。
 
         胜负检测点之后**拒绝插入任何新结算**（票 13 §3 / 票 04 §5 的压栈守卫），
         **只放行 DEATH 帧**（票 14 §3）：同批的第二次死亡必须能进入，才谈得上"批次末宣布"。
         M1 无技能，实战天然不发生，守卫仍在，使"检测点之后不再开新结算"是结构事实。
+
+        ``allow_after_outcome``（doudizhu 票 05 / spec §1.4 / Q8）是**唯一一条窄例外**：
+        同批里地主也阵亡时检测点已置终局，但农民阵亡奖励仍要**兑现完**——「回复 1 点体力」
+        压的 ``RECOVER`` 子帧是死亡结算内的规则动作，不是"新开一场结算"。故它只放行
+        **RECOVER 帧**，且必须由调用方显式声明；其余帧、其余调用方照旧被拒（既有负例
+        ``tests/test_death.py::test_push_frame_is_refused_once_the_verdict_is_decided``
+        仍成立）。终局宣布仍在批次收口（:meth:`_close_death_batch`），记录流里这条
+        ``RECOVER`` 因此排在 ``DEATH_AFTER`` 之前、``game_end`` 之前。
 
         压栈同时压一层**起因**（ai-view 票 04）：``SKILL`` 帧自带新起因，其余帧继承当前
         起因。子帧因此与"压它的那条技能效果"同归一人——包括钩子压出、钩子作用域退出之后
@@ -2875,7 +2947,8 @@ class Engine:
         （无死亡奖惩、无归因）；`DAMAGE` 帧的其余字段（渠道 / 属性 / 数值）一字不动。
         """
         if self.pending_outcome is not None and kind is not FrameKind.DEATH:
-            raise RuntimeError("胜负已判定：拒绝插入新结算（票 13 §3 / 票 04 §5）")
+            if not (allow_after_outcome and kind is FrameKind.RECOVER):
+                raise RuntimeError("胜负已判定：拒绝插入新结算（票 13 §3 / 票 04 §5）")
         if kind is FrameKind.DAMAGE:
             source = data.get("source")
             if source is not None and not self.state.player(int(source)).alive:
@@ -3111,11 +3184,27 @@ class Engine:
         杀反贼 ⇒ killer 摸 3 张；主公杀忠臣 ⇒ **主公**弃置自己的手牌 / 装备区 / 判定区
         （一手 `flow_death.txt`「所有牌」，登记 `R:323` 偏差）。
 
+        **斗地主变体分叉**（doudizhu 票 05 / spec §1.4 / §2.4 / Q8 / Q14）：``variant ==
+        "doudizhu"`` 时换一条规则——死者是农民（``ALLY``）⇒ 存活的农民各问一次「摸 2 张牌 /
+        回复 1 点体力 / 放弃」。它**同住这一段**（死亡结算内、``DEATH_ON`` 之后、
+        ``DEATH_AFTER`` 之前）、**是引擎派发的模式规则而不是技能**（不进技能清单、
+        ``DEATH_STEPS`` 不动）。无来源伤害 / 无 killer 照发（触发条件只看"农民阵亡"）；
+        地主（``ENEMY``）阵亡不问；无存活农民不问；**同批里地主也阵亡、终局已定**时仍问
+        （终局宣布在批次收口，见 :meth:`_close_death_batch`）。
+
         **返回值透传"失去牌后"的挂起**（票 33）：主公的弃置是**存活角色**的规则动作，
         走移动入口派发 ``MOVE_AFTER``，钩子提问时本方法返回 ``"stay"``，由调用方
         （``steps.death_settle_cards``）原样透传——吞掉它会让引擎带着待答询问继续搬牌。
+        斗地主农民奖励的询问 / 摸牌 / 回复子帧同样可能挂起，返回值照同一口径透传。
         """
-        if self.state.rule_config.mode is not Mode.IDENTITY:
+        config = self.state.rule_config
+        if (
+            config.mode is Mode.PVE
+            and config.pve is not None
+            and config.pve.variant == "doudizhu"
+        ):
+            return self._doudizhu_peasant_reward(frame)
+        if config.mode is not Mode.IDENTITY:
             return None
         killer = frame.data.get("killer")
         if killer is None or not self.state.player(killer).alive:
@@ -3126,6 +3215,80 @@ class Engine:
             return self._reward_killer_draws(frame, killer)
         if dead_identity is Identity.LOYALIST and self.state.player(killer).identity is Identity.LORD:
             return self._lord_discards_everything(frame, killer)
+        return None
+
+    def _doudizhu_peasant_reward(self, frame: Frame) -> Control:
+        """斗地主变体的农民阵亡奖励（doudizhu 票 05 / spec §1.4 / §2.4 / Q8）。
+
+        - **触发**：死者身份是 ``ALLY``（农民）且配置 ``variant == "doudizhu"``；地主
+          （``ENEMY``）阵亡 ⇒ 零动作。**不读 ``killer``**（无来源伤害 / 自杀也照发）。
+        - **对象 / 顺序**：当前存活的 ``ALLY`` 座位，按**应答者区间**顺序（从当前回合角色起
+          逆时针，:func:`~sgs.state.seating.seats_from`）；3 人斗地主下最多 1 名。
+        - **询问**：每人一次 :meth:`Engine.ask_option`（``optional=True`` ⇒ 候选里多一条
+          ``Pass`` = 「放弃」）。选项 id 用稳定键（:data:`_DOUDIZHU_REWARD_DRAW` /
+          :data:`_DOUDIZHU_REWARD_RECOVER`），文案随查询负载（``option_texts``）；**满体力时
+          不提供「回复 1 点体力」**。
+        - **效果**：摸 2 张走 :meth:`Engine.draw_for_hand`（正常摸牌）；回复压 ``RECOVER``
+          帧（``amount=1``）；放弃 ⇒ 零动作。
+        - **挂起续跑**：本方法与 :func:`~sgs.engine.steps.death_settle_cards` 是同一个可重入的
+          非 dispatch 步，故"已处理过的座位"落在帧私有 :data:`_DOUDIZHU_REWARD_DONE`（写在
+          询问之后、**落地之前**），重入不再摸牌 / 不再压帧；询问本身由
+          :meth:`Engine.ask_option` 的帧内缓存保证只问一次。压帧之后立刻 ``"stay"`` 让出
+          （`CODING_STANDARDS.md` §3.1）。
+
+        返回值三态与 :meth:`_reward_killer_draws` 同形：``"stay"`` = 挂起 / 子帧已排队；
+        ``None`` = 这段跑完。
+        """
+        dead = frame.data["target"]
+        if self.state.player(dead).identity is not Identity.ALLY:
+            return None
+        done = frame.data.setdefault(_DOUDIZHU_REWARD_DONE, [])
+        ring = seats_from(self.state, self.state.turn_seat, len(self.state.players))
+        for seat in ring:
+            if seat in done:
+                continue
+            player = self.state.player(seat)
+            if player.identity is not Identity.ALLY or not player.alive:
+                continue
+            options = [_DOUDIZHU_REWARD_DRAW]
+            if player.hp < player.hp_max:
+                options.append(_DOUDIZHU_REWARD_RECOVER)
+            answer = self.ask_option(
+                frame,
+                seat,
+                Timing.DEATH_ON,
+                skill_id=_DOUDIZHU_REWARD_SKILL_ID,
+                options=tuple(options),
+                optional=True,
+                option_texts={
+                    option: _DOUDIZHU_REWARD_TEXTS[option] for option in options
+                },
+            )
+            if self.suspended(answer):
+                return "stay"
+            done.append(seat)
+            if self.cancelled(answer) or isinstance(answer, Pass):
+                continue
+            if answer.choice == _DOUDIZHU_REWARD_RECOVER:
+                self.push_frame(
+                    FrameKind.RECOVER,
+                    {
+                        "source": None,
+                        "targets": (seat,),
+                        "card": None,
+                        "use_timing": frame.data.get("use_timing"),
+                        "amount": 1,
+                    },
+                    timing=Timing.RECOVER_VALUE,
+                    # 同批地主也阵亡 ⇒ 检测点已置终局；奖励仍要兑现完（spec §1.4 / Q8）。
+                    allow_after_outcome=True,
+                )
+                return "stay"
+            control = self.draw_for_hand(frame, seat, 2)
+            if control == "stay":
+                return "stay"
+            if control is False:
+                return None
         return None
 
     def _lord_discards_everything(self, frame: Frame, lord: int) -> Control:
@@ -5476,6 +5639,9 @@ class Engine:
         **不同座位 / 不同轮 / 同键嵌套的那一趟**都不共用缓存槽（改造前的键是
         ``(skill_id, key)``：同一个 id 授给两个座位时第二问会被第一问的答案短路，同键嵌套
         时内层的询问会读到外层那张面的应答——那两件事都由 pass 游标 / 层号接手）。
+        缓存命中还要求旧应答仍是**当前这张面**的合法动作（:func:`_activation_answer_fits_face`）：
+        同一帧的下一次派发可以换一张面（马良【自书】/【应援】），旧技能不在候选里就按
+        缓存未命中重问，不把旧答案交回派发环。
 
         **应答者默认是技能持有者，但可以由计划指定**（M6 票 14 的 ``plan.actor``）：
         【护驾】②的"其可以令你摸一张牌"里决定者是**使用 / 打出【闪】的那个角色**，收益者
@@ -5551,7 +5717,11 @@ class Engine:
         answers = frame.data.setdefault("ask_answers", {})
         answer_key = ("activate", timing.value, key or str(timing), depth, seat, round)
         if answer_key in answers:
-            return answers[answer_key]
+            cached = answers[answer_key]
+            if _activation_answer_fits_face(cached, context):
+                return cached
+            # 同一帧上一次派发留下的旧答案（面已变、旧技能不再是本面合法动作）：作废重问。
+            answers.pop(answer_key, None)
         def build(seq: int) -> Any:
             # 帧私有：这一问的序号 —— 已接受的 ``ActivateSkill`` 记录据此找回发动号
             # （skills-voice 票 01）。帧私有 ⇒ 不进记录流，既有录像字节不变。
@@ -6807,7 +6977,9 @@ class Engine:
             seat=int(seat),
             skill_id=MO_CHOULI_VOICE_ID,
             ink=False,
-            variant="境内" if player.in_realm else None,
+            # 「境内」= **当前魔境是幽思境**（mo-realm 票 02：读引擎魔境槽，不再是 `in_realm`
+            # 布尔）。魔境 id 从技能侧取（引擎不写 `hero.` 字面量）。
+            variant="境内" if player.realm_id == MO_YOUSIJING else None,
         )
 
     def note_use_completed(self, frame: Frame) -> None:
@@ -8430,12 +8602,13 @@ class Engine:
         if player.flipped == flipped:
             return False
         player.flipped = flipped
-        if player.in_realm:
-            # 「幽思境」随**拥有者的下一次实际翻面**退出（mo-caozhi 票 01 / FW05；用户裁定的
-            # 「退出规则」）：翻回正面、跳过回合前的自动翻回同样算——判据就是"状态真的变了"
-            # （幂等写在前一行已经早退）。必须是**先退出、后派发**：STATE_FLIPPED 的钩子
-            # （【维清】①的摸牌）会让人当场入境，那一次入境不能被这一次翻面清掉。
-            player.in_realm = False
+        if player.realm_id is not None and self._realm_exits_on_flip(player.realm_id):
+            # 魔境随**拥有者的下一次实际翻面**退出（mo-realm 票 02：今天只有幽思境声明
+            # `exits_on_owner_flip`，Q1 / spec §2.1）：翻回正面、跳过回合前的自动翻回同样算
+            # ——判据就是"状态真的变了"（幂等写在前一行已经早退）。必须是**先退出、后派发**：
+            # STATE_FLIPPED 的钩子（【维清】①的摸牌）会让人当场入境，那一次入境不能被这一次
+            # 翻面清掉。
+            self.leave_realm(frame, seat, reason=RealmExitReason.FLIPPED)
         change = FlippedChangeDelta(seat=seat, flipped=flipped)
         self.emit_delta(
             change,
@@ -8444,6 +8617,95 @@ class Engine:
         )
         self._queue_state_event(frame, Timing.STATE_FLIPPED, change)
         return True
+
+    # -- 魔境的引擎状态与生命周期（mo-realm 票 02；用户 2026-12-15 裁定 Q1 / Q3 / Q17）----
+
+    def _realm_definition(self, realm_id: str | None) -> Any:
+        """魔境 id → 那条 ``carrier=REALM`` 的效果定义（没有这条定义 ⇒ ``None``）。"""
+        if realm_id is None:
+            return None
+        return CATALOG.get(realm_id)
+
+    def _realm_decl(self, realm_id: str | None) -> Any:
+        """魔境 id → 它的 :class:`~sgs.skills.catalog.RealmDecl`（没有声明 ⇒ ``None``）。"""
+        definition = self._realm_definition(realm_id)
+        return getattr(definition, "realm", None) if definition is not None else None
+
+    def _realm_exits_on_flip(self, realm_id: str | None) -> bool:
+        """这条魔境是不是**随拥有者实际翻面**退出（今天只有幽思境声明它）。"""
+        decl = self._realm_decl(realm_id)
+        return bool(decl is not None and decl.exits_on_owner_flip)
+
+    def enter_realm(self, frame: Frame | None, seat: int, realm_id: str) -> bool:
+        """让 ``seat`` 进入魔境 ``realm_id``（魔境的**唯一入境口**；mo-realm 票 02）。
+
+        - **同 id 幂等**：已经在同一种魔境里 ⇒ ``False``、零副作用（重复触发不会重播进境）；
+        - **后进替换先进**（Q1 A / Q17）：旧境先按**正常退境流程**结束（跑旧境的退境效果），
+          再落新 id；一个座位同时只有一种魔境；
+        - 新境取一个**全局递增**的入境序号（:attr:`GameState.realm_seq`），写进
+          :attr:`Player.realm_order`；
+        - 落槽之后立刻跑那条定义的进境副作用（``RealmDecl.enter``：鸷烈境的
+          ``suppress_skills``，Q16 = 进 / 退境副作用、不进同时机队列）。
+
+        已阵亡者不能入境（与 :meth:`grant_skill` 同姿态）。返回 ``True`` = 真的进了境。
+        """
+        player = self.state.player(seat)
+        if not player.alive:
+            return False
+        if player.realm_id == realm_id:
+            return False
+        if player.realm_id is not None:
+            self.leave_realm(frame, seat, reason=RealmExitReason.REPLACED)
+        self.state.realm_seq += 1
+        player.realm_id = realm_id
+        player.realm_order = self.state.realm_seq
+        decl = self._realm_decl(realm_id)
+        if decl is not None and decl.enter is not None:
+            decl.enter(self, frame, int(seat))
+        return True
+
+    def leave_realm(
+        self, frame: Frame | None, seat: int, *, reason: RealmExitReason
+    ) -> bool:
+        """``seat`` 退出它当前的魔境（魔境的**唯一退境口**；mo-realm 票 02）。
+
+        替换、拥有者死亡、其他角色确认死亡、拥有者实际翻面**都走这一个出口**，各自只跑
+        一次：先清槽（清掉 id、入境序归 0），再跑那条定义的退境副作用（``RealmDecl.exit``
+        ——鸷烈境的 ``clear_suppression`` + 清其他座位同源"凶" + 播报退境）。不在任何魔境
+        里 ⇒ ``False``、零副作用（同一个点被重入也只会跑一次）。``reason`` 见
+        :class:`~sgs.skills.RealmExitReason`（退境副作用据此分档，比如拥有者本人死亡不播报）。
+        """
+        player = self.state.player(seat)
+        realm_id = player.realm_id
+        if realm_id is None:
+            return False
+        player.realm_id = None
+        player.realm_order = 0
+        decl = self._realm_decl(realm_id)
+        if decl is not None and decl.exit is not None:
+            decl.exit(self, frame, int(seat), reason)
+        return True
+
+    def exit_realms_on_death(self, frame: Frame, target: int) -> None:
+        """一名角色**确认死亡** ⇒ 魔境的死亡退境（mo-realm 票 02 / Q16；与 ``DEATH_BEFORE_START`` 同一时点）。
+
+        - 死者**本人**的魔境：死亡清理（``OWNER_DEATH``，对所有魔境成立）；
+        - **其他**角色的魔境：只有声明了 ``exits_on_other_death`` 的那一种退出（今天只有
+          鸷烈境：任意其他角色确认死亡即退境），按座位序逐个走 :meth:`leave_realm`。
+
+        濒死后被救回不进死亡段 ⇒ 这里不会被调用（"濒死不退境"照旧）。不作裁定、不提问
+        （进 / 退境副作用不是同时机候选，Q16）。
+        """
+        for player in tuple(self.state.players):
+            if player.realm_id is None:
+                continue
+            seat = int(player.seat)
+            if seat == int(target):
+                self.leave_realm(frame, seat, reason=RealmExitReason.OWNER_DEATH)
+                continue
+            decl = self._realm_decl(player.realm_id)
+            if decl is not None and decl.exits_on_other_death:
+                self.leave_realm(frame, seat, reason=RealmExitReason.OTHER_DEATH)
 
     # -- 状态位写入口的事件派发（chenqun-guyong 票 03：STATE_FLIPPED / STATE_CHAINED）----
 
@@ -12073,12 +12335,19 @@ class Engine:
         if self._turn_data.pop("skip_judge", False):
             # 【神速】①（风包夏侯渊）：**跳过判定阶段**——判定区里的牌保留、一张都不判
             # （§11.5 L1280），阶段体与边界一并越过；返回 None 后回合环的 pc 自然落到
-            # ``_phase_draw_start``（与跳过摸牌 / 出牌同形）。
+            # ``_phase_draw_start``（与跳过摸牌 / 出牌同形）。**被跳过的阶段没有"开始"**，
+            # 故 ``PHASE_JUDGE`` 的钩子派发整段不发生（与 ``PHASE_DRAW_END`` 同一条口径）。
             self.state.phase = Phase.JUDGE
             return None
         if not self._turn_data.get("judge_entered"):
             self.state.phase = Phase.JUDGE
-            self.emit_timing(Timing.PHASE_JUDGE, actor=seat)
+            # 判定阶段开始时走**帧外派发**（doudizhu 票 07；首个载体 = 地主【飞扬】）：
+            # 惰性帧——没有注册在该时机上的实例时只落原来那条时机记录（记录流逐字节不变），
+            # 有钩子时在**任何判定结算之前**给地主一次机会；钩子可提问、可 ``"stay"`` 原地
+            # 续跑（``judge_entered`` 在派发完成之后才置真 ⇒ 挂起重入仍走这一支）。
+            control = self._dispatch_phase_body(Timing.PHASE_JUDGE, "phase_judge")
+            if control == "stay":
+                return "stay"
             self._turn_data["judge_entered"] = True
         judged: list[int] = self._turn_data.setdefault("judge_judged", [])
         inflight = self._turn_data.pop("judge_inflight", None)
@@ -12515,88 +12784,11 @@ class Engine:
         # （``_turn_is_over`` 直接拨到 ``_turn_after_end``）从没进过本方法，位保持假，死亡入口
         # 照旧补发那唯一一条。
         self._turn_data["turn_end_emitted"] = True
-        # 「幽思境」的回合末收益（mo-caozhi 票 01 / FW05；用户裁定 E1–E8）：排在 TURN_END
-        # 钩子**之前**——它是"这个回合结束时"的引擎效果，不是某条技能的发动。
-        # 幂等：`_turn_end` 会因钩子提问原地重入，第二次不能再取一遍。
-        self._realm_turn_end()
+        # 「幽思境」的回合末收益**不再是这里的直接调用**（mo-realm 票 02 / Q4）：它是一条
+        # ``REALM`` 效果（``hero.mo_caozhi.yousijing``）的强制 ``TURN_END`` 钩子，与同座位
+        # 的武将技能落同一张面、按座位环逐个成候选（E1–E8 的判据住在技能侧）。今天
+        # ``_dispatch_phase_body`` 在这里就是唯一入口。
         return self._dispatch_phase_body(Timing.TURN_END, "turn_end_body")
-
-    def _realm_turn_end(self) -> None:
-        """「幽思境」每回合末的收益（E1–E8）：逐拥有者取牌，每人开始时**重查**局面。
-
-        判据全部落在本回合的引擎事实上（:attr:`GameState.turn_discard_log` +
-        当前区域）：
-
-        - **首段**（E1/E3/E4）：此刻仍在弃牌堆里、本回合**最后一次**入弃原因不是"使用"的
-          **普通锦囊**（延时锦囊无论何时入弃都排除）；
-        - **奖励**（E5–E7）：首段**实际得到**的牌里有♣ ⇒ 额外一张**任意**锦囊
-          （普通 + 延时），先牌堆、没有才查弃牌堆；看的是实际到手的那批，不是历史记录；
-        - **多人**（E8）：按座位序逐个处理，每人重新算——前人已取走的牌不会分给后人。
-
-        取牌走 :meth:`move_in_frame`（``PUT``；帧外 ⇒ 钩子挂起由 ``_move_pending`` 接管），
-        故整批搬完才继续下一位。空批静默（F4 的首段一半）。
-        """
-        if self._turn_data.get("realm_paid"):
-            return
-        self._turn_data["realm_paid"] = True
-        state = self.state
-        for player in state.players:
-            if not player.in_realm or not player.alive:
-                continue
-            batch = self._realm_first_batch()
-            if not batch:
-                continue
-            self.move_in_frame(
-                None,
-                state.refs(tuple(batch)),
-                to_zone=ZoneRef(Zone.HAND, int(player.seat)),
-                reason=MoveReason.PUT,
-                owner=int(player.seat),
-                actor=int(player.seat),
-            )
-            # 「幽思境」的收益真的发生 ⇒ 播一句随机台词（用户 2026-12-13：与入境同一组素材
-            # `voice/幽思境/`，纯语音、不出墨字）。空批已在上面早退 ⇒ 这一句只在**真捞回牌**
-            # 时响一次（奖励那张不另响）。
-            self.note_skill_activation(
-                seat=int(player.seat), skill_id=MO_YOUSIJING_VOICE_ID, ink=False
-            )
-            if any(state.card(card_id).suit == "club" for card_id in batch):
-                self._realm_bonus_card(int(player.seat))
-
-    def _realm_first_batch(self) -> list[int]:
-        """首段候选：弃牌堆里**本回合非因使用入弃**的普通锦囊（按弃牌堆序）。"""
-        state = self.state
-        batch: list[int] = []
-        for card_id in state.discard:
-            if state.last_discard_cause(card_id) in (None, "use"):
-                continue
-            card = state.card(card_id)
-            if card_category(state.pack_id, card.type) is not Category.TRICK:
-                continue
-            if behavior_for(card).is_delayed:
-                continue
-            batch.append(int(card_id))
-        return batch
-
-    def _realm_bonus_card(self, seat: int) -> None:
-        """奖励那一张：任意锦囊，先牌堆随机、没有才查弃牌堆（E5/E6）。
-
-        走 FW02 的统一请求（``zones=(DECK, DISCARD)``、``count=1``）：两堆都没有时发一条
-        私有反馈（F1，只给幽思境的主人看），与七个技能调用点是同一条通道。
-        """
-        names = tuple(
-            dict.fromkeys(
-                card.name
-                for card in self.state.cards
-                if card_category(self.state.pack_id, card.type) is Category.TRICK
-            )
-        )
-        if not names:
-            return
-        self.request_named_cards(
-            None,
-            NamedCardRequest(names=names, to_seat=seat),
-        )
 
     def _turn_after_end(self) -> str | None:
         # 回合彻底走完（含"回合内阵亡 ⇒ 跳过整段、直接落到本步"的路径）：
@@ -12833,7 +13025,10 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
     - ``kind="skill"`` ⇒ :attr:`Player.granted_skills`（``GRANTED``：4 条出战技能**不新造
       来源**，M6 票 04 的原语照用）；
     - ``kind="relic"`` ⇒ :attr:`Player.relics`（``RELIC``：独立遗物栏，**不算**武将牌上的
-      技能，故不受技能失效影响）。
+      技能，故不受技能失效影响）；
+    - ``kind="global"`` ⇒ :attr:`Player.global_skills`（``GLOBAL``：**模式规则技能**的座位
+      清单，doudizhu 票 06 / spec §2.5——地主的两条专属技能走这一档。它同样不算武将牌上
+      的技能、同样不受技能失效影响，见 ``catalog._NEVER_SUPPRESSED_SOURCES``）。
 
     **直接写状态、不落 delta**（同初始体力 / 武将发放）：``seq = 1`` 仍是 ``deck_shuffle``，
     带 grants 的局与"同种子、去掉 grants"的局在 header 之后**逐字节相同**。局内
@@ -12842,7 +13037,7 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
 
     标准局 ``rule_config.pve is None`` ⇒ 这里零动作（记录流因此逐字节不变）。
     座位越界 / 未知 id / 重复 / 遗物授给非主角都在 ``PveConfig`` 构造期已拒（fail-closed），
-    故本函数只做写入。
+    故本函数只做写入；三档值由 ``SkillGrant.kind`` 的 ``Literal`` 收口，无其它分支。
     """
     pve = rule_config.pve
     if pve is None:
@@ -12851,8 +13046,11 @@ def _apply_opening_grants(state: GameState, rule_config: RuleConfig) -> None:
         player = state.player(grant.seat)
         if grant.kind == "skill":
             player.granted_skills.append(grant.id)
-        else:
+        elif grant.kind == "relic":
             player.relics.append(grant.id)
+        else:
+            # `global`：模式规则技能（doudizhu 票 06）。`Literal` 只有三值，故 else 即它。
+            player.global_skills.append(grant.id)
 
 
 def _apply_opening_armor(state: GameState, rule_config: RuleConfig) -> None:

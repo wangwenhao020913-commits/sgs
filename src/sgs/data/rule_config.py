@@ -127,11 +127,13 @@ class PveVictory(BaseModel):
 
 
 class SkillGrant(BaseModel):
-    """战斗开局授予的一项技能 / 遗物（位置由票 01 §9 钉在 header 里）。
+    """战斗开局授予的一项技能 / 遗物 / 模式规则技能（位置由票 01 §9 钉在 header 里）。
 
     字段形状照票 03 §3 / 票 09：``{seat, kind, id}``。**校验矩阵已落地**（M7 票 09，
     见 :meth:`PveConfig._grants_fit_the_growth_limits`）：主角技能 ≤4 / 非主角技能 ≤6、
     遗物每座 ≤6、``id`` 在 ``CATALOG`` 里、无重复、遗物只授主角、座位在表内。
+    doudizhu 票 06 起第三档 **``global``** = 模式规则技能（写 ``Player.global_skills``，
+    来源 ``GLOBAL``）：不占技能预算，遗物 / NPC 两条座位门也不作用于它。
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -139,8 +141,10 @@ class SkillGrant(BaseModel):
     seat: int
     """获得授予的座位。"""
 
-    kind: Literal["skill", "relic"]
-    """``skill`` = 出战技能（写进技能的授予来源），``relic`` = 遗物（独立遗物栏）。"""
+    kind: Literal["skill", "relic", "global"]
+    """``skill`` = 出战技能（写进技能的授予来源），``relic`` = 遗物（独立遗物栏），
+    ``global`` = **模式规则技能**（写 ``Player.global_skills``，来源 ``GLOBAL``：
+    不是武将牌上的技能，也不占成长预算——doudizhu 票 06 / spec §2.5）。"""
 
     id: str
     """技能 / 遗物的 catalog id。"""
@@ -259,6 +263,17 @@ class PveConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    variant: Literal["doudizhu"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """本场 PvE 的**变体**（doudizhu 票 04 / spec §2.1）：``None`` = 普通 PvE，
+    ``"doudizhu"`` = 3 人斗地主（农民 = ``ALLY``、地主 = ``ENEMY``）。
+
+    ``exclude_if`` 让 ``None`` **不进序列化**：既有 6 条 PVE 金录像的首行因此逐字节不变
+    （旧 header 里没有 ``variant`` 这个键），标准局的 ``pve: null`` 也不动。变体只由接入层
+    的斗地主建局分支写，剧本编译器 / 剧本编辑器不产生它（保持 ``None``）。
+    """
+
     identities: tuple[Identity, ...]
     """逐座位的阵营（长度 = ``player_count``，由 :class:`RuleConfig` 交叉校验）。"""
 
@@ -287,6 +302,65 @@ class PveConfig(BaseModel):
         胜负的 ``winners`` 要列出全侧座位（与身份局同口径），故这里不筛存活。
         """
         return tuple(seat for seat, identity in enumerate(self.identities) if identity is side)
+
+    @model_validator(mode="after")
+    def _the_doudizhu_variant_has_its_own_shape(self) -> "PveConfig":
+        """``variant == "doudizhu"`` 的**整张校验矩阵**（doudizhu 票 04 / spec §2.1 / Q17）。
+
+        斗地主是 PvE 的变体而不是新 ``Mode``：身份仍是友 / 敌（农民 = 友、地主 = 敌），
+        但两侧的配比、胜负与「谁阵亡判负」都和普通 PvE 不同，故变体一置就逐条 fail-closed：
+
+        1. 恰好 3 座（``player_count == 3`` 那一格由 :class:`RuleConfig` 经
+           ``len(identities)`` 对位兑现；这里先钉住身份表的长度）；
+        2. ``identities`` **恰为** 2 个 ``ALLY``（农民）+ 1 个 ``ENEMY``（地主）——
+           普通 PvE 的"至少 1 友 1 敌"在这里不够：3 人斗地主没有第三个阵营；
+        3. ``principal ∈ ALLY``（占位：斗地主的求解器不读它，"最低座号的友"是接入层的
+           建局约定，不是配置形状的校验条件）；
+        4. ``protected_ally is None``（没有受保护队友，"谁阵亡判负"对该变体不适用）；
+        5. ``victory.kind is ROUT``、``rounds is None``、``boss is None``（斗地主只全歼，
+           没有轮次上限、没有 Boss）。
+
+        普通 PvE（``variant is None``）一条都不进：老配置与 `PveVictoryKind` 的四类条件
+        照旧。本校验器排在其它 PvE 校验器**之前**，故变体形状的错先由这里点名报出。
+        """
+        if self.variant is None:
+            return self
+        if len(self.identities) != 3:
+            raise ValueError(
+                f'variant = "doudizhu" 必须恰好 3 座（2 农民 + 1 地主）：'
+                f"identities 实得 {len(self.identities)} 座"
+            )
+        allies = self.seats_of(Identity.ALLY)
+        enemies = self.seats_of(Identity.ENEMY)
+        if len(allies) != 2 or len(enemies) != 1:
+            raise ValueError(
+                f'variant = "doudizhu" 的 identities 必须恰为 2 个 ally（农民）'
+                f"+ 1 个 enemy（地主）：实得 ally {len(allies)} / enemy {len(enemies)}"
+            )
+        if self.principal not in allies:
+            raise ValueError(
+                f'variant = "doudizhu" 的 principal 必须是一个 ally（农民）座位：'
+                f"实得 principal = {self.principal}，ally 座位是 {allies}"
+            )
+        if self.protected_ally is not None:
+            raise ValueError(
+                'variant = "doudizhu" 不接受 protected_ally（没有受保护队友；'
+                "普通 PvE 的「受保护队友阵亡 ⇒ 敌方胜」不适用于该变体）"
+            )
+        if self.victory.kind is not PveVictoryKind.ROUT:
+            raise ValueError(
+                f'variant = "doudizhu" 只接受 victory.kind = rout（全歼）：'
+                f"实得 {self.victory.kind.value}"
+            )
+        if self.victory.rounds is not None:
+            raise ValueError(
+                'variant = "doudizhu" 不接受 rounds（斗地主只全歼，没有轮次上限）'
+            )
+        if self.boss is not None:
+            raise ValueError(
+                'variant = "doudizhu" 不接受 boss（不是 slay_boss，地主由 identities 自证）'
+            )
+        return self
 
     @model_validator(mode="after")
     def _seats_line_up_with_the_identities(self) -> "PveConfig":
@@ -378,17 +452,25 @@ class PveConfig(BaseModel):
         本校验器只往下填语义。逐条 fail-closed：
 
         1. ``seat`` 落在 ``[0, len(identities))``——越界座位会在 ``build_initial`` 变成越界写；
-        2. ``id`` 在 ``CATALOG`` 里（**两档来源同一条判据**：``kind`` 只说这条 id 走哪根
+        2. ``id`` 在 ``CATALOG`` 里（**三档来源同一条判据**：``kind`` 只说这条 id 走哪根
            载体，不改变"它必须是已登记的技能 / 遗物"这个要求）；
-        3. 每座位的技能：主角 ≤ 4、非主角（AI 队友 / 敌人）≤ 6；遗物每座 ≤ 6（逐座位，
-           不是全场总量；技能上限按**座位角色**分岔，票 03 D7）；
+        3. 每座位的**技能**：主角 ≤ 4、非主角（AI 队友 / 敌人）≤ 6，**只数 ``kind="skill"``**；
+           **遗物**每座 ≤ 6，只数 ``kind="relic"``（都是逐座位，不是全场总量；技能上限按
+           **座位角色**分岔，票 03 D7）。``kind="global"``（模式规则技能）**不占任何预算**
+           ——它既不出战也不进遗物栏（doudizhu 票 06 / spec §2.5）；
         4. 同一座位的同一 ``id`` 只许出现一次（跨 ``kind`` 也算重复：同一条效果不能既算
-           出战技能又算遗物）；
-        5. 遗物**只授给主角座位**——遗物栏属于玩家本人，AI 队友 / 敌人不拿遗物；
+           出战技能又算遗物，也不能再走 ``global`` 抄一份）；
+        5. 遗物**只授给主角座位**——遗物栏属于玩家本人，AI 队友 / 敌人不拿遗物。判据是
+           ``kind == "relic"`` ⇒ ``kind="global"`` 不受这条门；
         6. **NPC 技能只授敌方座位**（M7 票 27；票 02 §7）——载体为 ``NPC`` 的 id（四条
            ``npc.*``）落在 ``ALLY`` 座位上 ⇒ 拒。判据是**载体**而不是 ``kind``：把一条
            NPC id 塞进遗物位送给主角同样拒（座位 0 是主角，"遗物只授主角"那条会放行，
-           拦住它的是这一条）。
+           拦住它的是这一条）。**唯一的例外是 ``kind="global"``**：全局规则技能不落成长 /
+           模板面（写 ``Player.global_skills``、来源 ``GLOBAL``），故这条座位角色门不作用
+           于它（doudizhu 票 06 的票面口径）。
+
+        ``kind="global"`` 走的就是上面 1 / 2 / 4 三条（+ "不是遗物 / NPC 座位门"），
+        没有自己的新上限：今天只有地主的两条模式规则技能走这一档，条目归票 07。
         """
         if not self.grants:
             return self
@@ -410,6 +492,10 @@ class PveConfig(BaseModel):
                 )
         counts: dict[tuple[int, str], int] = {}
         for grant in self.grants:
+            if grant.kind == "global":
+                # 模式规则技能不占预算（doudizhu 票 06）：它既不出战也不进遗物栏，
+                # 故不计数、不设上限——预算只数 `"skill"`（主角 4 / 非主角 6）与 `"relic"`。
+                continue
             key = (grant.seat, grant.kind)
             counts[key] = counts.get(key, 0) + 1
             if grant.kind == "relic":
@@ -443,7 +529,11 @@ class PveConfig(BaseModel):
                     f"grants 里的遗物落在座位 {grant.seat}"
                 )
         for grant in self.grants:
-            if grant.id in npc_ids and self.identities[grant.seat] is not Identity.ENEMY:
+            if (
+                grant.kind != "global"
+                and grant.id in npc_ids
+                and self.identities[grant.seat] is not Identity.ENEMY
+            ):
                 raise ValueError(
                     f"NPC 技能只能授给敌方座位（enemy）：座位 {grant.seat} 是 "
                     f"{self.identities[grant.seat].value}，却拿到 {grant.id!r}"
@@ -537,6 +627,11 @@ class RuleConfig(BaseModel):
         if self.mode is Mode.PVE:
             if self.pve is None:
                 raise ValueError("PvE 模式必须带 pve（阵营 / 主角 / 胜负条件要进 header 自证）")
+            if self.pve.variant == "doudizhu" and self.player_count != 3:
+                raise ValueError(
+                    f'variant = "doudizhu" 必须恰好 3 座：player_count 实得 {self.player_count}'
+                    "（两名农民 + 一名地主）"
+                )
             if len(self.pve.identities) != self.player_count:
                 raise ValueError(
                     f"pve.identities 的长度必须等于 player_count："

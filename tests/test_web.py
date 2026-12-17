@@ -885,7 +885,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # 票 02：界邓艾（真名「邓艾」已在池）⇒ 176 → 177 / 111 不变；
     # 票 03：界姜维（真名「姜维」已在池）⇒ 177 → 178 / 111 不变；
     # 票 04：界左慈（真名「左慈」已在池）⇒ 178 → 179 / 111 不变。
-    assert len(flat) == 180 and len(catalog) == 111, (
+    assert len(flat) == 181 and len(catalog) == 112, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -940,18 +940,22 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     assert len(by_name["徐庶"]) == 1, "只有界版的真名也自成一行"
 
 
-def test_the_hero_catalog_versions_carry_their_display_fields() -> None:
+def test_the_hero_catalog_versions_carry_their_display_fields(tmp_path: Path) -> None:
     """ui-one-screen 票 01（spec §5 A9 / §8 R1）：``GET /api/heroes`` 的每个 version 带展示面。
 
     判据是**独立真源**：势力 / 体力 / 显示名逐项对数据表（``hero_by_id``），技能名对
     ``hero_skill_names`` 的**解析后**映射——``hero.jie_guanyu.wusheng`` 反查到的必须是
     「武圣」，不是行键。分组形状（真名 + versions）保持不变；字段集就是票面那七个，
     不加第三个展示字段。
+
+    skill-detail-ux 票 02：技能条目多一格 ``description_segments``（服务端分段，给开局页
+    按术语渲染），可升级技能多 ``level_max``，有覆盖层逐级文案时多 ``levels``——其余键集
+    不变。注册表用**临时 state_dir**（覆盖层读路径跟着它，不碰仓根真的 ``state/``）。
     """
     from sgs.data import hero_by_id, hero_skill_names
     from sgs_web.serve import GameRegistry
 
-    registry = GameRegistry(runs_dir="/tmp/unused")
+    registry = GameRegistry(runs_dir="/tmp/unused", state_dir=tmp_path / "state")
     status, payload = _get_with_the_real_handler(registry, "/api/heroes")
     assert status == 200, payload
     catalog = payload["heroes"]
@@ -980,9 +984,17 @@ def test_the_hero_catalog_versions_carry_their_display_fields() -> None:
         assert version["skills"], "每个启用武将至少一条技能"
         assert [skill["id"] for skill in version["skills"]] == list(names)
         for skill in version["skills"]:
-            assert set(skill) == {"id", "name", "description"}
+            base_keys = {"id", "name", "description", "description_segments"}
+            extra = set(skill) - base_keys
+            assert extra <= {"level_max", "levels"}, f"技能条目多出没登记的键：{sorted(extra)}"
+            assert base_keys <= set(skill), f"技能条目缺键：{sorted(base_keys - set(skill))}"
+            if "levels" in skill:
+                assert "level_max" in skill, "带逐级文案的技能必须同时带 level_max"
             assert skill["name"] == names[skill["id"]], "技能名是解析后 id 对应的中文显示名"
             assert skill["description"], "描述不许为空（缺条目也走「暂无描述」）"
+            assert "".join(part["text"] for part in skill["description_segments"]) == (
+                skill["description"]
+            ), "分段必须能原地拼回默认完整描述"
 
     by_id = {version["id"]: version for version in versions}
     # 神甘宁的牌面是 3/6（初始体力低于上限）——这一条必须真的透出来，而不是被 hp_max 盖掉。
@@ -1316,8 +1328,8 @@ def test_the_registry_builds_the_deck_profile_from_the_request_body() -> None:
     assert payload["deck_profile"] == "standard_ex_160"
 
 
-def test_the_registry_defaults_to_standard_108_without_a_deck_profile() -> None:
-    """不传档位 = 内容包默认档；M5 之前每一局走的就是这条路。"""
+def test_the_registry_defaults_to_standard_ex_160_without_a_deck_profile() -> None:
+    """不传档位 = 内容包默认档（standard_ex_160，doudizhu 票 01：默认下拉 160）。"""
     from sgs_web.serve import GameRegistry
 
     registry = GameRegistry(runs_dir="/tmp/unused")
@@ -1325,8 +1337,8 @@ def test_the_registry_defaults_to_standard_108_without_a_deck_profile() -> None:
         {"player_count": 2, "ai": "random", "seed": 20261012, "timeout_seconds": None}
     )
 
-    assert session.pack.deck_profile == "standard_108"
-    assert len(session.pack.deck.cards) == 108
+    assert session.pack.deck_profile == "standard_ex_160"
+    assert len(session.pack.deck.cards) == 160
 
 
 def test_an_unknown_deck_profile_is_a_400_and_creates_no_session() -> None:
@@ -1352,7 +1364,7 @@ def test_an_unknown_deck_profile_is_a_400_and_creates_no_session() -> None:
 
 
 def test_the_deck_catalog_lists_the_packs_profiles_with_server_labels() -> None:
-    """开局页的档位选项由服务端给：标准 108 / 军争 160，缺省档带标记。
+    """开局页的档位选项由服务端给：标准 108 / 军争 160，缺省档（现在是 160）带标记。
 
     ``basic_53`` 是 M1 回归网的 53 张测试切片，不给人选——但会话层仍接受它
     （值域 = 内容包 ``decks`` 的全部键），这里只钉开局页铺哪几项。
@@ -1365,7 +1377,7 @@ def test_the_deck_catalog_lists_the_packs_profiles_with_server_labels() -> None:
     assert [entry["id"] for entry in catalog] == ["standard_108", "standard_ex_160"]
     assert "basic_53" not in {entry["id"] for entry in catalog}
     assert all(entry["id"] in pack.decks for entry in catalog), "文案表里的档位必须真在数据里"
-    assert [entry["id"] for entry in catalog if entry["default"]] == ["standard_108"]
+    assert [entry["id"] for entry in catalog if entry["default"]] == ["standard_ex_160"]
     assert all(entry["name"] for entry in catalog), "每个档位都要有人看的标签"
     assert all(entry["description"] for entry in catalog), "每个档位都要有说明文案"
 
@@ -1389,6 +1401,78 @@ def test_the_lobby_form_offers_the_deck_profile_from_server_content() -> None:
         "前端抄了第二份档位 id / 文案表；选项与标签只能由服务端 GET /api/decks 下发"
     )
     assert "军争 160" not in scripts and "标准 108" not in scripts
+
+
+# ---------------------------------------------------------------------------
+# 6b-4. 斗地主入口（doudizhu 票 09 / spec §1.6 / §3.1）：人数下拉的 3 与两拍接线
+# ---------------------------------------------------------------------------
+
+
+def _lobby_function(name: str) -> str:
+    """按名字截 `lobby.js` 里一个顶层函数的正文（大括号配平；与 `test_web_static` 同一姿态）。"""
+    text = (REPO_ROOT / "tools" / "sgs_web" / "static" / "lobby.js").read_text(
+        encoding="utf-8"
+    )
+    start = text.index(f"function {name}(")
+    depth = 0
+    for at in range(text.index("{", start), len(text)):
+        if text[at] == "{":
+            depth += 1
+        elif text[at] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : at + 1]
+    raise AssertionError(f"lobby.js 里 {name} 的函数体没有闭合")
+
+
+def test_the_lobby_offers_the_doudizhu_three_seat_entry() -> None:
+    """开局页人数下拉有 `3（斗地主模式）`；3 人先走候选拍，5 选 1 之后才建局（§1.6 / §3.1）。"""
+    static = REPO_ROOT / "tools" / "sgs_web" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    lobby = (static / "lobby.js").read_text(encoding="utf-8")
+
+    players = re.search(r'<select id="in-players">(?P<body>.*?)</select>', html, re.S)
+    assert players is not None, "开局页缺人数下拉 `#in-players`"
+    assert '<option value="3">3（斗地主模式）</option>' in players.group("body"), (
+        "人数下拉要有 `3（斗地主模式）` 这一档（Q9 / §1.6）"
+    )
+    assert '<option value="3">3</option>' not in players.group("body"), (
+        "3 人档只属于斗地主模式，不冒充身份局（身份局没有 3 人布局）"
+    )
+
+    assert '"/api/doudizhu/draft"' in lobby, "候选拍端点要接进 lobby.js"
+    assert "chosen_hero" in lobby, "提交拍要带 `chosen_hero`（5 选 1 选中的那一个版本）"
+
+    start = _lobby_function("startGame")
+    assert "startDoudizhuDraft(" in start, "3 人开局要先走候选拍（不直接建局）"
+    assert start.index("startDoudizhuDraft(") < start.index('"/api/sessions"'), (
+        "3 人的分流必须在直连 `/api/sessions` 之前（只有 5 选 1 之后才建局）"
+    )
+    draft = _lobby_function("startDoudizhuDraft")
+    assert '"/api/doudizhu/draft"' in draft, "候选拍打 `POST /api/doudizhu/draft`"
+    assert "/api/sessions" not in draft and "startSessionView" not in draft, (
+        "候选拍只抽签：5 选 1 之前一个会话都不许建"
+    )
+    assert "draft.seed" in draft, "候选拍返回的种子要存进提交拍的请求体（两拍共用同一粒）"
+    assert "openDoudizhuChooser(" in draft, "候选拍回来就要弹出 5 选 1"
+
+    submit = _lobby_function("doudizhuChooseHero")
+    assert '"/api/sessions"' in submit, "5 选 1 点中才建局"
+    assert "chosen_hero" in submit
+    assert "startSessionView(" in submit, "建局成功才上牌桌"
+
+
+def test_the_doudizhu_entry_still_rejects_the_old_three_seat_layouts() -> None:
+    """`validate_rule_config` 那条不变：3 人身份局 / 无身份局仍拒（§3.1）。"""
+    from sgs.data import DataLoadError
+
+    for raw in (
+        {"player_count": 3},
+        {"player_count": 3, "mode": "identity"},
+        {"player_count": 3, "mode": "no_identity"},
+    ):
+        with pytest.raises(DataLoadError):
+            validate_rule_config(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -2036,9 +2120,14 @@ _LONG_BATCH_SESSION = {
     "ai": "random",
     "seed": 4,
     "timeout_seconds": 10.0,
+    "deck_profile": "standard_108",
 }
 """长批夹具：4 人 / random / 种子 4 的开局批 = 287 条记录（≥ 60），
 停在人类座位的出牌阶段（`PLAY_PHASE`，兜底 = `EndPhase`）。
+
+**档位显式钉死（doudizhu 票 01）**：产品默认档翻到 ``standard_ex_160`` 会把种子 4 的开局批
+换成另一盘（37 条记录 < 60 的前置）⇒ 这份夹具显式选 ``standard_108``——它测的是长批 /
+时钟，不是产品默认档（档位纪律：测试不静默跟随默认档）。
 
 **种子重钉（shanbao-sunce 票 01 / 02，名录改动）**：孙策 + 界孙策进启用池 ⇒ 固定种子的配将面
 变了，旧种子 20261017 的人类第一问从出牌阶段变成了「是否发动某技能」（`SKILL_ACTIVATION`）⇒
@@ -4838,7 +4927,9 @@ def test_the_replay_api_carries_the_queries_and_zone_moves_the_page_draws(tmp_pa
     # hand / equip / judge / processing）从 1 重扫到 **seed 3**。
     # sp5-mayunlu-panjun 票 01 / 02（池 98 → 100）后 seed 3 没有判定区的牌移动 ⇒ 按同一
     # 判据重扫，取 **seed 9**（终局、slots 非空、四个区都覆盖）。
-    session = _finished_session(seed=9)
+    # doudizhu 票 01：默认档翻到 160 会换牌堆（seed 9 不再有装备区的牌移动）⇒ 显式钉
+    # standard_108——本用例测的是回放 API 的字段，不是产品默认档。
+    session = _finished_session(seed=9, pack=load_content_pack(deck_profile="standard_108"))
     save_run(tmp_path, session)
     name = next(tmp_path.glob("*.jsonl")).name[: -len(".jsonl")]
 
@@ -5010,6 +5101,8 @@ def test_every_skill_entry_carries_type_lock_and_availability() -> None:
         "available",
         "preactivated",
         "description",
+        # skill-detail-ux 票 03：术语分段（与 /api/heroes 同一份形状，前端零解析）
+        "description_segments",
         "ui",
     }
     for entry in build_skills(session, session.human_seat):
@@ -5017,11 +5110,18 @@ def test_every_skill_entry_carries_type_lock_and_availability() -> None:
         # `level_max > 1` 的技能**多给 `level` / `level_max` 两个键**（`projection.skill_entry`），
         # 其余键集不变；两键成对出现。
         level_keys = {"level", "level_max"} if "level" in entry else set()
-        assert set(entry) == base_keys | level_keys
+        # skill-detail-ux 票 03：覆盖层里有逐级文案时才多 `levels` + `level_segments`
+        # （这一局没有覆盖层 ⇒ 两格都不出现）；成对出现。
+        text_keys = {"levels", "level_segments"} if "levels" in entry else set()
+        assert set(entry) == base_keys | level_keys | text_keys
+        assert ("level_segments" in entry) == ("levels" in entry), "逐级文案与逐级分段成对"
         if level_keys:
             assert 1 <= entry["level"] <= entry["level_max"] > 1
         assert entry["owner"] == session.human_seat, "本人实例的 owner 就是座位号"
         assert entry["description"], "U1-04b：每条技能都要带服务端下发的全文"
+        assert "".join(part["text"] for part in entry["description_segments"]) == entry[
+            "description"
+        ], "分段必须能原地拼回描述"
         assert isinstance(entry["locked"], bool)
         assert isinstance(entry["available"], bool)
         assert isinstance(entry["preactivated"], bool)
@@ -5069,6 +5169,47 @@ def test_equipment_skills_are_listed_under_the_equipment_card_name() -> None:
     assert any(entry["carrier"] == "HERO" for entry in entries), "武将技能与它同列"
 
 
+def test_the_realm_effect_is_not_in_the_skill_button_list() -> None:
+    """mo-realm 票 02：魔境效果（`carrier=REALM`）**不进**技能按钮区。
+
+    同 `MARKER` / `CARD_TAG` 的既有姿态：魔境是引擎级状态（`Player.realm_id`），不是武将牌
+    上的技能 ⇒ `build_skills` 把它挡在按钮清单之外（否则会多出一个点不动的幻影按钮），
+    它自己的显示面是座位上的**魔境标签**（`hero_tags` 的 `realm` 那一行）。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import MO_YOUSIJING
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE
+
+    pack = _context_pack()
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hero="mo_caozhi"), SeatSpec(hero="mo_guanyu")],
+    )
+    engine = Engine.from_state(state, seed=1)
+    assert engine.enter_realm(None, 0, MO_YOUSIJING) is True
+    assert engine.enter_realm(None, 1, MO_ZHELIE) is True
+
+    listed = {
+        entry["skill_id"]
+        for entry in build_skills(SimpleNamespace(engine=engine, pending=None), 0)
+    }
+    assert MO_YOUSIJING not in listed, "幽思境（魔境效果）不进技能按钮区"
+    assert MO_ZHELIE not in listed, "鸷烈境（魔境效果）不进技能按钮区"
+    assert "hero.mo_caozhi.shiwei" in listed, "对照：同一座位的武将技能照常在清单里"
+
+    # 显示面照旧在：座位标签给出魔境 id / 名字 / 入境序（前端常驻层单槽的契约）。
+    tags = {
+        tag["tag"]: tag
+        for tag in visible_snapshot(
+            SimpleNamespace(engine=engine, human_seat=0, pack=pack)
+        )["players"][0]["hero_tags"]
+    }
+    assert tags["realm"]["label"] == "幽思境"
+    assert tags["realm"]["realm_id"] == MO_YOUSIJING
+    assert tags["realm"]["realm_order"] == 1
+
+
 def test_every_seat_carries_the_public_skill_list_for_the_detail_window() -> None:
     """U1-06：详情模态对**每个**座位都要有武将技能 / 装备技能。
 
@@ -5111,6 +5252,8 @@ def test_every_seat_carries_the_public_skill_list_for_the_detail_window() -> Non
                 "star",
                 "state",
                 "description",
+                # skill-detail-ux 票 03：术语分段（与可操作清单同一份）
+                "description_segments",
                 "ui",
             }, f"详情技能的键集合变了：{sorted(skill)}"
             assert skill["star"] is False and skill["state"] == "active", (
@@ -7247,6 +7390,10 @@ def _session_at_yeyan_cost_face() -> Session:
 
     驱动是确定性的（种子 4；其余询问取超时兜底）：出牌阶段发动【业炎】→ 分配弹窗里给
     1 号位计 2 点（计数 ≥ 2 才要付代价）→ 停在四色选牌面。
+
+    牌堆档位显式钉 ``standard_108``（doudizhu 票 01）：下面五条用例的手牌面
+    （6 张 ♣♥♥♣♦♠）是 108 档种子 4 的局面；默认档翻到 160 会换牌堆 ⇒ 显式选档，
+    不静默跟随产品默认档。
     """
     session = Session(
         seed=4,
@@ -7255,6 +7402,7 @@ def _session_at_yeyan_cost_face() -> Session:
         player_count=4,
         heroes=("shen_zhouyu_mobile", "caocao", "sunquan", "liubei"),
         human_seat=0,
+        pack=load_content_pack(deck_profile="standard_108"),
     )
     activated = False
     for _ in range(600):
@@ -11138,19 +11286,21 @@ def test_every_web_payload_key_declares_its_refresh_channel() -> None:
       - 登记了却产不出来（幽灵登记 / 死项）⇒ 红——旧实现里 `snapshotFingerprint` 就留过
         一个 `player.hero`（载荷只有 `hero_name`），这一条防它再发生；
       - 通道值是闭集里的词；声明了 `fact` 的键必须给构造器。
+
+    技能条目级的**动态字段事实**（`("skills", "dynamics")`，skill-detail-ux 票 03）不新增
+    载荷键：它写回两处既有技能清单的**条目**（`view.skills[]` / `players[].skills[]`）。故它
+    的"产得出来"由**真采样**核——采样里真有这一条，且值里出现的每个字段名都是真载荷条目上
+    的键（写回时不会凭空造出一格）。
     """
     from sgs_web import projection
     from sgs_web.projection import visible_snapshot
     from sgs_web.serve import GameRegistry
 
     registry = GameRegistry(runs_dir="/tmp/unused")
-    identity = registry.view(
-        registry.create(
-            {"player_count": 4, "ai": "random", "seed": 20261121, "timeout_seconds": None}
-        ),
-        after=-1,
-        logs_after=0,
+    identity_session = registry.create(
+        {"player_count": 4, "ai": "random", "seed": 20261121, "timeout_seconds": None}
     )
+    identity = registry.view(identity_session, after=-1, logs_after=0)
     pve_session = Session(seed=20261121, rule_config=_pve_battle_rule_config(), timeout_seconds=None)
     pve_snapshot = visible_snapshot(pve_session)
 
@@ -11184,6 +11334,31 @@ def test_every_web_payload_key_declares_its_refresh_channel() -> None:
     }
     pairs |= {("skill", key) for key in declared_skill_keys & entry_keys}
 
+    # 技能条目的**动态字段**（`("skills", "dynamics")`）：值 = 按 (seat, skill_id) 拆开的
+    # 字段子集，写回既有条目而不是新增载荷键 ⇒ 拿真采样核它"产得出来"。
+    dynamics = [
+        value
+        for scope, _seat, key, value in projection.display_fact_values(
+            identity_session, cadence="step"
+        )
+        if (scope, key) == ("skills", "dynamics")
+    ]
+    assert dynamics, (
+        "技能动态字段事实没登记 / 每步那一档采不到它（`skills.dynamics` 必须走 fact 通道）"
+    )
+    payload_entry_keys = {
+        key
+        for player in (*identity["snapshot"]["players"], *pve_snapshot["players"])
+        for entry in player.get("skills") or []
+        for key in entry
+    }
+    for row in dynamics[0]:
+        assert set(row["fields"]) <= payload_entry_keys, (
+            "技能动态事实里的字段必须在真载荷条目上有同名键（写回不许凭空造键）："
+            f"{row} vs {sorted(payload_entry_keys)}"
+        )
+    pairs |= {("skills", "dynamics")}
+
     declared = set(projection.PAYLOAD_KEYS)
     missing = sorted(pairs - declared)
     assert not missing, (
@@ -11215,6 +11390,10 @@ def test_display_fact_values_agree_with_the_payload_they_decorate() -> None:
     显示事实与载荷是两条读取时机（每步 vs 每次响应），但不是两张真源：构造器共用
     （`seat_hero_tags` / `hand_limit` / `distance_bonus` / `relics` / `build_skills`）。
     这里拿真会话逐值比，防止将来有人在采样侧另写一份。
+
+    `skills.dynamics`（skill-detail-ux 票 03）是**条目动态字段的子集**，不是某一格载荷的整份
+    值 ⇒ 两个方向都核：载荷条目上的每个动态字段，事实里得是同一份值；事实里出现的每个字段
+    名，都得是真载荷条目上的同名键。
     """
     from sgs_web import projection
     from sgs_web.serve import GameRegistry
@@ -11227,6 +11406,7 @@ def test_display_fact_values_agree_with_the_payload_they_decorate() -> None:
     players = payload["snapshot"]["players"]
 
     appearance = None
+    dynamics = None
     for scope, seat, key, value in projection.display_fact_values(session):
         if scope == "player":
             assert value == players[seat][key], (
@@ -11237,12 +11417,43 @@ def test_display_fact_values_agree_with_the_payload_they_decorate() -> None:
         elif scope == "skill":
             assert key == "appearance"
             appearance = value
+        elif scope == "skills":
+            assert key == "dynamics"
+            dynamics = value
     assert appearance is not None, "三层 scope 都要被采到（skill 层缺了它，化身永远不刷新）"
     for skill_id, entry in appearance.items():
         shown = next(item for item in payload["skills"] if item["skill_id"] == skill_id)
         assert shown["appearance"] == entry, (
             f"技能 `{skill_id}` 的外观组件：采样值与载荷不一致"
         )
+    assert dynamics is not None, "技能动态字段事实也要被采到（skills 层）"
+    detail = {
+        (player["seat"], entry["skill_id"]): entry
+        for player in players
+        for entry in player["skills"]
+    }
+    sampled = {(row["seat"], row["skill_id"]): row["fields"] for row in dynamics}
+    for (seat, skill_id), entry in detail.items():
+        row = sampled.get((seat, skill_id))
+        assert row is not None, (
+            f"载荷条目 (座位 {seat}, {skill_id}) 在动态事实里没有对应的那一行"
+        )
+        for name, value in entry.items():
+            if name not in ("level", "awakened", "limited_used", "state"):
+                continue
+            assert row.get(name) == value, (
+                f"(座位 {seat}, {skill_id}) 的 `{name}`：采样值与载荷不一致"
+                f"（{row.get(name)!r} vs {value!r}）"
+            )
+    for (seat, skill_id), fields in sampled.items():
+        entry = detail.get((seat, skill_id))
+        if entry is None:
+            continue  # 事实可以多列（例如标记 / 失去的外来技能）：前端按 skill_id 找不到条目 = 零动作
+        assert set(fields) <= set(entry), (
+            f"(座位 {seat}, {skill_id})：事实带了载荷条目上没有的字段 {set(fields) - set(entry)}"
+            "（写回会在条目上凭空造出一格）"
+        )
+
 
 
 def test_a_zone_seal_reaches_the_batch_as_a_display_fact() -> None:
@@ -12138,6 +12349,84 @@ def test_the_permanent_bonus_tags_use_the_general_derived_channel() -> None:
     assert "permanent_hand_limit_bonus" not in PlayerView.model_fields
     assert "attack_range_bonus" not in PlayerView.model_fields, (
         "两条加式是座位显示字段，不能塞进 PlayerView（记录字节 / 金录像）"
+    )
+
+
+def test_the_term_hero_tags_carry_the_terms_table_explanation() -> None:
+    """票 04 补口（spec §2.4）+ mo-realm 票 02：武将块的**魔境标签**带悬停解释。
+
+    ``seat-view.js:fillHeroTags`` 只给带 ``description`` 的标签挂主题浮层宿主；魔境标签的
+    ``hero_tags`` 载荷若只有 ``{tag, label}`` ⇒ 悬停到空白。判据走**真产出路径**
+    （``visible_snapshot`` → ``players[].hero_tags``，与前端读的是同一份载荷），解释取自
+    ``descriptions.json`` 的 ``terms`` 段（``display_term_description``，基础文案裁「本仓」
+    注记），不手抄进投影、非空。**刻意读法**：基础术语表，不叠加
+    ``session.skill_text_overlay``（读法说明住 ``projection._REALM_TERM_DESCRIPTIONS``）——
+    开局页改过的术语解释在描述分段里生效，武将块标签的悬停仍给基础文案。
+
+    mo-realm 票 02 起「幽思境」/「鸷烈境」是**同一条统一魔境标签**（``{tag: "realm"}``，
+    带 ``realm_id`` / ``realm_order``）：旧的两条独立 tag（`in_realm` 布尔 + `zhelie`
+    标记实例）已删，判据 = **引擎魔境槽** ``Player.realm_id``。
+    """
+    from types import SimpleNamespace
+
+    from sgs.skills import MO_YOUSIJING
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE
+
+    from sgs_web.descriptions import display_term_description
+
+    pack = load_content_pack(deck_profile="standard_108")
+
+    # ① 幽思境 = 引擎魔境槽（写点 = `Engine.enter_realm` /【式微】的入境那一支）。
+    realm_engine = Engine.from_state(
+        build_state(
+            pack=pack,
+            seats=[SeatSpec(hp=4, hero="mo_caozhi"), SeatSpec(hp=4, hero="zhenji")],
+            deck=tuple(range(40, 50)),
+        ),
+        seed=1,
+    )
+    assert realm_engine.enter_realm(None, 0, MO_YOUSIJING) is True
+    realm_session = SimpleNamespace(engine=realm_engine, human_seat=0, pack=pack)
+    realm_tags = {
+        tag["tag"]: tag for tag in visible_snapshot(realm_session)["players"][0]["hero_tags"]
+    }
+    assert realm_tags["realm"] == {
+        "tag": "realm",
+        "label": "幽思境",
+        "description": display_term_description("幽思境"),
+        "realm_id": MO_YOUSIJING,
+        "realm_order": 1,
+    }
+    assert realm_tags["realm"]["description"].strip(), (
+        "悬停解释非空（前端据此挂主题浮层宿主）"
+    )
+
+    # ② 鸷烈境 = 同一个构造器、同一条 tag（登记在它的魔境效果 id 下、`SELF` 档的实例闸
+    #    由引擎魔境槽产出的 `REALM` 实例兜住）。
+    zhelie_engine = Engine.from_state(
+        build_state(
+            pack=pack,
+            seats=[SeatSpec(hp=4, hero="mo_guanyu"), SeatSpec(hp=4, hero="zhenji")],
+            deck=tuple(range(40, 50)),
+        ),
+        seed=1,
+    )
+    assert zhelie_engine.enter_realm(None, 0, MO_ZHELIE) is True
+    zhelie_tags = {
+        tag["tag"]: tag
+        for tag in visible_snapshot(
+            SimpleNamespace(engine=zhelie_engine, human_seat=0, pack=pack)
+        )["players"][0]["hero_tags"]
+    }
+    assert zhelie_tags["realm"] == {
+        "tag": "realm",
+        "label": "鸷烈境",
+        "description": display_term_description("鸷烈境"),
+        "realm_id": MO_ZHELIE,
+        "realm_order": 1,
+    }
+    assert zhelie_tags["realm"]["description"].strip(), (
+        "悬停解释非空（前端据此挂主题浮层宿主）"
     )
 
 
@@ -14133,6 +14422,8 @@ def test_the_ui_smoke_hero_zone_and_skill_fixtures_match_the_real_snapshot_shape
         "star",
         "state",
         "description",
+        # skill-detail-ux 票 03：术语分段（与可操作清单同一份）
+        "description_segments",
         "ui",
     }
     # 2026-12-04：觉醒技多一个 `awakened`（限定技多 `limited_used`）；其余技能仍是
@@ -14716,7 +15007,10 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # jie-huo-pangde 票 01：界庞德移动版【马术】/【鞬出】⇒ 380 → 382。
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 400 → 402；票 02：界邓艾三条 ⇒ 402 → 405；
     # 票 03：界姜维三条 ⇒ 405 → 408；票 04：界左慈两条 ⇒ 408 → 410。
-    assert len(expected_skills) == 415, f"CATALOG 技能数变了：{len(expected_skills)}"
+    # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（`carrier=REALM`）补进 `skills`
+    # 描述（票 01 留下的那条等式）⇒ 415 → 416。
+    # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
+    assert len(expected_skills) == 423, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)
@@ -14783,6 +15077,221 @@ def test_the_description_lookup_fails_closed_to_the_explicit_placeholder() -> No
     assert skill_description(yiji) == SKILL_DESCRIPTIONS[yiji]
     assert skill_description("hero.nobody.skill") == DESCRIPTION_FALLBACK
     assert skill_description(None) == DESCRIPTION_FALLBACK
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 01：术语表 + 引号迁移 + 术语分段读口（spec §2.1–§2.3 / §3）
+# ---------------------------------------------------------------------------
+
+TERM_NAMES = (
+    "凶", "蓄力", "权", "田", "整肃", "营", "椎", "星", "铃", "霆", "扈",
+    "北伐", "梦魇", "幽思境", "魔境", "愁醴", "鸷烈境", "整军", "化身",
+)
+"""spec §2.2「术语表 v1」的 19 条（独立真源：抄自签收稿，不从 `descriptions.json` 派生）。"""
+
+_TONG_MING_TERMS = ("鸷烈境", "整军", "化身")
+"""既是技能名又是术语表词条的三个名字（spec §2.1「同名时术语优先」⇒ 写 `「」`）。"""
+
+
+def test_the_terms_table_covers_the_spec_vocabulary() -> None:
+    """spec §2.2：19 条术语齐全、每条解释非空（空值在加载期就报错）。"""
+    from sgs_web.descriptions import TERM_DESCRIPTIONS
+
+    assert len(TERM_NAMES) == 19, "术语表 v1 的条数漂了"
+    assert set(TERM_DESCRIPTIONS) == set(TERM_NAMES), (
+        "descriptions.json 的 terms 段与 spec §2.2 不一致："
+        f"缺 {sorted(set(TERM_NAMES) - set(TERM_DESCRIPTIONS))}"
+        f" / 多 {sorted(set(TERM_DESCRIPTIONS) - set(TERM_NAMES))}"
+    )
+    for name, text in TERM_DESCRIPTIONS.items():
+        assert isinstance(text, str) and text.strip(), f"术语 {name!r} 的解释是空串"
+
+
+def test_the_term_lookup_fails_closed_and_trims_only_the_base_text() -> None:
+    """术语读口：缺条目显式兜底（不返回空串）；展示文案只裁**基础文案**的「本仓」注记。"""
+    from sgs_web.descriptions import (
+        DESCRIPTION_FALLBACK,
+        TERM_DESCRIPTIONS,
+        display_term_description,
+        term_description,
+        trimmed_description,
+    )
+
+    assert term_description("凶") == TERM_DESCRIPTIONS["凶"]
+    assert term_description("no_such_term") == DESCRIPTION_FALLBACK
+    assert term_description(None) == DESCRIPTION_FALLBACK, "空名也走同一条兜底，不返回空串"
+    assert term_description("") == DESCRIPTION_FALLBACK
+    assert display_term_description("no_such_term") == DESCRIPTION_FALLBACK
+
+    noted = [name for name, text in TERM_DESCRIPTIONS.items() if "本仓" in text]
+    assert {"愁醴", "整军"} <= set(noted), (
+        "愁醴 = 牌描述、整军 = 【整军】技能描述：复用来的基础文案带着「本仓」注记"
+    )
+    for name in noted:
+        shown = display_term_description(name)
+        assert shown == trimmed_description(TERM_DESCRIPTIONS[name])
+        assert shown.strip() and "本仓" not in shown, f"术语 {name!r} 的展示文案还带注记"
+
+
+def test_the_description_read_ports_preserve_newlines() -> None:
+    """换行原样保留（spec §2.2 / §2.4）：服务端不 strip，`\\n` 交前端 `pre-line` 渲染。"""
+    from sgs_web.descriptions import (
+        TERM_DESCRIPTIONS,
+        display_skill_description,
+        display_term_description,
+        skill_description,
+        term_segments,
+        trimmed_description,
+    )
+
+    # 独立真源：`hero.yuji_mobile.guohuo` 的可见文案以两个换行收尾（注记在它们之后）。
+    raw = skill_description("hero.yuji_mobile.guohuo")
+    assert "\n\n本仓" in raw, "取样条目必须真的带换行，否则这条断言是空转"
+    assert display_skill_description("hero.yuji_mobile.guohuo").endswith("\n\n"), (
+        "读口把可见文案的换行 strip 掉了"
+    )
+    assert trimmed_description("甲\n乙") == "甲\n乙", "裁注记只切「本仓」注记，不动内部换行"
+    multiline = [name for name, text in TERM_DESCRIPTIONS.items() if "\n" in text]
+    assert multiline, "术语解释支持换行（spec §2.2）：至少一条解释带 \\n"
+    for name in multiline:
+        assert "\n" in display_term_description(name), f"术语 {name!r} 的换行被读口 strip 了"
+    text = "第一行\n「凶」\n第二行"
+    assert "".join(segment["text"] for segment in term_segments(text)) == text, "分段弄丢了换行"
+
+
+def test_term_segments_only_underline_registered_terms_inside_corner_quotes() -> None:
+    """术语分段（spec §2.1 / §3）：只认 `「…」` 且整段精确匹配术语表；引号本身是普通文本。"""
+    from sgs_web.descriptions import TERM_DESCRIPTIONS, term_segments
+
+    hit = term_segments("弃置「凶」。")
+    assert [segment["kind"] for segment in hit] == ["text", "term", "text"], hit
+    assert hit[1]["text"] == "凶", "术语段只含词本身（引号不进下划线）"
+    assert hit[0]["text"] == "弃置「" and hit[2]["text"] == "」。", "「」算普通文本段"
+    assert "".join(segment["text"] for segment in hit) == "弃置「凶」。", "分段必须可原地拼回"
+
+    miss = term_segments("「甲：摸2张牌/乙：回复1点体力」")
+    assert [segment["kind"] for segment in miss] == ["text"], "命不中的「」整段算普通文本"
+    assert miss[0]["text"] == "「甲：摸2张牌/乙：回复1点体力」"
+
+    partial = term_segments("「凶残」")
+    assert [segment["kind"] for segment in partial] == ["text"], "必须整段精确匹配，不做子串"
+    assert partial[0]["text"] == "「凶残」"
+
+    # ``“…”`` / ``【…】`` 不是术语容器（牌名 / 技能名不挂下划线）。
+    for text in ("“凶”", "【凶】"):
+        segments = term_segments(text)
+        assert [segment["kind"] for segment in segments] == ["text"], f"{text} 不该命中术语"
+        assert segments[0]["text"] == text
+
+    # 同名术语优先：既是技能名又是术语表词条的三个名字，写 `「」` 才算术语。
+    for name in _TONG_MING_TERMS:
+        assert name in TERM_DESCRIPTIONS, f"{name} 必须在术语表里（spec §2.1 同名优先）"
+        segments = term_segments(f"「{name}」")
+        assert [segment["kind"] for segment in segments] == ["text", "term", "text"], segments
+        assert segments[1]["text"] == name
+        assert [segment["kind"] for segment in term_segments(f"【{name}】")] == ["text"], (
+            f"【{name}】是技能容器，不是术语"
+        )
+
+    # 相邻命中：引号在两词之间仍是普通文本（可拼回原文）。
+    adjacent = term_segments("「凶」「田」")
+    assert [segment["kind"] for segment in adjacent] == [
+        "text", "term", "text", "term", "text",
+    ], adjacent
+    assert "".join(segment["text"] for segment in adjacent) == "「凶」「田」"
+    assert term_segments("") == []
+
+
+def test_the_migrated_skill_text_keeps_the_quote_convention() -> None:
+    """spec §2.1 / §2.3：迁移后 `skills` 段**可见**文案里，引号容器与内容一一对应。
+
+    判定顺序 = 术语表（含愁醴）> 牌名（44 张）> 技能名（`hero_skill_names` ∪
+    `NON_HERO_SKILL_NAMES`）> 原样不动，故可见文案里：
+
+    - `「…」` 只装术语表里的词（同名术语与牌 愁醴 都写 「」）；
+    - `【…】` 里没有牌名、也没有术语（同名术语优先 ⇒ 不留技能容器里）；
+    - `“…”` 里没有技能名、也没有术语；
+    - `本仓` 注记还在（迁移只动可见文案），裁切后的可见文案非空；3 处 Markdown `**` 没了。
+    """
+    from sgs.data import hero_skill_names, load_hero_tables
+
+    from sgs_web.descriptions import (
+        SKILL_DESCRIPTIONS,
+        TERM_DESCRIPTIONS,
+        trimmed_description,
+    )
+    from sgs_web.display import NON_HERO_SKILL_NAMES
+
+    card_names = {
+        card_type.name for card_type in load_content_pack(deck_profile="standard_108").card_types
+    }
+    assert len(card_names) == 44, f"牌名边界漂了：{len(card_names)}"
+    skill_names = set(NON_HERO_SKILL_NAMES.values())
+    for table in load_hero_tables():
+        for hero in table.heroes:
+            skill_names.update(hero_skill_names(hero).values())
+    assert len(skill_names) >= 200, "技能名表读空了，这批断言会空转"
+    terms = set(TERM_DESCRIPTIONS)
+    assert len(terms) == 19
+
+    noted = 0
+    for key, raw in SKILL_DESCRIPTIONS.items():
+        visible = trimmed_description(raw)
+        assert visible.strip(), f"{key} 裁掉注记后没有可见文案"
+        if "本仓" in raw:
+            noted += 1
+            assert "本仓" not in visible, f"{key} 的注记没被裁掉"
+            assert raw.startswith(visible), f"{key} 的可见文案不是原文前缀"
+        for inner in re.findall(r"「([^「」]*)」", visible):
+            assert inner in terms, f"{key} 的「{inner}」不是术语表里的词"
+        for inner in re.findall(r"【([^【】]*)】", visible):
+            assert inner not in card_names, f"{key} 的【{inner}】是牌名（牌名写 “”）"
+            assert inner not in terms, f"{key} 的【{inner}】是术语（同名术语优先 ⇒ 写 「」）"
+        for inner in re.findall(r"“([^“”]*)”", visible):
+            assert inner not in skill_names, f"{key} 的“{inner}”是技能名（技能名写 【】）"
+            assert inner not in terms, f"{key} 的“{inner}”是术语（术语写 「」）"
+    assert noted > 0, "「本仓」注记一条都不在了（迁移只许动可见文案）"
+
+    for key in (
+        "hero.jie_caocao.jianxiong",
+        "hero.huangfusong.zhengjun_mark",
+        "hero.zhujun.houfeng_mark",
+    ):
+        assert "**" not in trimmed_description(SKILL_DESCRIPTIONS[key]), (
+            f"{key} 的可见文案还有 Markdown **（spec §2.3 的 3 处）"
+        )
+    bolded = [
+        key for key, raw in SKILL_DESCRIPTIONS.items() if "**" in trimmed_description(raw)
+    ]
+    assert not bolded, f"可见文案里还有 Markdown **：{bolded}"
+
+
+def test_the_migration_leaves_bare_registered_words_alone() -> None:
+    """spec §2.3：裸露的登记词不自动套；同名时术语赢（鸷烈境 / 整军 / 化身 / 愁醴 写 「」）。"""
+    from sgs_web.descriptions import SKILL_DESCRIPTIONS, trimmed_description
+
+    def visible(key: str) -> str:
+        return trimmed_description(SKILL_DESCRIPTIONS[key])
+
+    # 谋刘备【章武】②：「蓄力点」是裸词（原样留着）；同段的“仁德”是技能名。
+    zhangwu = visible("hero.mou_liubei.zhangwu")
+    assert "你的蓄力点上限减半" in zhangwu, "裸露的登记词（蓄力）不得被自动套上 「」"
+    assert "「蓄力」" not in zhangwu
+    assert "因【仁德】获得过牌的角色" in zhangwu
+
+    # 同名术语优先：整军（皇甫嵩技能名 + 术语）、化身（左慈技能名 + 术语）、
+    # 愁醴（牌名 + 术语）在可见文案里都写 「」。
+    assert "只由「整军」写下的标记产出" in visible("hero.huangfusong.zhengjun_mark")
+    assert "作为「化身」牌" in visible("hero.zuoci.huashen")
+    assert "花色相同的「愁醴」" in visible("hero.mo_caozhi.shuli")
+
+    # 牌名写 “”：界关羽【武圣】的两个【杀】都迁成 “杀”。
+    wusheng = visible("hero.jie_guanyu.wusheng")
+    assert "当“杀”使用或打出" in wusheng
+    assert "方块“杀”无距离限制" in wusheng
+
+    # 认不出来的引号内容原样不动（选项行）。
+    assert "【甲：摸2张牌/乙：回复1点体力】" in visible("hero.feng_guanyu.yiyun")
 
 
 def test_the_card_and_skill_contracts_carry_the_server_side_description() -> None:
@@ -22216,6 +22725,75 @@ def test_the_pojun_return_segment_is_named_in_chinese() -> None:
     )
 
 
+def test_the_beifa_marker_is_named_in_chinese() -> None:
+    """「北伐」标记效果显示「北伐」——不是整句 requirement（mo-realm 票 01 的实机报障点）。
+
+    用户 2026-12-15：`hero.mou_jiangwei.beifa` 在 `_skill_display_name` 的三条路都落空（不是
+    武将技能、无 `_mark` / `_return` 后缀、`skill_names` 里没有它）⇒ 印出整句
+    「拥有“北伐”标记的角色只能对其施加者或自己使用牌」。裁定 Q8 A 把短名**显式**写进
+    `descriptions.json:skill_names`，本用例走真实读口（同一份展示名表）钉住。
+    """
+    from sgs_web.projection import _skill_display_name
+
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(pack=pack, seats=[SeatSpec(), SeatSpec()])
+
+    assert _skill_display_name(state, "hero.mou_jiangwei.beifa") == "北伐", (
+        "显式短名（不再退化成整句 requirement）"
+    )
+
+
+def test_every_non_hero_carrier_definition_has_an_explicit_short_name() -> None:
+    """裁定 Q8 A（mo-realm 票 01）：**标记 / 牌标签 / 遗物 / 魔境效果**的每条定义都在
+    ``descriptions.json:skill_names`` 有**显式**中文短名——不靠 ``_mark`` / ``_return``
+    后缀回查，也不靠 ``CATALOG`` 的 requirement 整句兜底。
+
+    两条路都钉：① 真源表（``NON_HERO_SKILL_NAMES``，先 import 保证它读得出来 ⇒ 断言不会
+    空转）；② 真实读口 ``_skill_display_name`` 的返回值 = 那张表里的短名（不是整句牌面）。
+
+    mo-realm 票 02 补上 ``CarrierKind.REALM``：两条魔境效果（鸷烈境 / 幽思境）是**会进
+    同时机队列的引擎效果**（Q8 A 的"会进队列的引擎效果"那半）⇒ 短名照这条纪律同样显式。
+
+    doudizhu 票 08 补上 ``CarrierKind.MODE``：两条地主模式技能（飞扬 / 跋扈）不进任何武将牌、
+    只在技能清单 / 详情里出现 ⇒ 短名同样显式写进 ``skill_names``（不退回 id / requirement）。
+    """
+    from sgs.effects import CarrierKind
+    from sgs.skills.catalog import CATALOG
+    from sgs_web.display import NON_HERO_SKILL_NAMES
+    from sgs_web.projection import _skill_display_name
+
+    assert NON_HERO_SKILL_NAMES, "短名表读空了 ⇒ 下面几条断言会空转"
+    pack = load_content_pack(deck_profile="standard_108")
+    state = build_state(pack=pack, seats=[SeatSpec(), SeatSpec()])
+    carriers = (
+        CarrierKind.MARKER,
+        CarrierKind.CARD_TAG,
+        CarrierKind.RELIC,
+        CarrierKind.REALM,
+        CarrierKind.MODE,
+    )
+    definitions = {
+        definition.skill_id: definition
+        for definition in CATALOG.values()
+        if definition.carrier in carriers
+    }
+    # 8 条标记（鸷烈境已移去 REALM）+ 1 条牌标签 + 7 条遗物 + 2 条魔境效果 + 2 条模式技能 = 20。
+    assert len(definitions) >= 20, f"载体筛选读空了：{sorted(definitions)}"
+    assert _skill_display_name(state, "hero.mo_guanyu.zhelie") == "鸷烈境"
+    assert _skill_display_name(state, "hero.mo_caozhi.yousijing") == "幽思境"
+    missing = sorted(
+        skill_id for skill_id in definitions if skill_id not in NON_HERO_SKILL_NAMES
+    )
+    assert not missing, f"descriptions.json:skill_names 缺显式短名：{missing}"
+    for skill_id, definition in sorted(definitions.items()):
+        assert _skill_display_name(state, skill_id) == NON_HERO_SKILL_NAMES[skill_id], (
+            f"{skill_id} 的显示名不是 skill_names 里那条短名（别退化成整句 requirement）"
+        )
+        assert _skill_display_name(state, skill_id) != definition.requirement, (
+            f"{skill_id} 退化成整句 requirement：{definition.requirement}"
+        )
+
+
 def _session_at_the_two_marker_order_face() -> Session:
     """真引擎：座位 0 身上两枚已成功的整肃标记 ⇒ 弃牌阶段末停在「选一条发动」的面。"""
     from sgs.skills.zhengsu import new_marker, note_discard, note_use, succeeded
@@ -22864,3 +23442,1078 @@ def test_the_narrative_says_give_to_for_a_hand_transfer() -> None:
     assert "3 张牌" in texts[2][[i for i, t in enumerate(texts[2]) if "交给" in t][0]], (
         "第三人只看到张数（牌面不可见）"
     )
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 02：文案覆盖层 + /api/skill-texts + /api/heroes 逐级 / 分段
+# ---------------------------------------------------------------------------
+
+
+SKILL_TEXT_OVERLAY_SAMPLE = {
+    "skills": {
+        "hero.mo_guanyu.wumo": {
+            "description": "覆盖后的完整描述：弃置「凶」并进入「整军」。",
+            "levels": {"1": "1级：覆盖一级文案", "2": "2级：覆盖二级文案"},
+        },
+    },
+    "terms": {"整军": "覆盖后的整军解释"},
+}
+"""一张最小但三格俱全（description / levels / terms）的覆盖层样例。"""
+
+_BAD_SKILL_TEXT_OVERLAYS = (
+    ["not", "a", "table"],
+    "x",
+    {"unknown": {}},
+    {"skills": "x"},
+    {"terms": []},
+    {"skills": {"": {"description": "x"}}},
+    {"skills": {"hero.mo_guanyu.wumo": "x"}},
+    {"skills": {"hero.mo_guanyu.wumo": {}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"description": 1}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"description": ""}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"description": "   "}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"unknown": "x"}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": "x"}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": {"one": "1级：x"}}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": {"1": ""}}}},
+    {"skills": {"hero.mo_guanyu.wumo": {"levels": {"1": 2}}}},
+    {"terms": {"整军": ""}},
+    {"terms": {"整军": 3}},
+    {"terms": {"": "x"}},
+)
+"""坏报文清单：形状 / 值类型 / `levels` 键 / 非空，逐条都不许落盘。"""
+
+
+def test_the_skill_text_overlay_module_round_trips_and_validates(tmp_path: Path) -> None:
+    """票 02 §1：``skill_text.py`` 整表覆盖保存、严格校验、坏报文 ValueError 且一字节不写。
+
+    读路径的纪律与 ``prompts_overlay`` 同姿态：坏 JSON / 坏条目 ⇒ **丢那一条**（fail-open），
+    写路径遇到同样的条目 ⇒ 报错（fail-closed）；两半走**同一个**校验器。
+    """
+    from sgs_web.skill_text import load_skill_text_overlay, save_skill_text_overlay
+
+    path = tmp_path / "state" / "skill-text-overlay.json"
+    assert load_skill_text_overlay(path) == {"skills": {}, "terms": {}}, "缺文件 ⇒ 空表（两格俱全）"
+
+    saved = save_skill_text_overlay(SKILL_TEXT_OVERLAY_SAMPLE, path)
+    assert saved == SKILL_TEXT_OVERLAY_SAMPLE, saved
+    assert path.is_file()
+    assert load_skill_text_overlay(path) == SKILL_TEXT_OVERLAY_SAMPLE
+
+    # 整表覆盖：再存一份就把旧表整份换掉（不是合并）。
+    replaced = {"skills": {}, "terms": {"幽思境": "新解释"}}
+    assert save_skill_text_overlay(replaced, path) == replaced
+    assert load_skill_text_overlay(path) == replaced
+
+    # 回到三格俱全的表，再逐条打坏报文：每一条都 ValueError，文件字节一个不动。
+    save_skill_text_overlay(SKILL_TEXT_OVERLAY_SAMPLE, path)
+    before = path.read_bytes()
+    for bad in _BAD_SKILL_TEXT_OVERLAYS:
+        with pytest.raises(ValueError):
+            save_skill_text_overlay(bad, path)
+    assert path.read_bytes() == before, "坏报文不许把落盘的表改掉一个字节"
+    assert load_skill_text_overlay(path) == SKILL_TEXT_OVERLAY_SAMPLE
+
+    # 条目数上限 4096：超限的整份报文也拒。
+    too_many = {"terms": {f"术语{i}": "解释" for i in range(4097)}}
+    with pytest.raises(ValueError):
+        save_skill_text_overlay(too_many, path)
+    assert path.read_bytes() == before
+
+
+def test_the_skill_text_overlay_read_path_drops_bad_entries_only(tmp_path: Path) -> None:
+    """读路径 fail-open：同一份文件里坏一条只丢那一条（用户调好的其它文案不跟着回默认）。"""
+    from sgs_web.skill_text import load_skill_text_overlay
+
+    path = tmp_path / "skill-text-overlay.json"
+    path.write_text(
+        json.dumps(
+            {
+                "skills": {
+                    "hero.mo_guanyu.wumo": {"description": "好的", "levels": {"1": "1级：好"}},
+                    "hero.bad.levels": {"levels": {"one": "坏键"}},
+                    "hero.bad.typed": {"description": 7},
+                },
+                "terms": {"整军": "好的解释", "幽思境": 9},
+                "unknown": {"x": "y"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    assert load_skill_text_overlay(path) == {
+        "skills": {"hero.mo_guanyu.wumo": {"description": "好的", "levels": {"1": "1级：好"}}},
+        "terms": {"整军": "好的解释"},
+    }
+    path.write_text("{not json", encoding="utf-8")
+    assert load_skill_text_overlay(path) == {"skills": {}, "terms": {}}, "坏 JSON 也 fail-open 成空表"
+
+
+def test_the_skill_text_overlay_route_survives_a_restart(tmp_path: Path) -> None:
+    """票 02 §2：``GET/POST /api/skill-texts`` 与 ``/api/prompts`` 同一段路由姿态。
+
+    GET 回**裸覆盖层**；POST 整表覆盖、回显落盘后的表；落点 = 注册表 ``state_dir`` 下的
+    ``skill-text-overlay.json``（不是 ``runs/``，验收窗口会清它）；换一个注册表（= 重启
+    进程）读同一份 ``state/`` 仍读得回来。
+    """
+    from sgs_web.serve import GameRegistry
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+
+    status, body = _get_with_the_real_handler(registry, "/api/skill-texts")
+    assert status == 200 and body == {"skills": {}, "terms": {}}, body
+
+    status, saved = _post_with_the_real_handler(
+        registry, "/api/skill-texts", SKILL_TEXT_OVERLAY_SAMPLE
+    )
+    assert status == 200 and saved == SKILL_TEXT_OVERLAY_SAMPLE, (status, saved)
+    assert (state_dir / "skill-text-overlay.json").is_file(), "落点在 state_dir，不是 runs/"
+    assert not (runs_dir / "skill-text-overlay.json").exists(), "验收窗口会清 runs/，不许放那儿"
+
+    status, body = _get_with_the_real_handler(registry, "/api/skill-texts")
+    assert status == 200 and body == SKILL_TEXT_OVERLAY_SAMPLE, body
+
+    # "重启"：新的注册表读同一份 state_dir —— 换端口 / 重启都要读得回来。
+    restarted = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, body = _get_with_the_real_handler(restarted, "/api/skill-texts")
+    assert status == 200 and body == SKILL_TEXT_OVERLAY_SAMPLE, body
+    assert restarted.skill_text_overlay() == SKILL_TEXT_OVERLAY_SAMPLE
+
+
+def test_a_bad_skill_text_overlay_is_a_400_and_writes_nothing(tmp_path: Path) -> None:
+    """坏报文 ⇒ 400 + ``error``，覆盖层文件**逐字节不变**（没有文件时也不许留下半份）。"""
+    from sgs_web.serve import GameRegistry
+
+    state_dir = tmp_path / "state"
+    path = state_dir / "skill-text-overlay.json"
+    registry = GameRegistry(runs_dir=tmp_path / "runs", state_dir=state_dir)
+
+    status, body = _post_with_the_real_handler(registry, "/api/skill-texts", ["not", "a", "table"])
+    assert status == 400 and "error" in body, (status, body)
+    assert not path.exists(), "坏报文不许留下半份存档"
+
+    status, saved = _post_with_the_real_handler(
+        registry, "/api/skill-texts", SKILL_TEXT_OVERLAY_SAMPLE
+    )
+    assert status == 200 and saved == SKILL_TEXT_OVERLAY_SAMPLE, (status, saved)
+    before = path.read_bytes()
+    for bad in _BAD_SKILL_TEXT_OVERLAYS:
+        status, body = _post_with_the_real_handler(registry, "/api/skill-texts", bad)
+        assert status == 400 and "error" in body, (bad, status, body)
+    assert path.read_bytes() == before, "坏报文改掉了覆盖层文件的一个字节"
+    status, body = _get_with_the_real_handler(registry, "/api/skill-texts")
+    assert status == 200 and body == SKILL_TEXT_OVERLAY_SAMPLE, body
+
+
+def test_the_skill_text_overlay_file_is_gitignored() -> None:
+    """覆盖层是 ``state/`` 下的用户数据：缺省落点在 gitignored 目录，``git check-ignore`` 认。"""
+    from sgs_web.skill_text import SKILL_TEXT_OVERLAY_PATH
+
+    assert SKILL_TEXT_OVERLAY_PATH.name == "skill-text-overlay.json"
+    assert SKILL_TEXT_OVERLAY_PATH.parent.name == "state"
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "check-ignore", "-v", str(SKILL_TEXT_OVERLAY_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"覆盖层文件没被 git 忽略：stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+    assert "state/" in result.stdout
+
+
+def test_the_skill_text_overlay_reaches_the_description_read_ports(tmp_path: Path) -> None:
+    """票 02 §3：读口叠加（技能全文 / 逐级 / 术语）——覆盖层优先、且**不**裁「本仓」注记。
+
+    测试自给自足：自己写一份覆盖层文件再读回（不依赖任何上一条用例留下的注册表）。判据
+    分两半：覆盖层文本**逐字**出来（连「本仓」字样也在，用户写的是可见文案）；没被覆盖
+    的基础文案仍走原来的「裁注记」口径（``trimmed_description``）。
+    """
+    from sgs_web.descriptions import (
+        DESCRIPTION_FALLBACK,
+        TERM_DESCRIPTIONS,
+        display_skill_description,
+        display_skill_levels,
+        display_term_description,
+        skill_description,
+        trimmed_description,
+    )
+    from sgs_web.skill_text import load_skill_text_overlay, save_skill_text_overlay
+
+    overlay = {
+        "skills": {
+            "hero.mo_guanyu.wumo": {
+                "description": "覆盖后的完整描述：弃置「凶」。本仓实现：用户写的不许裁",
+                "levels": {"1": "1级：覆盖一级文案", "2": "2级：覆盖二级文案"},
+            },
+            "hero.feng_simayi.yingshi": {"levels": {"1": "1级：鹰视覆盖"}},
+        },
+        "terms": {
+            "整军": "覆盖后的整军解释。本仓实现：用户写的不许裁",
+            "幽思境": "覆盖后的幽思境解释",
+        },
+    }
+    path = tmp_path / "state" / "skill-text-overlay.json"
+    assert save_skill_text_overlay(overlay, path) == overlay
+    loaded = load_skill_text_overlay(path)
+
+    # 技能全文：覆盖层优先（含「本仓」字样也不裁），没覆盖的仍裁基础文案。
+    wumo = "hero.mo_guanyu.wumo"
+    assert display_skill_description(wumo, loaded) == overlay["skills"][wumo]["description"]
+    assert "本仓" in display_skill_description(wumo, loaded), "覆盖层文本被裁了注记"
+    assert display_skill_description(wumo) == trimmed_description(skill_description(wumo)), (
+        "不给覆盖层时读口必须与票 01 同口径（基础文案裁注记）"
+    )
+    assert display_skill_description(wumo) != overlay["skills"][wumo]["description"]
+
+    trimmed_id = "hero.shen_ganning.poxi"
+    raw_base = skill_description(trimmed_id)
+    assert "本仓" in raw_base, "取样条目要带注记，否则这条裁切断言是空转"
+    assert display_skill_description(trimmed_id, loaded) == trimmed_description(raw_base)
+    assert "本仓" not in display_skill_description(trimmed_id, loaded)
+    assert display_skill_description("hero.nobody.skill", loaded) == DESCRIPTION_FALLBACK
+    assert display_skill_description(None, loaded) == DESCRIPTION_FALLBACK
+
+    # 逐级文案：只有覆盖层里有值才有；返回副本（改返回值回不到覆盖层上）。
+    assert display_skill_levels(wumo, loaded) == overlay["skills"][wumo]["levels"]
+    assert display_skill_levels("hero.feng_simayi.yingshi", loaded) == {"1": "1级：鹰视覆盖"}
+    assert display_skill_levels(trimmed_id, loaded) == {}, "没覆盖层的技能不带逐级文案"
+    assert display_skill_levels(wumo) == {}, "不给覆盖层 = 基础文案没有逐级字段"
+    assert display_skill_levels(None, loaded) == {}
+    levels = display_skill_levels(wumo, loaded)
+    levels["1"] = "改掉"
+    assert display_skill_levels(wumo, loaded)["1"] == "1级：覆盖一级文案", "返回的是副本"
+
+    # 术语解释：覆盖层优先（不裁），其余仍走基础 terms 表（裁注记），缺条目显式兜底。
+    assert display_term_description("整军", loaded) == overlay["terms"]["整军"]
+    assert "本仓" in display_term_description("整军", loaded)
+    assert display_term_description("整军") == trimmed_description(TERM_DESCRIPTIONS["整军"])
+    assert display_term_description("凶", loaded) == trimmed_description(TERM_DESCRIPTIONS["凶"])
+    assert display_term_description("no_such_term", loaded) == DESCRIPTION_FALLBACK
+    assert display_term_description(None, loaded) == DESCRIPTION_FALLBACK
+    assert display_term_description("", loaded) == DESCRIPTION_FALLBACK
+
+
+def _hero_skill_entries(catalog: list[dict]) -> dict[str, dict]:
+    """把 ``/api/heroes`` 的 ``heroes``（真名分组 → 版本格 → 技能）摊成技能 id → 条目。"""
+    return {
+        skill["id"]: skill
+        for group in catalog
+        for version in group["versions"]
+        for skill in version["skills"]
+    }
+
+
+def test_the_hero_catalog_applies_the_skill_text_overlay(tmp_path: Path) -> None:
+    """票 02 §2 / §4：``/api/heroes`` 的技能条目——``level_max``（>1 才带）、``levels``（仅
+    覆盖层有值时出现）、``description`` 叠加覆盖层、``description_segments`` 跟着叠加。
+
+    判据分三段：覆盖层之前（可升级技能带 ``level_max`` 不带 ``levels``；普通技能两格都
+    没有）、整表 POST 之后（同一注册表 + 重启后的新注册表都读得到）、以及读口从落盘文件
+    读到同一份新值（保存后下一次取文案即叠加，不留陈旧缓存）。
+    """
+    from sgs.skills import CATALOG
+
+    from sgs_web.descriptions import (
+        display_skill_description,
+        display_skill_levels,
+        display_term_description,
+        term_segments,
+    )
+    from sgs_web.serve import GameRegistry
+    from sgs_web.skill_text import load_skill_text_overlay
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, payload = _get_with_the_real_handler(registry, "/api/heroes")
+    assert status == 200, payload
+    entries = _hero_skill_entries(payload["heroes"])
+
+    wumo, yingshi = "hero.mo_guanyu.wumo", "hero.feng_simayi.yingshi"
+    plain = "hero.mo_guanyu.duqin"
+    for skill_id in (wumo, yingshi):
+        assert entries[skill_id]["level_max"] == int(CATALOG[skill_id].level_max)
+        assert "levels" not in entries[skill_id], "覆盖层没值时 levels 不许出现"
+    assert entries[wumo]["level_max"] == 4, "【武魔】牌面 4 级（独立真源：spec §1 #1）"
+    assert entries[yingshi]["level_max"] == 3
+    for key in ("level_max", "levels"):
+        assert key not in entries[plain], f"1 级技能不该带 {key}"
+
+    def fresh_entries() -> dict[str, dict]:
+        code, body = _get_with_the_real_handler(registry, "/api/heroes")
+        assert code == 200, body
+        return _hero_skill_entries(body["heroes"])
+
+    fresh = fresh_entries()
+    assert fresh[wumo]["description"] == display_skill_description(wumo)
+    assert fresh[wumo]["description_segments"] == term_segments(fresh[wumo]["description"]), (
+        "开局页的分段由 descriptions.term_segments 出（与票 03 共用一份形状）"
+    )
+
+    overlay = {
+        "skills": {
+            wumo: {
+                "description": "覆盖后的默认完整描述：弃置「凶」，再说「整军」。",
+                "levels": {"1": "1级：覆盖一级文案", "2": "2级：覆盖二级文案"},
+            }
+        },
+        "terms": {"整军": "覆盖后的整军解释", "凶": "覆盖后的凶解释"},
+    }
+    status, saved = _post_with_the_real_handler(registry, "/api/skill-texts", overlay)
+    assert status == 200 and saved == overlay, (status, saved)
+
+    after = fresh_entries()[wumo]
+    assert after["description"] == overlay["skills"][wumo]["description"]
+    assert after["levels"] == overlay["skills"][wumo]["levels"]
+    assert after["level_max"] == 4, "level_max 始终来自 SkillDef（不随覆盖层变）"
+    segments = after["description_segments"]
+    assert "".join(part["text"] for part in segments) == after["description"]
+    terms = [part for part in segments if part["kind"] == "term"]
+    assert [part["text"] for part in terms] == ["凶", "整军"], terms
+    assert terms[0]["description"] == "覆盖后的凶解释", "术语段带叠加后的解释（前端零解析）"
+    assert terms[1]["description"] == "覆盖后的整军解释"
+
+    # 没被覆盖的技能按原样：可升级的仍只有 level_max，1 级技能两格都没有。
+    fresh = fresh_entries()
+    assert "levels" not in fresh[yingshi], "levels 只在覆盖层有值时出现"
+    assert "level_max" not in fresh[plain]
+
+    # 重启（新注册表读同一份 state_dir）后 /api/heroes 仍叠加同一份覆盖层。
+    restarted = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    status, payload = _get_with_the_real_handler(restarted, "/api/heroes")
+    assert status == 200, payload
+    assert _hero_skill_entries(payload["heroes"])[wumo]["levels"] == (
+        overlay["skills"][wumo]["levels"]
+    )
+
+    # 读口从落盘文件读到同一份新值（保存后下一次取文案即叠加）。
+    loaded = load_skill_text_overlay(state_dir / "skill-text-overlay.json")
+    assert display_skill_description(wumo, loaded) == overlay["skills"][wumo]["description"]
+    assert display_skill_levels(wumo, loaded) == overlay["skills"][wumo]["levels"]
+    assert display_term_description("整军", loaded) == "覆盖后的整军解释"
+
+
+def test_term_segments_resolve_terms_through_the_overlay() -> None:
+    """票 02 §3：分段对**叠加后的文本**做——覆盖层 ``terms`` 改解释、新词条也认。
+
+    分段形状与票 01 同一份（普通段 / 术语段，可原地拼回），票 02 只把术语解释（叠加后的
+    ``description``）挂到术语段上、并让覆盖层里的词条进入「认得哪些术语」。
+    """
+    from sgs_web.descriptions import (
+        TERM_DESCRIPTIONS,
+        term_segments,
+        trimmed_description,
+    )
+
+    base = term_segments("弃置「凶」。")
+    assert [part["kind"] for part in base] == ["text", "term", "text"], base
+    assert base[1]["description"] == trimmed_description(TERM_DESCRIPTIONS["凶"]), (
+        "基础术语的解释走 display_term_description（裁注记）"
+    )
+
+    overlay = {"terms": {"凶": "覆盖后的凶解释。本仓实现：不裁", "新术语": "新写解释"}}
+    overlaid = term_segments("弃置「凶」。", overlay)
+    assert overlaid[1]["description"] == overlay["terms"]["凶"], "覆盖层解释不裁注记"
+    assert "".join(part["text"] for part in overlaid) == "弃置「凶」。", "分段必须可原地拼回"
+
+    # 覆盖层新增的术语名（不在基础表里）也认；没给覆盖层时不认。
+    added = term_segments("见「新术语」一次。", overlay)
+    assert [part["kind"] for part in added] == ["text", "term", "text"], added
+    assert added[1]["text"] == "新术语" and added[1]["description"] == "新写解释"
+    assert [part["kind"] for part in term_segments("见「新术语」一次。")] == ["text"], (
+        "没给覆盖层时不认基础术语表外的词条"
+    )
+
+    # 命不中的「」仍整段是普通文本；对覆盖层技能全文分段时解释按叠加后的表。
+    assert [part["kind"] for part in term_segments("「甲：摸2张牌」", overlay)] == ["text"]
+    text = "覆盖文本：弃置「凶」并「整军」。"
+    segments = term_segments(text, overlay)
+    assert "".join(part["text"] for part in segments) == text
+    term_parts = [part for part in segments if part["kind"] == "term"]
+    assert [part["text"] for part in term_parts] == ["凶", "整军"], term_parts
+    assert term_parts[0]["description"] == overlay["terms"]["凶"]
+    assert term_parts[1]["description"] == trimmed_description(TERM_DESCRIPTIONS["整军"])
+
+
+# ---------------------------------------------------------------------------
+# skill-detail-ux 票 03：对战载荷的当前级文案 + 技能动态字段的逐步骤显示事实
+# ---------------------------------------------------------------------------
+
+
+def test_the_battle_skill_payload_carries_the_display_text_and_the_level_texts(
+    tmp_path: Path,
+) -> None:
+    """票 03 §1：对战载荷的两处技能清单都带「默认文案 + 分段」与「逐级文案 + 逐级分段」。
+
+    判据（spec §3）：服务端给好**每一份要显示的文本**与它的术语分段，前端按 `level` 选、
+    零解析 ⇒ `level` 变的时候文案与分段必须一起跟着变（`levels[level]` / `level_segments[level]`
+    在载荷里就位，`level` 由快照 / 显示事实给）。字段名与 ``/api/heroes`` 同一份形状
+    （`description` / `description_segments` / `levels`），逐级分段多一格 `level_segments`。
+    """
+    from sgs_web.descriptions import display_skill_description, term_segments
+    from sgs_web.serve import GameRegistry
+
+    runs_dir, state_dir = tmp_path / "runs", tmp_path / "state"
+    registry = GameRegistry(runs_dir=runs_dir, state_dir=state_dir)
+    overlay = SKILL_TEXT_OVERLAY_SAMPLE
+    assert registry.save_skill_text_overlay(overlay) == overlay
+    session = registry.create(
+        {
+            "player_count": 2,
+            "ai": "random",
+            "seed": 12,
+            "timeout_seconds": None,
+            "my_hero": "mo_guanyu",
+        }
+    )
+    payload = registry.view(session, after=-1, logs_after=0)
+    wumo, plain = "hero.mo_guanyu.wumo", "hero.mo_guanyu.duqin"
+    for where, entries in (
+        ("view.skills", payload["skills"]),
+        ("players[0].skills", payload["snapshot"]["players"][0]["skills"]),
+    ):
+        entry = next(item for item in entries if item["skill_id"] == wumo)
+        assert entry["description"] == display_skill_description(wumo, overlay), (
+            f"{where}：默认完整描述要叠加覆盖层"
+        )
+        assert entry["description_segments"] == term_segments(entry["description"], overlay), (
+            f"{where}：分段与 /api/heroes 同一份形状（术语段带覆盖层解释）"
+        )
+        assert entry["levels"] == overlay["skills"][wumo]["levels"], (
+            f"{where}：逐级文案原样来自覆盖层（前端按 level 选）"
+        )
+        assert entry["level_segments"] == {
+            key: term_segments(text, overlay)
+            for key, text in overlay["skills"][wumo]["levels"].items()
+        }, f"{where}：逐级分段要跟逐级文案同一份"
+        assert "".join(
+            part["text"] for part in entry["level_segments"]["2"]
+        ) == overlay["skills"][wumo]["levels"]["2"], f"{where}：逐级分段可原地拼回"
+        assert (entry["level"], entry["level_max"]) == (1, 4), f"{where}：既有等级键不动"
+
+        other = next(item for item in entries if item["skill_id"] == plain)
+        for key in ("levels", "level_segments"):
+            assert key not in other, f"{where}：没有逐级文案的技能不许带 {key}（向后兼容）"
+        assert other["description_segments"] == term_segments(other["description"])
+
+    # level 变（引擎真实写入口）⇒ 下一份载荷里 level 换档，逐级文案 / 分段早已就位。
+    assert session.engine.upgrade_skill(0, wumo) is True
+    after = registry.view(session, after=payload["cursor"], logs_after=payload["log_seq"])
+    bumped = next(item for item in after["skills"] if item["skill_id"] == wumo)
+    assert bumped["level"] == 2, "升级后载荷的 level 跟着变"
+    assert bumped["levels"]["2"] == overlay["skills"][wumo]["levels"]["2"]
+    assert bumped["level_segments"]["2"] == term_segments(
+        overlay["skills"][wumo]["levels"]["2"], overlay
+    ), "level 变成 2 ⇒ 当前级文案与分段按同一份 key 一起换"
+
+    # 详情那一侧同样（每座位一份）。座位 1 不是【武魔】的持有者，没有这条技能。
+    detail = {
+        entry["skill_id"]: entry
+        for entry in after["snapshot"]["players"][0]["skills"]
+    }
+    assert detail[wumo]["level"] == 2
+    assert detail[wumo]["levels"] == bumped["levels"]
+
+
+SKILL_DYNAMICS_OVERLAY = {
+    "skills": {
+        "hero.zhaotong_zhaoguang.yizan": {
+            "levels": {
+                "1": "1级：将一张牌当【杀】使用或打出。",
+                "2": "2级：将一张牌当【杀】或【闪】使用或打出。",
+            },
+        },
+    },
+    "terms": {},
+}
+"""票 03 的逐级文案取样：【翊赞】两级（覆盖层里只有 `levels`、没有 `description`）。"""
+
+
+def _skill_dynamics_batch() -> dict:
+    """票 03 §4 的**真会话**夹具：本人【赵统赵广】（可升级的【翊赞】+ 觉醒技【龙渊】），
+    对座【界张飞】（限定技【替身】）。
+
+    在**同一批**里把四格动态字段都改一遍：
+
+    ① 引擎升级（【翊赞】1→2，落 ``skill_level_change`` 记录）
+    ② 觉醒（【龙渊】在准备阶段强制发动；先置「视为满足条件」位，落位仍由派发环写）
+    ③ 失效（``skill_suppress`` —— 这一族走 ``adoptSkillLists`` 批首装终态）
+    ④ 引擎降级（2→1）+ 限定已用（``mark_limited_skill_used``，真实写入口，不落记录）
+
+    返回 ``{session, base, body, records, facts, seqs}``：``base`` = 批前载荷、``body`` =
+    批末载荷（= ``adoptSkillLists`` 吃到的那一份）、``records`` = 这一批的可见记录、
+    ``facts`` = 这一批下发的显示事实。
+    """
+    from sgs.data import hero_skill_id
+    from sgs.skills import JIE_TIEQI, mark_limited_skill_used
+
+    yizan = hero_skill_id("zhaotong_zhaoguang", "yizan")
+    longyuan = hero_skill_id("zhaotong_zhaoguang", "longyuan")
+    tishen = hero_skill_id("jie_zhangfei", "tishen")
+
+    session = Session(
+        seed=12,
+        ai="random",
+        timeout_seconds=None,
+        track_display=True,
+        rule_config=RuleConfig(player_count=2),
+        heroes=("zhaotong_zhaoguang", "jie_zhangfei"),
+        pause_after_game_start=True,
+    )
+    # 覆盖层与注册表建局同一条口径（挂在会话上，载荷与显示事实读同一份）：让「当前级文案」
+    # 也在这条真批里走一遍——level 变 ⇒ `skillShownText` 读到的文本与分段一起换。
+    session.skill_text_overlay = SKILL_DYNAMICS_OVERLAY
+    engine = session.engine
+    state = engine.state
+    assert engine.pending is None, "前提：建局停在 L0 边界（批从「尚未询问」起播）"
+    assert (state.player(0).hero, state.player(1).hero) == (
+        "zhaotong_zhaoguang",
+        "jie_zhangfei",
+    )
+    session.sample_display(cadence="view")  # 显示事实 / 脏签名的基线
+
+    def payload() -> dict:
+        return {
+            "session_id": "skill-dynamics",
+            "human_seat": 0,
+            "cursor": int(engine.records[-1].seq),
+            "pending": None,
+            "skills": build_skills(session, 0),
+            "snapshot": visible_snapshot(session),
+        }
+
+    base = payload()
+    mark = len(engine.records)
+    facts_from = len(session.display_facts)
+
+    # ① 升级
+    assert engine.upgrade_skill(0, yizan) is True
+    up_seq = int(engine.records[-1].seq)
+    session.sample_display(cadence="change")  # = 驱动里 stop_when 的同一次采样
+    # ② 觉醒（真时机：准备阶段）
+    assert engine.satisfy_awakening_condition(0, longyuan) is True
+    session.drive()
+    prepare_seq = next(
+        int(record.seq)
+        for record in engine.records[mark:]
+        if getattr(record, "timing", None) is Timing.PHASE_PREPARE
+    )
+    # ③ 失效（skill_suppress 记录 ⇒ 前端会走 adoptSkillLists）
+    assert engine.suppress_skills(0, JIE_TIEQI) is True
+    suppress_seq = int(engine.records[-1].seq)
+    session.sample_display(cadence="change")
+    # ④ 降级 + 限定已用（后者不落记录，用一条真记录当采样锚点）
+    assert engine.downgrade_skill(0, yizan) is True
+    down_seq = int(engine.records[-1].seq)
+    session.sample_display(cadence="change")
+    assert mark_limited_skill_used(state, 1, tishen) is True
+    engine.add_marker(
+        None, 1, name="探针", source_seat=1, source_skill_id="hero.probe.marker"
+    )
+    limited_seq = int(engine.records[-1].seq)
+    session.sample_display(cadence="change")
+    # 批尾还走一条记录（「不等 commit」= 事实要落在它**之前**的那一拍上）。
+    engine.add_marker(
+        None, 1, name="批尾", source_seat=1, source_skill_id="hero.probe.marker"
+    )
+
+    return {
+        "session": session,
+        "base": base,
+        "body": payload(),
+        "records": [
+            visible_record(record, viewer=0) for record in engine.records[mark:]
+        ],
+        "facts": session.display_facts[facts_from:],
+        "seqs": {
+            "up": up_seq,
+            "awaken": prepare_seq,
+            "suppress": suppress_seq,
+            "down": down_seq,
+            "limited": limited_seq,
+        },
+        "yizan": yizan,
+        "longyuan": longyuan,
+        "tishen": tishen,
+    }
+
+
+def test_the_skill_dynamics_fact_lands_on_the_step_that_changes_them() -> None:
+    """票 03 §2 / §4：`level` / `awakened` / `limited_used` / `state` 走**逐步骤**显示事实。
+
+    报障（spec §1 #3）：`player.skills` 是 delta-only、`view.skills` 的脏签名不看等级 / 觉醒 /
+    限定已用 ⇒ 这三格只有「批首装终态」或下一次 commit 才有新值。修法 = 一条**每步轻采样**的
+    技能动态事实（覆盖**所有座位**），事实的 `seq` = 变化那一拍记录流的末条。
+    """
+    batch = _skill_dynamics_batch()
+    facts = [fact for fact in batch["facts"] if fact["key"] == "dynamics"]
+    assert facts, "这一批必须下发技能动态事实（不是等 commit）"
+
+    def rows_at(seq: int) -> dict:
+        matches = [fact for fact in facts if fact["seq"] == seq]
+        assert matches, (
+            f"seq={seq} 那一拍没有技能动态事实："
+            f"{[(fact['seq'], [row['skill_id'] for row in fact['value']]) for fact in facts]}"
+        )
+        return {
+            (row["seat"], row["skill_id"]): row["fields"] for row in matches[-1]["value"]
+        }
+
+    yizan, longyuan, tishen = batch["yizan"], batch["longyuan"], batch["tishen"]
+    seqs = batch["seqs"]
+    assert len({*seqs.values()}) == len(seqs), (
+        f"夹具失效：四格变化要落在四个不同的 seq 上（否则测不到「各拍各的」）：{seqs}"
+    )
+
+    # 事实覆盖**所有座位**（界张飞的限定技那一格也要在，不是只看本人）。
+    every_seat = {row["seat"] for fact in facts for row in fact["value"]}
+    assert every_seat == {0, 1}, f"动态事实必须覆盖所有座位：{every_seat}"
+
+    # ① 升级：那一拍 level 就是 2（觉醒那拍之前）。
+    assert rows_at(seqs["up"])[(0, yizan)]["level"] == 2
+    assert rows_at(seqs["up"])[(0, yizan)]["state"] == "active"
+    # ② 觉醒：落在【龙渊】自己的时机（准备阶段）那一拍，之前是 False。
+    assert rows_at(seqs["awaken"])[(0, longyuan)]["awakened"] is True
+    assert rows_at(seqs["up"])[(0, longyuan)]["awakened"] is False
+    # ③ 失效：skill_suppress 那一拍 state 变 suppressed。
+    assert rows_at(seqs["suppress"])[(0, yizan)]["state"] == "suppressed"
+    assert rows_at(seqs["suppress"])[(0, longyuan)]["state"] == "suppressed"
+    # ④ 降级 + 限定已用。
+    assert rows_at(seqs["down"])[(0, yizan)]["level"] == 1
+    assert rows_at(seqs["limited"])[(1, tishen)]["limited_used"] is True
+    assert rows_at(seqs["awaken"])[(1, tishen)]["limited_used"] is False
+
+    # 事实挂在**批中段**（批尾还有别的记录）：不是批尾一次刷完。
+    last_seq = max(int(record["seq"]) for record in batch["records"])
+    assert seqs["up"] < last_seq and seqs["awaken"] < last_seq, (
+        f"事实必须落在批内那一步（seq={last_seq} 是批尾）：{seqs}"
+    )
+    assert facts[-1]["seq"] < last_seq, (
+        f"最后一条动态事实也不许拖到批尾：{[f['seq'] for f in facts]} vs {last_seq}"
+    )
+
+    # 同值去重（`sameFactValue` 的服务端那一半）：同一状态再采一次不追加事实。
+    session = batch["session"]
+    count = len(session.display_facts)
+    session.sample_display(cadence="change")
+    assert len(session.display_facts) == count, "值没变就不写新事实"
+
+
+def test_the_skill_dynamics_land_in_the_live_view_inside_the_batch() -> None:
+    """票 03 §3 / §4：这四格要在**回放到那条记录时**写进 live view，不在 commit。
+
+    走真的 `session.js`（`live_delta_probe`）：`base` = 批前载荷、`records` = 这一批记录、
+    `display_facts` = 这一批的显示事实；`adopt` = 批末载荷（含 `skill_suppress` ⇒ 生产路径
+    上 `applyView` 会调 `adoptSkillLists`）。三件事一起断：
+
+    1. 底稿帧 `frames[0]` 的动态字段还是**批前**的值（`adoptSkillLists` 只换结构，不提前
+       写批末的 `level` / `awakened` / `limited_used` / `state`）；
+    2. 那一拍记录一播完就变（亮在事实的 `seq` 那一帧上，不是最后一帧）；
+    3. 权威载荷（`state.view` / 响应体）一个字节都不动（`baseAfter` = 播完再读 `base`）。
+    """
+    batch = _skill_dynamics_batch()
+    probe = _run_live_delta_probe(
+        {
+            "base": batch["base"],
+            "records": batch["records"],
+            "displayFacts": batch["facts"],
+            "adopt": batch["body"],
+        }
+    )
+    frames = probe["frames"]
+    yizan, longyuan, tishen = batch["yizan"], batch["longyuan"], batch["tishen"]
+    seqs = batch["seqs"]
+
+    def frame_at(seq: int) -> dict:
+        matches = [frame for frame in frames if frame["seq"] == seq]
+        assert matches, f"没有 seq={seq} 那一帧：{[frame['seq'] for frame in frames]}"
+        return matches[-1]
+
+    def fields_at(seq: int, seat: int, skill_id: str) -> dict:
+        return frame_at(seq)["skill_fields"].get(f"{seat}:{skill_id}", {})
+
+    head = frames[0]
+    assert head["skill_fields"]["0:" + longyuan]["awakened"] is False, (
+        "底稿不许提前带批末的 awakened（adoptSkillLists 只换结构）："
+        f"{head['skill_fields'].get('0:' + longyuan)}"
+    )
+    assert head["skill_fields"]["0:" + yizan]["state"] == "active", (
+        "底稿不许提前带批末的 suppressed："
+        f"{head['skill_fields'].get('0:' + yizan)}"
+    )
+    assert head["skill_fields"]["1:" + tishen]["limited_used"] is False, (
+        "底稿不许提前带批末的 limited_used："
+        f"{head['skill_fields'].get('1:' + tishen)}"
+    )
+    assert head["view_skill_fields"]["0:" + longyuan]["awakened"] is False, (
+        "按钮区 `view.skills` 同一条纪律（底稿帧）："
+        f"{head['view_skill_fields'].get('0:' + longyuan)}"
+    )
+
+    # ① 升级那一帧：level 变 2（批内那一步就变）。
+    assert fields_at(seqs["up"], 0, yizan)["level"] == 2
+    # 当前级文案与分段**跟着 level 换**（服务端给好 `levels` / `level_segments`，读口零解析）。
+    levels = SKILL_DYNAMICS_OVERLAY["skills"][yizan]["levels"]
+    assert head["skill_fields"]["0:" + yizan]["shown_text"] == levels["1"], (
+        f"底稿（level=1）要显示 1 级文案：{head['skill_fields']['0:' + yizan]}"
+    )
+    assert fields_at(seqs["up"], 0, yizan)["shown_text"] == levels["2"], (
+        f"level 变 2 ⇒ 行内文案换成 2 级那一份：{fields_at(seqs['up'], 0, yizan)}"
+    )
+    assert fields_at(seqs["up"], 0, yizan)["shown_segments"] == [
+        {"kind": "text", "text": levels["2"]}
+    ], "level 变 2 ⇒ 分段跟着换成 2 级那一份"
+    assert (
+        frame_at(seqs["up"])["view_skill_fields"]["0:" + yizan]["shown_text"] == levels["2"]
+    ), "按钮区（`view.skills`）的当前级文案同样跟着换"
+    # ② 觉醒那一帧：awakened 翻真；上一帧还是 False。
+    assert fields_at(seqs["awaken"], 0, longyuan)["awakened"] is True
+    assert fields_at(seqs["up"], 0, longyuan)["awakened"] is False
+    assert frame_at(seqs["awaken"])["view_skill_fields"]["0:" + longyuan]["awakened"] is True, (
+        "按钮区（`view.skills`）也要在那一帧翻真"
+    )
+    # ③ 失效那一帧：两处清单的 state 都变 suppressed。
+    assert fields_at(seqs["suppress"], 0, yizan)["state"] == "suppressed"
+    assert (
+        frame_at(seqs["suppress"])["view_skill_fields"]["0:" + yizan]["state"] == "suppressed"
+    )
+    # ④ 降级 + 限定已用：降回 1 级 ⇒ 文案与分段也降回 1 级那一份。
+    assert fields_at(seqs["down"], 0, yizan)["level"] == 1
+    assert fields_at(seqs["down"], 0, yizan)["shown_text"] == levels["1"]
+    assert fields_at(seqs["down"], 0, yizan)["shown_segments"] == [
+        {"kind": "text", "text": levels["1"]}
+    ]
+    assert fields_at(seqs["limited"], 1, tishen)["limited_used"] is True
+
+    # 不等到 commit：这些值都出现在**批中段**的帧上（后面还有记录没播）。
+    last_frame = len(frames) - 1
+    for seq in seqs.values():
+        index = next(frame["index"] for frame in frames if frame["seq"] == seq)
+        assert index < last_frame, f"seq={seq} 已经是最后一帧（等于等 commit）：{index}"
+    assert fields_at(seqs["awaken"], 0, longyuan)["awakened"] is True
+    assert probe["baseAfter"]["skill_fields"]["0:" + longyuan]["awakened"] is False, (
+        "回放 / 显示事实只许改 live view：权威载荷（base）被写脏了"
+    )
+    assert probe["baseAfter"]["skill_fields"]["0:" + yizan]["state"] == "active"
+
+
+def test_adopt_skill_lists_replaces_only_the_list_structure() -> None:
+    """票 03 §3：含 `skill_gain/lose/suppress` 的批在批首**只换清单结构**。
+
+    跑真 `session.js:adoptSkillLists`（`live_delta_probe` 的 `adopt` 入口，与 `applyView`
+    同一个次序）：批末视图里的技能清单换掉名字 / 描述 / 类别，但 `level` / `awakened` /
+    `limited_used` / `state` 四格一律留 live view 原有的那一份；新出现的条目**不带**这四格
+    （等 `skills.dynamics` 事实在它那条记录上补）。两处清单（`view.skills` 与
+    `players[].skills`）同一条纪律。
+    """
+    def entry(skill_id: str, **extra) -> dict:
+        return {"skill_id": skill_id, "name": "旧名", "description": "旧描述", **extra}
+
+    base = {
+        "session_id": "adopt-skill-lists",
+        "human_seat": 0,
+        "cursor": 0,
+        "pending": None,
+        "skills": [
+            entry(
+                "hero.a.one",
+                owner=0,
+                level=1,
+                awakened=False,
+                limited_used=False,
+                state="active",
+            )
+        ],
+        "snapshot": {
+            "seat": 0,
+            "players": [
+                {
+                    "seat": 0,
+                    "skills": [
+                        entry(
+                            "hero.a.one",
+                            level=1,
+                            awakened=False,
+                            limited_used=False,
+                            state="active",
+                        )
+                    ],
+                }
+            ],
+        },
+    }
+    body = {
+        "skills": [
+            entry(
+                "hero.a.one",
+                owner=0,
+                name="新名",
+                description="新描述",
+                level=3,
+                awakened=True,
+                limited_used=True,
+                state="suppressed",
+            ),
+            entry("hero.a.two", owner=0, name="新技能", description="新技能描述", state="active"),
+        ],
+        "snapshot": {
+            "seat": 0,
+            "players": [
+                {
+                    "seat": 0,
+                    "skills": [
+                        entry(
+                            "hero.a.one",
+                            name="新名",
+                            description="新描述",
+                            level=3,
+                            awakened=True,
+                            limited_used=True,
+                            state="suppressed",
+                        ),
+                        entry("hero.a.two", name="新技能", description="新技能描述", state="active"),
+                    ],
+                }
+            ],
+        },
+    }
+    head = _run_live_delta_probe({"base": base, "records": [], "adopt": body})["frames"][0]
+
+    for where, fields in (
+        ("players[].skills", head["skill_fields"]),
+        ("view.skills", head["view_skill_fields"]),
+    ):
+        one = fields["0:hero.a.one"]
+        assert (one["name"], one["description"]) == ("新名", "新描述"), (
+            f"{where}：批首装终态照批末换清单结构（名字 / 描述）"
+        )
+        assert (
+            one["level"],
+            one["awakened"],
+            one["limited_used"],
+            one.get("state"),
+        ) == (1, False, False, "active"), (
+            f"{where}：批末的 level / awakened / limited_used / state 不许提前写进来：{one}"
+        )
+        two = fields.get("0:hero.a.two")
+        assert two is not None, f"{where}：新技能要进清单结构（增删在批首出现，行为不动）"
+        assert (two["name"], two["description"]) == ("新技能", "新技能描述"), where
+        for name in ("level", "awakened", "limited_used", "state"):
+            assert two.get(name) is None, (
+                f"{where}：新条目没有旧值 ⇒ 动态字段 {name} 等显示事实补，"
+                f"不许抄批末值：{two}"
+            )
+
+
+def test_the_skill_dynamics_fact_does_not_pay_for_build_skills_every_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """票 03 §2 的成本红线：每步轻采样**不许**重建整份技能清单。
+
+    判据是行为：每步那一档采得到新事实，而 `build_skills` / `seat_skill_display` 一次都不
+    被调用（≈3.3 ms/次 × 批长）。同一条纪律由
+    `test_the_step_cadence_keeps_the_expensive_display_facts_out` 管着档位划分。
+    """
+    from sgs_web import projection
+    from sgs_web.projection import PAYLOAD_KEYS
+
+    spec = PAYLOAD_KEYS[("skills", "dynamics")]
+    assert spec.channels == ("fact",), "技能动态字段是显示事实（没有 delta）"
+    assert spec.cadence == "step", "要每步采：批内那一步就得刷"
+    assert spec.why and spec.build is not None, "登记表要求 why + 构造器"
+
+    session = Session(
+        seed=7, ai="random", timeout_seconds=None, rule_config=RuleConfig(player_count=4)
+    )
+    step_facts = projection.display_fact_values(session, cadence="step")
+    rows = [value for _level, _seat, key, value in step_facts if key == "dynamics"]
+    assert rows, "每步那一档必须采到技能动态事实（否则批内只能等 commit）"
+
+    def boom(*args, **kwargs):
+        raise AssertionError("每步采样调了整份技能清单构建（成本红线：不许每步重建）")
+
+    monkeypatch.setattr(projection, "build_skills", boom)
+    monkeypatch.setattr(projection, "seat_skill_display", boom)
+    again = projection.display_fact_values(session, cadence="step")
+    values = [value for _level, _seat, key, value in again if key == "dynamics"]
+    assert values, "探针空转：屏蔽后这一档就采不到它了"
+    covered = {
+        (row["seat"], row["skill_id"]): row["fields"] for row in values[0]
+    }
+    assert covered, "事实值里要真有按座位拆开的条目"
+    assert all(fields.get("state") for fields in covered.values()), (
+        f"每条技能都带 state（active / suppressed / lost）：{covered}"
+    )
+
+
+def test_a_mid_battle_text_overlay_save_reaches_the_next_view(tmp_path: Path) -> None:
+    """spec §2.6「取文案时叠加，保存后下一次请求生效」——**不看建局那一刻**（评审修复）。
+
+    覆盖层原先只在 ``create`` / ``create_battle_session`` 挂到会话上一次：一局里接着保存的
+    文案（开局页 / 另一个窗口改的）要等**下一局**才见效。现在 ``GameRegistry.view`` 每次请求
+    重取一份 ⇒ 同一条会话的下一次 ``view`` 就读到新文案（载荷与显示事实同一份）。
+    """
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir=tmp_path / "runs", state_dir=tmp_path / "state")
+    session = registry.create(
+        {
+            "player_count": 2,
+            "ai": "heuristic",
+            "human_seat": 0,
+            "seed": 20261012,
+            "timeout_seconds": None,
+            "my_hero": "guanyu",
+        }
+    )
+    skill_id = "hero.guanyu.wusheng"
+
+    def shown(payload: dict) -> str:
+        entry = next(item for item in payload["skills"] if item["skill_id"] == skill_id)
+        return entry["description"]
+
+    before = registry.view(session, after=-1, logs_after=0)
+    assert shown(before) != "对局中途改的武圣文案。", "构造：开局还读基础文案"
+
+    registry.save_skill_text_overlay(
+        {"skills": {skill_id: {"description": "对局中途改的武圣文案。"}}, "terms": {}}
+    )
+    after = registry.view(session, after=-1, logs_after=0)
+    assert shown(after) == "对局中途改的武圣文案。", (
+        "同一局的下一次请求就要读到新文案（覆盖层不是建局时冻结的）"
+    )
+    detail = next(
+        item
+        for item in after["snapshot"]["players"][0]["skills"]
+        if item["skill_id"] == skill_id
+    )
+    assert detail["description"] == "对局中途改的武圣文案。", (
+        "武将详情的技能清单读同一份覆盖层（两处不各说各的）"
+    )
+
+
+# ---------------------------------------------------------------------------
+# ai-qeval 票 08：牌桌只读观战（/api/watch → 考试 seq 暂停 → /answer 继续 → 终局）
+# ---------------------------------------------------------------------------
+
+
+def test_the_watch_table_entry_pauses_at_the_exam_seq_and_continues(tmp_path: Path) -> None:
+    """票 08 的机械锚：**暂停 / 题注文本 / 日志行** + 作答座位视角 + 不改记录流 / 不写第二份 run。
+
+    - `POST /api/watch` 由导演（`ai_eval.watch`）现导一份普通检查点 run，再建只读观战会话；
+      会话停在考试 `seq` 那一问上（`pending.seq` = 考试点、`watch.paused = true`）；
+    - 题注 = ``考卷作答：<版本> 选了 <动作>``（服务端 `watch.caption`，前端只排版）；
+    - 视角 = 作答座位（`human_seat` / 快照 `seat` / 自己的手牌走 `self_hand`，别人只有张数）；
+    - 只读：预览 400；「继续」= 普通 `/answer` 提交 `watch.action`（引擎 Action JSON）；
+    - 日志行 ``【考卷作答】<动作>`` 只在继续执行后出现，挂在被接受的那条应答记录的 seq 上；
+    - 走到终局后 `runs/` 里仍只有导演写的那一对 `qwatch-*`（观战会话不落第二份）。
+    """
+    from ai_eval import derive_qeval_batch, reference_game
+    from sgs_web.serve import GameRegistry
+
+    seed = derive_qeval_batch("qeval-gold-1").seeds[0]
+    game = reference_game(seed)
+    point = next(
+        item for item in game.points if item.chosen is not None and len(item.candidates) >= 2
+    )
+    registry = GameRegistry(runs_dir=tmp_path, state_dir=tmp_path / "state")
+    status, view = _post_with_the_real_handler(
+        registry,
+        "/api/watch",
+        {"key": f"{seed}:{point.seq}:{point.seat}", "version": "HEAD"},
+    )
+    assert status == 200, view
+    watch = view["watch"]
+    assert watch["active"] is True and watch["paused"] is True
+    assert watch["seq"] == point.seq and watch["seat"] == point.seat
+    assert watch["version"] == "HEAD"
+    assert watch["caption"].startswith("考卷作答：HEAD 选了 ")
+    assert watch["log_line"].startswith("【考卷作答】")
+    assert view["pending"]["seq"] == point.seq, "到考试 seq 暂停：那一问还挂在 pending 上"
+    assert view["human_seat"] == point.seat, "默认作答座位视角"
+    assert "setup" in view, "首屏带开局底稿（与普通建局同一条 view 路径）"
+    snapshot = view["snapshot"]
+    assert snapshot["seat"] == point.seat
+    assert "self_hand" in snapshot
+    assert all("hand" not in player for player in snapshot["players"]), (
+        "作答座位视角：自己的手牌在 self_hand；别的座位只有 hand_count（无牌面）"
+    )
+    assert all(
+        "考卷作答" not in entry.get("text", "") for entry in view["narrative"]
+    ), "还没按「继续」：日志行不许提前出现"
+    session = registry.get(view["session_id"])
+    assert registry.save_if_finished(session) is None
+    # 只读：预览 400（不改状态）
+    status, preview = _post_with_the_real_handler(
+        registry,
+        f"/api/sessions/{session.session_id}/preview",
+        {"answers_seq": point.seq, "picks": []},
+    )
+    assert status == 400 and "只读观战" in preview["error"]
+    # 「继续」= 普通 /answer 提交侧车里的那条引擎 Action（网页 /answer 的 parse_action）
+    status, response = _post_with_the_real_handler(
+        registry,
+        f"/api/sessions/{session.session_id}/answer"
+        f"?after={view['cursor']}&logs={view['log_seq']}&display={view.get('display_seq', 0)}",
+        {"action": watch["action"]},
+    )
+    assert status == 200, response
+    assert response["watch"]["paused"] is False
+    answer_seq = None
+    for record in response["records"]:
+        if (
+            record.get("kind") == "action"
+            and record.get("accepted")
+            and record.get("answers_seq") == point.seq
+        ):
+            answer_seq = record.get("seq")
+            assert record.get("action") == watch["action"], "注入的就是版本那一条 Action"
+    assert answer_seq is not None, "被接受的考试应答必须落在这一批记录里"
+    entries = [
+        entry
+        for entry in response["narrative"]
+        if entry.get("text", "").startswith("【考卷作答】")
+    ]
+    assert entries, "「继续」执行后日志要留一行【考卷作答】"
+    assert entries[0]["text"] == watch["log_line"]
+    assert entries[0]["seq"] == answer_seq, "日志行挂在被接受的那条应答记录的 seq 上"
+    # 走到终局（五谷逐目标暂停 => 每拍推一步）
+    polls = 0
+    while not session.finished and polls < 80:
+        status, response = _get_with_the_real_handler(
+            registry,
+            f"/api/sessions/{session.session_id}"
+            f"?after={response['cursor']}&logs={response['log_seq']}"
+            f"&display={response.get('display_seq', 0)}",
+        )
+        assert status == 200, response
+        polls += 1
+    assert session.finished, "观战应当打到终局"
+    assert response["watch"]["finished"] is True
+    assert response["watch"]["paused"] is False
+    # 不改记录流 / 不写第二份 run：runs/ 里只有导演写的那一对 qwatch 文件
+    produced = sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("qwatch-"))
+    assert produced == [f"{watch['run']}.jsonl", f"{watch['run']}.meta.json"]
+    assert registry.save_if_finished(session) is None
+
+
+def test_the_watch_entry_rejects_bad_inputs(tmp_path: Path) -> None:
+    """观战入口 fail-closed：缺 / 非整数字段、坏入口键、未知版本 ⇒ 400（不留会话）。"""
+    from sgs_web.serve import GameRegistry
+
+    registry = GameRegistry(runs_dir=tmp_path, state_dir=tmp_path / "state")
+    status, body = _post_with_the_real_handler(
+        registry, "/api/watch", {"seed": "x", "seq": 1, "seat": 0}
+    )
+    assert status == 400 and "不是整数" in body["error"]
+    status, body = _post_with_the_real_handler(
+        registry, "/api/watch", {"key": "7:3", "version": "HEAD"}
+    )
+    assert status == 400 and "seed:seq:seat" in body["error"]
+    status, body = _post_with_the_real_handler(
+        registry, "/api/watch", {"key": "7:3:1", "version": "no-such-ref"}
+    )
+    assert status == 400 and "no-such-ref" in body["error"]
+    assert registry.sessions == {}, "坏的观战请求不留在会话表里"

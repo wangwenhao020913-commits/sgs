@@ -59,6 +59,9 @@ vm.runInContext(
      displayFactRecords: typeof displayFactRecords === "function" ? displayFactRecords : null,
      attachDisplayFacts: typeof attachDisplayFacts === "function" ? attachDisplayFacts : null,
      applyDisplayFact: typeof applyDisplayFact === "function" ? applyDisplayFact : null,
+     adoptSkillLists: typeof adoptSkillLists === "function" ? adoptSkillLists : null,
+     skillShownText: typeof skillShownText === "function" ? skillShownText : null,
+     skillShownSegments: typeof skillShownSegments === "function" ? skillShownSegments : null,
      viewFingerprint: typeof viewFingerprint === "function" ? viewFingerprint : null,
      snapshotFingerprint: typeof snapshotFingerprint === "function" ? snapshotFingerprint : null,
      pollIsIdle: typeof pollIsIdle === "function" ? pollIsIdle : null,
@@ -104,6 +107,35 @@ const frameOf = (view, index, seq) => {
     heroTags[Number(player.seat)] = (player.hero_tags || []).map((tag) => tag.tag || tag.label);
     handLimits[Number(player.seat)] = player.hand_limit;
   }
+  /* skill-detail-ux 票 03：技能条目的**动态字段**（`level` / `awakened` / `limited_used` /
+   * `state`）——两处清单分开读：每座位详情 `players[].skills[]`（键 `seat:skill_id`）与
+   * 按钮区 `view.skills[]`（键 `owner:skill_id`，与事实写回时同一个配对键）。`name` /
+   * `description` 一起读出来：`adoptSkillLists` 只许换结构、动态字段必须留旧值。 */
+  const entryFields = (entry) => ({
+    name: entry.name,
+    description: entry.description,
+    level: entry.level,
+    awakened: entry.awakened,
+    limited_used: entry.limited_used,
+    state: entry.state,
+    // 读口 `skillShownText` / `skillShownSegments` 的读数：`level` 变（显示事实写回）时
+    // 文案与分段必须**跟着换**（服务端给好 `levels` / `level_segments`，前端零解析）。
+    shown_text: probe.skillShownText ? probe.skillShownText(entry) : null,
+    shown_segments: probe.skillShownSegments ? probe.skillShownSegments(entry) : null,
+  });
+  const skillFields = {};
+  for (const player of snapshot.players || []) {
+    for (const entry of player.skills || []) {
+      if (!entry || !entry.skill_id) continue;
+      skillFields[`${Number(player.seat)}:${String(entry.skill_id)}`] = entryFields(entry);
+    }
+  }
+  const viewSkillFields = {};
+  for (const entry of view.skills || []) {
+    if (!entry || !entry.skill_id) continue;
+    const owner = entry.owner === undefined || entry.owner === null ? "-" : Number(entry.owner);
+    viewSkillFields[`${owner}:${String(entry.skill_id)}`] = entryFields(entry);
+  }
   return {
     index,
     seq: seq === undefined ? null : seq,
@@ -115,6 +147,8 @@ const frameOf = (view, index, seq) => {
     hero_tags: heroTags,
     hand_limit: handLimits,
     appearance: skills,
+    skill_fields: skillFields,
+    view_skill_fields: viewSkillFields,
     self_hand: (snapshot.self_hand || []).map((card) => String(card && card.card_id)),
   };
 };
@@ -140,6 +174,13 @@ if (input.opening) {
   state.liveView = probe.openingLiveView(base);
 } else {
   state.liveView = probe.cloneLiveView(base);
+}
+/* 与 `applyView` 同一个次序：`applyView` 先 clone 出 live view、**再过一遍
+ * `adoptSkillLists`**（含 `skill_gain/lose/suppress` 的批把清单换成批末终态），然后才起播。
+ * 输入给 `adopt`（一份批末视图载荷）就走这一条路：事实必须自己在它那条记录上把动态字段
+ * 写回，`adopt` 不许提前写。 */
+if (input.adopt && typeof probe.adoptSkillLists === "function") {
+  probe.adoptSkillLists(state.liveView, input.adopt);
 }
 /* 与 `applyView` + `stepPlayback` 同一条生产路径（ui-live-refresh 修复 2）：标签 delta 按
  * `seq` 并进记录流；**显示事实挂到记录上**、在**那条记录之后**应用（不占回放步）。 */
@@ -190,4 +231,8 @@ if (typeof probe.pollIsIdle === "function" && (input.idleView || input.idleSnaps
   }));
 }
 
-process.stdout.write(`${JSON.stringify({ frames, fingerprint, idle })}\n`);
+/* `baseAfter` = 播完之后再读一遍 `base`：回放 / 显示事实只许改 live view，权威载荷
+ * （`state.view` / 响应体）一个字节都不许动（`cloneLiveView` 的深拷贝纪律）。 */
+process.stdout.write(`${JSON.stringify({
+  frames, fingerprint, idle, baseAfter: frameOf(base, -2, null),
+})}\n`);

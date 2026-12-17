@@ -290,6 +290,9 @@ def test_lord_skill_ids_are_derived_from_the_skill_definitions(monkeypatch):
             # shanbao-sunce 票 01 / 02：孙策 / 界孙策【制霸】（主公技）。
             "hero.sunce.zhiba",
             "hero.jie_sunce.zhiba",
+            # yijiang-2015-caorui 票 01：曹叡【兴衰】——**主公技 + 限定技**：`skill_type`
+            # 是 LIMITED、`lord_skill=True`（正交位；`_is_lord_skill` 读两半）。
+            "hero.caorui.xingshuai",
         }
     )
 

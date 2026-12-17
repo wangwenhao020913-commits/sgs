@@ -10,9 +10,12 @@
 方法              路径                                 作用
 ===============  ==================================  ==================================
 ``POST``         ``/api/sessions``                   建局（可带 API-only 的 ``heroes`` 阵容）；返回首个挂起与快照
+``POST``         ``/api/doudizhu/draft``             斗地主候选拍：抽身份 + 5 候选 + 2 个 AI 将 + 种子（**不建局**）
 ``GET``          ``/api/sessions/<id>?after=&logs=`` 取增量；**顺带判定超时**
 ``POST``         ``/api/sessions/<id>/answer``       提交应答；推进到下一个挂起或终局
 ``POST``         ``/api/sessions/<id>/preview``      预发动清单一步的**只读**预览（票 11）
+``POST``         ``/api/watch``                      牌桌只读观战入口（ai-qeval 票 08）：
+                                                     ``{seed, seq, seat, version}`` 或 ``{key: "seed:seq:seat", version}``
 ``GET``          ``/api/heroes``                     开局页将池（启用并集、按真名分组的版本）
 ``GET``          ``/api/skill-catalog``              编辑器技能目录（225 武将技能 + 4 NPC，票 01；
                                                     另附遗物 / 副本全局技能显示名，M8 票 13）
@@ -24,6 +27,8 @@
 ``PUT``          ``/api/hero-crops``                 整表覆盖保存立绘特写（换端口 / 重启不丢）
 ``GET``          ``/api/prompts``                    游戏内文案覆盖层（键 = 模板键 → ask/steps）
 ``POST``         ``/api/prompts``                    整表覆盖保存文案覆盖层（换端口 / 重启不丢）
+``GET``          ``/api/skill-texts``                技能 / 术语文案覆盖层（skills / terms）
+``POST``         ``/api/skill-texts``                整表覆盖保存技能文案覆盖层（换端口 / 重启不丢）
 ``GET``          ``/api/decks``                      开局页牌堆档位列表（内容包 decks 的键 + 文案）
 ``GET``          ``/api/runs``                       录像列表
 ``GET``          ``/api/runs/<name>``                某局录像（meta + 记录流）
@@ -46,6 +51,13 @@
 ``POST /api/sessions`` 另收一个**可选**的 ``heroes``（座位序的武将 id 数组，长度 = 座位数）：
 显式阵容优先于随机发放，用于把种子型 tape 与默认将池解耦。它是 **API-only** 字段
 （tape-lineup 票 01）——开局页不下发、不进本地将池存档；缺席时行为与引入它之前逐字节相同。
+
+**3 人斗地主两拍**（doudizhu 票 09 / spec §3.2）：`POST /api/doudizhu/draft` 是候选拍——
+只抽身份（地主席位）+ 5 个候选 + 2 个 AI 将并把种子一起返回，**不建局**；玩家 5 选 1 之后
+`POST /api/sessions`（`player_count=3` + `chosen_hero` + 候选拍的 `seed`）是提交拍，服务端
+用同一粒种子重抽同一份签并建 `PveConfig(variant="doudizhu", ...)`。`my_hero` / `banned_heroes`
+只在候选拍被消化；提交给 `create_session` 的只有 `rule_config` + 公共参数（`pve.seats` 非空
+时那两格会被拒收）。候选名单不落 header / 记录流，最终 3 将 + 身份进 `rule_config`。
 
 剧本模式那一段的语义、两次 rename 与「同一 ``runs/`` 只许一个 ``serve.py``」的进程级前提
 都住 :mod:`sgs_web.script_runs`。**所有写端点带 ``expected_revision``**（不匹配 ⇒ 409，body
@@ -99,6 +111,7 @@ ensure_engine_importable()
 
 from sgs.data import (  # noqa: E402
     DataLoadError,
+    Mode,
     RuleConfig,
     enabled_hero_ids,
     hero_by_id,
@@ -106,11 +119,31 @@ from sgs.data import (  # noqa: E402
     load_content_pack,
     load_hero_tables,
 )
-from sgs.engine import IllegalActionError  # noqa: E402
+from sgs.engine import IllegalActionError, new_seed  # noqa: E402
 from sgs.script import ScriptError  # noqa: E402
-from sgs_web.descriptions import display_skill_description  # noqa: E402
+from sgs.skills import CATALOG  # noqa: E402
+from sgs_doudizhu import (  # noqa: E402
+    DOUDIZHU_AI_COUNT,
+    DOUDIZHU_CANDIDATE_COUNT,
+    DOUDIZHU_FIVE_ONE_ONE,
+    DOUDIZHU_MODE_SKILLS,
+    DOUDIZHU_PLAYER_COUNT,
+    doudizhu_draw,
+    doudizhu_rule_config as _doudizhu_rule_config,
+)
+from sgs_web.descriptions import (  # noqa: E402
+    display_skill_description,
+    display_skill_levels,
+    term_segments,
+)
 from sgs_web.hero_catalog import hero_catalog_rows  # noqa: E402
 from sgs_web.narrative import NarrativeCursor  # noqa: E402
+from sgs_web.skill_text import (  # noqa: E402
+    SKILL_TEXT_OVERLAY_FILENAME,
+    copy_skill_text_overlay,
+    load_skill_text_overlay,
+    save_skill_text_overlay,
+)
 from sgs_web.portraits import (  # noqa: E402
     image_mime,
     portrait_index,
@@ -162,6 +195,7 @@ from sgs_web.session import (  # noqa: E402
     parse_ask_policy,
 )
 from sgs_web.timeout import fallback_action  # noqa: E402
+from sgs_web.watch import WatchSession  # noqa: E402
 
 __all__ = [
     "HERO_POOL_SLOTS",
@@ -171,11 +205,13 @@ __all__ = [
     "load_hero_crops",
     "load_hero_presets",
     "load_prompts_overlay",
+    "load_skill_text_overlay",
     "make_server",
     "main",
     "save_hero_crops",
     "save_hero_presets",
     "save_prompts_overlay",
+    "save_skill_text_overlay",
 ]
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
@@ -353,6 +389,9 @@ _CONTENT_TYPES = {
     # chain-death-voices 票 03：卡牌语音是**用户素材**（`static/voices/*.mp3`）。缺了这一行
     # 浏览器拿到的是 `application/octet-stream`，`<audio>` / `Audio` 仍能放，但类型是错的。
     ".mp3": "audio/mpeg",
+    # battle-letter-fx 票 01：战斗字效的三幕音轨（`static/media/*.wav`，用户素材，48kHz/16bit）。
+    # 与上面 `.mp3` 同一条理由：缺了它浏览器拿到的是 octet-stream，能放但类型是错的。
+    ".wav": "audio/wav",
     # hero-portraits 票 01：立绘本身走 `/art/`（MIME 按**魔数**判，见 `_serve_art`），这张表
     # 补图片类型是"别处迟早要用"的兜底；`.jpeg` 也收，因为用户素材盘的命名不归我们管。
     ".png": "image/png",
@@ -369,7 +408,7 @@ _SAVED: set[str] = set()
 """
 
 
-def hero_catalog() -> list[dict[str, object]]:
+def hero_catalog(overlay: Mapping[str, Any] | None = None) -> list[dict[str, object]]:
     """开局页将池的只读面（M6 票 13）：**启用版本并集**按**真名**分组。
 
     与发放段**同源**：版本清单来自 ``enabled_hero_ids``（标准 + 界版的启用并集，票 12
@@ -385,6 +424,14 @@ def hero_catalog() -> list[dict[str, object]]:
     每个版本另带**只读展示面**（ui-one-screen 票 01 / spec §8 R1）：技能清单（解析后的
     全限定 id、中文显示名、**裁过的**描述）与势力 / 体力，供开局页右栏「我的武将 + 技能
     全文」与技能浮层直接画——它们只进视图载荷，不进记录流与录像。
+
+    **技能条目**（skill-detail-ux 票 02 / spec §2.6、§3）：``id`` / ``name`` /
+    ``description``（默认完整描述，叠加覆盖层）+ ``description_segments``（服务端按术语
+    切好的段，形状与票 03 共用一份：``[{"kind": "text" | "term", "text": …}]``，术语段另
+    带 ``description`` = 叠加后的解释）；可升级技能（``SkillDef.level_max > 1``）多一格
+    ``level_max``；覆盖层里有逐级文案时多一格 ``levels``（``{"1": "1级：…"}``，没有或
+    为空就不带——向后兼容：既有读法照旧）。``overlay`` = 注册表的技能文案覆盖层
+    （:meth:`GameRegistry.skill_text_overlay`）；缺省 ``None`` = 纯基础文案。
     """
     groups: dict[str, list[dict[str, object]]] = {}
     for hero_id in enabled_hero_ids():
@@ -400,11 +447,7 @@ def hero_catalog() -> list[dict[str, object]]:
                 # 初始体力（神甘宁 3/6）：``None`` = 满体力，界面拿到的一律是**具体数**。
                 "hp": hero.hp if hero.hp is not None else hero.hp_max,
                 "skills": [
-                    {
-                        "id": skill_id,
-                        "name": name,
-                        "description": display_skill_description(skill_id),
-                    }
+                    _hero_skill_payload(skill_id, name, overlay)
                     for skill_id, name in hero_skill_names(hero).items()
                 ],
             }
@@ -413,6 +456,31 @@ def hero_catalog() -> list[dict[str, object]]:
         {"true_name": true_name, "versions": versions}
         for true_name, versions in groups.items()
     ]
+
+
+def _hero_skill_payload(
+    skill_id: str, name: str, overlay: Mapping[str, Any] | None
+) -> dict[str, object]:
+    """``/api/heroes`` 的一条技能（见 :func:`hero_catalog` 的 docstring）。
+
+    ``description`` 是默认完整描述（覆盖层优先、基础文案裁注记）；``description_segments``
+    是它的术语分段（同一份 ``display_skill_description`` 的读法，别再调一次）；可升级技能
+    带 ``level_max``，覆盖层有逐级文案时带 ``levels``（没有就不带，保持载荷向后兼容）。
+    """
+    description = display_skill_description(skill_id, overlay)
+    entry: dict[str, object] = {
+        "id": skill_id,
+        "name": name,
+        "description": description,
+        "description_segments": term_segments(description, overlay),
+    }
+    definition = CATALOG.get(skill_id)
+    if definition is not None and int(definition.level_max) > 1:
+        entry["level_max"] = int(definition.level_max)
+    levels = display_skill_levels(skill_id, overlay)
+    if levels:
+        entry["levels"] = levels
+    return entry
 
 
 def _empty_presets() -> dict[str, Any]:
@@ -497,6 +565,17 @@ def _known_hero_ids() -> set[str]:
     return set(enabled_hero_ids())
 
 
+def _watch_int(body: Mapping[str, Any], name: str) -> int:
+    """观战请求里的一个整数字段（``seed`` / ``seq`` / ``seat``）：缺 / 非整数 ⇒ 400。"""
+    raw = body.get(name)
+    if raw is None or isinstance(raw, bool) or (isinstance(raw, str) and not raw.strip()):
+        raise ValueError(f"观战请求缺 {name}（seed / seq / seat 都要给，或给入口键 key）")
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"观战请求的 {name} 不是整数：{raw!r}") from error
+
+
 def _parse_hero_lineup(raw: object, *, player_count: int) -> tuple[str, ...]:
     """建局请求体里的 ``heroes`` → **座位序**的武将 id 元组（只校验形状，非法 ⇒ 400）。
 
@@ -522,6 +601,70 @@ def _parse_hero_lineup(raw: object, *, player_count: int) -> tuple[str, ...]:
     if len(lineup) != player_count:
         raise ValueError(f"显式阵容的武将数 {len(lineup)} 与座位数 {player_count} 不一致")
     return tuple(lineup)
+
+
+# ---------------------------------------------------------------------------
+# 斗地主入口（doudizhu 票 09 / spec §1.5–1.6、§3.1–3.4）：3 人两拍候选 / 提交
+#
+# 3 人 = 斗地主模式（开局页人数下拉的 `3（斗地主模式）`；身份局没有 3 人档）。它不新开 Mode，
+# 而是 PvE 的 `variant="doudizhu"`（票 04）。建局分两拍：
+#
+#   ① 候选（`POST /api/doudizhu/draft` → :meth:`GameRegistry.doudizhu_draft`）：抽身份（地主席位）
+#      + 5 个候选 + 2 个 AI 将并返回（含种子），**不建局**；`5+1+1` 数量门在这里判。
+#   ② 提交（`POST /api/sessions` + `player_count=3` + `chosen_hero` → :meth:`GameRegistry.create`
+#      的斗地主分支）：用**同一粒种子 / 同一份输入**重抽同一份签（不信客户端传来的候选名单），
+#      校验 `chosen_hero ∈ 5 候选`，再建 `PveConfig(variant="doudizhu", ...)`。
+#
+# 候选 / 身份全部从本局种子的 `identity` / `hero` 子流派生（spec §3.4；`RandomSource` 唯一随机
+# 源），故两拍同种子同输入 ⇒ 同一份签。**候选名单不落 header / 记录流**：`PveConfig.seats`
+# 只写最终 3 个座位（玩家选中的 + 两个 AI 将），身份照配置进 header 与 `identity_deal`。
+# ---------------------------------------------------------------------------
+
+# 抽签 / 建局的实现在 `sgs_doudizhu`（ai-qeval 票 02 / spec §2.2）：无网页依赖的一份纯函数，
+# 网页两拍、训练采集、考卷 / 观战共用。这里只 re-export——`doudizhu_draw` 与
+# `_doudizhu_rule_config` 仍是本模块的公开面（既有测试与调用点逐字不变）。
+
+_JS_SAFE_SEED_LIMIT: Final = 1 << 53
+"""JS 安全整数上界（评审修复 1 / spec §3.4）：浏览器 `JSON.parse` / `JSON.stringify` 的数字是
+IEEE-754 双精度，`2**53` 及以上的整数经前端往返会被取整。候选拍**现生成**的种子因此落在这个
+上界内（调用方给的种子仍按 `[0, 2**64)` 的完整值域收，见 `doudizhu_draw`）。"""
+
+
+def _doudizhu_seed(raw: object) -> Any:
+    """两拍共用的种子：缺省（`None` / 空串）⇒ 候选拍现生成一粒并随响应返回。
+
+    **现生成的种子落在 JS 安全整数区间**（`new_seed()` 的熵掩到 53 位，熵源不变；即
+    `< 2**53`）：回包要经浏览器 `JSON.parse` → 提交拍 `JSON.stringify` 往返；超过 `2**53`
+    的整数会被双精度取整，两拍就不是同一粒种子（候选重抽对不上 ⇒ `chosen_hero ∉ 候选`）。
+    调用方给的种子原样收（`doudizhu_draw` 校验它在 `[0, 2**64)` 内）。
+    """
+    if raw is None or raw == "":
+        return new_seed() & (_JS_SAFE_SEED_LIMIT - 1)
+    return raw
+
+
+def _doudizhu_my_hero(raw: object) -> str | None:
+    """点将（`my_hero`）：缺席 / 空串 ⇒ 没点将（点将关）；否则必须是非空字符串。"""
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"点将的武将 id 必须是字符串：{raw!r}")
+    return raw
+
+
+def _doudizhu_banned_heroes(raw: object) -> tuple[str, ...]:
+    """禁将集合的形状校验（与 `Session.__init__` 同一条口径：数组、非空字符串、去重）。"""
+    if raw is None:
+        return ()
+    if isinstance(raw, str) or not isinstance(raw, Sequence):
+        raise ValueError(f"禁将集合必须是武将 id 的数组：{raw!r}")
+    banned: list[str] = []
+    for hero_id in raw:
+        if not isinstance(hero_id, str) or not hero_id:
+            raise ValueError(f"禁将的武将 id 必须是非空字符串：{hero_id!r}")
+        if hero_id not in banned:
+            banned.append(hero_id)
+    return tuple(banned)
 
 
 def load_hero_presets(path: Path = DEFAULT_HERO_PRESETS_PATH) -> dict[str, Any]:
@@ -672,8 +815,8 @@ def save_hero_crops(
 
 
 DECK_PROFILE_DISPLAY: dict[str, tuple[str, str]] = {
-    "standard_108": ("标准 108", "标准版全部 108 张牌（默认档）。"),
-    "standard_ex_160": ("军争 160", "标准 108 张 + 军争 52 张，共 160 张。"),
+    "standard_108": ("标准 108", "标准版全部 108 张牌。"),
+    "standard_ex_160": ("军争 160", "标准 108 张 + 军争 52 张，共 160 张（默认档）。"),
 }
 """开局页**提供给人选**的牌堆档位与文案（标签 + 说明）。
 
@@ -758,6 +901,7 @@ class GameRegistry:
         self.state_dir = Path(state_dir) if state_dir is not None else DEFAULT_STATE_DIR
         self.crops_path = self.state_dir / HERO_CROPS_FILENAME
         self.prompts_path = self.state_dir / PROMPTS_OVERLAY_FILENAME
+        self.skill_text_path = self.state_dir / SKILL_TEXT_OVERLAY_FILENAME
         # 立绘特写：**加载期读回、进程内缓存**（用户 2026-12-04 第 3 条）。写路径走
         # `save_hero_crops`（整表原子替换），读路径只读这份缓存——牌桌每次重绘都要读它。
         self._hero_crops: dict[str, dict[str, float]] = load_hero_crops(self.crops_path)
@@ -767,6 +911,12 @@ class GameRegistry:
             self.prompts_path
         )
         self._prompts_lock = threading.Lock()
+        # 技能 / 术语文案覆盖层（skill-detail-ux 票 02）：与上面两层同姿态——加载期读回、
+        # 写路径整表原子替换。落点跟着本注册表的 ``state_dir``（测试因此不碰仓根 state/）。
+        self._skill_text_overlay: dict[str, dict[str, Any]] = load_skill_text_overlay(
+            self.skill_text_path
+        )
+        self._skill_text_lock = threading.Lock()
         self._counter = 0
         self._finished_order: list[str] = []
         # 会话请求锁（settle-opening-race 票 01）：**一次会话请求 = 一个原子步骤**。
@@ -852,6 +1002,27 @@ class GameRegistry:
                 key: _copy_prompt_entry(entry) for key, entry in self._prompts_overlay.items()
             }
 
+    # -- 技能 / 术语文案覆盖层（skill-detail-ux 票 02） ----------------------
+
+    def skill_text_overlay(self) -> dict[str, Any]:
+        """当前技能 / 术语文案覆盖层（**副本**；``{"skills": {...}, "terms": {...}}``）。
+
+        落点跟着本注册表的 ``state_dir``（``<state_dir>/skill-text-overlay.json``）——
+        与 ``prompts_overlay`` 同一条口径：服务端本地状态，不进记录流、不进录像。
+        """
+        with self._skill_text_lock:
+            return copy_skill_text_overlay(self._skill_text_overlay)
+
+    def save_skill_text_overlay(self, body: object) -> dict[str, Any]:
+        """整表覆盖保存；**校验只在模块函数**（唯一写入口）里做，成功后刷新缓存。
+
+        坏报文 ⇒ ``ValueError``（HTTP 层 400）且一个字节都不写（校验在落盘之前，且不碰
+        这份缓存）；成功回**落盘后**的表（前端拿它当"服务端已认下的那份"）。
+        """
+        with self._skill_text_lock:
+            self._skill_text_overlay = save_skill_text_overlay(body, self.skill_text_path)
+            return copy_skill_text_overlay(self._skill_text_overlay)
+
     # -- 建局 ---------------------------------------------------------------
 
     def create(self, body: dict[str, Any]) -> Session:
@@ -869,42 +1040,209 @@ class GameRegistry:
             self._counter += 1
             session_number = self._counter
         player_count = int(body.get("player_count", 8))
-        # 显式阵容（tape-lineup 票 01）：**API-only** 的测试字段，按座位序钉死整局武将，
-        # 与默认将池解耦。缺席 = 空元组，随机发放那条路径一字未变。
-        heroes = _parse_hero_lineup(body.get("heroes"), player_count=player_count)
-        session = create_session(
-            seed=body.get("seed"),
-            player_count=player_count,
-            ai=str(body.get("ai", "heuristic")),
-            # 显式阵容优先于随机池（见 :func:`_parse_hero_lineup`）：不传时是 ``()``，
-            # 与"从默认启用池随机发"的三态一字不差。
-            heroes=heroes,
-            human_seat=int(body.get("human_seat", 0)),
-            my_hero=body.get("my_hero") or None,
-            # 禁将（M6 票 13）：**版本粒度、只作用于随机配将**；随建局请求冻结进会话配置，
-            # 不读本地存档——存档只是开局页的编辑器初值，玩家点了「开始」就以当时的集合为准。
-            banned_heroes=body.get("banned_heroes") or (),
-            timeout_seconds=body.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
-            # 询问策略（table-ux-overhaul 票 02）：会话配置，缺省 **ON**（网页口径）。
-            # 引擎缺省 OFF 的旧口径由"字段缺席"以外的一切调用方保持，见 AskPolicy。
-            ask_policy=parse_ask_policy(body.get("ask_policy")),
-            pack=pack,
-            session_id=f"s{session_number}",
-            # L0 边界（table-ux-overhaul 票 14）：建局响应止于"游戏开始时"派发完——
-            # 这是**接入层的建局口径**，故只在这一条生产路径上打开；库层（单测 / 构造
-            # 局面夹具）缺省仍是一路驱动到人类第一问。
-            pause_after_game_start=True,
-            # 显示事实（ui-live-refresh 票 02）：网页会话逐步骤采样派生显示字段
-            # （≈0.2 ms/步），让废除 / 状态标签 / 化身这些"没有 delta"的格子也在批内更新。
-            # 库层直接构造的会话缺省关——纯规则调用方不付这份钱。
-            track_display=True,
-        )
+        if player_count == DOUDIZHU_PLAYER_COUNT:
+            # doudizhu 票 09 / spec §3.1：人数下拉的 3 = 斗地主模式，走两拍协议的**提交拍**。
+            # `my_hero` / `banned_heroes` 已由候选拍消化进 `rule_config.pve.seats`，建局时
+            # 不再传给 `create_session`（`pve.seats` 非空时那些参数会被拒收）。
+            session = self._create_doudizhu(
+                body, pack=pack, session_number=session_number
+            )
+        else:
+            # 显式阵容（tape-lineup 票 01）：**API-only** 的测试字段，按座位序钉死整局武将，
+            # 与默认将池解耦。缺席 = 空元组，随机发放那条路径一字未变。
+            heroes = _parse_hero_lineup(body.get("heroes"), player_count=player_count)
+            session = create_session(
+                seed=body.get("seed"),
+                player_count=player_count,
+                ai=str(body.get("ai", "heuristic")),
+                # 显式阵容优先于随机池（见 :func:`_parse_hero_lineup`）：不传时是 ``()``，
+                # 与"从默认启用池随机发"的三态一字不差。
+                heroes=heroes,
+                human_seat=int(body.get("human_seat", 0)),
+                my_hero=body.get("my_hero") or None,
+                # 禁将（M6 票 13）：**版本粒度、只作用于随机配将**；随建局请求冻结进会话配置，
+                # 不读本地存档——存档只是开局页的编辑器初值，玩家点了「开始」就以当时的集合为准。
+                banned_heroes=body.get("banned_heroes") or (),
+                timeout_seconds=body.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
+                # 询问策略（table-ux-overhaul 票 02）：会话配置，缺省 **ON**（网页口径）。
+                # 引擎缺省 OFF 的旧口径由"字段缺席"以外的一切调用方保持，见 AskPolicy。
+                ask_policy=parse_ask_policy(body.get("ask_policy")),
+                pack=pack,
+                session_id=f"s{session_number}",
+                # L0 边界（table-ux-overhaul 票 14）：建局响应止于"游戏开始时"派发完——
+                # 这是**接入层的建局口径**，故只在这一条生产路径上打开；库层（单测 / 构造
+                # 局面夹具）缺省仍是一路驱动到人类第一问。
+                pause_after_game_start=True,
+                # 显示事实（ui-live-refresh 票 02）：网页会话逐步骤采样派生显示字段
+                # （≈0.2 ms/步），让废除 / 状态标签 / 化身这些"没有 delta"的格子也在批内更新。
+                # 库层直接构造的会话缺省关——纯规则调用方不付这份钱。
+                track_display=True,
+            )
+        # skill-detail-ux 票 03：对战载荷（`player.skills[]` / `view.skills[]`）的文案要叠加
+        # 同一份技能文案覆盖层。挂在**会话**上而不是只在这次响应里传：载荷（`visible_snapshot`
+        # / `build_skills`）与逐步骤显示事实（`Session.sample_display`）读同一个对象，两边
+        # 不会各说各的。冻结在建局那一刻（与 seed / pack 同姿态）——开局页保存后开新局即生效；
+        # 已经开着的局不会因为另一半改文案而让快照与事实对不上。
+        session.skill_text_overlay = self.skill_text_overlay()
         session.mark_pending(time.monotonic())
         with self._lock:
             self.sessions[session.session_id] = session
             # **先登记、再回收**（table-ux-overhaul 票 01）：建局这一刻是回收"中途放弃的局"的
             # 时机——它们不会因为不再有人访问而自己消失。新局刚刚打了"此刻"的访问戳，永远排在
             # "最近 N 局"里，不会被这一趟误收。
+            self._prune_abandoned(time.monotonic())
+        return session
+
+    # -- 斗地主候选拍 / 提交拍（doudizhu 票 09 / spec §3.2） -----------------
+
+    def doudizhu_draft(self, body: dict[str, Any]) -> dict[str, Any]:
+        """**候选拍**：抽身份 + 5 个候选 + 2 个 AI 将并返回（含种子），**不建局**。
+
+        路径由 `POST /api/doudizhu/draft` 转进来（返回体直接是 JSON）。输入面板与提交拍
+        同形（`player_count=3` / `my_hero` / `banned_heroes` / `seed` / `human_seat` /
+        `deck_profile`）：种子留空就在这里生成并随响应返回，两拍共用同一粒种子。
+
+        这里只做抽签与校验（`5+1+1` 数量门 / 未知禁将 / 未知或未启用的点将 / 未知牌堆档位
+        / 人类座位越界）——全部 fail-closed 抛 `ValueError`（HTTP 400），不留任何会话。
+        """
+        player_count = int(body.get("player_count", DOUDIZHU_PLAYER_COUNT))
+        if player_count != DOUDIZHU_PLAYER_COUNT:
+            raise ValueError(
+                f"斗地主候选拍只支持 3 人：player_count 实得 {player_count}"
+            )
+        deck_profile = body.get("deck_profile") or None
+        if deck_profile is not None and not isinstance(deck_profile, str):
+            raise ValueError(f"牌堆档位必须是字符串：{deck_profile!r}")
+        # 未知档位在候选拍就报 400（与建局同一条 DataLoadError 出口）：点完 5 选 1 才失败
+        # 是白让玩家点一次。
+        load_content_pack(deck_profile=deck_profile)
+        human_seat = int(body.get("human_seat", 0))
+        if not 0 <= human_seat < DOUDIZHU_PLAYER_COUNT:
+            raise ValueError(
+                f"人类座位非法：{human_seat}（本局座位 0..{DOUDIZHU_PLAYER_COUNT - 1}）"
+            )
+        draw = doudizhu_draw(
+            seed=_doudizhu_seed(body.get("seed")),
+            my_hero=_doudizhu_my_hero(body.get("my_hero")),
+            banned_heroes=_doudizhu_banned_heroes(body.get("banned_heroes")),
+        )
+        return {
+            "seed": draw["seed"],
+            "player_count": DOUDIZHU_PLAYER_COUNT,
+            "human_seat": human_seat,
+            "landlord_seat": draw["landlord_seat"],
+            "identities": list(draw["identities"]),
+            "candidates": list(draw["candidates"]),
+            "ai_heroes": list(draw["ai_heroes"]),
+        }
+
+    def _create_doudizhu(
+        self, body: dict[str, Any], *, pack: Any, session_number: int
+    ) -> Session:
+        """**提交拍**：用候选拍的同一粒种子重抽同一份签，校验 `chosen_hero` 后建局。
+
+        `my_hero` / `banned_heroes` 在这里被**接入层的抽签**消化成 `PveConfig.seats`：
+        建局不再把它们交给 `create_session`（`pve.seats` 非空时那两格会被拒收）。
+        候选名单**不落 header / 记录流**——只有最终 3 个座位与身份进 `rule_config`。
+        """
+        if body.get("heroes"):
+            raise ValueError("3 人斗地主走两拍候选 / 提交（不接受 heroes 显式阵容）")
+        human_seat = int(body.get("human_seat", 0))
+        if not 0 <= human_seat < DOUDIZHU_PLAYER_COUNT:
+            raise ValueError(
+                f"人类座位非法：{human_seat}（本局座位 0..{DOUDIZHU_PLAYER_COUNT - 1}）"
+            )
+        chosen_hero = body.get("chosen_hero")
+        if not isinstance(chosen_hero, str) or not chosen_hero:
+            raise ValueError(
+                "3 人斗地主提交拍必须带 chosen_hero（先走 POST /api/doudizhu/draft 候选拍 5 选 1）"
+            )
+        raw_seed = body.get("seed")
+        if raw_seed is None or raw_seed == "":
+            raise ValueError(
+                "3 人斗地主提交拍必须带候选拍返回的 seed（两拍共用同一粒种子，"
+                "种子留空只在候选拍生成）"
+            )
+        seed = raw_seed
+        draw = doudizhu_draw(
+            seed=seed,
+            my_hero=_doudizhu_my_hero(body.get("my_hero")),
+            banned_heroes=_doudizhu_banned_heroes(body.get("banned_heroes")),
+        )
+        if chosen_hero not in draw["candidates"]:
+            raise ValueError(
+                f"chosen_hero = {chosen_hero!r} 不在本局 5 个候选里："
+                "服务端用同一粒种子 / 同一份输入重抽候选（不信客户端传来的名单）"
+            )
+        rule_config = _doudizhu_rule_config(
+            draw=draw, chosen_hero=chosen_hero, human_seat=human_seat
+        )
+        return create_session(
+            seed=seed,
+            rule_config=rule_config,
+            ai=str(body.get("ai", "heuristic")),
+            human_seat=human_seat,
+            timeout_seconds=body.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
+            ask_policy=parse_ask_policy(body.get("ask_policy")),
+            pack=pack,
+            session_id=f"s{session_number}",
+            pause_after_game_start=True,
+            track_display=True,
+        )
+
+    # -- 牌桌只读观战（ai-qeval 票 08 / spec §2.8） -------------------------
+
+    def create_watch(self, body: dict[str, Any]) -> Session:
+        """按 ``(seed, seq, seat, version)``（或入口键 ``key``）开一局**只读观战**。
+
+        导演（`ai_eval.watch`）先把检查点 run 备好 / 复用（写进本注册表的 ``runs_dir``——
+        与录像同一个目录、同一对文件），再按它的侧车建 :class:`sgs_web.watch.WatchSession`：
+        重放到考试 ``seq`` 停住（``engine.pending`` 就是那一问），等「继续」提交侧车里的
+        那条引擎 ``Action``。**不改引擎 / 不改记录流**；终局后不再落第二份 run。
+        """
+        version = body.get("version") or "HEAD"
+        if not isinstance(version, str):
+            raise ValueError(f"观战请求的 version 必须是字符串：{version!r}")
+        raw_key = body.get("key")
+        if raw_key is None:
+            raw_key = body.get("watch")
+        try:
+            from ai_eval.errors import AiEvalError
+            from ai_eval.watch import ensure_watch_run, parse_watch_key
+        except ImportError as error:  # pragma: no cover - 仓内 tools/ 恒在 sys.path 前
+            raise ValueError(f"观战导演不可用（ai_eval 没在 sys.path）：{error}") from error
+        try:
+            if raw_key is not None:
+                seed, seq, seat = parse_watch_key(str(raw_key))
+            else:
+                seed = _watch_int(body, "seed")
+                seq = _watch_int(body, "seq")
+                seat = _watch_int(body, "seat")
+        except AiEvalError as error:
+            raise ValueError(str(error)) from error
+        # 导演 / 复用检查点 run（写盘）与建档一起放进请求锁：单用户服务，先保「同名不写两份」。
+        with self._lock:
+            try:
+                run = ensure_watch_run(
+                    seed,
+                    seq=seq,
+                    seat=seat,
+                    version=version,
+                    out_dir=self.runs_dir,
+                )
+            except AiEvalError as error:
+                raise ValueError(str(error)) from error
+            self._counter += 1
+            session_number = self._counter
+        session = WatchSession(
+            meta=run.meta,
+            session_id=f"w{session_number}",
+            run_name=run.name,
+        )
+        session.skill_text_overlay = self.skill_text_overlay()
+        session.mark_pending(time.monotonic())
+        with self._lock:
+            self.sessions[session.session_id] = session
             self._prune_abandoned(time.monotonic())
         return session
 
@@ -952,6 +1290,9 @@ class GameRegistry:
             pause_after_game_start=True,
             track_display=True,
         )
+        # skill-detail-ux 票 03：与 `create` 同一条口径——覆盖层挂到会话上（剧本战斗的
+        # 技能文案同样按它叠加）。
+        session.skill_text_overlay = self.skill_text_overlay()
         session.mark_pending(time.monotonic())
         with self._lock:
             self.sessions[session.session_id] = session
@@ -1039,6 +1380,11 @@ class GameRegistry:
         叙事走会话自己的增量缓存。此前这里对记录流扫了 7 趟，其中四条通道把整条流
         `model_dump + json.dumps + json.loads` 一遍（N=6612 时 2.38 s / 单次 view 2.7 s）。
         """
+        # 技能文案覆盖层**每次请求重取**（skill-detail-ux 票 02 spec §2.6「保存后下一次请求
+        # 生效」；评审修复）：建局时挂的那一份只是初值——开着的一局里，下一次请求就该看到
+        # 别处（开局页 / 另一个窗口）刚保存的文案。挂在采显示事实之前：这一次的载荷与事实
+        # 读同一份覆盖层。
+        session.skill_text_overlay = self.skill_text_overlay()
         # 显示事实（ui-live-refresh 票 02）：进 view 前补采一次——驱动里每步已经采过，
         # 这一次兜住"最后一步之后 / 批外"的变化（`restore_slots` 这类一条记录都不发的写入）。
         session.sample_display()
@@ -1247,6 +1593,11 @@ class GameRegistry:
             "display_seq": session.display_cursor(),
             "session_log": [entry.as_dict() for entry in session.logs_after(logs_after)],
         }
+        # ai-qeval 票 08：只读观战会话多一格 `watch`（暂停 / 题注 / 继续用的动作 / 是否终局）。
+        # 普通会话没有这一格（键的缺席是保证：既有载荷逐字节不变）。
+        watch_payload = getattr(session, "watch_payload", None)
+        if callable(watch_payload):
+            payload["watch"] = watch_payload()
         # 开局底稿（table-ux-overhaul 票 14）：**发牌前**那一帧的权威快照，只在
         # `after < 0`（首屏 / 建局那一次）随载荷下发。它不是记录流的一部分（不进
         # `records`、不是 delta），回放单独喂记录流时逐字节不受影响；前端拿它当开局批的
@@ -1297,7 +1648,45 @@ class GameRegistry:
                 activations=activations,
                 queue_face_queries=session.engine.queue_face_queries,
             )
-        return cursor.entries_after(after)
+        entries = cursor.entries_after(after)
+        watch = getattr(session, "watch", None)
+        if isinstance(watch, dict) and watch.get("log_line"):
+            entry = self._watch_narrative_entry(batch.records, watch)
+            if entry is not None and entry["seq"] > after:
+                # 与那条应答记录的叙事同 seq；插在同 seq 的既有条目之后（seq 升序）。
+                at = len(entries)
+                for index, existing in enumerate(entries):
+                    if existing["seq"] > entry["seq"]:
+                        at = index
+                        break
+                entries = [*entries[:at], entry, *entries[at:]]
+        return entries
+
+    @staticmethod
+    def _watch_narrative_entry(records: Sequence[Any], watch: Mapping[str, Any]) -> dict[str, Any] | None:
+        """观战会话的日志行 ``【考卷作答】<动作>``（ai-qeval 票 08）：**已经执行**之后才有。
+
+        判据 = 记录流里有没有一条 ``accepted`` 的应答记录，其 ``answers_seq`` 等于考试 ``seq``
+        （「继续」提交后才会出现）；条目挂在**那条应答记录自己的 seq** 上，与事件的叙事同刻。
+        条目的颜色类只用叙事闭集里的 ``act``（不新增 ``cls``，CSS / 烟测的闭集不动）。
+        """
+        target = int(watch["seq"])
+        answer_seq: int | None = None
+        for record in reversed(tuple(records)):
+            if getattr(record, "kind", None) != "action" or not getattr(record, "accepted", False):
+                continue
+            if getattr(record, "answers_seq", None) == target:
+                answer_seq = int(getattr(record, "seq", 0) or 0)
+                break
+        if answer_seq is None:
+            return None
+        line = str(watch["log_line"])
+        return {
+            "kind": "line",
+            "seq": answer_seq,
+            "text": line,
+            "segments": [{"text": line, "cls": "act"}],
+        }
 
     # -- 应答 ---------------------------------------------------------------
 
@@ -1363,6 +1752,8 @@ class GameRegistry:
         触发超时代答（那会改状态），只打一次"最后访问"戳（会话回收的判据）。
         """
         pending = session.pending
+        if getattr(session, "watch", None) is not None:
+            raise ValueError("只读观战会话不提供预览（界面不做交互）")
         answers_seq = body.get("answers_seq")
         if pending is None or answers_seq != pending.seq:
             raise StaleAnswer(pending, human_seat=session.human_seat)
@@ -1472,6 +1863,10 @@ class GameRegistry:
         if not session.finished or session.abandoned:
             # 被放弃的战斗**不留录像**（票 04 §4.3）：``suspend`` 之后这一局可能已经
             # 打到了终局（另一个标签推进的），但它不是玩家打完的那一局。
+            return None
+        if getattr(session, "watch", None) is not None:
+            # ai-qeval 票 08：只读观战会话的检查点 run 已由导演（ai_eval.watch）写好
+            # （`runs/` 里那一对 .jsonl + .meta.json）——终局**不再写第二份**。
             return None
         key = f"{self.runs_dir.resolve()}::{session.session_id}"
         if key in _SAVED:
@@ -1627,7 +2022,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"runs": list_runs(self.registry.runs_dir)})
                 return
             if parsed.path == "/api/heroes":
-                self._send_json(200, {"heroes": hero_catalog()})
+                self._send_json(
+                    200, {"heroes": hero_catalog(self.registry.skill_text_overlay())}
+                )
                 return
             if parsed.path == "/api/skill-catalog":
                 # M7 票 01：只读、无参数、无副作用（拼装全在 `sgs_web.skill_catalog`）。
@@ -1668,6 +2065,12 @@ class _Handler(BaseHTTPRequestHandler):
                 # bug-batch 票 14 / R15：游戏内文案覆盖层落服务端（`state/prompts-overlay.json`），
                 # 换端口 / 重启不丢。与 `/api/hero-crops` 同一形状：响应就是**裸表**。
                 self._send_json(200, self.registry.prompts_overlay())
+                return
+            if parsed.path == "/api/skill-texts":
+                # skill-detail-ux 票 02 / spec §2.6：技能与术语的文案覆盖层落服务端
+                # （`<state_dir>/skill-text-overlay.json`），与 `/api/prompts` 同一姿态：
+                # 响应就是**裸覆盖层**（`{"skills": {...}, "terms": {...}}`）。
+                self._send_json(200, self.registry.skill_text_overlay())
                 return
             if parsed.path == "/api/decks":
                 self._send_json(200, {"decks": deck_catalog()})
@@ -1754,6 +2157,12 @@ class _Handler(BaseHTTPRequestHandler):
                 # 一个字节都不写，成功则回**落盘后**的表（前端拿它当"服务端已认下的那份"）。
                 self._send_json(200, self.registry.save_prompts_overlay(body))
                 return
+            if parsed.path == "/api/skill-texts":
+                # skill-detail-ux 票 02 / spec §2.6：技能 / 术语文案的「保存」写入口。整表
+                # 覆盖（前端 GET 当前表 → 改这一条 → 整表 POST）；坏报文 ⇒ 400 且一个字节
+                # 都不写，成功回**落盘后**的表。
+                self._send_json(200, self.registry.save_skill_text_overlay(body))
+                return
             if parsed.path == "/api/script-roster":
                 self._script(lambda: self.registry.script.roster(body))
                 return
@@ -1775,9 +2184,20 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path.startswith("/api/script-runs/"):
                 self._script_run_post(parsed.path, body)
                 return
+            if parsed.path == "/api/doudizhu/draft":
+                # doudizhu 票 09 / spec §3.2 第 1 拍：只抽签、**不建局**（返回含种子）。
+                self._send_json(200, self.registry.doudizhu_draft(body))
+                return
             if parsed.path == "/api/sessions":
                 session = self.registry.create(body)
                 self._send_json(200, self.registry.view(session, after=-1, logs_after=0))
+                return
+            if parsed.path == "/api/watch":
+                # ai-qeval 票 08：牌桌只读观战入口（导演 / 复用检查点 run → 会话停在考试点）。
+                with self.registry.request_scope():
+                    session = self.registry.create_watch(body)
+                    payload = self.registry.view(session, after=-1, logs_after=0)
+                self._send_json(200, payload)
                 return
             if parsed.path.startswith("/api/sessions/") and parsed.path.endswith("/preview"):
                 session_id = parsed.path[len("/api/sessions/") : -len("/preview")]

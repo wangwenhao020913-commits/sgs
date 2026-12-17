@@ -40,7 +40,8 @@ PACK = load_content_pack(deck_profile="standard_108")
 SLASH = cards_of_type(PACK, "slash")[0]
 
 ANSWER_SEED = 10
-"""2 人会话里 AI 座位**第 2 次**应答后就使用一张【杀】的种子（见 ``_session_with_card_use``）。
+"""2 人会话里 AI 座位第一次用出的牌是【决斗】的种子（doudizhu 票 01 前默认档 108 时是【杀】；
+见 ``_session_with_card_use``）。
 
 固定种子 + 固定应答规则 = 确定的记录流；本文件只借它拿一次**真实**使用，不模拟具体牌局。
 """
@@ -100,8 +101,8 @@ def test_a_real_session_payload_carries_the_card_fact_with_all_six_fields():
     engine_event = session.engine.card_events[0]
     assert event["seq"] == engine_event.seq, "锚点 = 引擎记下的那条记录的序号"
     assert event["seat"] == engine_event.seat, "使用者原样下发（前端据它取性别）"
-    assert event["card_type"] == engine_event.card_type == "slash"
-    assert event["card_name"] == engine_event.card_name == "杀"
+    assert event["card_type"] == engine_event.card_type == "duel"
+    assert event["card_name"] == engine_event.card_name == "决斗"
     assert event["virtual"] is False, "实体牌 ⇒ false（布尔原样下发，不是 'false' 字符串）"
     assert event["gender"] == session.engine.state.player(event["seat"]).gender.value, (
         "男声 / 女声由这一格决定（取座位的性别事实，不写死——池每加一名武将都会重排 RNG）"

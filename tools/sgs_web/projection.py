@@ -29,8 +29,6 @@ from typing import Any, Final, TypeAlias, cast
 
 from sgs.data import (
     CardTagType,
-    IDENTITY_LABELS,
-    SkillType,
     hero_by_id,
     hero_card_skill_id,
     hero_skill_id,
@@ -51,6 +49,7 @@ from sgs.effects import (
 )
 from sgs.engine import record_json
 from sgs.skills import (
+    MO_YOUSIJING,
     MO_ZHELIE,
     MO_WEIQING,
     MO_SHIWEI,
@@ -99,6 +98,7 @@ from sgs.skills import (
     avatar_skill_rows,
     awakening_skill_awakened,
     conversion_offers_by_source,
+    conversion_skill_ids,
     current_avatar_skill,
     skill_name_on,
     is_forced_conversion,
@@ -129,7 +129,10 @@ from sgs.timing import Timing
 from .descriptions import (
     DESCRIPTION_FALLBACK,
     display_skill_description,
+    display_skill_levels,
+    display_term_description,
     skill_description,
+    term_segments,
 )
 from .display import (
     RANK_TEXT,
@@ -143,6 +146,7 @@ from .display import (
     hero_card_display,
     hero_in_tables,
     hidden_guohuo_payload,
+    identity_label,
     non_hero_skill_name,
     option_details,
     suit_labels,
@@ -164,6 +168,7 @@ __all__ = [
     "HARVEST_REQUIREMENT",
     "PAYLOAD_CHANNELS",
     "PAYLOAD_KEYS",
+    "SKILL_DYNAMIC_FIELDS",
     "PayloadKey",
     "display_fact_values",
     "build_skills",
@@ -598,6 +603,7 @@ def _skill_entry(
     state: str = "active",
     game_state: Any | None = None,
     seat: int | None = None,
+    overlay: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """技能条目的**公共只读键**（可操作清单 / 详情清单共用，避免两边各抄一份）。
 
@@ -616,9 +622,20 @@ def _skill_entry(
     字节不变；等级是**公开事实**（技能明置、等级画在详情技能行上），可对任意座位下发。
     两处清单（:func:`seat_skill_display` / :func:`build_skills`）必须**同源**——都走本函数，
     不许各算一份。
+
+    **文案与分段**（skill-detail-ux 票 03 / spec §2.4、§3）：``overlay`` =
+    技能文案覆盖层（:meth:`GameRegistry.skill_text_overlay` 挂在会话上的那一份；缺省
+    ``None`` = 纯基础文案）。三件事由服务端一次给全，前端按 ``level`` 选、零解析：
+
+    - ``description`` = **默认完整描述**（覆盖层优先、基础文案裁「本仓」注记）；
+    - ``description_segments`` = 它的术语分段（形状与 ``/api/heroes`` 共用一份：
+      ``[{"kind": "text" | "term", "text": …}]``，术语段另带 ``description``）；
+    - ``levels`` / ``level_segments`` = 覆盖层里的逐级文案与它的分段（**只在有值时出现**
+      ——1 级技能与没被编辑过的技能载荷逐字节不变，向后兼容）。
     """
     if state not in SKILL_STATES:  # pragma: no cover - 闭集，防御性守卫
         raise ValueError(f"未知的技能状态 {state!r}（可选 {SKILL_STATES}）")
+    description = display_skill_description(definition.skill_id, overlay)
     entry = {
         "skill_id": definition.skill_id,
         "name": name,
@@ -628,12 +645,31 @@ def _skill_entry(
         "carrier": getattr(definition.carrier, "value", str(definition.carrier)),
         "star": bool(star),
         "state": state,
-        "description": display_skill_description(definition.skill_id),
+        "description": description,
+        "description_segments": term_segments(description, overlay),
     }
+    levels = display_skill_levels(definition.skill_id, overlay)
+    if levels:
+        entry["levels"] = levels
+        entry["level_segments"] = {
+            key: term_segments(text, overlay) for key, text in levels.items()
+        }
     if game_state is not None and seat is not None and int(definition.level_max) > 1:
         entry["level"] = skill_level(game_state, int(seat), definition.skill_id)
         entry["level_max"] = int(definition.level_max)
     return entry
+
+
+def _session_skill_overlay(session: Any) -> Mapping[str, Any] | None:
+    """会话自带的技能文案覆盖层（skill-detail-ux 票 03）。
+
+    覆盖层由 ``serve.GameRegistry`` 在建局时挂在会话上（``session.skill_text_overlay``）——
+    **同一条载荷构造器**既喂载荷（``visible_snapshot`` / ``build_skills``）也喂逐步骤显示
+    事实（``Session.sample_display``），两边因此不会各说各的。库层直接构造的会话 /
+    合成夹具（``SimpleNamespace``）没有这一格 ⇒ ``None`` = 纯基础文案。
+    """
+    overlay = getattr(session, "skill_text_overlay", None)
+    return overlay if isinstance(overlay, Mapping) else None
 
 
 def _card_tag_payloads(state: Any, card_id: Any, viewer: int | None) -> list[dict[str, str]]:
@@ -1511,6 +1547,12 @@ def _skills_fact_signature(session: Session) -> tuple[tuple[str, bool], ...]:
     判据与 `build_skills` **同源**：解析两次（含 / 不含失效）再作差 = 那一格 ``state``。
     非失效的增删（`skill_gain` / `skill_lose`）本来就走 delta 通道，这里顺带也覆盖它们
     ——同一次重建、不多花成本，且"清单变没变"从此只有一个答案。
+
+    **等级 / 觉醒 / 限定已用不进这个签名**（skill-detail-ux 票 03）：那三格由
+    :func:`_skill_dynamics_fact` 的**每步**事实（``skills.dynamics``）覆盖——这里若也认它们，
+    等于每变一次 level 就重算整份 `build_skills`（票面成本红线）。两个答案不冲突：签名变 ⇒
+    这里重发的整份清单是**当时现算**的（带当时的 level / awakened / limited_used），不会把
+    新值盖成旧值；签名不变的那几拍由 `skills.dynamics` 逐格写回。
     """
     state = session.engine.state
     seat = int(session.human_seat)
@@ -1623,8 +1665,11 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
     # 才补进这份网页载荷——`project()` 的可见性、记录流与 `identity_deal` / `identity_reveal`
     # 的逐条亮身份一字不动（47 条金录像与回放因此零字节变化），局中仍然一个未知座位都不露。
     # 座位卡的身份徽标本来就按 `identity` 渲染，故这一条**前端零改动**；标签与既有那条同源
-    # （`sgs.data.IDENTITY_LABELS`），不另抄一份中文映射。
+    # （`display.identity_label`：身份局四值 + PvE 友 / 敌 + 斗地主变体的 民 / 主），不另抄
+    # 一份中文映射——**斗地主变体也要罩**（doudizhu 票 10 / spec §2.6）：这一支在 PvE 终局
+    # 同样生效，若只查 `IDENTITY_LABELS` 会把活牌桌的 主 / 民 在终局闪回 友 / 敌。
     if getattr(session.engine, "finished", False):
+        pve = _session_pve(session)
         for player_payload, engine_player in zip(
             payload["players"], state.players, strict=True
         ):
@@ -1632,10 +1677,8 @@ def visible_snapshot(session: Session) -> dict[str, Any]:
             player_payload["identity"] = (
                 None if identity is None else getattr(identity, "value", identity)
             )
-            # 只写**身份局四值**的标签：PvE 的「友 / 敌」由 `decorate_snapshot` 走另一条
-            # （``pve.seats`` 的来源侧），这里盖上去会把它抹成 None（PvE 终局也在本函数的
-            # 生效范围内）。查不到就**不动**已有的标签。
-            label = None if identity is None else IDENTITY_LABELS.get(identity)
+            # 查不到（未知身份）就**不动**已有的标签（fail-soft：不把已有标签抹成 None）。
+            label = identity_label(identity, pve)
             if label is not None:
                 player_payload["identity_label"] = label
     # qunying 票 02：判定区里的**转化牌按产物显示**（每帧从 `state.virtual_judge` 现算，
@@ -2543,15 +2586,72 @@ def _sizi_badge(state: Any, seat: int) -> dict[str, Any] | None:
     }
 
 
-def _zhelie_badge(state: Any, seat: int) -> dict[str, Any] | None:
-    """魔·关羽「鸷烈境」的座位标签（mo-guanyu 票 03 / 04；用户 2026-12-15 签）。
+# ---------------------------------------------------------------------------
+# 座位标签「魔境」（mo-realm 票 02：**一处**引擎魔境读口）
+#
+# 旧口径有两条互相独立的标签：「幽思境」读 `Player.in_realm` 布尔（ANY_SEAT 档）、
+# 「鸷烈境」挂 `hero.mo_guanyu.zhelie` 的 MARKER 实例（SELF 档）。mo-realm 票 02 起魔境是
+# **引擎级状态**（`Player.realm_id` + `realm_order`）：一个座位同时只有一种魔境，两个读数口
+# 合成**一条统一标签** `{tag: "realm", label: 魔境名, description: 术语解释, realm_id,
+# realm_order}`——带 id 与入境序号，给常驻层的全局单槽挑"最近仍在生效"的那一份（前端票 05）。
+#
+# **落座位档 = `SELF`**：标签登记表按**魔境效果 id** 登记（`hero.mo_guanyu.zhelie` /
+# `hero.mo_caozhi.yousijing`，两条都是 `carrier=REALM`），`SELF` 的实例闸 = 那个座位的
+# 魔境槽上真是这一种（`resolve_instances` 按 `Player.realm_id` 产出）⇒ 两种魔境**互斥地**
+# 画在拥有者座位上，谁都不靠布尔 / 标记实例。`description` 取 `descriptions.json` 的
+# `terms`（按魔境名查），**不手抄进投影**——前端 `seat-view.js:fillHeroTags` 只给带
+# `description` 的标签挂主题浮层宿主。
+#
+# **术语解释缓存**：`("player", "hero_tags")` 是 `cadence="step"` 的显示事实（每步每座位采
+# 一次），名字只有两个 ⇒ 按名字缓存成模块级常量，采样里不重进术语表 / 正则裁切。
+#
+# **刻意读法（票 04）**：取的是**基础**术语表，不叠加 `session.skill_text_overlay`（票 02
+# 的运行时编辑）：overlay 要进 `BADGE_PROVIDERS` 的构造器签名（三十多个只有
+# `(state, seat)` 的构造器会被一起惊动），而 step 档要求这一步便宜。开局页改过的术语解释
+# 在描述分段（`term_segments` 走 `display_term_description(…, overlay)`）里照常生效，
+# 武将块标签的悬停仍给基础文案。整肃任务标签自带 `Marker.description`，不在这条通道里。
+# ---------------------------------------------------------------------------
 
-    标签挂在**拥有者**的座位上；`BADGE_PROVIDERS` 的 `SELF` 实例闸由
-    `resolve_instances` 的 `MARKER` 实例兜住（标记在 ⇒ 标签在；退境 / 阵亡 ⇒ 实例不在 ⇒
-    不画）。**不读 `Player.in_realm`**（那是幽思境）。
+_REALM_TAG: Final[str] = "realm"
+"""魔境标签的 `tag`（mo-realm 票 02：`in_realm` / `zhelie` 两条旧 tag 合并成这一条）。"""
+
+_REALM_TERM_DESCRIPTIONS: dict[str, str] = {}
+"""魔境名 → 术语解释（按名字缓存；与 :data:`_REALM_TAG` 同一处读口）。"""
+
+
+def _realm_term_description(name: str) -> str:
+    """魔境名 ⇒ 术语表里那条悬停解释（基础术语表，读法见上一段；缺条目走显式兜底）。"""
+    cached = _REALM_TERM_DESCRIPTIONS.get(name)
+    if cached is None:
+        cached = display_term_description(name)
+        _REALM_TERM_DESCRIPTIONS[name] = cached
+    return cached
+
+
+def _realm_badge(state: Any, seat: int) -> dict[str, Any] | None:
+    """「魔境」的座位标签（mo-realm 票 02；**幽思境 / 鸷烈境共用的唯一构造器**）。
+
+    判据 = 引擎魔境槽 :attr:`Player.realm_id`（不再是 `in_realm` 布尔、也不再是标记实例）。
+    登记在 `BADGE_PROVIDERS` 的两条魔境效果 id 下、`SELF` 档：实例闸由
+    `resolve_instances` 的 `REALM` 实例兜住（槽上是这一种魔境才有它那条实例）。
+
+    载荷 = ``{"tag": "realm", "label": 魔境名, "description": 术语解释, "realm_id":
+    魔境效果 id, "realm_order": 入境序号}``。`realm_id` / `realm_order` 是**常驻层选"最近
+    仍在生效"的那一份**所需的契约（全局单槽，用户裁定 Q2 A）；今天只有幽思境有画面，切换
+    逻辑在前端票 05。
     """
-    del state, seat
-    return {"tag": "zhelie", "label": "鸷烈境"}
+    player = state.player(int(seat))
+    realm_id = getattr(player, "realm_id", None)
+    if not realm_id:
+        return None
+    label = _skill_display_name(state, str(realm_id)) or str(realm_id)
+    return {
+        "tag": _REALM_TAG,
+        "label": label,
+        "description": _realm_term_description(label),
+        "realm_id": str(realm_id),
+        "realm_order": int(getattr(player, "realm_order", 0) or 0),
+    }
 
 
 def _mou_yijue_badge(state: Any, seat: int) -> dict[str, Any] | None:
@@ -2747,18 +2847,6 @@ def _mo_shiwei_badge(state: Any, seat: int) -> dict[str, Any] | None:
     return {"tag": "shiwei", "label": f"式微：{int(progress)}/{_MO_SHIWEI_THRESHOLD}"}
 
 
-def _mo_realm_badge(state: Any, seat: int) -> dict[str, Any] | None:
-    """「幽思境」状态标签（mo-caozhi 票 01 / FW05）：``Player.in_realm`` 为真时画。
-
-    ``ANY_SEAT`` 而不是 ``SELF``：幽思境是**角色独立状态**（用户裁定 B7 / §2.5），不随
-    【式微】的失去 / 失效而消失（真实翻面才退境）⇒ 判据只能读引擎侧那一格，不能挂在技能
-    实例上。与【雄乱】/【断肠】同姿态（"画不画由构造器读引擎既有读口决定"）。
-    """
-    if not state.player(int(seat)).in_realm:
-        return None
-    return {"tag": "in_realm", "label": "幽思境"}
-
-
 def _mo_weiqing_club_badge(state: Any, seat: int) -> dict[str, Any] | None:
     """【维清】②后半的「维清：♣无限」（mo-caozhi 票 01 / FW04）。
 
@@ -2848,9 +2936,13 @@ BADGE_PROVIDERS: Mapping[
         # 窗口 1 点名要组件）：「义绝：N」（N = 整局已记录的人数），悬浮列出这些名字。
         # 判据 = 技能侧的 `yijue_recorded_seats`（整局位段，public 读口）；N = 0 不画。
         MOU_YIJUE: ((BadgeScope.SELF, _mou_yijue_badge),),
-        # mo-guanyu 票 03 / 04：「鸷烈境」是拥有者座位上的常驻状态（标记自身效果定义
-        # `hero.mo_guanyu.zhelie` 声明了 `badge`）；`SELF` 实例闸兜住标记的在 / 不在。
-        MO_ZHELIE: ((BadgeScope.SELF, _zhelie_badge),),
+        # mo-guanyu 票 03 / 04 + mo-realm 票 02：「鸷烈境」是拥有者座位上的常驻状态。
+        # 判据不再是标记实例：魔境效果定义 `hero.mo_guanyu.zhelie`（`carrier=REALM`）的
+        # 实例由引擎魔境槽产出 ⇒ `SELF` 实例闸 = "这个座位的魔境是鸷烈境"。
+        MO_ZHELIE: ((BadgeScope.SELF, _realm_badge),),
+        # mo-realm 票 02：「幽思境」同一个构造器（一处引擎魔境读口，两条登记）。
+        # 旧写法是挂在【式微】上的 `ANY_SEAT` + 读 `Player.in_realm` 布尔，已删。
+        MO_YOUSIJING: ((BadgeScope.SELF, _realm_badge),),
         # 兵势篇-势包·势钟会【挟志】（bingshi-shi-zhonghui 票 10 / Q18）：自己座位上的
         # 「挟志：出杀次数 +N」（N = 累计永久加成；N=0 不画）。手牌上限那半由既有的通用
         # 派生量「手牌上限永久+N」画一次，**不重复登记**。判据 = 技能侧的
@@ -2914,10 +3006,7 @@ BADGE_PROVIDERS: Mapping[
             (BadgeScope.SELF, _mo_weiqing_badge),
             (BadgeScope.SELF, _mo_weiqing_club_badge),
         ),
-        MO_SHIWEI: (
-            (BadgeScope.SELF, _mo_shiwei_badge),
-            (BadgeScope.ANY_SEAT, _mo_realm_badge),
-        ),
+        MO_SHIWEI: ((BadgeScope.SELF, _mo_shiwei_badge),),
     }
 )
 """skill id → ``(落座位档, 数据构造器)``（唯一登记处；skill-display 票 01）。
@@ -2932,7 +3021,8 @@ kind 一条构造器），标签登记表按 **skill id** 索引（与 ``catalog
 首次用到：自己座位画记录的花色、目标座位画失效标记）；只有一条时写 1 元组。
 
 构造器签名 ``(state, seat) -> dict | None``：``state`` = ``GameState``、``seat`` = 要画的
-**座位**。返回 ``{"tag", "label"}``（需要逐段上色时才带 ``parts``；``label`` 恒为纯文本），
+**座位**。返回 ``{"tag", "label"}``（需要逐段上色时才带 ``parts``、需要悬停说明时才带
+纯文本 ``description``；``label`` 恒为纯文本），
 ``None`` = 这条标签此刻不画（fail-closed：值不存在就整条不出现，不画空壳）。
 ``BadgeScope.TABLE`` 档的签名不同：``(state, 本技能的存活实例) -> {seat: payload}``——
 一次算出整桌的目标座位（:data:`TableBadgeBuilder`）。
@@ -3007,8 +3097,9 @@ def seat_hero_tags(
        同样的结果，只是多解析一次）。
 
     标签只带 ``tag`` / ``label``（需要逐段上色时另带 ``parts``，需要悬浮说明时另带纯文本
-    ``description``——huangfusong 票 03 的「整肃-擂进」是第一位消费者），不把效果文案抄到
-    每张牌上。
+    ``description``——huangfusong 票 03 的「整肃-擂进」是第一位消费者；skill-detail-ux
+    票 04 起术语标签「幽思境」/「鸷烈境」也带术语表解释，取自 ``descriptions.json``），
+    不把效果文案抄到每张牌上。
     """
     player = state.player(seat)
     tags: list[dict[str, Any]] = []
@@ -3063,13 +3154,18 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
       个技能，而它从来没写在牌上）。
     - **装备技能** = 装备区里的实体牌（``equip.<牌名 id>``）+ ``virtual_equipment``
       的虚拟授予（不占牌守恒，如【八阵】）。顺序 = 武将技能 → 获得（☆）→ 实体装备 →
-      虚拟装备。
+      虚拟装备 → 附随技能 → 模式规则技能。
+    - **模式规则技能**（``GLOBAL`` 来源，doudizhu 票 09 / spec §1.3 «在地主的技能清单 /
+      详情里出现»）：``Player.global_skills`` 里的地主席技能（飞扬 / 跋扈）不挂任何武将牌、
+      也不在 ``granted_skills`` 里，前面几段都列不到——从解析层（含失效的实例）补列，
+      与 ``build_skills`` 所列同一批 ``GLOBAL`` 实例（名字走 ``_skill_display_name``）。
     - **只读展示**：不带 ``available`` / ``preactivated`` / ``ui.convert_sources``；
       那三样会读出当前询问与本人手牌，给到别的座位就是暗置信息。``ui.passive``
       是技能定义上的公开类别，详情用它标「被动技」。
     """
     state = session.engine.state
     player = state.player(seat)
+    overlay = _session_skill_overlay(session)
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     resolved = {instance.skill_id for instance in resolve_instances(state) if instance.owner == seat}
@@ -3104,6 +3200,7 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
             state=state_of(definition.skill_id),
             game_state=state,
             seat=seat,
+            overlay=overlay,
         )
         entry["ui"] = {"passive": _is_passive_skill(definition)}
         # 限定 / 觉醒的整局状态：与 `build_skills` 同一份引擎只读口、同一组键名。详情窗
@@ -3207,6 +3304,16 @@ def seat_skill_display(session: Session, seat: int) -> list[dict[str, Any]]:
         }
         if owner_name and source_name:
             entry["source_label"] = f"来自{owner_name}的{source_name}"
+    # **模式规则技能**（`GLOBAL` 来源，doudizhu 票 09 / spec §1.3）：`Player.global_skills`
+    # 里的地主席技能不挂武将牌、也不在 `granted_skills` 里，前面几段都列不到——从解析层
+    # （含失效的实例）补列，与 `build_skills` 所列同一批 `GLOBAL` 实例。今天唯一的
+    # 生产者 = 地主的飞扬 / 跋扈；没有 global 授予的局这一段零动作。
+    for instance in with_suppressed_instances:
+        if instance.source.kind is not SkillSourceKind.GLOBAL:
+            continue
+        if instance.skill_id in seen:
+            continue
+        add(instance.definition, _skill_display_name(state, instance.skill_id))
     return out
 
 
@@ -3238,6 +3345,7 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
     """
     state = session.engine.state
     pending = session.pending
+    overlay = _session_skill_overlay(session)
     actions = tuple(pending.legal_actions) if pending is not None else ()
     offered = {
         action.skill_id
@@ -3294,12 +3402,15 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
         if instance.source.kind in (
             SkillSourceKind.MARKER,
             SkillSourceKind.CARD_TAG,
+            SkillSourceKind.REALM,
         ):
             # **标记自身效果**不是技能（lei-shenganning 票 01）：它由 ``Marker.effect`` 指向
             # 一条效果定义，持有者并没有"学会"任何东西——列进按钮区就会出现一个
             # 点不动的幻影技能（名字还只能是短 id）。效果本身照常生效（实例由
             # ``resolve_instances`` 产出，钩子 / 修饰器读它），这里只把它挡在**技能清单**
             # 这一面之外。``seat_skill_display`` 走的是武将面 / 装备区，本来就看不到它。
+            # **魔境效果**（mo-realm 票 02，同一条姿态）：魔境是引擎级状态、不是武将牌上的
+            # 技能 ⇒ 不列进按钮区（今天靠 `SELF` 的魔境标签显示）。
             continue
         cross_seat = instance.owner != seat
         definition = instance.definition
@@ -3315,7 +3426,10 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
         #      它不是信息泄露：主公技在武将面公开，且这些座位本来就是它的合法发动者。
         lord_grant = (
             cross_seat
-            and definition.skill_type is SkillType.LORD
+            # 判据读 `LORD_SKILL_IDS`（= `catalog.lord_skill_ids()` 的 import 期快照）：它由
+            # `_is_lord_skill` 派生——`skill_type is LORD` **或**正交位 `SkillDef.lord_skill`
+            # （yijiang-2015 曹叡票 Q1：【兴衰】是 `LIMITED` 的主公技）。
+            and instance.skill_id in LORD_SKILL_IDS
             and state.player(seat).kingdom is not None
             and state.player(seat).kingdom is state.player(instance.owner).kingdom
         )
@@ -3373,6 +3487,7 @@ def build_skills(session: Session, seat: int) -> list[dict[str, Any]]:
             # 同势力座位的按钮区照列，但"这条技能几级"问的是持有者那份状态。
             game_state=state,
             seat=int(instance.owner),
+            overlay=overlay,
         )
         ui = _skill_ui(definition, actions, hand, virtual)
         if suppressed:
@@ -4601,17 +4716,15 @@ def _virtual_index(
             definition = instance.definition
             if definition.virtual_type_ids:
                 typed.append((definition.skill_id, frozenset(definition.virtual_type_ids)))
-    # 牌名 → {来源实体牌 id: 技能 id 元组}；按需现算（一次询问里通常只有一两种牌名）。
-    offers: dict[str, dict[int, tuple[str, ...]]] = {}
 
     def offerers(card: Any) -> list[str]:
         if state is None:
             return [skill_id for skill_id, types in typed if card.type in types]
-        table = offers.get(card.type)
-        if table is None:
-            table = conversion_offers_by_source(state, owner, card.type)
-            offers[card.type] = table
-        return list(table.get(int(card.virtual_sources[0]), ()))
+        # 与清单 / 校验器 / 引擎的转化归属**同一份**判据：`conversion_skill_ids` 覆盖
+        # H 族声明表**与** bespoke 转化（【武魔】这类只在 SkillDef 上声明
+        # `virtual_type_ids` + `virtual_source_filter` 的技能）。旧实现只读 H 族表，
+        # 武魔的别名因此 skill_ids 恒空 ⇒ 提供面（【青龙】追问）上连技能按钮都点不亮。
+        return list(conversion_skill_ids(state, owner, card))
 
     out: dict[str, list[dict[str, Any]]] = {}
     for card in _virtual_cards(query):
@@ -6216,12 +6329,16 @@ _REALM_FLAVOURED_SKILLS: Final[frozenset[str]] = frozenset(
 
 
 def _realm_variant_of(state: Any, seat: Any) -> str | None:
-    """这个座位**此刻**在不在「幽思境」里（在 ⇒ 台词走 ``境内`` 分组；否则 ``None``）。"""
+    """这个座位**此刻**在不在「幽思境」里（在 ⇒ 台词走 ``境内`` 分组；否则 ``None``）。
+
+    判据读**引擎魔境槽**（:attr:`Player.realm_id`，mo-realm 票 02）：魔境是引擎级状态，
+    `in_realm` 布尔已删。
+    """
     players = getattr(state, "players", ()) if state is not None else ()
     if not players or seat is None:
         return None
     try:
-        return "境内" if state.player(int(seat)).in_realm else None
+        return "境内" if state.player(int(seat)).realm_id == MO_YOUSIJING else None
     except (AttributeError, IndexError, TypeError, ValueError):
         return None
 
@@ -6951,6 +7068,92 @@ def _appearance_fact(session: Session, seat: int, shared: dict[str, Any]) -> dic
     return out
 
 
+SKILL_DYNAMIC_FIELDS: Final[tuple[str, ...]] = (
+    "level",
+    "awakened",
+    "limited_used",
+    "state",
+)
+"""技能条目的**动态字段**名单（skill-detail-ux 票 03）：只由 ``skills.dynamics`` 逐步骤
+事实在自己那条记录上写回——``adoptSkillLists``（批首装终态）**不**抄这四格。
+
+与 ``static/session.js`` 的同名常量是**同一份名单的两端**：服务端这边只读位段采它们，
+前端那边只拿它拦"批末值提前写进来"。加一格必须两边一起加
+（``tests/test_web_static.py::test_the_skill_dynamic_field_list_agrees_with_the_client`` 核）。
+"""
+
+
+def _skill_dynamics_fact(
+    session: Session, seat: int, shared: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """**每步轻采样**的技能动态字段（skill-detail-ux 票 03 / spec §2.5）。
+
+    要解决的是「同一批里变化的那几格要等下一次询问（commit）才刷新」：技能条目的
+    ``level`` / ``awakened`` / ``limited_used`` / ``state`` 在 ``view.skills`` 只随
+    ``("view","skills")`` 的**三态脏签名**（id + 是否失效）刷新、在 ``players[].skills``
+    干脆就是 delta-only（``skill_gain`` / ``skill_lose``），等级 / 觉醒 / 限定已用没有任何
+    delta ⇒ 批内那一步只能停在旧值上。
+
+    值 = **所有座位**的条目动态字段，一行一条：
+
+    ``[{"seat": 0, "skill_id": "hero.…", "fields": {"level": 2, "state": "active"}}, …]``
+
+    - ``fields`` 里只有**该条目真有的那几格**（与两处清单同源）：``state`` 恒有；
+      ``level`` 只在 ``level_max > 1`` 时；``limited_used`` / ``awakened`` 只在 LIMITED /
+      AWAKENING 技能上——与 :func:`_skill_entry` + 两处清单补的那几格逐键同名；
+    - ``seat`` / ``skill_id`` 是**配对键**：前端按它写回 ``view.skills[]``（条目带 ``owner``）
+      与 ``players[].skills[]``（按座位选那份清单）的**既有条目**，不新增载荷键。
+
+    **成本**（票面红线：不许每步重建 ``build_skills``，≈3.3 ms/次 × 批长）：这里只读缓存
+    位段——``resolve_instances``（内容键缓存）解析两次（含 / 不含失效）作差得 ``state``，
+    再逐技能调引擎的三个只读口 ``skill_level`` / ``awakening_skill_awakened`` /
+    ``limited_skill_used``（后两个只对 LIMITED / AWAKENING 技能调，那两族在池里很少）。
+    标记 / 标签载体不是技能（与 ``build_skills`` 同一条准入），不列。
+
+    两处清单里还可能列出 ``Player.lost_skills`` 里的技能（武将面的技能清单一字未动、
+    实例已经不在）⇒ ``lost`` 也进这张表（判据与 ``seat_skill_display.state_of`` 同序：
+    ``lost`` > ``suppressed`` > ``active``）。
+    """
+    del seat, shared
+    state = session.engine.state
+    live: dict[int, set[str]] = {}
+    for instance in resolve_instances(state):
+        live.setdefault(int(instance.owner), set()).add(str(instance.skill_id))
+    listed: dict[int, set[str]] = {}
+    for instance in resolve_instances(state, include_suppressed=True):
+        # 标记 / 标签载体不是"学会的技能"（与 `build_skills` 同一条准入）。
+        if instance.source.kind in (SkillSourceKind.MARKER, SkillSourceKind.CARD_TAG):
+            continue
+        listed.setdefault(int(instance.owner), set()).add(str(instance.skill_id))
+    rows: list[dict[str, Any]] = []
+    for player in state.players:
+        owner = int(player.seat)
+        lost = {str(skill_id) for skill_id in player.lost_skills}
+        for skill_id in sorted(listed.get(owner, set()) | lost):
+            fields: dict[str, Any] = {
+                "state": (
+                    "lost"
+                    if skill_id in lost
+                    else ("active" if skill_id in live.get(owner, set()) else "suppressed")
+                )
+            }
+            definition = CATALOG.get(skill_id)
+            if definition is not None:
+                if int(getattr(definition, "level_max", 1)) > 1:
+                    fields["level"] = skill_level(state, owner, skill_id)
+                skill_type = getattr(
+                    definition.skill_type, "value", str(definition.skill_type)
+                )
+                if skill_type == "LIMITED":
+                    fields["limited_used"] = limited_skill_used(state, owner, skill_id)
+                elif skill_type == "AWAKENING":
+                    fields["awakened"] = awakening_skill_awakened(
+                        state, owner, skill_id
+                    )
+            rows.append({"seat": owner, "skill_id": skill_id, "fields": fields})
+    return rows
+
+
 PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
     {
         # ---- 视图级（`view()` 的响应体）----
@@ -7052,7 +7255,11 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
         ),
         ("player", "hero_zones"): PayloadKey("player", ("delta",), "`card_move` 的 hero 一侧"),
         ("player", "skills"): PayloadKey(
-            "player", ("delta",), "技能三态：`skill_gain` / `skill_lose` 批首装终态"
+            "player",
+            ("delta",),
+            "技能清单结构（有没有 / 是否失效）：`skill_gain` / `skill_lose` / `skill_suppress`"
+            "批首装终态；条目的**动态字段**（level / awakened / limited_used / state）另走"
+            "`skills.dynamics` 每步事实（skill-detail-ux 票 03）",
         ),
         ("player", "sealed_zones"): PayloadKey(
             "player",
@@ -7131,6 +7338,17 @@ PAYLOAD_KEYS: Mapping[tuple[str, str], PayloadKey] = MappingProxyType(
             ("fact",),
             "技能外观组件（化身）：数据由技能自己写，`gain_avatar_cards` 不进记录流",
             build=_appearance_fact,
+        ),
+        # ---- 技能条目的**动态字段**（跨座位；写回 `view.skills[]` / `players[].skills[]`）----
+        ("skills", "dynamics"): PayloadKey(
+            "skills",
+            ("fact",),
+            "技能条目的动态字段（level / awakened / limited_used / state）：逐座位读引擎的"
+            "缓存只读口（`skill_level` / `awakening_skill_awakened` / `limited_skill_used` +"
+            "解析两次作差），**不**每步重建 `build_skills`；前端按 (seat, skill_id) 写回两处"
+            "清单的**既有条目**，不新增载荷键（故也没有 delta / 静态通道）",
+            build=_skill_dynamics_fact,
+            cadence="step",
         ),
     }
 )

@@ -4,7 +4,7 @@
 武将发放的 ``--heroes a,b,c`` / ``--hero-pool x,y,z``（票 02：显式指定 / 换启用池），
 参与者档位 ``--ai random|heuristic``（票 13：**缺省仍是随机**——默认参与者不动，
 M2 的 34 条基准磁带一行不改），以及牌堆档位 ``--deck-profile``（M5-01b：缺省 = 内容包
-默认档 ``standard_108``；``standard_ex_160`` 要显式选，非法档位照加载器报错退出 1）。
+默认档 ``standard_ex_160``；``standard_108`` 要显式选，非法档位照加载器报错退出 1）。
 种子省略时按票 08 现生成 64 位种子、写进 header 并在 stdout 打印，事后可原样重跑。
 坏数据、非法人数与非法行动都走 stderr + 退出码 1。
 """
@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--deck-profile",
         default=None,
-        help="牌堆档位（内容包 decks 的键）；省略 = 内容包默认档（standard_108）。",
+        help="牌堆档位（内容包 decks 的键）；省略 = 内容包默认档（standard_ex_160）。",
     )
     args = parser.parse_args(argv)
 

@@ -55,6 +55,7 @@ from sgs.effects import (
     PriorityClass,
     Supply,
     activation_allowed,
+    activation_tier_of,
     behavior_for,
     check_targets,
     hand_like_sources,
@@ -277,6 +278,12 @@ class SkillSourceKind(str, Enum):
     **不受技能失效影响的来源逐条登记在** :data:`_NEVER_SUPPRESSED_SOURCES`（``MARKER`` /
     ``CARD_TAG`` / ``EQUIPMENT_CARD`` / ``RELIC`` / ``GLOBAL``）——那是这条规则的代码侧
     真源，不是"唯一一种"的例外句。
+
+    ``REALM``（mo-realm 票 02）是**魔境效果**：实例由 :func:`resolve_instances` 读**引擎
+    魔境状态**（:attr:`~sgs.state.Player.realm_id`）产出，``skill_id`` 记魔境的效果定义 id
+    （魔境 id 与效果 id 是同一条：``hero.mo_guanyu.zhelie`` / ``hero.mo_caozhi.yousijing``）。
+    魔境不是武将牌上的技能 ⇒ 与 ``MARKER`` 同一姿态**不受技能失效影响**（Q16 确认：否则
+    鸷烈境①的 ``ALL_LOCKED`` 会把鸷烈境自己的②③封掉）。
     """
 
     EQUIPMENT_CARD = "EQUIPMENT_CARD"
@@ -288,6 +295,7 @@ class SkillSourceKind(str, Enum):
     RELIC = "RELIC"
     GLOBAL = "GLOBAL"
     DERIVED = "DERIVED"
+    REALM = "REALM"
 
 
 _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
@@ -297,6 +305,7 @@ _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
         SkillSourceKind.CARD_TAG,
         SkillSourceKind.RELIC,
         SkillSourceKind.GLOBAL,
+        SkillSourceKind.REALM,
     }
 )
 """**显式登记**「永不受技能失效影响」的来源（M7 票 09；`GLOSSARY.md`「技能失效」）。
@@ -308,7 +317,9 @@ _NEVER_SUPPRESSED_SOURCES: frozenset[SkillSourceKind] = frozenset(
 - ``MARKER``：标记自身有效果（用户 2026-11-07 裁定）；
 - ``CARD_TAG``：牌面写"直到进入弃牌堆"，效果只随标签消失（feng-yujin 票 03）；
 - ``RELIC``：遗物住独立遗物栏、不算武将牌上的技能（票 02 §6）；
-- ``GLOBAL``：副本全局技能是副本规则，不随角色技能被锁（票 03 §10.3）。
+- ``GLOBAL``：副本全局技能是副本规则，不随角色技能被锁（票 03 §10.3）；
+- ``REALM``：魔境是引擎级状态、不是武将牌上的技能（mo-realm 票 02 / Q16：鸷烈境①的
+  ``ALL_LOCKED`` 不得封掉鸷烈境自己的②③）。
 
 ``VIRTUAL_GRANT`` **不在这里**：它可能授予虚拟装备（免疫）、也可能授予武将技能
 （照常失效），判据是**定义**而不是来源，故它留在 :func:`_skill_is_suppressed` 里单独成支。
@@ -747,6 +758,57 @@ class DerivedSkill:
     targets: Callable[[GameState, int], tuple[int, ...]] | None = None
 
 
+class RealmExitReason(str, Enum):
+    """魔境的**退境原因**（mo-realm 票 02；退境回调据此分档，比如要不要播报退境语音）。
+
+    五条退境点（都用同一个出口 :meth:`~sgs.engine.Engine.leave_realm`，各自只跑一次）：
+
+    - ``REPLACED``：同一座位后进入的另一魔境**替换**了它（Q1 A / Q17：旧境按正常退境流程
+      结束，退境效果照跑）；
+    - ``FLIPPED``：魔境的拥有者**实际翻面**（今天只有幽思境：``set_flipped`` 只在当前魔境
+      声明了 ``exits_on_owner_flip`` 时退出；翻回正面 / 跳过回合的自动翻回同样算）；
+    - ``OTHER_DEATH``：**其他角色**确认死亡（今天只有鸷烈境：声明了
+      ``exits_on_other_death``）；
+    - ``OWNER_DEATH``：拥有者本人确认死亡（死亡清理，对所有魔境成立）。
+    """
+
+    REPLACED = "replaced"
+    FLIPPED = "flipped"
+    OTHER_DEATH = "other_death"
+    OWNER_DEATH = "owner_death"
+
+
+RealmSideEffect: TypeAlias = Callable[[Any, "Frame | None", int, RealmExitReason], None]
+"""魔境**退境副作用**回调：``(host, frame, owner, reason) -> None``（进境同上但不带 reason）。"""
+
+RealmEnterEffect: TypeAlias = Callable[[Any, "Frame | None", int], None]
+"""魔境**进境副作用**回调：``(host, frame, owner) -> None``（鸷烈境的 ``suppress_skills``）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class RealmDecl:
+    """一条魔境效果的**引擎生命周期**声明（mo-realm 票 02；挂在 :attr:`SkillDef.realm`）。
+
+    魔境的**状态与生命周期**全在引擎（:attr:`~sgs.state.Player.realm_id` + 入境序号，
+    ``Engine.enter_realm`` / ``leave_realm``）；本条声明只回答两个问题：
+
+    1. **进 / 退境有什么副作用**（``enter`` / ``exit``）——用户 2026-12-15 裁定 Q16：鸷烈境
+       ①的 ``ALL_LOCKED`` 失效与④的退境清其他座位同源"凶"是**进 / 退境副作用**，不进同时机
+       队列；幽思境没有副作用（进境只落槽）。
+    2. **哪些退境点是它的**（``exits_on_owner_flip`` / ``exits_on_other_death``）——引擎据此
+       在 :meth:`~sgs.engine.Engine.set_flipped` 与死亡确认点调同一个出口；引擎**不认识**
+       具体魔境 id（`tests/test_source_discipline.py` §5：engine 不许出现 ``hero.`` 字面量）。
+
+    魔境效果的**临时段**（幽思境的回合末收益、鸷烈境②③）不在这里，照常声明成
+    :class:`Hook` 并进同时机队列（Q4）。``SkillDef`` 不被序列化 ⇒ 本声明不进记录流。
+    """
+
+    enter: RealmEnterEffect | None = None
+    exit: RealmSideEffect | None = None
+    exits_on_owner_flip: bool = False
+    exits_on_other_death: bool = False
+
+
 def attached_holders(
     state: GameState,
     source_owner: int,
@@ -791,6 +853,22 @@ class SkillDef:
     locked: bool
     carrier: CarrierKind
     skill_type: SkillType = SkillType.NORMAL
+    lord_skill: bool = False
+    """这条技能**是不是主公技**——与 :attr:`skill_type` **正交**的一格（yijiang-2015 曹叡票
+    Q1 的加法；缺省 ``False`` ⇒ 既有定义一字不改）。
+
+    ``skill_type`` 是**单值**闭集（``NORMAL`` / ``LORD`` / ``LIMITED`` / ``AWAKENING``），
+    装不下「主公技 + 限定技」这种一条技能两个身份（首个载体 = 曹叡【兴衰】：
+    ``skill_type = LIMITED`` ∧ ``lord_skill = True``）。故把"是不是主公技"提成正交的一位：
+
+    - **身份门控**的判据唯一 = :func:`_is_lord_skill` = ``skill_type is LORD or lord_skill``
+      —— ``lord_skill_ids()`` / ``_identity_gates_out`` / ``lord_skill_allowed`` 全走它；
+      同理 ``tools/sgs_web/projection.py`` 的"主公技授予同势力座位"那一支读 ``lord_skill_ids()``；
+    - **数据侧**同名字段 = ``HeroSkill.lord_skill``（加载期逐值对账，见 ``sgs.data.loader``）；
+    - **显示面不变**：按钮 / 详情窗的类别徽标仍读 ``skill_type``（限定 / 觉醒优先），
+      「主公技」三个字写在 ``requirement`` 文本里。
+    """
+
     hooks: tuple[Hook, ...] = ()
     modifiers: tuple[Modifier, ...] = ()
     seams: tuple[Seam, ...] = ()
@@ -1128,12 +1206,12 @@ class SkillDef:
     dispatch_tier: PriorityClass | None = None
     """这条技能**同一时机激活结算**的档（缺省 ``None`` = 由载体派生，见 :attr:`activation_tier`）。
 
-    只在"载体与它那些段该排哪一档**不是**一回事"时写。今天的唯一形态是**标记自身效果**
-    （``CarrierKind.MARKER``）：整条标记效果按载体排在最后一档（连续型加成"最后叠加"），
-    但标记也可能携带**一次性强制段**——界徐盛【破军】的「当前回合结束时其获得武将牌上的
-    牌」就是一段：牌面把它写在这个座位自己的回合末，故它与该座位的武将技能段**并列**，
-    由玩家选先后（同一时机裁定 + 框架票 95）。声明成 ``PriorityClass.HERO`` 后，它进
-    **同一张"先结哪一条"的面**。
+    只在"这条技能的载体与它该排的那一档**不是**一回事"时写。mo-realm 票 01（用户
+    2026-12-15 裁定 Q6）之后，:attr:`activation_tier` 的载体派生已经让**标记 / 牌标签 /
+    遗物 / 引擎效果与武将技能持平**（:func:`~sgs.effects.activation_tier_of`）⇒ 原先"标记
+    自成一张面"必须显式覆盖的那几处（整军 / 厚俸 / 破军归还 ×2 / 鸷烈境）已按同日的清理裁定
+    清掉（`.scratch/mo-realm` 票 06），**今天全仓零声明者**。字段本身留着：将来某条定义的
+    载体与它该排的档不是一回事时，这里是唯一出口（新声明不必照抄旧那几处）。
 
     它**不**改修饰器链序（那条读 :attr:`priority_class`，仍由载体派生）也不改解析序：
     本字段只服务 :func:`_activation_candidates` 的闸门与 :attr:`ActivationCandidate.tier`。
@@ -1141,8 +1219,16 @@ class SkillDef:
 
     @property
     def activation_tier(self) -> PriorityClass:
-        """**同一时机激活结算**读的那一档：``dispatch_tier`` 覆盖，否则 = 载体档。"""
-        return self.priority_class if self.dispatch_tier is None else self.dispatch_tier
+        """**同一时机激活结算**读的那一档：``dispatch_tier`` 覆盖，否则 = 载体激活档。
+
+        mo-realm 票 01 起，载体派生走的是 :func:`~sgs.effects.activation_tier_of`
+        （**不是** :attr:`priority_class`）——两条档同形但不同源：修饰器链 / 解析序仍按
+        载体档"最后叠加"（Q7 / Q19 不变），同时机排队让标记 / 牌标签 / 遗物 / 引擎效果与
+        武将技能持平（Q6）。
+        """
+        if self.dispatch_tier is not None:
+            return self.dispatch_tier
+        return activation_tier_of(self.carrier)
 
     supply: Supply | None = None
     """这条技能作为**"需要（使用 / 打出）牌"窗口的提供者**时，候选期能提供什么
@@ -1270,6 +1356,15 @@ class SkillDef:
     缺省空元组 ⇒ 既有全部定义一字不改，解析结果逐字节不变（47 条金录像不受影响）。
     """
 
+    realm: RealmDecl | None = None
+    """这条效果是不是一条**魔境**、以及它的进 / 退境副作用（mo-realm 票 02；缺省 ``None``）。
+
+    非空 ⇒ 该定义是 ``CarrierKind.REALM`` 的魔境效果：实例由
+    :func:`resolve_instances` 读 :attr:`~sgs.state.Player.realm_id` 产出，进 / 退境副作用
+    由引擎的 :meth:`~sgs.engine.Engine.enter_realm` / ``leave_realm`` 调本声明。临时段
+    （回合末收益一类）仍是普通的 :class:`Hook`、进同时机队列。语义见 :class:`RealmDecl`。
+    """
+
     def __post_init__(self) -> None:
         """等级区间的结构判据（bingshi-shi-zhonghui 票 05 §2）：``0 <= level_min <= level_max``。
 
@@ -1290,6 +1385,14 @@ class SkillDef:
             raise ValueError(
                 f"{self.skill_id} 声明了 hand_equivalent_zone=True，但没有 "
                 "places_on_hero_card=True（手牌等价区必须是该技能开的放置区）"
+            )
+        # mo-realm 票 02：**魔境声明与载体互为充要**。载体是 REALM 而没有 `realm` 声明 ⇒
+        # 进了魔境也没有任何进 / 退境副作用声明（fail-closed，不静默当成"没有副作用"）；
+        # 反过来，非 REALM 载体带 `realm` 声明 ⇒ 那条定义永远不会被引擎当魔境调。
+        if (self.carrier is CarrierKind.REALM) != (self.realm is not None):
+            raise ValueError(
+                f"{self.skill_id}：carrier=REALM 必须同时声明 realm=RealmDecl(...)"
+                "（且只有 REALM 载体才声明它）"
             )
 
 
@@ -1397,7 +1500,8 @@ class ActivationCandidate:
     """同一张面上的一个**可发动项**（票 01 §4 的结算单位）。
 
     派发环每轮把本座位"有东西可派发"的实例收成这批候选：实例、这一轮算出的计划、条件成立
-    的那几条项、以及"要不要问"。档**由实例定义派生**（``priority_class``），不另存字段——
+    的那几条项、以及"要不要问"。档**由实例定义派生**（``activation_tier``：载体激活档，
+    mo-realm 票 01 起标记 / 牌标签 / 遗物与武将技能同档），不另存字段——
     闸门（:func:`~sgs.effects.activation_allowed`）读的是同一份声明。
 
     ``forced=True`` = **强制段**（锁定技 / 觉醒技 / 逐条 ``Hook.forced``）：不问、不上脸，
@@ -1425,7 +1529,8 @@ class ActivationCandidate:
     def tier(self) -> int:
         """优先级档（``HERO=0`` / ``EQUIPMENT=1`` / ``CARD_USE=2``，**越小越先**）。
 
-        读 :attr:`SkillDef.activation_tier`（= 载体档，除非该技能显式声明了 ``dispatch_tier``）。
+        读 :attr:`SkillDef.activation_tier`（= **载体激活档**，除非该技能显式声明了
+        ``dispatch_tier``）。
         """
         return int(self.instance.definition.activation_tier)
 
@@ -1458,8 +1563,12 @@ class ActivationCandidate:
 
 
 def _is_lord_skill(definition: SkillDef) -> bool:
-    """这条定义是不是**主公技**（`03` §6「技能分类与过滤」的类型判据，唯一一处）。"""
-    return definition.skill_type is SkillType.LORD
+    """这条定义是不是**主公技**（`03` §6「技能分类与过滤」的类型判据，唯一一处）。
+
+    判据 = ``skill_type is LORD`` **或**正交位 :attr:`SkillDef.lord_skill`（首个载体 =
+    曹叡【兴衰】：``skill_type = LIMITED`` ∧ ``lord_skill = True``；yijiang-2015 票 Q1）。
+    """
+    return definition.skill_type is SkillType.LORD or definition.lord_skill
 
 
 def lord_skill_ids(catalog: Mapping[str, SkillDef] | None = None) -> frozenset[str]:
@@ -1700,6 +1809,7 @@ _PLAYER_KEY_FIELDS = (
     "lost_skills",
     "relics",
     "global_skills",
+    "realm_id",
     "suppressed_skills",
     "markers",
 )
@@ -1752,6 +1862,9 @@ def _player_key_values(state: GameState, player: Player) -> tuple:
     解析一个字节都不读 ⇒ 不进键（否则每使用一张牌就失缓存）。
     ``relics`` / ``global_skills``（M7 票 09）是 ``RELIC`` / ``GLOBAL`` 实例的**唯一**
     载体：解析按这两个清单产出实例，故它们进键。
+    ``realm_id``（mo-realm 票 02）是 ``REALM`` 实例的**唯一**载体：解析读这一格产出魔境
+    效果实例，故它进键（入境序号 ``realm_order`` 解析一个字节都不读，不进键——它只服务
+    常驻层挑"最近仍在生效"的那一份）。
     """
     return (
         player.seat,
@@ -1765,6 +1878,7 @@ def _player_key_values(state: GameState, player: Player) -> tuple:
         tuple(player.lost_skills),
         tuple(player.relics),
         tuple(player.global_skills),
+        player.realm_id,
         tuple(
             (record.skill_id, record.scope, record.predicate)
             for record in player.suppressed_skills
@@ -2063,6 +2177,20 @@ def _resolve_base_instances(
                     player.seat,
                     definition,
                     SkillSource(SkillSourceKind.GLOBAL, skill_id=skill_id),
+                )
+        # **魔境效果**（mo-realm 票 02）：引擎魔境槽上挂着的那**一种**魔境就是一条效果实例
+        # （``owner`` = 魔境拥有者）。判据只读引擎状态（`Player.realm_id`）——魔境不再是标记、
+        # 也不是 `in_realm` 布尔；一个座位同时只有一种魔境（后进替换先进，见
+        # `Engine.enter_realm`），故这里恒产 ≤ 1 条。排在标记之前是刻意的：同
+        # `(owner, skill_id)` 去重留最早来源，魔境效果 id 与武将技能 / 标记都不同，不会撞。
+        if player.realm_id is not None:
+            definition = CATALOG.get(player.realm_id)
+            if definition is not None:
+                _add_instance(
+                    found,
+                    player.seat,
+                    definition,
+                    SkillSource(SkillSourceKind.REALM, skill_id=player.realm_id),
                 )
         # **标记自身效果**（lei-shenganning 票 94）：标记带 ``effect`` ⇒ 它就是一条效果实例。
         # 排在最后是刻意的：同 `(owner, skill_id)` 去重留**最早**来源，故"武将牌上 / 获得来的"
@@ -3184,11 +3312,13 @@ def _chain_order(
     规则原文（`三国杀详细规则.txt` §4.16「同一时机涉及多个角色时的两级顺序」）：**先逐
     角色**——从当前回合角色开始、按逆时针方向，对每一名角色处理完这个时机，再轮到下一名
     角色；**同一角色内部**若有多个技能 / 效果，再按「武将技能 > 装备技能 > 使用牌」选一条
-    结算。两级**不可互换**：不是"先按优先级把不同角色的技能排成一队"。
+    结算（mo-realm 票 01 起这一档把标记 / 牌标签 / 遗物 / 引擎效果并进武将档，
+    见 :func:`~sgs.effects.activation_tier_of`）。两级**不可互换**：不是"先按优先级把不同
+    角色的技能排成一队"。
 
     故键 = ``(座位环名次, activation_tier, skill_id, owner)``（档读 :attr:`SkillDef.activation_tier`
-    ——载体档，或被 ``dispatch_tier`` 显式覆盖；今天唯一覆盖者 = 界徐盛【破军】的标记载体
-    归还段）：座位环名次读
+    ——**载体激活档** :func:`~sgs.effects.activation_tier_of`，或被 ``dispatch_tier`` 显式覆盖；
+    mo-realm 票 01 起标记 / 牌标签 / 遗物 / 引擎效果与武将技能同档）：座位环名次读
     :func:`~sgs.state.seats_from`（座位环的唯一真源，与 :func:`~sgs.state.order_targets`
     同一读法），后三段是**同一角色内部**的原全序——第一段只在跨角色时起作用，后三段只在
     角色内部起作用，互不越权。不在存活环上的座位（死亡时技能窗口里的死者）排在环上座位
@@ -3218,7 +3348,9 @@ def _chain_order(
 PASS_STATE_KEY = "skill_pass"
 """帧私有：同一时机激活结算的**轮次游标**（票 01 §6），键 = ``(timing.value, key, 层号)``。
 
-每一项是本座位这一趟的进度：``pass_seat``（座位环下标）、``pass_round``（本座位已结算的
+每一项是本座位这一趟的进度：``pass_seat``（座位环下标）、``pass_ring``（**开环那一刻定格的
+座位环**——``pass_seat`` 是它的下标；续跑不重算，否则中途死人会让下标漂移 / 越界，见
+:func:`_dispatch`）、``pass_round``（本座位已结算的
 轮数，答案缓存键的一段）、``pass_used``（本座位已跑过的技能 id）、``pass_phase``
 （``start`` / ``forced`` / ``ask`` / ``run`` / ``mandatory``）、``pass_forced``
 （本轮静默跑的段：簿记 / 纯表现 / 单条强制）、``pass_forced_at``（跑到第几条）、
@@ -3299,6 +3431,7 @@ def _new_pass_state() -> dict[str, Any]:
     """
     return {
         "pass_seat": 0,
+        "pass_ring": None,
         "pass_round": 0,
         "pass_used": (),
         "pass_floor": 0,
@@ -3519,6 +3652,14 @@ def _run_items(
         _enter_skill_keys(frame, candidate.instance, key)
         control = _run_item(host, frame, item, candidate.instance, timing)
         if control == "stay":
+            # 挂起时也还原主体：承载帧会先重入**外层流水线**（例如黩武的 effect 搬牌
+            # 触发弘援②、弘援②挂起后 duwu 重新进 run_flow），若主体残留在承载帧上，
+            # `_flow_option_id` 会给已答过的步骤拼出 `:主体` 后缀 ⇒ 缓存全落空、按活状态
+            # 重算池可能变成 cancel。钩子自己的续跑帧会在重入 `_run_items` 时按 item 重写。
+            if had_subject:
+                frame.data[MATCH_SUBJECT_KEY] = prior_subject
+            else:
+                frame.data.pop(MATCH_SUBJECT_KEY, None)
             return control
         _leave_skill_keys(frame, key)
         if had_subject:
@@ -3943,8 +4084,8 @@ def _dispatch(
     2. **不进面的段先静默跑**：簿记段（``bookkeeping``，纯记账）与纯表现段
        （``announce_only``，只公告）按链序跑完——它们是**记录 / 公告**，不随档走；跑完回
        ``start`` 重估；
-    3. **只铺当前最小档的一张面**（武将 → 装备 → 使用牌 → 标记 → 牌标签 → 遗物；档读
-       ``dispatch_tier`` 覆盖后的 ``activation_tier``）：**档内**不再区分锁定、强制、可放弃；
+    3. **只铺当前最小档的一张面**（武将 = 标记 = 引擎 = 牌标签 = 遗物 → 装备 → 使用牌；
+       档读 ``dispatch_tier`` 覆盖后的 ``activation_tier``）：**档内**不再区分锁定、强制、可放弃；
        面里有可放弃的 ⇒ 给「放弃所有可以放弃的发动」（选它 = 放弃**本档**可放弃项，强制项
        继续）；全是强制 ⇒ 不给放弃项、必须选一条。单条强制候选不问、直接跑；本档处理完 /
        全部放弃后 ``pass_floor`` 抬到下一档；
@@ -3964,7 +4105,18 @@ def _dispatch(
     scope = _pass_scope(frame, timing, key)
     try:
         state = _pass_state(frame, scope)
-        seat_ring = ring if ring is not None else _seat_ring(host, extra_instances)
+        if state["pass_ring"] is None:
+            # 本趟 pass 的**座位环在开环那一刻定格**：``pass_seat`` 是环上的下标
+            # （:data:`PASS_STATE_KEY`），挂起续跑若在现场重算一遍，中途有人阵亡会把环缩短
+            # （:func:`~sgs.state.seats_from` 只留存活者）——同一个下标因此可能**跳到别人
+            # 身上**、或 ``pass_seat >= len(ring)`` 直接收口，把还没轮到的座位整段丢掉
+            # （mo-realm 票 03 实测：鸷烈境②杀第三人退境后，G 的陷围候选被吞）。定格后
+            # 死座位轮到它时照常被访问，``_activation_candidates`` 自己收空
+            # （``resolve_instances`` 不产出死者的实例），环不缩、下标不漂。
+            state["pass_ring"] = (
+                ring if ring is not None else _seat_ring(host, extra_instances)
+            )
+        seat_ring = state["pass_ring"]
         if timing is Timing.MOVE_AFTER:
             # 纯表现钩子先在**事件时点**公告（见 `_announce_display_only`）：它们不进面、
             # 不改结算，只是不该排在别人的插入结算之后。公告过的候选从本趟的匹配里摘掉，
@@ -4023,8 +4175,9 @@ def _dispatch(
                     _pass_next_seat(state)
                     continue
                 # **同时机排队 + 按档切面**（档内口径 = 用户 2026-12-13；档间顺序 = 用户
-                # 2026-12-12 的复核）：本座位先只铺**当前最小档**的那一张面（武将 → 装备 →
-                # 使用牌 → 标记 → 牌标签 → 遗物）；**档内**不再区分锁定技 / 强制段 / 可选段，
+                # 2026-12-12 的复核；档合并 = mo-realm 票 01 的用户 2026-12-15 裁定 Q6）：
+                # 本座位先只铺**当前最小档**的那一张面（武将 = 标记 = 引擎 = 牌标签 = 遗物 →
+                # 装备 → 使用牌）；**档内**不再区分锁定技 / 强制段 / 可选段，
                 # 全部候选同面。两类段不进面、按链序静默跑：
                 #   · 簿记段（`bookkeeping`）：纯记账，**事件时点**跑完（不是发动，不随档走）；
                 #   · 纯表现段（`announce_only`）：只公告，`MOVE_AFTER` 的那批已在事件时点处理。
@@ -5228,6 +5381,15 @@ def _double_sword(host: Any, frame: Frame) -> Control:
         if not _opposite_genders(state, source, target):
             cursor += 1
             continue
+        moved_key = f"double_sword_moved:{target}"
+        if frame.data.get(moved_key):
+            # 票 11：这个目标的弃牌已经在挂起前搬走（``move_in_frame`` 派发失去牌后钩子时
+            # 挂起）。续跑重新进入本函数时不能再用同一个 ``skill_id`` 问一次——目标的手牌
+            # 可能已经空了，选项从 (discard_one, draw_one) 变成 (draw_one,) 会撞上帧内
+            # 答案缓存护栏；这里直接推进游标（重入不重问）。
+            cursor += 1
+            frame.data["double_sword_cursor"] = cursor
+            continue
         options = ("discard_one", "draw_one") if state.player(target).hand else ("draw_one",)
         answer = host.ask_option(
             frame,
@@ -5255,23 +5417,22 @@ def _double_sword(host: Any, frame: Frame) -> Control:
             if host.suspended(picked):
                 return "stay"
             if picked:
-                moved_key = f"double_sword_moved:{target}"
-                if not frame.data.get(moved_key):
-                    frame.data[moved_key] = True
-                    if (
-                        host.move_in_frame(
-                            frame,
-                            state.refs(picked),
-                            to_zone=ZoneRef(Zone.DISCARD),
-                            reason=MoveReason.DISCARD,
-                            owner=target,
-                            actor=target,
-                        )
-                        == "stay"
-                    ):
-                        # 成本移动内联挂起（【连营】一类的"失去牌后"会提问）：让出控制权，
-                        # 由挂起的派发先消费那条应答（票 14 §1）。
-                        return "stay"
+                frame.data[moved_key] = True
+                if (
+                    host.move_in_frame(
+                        frame,
+                        state.refs(picked),
+                        to_zone=ZoneRef(Zone.DISCARD),
+                        reason=MoveReason.DISCARD,
+                        owner=target,
+                        actor=target,
+                    )
+                    == "stay"
+                ):
+                    # 成本移动内联挂起（【连营】一类的"失去牌后"会提问）：让出控制权，
+                    # 由挂起的派发先消费那条应答（票 14 §1）。``moved_key`` 已落 ⇒ 续跑
+                    # 在循环顶部跳过该目标（票 11）。
+                    return "stay"
         else:
             # 这一摸可能触发【清俭】并挂起（票 24：摸牌算获得）：游标先落，挂起原样上抛。
             cursor += 1
@@ -7003,6 +7164,9 @@ from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
     zhujun_skill_definitions,
 )
 from .zhengsu import zhengsu_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
+from .mode_doudizhu import (  # noqa: E402  （末尾 import 是刻意的）
+    doudizhu_skill_definitions,
+)
 from .hero_shiji_yong import (  # noqa: E402  （末尾 import 是刻意的）
     chenwu_dongxi_skill_definitions,
     shen_machao_activation_plans,
@@ -7062,6 +7226,14 @@ from .hero_sp2_mobile import (  # noqa: E402  （末尾 import 是刻意的）
     aocai_provider,
     zhugeke_skill_definitions,
 )
+# yijiang-2015-caorui 票 01：一将成名-2015·曹叡（【恢拓】/【明鉴】/【兴衰】 + 两条标记自身
+# 效果）。【明鉴】是 A 族、声明住 `hero_yijiang_2015`（与【缔盟】/【黩武】同一姿态），
+# 发动回调只能在**这里**登记。
+from .hero_yijiang_2015 import (  # noqa: E402  （末尾 import 是刻意的）
+    MINGJIAN,
+    MINGJIAN_ACTIVATION,
+    yijiang_2015_skill_definitions,
+)
 
 # **提供者登记**（M6 票 01 的移动版于吉【蛊惑】）：`PROVIDERS` 原先只由四条主公技构造，
 # 而"需要牌时"的提供者不只主公技——蛊惑要在【闪】/ 南蛮 / 万箭 / 决斗里先扣置、再逐座位
@@ -7110,6 +7282,9 @@ register_activation(CAOZHI_JIUSHI, jiushi_activate)
 register_activation(JIE_CAOZHI_JIUSHI, jiushi_activate)
 register_provider(CAOZHI_JIUSHI, jiushi_provider)
 register_provider(JIE_CAOZHI_JIUSHI, jiushi_provider)
+# yijiang-2015-caorui 票 01：一将成名-2015·曹叡【明鉴】（A 族声明住 `hero_yijiang_2015`，
+# 与【缔盟】/【黩武】同一姿态）⇒ 发动回调只能在**这里**登记。
+register_activation(MINGJIAN, MINGJIAN_ACTIVATION)
 
 ACTIVATION_PLANS: Mapping[str, Callable[[GameState, Frame, SkillInstance], ActivationPlan]] = (
     MappingProxyType(
@@ -7287,6 +7462,12 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # mo-guanyu 票 01 / 03：自制包·魔·关羽（【毒侵】/【陷围】/【武魔】/【凶变】 +
             # 鸷烈境的标记自身效果定义；「凶」是统一来源池的标记，不是可学技能）。
             *mo_guanyu_skill_definitions(),
+            # yijiang-2015-caorui 票 01：一将成名-2015·曹叡（【恢拓】/【明鉴】/【兴衰】 + 两条
+            # **标记自身效果**定义：明鉴的「下个回合」加成 / 兴衰的 `NEAR_DEATH_AFTER` 延时受害）。
+            *yijiang_2015_skill_definitions(),
+            # doudizhu 票 07：地主专属的模式规则技能（飞扬 / 跋扈；`carrier = MODE`、
+            # 来源 GLOBAL ⇒ 实例住 `Player.global_skills`，不挂任何武将牌）。
+            *doudizhu_skill_definitions(),
     )
 )
 

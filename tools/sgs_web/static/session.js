@@ -419,15 +419,106 @@ function isSkillDeltaRecord(record) {
  * 只覆盖两处**纯清单**字段：按钮区顶层 `skills` 与每座位 `players[].skills`（详情用）。
  * 技能是明置的公开事实，且它们本来就不做逐张动画，故提前装终态不会提前泄露任何牌面；
  * 牌面 / 体力 / 区域仍逐事件走 `applyLiveDelta`。
+ *
+ * **只换结构，不写动态字段**（skill-detail-ux 票 03 / spec §2.5）：`level` / `awakened` /
+ * `limited_used` / `state` 这四格由逐步骤显示事实（`skills.dynamics`）在**它自己那条记录**
+ * 上写回——这里若把批末终态整份抄进来，动态字段就会**提前**显示（spec §1 #3 的"另一副
+ * 面孔"）。铁律 = 这四格一律留 live view 的原值；没有旧条目的新技能就**不带**这几格，
+ * 等事实补。
  */
 function adoptSkillLists(liveView, body) {
   if (!liveView || !body) return;
-  liveView.skills = (body.skills || []).slice();
+  liveView.skills = adoptSkillEntries(liveView.skills, body.skills || []);
   const fresh = (body.snapshot && body.snapshot.players) || [];
   for (const player of (liveView.snapshot && liveView.snapshot.players) || []) {
     const same = fresh.find((item) => Number(item.seat) === Number(player.seat));
-    if (same && Array.isArray(same.skills)) player.skills = same.skills.slice();
+    if (same && Array.isArray(same.skills)) {
+      player.skills = adoptSkillEntries(player.skills, same.skills);
+    }
   }
+}
+
+/** 由**显示事实**（`projection._skill_dynamics_fact`，票 03）独占的条目动态字段。
+ *
+ * 这一张名单只在 `adoptSkillLists`（批首装终态）里用来**兜住**批末值——`applyDisplayFact`
+ * 的 `skills` scope 反过来是通用的（`fields` 里有什么同名键就写什么，不认这张表）。名单与
+ * 服务端那一格同口径：这几格不许当成清单结构抄进来。 */
+const SKILL_DYNAMIC_FIELDS = ["level", "awakened", "limited_used", "state"];
+
+/** 一条技能清单条目的**配对键**：按钮区条目带 `owner`（跨座位授予的同 id 条目同列），
+ * 详情那条不带 ⇒ 用 `-` 占位。事实写回与批首装终态都用它配对。 */
+function skillEntryKey(entry) {
+  if (!entry || !entry.skill_id) return "";
+  const owner = entry.owner === undefined || entry.owner === null ? "-" : Number(entry.owner);
+  return `${owner}:${String(entry.skill_id)}`;
+}
+
+/** 批首装终态的一份技能清单：换**结构**（id / 名称 / 描述 / 类别 / 可用性…），动态字段留
+ * live view 里那一份（没有旧条目就删掉批末值，等显示事实在它那条记录上补）。 */
+function adoptSkillEntries(current, fresh) {
+  const before = new Map();
+  for (const entry of current || []) {
+    const key = skillEntryKey(entry);
+    if (key) before.set(key, entry);
+  }
+  return (fresh || []).map((entry) => {
+    const next = { ...entry };
+    const old = before.get(skillEntryKey(entry));
+    for (const name of SKILL_DYNAMIC_FIELDS) {
+      if (old && old[name] !== undefined) next[name] = old[name];
+      else delete next[name];
+    }
+    return next;
+  });
+}
+
+/** **当前等级那把查表键**（skill-detail-ux 票 03）：`levels` / `level_segments` 用同一个
+ *  字符串键。当前级在 `levels` 里有非空文案 ⇒ 返回那把键，否则 `null` = 回落默认完整描述
+ *  （`skillShownText` 就按这个 `null` 分支走；`levels` 里有的空串 / 非字符串也算没有）。
+ *
+ *  服务端把**每一份**要显示的文本都发下来了（`levels[level]` = 覆盖层里的逐级文案、
+ *  `description` = 默认完整描述），前端只按 `level` **查表**：**零解析 / 零裁切 / 零拼接**
+ *  （spec §2.4 / §3）。`level` 变（显示事实写回）⇒ :func:`skillShownText` /
+ *  :func:`skillShownSegments` 读到的文本与分段自动跟着换。
+ */
+function skillLevelKey(skill) {
+  if (!skill || typeof skill !== "object") return null;
+  const levels = skill.levels;
+  if (!levels || typeof levels !== "object") return null;
+  const level = skill.level === undefined || skill.level === null ? 1 : Number(skill.level);
+  const key = String(level);
+  if (!Object.prototype.hasOwnProperty.call(levels, key)) return null;
+  const text = levels[key];
+  return typeof text === "string" && text ? key : null;
+}
+
+/** 当前等级要显示的文本（见 :func:`skillLevelKey`）：查不到本级 ⇒ 默认完整描述。 */
+function skillShownText(skill) {
+  if (!skill || typeof skill !== "object") return "";
+  const key = skillLevelKey(skill);
+  if (key !== null) return String(skill.levels[key]);
+  const description = skill.description;
+  return typeof description === "string" ? description : "";
+}
+
+/** 当前等级文本的**术语分段**（与 :func:`skillShownText` 同一把 key；服务端切好的段，
+ * 前端零解析）。
+ *
+ * **当前级有文案 ⇒ 分段只认这一级**：`level_segments[key]` 缺 / 不是数组就返回**空表**
+ * （调用方按 :func:`skillShownText` 的整段文本原样印）。不许回落 `description_segments`
+ * ——那是**默认完整描述**的分段，配到当前级文案上就等于把两段不同文本拼在一起
+ * （服务端总成对下发 `levels` / `level_segments`，这一条只兜合成 / 手改载荷）。
+ * 没有当前级文案（`skillLevelKey` ⇒ `null`）才读默认描述的分段。 */
+function skillShownSegments(skill) {
+  if (!skill || typeof skill !== "object") return [];
+  const key = skillLevelKey(skill);
+  if (key !== null) {
+    const byLevel = skill.level_segments;
+    const segments = byLevel && typeof byLevel === "object" ? byLevel[key] : null;
+    return Array.isArray(segments) ? segments : [];
+  }
+  const base = skill.description_segments;
+  return Array.isArray(base) ? base : [];
 }
 
 /** 一份新的 **live view**：从最近一次提交的视图复制出牌桌会用到的可变容器。
@@ -453,6 +544,12 @@ function cloneLiveView(body) {
       ...player,
       equip: (player.equip || []).slice(),
       judge: (player.judge || []).slice(),
+      // skill-detail-ux 票 03：`players[].skills[]` 的**条目**也会被显示事实写回
+      // （`skills.dynamics` 的 `level` / `awakened` / `limited_used` / `state`）⇒ 条目也要
+      // 深一层拷贝，否则 live view 会写脏 `state.view`（权威载荷）里的那一份。
+      skills: Array.isArray(player.skills)
+        ? player.skills.map((entry) => ({ ...entry }))
+        : player.skills,
       hero_zones: (player.hero_zones || []).map((zone) => ({
         ...zone,
         cards: (zone.cards || []).slice(),
@@ -745,7 +842,12 @@ function attachDisplayFacts(records, facts) {
  *   - `snapshot` → `snapshot[key]`；
  *   - `view` → 视图顶层 `[key]`；
  *   - `skill` → **技能外观组件**：`value` 是 `{skill_id: 外观载荷}`，整份替换——表里没有的
- *     技能把 `appearance` 删掉（技能失去 / 化身库空了都是这个形状）。
+ *     技能把 `appearance` 删掉（技能失去 / 化身库空了都是这个形状）；
+ *   - `skills` → **技能条目的动态字段**（skill-detail-ux 票 03）：`value` 是
+ *     `[{seat, skill_id, fields: {…}}]`（所有座位）。按 `seat` + `skill_id` 找到两处清单里的
+ *     **既有条目**（按钮区 `view.skills[]` 按 `owner` 认座位、每座位详情
+ *     `snapshot.players[].skills[]` 按座位选那份），再把 `fields` 里的**每个**同名键写进去
+ *     ——`level` / `awakened` / `limited_used` / `state` 一个也不在这里点名，也不推导。
  * 未登记 scope / 找不到座位 = 零动作（fail-closed，不猜落点）。
  */
 function applyDisplayFact(fact, view = state.liveView) {
@@ -783,6 +885,40 @@ function applyDisplayFact(fact, view = state.liveView) {
       } else if (entry.appearance !== undefined) {
         delete entry.appearance;
         changed = true;
+      }
+    }
+    return changed;
+  }
+  if (fact.scope === "skills") {
+    // 技能条目的动态字段（票 03）：值 = `[{seat, skill_id, fields}]`，写回两处既有条目。
+    // **零逐字段分支**：`fields` 里有什么同名键就写什么（新增一格动态字段不必再改这里）；
+    // 值没变的那一格不写、不返回 `true`（`sameFactValue` ⇒ 不白重建一次整桌）。
+    const rows = Array.isArray(fact.value) ? fact.value : [];
+    const players = view.snapshot.players || [];
+    let changed = false;
+    const write = (entry, fields) => {
+      for (const [name, value] of Object.entries(fields)) {
+        if (sameFactValue(entry[name], value)) continue;
+        entry[name] = value;
+        changed = true;
+      }
+    };
+    for (const row of rows) {
+      if (!row || !row.skill_id) continue;
+      const seat = Number(row.seat);
+      const fields = row.fields && typeof row.fields === "object" ? row.fields : {};
+      const player = players.find((item) => Number(item.seat) === seat);
+      for (const entry of (player && player.skills) || []) {
+        if (entry && String(entry.skill_id) === String(row.skill_id)) write(entry, fields);
+      }
+      for (const entry of view.skills || []) {
+        if (!entry || String(entry.skill_id) !== String(row.skill_id)) continue;
+        // 按钮区条目带 `owner`（跨座位授予的同 id 条目同列）：按它认座位，别把这一座的
+        // 字段写到别人的同 id 条目上。
+        if (entry.owner !== undefined && entry.owner !== null && Number(entry.owner) !== seat) {
+          continue;
+        }
+        write(entry, fields);
       }
     }
     return changed;
@@ -1116,6 +1252,9 @@ function startSessionView(body) {
  */
 function applyView(body) {
   if (state.playback) flushPlayback();
+  // ai-qeval 票 08：只读观战的视图载荷多一格 `watch`（普通会话没有这一格 ⇒ null）。
+  // 回放期间也先记下来：`syncWatchBar` 按它把「继续」收起（那一拍面板上还是上一问）。
+  state.watch = body.watch || null;
   // U1-05：叙事条目随视图增量下发（服务端已按查看者过滤）。先收进本地序列，
   // 再按记录回放的进度逐条铺——不在前端补事实 / 判断隐藏信息。
   for (const entry of body.narrative || []) state.narrative.push(entry);
@@ -1234,6 +1373,8 @@ function applyView(body) {
   state.playback = {
     body, records: incoming, index: 0, querySeat: state.lastQuerySeat, live, opening,
   };
+  // ai-qeval 票 08：只读观战回放这一批时不给点「继续」（回放结束由 `commitView` 重判）。
+  if (typeof syncWatchBar === "function") syncWatchBar();
   $("btn-submit").disabled = true;
   $("btn-cancel").disabled = true;
   // 回放期间倒计时与右端动作都收起：`state.view` 还停在上一条询问，继续画会误导。
@@ -1250,6 +1391,10 @@ function applyView(body) {
     $("t-seed").textContent = String(body.seed);
     $("t-seat").textContent = String(body.human_seat);
     renderTable();
+    // battle-letter-fx 票 01：「开战」字效钉在**开局批**这一拍（换会话 + 带 header 记录）。
+    // 纯演出：**不占记录流**（不登记回放等待）、不吃指针——发牌照常飞在它上面。剧本战斗
+    // 从棋盘重进也走这一拍（`scriptBattleEnter` 拉的是 `after=-1` 全量）⇒ 当作重新开场。
+    if (typeof letterFxPlay === "function") letterFxPlay("start");
   }
   // 第一条也等满一个基准步长再出现；之后每条记录的间隔由**上一条**的 `delayOf` 算
   // （U4-02 / D7：base + 该条动画时长 × base/100）。
@@ -1630,6 +1775,10 @@ function stepPlayback(immediate) {
     // skills-voice 票 04：终局记录到点 ⇒ **本地座位在 winners 里**才念「胜利」（AI 赢 /
     // 平局不念）。与上面几条演出钩子同姿态，只读记录 + 当前视图，不排播、不冻回放。
     fireVictoryVoice(record);
+    // battle-letter-fx 票 02：终局记录到点 ⇒ **战斗字效**（大捷 / 惜败）。判据与上一行同一份
+    // （本地座位在不在 `winners` 里，含已阵亡者；平局走惜败），同姿态只读记录 + 当前视图，
+    // 不排播、不冻回放。淡出结束后它自己开**终局出口**（`letter-fx.js`）。
+    if (typeof letterFxGameEnd === "function") letterFxGameEnd(record);
     scrollLogToBottom();
   }
   playback.index += 1;
@@ -2302,9 +2451,15 @@ function commitView(body) {
     // 魔气）同样是"一次状态"——上一局那条演出不能演在新桌上，魔气也不能跟着新局挂着。
     // 同时把**标签基线**清回 `null`：新局第一次 `realmFxSync` 只建档、不补演。
     if (typeof clearRealmFx === "function") clearRealmFx();
+    // mo-guanyu 票 05：魔境「鸷烈境」与幽思境各自独立——同一处换局清场：画布 / 帧回调 /
+    // 回放等待 / 座位记录 / 基线一起清，新局第一次 `zhelieFxSync` 只建档、不补演。
+    if (typeof clearZhelieFx === "function") clearZhelieFx();
     // ink-table-skin 票 03：技能墨字（自己的覆盖层 `#t-skill-ink`）同理——上一局那张墨
     // 不能留在新桌上。紧挨上面三个 clear*，同一处换局清场。
     if (typeof skillInkFxClear === "function") skillInkFxClear();
+    // battle-letter-fx 票 01 / 02：上一局的开战 / 结局字效与**终局出口**面板都不是这一局的
+    // （停 rAF 与计时器、清画布、收声、关面板）。紧挨上面几条 clear*，同一处换局清场。
+    if (typeof clearLetterFx === "function") clearLetterFx();
     // chain-death-voices 票 03：上一局的卡牌语音不拖进新局（每条语音自己一路 `Audio`，停掉
     // 全部存活的那几路并清表）；队列同时清空（`applyView` 的换会话分支也清一次）。
     SgsCardVoice.stopAll();
@@ -2320,6 +2475,8 @@ function commitView(body) {
     state.preventedEvents = [];
   }
   state.view = body;
+  // ai-qeval 票 08：只读观战（普通会话 body.watch 缺省 ⇒ null）。终局 / 暂停 / 继续都读它。
+  state.watch = body.watch || null;
   // U3-05（D11）：提交即权威——live view 用这份快照整份覆盖（下一批事件从它起算）。
   // 注意它是**副本**（`cloneLiveView`）：回放期逐事件改写的是副本，`state.view` 不动。
   state.liveView = cloneLiveView(body);
@@ -2333,6 +2490,8 @@ function commitView(body) {
   // 新询问到达 ⇒ 未提交的选择一律作废（spec D14：不弹确认、不尝试提交）。
   resetSelection();
   renderTable();
+  // ai-qeval 票 08：题注条跟着这一份视图重画（暂停 = 题注 +「继续」；终局 = 观战结束）。
+  if (typeof syncWatchBar === "function") syncWatchBar();
   // 回放收尾 / 纯刷新：把这一批里还没铺的叙事条目补齐（简易档；其它档是空操作）。
   appendNarrativeThrough(Infinity);
   scrollLogToBottom();
@@ -2346,10 +2505,15 @@ function commitView(body) {
     resetCountdown();
     resetRightActions();
     syncDialog();
+    // battle-letter-fx 票 02：**终局出口**的兜底——字效还在播就等它淡出（`letter-fx.js`
+    // 的收场会开面板）；没有字效在播（回到已终局的牌桌 / 回包无新记录）就立刻开。
+    // 字效本身不按 finished 补播：它只在 `game_end` 记录到点响一次。
+    if (typeof letterFxSync === "function") letterFxSync(body);
     $("t-prompt").textContent = "本局已结束。";
     $("btn-submit").disabled = true;
     $("btn-cancel").disabled = true;
-    showPageNotice("已结束（录像已存）");
+    // ai-qeval 票 08：只读观战不写第二份录像（检查点 run 已由导演写好）。
+    showPageNotice(body.watch ? "观战结束（检查点 run 已在录像里）" : "已结束（录像已存）");
     loadRuns();
     return;
   }

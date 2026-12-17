@@ -781,7 +781,7 @@ check "$DOC06" '**接入层不泄露 = `visible_record(record, viewer=…)` 只�
 check "$DOC06" '**机制三层 / 机制族的口径 = 牌层 / 引擎层 / 技能层；收口评审决定不新立 ADR**' "M5 账本：三层口径行"
 check "$DOC03" '里程碑口径见 `06` §M5' "M5：里程碑白名单 06:M5 的真实交叉引用"
 check "$DOC03" '**43 个 `CardType`**' "M5：内容包 43 个牌名"
-check "$DOC03" '`standard_108`（默认）/ `standard_ex_160`' "M5：03 的两个档位"
+check "$DOC03" '`standard_ex_160`（默认）/ `standard_108`（显式可选）' "M5：03 的两个档位"
 check "$DOC03" '**牌型与属性不是一回事**' "M5：属性 vs 牌型"
 check "$DOC03" '因此 `CardRef` 仍无' "M5：CardRef 无属性字段"
 check "$DOC03" '`FIRE_SLASH = 5`' "M5：虚拟牌命名空间"

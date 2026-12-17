@@ -545,6 +545,8 @@ def test_the_never_suppressed_sources_are_registered_one_by_one():
             SkillSourceKind.CARD_TAG,
             SkillSourceKind.RELIC,
             SkillSourceKind.GLOBAL,
+            # mo-realm 票 02：魔境效果（Q16：鸷烈境①的 ALL_LOCKED 不得封掉它自己的②③）。
+            SkillSourceKind.REALM,
         }
     )
 

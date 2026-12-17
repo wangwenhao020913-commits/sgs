@@ -41,6 +41,7 @@
 | `GAME_START` | **游戏开始时**（L0.3：起始手牌发完后、第一回合前，规则 §3.9 L229–L233）：帧外派发点 = `_dispatch_phase_body` 的又一个调用者（`_start`；无钩子时只落原有那一条记录，记录流逐字节不变）。L0 帧 `source=None` / 记录 `actor=None`——不把"游戏开始时"伪装成第一个座位的回合事件，钩子的"关于我"自校读 `MATCH_OWNER_KEY`（`hook_owner`）。`_start` 可停可续：钩子提问挂起时 `_started` 留假，复入原地续跑（票 03）。**首个载体 = 【天成】**（`hero.wuming.tiancheng`，wuming 票 01）：它还会在派发里**压子帧**（`MAXLIFE` / `RECOVER`），故 `_step` 让**结算栈先出空、再重入 `_start`**——`return "stay"` 的语义因此与回合环步骤一致（帧跑完才续跑） |
 | `TURN_START` | **回合开始时**（夏侯渊【神速】；势钟会【肆恣】的「每回合清用杀集 + 你的回合开始先到者结束」= 簿记段）：与 `PHASE_PREPARE` **不是一个时点**（它在准备阶段之前）。帧外派发点 = `_dispatch_phase_body` 的第五个消费者（`_turn_start`），每回合清理带一次性闸（钩子挂起重入不重复清理） |
 | `PHASE_PREPARE` | 准备阶段（洛神、勤学、替身、观星） |
+| `PHASE_JUDGE` | **判定阶段开始时**（doudizhu 票 07：斗地主地主【飞扬】`mode.doudizhu.feiyang` = 首个载体）：`src/sgs/engine/game.py:_phase_judge` 的入口改走 `_dispatch_phase_body(Timing.PHASE_JUDGE, "phase_judge")`（惰性：没有注册在该时机上的实例时只落原来那一条时机记录，**记录流逐字节不变**；有钩子时在**任何判定结算之前**给它一次机会）。帧 `source` = 当前回合角色（`actor=_TURN_SEAT`），`judge_entered` 在派发完成之后才置真 ⇒ 钩子可提问、可 `"stay"` 原地续跑；判定阶段自循环的重入（判完一张回来收尾）不重发本时机。被【神速】跳过的判定阶段**整段不存在**（连时机记录都不发、判定区的牌保留）⇒ 挂在这里的钩子不触发 |
 | `PHASE_DRAW` | 摸牌阶段（英姿、突袭、裸衣、恂恂） |
 | `PHASE_DISCARD_START` | 弃牌阶段开始（克己） |
 | `PHASE_DISCARD_END` | **弃牌阶段结束时**（神周瑜移动版【琴音】= 首个载体，huo-shenzhouyu-mobile 票 03）：与 `PHASE_FINISH` 同一条惰性派发（`_dispatch_phase_body`）；帧私有 `discard_phase_hand_discards` = 本阶段弃牌步实际弃置的手牌数，钩子条件读它 |
@@ -76,7 +77,7 @@
 | `RECOVER_VALUE` | 回复数值确定时（界救援） |
 | `RECOVER_AFTER` | **回复体力后**（SP孙尚香【良助】= 首个载体，sp1-sunshangxiang-maliang 票 02）：`RECOVER` 帧的**第二步**派发（`src/sgs/engine/steps.py:recover_after`，`actor` = **回复者**）；**不逐点**（一次回复事件只派发一次，单体回复 2 点也只是一次）；「这次真的回复了多少点」读帧私有 `RECOVERED_AMOUNT_KEY`（被体力上限夹过；满体力时是 0）。帧外事件：任何人的出牌阶段都可能触发，条件自己判归属；势钟会【挟志】同样读 `RECOVERED_AMOUNT_KEY`（票 10） |
 | `DEATH_ON` | **死亡时**技能（神关羽移动版【武魂】②：死者本人的判定 / 直接致死）——`10` 起死者在这个窗口内仍可解析，`pass_away` 收口后静默 |
-| `DEATH_BEFORE_START` | **死亡结算开始前**（DEATH 帧里 `death_before_start` 的第一步、先于 `DEATH_ON` 与亮身份）：`src/sgs/engine/steps.py:death_before_start` 先 `_emit_death(frame, DEATH_BEFORE_START)`，之后才定格 `killer` / 判是否结束回合 / 主公死亡分支（`frame.data` 帧私有、不进记录流）。帧外事件（任何人的回合都可能发生），条件自己判归属。首个武将载体 = 魔·关羽【鸷烈境】④ 的**退境清凶**（`hero.mo_guanyu.zhelie` 的钩子：任一其他角色确认死亡 ⇒ 退境、清别人身上的同源“凶”、保留拥有者自己的“凶”；`announce = 死者 ≠ 拥有者`） |
+| `DEATH_BEFORE_START` | **死亡结算开始前**（DEATH 帧里 `death_before_start` 的第一步、先于 `DEATH_ON` 与亮身份）：`src/sgs/engine/steps.py:death_before_start` 先 `_emit_death(frame, DEATH_BEFORE_START)`，之后才定格 `killer` / 判是否结束回合 / 主公死亡分支（`frame.data` 帧私有、不进记录流）。帧外事件（任何人的回合都可能发生），条件自己判归属。**今天没有钩子载体**（mo-realm 票 02 起，魔·关羽【鸷烈境】的「任一角色确认死亡 ⇒ 退境 + 清别人身上的同源“凶”」由**引擎魔境生命周期**接管：`Engine.exit_realms_on_death` 在 `_emit_death(frame, DEATH_BEFORE_START)` 的同一时点直接调，**不是**同时机候选——用户 2026-12-15 裁定 Q16），故本时机此刻是惰性的 |
 | `DEATH_AFTER` | **死亡后 / 死亡结算收尾**（谋刘备【章武】= 首个载体，mou-gong-zhi-mouliubei 票 03）：`DEATH` 帧的**最后一步**（`src/sgs/engine/steps.py:death_after`），在系统处理牌 / 死亡奖惩之后、**关死者技能窗口之前**；帧外事件（任何人的回合都可能发生），条件自己判归属。帧私有 `killer`（`frame.data["killer"]`）在这个时机仍有效——**全模式**记录（票 03 的 F2，`death_before_start` 在 `Mode` 分支之前定格；失去体力 / 技能直接致死 / 自杀 / 无来源伤害**没有** killer）。没有钩子时**照落一条时机记录**（不是惰性派发，47 条金录像本来就有这一条） |
 | `NEAR_DEATH_ENTER` | **进入濒死时**（官方四时机的第一档）：NEAR_DEATH 帧的**第一步**，在求桃窗口（`NEAR_DEATH_AT`）**之前**派发；帧外事件（任何人的回合都可能发生）。首个载体 = 神姜维【神霈】（shiji-yan-shenjiangwei 票 01：**簿记段**记"进入濒死次数" + 可放弃段，"我进入濒死"读帧的 `target`）；**首个觉醒载体 = 势钟会【迂难】**（bingshi-shi-zhonghui 票 11）。**时机读法**：NEAR_DEATH 帧没有 `source` 键，只有 `damage_source`（这次伤害的来源座位）——觉醒技一律走标准两段判定 `awakening_skill_verdict`，它在 `source` 缺省时回退读 `damage_source`（票 07）；条件函数**不要**再自己读一遍 `damage_source`（那会把时机判据抄成第二份、绕过"时机先于辉逝旁路"的纪律）。失去体力 / 上限减少的濒死 `damage_source` 为 `None` ⇒ 时机判假（Q12B 的「只认伤害」由此自然成立）。官方四时机里的「进入濒死**后**」同样零载体，按 ADR-010 **不立枚举位**——首个载体出现时另立票 |
 | `NEAR_DEATH_AT` | **处于濒死状态时**（庞统移动版【涅槃】= 首个载体，bug-batch-2026q4 票 04）：**求桃窗口内、轮到濒死者本人响应时、先于【桃】/【酒】**（官方 `第四章-游戏流程.md:765/767` 的涅槃算例：先问技能、后问桃/酒）；整个濒死流程**只有第一次轮到其响应时**才能发动——帧私有"已派发"位跨"新濒死回退"开出的新窗保留。派发点是 `src/sgs/engine/steps.py:near_death_ask` 在每个应答者的 `PEACH` 询问之前、只对 `asker == 濒死者` 的那一轮以 `emit_record=False` 派发；开窗步骤 `src/sgs/engine/steps.py:near_death_at` 只落**一条** `NEAR_DEATH_AT` 记录（`dispatch=False`）⇒ 记录条数 = 窗口数（E1：47 条金录像零变更）。**其他角色**的"处于濒死状态时"（【仁心】一类）与"进入濒死后"同样待首个载体 |
@@ -384,27 +385,33 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 `display_fact_values` 逐步骤采样、随 `display_facts` 通道下发，前端按 `scope` / `key`
 **通用**写入（零逐字段代码）。
 
-### 3.12 同一时机的激活档 `SkillDef.dispatch_tier`（票 91）
+### 3.12 同一时机的激活档 `SkillDef.activation_tier` / `dispatch_tier`（票 91；mo-realm 票 01 合档）
 
-同一时机的"选先后"面按**档**分组（`_dispatch` 的 `tier = min(candidate.tier …)`），而档由
-**载体**派生（武将 0 / 装备 1 / 使用牌 2 / 标记 3 / 牌标签 4 / 遗物 5）。`:attr:SkillDef.priority_class`
-是修饰器链序，**激活结算**读的是 `SkillDef.activation_tier`——它等于载体档，除非声明了
-`dispatch_tier`。
+同一时机的"选先后"面按**档**分组（`_dispatch` 的 `tier = min(candidate.tier …)`）。档有**两张
+映射**，别混：`:attr:SkillDef.priority_class`（修饰器链序 / 解析序，按载体：武将 0 / 装备 1 /
+标记 3 / 牌标签 4 / 遗物 5）与**激活档** `SkillDef.activation_tier`。
 
-什么时候写它：**载体与"这些段该排哪一档"不是一回事**——今天唯一的形态是标记自身效果。
-整条标记效果按载体排在最后一档（连续型加成本来最后叠加），但标记也可能携带**一次性强制段**
-（首个载体 = 界徐盛 / 徐盛【破军】的「当前回合结束时，其获得武将牌上的牌」）。那段牌面写在这个
-座位自己的回合末 ⇒ 与它**自己的武将技能段并列**、由玩家选先后，故声明 `dispatch_tier=HERO`。
+**激活档**（mo-realm 票 01，用户 2026-12-15 裁定）= `dispatch_tier` 覆盖，否则
+`sgs.effects.activation_tier_of(载体)`：**武将 = 标记 = 牌标签 = 遗物 = 引擎（REALM）> 装备 >
+使用牌**——标记 / 牌标签 / 遗物 / 引擎效果与武将技能**同档**，落同一张面、同档内次序归玩家
+（§4.16）。合档前标记自成一张面（档 3）的口径作废。
 
-不写它 = 既有行为逐字节不变（`tests/test_timing.py` 的
-`test_a_marker_effect_can_declare_the_hero_tier_for_the_order_face` 两个分支就钉这个差）。
+**`dispatch_tier` 今天零声明者**：它只留给"这条定义的载体与它该排的档不是一回事"的场合。票 91
+起曾用它把**标记自身效果**（界徐盛 / 徐盛【破军】的归还段、整肃的整军 / 厚俸、鸷烈境）抬进武将档；
+合档后那 5 处显式声明空转，2026-12-15 一并清掉（`.scratch/mo-realm` 票 06）。
 
-**第二个载体族 = 整肃的两条奖励段**（zhujun 票 02）：`hero.huangfusong.zhengjun_mark` 与
-`hero.zhujun.houfeng_mark` 都声明 `dispatch_tier=HERO`。两枚整肃标记可以同时挂在**同一个人**
-身上（一个来自皇甫嵩的【整军】、一个来自朱儁的【厚俸】），于是那个座位在
-`PHASE_DISCARD_END` 上有两条**同座位、同时机、同档、都不可放弃**的强制段 ⇒ 派发环
-（`open_mandatory >= 2`）出那张"选一条发动"的面（**没有 Pass**）；选完一条后重新收集，
-剩下那条是唯一强制段 ⇒ 不问、直接跑（"然后立刻自动发动"）。
+**标记载体带一次性强制段的两个先例**（合档后它们靠载体默认同档，不再靠覆盖）：
+- 破军归还段「当前回合结束时，其获得武将牌上的牌」：牌面写在这个座位自己的回合末 ⇒ 与该座位
+  的武将技能段并列；
+- 整肃的两条奖励段（zhujun 票 02，`hero.huangfusong.zhengjun_mark` /
+  `hero.zhujun.houfeng_mark`）：两枚整肃标记可以同时挂在**同一个人**身上 ⇒ 那个座位在
+  `PHASE_DISCARD_END` 上有两条**同座位、同时机、同档、都不可放弃**的强制段 ⇒ 派发环
+  （`open_mandatory >= 2`）出那张"选一条发动"的面（**没有 Pass**）；选完一条后重新收集，
+  剩下那条是唯一强制段 ⇒ 不问、直接跑（"然后立刻自动发动"）。
+
+判据走真实行为：`tests/test_timing.py` 的
+`test_marker_card_tag_and_relic_effects_share_the_hero_tier`（四载体同面 + `priority_class` 未变 +
+`dispatch_tier` 覆盖仍优先）。
 
 生命周期是**派生式**的：每帧投影现算，没有"清除事件"、没有新 delta——记录一清，下一次投影里
 那个标签就没了。小窗口类的三条"何时不画"闸门：`SELF` 档要求实例真在 `resolve_instances` 里

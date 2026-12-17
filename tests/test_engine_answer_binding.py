@@ -25,7 +25,15 @@ from __future__ import annotations
 from sgs.data import load_content_pack
 from sgs.engine import Engine
 from sgs.resolution import Frame
-from sgs.skills import MoveEvent
+from sgs.skills import (
+    CATALOG,
+    ActivationCandidate,
+    ActivationPlan,
+    MoveEvent,
+    SkillInstance,
+    SkillSource,
+    SkillSourceKind,
+)
 from sgs.state import (
     ActivateSkill,
     DodgeContext,
@@ -48,6 +56,10 @@ PACK = load_content_pack(deck_profile="standard_108")
 FANKUI = "hero.jie_simayi.fankui"
 """界司马懿【反馈】：本票的承载技能（`DamageAfterSkill`，**不是**牌的提供者）。"""
 
+ZISHU = "hero.maliang.zishu"
+YINGYUAN = "hero.maliang.yingyuan"
+"""马良【自书】/【应援】：ai-qeval 票 10 的同帧换面（锁定技面 → 可选技面）现场。"""
+
 
 def _engine() -> Engine:
     """两人空场：这几条询问都不需要真牌 / 真技能，只需要"问得出来"。"""
@@ -58,6 +70,24 @@ def _engine() -> Engine:
         turn_seat=0,
     )
     return Engine.from_state(state, seed=1)
+
+
+def _candidate(
+    skill_id: str, *, owner: int = 0, optional: bool = True
+) -> ActivationCandidate:
+    """一条 :class:`ActivationCandidate`（定义取自 ``CATALOG``；只问面本身，不带项）。"""
+    definition = CATALOG[skill_id]
+    return ActivationCandidate(
+        instance=SkillInstance(
+            owner=owner,
+            skill_id=skill_id,
+            source=SkillSource(kind=SkillSourceKind.HERO_CARD, skill_id=skill_id),
+            definition=definition,
+        ),
+        plan=ActivationPlan(optional=optional),
+        items=(),
+        forced=not optional,
+    )
 
 
 def _ask_skill_activation(engine: Engine, frame: Frame):
@@ -189,6 +219,88 @@ def test_two_dodge_windows_in_different_frames_do_not_share_an_answer():
     assert _ask_dodge_window(engine, frame_a) == answer_a, "A 帧取回自己那条"
     assert _ask_dodge_window(engine, frame_b) == answer_b, "B 帧取回自己那条"
     assert len(_queries(engine, QueryKind.DODGE)) == 2, "两帧各问一次，都不重问"
+
+
+def test_a_cached_activation_answer_is_reasked_when_its_skill_leaves_the_face():
+    """同一帧的第二次「是否发动」：旧答案里的技能不在新面里 ⇒ 作废重问，不许原样交回。
+
+    ai-qeval 票 10（seed 1066137739158200645）：马良【自书】/【应援】同帧两次
+    ``MOVE_AFTER``，第一次面里只有带锁定的候选、选中【自书】，第二次的面换成
+    【应援】——缓存键不含派发范围（票 23 的既定口径，**不动**），旧答案原样交回让
+    派发环的成员判定抛「应答的技能不在本轮候选里」。修法 = 只沿用**仍是本面合法动作**
+    的旧答案：面没变时照旧沿用（票 23 的裁定），面变了就按缓存未命中重问。
+    """
+    engine = _engine()
+    frame = Frame(kind=FrameKind.RESOLVE, data={}, frame_id=41)
+    zishu = _candidate(ZISHU, optional=False)
+    yingyuan = _candidate(YINGYUAN, optional=True)
+    dispatch = dict(timing=Timing.MOVE_AFTER, key="MOVE_AFTER", depth=0, seat=0, round=0)
+
+    assert engine.suspended(
+        engine.ask_skill_activation(frame, (zishu,), allow_pass=False, **dispatch)
+    ), "第一面应当发问"
+    accepted = ActivateSkill(skill_id=ZISHU, answers_seq=engine.pending.seq)
+    engine.submit(accepted)
+
+    # 同一张面重入（挂起续跑 / 同面第二次触发）：票据 23 的裁定，沿用旧答案、不重问。
+    assert engine.ask_skill_activation(frame, (zishu,), allow_pass=False, **dispatch) == accepted
+    assert len(_queries(engine, QueryKind.SKILL_ACTIVATION)) == 1, "同一张面只问一次"
+
+    # 同一帧的下一次派发：候选换成【应援】；旧答案【自书】不在新面里 ⇒ 必须重问。
+    returned = engine.ask_skill_activation(frame, (yingyuan,), allow_pass=True, **dispatch)
+    assert engine.suspended(returned), (
+        "新面拿到的是上一次派发的旧答案（【自书】不在本轮候选里）："
+        f"{returned!r}"
+    )
+    assert engine.pending is not None
+    offered = [
+        action.skill_id
+        for action in engine.pending.legal_actions
+        if isinstance(action, ActivateSkill)
+    ]
+    assert offered == [YINGYUAN], "新面只铺【应援】"
+    assert any(isinstance(action, Pass) for action in engine.pending.legal_actions), (
+        "可选面应当有 Pass"
+    )
+
+    fresh = ActivateSkill(skill_id=YINGYUAN, answers_seq=engine.pending.seq)
+    engine.submit(fresh)
+    assert engine.ask_skill_activation(frame, (yingyuan,), allow_pass=True, **dispatch) == fresh, (
+        "新面重入取回的是新答案"
+    )
+    assert len(_queries(engine, QueryKind.SKILL_ACTIVATION)) == 2, "两张面各问一次"
+
+
+def test_a_cached_pass_does_not_outlive_a_face_that_forbids_passing():
+    """缓存里的 ``Pass`` 在新面**不给放弃**时同样作废（同一张面的合法动作判定）。"""
+    engine = _engine()
+    frame = Frame(kind=FrameKind.RESOLVE, data={}, frame_id=42)
+    optional_face = (_candidate(YINGYUAN, optional=True),)
+    forced_face = (_candidate(ZISHU, optional=False),)
+    dispatch = dict(timing=Timing.MOVE_AFTER, key="MOVE_AFTER", depth=0, seat=0, round=0)
+
+    assert engine.suspended(
+        engine.ask_skill_activation(frame, optional_face, allow_pass=True, **dispatch)
+    )
+    declined = Pass(answers_seq=engine.pending.seq)
+    engine.submit(declined)
+    assert (
+        engine.ask_skill_activation(frame, optional_face, allow_pass=True, **dispatch)
+        == declined
+    ), "同一张面重入取回 Pass"
+
+    returned = engine.ask_skill_activation(frame, forced_face, allow_pass=False, **dispatch)
+    assert engine.suspended(returned), "全强制面拿到旧 Pass（本面不给放弃）：必须重问"
+    assert engine.pending is not None
+    assert not any(isinstance(action, Pass) for action in engine.pending.legal_actions), (
+        "全强制面没有 Pass"
+    )
+    accepted = ActivateSkill(skill_id=ZISHU, answers_seq=engine.pending.seq)
+    engine.submit(accepted)
+    assert (
+        engine.ask_skill_activation(frame, forced_face, allow_pass=False, **dispatch)
+        == accepted
+    )
 
 
 def test_the_move_after_continuation_frame_still_takes_its_own_answer():

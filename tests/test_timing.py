@@ -36,10 +36,17 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# 魔境效果的名字断言要读 `sgs_web.projection._skill_display_name`（与
+# `test_hero_mo_caozhi.py` / `test_m5_no_leak.py` 同一布局）。
+if str(REPO_ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from sgs.data import RuleConfig, load_content_pack
 from sgs.effects import (
@@ -1598,6 +1605,49 @@ def test_a_skill_granted_mid_pass_joins_the_next_round(monkeypatch):
     )
 
 
+def test_a_started_forced_flow_reevaluates_to_a_new_same_tier_forced_flow(monkeypatch):
+    """mo-realm 票 03（Q13）：已开始的强制流程收尾后，同一时机重估到**新出现的**同档强制流程。
+
+    合成两道（不依赖具体武将）：A 是首轮就在的强制流程；B 的声明在目录里，实例要等 A 的
+    效果 ``grant_skill`` 才出现。旧口径（02 Q2 A 的「一套独占」）会吞掉 B；通用重估：
+    A 收尾 ⇒ 下一轮重解析（同档、按资格）⇒ B 进面并照常跑。两条都是单条强制 ⇒ 一步都不问。
+    """
+    from sgs.effects import CarrierKind
+    from sgs.skills import Hook, SkillDef
+
+    ran: list[str] = []
+
+    def grant_b(host, frame):
+        host.grant_skill(0, FAKE_B, frame=frame)
+        ran.append(FAKE_A)
+        return None
+
+    _install_fake_skills(
+        monkeypatch,
+        SkillDef(
+            skill_id=FAKE_A,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            hooks=(Hook(Timing.GAME_START, handler=grant_b),),
+        ),
+        SkillDef(
+            skill_id=FAKE_B,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            hooks=(
+                Hook(Timing.GAME_START, handler=lambda host, frame: ran.append(FAKE_B)),
+            ),
+        ),
+    )
+    engine = _activation_engine(FAKE_A)  # 只授予 A：B 要等 A 的效果授予才出现
+    script = _FaceScript()
+
+    _drive(engine, script, lambda e: ran == [FAKE_A, FAKE_B])
+
+    assert script.faces == [], f"两条都是单条强制 ⇒ 一步都不问：实得 {script.faces}"
+    assert ran == [FAKE_A, FAKE_B], "A 收尾后同一时机重估：新出现的同档强制流程照常跑"
+
+
 def test_a_suspended_effect_does_not_reask_or_rewind_the_round(monkeypatch):
     """§8-7（悬起 / 重入）：A 的效果挂起（问一次选项）⇒ 不重发询问、``pass_round`` 不倒退。
 
@@ -2701,19 +2751,31 @@ def test_a_pass_on_a_mixed_face_declines_the_optional_and_keeps_the_forced(monke
     )
 
 
-def test_a_marker_effect_is_queued_after_the_hero_segment_unless_overridden(monkeypatch):
-    """按档切面：标记载体（档 3）缺省排在武将档之后；``dispatch_tier=HERO`` 的覆盖仍同档。
+def test_marker_card_tag_and_relic_effects_share_the_hero_tier(monkeypatch):
+    """**激活档合并**（mo-realm 票 01；用户 2026-12-15 裁定 Q6）：标记 / 牌标签 / 遗物与武将
+    技能同档 ⇒ 同一时机的强制段**落同一张面**、无 Pass、顺序归玩家。
 
-    2026-12-13 的"一张面"只保留档内（锁定 / 强制 / 可选不分开）；跨档回到档序（用户
-    2026-12-12）。两段都是强制 ⇒ 缺省档时各是单条强制、静默按档跑；覆盖到武将档时两条同面
-    （档内规则）、无 Pass、顺序归玩家。
+    旧口径（用户 2026-12-12 复核的"跨档回到档序"）让标记载体自成一张面、排在武将档之后，
+    要与武将技同面得显式 ``dispatch_tier=HERO`` 覆盖——两条都作废。本用例钉四件事：
+
+    ① 载体激活档（:func:`~sgs.effects.activation_tier_of`）：``MARKER`` / ``CARD_TAG`` /
+       ``RELIC`` 都是 ``HERO``；**只有激活档合并**，修饰器链 / 解析序那一档
+       （:attr:`SkillDef.priority_class`）仍按载体排在武将档之后（Q7 / Q19）——同一条定义的
+       两个读口不同源；
+    ② 行为：四个载体的强制段同面（一张面四行、无 Pass）、顺序归玩家（哪怕选"反序"）；
+    ③ ``dispatch_tier`` 显式覆盖仍优先（Q7）——非 ``HERO`` 的取值照样把这一条甩到后一档。
     """
-    from sgs.effects import CarrierKind
+    from sgs.effects import CarrierKind, activation_tier_of
     from sgs.skills import Hook, SkillDef
 
     order: list[str] = []
     hero_id = "hero.fake.tier_hero"
-    mark_id = "hero.fake.tier_marker"
+    carriers = {
+        "hero.fake.tier_hero": CarrierKind.HERO,
+        "hero.fake.tier_marker": CarrierKind.MARKER,
+        "hero.fake.tier_tag": CarrierKind.CARD_TAG,
+        "hero.fake.tier_relic": CarrierKind.RELIC,
+    }
 
     def _definition(skill_id: str, *, tier: PriorityClass | None) -> SkillDef:
         def handler(host, frame, skill_id=skill_id):
@@ -2724,41 +2786,172 @@ def test_a_marker_effect_is_queued_after_the_hero_segment_unless_overridden(monk
         return SkillDef(
             skill_id=skill_id,
             locked=False,
-            carrier=CarrierKind.HERO if skill_id == hero_id else CarrierKind.MARKER,
+            carrier=carriers[skill_id],
             dispatch_tier=tier,
             hooks=(Hook(Timing.GAME_START, handler=handler, forced=True),),
         )
 
-    # ① 缺省档：武将(0) → 标记(3)，两条都是单条强制 ⇒ 静默按档跑。
+    # ① 载体激活档：四类同档；修饰器链那一档仍按载体（Q7 / Q19）。
+    assert {
+        carrier: int(activation_tier_of(carrier))
+        for carrier in carriers.values()
+    } == {
+        CarrierKind.HERO: int(PriorityClass.HERO),
+        CarrierKind.MARKER: int(PriorityClass.HERO),
+        CarrierKind.CARD_TAG: int(PriorityClass.HERO),
+        CarrierKind.RELIC: int(PriorityClass.HERO),
+    }, "标记 / 牌标签 / 遗物与武将技能同档（激活档）"
+    definitions = {skill: _definition(skill, tier=None) for skill in carriers}
+    assert [
+        (
+            int(definitions[skill].activation_tier),
+            int(definitions[skill].priority_class),
+        )
+        for skill in carriers
+    ] == [
+        (int(PriorityClass.HERO), int(PriorityClass.HERO)),  # 武将
+        (int(PriorityClass.HERO), int(PriorityClass.MARKER)),  # 标记
+        (int(PriorityClass.HERO), int(PriorityClass.CARD_TAG)),  # 牌标签
+        (int(PriorityClass.HERO), int(PriorityClass.RELIC)),  # 遗物
+    ], "激活档已合并，修饰器链序（priority_class）一字不动"
+
+    # ② 行为：四条强制段（四个载体）同上一张面、无 Pass、顺序归玩家。
     _install_fake_skills(
-        monkeypatch, _definition(hero_id, tier=None), _definition(mark_id, tier=None)
+        monkeypatch, *(definitions[skill] for skill in carriers)
     )
-    engine = _activation_engine(hero_id, mark_id)
-    script = _FaceScript()
-    _drive(engine, script, lambda e: order == [hero_id, mark_id])
+    engine = _activation_engine(*carriers)
+    reverse = tuple(reversed(carriers))
+    script = _FaceScript(*reverse)
+    _drive(engine, script, lambda e: order == list(reverse))
 
-    assert script.faces == [], f"两条都是单条强制 ⇒ 不问：实得 {script.faces}"
-    assert order == [hero_id, mark_id], "缺省档：武将先、标记后"
+    assert set(script.faces[0]) == set(carriers), (
+        f"四个载体的强制段同面（一张面四行）：实得 {script.faces}"
+    )
+    assert all(
+        not _face_has_pass(query) for query in _activation_queries(engine)
+    ), "全强制 ⇒ 每一张面里都没有 Pass"
+    assert order == list(reverse), "同档内顺序归玩家（选反序也照办）"
 
-    # ② 覆盖到武将档：两条同面（档内规则）、无 Pass、顺序归玩家。
+    # ③ 显式 dispatch_tier 仍优先：把标记段甩到装备档 ⇒ 各自单条强制、按档静默跑。
     order.clear()
     _install_fake_skills(
         monkeypatch,
         _definition(hero_id, tier=None),
-        _definition(mark_id, tier=PriorityClass.HERO),
+        _definition("hero.fake.tier_marker", tier=PriorityClass.EQUIPMENT),
     )
-    engine = _activation_engine(hero_id, mark_id)
-    script = _FaceScript(mark_id, hero_id)
-    _drive(engine, script, lambda e: order == [mark_id, hero_id])
+    engine = _activation_engine(hero_id, "hero.fake.tier_marker")
+    script = _FaceScript()
+    _drive(engine, script, lambda e: order == [hero_id, "hero.fake.tier_marker"])
 
-    assert len(script.faces) == 1, "覆盖到同档 ⇒ 一张面"
-    assert set(script.faces[0]) == {hero_id, mark_id}, (
-        f"同档的强制段同面：实得 {script.faces[0]}"
+    assert script.faces == [], f"两档各一条强制 ⇒ 都不问：实得 {script.faces}"
+    assert order == [hero_id, "hero.fake.tier_marker"], (
+        "覆盖后的档序：武将档先、装备档后"
     )
-    assert order == [mark_id, hero_id], "同档内顺序归玩家"
-    assert not _face_has_pass(_activation_queries(engine)[0]), (
-        "全强制 ⇒ 面里没有 Pass"
+
+
+def test_the_realm_effect_shares_the_hero_tier_and_queues_on_turn_end(monkeypatch):
+    """**魔境效果（`CarrierKind.REALM`）**：激活档 = 武将档（mo-realm 票 01 的映射表），
+    两条魔境效果在 ``TURN_END`` 上与同座位的武将技能**同一张面**，且候选是**强制**的。
+
+    钉四件事（mo-realm 票 02 的测试要点）：
+    ① ``activation_tier_of(REALM) == HERO``（01 的 ``_CARRIER_ACTIVATION_TIER`` 加了成员）——
+       修饰器链那一档也按载体派生（不是新档）；
+    ② 「鸷烈境」/「幽思境」的候选与一条合成的武将档 ``TURN_END`` 强制段落同一张面
+       （Q4 / Q12：魔境效果进同时机队列，不是引擎直接调用）；
+    ③ 单条强制候选**不问**（无 ``SKILL_ACTIVATION`` 面）：`forced` 语义照旧——这正是
+       「幽思境的回合末收益」今天的形状（空批连候选都不产）；
+    ④ 候选名字靠 :func:`_skill_display_name` 解析成中文短名（不是 id，也不是整句牌面）。
+    """
+    from sgs.data import Category, card_category
+    from sgs.effects import activation_tier_of, behavior_for, priority_class_of
+    from sgs.skills import Hook, dispatch_timing
+    from sgs.skills.hero_mo_caozhi import MO_YOUSIJING
+    from sgs.skills.hero_mo_guanyu import MO_ZHELIE
+
+    # ① 载体映射：激活档 = 武将档；修饰器链 / 解析序那一档也跟着载体（同一条表）。
+    assert int(activation_tier_of(CarrierKind.REALM)) == int(PriorityClass.HERO)
+    assert int(priority_class_of(CarrierKind.REALM)) == int(PriorityClass.HERO)
+
+    fake_id = "hero.fake.zz_turn_end_probe"
+    ran: list[str] = []
+
+    def handler(host, frame):
+        del host, frame
+        ran.append(fake_id)
+        return None
+
+    _install_fake_skills(
+        monkeypatch,
+        SkillDef(
+            skill_id=fake_id,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            hooks=(Hook(Timing.TURN_END, handler=handler, forced=True),),
+        ),
     )
+
+    realm_pack = load_content_pack(deck_profile="standard_108")
+
+    def move_plain_trick_to_discard(state):
+        """从牌堆抽一张**普通锦囊**放进弃牌堆，并记「非因使用入弃」（回合末收益的那一类）。"""
+        for card_id in list(state.deck):
+            card = state.card(card_id)
+            if card_category(realm_pack.pack_id, card.type) is not Category.TRICK:
+                continue
+            if behavior_for(card).is_delayed:
+                continue
+            state.deck.remove(card_id)
+            state.discard.append(card_id)
+            state.note_discard_cause((card_id,), "other")
+            return card_id
+        raise AssertionError("standard_108 的牌堆里没有普通锦囊")
+
+    def realm_turn_end_engine(realm_id: str, *, with_trick: bool = True) -> Engine:
+        engine = Engine.new_game(
+            seed=7, rule_config=RuleConfig(player_count=2), pack=realm_pack
+        )
+        engine.grant_skill(0, fake_id)
+        assert engine.enter_realm(None, 0, realm_id) is True
+        state = engine.state
+        if with_trick:
+            move_plain_trick_to_discard(state)
+        return engine
+
+    def fire_turn_end(engine: Engine) -> None:
+        dispatch_timing(engine, Frame(kind=FrameKind.USE, data={"source": 0}), Timing.TURN_END)
+
+    # ② 幽思境：回合末收益的候选与武将档的强制段**同一张面**、无 Pass、顺序归玩家。
+    engine = realm_turn_end_engine(MO_YOUSIJING)
+    fire_turn_end(engine)
+    assert engine.pending is not None and str(engine.pending.kind) == "SKILL_ACTIVATION"
+    face = _face_of(engine.pending)
+    assert set(face) == {MO_YOUSIJING, fake_id}, f"魔境效果与武将技同面：{face}"
+    assert not _face_has_pass(engine.pending), "两条都是强制 ⇒ 面里没有「放弃」"
+    engine.submit(engine.pending.legal_actions[0])  # 收尾，避免 pending 挂着影响下一条断言
+
+    # ③ 鸷烈境②③：同样在 ``TURN_END`` 面上（一个候选），与武将档同面。
+    engine = realm_turn_end_engine(MO_ZHELIE, with_trick=False)
+    fire_turn_end(engine)
+    assert engine.pending is not None and str(engine.pending.kind) == "SKILL_ACTIVATION"
+    assert set(_face_of(engine.pending)) == {MO_ZHELIE, fake_id}
+    assert not _face_has_pass(engine.pending)
+
+    # ④ 单条强制候选不问（`forced`）：只留魔境那一条时，派发直接跑、不产生 SKILL_ACTIVATION 面。
+    _install_fake_skills(monkeypatch)
+    engine = Engine.new_game(seed=7, rule_config=RuleConfig(player_count=2), pack=realm_pack)
+    assert engine.enter_realm(None, 0, MO_YOUSIJING) is True
+    trick = move_plain_trick_to_discard(engine.state)
+    fire_turn_end(engine)
+    assert engine.pending is None, "单条强制候选不问（没有 SKILL_ACTIVATION 面）"
+    assert trick in engine.state.player(0).hand, "强制段照样跑了（回合末收益真的取回了牌）"
+    assert trick not in engine.state.discard
+
+    # ⑤ 名字：两条魔境效果都解析成中文短名。
+    from sgs_web.projection import _skill_display_name
+
+    state = _activation_engine().state
+    assert _skill_display_name(state, MO_YOUSIJING) == "幽思境"
+    assert _skill_display_name(state, MO_ZHELIE) == "鸷烈境"
 
 
 # ---------------------------------------------------------------------------

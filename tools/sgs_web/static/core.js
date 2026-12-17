@@ -348,6 +348,9 @@ const state = {
   displaySeq: 0,
   view: null,          // 服务端最近一次下发的会话视图（**权威**提交视图）
   liveView: null,      // U3-05：回放期间逐事件派生的视图副本（D11；提交时被权威快照覆盖）
+  // ai-qeval 票 08：只读观战（会话载荷的 `watch` 块；普通会话 = null）。非空 ⇒ 牌桌只读
+  // （`selectionEnabled` 关掉全部选择入口）、题注条出题注 /「继续」、询问面不铺可点控件。
+  watch: null,
   focusCardId: null,   // **焦点**：正在挑目标的那张候选牌（再点一次取消）
   selectedTargets: [], // 已选目标座位
   selectedOption: null,// 内部选中态：选中的 legal_action 下标（技能 / 小选项 / 右端动作）
@@ -1109,4 +1112,10 @@ function show(view) {
   // 结算离开时长并把剩余秒数还原。判据与实现住在 `session.js:noteTableVisibility`
   // （本文件先于它加载，故按名字取、只在切页这一刻调）。
   if (typeof noteTableVisibility === "function") noteTableVisibility();
+  // mo-guanyu 票 05：魔境「鸷烈境」的排播拿真实牌桌位置画（量武将块）——切走牌桌页就清场
+  // （画布 / 帧回调 / 回放等待 / 座位记录）；回桌后的下一次重绘只建常驻基线，不补爆发。
+  if (name !== "table" && typeof clearZhelieFx === "function") clearZhelieFx();
+  // battle-letter-fx 票 01 / 02：战斗字效（开战 / 大捷 / 惜败）与**终局出口**面板同属牌桌——切走
+  // 牌桌页就停 rAF / 计时器、清画布、收声、关面板（`show("lobby")` 那一刀就是「返回开局」）。
+  if (name !== "table" && typeof clearLetterFx === "function") clearLetterFx();
 }

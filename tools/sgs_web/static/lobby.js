@@ -277,7 +277,7 @@ function syncPoolReadout(rows, banned) {
   const count = $("pool-count");
   if (count) {
     // 读数只放「这次筛出来多少」+ 禁了多少（槽位号在窗头那句里，别重复挤占固定行）。
-    // 「已禁」口径来自 `poolSummaryStats()`（左栏摘要那一份，不另算一份）。
+    // 「已禁」口径来自 `poolSummaryStats()`（工具行摘要那一份，不另算一份）。
     const stats = poolSummaryStats();
     count.textContent = `显示 ${rows.length} 真名 / ${ids.length} 版本 · 已禁 ${stats.banned}`;
   }
@@ -332,7 +332,6 @@ function renderHeroPool() {
     }
   }
   syncPoolReadout(rows, banned);
-  renderPoolSummary();
   syncLobbyToolrow();
   syncPoolHint();
   return null;
@@ -468,26 +467,44 @@ function heroPick() {
   return heroVersions().find((version) => version.id === id) || null;
 }
 
-/** 开局的**客户端**拦截判据：可用真名（含手选的真名）< 座位数 ⇒ 返回可读原因。
+/** 开局的**客户端**拦截判据：真名池不够就返回可读原因；够 ⇒ null。
  *
- * 与引擎的判据同义：真名池 = 至少一版未被禁的真名；手选先占真名（即使它两版都被禁，
- * 玩家点名要的版本照发，那个真名也算一个座位）。目录没拉到时返回 null——客户端不瞎猜，
- * 服务端仍会 fail-closed。
+ * 两条规则（都只重算引擎已有的判据，不新增规则）：
+ * - **3 人 = 斗地主**（doudizhu 票 09 / spec §1.5 / Q18）：`5+1+1` 门——点将关：真名池 ≥ 7
+ *   （5 个候选 + 2 个 AI 将）；点将开：`|真名池 \ {被点真名}| ≥ 6`（被点真名占 1 个名额）。
+ *   点将**忽略禁将**（被点版本全禁也照发），故被点真名从池的集合里单独扣掉；不足时给
+ *   `数量不足（5+1+1）` 这句固定文案；
+ * - **其它人数**（身份局 / 无身份局）：真名池 = 至少一版未被禁的真名；手选先占真名
+ *   （即使它两版都被禁，玩家点名要的版本照发，那个真名也算一个座位）⇒ 可用真名 ≥ 座位数。
  *
- * 这是前端唯一重复引擎规则的地方，故阈值由 `tests/test_lobby_pool_contract.py` 逐边界
- * 比对真实的 `poolBlockReason` 与引擎 `deal_heroes` 的 fail-closed：改动本函数要让那条
- * 契约测试继续红绿一致，别只改这一边。
+ * 与引擎的判据同义（3 人 ↔ 候选拍 `doudizhu_draw` 的 `5+1+1` 门；其它人数 ↔
+ * `deal_heroes` 的真名池门）。目录没拉到时返回 null——客户端不瞎猜，服务端仍会 fail-closed。
+ * 这是前端唯一重复引擎规则的地方，阈值由 `tests/test_lobby_pool_contract.py` 逐边界比对：
+ * 改动本函数要让那条契约测试继续红绿一致，别只改这一边。
  */
 function poolBlockReason() {
   if (!state.heroCatalog.length) return null;
   const seats = Number(($("in-players") || {}).value) || 0;
   if (!seats) return null;
   const banned = new Set(currentBans());
+  // 真名池 = 至少一版未被禁的真名（禁将是版本粒度，两条规则都读这一份集合）。
   const usable = new Set();
   for (const group of state.heroCatalog) {
     if (group.versions.some((version) => !banned.has(version.id))) usable.add(group.true_name);
   }
   const picked = heroPick();
+  if (seats === DOUDIZHU_PLAYER_COUNT) {
+    // 点将开：被点真名占 7 个名额里的 1 个 ⇒ 扣除它之后要 ≥ 6；点将关：真名池 ≥ 7。
+    const others = new Set(usable);
+    if (picked) others.delete(picked.true_name);
+    const available = picked ? others.size : usable.size;
+    const needed = picked ? 6 : 7;
+    if (available >= needed) return null;
+    return `真名数量不足（5+1+1）：本局需要 5 个候选真名 + 2 个 AI 将`
+      + `${picked ? "（被点的真名另占 1 个名额）" : ""}，`
+      + `当前将池只有 ${available} 个可用真名`
+      + `（把某个真名的全部版本都禁掉会把它移出可用池；点将的真名另算）。`;
+  }
   if (picked) usable.add(picked.true_name);
   if (usable.size >= seats) return null;
   return `可用真名不足：当前将池只有 ${usable.size} 个可用真名，本局需要 ${seats} 个座位`
@@ -545,45 +562,302 @@ async function saveHeroPool() {
   }
 }
 
+/** 开局表单 → 建局请求体（`POST /api/sessions`）。两拍共用这一份：3 人斗地主的候选拍
+ *  原样送来（`my_hero` / `banned_heroes` / 种子 / 牌堆档位都在里面），提交拍再加
+ *  `chosen_hero` 与候选拍返回的 `seed`（候选拍的同一份输入才抽得回同一份签）。
+ *
+ *  `my_hero`：点将开关关着 ⇒ `null`，服务端走**纯随机**那条老路径（票 19）。
+ *  `banned_heroes`：送的是**当前选中槽位正在编辑的集合**（不一定是已保存的 active）；
+ *  服务端把它冻结进这一局的会话配置，开局后再改存档不影响本局（M6 票 13）。
+ *  `deck_profile`：选项由 `GET /api/decks` 铺出来；没铺到（拉取失败）就不带，服务端按
+ *  内容包默认档（doudizhu 票 01 起 = standard_ex_160）建局。 */
+function lobbyRequestPayload() {
+  const seedRaw = $("in-seed").value.trim();
+  const timeout = Number($("in-timeout").value);
+  return {
+    player_count: Number($("in-players").value),
+    ai: $("in-ai").value,
+    human_seat: Number($("in-seat").value),
+    timeout_seconds: timeout > 0 ? timeout : null,
+    seed: seedRaw === "" ? null : Number(seedRaw),
+    my_hero: syncPointjiang() ? $("in-my-hero").value || null : null,
+    banned_heroes: currentBans().slice(),
+    deck_profile: $("in-deck-profile").value || null,
+  };
+}
+
+/** 建局入口。两个调用点：开局页表单的 submit（带事件）与**终局出口**的「新开一局」
+ * （`letter-fx.js:letterFxExitNewGame`，传 `null`——它复用表单当前值，不回到开局页）。
+ *
+ * 返回**失败原因**（`null` = 已经开起来 / 已进 5 选 1 / 已把提示写到 `#lobby-hint`）：
+ * 终局出口据此把原因写进面板脚注（不静默）。表单 submitted 那条路不看返回值，
+ * 文案照旧落在 `#lobby-hint`。 */
 async function startGame(event) {
-  event.preventDefault();
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
   // 真名池不足 ⇒ 开局页**先拦**（与引擎侧同一判据）：不发建局请求、不创建会话。
   const blocked = poolBlockReason();
   if (blocked) {
     $("lobby-hint").textContent = blocked;
-    return;
+    return blocked;
   }
-  const seedRaw = $("in-seed").value.trim();
-  const timeout = Number($("in-timeout").value);
-  // 点将（票 19）：开关关着 ⇒ `my_hero: null`，服务端走**纯随机**那条老路径。
-  const myHero = syncPointjiang() ? $("in-my-hero").value || null : null;
+  const payload = lobbyRequestPayload();
+  // 3 人 = 斗地主模式（doudizhu 票 09 / spec §3.1–3.2）：先走**候选拍**抽 5 个候选，
+  // 玩家 5 选 1 之后才建局（`doudizhuChooseHero`），这一支到这里就结束——不直接建局。
+  if (payload.player_count === DOUDIZHU_PLAYER_COUNT) {
+    const draft = await startDoudizhuDraft(payload);
+    return draft ? null : ($("lobby-hint").textContent || "建局失败");
+  }
   $("lobby-hint").textContent = "正在建局…";
   try {
-    const body = await post("/api/sessions", {
-      player_count: Number($("in-players").value),
-      ai: $("in-ai").value,
-      human_seat: Number($("in-seat").value),
-      timeout_seconds: timeout > 0 ? timeout : null,
-      seed: seedRaw === "" ? null : Number(seedRaw),
-      my_hero: myHero,
-      // 禁将（M6 票 13）：送的是**当前选中槽位正在编辑的集合**（不一定是已保存的
-      // active）；服务端把它冻结进这一局的会话配置，开局后再改存档不影响本局。
-      banned_heroes: currentBans().slice(),
-      // 牌堆档位（M5-01b）：选项由 `GET /api/decks` 铺出来；没铺到（拉取失败）就不带，
-      // 服务端按内容包默认档（standard_108）建局——与改动前那条路一字不差。
-      deck_profile: $("in-deck-profile").value || null,
-    });
+    const body = await post("/api/sessions", payload);
     // 换会话 + 回放 + 切页只有一份实现（M7 票 23 起剧本战斗也从这条路口进牌桌）。
     startSessionView(body);
     $("lobby-hint").textContent = "";
+    return null;
   } catch (error) {
     $("lobby-hint").textContent = `建局失败：${error.message}`;
+    return `建局失败：${error.message}`;
   }
+}
+
+/* ------------------------------------------ 斗地主 5 选 1（doudizhu 票 09 / spec §3.2–3.3）
+ *
+ * 3 人斗地主是**两拍**：候选拍 `POST /api/doudizhu/draft` 抽身份 + 5 个候选 + 2 个 AI 将
+ * （**不建局**，回包带种子）；玩家在面板窗里 5 选 1，点中那一个才 `POST /api/sessions`
+ * （带 `chosen_hero` + 候选拍的同一粒种子）。候选名单只活在这次开局里：服务端不把它写进
+ * header / 记录流，最终 3 将 + 身份才进。取消 / 关窗 = 回开局页，**不建局**。
+ */
+
+const DOUDIZHU_PLAYER_COUNT = 3;
+/** 5 选 1 的窗名（写进 `#script-confirm` 的 `data-dialog`；与剧本三选一同一个壳）。 */
+const DOUDIZHU_PICK_DIALOG = "doudizhu-pick";
+
+/** 等待 5 选 1 的那一份候选拍回包：`{payload, draft}`（`null` = 没在选将）。
+ *  `payload` 是候选拍的**同一份**请求体 + 候选拍返回的 `seed`；提交拍只多加 `chosen_hero`。 */
+let doudizhuPending = null;
+
+/** 提示同一句写两处：开局页的 `#lobby-hint` + 候选窗里的 `#doudizhu-pick-hint`（窗压在上面）。 */
+function doudizhuPickStatus(text) {
+  const lobbyHint = $("lobby-hint");
+  if (lobbyHint) lobbyHint.textContent = text || "";
+  const pickerHint = $("doudizhu-pick-hint");
+  if (pickerHint) pickerHint.textContent = text || "";
+  return text || "";
+}
+
+/** 候选拍（第一拍）：`POST /api/doudizhu/draft`——只抽签，**不建局**。
+ *
+ * 回包带种子（种子留空时由服务端现生成）/ 地主席位 / 5 个候选 / 2 个 AI 将；存进
+ * `doudizhuPending` 并打开 5 选 1 的面板窗。失败 ⇒ 回开局页提示，一个会话都不建。 */
+async function startDoudizhuDraft(payload) {
+  $("lobby-hint").textContent = "正在抽候选…";
+  let draft = null;
+  try {
+    draft = await post("/api/doudizhu/draft", payload);
+  } catch (error) {
+    doudizhuPending = null;
+    $("lobby-hint").textContent = `建局失败：${error.message}`;
+    return null;
+  }
+  doudizhuPending = { payload: { ...payload, seed: draft.seed }, draft };
+  openDoudizhuChooser(draft);
+  $("lobby-hint").textContent = "";
+  return draft;
+}
+
+/** 候选拍回包 → 人类座位**自己的那一边**（`地主` / `农民`）。
+ *
+ * 身份在斗地主里**全员明置**（spec §1.1 / PvE 现状即如此），故候选窗里给玩家看自己的身份
+ * 不是泄露；只报自己这一边，不印座位号、不揭别人是谁。读的是候选拍回包的 `identities`
+ * （逐座 `ally` / `enemy`）与 `human_seat`——服务端已经给出的那两格，不另猜模式。 */
+function doudizhuMyIdentityLabel(draft) {
+  const seat = Number((draft || {}).human_seat) || 0;
+  const identities = draft && Array.isArray(draft.identities) ? draft.identities : [];
+  const side = identities[seat];
+  if (side === "enemy") return "地主";
+  if (side === "ally") return "农民";
+  return "";
+}
+
+/** 5 选 1 的候选卡（一格）：名字 / 势力 / 体力 + 立绘，**不把技能描述铺在卡里**。
+ *
+ * 卡片本体只留立绘与最小元数据（五张并排，技能全文铺进来会每行只剩几个字）；悬停 / 键盘
+ * 聚焦这一格 ⇒ `doudizhuDetailShow(heroId)` 把技能全文填进**窗内共享的宽详情**
+ * （`#doudizhu-detail`：住候选网格里、绝对定位 + `pointer-events: none`，不占流、不改窗
+ * 大小、不产生滚动条；允许出框）；移开 / 失焦 ⇒ `doudizhuDetailHide()`。数据全来自
+ * `/api/heroes` 的展示面（与右栏「我的武将」同一份：`heroVersionById` / `lobbyPortraitBox`）
+ * ——前端不查表、不抄名字。一格就是一颗 `button`（`data-hero-id` = 版本 id）：点一下 = 提交
+ * （这一票没有第二步确认）。 */
+function doudizhuChooserCard(heroId) {
+  const version = heroVersionById(heroId);
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "doudizhu-choice";
+  card.setAttribute("data-hero-id", heroId);
+  const name = document.createElement("span");
+  name.className = "doudizhu-choice-name";
+  name.textContent = version ? version.name : heroId;
+  card.appendChild(name);
+  if (version) {
+    const meta = document.createElement("span");
+    meta.className = "dim";
+    const kingdom = kingdomLabel(version.kingdom);
+    const hp = Number(version.hp) || 0;
+    const hpMax = Number(version.hp_max) || 0;
+    meta.textContent = `${kingdom ? `${kingdom} · ` : ""}${hp} / ${hpMax} 体力`;
+    card.appendChild(meta);
+    const portrait = document.createElement("span");
+    portrait.className = "portrait-box doudizhu-choice-portrait";
+    lobbyPortraitBox(portrait, version, "portrait-box doudizhu-choice-portrait");
+    card.appendChild(portrait);
+  }
+  card.addEventListener("click", () => doudizhuChooseHero(heroId));
+  card.addEventListener("mouseenter", () => doudizhuDetailShow(heroId));
+  card.addEventListener("mouseleave", () => doudizhuDetailHide());
+  card.addEventListener("focus", () => doudizhuDetailShow(heroId));
+  card.addEventListener("blur", () => doudizhuDetailHide());
+  return card;
+}
+
+/** 把一格候选的技能全文填进**窗内共享的宽详情**（全窗只有一个该节点，不每格各造一个）。
+ *
+ * 内容是 `/api/heroes` 的 `skills[]`：技能名 + 服务端 `description_segments` 全文（与右栏
+ * 「我的武将」同一份 `lobbySkillSegments`）；不新开数据通道、前端零正则。 */
+function doudizhuDetailRender(version) {
+  const detail = $("doudizhu-detail");
+  if (!detail) return null;
+  detail.innerHTML = "";
+  if (!version) return null;
+  const title = document.createElement("span");
+  title.className = "doudizhu-detail-name";
+  title.textContent = version.name || "";
+  detail.appendChild(title);
+  const skills = Array.isArray(version.skills) ? version.skills : [];
+  if (!skills.length) {
+    const none = document.createElement("span");
+    none.className = "dim";
+    none.textContent = "这个武将在数据表里没有技能。";
+    detail.appendChild(none);
+    return detail;
+  }
+  for (const skill of skills) {
+    const skillName = document.createElement("span");
+    skillName.className = "sn";
+    skillName.textContent = skill.name || skill.id || "";
+    detail.appendChild(skillName);
+    const desc = document.createElement("span");
+    desc.className = "sd";
+    lobbySkillSegments(desc, skill);
+    detail.appendChild(desc);
+  }
+  return detail;
+}
+
+/** 悬停 / 聚焦一格 ⇒ 打开共享宽详情（`hidden` 是显隐的唯一读口；节点不在 ⇒ 零动作）。 */
+function doudizhuDetailShow(heroId) {
+  const detail = $("doudizhu-detail");
+  if (!detail) return null;
+  const version = heroVersionById(heroId);
+  if (!version) {
+    detail.hidden = true;
+    return null;
+  }
+  doudizhuDetailRender(version);
+  detail.hidden = false;
+  return detail;
+}
+
+/** 移开 / 失焦 ⇒ 收起共享宽详情（浮层 `pointer-events: none`，不吸指针、不产生滚动）。 */
+function doudizhuDetailHide() {
+  const detail = $("doudizhu-detail");
+  if (detail) detail.hidden = true;
+  return null;
+}
+
+/** 5 选 1 的面板窗：仿 `script-lobby.js` 的 3 选 1 形状（提示行 + 候选格 + 取消）。
+ *
+ * 走开局页唯一的 `panelOpen` 调用点（`openLobbyWindow` 的现拼规格），不新造第二套模态；
+ * 五格候选 = 候选拍返回的 5 个版本 id（点将开的第 1 位就是被点的版本）。窗里明示**玩家
+ * 自己的身份**（地主 / 农民，身份全员明置；`identities` + `human_seat` 来自候选拍回包）：
+ * 用户验收 2026-12（票 09 评审修复 3）——候选窗里要看得到自己这一局站哪边。
+ *
+ * **窗要够大、详情要够宽、全程不许滚动、详情不改窗大小**（用户验收 2 + 追加）：窗用 `L`
+ * 档并加 `[data-dialog="doudizhu-pick"]` 的 `1240 × 760 dsu` 覆盖（`style.css`），五张
+ * 立绘卡并排；技能全文住网格里的**共享宽详情** `#doudizhu-detail`（`800 dsu`、绝对定位 +
+ * `pointer-events: none`，出流 ⇒ 不撑大窗 / 不触发滑块；「允许出框」——它长了就伸到窗外）。 */
+function openDoudizhuChooser(draft) {
+  const candidates = (draft && draft.candidates) || [];
+  const myLabel = doudizhuMyIdentityLabel(draft);
+  const hint = document.createElement("p");
+  hint.id = "doudizhu-pick-hint";
+  hint.className = "dim";
+  hint.textContent = "5 选 1：点一名武将上牌桌（候选名单不进记录流；悬停看技能详情；点「取消」回开局页）。";
+  const identity = document.createElement("p");
+  identity.id = "doudizhu-pick-identity";
+  identity.className = "doudizhu-pick-identity";
+  identity.textContent = myLabel ? `你的身份：${myLabel}` : "";
+  const choices = document.createElement("div");
+  choices.className = "doudizhu-choices";
+  for (const heroId of candidates) {
+    choices.appendChild(doudizhuChooserCard(heroId));
+  }
+  // 全窗唯一一份宽详情：住在候选网格里（CSS 绝对定位、`pointer-events: none`，出流 ⇒ 不撑大
+  // 窗、不出滑块；默认 `hidden`，悬停 / 聚焦一格才填内容）。**不在每张卡里各造一个**。
+  const detail = document.createElement("div");
+  detail.id = "doudizhu-detail";
+  detail.className = "doudizhu-detail";
+  detail.hidden = true;
+  choices.appendChild(detail);
+  const body = document.createElement("div");
+  body.className = "doudizhu-picker";
+  body.appendChild(identity);
+  body.appendChild(hint);
+  body.appendChild(choices);
+  return openLobbyWindow({
+    size: "L",
+    title: "斗地主 · 5 选 1",
+    dialog: DOUDIZHU_PICK_DIALOG,
+    // 窗头报「你的身份 + 候选数」：身份全员明置（spec §1.1），只报自己这一边、不印座位号。
+    hint: `${myLabel ? `你的身份：${myLabel} · ` : ""}候选 ${candidates.length} 名`,
+    body: [body],
+    actions: [{ label: "取消", ghost: true, run: () => doudizhuCancelPick() }],
+  });
+}
+
+/** 5 选 1 的提交拍：点中哪一个就提交哪一个（`POST /api/sessions` + `chosen_hero` + 同一粒种子）。
+ *
+ * 唯一建局的一步：候选拍只存 `doudizhuPending`，不建局；这里才换会话 + 切牌桌。 */
+async function doudizhuChooseHero(heroId) {
+  const pending = doudizhuPending;
+  if (!pending || !heroId) return null;
+  const payload = { ...pending.payload, chosen_hero: heroId };
+  doudizhuPickStatus("正在建局…");
+  try {
+    const body = await post("/api/sessions", payload);
+    doudizhuPending = null;
+    if (typeof panelClose === "function") panelClose();
+    if (typeof restashLobbyWindows === "function") restashLobbyWindows();
+    startSessionView(body);
+    doudizhuPickStatus("");
+    return body;
+  } catch (error) {
+    doudizhuPickStatus(`建局失败：${error.message}`);
+    return null;
+  }
+}
+
+/** 取消 5 选 1：回开局页（候选作废、面板收起），**不建局**——一个请求都不发。 */
+function doudizhuCancelPick() {
+  doudizhuPending = null;
+  if (typeof panelClose === "function") panelClose();
+  if (typeof restashLobbyWindows === "function") restashLobbyWindows();
+  doudizhuPickStatus("已取消：没有建局（候选作废，回开局页重新开始）。");
+  return null;
 }
 
 /* ------------------------------------- 开局页一屏（ui-one-screen 票 03 / spec A5）
  *
- * 版式：常驻工具行（三颗入口键，位置永不变）→ 左栏「开一局」+「将池摘要」/ 右栏
+ * 版式：常驻工具行（三颗入口键，位置永不变）→ 左栏「开一局」+「将池」/ 右栏
  * 「我的武将 + 技能全文」。数据全来自票 01 的 `/api/heroes` version 展示面（`kingdom` /
  * `hp` / `hp_max` / `skills[]`）与既有 `state.heroCatalog` / `state.heroPools`——前端不查表、
  * 不派生第二份数据。判据是「内容长短不改按钮位置」（原型 `geometry-tables.md` 表 C）：
@@ -592,7 +866,7 @@ async function startGame(event) {
 
 /** 势力枚举值 → 中文标签（**全仓唯一一份**：票 04 的将池窗、票 06 的技能浮层复用这张表）。
  *
- * 键顺序 = 界面上的分组顺序（魏 / 蜀 / 吴 / 群 / 神 / 魔）：将池摘要的武将名块按它分桶。
+ * 键顺序 = 界面上的分组顺序（魏 / 蜀 / 吴 / 群 / 神 / 魔）：将池窗的势力筛选键按它铺。
  * 服务端给的是 `kingdom.value`（`wei` / `shu` / `wu` / `qun` / `shen` / `mo`）；未知值不编标签
  * （落到「其他」桶——枚举变了宁可显示得难看，也不猜成某个势力）。
  */
@@ -708,8 +982,15 @@ function renderLobbyHeroPanel() {
  * 垫片里这是可核的：同一个节点、同一套 class、两次渲染只差 `data-empty` 一个属性。
  */
 function renderLobbyPortrait(version) {
-  fillPortraitBox($("lobby-portrait"), version && version.name, "portrait-box");
+  lobbyPortraitBox($("lobby-portrait"), version, "portrait-box");
   return null;
+}
+
+/** 首页 / 斗地主 5 选 1 候选卡共用的立绘盒：`fillPortraitBox` 在 lobby.js 只许有**这一个**
+ *  调用点（`tests/test_web_static.py` 的「造图两处」清单：首页 + 详情；牌桌走
+ *  `applyHeroPortrait`）。`version` 是 `/api/heroes` 的一条展示面（名字是立绘索引的键）。 */
+function lobbyPortraitBox(box, version, boxClass) {
+  return fillPortraitBox(box, version && version.name, boxClass);
 }
 
 /* ------------------------------------------------ 牌桌立绘特写（2026-12-04）
@@ -956,20 +1237,28 @@ function renderLobbyAuthor(version) {
   return null;
 }
 
-/** 右栏下半：技能全文。描述**原样印服务端的文本**（spec §8 R7：前端零正则、零截断）。
+/** 右栏下半：技能全文。描述**原样印服务端给的文本**（spec §8 R7 / §2.4：前端零正则、零截断）。
  *
- * 这里的 `description` 就是服务端 `display_skill_description` 的**裁切版**（「本仓实现 /
- * 本仓裁定…」及其后全部在服务端被截掉，票 02 的 `## 判据` 点名了这一点）——前端不认得那个
- * 标记、也不做第二次裁切，与详情页（票 05）读同一份口径。
+ * 文本取自 `/api/heroes` 每条技能的 `description_segments`（服务端 `descriptions.py` 按术语
+ * 引号切好的段，票 01/02）：「普通段 `textContent`、术语段一个点线下划线的 `span`
+ * （浮层宿主）」——前端不认得引号约定、也不做第二次裁切或切段。换行按 `pre-line` 渲染
+ * （`style.css` 的 `.sd`）。每条技能的名字行旁挂一个「编辑」键（只在有版本时——点将关着
+ * 的空态在上面那一支就 return 了，不挂键）。
+ *
+ * 换版本 / 关点将时把开着的文案窗（技能编辑器 / 术语小窗）收掉：它属于上一个版本（不串人），
+ * 右键菜单也一起收起（术语 span 已经被重铺掉了）。
  */
 function renderLobbySkills(version) {
+  hideLobbyTermMenu();
   const box = $("lobby-skill-list");
   if (!box) return null;
   box.innerHTML = "";
   if (!version) {
+    closeLobbyTextEditor();
     box.appendChild(lobbyNote("点将关着（随机发将）：技能全文要等点将开了才看得到。"));
     return null;
   }
+  if (lobbyTextEditor && lobbyTextEditor.versionId !== version.id) closeLobbyTextEditor();
   const skills = Array.isArray(version.skills) ? version.skills : [];
   if (!skills.length) {
     box.appendChild(lobbyNote("这个武将在数据表里没有技能。"));
@@ -978,12 +1267,22 @@ function renderLobbySkills(version) {
   for (const skill of skills) {
     const block = document.createElement("div");
     block.className = "skillblock";
-    const head = document.createElement("p");
-    head.className = "sn";
-    head.textContent = skill.name || skill.id || "";
+    const head = document.createElement("div");
+    head.className = "skillblock-head";
+    const name = document.createElement("p");
+    name.className = "sn";
+    name.textContent = skill.name || skill.id || "";
+    head.appendChild(name);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "skill-edit";
+    edit.textContent = "编辑";
+    edit.setAttribute("data-skill-id", skill.id || "");
+    edit.setAttribute("aria-label", `编辑「${skill.name || skill.id || ""}」的描述`);
+    head.appendChild(edit);
     const desc = document.createElement("p");
     desc.className = "sd";
-    desc.textContent = skill.description || "";
+    lobbySkillSegments(desc, skill);
     block.appendChild(head);
     block.appendChild(desc);
     box.appendChild(block);
@@ -999,9 +1298,404 @@ function lobbyNote(text) {
   return note;
 }
 
+/* ------------------------------- 开局页技能编辑 / 术语右键（skill-detail-ux 票 05，spec §2.6）
+ *
+ * ① **文字只照抄服务端分段**：普通段 = 文本节点（`textContent`），术语段 = `span.skill-term`
+ *    （点线下划线的主题浮层宿主，解释就是服务端挂在段上的 `description`）。前端零正则、
+ *    零裁切、零第二份文案——分段与解释都只来自 `/api/heroes`。
+ * ② **落盘只有一个口**（`/api/skill-texts` 整表覆盖）：每次保存都**先 GET 当前整表再合并**，
+ *    绝不拿自己缓存的旧表覆盖别人的改动；空文本不写（条目空了就从表里删掉）。保存成功后
+ *    重取 `/api/heroes` 并重画技能全文——服务端叠加覆盖层后的下一次回包才是显示的真源。
+ * ③ **窗口纪律**：编辑器与术语小窗都走 `panelOpen` 的唯一调用点（`openLobbyWindow`），
+ *    不新造壳、不动 `#lobby-skill-list` 的滚动结构；两扇窗都只属于**当前选中的版本**
+ *    （`renderLobbySkills` 换版本时收掉，不串人）。
+ */
+
+/** 技能编辑器的窗名（写进 `#script-confirm` 的 `data-dialog`；术语小窗另有一档）。 */
+const LOBBY_SKILL_EDITOR_DIALOG = "skill-editor";
+
+/** 术语小窗的窗名。 */
+const LOBBY_TERM_EDITOR_DIALOG = "term-editor";
+
+/** 当前开着的那扇文案窗（技能编辑器 / 术语小窗）；`null` = 没开。
+ *
+ *  `{kind: "skill", dialog, versionId, skillId, full, fields, error}` /
+ *  `{kind: "term", dialog, versionId, name, input, error}`：`full` / `input` 是那个 textarea，
+ *  `fields` 是逐级的 `{level, input}` 列表，`error` 是窗内那行可读提示。 */
+let lobbyTextEditor = null;
+
+/** 右键过的那条术语名（`#lobby-term-menu` 开了才有值）；`null` = 没右键过。 */
+let lobbyTermMenuTarget = null;
+
+/** 术语名 → 当前解释（来自服务端分段的 `description`，每次重铺技能全文时更新）。
+ *
+ *  「更改描述」小窗的**当前值**从这一格读（票面：当前解释来自服务端分段里带来的文本）——
+ *  不查术语表、也不去读宿主属性（宿主属性名只住 `skill-tip.js`）。 */
+const LOBBY_TERM_TEXTS = new Map();
+
+/** 把一条技能的 `description_segments`（服务端切好的段）逐段铺进 `desc`。
+ *
+ * 普通段 = 纯文本节点；术语段 = `span.skill-term`（`lobbyTermSpan`）。换行（`\n`）原样留在
+ * 文本里，由 `.sd` 的 `pre-line` 渲染——前端不切段、不认引号、不裁一个字节。
+ *
+ * 分段缺失（旧载荷 / 合成夹具）⇒ 原样印整段 `description`（与票 04 的详情行同一条读法：
+ * 整段写 `textContent`，仍是服务端文本，不切段、不拼字）。 */
+function lobbySkillSegments(desc, skill) {
+  const segments = Array.isArray(skill.description_segments) ? skill.description_segments : [];
+  if (!segments.length && skill.description) {
+    desc.textContent = skill.description;
+    return desc;
+  }
+  for (const segment of segments) {
+    if (segment && segment.kind === "term") {
+      desc.appendChild(lobbyTermSpan(segment));
+    } else {
+      desc.appendChild(document.createTextNode(segment && segment.text ? segment.text : ""));
+    }
+  }
+  return desc;
+}
+
+/** 一个术语段：点线下划线的 `span.skill-term` + 主题浮层宿主（解释 = 服务端挂在段上的那份）。
+ *
+ *  `skillTipHost`（`skill-tip.js`）是唯一写宿主属性的地方；这里顺手把「术语名 → 当前解释」
+ *  记进 `LOBBY_TERM_TEXTS`（右键「更改描述」小窗的初值）。 */
+function lobbyTermSpan(segment) {
+  const name = segment.text || "";
+  const explanation = segment.description || "";
+  const term = document.createElement("span");
+  term.className = "skill-term";
+  term.textContent = name;
+  skillTipHost(term, "term", { name, desc: explanation });
+  LOBBY_TERM_TEXTS.set(name, explanation);
+  return term;
+}
+
+/** 编辑器的一个字段：小标题 + 多行 `textarea`（原样保留 `\n`）。
+ *
+ *  `field` = 写进 `data-skill-field` 的字段名；`level` 非空 ⇒ 逐级文案那一格（带 `data-level`，
+ *  保存时按这个键收回 `levels`）。初值原样赋给 `.value`——空就是空，**不预填**、不 trim。 */
+function lobbyEditorField(label, value, field, level) {
+  const line = document.createElement("label");
+  line.className = "skill-editor-field";
+  const title = document.createElement("span");
+  title.className = "skill-editor-label";
+  title.textContent = label;
+  line.appendChild(title);
+  const input = document.createElement("textarea");
+  input.className = "skill-editor-input";
+  input.setAttribute("data-skill-field", field);
+  if (level !== null && level !== undefined) {
+    input.setAttribute("data-level", String(level));
+  }
+  input.value = value;
+  line.appendChild(input);
+  return { line, input };
+}
+
+/** 窗内的一行可读提示（保存失败）：只改这一格，不动本地显示、也不收窗。 */
+function lobbyTextEditorError(state, message) {
+  if (!state || !state.error) return null;
+  state.error.textContent = message;
+  state.error.hidden = false;
+  return null;
+}
+
+/** GET 回来的整表 → 可改的副本（只认 `skills` / `terms` 两格，别的键不往服务端带）。
+ *
+ * **每次保存都现取**（`/api/skill-texts` 是整表覆盖：拿缓存的旧表会把别人的改动抹掉）。 */
+function lobbyOverlayTable(current) {
+  const source = current && typeof current === "object" ? current : {};
+  const skills = source.skills && typeof source.skills === "object" ? { ...source.skills } : {};
+  const terms = source.terms && typeof source.terms === "object" ? { ...source.terms } : {};
+  return { skills, terms };
+}
+
+/** 当前选中版本里的一条技能（编辑器只编辑当前版本列出的技能）；找不到 ⇒ `null`。 */
+function lobbySkillById(version, skillId) {
+  if (!version || !skillId) return null;
+  const skills = Array.isArray(version.skills) ? version.skills : [];
+  return skills.find((skill) => skill && skill.id === skillId) || null;
+}
+
+/** 关掉票 05 的文案窗（技能编辑器 / 术语小窗）：清本地态；只有当前开着的是这两扇之一才收壳
+ *  （别把别人的窗收掉——`#script-confirm` 那扇壳是三扇开局页窗共用的）。 */
+function closeLobbyTextEditor() {
+  const state = lobbyTextEditor;
+  lobbyTextEditor = null;
+  const dialog = $("script-confirm");
+  if (state && dialog && dialog.hidden === false
+      && dialog.getAttribute("data-dialog") === state.dialog) {
+    panelClose();
+  }
+  return null;
+}
+
+/** 收起术语右键菜单（换人 / 重铺 / 点别处 / 开窗都走这一条）。 */
+function hideLobbyTermMenu() {
+  const menu = $("lobby-term-menu");
+  if (menu) menu.hidden = true;
+  lobbyTermMenuTarget = null;
+  return null;
+}
+
+/** 右键技能全文里的术语 span：自定义菜单**只出**「更改描述」。
+ *
+ * `contextmenu` 的 `preventDefault` **只**在命中的 `.skill-term` 上（别处保持浏览器默认菜单）；
+ * 没命中就把自定义菜单收起来（上一次开着的那份不再留在屏幕上）。 */
+function lobbyTermContextMenu(event) {
+  const target = event && event.target;
+  const term = target && typeof target.closest === "function" ? target.closest(".skill-term") : null;
+  const name = term ? term.textContent || "" : "";
+  if (!name) {
+    hideLobbyTermMenu();
+    return null;
+  }
+  const menu = $("lobby-term-menu");
+  if (!menu) {
+    hideLobbyTermMenu();
+    return null;
+  }
+  if (event.preventDefault) event.preventDefault();
+  lobbyTermMenuTarget = name;
+  menu.hidden = false;
+  let x = Math.max(0, Number(event.clientX) || 0);
+  let y = Math.max(0, Number(event.clientY) || 0);
+  // 贴右边 / 下边右键时把菜单夹回视口里（读不到视口尺寸 / 尺寸时为 0 ⇒ 只按指针落点）。
+  const menuWidth = Number(menu.offsetWidth) || 0;
+  const menuHeight = Number(menu.offsetHeight) || 0;
+  const viewWidth = Number(window.innerWidth) || 0;
+  const viewHeight = Number(window.innerHeight) || 0;
+  if (viewWidth > 0 && menuWidth > 0) x = Math.min(x, Math.max(0, viewWidth - menuWidth));
+  if (viewHeight > 0 && menuHeight > 0) y = Math.min(y, Math.max(0, viewHeight - menuHeight));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  return null;
+}
+
+/** 菜单里那唯一一项「更改描述」：收起菜单 + 开术语小窗（当前解释 = 服务端分段带来的那份）。 */
+function lobbyTermEdit() {
+  const name = lobbyTermMenuTarget;
+  if (!name) return null;
+  hideLobbyTermMenu();
+  return openLobbyTermEditor(name, LOBBY_TERM_TEXTS.get(name) || "");
+}
+
+/** 术语小窗（`panelOpen` 那一扇窗）：只读术语名 + 当前解释 textarea（可换行）+
+ *  恢复默认 / 取消 / 保存。
+ *
+ *  保存只写覆盖层的 `terms`（术语自己的解释——不动技能 / 牌描述）；「恢复默认」把这条术语从
+ *  `terms` 里删掉后整表保存（空文本不写）。 */
+function openLobbyTermEditor(name, explanation) {
+  if (!name) return null;
+  hideLobbyTermMenu();
+  const version = lobbyHeroPick();
+  const wrap = document.createElement("div");
+  wrap.className = "skill-editor term-editor";
+  const nameLabel = document.createElement("p");
+  nameLabel.className = "skill-editor-label";
+  nameLabel.textContent = "术语（只读）";
+  wrap.appendChild(nameLabel);
+  const termName = document.createElement("p");
+  termName.className = "term-editor-name";
+  termName.textContent = name;
+  wrap.appendChild(termName);
+  const field = lobbyEditorField("当前解释", explanation || "", "term", null);
+  wrap.appendChild(field.line);
+  const error = document.createElement("p");
+  error.className = "skill-editor-error dim";
+  error.hidden = true;
+  wrap.appendChild(error);
+  const state = {
+    kind: "term",
+    dialog: LOBBY_TERM_EDITOR_DIALOG,
+    versionId: version ? version.id : null,
+    name,
+    input: field.input,
+    error,
+  };
+  lobbyTextEditor = state;
+  openLobbyWindow({
+    size: "M",
+    title: `更改描述：${name}`,
+    hint: "只改这个术语自己的解释（不动技能 / 牌描述）",
+    dialog: LOBBY_TERM_EDITOR_DIALOG,
+    body: [wrap],
+    actions: [
+      { label: "恢复默认", ghost: true, run: () => lobbyTermCommit(state, true) },
+      { label: "取消", ghost: true, run: () => closeLobbyTextEditor() },
+      { label: "保存", primary: true, run: () => lobbyTermCommit(state, false) },
+    ],
+  });
+  return null;
+}
+
+/** 术语小窗的「保存」/「恢复默认」：先 GET 当前整表 → 改 `terms` 的这一条 → 整表 POST。
+ *
+ * 失败只写窗内可读提示（不改本地显示、不收窗）；成功后收起小窗并重取 `/api/heroes`
+ * （技能全文里那条术语的悬停解释跟着换新）。空文本不写：清空 = 把这条从覆盖层里删掉。 */
+async function lobbyTermCommit(state, restoreDefault) {
+  if (!state) return null;
+  if (state.error) state.error.hidden = true;
+  const text = state.input.value;
+  try {
+    const current = await api("/api/skill-texts");
+    const table = lobbyOverlayTable(current);
+    if (restoreDefault || text === "") delete table.terms[state.name];
+    else table.terms[state.name] = text;
+    await post("/api/skill-texts", table);
+  } catch (error) {
+    lobbyTextEditorError(state, `保存失败：${error.message}`);
+    return null;
+  }
+  closeLobbyTextEditor();
+  await loadHeroCatalog();
+  return null;
+}
+
+/** 一条技能的编辑器（`panelOpen` 那一扇窗）：一条技能一个编辑器。
+ *
+ *  - 「默认完整描述」textarea：初值 = 服务端下发的 `description`（可多行，原样保留 `\n`）；
+ *  - 只有 `level_max > 1` 的技能再按 1..`level_max` 各级一个 textarea：初值取覆盖层
+ *    `levels`（没填过就是空，**不预填**默认描述；文本自带「N级：」前缀由用户写，前端不加）；
+ *  - 「保存」「取消」「恢复默认」（保存 / 恢复默认见 `lobbySkillCommit`）。
+ *
+ *  只改描述、不改技能名；只编辑当前选中版本列出的技能（换版本时收窗，见 `renderLobbySkills`）。 */
+function openLobbySkillEditor(skill, version) {
+  if (!skill || !skill.id || !version) return null;
+  hideLobbyTermMenu();
+  const wrap = document.createElement("div");
+  wrap.className = "skill-editor";
+  wrap.setAttribute("data-skill-id", String(skill.id));
+  const nameLine = document.createElement("p");
+  nameLine.className = "skill-editor-name";
+  nameLine.textContent = skill.name || skill.id;
+  wrap.appendChild(nameLine);
+  const full = lobbyEditorField("默认完整描述", skill.description || "", "description", null);
+  wrap.appendChild(full.line);
+  const levelMax = Number(skill.level_max) || 0;
+  const levels = skill.levels || {};
+  const fields = [];
+  if (levelMax > 1) {
+    const hint = document.createElement("p");
+    hint.className = "skill-editor-hint dim";
+    hint.textContent = "逐级文案自带「N级：」前缀；没填过就是空（不预填）。";
+    wrap.appendChild(hint);
+    for (let level = 1; level <= levelMax; level += 1) {
+      const field = lobbyEditorField(`${level}级`, levels[String(level)] || "", "level", level);
+      fields.push({ level: String(level), input: field.input });
+      wrap.appendChild(field.line);
+    }
+  }
+  const error = document.createElement("p");
+  error.className = "skill-editor-error dim";
+  error.hidden = true;
+  wrap.appendChild(error);
+  const state = {
+    kind: "skill",
+    dialog: LOBBY_SKILL_EDITOR_DIALOG,
+    versionId: version.id,
+    skillId: String(skill.id),
+    full: full.input,
+    fields,
+    error,
+  };
+  lobbyTextEditor = state;
+  openLobbyWindow({
+    size: "M",
+    title: `编辑技能：${skill.name || skill.id}`,
+    hint: "只改描述文案，不改技能名",
+    dialog: LOBBY_SKILL_EDITOR_DIALOG,
+    body: [wrap],
+    actions: [
+      { label: "恢复默认", ghost: true, run: () => lobbySkillCommit(state, true) },
+      { label: "取消", ghost: true, run: () => closeLobbyTextEditor() },
+      { label: "保存", primary: true, run: () => lobbySkillCommit(state, false) },
+    ],
+  });
+  return null;
+}
+
+/** 技能编辑器的「保存」/「恢复默认」：**先 GET 当前整表再合并** → 整表 POST。
+ *
+ * 整表覆盖（spec §2.6）：每次保存都现取 `/api/skill-texts` 再改这一条，拿缓存的旧表会把
+ * 别人的改动抹掉。保存体只写 `description` / `levels` 两格（**不改技能名**），空文本不写；
+ * 「恢复默认」= 把这条从 `skills` 里删掉后整表保存（条目空了同样删掉，不留空壳）。
+ * 成功后收起编辑器并重取 `/api/heroes`（`loadHeroCatalog` 会把技能全文按叠加后的回包重画）；
+ * 失败只写窗内那行可读提示——不改本地显示、也不收窗。 */
+async function lobbySkillCommit(state, restoreDefault) {
+  if (!state) return null;
+  if (state.error) state.error.hidden = true;
+  const entry = {};
+  if (!restoreDefault) {
+    const description = state.full.value;
+    if (description !== "") entry.description = description;
+    const levels = {};
+    for (const field of state.fields) {
+      if (field.input.value !== "") levels[field.level] = field.input.value;
+    }
+    if (Object.keys(levels).length) entry.levels = levels;
+  }
+  const keep = !restoreDefault && Object.keys(entry).length > 0;
+  try {
+    const current = await api("/api/skill-texts");
+    const table = lobbyOverlayTable(current);
+    if (keep) table.skills[state.skillId] = entry;
+    else delete table.skills[state.skillId];
+    await post("/api/skill-texts", table);
+  } catch (error) {
+    lobbyTextEditorError(state, `保存失败：${error.message}`);
+    return null;
+  }
+  closeLobbyTextEditor();
+  await loadHeroCatalog();
+  return null;
+}
+
+/** 技能全文容器的两条委托（只挂一次；列表每次重绘换节点 ⇒ 委托在容器上不丢）：
+ *  ① 左键「编辑」键 → 打开那条技能的编辑器；② 右键术语 span → 只出「更改描述」。
+ *  菜单自己那颗「更改描述」也是这里接的；点菜单外面任何地方都收起它（document 上一条
+ *  点击监听，不改浏览器默认菜单）。 */
+let lobbySkillPanelWired = false;
+
+function wireLobbySkillPanel() {
+  if (lobbySkillPanelWired) return null;
+  lobbySkillPanelWired = true;
+  const list = $("lobby-skill-list");
+  if (list) {
+    list.addEventListener("click", (event) => {
+      const target = event && event.target;
+      const button = target && typeof target.closest === "function"
+        ? target.closest(".skill-edit")
+        : null;
+      if (!button) return null;
+      const version = lobbyHeroPick();
+      const skill = lobbySkillById(version, button.getAttribute("data-skill-id"));
+      if (!skill) return null;
+      openLobbySkillEditor(skill, version);
+      return null;
+    });
+    list.addEventListener("contextmenu", (event) => lobbyTermContextMenu(event));
+  }
+  const menu = $("lobby-term-menu");
+  const item = $("btn-term-edit");
+  if (item) item.addEventListener("click", () => lobbyTermEdit());
+  if (menu) menu.hidden = true;
+  document.addEventListener("click", (event) => {
+    const box = $("lobby-term-menu");
+    if (!box || box.hidden) return null;
+    const target = event && event.target;
+    const inside = target && typeof target.closest === "function" && target.closest(".ctxmenu");
+    if (!inside) hideLobbyTermMenu();
+    return null;
+  });
+  return null;
+}
+
+
 /* ------------------------------------------------------------- 将池摘要 */
 
-/** 将池摘要的四个数：**唯一**的计算口（工具行那句与左栏统计行同源，不各算一份）。
+/** 将池摘要的四个数：**唯一**的计算口（工具行那句与将池窗读数同源，不各算一份）。
  *
  * 口径：`names` = 至少一版可用的**真名**数、`versions` = 可被随机抽到的**版本**数、
  * `banned` = 当前槽位禁掉的版本数、`slot` = 正在编辑的槽位（1 基，与按钮文案同源）。
@@ -1027,7 +1721,7 @@ function poolSummaryStats() {
   return { slot: heroPools().selected + 1, names, versions, banned: bannedCount };
 }
 
-/** 摘要的公共半句（两句都从这一处拼，数字口径不会漂）。 */
+/** 摘要的公共半句（工具行那句从这一处拼，数字口径不会漂）。 */
 function poolSummaryCore() {
   const stats = poolSummaryStats();
   return `槽位 ${stats.slot} · ${stats.names} 真名 / ${stats.versions} 版本`
@@ -1045,47 +1739,6 @@ function poolPickLabel() {
 function syncLobbyToolrow() {
   const node = $("lobby-pool-summary");
   if (node) node.textContent = `将池：${poolSummaryCore()} · 点将 ${poolPickLabel()}`;
-  return null;
-}
-
-/** 左栏下半：槽位按钮（`renderPoolSlots` 画的）下面是统计行 + 按势力分组的名字块。
- *
- * 名字块只是**摘要**：已禁版本仍列出、划掉变灰；**不**在这里画版本格（那是将池窗的事，
- * 票 04 重建）。名字再多也只让 `.pool-chips` 自己滚，两栏版式不动。
- */
-function renderPoolSummary() {
-  const stats = $("pool-stats");
-  if (stats) stats.textContent = `当前槽位：${poolSummaryCore()}`;
-  const box = $("pool-chips");
-  if (!box) return null;
-  box.innerHTML = "";
-  const banned = new Set(currentBans());
-  const buckets = new Map();
-  for (const group of state.heroCatalog) {
-    for (const version of group.versions) {
-      const key = KINGDOM_LABELS[version.kingdom] ? version.kingdom : "other";
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(version);
-    }
-  }
-  for (const key of [...Object.keys(KINGDOM_LABELS), "other"]) {
-    const list = buckets.get(key);
-    if (!list || !list.length) continue;
-    const line = document.createElement("span");
-    line.className = "chipline";
-    line.textContent = key === "other" ? "其他" : KINGDOM_LABELS[key];
-    box.appendChild(line);
-    for (const version of list) {
-      const isBanned = banned.has(version.id);
-      const chip = document.createElement("span");
-      chip.className = isBanned ? "chiphero banned" : "chiphero";
-      chip.textContent = version.name;
-      chip.title = isBanned
-        ? `已禁用：${version.name}（到将池窗里恢复）`
-        : `可被随机抽到：${version.name}`;
-      box.appendChild(chip);
-    }
-  }
   return null;
 }
 
@@ -1116,6 +1769,11 @@ const LOBBY_WINDOWS = {
     size: "M", title: "已有录像", dialog: "runs", panel: "run-list",
     render: () => { if (typeof loadRuns === "function") loadRuns(); },
   },
+  // ai-qeval 票 08：考卷只读观战入口（按 seed / seq / seat + 版本定位一个考试点）。
+  watch: {
+    size: "M", title: "考卷观战", dialog: "watch", panel: "watch-panel",
+    render: () => { if (typeof watchPanelPrefill === "function") watchPanelPrefill(); },
+  },
 };
 
 /** 三块节点的引用（首次开窗时按 id 抓一次；之后即使被搬进窗里也还认得）。 */
@@ -1141,22 +1799,32 @@ function restashLobbyWindows() {
   return null;
 }
 
-/** 打开（或覆盖）三扇窗里的那一扇：S / L / M 同一个壳，单槽位不叠。
+/** 打开（或覆盖）面板窗：S / L / M 同一个壳，单槽位不叠。
  *
- * 开窗前先重画那一块：它可能刚从寄存格回来（上一次开窗被覆盖时被摘掉过），
- * 重画一次保证窗里看到的是**当前**状态，而不是上次关窗时的残留。
+ * `kind` = `LOBBY_WINDOWS` 的键（三扇开局页窗：内容从寄存格搬进来、开窗前先重画那一块），
+ * 或者一张**现拼的规格**（skill-detail-ux 票 05 的技能编辑器 / 术语小窗：正文与动作由调用方
+ * 造好递进来，不占寄存格）。两路共用 `panelOpen` 那**一个**调用点——票 05 不新造第二套模态。
+ * 开窗前先 `restashLobbyWindows()`：`panelOpen` 会清空正文槽，上一扇窗里的节点会被摘成游离
+ * 节点（`lobbyWindowNodes` 持有引用，但 `document.getElementById` 找不到它）。
  */
 function openLobbyWindow(kind) {
-  const spec = LOBBY_WINDOWS[kind] || LOBBY_WINDOWS.script;
+  const named = typeof kind === "string";
+  const spec = named ? (LOBBY_WINDOWS[kind] || LOBBY_WINDOWS.script) : (kind || {});
+  if (named) {
+    // 开的是三扇静态窗里的某一扇 ⇒ 文案窗不再算开着（那扇壳已经换成别的内容了）。
+    lobbyTextEditor = null;
+    hideLobbyTermMenu();
+  }
   restashLobbyWindows();
   if (typeof spec.render === "function") spec.render();
-  const node = lobbyWindowNodes()[kind];
+  const node = named ? lobbyWindowNodes()[kind] || null : null;
   return panelOpen({
     size: spec.size,
     title: spec.title,
     // 窗头的读数可以是函数（例：将池窗的「槽位 N」每次开窗按当前选中槽算）。
     hint: typeof spec.hint === "function" ? spec.hint() : spec.hint,
-    body: node ? [node] : [],
+    body: spec.body || (node ? [node] : []),
+    actions: spec.actions,
     layout: spec.layout,
     dialog: spec.dialog,
   });
@@ -1169,11 +1837,17 @@ function openLobbyWindow(kind) {
   };
   // 票 04：将池窗的固定筛选区 / 列表容器各挂一次（静态节点，永不重建）。
   wirePoolWindow();
+  // 票 05：技能全文的「编辑」/ 右键术语两条委托（同一批静态节点，各挂一次）。
+  wireLobbySkillPanel();
   on("btn-lobby-script", () => openLobbyWindow("script"));
   on("btn-lobby-pool", () => openLobbyWindow("pool"));
   on("btn-lobby-runs", () => openLobbyWindow("runs"));
-  // 将池摘要面板里的第二个入口（同一扇 L 窗）。
+  // 将池面板里的第二个入口（同一扇 L 窗）。
   on("btn-pool-open", () => openLobbyWindow("pool"));
-  // 窗的关闭键：面板收起后把三块送回寄存格（否则它们会停在不可见的正文槽里）。
+  // 窗的关闭键：面板收起后把三块送回寄存格（否则它们会停在不可见的正文槽里）；
+  // 票 05 的文案窗也在这条路上清本地态（`closeLobbyTextEditor` 只清态、不重复收壳）。
   on("script-confirm-close", restashLobbyWindows);
+  on("script-confirm-close", closeLobbyTextEditor);
+  // 关掉面板窗（X / 取消）都不建局：5 选 1 的待提交候选跟着作废。
+  on("script-confirm-close", () => { doudizhuPending = null; });
 })();

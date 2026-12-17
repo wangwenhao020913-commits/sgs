@@ -872,15 +872,30 @@ class Player(BaseModel):
     （原用途候选闸门；转化为素材**不**经过它 ⇒ D3）。**不发 delta**：与 ``wine_active``
     同姿态，回放按同一串动作重跑即可重建。
     """
-    in_realm: bool = False
-    """「幽思境」是否在此座位身上（mo-caozhi 票 01 / FW05）。
+    realm_id: str | None = None
+    """**当前魔境**的效果定义 id（mo-realm 票 02；``None`` = 不在任何魔境里）。
 
-    **引擎持有**：不随【式微】失去 / 失效消失（用户裁定 B5 / FW05），只在拥有者**下一次
-    实际翻面**时退出（含翻回正面与跳过回合时的自动翻回，写入点 = :meth:`Engine.set_flipped`，
-    **先**清境**再**派发 ``STATE_FLIPPED`` 钩子——先退出、后摸牌）。回合末收益在
-    :meth:`Engine._turn_end` 之前按 E1–E8 结算。
-    **不发 delta、不进投影**：状态条与徽标由 ``sgs_web.projection`` 现算；回放按同一串
-    动作重跑即可重建。
+    魔境是**引擎级状态**（用户 2026-12-15 裁定 Q3）：一个座位同时只能拥有**一种**魔境，
+    后进入的**替换**先进入的（Q1 A / Q17：旧境按正常退境流程结束）；场上每名角色可以
+    各持一种。进 / 退境与替换**只有一个写入口**：:meth:`~sgs.engine.Engine.enter_realm` /
+    :meth:`~sgs.engine.Engine.leave_realm`，副作用由那条效果定义的
+    :attr:`~sgs.skills.catalog.SkillDef.realm` 声明。它**取代**旧的 `in_realm` 布尔与
+    「鸷烈境」标记（只留引擎一套事实，不再双份同步）。
+
+    魔境的**效果**由 :func:`~sgs.skills.resolve_instances` 读本字段产出（
+    ``SkillSourceKind.REALM``）：幽思境的回合末收益、鸷烈境②③因此走现有同时机队列。
+    它**不随技能失去 / 失效消失**（用户裁定 B5：魔境是角色独立状态）。
+    **不发 delta**：回放按同一串动作重跑即可重建；状态条 / 常驻层由
+    ``sgs_web.projection`` 现算（见 :attr:`realm_order`）。
+    """
+    realm_order: int = 0
+    """**入境序号**（mo-realm 票 02；``0`` = 不在魔境里）。
+
+    取自 :attr:`~sgs.state.GameState.realm_seq` 的**全局递增**计数：同一时刻不同座位的
+    魔境因此可比先后。用途 = 常驻特效的全局单槽（用户 2026-12-15 裁定 Q2 A）：只显示所有
+    仍在生效的魔境里**入境序号最大**的那一份，它结束时回落到仍在生效、次大的那一份。
+    本票只提供**投影数据**（魔境 id + 入境序号 + 名字），切换逻辑在前端票 05。
+    退回 ``None`` 时归 0（不复用旧号：下一次入境取新号）。
     """
     club_use_exempt: bool = False
     """**本回合**使用♣牌无距离与次数限制（mo-caozhi 票 01；【维清】②的修饰段）。
@@ -2354,6 +2369,15 @@ class GameState(BaseModel):
             if existing == int(uid):
                 return card_id
         return None
+
+    realm_seq: int = 0
+    """**魔境入境序**的按局计数器（mo-realm 票 02）：每次 :meth:`Engine.enter_realm` 取一个新号。
+
+    全局递增（跨座位可比），发出的号写进 :attr:`Player.realm_order`。常驻特效的全局单槽
+    （Q2 A）读"仍在生效的魔境里序号最大的一份"。**不随任何时机复位**。
+    **不发 delta、不进投影**：与 :attr:`virtual_id_seq` 同一条既有惯例——回放按同一串动作
+    重跑即可重建。
+    """
 
     virtual_id_seq: int = 0
     """**按局**的虚拟牌 id 计数器（feng-guanyu 票 03；【单骑】的"全集转化"来源无上界）。

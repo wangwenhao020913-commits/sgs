@@ -49,6 +49,18 @@ function bindHeroDetailContext(node, seatOf) {
   });
 }
 
+/** 徽标 / 标签的**主题浮层宿主**（skill-detail-ux 票 04）：原生 `title` → `#skilltip`。
+ *
+ *  `aria-label` 保留读屏说明（原来那句原生 `title` 就是这枚徽标的可读解释）；宿主属性
+ *  统一走 `skill-tip.js:skillTipHost`，这里不写第二套属性名、也不挂逐节点监听。
+ */
+function detailBadgeTip(node, explanation) {
+  const desc = String(explanation || "");
+  node.setAttribute("aria-label", desc);
+  skillTipHost(node, "note", { desc });
+  return node;
+}
+
 /** 一条技能行：名称 / ☆ / 类别 / **三态徽标** / 描述全文。
  *
  * M6 票 19（spec「UI：☆ 技能标识、失效 / 失去标识」）：
@@ -57,12 +69,23 @@ function bindHeroDetailContext(node, seatOf) {
  * - `state = lost` ⇒ 徽标「失去」+ `.state-lost`（CSS 划掉名字）："没了"；
  * - `active` ⇒ 不挂徽标（不制造噪声）。
  *
+ * skill-detail-ux 票 04 / spec §2.4 起：
+ * - **行内正文 = 当前等级文案**（`skillShownText` / `skillShownSegments` 两个服务端读口）；
+ *   普通段 `textContent`、术语段一个 `span.skill-term`（点线下划线 + 主题浮层宿主）。
+ *   前端**不**裁 / 不拼 / 不写正则（票 01 的引号约定只在服务端切段）；分段缺失（旧载荷 /
+ *   合成夹具）时退回当前显示文本的整段——仍是服务端下发的文本原样印；
+ * - **技能名**：仅当行内文本 ≠ 服务端下发的默认完整描述（`description`）时才挂悬停宿主
+ *   （实线下划线，悬停出默认完整描述）；相同则不挂（不制造死交互）；
+ * - **徽标**（☆ / 已用 / 已觉醒 / N级 / 失效 / 失去）的 `title` → 主题浮层宿主，`aria-label`
+ *   保留（`detailBadgeTip`）。
+ *
  * 判据全读服务端字段，本函数不裁决技能是否生效。
  */
 function detailSkillRow(skill) {
   const row = document.createElement("div");
   const state = (skill && skill.state) || "active";
   const stateLabel = skillStateLabel(skill);
+  const shownText = skillShownText(skill);
   row.className = `detail-skill state-${state}`;
   row.setAttribute("data-skill-id", skill.skill_id);
   row.setAttribute("data-state", state);
@@ -71,14 +94,20 @@ function detailSkillRow(skill) {
   head.className = "skill-head";
   const name = document.createElement("span");
   name.className = "skill-name";
-  name.textContent = skill.name || skill.skill_id;
+  const nameText = String(skill.name || skill.skill_id);
+  name.textContent = nameText;
+  const fullDescription = String(skill.description || "");
+  if (shownText !== fullDescription) {
+    name.classList.add("has-tip");
+    skillTipHost(name, "skill", { name: nameText, desc: fullDescription });
+  }
   head.appendChild(name);
   const star = skillStarLabel(skill);
   if (star) {
     const mark = document.createElement("span");
     mark.className = "skill-star";
     mark.textContent = star;
-    mark.setAttribute("title", "☆ 技能：觉醒后获得");
+    detailBadgeTip(mark, "☆ 技能：觉醒后获得");
     head.appendChild(mark);
   }
   const type = document.createElement("span");
@@ -93,21 +122,38 @@ function detailSkillRow(skill) {
     const badge = document.createElement("span");
     badge.className = `skill-life ${life.key}`;
     badge.textContent = life.text;
-    badge.setAttribute("title", life.title);
+    detailBadgeTip(badge, life.hint);
     head.appendChild(badge);
   }
   if (stateLabel) {
     const badge = document.createElement("span");
     badge.className = `skill-state ${state}`;
     badge.textContent = stateLabel;
-    badge.setAttribute(
-      "title",
+    detailBadgeTip(
+      badge,
       state === "lost" ? "失去：技能已不在，且不可恢复" : "失效：技能还在，作用域到期即恢复",
     );
     head.appendChild(badge);
   }
   const text = document.createElement("p");
-  text.textContent = skillDescription(skill);
+  const segments = skillShownSegments(skill);
+  if (!segments.length) {
+    text.textContent = shownText;
+  } else {
+    for (const segment of segments) {
+      const value = segment || {};
+      const chunk = String(value.text === undefined || value.text === null ? "" : value.text);
+      if (value.kind === "term") {
+        const term = document.createElement("span");
+        term.className = "skill-term";
+        term.textContent = chunk;
+        skillTipHost(term, "term", { name: chunk, desc: value.description });
+        text.appendChild(term);
+      } else {
+        text.appendChild(document.createTextNode(chunk));
+      }
+    }
+  }
   row.appendChild(head);
   row.appendChild(text);
   return row;
@@ -127,7 +173,7 @@ function detailSkillLifecycle(skill) {
     return {
       key: used ? "limited-used" : "limited-unused",
       text: used ? "已用" : "未用",
-      title: used ? "限定技：本局已经发动过" : "限定技：本局尚未发动",
+      hint: used ? "限定技：本局已经发动过" : "限定技：本局尚未发动",
     };
   }
   if (skill.skill_type === "AWAKENING") {
@@ -135,7 +181,7 @@ function detailSkillLifecycle(skill) {
     return {
       key: awakened ? "awakened" : "dormant",
       text: awakened ? "已觉醒" : "未觉醒",
-      title: awakened ? "觉醒技：本局已经觉醒" : "觉醒技：本局尚未觉醒",
+      hint: awakened ? "觉醒技：本局已经觉醒" : "觉醒技：本局尚未觉醒",
     };
   }
   if (Number(skill.level_max) > 1) {
@@ -143,7 +189,7 @@ function detailSkillLifecycle(skill) {
     return {
       key: "level",
       text: `${lv}级`,
-      title: `可升级技能：当前 ${lv} 级（最高 ${Number(skill.level_max)} 级）`,
+      hint: `可升级技能：当前 ${lv} 级（最高 ${Number(skill.level_max)} 级）`,
     };
   }
   return null;
@@ -281,6 +327,79 @@ function detailTextColumnOf(root) {
   return null;
 }
 
+/** 详情窗的**数据指纹**（skill-detail-ux 票 04 / spec §2.5）：`renderTable` 末尾据此决定
+ *  要不要重画已开的详情窗。
+ *
+ *  内容 = 座位 + 玩家名 / 存活 / 体力 / 手牌（+ 详情头那两枚徽标的文案）+ 每技能的动态字段
+ *  （`level` / `awakened` / `limited_used` / `state`）/ 描述 / 等级（含服务端分段——术语解释
+ *  换了也要重画）+ **本轮资源**（遗物 / 副本全局技能 / 标签）。只读 payload 字段，不解析文本、
+ *  不重算规则；`renderHeroDetailBody` 落完 DOM 就记下同一份值。
+ */
+let HERO_DETAIL_FINGERPRINT = null;
+
+function heroDetailFingerprint(view, seat) {
+  const player = playerAt(view, seat);
+  if (!player) return "";
+  const identity = identityBadgeView(player, (view.snapshot.players || []).length > 2);
+  const parts = [
+    String(player.seat),
+    String(heroNameOf(player, view) || ""),
+    String(player.kingdom_label || ""),
+    String(identity.label || ""),
+    player.alive ? "1" : "0",
+    String(Math.max(0, Number(player.hp) || 0)),
+    String(Math.max(0, Number(player.hp_max) || 0)),
+    String(handReading(player) || ""),
+  ];
+  for (const skill of detailSkillsFor(player, view) || []) {
+    parts.push([
+      String((skill && skill.skill_id) || ""),
+      String((skill && skill.name) || ""),
+      String((skill && skill.skill_type) || ""),
+      String((skill && skill.carrier) || ""),
+      String((skill && skill.state) || ""),
+      String(skill && skill.level !== undefined && skill.level !== null ? skill.level : ""),
+      String(
+        skill && skill.level_max !== undefined && skill.level_max !== null ? skill.level_max : "",
+      ),
+      skill && skill.awakened ? "1" : "0",
+      skill && skill.limited_used ? "1" : "0",
+      skill && skill.star ? "1" : "0",
+      String((skill && skill.description) || ""),
+      JSON.stringify((skill && skill.levels) || {}),
+      JSON.stringify((skill && skill.description_segments) || []),
+      JSON.stringify((skill && skill.level_segments) || {}),
+    ].join("\u0001"));
+  }
+  const board = state.script && state.script.board;
+  const run = board && board.run;
+  if (run) {
+    for (const key of ["relics", "relic_names", "global_skills", "global_skill_names", "tags"]) {
+      parts.push(`${key}=${JSON.stringify(run[key] === undefined ? null : run[key])}`);
+    }
+  }
+  return parts.join("\u0002");
+}
+
+/** `renderTable` 末尾的详情窗刷新（票 04 / spec §2.5）：**关着时 no-op**；指纹没变不碰 DOM
+ *  （不重建、不丢滚动、不闪）；变了才走 `syncHeroModal()`（同一座位仍保留 `.detail-text` 的
+ *  滚动位置，见 `renderHeroDetailBody`）。
+ *
+ *  读 `tableViewForRender()`——牌桌事件回放期间是 live view（与 `renderTable` 同一份视图）。
+ *  **重画由调用方显式说**：浮层 / 图层不反向调这一口。
+ */
+function syncHeroDetail() {
+  if (state.modal.heroSeat === null || state.modal.heroSeat === undefined) return null;
+  const modal = $("t-modal");
+  if (!modal || modal.hidden) return null;
+  const view = tableViewForRender();
+  if (!view || !view.snapshot) return null;
+  const next = heroDetailFingerprint(view, state.modal.heroSeat);
+  if (next === HERO_DETAIL_FINGERPRINT) return null;
+  syncHeroModal();
+  return next;
+}
+
 /** 详情正文（hero-portraits 票 05 / 裁决 §7③ D3）：**左文右图** + 作者页脚。
  *
  * 结构 = `.hero-detail`（列）→ `.detail-columns`（行：文字栏 / 立绘）+ `.author-foot`（最下方）。
@@ -291,8 +410,9 @@ function detailTextColumnOf(root) {
  * - 作者页脚按座位的**显示名称**（`player.hero_name`，`display.py:394` 下发的展示名）查
  *   `state.portraits`（票 02 的缓存，与 `/api/portraits` 同源）：`author` 空 ⇒ **一个节点都不建**，
  *   非空 ⇒ 逐字进 `textContent`（零正则、零拼接）；
- * - 技能描述读服务端下发的 `description`（票 05 起它已经是 `display_skill_description` 的
- *   裁切版，与首页右栏同一份）——前端不认得那条实现注记的标记、也不做第二次裁切。
+ * - 技能行读服务端那两把读口（票 03 / 04）：`skillShownText` = 当前级文本（回落默认
+ *   完整描述）、`skillShownSegments` = 同一份文本的术语分段——前端不认得那条实现注记
+ *   的标记、不做第二次裁切、也不写正则。
  */
 function renderHeroDetailBody() {
   const body = $("t-modal-body");
@@ -310,9 +430,15 @@ function renderHeroDetailBody() {
   // 不读旧的 state.view，否则详情会停在上一问的画面。
   const view = tableViewForRender();
   const seat = state.modal.heroSeat;
-  if (!view || !view.snapshot || seat === null) return;
+  if (!view || !view.snapshot || seat === null) {
+    HERO_DETAIL_FINGERPRINT = null;
+    return;
+  }
   const player = playerAt(view, seat);
-  if (!player) return;
+  if (!player) {
+    HERO_DETAIL_FINGERPRINT = "";
+    return;
+  }
 
   const root = document.createElement("div");
   root.className = "hero-detail";
@@ -391,6 +517,8 @@ function renderHeroDetailBody() {
   body.appendChild(root);
   // 同一座位保留滚动位置；换座位显式回顶部（清空正文在真 DOM 里会归零，垫片不会）。
   text.scrollTop = scrollTop;
+  // 记下这一份显示的指纹：`renderTable` 末尾的 `syncHeroDetail` 据此判「要不要重画」。
+  HERO_DETAIL_FINGERPRINT = heroDetailFingerprint(view, seat);
 }
 
 /** 打开一个座位的详情：只记本地座位号并交给 `syncHeroModal` 开窗。

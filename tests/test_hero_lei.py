@@ -3177,12 +3177,13 @@ def test_yingzi_and_the_ying_marker_add_up_to_one_draw():
     )
 
 
-def test_the_marker_buff_queues_after_yingzi_on_its_own_tier_face():
-    """按档切面：标记载体（档 3）不跟武将档的【英姿】同面（用户 2026-12-12 复核）。
+def test_the_marker_buff_queues_on_the_yingzi_face_after_the_tier_merge():
+    """激活档合并（mo-realm 票 01；用户 2026-12-15 裁定 Q6）：营的标记加成与【英姿】**同面**。
 
-    2026-12-13 的"一张面"只保留档内；跨档回到档序：先问【英姿】，营的强制加成在标记档
-    静默跑。判据：英姿那张面里**没有**标记载体、有「放弃」项，且最终仍一次摸 4 张
-    （基础 2 + 英姿 1 + 营 1，两条加成走同一条写入口）。
+    旧口径（用户 2026-12-12 复核的"跨档回到档序"）让标记载体（档 3）自成一张面、排在武将档
+    之后，英姿那张面里只有英姿。合档后两条落同一张面：英姿可放弃 ⇒ 面里有「放弃」项（它只
+    收英姿、不收强制的营），同档内顺序归玩家，最终仍一次摸 4 张（基础 2 + 英姿 1 + 营 1，
+    两条加成走同一条写入口）。
     """
     engine = Engine.from_state(
         _ganning_state(mine=(0,), theirs=(10,), their_hero="zhouyu"), seed=7
@@ -3209,8 +3210,8 @@ def test_the_marker_buff_queues_after_yingzi_on_its_own_tier_face():
         for action in query.legal_actions
         if isinstance(action, ActivateSkill)
     }
-    assert face == {"hero.zhouyu.yingzi"}, (
-        f"武将档的面里只有英姿（营的标记加成在标记档）：实得 {face}"
+    assert face == {"hero.zhouyu.yingzi", "hero.shen_ganning.jieying_mark"}, (
+        f"同档 ⇒ 英姿与营的标记加成同一张面：实得 {face}"
     )
     assert any(
         isinstance(action, Pass)
