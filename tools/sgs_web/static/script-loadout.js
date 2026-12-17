@@ -2543,11 +2543,21 @@ function scriptSettlePreviewPick(skillId) {
   return null;
 }
 
-/** 落地之后刷右栏（幂等；没有待刷的就什么都不做）。 */
+/** 落地之后刷右栏（幂等；没有待刷的就什么都不做）。
+ *
+ *  落定的那一拍可能是**过期的**：1.2s 兜底定时器还挂着的时候，玩家已经回棋盘、进了下一个
+ *  节点（`revision` 前进、`pending` 换了一扇），此时再拿旧棋盘体盖回去会把 `pending` 抹掉。
+ *  同一轮里 `revision` 只前进不后退 ⇒ 旧棋子不许盖新棋盘（换了一轮 = 换了 `run_id` 同理）。
+ */
 function scriptRailAfterLandApply() {
   const board = scriptRailAfterLand;
   scriptRailAfterLand = null;
   if (!board) return null;
+  const current = state.script.board;
+  if (current && current !== board) {
+    if (current.run_id !== board.run_id) return null;
+    if (Number(current.revision) > Number(board.revision)) return null;
+  }
   state.script.board = board;
   if (typeof scriptHudRender === "function") scriptHudRender();
   if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
