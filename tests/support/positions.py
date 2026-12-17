@@ -9,7 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from sgs.data import ContentPack, Gender, Identity, Kingdom, RuleConfig, load_content_pack
+from sgs.data import (
+    ContentPack,
+    Gender,
+    Identity,
+    Kingdom,
+    Mode,
+    PveConfig,
+    PveVictory,
+    PveVictoryKind,
+    RuleConfig,
+    load_content_pack,
+)
 from sgs.effects import behavior_for, is_slash
 from sgs.engine import Engine, instantiate_cards
 from sgs.resolution import Frame
@@ -84,6 +95,8 @@ class SeatSpec:
     judge: tuple[int, ...] = ()
     alive: bool = True
     identity: Identity | None = None
+    identity_visible: bool = False
+    """身份是否已对全桌亮明；PvE 的公开身份局面把它置真（照真开局的 ``_initial_player``）。"""
     gender: Gender | None = None
     hero: str | None = None
     kingdom: Kingdom | None = None
@@ -132,6 +145,7 @@ def build_state(
             equip=list(spec.equip),
             judge=list(spec.judge),
             identity=spec.identity,
+            identity_visible=spec.identity_visible,
             gender=spec.gender,
             hero=spec.hero,
             kingdom=spec.kingdom,
@@ -909,15 +923,21 @@ def deck_with_inert_top(pack: ContentPack, *, seats, count: int) -> tuple[int, .
     )
 
 
-def lethal_play_session(*, pack, seats, ai_seat: int, inert: int):
+def lethal_play_session(
+    *, pack, seats, ai_seat: int, inert: int, rule_config: RuleConfig | None = None
+):
     """推进到 ``ai_seat`` 的**第一个** ``PLAY_PHASE``，返回 ``(engine, query)``。
 
     与 D1 / D3 同一驱动姿态：真局面 → ``Engine.from_state`` → ``run_queries`` → 真
     ``HeuristicPlayer.respond``；本文件不抄候选。返回 engine 供"两步链"真的提交第一步。
+    ``rule_config`` 缺省 = 按座位数派生的标准配置（2 人无身份）；公开身份 / PvE 局面传入
+    自己的配置（``mode`` / ``pve`` 进 header，身份亮明也要有它的位置）。
     """
     state = build_state(
         pack=pack,
-        rule_config=RuleConfig(player_count=len(seats)),
+        rule_config=(
+            rule_config if rule_config is not None else RuleConfig(player_count=len(seats))
+        ),
         seats=seats,
         deck=deck_with_inert_top(pack, seats=seats, count=inert),
         turn_seat=ai_seat,
@@ -956,20 +976,89 @@ def d4_card(type_id: str) -> int:
     return cards_of_type(d4_pack(), type_id)[0]
 
 
+def _d4_public_rule(player_count: int) -> RuleConfig:
+    """公开身份 D4 局的规则配置：PvE + 2 友 1 敌起步（座位 0 友 / 座位 1 敌 / 其余友）。
+
+    座位 0 是 AI（也是主角），座位 1 是唯一目标（敌），其余座位是友方。PvE 开局身份全部
+    ``identity_visible``（照真开局，不是本 fixture 自己发明语义）。
+    """
+    return RuleConfig(
+        player_count=player_count,
+        mode=Mode.PVE,
+        pve=PveConfig(
+            identities=tuple(
+                Identity.ENEMY if seat == 1 else Identity.ALLY
+                for seat in range(player_count)
+            ),
+            principal=0,
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+        ),
+    )
+
+
 def d4_session(
     *,
     hand: tuple[int, ...] | None = None,
     target_hp: int = 2,
     target_hand: tuple[int, ...] = (),
     target_equip: tuple[int, ...] = (),
+    public_identity: bool = False,
+    alive: int | None = None,
 ):
-    """无身份 2 人局：AI = 座位 0（先手），默认握【古锭刀】+【杀】；座位 1 是唯一目标。
+    """D4 局面：AI = 座位 0（先手），默认握【古锭刀】+【杀】；座位 1 是唯一目标。
 
-    无身份 ⇒ 关系项为 0，判据只剩"这一刀打不打得死"；目标只有一个 ⇒ 候选面里没有第二个
-    目标可分心。默认 ``target_hp=2``、0 手 = D4 的「装刀才斩杀」局面。
+    默认是**无身份 2 人局**（``public_identity=False``）：关系项为 0，判据只剩"这一刀打不
+    打得死"；目标只有一个 ⇒ 候选面里没有第二个目标可分心。默认 ``target_hp=2``、0 手 =
+    D4 的「装刀才斩杀」局面。
+
+    ``public_identity=True`` 是**公开身份**版（PvE：座位 0 = 我方 AI、座位 1 = 敌方目标、
+    其余友方；至少 3 座）。``alive`` 是存活人数（缺省 3）：
+    - ``alive=2`` ⇒ 第 3 座阵亡 ⇒ 桶 ``a0p0``（2 人存活）；
+    - ``alive=3`` ⇒ 3 座全活 ⇒ 桶 ``a1p0``；
+    - ``alive=5`` ⇒ 5 座全活 ⇒ 桶 ``a2p0``。
+
+    三者都让【杀】多出 ``敌我关系 5.0``（公开友 / 敌 ⇒ 确定的 ±1；见
+    ``heuristic._identity_relation``）——这正是票 13 的缺口：D4 约束的 fixture 原先是
+    无身份 2 人局，约束向量里读不到这个 B 项。
     """
     if hand is None:
         hand = (d4_card("ancient_scimitar"), d4_card("slash"))
+    if public_identity:
+        if alive is None:
+            alive = 3
+        if not 2 <= alive <= 8:
+            raise ValueError(f"D4 公开身份局的 alive 必须在 [2, 8]：实得 {alive}")
+        seat_count = max(3, alive)
+        seats = [
+            SeatSpec(
+                hp=4,
+                hp_max=4,
+                hand=hand,
+                identity=Identity.ALLY,
+                identity_visible=True,
+            )
+        ]
+        for seat in range(1, seat_count):
+            is_target = seat == 1
+            is_alive = seat < alive
+            seats.append(
+                SeatSpec(
+                    hp=target_hp if is_target else (4 if is_alive else 0),
+                    hp_max=4,
+                    hand=tuple(target_hand) if is_target else (),
+                    equip=tuple(target_equip) if is_target else (),
+                    alive=is_alive,
+                    identity=Identity.ENEMY if is_target else Identity.ALLY,
+                    identity_visible=True,
+                )
+            )
+        return lethal_play_session(
+            pack=d4_pack(),
+            seats=seats,
+            ai_seat=0,
+            inert=2,
+            rule_config=_d4_public_rule(seat_count),
+        )
     seats = [
         SeatSpec(hp=4, hp_max=4, hand=hand),
         SeatSpec(
@@ -992,7 +1081,11 @@ def d4_query(**kwargs):
 
 
 def d4_actions(query) -> tuple[UseCard, UseCard]:
-    """D4 询问里"使用【古锭刀】"与"出【杀】"的两条真实候选（不手抄候选面）。"""
+    """D4 询问里"使用【古锭刀】"与"对**目标座位 1** 出【杀】"的两条真实候选。
+
+    公开身份局里其余友方也会进【杀】的合法目标，故【杀】按 **目标座位 1** 选（不是"第一条
+    【杀】"）：D4 要的是那一刀与它对应的关系项（公开敌人 = +5.0）。不手抄候选面。
+    """
     equipment = find_action(
         query,
         lambda action: isinstance(action, UseCard)
@@ -1001,8 +1094,9 @@ def d4_actions(query) -> tuple[UseCard, UseCard]:
     slash = find_action(
         query,
         lambda action: isinstance(action, UseCard)
-        and is_slash(behavior_for(action.card)),
+        and is_slash(behavior_for(action.card))
+        and action.targets == (1,),
     )
     if equipment is None or slash is None:
-        raise AssertionError("D4 夹具失效：候选面里没有古锭刀或【杀】")
+        raise AssertionError("D4 夹具失效：候选面里没有古锭刀或对座位 1 的【杀】")
     return equipment, slash

@@ -373,10 +373,10 @@ def test_has_bucketed_b_is_true_exactly_when_a_row_carries_the_separator(swapped
 
 
 def test_the_shipped_table_has_no_bucket_rows_yet():
-    """本票交付时仓里的表仍是 ai-v14（69 行基键）⇒ 默认路径走基键读法、行为不变。
+    """当前仓里的 B 表是 v2 基键表（没有桶化行）⇒ 默认路径走基键读法、行为不变。
 
-    09 落容量表（ai-v15）时这条会翻红：按新表把它改成 ``is True``，并重跑上面两条量化格
-    用例——判据本身不随表形态变。
+    若日后落 08b 的容量表（桶化 B 键），这条会翻红：按新表改成 ``is True`` 并重跑上面两条
+    量化格用例——判据本身不随表形态变。
     """
     assert weights.has_bucketed_b() is False
     assert [key for key in weights.SHARED_B.keys() if weights.BUCKET_SEP in key] == []

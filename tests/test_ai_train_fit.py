@@ -10,6 +10,8 @@ venv 里跑，读数写进票面 `## Answer`），也不碰 `.scratch/`。这里
    默认路径必须逐字节复现 08c 的落仓 `weights_data.py`）；
 5. 票 03 的语义约束：D4 向量来自**共用**局面构造器、半空间投影可行 / 幂等、报表字段；
    票 08b 起键面是**桶化键**，token 由共用构造器的 ``features.bucket`` 现算；
+   票 13 起 D4 按形状 / 桶各一条（无身份 + 公开身份 2 / 3 / 5 存活；v2 基键面则是
+   无身份 + 公开身份两条），公开形状带 ``敌我关系``；
 6. 票 06 的局面桶：边界 / token 闭集、v3 header+row 往返、按 `u` 展开基键、未知
    schema / 桶值 / 缺 `u` 响亮失败、v2 默认路径不变；
 7. 票 07 的候选矩阵：auto 阈值（键 / 字节预算）、dense / sparse 估算公式、report 字段、
@@ -33,7 +35,6 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from sgs.agents import features, weights  # noqa: E402
 from sgs_train import fit, semantic_constraints  # noqa: E402
-from support import d4_query  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -276,37 +277,55 @@ _D4_ITEMS = (
     "期望伤害",
     "敌我关系",
 )
+"""D4 形状表涉及的 B 项名（含零系数的 期望伤害；测试只关心覆盖）。"""
 
-
-def _d4_token() -> str:
-    """D4 的桶 token：从共用构造器 + ``features.bucket`` 现算（不手抄 ``a0p0``）。"""
-    return features.bucket(d4_query())
+_D4_TOKENS = ("a0p0", "a1p0", "a2p0")
 
 
 def _d4_sample_keys() -> tuple[str, ...]:
-    """D4 约束的样本键面：``weights.bucket_key(项名, token)``（不手拼 ``@``）。"""
-    token = _d4_token()
-    return tuple(weights.bucket_key(item, token) for item in _D4_ITEMS)
+    """D4 约束的样本键面：三个存活桶 × D4 项名（不手拼 ``@``）。"""
+    return tuple(
+        weights.bucket_key(item, token) for item in _D4_ITEMS for token in _D4_TOKENS
+    )
 
 
-def test_d4_constraint_uses_the_shared_constructor_and_the_hand_rule():
-    """桶化后的约束向量 = 同一 D4 构造器的 B 特征差：装刀 4.1（含手写 +0.1）− 杀 4.0。"""
-    token = _d4_token()
+def test_d4_constraints_cover_every_identity_shape_and_the_public_relation_term():
+    """票 13：无身份 2 人 + 公开身份 2 / 3 / 5 存活（桶 a0 / a1 / a2）各有约束。"""
     keys = _d4_sample_keys()
-    constraint = semantic_constraints.d4_constraint(keys)
-    assert constraint.name == "d4_equip_before_lethal_slash"
-    assert constraint.keys == keys
-    assert constraint.margin == pytest.approx(semantic_constraints.D4_MARGIN)
-    assert f"token={token}" in constraint.source
-    lookup = dict(zip(constraint.keys, constraint.coefficients, strict=True))
-    assert lookup[weights.bucket_key("装备先手", token)] == pytest.approx(4.1)
-    assert lookup[weights.bucket_key("伤害牌底价", token)] == pytest.approx(-3.0)
-    assert lookup[weights.bucket_key("目标数", token)] == pytest.approx(-1.0)
-    assert lookup[weights.bucket_key("期望伤害", token)] == 0.0
-    assert lookup[weights.bucket_key("敌我关系", token)] == 0.0
-    # 锚点（w = 1）的 gap 就是手写 +0.1；约束在锚点可行。
-    assert constraint.gap([1.0] * len(keys)) == pytest.approx(0.1)
-    assert constraint.satisfied([1.0] * len(keys))
+    constraints = semantic_constraints.build("d4", keys)
+    assert [constraint.name for constraint in constraints] == [
+        "d4_equip_before_lethal_slash@a0p0",
+        "d4_equip_before_lethal_slash_public@a0p0",
+        "d4_equip_before_lethal_slash_public@a1p0",
+        "d4_equip_before_lethal_slash_public@a2p0",
+    ]
+    for constraint in constraints:
+        assert constraint.keys == keys
+        assert constraint.margin == pytest.approx(semantic_constraints.D4_MARGIN)
+        assert "token=" in constraint.source
+        # 锚点（w = 1）的 gap 都是手写 +0.1：无身份 4.1−3−1，公开 9.1−3−1−5。
+        assert constraint.gap([1.0] * len(keys)) == pytest.approx(0.1)
+        assert constraint.satisfied([1.0] * len(keys))
+
+    lookup = dict(
+        zip(constraints[0].keys, constraints[0].coefficients, strict=True)
+    )
+    assert lookup[weights.bucket_key("装备先手", "a0p0")] == pytest.approx(4.1)
+    assert lookup[weights.bucket_key("伤害牌底价", "a0p0")] == pytest.approx(-3.0)
+    assert lookup[weights.bucket_key("目标数", "a0p0")] == pytest.approx(-1.0)
+    assert lookup[weights.bucket_key("期望伤害", "a0p0")] == 0.0
+    assert lookup[weights.bucket_key("敌我关系", "a0p0")] == 0.0
+
+    for token, constraint in zip(("a0p0", "a1p0", "a2p0"), constraints[1:], strict=True):
+        lookup = dict(zip(constraint.keys, constraint.coefficients, strict=True))
+        assert lookup[weights.bucket_key("装备先手", token)] == pytest.approx(9.1)
+        assert lookup[weights.bucket_key("伤害牌底价", token)] == pytest.approx(-3.0)
+        assert lookup[weights.bucket_key("目标数", token)] == pytest.approx(-1.0)
+        assert lookup[weights.bucket_key("期望伤害", token)] == 0.0
+        # 公开身份：目标是我方阵营的敌人 ⇒ _relation_term 记 +5.0；约束系数是 equip − slash。
+        assert lookup[weights.bucket_key("敌我关系", token)] == pytest.approx(-5.0)
+        other = "a1p0" if token == "a0p0" else "a0p0"
+        assert lookup[weights.bucket_key("装备先手", other)] == 0.0
 
 
 def test_d4_constraint_takes_the_bucket_token_from_features(monkeypatch):
@@ -314,55 +333,92 @@ def test_d4_constraint_takes_the_bucket_token_from_features(monkeypatch):
     token = "a2p1"
     monkeypatch.setattr(features, "bucket", lambda _query: token)
     keys = tuple(weights.bucket_key(item, token) for item in _D4_ITEMS)
-    constraint = semantic_constraints.d4_constraint(keys)
-    assert constraint.keys == keys
-    assert f"token={token}" in constraint.source
-    lookup = dict(zip(constraint.keys, constraint.coefficients, strict=True))
+    constraints = semantic_constraints.build("d4", keys)
+    assert constraints
+    assert all(constraint.keys == keys for constraint in constraints)
+    assert all(f"token={token}" in constraint.source for constraint in constraints)
+    lookup = dict(zip(constraints[0].keys, constraints[0].coefficients, strict=True))
     assert lookup[weights.bucket_key("装备先手", token)] == pytest.approx(4.1)
-    # 若实现里写死某个 D4 token，这三条桶键一个都对不上，上面会在 SystemExit 处先红。
 
 
 def test_d4_constraint_rejects_a_sample_key_space_without_the_d4_keys():
     """样本表缺 D4 的桶键 ⇒ 约束无法展开，响亮失败（不静默丢项）。"""
     keys = _d4_sample_keys()
     with pytest.raises(SystemExit):
-        semantic_constraints.d4_constraint(keys[:2])
+        semantic_constraints.build("d4", keys[:2])
 
 
-def test_d4_constraint_rejects_an_unbucketed_sample_key_space():
-    """v2 的基键样本键面（没有 ``@token``）⇒ 响亮失败，不静默退回无桶读法。"""
+def test_d4_constraints_cover_the_unbucketed_sample_key_space():
+    """v2 基键面（没有 ``@token``）：无身份与公开身份各一条，公开那条带 ``敌我关系 −5``。"""
+    base_keys = tuple(weights.b_key(item) for item in _D4_ITEMS)
+    constraints = semantic_constraints.build("d4", base_keys)
+    assert [constraint.name for constraint in constraints] == [
+        "d4_equip_before_lethal_slash",
+        "d4_equip_before_lethal_slash_public",
+    ]
+    for constraint in constraints:
+        assert constraint.keys == base_keys
+        assert all("@" not in key for key in constraint.keys)
+        assert constraint.gap([1.0] * len(base_keys)) == pytest.approx(0.1)
+
+    no_identity, public = constraints
+    lookup = dict(zip(no_identity.keys, no_identity.coefficients, strict=True))
+    assert lookup[weights.b_key("装备先手")] == pytest.approx(4.1)
+    assert lookup[weights.b_key("伤害牌底价")] == pytest.approx(-3.0)
+    assert lookup[weights.b_key("目标数")] == pytest.approx(-1.0)
+    assert lookup[weights.b_key("敌我关系")] == 0.0
+    lookup = dict(zip(public.keys, public.coefficients, strict=True))
+    assert lookup[weights.b_key("装备先手")] == pytest.approx(9.1)
+    assert lookup[weights.b_key("伤害牌底价")] == pytest.approx(-3.0)
+    assert lookup[weights.b_key("目标数")] == pytest.approx(-1.0)
+    assert lookup[weights.b_key("敌我关系")] == pytest.approx(-5.0)
+    assert lookup[weights.b_key("期望伤害")] == 0.0
+
+
+def test_d4_constraint_rejects_a_base_key_space_without_the_d4_keys():
+    """v2 基键样本表缺 D4 键 ⇒ 同样响亮失败（显式按键面选形状，不静默换键面）。"""
     base_keys = tuple(weights.b_key(item) for item in _D4_ITEMS)
     with pytest.raises(SystemExit):
-        semantic_constraints.d4_constraint(base_keys)
+        semantic_constraints.build("d4", base_keys[:2])
 
 
-def test_the_bucketed_d4_constraint_projects_and_reports_the_integer_gap():
-    """桶化约束的投影 / report 读法不变：投影后满足，整数量化 gap 仍 > 0。"""
-    token = _d4_token()
+def test_the_shipped_weights_satisfy_the_d4_integer_gaps():
+    """票 13 的落仓验收：仓里 B 表在无身份 / 公开身份两条 D4 上的整数量化 gap ≥ 0.0499。"""
+    keys = tuple(weights.b_key(item) for item in _D4_ITEMS)
+    constraints = semantic_constraints.build("d4", keys)
+    values = [weights.weight(key) for key in keys]
+    for constraint in constraints:
+        gap = constraint.gap(values)
+        assert gap >= 0.0499, (constraint.name, gap)
+
+
+def test_the_bucketed_d4_constraints_project_and_report_the_integer_gap():
+    """D4 多条约束的投影 / report：投影后每条满足，整数量化 gap 仍 > 0。"""
     keys = _d4_sample_keys()
-    constraint = semantic_constraints.d4_constraint(keys)
+    constraints = semantic_constraints.build("d4", keys)
     values = [1.0] * len(keys)
-    values[keys.index(weights.bucket_key("伤害牌底价", token))] = 1.02
-    assert constraint.gap(values) == pytest.approx(0.04)  # 4.1 − 3.06 − 1.0 < margin
-    assert not constraint.satisfied(values)
+    for token in _D4_TOKENS:
+        values[keys.index(weights.bucket_key("伤害牌底价", token))] = 1.02
+    assert not any(constraint.satisfied(values) for constraint in constraints)
 
     lower = [0.95] * len(keys)
     upper = [1.05] * len(keys)
     projected = semantic_constraints.project_to_feasible(
-        values, (constraint,), lower, upper
+        values, constraints, lower, upper
     )
-    assert constraint.satisfied(projected)
+    assert all(constraint.satisfied(projected) for constraint in constraints)
     assert all(
         low - 1e-12 <= value <= high + 1e-12
         for value, low, high in zip(projected, lower, upper, strict=True)
     )
     integer = [round(value * weights.WEIGHT_SCALE) / weights.WEIGHT_SCALE for value in projected]
-    block = semantic_constraints.report_block(constraint, projected, integer)
-    assert block["margin"] == pytest.approx(semantic_constraints.D4_MARGIN)
-    assert block["gap"] == pytest.approx(semantic_constraints.D4_MARGIN)
-    assert block["satisfied"] is True
-    assert block["integer_gap"] > 0.0
-    assert block["integer_satisfied"] is True
+    for constraint in constraints:
+        block = semantic_constraints.report_block(constraint, projected, integer)
+        assert block["margin"] == pytest.approx(semantic_constraints.D4_MARGIN)
+        assert block["gap"] >= semantic_constraints.D4_MARGIN - 1e-12
+        assert block["satisfied"] is True
+        assert block["integer_gap"] > 0.0
+        assert block["integer_satisfied"] is True
 
 
 def test_half_space_projection_is_bounded_feasible_and_idempotent():

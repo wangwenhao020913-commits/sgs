@@ -1156,40 +1156,48 @@ def fit_pairwise(
             raise SystemExit(f"Newton 方向不是下降方向（λ_B={lambda_b}）：{slope}")
         if constraints and trust_region > 0.0:
             # 语义约束活跃时，在"约束面 + 盒子活跃集"上解**等式约束 Newton**：
-            #   [H_ff  a_f] [d_f]   [-g_f]
-            #   [a_fᵀ   0 ] [λ ] = [ 0  ]
-            # 方向切于约束面；投影线搜索负责盒子与数值重整。只走无约束 Newton + 投影
-            # 时实测 60 步 KKT 停在 0.1（约束面与盒子面把方向削得只剩极小步），
-            # 故活跃面上必须解等式系统。
+            #   [H_ff  Aᵀ] [d_f]   [-g_f]
+            #   [A     0 ] [λ ] = [ 0  ]
+            # A 的每一行 = 一条活跃约束在自由键上的系数。票 13 起 D4 按形状 / 桶有多条
+            # （同一桶的无身份与公开身份两条可能同时活跃），故把**所有活跃行**一起进 KKT，
+            # 而不是只看 constraints[0]。方向切于所有活跃约束面；投影线搜索负责盒子与
+            # 数值重整。只走无约束 Newton + 投影时实测 60 步 KKT 停在 0.1，故活跃面上
+            # 必须解等式系统。
             upper = anchor + trust_region
             lower = anchor - trust_region
             blocked = ((w >= upper - 1e-12) & (gradient < 0.0)) | (
                 (w <= lower + 1e-12) & (gradient > 0.0)
             )
             free = ~blocked
-            constraint = constraints[0]
-            gap = constraint.gap(w.tolist())
-            if gap <= constraint.margin + 1e-7 and bool(free.any()):
-                coefficients = np.asarray(constraint.coefficients, dtype=np.float64)
-                a_free = coefficients[free]
-                if float(np.max(np.abs(a_free))) > 0.0:
-                    count = int(free.sum())
-                    kkt = np.zeros((count + 1, count + 1), dtype=np.float64)
-                    kkt[:count, :count] = hessian[np.ix_(free, free)]
-                    kkt[:count, count] = a_free
-                    kkt[count, :count] = a_free
-                    rhs = np.zeros(count + 1, dtype=np.float64)
-                    rhs[:count] = -gradient[free]
-                    try:
-                        solution = np.linalg.solve(kkt, rhs)
-                    except np.linalg.LinAlgError:
-                        solution = None
-                    if solution is not None:
-                        reduced = np.zeros_like(w)
-                        reduced[free] = solution[:count]
-                        direction = reduced
-                    else:
-                        direction = project(w - gradient) - w
+            active_rows = [
+                row
+                for row in (
+                    np.asarray(constraint.coefficients, dtype=np.float64)[free]
+                    for constraint in constraints
+                    if constraint.gap(w.tolist()) <= constraint.margin + 1e-7
+                )
+                if row.size and float(np.max(np.abs(row))) > 0.0
+            ]
+            if active_rows and bool(free.any()):
+                count = int(free.sum())
+                active_count = len(active_rows)
+                kkt = np.zeros(
+                    (count + active_count, count + active_count), dtype=np.float64
+                )
+                kkt[:count, :count] = hessian[np.ix_(free, free)]
+                for index, row in enumerate(active_rows):
+                    kkt[:count, count + index] = row
+                    kkt[count + index, :count] = row
+                rhs = np.zeros(count + active_count, dtype=np.float64)
+                rhs[:count] = -gradient[free]
+                try:
+                    solution = np.linalg.solve(kkt, rhs)
+                except np.linalg.LinAlgError:
+                    solution = None
+                if solution is not None:
+                    reduced = np.zeros_like(w)
+                    reduced[free] = solution[:count]
+                    direction = reduced
                 else:
                     direction = project(w - gradient) - w
             # 约束不在边界：保留无约束 Newton；投影线搜索会把越界的第一步拉回边界。
@@ -1643,7 +1651,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.samples, bucket_set=parse_bucket_set(args.bucket_set)
     )
     constraints = tuple(
-        semantic_constraints.build(name, samples.keys) for name in args.constraint
+        constraint
+        for name in args.constraint
+        for constraint in semantic_constraints.build(name, samples.keys)
     )
     report = fit_pairwise(
         samples,

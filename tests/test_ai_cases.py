@@ -2711,16 +2711,25 @@ def test_the_equipment_setup_fixtures_reach_real_play_phase_windows():
             assert action in query.legal_actions, "AI 应答必须落在真实候选面上"
 
 
-def _assert_equips_then_strikes(*, session, equipment: int, why: str) -> None:
+def _assert_equips_then_strikes(
+    *, session, equipment: int, why: str, target: int | None = None
+) -> None:
     """两步链的共用断言：先使用 ``equipment``，**再**把【杀】落到同一个目标（真提交两次）。
 
     只断**顺序与落点**（§4：不比集合、不先归一化）；"分是多少"归各自的 docstring，
     这里只回答"这一手先装、下一手补刀同一座位"。``why`` 是首步失败的**判据说明**，
     两次失败各有各的因果，不让共用模板把它们说成一句话。
+
+    ``target`` 缺省 = 唯一合法目标（无身份 / 无身份 2 人局）；公开身份局里友方也在
+    【杀】的候选面上，调用方显式点名座位 1（那个 2 体力 0 手的公开敌人）。
     """
     for seed in TIE_SEEDS:
         engine, query = session()
-        (target,) = _slash_targets(query)
+        targets = _slash_targets(query)
+        if target is None:
+            (target,) = targets
+        else:
+            assert target in targets, f"夹具失效：【杀】打不到指定的目标座位 {target}"
         player = HeuristicPlayer(ai_stream(seed, query.actor))
 
         first = player.respond(query)
@@ -2822,6 +2831,49 @@ def test_d4_does_not_swap_to_a_shorter_weapon_for_a_target_it_would_lose():
         assert isinstance(action, UseCard) and is_slash(behavior_for(action.card)), (
             f"应当先出够得着的【杀】，实得 {action!r}"
         )
+
+
+def test_d4_public_identity_three_alive_equips_the_scimitar_before_the_lethal_slash():
+    """票 13（点 1 的形状）：公开身份 / 3 人存活（桶 ``a1p0``）——先装【古锭刀】再补刀。
+
+    ``ai-qeval`` 考试点 ``15870054787486221840:613:1`` 就是这个形状：目标 2 体力 0 手，
+    【杀】多出 ``敌我关系 5.0``；B 权重把 5.0 放大后压过了手写 +0.1 的 margin。判据仍然是
+    那一条：先装，才能斩掉。
+    """
+    _assert_equips_then_strikes(
+        session=lambda: d4_session(public_identity=True, alive=3),
+        equipment=SCIMITAR_160,
+        why="公开身份 / 3 人存活：装上【古锭刀】这一刀才斩杀",
+        target=1,
+    )
+
+
+def test_d4_public_identity_two_alive_equips_the_scimitar_before_the_lethal_slash():
+    """票 13（点 2 的形状）：公开身份 / 2 人存活（桶 ``a0p0``）——先装【古锭刀】再补刀。
+
+    ``ai-qeval`` 考试点 ``16671711209839824509:1051:0`` 就是这个形状（第三座已阵亡）；
+    它与无身份 2 人局共用 ``a0p0`` 桶，但【杀】多出的 ``敌我关系 5.0`` 不在旧约束向量里。
+    """
+    _assert_equips_then_strikes(
+        session=lambda: d4_session(public_identity=True, alive=2),
+        equipment=SCIMITAR_160,
+        why="公开身份 / 2 人存活：装上【古锭刀】这一刀才斩杀",
+        target=1,
+    )
+
+
+def test_d4_public_identity_five_alive_equips_the_scimitar_before_the_lethal_slash():
+    """同形状回归（桶 ``a2p0``）：公开身份 / 5 人存活同样先装【古锭刀】。
+
+    桶 ``a2``（存活 ≥5）是第三个公开身份桶；约束表里 D4 按三个存活桶各一条，这条钉住
+    最高存活桶不会在重拟合后翻回"先杀后装"。
+    """
+    _assert_equips_then_strikes(
+        session=lambda: d4_session(public_identity=True, alive=5),
+        equipment=SCIMITAR_160,
+        why="公开身份 / 5 人存活：装上【古锭刀】这一刀才斩杀",
+        target=1,
+    )
 
 
 # ---------------------------------------------------------------------------
