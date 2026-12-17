@@ -2,8 +2,9 @@
 
 两段式（采集贵、拟合便宜）：
 
-1. ``collect`` —— 跑一个**已登记的 Q 尺子命名批**（``qeval-train-1`` / ``qeval-dev-1``），
-   每局走产品发牌（:mod:`sgs_doudizhu` 一份，经 :mod:`ai_eval.doudizhu`），全 AI 自弈。
+1. ``collect`` —— 跑一个**已登记的命名批**（``qeval-train-1`` / ``qeval-dev-1``；
+   ai-value 票 02 起也开 ``vval-1`` 全参照验证批），每局走产品发牌
+   （:mod:`sgs_doudizhu` 一份，经 :mod:`ai_eval.doudizhu`），全 AI 自弈。
    ``qeval-train-1`` 按种子确定性混约 20% 随机席位（``RandomPlayer``；专用子流
    ``qeval_policy``，不消耗发牌 / ``ai:<seat>`` 子流），``qeval-dev-1`` 全参照策略。
    每一条询问只记录**实际被选中**的动作的可见面特征（:func:`ai_eval.qreadout.q_features`，
@@ -60,7 +61,15 @@ from sgs.engine import RandomSource
 from sgs.skills import CATALOG
 from sgs.state import QueryKind
 
-from ai_eval import derive_qeval_batch, q_anchor, q_features
+from ai_eval import (
+    QEVAL_BATCHES,
+    VEVAL_BATCHES,
+    NamedBatch,
+    derive_qeval_batch,
+    derive_veval_batch,
+    q_anchor,
+    q_features,
+)
 from ai_eval.doudizhu import DECK_PROFILE, PLAYERS, doudizhu_spec
 from ai_eval.qreadout import Q_TEMPERATURE
 from ai_eval.versions import git_commit, repository_root
@@ -82,6 +91,7 @@ __all__ = [
     "SEALED_BATCHES",
     "TRAIN_BATCH",
     "VERSION",
+    "VVAL_BATCHES",
     "Dataset",
     "Design",
     "FitResult",
@@ -131,6 +141,9 @@ GOLD_BATCH = "qeval-gold-1"
 
 FIT_BATCHES: tuple[str, ...] = (TRAIN_BATCH, DEV_BATCH)
 """本工具（训练 / 校准）允许读的批；sealed / gold 一律 fail-closed。"""
+
+VVAL_BATCHES: tuple[str, ...] = tuple(VEVAL_BATCHES)
+"""V 读数独立验证批（ai-value 票 02 / spec §2.4）：只做全参照采集，不进 Q 训练 / 校准。"""
 
 RANDOM_SEAT_RATE = 0.2
 """``qeval-train-1`` 的随机席位比例（约 20%；spec §2.3）。"""
@@ -372,6 +385,16 @@ def _write_line(handle: Any, payload: Mapping[str, Any]) -> None:
     handle.write("\n")
 
 
+def _named_batch(batch: str) -> NamedBatch:
+    """按名字取已登记的命名批（Q 尺子五批 / V 验证批）；未知名字 fail-closed。"""
+    if batch in VEVAL_BATCHES:
+        return derive_veval_batch(batch)
+    if batch in QEVAL_BATCHES:
+        return derive_qeval_batch(batch)
+    known = "、".join((*QEVAL_BATCHES, *VEVAL_BATCHES))
+    raise QEvalError(f"未知的命名批：{batch!r}（已登记：{known}）")
+
+
 def collect_batch(
     batch: str,
     *,
@@ -382,18 +405,26 @@ def collect_batch(
     progress: bool = False,
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """跑一个 Q 尺子命名批并写 ``jsonl.gz``；返回摘要（局数 / 询问数 / 失败种子）。
+    """跑一个已登记的命名批并写 ``jsonl.gz``；返回摘要（局数 / 询问数 / 失败种子）。
 
     ``limit`` 只给小步验证用（取批内前 N 个种子，header 标记 ``partial = true``）；
     正式采集不传（整批）。``random_seats`` 缺省 = ``batch == qeval-train-1``（train 混
-    20% 随机席位、dev 全参照）。**sealed / gold 不经过这个训练采集入口**（写进 fit 的
-    泄漏检查；这里也拒绝，避免误把考卷当训练数据）。
+    20% 随机席位、dev 全参照）。V 验证批（:data:`VVAL_BATCHES`，ai-value 票 02）走同一个
+    采集入口、**只许全参照**（``random_seats=False``；显式开随机席位 fail-closed）。
+    **sealed / gold 不经过这个训练采集入口**（写进 fit 的泄漏检查；这里也拒绝，避免误把
+    考卷当训练数据）。
     """
     if batch in (*SEALED_BATCHES, GOLD_BATCH):
         raise QEvalError(
             f"{batch} 是 sealed / 金标批，不经过训练采集入口（票 04 只采 train / dev）"
         )
-    named = derive_qeval_batch(batch)
+    if random_seats is None:
+        random_seats = batch == TRAIN_BATCH
+    if batch in VEVAL_BATCHES and random_seats:
+        raise QEvalError(
+            f"{batch} 是全参照 V 验证批（random_seats=False），不接受混随机席位"
+        )
+    named = _named_batch(batch)
     if limit is not None:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= named.deals:
             raise QEvalError(f"--limit 必须在 1..{named.deals} 内，得到 {limit!r}")
@@ -402,8 +433,6 @@ def collect_batch(
         seeds = named.seeds
     if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 8:
         raise QEvalError(f"workers 必须在 1..8 内，得到 {workers!r}")
-    if random_seats is None:
-        random_seats = batch == TRAIN_BATCH
     reference = reference_facts(repo_root)
     header: dict[str, Any] = {
         "schema": DATASET_SCHEMA,
@@ -574,14 +603,19 @@ def _parse_features(raw: Any, what: str) -> dict[str, float]:
     return features
 
 
-def load_samples(path: Path) -> Dataset:
+def load_samples(path: Path, *, allowed_batches: Iterable[str] | None = None) -> Dataset:
     """读一个 ``sgs.qeval.samples.v1`` 文件并做形状 / 批次 / 摘要校验（fail-closed）。
 
-    只接受 :data:`FIT_BATCHES`（train / dev）；sealed / gold 或未登记批一律拒绝。
+    缺省只接受 :data:`FIT_BATCHES`（train / dev）；sealed / gold 或未登记批一律拒绝。
+    ``allowed_batches`` 给别的只读读数口显式放开（如 V 校准报告只放 ``("vval-1",)``）；
+    **Q fit 对 sealed / gold 的拒绝不放松**——默认仍是 fit 白名单。
     校验：schema、批名 / 副数 / sha、种子的批内归属与摘要、行形状、末行 ``end``、
     游戏行与询问行的一致性（含 role / side / y 与产品建局一致）。
     """
     path = Path(path)
+    allowed = tuple(FIT_BATCHES if allowed_batches is None else allowed_batches)
+    if not allowed:
+        raise QEvalError("allowed_batches 不能为空")
     with gzip.open(path, "rt", encoding="utf-8") as handle:
         first = handle.readline()
         if not first:
@@ -592,12 +626,12 @@ def load_samples(path: Path) -> Dataset:
                 f"{path} 的 schema 是 {header.get('schema')!r}，要 {DATASET_SCHEMA!r}"
             )
         batch = header.get("batch")
-        if batch not in FIT_BATCHES:
+        if batch not in allowed:
             raise QEvalError(
-                f"{path} 的批 {batch!r} 不是训练 / 校准批（只允许 {FIT_BATCHES}；"
+                f"{path} 的批 {batch!r} 不在允许的批里（允许：{allowed}；"
                 "sealed / gold 不进训练）"
             )
-        named = derive_qeval_batch(batch)
+        named = _named_batch(batch)
         if header.get("batch_deals") != named.deals or header.get("batch_sha256") != named.sha256:
             raise QEvalError(f"{path} 的批登记与 {batch} 不一致（副数 / sha）")
         deals = _require_int(header.get("deals"), f"{path} header.deals")
@@ -1993,8 +2027,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sgs_train.qeval", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    collect = sub.add_parser("collect", help="跑一个 Q 尺子命名批并写 jsonl.gz（仓内 .venv）。")
-    collect.add_argument("--batch", required=True, help="qeval-train-1 / qeval-dev-1（已登记批）")
+    collect = sub.add_parser("collect", help="跑一个已登记的命名批并写 jsonl.gz（仓内 .venv）。")
+    collect.add_argument(
+        "--batch", required=True, help="qeval-train-1 / qeval-dev-1 / vval-1（已登记批）"
+    )
     collect.add_argument("--out", type=Path, required=True)
     collect.add_argument(
         "--limit", type=int, default=None, help="只采批内前 N 个种子（小步验证；header 标 partial）"

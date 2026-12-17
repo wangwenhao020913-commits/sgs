@@ -45,6 +45,7 @@ from .qcanary import CANARY_BATCH, run_qcanary
 from .qexam import run_qexam
 from .qsealed import SEALED_BATCH, run_qguardrail_pilot, run_qsealed
 from .qreport import DEFAULT_HTML, DEFAULT_REPORT, run_qreport
+from .vreport import VVAL_BATCH, run_vreadout
 from .watch import watch_run
 from .replay import PUBLIC_WINDOW, render_replay, run_replay
 from .run import run_promote, run_quick, run_seal
@@ -353,6 +354,34 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="牌桌只读观战入口的基 URL（缺省 http://127.0.0.1:8100/；起服务换端口时改这里）。",
     )
+
+    vreadout = commands.add_parser(
+        "vreadout",
+        help="V 局势打分校准报告：vval-1 的 log loss / Brier / ECE（只读；不跑对局）。",
+    )
+    vreadout.add_argument(
+        "--batch",
+        default=VVAL_BATCH,
+        help=f"V 验证批（只开 {VVAL_BATCH}；其余批 fail-closed）。",
+    )
+    vreadout.add_argument(
+        "--samples",
+        type=Path,
+        default=Path("runs/ai-value/vval-1.samples.jsonl.gz"),
+        help="vval-1 样本 .jsonl.gz 路径（sgs.qeval.samples.v1）。",
+    )
+    vreadout.add_argument(
+        "--report",
+        type=Path,
+        default=Path("runs/ai-value/v-eval-v1.report.json"),
+        help="校准报告 JSON 输出路径。",
+    )
+    vreadout.add_argument(
+        "--summary",
+        type=Path,
+        default=Path("runs/ai-value/v-eval-v1.md"),
+        help="校准报告人读稿 markdown 输出路径。",
+    )
     qwatch = commands.add_parser(
         "qwatch",
         help="考卷观战（票 08）：按 (seed, seq, seat, version) 导出一份检查点 run。",
@@ -579,6 +608,30 @@ def _qreport_summary(
     return lines
 
 
+def _vreadout_summary(
+    result: dict[str, Any], *, report_path: Path, summary_path: Path
+) -> list[str]:
+    batch = result["batch"]
+    overall = result["calibration"]["v0a_s"]["overall"]
+
+    def number(value: Any) -> str:
+        return "—" if value is None else f"{float(value):.4f}"
+
+    return [
+        f"vreadout version={result['version']} batch={batch['name']} "
+        f"deals={batch['deals_collected']}/{batch['deals']} "
+        f"samples={result['counts']['samples']} errors={result['counts']['errors']} "
+        f"partial={batch['partial']} complete={result['complete']}",
+        f"v0a_s overall log_loss={number(overall['log_loss'])} "
+        f"brier={number(overall['brier'])} ece={number(overall['ece'])} "
+        f"base_log_loss={number(overall['base_log_loss'])} "
+        f"base_brier={number(overall['base_brier'])} "
+        f"base_ece={number(overall['base_ece'])}",
+        f"report={report_path}",
+        f"summary={summary_path}",
+    ]
+
+
 def _parse_seeds(text: str) -> list[int]:
     """``a:b``（闭开区间）或逗号列表；开发 / 单测缩小批用。"""
     text = text.strip()
@@ -730,6 +783,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stdout.write(
                     json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
                 )
+            return 0
+        elif args.command == "vreadout":
+            # V 校准报告（ai-value 票 02）：只读 vval-1 样本；不跑对局 / 不重新采集。
+            result = run_vreadout(
+                batch=args.batch,
+                samples=args.samples,
+                report_path=args.report,
+                summary_path=args.summary,
+            )
+            for line in _vreadout_summary(
+                result, report_path=args.report, summary_path=args.summary
+            ):
+                print(line, file=sys.stderr)
             return 0
         elif args.command == "qwatch":
             # 检查点 run（票 08）：版本答案注入 + 其余参照打到终局 → 普通 .jsonl + .meta.json。

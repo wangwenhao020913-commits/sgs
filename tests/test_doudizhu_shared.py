@@ -62,7 +62,9 @@ from ai_eval import (  # noqa: E402
     AiEvalSpecError,
     QEVAL_BATCHES,
     REGISTERED_SEED_BANDS,
+    VEVAL_BATCHES,
     derive_qeval_batch,
+    derive_veval_batch,
     is_registered_band_seed,
 )
 from sgs_web.serve import GameRegistry  # noqa: E402
@@ -86,6 +88,14 @@ QEVAL_SHA256 = {
     "qeval-sealed-2": "26570714dd9072eb67a6cfc1c03eac56da3c12c340845c8ffaf3546d4c166273",
 }
 """各批的种子批 sha256 金值（排序后逐行 ``"<seed>\\n"`` 的 SHA-256；改派生即红）。"""
+
+VVAL_SIZES = {"vval-1": 256}
+"""V 读数独立验证批（ai-value 票 02 / spec §2.4；256 副、全参照；副数写死）。"""
+
+VVAL_SHA256 = {
+    "vval-1": "f8f6a6d0a9a89e02e8c379a1bb01388e5924236104a82983e447b4b26ff22d6a",
+}
+"""V 验证批的种子批 sha256 金值（与 Q 批同一摘要口径；改派生即红）。"""
 
 
 def _true_name_groups() -> dict[str, list[str]]:
@@ -372,6 +382,61 @@ def test_unknown_qeval_batch_names_fail_closed() -> None:
         derive_qeval_batch("qeval-train-2")
     with pytest.raises(AiEvalSpecError, match="Q 尺子命名批"):
         derive_qeval_batch("")
+
+
+def test_vval_batch_is_fixed_reproducible_and_pinned() -> None:
+    """V 验证批：名字派生、副数写死 256、可复现、与 Q 批同一口径（下界 / 间距 / sha）。"""
+    assert VEVAL_BATCHES == VVAL_SIZES
+    assert "vval-1" not in QEVAL_BATCHES, "V 验证批不混进 Q 尺子五批"
+    for name, deals in VVAL_SIZES.items():
+        first = derive_veval_batch(name)
+        second = derive_veval_batch(name)
+        assert first == second, f"{name} 同名字两次派生不一致"
+        assert (first.name, first.deals) == (name, deals)
+        assert len(first.seeds) == deals
+        assert first.seeds == tuple(sorted(first.seeds))
+        assert len(set(first.seeds)) == deals
+        assert all(0 <= seed < 1 << 64 for seed in first.seeds)
+        assert min(first.seeds) >= 97, "下界 97 与命名批同一口径"
+        gaps = [b - a for a, b in zip(first.seeds, first.seeds[1:])]
+        assert min(gaps) >= 97, "批内间距 ≥ 97 与命名批同一口径"
+        digest = hashlib.sha256(
+            "".join(f"{seed}\n" for seed in first.seeds).encode("utf-8")
+        ).hexdigest()
+        assert first.sha256 == digest == VVAL_SHA256[name]
+        assert first.to_dict() == {
+            "kind": "named",
+            "name": name,
+            "deals": deals,
+            "sha256": VVAL_SHA256[name],
+        }
+
+
+def test_vval_batch_misses_every_registered_seed_band_and_each_q_batch() -> None:
+    """`vval-1` 与全部已登记种子带、Q 五批两两不交（ai-value 票 02 验收）。"""
+    bands = dict(REGISTERED_SEED_BANDS)
+    assert len(bands) >= 10, "已登记种子带镜像不应缩水"
+    v_seeds = {name: set(derive_veval_batch(name).seeds) for name in VVAL_SIZES}
+    for name, seeds in v_seeds.items():
+        for label, band in bands.items():
+            assert seeds.isdisjoint(band), f"{name} 与 {label} 重叠"
+        for q_name in QEVAL_SIZES:
+            assert seeds.isdisjoint(
+                set(derive_qeval_batch(q_name).seeds)
+            ), f"{name} 与 {q_name} 重叠"
+    assert is_registered_band_seed(next(iter(v_seeds["vval-1"]))) is False
+
+
+def test_unknown_vval_batch_names_fail_closed() -> None:
+    """V 验证批名字必须在 `VEVAL_BATCHES` 登记；两个注册表互不串名。"""
+    with pytest.raises(AiEvalSpecError, match="未知的 V 验证批"):
+        derive_veval_batch("vval-2")
+    with pytest.raises(AiEvalSpecError, match="未知的 V 验证批"):
+        derive_veval_batch("")
+    with pytest.raises(AiEvalSpecError, match="Q 尺子命名批"):
+        derive_qeval_batch("vval-1")  # vval-1 不属于 Q 尺子命名批
+    with pytest.raises(AiEvalSpecError, match="未知的 V 验证批"):
+        derive_veval_batch("qeval-dev-1")
 
 
 def test_the_qeval_ledger_and_seed_band_registry_record_every_batch() -> None:

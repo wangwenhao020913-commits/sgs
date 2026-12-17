@@ -1,6 +1,6 @@
-"""局势打分 V 读数（ai-value 票 01 / spec §1 ①② / §2.1–2.2 / §4）。
+"""局势打分 V 读数（ai-value 票 01 + 票 02 / spec §1 ①②③④ / §2.1–2.4 / §4）。
 
-票面判据：
+票 01（V 读数核心）：
 
 1. **公式 / 版本**：``V(s) = sigmoid((b + Σ_{s|} w_f·f(s)) / T)``，``w_f`` 逐个键读
    ``q-eval-v1`` 的 ``s|`` 行（``Q_EVAL_V1.weight`` 语义，**不复制权重表**），
@@ -13,13 +13,26 @@
 4. **源码纪律**：``vreadout`` 不 import ``sgs.engine`` / 不引用 ``GameState``；
    ``heuristic.py`` 不 import ``vreadout``；``s|`` 与 ``qreadout.q_state_features`` 同源。
 
-本文件登记在 ``tests/run_all.sh`` 的 ``web`` 票档；不跑采集 / 拟合（票 02），只跑 1 局小样本。
+票 02（``vval-1`` 批 + 校准报告）：
+
+5. **批登记**：``vval-1`` 256 副、名字派生、与 Q 五批 + 全部已登记带互斥（断言在
+   ``tests/test_doudizhu_shared.py``）；本文件只验 ``collect_batch`` / ``load_samples``
+   的 V 验证批入口与「全参照 + 默认 fit 白名单不放松」（1 副小步，不跑 256 副）。
+6. **校准报告**：``run_vreadout`` / ``build_vreport`` / ``render_vreport_md`` 的字段
+   （批次 / 种子 sha / 样本 sha / 两套参照 sha / V 版本 + 权重来源 sha / 样本量 / 全体 +
+   地主 + 农民 log loss / Brier / ECE + 恒先验 + V0b 参考读数）、同输入逐字节一致、
+   缺文件 / 批名不符 / 批名白名单 fail-closed、不跑对局 / 不重新采集。
+7. **小夹具**：报告测试只用 2 局合成的 ``sgs.qeval.samples.v1``（partial），不跑真实局。
+
+本文件登记在 ``tests/run_all.sh`` 的 ``web`` 票档；重活（256 副采集 / 完整报告）不进票档。
 """
 
 from __future__ import annotations
 
 import ast
+import gzip
 import hashlib
+import json
 import math
 import os
 import subprocess
@@ -35,25 +48,37 @@ for _entry in (ROOT / "tools", ROOT / "src"):
         sys.path.insert(0, str(_entry))
 
 from ai_eval import (  # noqa: E402
+    AiEvalSpecError,
     Q_EVAL_V1,
+    Q_EVAL_V1_META,
     V_EVAL_V1,
+    VREPORT_SCHEMA,
+    VVAL_BATCH,
     VModel,
     VReading,
+    build_vreport,
+    derive_qeval_batch,
+    derive_veval_batch,
     doudizhu_spec,
     q_features,
     q_state_features,
+    render_vreport_md,
+    run_vreadout,
     v_readout,
     v_value,
 )
 from ai_eval import qreadout  # noqa: E402
+from ai_eval.cli import main as ai_eval_main  # noqa: E402
 from ai_eval.qreadout import QModel  # noqa: E402
 from sgs.agents import HeuristicPlayer  # noqa: E402
 from sgs.data import Identity, load_content_pack  # noqa: E402
 from sgs.engine import Engine, ai_stream  # noqa: E402
 from sgs.state import Phase, PlayerPublic, PlayerView, project  # noqa: E402
 from sgs_doudizhu import DOUDIZHU_DECK_PROFILE  # noqa: E402
+from sgs_train import qeval as qeval_train  # noqa: E402
 
 VREADOUT_PATH = ROOT / "tools" / "ai_eval" / "vreadout.py"
+VREPORT_PATH = ROOT / "tools" / "ai_eval" / "vreport.py"
 WEIGHTS_PATH = ROOT / "tools" / "ai_eval" / "qweights_data.py"
 HEURISTIC_PATH = ROOT / "src" / "sgs" / "agents" / "heuristic.py"
 PACK = load_content_pack(deck_profile=DOUDIZHU_DECK_PROFILE)
@@ -557,3 +582,378 @@ def test_v_readout_takes_the_s_row_features_from_qreadout(
     assert reading.p_actor_side == expected, (
         "样本的 s| 子集重算 V 必须与 v_readout(view) 逐位相等（票 02 报告同一公式）"
     )
+
+
+# ---------------------------------------------------------------------------
+# ⑤ 票 02：vval-1 批入口 + 校准报告（小夹具，不跑 256 副采集 / 真实对局）
+# ---------------------------------------------------------------------------
+
+
+def _write_named_fixture(path: Path, *, batch: str, named) -> dict[str, object]:
+    """写一个小型 ``sgs.qeval.samples.v1`` 文件（2 局 × 3 询问；partial；只做夹具）。"""
+    seeds = named.seeds[:2]
+    header: dict[str, object] = {
+        "schema": qeval_train.DATASET_SCHEMA,
+        "batch": batch,
+        "batch_deals": named.deals,
+        "batch_sha256": named.sha256,
+        "deals": len(seeds),
+        "seed_sha256": hashlib.sha256(
+            "".join(f"{seed}\n" for seed in seeds).encode("utf-8")
+        ).hexdigest(),
+        "partial": True,
+        "players": 3,
+        "mode": "pve",
+        "profile": "doudizhu",
+        "deck_profile": "standard_ex_160",
+        "random_seats": False,
+        "random_seat_rate": 0.0,
+        "random_seat_stream": qeval_train.RANDOM_SEAT_STREAM,
+        "reference": {
+            "commit": "1" * 40,
+            "heuristic_sha256": "2" * 64,
+            "weights_sha256": "3" * 64,
+            "features_sha256": "4" * 64,
+            "weights_module_sha256": "5" * 64,
+            "manifest_v1_sha256": "6" * 64,
+        },
+    }
+    lines: list[dict[str, object]] = [header]
+    sample_count = 0
+    for index, seed in enumerate(seeds):
+        landlord = index
+        sides = ["enemy" if seat == landlord else "ally" for seat in range(3)]
+        won = [True, False, True] if index == 0 else [False, True, True]
+        lines.append(
+            {
+                "t": "game",
+                "s": seed,
+                "l": landlord,
+                "sides": sides,
+                "heroes": ["hero.a", "hero.b", "hero.c"],
+                "policies": ["heuristic"] * 3,
+                "won": won,
+            }
+        )
+        for seat in range(3):
+            role = "landlord" if seat == landlord else "farmer"
+            flat: list[object] = [
+                "s|hp|self",
+                4.0 + seat,
+                "s|deck_count",
+                10.0 - index,
+                "q|kind|PLAY_PHASE",
+                1.0,
+            ]
+            if role == "landlord":
+                flat += ["s|actor_landlord", 1.0]
+            lines.append(
+                {
+                    "t": "samp",
+                    "s": seed,
+                    "p": seat,
+                    "q": seat,
+                    "k": "PLAY_PHASE",
+                    "y": 1 if won[seat] else 0,
+                    "side": sides[seat],
+                    "role": role,
+                    "f": flat,
+                }
+            )
+            sample_count += 1
+    lines.append(
+        {"t": "end", "games": len(seeds), "samples": sample_count, "errors": 0}
+    )
+    with gzip.open(path, "wt", encoding="utf-8", newline="\n") as handle:
+        for line in lines:
+            handle.write(
+                json.dumps(line, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            )
+            handle.write("\n")
+    return header
+
+
+def _write_vval_fixture(path: Path) -> dict[str, object]:
+    return _write_named_fixture(path, batch="vval-1", named=derive_veval_batch("vval-1"))
+
+
+def test_the_vval_report_fields_match_v0a_and_v0b(tmp_path: Path) -> None:
+    """报告字段齐全（批 / sha / 两套参照 / V 版本 / 样本量 / 三片校准 + V0b 参考）。"""
+    samples = tmp_path / "vval-1.samples.jsonl.gz"
+    header = _write_vval_fixture(samples)
+    report_path = tmp_path / "v-eval-v1.report.json"
+    summary_path = tmp_path / "v-eval-v1.md"
+    report = run_vreadout(
+        batch="vval-1",
+        samples=samples,
+        report_path=report_path,
+        summary_path=summary_path,
+    )
+    stored = json.loads(report_path.read_text(encoding="utf-8"))
+    assert stored == report
+    assert report["schema"] == VREPORT_SCHEMA
+    assert report["version"] == V_EVAL_V1.name == "v-eval-v1"
+    assert report["source"] == "q-eval-v1"
+    assert report["v_model"] == {
+        "name": V_EVAL_V1.name,
+        "source": V_EVAL_V1.source,
+        "intercept": -1.362,
+        "temperature": 5.0,
+        "weights_source_sha256": V_EVAL_V1.weights_source_sha256,
+        "weights_source": "tools/ai_eval/qweights_data.py",
+    }
+    assert report["v_model"]["weights_source_sha256"] == hashlib.sha256(
+        WEIGHTS_PATH.read_bytes()
+    ).hexdigest()
+    assert report["q_model"]["weights_source_sha256"] == V_EVAL_V1.weights_source_sha256
+    assert report["q_model"]["training_reference"] == {
+        "commit": Q_EVAL_V1_META["reference_commit"],
+        "heuristic_sha256": Q_EVAL_V1_META["heuristic_sha256"],
+        "weights_data_sha256": Q_EVAL_V1_META["reference_weights_sha256"],
+        "features_sha256": Q_EVAL_V1_META["features_sha256"],
+    }
+    named = derive_veval_batch("vval-1")
+    batch = report["batch"]
+    assert batch["name"] == "vval-1" == VVAL_BATCH
+    assert batch["deals"] == 256 and batch["deals_collected"] == 2
+    assert batch["partial"] is True
+    assert batch["sha256"] == named.sha256
+    assert batch["seed_sha256"] == header["seed_sha256"]
+    assert batch["file"] == str(samples)
+    assert batch["file_sha256"] == hashlib.sha256(samples.read_bytes()).hexdigest()
+    assert batch["samples"] == 6 and batch["games"] == 2 and batch["errors"] == 0
+    assert batch["random_seats"] is False
+    assert batch["policies"] == {"heuristic": 6, "random": 0}
+    assert report["reference"] == header["reference"]
+    assert report["counts"] == {
+        "games": 2,
+        "samples": 6,
+        "positive": 4,
+        "negative": 2,
+        "errors": 0,
+    }
+    assert report["complete"] is False, "小夹具是 partial，报告不得冒充完整"
+
+    dataset = qeval_train.load_samples(samples, allowed_batches=("vval-1",))
+    labels = [sample.y for sample in dataset.samples]
+    roles = [sample.role for sample in dataset.samples]
+    v_probs = [
+        v_value(
+            {
+                key: value
+                for key, value in sample.features.items()
+                if key.startswith("s|")
+            }
+        )
+        for sample in dataset.samples
+    ]
+    q_probs = qeval_train.predict_probs(
+        dataset,
+        {key: Q_EVAL_V1.weight(key) for key in dataset.all_keys()},
+        intercept=Q_EVAL_V1.intercept,
+        temperature=Q_EVAL_V1.temperature,
+    )
+
+    def expected(probs: list[float]) -> dict[str, object]:
+        return {
+            "overall": qeval_train.calibration_metrics(probs, labels),
+            "landlord": qeval_train.calibration_metrics(
+                [p for p, role in zip(probs, roles, strict=True) if role == "landlord"],
+                [y for y, role in zip(labels, roles, strict=True) if role == "landlord"],
+            ),
+            "farmer": qeval_train.calibration_metrics(
+                [p for p, role in zip(probs, roles, strict=True) if role == "farmer"],
+                [y for y, role in zip(labels, roles, strict=True) if role == "farmer"],
+            ),
+        }
+
+    assert report["calibration"]["v0a_s"] == expected(v_probs)
+    assert report["calibration"]["v0b"] == expected(q_probs)
+    assert (
+        report["calibration"]["v0a_s"]["overall"]["log_loss"]
+        != report["calibration"]["v0b"]["overall"]["log_loss"]
+    ), "V0b 是完整 Q(s, 被选动作) 参考读数，不是 V0a_s 的副本"
+    assert report["calibration"]["v0a_s"]["overall"]["n"] == 6
+    assert report["calibration"]["v0a_s"]["landlord"]["n"] == 2
+    assert report["calibration"]["v0a_s"]["farmer"]["n"] == 4
+    for name in ("v0a_s", "v0b"):
+        for slice_name in ("overall", "landlord", "farmer"):
+            metrics = report["calibration"][name][slice_name]
+            for field in (
+                "n",
+                "base_rate",
+                "log_loss",
+                "brier",
+                "ece",
+                "base_log_loss",
+                "base_brier",
+                "base_ece",
+                "delta_log_loss",
+                "delta_brier",
+            ):
+                assert field in metrics, f"{name}.{slice_name} 缺 {field}"
+
+    text = summary_path.read_text(encoding="utf-8")
+    assert text == render_vreport_md(report)
+    for needle in (
+        "v-eval-v1",
+        "vval-1",
+        named.sha256,
+        batch["file_sha256"],
+        header["reference"]["commit"],
+        Q_EVAL_V1_META["reference_commit"],
+        "V0a_s",
+        "V0b",
+        "恒先验",
+        "overall",
+        "landlord",
+        "farmer",
+        "b = -1.362",
+        "T = 5.0",
+    ):
+        assert needle in text, f"人读稿缺 {needle!r}"
+
+
+def test_the_vreport_regeneration_is_byte_identical(tmp_path: Path) -> None:
+    """同输入重生成逐字节一致（不写时间戳）；JSON 与 Markdown 都钉住。"""
+    samples = tmp_path / "vval-1.samples.jsonl.gz"
+    _write_vval_fixture(samples)
+    outputs = []
+    for index in range(2):
+        report_path = tmp_path / f"report-{index}.json"
+        summary_path = tmp_path / f"report-{index}.md"
+        run_vreadout(
+            batch="vval-1",
+            samples=samples,
+            report_path=report_path,
+            summary_path=summary_path,
+        )
+        outputs.append((report_path.read_bytes(), summary_path.read_bytes()))
+    assert outputs[0] == outputs[1]
+    text = outputs[0][0].decode("utf-8")
+    assert "generated_at" not in text and "timestamp" not in text
+
+
+def test_vreadout_fails_closed_on_missing_file_bad_batch_and_non_v_batches(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "missing.jsonl.gz"
+    with pytest.raises(AiEvalSpecError):
+        run_vreadout(
+            batch="vval-1",
+            samples=missing,
+            report_path=tmp_path / "r.json",
+            summary_path=tmp_path / "r.md",
+        )
+    samples = tmp_path / "vval-1.samples.jsonl.gz"
+    _write_vval_fixture(samples)
+    with pytest.raises(AiEvalSpecError, match="V 验证批"):
+        run_vreadout(
+            batch="qeval-dev-1",
+            samples=samples,
+            report_path=tmp_path / "r.json",
+            summary_path=tmp_path / "r.md",
+        )
+    other = tmp_path / "qeval-dev-1.samples.jsonl.gz"
+    _write_named_fixture(
+        other, batch="qeval-dev-1", named=derive_qeval_batch("qeval-dev-1")
+    )
+    with pytest.raises(AiEvalSpecError):
+        run_vreadout(
+            batch="vval-1",
+            samples=other,
+            report_path=tmp_path / "r.json",
+            summary_path=tmp_path / "r.md",
+        )
+    dataset = qeval_train.load_samples(other, allowed_batches=("qeval-dev-1",))
+    with pytest.raises(AiEvalSpecError, match="V 验证批"):
+        build_vreport(dataset, file_sha256="0" * 64)
+
+
+def test_the_cli_vreadout_command_writes_the_report_and_enforces_the_whitelist(
+    tmp_path: Path,
+) -> None:
+    samples = tmp_path / "vval-1.samples.jsonl.gz"
+    _write_vval_fixture(samples)
+    report_path = tmp_path / "v-eval-v1.report.json"
+    summary_path = tmp_path / "v-eval-v1.md"
+    code = ai_eval_main(
+        [
+            "vreadout",
+            "--batch",
+            "vval-1",
+            "--samples",
+            str(samples),
+            "--report",
+            str(report_path),
+            "--summary",
+            str(summary_path),
+        ]
+    )
+    assert code == 0
+    assert report_path.is_file() and summary_path.is_file()
+    assert json.loads(report_path.read_text(encoding="utf-8"))["schema"] == VREPORT_SCHEMA
+    bad = ai_eval_main(
+        [
+            "vreadout",
+            "--batch",
+            "qeval-dev-1",
+            "--samples",
+            str(samples),
+            "--report",
+            str(tmp_path / "bad.json"),
+            "--summary",
+            str(tmp_path / "bad.md"),
+        ]
+    )
+    assert bad == 2
+    assert not (tmp_path / "bad.json").exists()
+
+
+def test_the_vreport_never_collects_or_runs_games() -> None:
+    """报告只读样本：源码里没有采集 / 对局入口；样本加载走 sgs_train.qeval 同一 loader。"""
+    source = VREPORT_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+    assert "sgs.engine" not in modules
+    assert "collect_batch" not in source
+    assert "run_one(" not in source
+    assert "Engine.new_game" not in source
+    assert not {"time", "random", "numpy"} & modules
+    assert "load_samples(" in source, "报告必须走 sgs_train.qeval 的 loader"
+    assert "sgs_train" in source
+
+
+def test_qeval_collects_vval_all_reference_and_default_loader_still_rejects_it(
+    tmp_path: Path,
+) -> None:
+    """collect_batch 允许 vval-1（缺省全参照）；load_samples 缺省 fit 白名单不放松。"""
+    out = tmp_path / "vval-1.samples.jsonl.gz"
+    summary = qeval_train.collect_batch(
+        "vval-1", out_path=out, limit=1, workers=1, progress=False
+    )
+    assert summary["partial"] is True
+    assert summary["games"] == 1 and summary["errors"] == []
+    dataset = qeval_train.load_samples(out, allowed_batches=("vval-1",))
+    seed = derive_veval_batch("vval-1").seeds[0]
+    assert dataset.header["schema"] == qeval_train.DATASET_SCHEMA
+    assert dataset.header["batch"] == "vval-1"
+    assert dataset.header["random_seats"] is False
+    assert dataset.games[0].seed == seed
+    assert dataset.games[0].policies == ("heuristic", "heuristic", "heuristic")
+    with pytest.raises(qeval_train.QEvalError):
+        qeval_train.load_samples(out)
+    with pytest.raises(qeval_train.QEvalError, match="全参照"):
+        qeval_train.collect_batch(
+            "vval-1",
+            out_path=tmp_path / "bad.jsonl.gz",
+            limit=1,
+            workers=1,
+            random_seats=True,
+            progress=False,
+        )

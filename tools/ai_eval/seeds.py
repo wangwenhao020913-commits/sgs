@@ -27,6 +27,10 @@
 副数写死、可复现（输入换成
 ``"named:<name>"``），派生时**主动跳过** `docs/agents/ai-versions.md` §3 已登记的全部种子带。
 它们是斗地主 3 人批，没有身份配比（:class:`NamedBatch` 不含 ``allocation``）。
+
+**V 读数独立验证批**（ai-value 票 02 / spec §2.4）：`vval-1`（256）走同一套命名批派生
+（输入仍是 ``"named:<name>"``），单独登记在 :data:`VEVAL_BATCHES`，不与 Q 五批混用；
+未知名字 fail-closed。
 """
 
 from __future__ import annotations
@@ -51,9 +55,11 @@ __all__ = [
     "QEVAL_BATCHES",
     "REGISTERED_SEED_BANDS",
     "SeedBatch",
+    "VEVAL_BATCHES",
     "derive_batch",
     "derive_qeval_batch",
     "derive_sealed_batch",
+    "derive_veval_batch",
     "identity_quota",
     "is_registered_band_seed",
     "is_reserved_seed",
@@ -103,6 +109,11 @@ QEVAL_BATCHES: dict[str, int] = {
     "qeval-sealed-2": 768,
 }
 """Q 尺子命名批：名字 → 副数（spec §2.3 / §8.1；副数写死，CLI 不暴露；sealed-2 是票 06 换卷）。"""
+
+VEVAL_BATCHES: dict[str, int] = {
+    "vval-1": 256,
+}
+"""V 读数独立验证批（ai-value 票 02 / spec §2.4）：名字 → 副数（写死，CLI 不暴露）。"""
 
 _QUOTA_ROSTER = roster_for(DEFAULT_PLAYERS)
 """5 人身份配比的**唯一真源**（``sgs.data.identities.roster_for``）：本模块不重抄 1:1:2:1。"""
@@ -315,6 +326,26 @@ def derive_qeval_batch(name: str) -> NamedBatch:
             "新名字要先写进 QEVAL_BATCHES 与 docs/agents/ai-qeval.md）"
         )
     deals = QEVAL_BATCHES[name]
+    _check_deals(deals)
+    seeds = _draw_named(name, deals)
+    return NamedBatch(name=name, deals=deals, seeds=seeds, sha256=_seed_digest(seeds))
+
+
+def derive_veval_batch(name: str) -> NamedBatch:
+    """V 读数独立验证批（ai-value 票 02 / spec §2.4）：名字派生、副数写死、可复现。
+
+    ``name`` 必须是 :data:`VEVAL_BATCHES` 里登记的名字（未知名字 fail-closed，不按
+    "随便给个名字"派生）；同一名字恒得同一批。种子 = sha256(``"named:<name>"``) 经
+    §2.7 的同一套 LCG 抽出（下界 97、批内间距 ≥ 97），跳过 :data:`REGISTERED_SEED_BANDS`
+    全部已登记带；与 Q 五批及全部已登记带互不交（断言在 ``tests/test_doudizhu_shared.py``）。
+    """
+    if not isinstance(name, str) or name not in VEVAL_BATCHES:
+        known = "、".join(VEVAL_BATCHES)
+        raise AiEvalSpecError(
+            f"未知的 V 验证批：{name!r}（已登记：{known}；"
+            "新名字要先写进 VEVAL_BATCHES 与 docs/agents/ai-value.md）"
+        )
+    deals = VEVAL_BATCHES[name]
     _check_deals(deals)
     seeds = _draw_named(name, deals)
     return NamedBatch(name=name, deals=deals, seeds=seeds, sha256=_seed_digest(seeds))

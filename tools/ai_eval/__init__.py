@@ -38,6 +38,9 @@
 - **局势打分（V 读数）**（`ai-value` 票 01）：:func:`v_readout` / :func:`v_value` /
   :class:`VReading` / :data:`V_EVAL_V1`（`q-eval-v1` 的 ``s|`` 局面项派生读数；只读、
   不进决策；模块在 :mod:`ai_eval.vreadout`）。
+- **V 校准报告**（`ai-value` 票 02）：:func:`run_vreadout` / :func:`build_vreport` /
+  :func:`render_vreport_md`（``vval-1`` 验证批的 log loss / Brier / ECE + V0b 参考读数；
+  JSON + Markdown；只读、不跑对局；模块在 :mod:`ai_eval.vreport`）。
 """
 
 from .cases import CasesResult, run_cases
@@ -88,9 +91,11 @@ from .seeds import (
     QEVAL_BATCHES,
     REGISTERED_SEED_BANDS,
     SeedBatch,
+    VEVAL_BATCHES,
     derive_batch,
     derive_qeval_batch,
     derive_sealed_batch,
+    derive_veval_batch,
     identity_quota,
     is_registered_band_seed,
     is_reserved_seed,
@@ -100,6 +105,13 @@ from .run import run_promote, run_quick, run_seal
 from .stats import PairedComparison, by_identity, compare_pairs, noise_floor, paired_diff_ci
 from .versions import LoadedVersion, load_version
 from .vreadout import V_EVAL_V1, VModel, VReading, v_readout, v_value
+from .vreport import (
+    VREPORT_SCHEMA,
+    VVAL_BATCH,
+    build_vreport,
+    render_vreport_md,
+    run_vreadout,
+)
 from .watch import WatchPlan, WatchRun, ensure_watch_run, plan_watch, watch_name, watch_run
 
 __all__ = (
@@ -135,6 +147,7 @@ __all__ = (
     "SEALED_REPORT_SCHEMA",
     "SEALED_SCHEMA",
     "SeedBatch",
+    "VEVAL_BATCHES",
     "build_report",
     "by_identity",
     "canonical_action",
@@ -151,6 +164,7 @@ __all__ = (
     "derive_batch",
     "derive_qeval_batch",
     "derive_sealed_batch",
+    "derive_veval_batch",
     "fact_from_query",
     "gold_pool",
     "identity_quota",
@@ -193,6 +207,11 @@ __all__ = (
     "V_EVAL_V1",
     "VModel",
     "VReading",
+    "VREPORT_SCHEMA",
+    "VVAL_BATCH",
+    "build_vreport",
+    "render_vreport_md",
+    "run_vreadout",
     "v_readout",
     "v_value",
     "WatchPlan",
