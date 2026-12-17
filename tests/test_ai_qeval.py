@@ -75,6 +75,7 @@ from ai_eval import watch as watch_profile  # noqa: E402
 from ai_eval.qmodels import Q_EVAL_V1_META  # noqa: E402
 from ai_eval.versions import DEFAULT_VERSIONS_DIR, load_version, repository_root  # noqa: E402
 from sgs.agents import HeuristicPlayer, features  # noqa: E402
+from sgs.agents import weights as weight_module  # noqa: E402
 from sgs.data import Identity, load_content_pack  # noqa: E402
 from sgs.engine import Engine, ai_stream, dump_journal, read_journal  # noqa: E402
 from sgs.state import (  # noqa: E402
@@ -90,6 +91,7 @@ from sgs.state import (  # noqa: E402
     SelectOptionQuery,
     SelectOptions,
     SelectOptionsQuery,
+    UseCard,
 )
 from sgs.timing import Timing  # noqa: E402
 from sgs_batch import run_one  # noqa: E402
@@ -2951,3 +2953,45 @@ def test_qreport_reaction_rows_link_to_the_table_watch(tmp_path: Path) -> None:
     assert "http://127.0.0.1:9999/?watch=7:3:1&amp;version=HEAD" in (
         qreport.render_qreport_html(custom)
     )
+
+
+D4_EXAM_POINTS = (
+    (15870054787486221840, 613, 1),
+    (16671711209839824509, 1051, 0),
+)
+"""sealed-2 的两个 D4 公开身份考试点（``seed:seq:seat``；票 13）。"""
+
+
+def test_the_d4_exam_points_equip_the_scimitar_before_the_lethal_slash(monkeypatch) -> None:
+    """票 13：真实考卷的两个 D4 点在新权重下先装【古锭刀】（a1p0 / a0p0 各一）。
+
+    重放到考试点用 **ai-v14 的冻结权重**（考卷生成时的参照策略；当前 HEAD 启发式 + 旧权重
+    逐条复现那一局），所以权重换版后 `seed:seq:seat` 仍落在同一个局面上；作答那一步换回
+    主树**当前**权重。同形状的构造回归在 ``tests/test_ai_cases.py``。
+    """
+    loaded = load_version("ai-v14", repo_root=ROOT)
+    old_policy = sys.modules[loaded.player_class.__module__].weight_policy
+    current = weight_module.SHARED_B
+    old = weight_module.WeightTable(
+        name="ai-v14-b",
+        families=(weight_module.FAMILY_B,),
+        rows=old_policy.SHARED_B.rows,
+    )
+    weight_module.b_weight_cached.cache_clear()
+    monkeypatch.setattr(weight_module, "SHARED_B", old)
+    try:
+        queries = [
+            (seed, seq, seat, point_query(seed, seq=seq, seat=seat))
+            for seed, seq, seat in D4_EXAM_POINTS
+        ]
+    finally:
+        monkeypatch.setattr(weight_module, "SHARED_B", current)
+        weight_module.b_weight_cached.cache_clear()
+
+    for seed, seq, seat, query in queries:
+        action = HeuristicPlayer(ai_stream(seed, seat)).respond(query)
+        assert isinstance(action, UseCard), action
+        assert action.card.type == "ancient_scimitar", (
+            f"seed={seed} seq={seq} seat={seat} 应选【古锭刀】，实得 {action!r}"
+        )
+        assert action.targets == (seat,), "装备的使用目标应是本人"
