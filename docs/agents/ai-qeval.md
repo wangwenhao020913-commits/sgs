@@ -4,9 +4,9 @@
 `ai-qeval` effort（`.scratch/ai-qeval/spec.md`）的**稳定台账**：命名批次（种子登记）与
 `q-eval-vN` 版本行（commit / 权重 sha / 数据批 / 读数 / 报告路径 / 用户审批 / tag）。
 
-> 本文件由票 02 开：现登记 §1 的五个命名批次与 §1.1 的共享发牌器落点。版本行由票 04–07
-> 追加（**未到就写空，不预填**）；种子带的全局口径仍是 `docs/agents/ai-versions.md` §3
-> （本文件的批次也抄进那一张表）。
+> 本文件由票 02 开：现登记 §1 的五个命名批次与 §1.1 的共享发牌器落点。各节落地与版本行由
+> 票 04–08 追加（**未到就写空，不预填**）；票 09 的收口检查见 §3。种子带的全局口径仍是
+> `docs/agents/ai-versions.md` §3（本文件的批次也抄进那一张表）。
 
 ## 1 · Q 尺子命名批次（种子登记，2026-12-16 票 02）
 
@@ -19,7 +19,7 @@
 | `qeval-dev-1` | 128 | 校准 / 模型选择（留出，不参与拟合） | `5da6c7e15e9d52a40b80f6043631ee312201d1010ed9121373610c72b4752e25` |
 | `qeval-gold-1` | 25 | 抽 50 个金标决定点（票 05） | `d05546586cd8cfd92a6ea01a3f092372e0e9dd9f432b397b1a2ae2627043a0f9` |
 | `qeval-sealed-1` | 768 | sealed 考卷 / 胜率护栏（票 06）；**已用（2026-12-17）并退役** | `aaa310fd59a712fd2bed11baf6895a0f294e7cf306ca34577f1560c314b64f8b` |
-| `qeval-sealed-2` | 768 | sealed 考卷 / 胜率护栏（票 06 换卷，修完两处 bug 后的重考）；**一次用后退役** | `26570714dd9072eb67a6cfc1c03eac56da3c12c340845c8ffaf3546d4c166273` |
+| `qeval-sealed-2` | 768 | sealed 考卷 / 胜率护栏（票 06 换卷，修完两处 bug 后的重考）；**已用（2026-12-17）并退役** | `26570714dd9072eb67a6cfc1c03eac56da3c12c340845c8ffaf3546d4c166273` |
 
 - **派生**（`tools/ai_eval/seeds.py` 的 `derive_qeval_batch(name)`）：`name` 必须已在
   `QEVAL_BATCHES` 登记（未知名字 fail-closed）；输入串 `named:<name>` 取 sha256 前 16 字节
@@ -32,11 +32,11 @@
 - **复算**：
   `PYTHONPATH=tools .venv/bin/python -c "from ai_eval import derive_qeval_batch; print(derive_qeval_batch('qeval-gold-1').sha256)"`。
 - **互斥**：五批两两不交，且与 `ai-versions.md` §3 的每条登记带不交；断言在
-  `tests/test_doudizhu_shared.py`（含上面的四行 sha256 与 `docs/agents/ai-versions.md` §3 的指针）。
+  `tests/test_doudizhu_shared.py`（含上面的五行 sha256 与 `docs/agents/ai-versions.md` §3 的指针）。
 - **纪律**：`qeval-dev-1` 不参与拟合；sealed 批不参与拟合 / 调参、看后不拿来换参重考
   （否决即换新 sealed 批，新名字要登记进 `QEVAL_BATCHES` 与本表）；`qeval-gold-1` 只用于金标
   rollout 验证，不作 sealed 考卷。`qeval-sealed-1` 已用后退役（票 06 首考撞引擎 / 工具两处 bug），
-  `qeval-sealed-2` 是票 06 的换卷重考批。
+  `qeval-sealed-2` 是票 06 的换卷重考批，已用（2026-12-17 门 2 签）并退役。
 
 ## 1.1 · 共享发牌器（票 02 落地）
 
@@ -68,7 +68,7 @@
   - **权重**：本票不拟合——`ANCHOR_MODEL` 空表 ⇒ 每个键读 manifest v1 的**锚**（B 1.0 /
     C 关系系数 / A 技能手写值 / 状态项 position.py 因子 × 关系符号 / 自己手牌牌价 /
     选项 `_OPTION_VALUES` / 其余 0）。`QModel(weights=...)` 是票 04 拟合权重的读口（表里有
-    读表值、没有回落锚）；**`q-eval-v1` 权重与报告仍待票 04 / 07**。
+    读表值、没有回落锚）；**`q-eval-v1` 权重与报告已由票 04 / 07 落地（§1.3 / §1.6）**。
   - **边界**：纯函数，无 IO / 时钟 / 随机 / numpy；不 import `sgs.engine`、不读 `GameState`；
     `src/sgs/agents/heuristic.py` 不 import 它（测试机械扫）。**不进决策路径**。
 - **斗地主 profile**（`tools/ai_eval/doudizhu.py`）：`doudizhu_deal(seed)`（产品发牌 =
@@ -172,8 +172,8 @@
   top-1 分得开 ≥ 0.30、分支 logloss ≤ 恒先验）、canary（两项均值 ≥ 0.02 且 CI 下界 > 0、角色
   同向）、sealed（所选 Q CI 下界 > 0、悔值 CI 上界 < 0、errors=0、768 副全打分）、胜率护栏
   （CI 下界 ≥ −0.0251）。
-- **sealed 入口**（`qsealed`）：`qeval-sealed-2`（768 副，种子 sha `26570714…`，一次用后退役；
-  `qeval-sealed-1` 已用后退役）。考卷 = 参照局全部询问（含强制应答）；参战版本用只读 observer
+- **sealed 入口**（`qsealed`）：`qeval-sealed-2`（768 副，种子 sha `26570714…`，**已用
+  （2026-12-17 门 2 签）并退役**；`qeval-sealed-1` 已用后退役）。考卷 = 参照局全部询问（含强制应答）；参战版本用只读 observer
   在同一询问上各答一次；Q 读数按副取均值再配对 bootstrap，按地主 / 农民分报；胜率护栏 = 换座
   配对（抽签席 0：A 局 candidate、B 局 baseline，其余两席 baseline）；`qsealed` 只开当前 sealed
   批，跑完写 `runs/ai-q-eval/qeval-sealed-2.used.json`，之后不得重考同一批。
@@ -404,3 +404,46 @@ sha `8e20aaf4…`）。**成本**：参照对局 12.6 s + rollout 894.3 s（4 �
   −0.0288 低于 −δ 已报出，按整体判据过）。报告 / 样本可重生成；不拿 sealed 调参。
 - **旧批**：`qeval-sealed-1` 首考（3 副 error：票 11 引擎【雌雄双股剑】挂起重入 + 票 12 考卷空候选
   窗口）已作废退役，不引用其读数。
+
+## 3 · 收口（票 09）
+
+### 3.1 · 三处回写（spec §9）
+
+| 落点 | 内容 | 钉住它的断言 |
+|---|---|---|
+| 本文件（§1 / §2） | 五个命名批次的副数 / 种子批 sha256 / 派生与纪律（§1）；`q-eval-v1` 版本行：tag `q-eval-v1`、权重 sha256 `8e20aaf4…`、数据批、校准 / 金标 / canary、报告路径、门 1 / 门 2 签认（§2） | `tests/test_doudizhu_shared.py::test_the_qeval_ledger_and_seed_band_registry_record_every_batch` |
+| `docs/agents/ai-versions.md` §3 | `Q 尺子命名批` 一行（五个名字 + 副数 + 指向本文件 §1）；同表的 `PvE 基准带 6101..6106` 补行（与 `REGISTERED_SEED_BANDS` 镜像）；非重叠断言 = 五批两两不交 + 与每条已登记带不交 | `tests/test_doudizhu_shared.py::test_qeval_batches_miss_every_registered_seed_band_and_each_other` |
+| `GLOSSARY.md` | **Q 尺子** / **考卷** / **考试点** / **K 步考试** 四条（「AI 档位与判据」）；`Q 读数` / `决策质量` / `局势打分` 既有条目不重写 | 词条正文；`tests/test_dev_docs.sh` 的「GLOSSARY.md 词条只写定义与 `_Avoid_`」守卫 |
+
+- 指针只加必要的：`docs/agents/ai-versions.md` §3 已指向本文件；`docs/agents/frontend-map.md`
+  的 `watch.js` 行指向考卷只读观战（票 08）；`docs/agents/ai-adaptation.md` **不加**（Q 尺子
+  不进决策路径、不改 AI 适配契约）。
+- AI 版本台账（`docs/agents/ai-versions.md` §6）的既有行**不改**；`ai-v15` 是票 13（D4 公开身份
+  约束）的版本行，不是 Q 尺子读数的晋级。
+
+### 3.2 · 测试登记（票档 / 全量分流）
+
+| 文件 | 票档 | 内容 |
+|---|---|---|
+| `tests/test_ai_qeval.py` | `web` | Q 读数 / 斗地主 profile / qexam / 采集与拟合 / 金标 / sealed / canary / 报告 / 观战 / D4 考试点回归 |
+| `tests/test_doudizhu_shared.py` | `web` | 共享发牌器 / 五批派生与互斥 / 台账与种子带登记 |
+| `tests/test_web.py`（观战段） / `tests/test_web_static.py`（观战段） | `engine` + `web` / `ui` | 票 08：`/api/watch`、暂停 / 题注 / 继续、只读门与静态锚 |
+| `tests/test_ai_train_fit.py` / `tests/test_ai_weights_parity.py` / `tests/test_ai_cases.py` | 仅全量档 | 票 13：D4 约束 / 配分 parity / D 类用例 |
+
+- 重活（500 局采集 / 拟合 / 金标 / sealed / canary）**不进票档**；门禁只跑小夹具 / 结构断言
+  （spec §3 注）。
+- `bash tests/test_gate_tiers.sh` 覆盖自检：新测试文件必须登记票档或 `FULL_ONLY`（未登记即红）。
+
+### 3.3 · 收口检查
+
+- **无新读点 / 无决策改动**：本票只改文档（本文件、`ai-versions.md`、`GLOSSARY.md`、票面），
+  `src/sgs/` 与 `tools/` 未动；Q 不进决策路径由 `tests/test_ai_qeval.py` 的以下断言继续钉住：
+  `test_the_heuristic_never_imports_the_q_readout`、
+  `test_the_q_readout_never_imports_the_engine_or_hidden_state`、
+  `test_q_readout_does_not_move_a_same_seed_doudizhu_game`、
+  `test_the_golden_replays_are_byte_identical_after_the_q_readout_lands`。
+- **无残留临时脚本**：仓库树里没有未跟踪脚本（探针 / 生成器在 gitignored `.scratch/ai-qeval/`，
+  票面引用保留：`gen_manifest_v1.py`、`d4_rollout.py`）。
+- **门禁 / 窗口**：文档-only 的提交按 `tools/gate-staged.sh` 跳过门禁；窗口记录见票 06 / 07 / 08
+  的 `Human: 过`、票 13（ai-v15）的 `Human: 过` 与 §2 的门 1 / 门 2 签认；本票
+  `Human: 不适用:文档/登记，无人工档`。
