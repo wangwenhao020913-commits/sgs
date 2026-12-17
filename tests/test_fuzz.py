@@ -1348,7 +1348,9 @@ def test_the_seeded_hand_swap_replays_onto_the_right_seat():
     判据仍由 :func:`_play_and_check` 的座位级互校回答；这里只多钉一条"本局真的走到过交换"，
     免得将来种子漂移后回归悄悄失去覆盖。
     """
-    engine = _play_and_check(1453563488361196451, players=6, deadline=time.monotonic() + 120)
+    # 2026-12-18 全量门禁：旧种子 1453563488361196451 在新增武将后不再走到 hand_swap
+    # ⇒ 换种不换判据（新种子仍是 6 人、走到 3 次交换）。
+    engine = _play_and_check(1453563488361196481, players=6, deadline=time.monotonic() + 120)
     swaps = [
         record
         for record in engine.records

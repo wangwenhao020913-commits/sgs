@@ -1000,6 +1000,29 @@ const runFrame = (timestamp) => {
   for (const fn of queued) fn(timestamp);
   return queued.length;
 };
+/** 顶层语块也能用的「把计时器跑到 done() 成立为止」：按虚拟时钟取最早到期的那个
+ *  （与各段内 `runEarliest` 同一条规则）。b67decb 在 M7-23j 里误用了块内的 `runUntil`；
+ *  顶层补这一份（块内的同名声明会正常遮蔽它）。 */
+const runUntil = (done, limit = 400) => {
+  let steps = 0;
+  while (!done() && steps < limit) {
+    let pick = null;
+    for (const [id, due] of timerDue) {
+      if (!pendingTimers.has(id)) { timerDue.delete(id); timerDelays.delete(id); continue; }
+      if (pick === null || due < pick[1] || (due === pick[1] && id < pick[0])) pick = [id, due];
+    }
+    if (pick === null) break;
+    const [id, due] = pick;
+    const fn = pendingTimers.get(id);
+    pendingTimers.delete(id); timerDelays.delete(id); timerDue.delete(id);
+    if (due > shimClock) shimClock = due;
+    if (typeof fn !== "function") break;
+    fn();
+    runFrame();
+    steps += 1;
+  }
+  return done();
+};
 
 const context = vm.createContext({
   document: documentShim,
@@ -32763,26 +32786,31 @@ const clearAsk = () => {
       `built=${JSON.stringify(builtSince(mark04).map(pathOf))}`);
 
     /* ---- U-SKILLVOICE-05：胜利 —— 只有本地座位在 winners 里才念（AI 赢 / 平局不念）---- */
+    /* battle-letter-fx 票 02 起，终局还会经**另一个模块**放「大捷 / 惜败」素材音
+       （`media/dajie.wav` / `media/xibai.wav`）：这一节只问技能语音（`/art/...`），
+       把版面音滤出去（`voiceOnly`），断言不受那条新通道污染。 */
+    const voiceOnly = (mark) => builtSince(mark)
+      .filter((audio) => pathOf(audio).startsWith("/art/"));
     open();
     const mark05 = audioLog.length;
     batch([query(1, 0), gameEndRecord(2, [0])], []);
     step(2);
     check("U-SKILLVOICE-05a 本地座位（0 郭嘉）在 winners 里 ⇒ 念「胜利」",
-      builtSince(mark05).length === 1
-        && pathOf(builtSince(mark05)[0]) === "/art/郭嘉/郭嘉/voice/胜利/郭嘉_胜利_1.mp3",
+      voiceOnly(mark05).length === 1
+        && pathOf(voiceOnly(mark05)[0]) === "/art/郭嘉/郭嘉/voice/胜利/郭嘉_胜利_1.mp3",
       `built=${JSON.stringify(builtSince(mark05).map(pathOf))}`);
     open();
     const mark05b = audioLog.length;
     batch([query(1, 0), gameEndRecord(2, [1])], []);
     step(2);
     check("U-SKILLVOICE-05b AI 赢（winners=[1]）⇒ 一声不出",
-      builtSince(mark05b).length === 0, `built=${builtSince(mark05b).length}`);
+      voiceOnly(mark05b).length === 0, `built=${JSON.stringify(builtSince(mark05b).map(pathOf))}`);
     open();
     const mark05c = audioLog.length;
     batch([query(1, 0), gameEndRecord(2, [])], []);
     step(2);
     check("U-SKILLVOICE-05c 平局（winners=[]）⇒ 一声不出",
-      builtSince(mark05c).length === 0, `built=${builtSince(mark05c).length}`);
+      voiceOnly(mark05c).length === 0, `built=${JSON.stringify(builtSince(mark05c).map(pathOf))}`);
 
     /* ---- U-SKILLVOICE-06：没素材 ⇒ 一声不出，且 diag() 能与"没触发"分开 ---- */
     open();
@@ -35958,14 +35986,23 @@ check("M7-23j2 剧本战斗的终局出口只有「返回棋盘」一颗键（�
 
 // ---- ④ 牌桌 → 棋盘：点终局出口的「返回棋盘」回棋盘，结算走票 22 的既有流程（此刻零请求）----
 const settleMark = calls.length;
-await clickAndWait($("script-confirm-actions").children[0]);
+let m7ClickError = null;
+try {
+  await clickAndWait($("script-confirm-actions").children[0]);
+} catch (error) {
+  m7ClickError = error;
+}
 const beforeSettle = settleCalls(settleMark);
 check("M7-23k 点终局出口的「返回棋盘」：回棋盘页、牌桌会话摘掉（顶栏「牌桌」置灰）、打开**既有**的结算弹窗且零请求",
   $("view-script-board").hidden === false && $("view-table").hidden === true
   && ui.state.sessionId === null && ui.state.script.battle === null
   && dialog().hidden === false && dialog().getAttribute("data-dialog") === "pick"
-  && beforeSettle.length === 0,
-  `board=${$("view-script-board").hidden} session=${ui.state.sessionId} dialog=${dialog().getAttribute("data-dialog")} settle=${beforeSettle.length}`);
+  && beforeSettle.length === 0 && m7ClickError === null,
+  `board=${$("view-script-board").hidden} table=${$("view-table").hidden} `
+  + `session=${ui.state.sessionId} battle=${JSON.stringify(ui.state.script.battle)} `
+  + `pending=${ui.state.script.board && ui.state.script.board.pending ? "有" : "无"} `
+  + `dialogHidden=${dialog().hidden} dialog=${dialog().getAttribute("data-dialog")} `
+  + `settle=${beforeSettle.length} err=${m7ClickError ? String(m7ClickError.stack || m7ClickError) : "无"}`);
 
 // 全部放弃（0 次选技）⇒ 最后一步落一条真 settle（`session_id` = 那一场的会话，服务端判胜负）。
 // 放弃键在纸的窗脚（2026-12-03 起这扇窗照原型画，动作键不再借 `#script-confirm-actions`）。
@@ -36368,7 +36405,8 @@ check("SPC-01 编辑器进页 = 一条 GET /api/skill-catalog；检索「武圣�
   // jie-shan-batch 票 01：界蔡文姬两条进技能目录 ⇒ 363 → 365；票 02：界邓艾三条 ⇒ 365 → 368；
   // 票 03：界姜维三条 ⇒ 368 → 371；票 04：界左慈两条 ⇒ 371 → 373。
   // mo-guanyu 票 01：魔·关羽四条进技能目录 ⇒ 373 → 377。
-  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 377
+  // 2026-12-18 全量门禁对齐当时真值：yijiang-2015 曹叡（恢拓 / 明鉴 / 兴衰）三条 ⇒ 377 → **380**。
+  && !!ui.state.script.catalog && Object.keys(ui.state.script.catalog).length === 380
   && edWusheng.length === 3
   && setEquals(edWusheng.map((node) => node.getAttribute("data-skill")),
     ["hero.guanyu.wusheng", "hero.jie_guanyu.wusheng", "hero.mou_guanyu.wusheng"])
@@ -36593,8 +36631,9 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  *     历史读数：基线 3867112 实测 155，神赵云进池 156——中间几批加将没同步这一格）；
  *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 180
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（181 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 181
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（182 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  // 2026-12-18 全量门禁对齐当时真值：yijiang-2015 曹叡 ⇒ 181 → **182**。
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 182
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")
