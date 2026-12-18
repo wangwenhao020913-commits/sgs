@@ -81,6 +81,13 @@
    守恒量（不进 `_conserved_card_count` 的求和口径，否则重复计）。评审这一格问的是
    "未知池的输入变没变"：**变的就是 `_visible_card_faces` 这一处**；没有载体的对局恒空
    （生产 `CATALOG` 零载体，金录像 / 决策 diff 都应为空）。
+   **ai-v18 票 01 的 `PlayerView.variant`**（建局变体 = `rule_config.pve.variant` 的投影）是这条
+   纪律下的又一处新读点：`exclude=True`（不进记录流，47 条冻结 + 60 条基线逐字节不变）、不进网页
+   载荷（没有展示读取方）、登记为**读**——它是**斗地主修正表**唯一的开闸读点（只有 `"doudizhu"`
+   才算『共用修正 + 身份修正』）。**记牌 / 身份推断的输入没变**：变体不进 `_visible_card_faces`、
+   不进守恒量、也不参与 `_identity_relation`（身份仍读 `PlayerPublic.identity`，**不按人数推断**）。
+   同一票把 `PlayerView.turn_seat` 那一行从"不读"翻成"读"：斗地主修正特征读它算行动顺序
+   （`features._correction_ring`）；零修正时 v16 一个数都不动。
 6. **回归**：≥1 条"不犯已知的蠢"用例进 `tests/test_ai_cases.py`；本票进决策 diff 批，diff 非空
    逐条解释（"为什么改对了"比"改了"重要）。
 
@@ -288,6 +295,38 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
   必须先登记 `sgs.state.ENGINE_LEVEL_FACT_CLASSES`（现有纪律）⇒ 自动进 C 的键空间；新技能的
   效果编号由 `Cause` 声明派生 ⇒ A 键自动成立。**都不需要回来补表**，这也是锚"从键派生"的
   理由。
+
+**第四张表：斗地主修正表**（`ai-v18` 票 01 / ADR-047）：另一张表、另一套键，**只在
+`variant == "doudizhu"` 且表非零时**才进候选分。
+
+| 项 | 值 |
+|---|---|
+| 键 | `ddz|<块>|<特征名>`；块 ∈ `shared` / `lord` / `farmer`（`weights.CORRECTION_BLOCKS`） |
+| 表 | `weights.DOUDIZHU_CORRECTION`，行住 `weights_data.py:DOUDIZHU_ROWS`；**锚 = 0、初始全零** |
+| 盒子 | `weights.CORRECTION_BOX`（±8 分）：**单块**与**同一特征的合成权重**（`shared` + 身份块）都要守；由 `CorrectionTable` 构造期校验 ⇒ **拟合写回与版本加载都挡** |
+| 读口 | `weights.correction_weight_cached(特征, 身份块)` = `共用块 + 身份块`；`has_correction()` 判"有没有非零行" |
+| 特征 | `features.doudizhu_features(query, action)` 三组（`g1` 地主 / `g2` 农民 / `g3` 模式选择）；`features.doudizhu_correction(…, weight_policy=…)` 加权求和 |
+| 合并 | 候选分 = **v16 原分 + 共用修正 + 身份修正**（`heuristic._doudizhu_corrections`；零修正返回 `None`，一次加法都不做） |
+| 范围 | 只对 `view.variant == "doudizhu"` 生效；身份块按 `PlayerPublic.identity` 取（地主 `ENEMY` / 农民 `ALLY`） |
+| 冻结 | `versions.load_version` 把同一份 `weights_data.py` 的 `DOUDIZHU_ROWS` 一起冻（`local_policy(correction_rows=…)`）；**旧版本没有它 ⇒ 显式空表**（零修正，不读主树）。**权重读口必须传版本局部代理**（`doudizhu_correction(..., weight_policy=weight_policy)`）——传缺省就是读主树那张表 |
+| 开关 | `weights.CORRECTION_GROUP_SWITCHES`（三组各一个）；关掉 = 该组特征**一条都不产出** |
+
+- 它**不是** B / C / A 三族的第四族：`weights.family("ddz|…")` 照旧 fail-closed，`weight()`
+  也读不到它——两张表的键空间不混。
+- **可见信息纪律**：新特征只读 `query.view`（含 `variant`）与询问自带的面（候选的 `card` /
+  `targets` / `picks`、`query.slots` 的**可见**牌面）；他人的手牌牌面、牌堆顺序、**暗牌槽位
+  编号**都不读——暗牌槽位按**张数**合并，同一数量的组合拿到**同一份**特征。
+- **斩杀只认伤害牌**：`_correction_kills` 先过 `heuristic._damage_card`（杀族 / 决斗 / 南蛮 /
+  万箭），非伤害牌（拆 / 顺 / 铁索 / 乐）一律不算——`_lethal_to` 的伤害模型对它们也会回 1 点，
+  漏一道闸就是大面积误判（2026-12-19 验收：5,722 个斩杀标记里 3,568 个错）。
+- **行动顺序从地主起算**：先行动农民 = 地主之后圈里的第一个农民。拿 `turn_seat` 当锚是错的
+  （出牌阶段它恒是自己 ⇒ 那条特征恒为 1）。
+- **应答候选集只有一个入口**：`heuristic._candidates(query)`（`legal_actions` + 预发动 / 转化 /
+  不枚举档的复合候选）。工具与验收脚本读同一份——只数 `legal_actions` 会漏掉飞扬那类复合
+  发动动作（2026-12-19 验收点名）。
+- **不许借它改身份局 / 普通 PvE**：变体不是斗地主 ⇒ 一条特征都不产出；零修正 / 组全关 / 表
+  全零 ⇒ `respond` 的分数与抽签流**逐 float** 等于 v16（`tests/test_doudizhu.py` 第 10 节的
+  保护用例）。
 
 ## 4 · 维护责任表
 

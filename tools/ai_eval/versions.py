@@ -31,6 +31,11 @@
 副本的 ``from . import weights as weight_policy`` 在 ``exec_module`` 期间解析到**版本局部
 代理**（:func:`sgs.agents.weights.local_policy`：冻结的 B 表 + 同样的读口），加载完立即把
 ``sys.modules`` 与包属性还原；主树 ``sgs.agents.weights`` 一个字段都不改，两版可同进程并存。
+
+**斗地主修正表**（`ai-v18` 票 01 / ADR-047）：同一份 ``weights_data.py`` 里的
+``DOUDIZHU_ROWS`` 也是冻结对象（:data:`WEIGHTS_OPTIONAL_TABLE_NAMES`）——ref 里有它就按字节
+冻结、按 :class:`~sgs.agents.weights.CorrectionTable` 的同一份校验核；**旧版本没有它**（或整个
+文件都没有）⇒ 显式**空表** = 零修正，**不读主树那张表**（与 B 表同一条"不许静默回落"纪律）。
 """
 
 from __future__ import annotations
@@ -72,6 +77,15 @@ WEIGHTS_PATH = "src/sgs/agents/weights_data.py"
 
 WEIGHTS_TABLE_NAMES = ("SHARED_B_ROWS", "IDENTITY_AC_ROWS")
 """``weights_data.py`` 必须定义的两张表（``sgs.agents.weights`` 的顶层 import 依赖同一契约）。"""
+
+WEIGHTS_OPTIONAL_TABLE_NAMES = ("DOUDIZHU_ROWS",)
+"""``weights_data.py`` 里**可以缺席**的表（`ai-v18` 票 01 / ADR-047）。
+
+``DOUDIZHU_ROWS`` = 斗地主修正表的冻结行；``ai-v18`` 之前的版本根本没有这张表。缺席不是
+"格式坏"，而是"这一版还没有斗地主修正表" ⇒ 显式**空表**（零修正），**不读主树那张表**
+（与"缺 ``weights_data.py`` ⇒ 显式空表"同一条纪律）。桌上有它时必须形状合法：元组、
+每行 ``(键, 整数)``、键在 ``ddz|<块>|<特征>`` 的闭集里（``CorrectionTable`` 自己核）。
+"""
 
 DEFAULT_VERSIONS_DIR = Path("runs") / "ai-versions"
 """gitignored 的副本目录（与 ``runs/`` 同一条 gitignore）。"""
@@ -237,13 +251,19 @@ def _checked_rows(
     return value  # type: ignore[return-value] - 逐行形状已核；键 / 值语义交给 WeightTable
 
 
-def _weights_rows(written: bytes, *, ref: str, path: Path) -> tuple[tuple[str, int], ...]:
-    """从冻结的 ``weights_data.py`` 里读 **B 表**（AST 字面量，不执行副本）。
+def _weights_rows(
+    written: bytes, *, ref: str, path: Path
+) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]]:
+    """从冻结的 ``weights_data.py`` 里读 **B 表 + 斗地主修正表**（AST 字面量，不执行副本）。
 
     "行格式坏"在这里 fail-closed，逐条点名 ref 与副本路径：不是合法 Python / 两张表缺失 /
-    不是整数字面量元组 / ``WeightTable`` 的族与重复键检查失败。**只返回 B 表**——A/C 的
-    拟合块不在本票的冻结范围（票 15「只冻结决策路径」），但文件是同一份生成物，故一并核
-    形状（`weights.py` 顶层 import 依赖同一契约，坏 A/C 行会让整个引擎起不来）。
+    不是整数字面量元组 / ``WeightTable`` 的族与重复键检查失败。**只返回 B 表与斗地主修正表**
+    （两个元组）——A/C 的拟合块不在本票的冻结范围（票 15「只冻结决策路径」），但文件是同一份
+    生成物，故一并核形状（`weights.py` 顶层 import 依赖同一契约，坏 A/C 行会让整个引擎起不来）。
+
+    ``DOUDIZHU_ROWS``（`ai-v18` 票 01）= **可选**表：旧版本的 ``weights_data.py`` 没有它 ⇒ 空元组
+    （显式空表 = 零修正），不是格式错；桌上有它时按 :class:`~sgs.agents.weights.CorrectionTable`
+    的同一份校验核形状（键前缀 / 块闭集 / 重复键 / 整数刻度）。
     """
     try:
         tree = ast.parse(written, filename=str(path))
@@ -263,7 +283,7 @@ def _weights_rows(written: bytes, *, ref: str, path: Path) -> tuple[tuple[str, i
             name, value = node.targets[0].id, node.value
         else:
             continue
-        if name not in WEIGHTS_TABLE_NAMES:
+        if name not in (*WEIGHTS_TABLE_NAMES, *WEIGHTS_OPTIONAL_TABLE_NAMES):
             continue
         if value is None:  # 只写类型标注、没有值：生成文件不会这样，按格式坏处理
             raise AiVersionError(
@@ -287,6 +307,12 @@ def _weights_rows(written: bytes, *, ref: str, path: Path) -> tuple[tuple[str, i
     ac_rows = _checked_rows(
         literals["IDENTITY_AC_ROWS"], name="IDENTITY_AC_ROWS", ref=ref, path=path
     )
+    correction_rows: tuple[tuple[str, int], ...] = ()
+    declared = literals.get("DOUDIZHU_ROWS")
+    if declared is not None:
+        correction_rows = _checked_rows(
+            declared, name="DOUDIZHU_ROWS", ref=ref, path=path
+        )
     try:
         weight_models.WeightTable(
             name=f"shared_b@{_safe_name(ref)}",
@@ -298,11 +324,15 @@ def _weights_rows(written: bytes, *, ref: str, path: Path) -> tuple[tuple[str, i
             families=(weight_models.FAMILY_A, weight_models.FAMILY_C),
             rows=ac_rows,
         )
+        weight_models.CorrectionTable(
+            name=f"doudizhu_correction@{_safe_name(ref)}",
+            rows=correction_rows,
+        )
     except (TypeError, ValueError) as error:
         raise AiVersionError(
             f"版本 {ref!r} 的 {WEIGHTS_PATH} 行格式坏（{path}）：{error}"
         ) from error
-    return b_rows
+    return b_rows, correction_rows
 
 
 def _import_copy(
@@ -397,6 +427,7 @@ def load_version(
 
     weights_bytes = _git_optional(ref, WEIGHTS_PATH, root)
     weights_rows: tuple[tuple[str, int], ...] = ()
+    correction_rows: tuple[tuple[str, int], ...] = ()
     weights_sha256: str | None = None
     weights_path: Path | None = None
     if weights_bytes is None:
@@ -408,10 +439,14 @@ def load_version(
         weights_sha256, weights_written = _freeze_copy(
             weights_path, weights_bytes, ref=ref, what=WEIGHTS_PATH
         )
-        weights_rows = _weights_rows(weights_written, ref=ref, path=weights_path)
+        weights_rows, correction_rows = _weights_rows(
+            weights_written, ref=ref, path=weights_path
+        )
         weights_frozen = True
     try:
-        weights_policy = weight_models.local_policy(weights_rows, label=safe)
+        weights_policy = weight_models.local_policy(
+            weights_rows, label=safe, correction_rows=correction_rows
+        )
     except (TypeError, ValueError) as error:  # 防御：行格式已在 _weights_rows 核过
         raise AiVersionError(
             f"版本 {ref!r} 的权重表构造失败（{weights_path or path}）：{error}"
