@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 from sgs.agents import features, weights  # noqa: E402
-from sgs_train import fit, semantic_constraints  # noqa: E402
+from sgs_train import ddz_fit, fit, semantic_constraints  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -813,3 +813,303 @@ def test_cli_exposes_the_matrix_knobs_with_auto_as_the_default():
     assert (forced.matrix, forced.matrix_chunk) == ("sparse", 65_536)
     with pytest.raises(SystemExit):
         parser.parse_args(["fit", "--samples", "x", "--lambda-b", "1", "--matrix", "bogus"])
+
+
+# ---------------------------------------------------------------------------
+# ai-v18 票 02 / 03：斗地主修正表的**软标签拟合**（`tools/sgs_train/ddz_fit.py`）
+#
+# 只钉纯函数：有效权重归一的软标签损失、零锚、λ 重定（留一副外）、量化守盒子、以及
+# 「旧 `query_sign` / `lose_weight=0` 不许作用教师对」这一条（签名里根本没有那两个入口）。
+# 重活（80 对复核标签拟合 / 500 副换招）在 `.scratch/ai-v18/probe_teacher.py`，不进这里。
+# ---------------------------------------------------------------------------
+
+
+def _ddz_pair(
+    seed: int,
+    *,
+    identity: str = "lord",
+    diff: dict | None = None,
+    gap: float = 0.0,
+    p: float = 0.8,
+    weight: float = 0.5,
+) -> dict:
+    return {
+        "seed": seed,
+        "identity": identity,
+        "diff": dict(diff if diff is not None else {"g1_slash": 1.0}),
+        "gap": gap,
+        "p": p,
+        "weight": weight,
+    }
+
+
+def test_ddz_soft_label_loss_is_a_weighted_mean_normalised_by_effective_weight():
+    import math
+
+    pairs = [
+        _ddz_pair(1, p=0.9, weight=0.25, diff={"g1_slash": 1.0}, gap=0.0),
+        _ddz_pair(2, p=0.2, weight=0.75, diff={"g1_slash": -1.0}, gap=1.0),
+    ]
+    zero = ddz_fit.pair_loss({}, pairs)
+    sigmoid = lambda z: 1.0 / (1.0 + math.exp(-z))  # noqa: E731
+    expected = (
+        0.25 * -(0.9 * math.log(0.5) + 0.1 * math.log(0.5))
+        + 0.75
+        * -(
+            0.2 * math.log(sigmoid(1.0))
+            + 0.8 * math.log(1.0 - sigmoid(1.0))
+        )
+    ) / (0.25 + 0.75)
+    assert zero == pytest.approx(expected)
+    # 有效权重整体缩放 ⇒ 损失不变（归一，不是求和）
+    scaled = [{**pair, "weight": pair["weight"] * 10.0} for pair in pairs]
+    assert ddz_fit.pair_loss({}, scaled) == pytest.approx(zero)
+    # 空 / 零权重 ⇒ 0.0（没有方向就没有损失）
+    assert ddz_fit.pair_loss({}, []) == 0.0
+    assert ddz_fit.pair_loss({}, [_ddz_pair(1, weight=0.0)]) == 0.0
+
+
+def test_ddz_soft_label_fit_has_no_behaviour_clone_knobs_and_keeps_the_zero_anchor():
+    import inspect
+
+    parameters = inspect.signature(ddz_fit.fit_soft_label).parameters
+    assert "lose_weight" not in parameters
+    assert "query_sign" not in parameters
+    with pytest.raises(TypeError):
+        ddz_fit.fit_soft_label([], lam=1.0, lose_weight=0.0)
+    # 零权重 / 无样本 ⇒ 全零、0 迭代（锚是 0，空表就是「不改」）
+    zero = ddz_fit.fit_soft_label([_ddz_pair(1, weight=0.0)], lam=1.0)
+    assert zero["weights"] == {}
+    assert zero["iterations"] == 0
+    assert zero["effective_weight"] == 0.0
+    # 没有方向（p=0.5 且 gap=0）⇒ 梯度为 0、权重停在零锚上
+    flat = ddz_fit.fit_soft_label(
+        [_ddz_pair(seed, p=0.5, weight=0.5, gap=0.0) for seed in range(4)], lam=1.0
+    )
+    assert flat["weights"]
+    assert all(abs(value) < 1e-9 for value in flat["weights"].values())
+    with pytest.raises(ValueError):
+        ddz_fit.fit_soft_label([], lam=0.0)
+
+
+def test_ddz_soft_label_fit_learns_the_direction_and_stays_inside_the_box():
+    good = [_ddz_pair(seed, p=0.9, weight=0.5) for seed in range(6)]
+    fitted = ddz_fit.fit_soft_label(good, lam=0.01)
+    total = fitted["weights"]["ddz|shared|g1_slash"] + fitted["weights"]["ddz|lord|g1_slash"]
+    assert total > 0.0  # 挑战有更多 g1_slash 且 p > 0.5 ⇒ 正权重
+    assert fitted["loss"] < fitted["loss_at_zero"]
+    # 反向（挑战更差）⇒ 负权重
+    worse = [_ddz_pair(seed, p=0.1, weight=0.5) for seed in range(6)]
+    negative = ddz_fit.fit_soft_label(worse, lam=0.01)
+    assert negative["weights"]["ddz|shared|g1_slash"] + negative["weights"]["ddz|lord|g1_slash"] < 0.0
+    # 盒子：任何 λ 下每个键都在 ±box 内
+    boxed = ddz_fit.fit_soft_label(good, lam=0.01, box=0.05)
+    assert all(abs(value) <= 0.05 + 1e-12 for value in boxed["weights"].values())
+    # 两项特征（共用 + 身份块）都被拟到，且共用 / 身份同列 ⇒ 合成才是读口的权重
+    assert "ddz|shared|g1_slash" in fitted["weights"]
+    assert "ddz|lord|g1_slash" in fitted["weights"]
+    assert "ddz|farmer|g1_slash" not in fitted["weights"]  # 没出现过的身份块不建空行
+
+
+def test_ddz_quantized_rows_obey_both_correction_boxes_and_drop_zero_rows():
+    rows = ddz_fit.quantize_correction(
+        {"ddz|shared|g1_slash": 1.234, "ddz|farmer|g1_slash": 0.0, "ddz|lord|g1_denial": -0.25}
+    )
+    assert rows == (("ddz|lord|g1_denial", -250), ("ddz|shared|g1_slash", 1234))
+    assert ddz_fit.quantize_correction({}) == ()
+    # 单块夹进 ±8000；同一特征的 shared + 身份块**合成**也要夹进 ±8000（读口给的是和）
+    rows = ddz_fit.quantize_correction({"ddz|shared|g1_slash": 5.0, "ddz|lord|g1_slash": 5.0})
+    table = weights.CorrectionTable(name="test_ddz_box", rows=rows)
+    shared = table.value("ddz|shared|g1_slash")
+    lord = table.value("ddz|lord|g1_slash") or 0
+    assert abs(shared) <= weights.CORRECTION_BOX and abs(lord) <= weights.CORRECTION_BOX
+    assert abs(shared + lord) <= weights.CORRECTION_BOX
+    # 越界 ⇒ 量化前就夹住（拟合写回口径同一条）
+    overflow = ddz_fit.quantize_correction({"ddz|shared|g1_slash": 9.0, "ddz|lord|g1_slash": 9.0})
+    table = weights.CorrectionTable(name="test_ddz_overflow", rows=overflow)
+    assert table.value("ddz|shared|g1_slash") == weights.CORRECTION_BOX
+    assert (table.value("ddz|lord|g1_slash") or 0) == 0
+
+
+def test_ddz_lambda_is_chosen_by_leave_one_deal_out_and_is_deterministic():
+    pairs = [_ddz_pair(seed, p=0.9, weight=0.5) for seed in range(8)]
+    grid = (0.01, 0.1, 1.0, 10.0)
+    chosen = ddz_fit.select_lambda(pairs, lambdas=grid)
+    assert chosen == ddz_fit.select_lambda(pairs, lambdas=grid)
+    assert chosen["folds"] == 8  # 按副留一：一折一副
+    assert chosen["best_lambda"] in grid
+    assert chosen["zero_baseline"] is not None
+    best = chosen["lambdas"][f"{chosen['best_lambda']:g}"]
+    assert best["held_out_loss"] < chosen["zero_baseline"]  # 有信号 ⇒ 学到的东西在留出副上比零修正好
+    assert ddz_fit.leave_one_deal_out(pairs, lambdas=grid) == chosen
+    # 没有方向 ⇒ 没有折，退到最大的 λ（更保守）
+    empty = ddz_fit.select_lambda([_ddz_pair(1, weight=0.0)], lambdas=(0.5, 2.0))
+    assert empty["folds"] == 0 and empty["best_lambda"] == 2.0
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-19 验收回改（P1-1 / P2-1）：两道盒子在拟合里、留一副外用可部署权重、
+# 「没有可学特征」≠「没有方向」
+# ---------------------------------------------------------------------------
+
+
+def test_ddz_fit_keeps_both_boxes_at_fit_time_and_scores_lambda_on_the_deployable_table():
+    """验收 P1-1 的合成反例：gap = −8、特征差 1、p = 0.9。
+
+    未约束的拟合会走到合成 **9.74465**（盒子外）；旧版只在量化时夹到 8，且留一副外报的
+    0.33548 是**非部署**权重的损失。现在：拟合变量就是合成权重、``|c| ≤ 8`` 在拟合里，
+    留一副外评估走 :func:`ddz_fit.deployable_weights`（量化 + 两道盒子）⇒ 两列都 = ln 2，
+    λ=0.01 / 0.1 并列 ⇒ 按「并列取更保守」选 **0.1**（旧版会选 0.01）。
+    """
+    import math
+
+    def pair(seed: int) -> dict:
+        return {
+            "seed": seed,
+            "identity": "lord",
+            "diff": {"g1_slash": 1.0},
+            "gap": -8.0,
+            "p": 0.9,
+            "weight": 2 / 24,
+        }
+
+    pairs = [pair(1), pair(2)]
+    for lam in (0.01, 0.1):
+        fitted = ddz_fit.fit_soft_label(pairs, lam=lam)
+        assert fitted["converged"] is True  # 贴边且梯度朝外 ⇒ 投影梯度为 0，算收敛
+        shared = fitted["weights"]["ddz|shared|g1_slash"]
+        identity = fitted["weights"]["ddz|lord|g1_slash"]
+        assert abs(shared) <= 8.0 + 1e-12 and abs(identity) <= 8.0 + 1e-12
+        assert shared + identity == pytest.approx(8.0, abs=1e-9)  # 合成被盒子夹住（不是 9.74）
+        deployable = ddz_fit.deployable_weights(fitted["weights"])
+        assert sum(deployable.values()) == pytest.approx(8.0, abs=1e-9)
+        assert ddz_fit.pair_loss(deployable, pairs) == pytest.approx(math.log(2), abs=1e-6)
+    cv = ddz_fit.select_lambda(pairs, lambdas=(0.01, 0.1, 1.0))
+    assert cv["lambdas"]["0.01"]["held_out_loss"] == pytest.approx(math.log(2), abs=1e-6)
+    assert cv["lambdas"]["0.1"]["held_out_loss"] == pytest.approx(math.log(2), abs=1e-6)
+    # λ=1 学到的合成权重 ≈ 1.8 ⇒ 留出损失远大于 ln 2（不选它）
+    assert cv["lambdas"]["1"]["held_out_loss"] > 1.0
+    # 并列（0.01 / 0.1）⇒ 取更大的 λ（更保守）
+    assert cv["best_lambda"] == 0.1
+    # 两列都在：held_out_loss = 可部署权重（量化 + 盒子）那一列，浮点列只作诊断
+    assert "held_out_loss_float" in cv["lambdas"]["0.01"]
+    assert cv["lambdas"]["0.01"]["held_out_loss_float"] == pytest.approx(math.log(2), abs=1e-6)
+    # 两个身份都出现时，单块 + 合成**同时**在盒子里
+    both = [
+        {"seed": 1, "identity": "lord", "diff": {"g1_slash": 1.0}, "gap": -8.0, "p": 0.95, "weight": 0.5},
+        {"seed": 2, "identity": "farmer", "diff": {"g1_slash": 1.0}, "gap": -8.0, "p": 0.95, "weight": 0.5},
+    ]
+    fitted = ddz_fit.fit_soft_label(both, lam=1e-4)
+    shared = fitted["weights"]["ddz|shared|g1_slash"]
+    lord = fitted["weights"]["ddz|lord|g1_slash"]
+    farmer = fitted["weights"]["ddz|farmer|g1_slash"]
+    assert max(abs(shared), abs(lord), abs(farmer)) <= 8.0 + 1e-12
+    assert abs(shared + lord) <= 8.0 + 1e-12
+    assert abs(shared + farmer) <= 8.0 + 1e-12
+
+
+def test_ddz_deployable_weights_are_quantized_and_obey_both_boxes():
+    fitted = {"ddz|shared|g1_slash": 5.0, "ddz|lord|g1_slash": 5.0}
+    deployable = ddz_fit.deployable_weights(fitted)
+    assert set(deployable) == {"ddz|shared|g1_slash", "ddz|lord|g1_slash"}
+    assert deployable["ddz|shared|g1_slash"] + deployable["ddz|lord|g1_slash"] == pytest.approx(8.0)
+    for value in deployable.values():
+        assert value * weights.WEIGHT_SCALE == float(round(value * weights.WEIGHT_SCALE))
+    # 越界的拟合值量化后夹在盒子里（与 quantize_correction 同一份）
+    assert ddz_fit.deployable_weights({"ddz|shared|g1_slash": 9.0, "ddz|farmer|g1_slash": -1.0}) == {
+        "ddz|shared|g1_slash": 8.0,
+        "ddz|farmer|g1_slash": -1.0,
+    }
+
+
+def test_ddz_fit_without_learnable_features_reports_the_pair_loss_not_zero():
+    """验收 P2-1：``Σω > 0`` 但没有一条特征差 ⇒ 空权重，但损失照 `pair_loss` 算（ln 2）。"""
+    import math
+
+    pairs = [{"seed": 1, "identity": "lord", "diff": {}, "gap": 0.0, "p": 0.75, "weight": 2 / 24}]
+    fitted = ddz_fit.fit_soft_label(pairs, lam=1.0)
+    assert fitted["weights"] == {} and fitted["keys"] == ()
+    assert fitted["effective_weight"] == pytest.approx(2 / 24)
+    assert fitted["direction_points"] == 1
+    assert fitted["loss"] == pytest.approx(math.log(2))  # 0.693147，不是 0
+    assert fitted["loss_at_zero"] == pytest.approx(math.log(2))
+    assert fitted["loss"] == pytest.approx(ddz_fit.pair_loss({}, pairs))
+    # 真的有方向为零（Σω = 0）才是损失 0
+    empty = ddz_fit.fit_soft_label([{**pairs[0], "weight": 0.0}], lam=1.0)
+    assert empty["weights"] == {} and empty["loss"] == 0.0
+    assert empty["effective_weight"] == 0.0 and empty["direction_points"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-19 验收回改（第二轮 P1）：活跃集 Newton + 未收敛不进 λ 选择
+# ---------------------------------------------------------------------------
+
+
+def _boundary_counterexample_pairs() -> list[dict]:
+    """验收给的三副合成反例（地主、p = 0.9、weight = 8/24）。"""
+
+    def pair(seed: int, hp: int, slash: int, gap: float) -> dict:
+        return {
+            "seed": seed,
+            "identity": "lord",
+            "diff": {"g1_target_hp": float(hp), "g1_slash": float(slash)},
+            "gap": gap,
+            "p": 0.9,
+            "weight": 8 / 24,
+        }
+
+    return [pair(1, 1, 1, -8.0), pair(2, 2, 1, 0.0), pair(3, 1, 1, -8.0)]
+
+
+def test_ddz_fit_active_set_newton_keeps_optimising_after_one_weight_hits_the_bound():
+    """验收 P1 的反例：一个权重贴边后，**别的**权重仍要被优化到最优点。
+
+    旧版「无约束 Newton 步 + 逐维截断」：前两副拟合停在（target_hp −4.0933、slash 8），
+    目标 2.4382、``converged=False``，三副留一选成 λ=0.1。活跃集 Newton：冻结贴边且梯度
+    朝外的 slash，在自由维上重解 ⇒ target_hp **+0.8097**、slash **8**、目标 **0.8672**，
+    三副留一选 **λ=0.01**。
+    """
+    pairs = _boundary_counterexample_pairs()
+    fitted = ddz_fit.fit_soft_label(pairs[:2], lam=0.01)
+    assert fitted["converged"] is True
+    hp = fitted["weights"]["ddz|shared|g1_target_hp"] + fitted["weights"]["ddz|lord|g1_target_hp"]
+    slash = fitted["weights"]["ddz|shared|g1_slash"] + fitted["weights"]["ddz|lord|g1_slash"]
+    assert slash == pytest.approx(8.0, abs=1e-9)  # 顶在盒子上边界
+    assert hp == pytest.approx(0.8097, abs=1e-3)  # 旧版 −4.0933（自由维被冻死了）
+    assert fitted["loss"] == pytest.approx(0.8672, abs=1e-3)  # 旧版 2.4382
+    # 两个键都在盒子里、单块也在盒子里
+    assert all(abs(value) <= 8.0 + 1e-12 for value in fitted["weights"].values())
+    cv = ddz_fit.select_lambda(pairs, lambdas=(0.01, 0.1, 1.0))
+    assert cv["best_lambda"] == 0.01  # 旧版选 0.1
+    assert all(entry["converged"] for entry in cv["lambdas"].values())
+    assert cv["lambdas"]["0.01"]["held_out_loss"] < cv["lambdas"]["0.1"]["held_out_loss"]
+
+
+def test_ddz_lambda_selection_never_uses_an_unconverged_fit(monkeypatch):
+    """验收 P1 第 3 条：未收敛的折不能拿去挑 λ（记 None + converged=False，跳过它）。"""
+    pairs = _boundary_counterexample_pairs()
+    original = ddz_fit.fit_soft_label
+
+    def fake_unconverged_at_001(pairs, *, lam, **kwargs):
+        result = original(pairs, lam=lam, **kwargs)
+        if abs(lam - 0.01) < 1e-12:
+            return {**result, "converged": False}
+        return result
+
+    monkeypatch.setattr(ddz_fit, "fit_soft_label", fake_unconverged_at_001)
+    cv = ddz_fit.select_lambda(pairs, lambdas=(0.01, 0.1, 1.0))
+    entry = cv["lambdas"]["0.01"]
+    assert entry["converged"] is False
+    assert entry["unconverged_folds"] == entry["folds"] == 3
+    assert entry["converged_folds"] == 0
+    assert entry["held_out_loss"] is None and entry["held_out_loss_float"] is None
+    assert cv["best_lambda"] == 0.1  # 0.01 被排除，不拿它凑最优
+    # 全部 λ 都不收敛 ⇒ 没有可选 λ（best_lambda = None），不报一个假最优
+    monkeypatch.setattr(
+        ddz_fit,
+        "fit_soft_label",
+        lambda pairs, *, lam, **kwargs: {**original(pairs, lam=lam, **kwargs), "converged": False},
+    )
+    empty = ddz_fit.select_lambda(pairs, lambdas=(0.01, 0.1, 1.0))
+    assert empty["best_lambda"] is None
+    assert all(item["held_out_loss"] is None for item in empty["lambdas"].values())

@@ -161,12 +161,15 @@ tier_patterns() {
       # qexam.py；含一次真实斗地主局的「带 Q / 不带 Q 决策逐条相等」与跨 hash 子进程）。
       # ai-value 票 01：V 读数（tools/ai_eval/vreadout.py；纯函数 / 阵营折算 / 信息边界 /
       # 源码纪律；不跑采集 / 拟合）。
+      # ai-v18 票 02：斗地主修正表的教师小样纯函数核（tools/sgs_train/ddz_fit.py；种子切分 /
+      # 分层配额 / 可见等价类 / 软标签 / 放大门判词；重活不进票档，只在 .scratch 跑）。
       printf '%s\n' \
         'tests/test_web.py' \
         'tests/test_doudizhu_web.py' \
         'tests/test_doudizhu_shared.py' \
         'tests/test_ai_qeval.py' \
         'tests/test_ai_value.py' \
+        'tests/test_ddz_teacher.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
