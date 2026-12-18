@@ -31,6 +31,13 @@
    - **0 样本的键读出来是 :func:`anchor`，不是 0**：新武将上线时 AI 对那条新技能仍有意
      见（读的是手写值），不会"恰好对最新那条技能没有任何意见"。
 
+4. **第四张表：斗地主修正表**（`ai-v18` 票 01 / ADR-047）。只对 ``variant == "doudizhu"``
+   生效的**加性整数表**，**另开键前缀** ``ddz|<块>|<特征名>``（块 = ``shared`` / ``lord`` /
+   ``farmer``），**锚 = 0、初始全零**。它**不并入** :data:`SHARED_B`、不走三族的键语法
+   （:func:`family` 对 ``ddz|`` 前缀照旧 fail-closed），也不参与 :class:`WeightTable` 的族校验
+   ——故另立 :class:`CorrectionTable` 与 :func:`correction_weight_cached` 这一个读口。
+   候选分 = v16 原分 + 共用修正 + 身份修正；表空 / 全零 / 组关闭时**逐 float 等于** v16。
+
 **锚为什么是"从键派生"而不是一张几百行的表**：锚只取决于键自己在命名空间里的位置——
 B 族 = 既有系数（已烘进项值）、C 族 = 既有关系系数（按关系类）、A 族 = ``SKILL_VALUES``
 里那条技能的手写值。派生的写法让**新武将 / 新技能自动有锚**（不必回来补表），也让
@@ -60,13 +67,21 @@ from types import MappingProxyType, ModuleType
 
 from sgs.data import Mode
 
-from .weights_data import IDENTITY_AC_ROWS, SHARED_B_ROWS
+from .weights_data import DOUDIZHU_ROWS, IDENTITY_AC_ROWS, SHARED_B_ROWS
 
 __all__ = [
     "A_SKILL_ANCHOR_FALLBACK",
     "B_ANCHOR",
     "BUCKET_SEP",
     "C_ANCHORS",
+    "CORRECTION_ANCHOR",
+    "CORRECTION_BLOCKS",
+    "CORRECTION_BOX",
+    "CORRECTION_FAMILY",
+    "CORRECTION_GROUPS",
+    "CORRECTION_GROUP_SWITCHES",
+    "CORRECTION_IDENTITIES",
+    "DOUDIZHU_CORRECTION",
     "FAMILY_A",
     "FAMILY_B",
     "FAMILY_C",
@@ -76,14 +91,18 @@ __all__ = [
     "PVE_AC",
     "RELATION_CLASSES",
     "SHARED_B",
+    "CorrectionTable",
     "WeightTable",
     "a_key",
     "anchor",
     "b_key",
     "bucket_key",
     "c_key",
+    "correction_key",
+    "correction_weight_cached",
     "family",
     "has_bucketed_b",
+    "has_correction",
     "local_policy",
     "table_for",
     "unregistered_anchor",
@@ -478,6 +497,212 @@ def table_for(mode: Mode) -> WeightTable:
     return MODE_BLOCKS[mode]
 
 
+# ---------------------------------------------------------------------------
+# 斗地主修正表（`ai-v18` 票 01 / ADR-047）：另一张表、另一套键、锚 = 0
+# ---------------------------------------------------------------------------
+
+CORRECTION_FAMILY = "ddz"
+"""斗地主修正表的**键前缀**：``ddz|<块>|<特征名>``（`ai-v18` 票 01 / ADR-047）。
+
+B / C / A 三族是"共享 B 表 / 交互 / 事件"的键空间；这张表是**另一张表**的键空间，故另开
+一个前缀：它**不并入** :data:`SHARED_B`、不进 :class:`WeightTable` 的族校验，
+:func:`family` 也因此对它 fail-closed（``ddz|…`` 不是三族里的一族）。
+"""
+
+CORRECTION_BLOCKS: tuple[str, ...] = ("shared", "lord", "farmer")
+"""修正表的三个**块**：``shared`` = 共用块（两身份共享的权重）、``lord`` / ``farmer`` = 身份块。
+
+一张修正表 = 共用块 + 身份块；一个特征的读法是 ``shared + 本座位的身份块``（见
+:func:`correction_weight_cached`）。身份块**按座位的身份取**（地主 = 唯一的 ``ENEMY``、
+农民 = ``ALLY``），不按人数、不按座位号猜。
+"""
+
+CORRECTION_IDENTITIES: tuple[str, ...] = ("lord", "farmer")
+"""身份块的**取值闭集**（与 :data:`CORRECTION_BLOCKS` 的 ``lord`` / ``farmer`` 同字面量）。"""
+
+CORRECTION_GROUPS: tuple[str, ...] = ("g1", "g2", "g3")
+"""三组修正特征的**闭集**（`ai-v18` spec §2.2：① 地主 / ② 农民 / ③ 模式选择）。
+
+组的语义住在 :mod:`sgs.agents.features`（特征名前缀同字面量）；本表只登记"有哪些组"与开关。
+"""
+
+CORRECTION_GROUP_SWITCHES: Mapping[str, bool] = MappingProxyType(
+    {"g1": True, "g2": True, "g3": True}
+)
+"""每组的**开关**（`ai-v18` spec §2.2："每组一个开关，关掉 = 不加该组"）。
+
+关掉 = 该组的特征**一条都不产出**（不是权重置零）：产出方
+:func:`~sgs.agents.features.doudizhu_features` 只读这张表。三组全关或表全零 ⇒ 零修正 ⇒
+逐 float 回到 v16 的原路径。
+"""
+
+CORRECTION_ANCHOR = 0.0
+"""修正表的锚 = **0**（不是 B 族的 1.0）：多一行 = 多一个可学参数，没有"不改就是今天"的系数。"""
+
+CORRECTION_BOX = 8000
+"""**权重盒子**（`ai-v18` 票 01 票面预注册）：一个特征的权重 ∈ [−8.0, +8.0] 分，整数刻度 ±8000。
+
+**两个方向上都要守住**（2026-12-19 验收点名：共用 +8 与身份 +8 会合成 +16，那是盒子外的数）：
+
+1. **单块**：任一行 ∈ [−8000, +8000]；
+2. **合成**：同一特征的 ``shared + lord``、``shared + farmer`` 各自 ∈ [−8000, +8000]——读口
+   （:func:`_correction_from`）给的正是这个**和**，故它才是"一个特征的权重"。
+
+两条都由 :class:`CorrectionTable` 的构造期校验执行：**拟合写回**（``fit`` / 整表重写）与
+**版本加载**（``ai_eval.versions`` 用同一个构造器核）都会撞上它，越界即 ``ValueError``。
+"""
+
+
+def correction_key(block: str, feature: str) -> str:
+    """修正表的键：``ddz|<块>|<特征名>``；块不在闭集 / 特征名空或带分隔符 ⇒ ``ValueError``。
+
+    与 :func:`b_key` / :func:`c_key` 同一姿态：读取方一律经构造子，不手写 f-string。
+    """
+    if block not in CORRECTION_BLOCKS:
+        raise ValueError(
+            f"斗地主修正表的块必须取自闭集 {CORRECTION_BLOCKS}：{block!r}"
+        )
+    if not isinstance(feature, str) or not feature or _SEP in feature:
+        raise ValueError(f"斗地主修正表的特征名必须非空且不含分隔符 {_SEP!r}：{feature!r}")
+    return f"{CORRECTION_FAMILY}{_SEP}{block}{_SEP}{feature}"
+
+
+def _is_correction_key(key: object) -> bool:
+    """这个键是不是一条**合法的修正表键**（只读键面，不查表）。"""
+    if not isinstance(key, str):
+        return False
+    head, sep, rest = key.partition(_SEP)
+    if head != CORRECTION_FAMILY or not sep:
+        return False
+    block, sep2, feature = rest.partition(_SEP)
+    return bool(sep2) and block in CORRECTION_BLOCKS and bool(feature) and _SEP not in feature
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionTable:
+    """**斗地主修正表**的拟合值（`ai-v18` 票 01 / ADR-047）：名字寻址、**只许尾部追加**、锚 0。
+
+    与 :class:`WeightTable` 的两条差别（故另立一个类型）：键前缀是 :data:`CORRECTION_FAMILY`
+    （不是 B / C / A 三族），**下限是 0 而不是"不改就是今天"**——表空 / 全零时修正分恒为 0，
+    候选分逐 float 等于 v16。值同样是**整数刻度**（``× WEIGHT_SCALE``），与 B 表同一份口径：
+    整数不省内存，是为了逐字节可复现。
+    """
+
+    name: str
+    """表名（只用于报错 / 台账可读）。"""
+
+    rows: tuple[tuple[str, int], ...] = ()
+    """``(键, 拟合值)`` 的**追加序**（先来的在前；不排序——顺序本身就是台账）。"""
+
+    def __post_init__(self) -> None:
+        seen: dict[str, int] = {}
+        by_feature: dict[str, dict[str, int]] = {}
+        for index, (key, value) in enumerate(self.rows):
+            if not _is_correction_key(key):
+                raise ValueError(
+                    f"表 {self.name!r} 只收 {CORRECTION_FAMILY}|<块>|<特征> 的键"
+                    f"（块 ∈ {CORRECTION_BLOCKS}）：{key!r}"
+                )
+            if key in seen:
+                raise ValueError(
+                    f"表 {self.name!r} 里 {key!r} 重复（第 {seen[key]} 行与第 {index} 行）："
+                    "权重表按名字寻址，重复键等于两条互相覆盖的账"
+                )
+            seen[key] = index
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(
+                    f"表 {self.name!r} 的 {key!r} 不是整数刻度值（×{WEIGHT_SCALE}）：{value!r}"
+                )
+            if abs(value) > CORRECTION_BOX:
+                raise ValueError(
+                    f"表 {self.name!r} 的 {key!r} = {value} 出了权重盒子 ±{CORRECTION_BOX}"
+                    f"（±{CORRECTION_BOX / WEIGHT_SCALE} 分）：盒子是签前预注册的，越界即拒"
+                )
+            block, _sep, feature = key.partition(_SEP)[2].partition(_SEP)
+            by_feature.setdefault(feature, {})[block] = value
+        # **合成**也要在盒子里：读口交出去的是 `shared + 身份块`，故那个和才是"一个特征的权重"。
+        for feature in sorted(by_feature):
+            blocks = by_feature[feature]
+            shared = blocks.get("shared", 0)
+            for identity in CORRECTION_IDENTITIES:
+                total = shared + blocks.get(identity, 0)
+                if abs(total) > CORRECTION_BOX:
+                    raise ValueError(
+                        f"表 {self.name!r} 的特征 {feature!r} 在 {identity} 块上的**合成权重** = "
+                        f"{total}（shared {shared} + {identity} {blocks.get(identity, 0)}）"
+                        f"出了权重盒子 ±{CORRECTION_BOX}：单块各在盒内不够，合起来也得在"
+                    )
+
+    def keys(self) -> tuple[str, ...]:
+        """已有拟合值的键（追加序）。"""
+        return tuple(key for key, _value in self.rows)
+
+    def values(self) -> tuple[int, ...]:
+        """已有拟合值的**整数刻度**（与 :meth:`keys` 同序）。"""
+        return tuple(value for _key, value in self.rows)
+
+    def value(self, key: str) -> int | None:
+        """这个键的拟合值（整数刻度）；``None`` = **没有样本**（读方回落 :data:`CORRECTION_ANCHOR`）。"""
+        for candidate, value in self.rows:
+            if candidate == key:
+                return value
+        return None
+
+    def fit(self, key: str, value: int) -> "CorrectionTable":
+        """**尾部追加**一行（返回新表；既有行逐位不变）；重复键 ⇒ ``ValueError``。"""
+        if key in self.keys():
+            raise ValueError(f"表 {self.name!r} 里已经有 {key!r}：权重表只许尾部追加")
+        return CorrectionTable(name=self.name, rows=(*self.rows, (key, value)))
+
+
+DOUDIZHU_CORRECTION = CorrectionTable(name="doudizhu_correction", rows=DOUDIZHU_ROWS)
+"""**斗地主修正表**（`ai-v18` 票 01）：只对 ``variant == "doudizhu"`` 生效的加性整数表。
+
+行由 ``weights_data.py`` 的 :data:`~sgs.agents.weights_data.DOUDIZHU_ROWS` 给（本票**初始全零**
+= 空表：拟合是票 03 的活）。空表 / 全零 ⇒ :func:`has_correction` 为假 ⇒ 决策路径走 v16
+原路径，打分器的 float 与抽签流逐位不变。
+"""
+
+
+def _correction_from(table: CorrectionTable, feature: str, identity: str) -> float:
+    """一个特征在**这张表**里的权重 = ``共用块 + 身份块``（整数刻度 ÷ :data:`WEIGHT_SCALE`）。
+
+    两个块都缺 ⇒ :data:`CORRECTION_ANCHOR`（0.0）。身份不在闭集 ⇒ ``ValueError``：读错块是
+    编程错误，不能静默落成"农民那一格"。
+    """
+    if identity not in CORRECTION_IDENTITIES:
+        raise ValueError(
+            f"斗地主修正表的身份块必须取自闭集 {CORRECTION_IDENTITIES}：{identity!r}"
+        )
+    total = 0
+    for block in ("shared", identity):
+        fitted = table.value(correction_key(block, feature))
+        if fitted is not None:
+            total += fitted
+    return total / WEIGHT_SCALE if total else CORRECTION_ANCHOR
+
+
+@lru_cache(maxsize=4096)
+def correction_weight_cached(feature: str, identity: str) -> float:
+    """**斗地主修正表的读口**（决策路径专用）：``共用修正 + 身份修正`` 的权重，单位 = 分。
+
+    键空间与 B 表一样是**有限闭集**（特征名由 :mod:`sgs.agents.features` 的源码字面量决定、
+    身份块是 :data:`CORRECTION_IDENTITIES` 的二值闭集），``lru_cache`` 因此不会变成无界缓存。
+    表全零 ⇒ 每个特征都读 0.0 ⇒ 修正分恒 0（:func:`has_correction` 更早就把这条路跳过了）。
+    """
+    return _correction_from(DOUDIZHU_CORRECTION, feature, identity)
+
+
+def has_correction() -> bool:
+    """斗地主修正表里有没有**非零**行（决策路径据此决定要不要算修正特征）。
+
+    "空表 / 全零"两条都走 v16 原路径：:func:`~sgs.agents.features.doudizhu_features` 的产出
+    根本不进总分，``respond`` 也不多算一次特征。**组开关**另由
+    :data:`CORRECTION_GROUP_SWITCHES` 管：三组全关同样等于零修正。
+    """
+    return any(value != 0 for _key, value in DOUDIZHU_CORRECTION.rows)
+
+
 def weight(key: str, mode: Mode = Mode.IDENTITY) -> float:
     """**读一个键的权重**：有拟合值读拟合值（整数刻度 ÷ :data:`WEIGHT_SCALE`），没有读
     :func:`anchor`（0 样本不归零）。
@@ -517,6 +742,7 @@ def local_policy(
     rows: tuple[tuple[str, int], ...],
     *,
     label: str = "",
+    correction_rows: tuple[tuple[str, int], ...] = (),
 ) -> ModuleType:
     """版本局部的权重读口（`ai-view` 票 15）：B 表只用**传入的冻结行**，不读本模块的全局表。
 
@@ -537,11 +763,22 @@ def local_policy(
     ``b_weight_cached(item, token=None)`` 与主读口同一条回落链（:func:`_b_weight_from`）；
     ``has_bucketed_b`` 由**冻结行自己**判定：ai-v13 / ai-v14 的行没有 ``@`` ⇒ False ⇒
     旧版 ``respond`` 不传 token、行为逐字节不变（`ai-train` 票 08a）。
+
+    **斗地主修正表**（`ai-v18` 票 01）：``correction_rows`` = 该版本 ``weights_data.py`` 里
+    ``DOUDIZHU_ROWS`` 的冻结行。**旧版本没有这张表** ⇒ 传空元组 ⇒ ``has_correction()`` 为假
+    ⇒ 零修正（**不读主树那张表**，与 B 表同一条"不许静默回落"的纪律）。因此
+    :func:`correction_weight_cached` / :func:`has_correction` /
+    :data:`DOUDIZHU_CORRECTION` 三个名字由代理**接管**（同 ``SHARED_B`` / ``b_weight_cached``
+    那一组），其余纯代码面（键语法 / 组开关 / 闭集 / :class:`CorrectionTable`）按当前模块引用。
     """
     table = WeightTable(
         name=f"shared_b@{label}" if label else "shared_b",
         families=(FAMILY_B,),
         rows=rows,
+    )
+    correction = CorrectionTable(
+        name=f"doudizhu_correction@{label}" if label else "doudizhu_correction",
+        rows=correction_rows,
     )
 
     @lru_cache(maxsize=4096)
@@ -553,6 +790,13 @@ def local_policy(
 
     def has_fitted_b() -> bool:
         return bool(table.rows)
+
+    @lru_cache(maxsize=4096)
+    def correction_weight_cached(feature: str, identity: str) -> float:
+        return _correction_from(correction, feature, identity)
+
+    def has_correction() -> bool:
+        return any(value != 0 for _key, value in correction.rows)
 
     def weight(key: str, mode: Mode = Mode.IDENTITY) -> float:
         if family(key) != FAMILY_B:
@@ -573,17 +817,25 @@ def local_policy(
     policy.has_bucketed_b = has_bucketed_b
     policy.has_fitted_b = has_fitted_b
     policy.weight = weight
+    # 斗地主修正表（`ai-v18` 票 01）：与 B 表同一档——**按版本冻结**，旧版没有这张表就是
+    # 显式空表（`correction_rows=()`），不静默读主树。
+    policy.DOUDIZHU_CORRECTION = correction
+    policy.correction_weight_cached = correction_weight_cached
+    policy.has_correction = has_correction
     # 纯代码面按**当前模块**原样引用（键语法 / 锚 / 族常数 / WeightTable）：它们是代码语义，
     # 不是随版本冻结的数值。数据面与四个读口由代理自己接管，故按名字跳过。
     own = frozenset(
         {
+            "DOUDIZHU_CORRECTION",
             "IDENTITY_AC",
             "MODE_BLOCKS",
             "NO_IDENTITY_AC",
             "PVE_AC",
             "SHARED_B",
             "b_weight_cached",
+            "correction_weight_cached",
             "has_bucketed_b",
+            "has_correction",
             "has_fitted_b",
             "local_policy",
             "table_for",
@@ -594,9 +846,12 @@ def local_policy(
     for name in copied:
         setattr(policy, name, globals()[name])
     policy.__all__ = (
+        "DOUDIZHU_CORRECTION",
         "SHARED_B",
         "b_weight_cached",
+        "correction_weight_cached",
         "has_bucketed_b",
+        "has_correction",
         "has_fitted_b",
         "weight",
         *copied,

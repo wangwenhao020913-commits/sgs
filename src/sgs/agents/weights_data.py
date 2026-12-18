@@ -7,11 +7,17 @@ B 族 = 成对偏好拟合（票 08c）；A / C 族沿用 08b 第一轮的值（
 语义约束：d4_equip_before_lethal_slash · margin = 0.05 · 拟合 gap = 0.06833929469062094 · 整数量化 gap = 0.0700000000000005（整数量化满足 = True）。
 语义约束：d4_equip_before_lethal_slash_public · margin = 0.05 · 拟合 gap = 0.050000000000002265 · 整数量化 gap = 0.049999999999999156（整数量化满足 = True）。
 整数量化修补（保住约束 gap）：b|目标数 -1 格。
+
+**斗地主修正表**（`ai-v18` 票 01 / ADR-047）：``DOUDIZHU_ROWS`` 是本文件里的**第三张表**
+（键前缀 ``ddz|<块>|<特征>``，锚 0）。它由本票**手工落成空表**（初始全零 = 零修正），
+拟合写回是票 03 的活（``tools/sgs_train/fit.py`` 整块重写本文件时必须保留这张表）；
+旧版本冻结的 ``weights_data.py`` 没有这个符号 ⇒ 加载器按**空表**读（不读主树）。
 """
 
 from __future__ import annotations
 
 __all__ = [
+    "DOUDIZHU_ROWS",
     "FIT_LAMBDA",
     "FIT_SAMPLES",
     "IDENTITY_AC_ROWS",
@@ -4271,3 +4277,11 @@ IDENTITY_AC_ROWS: tuple[tuple[str, int], ...] = (
     ('c|move:USE|self', 47),
     ('c|move:USE|unknown', -20),
 )
+
+DOUDIZHU_ROWS: tuple[tuple[str, int], ...] = ()
+"""**斗地主修正表**的行（`ai-v18` 票 01 / ADR-047）：初始**空表** = 零修正。
+
+键 = ``ddz|<块>|<特征名>``（块 ∈ ``shared`` / ``lord`` / ``farmer``），整数刻度 ``× 1000``，
+锚 = 0（缺行 ⇒ 0，不是 B 表的 1.0）。空表 / 全零 / 三组开关全关 ⇒ 候选分逐 float 等于 v16；
+写回是票 03（拟合新表）的活，本票不填任何一行。
+"""

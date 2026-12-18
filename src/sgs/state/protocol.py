@@ -1023,6 +1023,19 @@ class PlayerView(_FrozenModel):
     processing: tuple[CardRef, ...]
     turn_seat: int | None
     phase: Phase | None
+    variant: Literal["doudizhu"] | None = Field(default=None, exclude=True)
+    """**建局变体**的只读投影（ai-v18 票 01 / spec §2.2）：``RuleConfig.pve.variant`` 的投影读口。
+
+    取值与 :attr:`~sgs.data.rule_config.PveConfig.variant` 逐字相同（``None`` = 普通局 /
+    普通 PvE，``"doudizhu"`` = 3 人斗地主）；**不另立第二份判据**，也**不许按人数推断**
+    （3 人身份局 / 3 人普通 PvE 与斗地主人数相同，人数推不出变体）。投影只读
+    ``state.rule_config.pve``（建局配置，公开事实），不读任何隐藏面。
+
+    ``exclude`` 与 ``chained`` / ``hero`` 同一条纪律：**不进记录流**（47 条冻结金录像 +
+    60 条基线逐字节不变）；它也不进网页载荷（没有展示读取方）。**唯一的 AI 读者** =
+    斗地主修正表（:func:`sgs.agents.features.doudizhu_features`，只对 ``"doudizhu"`` 生效），
+    读点登记在 ``_AI_READ_POINTS["PlayerView"]["variant"]``。
+    """
     hero_zone_cards: tuple[CardRef, ...] = Field(default=(), exclude=True)
     """**本人当宿主的区**的牌面（票 27），外加**他人**的公开手牌等价区（Q5A / Q7=B；星甘宁票 01）。
 

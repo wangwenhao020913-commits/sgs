@@ -824,6 +824,18 @@ FEATURES_FUNCTIONS = frozenset(
         "unweighted_candidate_score",
         "position_score",
         "linear",
+        # ai-v18 票 01：斗地主修正特征（另一张表、另一套键；`ddz|<块>|<特征>`，锚 0）。
+        # 它们只读可见面、不另算局面量（杀族 / 斩杀走启发式那**一份**，见
+        # `_correction_slash` / `_correction_kills` 的函数内延迟 import）。
+        "enabled_correction_groups",
+        "correction_identity",
+        "_correction_ring",
+        "_correction_spent",
+        "_correction_slash",
+        "_correction_damage",
+        "_correction_kills",
+        "doudizhu_features",
+        "doudizhu_correction",
     }
 )
 """``features.py`` 的**顶层函数闭集**：加一个就回来评审（"没有第二套局面量实现"的机械面）。"""

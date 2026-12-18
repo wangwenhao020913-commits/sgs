@@ -60,6 +60,18 @@ def _visible_identity(player: Player, *, viewer: int) -> Identity | None:
     return None
 
 
+def _variant_of(state: GameState) -> str | None:
+    """本局的**建局变体**（ai-v18 票 01 / spec §2.2）：``rule_config.pve.variant`` 原样照搬。
+
+    唯一真源 = 建局配置（:attr:`~sgs.state.models.GameState.rule_config` 的 ``pve.variant``）：
+    普通局（``pve is None``）与普通 PvE（``variant is None``）⇒ ``None``，斗地主 ⇒
+    ``"doudizhu"``。**不按人数推断**（3 人身份局 / 3 人普通 PvE 与斗地主人数相同），也不从
+    「谁有飞扬 / 跋扈」反推——那会把"变体的定义"变成"技能表的副作用"。
+    """
+    pve = state.rule_config.pve
+    return None if pve is None else pve.variant
+
+
 def _is_public_hero_zone(skill_id: str) -> bool:
     """``is_public_hero_zone`` 的投影侧入口（Q5A / Q7=B；星甘宁票 01）。
 
@@ -497,6 +509,9 @@ def project(
         processing=state.refs(state.processing),
         turn_seat=state.turn_seat,
         phase=state.phase,
+        # 建局变体（ai-v18 票 01）：`rule_config.pve.variant` 的只读投影，`exclude=True`
+        # ⇒ 不进记录流（47 条冻结金录像 + 60 条基线逐字节不变）。
+        variant=_variant_of(state),
         # 牌面 = 本人当宿主的区（原序）在前，其后是**他人**的公开手牌等价区（Q5A / Q7=B；
         # 星甘宁票 01）。`with_faces` 只对本人座位为真，故他人那几份 facts 的第二格
         # 天然只剩公开区；没有铃时其余座位的第二格恒空 ⇒ 与既有逐字节相同。

@@ -5138,8 +5138,20 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "把公开事实摊成行为类 × 先手方，喂精确联合后验；只读 actor / targets / "
                     "fact_class / window / 公开载荷，不读隐藏手牌或未亮明身份",
                 ),
-                "turn_seat": (False, "回合归属不参与打分：没有'我的回合'加权"),
+                "turn_seat": (
+                    True,
+                    "回合归属对 v16 打分不参与（没有'我的回合'加权）；`ai-v18` 票 01 起"
+                    "**斗地主修正特征**读它算行动顺序（『我之后最先行动的农民是谁』/ "
+                    "『我是否先于地主行动』，features._correction_ring），零修正时一个数都不改",
+                ),
                 "phase": (False, "阶段不参与打分：是不是出牌阶段由询问类型本身表达"),
+                "variant": (
+                    True,
+                    "建局变体（`ai-v18` 票 01 / spec §2.2）：**斗地主修正表**唯一的开闸读点——"
+                    "只有 ``'doudizhu'`` 才算『共用修正 + 身份修正』；变体由建局配置投影"
+                    "（不按人数推断），非斗地主局这一格恒 ``None`` ⇒ 零修正 = v16 原路径。"
+                    "身份不读这里，读 ``PlayerPublic.identity``",
+                ),
             }
         ),
         "PlayerPublic": MappingProxyType(
@@ -8246,6 +8258,70 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
 # ---------------------------------------------------------------------------
 
 
+def _doudizhu_corrections(
+    query: Query, actions: Sequence[Action]
+) -> list[float] | None:
+    """**斗地主修正表**给出的候选修正分（`ai-v18` 票 01 / spec §2.2 / ADR-047）；``None`` = 零修正。
+
+    三条闸门按代价从低到高，任意一条挡住就``None``：
+
+    1. 不是斗地主变体（``query.view.variant``）⇒ 不产出（身份局 / 普通 PvE 一个字节不动）；
+    2. 修正表**空 / 全零**（``weight_policy.has_correction()``）⇒ 不算特征（v16 原路径）；
+    3. 三组开关全关 / 身份看不见 / 全部候选都算不出非零修正 ⇒ 仍按零修正走。
+
+    候选分 = **v16 原分 + 共用修正 + 身份修正**（:func:`features.doudizhu_correction`）。
+    权重一律经**本模块的 ``weight_policy``**（版本局部代理）读，并把它**显式传给**
+    ``features.doudizhu_correction`` —— 不传就读主树那张表（2026-12-19 验收：冻结版本拿不到
+    自己的 ``DOUDIZHU_ROWS``，P0）。旧版本的 ``weights_data.py`` 没有这张表 ⇒
+    ``has_correction() -> False`` ⇒ 老版本逐字节不变。
+    """
+    if query.view.variant != features.DOUDIZHU_VARIANT:
+        return None
+    if not weight_policy.has_correction():
+        return None
+    corrections = [
+        features.doudizhu_correction(query, action, weight_policy=weight_policy)
+        for action in actions
+    ]
+    if not any(corrections):
+        return None
+    return corrections
+
+
+def _candidates(query: Query) -> list[Action]:
+    """这一问的**应答候选集**：``legal_actions`` + AI 自拼的那些复合候选。
+
+    三处增量（与 ``respond`` 历史写法逐字一致，不改任何候选）：
+
+    - **预发动 / 转化清单**（W4-4 / W4-fix-2）：复合动作不在 ``legal_actions`` 里，AI 按清单
+      自己填；同一个技能若也给了骨架候选（未删的被动入口），用填好的那份**替换**它；
+    - **借刀两层清单**（W5-02b）：AI 读 ``card_preactivations`` 自己填 A / Bn；
+    - **不枚举档多选**（yijiang-2014-round2 票 21）：候选只有一条骨架 ⇒ 用
+      ``_assembled_option_set`` 拼出来的那一条**取代**它（「至多」的 ``Pass`` 照旧参评）。
+
+    抽出来是为了让**验收脚本读同一份候选集**（零 rollout 门）：只数 ``legal_actions`` 会漏掉
+    飞扬这类**复合发动动作**（2026-12-19 验收点名）。
+    """
+    actions: list[Action] = list(query.legal_actions)
+    composites = _preactivation_candidates(query)
+    if composites:
+        filled = {action.skill_id for action in composites}
+        actions = [
+            action
+            for action in actions
+            if not (isinstance(action, ActivateSkill) and action.skill_id in filled)
+        ]
+        actions.extend(composites)
+    actions.extend(_card_preactivation_candidates(query))
+    if getattr(query, "structural", False) and isinstance(query, SelectOptionsQuery):
+        assembled = _assembled_option_set(query)
+        actions = [
+            action for action in actions if not isinstance(action, SelectOptions)
+        ]
+        actions.append(assembled)
+    return actions
+
+
 class HeuristicPlayer:
     """规则启发式参与者：打分取最高，平分由 ``"ai"`` 子流打破（票 13 §结构）。
 
@@ -8257,32 +8333,7 @@ class HeuristicPlayer:
         self._rng = rng
 
     def respond(self, query: Query) -> Action:
-        actions: list[Action] = list(query.legal_actions)
-        # W4-4：预发动后复合动作**不在候选里**，AI 自己按清单填；同一个技能若也给了
-        # 骨架候选（未删的被动入口），用填好的那份替换它——"确认 = 填表"是这一档的语义。
-        composites = _preactivation_candidates(query)
-        if composites:
-            filled = {action.skill_id for action in composites}
-            actions = [
-                action
-                for action in actions
-                if not (
-                    isinstance(action, ActivateSkill) and action.skill_id in filled
-                )
-            ]
-            actions.extend(composites)
-        # W5-02b：借刀的**外层两步清单**（附带指定）——复合使用同样不在候选里，
-        # AI 读 ``card_preactivations`` 自己填 A / Bn；持刀者窗口的 a / b 由后续询问应答。
-        actions.extend(_card_preactivation_candidates(query))
-        # **不枚举档**多选（yijiang-2014-round2 票 21）：候选里只有一条骨架，AI 按
-        # `_assembled_option_set` 自己拼合法集合来取代它（骨架不是答案集）；「至多」的
-        # 放弃出口 ``Pass`` 仍是候选、照旧参评。
-        if getattr(query, "structural", False) and isinstance(query, SelectOptionsQuery):
-            assembled = _assembled_option_set(query)
-            actions = [
-                action for action in actions if not isinstance(action, SelectOptions)
-            ]
-            actions.append(assembled)
+        actions = _candidates(query)
         if not actions:
             raise ValueError(f"{query.kind} 询问没有候选行动，参与者无法应答")
         scorer = _SCORERS[QueryKind(query.kind)]
@@ -8296,6 +8347,14 @@ class HeuristicPlayer:
             ]
         else:
             scores = [scorer(query, action) for action in actions]
+        corrections = _doudizhu_corrections(query, actions)
+        if corrections is not None:
+            # 修正分**只加在**已有分数上（候选分 = v16 原分 + 共用修正 + 身份修正）；
+            # 零修正那条路整段跳过 ⇒ 分数与抽签流逐 float 等于 v16（spec §2.2）。
+            scores = [
+                score + correction
+                for score, correction in zip(scores, corrections, strict=True)
+            ]
         best = max(scores)
         winners = [action for score, action in zip(scores, actions) if score == best]
         return winners[self._rng.randbelow(len(winners))]

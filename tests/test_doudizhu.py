@@ -21,17 +21,22 @@ AI 适配回归（doudizhu 票 11 / spec §4 / `docs/agents/ai-adaptation.md` §
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from sgs.agents import (
     HeuristicPlayer,
     TapePlayer,
+    features as feature_module,
     heuristic as heuristic_scoring,
     is_designation_use,
     is_structural_answer,
     is_structured_activation,
     tape_from_journal,
+    weights as weight_module,
 )
 from sgs.data import (
     MODE_SITE_SLOTS,
@@ -85,6 +90,7 @@ from sgs.state import (
     Pass,
     Phase,
     PlayPhaseQuery,
+    PlayerView,
     QueryKind,
     SelectCards,
     SelectOption,
@@ -94,6 +100,9 @@ from sgs.state import (
     project,
 )
 from sgs.timing import Timing
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
 
 from support import (
     PassPlayer,
@@ -1914,3 +1923,389 @@ def test_the_doudizhu_ai_landlord_attacks_both_peasants(observer: int) -> None:
     assert action.targets and action.targets[0] in peasants, (
         f"AI 地主该打两名农民之一（座位 {peasants}，实得 {action.targets!r}）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 10) 斗地主修正表（ai-v18 票 01 / spec §2.2 / ADR-047）
+#
+# 读点（`PlayerView.variant`）/ 零修正 = v16 / 保护性战术用例。修正表本票**初始全零**，
+# 故下面所有"零修正"判据必须在 HEAD 上直接成立；后面几条把表临时换成非零行，看
+# 修正**能**改什么、**不许**改什么（盒子取满也不把"打队友"变得更好）。
+# ---------------------------------------------------------------------------
+
+
+def _doudizhu_attack_query(
+    *, landlord: int, observer: int, hp: tuple[int, int, int] = (4, 4, 4)
+) -> PlayPhaseQuery:
+    """三座斗地主 + 观察者手里一张【杀】（体力可指定）：保护用例的局面构造。"""
+    identities = tuple(ENEMY if seat == landlord else ALLY for seat in range(3))
+    slash = cards_of_type(AI_PACK, "slash")[0]
+    state = build_state(
+        pack=AI_PACK,
+        rule_config=_doudizhu_relation_rule(identities),
+        seats=[
+            SeatSpec(
+                identity=side,
+                hp=hp[seat],
+                hp_max=max(4, hp[seat]),
+                hand=(slash,) if seat == observer else (),
+            )
+            for seat, side in enumerate(identities)
+        ],
+        deck=deck_excluding(AI_PACK, slash),
+        turn_seat=observer,
+    )
+    for player in state.players:
+        player.identity_visible = True
+    actions = legal_actions_for(state, observer, QueryKind.PLAY_PHASE, answers_seq=1)
+    return PlayPhaseQuery(
+        seq=1,
+        actor=observer,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=actions,
+        view=project(state, observer),
+    )
+
+
+def test_the_variant_read_point_comes_from_the_rule_config_not_the_seat_count() -> None:
+    """`ai-v18` 票 01：``PlayerView.variant`` 投影**建局配置**；不按人数推断、不进记录流。
+
+    判别前提是"同人数不同变体"：3 人斗地主与 3 人普通 PvE 座位数一样，只有
+    ``rule_config.pve.variant`` 分得开——按人数推会把普通 3 人局当成斗地主。
+    """
+    doudizhu = build_state(
+        pack=AI_PACK,
+        rule_config=_doudizhu_relation_rule((ALLY, ALLY, ENEMY)),
+        seats=[SeatSpec(identity=side) for side in (ALLY, ALLY, ENEMY)],
+        deck=deck_excluding(AI_PACK),
+        turn_seat=0,
+    )
+    assert project(doudizhu, 0).variant == "doudizhu"
+
+    plain_pve = RuleConfig(
+        player_count=3,
+        mode=Mode.PVE,
+        pve=PveConfig(
+            identities=(ALLY, ALLY, ENEMY),
+            principal=0,
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+        ),
+    )
+    assert plain_pve.pve is not None and plain_pve.pve.variant is None
+    plain = build_state(
+        pack=AI_PACK,
+        rule_config=plain_pve,
+        seats=[SeatSpec(identity=side) for side in (ALLY, ALLY, ENEMY)],
+        deck=deck_excluding(AI_PACK),
+        turn_seat=0,
+    )
+    assert project(plain, 0).variant is None, "3 人普通 PvE 与斗地主同人数 ⇒ 推不出变体"
+
+    identity_mode = build_state(
+        pack=AI_PACK,
+        rule_config=RuleConfig(player_count=5),
+        seats=[SeatSpec() for _ in range(5)],
+        deck=deck_excluding(AI_PACK),
+        turn_seat=0,
+    )
+    assert project(identity_mode, 0).variant is None
+
+    field = PlayerView.model_fields["variant"]
+    assert field.exclude is True, "变体读点 exclude=True：47 + 60 条金录像零字节"
+    assert field.default is None
+
+
+def test_the_correction_feature_identifiers_match_their_only_sources() -> None:
+    """字面量对齐：斗地主技能 id 与「摸二 / 回一」选项 id 都**只有一个真源**。
+
+    ``features.py`` 不 import ``sgs.skills`` / ``sgs.engine``（可见面白名单，见
+    ``tests/test_source_discipline.py`` 第十节），故以字面量抄一份；相等性在这里钉住——
+    引擎或技能表改名时这条先红。
+    """
+    from sgs.engine import game as engine_game
+    from sgs.skills import mode_doudizhu
+
+    assert feature_module._FEIYANG_SKILL == mode_doudizhu.FEIYANG
+    assert feature_module._REWARD_DRAW == engine_game._DOUDIZHU_REWARD_DRAW
+    assert feature_module._REWARD_RECOVER == engine_game._DOUDIZHU_REWARD_RECOVER
+
+
+def test_an_empty_correction_table_leaves_the_decision_path_on_the_v16_branch() -> None:
+    """本票零修正（表空）：``_doudizhu_corrections`` 直接返回 ``None``（不算特征、不加分）。"""
+    query = _doudizhu_attack_query(landlord=2, observer=0)
+
+    assert weight_module.DOUDIZHU_CORRECTION.rows == (), "本票新表初始全零（拟合是票 03 的事）"
+    assert weight_module.has_correction() is False
+    assert heuristic_scoring._doudizhu_corrections(query, query.legal_actions) is None
+    # 抽签流也不动：同一个 rng 种子，零修正下两次应答逐值相同。
+    first = HeuristicPlayer(ai_stream(20261218, 0)).respond(query)
+    again = HeuristicPlayer(ai_stream(20261218, 0)).respond(query)
+    assert first == again
+
+
+def test_a_switched_off_correction_group_or_a_plain_view_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """三条闸门：组全关 / 不是斗地主 / 表全零 ⇒ 决策路径都走 v16（不碰分数）。"""
+    doudizhu = _doudizhu_attack_query(landlord=0, observer=0)
+    plain = doudizhu.model_copy(
+        update={"view": doudizhu.view.model_copy(update={"variant": None})}
+    )
+    rows = (("ddz|shared|g1_slash", 8000),)
+    monkeypatch.setattr(
+        weight_module,
+        "DOUDIZHU_CORRECTION",
+        weight_module.CorrectionTable(name="probe", rows=rows),
+    )
+    weight_module.correction_weight_cached.cache_clear()
+    try:
+        # 表非零 ⇒ 斗地主地主的【杀】**拿到**修正（闸门是通的）。
+        assert heuristic_scoring._doudizhu_corrections(
+            doudizhu, doudizhu.legal_actions
+        ) is not None
+        # 同一条询问、变体抹成 None ⇒ 一条修正都不加（身份局一个字节不动）。
+        assert heuristic_scoring._doudizhu_corrections(plain, plain.legal_actions) is None
+        # 三组全关 ⇒ 也不加。
+        monkeypatch.setattr(
+            weight_module,
+            "CORRECTION_GROUP_SWITCHES",
+            {"g1": False, "g2": False, "g3": False},
+        )
+        assert (
+            heuristic_scoring._doudizhu_corrections(doudizhu, doudizhu.legal_actions)
+            is None
+        )
+    finally:
+        monkeypatch.undo()
+        weight_module.correction_weight_cached.cache_clear()
+
+
+def test_a_correction_row_only_reaches_the_identity_block_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """身份块按**座位身份**取：``ddz|lord|`` 只到地主手上，``ddz|farmer|`` 只到农民手上。"""
+    landlord_query = _doudizhu_attack_query(landlord=2, observer=2)
+    farmer_query = _doudizhu_attack_query(landlord=2, observer=0)
+    assert feature_module.correction_identity(landlord_query.view) == "lord"
+    assert feature_module.correction_identity(farmer_query.view) == "farmer"
+
+    monkeypatch.setattr(
+        weight_module,
+        "DOUDIZHU_CORRECTION",
+        weight_module.CorrectionTable(
+            name="probe", rows=(("ddz|lord|g1_slash", 4000),)
+        ),
+    )
+    weight_module.correction_weight_cached.cache_clear()
+    try:
+        landlord_slashes = [
+            action
+            for action in landlord_query.legal_actions
+            if isinstance(action, UseCard)
+        ]
+        farmer_slashes = [
+            action
+            for action in farmer_query.legal_actions
+            if isinstance(action, UseCard)
+        ]
+        assert landlord_slashes and farmer_slashes
+        assert feature_module.doudizhu_correction(
+            landlord_query, landlord_slashes[0]
+        ) == pytest.approx(4.0)
+        assert feature_module.doudizhu_correction(farmer_query, farmer_slashes[0]) == 0.0
+    finally:
+        weight_module.correction_weight_cached.cache_clear()
+
+
+def test_the_doudizhu_ai_ends_the_game_when_a_lethal_attack_is_available() -> None:
+    """保护用例（spec §2.6）：**能终结时不拖延**——1 体力地主挨这一【杀】即终局。
+
+    农民手里只有一张【杀】，地主 1 体力 ⇒ 唯一能收局的动作是打地主；AI 必须选它，
+    不许因为「留牌 / 过牌」的分项把它让掉。
+    """
+    query = _doudizhu_attack_query(landlord=2, observer=0, hp=(4, 4, 1))
+
+    action = HeuristicPlayer(ai_stream(20261218, 0)).respond(query)
+
+    assert isinstance(action, UseCard) and action.card.type == "slash", (
+        f"有斩杀时必须出【杀】，实得 {action!r}"
+    )
+    assert action.targets == (2,), f"斩杀该打 1 体力地主（座位 2），实得 {action.targets!r}"
+
+
+def test_a_frozen_version_reads_its_own_correction_table_in_a_real_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验收 2026-12-19 P0：冻结版本的修正分走**它自己的** `DOUDIZHU_ROWS`（不读主树）。
+
+    真决策验证：地主（座位 0）手里一张【杀】，两名农民体力 4 / 2 —— v16 的两条候选同分（都
+    不致死、同几何）⇒ 谁被选只由抽签决定。给冻结版本一行 `ddz|lord|g1_target_hp = +8 分/点`
+    （盒子内）：4 体力那一侧 +32、2 体力那一侧 +16 ⇒ **冻结版本必须打 4 体力那个**。
+    同时把**主树**的表换成反向的 −8 分/点：冻结版本若偷读主树就会改打 2 体力那个 —— 这条
+    才是"不读主树"的判据。没有 `DOUDIZHU_ROWS` 的老版本必须与主树同表（空 = 零修正）。
+    """
+    from ai_eval.versions import load_version
+
+    root = ROOT
+    repo = tmp_path / "repo"
+    (repo / "src" / "sgs" / "agents").mkdir(parents=True)
+    heuristic_text = (root / "src" / "sgs" / "agents" / "heuristic.py").read_text(
+        encoding="utf-8"
+    )
+    weights_text = (root / "src" / "sgs" / "agents" / "weights_data.py").read_text(
+        encoding="utf-8"
+    )
+    (repo / "src" / "sgs" / "agents" / "heuristic.py").write_text(
+        heuristic_text, encoding="utf-8"
+    )
+
+    def _commit(tag: str, rows: tuple[tuple[str, int], ...] | None) -> None:
+        agents = repo / "src" / "sgs" / "agents"
+        text = weights_text
+        if rows is None:  # 老版本：没有 DOUDIZHU_ROWS 这一行
+            text = text.replace(
+                "DOUDIZHU_ROWS: tuple[tuple[str, int], ...] = ()\n", ""
+            )
+        elif rows:
+            text = text.replace(
+                "DOUDIZHU_ROWS: tuple[tuple[str, int], ...] = ()\n",
+                f"DOUDIZHU_ROWS: tuple[tuple[str, int], ...] = {rows!r}\n",
+            )
+        (agents / "weights_data.py").write_text(text, encoding="utf-8")
+        for args in (
+            ("add", "-A"),
+            ("-c", "user.name=ai-v18-test", "-c", "user.email=ai-v18@example.com",
+             "commit", "-qm", tag),
+            ("tag", tag),
+        ):
+            subprocess.run(
+                ["git", "-C", str(repo), *args], capture_output=True, check=True
+            )
+
+    subprocess.run(
+        ["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True
+    )
+    _commit("v-correction", (("ddz|lord|g1_target_hp", 8000),))
+    _commit("v-old", None)
+
+    query = _doudizhu_attack_query(landlord=0, observer=0, hp=(4, 4, 2))
+    slashes = [action for action in query.legal_actions if isinstance(action, UseCard)]
+    assert {tuple(a.targets) for a in slashes} == {(1,), (2,)}, (
+        f"前提：两名农民（4 体力 / 2 体力）都要是合法目标（{[a.targets for a in slashes]}）"
+    )
+
+    # 主树此刻是空表 —— 再把它换成**反向**的一行，冻结版本若偷读主树就会打错人。
+    monkeypatch.setattr(
+        weight_module,
+        "DOUDIZHU_CORRECTION",
+        weight_module.CorrectionTable(
+            name="main-probe", rows=(("ddz|lord|g1_target_hp", -8000),)
+        ),
+    )
+    weight_module.correction_weight_cached.cache_clear()
+    try:
+        corrected = load_version(
+            "v-correction", repo_root=repo, versions_dir=tmp_path / "runs"
+        )
+        old = load_version("v-old", repo_root=repo, versions_dir=tmp_path / "runs")
+
+        policy = sys.modules[corrected.player_class.__module__].weight_policy
+        assert policy.correction_weight_cached("g1_target_hp", "lord") == 8.0
+        assert policy.has_correction() is True
+        old_policy = sys.modules[old.player_class.__module__].weight_policy
+        assert old_policy.correction_weight_cached("g1_target_hp", "lord") == 0.0
+        assert old_policy.has_correction() is False
+
+        action = corrected.player_class(ai_stream(20261219, 0)).respond(query)
+        assert isinstance(action, UseCard) and action.targets == (1,), (
+            f"冻结版本该打 4 体力那个（g1_target_hp 的 +8 分/点），实得 {action!r}"
+        )
+
+        # 老版本没有这张表 ⇒ 零修正：它与主树（此刻是反向 -8）读到的**不是**同一份，
+        # 故老版本的两条候选仍同分 ⇒ 抽签决定；这里只钉"它没有拿到修正"。
+        assert heuristic_scoring._doudizhu_corrections(
+            query, query.legal_actions
+        ) is not None, "主树此刻有非零行（前提取自上面的 monkeypatch）"
+    finally:
+        weight_module.correction_weight_cached.cache_clear()
+
+
+def test_a_full_box_correction_never_makes_striking_the_teammate_better(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """保护用例（spec §2.6）：**修正不许把「打队友」变得更好**（盒子取满也一样）。
+
+    修正权重全取盒子正端（每个特征 +8 分）：打队友的候选只有 ``g2_ally_damage`` 那条
+    （伤害队友）能加，打地主的那一侧有地主体力 / 手牌 / 自己与队友体力 / 座次好几条——
+    **同取正端也是打地主更大**。这一条钉的就是这个不等式。
+    """
+    query = _doudizhu_attack_query(landlord=2, observer=0)
+    slashes = [
+        action for action in query.legal_actions if isinstance(action, UseCard)
+    ]
+    ally_target = next((a for a in slashes if a.targets == (1,)), None)
+    lord_target = next((a for a in slashes if a.targets == (2,)), None)
+    assert ally_target is not None and lord_target is not None, (
+        f"前提不成立：队友（1）与地主（2）都要是合法目标（{[a.targets for a in slashes]}）"
+    )
+
+    monkeypatch.setattr(weight_module, "has_correction", lambda: True)
+    monkeypatch.setattr(
+        weight_module,
+        "correction_weight_cached",
+        lambda feature, identity: 8.0,
+    )
+
+    ally_features = feature_module.doudizhu_features(query, ally_target)
+    lord_features = feature_module.doudizhu_features(query, lord_target)
+    assert set(ally_features) == {"g2_ally_damage"}, (
+        f"打队友的候选只该有「伤害队友」那一条（实得 {ally_features}）"
+    )
+    assert "g2_ally_judge_help" not in ally_features, "杀不是解判定"
+    assert (
+        feature_module.doudizhu_correction(query, ally_target)
+        < feature_module.doudizhu_correction(query, lord_target)
+    ), "盒子取满也该打地主更大"
+
+    action = HeuristicPlayer(ai_stream(20261119, 0)).respond(query)
+
+    assert isinstance(action, UseCard) and action.targets == (2,), (
+        f"盒子取满也该打地主，实得 {action!r}"
+    )
+
+
+def test_a_friendly_fire_row_set_never_switches_the_attack_to_the_teammate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """复核 2026-12-19 的**友伤反例**：把「帮队友」那两类权重取满、伤害队友取负，也不许换招。
+
+    原反例（`335486110689537726 / 222 / 1`，马良坐 1 号）给的是
+    ``g2_ally_target = +8000`` / ``g2_ally_judge = +8000`` / ``g2_ally_hit = -8000``，旧特征
+    把"指向队友"与"帮队友解判定"混在一起 ⇒ 「杀有兵粮寸断的队友」也吃到正分、AI 改杀队友。
+    现在三类已分开（伤害 / 解判定 / 其他），同形状的边界行**换不了招**。
+    """
+    from ai_eval.director import canonical_action, point_query
+
+    query = point_query(335486110689537726, seq=222, seat=1)
+    rows = (
+        (weight_module.correction_key("farmer", "g2_ally_judge_help"), 8000),
+        (weight_module.correction_key("farmer", "g2_ally_other"), 8000),
+        (weight_module.correction_key("farmer", "g2_ally_damage"), -8000),
+    )
+    monkeypatch.setattr(
+        weight_module,
+        "DOUDIZHU_CORRECTION",
+        weight_module.CorrectionTable(name="friendly-fire-probe", rows=rows),
+    )
+    weight_module.correction_weight_cached.cache_clear()
+    try:
+        action = HeuristicPlayer(ai_stream(20261219, 1)).respond(query)
+        assert canonical_action(action) in {
+            canonical_action(item) for item in query.legal_actions
+        }
+        assert isinstance(action, UseCard) and action.targets == (0,), (
+            f"边界权重该打 0 号地主，实得 {canonical_action(action)[:80]}"
+        )
+    finally:
+        weight_module.correction_weight_cached.cache_clear()

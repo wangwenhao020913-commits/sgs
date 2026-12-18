@@ -432,6 +432,11 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
       （``_usable_hand`` / ``_hand_like_sources``），普通出牌打分因此就能用；牌面进
       ``_visible_card_faces``（持有者看得见 ⇒ 未知池变小），守恒量仍按来源座位的
       ``hand_count`` 计、不重复。没有载体的对局恒空。
+    - ``PlayerView.variant``（ai-v18 票 01 / spec §2.2）：**建局变体**（``rule_config.pve.variant``
+      的投影，``exclude=True``、不进记录流）进视图、登记为**读**——它是**斗地主修正表**唯一的
+      开闸读点（只有 ``"doudizhu"`` 才算『共用修正 + 身份修正』）；身份仍读
+      ``PlayerPublic.identity``，变体**不按人数推**。改 ``PlayerView.turn_seat`` 那行的读标记
+      也是同一张票：斗地主修正特征读它算行动顺序（零修正时 v16 一个数都不动）。
     """
     table = heuristic._AI_READ_POINTS
     shape = {bucket: tuple(sorted(entries)) for bucket, entries in table.items()}
@@ -452,6 +457,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "seat",
             "self_hand",
             "turn_seat",
+            "variant",
         ),
         "PlayerPublic": (
             "alive",
@@ -561,7 +567,9 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # 86 = 85 + mo-caozhi 票 01 的 ``SelectOptionQuery.option_cards``：选项 id → 牌 id
     # （界面据此把牌画成按钮）。登记为**不读**——AI 的选项估值仍按 ``action.choice`` 查
     # `_OPTION_VALUES`（与 ``option_texts`` 同一条口径）。
-    assert sum(len(entries) for entries in table.values()) == 86, (
+    # 87 = 86 + ai-v18 票 01 的 ``PlayerView.variant``：建局变体（``rule_config.pve.variant``
+    # 的投影、``exclude=True``）登记为**读**——斗地主修正表唯一的开闸读点（spec §2.2）。
+    assert sum(len(entries) for entries in table.values()) == 87, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

@@ -41,17 +41,27 @@ from sgs.effects import legal_actions_for
 from sgs.engine import Engine
 from sgs.engine.rng import ai_stream
 from sgs.state import (
+    ActivateSkill,
     CardRef,
     Cause,
     DistributeContext,
     DistributeQuery,
     FactKind,
     Phase,
+    PlayPhaseQuery,
     PlayerPublic,
     PlayerView,
     PublicEvent,
     QueryKind,
+    SelectCards,
+    SelectCardsQuery,
+    SelectOption,
+    SelectOptionQuery,
+    SelectionSpec,
+    Slot,
     UseCard,
+    Zone,
+    ZoneRef,
     project,
 )
 from sgs.timing import Timing
@@ -671,6 +681,12 @@ def test_the_weights_table_is_wired_into_the_decision_path():
     局面桶（``features.bucket``）交给权重读口——桶化发生在**键**上，不进 ``features.frame``。
     ``features`` 的其余入口（``frame`` / ``c_family`` …）仍在工具侧，决策路径一个都不调，
     否则会把 A / C 提取多算一遍。
+
+    **ai-v18 票 01（斗地主修正表）**：``respond`` 另通
+    :func:`~sgs.agents.features.doudizhu_correction` 读**斗地主修正特征**（只在
+    ``view.variant == "doudizhu"`` 且修正表非零时才算，零修正整段跳过），变体字面量取
+    ``features.DOUDIZHU_VARIANT``（唯一真源）。A / C 提取仍不进决策路径——修正特征不是三族
+    特征的第二条路，它有自己的表（``ddz|…``、锚 0、只对斗地主生效）。
     """
     source = (ROOT / "src" / "sgs" / "agents" / "heuristic.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -697,9 +713,9 @@ def test_the_weights_table_is_wired_into_the_decision_path():
         and isinstance(node.value, ast.Name)
         and node.value.id == "features"
     }
-    assert used == {"bucket"}, (
-        f"决策路径只该读 features.bucket（桶 token），多读了 {sorted(used)}："
-        "frame / A / C 提取是工具侧入口"
+    assert used == {"bucket", "DOUDIZHU_VARIANT", "doudizhu_correction"}, (
+        f"决策路径对 features 的读口变了：{sorted(used)}——桶 token（`bucket`）与斗地主修正"
+        "（`DOUDIZHU_VARIANT` / `doudizhu_correction`）之外，frame / A / C 提取是工具侧入口"
     )
 
 
@@ -1254,3 +1270,697 @@ def test_a_scorer_that_does_not_trace_is_rejected():
             features.frame(query, query.legal_actions[0])
     finally:
         heuristic_scoring._SCORERS = table
+
+
+# ---------------------------------------------------------------------------
+# ⑨ 斗地主修正表（ai-v18 票 01 / spec §2.2 / ADR-047）
+#
+# 另一张表、另一套键（`ddz|<块>|<特征>`）、**锚 0**：不并入 SHARED_B、不走三族的键语法、
+# 只对 `variant == "doudizhu"` 生效。判据五条：① 键空间与锚；② 表只许尾部追加 / fail-closed；
+# ③ 三组独立开关；④ 共用块 + 身份块相加；⑤ 暗牌槽位按张数合并、槽位编号从不进特征。
+# ---------------------------------------------------------------------------
+
+
+def _card(card_id: int, type_id: str) -> CardRef:
+    """一张合成牌（只给牌名与 id：特征只读牌面「类型」这一格）。"""
+    return CardRef(card_id=card_id, type=type_id, name=type_id)
+
+
+def _doudizhu_view(
+    *,
+    observer: int,
+    landlord: int,
+    variant: str | None = "doudizhu",
+    hand: tuple[CardRef, ...] = (),
+    judge: tuple[CardRef, ...] = (),
+    hp: tuple[int, int, int] = (4, 4, 4),
+    hand_counts: tuple[int, int, int] = (0, 0, 0),
+    turn_seat: int | None = None,
+) -> PlayerView:
+    """三座斗地主的视角（地主 = 唯一的 ``ENEMY``、两名农民 = ``ALLY``，全员明置）。"""
+    players = tuple(
+        PlayerPublic(
+            seat=index,
+            hp=hp[index],
+            hp_max=4,
+            hand_count=hand_counts[index],
+            alive=True,
+            equip=(),
+            judge=judge if index == observer else (),
+            identity=Identity.ENEMY if index == landlord else Identity.ALLY,
+        )
+        for index in range(3)
+    )
+    return PlayerView(
+        seat=observer,
+        players=players,
+        self_hand=hand,
+        deck_count=60,
+        discard=(),
+        processing=(),
+        turn_seat=observer if turn_seat is None else turn_seat,
+        phase=Phase.PLAY,
+        variant=variant,
+    )
+
+
+def test_the_doudizhu_correction_has_its_own_key_space_and_a_zero_anchor():
+    """判据①：键 ``ddz|<块>|<特征>``；**不进三族**（``family`` 对它 fail-closed）；锚 = 0。"""
+    assert weights.correction_key("shared", "g1_slash") == "ddz|shared|g1_slash"
+    assert weights.correction_key("lord", "g1_slash") == "ddz|lord|g1_slash"
+    assert weights.correction_key("farmer", "g2_peach_left") == "ddz|farmer|g2_peach_left"
+    for bad_block in ("middle", "", "LORD", None):
+        with pytest.raises(ValueError):
+            weights.correction_key(bad_block, "g1_slash")
+    for bad_feature in ("", "g1|slash", None):
+        with pytest.raises(ValueError):
+            weights.correction_key("shared", bad_feature)
+    # 新键前缀不是 B / C / A 三族：``family`` 照旧 fail-closed（两张表不许混读）。
+    with pytest.raises(ValueError):
+        weights.family(weights.correction_key("shared", "g1_slash"))
+
+    # 本票**初始全零**：空表 ⇒ 零修正 ⇒ 每个特征都读到锚 0（不是 B 表的 1.0）。
+    assert weights.DOUDIZHU_CORRECTION.rows == ()
+    assert weights.has_correction() is False
+    assert weights.CORRECTION_ANCHOR == 0.0
+    assert weights.correction_weight_cached("g1_slash", "lord") == 0.0
+    with pytest.raises(ValueError):
+        weights.correction_weight_cached("g1_slash", "peasant")
+
+
+def test_a_correction_table_row_is_append_only_and_fails_closed():
+    """判据②：只许尾部追加；串键 / 非整数刻度 / 重复键一律构造期炸。"""
+    table = weights.CorrectionTable(name="probe", rows=())
+    grown = table.fit(weights.correction_key("shared", "g1_slash"), 2000)
+
+    assert table.rows == (), "``fit`` 不许原地改既有表"
+    assert grown.keys() == ("ddz|shared|g1_slash",)
+    assert grown.values() == (2000,)
+    assert grown.value(weights.correction_key("shared", "g1_slash")) == 2000
+    assert grown.value(weights.correction_key("lord", "g1_slash")) is None
+    with pytest.raises(ValueError):
+        grown.fit(weights.correction_key("shared", "g1_slash"), 3000)
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=(("b|探针", 1000),))
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=(("ddz|middle|g1_slash", 1000),))
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=(("ddz|shared|g1_slash", 1.5),))
+
+
+def test_the_correction_weight_sums_the_shared_block_and_the_identity_block(monkeypatch):
+    """判据④：一个特征的权重 = ``共用块 + 身份块``；身份块按座位身份取（不按人数猜）。"""
+    rows = (
+        (weights.correction_key("shared", "g1_slash"), 2000),
+        (weights.correction_key("lord", "g1_slash"), 3000),
+        (weights.correction_key("farmer", "g1_slash"), 5000),
+    )
+    monkeypatch.setattr(
+        weights, "DOUDIZHU_CORRECTION", weights.CorrectionTable(name="probe", rows=rows)
+    )
+    weights.correction_weight_cached.cache_clear()
+    try:
+        assert weights.has_correction() is True
+        assert weights.correction_weight_cached("g1_slash", "lord") == 5.0
+        assert weights.correction_weight_cached("g1_slash", "farmer") == 7.0
+        # 没登记的特征读锚 0，不借别格的数。
+        assert weights.correction_weight_cached("g9_never", "lord") == 0.0
+
+        slash = _card(1, "slash")
+        landlord_view = _doudizhu_view(observer=2, landlord=2, hand=(slash,))
+        action = UseCard(answers_seq=1, card=slash, targets=(0,))
+        query = PlayPhaseQuery(
+            seq=1,
+            actor=2,
+            timing=Timing.PHASE_PLAY_IDLE,
+            prompt="出牌阶段。",
+            legal_actions=(action,),
+            view=landlord_view,
+        )
+        features_here = features.doudizhu_features(query, action)
+        assert features_here["g1_slash"] == 1.0
+        # 地主块 5.0 × g1_slash（1.0）；其余特征没登记行 ⇒ 读锚 0，一分不加。
+        assert features.doudizhu_correction(query, action) == pytest.approx(5.0)
+        assert features.doudizhu_correction(query, action) == pytest.approx(
+            sum(
+                value * weights.correction_weight_cached(name, "lord")
+                for name, value in features_here.items()
+            )
+        )
+        assert features_here["g1_target_hp"] == 4.0
+        assert weights.correction_weight_cached("g1_target_hp", "lord") == 0.0
+    finally:
+        weights.correction_weight_cached.cache_clear()
+
+
+def test_the_three_correction_groups_are_switched_independently(monkeypatch):
+    """判据③：每组一个开关，关掉 = **不产出该组的特征**（不是把权重置零）。"""
+    assert features.enabled_correction_groups() == ("g1", "g2", "g3")
+
+    slash = _card(1, "slash")
+    spare = _card(2, "slash")
+    view = _doudizhu_view(observer=2, landlord=2, hand=(slash, spare))
+    action = UseCard(answers_seq=1, card=slash, targets=(0,))
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=2,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=(action,),
+        view=view,
+    )
+
+    full = features.doudizhu_features(query, action)
+    assert {"g1_slash", "g1_target_hp", "g1_extra_slash"} <= set(full)
+    assert not [name for name in full if name.startswith(("g2_", "g3_"))]
+    assert features.doudizhu_features(query, action, groups=("g2", "g3")) == {}
+    assert features.doudizhu_features(query, action, groups=("g1",)) == full
+
+    monkeypatch.setattr(weights, "CORRECTION_GROUP_SWITCHES", {"g1": False, "g2": True, "g3": True})
+    assert features.enabled_correction_groups() == ("g2", "g3")
+    assert features.doudizhu_features(query, action) == {}
+    assert features.doudizhu_features(query, action, groups=("g1",)) == full
+
+
+def test_a_non_doudizhu_or_anonymous_identity_gets_no_correction_features():
+    """``variant`` 是唯一开闸读点：不是斗地主 / 身份看不见 ⇒ **一条特征都不产出**。"""
+    slash = _card(1, "slash")
+    action = UseCard(answers_seq=1, card=slash, targets=(0,))
+    for variant in (None,):
+        view = _doudizhu_view(observer=2, landlord=2, hand=(slash,), variant=variant)
+        query = PlayPhaseQuery(
+            seq=1,
+            actor=2,
+            timing=Timing.PHASE_PLAY_IDLE,
+            prompt="出牌阶段。",
+            legal_actions=(action,),
+            view=view,
+        )
+        assert features.doudizhu_features(query, action) == {}
+        assert features.doudizhu_correction(query, action) == 0.0
+
+    # 身份看不见（不是友 / 敌两侧）⇒ 身份块选不出来 ⇒ fail-closed（不加修正）。
+    anonymous = _doudizhu_view(observer=2, landlord=2, hand=(slash,))
+    players = tuple(
+        player.model_copy(update={"identity": None}) for player in anonymous.players
+    )
+    view = anonymous.model_copy(update={"players": players})
+    assert features.correction_identity(view) is None
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=2,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=(action,),
+        view=view,
+    )
+    assert features.doudizhu_features(query, action) == {}
+    assert features.doudizhu_correction(query, action) == 0.0
+
+
+def test_the_correction_features_reach_each_group_on_a_real_situation():
+    """三组各自真的产出（农民抢攻 / 飞扬 / 摸二回一）：不是只登记了名字。"""
+    slash = _card(1, "slash")
+    dodge = _card(4, "dodge")
+    farmer_view = _doudizhu_view(
+        observer=0, landlord=2, hand=(slash, dodge), hand_counts=(2, 0, 3)
+    )
+    attack = UseCard(answers_seq=1, card=slash, targets=(2,))
+    play = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=(attack,),
+        view=farmer_view,
+    )
+    farmer = features.doudizhu_features(play, attack)
+    assert {
+        "g2_lord_hp",
+        "g2_lord_hand",
+        "g2_first_farmer",
+        "g2_self_hp",
+        "g2_ally_hp",
+        "g2_dodge_left",
+    } <= set(farmer)
+    assert farmer["g2_lord_hp"] == 4.0 and farmer["g2_lord_hand"] == 3.0
+    assert farmer["g2_self_hp"] == 4.0 and farmer["g2_ally_hp"] == 4.0
+    assert not [name for name in farmer if name.startswith(("g1_", "g3_"))]
+
+    judge_card = _card(7, "indulgence")
+    landlord_view = _doudizhu_view(
+        observer=2,
+        landlord=2,
+        hand=(_card(3, "dodge"), _card(4, "peach"), _card(8, "wine")),
+        judge=(judge_card,),
+        hp=(4, 4, 3),
+    )
+    feiyang = ActivateSkill(answers_seq=1, skill_id=features._FEIYANG_SKILL)
+    judge_query = PlayPhaseQuery(
+        seq=1,
+        actor=2,
+        timing=Timing.PHASE_JUDGE,
+        prompt="是否发动【飞扬】？",
+        legal_actions=(feiyang,),
+        view=landlord_view,
+    )
+    mode = features.doudizhu_features(judge_query, feiyang)
+    assert mode["g3_feiyang"] == 1.0
+    assert mode["g3_feiyang_judge"] == 1.0
+    # 「弃牌后的防御」= 付掉 2 张手牌**之后**的防御下界（验收 2026-12-19 点名：旧写法数的是
+    # 弃牌前的手牌）。手牌里 3 张防御 ⇒ 最坏情况弃掉 2 张 ⇒ 下界 1。
+    assert mode["g3_feiyang_defense_floor"] == 1.0
+    assert "g3_feiyang_defense" not in mode
+    assert mode["g3_feiyang_hp"] == 3.0
+
+    draw = SelectOption(answers_seq=1, choice=features._REWARD_DRAW)
+    recover = SelectOption(answers_seq=1, choice=features._REWARD_RECOVER)
+    reward_query = SelectOptionQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.DEATH_ON,
+        prompt="摸 2 张牌 / 回复 1 点体力？",
+        legal_actions=(draw, recover),
+        view=_doudizhu_view(observer=0, landlord=2, hp=(3, 4, 4), hand_counts=(2, 0, 3)),
+        # 选项 id 与引擎那两条常量同字面量（相等性由 tests/test_doudizhu.py 钉住）。
+        skill_id="doudizhu:reward",
+        options=("doudizhu:draw", "doudizhu:recover", "Pass"),
+    )
+    assert features.doudizhu_features(reward_query, draw) == {
+        "g3_reward_draw": 1.0,
+        "g3_reward_draw_gap": 1.0,
+        "g3_reward_draw_hand": 2.0,
+    }
+    assert features.doudizhu_features(reward_query, recover) == {"g3_reward_recover": 1.0}
+
+
+def test_hidden_slot_picks_merge_by_count_and_never_by_slot_index():
+    """判据⑤：暗牌槽位**只按张数合并**——同一数量 / 同一可见张数拿到同一份特征。"""
+    slots = tuple(
+        Slot(ref=ZoneRef(zone=Zone.HAND, seat=1), card=None) for _ in range(4)
+    )
+    view = _doudizhu_view(observer=2, landlord=2)
+    spec = SelectionSpec(zones=(Zone.HAND,), total=(1, 3))
+    picks = [
+        SelectCards(answers_seq=1, picks=(0,)),
+        SelectCards(answers_seq=1, picks=(0, 1)),
+        SelectCards(answers_seq=1, picks=(0, 1, 2)),
+        SelectCards(answers_seq=1, picks=(2, 3)),
+    ]
+    query = SelectCardsQuery(
+        seq=1,
+        actor=2,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="选择暗牌。",
+        legal_actions=tuple(picks),
+        view=view,
+        spec=spec,
+        slots=slots,
+    )
+
+    two_a = features.doudizhu_features(query, picks[1])
+    two_b = features.doudizhu_features(query, picks[3])
+    three = features.doudizhu_features(query, picks[2])
+
+    assert two_a == two_b == {"g3_pick_count": 2.0}, (
+        "同一数量的暗牌组合必须是同一个动作类（槽位编号不进特征）"
+    )
+    assert three == {"g3_pick_count": 3.0}
+    assert features.doudizhu_features(query, picks[0]) == {"g3_pick_count": 1.0}
+    assert not [
+        name for name in (*two_a, *three) if "slot" in name or "index" in name
+    ]
+
+    # 牌面**可见**的槽位保留差别：选了两张可见牌里有一张是【杀】⇒ 多一条 g3_pick_slash。
+    visible_slots = (
+        Slot(ref=ZoneRef(zone=Zone.DISCARD), card=_card(11, "slash")),
+        Slot(ref=ZoneRef(zone=Zone.DISCARD), card=_card(12, "dodge")),
+    )
+    shown_query = query.model_copy(
+        update={
+            "slots": visible_slots,
+            "legal_actions": (SelectCards(answers_seq=1, picks=(0,)), SelectCards(answers_seq=1, picks=(1,))),
+        }
+    )
+    slash_pick, dodge_pick = shown_query.legal_actions
+    assert features.doudizhu_features(shown_query, slash_pick) == {
+        "g3_pick_count": 1.0,
+        "g3_pick_shown": 1.0,
+        "g3_pick_slash": 1.0,
+    }
+    assert features.doudizhu_features(shown_query, dodge_pick) == {
+        "g3_pick_count": 1.0,
+        "g3_pick_shown": 1.0,
+    }
+
+
+def test_the_kill_features_only_count_damage_cards():
+    """验收 2026-12-19 P0：**非伤害牌不算斩杀**（顺手牵羊 / 铁索连环 / 乐不思蜀都不算）。
+
+    旧写法对任何牌都调 ``_lethal_to`` ⇒ 它的伤害模型对非伤害牌也回 1 点 ⇒ 5,722 个斩杀标记里
+    至少 3,568 个是误判。这里把"1 体力目标 + 照手牵羊 / 铁索 / 乐"与"同一把刀"放一起比。
+    """
+    snatch = _card(1, "snatch")
+    slash = _card(2, "slash")
+    chain = _card(3, "iron_chain")
+    indulgence = _card(4, "indulgence")
+    view = _doudizhu_view(observer=0, landlord=2, hand=(snatch, slash, chain), hp=(4, 4, 1))
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=(
+            UseCard(answers_seq=1, card=snatch, targets=(2,)),
+            UseCard(answers_seq=1, card=slash, targets=(2,)),
+            UseCard(answers_seq=1, card=chain, targets=(2,)),
+            UseCard(answers_seq=1, card=indulgence, targets=(2,)),
+        ),
+        view=view,
+    )
+    snatch_use, slash_use, chain_use, indulgence_use = query.legal_actions
+
+    assert features.doudizhu_features(query, snatch_use).get("g2_lord_kill") is None
+    assert features.doudizhu_features(query, chain_use).get("g2_lord_kill") is None
+    assert features.doudizhu_features(query, indulgence_use).get("g2_lord_kill") is None
+    assert features.doudizhu_features(query, slash_use)["g2_lord_kill"] == 1.0
+
+    # 同一条闸门在地主侧：1 体力农民挨顺牵不算击杀，挨【杀】才算。
+    peasant_snatch = _card(5, "snatch")
+    peasant_slash = _card(6, "slash")
+    lord_view = _doudizhu_view(
+        observer=2, landlord=2, hand=(peasant_snatch, peasant_slash), hp=(1, 4, 4)
+    )
+    lord_query = PlayPhaseQuery(
+        seq=1,
+        actor=2,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=(
+            UseCard(answers_seq=1, card=peasant_snatch, targets=(0,)),
+            UseCard(answers_seq=1, card=peasant_slash, targets=(0,)),
+        ),
+        view=lord_view,
+    )
+    kill_snatch, kill_slash = lord_query.legal_actions
+    snatch_features = features.doudizhu_features(lord_query, kill_snatch)
+    assert "g1_target_kill_reward" not in snatch_features, "顺牵不是伤害牌 ⇒ 不算击杀"
+    assert "g1_target_kill_ends" not in snatch_features
+    slash_features = features.doudizhu_features(lord_query, kill_slash)
+    # 另一名农民还活着 ⇒ 这一下是「击杀首名农民」（队友获奖励），不是「直接结束对局」。
+    assert slash_features["g1_target_kill_reward"] == 1.0
+    assert "g1_target_kill_ends" not in slash_features
+
+    # 另一名农民（座位 1）已阵亡 ⇒ 击杀剩下的那个**直接结束对局**。
+    solo_view = lord_view.model_copy(
+        update={
+            "players": (
+                lord_view.players[0],
+                lord_view.players[1].model_copy(update={"alive": False}),
+                lord_view.players[2],
+            )
+        }
+    )
+    solo_query = lord_query.model_copy(update={"view": solo_view})
+    ends = features.doudizhu_features(solo_query, kill_slash)
+    assert ends["g1_target_kill_ends"] == 1.0
+    assert "g1_target_kill_reward" not in ends
+
+
+def test_the_farmer_order_feature_counts_from_the_landlord():
+    """验收 2026-12-19 P1：行动顺序**从地主起算**（旧写法拿 `turn_seat` 当锚 ⇒ 恒为真）。"""
+    slash = _card(1, "slash")
+    # 地主 = 座位 0；它之后第一个农民是座位 1、第二个是座位 2。
+    first = _doudizhu_view(observer=1, landlord=0, hand=(slash,), turn_seat=1)
+    second = _doudizhu_view(observer=2, landlord=0, hand=(slash,), turn_seat=2)
+    for view, expected in ((first, True), (second, False)):
+        action = UseCard(answers_seq=1, card=slash, targets=(0,))
+        query = PlayPhaseQuery(
+            seq=1,
+            actor=view.seat,
+            timing=Timing.PHASE_PLAY_IDLE,
+            prompt="出牌阶段。",
+            legal_actions=(action,),
+            view=view,
+        )
+        got = features.doudizhu_features(query, action)
+        assert (got.get("g2_first_farmer") == 1.0) is expected, (view.seat, got)
+        # 不取决于 `turn_seat`：**显式切到地主座位**（复核 2026-12-19：原来那个"更新值"与
+        # 原值相同，等于没切），读数必须一样——它只认地主的座位。
+        moved = query.model_copy(
+            update={"view": view.model_copy(update={"turn_seat": 0})}
+        )
+        assert moved.view.turn_seat != view.turn_seat
+        assert (features.doudizhu_features(moved, action).get("g2_first_farmer") == 1.0) is expected
+
+
+def test_the_farmer_features_cover_rescue_and_ally_help():
+    """农民侧新增的那几条：帮队友解除判定限制 / 手中有杀 / 先拆后杀 / 救援需求。"""
+    slash = _card(1, "slash")
+    spare = _card(2, "slash")
+    denial = _card(3, "snatch")
+    peach = _card(4, "peach")
+    judge_card = _card(5, "indulgence")
+    view = _doudizhu_view(
+        observer=0, landlord=2, hand=(slash, spare, denial, peach), hp=(4, 3, 4)
+    )
+    judge_view = view.model_copy(
+        update={
+            "players": (
+                view.players[0],
+                view.players[1].model_copy(update={"judge": (judge_card,)}),
+                view.players[2],
+            )
+        }
+    )
+    attacks = (
+        UseCard(answers_seq=1, card=slash, targets=(2,)),
+        UseCard(answers_seq=1, card=denial, targets=(2,)),
+        UseCard(answers_seq=1, card=denial, targets=(1,)),
+        UseCard(answers_seq=1, card=peach, targets=(0,)),
+    )
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=attacks,
+        view=judge_view,
+    )
+    slash_attack, denial_lord, denial_ally, peach_use = attacks
+
+    attack = features.doudizhu_features(query, slash_attack)
+    assert attack["g2_extra_slash"] == 1.0, "手中有杀：手里还有别的【杀】"
+    assert attack["g2_self_hp"] == 4.0 and attack["g2_ally_hp"] == 3.0
+
+    split = features.doudizhu_features(query, denial_lord)
+    assert split["g2_denial_then_slash"] == 1.0, "先拆后杀：拆完手里还有【杀】可接"
+
+    help_ally = features.doudizhu_features(query, denial_ally)
+    assert help_ally["g2_ally_judge_help"] == 1.0, "拆顺打到有判定牌的队友 = 帮队友解除限制"
+    assert "g2_ally_damage" not in help_ally and "g2_ally_other" not in help_ally
+
+    rescue = features.doudizhu_features(query, peach_use)
+    assert rescue["g2_save_need"] == 1.0, "花【桃】时队友已受伤（3/4）⇒ 救援需求 = 缺失体力"
+
+
+def test_the_ally_target_feature_splits_damage_judge_help_and_other():
+    """复核 2026-12-19：打到队友身上的**三类分开**（伤害 / 解判定 / 其他）。
+
+    旧写法把"指向队友"与"帮队友解判定"一起给 ⇒ 对**有兵粮寸断的队友**出【杀】也会拿到
+    "帮队友解除限制"的正分，边界权重能把 AI 换成砍队友。
+    """
+    slash = _card(1, "slash")
+    snatch = _card(2, "snatch")
+    borrow = _card(3, "ex_nihilo")  # 任意非伤害、非拆顺的牌（无中生有）
+    judge_card = _card(4, "indulgence")
+    view = _doudizhu_view(observer=0, landlord=2, hand=(slash, snatch), hp=(4, 3, 4))
+    judge_view = view.model_copy(
+        update={
+            "players": (
+                view.players[0],
+                view.players[1].model_copy(update={"judge": (judge_card,)}),
+                view.players[2],
+            )
+        }
+    )
+    actions = (
+        UseCard(answers_seq=1, card=slash, targets=(1,)),  # 杀有判定牌的队友
+        UseCard(answers_seq=1, card=snatch, targets=(1,)),  # 顺有判定牌的队友
+        UseCard(answers_seq=1, card=snatch, targets=(0,)),  # 对自己用（其他）
+        UseCard(answers_seq=1, card=borrow, targets=(1,)),  # 其他指向队友
+    )
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=actions,
+        view=judge_view,
+    )
+    kill_ally, snatch_ally, snatch_self, other_ally = actions
+
+    hit = features.doudizhu_features(query, kill_ally)
+    assert hit.get("g2_ally_damage") == 1.0, "杀队友 = 伤害队友"
+    assert "g2_ally_judge_help" not in hit, "杀不是解判定 ⇒ 不许带「帮队友」的分"
+
+    help_ = features.doudizhu_features(query, snatch_ally)
+    assert help_["g2_ally_judge_help"] == 1.0
+    assert "g2_ally_damage" not in help_
+
+    assert "g2_ally_damage" not in features.doudizhu_features(query, snatch_self)
+    assert "g2_ally_other" in features.doudizhu_features(query, other_ally)
+
+
+def test_dead_teammate_stops_the_rescue_and_ally_features():
+    """复核 2026-12-19：队友**阵亡后**不再算救援 / 队友体力；座次标记照旧保留。"""
+    slash = _card(1, "slash")
+    peach = _card(2, "peach")
+    dead = _doudizhu_view(observer=0, landlord=2, hand=(slash, peach), hp=(4, 3, 4))
+    dead_view = dead.model_copy(
+        update={
+            "players": (
+                dead.players[0],
+                dead.players[1].model_copy(update={"alive": False, "hp": -1}),
+                dead.players[2],
+            )
+        }
+    )
+    actions = (
+        UseCard(answers_seq=1, card=slash, targets=(2,)),
+        UseCard(answers_seq=1, card=peach, targets=(0,)),
+        UseCard(answers_seq=1, card=slash, targets=(1,)),
+    )
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=actions,
+        view=dead_view,
+    )
+    attack_lord, peach_use, attack_dead_ally = actions
+
+    lord = features.doudizhu_features(query, attack_lord)
+    assert "g2_ally_hp" not in lord, "队友阵亡 ⇒ 不给队友体力（旧写法给 -1）"
+    assert lord["g2_first_farmer"] == 1.0, "座次从地主起算，与存活无关（座位 1 仍是先手）"
+
+    rescue = features.doudizhu_features(query, peach_use)
+    assert "g2_save_need" not in rescue, "队友阵亡 ⇒ 不算救援需求"
+
+    dead_hit = features.doudizhu_features(query, attack_dead_ally)
+    assert "g2_ally_damage" not in dead_hit
+    assert "g2_ally_judge_help" not in dead_hit
+
+
+def test_a_group_attack_only_marks_the_end_game_when_every_farmer_is_killable():
+    """复核 2026-12-19：群攻不许误标终局——**全部存活农民都在斩杀线内**才记 ``kill_ends``。"""
+    arrow = _card(1, "arrow_barrage")
+    one_hp = _doudizhu_view(observer=2, landlord=2, hand=(arrow,), hp=(1, 4, 4))
+    action = UseCard(answers_seq=1, card=arrow, targets=(0, 1))
+    query = PlayPhaseQuery(
+        seq=1,
+        actor=2,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=(action,),
+        view=one_hp,
+    )
+    mixed = features.doudizhu_features(query, action)
+    assert mixed.get("g1_target_kill_reward") == 1.0, "1 血 / 4 血：只记首杀奖励风险"
+    assert "g1_target_kill_ends" not in mixed, "还有一名农民没到斩杀线 ⇒ 不是终局"
+
+    both = one_hp.model_copy(
+        update={
+            "players": (
+                one_hp.players[0].model_copy(update={"hp": 1}),
+                one_hp.players[1].model_copy(update={"hp": 1}),
+                one_hp.players[2],
+            )
+        }
+    )
+    both_query = query.model_copy(update={"view": both})
+    ends = features.doudizhu_features(both_query, action)
+    assert ends.get("g1_target_kill_ends") == 2.0
+    assert "g1_target_kill_reward" not in ends
+
+    # 只剩一名 1 血农民 ⇒ 它一个人就到终局。
+    solo = one_hp.model_copy(
+        update={
+            "players": (
+                one_hp.players[0],
+                one_hp.players[1].model_copy(update={"alive": False}),
+                one_hp.players[2],
+            )
+        }
+    )
+    solo_query = query.model_copy(update={"view": solo})
+    solo_ends = features.doudizhu_features(solo_query, action)
+    assert solo_ends.get("g1_target_kill_ends") == 1.0
+    assert "g1_target_kill_reward" not in solo_ends
+
+
+def test_the_correction_box_bounds_both_blocks_and_their_sum():
+    """验收 2026-12-19：盒子**单块与合成都要守**（共用 +8 与身份 +8 不许合成 +16）。"""
+    shared = weights.correction_key("shared", "g1_slash")
+    lord = weights.correction_key("lord", "g1_slash")
+    farmer = weights.correction_key("farmer", "g1_slash")
+
+    assert weights.CORRECTION_BOX == 8000
+    # 单块越界
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=((shared, 8001),))
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=((lord, -8001),))
+    # 单块都在盒内、**合成**越界
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=((shared, 5000), (lord, 5000)))
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(name="bad", rows=((shared, -4000), (farmer, -4001)))
+    # 单块 + 合成都在盒内 ⇒ 收
+    table = weights.CorrectionTable(
+        name="ok",
+        rows=((shared, 3000), (lord, 5000), (farmer, -8000)),
+    )
+    assert table.values() == (3000, 5000, -8000)
+    # `fit` 走同一个构造器 ⇒ 追加一行越界同样炸。
+    grown = weights.CorrectionTable(name="ok", rows=((shared, 3000),)).fit(lord, 5000)
+    assert grown.values() == (3000, 5000)
+    with pytest.raises(ValueError):
+        grown.fit(farmer, -9000)
+
+
+def test_the_pick_defense_feature_counts_the_was_hand_after_the_picks():
+    """验收 2026-12-19：防御特征要算**弃牌之后**的手牌（选牌步按可见牌面减掉选中的那些）。"""
+    dodge = _card(11, "dodge")
+    peach = _card(12, "peach")
+    slash = _card(13, "slash")
+    slots = (
+        Slot(ref=ZoneRef(zone=Zone.HAND, seat=0), card=dodge),
+        Slot(ref=ZoneRef(zone=Zone.HAND, seat=0), card=slash),
+        Slot(ref=ZoneRef(zone=Zone.HAND, seat=0), card=peach),
+    )
+    view = _doudizhu_view(observer=0, landlord=2, hand=(dodge, peach, slash))
+    picks = (
+        SelectCards(answers_seq=1, picks=(0, 1)),
+        SelectCards(answers_seq=1, picks=(1,)),
+    )
+    query = SelectCardsQuery(
+        seq=1,
+        actor=0,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="选择要弃的手牌。",
+        legal_actions=picks,
+        view=view,
+        spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 2)),
+        slots=slots,
+    )
+    drop_dodge_and_slash, drop_slash = picks
+    both = features.doudizhu_features(query, drop_dodge_and_slash)
+    one = features.doudizhu_features(query, drop_slash)
+    assert both["g3_pick_count"] == 2.0 and both["g3_pick_shown"] == 2.0
+    assert both["g3_pick_defense_left"] == 1.0, "弃掉【闪】+【杀】之后只剩【桃】"
+    assert both["g3_pick_slash"] == 1.0, "弃掉的那两张里有一张是【杀】"
+    assert one["g3_pick_count"] == 1.0 and one["g3_pick_shown"] == 1.0
+    assert one["g3_pick_defense_left"] == 2.0, "只弃【杀】⇒【闪】【桃】都还在"
+    assert one["g3_pick_slash"] == 1.0, "弃掉的那一张是【杀】"

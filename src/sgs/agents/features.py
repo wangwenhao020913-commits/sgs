@@ -51,6 +51,7 @@ __all__ = [
     "BUCKET_PHASE_TOKENS",
     "BUCKET_VERSION",
     "DEFAULT_BUCKET_SET",
+    "DOUDIZHU_VARIANT",
     "FeatureFrame",
     "a_family",
     "b_family",
@@ -58,6 +59,10 @@ __all__ = [
     "bucket_dimensions",
     "c_family",
     "candidate_score",
+    "correction_identity",
+    "doudizhu_correction",
+    "doudizhu_features",
+    "enabled_correction_groups",
     "extract",
     "frame",
     "linear",
@@ -431,3 +436,439 @@ def position_score(candidate: FeatureFrame, mode: Mode = Mode.IDENTITY) -> float
 def linear(candidate: FeatureFrame, mode: Mode = Mode.IDENTITY) -> float:
     """``features · weights``：候选分 + 局面分（两个和分开算，不重排浮点加法）。"""
     return candidate_score(candidate, mode) + position_score(candidate, mode)
+
+
+# ---------------------------------------------------------------------------
+# 斗地主修正特征（`ai-v18` 票 01 / spec §2.2 / ADR-047）
+# ---------------------------------------------------------------------------
+
+DOUDIZHU_VARIANT = "doudizhu"
+"""斗地主在 :attr:`PlayerView.variant` 上的取值（与建局配置字面量同源，不另造词）。"""
+
+_DENIAL_TYPES = frozenset({"dismantlement", "snatch"})
+"""拆 / 顺两族（**过河拆桥** / **顺手牵羊**）：「先拆防」那一路的牌型。"""
+
+_AOE_TYPES = frozenset({"barbarian_invasion", "arrow_barrage"})
+"""群体伤害牌（**南蛮入侵** / **万箭齐发**）：「波及队友的代价」那一路的牌型。"""
+
+_PEACH_TYPES = frozenset({"peach"})
+"""救援牌（【桃】）：「留救援」那一路的牌型。"""
+
+_DEFENSE_TYPES = frozenset({"dodge", "peach", "wine"})
+"""防御 / 保命牌（【闪】【桃】【酒】）：「弃牌后的防御」那一路的牌型。"""
+
+_FEIYANG_SKILL = "mode.doudizhu.feiyang"
+"""地主【飞扬】的技能 id（与 ``sgs.skills.mode_doudizhu.FEIYANG`` 同字面量）。
+
+本模块不 import ``sgs.skills``（:func:`test_the_feature_and_weight_modules_only_import_the_visible_surface`
+的可见面白名单），故以字面量抄一份，**相等性由 ``tests/test_doudizhu.py`` 机械钉住**。
+"""
+
+_REWARD_DRAW = "doudizhu:draw"
+_REWARD_RECOVER = "doudizhu:recover"
+"""「同伴阵亡后摸二还是回一」两个选项 id（与 ``sgs.engine.game`` 的常量同字面量）。
+
+同上：本模块不 import ``sgs.engine``，相等性由 ``tests/test_doudizhu.py`` 钉住。
+"""
+
+
+def enabled_correction_groups() -> tuple[str, ...]:
+    """当前**开着**的修正特征组（读 :data:`sgs.agents.weights.CORRECTION_GROUP_SWITCHES`）。
+
+    组序恒取 :data:`~sgs.agents.weights.CORRECTION_GROUPS` 的注册序（不用无序容器）。三组
+    全关 ⇒ 空元组 ⇒ :func:`doudizhu_features` 恒不回任何特征 ⇒ 零修正。
+    """
+    return tuple(
+        name
+        for name in weights.CORRECTION_GROUPS
+        if weights.CORRECTION_GROUP_SWITCHES.get(name, False)
+    )
+
+
+def correction_identity(view: PlayerView) -> str | None:
+    """本座位的**斗地主身份块**：地主（``ENEMY``）⇒ ``"lord"``；农民（``ALLY``）⇒ ``"farmer"``。
+
+    身份读 :attr:`PlayerView.players` 的 ``identity``（本人恒可见；斗地主全员明置），
+    **不另传角色参数、不按人数推断**（spec §2.2）。读不到身份（不是 PvE 的友 / 敌两侧、座位
+    越界）⇒ ``None`` ⇒ 整条修正不生效（fail-closed，不猜一个身份块出来）。
+    """
+    if not 0 <= view.seat < len(view.players):
+        return None
+    identity = view.players[view.seat].identity
+    if identity is Identity.ENEMY:
+        return "lord"
+    if identity is Identity.ALLY:
+        return "farmer"
+    return None
+
+
+def _correction_ring(view: PlayerView, anchor: int) -> tuple[int, ...]:
+    """从 ``anchor`` 起按座位序循环的一圈座位（含 ``anchor``，回到它前一位为止）。
+
+    「行动顺序」的唯一算法：座位号是公开事实、回合指针 ``turn_seat`` 也在视角里，
+    两者都不需要引擎状态。``count == 0`` 的空视角给空元组（不抛，纯函数）。
+    """
+    count = len(view.players)
+    if count == 0:
+        return ()
+    start = anchor if 0 <= anchor < count else 0
+    return tuple((start + offset) % count for offset in range(count))
+
+
+def _correction_spent(view: PlayerView, action: Action) -> tuple[object, ...]:
+    """用掉这个动作之后**自己的手牌**：按牌 id 从 :attr:`PlayerView.self_hand` 里摘掉它花掉的。
+
+    只读自己的手牌（``self_hand`` 本来就是自见）与被花掉的那张牌的牌面——不碰任何隐藏区，
+    也不读别人的手牌牌面。动作不是"花牌"（``Pass`` / ``EndPhase`` / 弃牌以外）⇒ 手牌原样。
+    """
+    spent: list[int] = []
+    card = getattr(action, "card", None)
+    if card is not None and getattr(card, "card_id", None) is not None:
+        spent.append(int(card.card_id))
+    for item in getattr(action, "cards", ()) or ():
+        if getattr(item, "card_id", None) is not None:
+            spent.append(int(item.card_id))
+    return tuple(
+        item for item in view.self_hand if int(item.card_id) not in spent
+    )
+
+
+def _correction_slash(card: object | None) -> bool:
+    """这张牌的**产物牌型**是不是【杀】族（判决走启发式那**一份**家族判据，不另算）。"""
+    if card is None:
+        return False
+    from . import heuristic
+
+    return bool(heuristic._is_slash_card(card))
+
+
+def _correction_damage(card: object | None) -> bool:
+    """这张牌**能不能造成伤害**（判据走启发式那一份 ``_damage_card``：杀族 / 决斗 / 南蛮 / 万箭）。
+
+    **没有这一道闸就是误判**：``_lethal_to`` 的伤害模型对**非伤害牌**也回 1 点
+    （``_damage_to`` 只认"打得动的装备交互"，不回答"这张牌有没有伤害"）⇒ 顺手牵羊 / 铁索连环 /
+    乐不思蜀 全被判成"打得死"。2026-12-19 验收实测：5,722 个斩杀标记里至少 3,568 个（62.36%）
+    是这么来的。故斩杀一律先过这一问。
+    """
+    if card is None:
+        return False
+    from . import heuristic
+
+    return bool(heuristic._damage_card(card))
+
+
+def _correction_kills(view: PlayerView, card: object | None, seat: int) -> bool:
+    """这一下落到 ``seat`` 身上是不是**当场打死**（判决走启发式那**一份**伤害模型）。
+
+    两道闸：① 这张牌**得是伤害牌**（:func:`_correction_damage`——非伤害牌一律不叫斩杀）；
+    ② 伤害够不够（``_lethal_to``：目标体力 + 护甲 / 藤甲 / 白银狮子 / 我的【酒】与武器）。
+    读的都是公开面；本模块不重写一份伤害 / 斩杀算式（那会立刻被
+    ``tests/test_source_discipline.py`` 判红）。
+    """
+    if card is None or not 0 <= seat < len(view.players):
+        return False
+    if not _correction_damage(card):
+        return False
+    from . import heuristic
+
+    return bool(heuristic._lethal_to(card, view, seat))
+
+
+def doudizhu_features(
+    query: Query, action: Action, *, groups: Sequence[str] | None = None
+) -> Mapping[str, float]:
+    """一个候选的**斗地主修正特征**（`ai-v18` 票 01 / spec §2.2）：三组、只读可见面。
+
+    返回 ``特征名 → 值``；**零值不出现**（"空映射" = 这个候选一条修正特征都没有）。只在
+    ``view.variant == "doudizhu"`` 时产出：不是斗地主 / 身份看不见 / 组关掉 ⇒ 空映射。
+
+    三组（每组一个开关，开关住 :mod:`sgs.agents.weights`）：
+
+    - ``g1`` **地主**（只对地主产出）：先压谁、先拆防还是先出杀——目标的体力 / 手牌 /
+      公开装备与判定区、我之后最先行动的农民是谁、击杀标记（``kill_reward`` / ``kill_ends``：
+      只有**全部存活农民**都在这一下的斩杀线内才记潜在终局，否则只记首杀奖励风险）、
+      **手中有杀**与**手中有拆顺**（``g1_extra_slash`` / ``g1_extra_denial``）、先拆后杀、
+      出杀 / 拆顺 / 重铸；
+    - ``g2`` **农民**（只对农民产出）：抢攻、留救援、帮队友解除限制——地主的体力 / 手牌 /
+      公开装备与判定区、地主能不能被这一下打死、**自己与活着的队友的体力**、**从地主起算的
+      农民座次**（先手 / 后手）、**打到队友身上的三类分开**（``g2_ally_damage`` 伤害队友 /
+      ``g2_ally_judge_help`` 拆顺移除队友判定牌 / ``g2_ally_other`` 其他指向队友）、
+      **手中有杀**与**手中有拆顺**、用掉这张牌之后剩的【桃】/【闪】、花【桃】时的救援需求；
+    - ``g3`` **模式选择**（两身份都产出）：飞扬是否值得付两张牌（判定区张数、**付掉 2 张手牌
+      之后**的防御下界、当前体力 / 手牌）、同伴阵亡后摸二还是回一（缺多少体力 / 手牌结构）、
+      选牌步选几张 + **选完之后**剩的防御。
+
+    **可见信息纪律**：只用 ``query.view``（含 ``variant``）与询问自带的面（候选自带的
+    ``card`` / ``targets`` / ``picks``、``query.slots`` 的**可见**牌面）。他人的手牌牌面、
+    牌堆顺序、隐藏槽位编号都不读：**暗牌槽位只按张数合并**（同一数量 / 同一可见张数的
+    `SELECT_CARDS` 拿到**完全相同**的特征向量，槽位编号从不进特征）。
+    """
+    view = query.view
+    if view.variant != DOUDIZHU_VARIANT:
+        return {}
+    identity = correction_identity(view)
+    if identity is None:
+        return {}
+    active = enabled_correction_groups() if groups is None else tuple(groups)
+    values: dict[str, float] = {}
+
+    def put(name: str, value: float) -> None:
+        """非零才记（零值不出现 ⇒ 空映射就是"这个候选不加修正"）。"""
+        if value:
+            values[name] = float(value)
+
+    count = len(view.players)
+    me_seat = view.seat
+    me = view.players[me_seat]
+    ring = _correction_ring(view, me_seat if view.turn_seat is None else view.turn_seat)
+    targets = tuple(
+        seat
+        for seat in (getattr(action, "targets", ()) or ())
+        if isinstance(seat, int) and 0 <= seat < count and seat != me_seat
+    )
+    card = getattr(action, "card", None)
+    slash = _correction_slash(card)
+    denial = getattr(card, "type", None) in _DENIAL_TYPES
+    after = _correction_spent(view, action)
+    landlord = next(
+        (
+            seat
+            for seat in range(count)
+            if view.players[seat].identity is Identity.ENEMY
+        ),
+        None,
+    )
+    teammate = next(
+        (
+            seat
+            for seat in range(count)
+            if seat != me_seat
+            and view.players[seat].identity is Identity.ALLY
+            and view.players[seat].alive
+        ),
+        None,
+    )
+    """**活着的**队友（2026-12-19 复核：队友阵亡后不许再算救援 / 队友体力 / 帮队友）。
+
+    濒死但未阵亡（``alive=True``、体力可能 ≤ 0）**仍算队友**——判据只用 ``alive``，不拿
+    体力正负当"还在不在"。
+    """
+    # 两名农民的**行动顺序**从**地主**起算（`turn_seat` 在出牌阶段恒是自己，拿它当锚会让
+    # 「我在地主之后」恒真——2026-12-19 验收实测 22,031 个候选全是 1.0）。先行动农民 =
+    # 地主之后第一个农民；它才是「先手 / 后手农民」这一维的真判据（票 02 的分层同此）。
+    # **座次与存活分开**：座次按地主起点保留（阵亡的农民照样占它那一格），救援 / 队友体力 /
+    # 帮队友那几条才只读活着的队友。
+    farmer_order = (
+        []
+        if landlord is None
+        else [
+            seat
+            for seat in _correction_ring(view, landlord)
+            if view.players[seat].identity is Identity.ALLY
+        ]
+    )
+    i_act_first = bool(farmer_order) and farmer_order[0] == me_seat
+
+    if "g1" in active and identity == "lord":
+        # ① 地主：先压谁 / 先拆防还是先出杀（spec §2.2 第 1 组）。
+        if targets:
+            put("g1_target_hp", sum(view.players[s].hp for s in targets))
+            put(
+                "g1_target_hand",
+                sum(view.players[s].hand_count for s in targets),
+            )
+            put(
+                "g1_target_public",
+                sum(
+                    len(view.players[s].equip) + len(view.players[s].judge)
+                    for s in targets
+                ),
+            )
+            soonest = next(
+                (
+                    seat
+                    for seat in ring
+                    if seat != me_seat
+                    and view.players[seat].alive
+                    and view.players[seat].identity is Identity.ALLY
+                ),
+                None,
+            )
+            if soonest is not None and soonest in targets:
+                put("g1_target_next", 1.0)
+            # 击杀标记：**A** = 全部存活的农民，**K** = 这一下真能打死的存活农民
+            # （2026-12-19 复核的判据：K 空 ⇒ 不记；A 里还有 K 以外的人 ⇒ 只记首杀奖励风险；
+            # **只有 A ⊆ K** 才记潜在终局）。旧写法拿"目标里有没有没被打的农民"当判据，
+            # 群攻（万箭）同时打两名农民时会误标成"直接结束对局"。
+            farmers_alive = tuple(
+                seat
+                for seat in range(count)
+                if view.players[seat].identity is Identity.ALLY
+                and view.players[seat].alive
+            )
+            killed = sum(
+                1 for seat in targets if _correction_kills(view, card, seat)
+            )
+            if killed:
+                put(
+                    "g1_target_kill_ends"
+                    if killed >= len(farmers_alive)
+                    else "g1_target_kill_reward",
+                    killed,
+                )
+        if slash:
+            put("g1_slash", 1.0)
+        if denial:
+            put("g1_denial", 1.0)
+        if getattr(action, "kind", None) == "Reforge":
+            put("g1_reforge", 1.0)
+        # 「手中有杀 / 手中有拆顺」——只回答"手里还有没有"，**不**声称同目标还能再出杀
+        # （那需要"本回合已出杀次数"这个读点，读点表里没有；2026-12-19 复核要求改名）。
+        if slash and any(_correction_slash(item) for item in after):
+            put("g1_extra_slash", 1.0)
+        if denial and any(getattr(item, "type", None) in _DENIAL_TYPES for item in after):
+            put("g1_extra_denial", 1.0)
+        # 先拆后杀：这一下拆 / 顺之后手里还有【杀】（"手中还有"的口径，同上）。
+        if denial and any(_correction_slash(item) for item in after):
+            put("g1_denial_then_slash", 1.0)
+
+    if "g2" in active and identity == "farmer":
+        # ② 农民：抢攻、留救援、帮队友解除限制（spec §2.2 第 2 组）。
+        if landlord is not None and landlord in targets:
+            lord = view.players[landlord]
+            put("g2_lord_hp", lord.hp)
+            put("g2_lord_hand", lord.hand_count)
+            put("g2_lord_public", len(lord.equip) + len(lord.judge))
+            if _correction_kills(view, card, landlord):
+                put("g2_lord_kill", 1.0)
+            if i_act_first:
+                put("g2_first_farmer", 1.0)
+            # 自己 / **活着的**队友的体力：只在「这一下打地主」时乘出来（否则是询问常量）。
+            put("g2_self_hp", me.hp)
+            if teammate is not None:
+                put("g2_ally_hp", view.players[teammate].hp)
+            if slash and any(_correction_slash(item) for item in after):
+                put("g2_extra_slash", 1.0)
+            if denial and any(_correction_slash(item) for item in after):
+                put("g2_denial_then_slash", 1.0)
+        # 「打到队友身上」的三类**分开**（2026-12-19 复核：伤害队友 / 移除队友判定牌 /
+        # 其他指向队友，不能混在同一条里——旧 `g2_ally_target` + `g2_ally_judge` 会让
+        # "杀有兵粮寸断的队友"也吃到"帮队友解限制"的正分）。
+        ally_judge = (
+            0
+            if teammate is None
+            else len(view.players[teammate].judge)
+        )
+        ally_judge_help = teammate in targets and denial and ally_judge > 0
+        if ally_judge_help:
+            # 只有拆 / 顺打到**有判定牌**的队友身上才算"帮队友解除限制"。
+            put("g2_ally_judge_help", ally_judge)
+        ally_damage = teammate is not None and (
+            (teammate in targets and _correction_damage(card))
+            or getattr(card, "type", None) in _AOE_TYPES
+        )
+        if ally_damage:
+            put("g2_ally_damage", 1.0)
+        if teammate in targets and not ally_damage and not ally_judge_help:
+            put("g2_ally_other", 1.0)
+        put(
+            "g2_peach_left",
+            sum(1 for item in after if getattr(item, "type", None) in _PEACH_TYPES),
+        )
+        put(
+            "g2_dodge_left",
+            sum(1 for item in after if getattr(item, "type", None) == "dodge"),
+        )
+        # 救援需求：这一下**花掉一张【桃】**，而**活着的**队友已经受伤（下一手可能要救他）。
+        # 队友阵亡后这数恒不产出（2026-12-19 复核的"队友阵亡后仍计算救援"）。
+        spends_peach = getattr(card, "type", None) in _PEACH_TYPES or any(
+            getattr(item, "type", None) in _PEACH_TYPES
+            for item in (getattr(action, "cards", ()) or ())
+        )
+        if spends_peach and teammate is not None:
+            wounded = view.players[teammate]
+            put("g2_save_need", max(0, wounded.hp_max - wounded.hp))
+
+    if "g3" in active:
+        # ③ 模式选择：飞扬 / 同伴阵亡后摸二还是回一 / 选牌步选几张（spec §2.2 第 3 组）。
+        if (
+            getattr(action, "kind", None) == "ActivateSkill"
+            and getattr(action, "skill_id", None) == _FEIYANG_SKILL
+        ):
+            put("g3_feiyang", 1.0)
+            put("g3_feiyang_judge", len(me.judge))
+            # **付掉 2 张手牌之后**的防御下界（spec §2.2：「弃牌后的防御」）。旧写法数的是
+            # 弃牌前的手牌（2026-12-19 验收点名）；这里按最坏情况减 2。
+            defense = sum(
+                1
+                for item in view.self_hand
+                if getattr(item, "type", None) in _DEFENSE_TYPES
+            )
+            put("g3_feiyang_defense_floor", max(0, defense - 2))
+            put("g3_feiyang_hp", me.hp)
+            put("g3_feiyang_hand", me.hand_count)
+        choice = getattr(action, "choice", None)
+        if choice == _REWARD_DRAW:
+            put("g3_reward_draw", 1.0)
+            put("g3_reward_draw_gap", me.hp_max - me.hp)
+            put("g3_reward_draw_hand", me.hand_count)
+        elif choice == _REWARD_RECOVER:
+            put("g3_reward_recover", 1.0)
+        picks = getattr(action, "picks", None)
+        if getattr(action, "kind", None) == "SelectCards" and isinstance(picks, tuple):
+            put("g3_pick_count", len(picks))
+            slots = getattr(query, "slots", ()) or ()
+            chosen_cards = [
+                slots[index].card
+                for index in picks
+                if isinstance(index, int)
+                and 0 <= index < len(slots)
+                and slots[index].card is not None
+            ]
+            put("g3_pick_shown", len(chosen_cards))
+            put("g3_pick_slash", sum(1 for item in chosen_cards if _correction_slash(item)))
+            # **选完之后**剩的防御（只在自己手牌全可见时算；选中暗牌 ⇒ 该张按仍在手牌计，
+            # 那是防御张数的上界：不可观察就跳过这一条）。
+            if len(chosen_cards) == len(picks):
+                spent_ids = [int(item.card_id) for item in chosen_cards]
+                left = [
+                    item for item in view.self_hand if int(item.card_id) not in spent_ids
+                ]
+                put(
+                    "g3_pick_defense_left",
+                    sum(
+                        1
+                        for item in left
+                        if getattr(item, "type", None) in _DEFENSE_TYPES
+                    ),
+                )
+    return values
+
+
+def doudizhu_correction(
+    query: Query,
+    action: Action,
+    *,
+    groups: Sequence[str] | None = None,
+    weight_policy: object | None = None,
+) -> float:
+    """一个候选的**修正分** = ``共用修正 + 身份修正``（`ai-v18` 票 01 / spec §2.2）。
+
+    每个特征按 ``correction_weight_cached`` 读一份权重（键 ``ddz|shared|<特征>`` +
+    ``ddz|<身份块>|<特征>``），再乘特征值求和。表全零 / 组关掉 / 不是斗地主 / 身份看不见 ⇒
+    :func:`doudizhu_features` 空映射 ⇒ 返回 0.0 ⇒ 零修正逐 float 回到 v16 的原路径
+    （``HeuristicPlayer`` 那一侧连加法都跳过）。
+
+    ``weight_policy`` = **版本局部的权重读口**（`ai_eval.versions.load_version` 装的那个代理）。
+    缺省 ``None`` 读主树（工具侧 / 单测用）；**决策路径必须传它**——不传就会读主树的表，
+    冻结版本拿不到自己那份 `DOUDIZHU_ROWS`（2026-12-19 验收实测：重铸 +8 / −8 两次冻结版本
+    都没有修正，P0）。
+    """
+    identity = correction_identity(query.view)
+    if identity is None:
+        return 0.0
+    policy = weights if weight_policy is None else weight_policy
+    total = 0.0
+    for name, value in doudizhu_features(query, action, groups=groups).items():
+        total += value * policy.correction_weight_cached(name, identity)
+    return total

@@ -404,13 +404,26 @@ class HeuristicPlayer:
 '''
 
 
-def _stub_weights(rows: tuple[tuple[str, int], ...] = ()) -> str:
-    """测试用 ``weights_data.py``：整数字面量，与生成文件同形（票 15）。"""
-    return (
+def _stub_weights(
+    rows: tuple[tuple[str, int], ...] = (),
+    *,
+    correction_rows: tuple[tuple[str, int], ...] | None = None,
+) -> str:
+    """测试用 ``weights_data.py``：整数字面量，与生成文件同形（票 15）。
+
+    ``correction_rows`` **不给**（``None``）⇒ 不写 ``DOUDIZHU_ROWS`` 那一行 = `ai-v18` 票 01
+    **之前**的版本形状（旧版本没有斗地主修正表）；给了（含空元组）⇒ 写出这一行。
+    """
+    text = (
         "from __future__ import annotations\n\n"
         f"SHARED_B_ROWS: tuple[tuple[str, int], ...] = {rows!r}\n"
         "IDENTITY_AC_ROWS: tuple[tuple[str, int], ...] = ()\n"
     )
+    if correction_rows is not None:
+        text += (
+            f"DOUDIZHU_ROWS: tuple[tuple[str, int], ...] = {correction_rows!r}\n"
+        )
+    return text
 
 
 WEIGHT_PROBE_HEURISTIC = '''\
@@ -429,6 +442,25 @@ class HeuristicPlayer:
             table.name,
             weight_policy.has_fitted_b(),
             weight_policy.b_weight_cached("探针"),
+        )
+'''
+
+
+CORRECTION_PROBE_HEURISTIC = '''\
+"""测试用假启发式：把版本局部**斗地主修正表**的读数交出来（ai-v18 票 01）。"""
+
+from . import weights as weight_policy
+
+
+class HeuristicPlayer:
+    def __init__(self, stream=None):
+        self.stream = stream
+
+    def respond(self, query):
+        return (
+            weight_policy.DOUDIZHU_CORRECTION.name,
+            weight_policy.has_correction(),
+            weight_policy.correction_weight_cached("g1_slash", "lord"),
         )
 '''
 
@@ -672,6 +704,67 @@ def test_the_version_local_policy_refuses_the_unfrozen_ac_tables(tmp_path: Path)
     assert "只冻结决策路径的 B 族" in str(error.value)
 
 
+# ---------------------------------------------------------------------------
+# ai-v18 票 01：斗地主修正表随版本冻结（旧版本 ⇒ 显式空表）
+# ---------------------------------------------------------------------------
+
+
+def test_the_loader_freezes_the_doudizhu_correction_table(tmp_path: Path) -> None:
+    """`ai-v18` 票 01：``DOUDIZHU_ROWS`` 随版本冻结；代理给的是**这一版**那张表。"""
+    rows = (("ddz|shared|g1_slash", 2000), ("ddz|lord|g1_slash", 3000))
+    repo = _make_version_repo(
+        tmp_path,
+        source=CORRECTION_PROBE_HEURISTIC,
+        weights=_stub_weights(correction_rows=rows),
+    )
+    versions = tmp_path / "runs" / "ai-versions"
+
+    loaded = load_version("v1", repo_root=repo, versions_dir=versions)
+
+    policy = sys.modules[loaded.player_class.__module__].weight_policy
+    assert policy.DOUDIZHU_CORRECTION.name == "doudizhu_correction@v1"
+    assert policy.DOUDIZHU_CORRECTION.rows == rows
+    assert policy.has_correction() is True
+    # 共用修正 + 身份修正：2.0 + 3.0 = 5.0 分（旧版那两把钥匙一个都不读）。
+    assert loaded.player_class().respond(None) == ("doudizhu_correction@v1", True, 5.0)
+
+
+def test_an_old_version_without_the_correction_table_reads_it_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ai-v18` 票 01：旧版本的 ``weights_data.py`` 没有 ``DOUDIZHU_ROWS`` ⇒ **显式空表**。
+
+    判别前提：把**主树**那张表换成非零行——若有"偷读主树"的缝，旧版会读到 8.0 / True。
+    """
+    repo = _make_version_repo(
+        tmp_path,
+        source=CORRECTION_PROBE_HEURISTIC,
+        weights=_stub_weights((("b|探针", 1000),)),
+    )
+    monkeypatch.setattr(
+        weight_module,
+        "DOUDIZHU_CORRECTION",
+        weight_module.CorrectionTable(
+            name="主树探针", rows=(("ddz|shared|g1_slash", 8000),)
+        ),
+    )
+    weight_module.correction_weight_cached.cache_clear()
+    try:
+        loaded = load_version(
+            "v1", repo_root=repo, versions_dir=tmp_path / "runs" / "ai-versions"
+        )
+
+        assert weight_module.has_correction() is True
+        assert weight_module.correction_weight_cached("g1_slash", "lord") == 8.0
+        assert loaded.player_class().respond(None) == (
+            "doudizhu_correction@v1",
+            False,
+            0.0,
+        )
+    finally:
+        weight_module.correction_weight_cached.cache_clear()
+
+
 def test_a_tampered_weights_copy_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """票 15 判据 3：权重副本字节与 git 不一致 ⇒ 响亮失败并点名 ref。"""
     import ai_eval.versions as versions_module
@@ -702,6 +795,24 @@ BAD_WEIGHTS_DATA = {
     "wrong family": "SHARED_B_ROWS = (('c|move:DRAW|self', 1000),)\nIDENTITY_AC_ROWS = ()\n",
     "not an int": "SHARED_B_ROWS = (('b|x', '1000'),)\nIDENTITY_AC_ROWS = ()\n",
     "duplicate key": "SHARED_B_ROWS = (('b|x', 1000), ('b|x', 1000))\nIDENTITY_AC_ROWS = ()\n",
+    # ai-v18 票 01：斗地主修正表是**可选**表，但桌上有它时形状同样 fail-closed。
+    "bad correction key": (
+        "SHARED_B_ROWS = ()\nIDENTITY_AC_ROWS = ()\n"
+        "DOUDIZHU_ROWS = (('b|x', 1000),)\n"
+    ),
+    "correction not a tuple": (
+        "SHARED_B_ROWS = ()\nIDENTITY_AC_ROWS = ()\n"
+        "DOUDIZHU_ROWS = [('ddz|shared|g1_slash', 1000)]\n"
+    ),
+    # 验收 2026-12-19：盒子（单块 ±8000 / 合成 ±8000）在**加载时**也要挡住。
+    "correction out of box": (
+        "SHARED_B_ROWS = ()\nIDENTITY_AC_ROWS = ()\n"
+        "DOUDIZHU_ROWS = (('ddz|shared|g1_slash', 9000),)\n"
+    ),
+    "correction sum out of box": (
+        "SHARED_B_ROWS = ()\nIDENTITY_AC_ROWS = ()\n"
+        "DOUDIZHU_ROWS = (('ddz|shared|g1_slash', 5000), ('ddz|lord|g1_slash', 5000))\n"
+    ),
 }
 
 
