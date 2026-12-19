@@ -170,6 +170,7 @@ tier_patterns() {
         'tests/test_ai_qeval.py' \
         'tests/test_ai_value.py' \
         'tests/test_ddz_teacher.py' \
+        'tests/test_vteacher.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
