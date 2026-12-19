@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 import random
 import subprocess
@@ -2223,6 +2225,10 @@ def test_short_rollout_point_root_actor_dead_forces_a(monkeypatch: pytest.Monkey
             "root_actor_dead": True,
             "j": int(kwargs["j"]),
             "slot": str(kwargs["action_label"]),
+            "seed": V.vteacher_seed_int(kwargs["seed"]),
+            "seq": int(kwargs["seq"]),
+            "seat": int(kwargs["seat"]),
+            "sample_hidden": True,
             "steps": 0,
             "asks": 0,
             "prefix_steps": 0,
@@ -2232,7 +2238,9 @@ def test_short_rollout_point_root_actor_dead_forces_a(monkeypatch: pytest.Monkey
             "root_v": 0.5,
             "root_reading_failure": None,
             "action": str(kwargs["action_text"]),
-            "action_index": 0,
+            "action_index": list(kwargs["expected_candidates"]).index(
+                str(kwargs["action_text"])
+            ),
             "direct_terminal": False,
             "boundary_hit": False,
             "boundary_dirty": False,
@@ -2508,6 +2516,9 @@ def _fake_review_branch_factory(
             "slot": label,
             "action": action_text,
             "action_index": expected.index(action_text),
+            "continuation_seed": V.vteacher_review_continuation_seed(
+                kwargs["seed"], int(kwargs["seq"]), r
+            ),
             "won": won,
             "outcome": outcome,
             "draw_reason": draw_reason,
@@ -2617,3 +2628,1324 @@ def test_review_point_missing_or_inconsistent_label_is_data_error(
             role="landlord",
         )
     assert bad.value.reason == "missing_terminal_label"
+
+
+# ---------------------------------------------------------------------------
+# 11. 票 03：冻结工件摘要 / 链绑定 / 选择与清单 / 选择表 / 复核 / 判词
+# ---------------------------------------------------------------------------
+
+
+def _canonical_test_digest(payload: dict[str, object]) -> str:
+    """独立于实现的 canonical JSON 摘要（测试用手算）。"""
+    text = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_artifact_digest_verifies_and_rejects_stale_digest() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    payload = {
+        "artifact": "manifest",
+        "protocol": V.VTEACHER_PROTOCOL,
+        "batch": {"name": "demo", "deals": 1, "sha256": "a" * 64},
+        "points": [{"slot_no": 0}],
+    }
+    frozen = V.vteacher_freeze_artifact(payload, stage="manifest")
+    expected = _canonical_test_digest(payload)
+    assert frozen["manifest_sha256"] == expected
+    V.vteacher_verify_artifact(frozen, stage="manifest")
+    # 摘要被篡改 / 载荷被改但摘要留在旧值（旧摘要冒充）⇒ 拒绝。
+    for tampered in (
+        {**frozen, "manifest_sha256": "0" * 64},
+        {**frozen, "points": [{"slot_no": 1}]},
+        {key: value for key, value in frozen.items() if key != "manifest_sha256"},
+    ):
+        with pytest.raises(VTeacherDataError) as error:
+            V.vteacher_verify_artifact(tampered, stage="manifest")
+        assert error.value.reason == "validation_failed"
+    # 工件名 / 阶段错配 ⇒ 拒绝。
+    with pytest.raises(VTeacherDataError) as wrong:
+        V.vteacher_verify_artifact(frozen, stage="choices")
+    assert wrong.value.reason == "validation_failed"
+    # 冻结时总是从当前载荷重算，不沿用旧摘要（覆盖旧文件时不会被旧摘要污染）。
+    refrozen = V.vteacher_freeze_artifact(
+        {**payload, "manifest_sha256": "0" * 64}, stage="manifest"
+    )
+    assert refrozen["manifest_sha256"] == expected
+    assert refrozen == frozen
+    # 同一载荷的不同键序得到同一摘要。
+    reordered = {key: payload[key] for key in reversed(list(payload))}
+    assert V.vteacher_artifact_digest(reordered, stage="manifest") == expected
+
+
+def test_artifact_chain_rejects_bound_digest_mismatch_and_missing_upstream() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    manifest = V.vteacher_freeze_artifact(
+        {"artifact": "manifest", "protocol": V.VTEACHER_PROTOCOL, "points": []},
+        stage="manifest",
+    )
+    choices = V.vteacher_freeze_artifact(
+        {
+            "artifact": "choices",
+            "protocol": V.VTEACHER_PROTOCOL,
+            "manifest_sha256": manifest["manifest_sha256"],
+            "points": [],
+        },
+        stage="choices",
+    )
+    review = V.vteacher_freeze_artifact(
+        {
+            "artifact": "review",
+            "protocol": V.VTEACHER_PROTOCOL,
+            "manifest_sha256": manifest["manifest_sha256"],
+            "choices_sha256": choices["choices_sha256"],
+            "points": [],
+        },
+        stage="review",
+    )
+    gate = V.vteacher_freeze_artifact(
+        {
+            "artifact": "gate",
+            "protocol": V.VTEACHER_PROTOCOL,
+            "manifest_sha256": manifest["manifest_sha256"],
+            "choices_sha256": choices["choices_sha256"],
+            "review_sha256": review["review_sha256"],
+        },
+        stage="gate",
+    )
+    V.vteacher_verify_artifact_chain(
+        manifest=manifest, choices=choices, review=review, gate=gate
+    )
+    V.vteacher_verify_artifact_chain(manifest=manifest, choices=choices)
+    # 下游绑定的上游摘要错配（旧 choices / 旧 manifest）⇒ 拒绝。
+    bad_choices = {**choices, "manifest_sha256": "0" * 64}
+    with pytest.raises(VTeacherDataError) as mismatch:
+        V.vteacher_verify_artifact_chain(manifest=manifest, choices=bad_choices)
+    assert mismatch.value.reason == "validation_failed"
+    bad_review = {**review, "choices_sha256": "0" * 64}
+    with pytest.raises(VTeacherDataError) as mismatch_review:
+        V.vteacher_verify_artifact_chain(
+            manifest=manifest, choices=choices, review=bad_review
+        )
+    assert mismatch_review.value.reason == "validation_failed"
+    # 没冻结 choices 就出现 review / 没冻结 review 就出现 gate ⇒ 拒绝（执行顺序）。
+    with pytest.raises(VTeacherDataError) as premature:
+        V.vteacher_verify_artifact_chain(manifest=manifest, review=review)
+    assert premature.value.reason == "validation_failed"
+    with pytest.raises(VTeacherDataError) as premature_gate:
+        V.vteacher_verify_artifact_chain(
+            manifest=manifest, choices=choices, gate=gate
+        )
+    assert premature_gate.value.reason == "validation_failed"
+    # 未验证摘要的下游也不允许进入链。
+    tampered_choices = {**choices, "points": [{"x": 1}]}
+    with pytest.raises(VTeacherDataError):
+        V.vteacher_verify_artifact_chain(
+            manifest=manifest, choices=tampered_choices
+        )
+
+
+def test_pick_query_signature_representative_use_vteacher_hash_domains() -> None:
+    slot, seed, seq = 5, 1234567, 42
+    seqs = [11, 3, 7, 19]
+    expected_seq = min(
+        seqs,
+        key=lambda item: (
+            ddz_fit.stable_seed("vteacher-v1", "query", slot, seed, item),
+            item,
+        ),
+    )
+    assert V.vteacher_pick_query(slot, seed, seqs) == expected_seq
+    assert V.vteacher_pick_query(slot, seed, list(reversed(seqs))) == expected_seq
+    assert V.vteacher_pick_query(slot, str(seed), seqs) == expected_seq
+    signatures = ["sig-b", "sig-a", "sig-c"]
+    expected_signature = min(
+        signatures,
+        key=lambda item: (
+            ddz_fit.stable_seed(
+                "vteacher-v1", "signature", slot, seed, seq, item
+            ),
+            item,
+        ),
+    )
+    assert V.vteacher_pick_signature(slot, seed, seq, signatures) == expected_signature
+    witnesses = [
+        {"class": "class-b", "action": '{"kind":"Pass"}', "index": 2},
+        {"class": "class-a", "action": '{"kind":"Pass"}', "index": 1},
+        {"class": "class-c", "action": '{"kind":"EndPhase"}', "index": 3},
+    ]
+    expected_witness = min(
+        witnesses,
+        key=lambda item: (
+            ddz_fit.stable_seed(
+                "vteacher-v1",
+                "representative",
+                slot,
+                seed,
+                seq,
+                expected_signature,
+                item["class"],
+            ),
+            item["class"],
+            item["action"],
+        ),
+    )
+    picked = V.vteacher_pick_representative(
+        slot, seed, seq, expected_signature, witnesses
+    )
+    assert picked is expected_witness
+    assert V.vteacher_pick_representative(
+        slot, seed, seq, expected_signature, list(reversed(witnesses))
+    ) is expected_witness
+    # 旧 pilot2 域不算（新协议前缀固定）。
+    assert V.vteacher_pick_query(slot, seed, seqs) != min(
+        seqs,
+        key=lambda item: (
+            ddz_fit.stable_seed("pilot2-v1", "query", slot, seed, item),
+            item,
+        ),
+    )
+
+
+def test_pick_query_signature_representative_fail_closed_on_bad_inputs() -> None:
+    with pytest.raises(ValueError):
+        V.vteacher_pick_query(192, 1, [1])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_query(0, 1, [1, 1])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_query(0, 1, [])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_query(0, 1, [True])  # type: ignore[list-item]
+    with pytest.raises(ValueError):
+        V.vteacher_pick_signature(0, 1, 1, [])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_signature(0, 1, 1, ["a", "a"])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_signature(0, 1, 1, [""])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_representative(0, 1, 1, "sig", [])
+    with pytest.raises(ValueError):
+        V.vteacher_pick_representative(
+            0, 1, 1, "sig", [{"class": "", "action": '{"x":1}'}]
+        )
+    with pytest.raises(ValueError):
+        V.vteacher_pick_representative(
+            0, 1, 1, "sig", [{"class": "c", "action": ""}]
+        )
+    with pytest.raises(ValueError):
+        V.vteacher_pick_representative(
+            0,
+            1,
+            1,
+            "sig",
+            [
+                {"class": "c", "action": '{"x":1}'},
+                {"class": "c", "action": '{"x":1}'},
+            ],
+        )
+
+
+def _ticket03_manifest_point(slot_no: int) -> dict[str, object]:
+    role = V.VTEACHER_ROLES[slot_no // V.VTEACHER_SLOTS_PER_ROLE]
+    actual = '{"kind":"Pass"}'
+    challenge = '{"kind":"EndPhase"}'
+    return {
+        "slot_no": slot_no,
+        "role": role,
+        "seed": 100000 + slot_no,
+        "seq": 10 + slot_no,
+        "seat": slot_no % 3,
+        "phase": "early",
+        "candidates": [actual, challenge],
+        "actual": {"action": actual, "index": 0},
+        "challenge": {
+            "action": challenge,
+            "index": 1,
+            "class": "class-0",
+            "signature": "sig-0",
+            "classification": "witness",
+            "passing_tier": 0.5,
+            "margin": 0.01,
+        },
+        "proof": {
+            "chosen_index": 0,
+            "classification": "witness",
+            "alternatives": [
+                {
+                    "alternative_index": 1,
+                    "alternative_class": "class-0",
+                    "signature": "sig-0",
+                    "classification": "witness",
+                }
+            ],
+        },
+        "hidden_safety": {"ok": True, "reasons": []},
+        "top_dependency": {
+            "kind": "PLAY_PHASE",
+            "cause": None,
+            "revealed": False,
+            "prior_arranged": False,
+            "declarations": {},
+        },
+        "witness_selection": {
+            "signatures": ["sig-0"],
+            "classes": ["class-0"],
+            "selected_signature": "sig-0",
+            "selected_class": "class-0",
+        },
+    }
+
+
+def _ticket03_manifest_kwargs(
+    points: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    return {
+        "batch": {
+            "name": "ddz-teacher-pilot-3",
+            "deals": 600,
+            "sha256": "a" * 64,
+        },
+        "environment": {"git_head": "abc123", "python": "3.14", "protocol": "vteacher-v1"},
+        "points": (
+            list(points)
+            if points is not None
+            else [_ticket03_manifest_point(slot) for slot in range(192)]
+        ),
+        "frozen_v16": {
+            "ref": "ai-v16",
+            "heuristic_sha256": "261d38f" + "0" * 57,
+            "weights_sha256": "ac67e2b" + "0" * 57,
+            "differences": 0,
+            "queries": 1000,
+        },
+        "selection": {"matched": 192, "gaps": []},
+        "coverage_sha256": "b" * 64,
+    }
+
+
+def test_build_manifest_freezes_192_points_quota_and_digest() -> None:
+    kwargs = _ticket03_manifest_kwargs()
+    manifest = V.vteacher_build_manifest(**kwargs)  # type: ignore[arg-type]
+    body = {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    assert manifest["manifest_sha256"] == _canonical_test_digest(body)
+    assert manifest["protocol"] == "vteacher-v1"
+    assert manifest["batch"]["name"] == "ddz-teacher-pilot-3"
+    assert manifest["environment_sha256"] == _canonical_test_digest(kwargs["environment"])  # type: ignore[arg-type]
+    assert [point["slot_no"] for point in manifest["points"]] == list(range(192))
+    assert len({point["seed"] for point in manifest["points"]}) == 192
+    for role_index, role in enumerate(V.VTEACHER_ROLES):
+        slots = range(role_index * 64, (role_index + 1) * 64)
+        assert all(manifest["points"][slot]["role"] == role for slot in slots)
+    assert manifest["one_point_per_deal"] is True
+    assert manifest["quota"] == {
+        "slots": 192,
+        "per_role": 64,
+        "roles": list(V.VTEACHER_ROLES),
+    }
+    assert V.vteacher_candidates_sha256(
+        manifest["points"][0]["candidates"]
+    ) == manifest["points"][0]["candidates_sha256"]
+    V.vteacher_verify_artifact(manifest, stage="manifest")
+    # 输入顺序不改变冻结摘要。
+    reversed_manifest = V.vteacher_build_manifest(
+        **{**kwargs, "points": list(reversed(kwargs["points"]))}  # type: ignore[arg-type]
+    )
+    assert reversed_manifest == manifest
+    # 下游 choices 能绑定这份摘要。
+    choices = V.vteacher_freeze_artifact(
+        {
+            "artifact": "choices",
+            "protocol": V.VTEACHER_PROTOCOL,
+            "manifest_sha256": manifest["manifest_sha256"],
+            "points": manifest["points"],
+        },
+        stage="choices",
+    )
+    V.vteacher_verify_artifact_chain(manifest=manifest, choices=choices)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda points: points.pop(),
+        lambda points: points[1].update({"seed": points[0]["seed"]}),
+        lambda points: points[1].update({"slot_no": 0}),
+        lambda points: points[0].update({"role": "farmer_first"}),
+        lambda points: points[0]["challenge"].update(
+            {"action": points[0]["candidates"][0], "index": 0}
+        ),
+        lambda points: points[0]["challenge"].update({"classification": "dominated"}),
+        lambda points: points[0]["hidden_safety"].update({"ok": False}),
+        lambda points: points[0]["hidden_safety"].update({"reasons": ["borrowed_hand"]}),
+        lambda points: points[0]["proof"].update({"classification": "dominated"}),
+        lambda points: points[0]["proof"]["alternatives"][0].update(
+            {"alternative_class": "other", "signature": "other"}
+        ),
+        lambda points: points[0]["challenge"].update({"index": 0}),
+        lambda points: points[0].update({"candidates_sha256": "0" * 64}),
+        lambda points: points[0].update({"candidates": ['{"b":1,"a":2}', '{"kind":"Pass"}']}),
+        lambda points: points[0]["witness_selection"].update(
+            {"selected_signature": "other"}
+        ),
+        lambda points: points[0]["top_dependency"].pop("declarations"),
+        lambda points: points[0].update({"phase": ""}),
+        lambda points: points[0].update({"seq": True}),
+        lambda points: points[0]["actual"].update({"index": True}),
+    ],
+)
+def test_build_manifest_rejects_incomplete_or_inconsistent_points(mutate) -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    points = [_ticket03_manifest_point(slot) for slot in range(192)]
+    mutate(points)
+    with pytest.raises(VTeacherDataError) as error:
+        V.vteacher_build_manifest(**_ticket03_manifest_kwargs(points))  # type: ignore[arg-type]
+    assert error.value.reason == "validation_failed"
+
+
+def test_build_manifest_rejects_bad_batch_env_and_frozen_v16() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    base = _ticket03_manifest_kwargs()
+    for override in (
+        {"batch": {**base["batch"], "sha256": "x" * 64}},  # type: ignore[dict-item]
+        {"batch": {**base["batch"], "deals": 0}},  # type: ignore[dict-item]
+        {"batch": {**base["batch"], "name": ""}},  # type: ignore[dict-item]
+        {"environment": "not-a-map"},
+        {"frozen_v16": {**base["frozen_v16"], "differences": 1}},  # type: ignore[dict-item]
+        {"selection": "not-a-map"},
+        {"coverage_sha256": "0" * 63},
+    ):
+        kwargs = {**base, **override}
+        with pytest.raises(VTeacherDataError) as error:
+            V.vteacher_build_manifest(**kwargs)  # type: ignore[arg-type]
+        assert error.value.reason == "validation_failed"
+
+
+def _ticket03_short_result(
+    point: dict[str, object],
+    d_values: list[float | None],
+    d0_values: list[float | None],
+    *,
+    root_actor_dead: bool = False,
+) -> dict[str, object]:
+    branches: list[dict[str, object]] = []
+    c_reasons: set[str] = set()
+    c0_reasons: set[str] = set()
+    recorded_d: list[float | None] = []
+    recorded_d0: list[float | None] = []
+    for j in range(8):
+        pair_rows: dict[str, dict[str, object]] = {}
+        for label, plan in (("A", point["actual"]), ("B", point["challenge"])):
+            if root_actor_dead:
+                kind, u, u0 = "fallback", None, None
+                reason = u0_reason = "root_actor_dead"
+                dead = True
+            else:
+                dead = False
+                if d_values[j] is None:
+                    kind, u, reason = "fallback", None, "limit_exceeded"
+                else:
+                    kind = "boundary"
+                    u = 0.5 if label == "A" else 0.5 + float(d_values[j])
+                    reason = None
+                if d0_values[j] is None:
+                    u0, u0_reason = None, "limit_exceeded"
+                else:
+                    u0 = 0.4 if label == "A" else 0.4 + float(d0_values[j])  # type: ignore[assignment]
+                    u0_reason = None
+            if u is None:
+                c_reasons.add(str(reason))
+            if u0 is None:
+                c0_reasons.add(str(u0_reason))
+            if dead:
+                c_reasons.add("root_actor_dead")
+                c0_reasons.add("root_actor_dead")
+            branch = {
+                "slot": label,
+                "j": j,
+                "seed": point["seed"],
+                "seq": point["seq"],
+                "seat": point["seat"],
+                "role": point["role"],
+                "action": plan["action"],
+                "action_index": plan["index"],
+                "kind": kind,
+                "u": u,
+                "u0": u0,
+                "reason": reason,
+                "u0_reason": u0_reason,
+                "root_actor_dead": dead,
+            }
+            branches.append(branch)
+            pair_rows[label] = branch
+        recorded_d.append(
+            None
+            if pair_rows["A"]["u"] is None or pair_rows["B"]["u"] is None
+            else float(pair_rows["B"]["u"]) - float(pair_rows["A"]["u"])
+        )
+        recorded_d0.append(
+            None
+            if pair_rows["A"]["u0"] is None or pair_rows["B"]["u0"] is None
+            else float(pair_rows["B"]["u0"]) - float(pair_rows["A"]["u0"])
+        )
+    c_reasons_list = [r for r in V.VTEACHER_FALLBACK_REASONS if r in c_reasons]
+    c0_reasons_list = [r for r in V.VTEACHER_FALLBACK_REASONS if r in c0_reasons]
+
+    def _choice(
+        deltas: list[float | None], reasons: list[str]
+    ) -> str:
+        if root_actor_dead or reasons or any(value is None for value in deltas):
+            return "A"
+        return V.vteacher_choose([float(value) for value in deltas])["choice"]  # type: ignore[arg-type]
+
+    return {
+        "slot_no": point["slot_no"],
+        "seed": point["seed"],
+        "seq": point["seq"],
+        "seat": point["seat"],
+        "role": point["role"],
+        "branches": branches,
+        "branches_count": 16,
+        "d": recorded_d,
+        "d0": recorded_d0,
+        "C": _choice(recorded_d, c_reasons_list),
+        "C0": _choice(recorded_d0, c0_reasons_list),
+        "root_actor_dead": root_actor_dead,
+        "root_v": 0.42,
+        "fallback_reasons": c_reasons_list,
+        "c0_fallback_reasons": c0_reasons_list,
+        "max_steps": 10,
+        "max_asks": 2,
+        "max_prefix_steps": 5,
+        "max_prefix_asks": 1,
+    }
+
+
+def _ticket03_choices_fixture() -> tuple[dict[str, object], dict[int, dict[str, object]]]:
+    manifest = V.vteacher_build_manifest(**_ticket03_manifest_kwargs())  # type: ignore[arg-type]
+    results = {
+        point["slot_no"]: _ticket03_short_result(
+            point, [0.2] * 8, [-0.1] * 8
+        )
+        for point in manifest["points"]
+    }
+    return manifest, results
+
+
+def test_build_choices_recomputes_selection_and_freezes_manifest_binding() -> None:
+    manifest, results = _ticket03_choices_fixture()
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=results)
+    body = {key: value for key, value in choices.items() if key != "choices_sha256"}
+    assert choices["choices_sha256"] == _canonical_test_digest(body)
+    assert choices["manifest_sha256"] == manifest["manifest_sha256"]
+    assert choices["environment_sha256"] == manifest["environment_sha256"]
+    assert choices["batch"] == manifest["batch"]
+    assert [point["slot_no"] for point in choices["points"]] == list(range(192))
+    first = choices["points"][0]
+    assert first["C"] == "B" and first["C0"] == "A"
+    assert first["z"] == 1 and first["z0"] == 0
+    assert first["m1"] == pytest.approx(0.2) and first["m2"] == pytest.approx(0.2)
+    assert first["m1_c0"] == pytest.approx(-0.1)
+    assert first["root_actor_dead"] is False and first["forced_a"] is False
+    assert first["fallback_reasons"] == [] and first["c0_fallback_reasons"] == []
+    assert first["short_branch_kinds"] == {
+        "terminal": 0,
+        "boundary": 16,
+        "fallback": 0,
+    }
+    assert first["short_direct_terminal"] is False
+    assert first["short_terminal_branches"] == 0
+    assert first["sample_seeds"][0] == {
+        "j": 0,
+        "hidden": V.vteacher_research_seed("hidden", 0, 0),
+        "ai": V.vteacher_research_seed("ai", 0, 0),
+        "engine": V.vteacher_research_seed("engine", 0, 0),
+    }
+    assert choices["summary"]["points"] == 192
+    assert choices["summary"]["switched"] == 192
+    assert choices["summary"]["switched_c0"] == 0
+    assert choices["summary"]["fallback_points"] == 0
+    V.vteacher_verify_artifact_chain(manifest=manifest, choices=choices)
+    # 结果映射的输入顺序不改变选择表摘要。
+    reordered = V.vteacher_build_choices(
+        manifest=manifest,
+        short_points={key: results[key] for key in reversed(list(results))},
+    )
+    assert reordered == choices
+
+
+def test_build_choices_handles_root_actor_dead_and_fallback_points() -> None:
+    manifest, results = _ticket03_choices_fixture()
+    results[0] = _ticket03_short_result(
+        manifest["points"][0], [0.2] * 8, [0.2] * 8, root_actor_dead=True
+    )
+    results[1] = _ticket03_short_result(
+        manifest["points"][1], [None] * 8, [0.3] * 8
+    )
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=results)
+    dead = choices["points"][0]
+    assert dead["C"] == dead["C0"] == "A"
+    assert dead["z"] == dead["z0"] == 0
+    assert dead["root_actor_dead"] is True and dead["forced_a"] is True
+    assert dead["fallback_reasons"] == ["root_actor_dead"]
+    assert dead["c0_fallback_reasons"] == ["root_actor_dead"]
+    fallback = choices["points"][1]
+    assert fallback["C"] == "A" and fallback["C0"] == "B"
+    assert fallback["fallback_reasons"] == ["limit_exceeded"]
+    assert fallback["c0_fallback_reasons"] == []
+    assert fallback["m1"] is None and fallback["m2"] is None
+    assert fallback["z"] == 0 and fallback["z0"] == 1
+    assert fallback["short_branch_kinds"]["fallback"] == 16
+    assert fallback["short_branch_kinds"]["boundary"] == 0
+    assert choices["summary"]["fallback_points"] == 2
+    assert choices["summary"]["fallback_by_reason"]["root_actor_dead"] == 1
+    assert choices["summary"]["root_actor_dead_points"] == 1
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda manifest, results: results.pop(0),
+        lambda manifest, results: results.update({192: results[0]}),
+        lambda manifest, results: results[0].update({"seed": 1}),
+        lambda manifest, results: results[0].update({"seq": 1}),
+        lambda manifest, results: results[0].update({"role": "farmer_first"}),
+        lambda manifest, results: results[0].update({"C": "A"}),
+        lambda manifest, results: results[0].update({"C0": "B"}),
+        lambda manifest, results: results[0].update({"fallback_reasons": ["legal_draw"]}),
+        lambda manifest, results: results[0].update({"d": [0.0] * 8}),
+        lambda manifest, results: results[0]["branches"].pop(),
+        lambda manifest, results: results[0]["branches"].append(results[0]["branches"][0]),
+        lambda manifest, results: results[0]["branches"][0].update({"u": True}),
+        lambda manifest, results: results[0]["branches"][0].update({"action": '{"kind":"EndPhase"}'}),
+        lambda manifest, results: results[0]["branches"][0].update({"j": 8}),
+        lambda manifest, results: results[0].update({"root_actor_dead": True}),
+        lambda manifest, results: results[0].update({"root_v": 1.1}),
+        lambda manifest, results: results[0].update({"branches": "bad"}),
+    ],
+)
+def test_build_choices_rejects_missing_or_inconsistent_short_results(mutate) -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    manifest, results = _ticket03_choices_fixture()
+    mutate(manifest, results)
+    with pytest.raises(VTeacherDataError) as error:
+        V.vteacher_build_choices(manifest=manifest, short_points=results)
+    assert error.value.reason == "validation_failed"
+
+
+def test_build_choices_rejects_wrong_manifest_digest() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    manifest, results = _ticket03_choices_fixture()
+    with pytest.raises(VTeacherDataError) as error:
+        V.vteacher_build_choices(
+            manifest={**manifest, "manifest_sha256": "0" * 64},
+            short_points=results,
+        )
+    assert error.value.reason == "validation_failed"
+
+
+def _ticket03_review_result(
+    point: dict[str, object],
+    *,
+    wins_b: int = 0,
+    wins_a: int = 0,
+    same_win: int = 0,
+    same_loss: int = 0,
+    both_draw: int = 0,
+    a_draw_only: int = 0,
+    b_draw_only: int = 0,
+) -> dict[str, object]:
+    spec = [
+        ("B_only_win", wins_b),
+        ("A_only_win", wins_a),
+        ("same_win", same_win),
+        ("same_loss", same_loss),
+        ("both_draw", both_draw),
+        ("a_draw_only", a_draw_only),
+        ("b_draw_only", b_draw_only),
+    ]
+    total = sum(count for _kind, count in spec)
+    if total > 16:
+        raise AssertionError("review 合成超过 16 对")
+    spec = [(kind, count) for kind, count in spec if kind != "same_loss"]
+    spec.append(("same_loss", 16 - sum(count for _kind, count in spec)))
+    kinds: list[str] = []
+    for kind, count in spec:
+        kinds.extend([kind] * count)
+    pair_rows = []
+    d_value = 0
+    counts = {
+        "same_win": 0,
+        "same_loss": 0,
+        "both_draw": 0,
+        "a_draw_only": 0,
+        "b_draw_only": 0,
+    }
+    for r, kind in zip(V.VTEACHER_REVIEW_CONTINUATIONS, kinds, strict=True):
+        if kind == "B_only_win":
+            a_won, b_won, a_out, b_out = False, True, "winner", "winner"
+            pair_d, draw_kind = 1, None
+        elif kind == "A_only_win":
+            a_won, b_won, a_out, b_out = True, False, "winner", "winner"
+            pair_d, draw_kind = -1, None
+        elif kind == "same_win":
+            a_won, b_won, a_out, b_out = True, True, "winner", "winner"
+            pair_d, draw_kind = 0, None
+            counts["same_win"] += 1
+        elif kind == "same_loss":
+            a_won, b_won, a_out, b_out = False, False, "winner", "winner"
+            pair_d, draw_kind = 0, None
+            counts["same_loss"] += 1
+        elif kind == "both_draw":
+            a_won, b_won, a_out, b_out = None, None, "draw", "draw"
+            pair_d, draw_kind = 0, "both"
+            counts["both_draw"] += 1
+        elif kind == "a_draw_only":
+            a_won, b_won, a_out, b_out = None, True, "draw", "winner"
+            pair_d, draw_kind = 0, "A_only"
+            counts["a_draw_only"] += 1
+        else:
+            a_won, b_won, a_out, b_out = True, None, "winner", "draw"
+            pair_d, draw_kind = 0, "B_only"
+            counts["b_draw_only"] += 1
+        d_value += pair_d
+        pair_rows.append(
+            {
+                "r": r,
+                "A_won": a_won,
+                "B_won": b_won,
+                "A_outcome": a_out,
+                "B_outcome": b_out,
+                "draw_kind": draw_kind,
+                "D": pair_d,
+            }
+        )
+    draws = counts["both_draw"] + counts["a_draw_only"] + counts["b_draw_only"]
+    return {
+        "slot_no": point["slot_no"],
+        "seed": point["seed"],
+        "seq": point["seq"],
+        "seat": point["seat"],
+        "role": point["role"],
+        "pairs": 16,
+        "pairs_complete": True,
+        "D": d_value,
+        "W": wins_b,
+        "L": wins_a,
+        "same_win": counts["same_win"],
+        "same_loss": counts["same_loss"],
+        "draws": draws,
+        "both_draw": counts["both_draw"],
+        "a_draw_only": counts["a_draw_only"],
+        "b_draw_only": counts["b_draw_only"],
+        "one_sided_draw": counts["a_draw_only"] + counts["b_draw_only"],
+        "pair_rows": pair_rows,
+    }
+
+
+def _ticket03_review_fixture(
+    *, wins_b: int = 5, wins_a: int = 2
+) -> tuple[
+    dict[str, object],
+    dict[str, object],
+    dict[str, object],
+    list[dict[str, object]],
+]:
+    manifest, short_results = _ticket03_choices_fixture()
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=short_results)
+    reviews = [
+        _ticket03_review_result(point, wins_b=wins_b, wins_a=wins_a)
+        for point in manifest["points"]
+    ]
+    return manifest, choices, V.vteacher_build_review(
+        manifest=manifest, choices=choices, review_points=reviews
+    ), reviews
+
+
+def test_build_review_and_gate_chain_metrics_and_verdict() -> None:
+    manifest, choices, review, _reviews = _ticket03_review_fixture()
+    body = {key: value for key, value in review.items() if key != "review_sha256"}
+    assert review["review_sha256"] == _canonical_test_digest(body)
+    assert review["choices_sha256"] == choices["choices_sha256"]
+    assert review["manifest_sha256"] == manifest["manifest_sha256"]
+    assert len(review["points"]) == 192
+    assert review["summary"]["points"] == 192
+    assert review["summary"]["pairs"] == 192 * 16
+    assert review["summary"]["D_total"] == 192 * 3
+    assert review["summary"]["negative_D_points"] == 0
+    V.vteacher_verify_artifact_chain(manifest=manifest, choices=choices, review=review)
+    gate = V.vteacher_build_gate(
+        manifest=manifest,
+        choices=choices,
+        review=review,
+        data_valid=True,
+        budget_ok=True,
+    )
+    gate_body = {key: value for key, value in gate.items() if key != "gate_sha256"}
+    assert gate["gate_sha256"] == _canonical_test_digest(gate_body)
+    assert gate["manifest_sha256"] == manifest["manifest_sha256"]
+    assert gate["choices_sha256"] == choices["choices_sha256"]
+    assert gate["review_sha256"] == review["review_sha256"]
+    assert gate["gate"]["effect_positive"] is True
+    assert gate["gate"]["pass"] is True
+    assert gate["verdict"] == "pass"
+    assert gate["pass"] is True
+    assert gate["exit_code"] == 0
+    assert gate["metrics"]["points"] == 192
+    assert gate["metrics"]["denominator"] == 192 * 16
+    assert gate["metrics"]["totals"]["C-A"] == 192 * 3
+    # C-A = Σ z_i D_i / (16 × 192)，这里 z 全为 1、D_i 全为 3。
+    assert gate["metrics"]["values"]["C-A"]["fraction"] == "3/16"
+    assert gate["metrics"]["values"]["C-B"]["fraction"] == "0/1"
+    assert gate["metrics"]["values"]["B-A"]["fraction"] == "3/16"
+    assert gate["metrics"]["switched"] == 192
+    assert gate["bootstrap"]["metrics"]["C-A"]["lower_positive"] is True
+    assert gate["bootstrap"]["effect_positive"] is True
+    assert gate["fallback"]["infeasible"] is False
+    assert gate["checks"]["data_valid"] is True
+    assert gate["checks"]["budget_ok"] is True
+    # 票 03 第 6 条补报：分组指标 / 两半 / 预测与复核分母 / 正负零点 / 回退率。
+    assert gate["coverage_sha256"] == manifest["coverage_sha256"]
+    assert gate["breakdowns"]["by_role"]["landlord"]["points"] == 64
+    assert gate["breakdowns"]["by_action_kind"]["Pass"]["points"] == 192
+    assert gate["breakdowns"]["by_phase"]["early"]["points"] == 192
+    assert gate["breakdowns"]["by_challenge_scope"]["single"]["points"] == 192
+    assert gate["breakdowns"]["by_direct_terminal"]["no_direct_terminal"]["points"] == 192
+    assert gate["breakdowns"]["by_fallback"]["no_fallback"]["points"] == 192
+    assert gate["breakdowns"]["exploratory"] is True
+    assert gate["breakdowns"]["by_role"]["landlord"]["totals"]["C-A"] == 64 * 3
+    assert gate["half"]["C"]["both_positive"] == 192
+    assert gate["half"]["C0"]["both_negative"] == 192
+    assert gate["prediction"]["pairs_total"] == 192 * 8
+    assert gate["prediction"]["b_better"] == 192 * 8
+    assert gate["prediction"]["ties"] == 0
+    assert gate["review_outcomes"]["pairs_total"] == 192 * 16
+    assert gate["review_outcomes"]["b_only_wins"] == 192 * 5
+    assert gate["review_outcomes"]["a_only_wins"] == 192 * 2
+    assert gate["review_outcomes"]["same_loss"] == 192 * 9
+    assert gate["review_outcomes"]["decisive_direction_pairs"] == 192 * 7
+    assert gate["contribution_counts"]["C-A"]["positive_points"] == 192
+    assert gate["contribution_counts"]["B-A"]["positive_points"] == 192
+    assert gate["fallback_rate"]["decimal"] == 0.0
+    assert gate["point_rates"]["denominator"] == 192
+    assert gate["point_rates"]["direct_terminal"]["points"] == 0
+    assert gate["point_rates"]["round_boundary"]["points"] == 0
+    assert gate["point_rates"]["root_actor_dead"]["points"] == 0
+    assert gate["point_rates"]["fallback"]["points"] == 0
+    assert gate["breakdowns"]["by_round_boundary"]["no_round_boundary"]["points"] == 192
+
+
+def test_build_review_keeps_negative_results_and_gate_stops_at_zero_lower() -> None:
+    manifest, short_results = _ticket03_choices_fixture()
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=short_results)
+    # 每个点 D = 0（8 对 A 独赢 + 8 对同类胜负）⇒ 主指标 0，下界 = 0 ⇒ 停。
+    reviews = [
+        _ticket03_review_result(
+            point, wins_b=0, wins_a=0, same_win=4, same_loss=12
+        )
+        for point in manifest["points"]
+    ]
+    # 负结果保留：把一个点改为 B 输更多。
+    reviews[0] = _ticket03_review_result(
+        manifest["points"][0], wins_b=0, wins_a=4, same_win=4, same_loss=8
+    )
+    review = V.vteacher_build_review(
+        manifest=manifest, choices=choices, review_points=reviews
+    )
+    assert review["points"][0]["D"] == -4
+    assert review["summary"]["negative_D_points"] == 1
+    assert review["summary"]["D_total"] == -4
+    gate = V.vteacher_build_gate(
+        manifest=manifest,
+        choices=choices,
+        review=review,
+        data_valid=True,
+    )
+    assert gate["gate"]["effect_positive"] is False
+    assert gate["verdict"] == "evidence_insufficient"
+    assert gate["pass"] is False
+    assert gate["exit_code"] == V.VTEACHER_EXIT_CODES["evidence_insufficient"]
+    assert gate["gate"]["lower"]["decimal"] <= 0.0
+
+
+def test_gate_stops_when_positive_lower_but_fallbacks_exceed_limit() -> None:
+    manifest, short_results = _ticket03_choices_fixture()
+    for slot in range(39):
+        point = manifest["points"][slot]
+        short_results[slot] = _ticket03_short_result(
+            point, [None] * 8, [0.2] * 8
+        )
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=short_results)
+    assert choices["summary"]["fallback_points"] == 39
+    reviews = [
+        _ticket03_review_result(point, wins_b=5, wins_a=2)
+        for point in manifest["points"]
+    ]
+    review = V.vteacher_build_review(
+        manifest=manifest, choices=choices, review_points=reviews
+    )
+    gate = V.vteacher_build_gate(
+        manifest=manifest,
+        choices=choices,
+        review=review,
+        data_valid=True,
+    )
+    assert gate["bootstrap"]["metrics"]["C-A"]["lower_positive"] is True
+    assert gate["gate"]["effect_positive"] is True
+    assert gate["checks"]["readout_infeasible"] is True
+    assert gate["verdict"] == "readout_infeasible"
+    assert gate["pass"] is False
+    assert gate["exit_code"] == V.VTEACHER_EXIT_CODES["readout_infeasible"]
+
+
+def test_gate_data_invalid_and_budget_exceeded_do_not_pass() -> None:
+    manifest, choices, review, _reviews = _ticket03_review_fixture()
+    invalid = V.vteacher_build_gate(
+        manifest=manifest,
+        choices=choices,
+        review=review,
+        data_valid=False,
+        budget_ok=True,
+    )
+    assert invalid["verdict"] == "data_invalid"
+    assert invalid["pass"] is False and invalid["gate"]["effect_positive"] is True
+    assert invalid["exit_code"] == V.VTEACHER_EXIT_CODES["data_invalid"]
+    over = V.vteacher_build_gate(
+        manifest=manifest,
+        choices=choices,
+        review=review,
+        data_valid=True,
+        budget_ok=False,
+    )
+    assert over["verdict"] == "budget_exceeded"
+    assert over["pass"] is False
+    assert over["exit_code"] == V.VTEACHER_EXIT_CODES["budget_exceeded"]
+    with pytest.raises(ValueError):
+        V.vteacher_build_gate(
+            manifest=manifest,
+            choices=choices,
+            review=review,
+            data_valid="yes",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        V.vteacher_build_gate(
+            manifest=manifest,
+            choices=choices,
+            review=review,
+            data_valid=True,
+            extra_checks={"x": 1},  # type: ignore[dict-item]
+        )
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda result: result.pop("D"),
+        lambda result: result.update({"slot_no": 191}),
+        lambda result: result.update({"seed": 1}),
+        lambda result: result.update({"pairs_complete": False}),
+        lambda result: result.update({"pairs": 15}),
+        lambda result: result["pair_rows"].pop(),
+        lambda result: result["pair_rows"].append(result["pair_rows"][0]),
+        lambda result: result.update({"D": result["D"] + 1}),
+        lambda result: result["pair_rows"][0].update({"A_won": None}),
+        lambda result: result["pair_rows"][0].update({"A_outcome": "draw"}),
+        lambda result: result["pair_rows"][0].update({"D": 5}),
+        lambda result: result["pair_rows"][0].update({"r": 499}),
+        lambda result: result.update({"W": result["W"] + 1}),
+    ],
+)
+def test_build_review_rejects_incomplete_or_inconsistent_pairs(mutate) -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    manifest, choices, _review, reviews = _ticket03_review_fixture()
+    mutate(reviews[0])
+    with pytest.raises(VTeacherDataError) as error:
+        V.vteacher_build_review(
+            manifest=manifest, choices=choices, review_points=reviews
+        )
+    assert error.value.reason == "validation_failed"
+
+
+def test_build_review_rejects_wrong_choices_binding() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    manifest, choices, _review, reviews = _ticket03_review_fixture()
+    with pytest.raises(VTeacherDataError) as error:
+        V.vteacher_build_review(
+            manifest=manifest,
+            choices={**choices, "choices_sha256": "0" * 64},
+            review_points=reviews,
+        )
+    assert error.value.reason == "validation_failed"
+
+
+def test_build_choices_accepts_no_review_input() -> None:
+    import inspect
+
+    parameters = set(inspect.signature(V.vteacher_build_choices).parameters)
+    assert parameters == {"manifest", "short_points"}, (
+        "choices 必须只由已冻结 manifest + 短推演结果决定，不能从 review 反读"
+    )
+    # 没有 choices 时，build_review 也不能凭 review 结果反造选择表。
+    manifest, short_results = _ticket03_choices_fixture()
+    review_like = V.vteacher_build_choices(manifest=manifest, short_points=short_results)
+    assert "D" not in review_like["points"][0]
+    assert "review_sha256" not in review_like
+
+
+def test_budget_check_limits_and_fail_closed() -> None:
+    valid = V.vteacher_budget_check(
+        total_seconds=28800,
+        parent_peak_rss_kb=1024 * 1024,
+        worker_peak_rss_kb=512 * 1024,
+        branches=9216,
+        total_retries=512,
+        max_retries_per_branch=1,
+        timing_short=48,
+        timing_review=96,
+        timing_workers=3,
+    )
+    assert valid["ok"] is True and valid["violations"] == []
+    for override in (
+        {"total_seconds": 28801},
+        {"parent_peak_rss_kb": 1024 * 1024 + 1},
+        {"worker_peak_rss_kb": 512 * 1024 + 1},
+        {"branches": 9217},
+        {"total_retries": 513},
+        {"max_retries_per_branch": 2},
+        {"timing_short": 47},
+        {"timing_review": 95},
+        {"timing_workers": 4},
+        {"timing_workers": 0},
+        {"branches": 143},
+    ):
+        kwargs = {
+            "total_seconds": 28800,
+            "parent_peak_rss_kb": 1024 * 1024,
+            "worker_peak_rss_kb": 512 * 1024,
+            "branches": 9216,
+            "total_retries": 512,
+            "max_retries_per_branch": 1,
+            "timing_short": 48,
+            "timing_review": 96,
+            "timing_workers": 3,
+            **override,
+        }
+        result = V.vteacher_budget_check(**kwargs)  # type: ignore[arg-type]
+        assert result["ok"] is False and result["violations"], override
+    with pytest.raises(ValueError):
+        V.vteacher_budget_check(
+            total_seconds=1,
+            parent_peak_rss_kb=1,
+            worker_peak_rss_kb=1,
+            branches=True,  # type: ignore[arg-type]
+            total_retries=0,
+            max_retries_per_branch=0,
+            timing_short=48,
+            timing_review=96,
+            timing_workers=3,
+        )
+    with pytest.raises(ValueError):
+        V.vteacher_budget_check(
+            total_seconds=float("nan"),
+            parent_peak_rss_kb=1,
+            worker_peak_rss_kb=1,
+            branches=144,
+            total_retries=0,
+            max_retries_per_branch=0,
+            timing_short=48,
+            timing_review=96,
+            timing_workers=3,
+        )
+
+
+def test_review_order_guard_rejects_premature_review_cache() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    V.vteacher_assert_review_order(
+        None, review_cache_present=False, review_artifact_present=False
+    )
+    for kwargs in (
+        {"review_cache_present": True},
+        {"review_artifact_present": True},
+    ):
+        with pytest.raises(VTeacherDataError) as premature:
+            V.vteacher_assert_review_order(None, **kwargs)
+        assert premature.value.reason == "cache_conflict"
+    manifest, short_results = _ticket03_choices_fixture()
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=short_results)
+    V.vteacher_assert_review_order(choices, review_cache_present=True)
+    with pytest.raises(VTeacherDataError) as tampered:
+        V.vteacher_assert_review_order(
+            {**choices, "points": []}, review_cache_present=True
+        )
+    assert tampered.value.reason == "validation_failed"
+    with pytest.raises(ValueError):
+        V.vteacher_assert_review_order(
+            choices, review_cache_present="yes"  # type: ignore[arg-type]
+        )
+
+
+def test_v16_reference_constants_are_pinned() -> None:
+    assert V.VTEACHER_V16_REF == "ai-v16"
+    assert V.VTEACHER_V16_HEURISTIC_SHA256.startswith("261d38f")
+    assert len(V.VTEACHER_V16_HEURISTIC_SHA256) == 64
+    assert V.VTEACHER_V16_WEIGHTS_SHA256.startswith("ac67e2b9")
+    assert len(V.VTEACHER_V16_WEIGHTS_SHA256) == 64
+
+
+def test_point_from_branches_matches_point_rollout() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    short_point = V.vteacher_short_rollout_point(
+        slot_no=0,
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        expected_candidates=_POINT0["candidates"],
+        action_a=_POINT0["actual"],
+        action_b=_POINT0["challenge"],
+        role="landlord",
+    )
+    rebuilt_short = V.vteacher_short_point_from_branches(
+        slot_no=0,
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        expected_candidates=_POINT0["candidates"],
+        action_a=_POINT0["actual"],
+        action_b=_POINT0["challenge"],
+        branches=short_point["branches"],
+        role="landlord",
+    )
+    for key in (
+        "d",
+        "d0",
+        "C",
+        "C0",
+        "C_raw",
+        "C0_raw",
+        "root_actor_dead",
+        "fallback_reasons",
+        "c0_fallback_reasons",
+        "forced_a",
+        "branches_count",
+        "root_v",
+    ):
+        assert rebuilt_short[key] == short_point[key], key
+    with pytest.raises(VTeacherDataError):
+        V.vteacher_short_point_from_branches(
+            slot_no=0,
+            seed=_POINT0["seed"],
+            seq=_POINT0["seq"],
+            seat=_POINT0["seat"],
+            expected_candidates=_POINT0["candidates"],
+            action_a=_POINT0["actual"],
+            action_b=_POINT0["challenge"],
+            branches=list(short_point["branches"])[:-1],
+            role="landlord",
+        )
+    review_point = V.vteacher_review_point(
+        slot_no=0,
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        expected_candidates=_POINT0["candidates"],
+        action_a=_POINT0["actual"],
+        action_b=_POINT0["challenge"],
+        role="landlord",
+    )
+    rebuilt_review = V.vteacher_review_point_from_branches(
+        slot_no=0,
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        expected_candidates=_POINT0["candidates"],
+        action_a=_POINT0["actual"],
+        action_b=_POINT0["challenge"],
+        branches=review_point["rows"],
+        role="landlord",
+    )
+    for key in (
+        "D",
+        "W",
+        "L",
+        "same_win",
+        "same_loss",
+        "draws",
+        "both_draw",
+        "a_draw_only",
+        "b_draw_only",
+        "one_sided_draw",
+        "pairs_complete",
+        "pair_rows",
+    ):
+        assert rebuilt_review[key] == review_point[key], key
+    tampered = copy.deepcopy(list(review_point["rows"]))
+    tampered[0]["continuation_seed"] = 0
+    with pytest.raises(VTeacherDataError):
+        V.vteacher_review_point_from_branches(
+            slot_no=0,
+            seed=_POINT0["seed"],
+            seq=_POINT0["seq"],
+            seat=_POINT0["seat"],
+            expected_candidates=_POINT0["candidates"],
+            action_a=_POINT0["actual"],
+            action_b=_POINT0["challenge"],
+            branches=tampered,
+            role="landlord",
+        )
+
+
+def test_short_branch_rebuilds_candidates_from_actual_state_not_cached_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sgs_train.vteacher import VTeacherHiddenExclusion
+
+    prefix, _view = _replay_fixture(**_POINT0)
+    engine = prefix["engine"]
+    original_build = engine._build_query
+    calls = {"count": 0}
+
+    def tampered_build(*args: object, **kwargs: object) -> object:
+        query = original_build(*args, **kwargs)  # type: ignore[misc]
+        calls["count"] += 1
+        other_seat = 1 if int(_POINT0["seat"]) == 0 else 0
+        other_view = project(
+            engine.state,
+            other_seat,
+            concealed_processing=engine.processing_concealed,  # type: ignore[attr-defined]
+        )
+        return query.model_copy(update={"view": other_view})  # type: ignore[attr-defined]
+
+    engine._build_query = tampered_build  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        V,
+        "vteacher_replay_prefix",
+        lambda **kwargs: prefix,
+    )
+    with pytest.raises(VTeacherHiddenExclusion) as error:
+        V.vteacher_short_branch(
+            seed=_POINT0["seed"],
+            seq=_POINT0["seq"],
+            seat=_POINT0["seat"],
+            action_text=_POINT0["actual"],
+            expected_candidates=_POINT0["candidates"],
+            action_label="A",
+            role="landlord",
+            research_slot_no=0,
+            j=0,
+            sample_hidden=True,
+        )
+    assert error.value.reason == "sampling_mismatch"
+    assert calls["count"] == 1
+
+
+def test_gate_quota_incomplete_is_not_hardcoded_true() -> None:
+    manifest, choices, review, _reviews = _ticket03_review_fixture()
+    gate = V.vteacher_build_gate(
+        manifest=manifest,
+        choices=choices,
+        review=review,
+        data_valid=True,
+        quota_complete=False,
+        budget_ok=True,
+    )
+    assert gate["verdict"] == "quota_incomplete"
+    assert gate["pass"] is False
+    assert gate["checks"]["quota_complete"] is False
+    assert gate["gate"]["quota_complete"] is False
+    assert gate["exit_code"] == V.VTEACHER_EXIT_CODES["quota_incomplete"]
+    with pytest.raises(ValueError):
+        V.vteacher_build_gate(
+            manifest=manifest,
+            choices=choices,
+            review=review,
+            data_valid=True,
+            quota_complete=1,  # type: ignore[arg-type]
+        )
+
+
+def test_build_manifest_validates_batch_seed_membership_when_given() -> None:
+    from sgs_train.vteacher import VTeacherDataError
+
+    kwargs = _ticket03_manifest_kwargs()
+    seeds = list(range(100000, 100600))
+    manifest = V.vteacher_build_manifest(
+        **kwargs,  # type: ignore[arg-type]
+        batch_seeds=seeds,
+    )
+    assert manifest["manifest_sha256"]
+    with pytest.raises(VTeacherDataError) as outside:
+        V.vteacher_build_manifest(
+            **kwargs,  # type: ignore[arg-type]
+            batch_seeds=[seed + 1 for seed in seeds],
+        )
+    assert outside.value.reason == "validation_failed"
+    with pytest.raises(VTeacherDataError):
+        V.vteacher_build_manifest(
+            **kwargs,  # type: ignore[arg-type]
+            batch_seeds=[*seeds[:-1], seeds[0]],
+        )
+    with pytest.raises(VTeacherDataError):
+        V.vteacher_build_manifest(
+            **kwargs,  # type: ignore[arg-type]
+            batch_seeds=seeds[:-1],
+        )
+    # 不给 batch_seeds 时保持原有行为（通用 builder 不强行知道登记批）。
+    V.vteacher_build_manifest(**kwargs)  # type: ignore[arg-type]
+
+
+def test_choices_reports_round_boundary_and_direct_terminal_shares() -> None:
+    manifest, results = _ticket03_choices_fixture()
+    # 点 0 的一条分支带 round_boundary；点 1 的 16 条分支改成直接终局。
+    results[0]["branches"][0]["flags"] = {"round_boundary": True}
+    terminal = _ticket03_short_result(
+        manifest["points"][1], [0.0] * 8, [0.0] * 8
+    )
+    for branch in terminal["branches"]:
+        branch.update(
+            kind="terminal",
+            u=1.0,
+            u0=1.0,
+            reason=None,
+            u0_reason=None,
+            root_actor_dead=False,
+        )
+    results[1] = terminal
+    choices = V.vteacher_build_choices(manifest=manifest, short_points=results)
+    assert choices["points"][0]["round_boundary_branches"] == 1
+    assert choices["points"][0]["short_round_boundary"] is True
+    assert choices["points"][1]["short_direct_terminal"] is True
+    assert choices["points"][1]["short_terminal_branches"] == 16
+    assert choices["summary"]["round_boundary_points"] == 1
+    assert choices["summary"]["round_boundary_branches"] == 1
+    assert choices["summary"]["round_boundary_point_rate"] == pytest.approx(1 / 192)
+    assert choices["summary"]["direct_terminal_points"] == 1
+    assert choices["summary"]["direct_terminal_point_rate"] == pytest.approx(1 / 192)
+    review = V.vteacher_build_review(
+        manifest=manifest,
+        choices=choices,
+        review_points=[
+            _ticket03_review_result(point) for point in manifest["points"]
+        ],
+    )
+    gate = V.vteacher_build_gate(
+        manifest=manifest, choices=choices, review=review, data_valid=True
+    )
+    assert gate["point_rates"]["round_boundary"]["points"] == 1
+    assert gate["point_rates"]["round_boundary"]["branches"] == 1
+    assert gate["point_rates"]["direct_terminal"]["points"] == 1
+    assert gate["breakdowns"]["by_round_boundary"]["round_boundary"]["points"] == 1
+    assert gate["breakdowns"]["by_direct_terminal"]["direct_terminal"]["points"] == 1

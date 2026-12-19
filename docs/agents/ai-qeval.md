@@ -324,26 +324,29 @@
 - **不做**：不改引擎 / 不改记录流 / 不写记录流；不跑全 AI 长跑；不把 Q 接进决策；上帝视角不进
   牌桌；不做 AI 辅助高亮；不新增舞台 / 动效。
 
-## 1.8 · 教师训练专用命名批（ai-v18-pilot2 票 02）
+## 1.8 · 教师训练专用命名批（ai-v18-pilot2 票 02 / ai-v18-v-teacher 票 03）
 
-`ai-v18-pilot2` 的 S2 只做新训练批登记 + 零续播选点（**不跑任何续播 / 筛选 / 复核**）。
+`ai-v18-pilot2` 的 S2 只做新训练批登记 + 零续播选点（**不跑任何续播 / 筛选 / 复核**）；
+`ai-v18-v-teacher` 票 03 另登记一批 600 副，只供其 192 点配对试点（**不训练 / 不写权重**）。
 训练批是**单独闭集** `TEACHER_BATCHES`（不并入 `QEVAL_BATCHES` / `VEVAL_BATCHES` / 判决批
 清单；Q 尺子的批次清单保持独立）：
 
 | 名称 | 副数 | 用途 | 种子批 sha256 |
 |---|---|---|---|
 | `ddz-teacher-pilot-2` | 600 | `ai-v18-pilot2` 的零续播选点（600 → 384 个一副一点名额，216 副余量；只供本轮） | `db4e3298e247a831c1824ac6cb0c3fbcf49d4caf1b0f595d8525fb3a72181eac` |
+| `ddz-teacher-pilot-3` | 600 | `ai-v18-v-teacher` 票 03 的 192 点配对试点（600 → 192 个一副一点名额，408 副余量；只供本轮） | `3e96e9babcfbd11d28394e3a33c1922c32966eff28d3db6a91712f9bf5c2deb3` |
 
 - **派生**：`tools/ai_eval/seeds.py` 的 `derive_teacher_batch(name)`——与 Q / V 命名批同一套
   方法（输入串 `named:<name>` 取 sha256 前 16 字节作 LCG 初态；下界 97、批内间距 ≥ 97、
   主动跳过 `REGISTERED_SEED_BANDS` 全部已登记带、无身份配额、排序后 sha256）；未知名字
   fail-closed。
 - **复算**：`PYTHONPATH=tools .venv/bin/python -c "from ai_eval import derive_teacher_batch;
-  print(derive_teacher_batch('ddz-teacher-pilot-2').sha256)"`。
-- **互斥**：与 Q 五批、`vval-1`、`ai-versions.md` §3 的全部已登记种子带两两不交（断言在
-  `tests/test_doudizhu_shared.py`）；只做种子集合互斥检查，不运行任何保留批。
-- **纪律**：只供 `ai-v18-pilot2` 的 S2 选点；旧 `qeval-train-1` 的 400 副只作历史诊断、
-  已看过结果的 177 副不能当新实验；不能用旧标签 / 旧缓存填新样本缺口。
+  print(derive_teacher_batch('ddz-teacher-pilot-2').sha256);
+  print(derive_teacher_batch('ddz-teacher-pilot-3').sha256)"`。
+- **互斥**：与 Q 五批、`vval-1`、`ai-versions.md` §3 的全部已登记种子带以及彼此之间两两不交
+  （断言在 `tests/test_doudizhu_shared.py`）；只做种子集合互斥检查，不运行任何保留批。
+- **纪律**：两批各自只供本轮选点，互不借用点 / 缓存 / 标签；旧 `qeval-train-1` 的 400 副只作
+  历史诊断、已看过结果的 177 副不能当新实验；不能用旧标签 / 旧缓存填新样本缺口。
 
 ## 2 · 版本与读数（票 07 登记）
 

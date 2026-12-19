@@ -56,6 +56,9 @@ __all__ = [
     "VTEACHER_MAX_ASKS",
     "VTEACHER_MAX_STEPS",
     "VTEACHER_PROTOCOL",
+    "VTEACHER_V16_HEURISTIC_SHA256",
+    "VTEACHER_V16_REF",
+    "VTEACHER_V16_WEIGHTS_SHA256",
     "VTEACHER_RESEARCH_PURPOSES",
     "VTEACHER_RESEARCH_SEED",
     "VTEACHER_REVIEW_CONTINUATIONS",
@@ -67,6 +70,9 @@ __all__ = [
     "vteacher_choose",
     "vteacher_selection",
     "vteacher_match_slots",
+    "vteacher_pick_query",
+    "vteacher_pick_signature",
+    "vteacher_pick_representative",
     "vteacher_hash",
     "vteacher_research_seed",
     "vteacher_review_continuation_seed",
@@ -86,8 +92,10 @@ __all__ = [
     "vteacher_replay_prefix",
     "vteacher_short_branch",
     "vteacher_short_rollout_point",
+    "vteacher_short_point_from_branches",
     "vteacher_review_branch",
     "vteacher_review_point",
+    "vteacher_review_point_from_branches",
     "vteacher_hidden_plan",
     "vteacher_sample_hidden",
     "vteacher_apply_hidden",
@@ -99,6 +107,21 @@ __all__ = [
     "vteacher_fallback_summary",
     "vteacher_cache_key",
     "vteacher_cache_matches",
+    "VTEACHER_ARTIFACT_DIGEST_KEYS",
+    "vteacher_artifact_digest",
+    "vteacher_freeze_artifact",
+    "vteacher_verify_artifact",
+    "vteacher_verify_artifact_chain",
+    "vteacher_environment_sha256",
+    "vteacher_candidates_sha256",
+    "vteacher_build_manifest",
+    "vteacher_build_choices",
+    "vteacher_build_review",
+    "vteacher_build_gate",
+    "VTEACHER_BUDGET_LIMITS",
+    "VTEACHER_EXIT_CODES",
+    "vteacher_budget_check",
+    "vteacher_assert_review_order",
     "vteacher_short_rows_problem",
     "vteacher_review_rows_problem",
     "vteacher_won_array_problem",
@@ -115,6 +138,15 @@ VTEACHER_PROTOCOL = "vteacher-v1"
 
 VTEACHER_RESEARCH_SEED = 20261219
 """固定独立研究种子（spec §2；**不从原局 seed / seq 派生**）。"""
+
+VTEACHER_V16_REF = "ai-v16"
+"""冻结参照版本（spec §3.4 / 票 03 第 2 条）。"""
+
+VTEACHER_V16_HEURISTIC_SHA256 = "261d38f199f47752f6f237b6cb12a91acfd2de9ddd6655d44f72c67a309286c9"
+"""冻结 ``ai-v16`` 的 heuristic 摘要（扫 / 复核前核对；差异非零 ⇒ 数据无效）。"""
+
+VTEACHER_V16_WEIGHTS_SHA256 = "ac67e2b9b288b5dc5c557ebf7d64bb11c926d14ae492f19aae2d630ff0a454d7"
+"""冻结 ``ai-v16`` 的权重摘要（扫 / 复核前核对；差异非零 ⇒ 数据无效）。"""
 
 VTEACHER_BOOTSTRAP_SEED = 20261220
 """分层 bootstrap 的固定域种子（spec §6.3：每层 ``stable_seed(..., "bootstrap", role, 20261220)``）。"""
@@ -507,6 +539,100 @@ def vteacher_match_slots(
         },
         "rule": 'slots 0…63 landlord / 64…127 farmer_first / 128…191 farmer_second；邻接边按 (vteacher_hash("match", slot_no, seed), seed) 升序；固定顺序 Kuhn 第一条增广路径；递归按旧槽身份重排',
     }
+
+
+def vteacher_pick_query(slot_no: int, seed: int | str, seqs: Sequence[int]) -> int:
+    """槽内选询问（spec §4.3）：按 ``(hash(query; slot_no, seed, seq), seq)`` 升序取第一条。"""
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    if isinstance(seqs, (str, bytes)) or not isinstance(seqs, Sequence) or not seqs:
+        raise ValueError("seqs 必须是非空整数序列")
+    values = [_strict_int(value, "seq") for value in seqs]
+    if any(value < 0 for value in values):
+        raise ValueError("seq 必须是非负整数")
+    if len(set(values)) != len(values):
+        raise ValueError("seqs 有重复（拒绝静默覆盖）")
+    return min(values, key=lambda value: (vteacher_hash("query", slot, deal, value), value))
+
+
+def vteacher_pick_signature(
+    slot_no: int, seed: int | str, seq: int, signatures: Sequence[str]
+) -> str:
+    """槽内选签名（spec §4.3）：按 ``(hash(signature; slot_no, seed, seq, signature), signature)``。"""
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    sequence = _strict_int(seq, "seq")
+    if sequence < 0:
+        raise ValueError("seq 必须是非负整数")
+    if isinstance(signatures, (str, bytes)) or not isinstance(signatures, Sequence) or not signatures:
+        raise ValueError("signatures 必须是非空字符串序列")
+    values: list[str] = []
+    for value in signatures:
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"signature 必须是非空字符串：{value!r}")
+        values.append(value)
+    if len(set(values)) != len(values):
+        raise ValueError("signatures 有重复（拒绝静默覆盖）")
+    return min(
+        values,
+        key=lambda value: (
+            vteacher_hash("signature", slot, deal, sequence, value),
+            value,
+        ),
+    )
+
+
+def vteacher_pick_representative(
+    slot_no: int,
+    seed: int | str,
+    seq: int,
+    signature: str,
+    witnesses: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    """选中签名内的 witness 代表（唯一 B；spec §4.3）。
+
+    排序键 = ``(hash(representative; slot_no, seed, seq, signature, class_key),
+    class_key, action_json)`` 升序；返回原记录（不复制 / 不重排）。每条记录必须有非空
+    ``class`` 与非空 ``action``；重复的 ``(class, action)`` fail-closed。
+    """
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    sequence = _strict_int(seq, "seq")
+    if sequence < 0:
+        raise ValueError("seq 必须是非负整数")
+    if not isinstance(signature, str) or not signature:
+        raise ValueError(f"signature 必须是非空字符串：{signature!r}")
+    if (
+        isinstance(witnesses, (str, bytes))
+        or not isinstance(witnesses, Sequence)
+        or not witnesses
+    ):
+        raise ValueError("witnesses 必须是非空记录序列")
+    seen: set[tuple[str, str]] = set()
+    for index, item in enumerate(witnesses):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"witnesses[{index}] 不是对象")
+        class_key = item.get("class")
+        action = item.get("action")
+        if not isinstance(class_key, str) or not class_key:
+            raise ValueError(f"witnesses[{index}].class 必须是非空字符串：{class_key!r}")
+        if not isinstance(action, str) or not action:
+            raise ValueError(f"witnesses[{index}].action 必须是非空字符串：{action!r}")
+        pair = (class_key, action)
+        if pair in seen:
+            raise ValueError(f"witness 代表重复：{pair!r}")
+        seen.add(pair)
+
+    def _key(item: Mapping[str, Any]) -> tuple[int, str, str]:
+        class_key = str(item["class"])
+        action = str(item["action"])
+        return (
+            vteacher_hash("representative", slot, deal, sequence, signature, class_key),
+            class_key,
+            action,
+        )
+
+    return min(witnesses, key=_key)
 
 
 # ---------------------------------------------------------------------------
@@ -1875,6 +2001,1603 @@ def vteacher_cache_matches(
         if left != right:
             return False
     return True
+
+
+VTEACHER_ARTIFACT_DIGEST_KEYS: dict[str, str] = {
+    "manifest": "manifest_sha256",
+    "choices": "choices_sha256",
+    "review": "review_sha256",
+    "gate": "gate_sha256",
+}
+"""票 03 输出工件（spec §10 第 5 条）：阶段 → 该工件自己的摘要字段。
+
+摘要只算**当前载荷去掉自己的摘要字段**之后的 canonical JSON（含协议 / 上游绑定字段 / 点表），
+所以覆盖旧文件时必须从新载荷重算；把旧文件的摘要写进新文件会被 :func:`vteacher_verify_artifact`
+拒绝。``choices`` 里的 ``manifest_sha256`` / ``review`` 里的 ``choices_sha256`` 是**上游绑定**，
+属于当前载荷，不参与“去掉自己的摘要”那一步。
+"""
+
+
+def _artifact_stage_and_key(stage: Any) -> tuple[str, str]:
+    if not isinstance(stage, str) or stage not in VTEACHER_ARTIFACT_DIGEST_KEYS:
+        raise ValueError(
+            f"未知的 vteacher 工件阶段 {stage!r}：闭集是 {tuple(VTEACHER_ARTIFACT_DIGEST_KEYS)}"
+        )
+    return stage, VTEACHER_ARTIFACT_DIGEST_KEYS[stage]
+
+
+def vteacher_artifact_digest(payload: Mapping[str, Any], *, stage: str) -> str:
+    """当前载荷的 canonical JSON 摘要（去掉本阶段自己的摘要字段；不沿用旧值）。"""
+    _name, key = _artifact_stage_and_key(stage)
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"工件载荷必须是映射：{type(payload).__name__}")
+    body = {name: value for name, value in payload.items() if name != key}
+    try:
+        text = json.dumps(
+            body,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"工件载荷不能序列化成 canonical JSON：{error}") from error
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def vteacher_freeze_artifact(payload: Mapping[str, Any], *, stage: str) -> dict[str, Any]:
+    """冻结一个输出工件：校验工件名 / 协议，**从当前载荷重算**并写入自己的摘要字段。"""
+    name, key = _artifact_stage_and_key(stage)
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"工件载荷必须是映射：{type(payload).__name__}")
+    if payload.get("artifact") != name:
+        raise ValueError(
+            f"工件名错配：stage={name!r} 但载荷 artifact={payload.get('artifact')!r}"
+        )
+    if payload.get("protocol") != VTEACHER_PROTOCOL:
+        raise ValueError(
+            f"工件协议错配：需要 {VTEACHER_PROTOCOL!r}，得到 {payload.get('protocol')!r}"
+        )
+    body = dict(payload)
+    body[key] = vteacher_artifact_digest(body, stage=name)
+    return body
+
+
+def vteacher_verify_artifact(payload: Any, *, stage: str) -> None:
+    """校验输出工件的冻结摘要；错名 / 缺摘要 / 旧摘要 / 载荷被改 ⇒ 数据错误（立即停）。"""
+    name, key = _artifact_stage_and_key(stage)
+    try:
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"载荷不是对象：{type(payload).__name__}")
+        if payload.get("artifact") != name:
+            raise ValueError(
+                f"工件名错配：期望 {name!r}，得到 {payload.get('artifact')!r}"
+            )
+        if payload.get("protocol") != VTEACHER_PROTOCOL:
+            raise ValueError(
+                f"协议错配：期望 {VTEACHER_PROTOCOL!r}，得到 {payload.get('protocol')!r}"
+            )
+        if key not in payload:
+            raise ValueError(f"缺冻结摘要字段 {key}")
+        recorded = _hex64(payload[key], key)
+        expected = vteacher_artifact_digest(payload, stage=name)
+        if recorded != expected:
+            raise ValueError(
+                f"{key} 与当前载荷不符（旧摘要冒充 / 载荷被改）：{recorded[:12]}… != {expected[:12]}…"
+            )
+    except ValueError as error:
+        raise VTeacherDataError("validation_failed", str(error)) from error
+
+
+def _bound_digest(artifact: Mapping[str, Any], key: str, expected: str) -> None:
+    if key not in artifact:
+        raise VTeacherDataError("validation_failed", f"缺上游绑定字段 {key}")
+    if artifact[key] != expected:
+        raise VTeacherDataError(
+            "validation_failed",
+            f"{key} 错配：{artifact[key]!r} != {expected!r}",
+        )
+
+
+def vteacher_verify_artifact_chain(
+    *,
+    manifest: Any | None = None,
+    choices: Any | None = None,
+    review: Any | None = None,
+    gate: Any | None = None,
+) -> None:
+    """校验 ``manifest → choices → review → gate`` 的摘要 / 上游绑定 / 存在顺序。
+
+    - 每个出现的工件都先校验自己的冻结摘要；
+    - 下游出现时上游必须也已出现且摘要一致（冻结 choices 前就出现 review / 产物摘要错配 ⇒ 停）；
+    - 不检查各工件的业务字段（由各自的 builder / row contract 校验）。
+    """
+    for label, value in (
+        ("manifest", manifest),
+        ("choices", choices),
+        ("review", review),
+        ("gate", gate),
+    ):
+        if value is not None and not isinstance(value, Mapping):
+            raise VTeacherDataError("validation_failed", f"{label} 工件不是对象")
+    if manifest is not None:
+        vteacher_verify_artifact(manifest, stage="manifest")
+    if choices is not None:
+        if manifest is None:
+            raise VTeacherDataError("validation_failed", "没有已冻结的 manifest 就出现 choices")
+        vteacher_verify_artifact(choices, stage="choices")
+        _bound_digest(choices, "manifest_sha256", manifest["manifest_sha256"])
+    if review is not None:
+        if manifest is None or choices is None:
+            raise VTeacherDataError(
+                "validation_failed", "没有已冻结的 manifest / choices 就出现 review（执行顺序错）"
+            )
+        vteacher_verify_artifact(review, stage="review")
+        _bound_digest(review, "manifest_sha256", manifest["manifest_sha256"])
+        _bound_digest(review, "choices_sha256", choices["choices_sha256"])
+    if gate is not None:
+        if manifest is None or choices is None or review is None:
+            raise VTeacherDataError(
+                "validation_failed",
+                "没有已冻结的 manifest / choices / review 就出现 gate（执行顺序错）",
+            )
+        vteacher_verify_artifact(gate, stage="gate")
+        _bound_digest(gate, "manifest_sha256", manifest["manifest_sha256"])
+        _bound_digest(gate, "choices_sha256", choices["choices_sha256"])
+        _bound_digest(gate, "review_sha256", review["review_sha256"])
+
+
+def _canonical_value_digest(value: Any, *, name: str) -> str:
+    """任意 JSON 值的 canonical 摘要（环境 / 候选表用；不剥离任何键）。"""
+    try:
+        text = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} 不能序列化成 canonical JSON：{error}") from error
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def vteacher_environment_sha256(environment: Mapping[str, Any]) -> str:
+    """环境摘要（spec §2 / §3.5）：manifest 与所有缓存键共用同一份 canonical 摘要。"""
+    if not isinstance(environment, Mapping):
+        raise ValueError(f"environment 必须是映射：{type(environment).__name__}")
+    return _canonical_value_digest(environment, name="environment")
+
+
+def vteacher_candidates_sha256(candidates: Sequence[str]) -> str:
+    """候选表摘要：按候选顺序的 canonical JSON 列表摘要（spec §4.4）。"""
+    if isinstance(candidates, (str, bytes)) or not isinstance(candidates, Sequence):
+        raise ValueError("candidates 必须是字符串序列")
+    values = []
+    for index, item in enumerate(candidates):
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"candidates[{index}] 必须是非空字符串：{item!r}")
+        values.append(item)
+    return _canonical_value_digest(values, name="candidates")
+
+
+def _manifest_problem(message: str) -> None:
+    raise VTeacherDataError("validation_failed", message)
+
+
+def _manifest_string_list(value: Any, name: str) -> list[str]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        _manifest_problem(f"{name} 必须是字符串序列")
+    values: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item:
+            _manifest_problem(f"{name}[{index}] 必须是非空字符串：{item!r}")
+        values.append(item)
+    if len(set(values)) != len(values):
+        _manifest_problem(f"{name} 有重复")
+    return values
+
+
+def _manifest_action_plan(
+    value: Any, *, name: str, candidates: Sequence[str]
+) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        _manifest_problem(f"{name} 必须是对象")
+    action = value.get("action")
+    index = value.get("index")
+    if not isinstance(action, str) or not action:
+        _manifest_problem(f"{name}.action 必须是非空字符串")
+    if type(index) is not int or not 0 <= index < len(candidates):
+        _manifest_problem(f"{name}.index 必须是候选表内的严格整数：{index!r}")
+    if candidates[index] != action:
+        _manifest_problem(f"{name}.action 与 candidates[index] 不一致")
+    return {"action": action, "index": index}
+
+
+def vteacher_build_manifest(
+    *,
+    batch: Mapping[str, Any],
+    environment: Mapping[str, Any],
+    points: Sequence[Mapping[str, Any]],
+    frozen_v16: Mapping[str, Any],
+    selection: Mapping[str, Any] | None = None,
+    coverage_sha256: str | None = None,
+    batch_seeds: Sequence[int | str] | None = None,
+) -> dict[str, Any]:
+    """冻结 192 点清单（spec §4.4 / 票 03 第 2 条）：校验配额 / 每副 ≤ 1 / A≠B / 证明 / 隐藏安全。
+
+    校验后按 ``slot_no`` 升序固定，写出 ``manifest_sha256``（自摘要）；调用方**先**写这个工件，
+    之后才允许生成 / 读取任何终局复核结果（:func:`vteacher_verify_artifact_chain` 把这条顺序
+    做成摘要链）。
+    """
+    if not isinstance(batch, Mapping):
+        _manifest_problem("batch 必须是对象")
+    name = batch.get("name")
+    deals = batch.get("deals")
+    batch_sha = batch.get("sha256")
+    if not isinstance(name, str) or not name:
+        _manifest_problem("batch.name 必须是非空字符串")
+    if type(deals) is not int or deals <= 0:
+        _manifest_problem("batch.deals 必须是正整数")
+    try:
+        _hex64(batch_sha, "batch.sha256")
+    except ValueError as error:
+        _manifest_problem(str(error))
+    if not isinstance(environment, Mapping):
+        _manifest_problem("environment 必须是对象")
+    if not isinstance(frozen_v16, Mapping):
+        _manifest_problem("frozen_v16 必须是对象")
+    if frozen_v16.get("differences") != 0:
+        _manifest_problem(
+            f"冻结 v16 逐问差异必须为 0（否则数据无效）：{frozen_v16.get('differences')!r}"
+        )
+    if isinstance(points, (str, bytes)) or not isinstance(points, Sequence):
+        _manifest_problem("points 必须是序列")
+    if len(points) != VTEACHER_SLOT_TOTAL:
+        _manifest_problem(
+            f"manifest 必须恰好 {VTEACHER_SLOT_TOTAL} 点（每身份 {VTEACHER_SLOTS_PER_ROLE}）："
+            f"得到 {len(points)}"
+        )
+    seen_slots: set[int] = set()
+    seen_seeds: set[int] = set()
+    normalized_points: list[dict[str, Any]] = []
+    for index, point in enumerate(points):
+        if not isinstance(point, Mapping):
+            _manifest_problem(f"points[{index}] 不是对象")
+        slot_no = point.get("slot_no")
+        if type(slot_no) is not int or not 0 <= slot_no < VTEACHER_SLOT_TOTAL:
+            _manifest_problem(f"points[{index}].slot_no 非法：{slot_no!r}")
+        if slot_no in seen_slots:
+            _manifest_problem(f"重复 slot_no={slot_no}（重复 fail-closed）")
+        seen_slots.add(slot_no)
+        role = point.get("role")
+        expected_role = VTEACHER_ROLES[slot_no // VTEACHER_SLOTS_PER_ROLE]
+        if role != expected_role:
+            _manifest_problem(
+                f"points[{index}] 槽 {slot_no} 的身份必须是 {expected_role!r}：得到 {role!r}"
+            )
+        try:
+            deal = vteacher_seed_int(point.get("seed"))
+        except ValueError as error:
+            _manifest_problem(f"points[{index}].seed 非法：{error}")
+        if deal in seen_seeds:
+            _manifest_problem(f"重复 seed={deal}（每副最多 1 点；重复 fail-closed）")
+        seen_seeds.add(deal)
+        seq = point.get("seq")
+        if type(seq) is not int or seq < 0:
+            _manifest_problem(f"points[{index}].seq 必须是非负严格整数：{seq!r}")
+        seat = point.get("seat")
+        if type(seat) is not int or not 0 <= seat <= 2:
+            _manifest_problem(f"points[{index}].seat 必须是 0…2：{seat!r}")
+        phase = point.get("phase")
+        if not isinstance(phase, str) or not phase:
+            _manifest_problem(f"points[{index}].phase 必须是非空字符串")
+        raw_candidates = point.get("candidates")
+        candidates = _manifest_string_list(raw_candidates, f"points[{index}].candidates")
+        if len(candidates) < 2:
+            _manifest_problem(f"points[{index}] 至少要有 2 个候选")
+        for candidate_index, text in enumerate(candidates):
+            try:
+                parsed = json.loads(text)
+            except (TypeError, ValueError) as error:
+                _manifest_problem(
+                    f"points[{index}].candidates[{candidate_index}] 不是 JSON：{error}"
+                )
+            if _canonical_json(parsed) != text:
+                _manifest_problem(
+                    f"points[{index}].candidates[{candidate_index}] 不是 canonical JSON"
+                )
+        digest = vteacher_candidates_sha256(candidates)
+        provided_digest = point.get("candidates_sha256")
+        if provided_digest is not None:
+            if not isinstance(provided_digest, str) or provided_digest != digest:
+                _manifest_problem(f"points[{index}].candidates_sha256 与候选表不符")
+        actual = _manifest_action_plan(
+            point.get("actual"), name=f"points[{index}].actual", candidates=candidates
+        )
+        challenge = _manifest_action_plan(
+            point.get("challenge"),
+            name=f"points[{index}].challenge",
+            candidates=candidates,
+        )
+        if challenge["action"] == actual["action"]:
+            _manifest_problem(f"points[{index}] 的 A 与 B 相同（A != B）")
+        challenge_raw = point["challenge"]
+        class_key = challenge_raw.get("class")
+        signature = challenge_raw.get("signature")
+        if not isinstance(class_key, str) or not class_key:
+            _manifest_problem(f"points[{index}].challenge.class 必须是非空字符串")
+        if not isinstance(signature, str) or not signature:
+            _manifest_problem(f"points[{index}].challenge.signature 必须是非空字符串")
+        if challenge_raw.get("classification") != "witness":
+            _manifest_problem(f"points[{index}] 的挑战不是 witness 类")
+        proof = point.get("proof")
+        if not isinstance(proof, Mapping):
+            _manifest_problem(f"points[{index}].proof 必须是对象")
+        if proof.get("classification") != "witness":
+            _manifest_problem(f"points[{index}] 缺全表首选证明（classification != witness）")
+        chosen_index = proof.get("chosen_index")
+        if chosen_index is not None and chosen_index != actual["index"]:
+            _manifest_problem(f"points[{index}].proof.chosen_index 与实际动作下标不一致")
+        alternatives = proof.get("alternatives")
+        if isinstance(alternatives, (str, bytes)) or not isinstance(alternatives, Sequence):
+            _manifest_problem(f"points[{index}].proof.alternatives 必须是序列")
+        matched_alternative = None
+        for alternative in alternatives:
+            if (
+                isinstance(alternative, Mapping)
+                and alternative.get("classification") == "witness"
+                and alternative.get("alternative_class") == class_key
+                and alternative.get("signature") == signature
+            ):
+                matched_alternative = alternative
+                break
+        if matched_alternative is None:
+            _manifest_problem(
+                f"points[{index}] 的挑战类 / 签名不在全表首选证明的 witness 备选里"
+            )
+        if "alternative_index" in matched_alternative:
+            if matched_alternative["alternative_index"] != challenge["index"]:
+                _manifest_problem(
+                    f"points[{index}].challenge 下标与证明里的 witness 代表不一致"
+                )
+        hidden_safety = point.get("hidden_safety")
+        if not isinstance(hidden_safety, Mapping):
+            _manifest_problem(f"points[{index}].hidden_safety 必须是对象")
+        if hidden_safety.get("ok") is not True:
+            _manifest_problem(f"points[{index}] 隐藏安全未通过，不能进 manifest")
+        hidden_reasons = hidden_safety.get("reasons")
+        if isinstance(hidden_reasons, (str, bytes)) or not isinstance(
+            hidden_reasons, Sequence
+        ):
+            _manifest_problem(f"points[{index}].hidden_safety.reasons 必须是序列")
+        if hidden_reasons:
+            _manifest_problem(f"points[{index}] 隐藏安全仍有排除原因，不能进 manifest")
+        top_dependency = point.get("top_dependency")
+        if not isinstance(top_dependency, Mapping):
+            _manifest_problem(f"points[{index}].top_dependency 必须是对象")
+        for key in ("kind", "cause", "revealed", "prior_arranged", "declarations"):
+            if key not in top_dependency:
+                _manifest_problem(f"points[{index}].top_dependency 缺 {key}")
+        witness_selection = point.get("witness_selection")
+        if not isinstance(witness_selection, Mapping):
+            _manifest_problem(f"points[{index}].witness_selection 必须是对象")
+        signatures = _manifest_string_list(
+            witness_selection.get("signatures"),
+            f"points[{index}].witness_selection.signatures",
+        )
+        classes = _manifest_string_list(
+            witness_selection.get("classes"),
+            f"points[{index}].witness_selection.classes",
+        )
+        selected_signature = witness_selection.get("selected_signature")
+        selected_class = witness_selection.get("selected_class")
+        if selected_signature != signature:
+            _manifest_problem(f"points[{index}] 的 selected_signature 与挑战签名不一致")
+        if selected_class != class_key:
+            _manifest_problem(f"points[{index}] 的 selected_class 与挑战类不一致")
+        if signature not in signatures:
+            _manifest_problem(f"points[{index}] 的挑战签名不在候选签名集合里")
+        if class_key not in classes:
+            _manifest_problem(f"points[{index}] 的挑战类不在候选类集合里")
+        normalized_points.append(
+            {
+                "slot_no": slot_no,
+                "role": role,
+                "seed": deal,
+                "seq": seq,
+                "seat": seat,
+                "phase": phase,
+                "candidates": candidates,
+                "candidates_sha256": digest,
+                "actual": actual,
+                "challenge": {
+                    **challenge,
+                    "class": class_key,
+                    "signature": signature,
+                    "classification": "witness",
+                    **{
+                        name: challenge_raw[name]
+                        for name in ("passing_tier", "margin", "strongest_competitor")
+                        if name in challenge_raw
+                    },
+                },
+                "proof": proof,
+                "hidden_safety": hidden_safety,
+                "top_dependency": top_dependency,
+                "witness_selection": witness_selection,
+            }
+        )
+    normalized_points.sort(key=lambda item: item["slot_no"])
+    if batch_seeds is not None:
+        if isinstance(batch_seeds, (str, bytes)) or not isinstance(batch_seeds, Sequence):
+            _manifest_problem("batch_seeds 必须是 seed 序列")
+        batch_values = [vteacher_seed_int(value) for value in batch_seeds]
+        if len(set(batch_values)) != len(batch_values):
+            _manifest_problem("batch_seeds 有重复 seed")
+        if len(batch_values) != deals:
+            _manifest_problem(
+                f"batch_seeds 数量 {len(batch_values)} != batch.deals {deals}"
+            )
+        outside = sorted(
+            point["seed"] for point in normalized_points if point["seed"] not in set(batch_values)
+        )
+        if outside:
+            _manifest_problem(f"manifest 点 seed 不在登记批次里：{outside[:8]}")
+    if coverage_sha256 is not None:
+        try:
+            _hex64(coverage_sha256, "coverage_sha256")
+        except ValueError as error:
+            _manifest_problem(str(error))
+    payload: dict[str, Any] = {
+        "artifact": "manifest",
+        "protocol": VTEACHER_PROTOCOL,
+        "stage": "S2-pilot3-manifest",
+        "batch": dict(batch),
+        "environment": dict(environment),
+        "environment_sha256": vteacher_environment_sha256(environment),
+        "frozen_v16": dict(frozen_v16),
+        "points": normalized_points,
+        "one_point_per_deal": True,
+        "quota": {
+            "slots": VTEACHER_SLOT_TOTAL,
+            "per_role": VTEACHER_SLOTS_PER_ROLE,
+            "roles": list(VTEACHER_ROLES),
+        },
+    }
+    if selection is not None:
+        if not isinstance(selection, Mapping):
+            _manifest_problem("selection 必须是对象")
+        payload["selection"] = dict(selection)
+    if coverage_sha256 is not None:
+        payload["coverage_sha256"] = coverage_sha256
+    return vteacher_freeze_artifact(payload, stage="manifest")
+
+
+def _ordered_fallback_reasons(reasons: Iterable[str]) -> list[str]:
+    unique = set(reasons)
+    unknown = [reason for reason in unique if reason not in VTEACHER_FALLBACK_REASONS]
+    if unknown:
+        _manifest_problem(f"未知回退原因：{unknown}")
+    return [reason for reason in VTEACHER_FALLBACK_REASONS if reason in unique]
+
+
+def _fallback_reason_list(value: Any) -> list[str]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        _manifest_problem("fallback_reasons 必须是字符串序列")
+    reasons: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or item not in VTEACHER_FALLBACK_REASONS:
+            _manifest_problem(f"fallback_reasons[{index}] 非法：{item!r}")
+        if item in reasons:
+            _manifest_problem(f"fallback_reasons 有重复：{item!r}")
+        reasons.append(item)
+    return reasons
+
+
+def _short_delta_value(value: Any, name: str) -> float | None:
+    if value is None:
+        return None
+    if type(value) is bool or not isinstance(value, (int, float)):
+        _manifest_problem(f"{name} 必须是有限数字或 None：{value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        _manifest_problem(f"{name} 必须是有限数字：{value!r}")
+    return number
+
+
+def _short_delta_list(value: Any, name: str) -> list[float | None]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        _manifest_problem(f"{name} 必须是长度 {VTEACHER_SHORT_SAMPLES} 的序列")
+    if len(value) != VTEACHER_SHORT_SAMPLES:
+        _manifest_problem(
+            f"{name} 必须是长度 {VTEACHER_SHORT_SAMPLES}：得到 {len(value)}"
+        )
+    return [
+        _short_delta_value(item, f"{name}[{index}]")
+        for index, item in enumerate(value)
+    ]
+
+
+def _short_choice_from_deltas(
+    deltas: Sequence[float | None], reasons: Sequence[str], *, forced_a: bool
+) -> dict[str, Any]:
+    if forced_a or reasons or any(value is None for value in deltas):
+        choice = "A"
+        raw = vteacher_choose([float(value) for value in deltas])["choice"] if all(
+            value is not None for value in deltas
+        ) else None
+        m1 = (
+            math.fsum(float(value) for value in deltas[:4]) / 4.0
+            if all(value is not None for value in deltas)
+            else None
+        )
+        m2 = (
+            math.fsum(float(value) for value in deltas[4:]) / 4.0
+            if all(value is not None for value in deltas)
+            else None
+        )
+        return {
+            "choice": choice,
+            "raw": raw,
+            "m1": m1,
+            "m2": m2,
+            "half_agree": None,
+        }
+    result = vteacher_choose([float(value) for value in deltas])
+    return {
+        "choice": result["choice"],
+        "raw": result["choice"],
+        "m1": result["m1"],
+        "m2": result["m2"],
+        "half_agree": bool(result["half_agree"]),
+    }
+
+
+def vteacher_build_choices(
+    *, manifest: Mapping[str, Any], short_points: Mapping[int, Mapping[str, Any]]
+) -> dict[str, Any]:
+    """冻结短推演选择表（spec §5 / §6.1；票 03 第 3–4 条）。
+
+    - 只接受已冻结的 manifest 与**短推演结果**；**不接受任何复核结果**（复核不能反读选择）；
+    - 每点必须 8 个 j 成对、A / B 分支动作与下标绑定 manifest，逐条走
+      :func:`vteacher_short_rows_problem`（终局 / 合法平局 / root_actor_dead / 回退契约）；
+    - 从分支重算 ``d[j] = U(B,j) − U(A,j)``、``d0[j] = U0(B,j) − U0(A,j)`` 与 C / C0；两半
+      均值各自严格 ``> 1e-9`` 才换 B，回退 / 缺读数 / ``root_actor_dead`` 一律保留 A；
+    - 写出 ``choices_sha256``（自摘要）并绑定 ``manifest_sha256``；此工件冻结后才可生成复核。
+    """
+    vteacher_verify_artifact(manifest, stage="manifest")
+    points = manifest.get("points")
+    if not isinstance(points, Sequence) or len(points) != VTEACHER_SLOT_TOTAL:
+        _manifest_problem("manifest 点表不是 192 点")
+    if not isinstance(short_points, Mapping):
+        _manifest_problem("short_points 必须是映射")
+    by_slot: dict[int, Mapping[str, Any]] = {}
+    for key, value in short_points.items():
+        if type(key) is not int or not 0 <= key < VTEACHER_SLOT_TOTAL:
+            _manifest_problem(f"short_points 的 slot_no 非法：{key!r}")
+        if not isinstance(value, Mapping):
+            _manifest_problem(f"slot {key} 的短推演结果不是对象")
+        by_slot[key] = value
+    expected_slots = set(range(VTEACHER_SLOT_TOTAL))
+    if set(by_slot) != expected_slots:
+        _manifest_problem(
+            f"短推演结果必须恰好 192 个槽：缺 {sorted(expected_slots - set(by_slot))[:8]} / "
+            f"多 {sorted(set(by_slot) - expected_slots)[:8]}"
+        )
+    normalized: list[dict[str, Any]] = []
+    for manifest_point in points:
+        if not isinstance(manifest_point, Mapping):
+            _manifest_problem("manifest 点不是对象")
+        slot = manifest_point.get("slot_no")
+        if type(slot) is not int:
+            _manifest_problem("manifest 点缺 slot_no")
+        result = by_slot[slot]
+        try:
+            if vteacher_seed_int(result.get("seed")) != vteacher_seed_int(
+                manifest_point["seed"]
+            ):
+                _manifest_problem(f"slot {slot} 短推演 seed 与 manifest 不一致")
+        except (KeyError, ValueError):
+            _manifest_problem(f"slot {slot} 短推演 seed 非法")
+        for key in ("seq", "seat"):
+            if type(result.get(key)) is not int or result.get(key) != manifest_point.get(key):
+                _manifest_problem(f"slot {slot} 短推演 {key} 与 manifest 不一致")
+        if result.get("role") != manifest_point.get("role"):
+            _manifest_problem(f"slot {slot} 短推演身份与 manifest 不一致")
+        if result.get("slot_no") != slot:
+            _manifest_problem(f"slot {slot} 短推演结果的 slot_no 不一致")
+        branches = result.get("branches")
+        if isinstance(branches, (str, bytes)) or not isinstance(branches, Sequence):
+            _manifest_problem(f"slot {slot} 短推演缺 branches")
+        rows: list[dict[str, Any]] = []
+        round_boundary_branches = 0
+        for branch_index, branch in enumerate(branches):
+            if not isinstance(branch, Mapping):
+                _manifest_problem(f"slot {slot} branches[{branch_index}] 不是对象")
+            flags = branch.get("flags")
+            if isinstance(flags, Mapping) and flags.get("round_boundary") is True:
+                round_boundary_branches += 1
+            action_slot = {"A": "actual", "B": "challenge"}.get(branch.get("slot"))
+            if action_slot is None:
+                _manifest_problem(
+                    f"slot {slot} branches[{branch_index}].slot 必须是 A / B"
+                )
+            row = {"slot_no": slot, "slot": action_slot}
+            for row_key, branch_key in (
+                ("seed", "seed"),
+                ("seq", "seq"),
+                ("seat", "seat"),
+                ("action", "action"),
+                ("index", "action_index"),
+                ("j", "j"),
+                ("kind", "kind"),
+                ("u", "u"),
+                ("u0", "u0"),
+                ("reason", "reason"),
+                ("u0_reason", "u0_reason"),
+                ("root_actor_dead", "root_actor_dead"),
+            ):
+                if branch_key in branch:
+                    row[row_key] = branch[branch_key]
+            rows.append(row)
+        expected = {slot: manifest_point}
+        problem = vteacher_short_rows_problem(rows, expected_points=expected)
+        if problem is not None:
+            _manifest_problem(f"slot {slot} 短推演结果契约失败：{problem}")
+        row_by_key = {(row["j"], row["slot"]): row for row in rows}
+        deltas: list[float | None] = []
+        deltas0: list[float | None] = []
+        c_reasons: set[str] = set()
+        c0_reasons: set[str] = set()
+        dead_flags: list[bool] = []
+        for sample_j in range(VTEACHER_SHORT_SAMPLES):
+            a_row = row_by_key.get((sample_j, "actual"))
+            b_row = row_by_key.get((sample_j, "challenge"))
+            if a_row is None or b_row is None:
+                _manifest_problem(f"slot {slot} j={sample_j} 缺 A / B 配对")
+            for row in (a_row, b_row):
+                dead_flags.append(row["root_actor_dead"])
+                if row["u"] is None:
+                    c_reasons.add(str(row["reason"]))
+                if row["u0"] is None:
+                    c0_reasons.add(str(row["u0_reason"]))
+            deltas.append(
+                None
+                if a_row["u"] is None or b_row["u"] is None
+                else float(b_row["u"]) - float(a_row["u"])
+            )
+            deltas0.append(
+                None
+                if a_row["u0"] is None or b_row["u0"] is None
+                else float(b_row["u0"]) - float(a_row["u0"])
+            )
+        recorded_d = _short_delta_list(result.get("d"), "d")
+        recorded_d0 = _short_delta_list(result.get("d0"), "d0")
+        for sample_j, (expected_value, recorded_value) in enumerate(
+            zip(deltas, recorded_d, strict=True)
+        ):
+            if expected_value is None or recorded_value is None:
+                if expected_value is not recorded_value:
+                    _manifest_problem(f"slot {slot} d[{sample_j}] 与分支不一致")
+            elif float(expected_value) != float(recorded_value):
+                _manifest_problem(f"slot {slot} d[{sample_j}] 与分支不一致")
+        for sample_j, (expected_value, recorded_value) in enumerate(
+            zip(deltas0, recorded_d0, strict=True)
+        ):
+            if expected_value is None or recorded_value is None:
+                if expected_value is not recorded_value:
+                    _manifest_problem(f"slot {slot} d0[{sample_j}] 与分支不一致")
+            elif float(expected_value) != float(recorded_value):
+                _manifest_problem(f"slot {slot} d0[{sample_j}] 与分支不一致")
+        root_actor_dead = bool(result.get("root_actor_dead"))
+        if type(result.get("root_actor_dead")) is not bool:
+            _manifest_problem(f"slot {slot} root_actor_dead 必须是严格布尔")
+        if root_actor_dead != any(dead_flags):
+            _manifest_problem(f"slot {slot} root_actor_dead 与分支标志不一致")
+        if root_actor_dead:
+            c_reasons.add("root_actor_dead")
+            c0_reasons.add("root_actor_dead")
+        c_reasons_list = _ordered_fallback_reasons(c_reasons)
+        c0_reasons_list = _ordered_fallback_reasons(c0_reasons)
+        recorded_c_reasons = _fallback_reason_list(result.get("fallback_reasons"))
+        recorded_c0_reasons = _fallback_reason_list(result.get("c0_fallback_reasons"))
+        if recorded_c_reasons != c_reasons_list:
+            _manifest_problem(f"slot {slot} fallback_reasons 与分支不一致")
+        if recorded_c0_reasons != c0_reasons_list:
+            _manifest_problem(f"slot {slot} c0_fallback_reasons 与分支不一致")
+        c_choice = _short_choice_from_deltas(
+            deltas, c_reasons_list, forced_a=root_actor_dead
+        )
+        c0_choice = _short_choice_from_deltas(
+            deltas0, c0_reasons_list, forced_a=root_actor_dead
+        )
+        if result.get("C") != c_choice["choice"]:
+            _manifest_problem(f"slot {slot} 的 C 与重算规则不一致")
+        if result.get("C0") != c0_choice["choice"]:
+            _manifest_problem(f"slot {slot} 的 C0 与重算规则不一致")
+        root_v = result.get("root_v")
+        if root_v is not None:
+            problem = _result_probability_problem(root_v, "root_v")
+            if problem is not None:
+                _manifest_problem(f"slot {slot} root_v 非法：{problem}")
+        short_branch_kinds = {
+            kind: sum(1 for row in rows if row["kind"] == kind)
+            for kind in ("terminal", "boundary", "fallback")
+        }
+        normalized.append(
+            {
+                "slot_no": slot,
+                "role": manifest_point["role"],
+                "seed": vteacher_seed_int(manifest_point["seed"]),
+                "seq": manifest_point["seq"],
+                "seat": manifest_point["seat"],
+                "C": c_choice["choice"],
+                "C0": c0_choice["choice"],
+                "C_raw": c_choice["raw"],
+                "C0_raw": c0_choice["raw"],
+                "z": 1 if c_choice["choice"] == "B" else 0,
+                "z0": 1 if c0_choice["choice"] == "B" else 0,
+                "m1": c_choice["m1"],
+                "m2": c_choice["m2"],
+                "m1_c0": c0_choice["m1"],
+                "m2_c0": c0_choice["m2"],
+                "half_agree": c_choice["half_agree"],
+                "half_agree_c0": c0_choice["half_agree"],
+                "d": deltas,
+                "d0": deltas0,
+                "root_v": root_v,
+                "root_actor_dead": root_actor_dead,
+                "forced_a": root_actor_dead,
+                "fallback_reasons": c_reasons_list,
+                "c0_fallback_reasons": c0_reasons_list,
+                "short_branch_kinds": short_branch_kinds,
+                "short_terminal_branches": short_branch_kinds["terminal"],
+                "short_direct_terminal": short_branch_kinds["terminal"] > 0,
+                "round_boundary_branches": round_boundary_branches,
+                "short_round_boundary": round_boundary_branches > 0,
+                "sample_seeds": [
+                    {
+                        "j": sample_j,
+                        "hidden": vteacher_research_seed("hidden", slot, sample_j),
+                        "ai": vteacher_research_seed("ai", slot, sample_j),
+                        "engine": vteacher_research_seed("engine", slot, sample_j),
+                    }
+                    for sample_j in range(VTEACHER_SHORT_SAMPLES)
+                ],
+            }
+        )
+    normalized.sort(key=lambda item: item["slot_no"])
+    switched = sum(item["z"] for item in normalized)
+    switched_c0 = sum(item["z0"] for item in normalized)
+    fallback_total = sum(1 for item in normalized if item["fallback_reasons"])
+    fallback_by_reason: dict[str, int] = {reason: 0 for reason in VTEACHER_FALLBACK_REASONS}
+    for item in normalized:
+        for reason in item["fallback_reasons"]:
+            fallback_by_reason[reason] += 1
+    direct_terminal_points = sum(
+        1 for item in normalized if item["short_direct_terminal"]
+    )
+    round_boundary_points = sum(
+        1 for item in normalized if item["short_round_boundary"]
+    )
+    root_actor_dead_points = sum(
+        1 for item in normalized if item["root_actor_dead"]
+    )
+    summary = {
+        "points": len(normalized),
+        "switched": switched,
+        "switched_c0": switched_c0,
+        "switched_rate": switched / len(normalized),
+        "switched_c0_rate": switched_c0 / len(normalized),
+        "fallback_points": fallback_total,
+        "fallback_point_rate": fallback_total / len(normalized),
+        "fallback_by_reason": {
+            reason: count for reason, count in fallback_by_reason.items() if count
+        },
+        "c0_fallback_points": sum(
+            1 for item in normalized if item["c0_fallback_reasons"]
+        ),
+        "root_actor_dead_points": root_actor_dead_points,
+        "root_actor_dead_point_rate": root_actor_dead_points / len(normalized),
+        "direct_terminal_points": direct_terminal_points,
+        "direct_terminal_point_rate": direct_terminal_points / len(normalized),
+        "round_boundary_points": round_boundary_points,
+        "round_boundary_point_rate": round_boundary_points / len(normalized),
+        "round_boundary_branches": sum(
+            item["round_boundary_branches"] for item in normalized
+        ),
+        "half_agree_points": sum(1 for item in normalized if item["half_agree"]),
+        "half_agree_c0_points": sum(1 for item in normalized if item["half_agree_c0"]),
+        "by_role": {
+            role: {
+                "points": VTEACHER_SLOTS_PER_ROLE,
+                "switched": sum(
+                    item["z"] for item in normalized if item["role"] == role
+                ),
+                "switched_c0": sum(
+                    item["z0"] for item in normalized if item["role"] == role
+                ),
+            }
+            for role in VTEACHER_ROLES
+        },
+    }
+    payload = {
+        "artifact": "choices",
+        "protocol": VTEACHER_PROTOCOL,
+        "stage": "S2-pilot3-choices",
+        "batch": manifest["batch"],
+        "environment_sha256": manifest["environment_sha256"],
+        "manifest_sha256": manifest["manifest_sha256"],
+        "points": normalized,
+        "summary": summary,
+    }
+    return vteacher_freeze_artifact(payload, stage="choices")
+
+
+def _review_point_problem(result: Mapping[str, Any], *, slot: int) -> str | None:
+    """一个终局复核点结果的完整对账（16 / 16、终局标签自洽、D 由配对重算）。"""
+    if result.get("pairs_complete") is not True:
+        return f"slot {slot} 复核未 16 / 16 完整配对"
+    if result.get("pairs") != len(VTEACHER_REVIEW_CONTINUATIONS):
+        return f"slot {slot} 复核 pairs != 16"
+    pair_rows = result.get("pair_rows")
+    if isinstance(pair_rows, (str, bytes)) or not isinstance(pair_rows, Sequence):
+        return f"slot {slot} 复核缺 pair_rows"
+    if len(pair_rows) != len(VTEACHER_REVIEW_CONTINUATIONS):
+        return f"slot {slot} pair_rows 不是 16 对"
+    seen_r: set[int] = set()
+    counts = {
+        "W": 0,
+        "L": 0,
+        "same_win": 0,
+        "same_loss": 0,
+        "both_draw": 0,
+        "a_draw_only": 0,
+        "b_draw_only": 0,
+    }
+    total_d = 0
+    for row_index, row in enumerate(pair_rows):
+        if not isinstance(row, Mapping):
+            return f"slot {slot} pair_rows[{row_index}] 不是对象"
+        r = row.get("r")
+        if type(r) is not int or r not in VTEACHER_REVIEW_CONTINUATIONS:
+            return f"slot {slot} pair_rows[{row_index}].r 非法：{r!r}"
+        if r in seen_r:
+            return f"slot {slot} 复核重复 r={r}"
+        seen_r.add(r)
+        a_won = row.get("A_won")
+        b_won = row.get("B_won")
+        a_outcome = row.get("A_outcome")
+        b_outcome = row.get("B_outcome")
+        for label, won, outcome in (
+            ("A", a_won, a_outcome),
+            ("B", b_won, b_outcome),
+        ):
+            if outcome == "winner":
+                if type(won) is not bool:
+                    return f"slot {slot} r={r} {label} winner 标签不是严格布尔"
+            elif outcome == "draw":
+                if won is not None:
+                    return f"slot {slot} r={r} {label} draw 标签应为 None"
+            else:
+                return f"slot {slot} r={r} {label} 缺终局标签 outcome"
+        pair_d = 0
+        draw_kind = None
+        if a_won is None and b_won is None:
+            counts["both_draw"] += 1
+            draw_kind = "both"
+        elif a_won is None:
+            counts["a_draw_only"] += 1
+            draw_kind = "A_only"
+        elif b_won is None:
+            counts["b_draw_only"] += 1
+            draw_kind = "B_only"
+        elif a_won is True and b_won is False:
+            counts["L"] += 1
+            pair_d = -1
+        elif a_won is False and b_won is True:
+            counts["W"] += 1
+            pair_d = 1
+        elif a_won is True and b_won is True:
+            counts["same_win"] += 1
+        else:
+            counts["same_loss"] += 1
+        if row.get("D") != pair_d:
+            return f"slot {slot} r={r} pair D 与标签不一致"
+        expected_kind = draw_kind
+        if row.get("draw_kind") != expected_kind:
+            return f"slot {slot} r={r} draw_kind 与标签不一致"
+        total_d += pair_d
+    if seen_r != set(VTEACHER_REVIEW_CONTINUATIONS):
+        return f"slot {slot} 复核 r 集合不是 500…515"
+    draws = counts["both_draw"] + counts["a_draw_only"] + counts["b_draw_only"]
+    expected = {
+        **counts,
+        "D": counts["W"] - counts["L"],
+        "draws": draws,
+        "one_sided_draw": counts["a_draw_only"] + counts["b_draw_only"],
+    }
+    for key, value in expected.items():
+        if result.get(key) != value:
+            return f"slot {slot} 复核 {key} 与 pair_rows 不一致"
+    if total_d != counts["W"] - counts["L"]:
+        return f"slot {slot} 复核 D 汇总不一致"
+    return None
+
+
+def vteacher_build_review(
+    *,
+    manifest: Mapping[str, Any],
+    choices: Mapping[str, Any],
+    review_points: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """冻结终局复核表（spec §6.1；票 03 第 5 条）。
+
+    复核结果必须晚于 choices：先校验 ``manifest → choices`` 摘要链，再逐点核对
+    ``choices_sha256`` / manifest 绑定；每点 16 / 16 完整配对、终局标签自洽、负结果保留。
+    输出 ``review_sha256``（自摘要）并绑定 ``choices_sha256``；之后才允许组装 gate。
+    """
+    vteacher_verify_artifact_chain(manifest=manifest, choices=choices)
+    if isinstance(review_points, (str, bytes)) or not isinstance(review_points, Sequence):
+        _manifest_problem("review_points 必须是序列")
+    if len(review_points) != VTEACHER_SLOT_TOTAL:
+        _manifest_problem(f"复核必须恰好 {VTEACHER_SLOT_TOTAL} 点：得到 {len(review_points)}")
+    manifest_by_slot = {
+        point["slot_no"]: point for point in manifest["points"]  # type: ignore[index]
+    }
+    choices_by_slot = {
+        point["slot_no"]: point for point in choices["points"]  # type: ignore[index]
+    }
+    by_slot: dict[int, Mapping[str, Any]] = {}
+    for index, result in enumerate(review_points):
+        if not isinstance(result, Mapping):
+            _manifest_problem(f"review_points[{index}] 不是对象")
+        slot = result.get("slot_no")
+        if type(slot) is not int or slot not in manifest_by_slot:
+            _manifest_problem(f"review_points[{index}].slot_no 非法：{slot!r}")
+        if slot in by_slot:
+            _manifest_problem(f"复核重复 slot_no={slot}")
+        by_slot[slot] = result
+    if set(by_slot) != set(manifest_by_slot):
+        _manifest_problem("复核槽集合与 manifest 不一致")
+    normalized: list[dict[str, Any]] = []
+    for slot in range(VTEACHER_SLOT_TOTAL):
+        result = by_slot[slot]
+        point = manifest_by_slot[slot]
+        choice = choices_by_slot[slot]
+        try:
+            if vteacher_seed_int(result.get("seed")) != vteacher_seed_int(point["seed"]):
+                _manifest_problem(f"slot {slot} 复核 seed 与 manifest 不一致")
+        except ValueError:
+            _manifest_problem(f"slot {slot} 复核 seed 非法")
+        for key in ("seq", "seat"):
+            if type(result.get(key)) is not int or result.get(key) != point.get(key):
+                _manifest_problem(f"slot {slot} 复核 {key} 与 manifest 不一致")
+        if result.get("role") != point.get("role") or choice.get("role") != point.get("role"):
+            _manifest_problem(f"slot {slot} 复核身份与 manifest / choices 不一致")
+        problem = _review_point_problem(result, slot=slot)
+        if problem is not None:
+            _manifest_problem(problem)
+        normalized.append(
+            {
+                "slot_no": slot,
+                "role": point["role"],
+                "seed": vteacher_seed_int(point["seed"]),
+                "seq": point["seq"],
+                "seat": point["seat"],
+                "D": result["D"],
+                "W": result["W"],
+                "L": result["L"],
+                "same_win": result["same_win"],
+                "same_loss": result["same_loss"],
+                "draws": result["draws"],
+                "both_draw": result["both_draw"],
+                "a_draw_only": result["a_draw_only"],
+                "b_draw_only": result["b_draw_only"],
+                "one_sided_draw": result["one_sided_draw"],
+                "pairs": result["pairs"],
+                "pairs_complete": True,
+                "pair_rows": result["pair_rows"],
+            }
+        )
+    summary = {
+        "points": len(normalized),
+        "pairs": sum(item["pairs"] for item in normalized),
+        "branches": 2 * sum(item["pairs"] for item in normalized),
+        "D_total": sum(item["D"] for item in normalized),
+        "W_total": sum(item["W"] for item in normalized),
+        "L_total": sum(item["L"] for item in normalized),
+        "same_win_total": sum(item["same_win"] for item in normalized),
+        "same_loss_total": sum(item["same_loss"] for item in normalized),
+        "draws_total": sum(item["draws"] for item in normalized),
+        "negative_D_points": sum(1 for item in normalized if item["D"] < 0),
+        "zero_D_points": sum(1 for item in normalized if item["D"] == 0),
+        "positive_D_points": sum(1 for item in normalized if item["D"] > 0),
+        "by_role": {
+            role: {
+                "points": VTEACHER_SLOTS_PER_ROLE,
+                "D_total": sum(
+                    item["D"] for item in normalized if item["role"] == role
+                ),
+            }
+            for role in VTEACHER_ROLES
+        },
+    }
+    payload = {
+        "artifact": "review",
+        "protocol": VTEACHER_PROTOCOL,
+        "stage": "S2-pilot3-review",
+        "batch": manifest["batch"],
+        "environment_sha256": manifest["environment_sha256"],
+        "manifest_sha256": manifest["manifest_sha256"],
+        "choices_sha256": choices["choices_sha256"],
+        "points": normalized,
+        "summary": summary,
+    }
+    return vteacher_freeze_artifact(payload, stage="review")
+
+
+VTEACHER_EXIT_CODES: dict[str, int] = {
+    "pass": 0,
+    "evidence_insufficient": 1,
+    "data_invalid": 2,
+    "quota_incomplete": 3,
+    "readout_infeasible": 4,
+    "budget_exceeded": 5,
+}
+"""判词 → 退出码（票 03 第 6 条「退出码 = 判词」；非 pass 都不产生通过判词）。"""
+
+
+def _fraction_json(value: Fraction) -> dict[str, Any]:
+    return {
+        "numerator": value.numerator,
+        "denominator": value.denominator,
+        "fraction": f"{value.numerator}/{value.denominator}",
+        "decimal": float(value),
+    }
+
+
+def _metrics_json(metrics: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "points": metrics["points"],
+        "pairs_per_point": metrics["pairs_per_point"],
+        "denominator": metrics["denominator"],
+        "totals": dict(metrics["totals"]),
+        "values": {
+            name: _fraction_json(value) for name, value in metrics["values"].items()
+        },
+        "pp": dict(metrics["pp"]),
+        "switched": metrics["switched"],
+        "switched_c0": metrics["switched_c0"],
+        "switched_rate": _fraction_json(metrics["switched_rate"]),
+    }
+
+
+def _bootstrap_json(result: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "resamples": result["resamples"],
+        "per_role": result["per_role"],
+        "roles": list(result["roles"]),
+        "bootstrap_seed": result["bootstrap_seed"],
+        "denominator_per_resample": result["denominator_per_resample"],
+        "metrics": {
+            name: {
+                "lower_T": _fraction_json(item["lower_T"]),
+                "upper_T": _fraction_json(item["upper_T"]),
+                "lower_value": _fraction_json(item["lower_value"]),
+                "upper_value": _fraction_json(item["upper_value"]),
+                "lower_pp": item["lower_pp"],
+                "upper_pp": item["upper_pp"],
+                "lower_positive": item["lower_positive"],
+            }
+            for name, item in result["metrics"].items()
+        },
+        "effect_positive": result["effect_positive"],
+        "lower": _fraction_json(result["lower"]),
+        "upper": _fraction_json(result["upper"]),
+        "lower_formula": result["lower_formula"],
+        "upper_formula": result["upper_formula"],
+    }
+
+
+def _gate_group_metrics(
+    points: Sequence[Mapping[str, Any]], key: str
+) -> dict[str, Any]:
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for point in points:
+        value = point.get(key)
+        label = "unknown" if value is None else str(value)
+        groups.setdefault(label, []).append(point)
+    return {
+        label: _metrics_json(vteacher_metrics(rows))
+        for label, rows in sorted(groups.items())
+    }
+
+
+def _gate_half_stats(
+    points: Sequence[Mapping[str, Any]], m1_key: str, m2_key: str
+) -> dict[str, Any]:
+    delta = VTEACHER_CHOICE_DELTA
+    counts = {
+        "points": len(points),
+        "both_positive": 0,
+        "both_negative": 0,
+        "opposite_signs": 0,
+        "zero_or_mixed": 0,
+        "missing": 0,
+    }
+    for point in points:
+        m1 = point.get(m1_key)
+        m2 = point.get(m2_key)
+        if m1 is None or m2 is None:
+            counts["missing"] += 1
+            continue
+        first, second = float(m1), float(m2)
+        if first > delta and second > delta:
+            counts["both_positive"] += 1
+        elif first < -delta and second < -delta:
+            counts["both_negative"] += 1
+        elif (first > delta and second < -delta) or (
+            first < -delta and second > delta
+        ):
+            counts["opposite_signs"] += 1
+        else:
+            counts["zero_or_mixed"] += 1
+    counted = counts["points"] - counts["missing"]
+    counts["opposite_rate"] = (
+        counts["opposite_signs"] / counted if counted else 0.0
+    )
+    counts["same_direction_rate"] = (
+        (counts["both_positive"] + counts["both_negative"]) / counted
+        if counted
+        else 0.0
+    )
+    return counts
+
+
+def _gate_contribution_counts(
+    points: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    totals = {name: {"positive_points": 0, "negative_points": 0, "zero_points": 0} for name in ("C-A", "C-B", "C-C0", "B-A", "C0-A")}
+    for point in points:
+        contributions = vteacher_point_contributions(point)
+        for name, value in contributions.items():
+            if value > 0:
+                totals[name]["positive_points"] += 1
+            elif value < 0:
+                totals[name]["negative_points"] += 1
+            else:
+                totals[name]["zero_points"] += 1
+    return totals
+
+
+def vteacher_build_gate(
+    *,
+    manifest: Mapping[str, Any],
+    choices: Mapping[str, Any],
+    review: Mapping[str, Any],
+    data_valid: bool,
+    quota_complete: bool = True,
+    budget_ok: bool = True,
+    extra_checks: Mapping[str, bool] | None = None,
+) -> dict[str, Any]:
+    """组装统计与判词工件（spec §6.2–§6.4；票 03 第 6 条）。
+
+    - 校验 ``manifest → choices → review`` 摘要链；最终点表必须 192 点（每身份 64、每副 1 点）；
+    - 主指标 ``C−A = Σ z_i D_i / (16 × 192)``，全部分母；``C−B`` / ``C−C0`` / ``B−A`` / ``C0−A``
+      只补报；分层 cluster bootstrap 2,000 次，精确有理数 2.5% 下界；
+    - ``data_valid`` / ``budget_ok`` 由调用方按冻结证据给出（严格布尔）；回退阈值（总 ≥ 39 或
+      单因 ≥ 20）在这里从 choices 的 fallback reasons 重算 ⇒ ``readout_infeasible``；
+    - ``pass = data_valid ∧ quota_complete ∧ !readout_infeasible ∧ effect_positive``；下界 = 0、
+      预算超限、回退过多都不产生通过判词；输出 ``gate_sha256`` 并绑定三个上游摘要。
+    """
+    vteacher_verify_artifact_chain(
+        manifest=manifest, choices=choices, review=review
+    )
+    checks: dict[str, Any] = {}
+    if extra_checks is not None:
+        if not isinstance(extra_checks, Mapping):
+            _manifest_problem("extra_checks 必须是映射")
+        for name, value in extra_checks.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"extra_checks 的键非法：{name!r}")
+            if type(value) is not bool:
+                raise ValueError(f"extra_checks[{name!r}] 必须是严格布尔")
+            checks[name] = value
+    quota = _strict_bool(quota_complete, "quota_complete")
+    choices_by_slot = {
+        point["slot_no"]: point for point in choices["points"]  # type: ignore[index]
+    }
+    review_by_slot = {
+        point["slot_no"]: point for point in review["points"]  # type: ignore[index]
+    }
+    manifest_by_slot = {
+        point["slot_no"]: point for point in manifest["points"]  # type: ignore[index]
+    }
+    if (
+        len(choices_by_slot) != VTEACHER_SLOT_TOTAL
+        or len(review_by_slot) != VTEACHER_SLOT_TOTAL
+        or len(manifest_by_slot) != VTEACHER_SLOT_TOTAL
+    ):
+        _manifest_problem("最终点表不是 192 点")
+    if set(choices_by_slot) != set(review_by_slot) or set(manifest_by_slot) != set(review_by_slot):
+        _manifest_problem("manifest / choices / review 的槽集合不一致")
+    final_points: list[dict[str, Any]] = []
+    for slot in range(VTEACHER_SLOT_TOTAL):
+        choice = choices_by_slot[slot]
+        review_point = review_by_slot[slot]
+        manifest_point = manifest_by_slot[slot]
+        if (
+            review_point.get("role") != choice.get("role")
+            or manifest_point.get("role") != choice.get("role")
+            or vteacher_seed_int(review_point.get("seed"))
+            != vteacher_seed_int(choice.get("seed"))
+            or vteacher_seed_int(manifest_point.get("seed"))
+            != vteacher_seed_int(choice.get("seed"))
+        ):
+            _manifest_problem(f"最终点 {slot} 的 manifest / choices / review 绑定不一致")
+        for key in ("seq", "seat"):
+            if choice.get(key) != manifest_point.get(key) or review_point.get(
+                key
+            ) != manifest_point.get(key):
+                _manifest_problem(f"最终点 {slot} 的 {key} 与 manifest 不一致")
+        try:
+            action_kind = str(json.loads(manifest_point["actual"]["action"]).get("kind"))
+            challenge_kind = str(
+                json.loads(manifest_point["challenge"]["action"]).get("kind")
+            )
+        except (KeyError, TypeError, ValueError):
+            _manifest_problem(f"最终点 {slot} 的实动 / 挑战不是可解析的 canonical JSON")
+        alternatives = manifest_point.get("proof", {}).get("alternatives", [])
+        if isinstance(alternatives, (str, bytes)) or not isinstance(alternatives, Sequence):
+            _manifest_problem(f"最终点 {slot} 缺全表首选证明的 alternatives")
+        witness_classes = {
+            str(alternative.get("alternative_class"))
+            for alternative in alternatives
+            if isinstance(alternative, Mapping)
+            and alternative.get("classification") == "witness"
+        }
+        if not witness_classes:
+            _manifest_problem(f"最终点 {slot} 的全表首选证明没有 witness 类")
+        final_points.append(
+            {
+                "slot_no": slot,
+                "role": choice["role"],
+                "seed": vteacher_seed_int(choice["seed"]),
+                "D": review_point["D"],
+                "z": choice["z"],
+                "z0": choice["z0"],
+                "fallback_reasons": choice["fallback_reasons"],
+                "c0_fallback_reasons": choice.get("c0_fallback_reasons", []),
+                "phase": manifest_point.get("phase"),
+                "action_kind": action_kind,
+                "challenge_action_kind": challenge_kind,
+                "witness_class_count": len(witness_classes),
+                "challenge_scope": "single" if len(witness_classes) == 1 else "multi",
+                "direct_terminal_label": (
+                    "direct_terminal"
+                    if choice.get("short_direct_terminal") is True
+                    else "no_direct_terminal"
+                ),
+                "root_actor_dead_label": (
+                    "root_actor_dead"
+                    if choice.get("root_actor_dead") is True
+                    else "root_alive_or_terminal"
+                ),
+                "fallback_label": (
+                    "fallback" if choice["fallback_reasons"] else "no_fallback"
+                ),
+                "round_boundary_label": (
+                    "round_boundary"
+                    if choice.get("short_round_boundary") is True
+                    else "no_round_boundary"
+                ),
+                "short_terminal_branches": int(
+                    choice.get("short_terminal_branches", 0)
+                ),
+            }
+        )
+    metrics = vteacher_metrics(
+        final_points, denominator_slots=list(range(VTEACHER_SLOT_TOTAL))
+    )
+    bootstrap = vteacher_bootstrap(final_points)
+    fallback = vteacher_fallback_summary(final_points)
+    gate = vteacher_gate(
+        data_valid=data_valid,
+        quota_complete=quota,
+        readout_infeasible=fallback["infeasible"],
+        lower=bootstrap["lower"],
+        budget_ok=budget_ok,
+    )
+    verdict = gate["verdict"]
+    breakdowns = {
+        "exploratory": True,
+        "note": "补充子组只作解释，不用于改判；分母为组内 16 × 点数。",
+        "by_role": _gate_group_metrics(final_points, "role"),
+        "by_action_kind": _gate_group_metrics(final_points, "action_kind"),
+        "by_challenge_action_kind": _gate_group_metrics(
+            final_points, "challenge_action_kind"
+        ),
+        "by_phase": _gate_group_metrics(final_points, "phase"),
+        "by_challenge_scope": _gate_group_metrics(final_points, "challenge_scope"),
+        "by_direct_terminal": _gate_group_metrics(
+            final_points, "direct_terminal_label"
+        ),
+        "by_root_actor_dead": _gate_group_metrics(
+            final_points, "root_actor_dead_label"
+        ),
+        "by_fallback": _gate_group_metrics(final_points, "fallback_label"),
+        "by_round_boundary": _gate_group_metrics(
+            final_points, "round_boundary_label"
+        ),
+    }
+    half_stats = {
+        "C": _gate_half_stats(choices["points"], "m1", "m2"),
+        "C0": _gate_half_stats(choices["points"], "m1_c0", "m2_c0"),
+    }
+    d_values = [
+        value for choice_point in choices["points"] for value in choice_point["d"]
+    ]
+    prediction = {
+        "pairs_total": len(d_values),
+        "ties": sum(
+            1
+            for value in d_values
+            if value is not None and float(value) == 0.0
+        ),
+        "a_better": sum(
+            1 for value in d_values if value is not None and float(value) < 0
+        ),
+        "b_better": sum(
+            1 for value in d_values if value is not None and float(value) > 0
+        ),
+        "unreadable": sum(1 for value in d_values if value is None),
+        "points_all_ties": sum(
+            1
+            for choice_point in choices["points"]
+            if all(
+                value is not None and float(value) == 0.0
+                for value in choice_point["d"]
+            )
+        ),
+        "note": "预测侧 8j 对的 d=0 与复核侧 16r 对的平局分开计；分母不混用。",
+    }
+    review_points = review["points"]
+    review_outcomes = {
+        "pairs_total": sum(int(point["pairs"]) for point in review_points),
+        "b_only_wins": sum(int(point["W"]) for point in review_points),
+        "a_only_wins": sum(int(point["L"]) for point in review_points),
+        "same_win": sum(int(point["same_win"]) for point in review_points),
+        "same_loss": sum(int(point["same_loss"]) for point in review_points),
+        "draws": sum(int(point["draws"]) for point in review_points),
+        "both_draw": sum(int(point["both_draw"]) for point in review_points),
+        "a_draw_only": sum(int(point["a_draw_only"]) for point in review_points),
+        "b_draw_only": sum(int(point["b_draw_only"]) for point in review_points),
+        "one_sided_draw": sum(
+            int(point["one_sided_draw"]) for point in review_points
+        ),
+    }
+    review_outcomes["decisive_direction_pairs"] = (
+        review_outcomes["b_only_wins"] + review_outcomes["a_only_wins"]
+    )
+    review_outcomes["non_direction_pairs"] = (
+        review_outcomes["same_win"]
+        + review_outcomes["same_loss"]
+        + review_outcomes["draws"]
+    )
+    contribution_counts = _gate_contribution_counts(final_points)
+    fallback_rate = {
+        "numerator": fallback["total_fallback"],
+        "denominator": fallback["points"],
+        "decimal": (
+            fallback["total_fallback"] / fallback["points"]
+            if fallback["points"]
+            else 0.0
+        ),
+        "note": "按点去重；策略性保留 A 不算回退。",
+    }
+    choice_points = choices["points"]
+    point_total = len(choice_points)
+    point_rates = {
+        "denominator": point_total,
+        "direct_terminal": {
+            "points": sum(
+                1
+                for choice_point in choice_points
+                if choice_point.get("short_direct_terminal") is True
+            ),
+            "note": "任一条短推演分支直接终局即计该点。",
+        },
+        "round_boundary": {
+            "points": sum(
+                1
+                for choice_point in choice_points
+                if choice_point.get("short_round_boundary") is True
+            ),
+            "branches": sum(
+                int(choice_point.get("round_boundary_branches", 0))
+                for choice_point in choice_points
+            ),
+            "note": "任一条短推演分支带 round_boundary != 0 即计该点；占比单列。",
+        },
+        "root_actor_dead": {
+            "points": sum(
+                1
+                for choice_point in choice_points
+                if choice_point.get("root_actor_dead") is True
+            ),
+        },
+        "fallback": {
+            "points": fallback["total_fallback"],
+        },
+    }
+    for name in ("direct_terminal", "round_boundary", "root_actor_dead", "fallback"):
+        count = point_rates[name]["points"]
+        point_rates[name]["decimal"] = (
+            count / point_total if point_total else 0.0
+        )
+    hidden_safety_pass_rate = (manifest.get("selection") or {}).get(
+        "hidden_safety_pass_rate"
+    )
+    payload: dict[str, Any] = {
+        "artifact": "gate",
+        "protocol": VTEACHER_PROTOCOL,
+        "stage": "S2-pilot3-gate",
+        "batch": manifest["batch"],
+        "environment_sha256": manifest["environment_sha256"],
+        "manifest_sha256": manifest["manifest_sha256"],
+        "choices_sha256": choices["choices_sha256"],
+        "review_sha256": review["review_sha256"],
+        "checks": {
+            **checks,
+            "data_valid": data_valid,
+            "quota_complete": quota,
+            "readout_infeasible": fallback["infeasible"],
+            "budget_ok": budget_ok,
+        },
+        "metrics": _metrics_json(metrics),
+        "bootstrap": _bootstrap_json(bootstrap),
+        "fallback": fallback,
+        "fallback_rate": fallback_rate,
+        "point_rates": point_rates,
+        "hidden_safety_pass_rate": hidden_safety_pass_rate,
+        "breakdowns": breakdowns,
+        "half": half_stats,
+        "prediction": prediction,
+        "review_outcomes": review_outcomes,
+        "contribution_counts": contribution_counts,
+        "coverage_sha256": manifest.get("coverage_sha256"),
+        "gate": {
+            "pass": gate["pass"],
+            "verdict": verdict,
+            "effect_positive": gate["effect_positive"],
+            "lower": _fraction_json(gate["lower"]),
+            "data_valid": gate["data_valid"],
+            "quota_complete": gate["quota_complete"],
+            "readout_infeasible": gate["readout_infeasible"],
+            "budget_ok": gate["budget_ok"],
+        },
+        "verdict": verdict,
+        "pass": gate["pass"],
+        "exit_code": VTEACHER_EXIT_CODES[verdict],
+        "exit_codes": dict(VTEACHER_EXIT_CODES),
+    }
+    return vteacher_freeze_artifact(payload, stage="gate")
+
+
+VTEACHER_BUDGET_LIMITS: dict[str, int] = {
+    "total_seconds": 8 * 60 * 60,
+    "parent_peak_rss_kb": 1024 * 1024,
+    "worker_peak_rss_kb": 512 * 1024,
+    "branches": 9216,
+    "timing_short_branches": 48,
+    "timing_review_branches": 96,
+    "timing_workers": 3,
+    "retries_total": 512,
+    "retries_per_branch": 1,
+}
+"""票 03 第 7 条的预算上限（spec §2 / §3.5）。"""
+
+
+def vteacher_budget_check(
+    *,
+    total_seconds: int | float,
+    parent_peak_rss_kb: int,
+    worker_peak_rss_kb: int,
+    branches: int,
+    total_retries: int,
+    max_retries_per_branch: int,
+    timing_short: int,
+    timing_review: int,
+    timing_workers: int,
+) -> dict[str, Any]:
+    """预算 / 重试 / 计时规模检查（票 03 第 7 条；超限 ⇒ 停止，不产生通过判词）。
+
+    总时长 ≤ 8h；parent ≤ 1 GiB、worker ≤ 512 MiB；分支 ≤ 9,216；重试每支 ≤ 1、总 ≤ 512；
+    计时 48 + 96 必须完成且复用；三个计时点最多占 3 个 worker。全部严格整数 / 有限数，
+    不接受假布尔；任一违规 ⇒ ``ok=False`` 并列出 violations。
+    """
+    if type(total_seconds) is bool or not isinstance(total_seconds, (int, float)):
+        raise ValueError(f"total_seconds 必须是数字：{total_seconds!r}")
+    seconds = float(total_seconds)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"total_seconds 必须是非负有限数：{total_seconds!r}")
+    ints = {
+        "parent_peak_rss_kb": parent_peak_rss_kb,
+        "worker_peak_rss_kb": worker_peak_rss_kb,
+        "branches": branches,
+        "total_retries": total_retries,
+        "max_retries_per_branch": max_retries_per_branch,
+        "timing_short": timing_short,
+        "timing_review": timing_review,
+        "timing_workers": timing_workers,
+    }
+    for name, value in ints.items():
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} 必须是非负严格整数：{value!r}")
+    violations: list[str] = []
+    limits = VTEACHER_BUDGET_LIMITS
+    if seconds > limits["total_seconds"]:
+        violations.append("total_seconds")
+    if parent_peak_rss_kb > limits["parent_peak_rss_kb"]:
+        violations.append("parent_peak_rss_kb")
+    if worker_peak_rss_kb > limits["worker_peak_rss_kb"]:
+        violations.append("worker_peak_rss_kb")
+    if branches > limits["branches"]:
+        violations.append("branches")
+    if total_retries > limits["retries_total"]:
+        violations.append("retries_total")
+    if max_retries_per_branch > limits["retries_per_branch"]:
+        violations.append("retries_per_branch")
+    if timing_short != limits["timing_short_branches"]:
+        violations.append("timing_short")
+    if timing_review != limits["timing_review_branches"]:
+        violations.append("timing_review")
+    if timing_workers < 1 or timing_workers > limits["timing_workers"]:
+        violations.append("timing_workers")
+    if branches < timing_short + timing_review:
+        violations.append("branches_below_timing")
+    return {
+        "ok": not violations,
+        "violations": violations,
+        "limits": dict(limits),
+        "measured": {
+            "total_seconds": seconds,
+            "parent_peak_rss_kb": parent_peak_rss_kb,
+            "worker_peak_rss_kb": worker_peak_rss_kb,
+            "branches": branches,
+            "total_retries": total_retries,
+            "max_retries_per_branch": max_retries_per_branch,
+            "timing_short": timing_short,
+            "timing_review": timing_review,
+            "timing_workers": timing_workers,
+        },
+    }
+
+
+def vteacher_assert_review_order(
+    choices: Mapping[str, Any] | None,
+    *,
+    review_cache_present: bool = False,
+    review_artifact_present: bool = False,
+) -> None:
+    """执行顺序守卫：choices 未冻结时出现本批正式复核结果 / 断点缓存 ⇒ 立即停。
+
+    缓存 / 复核是否已绑定 choices 摘要由调用方随后用 ``vteacher_cache_matches`` /
+    :func:`vteacher_verify_artifact_chain` 校验；这里只负责**零容忍**地拒绝“先有复核、后有
+    选择”，不让断点缓存或旧 review.json 反过来影响选择。
+    """
+    if type(review_cache_present) is not bool or type(review_artifact_present) is not bool:
+        raise ValueError("review_cache_present / review_artifact_present 必须是严格布尔")
+    if choices is None:
+        if review_cache_present or review_artifact_present:
+            raise VTeacherDataError(
+                "cache_conflict",
+                "choices 冻结前已有本批正式复核结果 / 断点缓存（执行顺序违规，停止）",
+            )
+        return
+    vteacher_verify_artifact(choices, stage="choices")
 
 
 def vteacher_won_array_problem(values: Any, *, expected_length: int) -> str | None:
@@ -3472,6 +5195,221 @@ def vteacher_short_branch(
     }
 
 
+def vteacher_short_point_from_branches(
+    *,
+    slot_no: int,
+    seed: int | str,
+    seq: int,
+    seat: int,
+    expected_candidates: Sequence[str],
+    action_a: str,
+    action_b: str,
+    branches: Sequence[Mapping[str, Any]],
+    role: str | None = None,
+) -> dict[str, Any]:
+    """把 16 条已跑好的短推演分支（8j × A/B）合成一个点（spec §5；票 03 续跑 / 缓存复用）。
+
+    与 :func:`vteacher_short_rollout_point` 同一选择 / 回退口径；区别只在于分支由调用方提供。
+    逐条校验分支绑定（seed / seq / seat / 动作 / 下标 / j / slot / sample_hidden）并把
+    缺对、重复对、伪布尔、未知原因一律 fail-closed；**不重跑、不补抽、不使用复核结果**。
+    """
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    target_seq = _strict_int(seq, "seq")
+    target_seat = _strict_int(seat, "seat")
+    a_text, b_text = str(action_a), str(action_b)
+    if a_text == b_text:
+        raise ValueError("A 与 B 必须不同（冻结清单要求 A != B）")
+    expected = [str(item) for item in expected_candidates]
+    if a_text not in expected or b_text not in expected:
+        raise ValueError("A / B 必须都在冻结候选表里")
+    if isinstance(branches, (str, bytes)) or not isinstance(branches, Sequence):
+        raise VTeacherDataError("pair_missing", f"点 {slot} 缺分支序列")
+    if len(branches) != VTEACHER_SHORT_SAMPLES * 2:
+        raise VTeacherDataError(
+            "pair_missing",
+            f"点 {slot} 需要 {VTEACHER_SHORT_SAMPLES * 2} 条分支：得到 {len(branches)}",
+        )
+    pairs: dict[int, dict[str, Mapping[str, Any]]] = {}
+    for branch_index, branch in enumerate(branches):
+        if not isinstance(branch, Mapping):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} branches[{branch_index}] 不是对象"
+            )
+        label = branch.get("slot")
+        if label not in ("A", "B"):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} branches[{branch_index}].slot 非法：{label!r}"
+            )
+        sample_j = branch.get("j")
+        if type(sample_j) is not int or not 0 <= sample_j < VTEACHER_SHORT_SAMPLES:
+            raise VTeacherDataError(
+                "validation_failed",
+                f"点 {slot} branches[{branch_index}].j 非法：{sample_j!r}",
+            )
+        if label in pairs.get(sample_j, {}):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} j={sample_j} 重复 {label} 分支"
+            )
+        expected_action = a_text if label == "A" else b_text
+        try:
+            if vteacher_seed_int(branch.get("seed")) != deal:
+                raise VTeacherDataError(
+                    "validation_failed", f"点 {slot} 分支 seed 与点不一致"
+                )
+        except ValueError as error:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 seed 非法：{error}"
+            ) from error
+        for key, expected_value in (("seq", target_seq), ("seat", target_seat)):
+            if type(branch.get(key)) is not int or branch.get(key) != expected_value:
+                raise VTeacherDataError(
+                    "validation_failed", f"点 {slot} 分支 {key} 与点不一致"
+                )
+        if branch.get("action") != expected_action:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 action 与冻结 A / B 不一致"
+            )
+        if type(branch.get("action_index")) is not int or branch.get("action_index") != expected.index(
+            expected_action
+        ):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 action_index 与候选表不一致"
+            )
+        if branch.get("sample_hidden") is not True:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 短推演分支必须 sample_hidden=True"
+            )
+        if role is not None and branch.get("role") != role:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 role 与点不一致"
+            )
+        if type(branch.get("root_actor_dead")) is not bool:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 root_actor_dead 必须是严格布尔"
+            )
+        pairs.setdefault(sample_j, {})[str(label)] = branch
+    role_value = role
+    if role_value is None:
+        role_value = next(
+            (
+                branch.get("role")
+                for branch in branches
+                if branch.get("role") is not None
+            ),
+            None,
+        )
+    if role_value is None or role_value not in VTEACHER_ROLES:
+        raise VTeacherDataError("state_mismatch", f"无法确定点 {slot} 的身份层：{role_value!r}")
+    root_actor_dead = any(bool(branch["root_actor_dead"]) for branch in branches)
+
+    deltas: list[float | None] = []
+    deltas0: list[float | None] = []
+    for sample_j in range(VTEACHER_SHORT_SAMPLES):
+        pair = pairs.get(sample_j, {})
+        a_branch = pair.get("A")
+        b_branch = pair.get("B")
+        if a_branch is None or b_branch is None:
+            raise VTeacherDataError(
+                "pair_missing", f"点 {slot} j={sample_j} 缺 A / B 配对分支"
+            )
+        if a_branch["u"] is None or b_branch["u"] is None:
+            deltas.append(None)
+        else:
+            deltas.append(float(b_branch["u"]) - float(a_branch["u"]))
+        if a_branch["u0"] is None or b_branch["u0"] is None:
+            deltas0.append(None)
+        else:
+            deltas0.append(float(b_branch["u0"]) - float(a_branch["u0"]))
+
+    c_reasons: set[str] = set()
+    c0_reasons: set[str] = set()
+    flat_branches = [branch for sample_j in sorted(pairs) for branch in pairs[sample_j].values()]
+    for branch in flat_branches:
+        if branch["u"] is None:
+            reason = branch.get("reason")
+            if not reason:
+                raise VTeacherDataError(
+                    "branch_incomplete", f"点 {slot} 分支缺 U 且无回退原因"
+                )
+            c_reasons.add(str(reason))
+        if branch["u0"] is None:
+            reason = branch.get("u0_reason")
+            if not reason:
+                raise VTeacherDataError(
+                    "branch_incomplete", f"点 {slot} 分支缺 U0 且无回退原因"
+                )
+            c0_reasons.add(str(reason))
+    if root_actor_dead:
+        c_reasons.add("root_actor_dead")
+        c0_reasons.add("root_actor_dead")
+
+    def _ordered(reasons: set[str]) -> list[str]:
+        unknown = [reason for reason in reasons if reason not in VTEACHER_FALLBACK_REASONS]
+        if unknown:
+            raise VTeacherDataError("validation_failed", f"未知回退原因：{unknown}")
+        return [reason for reason in VTEACHER_FALLBACK_REASONS if reason in reasons]
+
+    c_reasons_list = _ordered(c_reasons)
+    c0_reasons_list = _ordered(c0_reasons)
+    c_choice: dict[str, Any] | None = None
+    c0_choice: dict[str, Any] | None = None
+    if root_actor_dead:
+        choice_c = "A"
+        choice_c0 = "A"
+    else:
+        if all(value is not None for value in deltas):
+            c_choice = vteacher_choose([float(value) for value in deltas])
+            choice_c = c_choice["choice"]
+        else:
+            choice_c = "A"
+        if all(value is not None for value in deltas0):
+            c0_choice = vteacher_choose([float(value) for value in deltas0])
+            choice_c0 = c0_choice["choice"]
+        else:
+            choice_c0 = "A"
+    # 数据错误：若某分支标记了非回退类原因（不应发生），fail-closed
+    for branch in flat_branches:
+        for reason in (branch.get("reason"), branch.get("u0_reason")):
+            if reason is not None and reason not in VTEACHER_FALLBACK_REASONS:
+                raise VTeacherDataError("validation_failed", f"未知回退原因：{reason}")
+    root_v = branches[0].get("root_v")
+    for branch in branches[1:]:
+        if branch.get("root_v") != root_v:
+            raise VTeacherDataError("validation_failed", f"点 {slot} 各分支 root_v 不一致")
+    return {
+        "slot_no": slot,
+        "seed": deal,
+        "seq": target_seq,
+        "seat": target_seat,
+        "role": role_value,
+        "A": {"action": a_text, "index": expected.index(a_text)},
+        "B": {"action": b_text, "index": expected.index(b_text)},
+        "root_side": branches[0].get("root_side"),
+        "root_camp": branches[0].get("root_camp"),
+        "root_v": root_v,
+        "root_reading_failure": branches[0].get("root_reading_failure"),
+        "d": deltas,
+        "d0": deltas0,
+        "C": choice_c,
+        "C0": choice_c0,
+        "C_choice": c_choice,
+        "C0_choice": c0_choice,
+        "C_raw": None if c_choice is None else c_choice["choice"],
+        "C0_raw": None if c0_choice is None else c0_choice["choice"],
+        "root_actor_dead": root_actor_dead,
+        "fallback_reasons": c_reasons_list,
+        "c0_fallback_reasons": c0_reasons_list,
+        "forced_a": root_actor_dead,
+        "branches": list(branches),
+        "branches_count": len(branches),
+        "max_steps": max(int(branch["steps"]) for branch in branches),
+        "max_asks": max(int(branch["asks"]) for branch in branches),
+        "max_prefix_steps": max(int(branch["prefix_steps"]) for branch in branches),
+        "max_prefix_asks": max(int(branch["prefix_asks"]) for branch in branches),
+    }
+
+
 def vteacher_short_rollout_point(
     *,
     slot_no: int,
@@ -3526,118 +5464,17 @@ def vteacher_short_rollout_point(
                 ask_limit=ask_limit,
             )
             branches.append(branch)
-    role_value = role
-    if role_value is None:
-        role_value = next(
-            (branch["role"] for branch in branches if branch.get("role") is not None), None
-        )
-    if role_value is None or role_value not in VTEACHER_ROLES:
-        raise VTeacherDataError("state_mismatch", f"无法确定点 {slot} 的身份层：{role_value!r}")
-    root_actor_dead = any(bool(branch["root_actor_dead"]) for branch in branches)
-
-    pairs: dict[int, dict[str, dict[str, Any]]] = {}
-    for branch in branches:
-        pairs.setdefault(int(branch["j"]), {})[str(branch["slot"])] = branch
-    deltas: list[float | None] = []
-    deltas0: list[float | None] = []
-    for sample_j in range(VTEACHER_SHORT_SAMPLES):
-        pair = pairs.get(sample_j, {})
-        a_branch = pair.get("A")
-        b_branch = pair.get("B")
-        if a_branch is None or b_branch is None:
-            raise VTeacherDataError(
-                "pair_missing", f"点 {slot} j={sample_j} 缺 A / B 配对分支"
-            )
-        if a_branch["u"] is None or b_branch["u"] is None:
-            deltas.append(None)
-        else:
-            deltas.append(float(b_branch["u"]) - float(a_branch["u"]))
-        if a_branch["u0"] is None or b_branch["u0"] is None:
-            deltas0.append(None)
-        else:
-            deltas0.append(float(b_branch["u0"]) - float(a_branch["u0"]))
-
-    c_reasons: set[str] = set()
-    c0_reasons: set[str] = set()
-    for branch in branches:
-        if branch["u"] is None:
-            reason = branch.get("reason")
-            if not reason:
-                raise VTeacherDataError(
-                    "branch_incomplete", f"点 {slot} 分支缺 U 且无回退原因"
-                )
-            c_reasons.add(str(reason))
-        if branch["u0"] is None:
-            reason = branch.get("u0_reason")
-            if not reason:
-                raise VTeacherDataError(
-                    "branch_incomplete", f"点 {slot} 分支缺 U0 且无回退原因"
-                )
-            c0_reasons.add(str(reason))
-    if root_actor_dead:
-        c_reasons.add("root_actor_dead")
-        c0_reasons.add("root_actor_dead")
-
-    def _ordered(reasons: set[str]) -> list[str]:
-        unknown = [reason for reason in reasons if reason not in VTEACHER_FALLBACK_REASONS]
-        if unknown:
-            raise VTeacherDataError("validation_failed", f"未知回退原因：{unknown}")
-        return [reason for reason in VTEACHER_FALLBACK_REASONS if reason in reasons]
-
-    c_reasons_list = _ordered(c_reasons)
-    c0_reasons_list = _ordered(c0_reasons)
-    c_choice: dict[str, Any] | None = None
-    c0_choice: dict[str, Any] | None = None
-    if root_actor_dead:
-        choice_c = "A"
-        choice_c0 = "A"
-    else:
-        if all(value is not None for value in deltas):
-            c_choice = vteacher_choose([float(value) for value in deltas])
-            choice_c = c_choice["choice"]
-        else:
-            choice_c = "A"
-        if all(value is not None for value in deltas0):
-            c0_choice = vteacher_choose([float(value) for value in deltas0])
-            choice_c0 = c0_choice["choice"]
-        else:
-            choice_c0 = "A"
-    # 数据错误：若某分支标记了非回退类原因（不应发生），fail-closed
-    for branch in branches:
-        for reason in (branch.get("reason"), branch.get("u0_reason")):
-            if reason is not None and reason not in VTEACHER_FALLBACK_REASONS:
-                raise VTeacherDataError("validation_failed", f"未知回退原因：{reason}")
-    return {
-        "slot_no": slot,
-        "seed": deal,
-        "seq": target_seq,
-        "seat": target_seat,
-        "role": role_value,
-        "A": {"action": a_text, "index": expected.index(a_text)},
-        "B": {"action": b_text, "index": expected.index(b_text)},
-        "root_side": branches[0].get("root_side"),
-        "root_camp": branches[0].get("root_camp"),
-        "root_v": branches[0].get("root_v"),
-        "root_reading_failure": branches[0].get("root_reading_failure"),
-        "d": deltas,
-        "d0": deltas0,
-        "C": choice_c,
-        "C0": choice_c0,
-        "C_choice": c_choice,
-        "C0_choice": c0_choice,
-        "C_raw": None if c_choice is None else c_choice["choice"],
-        "C0_raw": None if c0_choice is None else c0_choice["choice"],
-        "root_actor_dead": root_actor_dead,
-        "fallback_reasons": c_reasons_list,
-        "c0_fallback_reasons": c0_reasons_list,
-        "forced_a": root_actor_dead,
-        "branches": branches,
-        "branches_count": len(branches),
-        "max_steps": max(int(branch["steps"]) for branch in branches),
-        "max_asks": max(int(branch["asks"]) for branch in branches),
-        "max_prefix_steps": max(int(branch["prefix_steps"]) for branch in branches),
-        "max_prefix_asks": max(int(branch["prefix_asks"]) for branch in branches),
-    }
+    return vteacher_short_point_from_branches(
+        slot_no=slot,
+        seed=deal,
+        seq=target_seq,
+        seat=target_seat,
+        expected_candidates=expected,
+        action_a=a_text,
+        action_b=b_text,
+        branches=branches,
+        role=role,
+    )
 
 
 def vteacher_review_branch(
@@ -3791,7 +5628,7 @@ def vteacher_review_branch(
     }
 
 
-def vteacher_review_point(
+def vteacher_review_point_from_branches(
     *,
     slot_no: int,
     seed: int | str,
@@ -3800,16 +5637,14 @@ def vteacher_review_point(
     expected_candidates: Sequence[str],
     action_a: str,
     action_b: str,
+    branches: Sequence[Mapping[str, Any]],
     r_values: Sequence[int] = VTEACHER_REVIEW_CONTINUATIONS,
     role: str | None = None,
-    player_class: Any | None = None,
 ) -> dict[str, Any]:
-    """一个点的终局复核：``r=500…515`` × ``A / B`` = 32 支；输出 ``D_i = B 独赢 − A 独赢``。
+    """把 32 条已跑好的复核分支（r=500…515 × A/B）合成一个点（spec §6.1；票 03 续跑 / 缓存）。
 
-    - 同点同 ``r`` 的 A / B 共用同一真隐藏状态、同一 resample / 同一续播种子；``D_i`` 是
-      16 对里 B 独赢数 − A 独赢数（同胜同负 / 合法平局不计入 D，但保留）；
-    - 16 / 16 完整配对才算合法；任何分支未完成 / 丢标签 / 非法动作 ⇒ 数据错误；
-    - 不读旧 ``review.json`` 标签、不复用旧 r 域；``role`` 缺省从根视角推。
+    逐条校验分支绑定（seed / seq / seat / 动作 / 下标 / r / slot / 续播种子域）、16 / 16
+    完整配对与终局标签；负结果与合法平局都保留，缺配 / 丢标签 / 标签不自洽直接停。
     """
     slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
     deal = vteacher_seed_int(seed)
@@ -3826,30 +5661,76 @@ def vteacher_review_point(
         raise ValueError("r_values 必须是 500…515 的非空子集")
     if len(set(r_list)) != len(r_list):
         raise ValueError("r_values 有重复")
-    rows: list[dict[str, Any]] = []
-    for sample_r in r_list:
-        for label, text in (("A", a_text), ("B", b_text)):
-            rows.append(
-                vteacher_review_branch(
-                    seed=deal,
-                    seq=target_seq,
-                    seat=target_seat,
-                    action_text=text,
-                    expected_candidates=expected,
-                    r=sample_r,
-                    action_label=label,
-                    role=role,
-                    player_class=player_class,
-                )
+    if isinstance(branches, (str, bytes)) or not isinstance(branches, Sequence):
+        raise VTeacherDataError("pair_missing", f"点 {slot} 缺复核分支序列")
+    if len(branches) != len(r_list) * 2:
+        raise VTeacherDataError(
+            "pair_missing",
+            f"点 {slot} 需要 {len(r_list) * 2} 条复核分支：得到 {len(branches)}",
+        )
+    by_r: dict[int, dict[str, Mapping[str, Any]]] = {}
+    for branch_index, branch in enumerate(branches):
+        if not isinstance(branch, Mapping):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核 branches[{branch_index}] 不是对象"
             )
+        label = branch.get("slot")
+        if label not in ("A", "B"):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核 branches[{branch_index}].slot 非法")
+        sample_r = branch.get("r")
+        if type(sample_r) is not int or sample_r not in r_list:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核 branches[{branch_index}].r 非法：{sample_r!r}"
+            )
+        if label in by_r.get(sample_r, {}):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} r={sample_r} 重复 {label} 分支"
+            )
+        expected_action = a_text if label == "A" else b_text
+        try:
+            if vteacher_seed_int(branch.get("seed")) != deal:
+                raise VTeacherDataError(
+                    "validation_failed", f"点 {slot} 复核分支 seed 与点不一致"
+                )
+        except ValueError as error:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核分支 seed 非法：{error}"
+            ) from error
+        for key, expected_value in (("seq", target_seq), ("seat", target_seat)):
+            if type(branch.get(key)) is not int or branch.get(key) != expected_value:
+                raise VTeacherDataError(
+                    "validation_failed", f"点 {slot} 复核分支 {key} 与点不一致"
+                )
+        if branch.get("action") != expected_action:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核分支 action 与冻结 A / B 不一致"
+            )
+        if type(branch.get("action_index")) is not int or branch.get("action_index") != expected.index(
+            expected_action
+        ):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核分支 action_index 与候选表不一致"
+            )
+        if branch.get("continuation_seed") != vteacher_review_continuation_seed(
+            deal, target_seq, sample_r
+        ):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核分支续播种子域不匹配"
+            )
+        if role is not None and branch.get("role") != role:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 复核分支 role 与点不一致"
+            )
+        by_r.setdefault(sample_r, {})[str(label)] = branch
     role_value = role
     if role_value is None:
-        role_value = next((row["role"] for row in rows if row.get("role") is not None), None)
+        role_value = next(
+            (branch.get("role") for branch in branches if branch.get("role") is not None),
+            None,
+        )
     if role_value is None or role_value not in VTEACHER_ROLES:
         raise VTeacherDataError("state_mismatch", f"无法确定点 {slot} 的身份层：{role_value!r}")
-    by_r: dict[int, dict[str, dict[str, Any]]] = {}
-    for row in rows:
-        by_r.setdefault(int(row["r"]), {})[str(row["slot"])] = row
     wins_b = wins_a = same_win = same_loss = draws = 0
     both_draw = a_draw_only = b_draw_only = 0
     d_value = 0
@@ -3942,12 +5823,77 @@ def vteacher_review_point(
         "one_sided_draw": one_sided_draw,
         "pairs_complete": pair_count == len(VTEACHER_REVIEW_CONTINUATIONS),
         "pair_rows": pair_rows,
-        "rows": rows,
-        "max_steps": max(int(row["steps"]) for row in rows),
-        "max_asks": max(int(row["asks"]) for row in rows),
-        "max_prefix_steps": max(int(row["prefix_steps"]) for row in rows),
-        "max_prefix_asks": max(int(row["prefix_asks"]) for row in rows),
+        "rows": list(branches),
+        "max_steps": max(int(row["steps"]) for row in branches),
+        "max_asks": max(int(row["asks"]) for row in branches),
+        "max_prefix_steps": max(int(row["prefix_steps"]) for row in branches),
+        "max_prefix_asks": max(int(row["prefix_asks"]) for row in branches),
     }
+
+
+def vteacher_review_point(
+    *,
+    slot_no: int,
+    seed: int | str,
+    seq: int,
+    seat: int,
+    expected_candidates: Sequence[str],
+    action_a: str,
+    action_b: str,
+    r_values: Sequence[int] = VTEACHER_REVIEW_CONTINUATIONS,
+    role: str | None = None,
+    player_class: Any | None = None,
+) -> dict[str, Any]:
+    """一个点的终局复核：``r=500…515`` × ``A / B`` = 32 支；输出 ``D_i = B 独赢 − A 独赢``。
+
+    - 同点同 ``r`` 的 A / B 共用同一真隐藏状态、同一 resample / 同一续播种子；``D_i`` 是
+      16 对里 B 独赢数 − A 独赢数（同胜同负 / 合法平局不计入 D，但保留）；
+    - 16 / 16 完整配对才算合法；任何分支未完成 / 丢标签 / 非法动作 ⇒ 数据错误；
+    - 不读旧 ``review.json`` 标签、不复用旧 r 域；``role`` 缺省从根视角推。
+    """
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    target_seq = _strict_int(seq, "seq")
+    target_seat = _strict_int(seat, "seat")
+    a_text, b_text = str(action_a), str(action_b)
+    if a_text == b_text:
+        raise ValueError("A 与 B 必须不同")
+    expected = [str(item) for item in expected_candidates]
+    if a_text not in expected or b_text not in expected:
+        raise ValueError("A / B 必须都在冻结候选表里")
+    r_list = [_strict_int(value, "r") for value in r_values]
+    if not r_list or any(value not in VTEACHER_REVIEW_CONTINUATIONS for value in r_list):
+        raise ValueError("r_values 必须是 500…515 的非空子集")
+    if len(set(r_list)) != len(r_list):
+        raise ValueError("r_values 有重复")
+    rows: list[dict[str, Any]] = []
+    for sample_r in r_list:
+        for label, text in (("A", a_text), ("B", b_text)):
+            rows.append(
+                vteacher_review_branch(
+                    seed=deal,
+                    seq=target_seq,
+                    seat=target_seat,
+                    action_text=text,
+                    expected_candidates=expected,
+                    r=sample_r,
+                    action_label=label,
+                    role=role,
+                    player_class=player_class,
+                )
+            )
+    return vteacher_review_point_from_branches(
+        slot_no=slot,
+        seed=deal,
+        seq=target_seq,
+        seat=target_seat,
+        expected_candidates=expected,
+        action_a=a_text,
+        action_b=b_text,
+        branches=rows,
+        r_values=r_list,
+        role=role,
+    )
 
 
 # ---------------------------------------------------------------------------

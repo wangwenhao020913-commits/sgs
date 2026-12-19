@@ -32,12 +32,12 @@
 （输入仍是 ``"named:<name>"``），单独登记在 :data:`VEVAL_BATCHES`，不与 Q 五批混用；
 未知名字 fail-closed。
 
-**教师训练专用命名批**（ai-v18-pilot2 票 02 / spec §4.1）：`ddz-teacher-pilot-2`（600）仍走
-同一套命名批派生（输入 ``"named:ddz-teacher-pilot-2"``、下界 97、批内间距 ≥ 97、跳过
-:data:`REGISTERED_SEED_BANDS` 全部已登记带、无身份配额、排序后 sha256），单独登记在
-:data:`TEACHER_BATCHES`——**不并入** :data:`QEVAL_BATCHES` / :data:`VEVAL_BATCHES` / 判决批
-清单（Q 尺子的批次清单保持独立）；未知名字 fail-closed。摘要金值
-``db4e3298e247a831c1824ac6cb0c3fbcf49d4caf1b0f595d8525fb3a72181eac`` 钉在
+**教师训练专用命名批**（ai-v18-pilot2 票 02 / spec §4.1；ai-v18-v-teacher 票 03 / spec §4.1）：
+`ddz-teacher-pilot-2`（600）与 `ddz-teacher-pilot-3`（600）仍走同一套命名批派生（输入
+``"named:<name>"``、下界 97、批内间距 ≥ 97、跳过 :data:`REGISTERED_SEED_BANDS` 全部已登记带、
+无身份配额、排序后 sha256），单独登记在 :data:`TEACHER_BATCHES`——**不并入**
+:data:`QEVAL_BATCHES` / :data:`VEVAL_BATCHES` / 判决批清单（Q 尺子的批次清单保持独立）；
+未知名字 fail-closed。摘要金值 `db4e3298…` / `3e96e9ba…` 钉在
 ``tests/test_doudizhu_shared.py``，与 Q 五批 / `vval-1` / 全部已登记种子带互斥。
 """
 
@@ -127,11 +127,14 @@ VEVAL_BATCHES: dict[str, int] = {
 
 TEACHER_BATCHES: dict[str, int] = {
     "ddz-teacher-pilot-2": 600,
+    "ddz-teacher-pilot-3": 600,
 }
-"""教师训练专用命名批（ai-v18-pilot2 票 02 / spec §4.1）：名字 → 副数（写死）。
+"""教师训练专用命名批（ai-v18-pilot2 票 02 / ai-v18-v-teacher 票 03）：名字 → 副数（写死）。
 
-**单独闭集**：不并入 :data:`QEVAL_BATCHES` / :data:`VEVAL_BATCHES` / 判决批清单；只供
-`ai-v18-pilot2` 一轮的参照扫描与零续播选点（600 → 384 个一副一点名额，216 副余量）。
+**单独闭集**：不并入 :data:`QEVAL_BATCHES` / :data:`VEVAL_BATCHES` / 判决批清单；
+`ddz-teacher-pilot-2` 只供 `ai-v18-pilot2` 一轮的参照扫描与零续播选点（600 → 384 个一副一点
+名额，216 副余量）；`ddz-teacher-pilot-3` 只供 `ai-v18-v-teacher` 票 03 的 192 点配对试点
+（600 → 192 个一副一点名额，408 副余量）。两个批互不借用点 / 缓存 / 标签。
 """
 
 _QUOTA_ROSTER = roster_for(DEFAULT_PLAYERS)

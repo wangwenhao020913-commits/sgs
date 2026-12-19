@@ -13,7 +13,8 @@
 - **判决批**：:func:`derive_batch` / :func:`derive_sealed_batch` /
   :func:`identity_quota` / :func:`seat_zero_identity` / :func:`is_reserved_seed`
   （spec §2.7）；命名批 :func:`derive_qeval_batch` / :func:`derive_veval_batch` /
-  :func:`derive_teacher_batch`（`ddz-teacher-pilot-2`，ai-v18-pilot2 票 02）；
+  :func:`derive_teacher_batch`（`ddz-teacher-pilot-2`，ai-v18-pilot2 票 02；
+  `ddz-teacher-pilot-3`，ai-v18-v-teacher 票 03）；
 - **统计纯函数**：:func:`paired_diff_ci` / :func:`noise_floor` / :func:`by_identity`
   （spec §2.3 / §2.5）；
 - **漏动作口径**：:class:`DecisionFact` / :func:`count_misses` / :func:`fact_from_query`
